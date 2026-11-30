@@ -52,7 +52,6 @@ import { assertLibapiImageInput, libapiImageExecutionProfile, libapiImageVariabl
 import { RELAYON_IMAGE_REFERENCE_LIMIT, relayonImageVariables, resolveRelayonImageExecutionProfile, resolveRelayonImageModelContract, usesRelayonImageFileUpload, usesRelayonModelProtocol } from './providers/relayonModelManifest';
 import { resolveRelayonImageBaseUrl } from './relayonProviderGroups';
 import { aigcsiImageExecutionProfile, usesAigcsiModelProtocol } from './providers/aigcsiModelManifest';
-import { SORA2U_IMAGE_REFERENCE_LIMIT, SORA2U_INLINE_REFERENCE_MAX_BYTES, resolveSora2uImageExecutionProfile, sora2uImageVariables, usesSora2uModelProtocol } from './providers/sora2uModelManifest';
 import { resolveImageOutputsPerJob, resolveImageExecutionCapability } from './mediaModelCapabilities';
 import { DREAMINA_IMAGE_RATIOS } from './dreaminaModels';
 import { compileVideoReferencePrompt } from './referencePrompt';
@@ -73,11 +72,6 @@ const RELAYON_FILE_IMAGE_BUDGET = {
   maxImages: RELAYON_IMAGE_REFERENCE_LIMIT,
   maxImageBytes: 20 * 1024 * 1024,
   maxTotalBytes: 48 * 1024 * 1024,
-};
-const SORA2U_IMAGE_REFERENCE_BUDGET = {
-  maxImages: SORA2U_IMAGE_REFERENCE_LIMIT,
-  maxImageBytes: SORA2U_INLINE_REFERENCE_MAX_BYTES,
-  maxTotalBytes: SORA2U_INLINE_REFERENCE_MAX_BYTES,
 };
 
 function hasReferenceImageFile(value: unknown): boolean {
@@ -407,9 +401,6 @@ async function runImageBatch(
   const isMinimaxImage = !params.workflowId && providerDefinition?.id === 'minimax' && catalogModel?.category === 'image';
   const minimaxProfile = isMinimaxImage ? resolveMinimaxImageExecutionProfile(modelName,
     generalModel?.executionProfile ?? selectedModel?.executionProfile, 1) : undefined;
-  const isSora2uImage = !params.workflowId && providerDefinition?.id === 'sora2u';
-  const sora2uExecutionProfile = isSora2uImage ? resolveSora2uImageExecutionProfile(modelName,
-    generalModel?.executionProfile ?? selectedModel?.executionProfile ?? catalogModel?.executionProfile) : undefined;
   const toapisContract = providerDefinition?.id === 'toapis' && !params.workflowId
     ? resolveToapisImageModelContract(modelName, generalModel?.executionProfile, generalModel?.imageCapability)
     : undefined;
@@ -422,7 +413,7 @@ async function runImageBatch(
   const cccExecutionProfile = isCccImage ? resolveCccGeminiImageExecutionProfile(
     modelName, generalModel?.executionProfile ?? selectedModel?.executionProfile,
   ) : undefined;
-  const effectiveProfile = cccExecutionProfile ?? minimaxProfile ?? sora2uExecutionProfile ?? toapisContract?.executionProfile
+  const effectiveProfile = cccExecutionProfile ?? minimaxProfile ?? toapisContract?.executionProfile
     ?? relayonContract?.executionProfile ?? characterRoute?.profile ?? generalModel?.executionProfile
     ?? (isKlingImage ? selectedModel?.executionProfile ?? catalogModel?.executionProfile : undefined);
   if (isCccImage && /^(?:gemini-.*image|nano-banana)/i.test(modelName)
@@ -432,8 +423,7 @@ async function runImageBatch(
   // 直连节点仍绑定原连接；只为已配置协议构造本轮执行描述，不写入或迁移用户配置。
   const declarativeModel: GeneralModelConfig | undefined = generalModel ?? (isCccImage || isKlingImage && effectiveProfile
     || !params.workflowId && providerDefinition?.id === 'relayonapi' && effectiveProfile
-    || isMinimaxImage && effectiveProfile
-    || isSora2uImage && effectiveProfile ? {
+    || isMinimaxImage && effectiveProfile ? {
     id: modelName, modelId: modelName, name: selectedModel?.name ?? catalogModel?.name ?? modelName,
     category: 'image', providerConfigId: connectionId,
   } : undefined);
@@ -485,7 +475,6 @@ async function runImageBatch(
   const imageOutputCountRange = klingContract?.imageCapability?.outputCountRange ?? configuredCapability?.outputCountRange;
   const usesAigcsiProtocol = providerDefinition?.id === 'aigc-si'
     && usesAigcsiModelProtocol(modelName, executionProfile);
-  const usesSora2uProtocol = isSora2uImage && usesSora2uModelProtocol(modelName, executionProfile);
   const usesStandardImageRequest = !executionProfile
     || executionProfile.preset === 'openai-image'
     || executionProfile.preset === 'openai-gpt-image';
@@ -502,7 +491,7 @@ async function runImageBatch(
   const usesGoogleImageParts = !!customProtocol && modelProtocolUsesVariable(JSON.stringify(customProtocol.submit), 'googleImageParts');
   const usesCustomInlineReferences = !!customProtocol && modelProtocolUsesVariable(JSON.stringify(customProtocol.submit), 'inlineReferences');
   const usesImageDataUrls = !params.workflowId
-    && (provider === 'muse' || characterMidjourney || usesKlingProtocol || usesGoogleImageParts || usesCustomInlineReferences || usesAigcsiProtocol || usesRelayonProtocol || usesSora2uProtocol || builtInContract?.kind === 'protocol' && builtInContract.referenceInput === 'data-url'
+    && (provider === 'muse' || characterMidjourney || usesKlingProtocol || usesGoogleImageParts || usesCustomInlineReferences || usesAigcsiProtocol || usesRelayonProtocol || builtInContract?.kind === 'protocol' && builtInContract.referenceInput === 'data-url'
       || imageReferenceRequestMode === 'generation-json-image-data-urls');
   const usesImageMultipart = !params.workflowId
     && usesStandardImageRequest
@@ -664,12 +653,6 @@ async function runImageBatch(
   } else if (usesKlingProtocol) {
     if (!prompt.trim()) throw new Error('提示词不能为空');
     allImageUrls = await resolveKlingInlineReferences(allImageUrls, signal);
-  } else if (usesSora2uProtocol) {
-    if (allImageUrls.length > SORA2U_IMAGE_REFERENCE_LIMIT) throw new Error('Sora2U 图片模型最多支持 4 张参考图');
-    // 混合来源整组内联，保留参考图顺序，不猜服务端两个数组的合并顺序。
-    if (allImageUrls.some((url) => !isRemoteMediaUrl(url) || !/^https:\/\//i.test(url))) {
-      allImageUrls = await resolveImageDataUrlArray(allImageUrls, signal, SORA2U_IMAGE_REFERENCE_BUDGET);
-    }
   } else allImageUrls = usesVolcengineTos ? await resolveImageUrlArray(allImageUrls, connectionId, signal)
     : provider === 'runninghub' || usesImageMultipart || (customFileProtocol && !usesImageDataUrls) ? allImageUrls
     : usesImageDataUrls || usesCustomImageFiles
@@ -822,10 +805,9 @@ async function runImageBatch(
         ...(usesRelayonProtocol ? { useRelayonImageApi: true } : {}),
         variables: usesLibapiProtocol ? libapiImageVariables(modelName, variables)
           : usesRelayonProtocol ? relayonImageVariables(modelName, variables)
-            : usesSora2uProtocol ? sora2uImageVariables(variables)
-              : customFileProtocol && !usesImageDataUrls
-                ? await prepareCustomImageFileVariables(customFileProtocol, variables, allImageUrls, connectionId, signal)
-                : variables,
+            : customFileProtocol && !usesImageDataUrls
+              ? await prepareCustomImageFileVariables(customFileProtocol, variables, allImageUrls, connectionId, signal)
+              : variables,
       });
       const results = (imageOutputCountRange || outputsPerJob > 1 ? urls : urls.slice(0, requestedCount)).map((url) => ({ url, ...dimensions,
         ...(urls.taskReceipt ? { taskReceipt: urls.taskReceipt } : {}),

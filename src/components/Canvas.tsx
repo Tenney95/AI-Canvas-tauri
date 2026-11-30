@@ -457,53 +457,14 @@ function CanvasInner({ onReady }: CanvasProps) {
 
   // ── Node context menu ──
   const {
-    menu: nodeCtxMenu,
-    menuRef: nodeCtxMenuRef,
+    menuProps: nodeCtxMenuProps,
     openMenu: openNodeCtxMenu,
-    handleCopy,
-    handleCut,
-    handleCopyText,
-    handleCutText,
-    handleDuplicate,
-    handleRename,
-    showRename,
-    handleToggleLock,
-    isNodeLocked,
-    handleConvertImage,
-    showImageConversion,
-    imageConversionLabel,
-    handleUngroup,
-    handleOpenGroupFolder,
-    handleDelete,
-    handleShowInFolder,
-    showInFolder,
-    handleCopyFilePath,
-    handleSaveAs,
-    showSaveAs,
     cancelSaveAsDownload,
-    handleOpenInPS,
-    showOpenInPS,
-    handleEditVideo,
-    showEditVideo,
-    editVideoLabel,
-    handleOpenInJianying,
-    handleOpenInPremiere,
-    showOpenInVideoEditor,
-    handleCopyMedia,
-    showCopyMedia,
-    copyMediaLabel,
     characterCaptureNodeId,
-    handleAddToCharacter,
     closeCharacterCapture,
-    showAddToCharacter,
-    pluginTools,
-    handlePluginTool,
     pendingPluginTool,
     closePluginToolDialog,
   } = useNodeContextMenu();
-  const isGroupNode = nodeCtxMenu.nodeId
-    ? nodes.find((n) => n.id === nodeCtxMenu.nodeId && n.type === 'group') != null
-    : false;
 
   // ── Canvas context menu ──
   const {
@@ -1336,38 +1297,7 @@ function CanvasInner({ onReady }: CanvasProps) {
       />, document.body)}
 
       {/* Node context menu */}
-      {createPortal(<NodeContextMenu
-        visible={nodeCtxMenu.visible}
-        position={nodeCtxMenu.position}
-        menuRef={nodeCtxMenuRef}
-        onCopy={handleCopy}
-        onCut={handleCut}
-        hasTextSelection={nodeCtxMenu.textSelection != null}
-        onCopyText={handleCopyText}
-        onCutText={handleCutText}
-        onDuplicate={handleDuplicate}
-        onRename={showRename ? handleRename : undefined}
-        onToggleLock={handleToggleLock}
-        isLocked={isNodeLocked}
-        onConvertImage={showImageConversion ? handleConvertImage : undefined}
-        imageConversionLabel={imageConversionLabel}
-        onAddToCharacter={showAddToCharacter ? handleAddToCharacter : undefined}
-        onUngroup={isGroupNode ? handleUngroup : undefined}
-        onOpenGroupFolder={isGroupNode ? handleOpenGroupFolder : undefined}
-        onDelete={handleDelete}
-        onShowInFolder={showInFolder ? handleShowInFolder : undefined}
-        onCopyFilePath={showInFolder ? handleCopyFilePath : undefined}
-        onSaveAs={showSaveAs ? handleSaveAs : undefined}
-        onOpenInPS={showOpenInPS ? handleOpenInPS : undefined}
-        onEditVideo={showEditVideo ? handleEditVideo : undefined}
-        editVideoLabel={editVideoLabel}
-        onOpenInJianying={showOpenInVideoEditor ? handleOpenInJianying : undefined}
-        onOpenInPremiere={showOpenInVideoEditor ? handleOpenInPremiere : undefined}
-        onCopyMedia={showCopyMedia ? handleCopyMedia : undefined}
-        copyMediaLabel={copyMediaLabel}
-        pluginTools={pluginTools}
-        onPluginTool={handlePluginTool}
-      />, document.body)}
+      {createPortal(<NodeContextMenu {...nodeCtxMenuProps} />, document.body)}
 
       <NodeOutputDownloadDialog onCancel={cancelSaveAsDownload} />
 

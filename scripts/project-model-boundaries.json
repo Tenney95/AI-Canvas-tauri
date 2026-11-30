@@ -42,7 +42,6 @@
     { "file": "src/services/fs/storageHealth.ts", "category": "legacy-support", "allowed": ["facade"], "priority": "P2", "reason": "存储健康依赖旧项目目录和完整内容，直接影响修复/清理判断。", "removeAfter": "新模型当前引用、备份、恢复点、journal、隔离材料都纳入存活闭包。" },
     { "file": "src/services/indexedDb/projectModelMigrationRepository.ts", "category": "backup-audit-retained", "allowed": ["table"], "priority": "P3", "reason": "按原schema读取旧源快照和全部已分类侧表；不能以摘要代替正文。", "removeAfter": "旧库升级/恢复支持范围另行结束并有用户授权；正式迁移前不可移除。" },
     { "file": "src/services/indexedDb/projectModelStagingRepository.ts", "category": "fixture-source-retained", "allowed": ["table"], "priority": "P3", "reason": "仅fixture新表暂存，反复核旧源未变化且拒activeDataModel。", "removeAfter": "正式activation/恢复合同具等价源证明；不得以P7清理删除旧源或未知generation。" },
-    { "file": "src/services/indexedDb/projectRepository.ts", "category": "legacy-readonly-adapter", "allowed": ["table"], "priority": "P3", "reason": "P1旧projects只读领域投影；不是正式新模型仓储。", "removeAfter": "所有正式消费者显式选择新仓储；旧源审查和恢复可继续使用独立只读适配。" },
     { "file": "src/services/projectModelBackup.ts", "category": "backup-audit-retained", "allowed": ["table", "material"], "priority": "P3", "reason": "旧backup-v1与fixture-backup-v2完整覆盖、凭据过滤及旧projects来源要求。", "removeAfter": "旧备份格式有明确弃用周期和可验证转换/恢复；不放宽旧白名单或自动删备份。" },
     { "file": "src/services/projectModelStaging.ts", "category": "fixture-source-retained", "allowed": ["table"], "priority": "P3", "reason": "fixture耐久备份、源比较和P2暂存协调，不能改成正式默认迁移。", "removeAfter": "P6经过另行评审的正式协调器与原生证据接线完成；保留fixture隔离演练入口。" },
     { "file": "src/projectModelFixtureHost.ts", "category": "fixture-source-retained", "allowed": ["table"], "priority": "P3", "reason": "仅隔离的合成fixture创建和读取旧projects样本以演练迁移恢复，不接入正式项目或真实用户数据库。", "removeAfter": "隔离故障续接和回滚有等价验证入口；不得因此清理真实旧源或备份。" }
@@ -85,10 +84,6 @@
     {"file":"src/services/indexedDb/projectImportRepository.ts","scope":"readProjectImportScope","kind":"table","operation":"objectStore","target":"projects","max":1},
     {"file":"src/services/indexedDb/projectImportRepository.ts","scope":"readProjectImportScope","kind":"table","operation":"transaction","target":"projects","max":1},
     {"file":"src/services/indexedDb/projectModelStagingRepository.ts","scope":"assertFixture","kind":"table","operation":"transaction","target":"projects","max":1},
-    {"file":"src/services/indexedDb/projectRepository.ts","scope":"readDirectory","kind":"table","operation":"objectStore","target":"projects","max":1},
-    {"file":"src/services/indexedDb/projectRepository.ts","scope":"readDirectory","kind":"table","operation":"transaction","target":"projects","max":1},
-    {"file":"src/services/indexedDb/projectRepository.ts","scope":"readRecords","kind":"table","operation":"objectStore","target":"projects","max":1},
-    {"file":"src/services/indexedDb/projectRepository.ts","scope":"readRecords","kind":"table","operation":"transaction","target":"projects","max":1},
     {"file":"src/services/indexedDb/schema.ts","scope":"openDB","kind":"table","operation":"createObjectStore","target":"projects","max":1},
     {"file":"src/services/indexedDb/schema.ts","scope":"openDB","kind":"table","operation":"createObjectStore","target":"projectSummaries","max":1},
     {"file":"src/services/indexedDb/schema.ts","scope":"openDB","kind":"table","operation":"objectStore","target":"projects","max":1},

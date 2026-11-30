@@ -498,9 +498,8 @@ export function useMentionInputActions({
     setRefmodUiError('');
   }, [currentProjectId, currentEditorData, selectedWorkflowRef, selectedWorkflow, manualRefmods, setRefmodUiError, nodeId]);
 
-  // ── Insert a canvas node chip ──
-  const insertChipAtCursor = useCallback(
-    (refNodeId: string, refLabel: string) => {
+  const insertChipAtSelection = useCallback(
+    (buildChip: () => HTMLSpanElement, caretSelector?: string) => {
       const el = editorRef.current;
       if (!el) return;
       const sel = window.getSelection();
@@ -510,34 +509,11 @@ export function useMentionInputActions({
         range.selectNodeContents(el);
         range.collapse(false);
       }
-      const chip = buildChipEl(refNodeId, refLabel, nodeMetaMap);
+      // 只有选区可用时才创建胶囊。
+      const chip = buildChip();
       range.insertNode(chip);
       ensureCaretSlotBeforeChip(chip);
-      range.setStartAfter(chip);
-      range.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(range);
-      emitDOM();
-    },
-    [editorRef, nodeMetaMap, emitDOM],
-  );
-
-  // ── Insert a workflow IO chip ──
-  const insertWorkflowChipAtCursor = useCallback(
-    (ioNodeId: string, ioNodeTitle: string, ioNodeType: WorkflowIONodeType) => {
-      const el = editorRef.current;
-      if (!el) return;
-      const sel = window.getSelection();
-      if (!sel || !sel.rangeCount) return;
-      const range = sel.getRangeAt(0);
-      if (!el.contains(range.startContainer)) {
-        range.selectNodeContents(el);
-        range.collapse(false);
-      }
-      const chip = buildWorkflowChipEl(ioNodeId, ioNodeTitle, ioNodeType);
-      range.insertNode(chip);
-      ensureCaretSlotBeforeChip(chip);
-      const valueArea = chip.querySelector('.prompt-chip-wf-value');
+      const valueArea = caretSelector ? chip.querySelector(caretSelector) : null;
       if (valueArea) {
         const textNode = valueArea.firstChild;
         range.setStart(textNode || valueArea, 0);
@@ -550,6 +526,13 @@ export function useMentionInputActions({
       emitDOM();
     },
     [editorRef, emitDOM],
+  );
+
+  const insertChipAtCursor = useCallback(
+    (refNodeId: string, refLabel: string) => {
+      insertChipAtSelection(() => buildChipEl(refNodeId, refLabel, nodeMetaMap));
+    },
+    [insertChipAtSelection, nodeMetaMap],
   );
 
   // ── Mention selection handlers ──
@@ -570,34 +553,21 @@ export function useMentionInputActions({
       if (useAppStore.getState().currentProjectId !== currentProjectId) return;
       restoreMentionCursor();
       if (!deleteAtChar()) return;
-      insertWorkflowChipAtCursor(ioNodeId, ioNodeTitle, ioNodeType);
+      insertChipAtSelection(
+        () => buildWorkflowChipEl(ioNodeId, ioNodeTitle, ioNodeType),
+        '.prompt-chip-wf-value',
+      );
       setShowMention(false);
       setMentionQuery('');
     },
-    [currentProjectId, deleteAtChar, insertWorkflowChipAtCursor, restoreMentionCursor, setMentionQuery, setShowMention],
+    [currentProjectId, deleteAtChar, insertChipAtSelection, restoreMentionCursor, setMentionQuery, setShowMention],
   );
 
   const insertDramaChipAtCursor = useCallback(
     (dramaId: string, name: string, kind: string, thumbUrl?: string) => {
-      const el = editorRef.current;
-      if (!el) return;
-      const sel = window.getSelection();
-      if (!sel || !sel.rangeCount) return;
-      const range = sel.getRangeAt(0);
-      if (!el.contains(range.startContainer)) {
-        range.selectNodeContents(el);
-        range.collapse(false);
-      }
-      const chip = buildDramaChipEl(dramaId, name, kind, thumbUrl);
-      range.insertNode(chip);
-      ensureCaretSlotBeforeChip(chip);
-      range.setStartAfter(chip);
-      range.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(range);
-      emitDOM();
+      insertChipAtSelection(() => buildDramaChipEl(dramaId, name, kind, thumbUrl));
     },
-    [editorRef, emitDOM],
+    [insertChipAtSelection],
   );
 
   /** 二级菜单：引用角色的某一张参考图，或把全部参考图拼成一张 */
@@ -643,41 +613,18 @@ export function useMentionInputActions({
     [isCurrentEditorOwner, restoreMentionCursor, deleteAtChar, insertDramaChipAtCursor, setShowMention, setMentionQuery],
   );
 
-  // ── Insert an asset reference chip ──
-  const insertAssetChipAtCursor = useCallback(
-    (path: string, assetUrl?: string) => {
-      const el = editorRef.current;
-      if (!el) return;
-      const sel = window.getSelection();
-      if (!sel || !sel.rangeCount) return;
-      const range = sel.getRangeAt(0);
-      if (!el.contains(range.startContainer)) {
-        range.selectNodeContents(el);
-        range.collapse(false);
-      }
-      const chip = buildAssetChipEl(path, assetUrl);
-      range.insertNode(chip);
-      ensureCaretSlotBeforeChip(chip);
-      range.setStartAfter(chip);
-      range.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(range);
-      emitDOM();
-    },
-    [editorRef, emitDOM],
-  );
-
   const handleSelectAsset = useCallback(
     (file: AssetFileEntry) => {
       if (!isCurrentEditorOwner()) return;
       restoreMentionCursor();
       if (!deleteAtChar()) return;
-      insertAssetChipAtCursor(file.path, file.assetUrl);
+      const { path, assetUrl } = file;
+      insertChipAtSelection(() => buildAssetChipEl(path, assetUrl));
       setShowAssetPicker(false);
       setShowMention(false);
       setMentionQuery('');
     },
-    [isCurrentEditorOwner, restoreMentionCursor, deleteAtChar, insertAssetChipAtCursor, setShowAssetPicker, setShowMention, setMentionQuery],
+    [isCurrentEditorOwner, restoreMentionCursor, deleteAtChar, insertChipAtSelection, setShowAssetPicker, setShowMention, setMentionQuery],
   );
 
   // ── Input handler: detect @ and / ──

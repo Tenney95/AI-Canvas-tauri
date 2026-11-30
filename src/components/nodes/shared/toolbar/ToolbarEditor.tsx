@@ -4,7 +4,7 @@
  * 拖拽实现：Pointer Events 手动拖拽（不用 HTML5 DnD，避免 React Flow nodrag 冲突）
  */
 import { useT } from '../../../../i18n';
-import { memo, useCallback, useState, useRef, useEffect, useMemo } from 'react';
+import { memo, useCallback, useState, useRef, useEffect, useMemo, type RefObject } from 'react';
 import { Icon } from '@iconify/react';
 import { useReactFlow } from '@xyflow/react';
 import type { ToolbarButtonDef, NodeType } from '../../../../types';
@@ -26,8 +26,6 @@ interface ToolbarEditorProps {
 
 // ── 拖拽状态（ref，不触发重渲染）──
 interface DragState {
-  zoneId: string;
-  index: number;
   pointerId: number;
   startX: number;
   startY: number;
@@ -39,6 +37,11 @@ interface DragState {
   frameId: number | null;
   sourceEl: HTMLElement;
   captureEl: HTMLElement;
+}
+
+interface ButtonDragState extends DragState {
+  zoneId: string;
+  index: number;
 }
 
 interface DragTarget {
@@ -46,25 +49,91 @@ interface DragTarget {
   index: number;
 }
 
-interface ZoneDragState {
+interface ZoneDragState extends DragState {
   fromIndex: number;
-  pointerId: number;
-  startX: number;
-  startY: number;
-  lastX: number;
-  lastY: number;
-  offsetX: number;
-  offsetY: number;
-  active: boolean;
-  frameId: number | null;
-  sourceEl: HTMLElement;
-  captureEl: HTMLElement;
 }
 
 const DRAG_THRESHOLD_PX = 5;
 const VIEWPORT_TRANSITION_DURATION_MS = 420;
 const EDITOR_TARGET_ZOOM = 1.2;
 const easeOutCubic = (progress: number) => 1 - (1 - progress) ** 3;
+
+function createDragState(e: React.PointerEvent, sourceEl: HTMLElement, captureEl: HTMLElement): DragState {
+  const rect = sourceEl.getBoundingClientRect();
+  return {
+    pointerId: e.pointerId,
+    startX: e.clientX,
+    startY: e.clientY,
+    lastX: e.clientX,
+    lastY: e.clientY,
+    offsetX: e.clientX - rect.left,
+    offsetY: e.clientY - rect.top,
+    active: false,
+    frameId: null,
+    sourceEl,
+    captureEl,
+  };
+}
+
+function appendDragGhost(source: HTMLElement, prepare: (ghost: HTMLDivElement) => void): HTMLDivElement {
+  const ghost = source.cloneNode(true) as HTMLDivElement;
+  prepare(ghost);
+  ghost.querySelectorAll('[data-tooltip]').forEach((element) => element.removeAttribute('data-tooltip'));
+  ghost.setAttribute('aria-hidden', 'true');
+  ghost.style.width = `${source.getBoundingClientRect().width}px`;
+  document.body.appendChild(ghost);
+  return ghost;
+}
+
+function positionDragGhost(
+  ghost: HTMLDivElement | null, prefix: string, drag: DragState, clientX: number, clientY: number,
+) {
+  if (!ghost) return;
+  ghost.style.setProperty(`${prefix}-x`, `${clientX - drag.offsetX}px`);
+  ghost.style.setProperty(`${prefix}-y`, `${clientY - drag.offsetY}px`);
+}
+
+function moveDrag<T extends DragState>(
+  e: React.PointerEvent,
+  dragRef: RefObject<T | null>,
+  startVisuals: (drag: T, x: number, y: number) => void,
+  drawFrame: (drag: T) => void,
+) {
+  const drag = dragRef.current;
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  e.preventDefault();
+
+  if (!drag.active) {
+    const deltaX = e.clientX - drag.startX;
+    const deltaY = e.clientY - drag.startY;
+    if (deltaX * deltaX + deltaY * deltaY < DRAG_THRESHOLD_PX * DRAG_THRESHOLD_PX) return;
+    startVisuals(drag, e.clientX, e.clientY);
+  }
+  const queued = dragRef.current;
+  if (!queued) return;
+  queued.lastX = e.clientX;
+  queued.lastY = e.clientY;
+  if (queued.frameId !== null) return;
+
+  queued.frameId = requestAnimationFrame(() => {
+    const current = dragRef.current;
+    if (!current?.active) return;
+    current.frameId = null;
+    drawFrame(current);
+  });
+}
+
+function resetDragSession<T extends DragState>(dragRef: RefObject<T | null>, clearVisuals: (drag: T) => void) {
+  const drag = dragRef.current;
+  if (!drag) return;
+
+  dragRef.current = null;
+  if (drag.frameId !== null) cancelAnimationFrame(drag.frameId);
+  clearVisuals(drag);
+  if (drag.captureEl.hasPointerCapture(drag.pointerId)) {
+    drag.captureEl.releasePointerCapture(drag.pointerId);
+  }
+}
 
 // ── 小型图标渲染 ──
 function MiniIcon({ icon }: { icon: string }) {
@@ -141,7 +210,7 @@ function ZoneNameEditor({ name, onRename }: { name: string; onRename: (name: str
 function ToolbarEditorInner({ edit, presetItems = [], userPresetItems = [], nodeType }: ToolbarEditorProps) {
   const t = useT();
   const containerRef = useRef<HTMLDivElement>(null);
-  const dragRef = useRef<DragState | null>(null);
+  const dragRef = useRef<ButtonDragState | null>(null);
   const ghostElRef = useRef<HTMLDivElement | null>(null);
   const zoneGhostElRef = useRef<HTMLDivElement | null>(null);
   const { getViewport, screenToFlowPosition, setCenter, setViewport } = useReactFlow();
@@ -246,64 +315,36 @@ function ToolbarEditorInner({ edit, presetItems = [], userPresetItems = [], node
     setZoneDragOver((current) => (current === index ? current : index));
   }, []);
 
-  const positionZoneGhost = useCallback((clientX: number, clientY: number, drag: ZoneDragState) => {
-    const ghost = zoneGhostElRef.current;
-    if (!ghost) return;
-    ghost.style.setProperty('--toolbar-zone-drag-x', `${clientX - drag.offsetX}px`);
-    ghost.style.setProperty('--toolbar-zone-drag-y', `${clientY - drag.offsetY}px`);
-  }, []);
-
   const startZoneDragVisuals = useCallback((drag: ZoneDragState, clientX: number, clientY: number) => {
     drag.active = true;
     setZoneDragFrom(drag.fromIndex);
     containerRef.current?.classList.add('is-zone-dragging');
     document.body.classList.add('toolbar-edit-zone-dragging');
 
-    const ghost = drag.sourceEl.cloneNode(true) as HTMLDivElement;
-    ghost.classList.remove('is-zone-drag-from', 'is-zone-drag-over', 'is-zone-drag-over-end');
-    ghost.classList.add('toolbar-edit-zone-drag-ghost');
-    ghost.removeAttribute('data-zone-id');
-    ghost.querySelectorAll('[data-tooltip]').forEach((element) => element.removeAttribute('data-tooltip'));
-    ghost.setAttribute('aria-hidden', 'true');
-    ghost.style.width = `${drag.sourceEl.getBoundingClientRect().width}px`;
-    document.body.appendChild(ghost);
+    const ghost = appendDragGhost(drag.sourceEl, (clone) => {
+      clone.classList.remove('is-zone-drag-from', 'is-zone-drag-over', 'is-zone-drag-over-end');
+      clone.classList.add('toolbar-edit-zone-drag-ghost');
+      clone.removeAttribute('data-zone-id');
+    });
     zoneGhostElRef.current = ghost;
-    positionZoneGhost(clientX, clientY, drag);
-  }, [positionZoneGhost]);
+    positionDragGhost(ghost, '--toolbar-zone-drag', drag, clientX, clientY);
+  }, []);
 
   const resetZoneDrag = useCallback(() => {
-    const drag = zoneDragRef.current;
-    if (!drag) return;
-
-    zoneDragRef.current = null;
-    if (drag.frameId !== null) cancelAnimationFrame(drag.frameId);
-    containerRef.current?.classList.remove('is-zone-dragging');
-    document.body.classList.remove('toolbar-edit-zone-dragging');
-    zoneGhostElRef.current?.remove();
-    zoneGhostElRef.current = null;
-    setZoneDragFrom(null);
-    updateZoneDragOver(null);
-
-    if (drag.captureEl.hasPointerCapture(drag.pointerId)) {
-      drag.captureEl.releasePointerCapture(drag.pointerId);
-    }
+    resetDragSession(zoneDragRef, () => {
+      containerRef.current?.classList.remove('is-zone-dragging');
+      document.body.classList.remove('toolbar-edit-zone-dragging');
+      zoneGhostElRef.current?.remove();
+      zoneGhostElRef.current = null;
+      setZoneDragFrom(null);
+      updateZoneDragOver(null);
+    });
   }, [updateZoneDragOver]);
 
-  const scheduleZoneDragFrame = useCallback((clientX: number, clientY: number) => {
-    const drag = zoneDragRef.current;
-    if (!drag) return;
-    drag.lastX = clientX;
-    drag.lastY = clientY;
-    if (drag.frameId !== null) return;
-
-    drag.frameId = requestAnimationFrame(() => {
-      const current = zoneDragRef.current;
-      if (!current?.active) return;
-      current.frameId = null;
-      positionZoneGhost(current.lastX, current.lastY, current);
-      updateZoneDragOver(calcZoneTarget(current.lastY));
-    });
-  }, [calcZoneTarget, positionZoneGhost, updateZoneDragOver]);
+  const drawZoneDragFrame = useCallback((drag: ZoneDragState) => {
+    positionDragGhost(zoneGhostElRef.current, '--toolbar-zone-drag', drag, drag.lastX, drag.lastY);
+    updateZoneDragOver(calcZoneTarget(drag.lastY));
+  }, [calcZoneTarget, updateZoneDragOver]);
 
   const handleZoneDragStart = useCallback((e: React.PointerEvent, zoneIndex: number) => {
     if (!e.isPrimary || e.button !== 0) return;
@@ -317,36 +358,8 @@ function ToolbarEditorInner({ edit, presetItems = [], userPresetItems = [], node
       el.releasePointerCapture(e.pointerId);
       return;
     }
-    const rect = sourceEl.getBoundingClientRect();
-    zoneDragRef.current = {
-      fromIndex: zoneIndex,
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      lastX: e.clientX,
-      lastY: e.clientY,
-      offsetX: e.clientX - rect.left,
-      offsetY: e.clientY - rect.top,
-      active: false,
-      frameId: null,
-      sourceEl,
-      captureEl: el,
-    };
+    zoneDragRef.current = { ...createDragState(e, sourceEl, el), fromIndex: zoneIndex };
   }, []);
-
-  const handleZoneDragMove = useCallback((e: React.PointerEvent) => {
-    const drag = zoneDragRef.current;
-    if (!drag || e.pointerId !== drag.pointerId) return;
-    e.preventDefault();
-
-    if (!drag.active) {
-      const deltaX = e.clientX - drag.startX;
-      const deltaY = e.clientY - drag.startY;
-      if (deltaX * deltaX + deltaY * deltaY < DRAG_THRESHOLD_PX * DRAG_THRESHOLD_PX) return;
-      startZoneDragVisuals(drag, e.clientX, e.clientY);
-    }
-    scheduleZoneDragFrame(e.clientX, e.clientY);
-  }, [scheduleZoneDragFrame, startZoneDragVisuals]);
 
   const handleZoneDragEnd = useCallback((e: React.PointerEvent) => {
     const drag = zoneDragRef.current;
@@ -364,10 +377,6 @@ function ToolbarEditorInner({ edit, presetItems = [], userPresetItems = [], node
       setToolbarLayout(next);
     }
   }, [calcZoneTarget, edit.layout, resetZoneDrag, setToolbarLayout, zones]);
-
-  const handleZoneDragCancel = useCallback((e: React.PointerEvent) => {
-    if (zoneDragRef.current?.pointerId === e.pointerId) resetZoneDrag();
-  }, [resetZoneDrag]);
 
   // ── 快捷指令数据 ──
   const userPresets = useAppStore((s) => s.userPresets);
@@ -463,64 +472,36 @@ function ToolbarEditorInner({ edit, presetItems = [], userPresetItems = [], node
     });
   }, []);
 
-  const positionGhost = useCallback((clientX: number, clientY: number, drag: DragState) => {
-    const ghost = ghostElRef.current;
-    if (!ghost) return;
-    ghost.style.setProperty('--toolbar-drag-x', `${clientX - drag.offsetX}px`);
-    ghost.style.setProperty('--toolbar-drag-y', `${clientY - drag.offsetY}px`);
-  }, []);
-
-  const startDragVisuals = useCallback((drag: DragState, clientX: number, clientY: number) => {
+  const startDragVisuals = useCallback((drag: ButtonDragState, clientX: number, clientY: number) => {
     drag.active = true;
     drag.sourceEl.classList.add('is-dragging');
     containerRef.current?.classList.add('is-dragging');
     document.body.classList.add('toolbar-edit-dragging');
 
-    const ghost = drag.sourceEl.cloneNode(true) as HTMLDivElement;
-    ghost.classList.remove('is-dragging');
-    ghost.classList.add('toolbar-edit-drag-ghost');
-    ghost.removeAttribute('data-tooltip');
-    ghost.querySelectorAll('[data-tooltip]').forEach((element) => element.removeAttribute('data-tooltip'));
-    ghost.setAttribute('aria-hidden', 'true');
-    ghost.style.width = `${drag.sourceEl.getBoundingClientRect().width}px`;
-    document.body.appendChild(ghost);
+    const ghost = appendDragGhost(drag.sourceEl, (clone) => {
+      clone.classList.remove('is-dragging');
+      clone.classList.add('toolbar-edit-drag-ghost');
+      clone.removeAttribute('data-tooltip');
+    });
     ghostElRef.current = ghost;
-    positionGhost(clientX, clientY, drag);
-  }, [positionGhost]);
+    positionDragGhost(ghost, '--toolbar-drag', drag, clientX, clientY);
+  }, []);
 
   const resetDrag = useCallback(() => {
-    const drag = dragRef.current;
-    if (!drag) return;
-
-    dragRef.current = null;
-    if (drag.frameId !== null) cancelAnimationFrame(drag.frameId);
-    drag.sourceEl.classList.remove('is-dragging');
-    containerRef.current?.classList.remove('is-dragging');
-    document.body.classList.remove('toolbar-edit-dragging');
-    ghostElRef.current?.remove();
-    ghostElRef.current = null;
-    updateDragTarget(null);
-
-    if (drag.captureEl.hasPointerCapture(drag.pointerId)) {
-      drag.captureEl.releasePointerCapture(drag.pointerId);
-    }
+    resetDragSession(dragRef, (drag) => {
+      drag.sourceEl.classList.remove('is-dragging');
+      containerRef.current?.classList.remove('is-dragging');
+      document.body.classList.remove('toolbar-edit-dragging');
+      ghostElRef.current?.remove();
+      ghostElRef.current = null;
+      updateDragTarget(null);
+    });
   }, [updateDragTarget]);
 
-  const scheduleDragFrame = useCallback((clientX: number, clientY: number) => {
-    const drag = dragRef.current;
-    if (!drag) return;
-    drag.lastX = clientX;
-    drag.lastY = clientY;
-    if (drag.frameId !== null) return;
-
-    drag.frameId = requestAnimationFrame(() => {
-      const current = dragRef.current;
-      if (!current?.active) return;
-      current.frameId = null;
-      positionGhost(current.lastX, current.lastY, current);
-      updateDragTarget(calcTarget(current.lastX, current.lastY));
-    });
-  }, [calcTarget, positionGhost, updateDragTarget]);
+  const drawDragFrame = useCallback((drag: ButtonDragState) => {
+    positionDragGhost(ghostElRef.current, '--toolbar-drag', drag, drag.lastX, drag.lastY);
+    updateDragTarget(calcTarget(drag.lastX, drag.lastY));
+  }, [calcTarget, updateDragTarget]);
 
   // ── 拖拽开始 ──
   const handlePointerDown = useCallback((e: React.PointerEvent, zoneId: string, index: number) => {
@@ -532,38 +513,8 @@ function ToolbarEditorInner({ edit, presetItems = [], userPresetItems = [], node
     const el = e.currentTarget as HTMLElement;
     el.setPointerCapture(e.pointerId);
 
-    const rect = el.getBoundingClientRect();
-    dragRef.current = {
-      zoneId,
-      index,
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      lastX: e.clientX,
-      lastY: e.clientY,
-      offsetX: e.clientX - rect.left,
-      offsetY: e.clientY - rect.top,
-      active: false,
-      frameId: null,
-      sourceEl: el,
-      captureEl: el,
-    };
+    dragRef.current = { ...createDragState(e, el, el), zoneId, index };
   }, []);
-
-  // ── 拖拽移动 ──
-  const handlePointerMove = useCallback((e: React.PointerEvent) => {
-    const drag = dragRef.current;
-    if (!drag || e.pointerId !== drag.pointerId) return;
-    e.preventDefault();
-
-    if (!drag.active) {
-      const deltaX = e.clientX - drag.startX;
-      const deltaY = e.clientY - drag.startY;
-      if (deltaX * deltaX + deltaY * deltaY < DRAG_THRESHOLD_PX * DRAG_THRESHOLD_PX) return;
-      startDragVisuals(drag, e.clientX, e.clientY);
-    }
-    scheduleDragFrame(e.clientX, e.clientY);
-  }, [scheduleDragFrame, startDragVisuals]);
 
   // ── 拖拽结束 ──
   const handlePointerUp = useCallback((e: React.PointerEvent) => {
@@ -585,14 +536,10 @@ function ToolbarEditorInner({ edit, presetItems = [], userPresetItems = [], node
     resetDrag();
   }, [calcTarget, moveButtonAcross, resetDrag]);
 
-  const handlePointerCancel = useCallback((e: React.PointerEvent) => {
-    if (dragRef.current?.pointerId === e.pointerId) resetDrag();
-  }, [resetDrag]);
-
   const handleEditorPointerMove = useCallback((e: React.PointerEvent) => {
-    if (zoneDragRef.current) handleZoneDragMove(e);
-    else handlePointerMove(e);
-  }, [handlePointerMove, handleZoneDragMove]);
+    if (zoneDragRef.current) moveDrag(e, zoneDragRef, startZoneDragVisuals, drawZoneDragFrame);
+    else moveDrag(e, dragRef, startDragVisuals, drawDragFrame);
+  }, [drawDragFrame, drawZoneDragFrame, startDragVisuals, startZoneDragVisuals]);
 
   const handleEditorPointerUp = useCallback((e: React.PointerEvent) => {
     if (zoneDragRef.current) handleZoneDragEnd(e);
@@ -600,9 +547,13 @@ function ToolbarEditorInner({ edit, presetItems = [], userPresetItems = [], node
   }, [handlePointerUp, handleZoneDragEnd]);
 
   const handleEditorPointerCancel = useCallback((e: React.PointerEvent) => {
-    if (zoneDragRef.current) handleZoneDragCancel(e);
-    else handlePointerCancel(e);
-  }, [handlePointerCancel, handleZoneDragCancel]);
+    const zoneDrag = zoneDragRef.current;
+    if (zoneDrag) {
+      if (zoneDrag.pointerId === e.pointerId) resetZoneDrag();
+    } else if (dragRef.current?.pointerId === e.pointerId) {
+      resetDrag();
+    }
+  }, [resetDrag, resetZoneDrag]);
 
   // 组件卸载时兜底清理克隆浮层和全局拖拽样式
   useEffect(() => () => {

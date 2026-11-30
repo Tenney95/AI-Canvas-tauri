@@ -22,6 +22,7 @@ import { isEligibleCharacterReferenceNode, isEligibleCharacterVoiceNode } from '
 import { useT } from '../i18n';
 import { executeNodePluginTool, getAvailableNodePluginTools } from '../services/plugins/pluginRuntime';
 import type { AvailableNodePluginTool } from '../types/plugin';
+import type { NodeContextMenuProps } from '../components/canvas/NodeContextMenu';
 
 export interface NodeContextMenuState {
   visible: boolean;
@@ -566,49 +567,45 @@ export function useNodeContextMenu() {
     });
   }, [closeMenu, menu.nodeId, t]);
 
-  return {
-    menu,
+  const isGroupNode = !!menu.nodeId && nodes.some((node) => node.id === menu.nodeId && node.type === 'group');
+  const menuProps: NodeContextMenuProps = {
+    visible: menu.visible,
+    position: menu.position,
     menuRef,
-    openMenu,
-    closeMenu,
-    handleCopy,
-    handleCut,
-    handleCopyText,
-    handleCutText,
-    handleDuplicate,
-    handleRename,
-    showRename,
-    handleToggleLock,
-    isNodeLocked,
-    handleConvertImage,
-    showImageConversion,
+    onCopy: handleCopy,
+    onCut: handleCut,
+    hasTextSelection: menu.textSelection != null,
+    onCopyText: handleCopyText,
+    onCutText: handleCutText,
+    onDuplicate: handleDuplicate,
+    onRename: showRename ? handleRename : undefined,
+    onToggleLock: handleToggleLock,
+    isLocked: isNodeLocked,
+    onConvertImage: showImageConversion ? handleConvertImage : undefined,
     imageConversionLabel,
-    handleUngroup,
-    handleOpenGroupFolder,
-    handleDelete,
-    handleShowInFolder,
-    showInFolder,
-    handleCopyFilePath,
-    handleSaveAs,
-    showSaveAs,
-    cancelSaveAsDownload,
-    handleOpenInPS,
-    showOpenInPS,
-    handleEditVideo,
-    showEditVideo,
+    onAddToCharacter: showAddToCharacter ? handleAddToCharacter : undefined,
+    onUngroup: isGroupNode ? handleUngroup : undefined,
+    onOpenGroupFolder: isGroupNode ? handleOpenGroupFolder : undefined,
+    onDelete: handleDelete,
+    onShowInFolder: showInFolder ? handleShowInFolder : undefined,
+    onCopyFilePath: showInFolder ? handleCopyFilePath : undefined,
+    onSaveAs: showSaveAs ? handleSaveAs : undefined,
+    onOpenInPS: showOpenInPS ? handleOpenInPS : undefined,
+    onEditVideo: showEditVideo ? handleEditVideo : undefined,
     editVideoLabel,
-    handleOpenInJianying,
-    handleOpenInPremiere,
-    showOpenInVideoEditor,
-    handleCopyMedia,
-    showCopyMedia,
+    onOpenInJianying: showOpenInVideoEditor ? handleOpenInJianying : undefined,
+    onOpenInPremiere: showOpenInVideoEditor ? handleOpenInPremiere : undefined,
+    onCopyMedia: showCopyMedia ? handleCopyMedia : undefined,
     copyMediaLabel,
-    characterCaptureNodeId,
-    handleAddToCharacter,
-    closeCharacterCapture,
-    showAddToCharacter,
     pluginTools,
-    handlePluginTool,
+    onPluginTool: handlePluginTool,
+  };
+  return {
+    menuProps,
+    openMenu,
+    cancelSaveAsDownload,
+    characterCaptureNodeId,
+    closeCharacterCapture,
     pendingPluginTool,
     closePluginToolDialog,
   };

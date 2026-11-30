@@ -66,7 +66,7 @@ export {
 } from './indexedDb/outputHistoryRepository';
 import { withLegacyProjectWrite } from './indexedDb/legacyProjectWriteGuard';
 import { isProjectSnapshotDataUrl } from './projectSnapshotValidation';
-import type { ChatConversationRecord, ChatMessageRecord } from './indexedDb/chatConversationRepository';
+import type { ChatMessageRecord } from './indexedDb/chatConversationRepository';
 
 const LAST_ACTIVE_PROJECT_KEY = 'last-active-project';
 const RECENT_ASSET_USAGE_KEY = 'recent-asset-usage';
@@ -1082,60 +1082,6 @@ export async function getConversationMessages(
     countReq.onerror = () => reject(countReq.error);
     tx.oncomplete = () => resolve({ messages, total });
     tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('会话消息读取失败'));
-  });
-}
-
-/** 导出时批量读取项目聊天；保持原读取范围，归档关系与正文校验仍由后续流程负责。 */
-export async function getProjectChatForExport(
-  projectId: string,
-  maxMessagesPerConversation: number,
-): Promise<{ conversations: ChatConversationRecord[]; messages: ChatMessageRecord[]; memories: ProjectMemoryRecord[] }> {
-  if (!Number.isInteger(maxMessagesPerConversation) || maxMessagesPerConversation <= 0
-    || maxMessagesPerConversation >= 0xffff_ffff) {
-    throw new Error('会话消息归档上限无效');
-  }
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_CHAT_CONVERSATIONS, STORE_CHAT_MESSAGES, STORE_PROJECT_MEMORIES], 'readonly');
-    const range = IDBKeyRange.bound([projectId, 0], [projectId, Infinity]);
-    let conversations: ChatConversationRecord[] = [];
-    let messageGroups: ChatMessageRecord[][] = [];
-    let memories: ProjectMemoryRecord[] = [];
-    let failure: unknown;
-    const abort = (error: unknown) => {
-      failure ??= error;
-      tx.abort();
-    };
-    const conversationRequest = tx.objectStore(STORE_CHAT_CONVERSATIONS).index('projectId_updatedAt').getAll(range);
-    conversationRequest.onsuccess = () => {
-      try {
-        conversations = (conversationRequest.result as ChatConversationRecord[]).filter((conversation) => !conversation.deletedAt);
-        messageGroups = new Array(conversations.length);
-        const messages = tx.objectStore(STORE_CHAT_MESSAGES).index('conversationId_sequence');
-        conversations.forEach((conversation, index) => {
-          const request = messages.getAll(
-            IDBKeyRange.bound([conversation.id, 0], [conversation.id, Infinity]),
-            maxMessagesPerConversation + 1,
-          );
-          request.onsuccess = () => {
-            try {
-              const records = request.result as ChatMessageRecord[];
-              if (records.length > maxMessagesPerConversation) {
-                abort(new Error('会话消息超过当前归档上限，请先拆分会话后重新导出'));
-                return;
-              }
-              // 保留旧 prev 游标再稳定按 sequence 排序时，同序号主键倒序的行为。
-              messageGroups[index] = records.reverse().sort((left, right) => left.sequence - right.sequence);
-            } catch (error) { abort(error); }
-          };
-        });
-      } catch (error) { abort(error); }
-    };
-    const memoryRequest = tx.objectStore(STORE_PROJECT_MEMORIES).index('projectId_updatedAt').getAll(range);
-    memoryRequest.onsuccess = () => { memories = memoryRequest.result as ProjectMemoryRecord[]; };
-    tx.oncomplete = () => resolve({ conversations, messages: messageGroups.flat(), memories });
-    tx.onerror = () => { failure ??= tx.error; };
-    tx.onabort = () => reject(failure ?? tx.error ?? new Error('项目聊天归档读取失败'));
   });
 }
 

@@ -128,6 +128,22 @@ describe('旧项目领域只读投影', () => {
     }
   });
 
+  it.each([
+    { caseName: '多层父链', code: 'nested_parent', related: [row('grandparent'), row('parent', { parentId: 'grandparent' }),
+      row('child', { parentId: 'parent' }), row('sibling', { parentId: 'grandparent' })] },
+    { caseName: '环及后代', code: 'nested_parent', related: [row('a', { parentId: 'b' }), row('b', { parentId: 'a' }),
+      row('child', { parentId: 'a' })] },
+    { caseName: '缺失归属项目的兄弟记录和后代', code: 'missing_owner', related: [row('orphan-a', { parentId: 'missing-owner' }),
+      row('orphan-b', { parentId: 'missing-owner' }), row('descendant', { parentId: 'orphan-a' })] },
+  ])('隔离$caseName，保留原记录和无关健康项目', ({ code, related }) => {
+    const records = [...related, row('unrelated')];
+    const result = projectLegacyRecords(records);
+    expect(result.sourceRecords).toEqual(records);
+    expect(result.quarantinedRecordIds).toEqual(related.map(({ id }) => id).sort());
+    expect(result.projects.map(({ project }) => project.id)).toEqual(['unrelated']);
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code, severity: 'blocking' }));
+  });
+
   it('重跑相同源产生相同映射，不提升epoch或新发ID', () => {
     const records = [row('S', { exchangeEpoch: 4 }), row('E', { parentId: 'S', exchangeEpoch: 7, episodeNo: 1 })];
     expect(projectLegacyRecords(records)).toEqual(projectLegacyRecords(records));

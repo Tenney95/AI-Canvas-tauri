@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEmptyStoryGraph } from '../../src/services/storyGraphService';
 import type { ProjectImportCommit } from '../../src/services/indexedDb/projectImportRepository';
 import type { LegacyArchiveExportOperation } from '../../src/services/indexedDb/projectArchiveOperationRepository';
+import type { LegacyProjectArchiveCapture } from '../../src/services/indexedDb/projectArchiveRepository';
 import { registerEpisodeEditorSession, settleEpisodeEditorSessions } from '../../src/services/episodeEditorSessionService';
 
 const mocks = vi.hoisted(() => ({
@@ -13,10 +14,8 @@ const mocks = vi.hoisted(() => ({
   open: vi.fn(),
   save: vi.fn(),
   getAllProjects: vi.fn(),
-  getProjectById: vi.fn(),
   deleteProjectFromDb: vi.fn(),
   saveProject: vi.fn(),
-  getProjectChatForExport: vi.fn(),
   putChatConversation: vi.fn(),
   putChatMessage: vi.fn(),
   putProjectMemory: vi.fn(),
@@ -35,7 +34,7 @@ const mocks = vi.hoisted(() => ({
   getProjectDataDir: vi.fn(),
   serializeEntries: vi.fn(),
   legacyWriteGuard: vi.fn(),
-  captureArchive: vi.fn(),
+  captureArchive: vi.fn<(projectId: string) => Promise<LegacyProjectArchiveCapture>>(),
   assertCaptureCurrent: vi.fn(),
   commitImport: vi.fn(),
   beginImport: vi.fn(),
@@ -95,9 +94,7 @@ vi.mock('../../src/services/projectImportService', () => ({
 }));
 vi.mock('../../src/services/indexedDbService', () => ({
   getAllProjects: mocks.getAllProjects,
-  getProjectById: mocks.getProjectById,
   deleteProjectFromDb: mocks.deleteProjectFromDb,
-  getProjectChatForExport: mocks.getProjectChatForExport,
   putChatConversation: mocks.putChatConversation,
   putChatMessage: mocks.putChatMessage,
   putProjectMemory: mocks.putProjectMemory,
@@ -146,7 +143,7 @@ const SERIES_RECORD = {
   ...PROJECT_RECORD,
   nodes: [],
   series: { script: '全剧剧本' },
-  dramaAssets: { version: 2, characters: [], scenes: [], props: [] },
+  dramaAssets: { version: 2 as const, characters: [], scenes: [], props: [] },
 };
 
 const EPISODE_RECORD = {
@@ -168,6 +165,11 @@ const EPISODE_RECORD = {
 };
 
 const EMPTY_CHAT = { conversations: [], messages: [], memories: [] };
+
+function capturedArchive(records: LegacyProjectArchiveCapture['records'], chat: unknown[] = []): LegacyProjectArchiveCapture {
+  return { records, chat: records.map((_, index) => readArchiveChat(chat[index] ?? EMPTY_CHAT) ?? EMPTY_CHAT), state: null, graph: [] };
+}
+
 function mockNativePublication(counts: { assetCount: number; assetBytes: number; archiveBytes: number }) {
   mocks.invoke.mockImplementation(async (command: string, args: { operationId?: string }) => {
     if (command === 'inspect_project_archive_assets') return [];
@@ -261,7 +263,7 @@ describe('projectTransferService', () => {
     ));
     mocks.deleteProjectFromDb.mockResolvedValue(undefined);
     mocks.deleteProjectDataDir.mockResolvedValue(undefined);
-    mocks.getProjectChatForExport.mockResolvedValue(EMPTY_CHAT);
+    mocks.captureArchive.mockResolvedValue(capturedArchive([PROJECT_RECORD]));
     mocks.ensureProjectDataDir.mockResolvedValue('/data/导入中-abc');
     mocks.renameProjectDataDir.mockImplementation(async (_id: string, oldFolder: string, dataFolder: string) => ({
       oldDir: `/data/${oldFolder}`,
@@ -280,25 +282,6 @@ describe('projectTransferService', () => {
     mocks.remove.mockResolvedValue(undefined);
     mocks.exists.mockResolvedValue(false);
     mocks.getProjectDataDir.mockResolvedValue('/data/导入中-abc');
-    mocks.captureArchive.mockImplementation(async (requestedId: string) => {
-      const summaries = await mocks.getAllProjects();
-      const requested = summaries.find((record: { id: string }) => record.id === requestedId);
-      const ownerId = requested?.parentId ?? requestedId;
-      const owner = await mocks.getProjectById(ownerId);
-      if (!owner) throw new Error('项目记录不可读取');
-      const children = summaries.filter((record: { parentId?: string }) => record.parentId === ownerId)
-        .sort((left: { episodeNo?: number }, right: { episodeNo?: number }) => (left.episodeNo ?? 0) - (right.episodeNo ?? 0));
-      const records = [owner];
-      for (const summary of children) {
-        const child = await mocks.getProjectById(summary.id);
-        if (!child) throw new Error('分集记录不可读取');
-        records.push(child);
-      }
-      const chat = [];
-      for (const record of records) chat.push(readArchiveChat(await mocks.getProjectChatForExport(record.id, 100_000)));
-      return { records, chat, state: { headRevisionId: 'export-head', lineageId: 'export-lineage', rootProjectId: 'export-root', identities: [] },
-        graph: [{ revisionId: 'export-head', snapshot: { lineageId: 'export-lineage', rootProjectId: 'export-root', entities: [] } }] };
-    });
     const imports = new Map<string, { phase: string; prepared?: unknown }>();
     mocks.beginImport.mockImplementation(async (id: string) => { imports.set(id, { phase: 'prepared' }); });
     mocks.advanceImport.mockImplementation(async (id: string, phase: string) => { imports.set(id, { ...imports.get(id), phase }); });
@@ -342,15 +325,14 @@ describe('projectTransferService', () => {
   });
 
   it('packs the project record, chat payload and asset directory', async () => {
-    mocks.getProjectById.mockResolvedValue(PROJECT_RECORD);
-    mocks.getProjectChatForExport.mockResolvedValue({
+    mocks.captureArchive.mockResolvedValue(capturedArchive([PROJECT_RECORD], [{
       conversations: [{ id: 'conv-1', projectId: PROJECT_RECORD.id, title: '导出讨论' }],
       messages: [
-        { id: 'm1', conversationId: 'conv-1', sequence: 1, content: '第一条', agentTaskId: 'private-task' },
-        { id: 'm2', conversationId: 'conv-1', sequence: 2, content: '第二条' },
+        { id: 'm1', projectId: PROJECT_RECORD.id, conversationId: 'conv-1', sequence: 1, content: '第一条', agentTaskId: 'private-task' },
+        { id: 'm2', projectId: PROJECT_RECORD.id, conversationId: 'conv-1', sequence: 2, content: '第二条' },
       ],
       memories: [{ id: 'mem-1', projectId: PROJECT_RECORD.id, content: '项目记忆' }],
-    });
+    }]));
     mocks.ensureProjectDataDir.mockResolvedValue('/data/分镜项目-source12');
     mocks.save.mockResolvedValue('/out/分镜项目.aicanvas');
     mockNativePublication({ assetCount: 3, assetBytes: 10, archiveBytes: 8 });
@@ -361,7 +343,6 @@ describe('projectTransferService', () => {
     expect(mocks.captureArchive).toHaveBeenCalledExactlyOnceWith(PROJECT_RECORD.id);
     expect(mocks.saveCheckpoint).toHaveBeenCalledOnce();
     expect(mocks.advanceExport.mock.calls.map((call) => call[2])).toEqual(['packing', 'published', 'registered']);
-    expect(mocks.getProjectChatForExport).toHaveBeenCalledExactlyOnceWith(PROJECT_RECORD.id, 100_000);
     const [command, args] = mocks.invoke.mock.calls.find(([name]) => name === 'pack_project_archive')!;
     expect(command).toBe('pack_project_archive');
     expect(args.assetsDir).toBe('/data/分镜项目-source12');
@@ -371,7 +352,7 @@ describe('projectTransferService', () => {
     expect(entries.map((entry) => entry.path)).toEqual(['manifest.json', 'project.json', 'chat.json', 'exchange.json', 'exchange-state.json']);
     expect(JSON.parse(entries[0].content)).toMatchObject({ formatVersion: 3, episodeCount: 0 });
     const chat = JSON.parse(entries[2].content);
-    // 批读服务提供的升序消息经过既有可移植边界后保持顺序。
+    // 打包沿用归档捕获返回的消息顺序。
     expect(chat.messages.map((message: { id: string }) => message.id)).toEqual(['m1', 'm2']);
     expect(chat.messages[0].content).toBe('第一条');
     expect(chat.messages[0]).not.toHaveProperty('agentTaskId');
@@ -380,20 +361,16 @@ describe('projectTransferService', () => {
   });
 
   it('does not pack anything when the save dialog is cancelled', async () => {
-    mocks.getProjectById.mockResolvedValue(PROJECT_RECORD);
     mocks.save.mockResolvedValue(null);
 
     await expect(exportProjectArchive('source-project')).resolves.toBeNull();
     expect(mocks.invoke).not.toHaveBeenCalled();
-    expect(mocks.getProjectById).not.toHaveBeenCalled();
     expect(mocks.serializeEntries).not.toHaveBeenCalled();
-    expect(mocks.getProjectChatForExport).not.toHaveBeenCalled();
     expect(mocks.captureArchive).not.toHaveBeenCalled();
     expect(mocks.saveCheckpoint).not.toHaveBeenCalled();
   });
 
   it('原生发布缺少原操作回执时不提前推进协作版本', async () => {
-    mocks.getProjectById.mockResolvedValue(PROJECT_RECORD);
     mocks.save.mockResolvedValue('/out/unconfirmed.aicanvas');
     mocks.invoke.mockImplementation(async (command: string) => command === 'inspect_project_archive_assets'
       ? [] : { assetCount: 0, assetBytes: 0, archiveBytes: 8 });
@@ -407,8 +384,8 @@ describe('projectTransferService', () => {
     const latest = { ...PROJECT_RECORD, name: '确认时的新名称', updatedAt: 400,
       nodes: [{ id: 'latest-node', data: { output: '保存后的最新正文' } }] };
     mocks.save.mockImplementation(async () => {
-      expect(mocks.getProjectById).not.toHaveBeenCalled();
-      mocks.getProjectById.mockResolvedValue(latest);
+      expect(mocks.captureArchive).not.toHaveBeenCalled();
+      mocks.captureArchive.mockResolvedValue(capturedArchive([latest]));
       return '/out/latest.aicanvas';
     });
     mockNativePublication({ assetCount: 0, assetBytes: 0, archiveBytes: 8 });
@@ -416,13 +393,12 @@ describe('projectTransferService', () => {
     await exportProjectArchive(PROJECT_RECORD.id);
 
     expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: `${PROJECT_RECORD.name}.aicanvas` }));
-    expect(mocks.getProjectById).toHaveBeenCalledExactlyOnceWith(PROJECT_RECORD.id);
+    expect(mocks.captureArchive).toHaveBeenCalledExactlyOnceWith(PROJECT_RECORD.id);
     const entries = mocks.invoke.mock.calls.find(([name]) => name === 'pack_project_archive')![1].entries as Array<{ path: string; content: string }>;
     expect(JSON.parse(entries.find((entry) => entry.path === 'project.json')!.content)).toEqual(latest);
   });
 
   it('does not invoke native packing or write project records when background serialization fails', async () => {
-    mocks.getProjectById.mockResolvedValue(PROJECT_RECORD);
     mocks.save.mockResolvedValue('/out/project.aicanvas');
     mocks.serializeEntries.mockRejectedValue(new Error('项目导出整理超时，请重试'));
 
@@ -434,17 +410,16 @@ describe('projectTransferService', () => {
   });
 
   it.each([
-    '会话消息超过当前归档上限，请先拆分会话后重新导出',
-    '对话与项目记忆读取失败',
-  ])('stops export before serialization or native IO when the batch chat reader rejects: %s', async (message) => {
+    '会话消息超过归档上限，未截断导出',
+    '会话消息归属异常，未导出',
+  ])('stops export before serialization or native IO when archive capture rejects: %s', async (message) => {
     const failure = new Error(message);
-    mocks.getProjectById.mockResolvedValue(PROJECT_RECORD);
-    mocks.getProjectChatForExport.mockRejectedValue(failure);
+    mocks.captureArchive.mockRejectedValue(failure);
     mocks.save.mockResolvedValue('/out/project.aicanvas');
 
     await expect(exportProjectArchive(PROJECT_RECORD.id)).rejects.toBe(failure);
 
-    expect(mocks.getProjectChatForExport).toHaveBeenCalledExactlyOnceWith(PROJECT_RECORD.id, 100_000);
+    expect(mocks.captureArchive).toHaveBeenCalledExactlyOnceWith(PROJECT_RECORD.id);
     expect(mocks.serializeEntries).not.toHaveBeenCalled();
     expect(mocks.ensureProjectDataDir).not.toHaveBeenCalled();
     expect(mocks.invoke).not.toHaveBeenCalled();
@@ -452,22 +427,16 @@ describe('projectTransferService', () => {
     expect(mocks.remove).not.toHaveBeenCalled();
   });
 
-  it('stops a series export when an episode batch chat read fails', async () => {
+  it('stops a series export when capture of an episode conversation fails', async () => {
     const failure = new Error('分集对话读取失败');
     const records = [SERIES_RECORD, EPISODE_RECORD];
     mocks.getAllProjects.mockResolvedValue(records);
-    mocks.getProjectById.mockImplementation(async (id: string) => records.find((record) => record.id === id));
-    mocks.getProjectChatForExport.mockImplementation(async (id: string) => {
-      if (id === EPISODE_RECORD.id) throw failure;
-      return EMPTY_CHAT;
-    });
+    mocks.captureArchive.mockRejectedValue(failure);
     mocks.save.mockResolvedValue('/out/整部剧.aicanvas');
 
     await expect(exportProjectArchive(SERIES_RECORD.id)).rejects.toBe(failure);
 
-    expect(mocks.getProjectChatForExport.mock.calls).toEqual([
-      [SERIES_RECORD.id, 100_000], [EPISODE_RECORD.id, 100_000],
-    ]);
+    expect(mocks.captureArchive).toHaveBeenCalledExactlyOnceWith(SERIES_RECORD.id);
     expect(mocks.serializeEntries).not.toHaveBeenCalled();
     expect(mocks.invoke).not.toHaveBeenCalled();
     expect(mocks.saveProject).not.toHaveBeenCalled();
@@ -475,7 +444,6 @@ describe('projectTransferService', () => {
 
   it('preserves the native packing error without writing project records', async () => {
     const failure = new Error('磁盘已满');
-    mocks.getProjectById.mockResolvedValue(PROJECT_RECORD);
     mocks.save.mockResolvedValue('/out/project.aicanvas');
     mocks.invoke.mockImplementation(async (command: string) => {
       if (command === 'inspect_project_archive_assets') return [];
@@ -485,7 +453,7 @@ describe('projectTransferService', () => {
 
     await expect(exportProjectArchive(PROJECT_RECORD.id)).rejects.toBe(failure);
 
-    expect(mocks.getProjectChatForExport).toHaveBeenCalledExactlyOnceWith(PROJECT_RECORD.id, 100_000);
+    expect(mocks.captureArchive).toHaveBeenCalledExactlyOnceWith(PROJECT_RECORD.id);
     expect(mocks.serializeEntries).toHaveBeenCalledOnce();
     expect(mocks.invoke).toHaveBeenCalledWith('pack_project_archive', expect.objectContaining({ outputPath: '/out/project.aicanvas' }));
     expect(mocks.saveProject).not.toHaveBeenCalled();
@@ -497,7 +465,7 @@ describe('projectTransferService', () => {
     const unrelated = { ...EPISODE_RECORD, id: 'other-episode', parentId: 'other-series' };
     const records = [SERIES_RECORD, second, unrelated, EPISODE_RECORD];
     mocks.getAllProjects.mockResolvedValue(records);
-    mocks.getProjectById.mockImplementation(async (id: string) => records.find((record) => record.id === id));
+    mocks.captureArchive.mockResolvedValue(capturedArchive([SERIES_RECORD, EPISODE_RECORD, second]));
     mocks.save.mockResolvedValue('/out/整部剧.aicanvas');
     mockNativePublication({ assetCount: 1, assetBytes: 12, archiveBytes: 8 });
 
@@ -511,15 +479,13 @@ describe('projectTransferService', () => {
     expect(JSON.parse(texts['manifest.json'])).toMatchObject({ formatVersion: 3, episodeCount: 2 });
     expect(JSON.parse(texts['episodes.json']).map((episode: { project: { id: string } }) => episode.project.id))
       .toEqual(['episode-1', 'episode-2']);
-    expect(mocks.getProjectChatForExport.mock.calls).toEqual([
-      [SERIES_RECORD.id, 100_000], ['episode-1', 100_000], ['episode-2', 100_000],
-    ]);
+    expect(mocks.captureArchive).toHaveBeenCalledExactlyOnceWith(EPISODE_RECORD.id);
   });
 
   it('分集第二素材根非空时拒绝有损 v3 导出且不推进协作版本', async () => {
     const records = [SERIES_RECORD, EPISODE_RECORD];
     mocks.getAllProjects.mockResolvedValue(records);
-    mocks.getProjectById.mockImplementation(async (id: string) => records.find((record) => record.id === id));
+    mocks.captureArchive.mockResolvedValue(capturedArchive(records));
     mocks.save.mockResolvedValue('/out/multiple-roots.aicanvas');
     mocks.getProjectDataDir.mockResolvedValue('/data/episode-only');
     mocks.exists.mockResolvedValue(true);
@@ -538,7 +504,7 @@ describe('projectTransferService', () => {
   it('其他分集工作台的受保护脏稿阻止整部剧外发，不读取或发布旧稿', async () => {
     const records = [SERIES_RECORD, EPISODE_RECORD];
     mocks.getAllProjects.mockResolvedValue(records);
-    mocks.getProjectById.mockImplementation(async (id: string) => records.find((record) => record.id === id));
+    mocks.captureArchive.mockResolvedValue(capturedArchive(records));
     mocks.save.mockResolvedValue('/out/dirty-workbench.aicanvas');
     let dirty = true;
     const unregister = registerEpisodeEditorSession(EPISODE_RECORD.id, () => ({ dirty, saving: false }));
@@ -550,19 +516,18 @@ describe('projectTransferService', () => {
     } finally { dirty = false; unregister(); settleEpisodeEditorSessions(EPISODE_RECORD.id); }
   });
 
-  it.each(['分集读取', '对话读取', '素材目录'])('fails export instead of silently omitting unavailable %s', async (stage) => {
-    mocks.getProjectById.mockResolvedValue(SERIES_RECORD);
+  it.each(['分集读取', '素材目录'])('fails export instead of silently omitting unavailable %s', async (stage) => {
+    const records = [SERIES_RECORD, EPISODE_RECORD];
+    mocks.getAllProjects.mockResolvedValue(records);
     mocks.save.mockResolvedValue('/out/整部剧.aicanvas');
     if (stage === '分集读取') {
-      mocks.getAllProjects.mockResolvedValue([SERIES_RECORD, EPISODE_RECORD]);
-      mocks.getProjectById.mockImplementation(async (id: string) => id === SERIES_RECORD.id ? SERIES_RECORD : undefined);
-    } else if (stage === '对话读取') {
-      mocks.getProjectChatForExport.mockRejectedValue(new Error('对话读取失败'));
+      mocks.captureArchive.mockRejectedValue(new Error('分集记录不可读取'));
     } else {
+      mocks.captureArchive.mockResolvedValue(capturedArchive(records));
       mocks.ensureProjectDataDir.mockRejectedValue(new Error('素材目录不可访问'));
     }
 
-    await expect(exportProjectArchive(SERIES_RECORD.id)).rejects.toThrow();
+    await expect(exportProjectArchive(SERIES_RECORD.id)).rejects.toThrow(stage === '分集读取' ? '分集记录不可读取' : '素材目录不可访问');
     expect(mocks.invoke).not.toHaveBeenCalled();
   });
 
@@ -621,10 +586,9 @@ describe('projectTransferService', () => {
 
   it('round trips a series with episode canvases, scripts, settings and correctly bound conversations', async () => {
     const second = { ...EPISODE_RECORD, id: 'episode-2', name: '第 2 集', episodeNo: 2 };
-    const records = [SERIES_RECORD, second, EPISODE_RECORD];
+    const records = [SERIES_RECORD, EPISODE_RECORD, second];
     mocks.getAllProjects.mockResolvedValue(records);
-    mocks.getProjectById.mockImplementation(async (id: string) => records.find((record) => record.id === id));
-    mocks.getProjectChatForExport.mockImplementation(async (projectId: string) => ({
+    const chat = records.map(({ id: projectId }) => ({
       conversations: [{ id: `conv-${projectId}`, projectId, title: projectId, messageCount: 1,
         ...(projectId === SERIES_RECORD.id ? { workbenchTarget: { seriesId: SERIES_RECORD.id, episodeId: EPISODE_RECORD.id } } : {}) }],
       messages: [{ id: `msg-conv-${projectId}`, projectId, conversationId: `conv-${projectId}`,
@@ -635,6 +599,7 @@ describe('projectTransferService', () => {
         createdAt: 1, updatedAt: 1,
       }] : [],
     }));
+    mocks.captureArchive.mockResolvedValue(capturedArchive(records, chat));
     mocks.save.mockResolvedValue('/out/整部剧.aicanvas');
     mocks.open.mockResolvedValue('/out/整部剧.aicanvas');
     mockArchiveRoundTrip(['分集/a.png']);
@@ -647,9 +612,7 @@ describe('projectTransferService', () => {
     expect(result.warnings).toEqual([]);
     expect(result.missingAssetCount).toBe(0);
     expect(result.conversationCount).toBe(3);
-    expect(mocks.getProjectChatForExport.mock.calls).toEqual([
-      [SERIES_RECORD.id, 100_000], [EPISODE_RECORD.id, 100_000], [second.id, 100_000],
-    ]);
+    expect(mocks.captureArchive).toHaveBeenCalledExactlyOnceWith(SERIES_RECORD.id);
     expect(mocks.saveProject).toHaveBeenCalledTimes(3);
     const [root, first, next] = mocks.saveProject.mock.calls.map(([record]) => record);
     expect(root.nodes).toEqual([]);
@@ -1039,10 +1002,7 @@ describe('projectTransferService', () => {
       parentId: 'source-project',
       episodeNo: 1,
     };
-    mocks.getProjectById.mockImplementation(async (id: string) => (
-      id === 'episode-1' ? EPISODE : PROJECT_RECORD
-    ));
-    mocks.getAllProjects.mockResolvedValue([PROJECT_RECORD, EPISODE]);
+    mocks.captureArchive.mockResolvedValue(capturedArchive([PROJECT_RECORD, EPISODE]));
     mockArchiveRoundTrip(['镜头1/a.png']);
 
     const result = await duplicateProjectArchive('source-project', '分镜项目 副本');
@@ -1071,7 +1031,6 @@ describe('projectTransferService', () => {
   });
 
   it('removes the temp archive when packing fails', async () => {
-    mocks.getProjectById.mockResolvedValue(PROJECT_RECORD);
     mocks.invoke.mockImplementation(async (command: string) => {
       if (command === 'inspect_project_archive_assets') return [];
       if (command === 'pack_project_archive') throw new Error('磁盘已满');

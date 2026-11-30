@@ -145,7 +145,7 @@ function PluginToolsSubmenu({ tools, onSelect }: {
   );
 }
 
-interface NodeContextMenuProps {
+export interface NodeContextMenuProps {
   visible: boolean;
   position: { x: number; y: number };
   menuRef: React.RefObject<HTMLDivElement | null>;

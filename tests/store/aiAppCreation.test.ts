@@ -179,8 +179,8 @@ describe('AI 应用复制与恢复', () => {
     menu.openMenu({ preventDefault() {}, stopPropagation() {}, clientX: 0, clientY: 0 } as React.MouseEvent, app);
     driver.stateIndex = 0;
     menu = useNodeContextMenu();
-    menu.handleCut();
-    menu.handleDuplicate();
+    menu.menuProps.onCut();
+    menu.menuProps.onDuplicate();
     expect(state().deleteNode).not.toHaveBeenCalled();
     expect(state().pasteNodes).not.toHaveBeenCalled();
     expect(state().nodes).toEqual([app]);
@@ -194,7 +194,7 @@ describe('AI 应用复制与恢复', () => {
     const target = nodes.find((item) => item.id === targetId)!;
     useNodeContextMenu().openMenu({ preventDefault() {}, stopPropagation() {}, clientX: 0, clientY: 0 } as React.MouseEvent, target);
     driver.stateIndex = 0;
-    useNodeContextMenu().handleDelete();
+    useNodeContextMenu().menuProps.onDelete();
     await Promise.resolve();
     expect(state().nodes.map(({ id }) => id)).toEqual(targetId === 'app' ? ['other'] : ['app', 'selected']);
     expect(state().history).toHaveLength(1);

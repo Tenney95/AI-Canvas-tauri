@@ -300,6 +300,46 @@ export function markMediaTaskDeliveryPending(task: PendingTask, signal?: AbortSi
   }
 }
 
+type SingleMediaRecovery = {
+  signal: AbortSignal;
+  isCurrent: () => boolean;
+  deliver: (url: string) => Promise<void>;
+};
+
+async function resumeSingleMediaResult(
+  task: PendingTask,
+  parentSignal: AbortSignal | undefined,
+  recover: (recovery: SingleMediaRecovery) => Promise<void>,
+  { nativePrivateResult, onError }: { nativePrivateResult?: boolean; onError?: (error: unknown, signal: AbortSignal) => Promise<void> } = {},
+): Promise<void> {
+  const { nodeId } = task;
+  const node = useAppStore.getState().nodes.find((item) => item.id === nodeId);
+  const label = (node?.data as BaseNodeData | undefined)?.label || '';
+  const signal = registerNodePolling(nodeId, parentSignal);
+  const query = guardVideoTaskQuery(task, signal);
+
+  const deliver = async (url: string) => {
+    const urls = [url];
+    // 拿到成品时先记回执，再等待下载或回填。
+    markMediaTaskDeliveryPending(task, signal, nativePrivateResult ? undefined : urls);
+    if (await deliverMediaMessageResult(task, urls, signal)) return;
+    const access = nativePrivateResult ? undefined : task.mediaDownloadAccess;
+    await applyNodeResult(nodeId, url, label, query.isCurrent, undefined, task.videoGeneration, access, signal);
+    signal.throwIfAborted();
+    completeMediaNodeTask(receiptForTask(task));
+  };
+
+  try {
+    await recover({ signal, isCurrent: query.isCurrent, deliver });
+  } catch (error) {
+    if (onError) await onError(error, signal);
+    else await handleResumeError(task, error, signal);
+  } finally {
+    cleanupNodePolling(nodeId, signal);
+    query.complete();
+  }
+}
+
 // ═══════════════════════════════════════════
 // 各供应商恢复逻辑
 // ═══════════════════════════════════════════
@@ -526,56 +566,25 @@ async function resumeApimartFlowMusic(task: PendingTask, parentSignal?: AbortSig
 
 /* ── 即梦 ── */
 
-async function resumeDreamina(task: PendingTask, parentSignal?: AbortSignal): Promise<void> {
-  const { nodeId, taskId } = task;
-  const node = useAppStore.getState().nodes.find((n) => n.id === nodeId);
-  const label = (node?.data as BaseNodeData | undefined)?.label || '';
-
-  const signal = registerNodePolling(nodeId, parentSignal);
-  const query = guardVideoTaskQuery(task, signal);
-
-  try {
-    const [url] = await queryDreaminaResult(taskId, { signal, firstOnly: true });
-    markMediaTaskDeliveryPending(task, signal, [url]);
-    if (await deliverMediaMessageResult(task, [url], signal)) return;
-    await applyNodeResult(nodeId, url, label, query.isCurrent, undefined, task.videoGeneration, task.mediaDownloadAccess, signal);
-    signal.throwIfAborted();
-    completeMediaNodeTask(receiptForTask(task));
-  } catch (err) {
-    await handleResumeError(task, err, signal);
-  } finally {
-    cleanupNodePolling(nodeId, signal);
-    query.complete();
-  }
+function resumeDreamina(task: PendingTask, parentSignal?: AbortSignal): Promise<void> {
+  return resumeSingleMediaResult(task, parentSignal, async ({ signal, deliver }) => {
+    const [url] = await queryDreaminaResult(task.taskId, { signal, firstOnly: true });
+    return deliver(url);
+  });
 }
 
 /* ── Muse ── */
 
-async function resumeMuse(task: PendingTask, parentSignal?: AbortSignal): Promise<void> {
-  const { nodeId, taskId } = task;
-  const node = useAppStore.getState().nodes.find((item) => item.id === nodeId);
-  const label = (node?.data as BaseNodeData | undefined)?.label || '';
-  const signal = registerNodePolling(nodeId, parentSignal);
-  const query = guardVideoTaskQuery(task, signal);
-  try {
-    if (!query.isCurrent()) throw new CanvasResultStaleError();
+function resumeMuse(task: PendingTask, parentSignal?: AbortSignal): Promise<void> {
+  return resumeSingleMediaResult(task, parentSignal, async ({ signal, isCurrent, deliver }) => {
+    if (!isCurrent()) throw new CanvasResultStaleError();
     const { queryMuseTask } = await import('../../museService');
     signal.throwIfAborted();
-    const url = await queryMuseTask(taskId, task.nodeType === 'ai-video' ? 'video' : 'image', signal);
-    // 原任务确实返回成品，才能补记送达；prepared/ready/unknown 不会走到这里。
-    updatePendingTask(nodeId, { submitted: true, mediaSubmissionUncertain: false }, taskId, task.attemptId);
-    // 原生私有产物可按原任务重取；不把媒体 Data URL 写入恢复队列。
-    markMediaTaskDeliveryPending(task, signal);
-    if (await deliverMediaMessageResult(task, [url], signal)) return;
-    await applyNodeResult(nodeId, url, label, query.isCurrent, undefined, task.videoGeneration, undefined, signal);
-    signal.throwIfAborted();
-    completeMediaNodeTask(receiptForTask(task));
-  } catch (error) {
-    await handleResumeError(task, error, signal);
-  } finally {
-    cleanupNodePolling(nodeId, signal);
-    query.complete();
-  }
+    const url = await queryMuseTask(task.taskId, task.nodeType === 'ai-video' ? 'video' : 'image', signal);
+    // 原任务返回成品后才能补记已提交，私有结果继续按原任务取回。
+    updatePendingTask(task.nodeId, { submitted: true, mediaSubmissionUncertain: false }, task.taskId, task.attemptId);
+    return deliver(url);
+  }, { nativePrivateResult: true });
 }
 
 /* ── ComfyUI ── */
@@ -731,36 +740,21 @@ export async function resumeComfyUINodeTask(nodeId: string): Promise<void> {
 /* ── 通用异步 ── */
 
 async function resumeGeneral(task: PendingTask, parentSignal?: AbortSignal): Promise<void> {
-  const { nodeId, taskId, nodeType } = task;
+  const { taskId, nodeType } = task;
   const providerConfig = resolveProviderTaskConfig(task);
   if (!providerConfig) {
     await handleResumeError(task, new Error('任务恢复失败：缺少 API 配置'));
     return;
   }
   const { apiKey, baseUrl } = providerConfig;
-  const node = useAppStore.getState().nodes.find((n) => n.id === nodeId);
-  const label = (node?.data as BaseNodeData | undefined)?.label || '';
   const resultField =
     nodeType === 'ai-video' ? 'videos' : nodeType === 'ai-audio' ? 'audios' : 'images';
-
-  const signal = registerNodePolling(nodeId, parentSignal);
-  const query = guardVideoTaskQuery(task, signal);
-
-  try {
+  return resumeSingleMediaResult(task, parentSignal, async ({ signal, deliver }) => {
     const [url] = await queryCompatibleMediaTask(apiKey, baseUrl, taskId, resultField, {
       maxDuration: MEDIA_POLL_MAX_DURATION_MS, signal, allowPartial: true, firstOnly: resultField === 'audios',
     });
-    markMediaTaskDeliveryPending(task, signal, [url]);
-    if (await deliverMediaMessageResult(task, [url], signal)) return;
-    await applyNodeResult(nodeId, url, label, query.isCurrent, undefined, task.videoGeneration, task.mediaDownloadAccess, signal);
-    signal.throwIfAborted();
-    completeMediaNodeTask(receiptForTask(task));
-  } catch (err) {
-    await handleResumeError(task, err, signal);
-  } finally {
-    cleanupNodePolling(nodeId, signal);
-    query.complete();
-  }
+    return deliver(url);
+  });
 }
 
 async function resumeCustomProtocol(task: PendingTask, parentSignal?: AbortSignal): Promise<void> {
@@ -933,16 +927,11 @@ async function resumeVolcengine(task: PendingTask, parentSignal?: AbortSignal): 
     return;
   }
   const { apiKey, baseUrl } = providerConfig;
-  const node = useAppStore.getState().nodes.find((n) => n.id === nodeId);
-  const label = (node?.data as BaseNodeData | undefined)?.label || '';
-
-  const signal = registerNodePolling(nodeId, parentSignal);
-  const query = guardVideoTaskQuery(task, signal);
   let remoteFailed = false;
   let remoteCancelled = false;
   let remoteSucceeded = false;
 
-  try {
+  return resumeSingleMediaResult(task, parentSignal, async ({ signal, deliver }) => {
     const { url, completionTokens } = await pollVolcengineVideoTask({
       apiKey, baseUrl, taskId, signal, maxDuration: VIDEO_POLL_MAX_DURATION_MS,
       onFailed: (status) => {
@@ -963,26 +952,18 @@ async function resumeVolcengine(task: PendingTask, parentSignal?: AbortSignal): 
         inputJson: JSON.stringify({ ...input, completionTokens: completionTokens ?? null }) });
     }
     remoteSucceeded = true;
-    markMediaTaskDeliveryPending(task, signal, [url]);
-    if (await deliverMediaMessageResult(task, [url], signal)) return;
-    await applyNodeResult(nodeId, url, label, query.isCurrent, undefined, task.videoGeneration, task.mediaDownloadAccess, signal);
-    signal.throwIfAborted();
-    completeMediaNodeTask(receiptForTask(task));
-  } catch (err) {
-    if (!remoteSucceeded) await updateBillingRun(run, {
-      status: remoteCancelled ? 'cancelled' : remoteFailed ? 'failed' : 'unknown', finishedAt: Date.now(),
-      calculatedMicros: remoteFailed ? 0 : null, amountConfidence: remoteFailed ? 'calculated' : 'unknown',
-      errorMessage: err instanceof Error ? err.message : '恢复查询失败',
-    });
-    if (remoteFailed) {
-      await handleResumeError(task, err, signal);
-    } else {
-      if (isCurrentVideoTask(task, signal)) pauseVideoNodeTask(nodeId, taskId);
-    }
-  } finally {
-    cleanupNodePolling(nodeId, signal);
-    query.complete();
-  }
+    return deliver(url);
+  }, {
+    onError: async (error, signal) => {
+      if (!remoteSucceeded) await updateBillingRun(run, {
+        status: remoteCancelled ? 'cancelled' : remoteFailed ? 'failed' : 'unknown', finishedAt: Date.now(),
+        calculatedMicros: remoteFailed ? 0 : null, amountConfidence: remoteFailed ? 'calculated' : 'unknown',
+        errorMessage: error instanceof Error ? error.message : '恢复查询失败',
+      });
+      if (remoteFailed) await handleResumeError(task, error, signal);
+      else if (isCurrentVideoTask(task, signal)) pauseVideoNodeTask(nodeId, taskId);
+    },
+  });
 }
 
 // ═══════════════════════════════════════════

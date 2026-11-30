@@ -71,7 +71,6 @@ import { resolveMediaReferenceUrl } from '../uploadService';
 import { getRelayonVideoFileKinds, relayonVideoVariables, usesRelayonModelProtocol } from './providers/relayonModelManifest';
 import { prepareRelayonVideoUpload } from './providers/relayonVideoUpload';
 import { isRelayonOfficialBaseUrl } from './relayonProviderGroups';
-import { usesSora2uModelProtocol } from './providers/sora2uModelManifest';
 import {
   createMediaDataUrlBudget,
   getAssetUrlFromPath,
@@ -965,7 +964,6 @@ export async function generateVideo(
     const isLibapi = catalogId === 'libapi';
     const usesRelayonProtocol = catalogId === 'relayonapi' && usesRelayonModelProtocol(gm.modelId, gm.executionProfile);
     const usesRelayonUpload = usesRelayonProtocol && isRelayonOfficialBaseUrl(connection.baseUrl);
-    const usesSora2uProtocol = catalogId === 'sora2u' && usesSora2uModelProtocol(gm.modelId, gm.executionProfile);
     const klingContract = catalogId === 'kling' ? resolveKlingModelContract(gm.modelId, gm.executionProfile) : undefined;
     const klingFrameMode = klingContract?.videoFrameMode;
     const usesAigcsiProtocol = catalogId === 'aigc-si' && usesAigcsiModelProtocol(gm.modelId, gm.executionProfile);
@@ -982,7 +980,7 @@ export async function generateVideo(
       params.nodeId,
       params.referenceMedia ?? [],
       { preserveDeclaredRoles: true, sortKeyframes: usesLibapiProtocol, klingFrameMode, provider,
-        ...(policy.referenceTransport === 'request-files' || usesSora2uProtocol || klingFrameMode || customFiles ? { target: 'local', preferLocalMedia: true } : {}) },
+        ...(policy.referenceTransport === 'request-files' || klingFrameMode || customFiles ? { target: 'local', preferLocalMedia: true } : {}) },
     );
     const canonicalParams = {
       ...params,
@@ -1051,7 +1049,7 @@ export async function generateVideo(
         } else {
           const remoteImageUrls = klingFrameMode
             ? await resolveKlingInlineReferences(getMediaReferenceUrls(originalReferences, 'image', 'local'), signal)
-            : usesRelayonProtocol || usesSora2uProtocol
+            : usesRelayonProtocol
             ? referenceInput.imageUrls.some((url) => !isRemoteMediaUrl(url))
               ? await resolveImageDataUrlArray(referenceInput.imageUrls, signal, IMAGE_GENERATION_DATA_URL_BUDGET)
               : referenceInput.imageUrls

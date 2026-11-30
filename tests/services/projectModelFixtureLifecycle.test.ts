@@ -4,6 +4,7 @@ import { IDBFactory as FixtureIDBFactory, IDBKeyRange as FixtureIDBKeyRange, IDB
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProjectModelBackupPort } from '../../src/services/projectModelBackup';
 import type { ProjectModelDurableBackupSeal, ProjectModelMaintenanceLease } from '../../src/services/projectModelNativeSafety';
+import type { LegacyProjectRecord } from '../../src/types/projectMigration';
 import type { ProjectModelStagingJournal } from '../../src/types/projectModelJournal';
 
 const native = vi.hoisted(() => ({
@@ -21,8 +22,8 @@ vi.mock('../../src/services/projectModelNativeSafety', () => ({
 }));
 
 import { readLegacyMigrationSnapshot } from '../../src/services/indexedDb/projectModelMigrationRepository';
-import { createLegacyProjectRepository } from '../../src/services/indexedDb/projectRepository';
 import { readVerifiedProjectModelBackup } from '../../src/services/projectModelBackup';
+import { projectLegacyRecords } from '../../src/services/projectModelCompatibility';
 import { stageProjectModelFixture, rollbackProjectModelFixtureStaging, PROJECT_MODEL_STAGING_CAPABILITIES } from '../../src/services/projectModelStaging';
 import { seedHistoricalBusinessMarker } from './projectModelFixtureMarkers';
 import { assertLegacyProjectWritesAllowed } from '../../src/services/indexedDb/legacyProjectWriteGuard';
@@ -121,10 +122,12 @@ describe('P6 fixture迁移生命周期前置演练', () => {
   it('旧普通与多集经过真实备份、配额故障、原operation恢复和暂存回滚，较新回执/队列/其他代不倒退', async () => {
     const operationId = 'p6-resume-rollback', opening = vi.spyOn(factory, 'open');
     const before = await open();
-    const source = await readLegacyMigrationSnapshot(before, { localStorage: storage });
+    const source = await readLegacyMigrationSnapshot(before, { localStorage: storage }).finally(() => before.close());
     expect(source.complete).toBe(true);
-    const directory = createLegacyProjectRepository(before);
-    expect((await directory.listEpisodes('S')).map((entry) => entry.id)).toEqual(['E1', 'E2']); before.close();
+    const sourceProjects = source.source.stores.find((store) => store.name === 'projects')?.records ?? [];
+    const { projects } = projectLegacyRecords(sourceProjects.map(({ value }) => value as LegacyProjectRecord));
+    const series = projects.find(({ project }) => project.id === 'S');
+    expect(series?.episodes.map(({ episode }) => episode.id)).toEqual(['E1', 'E2']);
     const add = FixtureIDBObjectStore.prototype.add; let plannedWrites = 0;
     const quota = vi.spyOn(FixtureIDBObjectStore.prototype, 'add').mockImplementation(function (this: IDBObjectStore, ...args) {
       if (PROJECT_MODEL_GENERATION_STORES.includes(this.name as typeof PROJECT_MODEL_GENERATION_STORES[number]) && ++plannedWrites === 2) {
