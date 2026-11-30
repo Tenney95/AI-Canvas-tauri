@@ -10,7 +10,7 @@ import type { CanvasContext } from '../../src/types/project';
 import { useAppStore } from '../../src/store/useAppStore';
 import { createProjectSlice } from '../../src/store/store.projects';
 import { createHistorySlice } from '../../src/store/store.history';
-import { createNativeEpisode, createNativeProject, convertNativeProjectToSeries, listNativeProjectIdentities, readNativeProjectCapture, readNativeProjectSelection, saveNativeCanvas,
+import { createNativeEpisode, createNativeProject, convertNativeProjectToSeries, listNativeProjectIdentities, readNativeProjectCapture, readNativeProjectSelection, saveNativeProjectView,
   EPISODE_CONTENTS, openNativeProjectDatabase, TRANSFER, transact, type NativeProjectAggregate } from '../../src/services/indexedDb/nativeProjectRepository';
 import { prepareNativeMediaTask, recordNativeMediaSubmission, listNativeMediaTasks } from '../../src/services/indexedDb/nativeMediaTaskRepository';
 import * as nativeDelivery from '../../src/services/nativeMediaDelivery';
@@ -189,7 +189,7 @@ describe('新项目 Store 媒体投递与自动保存串行', () => {
     const initial = await createNativeProject({ projectId, name: '隔离剧集', kind: 'series' });
     const first = await createNativeEpisode({ projectId, expectedProjectEpoch: initial.project.epoch, episodeId: episodeA, canvasId: canvasA, name: '第一集' });
     const aggregate = await createNativeEpisode({ projectId, expectedProjectEpoch: first.project.epoch, episodeId: episodeB, canvasId: canvasB, name: '第二集' });
-    await saveNativeCanvas({ projectId, expectedProjectEpoch: aggregate.project.epoch, canvasId: canvasA, episodeId: episodeA,
+    await saveNativeProjectView({ projectId, expectedProjectEpoch: aggregate.project.epoch, canvasId: canvasA, episodeId: episodeA,
       expectedCanvasEpoch: 1, expectedCanvasRevision: 0, document: { nodes: [{ ...sourceNode(), type: sourceType, data: { ...sourceNode().data, type: sourceType,
         ...(music ? { provider: 'apimart', model: 'apimart/flowmusic', musicTitle: '上一首', musicLyrics: '旧歌词', musicClipId: 'old-clip' } : {}) } }], edges: [], groups: [] } });
     const store = fixtureStore(aggregate);
@@ -311,7 +311,7 @@ describe('新项目 Store 媒体投递与自动保存串行', () => {
 
   it('有在途媒体任务时仍能保存普通项目剧本和助手文本模型，保留原任务租约', async () => {
     const initial = await createNativeProject({ projectId, canvasId: canvasA, name: '当前作品' });
-    const canvas = await saveNativeCanvas({ projectId, expectedProjectEpoch: initial.project.epoch, canvasId: canvasA,
+    const { canvas } = await saveNativeProjectView({ projectId, expectedProjectEpoch: initial.project.epoch, canvasId: canvasA,
       episodeId: null, expectedCanvasEpoch: initial.canvas!.epoch, expectedCanvasRevision: initial.canvas!.revision,
       document: { nodes: [sourceNode()], edges: [], groups: [] } });
     const store = fixtureStore(initial);

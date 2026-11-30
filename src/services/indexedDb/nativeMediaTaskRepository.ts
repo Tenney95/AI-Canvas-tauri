@@ -13,7 +13,7 @@ import { isNativeMediaContentPath } from '../nativeMediaContentPath';
 import { hasControlCharacters } from '../../utils/controlCharacters';
 import type { CanvasContext, CanvasDocument, ProjectRecord } from '../../types/project';
 import { assertNoPendingNativeSharedSync, CANVASES, EXCHANGE, ROOTS, TRANSFER, isNativeCanvasId, isNativeProjectId, openNativeProjectDatabase,
-  transact, REVISIONS, MEDIA_TASK_MESSAGE_INDEX, MEDIA_TASK_NODE_INDEX, MEDIA_TASK_STATUS_INDEX, stringKeyPrefix,
+  transact, MEDIA_TASK_MESSAGE_INDEX, MEDIA_TASK_NODE_INDEX, MEDIA_TASK_STATUS_INDEX, stringKeyPrefix,
   type NativeProjectOptions } from './nativeProjectRepository';
 
 const PREFIX = 'media-task:';
@@ -61,6 +61,7 @@ export interface NativeMediaTaskRecord {
   submissionKind?: 'async' | 'sync';
   /** 已返回的 HTTP 结果仅存本机密文，有序前缀在完整交付前不投影到节点。 */
   syncDownload?: { sealed: string; count: number; saved: NativeMediaLocalOutput[] };
+  /** 旧同步回执的单文件，当前写入统一使用产物集合。 */
   localResult?: NativeMediaLocalResult;
   localResults?: NativeMediaLocalOutput[];
   completion?: NativeMediaCompletion;
@@ -389,34 +390,6 @@ export async function recordNativeMediaSubmission(operationId: string, lease: st
       return next;
     }, [EXCHANGE], true);
   } finally { db.close(); }
-}
-
-/** 同步返回先核验并保存本机文件身份；此事务完成后重启只能交付该原文件，不能再POST。 */
-export async function retainNativeMediaLocalResult(record: NativeMediaTaskRecord, localResult: NativeMediaLocalResult,
-  options: NativeProjectOptions = {}): Promise<NativeMediaTaskRecord> {
-  const original = validateNativeMediaTaskRecord(structuredClone(record));
-  if (original.submissionKind !== 'sync') return fail();
-  const nextInput = structuredClone(localResult);
-  const db = await openNativeProjectDatabase(false, options); if (!db) return fail();
-  try { return await transact(db, 'readwrite', options, async (tx) => {
-    if (tx.durability !== 'strict') return fail();
-    const store = tx.objectStore(EXCHANGE), value = await req(store.get(original.projectId)) as NativeMediaTaskRecord | undefined;
-    if (!value) return fail();
-    const current = validateNativeMediaTaskRecord(value);
-    if (current.submissionKind !== 'sync' || current.lease !== original.lease || !await matchingCanvas(tx, current)) return fail();
-    if (current.localResult) {
-      if (JSON.stringify(current.localResult) !== JSON.stringify(nextInput)) return fail('原同步产物已冻结，不能替换');
-      return current;
-    }
-    if (!['prepared', 'outcome-unknown'].includes(current.status) || current.revision >= Number.MAX_SAFE_INTEGER) return fail();
-    // 单调增加回执与捕获版本；实际画布/消息交付仍受共享写屏障保护。
-    const revision = await req(tx.objectStore(REVISIONS).get(current.ownerProjectId)) as { projectId: string; changeRevision: number } | undefined;
-    if (!revision || revision.projectId !== current.ownerProjectId || !validEpoch(revision.changeRevision) || revision.changeRevision >= Number.MAX_SAFE_INTEGER) return fail();
-    const next = validateNativeMediaTaskRecord({ ...current, status: 'submitted', localResult: nextInput,
-      resultRelativePath: nextInput.relativePath, revision: current.revision + 1, updatedAt: Date.now() });
-    await Promise.all([req(store.put(next)), req(tx.objectStore(REVISIONS).put({ projectId: current.ownerProjectId, changeRevision: revision.changeRevision + 1 }))]);
-    return next;
-  }, [ROOTS, CANVASES, EXCHANGE, REVISIONS], true); } finally { db.close(); }
 }
 
 /** 同画布提交版本是已保存的意图顺序；同版本歧义也不能让旧缓存覆盖另一尝试。 */

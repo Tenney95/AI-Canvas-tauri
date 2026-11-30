@@ -177,7 +177,7 @@ export async function updateMcpOperationTask(taskId: string, changes: McpOperati
   });
 }
 
-export function markMcpTaskDeleted(tx: IDBTransaction, task: AgentTask | undefined): void {
+function markMcpTaskDeleted(tx: IDBTransaction, task: AgentTask | undefined): void {
   if (!task?.mcpOperation) return;
   const metadata = tx.objectStore(STORE_METADATA);
   const request = metadata.get(task.mcpOperation.bindingId);
@@ -274,30 +274,26 @@ export async function getAgentTask(id: string): Promise<AgentTaskRecord | null> 
   });
 }
 
-export async function getProjectAgentTasks(projectId: string): Promise<AgentTaskRecord[]> {
+type AgentTaskQueryIndex = 'projectId_updatedAt' | 'conversationId_updatedAt';
+
+async function getAgentTasksByIndex(indexName: AgentTaskQueryIndex, id: string): Promise<AgentTaskRecord[]> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_AGENT_TASKS, 'readonly');
-    const index = tx.objectStore(STORE_AGENT_TASKS).index('projectId_updatedAt');
-    const range = IDBKeyRange.bound([projectId, 0], [projectId, Infinity]);
+    const index = tx.objectStore(STORE_AGENT_TASKS).index(indexName);
+    const range = IDBKeyRange.bound([id, 0], [id, Infinity]);
     const request = index.getAll(range);
     request.onsuccess = () => resolve(request.result as AgentTaskRecord[]);
     request.onerror = () => reject(request.error);
   });
 }
 
-export async function getConversationAgentTasks(
-  conversationId: string,
-): Promise<AgentTaskRecord[]> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_AGENT_TASKS, 'readonly');
-    const index = tx.objectStore(STORE_AGENT_TASKS).index('conversationId_updatedAt');
-    const range = IDBKeyRange.bound([conversationId, 0], [conversationId, Infinity]);
-    const request = index.getAll(range);
-    request.onsuccess = () => resolve(request.result as AgentTaskRecord[]);
-    request.onerror = () => reject(request.error);
-  });
+export function getProjectAgentTasks(projectId: string): Promise<AgentTaskRecord[]> {
+  return getAgentTasksByIndex('projectId_updatedAt', projectId);
+}
+
+export function getConversationAgentTasks(conversationId: string): Promise<AgentTaskRecord[]> {
+  return getAgentTasksByIndex('conversationId_updatedAt', conversationId);
 }
 
 export async function deleteAgentTask(id: string): Promise<void> {
@@ -312,12 +308,12 @@ export async function deleteAgentTask(id: string): Promise<void> {
   });
 }
 
-export async function deleteConversationAgentTasks(conversationId: string): Promise<void> {
+async function deleteAgentTasksByIndex(indexName: AgentTaskQueryIndex, id: string): Promise<void> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction([STORE_AGENT_TASKS, STORE_METADATA], 'readwrite');
-    const index = tx.objectStore(STORE_AGENT_TASKS).index('conversationId_updatedAt');
-    const range = IDBKeyRange.bound([conversationId, 0], [conversationId, Infinity]);
+    const index = tx.objectStore(STORE_AGENT_TASKS).index(indexName);
+    const range = IDBKeyRange.bound([id, 0], [id, Infinity]);
     const cursorRequest = index.openCursor(range);
     cursorRequest.onsuccess = () => {
       const cursor = cursorRequest.result;
@@ -333,23 +329,10 @@ export async function deleteConversationAgentTasks(conversationId: string): Prom
   });
 }
 
-export async function deleteProjectAgentTasks(projectId: string): Promise<void> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_AGENT_TASKS, STORE_METADATA], 'readwrite');
-    const index = tx.objectStore(STORE_AGENT_TASKS).index('projectId_updatedAt');
-    const range = IDBKeyRange.bound([projectId, 0], [projectId, Infinity]);
-    const cursorRequest = index.openCursor(range);
-    cursorRequest.onsuccess = () => {
-      const cursor = cursorRequest.result;
-      if (cursor) {
-        markMcpTaskDeleted(tx, cursor.value as AgentTask);
-        cursor.delete();
-        cursor.continue();
-      }
-    };
-    cursorRequest.onerror = () => reject(cursorRequest.error);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+export function deleteConversationAgentTasks(conversationId: string): Promise<void> {
+  return deleteAgentTasksByIndex('conversationId_updatedAt', conversationId);
+}
+
+export function deleteProjectAgentTasks(projectId: string): Promise<void> {
+  return deleteAgentTasksByIndex('projectId_updatedAt', projectId);
 }

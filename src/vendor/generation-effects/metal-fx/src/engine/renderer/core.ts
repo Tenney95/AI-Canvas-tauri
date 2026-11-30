@@ -92,11 +92,6 @@ export interface MetalFxInstance {
   onFirstCopy?: () => void;
   /** See `MaskFn`. Takes precedence over the ring punch and over `deform`. */
   mask: MaskFn | null;
-  /** Unmasked copy of the metal sheet for masked instances — what a mirror
-   *  facing the glyphs would see (the stripes, not three thin letters).
-   *  Allocated on demand when a glyph reflection target asks for it. */
-  rawCanvas: HTMLCanvasElement | null;
-  wantRaw: boolean;
   /** Ring-only copy while a deform is active. The bend draws the host's
    *  fill / rim / hairline into the main canvas so they bend along; a
    *  reflection that mirrored that would jump from "ring" to "filled disc"
@@ -138,7 +133,6 @@ export interface SharedRenderer {
   rafId: number;
   dpr: number;
   instances: Set<MetalFxInstance>;
-  frameCount: number;
   glowQueue: MetalFxInstance[];
   glowIdx: number;
   glowSkip: number;
@@ -294,7 +288,7 @@ export function ensureSharedRenderer(): SharedRenderer {
     preset: PRESETS.chromatic.modes.dark, presetDirty: true,
     contextLost: false, useOffscreen, frameBitmap: null,
     startMs: performance.now(), pausedMs: 0, pausedAtMs: null,
-    rafId: 0, dpr, instances: new Set(), frameCount: 0,
+    rafId: 0, dpr, instances: new Set(),
     glowQueue: [], glowIdx: 0, glowSkip: 0,
     glowPixels: new Uint8Array(size * size * 4),
     glowPixelsW: size, glowPixelsH: size,

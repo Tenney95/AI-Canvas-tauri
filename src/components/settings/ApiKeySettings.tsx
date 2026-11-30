@@ -43,7 +43,7 @@ import ProviderConnectionDialog from './ProviderConnectionDialog';
 import VolcengineBillingSettings from './VolcengineBillingSettings';
 import GlobalImageHostingSettings from './GlobalImageHostingSettings';
 import { hasBillingHistory as checkBillingHistory } from '../../services/billing/volcengineBillingService';
-import { saveAutodlWorkflowTemplate, saveWorkflowApiDrafts } from '../../services/workflowApi/workflowApiConfig';
+import { saveWorkflowApiDrafts } from '../../services/workflowApi/workflowApiConfig';
 import { invoke } from '@tauri-apps/api/core';
 import { useT } from '../../i18n';
 import { RUNNINGHUB_API_SITES, TOAPIS_API_SITES } from '../../constants/api';
@@ -543,7 +543,6 @@ export default function ApiKeySettings({ onClose }: { onClose: () => void }) {
     try {
       await saveConfig({ throwOnError: true });
       if (parsed.workflowApiDrafts) await saveWorkflowApiDrafts(newConnectionId, parsed.workflowApiDrafts);
-      else if (parsed.workflowApi) await saveAutodlWorkflowTemplate(newConnectionId, parsed.workflowApi.defaults);
     } catch (error) {
       useAppStore.getState().showToast(error instanceof Error ? error.message : t('保存失败'), 'error');
       return;

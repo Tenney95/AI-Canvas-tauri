@@ -92,7 +92,6 @@
     {"file":"src/services/indexedDb/sharedAssetSyncRepository.ts","scope":"applySharedAssetSyncCommit","kind":"table","operation":"objectStore","target":"projectSummaries","max":1},
     {"file":"src/services/indexedDb/videoEditorRepository.ts","scope":"assertVideoEditorProjectContext","kind":"table","operation":"transaction","target":"projects","max":1},
     {"file":"src/services/indexedDb/videoEditorRepository.ts","scope":"compareAndSaveVideoEditorProject","kind":"table","operation":"transaction","target":"projects","max":1},
-    {"file":"src/services/indexedDb/videoEditorRepository.ts","scope":"deleteVideoEditorProject","kind":"table","operation":"transaction","target":"projects","max":1},
     {"file":"src/services/indexedDb/videoEditorRepository.ts","scope":"nativeReadScope","kind":"table","operation":"transaction","target":"projects","max":1},
     {"file":"src/services/indexedDb/videoEditorRepository.ts","scope":"nativeReadScope","kind":"table","operation":"objectStore","target":"projects","max":1},
     {"file":"src/services/indexedDb/videoEditorRepository.ts","scope":"saveVideoEditorProject","kind":"table","operation":"transaction","target":"projects","max":1},

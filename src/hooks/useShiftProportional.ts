@@ -1,41 +1,7 @@
 /**
  * 跟踪 Shift 比例锁定状态，并提供节点缩放时保持宽高比的纯计算辅助函数。
  */
-import { useRef, useEffect } from 'react';
-
-/**
- * 追踪全局 Shift 键是否被按下，用于节点缩放时保持比例。
- * 同时处理窗口失焦后重置，避免 Shift 状态"粘住"。
- */
-export function useShiftProportional() {
-  const shiftHeld = useRef(false);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Shift' && !e.repeat) {
-        shiftHeld.current = true;
-      }
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === 'Shift') {
-        shiftHeld.current = false;
-      }
-    };
-    const onBlur = () => {
-      shiftHeld.current = false;
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', onBlur);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', onBlur);
-    };
-  }, []);
-
-  return shiftHeld;
-}
+import { useRef } from 'react';
 
 /**
  * 拖拽中 Shift 被按下时，需要"锁定"到当前实时尺寸作为新的等比基准。

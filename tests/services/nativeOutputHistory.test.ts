@@ -6,7 +6,7 @@ import type { ImageOutputParameters } from '../../src/types/aiTypes';
 import type { CanvasContext } from '../../src/types/project';
 import type { ProjectModelTransferCapture, ProjectModelTransferExchange } from '../../src/types/projectModelTransfer';
 import { EXCHANGE, createNativeProject, openNativeProjectDatabase, readNativeProjectCapture,
-  saveNativeCanvas, transact } from '../../src/services/indexedDb/nativeProjectRepository';
+  saveNativeProjectView, transact } from '../../src/services/indexedDb/nativeProjectRepository';
 import { prepareNativeMediaTask, listNativeMediaTasks } from '../../src/services/indexedDb/nativeMediaTaskRepository';
 import { retainNativeMediaOutputs } from '../../src/services/indexedDb/nativeMediaCollectionRepository';
 import { buildNativeMediaCollectionCanvas } from '../../src/services/nativeMediaCollectionCanvas';
@@ -28,7 +28,7 @@ async function fixture(chat = false, output: ImageOutputParameters = {}) {
   const root = await createNativeProject({ name: '隔离历史' }, { factory });
   const context: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'fixture-runtime', projectId: root.project.id,
     projectEpoch: root.project.epoch, canvasId: root.canvas!.id, canvasEpoch: root.canvas!.epoch, canvasRevision: 0, episodeId: null };
-  const canvas = await saveNativeCanvas({ projectId: context.projectId, canvasId: context.canvasId, episodeId: null,
+  const { canvas } = await saveNativeProjectView({ projectId: context.projectId, canvasId: context.canvasId, episodeId: null,
     expectedProjectEpoch: context.projectEpoch, expectedCanvasEpoch: context.canvasEpoch, expectedCanvasRevision: 0,
     document: { nodes: [{ id: 'source', type: 'ai-image', position: { x: 0, y: 0 }, data: { type: 'ai-image',
       label: '原节点', prompt: '原始杯子', model: 'general/frozen', imageQuality: 'low', aspectRatio: '1:1', status: 'loading', ...output,
@@ -92,7 +92,7 @@ it('完整混合产物与原输入快照同事务提交，改稿后历史仍保�
   expect(rows.map((row) => row.entry.nodeType)).toEqual(['ai-image', 'ai-audio']);
   expect(JSON.stringify(rows)).not.toContain('must-not-copy');
   const current = (await readNativeProjectCapture(context.projectId, { factory }))!.aggregate.canvases[0];
-  await saveNativeCanvas({ projectId: context.projectId, canvasId: context.canvasId, episodeId: null,
+  await saveNativeProjectView({ projectId: context.projectId, canvasId: context.canvasId, episodeId: null,
     expectedProjectEpoch: context.projectEpoch, expectedCanvasEpoch: context.canvasEpoch, expectedCanvasRevision: current.revision,
     document: { nodes: current.nodes.map((node) => ({ ...(node as object), data: { ...(node as { data: object }).data, prompt: '用户新稿', imageQuality: 'high' } })),
       edges: [], groups: [] } }, { factory });
@@ -146,7 +146,7 @@ it('导入发布路径按根与fileId的exchange绑定只读补记，同名路�
     store.put({ projectId: context.projectId, exchange });
   });
   const current = (await readNativeProjectCapture(context.projectId, { factory }))!.aggregate.canvases[0];
-  await saveNativeCanvas({ projectId: context.projectId, canvasId: context.canvasId, episodeId: null,
+  await saveNativeProjectView({ projectId: context.projectId, canvasId: context.canvasId, episodeId: null,
     expectedProjectEpoch: context.projectEpoch, expectedCanvasEpoch: context.canvasEpoch, expectedCanvasRevision: current.revision,
     document: { nodes: current.nodes.map((node, ordinal) => {
       const original = node as { id: string; data: Record<string, unknown> };

@@ -40,7 +40,7 @@ vi.mock('../../src/services/fileService', () => ({ persistMediaUrlToProjectData:
 vi.mock('../../src/services/nativeMediaLocalResult', () => ({ readNativeMediaLocalResult: io.readLocal,
   captureNativeMediaLocalResult: io.captureLocal }));
 vi.mock('../../src/services/nativeVolcengineRecovery', () => ({ resumeNativeVolcengineTask: io.dispatcher }));
-import { createNativeProject, saveNativeCanvas, readNativeProjectCapture, EXCHANGE, openNativeProjectDatabase, transact } from '../../src/services/indexedDb/nativeProjectRepository';
+import { createNativeProject, saveNativeProjectView, readNativeProjectCapture, EXCHANGE, openNativeProjectDatabase, transact } from '../../src/services/indexedDb/nativeProjectRepository';
 import { claimNativeMediaRecovery, listNativeMediaTasks, prepareNativeMediaTask, recordNativeMediaSubmission, reviewNativeMediaTask } from '../../src/services/indexedDb/nativeMediaTaskRepository';
 import { retainNativeMediaOutputs } from '../../src/services/indexedDb/nativeMediaCollectionRepository';
 import { commitNativeMediaDelivery } from '../../src/services/nativeMediaDelivery';
@@ -68,7 +68,7 @@ beforeEach(async () => {
   io.context = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'fixture-runtime', projectId: root.project.id,
     projectEpoch: root.project.epoch, canvasId: root.canvas!.id, canvasEpoch: root.canvas!.epoch, canvasRevision: 1, episodeId: null };
   const nodes = [{ id: 'source', type: 'ai-image', position: { x: 0, y: 0 }, data: { type: 'ai-image', prompt: '原输入' } }];
-  await saveNativeCanvas({ projectId: root.project.id, canvasId: root.canvas!.id, episodeId: null, expectedProjectEpoch: root.project.epoch,
+  await saveNativeProjectView({ projectId: root.project.id, canvasId: root.canvas!.id, episodeId: null, expectedProjectEpoch: root.project.epoch,
     expectedCanvasEpoch: root.canvas!.epoch, expectedCanvasRevision: 0, document: { nodes, edges: [], groups: [] } });
   io.state = { currentProjectId: io.context.canvasId, projectExecutionContext: io.context, nodes, messages: [],
     config: { providers: { fixture: { apiKey: 'fixture-test-only', baseUrl: 'https://fixture.example' } } },
@@ -82,7 +82,7 @@ beforeEach(async () => {
       };
       assertCurrent();
       const current = (await readNativeProjectCapture(context.projectId))!.aggregate.canvases.find((canvas) => canvas.id === context.canvasId)!;
-      const saved = await saveNativeCanvas({ projectId: context.projectId, canvasId: context.canvasId, episodeId: context.episodeId,
+      const { canvas: saved } = await saveNativeProjectView({ projectId: context.projectId, canvasId: context.canvasId, episodeId: context.episodeId,
         expectedProjectEpoch: context.projectEpoch, expectedCanvasEpoch: context.canvasEpoch, expectedCanvasRevision: current.revision,
         document: { nodes: io.state.nodes, edges: current.edges, groups: current.groups } });
       assertCurrent(); io.canvasRevision = saved.revision;
@@ -370,7 +370,7 @@ it.each(['failed', 'delivered'] as const)('较新同输入尝试已%s时，旧su
   const reviewed = { ...record, status: 'reviewed' as const, revision: record.revision + 1 };
   await writeOld(reviewed);
   const previous = (await readNativeProjectCapture(io.context.projectId))!.aggregate.canvases[0];
-  const saved = await saveNativeCanvas({ projectId: io.context.projectId, canvasId: io.context.canvasId, episodeId: null,
+  const { canvas: saved } = await saveNativeProjectView({ projectId: io.context.projectId, canvasId: io.context.canvasId, episodeId: null,
     expectedProjectEpoch: io.context.projectEpoch, expectedCanvasEpoch: io.context.canvasEpoch,
     expectedCanvasRevision: previous.revision, document: { nodes: previous.nodes, edges: previous.edges, groups: previous.groups } });
   let next = await prepareNativeMediaTask({ context: io.context, operationId: crypto.randomUUID(), nodeId: record.nodeId,

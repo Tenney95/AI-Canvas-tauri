@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const fixtureVerification = vi.hoisted(() => ({ verify: vi.fn(async () => {}) }));
 // 只在 Vitest 替身模块中注入物理文件证据；生产仓储没有允许调用方替换核验的参数。
 vi.mock('../../src/services/nativeProjectUpdateVerification', () => ({ verifyNativeProjectUpdateCommit: fixtureVerification.verify }));
-import { createNativeProject, createNativeEpisode, readNativeProjectCapture, saveNativeCanvas,
+import { createNativeProject, createNativeEpisode, readNativeProjectCapture, saveNativeProjectView,
   prepareNativeProjectExport, advanceNativeProjectExport, prepareNativeProjectUpdate, readNativeProjectUpdate,
   advanceNativeProjectUpdate, commitNativeProjectUpdate, abortNativeProjectUpdate, listNativeContentRecoveryPoints,
   deleteNativeProject, listNativeProjectPendingTransfers, listNativeRetiredIdentityIds, NATIVE_PROJECT_DATABASE_NAME } from '../../src/services/indexedDb/nativeProjectRepository';
@@ -106,7 +106,7 @@ describe('新项目更新 journal', () => {
       kind: 'update', phase: 'prepared', operationId, updatedAt: operation.updatedAt,
     }]);
     await expect(deleteNativeProject(deletion, { factory })).rejects.toThrow('project-transfer-present');
-    await expect(saveNativeCanvas({ projectId: expected.aggregate.project.id, expectedProjectEpoch: expected.aggregate.project.epoch,
+    await expect(saveNativeProjectView({ projectId: expected.aggregate.project.id, expectedProjectEpoch: expected.aggregate.project.epoch,
       canvasId: canvas.id, episodeId: canvas.episodeId, expectedCanvasEpoch: canvas.epoch, expectedCanvasRevision: canvas.revision,
       document: { nodes: [], edges: [], groups: [] } }, { factory })).rejects.toThrow('project-update-pending');
     await Promise.allSettled([abortNativeProjectUpdate(operationId, { factory }),
@@ -126,7 +126,7 @@ describe('新项目更新 journal', () => {
   it.each(['missing', 'changed'] as const)('原素材 %s 时只接受备份同身份摘要并幂等提交', async (state) => {
     const initial = await setup(), canvas = initial.aggregate.canvases[0];
     const file = { rootRef: initial.aggregate.project.storageRootRef, path: 'media/a.png', bytes: 3, sha256: 'a'.repeat(64) };
-    await saveNativeCanvas({ projectId: initial.aggregate.project.id, expectedProjectEpoch: initial.aggregate.project.epoch,
+    await saveNativeProjectView({ projectId: initial.aggregate.project.id, expectedProjectEpoch: initial.aggregate.project.epoch,
       canvasId: canvas.id, episodeId: canvas.episodeId, expectedCanvasEpoch: canvas.epoch, expectedCanvasRevision: canvas.revision,
       document: { nodes: [{ id: 'image', type: 'source-image', position: { x: 0, y: 0 }, data: { relativePath: file.path } }], edges: [], groups: [] } }, { factory });
     const beforeExport = await capture(initial.aggregate.project.id);

@@ -517,45 +517,34 @@ fn fetch_credit(path: &PathBuf, cwd: &PathBuf) -> (bool, String, String) {
 // 登录流程（后台线程）
 // ──────────────────────────────────────────────
 
+fn read_lossy_lines(mut reader: impl BufRead, mut on_line: impl FnMut(String)) {
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) => break,
+            Ok(_) => {
+                let line = String::from_utf8_lossy(&buf)
+                    .trim_end_matches(['\r', '\n'])
+                    .to_string();
+                on_line(line);
+            }
+            Err(_) => break,
+        }
+    }
+}
+
 /// 流式读取子进程 stdout，逐行回调；阻塞直至进程结束
 fn read_lines<F: FnMut(String)>(child: &mut std::process::Child, mut on_line: F) {
     if let Some(stdout) = child.stdout.take() {
-        let mut reader = BufReader::new(stdout);
-        let mut buf: Vec<u8> = Vec::new();
-        loop {
-            buf.clear();
-            match reader.read_until(b'\n', &mut buf) {
-                Ok(0) => break,
-                Ok(_) => {
-                    let line = String::from_utf8_lossy(&buf)
-                        .trim_end_matches(['\r', '\n'])
-                        .to_string();
-                    on_line(line);
-                }
-                Err(_) => break,
-            }
-        }
+        read_lossy_lines(BufReader::new(stdout), &mut on_line);
     }
 }
 
 /// 读取子进程 stderr 尾部到 tail（用于诊断）
 fn drain_stderr(child: &mut std::process::Child, tail: &mut Vec<String>) {
     if let Some(err) = child.stderr.take() {
-        let mut reader = BufReader::new(err);
-        let mut buf: Vec<u8> = Vec::new();
-        loop {
-            buf.clear();
-            match reader.read_until(b'\n', &mut buf) {
-                Ok(0) => break,
-                Ok(_) => {
-                    let line = String::from_utf8_lossy(&buf)
-                        .trim_end_matches(['\r', '\n'])
-                        .to_string();
-                    push_tail(tail, &strip_ansi(&line));
-                }
-                Err(_) => break,
-            }
-        }
+        read_lossy_lines(BufReader::new(err), |line| push_tail(tail, &strip_ansi(&line)));
     }
 }
 
@@ -892,6 +881,23 @@ fn run_capture(path: &PathBuf, cwd: &PathBuf, args: &[String]) -> (bool, String)
     }
 }
 
+fn push_image_controls(args: &mut Vec<String>, params: &GenerateParams) {
+    args.push("--prompt".into());
+    args.push(params.prompt.clone());
+    if !params.ratio.is_empty() {
+        args.push("--ratio".into());
+        args.push(params.ratio.clone());
+    }
+    if !params.resolution_type.is_empty() {
+        args.push("--resolution_type".into());
+        args.push(params.resolution_type.clone());
+    }
+    if !params.model_version.is_empty() {
+        args.push("--model_version".into());
+        args.push(params.model_version.clone());
+    }
+}
+
 fn push_video_controls(args: &mut Vec<String>, params: &GenerateParams, include_ratio: bool) {
     if let Some(duration) = params.duration {
         args.push("--duration".into());
@@ -1184,20 +1190,7 @@ fn dreamina_generate_blocking(
     match params.kind.as_str() {
         "text2image" => {
             args.push("text2image".into());
-            args.push("--prompt".into());
-            args.push(params.prompt.clone());
-            if !params.ratio.is_empty() {
-                args.push("--ratio".into());
-                args.push(params.ratio.clone());
-            }
-            if !params.resolution_type.is_empty() {
-                args.push("--resolution_type".into());
-                args.push(params.resolution_type.clone());
-            }
-            if !params.model_version.is_empty() {
-                args.push("--model_version".into());
-                args.push(params.model_version.clone());
-            }
+            push_image_controls(&mut args, &params);
         }
         "image2image" => {
             if params.images.is_empty() {
@@ -1210,20 +1203,7 @@ fn dreamina_generate_blocking(
             args.push("image2image".into());
             args.push("--images".into());
             args.push(local.join(","));
-            args.push("--prompt".into());
-            args.push(params.prompt.clone());
-            if !params.ratio.is_empty() {
-                args.push("--ratio".into());
-                args.push(params.ratio.clone());
-            }
-            if !params.resolution_type.is_empty() {
-                args.push("--resolution_type".into());
-                args.push(params.resolution_type.clone());
-            }
-            if !params.model_version.is_empty() {
-                args.push("--model_version".into());
-                args.push(params.model_version.clone());
-            }
+            push_image_controls(&mut args, &params);
         }
         "text2video" => {
             args.push("text2video".into());

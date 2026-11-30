@@ -3,7 +3,7 @@ import { createHash, webcrypto } from 'node:crypto';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { CanvasContext } from '../../src/types/project';
-import { createNativeProject, readNativeProjectCapture, saveNativeCanvas } from '../../src/services/indexedDb/nativeProjectRepository';
+import { createNativeProject, readNativeProjectCapture, saveNativeProjectView } from '../../src/services/indexedDb/nativeProjectRepository';
 import { listNativeMediaTasks, type NativeMediaTaskRecord } from '../../src/services/indexedDb/nativeMediaTaskRepository';
 import { bindNativeMediaOrigin } from '../../src/services/nativeMediaOrigin';
 import { nativeMediaInputMaterial } from '../../src/services/nativeMediaInput';
@@ -69,7 +69,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 async function fixture(model = 'gpt-4o-mini-tts') {
   const created = await createNativeProject({ name: '隔离TTS' });
-  const canvas = await saveNativeCanvas({ projectId: created.project.id, canvasId: created.canvas!.id, episodeId: null,
+  const { canvas } = await saveNativeProjectView({ projectId: created.project.id, canvasId: created.canvas!.id, episodeId: null,
     expectedProjectEpoch: created.project.epoch, expectedCanvasEpoch: created.canvas!.epoch, expectedCanvasRevision: 0,
     document: { nodes: [{ id: 'audio', type: 'ai-audio', position: { x: 0, y: 0 }, data: { type: 'ai-audio', model, provider: 'apimart', prompt: '合成朗读' } }], edges: [], groups: [] } });
   const context: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, projectId: created.project.id,
@@ -88,7 +88,7 @@ async function fixture(model = 'gpt-4o-mini-tts') {
       };
       assertCurrent();
       const current = (await readNativeProjectCapture(expected.projectId))!.aggregate.canvases.find((item) => item.id === expected.canvasId)!;
-      const saved = await saveNativeCanvas({ projectId: expected.projectId, canvasId: expected.canvasId, episodeId: expected.episodeId,
+      const { canvas: saved } = await saveNativeProjectView({ projectId: expected.projectId, canvasId: expected.canvasId, episodeId: expected.episodeId,
         expectedProjectEpoch: expected.projectEpoch, expectedCanvasEpoch: expected.canvasEpoch, expectedCanvasRevision: current.revision,
         document: { nodes: driver.state.nodes as unknown[], edges: current.edges, groups: current.groups } });
       assertCurrent(); driver.canvasRevision = saved.revision;

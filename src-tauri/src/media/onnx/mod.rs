@@ -971,6 +971,35 @@ async fn run_in_worker_with_cpu_fallback(
     }
 }
 
+fn prepare_image_inference_paths(
+    app: &tauri::AppHandle,
+    input_path: &str,
+    output_path: &str,
+    model_name: &str,
+) -> Result<(PathBuf, String), String> {
+    use crate::path_policy::{authorize_path, PathAccess};
+
+    // 输入和输出都来自 Renderer，先核对各自的读写权限。
+    let input = authorize_path(app, input_path, PathAccess::Read)?;
+    let output_path = authorize_path(app, output_path, PathAccess::Write)?
+        .to_string_lossy()
+        .into_owned();
+    if !input.is_file() {
+        return Err(format!("输入文件不存在: {input_path}"));
+    }
+
+    let models = models_dir()?;
+    let model_path = models.join(model_name);
+    if !model_path.is_file() {
+        return Err(format!(
+            "模型文件不存在: {}\n请将 .onnx 模型放入: {}",
+            model_name,
+            models.display()
+        ));
+    }
+    Ok((model_path, output_path))
+}
+
 // ════════════════════════════════════════════════
 // Tauri 命令：图像超分
 // ════════════════════════════════════════════════
@@ -985,33 +1014,8 @@ pub async fn image_upscale(
     task_id: String,
 ) -> Result<String, String> {
     crate::path_policy::ensure_trusted_caller(&webview)?;
-    // 输入输出都来自 Renderer；不校验等于任意文件读取与任意位置覆盖写
-    let input = crate::path_policy::authorize_path(
-        &app,
-        &input_path,
-        crate::path_policy::PathAccess::Read,
-    )?;
-    let output_path = crate::path_policy::authorize_path(
-        &app,
-        &output_path,
-        crate::path_policy::PathAccess::Write,
-    )?
-    .to_string_lossy()
-    .into_owned();
-    if !input.is_file() {
-        return Err(format!("输入文件不存在: {input_path}"));
-    }
-
-    let models = models_dir()?;
-    let model_path = models.join(&model_name);
-    if !model_path.is_file() {
-        return Err(format!(
-            "模型文件不存在: {}\n请将 .onnx 模型放入: {}",
-            model_name,
-            models.display()
-        ));
-    }
-
+    let (model_path, output_path) =
+        prepare_image_inference_paths(&app, &input_path, &output_path, &model_name)?;
     let config = get_or_probe_gpu_config(&model_path).await?;
 
     let extra = json!({
@@ -1064,32 +1068,8 @@ pub async fn subject_matting(
     task_id: String,
 ) -> Result<String, String> {
     crate::path_policy::ensure_trusted_caller(&webview)?;
-    let input = crate::path_policy::authorize_path(
-        &app,
-        &input_path,
-        crate::path_policy::PathAccess::Read,
-    )?;
-    let output_path = crate::path_policy::authorize_path(
-        &app,
-        &output_path,
-        crate::path_policy::PathAccess::Write,
-    )?
-    .to_string_lossy()
-    .into_owned();
-    if !input.is_file() {
-        return Err(format!("输入文件不存在: {input_path}"));
-    }
-
-    let models = models_dir()?;
-    let model_path = models.join(&model_name);
-    if !model_path.is_file() {
-        return Err(format!(
-            "模型文件不存在: {}\n请将 .onnx 模型放入: {}",
-            model_name,
-            models.display()
-        ));
-    }
-
+    let (model_path, output_path) =
+        prepare_image_inference_paths(&app, &input_path, &output_path, &model_name)?;
     let config = get_or_probe_gpu_config(&model_path).await?;
 
     let extra = json!({

@@ -2,12 +2,13 @@
 import { webcrypto } from 'node:crypto';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createNativeProject, deleteNativeProject, saveNativeCanvas, readNativeProjectCapture, openNativeProjectDatabase,
+import { createNativeProject, deleteNativeProject, saveNativeProjectView, readNativeProjectCapture, openNativeProjectDatabase, transact,
   NATIVE_PROJECT_DATABASE_NAME, NATIVE_PROJECT_DATABASE_VERSION, ROOTS, CONTENTS, CANVASES, EPISODES,
   EPISODE_CONTENTS, RETIRED, REVISIONS, EXCHANGE, TRANSFER } from '../../src/services/indexedDb/nativeProjectRepository';
 import { claimNativeMediaRecovery, isNativeMediaLeaseCurrent, listNativeMediaTasks, prepareNativeMediaTask, readAvailableNativeMediaTask,
-  recordNativeMediaSubmission, retainNativeMediaLocalResult, assertNativeMediaResultRetention, assertNativeMediaPrepared,
+  recordNativeMediaSubmission, assertNativeMediaResultRetention, assertNativeMediaPrepared,
   reviewNativeMediaTask, failNativeMediaTask } from '../../src/services/indexedDb/nativeMediaTaskRepository';
+import { retainNativeMediaOutputs } from '../../src/services/indexedDb/nativeMediaCollectionRepository';
 import { commitNativeMediaDelivery, commitNativeMediaMessageDelivery } from '../../src/services/nativeMediaDelivery';
 import { bindNativeMediaOrigin } from '../../src/services/nativeMediaOrigin';
 import type { CanvasContext } from '../../src/types/project';
@@ -84,16 +85,16 @@ describe('新画布媒体回执账本', () => {
     } finally { db!.close(); }
     await expect(assertNativeMediaPrepared(prepared, { factory })).rejects.toThrow('shared-sync-pending');
     await expect(assertNativeMediaResultRetention(prepared, { factory })).resolves.toBeUndefined();
-    const sha256 = 'd'.repeat(64), localResult = { relativePath: `media/${sha256}.png`, bytes: 10, sha256 };
-    const retained = await retainNativeMediaLocalResult(prepared, localResult, { factory });
-    expect(retained.localResult).toEqual(localResult);
+    const sha256 = 'd'.repeat(64), output = { category: 'image' as const, relativePath: `media/${sha256}.png`, bytes: 10, sha256 };
+    const retained = await retainNativeMediaOutputs(prepared, [output], { factory });
+    expect(retained.localResults).toEqual([output]);
     const after = await readNativeProjectCapture(context.projectId, { factory });
     expect(after!.aggregate).toEqual(before!.aggregate);
     expect(after!.changeRevision).toBe(before!.changeRevision + 1);
     await expect(claimNativeMediaRecovery(prepared.operationId, context, { factory })).rejects.toThrow('shared-sync-pending');
-    await expect(commitNativeMediaMessageDelivery(retained, localResult.relativePath, { factory })).rejects.toThrow('shared-sync-pending');
+    await expect(commitNativeMediaMessageDelivery(retained, output.relativePath, { factory })).rejects.toThrow('shared-sync-pending');
   });
-  it('同步回执没有远端taskId；本机文件已耐久保留后重启只交付原文件', async () => {
+  it('旧单文件同步回执没有远端任务 ID，重启后只交付原文件', async () => {
     const context = await fixture(), nodeId = `media-message-${crypto.randomUUID()}`;
     const release = bindNativeMediaOrigin(context.canvasId, nodeId, { conversationId: 'original-conversation', messageId: 'sync-message', deliveryMode: 'chat' });
     const prepared = await prepareNativeMediaTask({ context, operationId: crypto.randomUUID(), nodeId, category: 'image',
@@ -102,7 +103,13 @@ describe('新画布媒体回执账本', () => {
     release();
     await expect(recordNativeMediaSubmission(prepared.operationId, prepared.lease, { taskId: 'must-not-fake-remote' }, { factory })).rejects.toThrow('伪造');
     const sha256 = 'd'.repeat(64), localResult = { relativePath: `media/${sha256}.png`, bytes: 10, sha256 };
-    await retainNativeMediaLocalResult(prepared, localResult, { factory });
+    const db = await openNativeProjectDatabase(false, { factory });
+    try {
+      await transact(db!, 'readwrite', { factory }, async (tx) => {
+        tx.objectStore(EXCHANGE).put({ ...prepared, status: 'submitted', localResult,
+          resultRelativePath: localResult.relativePath, revision: prepared.revision + 1, updatedAt: Date.now() });
+      }, [EXCHANGE], true);
+    } finally { db!.close(); }
     await reviewNativeMediaTask(prepared.operationId, context, { factory });
     const resumed = await claimNativeMediaRecovery(prepared.operationId, { ...context, runtimeEpoch: 'after-restart' }, { factory });
     expect(resumed.remoteTaskId).toBeUndefined();
@@ -128,7 +135,7 @@ describe('新画布媒体回执账本', () => {
   });
   it('v2音频按原category条件投递，不能把视频字段写进音频节点', async () => {
     const context = await fixture();
-    const saved = await saveNativeCanvas({ projectId: context.projectId, expectedProjectEpoch: context.projectEpoch,
+    const { canvas: saved } = await saveNativeProjectView({ projectId: context.projectId, expectedProjectEpoch: context.projectEpoch,
       canvasId: context.canvasId, episodeId: null, expectedCanvasEpoch: context.canvasEpoch, expectedCanvasRevision: 0,
       document: { nodes: [{ id: 'audio', data: { type: 'ai-audio', prompt: '原输入' } }], edges: [], groups: [] } }, { factory });
     const prepared = await prepareNativeMediaTask({ context, operationId: crypto.randomUUID(), nodeId: 'audio', category: 'audio',
@@ -229,7 +236,7 @@ describe('新画布媒体回执账本', () => {
   });
   it('持久化图片字节身份，仅接受保存画布中的原图片连线', async () => {
     const context = await fixture(), sha256 = 'b'.repeat(64);
-    const saved = await saveNativeCanvas({ projectId: context.projectId, expectedProjectEpoch: context.projectEpoch,
+    const { canvas: saved } = await saveNativeProjectView({ projectId: context.projectId, expectedProjectEpoch: context.projectEpoch,
       canvasId: context.canvasId, episodeId: null, expectedCanvasEpoch: context.canvasEpoch, expectedCanvasRevision: 0,
       document: { nodes: [{ id: 'video', data: { type: 'ai-video' } }, { id: 'image', data: { type: 'source-image', relativePath: `media/${sha256}.png` } }],
         edges: [{ id: 'edge', source: 'image', target: 'video' }], groups: [] } }, { factory });
@@ -242,7 +249,7 @@ describe('新画布媒体回执账本', () => {
   });
   it('结果和任务回执同事务写入，旧租约及其他节点改动被拒绝', async () => {
     const context = await fixture();
-    const initial = await saveNativeCanvas({ projectId: context.projectId, expectedProjectEpoch: context.projectEpoch,
+    const { canvas: initial } = await saveNativeProjectView({ projectId: context.projectId, expectedProjectEpoch: context.projectEpoch,
       canvasId: context.canvasId, episodeId: null, expectedCanvasEpoch: context.canvasEpoch, expectedCanvasRevision: 0,
       document: { nodes: [{ id: 'node-1', data: { type: 'ai-video', status: 'idle' } },
         { id: 'node-2', data: { type: 'ai-text', text: '原文' } }], edges: [], groups: [] } }, { factory });
@@ -263,7 +270,7 @@ describe('新画布媒体回执账本', () => {
   });
   it('未知提交和待续任务不阻止整作品删除，原回执与迟到 ID 保留且不能写回已删除画布', async () => {
     const context = await fixture();
-    const saved = await saveNativeCanvas({ projectId: context.projectId, expectedProjectEpoch: context.projectEpoch,
+    const { canvas: saved } = await saveNativeProjectView({ projectId: context.projectId, expectedProjectEpoch: context.projectEpoch,
       canvasId: context.canvasId, episodeId: null, expectedCanvasEpoch: context.canvasEpoch, expectedCanvasRevision: 0,
       document: { nodes: ['node-1', 'node-2'].map((id) => ({ id, data: { type: 'ai-video' } })), edges: [], groups: [] } }, { factory });
     const first = await prepareNativeMediaTask({ context, operationId: crypto.randomUUID(), nodeId: 'node-1', providerConfigId: 'provider', providerBase: 'https://example.test', inputFingerprint: 'a'.repeat(64), sourceCanvasRevision: saved.revision, category: 'video' }, { factory });
@@ -292,15 +299,15 @@ describe('新画布媒体回执账本', () => {
   });
   it('完整本机图片尚未回填时也可删除作品，保留产物摘要且重启不能恢复到已删除画布', async () => {
     const context = await fixture();
-    const saved = await saveNativeCanvas({ projectId: context.projectId, expectedProjectEpoch: context.projectEpoch,
+    const { canvas: saved } = await saveNativeProjectView({ projectId: context.projectId, expectedProjectEpoch: context.projectEpoch,
       canvasId: context.canvasId, episodeId: null, expectedCanvasEpoch: context.canvasEpoch, expectedCanvasRevision: 0,
       document: { nodes: [{ id: 'image', data: { type: 'ai-image' } }], edges: [], groups: [] } }, { factory });
     const prepared = await prepareNativeMediaTask({ context, operationId: crypto.randomUUID(), nodeId: 'image', category: 'image',
       providerConfigId: 'provider', providerBase: 'https://example.test', modelRef: 'general/model', protocolDigest: 'c'.repeat(64),
       submissionKind: 'sync', fingerprintScheme: 'media-input-v2', requestFingerprint: 'b'.repeat(64),
       inputFingerprint: 'a'.repeat(64), sourceCanvasRevision: saved.revision }, { factory });
-    const localResult = { relativePath: `media/${'d'.repeat(64)}.png`, bytes: 10, sha256: 'd'.repeat(64) };
-    const ready = await retainNativeMediaLocalResult(prepared, localResult, { factory });
+    const output = { category: 'image' as const, relativePath: `media/${'d'.repeat(64)}.png`, bytes: 10, sha256: 'd'.repeat(64) };
+    const ready = await retainNativeMediaOutputs(prepared, [output], { factory });
     const before = (await readNativeProjectCapture(context.projectId, { factory }))!;
     expect(await isNativeMediaLeaseCurrent(ready, { factory })).toBe(true);
     await deleteNativeProject({ projectId: context.projectId, expectedProjectEpoch: context.projectEpoch, expectedChangeRevision: before.changeRevision }, { factory });
@@ -308,7 +315,7 @@ describe('新画布媒体回执账本', () => {
     expect(await listNativeMediaTasks(context.projectId, { factory })).toEqual([ready]);
     expect(await isNativeMediaLeaseCurrent(ready, { factory })).toBe(false);
     await expect(claimNativeMediaRecovery(ready.operationId, { ...context, runtimeEpoch: 'restart' }, { factory })).rejects.toThrow('原画布身份');
-    const document = { nodes: [{ id: 'image', data: { type: 'ai-image', imageUrl: localResult.relativePath, relativePath: localResult.relativePath } }], edges: [], groups: [] };
+    const document = { nodes: [{ id: 'image', data: { type: 'ai-image', imageUrl: output.relativePath, relativePath: output.relativePath } }], edges: [], groups: [] };
     await expect(commitNativeMediaDelivery({ record: ready, expectedCanvasRevision: saved.revision, expectedAssetsRevision: 0, document }, { factory })).rejects.toThrow('canvas-not-in-project');
     expect(await listNativeMediaTasks(context.projectId, { factory })).toEqual([ready]);
   });

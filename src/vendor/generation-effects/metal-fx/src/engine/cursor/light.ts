@@ -262,9 +262,8 @@ function stepInner(now: number): void {
       const t = 1 - bestAbs / reach;
       u = t * t * (3 - 2 * t);
       if (best.mask) {
-        // Centre the light over the text and keep its unmasked source for reflections.
+        // Centre the light over the text.
         _near.nx = best.cssWidth / 2; _near.ny = best.cssHeight / 2;
-        best.wantRaw = true;
       }
     }
   }

@@ -52,12 +52,6 @@ export interface EditableMediaNode {
   data: BaseNodeData;
 }
 
-/** 判断节点是否具备可编辑的视频素材 */
-export function canEditNodeVideo(data: BaseNodeData | undefined): boolean {
-  if (!data) return false;
-  return !!(data.filePath || data.videoUrl);
-}
-
 /** 判断节点能否作为剪辑素材（视频必需，图片可选参与） */
 export function isEditableMediaNode(node: EditableMediaNode | undefined): boolean {
   if (!node?.data) return false;
@@ -390,20 +384,4 @@ export async function openVideoEditorBlank(params: {
     origin.assertCurrent();
     await openVideoEditorWindow({ instanceId: id, projectId, nodeId, theme, expectedContext: origin.expectedContext, assertCurrent: origin.assertCurrent });
   } finally { origin.release(); }
-}
-
-/** 单节点入口，保留给只右键一个视频节点的场景 */
-export async function openVideoEditorForNode(params: {
-  projectId: string;
-  nodeId: string;
-  data: BaseNodeData;
-  type?: string;
-  theme?: 'dark' | 'light';
-}): Promise<void> {
-  if (!canEditNodeVideo(params.data)) throw new Error('该节点没有可编辑的视频素材');
-  await openVideoEditorForNodes({
-    projectId: params.projectId,
-    nodes: [{ id: params.nodeId, type: params.type ?? 'ai-video', data: params.data }],
-    theme: params.theme,
-  });
 }

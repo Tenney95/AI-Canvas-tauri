@@ -62,6 +62,7 @@ import CanvasNodeCardContent from './assets/CanvasNodeCardContent';
 import AssetFolderNavigation from './assets/AssetFolderNavigation';
 import AssetImagePreview from './assets/AssetImagePreview';
 import AssetFileContextMenu from './assets/AssetFileContextMenu';
+import AssetAddMenu from './assets/AssetAddMenu';
 import { useResourceVideoPreview } from '../hooks/useResourceVideoPreview';
 import type { AssetImageBatchEntry } from '../types/assetImage';
 import type { DramaAssetCategory, DramaAssetKind } from '../types/dramaAssets';
@@ -433,17 +434,6 @@ export default function AssetsPanel() {
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [assetsPanelOpen, handleClose, isDrawer, isPage, batchReverse, pointerDragStopRef]);
-
-  // 点击外部关闭「添加」菜单
-  const addWrapRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    if (!addMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (addWrapRef.current && !addWrapRef.current.contains(e.target as Node)) setAddMenuOpen(false);
-    };
-    document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
-  }, [addMenuOpen]);
 
   // 原始文件（按 Tab）
   const rawFiles = useMemo(() => activeTab === 'project' ? projectFiles : selectAssetFolderFiles(permanentFiles, folderSelection),
@@ -858,32 +848,8 @@ export default function AssetsPanel() {
                     setBatchReverse({ scope: previewScope, entries: batchImages.map((file) => ({ file: { ...file }, projectId: projectIdForFile(file) })) });
                   }}><Icon icon="lucide:sparkles" aria-hidden="true" />{translate("批量反推")}</button>}
                 {visibleTab === 'permanent' && (
-                  <div className="assets-add-wrap" ref={addWrapRef}>
-                    <motion.button
-                      type="button" className="ui-btn ui-btn--primary ui-btn--sm" disabled={busy}
-                      onClick={() => setAddMenuOpen((v) => !v)}
-                      whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.97 }}
-                    >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                        <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
-                      </svg>
-                      {translate("添加")}
-                    </motion.button>
-                    <AnimatePresence>
-                      {addMenuOpen && (
-                        <motion.div
-                          className="assets-add-menu"
-                          initial={{ opacity: 0, y: -6, scale: 0.96 }}
-                          animate={{ opacity: 1, y: 0, scale: 1 }}
-                          exit={{ opacity: 0, y: -6, scale: 0.96, transition: fadeFast }}
-                          transition={springSmooth}
-                        >
-                          <button type="button" onClick={handleAddFiles}>{translate("📄 添加文件")}</button>
-                          <button type="button" onClick={handleAddFolder}>{translate("📁 添加文件夹")}</button>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                  </div>
+                  <AssetAddMenu open={addMenuOpen} setOpen={setAddMenuOpen} disabled={busy}
+                    buttonClassName="ui-btn ui-btn--primary ui-btn--sm" onAddFiles={handleAddFiles} onAddFolder={handleAddFolder} />
                 )}
               </div> : null}
               </div>

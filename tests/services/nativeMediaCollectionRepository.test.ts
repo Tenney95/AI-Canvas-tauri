@@ -4,7 +4,7 @@ import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { CanvasContext } from '../../src/types/project';
 import type { NativeMediaLocalOutput } from '../../src/types/media';
-import { createNativeProject, readNativeProjectCapture, saveNativeCanvas } from '../../src/services/indexedDb/nativeProjectRepository';
+import { createNativeProject, readNativeProjectCapture, saveNativeProjectView } from '../../src/services/indexedDb/nativeProjectRepository';
 import { prepareNativeMediaTask, claimNativeMediaRecovery, listNativeMediaTasks, recordNativeMediaSubmission } from '../../src/services/indexedDb/nativeMediaTaskRepository';
 import { retainNativeMediaOutputs } from '../../src/services/indexedDb/nativeMediaCollectionRepository';
 import { buildNativeMediaCollectionCanvas } from '../../src/services/nativeMediaCollectionCanvas';
@@ -25,7 +25,7 @@ async function fixture(sync: boolean, category: NativeMediaLocalOutput['category
   const root = await createNativeProject({ name: '隔离完整媒体作业' }, { factory });
   const context: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'original', projectId: root.project.id,
     projectEpoch: root.project.epoch, canvasId: root.canvas!.id, canvasEpoch: root.canvas!.epoch, canvasRevision: 0, episodeId: null };
-  const canvas = await saveNativeCanvas({ projectId: context.projectId, canvasId: context.canvasId, episodeId: null,
+  const { canvas } = await saveNativeProjectView({ projectId: context.projectId, canvasId: context.canvasId, episodeId: null,
     expectedProjectEpoch: context.projectEpoch, expectedCanvasEpoch: context.canvasEpoch, expectedCanvasRevision: 0,
     document: { nodes: [{ id: 'source', type: sourceType, position: { x: 0, y: 0 }, data: { type: sourceType, displayId: 1,
       prompt: '原输入', status: 'loading', animationFrames: 8, animationAction: 'idle', characterLibraryLinks: [{ characterId: 'original-role' }] } }], edges: [], groups: [] } }, { factory });

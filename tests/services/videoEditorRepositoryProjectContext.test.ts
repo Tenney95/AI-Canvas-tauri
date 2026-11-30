@@ -12,7 +12,7 @@ vi.mock('../../src/services/indexedDb/schema', async (original) => ({
 }));
 import { openDB } from '../../src/services/indexedDb/schema';
 import { assertVideoEditorProjectContext, saveVideoEditorProject, getVideoEditorProject,
-  compareAndSaveVideoEditorProject, deleteVideoEditorProject } from '../../src/services/indexedDb/videoEditorRepository';
+  compareAndSaveVideoEditorProject } from '../../src/services/indexedDb/videoEditorRepository';
 
 const canvasId = 'canvas::old';
 const context = (): CanvasContext => ({ kind: 'canvas', schemaVersion: 2, modelGeneration: 0, runtimeEpoch: 'fixture-process',
@@ -54,7 +54,6 @@ it.each(['project-model-source-freeze', 'activeDataModel', 'project-model-busine
   await put('metadata', { id, value: false });
   await expect(saveVideoEditorProject(record(), context())).rejects.toThrow();
   await expect(compareAndSaveVideoEditorProject(record(), null, context())).rejects.toThrow();
-  await expect(deleteVideoEditorProject(record().id, context())).rejects.toThrow();
   expect(await getVideoEditorProject(record().id)).toBeNull();
 });
 
@@ -75,7 +74,7 @@ it('keeps context-free reads but refuses writes without an execution context or 
   expect(await getVideoEditorProject(future.id)).toBeNull();
   await expect(getVideoEditorProject(future.id, context())).rejects.toThrow('更高版本');
   await expect(saveVideoEditorProject(record(), context())).rejects.toThrow('更高版本');
-  await expect(deleteVideoEditorProject(future.id, context())).rejects.toThrow('更高版本');
+  await expect(compareAndSaveVideoEditorProject(record(), null, context())).rejects.toThrow('更高版本');
   await expect(saveVideoEditorProject(record())).rejects.toThrow();
 });
 

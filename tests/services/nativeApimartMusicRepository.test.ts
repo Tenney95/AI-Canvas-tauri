@@ -3,7 +3,7 @@ import { webcrypto } from 'node:crypto';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { CanvasContext } from '../../src/types/project';
-import { createNativeProject, saveNativeCanvas } from '../../src/services/indexedDb/nativeProjectRepository';
+import { createNativeProject, saveNativeProjectView } from '../../src/services/indexedDb/nativeProjectRepository';
 import { prepareNativeMediaTask, listNativeMediaTasks, reviewNativeMediaTask } from '../../src/services/indexedDb/nativeMediaTaskRepository';
 import { prepareNativeApimartMusicState, beginNativeApimartMusicStage, readNativeApimartMusicState,
   recordNativeApimartMusicStage, type NativeAudioContentFile } from '../../src/services/indexedDb/nativeApimartMusicRepository';
@@ -14,7 +14,7 @@ beforeEach(() => { factory = new IDBFactory(); vi.stubGlobal('IDBKeyRange', IDBK
 afterEach(() => vi.unstubAllGlobals());
 async function fixture() {
   const root = await createNativeProject({ name: '合成原音乐项目' }, { factory });
-  const canvas = await saveNativeCanvas({ projectId: root.project.id, canvasId: root.canvas!.id, episodeId: null,
+  const { canvas } = await saveNativeProjectView({ projectId: root.project.id, canvasId: root.canvas!.id, episodeId: null,
     expectedProjectEpoch: root.project.epoch, expectedCanvasEpoch: root.canvas!.epoch, expectedCanvasRevision: 0,
     document: { nodes: [{ id: 'audio', type: 'ai-audio', position: { x: 0, y: 0 }, data: { type: 'ai-audio', prompt: '合成输入' } }], edges: [], groups: [] } }, { factory });
   const context: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, projectId: root.project.id, canvasId: canvas.id,

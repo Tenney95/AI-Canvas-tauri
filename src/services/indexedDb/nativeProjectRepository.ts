@@ -42,7 +42,6 @@ export {
   readNativeProjectContent,
   readNativeEpisodeContent,
   saveNativeProjectContent,
-  readNativeProjectByCanvasId,
   readNativeOutputHistoryTarget,
   listNativeProjects,
   listNativeRetiredCanvasIds,
@@ -58,10 +57,8 @@ export {
   convertNativeProjectToSeries,
   createNativeEpisode,
   appendNativeEpisodesInOrder,
-  saveNativeCanvas,
   saveNativeProjectView,
   saveNativeEpisodeContent,
-  listNativeEpisodes,
   reorderNativeEpisodes,
   deleteNativeEpisode,
 } from './nativeProject/projectRepository';

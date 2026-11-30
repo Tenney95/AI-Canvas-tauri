@@ -771,24 +771,6 @@ export async function saveNativeProjectContent(input: {
   } finally { database.close(); }
 }
 
-/** 主画布可反查所属项目；分集地址尚需专门的关系与内容读取合同。 */
-export async function readNativeProjectByCanvasId(canvasId: string, options: NativeProjectOptions = {}): Promise<NativeProjectAggregate | null> {
-  if (!isNativeCanvasId(canvasId)) return fail('invalid-canvas-id');
-  const database = await openNativeProjectDatabase(false, options);
-  if (!database) return null;
-  try {
-    return await transact(database, 'readonly', options, async (tx) => {
-      const canvas = await request(tx.objectStore(CANVASES).get(canvasId)) as CanvasDocument | undefined;
-      if (!canvas) return null;
-      if (!isNativeProjectId(canvas.projectId)) return fail('invalid-membership');
-      const result = await readInTransaction(tx, canvas.projectId);
-      const selected = result?.canvases.find((item) => item.id === canvasId);
-      if (!result || !selected) return fail('invalid-membership');
-      return { ...result, canvas: selected };
-    });
-  } finally { database.close(); }
-}
-
 interface NativeOutputHistoryTarget {
   project: Pick<ProjectRecord, 'id' | 'epoch' | 'storageRootRef' | 'storageBindings'>;
   canvas: Pick<CanvasDocument, 'id' | 'epoch' | 'episodeId' | 'storageRootRef'>;
@@ -1258,36 +1240,6 @@ export async function* appendNativeEpisodesInOrder(input: { projectId: string; e
   } finally { database.close(); }
 }
 
-/** 输入必须先经既有文件序列化及授权；未经映射的新本机路径/asset URL 会被聚合校验拒绝。 */
-export async function saveNativeCanvas(input: { projectId: string; expectedProjectEpoch: number; canvasId: string; episodeId: string | null;
-  expectedCanvasEpoch: number; expectedCanvasRevision: number; document: Pick<CanvasDocument, 'nodes' | 'edges' | 'groups'>; now?: number },
-options: NativeProjectOptions = {}): Promise<CanvasDocument> {
-  const fixed = structuredClone(input), now = timestamp(fixed.now);
-  if (!isNativeCanvasId(fixed.canvasId) || fixed.episodeId !== null && !isNativeEpisodeId(fixed.episodeId)
-    || !fixed.document || Object.keys(fixed.document).some((key) => !['nodes', 'edges', 'groups'].includes(key))) return fail('invalid-identity');
-  if (!isNativeProjectId(fixed.projectId) || !Number.isSafeInteger(fixed.expectedProjectEpoch) || fixed.expectedProjectEpoch < 0) return fail('invalid-identity');
-  const database = await openNativeProjectDatabase(false, options);
-  if (!database) return fail('project-not-found');
-  try {
-    return await transact(database, 'readwrite', options, async (tx) => {
-      await assertNoPendingNativeSharedSync(tx, fixed.projectId);
-      const { project, canvas, episode } = await readCanvasTarget(tx, fixed.projectId, fixed.canvasId);
-      const revision = await request(tx.objectStore(REVISIONS).get(fixed.projectId)) as { projectId: string; changeRevision: number } | undefined;
-      if (!revision || revision.projectId !== fixed.projectId || !Number.isSafeInteger(revision.changeRevision) || revision.changeRevision < 0) return fail('invalid-project-revision');
-      if (project.epoch !== fixed.expectedProjectEpoch) return fail('project-version-conflict');
-      if (canvas.episodeId !== fixed.episodeId || canvas.epoch !== fixed.expectedCanvasEpoch
-        || canvas.revision !== fixed.expectedCanvasRevision) return fail('canvas-version-conflict');
-      assertNoNewInlineMedia(canvas, fixed.document);
-      const updated: CanvasDocument = { ...canvas, nodes: fixed.document.nodes, edges: fixed.document.edges,
-        groups: fixed.document.groups, revision: increment(canvas.revision) };
-      const checked = validateCanvasTarget(project, episode, updated, canvas);
-      await Promise.all([request(tx.objectStore(ROOTS).put({ ...project, updatedAt: now })), request(tx.objectStore(CANVASES).put(checked)),
-        request(tx.objectStore(REVISIONS).put({ projectId: fixed.projectId, changeRevision: increment(revision.changeRevision) }))]);
-      return checked;
-    }, [ROOTS, EPISODES, CANVASES, REVISIONS, TRANSFER]);
-  } finally { database.close(); }
-}
-
 /** 同一事务条件保存当前画布、可选的共享资料和当前分集正文。 */
 export async function saveNativeProjectView(input: {
   projectId: string; expectedProjectEpoch: number; canvasId: string; episodeId: string | null;
@@ -1393,29 +1345,6 @@ export async function saveNativeEpisodeContent(input: { projectId: string; expec
         request(tx.objectStore(REVISIONS).put({ projectId: fixed.projectId, changeRevision: increment(revision.changeRevision) }))]);
       return checked;
     }, [ROOTS, EPISODES, EPISODE_CONTENTS, CANVASES, REVISIONS, TRANSFER]);
-  } finally { database.close(); }
-}
-
-/** 只加载分集元数据；画布/正文的完整成员关系在打开时核验。 */
-export async function listNativeEpisodes(projectId: string, options: NativeProjectOptions = {}): Promise<EpisodeRecord[]> {
-  if (!isNativeProjectId(projectId)) return fail('invalid-project-id');
-  const database = await openNativeProjectDatabase(false, options);
-  if (!database) return [];
-  try {
-    return await transact(database, 'readonly', options, async (tx) => {
-      const [project, episodes] = await Promise.all([request(tx.objectStore(ROOTS).get(projectId)) as Promise<ProjectRecord | undefined>,
-        request(tx.objectStore(EPISODES).index('projectId').getAll(projectId)) as Promise<EpisodeRecord[]>]);
-      if (!project) { if (episodes.length) return fail('invalid-membership'); return []; }
-      if (project.id !== projectId || !['standalone', 'series'].includes(project.kind)
-        || project.kind === 'standalone' && episodes.length) return fail('invalid-membership');
-      const ranks = new Set<number>();
-      for (const episode of episodes) {
-        if (!isNativeEpisodeId(episode.id) || !isNativeCanvasId(episode.canvasId) || episode.projectId !== projectId
-          || !Number.isSafeInteger(episode.orderRank) || episode.orderRank < 0 || ranks.has(episode.orderRank)) return fail('invalid-membership');
-        ranks.add(episode.orderRank);
-      }
-      return episodes.sort((a, b) => a.orderRank - b.orderRank);
-    });
   } finally { database.close(); }
 }
 

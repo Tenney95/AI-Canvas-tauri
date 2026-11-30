@@ -102,12 +102,4 @@ export const BEND_DEFAULTS: Readonly<BendConfig> = Object.freeze({
   smooth: 0.25,
 });
 
-export const BEND: BendConfig = { ...BEND_DEFAULTS };
-
-export function setBendConfig(patch: Partial<BendConfig>): void {
-  Object.assign(BEND, patch);
-}
-
-export function resetBendConfig(): void {
-  Object.assign(BEND, BEND_DEFAULTS);
-}
+export const BEND = BEND_DEFAULTS;

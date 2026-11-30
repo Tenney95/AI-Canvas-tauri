@@ -13,7 +13,7 @@ import { withLegacyProjectWrite } from './legacyProjectWriteGuard';
 import { isNativeCanvasId } from './nativeProjectRepository';
 import { resolveProjectModel } from '../projectModelRouter';
 import { prepareNativeVideoEditorRecord, restoreNativeVideoEditorRecord } from '../nativeVideoEditorMedia';
-import { assertNativeVideoEditorContext, deleteNativeVideoEditorProject, listNativeVideoEditorProjectsForProject,
+import { assertNativeVideoEditorContext, listNativeVideoEditorProjectsForProject,
   readNativeRetiredCanvasOwner, readNativeVideoEditorProject, writeNativeVideoEditorProject } from './nativeVideoEditorRepository';
 
 const nativeEditorWrites: Map<string, Promise<void>> = import.meta.hot?.data.nativeEditorWrites ?? new Map();
@@ -256,33 +256,5 @@ export async function listVideoEditorProjectsByProject(
       resolve(records.reverse());
     };
     request.onerror = () => reject(request.error);
-  });
-}
-
-export async function deleteVideoEditorProject(id: string, context?: Readonly<CanvasContext>): Promise<void> {
-  context = captureExpected(context);
-  if (!id.startsWith(`${context.canvasId}::`)) throw new Error('剪辑工程键与原画布不一致');
-  if (context.modelGeneration === 1) {
-    const expected = context;
-    await serializeNativeEditorWrite(id, () => deleteNativeVideoEditorProject(id, expected));
-    return;
-  }
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const transaction = db.transaction([STORE_VIDEO_EDITOR_PROJECTS, STORE_PROJECTS, STORE_METADATA], 'readwrite');
-    let failure: Error | undefined;
-    const fail = (error: Error) => { failure = error; try { transaction.abort(); } catch { reject(error); } };
-    withCurrentCanvas(transaction, context!.canvasId, context, () => {
-      const store = transaction.objectStore(STORE_VIDEO_EDITOR_PROJECTS), request = store.get(id);
-      request.onsuccess = () => {
-        const record = request.result as VideoEditorProjectRecord | undefined;
-        if ((record?.schemaVersion ?? 0) > VIDEO_EDITOR_SCHEMA_VERSION) { fail(new Error('不能删除更高版本的剪辑工程')); return; }
-        if (record && record.projectId !== context!.canvasId) { fail(new Error('剪辑工程归属已变化')); return; }
-        store.delete(id);
-      };
-    }, fail);
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = () => reject(transaction.error);
-    transaction.onabort = () => reject(failure ?? new Error('剪辑工程删除已取消'));
   });
 }

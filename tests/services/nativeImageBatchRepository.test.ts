@@ -3,7 +3,7 @@ import { webcrypto } from 'node:crypto';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { beforeEach, afterEach, it, expect, vi } from 'vitest';
 import type { CanvasContext } from '../../src/types/project';
-import { createNativeProject, saveNativeCanvas, readNativeProjectCapture } from '../../src/services/indexedDb/nativeProjectRepository';
+import { createNativeProject, saveNativeProjectView, readNativeProjectCapture } from '../../src/services/indexedDb/nativeProjectRepository';
 import { prepareNativeMediaTask, claimNativeMediaRecovery, listNativeMediaTasks, reviewNativeMediaTask } from '../../src/services/indexedDb/nativeMediaTaskRepository';
 import { beginNativeImageBatchSubmission, retainNativeImageBatchSubmission, retainNativeImageBatchTask } from '../../src/services/indexedDb/nativeImageBatchRepository';
 import { buildNativeImageBatchCanvas } from '../../src/services/nativeImageBatchCanvas';
@@ -20,7 +20,7 @@ async function fixture() {
   const root = await createNativeProject({ name: '原图片批次' }, { factory });
   const context: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'original', projectId: root.project.id,
     projectEpoch: root.project.epoch, canvasId: root.canvas!.id, canvasEpoch: root.canvas!.epoch, canvasRevision: 0, episodeId: null };
-  const saved = await saveNativeCanvas({ projectId: context.projectId, canvasId: context.canvasId, episodeId: null,
+  const { canvas: saved } = await saveNativeProjectView({ projectId: context.projectId, canvasId: context.canvasId, episodeId: null,
     expectedProjectEpoch: context.projectEpoch, expectedCanvasEpoch: context.canvasEpoch, expectedCanvasRevision: 0,
     document: { nodes: [{ id: 'image', type: 'ai-image', position: { x: 20, y: 30 }, data: { type: 'ai-image', label: '原图', model: 'model', provider: 'apimart',
       prompt: '原输入', batchCount: 2, displayId: 10, dramaAssetId: 'source-role', characterLibraryLinks: [{ characterId: 'role' }], hiddenByCharacterLibrary: true,

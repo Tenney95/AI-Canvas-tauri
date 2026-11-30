@@ -4,8 +4,8 @@ import { IDBFactory, IDBIndex, IDBKeyRange, IDBObjectStore } from 'fake-indexedd
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { save } from '@tauri-apps/plugin-dialog';
 import { exists } from '@tauri-apps/plugin-fs';
-import { createNativeProject, readNativeProject, readNativeProjectByCanvasId, listNativeProjectIdentities, readNativeProjectIdentityCatalog,
-  listNativeEpisodes, convertNativeProjectToSeries, createNativeEpisode, appendNativeEpisodesInOrder, saveNativeCanvas, saveNativeEpisodeContent,
+import { createNativeProject, readNativeProject, listNativeProjectIdentities, readNativeProjectIdentityCatalog,
+  convertNativeProjectToSeries, createNativeEpisode, appendNativeEpisodesInOrder, saveNativeEpisodeContent,
   reorderNativeEpisodes, deleteNativeEpisode, readNativeProjectCapture, readNativeProjectSelection, readNativeProjectContent,
   readNativeEpisodeContent, saveNativeProjectContent, saveNativeProjectView, deleteNativeProject, transitionNativeProjectRecycle,
   openNativeProjectDatabase, transact, assertNoPendingNativeSharedSync, ROOTS, CONTENTS, CANVASES, EPISODES, EPISODE_CONTENTS, RETIRED,
@@ -154,12 +154,12 @@ describe('独立新项目仓储', () => {
       const input = { projectId: project.project.id, expectedProjectEpoch: project.project.epoch, canvasId: project.canvas!.id,
         episodeId: null, expectedCanvasEpoch: project.canvas!.epoch, expectedCanvasRevision: project.canvas!.revision,
         document: { nodes: [], edges: [], groups: [] } };
-      await expect(saveNativeCanvas(input, { factory })).rejects.toThrow('project-shared-sync-pending');
+      await expect(saveNativeProjectView(input, { factory })).rejects.toThrow('project-shared-sync-pending');
       await expect(saveNativeProjectContent({ projectId: project.project.id, expectedProjectEpoch: project.project.epoch,
         expectedRevisions: { script: 0 }, patch: { script: '不应写入' } }, { factory })).rejects.toThrow('project-shared-sync-pending');
       expect((await readNativeProject(project.project.id, { factory }))?.content.script).toBeUndefined();
       await mark('finalized');
-      expect((await saveNativeCanvas(input, { factory })).revision).toBe(1);
+      expect((await saveNativeProjectView(input, { factory })).canvas.revision).toBe(1);
     } finally { db.close(); }
   });
   it('过期导出可按原操作和版本结束，保留已发布回执', async () => {
@@ -173,7 +173,7 @@ describe('独立新项目仓储', () => {
     const packing = await advanceNativeProjectExport(journal.operationId, journal.sequence, 'packing', undefined, { factory });
     const receipt = { outputRef: 'opaque-receipt', packageDigest: 'b'.repeat(64) };
     const published = await advanceNativeProjectExport(journal.operationId, packing.sequence, 'published', receipt, { factory });
-    await saveNativeCanvas({ projectId: root.project.id, expectedProjectEpoch: root.project.epoch, canvasId: root.canvas!.id, episodeId: null,
+    await saveNativeProjectView({ projectId: root.project.id, expectedProjectEpoch: root.project.epoch, canvasId: root.canvas!.id, episodeId: null,
       expectedCanvasEpoch: root.canvas!.epoch, expectedCanvasRevision: root.canvas!.revision, document: { nodes: [], edges: [], groups: [] } }, { factory });
     await expect(advanceNativeProjectExport(journal.operationId, published.sequence, 'registered', receipt, { factory })).rejects.toThrow('project-version-conflict');
     expect((await readNativeProjectExport(journal.operationId, { factory }))?.phase).toBe('published');
@@ -505,7 +505,7 @@ describe('独立新项目仓储', () => {
     const root = await createNativeProject({ name: '剧集', kind: 'series', projectId: id('p2', '1') }, { factory });
     const created = await createNativeEpisode({ projectId: root.project.id, expectedProjectEpoch: root.project.epoch,
       episodeId: id('e2', '2'), canvasId: id('c2', '3'), name: '一' }, { factory });
-    await saveNativeCanvas({ projectId: root.project.id, expectedProjectEpoch: created.project.epoch,
+    await saveNativeProjectView({ projectId: root.project.id, expectedProjectEpoch: created.project.epoch,
       canvasId: id('c2', '3'), episodeId: id('e2', '2'), expectedCanvasEpoch: 1, expectedCanvasRevision: 0,
       document: { nodes: [], edges: [], groups: [] } }, { factory });
     await expect(deleteNativeProject({ projectId: root.project.id, expectedProjectEpoch: created.project.epoch, expectedChangeRevision: 1 }, { factory }))
@@ -645,7 +645,7 @@ describe('独立新项目仓储', () => {
     expect(selection?.context).toMatchObject({ projectId: initial.project.id, episodeId: id('e2', '2'), canvasId: id('c2', '3') });
     expect((await readNativeProjectView(initial.project.id, id('c2', '3'), { factory }))?.episodeContent?.episodeId).toBe(id('e2', '2'));
     await expect(readNativeEpisodeContent(initial.project.id, id('e2', '4'), { factory })).rejects.toThrow();
-    const saved = await saveNativeCanvas({ projectId: initial.project.id, expectedProjectEpoch: second.project.epoch,
+    const { canvas: saved } = await saveNativeProjectView({ projectId: initial.project.id, expectedProjectEpoch: second.project.epoch,
       canvasId: id('c2', '3'), episodeId: id('e2', '2'), expectedCanvasEpoch: 1, expectedCanvasRevision: 0,
       document: { nodes: [], edges: [], groups: [] } }, { factory });
     expect(saved.revision).toBe(1);
@@ -689,7 +689,7 @@ describe('独立新项目仓储', () => {
     const first = await createNativeProject({ name: '新项目', projectId: id('p2', '1'), canvasId: id('c2', '2'), now: 1 }, { factory });
     expect((await factory.databases()).map((database) => database.name)).toEqual([NATIVE_PROJECT_DATABASE_NAME]);
     expect(await readNativeProject(first.project.id, { factory })).toEqual(first);
-    expect(await readNativeProjectByCanvasId(first.canvas!.id, { factory })).toEqual(first);
+    expect((await readNativeProjectSelection(first.project.id, first.canvas!.id, { factory }))?.canvas).toEqual(first.canvas);
     await expect(createNativeProject({ name: '重复画布', projectId: id('p2', '3'), canvasId: first.canvas!.id }, { factory })).rejects.toThrow();
     expect(await readNativeProject(id('p2', '3'), { factory })).toBeNull();
     expect((await listNativeProjectIdentities({ factory })).map((entry) => entry.project.id)).toEqual([first.project.id]);
@@ -702,10 +702,10 @@ describe('独立新项目仓储', () => {
       episodeId: id('e2', '3'), name: '第一集', now: 2 }, { factory });
     expect(converted.project).toMatchObject({ id: initial.project.id, kind: 'series', epoch: 2 });
     expect(converted.canvas).toMatchObject({ id: initial.canvas!.id, episodeId: id('e2', '3'), epoch: 2 });
-    await expect(saveNativeCanvas({ projectId: initial.project.id, expectedProjectEpoch: initial.project.epoch,
+    await expect(saveNativeProjectView({ projectId: initial.project.id, expectedProjectEpoch: initial.project.epoch,
       canvasId: initial.canvas!.id, episodeId: null, expectedCanvasEpoch: initial.canvas!.epoch, expectedCanvasRevision: 0,
       document: { nodes: [], edges: [], groups: [] } }, { factory })).rejects.toThrow('project-version-conflict');
-    expect((await listNativeEpisodes(initial.project.id, { factory })).map((episode) => episode.id)).toEqual([id('e2', '3')]);
+    expect((await readNativeProjectSelection(initial.project.id, undefined, { factory }))?.episodes.map((episode) => episode.id)).toEqual([id('e2', '3')]);
   });
 
   it('批量增集只在首集读取整剧画布和正文，第三集无效时保留已提交的前两集', async () => {
@@ -742,7 +742,7 @@ describe('独立新项目仓储', () => {
       episodeId: id('e2', '3'), canvasId: id('c2', '3'), name: '其他窗口新增' }, { factory });
 
     await expect(batch.next()).rejects.toThrow('project-version-conflict');
-    expect((await listNativeEpisodes(root.project.id, { factory })).map(({ canvasId, orderRank }) => [canvasId, orderRank]))
+    expect((await readNativeProjectSelection(root.project.id, undefined, { factory }))?.episodes.map(({ canvasId, orderRank }) => [canvasId, orderRank]))
       .toEqual([[id('c2', '1'), 0], [id('c2', '3'), 1]]);
   });
 
@@ -802,7 +802,7 @@ describe('独立新项目仓储', () => {
     await expect(reorderNativeEpisodes(order, { factory })).rejects.toThrow('project-version-conflict');
     const current = (await readNativeProject(initial.project.id, { factory }))!;
     const canvas = current.canvases.find((item) => item.id === id('c2', '3'))!;
-    await expect(saveNativeCanvas({ projectId: initial.project.id, expectedProjectEpoch: current.project.epoch,
+    await expect(saveNativeProjectView({ projectId: initial.project.id, expectedProjectEpoch: current.project.epoch,
       canvasId: canvas.id, episodeId: canvas.episodeId, expectedCanvasEpoch: canvas.epoch, expectedCanvasRevision: canvas.revision,
       document: { nodes: [{ id: 'n', data: { filePath: 'C:\\user\\private.png' } }], edges: [], groups: [] } }, { factory })).rejects.toThrow();
   });
@@ -810,7 +810,7 @@ describe('独立新项目仓储', () => {
   it.each(['data:image/png;base64,YQ==', 'data:video/mp4;base64,YQ==', 'data:audio/wav;base64,YQ==',
     '  DATA:application/octet-stream;base64,YQ=='])('未落盘的内联数据 %s 不能作为新画布内容保存', async (url) => {
     const initial = await createNativeProject({ name: '素材', projectId: id('p2', '1'), canvasId: id('c2', '2') }, { factory });
-    await expect(saveNativeCanvas({ projectId: initial.project.id, expectedProjectEpoch: initial.project.epoch,
+    await expect(saveNativeProjectView({ projectId: initial.project.id, expectedProjectEpoch: initial.project.epoch,
       canvasId: initial.canvas!.id, episodeId: null, expectedCanvasEpoch: initial.canvas!.epoch, expectedCanvasRevision: 0,
       document: { nodes: [{ id: 'node', data: { unknown: { media: url } } }], edges: [], groups: [] } }, { factory }))
       .rejects.toThrow('inline-media-not-persisted');
@@ -823,7 +823,7 @@ describe('独立新项目仓储', () => {
       { id: 'note', data: { type: 'canvas-note', note: { kind: 'text', text: 'data: 笔记正文' } } },
       { id: 'text', data: { type: 'ai-text', prompt: 'data: 提示词', output: 'data:image/png;base64,作为文本示例' } },
     ];
-    const saved = await saveNativeCanvas({ projectId: initial.project.id, expectedProjectEpoch: initial.project.epoch,
+    const { canvas: saved } = await saveNativeProjectView({ projectId: initial.project.id, expectedProjectEpoch: initial.project.epoch,
       canvasId: initial.canvas!.id, episodeId: null, expectedCanvasEpoch: initial.canvas!.epoch, expectedCanvasRevision: 0,
       document: { nodes, edges: [], groups: [] } }, { factory });
     expect(saved.nodes).toEqual(nodes);
@@ -831,7 +831,7 @@ describe('独立新项目仓储', () => {
 
   it.each(['text', 'prompt', 'label', 'output'])('未知嵌套字段不能借 %s 冒充文本豁免', async (field) => {
     const initial = await createNativeProject({ name: '未知字段', projectId: id('p2', '1'), canvasId: id('c2', '2') }, { factory });
-    await expect(saveNativeCanvas({ projectId: initial.project.id, expectedProjectEpoch: initial.project.epoch,
+    await expect(saveNativeProjectView({ projectId: initial.project.id, expectedProjectEpoch: initial.project.epoch,
       canvasId: initial.canvas!.id, episodeId: null, expectedCanvasEpoch: initial.canvas!.epoch, expectedCanvasRevision: 0,
       document: { nodes: [{ id: 'node', data: { type: 'ai-text', unknown: { [field]: 'data:image/png;base64,YQ==' } } }], edges: [], groups: [] } },
     { factory })).rejects.toThrow('inline-media-not-persisted');
@@ -853,11 +853,11 @@ describe('独立新项目仓储', () => {
     const input = { projectId: initial.project.id, expectedProjectEpoch: initial.project.epoch, canvasId: existing.id,
       episodeId: null, expectedCanvasEpoch: existing.epoch, expectedCanvasRevision: existing.revision,
       document: { nodes: [{ id: 'node', data: { url: inline, text: '新文字' } }], edges: [], groups: [] } };
-    expect((await saveNativeCanvas(input, { factory })).revision).toBe(1);
-    await expect(saveNativeCanvas({ ...input, expectedCanvasRevision: 1,
+    expect((await saveNativeProjectView(input, { factory })).canvas.revision).toBe(1);
+    await expect(saveNativeProjectView({ ...input, expectedCanvasRevision: 1,
       document: { ...input.document, nodes: [...input.document.nodes, { id: 'extra', data: { url: inline } }] } }, { factory }))
       .rejects.toThrow('inline-media-not-persisted');
-    await expect(saveNativeCanvas({ ...input, expectedCanvasRevision: 1,
+    await expect(saveNativeProjectView({ ...input, expectedCanvasRevision: 1,
       document: { ...input.document, nodes: [{ id: 'node', data: { url: 'data:image/png;base64,Yg==' } }] } }, { factory }))
       .rejects.toThrow('inline-media-not-persisted');
   });

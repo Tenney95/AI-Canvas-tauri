@@ -1,8 +1,6 @@
 /**
  * indexedDbService IndexedDB 持久化服务 — 浏览器端本地存储，保存项目、工作流、应用配置等数据
  */
-import type { AgentTask } from '../types/agent';
-import { markMcpTaskDeleted } from './indexedDb/agentTaskRepository';
 import type { StoryGraph, StoryGraphPatch } from '../types/storyGraph';
 import { applyStoryGraphPatch, normalizeStoryGraph } from './storyGraphService';
 import type { ProjectMemory } from '../types/memory';
@@ -1144,40 +1142,6 @@ export async function deleteConversationMessages(conversationId: string): Promis
     cursorReq.onerror = () => reject(cursorReq.error);
     tx.oncomplete = () => resolve();
     tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('会话消息删除失败'));
-  });
-}
-
-/** 在事务中同时删除会话和全部消息 */
-export async function permanentlyDeleteConversation(convId: string): Promise<void> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(
-      [STORE_CHAT_CONVERSATIONS, STORE_CHAT_MESSAGES, STORE_AGENT_TASKS, STORE_METADATA],
-      'readwrite',
-    );
-    // 删除会话
-    tx.objectStore(STORE_CHAT_CONVERSATIONS).delete(convId);
-    // 删除消息
-    const msgStore = tx.objectStore(STORE_CHAT_MESSAGES);
-    const msgIndex = msgStore.index('conversationId_sequence');
-    const range = IDBKeyRange.bound([convId, 0], [convId, Infinity]);
-    const cursorReq = msgIndex.openKeyCursor(range);
-    deleteKeyCursorEntries(msgStore, cursorReq);
-    // 删除该会话的 Agent 任务。
-    const taskStore = tx.objectStore(STORE_AGENT_TASKS);
-    const taskIndex = taskStore.index('conversationId_updatedAt');
-    const taskRange = IDBKeyRange.bound([convId, 0], [convId, Infinity]);
-    const taskCursorReq = taskIndex.openCursor(taskRange);
-    taskCursorReq.onsuccess = () => {
-      const cursor = taskCursorReq.result;
-      if (cursor) {
-        markMcpTaskDeleted(tx, cursor.value as AgentTask);
-        cursor.delete();
-        cursor.continue();
-      }
-    };
-    tx.oncomplete = () => resolve();
-    tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('会话删除失败'));
   });
 }
 

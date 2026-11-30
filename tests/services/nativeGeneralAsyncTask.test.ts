@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { CanvasContext } from '../../src/types/project';
 import type { NativeMediaSubmissionPreparation } from '../../src/types/media';
 import type { GeneralModelConfig } from '../../src/types';
-import { createNativeProject, readNativeProjectCapture, saveNativeCanvas } from '../../src/services/indexedDb/nativeProjectRepository';
+import { createNativeProject, readNativeProjectCapture, saveNativeProjectView } from '../../src/services/indexedDb/nativeProjectRepository';
 import { listNativeMediaTasks } from '../../src/services/indexedDb/nativeMediaTaskRepository';
 import { runConfiguredModelProtocol } from '../../src/services/ai/modelProtocolRuntime';
 import { MINIMAX_BASE_URL, resolveMinimaxExecutionProfile } from '../../src/services/ai/providers/minimaxModelManifest';
@@ -50,7 +50,7 @@ async function fixture(category: 'audio' | 'video' = 'audio') {
   const modelName = `remote-${category}`;
   const resultField = category === 'video' ? 'videos' as const : 'audios' as const;
   const root = await createNativeProject({ name: '通用媒体隔离项目' });
-  const canvas = await saveNativeCanvas({ projectId: root.project.id, canvasId: root.canvas!.id, episodeId: null,
+  const { canvas } = await saveNativeProjectView({ projectId: root.project.id, canvasId: root.canvas!.id, episodeId: null,
     expectedProjectEpoch: root.project.epoch, expectedCanvasEpoch: root.canvas!.epoch, expectedCanvasRevision: 0,
     document: { nodes: [{ id: category, type: nodeType, position: { x: 0, y: 0 }, data: { type: nodeType, model: 'general/model', prompt: '合成输入' } }], edges: [], groups: [] } });
   const context: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, projectId: root.project.id, canvasId: canvas.id,
@@ -66,7 +66,7 @@ async function fixture(category: 'audio' | 'video' = 'audio') {
       };
       assertCurrent();
       const capture = await readNativeProjectCapture(captured.projectId), savedCanvas = capture!.aggregate.canvases.find((item) => item.id === captured.canvasId)!;
-      const saved = await saveNativeCanvas({ projectId: captured.projectId, canvasId: captured.canvasId, episodeId: captured.episodeId,
+      const { canvas: saved } = await saveNativeProjectView({ projectId: captured.projectId, canvasId: captured.canvasId, episodeId: captured.episodeId,
         expectedProjectEpoch: captured.projectEpoch, expectedCanvasEpoch: captured.canvasEpoch, expectedCanvasRevision: savedCanvas.revision,
         document: { nodes: savedCanvas.nodes, edges: savedCanvas.edges, groups: savedCanvas.groups } });
       driver.revision = saved.revision; assertCurrent();

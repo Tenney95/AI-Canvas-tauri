@@ -14,15 +14,14 @@ vi.mock('../../src/services/videoEditorWindowService', () => ({
 
 import {
   buildVideoEditorProjectId,
-  deleteVideoEditorProject,
   getVideoEditorProject,
   listVideoEditorProjectsByProject,
   saveVideoEditorProject,
 } from '../../src/services/indexedDb/videoEditorRepository';
 import {
-  canEditNodeVideo,
-  openVideoEditorForNode,
+  isEditableMediaNode,
   openVideoEditorForNodes,
+  type EditableMediaNode,
 } from '../../src/services/videoEditorService';
 import {
   DEFAULT_IMAGE_CLIP_DURATION,
@@ -93,6 +92,12 @@ function buildRecord(overrides: Partial<VideoEditorProjectRecord> = {}): VideoEd
   };
 }
 
+const videoNode = (id: string, label: string): EditableMediaNode => ({
+  id,
+  type: 'ai-video',
+  data: { type: 'ai-video', filePath: `/data/${id}.mp4`, label, videoDuration: 4 },
+});
+
 // openDB() 在模块级缓存连接，换 IDBFactory 也换不掉它，
 // 因此全文件共用一个库，靠各用例的独立 id 保持互不干扰。
 globalThis.indexedDB = new IDBFactory();
@@ -138,13 +143,6 @@ describe('videoEditor 数据层', () => {
     const listed = await listVideoEditorProjectsByProject('list-a');
     expect(listed.map((record) => record.nodeId)).toEqual(['n2', 'n1']);
   });
-
-  it('deletes a project record', async () => {
-    const context = await activateCanvas('del');
-    await saveVideoEditorProject(buildRecord({ id: 'del::node', projectId: 'del', nodeId: 'node' }), context);
-    await deleteVideoEditorProject('del::node', context);
-    expect(await getVideoEditorProject('del::node')).toBeNull();
-  });
 });
 
 describe('computeTimelineDuration', () => {
@@ -170,48 +168,43 @@ describe('computeTimelineDuration', () => {
   });
 });
 
-describe('canEditNodeVideo', () => {
+describe('isEditableMediaNode', () => {
   it('requires a local file or a video url', () => {
-    expect(canEditNodeVideo(undefined)).toBe(false);
-    expect(canEditNodeVideo({} as BaseNodeData)).toBe(false);
-    expect(canEditNodeVideo({ filePath: '/a.mp4' } as BaseNodeData)).toBe(true);
-    expect(canEditNodeVideo({ videoUrl: 'asset://a.mp4' } as BaseNodeData)).toBe(true);
+    const node: EditableMediaNode = { id: 'node-1', type: 'ai-video', data: { type: 'ai-video', label: '空视频' } };
+    expect(isEditableMediaNode(undefined)).toBe(false);
+    expect(isEditableMediaNode(node)).toBe(false);
+    expect(isEditableMediaNode({ ...node, data: { ...node.data, filePath: '/a.mp4' } })).toBe(true);
+    expect(isEditableMediaNode({ ...node, data: { ...node.data, videoUrl: 'asset://a.mp4' } })).toBe(true);
   });
 });
 
-describe('openVideoEditorForNode', () => {
+describe('openVideoEditorForNodes 单节点', () => {
   beforeEach(() => {
     windowMocks.openVideoEditorWindow.mockClear();
   });
 
   it('rejects when no project is open', async () => {
-    await expect(openVideoEditorForNode({
+    await expect(openVideoEditorForNodes({
       projectId: '',
-      nodeId: 'node-1',
-      data: { filePath: '/a.mp4' } as BaseNodeData,
+      nodes: [videoNode('node-1', '镜头一')],
     })).rejects.toThrow('请先打开一个项目');
   });
 
   it('rejects a node without editable media', async () => {
-    await expect(openVideoEditorForNode({
-      projectId: 'proj-1',
-      nodeId: 'node-1',
-      data: {} as BaseNodeData,
-    })).rejects.toThrow('没有可编辑的视频素材');
+    await activateCanvas('open-empty');
+    await expect(openVideoEditorForNodes({
+      projectId: 'open-empty',
+      nodes: [{ id: 'node-1', type: 'ai-video', data: { type: 'ai-video', label: '空视频' } }],
+    })).rejects.toThrow('选中的节点没有可编辑的素材');
   });
 
   it('creates the project before opening the window', async () => {
     const context = await activateCanvas('open-new');
-    await openVideoEditorForNode({
+    await openVideoEditorForNodes({
       projectId: 'open-new',
-      nodeId: 'node-1',
-      data: {
-        type: 'ai-video',
-        filePath: '/data/a.mp4',
-        fileName: 'a.mp4',
-        label: '镜头一',
-        videoDuration: 8,
-      } as unknown as BaseNodeData,
+      nodes: [{ id: 'node-1', type: 'ai-video', data: {
+        type: 'ai-video', filePath: '/data/a.mp4', fileName: 'a.mp4', label: '镜头一', videoDuration: 8,
+      } }],
     });
 
     const created = await getVideoEditorProject('open-new::node-1');
@@ -226,10 +219,9 @@ describe('openVideoEditorForNode', () => {
 
   it('leaves the out point at 0 for the editor to backfill when duration is unknown', async () => {
     await activateCanvas('open-nodur');
-    await openVideoEditorForNode({
+    await openVideoEditorForNodes({
       projectId: 'open-nodur',
-      nodeId: 'node-2',
-      data: { filePath: '/data/b.mp4' } as BaseNodeData,
+      nodes: [{ id: 'node-2', type: 'ai-video', data: { type: 'ai-video', label: '镜头二', filePath: '/data/b.mp4' } }],
     });
 
     const created = await getVideoEditorProject('open-nodur::node-2');
@@ -242,10 +234,9 @@ describe('openVideoEditorForNode', () => {
       id: 'open-reuse::node-1', projectId: 'open-reuse', name: '旧工程', automationRevision: 4,
     }));
 
-    await openVideoEditorForNode({
+    await openVideoEditorForNodes({
       projectId: 'open-reuse',
-      nodeId: 'node-1',
-      data: { filePath: '/data/a.mp4', label: '新标题' } as BaseNodeData,
+      nodes: [videoNode('node-1', '新标题')],
     });
 
     const loaded = await getVideoEditorProject('open-reuse::node-1');
@@ -261,11 +252,6 @@ describe('openVideoEditorForNodes', () => {
     windowMocks.openVideoEditorWindow.mockClear();
   });
 
-  const videoNode = (id: string, label: string) => ({
-    id,
-    type: 'ai-video',
-    data: { filePath: `/data/${id}.mp4`, label, videoDuration: 4 } as unknown as BaseNodeData,
-  });
   const imageNode = (id: string) => ({
     id,
     type: 'source-image',
@@ -349,12 +335,6 @@ describe('openVideoEditorForNodes', () => {
 describe('openVideoEditorForNodes 合并已有工程', () => {
   beforeEach(() => {
     windowMocks.openVideoEditorWindow.mockClear();
-  });
-
-  const videoNode = (id: string, label: string) => ({
-    id,
-    type: 'ai-video',
-    data: { filePath: `/data/${id}.mp4`, label, videoDuration: 4 } as unknown as BaseNodeData,
   });
 
   it('appends newly selected clips to a project opened earlier with fewer nodes', async () => {

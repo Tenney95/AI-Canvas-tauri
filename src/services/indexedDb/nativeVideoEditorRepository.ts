@@ -118,13 +118,6 @@ export async function revokeNativeVideoEditorSession(canvasId: string, sessionId
     }, [EXCHANGE]);
   } finally { db.close(); }
 }
-export async function deleteNativeVideoEditorProject(id: string, context: Readonly<CanvasContext>, options: NativeProjectOptions = {}): Promise<void> {
-  await withDatabase(context, 'readwrite', async (tx, expected) => {
-    if (!validEditorId(id, expected.canvasId)) throw new Error('剪辑工程键与原画布不一致');
-    const store = tx.objectStore(EXCHANGE), existing = unwrap(await req(store.get(keyFor(id))), expected, id);
-    if (existing) { await req(store.delete(keyFor(id))); await bump(tx, expected.projectId); }
-  }, options);
-}
 
 /** 归档/恢复检查使用所有活动及墓碑画布的原始工程；不依赖画布仍然活动。 */
 export async function listNativeVideoEditorProjectsForProject(projectId: string, options: NativeProjectOptions = {}): Promise<VideoEditorProjectRecord[]> {

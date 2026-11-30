@@ -21,6 +21,37 @@ const req = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
 const fail = (message = '原任务或画布已变化，媒体结果未写入'): never => { throw new Error(message); };
 type CanvasBody = Pick<CanvasDocument, 'nodes' | 'edges' | 'groups'>;
 
+function findDeliveryNode(nodes: CanvasBody['nodes'], nodeId: string) {
+  return nodes.find((node) => node && typeof node === 'object' && (node as { id?: unknown }).id === nodeId) as { data?: Record<string, unknown> } | undefined;
+}
+
+function hasSubmittedResult(record: NativeMediaTaskRecord): boolean {
+  return record.status === 'submitted' && !!(record.localResults?.length || (record.submissionKind === 'sync' ? record.localResult : record.remoteTaskId));
+}
+
+/** 图片批次单独核对是否结算，其他本机产物直接沿用回执的文件顺序。 */
+function preflightDeliveryFiles(record: NativeMediaTaskRecord, target: { relativePath: string } | { document: CanvasBody }) {
+  const toChat = 'relativePath' in target;
+  if (record.apimartImageBatch && (!nativeImageBatchSettled(record.apimartImageBatch)
+    || toChat && nativeImageBatchResults(record)[0]?.relativePath !== target.relativePath)) return fail('图片批次尚未完整结算');
+  const files = record.localResults ?? (record.localResult ? [record.localResult] : undefined);
+  if (toChat && files && files[0].relativePath !== target.relativePath) return fail();
+  if (!toChat && record.localResult
+    && findDeliveryNode(target.document.nodes, record.nodeId)?.data?.relativePath !== record.localResult.relativePath) return fail();
+  return files;
+}
+
+function validateDeliveryReceipt(row: NativeMediaTaskRecord | undefined, original: NativeMediaTaskRecord, destination: 'chat' | 'canvas'): NativeMediaTaskRecord {
+  if (!row) return fail();
+  const current = validateNativeMediaTaskRecord(row);
+  if (current.lease !== original.lease || (destination === 'canvas' && current.operationId !== original.operationId)
+    || current.remoteTaskId !== original.remoteTaskId || (destination === 'chat' && !configValuesEqual(current.origin, original.origin))
+    || !configValuesEqual(current.apimartImageBatch, original.apimartImageBatch) || !configValuesEqual(current.localResults, original.localResults)
+    || !configValuesEqual(current.recovery, original.recovery) || !configValuesEqual(current.pollContext, original.pollContext)
+    || !configValuesEqual(current.completion, original.completion) || current.resultRootRef !== original.resultRootRef) return fail();
+  return current;
+}
+
 /** 只允许修改原任务节点；不能借已完成媒体任务覆盖其他节点或连线。 */
 function assertOnlyTargetNodeChanged(before: CanvasDocument, after: CanvasBody, nodeId: string): void {
   if (!Array.isArray(after.nodes) || !configValuesEqual(before.edges, after.edges) || !configValuesEqual(before.groups, after.groups)
@@ -46,22 +77,11 @@ export interface NativeMediaDeliveryOptions extends NativeProjectOptions {
 export async function commitNativeMediaMessageDelivery(record: NativeMediaTaskRecord, relativePath: string,
   options: NativeProjectOptions = {}): Promise<NativeMediaTaskRecord> {
   const original = validateNativeMediaTaskRecord(structuredClone(record));
-  if (original.origin?.deliveryMode !== 'chat' || original.status !== 'submitted' || !(original.localResults?.length || (original.submissionKind === 'sync' ? original.localResult : original.remoteTaskId))
-    || safeExchangePath(relativePath) !== relativePath) return fail();
-  if (original.submissionKind === 'sync' && !original.localResults) {
-    if (!original.localResult || original.localResult.relativePath !== relativePath) return fail();
+  if (original.origin?.deliveryMode !== 'chat' || !hasSubmittedResult(original) || safeExchangePath(relativePath) !== relativePath) return fail();
+  const files = preflightDeliveryFiles(original, { relativePath });
+  if (files || original.apimartImageBatch) {
     const { readNativeMediaLocalResult } = await import('./nativeMediaLocalResult');
-    await readNativeMediaLocalResult(original.canvasId, original.localResult);
-  }
-  if (original.localResults) {
-    if (original.localResults[0].relativePath !== relativePath) return fail();
-    const { readNativeMediaLocalResult } = await import('./nativeMediaLocalResult');
-    for (const file of original.localResults) await readNativeMediaLocalResult(original.canvasId, file);
-  }
-  if (original.apimartImageBatch) {
-    if (!nativeImageBatchSettled(original.apimartImageBatch) || nativeImageBatchResults(original)[0]?.relativePath !== relativePath) return fail('图片批次尚未完整结算');
-    const { readNativeMediaLocalResult } = await import('./nativeMediaLocalResult');
-    for (const file of nativeImageBatchResults(original)) await readNativeMediaLocalResult(original.canvasId, file);
+    for (const file of files ?? nativeImageBatchResults(original)) await readNativeMediaLocalResult(original.canvasId, file);
   }
   const deliveryDigest = await sha256BytesHex(new TextEncoder().encode(projectModelSourceToken([
     original.operationId, original.remoteTaskId, original.origin, relativePath,
@@ -75,13 +95,7 @@ export async function commitNativeMediaMessageDelivery(record: NativeMediaTaskRe
     return await transact(db, 'readwrite', options, async (tx) => {
       if (tx.durability !== 'strict') return fail('媒体投递需要严格耐久事务');
       const store = tx.objectStore(EXCHANGE), row = await req(store.get(original.projectId)) as NativeMediaTaskRecord | undefined;
-      if (!row) return fail();
-      const current = validateNativeMediaTaskRecord(row);
-      if (current.lease !== original.lease || current.remoteTaskId !== original.remoteTaskId
-        || !configValuesEqual(current.origin, original.origin) || !configValuesEqual(current.apimartImageBatch, original.apimartImageBatch)
-        || !configValuesEqual(current.localResults, original.localResults) || !configValuesEqual(current.recovery, original.recovery)
-        || !configValuesEqual(current.pollContext, original.pollContext) || !configValuesEqual(current.completion, original.completion)
-        || current.resultRootRef !== original.resultRootRef) return fail();
+      const current = validateDeliveryReceipt(row, original, 'chat');
       if (current.status === 'delivered') {
         if (current.deliveryDigest !== deliveryDigest || current.resultRelativePath !== relativePath) return fail();
         return current;
@@ -109,23 +123,13 @@ export async function commitNativeMediaMessageDelivery(record: NativeMediaTaskRe
 export async function commitNativeMediaDelivery(input: { record: NativeMediaTaskRecord; expectedCanvasRevision: number;
   expectedAssetsRevision: number; document: CanvasBody }, options: NativeMediaDeliveryOptions = {}): Promise<NativeMediaDeliveryResult> {
   const fixed = structuredClone(input), original = validateNativeMediaTaskRecord(fixed.record);
-  if (original.status !== 'submitted' || !(original.localResults?.length || (original.submissionKind === 'sync' ? original.localResult : original.remoteTaskId)) || !Number.isSafeInteger(fixed.expectedCanvasRevision)
+  if (!hasSubmittedResult(original) || !Number.isSafeInteger(fixed.expectedCanvasRevision)
     || fixed.expectedCanvasRevision < 0 || !Number.isSafeInteger(fixed.expectedAssetsRevision) || fixed.expectedAssetsRevision < 0 || !fixed.document || typeof fixed.document !== 'object'
     || Object.keys(fixed.document).some((key) => !['nodes', 'edges', 'groups'].includes(key))) return fail();
-  if (original.submissionKind === 'sync' && !original.localResults) {
-    const target = fixed.document.nodes.find((node) => node && typeof node === 'object' && (node as { id?: unknown }).id === original.nodeId) as { data?: { relativePath?: unknown } } | undefined;
-    if (!original.localResult || target?.data?.relativePath !== original.localResult.relativePath) return fail();
+  const files = preflightDeliveryFiles(original, { document: fixed.document });
+  if (files || original.apimartImageBatch) {
     const { readNativeMediaLocalResult } = await import('./nativeMediaLocalResult');
-    await readNativeMediaLocalResult(original.canvasId, original.localResult);
-  }
-  if (original.localResults) {
-    const { readNativeMediaLocalResult } = await import('./nativeMediaLocalResult');
-    for (const file of original.localResults) await readNativeMediaLocalResult(original.canvasId, file);
-  }
-  if (original.apimartImageBatch) {
-    if (!nativeImageBatchSettled(original.apimartImageBatch)) return fail('图片批次尚未完整结算');
-    const { readNativeMediaLocalResult } = await import('./nativeMediaLocalResult');
-    for (const file of nativeImageBatchResults(original)) await readNativeMediaLocalResult(original.canvasId, file);
+    for (const file of files ?? nativeImageBatchResults(original)) await readNativeMediaLocalResult(original.canvasId, file);
   }
   const deliveryDigest = await sha256BytesHex(new TextEncoder().encode(projectModelSourceToken(fixed.document)));
   const tracks = await readMusicTrackMetadata(original.ownerProjectId, original.localResults);
@@ -135,13 +139,7 @@ export async function commitNativeMediaDelivery(input: { record: NativeMediaTask
       if (tx.durability !== 'strict') return fail('媒体投递需要严格耐久事务，原任务已保留');
       const store = tx.objectStore(EXCHANGE);
       const row = await req(store.get(original.projectId)) as NativeMediaTaskRecord | undefined;
-      if (!row) return fail();
-      const current = validateNativeMediaTaskRecord(row);
-      if (current.lease !== original.lease || current.operationId !== original.operationId
-        || current.remoteTaskId !== original.remoteTaskId || !configValuesEqual(current.apimartImageBatch, original.apimartImageBatch)
-        || !configValuesEqual(current.localResults, original.localResults) || !configValuesEqual(current.recovery, original.recovery)
-        || !configValuesEqual(current.pollContext, original.pollContext) || !configValuesEqual(current.completion, original.completion)
-        || current.resultRootRef !== original.resultRootRef) return fail();
+      const current = validateDeliveryReceipt(row, original, 'canvas');
       if (current.status === 'delivered') {
         if (current.deliveryDigest !== deliveryDigest || current.committedCanvasRevision === undefined) return fail();
         const revision = await req(tx.objectStore(REVISIONS).get(current.ownerProjectId)) as { projectId: string; changeRevision: number } | undefined;
@@ -163,13 +161,13 @@ export async function commitNativeMediaDelivery(input: { record: NativeMediaTask
       if (current.apimartImageBatch) assertNativeImageBatchCanvas(canvas, fixed.document, current, project.storageRootRef);
       else if (current.localResults) assertNativeMediaCollectionCanvas(canvas, fixed.document, current, project.storageRootRef, tracks);
       else assertOnlyTargetNodeChanged(canvas, fixed.document, current.nodeId);
-      const target = fixed.document.nodes.find((node) => node && typeof node === 'object' && (node as { id?: unknown }).id === current.nodeId) as { data?: Record<string, unknown> } | undefined;
+      const target = findDeliveryNode(fixed.document.nodes, current.nodeId);
       const resultRelativePath = target?.data?.relativePath;
       if (typeof resultRelativePath !== 'string' || safeExchangePath(resultRelativePath) !== resultRelativePath) return fail('媒体结果缺少受控相对路径');
       if (typeof target?.data?.storageRootRef === 'string' ? target.data.storageRootRef !== project.storageRootRef : canvas.storageRootRef !== project.storageRootRef) return fail('媒体结果未绑定原作品主根');
       if (current.apimartImageBatch && resultRelativePath !== nativeImageBatchResults(current)[0]?.relativePath) return fail('图片批次主图不属于原候选集合');
       if (current.localResults && resultRelativePath !== current.localResults[0].relativePath) return fail('媒体主结果不属于原完整产物集合');
-      const originalNode = canvas.nodes.find((node) => node && typeof node === 'object' && (node as { id?: unknown }).id === current.nodeId) as { data?: { type?: unknown } } | undefined;
+      const originalNode = findDeliveryNode(canvas.nodes, current.nodeId);
       const mediaKey = current.category === 'video' ? 'videoUrl' : current.category === 'image' ? 'imageUrl' : 'audioUrl';
       const targetType = current.targetNodeType ?? `ai-${current.category}`;
       if (originalNode?.data?.type !== targetType || target?.data?.type !== targetType

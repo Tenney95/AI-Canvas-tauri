@@ -181,7 +181,7 @@ describe('getConversationMessages pagination', () => {
 });
 
 describe('conversation message deletion', () => {
-  it.each(['messages', 'conversation'] as const)('deletes %s using message keys and keeps other conversations', async (mode) => {
+  it('deletes messages using message keys and keeps both conversations', async () => {
     const svc = await seedMessages();
     for (const id of ['c1', 'other']) {
       await svc.putChatConversation({ id, projectId: 'p1', title: id, titleSource: 'auto', pinned: false,
@@ -189,8 +189,7 @@ describe('conversation message deletion', () => {
     }
     const valueCursor = vi.spyOn(FakeIDBIndex.prototype, 'openCursor');
     const keyCursor = vi.spyOn(FakeIDBIndex.prototype, 'openKeyCursor');
-    if (mode === 'messages') await svc.deleteConversationMessages('c1');
-    else await svc.permanentlyDeleteConversation('c1');
+    await svc.deleteConversationMessages('c1');
 
     expect((valueCursor.mock.contexts as IDBIndex[]).filter((index) => index.name === 'conversationId_sequence')).toEqual([]);
     expect(keyCursor).toHaveBeenCalledTimes(1);
@@ -198,10 +197,10 @@ describe('conversation message deletion', () => {
     expect(await svc.getConversationMessages('c1')).toEqual({ messages: [], total: 0 });
     expect((await svc.getConversationMessages('other')).messages.map((message) => message.id)).toEqual(['other']);
     expect((await svc.getProjectConversations('p1')).map((conversation) => conversation.id).sort())
-      .toEqual(mode === 'messages' ? ['c1', 'other'] : ['other']);
+      .toEqual(['c1', 'other']);
   });
 
-  it.each(['messages', 'conversation'] as const)('rejects and rolls back aborted %s deletion', async (mode) => {
+  it('rejects and rolls back aborted message deletion', async () => {
     const svc = await seedMessages();
     await svc.putChatConversation({ id: 'c1', projectId: 'p1', title: 'c1', titleSource: 'auto', pinned: false,
       archived: false, agentMode: 'collaborative', createdAt: 1, updatedAt: 1, messageCount: 5 });
@@ -215,8 +214,7 @@ describe('conversation message deletion', () => {
       }
       return request;
     });
-    const operation = mode === 'messages' ? svc.deleteConversationMessages('c1') : svc.permanentlyDeleteConversation('c1');
-    await expect(operation).rejects.toBeInstanceOf(Error);
+    await expect(svc.deleteConversationMessages('c1')).rejects.toBeInstanceOf(Error);
     deletion.mockRestore();
     expect((await svc.getConversationMessages('c1')).messages).toHaveLength(5);
     expect((await svc.getProjectConversations('p1')).map((conversation) => conversation.id)).toEqual(['c1']);
