@@ -39,7 +39,7 @@
 }
 .ui-switch:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 3px var(--brand-alpha-15);
+  box-shadow: var(--ui-focus-ring);
 }
 .ui-switch:disabled {
   opacity: 0.4;
@@ -93,7 +93,7 @@
 .ui-checkbox:focus-visible + label::before,
 .ui-radio:focus-visible + label::before {
   border-color: var(--border-focus);
-  box-shadow: 0 0 0 3px var(--brand-alpha-15);
+  box-shadow: var(--ui-focus-ring);
 }
 .ui-checkbox:disabled + label,
 .ui-radio:disabled + label {
@@ -190,7 +190,7 @@
 }
 .ui-tabs__item:disabled {
   opacity: 0.45;
-  cursor: not-allowed;
+  cursor: var(--cursor-not-allowed, not-allowed);
 }
 .ui-tabs__count {
   padding: 1px 6px;
@@ -239,25 +239,14 @@
 }
 
 /* 分段控件节点主题色：容器加 .ui-segmented--node-text 等类，选中项自动变色 */
-.ui-segmented--node-text .ui-segmented__item.is-active {
-  background: var(--node-text-bg);
-  color: var(--node-text-light);
-}
-.ui-segmented--node-image .ui-segmented__item.is-active {
-  background: var(--node-image-bg);
-  color: var(--node-image-light);
-}
-.ui-segmented--node-video .ui-segmented__item.is-active {
-  background: var(--node-video-bg);
-  color: var(--node-video-light);
-}
-.ui-segmented--node-audio .ui-segmented__item.is-active {
-  background: var(--node-audio-bg);
-  color: var(--node-audio-light);
-}
-.ui-segmented--node-panorama .ui-segmented__item.is-active {
-  background: var(--node-panorama-bg);
-  color: var(--node-panorama-light);
+.ui-segmented--node-text     { --ui-node-accent-light: var(--node-text-light);     --ui-node-accent-bg: var(--node-text-bg); }
+.ui-segmented--node-image    { --ui-node-accent-light: var(--node-image-light);    --ui-node-accent-bg: var(--node-image-bg); }
+.ui-segmented--node-video    { --ui-node-accent-light: var(--node-video-light);    --ui-node-accent-bg: var(--node-video-bg); }
+.ui-segmented--node-audio    { --ui-node-accent-light: var(--node-audio-light);    --ui-node-accent-bg: var(--node-audio-bg); }
+.ui-segmented--node-panorama { --ui-node-accent-light: var(--node-panorama-light); --ui-node-accent-bg: var(--node-panorama-bg); }
+:is(.ui-segmented--node-text, .ui-segmented--node-image, .ui-segmented--node-video, .ui-segmented--node-audio, .ui-segmented--node-panorama) .ui-segmented__item.is-active {
+  background: var(--ui-node-accent-bg);
+  color: var(--ui-node-accent-light);
 }
 
 /* 品牌色填充分段：图片分辨率、生成质量和背景共用；选项多时自动换行。 */

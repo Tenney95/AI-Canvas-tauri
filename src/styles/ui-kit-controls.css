@@ -38,197 +38,9 @@
   --ui-font-input: 13px;
   --ui-pad-sm: 8px;
   --ui-pad: 12px;
-}
-
-/* AI 输入框 / 节点提示词与对话助手共用
-   ui-ai-input > ui-ai-input__body > ui-ai-input__editor
-               + ui-ai-input__footer > 模型入口 + ui-ai-input__tools
-   编辑器、模型及发送行为由宿主组件提供；这里只管理外观与布局。 */
-.ui-ai-input {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  container: ui-ai-input / inline-size;
-  border: 1px solid transparent;
-  border-radius: var(--ui-radius-xl);
-  background:
-    var(--appearance-surface-image, none) padding-box,
-    linear-gradient(var(--glass-bg-light), var(--glass-bg-light)) padding-box,
-    var(--glass-bevel-border) border-box;
-  backdrop-filter: blur(var(--glass-blur-md));
-  box-shadow: var(--glass-shadow-panel);
-  transition: background var(--transition-base);
-}
-.ui-ai-input:not(:focus-within):has(.ui-ai-input__editor:hover) {
-  background:
-    linear-gradient(to bottom, var(--white-alpha-03), transparent) padding-box,
-    var(--appearance-surface-image, none) padding-box,
-    linear-gradient(var(--glass-bg-light), var(--glass-bg-light)) padding-box,
-    var(--glass-bevel-border) border-box;
-}
-.ui-ai-input:has(.ui-ai-input__editor:focus) {
-  background:
-    linear-gradient(to bottom, var(--brand-alpha-12), transparent) padding-box,
-    var(--appearance-surface-image, none) padding-box,
-    linear-gradient(var(--glass-bg-light), var(--glass-bg-light)) padding-box,
-    var(--glass-bevel-border) border-box;
-}
-.ui-ai-input__body { position: relative; min-width: 0; padding: 8px 8px 2px; }
-.ui-ai-input__editor-wrap { min-width: 0; }
-.ui-ai-input__editor {
-  display: block;
-  width: 100%;
-  min-height: 112px;
-  max-height: min(200px, 40vh);
-  overflow-y: auto;
-  padding: 0;
-  border: none;
-  border-radius: 0;
-  background: transparent;
-  outline: none;
-  color: var(--theme-text);
-  caret-color: var(--brand);
-  font-family: inherit;
-  font-size: var(--ui-font-lg);
-  line-height: 1.5;
-  white-space: pre-wrap;
-  overflow-wrap: break-word;
-}
-.ui-ai-input .ui-ai-input__editor:hover,
-.ui-ai-input .ui-ai-input__editor:focus { outline: none; background: transparent; }
-.ui-ai-input__editor.is-empty::before {
-  content: attr(data-placeholder);
-  display: block;
-  pointer-events: none;
-  color: var(--theme-text-muted);
-  white-space: pre-wrap;
-}
-.ui-ai-input__editor::placeholder { color: var(--theme-text-muted); opacity: 1; }
-.ui-ai-input__editor::selection { background: var(--brand-alpha-30); }
-.ui-ai-input__editor[aria-disabled='true'] { cursor: var(--cursor-not-allowed, not-allowed); opacity: 0.5; }
-.ui-ai-input__footer { display: flex; align-items: center; flex-wrap: nowrap; gap: 4px; padding: 2px 8px 4px; }
-.ui-ai-input__footer > .model-selector--pill { flex: 0 1 auto; min-width: 80px; max-width: 200px; }
-.ui-ai-input__tools { display: flex; align-items: center; justify-content: flex-end; flex-wrap: nowrap; gap: 4px; min-width: 0; max-width: 100%; margin-left: auto; }
-.ui-ai-input__actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
-/* prompt-btn 是既有节点选择器的兼容别名，基础定义仍只保留一处。 */
-.ui-ai-input__icon-btn,
-.prompt-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: none;
-  border-radius: var(--ui-radius-sm);
-  background: transparent;
-  color: var(--theme-text-secondary);
-  cursor: var(--cursor-pointer, pointer);
-  transition: color var(--transition-base), background var(--transition-base);
-}
-.ui-ai-input__icon-btn:hover:not(:disabled),
-.prompt-btn:hover { color: var(--theme-text); background: var(--theme-hover); }
-.ui-ai-input__icon-btn:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
-.ui-ai-input__icon-btn.is-active { color: var(--brand-light); background: var(--brand-alpha-15); }
-.ui-ai-input__submit {
-  width: 30px;
-  height: 30px;
-  border: 2px solid var(--theme-text-secondary);
-  border-radius: 50%;
-  color: var(--theme-text);
-  background: var(--theme-hover);
-  background-clip: padding-box;
-}
-.ui-ai-input__submit:hover:not(:disabled) { color: var(--theme-text); background-color: var(--theme-card); background-clip: padding-box; }
-.ui-ai-input__submit:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
-.ui-ai-input__submit:disabled { color: var(--text-disabled); cursor: var(--cursor-not-allowed, not-allowed); }
-.ui-ai-input__submit:disabled:hover { color: var(--text-disabled); background: transparent; }
-.ui-ai-input__send-metal { flex: 0 0 30px; border-radius: 50%; background: var(--theme-hover); }
-.ui-ai-input__send-metal .ui-ai-input__submit { border-color: transparent; background: transparent; }
-[data-theme='light'] .ui-ai-input__send-metal .metal-fx-canvas { filter: saturate(0.2); }
-@container ui-ai-input (max-width: 560px) {
-  .ui-ai-input__footer { flex-wrap: wrap; }
-  .ui-ai-input__tools { flex: 1 1 100%; flex-wrap: wrap; }
-}
-/* 助手等固定单排入口：模型名称让出空间，操作按钮保持完整命中区。 */
-.ui-ai-input__footer.ui-ai-input__footer--single-row { flex-wrap: nowrap; }
-.ui-ai-input__footer--single-row > .model-selector--pill { flex: 0 1 200px; min-width: 0; flex-wrap: nowrap; }
-.ui-ai-input__footer--single-row > .model-selector--pill > .model-selector-trigger.prompt-btn { width: 100%; }
-.ui-ai-input__footer--single-row .ui-model-pill__label { flex: 1; }
-.ui-ai-input__footer--single-row > .ui-ai-input__tools { flex: 0 0 auto; flex-wrap: nowrap; }
-.ui-ai-input__shortcut-hint { flex-shrink: 0; white-space: nowrap; }
-@container ui-ai-input (max-width: 400px) {
-  .ui-ai-input__footer--single-row .ui-ai-input__shortcut-hint { display: none; }
-}
-@media (prefers-reduced-transparency: reduce) {
-  .ui-ai-input { background: var(--appearance-surface-image, none), var(--glass-bg); backdrop-filter: none; }
-  .ui-ai-input:not(:focus-within):has(.ui-ai-input__editor:hover),
-  .ui-ai-input:has(.ui-ai-input__editor:focus) { background: var(--appearance-surface-image, none), var(--glass-bg); }
-}
-@media (prefers-contrast: more) {
-  .ui-ai-input { border-color: var(--border-secondary); }
-}
-
-/* MarkdownEditor / 受控文档编辑器（资源与节点共用） */
-.ui-markdown-editor {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  width: 100%;
-  height: 100%;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  background: var(--theme-bg);
-  color: var(--theme-text);
-  border-radius: var(--ui-radius-lg);
-}
-.ui-markdown-editor__toolbar {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  padding: var(--ui-pad-sm);
-  border-bottom: 1px solid var(--theme-border);
-  background: var(--theme-surface);
-}
-.ui-markdown-editor__toolbar .ui-btn { padding-inline: 8px; }
-.ui-markdown-editor__toolbar .ui-btn.is-active { color: var(--brand-light); background: var(--brand-alpha-15); }
-.ui-markdown-editor__toolbar svg { width: 14px; height: 14px; }
-.ui-markdown-editor__body { display: flex; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
-.ui-markdown-editor__body.is-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-.ui-markdown-editor__source, .ui-markdown-editor__preview {
-  flex: 1;
-  width: 100%;
-  min-height: 0;
-  min-width: 0;
-  margin: 0;
-  padding: var(--ui-pad);
-  overflow: auto;
-  background: transparent;
-  color: var(--theme-text);
-  font-size: var(--ui-font-lg);
-  line-height: 1.8;
-  overflow-wrap: anywhere;
-}
-.ui-markdown-editor__source { border: none; resize: none; font-family: ui-monospace, monospace; tab-size: 2; }
-.ui-markdown-editor__source:focus-visible, .ui-markdown-editor__preview:focus-visible { outline: 1px solid var(--brand); outline-offset: -1px; }
-.ui-markdown-editor__body.is-split > :first-child { border-right: 1px solid var(--theme-border); }
-.ui-markdown-editor pre.ui-markdown-editor__preview { white-space: pre-wrap; }
-.ui-markdown-editor__status { display: flex; flex: none; justify-content: space-between; gap: 8px; padding: 4px var(--ui-pad-sm); border-top: 1px solid var(--theme-border); color: var(--theme-text-secondary); font-size: var(--ui-font-sm); }
-.ui-markdown-editor__preview table { width: 100%; border-collapse: collapse; margin-block: 12px; }
-.ui-markdown-editor__preview th, .ui-markdown-editor__preview td { padding: 6px 8px; border: 1px solid var(--theme-border); }
-.ui-markdown-editor__preview th { background: var(--theme-surface); }
-.markdown-rendered .md-align-left { text-align: left; }
-.markdown-rendered .md-align-center { text-align: center; }
-.markdown-rendered .md-align-right { text-align: right; }
-.markdown-rendered .md-task { list-style: none; }
-@media (max-width: 720px) {
-  .ui-markdown-editor__body.is-split { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
-  .ui-markdown-editor__body.is-split > :first-child { border-right: none; border-bottom: 1px solid var(--theme-border); }
+  --ui-control-shadow: 0 1px 2px color-mix(in srgb, var(--black-alpha-30) 14%, transparent);
+  --ui-focus-ring: 0 0 0 3px var(--brand-alpha-15);
+  --ui-focus-ring-soft: 0 0 0 3px var(--brand-alpha-12);
 }
 
 /* ==========================================================================
@@ -270,7 +82,7 @@
 .ui-btn:focus-visible {
   outline: none;
   border-color: var(--border-focus);
-  box-shadow: 0 0 0 3px var(--brand-alpha-15);
+  box-shadow: var(--ui-focus-ring);
 }
 /* 只有图标、没有文字时保持正方形 */
 .ui-btn:empty { padding: 0; width: var(--ui-control-h); }
@@ -393,55 +205,20 @@
 }
 
 /* 节点主题色按钮 / 分类胶囊：用于「文本 / 图像 / 视频 / 音频 / 全景」分类切换 */
-.ui-btn--node-text.is-active {
-  background: var(--node-text-bg);
-  border-color: color-mix(in srgb, var(--node-text) 40%, transparent);
-  color: var(--node-text-light);
+.ui-btn--node-text     { --ui-node-accent: var(--node-text);     --ui-node-accent-light: var(--node-text-light);     --ui-node-accent-bg: var(--node-text-bg); }
+.ui-btn--node-image    { --ui-node-accent: var(--node-image);    --ui-node-accent-light: var(--node-image-light);    --ui-node-accent-bg: var(--node-image-bg); }
+.ui-btn--node-video    { --ui-node-accent: var(--node-video);    --ui-node-accent-light: var(--node-video-light);    --ui-node-accent-bg: var(--node-video-bg); }
+.ui-btn--node-audio    { --ui-node-accent: var(--node-audio);    --ui-node-accent-light: var(--node-audio-light);    --ui-node-accent-bg: var(--node-audio-bg); }
+.ui-btn--node-panorama { --ui-node-accent: var(--node-panorama); --ui-node-accent-light: var(--node-panorama-light); --ui-node-accent-bg: var(--node-panorama-bg); }
+:is(.ui-btn--node-text, .ui-btn--node-image, .ui-btn--node-video, .ui-btn--node-audio, .ui-btn--node-panorama).is-active {
+  background: var(--ui-node-accent-bg);
+  border-color: color-mix(in srgb, var(--ui-node-accent) 40%, transparent);
+  color: var(--ui-node-accent-light);
 }
-.ui-btn--node-text:hover:not(:disabled):not(.is-active) {
-  background: color-mix(in srgb, var(--node-text) 12%, transparent);
-  border-color: color-mix(in srgb, var(--node-text) 28%, transparent);
-  color: var(--node-text-light);
-}
-.ui-btn--node-image.is-active {
-  background: var(--node-image-bg);
-  border-color: color-mix(in srgb, var(--node-image) 40%, transparent);
-  color: var(--node-image-light);
-}
-.ui-btn--node-image:hover:not(:disabled):not(.is-active) {
-  background: color-mix(in srgb, var(--node-image) 12%, transparent);
-  border-color: color-mix(in srgb, var(--node-image) 28%, transparent);
-  color: var(--node-image-light);
-}
-.ui-btn--node-video.is-active {
-  background: var(--node-video-bg);
-  border-color: color-mix(in srgb, var(--node-video) 40%, transparent);
-  color: var(--node-video-light);
-}
-.ui-btn--node-video:hover:not(:disabled):not(.is-active) {
-  background: color-mix(in srgb, var(--node-video) 12%, transparent);
-  border-color: color-mix(in srgb, var(--node-video) 28%, transparent);
-  color: var(--node-video-light);
-}
-.ui-btn--node-audio.is-active {
-  background: var(--node-audio-bg);
-  border-color: color-mix(in srgb, var(--node-audio) 40%, transparent);
-  color: var(--node-audio-light);
-}
-.ui-btn--node-audio:hover:not(:disabled):not(.is-active) {
-  background: color-mix(in srgb, var(--node-audio) 12%, transparent);
-  border-color: color-mix(in srgb, var(--node-audio) 28%, transparent);
-  color: var(--node-audio-light);
-}
-.ui-btn--node-panorama.is-active {
-  background: var(--node-panorama-bg);
-  border-color: color-mix(in srgb, var(--node-panorama) 40%, transparent);
-  color: var(--node-panorama-light);
-}
-.ui-btn--node-panorama:hover:not(:disabled):not(.is-active) {
-  background: color-mix(in srgb, var(--node-panorama) 12%, transparent);
-  border-color: color-mix(in srgb, var(--node-panorama) 28%, transparent);
-  color: var(--node-panorama-light);
+:is(.ui-btn--node-text, .ui-btn--node-image, .ui-btn--node-video, .ui-btn--node-audio, .ui-btn--node-panorama):hover:not(:disabled):not(.is-active) {
+  background: color-mix(in srgb, var(--ui-node-accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--ui-node-accent) 28%, transparent);
+  color: var(--ui-node-accent-light);
 }
 
 .ui-btn:disabled,
@@ -478,7 +255,7 @@
 .ui-icon-btn:focus-visible {
   outline: none;
   border-color: var(--border-focus);
-  box-shadow: 0 0 0 3px var(--brand-alpha-15);
+  box-shadow: var(--ui-focus-ring);
 }
 .ui-icon-btn:disabled {
   opacity: 0.35;
@@ -610,7 +387,7 @@
   font-family: inherit;
   font-size: var(--ui-font-input);
   outline: none;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  box-shadow: var(--ui-control-shadow);
   transition:
     border-color var(--transition-base),
     background var(--transition-base),
@@ -630,7 +407,7 @@
 .ui-select__control:focus {
   border-color: var(--border-focus);
   background: var(--theme-input-bg);
-  box-shadow: 0 0 0 3px var(--brand-alpha-12);
+  box-shadow: var(--ui-focus-ring-soft);
 }
 .ui-input:disabled,
 .ui-textarea:disabled,
@@ -668,7 +445,7 @@
   border: 1px solid var(--theme-border);
   border-radius: var(--ui-radius-md);
   background: var(--theme-input-bg);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  box-shadow: var(--ui-control-shadow);
   transition: border-color var(--transition-base), box-shadow var(--transition-base);
 }
 .ui-input-group:hover:not(:focus-within) {
@@ -676,7 +453,7 @@
 }
 .ui-input-group:focus-within {
   border-color: var(--border-focus);
-  box-shadow: 0 0 0 3px var(--brand-alpha-12);
+  box-shadow: var(--ui-focus-ring-soft);
 }
 .ui-input-group .ui-input {
   border: none;
@@ -772,7 +549,7 @@
   color: var(--theme-text);
   padding: 0 6px 0 10px;
   height: var(--ui-control-h);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  box-shadow: var(--ui-control-shadow);
   user-select: none;
   transition:
     border-color var(--transition-base),
@@ -802,7 +579,7 @@
 }
 .ui-stepper:focus-within:not(.is-disabled) {
   border-color: var(--border-focus);
-  box-shadow: 0 0 0 3px var(--brand-alpha-15);
+  box-shadow: var(--ui-focus-ring);
 }
 .ui-stepper.is-scrubbing {
   border-color: var(--border-focus);
@@ -1008,7 +785,7 @@
 .ui-select__control:focus {
   border-color: var(--border-focus);
   background: var(--theme-input-bg);
-  box-shadow: 0 0 0 3px var(--brand-alpha-12);
+  box-shadow: var(--ui-focus-ring-soft);
 }
 .ui-select__control:disabled {
   opacity: 0.45;
@@ -1043,7 +820,7 @@
   font-size: var(--ui-font-input);
   line-height: 1;
   cursor: var(--cursor-pointer, pointer);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  box-shadow: var(--ui-control-shadow);
   transition:
     border-color var(--transition-base),
     background var(--transition-base),
@@ -1057,7 +834,7 @@
   outline: none;
   border-color: var(--border-focus);
   background: var(--theme-input-bg);
-  box-shadow: 0 0 0 3px var(--brand-alpha-12);
+  box-shadow: var(--ui-focus-ring-soft);
 }
 .ui-select--custom .ui-select__trigger-text {
   overflow: hidden;
