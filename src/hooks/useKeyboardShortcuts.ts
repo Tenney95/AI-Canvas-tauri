@@ -256,6 +256,15 @@ export function useKeyboardShortcuts() {
         return;
       }
 
+      // Ctrl/Command+D: 创建当前选区的节点副本。
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && !e.altKey && !e.shiftKey
+        && !e.defaultPrevented && !e.isComposing && state.selectedNodeIds.length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) await state.duplicateSelectedNodes();
+        return;
+      }
+
       // Ctrl+Z: Undo
       if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) {
         e.preventDefault();

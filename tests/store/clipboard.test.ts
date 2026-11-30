@@ -4,6 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Edge, Node } from '@xyflow/react';
 import { createCanvasNoteData, type BaseNodeData, type NodeType } from '../../src/types';
+import { DEFAULT_COMFY_H3_MEMORY_SETTINGS } from '../../src/types/comfyLaunch';
 
 const fileMocks = vi.hoisted(() => ({
   copyFileToProjectData: vi.fn(),
@@ -220,6 +221,131 @@ describe('canvas clipboard', () => {
     expect(pasted?.data.error).toBeUndefined();
     expect(pasted?.data.directorCaptureUrls).not.toBe(source.data.directorCaptureUrls);
     expect(useAppStore.getState().directorDeskRuntimeRequest).toBeNull();
+  });
+});
+
+describe('创建副本', () => {
+  const generationStates: { name: string; task: Partial<BaseNodeData> }[] = [
+    { name: '正在生成', task: { status: 'loading', mediaTaskStage: 'querying', generationStartedAt: 100 } },
+    { name: '已生成', task: { status: 'success' } },
+    { name: '生成失败', task: { status: 'error' } },
+    { name: '查询已暂停', task: { status: 'idle', mediaTaskState: 'paused', videoTaskState: 'paused', generationStartedAt: 100 } },
+  ];
+
+  it.each(generationStates)('原视频$name时，副本保留生成配置并清空结果及任务状态', async ({ task }) => {
+    const configuration = {
+      prompt: '让 @{reference:首帧} 中的镜头缓慢推进',
+      provider: 'comfyui',
+      model: 'video-model',
+      workflowId: 'video-workflow',
+      workflowInputs: { '1/prompt': '镜头缓慢推进' },
+      seedanceDuration: 5,
+      comfyH3MemoryPreset: 'safe12',
+    } satisfies Partial<BaseNodeData>;
+    const source: Node<BaseNodeData> = {
+      ...node('generator'),
+      type: 'ai-video',
+      data: {
+        ...node('generator').data, type: 'ai-video',
+        ...configuration, ...task,
+        videoUrl: 'asset:///data/a/previous.mp4',
+        output: 'https://example.test/previous.mp4',
+        filePath: '/data/a/previous.mp4',
+        relativePath: 'previous.mp4',
+        storageRootRef: 'old-result-root',
+        outputHistory: [{ id: 'previous-result' }],
+        comfyH3MemoryApplied: {
+          workflowId: configuration.workflowId, preset: 'safe12',
+          settings: { ...DEFAULT_COMFY_H3_MEMORY_SETTINGS, preset: 'safe12' }, applied: ['attention'],
+        },
+        runninghubStage: '旧任务进度',
+        workflowApiStage: '旧工作流进度',
+        error: '旧任务提示',
+      },
+    };
+    const before = structuredClone(source);
+    useAppStore.setState({ currentProjectId: 'a', nodes: [source], selectedNodeIds: [source.id], showToast: vi.fn() });
+
+    await useAppStore.getState().duplicateSelectedNodes();
+
+    const { nodes } = useAppStore.getState();
+    expect(nodes).toHaveLength(2);
+    expect(nodes.find((item) => item.id === source.id)).toEqual(before);
+    const duplicate = nodes.find((item) => item.id !== source.id);
+    expect(duplicate?.data).toMatchObject({ ...configuration, status: 'idle' });
+    expect(duplicate?.data.workflowInputs).not.toBe(source.data.workflowInputs);
+    for (const field of ['output', 'videoUrl', 'filePath', 'relativePath', 'storageRootRef', 'outputHistory', 'generationStartedAt',
+      'mediaTaskState', 'mediaTaskStage', 'videoTaskState', 'comfyH3MemoryApplied', 'runninghubStage', 'workflowApiStage', 'error']) {
+      expect(duplicate?.data[field], field).toBeUndefined();
+    }
+    expect(fileMocks.copyFileToProjectData).not.toHaveBeenCalled();
+  });
+
+  it('图片副本保留下一次扩图使用的垫图，清空上一轮结果', async () => {
+    const source = mediaNode('generator', 'a');
+    const outpaintInput = { url: 'asset:///data/a/padding.png', assetId: 'padding',
+      relativePath: 'padding.png', width: 1440, height: 2560 };
+    source.data.outpaintInput = outpaintInput;
+    useAppStore.setState({ currentProjectId: 'a', nodes: [source], selectedNodeIds: [source.id], showToast: vi.fn() });
+
+    await useAppStore.getState().duplicateSelectedNodes();
+
+    const duplicate = useAppStore.getState().nodes.find((item) => item.id !== source.id);
+    expect(duplicate?.data).toMatchObject({ status: 'idle', outpaintInput });
+    expect(duplicate?.data.outpaintInput).not.toBe(outpaintInput);
+    expect(duplicate?.data.imageUrl).toBeUndefined();
+    expect(duplicate?.data.filePath).toBeUndefined();
+    expect(source.data.imageUrl).toBe('asset:///data/a/original.png');
+  });
+
+  it('复制组内生成节点的配置和源素材文件，并沿用组和连线映射', async () => {
+    const groupId = 'group';
+    const group = { ...node(groupId), type: 'group',
+      data: { label: '素材组', type: 'comment' as const, groupId } };
+    const generator = { ...node('generator'), parentId: groupId,
+      data: { ...node('generator').data, prompt: '描述参考图', output: '原结果' } };
+    const asset = mediaNode('asset', 'a');
+    asset.parentId = groupId;
+    asset.data.role = 'source';
+    const reference = node('reference');
+    const incoming: Edge = { id: 'incoming', source: reference.id, target: generator.id };
+    const internal: Edge = { id: 'internal', source: asset.id, target: generator.id };
+    const initialNodes = [group, asset, generator, reference];
+    useAppStore.setState({
+      currentProjectId: 'a', nodes: initialNodes, selectedNodeIds: [groupId], showToast: vi.fn(),
+      groups: [{ id: groupId, name: '素材组', nodeIds: [asset.id, generator.id], color: '#6366f1', createdAt: 1 }],
+      edges: [incoming, internal],
+    });
+
+    await useAppStore.getState().duplicateSelectedNodes();
+
+    const { nodes, groups, edges } = useAppStore.getState();
+    const duplicates = nodes.filter((item) => !initialNodes.some(({ id }) => id === item.id));
+    expect(duplicates).toHaveLength(3);
+    const groupCopy = duplicates.find((item) => item.type === 'group');
+    const assetCopy = duplicates.find((item) => item.data.label === 'asset');
+    const generatorCopy = duplicates.find((item) => item.data.label === 'generator');
+    expect(assetCopy).toMatchObject({ parentId: groupCopy?.id,
+      data: { role: 'source', status: 'success', filePath: '/data/a/copied.png', imageUrl: 'asset:///data/a/copied.png' } });
+    expect(generatorCopy).toMatchObject({ parentId: groupCopy?.id, data: { status: 'idle', prompt: '描述参考图' } });
+    expect(generatorCopy?.data.output).toBeUndefined();
+    expect(groups.find((item) => item.id === groupCopy?.id)?.nodeIds).toEqual([assetCopy?.id, generatorCopy?.id]);
+    expect(edges).toEqual(expect.arrayContaining([incoming, internal,
+      expect.objectContaining({ source: reference.id, target: generatorCopy?.id }),
+      expect.objectContaining({ source: assetCopy?.id, target: generatorCopy?.id })]));
+  });
+
+  it('普通复制粘贴仍复制已生成的图片文件', async () => {
+    const source = mediaNode('generator', 'a');
+    useAppStore.setState({ currentProjectId: 'a', nodes: [source], selectedNodeIds: [source.id], showToast: vi.fn() });
+
+    expect(useAppStore.getState().copySelectedNodes()).toBe(true);
+    await useAppStore.getState().pasteNodes({ x: 30, y: 30 });
+
+    const pasted = useAppStore.getState().nodes.find((item) => item.id !== source.id);
+    expect(pasted?.data).toMatchObject({
+      status: 'success', filePath: '/data/a/copied.png', imageUrl: 'asset:///data/a/copied.png',
+    });
   });
 });
 

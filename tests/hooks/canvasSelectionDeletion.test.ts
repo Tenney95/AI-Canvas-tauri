@@ -88,3 +88,37 @@ describe('键盘选区删除入口', () => {
     expect(saveCurrentProject).not.toHaveBeenCalled();
   });
 });
+
+describe('键盘创建节点副本', () => {
+  it.each(['ctrlKey', 'metaKey'] as const)('%s + D 拦截默认行为并委托 Store', async (modifier) => {
+    const duplicateSelectedNodes = vi.fn(async () => undefined);
+    useAppStore.setState({ duplicateSelectedNodes });
+    const event = { ...keyEvent('d'), code: 'KeyD', [modifier]: true };
+
+    await driver.keydown!(event);
+    await driver.keydown!({ ...event, repeat: true });
+
+    expect(duplicateSelectedNodes).toHaveBeenCalledExactlyOnceWith();
+    expect(event.preventDefault).toHaveBeenCalledTimes(2);
+    expect(event.stopPropagation).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(event.preventDefault).mock.invocationCallOrder[0])
+      .toBeLessThan(duplicateSelectedNodes.mock.invocationCallOrder[0]);
+  });
+
+  it.each(['input', 'dialog', 'navigation', 'empty', 'alt', 'shift'])('%s 时保留按键原行为', async (condition) => {
+    const duplicateSelectedNodes = vi.fn(async () => undefined);
+    useAppStore.setState({ duplicateSelectedNodes });
+    if (condition === 'empty') useAppStore.setState({ selectedNodeIds: [] });
+    if (condition === 'navigation') useAppStore.setState({ switchingProjectName: '正在切集' });
+    blockedByDialog = condition === 'dialog';
+    const event = {
+      ...keyEvent('d', condition === 'input' ? 'INPUT' : 'DIV'), code: 'KeyD',
+      ctrlKey: true, altKey: condition === 'alt', shiftKey: condition === 'shift',
+    };
+
+    await driver.keydown!(event);
+
+    expect(duplicateSelectedNodes).not.toHaveBeenCalled();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+  });
+});

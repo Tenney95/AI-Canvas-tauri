@@ -48,7 +48,7 @@ export function useNodeContextMenu() {
   const nodes = useAppStore((s) => s.nodes);
   const selectedNodeIds = useAppStore((s) => s.selectedNodeIds);
   const copySelectedNodes = useAppStore((s) => s.copySelectedNodes);
-  const pasteNodes = useAppStore((s) => s.pasteNodes);
+  const duplicateSelectedNodes = useAppStore((s) => s.duplicateSelectedNodes);
   const deleteNode = useAppStore((s) => s.deleteNode);
   const ungroupSelectedNodes = useAppStore((s) => s.ungroupSelectedNodes);
   const setSelectedNodeIds = useAppStore((s) => s.setSelectedNodeIds);
@@ -167,16 +167,12 @@ export function useNodeContextMenu() {
     useAppStore.getState().showToast(t('已剪切选中文字'));
   }, [menu.nodeId, menu.textSelection, nodes, updateNodeData, closeMenu, t]);
 
-  // ── Duplicate: copy + paste at offset (group-aware) ──
+  // ── Duplicate ──
   const handleDuplicate = useCallback(() => {
-    if (!menu.nodeId) return;
-    const source = nodes.find((n) => n.id === menu.nodeId);
-    if (!source) return;
-    if (!copySelectedNodes()) { closeMenu(); return; }
-    pasteNodes({ x: source.position.x + 30, y: source.position.y + 30 });
+    if (!menu.nodeId || !nodes.some((node) => node.id === menu.nodeId)) return;
     closeMenu();
-    useAppStore.getState().showToast(t('节点已创建副本'));
-  }, [menu.nodeId, nodes, copySelectedNodes, pasteNodes, closeMenu, t]);
+    void duplicateSelectedNodes();
+  }, [menu.nodeId, nodes, duplicateSelectedNodes, closeMenu]);
 
   const handleRename = useCallback(() => {
     if (!menu.nodeId) return;

@@ -17,6 +17,11 @@ import { AI_APP_COPY_MESSAGE, isAiAppNode } from '../services/aiApps/aiAppCreati
 import { collectCanvasDescendantIds } from '../utils/canvasHierarchy';
 import { clearGroupLayoutData } from '../utils/groupCollapseLayout';
 import { FILE_EXT_IMAGE, FILE_EXT_VIDEO, FILE_EXT_AUDIO } from '../utils/sourceFileType';
+import { prepareDuplicateNodeData } from './nodes/nodeLifecycle';
+
+const GENERATION_DRAFT_TYPES = new Set<BaseNodeData['type']>([
+  'ai-text', 'ai-image', 'ai-video', 'ai-audio', 'ai-animation', 'ai-panorama',
+]);
 
 export interface ClipboardSlice {
   clipboard: {
@@ -26,7 +31,8 @@ export interface ClipboardSlice {
     projectId: string | null;
   };
   copySelectedNodes: () => boolean;
-  pasteNodes: (position: { x: number; y: number }) => Promise<void>;
+  duplicateSelectedNodes: () => Promise<void>;
+  pasteNodes: (position: { x: number; y: number }, mode?: 'duplicate') => Promise<void>;
   pasteExternalContent: (position: { x: number; y: number }) => Promise<void>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   pasteExternalFromDataTransfer: (dt: any, position: { x: number; y: number }, maxItems?: number, actionName?: string) => Promise<void>;
@@ -139,7 +145,13 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
     return true;
   },
 
-  pasteNodes: async (_position) => {
+  duplicateSelectedNodes: async () => {
+    if (!get().copySelectedNodes()) return;
+    const [anchor] = get().clipboard.nodes;
+    if (anchor) await get().pasteNodes(anchor.position, 'duplicate');
+  },
+
+  pasteNodes: async (_position, mode) => {
     const { clipboard } = get();
     if (clipboard.nodes.length === 0) return;
     if (clipboard.nodes.some(isAiAppNode)) {
@@ -149,6 +161,15 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
     const idMap = new Map(clipboard.nodes.map((node) => [node.id, `node-${generateId()}`]));
     const crossProject = clipboard.projectId !== get().currentProjectId;
     let copiedNodes = clipboard.nodes;
+    if (mode === 'duplicate') {
+      copiedNodes = copiedNodes.map((node) => {
+        if (node.data.role === 'source' || !GENERATION_DRAFT_TYPES.has(node.data.type)) return node;
+        const data = prepareDuplicateNodeData(node.data, node.type, idMap.get(node.id)!, false);
+        // 扩图垫图仍用于这份草稿的下一次生成，媒体复制沿用下方流程。
+        if (node.data.outpaintInput) data.outpaintInput = { ...node.data.outpaintInput };
+        return { ...node, data };
+      });
+    }
     if (copiedNodes.some((node) => needsNodeMediaCopy(node.data, crossProject))) {
       const guard = registerCanvasImport(get());
       if (!guard) { get().showToast('请先创建项目再复制媒体', 'error'); return; }
@@ -163,16 +184,16 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
           return bindingIds.get(id)!;
         } } : undefined;
         // 一同粘贴的媒体节点先分配目标文件，分镜快照与该新来源指向同一份素材。
-        const order = crossProject && clipboard.nodes.some((node) => node.data.shotlistRows?.length)
-          ? [...clipboard.nodes].sort((a, b) => Number(!!a.data.shotlistRows?.length) - Number(!!b.data.shotlistRows?.length))
-          : clipboard.nodes;
+        const order = crossProject && copiedNodes.some((node) => node.data.shotlistRows?.length)
+          ? [...copiedNodes].sort((a, b) => Number(!!a.data.shotlistRows?.length) - Number(!!b.data.shotlistRows?.length))
+          : copiedNodes;
         for (const node of order) {
           const data = needsNodeMediaCopy(node.data, crossProject) ? await copyNodeMedia(node.data, guard.projectId, shotlist) : node.data;
           if (data !== node.data) staged.push({ data, source: node.data });
           if (!isCanvasDerivationFresh(guard, get())) { get().showToast('画布已变化，请重新粘贴'); return; }
           copiedSources.set(node.id, data);
         }
-        copiedNodes = clipboard.nodes.map((node) => ({ ...node, data: copiedSources.get(node.id)! }));
+        copiedNodes = copiedNodes.map((node) => ({ ...node, data: copiedSources.get(node.id)! }));
         ready = true;
       } catch {
         if (get().currentProjectId === guard.projectId) get().showToast('素材复制失败，请重新粘贴', 'error');
@@ -259,7 +280,7 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
     }
 
     get().commitToHistory();
-    get().showToast(t('已粘贴 {count} 个节点', { count: clipboard.nodes.length }));
+    get().showToast(mode === 'duplicate' ? t('节点已创建副本') : t('已粘贴 {count} 个节点', { count: clipboard.nodes.length }));
 
   },
 

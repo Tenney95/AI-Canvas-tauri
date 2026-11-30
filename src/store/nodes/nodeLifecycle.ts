@@ -326,10 +326,10 @@ export function prepareDuplicateNodeData(
   const duplicate = clearGroupLayoutData(structuredClone(data));
 
   if (!includeContent) {
-    // 拖拽复用生成配置，不带走上一份结果、文件身份或运行记录。
+    // 配置副本不带走上一份结果、文件身份或运行记录。
     for (const key of [
       'output', 'imageUrl', 'videoUrl', 'audioUrl', 'sourceUrl', 'thumbnailUrl',
-      'fileName', 'filePath', 'assetId', 'relativePath', 'artifactId', 'mediaVersion',
+      'fileName', 'filePath', 'assetId', 'relativePath', 'storageRootRef', 'artifactId', 'mediaVersion',
       'imageWidth', 'imageHeight', 'videoWidth', 'videoHeight', 'videoDuration', 'videoBatchFingerprint',
       'mattingMask', 'annotation', 'annotationLayer', 'outpaintInput', 'batchGroupId',
       'runninghubOutputs', 'runninghubStage', 'workflowApiOutputs', 'workflowApiStage', 'pluginOutputs',
@@ -340,7 +340,7 @@ export function prepareDuplicateNodeData(
       'directorPrevisScene', 'directorResultManifest',
       'dramaAssetId', 'dramaAssetKind', 'characterLibraryLinks', 'hiddenByCharacterLibrary',
       'agentPresetRunId', 'agentPresetTaskId', 'agentPresetStepIndex', 'agentPresetTotalSteps',
-      'error',
+      'error', 'generationStartedAt', 'videoTaskState', 'mediaTaskState', 'mediaTaskStage', 'comfyH3MemoryApplied',
     ]) delete duplicate[key];
     duplicate.status = 'idle';
   }
