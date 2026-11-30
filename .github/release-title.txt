@@ -1,1 +1,1 @@
-AI Canvas v0.11.14 - MAGI-2 视频与 UI 切图工作台
+AI Canvas v0.11.15 - 节点副本与输入控件改进
