@@ -122,7 +122,7 @@
   border: 2px solid var(--theme-surface);
   border-radius: 50%;
   background: var(--brand);
-  box-shadow: 0 1px 3px var(--black-alpha-40);
+  box-shadow: var(--ui-control-shadow);
   transition: transform var(--transition-base);
 }
 .ui-slider::-webkit-slider-thumb:hover { transform: scale(1.15); }
@@ -212,10 +212,12 @@
 /* 分段控件：一组互斥选项，比下拉更直观 */
 .ui-segmented {
   display: inline-flex;
+  align-items: center;
   gap: 2px;
   padding: 2px;
+  border: 1px solid var(--theme-border);
   border-radius: var(--ui-radius);
-  background: var(--theme-card);
+  background: color-mix(in srgb, var(--theme-bg) 65%, var(--theme-card));
 }
 .ui-segmented__item {
   padding: 4px 10px;
@@ -225,6 +227,7 @@
   color: var(--theme-text-secondary);
   font-family: inherit;
   font-size: var(--ui-font-sm);
+  font-weight: 500;
   cursor: var(--cursor-pointer, pointer);
   transition: background var(--transition-base), color var(--transition-base);
 }
@@ -235,7 +238,22 @@
 .ui-segmented__item.is-active {
   background: var(--theme-surface);
   color: var(--theme-text);
-  box-shadow: 0 1px 2px var(--black-alpha-30);
+  box-shadow:
+    var(--ui-control-shadow),
+    inset 0 0 0 1px var(--border-subtle);
+}
+.ui-segmented--sm {
+  padding: 1px;
+  border-radius: var(--ui-radius-md);
+}
+.ui-segmented--sm .ui-segmented__item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--ui-radius-sm);
+  line-height: 1;
 }
 
 /* 分段控件节点主题色：容器加 .ui-segmented--node-text 等类，选中项自动变色 */
