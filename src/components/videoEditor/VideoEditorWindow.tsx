@@ -91,6 +91,7 @@ import {
   collectFrameSourceClips,
   createTrack,
   duplicateClipInTracks,
+  getClipDeletion,
   isClipLocked,
   isTrackLocked,
   moveClipTo,
@@ -473,23 +474,16 @@ export default function VideoEditorWindow() {
 
   const handleDeleteSelected = useCallback(() => {
     if (selectedClipIds.length === 0) return;
-    const deletableIds = selectedClipIds.filter((clipId) => !isClipLocked(tracksRef.current, clipId));
-    if (deletableIds.length === 0) {
-      setNotice(t('选中片段所在轨道已锁定'));
-      return;
-    }
-    const deletable = new Set(deletableIds);
-    const remainingVideoCount = allClips
-      .filter((clip) => clip.kind !== 'text' && !deletable.has(clip.id)).length;
-    if (remainingVideoCount === 0) {
-      setNotice(t('至少要保留一个片段'));
+    const deletable = getClipDeletion(tracksRef.current, selectedClipIds);
+    if (!(deletable instanceof Set)) {
+      setNotice(deletable === 'locked' ? t('选中片段所在轨道已锁定') : t('至少要保留一个片段'));
       return;
     }
     setNotice(null);
     commitChange();
-    updateTracks((current) => removeClipsFromTracks(current, deletableIds));
+    updateTracks((current) => removeClipsFromTracks(current, deletable));
     setSelectedClipIds((current) => current.filter((clipId) => !deletable.has(clipId)));
-  }, [allClips, commitChange, selectedClipIds, t, updateTracks]);
+  }, [commitChange, selectedClipIds, t, updateTracks]);
 
   const handleDuplicateClip = useCallback((clipId: string) => {
     if (isClipLocked(tracksRef.current, clipId)) {

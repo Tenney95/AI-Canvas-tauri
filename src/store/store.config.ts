@@ -22,7 +22,6 @@ import * as fileService from '../services/fileService';
 import {
   setBaseDataDir,
   syncAuthorizedDirectories,
-  type ProjectSaveData,
 } from '../services/fileService';
 import { setLocale, t } from '../i18n';
 import { applyConfigPatch, ConfigConflictError, configValuesEqual, configWithoutSecrets, createConfigPatch } from '../services/configPatch';
@@ -107,7 +106,7 @@ function migrateLegacyPerformanceMode(config: AppConfig): AppConfig {
 interface RemovedModelReferences {
   generalModelIds: Set<string>;
   providerIds: Set<string>;
-  providerPrefixes: Set<string>;
+  providerPrefixes: string[];
 }
 
 export interface ConfigSlice {
@@ -128,7 +127,7 @@ export interface ConfigSlice {
   setProviderUrl: (providerName: string, url: string) => void;
   setProviderConfig: (providerName: string, cfg: Partial<ApiProviderConfig>) => void;
   saveProviderConfig: (providerName: string, cfg: ApiProviderConfig) => void;
-  removeProviderConfig: (providerName: string) => Promise<void>;
+  removeProviderConfig: (providerNames: string | readonly string[]) => Promise<void>;
   addGeneralModel: (model: Omit<GeneralModelConfig, 'id'>) => void;
   updateGeneralModel: (id: string, model: Partial<GeneralModelConfig>) => void;
   removeGeneralModel: (id: string) => void;
@@ -201,43 +200,27 @@ function syncProviderModels(
 
 function collectRemovedModelReferences(
   config: AppConfig,
-  providerConfigId: string,
+  removed: ReadonlySet<string>,
 ): RemovedModelReferences {
-  const provider = config.providers[providerConfigId];
-  // runninghub 仅保存工作流凭据；标准模型连接使用 runninghub-model。
-  const isWorkflowOnlyProvider = providerConfigId === 'runninghub';
-  const providerIds = new Set<string>(isWorkflowOnlyProvider ? [] : [providerConfigId]);
-  const providerPrefixes = new Set<string>(
-    isWorkflowOnlyProvider ? [] : [`${providerConfigId}/`],
-  );
-
-  if (providerConfigId === 'runninghub-model') {
-    providerIds.add('runninghub');
-    providerPrefixes.add('runninghub/');
+  const providerIds = new Set<string>();
+  for (const id of removed) {
+    // runninghub 只保存工作流凭据，删除模型连接时才清理 runninghub/ 模型。
+    if (id === 'runninghub') continue;
+    providerIds.add(id);
+    if (id === 'runninghub-model') providerIds.add('runninghub');
+    const provider = config.providers[id];
+    const grouped = provider?.catalogId === 'cccapi' || provider?.catalogId === 'relayonapi'
+      || (id === 'relayonapi' && !provider?.catalogId);
+    // 旧分组缓存可能写着目录的厂商名，只清当前连接的模型。
+    if (grouped || !provider) continue;
+    if (provider.catalogId && provider.catalogId !== 'custom-openai') providerIds.add(provider.catalogId);
+    for (const model of provider.selectedModels ?? []) providerIds.add(model.provider);
   }
-  const isGroupedProvider = provider?.catalogId === 'cccapi'
-    || provider?.catalogId === 'relayonapi'
-    || (providerConfigId === 'relayonapi' && !provider?.catalogId);
-  if (!isWorkflowOnlyProvider && provider?.catalogId
-    && provider.catalogId !== 'custom-openai' && !isGroupedProvider) {
-    providerIds.add(provider.catalogId);
-    providerPrefixes.add(`${provider.catalogId}/`);
-  }
-  for (const model of isWorkflowOnlyProvider ? [] : (provider?.selectedModels ?? [])) {
-    // 分组目录中的 provider 可能来自旧缓存；删除只影响当前连接的模型身份。
-    if (isGroupedProvider) continue;
-    providerIds.add(model.provider);
-    providerPrefixes.add(`${model.provider}/`);
-  }
-
   return {
-    generalModelIds: new Set(
-      (config.generalModels ?? [])
-        .filter((model) => model.providerConfigId === providerConfigId)
-        .map((model) => model.id),
-    ),
+    generalModelIds: new Set((config.generalModels ?? [])
+      .filter((model) => removed.has(model.providerConfigId)).map((model) => model.id)),
     providerIds,
-    providerPrefixes,
+    providerPrefixes: [...providerIds].map((id) => `${id}/`),
   };
 }
 
@@ -250,7 +233,7 @@ function isRemovedModelReference(
   if (value.startsWith('general/')) {
     return references.generalModelIds.has(value.slice('general/'.length));
   }
-  return [...references.providerPrefixes].some((prefix) => value.startsWith(prefix));
+  return references.providerPrefixes.some((prefix) => value.startsWith(prefix));
 }
 
 function clearProjectModelReferences(
@@ -553,12 +536,14 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
     }));
   },
 
-  removeProviderConfig: async (providerName) => {
+  removeProviderConfig: async (providerNames) => {
     if (areSettingsMutationsFrozen()) return;
     const state = get();
-    const references = collectRemovedModelReferences(state.config, providerName);
+    const removed = new Set(typeof providerNames === 'string' ? [providerNames] : providerNames);
+    if (!removed.size) return;
+    const references = collectRemovedModelReferences(state.config, removed);
     const providers = { ...state.config.providers };
-    delete providers[providerName];
+    for (const id of removed) delete providers[id];
 
     const nextNodes = clearNodeModelReferences(state.nodes, references);
     const now = Date.now();
@@ -574,7 +559,7 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
       ...state.config,
       providers,
       generalModels: (state.config.generalModels ?? []).filter(
-        (model) => model.providerConfigId !== providerName,
+        (model) => !removed.has(model.providerConfigId),
       ),
     };
     if (isRemovedModelReference(nextConfig.assistantModelId, references)) {
@@ -594,41 +579,34 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
     // 原生凭据由保存配置的事务成功后清理；保存失败不能先删掉 Key。
 
     const currentProjectId = state.currentProjectId;
+    let cleanupFailed = false;
     if (currentProjectChanged && currentProjectId) {
-      await get().saveCurrentProjectSilent();
+      try { cleanupFailed = await get().saveCurrentProjectSilent() !== currentProjectId; }
+      catch { cleanupFailed = true; }
     }
 
+    const savedIds = new Set<string>();
     const summaries = await fileService.loadProjectsList();
-    const changedRecords: ProjectSaveData[] = [];
     for (const summary of summaries) {
       if (summary.id === currentProjectId) continue;
-      const record = await fileService.loadProjectData(summary.id);
-      if (!record || !Array.isArray(record.nodes)) continue;
-      const settings = clearProjectModelReferences(record.settings, references);
-      const nodes = clearNodeModelReferences(
-        record.nodes as Array<{ data: BaseNodeData }>,
-        references,
-      );
-      if (settings === record.settings && !nodes.changed) continue;
-      changedRecords.push({ ...record, settings, nodes: nodes.nodes, updatedAt: now });
+      try {
+        const record = await fileService.loadProjectData(summary.id);
+        if (!record || !Array.isArray(record.nodes)) continue;
+        const settings = clearProjectModelReferences(record.settings, references);
+        const nodes = clearNodeModelReferences(record.nodes as Array<{ data: BaseNodeData }>, references);
+        if (settings === record.settings && !nodes.changed) continue;
+        await fileService.saveProject({ ...record, settings, nodes: nodes.nodes, updatedAt: now });
+        savedIds.add(record.id);
+      } catch { cleanupFailed = true; }
     }
-    if (changedRecords.length === 0) return;
-
-    const results = await Promise.allSettled(
-      changedRecords.map((record) => fileService.saveProject(record)),
-    );
-    const savedIds = new Set<string>();
-    results.forEach((result, index) => {
-      if (result.status === 'fulfilled') savedIds.add(changedRecords[index].id);
-      else console.warn('[设置] 厂商已删除，但部分项目模型引用清理失败', result.reason);
-    });
-    if (savedIds.size > 0) {
+    if (savedIds.size) {
       set((latest) => ({
         projects: latest.projects.map((project) => (
           savedIds.has(project.id) ? { ...project, updatedAt: now } : project
         )),
       }));
     }
+    if (cleanupFailed) throw new Error('连接已删除，但部分项目的模型引用清理失败，请检查相关项目');
   },
 
   addGeneralModel: (model) =>

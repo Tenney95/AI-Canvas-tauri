@@ -237,7 +237,7 @@ describe('config hydration guard', () => {
     useAppStore.getState().saveProviderConfig('cccapi-stable', useAppStore.getState().config.providers['cccapi-stable']);
     expect(useAppStore.getState().config.generalModels!.find((model) => model.providerConfigId === 'cccapi-stable')!.id).toBe(stable.id);
     useAppStore.getState().updateConfig({ assistantImageModelId: `general/${stable.id}` });
-    useAppStore.setState({ nodes: [
+    useAppStore.setState({ projectLoadStatus: 'ready', nodes: [
       { id: 'legacy', type: 'ai-image', position: { x: 0, y: 0 }, data: { label: 'Image', type: 'ai-image', provider: 'cccapi', model: 'cccapi/gpt-image-2' } },
       { id: 'stable', type: 'ai-image', position: { x: 0, y: 0 }, data: { label: 'Image', type: 'ai-image', provider: 'general', model: `general/${stable.id}` } },
       { id: 'free', type: 'ai-image', position: { x: 0, y: 0 }, data: { label: 'Image', type: 'ai-image', provider: 'general', model: `general/${free.id}` } },
@@ -248,6 +248,7 @@ describe('config hydration guard', () => {
     expect(state.config.providers['cccapi-stable'].apiKey).toBe('cccapi-stable-fixture');
     expect(state.config.assistantImageModelId).toBe(`general/${stable.id}`);
     expect(state.nodes.map((node) => node.data.model)).toEqual(['cccapi/gpt-image-2', `general/${stable.id}`, undefined]);
+    expect(fileMocks.saveProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'default', nodes: state.nodes }));
   });
   it('removes only the chosen Relay group and reserves legacy aliases for the root connection', async () => {
     useAppStore.setState((state) => ({ config: { ...state.config, providers: {}, generalModels: [] } }));
@@ -260,7 +261,7 @@ describe('config hydration guard', () => {
     const image = models.find((model) => model.providerConfigId === 'relay-image')!;
     const video = models.find((model) => model.providerConfigId === 'relay-video')!;
     useAppStore.getState().updateConfig({ assistantImageModelId: `general/${video.id}` });
-    useAppStore.setState({ nodes: [
+    useAppStore.setState({ projectLoadStatus: 'ready', nodes: [
       { id: 'legacy', type: 'ai-image', position: { x: 0, y: 0 }, data: { label: 'Image', type: 'ai-image', provider: 'relayonapi', model: 'relayonapi/image-2.5-flare' } },
       { id: 'image', type: 'ai-image', position: { x: 0, y: 0 }, data: { label: 'Image', type: 'ai-image', provider: 'general', model: `general/${image.id}` } },
       { id: 'video', type: 'ai-image', position: { x: 0, y: 0 }, data: { label: 'Image', type: 'ai-image', provider: 'general', model: `general/${video.id}` } },
@@ -275,6 +276,8 @@ describe('config hydration guard', () => {
     expect(state.config.generalModels!.map((model) => model.providerConfigId)).toEqual(['relay-video']);
     expect(state.config.assistantImageModelId).toBe(`general/${video.id}`);
     expect(state.nodes.map((node) => node.data.model)).toEqual([undefined, undefined, `general/${video.id}`]);
+    expect(fileMocks.saveProject).toHaveBeenCalledTimes(2);
+    expect(fileMocks.saveProject).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'default', nodes: state.nodes }));
   });
   it('persists an activated appearance before reporting the save as complete', async () => {
     fileMocks.loadConfig.mockResolvedValue({ providers: {} });

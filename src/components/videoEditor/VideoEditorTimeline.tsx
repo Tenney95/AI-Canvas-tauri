@@ -27,10 +27,12 @@ import {
   clampZoom,
   dropIndexAt,
   fitZoom,
+  getClipDeletion,
   MAX_PIXELS_PER_SECOND,
   MIN_PIXELS_PER_SECOND,
   rectsIntersect,
   snapTime,
+  timelineSnapPoints,
 } from './timelineOps';
 import type { SourceState } from './useVideoEditorSources';
 import VideoEditorRuler from './VideoEditorRuler';
@@ -184,20 +186,10 @@ function VideoEditorTimeline({
     ...tracks.filter((track) => track.kind === 'video').reverse(),
     ...tracks.filter((track) => track.kind !== 'video'),
   ], [tracks]);
-  const videoClipCount = useMemo(
-    () => tracks.filter((track) => track.kind === 'video').reduce((sum, track) => sum + track.clips.length, 0),
-    [tracks],
-  );
-  const unlockedSelected = useMemo(
-    () => tracks.flatMap((track) => track.clips
-      .filter((clip) => selectedSet.has(clip.id) && !track.locked)
-      .map((clip) => ({ clip, track }))),
+  const canDeleteSelected = useMemo(
+    () => getClipDeletion(tracks, selectedSet) instanceof Set,
     [selectedSet, tracks],
   );
-  const unlockedSelectedVideoCount = unlockedSelected
-    .filter(({ track }) => track.kind === 'video').length;
-  const canDeleteSelected = unlockedSelected.length > 0
-    && videoClipCount - unlockedSelectedVideoCount > 0;
 
   // 在所有视频轨中查找片段
   const allVideoClips = useMemo(() => {
@@ -263,18 +255,8 @@ function VideoEditorTimeline({
       setSnapIndicatorTime(null);
       return time;
     }
-    // 收集所有视频轨片段边沿作为吸附候选
-    const allEdges: number[] = [0];
-    for (const track of tracks) {
-      if (track.kind !== 'video') continue;
-      for (const clip of track.clips) {
-        if (clip.id === exceptClipId) continue;
-        allEdges.push(clip.timelineStart);
-        allEdges.push(clip.timelineStart + getClipDuration(clip));
-      }
-    }
-    allEdges.push(playhead);
-    const snapped = snapTime(time, [...new Set(allEdges)].sort((a, b) => a - b), pixelsPerSecond);
+    const points = timelineSnapPoints(tracks, playhead, exceptClipId);
+    const snapped = snapTime(time, points, pixelsPerSecond);
     setSnapIndicatorTime(snapped === time ? null : snapped);
     return snapped;
   }, [pixelsPerSecond, playhead, snapEnabled, tracks]);

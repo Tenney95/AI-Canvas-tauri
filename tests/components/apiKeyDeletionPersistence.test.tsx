@@ -282,18 +282,24 @@ describe('API Key 连接删除持久化', () => {
     expect(JSON.stringify(await loadConfigFromDb())).not.toContain('cn-model-fixture');
   });
 
-  it.each(['正常清理', '项目列表读取失败', '项目内容读取失败', '当前项目保存失败'])(
+  it.each(['正常清理', '项目列表读取失败', '项目内容读取失败', '旧项目保存失败', '当前项目保存失败', '当前项目尚未就绪'])(
     '%s 时删除自定义连接，重新加载不会恢复连接或模型', async (scenario) => {
       if (scenario === '项目列表读取失败') driver.listProjects.mockRejectedValueOnce(new Error('private fixture'));
       if (scenario === '项目内容读取失败') {
         driver.listProjects.mockResolvedValueOnce([{ id: 'other-project' }]);
         driver.loadProject.mockRejectedValueOnce(new Error('private fixture'));
       }
-      if (scenario === '当前项目保存失败') {
+      if (scenario === '旧项目保存失败') {
+        driver.listProjects.mockResolvedValue([{ id: 'failed' }, { id: 'saved' }]);
+        driver.loadProject.mockImplementation(async (id: string) => ({ id, nodes: [{ data: { model: 'general/removed-model' } }] }));
+        driver.saveProject.mockRejectedValueOnce(new Error('private fixture'));
+      }
+      if (scenario === '当前项目保存失败' || scenario === '当前项目尚未就绪') {
         driver.patch({ currentProjectId: 'current', nodes: [{ id: 'node', type: 'ai-text', position: { x: 0, y: 0 }, data: {
           type: 'ai-text', label: '模型节点', model: 'general/removed-model', provider: 'general',
         } }] });
-        driver.saveCurrentProject.mockRejectedValueOnce(new Error('private fixture'));
+        if (scenario === '当前项目尚未就绪') driver.saveCurrentProject.mockResolvedValueOnce(undefined);
+        else driver.saveCurrentProject.mockRejectedValueOnce(new Error('private fixture'));
       }
       await clickDelete();
       const saved = await loadConfigFromDb();
@@ -303,6 +309,7 @@ describe('API Key 连接删除持久化', () => {
       await fresh.getState().loadConfig();
       expect(fresh.getState().config.providers).not.toHaveProperty('custom-1');
       expect(fresh.getState().config.generalModels?.map((model) => model.id)).toEqual(['kept-model']);
+      if (scenario === '旧项目保存失败') expect(driver.saveProject).toHaveBeenCalledTimes(2);
       if (scenario !== '正常清理') {
         expect(driver.toast).toHaveBeenCalledWith('连接已删除，但部分项目的模型引用清理失败，请检查相关项目', 'error');
       }
@@ -627,6 +634,10 @@ describe('CCC 统一管理入口', () => {
     driver.native = true;
     await driver.state().saveConfig();
     expect([...driver.secrets.values()]).toContain('pro-fixture');
+    driver.listProjects.mockResolvedValue([{ id: 'two-groups' }]);
+    driver.loadProject.mockResolvedValue({ id: 'two-groups', nodes: [
+      { data: { provider: 'cccapi-free' } }, { data: { provider: 'cccapi-pro' } },
+    ] });
     const requestRemoval = () => {
       const remove = find(render(), (element) => element.props['aria-label'] === '删除 CCC API 全部分组');
       expect(remove).toBeDefined();
@@ -641,6 +652,11 @@ describe('CCC 统一管理入口', () => {
     requestRemoval();
     (find(render(), (element) => element.props['aria-label'] === '确认删除')!.props.onClick as () => void)();
     await vi.waitFor(() => expect(driver.toast).toHaveBeenCalledWith('连接已删除', 'success'));
+    expect(driver.listProjects).toHaveBeenCalledOnce();
+    expect(driver.loadProject).toHaveBeenCalledExactlyOnceWith('two-groups');
+    expect(driver.saveProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      id: 'two-groups', nodes: [{ data: { provider: undefined, model: undefined } }, { data: { provider: undefined, model: undefined } }],
+    }));
     const fresh = configStore();
     await fresh.getState().loadConfig();
     expect(Object.keys(fresh.getState().config.providers).sort()).toEqual(['custom-1', 'custom-2']);

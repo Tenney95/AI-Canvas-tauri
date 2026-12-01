@@ -1,8 +1,10 @@
+import type { ImageHostingConfig } from '../../types/imageHosting';
+import { IMAGE_HOSTING_CREDENTIAL_REF, isManagedUploadSecretRef, uploadSecretRefs } from './uploadCredentialRefs';
 import { enqueueConfigPersistence } from '../configPersistenceQueue';
 import { applyConfigPatch, ConfigConflictError, configValuesEqual, configWithoutSecrets, createConfigPatch, type ConfigChange } from '../configPatch';
 import { isTauriEnv } from '../fs/core';
 import { loadConfigFromDb, patchConfigToDb, saveConfigToDb } from '../indexedDbService';
-import { deleteProviderSecretIfUnchanged, hasPlaintextSecret, providerSecretRef, readProviderSecretFingerprint, restoreConfigSecrets, stripConfigSecrets } from '../providerSecretService';
+import { deleteConfigSecretIfUnchanged, hasPlaintextSecret, providerSecretRef, readConfigSecretFingerprint, restoreConfigSecrets, stripConfigSecrets } from '../providerSecretService';
 import { sha256BytesHex } from '../mediaDataUrl';
 import { classifyStorageError, readStorageWithRetry } from '../storageDiagnostics';
 
@@ -132,24 +134,27 @@ function rebaseIdentifiedArrayRemovals(
   return { baseline: rebasedBaseline, next: rebasedNext };
 }
 
-/** 与连接删除同事务持久化；仅含指纹，重启后仍可完成清理。必须在配置队列内调用。 */
+/** 清理指纹与配置一起提交。重试只删原值，并保留重新出现的引用。 */
 async function completeSecretCleanup(raw: unknown): Promise<unknown> {
-  const config = raw as { providers?: Record<string, unknown>; _pendingSecretCleanup?: Record<string, string> } | null;
-  const pending = config?._pendingSecretCleanup;
-  if (pending === undefined) return raw;
-  if (!pending || typeof pending !== 'object' || Array.isArray(pending)) throw new ConfigCleanupError();
+  const config = raw as Record<string, unknown> | null;
   let committed = raw;
-  for (const [id, fingerprint] of Object.entries(pending)) {
-    if (typeof fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(fingerprint)) throw new ConfigCleanupError();
-    try {
-      // 已重新出现的连接不能作为旧删除任务清理；条件删除也不能删掉已换值的条目。
-      if (!config?.providers?.[id]) await deleteProviderSecretIfUnchanged(id, fingerprint);
-      committed = await patchConfigToDb([{ path: ['_pendingSecretCleanup', id], before: fingerprint, after: undefined }]);
-    } catch (error) {
-      if (classifyStorageError(error) === 'conflict') {
-        // 原生值已变化，旧清理意图作废，保留新凭据。
-        committed = await patchConfigToDb([{ path: ['_pendingSecretCleanup', id], before: fingerprint, after: undefined }]);
-      } else { throw new ConfigCleanupError(); }
+  for (const field of ['_pendingSecretCleanup', '_pendingUploadSecretCleanup'] as const) {
+    const pending = config?.[field];
+    if (pending === undefined) continue;
+    if (!pending || typeof pending !== 'object' || Array.isArray(pending)) throw new ConfigCleanupError();
+    const uploadOwners = field === '_pendingUploadSecretCleanup' ? uploadSecretRefs(config) : undefined;
+    for (const [id, fingerprint] of Object.entries(pending)) {
+      if (typeof fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(fingerprint)
+        || (uploadOwners && !isManagedUploadSecretRef(id))) throw new ConfigCleanupError();
+      const inUse = uploadOwners ? uploadOwners.has(id) : hasProviderSecretOwner(config, id);
+      try {
+        if (!inUse) await deleteConfigSecretIfUnchanged(uploadOwners ? id : providerSecretRef(id), fingerprint);
+      } catch (error) {
+        // 凭据已换过时原清理意图作废。
+        if (classifyStorageError(error) !== 'conflict') throw new ConfigCleanupError();
+      }
+      try { committed = await patchConfigToDb([{ path: [field, id], before: fingerprint, after: undefined }]); }
+      catch { throw new ConfigCleanupError(); }
     }
   }
   return committed;
@@ -195,18 +200,38 @@ export async function saveConfig(data: unknown, options?: ConfigSaveOptions): Pr
         ));
         baseline = rebaseDeletedProviderRevisions(baseline, current, next);
         // 先检查普通字段与凭据版本冲突，拒绝后不触碰原生凭据。
-        applyConfigPatch(current, createConfigPatch(baseline, next));
+        const merged = applyConfigPatch(current, createConfigPatch(baseline, next));
         const deleted = Object.keys((baseline.providers ?? {}) as Record<string, unknown>).filter((id) => !providers[id]);
         const cleanup: Record<string, string> = {};
         for (const id of deleted) {
-          const fingerprint = await readProviderSecretFingerprint(id);
+          const fingerprint = await readConfigSecretFingerprint(providerSecretRef(id));
           if (fingerprint) cleanup[id] = fingerprint;
         }
         if (Object.keys(cleanup).length) next._pendingSecretCleanup = cleanup;
+        if (intent.changes.some(({ path }) => path[0] === 'providers' || path[0] === 'imageHosting')) {
+          const retained = uploadSecretRefs(merged);
+          const uploadCleanup: Record<string, string> = {};
+          for (const ref of uploadSecretRefs(current)) {
+            if (retained.has(ref)) continue;
+            const fingerprint = await readConfigSecretFingerprint(ref);
+            if (fingerprint) uploadCleanup[ref] = fingerprint;
+          }
+          if (Object.keys(uploadCleanup).length) next._pendingUploadSecretCleanup = uploadCleanup;
+        }
         const copyId = intent.rollbackNewProviderId;
+        const copyHosting = copyId ? providers[copyId]?.imageHosting as ImageHostingConfig | undefined : undefined;
+        const copyUploadRef = copyHosting?.credentialRef;
+        if (copyUploadRef) {
+          if (!IMAGE_HOSTING_CREDENTIAL_REF.test(copyUploadRef)) throw new ConfigConflictError();
+          // 副本草稿可能早于原连接的删除。桌面端也允许用户刚为副本写入的新图床 Key。
+          const available = isTauriEnv()
+            ? await readConfigSecretFingerprint(copyUploadRef) !== null
+            : uploadSecretRefs(current).has(copyUploadRef);
+          if (!available) throw new ConfigConflictError();
+        }
         const copyKey = copyId ? changedProviders[copyId]?.apiKey : undefined;
         const copyFingerprint = copyId && typeof copyKey === 'string' && isTauriEnv()
-          && !hasProviderSecretOwner(previous, copyId) && await readProviderSecretFingerprint(copyId) === null
+          && !hasProviderSecretOwner(previous, copyId) && await readConfigSecretFingerprint(providerSecretRef(copyId)) === null
           ? await sha256BytesHex(new TextEncoder().encode(copyKey)) : undefined;
         let unstored: string[] = [];
         let committed: unknown;
@@ -227,7 +252,7 @@ export async function saveConfig(data: unknown, options?: ConfigSaveOptions): Pr
             try {
               // 数据库仍未引用本次新增的 Key 时才清理，并保留期间被改过的值。
               if (!hasProviderSecretOwner(await loadConfigFromDb(), copyId)) {
-                await deleteProviderSecretIfUnchanged(copyId, copyFingerprint);
+                await deleteConfigSecretIfUnchanged(providerSecretRef(copyId), copyFingerprint);
               }
             } catch {
               console.warn('[storage] 未能确认失败副本的凭据已清理');

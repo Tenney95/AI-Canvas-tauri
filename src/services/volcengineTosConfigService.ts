@@ -1,7 +1,7 @@
+import { VOLCENGINE_TOS_CREDENTIAL_REF } from './storage/uploadCredentialRefs';
 import type { VolcengineTosConfig, VolcengineTosCredentials } from '../types/volcengineTos';
 import { deleteAppSecret, writeAppSecret } from './providerSecretService';
 
-const CREDENTIAL_REF = /^secret:provider\/volcengine\/tos\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const BUCKET = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 
 export function validateVolcengineTosConfig(config: VolcengineTosConfig | undefined, credentials?: VolcengineTosCredentials): void {
@@ -12,7 +12,7 @@ export function validateVolcengineTosConfig(config: VolcengineTosConfig | undefi
   if (!bucket && !ref && !accessKeyId && !secretAccessKey) return;
   if (!config || !BUCKET.test(bucket)) throw new Error('TOS Bucket 名须为 3–63 位小写字母、数字或短横线，首尾须为字母或数字');
   if (config.region !== 'cn-beijing') throw new Error('方舟参考素材的 TOS 区域必须为北京（cn-beijing）');
-  if (ref && !CREDENTIAL_REF.test(ref)) throw new Error('TOS 凭据引用无效，请重新配置');
+  if (ref && !VOLCENGINE_TOS_CREDENTIAL_REF.test(ref)) throw new Error('TOS 凭据引用无效，请重新配置');
   if (!!accessKeyId !== !!secretAccessKey) throw new Error('更新 TOS 凭据时必须同时填写 Access Key 和 Secret Key');
   if (accessKeyId && (!/^[A-Za-z0-9_-]{1,256}$/.test(accessKeyId) || new TextEncoder().encode(secretAccessKey).length > 2048 || /\s/.test(`${accessKeyId}${secretAccessKey}`)
     || [...accessKeyId, ...secretAccessKey].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127))) {
@@ -42,7 +42,7 @@ export async function persistVolcengineTosConfig(
 }
 
 export async function deleteVolcengineTosCredential(ref: string | undefined): Promise<void> {
-  if (ref && CREDENTIAL_REF.test(ref) && !await deleteAppSecret(ref.slice('secret:'.length))) {
+  if (ref && VOLCENGINE_TOS_CREDENTIAL_REF.test(ref) && !await deleteAppSecret(ref.slice('secret:'.length))) {
     throw new Error('旧 TOS 凭据清理失败');
   }
 }

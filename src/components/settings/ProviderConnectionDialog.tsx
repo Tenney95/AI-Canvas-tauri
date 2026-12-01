@@ -18,6 +18,7 @@ import type { VolcengineAssetLibraryConfig } from '../../types/volcengineAssetLi
 import type { ImageHostingConfig } from '../../types/imageHosting';
 import type { VolcengineTosConfig, VolcengineTosCredentials } from '../../types/volcengineTos';
 import { persistImageHosting, validateImageHosting } from '../../services/imageHostingService';
+import { uploadSecretRefs } from '../../services/storage/uploadCredentialRefs';
 import { deleteVolcengineTosCredential, persistVolcengineTosConfig, validateVolcengineTosConfig } from '../../services/volcengineTosConfigService';
 import { resolveChatApiProtocol } from '../../services/ai/chatApiProtocol';
 import {
@@ -156,7 +157,7 @@ export default function ProviderConnectionDialog({
   const [imageHostingApiKey, setImageHostingApiKey] = useState('');
   const [tosUpload, setTosUpload] = useState<VolcengineTosConfig | undefined>(initialConfig?.tosUpload);
   const [tosCredentials, setTosCredentials] = useState<VolcengineTosCredentials>({ accessKeyId: '', secretAccessKey: '' });
-  const tosCleanupRefs = useRef(new Set(initialConfig?.tosUpload?.credentialRef ? [initialConfig.tosUpload.credentialRef] : []));
+  const tosCleanupRefs = useRef(new Set<string>());
   const [assetLibraryConfig, setAssetLibraryConfig] = useState<VolcengineAssetLibraryConfig | undefined>(initialConfig?.assetLibrary);
   const [legacyWorkflowApiKey, setLegacyWorkflowApiKey] = useState(runninghubWorkflowApiKey);
   const [siteKeys, setSiteKeys] = useState(() => runningHubSiteDrafts({ ...providerConfigs,
@@ -379,7 +380,7 @@ export default function ProviderConnectionDialog({
       setImageHostingApiKey('');
       setTosUpload(savedConfig?.tosUpload);
       setTosCredentials({ accessKeyId: '', secretAccessKey: '' });
-      tosCleanupRefs.current = new Set(savedConfig?.tosUpload?.credentialRef ? [savedConfig.tosUpload.credentialRef] : []);
+      tosCleanupRefs.current.clear();
       setAssetLibraryConfig(savedConfig?.assetLibrary);
       setLegacyWorkflowApiKey('');
       if (nextDefinition.id === 'runninghub-model') setSiteKeys(runningHubSiteDrafts(providerConfigs));
@@ -852,9 +853,11 @@ export default function ProviderConnectionDialog({
       // 保存连接失败时保留新引用，重试不必再次输入或覆盖旧 Key。
       setImageHosting(savedImageHosting);
       setImageHostingApiKey('');
-      if (definition.id === 'volcengine' && tosUpload?.credentialRef) tosCleanupRefs.current.add(tosUpload.credentialRef);
       const savedTosUpload = definition.id === 'volcengine'
         ? await persistVolcengineTosConfig(tosUpload, tosCredentials) : undefined;
+      if (savedTosUpload?.credentialRef && savedTosUpload.credentialRef !== tosUpload?.credentialRef) {
+        tosCleanupRefs.current.add(savedTosUpload.credentialRef);
+      }
       // 连接保存失败时保持新引用和空凭据草稿；重试不会覆写或丢弃原凭据。
       setTosUpload(savedTosUpload);
       setTosCredentials({ accessKeyId: '', secretAccessKey: '' });
@@ -878,9 +881,10 @@ export default function ProviderConnectionDialog({
       );
       setDraftBaseline({ snapshot: serializeConnectionDraft({ ...currentConnectionDraft(), imageHosting: savedImageHosting, tosUpload: savedTosUpload }), apiKey });
       if (definition.id === 'volcengine') {
+        if (savedTosUpload?.credentialRef) tosCleanupRefs.current.delete(savedTosUpload.credentialRef);
+        // 持久化过的旧引用由配置事务清理，这里只管前次保存失败留下的草稿。
         for (const ref of tosCleanupRefs.current) {
-          if (ref === savedTosUpload?.credentialRef
-            || Object.values(useAppStore.getState().config.providers).some((provider) => provider.tosUpload?.credentialRef === ref)) continue;
+          if (uploadSecretRefs(useAppStore.getState().config).has(ref)) continue;
           try {
             await deleteVolcengineTosCredential(ref);
             tosCleanupRefs.current.delete(ref);

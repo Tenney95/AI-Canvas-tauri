@@ -145,23 +145,31 @@ export function useAssetFileInventory({
           }
           return owner;
         };
-        const owners = new Map<string, string>();
-        const diskEntries = new Map<string, AssetFileEntry>();
+        type ScannedFile = { file: AssetFileEntry; owner: string };
+        const diskEntries = new Map<string, ScannedFile>();
+        const pending = new Map<string, ScannedFile>();
         publishFiles = () => {
-          const snapshot = Array.from(diskEntries.entries());
-          const ownerSnapshot = Array.from(owners.entries());
+          if (!pending.size) return;
+          const snapshot = [...pending];
+          pending.clear();
           setProjectFiles((previous) => {
             const merged = new Map(previous.map((file) => [imageHistoryReferenceKey(file.path) ?? file.path, file]));
-            for (const [key, file] of snapshot) merged.set(key, file);
+            for (const [key, { file }] of snapshot) merged.set(key, file);
             return Array.from(merged.values());
           });
-          setProjectFileOwners((previous) => new Map([...previous, ...ownerSnapshot]));
+          setProjectFileOwners((previous) => {
+            const merged = new Map(previous);
+            for (const [, { file, owner }] of snapshot) merged.set(file.path, owner);
+            return merged;
+          });
         };
-        const receiveFiles = (entries: AssetFileEntry[], projectId: string) => {
+        const receiveFiles = (target: Map<string, ScannedFile>, entries: AssetFileEntry[], projectId: string) => {
           if (!isCurrentRequest()) return;
           for (const file of entries) {
-            diskEntries.set(imageHistoryReferenceKey(file.path) ?? file.path, file);
-            owners.set(file.path, fileOwner(file, projectId));
+            const key = imageHistoryReferenceKey(file.path) ?? file.path;
+            const item = { file, owner: fileOwner(file, projectId) };
+            target.set(key, item);
+            pending.set(key, item);
             deletedFilePathsRef.current.delete(file.path);
           }
           if (entries.length) publishProgress();
@@ -169,21 +177,14 @@ export function useAssetFileInventory({
         const failures: NonNullable<FileLoadError['failures']> = [];
         // 父项目后读取分集，重叠目录中的文件沿用具体分集的身份和历史归属。
         for (const projectId of scanIds) {
-          const previousEntries = new Map(diskEntries);
-          const previousOwners = new Map(owners);
+          const partial = new Map<string, ScannedFile>();
           let entries: AssetFileEntry[] | null = null;
           let failureReason = '读取失败';
           // 单个目录/索引读取失败不丢弃整部剧；短暂故障仅自动重读一次。
           for (let attempt = 0; attempt < 2; attempt++) {
-            if (attempt > 0) {
-              diskEntries.clear();
-              for (const [key, file] of previousEntries) diskEntries.set(key, file);
-              owners.clear();
-              for (const [path, owner] of previousOwners) owners.set(path, owner);
-            }
             try { entries = await projectAssetSyncService.readProjectFiles(projectId, {
               signal: controller.signal,
-              onFiles: (batch) => receiveFiles(batch, projectId),
+              onFiles: (batch) => receiveFiles(partial, batch, projectId),
             }); }
             catch (error) {
               if (!isCurrentRequest()) return;
@@ -193,15 +194,19 @@ export function useAssetFileInventory({
             if (!isCurrentRequest()) return;
             if (entries !== null) break;
           }
-          if (entries === null) failures.push({ projectId, reason: failureReason });
-          receiveFiles(entries ?? [], projectId);
+          // 共享文件可能在扫描中换版。成功时以最终清单为准，失败才保留已经读到的文件。
+          if (entries !== null) receiveFiles(diskEntries, entries, projectId);
+          else {
+            failures.push({ projectId, reason: failureReason });
+            for (const [key, item] of partial) diskEntries.set(key, item);
+          }
         }
-        const diskFiles = Array.from(diskEntries.values());
         if (!isCurrentRequest()) return;
+        const diskFiles = Array.from(diskEntries.values(), ({ file }) => file);
+        const owners = new Map(Array.from(diskEntries.values(), ({ file, owner }) => [file.path, owner] as const));
         // 原生返回反斜杠路径，目录扫描使用正斜杠；旧节点还可能带 Windows 长路径前缀。
         // 与提示词关联复用同一比较键，已有磁盘条目优先，不追加大小为 0 的节点副本。
-        const known = new Set(diskFiles.map((f) => imageHistoryReferenceKey(f.path) ?? f.path));
-        for (const file of diskFiles) deletedFilePathsRef.current.delete(file.path);
+        const known = new Set(diskEntries.keys());
         const nodeEntries: AssetFileEntry[] = [];
         // 仅当查看的是「当前项目」时，才并入画布上尚未落盘的节点文件
         // （store.nodes 始终是当前项目的画布，其他项目无法从内存取节点）

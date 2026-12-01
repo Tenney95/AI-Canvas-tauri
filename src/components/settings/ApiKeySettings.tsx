@@ -32,8 +32,7 @@ import PopupCloseButton from '../shared/PopupCloseButton';
 import ProviderBadge from '../shared/ProviderBadge';
 import { defaultModelGroups } from '../../services/ai/modelCatalog';
 import { getCustomConnectionReadiness, shouldListProviderConnection } from './apiKeySettingsUtils';
-import { deleteAppSecret, isSecretStoreAvailable } from '../../services/providerSecretService';
-import { deleteImageHostingCredential } from '../../services/imageHostingService';
+import { isSecretStoreAvailable } from '../../services/providerSecretService';
 import { queryProviderBalance, supportsProviderBalance, type ProviderBalance } from '../../services/testConnection';
 import { replaceLegacyApimartOmni } from '../../services/ai/apimartVideoModels';
 import { isRelayonOfficialBaseUrl, relayonGroupBaseUrl } from '../../services/ai/relayonProviderGroups';
@@ -640,7 +639,6 @@ export default function ApiKeySettings({ onClose }: { onClose: () => void }) {
   ) => {
     const definition = getProviderDefinition(connectionId, providerConfig);
     const previousConfig = useAppStore.getState().config.providers[connectionId];
-    const previousImageHostingRef = previousConfig?.imageHosting?.credentialRef;
     const creatingCopy = !!dialog.copyConfig && !previousConfig && definition?.id === 'custom-openai';
     if (definition?.id === 'runninghub-model' && related?.runninghubSiteKeys) {
       const providers = buildRunningHubSiteProviders(useAppStore.getState().config.providers, providerConfig, related.runninghubSiteKeys);
@@ -663,10 +661,6 @@ export default function ApiKeySettings({ onClose }: { onClose: () => void }) {
       await removeProviderConfig('runninghub');
     }
     await saveConfig({ throwOnError: true, ...(creatingCopy ? { rollbackNewProviderId: connectionId } : {}) });
-    if (previousImageHostingRef && previousImageHostingRef !== providerConfig.imageHosting?.credentialRef
-      && !Object.values(useAppStore.getState().config.providers).some((provider) => provider.imageHosting?.credentialRef === previousImageHostingRef)) {
-      await deleteImageHostingCredential(previousImageHostingRef);
-    }
     if (definition?.kind === 'workflow-api') await saveWorkflowApiDrafts(connectionId, related?.workflowApiDrafts ?? []);
     closeConnectionDialog();
   };
@@ -721,7 +715,6 @@ export default function ApiKeySettings({ onClose }: { onClose: () => void }) {
       const definition = getProviderDefinition(connectionId, providerConfig);
       if (connectionId === 'dreamina') await handleDreaminaLogout();
       if (definition?.id === 'muse' && isTauri()) await tauriInvoke('muse_logout');
-      const shouldClearVolcengineAssetLibrary = definition?.id === 'volcengine';
       const connectionIds = removeAllGroups && (definition?.id === 'cccapi' || definition?.id === 'relayonapi')
         ? Object.entries(useAppStore.getState().config.providers)
           .filter(([id, connection]) => getProviderDefinition(id, connection)?.id === definition.id)
@@ -730,36 +723,27 @@ export default function ApiKeySettings({ onClose }: { onClose: () => void }) {
         ? getWebSearchProviderDefinitions().map((provider) => provider.id)
         : [connectionId];
       if (connectionId === 'runninghub-model') connectionIds.push('runninghub', ...RUNNINGHUB_CREDENTIAL_IDS);
-      const imageHostingRefs = connectionIds.map((id) => useAppStore.getState().config.providers[id]?.imageHosting?.credentialRef);
       let cleanupFailed = false;
-      for (const id of connectionIds) {
-        try {
-          await removeProviderConfig(id);
-        } catch {
-          // Action 先移除内存配置，再清理项目引用。后者失败不能跳过配置提交。
-          // 若配置仍存在，则删除本身未完成，不能当作引用清理失败继续。
-          if (useAppStore.getState().config.providers[id]) throw new Error(t('连接删除失败，请重试'));
-          cleanupFailed = true;
-        }
-      }
+      try { await removeProviderConfig(connectionIds); }
+      catch { cleanupFailed = true; }
+      // 配置冻结时 Action 会直接返回，保留确认框供稍后重试。
+      if (connectionIds.some((id) => useAppStore.getState().config.providers[id])) throw new Error(t('连接删除失败，请重试'));
       if (definition?.kind === 'web-search') updateConfig({ webSearchProviderId: undefined });
-      await saveConfig({ silent: true, throwOnError: true });
-      for (const ref of imageHostingRefs) {
-        if (ref && !Object.values(useAppStore.getState().config.providers).some((provider) => provider.imageHosting?.credentialRef === ref)) {
-          await deleteImageHostingCredential(ref);
-        }
-      }
-      if (shouldClearVolcengineAssetLibrary) {
-        await Promise.all([
-          deleteAppSecret('provider/volcengine/asset-library/access-key'),
-          deleteAppSecret('provider/volcengine/asset-library/secret-key'),
-        ]);
+      const baseline = useAppStore.getState().configPersistedBaseline;
+      let savedWithWarning = false;
+      try { await saveConfig({ silent: true, throwOnError: true }); }
+      catch (error) {
+        const saved = useAppStore.getState().configPersistedBaseline as { providers?: Record<string, unknown> } | null;
+        if (!saved || saved === baseline || connectionIds.some((id) => saved.providers?.[id])) throw error;
+        // 删除已提交，Store 已提示清理或同步失败，设置页可以继续重试。
+        savedWithWarning = true;
       }
       setPendingDeleteId(undefined);
-      useAppStore.getState().showToast(
-        cleanupFailed ? t('连接已删除，但部分项目的模型引用清理失败，请检查相关项目') : t('连接已删除'),
-        cleanupFailed ? 'error' : 'success',
-      );
+      if (cleanupFailed) {
+        useAppStore.getState().showToast(t('连接已删除，但部分项目的模型引用清理失败，请检查相关项目'), 'error');
+      } else if (!savedWithWarning) {
+        useAppStore.getState().showToast(t('连接已删除'), 'success');
+      }
     } catch {
       const state = useAppStore.getState();
       state.showToast(state.configSaveError || t('连接删除失败，请重试'), 'error');

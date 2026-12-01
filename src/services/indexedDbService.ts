@@ -1359,6 +1359,8 @@ export async function getAssetIndexByPath(path: string): Promise<AssetIndexRecor
   return matches[0] ?? legacy;
 }
 export async function getAssetIndexesByFingerprint(fingerprint: string): Promise<AssetIndexRecord[]> {
+  // 原生恢复素材没有磁盘修改时间，索引中的指纹总是以 :0 结尾。
+  if (!fingerprint.endsWith(':0')) return legacy_getAssetIndexesByFingerprint(fingerprint);
   const [legacy, rows] = await Promise.all([legacy_getAssetIndexesByFingerprint(fingerprint), availableNativeAssetIndexes()]);
   return [...legacy, ...rows.filter((row) => row.fingerprint === fingerprint)];
 }

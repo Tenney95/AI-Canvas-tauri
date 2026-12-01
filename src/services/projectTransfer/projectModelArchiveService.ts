@@ -224,16 +224,41 @@ function storageReferences(value: unknown, currentRoot: string, root: (id: strin
   return Object.fromEntries(Object.entries(value).map(([field, item]) => [field,
     field === 'storageRootRef' && typeof item === 'string' ? root(item) : storageReferences(item, bound, root, path, field)]));
 }
-function aggregateBusiness(capture: ProjectModelTransferCapture, mappings = capture.exchange?.identities ?? [],
-  fileBindings = capture.exchange?.fileBindings ?? [], assets: ProjectModelArchiveAsset[] = []): ProjectArchiveBusinessV4 {
+const rootPathKey = (root: string, path: string) => JSON.stringify([root, path]);
+
+function indexCaptureFileBindings(bindings: ProjectModelTransferExchange['fileBindings']) {
+  const positions = new Map<string, number>();
+  bindings.forEach((binding, index) => {
+    const key = rootPathKey(binding.rootRef, binding.localRelativePath);
+    if (!positions.has(key)) positions.set(key, index);
+  });
+  return (root: string, path: string, aliases?: readonly string[]) => {
+    let first = positions.get(rootPathKey(root, path));
+    // 实际路径和别名都可能命中，仍按原绑定顺序选第一条。
+    for (const alias of aliases ?? []) {
+      const index = positions.get(rootPathKey(root, alias));
+      if (index !== undefined && (first === undefined || index < first)) first = index;
+    }
+    return first === undefined ? undefined : bindings[first];
+  };
+}
+
+function aggregateBusiness(capture: ProjectModelTransferCapture, mappings: ProjectModelTransferIdMapEntry[],
+  findBinding: ReturnType<typeof indexCaptureFileBindings>, assets: ProjectModelArchiveAsset[]): ProjectArchiveBusinessV4 {
   const aggregate = capture.aggregate;
   const logical = (kind: ProjectModelTransferIdMapEntry['kind'], localId: string) => mappings.find((row) => row.kind === kind && row.localId === localId)?.sourceId ?? localId;
   const projectId = logical('project', aggregate.project.id), root = (id: string) => logical('storage-root', id);
+  const assetsByPath = new Map<string, ProjectModelArchiveAsset>();
+  for (const asset of assets) {
+    for (const path of [asset.path, ...(asset.aliases ?? [])]) {
+      const key = rootPathKey(asset.rootRef, path);
+      if (!assetsByPath.has(key)) assetsByPath.set(key, asset);
+    }
+  }
   const path = (rootRef: string, relativePath: string) => {
-    const asset = assets.find((item) => item.rootRef === rootRef && (item.path === relativePath || item.aliases?.includes(relativePath)));
+    const asset = assetsByPath.get(rootPathKey(rootRef, relativePath));
     const actual = asset?.path ?? relativePath;
-    return fileBindings.find((binding) => binding.rootRef === root(rootRef) && (binding.localRelativePath === actual
-      || asset?.aliases?.includes(binding.localRelativePath)))?.relativePath ?? actual;
+    return findBinding(root(rootRef), actual, asset?.aliases)?.relativePath ?? actual;
   };
   const storage = projectModelArchiveStorageContext(capture), projectRoot = storage.primary;
   const portable = (value: unknown, rootRef = projectRoot) => storageReferences(value, rootRef, root, path);
@@ -297,7 +322,6 @@ export async function materializeProjectModelArchiveBusiness(business: ProjectAr
   const publicationPrefix = await projectModelArchiveMediaPrefix(operationId);
   const fileBindings: ProjectModelTransferExchange['fileBindings'] = [], media: ProjectModelTransferImportJournal['media'] = [];
   const fileKey = (file: Pick<ProjectArchiveFileV4, 'id' | 'rootRef' | 'relativePath'>) => JSON.stringify([file.id, file.rootRef, file.relativePath]);
-  const pathKey = (rootRef: string, relativePath: string) => JSON.stringify([rootRef, relativePath]);
   const availableFiles = indexArchiveItemsBy(available ? readProjectArchiveV4Files(available.snapshot) : [], (item) => fileKey(item));
   const previousBindings = indexArchiveItemsBy(available?.exchange.fileBindings ?? [], (item) => fileKey(item));
   const descriptors = indexArchiveItemsBy(snapshot.media, (item) => item.id);
@@ -310,9 +334,9 @@ export async function materializeProjectModelArchiveBusiness(business: ProjectAr
     if (!previous || localRelativePath !== previous.localRelativePath) media.push({ rootRef: root(file.rootRef), relativePath: localRelativePath,
       bytes: descriptor.bytes, sha256: descriptor.sha256 });
   }
-  const bindingsByPath = indexArchiveItemsBy(fileBindings, (item) => pathKey(item.rootRef, item.relativePath));
+  const bindingsByPath = indexArchiveItemsBy(fileBindings, (item) => rootPathKey(item.rootRef, item.relativePath));
   const path = (rootRef: string, relativePath: string) => {
-    const binding = bindingsByPath.get(pathKey(rootRef, relativePath));
+    const binding = bindingsByPath.get(rootPathKey(rootRef, relativePath));
     if (!binding) throw new Error('正文引用缺少可落盘的文件绑定'); return binding.localRelativePath;
   };
   const material = (value: unknown, rootRef = primary) => storageReferences(value, rootRef, root, path);
@@ -358,14 +382,13 @@ function captureChatMedia(capture: ProjectModelTransferCapture, mappings: Projec
   media: ReadonlyMap<string, ProjectExchangeMedia>): ProjectArchiveChatMediaV4[] {
   const rootByLocal = new Map(mappings.filter((item) => item.kind === 'storage-root').map((item) => [item.localId, item.sourceId]));
   const fileById = new Map(files.map((file) => [file.id, file]));
-  const key = (root: string, path: string) => JSON.stringify([root, path]);
-  const bindingsByPath = new Map(bindings.map((binding) => [key(binding.rootRef, binding.localRelativePath), binding]));
+  const bindingsByPath = new Map(bindings.map((binding) => [rootPathKey(binding.rootRef, binding.localRelativePath), binding]));
   for (const asset of assets) {
     const logical = rootByLocal.get(asset.rootRef);
     if (!logical) continue;
-    const paths = [asset.path, ...(asset.aliases ?? [])];
-    const binding = paths.map((path) => bindingsByPath.get(key(logical, path))).find(Boolean);
-    if (binding) for (const path of paths) if (!bindingsByPath.has(key(logical, path))) bindingsByPath.set(key(logical, path), binding);
+    const keys = [asset.path, ...(asset.aliases ?? [])].map((path) => rootPathKey(logical, path));
+    const binding = keys.map((key) => bindingsByPath.get(key)).find(Boolean);
+    if (binding) for (const key of keys) if (!bindingsByPath.has(key)) bindingsByPath.set(key, binding);
   }
   const delivered = new Map((capture.nativeMediaResults ?? []).flatMap((result) => {
     if (!result.delivered || !result.origin || result.origin.deliveryMode === 'canvas') return [];
@@ -389,7 +412,7 @@ function captureChatMedia(capture: ProjectModelTransferCapture, mappings: Projec
     const relativePath = archived?.relativePath ?? original?.relativePath, kind = archived?.kind ?? original?.category;
     const logicalRoot = rootByLocal.get(physicalRoot);
     if (!relativePath || !logicalRoot || !kind) continue;
-    const binding = bindingsByPath.get(key(logicalRoot, relativePath));
+    const binding = bindingsByPath.get(rootPathKey(logicalRoot, relativePath));
     const file = binding && fileById.get(binding.id), descriptor = file && media.get(file.mediaId);
     const sha256 = archived?.sha256 ?? original?.sha256, bytes = archived?.bytes ?? original?.bytes;
     if (!file || !descriptor || descriptor.kind !== kind || descriptor.bytes <= 0
@@ -610,7 +633,8 @@ export async function prepareProjectModelArchiveCapture(capture: ProjectModelTra
       sourceId: kind !== 'storage-root' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(localId)
         ? localId : `${kind === 'storage-root' ? 'root' : kind}_${await digest([lineageId, kind, localId])}`, localId });
   }
-  const business = aggregateBusiness(capture, identities, capture.exchange?.fileBindings, assets);
+  const findBinding = indexCaptureFileBindings(capture.exchange?.fileBindings ?? []);
+  const business = aggregateBusiness(capture, identities, findBinding, assets);
   const logicalRoot = (id: string) => identities.find((mapping) => mapping.kind === 'storage-root' && mapping.localId === id)!.sourceId;
   const media = new Map<string, ProjectExchangeMedia>(), files: ProjectArchiveFileV4[] = [];
   const fileBindings: ProjectModelTransferExchange['fileBindings'] = [];
@@ -623,8 +647,7 @@ export async function prepareProjectModelArchiveCapture(capture: ProjectModelTra
     if (!roots.some((root) => root.rootRef === asset.rootRef)) throw new Error('素材来源根不属于捕获项目');
     safeExchangePath(asset.path);
     const rootRef = logicalRoot(asset.rootRef);
-    const previousBinding = capture.exchange?.fileBindings.find((binding) => binding.rootRef === rootRef
-      && (binding.localRelativePath === asset.path || asset.aliases?.includes(binding.localRelativePath)));
+    const previousBinding = findBinding(rootRef, asset.path, asset.aliases);
     const relativePath = previousBinding?.relativePath ?? asset.path;
     const previousFile = previousBinding && previousFiles?.get(previousBinding.id);
     const oldMedia = previousFile && previousMedia?.get(previousFile.mediaId);

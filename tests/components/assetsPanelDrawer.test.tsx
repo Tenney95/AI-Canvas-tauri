@@ -1150,7 +1150,7 @@ describe('资产库 Tab 抽屉', () => {
     finishParent([entry]); await vi.advanceTimersByTimeAsync(0); render();
   });
 
-  it('新剧集只扫描共享目录一次，按已登记的画布身份显示文件', async () => {
+  it('新剧集只扫描共享目录一次，最终清单替换旧版预览并保留画布归属', async () => {
     const projectId = 'p2-11111111-1111-4111-8111-111111111111';
     const canvasId = 'c2-11111111-1111-4111-8111-111111111112';
     const secondCanvasId = 'c2-11111111-1111-4111-8111-111111111113';
@@ -1162,9 +1162,14 @@ describe('资产库 Tab 抽屉', () => {
         nativeView: { projectId, episodeId: 'e2-11111111-1111-4111-8111-111111111113', canvasId: secondCanvasId, orderRank: 1 } },
     ];
     driver.store!.setState({ currentProjectId: canvasId, projects });
-    driver.listProject.mockResolvedValue([{ ...file('第一集图片'), path: '/series/hero.png', ownerProjectId: canvasId }]);
+    const current = { ...file('第一集图片'), path: '/series/hero.png', ownerProjectId: canvasId };
+    driver.listProject.mockImplementation(async (_id: string, options: AssetScanOptions) => {
+      options.onFiles?.([{ ...file('已换版'), ownerProjectId: secondCanvasId }]);
+      return [current];
+    });
     key(); render(); await settle(); render();
     expect(driver.listProject.mock.calls.map(([id]) => id)).toEqual([projectId]);
+    expect(cards().map((el) => (el.props.file as AssetFileEntry).path)).toEqual([current.path]);
     expect(cards()[0].props.videoProjectId).toBe(canvasId);
   });
 
@@ -1187,13 +1192,18 @@ describe('资产库 Tab 抽屉', () => {
       { id: 'episode-2', name: '第二集', parentId: 'series', episodeNo: 2, createdAt: 1, updatedAt: 1 },
     ], nodes: [canvasNode('image', 'source-image')] });
     driver.nodeFile = file('画布图片');
-    driver.listProject.mockImplementation(async (id: string) => {
-      if (id === 'episode-2') throw new Error('文件引用写入事务失败');
+    driver.listProject.mockImplementation(async (id: string, options: AssetScanOptions) => {
+      if (id === 'episode-2') {
+        options.onFiles?.([file('已读分集图片')]);
+        throw new Error('文件引用写入事务失败');
+      }
       return [file('共享素材')];
     });
     driver.store!.getState().setAssetsPanelOpen(true); render();
     await vi.advanceTimersByTimeAsync(100); render();
-    expect(cards().map((el) => (el.props.file as AssetFileEntry).name)).toEqual(['共享素材', '画布图片']);
+    const partial = cards().find((el) => (el.props.file as AssetFileEntry).name === '已读分集图片');
+    expect(partial?.props.videoProjectId).toBe('episode-2');
+    expect(cards().filter((el) => el !== partial).map((el) => (el.props.file as AssetFileEntry).name)).toEqual(['共享素材', '画布图片']);
     expect(all(tree, (el) => el.props.role === 'alert')).toHaveLength(1);
     const warning = visibleText(find((el) => el.props.role === 'alert'));
     expect(warning).toContain('项目文件读取未完成，已保留可用资源，请重试。');

@@ -161,20 +161,20 @@ export async function deleteAppSecret(key: string): Promise<boolean> {
 }
 
 /** 清理计划只持有原生 SHA-256 指纹，不另建明文缓存；由配置队列调用。 */
-export async function readProviderSecretFingerprint(connectionId: string): Promise<string | null> {
+export async function readConfigSecretFingerprint(ref: string): Promise<string | null> {
   if (!isTauriEnv()) return null;
   return readStorageWithRetry('secret-read', async () => {
-    const value = await invokeSecret<unknown>('secret_get', { key: refToKey(providerSecretRef(connectionId)), fingerprintOnly: true });
+    const value = await invokeSecret<unknown>('secret_get', { key: refToKey(ref), fingerprintOnly: true });
     if (value !== null && (typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value))) throw new StorageError('secret-read', 'corrupt');
     return value as string | null;
   });
 }
 
 /** 调用方须先确认连接删除已提交；不自行入队，避免嵌套锁。 */
-export async function deleteProviderSecretIfUnchanged(connectionId: string, fingerprint: string): Promise<void> {
+export async function deleteConfigSecretIfUnchanged(ref: string, fingerprint: string): Promise<void> {
   if (!isTauriEnv()) throw new StorageError('secret-delete', 'unavailable');
   try {
-    await invokeSecret<void>('secret_delete', { key: refToKey(providerSecretRef(connectionId)), expected: { fingerprint } });
+    await invokeSecret<void>('secret_delete', { key: refToKey(ref), expected: { fingerprint } });
   } catch (error) { throw reportStorageError('secret-delete', error); }
 }
 

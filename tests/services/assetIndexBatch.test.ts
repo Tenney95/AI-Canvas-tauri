@@ -95,6 +95,19 @@ describe('项目素材的跨平台相对路径', () => {
 });
 
 describe('asset index batch persistence', () => {
+  it('非零修改时间只查旧索引，修改时间为零时仍查原生恢复素材', async () => {
+    const db = await import('../../src/services/indexedDbService');
+    const native = await import('../../src/services/indexedDb/nativeAssetRepository');
+    const legacy = record('legacy');
+    await db.putAssetIndex(legacy);
+    const readNative = vi.spyOn(native, 'readNativeAssets').mockResolvedValue([]);
+
+    await expect(db.getAssetIndexesByFingerprint('1:1')).resolves.toEqual([legacy]);
+    expect(readNative).not.toHaveBeenCalled();
+    await expect(db.getAssetIndexesByFingerprint('1:0')).resolves.toEqual([]);
+    expect(readNative).toHaveBeenCalledOnce();
+  });
+
   it('reads the relocation journal once after every tombstone check and does not cache across batches', async () => {
     const db = await import('../../src/services/indexedDbService');
     await seed('metadata', [{ id: 'media-relocations', moves: [] }]);

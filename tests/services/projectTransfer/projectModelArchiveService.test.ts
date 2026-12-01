@@ -162,6 +162,21 @@ describe('项目归档投影', () => {
       .rejects.toThrow('未证明来源');
   });
 
+  it('重新导出时，较早的同根别名绑定优先于较晚的实际路径绑定', async () => {
+    const { capture, exchange, assets } = await seedNativeArchive(await archive(), 'alias-order');
+    const original = exchange.fileBindings.find((file) => file.id === 'F2')!;
+    const actual = 'media/renamed.png';
+    const later = { ...original, id: 'F3', relativePath: 'later.png', localRelativePath: actual };
+    capture.exchange = { ...exchange, fileBindings: [...exchange.fileBindings, later] };
+    const prepared = await prepareProjectModelArchiveCapture(capture, assets.map((asset) =>
+      asset.rootRef === capture.aggregate.canvases[0].storageRootRef
+        ? { ...asset, path: actual, aliases: [original.localRelativePath] }
+        : asset));
+    expect(prepared.exchange.fileBindings).toContainEqual(original);
+    expect(prepared.exchange.fileBindings).not.toContainEqual(later);
+    expect(prepared.payload.canvases[0].nodes[0]).toMatchObject({ data: { relativePath: original.relativePath } });
+  });
+
   it('AAC、Opus 和 PCM 随输出历史往返，旧媒体身份及冻结备份可继续核验', async () => {
     const { capture, assets } = await seedNativeArchive(await archive(), 'audio-seed');
     const canvas = capture.aggregate.canvases[0];

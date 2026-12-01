@@ -22,6 +22,7 @@ beforeEach(() => {
   vi.spyOn(console, 'info').mockImplementation(() => undefined);
   mocks.read.mockResolvedValue('fixture-image-host-key');
   mocks.write.mockResolvedValue(true);
+  mocks.remove.mockResolvedValue(true);
   mocks.fetch.mockImplementation(async () => json({ data: { url: 'https://cdn.example/image.png' } }));
 });
 afterEach(() => { vi.restoreAllMocks(); });
@@ -379,6 +380,8 @@ describe('自定义图床合同', () => {
     expect(mocks.remove).not.toHaveBeenCalled();
     await deleteImageHostingCredential(ref);
     expect(mocks.remove).toHaveBeenCalledWith(ref.slice(7));
+    mocks.remove.mockResolvedValueOnce(false);
+    await expect(deleteImageHostingCredential(ref)).rejects.toThrow('旧图床凭据未能清理');
   });
 
   it('凭据保存或读取失败时停止，不把模型 Key 当成图床 Key', async () => {

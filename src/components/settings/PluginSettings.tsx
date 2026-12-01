@@ -15,7 +15,7 @@ import {
   pluginMarketplaceKey,
   resolveGithubPlugin,
 } from '../../services/plugins/pluginMarketplace';
-import type { PluginMarketplaceDownloadProgress, PluginMarketplaceItem } from '../../services/plugins/pluginMarketplace';
+import type { PluginMarketplaceDownloadProgress, PluginMarketplaceItem, ResolvedGithubPlugin } from '../../services/plugins/pluginMarketplace';
 import { parsePluginManifest } from '../../services/plugins/pluginManifest';
 import { getPythonPluginRuntimeStatus } from '../../services/plugins/pluginRuntime';
 import { pluginUsesSpeechModels, usePluginSpeechModels } from '../../hooks/usePluginSpeechModels';
@@ -475,6 +475,23 @@ export default function PluginSettings() {
     });
   }, [marketplaceItems, marketplaceQuery]);
 
+  const installReviewedPlugin = async (
+    bundle: Pick<ResolvedGithubPlugin, 'manifest' | 'manifestText' | 'source' | 'uiSource' | 'resourcePayloads'>,
+    sourceLabel = t('本地文件夹'),
+  ) => {
+    const { manifest, manifestText, source, uiSource, resourcePayloads } = bundle;
+    const action = plugins.some((installed) => installed.id === manifest.id) ? '更新' : '安装';
+    const sourceDigest = await reviewPluginInstall(manifest, source, action, sourceLabel);
+    if (!sourceDigest || !(await speechModels.prepare(manifest))) return false;
+    await installPluginBundle(manifestText, source, {
+      trustedPythonConfirmed: manifest.runtime === 'python',
+      expectedSourceDigest: sourceDigest,
+      uiSource,
+      resourcePayloads,
+    });
+    return true;
+  };
+
   const installGithubPlugin = async (repository: string, item?: PluginMarketplaceItem) => {
     if (!repository.trim() || busyRef.current) return;
     busyRef.current = true;
@@ -491,16 +508,7 @@ export default function PluginSettings() {
         });
       downloading = false;
       setRepositoryProgress(null);
-      const action = plugins.some((installed) => installed.id === plugin.manifest.id) ? '更新' : '安装';
-      const sourceDigest = await reviewPluginInstall(plugin.manifest, plugin.source, action, plugin.repository);
-      if (!sourceDigest) return;
-      if (!(await speechModels.prepare(plugin.manifest))) return;
-      await installPluginBundle(plugin.manifestText, plugin.source, {
-        trustedPythonConfirmed: plugin.manifest.runtime === 'python',
-        expectedSourceDigest: sourceDigest,
-        uiSource: plugin.uiSource,
-        resourcePayloads: plugin.resourcePayloads,
-      });
+      if (!(await installReviewedPlugin(plugin, plugin.repository))) return;
       setRepositoryInput('');
       await refreshMarketplace(true);
     } catch (error) {
@@ -553,19 +561,10 @@ export default function PluginSettings() {
       const prefix = manifestFile.path.slice(0, Math.max(0, manifestFile.path.length - manifestFile.file.name.length));
       const entryFile = files.find(({ path }) => path === `${prefix}${manifest.entry}`);
       if (!entryFile) throw new Error(t('manifest.json 同级目录缺少 {path}', { path: manifest.entry }));
-      const action = plugins.some((installed) => installed.id === manifest.id) ? '更新' : '安装';
       const source = await entryFile.file.text();
       const uiSource = await resolveUiSource(files, prefix, manifest);
       const resourcePayloads = await resolveResourcePayloads(files, prefix, manifest);
-      const sourceDigest = await reviewPluginInstall(manifest, source, action, t('本地文件夹'));
-      if (!sourceDigest) return;
-      if (!(await speechModels.prepare(manifest))) return;
-      await installPluginBundle(manifestText, source, {
-        trustedPythonConfirmed: manifest.runtime === 'python',
-        expectedSourceDigest: sourceDigest,
-        uiSource,
-        resourcePayloads,
-      });
+      await installReviewedPlugin({ manifest, manifestText, source, uiSource, resourcePayloads });
     } catch (error) {
       showToast(pluginOperationErrorMessage(error, t('插件安装失败')), 'error');
     } finally {
@@ -583,18 +582,9 @@ export default function PluginSettings() {
     try {
       const bundle = await readLocalPluginPackage(paths, requireManifest);
       if (!bundle) return;
-      const { manifestText, manifest, source, uiSource, resourcePayloads } = bundle;
+      const { manifest } = bundle;
       if (expectedPluginId && manifest.id !== expectedPluginId) throw new Error(t('本地目录的插件 ID 已变化，请重新安装'));
-      const action = plugins.some((installed) => installed.id === manifest.id) ? '更新' : '安装';
-      const sourceDigest = await reviewPluginInstall(manifest, source, action, t('本地文件夹'));
-      if (!sourceDigest) return;
-      if (!(await speechModels.prepare(manifest))) return;
-      await installPluginBundle(manifestText, source, {
-        trustedPythonConfirmed: manifest.runtime === 'python',
-        expectedSourceDigest: sourceDigest,
-        uiSource,
-        resourcePayloads,
-      });
+      if (!(await installReviewedPlugin(bundle))) return;
       if (bundle.directory) setLocalDirectories((previous) => ({ ...previous, [manifest.id]: bundle.directory }));
     } catch (error) {
       showToast(pluginOperationErrorMessage(error, t('插件安装失败')), 'error');

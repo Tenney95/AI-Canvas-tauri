@@ -239,7 +239,7 @@ describe('火山 TOS 配置草稿', () => {
     expect(form().catalogMessage).toContain('同时填写');
   });
 
-  it('连接保存失败后保留新引用供重试，成功后清理未被其他连接使用的旧引用', async () => {
+  it('连接保存失败后保留新引用供重试，已持久化的旧引用交由配置事务清理', async () => {
     prepareVolcengine(existing);
     vi.mocked(props.onSave).mockRejectedValueOnce(new Error('连接保存失败'));
     tos().onCredentialsChange(keys); render();
@@ -254,9 +254,20 @@ describe('火山 TOS 配置草稿', () => {
     expect(JSON.stringify(saved)).not.toContain(keys.secretAccessKey);
     click('保存更改'); await settle();
     expect(driver.persistTos).toHaveBeenLastCalledWith(expect.objectContaining({ credentialRef: nextRef }), { accessKeyId: '', secretAccessKey: '' });
-    expect(driver.removeTos).toHaveBeenCalledExactlyOnceWith(existing.credentialRef);
+    expect(driver.removeTos).not.toHaveBeenCalled();
     driver.confirm.mockClear(); click('取消'); await settle();
     expect(driver.confirm).not.toHaveBeenCalled();
+  });
+
+  it('前次保存失败后清除 TOS，只清理没有提交过的草稿凭据', async () => {
+    prepareVolcengine(existing);
+    vi.mocked(props.onSave).mockRejectedValueOnce(new Error('连接保存失败'));
+    tos().onCredentialsChange(keys); render();
+    click('保存更改'); await settle();
+    const orphan = tos().config!.credentialRef;
+    tos().onChange(undefined); render();
+    click('保存更改'); await settle();
+    expect(driver.removeTos).toHaveBeenCalledExactlyOnceWith(orphan);
   });
 
   it('旧 TOS 引用仍被其他连接使用时不清理', async () => {
