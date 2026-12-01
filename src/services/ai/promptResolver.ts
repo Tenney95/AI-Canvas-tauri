@@ -51,6 +51,33 @@ function createPromptImageRegistry() {
   return { imageEntries, imageKeyToIndex, appendImage, addImage };
 }
 
+function promptImageFields(data?: BaseNodeData) {
+  return {
+    mattingMask: data?.mattingMask || undefined,
+    annotation: data?.annotation || undefined,
+    annotationLayer: data?.annotationLayer,
+    filePath: data?.filePath || undefined,
+  };
+}
+
+function promptNodeImageUrl(data: BaseNodeData): string | undefined {
+  const url = data.imageUrl || data.thumbnailUrl;
+  return typeof url === 'string' && url.trim() ? url : undefined;
+}
+
+function resolvePromptDramaImageRef(
+  asset: DramaAsset | undefined,
+  nodes: Parameters<typeof resolveDramaAssetImageRef>[1],
+  referenceImageId: string | undefined,
+  dramaName: string | undefined,
+) {
+  const reference = asset ? resolveDramaAssetImageRef(asset, nodes, referenceImageId) : null;
+  if (referenceImageId !== undefined && !reference) {
+    throw new Error(t('参考图引用已失效：{name}', { name: dramaName || (asset ? asset.name : t('资产')) }));
+  }
+  return reference;
+}
+
 async function mergePromptImageOverlays(url: string, entry: PromptImageEntry): Promise<string> {
   let annotation = entry.annotation;
   const annotations = (entry.annotationLayer as { annotations?: unknown } | undefined)?.annotations;
@@ -275,30 +302,14 @@ export async function resolvePromptToChatContent(rawPrompt: string, options?: { 
         lastIndex = chipRegex.lastIndex;
         continue;
       }
-      if (dramaAsset) {
-        const imgRef = resolveDramaAssetImageRef(
-          dramaAsset,
-          nodes as Array<{ id: string; data?: Record<string, unknown> }>,
-          referenceImageId,
-        );
-        if (referenceImageId !== undefined && !imgRef) throw new Error(t('参考图引用已失效：{name}', { name: dramaName || dramaAsset.name }));
-        if (imgRef) {
-          const imgNode = nodes.find((n) => n.id === imgRef.imageNodeId);
-          const key = `drama:${dramaId}`;
-          const idx = imageKeyToIndex.get(key) ?? appendImage(key, {
-            url: imgRef.imageUrl,
-            mattingMask: (imgNode?.data?.mattingMask as string | undefined) || undefined,
-            annotation: (imgNode?.data?.annotation as string | undefined) || undefined,
-            annotationLayer: imgNode?.data?.annotationLayer,
-            filePath: (imgNode?.data?.filePath as string | undefined) || undefined,
-          });
-          parts.push(`图片${idx}（${dramaAsset.name || dramaName}）`);
-        } else {
-          parts.push(formatDramaAssetTextBrief(dramaAsset));
-        }
+      const imgRef = resolvePromptDramaImageRef(dramaAsset, nodes, referenceImageId, dramaName);
+      if (imgRef) {
+        const imgNode = nodes.find((n) => n.id === imgRef.imageNodeId);
+        const key = `drama:${dramaId}`;
+        const idx = imageKeyToIndex.get(key) ?? appendImage(key, { url: imgRef.imageUrl, ...promptImageFields(imgNode?.data) });
+        parts.push(`图片${idx}（${dramaAsset?.name || dramaName}）`);
       } else {
-        if (referenceImageId !== undefined) throw new Error(t('参考图引用已失效：{name}', { name: dramaName || t('资产') }));
-        parts.push(dramaName || match[0]);
+        parts.push(dramaAsset ? formatDramaAssetTextBrief(dramaAsset) : dramaName || match[0]);
       }
       lastIndex = chipRegex.lastIndex;
       continue;
@@ -335,19 +346,10 @@ export async function resolvePromptToChatContent(rawPrompt: string, options?: { 
         || nodeType === 'ai-director'
         || nodeType === 'ai-panorama'
       ) {
-        const imageUrl = (
-          (node.data.imageUrl as string | undefined)
-          || (node.data.thumbnailUrl as string | undefined)
-        );
-        if (typeof imageUrl === 'string' && imageUrl.trim()) {
+        const imageUrl = promptNodeImageUrl(node.data);
+        if (imageUrl) {
           const key = `node:${nodeId}`;
-          const idx = imageKeyToIndex.get(key) ?? appendImage(key, {
-            url: imageUrl,
-            mattingMask: (node.data.mattingMask as string | undefined) || undefined,
-            annotation: (node.data.annotation as string | undefined) || undefined,
-            annotationLayer: node.data.annotationLayer,
-            filePath: (node.data.filePath as string | undefined) || undefined,
-          });
+          const idx = imageKeyToIndex.get(key) ?? appendImage(key, { url: imageUrl, ...promptImageFields(node.data) });
           parts.push(`图片${idx}`);
         }
         if (nodeType === 'ai-director' && Array.isArray(node.data.directorCaptureUrls)) {
@@ -436,6 +438,25 @@ export interface PromptMediaReferences {
   segments?: PromptMediaSegment[];
 }
 
+const VIDEO_AUDIO_KINDS = ['video', 'audio'] as const;
+type VideoAudioKind = (typeof VIDEO_AUDIO_KINDS)[number];
+
+function promptMediaRole(kind: VideoAudioKind): MediaReference['role'] {
+  return kind === 'audio' ? 'reference_audio' : 'reference';
+}
+
+function promptNodeMediaReference(kind: VideoAudioKind, url: string, nodeId: string, data: BaseNodeData): MediaReference {
+  return {
+    kind,
+    url,
+    origin: 'prompt',
+    role: promptMediaRole(kind),
+    sourceNodeId: nodeId,
+    filePath: data.filePath,
+    sourceUrl: data.sourceUrl,
+  };
+}
+
 /** 收集提示词中直接 @ 的视频/音频节点和角色音频，不改变提示词文本。 */
 export function collectPromptNodeMediaUrls(
   rawPrompt: string,
@@ -461,30 +482,10 @@ export function collectPromptNodeMediaUrls(
     const node = nodes.find((item) => item.id === rawNodeId);
     if (!node) continue;
 
-    const videoUrl = typeof node.data.videoUrl === 'string' ? node.data.videoUrl.trim() : '';
-    if (videoUrl) {
-      references.push({
-        kind: 'video',
-        url: videoUrl,
-        origin: 'prompt',
-        role: 'reference',
-        sourceNodeId: rawNodeId,
-        filePath: node.data.filePath as string | undefined,
-        sourceUrl: node.data.sourceUrl as string | undefined,
-      });
-    }
-
-    const audioUrl = typeof node.data.audioUrl === 'string' ? node.data.audioUrl.trim() : '';
-    if (audioUrl) {
-      references.push({
-        kind: 'audio',
-        url: audioUrl,
-        origin: 'prompt',
-        role: 'reference_audio',
-        sourceNodeId: rawNodeId,
-        filePath: node.data.filePath as string | undefined,
-        sourceUrl: node.data.sourceUrl as string | undefined,
-      });
+    for (const kind of VIDEO_AUDIO_KINDS) {
+      const value = kind === 'video' ? node.data.videoUrl : node.data.audioUrl;
+      const url = typeof value === 'string' ? value.trim() : '';
+      if (url) references.push(promptNodeMediaReference(kind, url, rawNodeId, node.data));
     }
   }
 
@@ -577,6 +578,15 @@ async function resolvePromptReferences(
 
   const videoKeyToIndex = new Map<string, number>();
   const audioKeyToIndex = new Map<string, number>();
+  const addMedia = (kind: VideoAudioKind, key: string, createReference: () => MediaReference): number => {
+    const indices = kind === 'video' ? videoKeyToIndex : audioKeyToIndex;
+    const existing = indices.get(key);
+    if (existing !== undefined) return existing;
+    const index = indices.size + 1;
+    indices.set(key, index);
+    mediaReferences.push(createReference());
+    return index;
+  };
 
   // 仅把解析器生成的媒体位置编码为临时占位符，不重写用户正文中的「图片N」。
   const tokenPrefix = preserveBindings ? `\uE000${crypto.randomUUID()}:` : '';
@@ -606,16 +616,9 @@ async function resolvePromptReferences(
     if (assetEnc !== undefined) {
       const media = assetMediaMap.get(assetEnc);
       if (media) {
-        const key = `asset:${assetEnc}`;
-        const indices = media.kind === 'video' ? videoKeyToIndex : audioKeyToIndex;
-        let idx = indices.get(key);
-        if (idx === undefined) {
-          idx = indices.size + 1;
-          indices.set(key, idx);
-          mediaReferences.push({
-            ...media, origin: 'prompt', role: media.kind === 'audio' ? 'reference_audio' : 'reference',
-          });
-        }
+        const idx = addMedia(media.kind, `asset:${assetEnc}`, () => ({
+          ...media, origin: 'prompt', role: promptMediaRole(media.kind),
+        }));
         return mediaLabel(media.kind, idx);
       }
       const dataUrl = assetImageMap.get(assetEnc);
@@ -634,13 +637,9 @@ async function resolvePromptReferences(
         const voice = resolveDramaVoiceRef(asset, voiceClipId);
         if (!voice) throw new Error(`角色音频引用已失效：${dramaName || '未命名角色'}`);
         if (!extractMediaReferences) return voice.url;
-        const key = `drama:${dramaId}`;
-        let idx = audioKeyToIndex.get(key);
-        if (idx === undefined) {
-          idx = audioKeyToIndex.size + 1;
-          audioKeyToIndex.set(key, idx);
-          mediaReferences.push({ kind: 'audio', url: voice.url, filePath: voice.filePath, origin: 'prompt', role: 'reference_audio' });
-        }
+        const idx = addMedia('audio', `drama:${dramaId}`, () => ({
+          kind: 'audio', url: voice.url, filePath: voice.filePath, origin: 'prompt', role: 'reference_audio',
+        }));
         return mediaLabel('audio', idx, characterBinding(voice.kind));
       }
       if (actionId !== undefined) {
@@ -651,12 +650,9 @@ async function resolvePromptReferences(
           return mediaLabel('image', addImage(key, { url: media.url, filePath: media.filePath }), characterBinding('action'));
         }
         if (!extractMediaReferences) return media.url;
-        let idx = videoKeyToIndex.get(key);
-        if (idx === undefined) {
-          idx = videoKeyToIndex.size + 1;
-          videoKeyToIndex.set(key, idx);
-          mediaReferences.push({ kind: 'video', url: media.url, filePath: media.filePath, origin: 'prompt', role: 'reference' });
-        }
+        const idx = addMedia('video', key, () => ({
+          kind: 'video', url: media.url, filePath: media.filePath, origin: 'prompt', role: 'reference',
+        }));
         return mediaLabel('video', idx, characterBinding('action'));
       }
       const mergedUrl = dramaMergedMap.get(dramaId);
@@ -665,32 +661,19 @@ async function resolvePromptReferences(
         const idx = imageKeyToIndex.get(key) ?? appendImage(key, { url: mergedUrl });
         return mediaLabel('image', idx, characterBinding('appearance'));
       }
-      const dramaAsset = asset;
-      if (dramaAsset) {
-        const imgRef = resolveDramaAssetImageRef(
-          dramaAsset,
-          nodes as Array<{ id: string; data?: Record<string, unknown> }>,
-          referenceImageId,
-        );
-        if (referenceImageId !== undefined && !imgRef) throw new Error(t('参考图引用已失效：{name}', { name: dramaName || dramaAsset.name }));
-        if (imgRef) {
-          const imgNode = nodes.find((n) => n.id === imgRef.imageNodeId);
-          const key = `drama:${dramaId}`;
-          const idx = imageKeyToIndex.get(key) ?? appendImage(key, {
-            url: imgRef.imageUrl,
-            mattingMask: (imgNode?.data?.mattingMask as string | undefined) || undefined,
-            annotation: (imgNode?.data?.annotation as string | undefined) || undefined,
-            annotationLayer: imgNode?.data?.annotationLayer,
-            filePath: (imgNode?.data?.filePath as string | undefined) || undefined,
-            sourceNodeId: imgRef.imageNodeId,
-            sourceUrl: (imgNode?.data?.sourceUrl as string | undefined) || undefined,
-          });
-          return mediaLabel('image', idx, characterBinding('appearance'));
-        }
-        return formatDramaAssetTextBrief(dramaAsset);
+      const imgRef = resolvePromptDramaImageRef(asset, nodes, referenceImageId, dramaName);
+      if (imgRef) {
+        const imgNode = nodes.find((n) => n.id === imgRef.imageNodeId);
+        const key = `drama:${dramaId}`;
+        const idx = imageKeyToIndex.get(key) ?? appendImage(key, {
+          url: imgRef.imageUrl,
+          ...promptImageFields(imgNode?.data),
+          sourceNodeId: imgRef.imageNodeId,
+          sourceUrl: imgNode?.data?.sourceUrl || undefined,
+        });
+        return mediaLabel('image', idx, characterBinding('appearance'));
       }
-      if (referenceImageId !== undefined) throw new Error(t('参考图引用已失效：{name}', { name: dramaName || t('资产') }));
-      return dramaName || '';
+      return asset ? formatDramaAssetTextBrief(asset) : dramaName || '';
     }
 
     if (!rawNodeId) return '';
@@ -722,11 +705,8 @@ async function resolvePromptReferences(
       || nodeType === 'ai-panorama'
       || nodeType === 'ai-animation'
     ) {
-      const imageUrl = (
-        (node.data.imageUrl as string | undefined)
-        || (node.data.thumbnailUrl as string | undefined)
-      );
-      if (typeof imageUrl !== 'string' || !imageUrl.trim()) {
+      const imageUrl = promptNodeImageUrl(node.data);
+      if (!imageUrl) {
         if (nodeType === 'ai-director' && Array.isArray(node.data.directorCaptureUrls)) {
           const first = (node.data.directorCaptureUrls as string[]).find((u) => typeof u === 'string' && u.trim());
           if (first) {
@@ -740,12 +720,9 @@ async function resolvePromptReferences(
       const key = `node:${rawNodeId}`;
       const idx = imageKeyToIndex.get(key) ?? appendImage(key, {
         url: imageUrl,
-        mattingMask: (node.data.mattingMask as string | undefined) || undefined,
-        annotation: (node.data.annotation as string | undefined) || undefined,
-        annotationLayer: node.data.annotationLayer,
-        filePath: (node.data.filePath as string | undefined) || undefined,
+        ...promptImageFields(node.data),
         sourceNodeId: rawNodeId,
-        sourceUrl: (node.data.sourceUrl as string | undefined) || undefined,
+        sourceUrl: node.data.sourceUrl || undefined,
       });
       if (nodeType === 'ai-director' && Array.isArray(node.data.directorCaptureUrls)) {
         for (const [i, url] of (node.data.directorCaptureUrls as string[]).entries()) {
@@ -765,43 +742,12 @@ async function resolvePromptReferences(
       return '';
     }
 
-    const videoUrl = node.data.videoUrl as string | undefined;
-    if (typeof videoUrl === 'string' && videoUrl.trim()) {
-      if (!extractMediaReferences) return videoUrl;
-      let idx = videoKeyToIndex.get(rawNodeId);
-      if (idx === undefined) {
-        idx = videoKeyToIndex.size + 1;
-        videoKeyToIndex.set(rawNodeId, idx);
-        mediaReferences.push({
-          kind: 'video',
-          url: videoUrl.trim(),
-          origin: 'prompt',
-          role: 'reference',
-          sourceNodeId: rawNodeId,
-          filePath: node.data.filePath as string | undefined,
-          sourceUrl: node.data.sourceUrl as string | undefined,
-        });
-      }
-      return mediaLabel('video', idx);
-    }
-    const audioUrl = node.data.audioUrl as string | undefined;
-    if (typeof audioUrl === 'string' && audioUrl.trim()) {
-      if (!extractMediaReferences) return audioUrl;
-      let idx = audioKeyToIndex.get(rawNodeId);
-      if (idx === undefined) {
-        idx = audioKeyToIndex.size + 1;
-        audioKeyToIndex.set(rawNodeId, idx);
-        mediaReferences.push({
-          kind: 'audio',
-          url: audioUrl.trim(),
-          origin: 'prompt',
-          role: 'reference_audio',
-          sourceNodeId: rawNodeId,
-          filePath: node.data.filePath as string | undefined,
-          sourceUrl: node.data.sourceUrl as string | undefined,
-        });
-      }
-      return mediaLabel('audio', idx);
+    for (const kind of VIDEO_AUDIO_KINDS) {
+      const url = kind === 'video' ? node.data.videoUrl : node.data.audioUrl;
+      if (typeof url !== 'string' || !url.trim()) continue;
+      if (!extractMediaReferences) return url;
+      const idx = addMedia(kind, rawNodeId, () => promptNodeMediaReference(kind, url.trim(), rawNodeId, node.data));
+      return mediaLabel(kind, idx);
     }
 
     return '';

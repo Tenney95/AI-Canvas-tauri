@@ -7,23 +7,13 @@ import { Icon } from '@iconify/react';
 // 生成中的流光边框：仅在生成时按需加载
 const BorderBeam = lazy(() => import('../../vendor/generation-effects/border-beam/src').then((m) => ({ default: m.BorderBeam })));
 const PromptPolishPanel = lazy(() => import('./shared/PromptPolishPanel'));
-import { convertFileSrc } from '@tauri-apps/api/core';
 import { useShallow } from 'zustand/react/shallow';
-import { generateId, useAppStore } from '../../store/useAppStore';
-import { derivedNodePlacement } from '../../store/store.utils';
+import { useAppStore } from '../../store/useAppStore';
 import type { BaseNodeData, ImagePostProcess, ModelOption } from '../../types';
-import { ANIMATION_FRAME_GRIDS } from '../../types';
 import { generateShotlistRows } from '../../services/shotlistService';
-import { MAX_IMAGE_BATCH_COUNT, type MediaTaskReceipt, type TextGenerationResult } from '../../types/aiTypes';
-import { generateText, generateTextResult, generateImage, generateImagesBatch, buildPanoramaPrompt } from '../../services/aiService';
+import type { TextGenerationResult } from '../../types/aiTypes';
+import { generateText, generateTextResult } from '../../services/aiService';
 import { useNodeModelParameterActions } from './useNodeModelParameterActions';
-import { persistMediaUrlToProjectData, type PersistedProjectMedia } from '../../services/fileService';
-import {
-  applyImageBatchResults,
-  failImageBatchNodes,
-  prepareImageBatchNodes,
-} from '../../services/imageBatchService';
-import { createCharacterDirectionGrid } from '../../services/onnxService';
 import PromptPanel from './shared/PromptPanel';
 import VolcengineCostEstimate from './shared/VolcengineCostEstimate';
 import ModalOverlay from '../shared/ModalOverlay';
@@ -45,32 +35,25 @@ import {
   getImageNodeDimensionsForAspectRatio,
   resolveProjectGenerationPrompt,
 } from '../../services/projectSettingsService';
-import {
-  buildAnimationSpritePrompt,
-  resolveAnimationSheetAspectRatio,
-} from '../../services/ai/animationPrompt';
-import { resolveAudioParameterCapability, resolveImageOutputsPerJob, resolveImageParameterCapability } from '../../services/ai/mediaModelCapabilities';
+import { resolveAudioParameterCapability, resolveImageParameterCapability } from '../../services/ai/mediaModelCapabilities';
 import { DREAMINA_IMAGE_RATIOS, getDreaminaImageModel } from '../../services/ai/dreaminaModels';
-import { resolveConfiguredImageBackground, resolveConfiguredImageQuality } from '../../services/ai/modelCapabilityValidation';
-import { pickImageOutputParameters, resolveConfiguredImageOutput, resolveImageOutputCapability } from '../../services/ai/imageOutputParameters';
-import { applyGenerationCameraPrompt } from '../../services/shotlistPromptService';
+import { pickImageOutputParameters, resolveImageOutputCapability } from '../../services/ai/imageOutputParameters';
 import { cancelComfyUINodeTask } from '../../services/comfyWorkflowService';
 import { COMFY_OUTPUT_UNAVAILABLE_MESSAGE, getComfyQueryAuthorizationMessage } from '../../services/comfyPolling';
-import { beginComfyNodeDelivery, cleanupNodePolling, completeComfyNodeTask, completeMediaNodeTask, getPendingTasksForProject, isComfyNodeDeliveryActive, isMediaTaskPausedError, pauseComfyNodeDelivery, pauseMediaTask, prepareMediaNodeGeneration, registerMediaNodeOperation, registerNodePolling, resumeComfyUINodeTask, resumeRunningHubNodeTask, subscribeComfyDeliveries, updatePendingTask, removePendingTask } from '../../services/pollManager';
+import { beginComfyNodeDelivery, cleanupNodePolling, completeComfyNodeTask, getPendingTasksForProject, isComfyNodeDeliveryActive, isMediaTaskPausedError, pauseComfyNodeDelivery, prepareMediaNodeGeneration, registerMediaNodeOperation, registerNodePolling, resumeComfyUINodeTask, resumeRunningHubNodeTask, subscribeComfyDeliveries, updatePendingTask, removePendingTask } from '../../services/pollManager';
 import { cancelNativeWorkflowOnNode, clearNativeMediaNodeRecovery, getNativeMediaNodeRecovery, refreshNativeMediaNodeRecovery } from '../../services/pollManager';
 import MediaTaskStatus from './shared/MediaTaskStatus';
-import { isCloudWorkflow, getCloudWorkflowPersistedOutput, workflowExecution } from '../../services/workflowExecutionService';
+import { isCloudWorkflow, workflowExecution } from '../../services/workflowExecutionService';
 import { splitRunningHubPrompt } from '../../services/ai/providers/runninghubWorkflowInputs';
-import { completeWorkflowApiNodeTask, stopWorkflowApiNodeTask } from '../../services/workflowApi/workflowApiAdapter';
+import { stopWorkflowApiNodeTask } from '../../services/workflowApi/workflowApiAdapter';
 import WorkflowApiTaskStatus from './shared/WorkflowApiTaskStatus';
-import { cancelRunningHubNodeTask, completeRunningHubNodeTask } from '../../services/ai/providers/runninghubWorkflow';
+import { cancelRunningHubNodeTask } from '../../services/ai/providers/runninghubWorkflow';
 import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation } from '../../services/canvasDerivationGuard';
-import { animationProcessing, animationResultPatch } from '../../services/animationService';
 import { useT } from '../../i18n';
 import { historyMediaTaskReceipt } from '../../services/historyMediaRecovery';
 import { mergeAppendedNodeMentions } from '../../utils/promptConnectionMentions';
 import { resolveGenerationNodeData } from '../../utils/nodeGeneration';
-import { cancelImageBatchGeneration, isImageBatchGenerating, subscribeImageBatches, usesSequentialImageBatch } from '../../services/generationService';
+import { cancelImageBatchGeneration, isImageBatchGenerating, subscribeImageBatches } from '../../services/generationService';
 import { isProjectExpectedContextCurrent } from '../../services/projectExecutionContext';
 import { postProcessDramaExtractOutput, prepareDramaExtractPrompt } from '../../services/dramaAssetExtract';
 
@@ -484,22 +467,6 @@ function AINodeDialog() {
       await executeGeneration(latestNode!.id, overridePrompt);
       return;
     }
-    if (latestData.type === 'ai-image') {
-      if (isImageBatchGenerating(latestNode!.id)) return;
-      if (resolveImageOutputsPerJob(latestData.model ?? '', latestData.provider ?? '', store.config) > 1
-        || Number(latestData.batchCount) > 1 && usesSequentialImageBatch(
-        latestData.provider, latestData.model, store.config, latestData.workflowId,
-      )) {
-        const originalProjectId = store.currentProjectId;
-        const originalData = latestNode!.data;
-        const { executeGeneration } = await import('../../services/generationService');
-        const live = useAppStore.getState();
-        if (live.currentProjectId !== originalProjectId || live.activeNodeId !== latestNode!.id
-          || live.nodes.find((item) => item.id === latestNode!.id)?.data !== originalData) return;
-        await executeGeneration(latestNode!.id, overridePrompt, postProcess);
-        return;
-      }
-    }
     const rawPrompt = overridePrompt ?? (latestData.prompt as string) ?? '';
     const cloudWorkflow = isCloudWorkflow(store.workflows.find((item) => item.id === latestData.workflowId));
     if (!rawPrompt.trim() && !cloudWorkflow && latestData.provider !== 'runninghub') {
@@ -509,17 +476,12 @@ function AINodeDialog() {
     const projectSettings = store.projects.find(
       (project) => project.id === currentProjectId,
     )?.settings;
-    const projectPrompt = resolveProjectGenerationPrompt({
+    let effectivePrompt = resolveProjectGenerationPrompt({
       prompt: rawPrompt,
       data: latestData,
       settings: projectSettings,
       customStyles: store.customStyles,
     });
-    let effectivePrompt = projectPrompt;
-    if (nodeType === 'ai-image') {
-      try { effectivePrompt = applyGenerationCameraPrompt(projectPrompt, store.nodes, latestData.cameraSettings); }
-      catch (error) { showToast(error instanceof Error ? error.message : t('镜头引用无效'), 'error'); return; }
-    }
     const nodeModel = latestData?.model;
     const nodeProvider = latestData?.provider;
     const nodeLabel = latestData?.label ?? '';
@@ -529,18 +491,15 @@ function AINodeDialog() {
     }
     const submittingNodeId = activeNodeId!;
     const submittingProjectId = currentProjectId;
-    const mediaSubmission = ['ai-image', 'ai-animation', 'ai-panorama'].includes(latestData.type);
     const localComfyTask = !!latestData.workflowId && !cloudWorkflow;
-    if (mediaSubmission || localComfyTask) {
+    if (localComfyTask) {
       try { prepareMediaNodeGeneration(submittingNodeId); }
       catch (error) { showToast(error instanceof Error ? error.message : t('暂时无法继续查询，请检查连接配置'), 'error'); return; }
     }
-    const runningHubTask = cloudWorkflow || latestData.provider === 'runninghub';
     let comfyTaskId: string | undefined;
     let comfyDeliveryError: unknown;
     let savingSignal: AbortSignal | undefined;
-    const beginMediaSaving = () => savingSignal ??= registerNodePolling(submittingNodeId);
-    const guardedSubmission = mediaSubmission || runningHubTask || localComfyTask;
+    const guardedSubmission = cloudWorkflow || latestData.provider === 'runninghub' || localComfyTask;
     let cloudGuard = guardedSubmission ? registerCanvasDerivation(store, submittingNodeId) : null;
     const isStillCurrentSubmission = () => {
       const state = useAppStore.getState();
@@ -552,235 +511,10 @@ function AINodeDialog() {
         && (!guardedSubmission || (!!cloudGuard && isCanvasDerivationFresh(cloudGuard, state)))
       );
     };
-    const endOperation = mediaSubmission || localComfyTask ? registerMediaNodeOperation(submittingNodeId, true) : undefined;
+    const endOperation = localComfyTask ? registerMediaNodeOperation(submittingNodeId, true) : undefined;
     updateNodeDataTransient(activeNodeId!, { status: 'loading', error: undefined, videoTaskState: undefined, mediaTaskState: undefined });
-    let batchNodeIds: string[] | undefined;
-    let taskReceipt: MediaTaskReceipt | undefined;
-    let mediaDelivered = false;
-    const confirmMediaDelivery = () => {
-      if (taskReceipt) completeMediaNodeTask(taskReceipt);
-      else if (runningHubTask) completeRunningHubNodeTask(submittingNodeId);
-      mediaDelivered = true;
-    };
     try {
-      const imageCapability = nodeType === 'ai-image' && !latestData.workflowId
-        ? resolveImageParameterCapability(nodeModel, nodeProvider, store.config) : undefined;
-      const imageQuality = resolveConfiguredImageQuality(imageCapability, latestData.imageQuality);
-      const imageBackground = resolveConfiguredImageBackground(imageCapability, latestData.imageBackground);
-      const imageOutput = nodeType === 'ai-image' ? resolveConfiguredImageOutput(imageCapability, latestData) : {};
-      const batchCount = cloudWorkflow ? 1 : Math.min(MAX_IMAGE_BATCH_COUNT, Math.max(1, Math.floor(Number(latestData.batchCount) || 1)));
-      if (nodeType === 'ai-image' && batchCount > 1) {
-        if (postProcess) throw new Error(t('批量生成暂不支持图片后处理，请将数量设为 1'));
-        const imageSize = (latestData.imageSize as string) || '2K';
-        const aspectRatio = (latestData.aspectRatio as string) || '1:1';
-        batchNodeIds = prepareImageBatchNodes({
-          nodeId: submittingNodeId,
-          count: batchCount,
-          projectId: submittingProjectId,
-        }).nodeIds;
-        if (cloudGuard) completeCanvasDerivation(cloudGuard);
-        cloudGuard = guardedSubmission ? registerCanvasDerivation(useAppStore.getState(), submittingNodeId) : null;
-        showToast(t('正在批量生成 {count} 张图片', { count: batchCount }));
-        const batch = await generateImagesBatch({
-          prompt: effectivePrompt,
-          model: nodeModel,
-          provider: nodeProvider,
-          imageSize,
-          imageQuality,
-          imageBackground: latestData.imageBackground === '' ? '' : imageBackground,
-          ...imageOutput,
-          aspectRatio,
-          workflowId: latestData.workflowId,
-          workflowInputs: latestData.workflowInputs, runninghubModelParameters: latestData.runninghubModelParameters,
-          nodeId: activeNodeId ?? undefined,
-        }, batchCount);
-        taskReceipt = batch.results.find((result) => result.taskReceipt)?.taskReceipt;
-        comfyTaskId = batch.results.find((result) => result.comfyTaskId)?.comfyTaskId;
-        if (comfyTaskId) beginComfyNodeDelivery(submittingNodeId, comfyTaskId);
-        if (!isStillCurrentSubmission()) return;
-        mediaDelivered = await applyImageBatchResults({
-          nodeId: submittingNodeId,
-          targetNodeIds: batchNodeIds,
-          isCurrent: guardedSubmission ? isStillCurrentSubmission : undefined,
-          signal: beginMediaSaving(),
-          batch,
-          projectId: submittingProjectId,
-          prompt: effectivePrompt,
-          imageSize,
-          imageQuality,
-          imageBackground,
-          ...imageOutput,
-          aspectRatio,
-        });
-        return;
-      }
-      if (nodeType === 'ai-image' || nodeType === 'ai-animation') {
-        const isAnimation = nodeType === 'ai-animation';
-        const imageSize = (latestData.imageSize as string) || '2K';
-        const animationAction = latestData.animationAction ?? 'idle';
-        const animationFrames = latestData.animationFrames ?? 8;
-        const aspectRatio = isAnimation
-          ? resolveAnimationSheetAspectRatio(animationFrames, nodeProvider)
-          : (latestData.aspectRatio as string) || '1:1';
-        const spriteProcessing = isAnimation ? animationProcessing({ ...latestData, animationSheet: undefined }) : undefined;
-        const requestPrompt = isAnimation
-          ? buildAnimationSpritePrompt(effectivePrompt, animationAction, animationFrames, aspectRatio, spriteProcessing)
-          : effectivePrompt;
-        const result = await generateImage({
-          prompt: requestPrompt,
-          model: nodeModel,
-          provider: nodeProvider,
-          imageSize,
-          imageQuality,
-          imageBackground: latestData.imageBackground === '' ? '' : imageBackground,
-          ...imageOutput,
-          aspectRatio,
-          workflowId: latestData.workflowId,
-          workflowInputs: latestData.workflowInputs, runninghubModelParameters: latestData.runninghubModelParameters,
-          nodeId: activeNodeId ?? undefined,
-        });
-        taskReceipt = result.taskReceipt;
-        comfyTaskId = result.comfyTaskId;
-        if (comfyTaskId) beginComfyNodeDelivery(submittingNodeId, comfyTaskId);
-        if (!isStillCurrentSubmission()) return;
-        // 下载远程 URL 到本地项目目录
-        if (taskReceipt) updateNodeDataTransient(submittingNodeId, { mediaTaskStage: 'saving' });
-        const signal = beginMediaSaving();
-        const persisted: PersistedProjectMedia = getCloudWorkflowPersistedOutput(result.workflowApiOutputs ?? result.runninghubOutputs, result.url) ?? (currentProjectId
-          ? await persistMediaUrlToProjectData(result.url, currentProjectId, 'ai-image', nodeLabel, { mediaDownloadAccess: result.mediaDownloadAccess, signal })
-          : { mediaUrl: result.url, sourceUrl: result.url });
-        if (!isStillCurrentSubmission()) return;
-        const mediaUrl = persisted.mediaUrl;
-        updateNodeData(activeNodeId!, {
-          imageUrl: mediaUrl,
-          sourceUrl: persisted.sourceUrl,
-          filePath: persisted.filePath,
-          thumbnailUrl: mediaUrl,
-          output: persisted.sourceUrl,
-          status: 'success',
-          imageWidth: persisted.width ?? result.width,
-          imageHeight: persisted.height ?? result.height,
-          ...(isAnimation ? { aspectRatio, ...animationResultPatch(latestData) } : {}),
-        });
-        confirmMediaDelivery();
-        if (result.workflowApiTaskId) completeWorkflowApiNodeTask(submittingNodeId, result.workflowApiTaskId);
-        if (result.comfyTaskId) completeComfyNodeTask(submittingNodeId, result.comfyTaskId);
-        useAppStore.getState().syncDramaAssetImageFromNode?.(activeNodeId!, mediaUrl);
-        recordOutputHistory(activeNodeId!, {
-          nodeId: activeNodeId!,
-          nodeLabel: nodeLabel,
-          timestamp: Date.now(),
-          prompt: requestPrompt,
-          output: persisted.sourceUrl,
-          nodeType: isAnimation ? 'ai-animation' : 'ai-image',
-          model: nodeModel,
-          provider: nodeProvider,
-          status: 'success',
-          mediaUrl,
-          filePath: persisted.filePath,
-          params: isAnimation
-            ? { imageSize, aspectRatio, animationAction, animationFrames, grid: ANIMATION_FRAME_GRIDS[animationFrames], animationProcessing: spriteProcessing, animationPromptVersion: 1 }
-            : { imageSize, imageQuality, imageBackground, ...imageOutput, aspectRatio, cameraSettings: latestData.cameraSettings },
-        });
-        if (postProcess === 'character-8-direction-grid') {
-          if (!persisted.filePath) {
-            showToast(t('原图已生成，但未能保存到本地，无法自动生成 8 向宫格'), 'error');
-          } else {
-            showToast(t('图片生成完成，正在后台切图生成 8 向宫格'));
-            try {
-              if (!isStillCurrentSubmission()) return;
-
-              const gridResult = await createCharacterDirectionGrid(persisted.filePath);
-              if (!isStillCurrentSubmission()) return;
-
-              const store2 = useAppStore.getState();
-              const sourceNode = store2.nodes.find((item) => item.id === submittingNodeId);
-              if (!sourceNode) return;
-              store2.addNode({
-                id: `node-${generateId()}`,
-                type: 'ai-storyboard',
-                ...derivedNodePlacement(sourceNode, 60),
-                data: {
-                  label: `${nodeLabel} 8向宫格`,
-                  type: 'ai-storyboard',
-                  role: 'source',
-                  status: 'success',
-                  imageUrl: convertFileSrc(gridResult.grid_path),
-                  filePath: gridResult.grid_path,
-                  imageWidth: gridResult.grid_size,
-                  imageHeight: gridResult.grid_size,
-                  storyboardRows: 3,
-                  storyboardCols: 3,
-                  nodeWidth: 360,
-                  nodeHeight: 360,
-                },
-              });
-              showToast(t('角色 8 向宫格已生成'));
-            } catch (postProcessError) {
-              const message = postProcessError instanceof Error
-                ? postProcessError.message
-                : typeof postProcessError === 'string'
-                  ? postProcessError
-                  : t('未知错误');
-              showToast(t('原图已生成，8 向宫格处理失败：{message}', { message }), 'error');
-            }
-          }
-        } else {
-          showToast(isAnimation ? t('Sprite Sheet 生成完成') : t('图片生成完成'));
-        }
-      } else if (nodeType === 'ai-panorama') {
-        const imageSize = (latestData.imageSize as string) || '2K';
-        const aspectRatio = (latestData.aspectRatio as string) || '2:1';
-        const fullPrompt = buildPanoramaPrompt(effectivePrompt);
-        const result = await generateImage({
-          prompt: fullPrompt,
-          model: nodeModel,
-          provider: nodeProvider,
-          imageSize,
-          aspectRatio,
-          workflowId: latestData.workflowId,
-          workflowInputs: latestData.workflowInputs, runninghubModelParameters: latestData.runninghubModelParameters,
-          nodeId: activeNodeId ?? undefined,
-        });
-        taskReceipt = result.taskReceipt;
-        comfyTaskId = result.comfyTaskId;
-        if (comfyTaskId) beginComfyNodeDelivery(submittingNodeId, comfyTaskId);
-        if (!isStillCurrentSubmission()) return;
-        if (taskReceipt) updateNodeDataTransient(submittingNodeId, { mediaTaskStage: 'saving' });
-        const signal = beginMediaSaving();
-        const persisted = currentProjectId
-          ? await persistMediaUrlToProjectData(result.url, currentProjectId, 'ai-panorama', nodeLabel, { mediaDownloadAccess: result.mediaDownloadAccess, signal })
-          : { mediaUrl: result.url, sourceUrl: result.url };
-        if (!isStillCurrentSubmission()) return;
-        const mediaUrl = persisted.mediaUrl;
-        updateNodeData(activeNodeId!, {
-          imageUrl: mediaUrl,
-          sourceUrl: persisted.sourceUrl,
-          filePath: persisted.filePath,
-          thumbnailUrl: mediaUrl,
-          output: persisted.sourceUrl,
-          status: 'success',
-          imageWidth: result.width,
-          imageHeight: result.height,
-        });
-        confirmMediaDelivery();
-        if (result.comfyTaskId) completeComfyNodeTask(submittingNodeId, result.comfyTaskId);
-        recordOutputHistory(activeNodeId!, {
-          nodeId: activeNodeId!,
-          nodeLabel: nodeLabel,
-          timestamp: Date.now(),
-          prompt: effectivePrompt,
-          output: persisted.sourceUrl,
-          nodeType: 'ai-panorama',
-          model: nodeModel,
-          provider: nodeProvider,
-          status: 'success',
-          mediaUrl,
-          filePath: persisted.filePath,
-          params: { imageSize, aspectRatio },
-        });
-        showToast(t('全景图生成完成'));
-      } else if (nodeType === 'ai-shotlist') {
+      if (latestData.type === 'ai-shotlist') {
         const rows = await generateShotlistRows(submittingNodeId, effectivePrompt, nodeModel, nodeProvider);
         showToast(t('已生成 {count} 个镜头', { count: rows.length }));
       } else {
@@ -798,7 +532,10 @@ function AINodeDialog() {
             workflowId: latestData.workflowId, workflowInputs: latestData.workflowInputs })
           : { text: await generateText(textParams) };
         comfyTaskId = result.comfyTaskId;
-        if (comfyTaskId) { beginMediaSaving(); beginComfyNodeDelivery(submittingNodeId, comfyTaskId); }
+        if (comfyTaskId) {
+          savingSignal = registerNodePolling(submittingNodeId);
+          beginComfyNodeDelivery(submittingNodeId, comfyTaskId);
+        }
         const textTask = comfyTaskId && submittingProjectId ? getPendingTasksForProject(submittingProjectId)
           .find((task) => task.nodeId === submittingNodeId && task.taskId === comfyTaskId && task.taskType === 'comfyui') : undefined;
         const textReceipt = textTask ? historyMediaTaskReceipt(textTask) : undefined;
@@ -841,7 +578,6 @@ function AINodeDialog() {
     } catch (err) {
       comfyDeliveryError = err;
       if (isMediaTaskPausedError(err)) return;
-      if (!mediaDelivered && taskReceipt && pauseMediaTask(taskReceipt, err, 'delivery_pending')) return;
       const msg = err instanceof Error ? err.message : (typeof err === 'string' && err.trim() ? err : t('生成失败'));
       if (
         (err instanceof DOMException && err.name === 'AbortError')
@@ -851,7 +587,6 @@ function AINodeDialog() {
         return;
       }
       if (!isStillCurrentSubmission()) return;
-      if (batchNodeIds) failImageBatchNodes(batchNodeIds, msg, submittingProjectId);
       updateNodeDataTransient(activeNodeId!, { status: 'error', error: msg });
       recordOutputHistory(activeNodeId!, {
         nodeId: activeNodeId!,
@@ -859,7 +594,7 @@ function AINodeDialog() {
         timestamp: Date.now(),
         prompt: effectivePrompt,
         output: '',
-        nodeType: nodeType as 'ai-text' | 'ai-image' | 'ai-video' | 'ai-audio' | 'ai-panorama',
+        nodeType: latestData.type,
         model: nodeModel,
         provider: nodeProvider,
         status: 'error',
@@ -867,13 +602,12 @@ function AINodeDialog() {
       });
       showToast(msg, 'error');
     } finally {
-      if (!mediaDelivered && taskReceipt) pauseMediaTask(taskReceipt, undefined, isStillCurrentSubmission() ? 'delivery_pending' : 'canvas_changed');
       if (comfyTaskId) pauseComfyNodeDelivery(submittingNodeId, comfyTaskId, isStillCurrentSubmission, comfyDeliveryError);
       if (savingSignal) cleanupNodePolling(submittingNodeId, savingSignal);
       if (cloudGuard) completeCanvasDerivation(cloudGuard);
       endOperation?.();
     }
-  }, [activeNodeId, nodeType, currentProjectId, finishContinuousEdit, updateNodeData, updateNodeDataTransient, recordOutputHistory, showToast, t]);
+  }, [activeNodeId, currentProjectId, finishContinuousEdit, updateNodeData, updateNodeDataTransient, recordOutputHistory, showToast, t]);
 
   const onCancelGeneration = useCallback(async () => {
     if (!activeNodeId || cancellingNodeIdsRef.current.has(activeNodeId)) return;

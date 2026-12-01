@@ -6,23 +6,12 @@ import { createPortal } from 'react-dom';
 import { animate, motion, useMotionValue, useReducedMotion } from 'framer-motion';
 import type { DramaCharacter } from '../../types/dramaAssets';
 import { useT } from '../../i18n';
+import { listenForReorderCancel, moveReorderPointer, releaseReorderDrag, useReorderAutoScroll, type ReorderDrag } from './horizontalReorder';
 
 const dockSpring = { type: 'spring', stiffness: 420, damping: 32, mass: 0.8 } as const;
 
-interface DragSession {
-  id: string;
-  pointerId: number;
+interface DragSession extends ReorderDrag {
   button: HTMLButtonElement;
-  startX: number;
-  startY: number;
-  clientX: number;
-  clientY: number;
-  grabX: number;
-  grabY: number;
-  width: number;
-  height: number;
-  active: boolean;
-  order: string[];
 }
 
 interface Props {
@@ -61,18 +50,11 @@ export default function CharacterDock({ characters, selectedId, renderAvatar, on
     }
   }
 
-  const releasePointer = useCallback((drag: DragSession) => {
-    const list = listRef.current;
-    if (list?.hasPointerCapture(drag.pointerId)) list.releasePointerCapture(drag.pointerId);
-  }, []);
-
   const cancelDrag = useCallback(() => {
-    const drag = session.current;
-    session.current = null;
-    if (drag) releasePointer(drag);
+    releaseReorderDrag(session, listRef.current);
     setPreview(null);
     setFloating(null);
-  }, [releasePointer]);
+  }, []);
 
   // 外部更新列表或卸载时取消旧拖动；提交排序时 session 已清空。
   useEffect(() => {
@@ -83,22 +65,11 @@ export default function CharacterDock({ characters, selectedId, renderAvatar, on
 
   useEffect(() => {
     mounted.current = true;
-    const cancel = (event: Event) => {
-      if (!session.current) return;
-      if (event instanceof KeyboardEvent) {
-        if (event.key !== 'Escape') return;
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      }
-      cancelDrag();
-    };
-    window.addEventListener('keydown', cancel, true);
-    window.addEventListener('blur', cancel);
+    const stopListening = listenForReorderCancel(session, cancelDrag);
     return () => {
       mounted.current = false;
       animations.current.forEach((animation) => animation.stop());
-      window.removeEventListener('keydown', cancel, true);
-      window.removeEventListener('blur', cancel);
+      stopListening();
     };
   }, [cancelDrag]);
 
@@ -127,28 +98,7 @@ export default function CharacterDock({ characters, selectedId, renderAvatar, on
     }
   }, [reducedMotion, x, y]);
 
-  useEffect(() => {
-    if (!floating || settling) return;
-    let frame = 0;
-    let previousTime = performance.now();
-    const scroll = (time: number) => {
-      const drag = session.current;
-      const list = listRef.current;
-      if (!drag || !list) return;
-      const rect = list.getBoundingClientRect();
-      const edge = Math.min(48, rect.width / 4);
-      const speed = drag.clientX < rect.left + edge
-        ? -Math.min(1, (rect.left + edge - drag.clientX) / edge)
-        : drag.clientX > rect.right - edge
-          ? Math.min(1, (drag.clientX - rect.right + edge) / edge) : 0;
-      list.scrollLeft += speed * Math.min(time - previousTime, 32) * 0.65;
-      previousTime = time;
-      updatePosition(drag);
-      frame = requestAnimationFrame(scroll);
-    };
-    frame = requestAnimationFrame(scroll);
-    return () => cancelAnimationFrame(frame);
-  }, [floating, settling, updatePosition]);
+  useReorderAutoScroll(settling ? null : floating, session, listRef, updatePosition);
 
   function start(event: PointerEvent<HTMLButtonElement>, id: string) {
     if (event.button !== 0 || !event.isPrimary || saving || floating || session.current) return;
@@ -165,19 +115,11 @@ export default function CharacterDock({ characters, selectedId, renderAvatar, on
   }
 
   function move(event: PointerEvent<HTMLDivElement>) {
-    const drag = session.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    drag.clientX = event.clientX;
-    drag.clientY = event.clientY;
-    if (!drag.active) {
-      if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 6) return;
-      drag.active = true;
+    moveReorderPointer(event, session.current, (drag) => {
       suppressClick.current = true;
       setPreview(drag.order);
       setFloating({ ...drag });
-    }
-    event.preventDefault();
-    updatePosition(drag);
+    }, updatePosition);
   }
 
   async function saveOrder(ids: string[], focusId?: string) {
@@ -198,10 +140,8 @@ export default function CharacterDock({ characters, selectedId, renderAvatar, on
   }
 
   async function finish(event: PointerEvent<HTMLDivElement>) {
-    const drag = session.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    session.current = null;
-    releasePointer(drag);
+    const drag = releaseReorderDrag(session, listRef.current, event.pointerId);
+    if (!drag) return;
     if (!drag.active) { onSelect(drag.id); return; }
     setSettling(true);
     const list = listRef.current;

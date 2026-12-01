@@ -126,11 +126,7 @@ const PERMISSIONS = new Set<PluginPermission>([
 const OUTPUT_MODES = new Set<PluginNodeOutputMode>(['update-current', 'create-node', 'create-node-set']);
 const CATEGORIES = new Set<PluginCategory>(['content', 'media', 'workflow', 'utility']);
 const PLACEMENTS = new Set<PluginPlacement>(['node-context-menu', 'node-toolbar']);
-const DIALOG_FIELD_TYPES = new Set<PluginNodeToolDialogFieldType>(['text', 'textarea', 'number', 'select', 'boolean', 'model']);
-const CUSTOM_NODE_FIELD_TYPES = new Set<PluginCustomNodeFieldType>([
-  ...DIALOG_FIELD_TYPES,
-  'model',
-]);
+const FIELD_TYPES = new Set<PluginNodeToolDialogFieldType>(['text', 'textarea', 'number', 'select', 'boolean', 'model']);
 const PORT_TYPES = new Set<PluginNodePortType>(['text', 'image', 'video', 'audio', 'json', 'resource']);
 const MODEL_CATEGORIES = new Set(['text', 'image', 'video', 'audio']);
 const FORBIDDEN_INPUT_FIELDS = new Set([
@@ -294,72 +290,10 @@ function parseToolDialog(value: unknown, toolId: string): PluginToolDialogManife
     if (!FIELD_RE.test(id)) throw new Error(`${toolId} 的弹窗字段 id 无效: ${id}`);
     if (seenFieldIds.has(id)) throw new Error(`${toolId} 的弹窗字段 id 重复: ${id}`);
     seenFieldIds.add(id);
-    const type = nonEmptyString(field.type, `${toolId}.${id}.type`, 16) as PluginNodeToolDialogFieldType;
-    if (!DIALOG_FIELD_TYPES.has(type)) throw new Error(`${toolId}.${id} 使用了不支持的弹窗字段类型`);
-    if (field.required !== undefined && typeof field.required !== 'boolean') {
-      throw new Error(`${toolId}.${id}.required 必须是布尔值`);
-    }
-
-    let options: Array<{ label: string; value: string }> | undefined;
-    if (type === 'select') {
-      if (!Array.isArray(field.options) || field.options.length === 0 || field.options.length > MAX_DIALOG_OPTIONS) {
-        throw new Error(`${toolId}.${id}.options 必须包含 1-${MAX_DIALOG_OPTIONS} 项`);
-      }
-      const seenValues = new Set<string>();
-      options = field.options.map((rawOption, optionIndex) => {
-        const option = objectValue(rawOption, `${toolId}.${id}.options[${optionIndex}]`);
-        const value = nonEmptyString(option.value, `${toolId}.${id}.options[${optionIndex}].value`, 128);
-        if (seenValues.has(value)) throw new Error(`${toolId}.${id} 的选项值重复: ${value}`);
-        seenValues.add(value);
-        return {
-          label: nonEmptyString(option.label, `${toolId}.${id}.options[${optionIndex}].label`, 80),
-          value,
-        };
-      });
-    } else if (field.options !== undefined) {
-      throw new Error(`${toolId}.${id} 只有 select 字段可以配置 options`);
-    }
-
-    let modelCategories: PluginDialogFieldManifest['modelCategories'];
-    if (type === 'model') {
-      const rawCategories = field.modelCategories === undefined
-        ? ['text', 'image', 'video', 'audio']
-        : stringArray(field.modelCategories, `${toolId}.${id}.modelCategories`, 4);
-      if (rawCategories.some((category) => !MODEL_CATEGORIES.has(category))) {
-        throw new Error(`${toolId}.${id} 包含不支持的模型分类`);
-      }
-      modelCategories = [...new Set(rawCategories)] as PluginDialogFieldManifest['modelCategories'];
-    } else if (field.modelCategories !== undefined) {
-      throw new Error(`${toolId}.${id} 只有 model 字段可以配置 modelCategories`);
-    }
-
-    let defaultValue: string | number | boolean | undefined;
-    if (field.defaultValue !== undefined) {
-      if ((type === 'text' || type === 'textarea' || type === 'select') && typeof field.defaultValue === 'string') {
-        defaultValue = field.defaultValue.slice(0, 4096);
-      } else if (type === 'number' && typeof field.defaultValue === 'number' && Number.isFinite(field.defaultValue)) {
-        defaultValue = field.defaultValue;
-      } else if (type === 'boolean' && typeof field.defaultValue === 'boolean') {
-        defaultValue = field.defaultValue;
-      } else {
-        throw new Error(`${toolId}.${id}.defaultValue 与字段类型不匹配`);
-      }
-      if (type === 'select' && !options?.some((option) => option.value === defaultValue)) {
-        throw new Error(`${toolId}.${id}.defaultValue 不在选项中`);
-      }
-    }
-
-    return {
-      id,
-      label: nonEmptyString(field.label, `${toolId}.${id}.label`, 80),
-      type,
-      description: optionalString(field.description, `${toolId}.${id}.description`, 160),
-      placeholder: optionalString(field.placeholder, `${toolId}.${id}.placeholder`, 120),
-      required: field.required as boolean | undefined,
-      defaultValue,
-      options,
-      modelCategories,
-    };
+    const path = `${toolId}.${id}`;
+    const type = nonEmptyString(field.type, `${path}.type`, 16) as PluginNodeToolDialogFieldType;
+    if (!FIELD_TYPES.has(type)) throw new Error(`${path} 使用了不支持的弹窗字段类型`);
+    return parseFieldAttributes(field, id, type, path);
   });
 
   return {
@@ -376,43 +310,53 @@ function parseCustomNodeField(value: unknown, nodeId: string, index: number): Pl
   const field = objectValue(value, `${nodeId}.fields[${index}]`);
   const id = nonEmptyString(field.id, `${nodeId}.fields[${index}].id`, 64);
   if (!FIELD_RE.test(id)) throw new Error(`${nodeId} 的字段 id 无效: ${id}`);
-  const type = nonEmptyString(field.type, `${nodeId}.${id}.type`, 16) as PluginCustomNodeFieldType;
-  if (!CUSTOM_NODE_FIELD_TYPES.has(type)) throw new Error(`${nodeId}.${id} 使用了不支持的字段类型`);
+  const path = `${nodeId}.${id}`;
+  const type = nonEmptyString(field.type, `${path}.type`, 16) as PluginCustomNodeFieldType;
+  if (!FIELD_TYPES.has(type)) throw new Error(`${path} 使用了不支持的字段类型`);
+  return parseFieldAttributes(field, id, type, path);
+}
+
+function parseFieldAttributes(
+  field: Record<string, unknown>,
+  id: string,
+  type: PluginNodeToolDialogFieldType,
+  path: string,
+): PluginDialogFieldManifest {
   if (field.required !== undefined && typeof field.required !== 'boolean') {
-    throw new Error(`${nodeId}.${id}.required 必须是布尔值`);
+    throw new Error(`${path}.required 必须是布尔值`);
   }
 
   let options: Array<{ label: string; value: string }> | undefined;
   if (type === 'select') {
     if (!Array.isArray(field.options) || field.options.length === 0 || field.options.length > MAX_DIALOG_OPTIONS) {
-      throw new Error(`${nodeId}.${id}.options 必须包含 1-${MAX_DIALOG_OPTIONS} 项`);
+      throw new Error(`${path}.options 必须包含 1-${MAX_DIALOG_OPTIONS} 项`);
     }
     const seen = new Set<string>();
     options = field.options.map((rawOption, optionIndex) => {
-      const option = objectValue(rawOption, `${nodeId}.${id}.options[${optionIndex}]`);
-      const optionValue = nonEmptyString(option.value, `${nodeId}.${id}.options[${optionIndex}].value`, 128);
-      if (seen.has(optionValue)) throw new Error(`${nodeId}.${id} 的选项值重复: ${optionValue}`);
+      const option = objectValue(rawOption, `${path}.options[${optionIndex}]`);
+      const optionValue = nonEmptyString(option.value, `${path}.options[${optionIndex}].value`, 128);
+      if (seen.has(optionValue)) throw new Error(`${path} 的选项值重复: ${optionValue}`);
       seen.add(optionValue);
       return {
-        label: nonEmptyString(option.label, `${nodeId}.${id}.options[${optionIndex}].label`, 80),
+        label: nonEmptyString(option.label, `${path}.options[${optionIndex}].label`, 80),
         value: optionValue,
       };
     });
   } else if (field.options !== undefined) {
-    throw new Error(`${nodeId}.${id} 只有 select 字段可以配置 options`);
+    throw new Error(`${path} 只有 select 字段可以配置 options`);
   }
 
-  let modelCategories: PluginCustomNodeFieldManifest['modelCategories'];
+  let modelCategories: PluginDialogFieldManifest['modelCategories'];
   if (type === 'model') {
     const rawCategories = field.modelCategories === undefined
       ? ['text', 'image', 'video', 'audio']
-      : stringArray(field.modelCategories, `${nodeId}.${id}.modelCategories`, 4);
+      : stringArray(field.modelCategories, `${path}.modelCategories`, 4);
     if (rawCategories.some((category) => !MODEL_CATEGORIES.has(category))) {
-      throw new Error(`${nodeId}.${id} 包含不支持的模型分类`);
+      throw new Error(`${path} 包含不支持的模型分类`);
     }
-    modelCategories = [...new Set(rawCategories)] as PluginCustomNodeFieldManifest['modelCategories'];
+    modelCategories = [...new Set(rawCategories)] as PluginDialogFieldManifest['modelCategories'];
   } else if (field.modelCategories !== undefined) {
-    throw new Error(`${nodeId}.${id} 只有 model 字段可以配置 modelCategories`);
+    throw new Error(`${path} 只有 model 字段可以配置 modelCategories`);
   }
 
   let defaultValue: string | number | boolean | undefined;
@@ -424,19 +368,19 @@ function parseCustomNodeField(value: unknown, nodeId: string, index: number): Pl
     } else if (type === 'boolean' && typeof field.defaultValue === 'boolean') {
       defaultValue = field.defaultValue;
     } else {
-      throw new Error(`${nodeId}.${id}.defaultValue 与字段类型不匹配`);
+      throw new Error(`${path}.defaultValue 与字段类型不匹配`);
     }
     if (type === 'select' && !options?.some((option) => option.value === defaultValue)) {
-      throw new Error(`${nodeId}.${id}.defaultValue 不在选项中`);
+      throw new Error(`${path}.defaultValue 不在选项中`);
     }
   }
 
   return {
     id,
-    label: nonEmptyString(field.label, `${nodeId}.${id}.label`, 80),
+    label: nonEmptyString(field.label, `${path}.label`, 80),
     type,
-    description: optionalString(field.description, `${nodeId}.${id}.description`, 160),
-    placeholder: optionalString(field.placeholder, `${nodeId}.${id}.placeholder`, 120),
+    description: optionalString(field.description, `${path}.description`, 160),
+    placeholder: optionalString(field.placeholder, `${path}.placeholder`, 120),
     required: field.required as boolean | undefined,
     defaultValue,
     options,

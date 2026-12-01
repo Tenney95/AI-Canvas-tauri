@@ -4,14 +4,9 @@
 import { useT } from '../../../i18n';
 import { memo, useState, useCallback } from 'react';
 import { Icon } from '@iconify/react';
-import type { BaseNodeData, NodeType } from '../../../types';
+import type { BaseNodeData } from '../../../types';
 import AnimatedButton from '../../shared/AnimatedButton';
-import { useToolbarEdit } from '../../../hooks/useToolbarEdit';
-import ToolbarEditor from './toolbar/ToolbarEditor';
-import ToolbarZones from './toolbar/ToolbarZones';
-import { useNodePluginToolbar } from './toolbar/NodePluginToolbarButtons';
-import { getHiddenDefaultToolbarButtons } from './toolbar/toolbarRegistry';
-import { executeToolbarPreset, resolvePresetDef } from './toolbar/presetAction';
+import NodeToolbarLayout, { type RenderedToolbarButton } from './toolbar/NodeToolbarLayout';
 import { useAppStore } from '../../../store/useAppStore';
 
 interface TextNodeToolbarProps {
@@ -25,12 +20,6 @@ interface TextNodeToolbarProps {
 
 function TextNodeToolbar({ nodeId, data, onCopy, onClearEmptyLines, onShowPrompt, onFullscreen }: TextNodeToolbarProps) {
   const t = useT();
-  const nodeType = 'ai-text';
-  const edit = useToolbarEdit({ nodeType });
-  const registry = edit.registry;
-  const pluginToolbar = useNodePluginToolbar({ nodeId, iconSize: 12, rounded: true });
-  const userPresets = useAppStore((s) => s.userPresets);
-
   const [copied, setCopied] = useState(false);
 
   const handleCopy = useCallback(
@@ -62,14 +51,6 @@ function TextNodeToolbar({ nodeId, data, onCopy, onClearEmptyLines, onShowPrompt
     if (text) store.setReversePromptRequest({ kind: 'text', sourceNodeId: nodeId, text });
   };
 
-  const handlePresetClick = useCallback(
-    (key: string) => (e: React.MouseEvent) => {
-      e.stopPropagation();
-      executeToolbarPreset(key, nodeType, nodeId);
-    },
-    [nodeId],
-  );
-
   const actionMap: Record<string, (e: React.MouseEvent) => void> = {
     copy: handleCopy,
     clearEmptyLines: handleClearEmptyLines,
@@ -78,23 +59,9 @@ function TextNodeToolbar({ nodeId, data, onCopy, onClearEmptyLines, onShowPrompt
     fullscreen: (e) => { e.stopPropagation(); onFullscreen(); },
   };
   const canReverse = Boolean(data.output?.trim() || data.prompt?.trim());
-  const hiddenDefaultButtons = getHiddenDefaultToolbarButtons(registry, edit.activeButtonKeys)
-    .filter((button) => button.key !== 'reversePrompt' || canReverse);
+  const isButtonVisible = (key: string) => key !== 'reversePrompt' || canReverse;
 
-  const renderActionButton = (key: string) => {
-    if (key === 'reversePrompt' && !canReverse) return null;
-    const pluginButton = pluginToolbar.renderButton(key);
-    if (pluginButton) return pluginButton;
-    const def = registry.find((button) => button.key === key);
-    const handler = actionMap[key];
-    const isPreset = !def;
-
-    const presetDef = !def ? resolvePresetDef(key, nodeType as NodeType, userPresets) : null;
-    if (!def && !presetDef) return null;
-
-    const resolvedDef = def ?? { key, label: presetDef!.label, icon: presetDef!.icon, defaultZone: '' };
-    const clickHandler = handler ?? handlePresetClick(key);
-
+  const renderActionButton = ({ key, label, icon, isPreset, onClick }: RenderedToolbarButton) => {
     if (key === 'copy' && copied) {
       return (
         <AnimatedButton
@@ -102,46 +69,35 @@ function TextNodeToolbar({ nodeId, data, onCopy, onClearEmptyLines, onShowPrompt
           className="ftb-btn icon-only act-copy rounded-[6px]"
           data-tooltip={t('已复制')}
           aria-label={t('复制')}
-          onClick={clickHandler}
+          onClick={onClick}
         >
           <Icon icon="mdi:check" width={12} height={12} />
         </AnimatedButton>
       );
     }
 
+    const tooltip = key === 'reversePrompt' ? t(label) : label;
     return (
       <AnimatedButton
         key={key}
         className={`ftb-btn icon-only${isPreset ? ' act-preset' : ''} rounded-[6px]`}
-        data-tooltip={key === 'reversePrompt' ? t(resolvedDef.label) : resolvedDef.label}
-        aria-label={key === 'reversePrompt' ? t(resolvedDef.label) : resolvedDef.label}
-        onClick={clickHandler}
+        data-tooltip={tooltip}
+        aria-label={tooltip}
+        onClick={onClick}
       >
-        <Icon icon={resolvedDef.icon} width={12} height={12} />
+        <Icon icon={icon} width={12} height={12} />
       </AnimatedButton>
     );
   };
 
-  // ── 编辑态 ──
-  if (edit.isEditing) {
-    return <ToolbarEditor edit={edit} nodeType={nodeType} />;
-  }
-
-  // ── 正常态：按布局渲染 ──
   return (
-    <>
-      <div
-        className="node-floating-toolbar text-toolbar nodrag"
-        {...edit.longPressHandlers}
-      >
-        <ToolbarZones
-          zones={edit.layout.zones}
-          hiddenButtons={hiddenDefaultButtons}
-          renderButton={renderActionButton}
-        />
-      </div>
-      {pluginToolbar.dialog}
-    </>
+    <NodeToolbarLayout
+      nodeId={nodeId}
+      nodeType="ai-text"
+      actions={actionMap}
+      renderButton={renderActionButton}
+      isButtonVisible={isButtonVisible}
+    />
   );
 }
 

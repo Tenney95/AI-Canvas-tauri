@@ -5,13 +5,7 @@ import { useT } from '../../../i18n';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import AnimatedButton from '../../shared/AnimatedButton';
-import { useToolbarEdit } from '../../../hooks/useToolbarEdit';
-import ToolbarEditor from './toolbar/ToolbarEditor';
-import ToolbarZones from './toolbar/ToolbarZones';
-import { useNodePluginToolbar } from './toolbar/NodePluginToolbarButtons';
-import { getHiddenDefaultToolbarButtons } from './toolbar/toolbarRegistry';
-import { executeToolbarPreset, resolvePresetDef } from './toolbar/presetAction';
-import { useAppStore } from '../../../store/useAppStore';
+import NodeToolbarLayout, { type RenderedToolbarButton } from './toolbar/NodeToolbarLayout';
 
 /** 截帧位置：首帧 / 播放头当前帧 / 尾帧 */
 export type CaptureFramePosition = 'first' | 'current' | 'last';
@@ -38,12 +32,6 @@ function VideoNodeToolbar({
   nodeId, onCaptureFrame, onExtractAudio, isExtractingAudio, onFullscreen, onCopyFile, onReversePrompt, onShowPrompt, isReversingPrompt,
 }: VideoNodeToolbarProps) {
   const t = useT();
-  const nodeType = 'ai-video';
-  const edit = useToolbarEdit({ nodeType });
-  const registry = edit.registry;
-  const pluginToolbar = useNodePluginToolbar({ nodeId });
-  const userPresets = useAppStore((s) => s.userPresets);
-
   // ── 截帧子菜单：与图像节点的宫格菜单同一套结构与样式 ──
   const [frameMenuOpen, setFrameMenuOpen] = useState(false);
   const [frameMenuBelow, setFrameMenuBelow] = useState(false);
@@ -84,14 +72,6 @@ function VideoNodeToolbar({
     onCaptureFrame(position);
   }, [onCaptureFrame]);
 
-  const handlePresetClick = useCallback(
-    (key: string) => (e: React.MouseEvent) => {
-      e.stopPropagation();
-      executeToolbarPreset(key, nodeType, nodeId);
-    },
-    [nodeId],
-  );
-
   const actionMap: Record<string, (e: React.MouseEvent) => void> = {
     copyFile: (e) => { e.stopPropagation(); onCopyFile(); },
     captureFrame: toggleFrameMenu,
@@ -100,31 +80,17 @@ function VideoNodeToolbar({
     reversePrompt: (e) => { e.stopPropagation(); if (!isReversingPrompt) onReversePrompt(); },
     fullscreen: (e) => { e.stopPropagation(); onFullscreen(); },
   };
-  const hiddenDefaultButtons = getHiddenDefaultToolbarButtons(registry, edit.activeButtonKeys);
-
-  const renderActionButton = (key: string) => {
-    const pluginButton = pluginToolbar.renderButton(key);
-    if (pluginButton) return pluginButton;
-    const def = registry.find((button) => button.key === key);
-    const handler = actionMap[key];
-    const isPreset = !def;
-
-    const presetDef = !def ? resolvePresetDef(key, nodeType, userPresets) : null;
-    if (!def && !presetDef) return null;
-
-    const resolvedDef = def ?? { key, label: presetDef!.label, icon: presetDef!.icon, defaultZone: '' };
-    const clickHandler = handler ?? handlePresetClick(key);
-
+  const renderActionButton = ({ key, label, icon, isPreset, onClick }: RenderedToolbarButton) => {
     if (key === 'captureFrame') {
       return (
         <div key={key} className="multigrid-wrap" ref={frameWrapRef}>
           <AnimatedButton
             className="ftb-btn icon-only act-captureFrame"
-            data-tooltip={resolvedDef.label}
-            aria-label={resolvedDef.label}
-            onClick={clickHandler}
+            data-tooltip={label}
+            aria-label={label}
+            onClick={onClick}
           >
-            <Icon icon={resolvedDef.icon} width={14} height={14} />
+            <Icon icon={icon} width={14} height={14} />
           </AnimatedButton>
           {frameMenuOpen && (
             <div
@@ -152,7 +118,7 @@ function VideoNodeToolbar({
 
     const isReversing = key === 'reversePrompt' && isReversingPrompt;
     const isExtracting = key === 'extractAudio' && isExtractingAudio;
-    const tooltip = isExtracting ? t('正在提取音频...') : isReversing ? t('反推中...') : resolvedDef.label;
+    const tooltip = isExtracting ? t('正在提取音频...') : isReversing ? t('反推中...') : label;
     return (
       <AnimatedButton
         key={key}
@@ -160,32 +126,15 @@ function VideoNodeToolbar({
         data-tooltip={tooltip}
         aria-label={tooltip}
         disabled={isReversing || isExtracting}
-        onClick={clickHandler}
+        onClick={onClick}
       >
-        <Icon icon={isExtracting ? 'mdi:loading' : resolvedDef.icon}
+        <Icon icon={isExtracting ? 'mdi:loading' : icon}
           className={isExtracting ? 'motion-safe:animate-spin' : undefined} width={14} height={14} />
       </AnimatedButton>
     );
   };
 
-  if (edit.isEditing) {
-    return <ToolbarEditor edit={edit} nodeType={nodeType} />;
-  }
-
-  return (
-    <>
-      <div className="node-floating-toolbar img-toolbar nodrag" {...edit.longPressHandlers}>
-        <div className="img-toolbar-main nodrag">
-          <ToolbarZones
-            zones={edit.layout.zones}
-            hiddenButtons={hiddenDefaultButtons}
-            renderButton={renderActionButton}
-          />
-        </div>
-      </div>
-      {pluginToolbar.dialog}
-    </>
-  );
+  return <NodeToolbarLayout nodeId={nodeId} nodeType="ai-video" actions={actionMap} renderButton={renderActionButton} />;
 }
 
 export default memo(VideoNodeToolbar);

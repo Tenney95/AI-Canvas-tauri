@@ -4,14 +4,10 @@
 import { useT } from '../../../i18n';
 import { memo, useCallback } from 'react';
 import { Icon } from '@iconify/react';
-import type { NodeType, BaseNodeData } from '../../../types';
+import type { BaseNodeData } from '../../../types';
 import AnimatedButton from '../../shared/AnimatedButton';
-import { useToolbarEdit } from '../../../hooks/useToolbarEdit';
-import ToolbarEditor from './toolbar/ToolbarEditor';
-import ToolbarZones from './toolbar/ToolbarZones';
-import { useNodePluginToolbar } from './toolbar/NodePluginToolbarButtons';
-import { getHiddenDefaultToolbarButtons } from './toolbar/toolbarRegistry';
-import { resolvePresetAction, resolvePresetDef, createPresetNode } from './toolbar/presetAction';
+import NodeToolbarLayout, { type RenderedToolbarButton } from './toolbar/NodeToolbarLayout';
+import { resolvePresetAction, createPresetNode } from './toolbar/presetAction';
 import { executeGenerationWithImagePromptChoice as executeGeneration } from '../../../services/imagePromptOverflowService';
 import { useAppStore } from '../../../store/useAppStore';
 import type { Node } from '@xyflow/react';
@@ -28,21 +24,16 @@ interface PanoramaNodeToolbarProps {
 function PanoramaNodeToolbar({ nodeId, onUpload, onToggleMode, previewMode, onScreenshot, onFullscreen }: PanoramaNodeToolbarProps) {
   const t = useT();
   const nodeType = 'ai-panorama';
-  const edit = useToolbarEdit({ nodeType });
-  const registry = edit.registry;
-  const pluginToolbar = useNodePluginToolbar({ nodeId });
-  const userPresets = useAppStore((s) => s.userPresets);
   const addNodeWithEdge = useAppStore((s) => s.addNodeWithEdge);
 
   const handlePresetClick = useCallback(
-    (key: string) => (e: React.MouseEvent) => {
-      e.stopPropagation();
+    (key: string) => {
       // 实时从 store 读取，避免闭包过期导致对话框内容/ @引用丢失
       const liveNode = useAppStore.getState().nodes.find((n) => n.id === nodeId) as Node<BaseNodeData> | undefined;
       if (!liveNode) return;
       const livePrompt = (liveNode.data?.prompt as string) ?? '';
       const livePresets = useAppStore.getState().userPresets;
-      const resolved = resolvePresetAction(key, nodeType as NodeType, livePrompt, livePresets);
+      const resolved = resolvePresetAction(key, nodeType, livePrompt, livePresets);
       if (!resolved) return;
       const { node: newNode, edge } = createPresetNode(liveNode, resolved);
       addNodeWithEdge(newNode, edge);
@@ -57,26 +48,13 @@ function PanoramaNodeToolbar({ nodeId, onUpload, onToggleMode, previewMode, onSc
     screenshot: (e) => { e.stopPropagation(); onScreenshot?.(); },
     fullscreen: (e) => { e.stopPropagation(); onFullscreen?.(); },
   };
-  const hiddenDefaultButtons = getHiddenDefaultToolbarButtons(registry, edit.activeButtonKeys);
 
-  const renderActionButton = (key: string) => {
-    const pluginButton = pluginToolbar.renderButton(key);
-    if (pluginButton) return pluginButton;
-    const def = registry.find((button) => button.key === key);
-    const handler = actionMap[key];
-    const isPreset = !def;
-
-    const presetDef = !def ? resolvePresetDef(key, nodeType as NodeType, userPresets) : null;
-    if (!def && !presetDef) return null;
-
-    const resolvedDef = def ?? { key, label: presetDef!.label, icon: presetDef!.icon, defaultZone: '' };
-    const clickHandler = handler ?? handlePresetClick(key);
-
+  const renderActionButton = ({ key, label, icon, isPreset, onClick }: RenderedToolbarButton) => {
     if (key === 'toggleMode') {
       return (
         <AnimatedButton key={key} className="ftb-btn icon-only act-mode"
           data-tooltip={t(previewMode === '360' ? '切换到图片视图' : '切换到360全景')}
-          aria-label={t('切换视图模式')} onClick={clickHandler}>
+          aria-label={t('切换视图模式')} onClick={onClick}>
           {previewMode === '360'
             ? <Icon icon="mdi:image-outline" width={14} height={14} />
             : <Icon icon="mdi:rotate-3d" width={14} height={14} />}
@@ -86,30 +64,20 @@ function PanoramaNodeToolbar({ nodeId, onUpload, onToggleMode, previewMode, onSc
 
     return (
       <AnimatedButton key={key} className={`ftb-btn icon-only${isPreset ? ' act-preset' : ''}`}
-        data-tooltip={resolvedDef.label} aria-label={resolvedDef.label} onClick={clickHandler}>
-        <Icon icon={resolvedDef.icon} width={14} height={14} />
+        data-tooltip={label} aria-label={label} onClick={onClick}>
+        <Icon icon={icon} width={14} height={14} />
       </AnimatedButton>
     );
   };
 
-  if (edit.isEditing) {
-    return <ToolbarEditor edit={edit} nodeType={nodeType} />;
-  }
-
   return (
-    <>
-      <div className="node-floating-toolbar pano-toolbar nodrag" {...edit.longPressHandlers}>
-        <div className="pano-toolbar-main nodrag">
-          <ToolbarZones
-            zones={edit.layout.zones}
-            hiddenButtons={hiddenDefaultButtons}
-            renderButton={renderActionButton}
-            dividerClassName="ftb-divider pano-toolbar-divider"
-          />
-        </div>
-      </div>
-      {pluginToolbar.dialog}
-    </>
+    <NodeToolbarLayout
+      nodeId={nodeId}
+      nodeType={nodeType}
+      actions={actionMap}
+      renderButton={renderActionButton}
+      onPresetClick={handlePresetClick}
+    />
   );
 }
 

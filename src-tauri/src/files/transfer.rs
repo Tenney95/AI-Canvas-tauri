@@ -38,6 +38,19 @@ struct FileTransferProgress {
     total_bytes: Option<u64>,
 }
 
+fn emit_transfer_progress(
+    app: &AppHandle,
+    task_id: &str,
+    transferred_bytes: u64,
+    total_bytes: Option<u64>,
+) {
+    let _ = app.emit(PROGRESS_EVENT, FileTransferProgress {
+        task_id: task_id.to_owned(),
+        transferred_bytes,
+        total_bytes,
+    });
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileTransferResult {
@@ -283,23 +296,12 @@ where
                     return Err(Failure::terminal("文件传输已取消"));
                 }
                 let mut reader = crate::github_fallback::get(source)?;
-                let metadata = DownloadMetadata {
-                    content_length: reader.response.content_length(),
-                    content_type: reader.response.headers().get(reqwest::header::CONTENT_TYPE)
-                        .and_then(|value| value.to_str().ok()).and_then(|value| value.split(';').next()).map(str::trim).map(str::to_string),
-                };
-                if let (Some(size), Some(limit)) = (metadata.content_length, max_bytes) {
-                    validate_transfer_size(size, None, Some(limit)).map_err(Failure::terminal)?;
-                }
-                let progress = |transferred_bytes| { let _ = app.emit(PROGRESS_EVENT, FileTransferProgress {
-                    task_id: task_id.to_owned(), transferred_bytes, total_bytes: metadata.content_length,
-                }); };
-                progress(0);
-                let result = stream_to_file(task_id, &mut reader, destination, metadata.content_length,
-                    metadata.content_length.or(max_bytes), max_bytes, || is_cancelled(task_id), progress,
-                    |path| validate.take().expect("download validator consumed once")(path, &metadata));
-                result.map(|total_bytes| FileTransferResult { path: destination.to_string_lossy().into_owned(), total_bytes,
-                    content_type: metadata.content_type }).map_err(|message| Failure { message, retryable: reader.network_failed })
+                let metadata = download_metadata(reader.response.content_length(), reader.response.headers());
+                download_reader_to_file(
+                    task_id, &mut reader, destination, max_bytes, metadata,
+                    |path, metadata| validate.take().expect("download validator consumed once")(path, metadata),
+                    |bytes, total| emit_transfer_progress(app, task_id, bytes, total),
+                ).map_err(|message| Failure { message, retryable: reader.network_failed })
             });
         }
         let response = fetch_media_download(url, access, || is_cancelled(task_id), MEDIA_DOWNLOAD_IDLE_TIMEOUT)?;
@@ -310,16 +312,7 @@ where
             max_bytes,
             MEDIA_DOWNLOAD_IDLE_TIMEOUT,
             validate_temp,
-            |transferred_bytes, total_bytes| {
-                let _ = app.emit(
-                    PROGRESS_EVENT,
-                    FileTransferProgress {
-                        task_id: task_id.to_string(),
-                        transferred_bytes,
-                        total_bytes,
-                    },
-                );
-            },
+            |bytes, total| emit_transfer_progress(app, task_id, bytes, total),
         )
     })();
     clear_cancelled(task_id);
@@ -584,13 +577,7 @@ where
         return Err(DownloadFailure::terminal("文件传输已取消"));
     }
     model_download_status(response.status())?;
-    let metadata = DownloadMetadata {
-        content_length: response.content_length(),
-        content_type: response.headers().get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.split(';').next())
-            .map(str::trim).map(str::to_string),
-    };
+    let metadata = download_metadata(response.content_length(), response.headers());
     if let (Some(size), Some(limit)) = (metadata.content_length, max_bytes) {
         if size > limit {
             return Err(DownloadFailure::terminal("模型文件超过允许的体积上限"));
@@ -598,22 +585,12 @@ where
     }
     let mut reader = ModelResponseReader { response, network_failed: false };
     let mut validation_failed = false;
-    let _ = app.emit(PROGRESS_EVENT, FileTransferProgress {
-        task_id: task_id.to_owned(), transferred_bytes: 0, total_bytes: metadata.content_length,
-    });
-    let result = stream_to_file(
-        task_id, &mut reader, destination, metadata.content_length,
-        metadata.content_length.or(max_bytes), max_bytes,
-        || is_cancelled(task_id),
-        |transferred_bytes| { let _ = app.emit(PROGRESS_EVENT, FileTransferProgress {
-            task_id: task_id.to_owned(), transferred_bytes, total_bytes: metadata.content_length,
-        }); },
-        |path| validate_temp(path, &metadata).inspect_err(|_| validation_failed = true),
+    let result = download_reader_to_file(
+        task_id, &mut reader, destination, max_bytes, metadata,
+        |path, metadata| validate_temp(path, metadata).inspect_err(|_| validation_failed = true),
+        |bytes, total| emit_transfer_progress(app, task_id, bytes, total),
     );
-    result.map(|total_bytes| FileTransferResult {
-        path: destination.to_string_lossy().into_owned(), total_bytes,
-        content_type: metadata.content_type,
-    }).map_err(|_| model_transfer_failure(reader.network_failed, cancelled().unwrap_or(true), validation_failed))
+    result.map_err(|_| model_transfer_failure(reader.network_failed, cancelled().unwrap_or(true), validation_failed))
 }
 
 /// 复用流式落盘边界，允许固定下载入口保留各自的 HTTP 超时和进度协议。
@@ -623,14 +600,14 @@ pub(crate) fn download_response_to_file<V, P>(
     destination: &Path,
     max_bytes: Option<u64>,
     validate_temp: V,
-    mut on_progress: P,
+    on_progress: P,
 ) -> Result<FileTransferResult, String>
 where
     V: FnOnce(&Path, &DownloadMetadata) -> Result<(), String>,
     P: FnMut(u64, Option<u64>),
 {
     let metadata = download_response_metadata(response.status(), response.content_length(), response.headers())?;
-    download_reader_to_file(task_id, &mut response, destination, max_bytes, metadata, validate_temp, &mut on_progress)
+    download_reader_to_file(task_id, &mut response, destination, max_bytes, metadata, validate_temp, on_progress)
 }
 
 fn download_media_response_to_file<V, P>(
@@ -640,7 +617,7 @@ fn download_media_response_to_file<V, P>(
     max_bytes: Option<u64>,
     idle_timeout: Duration,
     validate_temp: V,
-    mut on_progress: P,
+    on_progress: P,
 ) -> Result<FileTransferResult, String>
 where
     V: FnOnce(&Path, &DownloadMetadata) -> Result<(), String>,
@@ -650,7 +627,7 @@ where
     let mut reader = MediaDownloadReader {
         response, pending: Cursor::new(Vec::new()), idle_timeout, cancelled: || is_cancelled(task_id),
     };
-    download_reader_to_file(task_id, &mut reader, destination, max_bytes, metadata, validate_temp, &mut on_progress)
+    download_reader_to_file(task_id, &mut reader, destination, max_bytes, metadata, validate_temp, on_progress)
 }
 
 fn download_response_metadata(
@@ -665,7 +642,14 @@ fn download_response_metadata(
     if status == reqwest::StatusCode::PARTIAL_CONTENT {
         return Err("下载返回不完整的分段内容".into());
     }
-    Ok(DownloadMetadata {
+    Ok(download_metadata(content_length, headers))
+}
+
+fn download_metadata(
+    content_length: Option<u64>,
+    headers: &reqwest::header::HeaderMap,
+) -> DownloadMetadata {
+    DownloadMetadata {
         content_length,
         content_type: headers
             .get(reqwest::header::CONTENT_TYPE)
@@ -673,7 +657,7 @@ fn download_response_metadata(
             .and_then(|value| value.split(';').next())
             .map(str::trim)
             .map(str::to_string),
-    })
+    }
 }
 
 fn download_reader_to_file<R, V, P>(
@@ -683,7 +667,7 @@ fn download_reader_to_file<R, V, P>(
     max_bytes: Option<u64>,
     metadata: DownloadMetadata,
     validate_temp: V,
-    on_progress: &mut P,
+    mut on_progress: P,
 ) -> Result<FileTransferResult, String>
 where
     R: Read,
@@ -773,16 +757,7 @@ pub async fn copy_file_streamed(
             Some(total_bytes),
             None,
             || is_cancelled(&task_id_for_worker),
-            |transferred_bytes| {
-                let _ = app.emit(
-                    PROGRESS_EVENT,
-                    FileTransferProgress {
-                        task_id: task_id_for_worker.clone(),
-                        transferred_bytes,
-                        total_bytes: Some(total_bytes),
-                    },
-                );
-            },
+            |bytes| emit_transfer_progress(&app, &task_id_for_worker, bytes, Some(total_bytes)),
             |_| Ok(()),
         )?;
         Ok(FileTransferResult {
@@ -1065,6 +1040,16 @@ fn folder_copy_destination(source: &Path, parent: &Path) -> Result<PathBuf, Stri
     Err("同名文件夹过多，请更换目标目录".into())
 }
 
+fn validate_asset_transfer_id(task_id: &str) -> Result<(), String> {
+    if task_id.is_empty()
+        || task_id.len() > 128
+        || !task_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return Err("传输标识无效".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn copy_asset_folder(
     app: AppHandle,
@@ -1077,14 +1062,7 @@ pub async fn copy_asset_folder(
     if webview.label() != "main" {
         return Err("文件夹粘贴仅允许主窗口调用".into());
     }
-    if task_id.is_empty()
-        || task_id.len() > 128
-        || !task_id
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
-    {
-        return Err("传输标识无效".into());
-    }
+    validate_asset_transfer_id(&task_id)?;
     let source = crate::path_policy::authorize_existing_plain_directory(&app, &source_path)?;
     let parent =
         crate::path_policy::authorize_existing_plain_directory(&app, &destination_directory)?;
@@ -1151,28 +1129,12 @@ pub async fn copy_asset_folder(
                     Some(*expected),
                     None,
                     || is_cancelled(&worker_id),
-                    |current| {
-                        let _ = app.emit(
-                            PROGRESS_EVENT,
-                            FileTransferProgress {
-                                task_id: worker_id.clone(),
-                                transferred_bytes: completed_bytes + current,
-                                total_bytes: Some(plan.bytes),
-                            },
-                        );
-                    },
+                    |current| emit_transfer_progress(&app, &worker_id, completed_bytes + current, Some(plan.bytes)),
                     |_| Ok(()),
                 )?;
                 completed_bytes += expected;
             }
-            let _ = app.emit(
-                PROGRESS_EVENT,
-                FileTransferProgress {
-                    task_id: worker_id.clone(),
-                    transferred_bytes: plan.bytes,
-                    total_bytes: Some(plan.bytes),
-                },
-            );
+            emit_transfer_progress(&app, &worker_id, plan.bytes, Some(plan.bytes));
             Ok(FileTransferResult {
                 path: destination.to_string_lossy().into_owned(),
                 total_bytes: plan.bytes,
@@ -1294,14 +1256,7 @@ pub async fn copy_asset_file_to_folder(
     if webview.label() != "main" {
         return Err("文件拖放仅允许主窗口调用".into());
     }
-    if task_id.is_empty()
-        || task_id.len() > 128
-        || !task_id
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
-    {
-        return Err("传输标识无效".into());
-    }
+    validate_asset_transfer_id(&task_id)?;
     let (directory, move_plan) = match destination_directory {
         AssetCopyDestination::Folder(directory) => (directory, None),
         AssetCopyDestination::Move { directory, plan } => (directory, Some(plan)),
@@ -1361,16 +1316,7 @@ pub async fn copy_asset_file_to_folder(
             Some(bytes),
             Some(bytes),
             || is_cancelled(&worker_id),
-            |current| {
-                let _ = app.emit(
-                    PROGRESS_EVENT,
-                    FileTransferProgress {
-                        task_id: worker_id.clone(),
-                        transferred_bytes: current,
-                        total_bytes: Some(bytes),
-                    },
-                );
-            },
+            |current| emit_transfer_progress(&app, &worker_id, current, Some(bytes)),
             |temporary| {
                 crate::path_policy::reauthorize_existing_plain_directory(&app, &parent)?;
                 let current_source =

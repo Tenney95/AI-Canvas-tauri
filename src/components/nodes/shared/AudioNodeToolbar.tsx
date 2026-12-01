@@ -2,16 +2,10 @@
  * AudioNodeToolbar 音频节点浮动工具栏 + 编辑态支持
  */
 import { useT } from '../../../i18n';
-import { memo, useCallback } from 'react';
+import { memo } from 'react';
 import { Icon } from '@iconify/react';
 import AnimatedButton from '../../shared/AnimatedButton';
-import { useToolbarEdit } from '../../../hooks/useToolbarEdit';
-import ToolbarEditor from './toolbar/ToolbarEditor';
-import ToolbarZones from './toolbar/ToolbarZones';
-import { useNodePluginToolbar } from './toolbar/NodePluginToolbarButtons';
-import { getHiddenDefaultToolbarButtons } from './toolbar/toolbarRegistry';
-import { executeToolbarPreset, resolvePresetDef } from './toolbar/presetAction';
-import { useAppStore } from '../../../store/useAppStore';
+import NodeToolbarLayout, { type RenderedToolbarButton } from './toolbar/NodeToolbarLayout';
 
 interface AudioNodeToolbarProps {
   nodeId: string;
@@ -44,20 +38,6 @@ function AudioNodeToolbar({
   onCopyFile,
 }: AudioNodeToolbarProps) {
   const t = useT();
-  const nodeType = 'ai-audio';
-  const edit = useToolbarEdit({ nodeType });
-  const registry = edit.registry;
-  const pluginToolbar = useNodePluginToolbar({ nodeId });
-  const userPresets = useAppStore((s) => s.userPresets);
-
-  const handlePresetClick = useCallback(
-    (key: string) => (e: React.MouseEvent) => {
-      e.stopPropagation();
-      executeToolbarPreset(key, nodeType, nodeId);
-    },
-    [nodeId],
-  );
-
   const actionMap: Record<string, (e: React.MouseEvent) => void> = {
     togglePlay: (e) => { e.stopPropagation(); onTogglePlay(e); },
     transcribe: (e) => { e.stopPropagation(); onTranscribe(); },
@@ -83,26 +63,12 @@ function AudioNodeToolbar({
       />
     </AnimatedButton>
   );
-  const hiddenDefaultButtons = getHiddenDefaultToolbarButtons(registry, edit.activeButtonKeys);
-
-  const renderActionButton = (key: string) => {
-    const pluginButton = pluginToolbar.renderButton(key);
-    if (pluginButton) return pluginButton;
-    const def = registry.find((button) => button.key === key);
-    const handler = actionMap[key];
-    const isPreset = !def;
-
-    const presetDef = !def ? resolvePresetDef(key, nodeType, userPresets) : null;
-    if (!def && !presetDef) return null;
-
-    const resolvedDef = def ?? { key, label: presetDef!.label, icon: presetDef!.icon, defaultZone: '' };
-    const clickHandler = handler ?? handlePresetClick(key);
-
+  const renderActionButton = ({ key, label, icon, isPreset, onClick }: RenderedToolbarButton) => {
     if (key === 'togglePlay') {
       return (
         <AnimatedButton key={key} className="ftb-btn icon-only act-toggle-play"
           data-tooltip={t(isPlaying ? '暂停' : '播放')} aria-label={t(isPlaying ? '暂停' : '播放')}
-          onClick={clickHandler}>
+          onClick={onClick}>
           <Icon icon={isPlaying ? 'mdi:pause' : 'mdi:play'} width={14} height={14} />
         </AnimatedButton>
       );
@@ -113,15 +79,15 @@ function AudioNodeToolbar({
     if (key === 'speechToText') {
       const tooltip = isAsrRunning
         ? t('正在识别语音{progress}', { progress: asrProgress > 0 ? ` ${asrProgress}%` : '...' })
-        : resolvedDef.label;
+        : label;
       return (
         <AnimatedButton key={key} className="ftb-btn icon-only"
           data-tooltip={tooltip}
           aria-label={tooltip}
           disabled={isAsrRunning}
-          onClick={clickHandler}>
+          onClick={onClick}>
           <Icon
-            icon={isAsrRunning ? 'mdi:loading' : resolvedDef.icon}
+            icon={isAsrRunning ? 'mdi:loading' : icon}
             className={isAsrRunning ? 'animate-spin' : undefined}
             width={14}
             height={14}
@@ -132,35 +98,15 @@ function AudioNodeToolbar({
 
     return (
       <AnimatedButton key={key} type="button" className={`ftb-btn icon-only${isPreset ? ' act-preset' : ''}`}
-        data-tooltip={resolvedDef.label} aria-label={resolvedDef.label}
-        disabled={key === 'upload' && uploadDisabled} onClick={clickHandler}>
-        <Icon icon={resolvedDef.icon} width={14} height={14} />
+        data-tooltip={label} aria-label={label}
+        disabled={key === 'upload' && uploadDisabled} onClick={onClick}>
+        <Icon icon={icon} width={14} height={14} />
       </AnimatedButton>
     );
   };
 
-  if (hasAudio && edit.isEditing) {
-    return <ToolbarEditor edit={edit} nodeType={nodeType} />;
-  }
-
-  return (
-    <>
-      <div className="node-floating-toolbar img-toolbar nodrag" {...(hasAudio ? edit.longPressHandlers : {})}>
-        <div className="img-toolbar-main nodrag">
-          {hasAudio ? (
-            <ToolbarZones
-              zones={edit.layout.zones}
-              hiddenButtons={hiddenDefaultButtons}
-              renderButton={renderActionButton}
-            />
-          ) : (
-            <div className="img-toolbar-zone nodrag">{renderActionButton('upload')}</div>
-          )}
-        </div>
-      </div>
-      {hasAudio && pluginToolbar.dialog}
-    </>
-  );
+  return <NodeToolbarLayout nodeId={nodeId} nodeType="ai-audio" uploadOnly={!hasAudio}
+    actions={actionMap} renderButton={renderActionButton} />;
 }
 
 export default memo(AudioNodeToolbar);

@@ -295,6 +295,23 @@ export function registerImageGenerationTests() {
         completeMediaNodeTask, pauseMediaTask, pauseComfyNodeDelivery, pendingTasks, dialog: AINodeDialog };
     }
 
+    it('弹窗渲染后节点变成文本时，提交使用当前的节点类型和提示词', async () => {
+      const { panel, store, generateImage } = await setupImageQualityDialog();
+      const submit = panel().props.onSubmit as () => Promise<void>;
+      const { generateText } = await import('../../../src/services/aiService');
+      vi.mocked(generateText).mockResolvedValue('文本结果');
+      const node = store.nodes[0];
+      store.setNodes([{ ...node, type: 'ai-text', data: { ...node.data, type: 'ai-text', prompt: '新的文本提示词' } }]);
+
+      await submit();
+
+      expect(generateText).toHaveBeenCalledWith(expect.objectContaining({ prompt: '新的文本提示词' }));
+      expect(generateImage).not.toHaveBeenCalled();
+      expect(store.recordOutputHistory).toHaveBeenCalledWith(node.id, expect.objectContaining({
+        nodeType: 'ai-text', output: '文本结果',
+      }));
+    });
+
     it('固定四候选即使选择一次作业也委托完整图片交付入口，不走本地首图保存分支', async () => {
       const executeGeneration = vi.fn().mockResolvedValue({ success: true });
       vi.doMock('../../../src/services/generationService', () => ({ executeGeneration,
