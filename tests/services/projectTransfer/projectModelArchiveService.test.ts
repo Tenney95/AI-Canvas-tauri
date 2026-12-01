@@ -15,6 +15,7 @@ import { assertSelectedOutputHistoryFiles } from '../../../src/services/projectT
 import { createProjectExchangeRevisionV2 } from '../../../src/services/projectTransfer/projectExchangeV2Format';
 import { buildProjectMergePlanV2, resolveProjectMergeV2 } from '../../../src/services/projectTransfer/projectMergeV2Service';
 import { readProjectArchiveContents } from '../../../src/services/projectTransfer/projectImportService';
+import { materializeNativeArchiveAssetMetadata } from '../../../src/services/projectTransfer/nativeArchiveAssetMetadata';
 
 vi.mock('../../../src/services/projectTransfer/projectImportService', () => ({ readProjectArchiveContents: vi.fn() }));
 vi.mock('../../../src/services/projectTransfer/projectMergeWorkerClient', async () => {
@@ -112,6 +113,25 @@ describe('项目归档投影', () => {
     expect(() => check('incoming')).not.toThrow();
     expect(() => assertSelectedOutputHistoryFiles(source, [output], files, snapshot.media.map((media) => ({ ...media, bytes: media.bytes + 1 })))).toThrow('same.png');
     expect(() => assertSelectedOutputHistoryFiles(source, [], readProjectArchiveV4Files(local), local.media)).not.toThrow();
+  });
+
+  it('同名素材按根还原元数据，已有本机文件和已变更的版本各自保留', async () => {
+    const source = await archive();
+    const { capture, exchange } = await seedNativeArchive(source, 'metadata');
+    const shared = exchange.fileBindings.find((file) => file.id === 'F1')!;
+    const canvas = exchange.fileBindings.find((file) => file.id === 'F2')!;
+    const metadata = { version: 1 as const, records: [shared, canvas].map((file) => ({
+      fileId: file.id, tags: { tags: [file.id], updatedAt: 1 },
+    })) };
+    const input = { aggregate: capture.aggregate, editors: [], bindings: exchange.fileBindings, identities: exchange.identities,
+      source: source.snapshot, selected: source.snapshot, metadata };
+    const local = { assetId: 'local', ownerId: capture.aggregate.project.id, rootRef: capture.aggregate.project.storageRootRef,
+      path: shared.localRelativePath, bytes: 3, sha256: hash, tags: { assetId: 'local', tags: ['本机标签'], updatedAt: 2 } };
+    const restored = materializeNativeArchiveAssetMetadata({ ...input, local: [local] });
+    expect(restored).toHaveLength(1);
+    expect(restored[0]).toMatchObject({ relativePath: canvas.localRelativePath, primary: false, tags: { tags: ['F2'] } });
+    const selected = { ...source.snapshot, media: source.snapshot.media.map((item) => ({ ...item, sha256: 'b'.repeat(64) })) };
+    expect(materializeNativeArchiveAssetMetadata({ ...input, selected })).toEqual([]);
   });
 
   it('filePath-only 的 macOS Unicode 路径只按本轮原生同根别名映射，不改写源记录', async () => {

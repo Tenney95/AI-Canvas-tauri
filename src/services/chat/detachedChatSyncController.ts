@@ -115,6 +115,7 @@ interface DetachedSnapshotSource {
   conversations: ChatConversation[];
   activeConversationId: string | null;
   messages: ChatMessage[];
+  chatHistoryPage: AppState['chatHistoryPage'];
   agentTasks: AgentTask[];
   currentProjectId: string | null;
   projectLoadStatus: AppState['projectLoadStatus'];

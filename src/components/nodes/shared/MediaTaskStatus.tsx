@@ -2,6 +2,8 @@
  * MediaTaskStatus — 提供媒体任务状态界面与交互。
  */
 import { memo, useEffect, useState, type ReactNode } from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import { getCanvasNodeById } from '../../../utils/canvasRenderProjection';
 import { RotateCw } from 'lucide-react';
 import { useAppStore } from '../../../store/useAppStore';
 import { discardMediaTask, getNativeMediaNodeRecovery, getPendingTasksForProject, hasMuseQueryIdentity, listNativeMediaNodeImages,
@@ -16,10 +18,11 @@ import Select from '../../shared/Select';
 function MediaTaskStatus({ nodeId, overlay = false, children }: { nodeId: string; overlay?: boolean; children?: ReactNode }) {
   const t = useT();
   const projectId = useAppStore((state) => state.currentProjectId);
-  const taskState = useAppStore((state) => state.nodes.find((node) => node.id === nodeId)?.data.mediaTaskState);
-  const videoPaused = useAppStore((state) => state.nodes.find((node) => node.id === nodeId)?.data.videoTaskState === 'paused');
-  const loading = useAppStore((state) => state.nodes.find((node) => node.id === nodeId)?.data.status === 'loading');
-  const nodeType = useAppStore((state) => state.nodes.find((node) => node.id === nodeId)?.data.type);
+  const { taskState, videoPaused, loading, nodeType } = useAppStore(useShallow((state) => {
+    const data = getCanvasNodeById(state.nodes, nodeId)?.data;
+    return { taskState: data?.mediaTaskState, videoPaused: data?.videoTaskState === 'paused',
+      loading: data?.status === 'loading', nodeType: data?.type };
+  }));
   const nativeOperationId = useAppStore((state) => getNativeMediaNodeRecovery(nodeId, state));
   const showToast = useAppStore((state) => state.showToast);
   const [busy, setBusy] = useState(false);

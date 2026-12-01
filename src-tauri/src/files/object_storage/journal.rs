@@ -2,7 +2,7 @@
 use super::{protocol::{self, Context, DownloadedMedia, Revision}, validate_id, StorageError};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs::{self, File, OpenOptions}, io::{Read, Write}, path::{Component, Path, PathBuf}};
+use std::{collections::{BTreeMap, HashMap}, fs::{self, File, OpenOptions}, io::{Read, Write}, path::{Component, Path, PathBuf}};
 use tauri::{AppHandle, Manager};
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -84,12 +84,14 @@ impl Record {
             || protocol::digest(&protocol::encode(&self.revision)?) != self.revision_digest || !safe_relative(Path::new(&self.root.relative)) || !protocol::valid_digest(&self.root.fingerprint)
             || self.uploads.len() > self.revision.media.len() || self.downloaded.len() > self.revision.media.len()
             || self.base_e_tag.as_ref().is_some_and(|etag| etag.is_empty() || etag.len() > 1024 || etag.chars().any(char::is_control)) { return Err(protocol::invalid()); }
+        if self.uploads.is_empty() && self.downloaded.is_empty() { return Ok(()); }
+        let media_by_id: HashMap<_, _> = self.revision.media.iter().map(|media| (media.id.as_str(), media)).collect();
         for (id, upload) in &self.uploads {
-            if !self.revision.media.iter().any(|media| &media.id == id) || upload.id.is_empty() || upload.id.len() > 4096 || upload.parts.len() > 10_000
+            if !media_by_id.contains_key(id.as_str()) || upload.id.is_empty() || upload.id.len() > 4096 || upload.parts.len() > 10_000
                 || upload.parts.iter().any(|part| part.is_empty() || part.len() > 4096) { return Err(protocol::invalid()); }
         }
         for item in &self.downloaded {
-            let media = self.revision.media.iter().find(|media| media.id == item.media_id).ok_or_else(protocol::invalid)?;
+            let media = media_by_id.get(item.media_id.as_str()).ok_or_else(protocol::invalid)?;
             if item.relative_path != media_destination(&self.revision, media) || item.sha256 != media.sha256 || item.bytes != media.bytes { return Err(protocol::invalid()); }
         } Ok(())
     }
@@ -207,14 +209,38 @@ mod tests {
         for path in ["../other", "/private", "C:/private", "a\\b", ""] { assert!(!safe_relative(Path::new(path))); }
         assert!(safe_relative(Path::new("project-name/files")));
     }
-    #[test]
-    fn download_operation_is_independent_from_the_publishers_operation() {
+    fn download_record() -> Record {
         let revision: Revision = serde_json::from_value(serde_json::json!({"format":"ai-canvas-shared-asset","version":1,"libraryId":"l","sharedProjectId":"p","sharedAssetId":"a","revisionId":"r","operationId":"publisher","createdAt":1,
             "payload":{"kind":"file","name":"a.png","displayRelativePath":"a.png","mediaId":"m","tags":[]},"media":[{"id":"m","kind":"image","extension":"png","sha256":"a".repeat(64),"bytes":1}]})).unwrap();
-        let mut record = Record { operation_id:"downloader".into(), context:Context { task_id:"task".into(), owner_id:"owner".into(), connection_id:"connection".into(), connection_revision:"1".into(), library_id:"l".into(), shared_project_id:"p".into(), generation:"legacy".into() }, owner_revision:1,
+        Record { operation_id:"downloader".into(), context:Context { task_id:"task".into(), owner_id:"owner".into(), connection_id:"connection".into(), connection_revision:"1".into(), library_id:"l".into(), shared_project_id:"p".into(), generation:"legacy".into() }, owner_revision:1,
             root:Root { anchor:"app".into(), relative:"project".into(), fingerprint:"a".repeat(64) }, direction:"download".into(), revision_digest:protocol::digest(&protocol::encode(&revision).unwrap()), revision,
-            base_e_tag:None, phase:"downloading".into(), uploads:Default::default(), downloaded:Vec::new(), cleanup_pending:false, untracked_upload:false, remote_mutation_attempted:false, apply_issued:false, conflict_released:false };
+            base_e_tag:None, phase:"downloading".into(), uploads:Default::default(), downloaded:Vec::new(), cleanup_pending:false, untracked_upload:false, remote_mutation_attempted:false, apply_issued:false, conflict_released:false }
+    }
+    #[test]
+    fn download_operation_is_independent_from_the_publishers_operation() {
+        let mut record = download_record();
         assert!(record.validate().is_ok());
         record.direction = "upload".into(); record.phase = "prepared".into(); assert!(record.validate().is_err());
+    }
+    #[test]
+    fn journal_items_must_reference_media_in_the_revision() {
+        let mut record = download_record();
+        let media = &record.revision.media[0];
+        record.downloaded.push(DownloadedMedia { media_id: media.id.clone(), relative_path: media_destination(&record.revision, media),
+            bytes: media.bytes, sha256: media.sha256.clone() });
+        assert!(record.validate().is_ok());
+        record.downloaded[0].media_id = "other".into();
+        assert!(record.validate().is_err());
+
+        record.downloaded.clear();
+        record.operation_id = record.revision.operation_id.clone();
+        record.direction = "upload".into();
+        record.phase = "uploading".into();
+        let upload = Upload { id: "multipart".into(), parts: vec![] };
+        record.uploads.insert(media.id.clone(), upload.clone());
+        assert!(record.validate().is_ok());
+        record.uploads.clear();
+        record.uploads.insert("other".into(), upload);
+        assert!(record.validate().is_err());
     }
 }

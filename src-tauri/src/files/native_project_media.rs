@@ -83,13 +83,23 @@ fn resume_media_staging_file(file: &mut fs::File, reference: &NativeMediaReferen
     use std::io::{Seek, SeekFrom};
     let before = regular_metadata(file, reference.bytes)?;
     file.rewind().map_err(|_| ERROR)?;
-    let mut prefix = Vec::new();
-    (&mut *file).take(reference.bytes + 1).read_to_end(&mut prefix).map_err(|_| ERROR)?;
-    if prefix.len() as u64 != before.len() || regular_metadata(file, reference.bytes)?.len() != before.len()
-        || !data.starts_with(&prefix) { return Err(ERROR.into()); }
-    // Never truncate or replace recovery material: only append a verified missing suffix.
-    file.seek(SeekFrom::Start(prefix.len() as u64)).map_err(|_| ERROR)?;
-    file.write_all(&data[prefix.len()..]).and_then(|_| file.sync_all()).map_err(|_| ERROR)?;
+    let mut reader = (&mut *file).take(reference.bytes + 1);
+    let mut buffer = [0; 32 * 1024];
+    let mut suffix = data;
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => suffix = suffix.strip_prefix(&buffer[..count]).ok_or(ERROR)?,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(ERROR.into()),
+        }
+    }
+    if (data.len() - suffix.len()) as u64 != before.len() || regular_metadata(file, reference.bytes)?.len() != before.len() {
+        return Err(ERROR.into());
+    }
+    // 整段前缀都对得上才追加，原有的恢复文件不能截短或覆盖。
+    file.seek(SeekFrom::Start(before.len())).map_err(|_| ERROR)?;
+    file.write_all(suffix).and_then(|_| file.sync_all()).map_err(|_| ERROR)?;
     if regular_metadata(file, reference.bytes)?.len() != reference.bytes { return Err(ERROR.into()); }
     file.rewind().map_err(|_| ERROR.into())
 }

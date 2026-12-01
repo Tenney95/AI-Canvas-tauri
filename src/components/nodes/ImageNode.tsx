@@ -456,10 +456,9 @@ function AIImageNode({ id, data, selected }: { id: string; data: BaseNodeData; s
       return node && gridSourceFields.every((key) => node.data[key] === data[key]) ? node : undefined;
     };
     if (!sourceIn(initial.nodes)) return null;
-    let unsubscribe: (() => void) | undefined;
     const guard = registerCanvasDerivation(initial, id, {
       onCancel: () => {
-        unsubscribe?.();
+        unsubscribe();
         if (guard) pendingGrids.current.delete(guard);
         setCustomGrid((open) => open?.guard === guard ? null : open);
       },
@@ -467,7 +466,7 @@ function AIImageNode({ id, data, selected }: { id: string; data: BaseNodeData; s
     if (!guard) return null;
     pendingGrids.current.add(guard);
     // 即使原节点删掉又以同一 ID 加回来，旧读图也不能继续。
-    unsubscribe = useAppStore.subscribe((next, previous) => {
+    const unsubscribe = useAppStore.subscribe((next, previous) => {
       if (next.nodes !== previous.nodes && !sourceIn(next.nodes)) cancelCanvasDerivation(guard);
     });
     return { guard, imageUrl, sourceIn };

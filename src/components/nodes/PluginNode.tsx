@@ -35,6 +35,7 @@ function PluginNode({ id, data, selected }: { id: string; data: BaseNodeData; se
   const t = useT();
   const plugins = useAppStore((state) => state.installedPlugins);
   const config = useAppStore((state) => state.config);
+  const workflows = useAppStore((state) => state.workflows);
   const updateNodeData = useAppStore((state) => state.updateNodeData);
   const showToast = useAppStore((state) => state.showToast);
   const [busy, setBusy] = useState(false);
@@ -64,8 +65,8 @@ function PluginNode({ id, data, selected }: { id: string; data: BaseNodeData; se
     [available],
   );
   const models = useMemo(
-    () => buildPluginModelCatalog(config, categories),
-    [categories, config],
+    () => buildPluginModelCatalog(config, categories, workflows),
+    [categories, config, workflows],
   );
 
   const setValue = (fieldId: string, value: PluginJsonValue) => {

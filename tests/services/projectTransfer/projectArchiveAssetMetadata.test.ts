@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { validateArchiveAssetMetadata } from '../../../src/services/projectTransfer/projectArchiveAssetMetadata';
+import { captureArchiveAssetMetadata, validateArchiveAssetMetadata } from '../../../src/services/projectTransfer/projectArchiveAssetMetadata';
 import { buildProjectExchangeSnapshotV2, readProjectArchiveV4, serializeProjectArchiveV4 } from '../../../src/services/projectTransfer/projectArchiveV4';
 import { createProjectExchangeRevisionV2 } from '../../../src/services/projectTransfer/projectExchangeV2Format';
 import type { ProjectArchiveAssetMetadataV4, ProjectArchiveBusinessV4, ProjectArchivePayloadV4 } from '../../../src/types/projectArchiveV4';
@@ -12,6 +12,28 @@ const metadata = (): ProjectArchiveAssetMetadataV4 => ({ version: 1, records: [{
     prompt: '原图片提示词', references: [], revision: 1, updatedAt: 1 }] }] });
 
 describe('可移植素材元数据', () => {
+  it('同名路径按根区分，只有用到歧义绑定时才拒绝导出', () => {
+    const binding = { ...files[0], localRelativePath: 'a.png' };
+    const otherFile = { ...files[0], id: 'elsewhere', rootRef: 'other' };
+    const exchange = {
+      identities: [
+        { kind: 'storage-root' as const, localId: 'local', sourceId: 'root' },
+        { kind: 'storage-root' as const, localId: 'other-local', sourceId: 'other' },
+      ],
+      fileBindings: [binding, { ...otherFile, localRelativePath: 'a.png' }],
+    };
+    const source = { assetId: 'asset', ownerId: 'project', rootRef: 'local', path: 'a.png',
+      bytes: 3, sha256: 'a'.repeat(64), tags: { assetId: 'asset', tags: ['角色'], updatedAt: 1 } };
+    const unrelated = { ...binding, localRelativePath: 'unused.png' };
+    exchange.fileBindings.push(unrelated, unrelated);
+    const other = { ...source, rootRef: 'other-local', tags: { ...source.tags, tags: ['场景'] } };
+    const captured = captureArchiveAssetMetadata([source, other], exchange, [...files, otherFile]);
+    expect(captured?.records.map((row) => [row.fileId, row.tags?.tags])).toEqual([
+      ['elsewhere', ['场景']], ['file', ['角色']],
+    ]);
+    exchange.fileBindings.push(binding);
+    expect(() => captureArchiveAssetMetadata([source], exchange, files)).toThrow('映射不唯一');
+  });
   it('拒绝本机身份/路径、未知文件、重复身份和缺失参考图闭包', () => {
     expect(() => validateArchiveAssetMetadata(metadata(), files)).not.toThrow();
     expect(() => validateArchiveAssetMetadata(metadata(), [])).toThrow();

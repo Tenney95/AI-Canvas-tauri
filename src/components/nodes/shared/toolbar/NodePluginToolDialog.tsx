@@ -71,6 +71,7 @@ export default function NodePluginToolDialog({ pluginTool, nodeId, onClose }: No
   useT();
   const showToast = useAppStore((state) => state.showToast);
   const config = useAppStore((state) => state.config);
+  const workflows = useAppStore((state) => state.workflows);
   const dialog = pluginTool.tool.dialog;
   const supportsNativeWindow = dialog?.presentation === 'window' && Boolean(dialog.ui);
   const windowUnavailableReason = supportsNativeWindow ? pluginUiWindowUnavailableReason() : null;
@@ -83,9 +84,10 @@ export default function NodePluginToolDialog({ pluginTool, nodeId, onClose }: No
       ? buildPluginModelCatalog(
         config,
         collectDeclaredModelCategories(pluginTool.tool.dialog?.fields ?? []),
+        workflows,
       )
       : []),
-    [config, pluginTool],
+    [config, pluginTool, workflows],
   );
   const [values, setValues] = useState<Record<string, FormValue>>(() => initialFormValues(pluginTool));
   const [error, setError] = useState<string | null>(null);

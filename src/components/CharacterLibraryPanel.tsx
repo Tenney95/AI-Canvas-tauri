@@ -46,7 +46,7 @@ import {
   voiceClipTitle,
 } from './character/characterReferencePresentation';
 import { readAudioDuration } from './character/characterVoiceMedia';
-import { actionMediaFromCanvasNode } from './character/characterActionMedia';
+import { actionMediaFromCanvasNode, indexActionMediaNodes } from './character/characterActionMedia';
 import { useCharacterVoicePreview } from '../hooks/useCharacterVoicePreview';
 import { copyDramaAssetSelection } from '../services/dramaAssetBatchCopy';
 import { configValuesEqual } from '../services/configPatch';
@@ -332,6 +332,10 @@ export default function CharacterLibraryPanel() {
   const visibleActions = useMemo(() => actionLibraryOpen ? (selectedCharacter?.actions ?? []).filter((action) => (
     actionFilter === 'all' || action.category === actionFilter
   )) : [], [actionLibraryOpen, actionFilter, selectedCharacter?.actions]);
+  const actionCharacterId = actionLibraryOpen ? selectedCharacter?.id : undefined;
+  const actionMediaNode = useMemo(() => actionCharacterId
+    ? indexActionMediaNodes(nodes, actionCharacterId, scope) : undefined,
+  [actionCharacterId, nodes, scope]);
   const videoPreview = useResourceVideoPreview(
     JSON.stringify([open, actionLibraryOpen, scope, currentProjectId, selectedCharacter?.id, search, actionFilter, actionNodePickerTargetId]),
     [
@@ -1175,19 +1179,7 @@ export default function CharacterLibraryPanel() {
 
                           <div className="mt-3 grid grid-cols-2 gap-2">
                             {(action.media ?? []).map((media) => {
-                              const linkedNodes = nodes.filter((node) => node.data.characterLibraryLinks?.some((link) => (
-                                link.scope === scope && link.characterId === selectedCharacter.id
-                                && link.actionId === action.id && link.mediaId === media.id
-                              )));
-                              // 旧素材没有节点关联时，仅在媒体身份唯一匹配时提供显隐，避免误操作同图副本。
-                              const candidates = linkedNodes.length > 0 ? linkedNodes : nodes.filter((node) => (
-                                Boolean(media.assetId && node.data.assetId === media.assetId)
-                                || Boolean(media.filePath && node.data.filePath === media.filePath)
-                                || Boolean(media.url && (media.kind === 'video'
-                                  ? node.data.videoUrl === media.url
-                                  : node.data.imageUrl === media.url || node.data.thumbnailUrl === media.url))
-                              ));
-                              const mediaNode = candidates.length === 1 ? candidates[0] : undefined;
+                              const mediaNode = actionMediaNode?.(action.id, media);
                               const hidden = mediaNode?.data.hiddenByCharacterLibrary === true;
                               const visibilityLabel = !mediaNode
                                 ? t('没有唯一对应的画布节点')

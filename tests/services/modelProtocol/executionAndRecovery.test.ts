@@ -1017,7 +1017,7 @@ describe('reference media coverage in custom protocols', () => {
     const protocol: ModelExecutionProtocol = { version: 2, mode: 'sync',
       submit: { method: 'POST', path: '/videos', body }, response: { type: 'json', result: { urlPath: 'url' } } };
     useAppStore.setState((state) => ({ config: { ...state.config, providers: { ...state.config.providers,
-      conditional: { apiKey: 'fixture', baseUrl: 'https://gateway.example' } } } }));
+      conditional: { name: 'Conditional video', apiKey: 'fixture', baseUrl: 'https://gateway.example' } } } }));
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
     await expect(runConfiguredModelProtocol({ category: 'video', model: { id: 'conditional', modelId: 'conditional',

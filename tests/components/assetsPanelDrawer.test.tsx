@@ -163,7 +163,7 @@ vi.mock('../../src/store/store.dramaAssets', () => ({
 }));
 vi.mock('../../src/components/character/characterActionMedia', async () => {
   const actual = await vi.importActual<typeof import('../../src/components/character/characterActionMedia')>('../../src/components/character/characterActionMedia');
-  return { actionMediaFromCanvasNode: (...args: Parameters<typeof actual.actionMediaFromCanvasNode>) => {
+  return { ...actual, actionMediaFromCanvasNode: (...args: Parameters<typeof actual.actionMediaFromCanvasNode>) => {
     driver.actionMedia(...args); return actual.actionMediaFromCanvasNode(...args);
   } };
 });

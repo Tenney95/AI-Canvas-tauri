@@ -182,16 +182,20 @@ export async function batchExecuteNodes(
     preparationSkipped = invalid.size;
     executable = executable.filter((node) => !invalid.has(node.id)).map((node) => expected.get(node.id)!);
   }
-  const selections = new Map(executable.map((node) => [node.id,
-    JSON.stringify(resolveGenerationSelection(resolveGenerationNodeData(node.data)!, initial))]));
-  const isWorkflow = (node: Node<BaseNodeData>) => Boolean(resolveGenerationSelection(resolveGenerationNodeData(node.data)!, initial).workflowId);
+  const selections = new Map<string, string>();
+  const workflowNodes = new Set<Node<BaseNodeData>>();
+  for (const node of executable) {
+    const selection = resolveGenerationSelection(resolveGenerationNodeData(node.data)!, initial);
+    selections.set(node.id, JSON.stringify(selection));
+    if (selection.workflowId) workflowNodes.add(node);
+  }
   // 使用用户看到的 #编号，而非随机内部 ID。未编号节点稳定地排在最后。
-  const workflows = executable.filter(isWorkflow).sort((a, b) => (
+  const workflows = executable.filter((node) => workflowNodes.has(node)).sort((a, b) => (
     (a.data.displayId ?? Number.MAX_SAFE_INTEGER) - (b.data.displayId ?? Number.MAX_SAFE_INTEGER)
   ));
   let workflowIndex = 0;
   // 只重排工作流所占的位置，保留普通节点原顺序；环内也按此顺序执行。
-  const toRun = executable.map((node) => isWorkflow(node) ? workflows[workflowIndex++] : node);
+  const toRun = executable.map((node) => workflowNodes.has(node) ? workflows[workflowIndex++] : node);
   if (toRun.length === 0) return { ok: 0, fail: 0, skipped: preparationSkipped };
   ctx.commitToHistory();
   let cancelled = false;
@@ -223,10 +227,13 @@ export async function batchExecuteNodes(
   }
 
   // Identify which nodes have edges between them
-  const executableIds = new Set(toRun.map((node) => node.id));
+  const queuedById = new Map<string, Node<BaseNodeData>>();
+  for (const node of toRun) {
+    if (!queuedById.has(node.id)) queuedById.set(node.id, node);
+  }
   const connectedIds = new Set<string>();
   for (const e of schedulingEdges) {
-    if (executableIds.has(e.source) && executableIds.has(e.target)) {
+    if (queuedById.has(e.source) && queuedById.has(e.target)) {
       connectedIds.add(e.source);
       connectedIds.add(e.target);
     }
@@ -241,9 +248,7 @@ export async function batchExecuteNodes(
     connectedNodes.map((n) => n.id),
     schedulingEdges,
   );
-  const orderedConnected = order
-    .map((id) => connectedNodes.find((n) => n.id === id))
-    .filter(Boolean) as Node<BaseNodeData>[];
+  const orderedConnected = order.map((id) => queuedById.get(id)!);
 
   let ok = 0, fail = 0, skipped = preparationSkipped;
   try {

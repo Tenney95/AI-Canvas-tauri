@@ -30,6 +30,7 @@ vi.mock('react', async () => ({ ...await vi.importActual<typeof import('react')>
     mocks.dispose = effect();
   },
 }));
+vi.mock('zustand/react/shallow', () => ({ useShallow: <T,>(selector: T) => selector }));
 vi.mock('../../src/store/useAppStore', () => ({ useAppStore: (selector: (state: typeof mocks.state) => unknown) => selector(mocks.state) }));
 vi.mock('../../src/services/fs/core', () => ({ isTauriEnv: () => mocks.desktop }));
 vi.mock('../../src/components/shared/Select', () => ({ default: 'select-control' }));

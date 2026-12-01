@@ -294,6 +294,7 @@ pub struct ProjectArchiveAliasCheck { root_ref: String, path: String, aliases: V
 fn verify_export_aliases(checks: &[ProjectArchiveAliasCheck], roots: &HashMap<String, PathBuf>) -> Result<(), String> {
     if checks.len() > MAX_ARCHIVE_ENTRIES { return Err("项目素材清单超过上限".into()); }
     let mut count = 0usize;
+    let mut buffer = Vec::new();
     for check in checks {
         count = count.checked_add(check.aliases.len()).ok_or("项目素材清单超过上限")?;
         if count > MAX_ARCHIVE_ENTRIES || check.aliases.is_empty() { return Err("项目素材清单无效".into()); }
@@ -307,7 +308,7 @@ fn verify_export_aliases(checks: &[ProjectArchiveAliasCheck], roots: &HashMap<St
                 return Err("素材别名已变化，请重新捕获导出内容".into());
             }
         }
-        let (bytes, digest) = hash_file(&source, &mut Vec::new())?;
+        let (bytes, digest) = hash_file(&source, &mut buffer)?;
         if bytes != check.bytes || digest != check.sha256 { return Err("素材已变化，请重新捕获导出内容".into()); }
     }
     Ok(())
@@ -897,6 +898,7 @@ fn multi_root_asset_sources(assets: &[ArchiveAssetDigest], roots: &HashMap<Strin
     let total = assets.iter().try_fold(0_u64, |bytes, asset| bytes.checked_add(asset.bytes)).ok_or("素材体积无效")?;
     if assets.len() > MAX_ARCHIVE_ENTRIES || total > MAX_EXPANDED_BYTES { return Err("素材数量或体积超过限制".into()); }
     let mut result = Vec::new(); let mut seen = HashSet::new();
+    let mut buffer = Vec::new();
     for asset in assets {
         let archive = normalize_archive_path(Path::new(&asset.path))?;
         if archive.as_os_str().is_empty() || !seen.insert(to_archive_text(&archive).to_lowercase()) { return Err("归档素材路径重复".into()); }
@@ -907,7 +909,7 @@ fn multi_root_asset_sources(assets: &[ArchiveAssetDigest], roots: &HashMap<Strin
         };
         if relative.as_os_str().is_empty() { return Err("源素材路径为空".into()); }
         let source = packable_asset_file(root, &relative)?.ok_or("源素材已缺失")?;
-        let (bytes, digest) = hash_file(&source, &mut Vec::new())?;
+        let (bytes, digest) = hash_file(&source, &mut buffer)?;
         if bytes != asset.bytes || digest != asset.sha256 { return Err("素材已变化，请重新捕获导出内容".into()); }
         result.push((root.to_path_buf(), relative, archive));
     }

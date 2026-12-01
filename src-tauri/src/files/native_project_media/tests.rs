@@ -535,15 +535,27 @@ mod unix_media {
     #[test]
     fn incomplete_staging_is_reused_without_poisoning_the_final_content_filename() {
         let (root, project) = setup();
-        let (bytes, reference, name) = mask();
+        let bytes = format!("\"{}\"", "0123456789".repeat(8192)).into_bytes();
+        let sha256 = format!("{:x}", Sha256::digest(&bytes));
+        let name = format!("{sha256}.json");
+        let reference = NativeMediaReference { relative_path: format!("media/{name}"), sha256,
+            bytes: bytes.len() as u64, mime_type: "application/json".into() };
+        let prefix = &bytes[..70 * 1024 + 1];
         let directory = unix_io::Directory::open(&project, true).unwrap();
-        assert!(directory.write(&name, &reference, &bytes[..8]).is_err());
+        assert!(directory.write(&name, &reference, prefix).is_err());
         assert!(!project.join("media").join(&name).exists());
         let staging = fs::read_dir(project.join("media")).unwrap().next().unwrap().unwrap().path();
         assert!(staging.file_name().unwrap().to_str().unwrap().starts_with(".native-media-"));
-        assert_eq!(fs::read(&staging).unwrap(), bytes[..8]);
-        assert!(directory.write(&name, &reference, &bytes[..8]).is_err());
+        assert_eq!(fs::read(&staging).unwrap(), prefix);
+        assert!(directory.write(&name, &reference, prefix).is_err());
         assert_eq!(fs::read_dir(project.join("media")).unwrap().count(), 1);
+        let mut changed = prefix.to_vec();
+        *changed.last_mut().unwrap() ^= 1;
+        fs::write(&staging, &changed).unwrap();
+        assert!(directory.write(&name, &reference, &bytes).is_err());
+        assert_eq!(fs::read(&staging).unwrap(), changed);
+        assert!(!project.join("media").join(&name).exists());
+        fs::write(&staging, prefix).unwrap();
         directory.write(&name, &reference, &bytes).unwrap();
         assert_eq!(directory.read(&name, &reference).unwrap(), bytes);
         assert!(!staging.exists());

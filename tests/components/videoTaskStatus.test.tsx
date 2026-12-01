@@ -14,6 +14,7 @@ vi.mock('react', async () => ({ ...await vi.importActual<typeof import('react')>
   useState: () => mocks.hookIndex++ === 0 ? [mocks.busy, (value: boolean) => { mocks.busy = value; }] : [undefined, vi.fn()],
   useEffect: vi.fn(),
 }));
+vi.mock('zustand/react/shallow', () => ({ useShallow: <T,>(selector: T) => selector }));
 vi.mock('../../src/store/useAppStore', () => ({ useAppStore: (selector: (state: typeof mocks.state) => unknown) => selector(mocks.state) }));
 vi.mock('../../src/services/pollManager', () => ({
   getPendingTasksForProject: () => mocks.tasks, resumeMediaNodeTask: mocks.resume, discardMediaTask: vi.fn(),

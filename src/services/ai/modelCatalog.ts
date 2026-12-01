@@ -36,6 +36,18 @@ export interface MediaModelOption extends ModelOption {
   workflowId?: string;
 }
 
+function badgeModelOptions(
+  provider: string,
+  nodeType: NodeType,
+  defaultBadge: string,
+  rows: Array<[id: string, label: string, description: string, badge?: string]>,
+): ModelOption[] {
+  return rows.map(([id, label, description, badgeText = defaultBadge]) => ({
+    value: `${provider}/${id}`, provider, label, description,
+    iconType: 'badge', badgeText, nodeTypes: [nodeType],
+  }));
+}
+
 const runningHubModelOptions: ModelOption[] = RUNNINGHUB_MODEL_MANIFEST.map((model) => ({
   value: `runninghub/${model.id}`, provider: 'runninghub', label: model.label,
   description: `${model.id} · ${model.parameters.filter((field) => field.binding && field.binding !== 'prompt').map((field) => field.name).join(' / ') || '文本输入'}`,
@@ -422,134 +434,28 @@ export const defaultModelGroups: ModelGroup[] = [
     badgeText: 'V',
     models: [
       // --- 文本模型 ---
-      {
-        value: 'volcengine/doubao-seed-2-0-pro-260215',
-        provider: 'volcengine',
-        label: 'doubao-seed-2-0-pro',
-        description: '适合复杂文本生成与推理',
-        iconType: 'badge',
-        badgeText: 'DB',
-        nodeTypes: ['ai-text'],
-      },
-      {
-        value: 'volcengine/doubao-seed-2-0-lite-260428',
-        provider: 'volcengine',
-        label: 'doubao-seed-2-0-lite',
-        description: '适合高频文本任务',
-        iconType: 'badge',
-        badgeText: 'DL',
-        nodeTypes: ['ai-text'],
-      },
+      ...badgeModelOptions('volcengine', 'ai-text', 'V', [
+        ['doubao-seed-2-0-pro-260215', 'doubao-seed-2-0-pro', '适合复杂文本生成与推理', 'DB'],
+        ['doubao-seed-2-0-lite-260428', 'doubao-seed-2-0-lite', '适合高频文本任务', 'DL'],
+      ]),
       // --- 图片模型 ---
-      {
-        value: 'volcengine/doubao-seedream-5-0-pro-260628',
-        provider: 'volcengine',
-        label: 'Seedream 5.0 Pro',
-        description: '旗舰单图模型，支持文生图/多图参考，1K/1.5K/2K，最多 10 张参考图',
-        iconType: 'badge',
-        badgeText: 'V',
-        nodeTypes: ['ai-image'],
-      },
-      {
-        value: 'volcengine/doubao-seedream-5-0-flash-260915',
-        provider: 'volcengine',
-        label: 'Seedream 5.0 Flash',
-        description: '快速单图模型，支持文生图/多图参考，1K/1.5K/2K，最多 10 张参考图',
-        iconType: 'badge',
-        badgeText: 'V',
-        nodeTypes: ['ai-image'],
-      },
-      {
-        value: 'volcengine/doubao-seedream-5-0-lite-260128',
-        provider: 'volcengine',
-        label: 'Seedream 5.0 Lite',
-        description: '轻量高效生图，支持 2K/3K/4K，输入+输出 ≤15 张',
-        iconType: 'badge',
-        badgeText: 'V',
-        nodeTypes: ['ai-image'],
-      },
-      {
-        value: 'volcengine/doubao-seedream-4-5-251128',
-        provider: 'volcengine',
-        label: 'Seedream 4.5',
-        description: '性能均衡的多模式图像生成，2K/4K',
-        iconType: 'badge',
-        badgeText: 'V',
-        nodeTypes: ['ai-image'],
-      },
-      {
-        value: 'volcengine/doubao-seedream-4-0-250828',
-        provider: 'volcengine',
-        label: 'Seedream 4.0',
-        description: '经典 Seedream 生图，支持 1K/2K/4K，可选极速模式',
-        iconType: 'badge',
-        badgeText: 'V',
-        nodeTypes: ['ai-image'],
-      },
+      ...badgeModelOptions('volcengine', 'ai-image', 'V', [
+        ['doubao-seedream-5-0-pro-260628', 'Seedream 5.0 Pro', '旗舰单图模型，支持文生图/多图参考，1K/1.5K/2K，最多 10 张参考图'],
+        ['doubao-seedream-5-0-flash-260915', 'Seedream 5.0 Flash', '快速单图模型，支持文生图/多图参考，1K/1.5K/2K，最多 10 张参考图'],
+        ['doubao-seedream-5-0-lite-260128', 'Seedream 5.0 Lite', '轻量高效生图，支持 2K/3K/4K，输入+输出 ≤15 张'],
+        ['doubao-seedream-4-5-251128', 'Seedream 4.5', '性能均衡的多模式图像生成，2K/4K'],
+        ['doubao-seedream-4-0-250828', 'Seedream 4.0', '经典 Seedream 生图，支持 1K/2K/4K，可选极速模式'],
+      ]),
       // --- 视频模型 ---
-      {
-        value: 'volcengine/doubao-seedance-2-0-260128',
-        provider: 'volcengine',
-        label: 'Seedance 2.0',
-        description: '旗舰视频生成模型，支持多模态输入，4-15s',
-        iconType: 'badge',
-        badgeText: 'V',
-        nodeTypes: ['ai-video'],
-      },
-      {
-        value: 'volcengine/doubao-seedance-2-0-fast-260128',
-        provider: 'volcengine',
-        label: 'Seedance 2.0 Fast',
-        description: '快速视频生成，性能与质量平衡，4-15s',
-        iconType: 'badge',
-        badgeText: 'V',
-        nodeTypes: ['ai-video'],
-      },
-      {
-        value: 'volcengine/doubao-seedance-2-0-mini-260615',
-        provider: 'volcengine',
-        label: 'Seedance 2.0 Mini',
-        description: '轻量视频生成模型，4-15s',
-        iconType: 'badge',
-        badgeText: 'V',
-        nodeTypes: ['ai-video'],
-      },
-      {
-        value: 'volcengine/doubao-seedance-2-5-260628',
-        provider: 'volcengine',
-        label: 'Seedance 2.5',
-        description: '新一代视频生成，4-30s，多模态/编辑/延长/首尾帧，480p/720p',
-        iconType: 'badge',
-        badgeText: 'V',
-        nodeTypes: ['ai-video'],
-      },
-      {
-        value: 'volcengine/doubao-seedance-1-5-pro-251215',
-        provider: 'volcengine',
-        label: 'Seedance 1.5 Pro',
-        description: '专业视频生成，支持样片模式/离线推理，4-12s',
-        iconType: 'badge',
-        badgeText: 'V',
-        nodeTypes: ['ai-video'],
-      },
-      {
-        value: 'volcengine/doubao-seedance-1-0-pro-250528',
-        provider: 'volcengine',
-        label: 'Seedance 1.0 Pro',
-        description: '经典种子舞蹈视频生成，2-12s',
-        iconType: 'badge',
-        badgeText: 'V',
-        nodeTypes: ['ai-video'],
-      },
-      {
-        value: 'volcengine/doubao-seedance-1-0-pro-fast-251015',
-        provider: 'volcengine',
-        label: 'Seedance 1.0 Pro Fast',
-        description: '快速经典视频生成，2-12s',
-        iconType: 'badge',
-        badgeText: 'V',
-        nodeTypes: ['ai-video'],
-      },
+      ...badgeModelOptions('volcengine', 'ai-video', 'V', [
+        ['doubao-seedance-2-0-260128', 'Seedance 2.0', '旗舰视频生成模型，支持多模态输入，4-15s'],
+        ['doubao-seedance-2-0-fast-260128', 'Seedance 2.0 Fast', '快速视频生成，性能与质量平衡，4-15s'],
+        ['doubao-seedance-2-0-mini-260615', 'Seedance 2.0 Mini', '轻量视频生成模型，4-15s'],
+        ['doubao-seedance-2-5-260628', 'Seedance 2.5', '新一代视频生成，4-30s，多模态/编辑/延长/首尾帧，480p/720p'],
+        ['doubao-seedance-1-5-pro-251215', 'Seedance 1.5 Pro', '专业视频生成，支持样片模式/离线推理，4-12s'],
+        ['doubao-seedance-1-0-pro-250528', 'Seedance 1.0 Pro', '经典种子舞蹈视频生成，2-12s'],
+        ['doubao-seedance-1-0-pro-fast-251015', 'Seedance 1.0 Pro Fast', '快速经典视频生成，2-12s'],
+      ]),
     ],
   },
 
@@ -570,196 +476,32 @@ export const defaultModelGroups: ModelGroup[] = [
         iconType: 'badge', badgeText: 'GR', nodeTypes: CATEGORY_TO_NODE_TYPES[model.category],
       })),
       // --- 图片模型 ---
-      {
-        value: 'grsai/gpt-image-2',
-        provider: 'grsai',
-        label: 'GPT Image 2',
-        description: 'OpenAI 图像生成，支持文生图与图生图',
-        iconType: 'badge',
-        badgeText: 'GR',
-        nodeTypes: ['ai-image'],
-      },
-      {
-        value: 'grsai/gpt-image-2-vip',
-        provider: 'grsai',
-        label: 'GPT Image 2 VIP',
-        description: 'GPT Image 2 高优先级图像生成',
-        iconType: 'badge',
-        badgeText: 'GR',
-        nodeTypes: ['ai-image'],
-      },
-      {
-        value: 'grsai/nano-banana-pro',
-        provider: 'grsai',
-        label: 'Nano Banana Pro',
-        description: '专业增强图像生成，支持最高 4K',
-        iconType: 'badge',
-        badgeText: 'GR',
-        nodeTypes: ['ai-image'],
-      },
-      {
-        value: 'grsai/nano-banana-2',
-        provider: 'grsai',
-        label: 'Nano Banana 2',
-        description: '第二代图像生成，支持最高 4K',
-        iconType: 'badge',
-        badgeText: 'GR',
-        nodeTypes: ['ai-image'],
-      },
-      {
-        value: 'grsai/nano-banana-2-lite',
-        provider: 'grsai',
-        label: 'Nano Banana 2 Lite',
-        description: '轻量快速图像生成',
-        iconType: 'badge',
-        badgeText: 'GR',
-        nodeTypes: ['ai-image'],
-      },
-      {
-        value: 'grsai/nano-banana-pro-vt',
-        provider: 'grsai',
-        label: 'Nano Banana Pro VT',
-        description: 'Nano Banana Pro VT 图像生成',
-        iconType: 'badge',
-        badgeText: 'GR',
-        nodeTypes: ['ai-image'],
-      },
-      {
-        value: 'grsai/nano-banana-fast',
-        provider: 'grsai',
-        label: 'Nano Banana Fast',
-        description: '快速图像生成与编辑',
-        iconType: 'badge',
-        badgeText: 'GR',
-        nodeTypes: ['ai-image'],
-      },
-      {
-        value: 'grsai/nano-banana-2-cl',
-        provider: 'grsai',
-        label: 'Nano Banana 2 CL',
-        description: 'Nano Banana 2 CL 图像生成',
-        iconType: 'badge',
-        badgeText: 'GR',
-        nodeTypes: ['ai-image'],
-      },
-      {
-        value: 'grsai/nano-banana-pro-cl',
-        provider: 'grsai',
-        label: 'Nano Banana Pro CL',
-        description: 'Nano Banana Pro CL 图像生成',
-        iconType: 'badge',
-        badgeText: 'GR',
-        nodeTypes: ['ai-image'],
-      },
-      {
-        value: 'grsai/nano-banana-2-2k-cl',
-        provider: 'grsai',
-        label: 'Nano Banana 2 2K CL',
-        description: '固定 2K 图像生成',
-        iconType: 'badge',
-        badgeText: 'GR',
-        nodeTypes: ['ai-image'],
-      },
-      {
-        value: 'grsai/nano-banana-pro-4k-vip',
-        provider: 'grsai',
-        label: 'Nano Banana Pro 4K VIP',
-        description: '高优先级 4K 图像生成',
-        iconType: 'badge',
-        badgeText: 'GR',
-        nodeTypes: ['ai-image'],
-      },
-      {
-        value: 'grsai/nano-banana-pro-vip',
-        provider: 'grsai',
-        label: 'Nano Banana Pro VIP',
-        description: '高优先级专业图像生成',
-        iconType: 'badge',
-        badgeText: 'GR',
-        nodeTypes: ['ai-image'],
-      },
-      {
-        value: 'grsai/nano-banana-2-4k-cl',
-        provider: 'grsai',
-        label: 'Nano Banana 2 4K CL',
-        description: '固定 4K 图像生成',
-        iconType: 'badge',
-        badgeText: 'GR',
-        nodeTypes: ['ai-image'],
-      },
+      ...badgeModelOptions('grsai', 'ai-image', 'GR', [
+        ['gpt-image-2', 'GPT Image 2', 'OpenAI 图像生成，支持文生图与图生图'],
+        ['gpt-image-2-vip', 'GPT Image 2 VIP', 'GPT Image 2 高优先级图像生成'],
+        ['nano-banana-pro', 'Nano Banana Pro', '专业增强图像生成，支持最高 4K'],
+        ['nano-banana-2', 'Nano Banana 2', '第二代图像生成，支持最高 4K'],
+        ['nano-banana-2-lite', 'Nano Banana 2 Lite', '轻量快速图像生成'],
+        ['nano-banana-pro-vt', 'Nano Banana Pro VT', 'Nano Banana Pro VT 图像生成'],
+        ['nano-banana-fast', 'Nano Banana Fast', '快速图像生成与编辑'],
+        ['nano-banana-2-cl', 'Nano Banana 2 CL', 'Nano Banana 2 CL 图像生成'],
+        ['nano-banana-pro-cl', 'Nano Banana Pro CL', 'Nano Banana Pro CL 图像生成'],
+        ['nano-banana-2-2k-cl', 'Nano Banana 2 2K CL', '固定 2K 图像生成'],
+        ['nano-banana-pro-4k-vip', 'Nano Banana Pro 4K VIP', '高优先级 4K 图像生成'],
+        ['nano-banana-pro-vip', 'Nano Banana Pro VIP', '高优先级专业图像生成'],
+        ['nano-banana-2-4k-cl', 'Nano Banana 2 4K CL', '固定 4K 图像生成'],
+      ]),
       // --- 文本模型 ---
-      {
-        value: 'grsai/gpt-5.5',
-        provider: 'grsai',
-        label: 'GPT-5.5',
-        description: 'OpenAI 高性能文本生成与推理模型',
-        iconType: 'badge',
-        badgeText: 'GR',
-        nodeTypes: ['ai-text'],
-      },
-      {
-        value: 'grsai/gemini-3.1-flash-lite',
-        provider: 'grsai',
-        label: 'Gemini 3.1 Flash Lite',
-        description: '轻量多模态对话与推理模型',
-        iconType: 'badge',
-        badgeText: 'GR',
-        nodeTypes: ['ai-text'],
-      },
-      {
-        value: 'grsai/gemini-3.1-pro',
-        provider: 'grsai',
-        label: 'Gemini 3.1 Pro',
-        description: '专业多模态对话与推理模型',
-        iconType: 'badge',
-        badgeText: 'GR',
-        nodeTypes: ['ai-text'],
-      },
-      {
-        value: 'grsai/gemini-3.5-flash',
-        provider: 'grsai',
-        label: 'Gemini 3.5 Flash',
-        description: '快速多模态对话与推理模型',
-        iconType: 'badge',
-        badgeText: 'GR',
-        nodeTypes: ['ai-text'],
-      },
-      {
-        value: 'grsai/gemini-3-flash',
-        provider: 'grsai',
-        label: 'Gemini 3 Flash',
-        description: '快速多模态对话模型',
-        iconType: 'badge',
-        badgeText: 'GR',
-        nodeTypes: ['ai-text'],
-      },
-      {
-        value: 'grsai/gemini-3-pro',
-        provider: 'grsai',
-        label: 'Gemini 3 Pro',
-        description: '专业多模态对话与推理模型',
-        iconType: 'badge',
-        badgeText: 'GR',
-        nodeTypes: ['ai-text'],
-      },
-      {
-        value: 'grsai/gemini-2.5-flash',
-        provider: 'grsai',
-        label: 'Gemini 2.5 Flash',
-        description: '高效多模态对话模型',
-        iconType: 'badge',
-        badgeText: 'GR',
-        nodeTypes: ['ai-text'],
-      },
-      {
-        value: 'grsai/gemini-2.5-pro',
-        provider: 'grsai',
-        label: 'Gemini 2.5 Pro',
-        description: '旗舰多模态对话与推理模型',
-        iconType: 'badge',
-        badgeText: 'GR',
-        nodeTypes: ['ai-text'],
-      },
+      ...badgeModelOptions('grsai', 'ai-text', 'GR', [
+        ['gpt-5.5', 'GPT-5.5', 'OpenAI 高性能文本生成与推理模型'],
+        ['gemini-3.1-flash-lite', 'Gemini 3.1 Flash Lite', '轻量多模态对话与推理模型'],
+        ['gemini-3.1-pro', 'Gemini 3.1 Pro', '专业多模态对话与推理模型'],
+        ['gemini-3.5-flash', 'Gemini 3.5 Flash', '快速多模态对话与推理模型'],
+        ['gemini-3-flash', 'Gemini 3 Flash', '快速多模态对话模型'],
+        ['gemini-3-pro', 'Gemini 3 Pro', '专业多模态对话与推理模型'],
+        ['gemini-2.5-flash', 'Gemini 2.5 Flash', '高效多模态对话模型'],
+        ['gemini-2.5-pro', 'Gemini 2.5 Pro', '旗舰多模态对话与推理模型'],
+      ]),
     ],
   },
 
@@ -1156,6 +898,31 @@ export function getGeneralModelGroups(
   return groups;
 }
 
+export function getWorkflowMediaModelOptions(workflows: readonly WorkflowDefinition[]): MediaModelOption[] {
+  return workflows.flatMap((workflow) => {
+    const mediaKind = WORKFLOW_MEDIA_KIND[workflow.category];
+    if (!mediaKind) return [];
+    const api = workflow.adapterType === 'workflow-api';
+    const cloud = isRunningHubWorkflow(workflow) || api;
+    if (cloud && !(api ? workflow.workflowApi : workflow.runninghub)) return [];
+    const execution = workflowExecution(workflow);
+    return [{
+      value: cloud ? execution.model : `comfyui/${workflow.id}`,
+      provider: execution.provider,
+      label: workflow.name,
+      description: api ? '自定义云工作流' : cloud ? `RunningHub ${workflow.runninghub?.kind === 'app' ? 'AI 应用' : '云工作流'}` : 'ComfyUI 工作流',
+      iconType: 'badge',
+      badgeText: api ? 'WF' : cloud ? 'RH' : 'CF',
+      nodeTypes: [workflow.category],
+      mediaKind,
+      groupId: api ? 'workflow-api' : cloud ? 'runninghubwf' : 'comfyui',
+      groupName: api ? '工作流 API' : cloud ? 'RunningHub 工作流' : 'ComfyUI 工作流',
+      workflowId: workflow.id,
+      providerConfigId: api ? workflow.workflowApi?.connectionId : cloud ? workflow.runninghub?.connectionId : undefined,
+    }];
+  });
+}
+
 /** 节点与对话共用的图片/视频/音频模型目录；传入 workflows 时把 ComfyUI 工作流一并列为可选模型。 */
 export function getMediaModelOptions(
   generalModels: GeneralModelConfig[] = [],
@@ -1222,32 +989,8 @@ export function getMediaModelOptions(
       };
     });
 
-  // ComfyUI 工作流也是一种「媒体模型」：不进目录，对话和 Agent 就看不到本地生成能力
-  const workflowModels: MediaModelOption[] = workflows.flatMap((workflow) => {
-    const mediaKind = WORKFLOW_MEDIA_KIND[workflow.category];
-    if (!mediaKind) return [];
-    const api = workflow.adapterType === 'workflow-api';
-    const cloud = isRunningHubWorkflow(workflow) || api;
-    if (cloud && !(api ? workflow.workflowApi : workflow.runninghub)) return [];
-    const execution = workflowExecution(workflow);
-    return [{
-      value: cloud ? execution.model : `comfyui/${workflow.id}`,
-      provider: execution.provider,
-      label: workflow.name,
-      description: api ? '自定义云工作流' : cloud ? `RunningHub ${workflow.runninghub?.kind === 'app' ? 'AI 应用' : '云工作流'}` : 'ComfyUI 工作流',
-      iconType: 'badge',
-      badgeText: api ? 'WF' : cloud ? 'RH' : 'CF',
-      nodeTypes: [workflow.category],
-      mediaKind,
-      groupId: api ? 'workflow-api' : cloud ? 'runninghubwf' : 'comfyui',
-      groupName: api ? '工作流 API' : cloud ? 'RunningHub 工作流' : 'ComfyUI 工作流',
-      workflowId: workflow.id,
-      providerConfigId: api ? workflow.workflowApi?.connectionId : cloud ? workflow.runninghub?.connectionId : undefined,
-    }];
-  });
-
   const unique = new Map<string, MediaModelOption>();
-  for (const model of [...builtIn, ...custom, ...workflowModels]) {
+  for (const model of [...builtIn, ...custom, ...getWorkflowMediaModelOptions(workflows)]) {
     unique.set(`${model.mediaKind}:${model.value}`, model);
   }
   return [...unique.values()];
