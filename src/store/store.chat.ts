@@ -87,6 +87,14 @@ interface ChatDraftOptions {
   planConversationTitle?: string;
 }
 
+interface ChatHistoryPage {
+  conversationId: string;
+  oldest: { sequence: number; id: string };
+  remaining: number;
+  messages: ChatMessage[];
+  loading: boolean;
+}
+
 export interface ChatSlice {
   // ── 面板状态 ──
   chatOpen: boolean;
@@ -109,6 +117,9 @@ export interface ChatSlice {
 
   // ── 消息状态 ──
   messages: ChatMessage[];
+  /** 单独保留用户向前翻看的消息，模型继续使用原有的运行窗口。 */
+  chatHistoryPage: ChatHistoryPage | null;
+  loadOlderConversationMessages: (conversationId: string) => Promise<void>;
   /** 当前活动的 AI 请求 AbortController */
   activeRequestAbort: AbortController | null;
   /** 消息输入队列（同一会话内排队） */
@@ -145,7 +156,7 @@ export interface ChatSlice {
   removeConversation: (id: string) => void;
   setActiveConversation: (id: string | null) => void;
   /** 在当前项目创建空会话 */
-  createConversation: (projectId: string, title?: string, agentMode?: ChatConversation['agentMode']) => string;
+  createConversation: (projectId: string, title?: string, agentMode?: ChatConversation['agentMode'], activate?: boolean) => string;
 
   // ── 持久化 Actions ──
   /** 从 IndexedDB 加载当前项目的全部会话 */
@@ -157,7 +168,7 @@ export interface ChatSlice {
   repairNativeWorkConversationsOnFirstOpen: (projectId: string) => Promise<void>;
 
   // ── Message Actions ──
-  setMessages: (messages: ChatMessage[]) => void;
+  setMessages: (messages: ChatMessage[], historyConversationId?: string) => void;
   addMessage: (message: ChatMessage) => void;
   updateMessage: (id: string, partial: Partial<ChatMessage>) => void;
   /** 更新流式展示状态，并按固定间隔持久化最新快照。 */
@@ -268,6 +279,7 @@ function scheduleMessagePersist(id: string, getState: () => AppState): void {
 
 export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, get, api) => {
   let conversationLoadSequence = 0;
+  let messageLoadSequence = 0;
   const nativeWorkChatRepairs = new Map<string, Promise<void>>();
   const removedConversationIds = new Set<string>();
   type DraftRequest = { draft: string; options?: ChatDraftOptions; state: AppState; revision: number; invalidated: boolean };
@@ -328,6 +340,7 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
 
   // ── 消息初始状态 ──
   messages: [],
+  chatHistoryPage: null,
   activeRequestAbort: null,
   messageQueue: [],
 
@@ -532,6 +545,7 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
       }
       return {
         conversations: s.conversations.filter((c) => c.id !== id),
+        ...(s.chatHistoryPage?.conversationId === id ? { chatHistoryPage: null } : {}),
         chatComposerDrafts: Object.fromEntries(Object.entries(s.chatComposerDrafts).filter(([key]) => key !== id)),
         chatImageDrafts: Object.fromEntries(Object.entries(s.chatImageDrafts).filter(([key]) => key !== id)),
         chatComposerLiveDraft: s.activeConversationId === id ? '' : s.chatComposerLiveDraft,
@@ -550,10 +564,12 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
         : resolveConversationProjectScope(state.projects, state.currentProjectId ?? GENERAL_ASSISTANT_SCOPE_ID).ownerId;
       persistActiveConversation(ownerId, id);
     }
-    set({ activeConversationId: id, chatComposerLiveDraft: id ? get().chatComposerDrafts[id] ?? '' : '' });
+    const changed = get().activeConversationId !== id;
+    if (changed) messageLoadSequence++;
+    set({ activeConversationId: id, ...(changed ? { chatHistoryPage: null } : {}), chatComposerLiveDraft: id ? get().chatComposerDrafts[id] ?? '' : '' });
   },
 
-  createConversation: (projectId, title, agentMode = 'collaborative') => {
+  createConversation: (projectId, title, agentMode = 'collaborative', activate = true) => {
     const { ownerId } = resolveConversationProjectScope(get().projects, projectId);
     const id = `conv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const now = Date.now();
@@ -569,12 +585,12 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
       updatedAt: now,
       messageCount: 0,
     };
+    if (activate) messageLoadSequence++;
     set((s) => ({
       conversations: [...s.conversations, conversation],
-      activeConversationId: id,
-      chatComposerLiveDraft: '',
+      ...(activate ? { activeConversationId: id, chatComposerLiveDraft: '', chatHistoryPage: null } : {}),
     }));
-    persistActiveConversation(ownerId, id);
+    if (activate) persistActiveConversation(ownerId, id);
     persistConv(conversation);
     return id;
   },
@@ -586,6 +602,7 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
   loadConversationsForProject: async (projectId) => {
     if ((get().currentProjectId ?? GENERAL_ASSISTANT_SCOPE_ID) !== projectId) return;
     const sequence = ++conversationLoadSequence;
+    messageLoadSequence++;
     const scope = resolveConversationProjectScope(get().projects, projectId);
     const isCurrent = () => sequence === conversationLoadSequence
       && (get().currentProjectId ?? GENERAL_ASSISTANT_SCOPE_ID) === projectId
@@ -598,6 +615,7 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
       return {
         conversations,
         activeConversationId: activeId,
+        chatHistoryPage: null,
         chatComposerLiveDraft: activeId ? state.chatComposerLiveDraft
           : projectId === GENERAL_ASSISTANT_SCOPE_ID && !state.activeConversationId ? state.chatComposerLiveDraft : '',
         messages: [
@@ -654,13 +672,19 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
 
   loadConversationMessages: async (conversationId) => {
     try {
-      const { messages } = await chatHistoryService.loadMessages(conversationId, 0, 200);
+      if (get().activeConversationId !== conversationId) return;
+      const request = ++messageLoadSequence;
+      const projectId = get().currentProjectId;
+      const { messages, total, oldest } = await chatHistoryService.loadMessages(conversationId, 0, 200);
       // 只保留当前展示的 conversationId 的消息（时序上切换后仍然可能收到旧异步结果）
       const current = get();
       const conversation = current.conversations.find((item) => item.id === conversationId);
-      if (current.activeConversationId !== conversationId || !conversation
+      if (request !== messageLoadSequence || current.currentProjectId !== projectId
+        || current.activeConversationId !== conversationId || !conversation
         || !isConversationInCurrentChatScope(current, conversation)) return;
       set((state) => ({
+        chatHistoryPage: oldest && total > messages.length
+          ? { conversationId, oldest, remaining: total - messages.length, messages: [], loading: false } : null,
         messages: [
           ...retainBackgroundTaskMessages(state, conversationId),
           ...[...new Map([
@@ -673,6 +697,41 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
       await projectNativeMediaMessages(conversationId);
     } catch (e) {
       console.warn('[chat] 加载消息失败:', e);
+    }
+  },
+
+  loadOlderConversationMessages: async (conversationId) => {
+    const state = get();
+    const page = state.chatHistoryPage;
+    const conversation = state.conversations.find((item) => item.id === conversationId && !item.deletedAt);
+    if (!page || page.conversationId !== conversationId || state.activeConversationId !== conversationId
+      || !page.remaining || page.loading || !conversation || !isConversationInCurrentChatScope(state, conversation)) return;
+    const pending = { ...page, loading: true };
+    set({ chatHistoryPage: pending });
+    const isCurrent = () => {
+      const latest = get();
+      const live = latest.chatHistoryPage;
+      return !!live && live.oldest === pending.oldest && live.loading
+        && latest.activeConversationId === conversationId && latest.currentProjectId === state.currentProjectId;
+    };
+    try {
+      const { messages, total, oldest } = await chatHistoryService.loadMessages(conversationId, 0, 60, page.oldest);
+      if (!isCurrent()) return;
+      set((latest) => {
+        const loaded = new Set([...latest.messages, ...latest.chatHistoryPage!.messages].map((item) => item.id));
+        return { chatHistoryPage: { conversationId, oldest: oldest ?? page.oldest, loading: false,
+          remaining: oldest ? Math.max(0, total - messages.length) : 0,
+          messages: [...messages.filter((item) => !loaded.has(item.id)), ...latest.chatHistoryPage!.messages] } };
+      });
+      if (messages.some((message) => message.archiveMedia || message.mediaResult)) {
+        const { projectNativeMediaMessages } = await import('../services/ai/nativeMedia/nativeMediaMessages');
+        await projectNativeMediaMessages(conversationId, messages);
+      }
+    } catch (error) {
+      if (isCurrent()) {
+        set((latest) => ({ chatHistoryPage: { ...latest.chatHistoryPage!, loading: false } }));
+        get().showToast(error instanceof Error ? error.message : t('操作失败'), 'error');
+      }
     }
   },
 
@@ -701,7 +760,11 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
   // Message Actions
   // ==========================================
 
-  setMessages: (messages) => set({ messages }),
+  setMessages: (messages, historyConversationId) => {
+    if (!historyConversationId) { set({ messages }); return; }
+    set((state) => state.activeConversationId === historyConversationId && state.chatHistoryPage?.conversationId === historyConversationId
+      ? { chatHistoryPage: { ...state.chatHistoryPage, messages } } : state);
+  },
 
   addMessage: (message) => {
     set((s) => {
@@ -734,6 +797,13 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
     let changed: ChatMessage | undefined;
     set((s) => {
       const result = mergeMessage(s.messages, id, partial);
+      if (!result && s.chatHistoryPage) {
+        const older = mergeMessage(s.chatHistoryPage.messages, id, partial);
+        if (older) {
+          changed = older.changed;
+          return { chatHistoryPage: { ...s.chatHistoryPage, messages: older.messages } };
+        }
+      }
       if (!result) return s;
       changed = result.changed;
       return { messages: result.messages };
@@ -756,6 +826,7 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
   },
 
   clearMessages: () => {
+    messageLoadSequence++;
     const convId = get().activeConversationId;
     if (convId) {
       cancelPendingTeamInvocations(convId);
@@ -774,7 +845,7 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
               : c,
           )
         : s.conversations;
-      return { messages: [], conversations };
+      return { messages: [], conversations, chatHistoryPage: null };
     });
   },
 

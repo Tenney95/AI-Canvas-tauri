@@ -11,6 +11,7 @@ import { validateNativeProtocolContext } from '../ai/nativeMedia/nativeProtocolC
 import { configValuesEqual } from '../configPatch';
 import { isNativeMediaContentPath } from '../ai/nativeMedia/nativeMediaContentPath';
 import { hasControlCharacters } from '../../utils/controlCharacters';
+import { getMediaGenerationCategory } from '../../utils/nodeGeneration';
 import type { CanvasContext, CanvasDocument, ProjectRecord } from '../../types/project';
 import { assertNoPendingNativeSharedSync, CANVASES, EXCHANGE, ROOTS, TRANSFER, isNativeCanvasId, isNativeProjectId, openNativeProjectDatabase,
   transact, MEDIA_TASK_MESSAGE_INDEX, MEDIA_TASK_NODE_INDEX, MEDIA_TASK_STATUS_INDEX, stringKeyPrefix,
@@ -52,7 +53,7 @@ export interface NativeMediaTaskRecord {
   canvasEpoch: number;
   sourceCanvasRevision: number;
   nodeId: string;
-  targetNodeType?: 'ai-animation' | 'ai-panorama';
+  targetNodeType?: 'source-image' | 'source-video' | 'source-audio' | 'ai-animation' | 'ai-panorama';
   /** 生成文件始终写入作品主根；不能继承原节点的素材子根。 */
   resultRootRef?: string;
   inputFingerprint: string;
@@ -85,6 +86,10 @@ export interface NativeMediaTaskRecord {
   revision: number;
   createdAt: number;
   updatedAt: number;
+}
+
+function isAlternateMediaTarget(type: unknown, category: NativeMediaTaskRecord['category']): type is NonNullable<NativeMediaTaskRecord['targetNodeType']> {
+  return type !== `ai-${category}` && getMediaGenerationCategory(type) === category;
 }
 
 export function validateNativeMediaTaskRecord(value: NativeMediaTaskRecord): NativeMediaTaskRecord {
@@ -152,7 +157,7 @@ export function validateNativeMediaTaskRecord(value: NativeMediaTaskRecord): Nat
     || value.fingerprintScheme !== undefined && !['video-input-v1', 'media-input-v2', 'media-input-v3'].includes(value.fingerprintScheme)
     || value.requestFingerprint !== undefined && !/^[a-f0-9]{64}$/.test(value.requestFingerprint)
     || value.resultRootRef !== undefined && !/^r2-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value.resultRootRef)
-    || value.targetNodeType !== undefined && (value.category !== 'image' || !['ai-animation', 'ai-panorama'].includes(value.targetNodeType))
+    || value.targetNodeType !== undefined && !isAlternateMediaTarget(value.targetNodeType, value.category)
     || ['media-input-v2', 'media-input-v3'].includes(value.fingerprintScheme ?? '') && (!value.requestFingerprint || !value.modelRef || !value.protocolDigest)
     || value.submissionKind !== undefined && !['async', 'sync'].includes(value.submissionKind)
     || value.submissionKind === 'sync' && value.remoteTaskId !== undefined
@@ -266,9 +271,11 @@ export async function prepareNativeMediaTask(input: { context: CanvasContext; op
       const savedCanvas = await req(tx.objectStore(CANVASES).get(record.canvasId)) as CanvasDocument | undefined;
       if (!savedCanvas || savedCanvas.revision !== record.sourceCanvasRevision) return fail('已保存画布版本已变化，未提交生成');
       const savedNode = savedCanvas.nodes.find((node) => node && typeof node === 'object' && (node as { id?: unknown }).id === record.nodeId) as { data?: { type?: unknown } } | undefined;
-      if (record.category === 'image' && (savedNode?.data?.type === 'ai-animation' || savedNode?.data?.type === 'ai-panorama')) record.targetNodeType = savedNode.data.type;
+      const savedType = savedNode?.data?.type;
+      if (savedNode && getMediaGenerationCategory(savedType) !== record.category) return fail('原节点与媒体类型不一致');
+      if (isAlternateMediaTarget(savedType, record.category)) record.targetNodeType = savedType;
       if (origin && (origin.deliveryMode === 'chat' ? !/^media-message-[0-9a-f-]{36}$/.test(record.nodeId)
-        : !savedCanvas.nodes.some((node) => node && typeof node === 'object' && (node as { id?: unknown }).id === record.nodeId))) return fail('原媒体目的地缺少受信身份');
+        : !savedNode)) return fail('原媒体目的地缺少受信身份');
       if (record.imageReference) {
         const ref = record.imageReference;
         const sources = savedCanvas.nodes.filter((node) => node && typeof node === 'object' && (node as { id?: unknown }).id === ref.sourceNodeId);

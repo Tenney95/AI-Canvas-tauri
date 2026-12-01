@@ -1,5 +1,7 @@
 // 按需打开新项目库。聚合读写共享事务和身份校验。
 import type { CanvasDocument, CanvasPreview, EpisodeContent, EpisodeRecord, EpisodeSettingsPolicy, ProjectContent, ProjectRecord, StandaloneCreativeContent } from '../../../types/project';
+import { isNativeCanvasId, NATIVE_PROJECT_UUID_PATTERN as uuid } from '../../../types/project';
+export { isNativeCanvasId } from '../../../types/project';
 import type { ProjectSettings } from '../../../types';
 import type { CreationProfileSelection } from '../../../types/creationProfile';
 import type { AgentTeamProfile } from '../../../types/agentTeam';
@@ -37,16 +39,13 @@ const TRANSFER_INDEXES = {
 };
 export const canvasPreviewKey = (canvasId: string) => `canvas-preview:${canvasId}`;
 export const STORES = [ROOTS, CONTENTS, CANVASES, EPISODES, EPISODE_CONTENTS, RETIRED, REVISIONS, EXCHANGE, TRANSFER] as const;
-const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
 const projectIdPattern = new RegExp(`^p2-${uuid}$`);
-const canvasIdPattern = new RegExp(`^c2-${uuid}$`);
 const episodeIdPattern = new RegExp(`^e2-${uuid}$`);
 export const rootRefPattern = new RegExp(`^r2-${uuid}$`);
 export const recycleRequestIdPattern = new RegExp(`^${uuid}$`);
 
 /** 前缀用于定位候选库，不能作为旧库没有同名记录的证明。 */
 export const isNativeProjectId = (id: unknown): id is string => typeof id === 'string' && projectIdPattern.test(id);
-export const isNativeCanvasId = (id: unknown): id is string => typeof id === 'string' && canvasIdPattern.test(id);
 export const isNativeEpisodeId = (id: unknown): id is string => typeof id === 'string' && episodeIdPattern.test(id);
 export interface NativeProjectAggregate {
   project: ProjectRecord; content: ProjectContent; canvas: CanvasDocument | null;

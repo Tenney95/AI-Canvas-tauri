@@ -87,6 +87,16 @@ beforeEach(() => {
 });
 
 describe('project output history', () => {
+  it('清空失败时保留列表，重试成功才移除记录', async () => {
+    const entry = { ...historyEntry(1), id: 'one', projectId: 'project-a' };
+    useAppStore.setState({ currentProjectId: 'project-a', historyProjectId: 'project-a', outputHistoryRecords: [entry], historyTotalCount: 1 });
+    historyMocks.clearAllHistoryEntries.mockRejectedValueOnce(new Error('写入失败'));
+    await expect(useAppStore.getState().clearAllHistory()).rejects.toThrow('写入失败');
+    expect(useAppStore.getState()).toMatchObject({ outputHistoryRecords: [entry], historyTotalCount: 1 });
+    await useAppStore.getState().clearAllHistory();
+    expect(useAppStore.getState()).toMatchObject({ outputHistoryRecords: [], historyTotalCount: 0 });
+  });
+
   it('新结构加载输出历史不认领或迁移旧节点历史', async () => {
     useAppStore.setState({ currentProjectId: 'native-canvas', projectExecutionContext: {
       kind: 'canvas', schemaVersion: 2, modelGeneration: 1, projectId: 'native-project', projectEpoch: 1,

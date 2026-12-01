@@ -10,6 +10,10 @@ import type { EpisodeAssetRoster } from './episodeAssets';
 import type { StoryGraph } from './storyGraph';
 
 export const PROJECT_DATA_MODEL_VERSION = 2 as const;
+export const NATIVE_PROJECT_UUID_PATTERN = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
+const canvasIdPattern = new RegExp(`^c2-${NATIVE_PROJECT_UUID_PATTERN}$`);
+/** 只检查原生画布 ID 的格式，具体归属由项目仓储核对。 */
+export const isNativeCanvasId = (id: unknown): id is string => typeof id === 'string' && canvasIdPattern.test(id);
 export type ProjectKind = 'standalone' | 'series';
 
 /** inherit 使用项目值；clear 屏蔽项目值并回到应用兜底，不是删除覆盖记录。 */

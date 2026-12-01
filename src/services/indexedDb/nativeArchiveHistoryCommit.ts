@@ -1,10 +1,13 @@
 /** 跨库历史交付与原native journal绑定；失败后只续接原材料，不重建执行任务。 */
 import type { ProjectModelTransferHistoryRow, ProjectModelTransferIdMapEntry, ProjectModelTransferAggregate } from '../../types/projectModelTransfer';
+import type { ProjectArchiveOutputHistoryV4 } from '../../types/projectArchiveV4';
 import { openDB, STORE_CHAT_CONVERSATIONS, STORE_CHAT_MESSAGES, STORE_PROJECT_MEMORIES, STORE_HISTORY, STORE_METADATA, STORE_PROJECTS } from './schema';
 import { configValuesEqual } from '../configPatch';
 import { projectModelSourceToken } from '../projectModelComparisonMaterial';
 import { sha256BytesHex } from '../mediaDataUrl';
-import { pruneProjectHistory } from './outputHistoryRetention';
+import { nativeHistoryProjectionKey, pruneProjectHistory } from './outputHistoryRetention';
+import { forgottenHistoryKey } from './outputHistoryRepository';
+import { archiveHistoryLocalId, archiveHistoryOriginRoot, legacyArchiveHistoryOrigin } from '../projectTransfer/projectOutputHistoryArchive';
 
 interface HistoryOperation {
   operationId: string; targetProjectId: string; mode: 'import-new' | 'independent-copy' | 'update-existing' | 'restore-content';
@@ -15,8 +18,54 @@ const request = <T>(value: IDBRequest<T>) => new Promise<T>((resolve, reject) =>
   value.onsuccess = () => resolve(value.result); value.onerror = () => reject(value.error ?? new Error('历史恢复失败'));
 });
 const digest = (value: unknown) => sha256BytesHex(new TextEncoder().encode(projectModelSourceToken(value)));
-const originKey = (projectId: string, row: ProjectModelTransferHistoryRow) =>
-  `native-archive-output-origin:${encodeURIComponent(projectId)}:${encodeURIComponent(row.sourceNamespace)}:${row.archiveOriginId}`;
+const originKey = (projectId: string, namespace: string, origin: string) =>
+  `native-archive-output-origin:${encodeURIComponent(projectId)}:${encodeURIComponent(namespace)}:${origin}`;
+
+export async function pendingNativeArchiveOutputs(aggregate: ProjectModelTransferAggregate, namespace: string,
+  incoming: readonly ProjectArchiveOutputHistoryV4[], local: readonly ProjectArchiveOutputHistoryV4[]): Promise<ProjectArchiveOutputHistoryV4[]> {
+  const known = new Set(local.map((row) => row.archiveOriginId));
+  const candidates = incoming.filter((row) => !known.has(row.archiveOriginId));
+  if (!candidates.length) return [];
+  const projectId = aggregate.project.id, legacyRoot = archiveHistoryOriginRoot(aggregate);
+  const canvases = new Set([...aggregate.canvases.map((item) => item.id), ...aggregate.bindings
+    .filter((item) => item.namespace === 'legacy-canvas' && item.retired && item.projectId === projectId).map((item) => item.canvasId ?? item.legacyId)]);
+  const database = await openDB(), pending: ProjectArchiveOutputHistoryV4[] = [];
+  for (let start = 0; start < candidates.length; start += 128) {
+    const batch = candidates.slice(start, start + 128);
+    // 摘要计算放在事务外。同一旧项目的两份副本也可能各自产生新历史。
+    const identities = await Promise.all(batch.map(async (row) => ({
+      localOrigin: await legacyArchiveHistoryOrigin(legacyRoot, 'output', row.id),
+      localId: await archiveHistoryLocalId(projectId, namespace, 'output', row.archiveOriginId),
+    })));
+    const metadata = database.transaction(STORE_METADATA).objectStore(STORE_METADATA);
+    const seen = await Promise.all(batch.map(async (row, index) => {
+      const { localOrigin, localId } = identities[index], original = localOrigin === row.archiveOriginId;
+      const [receipt, forgottenCopy, forgottenOriginal, projection] = await Promise.all([
+        request(metadata.getKey(originKey(projectId, namespace, row.archiveOriginId))), request(metadata.getKey(forgottenHistoryKey(localId))),
+        original ? request(metadata.getKey(forgottenHistoryKey(row.id))) : undefined,
+        original ? request(metadata.get(nativeHistoryProjectionKey(row.id))) as Promise<{ projectId: string } | undefined> : undefined,
+      ]);
+      return receipt !== undefined || forgottenCopy !== undefined || forgottenOriginal !== undefined || !!projection && canvases.has(projection.projectId);
+    }));
+    pending.push(...batch.filter((_, index) => !seen[index]));
+  }
+  // 协作副本再导出时行 ID 已改写，原记录只能用归档来源摘要与本机消费凭据相认。
+  const remapped = new Set(pending.filter((row) => /^archive-[a-f0-9]{64}$/.test(row.id)).map((row) => row.archiveOriginId));
+  if (!remapped.size || !canvases.size) return pending;
+  const prefix = nativeHistoryProjectionKey(''), consumed = new Set<string>();
+  let lower = prefix;
+  while (remapped.size) {
+    const range = IDBKeyRange.bound(lower, `${prefix}\uffff`, lower !== prefix);
+    const metadata = database.transaction(STORE_METADATA).objectStore(STORE_METADATA);
+    const page = await request(metadata.getAll(range, 128)) as Array<{ id: string; projectId: string }>;
+    const origins = await Promise.all(page.filter((marker) => canvases.has(marker.projectId))
+      .map((marker) => legacyArchiveHistoryOrigin(legacyRoot, 'output', marker.id.slice(prefix.length))));
+    for (const origin of origins) if (remapped.delete(origin)) consumed.add(origin);
+    if (page.length < 128) break;
+    lower = page[page.length - 1].id;
+  }
+  return pending.filter((row) => !consumed.has(row.archiveOriginId));
+}
 
 export async function commitNativeArchiveHistory(operation: HistoryOperation): Promise<void> {
   if (operation.mode === 'restore-content' && operation.history.length
@@ -36,7 +85,7 @@ export async function commitNativeArchiveHistory(operation: HistoryOperation): P
       for (const row of operation.history) {
         const store = tx.objectStore(stores[row.kind]);
         if (row.kind === 'output') {
-          const key = originKey(operation.targetProjectId, row);
+          const key = originKey(operation.targetProjectId, row.sourceNamespace, row.archiveOriginId);
           const bound = await request(metadata.get(key)) as { localId?: string } | undefined;
           if (bound) {
             if (bound.localId !== (row.existingLocalId ?? row.value.id)) throw new Error('原输出历史来源映射已变化');
@@ -45,7 +94,7 @@ export async function commitNativeArchiveHistory(operation: HistoryOperation): P
           }
           const localId = row.existingLocalId ?? row.value.id;
           const actual = await request(store.get(localId));
-          const forgotten = await request(metadata.getKey(`forgotten-missing-history:${encodeURIComponent(localId)}`));
+          const forgotten = await request(metadata.getKey(forgottenHistoryKey(localId)));
           if (!row.existingLocalId && forgotten === undefined) {
             if (actual !== undefined && !configValuesEqual(actual, row.value)) throw new Error('导入输出历史身份冲突');
             if (actual === undefined) { await request(store.add(row.value)); writtenCanvases.add(row.value.projectId); }

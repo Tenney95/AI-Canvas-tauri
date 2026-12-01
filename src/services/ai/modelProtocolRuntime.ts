@@ -24,7 +24,9 @@ import {
   submitModelProtocol,
   type ModelProtocolVariables,
 } from './modelProtocol';
-import { isRecord } from './modelProtocolShared';
+import { isRecord, visitTemplateStrings } from './modelProtocolShared';
+import { renderTemplate } from './modelProtocolTemplate';
+import { getMediaGenerationCategory } from '../../utils/nodeGeneration';
 import { getHttpResponseError, type HttpResponseError } from './httpUtils';
 import { PollTaskFailedError, isPollTimeoutError } from '../pollTask';
 import { REFERENCE_PROTOCOL_VARIABLES } from './modelProtocolVariables';
@@ -49,7 +51,7 @@ import { assertNativeMediaPrepared, assertNativeMediaResultRetention, prepareNat
 import { captureNativeQueryContractId, nativeQueryCredentialProof } from './nativeMedia/nativeProtocolRecovery';
 import {
   nativeProtocolTaskDigest, nativeProtocolQueryDigest, nativeProtocolQueryPaths, captureNativeProtocolContext,
-  isSafeNativeProtocolTaskId, nativeVideoProtocolRequestDigest,
+  isSafeNativeProtocolTaskId, nativeMediaProtocolRequestDigest,
 } from './nativeMedia/nativeModelProtocolTask';
 import { retainNativeMediaOutputs } from '../indexedDb/nativeMediaCollectionRepository';
 import { projectModelSourceToken } from '../projectModelComparisonMaterial';
@@ -109,7 +111,6 @@ const REFERENCE_DELIVERY_HINTS: Record<string, { kind: string; example: string }
   referenceAudioUrls: { kind: '参考音频', example: '"audio_urls": "{{referenceAudioUrls}}"' },
 };
 
-const CONTROL_TEMPLATE_KEYS = new Set(['$whenPresent', '$forEach']);
 const GENERIC_REFERENCE_ALIAS_ROOTS = new Set([
   'seedanceContent', 'imageWithRoles', 'referenceUrls', 'inlineReferences', 'googleImageParts',
 ]);
@@ -117,40 +118,33 @@ const GENERIC_REFERENCE_ALIAS_ROOTS = new Set([
 interface ReferenceDeliveryRule {
   name: string;
   roots: readonly string[];
-  collectionRoots: readonly string[];
 }
 
 const CANONICAL_REFERENCE_DELIVERY_RULES: readonly ReferenceDeliveryRule[] = [
   {
     name: 'firstImage',
     roots: ['firstImage', 'seedanceContent', 'imageWithRoles', 'imageUrls', 'referenceUrls', 'inlineReferences'],
-    collectionRoots: ['seedanceContent', 'imageWithRoles', 'imageUrls', 'referenceUrls', 'inlineReferences'],
   },
   {
     name: 'lastImage',
     roots: ['lastImage', 'seedanceContent', 'imageWithRoles', 'imageUrls', 'referenceUrls', 'inlineReferences'],
-    collectionRoots: ['seedanceContent', 'imageWithRoles', 'imageUrls', 'referenceUrls', 'inlineReferences'],
   },
   {
     name: 'referenceImageUrls',
     roots: ['referenceImageUrls', 'seedanceContent', 'imageWithRoles', 'imageUrls', 'referenceUrls', 'inlineReferences'],
-    collectionRoots: ['referenceImageUrls', 'seedanceContent', 'imageWithRoles', 'imageUrls', 'referenceUrls', 'inlineReferences'],
   },
   {
     name: 'referenceVideoUrls',
     roots: ['referenceVideoUrls', 'referenceVideoUrl', 'seedanceContent', 'videoUrls', 'referenceUrls', 'inlineReferences'],
-    collectionRoots: ['referenceVideoUrls', 'seedanceContent', 'videoUrls', 'referenceUrls', 'inlineReferences'],
   },
   {
     name: 'referenceAudioUrls',
     roots: ['referenceAudioUrls', 'audioUrl', 'seedanceContent', 'audioUrls', 'referenceUrls', 'inlineReferences'],
-    collectionRoots: ['referenceAudioUrls', 'seedanceContent', 'audioUrls', 'referenceUrls', 'inlineReferences'],
   },
 ];
 
 interface TemplateTransportUsage {
   root: string;
-  full: boolean;
   values: string[];
 }
 
@@ -206,29 +200,32 @@ function extractSubmitValue(protocolSource: string): unknown {
   }
 }
 
-function collectTransportTemplatePaths(value: unknown): string[] {
-  if (typeof value === 'string') return collectModelProtocolTemplatePaths(value);
-  if (Array.isArray(value)) return value.flatMap(collectTransportTemplatePaths);
-  if (!isRecord(value)) return [];
-  return Object.entries(value).flatMap(([key, item]) => (
-    CONTROL_TEMPLATE_KEYS.has(key) ? [] : collectTransportTemplatePaths(item)
-  ));
-}
-
 function collectTemplateTransportUsages(
   protocolSource: string,
   variables: ModelProtocolVariables,
 ): TemplateTransportUsage[] {
-  return collectTransportTemplatePaths(extractSubmitValue(protocolSource)).flatMap((path) => {
-    const root = path.split('.')[0];
-    const sourceValue = referenceTransportValue(root, variables[root]);
-    if (sourceValue === undefined) return [];
-    const resolved = path === root
-      ? [sourceValue]
-      : readModelProtocolPathValues({ [root]: sourceValue }, path);
-    const values = resolved.flatMap(readReferenceStrings);
-    return values.length > 0 ? [{ root, full: path === root, values }] : [];
-  });
+  const usages: TemplateTransportUsage[] = [];
+  const onTransport = (template: string, context: Record<string, unknown>) => {
+    for (const path of collectModelProtocolTemplatePaths(template)) {
+      const root = path.split('.')[0];
+      if (!REFERENCE_PROTOCOL_VARIABLES.includes(root)) continue;
+      const source = referenceTransportValue(root, context[root]);
+      const resolved = path === root ? [source] : readModelProtocolPathValues({ [root]: source }, path);
+      const values = resolved.flatMap(readReferenceStrings);
+      if (values.length) usages.push({ root, values });
+    }
+  };
+  const submit = extractSubmitValue(protocolSource);
+  const request = isRecord(submit) && ('method' in submit || 'body' in submit) ? submit : undefined;
+  if (request) visitTemplateStrings([request.path, request.query, request.headers], (value) => onTransport(value, variables));
+  const body = request ? request.body : submit;
+  if (body !== undefined && request?.method !== 'GET') {
+    // 让渲染器决定哪些分支和文件真正进入请求，条件本身不算发送了素材。
+    renderTemplate(body as ProtocolJsonValue, variables, {
+      conditionalDirectives: true, multipart: request?.bodyEncoding === 'multipart' ? 'body' : undefined, onTransport,
+    });
+  }
+  return usages;
 }
 
 function isRuleDelivered(
@@ -236,10 +233,7 @@ function isRuleDelivered(
   expected: readonly string[],
   usages: readonly TemplateTransportUsage[],
 ): boolean {
-  const eligible = usages.filter((usage) => (
-    rule.roots.includes(usage.root)
-  ));
-  return containsAllValues(eligible.flatMap((usage) => usage.values), expected);
+  return containsAllValues(usages.flatMap((usage) => rule.roots.includes(usage.root) ? usage.values : []), expected);
 }
 
 function fallbackDeliveryRule(name: string): ReferenceDeliveryRule {
@@ -247,24 +241,21 @@ function fallbackDeliveryRule(name: string): ReferenceDeliveryRule {
     return {
       name,
       roots: ['imageUrls', 'imageWithRoles', 'referenceUrls', 'inlineReferences', 'googleImageParts'],
-      collectionRoots: ['imageUrls', 'imageWithRoles', 'referenceUrls', 'inlineReferences', 'googleImageParts'],
     };
   }
   if (name === 'videoUrls' || name === 'referenceVideoUrl') {
     return {
       name,
       roots: ['videoUrls', 'referenceVideoUrl', 'referenceVideoUrls', 'referenceUrls', 'inlineReferences'],
-      collectionRoots: ['videoUrls', 'referenceVideoUrls', 'referenceUrls', 'inlineReferences'],
     };
   }
   if (name === 'audioUrls' || name === 'audioUrl') {
     return {
       name,
       roots: ['audioUrls', 'audioUrl', 'referenceAudioUrls', 'referenceUrls', 'inlineReferences'],
-      collectionRoots: ['audioUrls', 'referenceAudioUrls', 'referenceUrls', 'inlineReferences'],
     };
   }
-  return { name, roots: [name], collectionRoots: [name] };
+  return { name, roots: [name] };
 }
 
 /**
@@ -525,7 +516,7 @@ export async function runConfiguredModelProtocol(
         if (protocol.mode === 'async') nativeProtocolQueryPaths(protocol);
         const scheme = 'media-input-v3' as const;
         const originNode = useAppStore.getState().nodes.find((node) => node.id === options.nodeId);
-        if (originNode && originNode.data.type !== `ai-${options.category}` && !(options.category === 'image' && ['ai-animation', 'ai-panorama'].includes(originNode.data.type))) throw new Error('原节点与媒体类型不一致');
+        if (originNode && getMediaGenerationCategory(originNode.data.type) !== options.category) throw new Error('原节点与媒体类型不一致');
         nativePreparation = await useAppStore.getState().beginNativeMediaSubmissionPreparation(nativeContext!);
         signal?.throwIfAborted();
         const baseline = await captureNativeVideoSubmissionBaseline(nativeContext!, options.nodeId!, undefined, scheme, { preparedReferences: true, preparation: nativePreparation });
@@ -536,8 +527,8 @@ export async function runConfiguredModelProtocol(
         const credentialProof = serverId ? await nativeQueryCredentialProof(operationId, options.model.providerConfigId, provider.apiKey) : undefined;
         const requestFingerprint = options.relayonUpload && uploadRequest
           ? await options.relayonUpload.fingerprint(uploadRequest.renderedBody)
-          : options.category === 'video' && profile?.preset === 'custom'
-            ? await nativeVideoProtocolRequestDigest(options.variables, signal)
+          : options.category === 'image' || (options.category === 'video' && profile?.preset === 'custom')
+            ? await nativeMediaProtocolRequestDigest(options.variables, signal)
             : await sha256BytesHex(new TextEncoder().encode(projectModelSourceToken(options.variables)));
         nativeTask = await prepareNativeMediaTask({ context: nativeContext!, operationId, nodeId: options.nodeId!,
           providerConfigId: options.model.providerConfigId, providerBase: baseUrl,

@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { useAppStore } from '../../../../src/store/useAppStore';
 import { registerShotlistAgentTools } from '../../../../src/services/chat/tools/shotlistTools';
+import { resolveCreateNodePositions } from '../../../../src/services/chat/tools/canvas/nodeOperations';
 import { validateAgentToolInput } from '../../../../src/services/chat/agentToolSchemas';
 import { getAgentTool, prepareAgentToolCall } from '../../../../src/services/chat/toolRegistry';
 import type { BaseNodeData } from '../../../../src/types';
@@ -407,6 +408,20 @@ export function registerNodeCreationTests({ node, context, loadGlobalAssets, exe
     const below = created.position.y >= 100 + 160 + 40;
     const above = created.position.y + created.data.nodeHeight! <= 100 - 40;
     expect(below || above).toBe(true);
+  });
+
+  it('skips reading the canvas when every node already has a position', () => {
+    const ctx = context();
+    const readCanvas = vi.spyOn(useAppStore, 'getState');
+    try {
+      expect(resolveCreateNodePositions(ctx, [
+        { type: 'ai-image', label: '原点', x: 0, y: 0 },
+        { type: 'ai-text', label: '说明', x: -150, y: 640 },
+      ])).toEqual([{ x: 0, y: 0 }, { x: -150, y: 640 }]);
+      expect(readCanvas).not.toHaveBeenCalled();
+    } finally {
+      readCanvas.mockRestore();
+    }
   });
 
   it('preserves explicit positions and avoids them while placing automatic nodes in the same batch', async () => {

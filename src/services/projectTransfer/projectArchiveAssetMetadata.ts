@@ -6,6 +6,16 @@ import { projectExchangeId } from './projectExchangeFormat';
 import { configValuesEqual } from '../configPatch';
 import type { ProjectExchangeMedia } from '../../types/projectExchange';
 
+/** 和数组的 find 一样，同一个键取第一项。索引只在当前归档操作内使用。 */
+export function indexArchiveItemsBy<T>(items: readonly T[], keyOf: (item: T) => string): Map<string, T> {
+  const index = new Map<string, T>();
+  for (const item of items) {
+    const key = keyOf(item);
+    if (!index.has(key)) index.set(key, item);
+  }
+  return index;
+}
+
 function object(value: unknown, allowed: readonly string[]): Record<string, unknown> {
   if (!value || typeof value !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(value))
     || Object.getOwnPropertySymbols(value).length || Object.entries(Object.getOwnPropertyDescriptors(value))

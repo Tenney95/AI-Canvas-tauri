@@ -111,6 +111,7 @@ async function normalizeMessageMediaRecord(record: ChatMessageRecord): Promise<C
 function fromConversationRecord(r: ChatConversationRecord): ChatConversation {
   return {
     ...r,
+    title: r.title?.trim() ? r.title : '新对话',
     workbenchTarget: normalizeConversationWorkbenchTarget(r.workbenchTarget, r.projectId),
     agentMode: r.agentMode ?? 'collaborative',
     executionSelection: normalizeExecutionSelection(r.executionSelection),
@@ -451,8 +452,10 @@ export async function loadMessages(
   conversationId: string,
   offset: number = 0,
   limit: number = 50,
-): Promise<{ messages: ChatMessage[]; total: number }> {
-  const result = await getConversationMessages(conversationId, offset, limit);
+  before?: Pick<ChatMessageRecord, 'sequence' | 'id'>,
+): Promise<{ messages: ChatMessage[]; total: number; oldest?: Pick<ChatMessageRecord, 'sequence' | 'id'> }> {
+  const result = await getConversationMessages(conversationId, offset, limit, before);
+  const oldest = result.messages.at(-1);
   const records = await Promise.all(result.messages.map(normalizeMessageMediaRecord));
   await Promise.all(records.map((record, index) => (
     record === result.messages[index] ? Promise.resolve() : persistMessageRecord(record, result.messages[index])
@@ -460,6 +463,7 @@ export async function loadMessages(
   return {
     messages: records.map(fromMessageRecord).reverse(), // 反转回正序
     total: result.total,
+    ...(oldest ? { oldest: { sequence: oldest.sequence, id: oldest.id } } : {}),
   };
 }
 

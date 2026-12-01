@@ -148,6 +148,27 @@ describe('getConversationMessages pagination', () => {
     expect(page.messages.map((message) => message.id)).toEqual(ids);
   });
 
+  it('continues from an exact record while newer messages arrive and legacy records share a sequence', async () => {
+    const svc = await seedMessages();
+    await seedRecords('chatMessages', ['x', 'y', 'z'].map((id) => record(id, { sequence: 4 })));
+    const first = await svc.getConversationMessages('c1', 0, 2);
+    expect(first.messages.map((row) => row.id)).toEqual(['z', 'y']);
+    await svc.putChatMessageWithSequence(record('new'));
+    const second = await svc.getConversationMessages('c1', 0, 3, first.messages[1]);
+    expect(second.total).toBe(6);
+    expect(second.messages.map((row) => row.id)).toEqual(['x', 'm4', 'm3']);
+    const third = await svc.getConversationMessages('c1', 0, 3, second.messages[2]);
+    expect(third.total).toBe(3);
+    expect(third.messages.map((row) => row.id)).toEqual(['m2', 'm1', 'm0']);
+  });
+
+  it('loads old pinned conversations with a missing title into a searchable state', async () => {
+    await seedRecords('chatConversations', [{ id: 'lost-title', projectId: 'p1', titleSource: 'auto',
+      pinned: true, archived: false, createdAt: 1, updatedAt: 1, messageCount: 0 }]);
+    const { loadProjectConversations } = await import('../../src/services/chat/chatHistoryService');
+    expect(await loadProjectConversations('p1')).toMatchObject([{ id: 'lost-title', pinned: true, title: '新对话' }]);
+  });
+
   it('skips the prefix with one advance and stops at the last requested row', async () => {
     const svc = await seedMessages();
     const advance = vi.spyOn(FakeIDBCursor.prototype, 'advance');

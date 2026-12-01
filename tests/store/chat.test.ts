@@ -5,11 +5,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatConversation, ChatMessage } from '../../src/types/chat';
 import type { NativeProjectViewItem } from '../../src/store/nativeProjectView';
 
+type HistoryPage = { messages: ChatMessage[]; total: number; oldest?: { id: string; sequence: number } };
+
 const historyMocks = vi.hoisted(() => ({
   saveConversation: vi.fn(async () => undefined),
   softDeleteConversation: vi.fn(async (conversation: ChatConversation) => conversation),
   loadProjectConversations: vi.fn<() => Promise<ChatConversation[]>>(),
-  loadMessages: vi.fn<() => Promise<{ messages: ChatMessage[]; total: number }>>(),
+  loadMessages: vi.fn<() => Promise<HistoryPage>>(),
   persistMessage: vi.fn(async () => undefined),
   clearConversationMessages: vi.fn(async () => undefined),
   repairInterruptedMessages: vi.fn<(projectId: string) => Promise<string[]>>().mockResolvedValue([]),
@@ -350,6 +352,56 @@ describe('chat conversation restoration', () => {
       expect(useAppStore.getState()).toMatchObject({ conversations: [], activeConversationId: null, chatComposerLiveDraft: '' });
       expect(historyMocks.loadMessages).not.toHaveBeenCalled();
     } finally { warning.mockRestore(); }
+  });
+
+  it('pages older messages once, preserving concurrent live replies and the model history window', async () => {
+    const chat = conversation('long', 1);
+    const latest = Array.from({ length: 200 }, (_, i) => message(`m${i + 50}`, chat.id));
+    const older = Array.from({ length: 50 }, (_, i) => message(`m${i}`, chat.id));
+    const cursor = { id: 'm50', sequence: 50 };
+    useAppStore.setState({ conversations: [chat], activeConversationId: chat.id });
+    let resolve!: (value: HistoryPage) => void;
+    historyMocks.loadMessages.mockResolvedValueOnce({ messages: latest, total: 250, oldest: cursor })
+      .mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    await useAppStore.getState().loadConversationMessages(chat.id);
+    const pending = useAppStore.getState().loadOlderConversationMessages(chat.id);
+    await useAppStore.getState().loadOlderConversationMessages(chat.id);
+    expect(historyMocks.loadMessages).toHaveBeenCalledTimes(2);
+    expect(historyMocks.loadMessages).toHaveBeenLastCalledWith(chat.id, 0, 60, cursor);
+    expect(useAppStore.getState().chatHistoryPage?.loading).toBe(true);
+    useAppStore.getState().addMessage(message('just-arrived', chat.id));
+    const live = useAppStore.getState().messages;
+    resolve({ messages: older, total: 50, oldest: { id: 'm0', sequence: 0 } });
+    await pending;
+    expect(useAppStore.getState().messages).toBe(live);
+    expect(live).toHaveLength(201);
+    expect(live.at(-1)?.id).toBe('just-arrived');
+    expect(useAppStore.getState().chatHistoryPage).toMatchObject({ messages: older, remaining: 0, loading: false });
+    useAppStore.getState().updateMessage('m1', { content: '手工恢复的旧消息' });
+    expect(useAppStore.getState().chatHistoryPage?.messages[1].content).toBe('手工恢复的旧消息');
+    expect(useAppStore.getState().messages).toBe(live);
+  });
+
+  it('retries a failed older page and discards a response after switching away and back', async () => {
+    const chat = conversation('long', 1);
+    const next = conversation('next', 2);
+    const cursor = { id: 'm50', sequence: 50 };
+    const showToast = vi.fn();
+    useAppStore.setState({ conversations: [chat, next], activeConversationId: chat.id, showToast,
+      chatHistoryPage: { conversationId: chat.id, remaining: 50, loading: false, oldest: cursor, messages: [] } });
+    let resolve!: (value: HistoryPage) => void;
+    historyMocks.loadMessages.mockRejectedValueOnce(new Error('数据库读取失败'))
+      .mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    await useAppStore.getState().loadOlderConversationMessages(chat.id);
+    expect(showToast).toHaveBeenCalledWith('数据库读取失败', 'error');
+    expect(useAppStore.getState().chatHistoryPage).toMatchObject({ remaining: 50, loading: false, oldest: cursor });
+    const pending = useAppStore.getState().loadOlderConversationMessages(chat.id);
+    useAppStore.getState().setActiveConversation(next.id);
+    useAppStore.getState().setActiveConversation(chat.id);
+    resolve({ messages: [message('stale', chat.id)], total: 1, oldest: { id: 'stale', sequence: 0 } });
+    await pending;
+    expect(useAppStore.getState().chatHistoryPage).toBeNull();
+    expect(useAppStore.getState().messages).toEqual([]);
   });
 
   it('ignores old conversation messages that arrive while the next project history is loading', async () => {

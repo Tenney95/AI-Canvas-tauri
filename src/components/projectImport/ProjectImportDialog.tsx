@@ -6,6 +6,8 @@ import { useAppStore } from '../../store/useAppStore';
 import { closePreparedProjectImport, projectImportMediaPreview, type PreparedProjectImport, type ProjectImportPreview } from '../../services/projectTransfer/projectImportService';
 import { resolveProjectMerge, type ProjectMergeChange, type ProjectMergeSide } from '../../services/projectTransfer/projectMergeService';
 import { resolveProjectMergeV2 } from '../../services/projectTransfer/projectMergeV2Service';
+import { readProjectArchiveV4Files } from '../../services/projectTransfer/projectArchiveV4';
+import { assertSelectedOutputHistoryFiles } from '../../services/projectTransfer/projectOutputHistoryArchive';
 import { NATIVE_EDITOR_CHOICE_KEY } from '../../services/videoEditorArchive';
 import { NativeProjectImportPausedError } from '../../services/projectTransfer/nativeProjectImportTransfer';
 import type { ProjectExchangeValue } from '../../types/projectExchange';
@@ -50,6 +52,8 @@ export default function ProjectImportDialog({ onClose, onImported }: { onClose: 
   const [cancelNotice, setCancelNotice] = useState('');
   const [independent, setIndependent] = useState(false), [conflictsOnly, setConflictsOnly] = useState(true), [query, setQuery] = useState(''), [page, setPage] = useState(0);
   const candidates = projects.filter((project) => !project.parentId && (session?.manifest.formatVersion !== 4 || 'nativeView' in project));
+  const nativeUpdateMode = mode === 'update' && (!!preview?.nativeUpdate || session?.manifest.formatVersion === 4
+    || candidates.some((project) => project.id === targetId && 'nativeView' in project));
   useEffect(() => {
     let active = true, unlisten: (() => void) | undefined;
     void listen<{ taskId: string; transferredBytes: number; totalBytes: number }>('file-transfer-progress', (event) => {
@@ -65,7 +69,14 @@ export default function ProjectImportDialog({ onClose, onImported }: { onClose: 
     + (editorChoiceRequired && !choices[NATIVE_EDITOR_CHOICE_KEY] ? 1 : 0);
   const dependencyError = useMemo(() => {
     if (!preview || unresolved || preview.plan.alreadyApplied) return '';
-    try { if (preview.nativeUpdate) resolveProjectMergeV2(preview.nativeUpdate.plan, choices); else resolveProjectMerge(preview.plan, choices); return ''; } catch (cause) { return cause instanceof Error ? cause.message : t('合并依赖不完整'); }
+    try {
+      if (preview.nativeUpdate) {
+        const { source, plan, pendingOutputs } = preview.nativeUpdate;
+        const selected = resolveProjectMergeV2(plan, choices);
+        if (pendingOutputs.length) assertSelectedOutputHistoryFiles(source, pendingOutputs, readProjectArchiveV4Files(selected), selected.media);
+      } else resolveProjectMerge(preview.plan, choices);
+      return '';
+    } catch (cause) { return cause instanceof Error ? cause.message : t('合并依赖不完整'); }
   }, [preview, choices, unresolved, t]);
   const cleanupSession = async (prepared: PreparedProjectImport) => {
     pendingCleanup.current.add(prepared);
@@ -129,7 +140,8 @@ export default function ProjectImportDialog({ onClose, onImported }: { onClose: 
     const controller = new AbortController(); setTransferStatus('idle'); setProgress(null);
     try {
       await retryCleanup();
-      const id = await apply(session, mode === 'update' ? preview : null, choices, { appendChat, appendMemories, independent,
+      const id = await apply(session, mode === 'update' ? preview : null, choices, {
+        appendChat: !nativeUpdateMode && appendChat, appendMemories: !nativeUpdateMode && appendMemories, independent,
         signal: controller.signal,
         onTransfer: (id) => {
           if (controller.signal.aborted) return;
@@ -213,8 +225,9 @@ export default function ProjectImportDialog({ onClose, onImported }: { onClose: 
           </fieldset>}
           <p className="text-xs text-canvas-text-secondary" role="status">{preview.plan.alreadyApplied ? t('该版本已处理；重复导入不会覆盖之后的本机修改。')
             : t('可自动合并 {auto} 项，冲突 {conflicts} 项，尚有 {remaining} 项未选择', { auto: preview.plan.changes.length - conflicts.length, conflicts: conflicts.length + (editorChoiceRequired ? 1 : 0), remaining: unresolved })}
+            {!!preview.nativeUpdate?.pendingOutputs.length && ` · ${t('输出历史')} +${preview.nativeUpdate.pendingOutputs.length}`}
             {preview.baseStatus === 'externalConfirmed' ? ` · ${t('使用已确认的原始交接包作为共同版本')}` : preview.baseStatus !== 'found' && !preview.plan.alreadyApplied && ` · ${t('共同版本不可用，采用人工对照')}`}</p>
-          {!preview.plan.alreadyApplied && <>
+          {!preview.plan.alreadyApplied && preview.plan.changes.length > 0 && <>
             <div className="flex flex-wrap items-center gap-2">
               <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={conflictsOnly} onChange={(event) => { setConflictsOnly(event.target.checked); setPage(0); }} />{t('只看冲突')}</label>
               <input aria-label={t('筛选改动')} className="ui-input min-w-0 flex-1" placeholder={t('搜索名称、字段或类型')} value={query} onChange={(event) => { setQuery(event.target.value); setPage(0); }} />
@@ -233,11 +246,11 @@ export default function ProjectImportDialog({ onClose, onImported }: { onClose: 
               <span className="text-xs">{page + 1} / {Math.ceil(filtered.length / 30)}</span><button className="ui-btn ui-btn--sm" disabled={(page + 1) * 30 >= filtered.length} onClick={() => setPage(page + 1)}>{t('下一页')}</button></nav>}
           </>}
         </>}
-        <fieldset disabled={busy} className="flex flex-wrap gap-3 text-xs"><legend className="mb-2 text-canvas-text-secondary">{t('可选追加')}</legend>
+        {!nativeUpdateMode && <fieldset disabled={busy} className="flex flex-wrap gap-3 text-xs"><legend className="mb-2 text-canvas-text-secondary">{t('可选追加')}</legend>
           <label className="flex items-center gap-2"><input type="checkbox" checked={appendChat} onChange={(event) => setAppendChat(event.target.checked)} />{t('聊天记录')}</label>
           <label className="flex items-center gap-2"><input type="checkbox" checked={appendMemories} onChange={(event) => setAppendMemories(event.target.checked)} />{t('项目记忆')}</label>
-        </fieldset>
-        {mode === 'update' && <p className="text-xs text-canvas-text-secondary">{t(preview?.nativeUpdate ? '应用前保存恢复点；新项目更新暂不支持追加聊天或项目记忆。' : '应用后保留原项目及其目录，保存更新前恢复点。素材发布到新目录，原文件不覆盖。')}</p>}
+        </fieldset>}
+        {mode === 'update' && <p className="text-xs text-canvas-text-secondary">{t(nativeUpdateMode ? '应用前保存恢复点；新项目更新暂不支持追加聊天或项目记忆。' : '应用后保留原项目及其目录，保存更新前恢复点。素材发布到新目录，原文件不覆盖。')}</p>}
       </>}
       {(error || dependencyError) && <p role="alert" className="ui-alert ui-alert--danger whitespace-pre-wrap text-xs">{error || `${dependencyError}。${t('请取消“只看冲突”，调整关联节点、分组、连线或素材的选择。')}`}</p>}
     </div>

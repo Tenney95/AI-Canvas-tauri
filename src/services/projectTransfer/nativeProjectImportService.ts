@@ -194,7 +194,7 @@ async function importSource(sourceValue: ValidatedProjectArchiveV4, originalDire
     const snapshot = { ...source.snapshot, lineageId: crypto.randomUUID() };
     const head = await createProjectExchangeRevisionV2(snapshot);
     const exchange = await buildProjectExchangeBundleV2({ packageId: crypto.randomUUID(), head });
-    const payload = { ...source.payload, exchange };
+    const payload = { ...source.payload, exchange: { ...exchange, files: source.payload.exchange.files } };
     const converted = await serializeProjectArchiveV4(payload, { packageId: exchange.packageId, exportedAt: source.manifest.exportedAt }, source.assets);
     source = await readProjectArchiveV4(Object.fromEntries(converted.map((entry) => [entry.path, entry.content])), source.assets);
   }

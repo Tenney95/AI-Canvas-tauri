@@ -1009,6 +1009,33 @@ describe('reference media coverage in custom protocols', () => {
     })).toEqual(['referenceImageUrls']);
   });
 
+  it('blocks submission if a missing first frame hides the connected video', async () => {
+    const videoUrls = ['https://cdn.example/ref.mp4'];
+    const body = { content: [{
+      $whenPresent: '{{firstImage}}', $value: { first: '{{firstImage}}', videos: '{{videoUrls}}' },
+    }] };
+    const protocol: ModelExecutionProtocol = { version: 2, mode: 'sync',
+      submit: { method: 'POST', path: '/videos', body }, response: { type: 'json', result: { urlPath: 'url' } } };
+    useAppStore.setState((state) => ({ config: { ...state.config, providers: { ...state.config.providers,
+      conditional: { apiKey: 'fixture', baseUrl: 'https://gateway.example' } } } }));
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    await expect(runConfiguredModelProtocol({ category: 'video', model: { id: 'conditional', modelId: 'conditional',
+      name: 'Conditional video', category: 'video', providerConfigId: 'conditional', executionProfile: { preset: 'custom', protocol } },
+      variables: { videoUrls } })).rejects.toThrow('参考视频');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(findUnusedReferenceVariables(JSON.stringify(protocol), { firstImage: 'https://cdn.example/frame.png', videoUrls })).toEqual([]);
+  });
+
+  it('counts references inside an expansion only for emitted items', () => {
+    const referenceVideoUrls = ['https://cdn.example/ref.mp4'];
+    const body = { content: [{ $forEach: '{{referenceImageUrls}}',
+      $value: { image: '{{referenceImageUrls}}', video: '{{referenceVideoUrls.0}}' } }] };
+    const source = JSON.stringify({ submit: { body } });
+    expect(findUnusedReferenceVariables(source, { referenceImageUrls: [], referenceVideoUrls })).toEqual(['referenceVideoUrls']);
+    expect(findUnusedReferenceVariables(source, { referenceImageUrls: ['https://cdn.example/image.png'], referenceVideoUrls })).toEqual([]);
+  });
+
   it('reports a local conflict when capability exceeds the $forEach safety ceiling', () => {
     const protocol = {
       submit: {

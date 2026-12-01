@@ -8,6 +8,8 @@ import type { GeneralModelConfig } from '../../../src/types';
 import { createNativeProject, readNativeProjectCapture, saveNativeProjectView } from '../../../src/services/indexedDb/nativeProjectRepository';
 import { listNativeMediaTasks } from '../../../src/services/indexedDb/nativeMediaTaskRepository';
 import { runConfiguredModelProtocol } from '../../../src/services/ai/modelProtocolRuntime';
+import { nativeMediaProtocolRequestDigest } from '../../../src/services/ai/nativeMedia/nativeModelProtocolTask';
+import { buildGoogleImageParts } from '../../../src/services/ai/imageModelTemplates';
 import { MINIMAX_BASE_URL, resolveMinimaxExecutionProfile } from '../../../src/services/ai/providers/minimaxModelManifest';
 
 const driver = vi.hoisted(() => ({ context: undefined as CanvasContext | undefined, state: {} as Record<string, unknown>, revision: 0,
@@ -45,10 +47,10 @@ beforeEach(() => {
   });
 });
 afterEach(() => vi.unstubAllGlobals());
-async function fixture(category: 'audio' | 'video' = 'audio') {
-  const nodeType = `ai-${category}` as const;
+async function fixture(category: 'audio' | 'video' | 'image' = 'audio', prefix: 'ai' | 'source' = 'ai') {
+  const nodeType = `${prefix}-${category}` as const;
   const modelName = `remote-${category}`;
-  const resultField = category === 'video' ? 'videos' as const : 'audios' as const;
+  const resultField = `${category}s` as const;
   const root = await createNativeProject({ name: '通用媒体隔离项目' });
   const { canvas } = await saveNativeProjectView({ projectId: root.project.id, canvasId: root.canvas!.id, episodeId: null,
     expectedProjectEpoch: root.project.epoch, expectedCanvasEpoch: root.canvas!.epoch, expectedCanvasRevision: 0,
@@ -124,7 +126,7 @@ it.each([401, 403, 504])('声明式中转提交 HTTP %i 与原回执一致，明
 });
 
 it.each([413, 504])('自定义视频提交一次并区分 HTTP %i 的明确拒绝与状态未知', async (status) => {
-  const { context, input } = await fixture('video');
+  const { context, input } = await fixture('video', status === 504 ? 'source' : 'ai');
   const model: GeneralModelConfig = {
     id: 'model', modelId: input.modelName, name: '自建视频', category: 'video', providerConfigId: 'custom',
     executionProfile: { preset: 'custom', protocol: { version: 2, mode: 'async',
@@ -165,9 +167,27 @@ it.each([413, 504])('自定义视频提交一次并区分 HTTP %i 的明确拒�
   const receipts = await listNativeMediaTasks(context.projectId);
   expect(receipts).toHaveLength(1);
   expect(receipts[0].status).toBe(status === 413 ? 'failed' : 'outcome-unknown');
+  expect(receipts[0].targetNodeType).toBe(status === 504 ? 'source-video' : undefined);
   expect(receipts[0].remoteTaskId).toBeUndefined();
   expect(driver.fetch).toHaveBeenCalledOnce();
   expect(driver.deliver).not.toHaveBeenCalled();
+});
+
+it('原始图片节点的 Google 请求按去重摘要绑定原图，状态未知时保留同一回执', async () => {
+  const { context, input } = await fixture('image', 'source');
+  const model: GeneralModelConfig = { id: 'model', modelId: input.modelName, name: '自定义生图', category: 'image',
+    providerConfigId: 'custom', executionProfile: { preset: 'custom', protocol: { version: 2, mode: 'sync',
+      submit: { method: 'POST', path: '/generate', body: { parts: '{{googleImageParts}}' } },
+      response: { type: 'json', result: { urlPath: 'url' } } } } };
+  const imageUrls = ['data:image/png;base64,YQ==', 'data:image/jpeg;base64,Yg=='];
+  const variables = { imageUrls, inlineReferences: [...imageUrls], googleImageParts: buildGoogleImageParts(input.prompt, imageUrls) };
+  driver.state.config = { providers: { custom: { baseUrl: input.baseUrl, apiKey: input.apiKey } }, generalModels: [model] };
+  driver.fetch.mockResolvedValueOnce(new Response('', { status: 504 }));
+  await expect(runConfiguredModelProtocol({ model, category: 'image', nodeId: input.nodeId, beforeSubmit: input.beforeSubmit, variables }))
+    .rejects.toMatchObject({ name: 'NativeMediaTaskPending' });
+  expect(driver.fetch).toHaveBeenCalledOnce();
+  expect(await listNativeMediaTasks(context.projectId)).toMatchObject([{ targetNodeType: 'source-image', status: 'outcome-unknown',
+    requestFingerprint: await nativeMediaProtocolRequestDigest(variables) }]);
 });
 
 it('完整解析多个原ID与每项多个URL，不能悄悄省略无效候选', () => {

@@ -300,9 +300,7 @@ export function buildChatModelCatalog(state: Pick<AppState, 'config' | 'workflow
 }
 
 const messageImageFileNames = new WeakMap<ChatMessage, string[]>();
-let cachedImageMessages: ChatMessage[] | undefined;
-let cachedImageConversation: string | null | undefined;
-let cachedConversationImages: string[] = [];
+const imageLists = new WeakMap<ChatMessage[], { conversationId: string | null; names: string[] }>();
 let cachedImageDraft = '';
 let cachedDraftImages: string[] = [];
 let cachedConversations: ChatConversation[] | undefined;
@@ -352,7 +350,8 @@ function detachedTeamProfile(config: AppState['config'], conversation?: ChatConv
 }
 
 function conversationImageFileNames(messages: ChatMessage[], conversationId: string | null): string[] {
-  if (messages === cachedImageMessages && conversationId === cachedImageConversation) return cachedConversationImages;
+  const cached = imageLists.get(messages);
+  if (cached?.conversationId === conversationId) return cached.names;
   const names: string[] = [];
   for (const message of messages) {
     if (message.conversationId !== conversationId) continue;
@@ -363,9 +362,7 @@ function conversationImageFileNames(messages: ChatMessage[], conversationId: str
     }
     names.push(...files);
   }
-  cachedImageMessages = messages;
-  cachedImageConversation = conversationId;
-  cachedConversationImages = names;
+  imageLists.set(messages, { conversationId, names });
   return names;
 }
 
@@ -383,6 +380,7 @@ export function buildDetachedChatSnapshot(state: AppState): ChatStateSnapshot {
   const activeConversationId = conversations.some((conversation) => conversation.id === state.activeConversationId)
     ? state.activeConversationId : null;
   const selectedConversation = conversations.find((conversation) => conversation.id === activeConversationId);
+  const history = state.chatHistoryPage?.conversationId === activeConversationId ? state.chatHistoryPage : null;
   const composerDraft = activeConversationId ? state.chatComposerDrafts[activeConversationId] ?? ''
     : state.activeConversationId ? '' : state.chatComposerLiveDraft;
   const imageDrafts = activeConversationId ? state.chatImageDrafts[activeConversationId] ?? [] : [];
@@ -393,6 +391,7 @@ export function buildDetachedChatSnapshot(state: AppState): ChatStateSnapshot {
   const imageFileNames = [...new Set([
     ...imageDrafts.map((image) => image.fileName),
     ...conversationImageFileNames(state.messages, activeConversationId),
+    ...(history ? conversationImageFileNames(history.messages, activeConversationId) : []),
     ...cachedDraftImages,
   ])];
   void prepareChatImagePreviews(chatScopeId, imageFileNames);
@@ -403,6 +402,7 @@ export function buildDetachedChatSnapshot(state: AppState): ChatStateSnapshot {
     conversations,
     activeConversationId,
     messages: state.messages,
+    ...(history ? { olderMessages: history.messages, historyRemaining: history.remaining, historyLoading: history.loading } : {}),
     agentTasks: projectChatAgentTasks(state.agentTasks),
     agentTaskFocus: state.agentTaskFocus,
     projectId: state.currentProjectId,
@@ -443,6 +443,7 @@ function detachedSnapshotSourceChanged(
     || current.agentTaskFocus !== previous.agentTaskFocus
     || current.conversations !== previous.conversations
     || current.activeConversationId !== previous.activeConversationId
+    || current.chatHistoryPage !== previous.chatHistoryPage
     || current.messages !== previous.messages
     || current.agentTasks !== previous.agentTasks
     || current.currentProjectId !== previous.currentProjectId
@@ -708,6 +709,10 @@ export function handleDetachedChatAction(
       void emitChatSendResponse(action.requestId, submitted?.status !== 'ignored', action.windowFrame?.sessionId).catch(() => {});
       break;
     }
+
+    case 'load_older_messages':
+      void store.loadOlderConversationMessages(action.conversationId);
+      break;
 
     case 'switch_conversation':
       store.setActiveConversation(action.conversationId);

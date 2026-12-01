@@ -1,6 +1,7 @@
 /** 原生媒体回执的输入材料，只在内存中用于比对和计算摘要。 */
 import type { Node } from '@xyflow/react';
 import type { BaseNodeData } from '../../../types';
+import { getMediaGenerationCategory } from '../../../utils/nodeGeneration';
 import type { AppState } from '../../../store/useAppStore';
 import { generationInputSnapshot } from '../../chat/canvasNodeVersion';
 import type { NativeMediaTaskRecord } from '../../indexedDb/nativeMediaTaskRepository';
@@ -14,7 +15,7 @@ type FingerprintScheme = NativeMediaTaskRecord['fingerprintScheme'];
 export function nativeMediaInputMaterial(node: Node<BaseNodeData>, state: MediaInputState,
   scheme: 'media-input-v2' | 'media-input-v3' = 'media-input-v2', dramaAssets = state.dramaAssets): string {
   const settings = state.projects.find((project) => project.id === state.currentProjectId)?.settings;
-  const kind = ['ai-image', 'ai-animation', 'ai-panorama'].includes(node.data.type) ? 'image' : node.data.type === 'ai-audio' ? 'audio' : 'video';
+  const kind = getMediaGenerationCategory(node.data.type) ?? 'video';
   const modelRef = (node.data.model || settings?.defaultModels?.[kind])?.replace(/^general\//, '');
   const model = state.config.generalModels?.find((entry) => entry.id === modelRef);
   const original = ['media-input-v2', node.type, generationInputSnapshot(node.data, settings), model, state.customStyles];
@@ -30,6 +31,11 @@ export function nativeMediaInputMaterial(node: Node<BaseNodeData>, state: MediaI
       source.data.relativePath, source.data.filePath, source.data.assetId,
       'storageRootRef' in source.data ? source.data.storageRootRef : undefined] : [id, null];
   });
+  if (node.data.type === `source-${kind}`) {
+    // 原始节点的素材在等待期间也可能被替换。文件以持久路径为准，重开后展示 URL 可以改变。
+    const data = node.data;
+    sources.push([node.id, data.storageRootRef, data.assetId, data.relativePath || data[`${kind}Url`] || data.filePath || data.output]);
+  }
   const providerId = model?.providerConfigId ?? node.data.provider ?? (node.data.model || settings?.defaultModels?.[kind])?.split('/')[0];
   const provider = providerId ? state.config.providers[providerId] : undefined;
   const workflow = state.workflows?.find((item) => item.id === node.data.workflowId);

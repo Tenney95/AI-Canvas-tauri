@@ -11,17 +11,20 @@ const driver = vi.hoisted(() => ({
   onClose: vi.fn(), onImported: vi.fn(),
 }));
 vi.mock('../../src/store/useAppStore', () => {
-  const state = { projects: [], prepareProjectImport: driver.prepare, previewProjectImport: driver.compare,
+  const state = { projects: [{ id: 'native', name: '新结构作品', nativeView: {} }, { id: 'legacy', name: '旧结构作品' }],
+    prepareProjectImport: driver.prepare, previewProjectImport: driver.compare,
     importProject: driver.apply, showToast: driver.toast };
   return { useAppStore: Object.assign(<T,>(selector: (value: typeof state) => T) => selector(state), { getState: () => state }) };
 });
 vi.mock('../../src/services/projectTransfer/projectImportService', () => ({ closePreparedProjectImport: driver.cleanup, projectImportMediaPreview: () => null }));
 vi.mock('../../src/services/projectTransfer/projectMergeService', () => ({ resolveProjectMerge: vi.fn() }));
+vi.mock('../../src/services/projectTransfer/projectMergeV2Service', () => ({ resolveProjectMergeV2: () => ({ entities: [], media: [] }) }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock('../../src/i18n', () => ({ useT: () => (key: string) => key }));
 vi.mock('../../src/components/shared/ModalOverlay', () => ({ default: ({ children }: { children: ReactNode }) => <section>{children}</section> }));
-vi.mock('../../src/components/shared/Select', () => ({ default: ({ children }: { children: ReactNode }) => <select>{children}</select> }));
+vi.mock('../../src/components/shared/Select', () => ({ default: ({ children, onChange }: { children: ReactNode; onChange: (value: string) => void }) =>
+  <select onChange={(event) => onChange(event.target.value)}>{children}</select> }));
 
 import ProjectImportDialog from '../../src/components/projectImport/ProjectImportDialog';
 
@@ -107,6 +110,31 @@ it('v4 零集项目包支持选择更新或新建，分集数量不会显示负�
   expect(radios[1].props.disabled).not.toBe(true);
   await click('导入为新项目');
   expect(driver.apply).toHaveBeenCalledWith(prepared, null, {}, expect.anything());
+});
+
+it.each(['native', 'legacy'])('切换到 %s 目标后，仅提交该更新模式支持的追加选项', async (target) => {
+  const prepared = session('含历史的旧包');
+  const plan = { changes: [], alreadyApplied: false };
+  const preview = { targetId: target, plan, baseStatus: 'found', ...(target === 'native' ? {
+    nativeUpdate: { plan, pendingOutputs: [{ id: 'text-output' }], editorChoiceRequired: false },
+  } : {}) };
+  driver.prepare.mockResolvedValueOnce(prepared); driver.compare.mockResolvedValueOnce(preview); driver.apply.mockResolvedValueOnce(target);
+  await mount(); await click('选择项目包');
+  const toggle = async (label: string) => {
+    const element = nodes(container).find((value) => value.type === 'label' && text(value) === label)!;
+    const input = nodes(element).find((value) => value.type === 'input')!;
+    await act(async () => { (input.props.onChange as (event: unknown) => void)({ target: { checked: true } }); });
+  };
+  await toggle('聊天记录'); await toggle('项目记忆'); await toggle('更新已有项目');
+  const select = nodes(container).find((value) => value.type === 'select')!;
+  await act(async () => { (select.props.onChange as (event: unknown) => void)({ target: { value: target } }); });
+  expect(text(container).includes('可选追加')).toBe(target === 'legacy');
+  await click('对比改动');
+  if (target === 'native') expect(text(container)).toContain('输出历史 +1');
+  await click('应用更新');
+  expect(driver.apply).toHaveBeenCalledWith(prepared, preview, {}, expect.objectContaining({
+    appendChat: target === 'legacy', appendMemories: target === 'legacy',
+  }));
 });
 
 it('传输阶段显示进度，取消后普通提示可继续原操作，暂存仍可用于重试', async () => {

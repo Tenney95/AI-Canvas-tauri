@@ -1,12 +1,13 @@
 /** 新作品更新与恢复：冻结来源、独立备份、文件发布和事务 journal。 */
-import type { ProjectArchiveVideoEditorV4, ProjectExchangeSnapshotV2, ValidatedProjectArchiveV4 } from '../types/projectArchiveV4';
+import type { ProjectArchiveOutputHistoryV4, ProjectArchiveVideoEditorV4, ProjectExchangeSnapshotV2, ValidatedProjectArchiveV4 } from '../types/projectArchiveV4';
 import type { ProjectModelTransferCapture, ProjectModelTransferExchange, ProjectModelTransferImportJournal } from '../types/projectModelTransfer';
 import type { ProjectMergePlanV2, ProjectMergeSideV2 } from './projectTransfer/projectMergeV2Service';
 import { buildProjectMergePlanV2, resolveProjectMergeV2 } from './projectTransfer/projectMergeV2Service';
 import { captureNativeProjectArchive } from './projectTransfer/nativeProjectArchiveService';
 import { createBoundProjectModelArchiveExportPort } from './projectTransfer/projectModelArchiveNativePort';
 import { importProjectModelArchiveHistory, materializeProjectModelArchiveBusiness, prepareProjectModelArchiveCapture } from './projectTransfer/projectModelArchiveService';
-import { commitNativeArchiveHistory } from './indexedDb/nativeArchiveHistoryCommit';
+import { commitNativeArchiveHistory, pendingNativeArchiveOutputs } from './indexedDb/nativeArchiveHistoryCommit';
+import { assertSelectedOutputHistoryFiles } from './projectTransfer/projectOutputHistoryArchive';
 import { projectArchivePayloadFromSnapshotV2, readProjectArchiveV4, readProjectArchiveV4Files, serializeProjectArchiveV4 } from './projectTransfer/projectArchiveV4';
 import { buildProjectExchangeBundleV2, createProjectExchangeRevisionV2, findProjectExchangeBaseV2 } from './projectTransfer/projectExchangeV2Format';
 import { deriveLegacyProjectionProofFromRevisions } from './projectTransfer/projectExchangeV2Domain';
@@ -36,6 +37,7 @@ export interface NativeProjectUpdatePreview {
   globalFiles?: readonly NativeGlobalRecoveryFile[];
   sourceDirectory?: string;
   editorChoiceRequired: boolean;
+  pendingOutputs: ProjectArchiveOutputHistoryV4[];
   source: ValidatedProjectArchiveV4;
   expected: ProjectModelTransferCapture;
   plan: ProjectMergePlanV2;
@@ -74,6 +76,8 @@ export async function previewNativeProjectUpdate(source: ValidatedProjectArchive
   const assets = await port.inspectAssets(portable, globalFiles);
   const prepared = await prepareProjectModelArchiveCapture(portable, assets);
   assertRetiredEditorKnown(source.payload.videoEditor, prepared.payload.videoEditor, source.snapshot, prepared.snapshot);
+  const pendingOutputs = await pendingNativeArchiveOutputs(expected.aggregate, source.snapshot.lineageId,
+    source.payload.history?.payload.outputs ?? [], prepared.payload.history?.payload.outputs ?? []);
   const latest = await captureNativeProjectArchive(projectId);
   if (latest.value.sourceToken !== expected.sourceToken) throw new Error('项目在预览期间发生变化，请重试');
   const graph = [...expected.exchange.bundle.revisions, ...source.payload.exchange.revisions];
@@ -83,7 +87,7 @@ export async function previewNativeProjectUpdate(source: ValidatedProjectArchive
   if (base.status !== 'found') throw new Error('缺少完整共同版本，请导入为新项目');
   const baseProof = base.revision.canonicalVersion === 1 ? await deriveLegacyProjectionProofFromRevisions(base.revision, graph) : undefined;
   const plan = await buildProjectMergePlanV2(base.revision.snapshot, prepared.snapshot, source.snapshot, { base: baseProof });
-  return { source, sourceDirectory, expected, plan, localExchange: prepared.exchange, operationId, globalFiles,
+  return { source, sourceDirectory, expected, plan, localExchange: prepared.exchange, operationId, globalFiles, pendingOutputs,
     editorChoiceRequired: nativeEditorChoiceRequired(prepared.payload.videoEditor, source.payload.videoEditor) };
 }
 
@@ -189,6 +193,9 @@ async function makeUpdateInput(preview: NativeProjectUpdatePreview, choices: Rea
   const current = await captureNativeProjectArchive(projectId);
   if (current.value.sourceToken !== expected.sourceToken || !expected.exchange) throw new Error('项目或历史已变化，请重新预览');
   const selected = mode === 'restore-content' ? preview.source.snapshot : resolveProjectMergeV2(preview.plan, choices);
+  if (mode === 'update-existing' && preview.pendingOutputs.length) {
+    assertSelectedOutputHistoryFiles(preview.source, preview.pendingOutputs, readProjectArchiveV4Files(selected), selected.media);
+  }
   const retired = await listNativeRetiredIdentityIds(projectId);
   // 恢复被删除分集时分配全新逻辑身份，保留原身份的墓碑与历史回执。
   const rebound = rebindRetiredNativeSnapshot(selected, preview.localExchange, retired, preview.source.payload.videoEditor);
@@ -225,10 +232,10 @@ async function makeUpdateInput(preview: NativeProjectUpdatePreview, choices: Rea
   const packageDigest = await digest([preview.source.manifest, preview.source.payload.exchange]);
   const intentDigest = await digest([packageDigest, expected.sourceToken, mode, choices]);
   // 内容恢复保留今日历史；更新仅追加来源可证的输出快照，不恢复任务或租约。
-  const history = mode === 'restore-content' ? [] : (await importProjectModelArchiveHistory(preview.source, projectId,
+  const history = mode === 'restore-content' ? [] : await importProjectModelArchiveHistory(preview.source, projectId,
     snapshot.lineageId, expected, { appendChat: false, appendMemories: false }, { identities: material.identities,
       episodes: material.aggregate.episodes, defaultCanvasId: material.aggregate.project.kind === 'standalone' ? material.aggregate.canvases[0]?.id : undefined,
-      fileBindings: material.fileBindings })).filter((row) => row.kind === 'output');
+      fileBindings: material.fileBindings, outputOrigins: new Set(preview.pendingOutputs.map((row) => row.archiveOriginId)) });
   assertCurrent?.();
   return { operationId, mode, packageDigest, intentDigest, sourceLineageId: snapshot.lineageId, targetProjectId: projectId,
     expected, next: { ...material.aggregate, bindings: [], previews: [] }, exchange, idMap: material.identities,

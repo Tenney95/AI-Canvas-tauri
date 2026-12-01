@@ -72,7 +72,7 @@ import {
   cancelScheduledAgentExecution,
 } from '../../services/chat/agentScheduler';
 import { rewindAgentTaskCanvas } from '../../services/chat/agentRewindService';
-import { completeMediaMessageDelivery, getRecoverableMessageTask, retryMediaArtifactPersist, retryMediaMessageTask } from '../../services/ai/generationRuntime';
+import { completeMediaMessageDelivery, findMediaMessage, getRecoverableMessageTask, retryMediaArtifactPersist, retryMediaMessageTask } from '../../services/ai/generationRuntime';
 import { estimateConversationUsage } from '../../services/chat/contextManager';
 import {
   getAgentModeToast,
@@ -169,6 +169,8 @@ export default function ChatPanel({
     setActiveConversation,
     updateConversation,
     loadConversationMessages,
+    chatHistoryPage,
+    loadOlderConversationMessages,
     showToast,
     assistantModelId,
     generalModels,
@@ -203,6 +205,8 @@ export default function ChatPanel({
       setActiveConversation: s.setActiveConversation,
       updateConversation: s.updateConversation,
       loadConversationMessages: s.loadConversationMessages,
+      chatHistoryPage: s.chatHistoryPage,
+      loadOlderConversationMessages: s.loadOlderConversationMessages,
       showToast: s.showToast,
       assistantModelId: s.config.assistantModelId,
       generalModels: s.config.generalModels ?? [],
@@ -370,6 +374,18 @@ export default function ChatPanel({
       : [],
     [effectiveMessages, effectiveActiveConversationId],
   );
+  const localHistory = chatHistoryPage?.conversationId === effectiveActiveConversationId ? chatHistoryPage : null;
+  const olderMessages = detached ? detachedSnapshot?.olderMessages : localHistory?.messages;
+  const displayMessages = useMemo(() => {
+    if (!olderMessages?.length) return conversationMessages;
+    const liveIds = new Set(conversationMessages.map((message) => message.id));
+    return [...olderMessages.filter((message) => message.conversationId === effectiveActiveConversationId && !liveIds.has(message.id)), ...conversationMessages];
+  }, [olderMessages, conversationMessages, effectiveActiveConversationId]);
+  const loadEarlier = useCallback(() => {
+    if (!effectiveActiveConversationId) return;
+    if (detached) void emitAction({ type: 'load_older_messages', conversationId: effectiveActiveConversationId });
+    else void loadOlderConversationMessages(effectiveActiveConversationId);
+  }, [detached, effectiveActiveConversationId, emitAction, loadOlderConversationMessages]);
   const [getMessageImageFiles] = useState(() => {
     const cache = new WeakMap<ChatMessage, { content: string; fileNames: string[] }>();
     return (message: ChatMessage) => {
@@ -381,8 +397,8 @@ export default function ChatPanel({
     };
   });
   const historyImageFileNames = useMemo(
-    () => conversationMessages.flatMap(getMessageImageFiles),
-    [conversationMessages, getMessageImageFiles],
+    () => displayMessages.flatMap(getMessageImageFiles),
+    [displayMessages, getMessageImageFiles],
   );
   const draftImageFileNames = useMemo(
     () => parseChatImageReferences(inputValue).map((image) => image.fileName),
@@ -689,7 +705,7 @@ export default function ChatPanel({
   const handleAddMediaToCanvas = useCallback((messageId: string) => {
     if (detached) return;
     const store = useAppStore.getState();
-    const message = store.messages.find((item) => item.id === messageId);
+    const message = findMediaMessage((item) => item.id === messageId, store);
     if (!message?.mediaResult) return;
 
     store.updateMessage(messageId, { canvasStatus: 'pending', canvasError: undefined });
@@ -712,7 +728,7 @@ export default function ChatPanel({
   const handleRetryMediaSave = useCallback(async (messageId: string) => {
     if (detached) return;
     const store = useAppStore.getState();
-    const message = store.messages.find((item) => item.id === messageId);
+    const message = findMediaMessage((item) => item.id === messageId, store);
     if (!message) return;
     const projectId = store.currentProjectId;
     try {
@@ -727,9 +743,9 @@ export default function ChatPanel({
         projectId,
       );
       const currentStore = useAppStore.getState();
-      if (currentStore.currentProjectId !== projectId
-        || !currentStore.messages.some((item) => item.id === messageId && item.conversationId === message.conversationId
-          && item.mediaResult?.id === message.mediaResult?.id)) return;
+      const currentMessage = findMediaMessage((item) => item.id === messageId, currentStore);
+      if (currentStore.currentProjectId !== projectId || currentMessage?.conversationId !== message.conversationId
+        || currentMessage.mediaResult?.id !== message.mediaResult.id) return;
       currentStore.updateMessage(messageId, { mediaResult: artifact });
       let canvasReady = true;
       if (message.canvasNodeId) {
@@ -1231,7 +1247,10 @@ export default function ChatPanel({
                   {/* Messages */}
                   <ChatMessages
                     hasCanvas={!!effectiveProjectId}
-                    messages={conversationMessages}
+                    messages={displayMessages}
+                    historyRemaining={detached ? detachedSnapshot?.historyRemaining : localHistory?.remaining}
+                    historyLoading={detached ? detachedSnapshot?.historyLoading : localHistory?.loading}
+                    onLoadEarlier={loadEarlier}
                     conversationId={effectiveActiveConversationId}
                     scrollRequest={scrollRequest}
                     imagePreviewUrls={imagePreviewUrls}

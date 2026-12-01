@@ -10,6 +10,14 @@ const local = () => ({ id: 'history', projectId: 'canvas', nodeId: 'deleted-node
   filePath: '/isolated/result.png', relativePath: 'imports/result.png', storageRootRef: 'local-root', model: 'general/original', provider: 'fixture', status: 'success',
   recoveryTask: { taskId: 'never-resume' }, params: { aspectRatio: '1:1', originalTimestampUnavailable: true, originalInputUnavailable: true, apiKey: 'never-export', workflowInputs: { file: '/private' } } });
 
+it.each(['image', 'video', 'audio'])('旧 source-%s 输出按生成类型导出，保留原节点与文件身份', (kind) => {
+  const nodeType = `source-${kind}`;
+  const row = captureArchiveOutputHistory({ ...local(), nodeType }, 'a'.repeat(64), 'project', 'local-root', identities, bindings);
+  expect(row).toMatchObject({ nodeId: 'deleted-node', nodeType: `ai-${kind}`, fileId: 'file', output: '' });
+  expect(() => validateArchiveOutputHistory([row], files, 'project')).not.toThrow();
+  expect(() => validateArchiveOutputHistory([{ ...row, nodeType }], files, 'project')).toThrow();
+});
+
 it('只导出原快照和精确文件身份，剥离本机URL/路径、任务和非白名单参数', () => {
   const row = captureArchiveOutputHistory(local(), 'a'.repeat(64), 'project', 'local-root', identities, bindings);
   expect(row).toMatchObject({ prompt: '原始输入', timestamp: 0, fileId: 'file', output: '',

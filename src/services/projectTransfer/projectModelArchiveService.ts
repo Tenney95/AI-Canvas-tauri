@@ -17,13 +17,13 @@ import { buildProjectExchangeSnapshotV2, projectArchivePayloadFromSnapshotV2, re
   readProjectArchiveV4Files, serializeProjectArchiveV4 } from './projectArchiveV4';
 import { sha256BytesHex } from '../mediaDataUrl';
 import { buildProjectFolderName } from '../fileService';
-import type { ProjectContent, EpisodeContent } from '../../types/project';
+import { NATIVE_PROJECT_UUID_PATTERN as nativeUuid, type ProjectContent, type EpisodeContent } from '../../types/project';
 import type { StoryGraph } from '../../types/storyGraph';
 import type { AudioOutputFormat } from '../../types/aiTypes';
 import { storyGraphCanonicalSnapshot } from '../storyGraphService';
 import { captureArchiveVideoEditorProjects } from '../videoEditorArchive';
-import { captureArchiveAssetMetadata } from './projectArchiveAssetMetadata';
-import { captureArchiveOutputHistory, materializeArchiveOutputHistory } from './projectOutputHistoryArchive';
+import { captureArchiveAssetMetadata, indexArchiveItemsBy } from './projectArchiveAssetMetadata';
+import { archiveHistoryLocalId, archiveHistoryOriginRoot, captureArchiveOutputHistory, legacyArchiveHistoryOrigin, materializeArchiveOutputHistory } from './projectOutputHistoryArchive';
 import { bindNativeArchiveChatMedia, isArchiveChatAudioPurpose, readNativeArchiveChatMedia } from './projectArchiveChatMedia';
 
 export interface ProjectModelArchiveAsset extends ArchiveAssetDigest {
@@ -267,20 +267,25 @@ export async function materializeProjectModelArchiveBusiness(business: ProjectAr
     aggregate: ProjectModelTransferAggregate; identities: ProjectModelTransferIdMapEntry[];
     fileBindings: ProjectModelTransferExchange['fileBindings']; media: ProjectModelTransferImportJournal['media'];
   }> {
-  const nativeUuid = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
   if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/.test(operationId)) throw new Error('项目归档操作身份无效');
   if (native && (!new RegExp(`^p2-${nativeUuid}$`).test(targetId) || native.folderName !== `project-${targetId}`)) {
     throw new Error('新项目归档目标身份或目录无效');
   }
   const identities = [...(available?.exchange.identities ?? expected?.exchange?.identities ?? [])];
+  const identityKey = (kind: ProjectModelTransferIdMapEntry['kind'], id: string) => JSON.stringify([kind, id]);
+  const sourceIdentities = indexArchiveItemsBy(identities, (entry) => identityKey(entry.kind, entry.sourceId));
+  const localIdentities = new Set(identities.map((entry) => identityKey(entry.kind, entry.localId)));
   const local = (kind: ProjectModelTransferIdMapEntry['kind'], sourceId: string): string => {
-    let mapping = identities.find((entry) => entry.kind === kind && entry.sourceId === sourceId);
+    const key = identityKey(kind, sourceId);
+    let mapping = sourceIdentities.get(key);
     if (!mapping) {
       const localId = kind === 'project' ? targetId : native?.allocateId(kind) ?? crypto.randomUUID();
       const prefix = kind === 'episode' ? 'e2' : kind === 'canvas' ? 'c2' : 'r2';
       if (native && kind !== 'project' && !new RegExp(`^${prefix}-${nativeUuid}$`).test(localId)
-        || identities.some((entry) => entry.kind === kind && entry.localId === localId)) throw new Error('项目归档本机身份冲突');
+        || localIdentities.has(identityKey(kind, localId))) throw new Error('项目归档本机身份冲突');
       mapping = { kind, sourceId, localId }; identities.push(mapping);
+      sourceIdentities.set(key, mapping);
+      localIdentities.add(identityKey(kind, localId));
     }
     return mapping.localId;
   };
@@ -288,28 +293,32 @@ export async function materializeProjectModelArchiveBusiness(business: ProjectAr
   if (projectId !== targetId) throw new Error('项目逻辑映射与所选目标不一致');
   const root = (id: string) => local('storage-root', id), now = Date.now();
   const primary = business.project.storageRoots.find((entry) => entry.role === 'shared')?.id ?? business.project.storageRoots[0].id;
-  const roots = business.project.storageRoots.map((entry) => root(entry.id));
+  const rootIndices = new Map(business.project.storageRoots.map((entry, index) => [root(entry.id), index]));
   const publicationPrefix = await projectModelArchiveMediaPrefix(operationId);
   const fileBindings: ProjectModelTransferExchange['fileBindings'] = [], media: ProjectModelTransferImportJournal['media'] = [];
-  const availableFiles = available ? readProjectArchiveV4Files(available.snapshot) : [];
+  const fileKey = (file: Pick<ProjectArchiveFileV4, 'id' | 'rootRef' | 'relativePath'>) => JSON.stringify([file.id, file.rootRef, file.relativePath]);
+  const pathKey = (rootRef: string, relativePath: string) => JSON.stringify([rootRef, relativePath]);
+  const availableFiles = indexArchiveItemsBy(available ? readProjectArchiveV4Files(available.snapshot) : [], (item) => fileKey(item));
+  const previousBindings = indexArchiveItemsBy(available?.exchange.fileBindings ?? [], (item) => fileKey(item));
+  const descriptors = indexArchiveItemsBy(snapshot.media, (item) => item.id);
   for (const file of readProjectArchiveV4Files(snapshot)) {
-    const descriptor = snapshot.media.find((item) => item.id === file.mediaId)!;
-    const before = availableFiles.find((item) => item.id === file.id && item.rootRef === file.rootRef && item.relativePath === file.relativePath);
-    const previous = available?.exchange.fileBindings.find((item) => item.id === file.id && item.rootRef === file.rootRef && item.relativePath === file.relativePath);
+    const descriptor = descriptors.get(file.mediaId)!;
+    const key = fileKey(file), before = availableFiles.get(key), previous = previousBindings.get(key);
     const localRelativePath = before?.mediaId === file.mediaId && previous ? previous.localRelativePath
-      : `imports/${publicationPrefix}-root-${roots.indexOf(root(file.rootRef))}/${safeExchangePath(file.relativePath)}`;
+      : `imports/${publicationPrefix}-root-${rootIndices.get(root(file.rootRef)) ?? -1}/${safeExchangePath(file.relativePath)}`;
     fileBindings.push({ id: file.id, rootRef: file.rootRef, relativePath: file.relativePath, localRelativePath });
     if (!previous || localRelativePath !== previous.localRelativePath) media.push({ rootRef: root(file.rootRef), relativePath: localRelativePath,
       bytes: descriptor.bytes, sha256: descriptor.sha256 });
   }
+  const bindingsByPath = indexArchiveItemsBy(fileBindings, (item) => pathKey(item.rootRef, item.relativePath));
   const path = (rootRef: string, relativePath: string) => {
-    const binding = fileBindings.find((item) => item.rootRef === rootRef && item.relativePath === relativePath);
+    const binding = bindingsByPath.get(pathKey(rootRef, relativePath));
     if (!binding) throw new Error('正文引用缺少可落盘的文件绑定'); return binding.localRelativePath;
   };
   const material = (value: unknown, rootRef = primary) => storageReferences(value, rootRef, root, path);
   const contentData = material(business.contents.project.data) as unknown as Omit<ProjectContent, 'projectId' | 'revisions'>;
   contentData.storyGraph = mapGraph(contentData.storyGraph, (id) => business.episodes.some((episode) => episode.id === id)
-    ? local('episode', id) : identities.find((item) => item.kind === 'episode' && item.sourceId === id)?.localId ?? id) as typeof contentData.storyGraph;
+    ? local('episode', id) : sourceIdentities.get(identityKey('episode', id))?.localId ?? id) as typeof contentData.storyGraph;
   if (contentData.standaloneCreative) contentData.standaloneCreative.revision = 0;
   const storageBindings = json(expected?.aggregate.project.storageBindings ?? []);
   for (const entry of business.project.storageRoots) if (!storageBindings.some((binding) => binding.rootRef === root(entry.id))) storageBindings.push({
@@ -342,8 +351,7 @@ async function historyOrigin(capture: ProjectModelTransferCapture, row: ProjectM
   const explicit = binding?.archiveOriginId ?? row.value.archiveOriginId;
   if (typeof explicit === 'string' && /^[a-f0-9]{64}$/.test(explicit)) return explicit;
   if (/^[a-f0-9]{64}$/.test(row.archiveOriginId)) return row.archiveOriginId;
-  const legacyRoot = capture.aggregate.bindings.find((item) => item.namespace === 'legacy-root')?.legacyId ?? capture.aggregate.project.id;
-  return digest([`legacy-project:${legacyRoot}`, row.kind, row.value.id]);
+  return legacyArchiveHistoryOrigin(archiveHistoryOriginRoot(capture.aggregate), row.kind, row.value.id);
 }
 function captureChatMedia(capture: ProjectModelTransferCapture, mappings: ProjectModelTransferIdMapEntry[],
   bindings: ProjectModelTransferExchange['fileBindings'], assets: ProjectModelArchiveAsset[], files: ProjectArchiveFileV4[],
@@ -461,22 +469,23 @@ async function captureHistory(capture: ProjectModelTransferCapture, business: Pr
 export async function importProjectModelArchiveHistory(source: ValidatedProjectArchiveV4, targetId: string, namespace: string,
   expected: ProjectModelTransferCapture | null, options: { appendChat: boolean; appendMemories: boolean },
   native?: { identities: ProjectModelTransferIdMapEntry[]; episodes: ProjectModelTransferAggregate['episodes']; defaultCanvasId?: string;
-    fileBindings?: ProjectModelTransferExchange['fileBindings'] }): Promise<ProjectModelTransferHistoryRow[]> {
+    fileBindings?: ProjectModelTransferExchange['fileBindings']; outputOrigins?: ReadonlySet<string> }): Promise<ProjectModelTransferHistoryRow[]> {
   const history = source.payload.history; if (!history) return [];
   const rows: ProjectModelTransferHistoryRow[] = [], ids = new Map<string, string>();
   const origin = (kind: string, row: { id: string; archiveOriginId?: string }) => row.archiveOriginId ?? digest([source.snapshot.lineageId, kind, row.id]);
-  const existing = new Map<string, string>();
+  const existing = new Map<string, ProjectModelTransferHistoryRow['value']>();
   for (const item of expected?.history ?? []) {
     const value = await historyOrigin(expected!, item);
     const identity = `${item.kind}:${value}`;
-    if (existing.has(identity) && existing.get(identity) !== item.value.id) throw new Error('历史来源映射有歧义');
-    existing.set(identity, item.value.id);
+    const previous = existing.get(identity);
+    if (previous && previous.id !== item.value.id) throw new Error('历史来源映射有歧义');
+    existing.set(identity, item.value);
   }
-  const add = async (kind: ProjectModelTransferHistoryRow['kind'], value: { id: string; [field: string]: unknown }) => {
-    const archiveOriginId = await origin(kind, value), id = `archive-${await digest([targetId, namespace, kind, archiveOriginId])}`;
+  const add = async (kind: ProjectModelTransferHistoryRow['kind'], value: { id: string; [field: string]: unknown }, existingOutputOwner?: string) => {
+    const archiveOriginId = await origin(kind, value), id = await archiveHistoryLocalId(targetId, namespace, kind, archiveOriginId);
     ids.set(`${kind}:${value.id}`, id);
     const local = expected?.historyBindings.find((binding) => binding.sourceNamespace === namespace && binding.kind === kind
-      && binding.archiveOriginId === archiveOriginId)?.localId ?? existing.get(`${kind}:${archiveOriginId}`);
+      && binding.archiveOriginId === archiveOriginId)?.localId ?? existing.get(`${kind}:${archiveOriginId}`)?.id;
     const historicalTarget = kind === 'conversation' ? history.workbenchTargets.find((binding) => binding.conversationId === value.id)?.target : undefined;
     let owner = targetId;
     if (native && kind === 'conversation') {
@@ -507,7 +516,8 @@ export async function importProjectModelArchiveHistory(source: ValidatedProjectA
     if (kind === 'output') {
       if (!native?.fileBindings) throw new Error('输出历史缺少素材身份映射');
       const scope = history.scopes?.find((item) => item.kind === 'output' && item.id === value.id);
-      owner = scope ? native.identities.find((item) => item.kind === 'canvas' && item.sourceId === scope.canvasId)?.localId ?? '' : '';
+      owner = existingOutputOwner ?? (scope
+        ? native.identities.find((item) => item.kind === 'canvas' && item.sourceId === scope.canvasId)?.localId : undefined) ?? '';
       if (!owner) throw new Error('输出历史缺少画布身份映射');
       value = materializeArchiveOutputHistory(value as unknown as NonNullable<ProjectArchiveHistoryV4['payload']['outputs']>[number],
         source.files, native.identities, native.fileBindings) as typeof value;
@@ -530,7 +540,16 @@ export async function importProjectModelArchiveHistory(source: ValidatedProjectA
     }
   }
   if (options.appendMemories) for (const row of history.payload.memories) await add('memory', { ...row });
-  if (native) for (const row of history.payload.outputs ?? []) await add('output', { ...row });
+  if (native) for (const row of history.payload.outputs ?? []) {
+    if (!native.outputOrigins || native.outputOrigins.has(row.archiveOriginId)) await add('output', { ...row });
+    else {
+      const previous = existing.get(`output:${row.archiveOriginId}`);
+      if (!previous) continue;
+      // 本机已经有原记录，只在实际更新时登记来源回执。文件与正文继续由原记录持有。
+      const { fileId: _fileId, ...receipt } = row;
+      await add('output', receipt, previous.projectId);
+    }
+  }
   for (const row of rows) {
     if (row.kind === 'message') {
       row.value.conversationId = ids.get(`conversation:${row.value.conversationId}`);

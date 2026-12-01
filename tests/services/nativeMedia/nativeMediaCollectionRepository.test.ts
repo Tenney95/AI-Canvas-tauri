@@ -9,6 +9,7 @@ import { prepareNativeMediaTask, claimNativeMediaRecovery, listNativeMediaTasks,
 import { retainNativeMediaOutputs } from '../../../src/services/indexedDb/nativeMediaCollectionRepository';
 import { buildNativeMediaCollectionCanvas } from '../../../src/services/ai/nativeMedia/nativeMediaCollectionCanvas';
 import { commitNativeMediaDelivery } from '../../../src/services/indexedDb/nativeMediaDelivery';
+import { readNativeOutputHistory } from '../../../src/services/indexedDb/nativeOutputHistory';
 import { nativeMediaLocalOutputs, validateNativeMediaLocalOutputs } from '../../../src/services/ai/nativeMedia/nativeMediaCollection';
 
 const files = vi.hoisted(() => ({ read: vi.fn(async () => {}) }));
@@ -90,6 +91,25 @@ it('动画主节点身份来自已保存画布并保留帧表语义，额外结�
   const body = buildNativeMediaCollectionCanvas(canvas, retained);
   expect((body.nodes[0] as { data: Record<string, unknown> }).data).toMatchObject({ type: 'ai-animation', animationSheet: { frameCount: 8, action: 'idle' } });
   expect((body.nodes[1] as { data: Record<string, unknown> }).data.type).toBe('ai-image');
+});
+
+it.each(['image', 'video', 'audio'] as const)('原始 %s 节点按原类型恢复和交付，历史仍指向原节点', async (category) => {
+  const sourceType = `source-${category}`;
+  const { context, canvas, record } = await fixture(false, category, sourceType);
+  expect(record.targetNodeType).toBe(sourceType);
+  await retainNativeMediaOutputs(record, [output('a', category)], { factory });
+  const resumed = await claimNativeMediaRecovery(record.operationId, { ...context, runtimeEpoch: 'after-restart' }, { factory });
+  const body = buildNativeMediaCollectionCanvas(canvas, resumed);
+  expect(body.nodes[0]).toMatchObject({ id: 'source', type: sourceType, data: { type: sourceType } });
+  expect(() => buildNativeMediaCollectionCanvas(canvas, { ...resumed, targetNodeType: undefined })).toThrow('类型');
+  const delivered = await commitNativeMediaDelivery({ record: resumed, expectedCanvasRevision: canvas.revision,
+    expectedAssetsRevision: 0, document: body }, { factory });
+  expect(delivered.record).toMatchObject({ status: 'delivered', targetNodeType: sourceType });
+  expect(await readNativeOutputHistory(context.canvasId, { factory })).toMatchObject([{ entry: { nodeId: 'source', nodeType: `ai-${category}` } }]);
+});
+
+it('原始节点和模型媒体类别不同，在准备回执时拒绝', async () => {
+  await expect(fixture(false, 'video', 'source-image')).rejects.toThrow('原节点与媒体类型不一致');
 });
 
 it('作品主根产物不继承导入节点或画布的旧子根，旧回执也依权威主根投递', async () => {

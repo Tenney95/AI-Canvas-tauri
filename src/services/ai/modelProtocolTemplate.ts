@@ -21,6 +21,13 @@ import {
 /** 只在准备当前请求时传递文件内容；协议模板不能引用这个键。 */
 export const PREPARED_MULTIPART_FILES = '$multipartFiles';
 
+interface RenderOptions {
+  conditionalDirectives?: boolean;
+  arrayItem?: boolean;
+  multipart?: 'body' | 'field' | 'item';
+  onTransport?: (template: string, context: Record<string, unknown>) => void;
+}
+
 function resolveContextPath(context: Record<string, unknown>, path: string): unknown {
   return readModelProtocolPathValues(context, path)[0];
 }
@@ -52,7 +59,7 @@ export function renderTemplateString(
 function renderForEachDirective(
   directive: Record<string, ProtocolJsonValue>,
   context: Record<string, unknown>,
-  options: { conditionalDirectives?: boolean },
+  options: RenderOptions,
 ): ProtocolJsonValue[] {
   if (!options.conditionalDirectives) {
     throw new Error('调用协议数组展开项只能用于请求体数组元素');
@@ -83,6 +90,7 @@ function renderForEachDirective(
     // protocol language closed: no eval, expressions, dynamic aliases or keys.
     const rendered = renderTemplate(template, { ...context, [sourcePath]: item }, {
       conditionalDirectives: true,
+      onTransport: options.onTransport,
     });
     if (rendered === OMIT_TEMPLATE_VALUE) return [];
     if (!rendered || typeof rendered !== 'object' || Array.isArray(rendered)) {
@@ -95,13 +103,13 @@ function renderForEachDirective(
 export function renderTemplate(
   value: ProtocolJsonValue,
   context: Record<string, unknown>,
-  options: {
-    conditionalDirectives?: boolean;
-    arrayItem?: boolean;
-    multipart?: 'body' | 'field' | 'item';
-  } = {},
+  options: RenderOptions = {},
 ): ProtocolJsonValue | typeof OMIT_TEMPLATE_VALUE {
-  if (typeof value === 'string') return renderTemplateString(value, context);
+  if (typeof value === 'string') {
+    const rendered = renderTemplateString(value, context);
+    if (rendered !== OMIT_TEMPLATE_VALUE) options.onTransport?.(value, context);
+    return rendered;
+  }
   if (Array.isArray(value)) {
     return value.flatMap((item) => {
       if (isRecord(item) && Object.hasOwn(item, FOR_EACH_KEY)) {
@@ -109,6 +117,7 @@ export function renderTemplate(
       }
       const rendered = renderTemplate(item, context, {
         conditionalDirectives: options.conditionalDirectives,
+        onTransport: options.onTransport,
         arrayItem: true,
         multipart: options.multipart === 'field' ? 'item' : undefined,
       });
@@ -127,6 +136,7 @@ export function renderTemplate(
       if (isMissingTemplateValue(condition)) return OMIT_TEMPLATE_VALUE;
       return renderTemplate(value[CONDITIONAL_VALUE_KEY], context, {
         conditionalDirectives: true,
+        onTransport: options.onTransport,
         multipart: options.multipart,
       });
     }
@@ -140,12 +150,14 @@ export function renderTemplate(
           : renderTemplateString(value.$file, context);
         // 没选这个参考文件时，连同文件名一起略过，避免把剩下的元数据当作文本字段提交。
         if (isMissingTemplateValue(fileValue)) return OMIT_TEMPLATE_VALUE;
+        options.onTransport?.(value.$file, context);
       }
     }
     const entries: Array<[string, ProtocolJsonValue]> = [];
     for (const [key, item] of Object.entries(value)) {
       const rendered = key === '$file' && fileValue !== undefined ? fileValue : renderTemplate(item, context, {
         conditionalDirectives: options.conditionalDirectives,
+        onTransport: options.onTransport,
         multipart: options.multipart === 'body' ? 'field' : undefined,
       });
       if (rendered !== OMIT_TEMPLATE_VALUE) entries.push([key, rendered]);

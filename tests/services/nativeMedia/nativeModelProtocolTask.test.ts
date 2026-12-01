@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { GRSAI_H3_PROTOCOL } from '../../../src/services/ai/grsaiModels';
 import { nativeProtocolTaskDigest, nativeProtocolTaskIdContext, captureNativeProtocolContext,
   resolveNativeProtocolContext, validateNativeProtocolContext, nativeProtocolQueryDigest,
-  nativeVideoProtocolRequestDigest } from '../../../src/services/ai/nativeMedia/nativeModelProtocolTask';
+  nativeMediaProtocolRequestDigest } from '../../../src/services/ai/nativeMedia/nativeModelProtocolTask';
 
 afterEach(() => vi.unstubAllGlobals());
 it('原任务 ID 可重建查询；依赖输入、响应其他字段或危险路径的协议拒绝', () => {
@@ -30,15 +30,29 @@ it('原生视频请求摘要稳定绑定重复的内联素材及原参数', asyn
   const request = (reference: string, prompt = '镜头平移') => ({
     model: 'remote-video', prompt, referenceVideoUrl: reference, videoUrls: [reference],
   });
-  const original = await nativeVideoProtocolRequestDigest(request(text));
+  const original = await nativeMediaProtocolRequestDigest(request(text));
 
   expect(original).toMatch(/^[a-f0-9]{64}$/);
-  expect(await nativeVideoProtocolRequestDigest(request(text))).toBe(original);
-  expect(await nativeVideoProtocolRequestDigest(request(text.slice(0, -1) + 'B'))).not.toBe(original);
-  expect(await nativeVideoProtocolRequestDigest(request(text, '镜头推近'))).not.toBe(original);
+  expect(await nativeMediaProtocolRequestDigest(request(text))).toBe(original);
+  expect(await nativeMediaProtocolRequestDigest(request(text.slice(0, -1) + 'B'))).not.toBe(original);
+  expect(await nativeMediaProtocolRequestDigest(request(text, '镜头推近'))).not.toBe(original);
   const literalMarker = '\0' + '0';
-  expect(await nativeVideoProtocolRequestDigest({ first: text, second: literalMarker }))
-    .not.toBe(await nativeVideoProtocolRequestDigest({ first: literalMarker, second: text }));
+  expect(await nativeMediaProtocolRequestDigest({ first: text, second: literalMarker }))
+    .not.toBe(await nativeMediaProtocolRequestDigest({ first: literalMarker, second: text }));
+});
+it('图片别名和 Google parts 共用一次正文摘要，仍区分 MIME 和素材内容', async () => {
+  const digest = vi.fn(webcrypto.subtle.digest.bind(webcrypto.subtle));
+  vi.stubGlobal('crypto', { subtle: { digest } });
+  const image = 'A'.repeat(1024 * 1024 + 4);
+  const request = (mime: string, data: string) => {
+    const url = `data:${mime};base64,${data}`;
+    return { imageUrls: [url], inlineReferences: [url], googleImageParts: [{ inlineData: { mimeType: mime, data } }] };
+  };
+  const first = await nativeMediaProtocolRequestDigest(request('image/png', image));
+  // 一份正文拆成两块，最后再对变量结构和两块摘要做一次汇总。
+  expect(digest).toHaveBeenCalledTimes(3);
+  expect(await nativeMediaProtocolRequestDigest(request('image/jpeg', image))).not.toBe(first);
+  expect(await nativeMediaProtocolRequestDigest(request('image/png', image.slice(1) + 'B'))).not.toBe(first);
 });
 it('仅冻结原查询依赖的其他响应标量，重启不需要原响应和生成请求', () => {
   const protocol = structuredClone(GRSAI_H3_PROTOCOL);

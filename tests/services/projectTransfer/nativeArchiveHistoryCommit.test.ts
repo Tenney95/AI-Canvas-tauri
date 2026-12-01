@@ -2,11 +2,16 @@ import { webcrypto } from 'node:crypto';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ProjectModelTransferAggregate, ProjectModelTransferHistoryRow } from '../../../src/types/projectModelTransfer';
+import type { ProjectArchiveOutputHistoryV4 } from '../../../src/types/projectArchiveV4';
+import { archiveHistoryLocalId, captureArchiveOutputHistory, legacyArchiveHistoryOrigin } from '../../../src/services/projectTransfer/projectOutputHistoryArchive';
 
 const io = vi.hoisted(() => ({ database: null as unknown as IDBDatabase }));
 vi.mock('../../../src/services/indexedDb/schema', () => ({ openDB: async () => io.database, STORE_METADATA: 'metadata', STORE_PROJECTS: 'projects',
   STORE_CHAT_CONVERSATIONS: 'conversations', STORE_CHAT_MESSAGES: 'messages', STORE_PROJECT_MEMORIES: 'memories', STORE_HISTORY: 'history' }));
-import { assertNativeArchiveHistoryCommitted, commitNativeArchiveHistory } from '../../../src/services/indexedDb/nativeArchiveHistoryCommit';
+vi.mock('../../../src/services/ai/nativeMedia/nativeOutputHistorySync', () => ({ syncNativeOutputHistory: async () => undefined }));
+import { clearAllHistoryEntries, deleteHistoryEntryFromDb, deleteNodeHistoryEntries, putHistoryEntries,
+  putHistoryEntry } from '../../../src/services/indexedDb/outputHistoryRepository';
+import { assertNativeArchiveHistoryCommitted, commitNativeArchiveHistory, pendingNativeArchiveOutputs } from '../../../src/services/indexedDb/nativeArchiveHistoryCommit';
 
 const request = <T>(value: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
   value.onsuccess = () => resolve(value.result); value.onerror = () => reject(value.error);
@@ -24,12 +29,75 @@ beforeEach(async () => {
   opening.onupgradeneeded = () => {
     for (const name of ['metadata', 'projects', 'conversations', 'messages', 'memories', 'history']) {
       const store = opening.result.createObjectStore(name, { keyPath: 'id' });
-      if (name === 'history') store.createIndex('projectId_timestamp_id', ['projectId', 'timestamp', 'id']);
+      if (name === 'history') {
+        store.createIndex('projectId_timestamp_id', ['projectId', 'timestamp', 'id']);
+        store.createIndex('projectId_nodeId', ['projectId', 'nodeId']);
+      }
     }
   };
   io.database = await request(opening);
 });
 afterEach(() => { io.database.close(); vi.unstubAllGlobals(); });
+
+it.each(['单删', '清空节点', '清空画布', '裁剪'])('%s本机文本历史后，更新旧包不会把原记录补回', async (action) => {
+  const canvasId = 'c2-11111111-1111-4111-8111-111111111111';
+  const original = operation().next;
+  const aggregate = { ...original, bindings: [], canvases: original.canvases.map((canvas) => ({ ...canvas, id: canvasId })) };
+  const record = { id: 'original-text', projectId: canvasId, nodeId: 'node', nodeLabel: '正文', nodeType: 'ai-text',
+    prompt: '写一段', output: '归档时的正文', timestamp: 1, model: 'text', provider: 'fixture', status: 'success' };
+  await putHistoryEntry(record);
+  const archive = (row: typeof record, origin: string) => captureArchiveOutputHistory(row, origin, 'P', 'root', [], []);
+  const old = archive(record, await legacyArchiveHistoryOrigin(aggregate.project.id, 'output', record.id));
+  const remote = { ...record, id: 'another-device-text', status: 'error', output: '' };
+  const added = archive(remote, await legacyArchiveHistoryOrigin(aggregate.project.id, 'output', remote.id));
+  const readBack = () => request(io.database.transaction('history').objectStore('history').get(record.id));
+  await deleteHistoryEntryFromDb('another-canvas', record.id);
+  expect(await readBack()).toEqual(record);
+  if (action === '单删') await deleteHistoryEntryFromDb(canvasId, record.id);
+  else if (action === '清空节点') await deleteNodeHistoryEntries(canvasId, record.nodeId);
+  else if (action === '清空画布') await clearAllHistoryEntries(canvasId);
+  else await putHistoryEntries(Array.from({ length: 16 }, (_, index) => ({ ...record, id: `later-${index}`, timestamp: index + 2 })));
+  expect(await readBack()).toBeUndefined();
+  await expect(pendingNativeArchiveOutputs(aggregate, 'lineage', [old, added], [])).resolves.toEqual([added]);
+
+  // 另一台机器先导入再导出，两条记录都换成本机 ID，只有原项目确实删除过的那条应跳过。
+  const returned = await Promise.all([old, added].map(async (row) => ({ ...row,
+    id: await archiveHistoryLocalId('another-device', 'lineage', 'output', row.archiveOriginId) })));
+  const foreign = { ...remote, projectId: 'c2-22222222-2222-4222-8222-222222222222' };
+  await putHistoryEntry(foreign); await deleteHistoryEntryFromDb(foreign.projectId, foreign.id);
+  if (action === '裁剪') {
+    const metadata = io.database.transaction('metadata', 'readwrite').objectStore('metadata');
+    await Promise.all(Array.from({ length: 128 }, (_, index) => request(metadata.put({
+      id: `native-output-history-projected:earlier-${index}`, projectId: foreign.projectId }))));
+  }
+  await expect(pendingNativeArchiveOutputs(aggregate, 'lineage', returned, [])).resolves.toEqual([returned[1]]);
+});
+
+it('仅将本机未见、未遗忘、当前项目来源未交付过的输出列入更新预览', async () => {
+  const output = (id: string, archiveOriginId: string): ProjectArchiveOutputHistoryV4 => ({
+    id, archiveOriginId, projectId: 'P', nodeId: 'N', nodeLabel: '', timestamp: 1, prompt: '', output: id,
+    nodeType: 'ai-text', model: '', provider: '', status: 'success',
+  });
+  const original = operation();
+  await commitNativeArchiveHistory(original);
+  await request(io.database.transaction('history', 'readwrite').objectStore('history').delete('local-history'));
+  const delivered = output('deleted', 'a'.repeat(64)), local = output('present', 'b'.repeat(64));
+  const forgotten = output('forgotten', 'c'.repeat(64)), fresh = output('new', 'd'.repeat(64));
+  const pruned = output('old', await legacyArchiveHistoryOrigin('project', 'output', 'old'));
+  const otherDevice = output('another-device', await legacyArchiveHistoryOrigin('project', 'output', 'another-device'));
+  const forgottenOriginal = output('forgotten-original', await legacyArchiveHistoryOrigin('project', 'output', 'forgotten-original'));
+  const localId = await archiveHistoryLocalId('project', 'lineage', 'output', forgotten.archiveOriginId);
+  const metadata = io.database.transaction('metadata', 'readwrite').objectStore('metadata');
+  await Promise.all([request(metadata.put({ id: `forgotten-missing-history:${localId}` })),
+    request(metadata.put({ id: 'native-output-history-projected:old', projectId: 'canvas' })),
+    request(metadata.put({ id: 'forgotten-missing-history:forgotten-original', historyId: forgottenOriginal.id }))]);
+  const aggregate = { ...original.next, bindings: [] };
+  const incoming = [delivered, local, forgotten, pruned, forgottenOriginal, otherDevice, fresh];
+  await expect(pendingNativeArchiveOutputs(aggregate, 'lineage', incoming, [local])).resolves.toEqual([otherDevice, fresh]);
+  await expect(pendingNativeArchiveOutputs(aggregate, 'another-lineage', [delivered], [])).resolves.toEqual([delivered]);
+  const other = { ...aggregate, project: { ...aggregate.project, id: 'other-project' }, canvases: [] };
+  await expect(pendingNativeArchiveOutputs(other, 'lineage', incoming, [])).resolves.toEqual(incoming);
+});
 
 it('输出历史与提交marker同事务结算，原操作重试不重复，后续删除不被相同来源更新复活', async () => {
   const original = operation();

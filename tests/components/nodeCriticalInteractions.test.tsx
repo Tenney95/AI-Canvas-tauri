@@ -287,7 +287,9 @@ describe('audio node clock and waveform ownership', () => {
 async function setupImageFullscreen() {
   const effects: Array<() => void | (() => void)> = [];
   const setters: Array<ReturnType<typeof vi.fn>> = [];
-  await installReactHookDriver(undefined, effects, undefined, setters);
+  let renderOffset = 0;
+  let nextState: unknown[] = [];
+  await installReactHookDriver((initial, index) => nextState[index - renderOffset] ?? initial, effects, undefined, setters);
   let revision = 1;
   const store = createStore([{
     id: 'image-source', type: 'ai-image', position: { x: 20, y: 30 },
@@ -319,13 +321,22 @@ async function setupImageFullscreen() {
     props: { id: string; data: Record<string, unknown>; selected: boolean },
   ) => unknown;
   const renderNode = (id: string) => {
-    const offset = setters.length;
+    renderOffset = setters.length;
     const tree = ImageNode({ id, data: store.nodes.find((node) => node.id === id)!.data, selected: true });
     const toolbar = findElement(tree, (element) => typeof element.props.onFullscreen === 'function');
-    return { setters: setters.slice(offset), open: toolbar.props.onFullscreen as () => Promise<void> };
+    return { tree, setters: setters.slice(renderOffset), open: toolbar.props.onFullscreen as () => Promise<void>,
+      openCustomGrid: toolbar.props.onCustomGrid as () => void,
+      createGrid: toolbar.props.onMultiGrid as (side: number) => Promise<void> };
   };
   const first = renderNode('image-source');
-  return { store, setters: first.setters, effects, open: first.open, renderNode,
+  const openCustomGrid = () => {
+    first.openCustomGrid();
+    nextState = first.setters.map((setter) => setter.mock.lastCall?.[0]);
+    const { tree } = renderNode('image-source');
+    const editor = findElement(tree, ({ props }) => props.isOpen === true && typeof props.onConfirm === 'function' && !!props.imageUrl);
+    return editor.props.onConfirm as (rows: number[], columns: number[]) => Promise<void>;
+  };
+  return { store, setters: first.setters, effects, open: first.open, createGrid: first.createGrid, openCustomGrid, renderNode,
     changeRevision: () => { revision++; } };
 }
 
@@ -361,6 +372,45 @@ describe('image fullscreen save barrier', () => {
     expect(setup.store.nodes[0]).toEqual(original);
     expect(setup.store.updateNodeData).not.toHaveBeenCalled();
     expect(setup.store.commitToHistory).not.toHaveBeenCalled();
+  });
+
+  it.each(['成功', '切换项目', '替换原图', '删除源节点', '画布修订变化'] as const)(
+    '宫格读取尺寸后只写回有效源图：%s', async (change) => {
+      const setup = await setupImageFullscreen();
+      const { computeImageNodeDimensions } = await import('../../src/components/nodes/shared/image/imageUtils');
+      const size = deferred<{ nodeWidth: number; nodeHeight: number }>();
+      vi.mocked(computeImageNodeDimensions).mockReturnValueOnce(size.promise);
+      const creating = setup.createGrid(3);
+      if (change === '切换项目') setup.store.currentProjectId = 'project-b';
+      if (change === '替换原图') setup.store.nodes[0].data = { ...setup.store.nodes[0].data, filePath: 'other.png' };
+      if (change === '删除源节点') setup.store.nodes = [];
+      if (change === '画布修订变化') setup.changeRevision();
+      size.resolve({ nodeWidth: 280, nodeHeight: 158 });
+      await creating;
+      if (change === '成功') expect(setup.store.addNode).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        type: 'ai-storyboard', data: expect.objectContaining({ storyboardRows: 3, storyboardCols: 3, filePath: '/project/image.png' }),
+      }));
+      else expect(setup.store.addNode).not.toHaveBeenCalled();
+      expect(setup.store.addNodeTransient).not.toHaveBeenCalled();
+      expect(setup.store.commitToHistory).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])('自定义宫格保留开窗时的来源和用户的裁切线（期间切换项目 %s）', async (switchProject) => {
+    const setup = await setupImageFullscreen();
+    const { computeImageNodeDimensions } = await import('../../src/components/nodes/shared/image/imageUtils');
+    vi.mocked(computeImageNodeDimensions).mockResolvedValue({ nodeWidth: 280, nodeHeight: 158 });
+    const confirm = setup.openCustomGrid();
+    if (switchProject) setup.store.currentProjectId = 'project-b';
+    await confirm([25, 75], [40]);
+    if (switchProject) {
+      expect(computeImageNodeDimensions).not.toHaveBeenCalled();
+      expect(setup.store.addNode).not.toHaveBeenCalled();
+    } else {
+      expect(setup.store.addNode).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        data: expect.objectContaining({ storyboardRows: 3, storyboardCols: 2, storyboardRowPositions: [25, 75], storyboardColPositions: [40] }),
+      }));
+    }
   });
 
   it('opens only the latest image when two nodes share the same pending save', async () => {

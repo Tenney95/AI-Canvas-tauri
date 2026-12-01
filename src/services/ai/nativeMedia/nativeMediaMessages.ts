@@ -10,20 +10,31 @@ import { createNativeMediaDisplayResolver, isNativeMediaResultArtifact } from '.
 import { isRegisteredNativeConversationAlias } from '../../chat/conversationProjectScope';
 import type { ChatMessage } from '../../../types/chat';
 
-export async function projectNativeMediaMessages(conversationId?: string): Promise<void> {
+export async function projectNativeMediaMessages(conversationId?: string, historyMessages?: readonly ChatMessage[]): Promise<void> {
   const initial = useAppStore.getState();
   const canvas = captureLegacyCanvasContext(initial);
   const context = canvas ?? captureLegacyProjectContext(initial);
   if (!context || context.modelGeneration !== 1) return;
-  const isCurrent = () => isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false });
+  if (historyMessages && !conversationId) return;
+  const historyConversationId = historyMessages ? conversationId : undefined;
+  const getMessages = (state = useAppStore.getState()) => {
+    if (!historyConversationId) return state.messages;
+    const page = state.chatHistoryPage;
+    return page?.conversationId === historyConversationId ? page.messages : [];
+  };
+  const isCurrent = () => {
+    const state = useAppStore.getState();
+    return (!historyMessages || (state.activeConversationId === conversationId && state.chatHistoryPage?.conversationId === conversationId))
+      && isProjectExpectedContextCurrent(context, state, { checkCanvasRevision: false });
+  };
   const ownsConversation = (id: string, originalCanvasId: string) => useAppStore.getState().conversations.some((conversation) =>
     conversation.id === id && !conversation.deletedAt && (conversation.projectId === context.projectId
       || conversation.projectId === originalCanvasId || isRegisteredNativeConversationAlias(context.projectId, conversation.projectId)));
-  const loaded = initial.messages.filter((message) => message.role === 'assistant'
+  const loaded = (historyMessages ?? initial.messages).filter((message) => message.role === 'assistant'
     && (!conversationId || message.conversationId === conversationId)
     && (message.archiveMedia ? conversationId !== undefined || message.archiveMediaUrl === undefined
-      : message.mediaResult ? isNativeMediaResultArtifact(message.mediaResult.id) : !!canvas));
-  const { records, project } = await readNativeMediaMessageTasks(context.projectId, canvas?.canvasId ?? null,
+      : message.mediaResult ? isNativeMediaResultArtifact(message.mediaResult.id) : !!canvas && !historyMessages));
+  const { records, project } = await readNativeMediaMessageTasks(context.projectId, historyMessages ? null : canvas?.canvasId ?? null,
     loaded.map((message) => ({ conversationId: message.conversationId, messageId: message.id, artifactId: message.mediaResult?.id,
       ...(message.archiveMedia ? { archiveOnly: true } : {}) })));
   if (!isCurrent()) return;
@@ -39,14 +50,15 @@ export async function projectNativeMediaMessages(conversationId?: string): Promi
       })));
       if (!isCurrent()) return;
       const state = useAppStore.getState();
-      if (state.messages.some((message) => {
+      const messages = getMessages(state);
+      if (messages.some((message) => {
         const value = urls.get(message.id);
         return value && message.archiveMedia === value.binding && message.archiveMediaUrl !== value.url && ownsConversation(message.conversationId, '');
-      })) state.setMessages(state.messages.map((message) => {
+      })) state.setMessages(messages.map((message) => {
         const value = urls.get(message.id);
         return value && message.archiveMedia === value.binding && ownsConversation(message.conversationId, '')
           ? { ...message, archiveMediaUrl: value.url } : message;
-      }));
+      }), historyConversationId);
     }
   }
   let primaryRoot: Promise<string | null> | undefined;
@@ -92,7 +104,7 @@ export async function projectNativeMediaMessages(conversationId?: string): Promi
     const resultId = `native-media-${record.operationId}`;
     const matchesArtifact = (message: ChatMessage, id: string, source: string) => matchesOrigin(message)
       && message.mediaResult?.id === id && message.mediaResult.sourceUrl === source;
-    const canFirstProject = canvas && record.canvasId === canvas.canvasId && record.projectEpoch === canvas.projectEpoch
+    const canFirstProject = !historyMessages && canvas && record.canvasId === canvas.canvasId && record.projectEpoch === canvas.projectEpoch
       && record.canvasEpoch === canvas.canvasEpoch && record.episodeId === canvas.episodeId;
 
     try {
@@ -120,7 +132,8 @@ export async function projectNativeMediaMessages(conversationId?: string): Promi
         if (!isCurrent()) return;
         if (!ownsConversation(origin.conversationId, record.canvasId)
           || projected.created && !current.messages.some(isOriginalRoot)) continue;
-        const byId = new Map(current.messages.map((message) => [message.id, message]));
+        const messages = getMessages(current);
+        const byId = new Map(messages.map((message) => [message.id, message]));
         const updates = new Map<string, ChatMessage>(), appended: ChatMessage[] = [];
         for (const [durable, url] of resolved) {
           const artifact = durable.mediaResult;
@@ -140,14 +153,17 @@ export async function projectNativeMediaMessages(conversationId?: string): Promi
             mediaResult: { ...artifact, url: url ?? artifact.url } };
           if (existing) updates.set(next.id, next); else appended.push(next);
         }
-        if (updates.size || appended.length) current.setMessages([...current.messages.map((message) => updates.get(message.id) ?? message), ...appended]
-          .sort((left, right) => left.timestamp - right.timestamp));
+        if (updates.size || appended.length) {
+          const updated = messages.map((message) => updates.get(message.id) ?? message);
+          const rows = historyMessages ? updated : [...updated, ...appended].sort((left, right) => left.timestamp - right.timestamp);
+          current.setMessages(rows, historyConversationId);
+        }
         if (appended.length) current.setConversations(current.conversations.map((conversation) => conversation.id === origin.conversationId
           ? { ...conversation, messageCount: conversation.messageCount + appended.length } : conversation));
         continue;
       }
 
-      const original = useAppStore.getState().messages.find(isOriginalRoot);
+      const original = getMessages().find(isOriginalRoot);
       if (!original || (canFirstProject ? original.mediaResult && original.mediaResult.id !== resultId
         : !matchesArtifact(original, resultId, resultRelativePath))) continue;
       const alreadyProjected = original.mediaStatus === 'succeeded' && matchesArtifact(original, resultId, resultRelativePath);
@@ -157,11 +173,12 @@ export async function projectNativeMediaMessages(conversationId?: string): Promi
       if (!isCurrent()) return;
       if (!url || !ownsConversation(origin.conversationId, record.canvasId)) continue;
       const state = useAppStore.getState();
-      const message = state.messages.find(isOriginalRoot);
+      const messages = getMessages(state);
+      const message = messages.find(isOriginalRoot);
       if (!message) continue;
       if (message.mediaStatus === 'succeeded' && matchesArtifact(message, resultId, resultRelativePath)) {
-        if (message.mediaResult!.url !== url) state.setMessages(state.messages.map((entry) => entry === message
-          ? { ...entry, mediaResult: { ...message.mediaResult!, url } } : entry));
+        if (message.mediaResult!.url !== url) state.setMessages(messages.map((entry) => entry === message
+          ? { ...entry, mediaResult: { ...message.mediaResult!, url } } : entry), historyConversationId);
       } else if (canFirstProject && (!message.mediaResult || message.mediaResult.id === resultId)) {
         state.updateMessage(message.id, { mediaStatus: 'succeeded', mediaError: undefined,
           canvasStatus: origin.deliveryMode === 'chat' ? 'none' : 'created',

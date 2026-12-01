@@ -8,12 +8,14 @@ const anotherOp = '22222222-2222-4222-8222-222222222222';
 const fixture = vi.hoisted(() => ({
   active: true,
   messages: [] as ChatMessage[],
+  history: null as { conversationId: string; messages: ChatMessage[] } | null,
   conversations: [] as Array<{ id: string; projectId: string; messageCount: number }>,
   update: vi.fn(), read: vi.fn(), readProjection: vi.fn(), projectBatch: vi.fn(),
   setMessages: vi.fn(), lstat: vi.fn<(path: string) => Promise<{ isDirectory: boolean; isFile: boolean; isSymlink: boolean; size: number }>>(),
   root: vi.fn(async () => '/fixture'), subroot: vi.fn(async () => '/original-subroot'),
 }));
 vi.mock('../../../src/store/useAppStore', () => ({ useAppStore: { getState: () => ({
+  chatHistoryPage: fixture.history, activeConversationId: fixture.history?.conversationId,
   messages: fixture.messages, conversations: fixture.conversations, updateMessage: fixture.update, setMessages: fixture.setMessages,
 }) } }));
 vi.mock('../../../src/services/projectExecutionContext', () => ({
@@ -52,8 +54,12 @@ const stats = (path: string) => ({ isDirectory: path.endsWith('/media'), isFile:
 beforeEach(() => {
   vi.clearAllMocks(); fixture.active = true; fixture.lstat.mockReset(); fixture.lstat.mockImplementation(async (path) => stats(path));
   fixture.messages = [{ ...root }];
+  fixture.history = null;
   fixture.conversations = [{ id: root.conversationId, projectId: 'project', messageCount: 1 }];
-  fixture.setMessages.mockImplementation((messages: ChatMessage[]) => { fixture.messages = messages; });
+  fixture.setMessages.mockImplementation((messages: ChatMessage[], historyConversationId?: string) => {
+    if (historyConversationId && fixture.history?.conversationId === historyConversationId) fixture.history.messages = messages;
+    else fixture.messages = messages;
+  });
   fixture.update.mockImplementation((id: string, patch: Partial<ChatMessage>) => Object.assign(fixture.messages.find((row) => row.id === id)!, patch));
   fixture.read.mockResolvedValue({ records: [receipt()] });
   fixture.readProjection.mockReset();
@@ -86,6 +92,21 @@ it('从原分集根水化已交付消息，包括已登记的退役画布会话�
     [{ conversationId: root.conversationId, messageId: root.id, artifactId: `native-media-${op}` }]);
   expect(fixture.messages[0].mediaResult).toMatchObject({ url: 'fixture:/original-subroot/media/result.mp4', sourceUrl: 'media/result.mp4' });
   expect(fixture.update).not.toHaveBeenCalled();
+});
+it('历史分页只恢复本页持久媒体的预览，保留实时窗口及晚到的其它分页', async () => {
+  fixture.history = { conversationId: root.conversationId, messages: [saved(root.id, 'media/result.mp4')] };
+  const live = fixture.messages;
+  const additional = { ...root, id: 'another-history-page' };
+  fixture.lstat.mockImplementationOnce(async (path) => { fixture.history!.messages.unshift(additional); return stats(path); });
+  await projectNativeMediaMessages(root.conversationId, [...fixture.history.messages]);
+  expect(fixture.read).toHaveBeenCalledWith('project', null, [
+    { conversationId: root.conversationId, messageId: root.id, artifactId: `native-media-${op}` },
+  ]);
+  expect(fixture.history.messages[0]).toBe(additional);
+  expect(fixture.history.messages[1].mediaResult?.url).toBe('fixture:/fixture/media/result.mp4');
+  expect(fixture.messages).toBe(live);
+  expect(fixture.update).not.toHaveBeenCalled();
+  expect(fixture.projectBatch).not.toHaveBeenCalled();
 });
 it('另一集的缺失旧候选不会挡住同批及后续媒体，也不会补投影旧消息', async () => {
   const surviving = `media-output-native-media-${op}-1`;

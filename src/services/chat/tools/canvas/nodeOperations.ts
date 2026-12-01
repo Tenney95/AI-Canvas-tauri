@@ -11,7 +11,7 @@ import { parseDramaMentionId } from '../../../../types/dramaAssets';
 import { parseShotlistRowMentionId, resolveShotVideoDuration } from '../../../../types/shotlist';
 import type { CommandId, CommandPlan } from '../../../../types/chat';
 import { getProjectModelKind, parseProjectModelRef } from '../../../projectSettingsService';
-import { nodeHeightForAspectRatio, videoNodeDimensionsForAspectRatio } from '../../../../utils/nodeBounds';
+import { getParentOffset, nodeHeightForAspectRatio, videoNodeDimensionsForAspectRatio } from '../../../../utils/nodeBounds';
 import { textNodeHeight } from '../../../../utils/num';
 import { executeCommand, logOperation } from '../../commandRegistry';
 import { getCanvasNodeHash, matchesCanvasNodeSnapshot } from '../../canvasNodeVersion';
@@ -698,27 +698,13 @@ function getNodeDimensions(input: CreateNodeInput): { width: number; height: num
   };
 }
 
-function getAbsoluteNodePosition(node: Node<BaseNodeData>, nodes: Node<BaseNodeData>[]): CanvasPoint {
-  const position = { ...node.position };
-  const visited = new Set<string>();
-  let parentId = node.parentId;
-  while (parentId && !visited.has(parentId)) {
-    visited.add(parentId);
-    const parent = nodes.find((candidate) => candidate.id === parentId);
-    if (!parent) break;
-    position.x += parent.position.x;
-    position.y += parent.position.y;
-    parentId = parent.parentId;
-  }
-  return position;
-}
-
-function getExistingNodeRect(node: Node<BaseNodeData>, nodes: Node<BaseNodeData>[]): CanvasRect {
-  const position = getAbsoluteNodePosition(node, nodes);
+function getExistingNodeRect(node: Node<BaseNodeData>, nodes: Node<BaseNodeData>[] | ReadonlyMap<string, Node<BaseNodeData>>): CanvasRect {
+  const offset = node.parentId ? getParentOffset(node, nodes) : { x: 0, y: 0 };
   const styleWidth = typeof node.style?.width === 'number' ? node.style.width : undefined;
   const styleHeight = typeof node.style?.height === 'number' ? node.style.height : undefined;
   return {
-    ...position,
+    x: node.position.x + offset.x,
+    y: node.position.y + offset.y,
     width: Number(node.data?.nodeWidth) || node.measured?.width || styleWidth || DEFAULT_NODE_WIDTH,
     height: Number(node.data?.nodeHeight) || node.measured?.height || styleHeight || DEFAULT_NODE_HEIGHT,
   };
@@ -757,9 +743,11 @@ export function resolveCreateNodePositions(
   context: AgentToolContext,
   inputs: CreateNodeInput[],
 ): CanvasPoint[] {
-  const store = useAppStore.getState();
-  const existingNodes = store.nodes;
-  const obstacles = existingNodes.map((node) => getExistingNodeRect(node, existingNodes));
+  const positions = inputs.map((input) => ({ x: input.x ?? 0, y: input.y ?? 0 }));
+  if (inputs.every((input) => input.x !== undefined && input.y !== undefined)) return positions;
+  const existingNodes = useAppStore.getState().nodes;
+  const byId = new Map(existingNodes.map((node) => [node.id, node]));
+  const obstacles = existingNodes.map((node) => getExistingNodeRect(node, byId));
   const entries = inputs.map((input, index) => ({ input, index, dimensions: getNodeDimensions(input) }));
   const autoEntries = entries.filter(({ input }) => input.x === undefined || input.y === undefined);
   for (const { input, dimensions } of entries) {
@@ -767,12 +755,6 @@ export function resolveCreateNodePositions(
       obstacles.push({ x: input.x, y: input.y, ...dimensions });
     }
   }
-  const positions = inputs.map((input) => ({
-    x: input.x ?? 0,
-    y: input.y ?? 0,
-  }));
-  if (autoEntries.length === 0) return positions;
-
   const columns = Math.min(3, autoEntries.length);
   const rows = Math.ceil(autoEntries.length / columns);
   const columnWidths = Array<number>(columns).fill(0);
@@ -817,7 +799,7 @@ export function resolveCreateNodePositions(
 
   const referencedNodes = resolveReferencedNodes(context.taskId, existingNodes, inputs);
   const referencedBounds = getRectBounds(
-    referencedNodes.map((node) => getExistingNodeRect(node, existingNodes)),
+    referencedNodes.map((node) => getExistingNodeRect(node, byId)),
   );
   const canvasBounds = getRectBounds(obstacles);
   const candidates: CanvasPoint[] = [];

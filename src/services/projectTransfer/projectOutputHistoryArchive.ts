@@ -1,6 +1,9 @@
 /** 输出历史的归档投影；运行回执、下载权限和本机地址不跨包传播。 */
-import type { ProjectArchiveOutputHistoryV4, ProjectArchiveFileV4 } from '../../types/projectArchiveV4';
-import type { ProjectModelTransferHistoryRow, ProjectModelTransferExchange, ProjectModelTransferIdMapEntry } from '../../types/projectModelTransfer';
+import type { ProjectArchiveOutputHistoryV4, ProjectArchiveFileV4, ValidatedProjectArchiveV4 } from '../../types/projectArchiveV4';
+import type { ProjectExchangeMedia } from '../../types/projectExchange';
+import type { ProjectModelTransferAggregate, ProjectModelTransferHistoryRow, ProjectModelTransferExchange, ProjectModelTransferIdMapEntry } from '../../types/projectModelTransfer';
+import { getMediaGenerationCategory } from '../../utils/nodeGeneration';
+import { sha256BytesHex } from '../mediaDataUrl';
 import { projectExchangeId, PROJECT_EXCHANGE_LIMITS } from './projectExchangeFormat';
 import { safeExchangePath } from './projectExchangeDomain';
 
@@ -15,6 +18,33 @@ const plain = (value: unknown): value is Record<string, unknown> => !!value && t
   && [Object.prototype, null].includes(Object.getPrototypeOf(value)) && !Object.getOwnPropertySymbols(value).length
   && Object.values(Object.getOwnPropertyDescriptors(value)).every((entry) => 'value' in entry && entry.enumerable);
 const localUrl = (value: string) => /^(?:file:|asset:|blob:|data:|https?:\/\/(?:asset\.localhost|tauri\.localhost)|[a-z]:[\\/]|\\\\|\/)/i.test(value);
+
+const historyDigest = (identity: string[]) => sha256BytesHex(new TextEncoder().encode(JSON.stringify(identity)));
+export const archiveHistoryOriginRoot = (aggregate: ProjectModelTransferAggregate) =>
+  aggregate.bindings.find((item) => item.namespace === 'legacy-root')?.legacyId ?? aggregate.project.id;
+export const legacyArchiveHistoryOrigin = (root: string, kind: ProjectModelTransferHistoryRow['kind'], id: string) =>
+  historyDigest([`legacy-project:${root}`, kind, id]);
+export const archiveHistoryLocalId = async (projectId: string, namespace: string, kind: ProjectModelTransferHistoryRow['kind'], origin: string) =>
+  `archive-${await historyDigest([projectId, namespace, kind, origin])}`;
+
+export function assertSelectedOutputHistoryFiles(source: ValidatedProjectArchiveV4, outputs: readonly ProjectArchiveOutputHistoryV4[],
+  selectedFiles: readonly ProjectArchiveFileV4[], selectedMedia: readonly ProjectExchangeMedia[]): void {
+  if (!outputs.some((row) => row.fileId)) return;
+  const incoming = new Map(source.files.map((file) => [file.id, file]));
+  const selected = new Map(selectedFiles.map((file) => [file.id, file]));
+  const originals = new Map(source.snapshot.media.map((media) => [media.id, media]));
+  const descriptors = new Map(selectedMedia.map((media) => [media.id, media]));
+  for (const row of outputs) {
+    if (!row.fileId) continue;
+    const file = incoming.get(row.fileId), chosen = selected.get(row.fileId);
+    const original = file && originals.get(file.mediaId), actual = chosen && descriptors.get(chosen.mediaId);
+    if (!file || !chosen || !original || !actual || chosen.rootRef !== file.rootRef || chosen.relativePath !== file.relativePath
+      || actual.id !== original.id || actual.sha256 !== original.sha256 || actual.bytes !== original.bytes
+      || actual.kind !== original.kind || actual.extension !== original.extension) {
+      throw new Error(`输出历史「${row.nodeLabel || row.id}」需要项目包中的文件「${file?.relativePath ?? row.fileId}」，请采用该文件或导入为新项目`);
+    }
+  }
+}
 
 export function portableOutputHistoryParams(value: unknown): ProjectArchiveOutputHistoryV4['params'] {
   if (!plain(value)) return;
@@ -51,10 +81,12 @@ export function captureArchiveOutputHistory(row: ProjectModelTransferHistoryRow[
   const file = relative && bindings.find((item) => item.rootRef === logicalRoot && item.localRelativePath === relative);
   if (relative && !file) return fail();
   const string = (field: string) => text(row[field]) ? row[field] as string : '';
+  const nodeType = string('nodeType');
+  const sourceMedia = nodeType.startsWith('source-') && getMediaGenerationCategory(nodeType);
   const params = portableOutputHistoryParams(row.params);
   return { id: row.id, archiveOriginId, projectId, nodeId: string('nodeId'), nodeLabel: string('nodeLabel'),
     timestamp: Number.isSafeInteger(row.timestamp) && Number(row.timestamp) >= 0 ? Number(row.timestamp) : 0,
-    prompt: string('prompt'), output: row.nodeType === 'ai-text' ? string('output') : '', nodeType: string('nodeType'),
+    prompt: string('prompt'), output: nodeType === 'ai-text' ? string('output') : '', nodeType: sourceMedia ? `ai-${sourceMedia}` : nodeType,
     model: string('model'), provider: string('provider'), status: row.status as ProjectArchiveOutputHistoryV4['status'],
     ...(typeof row.error === 'string' ? { error: row.error } : {}), ...(file ? { fileId: file.id } : {}), ...(params ? { params } : {}) };
 }

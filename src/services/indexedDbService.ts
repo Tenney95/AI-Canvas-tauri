@@ -1040,6 +1040,7 @@ export async function getConversationMessages(
   conversationId: string,
   offset: number = 0,
   limit: number = 50,
+  before?: Pick<ChatMessageRecord, 'sequence' | 'id'>,
 ): Promise<{ messages: ChatMessageRecord[]; total: number }> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
@@ -1048,7 +1049,7 @@ export async function getConversationMessages(
     const index = store.index('conversationId_sequence');
     const range = IDBKeyRange.bound(
       [conversationId, 0],
-      [conversationId, Infinity],
+      [conversationId, before?.sequence ?? Infinity],
     );
     const messages: ChatMessageRecord[] = [];
     let total = 0;
@@ -1058,12 +1059,19 @@ export async function getConversationMessages(
     const countReq = index.count(range);
     countReq.onsuccess = () => {
       total = countReq.result;
-      if (!(limit > 0) || remaining >= total) return;
+      if (total === 0 || (!before && (!(limit > 0) || remaining >= total))) return;
       // 再获取分页数据（cursor 倒序）
       const cursorReq = index.openCursor(range, 'prev');
       cursorReq.onsuccess = () => {
         const cursor = cursorReq.result;
         if (!cursor) return;
+        // 旧记录可共用一个序号。索引以主键打平，翻页时连同上页边界一起跳过。
+        if (before && (cursor.key as [string, number])[1] === before.sequence && String(cursor.primaryKey) >= before.id) {
+          total--;
+          cursor.continue();
+          return;
+        }
+        if (!(limit > 0) || remaining >= total) return;
         if (remaining > 0) {
           // advance 接受 unsigned long；大偏移分批跳过，不逐条分配 JS 回调。
           const step = Math.min(remaining, 0xffff_ffff);

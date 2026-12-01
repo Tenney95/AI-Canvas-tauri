@@ -108,6 +108,21 @@ describe('getNodeHistoryEntries', () => {
     await expect(service.getHistoryEntryCount('project-a')).resolves.toBe(0);
     await expect(service.getHistoryEntryCount('project-b')).resolves.toBe(1);
   });
+
+  it('只把迁移后的媒体写回原记录，保留并发改名并跳过已删除或已换图的记录', async () => {
+    const service = await import('../../src/services/indexedDbService');
+    const originals = ['removed', 'replaced', 'renamed'].map((id, index) => historyRecord(id, 'node-a', index));
+    await service.putHistoryEntries(originals);
+    await service.clearAllHistoryEntries('project-a');
+    await service.putHistoryEntry({ ...originals[1], output: '新图' });
+    await service.putHistoryEntry({ ...originals[2], nodeLabel: '新标签' });
+    await service.putHistoryEntries(originals.map((row) => ({ ...row, output: '已迁移' })), originals);
+
+    const rows = await service.getNodeHistoryEntries('project-a', 'node-a');
+    expect(rows.map(({ id, nodeLabel, output }) => [id, nodeLabel, output])).toEqual([
+      ['renamed', '新标签', '已迁移'], ['replaced', 'node-a', '新图'],
+    ]);
+  });
 });
 
 describe('history key cursor pruning and cleanup', () => {

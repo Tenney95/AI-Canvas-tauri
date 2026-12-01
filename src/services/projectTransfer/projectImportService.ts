@@ -62,7 +62,8 @@ export function nativeImportPreview(sessionId: string, targetId: string,
     label: change.entityKey }));
   return { sessionId, targetId, expectedRecords: [], expectedState: null,
     local: null as unknown as ExchangeCapture, incoming: null as unknown as ExchangeCapture,
-    plan: { ...nativeUpdate.plan, changes, alreadyApplied: changes.length === 0 && !nativeUpdate.editorChoiceRequired } as unknown as ProjectMergePlan,
+    plan: { ...nativeUpdate.plan, changes, alreadyApplied: changes.length === 0 && !nativeUpdate.editorChoiceRequired
+      && !nativeUpdate.pendingOutputs.length } as unknown as ProjectMergePlan,
     baseStatus: 'found', localDirectory: '', incomingHead: null, localHead: null, nativeUpdate };
 }
 export interface ProjectImportOptions extends NativeProjectImportTransfer {

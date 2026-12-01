@@ -2,9 +2,9 @@ import type { HistoryQuery } from '../../types';
 import { matchesHistoryQuery } from '../../utils/historyQuery';
 import { localMediaUrlToPath } from '../../utils/mediaUrl';
 import { stripVerbatimPrefix } from '../fs/core';
-import { deleteKeyCursorEntries } from './deleteKeyCursorEntries';
 import { withRelocatedMedia } from './mediaRelocations';
-import { projectHistoryRange, pruneProjectHistory } from './outputHistoryRetention';
+import { deleteHistoryCursorEntries, deleteHistoryRecord, historyDeletionTransaction, nativeHistoryProjectionKey,
+  projectHistoryRange, pruneProjectHistory } from './outputHistoryRetention';
 import { openDB, STORE_HISTORY, STORE_METADATA } from './schema';
 
 const FORGOTTEN_ASSET_PREFIX = 'forgotten-missing-asset:';
@@ -200,8 +200,6 @@ async function findMediaHistoryByReferences(references: string[], nodeType: 'ai-
 
 const HISTORY_MIGRATION_PREFIX = 'output-history-v1:';
 
-const nativeHistoryProjectionKey = (id: string) => `native-output-history-projected:${id}`;
-
 /** 先读消费标记，避免每次打开面板都重验已投影的媒体文件。 */
 export async function getUnprojectedNativeOutputHistory(records: HistoryRecord[]): Promise<HistoryRecord[]> {
   if (!records.length) return [];
@@ -265,10 +263,10 @@ async function nativeHistoryView(projectId: string, records: HistoryRecord[]): P
 async function trimProjectHistory(projectId: string): Promise<void> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_HISTORY, 'readwrite');
+    const tx = historyDeletionTransaction(db, projectId);
     pruneProjectHistory(tx.objectStore(STORE_HISTORY), projectId);
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('历史记录裁剪失败'));
   });
 }
 
@@ -289,15 +287,30 @@ export async function putHistoryEntry(record: HistoryRecord): Promise<void> {
   });
 }
 
-/** 在同一事务内写入旧节点中的历史记录。 */
-export async function putHistoryEntries(records: HistoryRecord[]): Promise<void> {
+/** 导入旧节点历史时可新增记录。转换已入库的媒体时，带上读到的原记录以核对并发修改。 */
+export async function putHistoryEntries(records: HistoryRecord[], originals?: readonly HistoryRecord[]): Promise<void> {
   if (records.length === 0) return;
+  const originalById = originals && new Map(originals.map((record) => [record.id, record]));
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction([STORE_HISTORY, STORE_METADATA], 'readwrite');
     const store = tx.objectStore(STORE_HISTORY);
     withRelocatedMedia(tx, records, (next) => {
       withActiveHistory(tx, next, (active) => {
+        if (originalById) {
+          for (const record of active) {
+            const original = originalById.get(record.id);
+            if (!original) continue;
+            const read = store.get(record.id);
+            read.onsuccess = () => {
+              const current = read.result as HistoryRecord | undefined;
+              if (!current || current.projectId !== original.projectId || current.output !== original.output
+                || current.mediaUrl !== original.mediaUrl || current.filePath !== original.filePath) return;
+              store.put({ ...current, output: record.output, mediaUrl: record.mediaUrl, filePath: record.filePath });
+            };
+          }
+          return;
+        }
         for (const record of active) store.put(record);
         for (const projectId of new Set(active.map((record) => record.projectId))) pruneProjectHistory(store, projectId);
       });
@@ -311,15 +324,15 @@ export async function putHistoryEntries(records: HistoryRecord[]): Promise<void>
 export async function deleteHistoryEntryFromDb(projectId: string, id: string): Promise<void> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_HISTORY, 'readwrite');
+    const tx = historyDeletionTransaction(db, projectId);
     const store = tx.objectStore(STORE_HISTORY);
     const request = store.get(id);
     request.onsuccess = () => {
       const record = request.result as HistoryRecord | undefined;
-      if (record?.projectId === projectId) store.delete(id);
+      if (record?.projectId === projectId) deleteHistoryRecord(store, projectId, id);
     };
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('历史记录清理失败'));
   });
 }
 
@@ -488,12 +501,12 @@ export async function clearAllHistoryEntries(projectId: string): Promise<void> {
   await syncNativeHistory(projectId);
   const db = await openDB();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_HISTORY, 'readwrite');
+    const tx = historyDeletionTransaction(db, projectId);
     const store = tx.objectStore(STORE_HISTORY);
     const request = store
       .index('projectId_timestamp_id')
       .openKeyCursor(projectHistoryRange(projectId));
-    deleteKeyCursorEntries(store, request);
+    deleteHistoryCursorEntries(store, projectId, request);
     tx.oncomplete = () => resolve();
     tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('历史记录清理失败'));
   });
@@ -504,12 +517,12 @@ export async function deleteNodeHistoryEntries(projectId: string, nodeId: string
   await syncNativeHistory(projectId);
   const db = await openDB();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_HISTORY, 'readwrite');
+    const tx = historyDeletionTransaction(db, projectId);
     const store = tx.objectStore(STORE_HISTORY);
     const request = store
       .index('projectId_nodeId')
       .openKeyCursor(IDBKeyRange.only([projectId, nodeId]));
-    deleteKeyCursorEntries(store, request);
+    deleteHistoryCursorEntries(store, projectId, request);
     request.onerror = () => reject(request.error);
     tx.oncomplete = () => resolve();
     tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('节点历史记录清理失败'));

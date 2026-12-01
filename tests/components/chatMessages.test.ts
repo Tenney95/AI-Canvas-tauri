@@ -110,7 +110,7 @@ vi.mock('../../src/services/chat/agentRuntime', () => ({
   pauseAgentTask: vi.fn(), stopAgentTask: vi.fn(), skipAgentStep: vi.fn(), requestAgentReplan: vi.fn(),
 }));
 vi.mock('../../src/services/ai/generationRuntime', () => ({
-  completeMediaMessageDelivery: vi.fn(), getRecoverableMessageTask: vi.fn(),
+  completeMediaMessageDelivery: vi.fn(), findMediaMessage: vi.fn(), getRecoverableMessageTask: vi.fn(),
   retryMediaArtifactPersist: vi.fn(), retryMediaMessageTask: vi.fn(),
 }));
 vi.mock('../../src/services/chat/contextManager', () => ({ estimateConversationUsage: hooks.estimateUsage }));
@@ -391,6 +391,33 @@ describe('ChatMessages', () => {
     tree = renderChat(messages);
     expect(String((findLoadOlderButton(tree).props as { children?: ReactNode }).children))
       .toBe('Load earlier messages (10 remaining)');
+  });
+
+  it('loads an older database page without counting it as unread, even if a new answer arrives', () => {
+    hooks.effectsEnabled = true;
+    hooks.container = scrollContainer();
+    const latest = Array.from({ length: 80 }, (_, i) => createMessage(`recent-${i}`, 'assistant', '近期消息'));
+    const older = Array.from({ length: 20 }, (_, i) => createMessage(`older-${i}`, 'assistant', '更早的消息'));
+    const onLoadEarlier = vi.fn();
+    let tree = renderChat(latest, { historyRemaining: 20, onLoadEarlier });
+    (findLoadOlderButton(tree).props as { onClick: () => void }).onClick();
+    expect(onLoadEarlier).toHaveBeenCalledOnce();
+    tree = renderChat(latest, { historyRemaining: 20, historyLoading: true, onLoadEarlier });
+    expect((findLoadOlderButton(tree).props as { disabled: boolean }).disabled).toBe(true);
+    tree = renderChat([...older, ...latest, createMessage('new', 'assistant', '新回复')], { onLoadEarlier });
+    expect(collectMessageBubbles(tree)).toHaveLength(101);
+    expect(collectElements(tree).some((node) => (node.props as { 'aria-label'?: string })['aria-label'] === '回到最新消息，1 条未读')).toBe(true);
+  });
+
+  it('shows earlier messages in the panel while estimating usage with just the live conversation', () => {
+    const live = createMessage('live', 'assistant', '近期回复');
+    const old = createMessage('old', 'assistant', '更早的回复');
+    preparePanel([live]);
+    hooks.panelState.chatHistoryPage = { conversationId: live.conversationId, oldest: { id: old.id, sequence: 0 },
+      remaining: 0, messages: [old], loading: false };
+    const tree = renderPanel();
+    expect(panelChild<ComponentProps<typeof ChatMessages>>(tree, ChatMessages).messages).toEqual([old, live]);
+    expect(hooks.estimateUsage).toHaveBeenCalledWith([live], undefined, null);
   });
 
   it('resets the scroll window on conversation switches, including when switching back', () => {

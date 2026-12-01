@@ -32,6 +32,17 @@ it('v3引用节点的产物和工作流变更撤销旧输入，v2仍使用原算
   expect(nativeMediaInputMaterial(target, { ...state, edges: [] }, 'media-input-v3')).not.toBe(original);
 });
 
+it('在原始节点上重新生成时，更换节点本身的素材也会阻止旧任务回填', () => {
+  const target: Node<BaseNodeData> = { ...node(), type: 'source-audio', data: {
+    ...node().data, type: 'source-audio', audioUrl: 'asset://first.wav', relativePath: 'first.wav',
+  } };
+  const state = fixture();
+  const material = nativeMediaInputMaterial(target, state, 'media-input-v3');
+  expect(nativeMediaInputMaterial({ ...target, data: { ...target.data, audioUrl: 'asset://next.wav', relativePath: 'next.wav' } },
+    state, 'media-input-v3')).not.toBe(material);
+  expect(nativeMediaInputMaterial({ ...target, data: { ...target.data, status: 'loading' } }, state, 'media-input-v3')).toBe(material);
+});
+
 it('画布 v3 摘要忽略首次查看和再次查看，仍能识别道具与提示词的修改', () => {
   const target = node();
   const prop: DramaProp = { kind: 'prop', id: 'watch', key: 'watch', name: '怀表', summary: '', visualNotes: '银色',

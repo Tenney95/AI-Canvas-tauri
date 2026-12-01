@@ -147,7 +147,7 @@ async function normalizeHistoryPage(
   const migrated = normalized
     .filter((entry) => entry.changed && !entry.failed)
     .map((entry) => entry.record);
-  if (migrated.length > 0) await putHistoryEntries(migrated);
+  if (migrated.length > 0) await putHistoryEntries(migrated, records);
   return normalized.map((entry) => entry.record);
 }
 
@@ -477,7 +477,7 @@ export const createHistoryRecordSlice: StateCreator<AppState, [], [], HistoryRec
   clearNodeHistory: async (nodeId) => {
     const projectId = get().currentProjectId;
     if (!projectId) return;
-    await deleteNodeHistoryEntries(projectId, nodeId).catch(() => {});
+    await deleteNodeHistoryEntries(projectId, nodeId);
     if (get().currentProjectId !== projectId) return;
     await get().loadHistoryFromDb(activeHistoryQuery);
   },
@@ -485,8 +485,10 @@ export const createHistoryRecordSlice: StateCreator<AppState, [], [], HistoryRec
   clearAllHistory: async () => {
     const projectId = get().currentProjectId;
     if (!projectId) return;
-    await clearAllHistoryEntries(projectId).catch(() => {});
+    await clearAllHistoryEntries(projectId);
     if (get().currentProjectId !== projectId) return;
+    // 清理前发起的读取即使晚到，也不能把旧列表重新显示出来。
+    historyLoadRequestId++;
     historyCursor = null;
     set({
       outputHistoryRecords: [],

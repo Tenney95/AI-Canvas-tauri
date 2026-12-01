@@ -632,6 +632,25 @@ describe('detached chat sync controller', () => {
     expect(useAppStore.getState().chatComposerDrafts['conversation-1']).toBe('发送后继续编辑');
   });
 
+  it('requests an older page from the main store and synchronizes only the browsing history', () => {
+    const before = buildDetachedChatSnapshot(useAppStore.getState());
+    const conversationId = 'conversation-1';
+    const request = vi.spyOn(useAppStore.getState(), 'loadOlderConversationMessages').mockResolvedValue(undefined);
+    try {
+      handleDetachedChatAction({ type: 'load_older_messages', conversationId }, vi.fn());
+      expect(request).toHaveBeenCalledWith(conversationId);
+    } finally { request.mockRestore(); }
+    const message = { id: 'earlier', role: 'assistant' as const, conversationId, content: '更早的回复', timestamp: 1, status: 'done' as const };
+    useAppStore.setState({ chatHistoryPage: { conversationId, oldest: { id: message.id, sequence: 5 },
+      remaining: 5, messages: [message], loading: false } });
+    const next = buildDetachedChatSnapshot(useAppStore.getState());
+    const patched = applyChatStatePatch(before, createChatStatePatch(before, next));
+    expect(patched).toMatchObject({ messages: [], olderMessages: [message], historyRemaining: 5 });
+    useAppStore.getState().setActiveConversation(null);
+    const cleared = buildDetachedChatSnapshot(useAppStore.getState());
+    expect(applyChatStatePatch(patched, createChatStatePatch(next, cleared))).toMatchObject({ olderMessages: [], historyRemaining: 0 });
+  });
+
   it('synchronizes pending image metadata through snapshots and patches and routes removal to the main store', () => {
     const fileName = 'chat-ref-11111111-1111-4111-8111-111111111111.png';
     const before = buildDetachedChatSnapshot(useAppStore.getState());

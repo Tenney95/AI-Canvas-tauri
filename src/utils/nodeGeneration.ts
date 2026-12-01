@@ -18,6 +18,17 @@ export function getGenerationNodeType(type: string | undefined): string | undefi
   return type ? GENERATION_TYPES[type as NodeType] ?? type : type;
 }
 
+export function getMediaGenerationCategory(type: unknown): 'image' | 'video' | 'audio' | undefined {
+  switch (getGenerationNodeType(typeof type === 'string' ? type : undefined)) {
+    case 'ai-image':
+    case 'ai-animation':
+    case 'ai-panorama': return 'image';
+    case 'ai-video': return 'video';
+    case 'ai-audio': return 'audio';
+    default: return undefined;
+  }
+}
+
 /** 普通生成节点沿用原对象，源节点只在本次调用中适配，正文与引用保持原值。 */
 export function resolveGenerationNodeData(data: BaseNodeData | undefined): BaseNodeData | undefined {
   if (!data) return data;

@@ -87,19 +87,23 @@ export const nativeProtocolQueryDigest = (modelId: string, protocol: NormalizedM
   sha256BytesHex(new TextEncoder().encode(projectModelSourceToken([modelId, protocol.auth, protocol.response.taskIdPath, protocol.poll])));
 
 /** 兼容变量可以引用同一份内联素材，恢复指纹只需保存内容摘要。 */
-export async function nativeVideoProtocolRequestDigest(variables: ModelProtocolVariables, signal?: AbortSignal): Promise<string> {
+export async function nativeMediaProtocolRequestDigest(variables: ModelProtocolVariables, signal?: AbortSignal): Promise<string> {
   const chunkChars = 1024 * 1024;
   const marker = '\0';
   const encoder = new TextEncoder();
   const largeValues = new Map<string, number>();
+  const googleParts = Array.isArray(variables.googleImageParts);
   signal?.throwIfAborted();
   const compactVariables = JSON.stringify(variables, (_key, value: unknown) => {
     if (typeof value !== 'string') return value;
     // 转义原生标记前缀，避免用户字符串与内容索引冲突。
     if (value.length <= chunkChars) return value.startsWith(marker) ? marker + value : value;
-    const index = largeValues.get(value) ?? largeValues.size;
-    largeValues.set(value, index);
-    return `${marker}${index}`;
+    // Google parts 只放 base64，URL 别名还带 MIME 前缀，两处共用同一份图片摘要。
+    const prefix = googleParts ? /^data:image\/[\w.+-]+;base64,/i.exec(value.slice(0, 128))?.[0] ?? '' : '';
+    const content = prefix ? value.slice(prefix.length) : value;
+    const index = largeValues.get(content) ?? largeValues.size;
+    largeValues.set(content, index);
+    return `${marker}${index}${prefix}`;
   });
 
   const valueDigests: string[][] = [];

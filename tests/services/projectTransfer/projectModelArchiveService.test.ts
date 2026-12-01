@@ -10,7 +10,8 @@ import {
   prepareProjectModelArchiveCapture,
   readProjectModelArchive,
 } from '../../../src/services/projectTransfer/projectModelArchiveService';
-import { buildProjectExchangeSnapshotV2, readProjectArchiveV4, serializeProjectArchiveV4 } from '../../../src/services/projectTransfer/projectArchiveV4';
+import { buildProjectExchangeSnapshotV2, readProjectArchiveV4, readProjectArchiveV4Files, serializeProjectArchiveV4 } from '../../../src/services/projectTransfer/projectArchiveV4';
+import { assertSelectedOutputHistoryFiles } from '../../../src/services/projectTransfer/projectOutputHistoryArchive';
 import { createProjectExchangeRevisionV2 } from '../../../src/services/projectTransfer/projectExchangeV2Format';
 import { buildProjectMergePlanV2, resolveProjectMergeV2 } from '../../../src/services/projectTransfer/projectMergeV2Service';
 import { readProjectArchiveContents } from '../../../src/services/projectTransfer/projectImportService';
@@ -71,6 +72,48 @@ async function asArchive(value: Awaited<ReturnType<typeof prepareProjectModelArc
 beforeEach(() => { vi.clearAllMocks(); vi.stubGlobal('crypto', webcrypto); });
 afterEach(() => { vi.unstubAllGlobals(); });
 describe('项目归档投影', () => {
+  it('独立副本按包内实际条目核验素材，再进入本机暂存', async () => {
+    const source = await archive();
+    const files = await import('../../../src/services/fileService');
+    const { importNativeProjectArchiveCopy } = await import('../../../src/services/projectTransfer/nativeProjectImportService');
+    const base = vi.spyOn(files, 'getBaseDir').mockResolvedValue(null);
+    try {
+      expect(source.payload.exchange.files[0].archivePath).toBe('assets/original-payload.png');
+      await expect(importNativeProjectArchiveCopy(source, '/fixture')).rejects.toThrow('无法准备隔离导入目录');
+      expect(base).toHaveBeenCalledOnce();
+      const changed = { ...source, assets: source.assets.map((asset) => ({ ...asset, sha256: 'b'.repeat(64) })) };
+      await expect(importNativeProjectArchiveCopy(changed, '/fixture')).rejects.toThrow();
+      expect(base).toHaveBeenCalledOnce();
+    } finally { base.mockRestore(); }
+  });
+
+  it('仅有新输出时可以应用；选择同名的本机其他版本时拒绝把历史绑到错误字节', async () => {
+    const source = await archive(), { capture, exchange } = await seedNativeArchive(source, 'history-selection');
+    const { nativeImportPreview } = await vi.importActual<typeof import('../../../src/services/projectTransfer/projectImportService')>(
+      '../../../src/services/projectTransfer/projectImportService');
+    const { snapshot, files } = source;
+    const output = { id: 'result', archiveOriginId: 'c'.repeat(64), projectId: 'P', nodeId: 'n', nodeType: 'ai-image',
+      nodeLabel: '镜头', timestamp: 0, prompt: '原输入', output: '', model: '', provider: '', status: 'success' as const, fileId: 'F1' };
+    const plan = await buildProjectMergePlanV2(snapshot, snapshot, snapshot);
+    const preview = { operationId: 'history-update', source, expected: capture, plan, localExchange: exchange, editorChoiceRequired: false };
+    expect(nativeImportPreview('session', 'P', { ...preview, pendingOutputs: [output] }).plan.alreadyApplied).toBe(false);
+    expect(nativeImportPreview('session', 'P', { ...preview, pendingOutputs: [] }).plan.alreadyApplied).toBe(true);
+    const replacement = { ...snapshot.media[0], id: 'local-media', sha256: 'b'.repeat(64) };
+    const local = buildProjectExchangeSnapshotV2(source.payload, snapshot.lineageId, [...snapshot.media, replacement],
+      files.map((file) => file.id === 'F1' ? { ...file, mediaId: replacement.id } : file));
+    const differing = await buildProjectMergePlanV2(snapshot, local, snapshot);
+    const choice = differing.changes.find((change) => change.kind === 'file')!;
+    const selected = (side: 'local' | 'incoming') => resolveProjectMergeV2(differing, { [choice.id]: side });
+    const check = (side: 'local' | 'incoming') => {
+      const result = selected(side);
+      assertSelectedOutputHistoryFiles(source, [output], readProjectArchiveV4Files(result), result.media);
+    };
+    expect(() => check('local')).toThrow('镜头');
+    expect(() => check('incoming')).not.toThrow();
+    expect(() => assertSelectedOutputHistoryFiles(source, [output], files, snapshot.media.map((media) => ({ ...media, bytes: media.bytes + 1 })))).toThrow('same.png');
+    expect(() => assertSelectedOutputHistoryFiles(source, [], readProjectArchiveV4Files(local), local.media)).not.toThrow();
+  });
+
   it('filePath-only 的 macOS Unicode 路径只按本轮原生同根别名映射，不改写源记录', async () => {
     const { capture, assets } = await seedNativeArchive(await archive(), 'unicode-seed');
     const canvas = capture.aggregate.canvases[0];
@@ -167,6 +210,11 @@ describe('项目归档投影', () => {
     const again = await importProjectModelArchiveHistory(archived, 'new-project', 'lineage', { ...capture, history: imported },
       { appendChat: false, appendMemories: false }, { identities: mappings, episodes: [], fileBindings: [{ ...binding, localRelativePath: 'imports/new/result.png' }] });
     expect(again[0].existingLocalId).toBe(imported[0].value.id);
+    const known = await importProjectModelArchiveHistory(archived, 'new-project', 'lineage', { ...capture, history: imported },
+      { appendChat: false, appendMemories: false }, { identities: [], episodes: [], fileBindings: [], outputOrigins: new Set() });
+    expect(known).toHaveLength(1);
+    expect(known[0]).toMatchObject({ existingLocalId: imported[0].value.id, value: { projectId: 'new-canvas' } });
+    expect(known[0].value).not.toHaveProperty('relativePath');
   });
 
   it('新副本保留会话的画布归属和已删除工作台的只读来源', async () => {
