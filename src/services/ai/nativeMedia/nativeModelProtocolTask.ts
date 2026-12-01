@@ -1,6 +1,7 @@
 /** 原任务查询只使用原 ID 与经过校验的必要字段；协议正文不进入媒体账本。 */
 import type { NormalizedModelExecutionProtocol } from '../../../types/aiTypes';
 import { collectModelProtocolTemplatePaths } from '../modelProtocolShared';
+import type { ModelProtocolVariables } from '../modelProtocolTypes';
 import { projectModelSourceToken } from '../../projectModelComparisonMaterial';
 import { sha256BytesHex } from '../../mediaDataUrl';
 
@@ -84,3 +85,36 @@ export const nativeProtocolTaskDigest = (modelId: string, protocol: NormalizedMo
 /** 动态参考图映射可以改变submit模板；原任务查询仍绑定原模型、鉴权方式与查询合同。 */
 export const nativeProtocolQueryDigest = (modelId: string, protocol: NormalizedModelExecutionProtocol) =>
   sha256BytesHex(new TextEncoder().encode(projectModelSourceToken([modelId, protocol.auth, protocol.response.taskIdPath, protocol.poll])));
+
+/** 兼容变量可以引用同一份内联素材，恢复指纹只需保存内容摘要。 */
+export async function nativeVideoProtocolRequestDigest(variables: ModelProtocolVariables, signal?: AbortSignal): Promise<string> {
+  const chunkChars = 1024 * 1024;
+  const marker = '\0';
+  const encoder = new TextEncoder();
+  const largeValues = new Map<string, number>();
+  signal?.throwIfAborted();
+  const compactVariables = JSON.stringify(variables, (_key, value: unknown) => {
+    if (typeof value !== 'string') return value;
+    // 转义原生标记前缀，避免用户字符串与内容索引冲突。
+    if (value.length <= chunkChars) return value.startsWith(marker) ? marker + value : value;
+    const index = largeValues.get(value) ?? largeValues.size;
+    largeValues.set(value, index);
+    return `${marker}${index}`;
+  });
+
+  const valueDigests: string[][] = [];
+  for (const value of largeValues.keys()) {
+    const chunks: string[] = [];
+    for (let offset = 0; offset < value.length; offset += chunkChars) {
+      signal?.throwIfAborted();
+      const chunk = JSON.stringify(value.slice(offset, offset + chunkChars));
+      chunks.push(await sha256BytesHex(encoder.encode(chunk)));
+    }
+    valueDigests.push(chunks);
+  }
+  const fingerprint = await sha256BytesHex(encoder.encode(JSON.stringify([
+    'native-video-protocol-request-v1', compactVariables, valueDigests,
+  ])));
+  signal?.throwIfAborted();
+  return fingerprint;
+}

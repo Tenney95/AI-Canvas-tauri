@@ -47,7 +47,10 @@ import { captureLegacyCanvasContext, isProjectExpectedContextCurrent } from '../
 import { assertNativeVideoSubmissionInput, captureNativeVideoSubmissionBaseline, isNativeVideoSubmissionGuard, type NativeMediaSubmissionPreparation } from './nativeMedia/nativeVideoSubmission';
 import { assertNativeMediaPrepared, assertNativeMediaResultRetention, prepareNativeMediaTask, recordNativeMediaSubmission, type NativeMediaTaskRecord } from '../indexedDb/nativeMediaTaskRepository';
 import { captureNativeQueryContractId, nativeQueryCredentialProof } from './nativeMedia/nativeProtocolRecovery';
-import { nativeProtocolTaskDigest, nativeProtocolQueryDigest, nativeProtocolQueryPaths, captureNativeProtocolContext, isSafeNativeProtocolTaskId } from './nativeMedia/nativeModelProtocolTask';
+import {
+  nativeProtocolTaskDigest, nativeProtocolQueryDigest, nativeProtocolQueryPaths, captureNativeProtocolContext,
+  isSafeNativeProtocolTaskId, nativeVideoProtocolRequestDigest,
+} from './nativeMedia/nativeModelProtocolTask';
 import { retainNativeMediaOutputs } from '../indexedDb/nativeMediaCollectionRepository';
 import { projectModelSourceToken } from '../projectModelComparisonMaterial';
 import { sha256BytesHex } from '../mediaDataUrl';
@@ -531,6 +534,11 @@ export async function runConfiguredModelProtocol(
         if (fixedMagi && !serverId) throw new Error('MAGI-2 原生查询合同未登记，未提交请求');
         const operationId = crypto.randomUUID();
         const credentialProof = serverId ? await nativeQueryCredentialProof(operationId, options.model.providerConfigId, provider.apiKey) : undefined;
+        const requestFingerprint = options.relayonUpload && uploadRequest
+          ? await options.relayonUpload.fingerprint(uploadRequest.renderedBody)
+          : options.category === 'video' && profile?.preset === 'custom'
+            ? await nativeVideoProtocolRequestDigest(options.variables, signal)
+            : await sha256BytesHex(new TextEncoder().encode(projectModelSourceToken(options.variables)));
         nativeTask = await prepareNativeMediaTask({ context: nativeContext!, operationId, nodeId: options.nodeId!,
           providerConfigId: options.model.providerConfigId, providerBase: baseUrl,
           modelRef: sourceModel ? `general/${options.model.id}` : `${options.model.providerConfigId}/${options.model.modelId}`,
@@ -538,9 +546,7 @@ export async function runConfiguredModelProtocol(
           protocolDigest: await nativeProtocolTaskDigest(options.model.modelId, protocol), category: options.category,
           fingerprintScheme: scheme,
           submissionKind: protocol.mode === 'sync' ? 'sync' : 'async',
-          requestFingerprint: options.relayonUpload && uploadRequest
-            ? await options.relayonUpload.fingerprint(uploadRequest.renderedBody)
-            : await sha256BytesHex(new TextEncoder().encode(projectModelSourceToken(options.variables))),
+          requestFingerprint,
           inputFingerprint: baseline.inputFingerprint, sourceCanvasRevision: baseline.canvasRevision });
         await assertNativeMediaPrepared(nativeTask, { preparation: nativePreparation });
         await options.beforeSubmit?.();

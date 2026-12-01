@@ -123,6 +123,53 @@ it.each([401, 403, 504])('声明式中转提交 HTTP %i 与原回执一致，明
   expect(driver.fetch).toHaveBeenCalledOnce(); expect(driver.deliver).not.toHaveBeenCalled();
 });
 
+it.each([413, 504])('自定义视频提交一次并区分 HTTP %i 的明确拒绝与状态未知', async (status) => {
+  const { context, input } = await fixture('video');
+  const model: GeneralModelConfig = {
+    id: 'model', modelId: input.modelName, name: '自建视频', category: 'video', providerConfigId: 'custom',
+    executionProfile: { preset: 'custom', protocol: { version: 2, mode: 'async',
+      submit: { method: 'POST', path: '/generate', body: { model: '{{model}}', reference_video: '{{referenceVideoUrl}}' } },
+      response: { type: 'json', taskIdPath: 'id' },
+      poll: { method: 'GET', path: '/tasks/{{submit.id}}', retry: { maxRetries: 0 },
+        response: { statusPath: 'status', successValues: ['completed'], failureValues: ['failed'], result: { urlPath: 'url' } } },
+    } },
+  };
+  driver.state.config = { providers: { custom: { baseUrl: input.baseUrl, apiKey: input.apiKey } }, generalModels: [model] };
+  const inlineVideo = `data:video/mp4;base64,${'A'.repeat(status === 413 ? 32 * 1024 * 1024 : 16)}`;
+  // 413 用例的四个兼容入口累计超过旧指纹容量，实际请求只映射一份。
+  if (status === 413) expect(inlineVideo.length * 4).toBeGreaterThan(128 * 1024 * 1024);
+  const videoUrls = [inlineVideo];
+  driver.fetch.mockImplementationOnce(async (url: string, init?: RequestInit) => {
+    expect(url).toBe(`${input.baseUrl}/generate`);
+    expect(init?.method).toBe('POST');
+    const body = JSON.parse(init?.body as string) as { model: string; reference_video: string };
+    expect(body.model).toBe(model.modelId);
+    expect(body.reference_video === inlineVideo).toBe(true);
+    expect((await listNativeMediaTasks(context.projectId))[0]).toMatchObject({
+      status: 'outcome-unknown', requestFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    if (status === 504) return new Response('', { status });
+    return Response.json({ error: { message: `上游不支持提交该参考视频 ${input.apiKey}` } }, { status });
+  });
+
+  const result = runConfiguredModelProtocol({ model, category: 'video', nodeId: input.nodeId, beforeSubmit: input.beforeSubmit,
+    variables: { model: model.modelId, videoUrls, referenceVideoUrls: videoUrls, referenceVideoUrl: inlineVideo,
+      inlineReferences: [inlineVideo], seedanceContent: [{ type: 'video_url', video_url: { url: inlineVideo }, role: 'reference_video' }] },
+  });
+  if (status === 413) {
+    await expect(result).rejects.toMatchObject({ name: 'ModelProtocolHttpError', status, definitiveFailure: true,
+      message: expect.stringContaining('上游不支持提交该参考视频') });
+    await expect(result).rejects.toHaveProperty('message', expect.not.stringContaining(input.apiKey));
+  } else await expect(result).rejects.toMatchObject({ name: 'NativeMediaTaskPending', remoteTaskKnown: false });
+
+  const receipts = await listNativeMediaTasks(context.projectId);
+  expect(receipts).toHaveLength(1);
+  expect(receipts[0].status).toBe(status === 413 ? 'failed' : 'outcome-unknown');
+  expect(receipts[0].remoteTaskId).toBeUndefined();
+  expect(driver.fetch).toHaveBeenCalledOnce();
+  expect(driver.deliver).not.toHaveBeenCalled();
+});
+
 it('完整解析多个原ID与每项多个URL，不能悄悄省略无效候选', () => {
   expect(nativeGeneralTaskIds({ data: [{ task_id: 'original-a' }, { task_id: 'original-b' }], task_id: 'original-a' })).toEqual(['original-a', 'original-b']);
   expect(nativeGeneralTaskUrls({ result: { audios: [{ url: ['https://cdn.example/a.wav', 'https://cdn.example/b.wav'] }, { url: 'https://cdn.example/c.wav' }] } }, 'audios')).toHaveLength(3);

@@ -3,7 +3,8 @@ import { webcrypto } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import { GRSAI_H3_PROTOCOL } from '../../../src/services/ai/grsaiModels';
 import { nativeProtocolTaskDigest, nativeProtocolTaskIdContext, captureNativeProtocolContext,
-  resolveNativeProtocolContext, validateNativeProtocolContext, nativeProtocolQueryDigest } from '../../../src/services/ai/nativeMedia/nativeModelProtocolTask';
+  resolveNativeProtocolContext, validateNativeProtocolContext, nativeProtocolQueryDigest,
+  nativeVideoProtocolRequestDigest } from '../../../src/services/ai/nativeMedia/nativeModelProtocolTask';
 
 afterEach(() => vi.unstubAllGlobals());
 it('原任务 ID 可重建查询；依赖输入、响应其他字段或危险路径的协议拒绝', () => {
@@ -22,6 +23,22 @@ it('模型或查询协议改变会改变冻结摘要', async () => {
   expect(await nativeProtocolTaskDigest('model-b', GRSAI_H3_PROTOCOL)).not.toBe(original);
   const changed = structuredClone(GRSAI_H3_PROTOCOL); changed.poll!.path += '&v=2';
   expect(await nativeProtocolTaskDigest('model-a', changed)).not.toBe(original);
+});
+it('原生视频请求摘要稳定绑定重复的内联素材及原参数', async () => {
+  vi.stubGlobal('crypto', webcrypto);
+  const text = `data:video/mp4;base64,${'A'.repeat(2 * 1024 * 1024)}`;
+  const request = (reference: string, prompt = '镜头平移') => ({
+    model: 'remote-video', prompt, referenceVideoUrl: reference, videoUrls: [reference],
+  });
+  const original = await nativeVideoProtocolRequestDigest(request(text));
+
+  expect(original).toMatch(/^[a-f0-9]{64}$/);
+  expect(await nativeVideoProtocolRequestDigest(request(text))).toBe(original);
+  expect(await nativeVideoProtocolRequestDigest(request(text.slice(0, -1) + 'B'))).not.toBe(original);
+  expect(await nativeVideoProtocolRequestDigest(request(text, '镜头推近'))).not.toBe(original);
+  const literalMarker = '\0' + '0';
+  expect(await nativeVideoProtocolRequestDigest({ first: text, second: literalMarker }))
+    .not.toBe(await nativeVideoProtocolRequestDigest({ first: literalMarker, second: text }));
 });
 it('仅冻结原查询依赖的其他响应标量，重启不需要原响应和生成请求', () => {
   const protocol = structuredClone(GRSAI_H3_PROTOCOL);
