@@ -468,14 +468,7 @@ fn ensure_profile_directory(path: &Path) -> Result<(), String> {
         Err(_) => return Err("无法准备插件窗口独立存储".into()),
     }
     let metadata = fs::symlink_metadata(path).map_err(|_| "插件窗口独立存储不可用")?;
-    #[cfg(windows)]
-    let is_redirect = {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    };
-    #[cfg(not(windows))]
-    let is_redirect = metadata.file_type().is_symlink();
-    if !metadata.is_dir() || is_redirect {
+    if !metadata.is_dir() || crate::path_policy::is_link_or_reparse(&metadata) {
         return Err("插件窗口独立存储路径不安全".into());
     }
     Ok(())

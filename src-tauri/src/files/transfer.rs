@@ -14,7 +14,7 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Webview};
 
-use crate::path_policy::{authorize_path, ensure_trusted_caller, PathAccess};
+use crate::path_policy::{authorize_path, ensure_trusted_caller, is_link_or_reparse, PathAccess};
 
 const BUFFER_SIZE: usize = 1024 * 1024;
 const MIN_FREE_SPACE_RESERVE: u64 = 64 * 1024 * 1024;
@@ -946,14 +946,7 @@ pub async fn download_file_streamed(
 
 fn plain_copy_metadata(path: &Path) -> Result<fs::Metadata, String> {
     let metadata = fs::symlink_metadata(path).map_err(|_| "复制源不可访问")?;
-    #[cfg(target_os = "windows")]
-    let reparse = {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    };
-    #[cfg(not(target_os = "windows"))]
-    let reparse = false;
-    if reparse || metadata.file_type().is_symlink() || !(metadata.is_dir() || metadata.is_file()) {
+    if is_link_or_reparse(&metadata) || !(metadata.is_dir() || metadata.is_file()) {
         return Err("文件夹包含链接或特殊文件，已停止复制".into());
     }
     Ok(metadata)

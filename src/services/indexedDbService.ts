@@ -670,7 +670,6 @@ export {
   putChatConversation,
   setConversationCreationProfileCAS,
   getProjectConversations,
-  getTrashConversations,
   forkChatConversationAtMessage,
 } from './indexedDb/chatConversationRepository';
 export type { ChatConversationRecord, ChatMessageRecord } from './indexedDb/chatConversationRepository';

@@ -15,7 +15,7 @@ import { listProjectImportRecoveries } from './indexedDb/projectImportRepository
 import { matchesNativeProjectCatalogBinding, projectNativeCatalogEntry, type NativeProjectViewItem } from '../store/nativeProjectView';
 import {
   getProjectById, getAllGlobalCharacters, getAllGlobalDramaAssets,
-  getHistoryEntriesPage, getProjectConversations, getTrashConversations, getConversationMessages,
+  getHistoryEntriesPage, getProjectConversations, getConversationMessages,
   getProjectAgentTasks, listVideoEditorProjectsByProject, getAllWorkflows, getAllPresets,
   getAssetImageRecords,
   type HistoryPageCursor,
@@ -239,7 +239,8 @@ export async function loadAssetUsage(target: AssetUsageProbe | readonly AssetUsa
   const locations = new Map<string, AssetUsageLocation>();
   const add = (location: AssetUsageLocation) => { const previous = locations.get(location.key); locations.set(location.key, previous?.live ? previous : location); };
   const scanConversationsAndTasks = async (id: string, projectId: string, projectName: string, matches: (value: unknown) => boolean) => {
-    const conversations = [...await getProjectConversations(id), ...await getTrashConversations(id)]; check(signal);
+    const conversations = await getProjectConversations(id, { includeDeleted: true });
+    check(signal);
     for (const conversation of conversations) {
       let offset = 0;
       while (true) {

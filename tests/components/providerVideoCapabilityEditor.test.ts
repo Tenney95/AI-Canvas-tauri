@@ -44,8 +44,7 @@ describe('provider video capability editor normalization', () => {
     const html = renderToStaticMarkup(createElement(VideoCapabilityEditor, {
       model: { id: 'long-video', name: 'Long Video', category: 'video', provider: 'custom',
         videoCapability: { promptMaxCharacters: 100_000, minDuration: 60, maxDuration: 120 } },
-      onChange: () => undefined, onApplySeedanceTemplate: () => undefined,
-      onApplyH3Template: () => undefined, onClose: () => undefined,
+      onChange: () => undefined, onApplyTemplate: () => undefined, onClose: () => undefined,
     }));
     expect(html).toMatch(/<input[^>]*aria-label="提示词最多字符"[^>]*value="100000"/);
     expect(html).toContain('aria-label="最长生成时长"');
@@ -66,8 +65,7 @@ describe('provider video capability editor normalization', () => {
       videoCapability: capability,
     };
     const html = renderToStaticMarkup(createElement(VideoCapabilityEditor, {
-      model, onChange: (value) => changes.push(value), onApplySeedanceTemplate: () => undefined,
-      onApplyH3Template: () => undefined, onClose: () => undefined,
+      model, onChange: (value) => changes.push(value), onApplyTemplate: () => undefined, onClose: () => undefined,
     }));
     const sliders = [...html.matchAll(/<input\b[^>]*type="range"[^>]*>/g)].map((match) => match[0]);
     expect(sliders).toHaveLength(2);
@@ -96,8 +94,7 @@ describe('provider video capability editor normalization', () => {
   ] as const)('exposes the saved audio declaration %s without replacing it with a default', (supportsAudio, value) => {
     const html = renderToStaticMarkup(createElement(VideoCapabilityEditor, {
       model: { id: 'video', name: 'Video', category: 'video', provider: 'custom', videoCapability: { supportsAudio } },
-      onChange: () => undefined, onApplySeedanceTemplate: () => undefined,
-      onApplyH3Template: () => undefined, onClose: () => undefined,
+      onChange: () => undefined, onApplyTemplate: () => undefined, onClose: () => undefined,
     }));
     const audioSelect = html.match(/<select[^>]*name="video-audio-capability"[^>]*>[\s\S]*?<\/select>/)?.[0];
     expect(audioSelect).toBeDefined();
@@ -145,16 +142,17 @@ describe('provider video capability editor normalization', () => {
         provider: 'custom-provider',
       },
       onChange: () => undefined,
-      onApplySeedanceTemplate: () => undefined,
-      onApplyH3Template: () => undefined,
+      onApplyTemplate: () => undefined,
       onClose: () => undefined,
     }));
 
     expect(html).toContain('Seedance 快速适配');
+    expect(html).toContain('value="2.5:volcengine" selected=""');
     expect(html).toContain('Seedance 2.5 · 火山原生');
     expect(html).toContain('Seedance 2.0 Mini · APIMart 兼容');
     expect(html).toContain('不会根据模型名称自动猜测');
     expect(html).toContain('MiniMax H3 快速适配');
+    expect(html).toContain('value="h3-standard:minimax" selected=""');
     expect(html).toContain('MiniMax H3-Max · AI Ping 兼容');
     expect(html).toContain('Context-IR 与 Regeneration 不属于普通视频生成模板');
   });

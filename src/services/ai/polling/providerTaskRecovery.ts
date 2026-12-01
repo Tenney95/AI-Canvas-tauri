@@ -61,6 +61,7 @@ import {
   beginComfyNodeDelivery,
   endComfyNodeDelivery,
   registerNodePolling,
+  isNodePollingCurrent,
   cleanupNodePolling,
   type PendingTask,
   VIDEO_POLL_MAX_DURATION_MS,
@@ -1082,14 +1083,18 @@ async function resumeRunningHubWorkflowWithContext(task: PendingTask, lease: Ret
   const signal = registerNodePolling(nodeId, externalSignal);
   lease.bindSignal(signal);
   const guard = registerCanvasDerivation(useAppStore.getState(), nodeId);
+  const receipt = receiptForTask(task);
+  let queryTarget: Pick<BaseNodeData, 'provider' | 'workflowId' | 'model'> | undefined;
   const isCurrent = () => lease.isCurrent() && !signal.aborted && !!guard && isCanvasDerivationFresh(guard, useAppStore.getState())
-    && getPendingTasksForProject(projectId).some((item) => matchesReceipt(item, receiptForTask(task)));
+    && getPendingTasksForProject(projectId).some((item) => matchesReceipt(item, receipt));
   try {
     if (!isCurrent()) return;
     const store = useAppStore.getState();
     const node = store.nodes.find((item) => item.id === nodeId)!;
     const kind = ['ai-image', 'ai-animation', 'ai-panorama'].includes(task.nodeType) ? 'image' : task.nodeType === 'ai-video' ? 'video' : task.nodeType === 'ai-audio' ? 'audio' : undefined;
     if (!kind || getGenerationNodeType(node.data.type) !== task.nodeType || (task.runninghubWorkflowId && node.data.workflowId !== task.runninghubWorkflowId) || (task.runninghubModelId && node.data.model !== task.runninghubModelId)) throw new Error('节点工作流或输出类型已变化，请在平台核对原任务');
+    const { provider, workflowId, model } = node.data;
+    queryTarget = { provider, workflowId, model };
     store.updateNodeDataTransient(nodeId, { status: 'loading', error: undefined, runninghubStage: '恢复查询' });
     const connection = runningHubConnection(store.config.providers, task.providerConfigId === 'runninghub-model' ? 'runninghub-model' : 'runninghub', task.runninghubSite);
     const outputs = await queryRunningHubPendingTask(task, connection, kind, signal, (runninghubStage) => {
@@ -1107,7 +1112,7 @@ async function resumeRunningHubWorkflowWithContext(task: PendingTask, lease: Ret
       if (!output) { useAppStore.getState().updateNodeDataTransient(targetId, { status: 'error', error: '此批次未返回对应产物，请核对平台任务' }); continue; }
       await applyNodeResult(targetId, output.url, node.data.label, isCurrent, { mediaUrl: output.url, sourceUrl: output.sourceUrl ?? output.url, filePath: output.filePath });
     }
-    if (signal.aborted || useAppStore.getState().currentProjectId !== projectId) return;
+    if (!isCurrent()) return;
     useAppStore.getState().updateNodeDataTransient(nodeId, { runninghubStage: '已完成' });
     if (task.runninghubMessage && !runningHubMessageIsCurrent(task)) {
       // 画布先恢复完成时，保留记录直到原对话加载；复用已保存产物而不再次下载。
@@ -1115,7 +1120,7 @@ async function resumeRunningHubWorkflowWithContext(task: PendingTask, lease: Ret
       return;
     }
     applyRunningHubRecoveredMessage(task, saved);
-    if (!task.runninghubSubmissionUncertain) completeMediaNodeTask(receiptForTask(task));
+    if (!task.runninghubSubmissionUncertain) completeMediaNodeTask(receipt);
   } catch (error) {
     const canReport = isCurrent();
     if (canReport && error instanceof RunningHubTaskFailed && !task.runninghubSubmissionUncertain) removePendingTask(nodeId, taskId, task.attemptId);
@@ -1123,8 +1128,24 @@ async function resumeRunningHubWorkflowWithContext(task: PendingTask, lease: Ret
       status: 'error', error: error instanceof Error ? error.message : 'RunningHub 查询失败，任务已保留', runninghubStage: '查询已停止',
     });
   } finally {
-    if (guard) completeCanvasDerivation(guard);
-    cleanupNodePolling(nodeId, signal);
+    try {
+      if (queryTarget && guard && lease.isCurrent() && isNodePollingCurrent(nodeId, signal)) {
+        const current = useAppStore.getState();
+        const data = current.nodes.find((node) => node.id === nodeId)?.data;
+        // 画布变动后只结束原任务的等待，让用户还能继续查同一个任务。
+        if (data?.status === 'loading' && !isCanvasDerivationFresh(guard, current)
+          && getGenerationNodeType(data.type) === task.nodeType
+          && data.provider === queryTarget.provider && data.workflowId === queryTarget.workflowId && data.model === queryTarget.model
+          && getPendingTasksForProject(projectId).some((item) => item.taskType === task.taskType && matchesReceipt(item, receipt))) {
+          current.updateNodeDataTransient(nodeId, {
+            status: 'error', error: '画布已变化，RunningHub 任务已保留，请继续查询 / 保存', runninghubStage: '查询已停止',
+          });
+        }
+      }
+    } finally {
+      if (guard) completeCanvasDerivation(guard);
+      cleanupNodePolling(nodeId, signal);
+    }
   }
 }
 

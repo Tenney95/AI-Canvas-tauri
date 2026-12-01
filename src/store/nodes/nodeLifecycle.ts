@@ -317,6 +317,28 @@ export function appendPreparedNodes(state: AppState, nodes: Node<BaseNodeData>[]
   return nextNodes;
 }
 
+/** 插入带父节点的内容时，一起登记分组成员。 */
+export function appendExplicitGroupMembers(
+  state: Pick<AppState, 'nodes' | 'groups'>,
+  nodes: readonly Node<BaseNodeData>[],
+) {
+  const addedByGroup = new Map<string, string[]>();
+  for (const node of nodes) {
+    if (!node.parentId) continue;
+    const parent = getCanvasNodeById(state.nodes, node.parentId);
+    if (parent?.type !== 'group') continue;
+    const groupId = typeof parent.data.groupId === 'string' ? parent.data.groupId : parent.id;
+    const members = addedByGroup.get(groupId) ?? [];
+    members.push(node.id);
+    addedByGroup.set(groupId, members);
+  }
+  if (!addedByGroup.size) return state.groups;
+  return state.groups.map((group) => {
+    const added = addedByGroup.get(group.id);
+    return added ? { ...group, nodeIds: [...new Set([...group.nodeIds, ...added])] } : group;
+  });
+}
+
 export function prepareDuplicateNodeData(
   data: BaseNodeData,
   nodeType: string | undefined,

@@ -338,7 +338,7 @@ describe('pending task read compatibility and runtime context', () => {
     } finally { lease.complete(); cleanupNodePolling(task.nodeId, signal); }
   });
 
-  it.each(['switch', 'epoch'] as const)('keeps an original RunningHub result out of a replacement Canvas after %s', async (change) => {
+  it.each(['switch', 'epoch', 'revision'] as const)('keeps an original RunningHub result out of a changed Canvas after %s', async (change) => {
     const runninghub = await import('../../src/services/ai/providers/runninghubWorkflow');
     const execution = await import('../../src/services/workflowExecutionService');
     let release: ((outputs: Awaited<ReturnType<typeof runninghub.queryRunningHubWorkflow>>) => void) | undefined;
@@ -355,18 +355,66 @@ describe('pending task read compatibility and runtime context', () => {
     try {
       await vi.waitFor(() => expect(query).toHaveBeenCalledOnce());
       const signal = query.mock.calls[0][4];
-      useAppStore.setState({ ...(change === 'switch' ? { currentProjectId: 'another-canvas' }
-        : { projects: useAppStore.getState().projects.map((item) => ({ ...item, exchangeEpoch: 1 })) }),
-        nodes: [{ id: nodeId, type: 'ai-image', position: { x: 0, y: 0 }, data: { type: 'ai-image', label: 'replacement', output: 'replacement-result' } }] });
+      if (change === 'revision') {
+        expect(useAppStore.getState().nodes[0].data).toMatchObject({ status: 'loading', runninghubStage: '恢复查询' });
+        useAppStore.getState().updateNodeData(nodeId, { output: 'replacement-result' });
+        useAppStore.getState().incrementRevision();
+      } else {
+        useAppStore.setState({ ...(change === 'switch' ? { currentProjectId: 'another-canvas' }
+          : { projects: useAppStore.getState().projects.map((item) => ({ ...item, exchangeEpoch: 1 })) }),
+          nodes: [{ id: nodeId, type: 'ai-image', position: { x: 0, y: 0 }, data: { type: 'ai-image', label: 'replacement', output: 'replacement-result' } }] });
+      }
       release!([{ url: 'https://private.example/original-paid-output', kind: 'image' }]);
       await pending;
-      expect(signal?.aborted).toBe(true);
+      expect(signal?.aborted).toBe(change !== 'revision');
       expect(save).not.toHaveBeenCalled();
       expect(useAppStore.getState().nodes[0].data.output).toBe('replacement-result');
       expect(localStorage.getItem('ai_canvas_pending_tasks')).toBe(raw);
+      if (change === 'revision') {
+        expect(useAppStore.getState().nodes[0].data).toMatchObject({ status: 'error', runninghubStage: '查询已停止' });
+      }
     } finally {
       release?.([]); await pending;
       query.mockRestore(); save.mockRestore(); connection.mockRestore();
+    }
+  });
+
+  it.each(['revision', 'attempt'] as const)('does not finish stale RunningHub recovery after history waits through a change to %s', async (change) => {
+    const runninghub = await import('../../src/services/ai/providers/runninghubWorkflow');
+    const execution = await import('../../src/services/workflowExecutionService');
+    const outputs = [{ url: 'https://private.example/original-output', kind: 'image' as const }];
+    const query = vi.spyOn(runninghub, 'queryRunningHubWorkflow').mockResolvedValue(outputs);
+    const save = vi.spyOn(runninghub, 'saveRunningHubOutputs').mockResolvedValue(outputs);
+    const connection = vi.spyOn(execution, 'runningHubConnection').mockReturnValue({ apiKey: 'fixture-key', baseUrl: 'https://runninghub.example' });
+    const task = { projectId: 'project-1', nodeId: 'history-wait', taskId: 'original-paid-task', attemptId: 'original-attempt',
+      nodeType: 'ai-image', provider: 'runninghubwf', taskType: 'runninghub-workflow', submitted: true } satisfies PendingTask;
+    useAppStore.setState({ nodes: [{ id: task.nodeId, type: 'ai-image', position: { x: 0, y: 0 },
+      data: { type: 'ai-image', label: 'original' } }] });
+    let release: (() => void) | undefined;
+    const history = vi.spyOn(useAppStore.getState(), 'recordOutputHistory').mockImplementation(() => new Promise((resolve) => { release = resolve; }));
+    savePendingTask(task);
+    const pending = resumeRunningHubNodeTask(task.nodeId);
+    try {
+      await vi.waitFor(() => expect(history).toHaveBeenCalledOnce());
+      const state = useAppStore.getState();
+      expect(state.nodes[0].data).toMatchObject({ runninghubStage: '保存产物', status: 'success' });
+      if (change === 'revision') {
+        state.updateNodeData(task.nodeId, { output: 'edited-result' });
+        state.incrementRevision();
+      } else {
+        savePendingTask({ ...task, attemptId: 'next-attempt' });
+        state.updateNodeDataTransient(task.nodeId, { runninghubStage: '排队中', status: 'loading' });
+      }
+      const raw = localStorage.getItem('ai_canvas_pending_tasks');
+      release!();
+      await pending;
+      expect(localStorage.getItem('ai_canvas_pending_tasks')).toBe(raw);
+      expect(useAppStore.getState().nodes[0].data).toMatchObject(change === 'revision'
+        ? { runninghubStage: '保存产物', status: 'success', output: 'edited-result' }
+        : { runninghubStage: '排队中', status: 'loading' });
+    } finally {
+      release?.(); await pending;
+      history.mockRestore(); query.mockRestore(); save.mockRestore(); connection.mockRestore();
     }
   });
 });

@@ -1,5 +1,5 @@
 /** 新项目工作流始终续取原任务；适配器提供真实提交，回执、查询与完整产物交付由此统一。 */
-import { useAppStore } from '../store/useAppStore';
+import { useAppStore, type AppState } from '../store/useAppStore';
 import { isCharacterImageTaskContext } from './characterImageTaskContext';
 import type { MediaKind, NativeMediaLocalOutput, NativeMediaSubmissionPreparation } from '../types/media';
 import type { CloudWorkflowOutput } from '../types/workflowApi';
@@ -24,6 +24,7 @@ import { COMFY_AUDIO_OUTPUT_KINDS, findComfyOutputFile, findComfyOutputFiles, bu
 import { maybeAutoReleaseComfyMemory } from './comfyMemory';
 import { withComfyQueryTimeout } from './comfyQuery';
 import { ComfyExecutionFailedError } from './comfyPolling';
+import type { WorkflowDefinition } from '../types';
 import type { MediaDownloadAccess } from '../types/aiTypes';
 import type { CanvasContext } from '../types/project';
 
@@ -218,6 +219,28 @@ export async function submitNativeWorkflowTask(input: {
   } finally { preparation?.release(); }
 }
 
+async function matchesNativeWorkflowDigest(descriptor: NativeWorkflowDescriptor, workflow: WorkflowDefinition | undefined): Promise<boolean> {
+  if (descriptor.adapter === 'runninghub-model') {
+    const { getRunningHubModel } = await import('./ai/providers/runninghubModelManifest');
+    const definition = getRunningHubModel(descriptor.modelId);
+    return !!definition && descriptor.digest === await nativeWorkflowDigest(['runninghub-model-v1', definition, descriptor.category]);
+  }
+  if (!workflow) return false;
+  const material = descriptor.adapter === 'comfyui' ? ['comfyui-native-media-v1', workflow.id, workflow.fileContent, workflow.serverId, descriptor.category]
+    : descriptor.adapter === 'runninghub-workflow' ? ['runninghub-workflow-v1', workflow.id, workflow.runninghub, descriptor.category]
+      : ['workflow-api-v1', workflow.id, workflow.workflowApi];
+  return descriptor.digest === await nativeWorkflowDigest(material);
+}
+
+async function resolveOriginalRunningHubConnection(descriptor: NativeWorkflowDescriptor,
+  state: Pick<AppState, 'config'>, invalidConnection: string) {
+  const { runningHubConnection } = await import('./workflowExecutionService');
+  const { runningHubSiteId } = await import('./runninghubSiteCredentials');
+  const { connectionId, providerBase } = descriptor;
+  if (connectionId !== 'runninghub' && connectionId !== 'runninghub-model') throw new Error(invalidConnection);
+  return runningHubConnection(state.config.providers, connectionId, runningHubSiteId(providerBase));
+}
+
 export async function assertWorkflowContract(descriptor: NativeWorkflowDescriptor): Promise<void> {
   if (descriptor.dynamic) {
     if (descriptor.adapter !== 'comfyui' || descriptor.connectionId !== 'comfyui' || descriptor.workflowId !== undefined
@@ -240,25 +263,17 @@ export async function assertWorkflowContract(descriptor: NativeWorkflowDescripto
     }
     return;
   }
-  if (descriptor.adapter === 'runninghub-model') {
-    const { getRunningHubModel } = await import('./ai/providers/runninghubModelManifest');
-    const definition = getRunningHubModel(descriptor.modelId);
-    if (!definition || descriptor.digest !== await nativeWorkflowDigest(['runninghub-model-v1', definition, descriptor.category])) throw new Error('原模型合同已变化，未提交生成');
-  } else {
-    if (!workflow) throw new Error('原工作流已移除，未提交生成');
-    const material = descriptor.adapter === 'comfyui' ? ['comfyui-native-media-v1', workflow.id, workflow.fileContent, workflow.serverId, descriptor.category]
-      : descriptor.adapter === 'runninghub-workflow' ? ['runninghub-workflow-v1', workflow.id, workflow.runninghub, descriptor.category]
-        : ['workflow-api-v1', workflow.id, workflow.workflowApi];
-    if (descriptor.digest !== await nativeWorkflowDigest(material)) throw new Error('原工作流合同已变化，未提交生成');
+  const isRunningHubModel = descriptor.adapter === 'runninghub-model';
+  if (!isRunningHubModel && !workflow) throw new Error('原工作流已移除，未提交生成');
+  if (!await matchesNativeWorkflowDigest(descriptor, workflow)) {
+    throw new Error(isRunningHubModel ? '原模型合同已变化，未提交生成' : '原工作流合同已变化，未提交生成');
   }
   let base: string;
   if (descriptor.adapter === 'comfyui') { const { comfyBaseUrlFor } = await import('./comfyServers'); base = comfyBaseUrlFor(descriptor.workflowId); }
   else if (descriptor.adapter === 'workflow-api') {
-    const { workflowApiConnection } = await import('./workflowApi/workflowApiAdapter'); base = workflowApiConnection(state.config.providers[descriptor.connectionId], workflow && workflow.workflowApi || undefined).baseUrl;
+    const { workflowApiConnection } = await import('./workflowApi/workflowApiAdapter'); base = workflowApiConnection(state.config.providers[descriptor.connectionId], workflow?.workflowApi || undefined).baseUrl;
   } else {
-    const { runningHubConnection } = await import('./workflowExecutionService'); const { runningHubSiteId } = await import('./runninghubSiteCredentials');
-    if (!['runninghub', 'runninghub-model'].includes(descriptor.connectionId)) throw new Error('原连接身份不匹配');
-    base = runningHubConnection(state.config.providers, descriptor.connectionId as 'runninghub' | 'runninghub-model', runningHubSiteId(descriptor.providerBase)).baseUrl;
+    base = (await resolveOriginalRunningHubConnection(descriptor, state, '原连接身份不匹配')).baseUrl;
   }
   if (normalizeNativeMediaProviderBase(base) !== descriptor.providerBase) throw new Error('原工作流服务地址已变化，未提交生成');
 }
@@ -277,7 +292,7 @@ export async function queryNativeWorkflowOriginal(descriptor: NativeWorkflowDesc
     if (descriptor.dynamic) await assertWorkflowContract(descriptor);
     else {
       const { comfyBaseUrlFor } = await import('./comfyServers');
-      if (!workflow || descriptor.digest !== await nativeWorkflowDigest(['comfyui-native-media-v1', workflow.id, workflow.fileContent, workflow.serverId, descriptor.category])
+      if (!workflow || !await matchesNativeWorkflowDigest(descriptor, workflow)
         || normalizeNativeMediaProviderBase(comfyBaseUrlFor(workflow.id)) !== descriptor.providerBase) throw new Error('原 ComfyUI 工作流或服务已变化，原任务保留');
     }
     let files = task.comfyOutputFiles;
@@ -294,23 +309,18 @@ export async function queryNativeWorkflowOriginal(descriptor: NativeWorkflowDesc
     return files.map((file) => ({ url: buildComfyFileUrl(descriptor.providerBase, file), kind: descriptor.category }));
   }
   if (descriptor.adapter === 'runninghub-model' || descriptor.adapter === 'runninghub-workflow') {
-    const { runningHubConnection } = await import('./workflowExecutionService');
-    const { runningHubSiteId } = await import('./runninghubSiteCredentials');
-    if (!['runninghub', 'runninghub-model'].includes(descriptor.connectionId)) throw new Error('原 RunningHub 连接身份无效');
-    const connection = runningHubConnection(state.config.providers, descriptor.connectionId as 'runninghub' | 'runninghub-model', runningHubSiteId(descriptor.providerBase));
+    const connection = await resolveOriginalRunningHubConnection(descriptor, state, '原 RunningHub 连接身份无效');
     if (normalizeNativeMediaProviderBase(connection.baseUrl) !== descriptor.providerBase) throw new Error('原 RunningHub 站点已变化');
     if (descriptor.adapter === 'runninghub-model') {
-      const { getRunningHubModel } = await import('./ai/providers/runninghubModelManifest');
-      const definition = getRunningHubModel(descriptor.modelId);
-      if (!definition || descriptor.digest !== await nativeWorkflowDigest(['runninghub-model-v1', definition, descriptor.category])) throw new Error('原 RunningHub 模型合同已变化');
+      if (!await matchesNativeWorkflowDigest(descriptor, workflow)) throw new Error('原 RunningHub 模型合同已变化');
       const { queryRunningHubModel } = await import('./ai/providers/runninghubMedia');
       return queryRunningHubModel(connection, [task.taskId], descriptor.category, signal);
     }
-    if (!workflow?.runninghub || descriptor.digest !== await nativeWorkflowDigest(['runninghub-workflow-v1', workflow.id, workflow.runninghub, descriptor.category])) throw new Error('原 RunningHub 工作流合同已变化');
+    if (!workflow?.runninghub || !await matchesNativeWorkflowDigest(descriptor, workflow)) throw new Error('原 RunningHub 工作流合同已变化');
     const { queryRunningHubWorkflow } = await import('./ai/providers/runninghubWorkflow');
     return queryRunningHubWorkflow(connection, task.taskId, descriptor.category, descriptor.outputNodeIds, signal);
   }
-  if (!workflow?.workflowApi || descriptor.digest !== await nativeWorkflowDigest(['workflow-api-v1', workflow.id, workflow.workflowApi])) throw new Error('原工作流 API 合同已变化');
+  if (!workflow?.workflowApi || !await matchesNativeWorkflowDigest(descriptor, workflow)) throw new Error('原工作流 API 合同已变化');
   const manifest = workflow.workflowApi;
   const { workflowApiConnection, queryWorkflowApiTask } = await import('./workflowApi/workflowApiAdapter');
   const connection = workflowApiConnection(state.config.providers[descriptor.connectionId], manifest);

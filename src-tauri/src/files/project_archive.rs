@@ -20,7 +20,7 @@ use tar::{Archive, Builder, Header};
 use tauri::{AppHandle, Emitter, Runtime, Webview};
 use sha2::{Digest, Sha256};
 
-use crate::path_policy::{authorize_path, canonicalize_simplified, ensure_trusted_caller, reauthorize_existing_plain_directory, simplify_verbatim, PathAccess};
+use crate::path_policy::{authorize_path, canonicalize_simplified, ensure_trusted_caller, is_link_or_reparse, reauthorize_existing_plain_directory, simplify_verbatim, PathAccess};
 
 /// 归档内素材统一前缀；解包时只有该前缀下的条目会写入项目数据目录。
 const ASSETS_PREFIX: &str = "assets";
@@ -365,14 +365,7 @@ fn plain_asset_metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err("无法读取项目素材类型".into()),
     };
-    #[cfg(windows)]
-    let reparse = {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    };
-    #[cfg(not(windows))]
-    let reparse = false;
-    if metadata.file_type().is_symlink() || reparse { return Err("项目素材包含链接，请先移入普通文件".into()); }
+    if is_link_or_reparse(&metadata) { return Err("项目素材包含链接，请先移入普通文件".into()); }
     Ok(Some(metadata))
 }
 

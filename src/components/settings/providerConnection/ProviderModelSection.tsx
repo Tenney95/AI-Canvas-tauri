@@ -19,8 +19,6 @@ import { resolveEffectivePromptLimits } from '../../../services/ai/imagePromptLi
 import { resolveConfiguredVideoCapability } from '../../../services/ai/videoModelCapabilityResolver';
 import { normalizeBaseUrl, normalizeMagpieBaseUrl } from '../../../services/ai/providerBaseUrl';
 import { isMagpieRoutingGroup, resolveMagpieContextWindow } from '../../../services/ai/providerPolicies';
-import { createSeedanceQuickAdaptTemplate } from '../../../services/ai/seedanceModelCapabilities';
-import { createH3QuickAdaptTemplate } from '../../../services/ai/h3ModelCapabilities';
 import { useT } from '../../../i18n';
 import AnimatedButton from '../../shared/AnimatedButton';
 import PopupCloseButton from '../../shared/PopupCloseButton';
@@ -571,13 +569,7 @@ export default function ProviderModelSection({
                     videoCapabilityModel.id,
                     capability,
                   )}
-                  onApplySeedanceTemplate={(seedanceModel, transport) => {
-                    const template = createSeedanceQuickAdaptTemplate(seedanceModel, transport);
-                    onUpdateVideoCapability(videoCapabilityModel.id, template.capability);
-                    onUpdateModelProtocol(videoCapabilityModel.id, template.executionProfile);
-                  }}
-                  onApplyH3Template={(h3Model, transport) => {
-                    const template = createH3QuickAdaptTemplate(h3Model, transport);
+                  onApplyTemplate={(template) => {
                     onUpdateVideoCapability(videoCapabilityModel.id, template.capability);
                     onUpdateModelProtocol(videoCapabilityModel.id, template.executionProfile);
                   }}

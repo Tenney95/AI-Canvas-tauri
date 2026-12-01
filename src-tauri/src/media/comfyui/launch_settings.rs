@@ -351,14 +351,7 @@ fn settings_directory(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 fn ensure_plain_settings_file(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
-            #[cfg(windows)]
-            let is_reparse = {
-                use std::os::windows::fs::MetadataExt;
-                metadata.file_attributes() & 0x400 != 0
-            };
-            #[cfg(not(windows))]
-            let is_reparse = false;
-            if !metadata.is_file() || metadata.file_type().is_symlink() || is_reparse {
+            if !metadata.is_file() || crate::path_policy::is_link_or_reparse(&metadata) {
                 return Err("ComfyUI 启动配置必须为普通文件".to_string());
             }
             Ok(true)

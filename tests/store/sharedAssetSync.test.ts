@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createStore } from 'zustand/vanilla';
 import type { AppState } from '../../src/store/useAppStore';
-import type { SharedAssetConflict, SharedAssetMapping, SharedAssetOutboxEntry, SharedAssetSyncLocalState, SharedProjectBinding } from '../../src/types/assetSync';
+import type { SharedAssetConflict, SharedAssetMapping, SharedAssetOutboxEntry, SharedAssetStorageSnapshot, SharedAssetSyncLocalState, SharedProjectBinding } from '../../src/types/assetSync';
 import type { SharedAssetSyncContext, SharedAssetSyncSession } from '../../src/services/fs/sharedAssetSync';
 
 const mocks = vi.hoisted(() => ({
@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   load: vi.fn(), listen: vi.fn<(name: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>>(),
   notify: vi.fn(), commit: vi.fn(async () => ({ alreadyApplied: false })),
   invoke: vi.fn(),
-  previewReset: vi.fn(), applyReset: vi.fn(),
+  previewReset: vi.fn(), applyReset: vi.fn(), removeConnection: vi.fn(),
 }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
 vi.mock('../../src/services/fs/sharedAssetSync', () => ({ projectAssetSyncService: {
@@ -23,7 +23,7 @@ vi.mock('../../src/services/fs/sharedAssetStorage', async (importOriginal) => ({
   cancelSharedStorageTask: mocks.cancel, sharedStorageErrorMessage: (code: string) => code,
   previewSharedProjectReset: mocks.previewReset, applySharedProjectReset: mocks.applyReset,
   bindSharedStorageProject: vi.fn(), probeSharedStorageProject: vi.fn(), loadSharedStorageSnapshot: vi.fn(),
-  removeSharedStorageConnection: vi.fn(), saveSharedStorageConnection: vi.fn(), unbindSharedStorageProject: vi.fn(),
+  removeSharedStorageConnection: mocks.removeConnection, saveSharedStorageConnection: vi.fn(), unbindSharedStorageProject: vi.fn(),
 }));
 vi.mock('../../src/services/configPersistenceQueue', () => ({
   areSettingsMutationsFrozen: () => false, enqueueConfigPersistence: (run: () => Promise<void>) => run(),
@@ -86,6 +86,63 @@ beforeEach(() => {
 });
 
 describe('手动项目资产同步协调边界', () => {
+  it('删除仍被绑定的连接遭拒时，正在执行的同步继续完成', async () => {
+    const store = arrange();
+    let finish!: () => void;
+    mocks.removeConnection.mockRejectedValueOnce(new Error('connection_in_use'));
+    mocks.execute.mockImplementationOnce(async (value: SharedAssetSyncSession) => {
+      value.context.onTask('in-progress', true);
+      await new Promise<void>((resolve) => { finish = resolve; });
+      value.context.onTask('in-progress', false);
+      value.context.onStatus({ stage: 'completed' });
+    });
+    await store.getState().previewSharedProjectSync('series');
+    const applying = store.getState().syncSharedProjectNow('series');
+    await vi.waitFor(() => expect(mocks.execute).toHaveBeenCalledOnce());
+
+    await expect(store.getState().removeSharedStorageConnection(binding.connectionId, binding.connectionRevision))
+      .rejects.toThrow('connection_in_use');
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(store.getState().sharedAssetSyncStatus.series.stage).toBe('syncing');
+
+    finish();
+    await applying;
+    expect(store.getState().sharedAssetSyncStatus.series.stage).toBe('completed');
+  });
+
+  it('删除成功的快照让旧预览失效', async () => {
+    const store = arrange();
+    mocks.removeConnection.mockResolvedValueOnce({ revision: 2, connections: [], bindings: [] });
+    await store.getState().previewSharedProjectSync('series');
+    const context = mocks.preview.mock.calls[0][0] as SharedAssetSyncContext;
+
+    await store.getState().removeSharedStorageConnection(binding.connectionId, binding.connectionRevision);
+
+    expect(context.signal?.aborted).toBe(true);
+    expect(store.getState().sharedAssetSyncStatus.series.stage).toBe('paused');
+  });
+
+  it('迟到的删除回执保留同 ID 新连接的预览', async () => {
+    const store = arrange();
+    let finish!: (snapshot: SharedAssetStorageSnapshot) => void;
+    mocks.removeConnection.mockImplementationOnce(() => new Promise<SharedAssetStorageSnapshot>((resolve) => { finish = resolve; }));
+    const removing = store.getState().removeSharedStorageConnection(binding.connectionId, binding.connectionRevision);
+    const previous = store.getState().sharedAssetStorage!;
+    store.setState({ sharedAssetStorage: { revision: 3,
+      connections: [{ ...previous.connections[0], revision: 'connection-v2' }],
+      bindings: [{ ...binding, connectionRevision: 'connection-v2' }],
+    } });
+    await store.getState().previewSharedProjectSync('series');
+    const context = mocks.preview.mock.calls[0][0] as SharedAssetSyncContext;
+
+    finish({ revision: 2, connections: [], bindings: [] });
+    await removing;
+
+    expect(context.signal?.aborted).toBe(false);
+    expect(store.getState().sharedAssetSyncStatus.series.stage).toBe('preview');
+    expect(store.getState().sharedAssetStorage?.revision).toBe(3);
+  });
+
   it('无效单项ID或仅给方向均拒绝执行，不能退化为整批同步', async () => {
     const store = arrange(); await store.getState().previewSharedProjectSync('series');
     await expect(store.getState().syncSharedProjectNow('series', '', 'upload')).rejects.toThrow('有效的单项资产');

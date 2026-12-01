@@ -43,9 +43,7 @@ pub(super) fn safe_relative(path: &Path) -> bool {
 fn unavailable() -> StorageError { StorageError::new("unavailable") }
 pub(super) fn plain(path: &Path, directory: bool) -> Result<(), StorageError> {
     let meta = fs::symlink_metadata(path).map_err(|_| unavailable())?;
-    #[cfg(windows)]
-    { use std::os::windows::fs::MetadataExt; if meta.file_attributes() & 0x400 != 0 { return Err(unavailable()); } }
-    if meta.file_type().is_symlink() || (directory && !meta.is_dir()) || (!directory && !meta.is_file()) { return Err(unavailable()); } Ok(())
+    if crate::path_policy::is_link_or_reparse(&meta) || (directory && !meta.is_dir()) || (!directory && !meta.is_file()) { return Err(unavailable()); } Ok(())
 }
 pub(super) fn directory(path: &Path) -> Result<(), StorageError> {
     if path.exists() { for ancestor in path.ancestors() { plain(ancestor, true)?; } return Ok(()); }

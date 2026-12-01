@@ -3,9 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { nativeChatImagePaths } from '../../utils/chatImageReference';
 import { configValuesEqual } from '../configPatch';
 import { readNativeProjectCapture } from '../indexedDb/nativeProjectRepository';
-import {
-  getConversationMessages, getProjectConversations, getTrashConversations,
-} from '../indexedDbService';
+import { getConversationMessages, getProjectConversations } from '../indexedDbService';
 import { getNativeProjectOwner, getProjectDataDir } from './core';
 import {
   collectNativeStorageReferences, nativeStorageProjectProtected, nativeStorageProjectRows,
@@ -23,7 +21,7 @@ async function collectRelatedReferences(capture: Capture, rows: ProjectRows,
     ...rows.retired.filter((item) => item.kind === 'canvas').map((item) => item.id)]);
   for (const id of identities) {
     const rootRef = canvases.find((item) => item.id === id)?.storageRootRef ?? project.storageRootRef;
-    const conversations = [...await getProjectConversations(id), ...await getTrashConversations(id)];
+    const conversations = await getProjectConversations(id, { includeDeleted: true });
     for (const conversation of conversations) {
       let offset = 0;
       while (true) {

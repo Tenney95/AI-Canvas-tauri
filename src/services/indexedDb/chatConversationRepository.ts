@@ -108,7 +108,7 @@ export async function setConversationCreationProfileCAS(
   });
 }
 
-/** 获取指定项目的全部会话（不含已删除） */
+/** 默认只读正常会话，扫描附件引用时也可以读回收站中的会话。 */
 export async function getProjectConversations(projectId: string, options?: { includeDeleted?: boolean }): Promise<ChatConversationRecord[]> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
@@ -120,23 +120,6 @@ export async function getProjectConversations(projectId: string, options?: { inc
     request.onsuccess = () => {
       const all = request.result as ChatConversationRecord[];
       resolve(options?.includeDeleted ? all : all.filter((c) => !c.deletedAt));
-    };
-    request.onerror = () => reject(request.error);
-  });
-}
-
-/** 获取回收站中的会话 */
-export async function getTrashConversations(projectId: string): Promise<ChatConversationRecord[]> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_CHAT_CONVERSATIONS, 'readonly');
-    const store = tx.objectStore(STORE_CHAT_CONVERSATIONS);
-    const index = store.index('deletedAt');
-    const range = IDBKeyRange.lowerBound(1);
-    const request = index.getAll(range);
-    request.onsuccess = () => {
-      const all = request.result as ChatConversationRecord[];
-      resolve(all.filter((c) => c.projectId === projectId));
     };
     request.onerror = () => reject(request.error);
   });

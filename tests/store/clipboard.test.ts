@@ -192,6 +192,19 @@ describe('canvas clipboard', () => {
     expect(pastedEdges).toHaveLength(1);
   });
 
+  it.each(['a', 'b'])('旧剪贴板仅在同一项目中从现有上游恢复入边（目标：%s）', async (targetProject) => {
+    const target = node('target');
+    const incoming = { id: 'incoming', source: 'upstream', target: target.id };
+    useAppStore.setState({
+      currentProjectId: targetProject, nodes: [node('upstream'), target], edges: [incoming],
+      clipboard: { nodes: [target], groups: [], projectId: 'a' },
+    });
+    await useAppStore.getState().pasteNodes({ x: 0, y: 0 });
+    const { nodes, edges } = useAppStore.getState();
+    const pasted = nodes.find((item) => item.id !== 'upstream' && item.id !== target.id)!;
+    expect(edges.slice(1)).toEqual(targetProject === 'a' ? [expect.objectContaining({ source: 'upstream', target: pasted.id })] : []);
+  });
+
   it('copies director outputs but creates an independent runtime instance', () => {
     const source = directorNode('director-source', 'blender', 'error');
     useAppStore.setState({
@@ -346,6 +359,28 @@ describe('创建副本', () => {
     expect(pasted?.data).toMatchObject({
       status: 'success', filePath: '/data/a/copied.png', imageUrl: 'asset:///data/a/copied.png',
     });
+  });
+
+  it('只复制组内一个节点时同步原组成员，撤销和重做一起还原', async () => {
+    const group = { ...node('group'), type: 'group', data: { ...node('group').data, groupId: 'group' } };
+    const child = { ...node('child'), parentId: group.id };
+    useAppStore.setState({
+      currentProjectId: 'a', nodes: [group, child], selectedNodeIds: [child.id],
+      groups: [{ id: group.id, name: '分组', nodeIds: [child.id], color: '#6366f1', createdAt: 1 }],
+    });
+
+    await useAppStore.getState().duplicateSelectedNodes();
+
+    const duplicate = useAppStore.getState().nodes.find((item) => item.id !== group.id && item.id !== child.id)!;
+    expect(duplicate.parentId).toBe(group.id);
+    expect(useAppStore.getState().groups[0].nodeIds).toEqual([child.id, duplicate.id]);
+    expect(await useAppStore.getState().undo()).toBe(true);
+    expect(useAppStore.getState().groups[0].nodeIds).toEqual([child.id]);
+    expect(await useAppStore.getState().redo()).toBe(true);
+    expect(useAppStore.getState().groups[0].nodeIds).toEqual([child.id, duplicate.id]);
+    useAppStore.getState().deleteNode(child.id);
+    await vi.waitFor(() => expect(useAppStore.getState().nodes.map(({ id }) => id)).toEqual([group.id, duplicate.id]));
+    expect(useAppStore.getState().groups[0].nodeIds).toEqual([duplicate.id]);
   });
 });
 
@@ -622,6 +657,30 @@ describe('modifier-drag duplication', () => {
 });
 
 describe('cross-project paste (跨项目粘贴)', () => {
+  it('重建复制时的内部连线，忽略目标项目同 ID 的连线与源项目外部节点', async () => {
+    const from = node('from'), to = node('to'), outside = node('outside');
+    useAppStore.setState({
+      currentProjectId: 'a', nodes: [from, to, outside], selectedNodeIds: [from.id, to.id],
+      edges: [
+        { id: 'internal', source: from.id, target: to.id, sourceHandle: 'out', targetHandle: 'prompt' },
+        { id: 'external', source: outside.id, target: to.id },
+      ],
+    });
+    useAppStore.getState().copySelectedNodes();
+    const collision = { id: 'collision', source: to.id, target: from.id };
+    useAppStore.setState({ currentProjectId: 'b', nodes: [from, to, outside], edges: [collision] });
+
+    await useAppStore.getState().pasteNodes({ x: 0, y: 0 });
+
+    const { nodes, edges } = useAppStore.getState();
+    expect(nodes).toHaveLength(5);
+    const [newFrom, newTo] = nodes.slice(3);
+    expect(edges).toEqual([collision, expect.objectContaining({
+      source: newFrom.id, target: newTo.id, sourceHandle: 'out', targetHandle: 'prompt',
+    })]);
+    expect(edges[1].id).not.toBe('internal');
+  });
+
   it.each([true, false])('分镜快照使用复制时显示的文件，同选源节点时复用新节点的文件（%s）', async (withSources) => {
     const image = mediaNode('image', 'a');
     const video: Node<BaseNodeData> = { ...node('video'), type: 'source-video', data: {

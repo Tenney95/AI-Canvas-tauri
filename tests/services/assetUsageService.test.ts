@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GENERAL_ASSISTANT_SCOPE_ID } from '../../src/services/chat/assistantScope';
 import type { AssetUsageTarget } from '../../src/types/assetUsage';
 const io = vi.hoisted(() => ({ projects: vi.fn(), project: vi.fn(), globals: vi.fn(), details: vi.fn(), nativeCapture: vi.fn(), retired: vi.fn(), history: vi.fn(),
-  conversations: vi.fn(), trashConversations: vi.fn(), messages: vi.fn(), tasks: vi.fn(),
+  conversations: vi.fn(), messages: vi.fn(), tasks: vi.fn(),
   nativeCatalog: [] as unknown[],
   state: { value: {} as Record<string, unknown> } }));
 vi.mock('@tauri-apps/api/core', async (importOriginal) => ({
@@ -21,7 +21,7 @@ vi.mock('../../src/store/useAppStore', () => ({ useAppStore: { getState: () => i
 vi.mock('../../src/services/indexedDbService', () => ({
   getAllProjects: io.projects, getProjectById: io.project, getAllGlobalCharacters: io.globals,
   getAllGlobalDramaAssets: async () => [], getHistoryEntriesPage: io.history,
-  getProjectConversations: io.conversations, getTrashConversations: io.trashConversations, getConversationMessages: io.messages,
+  getProjectConversations: io.conversations, getConversationMessages: io.messages,
   getProjectAgentTasks: io.tasks, listVideoEditorProjectsByProject: async () => [], getAllWorkflows: async () => [], getAllPresets: async () => [], getAssetImageRecords: io.details,
 }));
 import { assetUsageFileTreesOverlap, loadAssetDirectoryUsage, loadAssetUsage, matchesAssetUsage } from '../../src/services/assetUsageService';
@@ -29,7 +29,7 @@ const file: AssetUsageTarget = { kind: 'file', path: 'D:/media/a b.png', assetId
 beforeEach(() => {
   vi.clearAllMocks(); io.projects.mockResolvedValue([{ id: 'project', name: '项目' }]); io.globals.mockResolvedValue([]); io.details.mockResolvedValue([]);
   io.nativeCatalog = []; io.retired.mockResolvedValue([]); io.history.mockResolvedValue({ records: [], hasMore: false });
-  io.conversations.mockResolvedValue([]); io.trashConversations.mockResolvedValue([]); io.messages.mockResolvedValue({ messages: [], total: 0 });
+  io.conversations.mockResolvedValue([]); io.messages.mockResolvedValue({ messages: [], total: 0 });
   io.tasks.mockResolvedValue([]);
   io.state.value = { currentProjectId: 'project', projects: [{ id: 'project', name: '项目' }], projectName: '项目', nodes: [],
     dramaAssets: { characters: [], scenes: [], props: [] }, globalCharacters: [], globalScenes: [], globalProps: [], history: [], messages: [], workflows: [], userPresets: [] };
@@ -49,16 +49,16 @@ describe('asset usage identity matching', () => {
   it('protects persisted general assistant messages and tasks when checking a directory for recycling', async () => {
     io.projects.mockResolvedValue([]);
     Object.assign(io.state.value, { currentProjectId: null, projects: [], projectLoadStatus: 'ready', edges: [], groups: [], conversations: [] });
-    io.conversations.mockResolvedValue([{ id: 'general' }]);
-    io.trashConversations.mockResolvedValue([{ id: 'general-trash' }]);
+    io.conversations.mockImplementation(async (_id: string, options?: { includeDeleted?: boolean }) =>
+      options?.includeDeleted ? [{ id: 'general' }, { id: 'general-trash', deletedAt: 1 }] : [{ id: 'general' }]);
     io.messages.mockImplementation(async (id: string) => ({ messages: [{ id, content: `@asset{${encodeURIComponent(file.path)}}` }], total: 1 }));
     io.tasks.mockResolvedValue([{ id: 'general-task', input: { assetId: 'owned' } }]);
 
     expect((await loadAssetUsage(file)).locations).toEqual([]);
     expect(io.conversations).not.toHaveBeenCalled();
     const report = await loadAssetDirectoryUsage('D:/media', new Set(['owned']), new Set());
-    expect(io.conversations).toHaveBeenCalledWith(GENERAL_ASSISTANT_SCOPE_ID);
-    expect(io.trashConversations).toHaveBeenCalledWith(GENERAL_ASSISTANT_SCOPE_ID);
+    expect(io.conversations).toHaveBeenCalledTimes(1);
+    expect(io.conversations).toHaveBeenCalledWith(GENERAL_ASSISTANT_SCOPE_ID, { includeDeleted: true });
     expect(io.tasks).toHaveBeenCalledWith(GENERAL_ASSISTANT_SCOPE_ID);
     expect(report.locations.map(({ key }) => key)).toEqual(['chat:general', 'chat:general-trash', 'task:general-task']);
   });

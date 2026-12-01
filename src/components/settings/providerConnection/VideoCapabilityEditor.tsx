@@ -11,16 +11,14 @@ import NumberStepper from '../../shared/NumberStepper';
 import { Icon } from '@iconify/react';
 import { useId, useState } from 'react';
 import type { ProviderModelSelection } from '../../../types';
-import type { NumericInputConstraint, VideoInputConstraints, VideoModelCapability } from '../../../types/aiTypes';
+import type { ModelExecutionProfile, NumericInputConstraint, VideoInputConstraints, VideoModelCapability } from '../../../types/aiTypes';
 import {
   SEEDANCE_QUICK_ADAPT_OPTIONS,
-  type SeedanceModelVariant,
-  type SeedanceQuickAdaptTransport,
+  createSeedanceQuickAdaptTemplate,
 } from '../../../services/ai/seedanceModelCapabilities';
 import {
   H3_QUICK_ADAPT_OPTIONS,
-  type H3ModelVariant,
-  type H3QuickAdaptTransport,
+  createH3QuickAdaptTemplate,
 } from '../../../services/ai/h3ModelCapabilities';
 import PopupCloseButton from '../../shared/PopupCloseButton';
 import {
@@ -39,15 +37,42 @@ import {
 interface VideoCapabilityEditorProps {
   model: ProviderModelSelection;
   onChange: (capability: VideoModelCapability | undefined) => void;
-  onApplySeedanceTemplate: (
-    model: SeedanceModelVariant,
-    transport: SeedanceQuickAdaptTransport,
-  ) => void;
-  onApplyH3Template: (
-    model: H3ModelVariant,
-    transport: H3QuickAdaptTransport,
-  ) => void;
+  onApplyTemplate: (template: { capability: VideoModelCapability; executionProfile: ModelExecutionProfile }) => void;
   onClose: () => void;
+}
+
+function VideoTemplatePicker<Option extends { id: string; label: string }>({
+  title, description, options, initialId, onApply,
+}: {
+  title: string;
+  description: string;
+  options: readonly Option[];
+  initialId: Option['id'];
+  onApply: (option: Option) => void;
+}) {
+  const t = useT();
+  const [selectedId, setSelectedId] = useState<string>(initialId);
+  function applySelected() {
+    const option = options.find((item) => item.id === selectedId);
+    if (option) onApply(option);
+  }
+
+  return (
+    <section className="ui-card min-w-0 p-2">
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="min-w-0 flex-1 space-y-1 text-[10px] text-canvas-text-secondary">
+          <span className="font-medium text-canvas-text">{title}</span>
+          <Select fixedMenu className="w-full" size="sm" value={selectedId} onChange={setSelectedId}>
+            {options.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
+          </Select>
+        </label>
+        <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm shrink-0" onClick={applySelected}>
+          {t("应用模板")}
+        </button>
+      </div>
+      <p className="mt-1 text-[10px] leading-4 text-canvas-text-muted">{description}</p>
+    </section>
+  );
 }
 
 function optionalNumber(value: string, options: { integer?: boolean; scale?: number } = {}): number | undefined {
@@ -61,8 +86,7 @@ function optionalNumber(value: string, options: { integer?: boolean; scale?: num
 export default function VideoCapabilityEditor({
   model,
   onChange,
-  onApplySeedanceTemplate,
-  onApplyH3Template,
+  onApplyTemplate,
   onClose,
 }: VideoCapabilityEditorProps) {
   const t = useT();
@@ -72,8 +96,6 @@ export default function VideoCapabilityEditor({
   const [customFrameRate, setCustomFrameRate] = useState('');
   const [customDuration, setCustomDuration] = useState('');
   const [durationDragScale, setDurationDragScale] = useState<{ min: number; max: number }>();
-  const [seedanceTemplateId, setSeedanceTemplateId] = useState('2.5:volcengine');
-  const [h3TemplateId, setH3TemplateId] = useState('h3-standard:minimax');
   const capability = createEditableVideoCapability(model.videoCapability);
   const discreteDurations = capability.durations?.length
     ? [...capability.durations].sort((left, right) => left - right)
@@ -233,75 +255,20 @@ export default function VideoCapabilityEditor({
 
       <div className="space-y-4">
         <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-          <section className="ui-card min-w-0 p-2">
-            <div className="flex flex-wrap items-end gap-2">
-              <label className="min-w-0 flex-1 space-y-1 text-[10px] text-canvas-text-secondary">
-                <span className="font-medium text-canvas-text">{t("Seedance 快速适配")}</span>
-                <Select
-                  fixedMenu
-                  className="w-full"
-                  size="sm"
-                  value={seedanceTemplateId}
-                  onChange={setSeedanceTemplateId}
-                >
-                  {SEEDANCE_QUICK_ADAPT_OPTIONS.map((option) => (
-                    <option key={option.id} value={option.id}>{option.label}</option>
-                  ))}
-                </Select>
-              </label>
-              <button
-                type="button"
-                className="ui-btn ui-btn--secondary ui-btn--sm shrink-0"
-                onClick={() => {
-                  const [seedanceModel, transport] = seedanceTemplateId.split(':') as [
-                    SeedanceModelVariant,
-                    SeedanceQuickAdaptTransport,
-                  ];
-                  onApplySeedanceTemplate(seedanceModel, transport);
-                }}
-              >
-                {t("应用模板")}
-              </button>
-            </div>
-            <p className="mt-1 text-[10px] leading-4 text-canvas-text-muted">
-              {t("会同时覆盖当前模型的视频能力与提交/轮询协议。不会根据模型名称自动猜测；应用后仍可继续手动调整。")}
-            </p>
-          </section>
-
-          <section className="ui-card min-w-0 p-2">
-            <div className="flex flex-wrap items-end gap-2">
-              <label className="min-w-0 flex-1 space-y-1 text-[10px] text-canvas-text-secondary">
-                <span className="font-medium text-canvas-text">{t("MiniMax H3 快速适配")}</span>
-                <Select
-                  fixedMenu
-                  className="w-full"
-                  size="sm"
-                  value={h3TemplateId}
-                  onChange={setH3TemplateId}
-                >
-                  {H3_QUICK_ADAPT_OPTIONS.map((option) => (
-                    <option key={option.id} value={option.id}>{option.label}</option>
-                  ))}
-                </Select>
-              </label>
-              <button
-                type="button"
-                className="ui-btn ui-btn--secondary ui-btn--sm shrink-0"
-                onClick={() => {
-                  const [h3Model, transport] = h3TemplateId.split(':') as [
-                    H3ModelVariant,
-                    H3QuickAdaptTransport,
-                  ];
-                  onApplyH3Template(h3Model, transport);
-                }}
-              >
-                {t("应用模板")}
-              </button>
-            </div>
-            <p className="mt-1 text-[10px] leading-4 text-canvas-text-muted">
-              {t("支持 MiniMax 官方、APIMart 和 AI Ping。Context-IR 与 Regeneration 不属于普通视频生成模板。")}
-            </p>
-          </section>
+          <VideoTemplatePicker
+            title={t("Seedance 快速适配")}
+            description={t("会同时覆盖当前模型的视频能力与提交/轮询协议。不会根据模型名称自动猜测；应用后仍可继续手动调整。")}
+            options={SEEDANCE_QUICK_ADAPT_OPTIONS}
+            initialId="2.5:volcengine"
+            onApply={({ model, transport }) => onApplyTemplate(createSeedanceQuickAdaptTemplate(model, transport))}
+          />
+          <VideoTemplatePicker
+            title={t("MiniMax H3 快速适配")}
+            description={t("支持 MiniMax 官方、APIMart 和 AI Ping。Context-IR 与 Regeneration 不属于普通视频生成模板。")}
+            options={H3_QUICK_ADAPT_OPTIONS}
+            initialId="h3-standard:minimax"
+            onApply={({ model, transport }) => onApplyTemplate(createH3QuickAdaptTemplate(model, transport))}
+          />
         </div>
 
         <section>

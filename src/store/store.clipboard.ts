@@ -3,7 +3,7 @@
  */
 import { t } from '../i18n';
 
-import type { Node } from '@xyflow/react';
+import type { Edge, Node } from '@xyflow/react';
 import type { StateCreator } from 'zustand';
 import type { AppState } from './useAppStore';
 import type { BaseNodeData, NodeGroup, ShotFrameBinding } from '../types';
@@ -13,11 +13,11 @@ import * as fileService from '../services/fileService';
 import { copyNodeMedia, needsNodeMediaCopy, discardCopiedNodeMedia, snapshotShotlistBinding } from '../services/nodeMediaCopy';
 import { registerCanvasImport, isCanvasDerivationFresh, completeCanvasDerivation, canvasMediaImportsPaused,
   trackCanvasMediaImport } from '../services/canvasDerivationGuard';
-import { AI_APP_COPY_MESSAGE, isAiAppNode } from '../services/aiApps/aiAppCreation';
+import { AI_APP_COPY_MESSAGE, assertAiAppNodeInsertion, isAiAppNode } from '../services/aiApps/aiAppCreation';
 import { collectCanvasDescendantIds } from '../utils/canvasHierarchy';
 import { clearGroupLayoutData } from '../utils/groupCollapseLayout';
 import { FILE_EXT_IMAGE, FILE_EXT_VIDEO, FILE_EXT_AUDIO } from '../utils/sourceFileType';
-import { prepareDuplicateNodeData } from './nodes/nodeLifecycle';
+import { appendExplicitGroupMembers, appendPreparedNodes, prepareDuplicateNodeData } from './nodes/nodeLifecycle';
 
 const GENERATION_DRAFT_TYPES = new Set<BaseNodeData['type']>([
   'ai-text', 'ai-image', 'ai-video', 'ai-audio', 'ai-animation', 'ai-panorama',
@@ -27,6 +27,8 @@ export interface ClipboardSlice {
   clipboard: {
     nodes: Node<BaseNodeData>[];
     groups: NodeGroup[];
+    /** 旧剪贴板可能没有连线快照。 */
+    edges?: Edge[];
     /** 复制时所在项目；粘贴到别的项目时需要把媒体文件复制过来 */
     projectId: string | null;
   };
@@ -111,7 +113,7 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
   clipboard: { nodes: [], groups: [], projectId: null },
 
   copySelectedNodes: () => {
-    const { nodes, selectedNodeIds, groups } = get();
+    const { nodes, selectedNodeIds, groups, edges, currentProjectId } = get();
     if (selectedNodeIds.length === 0) return false;
 
     // Collect all node IDs to copy: selected + descendants of selected group nodes
@@ -139,8 +141,9 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
       }
     }
     const copiedGroups = groups.filter((g) => idsToCopy.has(g.id)).map((g) => ({ ...g }));
+    const copiedEdges = edges.filter((edge) => idsToCopy.has(edge.target)).map((edge) => ({ ...edge }));
     set({
-      clipboard: { nodes: copiedNodes, groups: copiedGroups, projectId: get().currentProjectId },
+      clipboard: { nodes: copiedNodes, groups: copiedGroups, edges: copiedEdges, projectId: currentProjectId },
     });
     return true;
   },
@@ -206,6 +209,8 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
     get().commitToHistory();
 
     const offset = { x: 30, y: 30 };
+    const live = get();
+    const liveNodeIds = new Set(live.nodes.map((node) => node.id));
 
     // Prepare new nodes with remapped parentId and group ID
     const newNodes: Node<BaseNodeData>[] = copiedNodes.map((node, idx) => {
@@ -217,12 +222,14 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
         position: { x: node.position.x + offset.x * (idx + 1), y: node.position.y + offset.y * (idx + 1) },
         selected: false,
       };
-      // Remap parentId
-      if (newNode.parentId && idMap.has(newNode.parentId)) {
-        newNode.parentId = idMap.get(newNode.parentId);
-      } else if (newNode.parentId && clipboard.projectId !== get().currentProjectId) {
-        newNode.parentId = undefined;
-        newNode.extent = undefined;
+      if (newNode.parentId) {
+        const copiedParentId = idMap.get(newNode.parentId);
+        if (copiedParentId) {
+          newNode.parentId = copiedParentId;
+        } else if (crossProject || !liveNodeIds.has(newNode.parentId)) {
+          newNode.parentId = undefined;
+          newNode.extent = undefined;
+        }
       }
       // Remap data.groupId for group nodes
       if (newNode.data?.groupId && idMap.has(newNode.data.groupId as string)) {
@@ -244,7 +251,7 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
       nodeIds: g.nodeIds.map((nid) => idMap.get(nid) || nid),
       createdAt: Date.now(),
     }));
-    const usedNames = new Set(get().groups.map((group) => group.name));
+    const usedNames = new Set(live.groups.map((group) => group.name));
     for (const group of newGroups) {
       const baseName = group.name;
       let suffix = 2;
@@ -254,30 +261,25 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
       if (groupNode) groupNode.data = { ...groupNode.data, label: group.name };
     }
 
-    // Add new groups to store
-    set((s) => ({
-      groups: [...s.groups, ...newGroups],
-    }));
-
-    // Add nodes: group nodes first, children after (xyflow requirement)
     const groupNodes = newNodes.filter((n) => n.type === 'group');
     const childNodes = newNodes.filter((n) => n.type !== 'group');
-    get().addNodesTransient([...groupNodes, ...childNodes]);
 
-    // Re-create incoming edges for pasted nodes. Internal sources are remapped to
-    // their pasted copies, while external sources keep pointing to the new nodes.
-    const { edges } = get();
-    const newEdges = edges
-      .filter((edge) => idMap.has(edge.target))
+    // 跨项目只接回一同复制的节点，同项目可保留仍在画布上的上游节点。
+    const newEdges = (clipboard.edges ?? (crossProject ? [] : live.edges))
+      .filter((edge) => idMap.has(edge.target) && (idMap.has(edge.source) || (!crossProject && liveNodeIds.has(edge.source))))
       .map((edge) => ({
         ...edge,
         id: `edge-${generateId()}`,
         source: idMap.get(edge.source) ?? edge.source,
         target: idMap.get(edge.target)!,
       }));
-    if (newEdges.length > 0) {
-      set((state) => ({ edges: [...state.edges, ...newEdges] }));
-    }
+    assertAiAppNodeInsertion(newNodes);
+    set((state) => {
+      // React Flow 要先看到分组，再看到组内节点。
+      const nodes = appendPreparedNodes(state, [...groupNodes, ...childNodes]);
+      const groups = appendExplicitGroupMembers({ nodes, groups: [...state.groups, ...newGroups] }, newNodes);
+      return { nodes, groups, edges: newEdges.length ? [...state.edges, ...newEdges] : state.edges };
+    });
 
     get().commitToHistory();
     get().showToast(mode === 'duplicate' ? t('节点已创建副本') : t('已粘贴 {count} 个节点', { count: clipboard.nodes.length }));
