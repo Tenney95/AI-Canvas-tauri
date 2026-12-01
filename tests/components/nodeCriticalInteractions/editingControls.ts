@@ -26,7 +26,7 @@ async function loadWorkflowEditingDialog() {
   vi.doMock('../../../src/services/imageBatchService', () => ({
     applyImageBatchResults: vi.fn(), failImageBatchNodes: vi.fn(), prepareImageBatchNodes: vi.fn(),
   }));
-  vi.doMock('../../../src/services/comfyWorkflowService', () => ({ cancelComfyUINodeTask: vi.fn() }));
+  vi.doMock('../../../src/services/comfyWorkflow/comfyWorkflowService', () => ({ cancelComfyUINodeTask: vi.fn() }));
   vi.doMock('../../../src/services/workflowApi/workflowApiAdapter', () => ({
     completeWorkflowApiNodeTask: vi.fn(), stopWorkflowApiNodeTask: vi.fn(),
   }));
@@ -54,7 +54,7 @@ async function loadWorkflowEditingDialog() {
     vi.doUnmock('../../../src/components/nodes/shared/VolcengineCostEstimate');
     vi.doUnmock('../../../src/services/fileService');
     vi.doUnmock('../../../src/services/imageBatchService');
-    vi.doUnmock('../../../src/services/comfyWorkflowService');
+    vi.doUnmock('../../../src/services/comfyWorkflow/comfyWorkflowService');
     vi.doUnmock('../../../src/services/workflowApi/workflowApiAdapter');
     vi.doUnmock('../../../src/services/ai/providers/runninghubWorkflow');
     vi.doUnmock('../../../src/services/aiService');

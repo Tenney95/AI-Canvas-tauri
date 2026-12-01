@@ -9,11 +9,11 @@ import {
   getDirectorOperation,
   setDirectorNodeRuntime,
   startDirectorNodeOperation,
-} from '../../directorNodeOperationService';
-import { parseDirectorPrevisJson, PREVIS_MAX_BYTES } from '../../directorPrevisSchema';
+} from '../../director/directorNodeOperationService';
+import { parseDirectorPrevisJson, PREVIS_MAX_BYTES } from '../../director/directorPrevisSchema';
 import {
   buildPrevisGenerationPrompt, loadDirectorPrevisScene, saveDirectorPrevisScene,
-} from '../../directorPrevisService';
+} from '../../director/directorPrevisService';
 import { validateAgentToolInput, type AgentToolSchema } from '../agentToolSchemas';
 import {
   registerAgentTool,

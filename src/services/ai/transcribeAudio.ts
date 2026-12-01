@@ -1,7 +1,7 @@
 /** 音频转录入口：解析 APIMart 配置、校验音频并调用 Whisper。 */
 import { DEFAULT_BASE_URLS } from '../../constants/api';
 import { useAppStore } from '../../store/useAppStore';
-import { shouldLoadNativeComfyImage } from '../comfyImageSource';
+import { shouldLoadNativeComfyImage } from '../comfyWorkflow/comfyImageSource';
 import { corsSafeFetch } from './httpTransport';
 import {
   transcribeApimartAudio,

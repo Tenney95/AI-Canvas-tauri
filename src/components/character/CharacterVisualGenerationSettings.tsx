@@ -9,7 +9,7 @@ import { resolveImageParameterCapability } from '../../services/ai/mediaModelCap
 import { pickImageOutputParameters, resolveImageOutputCapability } from '../../services/ai/imageOutputParameters';
 import { getProviderDefinition } from '../../services/ai/providerCatalogService';
 import { getRunningHubModel } from '../../services/ai/providers/runninghubModelManifest';
-import { getConfiguredModelGroups } from '../nodes/shared/defaultModels';
+import { getConfiguredModelGroups } from '../../services/ai/modelCatalog';
 import ModelSelector from '../nodes/shared/ModelSelector';
 import QualityRatioSelector from '../nodes/shared/QualityRatioSelector';
 import CloudWorkflowParamSelector from '../nodes/shared/CloudWorkflowParamSelector';

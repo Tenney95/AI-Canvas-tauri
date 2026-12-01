@@ -34,9 +34,9 @@ import { completeWorkflowApiNodeTask } from './workflowApi/workflowApiAdapter';
 import { completeRunningHubNodeTask } from './ai/providers/runninghubWorkflow';
 import { registerCanvasDerivation, isCanvasDerivationFresh, completeCanvasDerivation } from './canvasDerivationGuard';
 import { videoInputFingerprint, videoInputFingerprintMaterial } from './videoBatchPlanning';
-import { registerNativeVideoSubmissionGuard } from './nativeVideoSubmission';
-import { nativeMediaInputMaterial } from './nativeMediaInput';
-import { nativeMediaOutputArtifactId } from './nativeMediaCollectionCanvas';
+import { registerNativeVideoSubmissionGuard } from './ai/nativeMedia/nativeVideoSubmission';
+import { nativeMediaInputMaterial } from './ai/nativeMedia/nativeMediaInput';
+import { nativeMediaOutputArtifactId } from './ai/nativeMedia/nativeMediaCollectionCanvas';
 import { beginComfyNodeDelivery, cancelNodePolling, cleanupNodePolling, completeComfyNodeTask, completeMediaNodeTask, getPendingTasksForProject, pauseComfyNodeDelivery, pauseMediaNodeTask, pauseMediaTask, prepareMediaNodeGeneration, registerMediaNodeOperation, registerNodePolling, isMediaTaskPausedError, refreshNativeMediaNodeRecovery } from './pollManager';
 import { isNativeMediaNodeBusy, trackNativeMediaNodeRun } from './pollManager';
 import { isProjectExpectedContextCurrent } from './projectExecutionContext';
@@ -422,7 +422,7 @@ export async function executeGeneration(
       return { success: false, message: validation };
     }
     try {
-      const { generateDirectorPrevis } = await import('./directorPrevisService');
+      const { generateDirectorPrevis } = await import('./director/directorPrevisService');
       const live = useAppStore.getState();
       if (live.currentProjectId !== store.currentProjectId
         || live.nodes.find((node) => node.id === nodeId)?.data !== store.nodes.find((node) => node.id === nodeId)?.data) {
@@ -597,8 +597,9 @@ export async function executeGeneration(
         }).nodeIds;
         if (cloudGuard) completeCanvasDerivation(cloudGuard);
         cloudGuard = guardedSubmission ? registerCanvasDerivation(useAppStore.getState(), nodeId) : null;
-        notify(outputRange ? `正在生成自动组图，每次返回 ${outputRange.min}–${outputRange.max} 张候选`
-          : `正在批量生成 ${outputCount} 张图片`);
+        notify(outputRange
+          ? t('正在生成自动组图，每次返回 {min}–{max} 张候选', { min: outputRange.min, max: outputRange.max })
+          : t('正在批量生成 {count} 张图片', { count: outputCount }));
         const imageOptions = {
           ...(batchOptions?.imagePromptResolution ? { imagePromptResolution: batchOptions.imagePromptResolution } : {}),
           prompt: effectivePrompt, model: nodeModel, provider: nodeProvider,

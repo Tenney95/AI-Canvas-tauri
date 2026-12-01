@@ -22,14 +22,14 @@ import {
 } from '../../src/services/storageService';
 import type { Node } from '@xyflow/react';
 import type { BaseNodeData } from '../../src/types';
-import { nativeMediaInputMaterial } from '../../src/services/nativeMediaInput';
+import { nativeMediaInputMaterial } from '../../src/services/ai/nativeMedia/nativeMediaInput';
 import {
   normalizeDramaAssetLibrary,
   normalizeDramaVisualAsset,
   syncDramaVisualAssetPrimary,
   type DramaScene,
 } from '../../src/types/dramaAssets';
-import { captureExchangeSnapshot, materializeExchangeSnapshot } from '../../src/services/projectExchangeDomain';
+import { captureExchangeSnapshot, materializeExchangeSnapshot } from '../../src/services/projectTransfer/projectExchangeDomain';
 import { resolveDramaAssetImageRef } from '../../src/services/dramaAssetPrompt';
 import type { ProjectExchangeIdentity, ProjectExchangeState } from '../../src/types/projectExchange';
 import type { AssetDirectoryScanResult } from '../../src/services/fs/assetLibrary';

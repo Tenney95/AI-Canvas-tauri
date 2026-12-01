@@ -18,7 +18,7 @@
 
 import type { Node } from '@xyflow/react';
 import type { ChatConversation, ChatImageReference, ChatMessage, ChatPanelView } from '../../types/chat';
-import type { MediaModelOption } from '../../components/nodes/shared/defaultModels';
+import type { MediaModelOption } from '../ai/modelCatalog';
 import type { BaseNodeData, GeneralModelConfig, ModelGroup, PromptSubmitShortcut } from '../../types';
 import type { SkillPickerOption } from '../../types/agentPackage';
 import type { DramaAssetLibrary } from '../../types/dramaAssets';

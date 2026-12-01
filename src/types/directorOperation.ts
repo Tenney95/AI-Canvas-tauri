@@ -5,7 +5,7 @@ import type { DirectorRuntimeKind } from './directorScene';
 import type {
   DirectorBlenderJobStatus,
   DirectorBlenderOperation,
-} from '../services/directorBlenderRuntimeService';
+} from '../services/director/directorBlenderRuntimeService';
 
 /** 仅用于主窗口内存运行时，不进入节点或 IndexedDB。 */
 export type DirectorOperationOwner =

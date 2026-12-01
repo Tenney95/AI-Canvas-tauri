@@ -6,10 +6,10 @@ import { replaceNativeVideoEditorInTransaction, validateNativeVideoEditorUpdateM
 import { materializeNativeRawRecovery, referencedNativeRecoveryAssets, type NativeRecoveryIdentityMapping, type NativeRecoveryFileMapping, type NativeRecoveryAssetMapping } from '../../nativeProjectRawRecovery';
 import { addNativeAssetsInTransaction, validateNativeAsset, type NativeAssetRecord } from '../nativeAssetRepository';
 import { applyNativeGlobalRecoveryFiles, remapNativeAssetImageReferences, rebindNativeAssetReferenceFiles, type NativeAssetSnapshot } from '../../nativeProjectAssetRecovery';
-import type { NativeGlobalRecoveryFile } from '../../nativeProjectArchiveService';
+import type { NativeGlobalRecoveryFile } from '../../projectTransfer/nativeProjectArchiveService';
 import { validateNativeMissingAssetProof, type NativeMissingAssetProof } from '../../nativeMissingAssetBackup';
-import { validateNativeArchiveOutputRows } from '../../projectOutputHistoryArchive';
-import { validateNativeArchiveChatMediaRows } from '../../projectArchiveChatMedia';
+import { validateNativeArchiveOutputRows } from '../../projectTransfer/projectOutputHistoryArchive';
+import { validateNativeArchiveChatMediaRows } from '../../projectTransfer/projectArchiveChatMedia';
 import {
   ROOTS,
   CONTENTS,
@@ -745,7 +745,7 @@ export async function advanceNativeProjectUpdate(operationId: string, sequence: 
   if (phase === 'finalized') {
     const original = await readNativeProjectUpdate(operationId, options);
     if (!original || original.sequence !== sequence || original.phase !== 'db_committed') return fail('update-journal-conflict');
-    const { assertNativeArchiveHistoryCommitted } = await import('../../nativeArchiveHistoryCommit');
+    const { assertNativeArchiveHistoryCommitted } = await import('../nativeArchiveHistoryCommit');
     await assertNativeArchiveHistoryCommitted(original);
   }
   const database = await openNativeProjectDatabase(false, options); if (!database) return fail('project-not-found');
@@ -909,7 +909,7 @@ options: NativeProjectOptions = {}): Promise<NativeProjectImportJournal> {
     const head = fixed.exchange.bundle.revisions.find((revision) => revision.canonicalVersion === 2
       && revision.revisionId === fixed.exchange!.bundle.head.revisionId);
     if (!head || head.canonicalVersion !== 2) return fail('invalid-import');
-    const { readProjectArchiveV4Files } = await import('../../projectArchiveV4');
+    const { readProjectArchiveV4Files } = await import('../../projectTransfer/projectArchiveV4');
     validateNativeArchiveChatMediaRows(fixed.history, readProjectArchiveV4Files(head.snapshot), head.snapshot.media, fixed.exchange, fixed.media);
   }
   validateNativeArchiveOutputRows(fixed.history, { projectId,

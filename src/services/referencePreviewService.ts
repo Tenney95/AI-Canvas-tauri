@@ -7,7 +7,7 @@ import type { ReferencePreviewContent, ReferencePreviewSource } from '../types/r
 import { DRAMA_ASSET_KIND_LABEL, parseDramaMentionId, type DramaAsset } from '../types/dramaAssets';
 import { formatShotVideoPrompt, parseShotlistRowMentionId } from '../types/shotlist';
 import { gridBoundaries } from '../utils/storyboardGrid';
-import { defaultModelGroups, findMediaModelOption } from '../components/nodes/shared/defaultModels';
+import { defaultModelGroups, findMediaModelOption } from './ai/modelCatalog';
 import {
   collectCharacterReferenceUrls, findDramaAsset, formatDramaAssetTextBrief, listGlobalDramaAssets,
   resolveDramaActionMediaRef, resolveDramaAssetImageRef, resolveDramaVoiceRef,

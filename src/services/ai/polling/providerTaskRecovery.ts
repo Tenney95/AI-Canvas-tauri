@@ -20,16 +20,16 @@ import {
   sanitizeComfyOutputFile,
   type ComfyOutputKind,
   type ComfyOutputs,
-} from '../../comfyOutputs';
+} from '../../comfyWorkflow/comfyOutputs';
 import {
   ComfyOutputUnavailableError,
   ComfyPendingError,
   ComfyQueryAuthorizationError,
   pollComfyHistory,
   pollComfyTextHistory,
-} from '../../comfyPolling';
-import { maybeAutoReleaseComfyMemory } from '../../comfyMemory';
-import { COMFY_QUERY_TIMEOUT_MS } from '../../comfyQuery';
+} from '../../comfyWorkflow/comfyPolling';
+import { maybeAutoReleaseComfyMemory } from '../../comfyWorkflow/comfyMemory';
+import { COMFY_QUERY_TIMEOUT_MS } from '../../comfyWorkflow/comfyQuery';
 import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation } from '../../canvasDerivationGuard';
 import { pollResolvedModelProtocol } from '../modelProtocol';
 import { resolvePoll } from '../modelProtocolPoll';
@@ -45,8 +45,8 @@ import type { MediaDownloadAccess } from '../../../types/aiTypes';
 import { createMediaDownloadAccess, sanitizeMediaResultUrls } from '../mediaDownloadAccess';
 import { resolveProviderCatalogId } from '../providerPolicies';
 import { assertSandOrigin, isSandId, sandProtocolFor, SAND_SITES, sandSite, sandTaskRequest } from '../providers/sandVideoContract';
-import { nativeQueryCredentialProof } from '../../nativeProtocolRecovery';
-import { nativeProtocolTaskIdContext } from '../../nativeModelProtocolTask';
+import { nativeQueryCredentialProof } from '../nativeMedia/nativeProtocolRecovery';
+import { nativeProtocolTaskIdContext } from '../nativeMedia/nativeModelProtocolTask';
 import { assertMagiGatewayOrigin, MAGI_VIDEO_GATEWAYS, magiGatewayProtocol, magiGatewayTaskRequest, magiVideoGateway } from '../providers/magiVideoGateways';
 import {
   APIMART_BASE_URL,

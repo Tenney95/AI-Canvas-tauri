@@ -2,7 +2,7 @@
 import { GRSAI_BASE_URL } from '../../../constants/api';
 import { useAppStore } from '../../../store/useAppStore';
 import { captureLegacyCanvasContext } from '../../projectExecutionContext';
-import { assertNativeBuiltinVideoPrepared, assertNativeVideoSubmissionInput, isNativeVideoSubmissionGuard, prepareNativeBuiltinVideoTask, retainNativeVideoSubmissionFailure, type NativeMediaSubmissionPreparation } from '../../nativeVideoSubmission';
+import { assertNativeBuiltinVideoPrepared, assertNativeVideoSubmissionInput, isNativeVideoSubmissionGuard, prepareNativeBuiltinVideoTask, retainNativeVideoSubmissionFailure, type NativeMediaSubmissionPreparation } from '../nativeMedia/nativeVideoSubmission';
 import { recordNativeMediaSubmission, type NativeMediaTaskRecord } from '../../indexedDb/nativeMediaTaskRepository';
 import { captureVideoTaskGeneration, cleanupNodePolling, pauseMediaTask, registerNodePolling, removeFailedMediaTask, savePendingTask, updatePendingTask } from '../../pollManager';
 import { PollTaskFailedError } from '../../pollTask';
@@ -15,8 +15,8 @@ import { extractModelName } from '../helpers';
 import { resolveImageUrlArray } from '../imageUtils';
 import { pollResolvedModelProtocol, submitModelProtocol } from '../modelProtocol';
 import type { MediaProviderAdapter } from '../mediaProviderRegistry';
-import { continueNativeMediaTask, createNativeMediaPendingError } from '../../nativeMediaTaskContinuation';
-import { isSafeNativeProtocolTaskId } from '../../nativeProtocolContext';
+import { continueNativeMediaTask, createNativeMediaPendingError } from '../nativeMedia/nativeMediaTaskContinuation';
+import { isSafeNativeProtocolTaskId } from '../nativeMedia/nativeProtocolContext';
 
 export const grsaiMediaProviderAdapter: MediaProviderAdapter = {
   providerId: 'grsai', capabilities: ['video'],

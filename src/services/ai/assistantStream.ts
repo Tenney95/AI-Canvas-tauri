@@ -18,10 +18,12 @@ import { resolvePluginModelProtocol } from './pluginModelProtocol';
 import {
   findMediaModelOption,
   getConfiguredModelGroups,
+} from './modelCatalog';
+import {
   hasVisionInputCapability,
   isVisionCapableTextModel,
   resolveTextModelContextSpec,
-} from '../../components/nodes/shared/defaultModels';
+} from './textModelCapabilities';
 import { DEFAULT_BASE_URLS } from '../../constants/api';
 import { extractModelName, resolveGeneralModelConnection } from './helpers';
 import { corsSafeFetch } from './httpTransport';

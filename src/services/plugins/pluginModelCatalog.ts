@@ -13,9 +13,9 @@ import {
   getConfiguredModelGroups,
   getGeneralModelGroups,
   getMediaModelOptions,
-  hasVisionInputCapability,
   isProviderCategoryVisible,
-} from '../../components/nodes/shared/defaultModels';
+} from '../ai/modelCatalog';
+import { hasVisionInputCapability } from '../ai/textModelCapabilities';
 
 type AppConfig = ReturnType<typeof useAppStore.getState>['config'];
 

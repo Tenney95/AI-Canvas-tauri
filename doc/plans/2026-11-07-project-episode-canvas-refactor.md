@@ -570,7 +570,7 @@ P1～P5 可以分提交开发，但不发布半套可写迁移。禁止旧表、
 ~~~powershell
 npx vitest run tests/services/projectModelMigration.test.ts tests/services/projectModelCompatibility.test.ts tests/services/projectModelRecovery.test.ts tests/services/projectRepository.test.ts
 npx vitest run tests/store/projectSeries.test.ts tests/store/projects.test.ts tests/services/projectSettingsService.test.ts tests/services/generationProjectDefaults.test.ts
-npx vitest run tests/services/projectArchiveRoundTrip.test.ts tests/services/projectExchangeRoundTrip.test.ts tests/services/projectImportRecoveryService.test.ts tests/services/mcp/mcpOperationService.test.ts
+npx vitest run tests/services/projectTransfer/projectArchiveRoundTrip.test.ts tests/services/projectTransfer/projectExchangeRoundTrip.test.ts tests/services/projectTransfer/projectImportRecoveryService.test.ts tests/services/mcp/mcpOperationService.test.ts
 npm run typecheck
 npm run test:typecheck
 ~~~
@@ -666,7 +666,7 @@ npm run test:typecheck
 
 ~~~powershell
 npx vitest run tests/services/projectModelCompatibility.test.ts tests/services/projectRepository.test.ts tests/services/projectModelMigrationRepository.test.ts tests/services/projectModelBackup.test.ts tests/services/projectModelBackupFiles.test.ts tests/services/projectModelMigration.test.ts
-npx vitest run tests/services/projectTransferService.test.ts tests/services/projectArchiveRoundTrip.test.ts tests/services/projectExchangeRoundTrip.test.ts tests/services/projectImportRecoveryService.test.ts
+npx vitest run tests/services/projectTransfer/projectTransferService.test.ts tests/services/projectTransfer/projectArchiveRoundTrip.test.ts tests/services/projectTransfer/projectExchangeRoundTrip.test.ts tests/services/projectTransfer/projectImportRecoveryService.test.ts
 npm run typecheck
 npm run test:typecheck
 ~~~
@@ -789,7 +789,7 @@ P3 仍不向正式应用切换新数据源。Header、标签、工作台及多�
 
 ~~~powershell
 npx vitest run tests/services/projectModelBusinessRepository.test.ts tests/services/projectModelSettings.test.ts tests/services/legacyProjectLifecycleRepository.test.ts tests/services/legacyProjectWriteGuard.test.ts tests/services/pollManager.test.ts tests/services/chat/seriesTools.test.ts tests/store/projectSeries.test.ts tests/store/projects.test.ts
-npx vitest run tests/services/indexedDbService.test.ts tests/services/projectTransferService.test.ts tests/services/projectImportRepository.test.ts tests/services/projectExchangeRepository.test.ts tests/services/projectArchiveRoundTrip.test.ts tests/services/projectExchangeRoundTrip.test.ts
+npx vitest run tests/services/indexedDbService.test.ts tests/services/projectTransfer/projectTransferService.test.ts tests/services/projectTransfer/projectImportRepository.test.ts tests/services/projectTransfer/projectExchangeRepository.test.ts tests/services/projectTransfer/projectArchiveRoundTrip.test.ts tests/services/projectTransfer/projectExchangeRoundTrip.test.ts
 npm run typecheck
 npm run test:typecheck
 ~~~
@@ -849,7 +849,7 @@ npx vitest run tests/services/projectExecutionContext.test.ts tests/services/pro
 npx vitest run tests/store/agentProjectContext.test.ts
 npx vitest run tests/services/chat/agentProjectContext.test.ts tests/services/chat/agentToolExecution.test.ts tests/services/chat/agentRoundExecutor.test.ts tests/services/chat/agentRuntimeDiagnostics.test.ts tests/services/chat/contextCompression.test.ts tests/services/chat/agentTaskService.test.ts tests/services/chat/agentRewindService.test.ts tests/services/chat/agentDurabilityService.test.ts
 npx vitest run tests/services/mcp/mcpControlService.test.ts tests/services/mcp/mcpOperationService.test.ts tests/services/mcp/mcpToolCatalog.test.ts tests/services/chat/mediaTools.test.ts tests/services/pollManager.test.ts
-npx vitest run tests/services/chat/detachedChatSyncController.test.ts tests/services/scriptWorkbenchWindowService.test.ts tests/services/canvasDerivationGuard.test.ts tests/services/pluginRuntime.test.ts tests/services/pluginResourceService.test.ts tests/services/pluginUiSessionService.test.ts tests/services/pluginUiWindowService.test.ts tests/services/pluginVideoReplicaJobService.test.ts tests/services/directorDeskWindowService.test.ts tests/services/directorNodeOperationService.test.ts tests/services/aiAppService.test.ts tests/services/aiAppRuntime.test.ts
+npx vitest run tests/services/chat/detachedChatSyncController.test.ts tests/services/scriptWorkbenchWindowService.test.ts tests/services/canvasDerivationGuard.test.ts tests/services/plugins/pluginRuntime.test.ts tests/services/plugins/pluginResourceService.test.ts tests/services/plugins/pluginUiSessionService.test.ts tests/services/plugins/pluginUiWindowService.test.ts tests/services/plugins/pluginVideoReplicaJobService.test.ts tests/services/director/directorDeskWindowService.test.ts tests/services/director/directorNodeOperationService.test.ts tests/services/aiAppService.test.ts tests/services/aiAppRuntime.test.ts
 npx vitest run tests/services/chat/chatWindowListener.test.ts tests/services/chat/teamArtifactService.test.ts tests/services/chat/teamInvocationService.test.ts tests/services/chat/teamRuntimeProjectContext.test.ts tests/services/chat/teamModelExecutor.test.ts
 npx vitest run tests/services/videoEditorRepositoryProjectContext.test.ts tests/services/videoEditorService.test.ts tests/services/videoEditorWindowService.test.ts tests/services/videoEditorAiTransitionService.test.ts tests/services/fileServiceSaveAs.test.ts
 node --test tests/scripts/aiCanvasCli.test.mjs
@@ -939,7 +939,7 @@ npm run test:typecheck
 4. 打包发布后丢响应，再通过原 operation 核对文件登记；未知／丢失输出不自动重发。并发第二次导出／导入不能抢先推进 head，准备态可撤销，内部复制不产生外发 checkpoint。
 5. 恢复前故意令备份写入、读回、封存或提交前复验失败，正文应完整保留。成功内容恢复后当前审计、收费回执、预算、pending task 与 SQLite 不回退，旧 canvas／正文条件失效，accepted lineage 保留；篡改备份与将 fixture-v2 交给旧恢复器均拒绝。
 
-自动化入口供用户在仓库根目录执行：`npx vitest run tests/services/projectArchiveV4.test.ts tests/services/projectExchangeV2.test.ts tests/services/projectModelTransferRepository.test.ts tests/services/projectModelArchiveService.test.ts tests/services/projectModelArchiveNativePort.test.ts tests/services/projectArchiveFixtureFiles.test.ts tests/services/projectArchiveRepository.test.ts tests/services/projectTransferService.test.ts tests/services/projectImportService.test.ts tests/services/projectImportResumeService.test.ts tests/services/projectImportRepository.test.ts tests/services/projectImportRecoveryService.test.ts tests/services/projectImportPersistence.test.ts tests/services/projectArchiveRoundTrip.test.ts tests/services/projectModelBackup.test.ts tests/store/projects.test.ts`。恢复前专用备份回归也包含在 transfer 仓储用例中。原生归档／备份与真实窗口／断电语义须在明确授权的桌面演练中另验，前端 mock 不替代该证据。
+自动化入口供用户在仓库根目录执行：`npx vitest run tests/services/projectTransfer/projectArchiveV4.test.ts tests/services/projectTransfer/projectExchangeV2.test.ts tests/services/projectModelTransferRepository.test.ts tests/services/projectTransfer/projectModelArchiveService.test.ts tests/services/projectTransfer/projectModelArchiveNativePort.test.ts tests/services/projectArchiveFixtureFiles.test.ts tests/services/projectTransfer/projectArchiveRepository.test.ts tests/services/projectTransfer/projectTransferService.test.ts tests/services/projectTransfer/projectImportService.test.ts tests/services/projectTransfer/projectImportResumeService.test.ts tests/services/projectTransfer/projectImportRepository.test.ts tests/services/projectTransfer/projectImportRecoveryService.test.ts tests/services/projectTransfer/projectImportPersistence.test.ts tests/services/projectTransfer/projectArchiveRoundTrip.test.ts tests/services/projectModelBackup.test.ts tests/store/projects.test.ts`。恢复前专用备份回归也包含在 transfer 仓储用例中。原生归档／备份与真实窗口／断电语义须在明确授权的桌面演练中另验，前端 mock 不替代该证据。
 
 ### 21.5 2026-11-07 用户授权测试结果
 
@@ -1085,7 +1085,7 @@ npx vitest run tests/store/projects.test.ts tests/store/dramaAssets.test.ts test
 **本次未运行测试，待用户验收。** 可在仓库根目录执行定向回归及前端类型检查：
 
 ```sh
-npx vitest run tests/services/projectTransferService.test.ts tests/services/projectWindowContext.test.ts tests/services/scriptWorkbenchWindowService.test.ts tests/services/episodeEditorSessionService.test.ts tests/services/chat/seriesTools.test.ts tests/components/scriptWorkbench.test.tsx
+npx vitest run tests/services/projectTransfer/projectTransferService.test.ts tests/services/projectWindowContext.test.ts tests/services/scriptWorkbenchWindowService.test.ts tests/services/episodeEditorSessionService.test.ts tests/services/chat/seriesTools.test.ts tests/components/scriptWorkbench.test.tsx
 npm run typecheck
 ```
 
@@ -1244,9 +1244,9 @@ APIMart 图片另接多提交／多任务／多候选账本：每次 POST 之前
 
 **2026-11-11 存储健康兼容补充（已实现，待用户验收）：** 新作品引用核对加入同事务回执／恢复材料／墓碑快照、活动与退役画布的历史和会话、多素材根及实时引用；普通未引用原件可按原确认流程逐文件清理。待续或未知原操作只保护所属作品，不再令整份报告无法清理。`media/`、`imports/`、回收站及隐藏元数据继续保护，尚不构成完整不可变文件清理租约；整作品删除后的残留根未纳入自动扫描，旧报告不得据此清理。未改数据库 schema、原生命令或迁移开关，前端自动化随推送门禁核验，未进行真实文件清理或桌面验收；验收步骤和自动化入口见[文件与存储](../文件与存储模块.md)。回退仅撤回扫描／清理接线，不改动已有项目、目录绑定或素材文件。
 
-当前定向回归入口（仓库根目录，使用 fake IndexedDB 或测试替身）：`npx vitest run tests/services/nativeProjectRepository.test.ts tests/services/nativeProjectNavigation.test.ts tests/services/projectModelRouter.test.ts tests/store/nativeProjectView.test.ts tests/store/projects.test.ts tests/services/storageServiceProjectLoad.test.ts tests/services/projectImportService.test.ts tests/services/projectArchiveV4.test.ts`。这些测试不能替代独立 Tauri profile 下的新旧项目往返、素材检查及中断恢复验收。
+当前定向回归入口（仓库根目录，使用 fake IndexedDB 或测试替身）：`npx vitest run tests/services/nativeProjectRepository.test.ts tests/services/nativeProjectNavigation.test.ts tests/services/projectModelRouter.test.ts tests/store/nativeProjectView.test.ts tests/store/projects.test.ts tests/services/storageServiceProjectLoad.test.ts tests/services/projectTransfer/projectImportService.test.ts tests/services/projectTransfer/projectArchiveV4.test.ts`。这些测试不能替代独立 Tauri profile 下的新旧项目往返、素材检查及中断恢复验收。
 
-本轮新增回归源码入口（同目录，尚未运行）：`npx vitest run tests/services/nativeAssetRepository.test.ts tests/services/nativeAssetReferenceFiles.test.ts tests/services/nativeMissingAssetBackup.test.ts tests/services/nativeProjectArchiveGlobalAssets.test.ts tests/services/projectArchiveAssetMetadata.test.ts tests/services/nativeSharedAssetSources.test.ts tests/services/nativeEditorMediaTaskRepository.test.ts tests/services/nativeEditorProtocols.test.ts tests/services/nativeMediaTaskRepository.test.ts tests/services/nativeImageBatchRepository.test.ts tests/services/nativeMediaMessages.test.ts tests/services/nativeMediaMessageBatch.test.ts tests/services/nativeModelProtocolTask.test.ts tests/services/nativeComfyRecovery.test.ts tests/services/chat/agentResumeContext.test.ts tests/components/nativeProjectRecovery.test.tsx`。`tests/store/nativeProjectView.test.ts` 同时覆盖活动任务交付、编辑／切集中止、旧自动保存重基与重复回执后的持续保存；`tests/services/projectModelArchiveIntegration.test.ts` 包含仅被素材元数据引用的旧根闭包回归。
+本轮新增回归源码入口（同目录，尚未运行）：`npx vitest run tests/services/nativeAssetRepository.test.ts tests/services/nativeAssetReferenceFiles.test.ts tests/services/nativeMissingAssetBackup.test.ts tests/services/projectTransfer/nativeProjectArchiveGlobalAssets.test.ts tests/services/projectTransfer/projectArchiveAssetMetadata.test.ts tests/services/nativeSharedAssetSources.test.ts tests/services/nativeEditorMediaTaskRepository.test.ts tests/services/nativeEditorProtocols.test.ts tests/services/nativeMedia/nativeMediaTaskRepository.test.ts tests/services/nativeMedia/nativeImageBatchRepository.test.ts tests/services/nativeMedia/nativeMediaMessages.test.ts tests/services/nativeMedia/nativeMediaMessageBatch.test.ts tests/services/nativeMedia/nativeModelProtocolTask.test.ts tests/services/nativeMedia/nativeComfyRecovery.test.ts tests/services/chat/agentResumeContext.test.ts tests/components/nativeProjectRecovery.test.tsx`。`tests/store/nativeProjectView.test.ts` 同时覆盖活动任务交付、编辑／切集中止、旧自动保存重基与重复回执后的持续保存；`tests/services/projectModelArchiveIntegration.test.ts` 包含仅被素材元数据引用的旧根闭包回归。
 
 桌面验收前置为独立 Tauri 数据环境、合成两集项目、测试模型接口或本地工作流，不能用真实用户目录注入故障：
 
@@ -1342,7 +1342,7 @@ APIMart 图片另接多提交／多任务／多候选账本：每次 POST 之前
 2. 在新项目图片画蒙板并保存，等待自动保存，切项目和重启后回访；不再因未实现的原生平台分支报目录错误。重复保存相同蒙板应复用合法内容文件。补查目录权限、坏文件、链接和归属不符时明确失败，原文件保留。
 3. 为一个完整样本导出归档，含普通图片、历史产物和带组合／分解 Unicode 文件名的同一实际文件引用；在原生复核后可正常归并。两个同内容但不同实际文件仍独立；导出期间替换别名文件应拒绝。隔离样本故意移走一份引用，提示应指出具体相对路径、节点／历史和字段，恢复后再导出，不允许默默丢失素材。
 
-供用户执行的定向命令（仓库根目录）：`npx vitest run tests/services/generationServiceReplicaLease.test.ts tests/services/storageServiceProjectLoad.test.ts tests/store/nativeProjectView.test.ts tests/services/batchExecute.test.ts tests/services/chat/canvasTools.test.ts tests/services/projectModelArchiveNativePort.test.ts tests/services/projectModelArchiveService.test.ts tests/services/projectExchangeRoundTrip.test.ts`。macOS 上在 `src-tauri/` 执行 `cargo test --lib native_project_media` 与 `cargo test --lib project_archive`，均不能代替桌面实际文件、蒙板和归档往返验收。
+供用户执行的定向命令（仓库根目录）：`npx vitest run tests/services/generationServiceReplicaLease.test.ts tests/services/storageServiceProjectLoad.test.ts tests/store/nativeProjectView.test.ts tests/services/batchExecute.test.ts tests/services/chat/canvasTools.test.ts tests/services/projectTransfer/projectModelArchiveNativePort.test.ts tests/services/projectTransfer/projectModelArchiveService.test.ts tests/services/projectTransfer/projectExchangeRoundTrip.test.ts`。macOS 上在 `src-tauri/` 执行 `cargo test --lib native_project_media` 与 `cargo test --lib project_archive`，均不能代替桌面实际文件、蒙板和归档往返验收。
 
 回滚以本批源码及直接回归差异为单位，无数据库迁移、依赖或权限放宽；不删除已保存媒体、原目录绑定或失败暂存文件。
 
@@ -1363,7 +1363,7 @@ v4 导出与独立副本只收录已接受、仍被引用的共享同步文件�
 4. 在普通项目建会话、发送消息，再转换为剧集并重启。第一集和独立聊天窗口仍可打开原会话，原工具结果和历史图片仍可查看。分别新建会话和打开另一部作品，核对作品归属。
 5. 在隔离样本连续接受两个共享素材版本，并保留一个未接受的文件。导出 v4 和创建独立副本，核对当前引用及显式历史引用完整，未引用的旧发布和未接受文件未入包。通过导入再次验证当前素材可用。
 
-定向回归可在仓库根目录执行 `npm test -- tests/store/groupFolders.test.ts tests/services/seriesSourceService.test.ts tests/store/chat.test.ts tests/services/nativeMediaMessageBatch.test.ts tests/services/nativeProjectRepository.test.ts tests/services/nativeProjectUpdateJournal.test.ts tests/services/projectModelArchiveNativePort.test.ts tests/services/nativeProjectUpdateVerification.test.ts`。原生归档筛选可在 `src-tauri/` 执行 `cargo test --lib scoped_scan_only_hashes_selected_shared_media`。
+定向回归可在仓库根目录执行 `npm test -- tests/store/groupFolders.test.ts tests/services/seriesSourceService.test.ts tests/store/chat.test.ts tests/services/nativeMedia/nativeMediaMessageBatch.test.ts tests/services/nativeProjectRepository.test.ts tests/services/nativeProjectUpdateJournal.test.ts tests/services/projectTransfer/projectModelArchiveNativePort.test.ts tests/services/nativeProjectUpdateVerification.test.ts`。原生归档筛选可在 `src-tauri/` 执行 `cargo test --lib scoped_scan_only_hashes_selected_shared_media`。
 
 ### 22.20 音频归档、导入暂存、分集正文和项目封面
 
@@ -1382,7 +1382,7 @@ v4 导出与独立副本只收录已接受、仍被引用的共享同步文件�
 3. 打开含多集正文的剧集，提前为副本中的一集模拟正文记录读取失败。其他分集应照常打开。剧本工作台选中故障集时给出重试入口，原草稿与其他集正文仍可查看。
 4. 在普通项目和剧集第一集放置可见节点，再打开项目库确认卡片封面。退出并重开应用，封面应能读回。清空对应画布、保存并返回项目库，重启后应回到默认占位。普通项目转剧集时第一集继续显示原封面。
 
-定向回归可在仓库根目录执行 `npm test -- tests/services/projectModelArchiveService.test.ts tests/services/nativeProjectUpdateVerification.test.ts tests/services/nativeProjectImportService.test.ts tests/services/nativeProjectRepository.test.ts tests/services/nativeCanvasPreview.test.ts tests/store/projects.test.ts`。
+定向回归可在仓库根目录执行 `npm test -- tests/services/projectTransfer/projectModelArchiveService.test.ts tests/services/nativeProjectUpdateVerification.test.ts tests/services/projectTransfer/nativeProjectImportService.test.ts tests/services/nativeProjectRepository.test.ts tests/services/nativeCanvasPreview.test.ts tests/store/projects.test.ts`。
 
 ### 22.21 保存根目录变更保护
 

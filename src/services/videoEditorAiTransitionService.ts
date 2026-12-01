@@ -6,7 +6,7 @@
  * 编辑器只负责出首/尾帧、给提示词，并接收落盘后的结果。
  */
 import { useAppStore } from '../store/useAppStore';
-import { getMediaModelOptions } from '../components/nodes/shared/defaultModels';
+import { getMediaModelOptions } from './ai/modelCatalog';
 import { generateVideo } from './ai/generateVideo';
 import { resolveGeneralModel, resolveGeneralModelConnection } from './ai/helpers';
 import { sandSite } from './ai/providers/sandVideoContract';

@@ -26,7 +26,7 @@ import { useResourceVideoPreview } from '../../hooks/useResourceVideoPreview';
 const VolcengineBillingSettings = lazy(() => import('../settings/VolcengineBillingSettings'));
 import type { MentionEditorHandle } from './shared/MentionEditor';
 import ConnectedNodesPreview from './shared/ConnectedNodesPreview';
-import { findMediaModelOption } from './shared/defaultModels';
+import { findMediaModelOption } from '../../services/ai/modelCatalog';
 import {
   CANVAS_PAN_DURATION_MS,
   requestCanvasPanBy,
@@ -38,8 +38,8 @@ import {
 import { resolveAudioParameterCapability, resolveImageParameterCapability } from '../../services/ai/mediaModelCapabilities';
 import { DREAMINA_IMAGE_RATIOS, getDreaminaImageModel } from '../../services/ai/dreaminaModels';
 import { pickImageOutputParameters, resolveImageOutputCapability } from '../../services/ai/imageOutputParameters';
-import { cancelComfyUINodeTask } from '../../services/comfyWorkflowService';
-import { COMFY_OUTPUT_UNAVAILABLE_MESSAGE, getComfyQueryAuthorizationMessage } from '../../services/comfyPolling';
+import { cancelComfyUINodeTask } from '../../services/comfyWorkflow/comfyWorkflowService';
+import { COMFY_OUTPUT_UNAVAILABLE_MESSAGE, getComfyQueryAuthorizationMessage } from '../../services/comfyWorkflow/comfyPolling';
 import { beginComfyNodeDelivery, cleanupNodePolling, completeComfyNodeTask, getPendingTasksForProject, isComfyNodeDeliveryActive, isMediaTaskPausedError, pauseComfyNodeDelivery, prepareMediaNodeGeneration, registerMediaNodeOperation, registerNodePolling, resumeComfyUINodeTask, resumeRunningHubNodeTask, subscribeComfyDeliveries, updatePendingTask, removePendingTask } from '../../services/pollManager';
 import { cancelNativeWorkflowOnNode, clearNativeMediaNodeRecovery, getNativeMediaNodeRecovery, refreshNativeMediaNodeRecovery } from '../../services/pollManager';
 import MediaTaskStatus from './shared/MediaTaskStatus';
@@ -617,7 +617,7 @@ function AINodeDialog() {
     if (cancelImageBatchGeneration(nodeId) || imageBatchGenerating) return;
     const node = store.nodes.find((item) => item.id === nodeId);
     if (node?.data.directorRuntimeKind === 'ai-threejs') {
-      const { cancelDirectorPrevisGeneration } = await import('../../services/directorPrevisService');
+      const { cancelDirectorPrevisGeneration } = await import('../../services/director/directorPrevisService');
       cancelDirectorPrevisGeneration(nodeId);
       return;
     }

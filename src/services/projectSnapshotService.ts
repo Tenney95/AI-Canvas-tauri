@@ -8,7 +8,7 @@ import {
   type ProjectSnapshotViewport,
 } from './projectSnapshotGeometry';
 import { isProjectSnapshotDataUrl, PROJECT_SNAPSHOT_MAX_DATA_URL_LENGTH } from './projectSnapshotValidation';
-import { acquireComfyImageSource, shouldLoadNativeComfyImage, type ComfyImageSourceLease } from './comfyImageSource';
+import { acquireComfyImageSource, shouldLoadNativeComfyImage, type ComfyImageSourceLease } from './comfyWorkflow/comfyImageSource';
 export { isProjectSnapshotDataUrl, PROJECT_SNAPSHOT_MAX_DATA_URL_LENGTH } from './projectSnapshotValidation';
 import type {
   ProjectSnapshotMedia,

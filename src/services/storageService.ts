@@ -50,7 +50,7 @@ import { scanDirectoryFiles } from './fs/assetLibrary';
 import { collectNodeFileReferences, recoverUndoTrashReferences, waitForPendingNodeFileDeletions } from './fs/trash';
 import { isPathInsideDir } from './fs/undoTrashJournal';
 import { getRelativeAssetPath, identifyAsset, resolveIndexedAssetPath } from './fs/assetIndex';
-import { createNativeMediaDisplayResolver, isNativeMediaResultArtifact, nativeMediaContentDigest, type NativeMediaDisplayResolver } from './nativeMediaDisplay';
+import { createNativeMediaDisplayResolver, isNativeMediaResultArtifact, nativeMediaContentDigest, type NativeMediaDisplayResolver } from './ai/nativeMedia/nativeMediaDisplay';
 import type { DramaAssetLibrary, DramaProp, DramaScene, DramaAssetReferenceImage } from '../types/dramaAssets';
 import { normalizeDramaAssetLibrary, normalizeDramaVisualAsset, syncDramaVisualAssetPrimary } from '../types/dramaAssets';
 import { normalizeEpisodeAssetRoster, type EpisodeAssetRoster } from '../types/episodeAssets';

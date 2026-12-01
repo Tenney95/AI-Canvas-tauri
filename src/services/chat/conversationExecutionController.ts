@@ -886,7 +886,7 @@ export async function triggerMediaGeneration(
       if (pending) {
         if (placeholderLifecycle) completeCanvasDerivation(placeholderLifecycle.guard);
         if (pending.status === 'delivered') {
-          const { projectNativeMediaMessages } = await import('../nativeMediaMessages');
+          const { projectNativeMediaMessages } = await import('../ai/nativeMedia/nativeMediaMessages');
           await projectNativeMediaMessages(originMessage?.conversationId); return;
         }
         if (isCurrentApiMessage()) useAppStore.getState().updateMessage(messageId, {

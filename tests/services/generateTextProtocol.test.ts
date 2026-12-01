@@ -17,10 +17,10 @@ vi.mock('@tauri-apps/api/core', async (original) => ({
   ...await original<typeof import('@tauri-apps/api/core')>(), invoke: (...args: unknown[]) => protocolNative.invoke(...args), isTauri: () => protocolNative.desktop,
 }));
 
-vi.mock('../../src/services/comfyProgress', () => ({ createComfyProgressSession: () => ({
+vi.mock('../../src/services/comfyWorkflow/comfyProgress', () => ({ createComfyProgressSession: () => ({
   clientId: 'text-workflow-progress', waitUntilReady: async () => {}, bindPrompt: () => {}, close: () => {},
 }) }));
-vi.mock('../../src/services/comfyMemory', () => ({ maybeAutoReleaseComfyMemory: async () => {} }));
+vi.mock('../../src/services/comfyWorkflow/comfyMemory', () => ({ maybeAutoReleaseComfyMemory: async () => {} }));
 
 const jsonResponse = (payload: unknown) => new Response(JSON.stringify(payload), {
   status: 200,

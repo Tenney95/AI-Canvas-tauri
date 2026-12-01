@@ -45,7 +45,7 @@ import { readAudioDuration, readAudioFile } from './character/characterVoiceMedi
 import ComfyRefmodPicker from './assets/ComfyRefmodPicker';
 import { comfyRefmodKey, normalizeCharacterRefmods } from '../utils/comfyRefmod';
 import type { ComfyRefmodSelection } from '../types/comfyRefmod';
-import { comfyServerName } from '../services/comfyServers';
+import { comfyServerName } from '../services/comfyWorkflow/comfyServers';
 import { useCharacterVoicePreview } from '../hooks/useCharacterVoicePreview';
 import ViewportImage from './shared/ViewportImage';
 import type { CharacterVisualCandidate, CharacterVisualReference, CharacterVisualTarget } from '../services/characterVisualWorkbenchService';

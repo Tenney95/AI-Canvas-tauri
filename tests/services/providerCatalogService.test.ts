@@ -16,7 +16,7 @@ import {
   getConfiguredModelGroups,
   getGeneralModelGroups,
   getMediaModelOptions,
-} from '../../src/components/nodes/shared/defaultModels';
+} from '../../src/services/ai/modelCatalog';
 import { assertVideoModelCapability } from '../../src/services/ai/videoRequestResolver';
 import { parseConnectionShare, serializeConnection } from '../../src/services/ai/providerConnectionTransfer';
 import { LIBAPI_MODEL_MANIFEST } from '../../src/services/ai/providers/libapiModelManifest';

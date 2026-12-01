@@ -36,7 +36,7 @@ import {
 import type { resolveDramaMentionItems } from './mentionEditorSources';
 import { buildComfyRefmodMention, parseComfyRefmodMentions, mergeComfyRefmodSelections } from '../../../utils/comfyRefmodMention';
 import { comfyRefmodKey } from '../../../utils/comfyRefmod';
-import { prepareComfyRefmodSelections } from '../../../services/comfyRefmodWorkflow';
+import { prepareComfyRefmodSelections } from '../../../services/comfyWorkflow/comfyRefmodWorkflow';
 import type { ComfyRefmodAsset, ComfyRefmodSelection } from '../../../types/comfyRefmod';
 import type { WorkflowDefinition } from '../../../types';
 import type { Dispatch, RefObject, SetStateAction } from 'react';

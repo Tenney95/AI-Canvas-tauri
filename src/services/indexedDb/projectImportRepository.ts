@@ -1,10 +1,10 @@
 /** 整部剧导入提交：CAS、恢复点、写入代际、协作基线和可选历史同一事务。 */
 import type { ProjectSaveData } from '../storageService';
 import type { ProjectExchangeRevision, ProjectExchangeRevisionHeader, ProjectExchangeState } from '../../types/projectExchange';
-import { verifyProjectExchangeRevision, verifyProjectExchangeHeader, PROJECT_EXCHANGE_LIMITS } from '../projectExchangeFormat';
+import { verifyProjectExchangeRevision, verifyProjectExchangeHeader, PROJECT_EXCHANGE_LIMITS } from '../projectTransfer/projectExchangeFormat';
 import { configValuesEqual } from '../configPatch';
 import { parseProjectExchangeState } from './projectExchangeRepository';
-import { safeExchangePath, type ArchiveAssetDigest } from '../projectExchangeDomain';
+import { safeExchangePath, type ArchiveAssetDigest } from '../projectTransfer/projectExchangeDomain';
 import { toProjectSummaryRecord } from './projectSummary';
 import { openDB, STORE_PROJECTS, STORE_PROJECT_SUMMARIES, STORE_METADATA, STORE_PROJECT_EXCHANGE_STATES,
   STORE_PROJECT_EXCHANGE_SNAPSHOTS, STORE_CHAT_CONVERSATIONS, STORE_CHAT_MESSAGES, STORE_PROJECT_MEMORIES } from './schema';

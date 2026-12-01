@@ -7,8 +7,8 @@ import { readNativeProjectContent } from './indexedDb/nativeProjectRepository';
 import { getAssetIndexById } from './indexedDbService';
 import { fingerprintAssetImage } from './fs/assetImageMetadata';
 import { getBaseDir, joinPath, stripVerbatimPrefix } from './fs/core';
-import { safeExchangePath } from './projectExchangeDomain';
-import type { NativeArchiveCopySource } from './nativeProjectArchiveService';
+import { safeExchangePath } from './projectTransfer/projectExchangeDomain';
+import type { NativeArchiveCopySource } from './projectTransfer/nativeProjectArchiveService';
 
 type ReferenceFile = { rootRef: string; path: string; bytes: number; sha256: string };
 type Digest = { path: string; bytes: number; sha256: string };

@@ -12,7 +12,7 @@ import { layoutEpisodeShots } from '../utils/episodeLayout';
 import { getNodeSize } from '../utils/nodeBounds';
 import { detachGroupLayoutNodes, toggleGroupLayout } from '../utils/groupCollapseLayout';
 import { isNodeMediaCopySource } from '../services/nodeMediaCopy';
-import { nativeMediaContentDigest } from '../services/nativeMediaDisplay';
+import { nativeMediaContentDigest } from '../services/ai/nativeMedia/nativeMediaDisplay';
 import { persistMissingNodeTextFiles } from '../services/nodeTextFilePersistence';
 import { registerCanvasImport, isCanvasDerivationFresh, completeCanvasDerivation, type CanvasDerivationGuard } from '../services/canvasDerivationGuard';
 import { persistMediaRelocation, pendingMediaRelocations, completeMediaRelocation,

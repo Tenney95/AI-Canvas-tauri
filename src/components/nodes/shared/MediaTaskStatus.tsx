@@ -7,7 +7,7 @@ import { useAppStore } from '../../../store/useAppStore';
 import { discardMediaTask, getNativeMediaNodeRecovery, getPendingTasksForProject, hasMuseQueryIdentity, listNativeMediaNodeImages,
   resumeMediaNodeTask, resumeNativeMediaFromNode, revealNativeMediaNodeImage, reviewNativeMediaFromNode, type NativeMediaNodeImage } from '../../../services/pollManager';
 import { isTauriEnv } from '../../../services/fs/core';
-import { COMFY_OUTPUT_UNAVAILABLE_MESSAGE, COMFY_TEXT_OUTPUT_UNAVAILABLE_MESSAGE, getComfyQueryAuthorizationMessage } from '../../../services/comfyPolling';
+import { COMFY_OUTPUT_UNAVAILABLE_MESSAGE, COMFY_TEXT_OUTPUT_UNAVAILABLE_MESSAGE, getComfyQueryAuthorizationMessage } from '../../../services/comfyWorkflow/comfyPolling';
 import { useT } from '../../../i18n';
 import { GenerationWaitTime } from './NodeGenerationProgress';
 import Select from '../../shared/Select';

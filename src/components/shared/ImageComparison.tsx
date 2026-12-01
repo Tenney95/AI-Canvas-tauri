@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import { useImageViewportGesture } from '../../hooks/useImageViewportGesture';
 import { useT } from '../../i18n';
-import type { ComfyMediaSourceLease } from '../../services/comfyMediaSource';
+import type { ComfyMediaSourceLease } from '../../services/comfyWorkflow/comfyMediaSource';
 import { acquireFullscreenImageSource, FullscreenImageSourceError, FULLSCREEN_IMAGE_ERRORS } from '../../services/fullscreenImageSource';
 
 type SourceError = keyof typeof FULLSCREEN_IMAGE_ERRORS;

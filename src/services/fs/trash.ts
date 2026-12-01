@@ -9,7 +9,7 @@ import { isChatImageFileName } from '../../utils/chatImageReference';
 import {
   normalizeDirectorResultManifestReference,
   normalizeDirectorSceneReference,
-} from '../directorSceneSchema';
+} from '../director/directorSceneSchema';
 import { isTauriEnv, joinPath, notifyProjectDiskChanged, getProjectDataDir, getNativeProjectOwner, isSharedProjectDataDir, sanitizeFolderName } from './core';
 import {
   forgetUndoTrashEntry, isPathInsideDir, isUndoTrashMoveActive, readUndoTrashEntries,

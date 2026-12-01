@@ -39,7 +39,7 @@ export function registerMediaGenerationTests() {
     vi.doMock('../../../src/i18n', () => ({ useT: () => (text: string) => text }));
     vi.doMock('@tauri-apps/api/core', () => ({ convertFileSrc: (path: string) => path }));
     vi.doMock('../../../src/components/nodes/shared/PromptPanel', () => ({ default: function PromptPanelMock() { return null; } }));
-    vi.doMock('../../../src/components/nodes/shared/defaultModels', () => ({ findMediaModelOption: vi.fn() }));
+    vi.doMock('../../../src/services/ai/modelCatalog', () => ({ findMediaModelOption: vi.fn() }));
     vi.doMock('../../../src/services/aiService', () => ({ generateText: vi.fn(), generateTextResult: vi.fn(), generateImage: vi.fn(), generateImagesBatch: vi.fn(),
       generateVideo: vi.fn(), generateAudio: vi.fn(), buildPanoramaPrompt: vi.fn() }));
     vi.doMock('../../../src/services/pollManager', () => ({ ...mockComfyDeliveries(), getPendingTasksForProject: () => [],
@@ -87,7 +87,7 @@ export function registerMediaGenerationTests() {
         useReducedMotion: () => false,
       }));
       vi.doUnmock('../../../src/components/nodes/shared/PromptPanel');
-      vi.doUnmock('../../../src/components/nodes/shared/defaultModels');
+      vi.doUnmock('../../../src/services/ai/modelCatalog');
       vi.doMock('../../../src/components/nodes/shared/AudioParamSelector', () => ({
         default: function AudioParamSelectorMock() { return null; },
       }));
@@ -123,7 +123,7 @@ export function registerMediaGenerationTests() {
     vi.doMock('zustand/react/shallow', () => ({ useShallow: <T,>(selector: T) => selector }));
     vi.doMock('../../../src/i18n', () => ({ useT: () => (text: string) => text }));
     vi.doMock('../../../src/components/nodes/shared/PromptPanel', () => ({ default: function PromptPanelMock() { return null; } }));
-    vi.doMock('../../../src/components/nodes/shared/defaultModels', () => ({ findMediaModelOption: vi.fn() }));
+    vi.doMock('../../../src/services/ai/modelCatalog', () => ({ findMediaModelOption: vi.fn() }));
     vi.doMock('../../../src/services/aiService', () => ({
       generateText, generateVideo, generateAudio, generateImage, generateImagesBatch: vi.fn(), buildPanoramaPrompt: vi.fn(),
     }));
@@ -189,7 +189,7 @@ export function registerMediaGenerationTests() {
       vi.doMock('zustand/react/shallow', () => ({ useShallow: <T,>(selector: T) => selector }));
       vi.doMock('../../../src/i18n', () => ({ useT: () => (text: string) => text }));
       vi.doMock('../../../src/components/nodes/shared/PromptPanel', () => ({ default: function PromptPanelMock() { return null; } }));
-      vi.doMock('../../../src/components/nodes/shared/defaultModels', () => ({ findMediaModelOption: vi.fn() }));
+      vi.doMock('../../../src/services/ai/modelCatalog', () => ({ findMediaModelOption: vi.fn() }));
       vi.doMock('../../../src/services/aiService', () => ({ generateText, generateImage: vi.fn(), generateImagesBatch: vi.fn(),
         generateVideo: vi.fn(), generateAudio: vi.fn(), buildPanoramaPrompt: vi.fn() }));
       vi.doMock('../../../src/services/projectSettingsService', async () => ({
@@ -278,7 +278,7 @@ export function registerMediaGenerationTests() {
       vi.doMock('../../../src/components/nodes/shared/PromptPanel', () => ({
         default: function PromptPanelMock() { return null; },
       }));
-      vi.doMock('../../../src/components/nodes/shared/defaultModels', () => ({ findMediaModelOption: vi.fn() }));
+      vi.doMock('../../../src/services/ai/modelCatalog', () => ({ findMediaModelOption: vi.fn() }));
       vi.doMock('../../../src/services/pollManager', () => ({
         ...mockComfyDeliveries(),
         getPendingTasksForProject: () => scenario === 'comfy-recovery'
@@ -345,7 +345,7 @@ export function registerMediaGenerationTests() {
       vi.doMock('../../../src/components/nodes/shared/PromptPanel', () => ({
         default: function PromptPanelMock() { return null; },
       }));
-      vi.doMock('../../../src/components/nodes/shared/defaultModels', () => ({ findMediaModelOption: vi.fn() }));
+      vi.doMock('../../../src/services/ai/modelCatalog', () => ({ findMediaModelOption: vi.fn() }));
       vi.doMock('../../../src/services/pollManager', () => ({ ...mockComfyDeliveries(), getPendingTasksForProject: () => [] }));
       vi.doMock('../../../src/services/generationService', () => ({
         executeGeneration, subscribeImageBatches: () => () => {}, isImageBatchGenerating: () => false,
@@ -401,7 +401,7 @@ export function registerMediaGenerationTests() {
     vi.doMock('../../../src/i18n', () => ({ useT: () => (text: string) => text }));
     vi.doMock('@tauri-apps/api/core', () => ({ convertFileSrc: (path: string) => path }));
     vi.doMock('../../../src/components/nodes/shared/PromptPanel', () => ({ default: function PromptPanelMock() { return null; } }));
-    vi.doMock('../../../src/components/nodes/shared/defaultModels', () => ({ findMediaModelOption: vi.fn() }));
+    vi.doMock('../../../src/services/ai/modelCatalog', () => ({ findMediaModelOption: vi.fn() }));
     const generateVideo = vi.fn();
     vi.doMock('../../../src/services/aiService', () => ({ generateText: vi.fn(), generateTextResult: vi.fn(), generateImage: vi.fn(), generateImagesBatch: vi.fn(),
       generateVideo, generateAudio: vi.fn(), buildPanoramaPrompt: vi.fn() }));
@@ -477,7 +477,7 @@ export function registerMediaGenerationTests() {
     vi.doMock('../../../src/services/onnxService', () => ({
       checkModelExists: vi.fn(), createCharacterDirectionGrid: vi.fn(), downloadModel: vi.fn(),
     }));
-    vi.doMock('../../../src/components/nodes/shared/defaultModels', () => ({ findMediaModelOption: vi.fn() }));
+    vi.doMock('../../../src/services/ai/modelCatalog', () => ({ findMediaModelOption: vi.fn() }));
     vi.doMock('../../../src/services/canvasViewportService', () => ({
       CANVAS_PAN_DURATION_MS: 200,
       requestCanvasPanBy: vi.fn(),
@@ -652,7 +652,7 @@ export function registerMediaGenerationTests() {
     vi.doMock('../../../src/services/onnxService', () => ({
       checkModelExists: vi.fn(), createCharacterDirectionGrid: vi.fn(), downloadModel: vi.fn(),
     }));
-    vi.doMock('../../../src/components/nodes/shared/defaultModels', () => ({ findMediaModelOption: vi.fn() }));
+    vi.doMock('../../../src/services/ai/modelCatalog', () => ({ findMediaModelOption: vi.fn() }));
     vi.doMock('../../../src/services/canvasViewportService', () => ({
       CANVAS_PAN_DURATION_MS: 200,
       requestCanvasPanBy: vi.fn(),
@@ -662,7 +662,7 @@ export function registerMediaGenerationTests() {
       getImageNodeDimensionsForAspectRatio: vi.fn(),
       resolveProjectGenerationPrompt: vi.fn(),
     }));
-    vi.doMock('../../../src/services/comfyWorkflowService', () => ({ cancelComfyUINodeTask }));
+    vi.doMock('../../../src/services/comfyWorkflow/comfyWorkflowService', () => ({ cancelComfyUINodeTask }));
 
     const AINodeDialog = (await import('../../../src/components/nodes/AINodeDialog')).default as unknown as () => unknown;
     const tree = AINodeDialog();

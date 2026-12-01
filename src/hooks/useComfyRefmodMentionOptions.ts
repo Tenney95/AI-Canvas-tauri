@@ -6,8 +6,8 @@ import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore';
 import type { WorkflowDefinition } from '../types';
 import type { ComfyRefmodAsset, ComfyRefmodCatalog } from '../types/comfyRefmod';
-import { loadComfyRefmodCatalog, loadComfyRefmodCatalogDetails } from '../services/comfyRefmodService';
-import { getComfyRefmodLoaders } from '../services/comfyRefmodWorkflow';
+import { loadComfyRefmodCatalog, loadComfyRefmodCatalogDetails } from '../services/comfyWorkflow/comfyRefmodService';
+import { getComfyRefmodLoaders } from '../services/comfyWorkflow/comfyRefmodWorkflow';
 import { buildComfyRefmodMentionEntries } from '../utils/comfyRefmodMentionOptions';
 
 /** 仅在 @ 的 ComfyUI 分类展开时读取目标工作流服务器，不写入资产或画布。 */

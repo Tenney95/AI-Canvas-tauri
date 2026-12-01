@@ -30,7 +30,7 @@ import {
 } from '../types/videoEditor';
 import { renderFrameAt, type ClipSourceResolver } from './videoCompositor';
 import { MIX_CHANNELS, MIX_SAMPLE_RATE, mixTimelineAudio, toAudioBuffers, type ClipAudioResolver } from './videoAudioMixer';
-import { shouldLoadNativeComfyImage } from './comfyImageSource';
+import { shouldLoadNativeComfyImage } from './comfyWorkflow/comfyImageSource';
 import { corsSafeFetch } from './ai/httpTransport';
 import { isTauriEnv } from './fs/core';
 

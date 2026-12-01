@@ -1,8 +1,8 @@
 /**
  * fullscreenImageSource — 为全屏查看器提供原图地址和资源租约。
  */
-import { readNativeComfyImageBlob, shouldLoadNativeComfyImage } from './comfyImageSource';
-import type { ComfyMediaSourceLease } from './comfyMediaSource';
+import { readNativeComfyImageBlob, shouldLoadNativeComfyImage } from './comfyWorkflow/comfyImageSource';
+import type { ComfyMediaSourceLease } from './comfyWorkflow/comfyMediaSource';
 import { corsSafeFetch } from './ai/httpTransport';
 import { getAssetUrlFromPath } from './fs/core';
 import { isRemoteMediaUrl, isTauriAssetUrl, localMediaUrlToPath } from '../utils/mediaUrl';

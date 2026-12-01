@@ -1,6 +1,6 @@
 import type { ProviderModelSelection } from '../../../types';
 import type { ModelExecutionProfile, NormalizedModelExecutionProtocol, VideoModelCapability } from '../../../types/aiTypes';
-import { isSafeNativeProtocolTaskId } from '../../nativeProtocolContext';
+import { isSafeNativeProtocolTaskId } from '../nativeMedia/nativeProtocolContext';
 import { readModelProtocolFirstScalar, readModelProtocolUrls } from '../modelProtocolResponse';
 import type { ModelProtocolVariables } from '../modelProtocolTypes';
 import type { CanonicalVideoRequest } from '../videoRequestResolver';

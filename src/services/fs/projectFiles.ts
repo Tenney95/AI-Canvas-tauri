@@ -10,7 +10,7 @@ import {
   writeFile,
 } from '@tauri-apps/plugin-fs';
 import { AGENT_PROJECT_WORKSPACE_DIRECTORY } from '../../utils/agentProjectWorkspace';
-import { normalizeDirectorProjectRelativePath } from '../directorSceneSchema';
+import { normalizeDirectorProjectRelativePath } from '../director/directorSceneSchema';
 import {
   ensureProjectDataDir,
   getNativeProjectOwner,

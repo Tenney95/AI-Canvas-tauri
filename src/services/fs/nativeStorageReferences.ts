@@ -3,7 +3,7 @@ import {
   EXCHANGE, TRANSFER, RETIRED, isNativeProjectId, isNativeCanvasId, isNativeEpisodeId, isNativeCanvasPreviewRow,
   openNativeProjectDatabase, transact,
 } from '../indexedDb/nativeProjectRepository';
-import { safeExchangePath } from '../projectExchangeDomain';
+import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import { localMediaUrlToPath } from '../../utils/mediaUrl';
 import { parseChatImageReferences } from '../../utils/chatImageReference';
 

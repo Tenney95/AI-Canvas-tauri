@@ -4,9 +4,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAppStore } from '../../src/store/useAppStore';
 import { executeGeneration } from '../../src/services/generationService';
-import { createDefaultPrevisScene } from '../../src/services/directorPrevisSchema';
+import { createDefaultPrevisScene } from '../../src/services/director/directorPrevisSchema';
 import { writeImmutableProjectFile } from '../../src/services/fs/projectFiles';
-import { cancelDirectorPrevisGeneration } from '../../src/services/directorPrevisService';
+import { cancelDirectorPrevisGeneration } from '../../src/services/director/directorPrevisService';
 
 vi.mock('../../src/services/fs/projectFiles', async (original) => ({
   ...await original<typeof import('../../src/services/fs/projectFiles')>(),

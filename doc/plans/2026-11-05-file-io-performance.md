@@ -146,7 +146,7 @@ npm run test:typecheck
 用户在仓库根目录可执行：
 
 ```powershell
-npx vitest run tests/services/projectChatExport.test.ts tests/services/projectTransferService.test.ts tests/services/projectArchiveRoundTrip.test.ts tests/services/chatMessageSequence.test.ts
+npx vitest run tests/services/projectTransfer/projectChatExport.test.ts tests/services/projectTransfer/projectTransferService.test.ts tests/services/projectTransfer/projectArchiveRoundTrip.test.ts tests/services/chatMessageSequence.test.ts
 npm run typecheck
 npm run test:typecheck
 ```

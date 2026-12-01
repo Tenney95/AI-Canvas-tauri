@@ -5,12 +5,12 @@ import { useAppStore } from '../../../store/useAppStore';
 import { pickImageOutputParameters } from '../imageOutputParameters';
 import { isTauriEnv, MediaPersistenceError, revealFileInFolder, type MediaPersistenceFailureKind } from '../../fileService';
 import { imageBatchArtifactId } from '../../imageBatchService';
-import { sanitizeComfyOutputFile, type ComfyOutputFile } from '../../comfyOutputs';
+import { sanitizeComfyOutputFile, type ComfyOutputFile } from '../../comfyWorkflow/comfyOutputs';
 import {
   ComfyPendingError,
   ComfyQueryAuthorizationError,
   getComfyQueryAuthorizationMessage,
-} from '../../comfyPolling';
+} from '../../comfyWorkflow/comfyPolling';
 import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation } from '../../canvasDerivationGuard';
 import { captureLegacyCanvasContext, isProjectExpectedContextCurrent } from '../../projectExecutionContext';
 import { isImageOutputCountRange, isSafeMediaParameterText, MEDIA_PARAMETER_TEXT_FIELDS } from '../modelCapabilityValidation';
@@ -511,7 +511,7 @@ export async function resumeNativeMediaLocalDelivery(canvasId: string, nodeId?: 
   if (runtime.stoppedProjectIds.has(canvasId)) return;
   const context = captureLegacyCanvasContext(useAppStore.getState());
   if (!context || context.modelGeneration !== 1 || context.canvasId !== canvasId) return;
-  const { resumeNativeMediaLocalResults } = await import('../../nativeMediaAutoDelivery');
+  const { resumeNativeMediaLocalResults } = await import('../nativeMedia/nativeMediaAutoDelivery');
   await resumeNativeMediaLocalResults(canvasId, { nodeId, allowOriginalCccTaskQuery: true,
     isNodeBusy: isNativeMediaDeliveryBusy, queryProtocol: nodeId ? undefined : queryNativeProtocolReceipt,
     showPausedProtocol: (record, expected, saving) =>
@@ -530,7 +530,7 @@ async function queryNativeProtocolReceipt(record: NativeMediaTaskRecord, context
     || !isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })) return false;
   const signal = registerNodePolling(nodeId, parentSignal);
   try {
-    const { deliverNativeMediaCachedResult } = await import('../../nativeMediaAutoDelivery');
+    const { deliverNativeMediaCachedResult } = await import('../nativeMedia/nativeMediaAutoDelivery');
     const delivered = await deliverNativeMediaCachedResult(operationId, context, signal, undefined, 'protocol-auto');
     if (delivered) clearNativeMediaNodeRecovery(context, nodeId, operationId);
     return delivered;
@@ -579,7 +579,7 @@ export async function cancelNativeWorkflowOnNode(context: CanvasContext, nodeId:
     // 等本轮生成或续查写完回执，再核对远端终态。
     await run.settled;
     if (!isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })) return;
-    const { cancelNativeWorkflowNodeTask } = await import('../../nativeWorkflowTasks');
+    const { cancelNativeWorkflowNodeTask } = await import('../nativeMedia/nativeWorkflowTasks');
     return await cancelNativeWorkflowNodeTask(context, nodeId, operationId);
   } finally {
     runtime.nativeWorkflowNodeRuns.delete(key);
@@ -625,7 +625,7 @@ async function inspectNativeMediaNodeRecovery(context: CanvasContext, nodeId: st
 }
 
 async function describeNativeMediaNodeRecovery(record: NativeMediaTaskRecord): Promise<NativeMediaNodeState> {
-  const { readNativeMediaRecoverySummary } = await import('../../nativeMediaRecoverySummary');
+  const { readNativeMediaRecoverySummary } = await import('../nativeMedia/nativeMediaRecoverySummary');
   const recovery = await readNativeMediaRecoverySummary(record);
   if (!recovery.canResume) return 'submit_unknown';
   return recovery.cachedOnly ? 'delivery_pending' : 'paused';
@@ -680,7 +680,7 @@ async function readNativeMediaNodeImageFiles(nodeId: string, operationId: string
   const current = await inspectNativeMediaNodeRecovery(context, nodeId, operationId, signal);
   if (!current || current.state !== 'delivery_pending' || current.record.category !== 'image'
     || node.data.type !== (current.record.targetNodeType ?? 'ai-image') || !isCurrent()) return;
-  const { nativeMediaLocalOutputs } = await import('../../nativeMediaCollection');
+  const { nativeMediaLocalOutputs } = await import('../nativeMedia/nativeMediaCollection');
   const files = nativeMediaLocalOutputs(current.record).map((file) =>
     file.category === 'image' && Number.isSafeInteger(file.bytes) && file.bytes > 0 ? file : undefined);
   if (!files.some(Boolean)) return;
@@ -689,7 +689,7 @@ async function readNativeMediaNodeImageFiles(nodeId: string, operationId: string
   if (!target || target.project.id !== context.projectId || target.project.epoch !== context.projectEpoch
     || target.canvas.id !== context.canvasId || target.canvas.epoch !== context.canvasEpoch
     || target.canvas.episodeId !== context.episodeId || !isCurrent()) return;
-  const { createNativeMediaDisplayResolver } = await import('../../nativeMediaDisplay');
+  const { createNativeMediaDisplayResolver } = await import('../nativeMedia/nativeMediaDisplay');
   return { files, rootRef: current.record.resultRootRef ?? target.project.storageRootRef,
     display: createNativeMediaDisplayResolver(target.project), isCurrent };
 }
@@ -769,7 +769,7 @@ export async function resumeNativeMediaFromNode(nodeId: string, operationId: str
     const original = await inspectNativeMediaNodeRecovery(context, nodeId, operationId, signal);
     if (!original || !isCurrent() || original.state === 'submit_unknown') throw new Error('原媒体任务已变化，请重新核对');
     store.updateNodeDataTransient(nodeId, { status: 'loading', mediaTaskState: undefined, mediaTaskStage: 'querying' });
-    const { resumeNativeVolcengineTask } = await import('../../nativeVolcengineRecovery');
+    const { resumeNativeVolcengineTask } = await import('../nativeMedia/nativeVolcengineRecovery');
     signal.throwIfAborted();
     await resumeNativeVolcengineTask(operationId, signal, { allowUnstartedStage: false });
     const current = useAppStore.getState();

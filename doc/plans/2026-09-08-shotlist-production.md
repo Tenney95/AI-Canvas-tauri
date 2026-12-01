@@ -80,7 +80,7 @@ Tauri 桌面验收步骤（待用户执行）：
 用户可在仓库根目录运行以下定向用例（本轮未执行，自动化不能替代真实 Tauri 文件、播放和视频导出验收）：
 
 ```powershell
-npx vitest run tests/types/shotlist.test.ts tests/store/history.test.ts tests/components/nodeCriticalInteractions.test.tsx tests/services/shotlistTimeline.test.ts tests/services/videoEditorControl.test.ts tests/services/shotlistGenerate.test.ts tests/services/storageServiceProjectLoad.test.ts tests/services/projectTransferService.test.ts tests/services/fsTrash.test.ts tests/services/pluginRuntime.test.ts tests/services/chat/canvasTools.test.ts tests/services/chat/shotlistTools.test.ts
+npx vitest run tests/types/shotlist.test.ts tests/store/history.test.ts tests/components/nodeCriticalInteractions.test.tsx tests/services/shotlistTimeline.test.ts tests/services/videoEditorControl.test.ts tests/services/shotlistGenerate.test.ts tests/services/storageServiceProjectLoad.test.ts tests/services/projectTransfer/projectTransferService.test.ts tests/services/fsTrash.test.ts tests/services/plugins/pluginRuntime.test.ts tests/services/chat/canvasTools.test.ts tests/services/chat/shotlistTools.test.ts
 ```
 
 ### 精确镜头引用（2026-10-21）

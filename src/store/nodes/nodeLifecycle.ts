@@ -19,7 +19,7 @@ import { applyProjectDefaultsToNodeData, getImageNodeDimensionsForAspectRatio } 
 import { getNodeBounds, getNodeSize, getParentOffset, videoNodeDimensionsForAspectRatio } from '../../utils/nodeBounds';
 import { clearGroupLayoutData } from '../../utils/groupCollapseLayout';
 import { getCanvasNodeById } from '../../utils/canvasRenderProjection';
-import { resolveDirectorRuntime } from '../../services/directorRuntimeRegistry';
+import { resolveDirectorRuntime } from '../../services/director/directorRuntimeRegistry';
 import { pendingNodeMediaImports } from '../../services/canvasDerivationGuard';
 import { AI_APP_CREATION_MESSAGE } from '../../services/aiApps/aiAppCreation';
 import { getGenerationNodeType } from '../../utils/nodeGeneration';

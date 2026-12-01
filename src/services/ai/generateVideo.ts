@@ -4,10 +4,10 @@
 import { isLocalMediaUrl, isRemoteMediaUrl } from '../../utils/mediaUrl';
 import { resolveComfyRefmodMentionInputs } from '../../utils/comfyRefmodMention';
 import { videoInputData, videoInputFingerprint } from '../videoBatchPlanning';
-import { assertNativeBuiltinVideoPrepared, assertNativeVideoSubmissionInput, isNativeVideoSubmissionGuard, prepareNativeBuiltinVideoTask, registerNativeVideoSubmissionGuard, retainNativeVideoSubmissionFailure, type NativeMediaSubmissionPreparation } from '../nativeVideoSubmission';
-import type { NativeVideoImageReference } from '../nativeVideoImageReference';
-import { continueNativeMediaTask, createNativeMediaPendingError } from '../nativeMediaTaskContinuation';
-import { isSafeNativeProtocolTaskId } from '../nativeProtocolContext';
+import { assertNativeBuiltinVideoPrepared, assertNativeVideoSubmissionInput, isNativeVideoSubmissionGuard, prepareNativeBuiltinVideoTask, registerNativeVideoSubmissionGuard, retainNativeVideoSubmissionFailure, type NativeMediaSubmissionPreparation } from './nativeMedia/nativeVideoSubmission';
+import type { NativeVideoImageReference } from './nativeMedia/nativeVideoImageReference';
+import { continueNativeMediaTask, createNativeMediaPendingError } from './nativeMedia/nativeMediaTaskContinuation';
+import { isSafeNativeProtocolTaskId } from './nativeMedia/nativeProtocolContext';
 import { useAppStore } from '../../store/useAppStore';
 import { captureLegacyCanvasContext, isProjectExpectedContextCurrent } from '../projectExecutionContext';
 import { recordNativeMediaSubmission, type NativeMediaTaskRecord } from '../indexedDb/nativeMediaTaskRepository';
@@ -21,7 +21,7 @@ import { DEFAULT_BASE_URLS } from '../../constants/api';
 import { resolveNodeReferencesAsync } from '../nodeReferenceService';
 import { expandShotlistRowMentions } from '../shotlistPromptService';
 import { generateDreaminaVideo } from '../dreaminaService';
-import { executeComfyUIVideoGenerate } from '../comfyWorkflowService';
+import { executeComfyUIVideoGenerate } from '../comfyWorkflow/comfyWorkflowService';
 import type { BaseNodeData } from '../../types';
 import type {
   AIVideoGenParams,

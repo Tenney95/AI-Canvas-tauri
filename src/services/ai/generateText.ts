@@ -30,7 +30,7 @@ import {
 } from './chatApiProtocol';
 import type { ChatApiProtocol } from '../../types';
 import { resolvePluginModelProtocol } from './pluginModelProtocol';
-import { resolveTextModelContextSpec } from '../../components/nodes/shared/defaultModels';
+import { resolveTextModelContextSpec } from './textModelCapabilities';
 
 // aiService 内部仍保留 runninghubwf 的默认 URL
 (DEFAULT_BASE_URLS as Record<string, string>).runninghubwf = 'https://api.runninghub.cn';
@@ -111,7 +111,7 @@ export async function generateTextResult(params: AIGenerateParams): Promise<Text
       }
     }
     const references = mergeMediaReferences(media.references, collectConnectedReferenceMedia(params.nodeId).references);
-    const { executeComfyUITextGenerate } = await import('../comfyWorkflowService');
+    const { executeComfyUITextGenerate } = await import('../comfyWorkflow/comfyWorkflowService');
     assertSourceCurrent();
     return executeComfyUITextGenerate({ ...params, workflowId, workflowInputs, prompt: media.prompt }, params.signal,
       [...new Set([...getMediaReferenceUrls(references, 'image', 'local'), ...(params.imageUrls ?? [])])], {

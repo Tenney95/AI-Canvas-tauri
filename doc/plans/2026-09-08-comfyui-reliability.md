@@ -49,7 +49,7 @@
 
 回滚：仅撤销本节对应的结果选择、查询原因传播、依赖进度/取消前后端及权限补丁；不删除已有任务，不回滚 Python 已完成的包变更。
 
-可由用户在仓库根目录执行 `npx vitest run tests/services/comfyOutputs.test.ts tests/services/comfyTaskRecovery.test.ts tests/components/mediaTaskStatus.test.tsx tests/services/comfyDependencyInstall.test.ts tests/components/comfyManagementWindow.test.tsx`；Rust 在 `src-tauri` 执行 `cargo test comfyui::management::dependencies::tests` 和 `cargo check --locked --lib`。以上命令均尚未执行，桌面端重新编译后还需完成上述真实服务与安装副本验收。
+可由用户在仓库根目录执行 `npx vitest run tests/services/comfyWorkflow/comfyOutputs.test.ts tests/services/comfyWorkflow/comfyTaskRecovery.test.ts tests/components/mediaTaskStatus.test.tsx tests/services/comfyDependencyInstall.test.ts tests/components/comfyManagementWindow.test.tsx`；Rust 在 `src-tauri` 执行 `cargo test comfyui::management::dependencies::tests` 和 `cargo check --locked --lib`。以上命令均尚未执行，桌面端重新编译后还需完成上述真实服务与安装副本验收。
 
 ## 2026-10-27 宿主媒体全链路原生读取
 
@@ -72,7 +72,7 @@
 1. 前置：可用的本机 ComfyUI 与自定义端口／反代前缀服务，保留旧 `/view` 图片、视频与音频节点及历史。无需重提生成，依次检查缩略图／原图／全屏、视频拖动与截帧、音频播放／波形／试听、角色与 @ 引用、宫格／全景／动画、剪辑主轨／叠加轨／音频轨。主应用网络中不应有发向原 ComfyUI 地址的裸媒体请求；原生协议出现 `comfy-media` 本地虚拟地址是正常行为。
 2. 多于 64 个未激活音视频卡片，检查闲置不占满授权、首次点击可播放、暂停／结束／滚出视口／关闭预览／换项目后释放；快速切换引用、撤销胶囊、关闭角色窗口、元数据读取中取消、原生申请迟到均不能播放旧源或写回临时地址。普通本地和公网素材、深浅主题的控件继续工作。
 3. 验证原服务 403／404、断线、非法或超大分段、长度不符、内容版本改变和不支持 Range 的网关。失败应保持可理解错误，不切回原 URL／默认服务器，不重复生成或上传；恢复后重新打开可重试。另存新文件检查进度与取消；选择已有文件必须提示换名且原文件不变。
-4. 用户授权执行检查时，仓库根目录可运行 `npx vitest run tests/services/comfyMediaSource.test.ts tests/services/comfyDomImageSource.test.ts tests/services/comfyReferenceMetadata.test.ts tests/services/comfyImageUtilityReads.test.ts tests/services/transcribeAudioNativeComfy.test.ts tests/services/fileServiceDataUrlLimits.test.ts tests/services/fileServiceSaveAs.test.ts tests/services/videoEditorMediaService.test.ts tests/hooks/useComfyImageSource.test.ts tests/components/canvasVideoPreviewCache.test.ts tests/components/videoPlayer.test.tsx tests/utils/renderMarkdown.test.ts`；在 `src-tauri/` 可运行 `cargo test comfyui::media_source::tests --lib` 和 `cargo check --lib`。相关组件既有测试已补依赖替身与回归源码，均未执行；自动化替身不能代替 Windows／macOS／Linux 原生协议、拖动、频谱和桌面 CORS 验收。
+4. 用户授权执行检查时，仓库根目录可运行 `npx vitest run tests/services/comfyWorkflow/comfyMediaSource.test.ts tests/services/comfyWorkflow/comfyDomImageSource.test.ts tests/services/comfyWorkflow/comfyReferenceMetadata.test.ts tests/services/comfyWorkflow/comfyImageUtilityReads.test.ts tests/services/comfyWorkflow/transcribeAudioNativeComfy.test.ts tests/services/fileServiceDataUrlLimits.test.ts tests/services/fileServiceSaveAs.test.ts tests/services/videoEditorMediaService.test.ts tests/hooks/useComfyImageSource.test.ts tests/components/canvasVideoPreviewCache.test.ts tests/components/videoPlayer.test.tsx tests/utils/renderMarkdown.test.ts`；在 `src-tauri/` 可运行 `cargo test comfyui::media_source::tests --lib` 和 `cargo check --lib`。相关组件既有测试已补依赖替身与回归源码，均未执行；自动化替身不能代替 Windows／macOS／Linux 原生协议、拖动、频谱和桌面 CORS 验收。
 
 回滚：撤销本节新增原生媒体租约、协议注册、准确 ACL／CSP 和对应宿主接入即可，保留前一批图片取件修复。无数据库迁移、模型文件变更、自动下载或自动提交；保留其他任务的生成权限清单与资产同步改动。
 
@@ -114,7 +114,7 @@
 
 可手动执行的定向命令（本阶段未执行）：
 
-- 仓库根目录：`npx vitest run tests/services/comfyTaskRecovery.test.ts tests/services/generationServiceReplicaLease.test.ts tests/services/comfyQuery.test.ts tests/services/comfyServerBinding.test.ts tests/services/videoBatchPlanning.test.ts tests/services/comfyRefmodNodeService.test.ts tests/services/comfyRefmodService.test.ts tests/services/comfyRefmodWorkflow.test.ts tests/components/comfyManagementWindow.test.tsx`。
+- 仓库根目录：`npx vitest run tests/services/comfyWorkflow/comfyTaskRecovery.test.ts tests/services/generationServiceReplicaLease.test.ts tests/services/comfyWorkflow/comfyQuery.test.ts tests/services/comfyWorkflow/comfyServerBinding.test.ts tests/services/videoBatchPlanning.test.ts tests/services/comfyWorkflow/comfyRefmodNodeService.test.ts tests/services/comfyWorkflow/comfyRefmodService.test.ts tests/services/comfyWorkflow/comfyRefmodWorkflow.test.ts tests/components/comfyManagementWindow.test.tsx`。
 - `src-tauri/`：`cargo test blocked_or_incomplete_download_headers_allow_source_fallback --lib`，然后 `cargo check --lib`。安装器实际下载回退仍需 Windows 桌面端，以官方源返回 HTML／错误响应长度、加速源正常及摘要不符分别验收；不得仅凭纯函数测试认定真实下载通过。
 - 桌面前置：可用 ComfyUI 服务、图片／音频工作流、含 RefMod 加载器的 H3 工作流，以及可安全扫描的模型目录。按上表逐项操作，补充明暗主题、窄窗口、离线服务、保存失败、取消映射和关闭窗口后的回归。
 

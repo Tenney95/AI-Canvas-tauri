@@ -4,7 +4,7 @@
 import { afterVideoFramePresented } from '../../../../utils/videoSeek';
 import { releaseViewportVideoElement } from '../../../shared/viewportVideoResource';
 import { getPerformanceModeBudget, subscribePerformanceMode } from '../../../../services/performanceModeRuntime';
-import { acquireComfyMediaSource, type ComfyMediaSourceLease } from '../../../../services/comfyMediaSource';
+import { acquireComfyMediaSource, type ComfyMediaSourceLease } from '../../../../services/comfyWorkflow/comfyMediaSource';
 
 const MAX_EDGE = 640;
 const LOAD_TIMEOUT_MS = 15_000;

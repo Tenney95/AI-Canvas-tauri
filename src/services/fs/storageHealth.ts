@@ -16,7 +16,7 @@ import { fingerprintAssetImage } from './assetImageMetadata';
 import { listProjectImportRecoveries } from '../indexedDb/projectImportRepository';
 import { openDB } from '../indexedDb/schema';
 import { assertLegacyProjectWritesAllowed } from '../indexedDb/legacyProjectWriteGuard';
-import { safeExchangePath } from '../projectExchangeDomain';
+import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import { getRelativeAssetPath } from './assetIndex';
 import { configValuesEqual } from '../configPatch';
 import { isChatImageFileName, parseChatImageReferences, nativeChatImagePaths } from '../../utils/chatImageReference';

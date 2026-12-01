@@ -13,7 +13,7 @@ import { logAiRequest } from './ai/httpTransport';
 import { getDreaminaImageModel, getDreaminaVideoCapability } from './ai/dreaminaModels';
 import type { MediaReference, MediaTaskReceipt } from '../types/aiTypes';
 import { invoke } from '@tauri-apps/api/core';
-import { isNativeVideoSubmissionGuard } from './nativeVideoSubmission';
+import { isNativeVideoSubmissionGuard } from './ai/nativeMedia/nativeVideoSubmission';
 import { isCharacterImageTaskContext } from './characterImageTaskContext';
 
 const DREAMINA_RATIOS = ['21:9', '16:9', '3:2', '4:3', '1:1', '3:4', '2:3', '9:16'];
@@ -81,7 +81,7 @@ async function invokeTauri<T>(
 /** 原生命令本身不支持取消；等待可停止，真实提交的迟到ID仍必须耐久保存。 */
 async function runNativeDreamina(params: Record<string, unknown>, options: { nodeId?: string; model: string; category: 'image' | 'video';
   beforeSubmit?: () => void | Promise<void> }, signal?: AbortSignal): Promise<never> {
-  const { runNativeBuiltinImageTask, DREAMINA_NATIVE_BASE } = await import('./nativeBuiltinImageTask');
+  const { runNativeBuiltinImageTask, DREAMINA_NATIVE_BASE } = await import('./ai/nativeMedia/nativeBuiltinImageTask');
   return runNativeBuiltinImageTask({ nodeId: options.nodeId, mode: 'dreamina', modelId: options.model,
     connectionId: 'dreamina', baseUrl: DREAMINA_NATIVE_BASE, category: options.category, expectedCount: 1,
     requestMaterial: params, signal, beforeSubmit: options.beforeSubmit,

@@ -372,6 +372,8 @@ mod tests {
         let mut regions = [Rect::default(); MAX_ITEMS];
         let mut output = [0u8; 32 * 32 * 4];
         let cancel = CancellationToken::new();
+        // 读取图片时已经检查过取消状态，macOS 会在第一次检查时为令牌的锁分配内存。
+        check_cancelled(&cancel).unwrap();
         ALLOCATIONS.with(|count| count.set(Some(0)));
         let scanned = transparent_regions(&source, &mut regions, &cancel);
         let masked = render(&source, &item, &mut output, &cancel);

@@ -36,7 +36,7 @@ import { extractModelName } from '../helpers';
 import { mapSequentially, resolveImageUrlsSequentially } from '../referenceMediaPreparation';
 import { resolveMediaReferenceUrl } from '../../uploadService';
 import type { MediaProviderAdapter } from '../mediaProviderRegistry';
-import { isNativeVideoSubmissionGuard } from '../../nativeVideoSubmission';
+import { isNativeVideoSubmissionGuard } from '../nativeMedia/nativeVideoSubmission';
 
 function resolveApimartConnection(): { apiKey: string; baseUrl: string } {
   const providerConfig = useAppStore.getState().config.providers.apimart;
@@ -347,7 +347,7 @@ export const apimartMediaProviderAdapter: MediaProviderAdapter = {
     const capability = getApimartAudioCapability(modelName);
     if (useAppStore.getState().projectExecutionContext?.modelGeneration === 1 || isNativeVideoSubmissionGuard(beforeSubmit)) {
       if (referenceAudioUrls.length || referenceMedia?.length) throw new Error('APIMart 音频合同不支持素材参考，未提交生成');
-      const { generateNativeBuiltinAudio } = await import('../../nativeBuiltinAudioRecovery');
+      const { generateNativeBuiltinAudio } = await import('../nativeMedia/nativeBuiltinAudioRecovery');
       return generateNativeBuiltinAudio({ params, prompt, apiKey, baseUrl, signal, beforeSubmit });
     }
     // APIMart 的 TTS 是 OpenAI 兼容的 /audio/speech，Flow Music 走歌词与风格参数，

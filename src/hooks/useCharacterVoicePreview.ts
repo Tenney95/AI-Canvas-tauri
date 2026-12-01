@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { acquireComfyMediaSource, shouldLoadNativeComfyMedia } from '../services/comfyMediaSource';
+import { acquireComfyMediaSource, shouldLoadNativeComfyMedia } from '../services/comfyWorkflow/comfyMediaSource';
 
 interface VoicePreviewOptions {
   showPending?: boolean;

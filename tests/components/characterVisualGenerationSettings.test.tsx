@@ -13,7 +13,7 @@ vi.mock('react', async () => ({ ...await vi.importActual<typeof import('react')>
 vi.mock('zustand/react/shallow', () => ({ useShallow: <T,>(selector: T) => selector }));
 vi.mock('../../src/store/useAppStore', () => ({ useAppStore: (selector: (state: typeof driver.state) => unknown) => selector(driver.state) }));
 vi.mock('../../src/i18n', () => ({ useT: () => (text: string) => text }));
-vi.mock('../../src/components/nodes/shared/defaultModels', () => ({ getConfiguredModelGroups: () => driver.groups }));
+vi.mock('../../src/services/ai/modelCatalog', () => ({ getConfiguredModelGroups: () => driver.groups }));
 vi.mock('../../src/components/nodes/shared/ModelSelector', () => ({ default: 'model-selector' }));
 vi.mock('../../src/components/nodes/shared/QualityRatioSelector', () => ({ default: 'quality-ratio' }));
 vi.mock('../../src/components/nodes/shared/CloudWorkflowParamSelector', () => ({ default: 'workflow-parameters' }));

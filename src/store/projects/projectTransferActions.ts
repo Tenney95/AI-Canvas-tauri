@@ -8,22 +8,22 @@ import {
 } from '../../services/canvasDerivationGuard';
 import {
   duplicateProjectArchive, exportProjectArchive, importProjectArchive,
-} from '../../services/projectTransferService';
+} from '../../services/projectTransfer/projectTransferService';
 import {
   prepareProjectImport, previewProjectImport, applyProjectImport, nativeImportPreview,
   withPreparedProjectImportRead, restoreProjectImportRecovery,
-} from '../../services/projectImportService';
+} from '../../services/projectTransfer/projectImportService';
 import {
   abortNativeSharedAssetSync, finalizeNativeSharedAssetSync, readNativeSharedAssetSync,
 } from '../../services/indexedDb/nativeSharedAssetSyncRepository';
-import { ProjectImportCommittedError } from '../../services/projectImportOutcome';
+import { ProjectImportCommittedError } from '../../services/projectTransfer/projectImportOutcome';
 import { projectNativeCatalogEntry } from '../nativeProjectView';
 import {
   duplicateNativeProjectArchive, exportNativeProjectArchive,
-} from '../../services/nativeProjectArchiveService';
+} from '../../services/projectTransfer/nativeProjectArchiveService';
 import {
   importNativeProjectArchive, importNativeProjectArchiveFromSession,
-} from '../../services/nativeProjectImportService';
+} from '../../services/projectTransfer/nativeProjectImportService';
 import type { ProjectSlice, ProjectSliceGet, ProjectSliceSet, ProjectTransferContext } from '../store.projects';
 
 export function createProjectTransferActions(
@@ -319,7 +319,7 @@ export function createProjectTransferActions(
       if (!operation) throw new Error('原操作已结束或不属于当前项目，请刷新');
       if (projectImportsApplying.has(projectId) || projectAssetSyncBarriers.has(projectId)) throw new Error('该项目正在处理其它操作');
       if (operation.kind === 'export') {
-        await (await import('../../services/nativeProjectArchiveService')).settleNativeProjectArchiveExport(projectId, operationId, action);
+        await (await import('../../services/projectTransfer/nativeProjectArchiveService')).settleNativeProjectArchiveExport(projectId, operationId, action);
         return;
       }
       if (action === 'abandon' || operation.kind === 'shared-sync') {

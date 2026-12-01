@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { ScriptWorkbenchView } from '../../src/components/ScriptWorkbench';
+import ScriptWorkbenchView from '../../src/components/workbench/ScriptWorkbenchView';
+import { emptyDramaAssetLibrary } from '../../src/types/dramaAssets';
 import type { ScriptWorkbenchSnapshot } from '../../src/types/scriptWorkbench';
 import { analyzeEpisodeScript } from '../../src/services/seriesCreativeService';
 import { createDefaultTeamProfile } from '../../src/services/chat/teams/teamProfileService';
@@ -203,6 +204,22 @@ describe('剧本工作台共享视图', () => {
     expect(state.currentEpisode?.id).toBe('episode-b');
     expect(dispatch).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['characters', '本集还没有角色清单'],
+    ['scenes', '本集还没有场景清单'],
+    ['props', '本集还没有道具清单'],
+  ] as const)('%s 页签按快照显示对应的本集清单', (activeTab, emptyLabel) => {
+    const state = snapshot();
+    const dispatch = vi.fn(async () => undefined);
+    const assetPanel = { episode: state.currentEpisode, ready: true, nodes: [],
+      library: emptyDramaAssetLibrary(), globalCharacters: [], globalProps: [] };
+    const html = renderToStaticMarkup(<ScriptWorkbenchView standalone
+      snapshot={{ ...state, activeTab, assetPanel }} dispatch={dispatch} />);
+    expect(html).toContain(emptyLabel);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it('协作配置统一由顶部弹窗入口打开，初始渲染不展开组合包或改变执行方式', () => {
     const state = { ...snapshot(), creationProfiles: [{ id: 'writing', version: '1.0.0', name: '创作组合包示例' }] };
     const dispatch = vi.fn(async () => undefined);

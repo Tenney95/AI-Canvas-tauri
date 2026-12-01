@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Node } from '@xyflow/react';
 import type { BaseNodeData } from '../../src/types';
 const comfyImages = vi.hoisted(() => ({ matches: vi.fn(() => false), acquire: vi.fn() }));
-vi.mock('../../src/services/comfyImageSource', () => ({
+vi.mock('../../src/services/comfyWorkflow/comfyImageSource', () => ({
   shouldLoadNativeComfyImage: comfyImages.matches,
   acquireComfyImageSource: comfyImages.acquire,
 }));

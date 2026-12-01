@@ -9,7 +9,7 @@ import { ModelProtocolHttpError } from './modelProtocolHttp';
 import { pollResolvedModelProtocol, submitModelProtocol } from './modelProtocol';
 import { buildSameOriginUrl } from './modelProtocolRequest';
 import { assertImageOutputCount, assertModelProtocolResult } from './modelCapabilityValidation';
-import { nativeQueryCredentialProof } from '../nativeProtocolRecovery';
+import { nativeQueryCredentialProof } from './nativeMedia/nativeProtocolRecovery';
 import { SAND_SITES, sandTaskRequest } from './providers/sandVideoContract';
 import { MAGI_VIDEO_GATEWAYS, magiGatewayTaskRequest } from './providers/magiVideoGateways';
 import type {

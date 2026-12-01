@@ -6,14 +6,14 @@ import type { ModelProtocolVariables } from './ai/modelProtocolTypes';
 import { useAppStore } from '../store/useAppStore';
 import { executeCharacterImageTask, validateCharacterImageTaskRecovery, type CharacterImageExecutionOutputs } from './characterImageTaskContext';
 import { assertImageOutputCount } from './ai/modelCapabilityValidation';
-import { captureNativeQueryContractId, nativeQueryCredentialProof, resolveNativeQueryContract } from './nativeProtocolRecovery';
+import { captureNativeQueryContractId, nativeQueryCredentialProof, resolveNativeQueryContract } from './ai/nativeMedia/nativeProtocolRecovery';
 import { PollTaskFailedError } from './pollTask';
 import { queryDreaminaResult } from './dreaminaResult';
 import { queryApimartImageResult } from './ai/apimartImageResult';
 import { queryCompatibleImageTask } from './ai/asyncMediaResult';
 import { createCccImageResultPoll, queryCccImageResult } from './ai/cccImageResult';
 import { pollResolvedModelProtocol, resolvePoll } from './ai/modelProtocolPoll';
-import { captureNativeProtocolContext, nativeProtocolQueryPaths, nativeProtocolQueryDigest, resolveNativeProtocolContext } from './nativeModelProtocolTask';
+import { captureNativeProtocolContext, nativeProtocolQueryPaths, nativeProtocolQueryDigest, resolveNativeProtocolContext } from './ai/nativeMedia/nativeModelProtocolTask';
 import { submitModelProtocol } from './ai/modelProtocol';
 import { getProviderDefinition, usesKlingImageProtocol } from './ai/providerCatalogService';
 import { assertKlingImageResponse } from './ai/providers/klingImageResponse';
@@ -38,7 +38,7 @@ export async function queryCharacterImageOriginal(query: Query, task: Task, oper
   signal?: AbortSignal, originalApiKey?: string): Promise<Array<{ url: string; kind?: string }>> {
   signal?.throwIfAborted();
   if (query.kind === 'workflow' && query.workflow) {
-    const { assertWorkflowContract, queryNativeWorkflowOriginal } = await import('./nativeWorkflowTasks');
+    const { assertWorkflowContract, queryNativeWorkflowOriginal } = await import('./ai/nativeMedia/nativeWorkflowTasks');
     await assertWorkflowContract(query.workflow);
     return queryNativeWorkflowOriginal(query.workflow, task, operationId, signal ?? new AbortController().signal);
   }
@@ -145,7 +145,7 @@ export async function queryCharacterImageTasks(query: Query, tasks: readonly Tas
 }
 
 export async function executeCharacterBuiltinImage(guard: unknown,
-  input: Parameters<typeof import('./nativeBuiltinImageTask').runNativeBuiltinImageTask>[0]): Promise<never> {
+  input: Parameters<typeof import('./ai/nativeMedia/nativeBuiltinImageTask').runNativeBuiltinImageTask>[0]): Promise<never> {
   if (input.category && input.category !== 'image') throw new Error('角色目的地只接受图片结果');
   return executeCharacterImageTask(guard, { expectedCount: input.expectedCount,
     recovery: { kind: 'builtin', builtinMode: input.mode }, mediaDownloadAccess: input.mediaDownloadAccess,
@@ -161,8 +161,8 @@ export async function executeCharacterBuiltinImage(guard: unknown,
 }
 
 export async function executeCharacterWorkflow(guard: unknown,
-  input: Parameters<typeof import('./nativeWorkflowTasks').submitNativeWorkflowTask>[0]): Promise<never> {
-  const { assertWorkflowContract } = await import('./nativeWorkflowTasks');
+  input: Parameters<typeof import('./ai/nativeMedia/nativeWorkflowTasks').submitNativeWorkflowTask>[0]): Promise<never> {
+  const { assertWorkflowContract } = await import('./ai/nativeMedia/nativeWorkflowTasks');
   const descriptor = { ...input.descriptor, providerBase: normalizeNativeMediaProviderBase(input.descriptor.providerBase) };
   await assertWorkflowContract(descriptor);
   if (descriptor.category !== 'image' || (input.count ?? 1) !== 1) throw new Error('角色工作台每次提交一个图片作业');

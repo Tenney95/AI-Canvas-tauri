@@ -1,6 +1,6 @@
 /** 剪辑转场的固定厂商合同；帧和提示词仅通过调用期受信变量进入请求。 */
 import type { NormalizedModelExecutionProtocol } from '../types/aiTypes';
-import { isSafeNativeProtocolTaskId } from './nativeProtocolContext';
+import { isSafeNativeProtocolTaskId } from './ai/nativeMedia/nativeProtocolContext';
 
 export const VOLCENGINE_EDITOR_PROTOCOL: NormalizedModelExecutionProtocol = { version: 2, mode: 'async', auth: { type: 'bearer' },
   submit: { method: 'POST', path: '/contents/generations/tasks', body: '{{parameters}}' },

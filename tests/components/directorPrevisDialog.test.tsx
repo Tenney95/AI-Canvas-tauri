@@ -41,13 +41,13 @@ vi.mock('../../src/store/useAppStore', () => ({
   }), { getState: () => ({ nodes: [{ id: 'director-a', data: driver.data }] }) }),
 }));
 vi.mock('../../src/services/fileService', () => ({ isTauriEnv: () => true }));
-vi.mock('../../src/services/directorPrevisService', () => ({
+vi.mock('../../src/services/director/directorPrevisService', () => ({
   loadDirectorPrevisScene: vi.fn(), generateDirectorPrevis: vi.fn(), saveDirectorPrevisScene: vi.fn(), saveDirectorPrevisOutput: vi.fn(),
   cancelDirectorPrevisGeneration: vi.fn(),
 }));
 import DirectorPrevisDialog from '../../src/components/director/DirectorPrevisDialog';
-import { cancelDirectorPrevisGeneration, generateDirectorPrevis, loadDirectorPrevisScene, saveDirectorPrevisScene, saveDirectorPrevisOutput } from '../../src/services/directorPrevisService';
-import { createDefaultPrevisScene } from '../../src/services/directorPrevisSchema';
+import { cancelDirectorPrevisGeneration, generateDirectorPrevis, loadDirectorPrevisScene, saveDirectorPrevisScene, saveDirectorPrevisOutput } from '../../src/services/director/directorPrevisService';
+import { createDefaultPrevisScene } from '../../src/services/director/directorPrevisSchema';
 import DirectorPrevisViewport from '../../src/components/director/DirectorPrevisViewport';
 import MentionEditor, { type MentionEditorHandle } from '../../src/components/nodes/shared/MentionEditor';
 import ConnectedNodesPreview from '../../src/components/nodes/shared/ConnectedNodesPreview';

@@ -46,7 +46,7 @@ async function setup(platform = 'Win32') {
   vi.doMock('../../src/components/shared/PopupCloseButton', () => ({ default: () => null }));
   vi.doMock('../../src/components/shared/Select', () => ({ default: () => null }));
   vi.doMock('../../src/components/runninghub/RunningHubWorkflowImport', () => ({ default: () => null }));
-  vi.doMock('../../src/services/comfyServers', () => ({ comfyBaseUrlFor: vi.fn(), DEFAULT_COMFY_URL: '' }));
+  vi.doMock('../../src/services/comfyWorkflow/comfyServers', () => ({ comfyBaseUrlFor: vi.fn(), DEFAULT_COMFY_URL: '' }));
   const extract = vi.fn(() => []);
   vi.doMock('../../src/services/comfyUIWindowService', () => ({ extractComfyUIIONodes: extract, openComfyUIWorkflowEditor: vi.fn() }));
   const read = vi.fn(async () => new TextEncoder().encode('{"nodes":[]}'));

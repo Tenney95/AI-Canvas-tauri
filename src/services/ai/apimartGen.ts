@@ -5,7 +5,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { isCharacterImageTaskContext } from '../characterImageTaskContext';
 import { captureLegacyCanvasContext } from '../projectExecutionContext';
 import { recordNativeMediaSubmission, type NativeMediaTaskRecord } from '../indexedDb/nativeMediaTaskRepository';
-import { assertNativeBuiltinVideoPrepared, assertNativeVideoSubmissionInput, isNativeVideoSubmissionGuard, prepareNativeBuiltinVideoTask, retainNativeVideoSubmissionFailure, type NativeMediaSubmissionPreparation } from '../nativeVideoSubmission';
+import { assertNativeBuiltinVideoPrepared, assertNativeVideoSubmissionInput, isNativeVideoSubmissionGuard, prepareNativeBuiltinVideoTask, retainNativeVideoSubmissionFailure, type NativeMediaSubmissionPreparation } from './nativeMedia/nativeVideoSubmission';
 import { PollTaskFailedError } from '../pollTask';
 import { savePendingTask, updatePendingTask, removePendingTask, removeFailedMediaTask, registerNodePolling, cleanupNodePolling, pauseMediaTask, VIDEO_POLL_MAX_DURATION_MS } from '../pollManager';
 import { parseGeneralImageResponses, parseMultiPathResponse } from './helpers';
@@ -22,8 +22,8 @@ import { resolveConfiguredImageBackground } from './modelCapabilityValidation';
 import { redactModelProtocolError, redactModelProtocolErrorText, throwIfDefinitiveModelResponseFailure } from './modelProtocolHttp';
 import { classifyHttpResponseFailure, getHttpResponseError, HttpResponseError } from './httpUtils';
 import { createMediaDownloadAccess } from './mediaDownloadAccess';
-import { continueNativeMediaTask, createNativeMediaPendingError } from '../nativeMediaTaskContinuation';
-import { isSafeNativeProtocolTaskId } from '../nativeProtocolContext';
+import { continueNativeMediaTask, createNativeMediaPendingError } from './nativeMedia/nativeMediaTaskContinuation';
+import { isSafeNativeProtocolTaskId } from './nativeMedia/nativeProtocolContext';
 import { queryApimartImageResult } from './apimartImageResult';
 import { queryApimartVideoResult } from './apimartVideoResult';
 import { queryCompatibleMediaTask, readAsyncMediaResultUrls } from './asyncMediaResult';
@@ -74,7 +74,7 @@ export async function executeGeneralAsyncTask(
   modelRef?: string,
 ): Promise<{ url: string; taskReceipt?: MediaTaskReceipt; mediaDownloadAccess: MediaDownloadAccess }> {
   if (useAppStore.getState().projectExecutionContext?.modelGeneration === 1 || isNativeVideoSubmissionGuard(beforeSubmit) || isCharacterImageTaskContext(beforeSubmit)) {
-    const { executeNativeGeneralAsyncTask } = await import('../nativeGeneralAsyncTask');
+    const { executeNativeGeneralAsyncTask } = await import('./nativeMedia/nativeGeneralAsyncTask');
     return executeNativeGeneralAsyncTask({ apiKey, baseUrl, modelName, prompt, resultField, providerConfigId, nodeId,
       signal: externalSignal, requestBody, beforeSubmit, modelRef });
   }
@@ -227,7 +227,7 @@ export async function generateApimartImagesBatch(
     : Array.from({ length: requestedCount }, () => ({ ...nativeSubmitBody, n: 1 }));
   try {
     if (isNativeVideoSubmissionGuard(beforeSubmit) || isCharacterImageTaskContext(beforeSubmit) || captureLegacyCanvasContext(useAppStore.getState())?.modelGeneration === 1) {
-      const { submitNativeApimartImageBatch } = await import('../nativeApimartImageSubmission');
+      const { submitNativeApimartImageBatch } = await import('./nativeMedia/nativeApimartImageSubmission');
       return await submitNativeApimartImageBatch({ baseUrl, model, requestedCount, nodeId, imageUrls, bodies: submitBodies,
         requestHeaders: capability?.requestHeaders, signal, beforeSubmit,
         submit: async (body, taskSignal, submissionId) => {

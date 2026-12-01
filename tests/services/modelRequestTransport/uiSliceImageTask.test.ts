@@ -7,8 +7,8 @@ import { jsonResponse, setupTransportFixture } from './transportFixture';
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), persist: vi.fn(), verifyFile: vi.fn() }));
 vi.mock('../../../src/services/ai/httpTransport', () => ({ corsSafeFetch: mocks.fetch, logAiResponse: vi.fn() }));
-vi.mock('../../../src/services/nativeMediaResultPersistence', () => ({ persistNativeMediaResult: mocks.persist }));
-vi.mock('../../../src/services/nativeMediaLocalResult', () => ({ readNativeMediaLocalResult: mocks.verifyFile }));
+vi.mock('../../../src/services/ai/nativeMedia/nativeMediaResultPersistence', () => ({ persistNativeMediaResult: mocks.persist }));
+vi.mock('../../../src/services/ai/nativeMedia/nativeMediaLocalResult', () => ({ readNativeMediaLocalResult: mocks.verifyFile }));
 vi.mock('../../../src/services/fileService', async (load) => ({
   ...await load<typeof import('../../../src/services/fileService')>(), getProjectDataDir: async () => 'project',
   getAssetUrlFromPath: async () => 'asset://localhost/project/image.png',

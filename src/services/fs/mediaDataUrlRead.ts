@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { readFile as tauriReadFile, stat } from '@tauri-apps/plugin-fs';
 import { isLocalMediaUrl, isRemoteMediaUrl, localMediaUrlToPath } from '../../utils/mediaUrl';
 import { corsSafeFetch } from '../ai/httpTransport';
-import { shouldLoadNativeComfyImage } from '../comfyImageSource';
+import { shouldLoadNativeComfyImage } from '../comfyWorkflow/comfyImageSource';
 import { downloadGithubBytes, githubMirrorUrl } from '../githubDownloadService';
 import { MEDIA_DATA_URL_BYTE_LIMITS } from '../mediaDataUrl';
 import { bytePartsToBase64Async, getAssetUrlFromPath, getMimeType, isTauriEnv } from './core';

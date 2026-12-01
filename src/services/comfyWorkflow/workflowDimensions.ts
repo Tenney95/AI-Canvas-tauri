@@ -1,6 +1,6 @@
 import type { ComfyInputSpec, ComfyWorkflowParameter } from '../../types/comfyWorkflow';
 import { mapImageDimensions, mapVideoDimensions } from '../aiDimensions';
-import { comfyWorkflowParameterKey } from '../comfyWorkflowParameters';
+import { comfyWorkflowParameterKey } from './comfyWorkflowParameters';
 
 type ComfyNodeInputSpecs = Record<string, ComfyInputSpec>;
 

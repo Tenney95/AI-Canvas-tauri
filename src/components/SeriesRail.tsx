@@ -17,7 +17,7 @@ import PopupCloseButton from './shared/PopupCloseButton';
 import EpisodeNameDialog from './shared/EpisodeNameDialog';
 import ProjectAssetsOverlay from './ProjectAssetsOverlay';
 import ScriptWorkbench from './ScriptWorkbench';
-import SeriesSourceBrowser from './SeriesSourceBrowser';
+import SeriesSourceBrowser from './series/SeriesSourceBrowser';
 import { useT } from '../i18n';
 import { focusScriptWorkbenchWindow } from '../services/scriptWorkbenchWindowService';
 

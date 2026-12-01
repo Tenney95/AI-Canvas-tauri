@@ -2,8 +2,8 @@
 import { act, type ReactNode } from 'react';
 import { createHostRenderer, node, nodes, text, type HostNode } from './reactHostRenderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { PreparedProjectImport, ProjectImportOptions } from '../../src/services/projectImportService';
-import { NativeProjectImportPausedError, type NativeProjectImportProgress } from '../../src/services/nativeProjectImportTransfer';
+import type { PreparedProjectImport, ProjectImportOptions } from '../../src/services/projectTransfer/projectImportService';
+import { NativeProjectImportPausedError, type NativeProjectImportProgress } from '../../src/services/projectTransfer/nativeProjectImportTransfer';
 
 const driver = vi.hoisted(() => ({
   prepare: vi.fn<() => Promise<PreparedProjectImport | null>>(), compare: vi.fn(), apply: vi.fn(),
@@ -15,8 +15,8 @@ vi.mock('../../src/store/useAppStore', () => {
     importProject: driver.apply, showToast: driver.toast };
   return { useAppStore: Object.assign(<T,>(selector: (value: typeof state) => T) => selector(state), { getState: () => state }) };
 });
-vi.mock('../../src/services/projectImportService', () => ({ closePreparedProjectImport: driver.cleanup, projectImportMediaPreview: () => null }));
-vi.mock('../../src/services/projectMergeService', () => ({ resolveProjectMerge: vi.fn() }));
+vi.mock('../../src/services/projectTransfer/projectImportService', () => ({ closePreparedProjectImport: driver.cleanup, projectImportMediaPreview: () => null }));
+vi.mock('../../src/services/projectTransfer/projectMergeService', () => ({ resolveProjectMerge: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock('../../src/i18n', () => ({ useT: () => (key: string) => key }));

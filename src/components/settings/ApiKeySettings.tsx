@@ -30,7 +30,7 @@ import type {
 import AnimatedButton from '../shared/AnimatedButton';
 import PopupCloseButton from '../shared/PopupCloseButton';
 import ProviderBadge from '../shared/ProviderBadge';
-import { defaultModelGroups } from '../nodes/shared/defaultModels';
+import { defaultModelGroups } from '../../services/ai/modelCatalog';
 import { getCustomConnectionReadiness, shouldListProviderConnection } from './apiKeySettingsUtils';
 import { deleteAppSecret, isSecretStoreAvailable } from '../../services/providerSecretService';
 import { deleteImageHostingCredential } from '../../services/imageHostingService';

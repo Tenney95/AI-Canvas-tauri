@@ -19,7 +19,7 @@ import {
   chooseDirectorBlenderInstallation,
   detectDirectorBlenderInstallation,
   type DirectorBlenderInstallationCandidate,
-} from '../../services/directorBlenderRuntimeService';
+} from '../../services/director/directorBlenderRuntimeService';
 import AnimatedButton from '../shared/AnimatedButton';
 import { t as translate, useT } from '../../i18n';
 

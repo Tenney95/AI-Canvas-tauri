@@ -15,13 +15,13 @@ import { prepareNativeProjectExport, advanceNativeProjectExport, readNativeProje
   listNativeProjectPendingTransfers, prepareNativeProjectImport,
   advanceNativeProjectImport, commitNativeProjectImport, replaceNativeContentWithRecovery,
   listNativeContentRecoveryPoints } from '../../src/services/indexedDb/nativeProjectRepository';
-import { prepareProjectModelArchiveCapture, materializeProjectModelArchiveBusiness } from '../../src/services/projectModelArchiveService';
+import { prepareProjectModelArchiveCapture, materializeProjectModelArchiveBusiness } from '../../src/services/projectTransfer/projectModelArchiveService';
 import type { ProjectModelTransferCapture, ProjectModelTransferExchange } from '../../src/types/projectModelTransfer';
 import { listNativeVideoEditorProjectsForProject } from '../../src/services/indexedDb/nativeVideoEditorRepository';
 import { readNativeProjectExchange, verifiedExchange } from '../../src/services/indexedDb/projectModelTransferRepository';
 import { readNativeProjectView } from '../../src/services/nativeProjectNavigation';
-import { exportNativeProjectArchive, reconcileNativeProjectArchiveExport } from '../../src/services/nativeProjectArchiveService';
-import type { ProjectArchiveJsonEntry } from '../../src/services/projectArchiveSerialization';
+import { exportNativeProjectArchive, reconcileNativeProjectArchiveExport } from '../../src/services/projectTransfer/nativeProjectArchiveService';
+import type { ProjectArchiveJsonEntry } from '../../src/services/projectTransfer/projectArchiveSerialization';
 
 vi.mock('@tauri-apps/plugin-dialog', async (original) => ({
   ...await original<typeof import('@tauri-apps/plugin-dialog')>(), save: vi.fn(),
@@ -29,7 +29,7 @@ vi.mock('@tauri-apps/plugin-dialog', async (original) => ({
 vi.mock('@tauri-apps/plugin-fs', async (original) => ({
   ...await original<typeof import('@tauri-apps/plugin-fs')>(), exists: vi.fn(),
 }));
-vi.mock('../../src/services/projectArchiveSerialization', () => ({
+vi.mock('../../src/services/projectTransfer/projectArchiveSerialization', () => ({
   serializeProjectArchiveEntries: async (entries: ProjectArchiveJsonEntry[]) => entries.map(({ path, value }) => ({
     path, content: JSON.stringify(value),
   })),

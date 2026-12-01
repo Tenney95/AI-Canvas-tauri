@@ -13,7 +13,7 @@ import { useAppStore, type AppState } from '../../store/useAppStore';
 import { GROUP_COLOR_PALETTE } from '../../types';
 import { useNodeLocked } from '../../hooks/useNodeLocked';
 import AnimatedButton from '../shared/AnimatedButton';
-import { batchExecuteNodes, type BatchContext } from '../../utils/batchExecute';
+import { batchExecuteNodes, type BatchContext } from '../../services/ai/batchExecute';
 import { getGroupChildImageKey, type GroupCoverItem } from '../../utils/groupChildImageKey';
 import { useT } from '../../i18n';
 import ViewportImage from '../shared/ViewportImage';

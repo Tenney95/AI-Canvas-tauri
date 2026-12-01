@@ -29,7 +29,7 @@ vi.mock('react', async (original) => ({
     pending.push(() => { previous?.cleanup?.(); effects[index] = { deps, cleanup: setup() ?? undefined }; });
   },
 }));
-vi.mock('../../src/components/ScriptWorkbench', () => ({ ScriptWorkbenchView: 'workbench-view' }));
+vi.mock('../../src/components/workbench/ScriptWorkbenchView', () => ({ default: 'workbench-view' }));
 vi.mock('../../src/i18n', () => ({ useT: () => (key: string) => key, setLocale: vi.fn() }));
 vi.mock('../../src/services/scriptWorkbenchWindowService', () => ({ connectScriptWorkbenchWindow: driver.connect }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ onCloseRequested: driver.onClose }) }));

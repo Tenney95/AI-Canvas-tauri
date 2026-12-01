@@ -3,10 +3,10 @@ import type { ProjectExchangeRevision, ProjectExchangeRevisionHeader, ProjectExc
   ProjectExchangeStoredRevision } from '../../types/projectExchange';
 import { parseProjectExchangeReference, PROJECT_EXCHANGE_LIMITS, projectExchangeEntityKey, projectExchangeId,
   projectExchangeRevisionHeader, serializeProjectExchangeValue, verifyProjectExchangeHeader,
-  verifyProjectExchangeRevision } from '../projectExchangeFormat';
+  verifyProjectExchangeRevision } from '../projectTransfer/projectExchangeFormat';
 import { openDB, STORE_PROJECTS, STORE_PROJECT_EXCHANGE_STATES, STORE_PROJECT_EXCHANGE_SNAPSHOTS, STORE_METADATA } from './schema';
 import { withLegacyProjectWrite } from './legacyProjectWriteGuard';
-import { safeExchangePath } from '../projectExchangeDomain';
+import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 
 const changed = () => new Error('项目协作版本已变化，请重新读取后处理');
 const invalid = () => new Error('项目协作映射无效，已停止保存');

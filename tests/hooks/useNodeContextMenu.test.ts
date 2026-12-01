@@ -1,3 +1,5 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import type { AppState } from '../../src/store/useAppStore';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -52,7 +54,13 @@ const original = 'first\r\ncut\r\nlast';
 
 function renderMenu() {
   driver.index = 0;
-  return useNodeContextMenu();
+  let menu!: ReturnType<typeof useNodeContextMenu>;
+  function MenuHarness() {
+    menu = useNodeContextMenu();
+    return null;
+  }
+  renderToStaticMarkup(createElement(MenuHarness));
+  return menu;
 }
 
 function openMenu() {

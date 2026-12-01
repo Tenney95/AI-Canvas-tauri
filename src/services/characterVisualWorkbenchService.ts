@@ -2,7 +2,7 @@ import { appDataDir } from '@tauri-apps/api/path';
 import { DEFAULT_BASE_URLS } from '../constants/api';
 import { lstat } from '@tauri-apps/plugin-fs';
 import { fillTemplate, getSlashCommands } from '../components/nodes/shared/slashCommands';
-import { getMediaModelOptions } from '../components/nodes/shared/defaultModels';
+import { getMediaModelOptions } from './ai/modelCatalog';
 import { useAppStore } from '../store/useAppStore';
 import type { AppConfig, WorkflowDefinition } from '../types';
 import type { ImageOutputParameters, MediaDownloadAccess } from '../types/aiTypes';
@@ -33,13 +33,13 @@ import { createNativeCharacterImageSubmissionGuard, listNativeCharacterImageTask
 import { runNativeCharacterImageTask, type NativeCharacterImageSubmissionGuard } from './nativeCharacterImageTask';
 import { registerCharacterImageTaskContext, validateCharacterImageTaskRecovery, type CharacterImageExecutionPlan } from './characterImageTaskContext';
 import { characterImageConfigurationDigest, recoverCharacterImageTask } from './characterImageTaskRecovery';
-import { nativeQueryCredentialProof } from './nativeProtocolRecovery';
+import { nativeQueryCredentialProof } from './ai/nativeMedia/nativeProtocolRecovery';
 import { getProviderDefinition } from './ai/providerCatalogService';
 import { mapImageDimensions } from './aiDimensions';
 import { mediaProviderConfigId } from './workflowExecutionService';
 import { DREAMINA_IMAGE_RATIOS, getDreaminaImageModel } from './ai/dreaminaModels';
 import { captureLegacyProjectExpectedContext, isProjectExpectedContextCurrent } from './projectExecutionContext';
-import { safeExchangePath } from './projectExchangeDomain';
+import { safeExchangePath } from './projectTransfer/projectExchangeDomain';
 import {
   characterVisualCandidateFolder as candidateFolder,
   characterVisualOperations as operations,

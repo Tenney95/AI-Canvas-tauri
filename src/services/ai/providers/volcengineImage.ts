@@ -16,7 +16,7 @@ import { corsSafeFetch } from '../httpTransport';
 import { mapImageParameters } from '../imageParameterMappings';
 import { quoteVolcengineImage } from '../../billing/volcenginePricing';
 import { createBillingRun, updateBillingRun } from '../../billing/volcengineBillingService';
-import { isNativeVideoSubmissionGuard } from '../../nativeVideoSubmission';
+import { isNativeVideoSubmissionGuard } from '../nativeMedia/nativeVideoSubmission';
 import { isCharacterImageTaskContext } from '../../characterImageTaskContext';
 import { throwIfDefinitiveModelResponseFailure } from '../modelProtocolHttp';
 import { redactVolcengineError } from './volcengineError';
@@ -151,7 +151,7 @@ export async function generateVolcengineImagesBatch(
   const requestedCount = Math.max(1, Math.floor(count));
   const { useAppStore } = await import('../../../store/useAppStore');
   if (useAppStore.getState().projectExecutionContext?.modelGeneration === 1 || isNativeVideoSubmissionGuard(params.beforeSubmit) || isCharacterImageTaskContext(params.beforeSubmit)) {
-    const { runNativeBuiltinImageTask } = await import('../../nativeBuiltinImageTask');
+    const { runNativeBuiltinImageTask } = await import('../nativeMedia/nativeBuiltinImageTask');
     const { createMediaDownloadAccess } = await import('../mediaDownloadAccess');
     return runNativeBuiltinImageTask({ nodeId: params.nodeId, mode: 'volcengine', modelId: extractModelName(params.model, params.provider),
       connectionId: params.provider, baseUrl: params.baseUrl, expectedCount: requestedCount,

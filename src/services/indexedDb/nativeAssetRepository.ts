@@ -3,7 +3,7 @@ import type { AssetIndexRecord, AssetMetaRecord } from '../indexedDbService';
 import type { AssetImageRecord } from '../../types/assetImage';
 import type { ProjectModelTransferAggregate } from '../../types/projectModelTransfer';
 import { invoke } from '@tauri-apps/api/core';
-import { safeExchangePath } from '../projectExchangeDomain';
+import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import { configValuesEqual } from '../configPatch';
 import { stripVerbatimPrefix } from '../fs/core';
 import { EXCHANGE, ROOTS, REVISIONS, NATIVE_ASSET_BY_PROJECT, isNativeProjectId, openNativeProjectDatabase, transact, assertNoPendingNativeSharedSync, type NativeProjectOptions } from './nativeProjectRepository';

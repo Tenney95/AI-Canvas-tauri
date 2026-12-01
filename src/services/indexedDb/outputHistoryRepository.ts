@@ -252,13 +252,13 @@ export async function putNativeOutputHistoryEntries(records: HistoryRecord[]): P
 async function syncNativeHistory(projectId: string): Promise<void> {
   // 前缀只减少旧项目开销；实际身份由新库只读查询确认，不创建或迁移任何项目。
   if (!projectId.startsWith('c2-')) return;
-  const { syncNativeOutputHistory } = await import('../nativeOutputHistorySync');
+  const { syncNativeOutputHistory } = await import('../ai/nativeMedia/nativeOutputHistorySync');
   await syncNativeOutputHistory(projectId);
 }
 
 async function nativeHistoryView(projectId: string, records: HistoryRecord[]): Promise<HistoryRecord[]> {
   if (!projectId.startsWith('c2-')) return records;
-  const { hydrateNativeOutputHistoryRecords } = await import('../nativeOutputHistorySync');
+  const { hydrateNativeOutputHistoryRecords } = await import('../ai/nativeMedia/nativeOutputHistorySync');
   return hydrateNativeOutputHistoryRecords(projectId, records);
 }
 

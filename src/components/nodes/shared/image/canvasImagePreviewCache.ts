@@ -6,7 +6,7 @@ import { prepareProjectThumbnail } from '../../../../services/fs/thumbnailCache'
 import { assertEditorSourceBudget } from './imageResourceBudget';
 import { getPerformanceModeBudget, subscribePerformanceMode } from '../../../../services/performanceModeRuntime';
 import { isTauriAssetUrl } from '../../../../utils/mediaUrl';
-import { readNativeComfyImageBlob, shouldLoadNativeComfyImage } from '../../../../services/comfyImageSource';
+import { readNativeComfyImageBlob, shouldLoadNativeComfyImage } from '../../../../services/comfyWorkflow/comfyImageSource';
 
 const MAX_ENCODED_BYTES = 32 * 1024 * 1024;
 const INTERACTION_POLL_MS = 80;

@@ -5,8 +5,8 @@ const driver = vi.hoisted(() => ({ models: [] as Array<{ value: string; provider
   capabilities: {} as Record<string, { ratios?: string[]; resolutions?: string[]; supportsImageReference?: boolean; maxImageReferences?: number;
     qualities?: string[]; defaultQuality?: string; backgrounds?: string[]; defaultBackground?: string }> }));
 vi.mock('../../src/store/useAppStore', () => ({ useAppStore: { getState: () => ({ config: { providers: {} }, workflows: [] }) } }));
-vi.mock('../../src/components/nodes/shared/defaultModels', async () => ({
-  ...await vi.importActual<typeof import('../../src/components/nodes/shared/defaultModels')>('../../src/components/nodes/shared/defaultModels'),
+vi.mock('../../src/services/ai/modelCatalog', async () => ({
+  ...await vi.importActual<typeof import('../../src/services/ai/modelCatalog')>('../../src/services/ai/modelCatalog'),
   getMediaModelOptions: () => driver.models,
 }));
 vi.mock('../../src/services/ai/generateImage', () => ({

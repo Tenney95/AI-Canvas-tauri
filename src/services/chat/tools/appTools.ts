@@ -6,7 +6,7 @@ import {
   getConfiguredModelGroups,
   getMediaModelOptions,
   isProviderCategoryVisible,
-} from '../../../components/nodes/shared/defaultModels';
+} from '../../ai/modelCatalog';
 import { registerAgentTool } from '../toolRegistry';
 
 /** 已配置且当前可见的模型；category 与 getProjectModelKind 的取值一致。 */

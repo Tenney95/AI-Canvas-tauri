@@ -46,7 +46,7 @@ vi.mock('@tauri-apps/api/core', () => ({ convertFileSrc: mocks.convertFileSrc })
 vi.mock('../../src/services/onnxService', () => ({ createCharacterDirectionGrid: mocks.createDirectionGrid }));
 vi.mock('../../src/services/ai/videoRequestResolver', () => ({ resolveVideoSubmissionControls: (options: { seedanceDuration?: number }) => ({ seedanceDuration: options.seedanceDuration }) }));
 vi.mock('../../src/services/shotlistService', () => ({ generateShotlistRows: mocks.shotlist }));
-vi.mock('../../src/services/directorPrevisService', () => ({ generateDirectorPrevis: mocks.director }));
+vi.mock('../../src/services/director/directorPrevisService', () => ({ generateDirectorPrevis: mocks.director }));
 vi.mock('../../src/services/workflowExecutionService', () => ({ isCloudWorkflow: () => false, getCloudWorkflowPersistedOutput: () => undefined }));
 vi.mock('../../src/services/workflowApi/workflowApiAdapter', () => ({ completeWorkflowApiNodeTask: vi.fn() }));
 vi.mock('../../src/services/ai/providers/runninghubWorkflow', () => ({ completeRunningHubNodeTask: vi.fn() }));

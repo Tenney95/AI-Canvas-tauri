@@ -72,7 +72,7 @@ import { APIMART_OMNI_MODELS, APIMART_UPDATED_VIDEO_MODELS, getApimartSeedanceCa
 import { fetchProviderModelCatalog } from '../../src/services/ai/providerCatalogService';
 import { assertVideoInputConstraints } from '../../src/services/ai/videoInputValidation';
 import { buildImageCapabilityRequest } from '../../src/services/ai/mediaModelCapabilities';
-import { getMediaModelOptions } from '../../src/components/nodes/shared/defaultModels';
+import { getMediaModelOptions } from '../../src/services/ai/modelCatalog';
 import { resolveMediaDownloadRequest } from '../../src/services/ai/mediaDownloadAccess';
 
 describe('APIMart 错误凭据隔离', () => {

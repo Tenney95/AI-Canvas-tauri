@@ -16,10 +16,10 @@ import { exportGlobalDramaAssets, importGlobalDramaAssets } from '../../services
 import type { DramaAssetIdentity } from '../../services/dramaAssetTransferFormat';
 import { dramaAssetIdentityKey, getDramaAssetCategory, matchesDramaAssetCategory } from '../../services/dramaAssetSearch';
 import { copyDramaAssetSelection } from '../../services/dramaAssetBatchCopy';
-import { useDramaAssetList } from '../../hooks/useDramaAssetList';
-import { useDramaAssetImportDialog } from '../../hooks/useDramaAssetImportDialog';
+import { useDramaAssetList } from './useDramaAssetList';
+import { useDramaAssetImportDialog } from './useDramaAssetImportDialog';
 import DramaAssetListControls from './DramaAssetListControls';
-import { DramaAssetCard } from '../DramaAssetsPanel';
+import { DramaAssetCard } from './DramaAssetCard';
 import ModalOverlay from '../shared/ModalOverlay';
 import Select from '../shared/Select';
 

@@ -14,7 +14,7 @@ import GooeyBtn from './shared/GooeyBtn';
 import ResizeHandle from './shared/ResizeHandle';
 import VideoPlayer from '../shared/VideoPlayer';
 import ViewportImage from '../shared/ViewportImage';
-import { acquireComfyMediaSource } from '../../services/comfyMediaSource';
+import { acquireComfyMediaSource } from '../../services/comfyWorkflow/comfyMediaSource';
 import VideoNodeToolbar, { type CaptureFramePosition } from './shared/VideoNodeToolbar';
 import NodeToolbarShell from './shared/NodeToolbarShell';
 import { useVideoAudioExtraction } from './shared/video/useVideoAudioExtraction';
@@ -59,7 +59,7 @@ import VideoTaskStatus from './shared/VideoTaskStatus';
 import VideoEditorTransitionRecovery from './shared/VideoEditorTransitionRecovery';
 import { COMFY_REFMOD_MIME } from '../../utils/comfyRefmod';
 import { readComfyRefmodDragPayload } from '../../utils/comfyRefmodDrag';
-import { appendRefmodsToVideoNode } from '../../services/comfyRefmodNodeService';
+import { appendRefmodsToVideoNode } from '../../services/comfyWorkflow/comfyRefmodNodeService';
 import { useComfyRefmodBindingRequest } from '../../hooks/useComfyRefmodBindingRequest';
 const ComfyRefmodBindingDialog = lazy(() => import('./shared/ComfyRefmodBindingDialog'));
 

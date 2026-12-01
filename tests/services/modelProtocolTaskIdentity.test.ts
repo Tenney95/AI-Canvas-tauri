@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NormalizedModelExecutionProtocol } from '../../src/types/aiTypes';
 import { submitModelProtocol } from '../../src/services/ai/modelProtocol';
 import { corsSafeFetch } from '../../src/services/ai/httpTransport';
-import { captureNativeProtocolContext } from '../../src/services/nativeModelProtocolTask';
+import { captureNativeProtocolContext } from '../../src/services/ai/nativeMedia/nativeModelProtocolTask';
 import { normalizeRelayonVideoSubmitResponse } from '../../src/services/ai/providers/relayonTaskIdentity';
 
 vi.mock('../../src/services/ai/httpTransport', () => ({ corsSafeFetch: vi.fn(), logAiResponse: vi.fn() }));

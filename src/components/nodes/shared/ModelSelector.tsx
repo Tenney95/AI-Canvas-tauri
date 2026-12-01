@@ -18,13 +18,13 @@ import {
   defaultModelGroups,
   getConfiguredModelGroups,
   getGeneralModelGroups,
-} from './defaultModels';
+} from '../../../services/ai/modelCatalog';
 import { useAppStore } from '../../../store/useAppStore';
 import { useT } from '../../../i18n';
 import ProviderBadge from '../../shared/ProviderBadge';
 import { ModelMenu, type ModelMenuProps, type ModelPickerGroup } from '../../shared/ModelPicker';
 import { resolveAppearanceMode } from '../../../services/appearance/appearanceRuntime';
-import { comfyBaseUrlFor, DEFAULT_COMFY_URL, probeComfyServer } from '../../../services/comfyServers';
+import { comfyBaseUrlFor, DEFAULT_COMFY_URL, probeComfyServer } from '../../../services/comfyWorkflow/comfyServers';
 import { getGenerationNodeType } from '../../../utils/nodeGeneration';
 import { getModelPreferenceType, saveModelPreference, saveWorkflowModelPreference } from '../../../services/modelPreferenceService';
 import { isTauriEnv } from '../../../services/fs/core';

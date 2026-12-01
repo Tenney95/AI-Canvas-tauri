@@ -87,7 +87,7 @@ uv run .agents/skills/large-file-refactor/scripts/large-file-refactor.py .
 | 画布、节点与引用 | [src/store/store.nodes.ts](../../src/store/store.nodes.ts) | 2191 / 1978 | `src/store/nodes/`（拟建） | 先评估分镜帧和视频节点绑定。删除节点与媒体回收、历史提交继续成组。 |
 | 画布、节点与引用 | [src/components/Canvas.tsx](../../src/components/Canvas.tsx) | 1933 / 1732 | `src/components/canvas/` | 优先吸附线、等距标记和连线落点预览。React Flow 投影、拖动与历史提交共同验收。 |
 | 模型、工作流与任务交付 | [src/services/pollManager.ts](../../src/services/pollManager.ts) | 3035 / 2652 | `src/services/ai/polling/`（拟建） | 按厂商拆原任务恢复。热更新状态、回执归属和交付去重留给同一个调度器。 |
-| 模型、工作流与任务交付 | [src/services/comfyWorkflowService.ts](../../src/services/comfyWorkflowService.ts) | 2069 / 1738 | `src/services/comfyWorkflow/`（拟建） | 优先工作流分支裁剪和参数注入，复用已有 comfyWorkflowParameters、comfyPolling、comfyOutputs。 |
+| 模型、工作流与任务交付 | [src/services/comfyWorkflowService.ts](../../src/services/comfyWorkflow/comfyWorkflowService.ts) | 2069 / 1738 | `src/services/comfyWorkflow/`（拟建） | 优先工作流分支裁剪和参数注入，复用已有 comfyWorkflowParameters、comfyPolling、comfyOutputs。 |
 | 模型、工作流与任务交付 | [src/components/settings/ModelProtocolEditor.tsx](../../src/components/settings/ModelProtocolEditor.tsx) | 2057 / 1969 | `src/components/settings/modelProtocol/`（拟建） | 分请求映射、轮询/结果映射和协议试跑；沿用现有试跑工具。 |
 | 模型、工作流与任务交付 | [src/components/nodes/AINodeDialog.tsx](../../src/components/nodes/AINodeDialog.tsx) | 1550 / 1430 | `src/components/nodes/` | 先提取模型参数编辑。提交、取消、节点身份及派生结果回写组成另一个验收单元。 |
 | Agent 与外部控制 | [src/services/chat/tools/canvasTools.ts](../../src/services/chat/tools/canvasTools.ts) | 2898 / 2741 | `src/services/chat/tools/canvas/`（拟建） | 先只读查询，再操作节点、连线和分组。保留注册顺序、项目与 revision 校验、授权和批量历史提交。 |

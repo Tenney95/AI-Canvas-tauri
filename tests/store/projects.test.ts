@@ -11,8 +11,8 @@ import type { ProjectDataDirRenameResult } from '../../src/services/fs/core';
 import { registerNativeProjectFolders as registerNativeProjectFoldersInCore } from '../../src/services/fs/core';
 import type { SharedAssetSyncCommitInput } from '../../src/services/indexedDb/sharedAssetSyncRepository';
 import { createEmptyStoryGraph } from '../../src/services/storyGraphService';
-import { ProjectImportCommittedError } from '../../src/services/projectImportOutcome';
-import type { PreparedProjectImport, ProjectImportPreview } from '../../src/services/projectImportService';
+import { ProjectImportCommittedError } from '../../src/services/projectTransfer/projectImportOutcome';
+import type { PreparedProjectImport, ProjectImportPreview } from '../../src/services/projectTransfer/projectImportService';
 import type { ProjectCatalogEntry, ResolvedProjectModel } from '../../src/services/projectModelRouter';
 import type { NativeProjectAggregate } from '../../src/services/indexedDb/nativeProjectRepository';
 import * as nativeRepository from '../../src/services/indexedDb/nativeProjectRepository';
@@ -90,7 +90,7 @@ const pollMocks = vi.hoisted(() => ({
   getPendingTasksForProject: vi.fn(() => []),
 }));
 const importMocks = vi.hoisted(() => ({ prepare: vi.fn(), preview: vi.fn(), apply: vi.fn(), restore: vi.fn() }));
-vi.mock('../../src/services/projectImportService', () => ({ prepareProjectImport: importMocks.prepare,
+vi.mock('../../src/services/projectTransfer/projectImportService', () => ({ prepareProjectImport: importMocks.prepare,
   previewProjectImport: importMocks.preview, applyProjectImport: importMocks.apply, restoreProjectImportRecovery: importMocks.restore }));
 const lifecycleMocks = vi.hoisted(() => ({ deleteContent: vi.fn() }));
 vi.mock('../../src/services/indexedDb/legacyProjectLifecycleRepository', () => ({

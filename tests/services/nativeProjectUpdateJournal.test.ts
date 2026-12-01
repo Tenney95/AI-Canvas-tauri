@@ -9,9 +9,9 @@ import { createNativeProject, createNativeEpisode, readNativeProjectCapture, sav
   prepareNativeProjectExport, advanceNativeProjectExport, prepareNativeProjectUpdate, readNativeProjectUpdate,
   advanceNativeProjectUpdate, commitNativeProjectUpdate, abortNativeProjectUpdate, listNativeContentRecoveryPoints,
   deleteNativeProject, listNativeProjectPendingTransfers, listNativeRetiredIdentityIds, NATIVE_PROJECT_DATABASE_NAME } from '../../src/services/indexedDb/nativeProjectRepository';
-import { prepareProjectModelArchiveCapture, materializeProjectModelArchiveBusiness } from '../../src/services/projectModelArchiveService';
-import { projectArchivePayloadFromSnapshotV2, readProjectArchiveV4Files } from '../../src/services/projectArchiveV4';
-import { createProjectExchangeRevisionV2, parseProjectExchangeBundleV2 } from '../../src/services/projectExchangeV2Format';
+import { prepareProjectModelArchiveCapture, materializeProjectModelArchiveBusiness } from '../../src/services/projectTransfer/projectModelArchiveService';
+import { projectArchivePayloadFromSnapshotV2, readProjectArchiveV4Files } from '../../src/services/projectTransfer/projectArchiveV4';
+import { createProjectExchangeRevisionV2, parseProjectExchangeBundleV2 } from '../../src/services/projectTransfer/projectExchangeV2Format';
 import { rebindRetiredNativeSnapshot } from '../../src/services/nativeProjectIdentityRebind';
 import { materializeNativeRawRecovery } from '../../src/services/nativeProjectRawRecovery';
 import type { ProjectModelTransferCapture } from '../../src/types/projectModelTransfer';

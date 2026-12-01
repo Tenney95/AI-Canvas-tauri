@@ -15,7 +15,7 @@ import { useComfyImageSource } from '../../hooks/useComfyImageSource';
 import { buildAnimationReskinPrompt } from '../../services/ai/animationPrompt';
 import { collectConnectedReferenceMedia } from '../../services/ai/connectedReferenceMedia';
 import { exportSpriteFrames } from '../../services/spriteExportService';
-import { batchExecuteNodes } from '../../utils/batchExecute';
+import { batchExecuteNodes } from '../../services/ai/batchExecute';
 import { createPresetNode } from './shared/toolbar/presetAction';
 import NodeLabel from './shared/NodeLabel';
 import NodeError from './shared/NodeError';

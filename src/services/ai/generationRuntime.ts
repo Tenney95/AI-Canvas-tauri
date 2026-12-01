@@ -13,13 +13,13 @@
  */
 import { useAppStore } from '../../store/useAppStore';
 import { pickImageOutputParameters, resolveConfiguredImageOutput } from './imageOutputParameters';
-import { supportsNativeMediaProtocol } from '../nativeMediaCapabilities';
+import { supportsNativeMediaProtocol } from './nativeMedia/nativeMediaCapabilities';
 import {
   isTauriEnv,
   isTransientMediaUrl,
   persistMediaUrlToProjectData,
 } from '../fileService';
-import { comfyBaseUrlFor } from '../comfyServers';
+import { comfyBaseUrlFor } from '../comfyWorkflow/comfyServers';
 import { isRunningHubWorkflow, mediaProviderConfigId, workflowExecution, runningHubConnection } from '../workflowExecutionService';
 import { getRunningHubModel } from './providers/runninghubModelManifest';
 import { workflowApiConnection } from '../workflowApi/workflowApiAdapter';
@@ -39,7 +39,7 @@ import { resolveImageOutputsPerJob, resolveImageParameterCapability } from './me
 import { assertSafeMediaParameterStrings, resolveConfiguredImageBackground, resolveConfiguredImageQuality } from './modelCapabilityValidation';
 import { resolveVideoModelCapability } from './videoModelCapabilityResolver';
 import { generateAudio, persistAudioGenerationResult } from './generateAudio';
-import { findMediaModelOption } from '../../components/nodes/shared/defaultModels';
+import { findMediaModelOption } from './modelCatalog';
 import { videoLongSideFromLabel } from '../aiDimensions';
 import { resolveImageGenerationParameters, resolveProjectGenerationPrompt } from '../projectSettingsService';
 import type { BaseNodeData, NodeType } from '../../types';
@@ -57,10 +57,10 @@ import { persistMessage } from '../chat/chatHistoryService';
 import { applyImageBatchResults, imageBatchArtifactId } from '../imageBatchService';
 import type { CanvasDerivationGuard } from '../canvasDerivationGuard';
 import { captureLegacyCanvasContext, isProjectExpectedContextCurrent } from '../projectExecutionContext';
-import { registerNativeVideoSubmissionGuard } from '../nativeVideoSubmission';
-import { bindNativeMediaOrigin } from '../nativeMediaOrigin';
+import { registerNativeVideoSubmissionGuard } from './nativeMedia/nativeVideoSubmission';
+import { bindNativeMediaOrigin } from './nativeMedia/nativeMediaOrigin';
 import { videoInputFingerprintMaterial } from '../videoBatchPlanning';
-import { nativeMediaInputMaterial } from '../nativeMediaInput';
+import { nativeMediaInputMaterial } from './nativeMedia/nativeMediaInput';
 
 const MODEL_MENTION_RE = /@model\{([^|}\s]+)(?:\|[^}]*)?\}/i;
 
@@ -377,7 +377,7 @@ export async function runMediaGeneration(
       messageId: runninghubTaskContext.messageId, ...(message.agentTaskId ? { agentTaskId: message.agentTaskId } : {}),
       modelId: model.configId,
       deliveryMode: intent.deliveryMode };
-    const { persistNativeMediaOrigin } = await import('../nativeMediaOriginPersistence');
+    const { persistNativeMediaOrigin } = await import('./nativeMedia/nativeMediaOriginPersistence');
     await persistNativeMediaOrigin(context, origin); guard();
     const unbind = bindNativeMediaOrigin(context.canvasId, trackingNodeId, origin, intent.deliveryMode === 'chat' ? { material, assertCurrent: guard } : undefined);
     try { return await generateMediaArtifact(intent, projectId, signal, trackingNodeId, runninghubTaskContext, model, parameters, guard); }

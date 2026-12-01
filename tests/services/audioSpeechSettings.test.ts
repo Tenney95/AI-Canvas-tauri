@@ -17,7 +17,7 @@ import { mediaProviderRegistry } from '../../src/services/ai/mediaProviderRegist
 import AudioParamSelector from '../../src/components/nodes/shared/AudioParamSelector';
 import { pendingBuiltInWorkflows } from '../../src/services/builtinWorkflows';
 import { qwenFieldValue, QWEN_VOICE_PRESETS } from '../../src/services/ai/qwenSpeechSettings';
-import { batchExecuteNodes } from '../../src/utils/batchExecute';
+import { batchExecuteNodes } from '../../src/services/ai/batchExecute';
 import { executeGeneration } from '../../src/services/generationService';
 
 // 只展开最外层参数面板；Select 等子控件保留真实初始状态，避免 SSR 创建 Portal。

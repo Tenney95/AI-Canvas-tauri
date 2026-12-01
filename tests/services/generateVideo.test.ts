@@ -23,7 +23,7 @@ const comfyMocks = vi.hoisted(() => ({
   executeVideo: vi.fn(),
 }));
 
-vi.mock('../../src/services/comfyWorkflowService', () => ({
+vi.mock('../../src/services/comfyWorkflow/comfyWorkflowService', () => ({
   executeComfyUIVideoGenerate: comfyMocks.executeVideo,
 }));
 

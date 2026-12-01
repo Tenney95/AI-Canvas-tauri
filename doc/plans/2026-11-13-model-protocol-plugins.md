@@ -34,7 +34,7 @@ node scripts/plugin-dev.mjs check ../plugins/openai-responses
 
 两套类型检查和实际插件目录 `check` 均通过。侧车插件包用例仅在独立包存在时运行，普通仓库 CI 不会要求外部插件预装。本次独立包存在，该组实际执行且通过。未运行全仓 lint 或全量 CI。
 
-当前源码检查使用 CLI 构建临时协议模板，始终验证空权限入口和五图编码，结束后清理临时目录。验证实际交付物时，将 `AI_CANVAS_RESPONSES_PLUGIN_DIR` 设为可信插件目录或分发 ZIP 的解包目录，再运行 `npm test -- tests/services/openaiResponsesPluginPackage.test.ts`。指定目录缺失或包无效时测试失败。
+当前源码检查使用 CLI 构建临时协议模板，始终验证空权限入口和五图编码，结束后清理临时目录。验证实际交付物时，将 `AI_CANVAS_RESPONSES_PLUGIN_DIR` 设为可信插件目录或分发 ZIP 的解包目录，再运行 `npm test -- tests/services/plugins/openaiResponsesPluginPackage.test.ts`。指定目录缺失或包无效时测试失败。
 
 `git diff --check` 通过；所有本次改动/新增文本及独立交付文件已严格按 UTF-8 解码核对，无替换字符。ZIP 已检查三个预期条目、CRC 和逐字节内容，插件文件不含凭据或绝对本地路径。
 

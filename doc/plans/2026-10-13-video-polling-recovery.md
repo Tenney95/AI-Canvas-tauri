@@ -55,7 +55,7 @@ npx vitest run tests/services/pollTask.test.ts tests/services/pollManager.test.t
 | Muse | [Muse 原生会话查询](../../src/services/museService.ts) 由媒体适配层和新旧恢复复用 |
 | RunningHub 模型与工作流 | 模型沿用 [标准模型查询](../../src/services/ai/providers/runninghubMedia.ts)，工作流沿用 [工作流查询](../../src/services/ai/providers/runninghubWorkflow.ts)。当前视频使用模型或工作流回执 |
 | Workflow API | 运行和恢复共用 [工作流任务查询](../../src/services/workflowApi/workflowApiAdapter.ts) |
-| ComfyUI | 首次、旧回执和原生恢复共用 [历史查询](../../src/services/comfyPolling.ts) 和 [产物解析](../../src/services/comfyOutputs.ts)。按各工作流保留首条或多条产物 |
+| ComfyUI | 首次、旧回执和原生恢复共用 [历史查询](../../src/services/comfyWorkflow/comfyPolling.ts) 和 [产物解析](../../src/services/comfyWorkflow/comfyOutputs.ts)。按各工作流保留首条或多条产物 |
 | 即梦 | 首次生成与各类原回执均使用 [即梦结果查询](../../src/services/dreaminaResult.ts) |
 
 ### 本轮验收
@@ -67,5 +67,5 @@ npx vitest run tests/services/pollTask.test.ts tests/services/pollManager.test.t
 在仓库根目录执行定向模拟验证：
 
 ```powershell
-npx vitest run tests/services/apimartGen.test.ts tests/services/pollManager.test.ts tests/services/nativeGeneralAsyncTask.test.ts tests/services/nativeEditorProtocols.test.ts tests/services/dreaminaResult.test.ts tests/services/nativeBuiltinImageTask.test.ts
+npx vitest run tests/services/apimartGen.test.ts tests/services/pollManager.test.ts tests/services/nativeMedia/nativeGeneralAsyncTask.test.ts tests/services/nativeEditorProtocols.test.ts tests/services/dreaminaResult.test.ts tests/services/nativeMedia/nativeBuiltinImageTask.test.ts
 ```

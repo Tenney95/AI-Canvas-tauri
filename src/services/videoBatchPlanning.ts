@@ -12,8 +12,8 @@ import { assertMagiGatewayOrigin, magiVideoGateway } from './ai/providers/magiVi
 import { resolveConfiguredVideoCapability } from './ai/videoModelCapabilityResolver';
 import { collectConnectedReferenceMedia } from './ai/connectedReferenceMedia';
 import { parseProjectModelRef } from './projectSettingsService';
-import { comfyBaseUrlFor, probeComfyServer } from './comfyServers';
-import { isComfyH3Workflow, resolveComfyH3MemorySettings } from './comfyH3Memory';
+import { comfyBaseUrlFor, probeComfyServer } from './comfyWorkflow/comfyServers';
+import { isComfyH3Workflow, resolveComfyH3MemorySettings } from './comfyWorkflow/comfyH3Memory';
 import { comfyH3MemoryFingerprint } from '../types/comfyLaunch';
 import { expandShotlistRowMentions } from './shotlistPromptService';
 import { isShotRowBlank } from '../types/shotlist';

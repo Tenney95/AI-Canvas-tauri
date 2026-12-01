@@ -35,7 +35,7 @@ vi.mock('../../src/services/nodeReferenceService', () => ({
 }));
 
 import { isRetiredBuiltInWorkflow, pendingBuiltInWorkflows, resetBuiltInWorkflows, withBuiltInEditableContent } from '../../src/services/builtinWorkflows';
-import { executeComfyUIGenerate, executeComfyUIAudioGenerate, executeComfyUIVideoGenerate } from '../../src/services/comfyWorkflowService';
+import { executeComfyUIGenerate, executeComfyUIAudioGenerate, executeComfyUIVideoGenerate } from '../../src/services/comfyWorkflow/comfyWorkflowService';
 import { extractComfyUIIONodes } from '../../src/services/comfyUIWindowService';
 import { resolveVideoSubmissionControls } from '../../src/services/ai/videoRequestResolver';
 import type { WorkflowDefinition } from '../../src/types';

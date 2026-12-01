@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { VideoProviderRequest } from '../../src/services/ai/mediaProviderRegistry';
-import type { submitNativeWorkflowTask } from '../../src/services/nativeWorkflowTasks';
+import type { submitNativeWorkflowTask } from '../../src/services/ai/nativeMedia/nativeWorkflowTasks';
 
 type Submission = Parameters<typeof submitNativeWorkflowTask>[0];
 const bridge = vi.hoisted(() => ({
@@ -15,10 +15,10 @@ vi.mock('../../src/services/museService', () => ({
 vi.mock('../../src/services/ai/imageUtils', () => ({
   resolveImageDataUrlArray: async (urls: string[]) => urls, loadImage: vi.fn(),
 }));
-vi.mock('../../src/services/nativeWorkflowExecution', () => ({
+vi.mock('../../src/services/ai/nativeMedia/nativeWorkflowExecution', () => ({
   isNativeWorkflowExecution: () => true, nativeWorkflowDigest: async () => 'fixture-digest',
 }));
-vi.mock('../../src/services/nativeWorkflowTasks', () => ({ submitNativeWorkflowTask: bridge.workflow }));
+vi.mock('../../src/services/ai/nativeMedia/nativeWorkflowTasks', () => ({ submitNativeWorkflowTask: bridge.workflow }));
 vi.mock('../../src/services/canvasDerivationGuard', () => ({
   registerCanvasDerivation: vi.fn(), isCanvasDerivationFresh: () => true, completeCanvasDerivation: vi.fn(),
 }));

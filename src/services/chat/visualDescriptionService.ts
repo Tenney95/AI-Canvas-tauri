@@ -9,10 +9,8 @@ import {
   getProjectVisualDescription,
   putProjectVisualDescription,
 } from '../indexedDbService';
-import {
-  getConfiguredModelGroups,
-  hasVisionInputCapability,
-} from '../../components/nodes/shared/defaultModels';
+import { getConfiguredModelGroups } from '../ai/modelCatalog';
+import { hasVisionInputCapability } from '../ai/textModelCapabilities';
 import { generateText } from '../ai/generateText';
 import { isRetiredProviderConnection } from '../ai/providerCatalogService';
 import {

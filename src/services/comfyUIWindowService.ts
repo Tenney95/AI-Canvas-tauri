@@ -11,7 +11,7 @@ import type {
   WorkflowIONodeType,
 } from '../types';
 import { generateId, useAppStore } from '../store/useAppStore';
-import { findMissingNodeClasses } from './comfyWorkflowService';
+import { findMissingNodeClasses } from './comfyWorkflow/comfyWorkflowService';
 import { sha256BytesHex } from './mediaDataUrl';
 
 const COMFYUI_SAVE_EVENT = 'comfyui-workflow-save';

@@ -42,7 +42,7 @@ ComfyUI 在 AI Canvas 里是一种 **provider**：工作流导入后会出现在
 - **显存与缓存**：设置页可按服务器读取 `/system_stats`，并手动调用 `/free` 的“卸载模型”或“完全释放”。默认策略为“保留智能缓存”；只有用户显式选择时，任务终态后才会在队列空闲时自动释放，而且自动策略仅作用于 `localhost`、`127.0.0.1` 和 `::1`，不会清理远程或共享服务器。
 - **显存优化与 H3 预设**：常用设置提供动态显存、预留显存和异步卸载白名单启动项；重启后生效。H3 关闭／12GB 保守／自定义作用于下次生成副本，视频节点可覆盖，并在真实提交后显示固定选项回执。当前适配原生 H3 条件／采样／解码链，检查 KJNodes 与参考图仅缩小所需 Essentials 声明；缺失或复杂封装图提交前明确提示，不自动换模型、改输出尺寸或裁剪视频音频。Tiled VAE 的块大小仅为请求值，部分 H3 版本内部固定分块会忽略；全局仅继承给桌面本机服务，远端需节点显式选择。批次复核有效策略摘要；范围、依赖、回滚和待验收步骤见[管理计划](./plans/2026-10-11-comfyui-management.md#范围与状态)。
 
-请求通过 [comfyPolling.ts](../src/services/comfyPolling.ts) 的 `comfyFetch`，出口按环境分流：
+请求通过 [comfyPolling.ts](../src/services/comfyWorkflow/comfyPolling.ts) 的 `comfyFetch`，出口按环境分流：
 
 - **Tauri 桌面**：走 `corsSafeFetch` → Rust `proxy_fetch`，不受浏览器同源限制；
 - **浏览器开发模式**：本机 HTTP 8188 使用 Vite 代理路径 `/api/comfyui`，其他端口与服务器保留实际地址。
@@ -114,7 +114,7 @@ ComfyUI 在 AI Canvas 里是一种 **provider**：工作流导入后会出现在
 
 已确认的范围限制：本地 `batch_size` 等内部批量大于 1 时，现有接收与恢复仍只接收首份产物，浮层现已明确提示其余需在 ComfyUI 查看；完整多产物回填及恢复尚未实现。缺少连线或未支持节点的提示词用途仍为未判定；超过 JavaScript 安全整数范围的种子覆盖会拒绝，不静默损失精度。参数按节点分组及搜索可作为后续界面优化。
 
-源码入口：[参数合同](../src/types/comfyWorkflow.ts)、[识别与覆盖](../src/services/comfyWorkflowParameters.ts)、[执行](../src/services/comfyWorkflowService.ts)、[共用浮层](../src/components/nodes/shared/CloudWorkflowParamSelector.tsx)、[本地字段](../src/components/nodes/shared/ComfyWorkflowParameterFields.tsx)。回归源码覆盖默认正文隐藏、语音子字段保护、负面与共用提示词保护、取消请求隔离和内部批量提示；最终前端门禁以推送钩子与对应 CI 的实际结果为准。桌面及真实 ComfyUI 验收待补。
+源码入口：[参数合同](../src/types/comfyWorkflow.ts)、[识别与覆盖](../src/services/comfyWorkflow/comfyWorkflowParameters.ts)、[执行](../src/services/comfyWorkflow/comfyWorkflowService.ts)、[共用浮层](../src/components/nodes/shared/CloudWorkflowParamSelector.tsx)、[本地字段](../src/components/nodes/shared/ComfyWorkflowParameterFields.tsx)。回归源码覆盖默认正文隐藏、语音子字段保护、负面与共用提示词保护、取消请求隔离和内部批量提示；最终前端门禁以推送钩子与对应 CI 的实际结果为准。桌面及真实 ComfyUI 验收待补。
 
 桌面验收前置：准备已启动且已绑定的 ComfyUI，导入包含两个采样器及分辨率选择器的 API 图。打开本地图像／视频节点的参数入口，核对 `C#202` 与 `C#235` 各自的步数，按所选服务器实际声明显示比例、分辨率、采样器及调度器选项；默认正文和参考图不重复列出，负面文本按用途识别保留。分别修改两处步数、CFG=0、开关=false、尺寸或百万像素，重开应保留覆盖；生成后在服务端核对对应节点值及原图未变，恢复默认应清除该字段覆盖。检查原尺寸入口与新字段同时设置时新字段优先，音频自定义参数同样生效。异常回归：断开服务后重试、绑定服务器删除／换址、字段改成连线、删除节点、非法枚举／数值、显式 @ 冲突、H3 专用设置冲突、切换节点／项目、生成期间禁用及深浅主题。回滚可撤销本节源码改动并清理节点中该命名空间的覆盖，保留原有 IO 赋值。
 
@@ -295,7 +295,7 @@ Qwen 验证入口为 `builtinWorkflows.test.ts`、`audioSpeechSettings.test.ts` 
 
 ### 8.4 视频参数
 
-`injectVideoParamsIntoWorkflow`（[comfyWorkflowService.ts](../src/services/comfyWorkflowService.ts)）按**输入名**匹配，不按 IO 节点过滤 —— 分辨率、帧率、帧数都在 latent / 合成节点上，用户不会去 `@` 它们。
+`injectVideoParamsIntoWorkflow`（[comfyWorkflowService.ts](../src/services/comfyWorkflow/comfyWorkflowService.ts)）按**输入名**匹配，不按 IO 节点过滤 —— 分辨率、帧率、帧数都在 latent / 合成节点上，用户不会去 `@` 它们。
 
 认的字段是照着 ComfyUI 核心（`comfy_extras`、`comfy_api_nodes`）和常用插件的节点定义列的：
 
@@ -353,7 +353,7 @@ Qwen 验证入口为 `builtinWorkflows.test.ts`、`audioSpeechSettings.test.ts` 
 
 音频实时生成与断点续查只接受音频或既有兼容的视频容器，不再将封面、波形等图片当作音频交付；只有图片结果时保留原任务并提示缺少可识别输出，不重投生成，也不新增音轨提取。
 
-`/history/{promptId}` 的 `outputs` 结构各节点并不统一，[comfyOutputs.ts](../src/services/comfyOutputs.ts) 两层兜底：
+`/history/{promptId}` 的 `outputs` 结构各节点并不统一，[comfyOutputs.ts](../src/services/comfyWorkflow/comfyOutputs.ts) 两层兜底：
 
 1. **按已知键名**：图片 `images`/`image`，视频 `videos`/`video`/`gifs`，音频 `audio`/`audios`；
 2. **按扩展名**：键名认不出时扫描其余键，按 `.mp4`/`.png`/`.mp3` 这类扩展名认领。
@@ -397,7 +397,7 @@ Qwen 验证入口为 `builtinWorkflows.test.ts`、`audioSpeechSettings.test.ts` 
 - 视频节点的暂停重试入口覆盖在预览区内，复用生成遮罩；暂停原因过长时限行并提供完整悬浮文本，重试按钮可键盘操作，遮罩阻止误点旧视频。提示词弹窗保留紧凑续查入口，两处复用等待计时。本轮开始时间保留到待续任务，暂停期间继续累计，重试、重开项目和移出视口再挂载不重置；成功/明确失败时清理，新生成重新计时，独立恢复节点沿用旧任务起点。旧任务没有保存起点时从首次可确认时间记录，不倒推虚构时长。已实现，待用户验收；本次未运行测试。桌面检查深浅主题、无旧视频、长原因与窄节点，暂停期间秒数持续增长，重试沿用原秒数，交付后浮层消失；再次生成原节点计时归零，恢复节点保留旧计时。回归入口：`videoTaskStatus.test.tsx`、`comfyTaskRecovery.test.ts`。
 - 视频已暂停时允许再次生成：旧任务及原始生成参数先移至独立恢复节点，保留重试入口。查询进行中或取消未确认时仍禁止覆盖提交；图片/音频沿用先续查或确认终止后再生成。
 
-本轮交付恢复与空视频框比例兜底已实现，待 macOS、Windows 桌面端验收；未运行测试。验收时选择 9:16 确认空框竖屏，再切回 16:9；使用 ComfyUI 生成视频，确认本地回填后可播放。模拟项目目录写入失败、保存期间切换项目或修改画布，恢复条件后点击“重试”，应保存原任务视频且不新增远端任务；重开项目应保留暂停状态，再次生成应保留独立恢复节点。上游明确失败仍报错，取消未确认仍禁止覆盖。已有视频保持真实比例；画风与摄影参数选中均只改变图标颜色。相关回归用例为 `tests/services/comfyTaskRecovery.test.ts`、`tests/components/videoNodePreviewLifecycle.test.tsx`。
+本轮交付恢复与空视频框比例兜底已实现，待 macOS、Windows 桌面端验收；未运行测试。验收时选择 9:16 确认空框竖屏，再切回 16:9；使用 ComfyUI 生成视频，确认本地回填后可播放。模拟项目目录写入失败、保存期间切换项目或修改画布，恢复条件后点击“重试”，应保存原任务视频且不新增远端任务；重开项目应保留暂停状态，再次生成应保留独立恢复节点。上游明确失败仍报错，取消未确认仍禁止覆盖。已有视频保持真实比例；画风与摄影参数选中均只改变图标颜色。相关回归用例为 `tests/services/comfyWorkflow/comfyTaskRecovery.test.ts`、`tests/components/videoNodePreviewLifecycle.test.tsx`。
 
 正常生成的实时进度保存在非持久化 UI Store，图片、动画、视频和音频节点共用 `NodeGenerationProgress`。WebSocket 失效时继续 HTTP 轮询，恢复任务当前仍以 HTTP 续查为主。
 
@@ -407,11 +407,11 @@ Qwen 验证入口为 `builtinWorkflows.test.ts`、`audioSpeechSettings.test.ts` 
 - 总等待时间沿用本轮生成的时间锚点；本节点耗时从首次收到该实际节点执行事件开始计时，同节点后续进度不重置。缓存徽标表示 `execution_cached` 上报并去重的节点数，不推算整个工作流完成比例。运行时仅保存有界的节点名称和类型，不复制工作流输入或模型路径，不持久化这些进度。
 - 排队时通过 `/queue` 确认本次 prompt，并依优先值计算等待队列位置；队列序号不包含正在执行的任务。提交响应前的执行与缓存事件按 promptId 累积，绑定后仅使用匹配任务的数据。
 - 连接超时或断线后复用同一 clientId、每次连接使用独立 requestId，最多重连三次，只恢复进度读取，不重提生成；取消或结束时清理连接、计时器及进度。原生握手确认的 401/403 视为服务或网关实际拒绝，显示访问权限提示并停止盲目重连，HTTP 结果查询继续；不能承诺绕过上游鉴权。实时连接不可用时退回状态查询，不展示旧步数，也不估算采样进度或剩余时长。
-- 回归入口：[时长显示](../tests/components/videoParamSelectorProtocol.test.ts)、[H3 请求参数](../tests/services/builtinWorkflows.test.ts)、[实时进度与代理握手](../tests/services/comfyProgress.test.ts)、[原生 Channel 生命周期](../tests/services/comfyProgressTransport.test.ts)、[HTTP 连接选路](../tests/services/comfyConnectionRouting.test.ts)。代理测试源码覆盖 HTTP/WebSocket 同源握手、采样事件透传和跨站来源 403；实际模型执行不属于该自动化测试。
+- 回归入口：[时长显示](../tests/components/videoParamSelectorProtocol.test.ts)、[H3 请求参数](../tests/services/builtinWorkflows.test.ts)、[实时进度与代理握手](../tests/services/comfyWorkflow/comfyProgress.test.ts)、[原生 Channel 生命周期](../tests/services/comfyWorkflow/comfyProgressTransport.test.ts)、[HTTP 连接选路](../tests/services/comfyWorkflow/comfyConnectionRouting.test.ts)。代理测试源码覆盖 HTTP/WebSocket 同源握手、采样事件透传和跨站来源 403；实际模型执行不属于该自动化测试。
 
 2026-10-20 实时进度信息增强已实现，待用户桌面验收，本次未运行测试、类型检查或构建；提交时通过既有钩子执行改动文件的定向 ESLint。验收时在 Tauri 提交多节点视频或图片工作流，确认排队序号、节点名称及步数随执行变化，节点切换重置本节点耗时但总等待继续，缓存命中显示数量，采样 100% 后仍等服务结束与结果回填；断开再恢复进度连接应显示降级/重连且不重提任务。回归音频节点、小尺寸预览、暗浅主题、项目切换及已有视频上的暂停重试计时。展示回归用例补充在 `tests/components/nodeCriticalInteractions.test.tsx`，服务事件边界仍由 `comfyProgress.test.ts` 覆盖。
 
-本轮原生通道与选路修复同样待用户验收，仅更新所需依赖锁，未运行测试或构建。需重新启动包含新命令的 Tauri 开发进程或使用新打包版本，前端热更新无法新增 Rust 命令。准备默认来源校验开启的 ComfyUI，分别使用本机 `localhost`/`127.0.0.1`、非 8188 端口与带前缀的远程 HTTPS 服务生成，确认桌面端能读取真实节点步数，且不存在来源不匹配引发的 403；断网重连仍查询原任务，真实 401/403 应显示权限原因并降级。取消生成或关闭应用后进度读取应释放；非主窗口、远程来源、带凭据/查询的 URL 和重复连接 ID 应拒绝。Rust 定向入口由用户在 `src-tauri/` 执行 `cargo test comfyui::progress::tests`、`cargo check --locked --lib`；前端在仓库根目录执行 `npx vitest run tests/services/comfyProgress.test.ts tests/services/comfyProgressTransport.test.ts tests/services/comfyConnectionRouting.test.ts`。这些命令尚未执行，不代表验收通过。
+本轮原生通道与选路修复同样待用户验收，仅更新所需依赖锁，未运行测试或构建。需重新启动包含新命令的 Tauri 开发进程或使用新打包版本，前端热更新无法新增 Rust 命令。准备默认来源校验开启的 ComfyUI，分别使用本机 `localhost`/`127.0.0.1`、非 8188 端口与带前缀的远程 HTTPS 服务生成，确认桌面端能读取真实节点步数，且不存在来源不匹配引发的 403；断网重连仍查询原任务，真实 401/403 应显示权限原因并降级。取消生成或关闭应用后进度读取应释放；非主窗口、远程来源、带凭据/查询的 URL 和重复连接 ID 应拒绝。Rust 定向入口由用户在 `src-tauri/` 执行 `cargo test comfyui::progress::tests`、`cargo check --locked --lib`；前端在仓库根目录执行 `npx vitest run tests/services/comfyWorkflow/comfyProgress.test.ts tests/services/comfyWorkflow/comfyProgressTransport.test.ts tests/services/comfyWorkflow/comfyConnectionRouting.test.ts`。这些命令尚未执行，不代表验收通过。
 
 ## 11. ComfyUI 编辑窗口与回写
 
@@ -443,7 +443,7 @@ Qwen 验证入口为 `builtinWorkflows.test.ts`、`audioSpeechSettings.test.ts` 
 
 ### 11.1 助手动态工作流与服务器绑定
 
-[comfyAgentService.ts](../src/services/comfyAgentService.ts) 负责助手的模型发现、动态工作流校验、执行和成功后的保存；[comfyTools.ts](../src/services/chat/tools/comfyTools.ts) 通过既有 Registry 暴露给内部助手与 MCP。
+[comfyAgentService.ts](../src/services/comfyWorkflow/comfyAgentService.ts) 负责助手的模型发现、动态工作流校验、执行和成功后的保存；[comfyTools.ts](../src/services/chat/tools/comfyTools.ts) 通过既有 Registry 暴露给内部助手与 MCP。
 
 - `comfyui_discover` 的 `resource=servers` 列出设置中的有效 HTTP(S) 服务器名称和 ID，不发网络请求，也不返回服务器地址。默认服务器标记 `isDefault=true`，通过省略 `serverId` 选择；其他服务器使用返回的 ID。即使没有默认地址，只要配置了额外服务器，工具也可用。
 - 查询 `models`/`nodes` 和 `comfyui_validate_workflow` 可传相同 `serverId`。省略时沿用默认服务器；显式 ID 无效时拒绝，不回落。校验凭证固定服务器 ID 和当时地址，内部助手限原任务。MCP 可在同一控制桥实例和同一次打开的画布中跨请求执行，重启控制桥或重开画布后须重新校验。执行工具只接收原凭证。
@@ -494,8 +494,8 @@ Qwen 验证入口为 `builtinWorkflows.test.ts`、`audioSpeechSettings.test.ts` 
 
 | 文件 | 职责 |
 |------|------|
-| [src/services/comfyWorkflowService.ts](../src/services/comfyWorkflowService.ts) | 执行运行时：注入、上传、提交、轮询 |
-| [src/services/comfyOutputs.ts](../src/services/comfyOutputs.ts) | 从 `/history` 输出里认领产物并拼 `/view` 地址 |
+| [src/services/comfyWorkflow/comfyWorkflowService.ts](../src/services/comfyWorkflow/comfyWorkflowService.ts) | 执行运行时：注入、上传、提交、轮询 |
+| [src/services/comfyWorkflow/comfyOutputs.ts](../src/services/comfyWorkflow/comfyOutputs.ts) | 从 `/history` 输出里认领产物并拼 `/view` 地址 |
 | [src/services/comfyUIWindowService.ts](../src/services/comfyUIWindowService.ts) | IO 节点识别、编辑窗口、保存回写 |
 | [src/services/builtinWorkflows.ts](../src/services/builtinWorkflows.ts) | 内置工作流播种 |
 | [src/services/aiDimensions.ts](../src/services/aiDimensions.ts) | 尺寸/帧数/秒数换算 |
@@ -507,8 +507,8 @@ Qwen 验证入口为 `builtinWorkflows.test.ts`、`audioSpeechSettings.test.ts` 
 | [tests/services/comfyBridgeSaveIdentity.test.ts](../tests/services/comfyBridgeSaveIdentity.test.ts) | 多标签保存和异步身份回归 |
 | [tests/services/comfyWorkflowEditor.test.ts](../tests/services/comfyWorkflowEditor.test.ts) | 打开回执、并发限制与缺节点检查超时 |
 | [tests/components/workflowEditorInteraction.test.tsx](../tests/components/workflowEditorInteraction.test.tsx) | 加载反馈、重复点击与失败重试交互 |
-| [tests/services/comfyTaskRecovery.test.ts](../tests/services/comfyTaskRecovery.test.ts) | 取消、断线、续查与过期回执回归 |
-| [tests/services/comfyVideoParams.test.ts](../tests/services/comfyVideoParams.test.ts) | 视频参数注入的回归用例 |
+| [tests/services/comfyWorkflow/comfyTaskRecovery.test.ts](../tests/services/comfyWorkflow/comfyTaskRecovery.test.ts) | 取消、断线、续查与过期回执回归 |
+| [tests/services/comfyWorkflow/comfyVideoParams.test.ts](../tests/services/comfyWorkflow/comfyVideoParams.test.ts) | 视频参数注入的回归用例 |
 
 
 ### H3 PDD 与 Breeze TTS 2 内置工作流

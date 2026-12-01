@@ -21,7 +21,7 @@ vi.mock('../../src/store/useAppStore', () => ({
   useAppStore: { getState: () => mocks.storeState },
   generateId: () => 'generated',
 }));
-vi.mock('../../src/services/comfyWorkflowService', () => ({
+vi.mock('../../src/services/comfyWorkflow/comfyWorkflowService', () => ({
   findMissingNodeClasses: vi.fn(async () => []),
 }));
 vi.mock('../../src/services/mediaDataUrl', () => ({

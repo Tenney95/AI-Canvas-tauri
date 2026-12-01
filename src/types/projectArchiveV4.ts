@@ -2,7 +2,7 @@
  * Project/Episode/Canvas 的归档合同。P0 只冻结结构，现有 v1/v2/v3 解析器和导出版本不因此升版。
  * 本机迁移备份另用 project-model-backup-v1，不得调用项目包脱敏器替代完整备份。
  */
-import type { ProjectArchiveChatPayload } from '../services/projectTransferService';
+import type { ProjectArchiveChatPayload } from '../services/projectTransfer/projectTransferService';
 import type { VideoEditorProjectRecord } from './videoEditor';
 import type {
   ProjectExchangeEntityKind,

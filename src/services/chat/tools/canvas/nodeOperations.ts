@@ -21,7 +21,7 @@ import { normalizeAiAppReference } from '../../../aiApps/aiAppSchema';
 import { findDramaAsset, listGlobalDramaAssets, preferDramaLibraryReferences, preferredDramaMentionForNode } from '../../../dramaAssetPrompt';
 import { AGENT_NODE_LAYOUT } from '../../agentCanvasLayout';
 import { getProjectDataDir, isTauriEnv, readAssetTextFile, saveAssetTextFile, stripVerbatimPrefix, type AssetTextSnapshot } from '../../../fileService';
-import { findMissingSingleCloudOutputFields, type ArchiveAssetDigest } from '../../../projectExchangeDomain';
+import { findMissingSingleCloudOutputFields, type ArchiveAssetDigest } from '../../../projectTransfer/projectExchangeDomain';
 import { registerCanvasImport, isCanvasDerivationFresh, completeCanvasDerivation } from '../../../canvasDerivationGuard';
 import {
   VISUAL_NODE_TYPES,

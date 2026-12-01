@@ -1,7 +1,7 @@
 /**
  * mentionPicker — 回归测试：MentionPicker 滚动定位。
  */
-vi.mock('../../src/services/comfyMediaSource', () => ({
+vi.mock('../../src/services/comfyWorkflow/comfyMediaSource', () => ({
   acquireComfyMediaSource: async (src: string) => ({ src, release: () => {} }),
   shouldLoadNativeComfyMedia: () => false,
 }));

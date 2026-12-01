@@ -96,7 +96,7 @@ const sourceReaderTests = [
     'tests/components/mediaPreviewMemoryGuard.test.ts',
     'tests/services/mediaReferenceMemoryGuards.test.ts',
   ]],
-  [/^src\/styles\//, ['tests/services/pluginRuntime.test.ts']],
+  [/^src\/styles\//, ['tests/services/plugins/pluginRuntime.test.ts']],
 ];
 
 const nativeReaderTests = [
@@ -113,13 +113,13 @@ const nativeReaderTests = [
     'tests/services/comfyBridgeWindowDrag.test.ts',
   ]],
   [/^src-tauri\/src\/media\/muse\/page\.js$/, ['tests/services/musePageAdapter.test.ts']],
-  [/^src-tauri\/src\/plugins\/window-bootstrap\.js$/, ['tests/services/pluginUiWindowBootstrap.test.ts']],
+  [/^src-tauri\/src\/plugins\/window-bootstrap\.js$/, ['tests/services/plugins/pluginUiWindowBootstrap.test.ts']],
 ];
 
 const publicReaderTests = [
   [/^public\/(?:ai-app-bootstrap\.js|ai-app-host\.html)$/, ['tests/services/aiAppSandbox.test.ts']],
-  [/^public\/plugin-preview-bootstrap\.js$/, ['tests/services/pluginPreviewBootstrap.test.ts']],
-  [/^public\/plugin-ui-bootstrap\.js$/, ['tests/services/pluginUiFrameBootstrap.test.ts']],
+  [/^public\/plugin-preview-bootstrap\.js$/, ['tests/services/plugins/pluginPreviewBootstrap.test.ts']],
+  [/^public\/plugin-ui-bootstrap\.js$/, ['tests/services/plugins/pluginUiFrameBootstrap.test.ts']],
   [/^public\/favicon\.svg$/, ['tests/services/comfyBridgeSaveIdentity.test.ts']],
   [/^public\/licenses\/XiaoLuo-Panorama-(?:LICENSE|NOTICE)\.txt$/, ['tests/components/panoramaInternalization.test.ts']],
 ];

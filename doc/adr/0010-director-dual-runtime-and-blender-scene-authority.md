@@ -254,5 +254,5 @@ AI Canvas 无法安全解析、迁移或跨运行时编辑 `.blend`，也无法�
 - [ADR 0009：可信 Python 插件运行时](./0009-trusted-python-plugin-runtime.md)
 - [Blender Application Templates](https://docs.blender.org/manual/en/latest/advanced/blender_directory_layout.html)
 - [Blender 命令行参数](https://docs.blender.org/manual/en/5.1/advanced/command_line/arguments.html)
-- `src/services/directorRuntimeRegistry.ts`
-- `src/services/projectTransferService.ts`
+- `src/services/director/directorRuntimeRegistry.ts`
+- `src/services/projectTransfer/projectTransferService.ts`

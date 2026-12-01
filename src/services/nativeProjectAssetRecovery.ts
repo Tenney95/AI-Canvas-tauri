@@ -6,9 +6,9 @@ import type { NativeAssetRecord } from './indexedDb/nativeAssetRepository';
 import { listNativeRetiredCanvasIds } from './indexedDb/nativeProjectRepository';
 import type { NativeRecoveryAssetMapping, NativeRecoveryFileMapping, NativeRecoveryIdentityMapping } from './nativeProjectRawRecovery';
 import { getAssetImageRecords, getAssetIndexById, getAssetMetaById, putAssetIndexes } from './indexedDbService';
-import type { NativeGlobalRecoveryFile } from './nativeProjectArchiveService';
-import type { ProjectModelArchiveAsset } from './projectModelArchiveService';
-import { projectArchiveDisplayLabel, safeExchangePath } from './projectExchangeDomain';
+import type { NativeGlobalRecoveryFile } from './projectTransfer/nativeProjectArchiveService';
+import type { ProjectModelArchiveAsset } from './projectTransfer/projectModelArchiveService';
+import { projectArchiveDisplayLabel, safeExchangePath } from './projectTransfer/projectExchangeDomain';
 import { invoke } from '@tauri-apps/api/core';
 import { stripVerbatimPrefix } from './fs/core';
 

@@ -31,9 +31,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { createCanvasNodeDataSelector } from '../../utils/canvasNodeDataSelector';
 import { t as translate, useT } from '../../i18n';
 import { projectSkillPickerOptions } from '../../services/chat/skillCatalog';
-import {
-  type MediaModelOption,
-} from '../nodes/shared/defaultModels';
+import type { MediaModelOption } from '../../services/ai/modelCatalog';
 import type { LocalFileGrantSummary } from '../../services/chat/fileGrantService';
 import { getPerformanceModeEnabled, subscribePerformanceMode } from '../../services/performanceModeRuntime';
 import { getPromptSubmitShortcutHint } from '../../utils/promptSubmitShortcut';

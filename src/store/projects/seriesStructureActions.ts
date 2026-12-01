@@ -13,7 +13,7 @@ import {
 import { readOccupiedProjectIds, resolveProjectModel } from '../../services/projectModelRouter';
 import { nativeEpisodeDisplayNumbers, projectNativeCatalogEntry } from '../nativeProjectView';
 import { configValuesEqual } from '../../services/configPatch';
-import { remapStoryGraphBindings } from '../../services/projectExchangeDomain';
+import { remapStoryGraphBindings } from '../../services/projectTransfer/projectExchangeDomain';
 import type { ProjectSlice, ProjectSliceGet, ProjectSliceSet, SeriesStructureContext } from '../store.projects';
 
 export function createSeriesStructureActions(

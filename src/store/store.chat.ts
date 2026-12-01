@@ -669,7 +669,7 @@ export const createChatSlice: StateCreator<AppState, [], [], ChatSlice> = (set, 
           ].map((message) => [message.id, message])).values()].sort((a, b) => a.timestamp - b.timestamp),
         ],
       }));
-      const { projectNativeMediaMessages } = await import('../services/nativeMediaMessages');
+      const { projectNativeMediaMessages } = await import('../services/ai/nativeMedia/nativeMediaMessages');
       await projectNativeMediaMessages(conversationId);
     } catch (e) {
       console.warn('[chat] 加载消息失败:', e);

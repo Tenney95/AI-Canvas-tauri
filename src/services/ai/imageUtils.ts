@@ -7,7 +7,7 @@ import { assertMediaDataUrlSize, getAssetUrlFromPath } from '../fileService';
 import { bytePartsToBase64Async } from '../fs/core';
 import { MEDIA_DATA_URL_BYTE_LIMITS } from '../mediaDataUrl';
 import { corsSafeFetch } from './httpTransport';
-import { readNativeComfyImageBlob, shouldLoadNativeComfyImage } from '../comfyImageSource';
+import { readNativeComfyImageBlob, shouldLoadNativeComfyImage } from '../comfyWorkflow/comfyImageSource';
 import { mapReferenceImagesInOrder, prepareReferenceImageUpload } from './referenceImageUpload';
 
 const BASE64_IMAGE_DATA_URL_RE = /^data:image\/[^;,]+(?:;[^,]*)*;base64,/i;

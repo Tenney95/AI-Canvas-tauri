@@ -80,7 +80,7 @@ it('shows loading, blocks repeated opens, and retries a failed workflow from its
     generateId: () => 'test',
     useAppStore: <T,>(selector: (state: typeof store) => T) => selector(store),
   }));
-  vi.doMock('../../src/services/comfyServers', () => ({
+  vi.doMock('../../src/services/comfyWorkflow/comfyServers', () => ({
     comfyBaseUrlFor: () => 'http://127.0.0.1:8188', DEFAULT_COMFY_URL: 'http://127.0.0.1:8188',
   }));
   let rejectOpen!: (error: Error) => void;
@@ -151,7 +151,7 @@ it.each(['workflow', 'app'] as const)('%s 删除当前云工作流后撤销编�
   vi.doMock('../../src/components/shared/PopupCloseButton', () => ({ default: () => null }));
   vi.doMock('../../src/components/shared/Select', () => ({ default: () => null }));
   vi.doMock('../../src/components/runninghub/RunningHubWorkflowImport', () => ({ default: () => null }));
-  vi.doMock('../../src/services/comfyServers', () => ({ comfyBaseUrlFor: vi.fn(), DEFAULT_COMFY_URL: '' }));
+  vi.doMock('../../src/services/comfyWorkflow/comfyServers', () => ({ comfyBaseUrlFor: vi.fn(), DEFAULT_COMFY_URL: '' }));
   vi.doMock('../../src/services/comfyUIWindowService', () => ({ extractComfyUIIONodes: vi.fn(), openComfyUIWorkflowEditor: vi.fn() }));
   let finishDelete!: (error?: Error) => void;
   const store = {

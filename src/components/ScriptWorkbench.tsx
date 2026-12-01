@@ -27,7 +27,6 @@ import { createWorkbenchArticleSession } from '../services/workbenchArticleServi
 import type { WorkbenchArticleCapture, WorkbenchArticleTarget } from '../types/workbenchArticle';
 import type { DramaAssetKind } from '../types/dramaAssets';
 import { commitSeriesAssetCandidates, extractSeriesAssetsFromFullScript, type SeriesAssetExtractionResult } from '../services/seriesAssetExtractionService';
-import type { EpisodeAssetKind } from '../types/episodeAssets';
 import { buildEpisodeAssetPanelSnapshot, executeEpisodeAssetPanelAction } from '../services/episodeAssetService';
 import type { AgentMode } from '../types/agent';
 import type { AssistantExecutionSelection, TeamTemplateId } from '../types/agentTeam';
@@ -65,8 +64,9 @@ import { resolveAssistantModel } from '../services/ai/assistantStream';
 import { getAssistantTextModelCandidates } from '../services/projectSettingsService';
 import { sanitizeDomainText } from '../services/chat/subAgentMaterials';
 import { needsEpisodeScriptFileSync } from '../utils/manuscriptFileReference';
-import WorkbenchView, { type ScriptWorkbenchViewProps, type WorkbenchPresentation } from './workbench/ScriptWorkbenchView';
+import ScriptWorkbenchView, { type WorkbenchPresentation } from './workbench/ScriptWorkbenchView';
 import { useWorkbenchStoryGraph } from './workbench/useWorkbenchStoryGraph';
+import { WORKBENCH_ASSET_KINDS } from './workbench/workbenchAssetTabs';
 
 const isIntegerInRange = (value: number, min: number, max: number) => Number.isSafeInteger(value) && value >= min && value <= max;
 
@@ -86,9 +86,6 @@ interface WorkbenchAppCloseRequest {
 // 非持久化恢复副本：宿主因切项目卸载时不把未确认丢弃的稿件当作已经放弃。
 const workbenchDraftCache = new Map<string, { drafts: Record<string, WorkbenchDraft>; baselines: Record<string, string> }>();
 const EMPTY_WORKBENCH_NODES: [] = [];
-const WORKBENCH_ASSET_KINDS: Partial<Record<WorkbenchEditorTab, EpisodeAssetKind>> = {
-  characters: 'character', scenes: 'scene', props: 'prop',
-};
 
 const EMPTY_CREATIVE_DRAFT: CreativeDraft = {
   task: '',
@@ -1372,8 +1369,4 @@ export default function ScriptWorkbench({
     presentation={presentation} visible={visible} onSwitchToCanvas={onSwitchToCanvas}
     onBackToStartPage={() => { void useAppStore.getState().returnToStartPage(); }}
     onReturnToProject={onReturnToProject} returningToProject={returningToProject} />;
-}
-
-export function ScriptWorkbenchView(props: ScriptWorkbenchViewProps) {
-  return <WorkbenchView {...props} activeAssetKind={WORKBENCH_ASSET_KINDS[props.snapshot.activeTab]} />;
 }

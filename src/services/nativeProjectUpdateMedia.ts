@@ -2,23 +2,23 @@
 import { invoke } from '@tauri-apps/api/core';
 import { exists, mkdir, readDir, remove } from '@tauri-apps/plugin-fs';
 import * as files from './fileService';
-import { captureNativeProjectArchive, materializeNativeArchiveGlobalAssets, verifyNativeGlobalRecoverySources, type NativeGlobalRecoveryFile } from './nativeProjectArchiveService';
-import { createBoundProjectModelArchiveExportPort, createBoundProjectModelArchiveImportPort } from './projectModelArchiveNativePort';
-import { prepareProjectModelArchiveCapture, readProjectModelArchive } from './projectModelArchiveService';
-import { serializeProjectArchiveV4 } from './projectArchiveV4';
-import { safeExchangePath, type ArchiveAssetDigest } from './projectExchangeDomain';
+import { captureNativeProjectArchive, materializeNativeArchiveGlobalAssets, verifyNativeGlobalRecoverySources, type NativeGlobalRecoveryFile } from './projectTransfer/nativeProjectArchiveService';
+import { createBoundProjectModelArchiveExportPort, createBoundProjectModelArchiveImportPort } from './projectTransfer/projectModelArchiveNativePort';
+import { prepareProjectModelArchiveCapture, readProjectModelArchive } from './projectTransfer/projectModelArchiveService';
+import { serializeProjectArchiveV4 } from './projectTransfer/projectArchiveV4';
+import { safeExchangePath, type ArchiveAssetDigest } from './projectTransfer/projectExchangeDomain';
 import { configValuesEqual } from './configPatch';
-import type { ProjectModelArchiveAsset } from './projectModelArchiveService';
+import type { ProjectModelArchiveAsset } from './projectTransfer/projectModelArchiveService';
 import type { NativeContentRecoveryPoint, NativeProjectUpdateJournal } from './indexedDb/nativeProjectRepository';
 import type { ProjectModelTransferCapture, ProjectModelTransferExportJournal, ProjectModelTransferImportJournal } from '../types/projectModelTransfer';
 import type { ValidatedProjectArchiveV4 } from '../types/projectArchiveV4';
 import { captureNativeAssetSnapshots, rebindNativeAssetReferenceFiles, applyNativeGlobalRecoveryFiles } from './nativeProjectAssetRecovery';
 import { freezeNativeAssetImageReferences } from './nativeAssetReferenceFiles';
 import type { NativeMissingAssetProof } from './nativeMissingAssetBackup';
-import { assertPlainArchiveSource, cleanupVerifiedArchiveSource, frozenArchiveSourceAssets, nativeUpdateSourceName } from './nativeArchiveSourceCleanup';
-import { assertNativeArchiveHistoryCommitted } from './nativeArchiveHistoryCommit';
+import { assertPlainArchiveSource, cleanupVerifiedArchiveSource, frozenArchiveSourceAssets, nativeUpdateSourceName } from './projectTransfer/nativeArchiveSourceCleanup';
+import { assertNativeArchiveHistoryCommitted } from './indexedDb/nativeArchiveHistoryCommit';
 import { isPathInsideDir, trashPathKey } from './fs/undoTrashJournal';
-import { NativeProjectImportPausedError, publishNativeProjectImportAssets, type NativeProjectImportTransfer } from './nativeProjectImportTransfer';
+import { NativeProjectImportPausedError, publishNativeProjectImportAssets, type NativeProjectImportTransfer } from './projectTransfer/nativeProjectImportTransfer';
 
 export interface NativeUpdateBackup {
   operationId: string;

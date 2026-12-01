@@ -18,7 +18,7 @@ vi.mock('react', async () => ({
   useCallback: <T,>(callback: T) => (hooks.callback ??= callback) as T,
   useLayoutEffect: (setup: Effect['setup'], deps: readonly unknown[]) => { hooks.nextEffects.push({ deps, setup }); },
 }));
-vi.mock('../../src/services/comfyMediaSource', () => ({
+vi.mock('../../src/services/comfyWorkflow/comfyMediaSource', () => ({
   acquireComfyMediaSource: media.acquire,
   shouldLoadNativeComfyMedia: (url: string) => url.startsWith('http://localhost:8188/view?'),
 }));

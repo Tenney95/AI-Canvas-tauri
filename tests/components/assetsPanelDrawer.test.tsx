@@ -11,7 +11,7 @@ import type { NodeType } from '../../src/types';
 import type { DramaCharacter, DramaProp } from '../../src/types/dramaAssets';
 import AssetsPanel from '../../src/components/AssetsPanel';
 import CharacterLibraryPanel from '../../src/components/CharacterLibraryPanel';
-import { DramaAssetCard } from '../../src/components/DramaAssetsPanel';
+import { DramaAssetCard } from '../../src/components/assets/DramaAssetCard';
 import DramaAssetListControls from '../../src/components/assets/DramaAssetListControls';
 import { setLocale } from '../../src/i18n';
 import Tabs, { type TabsProps } from '../../src/components/shared/Tabs';

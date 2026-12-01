@@ -87,7 +87,7 @@ Tauri 桌面验收：
 
 状态：运行时终止保护已实现，完成源码、引用、UTF-8 与差异空白静态核对；提交时复用既有钩子执行本批 5 个 TS 文件的定向 ESLint。本次未运行测试、类型检查、构建或桌面验收，待用户验收。
 
-边界：运行时截断只保证本项几何遍历结束，不表示异常父链可由整个 React Flow 或其他模块合法加载。[projectTransferService.ts](../../src/services/projectTransferService.ts) 的归档形状检查尚未校验节点父链，归档入口的拒绝／修复策略仍需独立处理；本次不变更导入合同，也不自动修复历史数据。
+边界：运行时截断只保证本项几何遍历结束，不表示异常父链可由整个 React Flow 或其他模块合法加载。[projectTransferService.ts](../../src/services/projectTransfer/projectTransferService.ts) 的归档形状检查尚未校验节点父链，归档入口的拒绝／修复策略仍需独立处理；本次不变更导入合同，也不自动修复历史数据。
 
 Tauri 桌面验收：
 
@@ -230,14 +230,14 @@ Tauri 桌面验收（准备已有的 RelayOn／LIBAPI 测试模型配置、自�
 
 | 领域 | 共享入口与调用方 | 保留边界 |
 |---|---|---|
-| ComfyUI 响应错误处理 | [comfyQuery.ts](../../src/services/comfyQuery.ts) 导出原样迁入的 `assertComfyResponse`，工作流执行、资源管理及助手 JSON 读取共用 | 成功时不读正文；失败读一次，正文不可读按空内容回退，文案仍包含动作／HTTP 状态及前 200 字符。提交专用 `formatComfyPromptError` 和轮询鉴权错误不替换，短查询超时预算不变 |
-| ComfyUI 工作流文件名清洗 | [comfyUIWindowService.ts](../../src/services/comfyUIWindowService.ts) 导出原清洗函数，[comfyAgentService.ts](../../src/services/comfyAgentService.ts) 导入复用 | 非法字符、空白、默认名及 `.json` 后缀处理不变；窗口回传校验、会话／项目保存凭证、服务器绑定和原生写入授权仍留在各自调用方 |
+| ComfyUI 响应错误处理 | [comfyQuery.ts](../../src/services/comfyWorkflow/comfyQuery.ts) 导出原样迁入的 `assertComfyResponse`，工作流执行、资源管理及助手 JSON 读取共用 | 成功时不读正文；失败读一次，正文不可读按空内容回退，文案仍包含动作／HTTP 状态及前 200 字符。提交专用 `formatComfyPromptError` 和轮询鉴权错误不替换，短查询超时预算不变 |
+| ComfyUI 工作流文件名清洗 | [comfyUIWindowService.ts](../../src/services/comfyUIWindowService.ts) 导出原清洗函数，[comfyAgentService.ts](../../src/services/comfyWorkflow/comfyAgentService.ts) 导入复用 | 非法字符、空白、默认名及 `.json` 后缀处理不变；窗口回传校验、会话／项目保存凭证、服务器绑定和原生写入授权仍留在各自调用方 |
 | 视频元素资源释放 | [canvasVideoPreviewCache.ts](../../src/components/nodes/shared/video/canvasVideoPreviewCache.ts) 的既有 `releaseCanvasVideo` 接口委托 [viewportVideoResource.ts](../../src/components/shared/viewportVideoResource.ts) | 原 HTMLVideoElement／null 签名不变，仍依次暂停、移除 src、调用 load；封面调度、取消、Blob 与媒体资源租约不变 |
-| 字节数组相等判断 | [projectFiles.ts](../../src/services/fs/projectFiles.ts) 导出原 `bytesEqual`，[directorSceneService.ts](../../src/services/directorSceneService.ts) 在既有导入上复用 | 只比较视图长度与逐字节内容；路径授权、不可变写入、哈希、规范序列化及场景／结果清单绑定继续由原调用方校验 |
+| 字节数组相等判断 | [projectFiles.ts](../../src/services/fs/projectFiles.ts) 导出原 `bytesEqual`，[directorSceneService.ts](../../src/services/director/directorSceneService.ts) 在既有导入上复用 | 只比较视图长度与逐字节内容；路径授权、不可变写入、哈希、规范序列化及场景／结果清单绑定继续由原调用方校验 |
 
 未新增模块、依赖或数据迁移，未将不同错误合同、文件权限或资源所有权合并。
 
-在现有 [comfyQuery.test.ts](../../tests/services/comfyQuery.test.ts) 新增 3 项响应读取回归，在 [canvasVideoPreviewCache.test.ts](../../tests/components/canvasVideoPreviewCache.test.ts) 新增 1 项释放顺序及 null 回归；[mediaPreviewMemoryGuard.test.ts](../../tests/components/mediaPreviewMemoryGuard.test.ts) 改为检查公共释放委托，避免要求业务文件保留重复实现。用例已编写／更新，尚未执行。
+在现有 [comfyQuery.test.ts](../../tests/services/comfyWorkflow/comfyQuery.test.ts) 新增 3 项响应读取回归，在 [canvasVideoPreviewCache.test.ts](../../tests/components/canvasVideoPreviewCache.test.ts) 新增 1 项释放顺序及 null 回归；[mediaPreviewMemoryGuard.test.ts](../../tests/components/mediaPreviewMemoryGuard.test.ts) 改为检查公共释放委托，避免要求业务文件保留重复实现。用例已编写／更新，尚未执行。
 
 本次未运行测试，待用户验收；提交时复用既有钩子对本批 11 个 TS 文件执行定向 ESLint，通过后提交。未执行类型检查、构建、真实请求或桌面实测；实现阶段仅完成调用链、迁移文本、UTF-8／原 BOM 与混合换行及差异空白静态核对。
 
@@ -250,9 +250,9 @@ Tauri 桌面验收（准备测试项目、已有 ComfyUI 工作流及完成后�
 
 自动回归由用户在仓库根目录执行：
 
-- ComfyUI：`npx vitest run tests/services/comfyQuery.test.ts tests/services/comfyMemory.test.ts tests/services/comfyAgentService.test.ts tests/services/comfyWorkflowSaveBack.test.ts tests/services/comfyWorkflowAudioIO.test.ts`。
+- ComfyUI：`npx vitest run tests/services/comfyWorkflow/comfyQuery.test.ts tests/services/comfyWorkflow/comfyMemory.test.ts tests/services/comfyWorkflow/comfyAgentService.test.ts tests/services/comfyWorkflowSaveBack.test.ts tests/services/comfyWorkflow/comfyWorkflowAudioIO.test.ts`。
 - 视频资源：`npx vitest run tests/components/canvasVideoPreviewCache.test.ts tests/components/mediaPreviewMemoryGuard.test.ts tests/components/viewportImage.test.tsx`。
-- 项目文件及导演场景：`npx vitest run tests/services/aiAppProjectFiles.test.ts tests/services/directorSceneService.test.ts`。
+- 项目文件及导演场景：`npx vitest run tests/services/aiAppProjectFiles.test.ts tests/services/director/directorSceneService.test.ts`。
 
 类型检查可执行 `npm run typecheck` 与 `npm run test:typecheck`。以上命令本批均未运行。
 
@@ -292,14 +292,14 @@ Tauri 桌面验收（准备测试项目、已有 ComfyUI 工作流及完成后�
 
 ### Q13 P2 批量生成与普通生成存在参数和可执行条件分叉
 
-入口为 [GroupNode.tsx:139](../../src/components/nodes/GroupNode.tsx#L139) 和 [MultiSelectToolbar.tsx:273](../../src/components/canvas/MultiSelectToolbar.tsx#L273)。两者进入 [batchExecute.ts:65](../../src/utils/batchExecute.ts#L65) 的独立单节点执行器，只有 `workflow-api` 分支委托给 `executeGeneration`。
+入口为 [GroupNode.tsx:139](../../src/components/nodes/GroupNode.tsx#L139) 和 [MultiSelectToolbar.tsx:273](../../src/components/canvas/MultiSelectToolbar.tsx#L273)。两者进入 [batchExecute.ts:65](../../src/services/ai/batchExecute.ts#L65) 的独立单节点执行器，只有 `workflow-api` 分支委托给 `executeGeneration`。
 
 已确认的差异：
 
 - 批量直接使用节点原始 `prompt`；普通入口在 [generationService.ts:286](../../src/services/generationService.ts#L286) 和 [AINodeDialog.tsx:445](../../src/components/nodes/AINodeDialog.tsx#L445) 合并项目风格、节点风格与分类型提示词后缀。因此相同节点单独生成与分组生成会使用不同提示词。风格母图已有底层注入，这项缺口指文字风格与后缀，不能扩大为所有参考素材都失效。
-- [batchExecute.ts:167](../../src/utils/batchExecute.ts#L167) 固定调用单张 `generateImage`；后者 [generateImage.ts:60](../../src/services/ai/generateImage.ts#L60) 固定传数量 1，忽略节点 `batchCount`。普通入口处理多图数量及串行多图策略。
+- [batchExecute.ts:167](../../src/services/ai/batchExecute.ts#L167) 固定调用单张 `generateImage`；后者 [generateImage.ts:60](../../src/services/ai/generateImage.ts#L60) 固定传数量 1，忽略节点 `batchCount`。普通入口处理多图数量及串行多图策略。
 - 批量图片／视频／音频参数不传 `runninghubModelParameters`；普通入口有传递，例如 [generationService.ts:540](../../src/services/generationService.ts#L540)。[runninghubMedia.ts:249](../../src/services/ai/providers/runninghubMedia.ts#L249) 使用该字段组装参数，批量会丢掉用户填写的模型专属参数。
-- [batchExecute.ts:444](../../src/utils/batchExecute.ts#L444) 一律要求非空提示词及节点自身模型身份；普通入口 [generationService.ts:277](../../src/services/generationService.ts#L277) 允许云工作流／RunningHub 的无提示词任务，并有项目默认模型解析。批量入口可能提前跳过单独可以执行的节点。
+- [batchExecute.ts:444](../../src/services/ai/batchExecute.ts#L444) 一律要求非空提示词及节点自身模型身份；普通入口 [generationService.ts:277](../../src/services/generationService.ts#L277) 允许云工作流／RunningHub 的无提示词任务，并有项目默认模型解析。批量入口可能提前跳过单独可以执行的节点。
 
 建议让批量层负责筛选、顺序与结果汇总，逐步复用普通生成的参数准备和单节点执行；先迁移图片／视频，再覆盖文本、音频、动画和全景。保留批量一次历史、通知汇总、工作流顺序、旧任务恢复与派生结果守卫，避免简单委托造成重复历史或逐节点 Toast。对话 Agent 的 `generationRuntime` 保持自身授权边界，不一起替换。
 
@@ -307,7 +307,7 @@ Tauri 桌面验收（准备测试项目、已有 ComfyUI 工作流及完成后�
 
 ### Q14 P2 批量排队期间修改节点，后续仍使用旧数据
 
-[batchExecute.ts:574](../../src/utils/batchExecute.ts#L574) 从开始时传入的 `nodes` 构建队列，[第 620 行](../../src/utils/batchExecute.ts#L620) 逐个传入旧节点对象；[第 70 行](../../src/utils/batchExecute.ts#L70) 直接使用旧 `node.data`，直到 [第 109 行](../../src/utils/batchExecute.ts#L109) 才以实时 Store 登记当前 revision 的守卫。
+[batchExecute.ts:574](../../src/services/ai/batchExecute.ts#L574) 从开始时传入的 `nodes` 构建队列，[第 620 行](../../src/services/ai/batchExecute.ts#L620) 逐个传入旧节点对象；[第 70 行](../../src/services/ai/batchExecute.ts#L70) 直接使用旧 `node.data`，直到 [第 109 行](../../src/services/ai/batchExecute.ts#L109) 才以实时 Store 登记当前 revision 的守卫。
 
 触发场景：A、B 有依赖顺序，A 运行期间用户修改 B 的提示词或模型。B 出队时仍发送旧参数，却用修改后的画布 revision 建立守卫；旧请求有机会通过校验并回填到已修改节点。队列初建时的 `loading` 筛选也不能证明 B 到出队时仍未被其他入口启动。此项适用于未委托普通入口的批量路径。
 
@@ -317,7 +317,7 @@ Tauri 桌面验收（准备测试项目、已有 ComfyUI 工作流及完成后�
 
 ### Q15 P3 独立节点批量执行没有并发上限
 
-[batchExecute.ts:628](../../src/utils/batchExecute.ts#L628) 对全部孤立节点直接 `Promise.all`，另有连通节点队列同时运行。选中较多互不连线的节点时会同时开始全部上传／模型请求，既有工作流串行规则只约束工作流节点。
+[batchExecute.ts:628](../../src/services/ai/batchExecute.ts#L628) 对全部孤立节点直接 `Promise.all`，另有连通节点队列同时运行。选中较多互不连线的节点时会同时开始全部上传／模型请求，既有工作流串行规则只约束工作流节点。
 
 建议复用 [runBatchTasks](../../src/services/ai/batchUtils.ts#L10) 的有限 worker 池，从小并发值开始；上限应统计连通队列与孤立队列的合计，同时保留部分成功、稳定统计与工作流顺序，不自动重投付费请求。当前没有吞吐基准或线上限流证据，收益表述仅限“约束请求峰值”，不承诺速度提升。
 
@@ -599,7 +599,7 @@ Q30 样例：speech 的 245/246/250 行、mureka 的 346/348/349 行、youchuan 
 ```powershell
 npx vitest run tests/services/projectSnapshotService.test.ts tests/hooks/useNodeCreation.test.tsx tests/components/nodeMenuModelPreferences.test.tsx tests/services/mediaParameterMappings.test.ts tests/services/runninghubModelManifest.test.ts
 npx vitest run tests/store/history.test.ts tests/services/gridAssetRoundTrip.test.ts tests/services/fsTrash.test.ts tests/services/videoEditorWindowService.test.ts
-npx vitest run tests/services/chat/agentToolExecution.test.ts tests/services/chat/agentRoundExecutor.test.ts tests/services/pluginResourceService.test.ts
+npx vitest run tests/services/chat/agentToolExecution.test.ts tests/services/chat/agentRoundExecutor.test.ts tests/services/plugins/pluginResourceService.test.ts
 ```
 
 现有下游用例不能替代六种新建入口、两个删除 Hook 的直接回归；实施时需补其调用时序和过期场景。Rust 检查与三平台桌面验收须按实际改动范围另行授权，不因列出建议命令就自动执行。
@@ -864,7 +864,7 @@ cargo test --lib blender_runtime::result::tests
 2. 对不同尺寸的多个节点执行平均分布，再用 Shift 拖动间距手柄，核对两侧节点与共同中心、撤销/重做和保存重开；已有实际布局算法与调用保持一致。
 3. ComfyUI 分别使用图片、`video` / `file` 视频槽和音频槽，检查显式素材与普通引用的上传、去重与槽位不足提示。无素材的可选分支仍可摘除，必填分支/独立输出及未知结构保留；主机路径或连线不能被上传文件名覆盖。旧资产索引标签迁移和存储健康占用/压力展示一并回归。
 
-供用户执行，运行目录为仓库根目录：`npx vitest run tests/services/comfyDefaultIONodes.test.ts tests/services/comfyWorkflowAudioIO.test.ts tests/services/comfyMediaRouting.test.ts tests/components/distributionGapHandles.test.tsx tests/services/indexedDbService.test.ts tests/services/storageHealth.test.ts`；按需执行 `npm run typecheck` 与 `npm run test:typecheck`。本轮均未运行，自动化不能代替上述桌面和真实 ComfyUI 验收。回滚仅恢复本批 6 个文件的删除块及键表引用和相关文档，不回退前批提交或用户数据。
+供用户执行，运行目录为仓库根目录：`npx vitest run tests/services/comfyWorkflow/comfyDefaultIONodes.test.ts tests/services/comfyWorkflow/comfyWorkflowAudioIO.test.ts tests/services/comfyWorkflow/comfyMediaRouting.test.ts tests/components/distributionGapHandles.test.tsx tests/services/indexedDbService.test.ts tests/services/storageHealth.test.ts`；按需执行 `npm run typecheck` 与 `npm run test:typecheck`。本轮均未运行，自动化不能代替上述桌面和真实 ComfyUI 验收。回滚仅恢复本批 6 个文件的删除块及键表引用和相关文档，不回退前批提交或用户数据。
 
 ## 2026-11-20 外观、模型能力与图片编辑局部精简
 
@@ -921,9 +921,9 @@ cargo test --lib blender_runtime::result::tests
 
 - 清理旧视频帧数控件、旧画布缩放滑块和旧资产文件夹标签样式。浅色主题的联合选择器继续覆盖其他成员。Tauri 桌面端在深浅主题分别打开视频参数、画布缩放和外部文件夹导航，核对秒数输入、缩放加减及锁定、文件夹层级和浅色筛选控件。现有入口见 [videoParamSelectorProtocol.test.ts](../../tests/components/videoParamSelectorProtocol.test.ts)、[useCanvasWheelZoom.test.ts](../../tests/hooks/useCanvasWheelZoom.test.ts) 与 [assetsPanelDrawer.test.tsx](../../tests/components/assetsPanelDrawer.test.tsx)。
 - RunningHub 的 18 个 Seedance 2.0 Global／SparkVideo 端点在原位置复用 `generateAudio`、`ratio`、`returnLastFrame`、`seed` 的构造，每次创建独立字段及嵌套对象。静态展开后字段内容与顺序一致。Tauri 桌面端选择对应文生、图生和多参考端点，核对四个字段的原值和顺序，以及参考素材与分辨率等其余设置。已有全表哈希、对象隔离及请求构造断言见 [runninghubModelManifest.test.ts](../../tests/services/runninghubModelManifest.test.ts#L14) 和 [runninghubMedia.test.ts](../../tests/services/runninghubMedia.test.ts#L173)。
-- 移除无调用的旧单图捕获入口和两处专用导入。Tauri 桌面端在新项目复核引用本地图片的视频节点及已有任务恢复，确认有效图片仍可读取，引用丢失或图片内容变化仍按原验证逻辑处理。现有边界回归见 [nativeVideoImageReference.test.ts](../../tests/services/nativeVideoImageReference.test.ts) 和 [nativeMediaStoppedProjection.test.ts](../../tests/services/nativeMediaStoppedProjection.test.ts)。
+- 移除无调用的旧单图捕获入口和两处专用导入。Tauri 桌面端在新项目复核引用本地图片的视频节点及已有任务恢复，确认有效图片仍可读取，引用丢失或图片内容变化仍按原验证逻辑处理。现有边界回归见 [nativeVideoImageReference.test.ts](../../tests/services/nativeMedia/nativeVideoImageReference.test.ts) 和 [nativeMediaStoppedProjection.test.ts](../../tests/services/nativeMedia/nativeMediaStoppedProjection.test.ts)。
 
-在仓库根目录可运行 `npm test -- tests/components/videoParamSelectorProtocol.test.ts tests/hooks/useCanvasWheelZoom.test.ts tests/components/assetsPanelDrawer.test.tsx tests/services/runninghubModelManifest.test.ts tests/services/runninghubMedia.test.ts tests/services/nativeVideoImageReference.test.ts tests/services/nativeMediaStoppedProjection.test.ts`。
+在仓库根目录可运行 `npm test -- tests/components/videoParamSelectorProtocol.test.ts tests/hooks/useCanvasWheelZoom.test.ts tests/components/assetsPanelDrawer.test.tsx tests/services/runninghubModelManifest.test.ts tests/services/runninghubMedia.test.ts tests/services/nativeMedia/nativeVideoImageReference.test.ts tests/services/nativeMedia/nativeMediaStoppedProjection.test.ts`。
 
 ## 2026-11-20 扩图、模型菜单与 Qwen 参数精简
 

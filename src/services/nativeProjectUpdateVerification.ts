@@ -3,12 +3,12 @@ import type { NativeProjectUpdateJournal } from './indexedDb/nativeProjectReposi
 import type { ProjectModelTransferImportJournal } from '../types/projectModelTransfer';
 import { remove } from '@tauri-apps/plugin-fs';
 import { configValuesEqual } from './configPatch';
-import { captureNativeProjectArchive, verifyNativeGlobalRecoverySources } from './nativeProjectArchiveService';
+import { captureNativeProjectArchive, verifyNativeGlobalRecoverySources } from './projectTransfer/nativeProjectArchiveService';
 import { applyNativeGlobalRecoveryFiles } from './nativeProjectAssetRecovery';
-import { createBoundProjectModelArchiveExportPort, createBoundProjectModelArchiveImportPort } from './projectModelArchiveNativePort';
+import { createBoundProjectModelArchiveExportPort, createBoundProjectModelArchiveImportPort } from './projectTransfer/projectModelArchiveNativePort';
 import { listNativeContentRecoveryPoints } from './indexedDb/nativeProjectRepository';
 import { nativeUpdateInventory, openNativeUpdateBackup, verifyNativeRestoreAssets, verifyNativeUpdateBackup } from './nativeProjectUpdateMedia';
-import { prepareProjectModelArchiveCapture } from './projectModelArchiveService';
+import { prepareProjectModelArchiveCapture } from './projectTransfer/projectModelArchiveService';
 import { verifyNativeMissingAssetBackups } from './nativeMissingAssetBackup';
 
 /** 不能由 caller 提交回执代替；重新读取原生备份、原材料及已发布的目标文件。 */

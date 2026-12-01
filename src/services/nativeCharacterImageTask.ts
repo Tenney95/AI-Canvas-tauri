@@ -13,8 +13,8 @@ import { isCharacterVisualCandidateExtension, saveCharacterVisualResult } from '
 import { EXCHANGE, REVISIONS, ROOTS, TRANSFER, assertNoPendingNativeSharedSync, increment,
   isNativeProjectId, openNativeProjectDatabase, transact } from './indexedDb/nativeProjectRepository';
 import { sha256BytesHex } from './mediaDataUrl';
-import { isNativeMediaContentPath } from './nativeMediaContentPath';
-import { captureNativeMediaLocalResult, readNativeMediaLocalResult } from './nativeMediaLocalResult';
+import { isNativeMediaContentPath } from './ai/nativeMedia/nativeMediaContentPath';
+import { captureNativeMediaLocalResult, readNativeMediaLocalResult } from './ai/nativeMedia/nativeMediaLocalResult';
 import { projectModelSourceToken } from './projectModelComparisonMaterial';
 
 const PREFIX = 'character-image-task:';

@@ -11,10 +11,8 @@ import { textNodeHeight } from '../../utils/num';
 import { getNodeBounds, getParentOffset } from '../../utils/nodeBounds';
 import { t } from '../../i18n';
 import { resolveEffectiveModel } from '../../components/nodes/shared/toolbar/presetAction';
-import {
-  getConfiguredModelGroups,
-  hasVisionInputCapability,
-} from '../../components/nodes/shared/defaultModels';
+import { getConfiguredModelGroups } from './modelCatalog';
+import { hasVisionInputCapability } from './textModelCapabilities';
 import { generateText } from './generateText';
 
 export type ReversePromptKind = 'image' | 'images' | 'video' | 'text';

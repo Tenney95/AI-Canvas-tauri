@@ -4,11 +4,11 @@ import type { VideoEditorProjectRecord } from '../../types/videoEditor';
 import { getVideoTrack, relayoutSequential } from '../../types/videoEditor';
 import { configValuesEqual } from '../configPatch';
 import { validateNativeVideoEditorRecord } from '../videoEditorRecordValidation';
-import { safeExchangePath } from '../projectExchangeDomain';
+import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import type { NativeMediaLocalOutput } from '../../types/media';
-import { validateNativeMediaLocalOutputs } from '../nativeMediaCollection';
-import { readNativeMediaLocalResult } from '../nativeMediaLocalResult';
-import { isSafeNativeProtocolTaskId, validateNativeProtocolContext } from '../nativeProtocolContext';
+import { validateNativeMediaLocalOutputs } from '../ai/nativeMedia/nativeMediaCollection';
+import { readNativeMediaLocalResult } from '../ai/nativeMedia/nativeMediaLocalResult';
+import { isSafeNativeProtocolTaskId, validateNativeProtocolContext } from '../ai/nativeMedia/nativeProtocolContext';
 import { CANVASES, EPISODES, EXCHANGE, REVISIONS, ROOTS, TRANSFER, assertNoPendingNativeSharedSync,
   isNativeCanvasId, isNativeEpisodeId, isNativeProjectId, openNativeProjectDatabase, readCanvasTarget, transact, type NativeProjectOptions } from './nativeProjectRepository';
 

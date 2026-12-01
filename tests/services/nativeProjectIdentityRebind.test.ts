@@ -3,7 +3,7 @@ import { webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ProjectArchiveBusinessV4 } from '../../src/types/projectArchiveV4';
 import type { ProjectModelTransferExchange } from '../../src/types/projectModelTransfer';
-import { buildProjectExchangeSnapshotV2 } from '../../src/services/projectArchiveV4';
+import { buildProjectExchangeSnapshotV2 } from '../../src/services/projectTransfer/projectArchiveV4';
 import { rebindRetiredNativeSnapshot } from '../../src/services/nativeProjectIdentityRebind';
 
 beforeEach(() => vi.stubGlobal('crypto', webcrypto));

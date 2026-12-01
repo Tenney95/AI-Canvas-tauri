@@ -1,15 +1,15 @@
 /** 新画布媒体回执账本：只记录原任务身份和恢复条件，不读取或改写旧待续队列。 */
 import { isImageOutputCountRange } from '../ai/modelCapabilityValidation';
-import type { NativeVideoImageReference } from '../nativeVideoImageReference';
-import { readNativeMediaOrigin, type NativeMediaOrigin } from '../nativeMediaOrigin';
-import { safeExchangePath } from '../projectExchangeDomain';
+import type { NativeVideoImageReference } from '../ai/nativeMedia/nativeVideoImageReference';
+import { readNativeMediaOrigin, type NativeMediaOrigin } from '../ai/nativeMedia/nativeMediaOrigin';
+import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import type { NativeMediaLocalResult, NativeMediaLocalOutput, NativeMediaRecoveryBinding, NativeMediaCompletion, NativeApimartImageBatch } from '../../types/media';
 import type { NativeMediaSubmissionPreparation } from '../../types/media';
-import { validateNativeImageBatch, nativeImageBatchResults } from '../nativeImageBatch';
-import { validateNativeMediaLocalOutputs } from '../nativeMediaCollection';
-import { validateNativeProtocolContext } from '../nativeProtocolContext';
+import { validateNativeImageBatch, nativeImageBatchResults } from '../ai/nativeMedia/nativeImageBatch';
+import { validateNativeMediaLocalOutputs } from '../ai/nativeMedia/nativeMediaCollection';
+import { validateNativeProtocolContext } from '../ai/nativeMedia/nativeProtocolContext';
 import { configValuesEqual } from '../configPatch';
-import { isNativeMediaContentPath } from '../nativeMediaContentPath';
+import { isNativeMediaContentPath } from '../ai/nativeMedia/nativeMediaContentPath';
 import { hasControlCharacters } from '../../utils/controlCharacters';
 import type { CanvasContext, CanvasDocument, ProjectRecord } from '../../types/project';
 import { assertNoPendingNativeSharedSync, CANVASES, EXCHANGE, ROOTS, TRANSFER, isNativeCanvasId, isNativeProjectId, openNativeProjectDatabase,

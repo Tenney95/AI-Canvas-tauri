@@ -276,7 +276,7 @@ npm run test:typecheck
 
 ```powershell
 npx vitest run tests/services/chat/workbenchAgentInvocationService.test.ts tests/services/chat/workbenchConversationScope.test.ts tests/services/chat/conversationExecutionController.test.ts tests/services/workbenchAgentScope.test.ts tests/services/chat/seriesTools.test.ts tests/services/chat/subAgentMaterials.test.ts tests/services/chat/subAgentService.test.ts tests/services/chat/subAgentTools.test.ts tests/services/chat/skillCatalog.test.ts tests/services/chat/skillTools.test.ts tests/services/chat/agentConversationContext.test.ts tests/services/chat/conversationBranchService.test.ts tests/services/chat/detachedChatSyncController.test.ts tests/services/assistantStreamProtocol.test.ts tests/components/agentTeamControls.test.tsx tests/components/scriptWorkbench.test.tsx tests/components/chatMessages.test.ts tests/store/chat.test.ts
-npx vitest run tests/services/projectArchiveValidation.test.ts tests/services/projectTransferService.test.ts tests/services/projectImportService.test.ts
+npx vitest run tests/services/projectTransfer/projectArchiveValidation.test.ts tests/services/projectTransfer/projectTransferService.test.ts tests/services/projectTransfer/projectImportService.test.ts
 ```
 
 回滚：撤销本节对应智能调度入口、工作台目标接线与只读范围扩展，恢复工作台的待发送草稿行为；保留已保存稿件、会话及任务记录，不删除原团队图与产物。不需要原生权限、依赖或数据库版本变更。

@@ -14,7 +14,7 @@ const driver = vi.hoisted(() => ({
 }));
 vi.mock('../../src/store/useAppStore', () => ({ useAppStore: { getState: () => driver.state, subscribe: () => () => {} } }));
 vi.mock('../../src/services/ai/apimartImageResult', () => ({ fetchApimartTask: vi.fn(), queryApimartImageResult: driver.queryApimartImageResult }));
-vi.mock('../../src/services/nativeWorkflowTasks', () => ({ assertWorkflowContract: vi.fn(), queryNativeWorkflowOriginal: driver.queryWorkflow }));
+vi.mock('../../src/services/ai/nativeMedia/nativeWorkflowTasks', () => ({ assertWorkflowContract: vi.fn(), queryNativeWorkflowOriginal: driver.queryWorkflow }));
 vi.mock('../../src/services/ai/modelProtocol', async (original) => ({
   ...await original<typeof import('../../src/services/ai/modelProtocol')>(),
   submitModelProtocol: driver.submit,
@@ -26,7 +26,7 @@ vi.mock('../../src/services/ai/modelProtocolPoll', () => ({
 vi.mock('../../src/services/ai/generateImage', () => ({ characterImageRecoveryProtocols: () => driver.protocols }));
 vi.mock('../../src/services/ai/providerCatalogService', () => ({ getProviderDefinition: () => ({ id: 'custom-openai' }) }));
 vi.mock('../../src/services/indexedDb/nativeMediaTaskRepository', () => ({ normalizeNativeMediaProviderBase: (value: string) => value.replace(/\/+$/, '') }));
-vi.mock('../../src/services/nativeModelProtocolTask', () => ({
+vi.mock('../../src/services/ai/nativeMedia/nativeModelProtocolTask', () => ({
   nativeProtocolQueryPaths: () => ['submit.data.task_id'],
   nativeProtocolQueryDigest: async (_id: string, protocol: NormalizedModelExecutionProtocol) => protocol.poll?.path === '/tasks/{{submit.data.task_id}}' ? 'b'.repeat(64) : 'c'.repeat(64),
   captureNativeProtocolContext: () => ({ submit: { data: { task_id: 'job-1' } } }),

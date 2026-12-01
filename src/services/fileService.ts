@@ -9,14 +9,14 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { isLocalMediaUrl, isRemoteMediaUrl, localMediaUrlToPath } from '../utils/mediaUrl';
 import { isNativeProjectBindingFile } from '../utils/nativeProjectBindingFile';
-import { shouldLoadNativeComfyImage } from './comfyImageSource';
+import { shouldLoadNativeComfyImage } from './comfyWorkflow/comfyImageSource';
 import type { MediaDownloadRequest } from './ai/mediaDownloadAccess';
 import { downloadGithubBytes, githubMirrorUrl } from './githubDownloadService';
 import { identifyAsset, getRelativeAssetPath } from './fs/assetIndex';
 import { readAssetTextFile } from './fs/assetTextFiles';
 import { canReuseProjectFile, type ProjectFileStaging } from './fs/projectFileStaging';
 import { walkDirectoryFiles, type AssetScanOptions } from './fs/assetLibrary';
-import { isNativeProjectMediaContentPath } from './nativeMediaContentPath';
+import { isNativeProjectMediaContentPath } from './ai/nativeMedia/nativeMediaContentPath';
 import { completeMediaRelocation, mediaFileAllocationKey, persistMediaRelocation, retiredMediaPaths, type MediaRelocation } from './indexedDb/mediaRelocations';
 import {
   decodeDataUrlBytesAsync,

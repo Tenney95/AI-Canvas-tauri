@@ -43,11 +43,11 @@ vi.mock('../../src/store/useAppStore', () => ({ useAppStore: Object.assign(
   { getState: () => ({ showToast: driver.toast, setSettingsOpen: driver.openSettings }) },
 ) }));
 vi.mock('../../src/i18n', () => ({ useT: () => (text: string) => text }));
-vi.mock('../../src/services/comfyServers', () => ({
+vi.mock('../../src/services/comfyWorkflow/comfyServers', () => ({
   probeComfyServer: driver.probe, comfyBaseUrlFor: driver.resolveUrl, DEFAULT_COMFY_URL: 'http://127.0.0.1:8188',
 }));
 vi.mock('../../src/services/comfyUIWindowService', () => ({ openComfyUIWorkflowEditor: driver.editor }));
-vi.mock('../../src/components/nodes/shared/defaultModels', () => ({
+vi.mock('../../src/services/ai/modelCatalog', () => ({
   defaultModelGroups: [], getConfiguredModelGroups: () => [], getGeneralModelGroups: () => [],
 }));
 vi.mock('../../src/components/shared/ProviderBadge', () => ({ default: 'badge' }));

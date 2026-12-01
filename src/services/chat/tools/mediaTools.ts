@@ -3,9 +3,9 @@
  */
 import { useAppStore } from '../../../store/useAppStore';
 import { isTauriEnv } from '../../fs/core';
-import { comfyBaseUrlFor } from '../../comfyServers';
-import { fetchNodeInputSpecs } from '../../comfyWorkflowService';
-import { comfyWorkflowParameterKey, loadComfyWorkflowParameters } from '../../comfyWorkflowParameters';
+import { comfyBaseUrlFor } from '../../comfyWorkflow/comfyServers';
+import { fetchNodeInputSpecs } from '../../comfyWorkflow/comfyWorkflowService';
+import { comfyWorkflowParameterKey, loadComfyWorkflowParameters } from '../../comfyWorkflow/comfyWorkflowParameters';
 import { isRunningHubWorkflow, isCloudWorkflow, mediaProviderConfigId, workflowExecution } from '../../workflowExecutionService';
 import { AUTODL_H3_WORKFLOW, validateWorkflowApiManifest, resolveWorkflowApiInputValues } from '../../workflowApi/autodlWorkflowManifest';
 import { completeWorkflowApiNodeTask, workflowApiConnection } from '../../workflowApi/workflowApiAdapter';
@@ -28,7 +28,7 @@ import type {
 import {
   findMediaModelOption,
   getMediaModelOptions,
-} from '../../../components/nodes/shared/defaultModels';
+} from '../../ai/modelCatalog';
 import {
   extractModelMention,
   MEDIA_PERSIST_FAILED_MESSAGE,
@@ -45,9 +45,9 @@ import { recordMcpOperationProgress } from '../../mcp/mcpOperationService';
 import { generationInputSnapshot } from '../canvasNodeVersion';
 import { captureLegacyCanvasContext, isProjectExpectedContextCurrent } from '../../projectExecutionContext';
 import { listNativeMediaTasks, type NativeMediaTaskRecord } from '../../indexedDb/nativeMediaTaskRepository';
-import { nativeImageBatchSummary } from '../../nativeImageBatch';
-import { readNativeMediaRecoverySummary } from '../../nativeMediaRecoverySummary';
-import { supportsNativeMediaProtocol } from '../../nativeMediaCapabilities';
+import { nativeImageBatchSummary } from '../../ai/nativeMedia/nativeImageBatch';
+import { readNativeMediaRecoverySummary } from '../../ai/nativeMedia/nativeMediaRecoverySummary';
+import { supportsNativeMediaProtocol } from '../../ai/nativeMedia/nativeMediaCapabilities';
 import type { AgentToolDisplaySnapshot } from '../../../types/agent';
 import {
   registerAgentTool,
@@ -366,7 +366,7 @@ async function executeNativeMediaResume(context: AgentToolContext, input: Native
     modelContent: JSON.stringify({ operationId: row.operationId, recovery: before, ...(before.canContinueGenerationStage
       ? { nextTool: 'media_resume_generation_stage', mayIncurCost: true } : {}) }), errorCode: before.canContinueGenerationStage ? 'MEDIA_STAGE_CONFIRMATION_REQUIRED' : 'MEDIA_RECOVERY_STALE' };
   try {
-    const { resumeNativeVolcengineTask } = await import('../../nativeVolcengineRecovery');
+    const { resumeNativeVolcengineTask } = await import('../../ai/nativeMedia/nativeVolcengineRecovery');
     await resumeNativeVolcengineTask(row.operationId, context.signal, { allowUnstartedStage: stageAllowed });
     const completed = (await listNativeMediaTasks(row.ownerProjectId, { canvasId: row.canvasId, operationId: row.operationId })).find((entry) => entry.operationId === row.operationId);
     const recovery = completed && await readNativeMediaRecoverySummary(completed);
@@ -1053,7 +1053,7 @@ export function registerMediaAgentTools(): Array<() => void> {
             const delivered = native?.find((row) => row.origin?.messageId === assistantMessageId && row.status === 'delivered') ?? original;
             if (delivered) {
               if (placeholderLifecycle) completeCanvasDerivation(placeholderLifecycle.guard);
-              const { projectNativeMediaMessages } = await import('../../nativeMediaMessages');
+              const { projectNativeMediaMessages } = await import('../../ai/nativeMedia/nativeMediaMessages');
               if (originalNativeContext && isProjectExpectedContextCurrent(originalNativeContext, useAppStore.getState(), { checkCanvasRevision: false })) {
                 await projectNativeMediaMessages(context.conversationId).catch(() => undefined);
               }
@@ -1074,7 +1074,7 @@ export function registerMediaAgentTools(): Array<() => void> {
             && ['prepared', 'submitted', 'outcome-unknown'].includes(row.status));
           if (pendingNative) {
             if (originalNativeContext) {
-              const { projectNativeMediaStoppedState } = await import('../../nativeMediaAutoDelivery');
+              const { projectNativeMediaStoppedState } = await import('../../ai/nativeMedia/nativeMediaAutoDelivery');
               await projectNativeMediaStoppedState(pendingNative.operationId, originalNativeContext, {
                 isCurrent: () => !placeholderLifecycle || isCanvasDerivationFresh(placeholderLifecycle.guard, useAppStore.getState()),
               }).catch(() => false);

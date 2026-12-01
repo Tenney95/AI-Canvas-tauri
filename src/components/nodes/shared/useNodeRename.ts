@@ -5,7 +5,7 @@ import { useCallback } from 'react';
 import type { BaseNodeData } from '../../../types';
 import { useAppStore } from '../../../store/useAppStore';
 import { buildNodeFileName, getAssetUrlFromPath, getNativeProjectOwner, renameProjectFileToLabel } from '../../../services/fileService';
-import { isNativeProjectMediaContentPath } from '../../../services/nativeMediaContentPath';
+import { isNativeProjectMediaContentPath } from '../../../services/ai/nativeMedia/nativeMediaContentPath';
 
 export function useNodeRename(id: string, data: BaseNodeData, fallback: string) {
   const displayLabel = data.displayLabel || data.fileName || data.label || fallback;

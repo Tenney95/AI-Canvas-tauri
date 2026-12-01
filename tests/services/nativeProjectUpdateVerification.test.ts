@@ -1,6 +1,6 @@
 /** 新项目提交前的权威读回编排；只使用隔离替身，不访问真实文件。 */
 import { beforeEach, expect, it, vi } from 'vitest';
-import type { ProjectModelArchiveAsset } from '../../src/services/projectModelArchiveService';
+import type { ProjectModelArchiveAsset } from '../../src/services/projectTransfer/projectModelArchiveService';
 import type { NativeProjectUpdateJournal } from '../../src/services/indexedDb/nativeProjectRepository';
 
 const legacyAudioMedia = [{ id: 'old-audio', kind: 'file', extension: 'pcm', bytes: 4, sha256: 'a'.repeat(64) }];
@@ -9,9 +9,9 @@ const probes = vi.hoisted(() => ({ backup: vi.fn(async () => {}), capture: vi.fn
   publish: vi.fn(async () => {}), points: vi.fn(async () => [] as Array<{ operationId: string }>), restore: vi.fn(async () => {}),
   openBackup: vi.fn(), project: vi.fn(), remove: vi.fn(async () => {}) }));
 vi.mock('@tauri-apps/plugin-fs', () => ({ remove: probes.remove }));
-vi.mock('../../src/services/projectModelArchiveService', () => ({ prepareProjectModelArchiveCapture: probes.project }));
-vi.mock('../../src/services/nativeProjectArchiveService', () => ({ captureNativeProjectArchive: probes.capture }));
-vi.mock('../../src/services/projectModelArchiveNativePort', () => ({
+vi.mock('../../src/services/projectTransfer/projectModelArchiveService', () => ({ prepareProjectModelArchiveCapture: probes.project }));
+vi.mock('../../src/services/projectTransfer/nativeProjectArchiveService', () => ({ captureNativeProjectArchive: probes.capture }));
+vi.mock('../../src/services/projectTransfer/projectModelArchiveNativePort', () => ({
   createBoundProjectModelArchiveExportPort: () => ({ inspectAssets: probes.inspect }),
   createBoundProjectModelArchiveImportPort: () => ({ verifyMediaPublication: probes.publish }),
 }));

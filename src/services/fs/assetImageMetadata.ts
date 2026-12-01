@@ -10,7 +10,7 @@ import { CATEGORY_EXTENSIONS, getAssetUrlFromPath, getBaseDir, isTauriEnv, joinP
 import { identifyAsset } from './assetIndex';
 import type { AssetImageIdentity, AssetImageRecord, AssetImageReference, AssetImageReferenceView, AssetImageSaveInput } from '../../types/assetImage';
 import { isNativeAssetId } from '../indexedDb/nativeAssetRepository';
-import { safeExchangePath } from '../projectExchangeDomain';
+import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 
 const CHUNK_SIZE = 256 * 1024;
 export const MAX_ASSET_IMAGE_REFERENCES = 16;

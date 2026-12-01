@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const native = vi.hoisted(() => ({ matches: vi.fn(() => false), fetch: vi.fn() }));
-vi.mock('../../src/services/comfyImageSource', () => ({ shouldLoadNativeComfyImage: native.matches }));
+vi.mock('../../src/services/comfyWorkflow/comfyImageSource', () => ({ shouldLoadNativeComfyImage: native.matches }));
 vi.mock('../../src/services/ai/httpTransport', () => ({ corsSafeFetch: native.fetch }));
 
 import { createResilientReader as makeReader, createVideoInput } from '../../src/services/videoEditorMediaService';

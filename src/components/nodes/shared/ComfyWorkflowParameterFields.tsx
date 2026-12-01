@@ -1,5 +1,5 @@
 import type { ComfyWorkflowParameter } from '../../../types/comfyWorkflow';
-import { comfyWorkflowParameterKey } from '../../../services/comfyWorkflowParameters';
+import { comfyWorkflowParameterKey } from '../../../services/comfyWorkflow/comfyWorkflowParameters';
 import { getCloudWorkflowParameterPriority } from '../../../services/cloudWorkflowParameterControls';
 import CloudWorkflowParameterField from './CloudWorkflowParameterField';
 import { useT } from '../../../i18n';

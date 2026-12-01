@@ -2,8 +2,8 @@
 import type { ProjectExchangeSnapshotV2, ProjectArchiveVideoEditorV4 } from '../types/projectArchiveV4';
 import type { ProjectModelTransferExchange } from '../types/projectModelTransfer';
 import { normalizeStoryGraph } from './storyGraphService';
-import { remapStoryGraphBindings } from './projectExchangeDomain';
-import { exchangeReferencesV2, parseProjectExchangeSnapshotV2 } from './projectExchangeV2Format';
+import { remapStoryGraphBindings } from './projectTransfer/projectExchangeDomain';
+import { exchangeReferencesV2, parseProjectExchangeSnapshotV2 } from './projectTransfer/projectExchangeV2Format';
 
 export function rebindRetiredNativeSnapshot(input: ProjectExchangeSnapshotV2, exchange: ProjectModelTransferExchange,
   retiredIds: readonly string[], editor?: ProjectArchiveVideoEditorV4): {

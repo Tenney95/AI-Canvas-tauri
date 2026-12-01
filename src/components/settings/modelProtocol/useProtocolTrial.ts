@@ -32,7 +32,7 @@ import {
   parseChatApiResponse,
   resolveNativeTextChatProtocol,
 } from '../../../services/ai/chatApiProtocol';
-import { resolveTextModelContextSpec } from '../../nodes/shared/defaultModels';
+import { resolveTextModelContextSpec } from '../../../services/ai/textModelCapabilities';
 import { resolveMagpieContextWindow } from '../../../services/ai/providerPolicies';
 import { resolveKlingModelContract } from '../../../services/ai/providerCatalogService';
 import { resolveEffectivePromptLimits } from '../../../services/ai/imagePromptLimits';

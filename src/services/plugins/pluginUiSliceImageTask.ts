@@ -12,10 +12,10 @@ import { getAssetUrlFromPath, getProjectDataDir, joinPath } from '../fileService
 import { readImageSourceBlob } from '../fs/imageSourceBlob';
 import { openDB, STORE_METADATA } from '../indexedDb/schema';
 import { sha256BytesHex } from '../mediaDataUrl';
-import { readNativeMediaLocalResult } from '../nativeMediaLocalResult';
-import { isNativeMediaContentPath } from '../nativeMediaContentPath';
-import { persistNativeMediaResult } from '../nativeMediaResultPersistence';
-import { nativeQueryCredentialProof } from '../nativeProtocolRecovery';
+import { readNativeMediaLocalResult } from '../ai/nativeMedia/nativeMediaLocalResult';
+import { isNativeMediaContentPath } from '../ai/nativeMedia/nativeMediaContentPath';
+import { persistNativeMediaResult } from '../ai/nativeMedia/nativeMediaResultPersistence';
+import { nativeQueryCredentialProof } from '../ai/nativeMedia/nativeProtocolRecovery';
 import { PollTaskFailedError } from '../pollTask';
 import { captureLegacyCanvasContext } from '../projectExecutionContext';
 import { readRasterImageDimensions } from '../rasterImageDimensions';

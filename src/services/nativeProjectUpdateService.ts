@@ -1,20 +1,20 @@
 /** 新作品更新与恢复：冻结来源、独立备份、文件发布和事务 journal。 */
 import type { ProjectArchiveVideoEditorV4, ProjectExchangeSnapshotV2, ValidatedProjectArchiveV4 } from '../types/projectArchiveV4';
 import type { ProjectModelTransferCapture, ProjectModelTransferExchange, ProjectModelTransferImportJournal } from '../types/projectModelTransfer';
-import type { ProjectMergePlanV2, ProjectMergeSideV2 } from './projectMergeV2Service';
-import { buildProjectMergePlanV2, resolveProjectMergeV2 } from './projectMergeV2Service';
-import { captureNativeProjectArchive } from './nativeProjectArchiveService';
-import { createBoundProjectModelArchiveExportPort } from './projectModelArchiveNativePort';
-import { importProjectModelArchiveHistory, materializeProjectModelArchiveBusiness, prepareProjectModelArchiveCapture } from './projectModelArchiveService';
-import { commitNativeArchiveHistory } from './nativeArchiveHistoryCommit';
-import { projectArchivePayloadFromSnapshotV2, readProjectArchiveV4, readProjectArchiveV4Files, serializeProjectArchiveV4 } from './projectArchiveV4';
-import { buildProjectExchangeBundleV2, createProjectExchangeRevisionV2, findProjectExchangeBaseV2 } from './projectExchangeV2Format';
-import { deriveLegacyProjectionProofFromRevisions } from './projectExchangeV2Domain';
+import type { ProjectMergePlanV2, ProjectMergeSideV2 } from './projectTransfer/projectMergeV2Service';
+import { buildProjectMergePlanV2, resolveProjectMergeV2 } from './projectTransfer/projectMergeV2Service';
+import { captureNativeProjectArchive } from './projectTransfer/nativeProjectArchiveService';
+import { createBoundProjectModelArchiveExportPort } from './projectTransfer/projectModelArchiveNativePort';
+import { importProjectModelArchiveHistory, materializeProjectModelArchiveBusiness, prepareProjectModelArchiveCapture } from './projectTransfer/projectModelArchiveService';
+import { commitNativeArchiveHistory } from './indexedDb/nativeArchiveHistoryCommit';
+import { projectArchivePayloadFromSnapshotV2, readProjectArchiveV4, readProjectArchiveV4Files, serializeProjectArchiveV4 } from './projectTransfer/projectArchiveV4';
+import { buildProjectExchangeBundleV2, createProjectExchangeRevisionV2, findProjectExchangeBaseV2 } from './projectTransfer/projectExchangeV2Format';
+import { deriveLegacyProjectionProofFromRevisions } from './projectTransfer/projectExchangeV2Domain';
 import { listNativeContentRecoveryPoints, replaceNativeContentWithRecovery } from './indexedDb/nativeProjectRepository';
 import { NATIVE_EDITOR_CHOICE_KEY, nativeEditorChoiceRequired, resolveNativeEditorUpdate } from './videoEditorArchive';
 import { cleanupFinalizedNativeProjectUpdateSource, createNativeUpdateBackup, withNativeRestorePoint, nativeUpdateInventory,
   verifyNativeRestoreAssets, verifyNativeUpdateBackup, withStagedNativeUpdateSource } from './nativeProjectUpdateMedia';
-import { createBoundProjectModelArchiveImportPort } from './projectModelArchiveNativePort';
+import { createBoundProjectModelArchiveImportPort } from './projectTransfer/projectModelArchiveNativePort';
 import { configValuesEqual } from './configPatch';
 import { sha256BytesHex } from './mediaDataUrl';
 import { projectModelSourceToken } from './projectModelComparisonMaterial';
@@ -22,12 +22,12 @@ import { invoke } from '@tauri-apps/api/core';
 import { preserveNativeUpdateFields } from './nativeProjectUpdatePreservation';
 import { pinNativeHistoricalEditorMedia } from './nativeProjectHistoricalEditorMedia';
 import { materializeNativeRawRecovery, referencedNativeRecoveryAssets } from './nativeProjectRawRecovery';
-import { materializeNativeArchiveAssetMetadata } from './nativeArchiveAssetMetadata';
+import { materializeNativeArchiveAssetMetadata } from './projectTransfer/nativeArchiveAssetMetadata';
 import { allocateNativeRecoveryAssets, applyNativeGlobalRecoveryFiles } from './nativeProjectAssetRecovery';
-import { materializeNativeArchiveGlobalAssets, verifyNativeGlobalRecoverySources, type NativeGlobalRecoveryFile } from './nativeProjectArchiveService';
+import { materializeNativeArchiveGlobalAssets, verifyNativeGlobalRecoverySources, type NativeGlobalRecoveryFile } from './projectTransfer/nativeProjectArchiveService';
 import { prepareNativeMissingAssetBackup, verifyNativeMissingAssetBackups } from './nativeMissingAssetBackup';
 import { rebindRetiredNativeSnapshot } from './nativeProjectIdentityRebind';
-import { NativeProjectImportPausedError, type NativeProjectImportTransfer } from './nativeProjectImportTransfer';
+import { NativeProjectImportPausedError, type NativeProjectImportTransfer } from './projectTransfer/nativeProjectImportTransfer';
 import { prepareNativeProjectUpdate, readNativeProjectUpdate, advanceNativeProjectUpdate, commitNativeProjectUpdate, listNativeRetiredIdentityIds,
   type NativeProjectUpdateJournal } from './indexedDb/nativeProjectRepository';
 

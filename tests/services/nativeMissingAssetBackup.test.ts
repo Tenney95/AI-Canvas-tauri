@@ -6,7 +6,7 @@ import type { ValidatedProjectArchiveV4 } from '../../src/types/projectArchiveV4
 const io = vi.hoisted(() => ({ invoke: vi.fn(), lstat: vi.fn(), paths: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: io.invoke }));
 vi.mock('@tauri-apps/plugin-fs', () => ({ lstat: io.lstat }));
-vi.mock('../../src/services/projectModelArchiveNativePort', () => ({ currentStoragePaths: io.paths }));
+vi.mock('../../src/services/projectTransfer/projectModelArchiveNativePort', () => ({ currentStoragePaths: io.paths }));
 import { prepareNativeMissingAssetBackup, validateNativeMissingAssetProof, assertNativeFileMissing } from '../../src/services/nativeMissingAssetBackup';
 
 const operation = '00000000-0000-4000-8000-000000000001', root = 'r2-00000000-0000-4000-8000-000000000002';

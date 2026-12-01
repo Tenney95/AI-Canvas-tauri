@@ -1,6 +1,6 @@
 /** 独立工作台仅显示主窗口快照；短暂本地输入保留到主窗口确认，禁止自行保存或调模型。 */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ScriptWorkbenchView } from './ScriptWorkbench';
+import ScriptWorkbenchView from './workbench/ScriptWorkbenchView';
 import { connectScriptWorkbenchWindow } from '../services/scriptWorkbenchWindowService';
 import { applyAppearanceTheme } from '../services/appearance/appearanceRuntime';
 import { getBuiltinAppearanceTheme } from '../services/appearance/appearanceDefaults';

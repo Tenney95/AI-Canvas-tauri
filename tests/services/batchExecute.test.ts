@@ -5,7 +5,7 @@ import type { Edge, Node } from '@xyflow/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppState } from '../../src/store/useAppStore';
 import type { BaseNodeData } from '../../src/types';
-import type { BatchContext } from '../../src/utils/batchExecute';
+import type { BatchContext } from '../../src/services/ai/batchExecute';
 import { DRAMA_EXTRACT_MARKER } from '../../src/types/dramaAssets';
 
 const mocks = vi.hoisted(() => ({
@@ -82,7 +82,7 @@ vi.mock('../../src/store/useAppStore', () => ({
   },
 }));
 
-import { batchExecuteNodes as executeBatch } from '../../src/utils/batchExecute';
+import { batchExecuteNodes as executeBatch } from '../../src/services/ai/batchExecute';
 import { VideoPollingPausedError } from '../../src/services/pollManager';
 
 function deferred<T>() {

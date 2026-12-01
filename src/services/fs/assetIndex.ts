@@ -11,7 +11,7 @@ import {
   putAssetIndexes,
   type AssetIndexRecord,
 } from '../indexedDbService';
-import { safeExchangePath } from '../projectExchangeDomain';
+import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import { getNativeProjectOwner, getProjectDataDir, stripVerbatimPrefix } from './core';
 
 export type AssetSource = AssetIndexRecord['source'];

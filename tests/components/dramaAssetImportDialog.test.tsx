@@ -35,7 +35,7 @@ vi.mock('../../src/i18n', async (original) => {
 vi.mock('../../src/components/shared/ModalOverlay', () => ({ default: () => null }));
 
 import DramaAssetImportDialog from '../../src/components/assets/DramaAssetImportDialog';
-import { useDramaAssetImportDialog } from '../../src/hooks/useDramaAssetImportDialog';
+import { useDramaAssetImportDialog } from '../../src/components/assets/useDramaAssetImportDialog';
 import { setLocale } from '../../src/i18n';
 
 const preview: DramaAssetImportPreview = { name: '共享素材包',

@@ -27,13 +27,13 @@ import { isTransientMediaUrl, persistMediaUrlToProjectData } from '../fileServic
 import { normalizeExecutionSelection, normalizeTeamProfile } from './teams/teamProfileService';
 import { restoreCreationProfileSelection } from '../creationProfiles/creationProfileManifest';
 import { normalizeConversationWorkbenchTarget } from './workbenchConversationScope';
-import { safeExchangePath } from '../projectExchangeDomain';
-import { readNativeArchiveChatMedia } from '../projectArchiveChatMedia';
+import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
+import { readNativeArchiveChatMedia } from '../projectTransfer/projectArchiveChatMedia';
 import { configValuesEqual } from '../configPatch';
 import { openDB, STORE_CHAT_MESSAGES, STORE_CHAT_CONVERSATIONS, STORE_METADATA } from '../indexedDb/schema';
 import type { NativeMediaTaskRecord } from '../indexedDb/nativeMediaTaskRepository';
-import { nativeImageBatchResults, nativeImageBatchSettled, nativeImageBatchSummary } from '../nativeImageBatch';
-import { nativeMediaLocalOutputs } from '../nativeMediaCollection';
+import { nativeImageBatchResults, nativeImageBatchSettled, nativeImageBatchSummary } from '../ai/nativeMedia/nativeImageBatch';
+import { nativeMediaLocalOutputs } from '../ai/nativeMedia/nativeMediaCollection';
 import { doesNativeExecutionOwnConversation, isRegisteredNativeConversationAlias } from './conversationProjectScope';
 
 const isNativeArtifact = (artifact: MediaGenerationResult | undefined) => !!artifact
@@ -367,7 +367,7 @@ export async function projectNativeMediaMessageBatch(record: NativeMediaTaskReco
   const partialDelivery = summary && (summary.failedTasks > 0 || summary.failedSubmissions > 0 || summary.unknownSubmissions > 0 || summary.notStartedSubmissions > 0 || summary.candidateCount < summary.requestedCount);
   let partialNote = partialDelivery && summary ? `原批次部分完成：已保存 ${summary.candidateCount} 个候选，失败任务 ${summary.failedTasks} 个，失败提交 ${summary.failedSubmissions} 个，待核对提交 ${summary.unknownSubmissions} 个，未开始提交 ${summary.notStartedSubmissions} 个。` : '';
   if (!record.apimartImageBatch) {
-    const workflow = record.recovery?.kind === 'workflow' && !record.completion ? await (await import('../nativeWorkflowRepository')).readNativeWorkflowSummary(record) : undefined;
+    const workflow = record.recovery?.kind === 'workflow' && !record.completion ? await (await import('../indexedDb/nativeWorkflowRepository')).readNativeWorkflowSummary(record) : undefined;
     const failedTasks = record.completion?.failedTasks ?? workflow?.failedTasks ?? 0;
     const failedSubmissions = record.completion?.failedSubmissions ?? workflow?.failedSubmissions ?? 0;
     const unknownSubmissions = record.completion?.unknownSubmissions ?? workflow?.unknownSubmissions ?? 0;
@@ -378,7 +378,7 @@ export async function projectNativeMediaMessageBatch(record: NativeMediaTaskReco
     }
   }
   const outputLabel = record.apimartImageBatch ? '候选图片' : '媒体产物';
-  const { readNativeMediaLocalResult } = await import('../nativeMediaLocalResult');
+  const { readNativeMediaLocalResult } = await import('../ai/nativeMedia/nativeMediaLocalResult');
   for (const file of files) { await readNativeMediaLocalResult(record.canvasId, file); if (!isCurrent()) throw new Error('原画布已切换，图片回执保留'); }
   const db = await openDB();
   return new Promise((resolve, reject) => {

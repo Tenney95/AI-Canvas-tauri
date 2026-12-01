@@ -5,8 +5,8 @@ import {
   compileMagiGatewayRequest, MAGI_VIDEO_GATEWAYS, magiGatewayCapability, magiGatewayProtocol, validateMagiGatewayTask,
 } from '../../src/services/ai/providers/magiVideoGateways';
 import { resolveCanonicalVideoRequest } from '../../src/services/ai/videoRequestResolver';
-import { captureNativeQueryContractId, resolveNativeQueryContract } from '../../src/services/nativeProtocolRecovery';
-import { nativeProtocolQueryDigest, nativeProtocolTaskIdContext } from '../../src/services/nativeModelProtocolTask';
+import { captureNativeQueryContractId, resolveNativeQueryContract } from '../../src/services/ai/nativeMedia/nativeProtocolRecovery';
+import { nativeProtocolQueryDigest, nativeProtocolTaskIdContext } from '../../src/services/ai/nativeMedia/nativeModelProtocolTask';
 import { resolvePoll } from '../../src/services/ai/modelProtocolPoll';
 import type { MediaReference } from '../../src/types/aiTypes';
 

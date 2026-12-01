@@ -20,7 +20,7 @@ import { getEnabledProjectStyleReferenceUrl } from '../projectSettingsService';
 import { DEFAULT_BASE_URLS } from '../../constants/api';
 import { mapImageDimensions } from '../aiDimensions';
 import { generateDreaminaImage } from '../dreaminaService';
-import { executeComfyUIGenerate } from '../comfyWorkflowService';
+import { executeComfyUIGenerate } from '../comfyWorkflow/comfyWorkflowService';
 import { isRunningHubWorkflow } from '../workflowExecutionService';
 import { executeRunningHubWorkflow } from './providers/runninghubWorkflow';
 import { splitRunningHubPrompt } from './providers/runninghubWorkflowInputs';
@@ -55,7 +55,7 @@ import { aigcsiImageExecutionProfile, usesAigcsiModelProtocol } from './provider
 import { resolveImageOutputsPerJob, resolveImageExecutionCapability } from './mediaModelCapabilities';
 import { DREAMINA_IMAGE_RATIOS } from './dreaminaModels';
 import { compileVideoReferencePrompt } from './referencePrompt';
-import { isNativeVideoSubmissionGuard } from '../nativeVideoSubmission';
+import { isNativeVideoSubmissionGuard } from './nativeMedia/nativeVideoSubmission';
 import { isNativeCharacterImageSubmissionGuard, runNativeCharacterImageTask } from '../nativeCharacterImageTask';
 import { isCharacterImageTaskContext } from '../characterImageTaskContext';
 import { uploadMinimaxImageReference } from '../uploadService';
@@ -710,7 +710,7 @@ async function runImageBatch(
         } });
     }
     if (characterContext || state.projectExecutionContext?.modelGeneration === 1 && !characterWorkbench) {
-      const { runNativeBuiltinImageTask } = await import('../nativeBuiltinImageTask');
+      const { runNativeBuiltinImageTask } = await import('./nativeMedia/nativeBuiltinImageTask');
       return await runNativeBuiltinImageTask({ nodeId: params.nodeId, mode: 'protocol', modelId: modelName, connectionId, baseUrl,
         secrets: [apiKey],
         expectedCount: requestedCount, modelRef: generalModel ? `general/${generalModel.id}` : `${connectionId}/${modelName}`,

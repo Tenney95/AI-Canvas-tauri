@@ -21,7 +21,7 @@ import {
   getGeneralModelGroups,
   getMediaModelOptions,
   type MediaModelOption,
-} from '../../components/nodes/shared/defaultModels';
+} from '../ai/modelCatalog';
 import {
   cancelScheduledAgentExecution,
 } from './agentScheduler';

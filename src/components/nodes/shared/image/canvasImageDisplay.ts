@@ -3,7 +3,7 @@
  */
 import { acquireCachedCanvasImagePreview, acquireCanvasImagePreview } from './canvasImagePreviewCache';
 import { getPerformanceModeBudget } from '../../../../services/performanceModeRuntime';
-import { acquireComfyImageSource, shouldLoadNativeComfyImage } from '../../../../services/comfyImageSource';
+import { acquireComfyImageSource, shouldLoadNativeComfyImage } from '../../../../services/comfyWorkflow/comfyImageSource';
 
 export interface DisplayQueue {
   enqueue: (key: object, commit: () => void, delayMs?: number) => () => void;

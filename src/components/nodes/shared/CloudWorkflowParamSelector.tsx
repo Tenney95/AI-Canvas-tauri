@@ -16,9 +16,9 @@ import RunningHubParameterFields from './RunningHubParameterFields';
 import WorkflowApiParameterFields from './WorkflowApiParameterFields';
 import ComfyWorkflowParameterFields from './ComfyWorkflowParameterFields';
 import type { ComfyVideoParameterFields } from './VideoParamSelector';
-import { comfyBaseUrlFor } from '../../../services/comfyServers';
-import { fetchNodeInputSpecs } from '../../../services/comfyWorkflowService';
-import { comfyWorkflowParameterKey, loadComfyWorkflowParameters, splitComfyWorkflowInputs } from '../../../services/comfyWorkflowParameters';
+import { comfyBaseUrlFor } from '../../../services/comfyWorkflow/comfyServers';
+import { fetchNodeInputSpecs } from '../../../services/comfyWorkflow/comfyWorkflowService';
+import { comfyWorkflowParameterKey, loadComfyWorkflowParameters, splitComfyWorkflowInputs } from '../../../services/comfyWorkflow/comfyWorkflowParameters';
 import { estimateComfyH3VideoSize, injectVideoParamsIntoWorkflow } from '../../../services/comfyWorkflow/workflowDimensions';
 import { resolveVideoSubmissionControls, type VideoSubmissionControlParams } from '../../../services/ai/videoRequestResolver';
 

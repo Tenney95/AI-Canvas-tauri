@@ -23,7 +23,7 @@ import { buildStandardImageRequestBody } from '../imageParameterMappings';
 import { prepareReferenceImageUpload } from '../referenceImageUpload';
 import { redactModelProtocolError, throwIfDefinitiveModelResponseFailure } from '../modelProtocolHttp';
 import { sha256BytesHex } from '../../mediaDataUrl';
-import { isNativeVideoSubmissionGuard } from '../../nativeVideoSubmission';
+import { isNativeVideoSubmissionGuard } from '../nativeMedia/nativeVideoSubmission';
 import { isCharacterImageTaskContext } from '../../characterImageTaskContext';
 import { isNativeCharacterImageSubmissionGuard, runNativeCharacterImageTask } from '../../nativeCharacterImageTask';
 import { isOpenAIPaintMaskContract, prepareCharacterImageMask } from '../characterImageMask';
@@ -377,7 +377,7 @@ export async function generateImageStandardBatch(
       });
     }
     if (useAppStore.getState().projectExecutionContext?.modelGeneration === 1 || isNativeVideoSubmissionGuard(params.beforeSubmit) || isCharacterImageTaskContext(params.beforeSubmit)) {
-      const { runNativeBuiltinImageTask } = await import('../../nativeBuiltinImageTask');
+      const { runNativeBuiltinImageTask } = await import('../nativeMedia/nativeBuiltinImageTask');
       const { createMediaDownloadAccess } = await import('../mediaDownloadAccess');
       const connectionId = params.providerConfigId;
       if (!connectionId) throw new Error('原生图片缺少原连接身份');

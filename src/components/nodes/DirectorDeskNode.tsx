@@ -29,7 +29,7 @@ import ResizeHandle from './shared/ResizeHandle';
 import { useNodeRename } from './shared/useNodeRename';
 import { useAppStore } from '../../store/useAppStore';
 import { saveDataUrlToProjectData, buildNodeFileName, isTauriEnv } from '../../services/fileService';
-import { collectDirectorImageUrls } from '../../services/directorDeskService';
+import { collectDirectorImageUrls } from '../../services/director/directorDeskService';
 import {
   DIRECTOR_RUNTIME_OPTIONS,
   exportDirectorRuntimeFrame,
@@ -39,17 +39,17 @@ import {
   resolveDirectorRuntime,
   subscribeDirectorRuntime,
   type DirectorRuntimeCapture,
-} from '../../services/directorRuntimeRegistry';
-import { normalizeDirectorResultManifestReference } from '../../services/directorSceneSchema';
+} from '../../services/director/directorRuntimeRegistry';
+import { normalizeDirectorResultManifestReference } from '../../services/director/directorSceneSchema';
 import {
   cancelDirectorOperation,
   getActiveDirectorNodeOperation,
   setDirectorNodeRuntime,
   startDirectorNodeOperation,
   subscribeDirectorNodeOperations,
-} from '../../services/directorNodeOperationService';
+} from '../../services/director/directorNodeOperationService';
 import type { DirectorNodeOperationRequest, DirectorOperationSnapshot } from '../../types/directorOperation';
-import { loadDirectorPrevisScene, saveDirectorPrevisOutput, subscribeDirectorPrevisOpen } from '../../services/directorPrevisService';
+import { loadDirectorPrevisScene, saveDirectorPrevisOutput, subscribeDirectorPrevisOpen } from '../../services/director/directorPrevisService';
 import LazyLoadBoundary, { LazyLoadFallback } from '../shared/LazyLoadBoundary';
 import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation, type CanvasDerivationGuard } from '../../services/canvasDerivationGuard';
 
@@ -180,7 +180,7 @@ function DirectorDeskNode({
         await saveDirectorPrevisOutput(id, 'image', async (signal) => {
           const scene = await loadDirectorPrevisScene(projectId, previsReference);
           signal.throwIfAborted();
-          const { createDirectorPrevisRenderer } = await import('../../services/directorPrevisRenderer');
+          const { createDirectorPrevisRenderer } = await import('../../services/director/directorPrevisRenderer');
           signal.throwIfAborted();
           const mount = document.createElement('div');
           mount.className = 'fixed invisible pointer-events-none h-48 w-80';

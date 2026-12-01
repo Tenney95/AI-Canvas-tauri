@@ -24,7 +24,7 @@ import { pollTask, PollTaskFailedError } from '../../../src/services/pollTask';
 import { useAppStore } from '../../../src/store/useAppStore';
 import type { ImageOutputParameters, ResolvedModelProtocolPoll } from '../../../src/types/aiTypes';
 import * as fileService from '../../../src/services/fileService';
-import * as comfyPolling from '../../../src/services/comfyPolling';
+import * as comfyPolling from '../../../src/services/comfyWorkflow/comfyPolling';
 import * as indexedDbService from '../../../src/services/indexedDbService';
 import { createH3QuickAdaptTemplate } from '../../../src/services/ai/h3ModelCapabilities';
 import { resolveModelExecutionProfile } from '../../../src/services/ai/modelProtocol';

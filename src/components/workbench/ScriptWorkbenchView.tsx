@@ -5,7 +5,7 @@ import { useT } from '../../i18n';
 import { isTauriEnv } from '../../services/fs/core';
 import type { CreativeFieldId, EpisodeCreativeAction } from '../../services/seriesCreativeService';
 import type { DramaAssetKind } from '../../types/dramaAssets';
-import { normalizeEpisodeAssetRoster, type EpisodeAssetKind, type EpisodeAssetPanelActionResult } from '../../types/episodeAssets';
+import { normalizeEpisodeAssetRoster, type EpisodeAssetPanelActionResult } from '../../types/episodeAssets';
 import type {
   ScriptWorkbenchAction, ScriptWorkbenchDispatch, ScriptWorkbenchSnapshot, WorkbenchCreativeDraft,
   WorkbenchEditorTab, WorkbenchPendingAction,
@@ -15,13 +15,9 @@ import type { StoryGraphDetail, StoryGraphEvidence } from '../../types/storyGrap
 import type { WorkbenchArticleTarget } from '../../types/workbenchArticle';
 import { needsEpisodeScriptFileSync } from '../../utils/manuscriptFileReference';
 import ModelSelector from '../nodes/shared/ModelSelector';
-import OriginalWritingEditor from '../OriginalWritingEditor';
 import AssetExtractionPreviewDialog from '../series/AssetExtractionPreviewDialog';
 import EpisodeAssetPanel from '../series/EpisodeAssetPanel';
-import WorkbenchCollaborationDialog from '../series/WorkbenchCollaborationDialog';
-import WorkbenchContextSummary from '../series/WorkbenchContextSummary';
-import WorkbenchSplitDialog from '../series/WorkbenchSplitDialog';
-import SeriesSourceBrowser, { type SeriesSourceBrowserRemote } from '../SeriesSourceBrowser';
+import SeriesSourceBrowser, { type SeriesSourceBrowserRemote } from '../series/SeriesSourceBrowser';
 import TeamExecutionPicker from '../shared/agentTeams/TeamExecutionPicker';
 import TeamRunCard from '../shared/agentTeams/TeamRunCard';
 import { LazyLoadBoundary, LazyLoadFallback } from '../shared/LazyLoadBoundary';
@@ -31,7 +27,12 @@ import PopupCloseButton from '../shared/PopupCloseButton';
 import Tabs from '../shared/Tabs';
 import EpisodeCreativeForm from './EpisodeCreativeForm';
 import OutlineFilesPanel from './OutlineFilesPanel';
+import OriginalWritingEditor from './OriginalWritingEditor';
 import WorkbenchArticleAssistant from './WorkbenchArticleAssistant';
+import WorkbenchCollaborationDialog from './WorkbenchCollaborationDialog';
+import WorkbenchContextSummary from './WorkbenchContextSummary';
+import WorkbenchSplitDialog from './WorkbenchSplitDialog';
+import { WORKBENCH_ASSET_KINDS } from './workbenchAssetTabs';
 
 const StoryGraphPanel = lazy(() => import('../storyGraph/StoryGraphPanel'));
 
@@ -148,10 +149,11 @@ function WorkbenchRenameDialog({ name, onClose, onSave }: { name: string; onClos
 }
 
 /** 两种展示共用的纯视图；所有保存、模型与资产能力均通过主窗口 dispatch。 */
-export default function WorkbenchView({ snapshot, dispatch: dispatchAction, activeAssetKind, standalone = false, presentation = 'modal', visible = true, closingWindow = false,
+export default function ScriptWorkbenchView({ snapshot, dispatch: dispatchAction, standalone = false, presentation = 'modal', visible = true, closingWindow = false,
   onSwitchToCanvas, onBackToStartPage, onReturnToProject, returningToProject = false, externalError = '', onDismissError
-}: ScriptWorkbenchViewProps & { activeAssetKind: EpisodeAssetKind | undefined }) {
+}: ScriptWorkbenchViewProps) {
   const t = useT();
+  const activeAssetKind = WORKBENCH_ASSET_KINDS[snapshot.activeTab];
   const pageHeader = !standalone && presentation === 'page';
   const nativeWindowControls = isTauriEnv();
   const macWindowControls = nativeWindowControls && typeof navigator !== 'undefined'

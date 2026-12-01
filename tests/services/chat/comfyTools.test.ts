@@ -8,13 +8,13 @@ import type { AgentToolContext } from '../../../src/services/chat/toolRegistry';
 const discoverMock = vi.hoisted(() => vi.fn());
 const validateMock = vi.hoisted(() => vi.fn());
 const executeMock = vi.hoisted(() => vi.fn());
-const executeNativeMock = vi.hoisted(() => vi.fn<typeof import('../../../src/services/comfyAgentService').executeValidatedNativeComfyUIWorkflow>());
+const executeNativeMock = vi.hoisted(() => vi.fn<typeof import('../../../src/services/comfyWorkflow/comfyAgentService').executeValidatedNativeComfyUIWorkflow>());
 const persistNativeOriginMock = vi.hoisted(() => vi.fn());
 const summaryMock = vi.hoisted(() => vi.fn());
 const saveOfferSummaryMock = vi.hoisted(() => vi.fn());
 const saveWorkflowMock = vi.hoisted(() => vi.fn());
 
-vi.mock('../../../src/services/comfyAgentService', () => ({
+vi.mock('../../../src/services/comfyWorkflow/comfyAgentService', () => ({
   discoverComfyUI: discoverMock,
   validateComfyUIWorkflow: validateMock,
   executeValidatedComfyUIWorkflow: executeMock,
@@ -23,8 +23,8 @@ vi.mock('../../../src/services/comfyAgentService', () => ({
   getComfyWorkflowSaveOfferSummary: saveOfferSummaryMock,
   saveCompletedComfyUIWorkflow: saveWorkflowMock,
 }));
-vi.mock('../../../src/services/nativeMediaOriginPersistence', () => ({ persistNativeMediaOrigin: persistNativeOriginMock }));
-vi.mock('../../../src/services/nativeMediaMessages', () => ({ projectNativeMediaMessages: vi.fn(async () => undefined) }));
+vi.mock('../../../src/services/ai/nativeMedia/nativeMediaOriginPersistence', () => ({ persistNativeMediaOrigin: persistNativeOriginMock }));
+vi.mock('../../../src/services/ai/nativeMedia/nativeMediaMessages', () => ({ projectNativeMediaMessages: vi.fn(async () => undefined) }));
 
 import { useAppStore } from '../../../src/store/useAppStore';
 import { registerComfyAgentTools } from '../../../src/services/chat/tools/comfyTools';

@@ -7,7 +7,7 @@ import { getProviderDefinition, fetchProviderModelCatalog } from '../../src/serv
 import { testProviderConnection } from '../../src/services/testConnection';
 import { saveWorkflowApiDrafts, parseWorkflowApiFields } from '../../src/services/workflowApi/workflowApiConfig';
 import { useAppStore } from '../../src/store/useAppStore';
-import { findMediaModelOption } from '../../src/components/nodes/shared/defaultModels';
+import { findMediaModelOption } from '../../src/services/ai/modelCatalog';
 import { workflowExecution } from '../../src/services/workflowExecutionService';
 import { createWorkflowApiDraft } from '../../src/services/workflowApi/workflowApiDefinition';
 import { WORKFLOW_RANDOM_SEED } from '../../src/services/workflowSeed';

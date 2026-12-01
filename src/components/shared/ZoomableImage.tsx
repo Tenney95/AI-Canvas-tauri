@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useImageViewportGesture } from '../../hooks/useImageViewportGesture';
 import { acquireFullscreenImageSource, FullscreenImageSourceError, FULLSCREEN_IMAGE_ERRORS } from '../../services/fullscreenImageSource';
-import type { ComfyMediaSourceLease } from '../../services/comfyMediaSource';
+import type { ComfyMediaSourceLease } from '../../services/comfyWorkflow/comfyMediaSource';
 import { useT } from '../../i18n';
 
 const MIN_SCALE = 1;

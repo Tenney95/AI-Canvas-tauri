@@ -44,7 +44,7 @@ export function registerImageGenerationTests() {
       vi.doMock('../../../src/components/nodes/shared/PromptPanel', () => ({
         default: function PromptPanelMock() { return null; },
       }));
-      vi.doMock('../../../src/components/nodes/shared/defaultModels', () => ({ findMediaModelOption: vi.fn() }));
+      vi.doMock('../../../src/services/ai/modelCatalog', () => ({ findMediaModelOption: vi.fn() }));
       vi.doMock('../../../src/services/aiService', () => ({
         generateText, generateTextResult: vi.fn(), generateImage, generateImagesBatch: vi.fn(), generateVideo: vi.fn(), generateAudio: vi.fn(), buildPanoramaPrompt: vi.fn(),
       }));
@@ -133,7 +133,7 @@ export function registerImageGenerationTests() {
       vi.doMock('../../../src/i18n', () => ({ useT: () => (text: string) => text }));
       vi.doMock('@tauri-apps/api/core', () => ({ convertFileSrc: (path: string) => path }));
       vi.doMock('../../../src/components/nodes/shared/PromptPanel', () => ({ default: function PromptPanelMock() { return null; } }));
-      vi.doMock('../../../src/components/nodes/shared/defaultModels', () => ({ findMediaModelOption: vi.fn() }));
+      vi.doMock('../../../src/services/ai/modelCatalog', () => ({ findMediaModelOption: vi.fn() }));
       vi.doMock('../../../src/services/aiService', () => ({ generateText, generateTextResult, generateImage: vi.fn(),
         generateImagesBatch: vi.fn(), generateVideo: vi.fn(), generateAudio: vi.fn(), buildPanoramaPrompt: vi.fn() }));
       vi.doMock('../../../src/services/projectSettingsService', async () => ({
@@ -249,7 +249,7 @@ export function registerImageGenerationTests() {
       vi.doMock('@tauri-apps/api/core', () => ({ convertFileSrc: (path: string) => path }));
       vi.doMock('../../../src/components/nodes/shared/PromptPanel', () => ({ default: function PromptPanelMock() { return null; } }));
       vi.doMock('../../../src/components/nodes/shared/MediaTaskStatus', () => ({ default: function MediaTaskStatusMock() { return null; } }));
-      vi.doMock('../../../src/components/nodes/shared/defaultModels', () => ({ findMediaModelOption: vi.fn() }));
+      vi.doMock('../../../src/services/ai/modelCatalog', () => ({ findMediaModelOption: vi.fn() }));
       vi.doMock('../../../src/services/aiService', () => ({
         generateText: vi.fn(), generateTextResult: vi.fn(), generateImage, generateImagesBatch, generateVideo: vi.fn(), generateAudio: vi.fn(), buildPanoramaPrompt: vi.fn(),
       }));
@@ -622,8 +622,8 @@ export function registerImageGenerationTests() {
         expect(await executeGeneration('quality-image')).toEqual({ success: true });
       } else {
         vi.doUnmock('../../../src/services/generationService');
-        vi.doUnmock('../../../src/utils/batchExecute');
-        const { batchExecuteNodes } = await import('../../../src/utils/batchExecute');
+        vi.doUnmock('../../../src/services/ai/batchExecute');
+        const { batchExecuteNodes } = await import('../../../src/services/ai/batchExecute');
         expect(await batchExecuteNodes(['quality-image'], store.nodes as unknown as Parameters<typeof batchExecuteNodes>[1], [], {
           commitToHistory: store.commitToHistory, currentProjectId: store.currentProjectId,
         })).toEqual({ ok: 1, fail: 0, skipped: 0 });

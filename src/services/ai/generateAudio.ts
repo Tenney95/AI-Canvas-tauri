@@ -10,7 +10,7 @@ import { parseWorkflowApiFields } from '../workflowApi/workflowApiConfig';
 import { isRunningHubWorkflow, getCloudWorkflowPersistedOutput } from '../workflowExecutionService';
 import { executeRunningHubWorkflow } from './providers/runninghubWorkflow';
 import { splitRunningHubPrompt } from './providers/runninghubWorkflowInputs';
-import { executeComfyUIAudioGenerate } from '../comfyWorkflowService';
+import { executeComfyUIAudioGenerate } from '../comfyWorkflow/comfyWorkflowService';
 import {
   createMediaDataUrlBudget,
   isTauriEnv,
@@ -21,7 +21,7 @@ import { resolveMediaReferenceUrl } from '../uploadService';
 import type { AIAudioGenParams, AudioGenerationResult, MediaReference } from '../../types/aiTypes';
 import type { MediaPersistenceStatus } from '../../types/media';
 import { resolveGeneralModel, resolveGeneralModelConnection } from './helpers';
-import { isNativeVideoSubmissionGuard } from '../nativeVideoSubmission';
+import { isNativeVideoSubmissionGuard } from './nativeMedia/nativeVideoSubmission';
 import { resolveProviderCatalogId } from './providerPolicies';
 import {
   collectConnectedReferenceMedia,

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useT } from '../../i18n';
-import { listPendingNativeProjectImports, resumeNativeProjectImport, type PendingNativeProjectImport } from '../../services/nativeProjectImportService';
+import { listPendingNativeProjectImports, resumeNativeProjectImport, type PendingNativeProjectImport } from '../../services/projectTransfer/nativeProjectImportService';
 import { useAppStore } from '../../store/useAppStore';
 
 export default function PendingProjectImports({ suspended }: { suspended: boolean }) {

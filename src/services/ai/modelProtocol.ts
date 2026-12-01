@@ -40,7 +40,7 @@ import {
   isRecord,
 } from './modelProtocolShared';
 import { parseModelExecutionProtocol } from './modelProtocolValidation';
-import { isSafeNativeProtocolTaskId } from '../nativeProtocolContext';
+import { isSafeNativeProtocolTaskId } from './nativeMedia/nativeProtocolContext';
 import { sandTaskRequest, validateSandTask } from './providers/sandVideoContract';
 import { waitForSandRequest } from './providers/sandRateLimit';
 import { magiGatewayTaskRequest, validateMagiGatewayTask } from './providers/magiVideoGateways';

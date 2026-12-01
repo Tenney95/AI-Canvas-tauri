@@ -49,7 +49,7 @@ vi.mock('../../src/store/useAppStore', () => ({
   useAppStore: Object.assign((selector: (state: AppState) => unknown) => selector(driver.state), { getState: () => driver.state }),
 }));
 vi.mock('../../src/hooks/useNodeSnap', () => ({ ResizeSnapContext: {} }));
-vi.mock('../../src/utils/batchExecute', () => ({ batchExecuteNodes: vi.fn(), hasBatchExecutableNodes: () => false }));
+vi.mock('../../src/services/ai/batchExecute', () => ({ batchExecuteNodes: vi.fn(), hasBatchExecutableNodes: () => false }));
 vi.mock('../../src/components/shared/AnimatedButton', () => ({ default: 'animated-button' }));
 vi.mock('@iconify/react', () => ({ Icon: 'icon' }));
 vi.mock('../../src/i18n', () => ({ useT: () => (value: string) => value }));

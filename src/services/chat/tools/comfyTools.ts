@@ -1,7 +1,7 @@
 /** 内部助手的 ComfyUI API 发现、动态工作流校验与执行工具。 */
 import { useAppStore } from '../../../store/useAppStore';
 import type { MediaDeliveryMode, MediaGenerationIntent, MediaKind, NativeMediaOrigin } from '../../../types/media';
-import { listConfiguredComfyServers } from '../../comfyServers';
+import { listConfiguredComfyServers } from '../../comfyWorkflow/comfyServers';
 import {
   discoverComfyUI,
   executeValidatedComfyUIWorkflow,
@@ -12,10 +12,10 @@ import {
   type ComfyMcpScope,
   type ComfyWorkflowSaveOfferSummary,
   validateComfyUIWorkflow,
-} from '../../comfyAgentService';
+} from '../../comfyWorkflow/comfyAgentService';
 import { completeCanvasDerivation, isCanvasDerivationTargetCurrent } from '../../canvasDerivationGuard';
-import { bindNativeMediaOrigin } from '../../nativeMediaOrigin';
-import { registerNativeVideoSubmissionGuard } from '../../nativeVideoSubmissionGuard';
+import { bindNativeMediaOrigin } from '../../ai/nativeMedia/nativeMediaOrigin';
+import { registerNativeVideoSubmissionGuard } from '../../ai/nativeMedia/nativeVideoSubmissionGuard';
 import { refreshNativeMediaNodeRecovery, trackNativeMediaNodeRun } from '../../pollManager';
 import { isProjectExpectedContextCurrent } from '../../projectExecutionContext';
 import { recordMcpOperationProgress } from '../../mcp/mcpOperationService';
@@ -149,7 +149,7 @@ async function runNativeComfyTool(context: AgentToolContext, mcp: ComfyMcpScope,
         });
         patchMessage({ mediaStatus: 'generating', mediaError: undefined, canvasStatus: targetNodeId ? 'pending' : 'none',
           canvasNodeId: targetNodeId, canvasError: undefined });
-        const { persistNativeMediaOrigin } = await import('../../nativeMediaOriginPersistence');
+        const { persistNativeMediaOrigin } = await import('../../ai/nativeMedia/nativeMediaOriginPersistence');
         await persistNativeMediaOrigin(canvas, origin);
         if (tracksOperation) await recordMcpOperationProgress(context.taskId, { mediaStage: 'started', canvasNodeId: targetNodeId });
         beforeSubmit();
@@ -162,7 +162,7 @@ async function runNativeComfyTool(context: AgentToolContext, mcp: ComfyMcpScope,
     });
     if (tracksOperation) await recordMcpOperationProgress(context.taskId, { mediaStage: 'delivered', persistence: 'saved',
       artifactId: `native-media-${operationId}` }).catch(() => undefined);
-    if (isCurrent()) await import('../../nativeMediaMessages').then(({ projectNativeMediaMessages }) =>
+    if (isCurrent()) await import('../../ai/nativeMedia/nativeMediaMessages').then(({ projectNativeMediaMessages }) =>
       projectNativeMediaMessages(context.conversationId)).catch(() => undefined);
     return { status: 'success', summary: 'ComfyUI 原任务的产物已保存和交付', modelContent: modelContent({
       operationId, artifactId: `native-media-${operationId}`, kind, deliveryMode: input.deliveryMode,
@@ -178,7 +178,7 @@ async function runNativeComfyTool(context: AgentToolContext, mcp: ComfyMcpScope,
       && item.origin?.agentTaskId === context.taskId)).catch(() => { receiptUnavailable = true; return undefined; }) : undefined;
     const operationId = record?.operationId ?? pendingId;
     if (operationId || receiptUnavailable) {
-      const { readNativeMediaRecoverySummary } = await import('../../nativeMediaRecoverySummary');
+      const { readNativeMediaRecoverySummary } = await import('../../ai/nativeMedia/nativeMediaRecoverySummary');
       const recovery = record && await readNativeMediaRecoverySummary(record).catch(() => undefined);
       if (targetNodeId && operationId && isCurrent()) await refreshNativeMediaNodeRecovery(canvas, targetNodeId, operationId, canUpdatePlaceholder).catch(() => undefined);
       const summary = recovery?.canResume ? 'ComfyUI 原任务已保留，可续查或继续保存' : 'ComfyUI 提交结果待确认，请先核对原服务器';

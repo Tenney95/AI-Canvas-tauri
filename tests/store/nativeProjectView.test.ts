@@ -13,8 +13,8 @@ import { createHistorySlice } from '../../src/store/store.history';
 import { createNativeEpisode, createNativeProject, convertNativeProjectToSeries, listNativeProjectIdentities, readNativeProjectCapture, readNativeProjectSelection, saveNativeProjectView,
   EPISODE_CONTENTS, openNativeProjectDatabase, TRANSFER, transact, type NativeProjectAggregate } from '../../src/services/indexedDb/nativeProjectRepository';
 import { prepareNativeMediaTask, recordNativeMediaSubmission, listNativeMediaTasks } from '../../src/services/indexedDb/nativeMediaTaskRepository';
-import * as nativeDelivery from '../../src/services/nativeMediaDelivery';
-import { readNativeOutputHistory } from '../../src/services/nativeOutputHistory';
+import * as nativeDelivery from '../../src/services/indexedDb/nativeMediaDelivery';
+import { readNativeOutputHistory } from '../../src/services/indexedDb/nativeOutputHistory';
 import { sha256BytesHex } from '../../src/services/mediaDataUrl';
 import { videoInputFingerprintMaterial } from '../../src/services/videoBatchPlanning';
 import type { ProjectCatalogEntry } from '../../src/services/projectModelRouter';
@@ -22,7 +22,7 @@ import type { EpisodeRecord, ProjectRecord } from '../../src/types/project';
 import { hydrateNativeProjectView, nativeEpisodeDisplayNumbers, projectNativeCatalogEntry } from '../../src/store/nativeProjectView';
 import { registerNativeProjectFolders, syncNativeAssetSearchRoots } from '../../src/services/fileService';
 import { listEpisodes, projectMemoryOwnerId, resolveOpenTargetId, seriesOwnerId } from '../../src/store/store.utils';
-import { nativeCanvasMediaInputMaterial } from '../../src/services/nativeMediaInput';
+import { nativeCanvasMediaInputMaterial } from '../../src/services/ai/nativeMedia/nativeMediaInput';
 import { retainNativeMediaOutputs } from '../../src/services/indexedDb/nativeMediaCollectionRepository';
 import { restoreProjectRecord, serializeProjectRecord } from '../../src/services/storageService';
 import { trackCanvasMediaImport } from '../../src/services/canvasDerivationGuard';
@@ -548,7 +548,7 @@ describe('新项目 Store 媒体投递与自动保存串行', () => {
   it('准备屏障不放宽原输入或runtime守卫，异常后释放仍允许原保存队列继续', async () => {
     const { store, receipt, context } = await fixture();
     const preparation = await store.getState().beginNativeMediaSubmissionPreparation(context);
-    const { assertNativeVideoSubmissionInput } = await import('../../src/services/nativeVideoSubmission');
+    const { assertNativeVideoSubmissionInput } = await import('../../src/services/ai/nativeMedia/nativeVideoSubmission');
     vi.spyOn(useAppStore, 'getState').mockImplementation(() => store.getState());
     const original = store.getState().nodes;
     try {

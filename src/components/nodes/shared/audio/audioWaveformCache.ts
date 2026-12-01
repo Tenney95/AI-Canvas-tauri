@@ -1,5 +1,5 @@
 /** 共享音频波形：进行中请求独立于完成缓存，取消消费者不影响其他节点。 */
-import { shouldLoadNativeComfyMedia } from '../../../../services/comfyMediaSource';
+import { shouldLoadNativeComfyMedia } from '../../../../services/comfyWorkflow/comfyMediaSource';
 import { corsSafeFetch } from '../../../../services/ai/httpTransport';
 
 export interface WaveformData {

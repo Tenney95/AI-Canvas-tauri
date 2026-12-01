@@ -49,7 +49,7 @@ import { buildShotlistAssistantPrompt } from '../../services/shotlistService';
 import ShotlistRevisionDialog from './ShotlistRevisionDialog';
 import ShotlistProductionDialog from './ShotlistProductionDialog';
 import ShotlistStoryboardDialog from './ShotlistStoryboardDialog';
-import { getMediaModelOptions } from './shared/defaultModels';
+import { getMediaModelOptions } from '../../services/ai/modelCatalog';
 import Select from '../shared/Select';
 import NumberStepper from '../shared/NumberStepper';
 import ModalOverlay from '../shared/ModalOverlay';

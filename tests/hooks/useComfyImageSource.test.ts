@@ -13,7 +13,7 @@ const hooks = vi.hoisted(() => ({
 }));
 const native = vi.hoisted(() => ({ matches: vi.fn(), acquire: vi.fn() }));
 
-vi.mock('../../src/services/comfyImageSource', () => ({
+vi.mock('../../src/services/comfyWorkflow/comfyImageSource', () => ({
   shouldLoadNativeComfyImage: native.matches,
   acquireComfyImageSource: native.acquire,
 }));

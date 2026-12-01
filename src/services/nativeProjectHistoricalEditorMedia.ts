@@ -3,7 +3,7 @@ import type { ProjectExchangeSnapshotV2 } from '../types/projectArchiveV4';
 import type { ProjectModelTransferCapture, ProjectModelTransferExchange } from '../types/projectModelTransfer';
 import type { VideoEditorProjectRecord } from '../types/videoEditor';
 import { configValuesEqual } from './configPatch';
-import { exchangeReferencesV2, parseProjectExchangeSnapshotV2 } from './projectExchangeV2Format';
+import { exchangeReferencesV2, parseProjectExchangeSnapshotV2 } from './projectTransfer/projectExchangeV2Format';
 
 /**
  * 保留本机原墓碑及本次删除画布的剪辑工程引用。

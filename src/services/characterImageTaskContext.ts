@@ -1,7 +1,7 @@
 /** 角色图片生成的调用期目的地；普通回调和参数布尔值不能创建此身份。 */
 import type { MediaDownloadAccess } from '../types/aiTypes';
 import type { CharacterImageTaskRecovery } from '../types/media';
-import { isSafeNativeProtocolTaskId, validateNativeProtocolContext } from './nativeProtocolContext';
+import { isSafeNativeProtocolTaskId, validateNativeProtocolContext } from './ai/nativeMedia/nativeProtocolContext';
 import { isImageOutputCountRange } from './ai/modelCapabilityValidation';
 import { validateAuthentication } from './ai/modelProtocolValidation';
 

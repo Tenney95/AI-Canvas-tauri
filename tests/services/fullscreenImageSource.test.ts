@@ -2,12 +2,12 @@
  * fullscreenImageSource — 全屏原图来源、远程读取及租约回归测试。
  */
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
-import type { ComfyMediaSourceLease } from '../../src/services/comfyMediaSource';
+import type { ComfyMediaSourceLease } from '../../src/services/comfyWorkflow/comfyMediaSource';
 
 const io = vi.hoisted(() => ({ fetch: vi.fn(), asset: vi.fn(), remote: vi.fn(), matches: vi.fn(), native: vi.fn() }));
 vi.mock('../../src/services/ai/httpTransport', () => ({ corsSafeFetch: io.remote }));
 vi.mock('../../src/services/fs/core', () => ({ getAssetUrlFromPath: io.asset }));
-vi.mock('../../src/services/comfyImageSource', () => ({ shouldLoadNativeComfyImage: io.matches, readNativeComfyImageBlob: io.native }));
+vi.mock('../../src/services/comfyWorkflow/comfyImageSource', () => ({ shouldLoadNativeComfyImage: io.matches, readNativeComfyImageBlob: io.native }));
 
 import { acquireFullscreenImageSource, FULLSCREEN_IMAGE_ERRORS } from '../../src/services/fullscreenImageSource';
 

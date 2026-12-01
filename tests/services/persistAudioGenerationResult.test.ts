@@ -23,7 +23,7 @@ vi.mock('../../src/services/fileService', () => ({
   isTauriEnv: mocks.isTauriEnv,
 }));
 vi.mock('../../src/services/nodeReferenceService', () => ({ resolveNodeReferences: (v: string) => v }));
-vi.mock('../../src/services/comfyWorkflowService', () => ({ executeComfyUIAudioGenerate: vi.fn() }));
+vi.mock('../../src/services/comfyWorkflow/comfyWorkflowService', () => ({ executeComfyUIAudioGenerate: vi.fn() }));
 vi.mock('../../src/services/ai/helpers', () => ({
   resolveGeneralModel: mocks.resolveGeneralModel,
   resolveGeneralModelConnection: mocks.resolveGeneralModelConnection,

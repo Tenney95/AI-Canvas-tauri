@@ -13,7 +13,7 @@ import { cancelNodePolling, cleanupNodePolling, getPendingTasksForProject, regis
 import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation } from '../../canvasDerivationGuard';
 import { resolveRunningHubInputRouting, splitRunningHubPrompt, type RunningHubInputRouting } from './runninghubWorkflowInputs';
 import { resolveWorkflowSeed } from '../../workflowSeed';
-import { isNativeWorkflowExecution, nativeWorkflowDigest } from '../../nativeWorkflowExecution';
+import { isNativeWorkflowExecution, nativeWorkflowDigest } from '../nativeMedia/nativeWorkflowExecution';
 
 export class RunningHubTaskFailed extends PollTaskFailedError {
   override name = 'Error';
@@ -176,7 +176,7 @@ export async function executeRunningHubWorkflow(params: {
     if (!fresh()) throw new Error('画布已变化，请重新生成');
     stage('提交任务');
     if (nativeMode) {
-      const { submitNativeWorkflowTask } = await import('../../nativeWorkflowTasks');
+      const { submitNativeWorkflowTask } = await import('../nativeMedia/nativeWorkflowTasks');
       return await submitNativeWorkflowTask({ nodeId: trackingId, signal, beforeSubmit: params.beforeSubmit, secretValues: [connection.apiKey],
       descriptor: { adapter: 'runninghub-workflow', workflowId: workflow.id, connectionId: manifest.connectionId,
         providerBase: connection.baseUrl, category: params.kind, outputNodeIds: manifest.outputNodeIds,

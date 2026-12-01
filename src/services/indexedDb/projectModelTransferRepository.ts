@@ -1,9 +1,9 @@
 /** 新项目本机交换记录、修订历史和发布回执的校验。 */
 import type { ProjectModelTransferExchange } from '../../types/projectModelTransfer';
 import { projectModelSourceToken } from './projectModelStagingRepository';
-import { safeExchangePath } from '../projectExchangeDomain';
-import { parseProjectExchangeBundleV2 } from '../projectExchangeV2Format';
-import { PROJECT_EXCHANGE_LIMITS } from '../projectExchangeFormat';
+import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
+import { parseProjectExchangeBundleV2 } from '../projectTransfer/projectExchangeV2Format';
+import { PROJECT_EXCHANGE_LIMITS } from '../projectTransfer/projectExchangeFormat';
 
 const error = (code: string) => new Error('项目模型隔离传输未完成：' + code);
 const id = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 256

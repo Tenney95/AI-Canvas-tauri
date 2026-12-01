@@ -196,7 +196,7 @@ export interface CharacterImageTaskRecovery {
   imageOutputCountRange?: import('./aiTypes').ImageOutputCountRange;
   tasks: Array<{ taskId: string; recoveryContext?: Record<string, unknown> }>;
   builtinMode?: 'standard' | 'protocol' | 'volcengine' | 'ccc' | 'dreamina';
-  workflow?: import('../services/nativeWorkflowRepository').NativeWorkflowDescriptor;
+  workflow?: import('../services/indexedDb/nativeWorkflowRepository').NativeWorkflowDescriptor;
   query?: {
     modelId: string;
     digest: string;

@@ -8,13 +8,13 @@
 
 | 入口 | 职责 |
 |---|---|
-| [directorNodeOperationService.ts](../src/services/directorNodeOperationService.ts) | 同一节点的导演操作编排 |
-| [directorSceneService.ts](../src/services/directorSceneService.ts) / [directorSceneSchema.ts](../src/services/directorSceneSchema.ts) | Scene/Result 数据读写与合同校验 |
-| [directorBlenderRuntimeService.ts](../src/services/directorBlenderRuntimeService.ts) | Blender 安装识别、原生任务和结果收集 |
+| [directorNodeOperationService.ts](../src/services/director/directorNodeOperationService.ts) | 同一节点的导演操作编排 |
+| [directorSceneService.ts](../src/services/director/directorSceneService.ts) / [directorSceneSchema.ts](../src/services/director/directorSceneSchema.ts) | Scene/Result 数据读写与合同校验 |
+| [directorBlenderRuntimeService.ts](../src/services/director/directorBlenderRuntimeService.ts) | Blender 安装识别、原生任务和结果收集 |
 | [macos.rs](../src-tauri/src/director/blender_runtime/macos.rs) / [macos_process.rs](../src-tauri/src/director/blender_runtime/macos_process.rs) | macOS 应用包发现、Mach-O 校验及进程组生命周期 |
-| [directorDeskRuntimeService.ts](../src/services/directorDeskRuntimeService.ts) / [原生 director](../src-tauri/src/director/) | 轻量运行资源与原生执行边界 |
-| [DirectorPrevisDialog.tsx](../src/components/director/DirectorPrevisDialog.tsx) / [directorPrevisRenderer.ts](../src/services/directorPrevisRenderer.ts) | AI 电影空间/简模、人物走位、镜头播放、关键帧调整与截图/MP4 输出 |
-| [directorPrevisService.ts](../src/services/directorPrevisService.ts) / [directorPrevisSchema.ts](../src/services/directorPrevisSchema.ts) | 文本模型生成、白名单合同、有界输入、不可变场景文件与过期写回保护 |
+| [directorDeskRuntimeService.ts](../src/services/director/directorDeskRuntimeService.ts) / [原生 director](../src-tauri/src/director/) | 轻量运行资源与原生执行边界 |
+| [DirectorPrevisDialog.tsx](../src/components/director/DirectorPrevisDialog.tsx) / [directorPrevisRenderer.ts](../src/services/director/directorPrevisRenderer.ts) | AI 电影空间/简模、人物走位、镜头播放、关键帧调整与截图/MP4 输出 |
+| [directorPrevisService.ts](../src/services/director/directorPrevisService.ts) / [directorPrevisSchema.ts](../src/services/director/directorPrevisSchema.ts) | 文本模型生成、白名单合同、有界输入、不可变场景文件与过期写回保护 |
 | [AINodeDialog.tsx](../src/components/nodes/AINodeDialog.tsx) / [generationService.ts](../src/services/generationService.ts) / [promptResolver.ts](../src/services/ai/promptResolver.ts) | 节点输入直接生成预演、显式图片/完整分镜表引用与共用文本协议 |
 | [directorTools.ts](../src/services/chat/tools/directorTools.ts) | MCP 导演台工具、Three.js 预演合同发现及场景读写 |
 
@@ -83,8 +83,8 @@
 
 ## 验证与资料
 
-- 定向回归：[Scene 服务](../tests/services/directorSceneService.test.ts)、[Blender 运行时](../tests/services/directorBlenderRuntimeService.test.ts)、[节点操作](../tests/services/directorNodeOperationService.test.ts)；原生测试按专项计划选择。
-- AI 预演回归：[合同](../tests/services/directorPrevisSchema.test.ts)、[插值](../tests/services/directorPrevisRenderer.test.ts)、[生成与写回](../tests/services/directorPrevisService.test.ts)、[弹窗文件失效保护](../tests/components/directorPrevisDialog.test.tsx)。数字设置统一复用 UI Kit NumberStepper。
+- 定向回归：[Scene 服务](../tests/services/director/directorSceneService.test.ts)、[Blender 运行时](../tests/services/director/directorBlenderRuntimeService.test.ts)、[节点操作](../tests/services/director/directorNodeOperationService.test.ts)；原生测试按专项计划选择。
+- AI 预演回归：[合同](../tests/services/director/directorPrevisSchema.test.ts)、[插值](../tests/services/director/directorPrevisRenderer.test.ts)、[生成与写回](../tests/services/director/directorPrevisService.test.ts)、[弹窗文件失效保护](../tests/components/directorPrevisDialog.test.tsx)。数字设置统一复用 UI Kit NumberStepper。
 - 阴影修复验证：渲染插值/阴影视锥、场景合同、预演弹窗与导演节点截图/视频导出 4 个回归文件共 59 项测试通过，类型、测试类型、定向 ESLint 与临时目录生产构建通过。浏览器走廊示例的起点、跟拍中段、环绕与空间视图已检查，原人物条纹消失、地面投影保留；不同桌面 GPU 的播放性能仍需实机验证。
 - 节点自动截图回归：[导演节点](../tests/components/directorDeskVideoExport.test.tsx)，覆盖已有场景补截、场景更新、手动截图保留、多节点排队、资源释放、失败和过期写回；组件测试模拟渲染器与项目文件。浏览器已验证隐藏容器生成 1920×1080 的摄影机 PNG 并释放容器；原生项目保存仍需桌面验收。
 - 引用生成回归：[节点生成与真实协议请求体](../tests/services/generationPrevis.test.ts)、[完整分镜表引用](../tests/services/shotlistMention.test.ts)，覆盖显式图片/整表、图片上限、取消、项目变化及旧运行时路由；模型响应和项目文件服务使用模拟实现，实际模型生成与原生保存仍需桌面验收。

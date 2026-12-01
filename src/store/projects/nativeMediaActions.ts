@@ -4,7 +4,7 @@ import type { AppState } from '../useAppStore';
 import type { BaseNodeData } from '../../types';
 import { normalizeProjectMediaNodes } from '../../services/storageService';
 import { isProjectExpectedContextCurrent } from '../../services/projectExecutionContext';
-import { matchesNativeCanvasMediaInputFingerprint, nativeCanvasMediaInputMaterial } from '../../services/nativeMediaInput';
+import { matchesNativeCanvasMediaInputFingerprint, nativeCanvasMediaInputMaterial } from '../../services/ai/nativeMedia/nativeMediaInput';
 import {
   readNativeProjectContent, readNativeProjectSelection,
 } from '../../services/indexedDb/nativeProjectRepository';
@@ -154,7 +154,7 @@ export function createNativeMediaActions(
 
     commitNativeMediaResult: async (record, relativePath, expected, signal) => {
       signal?.throwIfAborted();
-      const { safeExchangePath } = await import('../../services/projectExchangeDomain');
+      const { safeExchangePath } = await import('../../services/projectTransfer/projectExchangeDomain');
       const scheme = record.fingerprintScheme;
       if (record.category !== 'video' && scheme !== 'media-input-v2' && scheme !== 'media-input-v3' || safeExchangePath(relativePath) !== relativePath
         || expected.kind !== 'canvas' || expected.canvasId !== record.canvasId || expected.projectId !== record.ownerProjectId
@@ -206,7 +206,7 @@ export function createNativeMediaActions(
         unsubscribe = api.subscribe(() => { try { assertCurrent(); } catch { controller.abort(); } });
         assertCurrent();
         if (record.imageReference) {
-          const { readNativeVideoImageReference } = await import('../../services/nativeVideoImageReference');
+          const { readNativeVideoImageReference } = await import('../../services/ai/nativeMedia/nativeVideoImageReference');
           await readNativeVideoImageReference(record.ownerProjectId, record.imageReference);
           assertCurrent();
         }
@@ -234,19 +234,19 @@ export function createNativeMediaActions(
           return { ...node, data };
         });
         if ('apimartImageBatch' in record && record.apimartImageBatch) {
-          const { buildNativeImageBatchCanvas } = await import('../../services/nativeImageBatchCanvas');
+          const { buildNativeImageBatchCanvas } = await import('../../services/ai/nativeMedia/nativeImageBatchCanvas');
           nodes = buildNativeImageBatchCanvas(canvas, record, resultRootRef).nodes;
         } else if (record.localResults) {
-          const { buildNativeMediaCollectionCanvas } = await import('../../services/nativeMediaCollectionCanvas');
+          const { buildNativeMediaCollectionCanvas } = await import('../../services/ai/nativeMedia/nativeMediaCollectionCanvas');
           const { readMusicTrackMetadata } = await import('../../services/nativeAudioContent');
           const tracks = await readMusicTrackMetadata(record.ownerProjectId, record.localResults);
           nodes = buildNativeMediaCollectionCanvas(canvas, record, resultRootRef, tracks).nodes;
         }
         const selected = before.projects.find((item) => item.id === record.canvasId);
         if (!selected) throw new Error('原画布目录不可用，产物已保留');
-        const { createNativeMediaDisplayResolver, nativeMediaContentDigest } = await import('../../services/nativeMediaDisplay');
-        const { nativeMediaLocalOutputs } = await import('../../services/nativeMediaCollection');
-        const { nativeMediaOutputNodeId } = await import('../../services/nativeMediaCollectionCanvas');
+        const { createNativeMediaDisplayResolver, nativeMediaContentDigest } = await import('../../services/ai/nativeMedia/nativeMediaDisplay');
+        const { nativeMediaLocalOutputs } = await import('../../services/ai/nativeMedia/nativeMediaCollection');
+        const { nativeMediaOutputNodeId } = await import('../../services/ai/nativeMedia/nativeMediaCollectionCanvas');
         const files = nativeMediaLocalOutputs(record);
         // 老异步回执没有集合字段时也只接受明确摘要路径，不按普通文件名猜配已付费结果。
         const digest = nativeMediaContentDigest(relativePath);
@@ -281,7 +281,7 @@ export function createNativeMediaActions(
         const primaryMedia = primary?.data[record.category === 'image' ? 'imageUrl' : record.category === 'video' ? 'videoUrl' : 'audioUrl'];
         if (typeof primaryMedia !== 'string' || !primaryMedia || primaryMedia === relativePath) throw new Error('原媒体展示地址尚不可用，产物已保留');
         assertCurrent();
-        const { commitNativeMediaDelivery } = await import('../../services/nativeMediaDelivery');
+        const { commitNativeMediaDelivery } = await import('../../services/indexedDb/nativeMediaDelivery');
         assertCurrent();
         await commitNativeMediaDelivery({ record, expectedCanvasRevision: canvas.revision, expectedAssetsRevision,
           document: { nodes, edges: canvas.edges, groups: canvas.groups } }, { signal: controller.signal, onCommitted: (committed) => {

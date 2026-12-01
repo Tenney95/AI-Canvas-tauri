@@ -14,7 +14,7 @@ import {
   batchExecuteNodes,
   hasBatchExecutableNodes,
   type BatchContext,
-} from '../../utils/batchExecute';
+} from '../../services/ai/batchExecute';
 import DistributionGapHandles from './DistributionGapHandles';
 import {
   distributeNodesWithEqualGap,

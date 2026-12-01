@@ -37,7 +37,7 @@ import {
   type CharacterVisualRun,
   type CharacterVisualTarget,
 } from '../../services/characterVisualWorkbenchService';
-import { getConfiguredModelGroups, getGeneralModelGroups } from '../nodes/shared/defaultModels';
+import { getConfiguredModelGroups, getGeneralModelGroups } from '../../services/ai/modelCatalog';
 import CharacterVisualGenerationSettings from './CharacterVisualGenerationSettings';
 import ModalOverlay from '../shared/ModalOverlay';
 import PopupCloseButton from '../shared/PopupCloseButton';

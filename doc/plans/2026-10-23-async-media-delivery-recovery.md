@@ -31,7 +31,7 @@
 | 即梦 | [dreaminaResult.ts](../../src/services/dreaminaResult.ts) 的 `queryDreaminaResult` | 图片、视频首次等待和恢复均查询原 `submitId`。优先读取 CLI 的本地产物，调用方决定取首项或整组。 |
 | APIMart 音乐与旧音频 | [apimartAudio.ts](../../src/services/ai/apimartAudio.ts) 的 `queryApimartMusicTask`、`extractFlowMusicLyrics`、`extractFlowMusicTrack`、`extractFlowMusicTracks` 和 [pollManagerQueries.ts](../../src/services/pollManagerQueries.ts) 的 `queryLegacyApimartAudioResult` | FlowMusic、Suno 共用 `/music/tasks` 查询，歌词与音轨分别提取。旧音频回执仍走 `/tasks`，保留 `audios` 和历史 `images` 的兼容。 |
 | RunningHub 标准模型 | [runninghubModelResult.ts](../../src/services/ai/providers/runninghubModelResult.ts) 的 `readRunningHubModelStatus`、`parseRunningHubModelOutputs` | 统一读取标准模型的状态和指定媒体类型候选。工作流保留自己的查询与输出合同。 |
-| ComfyUI 文件输出 | [comfyOutputs.ts](../../src/services/comfyOutputs.ts) 的 `resolveComfyOutputUrl`、`findComfyOutputFiles`、`buildComfyFileUrl` | 普通入口取首个匹配文件，原生交付可保留完整候选。动态工作流按既有规则扩展候选类型，通用音频优先音频、再试视频。 |
+| ComfyUI 文件输出 | [comfyOutputs.ts](../../src/services/comfyWorkflow/comfyOutputs.ts) 的 `resolveComfyOutputUrl`、`findComfyOutputFiles`、`buildComfyFileUrl` | 普通入口取首个匹配文件，原生交付可保留完整候选。动态工作流按既有规则扩展候选类型，通用音频优先音频、再试视频。 |
 
 ### 轮询、交付与落盘
 
@@ -40,7 +40,7 @@
 | 取消与清理轮询 | [pollManager.ts](../../src/services/pollManager.ts) 的 `registerNodePolling`、`isNodePollingCurrent`、`cleanupNodePolling` | 调用方直接传父信号，并保留登记返回的信号用于核对和清理。已取消的调用在替换登记前退出。ComfyUI 用登记身份区分调用方暂停和轮询被替换。 |
 | 续查与结算回执 | [pollManager.ts](../../src/services/pollManager.ts) 的 `resumeMediaNodeTask`、`pauseMediaTask`、`completeMediaNodeTask` | 支持的旧回执沿原任务续查或继续下载，回填成功后按原任务与尝试身份确认。RunningHub、Workflow API 等专用入口继续使用各自的恢复流程。 |
 | 画布和节点弹窗生成 | [generationService.ts](../../src/services/generationService.ts) 的 `executeGeneration` | 共用生成、保存、回填和写输出历史。旧音频弹窗在进入前仍要求显式选择模型。 |
-| 保存单个原生产物 | [nativeMediaResultPersistence.ts](../../src/services/nativeMediaResultPersistence.ts) 的 `persistNativeMediaResult` | 通用任务、工作流、内置图片、音乐和剪辑转场共用。由调用方传原画布、媒体类型及适用的鉴权和取消信号，并决定候选顺序与回执结算。方法核验文件路径和内容摘要，同步接口的唯一首返按原流程先留存到原画布。 |
+| 保存单个原生产物 | [nativeMediaResultPersistence.ts](../../src/services/ai/nativeMedia/nativeMediaResultPersistence.ts) 的 `persistNativeMediaResult` | 通用任务、工作流、内置图片、音乐和剪辑转场共用。由调用方传原画布、媒体类型及适用的鉴权和取消信号，并决定候选顺序与回执结算。方法核验文件路径和内容摘要，同步接口的唯一首返按原流程先留存到原画布。 |
 
 ## 当前状态
 
@@ -88,7 +88,7 @@
 在仓库根目录执行定向模拟验证：
 
 ```powershell
-npx vitest run tests/services/apimartGen.test.ts tests/services/pollManager.test.ts tests/services/nativeGeneralAsyncTask.test.ts tests/services/apimartMusic.test.ts tests/services/nativeBuiltinAudioRecovery.test.ts tests/services/mediaProviderRegistry.test.ts tests/services/comfyOutputs.test.ts tests/services/comfyTaskRecovery.test.ts
+npx vitest run tests/services/apimartGen.test.ts tests/services/pollManager.test.ts tests/services/nativeMedia/nativeGeneralAsyncTask.test.ts tests/services/apimartMusic.test.ts tests/services/nativeMedia/nativeBuiltinAudioRecovery.test.ts tests/services/mediaProviderRegistry.test.ts tests/services/comfyWorkflow/comfyOutputs.test.ts tests/services/comfyWorkflow/comfyTaskRecovery.test.ts
 ```
 
 ## 生成轮询取消与回执归属
@@ -104,7 +104,7 @@ npx vitest run tests/services/apimartGen.test.ts tests/services/pollManager.test
 在仓库根目录执行定向模拟验证。
 
 ```powershell
-npx vitest run tests/services/pollManager.test.ts tests/services/comfyTaskRecovery.test.ts tests/services/apimartGen.test.ts tests/services/apimartMusic.test.ts tests/services/grsaiMedia.test.ts tests/services/nativeBuiltinImageTask.test.ts tests/services/dreaminaResult.test.ts
+npx vitest run tests/services/pollManager.test.ts tests/services/comfyWorkflow/comfyTaskRecovery.test.ts tests/services/apimartGen.test.ts tests/services/apimartMusic.test.ts tests/services/grsaiMedia.test.ts tests/services/nativeMedia/nativeBuiltinImageTask.test.ts tests/services/dreaminaResult.test.ts
 ```
 
 ## 节点音频交付与原生产物保存
@@ -124,5 +124,5 @@ npx vitest run tests/services/pollManager.test.ts tests/services/comfyTaskRecove
 
 ```powershell
 npx vitest run tests/components/nodeCriticalInteractions.test.tsx tests/services/audioSpeechSettings.test.ts tests/services/generationServiceReplicaLease.test.ts
-npx vitest run tests/services/nativeMediaLocalResult.test.ts tests/services/nativeGeneralAsyncTask.test.ts tests/services/nativeWorkflowTasks.test.ts tests/services/nativeBuiltinImageTask.test.ts tests/services/nativeBuiltinAudioRecovery.test.ts tests/services/nativeEditorProtocols.test.ts tests/services/nativeEditorMediaTaskRepository.test.ts
+npx vitest run tests/services/nativeMedia/nativeMediaLocalResult.test.ts tests/services/nativeMedia/nativeGeneralAsyncTask.test.ts tests/services/nativeMedia/nativeWorkflowTasks.test.ts tests/services/nativeMedia/nativeBuiltinImageTask.test.ts tests/services/nativeMedia/nativeBuiltinAudioRecovery.test.ts tests/services/nativeEditorProtocols.test.ts tests/services/nativeEditorMediaTaskRepository.test.ts
 ```

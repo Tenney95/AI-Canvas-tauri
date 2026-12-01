@@ -10,7 +10,7 @@ import { clearAgentToolRegistryForTests, getAgentTool, type AgentToolContext } f
 import type { BaseNodeData } from '../../../src/types';
 import { emptyDramaAssetLibrary, type DramaAsset } from '../../../src/types/dramaAssets';
 import type { AssetTextSnapshot } from '../../../src/services/fileService';
-import type { ArchiveAssetDigest } from '../../../src/services/projectExchangeDomain';
+import type { ArchiveAssetDigest } from '../../../src/services/projectTransfer/projectExchangeDomain';
 import { registerNodeCreationTests } from './canvasTools/nodeCreation';
 
 const executeGeneration = vi.hoisted(() => vi.fn<typeof import('../../../src/services/generationService').executeGeneration>().mockResolvedValue({ success: true }));

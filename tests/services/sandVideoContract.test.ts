@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MediaReference } from '../../src/types/aiTypes';
 import { buildModelProtocolRequest, executeModelProtocol, submitModelProtocol } from '../../src/services/ai/modelProtocol';
-import { captureNativeQueryContractId, resolveNativeQueryContract } from '../../src/services/nativeProtocolRecovery';
-import { nativeProtocolQueryDigest } from '../../src/services/nativeModelProtocolTask';
+import { captureNativeQueryContractId, resolveNativeQueryContract } from '../../src/services/ai/nativeMedia/nativeProtocolRecovery';
+import { nativeProtocolQueryDigest } from '../../src/services/ai/nativeMedia/nativeModelProtocolTask';
 import { corsSafeFetch } from '../../src/services/ai/httpTransport';
 import { resolveCanonicalVideoRequest } from '../../src/services/ai/videoRequestResolver';
 import {

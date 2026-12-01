@@ -19,7 +19,7 @@ import {
 } from '../../services/indexedDb/nativeProjectRepository';
 import { resolveProjectModel } from '../../services/projectModelRouter';
 import { projectNativeCatalogEntry } from '../nativeProjectView';
-import { cleanupFinalizedNativeProjectImportSources } from '../../services/nativeProjectImportService';
+import { cleanupFinalizedNativeProjectImportSources } from '../../services/projectTransfer/nativeProjectImportService';
 import type { AppState } from '../useAppStore';
 import type {
   ProjectSlice, ProjectSliceGet, ProjectSliceSet, ProjectNavigationContext,

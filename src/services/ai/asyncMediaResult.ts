@@ -1,6 +1,6 @@
 /** 旧异步媒体接口和 APIMart 共用有界结果集合解析。 */
 import { pollTask, PollTimeoutError, type PollTaskOptions } from '../pollTask';
-import { MAX_NATIVE_MEDIA_OUTPUTS } from '../nativeMediaCollection';
+import { MAX_NATIVE_MEDIA_OUTPUTS } from './nativeMedia/nativeMediaCollection';
 import { toImageDataUrl } from './helpers';
 import { corsSafeFetch } from './httpTransport';
 import { redactModelProtocolError } from './modelProtocolHttp';

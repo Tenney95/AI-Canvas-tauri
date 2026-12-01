@@ -2,8 +2,8 @@
 import type { NativeMediaLocalOutput, NativeMediaCompletion } from '../../types/media';
 import type { CanvasDocument, ProjectRecord } from '../../types/project';
 import { configValuesEqual } from '../configPatch';
-import { validateNativeMediaLocalOutputs } from '../nativeMediaCollection';
-import { readNativeMediaLocalResult } from '../nativeMediaLocalResult';
+import { validateNativeMediaLocalOutputs } from '../ai/nativeMedia/nativeMediaCollection';
+import { readNativeMediaLocalResult } from '../ai/nativeMedia/nativeMediaLocalResult';
 import { validateNativeMediaTaskRecord, type NativeMediaTaskRecord } from './nativeMediaTaskRepository';
 import { CANVASES, EXCHANGE, ROOTS, REVISIONS, increment, openNativeProjectDatabase, transact, type NativeProjectOptions } from './nativeProjectRepository';
 

@@ -21,7 +21,7 @@ vi.mock('../../src/services/ai/audioSpeechSettings', () => ({
 }));
 vi.mock('../../src/services/nodeReferenceService', () => ({ resolveNodeReferences: (value: string) => value }));
 vi.mock('../../src/services/dramaAssetPrompt', () => ({ loadGlobalDramaAssetsForPrompt: async () => undefined }));
-vi.mock('../../src/services/comfyWorkflowService', () => ({ executeComfyUIAudioGenerate: vi.fn() }));
+vi.mock('../../src/services/comfyWorkflow/comfyWorkflowService', () => ({ executeComfyUIAudioGenerate: vi.fn() }));
 vi.mock('../../src/services/workflowApi/workflowApiAdapter', () => ({ executeWorkflowApiMedia: vi.fn() }));
 vi.mock('../../src/services/workflowExecutionService', () => ({ isRunningHubWorkflow: () => false, getCloudWorkflowPersistedOutput: vi.fn() }));
 vi.mock('../../src/services/ai/providers/runninghubWorkflow', () => ({ executeRunningHubWorkflow: vi.fn() }));

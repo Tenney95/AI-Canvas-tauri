@@ -5,7 +5,7 @@
 import { isLocalMediaUrl, isRemoteMediaUrl } from '../../utils/mediaUrl';
 import { getCanvasNodeById } from '../../utils/canvasRenderProjection';
 import { useAppStore } from '../../store/useAppStore';
-import { collectDirectorImageUrls } from '../directorDeskService';
+import { collectDirectorImageUrls } from '../director/directorDeskService';
 import type { BaseNodeData } from '../../types';
 import type { MediaReference, MediaReferenceKind } from '../../types/aiTypes';
 

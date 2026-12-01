@@ -332,7 +332,7 @@ UI 实施时先查 `src/styles/ui-kit.css` 与样式预览窗口，复用 `Modal
 
 补充异常验收：篡改旧包相对路径、在预览后替换原包、修改恢复点素材后尝试恢复；应拒绝操作且保留原项目。运行存储健康扫描，恢复点素材不得出现在可删除未引用/重复文件中；导出新包后核对其中没有恢复点或失败导入残留。旧开发版中缺少媒体摘要的恢复点不能作完整恢复依据，应保留原文件并使用原始项目包恢复。
 
-定向命令（仓库根目录）：`npx vitest run tests/services/projectArchiveValidation.test.ts tests/services/projectExchangeFormat.test.ts tests/services/projectExchangeRepository.test.ts tests/services/projectExchangeRoundTrip.test.ts tests/services/projectMergeService.test.ts tests/services/projectImportRepository.test.ts tests/services/projectTransferService.test.ts tests/services/storageHealth.test.ts`。
+定向命令（仓库根目录）：`npx vitest run tests/services/projectTransfer/projectArchiveValidation.test.ts tests/services/projectTransfer/projectExchangeFormat.test.ts tests/services/projectTransfer/projectExchangeRepository.test.ts tests/services/projectTransfer/projectExchangeRoundTrip.test.ts tests/services/projectTransfer/projectMergeService.test.ts tests/services/projectTransfer/projectImportRepository.test.ts tests/services/projectTransfer/projectTransferService.test.ts tests/services/storageHealth.test.ts`。
 
 ### 本轮边界收敛
 

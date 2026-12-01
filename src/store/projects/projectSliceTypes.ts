@@ -14,8 +14,8 @@ import type { DramaAssetLibrary, DramaAssetWriteOptions } from '../../types/dram
 import type { EpisodeAssetRoster } from '../../types/episodeAssets';
 import type {
   PreparedProjectImport, ProjectImportPreview, ProjectImportOptions,
-} from '../../services/projectImportService';
-import type { ProjectMergeSide } from '../../services/projectMergeService';
+} from '../../services/projectTransfer/projectImportService';
+import type { ProjectMergeSide } from '../../services/projectTransfer/projectMergeService';
 import type { TeamEpisodeTarget } from '../../types/agentTeam';
 import type { StoryGraph, StoryGraphPatch } from '../../types/storyGraph';
 import type { ProjectExpectedContext } from '../../types/project';

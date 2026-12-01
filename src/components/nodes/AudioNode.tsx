@@ -26,7 +26,7 @@ import CanvasAudioPreview from '../shared/CanvasAudioPreview';
 import { useCanvasNodeLodProtection } from '../../hooks/useCanvasNodeLod';
 import { useComfyMediaSource } from '../../hooks/useComfyMediaSource';
 import { useViewportMediaSource } from '../../hooks/useViewportMediaSource';
-import { shouldLoadNativeComfyMedia } from '../../services/comfyMediaSource';
+import { shouldLoadNativeComfyMedia } from '../../services/comfyWorkflow/comfyMediaSource';
 import { acquireAudioWaveform, WAVEFORM_COLUMNS, type WaveformData } from './shared/audio/audioWaveformCache';
 
 /* ── Waveform drawing helpers ── */

@@ -93,8 +93,8 @@ describe('新画布异步任务提交边界', () => {
     useAppStore.setState({ projectExecutionContext: context, nodes: [{ id: 'video', type: 'ai-video', position: { x: 0, y: 0 },
       data: { label: '视频', type: 'ai-video', status: 'loading' } }] });
     const repository = await import('../../src/services/indexedDb/nativeMediaTaskRepository');
-    const dispatcher = await import('../../src/services/nativeVolcengineRecovery');
-    const auto = await import('../../src/services/nativeMediaAutoDelivery');
+    const dispatcher = await import('../../src/services/ai/nativeMedia/nativeVolcengineRecovery');
+    const auto = await import('../../src/services/ai/nativeMedia/nativeMediaAutoDelivery');
     const list = vi.spyOn(repository, 'listNativeMediaTasks').mockResolvedValue([receipt]);
     const inspect = vi.spyOn(repository, 'readAvailableNativeMediaTask').mockResolvedValue(receipt);
     const autoDeliver = vi.spyOn(auto, 'resumeNativeMediaLocalResults').mockResolvedValue(undefined);

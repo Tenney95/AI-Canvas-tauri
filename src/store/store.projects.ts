@@ -35,7 +35,7 @@ import { serializeProjectRecord, type ProjectSummaryData } from '../services/sto
 import { toProjectSummaryRecord } from '../services/indexedDb/projectSummary';
 import { describeStorageError } from '../services/storageQuota';
 import type { DramaAssetLibrary } from '../types/dramaAssets';
-import type { ProjectImportPreview } from '../services/projectImportService';
+import type { ProjectImportPreview } from '../services/projectTransfer/projectImportService';
 import { assertEpisodeEditorReady } from '../services/episodeEditorSessionService';
 import type { ProjectExpectedContext, EpisodeSettingsPolicy } from '../types/project';
 import {

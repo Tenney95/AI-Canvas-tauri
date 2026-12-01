@@ -6,7 +6,7 @@
  */
 import { buildResponsesBody, parseResponsesResponse, RESPONSES_OUTPUT } from './responsesApiProtocol';
 import { estimateTokens } from '../chat/tokenEstimate';
-import type { TextModelContextSpec } from '../../components/nodes/shared/defaultModels';
+import type { TextModelContextSpec } from './textModelCapabilities';
 import type { ChatApiProtocol } from '../../types';
 import type { ModelExecutionProfile, ModelProtocolPresetId } from '../../types/aiTypes';
 

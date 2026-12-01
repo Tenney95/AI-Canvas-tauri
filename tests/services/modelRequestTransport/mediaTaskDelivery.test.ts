@@ -28,9 +28,9 @@ import { resolveMediaDownloadRequest } from '../../../src/services/ai/mediaDownl
 import * as mediaPersistence from '../../../src/services/fileService';
 import { registerCharacterImageTaskContext } from '../../../src/services/characterImageTaskContext';
 import { recoverCharacterImageTask } from '../../../src/services/characterImageTaskRecovery';
-import { nativeQueryCredentialProof } from '../../../src/services/nativeProtocolRecovery';
-import { nativeProtocolQueryDigest } from '../../../src/services/nativeModelProtocolTask';
-import { nativeMediaInputMaterial } from '../../../src/services/nativeMediaInput';
+import { nativeQueryCredentialProof } from '../../../src/services/ai/nativeMedia/nativeProtocolRecovery';
+import { nativeProtocolQueryDigest } from '../../../src/services/ai/nativeMedia/nativeModelProtocolTask';
+import { nativeMediaInputMaterial } from '../../../src/services/ai/nativeMedia/nativeMediaInput';
 import { sha256BytesHex } from '../../../src/services/mediaDataUrl';
 import { createNativeProject } from '../../../src/services/indexedDb/nativeProjectRepository';
 import { listNativeMediaTasks, prepareNativeMediaTask, recordNativeMediaSubmission } from '../../../src/services/indexedDb/nativeMediaTaskRepository';

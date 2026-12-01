@@ -5,7 +5,7 @@ import type { ProjectCatalogEntry } from '../services/projectModelRouter';
 import type { readNativeProjectView } from '../services/nativeProjectNavigation';
 import { resolveProjectModelSettings } from '../services/projectModelSettings';
 import { configValuesEqual } from '../services/configPatch';
-import { remapStoryGraphBindings } from '../services/projectExchangeDomain';
+import { remapStoryGraphBindings } from '../services/projectTransfer/projectExchangeDomain';
 
 export interface NativeProjectViewBinding {
   readonly projectId: string;

@@ -20,7 +20,7 @@ import AgentStepCard from './AgentStepCard';
 import AgentApprovalCard from './AgentApprovalCard';
 import AgentExecutionRationale from './AgentExecutionRationale';
 import { AssistantActivityMark } from './AssistantActivity';
-import type { MediaModelOption } from '../nodes/shared/defaultModels';
+import type { MediaModelOption } from '../../services/ai/modelCatalog';
 import { useT } from '../../i18n';
 import type { TeamArtifactReference, TeamGraphDefinition } from '../../types/agentTeam';
 import TeamRunCard from '../shared/agentTeams/TeamRunCard';

@@ -7,12 +7,12 @@ import { clearAgentToolRegistryForTests, buildAssistantFunctionTools, registerAg
 import { ensureAgentToolsRegistered, resetAgentToolsRegistrationForTests } from '../../../src/services/chat/tools';
 import { useAppStore } from '../../../src/store/useAppStore';
 import type { AgentPackageInstallation, AgentPackageSkill } from '../../../src/types/agentPackage';
-import * as directorRuntime from '../../../src/services/directorRuntimeRegistry';
+import * as directorRuntime from '../../../src/services/director/directorRuntimeRegistry';
 import * as mediaDownloads from '../../../src/services/mediaDownloadService';
-import * as directorScenes from '../../../src/services/directorSceneService';
-import { createDefaultDirectorScene } from '../../../src/services/directorBlenderRuntimeService';
-import { buildDirectorSceneRelativePath } from '../../../src/services/directorSceneSchema';
-import { resetDirectorNodeOperationsForTests } from '../../../src/services/directorNodeOperationService';
+import * as directorScenes from '../../../src/services/director/directorSceneService';
+import { createDefaultDirectorScene } from '../../../src/services/director/directorBlenderRuntimeService';
+import { buildDirectorSceneRelativePath } from '../../../src/services/director/directorSceneSchema';
+import { resetDirectorNodeOperationsForTests } from '../../../src/services/director/directorNodeOperationService';
 import type { AgentToolDefinition } from '../../../src/services/chat/toolRegistry';
 import type { McpToolCallResult } from '../../../src/types/mcp';
 import { captureLegacyEpisodeContext, captureLegacyProjectExpectedContext } from '../../../src/services/projectExecutionContext';

@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { NativeAssetSnapshot } from '../../src/services/nativeProjectAssetRecovery';
-import type { NativeArchiveCopySource } from '../../src/services/nativeProjectArchiveService';
+import type { NativeArchiveCopySource } from '../../src/services/projectTransfer/nativeProjectArchiveService';
 const root = 'r2-11111111-1111-4111-8111-111111111111', subroot = 'r2-22222222-2222-4222-8222-222222222222';
 const probes = vi.hoisted(() => ({ invoke: vi.fn(), fingerprint: vi.fn(), index: vi.fn(), exists: vi.fn(async () => false) }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: probes.invoke }));

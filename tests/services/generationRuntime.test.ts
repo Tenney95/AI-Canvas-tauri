@@ -49,7 +49,7 @@ vi.mock('../../src/store/useAppStore', () => ({
     getState: () => mocks.storeState,
   },
 }));
-vi.mock('../../src/components/nodes/shared/defaultModels', () => ({
+vi.mock('../../src/services/ai/modelCatalog', () => ({
   findMediaModelOption: (modelRef: string) => ({
     value: modelRef,
     label: modelRef,
@@ -91,7 +91,7 @@ vi.mock('../../src/services/pollManager', () => ({
   updatePendingTask: mocks.updatePendingTask,
 }));
 vi.mock('../../src/services/chat/chatHistoryService', () => ({ persistMessage: mocks.persistMessage }));
-vi.mock('../../src/services/nativeMediaOriginPersistence', () => ({ persistNativeMediaOrigin: mocks.persistNativeMediaOrigin }));
+vi.mock('../../src/services/ai/nativeMedia/nativeMediaOriginPersistence', () => ({ persistNativeMediaOrigin: mocks.persistNativeMediaOrigin }));
 
 import {
   MEDIA_PERSIST_FAILED_MESSAGE,
