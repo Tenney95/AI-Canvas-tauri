@@ -74,6 +74,49 @@ const HORIZONTAL_STORYBOARD_OUTPUT = `最终只输出一张完整的横版故事
 #【用户输入】
 {{ 文章内容 }}`;
 
+export const STORYBOARD_GRIDS = [
+  {
+    id: 'grid-4',
+    title: '4宫格',
+    storyMode: '剧情推演',
+    icon: 'icon-park-outline:grid-four',
+    description: '起承转合更清晰，适合一句话剧情',
+    promptTemplate: '生成一张无缝的四宫格（2x2）的连贯剧情分镜图。要求：同一角色的外观、服饰、发型保持一致；场景与光影风格统一；镜头从左上到右下依次推进；每一格都有明确动作与主体，构图干净、排版紧凑。故事/描述：\n{{ 文章内容 }}',
+  },
+  {
+    id: 'grid-9',
+    title: '9宫格',
+    storyMode: '情绪递进',
+    icon: 'icon-park-outline:grid-nine',
+    description: '3x3 更细动作与情绪递进',
+    promptTemplate: '生成一张无缝的九宫格（3x3）的连贯剧情分镜图。要求：角色一致性极强（外观、服饰、配色不变）；同一场景基调延续；每格推进一个小动作或情绪变化；分镜顺序从左上到右下；画面干净、排版紧凑。故事/描述：\n{{ 文章内容 }}',
+  },
+  {
+    id: 'grid-15',
+    title: '15宫格',
+    storyMode: '连贯分镜',
+    icon: 'mdi:grid',
+    description: '3行5列，按时间顺序展开连续分镜',
+    promptTemplate: '根据下方故事生成一张恰好三行五列、共十五格的分镜图。每格大小相同，从左到右、从上到下按时间顺序阅读。把故事拆成十五个连续镜头，每格呈现一个清晰的动作或情节变化，保持角色外观、服装、场景和光线连续。故事/描述：\n{{ 文章内容 }}',
+  },
+  {
+    id: 'grid-16',
+    title: '16宫格',
+    storyMode: '动作序列',
+    icon: 'icon-park-outline:grid-sixteen',
+    description: '4x4 更密的节奏推进与镜头切换',
+    promptTemplate: '生成一张无缝的十六宫格（4x4）的连贯剧情分镜图。要求：角色一致性极强（外观、服饰、配色不变）；同一场景基调延续；每格推进一个小动作或情绪变化；分镜顺序从左上到右下；画面干净、排版紧凑。故事/描述：\n{{ 文章内容 }}',
+  },
+  {
+    id: 'grid-25',
+    title: '25宫格',
+    storyMode: '创意分镜',
+    icon: 'icon-park-outline:grid-sixteen',
+    description: '5x5 长连续剧情，适合完整片段',
+    promptTemplate: '生成一张无缝的二十五宫格（5x5）的连贯剧情分镜图。要求：角色一致性极强（外观、服饰、配色不变）；同一场景基调延续；每格推进一个小动作或情绪变化；分镜顺序从左上到右下；画面干净、排版紧凑。故事/描述：\n{{ 文章内容 }}',
+  },
+];
+
 const IMAGE_COMMANDS: SlashCommandItem[] = [
   {
     id: 'scene',
@@ -176,36 +219,7 @@ ${CHARACTER_SHEET_QUALITY_PROMPT}
     title: '多宫格',
     icon: 'mdi:view-grid-outline',
     description: '一键生成剧情连续的多宫格图片',
-    children: [
-      {
-        id: 'grid-4',
-        title: '4宫格',
-        icon: 'icon-park-outline:grid-four',
-        description: '起承转合更清晰，适合一句话剧情',
-        promptTemplate: '生成一张无缝的四宫格（2x2）的连贯剧情分镜图。要求：同一角色的外观、服饰、发型保持一致；场景与光影风格统一；镜头从左上到右下依次推进；每一格都有明确动作与主体，构图干净、排版紧凑。故事/描述：\n{{ 文章内容 }}',
-      },
-      {
-        id: 'grid-9',
-        title: '9宫格',
-        icon: 'icon-park-outline:grid-nine',
-        description: '3x3 更细动作与情绪递进',
-        promptTemplate: '生成一张无缝的九宫格（3x3）的连贯剧情分镜图。要求：角色一致性极强（外观、服饰、配色不变）；同一场景基调延续；每格推进一个小动作或情绪变化；分镜顺序从左上到右下；画面干净、排版紧凑。故事/描述：\n{{ 文章内容 }}',
-      },
-      {
-        id: 'grid-16',
-        title: '16宫格',
-        icon: 'icon-park-outline:grid-sixteen',
-        description: '4x4 更密的节奏推进与镜头切换',
-        promptTemplate: '生成一张无缝的十六宫格（4x4）的连贯剧情分镜图。要求：角色一致性极强（外观、服饰、配色不变）；同一场景基调延续；每格推进一个小动作或情绪变化；分镜顺序从左上到右下；画面干净、排版紧凑。故事/描述：\n{{ 文章内容 }}',
-      },
-      {
-        id: 'grid-25',
-        title: '25宫格',
-        icon: 'icon-park-outline:grid-sixteen',
-        description: '5x5 长连续剧情，适合完整片段',
-        promptTemplate: '生成一张无缝的二十五宫格（5x5）的连贯剧情分镜图。要求：角色一致性极强（外观、服饰、配色不变）；同一场景基调延续；每格推进一个小动作或情绪变化；分镜顺序从左上到右下；画面干净、排版紧凑。故事/描述：\n{{ 文章内容 }}',
-      },
-    ],
+    children: STORYBOARD_GRIDS,
   },
   {
     id: 'storyboard',

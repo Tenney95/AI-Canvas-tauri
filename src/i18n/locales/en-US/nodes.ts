@@ -201,6 +201,13 @@ const nodes = {
   "工具栏设置冲突": "Toolbar settings conflict",
   "保留编辑": "Keep edits",
   // ── 内置分类与菜单标签 ──
+  "15宫格": "15-panel grid",
+  "剧情推演": "Story progression",
+  "情绪递进": "Emotional progression",
+  "连贯分镜": "Continuous sequence",
+  "动作序列": "Action sequence",
+  "创意分镜": "Creative storyboard",
+  "3行5列，按时间顺序展开连续分镜": "3 rows of 5 panels, following the story in chronological order",
   "16宫格": "16-panel grid",
   "25宫格": "25-panel grid",
   "360°无缝全景图": "Seamless 360° panorama",
