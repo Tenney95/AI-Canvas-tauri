@@ -16,6 +16,7 @@ import { createProjectExchangeRevisionV2 } from '../../../src/services/projectTr
 import { buildProjectMergePlanV2, resolveProjectMergeV2 } from '../../../src/services/projectTransfer/projectMergeV2Service';
 import { readProjectArchiveContents } from '../../../src/services/projectTransfer/projectImportService';
 import { materializeNativeArchiveAssetMetadata } from '../../../src/services/projectTransfer/nativeArchiveAssetMetadata';
+import { materializeArchiveVideoEditorProjects, NATIVE_EDITOR_CHOICE_KEY } from '../../../src/services/videoEditorArchive';
 
 vi.mock('../../../src/services/projectTransfer/projectImportService', () => ({ readProjectArchiveContents: vi.fn() }));
 vi.mock('../../../src/services/projectTransfer/projectMergeWorkerClient', async () => {
@@ -88,17 +89,76 @@ describe('项目归档投影', () => {
     } finally { base.mockRestore(); }
   });
 
-  it('仅有新输出时可以应用；选择同名的本机其他版本时拒绝把历史绑到错误字节', async () => {
-    const source = await archive(), { capture, exchange } = await seedNativeArchive(source, 'history-selection');
+  it('已接收的父版本保留本机正文，可追加输出历史，拒绝剪辑引用已替换的素材', async () => {
+    const source = await archive(), { capture, exchange, assets } = await seedNativeArchive(source, 'history-selection');
+    // 已接收的包是本机头的父版本；当前画布上又有更新的编辑。
+    const descendant = await createProjectExchangeRevisionV2(source.snapshot, [exchange.localHead]);
+    const head = { canonicalVersion: 2 as const, revisionId: descendant.revisionId };
+    capture.exchange = { ...exchange, localHead: head, bundle: { ...exchange.bundle, head, revisions: [...exchange.bundle.revisions, descendant] } };
+    capture.aggregate.project.name = '本机改名';
+    const projectId = capture.aggregate.project.id;
+    const archiveService = await import('../../../src/services/projectTransfer/nativeProjectArchiveService');
+    const ports = await import('../../../src/services/projectTransfer/projectModelArchiveNativePort');
+    const history = await import('../../../src/services/indexedDb/nativeArchiveHistoryCommit');
+    const repo = await import('../../../src/services/indexedDb/nativeProjectRepository');
+    const updates = await import('../../../src/services/nativeProjectUpdateService');
     const { nativeImportPreview } = await vi.importActual<typeof import('../../../src/services/projectTransfer/projectImportService')>(
       '../../../src/services/projectTransfer/projectImportService');
+    const port = ports.createBoundProjectModelArchiveExportPort(projectId, '');
+    const read = vi.spyOn(archiveService, 'captureNativeProjectArchive').mockResolvedValue({ value: capture, changeRevision: 0, editorRecords: [] });
+    const inspect = vi.spyOn(ports, 'createBoundProjectModelArchiveExportPort').mockReturnValue({ ...port, inspectAssets: async () => assets });
+    const pending = vi.spyOn(history, 'pendingNativeArchiveOutputs').mockImplementation(async (_aggregate, _lineage, incoming) => [...incoming]);
+    const journal = vi.spyOn(repo, 'readNativeProjectUpdate').mockResolvedValue(null);
+    const retired = vi.spyOn(repo, 'listNativeRetiredIdentityIds').mockResolvedValue([]);
+    try {
+      const replay = await updates.previewNativeProjectUpdate(source, projectId);
+      expect(nativeImportPreview('session', projectId, replay).plan.alreadyApplied).toBe(true);
+      expect(replay.plan.changes).toEqual([]);
+      await expect(updates.applyNativeProjectUpdate(replay, {})).resolves.toBeUndefined();
+      expect(journal).toHaveBeenCalledWith(replay.operationId);
+
+      const output = { id: 'result', archiveOriginId: 'c'.repeat(64), projectId: 'P', nodeId: 'n', nodeType: 'ai-image',
+        nodeLabel: '镜头', timestamp: 0, prompt: '', output: '', model: '', provider: '', status: 'success' as const, fileId: 'F1' };
+      const attachment = { ...source, payload: { ...source.payload, history: { payload: { conversations: [], messages: [], memories: [], outputs: [output] },
+        workbenchTargets: [], scopes: [{ kind: 'output' as const, id: output.id, canvasId: 'C' }] } } };
+      const preview = await updates.previewNativeProjectUpdate(attachment, projectId);
+      expect(nativeImportPreview('session', projectId, preview).plan.alreadyApplied).toBe(false);
+      expect(preview.pendingOutputs).toEqual([output]);
+      const changes = await buildProjectMergePlanV2(source.snapshot, preview.plan.local, source.snapshot);
+      const name = changes.changes.find((change) => change.field === 'name')!;
+      expect(name.local).toBe('本机改名');
+      expect(resolveProjectMergeV2(preview.plan, { [name.id]: 'incoming' })).toEqual(preview.plan.local);
+
+      const clip = { id: 'clip', kind: 'image' as const, fileName: 'same.png', relativePath: 'exchange-file:F1', timelineStart: 0, sourceIn: 0, sourceOut: 3 };
+      const editor = { id: 'C::n', projectId: 'C', nodeId: 'n', name: '剪辑', schemaVersion: 1, createdAt: 1, updatedAt: 1,
+        tracks: [{ id: 'v', kind: 'video' as const, name: '主轨', clips: [clip] }] };
+      const withEditor = { ...source, payload: { ...source.payload, videoEditor: { records: [editor] } } };
+      const newEditor = await updates.previewNativeProjectUpdate(withEditor, projectId);
+      expect(newEditor).toMatchObject({ alreadyApplied: false, editorChoiceRequired: true, plan: { changes: [] } });
+      capture.editorRecords = materializeArchiveVideoEditorProjects(withEditor.payload.videoEditor, exchange.identities, exchange.fileBindings);
+      expect(await updates.previewNativeProjectUpdate(withEditor, projectId)).toMatchObject({ alreadyApplied: true, editorChoiceRequired: false });
+      expect(await updates.previewNativeProjectUpdate(source, projectId)).toMatchObject({ alreadyApplied: true, editorChoiceRequired: false });
+
+      // 文件 ID、大小和剪辑轨道都相同，只有本机共享根的文件内容变了。
+      const localHash = 'b'.repeat(64);
+      const changedAssets = assets.map((asset) => asset.rootRef === capture.aggregate.project.storageRootRef ? { ...asset, sha256: localHash } : asset);
+      inspect.mockReturnValue({ ...port, inspectAssets: async () => changedAssets });
+      const changed = await updates.previewNativeProjectUpdate(withEditor, projectId, '/preview');
+      expect(changed).toMatchObject({ alreadyApplied: false, editorChoiceRequired: true, plan: { changes: [] } });
+      const choices = { [NATIVE_EDITOR_CHOICE_KEY]: 'incoming' } as const;
+      const selected = resolveProjectMergeV2(changed.plan, choices);
+      expect(selected.entities.find((item) => item.kind === 'project')?.data.name).toBe('本机改名');
+      const file = readProjectArchiveV4Files(selected).find((item) => item.id === 'F1');
+      expect(selected.media.find((item) => item.id === file?.mediaId)?.sha256).toBe(localHash);
+      await expect(updates.applyNativeProjectUpdate(changed, choices)).rejects.toThrow('剪辑工程引用的素材与所选文件版本不一致');
+    } finally { retired.mockRestore(); journal.mockRestore(); pending.mockRestore(); inspect.mockRestore(); read.mockRestore(); }
+  });
+
+  it('选择同名的本机其他版本时拒绝把输出历史绑到错误字节', async () => {
+    const source = await archive();
     const { snapshot, files } = source;
     const output = { id: 'result', archiveOriginId: 'c'.repeat(64), projectId: 'P', nodeId: 'n', nodeType: 'ai-image',
       nodeLabel: '镜头', timestamp: 0, prompt: '原输入', output: '', model: '', provider: '', status: 'success' as const, fileId: 'F1' };
-    const plan = await buildProjectMergePlanV2(snapshot, snapshot, snapshot);
-    const preview = { operationId: 'history-update', source, expected: capture, plan, localExchange: exchange, editorChoiceRequired: false };
-    expect(nativeImportPreview('session', 'P', { ...preview, pendingOutputs: [output] }).plan.alreadyApplied).toBe(false);
-    expect(nativeImportPreview('session', 'P', { ...preview, pendingOutputs: [] }).plan.alreadyApplied).toBe(true);
     const replacement = { ...snapshot.media[0], id: 'local-media', sha256: 'b'.repeat(64) };
     const local = buildProjectExchangeSnapshotV2(source.payload, snapshot.lineageId, [...snapshot.media, replacement],
       files.map((file) => file.id === 'F1' ? { ...file, mediaId: replacement.id } : file));
@@ -416,6 +476,38 @@ describe('项目归档投影', () => {
     expect(prepared.exchange.identities.find((item) => item.kind === 'storage-root')!.localId).toBe('legacy-root:uuid');
     expect(JSON.stringify((await asArchive(prepared)).payload)).not.toContain('local:');
   });
+  it('从第二集画布创建的工作台会话在新副本及再次导出时仍绑定第二集', async () => {
+    const { capture } = await seedNativeArchive(await archive(), 'workbench-series');
+    const { aggregate } = capture;
+    capture.exchange = null;
+    aggregate.project.kind = 'series';
+    const { id: projectId, storageRootRef } = aggregate.project;
+    aggregate.content = { projectId, revisions: aggregate.content.revisions };
+    aggregate.episodes = [1, 2].map((orderRank) => ({
+      id: `e2-${crypto.randomUUID()}`, projectId, canvasId: `c2-${crypto.randomUUID()}`, name: `第 ${orderRank} 集`, orderRank,
+      createdAt: 1, updatedAt: 1, epoch: 0, revision: 0, settingsPolicy: { mode: 'inherit', overrides: {} },
+    }));
+    aggregate.canvases = aggregate.episodes.map((episode) => ({ ...aggregate.canvases[0], id: episode.canvasId,
+      episodeId: episode.id, storageRootRef, nodes: [] }));
+    aggregate.episodeContents = aggregate.episodes.map((episode) => ({ episodeId: episode.id, storageRootRef, revision: 0 }));
+    const second = aggregate.episodes[1];
+    capture.history = [{ kind: 'conversation', sourceNamespace: 'native', archiveOriginId: '',
+      value: { id: 'workbench-chat', projectId, title: '第二集创作', workbenchTarget: { seriesId: projectId, episodeId: second.canvasId } } }];
+    const exported = await asArchive(await prepareProjectModelArchiveCapture(capture, []));
+    const target = { state: 'active', kind: 'episode', projectId, episodeId: second.id };
+    expect(exported.payload.history!.workbenchTargets[0].target).toEqual(target);
+
+    const copy = await seedNativeArchive(exported, 'workbench-copy');
+    const copiedEpisodes = copy.capture.aggregate.episodes;
+    const rows = await importProjectModelArchiveHistory(exported, copy.capture.aggregate.project.id, exported.snapshot.lineageId,
+      null, { appendChat: true, appendMemories: false }, { identities: copy.exchange.identities, episodes: copiedEpisodes });
+    expect(rows[0].value.workbenchTarget).toEqual({ seriesId: copy.capture.aggregate.project.id, episodeId: copiedEpisodes[1].canvasId });
+    // 重新打开后，工作台会话从已持久化的普通聊天记录取回。
+    copy.capture.history = rows.map(({ kind, sourceNamespace, archiveOriginId, value }) => ({ kind, sourceNamespace, archiveOriginId, value }));
+    const exportedAgain = await asArchive(await prepareProjectModelArchiveCapture(copy.capture, copy.assets));
+    expect(exportedAgain.payload.history!.workbenchTargets[0].target).toEqual(target);
+  });
+
   it('已导入会话的目标删除后转retired并读回，不能用旧binding重建活动分集', async () => {
     const { capture, assets } = await seedNativeArchive(await archive(), 'history-seed');
     capture.aggregate.project.kind = 'series'; capture.aggregate.canvases = [];

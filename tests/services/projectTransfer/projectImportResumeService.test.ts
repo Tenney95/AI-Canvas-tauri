@@ -1,7 +1,7 @@
 /** 原操作恢复只读冻结材料；不执行测试，供用户验收。 */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LegacyProjectImportOperation, ProjectImportCommit } from '../../../src/services/indexedDb/projectImportRepository';
-import { resumeProjectImportOperation } from '../../../src/services/projectTransfer/projectImportResumeService';
+import { resumeProjectImportOperation, verifyPreparedProjectImportMedia } from '../../../src/services/projectTransfer/projectImportResumeService';
 
 const mocks = vi.hoisted(() => ({ read: vi.fn(), advance: vi.fn(), commit: vi.fn(), records: vi.fn(), invoke: vi.fn(),
   exists: vi.fn(), ensure: vi.fn(), source: vi.fn(), register: vi.fn(), notify: vi.fn(), remove: vi.fn(), sourceDigests: vi.fn() }));
@@ -38,6 +38,24 @@ beforeEach(() => {
 });
 
 describe('旧模型原操作恢复', () => {
+  it('相同预期路径只读一次，实测清单中的重复项不能替代缺失文件', async () => {
+    await verifyPreparedProjectImportMedia('/project', [asset, { ...asset }]);
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith('inspect_project_archive_assets',
+      { assetsDir: '/project', selectedPaths: [asset.path] });
+    mocks.invoke.mockResolvedValue([asset, asset]);
+    await expect(verifyPreparedProjectImportMedia('/project', [asset, { ...asset, path: 'other.txt' }])).rejects.toThrow('媒体缺失');
+  });
+  it('从启动页发起的恢复在事务提交前再次核对编辑状态', async () => {
+    let active = false;
+    const assertCurrent = () => { if (active) throw new Error('画布已打开'); };
+    mocks.commit.mockImplementation(async (input: ProjectImportCommit) => {
+      active = true; input.assertCurrent?.();
+      operation.phase = 'db_committed';
+    });
+    await expect(resumeProjectImportOperation(operation.operationId, { assertCurrent })).rejects.toThrow('画布已打开');
+    expect(operation.phase).toBe('media_ready');
+    expect(mocks.advance).not.toHaveBeenCalled();
+  });
   it('只有prepared登记且没有冻结材料时明确拒绝，不重新解包或猜测可重投', async () => {
     delete operation.prepared; operation.phase = 'prepared';
     await expect(resumeProjectImportOperation(operation.operationId)).rejects.toThrow('尚未冻结');
@@ -47,6 +65,25 @@ describe('旧模型原操作恢复', () => {
     mocks.invoke.mockResolvedValue([{ ...asset, sha256: 'c'.repeat(64) }]);
     await expect(resumeProjectImportOperation(operation.operationId)).rejects.toThrow('摘要变化');
     expect(mocks.commit).not.toHaveBeenCalled(); expect(mocks.remove).not.toHaveBeenCalled();
+  });
+  it('旧作品改名后续办，在登记或创建冻结目录前就停止', async () => {
+    operation.phase = 'media_publishing';
+    operation.prepared!.sourceRecordDigests = [{ id: owner.id, sha256: '1'.repeat(64) }];
+    mocks.records.mockResolvedValue([{ ...owner, name: '改名后', dataFolder: 'new-folder' }]);
+    mocks.sourceDigests.mockResolvedValue([{ id: owner.id, sha256: '2'.repeat(64) }]);
+    await expect(resumeProjectImportOperation(operation.operationId)).rejects.toThrow('CAS源已变化');
+    expect(mocks.register).not.toHaveBeenCalled();
+    expect(mocks.ensure).not.toHaveBeenCalled();
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    expect(mocks.advance).not.toHaveBeenCalled();
+  });
+  it('核验文件时本机正文发生变化，提交前重新读回并停止', async () => {
+    const frozen = [{ id: owner.id, sha256: '1'.repeat(64) }];
+    operation.prepared!.sourceRecordDigests = frozen;
+    mocks.sourceDigests.mockResolvedValueOnce(frozen).mockResolvedValue([{ id: owner.id, sha256: '2'.repeat(64) }]);
+    await expect(resumeProjectImportOperation(operation.operationId)).rejects.toThrow('CAS源已变化');
+    expect(mocks.invoke).toHaveBeenCalledWith('inspect_project_archive_assets', expect.anything());
+    expect(mocks.commit).not.toHaveBeenCalled();
   });
   it('发布ACK丢失后只校验已有原目录，按第一次ID提交且投影当前DB记录', async () => {
     operation.phase = 'media_publishing';

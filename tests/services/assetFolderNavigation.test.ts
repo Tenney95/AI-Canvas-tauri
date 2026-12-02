@@ -2,6 +2,7 @@
  * assetFolderNavigation — 回归测试：global asset folder browsing。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MediaRelocation } from '../../src/services/indexedDb/mediaRelocations';
 
 const mocks = vi.hoisted(() => ({
   directories: new Map<string, Array<{ name: string; isDirectory: boolean; isFile: boolean; isSymlink?: boolean }>>(),
@@ -13,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   open: vi.fn(), readFile: vi.fn(), writeFile: vi.fn(), uniquePath: vi.fn(),
   copyStream: vi.fn(),
   pendingTargets: vi.fn<() => Promise<ReadonlySet<string>>>(),
+  pendingMoves: vi.fn<() => Promise<MediaRelocation[]>>(),
+  pendingRevision: 0,
 }));
 vi.mock('@tauri-apps/plugin-fs', () => ({
   readDir: mocks.readDir, stat: mocks.stat, remove: mocks.remove, exists: mocks.exists,
@@ -43,6 +46,8 @@ vi.mock('../../src/services/indexedDb/mediaRelocations', async (importOriginal) 
   ...await importOriginal<typeof import('../../src/services/indexedDb/mediaRelocations')>(),
   retiredMediaPaths: async () => new Set<string>(),
   pendingAssetMoveTargets: mocks.pendingTargets,
+  readPendingMediaRelocations: async () => ({ moves: await mocks.pendingMoves(), version: mocks.pendingRevision }),
+  get globalAssetMoveRevision() { return mocks.pendingRevision; },
 }));
 
 import { listExternalFolderContents, listExternalFolderFiles, selectAssetFolderFiles, listGlobalFolderContents, createAssetSubfolder, resolveAssetFolderDirectory, addAssetFilesToGlobal, saveToPermanent, saveAssetToPermanent, walkDirectoryFiles } from '../../src/services/fs/assetLibrary';
@@ -68,6 +73,8 @@ beforeEach(() => {
   mocks.uniquePath.mockReset().mockImplementation(async (directory: string, name: string) => `${directory}/${name}`);
   mocks.directories.clear();
   mocks.pendingTargets.mockReset().mockResolvedValue(new Set());
+  mocks.pendingMoves.mockReset().mockResolvedValue([]);
+  mocks.pendingRevision = 0;
   mocks.stat.mockClear();
   mocks.readDir.mockImplementation(async (path: string) => {
     const entries = mocks.directories.get(path);
@@ -82,6 +89,57 @@ beforeEach(() => {
 });
 
 describe('global asset folder browsing', () => {
+  it('keeps the pending source draggable without indexing it again, including later batches', async () => {
+    const root = '/library';
+    const names = Array.from({ length: 14 }, (_, index) => `image-${index}.png`);
+    directory(root, names);
+    const source = `${root}/${names[12]}`, destination = `${root}/${names[13]}`;
+    const pending: MediaRelocation = { projectId: 'global-assets', oldPath: source, newPath: destination,
+      assetUrl: 'asset://destination', relativePath: names[13], assetMove: { assetId: 'original', source: 'folder',
+        rootPath: root, totalBytes: 10, digest: 'a'.repeat(64), mtimeMs: 0, sourceStamp: '[null,0,null,null]' } };
+    mocks.stat.mockImplementation(async (path: string) => {
+      if (path === source && !mocks.pendingRevision) {
+        mocks.pendingRevision++;
+        mocks.pendingMoves.mockResolvedValue([pending]);
+      }
+      return { size: 10, mtime: new Date(0) };
+    });
+    const scan = () => listExternalFolderContents([root]);
+    const first = await scan();
+    expect(first.files.find((entry) => entry.path === source)).toMatchObject({ assetId: undefined, relativePath: names[12] });
+    expect(first.files.find((entry) => entry.path === destination)?.assetId).toBe(`asset-${destination}`);
+    mocks.stat.mockResolvedValue({ size: 10, mtime: new Date(0), birthtime: new Date(1) });
+    expect((await scan()).files.find((entry) => entry.path === source)?.assetId).toBe(`asset-${source}`);
+  });
+
+  it('登记时移动事务已先提交，从当前文件重读，已显示的文件只发布一次', async () => {
+    const root = '/library';
+    directory(root, ['first.png', 'second.png', 'moving.png']);
+    const index = await import('../../src/services/fs/assetIndex');
+    const { AssetScanRelocationChanged } = await import('../../src/services/indexedDbService');
+    const original = index.identifyAsset;
+    const source = root + '/moving.png';
+    const spy = vi.spyOn(index, 'identifyAsset').mockImplementation(async (path, options, version) => {
+      if (path === source) {
+        expect(version).toBe(0);
+        mocks.pendingRevision++;
+        mocks.pendingMoves.mockResolvedValue([{ projectId: 'global-assets', oldPath: path, newPath: '/other/moving.png',
+          relativePath: 'moving.png', assetUrl: 'asset://new', assetMove: {
+            assetId: 'original', source: 'folder', rootPath: '/other', digest: 'a'.repeat(64), totalBytes: 10, mtimeMs: 0,
+          } }]);
+        throw new AssetScanRelocationChanged();
+      }
+      return original(path, options, version);
+    });
+    try {
+      const emitted: AssetFileEntry[] = [];
+      const result = await listExternalFolderContents([root], { onFiles: (files) => emitted.push(...files) });
+      expect(result.files.map((file) => file.name)).toEqual(['first.png', 'second.png', 'moving.png']);
+      expect(emitted.map((file) => file.path)).toEqual(result.files.map((file) => file.path));
+      expect(result.files.find((file) => file.path === source)?.assetId).toBeUndefined();
+    } finally { spy.mockRestore(); }
+  });
+
   it.each(['global', 'folder'] as const)('读取目录期间出现的移动副本不分配身份或发布卡片（%s）', async (source) => {
     const root = source === 'global' ? '/global/file' : '/library';
     const target = `${root}/moving.png`, shown = `${root}/other.png`;

@@ -72,9 +72,10 @@ export async function prepareLegacyArchiveExport(operationId: string, checkpoint
     tx.onabort = () => reject(failure ?? tx.error ?? new Error('归档准备未保存'));
   });
 }
-export async function advanceLegacyArchiveExport(operationId: string, expectedSequence: number, phase: LegacyArchiveExportPhase,
+export async function advanceLegacyArchiveExport(operationId: string, expectedSequence: number, transition: LegacyArchiveExportPhase | 'output-occupied',
   receipt?: { publicationRef: string; archiveSha256: string }): Promise<LegacyArchiveExportOperation> {
   const db = await openDB();
+  const phase = transition === 'output-occupied' ? 'aborted' : transition;
   const phases: LegacyArchiveExportPhase[] = ['prepared', 'packing', 'published', 'registered'];
   if (receipt && (!validId(receipt.publicationRef) || !/^[a-f0-9]{64}$/.test(receipt.archiveSha256))) throw new Error('原生归档发布回执无效');
   return new Promise((resolve, reject) => {
@@ -84,7 +85,7 @@ export async function advanceLegacyArchiveExport(operationId: string, expectedSe
       request.onsuccess = () => {
         try {
           const current = request.result as LegacyArchiveExportOperation | undefined;
-          const allowed = phase === 'aborted' ? current?.phase === 'prepared'
+          const allowed = phase === 'aborted' ? current?.phase === (transition === 'output-occupied' ? 'packing' : 'prepared')
             : phase !== 'prepared' && current?.phase !== 'aborted' && phases.indexOf(phase) === phases.indexOf(current?.phase as LegacyArchiveExportPhase) + 1;
           if (!current || current.sequence !== expectedSequence || !allowed) {
             throw new Error('归档发布阶段已变化，请先核对原操作');

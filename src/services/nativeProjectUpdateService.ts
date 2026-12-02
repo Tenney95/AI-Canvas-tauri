@@ -37,6 +37,7 @@ export interface NativeProjectUpdatePreview {
   globalFiles?: readonly NativeGlobalRecoveryFile[];
   sourceDirectory?: string;
   editorChoiceRequired: boolean;
+  alreadyApplied: boolean;
   pendingOutputs: ProjectArchiveOutputHistoryV4[];
   source: ValidatedProjectArchiveV4;
   expected: ProjectModelTransferCapture;
@@ -44,24 +45,32 @@ export interface NativeProjectUpdatePreview {
   localExchange: ProjectModelTransferExchange;
 }
 
+function editorFilesMatch(records: ProjectArchiveVideoEditorV4['records'], source: ProjectExchangeSnapshotV2,
+  selected: ProjectExchangeSnapshotV2): boolean {
+  if (!records.length) return true;
+  const files = (snapshot: ProjectExchangeSnapshotV2) => new Map(readProjectArchiveV4Files(snapshot).map((file) => [file.id, file]));
+  const originals = files(source), retained = files(selected);
+  const originalMedia = new Map(source.media.map((item) => [item.id, item])), retainedMedia = new Map(selected.media.map((item) => [item.id, item]));
+  for (const record of records) for (const track of record.tracks) for (const clip of track.clips) if (clip.relativePath) {
+    const id = clip.relativePath.slice('exchange-file:'.length);
+    const original = originals.get(id), target = retained.get(id);
+    if (!original || !target || original.rootRef !== target.rootRef) return false;
+    const before = originalMedia.get(original.mediaId), after = retainedMedia.get(target.mediaId);
+    if (!before || !after || before.bytes !== after.bytes || before.sha256 !== after.sha256) return false;
+  }
+  return true;
+}
+
 /** 历史剪辑只读保留；未导入过的历史附件不能静默遗漏。 */
 function assertRetiredEditorKnown(incoming: ProjectArchiveVideoEditorV4 | undefined, local: ProjectArchiveVideoEditorV4 | undefined,
   incomingSnapshot: ProjectExchangeSnapshotV2, localSnapshot: ProjectExchangeSnapshotV2): void {
-  const incomingFiles = readProjectArchiveV4Files(incomingSnapshot), localFiles = readProjectArchiveV4Files(localSnapshot);
   for (const record of incoming?.retiredRecords ?? []) {
     const matches = (local?.retiredRecords ?? []).filter((item) => item.id === record.id);
     if (matches.length !== 1 || !configValuesEqual(matches[0], record)) {
       throw new Error('项目包包含尚未纳入本机的历史剪辑工程，当前更新不能安全合并，请先导入为新项目');
     }
-    for (const track of record.tracks) for (const clip of track.clips) if (clip.relativePath?.startsWith('exchange-file:')) {
-      const id = clip.relativePath.slice('exchange-file:'.length);
-      const source = incomingFiles.find((file) => file.id === id), existing = localFiles.find((file) => file.id === id);
-      const sourceMedia = incomingSnapshot.media.find((media) => media.id === source?.mediaId);
-      const localMedia = localSnapshot.media.find((media) => media.id === existing?.mediaId);
-      if (!source || !existing || !sourceMedia || !localMedia || sourceMedia.sha256 !== localMedia.sha256
-        || sourceMedia.bytes !== localMedia.bytes) throw new Error('历史剪辑素材与本机版本不一致，未更新项目');
-    }
   }
+  if (!editorFilesMatch(incoming?.retiredRecords ?? [], incomingSnapshot, localSnapshot)) throw new Error('历史剪辑素材与本机版本不一致，未更新项目');
 }
 
 /** 预览只接受有明确共同来源的包；已提交的协作头不因预览改变。 */
@@ -86,9 +95,20 @@ export async function previewNativeProjectUpdate(source: ValidatedProjectArchive
     [...(expected.exchange.bundle.historyBoundary ?? []), ...(source.payload.exchange.historyBoundary ?? [])]);
   if (base.status !== 'found') throw new Error('缺少完整共同版本，请导入为新项目');
   const baseProof = base.revision.canonicalVersion === 1 ? await deriveLegacyProjectionProofFromRevisions(base.revision, graph) : undefined;
-  const plan = await buildProjectMergePlanV2(base.revision.snapshot, prepared.snapshot, source.snapshot, { base: baseProof });
-  return { source, sourceDirectory, expected, plan, localExchange: prepared.exchange, operationId, globalFiles, pendingOutputs,
-    editorChoiceRequired: nativeEditorChoiceRequired(prepared.payload.videoEditor, source.payload.videoEditor) };
+  const received = base.revision.canonicalVersion === source.payload.exchange.head.canonicalVersion
+    && base.revision.revisionId === source.payload.exchange.head.revisionId;
+  // 正文已接收时，就算附件有新内容，也只给后续合并提供本机正文。
+  const plan = await buildProjectMergePlanV2(base.revision.snapshot, prepared.snapshot, received ? prepared.snapshot : source.snapshot, { base: baseProof });
+  const localEditors = prepared.payload.videoEditor, incomingEditors = source.payload.videoEditor;
+  let editorChoiceRequired = nativeEditorChoiceRequired(localEditors, incomingEditors);
+  if (received) {
+    const records = incomingEditors?.records ?? [];
+    const localRecords = new Map(localEditors?.records.map((record) => [record.id, record]));
+    editorChoiceRequired = records.some((record) => !configValuesEqual(localRecords.get(record.id), record))
+      || !editorFilesMatch(records, source.snapshot, prepared.snapshot);
+  }
+  return { source, sourceDirectory, expected, plan, localExchange: prepared.exchange, operationId, globalFiles, pendingOutputs, editorChoiceRequired,
+    alreadyApplied: received && !editorChoiceRequired && !pendingOutputs.length };
 }
 
 function mergeBundle(current: ProjectModelTransferExchange, source: ProjectModelTransferExchange['bundle'],
@@ -208,7 +228,10 @@ async function makeUpdateInput(preview: NativeProjectUpdatePreview, choices: Rea
     { allocateId: (kind) => `${kind === 'episode' ? 'e2' : kind === 'canvas' ? 'c2' : 'r2'}-${crypto.randomUUID()}`,
       folderName: expected.aggregate.project.dataFolder });
   if (mode === 'update-existing') preserveNativeUpdateFields(expected, material.aggregate, preview.plan.local, snapshot, preview.localExchange);
-  const choice = mode === 'restore-content' ? 'incoming' : choices[NATIVE_EDITOR_CHOICE_KEY];
+  const choice = mode === 'restore-content' ? 'incoming' : preview.editorChoiceRequired ? choices[NATIVE_EDITOR_CHOICE_KEY] : undefined;
+  if (choice === 'incoming' && !editorFilesMatch(preview.source.payload.videoEditor?.records ?? [], preview.source.snapshot, selected)) {
+    throw new Error('剪辑工程引用的素材与所选文件版本不一致，请保留对应素材或导入为新项目');
+  }
   const editorRecords = resolveNativeEditorUpdate({ required: mode === 'restore-content' || preview.editorChoiceRequired,
     choice, currentRecords: expected.editorRecords ?? [], incoming: rebound.editor,
     identityMappings: material.identities, fileBindings: material.fileBindings,
@@ -269,6 +292,7 @@ async function applyNativeProjectUpdateInOperation(preview: NativeProjectUpdateP
     }
     return;
   }
+  if (preview.alreadyApplied) return;
   if (!sourceDirectory) throw new Error('项目包隔离来源不可用，请重新预览');
   let attempt = updateAttempts.get(preview);
   if (attempt && attempt.intent !== intent) throw new Error('原更新操作已冻结选择，请先核对');

@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { exists, mkdir, readDir, remove } from '@tauri-apps/plugin-fs';
 import * as files from './fileService';
 import { captureNativeProjectArchive, materializeNativeArchiveGlobalAssets, verifyNativeGlobalRecoverySources, type NativeGlobalRecoveryFile } from './projectTransfer/nativeProjectArchiveService';
-import { createBoundProjectModelArchiveExportPort, createBoundProjectModelArchiveImportPort } from './projectTransfer/projectModelArchiveNativePort';
+import { createBoundProjectModelArchiveExportPort, createBoundProjectModelArchiveImportPort, matchesAssetInventory } from './projectTransfer/projectModelArchiveNativePort';
 import { prepareProjectModelArchiveCapture, readProjectModelArchive } from './projectTransfer/projectModelArchiveService';
 import { serializeProjectArchiveV4 } from './projectTransfer/projectArchiveV4';
 import { safeExchangePath, type ArchiveAssetDigest } from './projectTransfer/projectExchangeDomain';
@@ -197,8 +197,7 @@ export async function withStagedNativeUpdateSource(source: ValidatedProjectArchi
     transfer?.signal?.throwIfAborted();
     const actual = await invoke<ArchiveAssetDigest[]>('inspect_project_archive_assets', { assetsDir: directory,
       selectedPaths: assets.map((asset) => asset.path) });
-    if (actual.length !== assets.length || assets.some((asset) => !actual.some((item) => item.path === asset.path
-      && item.bytes === asset.bytes && item.sha256 === asset.sha256))) throw new Error('更新来源素材变化，未修改项目');
+    if (!matchesAssetInventory(assets, actual)) throw new Error('更新来源素材变化，未修改项目');
     const port = createBoundProjectModelArchiveImportPort(projectId, sourceRef);
     const staged = await port.captureImportSource!(source);
     transfer?.signal?.throwIfAborted();
@@ -249,14 +248,22 @@ async function nativeRecoveryRoot(projectId: string, rootRef: string, primaryRoo
     : invoke<string>('resolve_native_project_media_subroot', { projectId, rootRef, create: false });
 }
 
+type RecoveryAsset = NonNullable<NativeContentRecoveryPoint['oldAssets']>[number];
+const recoveryAssetKey = (file: RecoveryAsset) => JSON.stringify([file.rootRef, file.path]);
+
 /** 只有根、路径、大小及摘要的唯一读回匹配才允许复用。 */
 export function selectReusableNativeRestoreAssets(
   originals: NonNullable<NativeContentRecoveryPoint['oldAssets']>,
   observed: NonNullable<NativeContentRecoveryPoint['oldAssets']>,
 ): NonNullable<NativeContentRecoveryPoint['oldAssets']> {
+  const byPath = new Map<string, RecoveryAsset | null>();
+  for (const item of observed) {
+    const key = recoveryAssetKey(item);
+    byPath.set(key, byPath.has(key) ? null : item);
+  }
   return originals.filter((original) => {
-    const matches = observed.filter((item) => item.rootRef === original.rootRef && item.path === original.path);
-    return matches.length === 1 && matches[0].bytes === original.bytes && matches[0].sha256 === original.sha256;
+    const match = byPath.get(recoveryAssetKey(original));
+    return match && match.bytes === original.bytes && match.sha256 === original.sha256;
   });
 }
 
@@ -275,13 +282,15 @@ export async function withNativeRestorePoint<T>(projectId: string, point: Native
     const capture: ProjectModelTransferCapture = { ...expected, aggregate: point.aggregate, exchange: point.exchange,
       editorRecords: point.editorRecords, retiredEditorRecords: historical, history: [], historyBindings: [], includesHistory: false,
       assetMetadata: point.assetSnapshots };
-    const roots = new Map<string, string>();
-    for (const binding of point.aggregate.project.storageBindings) roots.set(binding.rootRef,
-      await nativeRecoveryRoot(projectId, binding.rootRef, point.aggregate.project.storageRootRef));
+    const roots = new Map<string, { directory: string; paths: string[] }>();
+    for (const binding of point.aggregate.project.storageBindings) roots.set(binding.rootRef, {
+      directory: await nativeRecoveryRoot(projectId, binding.rootRef, point.aggregate.project.storageRootRef), paths: [],
+    });
     // 只从持久恢复点重建原素材描述；内容再与已核验的备份快照逐字段比较。
     const assets: ProjectModelArchiveAsset[] = point.oldAssets.map((item) => {
       const root = roots.get(item.rootRef); if (!root) throw new Error('恢复素材根不可用');
-      return { ...item, localAbsolutePath: files.joinPath(root, item.path) };
+      root.paths.push(item.path);
+      return { ...item, localAbsolutePath: files.joinPath(root.directory, item.path) };
     });
     const prepared = await prepareProjectModelArchiveCapture(capture, assets, source.snapshot.media, 'snapshot');
     if (!configValuesEqual(prepared.snapshot.entities, source.snapshot.entities)
@@ -291,13 +300,12 @@ export async function withNativeRestorePoint<T>(projectId: string, point: Native
       throw new Error('恢复点原始内容或素材与独立备份不一致，未替换当前作品');
     }
     const observed: NonNullable<NativeContentRecoveryPoint['oldAssets']> = [];
-    for (const [rootRef, root] of roots) {
-      const selected = point.oldAssets.filter((item) => item.rootRef === rootRef);
-      if (!selected.length) continue;
+    for (const [rootRef, { directory, paths }] of roots) {
+      if (!paths.length) continue;
       const actual = await invoke<ArchiveAssetDigest[]>('inspect_project_archive_assets', {
-        assetsDir: root, selectedPaths: selected.map((item) => item.path),
+        assetsDir: directory, selectedPaths: paths,
       });
-      observed.push(...actual.map((item) => ({ ...item, rootRef })));
+      for (const item of actual) observed.push({ ...item, rootRef });
     }
     await verifyNativeUpdateBackup(projectId, point.backup);
     return await restore({ source, directory, prepared, reusableAssets: selectReusableNativeRestoreAssets(point.oldAssets, observed) });
@@ -316,13 +324,19 @@ export async function verifyNativeRestoreAssets(projectId: string, point: Native
   reused: NonNullable<NativeContentRecoveryPoint['oldAssets']> = point.oldAssets ?? []): Promise<void> {
   if (!point.backup || !point.exchange || !point.oldAssets || !point.editorRecords) throw new Error('恢复点缺少原始材料');
   await verifyNativeUpdateBackup(projectId, point.backup);
-  if (reused.some((item) => !point.oldAssets!.some((old) => configValuesEqual(old, item))
-    || !point.aggregate.project.storageBindings.some((binding) => binding.rootRef === item.rootRef))) throw new Error('恢复素材不属于原恢复点');
-  for (const binding of point.aggregate.project.storageBindings) {
-    const selected = reused.filter((item) => item.rootRef === binding.rootRef); if (!selected.length) continue;
-    const root = await nativeRecoveryRoot(projectId, binding.rootRef, point.aggregate.project.storageRootRef);
+  const originals = new Map(point.oldAssets.map((item) => [recoveryAssetKey(item), item]));
+  if (originals.size !== point.oldAssets.length) throw new Error('恢复点包含重复的素材路径');
+  const byRoot = new Map(point.aggregate.project.storageBindings.map((binding) => [binding.rootRef, [] as RecoveryAsset[]]));
+  for (const item of reused) {
+    const selected = byRoot.get(item.rootRef);
+    if (!selected || !configValuesEqual(originals.get(recoveryAssetKey(item)), item)) throw new Error('恢复素材不属于原恢复点');
+    selected.push(item);
+  }
+  for (const [rootRef, selected] of byRoot) {
+    if (!selected.length) continue;
+    const root = await nativeRecoveryRoot(projectId, rootRef, point.aggregate.project.storageRootRef);
     const actual = await invoke<ArchiveAssetDigest[]>('inspect_project_archive_assets', { assetsDir: root, selectedPaths: selected.map((item) => item.path) });
-    if (selected.some((item) => !actual.some((found) => found.path === item.path && found.bytes === item.bytes && found.sha256 === item.sha256))) {
+    if (!matchesAssetInventory(selected, actual)) {
       throw new Error('复用的恢复素材缺失或变化，原操作已保留');
     }
   }

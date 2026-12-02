@@ -16,6 +16,37 @@ async function setup() {
   return { db, repo, owner, episode };
 }
 describe('整部剧导入事务', () => {
+  it('更新在一次事务登记并冻结，待处理清单只展示仍需续接的更新', async () => {
+    const { db, repo, owner, episode } = await setup();
+    const commit: ProjectImportCommit = { operationId: 'existing-update', expectedRecords: [owner, episode], records: [owner, episode],
+      expectedState: null, state: null, revisions: [], ancestors: [], history: [], label: '导入更新前' };
+    const media = { mode: 'publish' as const, targetFolder: owner.id, assets: [], required: [], verified: true };
+    const staging = { stagingProjectId: 'preview', stagingFolder: 'preview-folder' };
+    await repo.beginProjectImportOperation('unfrozen', owner.id, staging.stagingProjectId, staging.stagingFolder);
+    await expect(repo.savePreparedProjectImportOperation(commit.operationId, { commit, media: { ...media, targetFolder: '/unsafe' } }, staging)).rejects.toThrow();
+    expect(await repo.readProjectImportOperation(commit.operationId)).toBeNull();
+    await repo.savePreparedProjectImportOperation(commit.operationId, { commit, media }, staging);
+    await repo.savePreparedProjectImportOperation(commit.operationId, { commit, media }, staging);
+    const saved = (await repo.readProjectImportOperation(commit.operationId))!;
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('metadata', 'readwrite');
+      const operationId = 'damaged-update';
+      tx.objectStore('metadata').put({ ...saved, id: 'project-import-operation:' + operationId, operationId,
+        prepared: { ...saved.prepared, commit: { ...saved.prepared!.commit, operationId }, sourceRecordDigests: [null] } });
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+    });
+    expect(await repo.listPendingLegacyProjectUpdates()).toEqual([{ projectId: owner.id, projectName: owner.name,
+      operationId: commit.operationId, phase: 'prepared', updatedAt: expect.any(Number) }]);
+    await repo.advanceProjectImportOperation(commit.operationId, 'media_publishing');
+    await repo.advanceProjectImportOperation(commit.operationId, 'media_ready');
+    await repo.commitProjectImport(commit);
+    expect((await repo.listPendingLegacyProjectUpdates()).map((row) => row.phase)).toEqual(['db_committed']);
+    await repo.advanceProjectImportOperation(commit.operationId, 'projected');
+    expect((await repo.listPendingLegacyProjectUpdates()).map((row) => row.phase)).toEqual(['projected']);
+    await repo.advanceProjectImportOperation(commit.operationId, 'finalized');
+    expect(await repo.listPendingLegacyProjectUpdates()).toEqual([]);
+  });
   it('冻结首次next和历史，剔除运行回调；DB前重启只允许相同commit原样继续', async () => {
     const { repo, owner, episode } = await setup();
     const commit: ProjectImportCommit = { operationId: 'frozen-import', expectedRecords: [owner, episode],

@@ -22,7 +22,8 @@ vi.mock('../../src/services/indexedDbService', () => ({
   getAllProjects: io.projects, getProjectById: io.project, getAllGlobalCharacters: io.globals,
   getAllGlobalDramaAssets: async () => [], getHistoryEntriesPage: io.history,
   getProjectConversations: io.conversations, getConversationMessages: io.messages,
-  getProjectAgentTasks: io.tasks, listVideoEditorProjectsByProject: async () => [], getAllWorkflows: async () => [], getAllPresets: async () => [], getAssetImageRecords: io.details,
+  getProjectAgentTasks: io.tasks, listVideoEditorProjectsByProject: async () => [], getAllWorkflows: async () => [], getAllPresets: async () => [],
+  getAssetImageRecords: async (_signal: AbortSignal | undefined, matches: (record: unknown) => boolean) => (await io.details()).filter(matches),
 }));
 import { assetUsageFileTreesOverlap, loadAssetDirectoryUsage, loadAssetUsage, matchesAssetUsage } from '../../src/services/assetUsageService';
 const file: AssetUsageTarget = { kind: 'file', path: 'D:/media/a b.png', assetId: 'file-a', name: '图' };

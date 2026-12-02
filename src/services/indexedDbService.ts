@@ -7,6 +7,7 @@ import type { ProjectMemory } from '../types/memory';
 import { assertDramaAssetWriteCurrent, type DramaAssetWriteOptions } from '../types/dramaAssets';
 import type { ProjectVisualDescription } from '../types/visualMemory';
 import type { AssetUsageRecord } from '../types/assetUsage';
+import type { AssetImageRecord } from '../types/assetImage';
 import { StorageError } from './storageDiagnostics';
 import { configValuesEqual } from './configPatch';
 import { createDurableSettingsTransaction } from './indexedDb/catalogRepository';
@@ -527,22 +528,45 @@ export interface AssetMetaRecord {
 // 图片编辑信息按资产身份及内容摘要独立存放，避免标签更新或历史裁剪覆盖它。
 const ASSET_IMAGE_PREFIX = 'asset-image:';
 
-async function legacy_getAssetImageRecords(signal?: AbortSignal): Promise<import('../types/assetImage').AssetImageRecord[]> {
+/** 旧表的主键是 path 或 id。逐页处理时仍沿用调用方的事务，删除本页末项也能接着翻页。 */
+function readRecordPages<T>(store: IDBObjectStore, key: (row: T) => string, visit: (rows: T[]) => void,
+  fail: (error: unknown) => void, prefix?: string) {
+  const pageSize = 32;
+  const upper = prefix === undefined ? undefined : prefix + '\uffff';
+  const read = (after?: string) => {
+    let range: IDBKeyRange | undefined;
+    if (prefix !== undefined && upper !== undefined) range = IDBKeyRange.bound(after ?? prefix, upper, after !== undefined);
+    else if (after !== undefined) range = IDBKeyRange.lowerBound(after, true);
+    const request = store.getAll(range, pageSize);
+    request.onsuccess = () => {
+      try {
+        const rows = request.result as T[];
+        visit(rows);
+        if (rows.length === pageSize) {
+          const last = key(rows[rows.length - 1]);
+          if (last !== upper) read(last);
+        }
+      } catch (error) { fail(error); }
+    };
+  };
+  read();
+}
+
+async function legacy_getAssetImageRecords(signal?: AbortSignal, matches?: (record: AssetImageRecord) => boolean): Promise<AssetImageRecord[]> {
   if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
   const db = await openDB();
   if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_METADATA, 'readonly');
-    const records: import('../types/assetImage').AssetImageRecord[] = [];
+    const records: AssetImageRecord[] = [];
     const abort = () => { try { tx.abort(); } catch { /* 已结束 */ } };
     signal?.addEventListener('abort', abort, { once: true });
-    const request = tx.objectStore(STORE_METADATA).openCursor(IDBKeyRange.bound(ASSET_IMAGE_PREFIX, `${ASSET_IMAGE_PREFIX}\uffff`));
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) return;
-      if (records.length >= 10_000) { reject(new Error('图片信息过多，请先整理')); abort(); return; }
-      records.push(cursor.value); cursor.continue();
-    };
+    readRecordPages(tx.objectStore(STORE_METADATA), (row: AssetImageRecord) => row.id, (rows) => {
+      for (const row of rows) if (!matches || matches(row)) {
+        if (records.length >= 10_000) throw new Error('图片信息过多，请先整理');
+        records.push(row);
+      }
+    }, (error) => { reject(error); abort(); }, ASSET_IMAGE_PREFIX);
     tx.oncomplete = () => { signal?.removeEventListener('abort', abort); resolve(records); };
     tx.onabort = () => { signal?.removeEventListener('abort', abort); reject(signal?.aborted ? new DOMException('Cancelled', 'AbortError') : tx.error ?? new Error('图片信息读取失败')); };
     if (signal?.aborted) abort();
@@ -761,11 +785,13 @@ async function legacy_getAssetIndexesByPaths(paths: readonly string[]): Promise<
   });
 }
 
+export class AssetScanRelocationChanged extends Error {}
+
 /** 扫描刷新合并小批事务；同值免写仍在墓碑与迁移日志校验之后执行。 */
 export async function putAssetIndexes(
   records: readonly AssetIndexRecord[],
   options: { skipUnchanged?: boolean; migrateLegacyTags?: boolean; requireExistingPath?: boolean;
-    preserveProjectOwnership?: boolean; expectedFolderProjection?: AssetIndexRecord; repairMissingProjectLocation?: boolean } = {},
+    preserveProjectOwnership?: boolean; expectedRelocationVersion?: number; expectedFolderProjection?: AssetIndexRecord; repairMissingProjectLocation?: boolean } = {},
 ): Promise<AssetIndexRecord[]> {
   if (!records.length) return [];
   if (records.length > 128) throw new Error('资产索引保存批次过大');
@@ -799,13 +825,19 @@ export async function putAssetIndexes(
     const tx = db.transaction(stores, 'readwrite');
     let forgotten = false;
     let identityChanged = false;
+    let relocationChanged = false;
     const saved: AssetIndexRecord[] = new Array(records.length);
     let pendingActive = records.length;
     records.forEach((record) => {
       withActiveAsset(tx, record.assetId, () => {
         if (--pendingActive !== 0) return;
         // 全批墓碑检查通过后只读一次同事务内的迁移日志，不跨事务缓存。
-        withRelocatedMedia(tx, records, (relocated) => {
+        withRelocatedMedia(tx, records, (relocated, version) => {
+          if (options.expectedRelocationVersion !== undefined && options.expectedRelocationVersion !== version) {
+            relocationChanged = true;
+            tx.abort();
+            return;
+          }
           relocated.forEach((next, position) => {
             const record = records[position];
             const store = tx.objectStore(STORE_ASSET_INDEX);
@@ -886,8 +918,9 @@ export async function putAssetIndexes(
       }, () => { forgotten = true; });
     });
     tx.oncomplete = () => resolve(saved);
-    tx.onerror = tx.onabort = () => reject(new Error(forgotten ? '素材已被清理，请重新加载后重试'
-      : identityChanged ? '资产身份已变化，请重新扫描' : '文件引用写入事务失败'));
+    tx.onerror = tx.onabort = () => reject(relocationChanged ? new AssetScanRelocationChanged('素材位置已变化，请重新扫描')
+      : new Error(forgotten ? '素材已被清理，请重新加载后重试'
+        : identityChanged ? '资产身份已变化，请重新扫描' : '文件引用写入事务失败'));
   });
 }
 
@@ -918,7 +951,6 @@ export async function forgetMissingAssetRecords(
     const historyIds: string[] = [];
     const counts = new Map<string, number>();
     let failure: unknown;
-    let scanned = 0;
     let remaining = snapshot.length;
     const fail = (error: unknown) => { failure ??= error; try { tx.abort(); } catch { /* 已有终态。 */ } };
     const abort = () => fail(new DOMException('失效素材清理已取消', 'AbortError'));
@@ -930,17 +962,12 @@ export async function forgetMissingAssetRecords(
       resolve({ assetIds: [...assetIds], historyIds, deletedHistoryCounts: Object.fromEntries(counts) });
     };
     tx.onerror = tx.onabort = () => { cleanup(); reject(failure ?? new Error('失效素材清理保存失败')); };
-    const scan = (store: IDBObjectStore, visit: (cursor: IDBCursorWithValue) => void, range?: IDBKeyRange) => {
-      const request = store.openCursor(range);
-      request.onsuccess = () => {
-        const cursor = request.result;
-        if (!cursor) return;
-        try {
-          assertDramaAssetWriteCurrent(options);
-          if (++scanned > 100_000) throw new Error('失效素材清理扫描超过上限，请按目录分批处理');
-          visit(cursor); cursor.continue();
-        } catch (error) { fail(error); }
-      };
+    // 旧记录的路径可以是本地 URL 或盘符别名。分小页比对，整批仍在同一事务提交。
+    const scan = <T>(store: IDBObjectStore, key: (row: T) => string, visit: (row: T) => void, prefix?: string) => {
+      readRecordPages(store, key, (rows) => {
+        assertDramaAssetWriteCurrent(options);
+        rows.forEach(visit);
+      }, fail, prefix);
     };
     const remove = () => {
       assertDramaAssetWriteCurrent(options);
@@ -969,21 +996,22 @@ export async function forgetMissingAssetRecords(
           metadata.put({ ...recent.result, entries: recent.result.entries.filter((entry: AssetUsageRecord) => !assetIds.has(entry?.assetId)) });
         } catch (error) { fail(error); }
       };
-      scan(tx.objectStore(STORE_ASSET_META), (cursor) => {
-        const path = imageHistoryReferenceKey(cursor.value.path);
-        if (path && paths.has(path)) cursor.delete();
+      const oldTags = tx.objectStore(STORE_ASSET_META);
+      scan(oldTags, (row: { path: string }) => row.path, (row) => {
+        const path = imageHistoryReferenceKey(row.path);
+        if (path && paths.has(path)) oldTags.delete(row.path);
       });
-      scan(metadata, (cursor) => {
-        if (assetIds.has(cursor.value.assetId)) cursor.delete();
-      }, IDBKeyRange.bound(ASSET_IMAGE_PREFIX, `${ASSET_IMAGE_PREFIX}\uffff`));
-      scan(tx.objectStore(STORE_HISTORY), (cursor) => {
-        const record = cursor.value as HistoryRecord;
+      scan(metadata, (row: { id: string; assetId: string }) => row.id, (row) => {
+        if (assetIds.has(row.assetId)) metadata.delete(row.id);
+      }, ASSET_IMAGE_PREFIX);
+      const history = tx.objectStore(STORE_HISTORY);
+      scan(history, (record: HistoryRecord) => record.id, (record) => {
         if (!historyOutputKeys(record).some((path) => paths.has(path))) return;
         if (typeof record.id !== 'string' || typeof record.projectId !== 'string') throw new Error('失效素材清理记录无效，请检查存储');
         historyIds.push(record.id);
         counts.set(record.projectId, (counts.get(record.projectId) ?? 0) + 1);
         metadata.put({ id: forgottenHistoryKey(record.id), historyId: record.id, forgottenAt });
-        cursor.delete();
+        history.delete(record.id);
       });
     };
     for (const before of snapshot) {
@@ -1434,8 +1462,25 @@ export async function getAllAssetMeta(): Promise<AssetMetaRecord[]> {
   const [legacy, native] = await Promise.all([legacy_getAllAssetMeta(), (await import('./indexedDb/nativeAssetRepository')).readNativeAssets()]);
   return [...legacy, ...native.flatMap((asset) => asset.tags ? [asset.tags] : [])];
 }
-export async function getAssetImageRecords(signal?: AbortSignal): Promise<import('../types/assetImage').AssetImageRecord[]> {
+/** 找回的旧图片可能沿用原主键，只有记录里的 assetId 表示现在的归属。 */
+export async function getAssetImageRecordsForAssets(assetIds: ReadonlySet<string>, signal?: AbortSignal): Promise<AssetImageRecord[]> {
   signal?.throwIfAborted();
-  const [legacy, native] = await Promise.all([legacy_getAssetImageRecords(signal), (await import('./indexedDb/nativeAssetRepository')).readNativeAssets({ signal })]);
-  signal?.throwIfAborted(); return [...legacy, ...native.flatMap((asset) => asset.images ?? [])];
+  const nativeIds = [...assetIds].filter((id) => id.startsWith('na2-'));
+  const records = nativeIds.length === assetIds.size ? [] : await legacy_getAssetImageRecords(signal, (record) => assetIds.has(record.assetId));
+  if (!nativeIds.length) return records;
+  const repository = await import('./indexedDb/nativeAssetRepository');
+  for (const asset of await repository.readNativeAssets({ signal }, nativeIds)) {
+    for (const image of asset.images ?? []) records.push(image);
+  }
+  signal?.throwIfAborted();
+  return records;
+}
+export async function getAssetImageRecords(signal?: AbortSignal, matches?: (record: AssetImageRecord) => boolean): Promise<AssetImageRecord[]> {
+  signal?.throwIfAborted();
+  const [legacy, native] = await Promise.all([legacy_getAssetImageRecords(signal, matches), (await import('./indexedDb/nativeAssetRepository')).readNativeAssets({ signal })]);
+  signal?.throwIfAborted();
+  for (const asset of native) {
+    for (const record of asset.images ?? []) if (!matches || matches(record)) legacy.push(record);
+  }
+  return legacy;
 }

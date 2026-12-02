@@ -15,7 +15,9 @@ vi.mock('@tauri-apps/plugin-fs', () => ({ copyFile: vi.fn(), mkdir: vi.fn(), exi
   readDir: io.readDir, remove: io.remove }));
 vi.mock('../../../src/services/fileService', () => ({ getBaseDir: io.getBaseDir, joinPath: (...parts: string[]) => parts.join('/'), isTauriEnv: () => true }));
 vi.mock('../../../src/services/indexedDb/nativeArchiveHistoryCommit', () => ({ assertNativeArchiveHistoryCommitted: io.verifyHistory, commitNativeArchiveHistory: io.commitHistory }));
-vi.mock('../../../src/services/projectTransfer/projectModelArchiveNativePort', () => ({ createBoundProjectModelArchiveImportPort: () => ({
+vi.mock('../../../src/services/projectTransfer/projectModelArchiveNativePort', async (original) => ({
+  ...await original<typeof import('../../../src/services/projectTransfer/projectModelArchiveNativePort')>(),
+  createBoundProjectModelArchiveImportPort: () => ({
   captureImportSource: io.captureImportSource, publishMedia: io.publishMedia, verifyMediaPublication: io.verifyMedia,
 }) }));
 vi.mock('../../../src/services/indexedDb/nativeProjectRepository', async (original) => ({
@@ -259,6 +261,17 @@ describe('未登记的更新与恢复来源', () => {
     expect(io.readUpdate).toHaveBeenCalledExactlyOnceWith(operationId);
     expect(io.remove.mock.calls).toEqual([[`${updateStage}/${sourceFile.path}`], [`${updateStage}/images`], [updateStage]]);
     expect(stageEntries.has(backup)).toBe(true);
+  });
+
+  it.each(['预期', '实际'])('%s清单出现重复路径时拒绝登记更新', async (side) => {
+    seedStage();
+    const unique = [sourceFile, { ...sourceFile, path: 'images/second.png' }], duplicate = [sourceFile, sourceFile];
+    const incoming = { ...updateSource, assets: side === '预期' ? duplicate : unique };
+    io.invoke.mockResolvedValue(side === '实际' ? duplicate : unique);
+    const apply = vi.fn();
+    await expect(withStagedNativeUpdateSource(incoming, '/preview', { projectId, operationId, mode: 'update-existing' }, apply))
+      .rejects.toThrow('更新来源素材变化');
+    expect(apply).not.toHaveBeenCalled();
   });
 
   it.each(['已登记', '登记未知', '原目录已存在', '发布回执丢失'])('保留仍可能被原操作使用的来源（%s）', async (state) => {

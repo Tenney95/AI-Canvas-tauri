@@ -69,6 +69,7 @@ beforeEach(async () => {
         : !/^imports\//i.test(path) || input.includeImportPaths === undefined || input.includeImportPaths.includes(path))
       .map(({ path, bytes }) => digest(path, bytes));
     if (command === 'pack_project_archive') {
+      if (native.archives.has(input.outputPath!)) throw new Error('project-archive-output-occupied');
       expect(input.entries?.every((entry) => typeof entry.content === 'string')).toBe(true);
       const files = input.expectedAssets!.map((expected) => {
         const bytes = native.files.get(`${input.assetsDir}/${expected.path}`); expect(bytes).toBeDefined();
@@ -252,6 +253,22 @@ it('当前 Imports 素材跨两次真实导出，未引用历史副本不进包'
 it('空项目经真实导出与事务导入后仍可保存重开、再次导出', async () => {
   const context = await runtime(), owner = project(); await seed(context, [owner], []);
   const result = await roundTrip(context, [owner]); expect(result.returned.files).toHaveLength(0);
+});
+
+it('旧项目导出遇到同名文件后可以换路径重试，原包保持完整', async () => {
+  const context = await runtime(), owner = project();
+  await seed(context, [owner], []);
+  const occupied = '/exports/existing.aicanvas';
+  const original = { entries: [{ path: 'project.json', content: '已有内容' }], files: [] };
+  native.archives.set(occupied, original);
+  native.save.mockResolvedValueOnce(occupied);
+
+  await expect(context.transfer.exportProjectArchive(owner.id)).rejects.toThrow('已有同名文件');
+  expect(native.archives.get(occupied)).toBe(original);
+  expect(await context.exchange.loadProjectExchangeState(owner.id)).toBeNull();
+  const retried = await context.transfer.exportProjectArchive(owner.id);
+  expect(retried?.filePath).toBe('/exports/project-1.aicanvas');
+  expect(native.archives.size).toBe(2);
 });
 
 it('序列化后的业务投影被破坏时，真实收件门禁阻止 native pack', async () => {

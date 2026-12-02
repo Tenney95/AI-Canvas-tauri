@@ -19,8 +19,9 @@ import {
 } from './core';
 import { moveToTrash } from './trash';
 import { getRelativeAssetPath, identifyAsset, identifyAssetBatch } from './assetIndex';
-import { getAllAssetIndexes, getAssetIndexByPath, loadProjectAssetPathLookup, putAssetIndex, putAssetIndexes, type AssetIndexRecord } from '../indexedDbService';
-import { mediaFileAllocationKey, pendingAssetMoveTargets, retiredMediaPaths } from '../indexedDb/mediaRelocations';
+import { AssetScanRelocationChanged, getAllAssetIndexes, getAssetIndexByPath, loadProjectAssetPathLookup, putAssetIndex, putAssetIndexes, type AssetIndexRecord } from '../indexedDbService';
+import { GLOBAL_ASSET_MOVE_DOMAIN, globalAssetMoveRevision, mediaFileAllocationKey, pendingAssetMoveTargets, readPendingMediaRelocations, retiredMediaPaths,
+  type MediaRelocation } from '../indexedDb/mediaRelocations';
 import { decodeDataUrlBytesAsync } from '../mediaDataUrl';
 import { isProjectAgentInternalFile, isProjectAgentWorkspaceDirectory } from '../../utils/agentProjectWorkspace';
 import { isNativeMediaPendingFile } from '../../utils/nativeMediaPendingFile';
@@ -70,6 +71,12 @@ function throwIfScanAborted(signal?: AbortSignal): void {
 function comparablePath(path: string): string {
   const normalized = stripVerbatimPrefix(path).replace(/\\/g, '/').replace(/\/+$/, '');
   return /^[a-z]:\//i.test(normalized) || normalized.startsWith('//') ? normalized.toLowerCase() : normalized;
+}
+
+/** 同名替换可能连内容都一样，续办回收时还要认出最初的磁盘文件。 */
+export function assetMoveSourceStamp(info: Awaited<ReturnType<typeof stat>>): string | undefined {
+  const fields = [info.birthtime?.getTime(), info.mtime?.getTime(), info.dev, info.ino];
+  return fields.some((field) => field != null) ? JSON.stringify(fields) : undefined;
 }
 
 async function directoryHasNativeProjectBinding(directory: string): Promise<boolean> {
@@ -235,6 +242,14 @@ export async function scanDirectoryFiles(
   let truncated = false;
   let failedDirectories = 0;
   let failedFiles = 0;
+  let sourceRevision = -1;
+  let journalVersion: number | undefined;
+  const retryMovedFiles = (error: unknown): undefined => {
+    if (!(error instanceof AssetScanRelocationChanged)) throw error;
+    sourceRevision = -1;
+    return undefined;
+  };
+  let pendingSources: Map<string, MediaRelocation['assetMove']> | undefined;
 
   while (stack.length > 0 && out.length < maxFiles) {
     throwIfScanAborted(opts.signal);
@@ -280,7 +295,7 @@ export async function scanDirectoryFiles(
       fileEntries.push(entry);
     }
     if (!projectScan && fileEntries.length) {
-      // 移动先登记目标再发布文件；在 readDir 后读计划，覆盖扫描期间刚发布的副本。
+      // 先拿到这一层的目录项，再排除未发布的目标、识别刚进入待回收状态的原件。
       const pending = await pendingAssetMoveTargets();
       throwIfScanAborted(opts.signal);
       if (pending.size) fileEntries = fileEntries.filter((entry) =>
@@ -294,7 +309,13 @@ export async function scanDirectoryFiles(
 
     const initialFileCount = out.length;
     const statBatchSize = 12;
-    for (let offset = 0; offset < fileEntries.length && out.length < maxFiles; offset += statBatchSize) {
+    batches: for (let offset = 0; offset < fileEntries.length && out.length < maxFiles; offset += statBatchSize) {
+      if (!projectScan && sourceRevision !== globalAssetMoveRevision) {
+        sourceRevision = globalAssetMoveRevision;
+        const { moves, version } = await readPendingMediaRelocations(GLOBAL_ASSET_MOVE_DOMAIN);
+        journalVersion = version;
+        pendingSources = moves.length ? new Map(moves.map((move) => [comparablePath(move.oldPath), move.assetMove])) : undefined;
+      }
       throwIfScanAborted(opts.signal);
       const batchEntries = fileEntries.slice(offset, offset + statBatchSize);
       const statResults = await Promise.all(batchEntries.map(async (e) => {
@@ -303,7 +324,12 @@ export async function scanDirectoryFiles(
           const s = await stat(filePath);
           const createdAt = s.birthtime?.getTime();
           const modifiedAt = s.mtime?.getTime();
+          const receipt = pendingSources?.get(comparablePath(filePath));
+          const awaitingRecycle = receipt && receipt.totalBytes === s.size
+            && (!receipt.sourceStamp || receipt.sourceStamp === assetMoveSourceStamp(s))
+            && !await getAssetIndexByPath(filePath);
           return { name: e.name, filePath, size: s.size ?? 0, mtimeMs: modifiedAt ?? 0,
+            awaitingRecycle,
             createdAt: Number.isFinite(createdAt) ? createdAt : undefined,
             modifiedAt: Number.isFinite(modifiedAt) ? modifiedAt : undefined };
         } catch {
@@ -311,10 +337,16 @@ export async function scanDirectoryFiles(
         }
       }));
       throwIfScanAborted(opts.signal);
+      if (!projectScan && sourceRevision !== globalAssetMoveRevision) {
+        // 读取属性时刚有移动提交，按新日志重新判断这一批，再登记身份。
+        offset -= statBatchSize;
+        continue;
+      }
       const batch: AssetFileEntry[] = [];
       // 首批仍逐项发布首个结果；后续普通扫描合并已知身份刷新，精确项目扫描保留原隔离流程。
       const validResults = statResults.filter((entry): entry is NonNullable<typeof entry> => entry !== null)
         .slice(0, maxFiles - out.length);
+      const indexable = pendingSources ? validResults.filter((entry) => !entry.awaitingRecycle) : validResults;
       let exactByPath: Map<string, AssetIndexRecord | undefined> | undefined;
       if (nativeOwner && opts.projectIdentityScope && validResults.length) {
         const lookup = await (scopedLookup ??= loadProjectAssetPathLookup(nativeOwner, stripVerbatimPrefix(rootDir), opts.signal));
@@ -322,15 +354,19 @@ export async function scanDirectoryFiles(
         exactByPath = new Map(validResults.map((entry, index) => [entry.filePath, indexed[index]]));
       }
       const batchIdentities = out.length > 0 && !opts.projectIdentityScope
-        ? await identifyAssetBatch(validResults.map((entry) => ({ path: entry.filePath, options: {
+        ? await identifyAssetBatch(indexable.map((entry) => ({ path: entry.filePath, options: {
             rootPath: rootDir, source: opts.source ?? 'folder', projectId: opts.projectId,
             size: entry.size, mtimeMs: entry.mtimeMs,
-          } })), opts.signal)
+          } })), opts.signal, journalVersion).catch(retryMovedFiles)
         : undefined;
+      if (!projectScan && sourceRevision !== globalAssetMoveRevision) {
+        offset -= statBatchSize;
+        continue;
+      }
       const identitiesByPath = batchIdentities
-        ? new Map(validResults.map((entry, index) => [entry.filePath, batchIdentities[index]])) : undefined;
+        ? new Map(indexable.map((entry, index) => [entry.filePath, batchIdentities[index]])) : undefined;
       throwIfScanAborted(opts.signal);
-      for (const r of statResults) {
+      for (const [entryIndex, r] of statResults.entries()) {
         if (!r) { failedFiles++; continue; }
         if (out.length >= maxFiles) { truncated = true; break; }
         throwIfScanAborted(opts.signal);
@@ -414,23 +450,30 @@ export async function scanDirectoryFiles(
           }
         }
         const retiredIdentity = retiredAssetOwner ? existingIdentity : undefined;
-        const identity = retiredIdentity ?? identitiesByPath?.get(r.filePath) ?? await identifyAsset(r.filePath, {
+        // 原素材 ID 已属于目标副本；原件仍可拖到目标目录续办回收，无须给它登记第二个 ID。
+        const identity = r.awaitingRecycle ? undefined : retiredIdentity ?? identitiesByPath?.get(r.filePath) ?? await identifyAsset(r.filePath, {
           assetId,
           rootPath: existingIdentity?.rootPath ?? rootDir,
           source: opts.source ?? 'folder',
           projectId: existingIdentity?.projectId ?? opts.projectId,
           size: r.size,
           mtimeMs: r.mtimeMs,
-        });
+        }, journalVersion).catch(retryMovedFiles);
         throwIfScanAborted(opts.signal);
-        if (!projectScan && identity.source === 'project') continue;
-        const ownerProjectId = retiredAssetOwner ?? identity.projectId;
+        if (!projectScan && sourceRevision !== globalAssetMoveRevision) {
+          // 前面的条目可能已经显示，从本文件重新读取，避免重复发布同一张卡片。
+          if (batch.length) opts.onFiles?.(batch);
+          offset += entryIndex - statBatchSize;
+          continue batches;
+        }
+        if (!projectScan && identity?.source === 'project') continue;
+        const ownerProjectId = retiredAssetOwner ?? identity?.projectId;
         const file: AssetFileEntry = {
-          assetId: identity.assetId,
+          assetId: identity?.assetId,
           ...(projectScan && ownerProjectId ? { ownerProjectId } : {}),
           name: r.name,
           path: r.filePath,
-          relativePath: identity.relativePath,
+          relativePath: identity ? identity.relativePath : getRelativeAssetPath(r.filePath, rootDir),
           assetUrl,
           size: r.size,
           createdAt: r.createdAt,

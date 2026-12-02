@@ -26,20 +26,38 @@ export async function verifyPreparedProjectImportMedia(directory: string, requir
   }
   if (!expected.size) return;
   const actual = await invoke<ArchiveAssetDigest[]>('inspect_project_archive_assets', { assetsDir: directory, selectedPaths: [...expected.keys()] });
-  if (actual.length !== expected.size || [...expected].some(([path, asset]) => {
-    const value = actual.find((entry) => entry.path === path); return !value || value.bytes !== asset.bytes || value.sha256 !== asset.sha256;
+  if (actual.length !== expected.size || actual.some((value) => {
+    const asset = expected.get(value.path);
+    expected.delete(value.path);
+    return !asset || value.bytes !== asset.bytes || value.sha256 !== asset.sha256;
   })) throw new Error('原操作媒体缺失或摘要变化，已保留材料，未重新发布或提交');
 }
-async function continueOriginal(operation: LegacyProjectImportOperation, signal?: AbortSignal) {
+interface ResumeOptions { signal?: AbortSignal; assertCurrent?: () => void; onTransfer?: (operationId: string) => void }
+async function continueOriginal(operation: LegacyProjectImportOperation, { signal, assertCurrent, onTransfer }: ResumeOptions) {
   const prepared = operation.prepared;
   if (!applied(operation.phase)) {
+    signal?.throwIfAborted();
+    assertCurrent?.();
     if (!prepared || prepared.version !== 1) throw new Error('原操作尚未冻结可恢复材料；已保留暂存，不能重解包、重合并或推断未提交');
     if (!Array.isArray(prepared.sourceRecordDigests)) throw new Error('原操作缺少精确CAS源证明，不能自动恢复');
     if (!prepared.media.verified) throw new Error('原操作缺少已核验的媒体清单；已保留材料，不能自动恢复');
+    const readExpectedRecords = async () => {
+      const records = prepared.sourceRecordDigests.length ? await readProjectImportScope(operation.ownerId) : [];
+      if (prepared.sourceRecordDigests.length && !configValuesEqual(await digestProjectImportSourceRecords(records), prepared.sourceRecordDigests)) {
+        throw new Error('原操作CAS源已变化，已保留冻结材料，不能重新合并后继续');
+      }
+      signal?.throwIfAborted();
+      assertCurrent?.();
+      return records;
+    };
+    // 项目可能已经改名或迁移，先核对原记录，避免重新登记或创建旧目录。
+    await readExpectedRecords();
     files.registerProjectFolder(operation.ownerId, safeExchangePath(prepared.media.targetFolder));
     const directory = await files.ensureProjectDataDir(operation.ownerId);
     if (!directory) throw new Error('无法定位原操作目标素材目录');
     if (operation.phase === 'prepared') {
+      signal?.throwIfAborted();
+      assertCurrent?.();
       await advanceProjectImportOperation(operation.operationId, 'media_publishing');
       operation = await original(operation.operationId);
     }
@@ -48,10 +66,12 @@ async function continueOriginal(operation: LegacyProjectImportOperation, signal?
         const destination = files.joinPath(directory, 'imports', operation.operationId);
         if (!(await exists(destination))) {
           if (!operation.stagingProjectId || !operation.stagingFolder) throw new Error('原操作未保留暂存引用，不能重新发布');
+          await readExpectedRecords();
           files.registerProjectFolder(operation.stagingProjectId, safeExchangePath(operation.stagingFolder));
           const stagingDir = await files.getProjectDataDir(operation.stagingProjectId);
           if (!stagingDir || !(await exists(stagingDir))) throw new Error('原操作暂存来源缺失，未重新发布');
-          signal?.throwIfAborted();
+          await readExpectedRecords();
+          onTransfer?.(operation.operationId);
           await invoke('publish_project_import_assets', { stagingDir, projectDir: directory,
             operationId: operation.operationId, assets: prepared.media.assets });
         }
@@ -65,13 +85,11 @@ async function continueOriginal(operation: LegacyProjectImportOperation, signal?
       if (operation.phase !== 'media_ready') throw new Error('原操作阶段无法继续；已保留材料，未重新合并');
       await verifyPreparedProjectImportMedia(directory, prepared.media.required);
       signal?.throwIfAborted();
-      const expectedRecords = prepared.sourceRecordDigests.length ? await readProjectImportScope(operation.ownerId) : [];
-      if (!configValuesEqual(await digestProjectImportSourceRecords(expectedRecords), prepared.sourceRecordDigests)) {
-        throw new Error('原操作CAS源已变化，已保留冻结材料，不能重新合并后继续');
-      }
+      const expectedRecords = await readExpectedRecords();
       let committed = false;
       try {
-        await commitProjectImport({ ...prepared.commit, expectedRecords, signal }); committed = true;
+        assertCurrent?.();
+        await commitProjectImport({ ...prepared.commit, expectedRecords, signal, ...(assertCurrent && { assertCurrent }) }); committed = true;
         operation = await original(operation.operationId);
       } catch (error) {
         return throwProjectImportCommitFailure(error, operation.operationId, operation.ownerId, committed,
@@ -94,17 +112,18 @@ async function continueOriginal(operation: LegacyProjectImportOperation, signal?
 }
 
 const resumes = new Map<string, ReturnType<typeof continueOriginal>>();
-async function resumeOriginal(operationId: string, options: { signal?: AbortSignal }) {
+async function resumeOriginal(operationId: string, options: ResumeOptions) {
   options.signal?.throwIfAborted();
   await assertLegacyProjectWritesAllowed(await openDB());
   const operation = await readProjectImportOperation(operationId);
   if (!operation) throw new Error('原导入操作不存在，不能推断未提交或重新导入');
-  const ids = [...new Set([operation.ownerId, ...(operation.prepared?.commit.records.map((record) => record.id) ?? [])])].sort();
+  const ids = [...new Set([operation.ownerId, ...(operation.prepared?.commit.records.map((record) => record.id) ?? []),
+    ...(operation.prepared?.sourceRecordDigests?.map((record) => record.id) ?? [])])].sort();
   const lock = (index: number): ReturnType<typeof continueOriginal> => index === ids.length
-    ? original(operationId).then((current) => continueOriginal(current, options.signal)) : withEpisodeEditorWrite(ids[index], () => lock(index + 1));
+    ? original(operationId).then((current) => continueOriginal(current, options)) : withEpisodeEditorWrite(ids[index], () => lock(index + 1));
   return lock(0);
 }
-export function resumeProjectImportOperation(operationId: string, options: { signal?: AbortSignal } = {}) {
+export function resumeProjectImportOperation(operationId: string, options: ResumeOptions = {}) {
   const existing = resumes.get(operationId); if (existing) return existing;
   const result = resumeOriginal(operationId, options); resumes.set(operationId, result);
   const cleanup = () => { if (resumes.get(operationId) === result) resumes.delete(operationId); };

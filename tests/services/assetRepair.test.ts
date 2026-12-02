@@ -7,7 +7,7 @@ const io = vi.hoisted(() => ({ indexes: vi.fn(), index: vi.fn(), images: vi.fn()
   open: vi.fn(), hash: vi.fn(), persist: vi.fn(), copy: vi.fn(), mkdir: vi.fn(), notify: vi.fn() }));
 vi.mock('@tauri-apps/plugin-fs', () => ({ lstat: io.lstat, stat: io.stat, mkdir: io.mkdir }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: io.open }));
-vi.mock('../../src/services/indexedDbService', () => ({ getAllAssetIndexes: io.indexes, getAssetIndexById: io.index, getAssetImageRecords: io.images }));
+vi.mock('../../src/services/indexedDbService', () => ({ getAllAssetIndexes: io.indexes, getAssetIndexById: io.index, getAssetImageRecordsForAssets: io.images }));
 vi.mock('../../src/services/indexedDb/mediaRelocations', () => ({ persistAssetRepairBatch: io.persist, retiredMediaPaths: async () => new Set() }));
 vi.mock('../../src/services/fs/assetImageMetadata', () => ({ fingerprintAssetImage: io.hash }));
 vi.mock('../../src/services/fileService', () => ({ copyAssetFileToFolder: io.copy }));
@@ -28,6 +28,16 @@ beforeEach(() => {
   io.persist.mockResolvedValue(undefined); io.mkdir.mockResolvedValue(undefined);
 });
 describe('asset repair validation and commit boundary', () => {
+  it('混合缺失批次只把旧素材列为可清理，原生素材指向项目恢复点', async () => {
+    const native = { ...index, assetId: 'na2-11111111-1111-4111-8111-111111111111', path: '/old/recovered.png' };
+    io.indexes.mockResolvedValue([native, index]);
+    const { candidates } = await listUnavailableAssetIndexes({ kind: 'all' });
+    expect(candidates.filter((item) => item.status === 'missing').map((item) => item.index.assetId)).toEqual([index.assetId]);
+    expect(candidates[0]).toMatchObject({ status: 'error', message: expect.stringContaining('恢复点') });
+    await previewAssetRepair({ kind: 'file', assetId: native.assetId, path: native.path, name: 'recovered.png' });
+    expect(io.open).not.toHaveBeenCalled();
+  });
+
   it('失效索引隐藏原生暂存件，不掩盖普通 pending 和真实素材缺失', async () => {
     const hash = 'a'.repeat(64);
     const records = [`.native-media-${hash}.pending`, `.native-media-${hash}.mp4.pending`, 'ordinary.pending', '.notes', 'image.png']

@@ -11,7 +11,7 @@ import {
 } from '../../services/projectTransfer/projectTransferService';
 import {
   prepareProjectImport, previewProjectImport, applyProjectImport, nativeImportPreview,
-  withPreparedProjectImportRead, restoreProjectImportRecovery,
+  withPreparedProjectImportRead, restoreProjectImportRecovery, resumeProjectImportOperation,
 } from '../../services/projectTransfer/projectImportService';
 import {
   abortNativeSharedAssetSync, finalizeNativeSharedAssetSync, readNativeSharedAssetSync,
@@ -45,6 +45,9 @@ export function createProjectTransferActions(
     projectAssetSyncBarriers, projectImportsApplying, invalidateSeriesLibrarySave, importPreviewGuards,
     waitForProjectSaveQueue, getProjectSwitchSequence,
   } = context;
+  const hasTransferTasks = (affected: string[]) => affected.some((id) => getPendingTasksForProject(id).length > 0)
+    || get().agentTasks.some((task) => affected.includes(task.projectId) && !['completed', 'failed', 'stopped', 'paused'].includes(task.status))
+    || get().videoBatchBusy;
   return {
     exportProject: async (id) => {
       const state = get();
@@ -167,15 +170,18 @@ export function createProjectTransferActions(
       if (native && nativeBinding(state.projects.find((item) => item.id === state.currentProjectId))?.projectId === native.projectId) {
         if (await state.saveCurrentProjectSilent() !== state.currentProjectId) throw new Error('当前画布保存失败，无法对比');
       }
-      if (!native && state.currentProjectId && seriesOwnerId(state.projects, state.currentProjectId) === targetId) {
-        if (await state.saveCurrentProjectSilent() !== state.currentProjectId) throw new Error('当前画布保存失败，无法对比');
+      const savedLegacyView = !native && state.currentProjectId && seriesOwnerId(state.projects, state.currentProjectId) === targetId
+        ? context.legacyImportViewMatches(state) : undefined;
+      if (savedLegacyView) {
+        if (await state.saveCurrentProjectSilent() !== state.currentProjectId || !savedLegacyView(get())) throw new Error('当前画布保存失败或已有新编辑，无法对比');
+        context.loadedLegacyImportViews.set(get, savedLegacyView);
       }
       const ids = get().projects.filter((item) => item.id === targetId || item.parentId === targetId).map((item) => item.id);
       await Promise.all(ids.map(waitForProjectSaveQueue));
       const before = get();
       const assertCurrent = () => {
         const latest = get();
-        if (latest.currentProjectId !== before.currentProjectId || latest.nodes !== before.nodes || latest.edges !== before.edges
+        if (savedLegacyView && !savedLegacyView(latest) || latest.currentProjectId !== before.currentProjectId || latest.nodes !== before.nodes || latest.edges !== before.edges
           || latest.groups !== before.groups || latest.dramaAssets !== before.dramaAssets || latest.projects !== before.projects) {
           throw new Error('预览后项目内容已变化，请重新对比');
         }
@@ -224,23 +230,29 @@ export function createProjectTransferActions(
         }
       }
       let result: Awaited<ReturnType<typeof importProjectArchive>>;
-      let committed = false, lockedCanvas = false, commitUncertain = false;
+      const originalLoadStatus = get().projectLoadStatus;
+      let committed = false, lockedCanvas = false, ownsLocks = false, commitUncertain = false;
       const affected = preview ? get().projects.filter((item) => item.id === preview.targetId || item.parentId === preview.targetId).map((item) => item.id) : [];
+      const assertCurrent = () => {
+        if (!preview) return;
+        const guard = importPreviewGuards.get(preview);
+        if (!guard) throw new Error('预览状态已失效，请重新对比');
+        guard();
+        if (hasTransferTasks(affected) || get().nodes.some((node) => affected.includes(get().currentProjectId ?? '') && node.data.status === 'loading')) {
+          throw new Error('目标项目仍有生成或助手任务，请先停止任务再应用更新');
+        }
+      };
       try {
         if (preview) {
-          const guard = importPreviewGuards.get(preview); if (!guard) throw new Error('预览状态已失效，请重新对比'); guard();
+          assertCurrent();
           if (projectAssetSyncBarriers.has(preview.targetId) || affected.some((id) => projectImportsApplying.has(id))) throw new Error('项目正在同步或应用更新，请稍后重试');
-          if (affected.some((id) => getPendingTasksForProject(id).length > 0)
-            || get().agentTasks.some((task) => affected.includes(task.projectId) && !['completed', 'failed', 'stopped', 'paused'].includes(task.status))
-            || get().videoBatchBusy || get().nodes.some((node) => affected.includes(get().currentProjectId ?? '') && node.data.status === 'loading')) {
-            throw new Error('目标项目仍有生成或助手任务，请先停止任务再应用更新');
-          }
           affected.forEach((id) => projectImportsApplying.add(id));
-          await Promise.all(affected.map(waitForProjectSaveQueue)); guard();
+          ownsLocks = true;
+          await Promise.all(affected.map(waitForProjectSaveQueue)); assertCurrent();
           affected.forEach(cancelProjectCanvasDerivations);
           if (affected.includes(get().currentProjectId ?? '')) { lockedCanvas = true; set({ projectLoadStatus: 'loading' }); }
         }
-        result = session ? await applyProjectImport(session, preview ?? null, choices, options, preview ? importPreviewGuards.get(preview) : undefined) : await importProjectArchive();
+        result = session ? await applyProjectImport(session, preview ?? null, choices, options, assertCurrent) : await importProjectArchive();
         committed = !!result;
       } catch (error) {
         if (error instanceof ProjectImportCommittedError) {
@@ -253,8 +265,8 @@ export function createProjectTransferActions(
         return undefined;
       } finally {
         invalidateSeriesLibrarySave();
-        affected.forEach((id) => projectImportsApplying.delete(id));
-        if (lockedCanvas && !committed) set({ projectLoadStatus: commitUncertain ? 'error' : 'ready' });
+        if (ownsLocks) affected.forEach((id) => projectImportsApplying.delete(id));
+        if (lockedCanvas && !committed) set({ projectLoadStatus: commitUncertain ? 'error' : originalLoadStatus });
       }
       if (!result) return undefined;
 
@@ -307,6 +319,58 @@ export function createProjectTransferActions(
 
     settleProjectTransfer: async (ownerId, operationId, action) => {
       const binding = nativeBinding(get().projects.find((item) => item.id === ownerId || nativeBinding(item)?.projectId === ownerId));
+      if (!binding && action === 'continue' && !nativeKnownIds.has(ownerId)) {
+        const { readProjectImportOperation, isFrozenLegacyProjectUpdate } = await import('../../services/indexedDb/projectImportRepository');
+        const operation = await readProjectImportOperation(operationId);
+        if (!isFrozenLegacyProjectUpdate(operation) || operation.ownerId !== ownerId || operation.operationId !== operationId) throw new Error('无法确认原操作所属项目');
+        const sequence = getProjectSwitchSequence();
+        const affected = [...new Set([...operation.prepared.sourceRecordDigests.map((row) => row.id),
+          ...operation.prepared.commit.records.map((row) => row.id)])];
+        const activeId = get().currentProjectId;
+        const loadedView = context.loadedLegacyImportViews.get(get);
+        let frozen = false, committed = false;
+        const assertCurrent = () => {
+          const state = get();
+          if (state.currentProjectId !== activeId || state.projectLoadStatus !== (frozen ? 'loading' : 'ready')
+            || state.switchingProjectName !== null || state.isCreatingProject || state.isReturningToStartPage || sequence !== getProjectSwitchSequence()) {
+            throw new Error('项目导航已变化，请重新打开项目库');
+          }
+          if (!state.projects.some((row) => row.id === ownerId && !row.parentId && !nativeBinding(row))) throw new Error('无法确认原操作所属项目');
+          if (activeId && (seriesOwnerId(state.projects, activeId) !== ownerId || !affected.includes(activeId))) throw new Error('请在目标项目或启动页继续原导入');
+          if (activeId && !loadedView?.(state)) throw new Error('当前画布有尚未确认保存的编辑，已保留原导入和画布内容');
+          if (hasTransferTasks(affected) || affected.some((id) => projectAssetSyncBarriers.has(id))
+            || activeId && (hasPendingCanvasMediaImport(state) || state.nodes.some((node) => node.data.status === 'loading'))) {
+            throw new Error('项目正在执行任务或更新，请先停止后再恢复');
+          }
+        };
+        assertCurrent();
+        if (affected.some((id) => projectImportsApplying.has(id))) throw new Error('该项目正在处理其它操作');
+        affected.forEach((id) => projectImportsApplying.add(id));
+        let reopen: string | undefined;
+        try {
+          await Promise.all(affected.map(waitForProjectSaveQueue));
+          assertCurrent();
+          affected.forEach(cancelProjectCanvasDerivations);
+          if (activeId) { frozen = true; set({ projectLoadStatus: 'loading' }); }
+          await resumeProjectImportOperation(operationId, { assertCurrent });
+          committed = true;
+          if (activeId) {
+            const { projects } = await loadProjectCatalog();
+            assertCurrent();
+            if (!projects.some((item) => item.id === ownerId)) throw new Error('项目已写入，但项目列表刷新失败，请重启后打开');
+            reopen = projects.some((item) => item.id === activeId) ? activeId : resolveOpenTargetId(projects, ownerId);
+            set({ currentProjectId: null, projectLoadStatus: 'ready', projectName: '', projects,
+              nodes: [], edges: [], groups: [], history: [], historyIndex: -1, selectedNodeIds: [], activeNodeId: null });
+          }
+        } catch (error) {
+          if (frozen && get().currentProjectId === activeId && sequence === getProjectSwitchSequence()) {
+            set({ projectLoadStatus: committed || error instanceof ProjectImportCommittedError ? 'error' : 'ready' });
+          }
+          throw error;
+        } finally { affected.forEach((id) => projectImportsApplying.delete(id)); }
+        if (reopen && await get().switchProject(reopen) !== reopen) throw new Error('项目已写入，请从项目库重新打开');
+        return;
+      }
       if (!binding) throw new Error('无法确认原操作所属项目');
       const projectId = binding.projectId;
       const repository = await import('../../services/indexedDb/nativeProjectRepository');
@@ -392,9 +456,7 @@ export function createProjectTransferActions(
       invalidateSeriesLibrarySave();
       if (projectAssetSyncBarriers.has(ownerId)) throw new Error('项目正在同步，请稍后恢复');
       const affected = get().projects.filter((item) => item.id === ownerId || item.parentId === ownerId).map((item) => item.id);
-      if (!affected.length || affected.some((id) => projectImportsApplying.has(id) || getPendingTasksForProject(id).length)
-        || get().agentTasks.some((task) => affected.includes(task.projectId) && !['completed', 'failed', 'stopped', 'paused'].includes(task.status))
-        || get().videoBatchBusy) throw new Error('项目正在执行任务或更新，请先停止后再恢复');
+      if (!affected.length || affected.some((id) => projectImportsApplying.has(id)) || hasTransferTasks(affected)) throw new Error('项目正在执行任务或更新，请先停止后再恢复');
       if (affected.includes(get().currentProjectId ?? '')) {
         const id = get().currentProjectId; if (await get().saveCurrentProjectSilent() !== id) throw new Error('当前画布保存失败');
       }

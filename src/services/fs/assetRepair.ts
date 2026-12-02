@@ -5,7 +5,7 @@ import { lstat, mkdir, stat } from '@tauri-apps/plugin-fs';
 import { open } from '@tauri-apps/plugin-dialog';
 import { t } from '../../i18n';
 import { assertDramaAssetWriteCurrent, type DramaAssetWriteOptions } from '../../types/dramaAssets';
-import { forgetMissingAssetRecords, getAllAssetIndexes, getAssetIndexById, getAssetImageRecords, type AssetIndexRecord } from '../indexedDbService';
+import { forgetMissingAssetRecords, getAllAssetIndexes, getAssetIndexById, getAssetImageRecordsForAssets, type AssetIndexRecord } from '../indexedDbService';
 import { persistAssetRepairBatch, retiredMediaPaths, type MediaRelocation } from '../indexedDb/mediaRelocations';
 import { copyAssetFileToFolder } from '../fileService';
 import { fingerprintAssetImage } from './assetImageMetadata';
@@ -61,8 +61,12 @@ export async function listUnavailableAssetIndexes(target: AssetRepairTarget, opt
     examined++;
     try {
       const info = await inspect(index.path, options);
-      result.push({ index, status: info?.isFile && !info.isSymlink ? 'online' : info ? 'error' : 'missing',
-        ...(info && (!info.isFile || info.isSymlink) ? { message: t('原位置不是普通文件，未执行修复') } : {}) });
+      if (!info && index.assetId.startsWith('na2-')) {
+        result.push({ index, status: 'error', message: t('请在项目库打开该作品的导入恢复点，恢复缺失素材。') });
+      } else {
+        result.push({ index, status: info?.isFile && !info.isSymlink ? 'online' : info ? 'error' : 'missing',
+          ...(info && (!info.isFile || info.isSymlink) ? { message: t('原位置不是普通文件，未执行修复') } : {}) });
+      }
     } catch {
       assertDramaAssetWriteCurrent(options);
       result.push({ index, status: 'error', message: t('原文件读取失败，请检查权限；未将其视为丢失') });
@@ -104,7 +108,7 @@ export async function cleanupUnavailableAssets(
 export async function previewAssetRepair(target: AssetRepairTarget, options: DramaAssetWriteOptions = {}): Promise<AssetRepairPreview | null> {
   if (!isTauriEnv()) throw new Error(t('素材修复仅支持桌面应用'));
   const { candidates, truncated } = await listUnavailableAssetIndexes(target, options);
-  if (target.kind === 'all') return { target, candidates, truncated };
+  if (target.kind === 'all' || !candidates.some((item) => item.status === 'missing')) return { target, candidates, truncated };
   const selected = await guarded(() => open({ title: target.kind === 'folder' ? t('选择移动后的素材文件夹') : t('选择原素材文件'),
     directory: target.kind === 'folder', multiple: false }), options);
   if (!selected || typeof selected !== 'string') return null;
@@ -113,7 +117,8 @@ export async function previewAssetRepair(target: AssetRepairTarget, options: Dra
     const info = await inspect(selectedRoot, options);
     if (!info?.isDirectory || info.isSymlink) throw new Error(t('请选择普通文件夹'));
   }
-  const [images, indexes, retired] = await guarded(() => Promise.all([getAssetImageRecords(options.signal), getAllAssetIndexes(), retiredMediaPaths()]), options);
+  const missingIds = new Set(candidates.filter((item) => item.status === 'missing').map((item) => item.index.assetId));
+  const [images, indexes, retired] = await guarded(() => Promise.all([getAssetImageRecordsForAssets(missingIds, options.signal), getAllAssetIndexes(), retiredMediaPaths()]), options);
   const planned = new Map<string, number>();
   for (const candidate of candidates) {
     if (candidate.status !== 'missing') continue;
@@ -160,7 +165,7 @@ export async function applyAssetRepairs(
   if (!selected.length || selected.length !== new Set(assetIds).size || selected.some((candidate) => candidate.status !== 'ready' || !candidate.digest || !candidate.targetPath)) throw new Error(t('请选择已核对的可修复项'));
   if (new Set(selected.map((candidate) => key(candidate.targetPath!))).size !== selected.length) throw new Error(t('多个素材选择了同一个目标，请分别选择文件'));
   const globalRoot = await guarded(getGlobalFilesDir, options);
-  const images = await guarded(() => getAssetImageRecords(options.signal), options);
+  const images = await guarded(() => getAssetImageRecordsForAssets(new Set(assetIds), options.signal), options);
   const moves: MediaRelocation[] = [];
   for (const candidate of selected) {
     const current = await guarded(() => getAssetIndexById(candidate.index.assetId), options);

@@ -1134,7 +1134,7 @@ describe('project loading tolerates asset recovery failures', () => {
     expect(mocks.stat).toHaveBeenCalledExactlyOnceWith(currentPath);
     expect(mocks.identifyAsset).toHaveBeenCalledExactlyOnceWith(currentPath, {
       assetId: undefined, rootPath: directory, source: 'project', projectId, size: 10, mtimeMs: 20,
-    });
+    }, undefined);
     expect(mocks.readDir).toHaveBeenCalledExactlyOnceWith(directory);
     expect(mocks.exists).toHaveBeenCalledTimes(2);
     expect(await getAssetIndexByPath(oldPath)).toBeUndefined();
