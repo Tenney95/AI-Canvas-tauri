@@ -341,6 +341,36 @@ describe('pluginUiSessionService', () => {
     }
   });
 
+  it.each([
+    { platform: 'Win32', desktop: true, available: true },
+    { platform: 'MacIntel', desktop: true, available: false },
+    { platform: 'Linux x86_64', desktop: true, available: false },
+    { platform: 'Win32', desktop: false, available: false },
+  ])('exposes local slice OCR only on Windows desktop ($platform, desktop=$desktop)', async ({ platform, desktop, available }) => {
+    const sliceTool = { ...tool, id: 'slice-image' };
+    const installed: InstalledPlugin = { ...plugin, id: 'ai-canvas.ui-slice',
+      manifest: { ...plugin.manifest, id: 'ai-canvas.ui-slice', apiVersion: 2,
+        requiredCapabilities: ['image.uiSlice'], contributes: { nodeTools: [sliceTool] } } };
+    mocks.getState().installedPlugins = [installed];
+    mocks.isTauri.mockReturnValue(desktop);
+    mocks.invoke.mockResolvedValue(null);
+    vi.stubGlobal('navigator', { platform });
+    let session: Awaited<ReturnType<typeof createPluginUiNativeSession>> | undefined;
+    try {
+      session = await createPluginUiNativeSession({
+        plugin: installed, tool: sliceTool, nodeId: 'target', exportName: 'dialog', onClose: vi.fn(),
+      });
+      expect(await session.request('context', null)).toMatchObject({
+        ok: true, value: { host: { uiSliceLocalOcr: available, uiSliceTextWorkpack: true } },
+      });
+    } finally {
+      session?.dispose();
+      vi.unstubAllGlobals();
+      mocks.isTauri.mockReturnValue(false);
+      mocks.invoke.mockReset();
+    }
+  });
+
   it('can publish a restored selection in either verified color interpretation of the same source', async () => {
     const sliceTool = { ...tool, id: 'slice-image' };
     const installed: InstalledPlugin = { ...plugin, id: 'ai-canvas.ui-slice',

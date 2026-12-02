@@ -3,7 +3,7 @@
  *
  * iframe 与专用原生 Channel 使用不同的来源验证，共用同一个资源/effect/写回权威。
  */
-import { convertFileSrc } from '@tauri-apps/api/core';
+import { convertFileSrc, isTauri } from '@tauri-apps/api/core';
 import { isLocalMediaUrl as isLocalReference } from '../../utils/mediaUrl';
 import { getLocale, type Locale } from '../../i18n';
 import type { NodeType } from '../../types';
@@ -457,7 +457,8 @@ async function dispatchRequest(
           value: {
             host: uiSliceTool ? {
               ...PLUGIN_HOST, uiSliceWait: UI_SLICE_WAIT_DEFAULTS, uiSliceDraft: true,
-              uiSliceRetainsSnapshots: true, uiSliceTextWorkpack: true, uiSliceGenerationHistory: true, uiSliceLocalOcr: true,
+              uiSliceRetainsSnapshots: true, uiSliceTextWorkpack: true, uiSliceGenerationHistory: true,
+              uiSliceLocalOcr: isTauri() && typeof navigator !== 'undefined' && /^win/i.test(navigator.platform),
               uiSliceSelectionPlacement: true,
               uiSliceCropGenerationLimit: MAX_UI_SLICE_CROP_GENERATIONS, uiSliceOriginalImages: true, uiSliceUnlimitedReview: true,
             } : PLUGIN_HOST,
