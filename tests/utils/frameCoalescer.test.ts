@@ -23,6 +23,24 @@ describe('drag preview frames', () => {
     expect(run).toHaveBeenLastCalledWith({ x: 4 });
   });
 
+  it('reuses the frame callback and preserves undefined and reentrant input', () => {
+    const clock = frames();
+    const run = vi.fn<(value: string | undefined) => void>();
+    const preview = createFrameCoalescer(run);
+    run.mockImplementationOnce(() => preview.schedule('next'));
+
+    preview.schedule(undefined);
+    const firstCallback = clock.callbacks.values().next().value;
+    clock.flush();
+    expect(run).toHaveBeenCalledExactlyOnceWith(undefined);
+    expect(clock.callbacks.size).toBe(1);
+    expect(clock.callbacks.values().next().value).toBe(firstCallback);
+
+    clock.flush();
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenLastCalledWith('next');
+  });
+
   it('drops queued work on stop, blur or project change, and accepts a new gesture', () => {
     const clock = frames(), run = vi.fn();
     const preview = createFrameCoalescer(run);
