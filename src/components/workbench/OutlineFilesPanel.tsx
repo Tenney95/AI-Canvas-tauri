@@ -163,12 +163,12 @@ export default function OutlineFilesPanel({ summary, dispatch, ready, active, ch
           <Icon icon="lucide:refresh-cw" className="h-3.5 w-3.5" />
         </button>
       </div>
-      <div className="flex flex-wrap gap-1 px-2 pb-2">
-        {(['md', 'txt'] as const).map((extension) => <button key={extension} type="button" className="ui-btn ui-btn--sm"
+      <div className="flex flex-col gap-1 px-2 pb-2">
+        {(['md', 'txt'] as const).map((extension) => <button key={extension} type="button" className="ui-btn ui-btn--secondary ui-btn--sm ui-btn--block"
           disabled={!ready || working} onClick={() => { setCreating(extension); setName(''); }}>
           <Icon icon="lucide:file-plus-2" className="h-3 w-3" />{t('新建 {format}', { format: extension.toUpperCase() })}
         </button>)}
-        <button type="button" className="ui-btn ui-btn--sm" disabled={!ready || working}
+        <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm ui-btn--block" disabled={!ready || working}
           onClick={() => { void run({ type: 'outline_import' }); }}>
           <Icon icon="lucide:upload" className="h-3 w-3" />{t('上传文件')}
         </button>
