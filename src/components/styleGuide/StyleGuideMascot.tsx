@@ -41,24 +41,20 @@ interface MascotPlaybackProps {
 /** 随 Mascot 一起放在 Suspense 内，复用同一个 WebGL 实例，切换表情走弹簧丝滑过渡。 */
 function MascotPlayback({ choice, playbackId, pokeId, theme, reduceMotion }: MascotPlaybackProps) {
   const handleRef = useRef<MascotHandle | null>(null);
-  const [status, setStatus] = useState<MascotStatus>('idle');
+  const [readyReaction, setReadyReaction] = useState<number>();
+  const isReaction = choice.kind === 'status' && (choice.id === 'success' || choice.id === 'error');
+  const status = choice.kind === 'clip' || (isReaction && readyReaction !== playbackId) ? 'idle' : choice.id;
 
   useEffect(() => {
     if (choice.kind === 'clip') {
-      setStatus('idle');
       handleRef.current?.playClip(choice.id, { force: true });
       return;
     }
     handleRef.current?.clearClip();
-    if (choice.id === 'success' || choice.id === 'error') {
-      // 确保渲染循环至少消费一帧 idle 再切入目标状态，成功/失败与重播都能稳定触发蹦跳或摇头。
-      setStatus('idle');
-      const timer = window.setTimeout(() => setStatus(choice.id), 45);
-      return () => window.clearTimeout(timer);
-    }
-    setStatus(choice.id);
-    return undefined;
-  }, [choice, playbackId]);
+    if (!isReaction) return;
+    const timer = window.setTimeout(() => setReadyReaction(playbackId), 45);
+    return () => window.clearTimeout(timer);
+  }, [choice, isReaction, playbackId]);
 
   useEffect(() => {
     if (pokeId > 0) handleRef.current?.poke();
@@ -122,7 +118,6 @@ export default function StyleGuideMascot({ theme }: { theme: 'dark' | 'light' })
   const selectChoice = (next: PreviewChoice) => {
     setLooping(false);
     setChoice(next);
-    // 重建仅限预览实例，让任意片段都能重播，不修改实际业务的片段优先级。
     setPlaybackId((value) => value + 1);
   };
   const isSelected = (item: PreviewChoice) => item.kind === choice.kind && item.id === choice.id;

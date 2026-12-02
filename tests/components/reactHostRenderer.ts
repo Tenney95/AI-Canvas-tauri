@@ -3,7 +3,7 @@ import Reconciler from 'react-reconciler';
 import { ConcurrentRoot, DefaultEventPriority, DiscreteEventPriority } from 'react-reconciler/constants';
 
 type Props = Record<string, unknown>;
-export interface HostNode { type: string; props: Props; children: HostNode[]; text?: string }
+export interface HostNode { type: string; props: Props; children: HostNode[]; text?: string; hidden?: boolean }
 type HostConfig = Reconciler.HostConfig<
   string, Props, HostNode, HostNode, HostNode,
   never, never, never, never, HostNode, object, never,
@@ -40,6 +40,10 @@ export function createHostRenderer() {
     resetAfterCommit() {}, preparePortalMount() {}, detachDeletedInstance() {},
     commitUpdate: (value: HostNode, _type: string, _old: Props, props: Props) => { value.props = props; },
     commitTextUpdate: (value: HostNode, _old: string, text: string) => { value.text = text; },
+    hideInstance: (value) => { value.hidden = true; },
+    unhideInstance: (value) => { value.hidden = false; },
+    hideTextInstance: (value) => { value.hidden = true; },
+    unhideTextInstance: (value) => { value.hidden = false; },
     clearContainer: (value: HostNode) => { value.children = []; },
     scheduleTimeout: setTimeout, cancelTimeout: clearTimeout, noTimeout: -1, supportsMicrotasks: true, scheduleMicrotask: queueMicrotask,
     setCurrentUpdatePriority: (value: typeof priority) => { priority = value; }, getCurrentUpdatePriority: () => priority,
