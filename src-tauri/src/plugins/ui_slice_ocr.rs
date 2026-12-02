@@ -4,9 +4,9 @@ use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use windows::{
-    Foundation::AsyncStatus,
+    Foundation::{AsyncStatus, Rect},
     Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
-    Media::Ocr::OcrEngine,
+    Media::Ocr::{OcrEngine, OcrWord},
     Storage::Streams::DataWriter,
     Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
 };
@@ -32,7 +32,7 @@ struct Candidate {
     evidence: [u32; 4],
 }
 
-fn decimal_suggestion(transcript: &str) -> Option<String> {
+fn decimal_suggestion(transcript: &str, middle_dot_is_decimal: impl FnOnce() -> bool) -> Option<String> {
     fn is_currency(character: char) -> bool {
         matches!(character, '$' | '¥' | '￥' | '€' | '£' | '₩' | '₹')
     }
@@ -49,9 +49,13 @@ fn decimal_suggestion(transcript: &str) -> Option<String> {
     } else {
         (None, trimmed, None)
     };
-    let (integer, fractional) = amount.split_once(['.', '．'])?;
+    let (integer, fractional) = amount.split_once(['.', '．', '·'])?;
+    let middle_dot = amount[integer.len()..].starts_with('·');
     let (integer, fractional) = (integer.trim(), fractional.trim());
     if integer.is_empty() || fractional.is_empty() || !integer.chars().chain(fractional.chars()).all(decimal_digit) {
+        return None;
+    }
+    if middle_dot && !middle_dot_is_decimal() {
         return None;
     }
     if transcript.is_ascii() && !transcript.bytes().any(|byte| byte.is_ascii_whitespace()) {
@@ -69,6 +73,35 @@ fn decimal_suggestion(transcript: &str) -> Option<String> {
     suggestion.extend(fractional.chars().map(digits));
     suggestion.extend(suffix);
     (suggestion != transcript).then_some(suggestion)
+}
+
+fn dot_is_at_baseline(dot: Rect, left: Rect, right: Rect) -> bool {
+    dot.Width > 0.0 && dot.Height > 0.0
+        && left.X + left.Width <= dot.X && dot.X + dot.Width <= right.X
+        && [left, right].into_iter().all(|word| {
+            let bottom = word.Y + word.Height;
+            dot.Width <= word.Height / 3.0 && dot.Height <= word.Height / 3.0
+                && dot.Y >= bottom - word.Height / 3.0
+                && dot.Y + dot.Height <= bottom + word.Height / 8.0
+        })
+}
+
+fn middle_dot_at_baseline(
+    transcript: &str,
+    word_count: u32,
+    word_at: impl Fn(u32) -> windows::core::Result<OcrWord>,
+) -> windows::core::Result<bool> {
+    let mut tokens = transcript.split_whitespace();
+    let Some(index) = tokens.position(|token| token == "·") else { return Ok(false) };
+    if index == 0 || index + 1 >= word_count as usize || index + 1 + tokens.count() != word_count as usize {
+        return Ok(false);
+    }
+    let index = index as u32;
+    let dot = word_at(index)?;
+    if dot.Text()?.as_wide() != [0x00b7] {
+        return Ok(false);
+    }
+    Ok(dot_is_at_baseline(dot.BoundingRect()?, word_at(index - 1)?.BoundingRect()?, word_at(index + 1)?.BoundingRect()?))
 }
 
 pub(super) fn recognize(image: &RgbaImage, limit: usize, cancel: &CancellationToken) -> Result<Value, String> {
@@ -162,7 +195,9 @@ pub(super) fn recognize(image: &RgbaImage, limit: usize, cancel: &CancellationTo
             {
                 return Ok(None);
             }
-            let (text, transcript) = match decimal_suggestion(&content) {
+            let (text, transcript) = match decimal_suggestion(&content, || {
+                middle_dot_at_baseline(&content, count, |index| words.GetAt(index)).unwrap_or(false)
+            }) {
                 Some(text) => (text, Some(content)),
                 None => (content, None),
             };
@@ -186,10 +221,26 @@ mod tests {
     #[test]
     fn normalizes_unambiguous_decimal_ocr_suggestions() {
         for (raw, expected) in [("8 ． 00", "8.00"), ("￥ ８ ． ００", "￥8.00"), ("８.００ €", "8.00€")] {
-            assert_eq!(decimal_suggestion(raw).as_deref(), Some(expected));
+            assert_eq!(decimal_suggestion(raw, || panic!("ordinary decimal does not need bounds")).as_deref(), Some(expected));
         }
         for raw in ["8.00", "¥8.00", "8 00", "8 0 . 00", "1,234.00", "8．00．1", "v8 ． 00", "8 ． 00 元", "$8.00€"] {
-            assert!(decimal_suggestion(raw).is_none(), "{raw}");
+            assert!(decimal_suggestion(raw, || panic!("no middle dot")).is_none(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn distinguishes_decimal_position_from_a_centered_middle_dot() {
+        let left = Rect { X: 117.0, Y: 105.0, Width: 45.0, Height: 71.0 };
+        let right = Rect { X: 193.0, Y: 105.0, Width: 100.0, Height: 71.0 };
+        let dot = Rect { X: 172.0, Y: 164.0, Width: 12.0, Height: 12.0 };
+        let at_baseline = || dot_is_at_baseline(dot, left, right);
+        assert_eq!(decimal_suggestion("8 · 00", at_baseline).as_deref(), Some("8.00"));
+        assert_eq!(decimal_suggestion("￥ ８ · ００", at_baseline).as_deref(), Some("￥8.00"));
+        for other in [Rect { Y: 140.0, ..dot }, Rect { X: 155.0, ..dot }, Rect { Height: 0.0, ..dot }, Rect { Y: 180.0, ..dot }] {
+            assert!(decimal_suggestion("8 · 00", || dot_is_at_baseline(other, left, right)).is_none());
+        }
+        for raw in ["3 · 4 · 5", "v8 · 00", "8 · 00 元", "1,234 · 00"] {
+            assert!(decimal_suggestion(raw, at_baseline).is_none(), "{raw}");
         }
     }
 
@@ -202,10 +253,17 @@ mod tests {
         let texts = result["texts"].as_array().expect("OCR candidate list");
         let price = texts.iter().find(|entry| entry["text"] == "8.00").unwrap_or_else(|| panic!("price missing in {result}"));
         if let Some(transcript) = price["transcript"].as_str() {
-            assert_eq!(decimal_suggestion(transcript).as_deref(), Some("8.00"));
+            assert_eq!(decimal_suggestion(transcript, || true).as_deref(), Some("8.00"));
         }
         let bounds: [u32; 4] = serde_json::from_value(price["evidence"].clone()).expect("image coordinates");
         assert!(bounds[0] < bounds[2] && bounds[2] <= image.width());
         assert!(bounds[1] < bounds[3] && bounds[3] <= image.height());
+        if let Some(filename) = std::env::var_os("UI_SLICE_OCR_CENTERED_DOT_FIXTURE") {
+            let image = image::open(filename).expect("read centered dot fixture").into_rgba8();
+            let result = recognize(&image, 16, &CancellationToken::new()).expect("recognize centered dot");
+            let texts = result["texts"].as_array().expect("OCR candidate list");
+            assert!(texts.iter().any(|entry| entry["text"].as_str().is_some_and(|text| text.contains('·'))
+                && entry["transcript"].is_null()), "centered dot not preserved in {result}");
+        }
     }
 }
