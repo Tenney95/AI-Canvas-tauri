@@ -218,7 +218,7 @@ describe('dedicated native plugin window bootstrap', () => {
   });
 
   it('shares an in-flight close and preserves the mounted editor if close is refused', async () => {
-    let refuseClose!: (error: Error) => void;
+    let refuseClose!: (error: string) => void;
     const host = harness({ invoke: async (_command, { request }) => request.kind === 'close'
       ? new Promise((_resolve, reject) => { refuseClose = reject; }) : reply(initialContext) });
     await flush();
@@ -229,13 +229,13 @@ describe('dedicated native plugin window bootstrap', () => {
     requestClose?.();
     const pendingClose = host.mount.mock.calls[0][1].close();
     expect(host.invoke.mock.calls.map(([, args]) => args.request.kind)).toEqual(['context', 'close']);
-    refuseClose(new Error('暂时无法关闭'));
+    refuseClose('暂时无法关闭');
     await expect(pendingClose).rejects.toThrow('暂时无法关闭');
     expect(host.root.replaceChildren).not.toHaveBeenCalled();
     expect(host.root.after).toHaveBeenCalledWith(expect.objectContaining({ textContent: '暂时无法关闭' }));
     requestClose?.();
     expect(host.invoke.mock.calls.map(([, args]) => args.request.kind)).toEqual(['context', 'close', 'close']);
-    refuseClose(new Error('仍无法关闭'));
+    refuseClose('仍无法关闭');
     await flush();
     expect(host.root.after).toHaveBeenCalledOnce();
   });
