@@ -32,7 +32,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "=2.12.7", features = ["macos-private-api", "protocol-asset", "devtools", "unstable"] }
 tauri-plugin-fs = { version = "=2.7.1", features = ["watch"] }
-tauri-plugin-dialog = "2"
+tauri-plugin-dialog = "=2.8.4"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-shell = "2"
 tauri-plugin-drag = "2"
