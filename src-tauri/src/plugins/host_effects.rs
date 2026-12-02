@@ -85,8 +85,13 @@ pub(crate) enum HostEffect {
     UiSlicePick { purpose: UiSlicePicker, file_name: Option<String> },
     #[serde(rename = "image.uiSlice.openDraft", rename_all = "camelCase")]
     UiSliceOpenDraft { source_path: String, selection_id: String, assume_srgb: bool },
-    #[serde(rename = "image.uiSlice.prepareGeneration")]
-    UiSlicePrepareGeneration { request: ui_slice::PrepareGeneration },
+    #[serde(rename = "image.uiSlice.prepareGeneration", rename_all = "camelCase")]
+    UiSlicePrepareGeneration {
+        request: ui_slice::PrepareGeneration,
+        expected_root: String,
+        #[serde(default)]
+        legacy_output: bool,
+    },
     #[serde(rename = "image.uiSlice.publish", rename_all = "camelCase")]
     UiSlicePublish {
         source_path: String,
@@ -666,6 +671,16 @@ const UI_SLICE_PLUGIN_ID: &str = "ai-canvas.ui-slice";
 const UI_SLICE_TOOL_ID: &str = "slice-image";
 const UI_SLICE_SESSION_CLOSED: &str = "切图会话已关闭";
 const UI_SLICE_SELECTION_INVALID: &str = "文件选择已失效，请重新选择";
+const UI_SLICE_STORAGE_ERROR: &str = "切图素材目录不可用或归属未能确认。请重新打开原项目并检查文件保存位置。";
+const UI_SLICE_PNG_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+fn ui_slice_root_identity(directory: &Path) -> Result<file_id::FileId, String> {
+    let metadata = fs::symlink_metadata(directory).map_err(|_| UI_SLICE_STORAGE_ERROR)?;
+    if !metadata.is_dir() || crate::path_policy::is_link_or_reparse(&metadata) {
+        return Err(UI_SLICE_STORAGE_ERROR.into());
+    }
+    file_id::get_file_id(directory).map_err(|_| UI_SLICE_STORAGE_ERROR.into())
+}
 
 pub(super) struct UiSliceSelection {
     pub(super) path: PathBuf,
@@ -953,14 +968,35 @@ pub async fn execute_plugin_host_effect(
                     let source_sha256 = result["sourceSha256"].as_str().ok_or("切图原图回执无效")?.to_owned();
                     save_ui_slice_draft(&identity, &lease.token, result, source_sha256, None)
                 }
-                HostEffect::UiSlicePrepareGeneration { request } => {
+                HostEffect::UiSlicePrepareGeneration { request, expected_root, legacy_output } => {
+                    let resolve_root = || {
+                        let directory = if legacy_output {
+                            crate::path_policy::authorize_existing_plain_directory(&app, &expected_root)
+                        } else {
+                            crate::native_project_media::resolve_native_project_media_root(webview.clone(), request.project_id.clone())
+                                .map(PathBuf::from)
+                                .and_then(|root| if root == Path::new(&expected_root) { Ok(root) } else { Err(UI_SLICE_STORAGE_ERROR.into()) })
+                        }.map_err(|_| UI_SLICE_STORAGE_ERROR)?;
+                        let identity = ui_slice_root_identity(&directory)?;
+                        Ok::<_, String>((directory, identity))
+                    };
+                    let root = resolve_root()?;
                     let (mut result, png) = ui_slice::prepare_generation(&app, &request, &lease.token)?;
+                    if png.len() > UI_SLICE_PNG_MAX_BYTES { return Err("原位成品超过 32 MiB 保存上限".into()); }
+                    if resolve_root()? != root { return Err(UI_SLICE_STORAGE_ERROR.into()); }
                     authorize(&mut || Ok(()))?;
-                    let file = crate::native_project_media::write_native_project_media(
-                        webview, request.project_id, "image/png".into(), png,
-                    )?;
+                    if legacy_output {
+                        use base64::{engine::general_purpose::STANDARD, Engine};
+                        result["pngSha256"] = json!(ui_slice_pixels::digest(&png));
+                        result["pngBase64"] = json!(STANDARD.encode(&png));
+                    } else {
+                        let file = crate::native_project_media::write_native_project_media(
+                            webview.clone(), request.project_id.clone(), "image/png".into(), png,
+                        ).map_err(|_| "切图素材目录写入失败。请检查原项目的目录权限和剩余空间，原有文件已保留。")?;
+                        if resolve_root()? != root { return Err(UI_SLICE_STORAGE_ERROR.into()); }
+                        result["file"] = json!(file);
+                    }
                     authorize(&mut || Ok(()))?;
-                    result["file"] = json!(file);
                     Ok(result)
                 }
                 HostEffect::UiSlicePublish {
@@ -1066,6 +1102,46 @@ mod tests {
             permissions: vec!["settings.read".into(), "settings.write".into()],
             network_origins: vec![],
         }
+    }
+
+    #[test]
+    fn ui_slice_prepare_generation_defaults_to_native_output() {
+        let mut effect = json!({ "type": "image.uiSlice.prepareGeneration", "expectedRoot": "fixture-root", "request": {
+            "projectId": "fixture", "sourcePath": "source.png", "sourceSha256": "a".repeat(64),
+            "assumeSrgb": false, "item": { "label": "fixture", "rect": { "x0": 0, "y0": 0, "x1": 2, "y1": 2 } },
+            "subject": true, "generatedPath": "generated.png", "outputSha256": "b".repeat(64)
+        }});
+        let decode = |effect| match serde_json::from_value::<HostEffect>(effect).unwrap() {
+            HostEffect::UiSlicePrepareGeneration { expected_root, legacy_output, .. } => {
+                assert_eq!(expected_root, "fixture-root");
+                legacy_output
+            }
+            _ => panic!("unexpected host effect"),
+        };
+        assert!(!decode(effect.clone()));
+        effect["legacyOutput"] = json!(true);
+        assert!(decode(effect.clone()));
+        effect.as_object_mut().unwrap().remove("expectedRoot");
+        assert!(serde_json::from_value::<HostEffect>(effect).is_err());
+    }
+
+    #[test]
+    fn ui_slice_directory_identity_rejects_replacement() {
+        let directory = std::env::temp_dir().join(format!("ai-canvas-ui-slice-root-{}", test_id()));
+        let previous = directory.with_extension("previous");
+        assert!(ui_slice_root_identity(&directory).is_err());
+        fs::create_dir(&directory).unwrap();
+        let original = ui_slice_root_identity(&directory).unwrap();
+        fs::rename(&directory, &previous).unwrap();
+        fs::create_dir(&directory).unwrap();
+        let replacement = ui_slice_root_identity(&directory);
+        fs::remove_dir(&directory).unwrap();
+        fs::write(&directory, b"not a directory").unwrap();
+        let not_directory = ui_slice_root_identity(&directory);
+        fs::remove_file(&directory).unwrap();
+        fs::remove_dir(&previous).unwrap();
+        assert_ne!(replacement.unwrap(), original);
+        assert!(not_directory.is_err());
     }
 
     #[test]

@@ -2,14 +2,18 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import type { PluginInvocationResources } from '../../types/plugin';
 import { resolvePluginUiSliceSource, type PluginResourceReadContext } from './pluginResourceService';
 
-import { getProjectDataDir, joinPath } from '../fileService';
+import { getNativeProjectOwner, getProjectDataDir, joinPath, saveDataUrlToProjectData, stageProjectTrashPath } from '../fileService';
+import { ProjectFileStaging } from '../fs/projectFileStaging';
 import type { UiSliceGenerationTarget, UiSliceImageCandidate, UiSlicePreparedImage } from './pluginUiSliceImageTask';
 import { isNativeMediaContentPath } from '../ai/nativeMedia/nativeMediaContentPath';
+import { captureNativeMediaLocalResult } from '../ai/nativeMedia/nativeMediaLocalResult';
 
 export const UI_SLICE_PLUGIN_ID = 'ai-canvas.ui-slice';
 export const UI_SLICE_TOOL_ID = 'slice-image';
 
 const CANDIDATE_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
+const MAX_PLACED_PNG_BYTES = 32 * 1024 * 1024;
+const MAX_PLACED_PNG_BASE64 = Math.ceil(MAX_PLACED_PNG_BYTES / 3) * 4;
 
 type UiSliceEffect = 'image.uiSlice.inspect' | 'image.uiSlice.publish' | 'image.uiSlice.openDraft' | 'image.uiSlice.ocr';
 
@@ -133,32 +137,90 @@ export function bindUiSliceGenerationTarget(context: PluginResourceReadContext, 
     item = readItems([{ label: gap.name, rect, rings: [] }], snapshot)[0];
   }
   const width = item.rect.x1 - item.rect.x0, height = item.rect.y1 - item.rect.y0;
-  return { width, height, cropReference, subject, async prepare(file, signal, assertCurrent) {
-    const projectId = context.expectedContext?.canvasId ?? context.projectId;
+  const canvasId = context.expectedContext?.canvasId ?? context.projectId;
+  const owner = getNativeProjectOwner(canvasId);
+  const expectedOwner = context.expectedContext?.modelGeneration === 1 ? context.expectedContext.projectId : undefined;
+  const ownershipError = '切图素材目录归属未能确认。请重新打开原项目后重试。';
+  if (context.expectedContext && owner !== expectedOwner) throw new Error(ownershipError);
+  return { width, height, cropReference, subject, async prepare(file, { root: projectRoot, assertRoot }, signal, assertCurrent) {
+    const assertOwner = () => {
+      signal.throwIfAborted();
+      assertCurrent();
+      if (getNativeProjectOwner(canvasId) !== owner) throw new Error(ownershipError);
+    };
+    const assertDestination = async () => {
+      assertOwner();
+      try { await assertRoot(); }
+      finally { assertOwner(); }
+    };
+    assertOwner();
     if (!isNativeMediaContentPath(file.relativePath, file.sha256)) throw new Error('生成原图缺少完整的项目内容身份');
     const sourcePath = await resolvePluginUiSliceSource(context, resources);
-    const root = await getProjectDataDir(projectId);
-    if (!root) throw new Error('找不到生成原图所在的项目目录');
+    await assertDestination();
     const identity = { pluginId: context.pluginId, toolId: UI_SLICE_TOOL_ID, sourceDigest: context.sourceDigest,
       revisionDigest: context.revisionDigest, invocationId: context.invocationId };
     const requestId = crypto.randomUUID();
     const cancel = () => { void invoke('cancel_plugin_host_effect', { pluginId: context.pluginId, requestId }).catch(() => undefined); };
+    type GenerationReceipt = Omit<UiSlicePreparedImage, 'file'> & {
+      file?: UiSlicePreparedImage['file']; pngBase64?: string; pngSha256?: string;
+    };
+    let receipt: GenerationReceipt;
+    assertOwner();
     signal.addEventListener('abort', cancel, { once: true });
     try {
-      assertCurrent();
-      const result = await invoke<UiSlicePreparedImage>('execute_plugin_host_effect', { identity, requestId,
-        effect: { type: 'image.uiSlice.prepareGeneration', request: { projectId, sourcePath, sourceSha256: snapshot.sourceSha256,
-          assumeSrgb, item, subject, generatedPath: joinPath(root, file.relativePath), outputSha256: file.sha256 } } });
-      assertCurrent();
-      if (result.targetWidth !== width || result.targetHeight !== height || result.placement?.algorithm !== 'selection-v1'
-        || !result.previewPngBase64 || !isNativeMediaContentPath(result.file?.relativePath, result.file?.sha256)
-        || !result.file.relativePath.endsWith('.png')) throw new Error('生图成品与原选区的像素尺寸不一致');
-      return result;
+      receipt = await invoke<GenerationReceipt>('execute_plugin_host_effect', { identity, requestId,
+        effect: { type: 'image.uiSlice.prepareGeneration', expectedRoot: projectRoot, ...(owner === undefined ? { legacyOutput: true } : {}),
+          request: { projectId: owner ?? canvasId, sourcePath, sourceSha256: snapshot.sourceSha256,
+          assumeSrgb, item, subject, generatedPath: joinPath(projectRoot, file.relativePath), outputSha256: file.sha256 } } });
     } catch (error) {
-      throw typeof error === 'string' ? new Error(error) : error;
+      assertOwner();
+      throw typeof error === 'string' ? new Error(error, { cause: error }) : error;
     } finally {
       signal.removeEventListener('abort', cancel);
     }
+
+    await assertDestination();
+    const { file: nativeFile, pngBase64, pngSha256, ...result } = receipt;
+    if (result.targetWidth !== width || result.targetHeight !== height || result.placement?.algorithm !== 'selection-v1'
+      || !result.previewPngBase64) throw new Error('生图成品与原选区的像素尺寸不一致');
+    const checkedResult = (placedFile: UiSlicePreparedImage['file'] | undefined) => {
+      if (!placedFile || !isNativeMediaContentPath(placedFile.relativePath, placedFile.sha256)
+        || !placedFile.relativePath.endsWith('.png') || !Number.isSafeInteger(placedFile.bytes) || placedFile.bytes < 1
+        || placedFile.bytes > MAX_PLACED_PNG_BYTES) throw new Error('宿主未确认原位成品的文件身份');
+      return { ...result, file: placedFile };
+    };
+    if (owner !== undefined) return checkedResult(nativeFile);
+    if (typeof pngBase64 !== 'string' || !pngBase64 || pngBase64.length > MAX_PLACED_PNG_BASE64
+      || typeof pngSha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(pngSha256)) {
+      throw new Error('宿主未返回旧项目的原位 PNG');
+    }
+    const rootUnchanged = async () => {
+      try { await assertRoot(); return true; }
+      catch { return false; }
+    };
+    const staging = new ProjectFileStaging(async (path) => {
+      if (await rootUnchanged()) await stageProjectTrashPath(path, projectRoot, rootUnchanged);
+    });
+    try {
+      let placedFile: UiSlicePreparedImage['file'];
+      try {
+        const saved = await saveDataUrlToProjectData('data:image/png;base64,' + pngBase64, canvasId,
+          'UI切图成品-' + pngSha256.slice(0, 16) + '.png', {
+            assertCurrent: assertDestination, deduplicateByContent: true, throwOnError: true, staging,
+          });
+        if (!saved?.filePath) throw new Error('未取得成品文件');
+        await assertDestination();
+        placedFile = await captureNativeMediaLocalResult(canvasId, saved.filePath);
+      } catch (cause) {
+        await assertDestination();
+        throw new Error('切图素材目录写入失败。请检查原项目的目录权限和剩余空间。', { cause });
+      }
+      await assertDestination();
+      if (placedFile.sha256 !== pngSha256) throw new Error('原位成品保存后内容已变化，未使用该文件');
+      const validated = checkedResult(placedFile);
+      staging.commit();
+      return validated;
+    } finally { await staging.discard(); }
   } };
 }
 
