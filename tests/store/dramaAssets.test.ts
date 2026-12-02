@@ -630,6 +630,29 @@ describe('角色声音移除与画布来源', () => {
     expect(state.nodes.find((node) => node.id === edge?.source)?.data.audioUrl).toBe('https://cdn/voice.wav');
   });
 
+  it.each([
+    { preference: 'general/recent', expectedModel: 'general/recent', expectedProvider: 'general' },
+    { preference: 'legacy::group/voice', expectedModel: 'group/voice', expectedProvider: 'legacy' },
+    { preference: 'general/recent', projectAudio: 'comfyui/dub', expectedModel: 'comfyui/workflow',
+      expectedProvider: 'comfyui', workflowId: 'dub' },
+  ])('配音使用项目默认或最近的音频模型 $expectedModel', ({ preference, projectAudio, expectedModel, expectedProvider, workflowId }) => {
+    setupVoice();
+    const [project] = useAppStore.getState().projects;
+    useAppStore.setState({ projects: [{ ...project, settings: { defaultModels: { audio: projectAudio } } }] });
+    localStorage.setItem('canvas-model-prefs', JSON.stringify({ 'ai-audio': preference }));
+    const id = useAppStore.getState().createVoiceOverNodeFromCharacterVoice('project', 'char_1', 'voice');
+    const { nodes, edges } = useAppStore.getState();
+    const voiceOver = nodes.find((node) => node.id === id);
+    expect(voiceOver?.data).toMatchObject({ role: 'generator', audioPurpose: 'speech',
+      model: expectedModel, provider: expectedProvider });
+    expect(voiceOver?.data.workflowId).toBe(workflowId);
+    const edge = edges.find((item) => item.target === id);
+    expect(edge).toMatchObject({ sourceHandle: 'right', targetHandle: 'left' });
+    const source = nodes.find((node) => node.id === edge?.source);
+    expect(source?.data).toMatchObject({ role: 'source', audioUrl: 'https://cdn/voice.wav' });
+    expect(source?.data.model).toBeUndefined();
+  });
+
   it('原关联节点已删除时可移除声音，不创建替代节点', async () => {
     setupVoice('deleted-node');
     const before = useAppStore.getState().nodes;
@@ -1156,31 +1179,6 @@ describe('dramaAssets store', () => {
     expect(globalId).toBeTruthy();
     expect(globalId).not.toBe('char_1');
     expect(useAppStore.getState().globalCharacters[0].id).toBe(globalId);
-  });
-
-  it('createImageNodeFromDramaAsset creates node, fills prompt, binds', () => {
-    useAppStore.setState({
-      dramaAssets: {
-        ...emptyDramaAssetLibrary(),
-        characters: [sampleCharacter()],
-      },
-      nodes: [],
-    });
-
-    const nodeId = useAppStore.getState().createImageNodeFromDramaAsset('character', 'char_1');
-    expect(nodeId).toBeTruthy();
-
-    const nodes = useAppStore.getState().nodes;
-    expect(nodes).toHaveLength(1);
-    const node = nodes[0];
-    expect(node.type).toBe('ai-image');
-    expect(node.data.dramaAssetId).toBe('char_1');
-    expect(node.data.prompt).toContain('定妆');
-    expect(node.data.prompt).toContain('主角');
-    expect(node.data.aspectRatio).toBe('3:4');
-
-    const asset = useAppStore.getState().dramaAssets.characters[0];
-    expect(asset.imageNodeId).toBe(nodeId);
   });
 
   it('confirm and delete asset', () => {

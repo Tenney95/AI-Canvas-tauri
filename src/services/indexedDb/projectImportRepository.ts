@@ -12,6 +12,8 @@ import { withLegacyProjectWrite } from './legacyProjectWriteGuard';
 import { sha256BytesHex } from '../mediaDataUrl';
 import { projectTransferWriteTransaction } from './projectTransferTransaction';
 
+const RECOVERY_PREFIX = 'project-import-recovery:';
+
 export interface ProjectImportHistoryRow { store: 'chatConversations' | 'chatMessages' | 'projectMemories'; value: { id: string; projectId: string; [key: string]: unknown } }
 export interface ProjectImportRecovery {
   id: string; ownerId: string; createdAt: number; operationId: string; records: ProjectSaveData[];
@@ -132,7 +134,7 @@ export async function commitProjectImport(input: ProjectImportCommit): Promise<v
           const currentState = stateRequest.result ? parseProjectExchangeState(stateRequest.result) : null;
           if (!configValuesEqual(currentState, expectedState)) throw new Error('协作基线已变化，请重新对比');
           if (input.expectedRecords.length) {
-            const recovery: ProjectImportRecovery = { id: `project-import-recovery:${input.operationId}`, ownerId, operationId: input.operationId,
+            const recovery: ProjectImportRecovery = { id: RECOVERY_PREFIX + input.operationId, ownerId, operationId: input.operationId,
               createdAt: Date.now(), records: input.recoveryRecords ?? input.expectedRecords, identities: input.recoveryIdentities, assets: input.recoveryAssets,
               state: expectedState, afterEpoch: epoch, label: input.label };
             metadata.put(recovery);
@@ -192,13 +194,50 @@ export async function commitProjectImport(input: ProjectImportCommit): Promise<v
     if (input.signal?.aborted) abort();
   });
 }
+export async function visitProjectImportRecoveries(visit: (recovery: ProjectImportRecovery) => void, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  const db = await openDB();
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_METADATA, 'readonly');
+    const range = IDBKeyRange.bound(RECOVERY_PREFIX, RECOVERY_PREFIX + '\uffff');
+    const request = tx.objectStore(STORE_METADATA).openCursor(range);
+    request.onsuccess = () => {
+      try {
+        signal?.throwIfAborted();
+        const cursor = request.result;
+        if (!cursor) return;
+        visit(cursor.value);
+        cursor.continue();
+      } catch (error) {
+        reject(error);
+        tx.abort();
+      }
+    };
+    tx.oncomplete = () => signal?.aborted ? reject(signal.reason) : resolve();
+    tx.onabort = tx.onerror = () => reject(tx.error ?? new Error('读取项目恢复点失败'));
+  });
+}
+
 export async function listProjectImportRecoveries(ownerId: string): Promise<ProjectImportRecovery[]> {
-  const db = await openDB(); return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_METADATA, 'readonly'), rows: ProjectImportRecovery[] = [];
-    const request = tx.objectStore(STORE_METADATA).openCursor();
-    request.onsuccess = () => { const cursor = request.result; if (!cursor) return;
-      if (String(cursor.key).startsWith('project-import-recovery:') && cursor.value.ownerId === ownerId) rows.push(cursor.value); cursor.continue(); };
-    tx.oncomplete = () => resolve(rows.sort((a, b) => b.createdAt - a.createdAt)); tx.onabort = tx.onerror = () => reject(tx.error);
+  const rows: ProjectImportRecovery[] = [];
+  await visitProjectImportRecoveries((row) => {
+    if (row.ownerId === ownerId) rows.push(row);
+  });
+  return rows.sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export async function getProjectImportRecovery(ownerId: string, recoveryId: string): Promise<ProjectImportRecovery | null> {
+  if (!recoveryId.startsWith(RECOVERY_PREFIX)) return null;
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_METADATA, 'readonly');
+    const request = tx.objectStore(STORE_METADATA).get(recoveryId);
+    tx.oncomplete = () => {
+      const row = request.result as ProjectImportRecovery | undefined;
+      resolve(row?.id === recoveryId && row.ownerId === ownerId ? row : null);
+    };
+    tx.onabort = tx.onerror = () => reject(tx.error ?? new Error('读取项目恢复点失败'));
   });
 }
 

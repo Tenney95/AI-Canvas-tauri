@@ -121,7 +121,7 @@ export function useKeyboardShortcuts() {
         const hasBlockingPanel = state.settingsOpen || state.projectLibraryOpen || state.helpOpen
           || state.characterLibraryOpen || state.characterActionLibraryOpen || state.historyPanelOpen
           || state.workflowPanelOpen || state.chatOpen || state.activeNodeId !== null
-          || state.nodePickerOpen || state.nodeMenuVisible || state.avatarMenuOpen
+          || state.nodePickerOpen || state.avatarMenuOpen
           || !!state.reversePromptRequest || !!state.presetRunRequest
           || (state.assetsPanelOpen && state.assetsPanelMode !== 'drawer')
           || !!document.querySelector('[aria-modal="true"], dialog[open]');
@@ -331,7 +331,6 @@ export function useKeyboardShortcuts() {
 
       // Escape
       if (e.key === 'Escape') {
-        useAppStore.getState().hideNodeMenu();
         useAppStore.getState().setSettingsOpen(false);
       }
 

@@ -115,6 +115,36 @@ describe('显式模型偏好的保存', () => {
     ] })).toEqual({ model: 'general/project', provider: 'general' });
   });
 
+  it('保存其他模型时保留旧配音身份，现代模型名中的双冒号仍属于模型名', () => {
+    localStorage.setItem(KEY, JSON.stringify({ 'ai-audio': 'legacy::group/voice' }));
+    saveModelPreference('ai-text', 'general/text::v2');
+    expect(getPreferredNodeModel('ai-text')).toEqual({ provider: 'general', model: 'general/text::v2' });
+    expect(getPreferredNodeModel('ai-audio')).toEqual({ provider: 'legacy', model: 'group/voice' });
+  });
+
+  it.each([
+    ['comfyui', 'comfyui::flow', 'comfyui/workflow'],
+    ['runninghub', 'runninghubwf::runninghubwf/flow', 'runninghubwf/flow'],
+    ['workflow-api', 'workflow-api::flow', 'workflow-api/flow'],
+  ] as const)('旧 %s 配音偏好按适配器、类别和真实 ID 找回工作流', (adapter, preference, model) => {
+    localStorage.setItem(KEY, JSON.stringify({ 'ai-audio': preference }));
+    const flow = { ...workflow(adapter), category: 'ai-audio' as const };
+    const context = { currentProjectId: null, projects: [], workflows: [flow] };
+    expect(getPreferredNodeModel('ai-audio', context)).toEqual({
+      provider: model.split('/')[0], model, workflowId: flow.id,
+    });
+    expect(getPreferredNodeModel('ai-audio', { ...context, workflows: [workflow(adapter)] })).toBeNull();
+    expect(getPreferredNodeModel('ai-audio', { ...context, workflows: [] })).toBeNull();
+    expect(getPreferredNodeModel('ai-audio', { ...context, workflows: [{ ...flow,
+      adapterType: adapter === 'comfyui' ? 'runninghub' : 'comfyui' }] })).toBeNull();
+  });
+
+  it('旧配音偏好只剩 ComfyUI 占位值时不猜测工作流', () => {
+    localStorage.setItem(KEY, JSON.stringify({ 'ai-audio': 'comfyui::comfyui/workflow' }));
+    expect(getPreferredNodeModel('ai-audio', { currentProjectId: null, projects: [],
+      workflows: [{ ...workflow(), category: 'ai-audio' }] })).toBeNull();
+  });
+
   it('源类型保存到生成类型，选图片时同步全景而保留独立动画选择', () => {
     localStorage.setItem(KEY, JSON.stringify({ 'ai-animation': 'general/animation', 'ai-audio': 'general/audio' }));
     saveModelPreference('source-image', 'general/image');

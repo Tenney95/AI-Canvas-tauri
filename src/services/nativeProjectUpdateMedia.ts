@@ -12,8 +12,9 @@ import type { ProjectModelArchiveAsset } from './projectTransfer/projectModelArc
 import type { NativeContentRecoveryPoint, NativeProjectUpdateJournal } from './indexedDb/nativeProjectRepository';
 import type { ProjectModelTransferCapture, ProjectModelTransferExportJournal, ProjectModelTransferImportJournal } from '../types/projectModelTransfer';
 import type { ValidatedProjectArchiveV4 } from '../types/projectArchiveV4';
-import { captureNativeAssetSnapshots, rebindNativeAssetReferenceFiles, applyNativeGlobalRecoveryFiles } from './nativeProjectAssetRecovery';
+import { captureNativeArchiveAssetSnapshots, rebindNativeAssetReferenceFiles, applyNativeGlobalRecoveryFiles } from './nativeProjectAssetRecovery';
 import { freezeNativeAssetImageReferences } from './nativeAssetReferenceFiles';
+import { indexArchiveItemsBy } from './projectTransfer/projectArchiveAssetMetadata';
 import type { NativeMissingAssetProof } from './nativeMissingAssetBackup';
 import { assertPlainArchiveSource, cleanupVerifiedArchiveSource, frozenArchiveSourceAssets, nativeUpdateSourceName } from './projectTransfer/nativeArchiveSourceCleanup';
 import { assertNativeArchiveHistoryCommitted } from './indexedDb/nativeArchiveHistoryCommit';
@@ -81,7 +82,7 @@ export async function cleanupFinalizedNativeProjectUpdateSources(base: string): 
 /** 备份具有原生 publication 回执和独立文件，保留任务/预算现状，不回退审计。 */
 export async function createNativeUpdateBackup(expected: ProjectModelTransferCapture, operationId: string, missingFiles: readonly NativeMissingAssetProof[] = [], currentFilesOnly = false): Promise<{
   backup: NativeUpdateBackup; oldAssets: ReturnType<typeof nativeUpdateInventory>;
-  assetSnapshots: Awaited<ReturnType<typeof captureNativeAssetSnapshots>>;
+  assetSnapshots: Awaited<ReturnType<typeof captureNativeArchiveAssetSnapshots>>;
   recoveryState: { capture: ProjectModelTransferCapture; exchange: NonNullable<ProjectModelTransferCapture['exchange']>; assets: ReturnType<typeof nativeUpdateInventory>; globalFiles: NativeGlobalRecoveryFile[]; referenceFiles: ReturnType<typeof nativeUpdateInventory>; missingFiles: NativeMissingAssetProof[]; currentFilesOnly: boolean };
 }> {
   if (!validId(operationId)) throw new Error('更新操作身份无效');
@@ -94,10 +95,7 @@ export async function createNativeUpdateBackup(expected: ProjectModelTransferCap
   await verifyNativeGlobalRecoverySources(expected, globalFiles);
   const oldAssets = nativeUpdateInventory(await port.inspectAssets(applyNativeGlobalRecoveryFiles(expected, globalFiles)));
   const originalAssets = await port.inspectAssets(portable);
-  const capturedAssets = await captureNativeAssetSnapshots(portable.aggregate, portable.editorRecords ?? [], originalAssets, globalFiles);
-  const capturedIds = new Set(capturedAssets.map((asset) => asset.assetId));
-  for (const asset of portable.assetMetadata ?? []) if (!capturedIds.has(asset.assetId) && originalAssets.some((file) => file.rootRef === asset.rootRef
-    && file.path === asset.path && file.bytes === asset.bytes && file.sha256 === asset.sha256)) capturedAssets.push(structuredClone(asset));
+  const capturedAssets = await captureNativeArchiveAssetSnapshots(portable, originalAssets, globalFiles);
   for (const asset of capturedAssets) if (asset.assetId.startsWith('na2-')) for (const image of asset.images ?? []) for (const reference of image.references) {
     const fallback = missingFiles.find((proof) => proof.rootRef === asset.rootRef && proof.path === reference.relativePath);
     if (fallback) reference.relativePath = fallback.copyPath;
@@ -107,8 +105,9 @@ export async function createNativeUpdateBackup(expected: ProjectModelTransferCap
   portable.assetMetadata = assetSnapshots;
   const assets = await port.inspectAssets(portable);
   let prepared = await prepareProjectModelArchiveCapture(portable, assets, [], 'snapshot');
+  const mediaById = indexArchiveItemsBy(prepared.snapshot.media, (media) => media.id);
   const descriptors = prepared.exchange.bundle.files.map((file) => {
-    const media = prepared.snapshot.media.find((entry) => entry.id === file.mediaId);
+    const media = mediaById.get(file.mediaId);
     if (!media) throw new Error('恢复备份缺少素材描述');
     return { path: safeExchangePath(file.archivePath.slice(7)), bytes: media.bytes, sha256: media.sha256 };
   });

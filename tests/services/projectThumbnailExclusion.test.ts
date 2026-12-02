@@ -47,7 +47,7 @@ vi.mock('../../src/services/indexedDbService', async (importOriginal) => ({
   getAllProjects: mocks.getAllProjects,
   getProjectById: mocks.getProjectById,
 }));
-vi.mock('../../src/services/indexedDb/projectImportRepository', () => ({ listProjectImportRecoveries: async () => [] }));
+vi.mock('../../src/services/indexedDb/projectImportRepository', () => ({ visitProjectImportRecoveries: async () => {} }));
 vi.mock('../../src/services/projectModelRouter', () => ({ listProjectCatalog: async () => (await mocks.getAllProjects())
   .map((project: CanvasProject) => ({ dataModel: 'legacy', project })) }));
 vi.mock('../../src/services/indexedDb/legacyProjectWriteGuard', async (importOriginal) => ({

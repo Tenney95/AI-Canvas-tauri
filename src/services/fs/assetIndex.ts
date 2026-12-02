@@ -10,6 +10,7 @@ import {
   getAssetIndexesByPaths,
   putAssetIndexes,
   type AssetIndexRecord,
+  type NativeAssetPathLookup,
 } from '../indexedDbService';
 import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import { getNativeProjectOwner, getProjectDataDir, stripVerbatimPrefix } from './core';
@@ -82,11 +83,11 @@ async function inferNewProjectAssetRoot(path: string, projectId: string): Promis
 /** 只批量刷新精确路径已存在的身份；新文件仍逐个识别并落盘，避免重复接管丢失身份。 */
 export async function identifyAssetBatch(
   files: readonly { path: string; options: IdentifyAssetOptions & { size: number; mtimeMs: number } }[],
-  signal?: AbortSignal, expectedRelocationVersion?: number,
+  signal?: AbortSignal, expectedRelocationVersion?: number, nativePathLookup?: NativeAssetPathLookup,
 ): Promise<AssetIndexRecord[]> {
   signal?.throwIfAborted();
   const paths = files.map((file) => normalizePath(file.path));
-  const indexed = await getAssetIndexesByPaths(paths);
+  const indexed = await getAssetIndexesByPaths(paths, nativePathLookup);
   signal?.throwIfAborted();
   const records: AssetIndexRecord[] = new Array(files.length);
   const refresh: AssetIndexRecord[] = [];
@@ -110,7 +111,7 @@ export async function identifyAssetBatch(
     } else {
       // 新身份之前先提交前面的已知身份，保留磁盘扫描顺序及指纹接管边界。
       await flushKnown();
-      records[index] = await identifyAsset(paths[index], options, expectedRelocationVersion);
+      records[index] = await identifyAsset(paths[index], { ...options, nativePathLookup }, expectedRelocationVersion);
       signal?.throwIfAborted();
     }
   }
@@ -119,7 +120,8 @@ export async function identifyAssetBatch(
 }
 
 /** 注册/刷新磁盘资产；自动恢复仅接受唯一丢失候选及一致内容摘要，旧记录交给显式修复。 */
-export async function identifyAsset(path: string, options: IdentifyAssetOptions, expectedRelocationVersion?: number): Promise<AssetIndexRecord> {
+export async function identifyAsset(path: string, options: IdentifyAssetOptions & { nativePathLookup?: NativeAssetPathLookup },
+  expectedRelocationVersion?: number): Promise<AssetIndexRecord> {
   const normalizedPath = normalizePath(path);
   const fileStat = options.size == null || options.mtimeMs == null
     ? await stat(normalizedPath)
@@ -129,10 +131,10 @@ export async function identifyAsset(path: string, options: IdentifyAssetOptions,
   const fingerprint = `${size}:${mtimeMs}`;
 
   let existing = options.assetId ? await getAssetIndexById(options.assetId) : undefined;
-  existing ??= await getAssetIndexByPath(normalizedPath);
+  existing ??= await getAssetIndexByPath(normalizedPath, options.nativePathLookup);
 
   if (!existing) {
-    const candidates = await getAssetIndexesByFingerprint(fingerprint);
+    const candidates = await getAssetIndexesByFingerprint(fingerprint, options.source === 'project');
     const missingCandidates: AssetIndexRecord[] = [];
     for (const candidate of candidates) {
       if (candidate.source === 'project' && options.source !== 'project') continue;

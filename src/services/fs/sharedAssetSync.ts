@@ -9,7 +9,7 @@ import type { SharedAssetConflict, SharedAssetMapping, SharedAssetOutboxEntry, S
   SharedAssetSyncStatus, SharedProjectBinding, SharedSyncBindingIdentity, SharedSyncDraft, SharedSyncMediaKind,
   SharedSyncMemberKind, SharedSyncOperationInput, SharedSyncPayload, SharedSyncPublishResult,
   SharedSyncRemoteAsset, SharedSyncRevision, SharedSyncHead } from '../../types/assetSync';
-import { getAllAssetMeta, getAllProjects, getAssetImageRecords, getAssetIndexById, getAssetMetaById,
+import { getAllAssetMeta, getAllProjects, getAssetImageRecordsForAssets, getAssetIndexById, getAssetMetaById,
   type AssetIndexRecord, type AssetMetaRecord } from '../indexedDbService';
 import { loadSharedAssetSyncState, patchSharedAssetSyncOperation, putSharedAssetSyncPlan,
   type SharedAssetSyncCommitInput, type SharedAssetSyncCommitResult } from '../indexedDb/sharedAssetSyncRepository';
@@ -535,7 +535,6 @@ export async function buildSharedAssetSyncPreview(context: SharedAssetSyncContex
   }
   const files = new Map<string, LocalFile>();
   const tags = new Map((await getAllAssetMeta()).map((record) => [record.assetId, record]));
-  const imageRecords = await getAssetImageRecords(context.signal);
   const projectIds = entry?.dataModel === 'native'
     ? [entry.project.id, ...projectNativeCatalogEntry(entry).map((project) => project.id)]
     : context.projects.filter((project) => project.id === ownerId || project.parentId === ownerId).map((project) => project.id);
@@ -560,7 +559,7 @@ export async function buildSharedAssetSyncPreview(context: SharedAssetSyncContex
       if (!index || index.source !== 'project' || !index.projectId || !projectIds.includes(index.projectId)
         || index.status !== 'online' || pathKey(index.path) !== pathKey(file.path)) throw new Error('项目文件身份已变化，请重新预览');
       files.set(pathKey(file.path), { file, index, tags: tags.get(file.assetId) ?? null, image: null,
-        imageRecordsSnapshot: structuredClone(imageRecords.filter((record) => record.assetId === index.assetId)) });
+        imageRecordsSnapshot: [] });
     }
   }
   const fileById = new Map([...files.values()].map((file) => [file.index.assetId, file]));
@@ -589,11 +588,14 @@ export async function buildSharedAssetSyncPreview(context: SharedAssetSyncContex
     const relativePath = currentFile ? fileDisplayPath(mapping, index) : index.relativePath;
     const name = relativePath?.split('/').at(-1) ?? index.path.split(/[\\/]/).at(-1)!;
     const local: LocalFile = { index, tags: tags.get(index.assetId) ?? null, image: null,
-      imageRecordsSnapshot: structuredClone(imageRecords.filter((record) => record.assetId === index.assetId)), file: {
+      imageRecordsSnapshot: [], file: {
       assetId: index.assetId, name, path: index.path, relativePath,
       category, size: info.size, source: 'project', availability: 'online' } };
     fileById.set(index.assetId, local); files.set(pathKey(index.path), local);
   }
+  const imageRecords = await readLocalImageRecords(fileById.keys(), context.signal);
+  guard(context);
+  for (const local of fileById.values()) local.imageRecordsSnapshot = imageRecords.get(local.index.assetId) ?? [];
   // 旧版将未知提交写成终态冲突；仅恢复其原待办身份，不创建替代版本或推断已清理。
   const unresolvedUnknown = new Set<string>();
   for (const row of stored.conflicts.filter((row) => sameBinding(row, context.binding) && row.reason === 'unknownCommit')) {
@@ -695,7 +697,7 @@ export async function buildSharedAssetSyncPreview(context: SharedAssetSyncContex
           const source = fileById.get(media.localAssetId); return source ? [source] : [];
         }), acknowledgeOnly: previous.phase === 'applied' || previous.errorCode === 'ack_pending', resumed: true };
       try {
-        if (local?.file.category === 'image') local.image = (await readSharedAssetImageMetadata(local.file, local.index.projectId!, context.signal, imageRecords))?.record ?? null;
+        if (local?.file.category === 'image') local.image = (await readSharedAssetImageMetadata(local.file, local.index.projectId!, context.signal, local.imageRecordsSnapshot))?.record ?? null;
         if (previous.direction === 'upload' && !previous.revision) {
           try {
             const recovered = await native(session, (request) => recoverSharedAssetOperation(operationInput(request, previous)));
@@ -719,7 +721,7 @@ export async function buildSharedAssetSyncPreview(context: SharedAssetSyncContex
               && 'code' in error.cause && error.cause.code === 'operation_not_found') || !previous.draft) throw error;
             const sources: Source[] = [];
             const savedImage = local?.file.category === 'image'
-              ? await readSharedAssetImageMetadata(local.file, local.index.projectId!, context.signal, imageRecords) : null;
+              ? await readSharedAssetImageMetadata(local.file, local.index.projectId!, context.signal, local.imageRecordsSnapshot) : null;
             for (const media of previous.draft.media) {
               const binding = mapping.media.find((entry) => entry.sharedMediaId === media.id);
               if (!binding) throw new Error('未找到上次固定版本的媒体身份', { cause: error });
@@ -810,7 +812,7 @@ export async function buildSharedAssetSyncPreview(context: SharedAssetSyncContex
               const info = await lstat(index.path);
               if (!info.isFile || info.isSymlink || info.size !== index.size) throw new Error('资产媒体已变化，请先修复身份');
               found = { index, tags: tags.get(index.assetId) ?? null, image: null,
-                imageRecordsSnapshot: structuredClone(imageRecords.filter((record) => record.assetId === index.assetId)), file: {
+                imageRecordsSnapshot: await getAssetImageRecordsForAssets(new Set([index.assetId]), context.signal), file: {
                 assetId: index.assetId, path: index.path, name: index.path.split(/[\\/]/).at(-1)!,
                 relativePath: index.relativePath, category: getFileCategory(index.path), size: info.size, source: 'project' } };
               fileById.set(index.assetId, found); files.set(pathKey(index.path), found);
@@ -824,7 +826,7 @@ export async function buildSharedAssetSyncPreview(context: SharedAssetSyncContex
         });
       } else {
         const file = local!;
-        const saved = file.file.category === 'image' ? await readSharedAssetImageMetadata(file.file, file.index.projectId!, context.signal, imageRecords) : null;
+        const saved = file.file.category === 'image' ? await readSharedAssetImageMetadata(file.file, file.index.projectId!, context.signal, file.imageRecordsSnapshot) : null;
         file.image = saved?.record ?? null;
         payload = { kind: 'file', name: file.file.name, displayRelativePath: fileDisplayPath(mapping, file.index) ?? file.file.relativePath ?? file.file.name,
           mediaId: allocateMedia(file, file.file.category as SharedSyncMediaKind), tags: [...(file.tags?.tags ?? [])],
@@ -917,24 +919,38 @@ export async function buildSharedAssetSyncPreview(context: SharedAssetSyncContex
   return session;
 }
 
-async function verifyLocal(item: SessionOperation, session: SharedAssetSyncSession, assertCurrent = () => guard(session.context), signal = session.context.signal): Promise<void> {
-  assertCurrent();
-  if (!item.local) return;
-  const { index, file, tags, image } = item.local;
-  const info = await lstat(index.path);
-  assertCurrent();
-  const currentTags = (await getAssetMetaById(index.assetId)) ?? null;
-  assertCurrent();
-  if (!info.isFile || info.isSymlink || info.size !== index.size || (info.mtime?.getTime() ?? 0) !== index.mtimeMs
-    || !configValuesEqual(currentTags, tags)) throw new Error('项目文件或标签已变化，请重新预览');
-  if (file.category === 'image' && image) {
-    const current = await readSharedAssetImageMetadata(file, index.projectId!, signal);
-    assertCurrent();
-    if (!configValuesEqual(current?.record ?? null, image)) throw new Error('图片专属信息已变化，请重新预览');
+async function readLocalImageRecords(ids: Iterable<string>, signal?: AbortSignal) {
+  const assetIds = new Set(ids);
+  const byAsset = new Map<string, AssetImageRecord[]>();
+  for (const record of await getAssetImageRecordsForAssets(assetIds, signal)) {
+    const group = byAsset.get(record.assetId);
+    if (group) group.push(record);
+    else byAsset.set(record.assetId, [record]);
   }
-  const records = (await getAssetImageRecords(signal)).filter((record) => record.assetId === index.assetId);
+  return byAsset;
+}
+
+async function verifyLocalFiles(files: readonly LocalFile[], assertCurrent: () => void, signal: AbortSignal): Promise<void> {
+  for (const { index, file, tags, image, imageRecordsSnapshot } of files) {
+    assertCurrent();
+    const info = await lstat(index.path);
+    assertCurrent();
+    const currentTags = (await getAssetMetaById(index.assetId)) ?? null;
+    assertCurrent();
+    if (!info.isFile || info.isSymlink || info.size !== index.size || (info.mtime?.getTime() ?? 0) !== index.mtimeMs
+      || !configValuesEqual(currentTags, tags)) throw new Error('项目文件或标签已变化，请重新预览');
+    if (file.category === 'image' && image) {
+      const current = await readSharedAssetImageMetadata(file, index.projectId!, signal, imageRecordsSnapshot);
+      assertCurrent();
+      if (!configValuesEqual(current?.record ?? null, image)) throw new Error('图片专属信息已变化，请重新预览');
+    }
+  }
+  // 文件和参考图核对完再读一次当前记录，预览时没有专属信息的文件也要核对。
+  const current = await readLocalImageRecords(files.map(({ index }) => index.assetId), signal);
   assertCurrent();
-  if (!configValuesEqual(records, item.local.imageRecordsSnapshot)) throw new Error('图片专属信息已变化，请重新预览');
+  if (files.some((file) => !configValuesEqual(current.get(file.index.assetId) ?? [], file.imageRecordsSnapshot))) {
+    throw new Error('图片专属信息已变化，请重新预览');
+  }
 }
 function localBaselines(item: SessionOperation): LocalFile[] {
   return [...new Map([...(item.local ? [item.local] : []), ...(item.mediaLocals ?? [])]
@@ -980,7 +996,7 @@ async function acceptPublished(session: SharedAssetSyncSession, item: SessionOpe
     lease.assertCurrent();
     const commitOperation = { ...item.operation, errorCode: 'ack_pending' };
     const baselines = localBaselines(item);
-    for (const local of baselines) await verifyLocal({ ...item, local }, session, lease.assertCurrent, lease.signal);
+    await verifyLocalFiles(baselines, lease.assertCurrent, lease.signal);
     lease.assertCurrent();
     const commitResult = await execution.applyDownload({ expectedLibrary: session.expectedLibrary, commit: { ownerId: next.ownerId,
       operationId: item.operation.operationId, operation: commitOperation, mappings: [next], signal: lease.signal,
@@ -1013,7 +1029,7 @@ async function applyDownloaded(session: SharedAssetSyncSession, item: SessionOpe
   try {
     lease = localApplyLease(session.context, result.applyToken);
     const baselines = localBaselines(item);
-    for (const local of baselines) await verifyLocal({ ...item, local }, session, lease.assertCurrent, lease.signal);
+    await verifyLocalFiles(baselines, lease.assertCurrent, lease.signal);
     const mapping = structuredClone(item.mapping);
     const indexes: AssetIndexRecord[] = []; const mediaById = new Map<string, { assetId: string; relativePath: string; url: string }>();
     for (const media of result.media) {

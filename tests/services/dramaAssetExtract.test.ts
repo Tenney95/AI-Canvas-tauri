@@ -13,7 +13,6 @@ import {
 import { fillTemplate, getSlashCommands } from '../../src/components/nodes/shared/slashCommands';
 import { resolveProjectGenerationPrompt } from '../../src/services/projectSettingsService';
 import {
-  buildDramaAssetImagePrompt,
   buildCharacterLookbookPrompt,
   formatDramaAssetTextBrief,
   listDramaAssetsFlat,
@@ -397,7 +396,7 @@ describe('normalizeDramaAssetLibrary', () => {
   });
 });
 
-describe('buildDramaAssetImagePrompt', () => {
+describe('角色定妆提示词和资产简介', () => {
   const character: DramaCharacter = {
     kind: 'character',
     id: 'c1',
@@ -422,11 +421,6 @@ describe('buildDramaAssetImagePrompt', () => {
     expect(p).toContain('主角');
     expect(p).toContain('深灰卫衣');
     expect(p).not.toMatch(/undefined/);
-  });
-
-  it('routes by asset kind', () => {
-    const p = buildDramaAssetImagePrompt(character);
-    expect(p).toContain('lookbook');
   });
 
   it('formats single-asset brief for @drama without image', () => {

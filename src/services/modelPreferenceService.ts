@@ -21,9 +21,20 @@ function workflowModelRef(workflow: WorkflowDefinition): string {
   return `${provider}/${workflow.id}`;
 }
 
-function parseModelPreference(value: unknown): { model: string; provider: string; workflowId?: string } | null {
+function parseModelPreference(value: unknown, nodeType?: string): { model: string; provider: string; workflowId?: string } | null {
   if (typeof value !== 'string') return null;
   const separator = value.indexOf('/');
+  const legacySeparator = value.indexOf('::');
+  if (legacySeparator >= 0 && (separator < 0 || legacySeparator < separator)) {
+    // 旧配音偏好的格式是「厂商::模型」，模型名本身也可能带斜杠。
+    const [provider, model, extra] = value.split('::', 3);
+    if (nodeType !== 'ai-audio' || !provider || !model) return null;
+    if (!['comfyui', 'runninghubwf', 'workflow-api'].includes(provider)) return { provider, model };
+    if (extra !== undefined) return null;
+    const ref = model.startsWith(`${provider}/`) ? model : `${provider}/${model}`;
+    // 旧 ComfyUI 节点共用这个占位值，单凭它找不回选中的工作流。
+    return ref === 'comfyui/workflow' ? null : parseModelPreference(ref);
+  }
   if (separator <= 0 || separator === value.length - 1) return null;
   const parsed = parseProjectModelRef(value)!;
   return parsed.provider === 'runninghubwf' || parsed.provider === 'workflow-api'
@@ -35,7 +46,7 @@ function readModelPreferences(): Record<string, string> {
     const raw: unknown = JSON.parse(localStorage.getItem(MODEL_PREF_KEY) ?? '{}');
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
     return Object.fromEntries(Object.entries(raw).filter((entry): entry is [string, string] => (
-      parseModelPreference(entry[1]) !== null
+      parseModelPreference(entry[1], entry[0]) !== null
     )));
   } catch {
     return {};
@@ -55,11 +66,12 @@ export function readNodeModelPreference(nodeType: NodeType, workflows?: readonly
   const generationType = getGenerationNodeType(nodeType);
   const preferences = readModelPreferences();
   for (const type of [generationType, nodeType, getModelPreferenceType(nodeType)]) {
-    const preferred = parseModelPreference(preferences[type]);
+    const preferred = parseModelPreference(preferences[type], type);
     if (!preferred) continue;
-    if (preferred.workflowId && workflows && !workflows.some((workflow) => workflow.id === preferred.workflowId
-      && workflow.category === getWorkflowCategory(getModelPreferenceType(nodeType))
-      && workflowModelRef(workflow) === preferences[type])) continue;
+    if (preferred.workflowId && workflows && !workflows.some((workflow) => (
+      workflow.category === getWorkflowCategory(getModelPreferenceType(nodeType))
+      && workflowModelRef(workflow) === `${preferred.provider}/${preferred.workflowId}`
+    ))) continue;
     return preferred;
   }
   return null;

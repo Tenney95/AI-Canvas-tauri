@@ -4,7 +4,7 @@
 import { exists, lstat, mkdir, open as openFile, stat } from '@tauri-apps/plugin-fs';
 import { open } from '@tauri-apps/plugin-dialog';
 import { copyAssetImageReference, copyLocalFileStreamed, type AssetFileEntry, type FileTransferOptions } from '../fileService';
-import { getAssetImageRecords, getAssetIndexById, putAssetImageRecord } from '../indexedDbService';
+import { getAssetImageRecords, getAssetImageRecordsForAssets, getAssetIndexById, putAssetImageRecord } from '../indexedDbService';
 import { sha256BytesHex } from '../mediaDataUrl';
 import { CATEGORY_EXTENSIONS, getAssetUrlFromPath, getBaseDir, isTauriEnv, joinPath, stripVerbatimPrefix } from './core';
 import { identifyAsset } from './assetIndex';
@@ -220,7 +220,8 @@ export async function readSharedAssetImageMetadata(
   };
   if (!indexed || indexed.source !== 'project' || indexed.projectId !== projectId || indexed.status !== 'online'
     || key(indexed.path) !== key(file.path)) throw new Error('项目图片身份已变化，请重新同步');
-  const saved = (records ?? await getAssetImageRecords(signal)).filter((record) => record.assetId === file.assetId);
+  const saved = records ? records.filter((record) => record.assetId === file.assetId)
+    : await getAssetImageRecordsForAssets(new Set([file.assetId]), signal);
   if (!saved.length) return null;
   if (!saved.every(validRecord)) throw new Error('图片专属信息损坏，请先修复');
   const content = await fingerprintAssetImage(file.path, signal);

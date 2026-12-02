@@ -29,7 +29,7 @@ const mocks = vi.hoisted(() => ({
   getProjectConversations: vi.fn(),
   getConversationMessages: vi.fn(),
   getAssetIndexById: vi.fn(),
-  listProjectImportRecoveries: vi.fn(),
+  visitProjectImportRecoveries: vi.fn(),
   openDB: vi.fn(),
   assertLegacyProjectWritesAllowed: vi.fn(),
   listProjectCatalog: vi.fn(),
@@ -77,7 +77,7 @@ vi.mock('../../src/services/indexedDbService', () => ({
   getConversationMessages: mocks.getConversationMessages,
   getAssetIndexById: mocks.getAssetIndexById,
 }));
-vi.mock('../../src/services/indexedDb/projectImportRepository', () => ({ listProjectImportRecoveries: mocks.listProjectImportRecoveries }));
+vi.mock('../../src/services/indexedDb/projectImportRepository', () => ({ visitProjectImportRecoveries: mocks.visitProjectImportRecoveries }));
 vi.mock('../../src/services/indexedDb/schema', () => ({ openDB: mocks.openDB, STORE_METADATA: 'metadata' }));
 vi.mock('../../src/services/indexedDb/legacyProjectWriteGuard', () => ({ assertLegacyProjectWritesAllowed: mocks.assertLegacyProjectWritesAllowed }));
 
@@ -116,7 +116,7 @@ describe('storage health accounting and cleanup', () => {
     mocks.getProjectConversations.mockResolvedValue([]);
     mocks.getConversationMessages.mockResolvedValue({ messages: [], total: 0 });
     mocks.getAssetIndexById.mockReset().mockResolvedValue(null);
-    mocks.listProjectImportRecoveries.mockResolvedValue([]);
+    mocks.visitProjectImportRecoveries.mockResolvedValue(undefined);
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = new IDBFactory().open('storage-health');
       request.onupgradeneeded = () => request.result.createObjectStore('metadata', { keyPath: 'id' });
@@ -656,12 +656,17 @@ describe('storage health accounting and cleanup', () => {
 
   it('keeps recovery media out of orphan and deletable duplicate lists, failing closed on unreadable recovery records', async () => {
     addFiles('/a', { 'current.png': 10, 'recovery.png': 10 });
+    addFiles('/b', { 'recovery.png': 20 });
     mocks.digests.set('/a/current.png', 'a'.repeat(64)); mocks.digests.set('/a/recovery.png', 'a'.repeat(64));
-    mocks.listProjectImportRecoveries.mockResolvedValue([{ records: [], assets: [{ path: 'recovery.png', bytes: 10, sha256: 'a'.repeat(64) }] }]);
-    const report = await scanStorageHealth([project('a')], new Set(['/a/current.png']));
+    mocks.visitProjectImportRecoveries.mockImplementation(async (visit) => {
+      visit({ ownerId: 'a', records: [], assets: [{ path: 'recovery.png', bytes: 10, sha256: 'a'.repeat(64) }] });
+      visit({ ownerId: 'b', records: [{ relativePath: 'recovery.png' }] });
+    });
+    const report = await scanStorageHealth([project('a'), project('b')], new Set(['/a/current.png']));
+    expect(mocks.visitProjectImportRecoveries).toHaveBeenCalledTimes(1);
     expect(report.orphans).toEqual([]);
     expect(report.duplicates.flatMap((group) => group.files).filter((file) => file.canDelete)).toEqual([]);
-    mocks.listProjectImportRecoveries.mockRejectedValue(new Error('unavailable'));
+    mocks.visitProjectImportRecoveries.mockRejectedValue(new Error('unavailable'));
     await expect(scanStorageHealth([project('a')], new Set())).rejects.toThrow('存储引用读取不完整');
   });
 
@@ -697,7 +702,7 @@ describe('storage health accounting and cleanup', () => {
     addFiles('/a/.trash', { 'project.png': 10, 'history.png': 20, 'recovery.png': 30, 'live.png': 40, 'free.png': 50 });
     mocks.getProjectById.mockResolvedValue({ ...project('a'), nodes: [{ data: { filePath: '/a/.trash/project.png' } }] });
     mocks.getHistoryEntriesPage.mockResolvedValue({ records: [{ filePath: '/a/.trash/history.png' }], hasMore: false });
-    mocks.listProjectImportRecoveries.mockResolvedValue([{ records: [], assets: [{ path: '.trash/recovery.png', bytes: 30, sha256: 'a'.repeat(64) }] }]);
+    mocks.visitProjectImportRecoveries.mockImplementation(async (visit) => visit({ ownerId: 'a', records: [], assets: [{ path: '.trash/recovery.png', bytes: 30, sha256: 'a'.repeat(64) }] }));
     const report = await scanStorageHealth([project('a')], new Set(['/a/.trash/live.png']));
     expect(report).toMatchObject({ trashSize: 150, totalSize: 150, reclaimableSize: 50 });
     expect(report.trashes[0]).toMatchObject({ fileCount: 5, trashSize: 150, reclaimableCount: 1, reclaimableSize: 50 });

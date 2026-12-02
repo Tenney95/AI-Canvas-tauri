@@ -19,7 +19,8 @@ import {
 } from './core';
 import { moveToTrash } from './trash';
 import { getRelativeAssetPath, identifyAsset, identifyAssetBatch } from './assetIndex';
-import { AssetScanRelocationChanged, getAllAssetIndexes, getAssetIndexByPath, loadProjectAssetPathLookup, putAssetIndex, putAssetIndexes, type AssetIndexRecord } from '../indexedDbService';
+import { AssetScanRelocationChanged, createScanNativeAssetPathLookup, getAllAssetIndexes, getAssetIndexByPath,
+  loadProjectAssetPathLookup, putAssetIndex, putAssetIndexes, type AssetIndexRecord, type NativeAssetPathLookup } from '../indexedDbService';
 import { GLOBAL_ASSET_MOVE_DOMAIN, globalAssetMoveRevision, mediaFileAllocationKey, pendingAssetMoveTargets, readPendingMediaRelocations, retiredMediaPaths,
   type MediaRelocation } from '../indexedDb/mediaRelocations';
 import { decodeDataUrlBytesAsync } from '../mediaDataUrl';
@@ -186,6 +187,7 @@ export async function scanDirectoryFiles(
     excludedRootDirectories?: readonly string[]; excludedDirectories?: readonly string[];
     source?: 'project' | 'folder' | 'global'; projectId?: string;
   } = {},
+  sharedNativePathLookup?: NativeAssetPathLookup,
 ): Promise<AssetDirectoryScanResult> {
   throwIfScanAborted(opts.signal);
   if (!isTauriEnv()) return { files: [], folders: [], truncated: false, complete: false, failedDirectories: 0, failedFiles: 0 };
@@ -194,6 +196,7 @@ export async function scanDirectoryFiles(
     throwIfScanAborted(opts.signal);
     return { files: [], folders: [], truncated: false, complete: true, failedDirectories: 0, failedFiles: 0 };
   }
+  const nativePathLookup = projectScan ? undefined : sharedNativePathLookup ?? createScanNativeAssetPathLookup(opts.signal);
   const maxFiles = opts.maxFiles ?? 3000;
   const maxDepth = opts.maxDepth ?? 8;
   const maxDirectories = Math.max(1, opts.maxDirectories ?? 3000);
@@ -327,7 +330,7 @@ export async function scanDirectoryFiles(
           const receipt = pendingSources?.get(comparablePath(filePath));
           const awaitingRecycle = receipt && receipt.totalBytes === s.size
             && (!receipt.sourceStamp || receipt.sourceStamp === assetMoveSourceStamp(s))
-            && !await getAssetIndexByPath(filePath);
+            && !await getAssetIndexByPath(filePath, nativePathLookup);
           return { name: e.name, filePath, size: s.size ?? 0, mtimeMs: modifiedAt ?? 0,
             awaitingRecycle,
             createdAt: Number.isFinite(createdAt) ? createdAt : undefined,
@@ -357,7 +360,7 @@ export async function scanDirectoryFiles(
         ? await identifyAssetBatch(indexable.map((entry) => ({ path: entry.filePath, options: {
             rootPath: rootDir, source: opts.source ?? 'folder', projectId: opts.projectId,
             size: entry.size, mtimeMs: entry.mtimeMs,
-          } })), opts.signal, journalVersion).catch(retryMovedFiles)
+          } })), opts.signal, journalVersion, nativePathLookup).catch(retryMovedFiles)
         : undefined;
       if (!projectScan && sourceRevision !== globalAssetMoveRevision) {
         offset -= statBatchSize;
@@ -453,6 +456,7 @@ export async function scanDirectoryFiles(
         // 原素材 ID 已属于目标副本；原件仍可拖到目标目录续办回收，无须给它登记第二个 ID。
         const identity = r.awaitingRecycle ? undefined : retiredIdentity ?? identitiesByPath?.get(r.filePath) ?? await identifyAsset(r.filePath, {
           assetId,
+          ...(nativePathLookup && { nativePathLookup }),
           rootPath: existingIdentity?.rootPath ?? rootDir,
           source: opts.source ?? 'folder',
           projectId: existingIdentity?.projectId ?? opts.projectId,
@@ -539,13 +543,14 @@ export async function listExternalFolderContents(
 ): Promise<{ files: AssetFileEntry[]; folders: AssetFolderEntry[]; truncated: boolean }> {
   throwIfScanAborted(opts.signal);
   if (!isTauriEnv()) return { files: [], folders: [], truncated: false };
+  const nativePathLookup = createScanNativeAssetPathLookup(opts.signal);
   const results = await Promise.all(roots.map(async (root) => {
     const withFolderRoot = (file: AssetFileEntry): AssetFileEntry => ({ ...file, source: 'folder', folderRoot: root });
     const result = await scanDirectoryFiles(root, {
       maxFiles: opts.maxFilesPerFolder, maxDepth: opts.maxDepth, maxDirectories: opts.maxDirectories,
       source: 'folder', signal: opts.signal,
       onFiles: opts.onFiles ? (batch) => opts.onFiles?.(batch.map(withFolderRoot)) : undefined,
-    });
+    }, nativePathLookup);
     return { ...result, files: result.files.map(withFolderRoot) };
   }));
   throwIfScanAborted(opts.signal);
@@ -563,10 +568,11 @@ export async function listExternalFolderFiles(
 ): Promise<AssetFileEntry[]> {
   if (!isTauriEnv() || folders.length === 0) return [];
   const perFolder = opts.maxFilesPerFolder ?? 3000;
+  const nativePathLookup = createScanNativeAssetPathLookup();
   const results = await Promise.all(
     folders.map(async (folder) => {
       if (!(await exists(folder).catch(() => false))) return [];
-      const files = await walkDirectoryFiles(folder, { maxFiles: perFolder, source: 'folder' });
+      const { files } = await scanDirectoryFiles(folder, { maxFiles: perFolder, source: 'folder' }, nativePathLookup);
       return files.map((f) => ({ ...f, source: 'folder' as const, folderRoot: folder }));
     }),
   );

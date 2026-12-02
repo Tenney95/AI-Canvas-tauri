@@ -29,8 +29,6 @@ export interface UISlice {
   pendingApiKeyConnectionId: string | null;
   /** 连接弹窗内要展开的模型参数；仅当前运行期使用，不持久化。 */
   pendingApiKeyModelId: string | null;
-  nodeMenuVisible: boolean;
-  nodeMenuPosition: { x: number; y: number };
   nodePickerOpen: boolean;
   avatarMenuOpen: boolean;
   projectLibraryOpen: boolean;
@@ -87,8 +85,6 @@ export interface UISlice {
   /** 打开 API Key 页的指定连接，可同时展开模型参数；不传连接 id 时打开新建弹窗。 */
   openApiKeySettings: (connectionId?: string, modelId?: string) => void;
   setPendingApiKeyConnectionId: (id: string | null) => void;
-  showNodeMenu: (position: { x: number; y: number }) => void;
-  hideNodeMenu: () => void;
   openNodePicker: () => void;
   toggleNodePicker: () => void;
   closeNodePicker: () => void;
@@ -142,8 +138,6 @@ export const createUISlice: StateCreator<AppState, [], [], UISlice> = (set) => (
   settingsInitialTab: null,
   pendingApiKeyConnectionId: null,
   pendingApiKeyModelId: null,
-  nodeMenuVisible: false,
-  nodeMenuPosition: { x: 0, y: 0 },
   nodePickerOpen: false,
   avatarMenuOpen: false,
   projectLibraryOpen: false,
@@ -195,8 +189,6 @@ export const createUISlice: StateCreator<AppState, [], [], UISlice> = (set) => (
     chatOpen: false,
   }),
   setPendingApiKeyConnectionId: (id) => set({ pendingApiKeyConnectionId: id, pendingApiKeyModelId: null }),
-  showNodeMenu: (position) => set({ nodeMenuVisible: true, nodeMenuPosition: position }),
-  hideNodeMenu: () => set({ nodeMenuVisible: false }),
   openNodePicker: () => set({ nodePickerOpen: true, avatarMenuOpen: false }),
   toggleNodePicker: () => set((s) => ({ nodePickerOpen: !s.nodePickerOpen, avatarMenuOpen: false })),
   closeNodePicker: () => set({ nodePickerOpen: false }),

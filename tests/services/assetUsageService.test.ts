@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GENERAL_ASSISTANT_SCOPE_ID } from '../../src/services/chat/assistantScope';
 import type { AssetUsageTarget } from '../../src/types/assetUsage';
 const io = vi.hoisted(() => ({ projects: vi.fn(), project: vi.fn(), globals: vi.fn(), details: vi.fn(), nativeCapture: vi.fn(), retired: vi.fn(), history: vi.fn(),
-  conversations: vi.fn(), messages: vi.fn(), tasks: vi.fn(),
+  conversations: vi.fn(), messages: vi.fn(), tasks: vi.fn(), recoveries: vi.fn(),
   nativeCatalog: [] as unknown[],
   state: { value: {} as Record<string, unknown> } }));
 vi.mock('@tauri-apps/api/core', async (importOriginal) => ({
@@ -15,6 +15,7 @@ vi.mock('../../src/services/projectModelRouter', () => ({ listProjectCatalog: as
   ...(await io.projects()).map((project: unknown) => ({ dataModel: 'legacy', project })), ...io.nativeCatalog,
 ] }));
 vi.mock('../../src/services/indexedDb/nativeProjectRepository', () => ({ readNativeProjectCapture: io.nativeCapture, listNativeRetiredCanvasIds: io.retired }));
+vi.mock('../../src/services/indexedDb/projectImportRepository', () => ({ visitProjectImportRecoveries: io.recoveries }));
 vi.mock('../../src/services/fileService', () => ({ getBaseDir: async () => '/base', getProjectDataDir: async (id: string) => `/data/${id}`,
   joinPath: (...parts: string[]) => parts.join('/') }));
 vi.mock('../../src/store/useAppStore', () => ({ useAppStore: { getState: () => io.state.value } }));
@@ -32,6 +33,7 @@ beforeEach(() => {
   io.nativeCatalog = []; io.retired.mockResolvedValue([]); io.history.mockResolvedValue({ records: [], hasMore: false });
   io.conversations.mockResolvedValue([]); io.messages.mockResolvedValue({ messages: [], total: 0 });
   io.tasks.mockResolvedValue([]);
+  io.recoveries.mockResolvedValue(undefined);
   io.state.value = { currentProjectId: 'project', projects: [{ id: 'project', name: '项目' }], projectName: '项目', nodes: [],
     dramaAssets: { characters: [], scenes: [], props: [] }, globalCharacters: [], globalScenes: [], globalProps: [], history: [], messages: [], workflows: [], userPresets: [] };
 });
@@ -62,6 +64,19 @@ describe('asset usage identity matching', () => {
     expect(io.conversations).toHaveBeenCalledWith(GENERAL_ASSISTANT_SCOPE_ID, { includeDeleted: true });
     expect(io.tasks).toHaveBeenCalledWith(GENERAL_ASSISTANT_SCOPE_ID);
     expect(report.locations.map(({ key }) => key)).toEqual(['chat:general', 'chat:general-trash', 'task:general-task']);
+  });
+
+  it('目录回收一次读取多个旧作品的恢复点，只报告所属主作品', async () => {
+    const projects = [{ id: 'a', name: '甲' }, { id: 'e', name: '分集', parentId: 'a' }, { id: 'b', name: '乙' }];
+    io.projects.mockResolvedValue(projects);
+    io.project.mockImplementation(async (id: string) => ({ ...projects.find((p) => p.id === id), nodes: [] }));
+    Object.assign(io.state.value, { currentProjectId: null, projects, projectLoadStatus: 'ready', edges: [], groups: [], conversations: [] });
+    io.recoveries.mockImplementation(async (visit) => {
+      for (const ownerId of ['b', 'e', 'missing', 'b']) visit({ ownerId, records: [{ filePath: file.path }] });
+    });
+    const report = await loadAssetDirectoryUsage('D:/media', new Set(), new Set());
+    expect(io.recoveries).toHaveBeenCalledTimes(1);
+    expect(report.locations.map(({ key }) => key)).toEqual(['legacy-content:b']);
   });
 
   it('matches encoded asset tokens and exact local identities without matching names or partial paths', () => {

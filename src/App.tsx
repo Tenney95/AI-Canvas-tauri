@@ -1,5 +1,5 @@
 /**
- * App 根组件 — 装配 Header / Sidebar / Canvas / NodeMenu / SettingsPanel / Titlebar / Toast / AINodeDialog / WorkflowPanel
+ * App 根组件 — 装配 Header / Sidebar / Canvas / SettingsPanel / Titlebar / Toast / AINodeDialog / WorkflowPanel
  * Tauri 环境下启用自定义窗口装饰和透明圆角窗口
  */
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
@@ -12,7 +12,6 @@ import SessionProjectTabs from './components/SessionProjectTabs';
 import SeriesRail from './components/SeriesRail';
 import Sidebar from './components/Sidebar';
 import Canvas from './components/Canvas';
-import NodeMenu from './components/NodeMenu';
 import Toast from './components/Toast';
 import ProjectLibraryModal from './components/ProjectLibraryModal';
 import ProjectTransferNotice from './components/projectImport/ProjectTransferNotice';
@@ -717,7 +716,6 @@ export default function App() {
           ownerId={currentProjectId} />}
         <Titlebar />
         {canvasVisible && <SessionProjectTabs />}
-        {canvasVisible && projectLoadStatus !== 'readonly' && <NodeMenu />}
         <LazyLoadBoundary label="设置面板">
           <Suspense fallback={<LazyLoadFallback label="设置面板" />}>
             {mountSettings && <SettingsPanel />}

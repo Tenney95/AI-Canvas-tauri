@@ -169,6 +169,23 @@ export async function captureNativeAssetSnapshots(aggregate: ProjectModelTransfe
   return snapshots.sort((a, b) => a.assetId.localeCompare(b.assetId));
 }
 
+/** 项目可以保留正文已不再引用的标签和图片记录，只随仍匹配的原文件一起归档。 */
+export async function captureNativeArchiveAssetSnapshots(capture: Pick<ProjectModelTransferCapture, 'aggregate' | 'editorRecords' | 'assetMetadata'>,
+  files: readonly OriginalAssetDescriptor[], globalFiles: readonly NativeGlobalRecoveryFile[] = []): Promise<NativeAssetSnapshot[]> {
+  const snapshots = await captureNativeAssetSnapshots(capture.aggregate, capture.editorRecords ?? [], files, globalFiles);
+  if (!capture.assetMetadata?.length) return snapshots;
+  const capturedIds = new Set(snapshots.map((asset) => asset.assetId));
+  const remaining = capture.assetMetadata.filter((asset) => !capturedIds.has(asset.assetId));
+  if (remaining.length) {
+    const fileKey = (file: OriginalAssetDescriptor) => JSON.stringify([file.rootRef, file.path, file.bytes, file.sha256]);
+    const fileKeys = new Set(files.map(fileKey));
+    for (const asset of remaining) {
+      if (fileKeys.has(fileKey(asset))) snapshots.push(structuredClone(asset));
+    }
+  }
+  return snapshots;
+}
+
 /** 独立重算全局素材的本机副本投影，仅改已建模的素材定位字段。 */
 export function applyNativeGlobalRecoveryFiles(capture: ProjectModelTransferCapture, files: readonly NativeGlobalRecoveryFile[]): ProjectModelTransferCapture {
   if (!files.length) return structuredClone(capture);

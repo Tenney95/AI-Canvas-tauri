@@ -12,7 +12,7 @@ import { materializeExchangeSnapshot, safeExchangePath, exchangeEqual, type Arch
 import { createProjectExchangeRevision, parseProjectExchangeBundle, findProjectExchangeBase, verifyProjectExchangeRevision,
   verifyProjectExchangeHeader } from './projectExchangeFormat';
 import { loadProjectExchangeGraph, loadProjectExchangeState, parseProjectExchangeState } from '../indexedDb/projectExchangeRepository';
-import { beginProjectImportOperation, advanceProjectImportOperation, savePreparedProjectImportOperation, commitProjectImport, readProjectImportOperation, readProjectImportScope, listProjectImportRecoveries,
+import { beginProjectImportOperation, advanceProjectImportOperation, savePreparedProjectImportOperation, commitProjectImport, readProjectImportOperation, readProjectImportScope, getProjectImportRecovery,
   type ProjectImportCommit, type ProjectImportHistoryRow } from '../indexedDb/projectImportRepository';
 import { resolveProjectMerge, type ProjectMergePlan, type ProjectMergeSide } from './projectMergeService';
 import { compareProjectSnapshots, captureProjectSnapshot } from './projectMergeWorkerClient';
@@ -21,6 +21,7 @@ import { sha256BytesHex } from '../mediaDataUrl';
 import { toProjectSummaryRecord } from '../indexedDb/projectSummary';
 import { normalizeStoryGraph } from '../storyGraphService';
 import { selectArchiveImportPaths } from './projectArchiveValidation';
+import { indexArchiveItemsBy } from './projectArchiveAssetMetadata';
 import { normalizeConversationWorkbenchTarget } from '../chat/workbenchConversationScope';
 import { openDB } from '../indexedDb/schema';
 import { assertLegacyProjectWritesAllowed } from '../indexedDb/legacyProjectWriteGuard';
@@ -85,9 +86,13 @@ const sessionReaders = new WeakMap<PreparedProjectImport, Set<Promise<void>>>();
 function remapImportIdentities(current: readonly ProjectExchangeIdentity[], updates: readonly ProjectExchangeIdentity[],
   previousPaths: readonly ProjectExchangeIdentity[] = current): ProjectExchangeIdentity[] {
   const identities = [...new Map([...current, ...updates].map((identity) => [JSON.stringify([identity.kind, identity.scopeId, identity.id]), identity])).values()];
+  const filePathKey = (identity: ProjectExchangeIdentity) => JSON.stringify([identity.scopeId, identity.localId]);
+  const filePaths = new Set(identities.filter((identity) => identity.kind === 'file').map(filePathKey));
   for (const previous of previousPaths) {
-    if (previous.kind !== 'file' || identities.some((identity) => identity.kind === 'file'
-      && identity.scopeId === previous.scopeId && identity.localId === previous.localId)) continue;
+    if (previous.kind !== 'file') continue;
+    const key = filePathKey(previous);
+    if (filePaths.has(key)) continue;
+    filePaths.add(key);
     identities.push({ kind: 'file', scopeId: previous.scopeId, id: crypto.randomUUID(), localId: previous.localId });
   }
   return identities;
@@ -141,9 +146,11 @@ export async function readProjectArchiveContents({ texts, assets }: { texts: Rec
     sourceState = parseProjectExchangeState(JSON.parse(texts['exchange-state.json'] ?? 'null'));
     if (sourceState.ownerId !== owner.id || sourceState.lineageId !== bundle.lineageId || sourceState.headRevisionId !== bundle.headRevisionId
       || sourceState.rootProjectId !== head.snapshot.rootProjectId) throw new Error('项目包来源映射不一致');
+    const mediaById = indexArchiveItemsBy(head.snapshot.media, (item) => item.id);
+    const assetsByPath = indexArchiveItemsBy(assets, (item) => safeExchangePath(item.path));
     for (const file of bundle.files) {
-      const descriptor = head.snapshot.media.find((item) => item.id === file.mediaId)!;
-      const actual = assets.find((item) => safeExchangePath(item.path) === file.archivePath.slice(7));
+      const descriptor = mediaById.get(file.mediaId)!;
+      const actual = assetsByPath.get(file.archivePath.slice(7));
       if (!actual || actual.bytes !== descriptor.bytes || actual.sha256 !== descriptor.sha256) throw new Error('项目包素材校验失败，未修改本机项目');
     }
     const captured = await captureProjectSnapshot([owner, ...episodes.map((item) => item.project)], assets, sourceState, head.snapshot);
@@ -199,10 +206,11 @@ export async function prepareExchangeExportMaterial(records: ProjectSaveData[], 
   const state: ProjectExchangeState = { ownerId, lineageId: captured.snapshot.lineageId, rootProjectId: captured.snapshot.rootProjectId,
     headRevisionId: head.revisionId, stateVersion: (previous?.stateVersion ?? 0) + 1, identities: captured.identities };
   const revisions = [...graph.revisions.filter((revision) => revision.revisionId !== head.revisionId), head];
+  const filesByMediaId = indexArchiveItemsBy(head.snapshot.entities.filter((entity) => entity.kind === 'file'), (entity) => entity.data.mediaId as string);
   const bundle = await parseProjectExchangeBundle({ format: 'ai-canvas-project-exchange', version: 1, packageId: crypto.randomUUID(),
     lineageId: state.lineageId, headRevisionId: head.revisionId, revisions, ancestors: graph.ancestors,
     files: head.snapshot.media.map((descriptor) => {
-      const entity = head.snapshot.entities.find((item) => item.kind === 'file' && item.data.mediaId === descriptor.id)!;
+      const entity = filesByMediaId.get(descriptor.id)!;
       return { mediaId: descriptor.id, archivePath: `assets/${captured.files.get(entity.id)!}` };
     }) });
   // 准备材料不推进已发布状态；原生发布回执核实后才登记 checkpoint。
@@ -241,8 +249,9 @@ export async function previewProjectImport(session: PreparedProjectImport, targe
     const headers = new Map([...graph.ancestors, ...session.bundle.ancestors].filter((item) => !full.has(item.revisionId)).map((item) => [item.revisionId, item]));
     const match = await findProjectExchangeBase(expectedState.headRevisionId, incomingHead.revisionId, [...full.values()], [...headers.values()]);
     baseStatus = match.status; if (match.status === 'found') base = match.revision.snapshot;
+    const bundleFiles = indexArchiveItemsBy(session.bundle.files, (file) => file.mediaId);
     incoming = { snapshot: incomingHead.snapshot, identities: [], files: new Map(incomingHead.snapshot.entities.filter((item) => item.kind === 'file')
-      .map((item) => [item.id, session.bundle!.files.find((file) => file.mediaId === item.data.mediaId)!.archivePath.slice(7)])) };
+      .map((item) => [item.id, bundleFiles.get(item.data.mediaId as string)!.archivePath.slice(7)])) };
     const oldHead = full.get(expectedState.headRevisionId);
     localHead = await createProjectExchangeRevision(local.snapshot, [expectedState.headRevisionId]);
     if (oldHead?.contentDigest === localHead.contentDigest) localHead = oldHead;
@@ -373,8 +382,9 @@ async function freezeRecovery(capture: ExchangeCapture, records: ProjectSaveData
   const previous = preview && recoveryCopyIds.get(preview);
   const operationId = previous ?? crypto.randomUUID(), paths = new Map<string, string>();
   if (preview) recoveryCopyIds.set(preview, operationId);
+  const mediaById = indexArchiveItemsBy(capture.snapshot.media, (item) => item.id);
   const assets = capture.snapshot.entities.filter((item) => item.kind === 'file').map((entity) => {
-    const descriptor = capture.snapshot.media.find((item) => item.id === entity.data.mediaId)!;
+    const descriptor = mediaById.get(entity.data.mediaId as string)!;
     const path = capture.files.get(entity.id)!;
     const destinationPath = `${entity.id}/${safeExchangePath(String(entity.data.name ?? path.split('/').pop()))}`;
     paths.set(entity.id, `imports/${operationId}/${destinationPath}`);
@@ -452,11 +462,16 @@ async function applyPreparedProjectImport(session: PreparedProjectImport, previe
   const targetDir = await files.ensureProjectDataDir(ownerId); if (!targetDir) throw new Error('无法准备目标素材目录');
   if (preview) await assertLegacyProjectArchiveRoots(preview.expectedRecords, targetDir);
   const paths = new Map<string, string>(), incomingAssets: Array<ArchiveAssetDigest & { destinationPath: string }> = [];
-  for (const entity of snapshot.entities.filter((item) => item.kind === 'file')) {
-    const localEntity = preview?.local.snapshot.entities.find((item) => item.kind === 'file' && item.id === entity.id);
+  const fileEntities = snapshot.entities.filter((item) => item.kind === 'file');
+  const localFiles = indexArchiveItemsBy(preview?.local.snapshot.entities.filter((item) => item.kind === 'file') ?? [], (item) => item.id);
+  const bundleFiles = indexArchiveItemsBy(session.bundle?.files ?? [], (file) => file.mediaId);
+  const assetsByPath = indexArchiveItemsBy(session.assets, (asset) => asset.path);
+  for (const entity of fileEntities) {
+    const localEntity = localFiles.get(entity.id);
     if (localEntity && exchangeEqual(localEntity.data, entity.data)) { paths.set(entity.id, preview!.local.files.get(entity.id)!); continue; }
-    const archivePath = session.bundle?.files.find((file) => file.mediaId === entity.data.mediaId)?.archivePath.slice(7) ?? preview?.incoming.files.get(entity.id);
-    const digest = session.assets.find((asset) => asset.path === archivePath); if (!archivePath || !digest) throw new Error('对方素材不完整，不能应用更新');
+    const archivePath = bundleFiles.get(entity.data.mediaId as string)?.archivePath.slice(7) ?? preview?.incoming.files.get(entity.id);
+    const digest = archivePath && assetsByPath.get(archivePath);
+    if (!archivePath || !digest) throw new Error('对方素材不完整，不能应用更新');
     const destinationPath = `${entity.id}/${safeExchangePath(typeof entity.data.name === 'string' ? entity.data.name : archivePath.split('/').pop()!)}`;
     incomingAssets.push({ ...digest, destinationPath }); paths.set(entity.id, `imports/${operationId}/${destinationPath}`);
   }
@@ -500,8 +515,9 @@ async function applyPreparedProjectImport(session: PreparedProjectImport, previe
     expectedState: preview?.expectedState ?? null, state, revisions: [...revisions.values()], ancestors: [...headers.values()], history, label: '导入更新前',
     assertCurrent: () => { options.signal?.throwIfAborted(); assertCurrent?.(); }, signal: options.signal,
     recoveryRecords: recovery?.records, recoveryIdentities: recovery?.identities, recoveryAssets: recovery?.assets };
-  const required = snapshot.entities.filter((item) => item.kind === 'file').map((entity) => {
-    const media = snapshot.media.find((item) => item.id === entity.data.mediaId)!;
+  const mediaById = indexArchiveItemsBy(snapshot.media, (item) => item.id);
+  const required = fileEntities.map((entity) => {
+    const media = mediaById.get(entity.data.mediaId as string)!;
     return { path: safeExchangePath(paths.get(entity.id)!), bytes: media.bytes, sha256: media.sha256 };
   });
   const counts = { assetCount: paths.size, conversationCount: history.filter((row) => row.store === 'chatConversations').length,
@@ -534,7 +550,7 @@ async function applyPreparedProjectImport(session: PreparedProjectImport, previe
 /** 恢复也是一次新的本机修订；不倒退写入代际，也不撤销已经处理的远端父链。 */
 export async function restoreProjectImportRecovery(ownerId: string, recoveryId: string, assertCurrent?: () => void): Promise<void> {
   await assertLegacyProjectWritesAllowed(await openDB());
-  const recovery = (await listProjectImportRecoveries(ownerId)).find((item) => item.id === recoveryId);
+  const recovery = await getProjectImportRecovery(ownerId, recoveryId);
   if (!recovery) throw new Error('恢复点不存在');
   const expectedRecords = await readProjectImportScope(ownerId), expectedState = await loadProjectExchangeState(ownerId);
   files.registerProjectFolders(expectedRecords);

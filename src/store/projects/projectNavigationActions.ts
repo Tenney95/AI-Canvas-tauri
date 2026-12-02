@@ -660,7 +660,7 @@ export function createProjectNavigationActions(
           nodes: [], edges: [], groups: [],
           history: [], historyIndex: -1, selectedNodeIds: [],
           activeNodeId: null, dialogPosition: null, pendingPresetAction: null,
-          nodeMenuVisible: false, nodePickerOpen: false, projectLibraryOpen: false,
+          nodePickerOpen: false, projectLibraryOpen: false,
           assetsPanelOpen: false, characterLibraryOpen: false, characterActionLibraryOpen: false,
           historyPanelOpen: false, dramaAssetsPanelOpen: false, workflowPanelOpen: false,
           chatOpen: false, activeConversationId: null, chatComposerLiveDraft: '', reversePromptRequest: null,

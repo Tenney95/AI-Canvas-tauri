@@ -50,7 +50,12 @@ function createPromptImageRegistry() {
   };
   const addImage = (key: string, entry: PromptImageEntry): number =>
     imageKeyToIndex.get(key) ?? appendImage(key, entry);
-  return { imageEntries, imageKeyToIndex, appendImage, addImage };
+  const addStoryboardCell = (id: string, url: string): number => {
+    const index = addImage(`sbcell-url:${url}`, { url, sourceNodeId: id });
+    imageKeyToIndex.set(`sbcell:${id}`, index);
+    return index;
+  };
+  return { imageEntries, imageKeyToIndex, appendImage, addImage, addStoryboardCell };
 }
 
 function promptImageFields(data?: BaseNodeData) {
@@ -233,7 +238,7 @@ export async function resolvePromptToChatContent(rawPrompt: string, options?: { 
   signal?.throwIfAborted();
   // groups: 1=@asset  2,3=@drama  4,5=@node
   const chipRegex = /@asset\{([^}]+)\}|@drama\{([^:]+):([^}]+)\}|@\{([^:]+):([^}]+)\}|@image\{(chat-ref-[a-f0-9-]{36}\.(?:png|jpg|webp))\|([^}\r\n]*)\}/g;
-  const { imageEntries, imageKeyToIndex, appendImage, addImage } = createPromptImageRegistry();
+  const { imageEntries, imageKeyToIndex, appendImage, addImage, addStoryboardCell } = createPromptImageRegistry();
   const parts: string[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -334,11 +339,13 @@ export async function resolvePromptToChatContent(rawPrompt: string, options?: { 
 
     // 宫格分镜单元格引用：裁切对应格图片
     if (cellIdx !== null && node && (node.data.type as string) === 'ai-storyboard') {
-      const sbImage = await resolveStoryboardCellImage(node.data as BaseNodeData, cellIdx);
-      if (sbImage) {
-        const idx = appendImage(`sbcell:${rawNodeId}`, { url: sbImage });
-        parts.push(`图片${idx}`);
+      let idx = imageKeyToIndex.get(`sbcell:${rawNodeId}`);
+      if (idx === undefined) {
+        const url = await resolveStoryboardCellImage(node.data as BaseNodeData, cellIdx);
+        signal?.throwIfAborted();
+        if (url) idx = addStoryboardCell(rawNodeId, url);
       }
+      if (idx !== undefined) parts.push(`图片${idx}`);
       lastIndex = chipRegex.lastIndex;
       continue;
     }
@@ -526,7 +533,7 @@ async function resolvePromptReferences(
   assertNoComfyRefmodMentions(rawPrompt);
   const globalAssets = await loadGlobalDramaAssetsForPrompt(rawPrompt, store);
   signal?.throwIfAborted();
-  const { imageEntries, imageKeyToIndex, appendImage, addImage } = createPromptImageRegistry();
+  const { imageEntries, imageKeyToIndex, appendImage, addImage, addStoryboardCell } = createPromptImageRegistry();
   const mediaReferences: MediaReference[] = [];
   // groups: 1=@asset  2,3=@drama  4,5=@node
   const chipRegex = /@asset\{([^}]+)\}|@drama\{([^:]+):([^}]+)\}|@\{([^:]+):([^}]+)\}|@image\{(chat-ref-[a-f0-9-]{36}\.(?:png|jpg|webp))\|([^}\r\n]*)\}/g;
@@ -559,7 +566,7 @@ async function resolvePromptReferences(
   const sbCellImageMap = new Map<string, string>();
   for (const m of rawPrompt.matchAll(/@\{([^:]+):([^}]+)\}/g)) {
     const rawNodeId = m[1];
-    if (rawNodeId.includes('/cell/')) {
+    if (rawNodeId.includes('/cell/') && !sbCellImageMap.has(rawNodeId)) {
       const { nodeId, cellIdx } = parseStoryboardCellId(rawNodeId);
       if (cellIdx !== null) {
         const sbNode = nodes.find((n) => n.id === nodeId);
@@ -601,10 +608,10 @@ async function resolvePromptReferences(
 
   // 仅把解析器生成的媒体位置编码为临时占位符，不重写用户正文中的「图片N」。
   const tokenPrefix = preserveBindings ? `\uE000${crypto.randomUUID()}:` : '';
-  const tokens: Array<{ kind: MediaReference['kind']; index: number; character?: PromptCharacterBinding }> = [];
-  const mediaLabel = (kind: MediaReference['kind'], index: number, character?: PromptCharacterBinding): string => {
+  const tokens: Array<{ kind: MediaReference['kind']; index: number; character?: PromptCharacterBinding; cellId?: string }> = [];
+  const mediaLabel = (kind: MediaReference['kind'], index: number, character?: PromptCharacterBinding, cellId?: string): string => {
     if (!preserveBindings) return `${kind === 'image' ? '图片' : kind === 'video' ? '视频' : '音频'}${index}`;
-    tokens.push({ kind, index, character });
+    tokens.push({ kind, index, character, cellId });
     return `${tokenPrefix}${tokens.length - 1}\uE001`;
   };
 
@@ -694,8 +701,8 @@ async function resolvePromptReferences(
       const sbUrl = sbCellImageMap.get(rawNodeId);
       if (sbUrl) {
         const key = `sbcell:${rawNodeId}`;
-        const idx = imageKeyToIndex.get(key) ?? appendImage(key, { url: sbUrl, sourceNodeId: rawNodeId });
-        return mediaLabel('image', idx);
+        const idx = imageKeyToIndex.get(key) ?? addStoryboardCell(rawNodeId, sbUrl);
+        return mediaLabel('image', idx, undefined, rawNodeId);
       }
       return '';
     }
@@ -816,7 +823,9 @@ async function resolvePromptReferences(
       const binding = tokens[Number(rawIndex)];
       const reference = binding && byKind[binding.kind][binding.index - 1];
       if (!reference) throw new Error('媒体引用解析失败，请重新选择素材');
-      segments.push({ reference, character: binding.character });
+      // 共用覆盖图的格子只发一张图，每个引用仍保留用户点选的那个格子。
+      segments.push({ reference: binding.cellId ? { ...reference, sourceNodeId: binding.cellId } : reference,
+        character: binding.character });
       position = offset + token.length;
       return `${binding.kind === 'image' ? '图片' : binding.kind === 'video' ? '视频' : '音频'}${binding.index}`;
     });

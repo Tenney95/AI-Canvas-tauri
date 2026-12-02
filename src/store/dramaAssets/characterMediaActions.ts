@@ -11,6 +11,7 @@ import {
   completeCanvasDerivation,
 } from '../../services/canvasDerivationGuard';
 import { saveGlobalCharacterCard } from '../../services/characterLibraryService';
+import { getPreferredNodeModel } from '../../services/modelPreferenceService';
 import {
   findScopedCharacter,
   isEligibleCharacterReferenceNode,
@@ -437,7 +438,7 @@ export function createCharacterMediaActions(
       const position = voiceNode
         ? { x: voiceNode.position.x + 340, y: voiceNode.position.y }
         : pickSpawnPosition(state.nodes as Node<BaseNodeData>[]);
-      const newNode: Node<BaseNodeData> = {
+      state.addNode({
         id: nodeId,
         type: 'ai-audio',
         position,
@@ -448,28 +449,11 @@ export function createCharacterMediaActions(
           status: 'idle',
           prompt: clip?.transcript ?? '',
           audioPurpose: 'speech',
+          ...getPreferredNodeModel('ai-audio', state),
           nodeWidth: 260,
           nodeHeight: 160,
         },
-      };
-
-      // 回填本地偏好模型（与侧栏添加音频节点一致）
-      try {
-        const raw = localStorage.getItem('canvas-model-prefs');
-        if (raw) {
-          const prefs: Record<string, string> = JSON.parse(raw);
-          const modelValue = prefs['ai-audio'];
-          if (modelValue && modelValue.includes('::')) {
-            const [provider, model] = modelValue.split('::');
-            if (provider && model) {
-              newNode.data.provider = provider;
-              newNode.data.model = model;
-            }
-          }
-        }
-      } catch { /* ignore */ }
-
-      state.addNode(newNode);
+      });
       // 连线即引用：生成音频时这条线上的声音会作为音色参考
       // 句柄留空时 React Flow 会挑到两端各自的第一个（左）句柄，画出「左连左」的错线
       state.onConnect({

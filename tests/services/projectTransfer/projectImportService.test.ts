@@ -11,7 +11,7 @@ import { createProjectExchangeRevision } from '../../../src/services/projectTran
 import { buildProjectMergePlan } from '../../../src/services/projectTransfer/projectMergeService';
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn(), read: vi.fn(), state: vi.fn(), graph: vi.fn(), commit: vi.fn(),
-  delete: vi.fn(), advance: vi.fn(), readOperation: vi.fn(), recoveries: vi.fn(), prepare: vi.fn(), rootDirectory: vi.fn(), exists: vi.fn() }));
+  delete: vi.fn(), advance: vi.fn(), readOperation: vi.fn(), recovery: vi.fn(), prepare: vi.fn(), rootDirectory: vi.fn(), exists: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke, convertFileSrc: (value: string) => value }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: mocks.open }));
 vi.mock('@tauri-apps/plugin-fs', () => ({ exists: mocks.exists }));
@@ -28,7 +28,7 @@ vi.mock('../../../src/services/indexedDb/projectExchangeRepository', async (impo
 vi.mock('../../../src/services/indexedDb/projectImportRepository', () => ({
   readProjectImportScope: mocks.read, beginProjectImportOperation: vi.fn(async () => undefined),
   advanceProjectImportOperation: mocks.advance, commitProjectImport: mocks.commit,
-  readProjectImportOperation: mocks.readOperation, listProjectImportRecoveries: mocks.recoveries,
+  readProjectImportOperation: mocks.readOperation, getProjectImportRecovery: mocks.recovery,
   savePreparedProjectImportOperation: mocks.prepare,
 }));
 vi.mock('../../../src/services/projectTransfer/projectMergeWorkerClient', () => ({
@@ -91,7 +91,7 @@ beforeEach(() => {
   mocks.state.mockResolvedValue(null); mocks.graph.mockResolvedValue({ revisions: [], ancestors: [] });
   mocks.commit.mockResolvedValue(undefined); mocks.delete.mockResolvedValue(undefined);
   mocks.advance.mockResolvedValue(undefined); mocks.readOperation.mockResolvedValue({ phase: 'media_ready' });
-  mocks.recoveries.mockResolvedValue([]);
+  mocks.recovery.mockResolvedValue(null);
   mocks.prepare.mockResolvedValue(undefined);
   mocks.rootDirectory.mockResolvedValue('/projects/recipient'); mocks.exists.mockResolvedValue(false);
 });
@@ -227,7 +227,7 @@ describe('项目导入历史追加编排', () => {
   it('恢复事务完成后的交接失败也返回同一结构化已提交边界', async () => {
     const owner = project('recipient');
     mocks.read.mockResolvedValue([owner]);
-    mocks.recoveries.mockResolvedValue([{ id: 'recovery', records: [owner], identities: [], assets: [], state: null }]);
+    mocks.recovery.mockResolvedValue({ id: 'project-import-recovery:recovery', records: [owner], identities: [], assets: [], state: null });
     mocks.invoke.mockImplementation(async (command: string) => {
       if (command === 'inspect_project_archive_assets') return [];
       if (command === 'publish_project_import_assets') return undefined;
@@ -236,7 +236,7 @@ describe('项目导入历史追加编排', () => {
     mocks.advance.mockImplementation(async (_operationId: string, phase: string) => {
       if (phase === 'finalized') throw new Error('完成回执未保存');
     });
-    await expect(restoreProjectImportRecovery(owner.id, 'recovery')).rejects.toMatchObject({
+    await expect(restoreProjectImportRecovery(owner.id, 'project-import-recovery:recovery')).rejects.toMatchObject({
       name: 'ProjectImportCommittedError', outcome: 'committed', ownerId: owner.id, operationId: expect.any(String),
     });
     expect(mocks.commit).toHaveBeenCalledOnce();

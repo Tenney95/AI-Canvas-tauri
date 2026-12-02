@@ -30,7 +30,8 @@ vi.mock('../../src/services/indexedDbService', () => ({
   loadPresetFoldersFromDb: vi.fn().mockResolvedValue([]),
   deletePresetFolderFromDb: vi.fn().mockResolvedValue(undefined),
   getAssetImageRecords: async () => driver.records,
-  getAssetIndexById: async (id: string) => driver.indexes.has(id) ? { path: driver.indexes.get(id) } : null,
+  getAssetImageRecordsForAssets: vi.fn(async (ids: ReadonlySet<string>) => driver.records.filter((item) => ids.has(item.assetId))),
+  getAssetIndexById: async (id: string) => driver.indexes.has(id) ? { path: driver.indexes.get(id), source: 'project', projectId: 'project', status: 'online' } : null,
   putAssetImageRecord: driver.put,
   getAssetCleanupTime: vi.fn(async () => undefined),
   findImageHistoryByReferences: async () => ({ prompt: '原始生成提示词', params: { imageSize: '2K' } }),
@@ -43,7 +44,7 @@ vi.mock('../../src/services/fs/core', () => ({ isTauriEnv: () => true, getBaseDi
 }));
 vi.mock('../../src/services/fs/assetIndex', () => ({ identifyAsset: async () => ({ assetId: 'asset' }) }));
 
-import { findSavedAssetImage, fingerprintAssetImage, resolveAssetImageReferences, saveAssetImageMetadata } from '../../src/services/fs/assetImageMetadata';
+import { findSavedAssetImage, fingerprintAssetImage, resolveAssetImageReferences, saveAssetImageMetadata, readSharedAssetImageMetadata } from '../../src/services/fs/assetImageMetadata';
 import { loadAssetImageDetails } from '../../src/services/assetImageDetails';
 
 const image = { name: 'hero.png', path: '/original.png', category: 'image' as const, size: 4, assetId: 'asset' };
@@ -72,6 +73,17 @@ beforeEach(() => {
 });
 
 describe('content-bound asset image information', () => {
+  it('共享读图按当前归属取已改绑记录，同内容的其他素材留在自己的项目', async () => {
+    const digest = (await fingerprintAssetImage(image.path)).digest;
+    const saved = { ...record(image.assetId, digest), id: 'asset-image:original-owner' };
+    driver.records = [record('other-owner', digest), saved];
+    driver.indexes.set(image.assetId, image.path);
+    const result = await readSharedAssetImageMetadata({ ...image, source: 'project' }, 'project');
+    expect(result?.record).toEqual(saved);
+    const { getAssetImageRecordsForAssets } = await import('../../src/services/indexedDbService');
+    expect(getAssetImageRecordsForAssets).toHaveBeenCalledWith(new Set([image.assetId]), undefined);
+  });
+
   it.each([256 * 1024, 2 * 256 * 1024 + 17])('preserves the legacy digest for %s bytes with whole and short reads', async (length) => {
     const bytes = Uint8Array.from({ length }, (_, index) => index % 251);
     driver.files.set(image.path, bytes);

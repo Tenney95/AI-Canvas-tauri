@@ -11,7 +11,7 @@ import { configValuesEqual } from './configPatch';
 import { listProjectCatalog } from './projectModelRouter';
 import { GENERAL_ASSISTANT_SCOPE_ID } from './chat/assistantScope';
 import { readNativeProjectCapture, listNativeRetiredCanvasIds, type NativeProjectAggregate } from './indexedDb/nativeProjectRepository';
-import { listProjectImportRecoveries } from './indexedDb/projectImportRepository';
+import { visitProjectImportRecoveries } from './indexedDb/projectImportRepository';
 import { matchesNativeProjectCatalogBinding, projectNativeCatalogEntry, type NativeProjectViewItem } from '../store/nativeProjectView';
 import {
   getProjectById, getAllGlobalCharacters, getAllGlobalDramaAssets,
@@ -274,6 +274,7 @@ export async function loadAssetUsage(target: AssetUsageProbe | readonly AssetUsa
     nativeRoots.set(ownerId, roots);
   }
   const rootsByProject = new Map<string, string | undefined>();
+  const recoveryChecks = new Map<string, (value: unknown) => void>();
   for (const project of projects.values()) {
     check(signal);
     const stored = storedProjects.get(project.id)!;
@@ -291,11 +292,15 @@ export async function loadAssetUsage(target: AssetUsageProbe | readonly AssetUsa
     const context = { root: root ?? undefined, roots, ownerId, projectKinds: kinds(library), globalKinds, globalAssets, projectAssets: assetMap(library),
       nodes: new Map((stored.nodes as unknown[]).map((node) => [String(record(node).id), node] as const)), nodeIds: new Set<string>() };
     if (directories.length && !binding) {
-      const recoveries = !project.parentId ? await listProjectImportRecoveries(project.id) : [];
-      check(signal);
-      if (matchesAssetUsage([storedLegacyProjects.get(project.id), recoveries], target, context)) {
-        add({ key: `legacy-content:${project.id}`, kind: 'creative', projectId: project.id, projectName: project.name, name: t('项目资料') });
-      }
+      const storedContext = { ...context };
+      const key = `legacy-content:${project.id}`;
+      const checkContent = (value: unknown) => {
+        if (!locations.has(key) && matchesAssetUsage(value, target, storedContext)) {
+          add({ key, kind: 'creative', projectId: project.id, projectName: project.name, name: t('项目资料') });
+        }
+      };
+      checkContent(storedLegacyProjects.get(project.id));
+      if (!project.parentId) recoveryChecks.set(project.id, checkContent);
     }
     const outputIds = (nodes: unknown[]) => new Set(nodes.filter((item) => {
       const node = record(item); const data = record(node.data); const type = String(node.type ?? data.type ?? '');
@@ -350,6 +355,9 @@ export async function loadAssetUsage(target: AssetUsageProbe | readonly AssetUsa
     for (const editor of await listVideoEditorProjectsByProject(project.id)) if (matchesAssetUsage(editor, target, context)) add({ key: `video-editor:${editor.id}`, kind: 'video-editor',
       projectId: project.id, projectName: project.name, nodeId: editor.nodeId, name: t('剪辑工程') });
   }
+  if (recoveryChecks.size) await visitProjectImportRecoveries((recovery) => {
+    recoveryChecks.get(recovery.ownerId)?.(recovery);
+  }, signal);
   // 已删除画布的业务正文已移除，但历史、会话和任务仍可能引用素材。
   for (const [ownerId, capture] of nativeCaptures) {
     const view = nativeViews.find((item) => item.nativeView.projectId === ownerId)!;

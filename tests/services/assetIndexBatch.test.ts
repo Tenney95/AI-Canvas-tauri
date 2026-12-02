@@ -143,6 +143,55 @@ describe('asset index batch persistence', () => {
     expect(readNative).toHaveBeenCalledOnce();
   });
 
+  it.each(['folder', 'global'] as const)('%s 目录扫描只读一次原生素材表，下一次扫描重新取数', async (source) => {
+    const native = await import('../../src/services/indexedDb/nativeAssetRepository');
+    const core = await import('../../src/services/fs/core');
+    const plugin = await import('@tauri-apps/plugin-fs');
+    const { listExternalFolderContents, listGlobalFolderContents } = await import('../../src/services/fs/assetLibrary');
+    const entries = Array.from({ length: 25 }, (_, i) => ({
+      name: `file-${i}.png`, isFile: true, isDirectory: false, isSymlink: false,
+    }));
+    vi.spyOn(core, 'isTauriEnv').mockReturnValue(true);
+    vi.spyOn(core, 'getBaseDir').mockResolvedValue('/other-root');
+    vi.spyOn(core, 'getConvertFileSrc').mockReturnValue(null);
+    vi.spyOn(plugin, 'readDir').mockResolvedValue(entries);
+    fs.stat.mockResolvedValue({ size: 10, mtime: null });
+    const readNative = vi.spyOn(native, 'readNativeAssets').mockResolvedValue([]);
+    const scan = () => source === 'folder' ? listExternalFolderContents(['/assets', '/other-assets']) : listGlobalFolderContents();
+    const first = await scan();
+    expect(first.truncated).toBe(false);
+    expect(first.files).toHaveLength(entries.length * (source === 'folder' ? 2 : 1));
+    expect(first.files.slice(0, entries.length).map((file) => file.name)).toEqual(entries.map((entry) => entry.name));
+    expect(readNative).toHaveBeenCalledTimes(1);
+    const next = await scan();
+    expect(next.files.map((file) => file.assetId)).toEqual(first.files.map((file) => file.assetId));
+    expect(readNative).toHaveBeenCalledTimes(2);
+  });
+
+  it('同一轮扫描按真实路径判定恢复副本，旧库命中和下一轮原生快照分别更新', async () => {
+    const db = await import('../../src/services/indexedDbService');
+    const native = await import('../../src/services/indexedDb/nativeAssetRepository');
+    const relativePath = 'media/Hero.png';
+    const row = { assetId: 'recovered', projectId: 'p', ownerId: 'p', rootRef: 'root', primary: true,
+      relativePath, bytes: 1, createdAt: 1, sha256: 'a'.repeat(64) };
+    const root = 'D:/library';
+    const path = `${root}/${relativePath}`;
+    const read = vi.spyOn(native, 'readNativeAssets').mockResolvedValue([row, { ...row, relativePath: 'other/Hero.png' }]);
+    const resolve = vi.spyOn(native, 'resolveNativeAssetIndex').mockImplementation(async (input) => ({
+      ...record(input.assetId), rootPath: root, relativePath: input.relativePath, path: `${root}/${input.relativePath}`, source: 'project',
+    }));
+    const lookup = db.createScanNativeAssetPathLookup();
+    expect(await db.getAssetIndexByPath('d:/LIBRARY/media/hero.png', lookup)).toMatchObject({ assetId: row.assetId });
+    expect(resolve.mock.calls.map(([input]) => input.relativePath)).toEqual([relativePath]);
+    expect(await db.getAssetIndexByPath('/assets/new.png', lookup)).toBeUndefined();
+    await db.putAssetIndex(record('new'));
+    expect(await db.getAssetIndexByPath('/assets/new.png', lookup)).toMatchObject({ assetId: 'new' });
+    expect(read).toHaveBeenCalledTimes(1);
+    read.mockResolvedValue([row, { ...row, assetId: 'another' }]);
+    await expect(db.getAssetIndexByPath(path, db.createScanNativeAssetPathLookup())).rejects.toThrow('多个恢复素材身份');
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it('reads the relocation journal once after every tombstone check and does not cache across batches', async () => {
     const db = await import('../../src/services/indexedDbService');
     await seed('metadata', [{ id: 'media-relocations', moves: [] }]);

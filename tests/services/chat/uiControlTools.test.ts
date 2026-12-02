@@ -116,6 +116,7 @@ describe('MCP UI control tools', () => {
     expect(read.modelContent).not.toContain('private-connection');
     expect(JSON.parse(read.modelContent)).toMatchObject({
       panels: { settings: true },
+      menus: { nodeMenu: false },
       settingsTab: 'mcp',
       minimapVisible: false,
     });

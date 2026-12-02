@@ -255,6 +255,24 @@ it('空项目经真实导出与事务导入后仍可保存重开、再次导出'
   const result = await roundTrip(context, [owner]); expect(result.returned.files).toHaveLength(0);
 });
 
+it('v3 收件按完整路径匹配实测大小和摘要，拒绝有歧义的归档文件', async () => {
+  const context = await runtime(), owner = project();
+  await seed(context, [owner], [{ path: 'a/draft.md', text: 'first' }, { path: 'b/draft.md', text: 'other' }]);
+  const exported = (await context.transfer.exportProjectArchive(owner.id))!;
+  const archive = storedArchive(exported.filePath);
+  const texts = Object.fromEntries(archive.entries.map((entry) => [entry.path, entry.content]));
+  const assets = archive.files.map((file) => digest(file.path, file.bytes)).reverse();
+  expect(assets).toHaveLength(2);
+  await expect(context.imports.readProjectArchiveContents({ texts, assets })).resolves.toMatchObject({ assets });
+
+  const [first, second] = assets;
+  for (const invalid of [{ ...first, bytes: first.bytes + 1 }, { ...first, sha256: second.sha256 }]) {
+    await expect(context.imports.readProjectArchiveContents({ texts, assets: [second, invalid] })).rejects.toThrow('素材校验失败');
+  }
+  const alias = { ...first, path: first.path.replace('/', '\\') };
+  await expect(context.imports.readProjectArchiveContents({ texts, assets: [...assets, alias] })).rejects.toThrow('重名');
+});
+
 it('旧项目导出遇到同名文件后可以换路径重试，原包保持完整', async () => {
   const context = await runtime(), owner = project();
   await seed(context, [owner], []);

@@ -1,7 +1,4 @@
-/**
- * 短剧资产 → 生图提示词（定妆 / 场景板 / 道具参考）
- * 纯模板拼装，不依赖模型调用，保证可测、可离线。
- */
+/** 解析短剧资产引用，整理单项资料和角色形象工作台的定妆提示词。 */
 import type {
   DramaAsset,
   DramaAssetKind,
@@ -12,14 +9,6 @@ import type {
 } from '../types/dramaAssets';
 import { buildDramaMentionId, DRAMA_ASSET_CATEGORY_LABEL, formatDramaMention, parseDramaMentionId } from '../types/dramaAssets';
 import { getDramaAssetCategory } from './dramaAssetSearch';
-
-export type DramaAssetPromptPurpose = 'lookbook' | 'scene_plate' | 'prop_ref';
-
-export function defaultPurposeForKind(kind: DramaAssetKind): DramaAssetPromptPurpose {
-  if (kind === 'character') return 'lookbook';
-  if (kind === 'scene') return 'scene_plate';
-  return 'prop_ref';
-}
 
 export function listDramaAssetsFlat(library: DramaAssetLibrary): DramaAsset[] {
   return [...library.characters, ...library.scenes, ...library.props];
@@ -266,70 +255,4 @@ export function buildCharacterLookbookPrompt(c: DramaCharacter, styleHint?: stri
   ]
     .filter(Boolean)
     .join('\n');
-}
-
-/** 场景概念板 prompt */
-export function buildScenePlatePrompt(s: DramaScene, styleHint?: string): string {
-  const env = joinParts([
-    s.placeType,
-    s.timeOfDay,
-    s.atmosphere,
-    s.spatialNotes,
-  ]);
-  const style = styleHint?.trim() || '电影感场景概念图，写实光影';
-  return [
-    `空镜场景概念图（scene plate），无人或仅远景剪影，无文字无水印。`,
-    `场景名：${s.name}。`,
-    s.summary ? `场景简介：${s.summary}。` : '',
-    s.visualNotes ? `视觉要点：${s.visualNotes}。` : '',
-    env ? `环境：${env}。` : '',
-    `构图强调空间层次与光影氛围，适合作为分镜环境参考。`,
-    `风格：${style}。`,
-  ]
-    .filter(Boolean)
-    .join('\n');
-}
-
-/** 道具参考图 prompt */
-export function buildPropRefPrompt(p: DramaProp, styleHint?: string): string {
-  const meta = joinParts([
-    p.category,
-    p.ownerName ? `归属${p.ownerName}` : undefined,
-    p.significance,
-  ]);
-  const style = styleHint?.trim() || '产品摄影质感，柔和棚光';
-  return [
-    `关键道具参考图（prop reference），静物特写，干净背景，无文字无水印。`,
-    `道具名：${p.name}。`,
-    p.summary ? `简介：${p.summary}。` : '',
-    p.visualNotes ? `外观：${p.visualNotes}。` : '',
-    meta ? `补充：${meta}。` : '',
-    `材质与磨损细节清晰，适合作为戏用道具一致性参考。`,
-    `风格：${style}。`,
-  ]
-    .filter(Boolean)
-    .join('\n');
-}
-
-export function buildDramaAssetImagePrompt(
-  asset: DramaAsset,
-  _purpose?: DramaAssetPromptPurpose,
-  styleHint?: string,
-): string {
-  // purpose 预留；一期按资产 kind 映射 lookbook / scene_plate / prop_ref
-  if (asset.kind === 'character') return buildCharacterLookbookPrompt(asset, styleHint);
-  if (asset.kind === 'scene') return buildScenePlatePrompt(asset, styleHint);
-  return buildPropRefPrompt(asset, styleHint);
-}
-
-export function defaultAspectRatioForAsset(kind: DramaAssetKind): string {
-  if (kind === 'character') return '3:4';
-  if (kind === 'scene') return '16:9';
-  return '1:1';
-}
-
-export function purposeLabel(purpose: DramaAssetPromptPurpose): string {
-  if (purpose === 'lookbook') return '定妆图';
-  if (purpose === 'scene_plate') return '场景板';
-  return '道具参考';
 }

@@ -66,6 +66,7 @@ export {
 import { withLegacyProjectWrite } from './indexedDb/legacyProjectWriteGuard';
 import { isProjectSnapshotDataUrl } from './projectSnapshotValidation';
 import type { ChatMessageRecord } from './indexedDb/chatConversationRepository';
+import type { NativeAssetRecord } from './indexedDb/nativeAssetRepository';
 
 const LAST_ACTIVE_PROJECT_KEY = 'last-active-project';
 const RECENT_ASSET_USAGE_KEY = 'recent-asset-usage';
@@ -805,11 +806,10 @@ export async function putAssetIndexes(
   }
   if (records.some((record) => record.assetId.startsWith('na2-'))) {
     const verified = new Map<string, AssetIndexRecord>();
-    const normalize = (value: string) => { const path = value.replace(/\\/g, '/').replace(/\/+$/, ''); return /^[a-z]:\//i.test(path) ? path.toLowerCase() : path; };
     for (const record of records) {
       if (!record.assetId.startsWith('na2-')) continue;
       const current = await getAssetIndexById(record.assetId);
-      if (!current || normalize(current.path) !== normalize(record.path)
+      if (!current || nativeIndexPathKey(current.path) !== nativeIndexPathKey(record.path)
         || current.size !== record.size || current.projectId !== record.projectId) throw new Error('恢复素材的身份或字节已变化，不能覆盖原索引');
       verified.set(record.assetId, current);
     }
@@ -1378,30 +1378,75 @@ export async function getAllAssetIndexes(): Promise<AssetIndexRecord[]> {
   const [legacy, rows] = await Promise.all([legacy_getAllAssetIndexes(), availableNativeAssetIndexes()]);
   return [...legacy, ...rows];
 }
-export async function getAssetIndexByPath(path: string): Promise<AssetIndexRecord | undefined> {
-  const [legacy, native] = await Promise.all([legacy_getAssetIndexByPath(path), availableNativeAssetIndexes([path])]);
-  const normalize = (value: string) => { const path = value.replace(/\\/g, '/').replace(/\/+$/, ''); return /^[a-z]:\//i.test(path) ? path.toLowerCase() : path; };
-  const matches = native.filter((index) => normalize(index.path) === normalize(path));
-  if (matches.length > 1) throw new Error('同一文件存在多个恢复素材身份，请按原ID核对');
-  // 新库提交的恢复副本是该路径的权威；旧扫描提前发现的索引仍留给旧历史按ID读取。
-  return matches[0] ?? legacy;
+export type NativeAssetPathLookup = (paths: readonly string[]) => Promise<AssetIndexRecord[]>;
+
+function nativeIndexPathKey(value: string) {
+  const path = value.replace(/\\/g, '/').replace(/\/+$/, '');
+  return /^[a-z]:\//i.test(path) ? path.toLowerCase() : path;
 }
-export async function getAssetIndexesByFingerprint(fingerprint: string): Promise<AssetIndexRecord[]> {
-  // 原生恢复素材没有磁盘修改时间，索引中的指纹总是以 :0 结尾。
-  if (!fingerprint.endsWith(':0')) return legacy_getAssetIndexesByFingerprint(fingerprint);
+
+function preferNativeIndexes(paths: readonly string[], indexes: AssetIndexRecord[], legacy: Array<AssetIndexRecord | undefined>) {
+  const byPath = new Map<string, AssetIndexRecord | null>();
+  for (const record of indexes) {
+    const key = nativeIndexPathKey(record.path);
+    byPath.set(key, byPath.has(key) ? null : record);
+  }
+  return paths.map((path, i) => {
+    const native = byPath.get(nativeIndexPathKey(path));
+    if (native === null) throw new Error('同一文件存在多个恢复素材身份，请按原ID核对');
+    // 恢复副本优先，旧扫描留下的身份仍可通过原 ID 读取。
+    return native ?? legacy[i];
+  });
+}
+
+export async function getAssetIndexByPath(path: string, lookup: NativeAssetPathLookup = availableNativeAssetIndexes): Promise<AssetIndexRecord | undefined> {
+  const [legacy, native] = await Promise.all([legacy_getAssetIndexByPath(path), lookup([path])]);
+  return preferNativeIndexes([path], native, [legacy])[0];
+}
+
+export async function getAssetIndexesByFingerprint(fingerprint: string, includeNative = true): Promise<AssetIndexRecord[]> {
+  // 原生恢复素材归项目所有，也没有磁盘修改时间。
+  if (!includeNative || !fingerprint.endsWith(':0')) return legacy_getAssetIndexesByFingerprint(fingerprint);
   const [legacy, rows] = await Promise.all([legacy_getAssetIndexesByFingerprint(fingerprint), availableNativeAssetIndexes()]);
   return [...legacy, ...rows.filter((row) => row.fingerprint === fingerprint)];
 }
-export async function getAssetIndexesByPaths(paths: readonly string[]): Promise<Array<AssetIndexRecord | undefined>> {
+
+export async function getAssetIndexesByPaths(paths: readonly string[], lookup: NativeAssetPathLookup = availableNativeAssetIndexes): Promise<Array<AssetIndexRecord | undefined>> {
   if (paths.length > 128) throw new Error('资产索引查询批次过大');
-  const [legacy, indexes] = await Promise.all([legacy_getAssetIndexesByPaths(paths), availableNativeAssetIndexes(paths)]);
-  const normalize = (value: string) => { const path = value.replace(/\\/g, '/').replace(/\/+$/, ''); return /^[a-z]:\//i.test(path) ? path.toLowerCase() : path; };
-  return paths.map((path, i) => {
-    const matches = indexes.filter((row) => normalize(row.path) === normalize(path));
-    if (matches.length > 1) throw new Error('同一文件存在多个恢复素材身份，请按原ID核对');
-    return matches[0] ?? legacy[i];
-  });
+  const [legacy, indexes] = await Promise.all([legacy_getAssetIndexesByPaths(paths), lookup(paths)]);
+  return preferNativeIndexes(paths, indexes, legacy);
 }
+
+/** 外部目录的一轮扫描共用原生相对路径索引，只解析确实匹配文件后缀的素材根。 */
+export function createScanNativeAssetPathLookup(signal?: AbortSignal): NativeAssetPathLookup {
+  const roots = new Map<string, string>();
+  const load = async () => {
+    const native = await import('./indexedDb/nativeAssetRepository');
+    const byRelativePath = new Map<string, NativeAssetRecord[]>();
+    for (const row of await native.readNativeAssets({ signal })) {
+      const key = row.relativePath.toLowerCase();
+      const group = byRelativePath.get(key);
+      if (group) group.push(row);
+      else byRelativePath.set(key, [row]);
+    }
+    return byRelativePath;
+  };
+  let snapshot: ReturnType<typeof load> | undefined;
+  return async (paths) => {
+    signal?.throwIfAborted();
+    if (!paths.length) return [];
+    const byRelativePath = await (snapshot ??= load());
+    const candidates = new Set<NativeAssetRecord>();
+    for (const path of paths) {
+      const normalized = path.replace(/\\/g, '/').toLowerCase();
+      for (let slash = normalized.indexOf('/'); slash >= 0; slash = normalized.indexOf('/', slash + 1)) {
+        for (const row of byRelativePath.get(normalized.slice(slash + 1)) ?? []) candidates.add(row);
+      }
+    }
+    return resolveAvailableNativeIndexes(candidates, roots, signal);
+  };
+}
+
 /** 单次作品扫描只取该作品的恢复索引，各批次再查询旧表的精确路径。 */
 export async function loadProjectAssetPathLookup(projectId: string, projectDirectory: string, signal?: AbortSignal) {
   const byPath = new Map<string, AssetIndexRecord | null>();
@@ -1411,10 +1456,12 @@ export async function loadProjectAssetPathLookup(projectId: string, projectDirec
     return /^(?:[a-z]:\/|\/\/)/i.test(path) ? path.toLowerCase() : path;
   };
   const directory = pathKey(projectDirectory);
-  const scoped = { projectId, signal, onUnavailable: (row: import('./indexedDb/nativeAssetRepository').NativeAssetRecord) => {
+  const native = await import('./indexedDb/nativeAssetRepository');
+  const rows = await native.readNativeAssetsForProject(projectId, { signal });
+  const onUnavailable = (row: NativeAssetRecord) => {
     unresolved.add(pathKey(`${directory}/roots/${row.rootRef}/${row.relativePath}`));
-  } };
-  for (const row of await availableNativeAssetIndexes(undefined, scoped)) {
+  };
+  for (const row of await resolveAvailableNativeIndexes(rows, new Map(), signal, onUnavailable)) {
     const key = pathKey(row.path);
     byPath.set(key, byPath.has(key) ? null : row);
   }
@@ -1432,27 +1479,31 @@ export async function loadProjectAssetPathLookup(projectId: string, projectDirec
   };
 }
 
-async function availableNativeAssetIndexes(paths?: readonly string[], scope?: {
-  projectId: string; signal?: AbortSignal;
-  onUnavailable: (record: import('./indexedDb/nativeAssetRepository').NativeAssetRecord) => void;
-}): Promise<AssetIndexRecord[]> {
+async function availableNativeAssetIndexes(paths?: readonly string[]): Promise<AssetIndexRecord[]> {
   const native = await import('./indexedDb/nativeAssetRepository');
-  const roots = new Map<string, string | null>(), indexes: AssetIndexRecord[] = [];
-  const signal = scope?.signal;
-  const records = scope ? await native.readNativeAssetsForProject(scope.projectId, { signal }) : await native.readNativeAssets();
+  const records = await native.readNativeAssets();
+  const normalized = paths?.map((path) => path.replace(/\\/g, '/').toLowerCase());
+  const candidates = normalized ? records.filter((row) => normalized.some((path) => path.endsWith('/' + row.relativePath.toLowerCase()))) : records;
+  return resolveAvailableNativeIndexes(candidates, new Map());
+}
+
+async function resolveAvailableNativeIndexes(records: Iterable<NativeAssetRecord>, roots: Map<string, string>,
+  signal?: AbortSignal, onUnavailable?: (row: NativeAssetRecord) => void): Promise<AssetIndexRecord[]> {
+  const native = await import('./indexedDb/nativeAssetRepository');
+  const indexes: AssetIndexRecord[] = [];
+  const unavailable = new Set<string>();
   for (const row of records) {
     signal?.throwIfAborted();
-    if (paths && !paths.some((path) => path.replace(/\\/g, '/').toLowerCase().endsWith('/' + row.relativePath.toLowerCase()))) continue;
     const rootKey = JSON.stringify([row.projectId, row.rootRef]);
-    if (roots.get(rootKey) === null) { scope?.onUnavailable(row); continue; }
+    if (unavailable.has(rootKey)) { onUnavailable?.(row); continue; }
     try {
-      const index = await native.resolveNativeAssetIndex(row, roots.get(rootKey) ?? undefined);
+      const index = await native.resolveNativeAssetIndex(row, roots.get(rootKey));
       roots.set(rootKey, index.rootPath!); indexes.push(index);
     } catch (error) {
       signal?.throwIfAborted();
-      if (scope && row.primary) throw error;
-      roots.set(rootKey, null); /* 全局查询允许其他作品根暂不可用。 */
-      scope?.onUnavailable(row);
+      if (onUnavailable && row.primary) throw error;
+      unavailable.add(rootKey); /* 全局查询允许其他作品根暂不可用。 */
+      onUnavailable?.(row);
     }
   }
   signal?.throwIfAborted();

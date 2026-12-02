@@ -16,6 +16,30 @@ async function setup() {
   return { db, repo, owner, episode };
 }
 describe('整部剧导入事务', () => {
+  it('只遍历恢复点，按项目倒序展示，按完整 ID 恢复时核对归属', async () => {
+    const { db, repo } = await setup();
+    const first = { id: 'project-import-recovery:a', ownerId: 'owner', createdAt: 10 };
+    const latest = { ...first, id: 'project-import-recovery:b', createdAt: 20 };
+    const other = { ...first, id: 'project-import-recovery:c', ownerId: 'other' };
+    const operation = { ...first, id: 'project-import-operation:a' };
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('metadata', 'readwrite');
+      for (const row of [other, latest, first, operation]) tx.objectStore('metadata').put(row);
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+    });
+    expect(await repo.listProjectImportRecoveries('owner')).toEqual([latest, first]);
+    expect(await repo.getProjectImportRecovery('owner', first.id)).toEqual(first);
+    expect(await repo.getProjectImportRecovery('owner', other.id)).toBeNull();
+    expect(await repo.getProjectImportRecovery('owner', operation.id)).toBeNull();
+    const controller = new AbortController();
+    const seen: string[] = [];
+    await expect(repo.visitProjectImportRecoveries((row) => {
+      seen.push(row.id);
+      controller.abort();
+    }, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(seen).toEqual([first.id]);
+  });
   it('更新在一次事务登记并冻结，待处理清单只展示仍需续接的更新', async () => {
     const { db, repo, owner, episode } = await setup();
     const commit: ProjectImportCommit = { operationId: 'existing-update', expectedRecords: [owner, episode], records: [owner, episode],

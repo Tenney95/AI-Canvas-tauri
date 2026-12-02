@@ -43,7 +43,7 @@ vi.mock('../../src/services/indexedDbService', () => ({
 }));
 
 import { walkDirectoryFiles } from '../../src/services/fs/assetLibrary';
-import { captureNativeAssetSnapshots } from '../../src/services/nativeProjectAssetRecovery';
+import { captureNativeArchiveAssetSnapshots, captureNativeAssetSnapshots } from '../../src/services/nativeProjectAssetRecovery';
 
 const index: AssetIndexRecord = { assetId: 'original-asset', projectId: retiredCanvasId, source: 'project', path,
   rootPath: directory, relativePath, size: 10, mtimeMs: 0, fingerprint: '10:0', status: 'online', updatedAt: 1 };
@@ -141,6 +141,25 @@ it('同一素材的多个引用只捕获一次，图片元数据按读取顺序�
   expect(snapshots[0].images?.[0].references).not.toBe(image.references);
   expect(io.images).toHaveBeenCalledExactlyOnceWith(new Set([index.assetId]));
   expect(io.index).toHaveBeenCalledExactlyOnceWith(index.assetId);
+});
+
+it.each([true, false])('补录元数据同时核对根、路径、大小和摘要，保留顺序和独立副本（正文有引用=%s）', async (hasReference) => {
+  const other = { ...assets[0], rootRef: 'other-root', path: 'other.png' };
+  const first = { ...other, assetId: 'detached', ownerId: projectId, images: [] };
+  const original = { ...assets[0], assetId: index.assetId, ownerId: projectId, images: [] };
+  const assetMetadata = [first, { ...first, assetId: 'wrong-root', rootRef },
+    { ...first, assetId: 'wrong-path', path: relativePath }, { ...first, assetId: 'wrong-size', bytes: 11 },
+    { ...first, assetId: 'wrong-digest', sha256: 'b'.repeat(64) }, original];
+  const aggregate = hasReference ? capture : { ...capture, content: { ...capture.content, reference: null } };
+
+  const snapshots = await captureNativeArchiveAssetSnapshots({ aggregate, assetMetadata }, [...assets, other]);
+
+  expect(snapshots.map((asset) => asset.assetId)).toEqual(hasReference ? [index.assetId, first.assetId] : [first.assetId, index.assetId]);
+  const detached = snapshots.find((asset) => asset.assetId === first.assetId)!;
+  expect(detached).toEqual(first);
+  expect(detached.images).not.toBe(first.images);
+  if (hasReference) expect(snapshots[0].tags?.tags).toEqual(['场景']);
+  else expect(io.index).not.toHaveBeenCalled();
 });
 
 it.each([

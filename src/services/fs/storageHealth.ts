@@ -13,7 +13,7 @@ import {
 import { localMediaUrlToPath } from '../../utils/mediaUrl';
 import { isProjectAgentInternalFile, isProjectAgentWorkspaceDirectory } from '../../utils/agentProjectWorkspace';
 import { fingerprintAssetImage } from './assetImageMetadata';
-import { listProjectImportRecoveries } from '../indexedDb/projectImportRepository';
+import { visitProjectImportRecoveries } from '../indexedDb/projectImportRepository';
 import { openDB } from '../indexedDb/schema';
 import { assertLegacyProjectWritesAllowed } from '../indexedDb/legacyProjectWriteGuard';
 import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
@@ -624,6 +624,7 @@ async function readStorageReferences(
     for (const entry of catalog) if (entry.dataModel === 'legacy') allProjects.set(entry.project.id, entry.project);
     checkAbort(signal);
     projects = [...allProjects.values()];
+    const recoveryOwners = new Set<string>();
     for (const project of projects) {
       checkAbort(signal);
       const record = await getProjectById(project.id);
@@ -636,11 +637,7 @@ async function readStorageReferences(
       if (root && !record.parentId) for (const path of await collectLegacyCharacterVisualPaths(project.id, root)) {
         references.add(pathKey(path));
       }
-      if (!record.parentId) for (const recovery of await listProjectImportRecoveries(project.id)) {
-        checkAbort(signal);
-        collectReferences(recovery.records, references, root ?? undefined);
-        if (root) for (const asset of recovery.assets ?? []) references.add(pathKey(joinPath(root, safeExchangePath(asset.path))));
-      }
+      if (!record.parentId) recoveryOwners.add(project.id);
       let cursor: HistoryPageCursor | null = null;
       do {
         checkAbort(signal);
@@ -665,6 +662,12 @@ async function readStorageReferences(
         }
       }
     }
+    if (recoveryOwners.size) await visitProjectImportRecoveries((recovery) => {
+      if (!recoveryOwners.has(recovery.ownerId)) return;
+      const root = roots.get(recovery.ownerId);
+      collectReferences(recovery.records, references, root ?? undefined);
+      if (root) for (const asset of recovery.assets ?? []) references.add(pathKey(joinPath(root, safeExchangePath(asset.path))));
+    }, signal);
     for (const scope of nativeScopes) {
       const { project } = scope.capture.aggregate, primary = scope.roots.get(project.storageRootRef)!;
       projects.push({ id: project.id, name: project.name, createdAt: project.createdAt, updatedAt: project.updatedAt });

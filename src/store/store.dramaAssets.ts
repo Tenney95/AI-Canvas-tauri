@@ -3,7 +3,6 @@
  */
 import { t } from '../i18n';
 import type { StateCreator } from 'zustand';
-import type { Node } from '@xyflow/react';
 import type { AppState } from './useAppStore';
 import type {
   CharacterAction,
@@ -33,16 +32,8 @@ import {
 } from '../types/dramaAssets';
 import type { DramaExtractParseResult } from '../services/dramaAssetExtract';
 import { mergeDramaExtractIntoLibrary, normalizeAssetKey } from '../services/dramaAssetExtract';
-import {
-  buildDramaAssetImagePrompt,
-  defaultAspectRatioForAsset,
-  defaultPurposeForKind,
-  findDramaAssetByKind,
-  purposeLabel,
-} from '../services/dramaAssetPrompt';
+import { findDramaAssetByKind } from '../services/dramaAssetPrompt';
 import { generateId, seriesOwnerId } from './store.utils';
-import { nodeHeightForAspectRatio } from '../utils/nodeBounds';
-import type { BaseNodeData } from '../types';
 import {
   registerCanvasDerivation,
   isCanvasDerivationFresh,
@@ -81,7 +72,6 @@ import {
   sameImageIdentity,
   upsertCharacterReference,
   cloneCharacter,
-  pickSpawnPosition,
 } from './dramaAssets/assetMutations';
 import { createCharacterMediaActions } from './dramaAssets/characterMediaActions';
 
@@ -188,11 +178,6 @@ export interface DramaAssetsSlice {
   unbindDramaAssetImage: (kind: DramaAssetKind, id: string) => void;
   /** 生成成功后：按 imageNodeId / dramaAssetId 回写 imageUrl，音频节点则刷新已绑定的角色声音 */
   syncDramaAssetImageFromNode: (imageNodeId: string, imageUrl: string) => void;
-  /**
-   * 从资产创建图像节点并填入定妆/场景/道具 prompt，自动绑定。
-   * 返回新节点 id；失败返回 null。
-   */
-  createImageNodeFromDramaAsset: (kind: DramaAssetKind, id: string) => string | null;
   loadGlobalCharacters: () => Promise<void>;
   loadGlobalDramaAssets: () => Promise<void>;
   importGlobalDramaAssets: (assets: readonly DramaAsset[], options?: DramaAssetWriteOptions) => Promise<number>;
@@ -740,67 +725,6 @@ export const createDramaAssetsSlice: StateCreator<AppState, [], [], DramaAssetsS
     if (!changed) return;
     set({ dramaAssets: next });
     silentSave(get);
-  },
-
-  createImageNodeFromDramaAsset: (kind, id) => {
-    const asset = findDramaAssetByKind(get().dramaAssets, kind, id);
-    if (!asset) {
-      get().showToast?.('未找到该资产', 'error');
-      return null;
-    }
-
-    const purpose = defaultPurposeForKind(kind);
-    const prompt = buildDramaAssetImagePrompt(asset, purpose);
-    const nodeId = `node-${generateId()}`;
-    const pos = pickSpawnPosition(get().nodes as Node<BaseNodeData>[]);
-    const aspectRatio = defaultAspectRatioForAsset(kind);
-    const label = `${asset.name} · ${purposeLabel(purpose)}`;
-
-    const nodeWidth = 280;
-    const nodeHeight = nodeHeightForAspectRatio(aspectRatio, nodeWidth);
-
-    const newNode: Node<BaseNodeData> = {
-      id: nodeId,
-      type: 'ai-image',
-      position: pos,
-      data: {
-        label,
-        type: 'ai-image',
-        role: 'generator',
-        prompt,
-        status: 'idle',
-        aspectRatio,
-        imageSize: '2K',
-        nodeWidth,
-        nodeHeight,
-        dramaAssetId: asset.id,
-        dramaAssetKind: kind,
-      },
-    };
-
-    // 回填本地偏好模型（与侧栏添加图像节点一致）
-    try {
-      const raw = localStorage.getItem('canvas-model-prefs');
-      if (raw) {
-        const prefs: Record<string, string> = JSON.parse(raw);
-        const modelValue = prefs['ai-image'];
-        if (modelValue && modelValue.includes('::')) {
-          const [provider, model] = modelValue.split('::');
-          if (provider && model) {
-            newNode.data.provider = provider;
-            newNode.data.model = model;
-          }
-        }
-      }
-    } catch { /* ignore */ }
-
-    get().addNode(newNode);
-    get().bindDramaAssetImage(kind, id, nodeId);
-    get().setAssetsPanelOpen(false);
-    get().setSelectedNodeIds([nodeId]);
-    get().showToast(t('已创建「{name}」图像节点，可直接生成', { name: label }));
-
-    return nodeId;
   },
 
   loadGlobalCharacters: async () => {

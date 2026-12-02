@@ -45,7 +45,7 @@ vi.mock('../../src/services/indexedDbService', () => ({
   getAllProjects: vi.fn(async () => [{ id: 'owner' }, { id: 'episode', parentId: 'owner' }]),
   getAssetIndexById: vi.fn(async (id: string) => mocks.indexes.get(id)),
   getAllAssetMeta: vi.fn(async () => []), getAssetMetaById: vi.fn(async () => undefined),
-  getAssetImageRecords: vi.fn(async () => structuredClone(mocks.imageRecords)),
+  getAssetImageRecordsForAssets: vi.fn(async (ids: ReadonlySet<string>) => structuredClone(mocks.imageRecords.filter((record) => ids.has(record.assetId)))),
 }));
 vi.mock('../../src/services/indexedDb/sharedAssetSyncRepository', () => ({
   loadSharedAssetSyncState: vi.fn(async () => structuredClone(mocks.repo)),
@@ -652,8 +652,11 @@ describe('手动项目资产同步协调', () => {
     } }];
     const record: AssetImageRecord = { id: 'asset-image:project-image:digest', assetId: index.assetId, contentDigest: 'a'.repeat(64),
       fileName: 'image.png', prompt: '以 @{project-node:项目图片} 为参考', references: [], revision: 1, updatedAt: 1 };
-    mocks.imageRecords = [record]; mocks.image.mockResolvedValue({ record, references: [] });
+    mocks.imageRecords = [record, { ...record, assetId: 'other-project' }]; mocks.image.mockResolvedValue({ record, references: [] });
     const session = await projectAssetSyncService.preview(value);
+    const { getAssetImageRecordsForAssets } = await import('../../src/services/indexedDbService');
+    expect(getAssetImageRecordsForAssets).toHaveBeenCalledExactlyOnceWith(new Set([index.assetId]), value.signal);
+    expect(mocks.image).toHaveBeenCalledWith(expect.objectContaining({ assetId: index.assetId }), 'owner', value.signal, [record]);
     expect(session.items.some((item) => item.direction === 'blocked')).toBe(false);
     const mapping = session.mappings.find((entry) => entry.kind === 'character')!;
     const referenceId = mapping.members.find((entry) => entry.kind === 'referenceImage' && entry.localId === 'reference')!.sharedId;
@@ -1007,6 +1010,8 @@ describe('手动项目资产同步协调', () => {
     expect(session.items).toMatchObject([{ kind: 'character', direction: 'upload' }]);
     const sources = (mocks.prepare.mock.calls[0][0] as SharedSyncPrepareInput).sources;
     expect(sources.map((source) => source.filePath)).toEqual(expect.arrayContaining([audio.path, video.path]));
+    const { getAssetImageRecordsForAssets } = await import('../../src/services/indexedDbService');
+    expect(getAssetImageRecordsForAssets).toHaveBeenCalledExactlyOnceWith(new Set([audio.assetId, video.assetId]), value.signal);
   });
 
   it('列表适配保持流式onFiles，并在身份识别前注入同owner范围及历史路径', async () => {
@@ -1030,14 +1035,22 @@ describe('手动项目资产同步协调', () => {
     expect(onFiles).toHaveBeenLastCalledWith([current]);
   });
 
-  it('上传提交携带旧图片记录的完整空集合，守卫缺省到新增的竞态', async () => {
+  it.each([false, true])('上传提交核对原本没有专属信息的图片，预览后新增记录 %s', async (changed) => {
     const index: AssetIndexRecord = { assetId: 'image', path: '/project/owner/image.png', relativePath: 'image.png', rootPath: '/project/owner',
       projectId: 'owner', source: 'project', fingerprint: '10:10', size: 10, mtimeMs: 10, status: 'online', updatedAt: 1 };
     mocks.indexes.set(index.assetId, index);
     mocks.scan.mockResolvedValue({ files: [{ assetId: index.assetId, name: 'image.png', path: index.path, relativePath: 'image.png',
       category: 'image', source: 'project', size: 10 }], complete: true });
     const session = await buildSharedAssetSyncPreview(context({ version: 2, characters: [], scenes: [], props: [] }));
-    const execution = commitExecution(); await executeSharedAssetSync(session, execution);
+    const execution = commitExecution();
+    if (changed) {
+      mocks.imageRecords.push({ id: 'asset-image:old-key', assetId: index.assetId, contentDigest: 'a'.repeat(64),
+        fileName: 'image.png', prompt: '预览后新增', references: [], revision: 1, updatedAt: 1 });
+      await expect(executeSharedAssetSync(session, execution)).rejects.toThrow('图片专属信息已变化');
+      expect(execution.applyDownload).not.toHaveBeenCalled();
+      return;
+    }
+    await executeSharedAssetSync(session, execution);
     expect(execution.applyDownload).toHaveBeenCalledWith(expect.objectContaining({ commit: expect.objectContaining({
       expectedImageRecords: [{ assetId: index.assetId, records: [] }], expectedIndexes: [index],
     }) }));

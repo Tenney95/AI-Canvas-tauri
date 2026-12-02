@@ -60,7 +60,7 @@ function getLayout() {
       projectLibrary: store.projectLibraryOpen,
     },
     menus: {
-      nodeMenu: store.nodeMenuVisible,
+      nodeMenu: false, // 旧客户端仍从这个字段读取浮动菜单状态。
       nodePicker: store.nodePickerOpen,
       avatarMenu: store.avatarMenuOpen,
     },
