@@ -77,10 +77,14 @@ function pathPoints(source: string) {
 
 function fixture(initialModels = [edge()]) {
   const strokes: Array<{ path: Path2D; color: string; width: number }> = [];
+  const writeStrokeStyle = vi.fn();
+  let strokeStyle = '';
   const ctx = {
     setTransform: vi.fn(), clearRect: vi.fn(),
     stroke: vi.fn((path: Path2D): void => { strokes.push({ path, color: ctx.strokeStyle, width: ctx.lineWidth }); }),
-    strokeStyle: '', lineWidth: 0, globalAlpha: 1, lineCap: '', lineJoin: '',
+    get strokeStyle() { return strokeStyle; },
+    set strokeStyle(value: string) { strokeStyle = value; writeStrokeStyle(value); },
+    lineWidth: 0, globalAlpha: 1, lineCap: '', lineJoin: '',
   };
   const viewport = { style: { transform: 'matrix(1,0,0,1,0,0)' } };
   const normal = {};
@@ -133,11 +137,12 @@ function fixture(initialModels = [edge()]) {
   const notify = () => listeners.forEach((listener) => listener(state));
   const move = (x: number, y: number, zoom: number) => {
     state.transform = [x, y, zoom];
-    viewport.style.transform = `matrix(${zoom},0,0,${zoom},${x},${y})`;
     notify();
+    viewport.style.transform = `matrix(${zoom},0,0,${zoom},${x},${y})`;
+    driver.observers[0].callback();
     flushFrames();
   };
-  return { ctx, strokes, canvas, viewport, normal, selected, state, view, media, store, listeners, unsubscribe, render, notify, move, onUnavailable };
+  return { ctx, strokes, writeStrokeStyle, canvas, viewport, normal, selected, state, view, media, store, listeners, unsubscribe, render, notify, move, onUnavailable };
 }
 
 beforeEach(() => {
@@ -221,10 +226,11 @@ describe('viewport Canvas edge strokes', () => {
     f.state.transform = [-140, -10, 1];
     f.notify(); f.notify();
     driver.observers[0].callback(); driver.observers[0].callback();
-    expect(driver.frames.size).toBe(1);
-    expect(f.view.requestAnimationFrame).toHaveBeenCalledOnce();
+    expect(driver.frames.size).toBe(0);
+    expect(f.view.requestAnimationFrame).not.toHaveBeenCalled();
     // The committed DOM transform intentionally lags the Store publication.
     f.viewport.style.transform = 'matrix(1,0,0,1,30,-20)';
+    driver.observers[0].callback();
     flushFrames();
     expect(f.canvas.style.transform).toBe(anchor);
     expect(f.ctx.clearRect).not.toHaveBeenCalled();
@@ -237,6 +243,31 @@ describe('viewport Canvas edge strokes', () => {
     expect(f.ctx.stroke).toHaveBeenCalledOnce();
     flushFrames();
     expect(f.canvas.dataset.edgeRasterCount).toBe('2');
+  });
+
+  it('coalesces recentering near the gutter and reuses the resize frame callback', () => {
+    const layer = fixture();
+    layer.render(); flushFrames();
+    const initialCallback = layer.view.requestAnimationFrame.mock.calls[0][0];
+    layer.view.requestAnimationFrame.mockClear();
+    layer.viewport.style.transform = 'matrix(1,0,0,1,100,0)';
+    driver.observers[0].callback(); driver.observers[0].callback();
+    expect(driver.frames.size).toBe(1);
+    expect(layer.canvas.dataset.edgeRasterCount).toBe('1');
+    expect(layer.view.requestAnimationFrame).toHaveBeenCalledExactlyOnceWith(initialCallback);
+    flushFrames();
+    expect(layer.canvas.dataset.edgeRasterCount).toBe('2');
+  });
+
+  it('sets paint state only on style changes without reordering strokes', () => {
+    const layer = fixture([edge('one'), edge('two'), edge('selected', undefined, true), edge('three')]);
+    layer.render(); flushFrames();
+    const ordinary = 'rgb(60, 70, 80)';
+    const selected = 'rgb(200, 100, 255)';
+    expect(layer.writeStrokeStyle.mock.calls).toEqual([[ordinary], [selected], [ordinary]]);
+    expect(layer.strokes.map(({ color, width }) => [color, width])).toEqual([
+      [ordinary, 1.5], [ordinary, 1.5], [selected, 2], [ordinary, 1.5],
+    ]);
   });
 
   it.each([0.1, 0.45, 0.85, 1.2, 5])('sends only nearby cubic geometry to Path2D at zoom %s', (zoom) => {
@@ -439,7 +470,7 @@ describe('viewport Canvas edge strokes', () => {
   it('cancels queued work and disconnects all live subscriptions on unmount', () => {
     const f = fixture();
     f.render(); flushFrames();
-    f.state.transform = [1, 2, 0.5]; f.notify();
+    f.state.width++; f.notify();
     expect(driver.frames.size).toBe(1);
     driver.effects.forEach(({ cleanup }) => cleanup?.());
     driver.effects = [];
@@ -457,7 +488,7 @@ describe('viewport Canvas edge strokes', () => {
     f.ctx.stroke.mockImplementation(() => { throw new Error('context failure'); });
     f.render(); flushFrames();
     expect(f.onUnavailable).toHaveBeenCalledOnce();
-    f.state.transform = [1, 2, 0.5]; f.notify();
+    f.state.width++; f.notify();
     driver.observers[0].callback();
     expect(driver.frames.size).toBe(0);
   });
