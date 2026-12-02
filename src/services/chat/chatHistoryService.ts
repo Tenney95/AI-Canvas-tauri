@@ -27,12 +27,14 @@ import { isTransientMediaUrl, persistMediaUrlToProjectData } from '../fileServic
 import { normalizeExecutionSelection, normalizeTeamProfile } from './teams/teamProfileService';
 import { restoreCreationProfileSelection } from '../creationProfiles/creationProfileManifest';
 import { normalizeConversationWorkbenchTarget } from './workbenchConversationScope';
-import { safeExchangePath } from '../projectExchangeDomain';
+import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
+import { readNativeArchiveChatMedia } from '../projectTransfer/projectArchiveChatMedia';
 import { configValuesEqual } from '../configPatch';
 import { openDB, STORE_CHAT_MESSAGES, STORE_CHAT_CONVERSATIONS, STORE_METADATA } from '../indexedDb/schema';
 import type { NativeMediaTaskRecord } from '../indexedDb/nativeMediaTaskRepository';
-import { nativeImageBatchResults, nativeImageBatchSettled, nativeImageBatchSummary } from '../nativeImageBatch';
-import { nativeMediaLocalOutputs } from '../nativeMediaCollection';
+import { nativeImageBatchResults, nativeImageBatchSettled, nativeImageBatchSummary } from '../ai/nativeMedia/nativeImageBatch';
+import { nativeMediaLocalOutputs } from '../ai/nativeMedia/nativeMediaCollection';
+import { doesNativeExecutionOwnConversation, isRegisteredNativeConversationAlias } from './conversationProjectScope';
 
 const isNativeArtifact = (artifact: MediaGenerationResult | undefined) => !!artifact
   && /^native-media-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}(?:-[1-9][0-9]{0,5})?$/.test(artifact.id);
@@ -109,6 +111,7 @@ async function normalizeMessageMediaRecord(record: ChatMessageRecord): Promise<C
 function fromConversationRecord(r: ChatConversationRecord): ChatConversation {
   return {
     ...r,
+    title: r.title?.trim() ? r.title : '新对话',
     workbenchTarget: normalizeConversationWorkbenchTarget(r.workbenchTarget, r.projectId),
     agentMode: r.agentMode ?? 'collaborative',
     executionSelection: normalizeExecutionSelection(r.executionSelection),
@@ -151,6 +154,7 @@ function toMessageRecord(
 }
 
 function fromMessageRecord(r: ChatMessageRecord): ChatMessage {
+  const archiveMedia = readNativeArchiveChatMedia(r);
   return {
     id: r.id,
     conversationId: r.conversationId,
@@ -167,6 +171,7 @@ function fromMessageRecord(r: ChatMessageRecord): ChatMessage {
     mediaStatus: r.mediaStatus as MediaGenerationStatus | undefined,
     mediaError: r.mediaError,
     mediaResult: fromMediaResultRecord(r.mediaResult),
+    ...(archiveMedia ? { archiveMedia } : {}),
     canvasStatus: r.canvasStatus as CanvasMaterializationStatus | undefined,
     canvasNodeId: r.canvasNodeId,
     canvasError: r.canvasError,
@@ -184,8 +189,8 @@ export async function saveConversation(conversation: ChatConversation): Promise<
 }
 
 /** 获取项目的全部会话（不含回收站） */
-export async function loadProjectConversations(projectId: string): Promise<ChatConversation[]> {
-  const records = await getProjectConversations(projectId);
+export async function loadProjectConversations(projectId: string, compatibleIds: readonly string[] = []): Promise<ChatConversation[]> {
+  const records = (await Promise.all([projectId, ...compatibleIds].map((id) => getProjectConversations(id)))).flat();
   return records
     .map(fromConversationRecord)
     .sort((a, b) => {
@@ -224,25 +229,34 @@ export async function persistMessage(
   projectId: string,
   conversationId: string,
 ): Promise<void> {
+  if (message.archiveMedia) return;
   const record = await normalizeMessageMediaRecord(toMessageRecord(message, projectId, conversationId, 0));
   await persistMessageRecord(record);
 }
 
 /** 规范化写回只更新仍存在的同一份媒体字段，保留并发更新的正文及消息元数据。 */
-async function persistMessageRecord(record: ChatMessageRecord, normalizedFrom?: ChatMessageRecord): Promise<void> {
-  const { projectId, conversationId } = record;
+async function persistMessageRecord(incoming: ChatMessageRecord, normalizedFrom?: ChatMessageRecord): Promise<void> {
+  const { conversationId } = incoming;
   // 前缀只选择持久化实现；投递授权仍由新库原回执、持久scope和文件校验决定。
-  if (isNativeArtifact(record.mediaResult as MediaGenerationResult | undefined) || /^(?:p2|c2)-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(projectId)) {
+  if (isNativeArtifact(incoming.mediaResult as MediaGenerationResult | undefined) || /^(?:p2|c2)-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(incoming.projectId)) {
     const db = await openDB();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction([STORE_CHAT_MESSAGES, STORE_METADATA], 'readwrite', { durability: 'strict' });
+      const tx = db.transaction([STORE_CHAT_CONVERSATIONS, STORE_CHAT_MESSAGES, STORE_METADATA], 'readwrite', { durability: 'strict' });
       if (tx.durability !== 'strict') { tx.abort(); reject(new Error('原生消息需要耐久存储')); return; }
       const messages = tx.objectStore(STORE_CHAT_MESSAGES), metadata = tx.objectStore(STORE_METADATA);
       const read = <T>(request: IDBRequest<T>) => new Promise<T>((done, fail) => { request.onsuccess = () => done(request.result); request.onerror = () => fail(request.error); });
       let failure: unknown;
       const work = async () => {
-        const [previous, slot] = await Promise.all([read(messages.get(record.id)) as Promise<ChatMessageRecord | undefined>,
-          read(metadata.get(nativeMediaSlotKey(record.id))) as Promise<{ kind?: string; state?: string; projectId?: string; conversationId?: string; artifactId?: string } | undefined>]);
+        const [conversation, previous, slot] = await Promise.all([
+          read(tx.objectStore(STORE_CHAT_CONVERSATIONS).get(conversationId)) as Promise<ChatConversationRecord | undefined>,
+          read(messages.get(incoming.id)) as Promise<ChatMessageRecord | undefined>,
+          read(metadata.get(nativeMediaSlotKey(incoming.id))) as Promise<{ kind?: string; state?: string; projectId?: string; conversationId?: string; artifactId?: string } | undefined>,
+        ]);
+        if (!conversation || conversation.deletedAt) return;
+        // 后台调用携带的是执行画布 ID。消息始终使用会话原本的持久归属。
+        const projectId = conversation.projectId;
+        if (!doesNativeExecutionOwnConversation(incoming.projectId, projectId)) throw new Error('原生消息持久归属冲突');
+        const record = { ...incoming, projectId };
         if (slot && (slot.kind !== 'native-media-message-slot-v1' || slot.projectId !== projectId || slot.conversationId !== conversationId
           || !['committed', 'suppressed'].includes(slot.state ?? ''))) throw new Error('原生媒体消息槽归属冲突');
         // 投影收据确认过的消息被删除后，任何迟到快照都不能重新创建。
@@ -252,6 +266,7 @@ async function persistMessageRecord(record: ChatMessageRecord, normalizedFrom?: 
         if (previous) {
           if (previous.projectId !== projectId || previous.conversationId !== conversationId || !Number.isSafeInteger(previous.sequence) || previous.sequence < 0
             || !Number.isSafeInteger(previous.updatedAt) || previous.updatedAt < 0) throw new Error('原生消息持久归属冲突');
+          if (readNativeArchiveChatMedia(previous)) return;
           const oldArtifact = previous.mediaResult as MediaGenerationResult | undefined;
           const incomingArtifact = record.mediaResult as MediaGenerationResult | undefined;
           if (slot && (!oldArtifact || oldArtifact.id !== slot.artifactId)) return;
@@ -275,21 +290,77 @@ async function persistMessageRecord(record: ChatMessageRecord, normalizedFrom?: 
     });
     return;
   }
-  await putChatMessageWithSequence(record);
+  await putChatMessageWithSequence(incoming);
 }
 
-/** 一次追加所有候选并保存不可变投影收据；重试不重建已经被用户删除的消息。 */
-export async function projectNativeMediaMessageBatch(record: NativeMediaTaskRecord,
-  canvasNodeIds: readonly (string | undefined)[], isCurrent: () => boolean): Promise<{ created: boolean; messages: ChatMessage[]; batchNote?: string }> {
+type NativeMessageProjectionReceipt = { binding?: unknown; state?: string; ownerId?: string };
+const readProjectionRow = <T>(request: IDBRequest<T>) => new Promise<T>((done, fail) => {
+  request.onsuccess = () => done(request.result); request.onerror = () => fail(request.error);
+});
+
+function nativeMediaMessageBatchBinding(record: NativeMediaTaskRecord) {
   const origin = record.origin;
   if (!origin || record.status !== 'delivered' || !record.apimartImageBatch && !record.localResults
     || record.apimartImageBatch && !nativeImageBatchSettled(record.apimartImageBatch)
     || !/^[a-f0-9]{64}$/.test(record.deliveryDigest ?? '')) throw new Error('原媒体作业尚未完成，未投影消息');
-  const { listNativeMediaTasks } = await import('../indexedDb/nativeMediaTaskRepository');
-  const current = (await listNativeMediaTasks(record.ownerProjectId)).find((row) => row.operationId === record.operationId);
-  if (!current || !configValuesEqual(current, record)) throw new Error('原图片批次回执已变化，未投影消息');
   // 既有APIMart收据不追加category字段，保留其不可变binding字节语义。
   const files = record.apimartImageBatch ? nativeImageBatchResults(record) : nativeMediaLocalOutputs(record);
+  const outputs = files.map((file, ordinal) => ({ ...file,
+    artifactId: `native-media-${record.operationId}${ordinal ? `-${ordinal}` : ''}`,
+    messageId: ordinal ? `media-output-native-media-${record.operationId}-${ordinal}` : origin.messageId,
+  }));
+  const binding = { operationId: record.operationId, ownerProjectId: record.ownerProjectId, canvasId: record.canvasId,
+    episodeId: record.episodeId, projectEpoch: record.projectEpoch, canvasEpoch: record.canvasEpoch,
+    origin, deliveryDigest: record.deliveryDigest, outputs };
+  const receiptId = `native-media-message-projection:${record.operationId}`;
+  const belongsToProject = (ownerId: string) => ownerId === record.ownerProjectId || ownerId === record.canvasId
+    || isRegisteredNativeConversationAlias(record.ownerProjectId, ownerId);
+  return { files, outputs, binding, origin, receiptId, belongsToProject };
+}
+
+function messagesFromNativeMediaProjection(batch: ReturnType<typeof nativeMediaMessageBatchBinding>, receipt: NativeMessageProjectionReceipt,
+  conversation: ChatConversationRecord | undefined, rows: readonly (ChatMessageRecord | undefined)[]): ChatMessage[] {
+  if (!configValuesEqual(receipt.binding, batch.binding) || !['committed', 'suppressed'].includes(receipt.state ?? '')) throw new Error('图片消息投影收据冲突');
+  if (!conversation || conversation.deletedAt || !batch.belongsToProject(conversation.projectId) || receipt.state === 'suppressed') return [];
+  if (receipt.ownerId !== conversation.projectId) throw new Error('原候选会话归属已变化');
+  const outputByMessageId = new Map(batch.outputs.map((output) => [output.messageId, output]));
+  return rows.filter((row): row is ChatMessageRecord => {
+    const output = row && outputByMessageId.get(row.id);
+    const artifact = row?.mediaResult as MediaGenerationResult | undefined;
+    return !!row && !!output && row.role === 'assistant' && row.conversationId === batch.origin.conversationId
+      && row.projectId === conversation.projectId && row.agentTaskId === batch.origin.agentTaskId
+      && artifact?.id === output.artifactId && artifact.sourceUrl === output.relativePath;
+  }).map(fromMessageRecord);
+}
+
+/** 只水化当前页中已经提交的原消息，缺失或已删除的消息不会补写。 */
+export async function loadNativeMediaMessageProjection(record: NativeMediaTaskRecord,
+  loadedIds?: ReadonlySet<string>): Promise<ChatMessage[] | undefined> {
+  const batch = nativeMediaMessageBatchBinding(record);
+  const db = await openDB();
+  const tx = db.transaction([STORE_CHAT_MESSAGES, STORE_CHAT_CONVERSATIONS, STORE_METADATA], 'readonly');
+  const receipt = await readProjectionRow(tx.objectStore(STORE_METADATA).get(batch.receiptId)) as NativeMessageProjectionReceipt | undefined;
+  if (!receipt) return undefined;
+  const [conversation, rows] = await Promise.all([
+    readProjectionRow(tx.objectStore(STORE_CHAT_CONVERSATIONS).get(batch.origin.conversationId)) as Promise<ChatConversationRecord | undefined>,
+    Promise.all(batch.outputs.filter((output) => !loadedIds || loadedIds.has(output.messageId)).map((output) =>
+      readProjectionRow(tx.objectStore(STORE_CHAT_MESSAGES).get(output.messageId)) as Promise<ChatMessageRecord | undefined>)),
+  ]);
+  return messagesFromNativeMediaProjection(batch, receipt, conversation, rows);
+}
+
+/** 一次追加所有候选并保存不可变投影收据；仅首次投影需要重新核对全部产物字节。 */
+export async function projectNativeMediaMessageBatch(record: NativeMediaTaskRecord,
+  canvasNodeIds: readonly (string | undefined)[], isCurrent: () => boolean): Promise<{ created: boolean; messages: ChatMessage[]; batchNote?: string }> {
+  const batch = nativeMediaMessageBatchBinding(record);
+  const { origin, files, outputs, binding, receiptId, belongsToProject } = batch;
+  const { listNativeMediaTasks } = await import('../indexedDb/nativeMediaTaskRepository');
+  const current = (await listNativeMediaTasks(record.ownerProjectId, { canvasId: record.canvasId, operationId: record.operationId })).find((row) => row.operationId === record.operationId);
+  if (!current || !configValuesEqual(current, record)) throw new Error('原图片批次回执已变化，未投影消息');
+  if (!files.length || files.length !== canvasNodeIds.length) throw new Error('图片候选集合不完整，未投影消息');
+  const committed = await loadNativeMediaMessageProjection(record);
+  if (!isCurrent()) throw new Error('原画布已切换，图片回执保留');
+  if (committed) return { created: false, messages: committed };
   const categories = nativeMediaLocalOutputs(record).map((file) => file.category);
   const summary = nativeImageBatchSummary(record);
   if (record.apimartImageBatch && !summary) throw new Error('原图片批次缺少完整统计，未投影消息');
@@ -297,7 +368,7 @@ export async function projectNativeMediaMessageBatch(record: NativeMediaTaskReco
   const partialDelivery = summary && (summary.failedTasks > 0 || summary.failedSubmissions > 0 || summary.unknownSubmissions > 0 || summary.notStartedSubmissions > 0 || summary.candidateCount < summary.requestedCount);
   let partialNote = partialDelivery && summary ? `原批次部分完成：已保存 ${summary.candidateCount} 个候选，失败任务 ${summary.failedTasks} 个，失败提交 ${summary.failedSubmissions} 个，待核对提交 ${summary.unknownSubmissions} 个，未开始提交 ${summary.notStartedSubmissions} 个。` : '';
   if (!record.apimartImageBatch) {
-    const workflow = record.recovery?.kind === 'workflow' && !record.completion ? await (await import('../nativeWorkflowRepository')).readNativeWorkflowSummary(record) : undefined;
+    const workflow = record.recovery?.kind === 'workflow' && !record.completion ? await (await import('../indexedDb/nativeWorkflowRepository')).readNativeWorkflowSummary(record) : undefined;
     const failedTasks = record.completion?.failedTasks ?? workflow?.failedTasks ?? 0;
     const failedSubmissions = record.completion?.failedSubmissions ?? workflow?.failedSubmissions ?? 0;
     const unknownSubmissions = record.completion?.unknownSubmissions ?? workflow?.unknownSubmissions ?? 0;
@@ -308,42 +379,23 @@ export async function projectNativeMediaMessageBatch(record: NativeMediaTaskReco
     }
   }
   const outputLabel = record.apimartImageBatch ? '候选图片' : '媒体产物';
-  if (!files.length || files.length !== canvasNodeIds.length) throw new Error('图片候选集合不完整，未投影消息');
-  const { readNativeMediaLocalResult } = await import('../nativeMediaLocalResult');
+  const { readNativeMediaLocalResult } = await import('../ai/nativeMedia/nativeMediaLocalResult');
   for (const file of files) { await readNativeMediaLocalResult(record.canvasId, file); if (!isCurrent()) throw new Error('原画布已切换，图片回执保留'); }
-  const outputs = files.map((file, ordinal) => ({ ...file,
-    artifactId: `native-media-${record.operationId}${ordinal ? `-${ordinal}` : ''}`,
-    messageId: ordinal ? `media-output-native-media-${record.operationId}-${ordinal}` : origin.messageId,
-  }));
-  const binding = { operationId: record.operationId, ownerProjectId: record.ownerProjectId, canvasId: record.canvasId,
-    episodeId: record.episodeId, projectEpoch: record.projectEpoch, canvasEpoch: record.canvasEpoch,
-    origin, deliveryDigest: record.deliveryDigest, outputs };
-  const receiptId = `native-media-message-projection:${record.operationId}`;
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction([STORE_CHAT_MESSAGES, STORE_CHAT_CONVERSATIONS, STORE_METADATA], 'readwrite', { durability: 'strict' });
     if (tx.durability !== 'strict') { tx.abort(); reject(new Error('图片消息需要耐久投影事务')); return; }
     const messages = tx.objectStore(STORE_CHAT_MESSAGES), conversations = tx.objectStore(STORE_CHAT_CONVERSATIONS), metadata = tx.objectStore(STORE_METADATA);
-    const read = <T>(request: IDBRequest<T>) => new Promise<T>((done, fail) => { request.onsuccess = () => done(request.result); request.onerror = () => fail(request.error); });
+    const read = readProjectionRow;
     let result: { created: boolean; messages: ChatMessage[]; batchNote?: string } | undefined, failure: unknown;
     const work = async () => {
       const [receipt, conversation, stored] = await Promise.all([
-        read(metadata.get(receiptId)) as Promise<{ binding?: unknown; state?: string; ownerId?: string } | undefined>,
+        read(metadata.get(receiptId)) as Promise<NativeMessageProjectionReceipt | undefined>,
         read(conversations.get(origin.conversationId)) as Promise<ChatConversationRecord | undefined>,
         Promise.all(outputs.map((output) => read(messages.get(output.messageId)) as Promise<ChatMessageRecord | undefined>)),
       ]);
       if (!isCurrent()) throw new Error('原画布已切换，图片回执保留');
-      const belongs = (row: ChatMessageRecord | undefined, ordinal: number) => !!row && row.id === outputs[ordinal].messageId
-        && row.conversationId === origin.conversationId && row.projectId === conversation?.projectId
-        && row.agentTaskId === origin.agentTaskId && (row.mediaResult as MediaGenerationResult | undefined)?.id === outputs[ordinal].artifactId;
-      if (receipt) {
-        if (!configValuesEqual(receipt.binding, binding) || !['committed', 'suppressed'].includes(receipt.state ?? '')) throw new Error('图片消息投影收据冲突');
-        if (!conversation || conversation.deletedAt || ![record.ownerProjectId, record.canvasId].includes(conversation.projectId)
-          || receipt.state === 'suppressed') return { created: false, messages: [] };
-        if (receipt.ownerId !== conversation.projectId) throw new Error('原候选会话归属已变化');
-        // 缺失记录表示用户删除；只水化仍存在的精确原消息，不补建。
-        return { created: false, messages: stored.filter((row, ordinal): row is ChatMessageRecord => belongs(row, ordinal)).map(fromMessageRecord) };
-      }
+      if (receipt) return { created: false, messages: messagesFromNativeMediaProjection(batch, receipt, conversation, stored) };
       const root = stored[0];
       if (!conversation || conversation.deletedAt || !root) {
         for (const output of outputs) metadata.add({ id: nativeMediaSlotKey(output.messageId), kind: 'native-media-message-slot-v1',
@@ -352,7 +404,7 @@ export async function projectNativeMediaMessageBatch(record: NativeMediaTaskReco
         metadata.add({ id: receiptId, kind: 'native-media-message-projection-v1', binding, state: 'suppressed', createdAt: Date.now() });
         return { created: false, messages: [] };
       }
-      if (![record.ownerProjectId, record.canvasId].includes(conversation.projectId) || root.projectId !== conversation.projectId
+      if (!belongsToProject(conversation.projectId) || root.projectId !== conversation.projectId
         || root.conversationId !== origin.conversationId || root.id !== origin.messageId || root.role !== 'assistant'
         || !Number.isSafeInteger(conversation.updatedAt) || conversation.updatedAt < 0
         || !Number.isSafeInteger(root.sequence) || root.sequence < 0 || !Number.isSafeInteger(root.updatedAt) || root.updatedAt < 0
@@ -400,8 +452,10 @@ export async function loadMessages(
   conversationId: string,
   offset: number = 0,
   limit: number = 50,
-): Promise<{ messages: ChatMessage[]; total: number }> {
-  const result = await getConversationMessages(conversationId, offset, limit);
+  before?: Pick<ChatMessageRecord, 'sequence' | 'id'>,
+): Promise<{ messages: ChatMessage[]; total: number; oldest?: Pick<ChatMessageRecord, 'sequence' | 'id'> }> {
+  const result = await getConversationMessages(conversationId, offset, limit, before);
+  const oldest = result.messages.at(-1);
   const records = await Promise.all(result.messages.map(normalizeMessageMediaRecord));
   await Promise.all(records.map((record, index) => (
     record === result.messages[index] ? Promise.resolve() : persistMessageRecord(record, result.messages[index])
@@ -409,6 +463,7 @@ export async function loadMessages(
   return {
     messages: records.map(fromMessageRecord).reverse(), // 反转回正序
     total: result.total,
+    ...(oldest ? { oldest: { sequence: oldest.sequence, id: oldest.id } } : {}),
   };
 }
 

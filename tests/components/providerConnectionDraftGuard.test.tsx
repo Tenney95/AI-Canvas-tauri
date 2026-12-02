@@ -42,6 +42,7 @@ import type { VolcengineTosConfig, VolcengineTosCredentials } from '../../src/ty
 import type { ImageHostingConfig } from '../../src/types/imageHosting';
 import { IMAGE_HOSTING_TEMPLATES } from '../../src/services/imageHostingTemplates';
 import { MUSE_MODEL_MANIFEST } from '../../src/services/ai/museModels';
+import { getProviderDefinition, KLING_BASE_URL } from '../../src/services/ai/providerCatalogService';
 import type { ProviderModelSelection } from '../../src/types';
 
 type Element = ReactElement<Record<string, unknown> & { children?: unknown }>;
@@ -114,6 +115,34 @@ beforeEach(() => {
   render();
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it('restores saved Kling limits over the catalog and keeps them when refreshing the local manifest', async () => {
+  const models = [...getProviderDefinition('kling')!.models!];
+  const image = models.find((model) => model.id === 'kling-image-4.0')!;
+  const video = models.find((model) => model.id === 'kling-video-4.0-flash-first-frame')!;
+  const connectionId = 'kling-user';
+  const saved: ApiProviderConfig = {
+    name: 'Kling', catalogId: 'kling', apiKey: 'fixture-key', baseUrl: KLING_BASE_URL, catalogModels: models,
+    selectedModels: [
+      { ...image, provider: connectionId, imageCapability: { ...image.imageCapability, promptMaxCharacters: 1000, promptMaxNonAsciiCharacters: 500 } },
+      { ...video, provider: connectionId, videoCapability: { ...video.videoCapability, maxDuration: 12, durations: video.videoCapability?.durations?.filter((seconds) => seconds <= 12) } },
+    ],
+  };
+  driver.scope = { values: [], index: 0 };
+  props = { ...props, connectionId, initialConfig: saved, initialModelId: undefined,
+    providerConfigs: { [connectionId]: saved }, fallbackModels: { kling: models } };
+  render();
+  const assertSavedLimits = () => {
+    expect(section().selectedModels.find((model) => model.id === image.id)?.imageCapability).toMatchObject({
+      promptMaxCharacters: 1000, promptMaxNonAsciiCharacters: 500,
+    });
+    expect(section().selectedModels.find((model) => model.id === video.id)?.videoCapability?.maxDuration).toBe(12);
+  };
+  assertSavedLimits();
+  await section().onFetchModels();
+  render();
+  assertSavedLimits();
+});
 
 function prepareVolcengine(config?: VolcengineTosConfig) {
   driver.scope = { values: [], index: 0 };
@@ -210,7 +239,7 @@ describe('火山 TOS 配置草稿', () => {
     expect(form().catalogMessage).toContain('同时填写');
   });
 
-  it('连接保存失败后保留新引用供重试，成功后清理未被其他连接使用的旧引用', async () => {
+  it('连接保存失败后保留新引用供重试，已持久化的旧引用交由配置事务清理', async () => {
     prepareVolcengine(existing);
     vi.mocked(props.onSave).mockRejectedValueOnce(new Error('连接保存失败'));
     tos().onCredentialsChange(keys); render();
@@ -225,9 +254,20 @@ describe('火山 TOS 配置草稿', () => {
     expect(JSON.stringify(saved)).not.toContain(keys.secretAccessKey);
     click('保存更改'); await settle();
     expect(driver.persistTos).toHaveBeenLastCalledWith(expect.objectContaining({ credentialRef: nextRef }), { accessKeyId: '', secretAccessKey: '' });
-    expect(driver.removeTos).toHaveBeenCalledExactlyOnceWith(existing.credentialRef);
+    expect(driver.removeTos).not.toHaveBeenCalled();
     driver.confirm.mockClear(); click('取消'); await settle();
     expect(driver.confirm).not.toHaveBeenCalled();
+  });
+
+  it('前次保存失败后清除 TOS，只清理没有提交过的草稿凭据', async () => {
+    prepareVolcengine(existing);
+    vi.mocked(props.onSave).mockRejectedValueOnce(new Error('连接保存失败'));
+    tos().onCredentialsChange(keys); render();
+    click('保存更改'); await settle();
+    const orphan = tos().config!.credentialRef;
+    tos().onChange(undefined); render();
+    click('保存更改'); await settle();
+    expect(driver.removeTos).toHaveBeenCalledExactlyOnceWith(orphan);
   });
 
   it('旧 TOS 引用仍被其他连接使用时不清理', async () => {
@@ -375,6 +415,28 @@ describe('自定义图床复用表单', () => {
     expect(onChange).not.toHaveBeenCalled();
     expect(onApiKeyChange).not.toHaveBeenCalled();
   });
+});
+
+it('副本沿用源模型协议和 Key，直接添加时为所有模型换用新的连接 ID', async () => {
+  const source = props.initialConfig!;
+  const [model] = source.selectedModels!;
+  driver.scope = { values: [], index: 0 };
+  props = { ...props, connectionId: undefined, initialModelId: undefined, initialConfig: {
+    ...source, name: `${source.name} Copy`, chatApiProtocol: 'openai-responses',
+    selectedModels: [{ ...model, executionProfile: { preset: 'openai-responses' } }],
+    catalogModels: [model],
+  }, providerConfigs: { 'custom-user': { ...source, chatApiProtocol: 'openai-responses' } } };
+  render();
+  expect(form()).toMatchObject({ editing: false, apiKey: source.apiKey, baseUrl: source.baseUrl, duplicateConnectionName: '' });
+  expect(button('添加厂商').props.disabled).toBe(false);
+  click('添加厂商');
+  await settle();
+  const [id, saved] = vi.mocked(props.onSave).mock.calls[0];
+  expect(id).toMatch(/^custom-/);
+  expect(id).not.toBe('custom-user');
+  const copiedModel = { ...model, provider: id, executionProfile: { preset: 'openai-responses' } };
+  expect(saved).toMatchObject({ name: `${source.name} Copy`, apiKey: source.apiKey, baseUrl: source.baseUrl,
+    chatApiProtocol: 'openai-responses', selectedModels: [copiedModel], catalogModels: [copiedModel] });
 });
 
 describe('自定义连接未完成草稿保护', () => {

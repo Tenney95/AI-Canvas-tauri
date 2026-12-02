@@ -1,10 +1,10 @@
 /** 旧模型归档的一致捕获；作品、可见历史和协作状态来自同一个只读事务。 */
 import type { ProjectSaveData } from '../storageService';
-import type { ProjectArchiveChatPayload } from '../projectTransferService';
+import type { ProjectArchiveChatPayload } from '../projectTransfer/projectTransferService';
 import type { ProjectExchangeState, ProjectExchangeStoredRevision } from '../../types/projectExchange';
 import { configValuesEqual } from '../configPatch';
-import { portableArchiveChat } from '../projectArchiveValidation';
-import { PROJECT_EXCHANGE_LIMITS } from '../projectExchangeFormat';
+import { portableArchiveChat } from '../projectTransfer/projectArchiveValidation';
+import { PROJECT_EXCHANGE_LIMITS } from '../projectTransfer/projectExchangeFormat';
 import { openDB, STORE_PROJECTS, STORE_METADATA, STORE_CHAT_CONVERSATIONS, STORE_CHAT_MESSAGES,
   STORE_PROJECT_MEMORIES, STORE_PROJECT_EXCHANGE_STATES, STORE_PROJECT_EXCHANGE_SNAPSHOTS } from './schema';
 import { withLegacyProjectWrite } from './legacyProjectWriteGuard';

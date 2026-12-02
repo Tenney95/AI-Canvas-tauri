@@ -21,7 +21,7 @@ describe('项目模型旧消费者与正式门禁只读审计', () => {
       expect.objectContaining({ file: 'src/services/indexedDb/projectImportRepository.ts', category: 'recovery-retained' }),
       expect.objectContaining({ file: 'src/services/dramaAssetTransferService.ts', category: 'legacy-support', priority: 'P2' }),
       expect.objectContaining({ file: 'src/services/projectModelRouter.ts', category: 'legacy-readonly-adapter', priority: 'P1' }),
-      expect.objectContaining({ file: 'src/services/nativeArchiveHistoryCommit.ts', category: 'legacy-archive', priority: 'P1' }),
+      expect.objectContaining({ file: 'src/services/indexedDb/nativeArchiveHistoryCommit.ts', category: 'legacy-archive', priority: 'P1' }),
       expect.objectContaining({ file: 'src/services/projectModelBackup.ts', category: 'backup-audit-retained' }),
       expect.objectContaining({ file: 'src/projectModelFixtureHost.ts', category: 'fixture-source-retained', priority: 'P3' }),
     ]));
@@ -46,8 +46,8 @@ describe('项目模型旧消费者与正式门禁只读审计', () => {
       ['table', 'facade'], routerBudgets).violations).toContainEqual(expect.objectContaining({
       code: 'legacy-call-budget-exceeded', scope: 'resolveProjectModel', target: 'getProjectById', count: 2, max: 1,
     }));
-    const importer = 'src/services/nativeArchiveHistoryCommit.ts';
-    const importSource = `import { STORE_PROJECTS } from './indexedDb/schema';
+    const importer = 'src/services/indexedDb/nativeArchiveHistoryCommit.ts';
+    const importSource = `import { STORE_PROJECTS } from './schema';
       async function commitNativeArchiveHistory() { const tx = db.transaction([STORE_PROJECTS, 'metadata']);
         const work = async () => tx.objectStore(STORE_PROJECTS).getKey('id'); return work(); }`;
     const importBudgets = [
@@ -175,7 +175,7 @@ describe('项目模型旧消费者与正式门禁只读审计', () => {
       const result = newRepository.read() ?? getProjectById('p');`;
     const codes = scanProjectModelSource('src/services/projectModelNew.ts', source).violations.map((item) => item.code);
     expect(codes).toContain('active-model-branch-uses-legacy'); expect(codes).toContain('new-model-value-falls-back-to-legacy');
-    expect(scanProjectModelSource('src/services/projectModelArchiveService.ts', `if(version===1) return adaptSnapshotV1ToV2(snapshot);`).violations).toEqual([]);
+    expect(scanProjectModelSource('src/services/projectTransfer/projectModelArchiveService.ts', `if(version===1) return adaptSnapshotV1ToV2(snapshot);`).violations).toEqual([]);
   });
 
   it('正式开关只接受真实AST字面量，注释false或运行时包装不能冒充关闭', () => {

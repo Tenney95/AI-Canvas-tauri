@@ -1,14 +1,17 @@
 /** 新项目提交前的权威读回编排；只使用隔离替身，不访问真实文件。 */
 import { beforeEach, expect, it, vi } from 'vitest';
+import type { ProjectModelArchiveAsset } from '../../src/services/projectTransfer/projectModelArchiveService';
 import type { NativeProjectUpdateJournal } from '../../src/services/indexedDb/nativeProjectRepository';
 
-const probes = vi.hoisted(() => ({ backup: vi.fn(async () => {}), capture: vi.fn(), inspect: vi.fn(async () => []),
+const legacyAudioMedia = [{ id: 'old-audio', kind: 'file', extension: 'pcm', bytes: 4, sha256: 'a'.repeat(64) }];
+
+const probes = vi.hoisted(() => ({ backup: vi.fn(async () => {}), capture: vi.fn(), inspect: vi.fn<() => Promise<ProjectModelArchiveAsset[]>>(async () => []),
   publish: vi.fn(async () => {}), points: vi.fn(async () => [] as Array<{ operationId: string }>), restore: vi.fn(async () => {}),
   openBackup: vi.fn(), project: vi.fn(), remove: vi.fn(async () => {}) }));
 vi.mock('@tauri-apps/plugin-fs', () => ({ remove: probes.remove }));
-vi.mock('../../src/services/projectModelArchiveService', () => ({ prepareProjectModelArchiveCapture: probes.project }));
-vi.mock('../../src/services/nativeProjectArchiveService', () => ({ captureNativeProjectArchive: probes.capture }));
-vi.mock('../../src/services/projectModelArchiveNativePort', () => ({
+vi.mock('../../src/services/projectTransfer/projectModelArchiveService', () => ({ prepareProjectModelArchiveCapture: probes.project }));
+vi.mock('../../src/services/projectTransfer/nativeProjectArchiveService', () => ({ captureNativeProjectArchive: probes.capture }));
+vi.mock('../../src/services/projectTransfer/projectModelArchiveNativePort', () => ({
   createBoundProjectModelArchiveExportPort: () => ({ inspectAssets: probes.inspect }),
   createBoundProjectModelArchiveImportPort: () => ({ verifyMediaPublication: probes.publish }),
 }));
@@ -27,8 +30,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   probes.capture.mockResolvedValue({ value: { sourceToken: 'source-token' }, changeRevision: 4 });
   probes.inspect.mockResolvedValue([]); probes.points.mockResolvedValue([]);
-  probes.project.mockResolvedValue({ snapshot: { stable: true }, payload: {} });
-  probes.openBackup.mockResolvedValue({ directory: 'fixture', source: { snapshot: { stable: true }, payload: {} } });
+  probes.project.mockResolvedValue({ snapshot: { stable: true, media: legacyAudioMedia }, payload: {} });
+  probes.openBackup.mockResolvedValue({ directory: 'fixture', source: { snapshot: { stable: true, media: legacyAudioMedia }, payload: {} } });
 });
 
 it('先读回独立备份、原项目和媒体，再复核目标发布；缺任一证据不继续', async () => {
@@ -49,6 +52,18 @@ it('先读回独立备份、原项目和媒体，再复核目标发布；缺任�
   await expect(verifyNativeProjectUpdateCommit(journal)).rejects.toThrow('素材不完整');
 });
 
+it('旧附件缺失或摘要变化时保留原更新，停止备份读回和目标发布', async () => {
+  const journal = operation();
+  const oldAsset = { rootRef: 'root', path: 'imports/original/附件.png', bytes: 1, sha256: 'a'.repeat(64) };
+  journal.oldAssets = [oldAsset];
+  probes.inspect.mockRejectedValueOnce(new Error('项目引用的素材缺失，无法安全导出'));
+  await expect(verifyNativeProjectUpdateCommit(journal)).rejects.toThrow('项目引用的素材缺失');
+  probes.inspect.mockResolvedValueOnce([{ ...oldAsset, sha256: 'b'.repeat(64) }]);
+  await expect(verifyNativeProjectUpdateCommit(journal)).rejects.toThrow('项目素材在更新期间变化');
+  expect(probes.openBackup).not.toHaveBeenCalled();
+  expect(probes.publish).not.toHaveBeenCalled();
+});
+
 it('全局素材在核验时使用已冻结的项目副本，不重新复制或读取今日全局版本', async () => {
   const journal = operation();
   journal.expected.aggregate.content = { dramaAssets: { scenes: [{ imageAssetId: 'global-index' }] } } as never;
@@ -56,14 +71,14 @@ it('全局素材在核验时使用已冻结的项目副本，不重新复制或�
     content: { dramaAssets: { scenes: [{ assetId: 'global-index', relativePath: 'imports/global-fixture/a.png' }] } } } };
   journal.recoveryState = { capture: frozen as never, exchange: {} as never, assets: [], globalFiles: [], referenceFiles: [] };
   await verifyNativeProjectUpdateCommit(journal);
-  expect(probes.project).toHaveBeenCalledWith(frozen, []);
+  expect(probes.project).toHaveBeenCalledWith(frozen, [], legacyAudioMedia, 'snapshot');
   expect(probes.publish).toHaveBeenCalledOnce();
   expect(probes.inspect).toHaveBeenNthCalledWith(1, journal.expected);
   expect(probes.inspect).toHaveBeenNthCalledWith(2, frozen);
 });
 
 it('素材字节相同也不能接受标签或图片专属信息不同的备份', async () => {
-  probes.project.mockResolvedValueOnce({ snapshot: { stable: true }, payload: { assetMetadata: { version: 1, records: [] } } });
+  probes.project.mockResolvedValueOnce({ snapshot: { stable: true, media: legacyAudioMedia }, payload: { assetMetadata: { version: 1, records: [] } } });
   await expect(verifyNativeProjectUpdateCommit(operation())).rejects.toThrow('独立备份与更新前项目内容不一致');
   expect(probes.publish).not.toHaveBeenCalled();
 });

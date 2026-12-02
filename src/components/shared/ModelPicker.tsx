@@ -4,7 +4,7 @@
 import { useId, useLayoutEffect, useEffect, useRef, useState, useCallback, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useT } from '../../i18n';
-import { calcAnchoredPosition } from '../../utils/popupPosition';
+import { trackModelMenuPosition } from './modelMenuPosition';
 
 export interface ModelPickerItem {
   value: string;
@@ -35,6 +35,7 @@ export interface ModelMenuProps {
   expandedGroupIds: readonly string[];
   onGroupToggle: (id: string) => void;
   emptyText?: string;
+  emptyAction?: { label: string; onClick: () => void };
   onClose?: () => void;
 }
 
@@ -66,7 +67,7 @@ function focusModelMenuControl(menu: HTMLElement | null, control?: HTMLButtonEle
 
 /** 公共菜单不读取配置、凭据或默认偏好；折叠与选择均由调用方控制。 */
 export function ModelMenu({ groups, value, onChange, expandedGroupIds, onGroupToggle,
-  emptyText, onClose }: ModelMenuProps) {
+  emptyText, emptyAction, onClose }: ModelMenuProps) {
   const t = useT();
   const menuRef = useRef<HTMLDivElement>(null);
   const focusGroupRef = useRef<string | null>(null);
@@ -140,7 +141,13 @@ export function ModelMenu({ groups, value, onChange, expandedGroupIds, onGroupTo
 
   return <div ref={menuRef} className="ui-model-menu" role="menu" aria-label={t('模型与工作流')} tabIndex={-1}
     data-ui-select-portal="" onKeyDown={handleKeyDown}>
-    {visibleGroups.length === 0 ? <p className="ui-model-menu__empty" role="status">{emptyText ?? t('暂无可用模型')}</p>
+    {visibleGroups.length === 0 ? <>
+      <p className="ui-model-menu__empty" role="status">{emptyText ?? t('暂无可用模型')}</p>
+      {emptyAction && <button type="button" role="menuitem" tabIndex={-1} data-model-menu-control=""
+        className="ui-menu__item" onClick={(event) => { event.stopPropagation(); emptyAction.onClick(); }}>
+        {emptyAction.label}
+      </button>}
+    </>
       : visibleGroups.map((group, groupIndex) => {
         const expanded = !group.disabled && expandedGroupIds.includes(group.id);
         const headerId = `${menuId}-group-${groupIndex}`;
@@ -244,36 +251,11 @@ export default function ModelPicker({ groups, value, onChange, placeholder: cust
     const portal = portalRef.current;
     const trigger = triggerRef.current;
     if (!expanded || !portal || !trigger) return;
-    const update = () => {
-      const rect = trigger.getBoundingClientRect();
-      const availableHeight = Math.max(rect.top - 12, window.innerHeight - rect.bottom - 12, 0);
-      portal.style.width = `${Math.min(380, Math.max(0, window.innerWidth - 16))}px`;
-      portal.style.maxHeight = `${Math.min(360, availableHeight)}px`;
-      let layer = 300;
-      for (let parent: HTMLElement | null = wrapRef.current; parent; parent = parent.parentElement) {
-        const value = Number.parseInt(window.getComputedStyle(parent).zIndex, 10);
-        if (Number.isFinite(value)) layer = Math.max(layer, value + 1);
-      }
-      portal.style.zIndex = String(layer);
-      const position = calcAnchoredPosition(rect, portal.offsetWidth, portal.offsetHeight, 4, 8);
-      portal.style.left = `${position.left}px`;
-      portal.style.top = `${position.top}px`;
-      portal.dataset.placement = position.placement;
-    };
-    update();
+    const stopPositioning = trackModelMenuPosition(trigger, portal);
     const target = portal.querySelector<HTMLButtonElement>('[aria-checked="true"]:not(:disabled)')
       ?? portal.querySelector<HTMLButtonElement>('[data-model-menu-control]:not(:disabled)');
     focusModelMenuControl(portal, target ?? undefined);
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
-    observer?.observe(portal);
-    observer?.observe(trigger);
-    window.addEventListener('resize', update);
-    document.addEventListener('scroll', update, true);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener('resize', update);
-      document.removeEventListener('scroll', update, true);
-    };
+    return stopPositioning;
   }, [expanded]);
 
   return <div ref={wrapRef} className={`ui-select ui-select--custom ui-model-picker nodrag nopan ${className}`}>

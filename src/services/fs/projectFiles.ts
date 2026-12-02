@@ -1,6 +1,7 @@
 /**
  * projectFiles — 校验项目相对引用并读写不可变项目文件。
  */
+import { invoke } from '@tauri-apps/api/core';
 import {
   exists,
   lstat,
@@ -8,9 +9,11 @@ import {
   readFile,
   writeFile,
 } from '@tauri-apps/plugin-fs';
-import { normalizeDirectorProjectRelativePath } from '../directorSceneSchema';
+import { AGENT_PROJECT_WORKSPACE_DIRECTORY } from '../../utils/agentProjectWorkspace';
+import { normalizeDirectorProjectRelativePath } from '../director/directorSceneSchema';
 import {
   ensureProjectDataDir,
+  getNativeProjectOwner,
   getProjectDataDir,
   isTauriEnv,
   joinPath,
@@ -19,6 +22,7 @@ import {
 
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const PROJECT_FILE_REFERENCE_KEYS = new Set(['relativePath', 'sha256', 'bytes']);
+const IS_WINDOWS = typeof navigator !== 'undefined' && /^win/i.test(navigator.platform || '');
 
 export interface ProjectFileReference {
   relativePath: string;
@@ -226,6 +230,7 @@ export async function writeImmutableProjectFile(input: {
   assertCurrent?: () => void;
 }): Promise<ImmutableWriteResult> {
   const reference = assertProjectFileReference(input.reference, input.maxBytes);
+  const agentWorkspace = reference.relativePath.toLowerCase().startsWith(`${AGENT_PROJECT_WORKSPACE_DIRECTORY}/`);
   const data = Uint8Array.from(input.data);
   if (data.byteLength !== reference.bytes || await sha256Hex(data) !== reference.sha256) {
     fail(`项目文件 ${reference.relativePath} 的待写入内容与引用不匹配`);
@@ -235,6 +240,10 @@ export async function writeImmutableProjectFile(input: {
     input.assertCurrent?.();
     const root = await ensureCheckedProjectRoot(input.projectId);
     input.assertCurrent?.();
+    if (IS_WINDOWS && agentWorkspace) {
+      await invoke('prepare_project_agent_workspace', { projectDir: root, nativeProjectId: getNativeProjectOwner(input.projectId) });
+      input.assertCurrent?.();
+    }
     await ensureCheckedParents(root, reference.relativePath);
     input.assertCurrent?.();
     const target = joinPath(root, reference.relativePath);
@@ -262,7 +271,7 @@ export async function writeImmutableProjectFile(input: {
     const persisted = await readVerifiedFromRoot(root, reference);
     input.assertCurrent?.();
     if (!bytesEqual(persisted, data)) fail(`项目文件 ${reference.relativePath} 写后复核失败`);
-    notifyProjectDiskChanged();
+    if (!agentWorkspace) notifyProjectDiskChanged();
     return { ...reference, created: true };
   });
 }

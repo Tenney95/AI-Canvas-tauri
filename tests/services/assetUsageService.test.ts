@@ -2,8 +2,10 @@
  * assetUsageService — 回归测试：asset usage identity matching。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { GENERAL_ASSISTANT_SCOPE_ID } from '../../src/services/chat/assistantScope';
 import type { AssetUsageTarget } from '../../src/types/assetUsage';
 const io = vi.hoisted(() => ({ projects: vi.fn(), project: vi.fn(), globals: vi.fn(), details: vi.fn(), nativeCapture: vi.fn(), retired: vi.fn(), history: vi.fn(),
+  conversations: vi.fn(), messages: vi.fn(), tasks: vi.fn(),
   nativeCatalog: [] as unknown[],
   state: { value: {} as Record<string, unknown> } }));
 vi.mock('@tauri-apps/api/core', async (importOriginal) => ({
@@ -19,18 +21,48 @@ vi.mock('../../src/store/useAppStore', () => ({ useAppStore: { getState: () => i
 vi.mock('../../src/services/indexedDbService', () => ({
   getAllProjects: io.projects, getProjectById: io.project, getAllGlobalCharacters: io.globals,
   getAllGlobalDramaAssets: async () => [], getHistoryEntriesPage: io.history,
-  getProjectConversations: async () => [], getTrashConversations: async () => [], getConversationMessages: async () => ({ messages: [], total: 0 }),
-  getProjectAgentTasks: async () => [], listVideoEditorProjectsByProject: async () => [], getAllWorkflows: async () => [], getAllPresets: async () => [], getAssetImageRecords: io.details,
+  getProjectConversations: io.conversations, getConversationMessages: io.messages,
+  getProjectAgentTasks: io.tasks, listVideoEditorProjectsByProject: async () => [], getAllWorkflows: async () => [], getAllPresets: async () => [], getAssetImageRecords: io.details,
 }));
-import { loadAssetUsage, matchesAssetUsage } from '../../src/services/assetUsageService';
+import { assetUsageFileTreesOverlap, loadAssetDirectoryUsage, loadAssetUsage, matchesAssetUsage } from '../../src/services/assetUsageService';
 const file: AssetUsageTarget = { kind: 'file', path: 'D:/media/a b.png', assetId: 'file-a', name: '图' };
 beforeEach(() => {
   vi.clearAllMocks(); io.projects.mockResolvedValue([{ id: 'project', name: '项目' }]); io.globals.mockResolvedValue([]); io.details.mockResolvedValue([]);
   io.nativeCatalog = []; io.retired.mockResolvedValue([]); io.history.mockResolvedValue({ records: [], hasMore: false });
+  io.conversations.mockResolvedValue([]); io.messages.mockResolvedValue({ messages: [], total: 0 });
+  io.tasks.mockResolvedValue([]);
   io.state.value = { currentProjectId: 'project', projects: [{ id: 'project', name: '项目' }], projectName: '项目', nodes: [],
     dramaAssets: { characters: [], scenes: [], props: [] }, globalCharacters: [], globalScenes: [], globalProps: [], history: [], messages: [], workflows: [], userPresets: [] };
 });
 describe('asset usage identity matching', () => {
+  it('checks a whole directory by absolute path ancestry, encoded mentions and owned asset IDs', () => {
+    const target = { kind: 'file' as const, path: 'D:/data/retired', name: '', directoryAssetIds: new Set(['asset-owned']) };
+    expect(matchesAssetUsage({ filePath: 'd:\\DATA\\retired\\images\\asset.png' }, target)).toBe(true);
+    expect(matchesAssetUsage(`参考 @asset{${encodeURIComponent('D:/data/retired/refs/图.png')}}`, target)).toBe(true);
+    expect(matchesAssetUsage({ imageAssetId: 'asset-owned' }, target)).toBe(true);
+    expect(matchesAssetUsage({ imageRelativePath: '../retired/refs/图.png' }, target, { root: 'D:/data/active' })).toBe(true);
+    expect(matchesAssetUsage({ filePath: 'D:/data/retired-other/asset.png' }, target)).toBe(false);
+    expect(assetUsageFileTreesOverlap('D:/data', target.path)).toBe(true);
+    expect(assetUsageFileTreesOverlap('D:/data/retired-other', target.path)).toBe(false);
+  });
+
+  it('protects persisted general assistant messages and tasks when checking a directory for recycling', async () => {
+    io.projects.mockResolvedValue([]);
+    Object.assign(io.state.value, { currentProjectId: null, projects: [], projectLoadStatus: 'ready', edges: [], groups: [], conversations: [] });
+    io.conversations.mockImplementation(async (_id: string, options?: { includeDeleted?: boolean }) =>
+      options?.includeDeleted ? [{ id: 'general' }, { id: 'general-trash', deletedAt: 1 }] : [{ id: 'general' }]);
+    io.messages.mockImplementation(async (id: string) => ({ messages: [{ id, content: `@asset{${encodeURIComponent(file.path)}}` }], total: 1 }));
+    io.tasks.mockResolvedValue([{ id: 'general-task', input: { assetId: 'owned' } }]);
+
+    expect((await loadAssetUsage(file)).locations).toEqual([]);
+    expect(io.conversations).not.toHaveBeenCalled();
+    const report = await loadAssetDirectoryUsage('D:/media', new Set(['owned']), new Set());
+    expect(io.conversations).toHaveBeenCalledTimes(1);
+    expect(io.conversations).toHaveBeenCalledWith(GENERAL_ASSISTANT_SCOPE_ID, { includeDeleted: true });
+    expect(io.tasks).toHaveBeenCalledWith(GENERAL_ASSISTANT_SCOPE_ID);
+    expect(report.locations.map(({ key }) => key)).toEqual(['chat:general', 'chat:general-trash', 'task:general-task']);
+  });
+
   it('matches encoded asset tokens and exact local identities without matching names or partial paths', () => {
     expect(matchesAssetUsage(`参考 @asset{${encodeURIComponent(file.path)}}`, file)).toBe(true);
     expect(matchesAssetUsage('参考 @asset{D%3A%2Fmedia%2Fother%2Fa%20b.png}', file)).toBe(false);
@@ -114,6 +146,27 @@ describe('asset usage identity matching', () => {
     expect(report.locations).toContainEqual(expect.objectContaining({ kind: 'node', projectId: canvas.id, nodeId: 'n' }));
     expect(io.project).not.toHaveBeenCalledWith(canvas.id);
     expect(io.project).not.toHaveBeenCalledWith(root.id);
+  });
+  it('已打开分集的正文版本不阻断引用查询，实际元数据版本冲突仍拒绝', async () => {
+    const root = { id: 'native-series', name: '新剧集', kind: 'series', createdAt: 1, updatedAt: 2, epoch: 1,
+      dataFolder: 'folder', storageRootRef: 'root', storageBindings: [{ rootRef: 'root' }] };
+    const episode = { id: 'episode', projectId: root.id, canvasId: 'native-canvas', name: '第一集',
+      orderRank: 0, revision: 2, createdAt: 1, updatedAt: 2, epoch: 1, settingsPolicy: { mode: 'inherit', overrides: {} } };
+    const nodes = [{ id: 'used', data: { relativePath: 'media.png', label: '分集引用的图' } }];
+    const canvas = { id: episode.canvasId, projectId: root.id, episodeId: episode.id, storageRootRef: root.storageRootRef, nodes, edges: [], groups: [] };
+    const binding = { projectId: root.id, episodeId: episode.id, canvasId: canvas.id, orderRank: 0, episodeRevision: 2, episodeContentRevision: 4 };
+    const view = { id: canvas.id, parentId: root.id, name: episode.name, nativeView: binding };
+    io.projects.mockResolvedValue([]);
+    io.nativeCatalog = [{ dataModel: 'native', project: root, episodes: [episode], episodeIds: [episode.id], canvasIds: [canvas.id] }];
+    io.nativeCapture.mockResolvedValue({ changeRevision: 10, aggregate: { project: root, content: { projectId: root.id },
+      episodes: [episode], episodeContents: [{ episodeId: episode.id, storageRootRef: root.storageRootRef, revision: 4 }], canvases: [canvas] } });
+    Object.assign(io.state.value, { currentProjectId: canvas.id, projects: [view], nodes });
+    const target = { kind: 'file' as const, path: '/data/native-series/media.png', name: '媒体' };
+
+    const report = await loadAssetUsage(target);
+    expect(report.locations).toContainEqual(expect.objectContaining({ kind: 'node', projectId: canvas.id, nodeId: 'used', live: true }));
+    io.state.value.projects = [{ ...view, nativeView: { ...binding, episodeRevision: 1 } }];
+    await expect(loadAssetUsage(target)).rejects.toThrow('读取不完整');
   });
   it('新项目聚合读取失败或扫描期间发生变化时不生成可用于删除的报告', async () => {
     const root = { id: 'native-root', name: '新项目', kind: 'standalone', createdAt: 1, updatedAt: 2, epoch: 1,

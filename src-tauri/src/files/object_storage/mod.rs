@@ -188,6 +188,17 @@ struct Tasks {
     cancelled: HashSet<String>,
 }
 
+impl Tasks {
+    fn for_connection<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a RunningTask> {
+        self.running.values().filter(move |task| task.connection_id == id)
+    }
+
+    fn connection_tokens(tasks: &Mutex<Self>, id: &str) -> Result<Vec<CancellationToken>, StorageError> {
+        let tasks = tasks.lock().map_err(|_| StorageError::new("unavailable"))?;
+        Ok(tasks.for_connection(id).map(|task| task.cancel.clone()).collect())
+    }
+}
+
 struct RunningTask { connection_id: String, owner_id: String, cancel: CancellationToken }
 
 #[derive(Default)]
@@ -247,7 +258,7 @@ impl ObjectStorageState {
 
     fn cancel_connection(&self, id: &str) {
         if let Ok(tasks) = self.tasks.lock() {
-            for task in tasks.running.values().filter(|task| task.connection_id == id) { task.cancel.cancel(); }
+            for task in tasks.for_connection(id) { task.cancel.cancel(); }
         }
     }
 
@@ -450,18 +461,23 @@ pub async fn project_asset_storage_remove_connection(
 ) -> Result<Snapshot, StorageError> {
     ensure_main(&webview)?;
     validate_id(&connection_id)?;
-    let id = connection_id.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || catalog::access(&app, |catalog| {
-        let connection = catalog.connection(&connection_id)?;
-        if connection.revision != expected_revision { return Err(StorageError::new("conflict")); }
-        if catalog.bindings.iter().any(|binding| binding.connection_id == connection_id) { return Err(StorageError::new("connection_in_use")); }
-        crate::secret_store::delete_internal_secret_sync(&app, &secret_key(&connection_id)).map_err(|_| StorageError::new("unavailable"))?;
-        catalog.connections.retain(|value| value.connection.id != connection_id);
-        catalog.revision = catalog.next_revision()?;
-        Ok((snapshot_from(&app, catalog)?, true))
-    })).await.map_err(|_| StorageError::new("unavailable"))?;
-    state.cancel_connection(&id);
-    result
+    let tasks = Arc::clone(&state.tasks);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (snapshot, tokens) = catalog::access(&app, |catalog| {
+            let connection = catalog.connection(&connection_id)?;
+            if connection.revision != expected_revision { return Err(StorageError::new("conflict")); }
+            if catalog.bindings.iter().any(|binding| binding.connection_id == connection_id) { return Err(StorageError::new("connection_in_use")); }
+            // 在目录锁内记下旧任务，写入成功后再取消，避免影响之后用同一 ID 建立的新连接。
+            let tokens = Tasks::connection_tokens(&tasks, &connection_id)?;
+            crate::secret_store::delete_internal_secret_sync(&app, &secret_key(&connection_id)).map_err(|_| StorageError::new("unavailable"))?;
+            catalog.connections.retain(|value| value.connection.id != connection_id);
+            catalog.revision = catalog.next_revision()?;
+            let snapshot = snapshot_from(&app, catalog)?;
+            Ok(((snapshot, tokens), true))
+        })?;
+        for token in tokens { token.cancel(); }
+        Ok(snapshot)
+    }).await.map_err(|_| StorageError::new("unavailable"))?
 }
 
 #[tauri::command]
@@ -661,6 +677,24 @@ mod tests {
         assert!(matches!(state.cancel("overflow".into()), Err(error) if error.code == "busy"));
         assert!(matches!(state.start("task-0", "connection", "owner"), Err(error) if error.code == "cancelled"));
         assert!(matches!(state.start("task-0", "connection", "owner"), Err(error) if error.code == "cancelled"));
+    }
+
+    #[test]
+    fn captured_connection_tokens_cancel_only_the_original_tasks() {
+        let state = ObjectStorageState::default();
+        let running = state.start("running", "connection", "owner").unwrap();
+        let finished = state.start("reusable", "connection", "other-owner").unwrap();
+        let unrelated = state.start("unrelated", "other-connection", "third-owner").unwrap();
+        let tokens = Tasks::connection_tokens(&state.tasks, "connection").unwrap();
+        assert!(!running.cancel.is_cancelled());
+        drop(finished);
+        let replacement = state.start("reusable", "connection", "other-owner").unwrap();
+
+        for token in tokens { token.cancel(); }
+
+        assert!(running.cancel.is_cancelled());
+        assert!(!replacement.cancel.is_cancelled());
+        assert!(!unrelated.cancel.is_cancelled());
     }
 
     #[test]

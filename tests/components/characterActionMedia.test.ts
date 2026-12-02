@@ -1,6 +1,6 @@
 /** 角色动作媒体转换回归：媒体类型、来源身份和缺失素材边界。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { actionMediaFromCanvasNode } from '../../src/components/character/characterActionMedia';
+import { actionMediaFromCanvasNode, indexActionMediaNodes } from '../../src/components/character/characterActionMedia';
 import { generateId } from '../../src/store/store.utils';
 import type { BaseNodeData } from '../../src/types';
 
@@ -69,4 +69,15 @@ describe('画布节点转角色动作素材', () => {
     expect(actionMediaFromCanvasNode(node({ label: '', thumbnailUrl: 'thumb.png' })))
       .toMatchObject({ name: '画布动作素材', url: 'thumb.png' });
   });
+});
+
+it('动作素材优先显式关联，旧素材的多个身份必须指向同一节点', () => {
+  const media = { id: 'm', kind: 'image', name: '动作', createdAt: 0, updatedAt: 0, assetId: 'a', url: 'image' } as const;
+  const first = { id: 'first', position: { x: 0, y: 0 }, ...node({ assetId: 'a', imageUrl: 'image', thumbnailUrl: 'image' }) };
+  const linked = { id: 'linked', position: first.position, ...node({ imageUrl: 'image',
+    characterLibraryLinks: [{ scope: 'project', characterId: 'c', actionId: 'action', mediaId: 'm' }] }) };
+  expect(indexActionMediaNodes([first], 'c', 'project')('action', media)).toBe(first);
+  expect(indexActionMediaNodes([first, linked], 'c', 'global')('action', media)).toBeUndefined();
+  expect(indexActionMediaNodes([first, linked], 'c', 'project')('action', media)).toBe(linked);
+  expect(indexActionMediaNodes([linked, { ...linked, id: 'duplicate' }], 'c', 'project')('action', media)).toBeUndefined();
 });

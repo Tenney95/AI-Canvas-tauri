@@ -13,7 +13,11 @@ const pollingMocks = vi.hoisted(() => {
   pauseMediaTask: vi.fn((receipt: { taskId: string }, _error?: unknown, reason?: string) => Object.assign(new Error('任务查询已暂停'),
     { name: 'MediaTaskPausedError', taskReceipt: receipt, reason: reason ?? 'query_interrupted' })),
   getMediaTaskReceipt: vi.fn((nodeId: string) => receipts.get(nodeId)),
-  registerNodePolling: vi.fn(() => new AbortController().signal),
+  registerNodePolling: vi.fn((_nodeId: string, parentSignal?: AbortSignal) => {
+    parentSignal?.throwIfAborted();
+    const signal = new AbortController().signal;
+    return parentSignal ? AbortSignal.any([signal, parentSignal]) : signal;
+  }),
   removePendingTask,
   removeFailedMediaTask: vi.fn((receipt: { nodeId: string; taskId: string; attemptId: string }) => {
     removePendingTask(receipt.nodeId, receipt.taskId, receipt.attemptId);
@@ -68,7 +72,7 @@ import { APIMART_OMNI_MODELS, APIMART_UPDATED_VIDEO_MODELS, getApimartSeedanceCa
 import { fetchProviderModelCatalog } from '../../src/services/ai/providerCatalogService';
 import { assertVideoInputConstraints } from '../../src/services/ai/videoInputValidation';
 import { buildImageCapabilityRequest } from '../../src/services/ai/mediaModelCapabilities';
-import { getMediaModelOptions } from '../../src/components/nodes/shared/defaultModels';
+import { getMediaModelOptions } from '../../src/services/ai/modelCatalog';
 import { resolveMediaDownloadRequest } from '../../src/services/ai/mediaDownloadAccess';
 
 describe('APIMart 错误凭据隔离', () => {
@@ -198,7 +202,6 @@ describe('APIMart Omni 视频合同', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.unstubAllGlobals();
-    pollingMocks.registerNodePolling.mockReturnValue(new AbortController().signal);
     serviceMocks.resolveMediaReferenceUrl.mockImplementation(async (url: string) => url.startsWith('asset:')
       ? 'https://upload.example/reference.png' : url);
   });
@@ -304,7 +307,8 @@ describe('APIMart Omni 视频合同', () => {
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
     controller.abort();
     await expect(request).rejects.toMatchObject({ name: 'MediaTaskPausedError', reason: 'submit_unknown' });
-    expect(pollingMocks.cleanupNodePolling).toHaveBeenCalledWith('node-omni', expect.any(AbortSignal));
+    expect(pollingMocks.registerNodePolling).toHaveBeenCalledWith('node-omni', controller.signal);
+    expect(pollingMocks.cleanupNodePolling).toHaveBeenCalledWith('node-omni', pollingMocks.registerNodePolling.mock.results[0].value);
     expect(pollingMocks.removePendingTask).not.toHaveBeenCalled();
   });
 
@@ -352,7 +356,6 @@ describe('APIMart image polling', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.unstubAllGlobals();
-    pollingMocks.registerNodePolling.mockReturnValue(new AbortController().signal);
     serviceMocks.resolveMediaReferenceUrl.mockImplementation(async (url: string) => url.startsWith('asset:')
       ? 'https://upload.example/reference.png' : url);
   });
@@ -643,7 +646,8 @@ describe('APIMart image polling', () => {
 
     await expect(generation).rejects.toMatchObject({ name: 'MediaTaskPausedError', reason: 'submit_unknown' });
     expect(submitSignal?.aborted).toBe(true);
-    expect(pollingMocks.cleanupNodePolling).toHaveBeenCalledWith('node-1', expect.any(AbortSignal));
+    expect(pollingMocks.registerNodePolling).toHaveBeenCalledWith('node-1', controller.signal);
+    expect(pollingMocks.cleanupNodePolling).toHaveBeenCalledWith('node-1', pollingMocks.registerNodePolling.mock.results[0].value);
     expect(pollingMocks.removePendingTask).not.toHaveBeenCalled();
   });
 });
@@ -652,7 +656,6 @@ describe('APIMart video polling', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.unstubAllGlobals();
-    pollingMocks.registerNodePolling.mockReturnValue(new AbortController().signal);
     serviceMocks.resolveMediaReferenceUrl.mockImplementation(async (url: string) => url.startsWith('asset:')
       ? 'https://upload.example/reference.png' : url);
   });
@@ -911,7 +914,7 @@ describe('APIMart Seedance 2.5 video', () => {
 describe('APIMart 新视频模型', () => {
   beforeEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
-  it.each(APIMART_UPDATED_VIDEO_MODELS.map((model) => model.id))('%s 通过 Adapter 提交视频端点并轮询', async (model) => {
+  it.each(['kling-v3', ...APIMART_UPDATED_VIDEO_MODELS.map((model) => model.id)])('%s 通过 Adapter 提交视频端点并轮询', async (model) => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(jsonResponse({ code: 200, data: [{ task_id: 'new-video', status: 'submitted' }] }))
       .mockResolvedValueOnce(jsonResponse({ code: 200, data: { status: 'completed', result: { videos: [{ url: ['https://cdn.example/result.mp4'] }] } } }));
@@ -956,6 +959,42 @@ describe('APIMart 新视频模型', () => {
     expect(() => buildApimartSeedanceRequest('pixverse-v6', 'prompt', { ...frames, duration: 6 })).toThrow('5 或 8');
     expect(buildApimartSeedanceRequest('pixverse-v6', 'prompt', { imageUrls: ['https://cdn.example/ref.png'] }))
       .toHaveProperty('img_references', ['https://cdn.example/ref.png']);
+  });
+
+  it('Kling V3 通过原视频任务取回结果，按首尾帧角色排序并发送专业模式', async () => {
+    const first = 'https://cdn.example/start.png', last = 'https://cdn.example/end.png';
+    const referenceMedia = [
+      { kind: 'image' as const, role: 'last_frame' as const, url: last, origin: 'prompt' as const },
+      { kind: 'image' as const, role: 'first_frame' as const, url: first, origin: 'prompt' as const },
+    ];
+    serviceMocks.resolveMediaReferenceUrl.mockImplementation(async (url: string) => url);
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ code: 200, data: [{ task_id: 'kling-task' }] }))
+      .mockResolvedValueOnce(jsonResponse({ code: 200, data: { status: 'completed', result: { videos: [{ url: ['https://cdn.example/result.mp4'] }] } } }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(apimartMediaProviderAdapter.generateVideo?.({
+      params: { provider: 'apimart', model: 'apimart/kling-v3', prompt: 'prompt', seedanceResolution: '1080p',
+        seedanceDuration: 8, seedanceRatio: '9:16', generateAudio: true, referenceMedia },
+      prompt: 'prompt', resolveReferenceInput: async () => ({ prompt: 'prompt', references: referenceMedia,
+        imageUrls: [last, first], videoUrls: [], audioUrls: [], operation: 'image-to-video' }),
+    })).resolves.toMatchObject({ url: 'https://cdn.example/result.mp4' });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['https://api.example.com/videos/generations', 'https://api.example.com/tasks/kling-task?language=zh']);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      model: 'kling-v3', prompt: 'prompt', image_urls: [first, last], mode: 'pro', duration: 8, aspect_ratio: '9:16', audio: true,
+    });
+  });
+
+  it('Kling V3 支持文生、单首帧与顺序双帧，拒绝单尾帧及超量素材', () => {
+    const first = 'https://cdn.example/start.png', last = 'https://cdn.example/end.png';
+    expect(buildApimartSeedanceRequest('kling-v3', 'prompt', {})).toEqual({
+      model: 'kling-v3', prompt: 'prompt', duration: 5, aspect_ratio: '16:9', mode: 'std', audio: false,
+    });
+    expect(buildApimartSeedanceRequest('kling-v3', 'prompt', { firstFrameUrl: first, resolution: '4k' }))
+      .toMatchObject({ image_urls: [first], mode: '4k' });
+    expect(buildApimartSeedanceRequest('kling-v3', 'prompt', { imageUrls: [first, last] })).toHaveProperty('image_urls', [first, last]);
+    expect(() => buildApimartSeedanceRequest('kling-v3', 'prompt', { lastFrameUrl: last })).toThrow('尾帧必须同时提供首帧');
+    expect(() => buildApimartSeedanceRequest('kling-v3', 'prompt', { imageUrls: [first, last, first] })).toThrow('最多支持 2 张');
+    expect(() => buildApimartSeedanceRequest('kling-v3', '', { imageUrls: [first] })).toThrow('提示词不能为空');
   });
 
   it('Seedance 新 ID 支持自动时长，旧 ID 保持可用', () => {
@@ -1237,6 +1276,26 @@ describe('legacy general media requests', () => {
     expect(result.url).toBe(url);
     expect(fetchMock.mock.calls.map(([request, init]) => [String(request), init?.method ?? 'GET'])).toEqual([
       [`${baseUrl}/videos/generations`, 'POST'],
+      [`${baseUrl}/tasks/${taskId}?language=zh`, 'GET'],
+    ]);
+  });
+
+  it('keeps the signed compatible audio URL on the first query of the submitted task', async () => {
+    const baseUrl = 'https://audio-gateway.example/v1';
+    const taskId = 'original-audio-result';
+    const signedUrl = 'https://cdn.example/track.mp3?signature=alpha,beta';
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({ data: [{ task_id: taskId }] }))
+      .mockResolvedValueOnce(jsonResponse({ data: { status: 'completed', result: {
+        audios: [{ url: [signedUrl, 'https://cdn.example/another.mp3'] }],
+      } } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await executeGeneralAsyncTask('fixture-key', baseUrl, 'audio-model', 'prompt', 'audios', 'custom', 'audio-node');
+
+    expect(result.url).toBe(signedUrl);
+    expect(result.taskReceipt).toMatchObject({ nodeId: 'audio-node', taskId });
+    expect(fetchMock.mock.calls.map(([request, init]) => [String(request), init?.method ?? 'GET'])).toEqual([
+      [`${baseUrl}/audio/generations`, 'POST'],
       [`${baseUrl}/tasks/${taskId}?language=zh`, 'GET'],
     ]);
   });

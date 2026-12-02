@@ -6,7 +6,9 @@
  *  - 用户已退出选中模式（.is-selecting 已移除）→ 即便 DOM 里残留旧选区，也走「节点复制」。
  */
 export interface ActiveTextSelection {
+  source: Element;
   text: string;
+  sourceText: string;
   start: number;
   end: number;
 }
@@ -22,28 +24,35 @@ function getTextOffset(container: Element, targetNode: Node, targetOffset: numbe
   }
 }
 
-function getActiveTextareaSelection(): ActiveTextSelection | null {
+function belongsToNode(element: Element, nodeId: string | undefined): boolean {
+  return nodeId === undefined || element.closest('.react-flow__node')?.getAttribute('data-id') === nodeId;
+}
+
+function getActiveTextareaSelection(nodeId?: string): ActiveTextSelection | null {
   const active = document.activeElement;
   if (!(active instanceof HTMLTextAreaElement)) return null;
-  if (!active.closest('.text-selection-source')) return null;
+  if (!active.closest('.text-selection-source') || !belongsToNode(active, nodeId)) return null;
 
   const start = active.selectionStart;
   const end = active.selectionEnd;
   if (start === end) return null;
 
-  const text = active.value.slice(Math.min(start, end), Math.max(start, end));
+  const sourceText = active.value;
+  const text = sourceText.slice(Math.min(start, end), Math.max(start, end));
   if (!text.trim()) return null;
 
   return {
+    source: active,
     text,
+    sourceText,
     start: Math.min(start, end),
     end: Math.max(start, end),
   };
 }
 
-export function getActiveTextSelection(): ActiveTextSelection | null {
+export function getActiveTextSelection(nodeId?: string): ActiveTextSelection | null {
   if (typeof window === 'undefined') return null;
-  const textareaSelection = getActiveTextareaSelection();
+  const textareaSelection = getActiveTextareaSelection(nodeId);
   if (textareaSelection) return textareaSelection;
 
   const sel = window.getSelection();
@@ -54,18 +63,32 @@ export function getActiveTextSelection(): ActiveTextSelection | null {
     ? (anchor.nodeType === Node.ELEMENT_NODE ? (anchor as Element) : anchor.parentElement)
     : null;
   const container = el?.closest('.text-output-content.is-selecting');
-  if (!container) return null;
+  if (!container || !belongsToNode(container, nodeId)) return null;
 
   const range = sel.getRangeAt(0);
+  if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) return null;
   const start = getTextOffset(container, range.startContainer, range.startOffset);
   const end = getTextOffset(container, range.endContainer, range.endOffset);
   if (start == null || end == null || start === end) return null;
 
   return {
+    source: container,
     text,
+    sourceText: container.textContent ?? '',
     start: Math.min(start, end),
     end: Math.max(start, end),
   };
+}
+
+/** 菜单拿走焦点时，textarea 中的原选区仍可核对。 */
+export function isTextSelectionCurrent(selection: ActiveTextSelection): boolean {
+  const { source, sourceText, start, end } = selection;
+  if (!source.isConnected || sourceText.slice(start, end) !== selection.text) return false;
+  const active = getActiveTextSelection();
+  if (active && (active.source !== source || active.start !== start || active.end !== end)) return false;
+  return source instanceof HTMLTextAreaElement
+    ? source.value === sourceText && source.selectionStart === start && source.selectionEnd === end
+    : source.textContent === sourceText;
 }
 
 export function hasActiveTextSelection(): boolean {

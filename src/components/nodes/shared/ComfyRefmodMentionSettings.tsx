@@ -4,7 +4,7 @@
 import { useMemo, useState } from 'react';
 import type { WorkflowDefinition } from '../../../types';
 import type { ComfyRefmodAsset, ComfyRefmodCatalog, ComfyRefmodSelection } from '../../../types/comfyRefmod';
-import { getComfyRefmodLoaders, isComfyRefmodSlotEmpty, isComfyRefmodSlotLinked } from '../../../services/comfyRefmodWorkflow';
+import { getComfyRefmodLoaders, isComfyRefmodSlotEmpty, isComfyRefmodSlotLinked } from '../../../services/comfyWorkflow/comfyRefmodWorkflow';
 import ModalOverlay from '../../shared/ModalOverlay';
 import PopupCloseButton from '../../shared/PopupCloseButton';
 import Select from '../../shared/Select';

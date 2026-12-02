@@ -9,7 +9,7 @@ import { createStore } from 'zustand/vanilla';
 
 const driver = vi.hoisted(() => ({ native: true, stat: vi.fn() }));
 vi.mock('@tauri-apps/plugin-fs', () => ({ stat: driver.stat }));
-vi.mock('../../src/services/fs/assetLibrary', () => ({ getGlobalFilesDir: async () => '/global/file' }));
+vi.mock('../../src/services/fs/assetLibrary', () => ({ getGlobalFilesDir: async () => '/global/file', hasNativeAssetRootAncestor: async () => false }));
 vi.mock('../../src/services/fs/core', () => ({
   isTauriEnv: () => driver.native, getProjectDataDir: async (id: string) => `/projects/${id}`,
   getConvertFileSrc: async () => (path: string) => `asset:${path}`,
@@ -28,6 +28,20 @@ function index(assetId: string, path = `/global/file/${assetId}.png`, patch: Par
 const scope = { folderRoots: ['/external'], projectIds: ['project'] };
 
 describe('最近使用持久化与资产解析', () => {
+  it('旧索引里的计划目标不显示在最近使用，计划结束后重新可见', async () => {
+    const db = await import('../../src/services/indexedDbService');
+    const journal = await import('../../src/services/indexedDb/mediaRelocations');
+    const { loadRecentAssets } = await import('../../src/services/fs/recentAssets');
+    const entry = index('stale');
+    await db.putAssetIndex(entry);
+    await db.recordRecentAssetUsage(entry.assetId, 1);
+    const pending = vi.spyOn(journal, 'pendingAssetMoveTargets').mockResolvedValue(new Set([journal.mediaFileAllocationKey(entry.path)]));
+    try {
+      expect(await loadRecentAssets(scope)).toEqual([]);
+      pending.mockResolvedValue(new Set());
+      expect((await loadRecentAssets(scope)).map((item) => item.file.assetId)).toEqual([entry.assetId]);
+    } finally { pending.mockRestore(); }
+  });
   it('导入回收只删除本轮ID与当前位置均匹配的索引', async () => {
     const db = await import('../../src/services/indexedDbService');
     await db.putAssetIndex(index('own', '/project/Library/import-one/own.png'));
@@ -222,6 +236,20 @@ describe('最近使用持久化与资产解析', () => {
     for (const record of records.slice(0, 2)) expect(driver.stat).not.toHaveBeenCalledWith(record.path);
     expect(await db.getRecentAssetUsage()).toHaveLength(3);
     for (const record of records) expect(await db.getAssetIndexById(record.assetId)).toBeDefined();
+  });
+
+  it('最近使用不再展示项目 Agent 内部文件，保留普通脚本和原索引记录', async () => {
+    const db = await import('../../src/services/indexedDbService');
+    const { loadRecentAssets } = await import('../../src/services/fs/recentAssets');
+    const overrides = { source: 'project' as const, projectId: 'project' };
+    const records = [index('agent-private', '/projects/project/.agent-workspace/result.json', overrides),
+      index('agent-legacy', '/projects/project/_verify_v215.py', overrides),
+      index('user', '/projects/project/assets/_verify_v215.py', overrides)];
+    for (const record of records) { await db.putAssetIndex(record); await db.recordRecentAssetUsage(record.assetId, 1); }
+
+    expect((await loadRecentAssets(scope)).map((entry) => entry.file.assetId)).toEqual(['user']);
+    for (const record of records.slice(0, 2)) expect(driver.stat).not.toHaveBeenCalledWith(record.path);
+    expect(await db.getRecentAssetUsage()).toHaveLength(3);
   });
 
   it('索引重命名后跟随稳定 ID 的新位置，展示最多 12 项且取消读取不回写', async () => {

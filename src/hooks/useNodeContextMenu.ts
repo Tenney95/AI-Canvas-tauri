@@ -3,7 +3,7 @@
  */
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import { useAppStore } from '../store/useAppStore';
-import { getActiveTextSelection, type ActiveTextSelection } from '../utils/textSelection';
+import { getActiveTextSelection, isTextSelectionCurrent, type ActiveTextSelection } from '../utils/textSelection';
 import { startNodeRename } from '../utils/nodeRename';
 import {
   ensureGroupFolder,
@@ -15,6 +15,7 @@ import {
   saveNodeOutputToFile,
 } from '../services/fileService';
 import { copyImage as copyImageToClipboard, copyFile as copyFileToClipboard, copyText } from '../services/clipboardService';
+import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation } from '../services/canvasDerivationGuard';
 import { hasVideoSource, isEditableMediaNode, openVideoEditorForNodes } from '../services/videoEditorService';
 import type { BaseNodeData, NodeType } from '../types';
 import type { Node as RFNode } from '@xyflow/react';
@@ -22,12 +23,13 @@ import { isEligibleCharacterReferenceNode, isEligibleCharacterVoiceNode } from '
 import { useT } from '../i18n';
 import { executeNodePluginTool, getAvailableNodePluginTools } from '../services/plugins/pluginRuntime';
 import type { AvailableNodePluginTool } from '../types/plugin';
+import type { NodeContextMenuProps } from '../components/canvas/NodeContextMenu';
 
 export interface NodeContextMenuState {
   visible: boolean;
   position: { x: number; y: number };
   nodeId: string | null;
-  textSelection: ActiveTextSelection | null;
+  textSelection: (ActiveTextSelection & { projectId: string | null; output: string }) | null;
 }
 
 /** 右键入口改为弹窗执行的插件工具。 */
@@ -43,16 +45,24 @@ function requiresPluginDialog(tool: AvailableNodePluginTool): boolean {
   return Boolean(tool.tool.dialog);
 }
 
+/** textarea 会把 CRLF 显示成一个换行，写回时换算成原文里的位置。 */
+function sourceTextOffset(output: string, offset: number): number {
+  for (const lineBreak of output.matchAll(/\r\n/g)) {
+    if (lineBreak.index >= offset) break;
+    offset++;
+  }
+  return offset;
+}
+
 export function useNodeContextMenu() {
   const t = useT();
   const nodes = useAppStore((s) => s.nodes);
   const selectedNodeIds = useAppStore((s) => s.selectedNodeIds);
   const copySelectedNodes = useAppStore((s) => s.copySelectedNodes);
-  const pasteNodes = useAppStore((s) => s.pasteNodes);
+  const duplicateSelectedNodes = useAppStore((s) => s.duplicateSelectedNodes);
   const deleteNode = useAppStore((s) => s.deleteNode);
   const ungroupSelectedNodes = useAppStore((s) => s.ungroupSelectedNodes);
   const setSelectedNodeIds = useAppStore((s) => s.setSelectedNodeIds);
-  const updateNodeData = useAppStore((s) => s.updateNodeData);
   const convertImageNodeKind = useAppStore((s) => s.convertImageNodeKind);
   const installedPlugins = useAppStore((s) => s.installedPlugins);
 
@@ -111,17 +121,22 @@ export function useNodeContextMenu() {
     (e: React.MouseEvent, node: RFNode<BaseNodeData>) => {
       e.preventDefault();
       e.stopPropagation();
-      const textSelection = getActiveTextSelection();
+      const selection = getActiveTextSelection(node.id);
       // 右键落在已有多选内时保留整个选择（同主流应用），
       // 否则收敛到该节点，让复制/剪切仍作用在它身上
-      const currentSelection = useAppStore.getState().selectedNodeIds;
+      const state = useAppStore.getState();
+      const currentSelection = state.selectedNodeIds;
       const keepSelection = currentSelection.length > 1 && currentSelection.includes(node.id);
       if (!keepSelection) setSelectedNodeIds([node.id]);
       setMenu({
         visible: true,
         position: { x: e.clientX, y: e.clientY },
         nodeId: node.id,
-        textSelection,
+        textSelection: selection ? {
+          ...selection,
+          projectId: state.currentProjectId,
+          output: state.nodes.find((item) => item.id === node.id)?.data.output ?? '',
+        } : null,
       });
     },
     [setSelectedNodeIds],
@@ -144,39 +159,53 @@ export function useNodeContextMenu() {
   }, [menu.nodeId, copySelectedNodes, deleteNode, closeMenu, t]);
 
   // ── Text selection copy/cut ──
-  const handleCopyText = useCallback(async () => {
-    if (!menu.textSelection) return;
-    await navigator.clipboard?.writeText(menu.textSelection.text).catch(() => {});
-    useAppStore.setState({ clipboard: { nodes: [], groups: [], projectId: null } });
-    window.getSelection()?.removeAllRanges();
+  const handleTextClipboard = useCallback(async (cut: boolean) => {
+    const { nodeId, textSelection } = menu;
+    if (!nodeId || !textSelection) return;
+    const { start, end, text, sourceText, projectId, output } = textSelection;
+    const state = useAppStore.getState();
+    const matchesSource = (current: typeof state) => current.currentProjectId === projectId
+      && current.projectWorkspaceView !== 'script'
+      && current.nodes.find((node) => node.id === nodeId)?.data.output === output;
+    const sameOutput = sourceText === output || sourceText === output.replace(/\r\n?/g, '\n');
+    const guard = cut && matchesSource(state) && sameOutput && isTextSelectionCurrent(textSelection)
+      ? registerCanvasDerivation(state, nodeId) : null;
+    const selection = window.getSelection();
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
     closeMenu();
-    useAppStore.getState().showToast(t('已复制选中文字'));
-  }, [menu.textSelection, closeMenu, t]);
+    if (cut && !guard) {
+      state.showToast(t('画布已变化，请重新复制'), 'error');
+      return;
+    }
+    try {
+      if (!await copyText(text)) {
+        state.showToast(t('复制失败'), 'error');
+        return;
+      }
+      const latest = useAppStore.getState();
+      if (guard && (!matchesSource(latest) || !isTextSelectionCurrent(textSelection) || !isCanvasDerivationFresh(guard, latest))) {
+        latest.showToast(t('画布已变化，请重新复制'), 'error');
+        return;
+      }
+      if (guard) {
+        const from = sourceText === output ? start : sourceTextOffset(output, start);
+        const to = sourceText === output ? end : sourceTextOffset(output, end);
+        latest.updateNodeData(nodeId, { output: output.slice(0, from) + output.slice(to) });
+      }
+      if (latest.clipboard === state.clipboard) useAppStore.setState({ clipboard: { nodes: [], groups: [], projectId: null } });
+      if (range && selection?.rangeCount && selection.getRangeAt(0) === range) selection.removeAllRanges();
+      latest.showToast(t(cut ? '已剪切选中文字' : '已复制选中文字'));
+    } finally {
+      if (guard) completeCanvasDerivation(guard);
+    }
+  }, [menu, closeMenu, t]);
 
-  const handleCutText = useCallback(async () => {
-    if (!menu.nodeId || !menu.textSelection) return;
-    const node = nodes.find((n) => n.id === menu.nodeId);
-    const output = (node?.data as BaseNodeData | undefined)?.output ?? '';
-    const { start, end, text } = menu.textSelection;
-
-    await navigator.clipboard?.writeText(text).catch(() => {});
-    updateNodeData(menu.nodeId, { output: output.slice(0, start) + output.slice(end) });
-    useAppStore.setState({ clipboard: { nodes: [], groups: [], projectId: null } });
-    window.getSelection()?.removeAllRanges();
-    closeMenu();
-    useAppStore.getState().showToast(t('已剪切选中文字'));
-  }, [menu.nodeId, menu.textSelection, nodes, updateNodeData, closeMenu, t]);
-
-  // ── Duplicate: copy + paste at offset (group-aware) ──
+  // ── Duplicate ──
   const handleDuplicate = useCallback(() => {
-    if (!menu.nodeId) return;
-    const source = nodes.find((n) => n.id === menu.nodeId);
-    if (!source) return;
-    if (!copySelectedNodes()) { closeMenu(); return; }
-    pasteNodes({ x: source.position.x + 30, y: source.position.y + 30 });
+    if (!menu.nodeId || !nodes.some((node) => node.id === menu.nodeId)) return;
     closeMenu();
-    useAppStore.getState().showToast(t('节点已创建副本'));
-  }, [menu.nodeId, nodes, copySelectedNodes, pasteNodes, closeMenu, t]);
+    void duplicateSelectedNodes();
+  }, [menu.nodeId, nodes, duplicateSelectedNodes, closeMenu]);
 
   const handleRename = useCallback(() => {
     if (!menu.nodeId) return;
@@ -195,9 +224,14 @@ export function useNodeContextMenu() {
   // ── Delete ──
   const handleDelete = useCallback(() => {
     if (!menu.nodeId) return;
-    deleteNode(menu.nodeId);
+    const state = useAppStore.getState();
+    if (state.selectedNodeIds.length > 1 && state.selectedNodeIds.includes(menu.nodeId)) {
+      if (!state.deleteSelectedCanvasElements()) return;
+    } else {
+      deleteNode(menu.nodeId);
+    }
     closeMenu();
-    useAppStore.getState().showToast(t('节点已删除'));
+    state.showToast(t('节点已删除'));
   }, [menu.nodeId, deleteNode, closeMenu, t]);
 
   // ── 打开文件所在位置 ──
@@ -565,49 +599,45 @@ export function useNodeContextMenu() {
     });
   }, [closeMenu, menu.nodeId, t]);
 
-  return {
-    menu,
+  const isGroupNode = !!menu.nodeId && nodes.some((node) => node.id === menu.nodeId && node.type === 'group');
+  const menuProps: NodeContextMenuProps = {
+    visible: menu.visible,
+    position: menu.position,
     menuRef,
-    openMenu,
-    closeMenu,
-    handleCopy,
-    handleCut,
-    handleCopyText,
-    handleCutText,
-    handleDuplicate,
-    handleRename,
-    showRename,
-    handleToggleLock,
-    isNodeLocked,
-    handleConvertImage,
-    showImageConversion,
+    onCopy: handleCopy,
+    onCut: handleCut,
+    hasTextSelection: menu.textSelection != null,
+    onCopyText: () => handleTextClipboard(false),
+    onCutText: () => handleTextClipboard(true),
+    onDuplicate: handleDuplicate,
+    onRename: showRename ? handleRename : undefined,
+    onToggleLock: handleToggleLock,
+    isLocked: isNodeLocked,
+    onConvertImage: showImageConversion ? handleConvertImage : undefined,
     imageConversionLabel,
-    handleUngroup,
-    handleOpenGroupFolder,
-    handleDelete,
-    handleShowInFolder,
-    showInFolder,
-    handleCopyFilePath,
-    handleSaveAs,
-    showSaveAs,
-    cancelSaveAsDownload,
-    handleOpenInPS,
-    showOpenInPS,
-    handleEditVideo,
-    showEditVideo,
+    onAddToCharacter: showAddToCharacter ? handleAddToCharacter : undefined,
+    onUngroup: isGroupNode ? handleUngroup : undefined,
+    onOpenGroupFolder: isGroupNode ? handleOpenGroupFolder : undefined,
+    onDelete: handleDelete,
+    onShowInFolder: showInFolder ? handleShowInFolder : undefined,
+    onCopyFilePath: showInFolder ? handleCopyFilePath : undefined,
+    onSaveAs: showSaveAs ? handleSaveAs : undefined,
+    onOpenInPS: showOpenInPS ? handleOpenInPS : undefined,
+    onEditVideo: showEditVideo ? handleEditVideo : undefined,
     editVideoLabel,
-    handleOpenInJianying,
-    handleOpenInPremiere,
-    showOpenInVideoEditor,
-    handleCopyMedia,
-    showCopyMedia,
+    onOpenInJianying: showOpenInVideoEditor ? handleOpenInJianying : undefined,
+    onOpenInPremiere: showOpenInVideoEditor ? handleOpenInPremiere : undefined,
+    onCopyMedia: showCopyMedia ? handleCopyMedia : undefined,
     copyMediaLabel,
-    characterCaptureNodeId,
-    handleAddToCharacter,
-    closeCharacterCapture,
-    showAddToCharacter,
     pluginTools,
-    handlePluginTool,
+    onPluginTool: handlePluginTool,
+  };
+  return {
+    menuProps,
+    openMenu,
+    cancelSaveAsDownload,
+    characterCaptureNodeId,
+    closeCharacterCapture,
     pendingPluginTool,
     closePluginToolDialog,
   };

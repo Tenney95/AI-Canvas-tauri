@@ -26,9 +26,9 @@ import type {
 import { useAppStore } from '../store/useAppStore';
 import {
   getConfiguredModelGroups,
-  hasVisionInputCapability,
   isProviderCategoryVisible,
-} from './nodes/shared/defaultModels';
+} from '../services/ai/modelCatalog';
+import { hasVisionInputCapability } from '../services/ai/textModelCapabilities';
 import QualityRatioSelector from './nodes/shared/QualityRatioSelector';
 import StyleSelector from './nodes/shared/StyleSelector';
 import VideoParamSelector from './nodes/shared/VideoParamSelector';

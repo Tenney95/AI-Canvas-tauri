@@ -4,7 +4,7 @@
 import type { RunningHubParameter, RunningHubValue, RunningHubWorkflowManifest, RunningHubConnection } from '../types/runninghub';
 import { runningHubRequest } from './ai/providers/runninghubClient';
 import type { WorkflowDefinition, WorkflowIONode } from '../types';
-import { inferComfyPromptRoles } from './comfyPromptRoles';
+import { inferComfyPromptRoles } from './comfyWorkflow/comfyPromptRoles';
 
 const ID = /^\d{1,30}$/;
 const SENSITIVE = /(?:api.?key|authorization|token|secret|password|cookie)/i;

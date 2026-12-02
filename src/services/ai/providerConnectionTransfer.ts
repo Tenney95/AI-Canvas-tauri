@@ -18,7 +18,7 @@ import type {
   ProviderModelSelection,
   WorkflowDefinition,
 } from '../../types';
-import type { WorkflowApiDraft, WorkflowApiManifest } from '../../types/workflowApi';
+import type { WorkflowApiDraft } from '../../types/workflowApi';
 import { editableWorkflowApiManifest } from '../workflowApi/workflowApiDefinition';
 import { createAutodlH3WorkflowManifest, normalizeWorkflowApiBaseUrl, validateWorkflowApiManifest } from '../workflowApi/autodlWorkflowManifest';
 import { GENERAL_MODEL_CATEGORY_LABELS } from '../../types';
@@ -71,7 +71,7 @@ export function serializeConnection(config: ApiProviderConfig, workflows: Workfl
       baseUrl: config.baseUrl,
       chatApiProtocol: resolveChatApiProtocol(config.chatApiProtocol),
       selectedModels: config.selectedModels,
-      catalogModels: config.catalogModels,
+      catalogModels: config.catalogId === 'magpie' ? undefined : config.catalogModels,
       visibleModelCategories: config.visibleModelCategories,
     },
   }, null, 2);
@@ -232,7 +232,6 @@ export interface ParsedConnectionShare {
   config: ApiProviderConfig;
   /** 非空时整个导入必须拒绝；config 仅供本地预览，不可部分保存。 */
   diagnostics: ConnectionImportDiagnostic[];
-  workflowApi?: WorkflowApiManifest;
   workflowApiDrafts?: WorkflowApiDraft[];
 }
 
@@ -250,7 +249,6 @@ export function parseConnectionShare(text: string): ParsedConnectionShare | null
 
   const catalogId = asString(source.catalogId) || 'custom-openai';
   const definition = getProviderDefinition(catalogId);
-  let workflowApi: WorkflowApiManifest | undefined;
   let workflowApiDrafts: WorkflowApiDraft[] | undefined;
   const customWorkflow = ['workflow-api', 'autodl-workflow'].includes(catalogId);
   if (customWorkflow || payload.workflowApi !== undefined || payload.workflowApis !== undefined) {
@@ -266,8 +264,7 @@ export function parseConnectionShare(text: string): ParsedConnectionShare | null
         });
       } else {
         validateWorkflowApiManifest(payload.workflowApi);
-        workflowApi = payload.workflowApi;
-        workflowApiDrafts = [{ id: crypto.randomUUID(), name: '导入的工作流', manifest: editableWorkflowApiManifest(workflowApi) }];
+        workflowApiDrafts = [{ id: crypto.randomUUID(), name: '导入的工作流', manifest: editableWorkflowApiManifest(payload.workflowApi) }];
       }
     } catch { return null; }
   }
@@ -282,7 +279,6 @@ export function parseConnectionShare(text: string): ParsedConnectionShare | null
   return {
     catalogId,
     diagnostics,
-    ...(workflowApi ? { workflowApi } : {}),
     ...(workflowApiDrafts ? { workflowApiDrafts } : {}),
     config: {
       name: asString(source.name) || '导入的连接',
@@ -294,7 +290,8 @@ export function parseConnectionShare(text: string): ParsedConnectionShare | null
       ...(catalogId === 'cccapi' ? { cccGroup: asString(source.cccGroup)?.slice(0, 120) } : {}),
       ...(catalogId === 'relayonapi' ? { relayonGroup: asString(source.relayonGroup)?.slice(0, 120) } : {}),
       selectedModels: customWorkflow ? [] : parseModels(source.selectedModels, 'connection.selectedModels', diagnostics, definition),
-      catalogModels: customWorkflow ? [] : parseModels(source.catalogModels, 'connection.catalogModels', diagnostics, definition),
+      catalogModels: catalogId === 'magpie' ? undefined
+        : customWorkflow ? [] : parseModels(source.catalogModels, 'connection.catalogModels', diagnostics, definition),
       visibleModelCategories: visible,
     },
   };

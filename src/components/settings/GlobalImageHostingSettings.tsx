@@ -3,6 +3,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { useT } from '../../i18n';
 import type { GlobalImageHostingConfig, ImageHostingConfig, PublicImageHostingProvider } from '../../types/imageHosting';
 import { normalizeGlobalImageHostingConfig, PUBLIC_IMAGE_HOSTING_TEMPLATES } from '../../services/imageHostingTemplates';
+import { uploadSecretRefs } from '../../services/storage/uploadCredentialRefs';
 import { deleteImageHostingCredential, persistImageHosting } from '../../services/imageHostingService';
 import { configValuesEqual as sameSettings } from '../../services/configPatch';
 import { openExternal } from './providerConnection/providerConnectionShared';
@@ -11,12 +12,6 @@ import Select from '../shared/Select';
 
 function copySettings(config?: GlobalImageHostingConfig): GlobalImageHostingConfig {
   return { provider: config?.provider ?? 'uguu', configs: structuredClone(config?.configs ?? {}) };
-}
-
-function credentialInUse(ref: string): boolean {
-  const { config } = useAppStore.getState();
-  return Object.values(config.imageHosting?.configs ?? {}).some((item) => item?.credentialRef === ref)
-    || Object.values(config.providers).some((item) => item.imageHosting?.credentialRef === ref);
 }
 
 export default function GlobalImageHostingSettings() {
@@ -56,7 +51,7 @@ export default function GlobalImageHostingSettings() {
     setError('');
   };
   const cleanUnusedCredential = async (ref?: string) => {
-    if (!ref || credentialInUse(ref)) return;
+    if (!ref || uploadSecretRefs(useAppStore.getState().config).has(ref)) return;
     try { await deleteImageHostingCredential(ref); }
     catch { useAppStore.getState().showToast(t('旧图床凭据未能清理，请稍后重试'), 'error'); }
   };
@@ -67,7 +62,6 @@ export default function GlobalImageHostingSettings() {
     setError('');
     let next: GlobalImageHostingConfig | undefined;
     let newRef: string | undefined;
-    const previousRef = baseline?.configs?.[draft.provider]?.credentialRef;
     try {
       if (!sameSettings(useAppStore.getState().config.imageHosting, baseline)) throw new Error(t('图床配置已变化，请取消后重新打开配置'));
       const config: ImageHostingConfig = { ...current, enabled: true, credentialSource: 'separate' };
@@ -101,7 +95,6 @@ export default function GlobalImageHostingSettings() {
       await useAppStore.getState().saveConfig({ silent: true, throwOnError: true });
       setEditing(false);
       setKeys({});
-      await cleanUnusedCredential(previousRef);
       useAppStore.getState().showToast(t('图床设置已保存'), 'success');
     } catch (cause) {
       const state = useAppStore.getState();
@@ -112,8 +105,7 @@ export default function GlobalImageHostingSettings() {
         setBaseline(state.config.imageHosting);
         setDraft(copySettings(state.config.imageHosting));
         setKeys({});
-        setError(t('图床配置已保存，但设置同步未完成，请按设置顶部提示重试'));
-        await cleanUnusedCredential(previousRef);
+        setError(state.configSaveError || t('图床配置已保存，但设置同步未完成，请按设置顶部提示重试'));
       } else {
         if (next && sameSettings(state.config.imageHosting, next)) state.updateConfig({ imageHosting: baseline });
         await cleanUnusedCredential(newRef);

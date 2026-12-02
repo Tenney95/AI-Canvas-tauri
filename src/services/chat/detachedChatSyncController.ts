@@ -5,7 +5,7 @@ import type { Node } from '@xyflow/react';
 import { useAppStore } from '../../store/useAppStore';
 import { t } from '../../i18n';
 import { isTauriEnv } from '../fs/core';
-import { seriesOwnerId } from '../../store/store.utils';
+import { isConversationInProjectScope, resolveConversationProjectScope } from './conversationProjectScope';
 import { GENERAL_ASSISTANT_SCOPE_ID } from './assistantScope';
 import { getMcpClientOptions } from '../mcp/mcpClientService';
 import { MCP_SETTINGS_CONVERSATION_ID, MCP_SETTINGS_SCOPE_ID } from '../mcp/mcpSettingsScope';
@@ -21,7 +21,7 @@ import {
   getGeneralModelGroups,
   getMediaModelOptions,
   type MediaModelOption,
-} from '../../components/nodes/shared/defaultModels';
+} from '../ai/modelCatalog';
 import {
   cancelScheduledAgentExecution,
 } from './agentScheduler';
@@ -115,6 +115,7 @@ interface DetachedSnapshotSource {
   conversations: ChatConversation[];
   activeConversationId: string | null;
   messages: ChatMessage[];
+  chatHistoryPage: AppState['chatHistoryPage'];
   agentTasks: AgentTask[];
   currentProjectId: string | null;
   projectLoadStatus: AppState['projectLoadStatus'];
@@ -129,6 +130,7 @@ interface DetachedSnapshotSource {
   dramaAssets: AppState['dramaAssets'];
   userSkills: AppState['userSkills'];
   agentPackageSkills: AppState['agentPackageSkills'];
+  agentPackages: AppState['agentPackages'];
   chatComposerLiveDraft: string;
   chatComposerDrafts: AppState['chatComposerDrafts'];
   chatImageDrafts: AppState['chatImageDrafts'];
@@ -299,17 +301,58 @@ export function buildChatModelCatalog(state: Pick<AppState, 'config' | 'workflow
 }
 
 const messageImageFileNames = new WeakMap<ChatMessage, string[]>();
-let cachedImageMessages: ChatMessage[] | undefined;
-let cachedImageConversation: string | null | undefined;
-let cachedConversationImages: string[] = [];
+const imageLists = new WeakMap<ChatMessage[], { conversationId: string | null; names: string[] }>();
 let cachedImageDraft = '';
 let cachedDraftImages: string[] = [];
 let cachedConversations: ChatConversation[] | undefined;
-let cachedConversationOwner: string | undefined;
+let cachedConversationScopeKey: string | undefined;
 let cachedScopedConversations: ChatConversation[] = [];
+let cachedSkillPicker: (Pick<AppState, 'userSkills' | 'agentPackageSkills' | 'agentPackages'> & {
+  options: ChatStateSnapshot['skillOptions'];
+}) | undefined;
+
+function detachedSkillOptions({ userSkills, agentPackageSkills }: AppState) {
+  // 包的安装状态可能先于技能目录刷新，停用后就要从选项里移除。
+  const { agentPackages } = useAppStore.getState();
+  if (cachedSkillPicker
+    && cachedSkillPicker.userSkills === userSkills
+    && cachedSkillPicker.agentPackageSkills === agentPackageSkills
+    && cachedSkillPicker.agentPackages === agentPackages) {
+    return cachedSkillPicker.options;
+  }
+  const options = projectSkillPickerOptions(userSkills, agentPackageSkills);
+  cachedSkillPicker = { userSkills, agentPackageSkills, agentPackages, options };
+  return options;
+}
+
+type TeamDisplayInputs = Pick<AppState['config'], 'agentTeamProfile' | 'creationProfiles'>
+  & Pick<ChatConversation, 'creationProfile' | 'teamProfileOverride'>;
+let cachedTeamDisplay: (TeamDisplayInputs & { value: ChatStateSnapshot['agentTeamProfile'] }) | undefined;
+
+function detachedTeamProfile(config: AppState['config'], conversation?: ChatConversation) {
+  const { agentTeamProfile, creationProfiles } = config;
+  const creationProfile = conversation?.creationProfile;
+  const teamProfileOverride = conversation?.teamProfileOverride;
+  if (cachedTeamDisplay
+    && cachedTeamDisplay.agentTeamProfile === agentTeamProfile
+    && cachedTeamDisplay.creationProfiles === creationProfiles
+    && cachedTeamDisplay.creationProfile === creationProfile
+    && cachedTeamDisplay.teamProfileOverride === teamProfileOverride) {
+    return cachedTeamDisplay.value;
+  }
+
+  let value = agentTeamProfile ? normalizeTeamProfile(agentTeamProfile) : undefined;
+  if (creationProfile || teamProfileOverride) {
+    try { value = resolveCreationTeamProfile(creationProfile, teamProfileOverride, config); }
+    catch { /* 失效组合包由任务启动预检拒绝；展示仍保留可用配置。 */ }
+  }
+  cachedTeamDisplay = { agentTeamProfile, creationProfiles, creationProfile, teamProfileOverride, value };
+  return value;
+}
 
 function conversationImageFileNames(messages: ChatMessage[], conversationId: string | null): string[] {
-  if (messages === cachedImageMessages && conversationId === cachedImageConversation) return cachedConversationImages;
+  const cached = imageLists.get(messages);
+  if (cached?.conversationId === conversationId) return cached.names;
   const names: string[] = [];
   for (const message of messages) {
     if (message.conversationId !== conversationId) continue;
@@ -320,30 +363,25 @@ function conversationImageFileNames(messages: ChatMessage[], conversationId: str
     }
     names.push(...files);
   }
-  cachedImageMessages = messages;
-  cachedImageConversation = conversationId;
-  cachedConversationImages = names;
+  imageLists.set(messages, { conversationId, names });
   return names;
 }
 
 export function buildDetachedChatSnapshot(state: AppState): ChatStateSnapshot {
   const chatScopeId = state.currentProjectId ?? GENERAL_ASSISTANT_SCOPE_ID;
-  const ownerId = seriesOwnerId(state.projects, chatScopeId);
-  if (state.conversations !== cachedConversations || ownerId !== cachedConversationOwner) {
-    cachedScopedConversations = state.conversations.filter((conversation) => conversation.projectId === ownerId
+  const scope = resolveConversationProjectScope(state.projects, chatScopeId);
+  const scopeKey = [...scope.projectIds].join('\0');
+  if (state.conversations !== cachedConversations || scopeKey !== cachedConversationScopeKey) {
+    cachedScopedConversations = state.conversations.filter((conversation) => scope.projectIds.has(conversation.projectId)
       || conversation.id === MCP_SETTINGS_CONVERSATION_ID);
     cachedConversations = state.conversations;
-    cachedConversationOwner = ownerId;
+    cachedConversationScopeKey = scopeKey;
   }
   const conversations = cachedScopedConversations;
   const activeConversationId = conversations.some((conversation) => conversation.id === state.activeConversationId)
     ? state.activeConversationId : null;
   const selectedConversation = conversations.find((conversation) => conversation.id === activeConversationId);
-  let effectiveTeamProfile = state.config.agentTeamProfile ? normalizeTeamProfile(state.config.agentTeamProfile) : undefined;
-  if (selectedConversation?.creationProfile || selectedConversation?.teamProfileOverride) {
-    try { effectiveTeamProfile = resolveCreationTeamProfile(selectedConversation.creationProfile, selectedConversation.teamProfileOverride); }
-    catch { /* 失效组合包由任务启动预检拒绝；展示仍保留可用配置。 */ }
-  }
+  const history = state.chatHistoryPage?.conversationId === activeConversationId ? state.chatHistoryPage : null;
   const composerDraft = activeConversationId ? state.chatComposerDrafts[activeConversationId] ?? ''
     : state.activeConversationId ? '' : state.chatComposerLiveDraft;
   const imageDrafts = activeConversationId ? state.chatImageDrafts[activeConversationId] ?? [] : [];
@@ -354,6 +392,7 @@ export function buildDetachedChatSnapshot(state: AppState): ChatStateSnapshot {
   const imageFileNames = [...new Set([
     ...imageDrafts.map((image) => image.fileName),
     ...conversationImageFileNames(state.messages, activeConversationId),
+    ...(history ? conversationImageFileNames(history.messages, activeConversationId) : []),
     ...cachedDraftImages,
   ])];
   void prepareChatImagePreviews(chatScopeId, imageFileNames);
@@ -364,6 +403,7 @@ export function buildDetachedChatSnapshot(state: AppState): ChatStateSnapshot {
     conversations,
     activeConversationId,
     messages: state.messages,
+    ...(history ? { olderMessages: history.messages, historyRemaining: history.remaining, historyLoading: history.loading } : {}),
     agentTasks: projectChatAgentTasks(state.agentTasks),
     agentTaskFocus: state.agentTaskFocus,
     projectId: state.currentProjectId,
@@ -375,8 +415,8 @@ export function buildDetachedChatSnapshot(state: AppState): ChatStateSnapshot {
       modelProject?.settings,
       state.config.assistantModelId,
     )[0],
-    agentTeamProfile: effectiveTeamProfile,
-    creationProfiles: creationProfileOptions(),
+    agentTeamProfile: detachedTeamProfile(state.config, selectedConversation),
+    creationProfiles: creationProfileOptions(state.config),
     externalAgents: readExternalAgentCatalog(),
     assistantImageModelId: state.config.assistantImageModelId,
     assistantVideoModelId: state.config.assistantVideoModelId,
@@ -387,7 +427,7 @@ export function buildDetachedChatSnapshot(state: AppState): ChatStateSnapshot {
     imagePreviewUrls: getChatImagePreviews(chatScopeId, imageFileNames),
     nodes: projectChatNodes(state.nodes),
     dramaAssets: state.dramaAssets,
-    skillOptions: projectSkillPickerOptions(state.userSkills, state.agentPackageSkills),
+    skillOptions: detachedSkillOptions(state),
     mcpClientOptions: getMcpClientOptions(state.config.mcpClientConnections ?? []),
     composerDraft,
     composerDrafts: state.chatComposerDrafts,
@@ -404,6 +444,7 @@ function detachedSnapshotSourceChanged(
     || current.agentTaskFocus !== previous.agentTaskFocus
     || current.conversations !== previous.conversations
     || current.activeConversationId !== previous.activeConversationId
+    || current.chatHistoryPage !== previous.chatHistoryPage
     || current.messages !== previous.messages
     || current.agentTasks !== previous.agentTasks
     || current.currentProjectId !== previous.currentProjectId
@@ -418,6 +459,7 @@ function detachedSnapshotSourceChanged(
     || current.dramaAssets !== previous.dramaAssets
     || current.userSkills !== previous.userSkills
     || current.agentPackageSkills !== previous.agentPackageSkills
+    || current.agentPackages !== previous.agentPackages
     || current.chatComposerLiveDraft !== previous.chatComposerLiveDraft
     || current.chatComposerDrafts !== previous.chatComposerDrafts
     || current.chatImageDrafts !== previous.chatImageDrafts
@@ -446,10 +488,10 @@ export async function executeManagedChatOperation(operation: ChatManagedOperatio
     assertCurrent?.();
     const state = useAppStore.getState();
     if ((state.currentProjectId ?? GENERAL_ASSISTANT_SCOPE_ID) !== scopeId) throw new Error('项目已变化，请刷新后重试');
-    const owner = seriesOwnerId(state.projects, scopeId);
-    const conversation = conversationId ? state.conversations.find((item) => item.id === conversationId && !item.deletedAt && item.projectId === owner) : undefined;
+    const scope = resolveConversationProjectScope(state.projects, scopeId);
+    const conversation = conversationId ? state.conversations.find((item) => item.id === conversationId && !item.deletedAt && scope.projectIds.has(item.projectId)) : undefined;
     if (conversationId && (!conversation || conversation.id === MCP_SETTINGS_CONVERSATION_ID)) throw new Error('会话已变化，请重新选择');
-    return { state, conversation, owner };
+    return { state, conversation, scope };
   };
   const initial = assertScope();
   if (initial.conversation?.workbenchTarget
@@ -498,7 +540,7 @@ export async function executeManagedChatOperation(operation: ChatManagedOperatio
     return initial.state.branchConversation(initial.conversation.id, operation.messageId);
   }
   const task = initial.state.agentTasks.find((entry) => entry.id === operation.taskId);
-  const ownerConversation = initial.state.conversations.find((entry) => entry.id === task?.conversationId && !entry.deletedAt && entry.projectId === initial.owner);
+  const ownerConversation = initial.state.conversations.find((entry) => entry.id === task?.conversationId && !entry.deletedAt && initial.scope.projectIds.has(entry.projectId));
   if (!task || !ownerConversation || (conversationId && task.conversationId !== conversationId)) throw new Error('任务不属于当前会话范围');
   switch (operation.kind) {
     case 'edit_team_graph': return editTeamGraph(task.id, operation.graph, operation.expected);
@@ -562,11 +604,11 @@ export function handleDetachedChatAction(
     case 'set_execution_selection': {
       const scopeId = store.currentProjectId ?? GENERAL_ASSISTANT_SCOPE_ID;
       if (action.scopeId !== scopeId || (action.conversationId && action.conversationId !== store.activeConversationId)) break;
-      const owner = seriesOwnerId(store.projects, scopeId);
-      const current = store.conversations.find((item) => item.id === store.activeConversationId && item.projectId === owner && !item.deletedAt);
+      const scope = resolveConversationProjectScope(store.projects, scopeId);
+      const current = store.conversations.find((item) => item.id === store.activeConversationId && scope.projectIds.has(item.projectId) && !item.deletedAt);
       const conversationId = action.conversationId ?? current?.id ?? store.createConversation(scopeId);
       const conversation = useAppStore.getState().conversations.find((item) => item.id === conversationId && !item.deletedAt);
-      if (conversation?.projectId !== owner || !conversation.id.startsWith('conv-') || conversation.workbenchTarget) break;
+      if (!conversation || !scope.projectIds.has(conversation.projectId) || !conversation.id.startsWith('conv-') || conversation.workbenchTarget) break;
       store.updateConversation(conversationId, { executionSelection: normalizeExecutionSelection(action.selection) });
       if (!action.conversationId && action.draft !== undefined) store.setChatComposerLiveDraft(action.draft, conversationId);
       requestSync(true);
@@ -588,7 +630,7 @@ export function handleDetachedChatAction(
       const scopeId = store.currentProjectId ?? GENERAL_ASSISTANT_SCOPE_ID;
       const task = store.agentTasks.find((item) => item.id === action.taskId && item.executionKind === 'team');
       const conversation = store.conversations.find((item) => item.id === task?.conversationId && !item.deletedAt);
-      if (!task || !conversation || conversation.projectId !== seriesOwnerId(store.projects, scopeId)) break;
+      if (!task || !conversation || !isConversationInProjectScope(store.projects, scopeId, conversation.projectId)) break;
       if (action.type === 'amend_team_task') {
         void appendTeamInstruction(action.taskId, action.instruction)
           .catch((error: unknown) => store.showToast(error instanceof Error ? error.message.slice(0, 300) : '补充要求未能应用', 'error'))
@@ -622,14 +664,15 @@ export function handleDetachedChatAction(
       if (action.scopeId !== scopeId) break;
       if (!store.config.mcpClientConnections?.some((item) => item.id === action.serverId && item.enabled)) break;
       if (action.conversationId && action.conversationId !== store.activeConversationId) break;
+      const scope = resolveConversationProjectScope(store.projects, scopeId);
       const current = store.conversations.find((item) => item.id === store.activeConversationId && !item.deletedAt
-        && item.projectId === seriesOwnerId(store.projects, scopeId));
+        && scope.projectIds.has(item.projectId));
       if (!action.conversationId && current && (pendingMcpSelection?.scopeId !== scopeId || pendingMcpSelection.conversationId !== current.id)) break;
       const created = !action.conversationId && !current;
       const conversationId = action.conversationId ?? current?.id ?? store.createConversation(scopeId);
       if (created) pendingMcpSelection = { scopeId, conversationId };
       const conversation = useAppStore.getState().conversations.find((item) => item.id === conversationId && !item.deletedAt);
-      if (conversation?.projectId !== seriesOwnerId(store.projects, scopeId)) break;
+      if (!conversation || !scope.projectIds.has(conversation.projectId)) break;
       if (created && action.draft !== undefined) store.setChatComposerLiveDraft(action.draft, conversationId);
       store.setConversationMcpServer(conversationId, action.serverId, action.enabled);
       requestSync(true);
@@ -651,7 +694,7 @@ export function handleDetachedChatAction(
       const submitted = submitConversationMessage({
         content: action.content,
         ...(action.imageFileNames !== undefined ? { imageFileNames: action.imageFileNames } : {}),
-        projectId: store.currentProjectId && conversation?.projectId === seriesOwnerId(store.projects, store.currentProjectId)
+        projectId: store.currentProjectId && conversation && isConversationInProjectScope(store.projects, store.currentProjectId, conversation.projectId)
           ? store.currentProjectId : conversation?.projectId ?? store.currentProjectId ?? GENERAL_ASSISTANT_SCOPE_ID,
         conversationId,
         mode: conversation?.agentMode ?? 'collaborative',
@@ -667,6 +710,10 @@ export function handleDetachedChatAction(
       void emitChatSendResponse(action.requestId, submitted?.status !== 'ignored', action.windowFrame?.sessionId).catch(() => {});
       break;
     }
+
+    case 'load_older_messages':
+      void store.loadOlderConversationMessages(action.conversationId);
+      break;
 
     case 'switch_conversation':
       store.setActiveConversation(action.conversationId);
@@ -951,15 +998,21 @@ export function createDetachedChatSyncController(
     const owner = draft.conversationId === MCP_SETTINGS_CONVERSATION_ID ? MCP_SETTINGS_SCOPE_ID
       : frame.context.target.kind === 'global' ? GENERAL_ASSISTANT_SCOPE_ID : frame.context.target.projectId;
     if (draft.conversationId) {
-      const current = useAppStore.getState().conversations.find((item) => item.id === draft.conversationId);
-      if (current ? current.deletedAt || current.projectId !== owner : !(
-        await (await import('../indexedDbService')).getProjectConversations(owner)
-      ).some((item) => item.id === draft.conversationId && !item.deletedAt && item.projectId === owner)) return false;
+      const state = useAppStore.getState();
+      const scope = resolveConversationProjectScope(state.projects, owner);
+      const current = state.conversations.find((item) => item.id === draft.conversationId);
+      let conversation = current;
+      if (!conversation) {
+        const { getProjectConversations } = await import('../indexedDbService');
+        const groups = await Promise.all([...scope.projectIds].map((id) => getProjectConversations(id)));
+        conversation = groups.flat().find((item) => item.id === draft.conversationId);
+      }
+      if (!conversation || conversation.deletedAt || !scope.projectIds.has(conversation.projectId)) return false;
       if (disposed || frame.sessionId !== sessionId) return false;
       const latest = useAppStore.getState(), currentDraft = latest.chatComposerDrafts[draft.conversationId] ?? '';
       if (consumedDraftConflict(frame, draft.draft, currentDraft, beforeSequence)) return false;
       if (currentDraft !== published.draft && currentDraft !== draft.draft && currentDraft !== acceptedClientEdit(frame, beforeSequence)?.draft) return false;
-      return latest.setChatComposerLiveDraft(draft.draft, draft.conversationId, owner);
+      return latest.setChatComposerLiveDraft(draft.draft, draft.conversationId, conversation.projectId);
     }
     const current = useAppStore.getState();
     if (!draft.draft) return true;
@@ -1154,9 +1207,9 @@ export function createDetachedChatSyncController(
         const frame = action?.windowFrame;
         const published = frame && frames.get(frame.revision);
         const state = useAppStore.getState();
-        const activeOwner = seriesOwnerId(state.projects, state.currentProjectId ?? GENERAL_ASSISTANT_SCOPE_ID);
+        const activeScope = resolveConversationProjectScope(state.projects, state.currentProjectId ?? GENERAL_ASSISTANT_SCOPE_ID);
         const activeConversationId = state.conversations.find((item) => item.id === state.activeConversationId
-          && (item.projectId === activeOwner || item.id === MCP_SETTINGS_CONVERSATION_ID))?.id ?? null;
+          && (activeScope.projectIds.has(item.projectId) || item.id === MCP_SETTINGS_CONVERSATION_ID))?.id ?? null;
         const valid = !disposed && state.chatPanelDetached && sessionId && frame?.schemaVersion === 2 && frame.sessionId === sessionId
           && !!published && configValuesEqual(frame, published)
           && Number.isSafeInteger(action.sequence) && action.sequence! > acceptedSequence
@@ -1174,14 +1227,15 @@ export function createDetachedChatSyncController(
           return;
         }
         acceptedSequence = action.sequence!;
-        const ownerId = frame.context.target.kind === 'global' ? GENERAL_ASSISTANT_SCOPE_ID : frame.context.target.projectId;
+        const frameScope = resolveConversationProjectScope(state.projects,
+          frame.context.target.kind === 'global' ? GENERAL_ASSISTANT_SCOPE_ID : frame.context.target.projectId);
         if ('conversationId' in action && action.conversationId
           && !state.conversations.some((item) => item.id === action.conversationId && !item.deletedAt
-            && (item.projectId === ownerId || item.id === MCP_SETTINGS_CONVERSATION_ID))) { sync(true, true); return; }
+            && (frameScope.projectIds.has(item.projectId) || item.id === MCP_SETTINGS_CONVERSATION_ID))) { sync(true, true); return; }
         if ('taskId' in action) {
           const task = state.agentTasks.find((item) => item.id === action.taskId);
           const conversation = state.conversations.find((item) => item.id === task?.conversationId && !item.deletedAt);
-          if (!task || !conversation || conversation.projectId !== ownerId) { sync(true, true); return; }
+          if (!task || !conversation || !frameScope.projectIds.has(conversation.projectId)) { sync(true, true); return; }
         }
         const assertCurrent = () => {
           if (disposed || frame.sessionId !== sessionId || !useAppStore.getState().chatPanelDetached

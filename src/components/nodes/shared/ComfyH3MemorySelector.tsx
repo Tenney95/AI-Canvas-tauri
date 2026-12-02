@@ -4,7 +4,7 @@
 import { useId } from 'react';
 import { useT } from '../../../i18n';
 import { useAppStore } from '../../../store/useAppStore';
-import { isComfyH3Workflow } from '../../../services/comfyH3Memory';
+import { isComfyH3Workflow } from '../../../services/comfyWorkflow/comfyH3Memory';
 import { videoInputData } from '../../../services/videoBatchPlanning';
 import Select from '../../shared/Select';
 import type { ComfyH3MemoryOverride } from '../../../types/comfyLaunch';

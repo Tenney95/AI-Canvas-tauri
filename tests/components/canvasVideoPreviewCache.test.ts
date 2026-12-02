@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const media = vi.hoisted(() => ({ acquire: vi.fn() }));
-vi.mock('../../src/services/comfyMediaSource', () => ({ acquireComfyMediaSource: media.acquire }));
+vi.mock('../../src/services/comfyWorkflow/comfyMediaSource', () => ({ acquireComfyMediaSource: media.acquire }));
 
 class FakeVideo extends EventTarget {
   readyState = 0;

@@ -14,7 +14,7 @@ import {
   batchExecuteNodes,
   hasBatchExecutableNodes,
   type BatchContext,
-} from '../../utils/batchExecute';
+} from '../../services/ai/batchExecute';
 import DistributionGapHandles from './DistributionGapHandles';
 import {
   distributeNodesWithEqualGap,
@@ -53,6 +53,13 @@ const EMPTY_NODES: RFNode<BaseNodeData>[] = [];
 interface DistributionMode {
   axis: DistributionAxis;
   selectionKey: string;
+}
+
+function getReverseImageUrl(node: RFNode<BaseNodeData>): string | undefined {
+  const type = node.type ?? node.data.type;
+  return type === 'ai-image' || type === 'source-image'
+    ? node.data.imageUrl?.trim() || node.data.thumbnailUrl?.trim() || undefined
+    : undefined;
 }
 
 const getSelectionKey = (ids: string[]) => [...ids].sort().join('\u0000');
@@ -158,21 +165,28 @@ function MultiSelectToolbar() {
     ? distributionMode.axis
     : null;
 
-  // ── Compute toolbar screen position (centered above selection bounds) ──
-  const toolbarScreenPos = useMemo(() => {
+  const toolbar = useMemo(() => {
     if (selectedCount < 2) return null;
-    const sel = nodes.filter((n) => selectedNodeIds.includes(n.id));
-    if (sel.length < 2) return null;
-
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const node of sel) {
-      const b = getNodeBounds(node, nodes);
+    const nodeMap = new Map(nodes.map((node) => [node.id, node]));
+    let count = 0, isGrouped = false, canReverse = true;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity;
+    for (const id of new Set(selectedNodeIds)) {
+      const node = nodeMap.get(id);
+      if (!node) continue;
+      count++;
+      if (canReverse && !getReverseImageUrl(node)) canReverse = false;
+      if (node.parentId != null || node.type === 'group') isGrouped = true;
+      const b = getNodeBounds(node, nodeMap);
       if (b.x < minX) minX = b.x;
       if (b.y < minY) minY = b.y;
       if (b.right > maxX) maxX = b.right;
-      if (b.bottom > maxY) maxY = b.bottom;
     }
-    return flowToScreenPosition({ x: (minX + maxX) / 2, y: minY });
+    if (count < 2) return null;
+    return {
+      position: flowToScreenPosition({ x: (minX + maxX) / 2, y: minY }),
+      isGrouped,
+      canReverse: canReverse && count === selectedCount,
+    };
   }, [selectedNodeIds, nodes, flowToScreenPosition, selectedCount]);
 
   // ── Alignment ──
@@ -224,7 +238,8 @@ function MultiSelectToolbar() {
       const currentIds = useAppStore.getState().selectedNodeIds;
       if (currentIds.length < 3) return;
 
-      const sel = currentNodes.filter((n) => currentIds.includes(n.id) && n.type !== 'group');
+      const selectedIds = new Set(currentIds);
+      const sel = currentNodes.filter((node) => selectedIds.has(node.id) && node.type !== 'group');
       if (sel.length < 3) return;
 
       useAppStore.getState().commitToHistory();
@@ -274,15 +289,27 @@ function MultiSelectToolbar() {
     toast(t('批量生成完成：{result}', { result: parts.join('，') }), fail > 0 ? 'error' : undefined);
   }, [t]);
 
-  // ── Group / ungroup（选中里有分组成员或分组节点时，store 自己转成解散）──
-  const isGrouped = useMemo(
-    () => nodes.some((node) => selectedNodeIds.includes(node.id) && (node.parentId != null || node.type === 'group')),
-    [nodes, selectedNodeIds],
-  );
-
   const handleGroupNodes = useCallback(() => {
     useAppStore.getState().groupSelectedNodes();
   }, []);
+
+  const handleReverseImages = useCallback(() => {
+    const store = useAppStore.getState();
+    const ids = new Set(store.selectedNodeIds);
+    if (ids.size < 2 || store.reversePromptRequest) return;
+    const sources = [];
+    for (const node of store.nodes) {
+      if (!ids.has(node.id)) continue;
+      const imageUrl = getReverseImageUrl(node);
+      if (!imageUrl) return;
+      sources.push({
+        sourceNodeId: node.id,
+        imageUrl,
+        label: node.data.label?.trim() || node.data.fileName?.trim() || t('图片'),
+      });
+    }
+    if (sources.length === ids.size) store.setReversePromptRequest({ kind: 'images', sources });
+  }, [t]);
 
   // ── Copy selected nodes to internal clipboard ──
   const handleCopyNodes = useCallback(() => {
@@ -291,7 +318,8 @@ function MultiSelectToolbar() {
     }
   }, [copySelectedNodes, t]);
 
-  if (selectedCount < 2 || !toolbarScreenPos) return null;
+  if (!toolbar) return null;
+  const { position, isGrouped, canReverse } = toolbar;
 
   return (
     <>
@@ -299,8 +327,8 @@ function MultiSelectToolbar() {
       <div
       className="glass-bevel glass-bevel--card fixed z-[9999] pointer-events-auto flex items-center gap-0.5 bg-canvas-card/95 border border-canvas-border backdrop-blur-xl rounded-[10px] px-1.5 py-1 shadow-xl"
       style={{
-        left: toolbarScreenPos.x,
-        top: toolbarScreenPos.y - 52,
+        left: position.x,
+        top: position.y - 52,
         transform: 'translate(-50%, -100%)',
       }}
     >
@@ -313,6 +341,17 @@ function MultiSelectToolbar() {
       >
         <Icon icon="material-symbols:play-arrow-rounded" width={20} height={20} />
       </AnimatedButton>
+
+      {canReverse && (
+        <AnimatedButton
+          data-tooltip={t('反推提示词')}
+          aria-label={t('反推提示词')}
+          onClick={handleReverseImages}
+          className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors text-canvas-text-secondary hover:text-canvas-text hover:bg-canvas-hover"
+        >
+          <Icon icon="mdi:text-search" width={16} height={16} />
+        </AnimatedButton>
+      )}
 
       <div className="mx-1 w-px h-[18px] bg-canvas-border" />
 

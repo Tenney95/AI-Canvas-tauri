@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 interface HookScope { values: unknown[]; index: number }
 const driver = vi.hoisted(() => ({
   scope: null as HookScope | null, execute: vi.fn(), copy: vi.fn(),
+  prepareFiles: vi.fn(),
   confirm: vi.fn(),
   layoutEffects: [] as Array<() => void>,
   effects: [] as Array<() => void>,
@@ -46,6 +47,9 @@ vi.mock('../../src/services/ai/modelProtocolTestSession', async (original) => ({
   ...await original<typeof import('../../src/services/ai/modelProtocolTestSession')>(),
   startProtocolTestSession: (...args: unknown[]) => driver.execute(...args),
 }));
+vi.mock('../../src/services/ai/modelProtocolMediaFiles', () => ({
+  prepareProtocolMediaFileRequest: (...args: unknown[]) => driver.prepareFiles(...args),
+}));
 vi.mock('../../src/services/confirmDialog', () => ({ confirmAction: (...args: unknown[]) => driver.confirm(...args) }));
 vi.mock('../../src/services/clipboardService', () => ({ copyText: (...args: unknown[]) => driver.copy(...args) }));
 vi.mock('../../src/store/useAppStore', async (original) => {
@@ -59,6 +63,8 @@ vi.mock('../../src/services/plugins/pluginProtocolPresetService', async (origina
 import ModelProtocolEditor from '../../src/components/settings/ModelProtocolEditor';
 import { useAppStore } from '../../src/store/useAppStore';
 import { getDefaultCustomProtocol, parseModelExecutionProtocol, previewModelProtocolRequest } from '../../src/services/ai/modelProtocol';
+import { PREPARED_MULTIPART_FILES } from '../../src/services/ai/modelProtocolTemplate';
+import { getProviderDefinition, KLING_BASE_URL, KLING_IMAGE_MODEL_MANIFEST, KLING_VIDEO_MODEL_MANIFEST } from '../../src/services/ai/providerCatalogService';
 
 type Element = ReactElement<Record<string, unknown> & { children?: unknown }>;
 type Props = ComponentProps<typeof ModelProtocolEditor>;
@@ -87,6 +93,13 @@ function button(label: string) {
 function protocolField() {
   return find((element) => element.type === 'textarea' && String(element.props['aria-describedby']).endsWith('-help'));
 }
+function fileFieldPicker() {
+  return find((element) => element.props['aria-label'] === '插入文件字段');
+}
+function insertFileField(field: string) {
+  (fileFieldPicker().props.onChange as (value: string) => void)(field);
+  render();
+}
 function change(element: Element, value: string) {
   const target = { value, selectionStart: value.length, selectionEnd: value.length };
   (element.props.onChange as (event: unknown) => void)({ target, currentTarget: target });
@@ -108,6 +121,7 @@ async function click(element: Element) {
 beforeEach(() => {
   driver.scope = { values: [], index: 0 };
   driver.execute.mockReset().mockResolvedValue({ urls: ['https://cdn.example/result.png'] });
+  driver.prepareFiles.mockReset().mockImplementation(async (protocol, variables) => ({ protocol, variables }));
   driver.copy.mockReset().mockResolvedValue(true);
   driver.confirm.mockReset().mockResolvedValue(true);
   driver.catalog.mockReset().mockResolvedValue([]);
@@ -121,6 +135,68 @@ beforeEach(() => {
 });
 
 describe('model protocol editor interactions', () => {
+  it('adds single or repeated image file fields in the image JSON editor and preserves an unfinished draft', () => {
+    render();
+    const protocol = getDefaultCustomProtocol('image');
+    protocol.submit.path = '/custom-edit';
+    protocol.submit.body = { prompt: '{{prompt}}', vendor_option: 'keep' };
+    change(protocolField(), JSON.stringify(protocol));
+    insertFileField('image');
+    expect(JSON.parse(protocolField().props.value as string).submit).toMatchObject({
+      path: '/custom-edit', bodyEncoding: 'multipart', body: { image: { $file: '{{imageUrls.0}}' }, vendor_option: 'keep' },
+    });
+    insertFileField('image[]');
+    expect(JSON.parse(protocolField().props.value as string).submit.body['image[]']).toMatchObject({ $file: '{{imageUrls}}' });
+    change(protocolField(), '{unfinished');
+    expect(fileFieldPicker().props.disabled).toBe(true);
+    insertFileField('file');
+    expect(protocolField().props.value).toBe('{unfinished');
+    expect(driver.execute).not.toHaveBeenCalled();
+  });
+
+  it('maps keyframes and image, video and audio references in the video JSON and form editors', async () => {
+    props.model.category = 'video';
+    const protocol = getDefaultCustomProtocol('video');
+    protocol.submit.path = '/custom-videos';
+    protocol.poll!.path = '/custom-videos/{{submit.task_id}}';
+    props.model.executionProfile = { preset: 'custom', protocol };
+    render();
+    insertFileField('first_frame');
+    insertFileField('last_frame');
+    await click(find((element) => element.props.role === 'tab' && element.props.children === '表单'));
+    for (const field of ['images', 'video', 'audios']) insertFileField(field);
+    const saved = vi.mocked(props.onChange).mock.calls.at(-1)![0]!;
+    expect(saved.protocol).toMatchObject({
+      submit: { path: protocol.submit.path, bodyEncoding: 'multipart', body: {
+        first_frame: { $file: '{{firstImage}}' }, last_frame: { $file: '{{lastImage}}' },
+        images: { $file: '{{referenceImageUrls}}' }, video: { $file: '{{referenceVideoUrls.0}}' },
+        audios: { $file: '{{referenceAudioUrls}}' },
+      } },
+      poll: protocol.poll,
+    });
+    expect(driver.execute).not.toHaveBeenCalled();
+  });
+
+  it('prepares multipart trial files only at submission and keeps the configured connection identity', async () => {
+    render();
+    insertFileField('image');
+    const protocol = JSON.parse(protocolField().props.value as string);
+    const prepared = { protocol, variables: { [PREPARED_MULTIPART_FILES]: { 'imageUrls.0': 'data:image/jpeg;base64,dGVzdA==' } } };
+    driver.prepareFiles.mockResolvedValue({ ...prepared, filesBySource: new Map(), fileOnlySources: new Set() });
+    expect(driver.prepareFiles).not.toHaveBeenCalled();
+    await click(button('试跑'));
+    expect(driver.prepareFiles).toHaveBeenCalledWith(protocol, expect.objectContaining({ model: props.model.id }),
+      { signal: expect.any(AbortSignal), trial: true });
+    expect(driver.execute).toHaveBeenCalledWith({
+      identity: { scopeId: props.model.provider, modelId: props.model.id, baseUrl: props.baseUrl },
+      category: 'image', apiKey: props.apiKey, ...prepared,
+    });
+    driver.execute.mockClear();
+    driver.prepareFiles.mockRejectedValue(new Error('试跑素材无效'));
+    await click(button('试跑'));
+    expect(driver.execute).not.toHaveBeenCalled();
+  });
+
   it('shows plugin identities, saves a stable reference, and refreshes to unavailable after lifecycle changes', async () => {
     props.model = { id: 'model', name: 'model', provider: 'p', category: 'text' };
     const first = { pluginId: 'example.responses', presetId: 'responses', name: 'OpenAI Responses', pluginName: 'Responses', available: true };
@@ -284,6 +360,78 @@ describe('model protocol editor interactions', () => {
     expect(driver.execute.mock.calls[0][0].variables.imageUrls).toBeUndefined();
   });
 
+  it('offers one first-frame URL for Kling Flash and uses the connection’s effective duration in a trial', async () => {
+    // 先完成模块加载，断言只等待试跑编排，不受整套回归的并发转译影响。
+    await import('../../src/services/ai/generateVideo');
+    const model = KLING_VIDEO_MODEL_MANIFEST.find((entry) => entry.id === 'kling-video-4.0-flash-first-frame')!;
+    props.model = { ...model, videoCapability: { ...model.videoCapability, defaultDuration: 12, maxDuration: 12, durations: [12] } };
+    props.catalogId = 'kling';
+    props.baseUrl = KLING_BASE_URL;
+    props.readOnlyProtocol = true;
+    driver.execute.mockResolvedValue({ urls: ['https://cdn.example/result.mp4'] });
+    render();
+    expect(elements(tree).some((element) => element.type === 'option' && element.props.value === 'custom')).toBe(false);
+    const protocolJson = find((element) => element.type === 'pre' && elements(element.props.children)
+      .some((child) => child.type === 'code' && String(child.props.children).includes('/image-to-video/kling-4.0-flash')));
+    expect(protocolJson.props.contentEditable).toBeUndefined();
+    find((element) => element.type === 'summary' && element.props.children === '本地请求预览');
+    const label = find((element) => element.type === 'label'
+      && elements(element.props.children).some((child) => child.props.children === '首帧图片地址'));
+    expect(elements(tree).some((element) => element.props.children === '尾帧图片地址（可选）')).toBe(false);
+    const first = 'https://media.vendor.com/frame.png';
+    change(elements(label).find((element) => element.type === 'textarea')!, first);
+    await click(button('试跑'));
+    await vi.waitFor(() => expect(driver.execute).toHaveBeenCalledOnce());
+    expect(driver.execute).toHaveBeenCalledWith(expect.objectContaining({
+      variables: expect.objectContaining({ duration: 12, resolution: '720p', imageWithRoles: [{ type: 'first_frame', url: first }] }),
+      protocol: expect.objectContaining({ submit: expect.objectContaining({ path: '/image-to-video/kling-4.0-flash' }) }),
+    }));
+  });
+
+  it('blocks Kling image trials that exceed the configured budget and accepts the boundary', async () => {
+    const model = KLING_IMAGE_MODEL_MANIFEST[0];
+    props.model = { ...model, imageCapability: { ...model.imageCapability, promptMaxCharacters: 8, promptMaxNonAsciiCharacters: 4 } };
+    props.catalogId = 'kling';
+    props.baseUrl = KLING_BASE_URL;
+    props.readOnlyProtocol = true;
+    render();
+    const trialLabel = find((element) => element.type === 'label' && elements(element.props.children).some((child) => child.props.children === '试跑参数 JSON'));
+    const trial = find((element) => element.type === 'textarea' && element.props.id === trialLabel.props.htmlFor);
+    change(trial, JSON.stringify({ prompt: '天空海洋岛' }));
+    await click(button('试跑'));
+    expect(driver.execute).not.toHaveBeenCalled();
+    change(trial, JSON.stringify({ prompt: '天空海洋' }));
+    await click(button('试跑'));
+    expect(driver.execute).toHaveBeenCalledOnce();
+    expect(driver.execute).toHaveBeenCalledWith(expect.objectContaining({ variables: expect.objectContaining({ prompt: '天空海洋' }) }));
+  });
+
+  it('uses a valid initial output count for the selectable Kling series trial', async () => {
+    props.model = getProviderDefinition('kling')!.models!.find((entry) => entry.id === 'kling-image-4.0-series-selected')!;
+    props.catalogId = 'kling';
+    props.baseUrl = KLING_BASE_URL;
+    props.readOnlyProtocol = true;
+    driver.execute.mockResolvedValue({ urls: ['https://cdn.example/result-1.png', 'https://cdn.example/result-2.png'] });
+    render();
+    await click(button('试跑'));
+    expect(driver.execute).toHaveBeenCalledWith(expect.objectContaining({ variables: expect.objectContaining({ n: 2 }) }));
+  });
+
+  it.each([
+    ['kling-video-4.0-text', []],
+    ['kling-video-4.0-keyframes', ['首帧图片地址', '中间帧地址（每行一条，可选）', '尾帧图片地址（可选）']],
+  ] as const)('binds the video trial fields to the confirmed operation for %s', (id, labels) => {
+    props.model = KLING_VIDEO_MODEL_MANIFEST.find((entry) => entry.id === id)!;
+    props.catalogId = 'kling';
+    props.baseUrl = KLING_BASE_URL;
+    props.readOnlyProtocol = true;
+    render();
+    expect(elements(tree).some((element) => element.type === 'option' && element.props.value === 'reference')).toBe(false);
+    const materialLabels = elements(tree).filter((element) => element.type === 'span'
+      && typeof element.props.children === 'string' && /帧.*地址|参考.*地址/.test(element.props.children));
+    expect(materialLabels.map((element) => element.props.children)).toEqual(labels);
+  });
+
   it('blocks placeholder trial media locally and does not report text-only media results as success', async () => {
     render();
     const trialLabel = find((element) => element.type === 'label' && elements(element.props.children).some((child) => child.props.children === '试跑参数 JSON'));
@@ -307,7 +455,8 @@ describe('model protocol editor interactions', () => {
     change(protocolField(), JSON.stringify(protocol));
     const sample = find((element) => element.type === 'textarea'
       && String(element.props.value).includes('A cinematic product shot'));
-    change(sample, JSON.stringify({ model: 'image-model', prompt: 'my trial', n: 2 }));
+    change(sample, JSON.stringify({ model: 'image-model', prompt: 'my trial', n: 2,
+      [PREPARED_MULTIPART_FILES]: { 'imageUrls.0': 'data:image/png;base64,Zm9yZ2Vk' } }));
     expect(button('试跑').props.disabled).toBe(false);
     await click(button('试跑'));
     expect(driver.execute).toHaveBeenCalledOnce();

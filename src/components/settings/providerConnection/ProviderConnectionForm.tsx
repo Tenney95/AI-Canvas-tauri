@@ -12,7 +12,7 @@ import { CCCAPI_BASE_URL, RUNNINGHUB_API_SITES, TOAPIS_API_SITES } from '../../.
 import { normalizeBaseUrl } from '../../../services/ai/providerBaseUrl';
 import { runningHubSiteId } from '../../../services/runninghubSiteCredentials';
 import { CCC_PROVIDER_GROUPS, cccConnectionName, getCccGroupPresetModels, isCccBananaGroup, isCccBananaModelId } from '../../../services/ai/cccProviderGroups';
-import { RELAYON_PROVIDER_GROUPS, relayonConnectionName, getRelayonGroupPresetModels, relayonGroupBaseUrl } from '../../../services/ai/relayonProviderGroups';
+import { RELAYON_PROVIDER_GROUPS, relayonConnectionName, getRelayonGroupPresetModels, relayonGroupBaseUrl, resolveRelayonGroup } from '../../../services/ai/relayonProviderGroups';
 import { capCatalogModels, createConnectionId, fetchProviderModelCatalog, getProviderDefinition, type ProviderDefinition } from '../../../services/ai/providerCatalogService';
 import AnimatedButton from '../../shared/AnimatedButton';
 import MuseAccountControls from '../MuseAccountControls';
@@ -48,7 +48,7 @@ export function CccGroupConnectionsForm({ providerConfigs, presetModels, onSave,
   const isRelay = provider === 'relayonapi';
   const externalUrl = getProviderDefinition(provider)?.externalUrl;
   const groupDefinitions = isRelay ? RELAYON_PROVIDER_GROUPS : CCC_PROVIDER_GROUPS;
-  const groupOf = (config: ApiProviderConfig) => isRelay ? config.relayonGroup : config.cccGroup;
+  const groupOf = (config: ApiProviderConfig) => isRelay ? resolveRelayonGroup(config.relayonGroup) : config.cccGroup;
   const groupPresetModels = (group?: string) => isRelay ? getRelayonGroupPresetModels(presetModels, group) : getCccGroupPresetModels(presetModels, group);
   const newConfig = (group?: string): ApiProviderConfig => isRelay
     ? { name: relayonConnectionName({ relayonGroup: group }), apiKey: '', catalogId: provider, relayonGroup: group, baseUrl: relayonGroupBaseUrl(group) }
@@ -67,7 +67,7 @@ export function CccGroupConnectionsForm({ providerConfigs, presetModels, onSave,
       const existingModelIds = new Set([...cachedModels, ...savedModels].map((model) => model.id));
       // 新版内置型号只补入本组候选，不把模板字段合并进已保存的模型合同。
       const addedPresets = isRelay ? presets.filter((model) => !existingModelIds.has(model.id)) : [];
-      const options = { preferIncomingConfiguration: isRelay || bananaGroup };
+      const options = { preferIncomingConfiguration: true };
       const merged = mergeModels(bananaGroup ? mergeModels(presets, cachedModels, options) : [...cachedModels, ...addedPresets], savedModels, options);
       const savedById = new Map(savedModels.map((model) => [model.id, model]));
       const cachedCustomById = new Map(cachedModels.filter((model) => model.executionProfile?.preset === 'custom')
@@ -142,7 +142,7 @@ export function CccGroupConnectionsForm({ providerConfigs, presetModels, onSave,
         if (item.id !== id) return item;
         // 万象及香蕉历史连接保留目录缺失的已选身份，不能靠刷新静默停用旧节点。
         const bananaGroup = !isRelay && isCccBananaGroup(groupOf(item.config));
-        const retainSelected = isRelay || bananaGroup;
+        const retainSelected = isRelay || bananaGroup || result.source === 'local-fallback';
         const preservedConfigurations = new Map(item.models.filter((model) => item.selectedIds.has(model.id)
           || (bananaGroup && model.executionProfile?.preset === 'custom')).map((model) => [model.id, model]));
         const merged = mergeModels(item.models.filter((model) => ids.has(model.id) || (retainSelected && item.selectedIds.has(model.id))), result.models);
@@ -237,7 +237,8 @@ export function CccGroupConnectionsForm({ providerConfigs, presetModels, onSave,
       </div>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         {rows.map((row) => {
-          const group = groupOf(row.config) || t('旧连接（未指定分组）');
+          const groupName = groupOf(row.config);
+          const group = groupName || t('旧连接（未指定分组）');
           const currentModelIds = row.currentModelIds;
           const currentModels = currentModelIds ? row.models.filter((model) => currentModelIds.has(model.id)) : row.models;
           const currentSelectedCount = currentModels.filter((model) => row.selectedIds.has(model.id)).length;
@@ -253,11 +254,11 @@ export function CccGroupConnectionsForm({ providerConfigs, presetModels, onSave,
               {isRelay && row.existing && <p className="ui-hint break-all">{row.config.name} · {row.id}</p>}
               {isRelay && row.existing && <label className="ui-field block">
                 <span className="ui-label">{t('所属分组')}</span>
-                <Select aria-label={`${t('所属分组')} ${row.id}`} value={row.config.relayonGroup || ''} disabled={busy}
+                <Select aria-label={`${t('所属分组')} ${row.id}`} value={groupName || ''} disabled={busy}
                   onChange={(value) => updateRelayGroup(row.id, value)} options={[
                     { value: '', label: t('旧连接（未指定分组）') },
-                    ...(row.config.relayonGroup && !groupDefinitions.some((item) => item.name === row.config.relayonGroup)
-                      ? [{ value: row.config.relayonGroup, label: row.config.relayonGroup }] : []),
+                    ...(groupName && !groupDefinitions.some((item) => item.name === groupName)
+                      ? [{ value: groupName, label: groupName }] : []),
                     ...groupDefinitions.map((item) => ({ value: item.name, label: item.name })),
                   ]} />
               </label>}
@@ -340,7 +341,7 @@ interface ProviderConnectionFormProps {
   connectionName: string;
   setConnectionName: Dispatch<SetStateAction<string>>;
   chatApiProtocol: ChatApiProtocol;
-  setChatApiProtocol: Dispatch<SetStateAction<ChatApiProtocol>>;
+  setChatApiProtocol: (protocol: ChatApiProtocol) => void;
   apiKey: string;
   setApiKey: Dispatch<SetStateAction<string>>;
   baseUrl: string;
@@ -422,7 +423,7 @@ export default function ProviderConnectionForm({
         </div>
       )}
 
-      {(definition.id === 'custom-openai' || isWorkflowApi) && (
+      {(definition.id === 'custom-openai' || definition.id === 'magpie' || isWorkflowApi) && (
         <label className="provider-field">
           <span>{t('连接名称')}</span>
           <input
@@ -434,7 +435,7 @@ export default function ProviderConnectionForm({
         </label>
       )}
 
-      {definition.id === 'custom-openai' && (
+      {(definition.id === 'custom-openai' || definition.id === 'magpie') && (
         <label className="provider-field">
           <span>{t('对话协议')}</span>
           <Select fixedMenu
@@ -442,9 +443,9 @@ export default function ProviderConnectionForm({
             value={chatApiProtocol}
             onChange={(selectedOptionValue) => setChatApiProtocol(selectedOptionValue as ChatApiProtocol)}
           >
-            {Object.entries(CHAT_API_PROTOCOL_LABELS).map(([value, label]) => (
-              <option key={value} value={value}>{t(label)}</option>
-            ))}
+            {Object.entries(CHAT_API_PROTOCOL_LABELS)
+              .filter(([value]) => definition.id !== 'magpie' || value !== 'gemini-native')
+              .map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
           </Select>
           <small>
             {chatApiProtocol === 'openai-responses'

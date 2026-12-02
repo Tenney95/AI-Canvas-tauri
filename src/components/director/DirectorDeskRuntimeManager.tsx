@@ -13,11 +13,11 @@ import {
   isDirectorDeskRuntimeAvailable,
   subscribeDirectorDeskInstallProgress,
   type DirectorDeskInstallProgress,
-} from '../../services/directorDeskRuntimeService';
+} from '../../services/director/directorDeskRuntimeService';
 import {
   openDirectorRuntime,
   resolveDirectorRuntime,
-} from '../../services/directorRuntimeRegistry';
+} from '../../services/director/directorRuntimeRegistry';
 import DirectorDeskDownloadDialog, {
   type DirectorDeskDialogPhase,
 } from './DirectorDeskDownloadDialog';

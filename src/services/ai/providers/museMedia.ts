@@ -7,7 +7,7 @@ import { resolveImageDataUrlArray, loadImage } from '../imageUtils';
 import { museImagePrompt, museVideoPrompt } from './musePrompt';
 import { museInvoke, assertMuseTaskId, queryMuseTask, type MuseMediaKind } from '../../museService';
 import { registerCanvasDerivation, isCanvasDerivationFresh, completeCanvasDerivation } from '../../canvasDerivationGuard';
-import { isNativeWorkflowExecution, nativeWorkflowDigest } from '../../nativeWorkflowExecution';
+import { isNativeWorkflowExecution, nativeWorkflowDigest } from '../nativeMedia/nativeWorkflowExecution';
 import { savePendingTask, updatePendingTask, getPendingTasksForProject, pauseMediaTask, removeFailedMediaTask,
   registerNodePolling, cleanupNodePolling } from '../../pollManager';
 import { PollTaskFailedError } from '../../pollTask';
@@ -80,7 +80,7 @@ async function executeMuse(params: AIImageGenParams | AIVideoGenParams, kind: Mu
     images = await resolveImageDataUrlArray(imageUrls, signal, { maxImages: 4, maxImageBytes: 8 * 1024 * 1024, maxTotalBytes: 24 * 1024 * 1024 });
     fresh();
     if (native) {
-      const { submitNativeWorkflowTask } = await import('../../nativeWorkflowTasks');
+      const { submitNativeWorkflowTask } = await import('../nativeMedia/nativeWorkflowTasks');
       return await submitNativeWorkflowTask({ nodeId, signal, beforeSubmit, count: 1,
         descriptor: { adapter: 'muse-webview', connectionId: 'muse', providerBase: MUSE_BASE_URL, category: kind,
           modelId, digest: await nativeWorkflowDigest(museProtocolMaterial(kind)) },

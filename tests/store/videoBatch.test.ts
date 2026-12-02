@@ -14,11 +14,11 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('../../src/services/videoBatchRepository', () => ({ readVideoBatches: mocks.read, writeVideoBatches: mocks.write }));
 vi.mock('../../src/services/generationService', () => ({ executeGeneration: mocks.execute }));
-vi.mock('../../src/services/comfyH3Memory', async (original) => ({
-  ...await original<typeof import('../../src/services/comfyH3Memory')>(), resolveComfyH3MemorySettings: mocks.resolveH3,
+vi.mock('../../src/services/comfyWorkflow/comfyH3Memory', async (original) => ({
+  ...await original<typeof import('../../src/services/comfyWorkflow/comfyH3Memory')>(), resolveComfyH3MemorySettings: mocks.resolveH3,
 }));
-vi.mock('../../src/services/comfyServers', async (original) => ({
-  ...await original<typeof import('../../src/services/comfyServers')>(), probeComfyServer: mocks.probe,
+vi.mock('../../src/services/comfyWorkflow/comfyServers', async (original) => ({
+  ...await original<typeof import('../../src/services/comfyWorkflow/comfyServers')>(), probeComfyServer: mocks.probe,
 }));
 import { useAppStore } from '../../src/store/useAppStore';
 import { checkVideoServices, inspectVideoNode } from '../../src/services/videoBatchPlanning';

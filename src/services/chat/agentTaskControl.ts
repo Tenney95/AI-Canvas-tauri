@@ -208,13 +208,7 @@ export function stopAgentTask(taskId: string): AgentTask {
   });
 }
 
-export function stopConversationAgentTasks(conversationId: string): void {
-  clearAgentResults({ conversationId });
-  cancelConversationAgentExecutions(conversationId);
-  const tasks = useAppStore.getState().agentTasks.filter(
-    (task) => task.conversationId === conversationId
-      && !AGENT_TERMINAL_STATUSES.has(task.status),
-  );
+function stopAgentTasks(tasks: readonly AgentTask[]): void {
   for (const task of tasks) {
     activeControllers.get(task.id)?.abort();
     try {
@@ -228,6 +222,16 @@ export function stopConversationAgentTasks(conversationId: string): void {
   }
 }
 
+export function stopConversationAgentTasks(conversationId: string): void {
+  clearAgentResults({ conversationId });
+  cancelConversationAgentExecutions(conversationId);
+  const tasks = useAppStore.getState().agentTasks.filter(
+    (task) => task.conversationId === conversationId
+      && !AGENT_TERMINAL_STATUSES.has(task.status),
+  );
+  stopAgentTasks(tasks);
+}
+
 export function stopProjectAgentTasks(projectId: string): void {
   clearAgentResults({ projectId });
   const tasks = useAppStore.getState().agentTasks.filter(
@@ -237,17 +241,7 @@ export function stopProjectAgentTasks(projectId: string): void {
   for (const conversationId of new Set(tasks.map((task) => task.conversationId))) {
     cancelConversationAgentExecutions(conversationId);
   }
-  for (const task of tasks) {
-    activeControllers.get(task.id)?.abort();
-    try {
-      transitionAgentTask(task.id, 'stopped', {
-        pausedReason: undefined,
-        errorCode: 'AGENT_STOPPED',
-      });
-    } catch {
-      /* 非法迁移（如已终态）忽略 */
-    }
-  }
+  stopAgentTasks(tasks);
 }
 
 export interface AgentResumeValidation {

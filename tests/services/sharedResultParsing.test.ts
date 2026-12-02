@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { parseMultiPathResponse } from '../../src/services/ai/helpers';
-import { buildComfyFileUrl } from '../../src/services/comfyOutputs';
+import { buildComfyFileUrl } from '../../src/services/comfyWorkflow/comfyOutputs';
 
 describe('parseMultiPathResponse', () => {
   it('splits comma-joined url arrays instead of returning the whole string', () => {

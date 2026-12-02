@@ -15,6 +15,7 @@ import Canvas from './components/Canvas';
 import NodeMenu from './components/NodeMenu';
 import Toast from './components/Toast';
 import ProjectLibraryModal from './components/ProjectLibraryModal';
+import ProjectTransferNotice from './components/projectImport/ProjectTransferNotice';
 import SplashScreen from './components/SplashScreen';
 import CanvasBackground from './components/backgrounds/CanvasBackground';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
@@ -42,6 +43,8 @@ import { initComfyRuntimeHostSync } from './services/comfyRuntimeHostSync';
 import { invoke } from '@tauri-apps/api/core';
 import { prepareSettingsClose, resumeSettingsPersistence } from './services/configPersistenceQueue';
 import { applyNativePerformanceMode, registerPerformanceRestartHost } from './services/nativePerformanceModeService';
+import { prepareScriptWorkbenchAppClose } from './services/scriptWorkbenchAppClose';
+import { hasPendingCanvasMediaImport, pauseCanvasMediaImports } from './services/canvasDerivationGuard';
 import { t, useT } from './i18n';
 import { applyAppearanceTheme, installSystemAppearanceListener, resolveAppearanceMode } from './services/appearance/appearanceRuntime';
 import { getBuiltinAppearanceTheme, normalizeAppearanceTheme } from './services/appearance/appearanceDefaults';
@@ -102,6 +105,18 @@ export default function App() {
   useAutoSave();
   useReferencedImageWatcher();
   useTooltipAutoPlacement();
+  useEffect(() => {
+    let mounted = true;
+    let unsubscribe: (() => void) | undefined;
+    let unsubscribeCreativeSync: (() => void) | undefined;
+    if (isTauri) void import('./services/wsagentSharedImages').then(({ observeWsagentOwner }) => {
+      if (mounted) unsubscribe = observeWsagentOwner();
+    });
+    if (isTauri) void import('./services/wsagentCreativeSync').then(({ observeWsagentCreativeSync }) => {
+      if (mounted) unsubscribeCreativeSync = observeWsagentCreativeSync();
+    });
+    return () => { mounted = false; unsubscribeCreativeSync?.(); unsubscribe?.(); };
+  }, []);
   // 记住窗口尺寸；勾了「固定窗口比例」时还会把比例锁住
   const lockedAspect = useAppStore((s) => (s.config.windowAspectLocked ? s.config.windowAspectRatio ?? '16:9' : null));
   useMainWindowSize(parseAspectRatio(lockedAspect));
@@ -182,6 +197,7 @@ export default function App() {
   const availableUpdateInfo = updateInfo ?? (appUpdateVersion ? { version: appUpdateVersion } : null);
   const configHydrated = useAppStore((state) => state.configHydrated);
   const projectLoadStatus = useAppStore((state) => state.projectLoadStatus);
+  const nativeProjectWriteBlock = useAppStore((state) => state.nativeProjectWriteBlock);
   const currentProjectId = useAppStore((state) => state.currentProjectId);
   const switchingProjectName = useAppStore((state) => state.switchingProjectName);
   const isCreatingProject = useAppStore((state) => state.isCreatingProject);
@@ -257,6 +273,18 @@ export default function App() {
     void initFromDb().then(() => setProjectBootReady(true));
   }, [initFromDb]);
   useEffect(() => {
+    if (!isTauri || !projectBootReady) return;
+    let disposed = false;
+    let unobserve: (() => void) | undefined;
+    void import('./services/wsagentPluginInstallService').then(({ observeWsagentPluginInstall }) => {
+      if (!disposed) unobserve = observeWsagentPluginInstall();
+    }).catch(() => undefined);
+    return () => {
+      disposed = true;
+      unobserve?.();
+    };
+  }, [projectBootReady]);
+  useEffect(() => {
     if (projectBootReady && splashDone && projectLoadStatus === 'ready') {
       void restoreAfterWebviewTermination();
     }
@@ -283,6 +311,7 @@ export default function App() {
     if (closeInProgress.current) throw new Error('窗口正在保存，请稍后重试');
     closeInProgress.current = true;
     try {
+      if (!await prepareScriptWorkbenchAppClose()) return;
       flushSync(() => setClosePhase('restarting'));
       // 先展示遮罩，避免保存期间继续编辑；不依赖可能被遮挡节流的 rAF。
       await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
@@ -313,7 +342,16 @@ export default function App() {
           event.preventDefault();
           if (closeInProgress.current) return;
           closeInProgress.current = true;
+          const resumeMediaImports = pauseCanvasMediaImports();
+          const importStillPending = (state: AppState) => {
+            if (!hasPendingCanvasMediaImport(state)) return false;
+            state.showToast(t('素材正在导入，请等导入完成后再关闭窗口'), 'info');
+            return true;
+          };
           try {
+            if (importStillPending(useAppStore.getState())) return;
+            // 草稿确认可能需要主窗口或独立工作台交互，完成后再遮挡输入。
+            if (!await prepareScriptWorkbenchAppClose()) return;
             getCanvasViewportController()?.rememberViewport?.();
             flushSync(() => setClosePhase('saving'));
             // 给提示一次绘制机会；窗口隐藏时 rAF 可能暂停，用计时器兜底。
@@ -327,7 +365,6 @@ export default function App() {
                 window.setTimeout(resolve, 0);
               });
             });
-            const store = useAppStore.getState();
             let settingsSaved = await prepareSettingsClose();
             while (!settingsSaved) {
               const { ask } = await import('@tauri-apps/plugin-dialog');
@@ -341,30 +378,53 @@ export default function App() {
               if (!discard) return;
               break;
             }
+            let savingState = useAppStore.getState();
+            if (importStillPending(savingState)) return;
+            let savedId: string | undefined;
             try {
-              // 正文先入队，避免已有/空预览的补丁抢在必要保存之前。
-              const savingProject = store.saveCurrentProjectSilent();
-              // 缩略图是可选预览，不能挡住必要保存或窗口退出。
-              void store.captureCurrentProjectSnapshot({ persistSnapshot: true }).catch((error) => {
-                console.warn('[退出] 生成画布快照失败:', error);
-              });
-              await savingProject;
+              if (savingState.projectLoadStatus !== 'readonly') {
+                // 正文先入队，避免已有/空预览的补丁抢在必要保存之前。
+                const savingProject = savingState.saveCurrentProjectSilent();
+                // 缩略图是可选预览，不能挡住必要保存或窗口退出。
+                void savingState.captureCurrentProjectSnapshot({ persistSnapshot: true }).catch((error) => {
+                  console.warn('[退出] 生成画布快照失败:', error);
+                });
+                savedId = await savingProject;
+              }
             } catch (error) {
               console.warn('[退出] 保存失败:', error);
             }
 
             // 保存一直失败时不能默默销毁窗口，否则这次会话的工作全丢
-            const failure = useAppStore.getState().autoSaveFailure;
+            const matchesSavedCanvas = (current: AppState) => current.currentProjectId === savingState.currentProjectId
+              && current.nodes === savingState.nodes && current.edges === savingState.edges
+              && current.groups === savingState.groups && current.dramaAssets === savingState.dramaAssets;
+            const checkCanvas = () => {
+              const latest = useAppStore.getState();
+              if (importStillPending(latest)) return;
+              if (matchesSavedCanvas(latest)) return latest;
+              latest.showToast(t('关闭前画布有新变化，已保留当前项目，请稍后再关闭'), 'info');
+            };
+            const latest = checkCanvas();
+            if (!latest) return;
+            const failure = latest.projectLoadStatus === 'readonly'
+              ? (latest.hasUnsavedNativeProjectWriteBlock() ? { count: 1, reason: t('项目有待处理的操作，当前编辑未保存。') } : null)
+              : latest.autoSaveFailure ?? (savingState.currentProjectId && savingState.projectLoadStatus === 'ready'
+                && savedId !== savingState.currentProjectId ? { count: 1, reason: t('项目保存尚未完成') } : null);
             if (failure) {
               const { ask } = await import('@tauri-apps/plugin-dialog');
               const detail = failure.count > 1 ? t('已连续失败 {count} 次。', { count: failure.count }) : '';
+              const message = latest.projectLoadStatus === 'readonly'
+                ? t('项目有待处理的操作，当前编辑未保存。现在退出会丢失这些编辑。取消退出后，可通过「处理原操作」核对。')
+                : t('{detail}{reason}\n\n现在退出会丢失未保存的改动。建议先取消退出，再用「导出项目」把内容备份出去。', { detail, reason: failure.reason });
               const quitAnyway = await ask(
-                t('{detail}{reason}\n\n现在退出会丢失未保存的改动。建议先取消退出，再用「导出项目」把内容备份出去。', { detail, reason: failure.reason }),
+                message,
                 { title: t('保存失败，仍要退出吗？'), kind: 'warning', okLabel: t('仍然退出'), cancelLabel: t('取消退出') },
-              ).catch(() => true); // 弹不出对话框时不要把用户关在应用里
+              ).catch(() => false);
               if (!quitAnyway) return;
             }
 
+            if (!checkCanvas()) return;
             setClosePhase('closing');
             try {
               const { stopMcpBridge } = await import('./services/mcp/mcpBridgeService');
@@ -372,11 +432,22 @@ export default function App() {
             } catch (error) {
               console.warn('[退出] 清理失败:', error);
             }
-            await win.destroy();
+            const afterCleanup = useAppStore.getState();
+            if (importStillPending(afterCleanup)) return;
+            if (!matchesSavedCanvas(afterCleanup) && afterCleanup.currentProjectId
+              && afterCleanup.currentProjectId === savingState.currentProjectId && afterCleanup.projectLoadStatus === 'ready') {
+              savingState = afterCleanup;
+              if (await savingState.saveCurrentProjectSilent() !== savingState.currentProjectId) {
+                useAppStore.getState().showToast(t('退出前的新改动尚未保存，已保留当前项目'), 'error');
+                return;
+              }
+            }
+            if (checkCanvas()) await win.destroy();
           } catch (error) {
             console.warn('[退出] 关闭窗口失败:', error);
             useAppStore.getState().showToast('关闭未完成，请重试', 'error');
           } finally {
+            resumeMediaImports();
             resumeSettingsPersistence();
             closeInProgress.current = false;
             setClosePhase(null);
@@ -619,7 +690,7 @@ export default function App() {
       <div className={`app-box app-shell__content absolute ${managedCanvasBackground ? 'bg-transparent' : 'bg-canvas-bg/[0.988]'} shadow-2xl overflow-hidden`}>
         {showCanvas ? (
           <div
-            inert={!canvasVisible ? true : undefined}
+            inert={!canvasVisible || projectLoadStatus === 'readonly' ? true : undefined}
             aria-hidden={!canvasVisible ? true : undefined}
             className={`app-canvas-viewport absolute inset-0${canvasVisible ? '' : ' invisible pointer-events-none'}`}>
             <CanvasBackground />
@@ -642,9 +713,11 @@ export default function App() {
         {/* Top drag region */}
         <div data-tauri-drag-region className="fixed top-0 left-0 right-0 h-8 z-10" />
         {canvasVisible && <Header />}
+        {showCanvas && currentProjectId && nativeProjectWriteBlock && <ProjectTransferNotice key={nativeProjectWriteBlock.projectId}
+          ownerId={currentProjectId} />}
         <Titlebar />
         {canvasVisible && <SessionProjectTabs />}
-        {canvasVisible && <NodeMenu />}
+        {canvasVisible && projectLoadStatus !== 'readonly' && <NodeMenu />}
         <LazyLoadBoundary label="设置面板">
           <Suspense fallback={<LazyLoadFallback label="设置面板" />}>
             {mountSettings && <SettingsPanel />}

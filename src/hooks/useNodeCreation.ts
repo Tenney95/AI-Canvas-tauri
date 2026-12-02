@@ -14,9 +14,11 @@ import { isExternalDropCaptured } from '../utils/dropCapture';
 import { nativeDropClientPosition } from '../utils/nativeDropPosition';
 import { textNodeHeight } from '../utils/num';
 import { COMFY_REFMOD_MIME } from '../utils/comfyRefmod';
-import { registerCanvasImport, registerCanvasDerivation, isCanvasDerivationFresh, completeCanvasDerivation } from '../services/canvasDerivationGuard';
+import { registerCanvasImport, registerCanvasDerivation, isCanvasDerivationFresh, completeCanvasDerivation,
+  canvasMediaImportsPaused, trackCanvasMediaImport } from '../services/canvasDerivationGuard';
 import { getPreferredNodeModel } from '../services/modelPreferenceService';
 import { createUiNodeData } from '../services/uiNodeCreationData';
+import { DRAMA_ASSET_IMAGE_DRAG_TYPE, dropDramaAssetImage } from '../services/dramaAssetImageDrag';
 
 import { classifyFile, MIME_MAP } from '../utils/sourceFileType';
 export { classifyFile, FILE_EXT_IMAGE, FILE_EXT_VIDEO, FILE_EXT_AUDIO, FILE_EXT_TEXT } from '../utils/sourceFileType';
@@ -103,15 +105,22 @@ export function useNodeCreation() {
   const onDrop = useCallback(
     async (e: React.DragEvent) => {
       if (cancelForScriptPage()) return;
-      if (Array.from(e.dataTransfer?.types ?? []).includes(COMFY_REFMOD_MIME)) return;
+      const types = Array.from(e.dataTransfer?.types ?? []);
+      if (types.includes(COMFY_REFMOD_MIME)) return;
       e.preventDefault();
       e.stopPropagation();
       setIsDragOver(false);
       enterCount.current = 0;
       if (useAppStore.getState().workflowPanelOpen || isExternalDropCaptured()) return;
       const dt = e.dataTransfer;
-      if (!dt || dt.files.length === 0) return;
+      if (!dt) return;
+      const isDramaImage = types.includes(DRAMA_ASSET_IMAGE_DRAG_TYPE);
+      if (!isDramaImage && dt.files.length === 0) return;
       const pos = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+      if (isDramaImage) {
+        await dropDramaAssetImage(dt.getData(DRAMA_ASSET_IMAGE_DRAG_TYPE), pos);
+        return;
+      }
       await useAppStore.getState().pasteExternalFromDataTransfer(dt, pos, 20, '已拖入');
     },
     [rf, cancelForScriptPage],
@@ -150,6 +159,7 @@ export function useNodeCreation() {
 
       const handleDrag = async (payload: DragPayload) => {
         if (cancelled || cancelForScriptPage()) return;
+        if (canvasMediaImportsPaused()) { setIsDragOver(false); return; }
         if (payload.type === 'drop') {
           if (Date.now() - lastDropTs < 400) return;
           lastDropTs = Date.now();
@@ -197,7 +207,7 @@ export function useNodeCreation() {
           const offX = count * 30;
           const offY = count * 30;
 
-          if (!canAdd()) break;
+          if (canvasMediaImportsPaused() || !canAdd()) break;
           const importGuard = registerCanvasImport(useAppStore.getState());
           if (!importGuard) break;
           const isFresh = () => canAdd() && isCanvasDerivationFresh(importGuard, useAppStore.getState());
@@ -217,7 +227,7 @@ export function useNodeCreation() {
               count++;
               const guard = registerCanvasDerivation(useAppStore.getState(), nodeId);
               if (!guard) continue;
-              void (async () => {
+              void trackCanvasMediaImport(projectId, (async () => {
                 const canWrite = () => isCanvasDerivationFresh(guard, useAppStore.getState());
                 try {
                   const result = await copyFileToProjectData(fp, projectId);
@@ -240,7 +250,7 @@ export function useNodeCreation() {
                     status: 'error', error: err instanceof Error ? err.message : '拷贝失败',
                   });
                 } finally { completeCanvasDerivation(guard); }
-              })();
+              })(), nodeId);
               continue;
             }
 

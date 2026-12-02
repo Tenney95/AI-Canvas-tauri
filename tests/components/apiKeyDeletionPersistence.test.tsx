@@ -14,6 +14,7 @@ const driver = vi.hoisted(() => ({
   listProjects: vi.fn(), loadProject: vi.fn(), saveProject: vi.fn(),
   saveCurrentProject: vi.fn(), toast: vi.fn(),
   native: false, secrets: new Map<string, string>(), invoke: vi.fn(),
+  failSecretWriteFor: null as string | null,
   exportJson: vi.fn(), readJson: vi.fn(),
 }));
 // 执行真实按钮事件和 Store / IndexedDB；不挂载余额查询及其他窗口副作用。
@@ -53,8 +54,8 @@ vi.mock('../../src/components/shared/AnimatedButton', () => ({ default: 'button'
 vi.mock('../../src/components/shared/ProviderBadge', () => ({ default: 'badge' }));
 vi.mock('../../src/components/settings/ProviderConnectionDialog', () => ({ default: 'dialog' }));
 vi.mock('../../src/components/settings/DreaminaLoginModal', () => ({ default: 'dreamina' }));
-vi.mock('../../src/components/nodes/shared/defaultModels', () => ({ defaultModelGroups: [] }));
-vi.mock('../../src/services/workflowApi/workflowApiConfig', () => ({ saveWorkflowApiDrafts: vi.fn(), saveAutodlWorkflowTemplate: vi.fn() }));
+vi.mock('../../src/services/ai/modelCatalog', () => ({ defaultModelGroups: [] }));
+vi.mock('../../src/services/workflowApi/workflowApiConfig', () => ({ saveWorkflowApiDrafts: vi.fn() }));
 vi.mock('../../src/services/fs/core', () => ({
   isTauriEnv: () => driver.native, getProjectDataDir: async () => null,
   joinPath: (...parts: string[]) => parts.join('/'),
@@ -70,6 +71,7 @@ vi.mock('../../src/services/fileService', async () => ({
 import ApiKeySettings from '../../src/components/settings/ApiKeySettings';
 import { createConfigSlice } from '../../src/store/store.config';
 import { loadConfigFromDb, saveConfigToDb } from '../../src/services/indexedDbService';
+import { areSettingsMutationsFrozen, prepareSettingsClose, resumeSettingsPersistence } from '../../src/services/configPersistenceQueue';
 import { serializeConnection } from '../../src/services/ai/providerConnectionTransfer';
 import { JsonFileTransferError } from '../../src/services/fs/jsonFileTransfer';
 import type { RunningHubSiteKeyDrafts } from '../../src/types/runninghub';
@@ -125,12 +127,17 @@ async function clickDelete() {
 beforeEach(async () => {
   driver.slots = [];
   driver.native = false; driver.secrets.clear();
+  driver.failSecretWriteFor = null;
   driver.invoke.mockReset().mockImplementation(async (command: string, args: { key: string; value?: string; fingerprintOnly?: boolean; expected?: { fingerprint?: string } }) => {
     if (command === 'secret_store_available') return true;
     const current = driver.secrets.get(args.key) ?? null;
     const fingerprint = current === null ? null : createHash('sha256').update(current).digest('hex');
     if (command === 'secret_get') return args.fingerprintOnly ? fingerprint : current;
-    if (command === 'secret_set') { driver.secrets.set(args.key, args.value!); return; }
+    if (command === 'secret_set') {
+      if (args.key === driver.failSecretWriteFor) throw { code: 'unavailable' };
+      driver.secrets.set(args.key, args.value!);
+      return;
+    }
     if (command === 'secret_delete') {
       if (current !== null && args.expected?.fingerprint && args.expected.fingerprint !== fingerprint) throw { code: 'conflict' };
       driver.secrets.delete(args.key); return;
@@ -275,18 +282,24 @@ describe('API Key 连接删除持久化', () => {
     expect(JSON.stringify(await loadConfigFromDb())).not.toContain('cn-model-fixture');
   });
 
-  it.each(['正常清理', '项目列表读取失败', '项目内容读取失败', '当前项目保存失败'])(
+  it.each(['正常清理', '项目列表读取失败', '项目内容读取失败', '旧项目保存失败', '当前项目保存失败', '当前项目尚未就绪'])(
     '%s 时删除自定义连接，重新加载不会恢复连接或模型', async (scenario) => {
       if (scenario === '项目列表读取失败') driver.listProjects.mockRejectedValueOnce(new Error('private fixture'));
       if (scenario === '项目内容读取失败') {
         driver.listProjects.mockResolvedValueOnce([{ id: 'other-project' }]);
         driver.loadProject.mockRejectedValueOnce(new Error('private fixture'));
       }
-      if (scenario === '当前项目保存失败') {
+      if (scenario === '旧项目保存失败') {
+        driver.listProjects.mockResolvedValue([{ id: 'failed' }, { id: 'saved' }]);
+        driver.loadProject.mockImplementation(async (id: string) => ({ id, nodes: [{ data: { model: 'general/removed-model' } }] }));
+        driver.saveProject.mockRejectedValueOnce(new Error('private fixture'));
+      }
+      if (scenario === '当前项目保存失败' || scenario === '当前项目尚未就绪') {
         driver.patch({ currentProjectId: 'current', nodes: [{ id: 'node', type: 'ai-text', position: { x: 0, y: 0 }, data: {
           type: 'ai-text', label: '模型节点', model: 'general/removed-model', provider: 'general',
         } }] });
-        driver.saveCurrentProject.mockRejectedValueOnce(new Error('private fixture'));
+        if (scenario === '当前项目尚未就绪') driver.saveCurrentProject.mockResolvedValueOnce(undefined);
+        else driver.saveCurrentProject.mockRejectedValueOnce(new Error('private fixture'));
       }
       await clickDelete();
       const saved = await loadConfigFromDb();
@@ -296,6 +309,7 @@ describe('API Key 连接删除持久化', () => {
       await fresh.getState().loadConfig();
       expect(fresh.getState().config.providers).not.toHaveProperty('custom-1');
       expect(fresh.getState().config.generalModels?.map((model) => model.id)).toEqual(['kept-model']);
+      if (scenario === '旧项目保存失败') expect(driver.saveProject).toHaveBeenCalledTimes(2);
       if (scenario !== '正常清理') {
         expect(driver.toast).toHaveBeenCalledWith('连接已删除，但部分项目的模型引用清理失败，请检查相关项目', 'error');
       }
@@ -320,6 +334,151 @@ describe('API Key 连接删除持久化', () => {
     expect(fresh.getState().config.providers).not.toHaveProperty('custom-1');
     expect(fresh.getState().config.generalModels?.map((model) => model.id)).toEqual(['kept-model']);
   });
+});
+
+it('从自定义接口卡片打开独立的新建草稿，取消后保留原连接', () => {
+  driver.state().setProviderConfig('custom-1', {
+    apiKey: 'copy-key-fixture',
+    selectedModels: [{ id: 'fixture-model', name: 'Fixture', category: 'text', provider: 'custom-1' }],
+  });
+  const providers = driver.state().config.providers;
+  const source = providers['custom-1'];
+  const copyButton = find(render(), (element) => element.props['aria-label'] === '创建副本 · 待删除连接')!;
+  (copyButton.props.onClick as () => void)();
+  const dialog = () => find(render(), (element) => 'onSaveCccGroups' in element.props)!.props;
+  const draft = dialog().initialConfig as typeof source;
+  expect(dialog()).toMatchObject({ isOpen: true, connectionId: undefined });
+  expect(draft).toMatchObject({ name: '待删除连接 Copy', apiKey: source.apiKey, baseUrl: source.baseUrl });
+  expect(draft.selectedModels).toEqual(source.selectedModels);
+  expect(draft.selectedModels![0]).not.toBe(source.selectedModels![0]);
+  expect(draft).not.toHaveProperty('apiKeyRef');
+  (dialog().onClose as () => void)();
+  expect(dialog()).toMatchObject({ isOpen: false, initialConfig: undefined });
+  expect(driver.state().config.providers).toBe(providers);
+});
+
+it('复制旧版模型迁移出的自定义接口时保留实际使用的调用配置', async () => {
+  await saveConfigToDb({
+    providers: {},
+    generalModels: [{
+      id: 'legacy-model', name: '旧自定义模型', modelId: 'fixture-model', category: 'text',
+      openaiUrl: 'https://legacy.example.test/v1', contextWindow: 32768,
+      description: '模型用途', inputModalities: ['text', 'image'],
+      executionProfile: { preset: 'openai-responses' },
+    }],
+  });
+  await driver.state().loadConfig();
+  const source = driver.state().config.generalModels![0];
+  expect(driver.state().config.providers[source.providerConfigId].selectedModels?.[0].executionProfile).toBeUndefined();
+  const button = find(render(), (element) => element.props['aria-label'] === '创建副本 · 旧自定义模型')!;
+  (button.props.onClick as () => void)();
+  const dialog = find(render(), (element) => 'onSaveCccGroups' in element.props)!.props;
+  const draft = dialog.initialConfig as AppState['config']['providers'][string];
+  expect(draft.selectedModels).toEqual([expect.objectContaining({
+    id: 'fixture-model', contextWindow: 32768, description: '模型用途', inputModalities: ['text', 'image'],
+    executionProfile: { preset: 'openai-responses' },
+  })]);
+  expect(draft.selectedModels![0].executionProfile).not.toBe(source.executionProfile);
+});
+
+it('退出等待保存期间撤销失败的连接副本，重试仅保存其他设置', async () => {
+  driver.native = true;
+  const copyId = 'custom-copy-close';
+  driver.state().saveProviderConfig(copyId, {
+    ...driver.state().config.providers['custom-1'],
+    apiKey: 'copy-key-fixture',
+    selectedModels: [{ id: 'fixture-model', name: 'Fixture', category: 'text', provider: copyId }],
+  });
+  driver.state().updateConfig({ language: 'en-US' });
+  driver.failSecretWriteFor = `provider/${copyId}`;
+
+  const save = driver.state().saveConfig({ silent: true, rollbackNewProviderId: copyId });
+  try {
+    const closing = prepareSettingsClose();
+    expect(areSettingsMutationsFrozen()).toBe(true);
+    await expect(save).rejects.toThrow('设置保存失败');
+    expect(await closing).toBe(false);
+    expect(driver.state().config.providers[copyId]).toBeUndefined();
+    expect(driver.state().config.generalModels?.some((model) => model.providerConfigId === copyId)).toBe(false);
+
+    driver.failSecretWriteFor = null;
+    expect(await prepareSettingsClose(true)).toBe(true);
+    const saved = await loadConfigFromDb() as AppState['config'];
+    expect(saved.language).toBe('en-US');
+    expect(saved.providers[copyId]).toBeUndefined();
+    expect(driver.secrets.has(`provider/${copyId}`)).toBe(false);
+  } finally {
+    resumeSettingsPersistence();
+  }
+});
+
+it('副本保存失败可重试，重载和删除副本均保留原连接凭据', async () => {
+  driver.native = true;
+  const sourceId = 'custom-1';
+  const copyId = 'custom-copy-test';
+  const key = 'copy-key-fixture';
+  const sourceModel = { id: 'fixture-model', name: 'Fixture', category: 'text' as const, provider: sourceId };
+  driver.state().saveProviderConfig(sourceId, {
+    ...driver.state().config.providers[sourceId], apiKey: key, selectedModels: [sourceModel],
+  });
+  await driver.state().saveConfig({ silent: true });
+  const originalModels = driver.state().config.generalModels;
+
+  const copyButton = find(render(), (element) => element.props['aria-label'] === '创建副本 · 待删除连接')!;
+  (copyButton.props.onClick as () => void)();
+  const dialog = () => find(render(), (element) => 'onSaveCccGroups' in element.props)!.props;
+  const draft = dialog().initialConfig as AppState['config']['providers'][string];
+  const saveCopy = () => (dialog().onSave as (id: string, config: typeof draft) => Promise<void>)(copyId, {
+    ...draft, selectedModels: [{ ...sourceModel, provider: copyId }],
+  });
+
+  driver.failSecretWriteFor = `provider/${copyId}`;
+  const failedSave = saveCopy();
+  driver.state().updateConfig({ language: 'en-US' });
+  const simultaneousSave = driver.state().saveConfig({ silent: true });
+  await expect(failedSave).rejects.toThrow('设置保存失败');
+  await expect(simultaneousSave).resolves.toBeUndefined();
+  expect(dialog().isOpen).toBe(true);
+  expect(driver.state().config.providers[copyId]).toBeUndefined();
+  expect(driver.state().config.generalModels).toEqual(originalModels);
+  const savedAfterFailure = await loadConfigFromDb() as AppState['config'];
+  expect(savedAfterFailure.language).toBe('en-US');
+  expect(savedAfterFailure.providers[copyId]).toBeUndefined();
+
+  driver.failSecretWriteFor = null;
+  await saveCopy();
+  expect(dialog().isOpen).toBe(false);
+  const fresh = configStore();
+  await fresh.getState().loadConfig();
+  const { providers, generalModels } = fresh.getState().config;
+  expect(providers[sourceId]).toMatchObject({ apiKey: key, apiKeyRef: `secret:provider/${sourceId}` });
+  expect(providers[copyId]).toMatchObject({ name: '待删除连接 Copy', apiKey: key, apiKeyRef: `secret:provider/${copyId}` });
+  const sourceModelId = generalModels!.find((model) => model.providerConfigId === sourceId)!.id;
+  const copyModel = generalModels!.find((model) => model.providerConfigId === copyId);
+  expect(copyModel).toMatchObject({ modelId: sourceModel.id });
+  expect(copyModel!.id).not.toBe(sourceModelId);
+  expect(JSON.stringify(await loadConfigFromDb())).not.toContain(key);
+
+  const replacement = 'replacement-key-fixture';
+  driver.state().setProviderKey(copyId, replacement);
+  await driver.state().saveConfig({ silent: true });
+  expect(driver.secrets.get(`provider/${copyId}`)).toBe(replacement);
+  expect(driver.secrets.get(`provider/${sourceId}`)).toBe(key);
+
+  const copyCard = () => find(render(), (element) => element.props.className === 'provider-connection-card'
+    && !!find(element.props.children, (child) => child.props.children === '待删除连接 Copy'))!;
+  const deleteButton = find(copyCard(), (element) => element.props['data-tooltip'] === '删除连接')!;
+  (deleteButton.props.onClick as () => void)();
+  const confirm = find(copyCard(), (element) => element.props['aria-label'] === '确认删除')!;
+  driver.toast.mockClear();
+  (confirm.props.onClick as () => void)();
+  await vi.waitFor(() => expect(driver.toast).toHaveBeenCalledWith('连接已删除', 'success'));
+  await fresh.getState().loadConfig();
+  expect(fresh.getState().config.providers[copyId]).toBeUndefined();
+  expect(fresh.getState().config.providers[sourceId].apiKey).toBe(key);
+  expect(fresh.getState().config.generalModels!.find((model) => model.providerConfigId === sourceId)?.id).toBe(sourceModelId);
+  expect(driver.secrets.has(`provider/${copyId}`)).toBe(false);
+  expect(driver.secrets.get(`provider/${sourceId}`)).toBe(key);
 });
 
 describe('自定义连接 JSON 文件入口', () => {
@@ -475,6 +634,10 @@ describe('CCC 统一管理入口', () => {
     driver.native = true;
     await driver.state().saveConfig();
     expect([...driver.secrets.values()]).toContain('pro-fixture');
+    driver.listProjects.mockResolvedValue([{ id: 'two-groups' }]);
+    driver.loadProject.mockResolvedValue({ id: 'two-groups', nodes: [
+      { data: { provider: 'cccapi-free' } }, { data: { provider: 'cccapi-pro' } },
+    ] });
     const requestRemoval = () => {
       const remove = find(render(), (element) => element.props['aria-label'] === '删除 CCC API 全部分组');
       expect(remove).toBeDefined();
@@ -489,6 +652,11 @@ describe('CCC 统一管理入口', () => {
     requestRemoval();
     (find(render(), (element) => element.props['aria-label'] === '确认删除')!.props.onClick as () => void)();
     await vi.waitFor(() => expect(driver.toast).toHaveBeenCalledWith('连接已删除', 'success'));
+    expect(driver.listProjects).toHaveBeenCalledOnce();
+    expect(driver.loadProject).toHaveBeenCalledExactlyOnceWith('two-groups');
+    expect(driver.saveProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      id: 'two-groups', nodes: [{ data: { provider: undefined, model: undefined } }, { data: { provider: undefined, model: undefined } }],
+    }));
     const fresh = configStore();
     await fresh.getState().loadConfig();
     expect(Object.keys(fresh.getState().config.providers).sort()).toEqual(['custom-1', 'custom-2']);

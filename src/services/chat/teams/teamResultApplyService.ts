@@ -1,11 +1,11 @@
 /** 团队候选的分集应用：工具策略、字段条件保存与局部编辑会话共用一条链路。 */
 import type { AgentTask } from '../../../types/agent';
-import type { TeamApplicationReceipt, TeamEpisodeTarget, TeamInvocationContext } from '../../../types/agentTeam';
+import type { AgentTeamRun, TeamApplicationReceipt, TeamEpisodeTarget, TeamInvocationContext } from '../../../types/agentTeam';
 import { useAppStore } from '../../../store/useAppStore';
 import { isWorkbenchTeamTaskInScope, readEpisodeWorkspaceScope } from '../../episodeWorkspaceScope';
 import { loadProjectData } from '../../fileService';
 import { readNativeProjectView } from '../../nativeProjectNavigation';
-import type { NativeProjectViewItem } from '../../../store/nativeProjectView';
+import { needsNativeEpisodeContent, type NativeProjectViewItem } from '../../../store/nativeProjectView';
 import { episodeTeamSourceSnapshot } from '../../seriesCreativeService';
 import { assertEpisodeEditorReady, prepareEpisodeEditorRebase, withEpisodeEditorWrite } from '../../episodeEditorSessionService';
 import { executeRegisteredAgentToolCall } from '../agentToolExecution';
@@ -16,6 +16,8 @@ import { registerAgentTool } from '../toolRegistry';
 import { sanitizeDomainText } from '../subAgentMaterials';
 import { hashTeamText, readTeamArtifactText } from './teamArtifactService';
 import { validateTeamGraph } from './teamGraphService';
+import { getTeamReadersForTemplate, getTeamReaderStageId, validateTeamReaders } from './teamProfileService';
+import { checkTeamReaderGate, parseTeamReaderVerdict } from './teamValidation';
 import { assertAgentProjectContext, captureAgentProjectScope } from '../agentProjectContext';
 import { captureProjectWindowContext, isProjectWindowContextCurrent } from '../../projectWindowContext';
 
@@ -24,20 +26,45 @@ const TEXT_FIELDS = new Set(['outline', 'script']);
 
 function readTask(taskId: string): AgentTask {
   const task = useAppStore.getState().agentTasks.find((item) => item.id === taskId);
-  if (task?.executionKind !== 'team' || task.teamRun?.id !== taskId || ![1, 2].includes(task.teamRun.version) || !task.teamRun.resultArtifactId) {
+  const run = task?.teamRun;
+  if (task?.executionKind !== 'team' || run?.id !== taskId || ![1, 2].includes(run.version) || !run.resultArtifactId) {
     throw new Error('团队任务尚无可应用的最终候选');
   }
-  if (task.teamRun.version === 2) {
-    const graph = validateTeamGraph(task.teamRun.graph);
-    const final = task.teamRun.stages.find((stage) => stage.id === graph.finalTaskId);
-    if (final?.status !== 'completed' || final.artifactId !== task.teamRun.resultArtifactId
-      || task.teamRun.stages.length !== graph.nodes.length || graph.nodes.some((node) => {
-        const stage = task.teamRun!.stages.find((item) => item.id === node.id && item.roleId === node.roleId);
-        return stage?.status !== 'completed' || !task.teamRun!.artifacts.some((item) => item.id === stage.artifactId
+  if (run.version === 2) {
+    const graph = validateTeamGraph(run.graph);
+    const final = run.stages.find((stage) => stage.id === graph.finalTaskId);
+    validateTeamReaders(run.profile.readers);
+    const readers = getTeamReadersForTemplate(run.profile, run.templateId);
+    if (final?.status !== 'completed' || final.artifactId !== run.resultArtifactId
+      || run.stages.length !== graph.nodes.length + readers.length || graph.nodes.some((node) => {
+        const stage = run.stages.find((item) => item.id === node.id && item.roleId === node.roleId);
+        return stage?.status !== 'completed' || !run.artifacts.some((item) => item.id === stage.artifactId
           && item.stageId === node.id && item.roleId === node.roleId && item.kind === node.kind);
       })) throw new Error('任务图尚未完整完成，不能应用候选');
+    const scopes = new Set(readers.map((reader) => reader.scope));
+    if ([...scopes].some((scope) => checkTeamReaderGate(run, scope) !== 'passed')) {
+      throw new Error('读者判定尚未通过，不能应用候选');
+    }
   }
   return task;
+}
+
+/** 应用时复核已冻结材料的实际票据，避免旧稿的判定用于新候选。 */
+async function verifyTeamReaderArtifacts(projectId: string, run: AgentTeamRun): Promise<void> {
+  const readers = getTeamReadersForTemplate(run.profile, run.templateId);
+  await Promise.all(readers.map(async (reader) => {
+    const stageId = getTeamReaderStageId(reader);
+    const stage = run.stages.find((item) => item.id === stageId);
+    const reference = run.artifacts.find((item) => item.id === stage?.artifactId && item.stageId === stageId
+      && item.kind === 'reader-verdict' && item.roleId === 'reader');
+    const isSavedOutline = run.templateId === 'script' && reader.scope === 'outline';
+    const expectedParents = isSavedOutline ? [run.inputArtifact.id] : [run.inputArtifact.id, run.resultArtifactId];
+    if (!reference || reference.parentArtifactIds.length !== expectedParents.length
+      || expectedParents.some((id) => !id || !reference.parentArtifactIds.includes(id))
+      || parseTeamReaderVerdict(await readTeamArtifactText(projectId, reference)) !== stage?.readerVerdict) {
+      throw new Error('读者判定与当前稿件版本不一致，不能应用候选');
+    }
+  }));
 }
 
 function readTargetValue(target: TeamEpisodeTarget, allowSameSeries = false): string {
@@ -45,24 +72,31 @@ function readTargetValue(target: TeamEpisodeTarget, allowSameSeries = false): st
   const episode = state.projects.find((item) => item.id === target.episodeId);
   const workspace = allowSameSeries ? readEpisodeWorkspaceScope(state, target.episodeId) : null;
   if (state.projectLoadStatus !== 'ready' || (state.currentProjectId !== target.episodeId && !workspace)
-    || !episode || episode.parentId !== target.seriesId || !TEXT_FIELDS.has(target.field)
+    || !episode || episode.parentId !== target.seriesId || needsNativeEpisodeContent(episode) || !TEXT_FIELDS.has(target.field)
     || state.switchingProjectName !== null || state.isCreatingProject || state.isReturningToStartPage) {
     throw new Error('请先回到任务绑定的原分集，再比较或应用团队成果');
   }
   return target.field === 'outline' ? episode.episodeOutline ?? '' : episode.episodeScript ?? '';
 }
 
+async function loadTargetEpisode(episodeId: string): Promise<void> {
+  const state = useAppStore.getState();
+  if (needsNativeEpisodeContent(state.projects.find((item) => item.id === episodeId))) await state.loadEpisodeCreative(episodeId);
+}
+
 export async function captureEpisodeTeamContext(
   episodeId: string,
   field: TeamEpisodeTarget['field'],
-): Promise<{ context: TeamInvocationContext; materials: string; originalText: string }> {
+): Promise<{ context: TeamInvocationContext; materials: string; originalText: string; outlineForReaders?: string }> {
   const state = useAppStore.getState();
-  const workspace = readEpisodeWorkspaceScope(state, episodeId);
+  const expected = captureProjectWindowContext(state, episodeId);
+  await loadTargetEpisode(episodeId);
+  if (!isProjectWindowContextCurrent(expected, useAppStore.getState())) throw new Error('工作台项目或分集版本已变化，请重新发起');
+  const workspace = readEpisodeWorkspaceScope(useAppStore.getState(), episodeId);
   if (!workspace || !TEXT_FIELDS.has(field)) {
     throw new Error('请先打开要处理的准确分集');
   }
   const { episode, owner: series } = workspace;
-  const expected = captureProjectWindowContext(state, episodeId);
   assertEpisodeEditorReady(episodeId);
   const originalText = field === 'outline' ? episode.episodeOutline ?? '' : episode.episodeScript ?? '';
   const sourceSnapshot = episodeTeamSourceSnapshot(episode, field);
@@ -77,6 +111,7 @@ export async function captureEpisodeTeamContext(
   assertEpisodeEditorReady(episodeId);
   return {
     context: { source: 'script-workbench', target }, originalText,
+    ...(field === 'script' ? { outlineForReaders: episode.episodeOutline ?? '' } : {}),
     materials: JSON.stringify({ version: 1, untrusted: true, seriesName: series.name, episodeName: episode.name,
       outline: episode.episodeOutline ?? '', script: episode.episodeScript ?? '', creative: episode.episodeCreative ?? {} }),
   };
@@ -113,6 +148,8 @@ async function executeResultWrite(taskId: string, restore: boolean, signal: Abor
   assertProject();
   const run = initial.teamRun!;
   const target = targetForTask(initial);
+  await loadTargetEpisode(target.episodeId);
+  assertProject();
   const result = run.artifacts.find((item) => item.id === run.resultArtifactId);
   if (!result || !['outline', 'draft', 'revision'].includes(result.kind)) throw new Error('该团队产物不是可应用的正文');
   if (run.application && ['pending', 'restore-pending'].includes(run.application.status)) {
@@ -125,6 +162,7 @@ async function executeResultWrite(taskId: string, restore: boolean, signal: Abor
   if (!original) throw new Error('任务缺少原稿恢复点，已阻止覆盖');
   const [resultText, originalText] = await Promise.all([
     readTeamArtifactText(initial.projectId, result), readTeamArtifactText(initial.projectId, original),
+    restore ? undefined : verifyTeamReaderArtifacts(initial.projectId, run),
   ]);
   const [resultHash, originalHash] = await Promise.all([hashTeamText(resultText), hashTeamText(originalText)]);
   assertProject();
@@ -214,6 +252,8 @@ async function dispatchResultWrite(taskId: string, restore: boolean): Promise<vo
     };
     assertCurrent();
     const target = targetForTask(task);
+    await loadTargetEpisode(target.episodeId);
+    assertCurrent();
     readTargetValue(target, task.teamRun!.source === 'script-workbench');
     if (task.mode === 'plan') throw new Error('规划模式只提供建议，不能应用或恢复原稿');
     const status = task.teamRun!.application?.status;
@@ -283,6 +323,8 @@ export async function reconcileTeamResult(taskId: string): Promise<string> {
   const receipt = task.teamRun!.application;
   if (!receipt || !['pending', 'restore-pending'].includes(receipt.status)) return '当前没有待核对的成果保存';
   const allowSameSeries = task.teamRun!.source === 'script-workbench';
+  await loadTargetEpisode(target.episodeId);
+  assertCurrent();
   const inMemory = readTargetValue(target, allowSameSeries);
   const view = useAppStore.getState().projects.find((item) => item.id === target.episodeId) as NativeProjectViewItem | undefined;
   let persisted: string;

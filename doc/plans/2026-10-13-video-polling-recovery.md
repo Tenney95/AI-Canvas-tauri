@@ -42,7 +42,7 @@ npx vitest run tests/services/pollTask.test.ts tests/services/pollManager.test.t
 2026-11-18 分批接入共享查询。首批定向回归通过 409 项，加入即梦后通过 460 项，原任务身份专项 7 项通过。Lint、应用和测试类型检查、生产构建通过。最终全量为 14888 通过、2 失败，与基线同为 Windows 发布脚本的两项失败。真实厂商及 Tauri 实机待验收。
 
 - APIMart 的首次取回、旧回执续查、原生画布恢复及原生转场使用 `queryApimartVideoResult`。支持单个 URL 和 URL 数组，保留签名地址中的逗号。画布保留兼容结果字段，原生转场只接收 `videos`。
-- 兼容 `/tasks` 的首次取回、旧回执续查及原生恢复使用 `queryCompatibleVideoTask`。普通入口仍选用首条候选，原生回执仍校验和保留完整候选。超时或下载失败可用原回执续查，明确失败与取消由原处结算。
+- 兼容 `/tasks` 的首次取回、旧回执续查及原生恢复使用 `queryCompatibleMediaTask` 的视频合同。普通入口仍选用首条候选，原生回执仍校验和保留完整候选。超时或下载失败可用原回执续查，明确失败与取消由原处结算。
 - 两个查询入口只对原任务 ID 发 GET。原连接核验、保存鉴权、画布和剪辑归属、回执结构沿用现有链路。回滚可按 APIMart 或兼容接口撤销接入，现有回执和本地视频保留。
 - 即梦的首次取回、旧回执、原生画布、剪辑转场和角色续查共用 `queryDreaminaResult`。取回只将原 `submitId` 交给已有查询命令；CLI 同时返回路径和远程 URL 时优先本地。旧画布沿用首条产物，原生回执沿用完整有序产物，生成与保存规则各自保留。即梦接入可独立回滚。
 
@@ -55,7 +55,7 @@ npx vitest run tests/services/pollTask.test.ts tests/services/pollManager.test.t
 | Muse | [Muse 原生会话查询](../../src/services/museService.ts) 由媒体适配层和新旧恢复复用 |
 | RunningHub 模型与工作流 | 模型沿用 [标准模型查询](../../src/services/ai/providers/runninghubMedia.ts)，工作流沿用 [工作流查询](../../src/services/ai/providers/runninghubWorkflow.ts)。当前视频使用模型或工作流回执 |
 | Workflow API | 运行和恢复共用 [工作流任务查询](../../src/services/workflowApi/workflowApiAdapter.ts) |
-| ComfyUI | 首次、旧回执和原生恢复共用 [历史查询](../../src/services/comfyPolling.ts) 和 [产物解析](../../src/services/comfyOutputs.ts)。按各工作流保留首条或多条产物 |
+| ComfyUI | 首次、旧回执和原生恢复共用 [历史查询](../../src/services/comfyWorkflow/comfyPolling.ts) 和 [产物解析](../../src/services/comfyWorkflow/comfyOutputs.ts)。按各工作流保留首条或多条产物 |
 | 即梦 | 首次生成与各类原回执均使用 [即梦结果查询](../../src/services/dreaminaResult.ts) |
 
 ### 本轮验收
@@ -67,5 +67,5 @@ npx vitest run tests/services/pollTask.test.ts tests/services/pollManager.test.t
 在仓库根目录执行定向模拟验证：
 
 ```powershell
-npx vitest run tests/services/apimartGen.test.ts tests/services/pollManager.test.ts tests/services/nativeGeneralAsyncTask.test.ts tests/services/nativeEditorProtocols.test.ts tests/services/dreaminaResult.test.ts tests/services/nativeBuiltinImageTask.test.ts
+npx vitest run tests/services/apimartGen.test.ts tests/services/pollManager.test.ts tests/services/nativeMedia/nativeGeneralAsyncTask.test.ts tests/services/nativeEditorProtocols.test.ts tests/services/dreaminaResult.test.ts tests/services/nativeMedia/nativeBuiltinImageTask.test.ts
 ```

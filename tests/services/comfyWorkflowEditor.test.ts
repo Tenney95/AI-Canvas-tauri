@@ -7,7 +7,7 @@ import type { WorkflowDefinition } from '../../src/types';
 const mocks = vi.hoisted(() => ({ invoke: vi.fn(), missing: vi.fn(), nextId: 0 }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
 vi.mock('../../src/store/useAppStore', () => ({ useAppStore: { getState: () => ({}) }, generateId: () => `test-${++mocks.nextId}` }));
-vi.mock('../../src/services/comfyWorkflowService', () => ({ findMissingNodeClasses: mocks.missing }));
+vi.mock('../../src/services/comfyWorkflow/comfyWorkflowService', () => ({ findMissingNodeClasses: mocks.missing }));
 import { openComfyUIWorkflowEditor } from '../../src/services/comfyUIWindowService';
 
 const workflow: WorkflowDefinition = {

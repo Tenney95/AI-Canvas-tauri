@@ -3,7 +3,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import type { DirectorPrevisScene, DirectorPrevisView } from '../../types/directorPrevis';
-import { createDirectorPrevisRenderer, type DirectorPrevisRenderer } from '../../services/directorPrevisRenderer';
+import { createDirectorPrevisRenderer, type DirectorPrevisRenderer } from '../../services/director/directorPrevisRenderer';
 import { useT } from '../../i18n';
 
 export default function DirectorPrevisViewport({ scene, time, view, theme, onReady }: {

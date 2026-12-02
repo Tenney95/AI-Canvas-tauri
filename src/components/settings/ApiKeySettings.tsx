@@ -11,7 +11,7 @@ import {
   getProviderDefinition,
   getProviderDefinitions,
   getWebSearchProviderDefinitions,
-  isProviderModelVisible,
+  isRetiredProviderConnection,
   resolveWebSearchProviderId,
 } from '../../services/ai/providerCatalogService';
 import {
@@ -30,10 +30,9 @@ import type {
 import AnimatedButton from '../shared/AnimatedButton';
 import PopupCloseButton from '../shared/PopupCloseButton';
 import ProviderBadge from '../shared/ProviderBadge';
-import { defaultModelGroups } from '../nodes/shared/defaultModels';
+import { defaultModelGroups } from '../../services/ai/modelCatalog';
 import { getCustomConnectionReadiness, shouldListProviderConnection } from './apiKeySettingsUtils';
-import { deleteAppSecret, isSecretStoreAvailable } from '../../services/providerSecretService';
-import { deleteImageHostingCredential } from '../../services/imageHostingService';
+import { isSecretStoreAvailable } from '../../services/providerSecretService';
 import { queryProviderBalance, supportsProviderBalance, type ProviderBalance } from '../../services/testConnection';
 import { replaceLegacyApimartOmni } from '../../services/ai/apimartVideoModels';
 import { isRelayonOfficialBaseUrl, relayonGroupBaseUrl } from '../../services/ai/relayonProviderGroups';
@@ -43,7 +42,7 @@ import ProviderConnectionDialog from './ProviderConnectionDialog';
 import VolcengineBillingSettings from './VolcengineBillingSettings';
 import GlobalImageHostingSettings from './GlobalImageHostingSettings';
 import { hasBillingHistory as checkBillingHistory } from '../../services/billing/volcengineBillingService';
-import { saveAutodlWorkflowTemplate, saveWorkflowApiDrafts } from '../../services/workflowApi/workflowApiConfig';
+import { saveWorkflowApiDrafts } from '../../services/workflowApi/workflowApiConfig';
 import { invoke } from '@tauri-apps/api/core';
 import { useT } from '../../i18n';
 import { RUNNINGHUB_API_SITES, TOAPIS_API_SITES } from '../../constants/api';
@@ -122,8 +121,14 @@ export default function ApiKeySettings({ onClose }: { onClose: () => void }) {
     })),
   );
 
-  // 三者总是一起变化，合成一份状态；revision 用于每次打开时重挂载对话框
-  const [dialog, setDialog] = useState<{ open: boolean; connectionId?: string; revision: number; returnToRelayGroups?: boolean }>({
+  // revision 用于每次打开时重挂载对话框，重新初始化表单草稿。
+  const [dialog, setDialog] = useState<{
+    open: boolean;
+    connectionId?: string;
+    copyConfig?: ApiProviderConfig;
+    revision: number;
+    returnToRelayGroups?: boolean;
+  }>({
     open: false,
     revision: 0,
   });
@@ -174,7 +179,7 @@ export default function ApiKeySettings({ onClose }: { onClose: () => void }) {
     for (const [id, providerConfig] of Object.entries(config.providers)) {
       if (id === 'runninghub' || RUNNINGHUB_CREDENTIAL_IDS.includes(id)) continue;
       const definition = getProviderDefinition(id, providerConfig);
-      if (!definition) continue;
+      if (!definition || definition.retired) continue;
       if (definition.kind === 'web-search' && id !== activeWebSearchProviderId) continue;
       if (!['cccapi', 'relayonapi'].includes(definition.id) && !shouldListProviderConnection(providerConfig, definition.authType, config.providers.runninghub?.apiKey)) continue;
       items.push({ id, config: providerConfig });
@@ -273,6 +278,7 @@ export default function ApiKeySettings({ onClose }: { onClose: () => void }) {
   const requestedConnectionId = pendingApiKeyConnectionId === NEW_API_KEY_CONNECTION_ID
     ? NEW_API_KEY_CONNECTION_ID
     : pendingApiKeyConnectionId && config.providers[pendingApiKeyConnectionId]
+      && !isRetiredProviderConnection(pendingApiKeyConnectionId, config.providers[pendingApiKeyConnectionId])
       ? pendingApiKeyConnectionId
       : null;
   const connectionDialogOpen = dialog.open || !!requestedConnectionId;
@@ -286,6 +292,7 @@ export default function ApiKeySettings({ onClose }: { onClose: () => void }) {
   const editingConfig = editingConnectionId
     ? config.providers[editingConnectionId] ?? providerItems.find((item) => item.id === editingConnectionId)?.config
     : undefined;
+  const initialConnectionConfig = requestedConnectionId ? editingConfig : dialog.copyConfig ?? editingConfig;
 
   const tauriInvoke = useCallback(
     async <T,>(command: string, args?: Record<string, unknown>): Promise<T> => {
@@ -315,28 +322,13 @@ export default function ApiKeySettings({ onClose }: { onClose: () => void }) {
     for (const [connectionId, providerConfig] of Object.entries(config.providers)) {
       const catalogId = providerConfig.catalogId
         || getProviderDefinition(connectionId, providerConfig)?.id;
-      if (catalogId === 'apimart') {
-        const selectedModels = replaceLegacyApimartOmni(providerConfig.selectedModels);
-        const catalogModels = replaceLegacyApimartOmni(providerConfig.catalogModels);
-        if (selectedModels !== providerConfig.selectedModels || catalogModels !== providerConfig.catalogModels) {
-          changed = true;
-          saveProviderConfig(connectionId, { ...providerConfig, selectedModels, catalogModels });
-        }
-        continue;
+      if (catalogId !== 'apimart') continue;
+      const selectedModels = replaceLegacyApimartOmni(providerConfig.selectedModels);
+      const catalogModels = replaceLegacyApimartOmni(providerConfig.catalogModels);
+      if (selectedModels !== providerConfig.selectedModels || catalogModels !== providerConfig.catalogModels) {
+        changed = true;
+        saveProviderConfig(connectionId, { ...providerConfig, selectedModels, catalogModels });
       }
-      if (catalogId !== 'sora2u') continue;
-      const selectedModels = providerConfig.selectedModels?.filter(
-        (model) => isProviderModelVisible(catalogId, model.id),
-      );
-      const catalogModels = providerConfig.catalogModels?.filter(
-        (model) => isProviderModelVisible(catalogId, model.id),
-      );
-      if (
-        selectedModels?.length === providerConfig.selectedModels?.length
-        && catalogModels?.length === providerConfig.catalogModels?.length
-      ) continue;
-      changed = true;
-      saveProviderConfig(connectionId, { ...providerConfig, selectedModels, catalogModels });
     }
     if (changed) void saveConfig({ silent: true });
   }, [config.providers, saveConfig, saveProviderConfig]);
@@ -550,7 +542,6 @@ export default function ApiKeySettings({ onClose }: { onClose: () => void }) {
     try {
       await saveConfig({ throwOnError: true });
       if (parsed.workflowApiDrafts) await saveWorkflowApiDrafts(newConnectionId, parsed.workflowApiDrafts);
-      else if (parsed.workflowApi) await saveAutodlWorkflowTemplate(newConnectionId, parsed.workflowApi.defaults);
     } catch (error) {
       useAppStore.getState().showToast(error instanceof Error ? error.message : t('保存失败'), 'error');
       return;
@@ -586,6 +577,49 @@ export default function ApiKeySettings({ onClose }: { onClose: () => void }) {
     setDialog((previous) => ({ open: true, connectionId, revision: previous.revision + 1 }));
   };
 
+  const openCopyDialog = (connectionId: string) => {
+    const { providers, generalModels } = useAppStore.getState().config;
+    const source = providers[connectionId];
+    const definition = source && getProviderDefinition(connectionId, source);
+    if (!source || definition?.id !== 'custom-openai') return;
+    const linkedModels = (generalModels ?? [])
+      .filter((model) => model.providerConfigId === connectionId)
+      .map(({ id: _id, modelId, providerConfigId, catalogMaxOutputTokens: _catalogMaxOutputTokens, ...model }) => ({
+        ...model, id: modelId, provider: providerConfigId,
+      }));
+    const linkedById = new Map(linkedModels.map((model) => [model.id, model]));
+    // 旧连接的启用列表可能只记了模型 ID，完整调用配置仍在关联模型里。
+    const selectedModels = source.selectedModels?.map((selection) => {
+      const model = linkedById.get(selection.id);
+      if (!model || model.category !== selection.category) return selection;
+      return {
+        ...selection,
+        contextWindow: model.contextWindow ?? selection.contextWindow,
+        description: model.description ?? selection.description,
+        inputModalities: model.inputModalities ?? selection.inputModalities,
+        executionProfile: model.executionProfile ?? selection.executionProfile,
+        imageReferenceRequestMode: model.imageReferenceRequestMode ?? selection.imageReferenceRequestMode,
+        imageCapability: model.imageCapability ?? selection.imageCapability,
+        videoCapability: model.videoCapability ?? selection.videoCapability,
+      };
+    }) ?? linkedModels;
+    const copyConfig: ApiProviderConfig = structuredClone({
+      name: `${source.name.trim() || definition.name} Copy`,
+      catalogId: definition.id,
+      apiKey: source.apiKey,
+      baseUrl: source.baseUrl,
+      chatApiProtocol: source.chatApiProtocol,
+      selectedModels,
+      catalogModels: source.catalogModels,
+      visibleModelCategories: source.visibleModelCategories,
+      imageHosting: source.imageHosting,
+      imageProtocolDefault: source.imageProtocolDefault,
+      imageReferenceRequestModeDefault: source.imageReferenceRequestModeDefault,
+    });
+    setPendingApiKeyConnectionId(null);
+    setDialog((previous) => ({ open: true, copyConfig, revision: previous.revision + 1 }));
+  };
+
   const closeConnectionDialog = () => {
     setPendingApiKeyConnectionId(null);
     setDialog((previous) => previous.returnToRelayGroups
@@ -604,7 +638,8 @@ export default function ApiKeySettings({ onClose }: { onClose: () => void }) {
     related?: { runninghubWorkflowApiKey?: string; runninghubSiteKeys?: RunningHubSiteKeyDrafts; workflowApiDrafts?: import('../../types/workflowApi').WorkflowApiDraft[] },
   ) => {
     const definition = getProviderDefinition(connectionId, providerConfig);
-    const previousImageHostingRef = useAppStore.getState().config.providers[connectionId]?.imageHosting?.credentialRef;
+    const previousConfig = useAppStore.getState().config.providers[connectionId];
+    const creatingCopy = !!dialog.copyConfig && !previousConfig && definition?.id === 'custom-openai';
     if (definition?.id === 'runninghub-model' && related?.runninghubSiteKeys) {
       const providers = buildRunningHubSiteProviders(useAppStore.getState().config.providers, providerConfig, related.runninghubSiteKeys);
       updateConfig({ providers });
@@ -625,11 +660,7 @@ export default function ApiKeySettings({ onClose }: { onClose: () => void }) {
     } else if (related && 'runninghubWorkflowApiKey' in related && config.providers.runninghub) {
       await removeProviderConfig('runninghub');
     }
-    await saveConfig({ throwOnError: true });
-    if (previousImageHostingRef && previousImageHostingRef !== providerConfig.imageHosting?.credentialRef
-      && !Object.values(useAppStore.getState().config.providers).some((provider) => provider.imageHosting?.credentialRef === previousImageHostingRef)) {
-      await deleteImageHostingCredential(previousImageHostingRef);
-    }
+    await saveConfig({ throwOnError: true, ...(creatingCopy ? { rollbackNewProviderId: connectionId } : {}) });
     if (definition?.kind === 'workflow-api') await saveWorkflowApiDrafts(connectionId, related?.workflowApiDrafts ?? []);
     closeConnectionDialog();
   };
@@ -684,7 +715,6 @@ export default function ApiKeySettings({ onClose }: { onClose: () => void }) {
       const definition = getProviderDefinition(connectionId, providerConfig);
       if (connectionId === 'dreamina') await handleDreaminaLogout();
       if (definition?.id === 'muse' && isTauri()) await tauriInvoke('muse_logout');
-      const shouldClearVolcengineAssetLibrary = definition?.id === 'volcengine';
       const connectionIds = removeAllGroups && (definition?.id === 'cccapi' || definition?.id === 'relayonapi')
         ? Object.entries(useAppStore.getState().config.providers)
           .filter(([id, connection]) => getProviderDefinition(id, connection)?.id === definition.id)
@@ -693,36 +723,27 @@ export default function ApiKeySettings({ onClose }: { onClose: () => void }) {
         ? getWebSearchProviderDefinitions().map((provider) => provider.id)
         : [connectionId];
       if (connectionId === 'runninghub-model') connectionIds.push('runninghub', ...RUNNINGHUB_CREDENTIAL_IDS);
-      const imageHostingRefs = connectionIds.map((id) => useAppStore.getState().config.providers[id]?.imageHosting?.credentialRef);
       let cleanupFailed = false;
-      for (const id of connectionIds) {
-        try {
-          await removeProviderConfig(id);
-        } catch {
-          // Action 先移除内存配置，再清理项目引用。后者失败不能跳过配置提交。
-          // 若配置仍存在，则删除本身未完成，不能当作引用清理失败继续。
-          if (useAppStore.getState().config.providers[id]) throw new Error(t('连接删除失败，请重试'));
-          cleanupFailed = true;
-        }
-      }
+      try { await removeProviderConfig(connectionIds); }
+      catch { cleanupFailed = true; }
+      // 配置冻结时 Action 会直接返回，保留确认框供稍后重试。
+      if (connectionIds.some((id) => useAppStore.getState().config.providers[id])) throw new Error(t('连接删除失败，请重试'));
       if (definition?.kind === 'web-search') updateConfig({ webSearchProviderId: undefined });
-      await saveConfig({ silent: true, throwOnError: true });
-      for (const ref of imageHostingRefs) {
-        if (ref && !Object.values(useAppStore.getState().config.providers).some((provider) => provider.imageHosting?.credentialRef === ref)) {
-          await deleteImageHostingCredential(ref);
-        }
-      }
-      if (shouldClearVolcengineAssetLibrary) {
-        await Promise.all([
-          deleteAppSecret('provider/volcengine/asset-library/access-key'),
-          deleteAppSecret('provider/volcengine/asset-library/secret-key'),
-        ]);
+      const baseline = useAppStore.getState().configPersistedBaseline;
+      let savedWithWarning = false;
+      try { await saveConfig({ silent: true, throwOnError: true }); }
+      catch (error) {
+        const saved = useAppStore.getState().configPersistedBaseline as { providers?: Record<string, unknown> } | null;
+        if (!saved || saved === baseline || connectionIds.some((id) => saved.providers?.[id])) throw error;
+        // 删除已提交，Store 已提示清理或同步失败，设置页可以继续重试。
+        savedWithWarning = true;
       }
       setPendingDeleteId(undefined);
-      useAppStore.getState().showToast(
-        cleanupFailed ? t('连接已删除，但部分项目的模型引用清理失败，请检查相关项目') : t('连接已删除'),
-        cleanupFailed ? 'error' : 'success',
-      );
+      if (cleanupFailed) {
+        useAppStore.getState().showToast(t('连接已删除，但部分项目的模型引用清理失败，请检查相关项目'), 'error');
+      } else if (!savedWithWarning) {
+        useAppStore.getState().showToast(t('连接已删除'), 'success');
+      }
     } catch {
       const state = useAppStore.getState();
       state.showToast(state.configSaveError || t('连接删除失败，请重试'), 'error');
@@ -976,6 +997,17 @@ export default function ApiKeySettings({ onClose }: { onClose: () => void }) {
                           <Icon icon={isCustomConnection ? 'mdi:file-export-outline' : 'mdi:content-copy'} width="15" />
                         </AnimatedButton>
                       )}
+                      {definition.id === 'custom-openai' && (
+                        <AnimatedButton
+                          type="button"
+                          className="provider-icon-btn"
+                          aria-label={`${t('创建副本')} · ${displayName}`}
+                          data-tooltip={t('创建副本')}
+                          onClick={() => openCopyDialog(item.id)}
+                        >
+                          <Icon icon="mdi:content-copy" width="15" aria-hidden="true" />
+                        </AnimatedButton>
+                      )}
                       <AnimatedButton
                         type="button"
                         className="provider-icon-btn"
@@ -1028,7 +1060,7 @@ export default function ApiKeySettings({ onClose }: { onClose: () => void }) {
         key={connectionDialogKey}
         isOpen={connectionDialogOpen}
         connectionId={editingConnectionId}
-        initialConfig={editingConfig}
+        initialConfig={initialConnectionConfig}
         initialModelId={requestedConnectionId ? pendingApiKeyModelId ?? undefined : undefined}
         providerConfigs={config.providers}
         connectedProviderIds={connectedProviderIds}

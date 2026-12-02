@@ -4,7 +4,7 @@
 const comfySources = vi.hoisted(() => ({ media: vi.fn((source?: string, _onError?: () => void) => source), image: vi.fn((source?: string) => source) }));
 vi.mock('../../src/hooks/useComfyMediaSource', () => ({ useComfyMediaSource: comfySources.media }));
 vi.mock('../../src/hooks/useComfyImageSource', () => ({ useComfyImageSource: comfySources.image }));
-vi.mock('../../src/services/comfyMediaSource', () => ({ shouldLoadNativeComfyMedia: (source?: string) => source?.includes('/view?') === true }));
+vi.mock('../../src/services/comfyWorkflow/comfyMediaSource', () => ({ shouldLoadNativeComfyMedia: (source?: string) => source?.includes('/view?') === true }));
 import type { ComponentProps, ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 

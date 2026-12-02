@@ -24,13 +24,13 @@ import {
   DEFAULT_COMFY_URL,
   probeComfyServer,
   type ComfyServerAvailability,
-} from '../../services/comfyServers';
+} from '../../services/comfyWorkflow/comfyServers';
 import {
   fetchComfyMemoryStats,
   releaseComfyMemory,
   type ComfyMemoryReleaseMode,
   type ComfyMemoryStats,
-} from '../../services/comfyMemory';
+} from '../../services/comfyWorkflow/comfyMemory';
 
 type ComfyStatus = 'idle' | 'starting' | 'ready' | 'failed';
 const ComfyInstallDialog = lazy(() => import('../comfyui/ComfyInstallDialog'));

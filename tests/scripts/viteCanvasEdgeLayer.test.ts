@@ -1,5 +1,5 @@
 /**
- * viteCanvasEdgeLayer — 回归测试：React Flow 集中连线构建适配。
+ * React Flow 连线、小地图和远景节点构建适配的回归测试。
  */
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -21,11 +21,149 @@ const entries = ['index.js', 'index.mjs'].map((name) => {
   return { name, id, source: readFileSync(id, 'utf8') };
 });
 
+describe('React Flow 小地图构建适配', () => {
+  it.each(entries)('在真实 $name 入口只用 Canvas 绘制节点，保留原生手势和遮罩', (entry) => {
+    const transform = canvasEdgeLayerPlugin().transform;
+    if (!transform || typeof transform === 'function') throw new Error('缺少 Vite 入口适配');
+    const invoke = transform.handler as (source: string, id: string) => { code: string } | null;
+    const code = invoke(entry.source, entry.id)?.code;
+    if (!code) throw new Error('真实 React Flow 入口没有经过适配');
+
+    const revisionCode = code.slice(code.indexOf(CANVAS_EDGE_LAYER_ADAPTER_MARKER), code.indexOf('function EdgeRendererComponent('));
+    const miniMapCode = code.slice(code.indexOf('const defaultWidth = 200;'), code.indexOf('MiniMapComponent.displayName ='));
+    const makeHarness = new Function(
+      'getEdgePosition', 'getElevatedEdgeZIndex', 'getMarkerId', 'getInternalNodesBounds', 'getBoundsOfRects',
+      'getNodeDimensions', 'nodeHasDimensions', 'useStoreApi', 'useStore', 'shallow', 'useRef', 'useEffect',
+      'XYMinimap', 'jsx', 'jsxs', 'MiniMapNodes$1', 'Panel', 'cc',
+      `${revisionCode}\n${miniMapCode}\nreturn { render: MiniMapComponent, publish: __aiCanvasSetViewport };`,
+    ) as (...args: unknown[]) => {
+      render: (props: Record<string, unknown>) => ElementTree;
+      publish: (store: unknown, transform: number[]) => void;
+    };
+    const panZoom = {};
+    const store = createStore(() => ({
+      width: 600, height: 300, transform: [0, 0, 1], rfId: 'canvas', panZoom, ariaLabelConfig: {},
+      nodeLookup: new Map([['a', { x: 10 }]]),
+    }));
+    const svgElement = {};
+    const nativeNodes = Symbol('MiniMapNodes');
+    const jsx = vi.fn((type: unknown, props: Record<string, unknown>): ElementTree => ({ type, props }));
+    const nodeBounds = vi.fn((lookup: Map<string, { x: number }>) => ({ x: lookup.get('a')?.x, y: 10, width: 100, height: 100 }));
+    const gestures = { pointer: vi.fn(() => [44, 55]), update: vi.fn(), destroy: vi.fn() };
+    const createGestures = vi.fn(() => gestures);
+    const { render, publish } = makeHarness(
+      vi.fn(), vi.fn(), vi.fn(), nodeBounds, (_bounds: unknown, view: unknown) => view,
+      vi.fn(), vi.fn(), () => store, (selector: (state: ReturnType<typeof store.getState>) => unknown) => selector(store.getState()),
+      {}, (value: unknown) => ({ current: value === null ? svgElement : value }), (effect: () => unknown) => effect(),
+      createGestures, jsx, jsx, nativeNodes, Symbol('Panel'), vi.fn(),
+    );
+    const canvasNodeLayer = () => null;
+    const onClick = vi.fn();
+    const props = { canvasNodeLayer, onClick, pannable: true, zoomable: true };
+    const svg = render(props).props.children as ElementTree;
+    const [, layer, mask] = svg.props.children as ElementTree[];
+    expect(svg.type).toBe('svg');
+    expect(svg.props['data-minimap-renderer']).toBe('canvas2d');
+    expect(jsx.mock.calls.some(([type]) => type === nativeNodes)).toBe(false);
+    expect(layer).toMatchObject({ type: canvasNodeLayer, props: { width: 200, height: 150 } });
+    expect(mask).toMatchObject({ type: 'path', props: { className: 'react-flow__minimap-mask', fillRule: 'evenodd' } });
+    expect(mask.props.d).toEqual(expect.stringContaining('M0,0h600v300h-600z'));
+    expect(createGestures).toHaveBeenCalledWith(expect.objectContaining({ domNode: svgElement, panZoom }));
+    expect(gestures.update).toHaveBeenCalledWith(expect.objectContaining({ pannable: true, zoomable: true }));
+    const click = { button: 0 };
+    (svg.props.onClick as (event: typeof click) => void)(click);
+    expect(gestures.pointer).toHaveBeenCalledWith(click, svgElement);
+    expect(onClick).toHaveBeenCalledWith(click, { x: 44, y: 55 });
+
+    publish(store, [30, 40, 2]);
+    const nextSvg = render(props).props.children as ElementTree;
+    expect(nextSvg.props.viewBox).not.toBe(svg.props.viewBox);
+    expect(nodeBounds).toHaveBeenCalledTimes(1);
+    store.getState().nodeLookup.get('a')!.x = 30;
+    store.setState({}); // RF can publish new measurements with the same lookup.
+    render(props);
+    expect(nodeBounds).toHaveBeenCalledTimes(2);
+
+    const shell = render({ ...props, canvasNodeLayer: undefined }).props.children as ElementTree;
+    const [, absentLayer, shellMask] = shell.props.children as [unknown, null, ElementTree];
+    expect(shell.props['data-minimap-renderer']).toBe('canvas2d');
+    expect(absentLayer).toBeNull();
+    expect(jsx.mock.calls.some(([type]) => type === nativeNodes)).toBe(false);
+    expect(shellMask.type).toBe('path');
+    (shell.props.onClick as (event: typeof click) => void)(click);
+    expect(gestures.pointer).toHaveBeenLastCalledWith(click, svgElement);
+    expect(onClick).toHaveBeenCalledTimes(2);
+  });
+});
+
 interface ElementTree {
   type: unknown;
   props: Record<string, unknown>;
   key?: string;
 }
+
+describe('React Flow 远景节点构建适配', () => {
+  it.each(entries)('在真实 $name 入口保留原生回退，声明远景层时按需创建 wrapper', (entry) => {
+    const transform = canvasEdgeLayerPlugin().transform;
+    if (!transform || typeof transform === 'function') throw new Error('缺少 Vite 入口适配');
+    const invoke = transform.handler as (source: string, id: string) => { code: string } | null;
+    const code = invoke(entry.source, entry.id)?.code;
+    if (!code) throw new Error('真实 React Flow 入口没有经过适配');
+
+    const start = code.indexOf('/* ai-canvas-far-node-layer */');
+    const end = code.indexOf("\nNodeRendererComponent.displayName = 'NodeRenderer';", start);
+    const createRenderer = new Function(
+      'useStore', 'selector$b', 'shallow', 'useVisibleNodeIds', 'useResizeObserver',
+      'jsx', 'containerStyle', 'NodeWrapper$1', '__aiCanvasEdgeViewportRevision',
+      'getNodeDimensions', 'nodeHasDimensions',
+      `${code.slice(start, end)}\nreturn NodeRendererComponent;`,
+    ) as (...args: unknown[]) => (props: Record<string, unknown>) => ElementTree;
+    const nativeWrapper = Symbol('NodeWrapper');
+    const containerStyle = { position: 'absolute' };
+    const nodeIds = ['far', 'active'];
+    const resizeObserver = {};
+    const jsx = vi.fn((type: unknown, props: Record<string, unknown>, key?: string): ElementTree => ({ type, props, key }));
+    const revision = {};
+    const getViewportRevision = vi.fn(() => revision);
+    const geometry = { getNodeDimensions: vi.fn(), nodeHasDimensions: vi.fn() };
+    const useVisibleNodeIds = vi.fn(() => nodeIds);
+    const render = createRenderer(
+      () => ({ nodesDraggable: true, nodesConnectable: true, nodesFocusable: true, elementsSelectable: true }),
+      {}, {}, useVisibleNodeIds, () => resizeObserver, jsx, containerStyle, nativeWrapper,
+      getViewportRevision, geometry.getNodeDimensions, geometry.nodeHasDimensions,
+    );
+    const props = {
+      nodeTypes: { 'source-image': () => null },
+      onNodeClick: vi.fn(),
+      onNodeDoubleClick: vi.fn(),
+      noPanClassName: 'canvas-nopan',
+      onlyRenderVisibleElements: true,
+    };
+    const native = render(props);
+    expect(native.props).toMatchObject({ className: 'react-flow__nodes', style: containerStyle });
+    expect((native.props.children as ElementTree[]).map(({ type, key }) => [type, key]))
+      .toEqual([[nativeWrapper, 'far'], [nativeWrapper, 'active']]);
+
+    jsx.mockClear();
+    const renderFarLayer = () => null;
+    const nodeTypes = { 'source-image': Object.assign(() => null, { renderFarLayer }) };
+    const adapted = render({ ...props, nodeTypes });
+    expect(adapted.props).toMatchObject({ className: 'react-flow__nodes', style: containerStyle });
+    const layer = adapted.props.children as ElementTree;
+    expect(layer.type).toBe(renderFarLayer);
+    expect(layer.props).toMatchObject({ nodeIds, noPanClassName: props.noPanClassName, geometry });
+    expect(useVisibleNodeIds).toHaveBeenLastCalledWith(true);
+    expect(jsx.mock.calls.some(([type]) => type === nativeWrapper)).toBe(false);
+    expect((layer.props.geometry as { getViewportRevision(state: object): object }).getViewportRevision({})).toBe(revision);
+
+    const nativeNode = (layer.props.renderNode as (id: string) => ElementTree)('active');
+    expect(nativeNode).toMatchObject({
+      type: nativeWrapper, key: 'active',
+      props: { id: 'active', nodeTypes, onClick: props.onNodeClick, onDoubleClick: props.onNodeDoubleClick, resizeObserver },
+    });
+    expect(jsx.mock.calls.filter(([type]) => type === nativeWrapper)).toHaveLength(1);
+  });
+});
 
 function createRendererHarness(code: string) {
   const start = code.indexOf(CANVAS_EDGE_LAYER_ADAPTER_MARKER);
@@ -69,7 +207,9 @@ describe('React Flow 集中连线构建适配', () => {
     const adaptedStart = result.code.indexOf(CANVAS_EDGE_LAYER_ADAPTER_MARKER);
     const adaptedEnd = result.code.indexOf("\nEdgeRendererComponent.displayName = 'EdgeRenderer';", adaptedStart);
     expect(result.code.slice(0, adaptedStart)).toBe(entry.source.slice(0, originalStart)
-      .replace('store.setState({ transform });', '__aiCanvasSetViewport(store, transform);'));
+      .replace('store.setState({ transform });', '__aiCanvasSetViewport(store, transform);')
+      .replace('onDraggingChange: (paneDragging) => store.setState((prevState) => prevState.paneDragging === paneDragging ? prevState : { paneDragging }),',
+        'onDraggingChange: (paneDragging) => store.setState((state) => state.paneDragging === paneDragging ? state : __aiCanvasWithViewportRevision(state, { paneDragging }), true),'));
     expect(result.code.slice(adaptedEnd)).toBe(entry.source.slice(originalEnd)
       .replace('store.setState({ transform: [viewport.x, viewport.y, viewport.zoom] });', '__aiCanvasSetViewport(store, [viewport.x, viewport.y, viewport.zoom]);'));
     expect(result.code).toContain('const renderEdge = (id) => {');
@@ -141,28 +281,40 @@ describe('React Flow 集中连线构建适配', () => {
     expect(children[1][0].props).toMatchObject({ onReconnect, onReconnectStart, onReconnectEnd });
   });
 
-  it('纯视口发布在同步通知前继承版本，任意其他发布均失效', () => {
-    const code = transformedEntry().code;
+  it.each(entries)('$name 平移起止正常通知且沿用几何版本，测量后切换到新版本', (entry) => {
+    const code = transformedEntry(entry).code;
     const declaration = code.slice(code.indexOf(CANVAS_EDGE_LAYER_ADAPTER_MARKER), code.indexOf('function EdgeRendererComponent('));
-    const helpers = new Function('getEdgePosition', 'getElevatedEdgeZIndex', 'getMarkerId',
-      `${declaration}\nreturn { publish: __aiCanvasSetViewport, revision: __aiCanvasEdgeViewportRevision };`)(vi.fn(), vi.fn(), vi.fn()) as {
+    const draggingCallback = code.match(/onDraggingChange: (\(paneDragging\) => [^\n]+),\n/)?.[1];
+    if (!draggingCallback) throw new Error('未找到平移状态回调');
+    const store = createStore(() => ({ transform: [0, 0, 1], paneDragging: false, nodeLookup: new Map([['a', { x: 0 }]]) }));
+    const helpers = new Function('getEdgePosition', 'getElevatedEdgeZIndex', 'getMarkerId', 'store',
+      `${declaration}\nreturn { publish: __aiCanvasSetViewport, revision: __aiCanvasEdgeViewportRevision, dragging: ${draggingCallback} };`)(vi.fn(), vi.fn(), vi.fn(), store) as {
         publish: (store: unknown, transform: number[]) => void;
         revision: (state: object) => object;
+        dragging: (active: boolean) => void;
       };
-    const store = createStore(() => ({ transform: [0, 0, 1], nodeLookup: new Map([['a', { x: 0 }]]) }));
     const initial = store.getState();
     const observed: object[] = [];
     store.subscribe((state) => observed.push(helpers.revision(state)));
+    helpers.dragging(false);
+    expect(store.getState()).toBe(initial);
+    helpers.dragging(true);
+    expect(store.getState().paneDragging).toBe(true);
+    helpers.dragging(true);
     helpers.publish(store, [10, 20, 1]);
     helpers.publish(store, [30, 40, 2]);
-    expect(observed).toEqual([initial, initial]);
+    expect(observed).toHaveLength(3);
+    expect(observed.every((revision) => revision === initial)).toBe(true);
     expect(store.getState().nodeLookup).toBe(initial.nodeLookup);
     store.getState().nodeLookup.get('a')!.x = 30;
     store.setState({}); // RF publishes this after in-place measurements.
     const measured = store.getState();
     expect(helpers.revision(measured)).toBe(measured);
+    helpers.dragging(false);
+    expect(store.getState().paneDragging).toBe(false);
     helpers.publish(store, [50, 60, 2]);
-    expect(observed.slice(-2)).toEqual([measured, measured]);
+    expect(observed).toHaveLength(6);
+    expect(observed.slice(-3).every((revision) => revision === measured)).toBe(true);
   });
 
   it('忽略非已核对的入口并接受 Vite query 与 Windows 路径', () => {
@@ -183,6 +335,7 @@ describe('React Flow 集中连线构建适配', () => {
     expect(() => transformCanvasEdgeLayer(entry.source.replace('const edgeIds = useVisibleEdgeIds(onlyRenderVisibleElements);', 'const edgeIds = [];'), entry.id, version)).toThrow('原生可见性订阅');
     expect(() => transformCanvasEdgeLayer(entry.source.replace('getMarkerId, getConnectionStatus', 'getMarkerId as renamedMarker, getConnectionStatus'), entry.id, version)).toThrow('原生几何函数导入结构');
     expect(() => transformCanvasEdgeLayer(entry.source.replace('store.setState({ transform });', 'store.setState({ transform, nodes: [] });'), entry.id, version)).toThrow('纯视口发布入口');
+    expect(() => transformCanvasEdgeLayer(entry.source.replace('prevState : { paneDragging }', 'prevState : { paneDragging, nodes: [] }'), entry.id, version)).toThrow('平移状态发布入口');
     expect(() => transformCanvasEdgeLayer(CANVAS_EDGE_LAYER_ADAPTER_MARKER + entry.source, entry.id, version)).toThrow('共享几何能力');
   });
 

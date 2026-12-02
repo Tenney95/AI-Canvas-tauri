@@ -211,6 +211,8 @@ archiveHistoryBindings 的迁移候选先登记到 ledger 暂存清单；全局�
 
 清理 journal 保存 operationId、ownerId、generation、删除代际、目录的不透明绑定和 phase；删除后可由该记录安全定位，不依赖已删除 ProjectRecord。重试前复核目录仍是原归属，且未被新建/恢复项目复用；不确定时保留目录并提示，不执行删除。失败保留 tombstone 和待办，不能把已完成逻辑删除但文件未处理报告为“本地数据未清理”。不降低现有删除 effect/确认规则。
 
+2026-11-18 桌面项目库已接入新发起的整项目回收。删除事务在作品墓碑上保存本次请求及素材根标识，回收前复核引用，Windows 仅走系统回收站操作。失败或结果待核对的记录继续保留，当前没有自动重试入口。旧墓碑不补发请求，用户的历史目录留在原位置。行为和验收步骤见[文件与存储模块](../文件与存储模块.md)。
+
 删除最后一集后保持 series kind，显示“暂无分集”，允许原文、资产、项目设置、会话、记忆与新建分集。项目根没有被删，目录保持不动。
 
 ## 7. 现有数据库迁移流程
@@ -568,7 +570,7 @@ P1～P5 可以分提交开发，但不发布半套可写迁移。禁止旧表、
 ~~~powershell
 npx vitest run tests/services/projectModelMigration.test.ts tests/services/projectModelCompatibility.test.ts tests/services/projectModelRecovery.test.ts tests/services/projectRepository.test.ts
 npx vitest run tests/store/projectSeries.test.ts tests/store/projects.test.ts tests/services/projectSettingsService.test.ts tests/services/generationProjectDefaults.test.ts
-npx vitest run tests/services/projectArchiveRoundTrip.test.ts tests/services/projectExchangeRoundTrip.test.ts tests/services/projectImportRecoveryService.test.ts tests/services/mcp/mcpOperationService.test.ts
+npx vitest run tests/services/projectTransfer/projectArchiveRoundTrip.test.ts tests/services/projectTransfer/projectExchangeRoundTrip.test.ts tests/services/projectTransfer/projectImportRecoveryService.test.ts tests/services/mcp/mcpOperationService.test.ts
 npm run typecheck
 npm run test:typecheck
 ~~~
@@ -664,7 +666,7 @@ npm run test:typecheck
 
 ~~~powershell
 npx vitest run tests/services/projectModelCompatibility.test.ts tests/services/projectRepository.test.ts tests/services/projectModelMigrationRepository.test.ts tests/services/projectModelBackup.test.ts tests/services/projectModelBackupFiles.test.ts tests/services/projectModelMigration.test.ts
-npx vitest run tests/services/projectTransferService.test.ts tests/services/projectArchiveRoundTrip.test.ts tests/services/projectExchangeRoundTrip.test.ts tests/services/projectImportRecoveryService.test.ts
+npx vitest run tests/services/projectTransfer/projectTransferService.test.ts tests/services/projectTransfer/projectArchiveRoundTrip.test.ts tests/services/projectTransfer/projectExchangeRoundTrip.test.ts tests/services/projectTransfer/projectImportRecoveryService.test.ts
 npm run typecheck
 npm run test:typecheck
 ~~~
@@ -787,7 +789,7 @@ P3 仍不向正式应用切换新数据源。Header、标签、工作台及多�
 
 ~~~powershell
 npx vitest run tests/services/projectModelBusinessRepository.test.ts tests/services/projectModelSettings.test.ts tests/services/legacyProjectLifecycleRepository.test.ts tests/services/legacyProjectWriteGuard.test.ts tests/services/pollManager.test.ts tests/services/chat/seriesTools.test.ts tests/store/projectSeries.test.ts tests/store/projects.test.ts
-npx vitest run tests/services/indexedDbService.test.ts tests/services/projectTransferService.test.ts tests/services/projectImportRepository.test.ts tests/services/projectExchangeRepository.test.ts tests/services/projectArchiveRoundTrip.test.ts tests/services/projectExchangeRoundTrip.test.ts
+npx vitest run tests/services/indexedDbService.test.ts tests/services/projectTransfer/projectTransferService.test.ts tests/services/projectTransfer/projectImportRepository.test.ts tests/services/projectTransfer/projectExchangeRepository.test.ts tests/services/projectTransfer/projectArchiveRoundTrip.test.ts tests/services/projectTransfer/projectExchangeRoundTrip.test.ts
 npm run typecheck
 npm run test:typecheck
 ~~~
@@ -847,7 +849,7 @@ npx vitest run tests/services/projectExecutionContext.test.ts tests/services/pro
 npx vitest run tests/store/agentProjectContext.test.ts
 npx vitest run tests/services/chat/agentProjectContext.test.ts tests/services/chat/agentToolExecution.test.ts tests/services/chat/agentRoundExecutor.test.ts tests/services/chat/agentRuntimeDiagnostics.test.ts tests/services/chat/contextCompression.test.ts tests/services/chat/agentTaskService.test.ts tests/services/chat/agentRewindService.test.ts tests/services/chat/agentDurabilityService.test.ts
 npx vitest run tests/services/mcp/mcpControlService.test.ts tests/services/mcp/mcpOperationService.test.ts tests/services/mcp/mcpToolCatalog.test.ts tests/services/chat/mediaTools.test.ts tests/services/pollManager.test.ts
-npx vitest run tests/services/chat/detachedChatSyncController.test.ts tests/services/scriptWorkbenchWindowService.test.ts tests/services/canvasDerivationGuard.test.ts tests/services/pluginRuntime.test.ts tests/services/pluginResourceService.test.ts tests/services/pluginUiSessionService.test.ts tests/services/pluginUiWindowService.test.ts tests/services/pluginVideoReplicaJobService.test.ts tests/services/directorDeskWindowService.test.ts tests/services/directorNodeOperationService.test.ts tests/services/aiAppService.test.ts tests/services/aiAppRuntime.test.ts
+npx vitest run tests/services/chat/detachedChatSyncController.test.ts tests/services/scriptWorkbenchWindowService.test.ts tests/services/canvasDerivationGuard.test.ts tests/services/plugins/pluginRuntime.test.ts tests/services/plugins/pluginResourceService.test.ts tests/services/plugins/pluginUiSessionService.test.ts tests/services/plugins/pluginUiWindowService.test.ts tests/services/plugins/pluginVideoReplicaJobService.test.ts tests/services/director/directorDeskWindowService.test.ts tests/services/director/directorNodeOperationService.test.ts tests/services/aiAppService.test.ts tests/services/aiAppRuntime.test.ts
 npx vitest run tests/services/chat/chatWindowListener.test.ts tests/services/chat/teamArtifactService.test.ts tests/services/chat/teamInvocationService.test.ts tests/services/chat/teamRuntimeProjectContext.test.ts tests/services/chat/teamModelExecutor.test.ts
 npx vitest run tests/services/videoEditorRepositoryProjectContext.test.ts tests/services/videoEditorService.test.ts tests/services/videoEditorWindowService.test.ts tests/services/videoEditorAiTransitionService.test.ts tests/services/fileServiceSaveAs.test.ts
 node --test tests/scripts/aiCanvasCli.test.mjs
@@ -937,7 +939,7 @@ npm run test:typecheck
 4. 打包发布后丢响应，再通过原 operation 核对文件登记；未知／丢失输出不自动重发。并发第二次导出／导入不能抢先推进 head，准备态可撤销，内部复制不产生外发 checkpoint。
 5. 恢复前故意令备份写入、读回、封存或提交前复验失败，正文应完整保留。成功内容恢复后当前审计、收费回执、预算、pending task 与 SQLite 不回退，旧 canvas／正文条件失效，accepted lineage 保留；篡改备份与将 fixture-v2 交给旧恢复器均拒绝。
 
-自动化入口供用户在仓库根目录执行：`npx vitest run tests/services/projectArchiveV4.test.ts tests/services/projectExchangeV2.test.ts tests/services/projectModelTransferRepository.test.ts tests/services/projectModelArchiveService.test.ts tests/services/projectModelArchiveNativePort.test.ts tests/services/projectArchiveFixtureFiles.test.ts tests/services/projectArchiveRepository.test.ts tests/services/projectTransferService.test.ts tests/services/projectImportService.test.ts tests/services/projectImportResumeService.test.ts tests/services/projectImportRepository.test.ts tests/services/projectImportRecoveryService.test.ts tests/services/projectImportPersistence.test.ts tests/services/projectArchiveRoundTrip.test.ts tests/services/projectModelBackup.test.ts tests/store/projects.test.ts`。恢复前专用备份回归也包含在 transfer 仓储用例中。原生归档／备份与真实窗口／断电语义须在明确授权的桌面演练中另验，前端 mock 不替代该证据。
+自动化入口供用户在仓库根目录执行：`npx vitest run tests/services/projectTransfer/projectArchiveV4.test.ts tests/services/projectTransfer/projectExchangeV2.test.ts tests/services/projectModelTransferRepository.test.ts tests/services/projectTransfer/projectModelArchiveService.test.ts tests/services/projectTransfer/projectModelArchiveNativePort.test.ts tests/services/projectArchiveFixtureFiles.test.ts tests/services/projectTransfer/projectArchiveRepository.test.ts tests/services/projectTransfer/projectTransferService.test.ts tests/services/projectTransfer/projectImportService.test.ts tests/services/projectTransfer/projectImportResumeService.test.ts tests/services/projectTransfer/projectImportRepository.test.ts tests/services/projectTransfer/projectImportRecoveryService.test.ts tests/services/projectTransfer/projectImportPersistence.test.ts tests/services/projectTransfer/projectArchiveRoundTrip.test.ts tests/services/projectModelBackup.test.ts tests/store/projects.test.ts`。恢复前专用备份回归也包含在 transfer 仓储用例中。原生归档／备份与真实窗口／断电语义须在明确授权的桌面演练中另验，前端 mock 不替代该证据。
 
 ### 21.5 2026-11-07 用户授权测试结果
 
@@ -1083,7 +1085,7 @@ npx vitest run tests/store/projects.test.ts tests/store/dramaAssets.test.ts test
 **本次未运行测试，待用户验收。** 可在仓库根目录执行定向回归及前端类型检查：
 
 ```sh
-npx vitest run tests/services/projectTransferService.test.ts tests/services/projectWindowContext.test.ts tests/services/scriptWorkbenchWindowService.test.ts tests/services/episodeEditorSessionService.test.ts tests/services/chat/seriesTools.test.ts tests/components/scriptWorkbench.test.tsx
+npx vitest run tests/services/projectTransfer/projectTransferService.test.ts tests/services/projectWindowContext.test.ts tests/services/scriptWorkbenchWindowService.test.ts tests/services/episodeEditorSessionService.test.ts tests/services/chat/seriesTools.test.ts tests/components/scriptWorkbench.test.tsx
 npm run typecheck
 ```
 
@@ -1214,9 +1216,9 @@ cargo test --lib --features project-model-fixture-host --target-dir $fixtureTarg
 
 新库现提供按需读取项目、目标画布与正文的接口，通过单调项目版本检查多次读取是否属于同一次提交；自动保存所需的画布、共享资料及分集正文也有单事务条件写入接口。导航投影保留项目、分集、画布的独立身份，以及相互独立的显示集号和排序；删除整项时保留身份墓碑和文件材料，删除最后一集保留剧集根。原生素材根增加用户目录及归属校验；Windows 素材字节读写有受限接口，尚需验证目录句柄与中断恢复。归档已接新模型投影、绑定目录的文件端口、素材冻结、历史捕获及可恢复传输 journal，具体边界见下文。
 
-当前桌面 Store 已将新建和默认作品创建接入独立新库；列表、打开、切换、自动保存、项目与分集名称、设置、正文和排序／删除按明确的新旧身份分流。旧项目继续使用原库，删除新剧最后一集保留剧集根；画布运行时上下文与编辑 revision 同步。素材通过显式的画布／作品归属解析新根，常用文件引用在保存时相对化并在重开时恢复；跨集素材浮层、独立资源搜索和使用位置查询已分流新旧项目。新项目可导出 v4 和创建独立副本；导入对话框可接收符合转换校验的 v1～v4 包并将新副本写入新库，旧包更新已有旧项目仍走原有流程。新导入和导出保留原操作 journal、素材暂存及回执，存储健康提供按操作 ID 续接或核验的入口。
+当前桌面 Store 已将新建和默认作品创建接入独立新库；列表、打开、切换、自动保存、项目与分集名称、设置、正文和排序／删除按明确的新旧身份分流。旧项目继续使用原库，删除新剧最后一集保留剧集根；画布运行时上下文与编辑 revision 同步。素材通过显式的画布／作品归属解析新根，常用文件引用在保存时相对化并在重开时恢复；跨集素材浮层、独立资源搜索和使用位置查询已分流新旧项目。新项目可导出 v4 和创建独立副本；导入对话框可接收符合转换校验的 v1～v4 包并将新副本写入新库，旧包更新已有旧项目仍走原有流程。新导入和导出保留原操作 journal、素材暂存及回执。可在项目库的「导入更新恢复点」续接待处理更新或核验原导出。
 
-**补充实现，待用户验证：** 新项目同源更新已接入素材和分集结构变更：先保存独立归档备份并读回，冻结独立来源和 journal，再分阶段发布素材、核验摘要，最后在严格耐久事务中比较原聚合并提交画布、分集、剪辑工程、墓碑和恢复点。用户需要明确选择保留本机或项目包中的剪辑工程；可在存储健康按原操作继续，或撤销未提交操作并保留材料。旧任务、预算与聊天不随更新回滚。
+**补充实现，待用户验证：** 新项目同源更新已接入素材和分集结构变更：先保存独立归档备份并读回，冻结独立来源和 journal，再分阶段发布素材、核验摘要，最后在严格耐久事务中比较原聚合并提交画布、分集、剪辑工程、墓碑和恢复点。用户需要明确选择保留本机或项目包中的剪辑工程；可在项目库的「导入更新恢复点」按原操作继续，或撤销未提交操作并保留材料。旧任务、预算与聊天不随更新回滚。
 
 恢复点保存原本机聚合与剪辑，恢复前逐项核验原素材及独立备份；原分集／画布已经退役时，恢复会在可验证映射闭包内分配新逻辑和本机身份，保留原墓碑、历史任务和原生正文；含未知身份引用时拒绝。带 `assetId` 的恢复采用新项目库中的 `na2` 副本索引，和项目、剪辑、恢复点及回执同事务提交；索引仅持久化受控根与相对路径。全局素材先冻结原字节和元数据为项目副本，恢复不改写原全局索引或旧素材。带索引的恢复素材发布到本次操作的新目录，避免同路径多身份及元数据混淆。旧恢复点未冻结素材元数据时继续保留原身份；原素材缺失且无法证明历史元数据时拒绝重绑，不推断原标签或提示词。未知历史剪辑以及会丢失本机字段的更新仍明确拒绝。未变化的本机节点原样保留；变化内容如无法证明不丢本机字段则拒绝。
 
@@ -1242,14 +1244,14 @@ APIMart 图片另接多提交／多任务／多候选账本：每次 POST 之前
 
 **2026-11-11 存储健康兼容补充（已实现，待用户验收）：** 新作品引用核对加入同事务回执／恢复材料／墓碑快照、活动与退役画布的历史和会话、多素材根及实时引用；普通未引用原件可按原确认流程逐文件清理。待续或未知原操作只保护所属作品，不再令整份报告无法清理。`media/`、`imports/`、回收站及隐藏元数据继续保护，尚不构成完整不可变文件清理租约；整作品删除后的残留根未纳入自动扫描，旧报告不得据此清理。未改数据库 schema、原生命令或迁移开关，前端自动化随推送门禁核验，未进行真实文件清理或桌面验收；验收步骤和自动化入口见[文件与存储](../文件与存储模块.md)。回退仅撤回扫描／清理接线，不改动已有项目、目录绑定或素材文件。
 
-当前定向回归入口（仓库根目录，使用 fake IndexedDB 或测试替身）：`npx vitest run tests/services/nativeProjectRepository.test.ts tests/services/nativeProjectNavigation.test.ts tests/services/projectModelRouter.test.ts tests/store/nativeProjectView.test.ts tests/store/projects.test.ts tests/services/storageServiceProjectLoad.test.ts tests/services/projectImportService.test.ts tests/services/projectArchiveV4.test.ts`。这些测试不能替代独立 Tauri profile 下的新旧项目往返、素材检查及中断恢复验收。
+当前定向回归入口（仓库根目录，使用 fake IndexedDB 或测试替身）：`npx vitest run tests/services/nativeProjectRepository.test.ts tests/services/nativeProjectNavigation.test.ts tests/services/projectModelRouter.test.ts tests/store/nativeProjectView.test.ts tests/store/projects.test.ts tests/services/storageServiceProjectLoad.test.ts tests/services/projectTransfer/projectImportService.test.ts tests/services/projectTransfer/projectArchiveV4.test.ts`。这些测试不能替代独立 Tauri profile 下的新旧项目往返、素材检查及中断恢复验收。
 
-本轮新增回归源码入口（同目录，尚未运行）：`npx vitest run tests/services/nativeAssetRepository.test.ts tests/services/nativeAssetReferenceFiles.test.ts tests/services/nativeMissingAssetBackup.test.ts tests/services/nativeProjectArchiveGlobalAssets.test.ts tests/services/projectArchiveAssetMetadata.test.ts tests/services/nativeSharedAssetSources.test.ts tests/services/nativeEditorMediaTaskRepository.test.ts tests/services/nativeEditorProtocols.test.ts tests/services/nativeMediaTaskRepository.test.ts tests/services/nativeImageBatchRepository.test.ts tests/services/nativeMediaMessages.test.ts tests/services/nativeMediaMessageBatch.test.ts tests/services/nativeModelProtocolTask.test.ts tests/services/nativeComfyRecovery.test.ts tests/services/chat/agentResumeContext.test.ts tests/components/nativeProjectRecovery.test.tsx`。`tests/store/nativeProjectView.test.ts` 同时覆盖活动任务交付、编辑／切集中止、旧自动保存重基与重复回执后的持续保存；`tests/services/projectModelArchiveIntegration.test.ts` 包含仅被素材元数据引用的旧根闭包回归。
+本轮新增回归源码入口（同目录，尚未运行）：`npx vitest run tests/services/nativeAssetRepository.test.ts tests/services/nativeAssetReferenceFiles.test.ts tests/services/nativeMissingAssetBackup.test.ts tests/services/projectTransfer/nativeProjectArchiveGlobalAssets.test.ts tests/services/projectTransfer/projectArchiveAssetMetadata.test.ts tests/services/nativeSharedAssetSources.test.ts tests/services/nativeEditorMediaTaskRepository.test.ts tests/services/nativeEditorProtocols.test.ts tests/services/nativeMedia/nativeMediaTaskRepository.test.ts tests/services/nativeMedia/nativeImageBatchRepository.test.ts tests/services/nativeMedia/nativeMediaMessages.test.ts tests/services/nativeMedia/nativeMediaMessageBatch.test.ts tests/services/nativeMedia/nativeModelProtocolTask.test.ts tests/services/nativeMedia/nativeComfyRecovery.test.ts tests/services/chat/agentResumeContext.test.ts tests/components/nativeProjectRecovery.test.tsx`。`tests/store/nativeProjectView.test.ts` 同时覆盖活动任务交付、编辑／切集中止、旧自动保存重基与重复回执后的持续保存；`tests/services/projectModelArchiveIntegration.test.ts` 包含仅被素材元数据引用的旧根闭包回归。
 
 桌面验收前置为独立 Tauri 数据环境、合成两集项目、测试模型接口或本地工作流，不能用真实用户目录注入故障：
 
 1. 添加本机与全局素材、标签、图片提示词及参考图，保存剪辑工程；导出后更新分集结构并更新导入，检查本机元数据选择、剪辑和原全局素材，删除最后一集仍保留作品根。
-2. 在隔离目录删除可由恢复点证明版本的素材，再恢复；检查新文件／素材身份、参考图和标签均完整，原缺失路径未被覆盖。改动摘要、权限或文件版本时应拒绝；中断后在存储健康用原操作 ID 续接，不生成新操作替代未知提交。
+2. 在隔离目录删除可由恢复点证明版本的素材，再恢复；检查新文件／素材身份、参考图和标签均完整，原缺失路径未被覆盖。改动摘要、权限或文件版本时应拒绝；中断后在项目库的「导入更新恢复点」按原操作 ID 续接，预期沿用首次登记的原操作。
 3. 发起带原任务 ID 的媒体调用，切集、重启后返回原画布／对话续查；测试接口不应因恢复再次收到生成 POST，产物只进入原目的地。同步已保存产物应可离线交付，无已保存产物的未知请求不得自动重投。APIMart 图片返回多个 task 和超出请求张数的候选时，检查全部候选进入画布、对话与归档；混入失败／未知子提交时回执需如实显示，删除候选消息后重开不应重建。交付中编辑或切集应中止；交付前排队的自动保存不得覆盖新结果。
 4. 发起剪辑转场后改变工程或删除锚点，检查结果保留但不覆盖工程；存储健康仍可核对并结束跟踪。原工程未变时取回后按真实时长重排，旧窗口不能覆盖新工程。Agent 显式继续保持累计预算，旧画布检查点不能回退重启后的新历史。
 
@@ -1340,6 +1342,96 @@ APIMart 图片另接多提交／多任务／多候选账本：每次 POST 之前
 2. 在新项目图片画蒙板并保存，等待自动保存，切项目和重启后回访；不再因未实现的原生平台分支报目录错误。重复保存相同蒙板应复用合法内容文件。补查目录权限、坏文件、链接和归属不符时明确失败，原文件保留。
 3. 为一个完整样本导出归档，含普通图片、历史产物和带组合／分解 Unicode 文件名的同一实际文件引用；在原生复核后可正常归并。两个同内容但不同实际文件仍独立；导出期间替换别名文件应拒绝。隔离样本故意移走一份引用，提示应指出具体相对路径、节点／历史和字段，恢复后再导出，不允许默默丢失素材。
 
-供用户执行的定向命令（仓库根目录）：`npx vitest run tests/services/generationServiceReplicaLease.test.ts tests/services/storageServiceProjectLoad.test.ts tests/store/nativeProjectView.test.ts tests/services/batchExecute.test.ts tests/services/chat/canvasTools.test.ts tests/services/projectModelArchiveNativePort.test.ts tests/services/projectModelArchiveService.test.ts tests/services/projectExchangeRoundTrip.test.ts`。macOS 上在 `src-tauri/` 执行 `cargo test --lib native_project_media` 与 `cargo test --lib project_archive`，均不能代替桌面实际文件、蒙板和归档往返验收。
+供用户执行的定向命令（仓库根目录）：`npx vitest run tests/services/generationServiceReplicaLease.test.ts tests/services/storageServiceProjectLoad.test.ts tests/store/nativeProjectView.test.ts tests/services/batchExecute.test.ts tests/services/chat/canvasTools.test.ts tests/services/projectTransfer/projectModelArchiveNativePort.test.ts tests/services/projectTransfer/projectModelArchiveService.test.ts tests/services/projectTransfer/projectExchangeRoundTrip.test.ts`。macOS 上在 `src-tauri/` 执行 `cargo test --lib native_project_media` 与 `cargo test --lib project_archive`，均不能代替桌面实际文件、蒙板和归档往返验收。
 
 回滚以本批源码及直接回归差异为单位，无数据库迁移、依赖或权限放宽；不删除已保存媒体、原目录绑定或失败暂存文件。
+
+
+### 22.19 新项目结构的五项回归修复
+
+2026-11-19 已实现，待用户验收。新项目的自动分组归档保留原文件，普通素材只为当前节点创建副本，内容摘要发布文件和子根素材沿用原路径。原著上传在选文件、复制和写引用时校验原作品、窗口导航和原著版本，过期选择最多留下原目录里的副本。旧分组搬迁已造成缺失的原件仍需从已有备份找回。
+
+项目库的「导入更新恢复点」列出本项目待处理操作。更新和恢复沿用原操作 ID，提交前可以撤销，数据库已提交时继续收尾。导出可核验原文件的发布回执，或结束本机登记并保留文件及回执。恢复入口在当前画布有未保存内容时停止，待保留编辑后再续接。普通项目转剧集后仍按作品归属读取旧普通画布会话，原消息、任务关联和回执身份保留。新建会话沿用转组前后稳定的作品 ID。
+
+v4 导出与独立副本只收录已接受、仍被引用的共享同步文件，以及仍需保留的显式历史文件引用。共享同步目录中的未接受文件和已失去引用的旧发布留在本机。此前登记的待续更新继续核验其冻结清单。
+
+本次未运行测试，待用户验收。使用重新编译的 Tauri 桌面端及可丢弃的项目数据副本。
+
+1. 两个分集引用同一图片，在其中一集分组、取消分组、保存并重启。两集仍能打开素材，目录中保留原件。对生成产物重复操作，内容摘要路径保持有效，项目可导出。
+2. 使用隔离样本在更新或恢复写入日志后中断并重启。打开「项目库 → 项目菜单 → 导入更新恢复点」，核对原操作 ID。提交前分别验证续接和撤销，提交后继续应只收尾。模拟导出发布后登记中断，验证可核验原文件。对无有效回执的导出结束登记后，重新导出应可发起，原文件仍保留。
+3. 在剧集 A 选择大文本原著，复制完成前切到剧集 B。两边原有引用均保留。回到 A 重试，只有 A 保存新的引用。
+4. 在普通项目建会话、发送消息，再转换为剧集并重启。第一集和独立聊天窗口仍可打开原会话，原工具结果和历史图片仍可查看。分别新建会话和打开另一部作品，核对作品归属。
+5. 在隔离样本连续接受两个共享素材版本，并保留一个未接受的文件。导出 v4 和创建独立副本，核对当前引用及显式历史引用完整，未引用的旧发布和未接受文件未入包。通过导入再次验证当前素材可用。
+
+定向回归可在仓库根目录执行 `npm test -- tests/store/groupFolders.test.ts tests/services/seriesSourceService.test.ts tests/store/chat.test.ts tests/services/nativeMedia/nativeMediaMessageBatch.test.ts tests/services/nativeProjectRepository.test.ts tests/services/nativeProjectUpdateJournal.test.ts tests/services/projectTransfer/projectModelArchiveNativePort.test.ts tests/services/nativeProjectUpdateVerification.test.ts`。原生归档筛选可在 `src-tauri/` 执行 `cargo test --lib scoped_scan_only_hashes_selected_shared_media`。
+
+### 22.20 音频归档、导入暂存、分集正文和项目封面
+
+已实现，待用户验收。v4 将有内容的 AAC、Opus、PCM 归为音频。旧协作修订保留原描述，纠正后的媒体描述另用身份并复用原文件路径、大小和摘要。读回已登记的旧备份时按原已验证描述核对。
+
+新建导入和独立副本完成后，后台复核原操作、历史回执、发布素材和冻结的暂存清单，只清理该操作的 `native-import-*` 暂存文件。下次启动可补清理当前数据目录中仍可核验的残留。清单不符、未完成操作和原恢复材料继续保留。
+
+打开新项目画布时只读当前分集的正文。剧本工作台和明确针对其他分集的操作按需取对应正文。无关分集的读取错误由其入口处理，当前分集可继续使用。
+
+新项目封面按画布身份单独持久化。项目库只读可见卡片对应的预览记录。清空画布并保存预览会删除原封面，删除分集或项目会移除所属预览。封面是本机派生数据，归档和交换修订不收录。
+
+本次未运行测试，待用户验收。使用 Tauri 桌面端及可丢弃的项目数据副本，按下列顺序查看结果。
+
+1. 准备带 AAC、Opus、PCM 输出历史的作品，分别导出 v4、创建独立副本、执行同源更新并读取更新前恢复点。三种格式的历史和文件引用均应保留，重新导入后能定位原音频。再对包含旧分类祖先的归档做同源更新，核对祖先修订和恢复备份仍可读。
+2. 通过项目库导入带图片的归档并连续创建两个独立副本。确认三个项目均可打开图片，收尾后的 `native-import-*` 暂存不再保留。用未完成 journal 和内容改变的隔离暂存复查启动补清理，两份材料均应保留。
+3. 打开含多集正文的剧集，提前为副本中的一集模拟正文记录读取失败。其他分集应照常打开。剧本工作台选中故障集时给出重试入口，原草稿与其他集正文仍可查看。
+4. 在普通项目和剧集第一集放置可见节点，再打开项目库确认卡片封面。退出并重开应用，封面应能读回。清空对应画布、保存并返回项目库，重启后应回到默认占位。普通项目转剧集时第一集继续显示原封面。
+
+定向回归可在仓库根目录执行 `npm test -- tests/services/projectTransfer/projectModelArchiveService.test.ts tests/services/nativeProjectUpdateVerification.test.ts tests/services/projectTransfer/nativeProjectImportService.test.ts tests/services/nativeProjectRepository.test.ts tests/services/nativeCanvasPreview.test.ts tests/store/projects.test.ts`。
+
+### 22.21 保存根目录变更保护
+
+设置提交前按现有新项目的原生登记核验候选根目录。已绑定的作品仍能在该目录核对原标记时才提交。校验失败恢复已保存的目录，其他未保存设置留在表单。此入口保护现有作品，也可以重新选回已失联作品的原根目录。项目搬迁需要另行实施。
+
+本次未运行测试，待用户验收。在 Tauri 桌面版建一个含本地素材的新项目，将保存根改到另一个空目录，应明确提示并继续使用原根，重启后原素材仍可打开和导出。可再用已失联的隔离副本验证重新选择原根目录。空项目库选择新根后应可正常创建项目。
+
+### 22.22 分集剧本的文件与正文提交
+
+新项目保存分集剧本时先创建或复用已核验的同稿 TXT 版本，随后在一个仓储事务内提交正文与文件引用。切集或提交失败时原文件和引用保持一致。同稿重试可复用已读回的版本，历史 TXT 保留供旧引用和恢复点使用。
+
+本次未运行测试，待用户验收。在桌面端打开已有 TXT 绑定的分集，编辑并保存，同时在文件写完、正文提交前切集。回到该集核对原绑定和原文件，再重试该稿，确认保存成功、绑定切到新版本。用已保存项目再编辑不同正文，确认可继续保存。
+
+### 22.23 v4 归档历史容量
+
+出站归档有界保留近期完整修订和经过核验的祖先摘要。达到图预算时记录明确的历史边界。更新对比按版本身份核对后合并重复条目。共同版早于仍有完整正文的历史时，停止合并并提示按新项目导入。独立副本和更新前恢复备份各投影单份完整快照。旧 v4 包继续可读，含历史边界的新包需要支持该字段的读取端。
+
+本次未运行测试，待用户验收。用含重复历史的同源大归档预览更新，再从接近版本容量的隔离样本导出和复制。核对近期基线可对比，裁剪前的基线得到明确提示，复制品和更新前备份可打开且素材齐全。
+
+### 22.24 媒体任务回执查询
+
+原生新项目库新增作品、画布、节点、状态和原消息组合索引。提交和领取复核仍在严格事务内执行。自动回填通过原操作 ID 读取回执，限制候选查询到当前作品和画布。已有回执随数据库索引升级保留，旧版应用无法直接打开升级后的新项目库。
+
+本次未运行测试，待用户验收。用已有新项目库的副本启动桌面端，在不同作品各保留一条待处理任务，再打开原画布确认只恢复本画布任务。同一节点或同一原消息再次提交前应提示核对原回执。重新打开已完成回执与输出历史，核对产物仍可查。
+
+### 22.25 项目素材归属保护
+
+永久素材扫描跳过已识别的新项目素材树，通用素材操作保护原生归属标记。外部扫描继续沿用已登记的项目素材身份。已误记为外部来源的旧索引，在核验作品主根、实际相对路径和原索引状态后可原位恢复，保留素材 ID 与标签。
+
+本次未运行测试，待用户验收。桌面端将项目根、素材子目录和上一级目录分别登记为外部素材目录，核对真实外部内容可浏览，项目素材仍通过项目资源库访问，内部归属标记不可从资源操作修改。使用已将一个普通项目素材错误记为外部来源的隔离副本，打开项目资源库，确认文件及标签可读回。
+
+### 22.26 剧集资源库按素材根扫描
+
+新剧集的一轮资源库读取只扫共享作品根一次，依据已登记索引区分素材的作品与画布归属。恢复素材索引按作品查询，逐批核对旧路径索引。副根暂不可用时，主根文件仍可显示，归属尚未确认的对应文件会拒绝重新登记。仓储新增索引时沿用旧数据库和素材记录。普通旧剧集仍按可区分的目录读取。
+
+本次未运行测试，待用户验收。在桌面端打开多分集新剧集的资源库，检查作品素材和各集素材均可浏览，悬浮提示词及生成历史归属正确。再打开有复制或导入素材的作品，核对原标签和资源 ID 沿用。旧结构剧集及正在切换时的取消场景一并验证。
+
+### 22.27 导入更新的素材暂存
+
+更新对比时从全局素材原位置读取摘要，只在内存中投影将来使用的文件位置。用户应用更新后才准备实际副本。正常完成或续接完成的更新、恢复，在复核发布回执、正式素材与原暂存清单后清理原操作暂存。已确认尚未登记的新建导入失败时清理已验证的暂存子集，操作登记状态未知时保留原材料。恢复包和未识别的文件保留。
+
+本次未运行测试，待用户验收。桌面端对一个引用全局素材的作品预览同源更新并取消，确认项目目录中没有本轮全局素材副本。完成一次更新及恢复，重开后核对正式媒体和恢复点可用。用隔离副本中断一个尚未登记的导入，确认已核验的暂存可清理，再验证状态未知或暂存内容已变时保留原材料。
+
+### 22.28 退役早期隔离归档与业务仓储
+
+早期隔离归档编排、业务及传输写入和专用恢复前备份已由正式新项目仓储承接。正式路径继续使用共享的聚合校验、交换修订校验和归档读写格式。迁移演练仍从独立 fixture 处理旧数据，备份解码和迁移保护继续识别已有隔离业务标记。
+
+早期 P1 只读准备、旧项目只读仓储适配器、旧文件端口和夹具归档目录适配均已退役。P6 使用现行旧库快照和兼容投影核对分集，继续通过原生备份端口和共享编解码器核验旧版备份。
+
+回归源码改用正式导入、导出、文件端口和历史提交入口，覆盖发布回执丢失后续接、按原来源复核、拒绝脏稿与丢失附件，以及用户历史编辑保护。旧隔离编排中的整链用例由正式仓储、文件端口和归档格式的用例分层承接。本次未运行测试，待用户验收。
+
+桌面端可在隔离测试项目内导入包含多分集、跨素材根文件及历史的归档，再导出并读回；对同源包应用更新后复核编辑与历史、恢复点和素材路径。中断导入再打开项目库继续原操作，已发布素材应只被校验。用已存在的隔离备份复核旧格式读回，遇到未知素材身份应保留原操作。回滚撤销归档端口、隔离仓储和对应回归变更，无需迁移数据库。

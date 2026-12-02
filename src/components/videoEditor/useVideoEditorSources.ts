@@ -4,7 +4,7 @@
  * 多个片段可能来自同一个素材（分割后尤其常见），因此以解析后的 URL 为键做缓存，
  * 避免重复探测同一个文件。
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getConvertFileSrc } from '../../services/fileService';
 import {
   createVideoInput,
@@ -26,11 +26,17 @@ export interface SourceState {
   /** 音频峰值包络，用于在音频片段上画波形 */
   waveform?: number[];
   error?: string;
+  loading?: boolean;
+}
+
+interface SourceJob {
+  input?: Awaited<ReturnType<typeof createVideoInput>>;
+  cancel?: () => void;
 }
 
 export function pruneVideoEditorSources(
   previous: Record<string, SourceState>,
-  activeUrls: readonly string[],
+  activeUrls: Iterable<string>,
 ): Record<string, SourceState> {
   const active = new Set(activeUrls);
   const entries = Object.entries(previous).filter(([url]) => active.has(url));
@@ -51,53 +57,65 @@ export function useVideoEditorSources(
   /** 探测出真实时长后回调，供调用方回填片段出点 */
   onProbed?: (url: string, probe: VideoEditorSourceProbe) => void,
 ) {
-  const [sources, setSources] = useState<Record<string, SourceState>>({});
-  const sourcesRef = useRef(sources);
-  sourcesRef.current = sources;
-  const [loading, setLoading] = useState(false);
-  // 回调每次渲染都是新身份，用 ref 持有以免重跑整轮探测
+  const wanted = useMemo(() => {
+    const urls = new Map<string, VideoEditorClip['kind']>();
+    for (const clip of clips) {
+      const url = resolveClipUrl(clip);
+      if (url && !urls.has(url)) urls.set(url, clip.kind);
+    }
+    return urls;
+  }, [clips]);
+  const [cached, setSources] = useState<Record<string, SourceState>>({});
+  const sources = useMemo(() => pruneVideoEditorSources(cached, wanted.keys()), [cached, wanted]);
+  if (sources !== cached) setSources(sources);
+  const loading = useMemo(
+    () => [...wanted.keys()].some((url) => !sources[url] || sources[url].loading),
+    [sources, wanted],
+  );
   const onProbedRef = useRef(onProbed);
-  onProbedRef.current = onProbed;
+  useEffect(() => { onProbedRef.current = onProbed; }, [onProbed]);
 
-  const urls = clips.map(resolveClipUrl).filter(Boolean);
-  const urlKey = urls.join('|');
+  // 同一 URL 只排一次队。任务完成后留一个空标记，直到最后一个同源片段被移走。
+  const jobsRef = useRef(new Map<string, SourceJob | null>());
+  const queueRef = useRef(Promise.resolve());
+  useEffect(() => {
+    const jobs = jobsRef.current;
+    return () => {
+      for (const job of jobs.values()) job?.cancel?.();
+      jobs.clear();
+    };
+  }, []);
 
   useEffect(() => {
-    const pending = [...new Set(urls)];
-    setSources((previous) => pruneVideoEditorSources(previous, pending));
-    if (pending.length === 0) {
-      setLoading(false);
-      return;
+    const jobs = jobsRef.current;
+    for (const [url, job] of jobs) {
+      if (wanted.has(url)) continue;
+      jobs.delete(url);
+      job?.cancel?.();
     }
 
-    let active = true;
-    setLoading(true);
-
-    void (async () => {
-      for (const url of pending) {
-        if (!active) return;
-        // 已解析过的素材直接跳过，分割产生的同源片段不重复探测
-        if (Object.prototype.hasOwnProperty.call(sourcesRef.current, url)) continue;
-
-        const clip = clips.find((candidate) => resolveClipUrl(candidate) === url);
-        if (clip?.kind === 'image') {
-          // 图片没有时长，缩略图就是它本身
-          setSources((previous) => ({
-            ...previous,
-            [url]: { url, probe: null, thumbnails: [url] },
-          }));
-          continue;
-        }
-
-        let input: Awaited<ReturnType<typeof createVideoInput>> | null = null;
+    for (const [url, kind] of wanted) {
+      if (jobs.has(url)) continue;
+      const job: SourceJob = {};
+      jobs.set(url, job);
+      const active = () => jobs.get(url) === job;
+      const publish = (state: SourceState) => setSources((previous) => ({ ...previous, [url]: state }));
+      const load = async () => {
         try {
-          input = await createVideoInput(url);
+          if (kind === 'image') {
+            publish({ url, probe: null, thumbnails: [url] });
+            return;
+          }
+
+          const input = await createVideoInput(url);
+          if (!active()) {
+            input.dispose();
+            return;
+          }
+          job.input = input;
           const probe = await probeVideoSource(input);
-          if (!active) return;
-          setSources((previous) => ({
-            ...previous,
-            [url]: { url, probe, thumbnails: [] },
-          }));
+          if (!active()) return;
+          publish({ url, probe, thumbnails: [], loading: true });
           onProbedRef.current?.(url, probe);
 
           const thumbnails = await extractThumbnails(input, {
@@ -105,43 +123,40 @@ export function useVideoEditorSources(
             height: THUMBNAIL_HEIGHT,
             duration: probe.duration,
           });
-          if (!active) return;
-          setSources((previous) => ({
-            ...previous,
-            [url]: { ...previous[url], url, probe, thumbnails },
-          }));
+          if (!active()) return;
+          publish({ url, probe, thumbnails, loading: true });
 
-          // 波形较慢，放在缩略图之后，不阻塞时间轴出图
+          // 先让时间轴显示画面，再补上计算较慢的波形。
           const waveform = probe.audioCodec
             ? await extractWaveform(input, { buckets: WAVEFORM_BUCKETS, duration: probe.duration })
             : [];
-          if (!active) return;
-          setSources((previous) => ({
-            ...previous,
-            [url]: { ...previous[url], url, probe, thumbnails, waveform },
-          }));
+          if (!active()) return;
+          publish({ url, probe, thumbnails, waveform });
         } catch (reason) {
-          if (!active) return;
-          setSources((previous) => ({
-            ...previous,
-            [url]: {
-              url,
-              probe: null,
-              thumbnails: [],
-              error: reason instanceof Error ? reason.message : String(reason),
-            },
-          }));
+          if (active()) publish({
+            url,
+            probe: null,
+            thumbnails: [],
+            error: reason instanceof Error ? reason.message : String(reason),
+          });
         } finally {
-          input?.dispose();
+          if (active()) {
+            job.input?.dispose();
+            jobs.set(url, null);
+          }
         }
-      }
-      if (active) setLoading(false);
-    })();
-
-    return () => { active = false; };
-    // clips 每次编辑都会换身份，用地址集合作为真正的依赖
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [urlKey]);
+      };
+      const run = () => {
+        if (!active()) return;
+        // 移走素材后就让出解码队列，即使旧的抽帧还没返回。
+        const cancelled = new Promise<void>((release) => {
+          job.cancel = () => { job.input?.dispose(); release(); };
+        });
+        return Promise.race([load(), cancelled]);
+      };
+      queueRef.current = queueRef.current.then(run, run);
+    }
+  }, [wanted]);
 
   const getSource = useCallback(
     (clip: VideoEditorClip): SourceState | undefined => sources[resolveClipUrl(clip)],

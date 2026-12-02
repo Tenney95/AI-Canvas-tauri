@@ -12,7 +12,7 @@ const driver = vi.hoisted(() => ({
   states: [] as unknown[], stateIndex: 0, effectIndex: 0,
   effects: [] as Array<{ deps: readonly unknown[]; cleanup?: () => void }>,
   pending: [] as Array<() => void>,
-  probe: vi.fn(), editor: vi.fn(), toast: vi.fn(), resolveUrl: vi.fn(),
+  probe: vi.fn(), editor: vi.fn(), toast: vi.fn(), resolveUrl: vi.fn(), openSettings: vi.fn(),
   config: { providers: {}, comfyUIUrl: 'http://localhost:8188', comfyServers: [{ id: 'remote', name: '远程', url: 'https://comfy.example.com' }] },
 }));
 vi.mock('react', async () => ({
@@ -40,14 +40,14 @@ vi.mock('react', async () => ({
 }));
 vi.mock('../../src/store/useAppStore', () => ({ useAppStore: Object.assign(
   (select: (state: unknown) => unknown) => select({ config: driver.config }),
-  { getState: () => ({ showToast: driver.toast }) },
+  { getState: () => ({ showToast: driver.toast, setSettingsOpen: driver.openSettings }) },
 ) }));
 vi.mock('../../src/i18n', () => ({ useT: () => (text: string) => text }));
-vi.mock('../../src/services/comfyServers', () => ({
+vi.mock('../../src/services/comfyWorkflow/comfyServers', () => ({
   probeComfyServer: driver.probe, comfyBaseUrlFor: driver.resolveUrl, DEFAULT_COMFY_URL: 'http://127.0.0.1:8188',
 }));
 vi.mock('../../src/services/comfyUIWindowService', () => ({ openComfyUIWorkflowEditor: driver.editor }));
-vi.mock('../../src/components/nodes/shared/defaultModels', () => ({
+vi.mock('../../src/services/ai/modelCatalog', () => ({
   defaultModelGroups: [], getConfiguredModelGroups: () => [], getGeneralModelGroups: () => [],
 }));
 vi.mock('../../src/components/shared/ProviderBadge', () => ({ default: 'badge' }));
@@ -60,8 +60,8 @@ function all(tree: unknown): Element[] {
   const element = tree as Element;
   return [element, ...all(element.props.children)];
 }
-function click(element: Element) {
-  (element.props.onClick as (event: unknown) => void)({ stopPropagation: vi.fn() });
+function click(element: Element, currentTarget: { closest: () => unknown } = { closest: () => null }) {
+  (element.props.onClick as (event: unknown) => void)({ stopPropagation: vi.fn(), currentTarget });
 }
 function workflow(id: string, extra: Partial<WorkflowDefinition> = {}): WorkflowDefinition {
   return { id, name: id, category: 'ai-image', fileName: `${id}.json`, fileContent: '{}', createdAt: 0, updatedAt: 0, ...extra };
@@ -87,10 +87,12 @@ beforeEach(() => {
   vi.useFakeTimers();
   driver.states = []; driver.effects = []; driver.pending = [];
   driver.probe.mockReset().mockResolvedValue(false);
+  driver.openSettings.mockReset();
   driver.editor.mockReset().mockResolvedValue({ missingNodeClasses: [] });
   driver.resolveUrl.mockReset().mockReturnValue('https://comfy.example.com');
   driver.config.comfyServers = [{ id: 'remote', name: '远程', url: 'https://comfy.example.com' }];
-  vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  vi.stubGlobal('window', { location: { search: '' }, getComputedStyle: (element: { style: object }) => element.style,
+    addEventListener: vi.fn(), removeEventListener: vi.fn() });
   vi.stubGlobal('document', { body: {}, addEventListener: vi.fn(), removeEventListener: vi.fn() });
 });
 afterEach(() => {
@@ -99,6 +101,42 @@ afterEach(() => {
 });
 
 describe('模型选择器工作流可用性', () => {
+  it('空画布目录可打开 API Key 设置，随后收起菜单', () => {
+    const picker = menu(open([]));
+    expect(picker?.emptyText).toBe('尚未添加模型连接。');
+    picker!.emptyAction!.onClick();
+    expect(driver.openSettings).toHaveBeenCalledExactlyOnceWith(true, 'api');
+    expect(menu(render([]))).toBeUndefined();
+  });
+
+  it('独立窗口只指引到主窗口，不能从空快照推断没有连接', () => {
+    vi.stubGlobal('window', { ...window, location: { search: '?view=chat' } });
+    const picker = menu(open([]));
+    expect(picker?.emptyText).toContain('请前往主窗口');
+    expect(picker?.emptyText).not.toContain('尚未添加模型连接');
+    expect(picker?.emptyAction).toBeUndefined();
+  });
+
+  it('设置窗口会被当前弹窗遮住时，保留编辑并提示先关闭弹窗', () => {
+    const trigger = render([]).find((element) => String(element.props.className).startsWith('model-selector-trigger'))!;
+    click(trigger, { closest: () => ({ style: { zIndex: 'auto' }, parentElement: { style: { zIndex: '390' } } }) });
+    const picker = menu(render([]));
+    expect(picker?.emptyText).toContain('关闭当前弹窗后');
+    expect(picker?.emptyAction).toBeUndefined();
+  });
+
+  it('区分工作流探测中和服务不可用，后者可以打开 ComfyUI 设置', async () => {
+    const flows = [workflow('local')];
+    const pending = menu(open(flows));
+    expect(pending?.emptyText).toBe('正在检查 ComfyUI 工作流连接…');
+    expect(pending?.emptyAction).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(0);
+    const offline = menu(render(flows));
+    expect(offline?.emptyText).toContain('请检查服务器连接');
+    offline!.emptyAction!.onClick();
+    expect(driver.openSettings).toHaveBeenCalledExactlyOnceWith(true, 'comfyui');
+  });
+
   it.each([undefined, ''])('未绑定或显式清空 (%s) 不把历史偏好显示为当前选择', (selectedModel) => {
     localStorage.setItem('canvas-model-prefs', JSON.stringify({ 'ai-text': 'general/preferred' }));
     const onSelect = vi.fn();
@@ -123,9 +161,10 @@ describe('模型选择器工作流可用性', () => {
   it('显示实际绑定而非历史偏好，临时选择仍回调但不改全局偏好', () => {
     localStorage.setItem('canvas-model-prefs', JSON.stringify({ 'ai-text': 'general/old' }));
     const onSelect = vi.fn();
+    const nextLabel = vi.fn(() => '临时模型');
     const groups: ModelGroup[] = [{ id: 'configured', name: '已配置', description: '', models: [
       { value: 'general/actual', provider: 'general', label: '实际模型', nodeTypes: ['ai-text'] },
-      { value: 'general/next', provider: 'general', label: '临时模型', nodeTypes: ['ai-text'] },
+      { value: 'general/next', provider: 'general', get label() { return nextLabel(); }, nodeTypes: ['ai-text'] },
     ] }];
     const draw = () => {
       driver.stateIndex = 0; driver.effectIndex = 0;
@@ -136,9 +175,12 @@ describe('模型选择器工作流可用性', () => {
     };
     const elements = draw();
     expect(elements.find((element) => element.props.className === 'model-selector-label')?.props.children).toBe('实际模型');
+    expect(nextLabel).not.toHaveBeenCalled();
     click(elements.find((element) => String(element.props.className).startsWith('model-selector-trigger'))!);
-    expect(menu(draw())?.value).toBe('general/actual');
-    menu(draw())!.onChange('general/next');
+    const picker = menu(draw())!;
+    expect(picker.value).toBe('general/actual');
+    expect(picker.groups[0].items[1].label).toBe('临时模型');
+    picker.onChange('general/next');
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ value: 'general/next', provider: 'general' }));
     expect(JSON.parse(localStorage.getItem('canvas-model-prefs')!)).toEqual({ 'ai-text': 'general/old' });
   });

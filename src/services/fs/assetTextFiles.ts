@@ -2,6 +2,10 @@
  * assetTextFiles — 读取资产文本快照并保存文本修改。
  */
 import { exists, lstat, mkdir, open, writeFile } from '@tauri-apps/plugin-fs';
+import { invoke } from '@tauri-apps/api/core';
+import { isNativeProjectBindingFile } from '../../utils/nativeProjectBindingFile';
+import { NATIVE_EPISODE_SCRIPT_VERSION_DIRECTORY } from '../../utils/manuscriptFileReference';
+import { mediaFileAllocationKey, retiredMediaPaths } from '../indexedDb/mediaRelocations';
 import { ensureProjectDataDir, getFileCategory, invalidateTextPreview, isTauriEnv, joinPath, notifyProjectDiskChanged, resolveUniqueDestPath, sanitizeFileName, stripVerbatimPrefix } from './core';
 
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
@@ -16,27 +20,44 @@ export interface AssetTextSnapshot {
 
 function checkAbort(signal?: AbortSignal) { signal?.throwIfAborted(); }
 
+/** 分集稿件保持仓储登记的素材根，物理子根由原生按作品解析。 */
+export async function resolveNativeManuscriptRoot(projectId: string, rootRef: string): Promise<string> {
+  const directory = await invoke<string>('resolve_native_project_media_subroot', { projectId, rootRef, create: false });
+  if (typeof directory !== 'string' || !directory) throw new Error('分集稿件素材根不可用');
+  return directory;
+}
+
 /** 首次保存时在目标项目内创建唯一 UTF-8 文本文件，不覆盖同名文件。 */
 export async function createAssetTextFile(projectId: string, content: string, suggestedName: string, options: {
-  signal?: AbortSignal; assertCurrent?: () => void; projectSubdirectory?: 'manuscripts' | 'outline-documents';
+  signal?: AbortSignal; assertCurrent?: () => void;
+  projectSubdirectory?: 'manuscripts' | 'outline-documents' | typeof NATIVE_EPISODE_SCRIPT_VERSION_DIRECTORY;
+  nativeManuscriptRootRef?: string;
+  /** 调用方以项目、稿件身份和正文确定文件名时，可复用经过读回复核的同一版本。 */
+  reuseMatchingName?: boolean;
 } = {}): Promise<{ filePath: string; relativePath: string; fileName: string; snapshot: AssetTextSnapshot }> {
   if (!isTauriEnv()) throw new Error('请在桌面应用中保存原文');
   const check = () => { checkAbort(options.signal); options.assertCurrent?.(); };
   if (options.projectSubdirectory !== undefined && options.projectSubdirectory !== 'manuscripts'
-    && options.projectSubdirectory !== 'outline-documents') throw new Error('稿件目录无效');
+    && options.projectSubdirectory !== 'outline-documents' && options.projectSubdirectory !== NATIVE_EPISODE_SCRIPT_VERSION_DIRECTORY) {
+    throw new Error('稿件目录无效');
+  }
+  if (options.nativeManuscriptRootRef && options.projectSubdirectory !== 'manuscripts'
+    && options.projectSubdirectory !== NATIVE_EPISODE_SCRIPT_VERSION_DIRECTORY) throw new Error('分集稿件目录无效');
   const fileName = sanitizeFileName(suggestedName) || '原文.txt';
   if (/[\\/]/.test(fileName)) throw new Error('文本文件名不能包含目录');
+  if (isNativeProjectBindingFile(fileName)) throw new Error('项目归属标记由应用管理');
   if (getFileCategory(fileName) !== 'text') throw new Error('此文件不是受支持的文本文件');
   const normalized = content.replace(/\r\n/g, '\n');
   if (normalized.includes('\0')) throw new Error('文本不能包含二进制空字符');
   const bytes = new TextEncoder().encode(normalized);
   if (bytes.byteLength > MAX_TEXT_BYTES) throw new Error('内容超过 2 MB，无法保存');
   check();
-  let directory = await ensureProjectDataDir(projectId, { throwOnError: true });
+  let directory = options.nativeManuscriptRootRef ? await resolveNativeManuscriptRoot(projectId, options.nativeManuscriptRootRef)
+    : await ensureProjectDataDir(projectId, { throwOnError: true });
   check();
   if (!directory) throw new Error('剧集素材目录不可用，请重新打开剧集');
-  if (options.projectSubdirectory !== undefined) {
-    directory = joinPath(directory, options.projectSubdirectory);
+  for (const segment of options.projectSubdirectory?.split('/') ?? []) {
+    directory = joinPath(directory, segment);
     const present = await exists(directory);
     check();
     if (!present) {
@@ -48,6 +69,25 @@ export async function createAssetTextFile(projectId: string, content: string, su
     check();
     if (!info.isDirectory || info.isSymlink || ((info.fileAttributes ?? 0) & 0x400) !== 0) throw new Error('稿件目录必须是普通文件夹');
   }
+  const result = (filePath: string, snapshot: AssetTextSnapshot) => {
+    const actualName = filePath.split(/[\\/]/).pop()!;
+    const relativePath = options.projectSubdirectory ? `${options.projectSubdirectory}/${actualName}` : actualName;
+    return { filePath, relativePath, fileName: actualName, snapshot };
+  };
+  if (options.reuseMatchingName) {
+    const candidate = joinPath(directory, fileName);
+    if (await exists(candidate)) {
+      check();
+      const snapshot = await readAssetTextFile(candidate, options.signal).catch(() => undefined);
+      check();
+      if (snapshot?.content === normalized && !snapshot.bom && snapshot.size === bytes.byteLength
+        && !(await retiredMediaPaths()).has(mediaFileAllocationKey(candidate))) {
+        check();
+        return result(candidate, snapshot);
+      }
+    }
+  }
+  check();
   const filePath = await resolveUniqueDestPath(directory, fileName, true);
   check();
   try { await writeFile(filePath, bytes, { createNew: true }); }
@@ -57,15 +97,16 @@ export async function createAssetTextFile(projectId: string, content: string, su
   let snapshot: AssetTextSnapshot;
   try { snapshot = await readAssetTextFile(filePath); }
   catch (reason) { throw new Error('原文文件已创建，但无法读回确认；草稿已保留，请检查项目文件', { cause: reason }); }
-  if (snapshot.content !== normalized || snapshot.bom) throw new Error('新建原文读回复核失败，草稿已保留，请检查项目文件');
-  const actualName = filePath.split(/[\\/]/).pop()!;
-  const relativePath = options.projectSubdirectory ? `${options.projectSubdirectory}/${actualName}` : actualName;
-  return { filePath, relativePath, fileName: actualName, snapshot };
+  if (snapshot.content !== normalized || snapshot.bom || snapshot.size !== bytes.byteLength) {
+    throw new Error('新建原文读回复核失败，草稿已保留，请检查项目文件');
+  }
+  return result(filePath, snapshot);
 }
 
 /** 只接受已授权的普通文本文件；不把完整正文写入数据库、日志或元数据。 */
 export async function readAssetTextFile(path: string, signal?: AbortSignal): Promise<AssetTextSnapshot> {
   if (!isTauriEnv()) throw new Error('请在桌面应用中打开本地文本文件');
+  if (isNativeProjectBindingFile(path)) throw new Error('项目归属标记由应用管理');
   if (getFileCategory(path.split(/[\\/]/).pop() ?? '') !== 'text') throw new Error('此文件不是受支持的文本文件');
   checkAbort(signal);
   const info = await lstat(path);

@@ -2,7 +2,7 @@
 import type { VideoEditorProjectRecord } from '../types/videoEditor';
 import type { ProjectArchiveFileV4, ProjectArchiveVideoEditorV4 } from '../types/projectArchiveV4';
 import type { ProjectModelTransferExchange, ProjectModelTransferIdMapEntry } from '../types/projectModelTransfer';
-import { serializeProjectExchangeValue } from './projectExchangeFormat';
+import { serializeProjectExchangeValue } from './projectTransfer/projectExchangeFormat';
 import { validateNativeVideoEditorRecord } from './videoEditorRecordValidation';
 
 const prefix = 'exchange-file:';

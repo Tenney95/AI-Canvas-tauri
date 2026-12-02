@@ -3,8 +3,9 @@
  * 视频与音频生成共用：连线即引用，图片包含 3D 导演台截图。
  */
 import { isLocalMediaUrl, isRemoteMediaUrl } from '../../utils/mediaUrl';
+import { getCanvasNodeById } from '../../utils/canvasRenderProjection';
 import { useAppStore } from '../../store/useAppStore';
-import { collectDirectorImageUrls } from '../directorDeskService';
+import { collectDirectorImageUrls } from '../director/directorDeskService';
 import type { BaseNodeData } from '../../types';
 import type { MediaReference, MediaReferenceKind } from '../../types/aiTypes';
 
@@ -89,10 +90,13 @@ export function pushUniqueUrl(urls: string[], seen: Set<string>, value: unknown)
   urls.push(url);
 }
 
-export function collectConnectedReferenceMedia(nodeId: string | undefined): ConnectedReferenceMedia {
+export function collectConnectedReferenceMedia(
+  nodeId: string | undefined,
+  state?: Pick<ReturnType<typeof useAppStore.getState>, 'nodes' | 'edges'>,
+): ConnectedReferenceMedia {
   const empty: ConnectedReferenceMedia = { references: [], imageUrls: [], videoUrls: [], audioUrls: [] };
   if (!nodeId) return empty;
-  const { nodes, edges } = useAppStore.getState();
+  const { nodes, edges } = state ?? useAppStore.getState();
   const sourceIds = edges.filter((e) => e.target === nodeId).map((e) => e.source);
   const references: MediaReference[] = [];
 
@@ -115,7 +119,7 @@ export function collectConnectedReferenceMedia(nodeId: string | undefined): Conn
   };
 
   for (const sid of sourceIds) {
-    const node = nodes.find((n) => n.id === sid);
+    const node = getCanvasNodeById(nodes, sid);
     if (!node) continue;
     const data = node.data as BaseNodeData;
     const type = (data.type as string) || node.type || '';

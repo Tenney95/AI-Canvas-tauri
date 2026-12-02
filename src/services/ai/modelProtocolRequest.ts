@@ -55,7 +55,7 @@ export function buildSameOriginUrl(
  * 否则请求会不带 Authorization 头照常发出去，用户看到的是上游一句 401 Invalid token，
  * 完全看不出是本地没填密钥——Agent 建的连接默认就是空密钥，很容易踩到。
  */
-function assertModelProtocolApiKey(
+export function assertModelProtocolApiKey(
   auth: ModelProtocolAuthConfig | undefined,
   apiKey: string,
 ): void {
@@ -103,7 +103,10 @@ export function renderRequestBody(
   context: Record<string, unknown>,
 ): ProtocolJsonValue | undefined {
   if (request.body === undefined) return undefined;
-  const rendered = renderTemplate(request.body, context, { conditionalDirectives: true });
+  const rendered = renderTemplate(request.body, context, {
+    conditionalDirectives: true,
+    multipart: request.bodyEncoding === 'multipart' ? 'body' : undefined,
+  });
   return rendered === OMIT_TEMPLATE_VALUE ? undefined : rendered;
 }
 
@@ -136,6 +139,7 @@ export function buildRequestInit(
   auth: ModelProtocolAuthConfig | undefined,
   apiKey: string,
   context: Record<string, unknown>,
+  body: ProtocolJsonValue | undefined,
   signal?: AbortSignal,
   idempotencyKey?: string,
 ): RequestInit {
@@ -153,7 +157,6 @@ export function buildRequestInit(
     }
     headers['Idempotency-Key'] = idempotencyKey;
   }
-  const body = renderRequestBody(request, context);
   const serializedBody = request.method === 'GET' || body === undefined
     ? undefined
     : serializeModelProtocolBody(body, request.bodyEncoding, headers);
@@ -178,7 +181,7 @@ export function buildModelProtocolRequest(
   const url = buildSameOriginUrl(options.baseUrl, protocol.submit, context);
   return {
     url: applyQueryAuthentication(url, protocol.auth, options.apiKey),
-    init: buildRequestInit(protocol.submit, protocol.auth, options.apiKey, context, options.signal, options.idempotencyKey),
+    init: buildRequestInit(protocol.submit, protocol.auth, options.apiKey, context, renderedBody, options.signal, options.idempotencyKey),
     protocol,
     ...(renderedBody === undefined ? {} : { renderedBody }),
   };

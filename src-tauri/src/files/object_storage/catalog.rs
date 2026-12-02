@@ -79,12 +79,7 @@ impl Catalog {
 fn plain(path: &Path) -> Result<(), StorageError> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) => {
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                if metadata.file_attributes() & 0x400 != 0 { return Err(StorageError::new("unavailable")); }
-            }
-            if !metadata.is_file() || metadata.file_type().is_symlink() { return Err(StorageError::new("unavailable")); }
+            if !metadata.is_file() || crate::path_policy::is_link_or_reparse(&metadata) { return Err(StorageError::new("unavailable")); }
             Ok(())
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

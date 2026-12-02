@@ -11,7 +11,6 @@ const mocks = vi.hoisted(() => ({
   root: vi.fn(),
   invoke: vi.fn(),
   getProjectConversations: vi.fn(),
-  getTrashConversations: vi.fn(),
   getConversationMessages: vi.fn(),
 }));
 
@@ -32,7 +31,6 @@ vi.mock('../../src/services/fs/nativeStorageReferences', async () => ({
 }));
 vi.mock('../../src/services/indexedDbService', () => ({
   getProjectConversations: mocks.getProjectConversations,
-  getTrashConversations: mocks.getTrashConversations,
   getConversationMessages: mocks.getConversationMessages,
 }));
 
@@ -78,7 +76,6 @@ beforeEach(() => {
   mocks.readCapture.mockImplementation(async () => structuredClone(capture));
   mocks.readSnapshot.mockImplementation(async () => structuredClone(snapshot));
   mocks.getProjectConversations.mockResolvedValue([]);
-  mocks.getTrashConversations.mockResolvedValue([]);
   mocks.getConversationMessages.mockResolvedValue({ messages: [], total: 0 });
 });
 
@@ -126,10 +123,10 @@ describe('新结构节点文件回收保护', () => {
     const retiredId = id('c2', '6');
     capture.aggregate.canvases.push(canvas(otherCanvasId, []));
     snapshot.retired.push({ id: retiredId, projectId, kind: 'canvas' });
-    mocks.getProjectConversations.mockImplementation(async (identity: string) =>
-      identity === projectId || identity === otherCanvasId ? [{ id: identity }] : []);
-    mocks.getTrashConversations.mockImplementation(async (identity: string) =>
-      identity === retiredId ? [{ id: 'recoverable-conversation' }] : []);
+    mocks.getProjectConversations.mockImplementation(async (identity: string, options?: { includeDeleted?: boolean }) => {
+      if (identity === projectId || identity === otherCanvasId) return [{ id: identity }];
+      return identity === retiredId && options?.includeDeleted ? [{ id: 'recoverable-conversation', deletedAt: 1 }] : [];
+    });
     mocks.getConversationMessages.mockImplementation(async (conversationId: string) => ({
       messages: [{ mediaResult: { filePath: `${root}/images/${conversationId}.png` } }], total: 1,
     }));
@@ -138,7 +135,7 @@ describe('新结构节点文件回收保护', () => {
     for (const identity of [projectId, otherCanvasId, 'recoverable-conversation']) {
       expect(guard.references).toContain(`${root}/images/${identity}.png`);
     }
-    expect(mocks.getTrashConversations).toHaveBeenCalledWith(retiredId);
+    expect(mocks.getProjectConversations).toHaveBeenCalledWith(retiredId, { includeDeleted: true });
   });
 
   it('消息分页未读完却返回空页时拒绝回收，移动前新增聊天附件同样使许可失效', async () => {
@@ -148,6 +145,21 @@ describe('新结构节点文件回收保护', () => {
     const guard = await createNativeNodeTrashGuard(canvasId, ['removed']);
     mocks.getConversationMessages.mockResolvedValue({ messages: [{ mediaResult: { filePath: `${root}/images/removed.png` } }], total: 1 });
     await expect(guard.isCurrent()).resolves.toBe(false);
+  });
+
+  it('子根画布消息里的聊天图片令牌仍指向主根，并在移动前重查', async () => {
+    const name = 'chat-ref-11111111-1111-4111-8111-111111111111.png';
+    capture.aggregate.project.storageBindings.push({ rootRef: subrootRef, folderName: 'imports/recovery',
+      sourceRecordIds: [], source: 'project-managed' });
+    capture.aggregate.canvases.push({ ...canvas(otherCanvasId, []), storageRootRef: subrootRef });
+    mocks.getProjectConversations.mockImplementation(async (id: string, options?: { includeDeleted?: boolean }) =>
+      id === otherCanvasId && options?.includeDeleted ? [{ id: 'saved-chat', deletedAt: 1 }] : []);
+    const beforeMessage = await createNativeNodeTrashGuard(canvasId, ['removed']);
+    mocks.getConversationMessages.mockResolvedValue({ messages: [{ content: `参考图 @image{${name}|frame}` }], total: 1 });
+    await expect(beforeMessage.isCurrent()).resolves.toBe(false);
+    const afterMessage = await createNativeNodeTrashGuard(canvasId, ['removed']);
+    expect(afterMessage.references).toContain(`${root}/${name}`);
+    expect(afterMessage.references).not.toContain(`${subroot}/${name}`);
   });
 
   it('归属登记、权威画布或素材根无法确认时保留文件', async () => {

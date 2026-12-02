@@ -7,36 +7,201 @@ import {
   getProviderDefinition,
   getProviderDefinitions,
   createConnectionId,
-  resolveCccGeminiImageExecutionProfile,
+  isRetiredProviderConnection,
   resolveProviderImageModelForValidation,
 } from '../../src/services/ai/providerCatalogService';
 import { SORA2U_MODEL_MANIFEST } from '../../src/services/ai/providers/sora2uModelManifest';
-import { defaultModelGroups, getConfiguredModelGroups, getGeneralModelGroups, getMediaModelOptions } from '../../src/components/nodes/shared/defaultModels';
-import { assertModelCapabilityProtocol } from '../../src/services/ai/modelCapabilityValidation';
+import {
+  defaultModelGroups,
+  getConfiguredModelGroups,
+  getGeneralModelGroups,
+  getMediaModelOptions,
+} from '../../src/services/ai/modelCatalog';
+import { assertVideoModelCapability } from '../../src/services/ai/videoRequestResolver';
 import { parseConnectionShare, serializeConnection } from '../../src/services/ai/providerConnectionTransfer';
-import { TOAPIS_MODEL_MANIFEST } from '../../src/services/ai/providers/toapisModelManifest';
 import { LIBAPI_MODEL_MANIFEST } from '../../src/services/ai/providers/libapiModelManifest';
 import { AIGCSI_MODEL_MANIFEST } from '../../src/services/ai/providers/aigcsiModelManifest';
 import { RELAYON_IMAGE_MODEL_IDS, RELAYON_MODEL_MANIFEST, RELAYON_VIDEO_MODEL_IDS } from '../../src/services/ai/providers/relayonModelManifest';
 import { RELAYON_PROVIDER_GROUPS, getRelayonGroupPresetModels, relayonConnectionName } from '../../src/services/ai/relayonProviderGroups';
 import { useAppStore } from '../../src/store/useAppStore';
 import type { ApiProviderConfig, AppConfig, ProviderModelSelection } from '../../src/types';
-import type { ModelExecutionProfile, ProtocolJsonValue } from '../../src/types/aiTypes';
 import { getProviderPolicy } from '../../src/services/ai/providerPolicies';
 import { resolveGeneralModelConnection } from '../../src/services/ai/helpers';
-import { CCC_BANANA_MODEL_IDS, getCccGroupPresetModels, isCccBananaGroup, isCccBananaModelId } from '../../src/services/ai/cccProviderGroups';
+import { jsonResponse } from './providerCatalogService/catalogResponse';
 
-function jsonResponse(body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { 'Content-Type': 'application/json' },
+it('远端目录优先使用类别声明，并保留嵌套提示词与长时长能力', async () => {
+  try {
+    const payload = { data: [
+      { id: 'kling-image-next', image_capability: { prompt_max_characters: 50_000 } },
+      { id: 'kling-unknown', category: 'image', imageCapability: { promptMaxCharacters: 80_000 } },
+      { id: 'private-generation', type: 'video', videoCapability: { promptMaxCharacters: 30_000,
+        minDuration: 4, maxDuration: 180, ratios: ['16:9'], maxImageReferences: 12 } },
+    ] };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(payload)));
+    const result = await fetchProviderModelCatalog({ providerId: 'custom', config: {
+      name: 'Custom', catalogId: 'custom-openai', apiKey: 'fixture', baseUrl: 'https://api.example/v1',
+    } });
+    expect(result.models.find((model) => model.id === 'kling-image-next')).toMatchObject({ category: 'image', imageCapability: { promptMaxCharacters: 50_000 } });
+    expect(result.models.find((model) => model.id === 'kling-unknown')?.category).toBe('image');
+    expect(result.models.find((model) => model.id === 'private-generation')?.videoCapability).toMatchObject({
+      promptMaxCharacters: 30_000, minDuration: 4, maxDuration: 180, ratios: ['16:9'], maxImageReferences: 12 });
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('目录局部更新保留本地的提示词上限、时长和显式 false', async () => {
+  try {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ data: [
+      { id: 'private-image', category: 'image', imageCapability: { ratios: ['3:2'] } },
+      { id: 'private-video', category: 'video', videoCapability: { maxImageReferences: 10, supportsStandaloneAudio: false } },
+    ] })));
+    const result = await fetchProviderModelCatalog({ providerId: 'custom', config: {
+      name: 'Custom', catalogId: 'custom-openai', apiKey: 'fixture', baseUrl: 'https://api.example/v1',
+    }, fallbackModels: [
+      { id: 'private-image', name: 'Image', provider: 'custom', category: 'image',
+        imageCapability: { promptMaxCharacters: 100_000, ratios: ['1:1'] } },
+      { id: 'private-video', name: 'Video', provider: 'custom', category: 'video',
+        videoCapability: { promptMaxCharacters: 30_000, minDuration: 4, maxDuration: 180, supportsStandaloneAudio: true } },
+    ] });
+    expect(result.models.find((model) => model.id === 'private-image')?.imageCapability)
+      .toMatchObject({ promptMaxCharacters: 100_000, ratios: ['3:2'] });
+    expect(result.models.find((model) => model.id === 'private-video')?.videoCapability)
+      .toMatchObject({ promptMaxCharacters: 30_000, minDuration: 4, maxDuration: 180,
+        maxImageReferences: 10, supportsStandaloneAudio: false });
+  } finally { vi.unstubAllGlobals(); }
+});
+
+describe('远端媒体目录长度合并', () => {
+  const config: ApiProviderConfig = { name: '自定义接口', catalogId: 'custom-openai', apiKey: 'fixture', baseUrl: 'https://api.example/v1' };
+  const image = { id: 'private-image', name: 'Image', provider: 'custom', category: 'image',
+    imageCapability: { promptMaxCharacters: 50_000, promptMaxNonAsciiCharacters: 20_000 } } as const satisfies ProviderModelSelection;
+  const video: ProviderModelSelection = { id: 'private-video', name: 'Video', provider: 'custom', category: 'video',
+    videoCapability: { durations: [5, 10, 20, 30], minDuration: 5, maxDuration: 30, defaultDuration: 10, promptMaxCharacters: 26_000 } };
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    { durations: [5, -10, 30] },
+    { durations: [5, '10', 30] },
+    { durations: [] },
+    { durations: [5, 30], min_duration: 10 },
+    { min_duration: 21, max_duration: 29 },
+    { max_duration: 4 },
+    { default_duration: 12 },
+  ])('无效时长 %j 保留原时长合同，其他元数据仍能更新', async (invalidTiming) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ data: [{ id: video.id, category: 'video',
+      video_capability: { ...invalidTiming, prompt_max_characters: 30_000 } }] })));
+    const { models } = await fetchProviderModelCatalog({ providerId: 'custom', config, fallbackModels: [video] });
+    expect(models[0].videoCapability).toMatchObject({ ...video.videoCapability, promptMaxCharacters: 30_000 });
+    expect(() => assertVideoModelCapability(models[0].videoCapability)).not.toThrow();
   });
-}
+
+  it('仅更新区间时收窄已有档位，丢弃不再适用的旧默认值', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ data: [{ id: video.id, category: 'video',
+      video_capability: { duration_range: { min: 15, max: 30 } } }] })));
+    const { models } = await fetchProviderModelCatalog({ providerId: 'custom', config, fallbackModels: [video] });
+    const capability = models[0].videoCapability;
+    expect(capability).toMatchObject({ durations: [20, 30], minDuration: 15, maxDuration: 30 });
+    expect(capability?.defaultDuration).toBeUndefined();
+    expect(() => assertVideoModelCapability(capability)).not.toThrow();
+  });
+
+  it('新的显式档位可以扩展长度，保留小数秒并断开与旧区间的关联', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ data: [{ id: video.id, category: 'video',
+      video_capability: { durations: [180, 2.5, 180], default_duration: 180 } }] })));
+    const { models } = await fetchProviderModelCatalog({ providerId: 'custom', config, fallbackModels: [video] });
+    expect(models[0].videoCapability).toMatchObject({ durations: [2.5, 180], minDuration: 2.5, maxDuration: 180, defaultDuration: 180 });
+    expect(() => assertVideoModelCapability(models[0].videoCapability)).not.toThrow();
+    expect(video.videoCapability?.durations).toEqual([5, 10, 20, 30]);
+  });
+
+  it('错误的双预算成组保留，合法总量可收紧原有加权预算，未知上限不伪造', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ data: [
+      { id: image.id, category: 'image', image_capability: { prompt_max_characters: 100_000, prompt_max_non_ascii_characters: 120_000 } },
+      { id: video.id, category: 'video', video_capability: { promptMaxCharacters: 3.5, durations: [60] } },
+      { id: 'other-image', category: 'image', image_capability: { prompt_max_characters: 5_000 } },
+      { id: 'raw-video', category: 'video', video_capability: { prompt_max_non_ascii_characters: 10_000, durations: [0] } },
+    ] })));
+    const { models } = await fetchProviderModelCatalog({ providerId: 'custom', config, fallbackModels: [image, { ...image, id: 'other-image' }, video] });
+    expect(models.find(({ id }) => id === image.id)?.imageCapability).toMatchObject(image.imageCapability);
+    expect(models.find(({ id }) => id === video.id)?.videoCapability).toMatchObject({ promptMaxCharacters: 26_000, durations: [60] });
+    expect(models.find(({ id }) => id === 'other-image')?.imageCapability).toMatchObject({ promptMaxCharacters: 5_000, promptMaxNonAsciiCharacters: 5_000 });
+    expect(models.find(({ id }) => id === 'raw-video')?.videoCapability).toBeUndefined();
+  });
+});
+
+describe('Magpie 连接目录', () => {
+  const connection = { name: 'Magpie', catalogId: 'magpie', apiKey: 'fixture', baseUrl: 'https://magpie.example' };
+
+  it('按连接获取全部模态，记录可靠长度，不根据型号名字推断媒体协议', async () => {
+    const payload = { data: [
+      { id: 'model/image-in-name', display_name: 'Text model', context_window: 128_000, context_length: 128_000,
+        max_input_tokens: 128_000, max_output_tokens: 16_000, modalities: { input: ['text', 'image', 'pdf'] } },
+      { id: 'group/wide', context_length: 1_000_000, max_output_tokens: 96_000 },
+      { id: 'model/conflict', context_window: 64_000, max_input_tokens: 32_000, max_output_tokens: -10 },
+      { id: 'model/fraction', context_window: 12.5 },
+      'model/id-only',
+      { id: 'provider/draw', kind: 'image', supported_endpoint_types: ['image-generation'] },
+      { id: 'provider/move', kind: 'video', supported_endpoint_types: ['openai-video'] },
+    ] };
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse(payload)));
+    vi.stubGlobal('fetch', fetchMock);
+    const first = createConnectionId('magpie');
+    const second = createConnectionId('magpie');
+    expect(first).not.toBe(second);
+    const a = await fetchProviderModelCatalog({ providerId: first, config: { ...connection, chatApiProtocol: 'anthropic-compatible' } });
+    const b = await fetchProviderModelCatalog({ providerId: second, config: { ...connection, baseUrl: 'https://other.example/v1' } });
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      'https://magpie.example/v1/models?kind=all', 'https://other.example/v1/models?kind=all',
+    ]);
+    expect(new Headers(fetchMock.mock.calls[0][1].headers).get('Authorization')).toBe('Bearer fixture');
+    expect(a.models.find((item) => item.id === 'model/image-in-name')).toMatchObject({
+      category: 'text', provider: first, inputModalities: ['text', 'image'],
+      catalogTextLimits: { source: 'magpie', contextWindow: 128_000, maxOutputTokens: 16_000 },
+    });
+    expect(b.models.find((item) => item.id === 'model/image-in-name')?.provider).toBe(second);
+    for (const id of ['model/conflict', 'model/fraction', 'model/id-only']) {
+      expect(a.models.find((item) => item.id === id)?.catalogTextLimits).toBeUndefined();
+    }
+    const definition = getProviderDefinition('magpie');
+    for (const [id, category] of [['provider/draw', 'image'], ['provider/move', 'video']]) {
+      const candidate = a.models.find((item) => item.id === id)!;
+      expect(candidate).toMatchObject({ category });
+      expect(candidate.executionProfile).toBeUndefined();
+      expect(() => resolveProviderImageModelForValidation(definition, candidate)).toThrow('请先配置调用协议');
+    }
+  });
+
+  it('分享仅传手动配置，导入后重新获取账号目录', () => {
+    const model = { id: 'same', name: 'Same', provider: 'magpie-a', category: 'text' as const };
+    const shared = serializeConnection({ ...connection, selectedModels: [{ ...model, contextWindow: 72_000 }],
+      catalogModels: [{ ...model, catalogTextLimits: { source: 'magpie', contextWindow: 128_000 } }],
+    });
+    expect(shared).not.toContain('catalogTextLimits');
+    expect(shared).not.toContain('fixture');
+    const imported = parseConnectionShare(shared)!;
+    expect(imported.config.selectedModels).toEqual([expect.objectContaining({ id: 'same', contextWindow: 72_000 })]);
+    expect(imported.config.catalogModels).toBeUndefined();
+  });
+
+  it('完整空目录可发布，权限错误、不完整页和重复 ID 不能替换上次成功快照', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ data: [] }))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockResolvedValueOnce(jsonResponse({ data: [], has_more: true }))
+      .mockResolvedValueOnce(jsonResponse({ data: [{ id: 'same' }, { id: 'same' }] }));
+    vi.stubGlobal('fetch', fetchMock);
+    const options = { providerId: 'magpie-test', config: connection };
+    await expect(fetchProviderModelCatalog(options)).resolves.toMatchObject({ models: [], source: 'remote' });
+    await expect(fetchProviderModelCatalog(options)).rejects.toThrow('403');
+    await expect(fetchProviderModelCatalog(options)).rejects.toThrow();
+    await expect(fetchProviderModelCatalog(options)).rejects.toThrow();
+  });
+});
 
 describe('MiniMax 官方本地候选目录', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('新建无 Key 时列出六个候选，刷新不调用假设的 models 接口或声称远端验证成功', async () => {
+  it('新建无 Key 时列出八个候选，刷新不调用假设的 models 接口或声称远端验证成功', async () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
     const definition = getProviderDefinition('minimax')!;
@@ -49,9 +214,11 @@ describe('MiniMax 官方本地候选目录', () => {
     });
     expect(result.source).toBe('local-manifest');
     expect(result.warning).toContain('未验证 API Key');
-    expect(result.models).toHaveLength(6);
+    expect(result.models).toHaveLength(8);
     expect(result.models.every((model) => model.provider === 'minimax-international')).toBe(true);
     expect(result.models.map((model) => model.id)).toContain('speech-2.8-hd');
+    expect(result.models.filter((model) => model.category === 'image').map((model) => model.id))
+      .toEqual(['MiniMax-H3-Image', 'MiniMax-H3-Image-Highspeed']);
     expect(result.models.some((model) => model.id === 'old-stale')).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -190,16 +357,17 @@ describe('LibAPI 内置目录与连接身份', () => {
     expect(createConnectionId('libapi')).toBe('libapi');
   });
 
-  it('先校验目录凭据，再用公开技能目录排除退役和未适配型号，不加入认证目录未返回的型号', async () => {
+  it('先校验目录凭据，再与公开逻辑目录及本地合同求交并排除退役型号', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(jsonResponse({ data: [
-        { id: 'gt-6.1-sol' }, { id: 'gt-image-2.5-flare', category: 'text' },
-        { id: 'vo-3.1' }, { id: 'happyhorse-1-0' }, { id: 'future-video' },
+        { id: 'gt-6.1-sol' }, { id: 'gpt-image-2.5-flare', category: 'text' }, { id: 'vo-3.1' },
+        { id: 'happyhorse-1-1' }, { id: 'doubao-seedream-5-0' }, { id: 'future-video' },
       ] }))
       .mockResolvedValueOnce(jsonResponse({ models: [
-        { name: 'gpt-6.1-sol', type: 'text' }, { name: 'gpt-image-2.5-flare', type: 'image' },
-        { name: 'veo-3.1', type: 'video' }, { name: 'seedance-2-5', type: 'video' },
-        { name: 'future-video', type: 'video' },
+        { id: 'gpt-6.1-sol', public_id: 'gt-6.1-sol', type: 'chat' },
+        { id: 'gpt-image-2.5-flare', public_id: 'gt-image-2.5-flare', type: 'image', deprecated: false },
+        { id: 'veo-3.1', type: 'video' }, { id: 'happyhorse-1-1', type: 'video', deprecated: true },
+        { id: 'seedance-2-5', type: 'video' }, { id: 'future-video', type: 'video' },
       ] }));
     vi.stubGlobal('fetch', fetchMock);
     const result = await fetchProviderModelCatalog({ providerId: 'libapi',
@@ -207,46 +375,55 @@ describe('LibAPI 内置目录与连接身份', () => {
       fallbackModels: [...LIBAPI_MODEL_MANIFEST],
     });
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      'https://libapi.cc/v1/models', 'https://libapi.cc/v1/skills/models',
+      'https://libapi.cc/v1/models', 'https://libapi.cc/v1/logical-models',
     ]);
     expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: 'GET', headers: { Authorization: 'Bearer libapi-fixture' } });
+    expect(fetchMock.mock.calls[1][1]).toMatchObject({ method: 'GET', credentials: 'omit' });
     expect(fetchMock.mock.calls[1][1]).not.toHaveProperty('headers');
     expect(result).toMatchObject({ source: 'remote', resolvedBaseUrl: 'https://libapi.cc/v1' });
     expect(result.models.map(({ id, category, provider }) => ({ id, category, provider }))).toEqual([
+      { id: 'gpt-image-2.5-flare', category: 'image', provider: 'libapi' },
       { id: 'gt-6.1-sol', category: 'text', provider: 'libapi' },
-      { id: 'gt-image-2.5-flare', category: 'image', provider: 'libapi' },
       { id: 'vo-3.1', category: 'video', provider: 'libapi' },
     ]);
     expect(result.models.filter((model) => model.category !== 'text').every((model) => model.executionProfile)).toBe(true);
     expect(result.warning).toBeTruthy();
   });
 
-  it.each([401, 503])('目录 HTTP %s 失败不回退静态模型，也不访问公开技能目录', async (status) => {
+  it.each([401, 503])('认证目录 HTTP %s 失败不回退静态模型，也不访问公开逻辑目录', async (status) => {
     const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status }));
     vi.stubGlobal('fetch', fetchMock);
     await expect(fetchProviderModelCatalog({ providerId: 'libapi', config: { name: 'LibAPI', apiKey: 'fixture', catalogId: 'libapi' },
-      fallbackModels: [...LIBAPI_MODEL_MANIFEST] })).rejects.toThrow();
+      fallbackModels: [...LIBAPI_MODEL_MANIFEST] })).rejects.toThrow(`模型列表拉取失败 (HTTP ${status})`);
     expect(fetchMock.mock.calls.every(([url]) => url === 'https://libapi.cc/v1/models')).toBe(true);
   });
 
-  it('技能目录失败保留调用方旧选择，不用静态型号冒充已验证目录', async () => {
+  it('公开逻辑目录失败保留调用方旧选择，不用静态型号冒充已验证目录', async () => {
     const selected = LIBAPI_MODEL_MANIFEST.find((model) => model.id === 'gt-image-2.5-flare')!;
     const config: ApiProviderConfig = { name: 'LibAPI', apiKey: 'fixture', catalogId: 'libapi', selectedModels: [selected] };
     const original = JSON.stringify(config);
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({ data: [{ id: selected.id }] }))
       .mockResolvedValueOnce(new Response('{}', { status: 503 })));
-    await expect(fetchProviderModelCatalog({ providerId: 'libapi', config, fallbackModels: [...LIBAPI_MODEL_MANIFEST] })).rejects.toThrow();
+    await expect(fetchProviderModelCatalog({ providerId: 'libapi', config, fallbackModels: [...LIBAPI_MODEL_MANIFEST] }))
+      .rejects.toThrow('模型列表拉取失败 (HTTP 503)');
     expect(JSON.stringify(config)).toBe(original);
   });
 
-  it('缺少 Key 不请求公开目录，认证目录没有已适配型号时不借用静态清单', async () => {
+  it('缺少 Key 时不请求目录', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     await expect(fetchProviderModelCatalog({ providerId: 'libapi', config: { name: 'LibAPI', apiKey: '', catalogId: 'libapi' },
       fallbackModels: [...LIBAPI_MODEL_MANIFEST] })).rejects.toThrow();
     expect(fetchMock).not.toHaveBeenCalled();
-    fetchMock.mockResolvedValueOnce(jsonResponse({ data: [{ id: 'future-video' }] }))
-      .mockResolvedValueOnce(jsonResponse({ models: [{ name: 'future-video', type: 'video' }] }));
+  });
+
+  it.each([
+    { id: 'future-video', type: 'video' },
+    { id: 'happyhorse-1-1', type: 'video', deprecated: true },
+  ])('目录中的 $id 无适配或已退役时返回空的远端结果', async (model) => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ data: [{ id: model.id }] }))
+      .mockResolvedValueOnce(jsonResponse({ models: [model] })));
     const result = await fetchProviderModelCatalog({ providerId: 'libapi', config: { name: 'LibAPI', apiKey: 'fixture', catalogId: 'libapi' },
       fallbackModels: [...LIBAPI_MODEL_MANIFEST] });
     expect(result).toMatchObject({ source: 'remote', models: [] });
@@ -291,7 +468,7 @@ describe('万象 API 内置目录与连接身份', () => {
       name: '万象 API（RelayOnAPI）', defaultBaseUrl: 'https://relayonapi.com/v1', modelsPath: '/models',
       catalogAdapter: 'openai-compatible', models: RELAYON_MODEL_MANIFEST,
       policy: { syncGeneralModels: true, catalog: {
-        initialModelsOnCreate: 'fallback', initialModelsOnEdit: 'fallback', refresh: 'replace',
+        initialModelsOnCreate: 'fallback', initialModelsOnEdit: 'fallback', refresh: 'replace-unselected',
         fallback: 'deny', invalidateOnKeyChange: true, connectionTest: 'catalog',
       } },
     });
@@ -309,7 +486,7 @@ describe('万象 API 内置目录与连接身份', () => {
 
   it('分组候选是精确型号的静态快照，并非密钥验证', () => {
     expect(RELAYON_PROVIDER_GROUPS.map(({ name }) => name)).toEqual([
-      'ClaudeMax号池', 'GPTpro号池', 'Gemini号池', 'default', 'image', 'video',
+      'Claudekiro号池', 'GPTpro号池', 'Gemini号池', 'default', 'image', 'video',
     ]);
     expect(getRelayonGroupPresetModels(RELAYON_MODEL_MANIFEST, 'Gemini号池').map(({ id }) => id)).toEqual([
       'gemini-3.8-flash', 'gemini-4-argon',
@@ -318,7 +495,7 @@ describe('万象 API 内置目录与连接身份', () => {
     expect(getRelayonGroupPresetModels(RELAYON_MODEL_MANIFEST, 'video')).toHaveLength(13);
     for (const id of ['minimax-h3', 'sd-2.0-c3', 'sd-2.5-c1', 'sd-2.5-c2', 'sd-2.5-c3']) {
       expect(getRelayonGroupPresetModels(RELAYON_MODEL_MANIFEST, 'video').some((model) => model.id === id)).toBe(true);
-      for (const group of ['image', 'default', 'GPTpro号池', 'Gemini号池', 'ClaudeMax号池']) {
+      for (const group of ['image', 'default', 'GPTpro号池', 'Gemini号池', 'Claudekiro号池']) {
         expect(getRelayonGroupPresetModels(RELAYON_MODEL_MANIFEST, group).some((model) => model.id === id)).toBe(false);
       }
     }
@@ -564,21 +741,22 @@ describe('即梦登录后的模型目录与选择', () => {
 });
 
 describe('providerCatalogService 模型分类推断', () => {
-  it.each(['https://toapis.cn/v1', 'https://toapis.com/v1'])('ToAPIs 只请求所选站点 %s，绑定渠道协议并筛选文本型号', async (baseUrl) => {
+  it.each(['https://toapis.cn/v1', 'https://toapis.com/v1'])('ToAPIs 只请求所选站点 %s 的全类型目录并绑定渠道协议', async (baseUrl) => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ data: [
-      { id: 'gemini-3.8-flash' }, { id: 'gpt-5.6-sol' }, { id: 'seedance-2-5' }, { id: 'suno' },
+      { id: 'gemini-3.8-flash' }, { id: 'gpt-5.6-sol' }, { id: 'gpt-image-2' }, { id: 'seedance-2-5' }, { id: 'suno' },
     ] }));
     vi.stubGlobal('fetch', fetchMock);
     const result = await fetchProviderModelCatalog({ providerId: 'toapis-user',
       config: { name: 'ToAPIs', apiKey: 'shared-fixture', catalogId: 'toapis', baseUrl },
       fallbackModels: [...getProviderDefinition('toapis')!.models!],
     });
-    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(`${baseUrl}/models`, expect.objectContaining({
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(`${baseUrl}/models?type=all`, expect.objectContaining({
       headers: expect.objectContaining({ Authorization: 'Bearer shared-fixture' }),
     }));
-    expect(result.models.map((item) => item.id)).toEqual(['gemini-3.8-flash', 'seedance-2-5', 'suno']);
-    expect(result.models[1]).toMatchObject({ category: 'video', provider: 'toapis-user', executionProfile: { preset: 'custom' } });
-    expect(result.models[2].category).toBe('audio');
+    expect(result.models.map(({ id, category }) => [id, category])).toEqual([
+      ['gemini-3.8-flash', 'text'], ['gpt-image-2', 'image'], ['seedance-2-5', 'video'], ['suno', 'audio'],
+    ]);
+    expect(result.models[2]).toMatchObject({ provider: 'toapis-user', executionProfile: { preset: 'custom' } });
   });
 
   it('ToAPIs 验证失败不能用预置清单假装 Key 或另一站点验证成功', async () => {
@@ -881,393 +1059,6 @@ describe('providerCatalogService 模型分类推断', () => {
   });
 });
 
-describe('CCC API 内置厂商目录', () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  });
-
-  it('内置目录覆盖监控页列出的全部 openai 渠道模型', () => {
-    const definition = getProviderDefinition('cccapi');
-    expect(definition).toMatchObject({
-      id: 'cccapi',
-      name: 'CCC API',
-      catalogAdapter: 'openai-compatible',
-      defaultBaseUrl: 'https://cccapi.cn/v1',
-      modelsPath: '/models',
-      allowCustomBaseUrl: false,
-      externalUrl: 'https://cccapi.cn/register?aff=F9JX9AZRDCB8',
-    });
-
-    const models = definition?.models ?? [];
-    const findModel = (id: string) => models.find((model) => model.id === id);
-    for (const id of [
-      'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', 'gpt-image-2',
-      'gpt-5.5', 'gpt-5.4', 'gpt-5.6-terra', 'o4-mini', 'codex-auto-review',
-      'gpt-4', 'gpt-4-turbo', 'gpt-4.1', 'gpt-4.1-nano', 'gpt-4o', 'gpt-5.6', 'gpt-5.6-sol',
-      'gpt-5.3-codex-spark', 'gpt-5.2', 'o3', 'gpt-5', 'gpt-5.4-mini', 'gpt-5.6-luna',
-      'gpt-image-1', 'o3-mini', 'gpt-4.1-mini', 'gpt-4o-mini', 'gpt-5.2-pro',
-    ]) {
-      expect(findModel(id), `缺少模型 ${id}`).toBeDefined();
-    }
-    expect(models.every((model) => model.provider === 'cccapi')).toBe(true);
-
-    expect(findModel('gpt-image-1')?.category).toBe('image');
-    for (const id of ['gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', 'gpt-image-2']) {
-      expect(findModel(id)?.category).toBe('image');
-      expect(findModel(id)?.imageReferenceRequestMode).toBe('edits-multipart');
-    }
-    expect(findModel('gpt-5.6')?.category).toBe('text');
-    // 纯文本模型要显式声明，不能落进按 ID 猜模态的兜底分支
-    expect(findModel('gpt-4')?.inputModalities).toEqual(['text']);
-    expect(findModel('o3-mini')?.inputModalities).toEqual(['text']);
-    expect(findModel('gpt-4o-mini')?.inputModalities).toEqual(['text', 'image']);
-  });
-
-  it('使用 OpenAI 兼容地址读取当前 Key 可用的模型', async () => {
-    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({
-      object: 'list',
-      data: [
-        { id: 'gpt-4o-mini', object: 'model' },
-        { id: 'gpt-image-2.5-flare', object: 'model' },
-        { id: 'gpt-image-2.5-sunburst', object: 'model' },
-        { id: 'gpt-image-2', object: 'model' },
-      ],
-    }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const result = await fetchProviderModelCatalog({
-      providerId: 'cccapi',
-      config: {
-        name: 'CCC API',
-        apiKey: 'sk-ccc-test',
-        catalogId: 'cccapi',
-      },
-      fallbackModels: [...(getProviderDefinition('cccapi')?.models ?? [])],
-    });
-
-    expect(fetchMock).toHaveBeenCalledWith(
-      'https://cccapi.cn/v1/models',
-      expect.objectContaining({
-        method: 'GET',
-        headers: { Authorization: 'Bearer sk-ccc-test' },
-      }),
-    );
-    expect(result).toMatchObject({
-      source: 'remote',
-      resolvedBaseUrl: 'https://cccapi.cn/v1',
-    });
-    expect(result.models).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: 'gpt-4o-mini', category: 'text', provider: 'cccapi' }),
-      expect.objectContaining({
-        id: 'gpt-image-2.5-flare',
-        category: 'image',
-        provider: 'cccapi',
-        imageReferenceRequestMode: 'edits-multipart',
-      }),
-      expect.objectContaining({
-        id: 'gpt-image-2.5-sunburst',
-        category: 'image',
-        provider: 'cccapi',
-        imageReferenceRequestMode: 'edits-multipart',
-      }),
-      expect.objectContaining({
-        id: 'gpt-image-2',
-        category: 'image',
-        provider: 'cccapi',
-        imageReferenceRequestMode: 'edits-multipart',
-      }),
-    ]));
-  });
-
-  it('补齐模型广场与非 OpenAI 渠道，并为图片型号保留各自协议', () => {
-    const models = getProviderDefinition('cccapi')?.models ?? [];
-    expect(new Set(models.map((model) => model.id)).size).toBe(models.length);
-    for (const id of [
-      'DeepSeek-V4.1-Flash', 'GLM-5.3-Flash', 'Qwen3.8-Flash', 'mI MiMo-V2.5', 'Hy3',
-      'claude-sonnet-4-6', 'claude-sonnet-4.6', 'claude-opus-4-8', 'claude-fable-5',
-      'gemini-2.5-pro', 'gemini-3.1-pro-high', 'gemini-3.5-flash',
-      'grok-4.5', 'grok-build', 'grok-4.20-multi-agent',
-    ]) {
-      expect(models.find((model) => model.id === id), id).toMatchObject({
-        category: 'text', provider: 'cccapi', executionProfile: { preset: 'openai-chat' },
-      });
-    }
-    expect(models.find((model) => model.id === 'gpt-image-2.5')).toMatchObject({
-      category: 'image', imageReferenceRequestMode: 'edits-multipart',
-    });
-    for (const id of ['gemini-3-pro-image-preview', 'gemini-3-pro-image',
-      'gemini-3.1-flash-image', 'gemini-2.5-flash-image', 'nano-banana2', 'nano-banana-pro']) {
-      expect(models.find((model) => model.id === id), id).toMatchObject({
-        category: 'image', inputModalities: ['text', 'image'], executionProfile: {
-          preset: 'custom', protocol: { submit: { path: '/v1beta/models/{{model}}:generateContent' } },
-        },
-      });
-    }
-  });
-
-  it('当前 Key 的远端清单保留新型号的协议，不自动启用其他分组模型', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ data: [
-      { id: 'Hy3' }, { id: 'nano-banana2' }, { id: 'gpt-image-2.5' },
-    ] })));
-    const result = await fetchProviderModelCatalog({
-      providerId: 'cccapi', config: { name: 'CCC', apiKey: 'fixture-key', catalogId: 'cccapi' },
-      fallbackModels: [...(getProviderDefinition('cccapi')?.models ?? [])],
-    });
-    expect(result.source).toBe('remote');
-    expect(result.models).toHaveLength(3);
-    expect(result.models.find((model) => model.id === 'Hy3')?.executionProfile?.preset).toBe('openai-chat');
-    expect(result.models.find((model) => model.id === 'nano-banana2')).toMatchObject({
-      category: 'image', executionProfile: { preset: 'custom' },
-    });
-    expect(result.models.find((model) => model.id === 'gpt-image-2.5')?.imageReferenceRequestMode)
-      .toBe('edits-multipart');
-  });
-});
-
-describe('GPT Image 2.6 的逐厂商目录', () => {
-  afterEach(() => vi.unstubAllGlobals());
-
-  it('CCC 只加入基础款，不继承其他中转的质量及透明枚举', () => {
-    const models = getProviderDefinition('cccapi')!.models!;
-    expect(models.find((item) => item.id === 'gpt-image-2.6')).toMatchObject({
-      category: 'image', imageReferenceRequestMode: 'edits-multipart',
-    });
-    expect(models.find((item) => item.id === 'gpt-image-2.6')?.imageCapability).toBeUndefined();
-    expect(models.some((item) => /^gpt-image-2\.6-/.test(item.id))).toBe(false);
-    for (const group of ['CCC生图白嫖', 'CCC生图稳定', 'gpt-image-2/2.5（官k）', '🍌香蕉（官k）']) {
-      expect(getCccGroupPresetModels(models, group).some((item) => item.id === 'gpt-image-2.6'))
-        .toBe(group === 'CCC生图白嫖');
-    }
-  });
-
-  it('CCC 实际目录仍用当前 Key 求交，保留其新增权限，不补入其他分组候选', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ data: [{ id: 'gpt-image-2.6' }] })));
-    const result = await fetchProviderModelCatalog({ providerId: 'ccc-new-images',
-      config: { name: 'CCC', catalogId: 'cccapi', apiKey: 'fixture-26', cccGroup: 'CCC生图稳定' },
-      fallbackModels: [...getProviderDefinition('cccapi')!.models!],
-    });
-    expect(result.source).toBe('remote');
-    expect(result.models).toEqual([expect.objectContaining({ id: 'gpt-image-2.6', provider: 'ccc-new-images',
-      category: 'image', imageReferenceRequestMode: 'edits-multipart' })]);
-  });
-
-  it('仅已核实的站点具有各自精确 2.6 型号，不替未确认站点添加别名', () => {
-    expect(getProviderDefinition('grsai')!.models!.find((item) => item.id === 'gpt-image-2.6')?.category).toBe('image');
-    for (const [provider, ids] of [
-      ['toapis', ['gpt-image-2.6-flare-official', 'gpt-image-2.6-sunburst-official']],
-      ['aigc-si', ['image-2.6-flare', 'image-2.6-sunburst']],
-      ['relayonapi', ['image-2.6-01', 'image-2.6-flare-01', 'image-2.6-sunburst-01']],
-    ] as const) {
-      for (const id of ids) expect(getProviderDefinition(provider)!.models!.find((item) => item.id === id)?.category).toBe('image');
-    }
-    for (const provider of ['libapi', 'sora2u']) {
-      expect(getProviderDefinition(provider)!.models?.some((item) => /(?:gpt-)?image[- ]?2\.6/i.test(item.id))).not.toBe(true);
-    }
-  });
-});
-
-describe('CCC Gemini 图片型号与旧连接协议兼容', () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  });
-
-  it('香蕉当前预置仅展示三个精确型号，不把旧别名当作当前候选', () => {
-    const models = getProviderDefinition('cccapi')!.models!;
-    const original = structuredClone(models);
-    const current = getCccGroupPresetModels(models, '🍌香蕉（官k）');
-    expect(current.map((model) => model.id)).toEqual([...CCC_BANANA_MODEL_IDS]);
-    for (const id of CCC_BANANA_MODEL_IDS) {
-      expect(isCccBananaModelId(id)).toBe(true);
-      expect(current.find((model) => model.id === id)?.imageCapability).toMatchObject({
-        resolutions: ['1K', '2K', '4K'], defaultResolution: '1K',
-      });
-    }
-    for (const id of ['nano-banana-pro', 'nano-banana2', 'gemini-3-pro-image-preview', 'Nano-Banana-Next']) {
-      expect(isCccBananaModelId(id)).toBe(false);
-    }
-    expect(isCccBananaGroup(' 🍌香蕉（官k） ')).toBe(true);
-    expect(isCccBananaGroup('CCC生图稳定')).toBe(false);
-    expect(isCccBananaGroup(undefined)).toBe(false);
-    expect(getCccGroupPresetModels(models, 'CCC生图稳定').every((model) => model.id.startsWith('gpt-image-'))).toBe(true);
-    expect(getCccGroupPresetModels(models, '新分组')).toEqual([]);
-    expect(models).toEqual(original);
-  });
-
-  it('当前 Key 返回的三款香蕉保留精确 ID 和分辨率，不添加未返回候选', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ data: [
-      { id: 'Nano-Banana-pro' }, { id: 'Nano-Banana-2.1' },
-    ] })));
-    const result = await fetchProviderModelCatalog({ providerId: 'ccc-banana-current', config: {
-      name: 'CCC', catalogId: 'cccapi', cccGroup: '🍌香蕉（官k）', apiKey: 'fixture-key',
-    }, fallbackModels: [...getProviderDefinition('cccapi')!.models!] });
-    expect(result.models.map((model) => model.id).sort()).toEqual(['Nano-Banana-2.1', 'Nano-Banana-pro']);
-    for (const model of result.models) {
-      expect(model.imageCapability).toMatchObject({ resolutions: ['1K', '2K', '4K'], defaultResolution: '1K' });
-      expect(model.imageCapability?.qualities).toBeUndefined();
-      expect(model.imageCapability?.backgrounds).toBeUndefined();
-      expect(model.imageCapability?.maxImageReferences).toBeUndefined();
-    }
-  });
-
-  it('候选包含网页的三个精确 Nano Banana 写法，并保留旧型号 ID', () => {
-    const models = getProviderDefinition('cccapi')!.models!;
-    for (const id of ['Nano-Banana-pro', 'Nano-Banana-2', 'Nano-Banana-2.1', 'nano-banana-pro', 'nano-banana2']) {
-      expect(models.find((model) => model.id === id), id).toMatchObject({
-        id, category: 'image', provider: 'cccapi', inputModalities: ['text', 'image'],
-        executionProfile: { preset: 'custom', protocol: { submit: {
-          method: 'POST', path: '/v1beta/models/{{model}}:generateContent', pathMode: 'origin',
-        } } },
-      });
-    }
-    expect(new Set(models.map((model) => model.id)).size).toBe(models.length);
-  });
-
-  it.each([undefined, 'openai-image', 'openai-gpt-image'] as const)(
-    '已知 Gemini 图片型号用原生协议补齐旧预设 %s，但不修改保存值', (preset) => {
-      const profile = preset ? { preset } : undefined;
-      const original = structuredClone(profile);
-      for (const id of ['Nano-Banana-pro', 'nano-banana-2', 'NANO-BANANA-2.1', 'nano-banana2',
-        'gemini-3-pro-image-preview', 'GEMINI-3.1-FLASH-IMAGE', 'gemini-2.5-flash-image']) {
-        const effective = resolveCccGeminiImageExecutionProfile(id, profile);
-        expect(effective, id).toMatchObject({ preset: 'custom', protocol: {
-          auth: { type: 'bearer' }, submit: { method: 'POST', path: '/v1beta/models/{{model}}:generateContent', pathMode: 'origin' },
-          response: { result: { base64Path: 'candidates.*.content.parts.*.inlineData.data' } },
-        } });
-      }
-      expect(profile).toEqual(original);
-    },
-  );
-
-  it('用户 custom 与其他原生预设保持原对象，不被 CCC 合同覆盖', () => {
-    const custom: ModelExecutionProfile = { preset: 'custom', protocol: {
-      version: 2, mode: 'sync', submit: { method: 'POST', path: '/my/image-endpoint', body: { prompt: '{{prompt}}' } },
-      response: { type: 'json', result: { urlPath: 'result.url' } },
-    } };
-    for (const profile of [custom, { preset: 'google-image-native' } satisfies ModelExecutionProfile,
-      { preset: 'openai-image', protocol: custom.protocol } satisfies ModelExecutionProfile]) {
-      const original = structuredClone(profile);
-      expect(resolveCccGeminiImageExecutionProfile('Nano-Banana-2', profile)).toBe(profile);
-      expect(profile).toEqual(original);
-    }
-  });
-
-  function legacyNativeImageProfile(modelId: string): ModelExecutionProfile {
-    const profile = structuredClone(getProviderDefinition('cccapi')!.models!
-      .find((model) => model.id === modelId)!.executionProfile!);
-    const body = profile.protocol!.submit.body as Record<string, ProtocolJsonValue>;
-    body.contents = [{ role: 'user', parts: [{ text: '{{prompt}}' }] }];
-    return profile;
-  }
-
-  it.each(['gemini-3-pro-image-preview', 'gemini-2.5-flash-image', 'Nano-Banana-2.1'])(
-    '完整旧内置模板 %s 临时补齐全部参考图，已保存协议保持原样', (modelId) => {
-      const profile = legacyNativeImageProfile(modelId);
-      const saved = structuredClone(profile);
-      const effective = resolveCccGeminiImageExecutionProfile(modelId.toUpperCase(), profile);
-      expect(effective).not.toBe(profile);
-      expect(effective?.protocol?.submit.body).toMatchObject({
-        contents: [{ role: 'user', parts: '{{googleImageParts}}' }],
-      });
-      const body = effective?.protocol?.submit.body as Record<string, ProtocolJsonValue>;
-      expect(body.generationConfig).toMatchObject({ imageConfig: modelId === 'gemini-2.5-flash-image'
-        ? { aspectRatio: '{{aspectRatio}}' } : { aspectRatio: '{{aspectRatio}}', imageSize: '{{imageSize}}' } });
-      if (modelId === 'gemini-2.5-flash-image') {
-        expect(body.generationConfig).not.toHaveProperty('imageConfig.imageSize');
-      }
-      expect(profile).toEqual(saved);
-      const model: ProviderModelSelection = { id: modelId, name: modelId, category: 'image',
-        provider: 'cccapi', executionProfile: profile };
-      expect(resolveProviderImageModelForValidation(getProviderDefinition('cccapi'), model).executionProfile)
-        .toEqual(effective);
-      expect(model.executionProfile).toEqual(saved);
-    },
-  );
-
-  it.each(['path', 'headers', 'body', 'result'] as const)(
-    '旧内置模板的 %s 被用户修改后不替换协议', (field) => {
-      const profile = legacyNativeImageProfile('gemini-3-pro-image-preview');
-      const protocol = profile.protocol!;
-      if (field === 'path') protocol.submit.path = '/my-native-image';
-      if (field === 'headers') protocol.submit.headers = { 'X-Image-Mode': 'custom' };
-      if (field === 'body') (protocol.submit.body as Record<string, ProtocolJsonValue>).customOption = true;
-      if (field === 'result' && protocol.version === 2) protocol.response.result = { urlPath: 'my_image.url' };
-      const saved = structuredClone(profile);
-      expect(resolveCccGeminiImageExecutionProfile('gemini-3-pro-image-preview', profile)).toBe(profile);
-      expect(profile).toEqual(saved);
-    },
-  );
-
-  it('不替换新模板，也不为未知 ID 套用旧模板升级', () => {
-    const current = getProviderDefinition('cccapi')!.models!
-      .find((model) => model.id === 'gemini-3-pro-image-preview')!.executionProfile!;
-    expect(resolveCccGeminiImageExecutionProfile('gemini-3-pro-image-preview', current)).toBe(current);
-    const legacy = legacyNativeImageProfile('gemini-3-pro-image-preview');
-    expect(resolveCccGeminiImageExecutionProfile('gemini-4-image-preview', legacy)).toBe(legacy);
-  });
-
-  it('远端大小写不同仍补已知原生合同，原 ID 和当前 Key 的目录范围保持不变', async () => {
-    const ids = ['NANO-BANANA-PRO', 'nano-banana-2.1', 'GeMiNi-3.1-flash-image', 'gemini-4-image-preview'];
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ data: ids.map((id) => ({ id })) })));
-    const fallbackModels = [...getProviderDefinition('cccapi')!.models!];
-    const original = structuredClone(fallbackModels);
-    const result = await fetchProviderModelCatalog({ providerId: 'cccapi-banana',
-      config: { name: '香蕉官k', catalogId: 'cccapi', apiKey: 'fixture-key', cccGroup: '🍌香蕉（官k）' }, fallbackModels });
-    expect(result.source).toBe('remote');
-    expect(result.models.map((model) => model.id).sort()).toEqual([...ids].sort());
-    for (const id of ids.slice(0, 3)) {
-      expect(result.models.find((model) => model.id === id), id).toMatchObject({ id,
-        inputModalities: ['text', 'image'], executionProfile: { preset: 'custom', protocol: { submit: {
-          path: '/v1beta/models/{{model}}:generateContent',
-        } } },
-      });
-    }
-    expect(result.models.find((model) => model.id === 'gemini-4-image-preview')?.executionProfile).toBeUndefined();
-    expect(fallbackModels).toEqual(original);
-  });
-
-  it('自定义站点同名型号不会隐式获得 CCC 大小写匹配的原生合同', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ data: [{ id: 'NANO-BANANA-PRO' }] })));
-    const result = await fetchProviderModelCatalog({ providerId: 'my-relay', config: {
-      name: '自定义接口', catalogId: 'custom-openai', baseUrl: 'https://relay.example/v1', apiKey: 'fixture-key',
-    }, fallbackModels: [{ id: 'nano-banana-pro', name: '自己的别名', category: 'image', provider: 'my-relay',
-      executionProfile: { preset: 'openai-image' } }] });
-    expect(result.models).toHaveLength(1);
-    expect(result.models[0].id).toBe('NANO-BANANA-PRO');
-    expect(result.models[0].executionProfile).toBeUndefined();
-  });
-
-  it.each([undefined, 'openai-image', 'openai-gpt-image'] as const)(
-    '旧 CCC Gemini 预设 %s 仅用有效协议副本校验，不改导出或自定义站点配置', (preset) => {
-      const model: ProviderModelSelection = { id: 'Nano-Banana-2', name: '香蕉2', category: 'image', provider: 'cccapi',
-        ...(preset ? { executionProfile: { preset } } : {}) };
-      const original = structuredClone(model);
-      const effective = resolveProviderImageModelForValidation(getProviderDefinition('cccapi'), model);
-      expect(effective.executionProfile).toMatchObject({ preset: 'custom', protocol: { submit: {
-        path: '/v1beta/models/{{model}}:generateContent',
-      } } });
-      expect(() => assertModelCapabilityProtocol(effective)).not.toThrow();
-      expect(model).toEqual(original);
-      for (const catalogId of ['custom-openai', 'unknown-provider']) {
-        expect(resolveProviderImageModelForValidation(getProviderDefinition(catalogId), model)).toBe(model);
-      }
-      const parsed = parseConnectionShare(serializeConnection({ name: '旧香蕉连接', catalogId: 'cccapi', apiKey: '',
-        selectedModels: [model] }))!;
-      expect(parsed.diagnostics).toEqual([]);
-      expect(parsed.config.selectedModels![0].executionProfile).toEqual(model.executionProfile);
-    },
-  );
-
-  it('未知未来图片 ID 仍保留目录，但不凭名称编造原生能力或覆盖协议', () => {
-    const saved: ModelExecutionProfile = { preset: 'openai-image' };
-    for (const id of ['gemini-4-image-preview', 'Nano-Banana-Next', 'gpt-image-2.5']) {
-      expect(resolveCccGeminiImageExecutionProfile(id)).toBeUndefined();
-      expect(resolveCccGeminiImageExecutionProfile(id, saved)).toBe(saved);
-    }
-  });
-});
-
 describe('自定义连接原生模型目录', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -1326,247 +1117,45 @@ describe('自定义连接原生模型目录', () => {
   });
 });
 
-describe('Sora2U 远端模型能力目录', () => {
+describe('Sora2U 目录下架', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
-  it.each([undefined, 0, 3, 4])('保留远端联合名额 %s，缺省时保留内置补充', async (maximum) => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({ object: 'list', data: [{
-      id: 'seedance-2.0', reference_limits: { image: 9, video: 3, audio: 3,
-        ...(maximum === undefined ? {} : { videoAudioCombined: maximum }) },
-    }] })));
-    const result = await fetchProviderModelCatalog({ providerId: 'sora2u',
-      config: { name: 'Sora2U', apiKey: 'fixture-key', baseUrl: 'https://sora2u.com', catalogId: 'sora2u' },
-      fallbackModels: [...SORA2U_MODEL_MANIFEST] });
-    expect(result.models.find((model) => model.id === 'seedance-2.0')?.videoCapability)
-      .toMatchObject({ maxImageReferences: 9, maxVideoReferences: 3, maxAudioReferences: 3,
-        maxVideoAudioReferences: maximum ?? 3 });
+  it.each([
+    { providerId: 'sora2u', connection: {} },
+    { providerId: 'saved-connection', connection: { catalogId: 'sora2u' } },
+    { providerId: 'sora2u', connection: { baseUrl: 'https://sora2u.com' } },
+    { providerId: 'renamed-connection', connection: { catalogId: 'sora2u', baseUrl: 'https://sora2u.com' } },
+  ])('下架连接 $providerId 拒绝拉取远端目录和展示本地回退模型', async ({ providerId, connection }) => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const config = { name: 'Sora2U', apiKey: 'fixture-key', ...connection };
+
+    expect(isRetiredProviderConnection(providerId, config)).toBe(true);
+    await expect(fetchProviderModelCatalog({ providerId, config, fallbackModels: [...SORA2U_MODEL_MANIFEST] }))
+      .rejects.toThrow('内置厂商已下架');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('隐藏 Sora2U 的三个 Seedance 2.5 变体，并保留其他远端新增模型', async () => {
+  it('显式自定义连接可以沿用相同 ID 和名称，继续按自己的地址拉取', async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({
       object: 'list',
-      data: [
-        {
-          id: 'seedance-2.5',
-          object: 'model',
-          name: 'Seedance 2.5 Remote',
-          durations: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 30],
-          duration_range: { min: 5, max: 30, step: 1 },
-          default_duration: 15,
-          aspect_ratios: ['16:9', '9:16', 'adaptive'],
-          default_aspect_ratio: 'adaptive',
-          resolutions: ['720p', '1080p'],
-          default_resolution: '720p',
-          supports_text_only: false,
-          supports_image: true,
-          supports_video: true,
-          supports_audio: true,
-          reference_limits: { image: 30, video: 10, audio: 10, total: 50 },
-        },
-        {
-          id: 'future-image',
-          object: 'model',
-          name: 'Future Image',
-          supports_image: true,
-          supports_video: false,
-          supports_audio: false,
-        },
-      ],
+      data: [{ id: 'custom-image', name: 'Custom Image', supports_image: true }],
     }));
     vi.stubGlobal('fetch', fetchMock);
-
-    const result = await fetchProviderModelCatalog({
-      providerId: 'sora2u',
-      config: {
-        name: 'Sora2U',
-        apiKey: 'sk_sora_test',
-        baseUrl: 'https://sora2u.com',
-        catalogId: 'sora2u',
-      },
-      fallbackModels: [...SORA2U_MODEL_MANIFEST],
-    });
-
+    const config = { name: 'Sora2U', apiKey: 'custom-fixture-key', baseUrl: 'https://relay.example/v1', catalogId: 'custom-openai' };
+    expect(isRetiredProviderConnection('sora2u', config)).toBe(false);
+    const result = await fetchProviderModelCatalog({ providerId: 'sora2u', config });
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://sora2u.com/api/v1/models?utm_source=tenney&utm_medium=canvas&utm_content=wx',
+      'https://relay.example/v1/models',
       expect.objectContaining({
         method: 'GET',
-        headers: { Authorization: 'Bearer sk_sora_test' },
+        headers: { Authorization: 'Bearer custom-fixture-key' },
       }),
     );
-    expect(result.models.find((model) => model.id === 'seedance-2.5')).toBeUndefined();
-    expect(result.models.some((model) => model.id.startsWith('seedance-2.5'))).toBe(false);
-    expect(result.models.find((model) => model.id === 'future-image')).toMatchObject({
-      category: 'image',
-      provider: 'sora2u',
-      inputModalities: ['text', 'image'],
-    });
-  });
-});
-
-describe('厂商图片有效合同校验与连接导入', () => {
-  function legacyCccModel(): ProviderModelSelection {
-    return {
-      id: 'gpt-image-2.5-sunburst', name: 'Sunburst', category: 'image', provider: 'saved-ccc',
-      imageCapability: { qualities: ['auto', 'low', 'medium', 'high', 'xhigh', 'max'], defaultQuality: 'auto',
-        backgrounds: ['auto', 'opaque', 'transparent'] },
-      imageReferenceRequestMode: 'edits-multipart',
-      executionProfile: { preset: 'custom', protocol: { version: 2, mode: 'sync',
-        submit: { method: 'POST', path: '/old/images', body: { prompt: '{{prompt}}', quality: 'high' } },
-        response: { type: 'json', result: { urlPath: 'url' } },
-      } },
-    };
-  }
-
-  function legacyToapisModel(): ProviderModelSelection {
-    const model = structuredClone(TOAPIS_MODEL_MANIFEST.find((item) => item.id === 'gpt-image-2.5-sunburst-vip')!);
-    (model.executionProfile!.protocol!.submit.body as Record<string, ProtocolJsonValue>).quality = 'high';
-    delete (model.executionProfile!.protocol!.submit.body as Record<string, ProtocolJsonValue>).background;
-    return model;
-  }
-
-  function legacyRelayonModel(modelId = 'Image-2.5-Flare'): ProviderModelSelection {
-    const model = structuredClone(RELAYON_MODEL_MANIFEST.find((item) => item.id === modelId)!);
-    const body = model.executionProfile!.protocol!.submit.body as Record<string, ProtocolJsonValue>;
-    delete body.quality;
-    delete body.background;
-    return model;
-  }
-
-  it.each(['Image-2.5-Flare', 'Image-2.5-Sunburst'])('旧 %s 协议合并新能力后按临时有效副本校验，不改保存原文', (modelId) => {
-    const model = legacyRelayonModel(modelId);
-    const original = structuredClone(model);
-    expect(() => assertModelCapabilityProtocol(model)).toThrow('质量');
-    const effective = resolveProviderImageModelForValidation(getProviderDefinition('relayonapi'), model);
-    expect(() => assertModelCapabilityProtocol(effective)).not.toThrow();
-    expect(effective.executionProfile!.protocol!.submit.body).toMatchObject({ quality: '{{imageQuality}}', background: '{{imageBackground}}' });
-    expect(effective.executionProfile!.protocol!.submit.body).not.toHaveProperty('output_format');
-    expect(model).toEqual(original);
-  });
-
-  it.each([false, true])('RelayOnAPI 旧缓存导入、保存校验与分享保留原始协议和能力（已有新候选 %s）', (hasOptions) => {
-    const model = legacyRelayonModel();
-    if (!hasOptions) {
-      delete model.imageCapability!.qualities;
-      delete model.imageCapability!.defaultQuality;
-      delete model.imageCapability!.backgrounds;
-      delete model.imageCapability!.defaultBackground;
-    }
-    const config: ApiProviderConfig = { name: '旧万象连接', apiKey: '', catalogId: 'relayonapi',
-      selectedModels: [model], catalogModels: [model] };
-    const original = structuredClone(config);
-    expect(() => assertModelCapabilityProtocol(resolveProviderImageModelForValidation(getProviderDefinition('relayonapi'), model)))
-      .not.toThrow();
-    const serialized = serializeConnection(config);
-    const exported = JSON.parse(serialized).connection;
-    expect(exported.selectedModels[0].executionProfile).toEqual(model.executionProfile);
-    expect(exported.selectedModels[0].imageCapability).toEqual(model.imageCapability);
-    const parsed = parseConnectionShare(serialized)!;
-    expect(parsed.diagnostics).toEqual([]);
-    for (const imported of [parsed.config.selectedModels![0], parsed.config.catalogModels![0]]) {
-      expect(imported.executionProfile).toEqual(model.executionProfile);
-      expect(imported.imageCapability).toEqual(model.imageCapability);
-    }
-    expect(config).toEqual(original);
-  });
-
-  it.each(['custom-openai', 'relayonapi'])('%s 中改过的同名协议仍按自身映射严格校验', (catalogId) => {
-    const model = legacyRelayonModel();
-    model.executionProfile!.protocol!.submit.path = '/custom/images';
-    const effective = resolveProviderImageModelForValidation(getProviderDefinition(catalogId), model);
-    expect(effective.executionProfile).toBe(model.executionProfile);
-    expect(effective.imageCapability).toBe(model.imageCapability);
-    expect(() => assertModelCapabilityProtocol(effective)).toThrow('质量');
-    const parsed = parseConnectionShare(serializeConnection({ name: '自己配置的接口', apiKey: '', catalogId, selectedModels: [model] }))!;
-    expect(parsed.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ modelId: model.id })]));
-    expect(parsed.config.selectedModels).toEqual([]);
-  });
-
-  it.each(['https://attacker.invalid/images', 'javascript:alert(1)'])('RelayOnAPI 旧协议的不安全路径 %s 不因兼容升级放行', (path) => {
-    const model = legacyRelayonModel();
-    model.executionProfile!.protocol!.submit.path = path;
-    expect(() => resolveProviderImageModelForValidation(getProviderDefinition('relayonapi'), model)).toThrow();
-    const parsed = parseConnectionShare(serializeConnection({ name: '旧万象连接', apiKey: '', catalogId: 'relayonapi', selectedModels: [model] }))!;
-    expect(parsed.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({
-      path: 'connection.selectedModels.0.executionProfile.protocol.submit.path',
-    })]));
-    expect(parsed.config.selectedModels).toEqual([]);
-  });
-
-  it('CCC 只用标准合同副本校验，原能力、旧协议和待保存模型保持原样', () => {
-    const model = legacyCccModel();
-    const original = JSON.stringify(model);
-    const effective = resolveProviderImageModelForValidation(getProviderDefinition('cccapi'), model);
-    expect(() => assertModelCapabilityProtocol(effective)).not.toThrow();
-    expect(effective.executionProfile).toBeUndefined();
-    expect(effective.imageCapability).toBe(model.imageCapability);
-    expect(JSON.stringify(model)).toBe(original);
-    expect(() => resolveProviderImageModelForValidation(getProviderDefinition('cccapi'), {
-      ...model, imageCapability: { qualities: ['high'], defaultQuality: 'max' },
-    })).toThrow('defaultQuality');
-    expect(() => resolveProviderImageModelForValidation(getProviderDefinition('cccapi'), {
-      ...model, imageCapability: { backgrounds: ['opaque'], defaultBackground: 'transparent' },
-    })).toThrow('defaultBackground');
-  });
-
-  it('已知 ToAPIs 完整旧合同使用有效副本校验，用户原始 fixed high 仍可完整分享', () => {
-    const model = legacyToapisModel();
-    const original = JSON.stringify(model);
-    const effective = resolveProviderImageModelForValidation(getProviderDefinition('toapis'), model);
-    expect(() => assertModelCapabilityProtocol(effective)).not.toThrow();
-    expect(effective.executionProfile!.protocol!.submit.body).toMatchObject({ quality: '{{imageQuality}}' });
-    expect(JSON.stringify(model)).toBe(original);
-  });
-
-  it.each(['custom-openai', 'unknown-provider'])('相同型号在 %s 连接中不能冒充 CCC 标准合同', (catalogId) => {
-    const model = { ...legacyCccModel(), provider: 'cccapi' };
-    const effective = resolveProviderImageModelForValidation(getProviderDefinition(catalogId), model);
-    expect(effective).toBe(model);
-    expect(() => assertModelCapabilityProtocol(effective)).toThrow('质量');
-    const parsed = parseConnectionShare(serializeConnection({ name: '同名自定义连接', apiKey: '', catalogId, selectedModels: [model] }))!;
-    expect(parsed.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ modelId: model.id })]));
-    expect(parsed.config.selectedModels).toEqual([]);
-  });
-
-  it.each(['cccapi', 'toapis'])('%s 导入按真实目录上下文校验，保留原始 selected/catalog 模型协议', (catalogId) => {
-    const model = catalogId === 'cccapi' ? legacyCccModel() : legacyToapisModel();
-    const parsed = parseConnectionShare(serializeConnection({ name: '旧连接', apiKey: '', catalogId,
-      selectedModels: [model], catalogModels: [model],
-    }))!;
-    expect(parsed.diagnostics).toEqual([]);
-    for (const imported of [parsed.config.selectedModels![0], parsed.config.catalogModels![0]]) {
-      expect(imported.executionProfile).toEqual(model.executionProfile);
-      expect(imported.imageCapability).toEqual(model.imageCapability);
-      expect(imported.provider).toBe('');
-    }
-  });
-
-  it.each(['https://attacker.invalid/images', 'javascript:alert(1)'])('CCC 原协议中的不安全路径 %s 仍被严格拒绝', (path) => {
-    const model = legacyCccModel();
-    model.executionProfile!.protocol!.submit.path = path;
-    expect(() => resolveProviderImageModelForValidation(getProviderDefinition('cccapi'), model)).toThrow();
-    const parsed = parseConnectionShare(serializeConnection({ name: 'CCC', apiKey: '', catalogId: 'cccapi', selectedModels: [model] }))!;
-    expect(parsed.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({
-      path: 'connection.selectedModels.0.executionProfile.protocol.submit.path',
-    })]));
-    expect(parsed.config.selectedModels).toEqual([]);
-  });
-
-  it('旧 CCC 原协议的非法变量、鉴权覆盖和未知预设不能被有效合同掩盖', () => {
-    for (const body of [{ prompt: '{{process.env}}' }, { prompt: '{{prompt}}' }]) {
-      const model = legacyCccModel();
-      model.executionProfile!.protocol!.submit.body = body;
-      if (body.prompt === '{{prompt}}') model.executionProfile!.protocol!.submit.headers = { Authorization: 'unsafe-fixture' };
-      expect(() => resolveProviderImageModelForValidation(getProviderDefinition('cccapi'), model)).toThrow();
-    }
-    const payload = JSON.parse(serializeConnection({ name: 'CCC', apiKey: '', catalogId: 'cccapi', selectedModels: [legacyCccModel()] }));
-    payload.connection.selectedModels[0].executionProfile = { preset: 'unknown-preset' };
-    const parsed = parseConnectionShare(JSON.stringify(payload))!;
-    expect(parsed.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({
-      path: 'connection.selectedModels.0.executionProfile.preset',
-    })]));
-    expect(parsed.config.selectedModels).toEqual([]);
+    expect(result.source).toBe('remote');
+    expect(result.models).toEqual([expect.objectContaining({ id: 'custom-image', provider: 'sora2u' })]);
   });
 });

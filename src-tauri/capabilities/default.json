@@ -37,7 +37,9 @@
     "process:allow-restart",
     "fs:allow-watch",
     "fs:allow-unwatch",
-    "fs:default",
+    "fs:allow-mkdir",
+    "fs:allow-read-dir",
+    "fs:deny-default",
     "shell:default",
     {
       "identifier": "shell:allow-open",
@@ -57,6 +59,14 @@
       "identifier": "fs:scope",
       "allow": [
         { "path": "$APPDATA/**" }
+      ],
+      "deny": [
+        { "path": "$DATA/AI Canvas WSAGENT" },
+        { "path": "$DATA/AI Canvas WSAGENT/**" },
+        { "path": "$APPDATA/agent-private/wsagent-shared" },
+        { "path": "$APPDATA/agent-private/wsagent-shared/**" },
+        { "path": "$APPLOCALDATA/agent-private/wsagent-shared" },
+        { "path": "$APPLOCALDATA/agent-private/wsagent-shared/**" }
       ]
     },
     {

@@ -1,9 +1,9 @@
 /** 真实 React 生命周期回归：清理失败保留所有暂存句柄，业务提交成功不被清理错误覆盖。 */
-import { act, createContext, type ReactNode } from 'react';
-import Reconciler from 'react-reconciler';
-import { ConcurrentRoot, DefaultEventPriority, DiscreteEventPriority } from 'react-reconciler/constants';
+import { act, type ReactNode } from 'react';
+import { createHostRenderer, node, nodes, text, type HostNode } from './reactHostRenderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { PreparedProjectImport } from '../../src/services/projectImportService';
+import type { PreparedProjectImport, ProjectImportOptions } from '../../src/services/projectTransfer/projectImportService';
+import { NativeProjectImportPausedError, type NativeProjectImportProgress } from '../../src/services/projectTransfer/nativeProjectImportTransfer';
 
 const driver = vi.hoisted(() => ({
   prepare: vi.fn<() => Promise<PreparedProjectImport | null>>(), compare: vi.fn(), apply: vi.fn(),
@@ -11,59 +11,26 @@ const driver = vi.hoisted(() => ({
   onClose: vi.fn(), onImported: vi.fn(),
 }));
 vi.mock('../../src/store/useAppStore', () => {
-  const state = { projects: [], prepareProjectImport: driver.prepare, previewProjectImport: driver.compare,
+  const state = { projects: [{ id: 'native', name: '新结构作品', nativeView: {} }, { id: 'legacy', name: '旧结构作品' }],
+    prepareProjectImport: driver.prepare, previewProjectImport: driver.compare,
     importProject: driver.apply, showToast: driver.toast };
   return { useAppStore: Object.assign(<T,>(selector: (value: typeof state) => T) => selector(state), { getState: () => state }) };
 });
-vi.mock('../../src/services/projectImportService', () => ({ closePreparedProjectImport: driver.cleanup, projectImportMediaPreview: () => null }));
-vi.mock('../../src/services/projectMergeService', () => ({ resolveProjectMerge: vi.fn() }));
+vi.mock('../../src/services/projectTransfer/projectImportService', () => ({ closePreparedProjectImport: driver.cleanup, projectImportMediaPreview: () => null }));
+vi.mock('../../src/services/projectTransfer/projectMergeService', () => ({ resolveProjectMerge: vi.fn() }));
+vi.mock('../../src/services/projectTransfer/projectMergeV2Service', () => ({ resolveProjectMergeV2: () => ({ entities: [], media: [] }) }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock('../../src/i18n', () => ({ useT: () => (key: string) => key }));
 vi.mock('../../src/components/shared/ModalOverlay', () => ({ default: ({ children }: { children: ReactNode }) => <section>{children}</section> }));
-vi.mock('../../src/components/shared/Select', () => ({ default: ({ children }: { children: ReactNode }) => <select>{children}</select> }));
+vi.mock('../../src/components/shared/Select', () => ({ default: ({ children, onChange }: { children: ReactNode; onChange: (value: string) => void }) =>
+  <select onChange={(event) => onChange(event.target.value)}>{children}</select> }));
 
 import ProjectImportDialog from '../../src/components/projectImport/ProjectImportDialog';
 
-type Props = Record<string, unknown>;
-interface HostNode { type: string; props: Props; children: HostNode[]; text?: string }
-type HostConfig = Reconciler.HostConfig<string, Props, HostNode, HostNode, HostNode, never, never, never,
-  HostNode, object, never, ReturnType<typeof setTimeout>, -1, null>;
-const context = {};
-let priority = DefaultEventPriority;
-const node = (type: string, props: Props = {}): HostNode => ({ type, props, children: [] });
-function place(parent: HostNode, child: HostNode, before?: HostNode) {
-  const old = parent.children.indexOf(child);
-  if (old >= 0) parent.children.splice(old, 1);
-  parent.children.splice(before ? parent.children.indexOf(before) : parent.children.length, 0, child);
-}
-const remove = (parent: HostNode, child: HostNode) => { parent.children.splice(parent.children.indexOf(child), 1); };
-// 使用现有 reconciler 的真实 Fiber/hooks；宿主只保存节点和事件，不模拟组件状态或浏览器布局。
-const renderer = Reconciler({
-  supportsMutation: true, supportsPersistence: false, supportsHydration: false, isPrimaryRenderer: true,
-  getRootHostContext: () => context, getChildHostContext: () => context, getPublicInstance: (value: HostNode) => value,
-  createInstance: node, createTextInstance: (text: string) => ({ ...node('#text'), text }),
-  appendInitialChild: place, appendChild: place, appendChildToContainer: place,
-  insertBefore: place, insertInContainerBefore: place, removeChild: remove, removeChildFromContainer: remove,
-  finalizeInitialChildren: () => false, shouldSetTextContent: () => false, prepareForCommit: () => null,
-  resetAfterCommit() {}, preparePortalMount() {}, detachDeletedInstance() {},
-  commitUpdate: (value: HostNode, _type: string, _old: Props, props: Props) => { value.props = props; },
-  commitTextUpdate: (value: HostNode, _old: string, text: string) => { value.text = text; },
-  clearContainer: (value: HostNode) => { value.children = []; },
-  scheduleTimeout: setTimeout, cancelTimeout: clearTimeout, noTimeout: -1, supportsMicrotasks: true, scheduleMicrotask: queueMicrotask,
-  setCurrentUpdatePriority: (value: typeof priority) => { priority = value; }, getCurrentUpdatePriority: () => priority,
-  resolveUpdatePriority: () => DiscreteEventPriority, NotPendingTransition: null,
-  // createContext 的运行时包含 reconciler 使用的私有字段，React 公共 Context 声明不暴露它们。
-  HostTransitionContext: createContext(null) as unknown as HostConfig['HostTransitionContext'],
-  getInstanceFromNode: () => null, getInstanceFromScope: () => null, beforeActiveInstanceBlur() {}, afterActiveInstanceBlur() {},
-  prepareScopeUpdate() {}, resetFormInstance() {}, requestPostPaintCallback() {}, shouldAttemptEagerTransition: () => false,
-  trackSchedulerEvent() {}, resolveEventType: () => null, resolveEventTimeStamp: () => 0,
-  maySuspendCommit: () => false, preloadInstance: () => true, startSuspendingCommit() {}, suspendInstance() {}, waitForCommitToBeReady: () => null,
-} satisfies HostConfig);
+const renderer = createHostRenderer();
 let container: HostNode;
-let root: ReturnType<typeof renderer.createContainer> | undefined;
-const text = (value: HostNode): string => value.text ?? value.children.map(text).join('');
-const nodes = (value: HostNode): HostNode[] => [value, ...value.children.flatMap(nodes)];
+let root: ReturnType<typeof renderer.createRoot> | undefined;
 function session(id: string): PreparedProjectImport {
   return { id, stagingProjectId: `stage-${id}`, stagingFolder: id, archivePath: `${id}.aicanvas`, directory: id,
     manifest: { formatVersion: 2, exportedAt: 0, projectId: id, projectName: id },
@@ -72,8 +39,7 @@ function session(id: string): PreparedProjectImport {
 }
 async function mount() {
   container = node('root');
-  const report = (error: Error) => { throw error; };
-  root = renderer.createContainer(container, ConcurrentRoot, null, false, null, '', report, report, report, () => {});
+  root = renderer.createRoot(container);
   await act(async () => { renderer.updateContainer(<ProjectImportDialog onClose={driver.onClose} onImported={driver.onImported} />, root!, null); });
 }
 async function click(label: string) {
@@ -144,4 +110,53 @@ it('v4 零集项目包支持选择更新或新建，分集数量不会显示负�
   expect(radios[1].props.disabled).not.toBe(true);
   await click('导入为新项目');
   expect(driver.apply).toHaveBeenCalledWith(prepared, null, {}, expect.anything());
+});
+
+it.each(['native', 'legacy'])('切换到 %s 目标后，仅提交该更新模式支持的追加选项', async (target) => {
+  const prepared = session('含历史的旧包');
+  const plan = { changes: [], alreadyApplied: false };
+  const preview = { targetId: target, plan, baseStatus: 'found', ...(target === 'native' ? {
+    nativeUpdate: { plan, pendingOutputs: [{ id: 'text-output' }], editorChoiceRequired: false },
+  } : {}) };
+  driver.prepare.mockResolvedValueOnce(prepared); driver.compare.mockResolvedValueOnce(preview); driver.apply.mockResolvedValueOnce(target);
+  await mount(); await click('选择项目包');
+  const toggle = async (label: string) => {
+    const element = nodes(container).find((value) => value.type === 'label' && text(value) === label)!;
+    const input = nodes(element).find((value) => value.type === 'input')!;
+    await act(async () => { (input.props.onChange as (event: unknown) => void)({ target: { checked: true } }); });
+  };
+  await toggle('聊天记录'); await toggle('项目记忆'); await toggle('更新已有项目');
+  const select = nodes(container).find((value) => value.type === 'select')!;
+  await act(async () => { (select.props.onChange as (event: unknown) => void)({ target: { value: target } }); });
+  expect(text(container).includes('可选追加')).toBe(target === 'legacy');
+  await click('对比改动');
+  if (target === 'native') expect(text(container)).toContain('输出历史 +1');
+  await click('应用更新');
+  expect(driver.apply).toHaveBeenCalledWith(prepared, preview, {}, expect.objectContaining({
+    appendChat: target === 'legacy', appendMemories: target === 'legacy',
+  }));
+});
+
+it('传输阶段显示进度，取消后普通提示可继续原操作，暂存仍可用于重试', async () => {
+  const prepared = session('可续接项目包');
+  driver.prepare.mockResolvedValueOnce(prepared);
+  let report!: (progress: NativeProjectImportProgress) => void;
+  driver.apply.mockImplementationOnce((_, __, ___, options: ProjectImportOptions) => new Promise((_, reject) => {
+    report = options.onNativeProgress!;
+    options.signal!.addEventListener('abort', () => reject(new NativeProjectImportPausedError('original-import', options.signal!.reason)), { once: true });
+  }));
+  await mount(); await click('选择项目包'); await click('导入为新项目');
+  await act(async () => { report({ phase: 'backup' }); });
+  expect(text(container)).toContain('正在准备更新前备份…');
+  expect(nodes(container).some((value) => value.type === 'button' && text(value) === '取消导入')).toBe(false);
+  await act(async () => { report({ phase: 'copy', percent: 42 }); });
+  expect(text(container)).toContain('正在传输素材… 42%');
+  await click('取消导入');
+  expect(nodes(container).filter((value) => value.props.role === 'alert')).toHaveLength(0);
+  expect(text(container)).toContain('可继续原操作');
+  expect(driver.cleanup).not.toHaveBeenCalled();
+  driver.apply.mockResolvedValueOnce('resumed-project');
+  await click('导入为新项目');
+  expect(driver.apply).toHaveBeenLastCalledWith(prepared, null, {}, expect.anything());
+  expect(driver.onImported).toHaveBeenCalledOnce();
 });

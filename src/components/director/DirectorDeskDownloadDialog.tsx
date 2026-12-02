@@ -5,7 +5,7 @@ import { Icon } from '@iconify/react';
 import { createPortal } from 'react-dom';
 import ModalOverlay from '../shared/ModalOverlay';
 import DownloadProgress from '../shared/DownloadProgress';
-import type { DirectorDeskInstallProgress } from '../../services/directorDeskRuntimeService';
+import type { DirectorDeskInstallProgress } from '../../services/director/directorDeskRuntimeService';
 import { useT } from '../../i18n';
 
 export type DirectorDeskDialogPhase = 'prompt' | 'downloading' | 'error';

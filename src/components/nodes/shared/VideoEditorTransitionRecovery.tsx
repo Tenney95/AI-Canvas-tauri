@@ -4,7 +4,7 @@ import { derivedNodePlacement, generateId } from '../../../store/store.utils';
 import { cancelCanvasDerivation, completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation } from '../../../services/canvasDerivationGuard';
 import { completeMediaNodeTask, getMediaTaskSnapshot, subscribeMediaTasks, type MediaTaskSnapshot } from '../../../services/pollManager';
 import type { NativeEditorMediaTask } from '../../../services/indexedDb/nativeEditorMediaTaskRepository';
-import { describeNativeEditorRecovery } from '../../../services/nativeMediaRecoverySummary';
+import { describeNativeEditorRecovery } from '../../../services/ai/nativeMedia/nativeMediaRecoverySummary';
 import { useT } from '../../../i18n';
 
 /** 仅选中的原锚点显示恢复入口；每次取回都由用户重新领取派生写入租约。 */

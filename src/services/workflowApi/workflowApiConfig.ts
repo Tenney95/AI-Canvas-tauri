@@ -3,7 +3,7 @@
  */
 import { useAppStore } from '../../store/useAppStore';
 import type { WorkflowApiDraft, WorkflowApiInputValues, WorkflowApiManifest } from '../../types/workflowApi';
-import { AUTODL_H3_WORKFLOW, createAutodlH3WorkflowManifest, resolveWorkflowApiInputValues } from './autodlWorkflowManifest';
+import { resolveWorkflowApiInputValues } from './autodlWorkflowManifest';
 import { resolveDeclaredWorkflowInputs, validateDeclarativeWorkflowManifest } from './workflowApiDefinition';
 import { isRandomWorkflowSeed, isWorkflowSeedParameter } from '../workflowSeed';
 
@@ -22,20 +22,6 @@ export async function saveWorkflowApiDrafts(connectionId: string, drafts: Workfl
     const category = `ai-${manifest.outputKind}` as 'ai-image' | 'ai-video' | 'ai-audio';
     if (existing) await store.updateWorkflow(existing.id, { name: draft.name.trim(), category, workflowApi: manifest });
     else await store.addWorkflow({ id: draft.id, name: draft.name.trim(), category, fileName: '', fileContent: '', adapterType: 'workflow-api', workflowApi: manifest, createdAt: Date.now() });
-  }
-}
-
-/** 连接中编辑模板，工作流定义仍只保存到已有工作流 Store。 */
-export async function saveAutodlWorkflowTemplate(connectionId: string, defaults: WorkflowApiInputValues = {}): Promise<void> {
-  const manifest = { ...createAutodlH3WorkflowManifest(connectionId), defaults: resolveWorkflowApiInputValues(defaults) };
-  const store = useAppStore.getState();
-  const existing = store.workflows.find((workflow) => workflow.adapterType === 'workflow-api'
-    && workflow.workflowApi?.connectionId === connectionId && workflow.workflowApi.workflowId === manifest.workflowId);
-  if (existing) {
-    await store.updateWorkflow(existing.id, { workflowApi: manifest });
-  } else {
-    await store.addWorkflow({ id: crypto.randomUUID(), name: AUTODL_H3_WORKFLOW.name, category: 'ai-video',
-      fileName: '', fileContent: '', adapterType: 'workflow-api', workflowApi: manifest, createdAt: Date.now() });
   }
 }
 

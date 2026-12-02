@@ -40,7 +40,7 @@ vi.mock('../../src/i18n', async (original) => {
 });
 vi.mock('../../src/services/seriesSourceService', () => ({ indexSeriesChapters: () => [] }));
 
-import OriginalWritingEditor from '../../src/components/OriginalWritingEditor';
+import OriginalWritingEditor from '../../src/components/workbench/OriginalWritingEditor';
 
 type Element = ReactElement<Record<string, unknown> & { children?: unknown }>;
 type EditAction = Extract<OriginalWritingAction, { type: 'original_edit' }>;

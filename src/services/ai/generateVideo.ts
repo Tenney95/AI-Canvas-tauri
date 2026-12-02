@@ -4,16 +4,13 @@
 import { isLocalMediaUrl, isRemoteMediaUrl } from '../../utils/mediaUrl';
 import { resolveComfyRefmodMentionInputs } from '../../utils/comfyRefmodMention';
 import { videoInputData, videoInputFingerprint } from '../videoBatchPlanning';
-import { assertNativeVideoSubmissionInput, captureNativeVideoSubmissionBaseline, isNativeVideoSubmissionGuard, registerNativeVideoSubmissionGuard, type NativeMediaSubmissionPreparation } from '../nativeVideoSubmission';
-import { verifyNativeVideoImageReference, type NativeVideoImageReference } from '../nativeVideoImageReference';
-import { nativeBuiltinVideoProtocolDigest } from '../nativeBuiltinVideoProtocol';
-import { continueNativeMediaTask, createNativeMediaPendingError } from '../nativeMediaTaskContinuation';
-import { sha256BytesHex } from '../mediaDataUrl';
-import { projectModelSourceToken } from '../projectModelComparisonMaterial';
-import { isSafeNativeProtocolTaskId } from '../nativeProtocolContext';
+import { assertNativeBuiltinVideoPrepared, assertNativeVideoSubmissionInput, isNativeVideoSubmissionGuard, prepareNativeBuiltinVideoTask, registerNativeVideoSubmissionGuard, retainNativeVideoSubmissionFailure, type NativeMediaSubmissionPreparation } from './nativeMedia/nativeVideoSubmission';
+import type { NativeVideoImageReference } from './nativeMedia/nativeVideoImageReference';
+import { continueNativeMediaTask, createNativeMediaPendingError } from './nativeMedia/nativeMediaTaskContinuation';
+import { isSafeNativeProtocolTaskId } from './nativeMedia/nativeProtocolContext';
 import { useAppStore } from '../../store/useAppStore';
 import { captureLegacyCanvasContext, isProjectExpectedContextCurrent } from '../projectExecutionContext';
-import { assertNativeMediaPrepared, prepareNativeMediaTask, recordNativeMediaSubmission, type NativeMediaTaskRecord } from '../indexedDb/nativeMediaTaskRepository';
+import { recordNativeMediaSubmission, type NativeMediaTaskRecord } from '../indexedDb/nativeMediaTaskRepository';
 import { isRunningHubWorkflow } from '../workflowExecutionService';
 import { executeRunningHubWorkflow } from './providers/runninghubWorkflow';
 import { splitRunningHubPrompt, resolveRunningHubInputRouting } from './providers/runninghubWorkflowInputs';
@@ -24,10 +21,11 @@ import { DEFAULT_BASE_URLS } from '../../constants/api';
 import { resolveNodeReferencesAsync } from '../nodeReferenceService';
 import { expandShotlistRowMentions } from '../shotlistPromptService';
 import { generateDreaminaVideo } from '../dreaminaService';
-import { executeComfyUIVideoGenerate } from '../comfyWorkflowService';
+import { executeComfyUIVideoGenerate } from '../comfyWorkflow/comfyWorkflowService';
 import type { BaseNodeData } from '../../types';
 import type {
   AIVideoGenParams,
+  NormalizedModelExecutionProtocol,
   MediaReference,
   MediaReferenceRole,
   VideoReferenceItem,
@@ -52,6 +50,8 @@ import { getApimartSeedanceCapability, type ApimartSeedanceCapability } from './
 import { pollVolcengineVideoTask } from './providers/volcengineVideoQuery';
 import { redactVolcengineError } from './providers/volcengineError';
 import { runConfiguredModelProtocol } from './modelProtocolRuntime';
+import { hasProtocolMediaFileFields, prepareProtocolMediaFileRequest } from './modelProtocolMediaFiles';
+import { PREPARED_MULTIPART_FILES } from './modelProtocolTemplate';
 import {
   normalizeFrames8n1,
   resolveModelExecutionProfile,
@@ -69,7 +69,8 @@ import { IMAGE_GENERATION_DATA_URL_BUDGET, resolveImageDataUrlArray, resolveImag
 import { mapSequentially, resolveImageUrlsSequentially } from './referenceMediaPreparation';
 import { resolveMediaReferenceUrl } from '../uploadService';
 import { getRelayonVideoFileKinds, relayonVideoVariables, usesRelayonModelProtocol } from './providers/relayonModelManifest';
-import { usesSora2uModelProtocol } from './providers/sora2uModelManifest';
+import { prepareRelayonVideoUpload } from './providers/relayonVideoUpload';
+import { isRelayonOfficialBaseUrl } from './relayonProviderGroups';
 import {
   createMediaDataUrlBudget,
   getAssetUrlFromPath,
@@ -83,6 +84,8 @@ import {
 } from './volcengineVideoModels';
 import { getDreaminaVideoCapability } from './dreaminaModels';
 import { assertVideoInputConstraints } from './videoInputValidation';
+import { resolveKlingModelContract } from './providerCatalogService';
+import { klingKeyframeVariables, orderKlingFrames, resolveKlingInlineReferences } from './providers/klingImageResponse';
 import {
   resolveCanonicalVideoRequest,
   toResolvedVideoCompatibilityValues,
@@ -96,6 +99,9 @@ import { assertToapisVideoInput, toapisVideoVariables } from './providers/toapis
 import { assertLibapiVideoInput, libapiVideoVariables, usesLibapiModelProtocol } from './providers/libapiModelManifest';
 import { aigcsiVideoVariables, usesAigcsiModelProtocol } from './providers/aigcsiModelManifest';
 import { resolveConfiguredVideoCapability } from './videoModelCapabilityResolver';
+import { assertSandOrigin, assertSandReferenceLayout, mergeSandReferences, sandProfile, sandVariables, sandSite } from './providers/sandVideoContract';
+import { assertSandReferenceSources, prepareBeatApiReferences, prepareSandAssets } from './providers/sandAssetUpload';
+import { assertMagiGatewayOrigin, compileMagiGatewayRequest, magiVideoGateway } from './providers/magiVideoGateways';
 import { minimaxVideoVariables, resolveMinimaxBaseUrl, resolveMinimaxExecutionProfile, usesMinimaxModelProtocol } from './providers/minimaxModelManifest';
 
 export { compileVideoReferencePrompt } from './referencePrompt';
@@ -229,6 +235,52 @@ async function resolveGeneralProtocolMediaUrls(
   }, signal);
 }
 
+async function prepareCustomVideoFiles(
+  protocol: NormalizedModelExecutionProtocol,
+  preflight: CanonicalVideoRequest,
+  connectionId: string,
+  dataUrlBudget: MediaDataUrlBudget,
+  signal?: AbortSignal,
+) {
+  const inputs = buildCanonicalVideoProtocolVariables(preflight);
+  // 普通协议把本地图片上传为 URL，本地音视频内联。先按同样的顺序分配别名，避免跳过文件后索引前移。
+  const ordered = [...preflight.references.images, ...preflight.references.videos, ...preflight.references.audios];
+  const urlSources = ordered.filter((ref) => ref.kind === 'image' || isRemoteMediaUrl(getMediaReferenceUrl(ref)));
+  const inlineSources = ordered.filter((ref) => ref.kind !== 'image' && !isRemoteMediaUrl(getMediaReferenceUrl(ref)));
+  const prepared = await prepareProtocolMediaFileRequest(protocol, {
+    ...inputs, referenceUrls: urlSources.map((ref) => ref.url), inlineReferences: inlineSources.map((ref) => ref.url),
+  }, { signal, budget: dataUrlBudget });
+  const ordinaryUrls = new Map<string, string>();
+  const references = await mapSequentially(preflight.references.all, async (ref) => {
+    let url = ref.url;
+    if (!prepared.fileOnlySources.has(url)) {
+      const source = getMediaReferenceUrl(ref);
+      const inline = ref.kind !== 'image' && !isRemoteMediaUrl(source) ? prepared.filesBySource.get(ref.url) : undefined;
+      url = ordinaryUrls.get(ref.url) ?? inline ?? await resolveMediaReferenceUrl(source, {
+        kind: ref.kind, provider: connectionId, mode: ref.kind === 'image' ? 'publicUrl' : 'dataUrl',
+        signal, dataUrlBudget,
+      });
+      ordinaryUrls.set(ref.url, url);
+    }
+    return { ...ref, url, sourceUrl: url };
+  }, signal);
+  const values = (refs: MediaReference[]) => refs.length ? refs.map((ref) => ordinaryUrls.get(ref.url) ?? ref.url) : undefined;
+  const variables: ModelProtocolVariables = {
+    referenceUrls: values(urlSources), inlineReferences: values(inlineSources),
+    [PREPARED_MULTIPART_FILES]: prepared.variables[PREPARED_MULTIPART_FILES],
+  };
+  const validationUrls = (refs: MediaReference[]) => refs.map((ref) =>
+    prepared.filesBySource.get(ref.url) ?? ordinaryUrls.get(ref.url) ?? ref.url);
+  return {
+    references, variables,
+    validation: {
+      imageUrls: validationUrls(preflight.references.images),
+      videoUrls: validationUrls(preflight.references.videos),
+      audioUrls: validationUrls(preflight.references.audios),
+    },
+  };
+}
+
 function replaceReferenceUrls(
   references: readonly MediaReference[],
   urls: { image: readonly string[]; video: readonly string[]; audio: readonly string[] },
@@ -247,7 +299,7 @@ async function resolveVideoReferenceInput(
   nodeId: string | undefined,
   /** 调用方直接给定的参考媒体；排在最前，保证首/尾帧角色按调用方的顺序分配 */
   explicitReferences: readonly MediaReference[] = [],
-  options: { promptFirst?: boolean; preserveDeclaredRoles?: boolean; sortKeyframes?: boolean; target?: 'remote' | 'local'; apimartModel?: string; legacyPrompt?: string; provider?: string; suppressWarning?: boolean; preferLocalMedia?: boolean } = {},
+  options: { promptFirst?: boolean; preserveDeclaredRoles?: boolean; sortKeyframes?: boolean; klingFrameMode?: 'single' | 'keyframes'; target?: 'remote' | 'local'; apimartModel?: string; legacyPrompt?: string; provider?: string; suppressWarning?: boolean; preferLocalMedia?: boolean; roleAwareReferences?: boolean } = {},
 ): Promise<VideoGenerationReferenceInput> {
   const cameraSettings = useAppStore.getState().nodes.find((node) => node.id === nodeId)?.data.cameraSettings;
   const promptInput = await resolvePromptWithMediaRefs(rawPrompt, { preserveBindings: true,
@@ -279,7 +331,10 @@ async function resolveVideoReferenceInput(
     promptInput.references, connected.references.map(canonicalReference)];
   const [explicit, fromNode, fromPrompt, fromConnections] = options.provider === 'volcengine' || options.preferLocalMedia
     ? await Promise.all(groups.map((group) => Promise.all(group.map(localizeReference)))) : groups;
-  const regularReferences = mergeMediaReferences(
+  const regularReferences = options.roleAwareReferences
+    ? mergeSandReferences([...explicit, ...fromNode, ...fromPrompt, ...fromConnections].map((reference) =>
+      ({ ...reference, url: getMediaReferenceUrl(reference) })))
+    : mergeMediaReferences(
     // 节点上手动挑的参考帧/参考角色排在连线与提示词引用之前，重复的图按它们的角色去重
     mergeMediaReferences(explicit, fromNode),
     mergeMediaReferences(fromPrompt, fromConnections),
@@ -291,11 +346,16 @@ async function resolveVideoReferenceInput(
     ? assignVideoReferenceRoles(collectedReferences) : collectedReferences;
   // 普通 reference 图片不能被偷偷改成 first_frame；内置 Provider 也只接受用户
   // 明确指定的首/尾帧角色，连线与 @ 图片默认保持普通参考语义。
-  const references = options.preserveDeclaredRoles || options.promptFirst
+  let references = options.preserveDeclaredRoles || options.promptFirst
     ? orderedReferences.map((reference) => reference.kind === 'audio'
       ? { ...reference, role: 'reference_audio' as const }
       : reference)
     : assignVideoReferenceRoles(orderedReferences);
+  if (options.klingFrameMode === 'keyframes') {
+    const frames = references.filter((reference) => reference.kind === 'image');
+    if (frames.length) references = [...orderKlingFrames(frames).map(({ image }) => image),
+      ...references.filter((reference) => reference.kind !== 'image')];
+  }
   const imageUrls = getMediaReferenceUrls(references, 'image');
   const videoUrls = getMediaReferenceUrls(references, 'video');
   const audioUrls = getMediaReferenceUrls(references, 'audio');
@@ -305,9 +365,11 @@ async function resolveVideoReferenceInput(
   const imageLayout = explicitFrames && apimartCapability?.frameFields ? 'frame-fields'
     : explicitFrames && apimartCapability?.imageWithRoles ? 'frames-first' : undefined;
   const hasCharacterBindings = promptInput.segments?.some((segment) => typeof segment !== 'string' && segment.character);
+  const imageLabel = options.klingFrameMode === 'single' ? () => '首帧图片'
+    : options.klingFrameMode === 'keyframes' ? (index: number) => `@frame_${index}` : undefined;
   const compiledPrompt = options.legacyPrompt !== undefined && !hasCharacterBindings
     ? options.legacyPrompt
-    : compileVideoReferencePrompt(promptInput, references, { target: options.target, imageLayout });
+    : compileVideoReferencePrompt(promptInput, references, { target: options.target, imageLayout, imageLabel });
   const isFrame = (reference: MediaReference) => reference.role === 'first_frame' || reference.role === 'last_frame';
   const noteReferences = imageLayout === 'frame-fields' ? references.filter((reference) => !isFrame(reference))
     : imageLayout === 'frames-first' ? [...references.filter(isFrame), ...references.filter((reference) => !isFrame(reference))] : references;
@@ -848,25 +910,77 @@ export async function generateVideo(
     if (!connection) throw new Error(`通用模型 "${gm.name}" 的连接配置不存在`);
     if (!connection.baseUrl) throw new Error(`通用模型 "${gm.name}" 未配置接口地址`);
     const catalogId = connection.definition?.id ?? resolveProviderCatalogId(connection.providerConfigId, connection.provider);
+    const sand = sandSite(catalogId, gm.modelId);
+    const gateway = magiVideoGateway(catalogId, gm.modelId);
+    if (sand || gateway) {
+      const origin = sand ? assertSandOrigin(catalogId, connection.baseUrl) : assertMagiGatewayOrigin(gateway!, connection.baseUrl);
+      const executionProfile = sand ? sandProfile(catalogId, gm.modelId) : gm.executionProfile;
+      const capability = resolveConfiguredVideoCapability(catalogId, gm.modelId, executionProfile, gm.videoCapability);
+      const sourceModel = gm;
+      const projectId = useAppStore.getState().currentProjectId;
+      if (!projectId || !params.nodeId) throw new Error('MAGI-2 需要可以保留原任务的项目，请从项目内生成');
+      const assertCurrent = () => {
+        signal?.throwIfAborted();
+        const current = useAppStore.getState();
+        if (current.currentProjectId !== projectId) throw new Error('MAGI-2 原项目已切换');
+        if (current.config.providers[connection.providerConfigId] !== connection.provider
+          || !current.config.generalModels?.includes(sourceModel)) throw new Error('MAGI-2 原模型或连接已变化');
+      };
+      const references = await resolveVideoReferenceInput(rawPrompt, params.nodeId, params.referenceMedia ?? [],
+        { preserveDeclaredRoles: true, provider, target: 'local', preferLocalMedia: true, roleAwareReferences: true });
+      const input = (references.references ?? referencesFromLegacyInput(references)).map((reference) =>
+        ({ ...reference, url: getMediaReferenceUrl(reference) }));
+      const request = resolveCanonicalVideoRequest({ ...params, model: gm.modelId, prompt: references.prompt },
+        { references: input, capability });
+      let compiled = gateway && gateway.id !== 'beatapi' ? compileMagiGatewayRequest(gateway, request) : undefined;
+      if (sand) {
+        assertSandReferenceLayout(request.prompt, request.references.all, sand.variant);
+        assertSandReferenceSources(request.references.all);
+      }
+      if (gateway?.id === 'beatapi') assertSandReferenceLayout(request.prompt, request.references.all, 'ark');
+      await assertVideoInputConstraints(references, capability, gm.name, { signal });
+      await beforeSubmit?.();
+      assertCurrent();
+      if (gateway?.id === 'beatapi') {
+        const uploaded = await prepareBeatApiReferences(request.references.all, connection.apiKey, assertCurrent, signal);
+        const canonical = resolveCanonicalVideoRequest({ ...params, model: gm.modelId, prompt: references.prompt },
+          { references: uploaded, capability });
+        compiled = compileMagiGatewayRequest(gateway, canonical);
+      }
+      const variables = compiled?.variables ?? sandVariables(request, sand!.variant,
+        await prepareSandAssets(request.references.all, origin, connection.apiKey, assertCurrent, signal));
+      assertCurrent();
+      const urls = await runConfiguredModelProtocol({
+        model: { ...gm, executionProfile: compiled?.executionProfile ?? executionProfile },
+        category: 'video', nodeId: params.nodeId, signal, beforeSubmit, variables, assertConnectionCurrent: assertCurrent,
+      });
+      if (!urls[0]) throw new Error('MAGI-2 未返回原任务的视频结果');
+      return { url: urls[0], taskReceipt: urls.taskReceipt, mediaDownloadAccess: urls.mediaDownloadAccess };
+    }
     if (catalogId === 'minimax') gm = { ...gm, executionProfile: resolveMinimaxExecutionProfile(gm.modelId, gm.executionProfile) };
     const usesMinimaxProtocol = catalogId === 'minimax' && usesMinimaxModelProtocol(gm.modelId, gm.executionProfile);
     if (usesMinimaxProtocol) resolveMinimaxBaseUrl(connection.baseUrl);
     const isToapis = catalogId === 'toapis';
     const isLibapi = catalogId === 'libapi';
     const usesRelayonProtocol = catalogId === 'relayonapi' && usesRelayonModelProtocol(gm.modelId, gm.executionProfile);
-    const usesSora2uProtocol = catalogId === 'sora2u' && usesSora2uModelProtocol(gm.modelId, gm.executionProfile);
+    const usesRelayonUpload = usesRelayonProtocol && isRelayonOfficialBaseUrl(connection.baseUrl);
+    const klingContract = catalogId === 'kling' ? resolveKlingModelContract(gm.modelId, gm.executionProfile) : undefined;
+    const klingFrameMode = klingContract?.videoFrameMode;
     const usesAigcsiProtocol = catalogId === 'aigc-si' && usesAigcsiModelProtocol(gm.modelId, gm.executionProfile);
     const policy = getProviderPolicy(catalogId);
     const publicUrlProvider = policy.upload || (usesRelayonProtocol && policy.referenceTransport === 'public-url')
       ? connection.providerConfigId : undefined;
     const usesLibapiProtocol = isLibapi && usesLibapiModelProtocol(gm.modelId, gm.executionProfile);
-    const videoCapability = resolveConfiguredVideoCapability(catalogId, gm.modelId, gm.executionProfile, gm.videoCapability);
+    const videoCapability = resolveConfiguredVideoCapability(catalogId, gm.modelId, gm.executionProfile, gm.videoCapability ?? klingContract?.videoCapability);
+    const fileCandidate = gm.executionProfile?.preset === 'custom' && (!connection.definition || catalogId === 'custom-openai')
+      ? gm.executionProfile.protocol : undefined;
+    const customFiles = fileCandidate?.submit?.bodyEncoding === 'multipart' && hasProtocolMediaFileFields(fileCandidate);
     const referenceInput = await resolveVideoReferenceInput(
       rawPrompt,
       params.nodeId,
       params.referenceMedia ?? [],
-      { preserveDeclaredRoles: true, sortKeyframes: usesLibapiProtocol, provider,
-        ...(policy.referenceTransport === 'request-files' || usesSora2uProtocol ? { target: 'local', preferLocalMedia: true } : {}) },
+      { preserveDeclaredRoles: true, sortKeyframes: usesLibapiProtocol, klingFrameMode, provider,
+        ...(policy.referenceTransport === 'request-files' || klingFrameMode || customFiles ? { target: 'local', preferLocalMedia: true } : {}) },
     );
     const canonicalParams = {
       ...params,
@@ -879,6 +993,9 @@ export async function generateVideo(
       references: originalReferences,
       capability: videoCapability,
     });
+    if (klingFrameMode === 'single' && preflight.references.images[0]?.role === 'last_frame') {
+      throw new Error('Kling 4.0 Flash 仅支持首帧，请将尾帧改为首帧或切换到多关键帧模型');
+    }
     if (isToapis) assertToapisVideoInput(preflight);
     if (usesLibapiProtocol) assertLibapiVideoInput(preflight);
     if (usesAigcsiProtocol) aigcsiVideoVariables(buildCanonicalVideoProtocolVariables(preflight));
@@ -887,7 +1004,11 @@ export async function generateVideo(
       relayonVideoVariables(gm.modelId, buildCanonicalVideoProtocolVariables(preflight));
       const fileKinds = getRelayonVideoFileKinds(gm.modelId, gm.executionProfile);
       for (const reference of originalReferences) {
-        if (!isRemoteMediaUrl(getMediaReferenceUrl(reference)) && !fileKinds.includes(reference.kind)) {
+        const url = getMediaReferenceUrl(reference);
+        if (usesRelayonUpload && isRemoteMediaUrl(url) && !/^https:\/\//i.test(url)) {
+          throw new Error('万象视频远程参考素材需要可公开访问的 HTTPS 地址');
+        }
+        if (!isRemoteMediaUrl(url) && !fileKinds.includes(reference.kind)) {
           const label = reference.kind === 'image' ? '图片' : reference.kind === 'video' ? '视频' : '音频';
           throw new Error(`万象模型“${gm.modelId}”尚未公开${label}文件直传合同，请使用可公开访问的 HTTPS 素材地址；不会回退到图床`);
         }
@@ -907,64 +1028,91 @@ export async function generateVideo(
       // 私有文件 ID 无法由浏览器探测；在官方上传之前校验原素材，后续只替换传输地址。
       await assertVideoInputConstraints(referenceInput, videoCapability, gm.name, { signal });
     }
-    if (resolveModelExecutionProfile(gm.executionProfile)) {
-      const dataUrlBudget = createMediaDataUrlBudget('本次视频模型参考媒体');
-      const remoteImageUrls = usesRelayonProtocol || usesSora2uProtocol
-        ? referenceInput.imageUrls.some((url) => !isRemoteMediaUrl(url))
-          ? await resolveImageDataUrlArray(referenceInput.imageUrls, signal, IMAGE_GENERATION_DATA_URL_BUDGET)
-          : referenceInput.imageUrls
-        : await resolveImageUrlsSequentially(referenceInput.imageUrls, connection.providerConfigId, signal);
-      const videoUrls = await resolveGeneralProtocolMediaUrls(
-        originalReferences, 'video', dataUrlBudget, signal, publicUrlProvider, usesRelayonProtocol ? connection.providerConfigId : undefined,
-      );
-      const audioUrls = await resolveGeneralProtocolMediaUrls(
-        originalReferences, 'audio', dataUrlBudget, signal, publicUrlProvider, usesRelayonProtocol ? connection.providerConfigId : undefined,
-      );
-      const remoteReferences = replaceReferenceUrls(originalReferences, {
-        image: remoteImageUrls,
-        video: videoUrls,
-        audio: audioUrls,
-      });
-      if (usesRelayonProtocol && remoteReferences.some((reference) => !/^https:\/\//i.test(reference.url)
-        && !reference.url.toLowerCase().startsWith(`data:${reference.kind}/`))) {
-        throw new Error('万象视频参考素材必须是可访问的 HTTPS 地址或对应类型的本地文件；不会回退到图床');
+    const protocol = resolveModelExecutionProfile(gm.executionProfile);
+    if (protocol) {
+      const relayonUpload = usesRelayonUpload
+        ? await prepareRelayonVideoUpload(originalReferences, signal) : undefined;
+      try {
+        const dataUrlBudget = createMediaDataUrlBudget('本次视频模型参考媒体');
+        let remoteReferences: MediaReference[];
+        let multipartVariables: ModelProtocolVariables | undefined;
+        let fileValidationUrls: Pick<VideoGenerationReferenceInput, 'imageUrls' | 'videoUrls' | 'audioUrls'> | undefined;
+        if (relayonUpload) {
+          remoteReferences = relayonUpload.references;
+          // 时长、宽高等模型要求仍由原素材校验，文件标记只用于提交。
+          fileValidationUrls = referenceInput;
+        } else if (customFiles) {
+          const prepared = await prepareCustomVideoFiles(protocol, preflight, connection.providerConfigId, dataUrlBudget, signal);
+          remoteReferences = prepared.references;
+          multipartVariables = prepared.variables;
+          fileValidationUrls = prepared.validation;
+        } else {
+          const remoteImageUrls = klingFrameMode
+            ? await resolveKlingInlineReferences(getMediaReferenceUrls(originalReferences, 'image', 'local'), signal)
+            : usesRelayonProtocol
+            ? referenceInput.imageUrls.some((url) => !isRemoteMediaUrl(url))
+              ? await resolveImageDataUrlArray(referenceInput.imageUrls, signal, IMAGE_GENERATION_DATA_URL_BUDGET)
+              : referenceInput.imageUrls
+            : await resolveImageUrlsSequentially(referenceInput.imageUrls, connection.providerConfigId, signal);
+          const videoUrls = await resolveGeneralProtocolMediaUrls(
+            originalReferences, 'video', dataUrlBudget, signal, publicUrlProvider, usesRelayonProtocol ? connection.providerConfigId : undefined,
+          );
+          const audioUrls = await resolveGeneralProtocolMediaUrls(
+            originalReferences, 'audio', dataUrlBudget, signal, publicUrlProvider, usesRelayonProtocol ? connection.providerConfigId : undefined,
+          );
+          remoteReferences = replaceReferenceUrls(originalReferences, {
+            image: remoteImageUrls,
+            video: videoUrls,
+            audio: audioUrls,
+          });
+        }
+        if (!relayonUpload && usesRelayonProtocol && remoteReferences.some((reference) => !/^https:\/\//i.test(reference.url)
+          && !reference.url.toLowerCase().startsWith(`data:${reference.kind}/`))) {
+          throw new Error('万象视频参考素材必须是可访问的 HTTPS 地址或对应类型的本地文件；不会回退到图床');
+        }
+        const canonicalRequest = resolveCanonicalVideoRequest(canonicalParams, {
+          references: remoteReferences,
+          capability: videoCapability,
+        });
+        const compatibility = toResolvedVideoCompatibilityValues(canonicalRequest);
+        const resolvedReferenceInput = {
+          prompt: canonicalRequest.prompt,
+          operation: canonicalRequest.operation,
+          references: remoteReferences,
+          imageUrls: compatibility.imageUrls,
+          videoUrls: compatibility.videoUrls,
+          audioUrls: compatibility.audioUrls,
+        };
+        if (policy.upload !== 'minimax') {
+          const validationInput = fileValidationUrls ? { ...resolvedReferenceInput, ...fileValidationUrls } : resolvedReferenceInput;
+          await assertVideoInputConstraints(validationInput, videoCapability, gm.name, { signal });
+        }
+        if (signal?.aborted) throw signal.reason ?? new DOMException('请求已取消', 'AbortError');
+        if (beforeSubmit) await beforeSubmit();
+        if (signal?.aborted) throw signal.reason ?? new DOMException('请求已取消', 'AbortError');
+        const canonicalVariables = buildCanonicalVideoProtocolVariables(canonicalRequest);
+        const urls = await runConfiguredModelProtocol({
+          model: gm,
+          category: 'video',
+          nodeId: params.nodeId,
+          signal,
+          beforeSubmit,
+          relayonUpload,
+          variables: klingFrameMode ? klingKeyframeVariables(canonicalVariables, klingFrameMode)
+            : isToapis ? toapisVideoVariables(canonicalRequest, canonicalVariables)
+            : usesLibapiProtocol ? libapiVideoVariables(canonicalRequest, canonicalVariables)
+            : usesRelayonProtocol ? relayonVideoVariables(gm.modelId, canonicalVariables)
+            : usesAigcsiProtocol ? aigcsiVideoVariables(canonicalVariables)
+            : usesMinimaxProtocol ? minimaxVideoVariables(canonicalRequest, canonicalVariables)
+            : multipartVariables ? { ...canonicalVariables, ...multipartVariables } : canonicalVariables,
+        });
+        const url = urls[0];
+        if (!url) throw new Error('视频生成完成但未返回结果');
+        return { url, ...(urls.taskReceipt ? { taskReceipt: urls.taskReceipt } : {}),
+          ...(urls.mediaDownloadAccess ? { mediaDownloadAccess: urls.mediaDownloadAccess } : {}) };
+      } finally {
+        await relayonUpload?.release();
       }
-      const canonicalRequest = resolveCanonicalVideoRequest(canonicalParams, {
-        references: remoteReferences,
-        capability: videoCapability,
-      });
-      const compatibility = toResolvedVideoCompatibilityValues(canonicalRequest);
-      const resolvedReferenceInput = {
-        prompt: canonicalRequest.prompt,
-        operation: canonicalRequest.operation,
-        references: remoteReferences,
-        imageUrls: compatibility.imageUrls,
-        videoUrls: compatibility.videoUrls,
-        audioUrls: compatibility.audioUrls,
-      };
-      if (policy.upload !== 'minimax') {
-        await assertVideoInputConstraints(resolvedReferenceInput, videoCapability, gm.name, { signal });
-      }
-      if (signal?.aborted) throw signal.reason ?? new DOMException('请求已取消', 'AbortError');
-      if (beforeSubmit) await beforeSubmit();
-      if (signal?.aborted) throw signal.reason ?? new DOMException('请求已取消', 'AbortError');
-      const urls = await runConfiguredModelProtocol({
-        model: gm,
-        category: 'video',
-        nodeId: params.nodeId,
-        signal,
-        beforeSubmit,
-        variables: isToapis ? toapisVideoVariables(canonicalRequest, buildCanonicalVideoProtocolVariables(canonicalRequest))
-          : usesLibapiProtocol ? libapiVideoVariables(canonicalRequest, buildCanonicalVideoProtocolVariables(canonicalRequest))
-            : usesRelayonProtocol ? relayonVideoVariables(gm.modelId, buildCanonicalVideoProtocolVariables(canonicalRequest))
-              : usesAigcsiProtocol ? aigcsiVideoVariables(buildCanonicalVideoProtocolVariables(canonicalRequest))
-                : usesMinimaxProtocol ? minimaxVideoVariables(canonicalRequest, buildCanonicalVideoProtocolVariables(canonicalRequest))
-                : buildCanonicalVideoProtocolVariables(canonicalRequest),
-      });
-      const url = urls[0];
-      if (!url) throw new Error('视频生成完成但未返回结果');
-      return { url, ...(urls.taskReceipt ? { taskReceipt: urls.taskReceipt } : {}),
-        ...(urls.mediaDownloadAccess ? { mediaDownloadAccess: urls.mediaDownloadAccess } : {}) };
     }
     const connectionName = connection.provider.name.trim() || connection.providerConfigId;
     const preset = gm.executionProfile?.preset;
@@ -1014,10 +1162,8 @@ async function generateVolcengineVideo(
   let nativePreparation: NativeMediaSubmissionPreparation | undefined;
   let nativeRemoteId: string | undefined;
   const nativeContext = captureLegacyCanvasContext(useAppStore.getState());
-  const nodeSignal = nodeId ? registerNodePolling(nodeId) : undefined;
-  const signal = nodeSignal && externalSignal
-    ? AbortSignal.any([nodeSignal, externalSignal])
-    : nodeSignal ?? externalSignal;
+  const nodeSignal = nodeId ? registerNodePolling(nodeId, externalSignal) : undefined;
+  const signal = nodeSignal ?? externalSignal;
 
   try {
     // 权威上下文尚未就绪时不能把新项目意外当作旧画布提交。
@@ -1058,14 +1204,9 @@ async function generateVolcengineVideo(
       if (nativeContext?.modelGeneration !== 1) throw new Error('原生视频画布已切换，未提交请求');
       nativePreparation = await useAppStore.getState().beginNativeMediaSubmissionPreparation(nativeContext);
       signal?.throwIfAborted();
-      const baseline = await captureNativeVideoSubmissionBaseline(nativeContext, nodeId!, nativeImageReference, 'media-input-v3', { preparedReferences: true, preparation: nativePreparation });
-      const protocolDigest = await nativeBuiltinVideoProtocolDigest('volcengine');
-      nativeTask = await prepareNativeMediaTask({ context: nativeContext, operationId: crypto.randomUUID(), nodeId: nodeId!,
-        inputFingerprint: baseline.inputFingerprint, sourceCanvasRevision: baseline.canvasRevision,
-        fingerprintScheme: 'media-input-v3', modelRef: `volcengine/${modelName}`, protocolDigest,
-        requestFingerprint: await sha256BytesHex(new TextEncoder().encode(projectModelSourceToken(requestBody))),
-        recovery: { kind: 'builtin-video', modelId: modelName, digest: protocolDigest },
-        ...(nativeImageReference ? { imageReference: nativeImageReference } : {}), providerConfigId: 'volcengine', providerBase: baseUrl, category: 'video' });
+      nativeTask = await prepareNativeBuiltinVideoTask(nativeContext, nodeId!, nativePreparation, {
+        providerConfigId: 'volcengine', providerBase: baseUrl, modelId: modelName, requestMaterial: requestBody, imageReference: nativeImageReference,
+      });
     }
     const durationSeconds = Number(requestBody.duration ?? -1);
     const resolution = String(requestBody.resolution ?? '720p');
@@ -1092,12 +1233,9 @@ async function generateVolcengineVideo(
     if (beforeSubmit) await beforeSubmit();
     if (signal?.aborted) throw signal.reason ?? new DOMException('请求已取消', 'AbortError');
     if (nativeTask) {
-      if (!nativeContext) throw new Error('原媒体画布已变化');
-      await assertNativeVideoSubmissionInput(nativeTask, nativeContext);
-      if (nativeTask.imageReference) await verifyNativeVideoImageReference(nativeContext, nativeTask.nodeId, nativeTask.imageReference);
-      await assertNativeMediaPrepared(nativeTask, { preparation: nativePreparation });
+      const context = await assertNativeBuiltinVideoPrepared(nativeTask, nativeContext, nativePreparation);
       await beforeSubmit?.();
-      await assertNativeVideoSubmissionInput(nativeTask, nativeContext);
+      await assertNativeVideoSubmissionInput(nativeTask, context);
       signal?.throwIfAborted();
     }
     nativePreparation?.assertCurrent(); requestSent = true; nativePreparation?.release();
@@ -1171,8 +1309,7 @@ async function generateVolcengineVideo(
     const safeError = redactVolcengineError(error, apiKey);
     let retainedNativeTask = nativeTask;
     if (nativeTask) {
-      retainedNativeTask = await recordNativeMediaSubmission(nativeTask.operationId, nativeTask.lease,
-        nativeRemoteId ? { taskId: nativeRemoteId } : !requestSent || remoteFailed ? { notStarted: true } : { unknown: true }).catch(() => nativeTask);
+      retainedNativeTask = await retainNativeVideoSubmissionFailure(nativeTask, nativeRemoteId, !requestSent || remoteFailed);
     }
     await updateBillingRun(billingRun, {
       status: remoteCancelled ? 'cancelled' : remoteFailed || !requestSent ? 'failed' : 'unknown', finishedAt: Date.now(),

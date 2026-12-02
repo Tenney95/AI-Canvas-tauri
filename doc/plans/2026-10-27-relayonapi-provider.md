@@ -127,7 +127,7 @@ SD 系列和 H3 完成后从原任务 `/videos/{id}/content` 同源鉴权取件�
 此前路由修正的回归源码通过还原七款有意变更字段继续对照旧目录基线，其余渠道摘要不变；这不是本轮执行结果。以下相关回归命令留供用户在仓库根目录执行，本次没有执行：
 
 ```powershell
-npx vitest run tests/services/relayonModelManifest.test.ts tests/services/modelProtocolTaskIdentity.test.ts tests/services/nativeProtocolRecovery.test.ts tests/services/relayonProviderGroups.test.ts tests/services/generateVideo.test.ts tests/services/modelProtocol.test.ts tests/services/videoModelCapabilityResolver.test.ts tests/services/providerCatalogService.test.ts tests/components/relayonGroupConnection.test.tsx tests/services/modelCapabilityTemplateCompatibility.test.ts
+npx vitest run tests/services/relayonModelManifest.test.ts tests/services/modelProtocolTaskIdentity.test.ts tests/services/nativeMedia/nativeProtocolRecovery.test.ts tests/services/relayonProviderGroups.test.ts tests/services/generateVideo.test.ts tests/services/modelProtocol.test.ts tests/services/videoModelCapabilityResolver.test.ts tests/services/providerCatalogService.test.ts tests/components/relayonGroupConnection.test.tsx tests/services/modelCapabilityTemplateCompatibility.test.ts
 ```
 
 ### MJ 四候选与 2.6 补充（2026-11-06）

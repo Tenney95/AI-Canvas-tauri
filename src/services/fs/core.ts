@@ -12,7 +12,6 @@ import {
   readDir,
   readFile,
   rename,
-  stat,
   watch,
   writeFile,
   type DebouncedWatchOptions,
@@ -21,7 +20,6 @@ import {
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { appDataDir, executableDir } from '@tauri-apps/api/path';
 import { mediaFileAllocationKey, retiredMediaPaths } from '../indexedDb/mediaRelocations';
-import { isNativeMediaPendingFile } from '../../utils/nativeMediaPendingFile';
 
 /** 检测是否运行在 Tauri 桌面环境中 */
 export function isTauriEnv(): boolean {
@@ -92,10 +90,12 @@ export function getMimeType(ext: string): string {
     jpeg: 'image/jpeg',
     gif: 'image/gif',
     webp: 'image/webp',
+    avif: 'image/avif',
     bmp: 'image/bmp',
     svg: 'image/svg+xml',
     mp4: 'video/mp4',
     webm: 'video/webm',
+    weba: 'audio/webm',
     avi: 'video/x-msvideo',
     mov: 'video/quicktime',
     mkv: 'video/x-matroska',
@@ -621,31 +621,6 @@ export async function ensureGroupFolder(
   }
 }
 
-/** 分组改名时同步重命名其本地文件夹；目标已存在或改名失败时返回 false */
-export async function renameGroupFolder(
-  projectId: string | null,
-  oldName: string,
-  newName: string,
-): Promise<boolean> {
-  if (!isTauriEnv() || !projectId) return true;
-  const dataDir = await getProjectDataDir(projectId);
-  if (!dataDir) return true;
-  const oldPath = joinPath(dataDir, sanitizeFolderName(oldName));
-  const newPath = joinPath(dataDir, sanitizeFolderName(newName));
-  if (oldPath === newPath) return true;
-  try {
-    if (await exists(newPath)) return false;
-    // 旧文件夹不存在（如旧项目的分组）时直接建新的
-    if (await exists(oldPath)) await rename(oldPath, newPath);
-    else await mkdir(newPath, { recursive: true });
-    notifyProjectDiskChanged();
-    return true;
-  } catch (err) {
-    console.warn('[fileService] renameGroupFolder failed:', oldPath, '→', newPath, err);
-    return false;
-  }
-}
-
 function isRelocatableProjectPart(part: string): boolean {
   return !!part && !part.startsWith('.') && !/[\\/\0]/.test(part)
     && !/^(?:appdata|agent-private|plugin-private|blender-private|secrets)$/i.test(part);
@@ -906,9 +881,9 @@ export async function getAssetUrlFromPath(filePath: string): Promise<string> {
 export type FileCategory = 'image' | 'video' | 'audio' | 'text' | 'other';
 
 export const CATEGORY_EXTENSIONS: Record<FileCategory, string[]> = {
-  image: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.ico', '.tiff', '.tif'],
+  image: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.svg', '.bmp', '.ico', '.tiff', '.tif'],
   video: ['.mp4', '.webm', '.mov', '.avi', '.mkv', '.flv', '.wmv', '.m4v'],
-  audio: ['.mp3', '.wav', '.ogg', '.aac', '.flac', '.wma', '.m4a', '.opus'],
+  audio: ['.mp3', '.wav', '.ogg', '.aac', '.flac', '.wma', '.m4a', '.opus', '.weba'],
   text: ['.txt', '.md', '.json', '.csv', '.xml', '.html', '.css', '.js', '.ts', '.jsx', '.tsx', '.yaml', '.yml', '.toml', '.ini', '.cfg', '.log'],
   other: [],
 };
@@ -931,6 +906,7 @@ export const CATEGORY_LABELS: Record<FileCategory, string> = {
 
 export interface AssetFileEntry {
   assetId?: string;                                 // 稳定身份；旧/虚拟条目可能暂缺
+  ownerProjectId?: string;                          // 项目素材的已登记作品或分集画布身份
   name: string;
   path: string;
   relativePath?: string;                            // 相对 source root 的位置
@@ -943,51 +919,4 @@ export interface AssetFileEntry {
   tags?: string[];                                  // 合并自 assetMeta
   source?: 'project' | 'global' | 'folder';         // 来源：项目永久 / 全局 file / 外部文件夹
   folderRoot?: string;                              // source=folder 时所属的登记文件夹
-}
-
-/** 列出目录中的所有文件 */
-export async function listDirectoryFiles(dirPath: string): Promise<AssetFileEntry[]> {
-  if (!isTauriEnv()) return [];
-  try {
-    const entries = await readDir(dirPath);
-    const files: AssetFileEntry[] = [];
-
-    for (const entry of entries) {
-      if (!entry.isFile || isNativeMediaPendingFile(entry.name)) continue;
-      try {
-        const filePath = joinPath(dirPath, entry.name);
-        const fileStat = await stat(filePath);
-        const convertFileSrc = await getConvertFileSrc();
-        const fileSize = fileStat.size ?? 0;
-        const createdAt = fileStat.birthtime?.getTime();
-        const modifiedAt = fileStat.mtime?.getTime();
-        const ext = `.${entry.name.split('.').pop()?.toLowerCase()}`;
-        const extLower = ext.toLowerCase();
-
-        // Only generate assetUrl for image types
-        let assetUrl: string | undefined;
-        if (CATEGORY_EXTENSIONS.image.includes(extLower) && convertFileSrc) {
-          assetUrl = convertFileSrc(filePath);
-        }
-
-        files.push({
-          name: entry.name,
-          path: filePath,
-          assetUrl,
-          size: fileSize,
-          createdAt: Number.isFinite(createdAt) ? createdAt : undefined,
-          modifiedAt: Number.isFinite(modifiedAt) ? modifiedAt : undefined,
-          category: getFileCategory(entry.name),
-        });
-      } catch {
-        // Skip files we can't stat
-      }
-    }
-
-    // Sort by name
-    files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-    return files;
-  } catch {
-    return [];
-  }
 }

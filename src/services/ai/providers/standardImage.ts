@@ -23,7 +23,7 @@ import { buildStandardImageRequestBody } from '../imageParameterMappings';
 import { prepareReferenceImageUpload } from '../referenceImageUpload';
 import { redactModelProtocolError, throwIfDefinitiveModelResponseFailure } from '../modelProtocolHttp';
 import { sha256BytesHex } from '../../mediaDataUrl';
-import { isNativeVideoSubmissionGuard } from '../../nativeVideoSubmission';
+import { isNativeVideoSubmissionGuard } from '../nativeMedia/nativeVideoSubmission';
 import { isCharacterImageTaskContext } from '../../characterImageTaskContext';
 import { isNativeCharacterImageSubmissionGuard, runNativeCharacterImageTask } from '../../nativeCharacterImageTask';
 import { isOpenAIPaintMaskContract, prepareCharacterImageMask } from '../characterImageMask';
@@ -34,6 +34,7 @@ export interface StandardImageParams {
   baseUrl: string;
   modelName: string;
   prompt: string;
+  promptMaxCharacters?: number;
   dimensions: { width: number; height: number };
   imageQuality?: string;
   imageBackground?: string;
@@ -245,8 +246,8 @@ async function generateCccImagesBatch(
   externalSignal?: AbortSignal,
 ): Promise<BatchImageResult> {
   const projectId = useAppStore.getState().currentProjectId;
-  const nodeSignal = params.nodeId ? registerNodePolling(params.nodeId) : undefined;
-  const signal = nodeSignal && externalSignal ? AbortSignal.any([nodeSignal, externalSignal]) : nodeSignal ?? externalSignal;
+  const nodeSignal = params.nodeId ? registerNodePolling(params.nodeId, externalSignal) : undefined;
+  const signal = nodeSignal ?? externalSignal;
   let receipt: MediaTaskReceipt | undefined;
   let requestSent = false;
   let allTasksFailed = false;
@@ -331,7 +332,7 @@ export async function generateImageStandardBatch(
   count: number,
   signal?: AbortSignal,
 ): Promise<BatchImageResult> {
-  assertImagePromptLength(params.modelName, params.prompt, imagePromptCharacterLimit(params.modelName));
+  assertImagePromptLength(params.modelName, params.prompt, params.promptMaxCharacters ?? imagePromptCharacterLimit(params.modelName));
   const apiKey = params.apiKey;
   try {
     const requestedCount = Math.max(1, Math.floor(count));
@@ -376,7 +377,7 @@ export async function generateImageStandardBatch(
       });
     }
     if (useAppStore.getState().projectExecutionContext?.modelGeneration === 1 || isNativeVideoSubmissionGuard(params.beforeSubmit) || isCharacterImageTaskContext(params.beforeSubmit)) {
-      const { runNativeBuiltinImageTask } = await import('../../nativeBuiltinImageTask');
+      const { runNativeBuiltinImageTask } = await import('../nativeMedia/nativeBuiltinImageTask');
       const { createMediaDownloadAccess } = await import('../mediaDownloadAccess');
       const connectionId = params.providerConfigId;
       if (!connectionId) throw new Error('原生图片缺少原连接身份');

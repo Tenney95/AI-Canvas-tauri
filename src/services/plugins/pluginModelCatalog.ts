@@ -12,10 +12,10 @@ import {
   defaultModelGroups,
   getConfiguredModelGroups,
   getGeneralModelGroups,
-  getMediaModelOptions,
-  hasVisionInputCapability,
+  getWorkflowMediaModelOptions,
   isProviderCategoryVisible,
-} from '../../components/nodes/shared/defaultModels';
+} from '../ai/modelCatalog';
+import { hasVisionInputCapability } from '../ai/textModelCapabilities';
 
 type AppConfig = ReturnType<typeof useAppStore.getState>['config'];
 
@@ -134,7 +134,7 @@ export function buildPluginModelCatalog(
     return workflow.category === 'ai-video' && (!workflow.adapterType || workflow.adapterType === 'comfyui')
       && !!workflow.fileContent.trim() && !!(boundUrl?.trim() || config.comfyUIUrl?.trim());
   }) : [];
-  const workflowModels: PluginModelSummary[] = getMediaModelOptions([], config, videoWorkflows)
+  const workflowModels: PluginModelSummary[] = getWorkflowMediaModelOptions(videoWorkflows)
     .filter((option) => !!option.workflowId && option.provider === 'comfyui')
     .map((option) => ({
       id: option.value,

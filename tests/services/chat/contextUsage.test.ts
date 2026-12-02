@@ -3,7 +3,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConversationContextSummary, WebSource } from '../../../src/types/chat';
-import { resolveTextModelContextSpec } from '../../../src/components/nodes/shared/defaultModels';
+import { resolveTextModelContextSpec } from '../../../src/services/ai/textModelCapabilities';
 import { estimateConversationUsage, messageContentWithSources } from '../../../src/services/chat/contextManager';
 import { estimateTokens } from '../../../src/services/chat/tokenEstimate';
 

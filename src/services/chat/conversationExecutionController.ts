@@ -49,8 +49,10 @@ import {
 } from '../skillPromptService';
 import { useAppStore } from '../../store/useAppStore';
 import { listEpisodes } from '../../store/store.utils';
+import { needsNativeEpisodeContent } from '../../store/nativeProjectView';
 import { formatChatImageReference, parseChatImageReferences, MAX_CHAT_IMAGES } from './chatImageReferenceService';
 import { GENERAL_ASSISTANT_SCOPE_ID, isGeneralAssistantScope, resolveAssistantToolAllowlist } from './assistantScope';
+import { resolveNativeConversationCanvas } from './conversationProjectScope';
 import type { ChatMessage } from '../../types/chat';
 import {
   type AgentApprovalResolution,
@@ -252,8 +254,9 @@ export function submitConversationMessage({
   }
   workbenchTarget = boundTarget ?? workbenchTarget;
   // 工作台会话持续绑定原分集；独立窗口提供的当前画布 ID 不能覆盖它。
+  const currentCanvas = conversation && resolveNativeConversationCanvas(store.projects, store.currentProjectId, conversation.projectId);
   const executionProjectId = workbenchTarget?.episodeId ?? (isGeneralAssistantScope(conversation?.projectId)
-    ? GENERAL_ASSISTANT_SCOPE_ID : projectId ?? conversation?.projectId ?? store.currentProjectId ?? '');
+    ? GENERAL_ASSISTANT_SCOPE_ID : projectId ?? currentCanvas ?? conversation?.projectId ?? store.currentProjectId ?? '');
   const selection = normalizeExecutionSelection(executionSelection ?? conversation?.executionSelection);
   if (workbenchTarget) {
     const scope = readEpisodeWorkspaceScope(store, workbenchTarget.episodeId);
@@ -566,9 +569,13 @@ function driveAgentTask(
           || task.toolAllowlist !== undefined
           || !!task.creationProfile
         ) {
-          const live = useAppStore.getState();
           const target = task.workbenchTarget;
-          const scope = target && isWorkbenchAgentTaskInScope(live, task)
+          const before = useAppStore.getState();
+          const initialScope = target && isWorkbenchAgentTaskInScope(before, task)
+            ? readEpisodeWorkspaceScope(before, target.episodeId) : null;
+          if (target && needsNativeEpisodeContent(initialScope?.episode)) await before.loadEpisodeCreative(target.episodeId);
+          signal.throwIfAborted();
+          const live = useAppStore.getState(), scope = target && isWorkbenchAgentTaskInScope(live, task)
             ? readEpisodeWorkspaceScope(live, target.episodeId) : null;
           const graphContext = scope ? buildStoryGraphWritingContext(scope.owner.series?.storyGraph, {
             episodes: listEpisodes(live.projects, scope.owner.id),
@@ -782,7 +789,7 @@ export async function triggerMediaGeneration(
   const store = useAppStore.getState();
   const projectId = store.currentProjectId;
   const originMessage = store.messages.find((message) => message.id === messageId);
-  if (store.projectExecutionContext?.modelGeneration === 1 && originMessage?.mediaResult) {
+  if (store.projectExecutionContext?.modelGeneration === 1 && (originMessage?.mediaResult || originMessage?.archiveMedia)) {
     store.showToast('此消息已有媒体产物，请从新消息发起生成', 'info'); return;
   }
   const apiWorkflow = store.workflows.find((workflow) => workflow.adapterType === 'workflow-api' && `workflow-api/${workflow.id}` === intent.modelRef);
@@ -869,16 +876,17 @@ export async function triggerMediaGeneration(
     if (!isCurrentApiMessage()) return;
     const { captureLegacyCanvasContext } = await import('../projectExecutionContext');
     const nativeContext = captureLegacyCanvasContext(useAppStore.getState());
-    if (nativeContext?.modelGeneration === 1 && nativeContext.canvasId === projectId) {
+    if (nativeContext?.modelGeneration === 1 && nativeContext.canvasId === projectId && originMessage) {
       const { listNativeMediaTasks } = await import('../indexedDb/nativeMediaTaskRepository');
-      const pending = (await listNativeMediaTasks(nativeContext.projectId)).find((row) => row.canvasId === nativeContext.canvasId
-        && row.origin?.messageId === messageId && row.origin.conversationId === originMessage?.conversationId
+      const pending = (await listNativeMediaTasks(nativeContext.projectId, { canvasId: nativeContext.canvasId,
+        origin: { messageId, conversationId: originMessage.conversationId } })).find((row) => row.canvasId === nativeContext.canvasId
+        && row.origin?.messageId === messageId && row.origin.conversationId === originMessage.conversationId
         && (['prepared', 'submitted', 'outcome-unknown'].includes(row.status)
           || error instanceof Error && error.name === 'NativeMediaTaskDelivered' && row.status === 'delivered'));
       if (pending) {
         if (placeholderLifecycle) completeCanvasDerivation(placeholderLifecycle.guard);
         if (pending.status === 'delivered') {
-          const { projectNativeMediaMessages } = await import('../nativeMediaMessages');
+          const { projectNativeMediaMessages } = await import('../ai/nativeMedia/nativeMediaMessages');
           await projectNativeMediaMessages(originMessage?.conversationId); return;
         }
         if (isCurrentApiMessage()) useAppStore.getState().updateMessage(messageId, {

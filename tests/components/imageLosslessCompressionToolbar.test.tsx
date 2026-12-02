@@ -66,6 +66,7 @@ vi.mock('../../src/hooks/useToolbarEdit', async () => {
 });
 
 import ImageNodeToolbar from '../../src/components/nodes/shared/image/ImageNodeToolbar';
+import { STORYBOARD_GRIDS } from '../../src/components/nodes/shared/slashCommands';
 import ToolbarZones from '../../src/components/nodes/shared/toolbar/ToolbarZones';
 
 type Element = ReactElement<Record<string, unknown> & { children?: unknown }>;
@@ -80,10 +81,10 @@ function elements(value: unknown): Element[] {
   return [element, ...elements(element.props.children)];
 }
 
-function render() {
+function render(props: Partial<ComponentProps<typeof ImageNodeToolbar>> = {}) {
   driver.index = 0;
-  const component = ImageNodeToolbar as unknown as { type: (props: { nodeId: string }) => unknown };
-  return component.type({ nodeId: 'source-image' });
+  const component = ImageNodeToolbar as unknown as { type: (props: ComponentProps<typeof ImageNodeToolbar>) => unknown };
+  return component.type({ nodeId: 'source-image', ...props });
 }
 
 function compressionButton(tree = render()) {
@@ -105,6 +106,19 @@ beforeEach(() => {
   driver.layout = undefined;
   driver.compress.mockReset();
   driver.toast.mockReset();
+});
+
+it('shows the five storyboard grids with matching icons and requests three rows by five columns for 15 cells', () => {
+  const onMultiGrid = vi.fn();
+  const tree = () => elements(render({ onMultiGrid }));
+  click(tree().find((element) => element.props['aria-label'] === '宫格裁切')!);
+  const items = tree().filter((element) => element.type === 'button' && element.props.className === 'multigrid-menu-item');
+  expect(items.map((button) => elements(button).find((element) => element.type === 'span')?.props.children))
+    .toEqual(['4宫格', '9宫格', '15宫格', '16宫格', '25宫格']);
+  expect(items.map((button) => elements(button).find((element) => element.props.icon)?.props.icon))
+    .toEqual(STORYBOARD_GRIDS.map((grid) => grid.icon));
+  click(items[2]);
+  expect(onMultiGrid).toHaveBeenCalledExactlyOnceWith(3, 5);
 });
 
 describe('image lossless compression toolbar', () => {

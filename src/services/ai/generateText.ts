@@ -5,6 +5,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { DEFAULT_BASE_URLS } from '../../constants/api';
 import type { AIGenerateParams, ProtocolJsonValue, TextGenerationResult } from '../../types/aiTypes';
 import {
+  assertProviderAvailableForSubmission,
   extractModelName,
   parseGeneralTextResponse,
   resolveGeneralModel,
@@ -13,6 +14,7 @@ import {
 import { parseResponseError } from './httpUtils';
 import { corsSafeFetch } from './httpTransport';
 import { resolvePromptToChatContent, resolvePromptWithMediaRefs } from './promptResolver';
+import { parseWorkflowInputMentions } from './providers/runninghubWorkflowInputs';
 import { resolveChatContentImageDataUrls, resolveContentImageUrls } from './imageUtils';
 import { getProviderPolicy, resolveProviderCatalogId } from './providerPolicies';
 import { redactVolcengineError } from './providers/volcengineError';
@@ -20,6 +22,7 @@ import { collectConnectedReferenceMedia, getMediaReferenceUrls, mergeMediaRefere
 import { executeModelProtocol, resolveModelExecutionProfile } from './modelProtocol';
 import {
   buildChatApiRequest,
+  getMagpieChatBudgetOptions,
   parseChatApiResponse,
   resolveChatApiProtocol,
   resolveNativeTextChatProtocol,
@@ -27,6 +30,7 @@ import {
 } from './chatApiProtocol';
 import type { ChatApiProtocol } from '../../types';
 import { resolvePluginModelProtocol } from './pluginModelProtocol';
+import { resolveTextModelContextSpec } from './textModelCapabilities';
 
 // aiService 内部仍保留 runninghubwf 的默认 URL
 (DEFAULT_BASE_URLS as Record<string, string>).runninghubwf = 'https://api.runninghub.cn';
@@ -86,12 +90,30 @@ export async function generateTextResult(params: AIGenerateParams): Promise<Text
     if (!workflow || (workflow.adapterType && workflow.adapterType !== 'comfyui') || workflow.category !== 'ai-text') {
       throw new Error('请先导入并选择本地 ComfyUI 文本工作流');
     }
-    const media = await resolvePromptWithMediaRefs(rawPrompt);
+    const slots = rawPrompt.includes('@wf{') ? parseWorkflowInputMentions(rawPrompt, 'inline') : undefined;
+    const media = await resolvePromptWithMediaRefs(slots?.prompt ?? rawPrompt);
     assertSourceCurrent();
+    let workflowInputs = params.workflowInputs;
+    if (slots) {
+      workflowInputs = { ...workflowInputs };
+      for (const slot of slots.assignments) {
+        const value = slot.value.trim();
+        // 指定的画布素材复用正文解析出的地址，避免同一张图的远端原图和本地副本各占一槽。
+        const nodeMention = /^@\{([^:}]+):[^}]*\}$/.exec(value);
+        let reference = nodeMention && media.references.find((item) =>
+          item.kind === slot.type && item.sourceNodeId === nodeMention[1]);
+        if (slot.type !== 'prompt' && !reference && /^@(?:asset|drama|image)?\{[^}]+\}$/.test(value)) {
+          const bound = await resolvePromptWithMediaRefs(value, { signal: params.signal });
+          assertSourceCurrent();
+          reference = bound.references.find((item) => item.kind === slot.type);
+        }
+        workflowInputs[slot.key] = reference?.url ?? slot.value;
+      }
+    }
     const references = mergeMediaReferences(media.references, collectConnectedReferenceMedia(params.nodeId).references);
-    const { executeComfyUITextGenerate } = await import('../comfyWorkflowService');
+    const { executeComfyUITextGenerate } = await import('../comfyWorkflow/comfyWorkflowService');
     assertSourceCurrent();
-    return executeComfyUITextGenerate({ ...params, workflowId, prompt: media.prompt }, params.signal,
+    return executeComfyUITextGenerate({ ...params, workflowId, workflowInputs, prompt: media.prompt }, params.signal,
       [...new Set([...getMediaReferenceUrls(references, 'image', 'local'), ...(params.imageUrls ?? [])])], {
         videoUrls: getMediaReferenceUrls(references, 'video', 'local'),
         audioUrls: getMediaReferenceUrls(references, 'audio', 'local'),
@@ -123,6 +145,7 @@ export async function generateTextResult(params: AIGenerateParams): Promise<Text
     throw new Error('本地大模型已迁移到「通用模型」，请重新选择模型\n请在「设置 → API Key」中添加通用模型');
   } else {
     const providerConfig = config.providers[provider];
+    assertProviderAvailableForSubmission(provider, providerConfig);
     apiKey = providerConfig?.apiKey || '';
     if (!apiKey) {
       throw new Error(`未配置 ${provider} 的 API Key\n请在「设置 → API Key」中配置`);
@@ -173,7 +196,8 @@ export async function generateTextResult(params: AIGenerateParams): Promise<Text
     signal.throwIfAborted();
     const messages: ChatApiMessage[] = [{ role: 'user', content: resolvedContent }];
 
-    const nativeTextProtocol = resolveNativeTextChatProtocol(generalModel?.executionProfile);
+    const catalogId = config.providers[providerConfigId]?.catalogId;
+    const nativeTextProtocol = resolveNativeTextChatProtocol(generalModel?.executionProfile, catalogId);
     if (nativeTextProtocol) chatApiProtocol = nativeTextProtocol;
     if (generalModel?.executionProfile && generalModel.executionProfile.preset !== 'plugin' && !nativeTextProtocol) {
       const protocol = resolveModelExecutionProfile(generalModel.executionProfile);
@@ -196,6 +220,9 @@ export async function generateTextResult(params: AIGenerateParams): Promise<Text
     }
 
     // 未配置模型级协议时按连接协议执行；旧连接缺省仍是 OpenAI Chat Completions。
+    const budget = generalModel && !lease && catalogId === 'magpie'
+      ? resolveTextModelContextSpec(generalModel) : undefined;
+    const catalogOutputDeclared = generalModel?.catalogMaxOutputTokens !== undefined;
     const request = buildChatApiRequest({
       protocol: chatApiProtocol,
       apiKey,
@@ -203,6 +230,7 @@ export async function generateTextResult(params: AIGenerateParams): Promise<Text
       model: modelName,
       messages,
       stream: false,
+      ...getMagpieChatBudgetOptions(chatApiProtocol, budget, catalogOutputDeclared),
       signal,
     });
     // 不设超时（仅 ComfyUI 才设超时）

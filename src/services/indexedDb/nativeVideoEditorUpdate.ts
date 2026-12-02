@@ -2,7 +2,7 @@
 import type { VideoEditorProjectRecord } from '../../types/videoEditor';
 import { configValuesEqual } from '../configPatch';
 import { validateNativeVideoEditorRecord } from '../videoEditorRecordValidation';
-import { safeExchangePath } from '../projectExchangeDomain';
+import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import type { ProjectModelTransferExchange, ProjectModelTransferMedia } from '../../types/projectModelTransfer';
 
 const EDITOR_PREFIX = 'video-editor:';

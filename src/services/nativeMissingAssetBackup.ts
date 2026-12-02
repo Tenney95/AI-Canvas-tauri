@@ -4,8 +4,8 @@ import { lstat } from '@tauri-apps/plugin-fs';
 import type { ProjectModelTransferCapture } from '../types/projectModelTransfer';
 import type { ValidatedProjectArchiveV4 } from '../types/projectArchiveV4';
 import type { NativeContentRecoveryPoint } from './indexedDb/nativeProjectRepository';
-import { readProjectArchiveV4Files } from './projectArchiveV4';
-import { safeExchangePath } from './projectExchangeDomain';
+import { readProjectArchiveV4Files } from './projectTransfer/projectArchiveV4';
+import { safeExchangePath } from './projectTransfer/projectExchangeDomain';
 import { configValuesEqual } from './configPatch';
 
 export interface NativeMissingAssetProof {
@@ -60,7 +60,7 @@ export async function prepareNativeMissingAssetBackup(expected: ProjectModelTran
   const primary = await nativeMissingAssetRoot(expected, expected.aggregate.project.storageRootRef);
   for (const root of expected.aggregate.project.storageBindings) directories.set(root.rootRef, root.rootRef === expected.aggregate.project.storageRootRef
     ? primary : `${primary.replace(/[\\/]+$/, '')}/roots/${root.rootRef}`);
-  const { currentStoragePaths } = await import('./projectModelArchiveNativePort');
+  const { currentStoragePaths } = await import('./projectTransfer/projectModelArchiveNativePort');
   const currentPaths = currentStoragePaths(expected, directories);
   const proofs: NativeMissingAssetProof[] = [];
   const batches = new Map<string, { root: string; assets: Array<{ path: string; destinationPath: string; bytes: number; sha256: string }> }>();

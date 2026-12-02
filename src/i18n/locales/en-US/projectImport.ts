@@ -12,7 +12,12 @@ const projectImport: Record<string, string> = {
   '冲突': 'Conflict', '自动合并，可调整': 'Automatic; adjustable', '查看共同版本': 'View common revision',
   '（不存在 / 已删除）': '(Absent / deleted)', '当前筛选没有改动': 'No changes match this filter', '改动分页': 'Change pages',
   '可选追加': 'Optional append', '聊天记录': 'Chat history', '项目记忆': 'Project memories', '应用更新': 'Apply update',
-  '正在处理，请稍候…': 'Processing…', '取消导入': 'Cancel import', '已取消导入，原项目未改变': 'Import cancelled; the original project is unchanged',
+  '正在处理，请稍候…': 'Processing…', '取消导入': 'Cancel import', '已取消导入': 'Import cancelled',
+  '已取消导入，原操作 {id} 已保留，可继续原操作': 'Import cancelled. Operation {id} was kept and can be resumed.',
+  '正在准备更新前备份…': 'Preparing a backup before updating…', '正在传输素材…': 'Transferring assets…', '正在停止传输…': 'Stopping transfer…',
+  '共享素材同步': 'Shared asset sync', '重新读取项目': 'Reload project',
+  '共享素材同步尚未完成，当前画布为只读。': 'Shared asset sync is pending. The canvas is read-only.',
+  '素材正在导入，请等导入完成后再离开当前画布': 'Wait for the asset import to finish before leaving this canvas.',
   '素材预览': 'Media preview', '收起全文': 'Collapse text', '显示全文': 'Show full text', '个分集': 'episodes', '个素材': 'assets',
   '旧项目包没有可靠共同版本。更新时每项差异都需要人工选择；请仔细核对分集与删除项。': 'Legacy archives have no verified common revision. Review each difference, especially episodes and deletions.',
   '补充最初交接的项目包': 'Provide the original handoff archive', '我确认这是双方开始修改前的共同版本；选择错误会影响自动合并和删除判断。': 'I confirm this is the common revision before either side edited. An incorrect choice affects merges and deletions.',
@@ -21,7 +26,7 @@ const projectImport: Record<string, string> = {
   '请取消“只看冲突”，调整关联节点、分组、连线或素材的选择。': 'Turn off “Conflicts only” and adjust related nodes, groups, edges or assets.',
   '导入更新恢复点': 'Import recovery points', '项目导入恢复点': 'Project import recovery points', '此项目尚无导入恢复点': 'No import recovery points yet',
   '恢复会替换整部剧的画布、分集、设置与创作资产。当前状态会另存恢复点，聊天和记忆保留。': 'Restore all canvases, episodes, settings and creative assets in the series. Save the current state as another recovery point. Keep chats and memories.',
-  '确认将当前项目恢复为所选时间点？': 'Restore this project to the selected point?', '确认恢复': 'Confirm restore', '正在恢复…': 'Restoring…',
+  '确认将当前项目恢复为所选时间点？': 'Restore this project to the selected point?', '确认恢复': 'Confirm restore',
   '导入更新前': 'Before import update', '恢复操作前': 'Before restore', '项目与分集': 'Project and episodes', '画布节点': 'Canvas node', '镜头行': 'Shot row', '素材文件': 'Asset file',
 };
 export default projectImport;

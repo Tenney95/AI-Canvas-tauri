@@ -41,6 +41,7 @@ import {
   listProviderDocGrants,
   releaseProviderDocRead,
 } from '../providerDocsGrantService';
+import type { AgentToolSchema } from '../agentToolSchemas';
 import {
   registerAgentTool,
   type AgentToolContext,
@@ -80,6 +81,41 @@ const IMAGE_REFERENCE_REQUEST_MODES: ImageReferenceRequestMode[] = [
   'generation-json-image-data-urls',
   'edits-multipart',
 ];
+
+function numberRangeInputSchema(): AgentToolSchema {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      min: { type: 'number' },
+      max: { type: 'number' },
+      minExclusive: { type: 'boolean' },
+      maxExclusive: { type: 'boolean' },
+    },
+  };
+}
+
+function videoCapabilityOverridesInputSchema(keys: readonly string[]): AgentToolSchema {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties: Object.fromEntries(
+      keys.map((key) => [key, {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ratios: {
+            type: 'array', minItems: 1, maxItems: 12,
+            items: { type: 'string', minLength: 1, maxLength: 24 },
+          },
+          defaultRatio: { type: 'string', minLength: 1, maxLength: 24 },
+          requiresRatio: { type: 'boolean' },
+          automaticDurationOnly: { type: 'boolean' },
+        },
+      }]),
+    ),
+  };
+}
 
 function providerDocsError(error: unknown) {
   // Tauri invoke 的拒绝是纯字符串而非 Error，直接丢弃会把真实原因（如域名解析、
@@ -566,42 +602,8 @@ export function registerProviderConfigAgentTools(): Array<() => void> {
                     defaultResolution: { type: 'string', maxLength: 24 },
                     ratios: { type: 'array', items: { type: 'string' }, maxItems: 12 },
                     defaultRatio: { type: 'string', maxLength: 24 },
-                    inputModeCapabilities: {
-                      type: 'object',
-                      additionalProperties: false,
-                      properties: Object.fromEntries(
-                        ['text', 'keyframe', 'reference', 'mixed'].map((mode) => [mode, {
-                          type: 'object',
-                          additionalProperties: false,
-                          properties: {
-                            ratios: {
-                              type: 'array',
-                              minItems: 1,
-                              maxItems: 12,
-                              items: { type: 'string', minLength: 1, maxLength: 24 },
-                            },
-                            defaultRatio: { type: 'string', minLength: 1, maxLength: 24 },
-                            requiresRatio: { type: 'boolean' },
-                            automaticDurationOnly: { type: 'boolean' },
-                          },
-                        }]),
-                      ),
-                    },
-                    operationCapabilities: {
-                      type: 'object', additionalProperties: false,
-                      properties: Object.fromEntries(
-                        ['text-to-video', 'image-to-video', 'video-to-video'].map((operation) => [operation, {
-                          type: 'object', additionalProperties: false,
-                          properties: {
-                            ratios: { type: 'array', minItems: 1, maxItems: 12,
-                              items: { type: 'string', minLength: 1, maxLength: 24 } },
-                            defaultRatio: { type: 'string', minLength: 1, maxLength: 24 },
-                            requiresRatio: { type: 'boolean' },
-                            automaticDurationOnly: { type: 'boolean' },
-                          },
-                        }]),
-                      ),
-                    },
+                    inputModeCapabilities: videoCapabilityOverridesInputSchema(['text', 'keyframe', 'reference', 'mixed']),
+                    operationCapabilities: videoCapabilityOverridesInputSchema(['text-to-video', 'image-to-video', 'video-to-video']),
                     frameRates: {
                       type: 'array',
                       items: { type: 'number', minimum: 1, maximum: 240 },
@@ -630,62 +632,17 @@ export function registerProviderConfigAgentTools(): Array<() => void> {
                           type: 'object',
                           additionalProperties: false,
                           properties: {
-                            width: {
-                              type: 'object',
-                              additionalProperties: false,
-                              properties: {
-                                min: { type: 'number' },
-                                max: { type: 'number' },
-                                minExclusive: { type: 'boolean' },
-                                maxExclusive: { type: 'boolean' },
-                              },
-                            },
-                            durationSeconds: {
-                              type: 'object',
-                              additionalProperties: false,
-                              properties: {
-                                min: { type: 'number' },
-                                max: { type: 'number' },
-                                minExclusive: { type: 'boolean' },
-                                maxExclusive: { type: 'boolean' },
-                              },
-                            },
-                            totalDurationSeconds: {
-                              type: 'object',
-                              additionalProperties: false,
-                              properties: {
-                                min: { type: 'number' },
-                                max: { type: 'number' },
-                                minExclusive: { type: 'boolean' },
-                                maxExclusive: { type: 'boolean' },
-                              },
-                            },
+                            width: numberRangeInputSchema(),
+                            durationSeconds: numberRangeInputSchema(),
+                            totalDurationSeconds: numberRangeInputSchema(),
                           },
                         },
                         referenceAudio: {
                           type: 'object',
                           additionalProperties: false,
                           properties: {
-                            durationSeconds: {
-                              type: 'object',
-                              additionalProperties: false,
-                              properties: {
-                                min: { type: 'number' },
-                                max: { type: 'number' },
-                                minExclusive: { type: 'boolean' },
-                                maxExclusive: { type: 'boolean' },
-                              },
-                            },
-                            totalDurationSeconds: {
-                              type: 'object',
-                              additionalProperties: false,
-                              properties: {
-                                min: { type: 'number' },
-                                max: { type: 'number' },
-                                minExclusive: { type: 'boolean' },
-                                maxExclusive: { type: 'boolean' },
-                              },
-                            },
+                            durationSeconds: numberRangeInputSchema(),
+                            totalDurationSeconds: numberRangeInputSchema(),
                           },
                         },
                       },

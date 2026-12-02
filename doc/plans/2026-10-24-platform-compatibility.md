@@ -58,7 +58,7 @@
 
 ```sh
 # 仓库根目录
-npx vitest run tests/services/videoEditorMediaService.test.ts tests/services/videoEditorComposite.test.ts tests/services/pluginVideoPlaybackService.test.ts tests/services/externalEditors.test.ts
+npx vitest run tests/services/videoEditorMediaService.test.ts tests/services/videoEditorComposite.test.ts tests/services/plugins/pluginVideoPlaybackService.test.ts tests/services/externalEditors.test.ts
 
 # src-tauri/，Linux 剪贴板用例需在 Linux 执行
 cargo test --lib clipboard::tests

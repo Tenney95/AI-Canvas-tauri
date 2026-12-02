@@ -87,7 +87,7 @@ Tauri 桌面验收：
 
 状态：运行时终止保护已实现，完成源码、引用、UTF-8 与差异空白静态核对；提交时复用既有钩子执行本批 5 个 TS 文件的定向 ESLint。本次未运行测试、类型检查、构建或桌面验收，待用户验收。
 
-边界：运行时截断只保证本项几何遍历结束，不表示异常父链可由整个 React Flow 或其他模块合法加载。[projectTransferService.ts](../../src/services/projectTransferService.ts) 的归档形状检查尚未校验节点父链，归档入口的拒绝／修复策略仍需独立处理；本次不变更导入合同，也不自动修复历史数据。
+边界：运行时截断只保证本项几何遍历结束，不表示异常父链可由整个 React Flow 或其他模块合法加载。[projectTransferService.ts](../../src/services/projectTransfer/projectTransferService.ts) 的归档形状检查尚未校验节点父链，归档入口的拒绝／修复策略仍需独立处理；本次不变更导入合同，也不自动修复历史数据。
 
 Tauri 桌面验收：
 
@@ -230,14 +230,14 @@ Tauri 桌面验收（准备已有的 RelayOn／LIBAPI 测试模型配置、自�
 
 | 领域 | 共享入口与调用方 | 保留边界 |
 |---|---|---|
-| ComfyUI 响应错误处理 | [comfyQuery.ts](../../src/services/comfyQuery.ts) 导出原样迁入的 `assertComfyResponse`，工作流执行、资源管理及助手 JSON 读取共用 | 成功时不读正文；失败读一次，正文不可读按空内容回退，文案仍包含动作／HTTP 状态及前 200 字符。提交专用 `formatComfyPromptError` 和轮询鉴权错误不替换，短查询超时预算不变 |
-| ComfyUI 工作流文件名清洗 | [comfyUIWindowService.ts](../../src/services/comfyUIWindowService.ts) 导出原清洗函数，[comfyAgentService.ts](../../src/services/comfyAgentService.ts) 导入复用 | 非法字符、空白、默认名及 `.json` 后缀处理不变；窗口回传校验、会话／项目保存凭证、服务器绑定和原生写入授权仍留在各自调用方 |
+| ComfyUI 响应错误处理 | [comfyQuery.ts](../../src/services/comfyWorkflow/comfyQuery.ts) 导出原样迁入的 `assertComfyResponse`，工作流执行、资源管理及助手 JSON 读取共用 | 成功时不读正文；失败读一次，正文不可读按空内容回退，文案仍包含动作／HTTP 状态及前 200 字符。提交专用 `formatComfyPromptError` 和轮询鉴权错误不替换，短查询超时预算不变 |
+| ComfyUI 工作流文件名清洗 | [comfyUIWindowService.ts](../../src/services/comfyUIWindowService.ts) 导出原清洗函数，[comfyAgentService.ts](../../src/services/comfyWorkflow/comfyAgentService.ts) 导入复用 | 非法字符、空白、默认名及 `.json` 后缀处理不变；窗口回传校验、会话／项目保存凭证、服务器绑定和原生写入授权仍留在各自调用方 |
 | 视频元素资源释放 | [canvasVideoPreviewCache.ts](../../src/components/nodes/shared/video/canvasVideoPreviewCache.ts) 的既有 `releaseCanvasVideo` 接口委托 [viewportVideoResource.ts](../../src/components/shared/viewportVideoResource.ts) | 原 HTMLVideoElement／null 签名不变，仍依次暂停、移除 src、调用 load；封面调度、取消、Blob 与媒体资源租约不变 |
-| 字节数组相等判断 | [projectFiles.ts](../../src/services/fs/projectFiles.ts) 导出原 `bytesEqual`，[directorSceneService.ts](../../src/services/directorSceneService.ts) 在既有导入上复用 | 只比较视图长度与逐字节内容；路径授权、不可变写入、哈希、规范序列化及场景／结果清单绑定继续由原调用方校验 |
+| 字节数组相等判断 | [projectFiles.ts](../../src/services/fs/projectFiles.ts) 导出原 `bytesEqual`，[directorSceneService.ts](../../src/services/director/directorSceneService.ts) 在既有导入上复用 | 只比较视图长度与逐字节内容；路径授权、不可变写入、哈希、规范序列化及场景／结果清单绑定继续由原调用方校验 |
 
 未新增模块、依赖或数据迁移，未将不同错误合同、文件权限或资源所有权合并。
 
-在现有 [comfyQuery.test.ts](../../tests/services/comfyQuery.test.ts) 新增 3 项响应读取回归，在 [canvasVideoPreviewCache.test.ts](../../tests/components/canvasVideoPreviewCache.test.ts) 新增 1 项释放顺序及 null 回归；[mediaPreviewMemoryGuard.test.ts](../../tests/components/mediaPreviewMemoryGuard.test.ts) 改为检查公共释放委托，避免要求业务文件保留重复实现。用例已编写／更新，尚未执行。
+在现有 [comfyQuery.test.ts](../../tests/services/comfyWorkflow/comfyQuery.test.ts) 新增 3 项响应读取回归，在 [canvasVideoPreviewCache.test.ts](../../tests/components/canvasVideoPreviewCache.test.ts) 新增 1 项释放顺序及 null 回归；[mediaPreviewMemoryGuard.test.ts](../../tests/components/mediaPreviewMemoryGuard.test.ts) 改为检查公共释放委托，避免要求业务文件保留重复实现。用例已编写／更新，尚未执行。
 
 本次未运行测试，待用户验收；提交时复用既有钩子对本批 11 个 TS 文件执行定向 ESLint，通过后提交。未执行类型检查、构建、真实请求或桌面实测；实现阶段仅完成调用链、迁移文本、UTF-8／原 BOM 与混合换行及差异空白静态核对。
 
@@ -250,9 +250,9 @@ Tauri 桌面验收（准备测试项目、已有 ComfyUI 工作流及完成后�
 
 自动回归由用户在仓库根目录执行：
 
-- ComfyUI：`npx vitest run tests/services/comfyQuery.test.ts tests/services/comfyMemory.test.ts tests/services/comfyAgentService.test.ts tests/services/comfyWorkflowSaveBack.test.ts tests/services/comfyWorkflowAudioIO.test.ts`。
+- ComfyUI：`npx vitest run tests/services/comfyWorkflow/comfyQuery.test.ts tests/services/comfyWorkflow/comfyMemory.test.ts tests/services/comfyWorkflow/comfyAgentService.test.ts tests/services/comfyWorkflowSaveBack.test.ts tests/services/comfyWorkflow/comfyWorkflowAudioIO.test.ts`。
 - 视频资源：`npx vitest run tests/components/canvasVideoPreviewCache.test.ts tests/components/mediaPreviewMemoryGuard.test.ts tests/components/viewportImage.test.tsx`。
-- 项目文件及导演场景：`npx vitest run tests/services/aiAppProjectFiles.test.ts tests/services/directorSceneService.test.ts`。
+- 项目文件及导演场景：`npx vitest run tests/services/aiAppProjectFiles.test.ts tests/services/director/directorSceneService.test.ts`。
 
 类型检查可执行 `npm run typecheck` 与 `npm run test:typecheck`。以上命令本批均未运行。
 
@@ -292,14 +292,14 @@ Tauri 桌面验收（准备测试项目、已有 ComfyUI 工作流及完成后�
 
 ### Q13 P2 批量生成与普通生成存在参数和可执行条件分叉
 
-入口为 [GroupNode.tsx:139](../../src/components/nodes/GroupNode.tsx#L139) 和 [MultiSelectToolbar.tsx:273](../../src/components/canvas/MultiSelectToolbar.tsx#L273)。两者进入 [batchExecute.ts:65](../../src/utils/batchExecute.ts#L65) 的独立单节点执行器，只有 `workflow-api` 分支委托给 `executeGeneration`。
+入口为 [GroupNode.tsx:139](../../src/components/nodes/GroupNode.tsx#L139) 和 [MultiSelectToolbar.tsx:273](../../src/components/canvas/MultiSelectToolbar.tsx#L273)。两者进入 [batchExecute.ts:65](../../src/services/ai/batchExecute.ts#L65) 的独立单节点执行器，只有 `workflow-api` 分支委托给 `executeGeneration`。
 
 已确认的差异：
 
 - 批量直接使用节点原始 `prompt`；普通入口在 [generationService.ts:286](../../src/services/generationService.ts#L286) 和 [AINodeDialog.tsx:445](../../src/components/nodes/AINodeDialog.tsx#L445) 合并项目风格、节点风格与分类型提示词后缀。因此相同节点单独生成与分组生成会使用不同提示词。风格母图已有底层注入，这项缺口指文字风格与后缀，不能扩大为所有参考素材都失效。
-- [batchExecute.ts:167](../../src/utils/batchExecute.ts#L167) 固定调用单张 `generateImage`；后者 [generateImage.ts:60](../../src/services/ai/generateImage.ts#L60) 固定传数量 1，忽略节点 `batchCount`。普通入口处理多图数量及串行多图策略。
+- [batchExecute.ts:167](../../src/services/ai/batchExecute.ts#L167) 固定调用单张 `generateImage`；后者 [generateImage.ts:60](../../src/services/ai/generateImage.ts#L60) 固定传数量 1，忽略节点 `batchCount`。普通入口处理多图数量及串行多图策略。
 - 批量图片／视频／音频参数不传 `runninghubModelParameters`；普通入口有传递，例如 [generationService.ts:540](../../src/services/generationService.ts#L540)。[runninghubMedia.ts:249](../../src/services/ai/providers/runninghubMedia.ts#L249) 使用该字段组装参数，批量会丢掉用户填写的模型专属参数。
-- [batchExecute.ts:444](../../src/utils/batchExecute.ts#L444) 一律要求非空提示词及节点自身模型身份；普通入口 [generationService.ts:277](../../src/services/generationService.ts#L277) 允许云工作流／RunningHub 的无提示词任务，并有项目默认模型解析。批量入口可能提前跳过单独可以执行的节点。
+- [batchExecute.ts:444](../../src/services/ai/batchExecute.ts#L444) 一律要求非空提示词及节点自身模型身份；普通入口 [generationService.ts:277](../../src/services/generationService.ts#L277) 允许云工作流／RunningHub 的无提示词任务，并有项目默认模型解析。批量入口可能提前跳过单独可以执行的节点。
 
 建议让批量层负责筛选、顺序与结果汇总，逐步复用普通生成的参数准备和单节点执行；先迁移图片／视频，再覆盖文本、音频、动画和全景。保留批量一次历史、通知汇总、工作流顺序、旧任务恢复与派生结果守卫，避免简单委托造成重复历史或逐节点 Toast。对话 Agent 的 `generationRuntime` 保持自身授权边界，不一起替换。
 
@@ -307,7 +307,7 @@ Tauri 桌面验收（准备测试项目、已有 ComfyUI 工作流及完成后�
 
 ### Q14 P2 批量排队期间修改节点，后续仍使用旧数据
 
-[batchExecute.ts:574](../../src/utils/batchExecute.ts#L574) 从开始时传入的 `nodes` 构建队列，[第 620 行](../../src/utils/batchExecute.ts#L620) 逐个传入旧节点对象；[第 70 行](../../src/utils/batchExecute.ts#L70) 直接使用旧 `node.data`，直到 [第 109 行](../../src/utils/batchExecute.ts#L109) 才以实时 Store 登记当前 revision 的守卫。
+[batchExecute.ts:574](../../src/services/ai/batchExecute.ts#L574) 从开始时传入的 `nodes` 构建队列，[第 620 行](../../src/services/ai/batchExecute.ts#L620) 逐个传入旧节点对象；[第 70 行](../../src/services/ai/batchExecute.ts#L70) 直接使用旧 `node.data`，直到 [第 109 行](../../src/services/ai/batchExecute.ts#L109) 才以实时 Store 登记当前 revision 的守卫。
 
 触发场景：A、B 有依赖顺序，A 运行期间用户修改 B 的提示词或模型。B 出队时仍发送旧参数，却用修改后的画布 revision 建立守卫；旧请求有机会通过校验并回填到已修改节点。队列初建时的 `loading` 筛选也不能证明 B 到出队时仍未被其他入口启动。此项适用于未委托普通入口的批量路径。
 
@@ -317,7 +317,7 @@ Tauri 桌面验收（准备测试项目、已有 ComfyUI 工作流及完成后�
 
 ### Q15 P3 独立节点批量执行没有并发上限
 
-[batchExecute.ts:628](../../src/utils/batchExecute.ts#L628) 对全部孤立节点直接 `Promise.all`，另有连通节点队列同时运行。选中较多互不连线的节点时会同时开始全部上传／模型请求，既有工作流串行规则只约束工作流节点。
+[batchExecute.ts:628](../../src/services/ai/batchExecute.ts#L628) 对全部孤立节点直接 `Promise.all`，另有连通节点队列同时运行。选中较多互不连线的节点时会同时开始全部上传／模型请求，既有工作流串行规则只约束工作流节点。
 
 建议复用 [runBatchTasks](../../src/services/ai/batchUtils.ts#L10) 的有限 worker 池，从小并发值开始；上限应统计连通队列与孤立队列的合计，同时保留部分成功、稳定统计与工作流顺序，不自动重投付费请求。当前没有吞吐基准或线上限流证据，收益表述仅限“约束请求峰值”，不承诺速度提升。
 
@@ -599,7 +599,7 @@ Q30 样例：speech 的 245/246/250 行、mureka 的 346/348/349 行、youchuan 
 ```powershell
 npx vitest run tests/services/projectSnapshotService.test.ts tests/hooks/useNodeCreation.test.tsx tests/components/nodeMenuModelPreferences.test.tsx tests/services/mediaParameterMappings.test.ts tests/services/runninghubModelManifest.test.ts
 npx vitest run tests/store/history.test.ts tests/services/gridAssetRoundTrip.test.ts tests/services/fsTrash.test.ts tests/services/videoEditorWindowService.test.ts
-npx vitest run tests/services/chat/agentToolExecution.test.ts tests/services/chat/agentRoundExecutor.test.ts tests/services/pluginResourceService.test.ts
+npx vitest run tests/services/chat/agentToolExecution.test.ts tests/services/chat/agentRoundExecutor.test.ts tests/services/plugins/pluginResourceService.test.ts
 ```
 
 现有下游用例不能替代六种新建入口、两个删除 Hook 的直接回归；实施时需补其调用时序和过期场景。Rust 检查与三平台桌面验收须按实际改动范围另行授权，不因列出建议命令就自动执行。
@@ -864,4 +864,125 @@ cargo test --lib blender_runtime::result::tests
 2. 对不同尺寸的多个节点执行平均分布，再用 Shift 拖动间距手柄，核对两侧节点与共同中心、撤销/重做和保存重开；已有实际布局算法与调用保持一致。
 3. ComfyUI 分别使用图片、`video` / `file` 视频槽和音频槽，检查显式素材与普通引用的上传、去重与槽位不足提示。无素材的可选分支仍可摘除，必填分支/独立输出及未知结构保留；主机路径或连线不能被上传文件名覆盖。旧资产索引标签迁移和存储健康占用/压力展示一并回归。
 
-供用户执行，运行目录为仓库根目录：`npx vitest run tests/services/comfyDefaultIONodes.test.ts tests/services/comfyWorkflowAudioIO.test.ts tests/services/comfyMediaRouting.test.ts tests/components/distributionGapHandles.test.tsx tests/services/indexedDbService.test.ts tests/services/storageHealth.test.ts`；按需执行 `npm run typecheck` 与 `npm run test:typecheck`。本轮均未运行，自动化不能代替上述桌面和真实 ComfyUI 验收。回滚仅恢复本批 6 个文件的删除块及键表引用和相关文档，不回退前批提交或用户数据。
+供用户执行，运行目录为仓库根目录：`npx vitest run tests/services/comfyWorkflow/comfyDefaultIONodes.test.ts tests/services/comfyWorkflow/comfyWorkflowAudioIO.test.ts tests/services/comfyWorkflow/comfyMediaRouting.test.ts tests/components/distributionGapHandles.test.tsx tests/services/indexedDbService.test.ts tests/services/storageHealth.test.ts`；按需执行 `npm run typecheck` 与 `npm run test:typecheck`。本轮均未运行，自动化不能代替上述桌面和真实 ComfyUI 验收。回滚仅恢复本批 6 个文件的删除块及键表引用和相关文档，不回退前批提交或用户数据。
+
+## 2026-11-20 外观、模型能力与图片编辑局部精简
+
+已实现，按范围分别提交。本次未运行测试，待用户验收。
+
+- 外观主题的导入校验、迁移和导出共用同一组有序图片槽位，导入和导出复用图片引用替换。原始主题仍先校验再规范化，缺图、损坏及摘要不符均在写入前拒绝。Tauri 桌面端从外观设置导出带共享及独立面板背景的主题，再导入并应用，核对图片和设置。异常与旧版主题的既有覆盖见 [appearanceThemeService.test.ts](../../tests/services/appearanceThemeService.test.ts)。
+- APIMart 的三项 MiniMax-H3 能力记录和两项 Seedance 1.0 Pro 能力记录分别在模块初始化时共用本组构造。静态展开后与原能力表一致，包括型号 ID、能力字段顺序、首尾帧和素材限制。Tauri 桌面端在已配置 APIMart 的项目打开视频参数，核对 H3 与 Seedance 1.0 Fast／Quality 的选项和默认值。在旧项目打开过往 H3 特殊型号节点，确认原型号仍可解析。请求体与目录回归入口见 [apimartGen.test.ts](../../tests/services/apimartGen.test.ts) 和 [providerCatalogService.test.ts](../../tests/services/providerCatalogService.test.ts)。
+- 图片节点的裁切和合成共用启动占位逻辑，沿用独立的任务引用、项目／修订守卫和既有保存流程。Tauri 桌面端准备一张项目图片，分别确认裁切和合成，核对对应弹窗关闭、原图右侧出现一个带对应名称的占位、结果保存及撤销行为。处理中撤销、删除占位或切换项目，核对失效结果不再回填。两种操作交错和切项目仍需在桌面验收。已有参数化用例见 [nodeCriticalInteractions.test.tsx](../../tests/components/nodeCriticalInteractions.test.tsx#L1592)。
+
+在仓库根目录可运行 `npm test -- tests/services/appearanceThemeService.test.ts tests/services/apimartGen.test.ts tests/services/providerCatalogService.test.ts tests/services/generateVideo.test.ts`，图片编辑可运行 `npm test -- tests/components/nodeCriticalInteractions.test.tsx -t 'ImageNode (crop|compose) result saving'`。
+
+## 2026-11-20 管理弹窗与视频能力声明精简
+
+已实现，按范围分别提交。本次未运行测试，待用户验收。
+
+- 工作流、预设和 Skill 管理弹窗共用遮罩与面板动效常量，保留各自的挂载方式、交互和原动画配置。Tauri 桌面端依次打开三个入口，核对打开和关闭、遮罩点击以及各自的操作入口。切换性能模式和系统减少动态效果后再重试，确认关闭时序、可点击区域和焦点行为。工作流交互的已有用例见 [workflowEditorInteraction.test.tsx](../../tests/components/workflowEditorInteraction.test.tsx)，动画本身需实机验收。
+- 厂商配置预览的参考视频宽度及参考音视频单件、总时长共用同一个数值区间构造。工具注册时仍分别创建五个对象，静态展开与原声明逐字一致。Tauri 桌面端可通过对话助手预览视频模型配置，核对合法宽度和时长仍可出草稿、未知字段仍被拒绝。助手和 MCP 的参数结构与校验入口见 [providerConfigTools.test.ts](../../tests/services/chat/providerConfigTools.test.ts#L545)。
+- Seedance 2.0 标准版、Fast 和 Mini 在模块初始化时共用一份基础能力定义，静态展开与原声明逐字一致。Tauri 桌面端使用已配置的 Seedance 2.0 模型分别打开三档参数面板，核对标准版可选 480p、720p、1080p 和 4k，Fast 和 Mini 仍为 480p、720p。另核对原连接的渠道覆盖与 2.5 自动时长。分辨率、渠道和克隆隔离的覆盖入口见 [seedanceModelCapabilities.test.ts](../../tests/services/seedanceModelCapabilities.test.ts)。
+
+在仓库根目录可运行 `npm test -- tests/components/workflowEditorInteraction.test.tsx tests/services/chat/providerConfigTools.test.ts tests/services/seedanceModelCapabilities.test.ts`。
+
+## 2026-11-20 剪贴板节点与桌面跨库复制局部精简
+
+已实现，按范围分别提交。本次未运行测试，待用户验收。
+
+- 剪贴板复用原有媒体扩展名表，十处已准备好媒体的成功节点共用同步组装。读取、落盘回退、图片尺寸测量、节点 ID、批次历史及原生路径的后台复制沿用原流程。Tauri 桌面端在有媒体的项目和默认项目分别通过右键粘贴及键盘粘贴，从图片、HTML 图和本地文件 URI 等来源核对标签、落点、媒体路径和大小。批量粘贴后撤销／重做，重开已保存项目并检查媒体可用性。复核落盘失败回退与导入期间切换项目或剧本页。现有 [clipboard.test.ts](../../tests/store/clipboard.test.ts#L102) 覆盖纯文本切换场景，媒体路径仍待验收。
+- 桌面跨库复制的预检、暂存、提交和清理收敛到一处。两个方向继续各自提供源库、目标库和保存回调。静态展开与原流程一致，包括提交前按原规则回收、开始提交后保留媒体与索引。Tauri 桌面端使用带参考图、声音和关联武器的资产分别复制到项目和全局库，核对新身份、归属、依赖和独立编辑。回归暂存中取消、切换项目和保存回调失败，预期沿用对应的清理或保留规则。现有 [dramaAssetTransferService.test.ts](../../tests/services/dramaAssetTransferService.test.ts#L319) 直接覆盖全局到项目，项目到全局仍需直接验收。
+
+在仓库根目录可运行 `npm test -- tests/store/clipboard.test.ts tests/services/dramaAssetTransferService.test.ts tests/services/episodeAssetService.test.ts`。
+
+## 2026-11-20 生图能力、分镜提示词与参考时长精简
+
+已实现，按范围分别提交。本次未运行测试，待用户验收。
+
+- FLUX.2、Qwen 和 Grok 的十项基础生图能力在模块初始化时按系列复用构造，保留分辨率、参考图张数、Data URL 支持和旧别名。APIMart 专属覆盖及请求构造沿用原路径。Tauri 桌面端在已配置渠道的图像节点选择这些型号，核对分辨率、批量张数和参考图上限，重点验收 Qwen 2.0／3.0 的不同限制及 Grok 渠道覆盖。已有请求回归见 [mediaModelCapabilities.test.ts](../../tests/services/mediaModelCapabilities.test.ts) 和 [apimartGen.test.ts](../../tests/services/apimartGen.test.ts)。
+- 横版和竖版的四个内置故事分镜模板分别复用固定段落。静态展开后的 UTF-8 字节逐一相同，包括原空格、换行、编号及输入占位符。Tauri 桌面端在图像节点填入测试正文，从快捷指令与预设工具栏检查四个入口、顺序和填充结果。相关菜单行为见 [slashCommandFolders.test.tsx](../../tests/components/slashCommandFolders.test.tsx)。
+- 自定义视频模型的参考视频与参考音频共用单件时长字段的更新逻辑，六个控件沿用原解析、禁用条件和提交入口。Tauri 桌面端从厂商设置展开一个自定义视频模型的能力编辑器，为两类素材设置不同最短和最长值，分别填写 0、清空输入并切换严格上限，核对未编辑的另一类、宽度及总时长等字段。保存后重开检查生效值与清空状态。已有归一化回归见 [providerVideoCapabilityEditor.test.ts](../../tests/components/providerVideoCapabilityEditor.test.ts)，六个控件的直接交互仍待桌面验收。
+
+在仓库根目录可运行 `npm test -- tests/services/mediaModelCapabilities.test.ts tests/services/apimartGen.test.ts tests/components/slashCommandFolders.test.tsx tests/components/providerVideoCapabilityEditor.test.ts`。
+
+## 2026-11-20 RunningHub 参数与预览显示精简
+
+已实现，按范围分别提交。本次未运行测试，待用户验收。
+
+- RunningHub 的 Seedance 2.5 与 Seedream 5.0 Pro 八个端点共用四组参数构造。逐处展开后与原目录源码一致，每个端点仍单独创建参数及嵌套对象。Tauri 桌面端可在已配置的 RunningHub 连接选择对应端点，核对字段顺序、默认值、枚举和参考素材槽。目录哈希与对象隔离的已有用例见 [runninghubModelManifest.test.ts](../../tests/services/runninghubModelManifest.test.ts#L14)。
+- 外观预设节点预览共用图片、视频的缩略图容器和图片、视频、文本的提示词行。Tauri 桌面端在空画布及含图片、视频、文本节点的项目打开外观设置，分别核对深浅主题、缩略图、播放标记、比例和提示词。使用失效缩略图检查原隐藏行为，并切换预览节点类型复核新图片可显示。现有用例见 [appearanceSettings.test.tsx](../../tests/components/appearanceSettings.test.tsx#L56)。
+- 提示词编辑器和只读预览共用节点样式、工作流样式及工作流图标三张表。两侧保留各自的默认样式、解析、编号和交互。Tauri 桌面端在节点提示词中放入文本及图片引用和工作流输入，打开对应只读预览，核对类型样式、图标、编号和点击行为。再用缺失引用和未闭合的工作流值复核各自原回退。现有用例见 [promptChipViewer.test.tsx](../../tests/components/promptChipViewer.test.tsx) 和 [mentionEditorImageIndices.test.ts](../../tests/components/mentionEditorImageIndices.test.ts)。
+
+在仓库根目录可运行 `npm test -- tests/services/runninghubModelManifest.test.ts tests/components/appearanceSettings.test.tsx tests/components/promptChipViewer.test.tsx tests/components/mentionEditorImageIndices.test.ts tests/components/richTextChipSafety.test.ts`。
+
+## 2026-11-20 退役控件、RunningHub 字段与旧单图入口精简
+
+已实现，按范围分别提交。本次未运行测试，待用户验收。
+
+- 清理旧视频帧数控件、旧画布缩放滑块和旧资产文件夹标签样式。浅色主题的联合选择器继续覆盖其他成员。Tauri 桌面端在深浅主题分别打开视频参数、画布缩放和外部文件夹导航，核对秒数输入、缩放加减及锁定、文件夹层级和浅色筛选控件。现有入口见 [videoParamSelectorProtocol.test.ts](../../tests/components/videoParamSelectorProtocol.test.ts)、[useCanvasWheelZoom.test.ts](../../tests/hooks/useCanvasWheelZoom.test.ts) 与 [assetsPanelDrawer.test.tsx](../../tests/components/assetsPanelDrawer.test.tsx)。
+- RunningHub 的 18 个 Seedance 2.0 Global／SparkVideo 端点在原位置复用 `generateAudio`、`ratio`、`returnLastFrame`、`seed` 的构造，每次创建独立字段及嵌套对象。静态展开后字段内容与顺序一致。Tauri 桌面端选择对应文生、图生和多参考端点，核对四个字段的原值和顺序，以及参考素材与分辨率等其余设置。已有全表哈希、对象隔离及请求构造断言见 [runninghubModelManifest.test.ts](../../tests/services/runninghubModelManifest.test.ts#L14) 和 [runninghubMedia.test.ts](../../tests/services/runninghubMedia.test.ts#L173)。
+- 移除无调用的旧单图捕获入口和两处专用导入。Tauri 桌面端在新项目复核引用本地图片的视频节点及已有任务恢复，确认有效图片仍可读取，引用丢失或图片内容变化仍按原验证逻辑处理。现有边界回归见 [nativeVideoImageReference.test.ts](../../tests/services/nativeMedia/nativeVideoImageReference.test.ts) 和 [nativeMediaStoppedProjection.test.ts](../../tests/services/nativeMedia/nativeMediaStoppedProjection.test.ts)。
+
+在仓库根目录可运行 `npm test -- tests/components/videoParamSelectorProtocol.test.ts tests/hooks/useCanvasWheelZoom.test.ts tests/components/assetsPanelDrawer.test.tsx tests/services/runninghubModelManifest.test.ts tests/services/runninghubMedia.test.ts tests/services/nativeMedia/nativeVideoImageReference.test.ts tests/services/nativeMedia/nativeMediaStoppedProjection.test.ts`。
+
+## 2026-11-20 扩图、模型菜单与 Qwen 参数精简
+
+已实现，按范围分别提交。本次未运行测试，待用户验收。
+
+- 移除已被统一生成流程替代的 APIMart 专用扩图模块及其专用测试引用。保留图像节点的扩图入口和 APIMart 厂商适配器。Tauri 桌面端从已加载图片的图像节点进入扩图，选定画幅和已配置的 APIMart 模型后生成。核对只创建一个生成节点、原图不变、失败后重试继续使用原垫图。创建、项目切换和未知提交的回归入口见 [imageOutpaintService.test.ts](../../tests/services/imageOutpaintService.test.ts)，APIMart 请求与轮询行为见 [apimartGen.test.ts](../../tests/services/apimartGen.test.ts)。
+- 删除模型菜单旧厂商徽标、工作流空态和定位修饰样式。现用小徽标、工作流圆点、基础菜单定位和主题规则保持原样。Tauri 桌面端在深浅主题下打开节点模型菜单，缩窄窗口并靠近画布边缘重开，核对菜单仍可见、可选厂商模型和工作流。切换到无可用工作流的连接，核对原有过滤及当前选择。相关回归入口见 [modelSelectorWorkflows.test.tsx](../../tests/components/modelSelectorWorkflows.test.tsx)。
+- RunningHub Qwen Image 3.0 普通版与 Pro 的四个端点在模块初始化时分别复用文生图和编辑参数构造。完整目录静态展开后与原源码逐字节一致，各端点仍独立创建参数及嵌套对象。Tauri 桌面端在已配置的 RunningHub 连接选择四个端点，核对字段顺序、参考图槽和种子设置，普通编辑仍默认 `0`，其余三项仍无默认值。目录哈希、对象隔离和请求构造的回归入口见 [runninghubModelManifest.test.ts](../../tests/services/runninghubModelManifest.test.ts#L14) 和 [runninghubMedia.test.ts](../../tests/services/runninghubMedia.test.ts#L173)。
+
+在仓库根目录可运行 `npm test -- tests/services/imageOutpaintService.test.ts tests/services/apimartGen.test.ts tests/components/nodeCriticalInteractions.test.tsx tests/components/modelSelectorWorkflows.test.tsx tests/services/runninghubModelManifest.test.ts tests/services/runninghubMedia.test.ts`。
+
+## 2026-11-20 Seedance 适配、节点预览样式与 Wan 2.7 参数精简
+
+已实现，按范围分别提交。本次未运行测试，待用户验收。
+
+- 移除已无业务调用的旧 Seedance 能力适配函数及其专用测试。现行通用能力解析和 APIMart 请求构造保持原样。Tauri 桌面端重开一个含已保存通用视频模型的项目，核对显式声明的时长、画幅、分辨率和音频开关。分别选择未声明能力的通用模型和已配置的 APIMart Seedance，核对原有参数、参考素材限制和请求预览。现行回归入口见 [videoModelCapabilityResolver.test.ts](../../tests/services/videoModelCapabilityResolver.test.ts)、[videoParamSelectorProtocol.test.ts](../../tests/components/videoParamSelectorProtocol.test.ts) 和 [apimartGen.test.ts](../../tests/services/apimartGen.test.ts)。
+- 删除无组件消费者的旧全屏关闭、Markdown 预览与工具栏、视频播放器样式。保留当前视频封面、节点圆角和全屏文本框、标题区及绝对关闭按钮。Tauri 桌面端在深浅主题下打开 Markdown 和纯文本全屏，核对编辑、预览和关闭。用含本地视频的节点核对紧凑预览、播放中拖动节点及全屏关闭后回到画布。现有交互入口见 [fullscreenOverlay.test.tsx](../../tests/components/fullscreenOverlay.test.tsx)、[markdownEditor.test.tsx](../../tests/components/markdownEditor.test.tsx) 和 [videoNodePreviewLifecycle.test.tsx](../../tests/components/videoNodePreviewLifecycle.test.tsx)。
+- RunningHub Wan 2.7 和 Spicy 六个端点只在目录初始化时复用 `promptExtend`、`seed` 的构造，仍各自创建字段与嵌套 schema。目录静态展开后与原源码逐字节一致。Tauri 桌面端在已配置的 RunningHub 连接中切换这六个端点，核对两字段仍位于列表末尾，提示词扩展默认开启，种子无默认值，`0` 与 `2147483647` 可用且越界值被拒绝。各端点独有的时长、画幅和参考素材限制照原定义显示。目录摘要、对象隔离和请求构造回归见 [runninghubModelManifest.test.ts](../../tests/services/runninghubModelManifest.test.ts#L14) 和 [runninghubMedia.test.ts](../../tests/services/runninghubMedia.test.ts#L173)。
+
+在仓库根目录可运行 `npm test -- tests/services/videoModelCapabilityResolver.test.ts tests/components/videoParamSelectorProtocol.test.ts tests/services/apimartGen.test.ts tests/components/fullscreenOverlay.test.tsx tests/components/markdownEditor.test.tsx tests/components/videoNodePreviewLifecycle.test.tsx tests/services/runninghubModelManifest.test.ts tests/services/runninghubMedia.test.ts`。
+
+## 2026-11-20 旧目录枚举、下拉样式与 Topaz 参数精简
+
+已实现，按范围分别提交。本次未运行测试，待用户验收。
+
+- 移除无生产调用的旧单层目录枚举和两个无用导入。原专用测试的磁盘删除断言移到现用扫描的三种来源用例，保留对过滤、计数和流式结果的覆盖。Tauri 桌面端在测试项目及可丢弃目录中核对项目、全局和外部素材列表。普通素材、普通 `.pending` 文件和点文件继续列出，新旧原生暂存件在列表隐藏、磁盘文件保留。现有扫描回归见 [assetFolderNavigation.test.ts](../../tests/services/assetFolderNavigation.test.ts#L107) 和 [projectThumbnailExclusion.test.ts](../../tests/services/projectThumbnailExclusion.test.ts)。
+- 删除动画生成帧数、高级预设步骤类型及合成面板混合模式和字体的旧原生下拉样式。Tauri 桌面端在有动画节点、预设与图片素材的测试项目中依次打开这四类控件，分别用鼠标和键盘切换选项，核对定位、焦点和选值。切换深浅主题并缩窄窗口，核对预设网格对齐及菜单可见。相关键盘和弹层边界用例见 [selectPortalBoundary.test.ts](../../tests/components/selectPortalBoundary.test.ts)。
+- RunningHub Topaz 六个图像端点共用输出宽高构造，五个视频端点共用参考视频和输出宽高构造。各端点只在目录初始化时创建独立字段和嵌套 schema，目录静态展开后与原源码逐字节一致。Tauri 桌面端在已配置的 RunningHub 连接中，核对图像端点仍是选填宽高、默认 1920×1080，视频端点仍需参考视频和宽高、默认 1280×720。检查边界 1 和 32000 及越界拒绝，核对字段顺序、各增强模式的其余选项。目录摘要、对象隔离和请求构造用例见 [runninghubModelManifest.test.ts](../../tests/services/runninghubModelManifest.test.ts#L14) 和 [runninghubMedia.test.ts](../../tests/services/runninghubMedia.test.ts#L173)。
+
+在仓库根目录可运行 `npm test -- tests/services/assetFolderNavigation.test.ts tests/services/projectThumbnailExclusion.test.ts tests/services/configSecretStorage.test.ts tests/components/selectPortalBoundary.test.ts tests/services/runninghubModelManifest.test.ts tests/services/runninghubMedia.test.ts`。
+
+## 2026-11-20 旧画布控件、分组改名与视频能力 Schema 精简
+
+已实现，按范围分别提交。本次未运行测试，待用户验收。
+
+- 删除 React Flow 旧缩放控件的专属样式，保留自定义工具栏、小地图样式和长按防误触判断。Tauri 桌面端在含节点的项目中切换深浅主题，通过右下角工具栏试放大、缩小、适应视图和锁定缩放，再用小地图定位。长按菜单仍可从空白画布打开，从节点和控件上操作时不误触。现有回归见 [useCanvasViewportPreferences.test.ts](../../tests/hooks/useCanvasViewportPreferences.test.ts) 和 [useCanvasLongPressRadialMenuPointer.test.ts](../../tests/hooks/useCanvasLongPressRadialMenuPointer.test.ts#L179)。
+- 删除无生产调用的整目录改名函数。现行分组改名仍逐文件迁移项目引用，保存成功后清理旧空目录。「同名改名」用例改为观察现用建目录及文件同步入口。Tauri 桌面端在测试项目中对含本地图片或分镜帧的分组改名，核对标签、媒体路径和重开项目后的可用性。再提交同名及已占用名称，核对没有产生第二份文件或改写引用。用例还覆盖保存失败保留源文件。见 [groupFolders.test.ts](../../tests/store/groupFolders.test.ts)。
+- 厂商配置预览工具在注册时共用输入模式和生成操作的能力覆盖 Schema 构造。静态展开确认两组键的顺序、约束和嵌套对象隔离保持原样。Tauri 桌面端通过对话助手预览自定义视频模型，用合法的 `keyframe` 和 `video-to-video` 覆盖核对画幅、默认画幅、是否必选画幅及仅自动时长的声明。再传入未知操作键或空画幅数组，预期仍在草稿生成前拒绝。已连接 MCP 的客户端可核对同一工具的声明顺序。现有接受和拒绝用例见 [providerConfigTools.test.ts](../../tests/services/chat/providerConfigTools.test.ts#L545)。
+
+在仓库根目录可运行 `npm test -- tests/hooks/useCanvasViewportPreferences.test.ts tests/hooks/useCanvasLongPressRadialMenuPointer.test.ts tests/store/groupFolders.test.ts tests/services/chat/providerConfigTools.test.ts`。
+
+## 2026-11-20 旧预览样式、文本分镜与 xAI 视频协议精简
+
+已实现，按范围分别提交。本次未运行测试，待用户验收。
+
+- 清理角色捕获旧图片区、独立资源搜索旧瀑布流和动画节点旧整图的专属样式。Tauri 桌面端在有图片和动画的测试项目中，依次打开角色捕获、独立资源搜索和动画节点。切换深浅主题并缩窄窗口，核对图片完整显示、搜索三列滚动追加、动画网格与逐帧播放。现有数据和播放回归见 [characterActionMedia.test.ts](../../tests/components/characterActionMedia.test.ts)、[assetSearchService.test.ts](../../tests/services/assetSearchService.test.ts) 和 [animationNodePreview.test.tsx](../../tests/components/animationNodePreview.test.tsx)。
+- 两份文本分镜模板在模块初始化时共用正文构造。静态展开结果与原标准版、秒级版逐字节一致，包含各自的空行、措辞和输入占位符。Tauri 桌面端在接入受控文本模型的测试节点中输入短正文，分别从快捷指令与已配置的预设工具栏触发两个模板。核对入口顺序、实际请求正文只替换一次、两版原有空行与措辞及直接执行行为。现有 [slashCommandFolders.test.tsx](../../tests/components/slashCommandFolders.test.tsx) 覆盖菜单交互，两版全文由静态对照核实。
+- xAI Grok Imagine 两套视频协议在模块初始化时共用构造，各自创建请求和响应对象，并沿用同一个轮询对象。静态展开与原声明一致，包括单图生视频的 `image.url` 原位置及任务摘要输入。在接入受控视频接口的 Tauri 桌面项目选择文生视频和单图生视频，核对仅后者发送首图，时长、画幅、分辨率及字段顺序一致。使用固定 `request_id` 验证轮询沿用原任务，重开已有待续任务或让其失败，核对继续查询原 ID 及原错误处理。请求和轮询用例见 [xaiModelManifest.test.ts](../../tests/services/xaiModelManifest.test.ts#L72)。
+
+在仓库根目录可运行 `npm test -- tests/components/characterActionMedia.test.ts tests/services/assetSearchService.test.ts tests/components/animationNodePreview.test.tsx tests/components/slashCommandFolders.test.tsx tests/services/xaiModelManifest.test.ts`。
+
+## 2026-11-20 RunningHub 与中转渠道的公共模型参数
+
+按图像、视频、音频分别归并。本次未运行测试，待用户验收。
+
+检查了 RunningHub 本地标准目录的 347 个端点（图像 97、视频 214、音频 36），以及 APIMart、CCC、ToAPIs、LibAPI、万象、Amam、GRSAI、Sora2U 的内置定义和现有共享模板。Lec 按快速适配合同检查，Muse 保留网页生成边界。文本执行已有公共协议，渠道精确型号、目录白名单、输入模态和上下文限制分别声明。自定义连接和用户工作流仍按各自配置解析。
+
+- 图像组复用 RunningHub 同族端点的相同字段、LibAPI 的同序图片模式、ToAPIs GPT Image 2 与 Seedream 的渠道共用项，以及 APIMart 相关生图能力的同族公共定义。保留每个入口的枚举次序、默认值、字段缺省和独立对象。Tauri 桌面端在已配置的连接中分别选择普通／VIP／官方 GPT、Seedream、Wan 2.7 普通／Pro 和有编辑模式差异的 LibAPI 模型，核对尺寸、质量、参考图及批量上限，再预览文生、编辑和多参考请求。模式例外和渠道字段用 [libapiModelManifest.test.ts](../../tests/services/libapiModelManifest.test.ts)、[toapisModelManifest.test.ts](../../tests/services/toapisModelManifest.test.ts) 及 [mediaModelCapabilities.test.ts](../../tests/services/mediaModelCapabilities.test.ts) 回归。
+- 视频组复用 RunningHub FLUX 3、Seedance／SparkVideo、Kling、Vidu、Wan、H3、PixVerse 等同族条目的公共字段。LibAPI 复用同族时长、画质与参考限制，ToAPIs 复用 Seedance／H3 的素材字段和标准／Fast 的公共覆写。Tauri 桌面端用已配置的连接分别预览文生、首尾帧、多参考和视频输入请求，核对 FLUX 3 草稿增强的独有入口、固定／自动时长、分辨率、原生档位、必填参考及声音开关。使用原有待续任务检查查询仍绑定原模型和回执。目录摘要、对象隔离与无提交请求构造用 [runninghubModelManifest.test.ts](../../tests/services/runninghubModelManifest.test.ts#L14) 和 [runninghubMedia.test.ts](../../tests/services/runninghubMedia.test.ts#L173) 回归。
+- 音频组复用 RunningHub 同族语音和音乐端点的相同参数、LibAPI 两个 Gemini TTS 的音色与格式，以及 APIMart 和标准接口已共用的语音／音乐字段映射。Tauri 桌面端分别预览 TTS 和音乐请求，核对音色顺序、默认值、格式、语速和未填字段的省略行为。LibAPI Gemini TTS 仍仅有 WAV 且无语速参数，RunningHub 现行不支持的 Base64 输出仍被拒绝。请求边界见 [libapiModelManifest.test.ts](../../tests/services/libapiModelManifest.test.ts#L267) 和 [mediaParameterMappings.test.ts](../../tests/services/mediaParameterMappings.test.ts#L80)。
+
+按源码静态展开核对参数、缺省 `undefined`、枚举次序、各处独立分配及原有映射。可在仓库根目录执行 `npm test -- tests/services/runninghubModelManifest.test.ts tests/services/runninghubMedia.test.ts tests/services/libapiModelManifest.test.ts tests/services/toapisModelManifest.test.ts tests/services/mediaModelCapabilities.test.ts tests/services/mediaParameterMappings.test.ts tests/services/modelCapabilityTemplateCompatibility.test.ts`。

@@ -3,31 +3,23 @@
  * 收起只能通过面板右上角的关闭按钮。分集各自是一张画布，点一下就切过去；
  * 原著与剧本挂在剧集项目上，整部剧共用。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Icon } from '@iconify/react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore';
 import { listEpisodes, resolveOpenTargetId, seriesOwnerId } from '../store/store.utils';
-import { getProjectDataDir, uploadSourceFileToProject } from '../services/fileService';
+import { attachSeriesOriginalFile } from '../services/seriesSourceService';
+import { isEpisodeEditorWriteLocked, registerEpisodeEditorSession, settleEpisodeEditorSessions,
+  subscribeEpisodeEditorWrites } from '../services/episodeEditorSessionService';
 import ModalOverlay from './shared/ModalOverlay';
 import { ModalPresentationContext } from './shared/modalPresentationContext';
 import PopupCloseButton from './shared/PopupCloseButton';
 import EpisodeNameDialog from './shared/EpisodeNameDialog';
 import ProjectAssetsOverlay from './ProjectAssetsOverlay';
 import ScriptWorkbench from './ScriptWorkbench';
-import SeriesSourceBrowser from './SeriesSourceBrowser';
+import SeriesSourceBrowser from './series/SeriesSourceBrowser';
 import { useT } from '../i18n';
 import { focusScriptWorkbenchWindow } from '../services/scriptWorkbenchWindowService';
-
-/** 原著文件落在项目数据目录里，只存相对路径，换机器或导入后仍能定位。 */
-function toProjectRelativePath(filePath: string, projectDir: string | null): string {
-  const path = filePath.replace(/\\/g, '/');
-  const dir = (projectDir ?? '').replace(/\\/g, '/').replace(/\/+$/, '');
-  if (dir && path.toLowerCase().startsWith(`${dir.toLowerCase()}/`)) {
-    return path.slice(dir.length + 1);
-  }
-  return path.split('/').pop() ?? path;
-}
 
 /** 草稿由打开它的那次点击初始化，弹窗自己只管编辑，不用 effect 去同步外部值。 */
 function TextEditorDialog({
@@ -35,6 +27,7 @@ function TextEditorDialog({
   title,
   hint,
   draft,
+  writeLocked,
   onDraftChange,
   onClose,
   onSave,
@@ -43,6 +36,7 @@ function TextEditorDialog({
   title: string;
   hint: string;
   draft: string;
+  writeLocked: boolean;
   onDraftChange: (next: string) => void;
   onClose: () => void;
   onSave: (next: string) => Promise<boolean>;
@@ -51,7 +45,7 @@ function TextEditorDialog({
   const [isSaving, setIsSaving] = useState(false);
 
   const submit = async () => {
-    if (isSaving) return;
+    if (isSaving || writeLocked) return;
     setIsSaving(true);
     try {
       if (await onSave(draft)) onClose();
@@ -61,7 +55,7 @@ function TextEditorDialog({
   };
 
   return (
-    <ModalOverlay isOpen={isOpen} onClose={onClose} ariaLabel={title}>
+    <ModalOverlay isOpen={isOpen} onClose={() => { if (!isSaving) onClose(); }} ariaLabel={title}>
       <div
         className="glass-bevel glass-bevel--panel flex h-[min(72vh,640px)] w-[min(680px,calc(100vw-32px))]
                    flex-col overflow-hidden rounded-2xl border border-[var(--glass-ring)]
@@ -75,11 +69,12 @@ function TextEditorDialog({
             <h2 className="truncate text-sm font-semibold leading-5">{title}</h2>
             <p className="truncate text-[11px] leading-4 text-canvas-text-muted">{hint}</p>
           </div>
-          <PopupCloseButton ariaLabel={t('关闭{title}', { title })} onClick={onClose} />
+          <PopupCloseButton ariaLabel={t('关闭{title}', { title })} onClick={onClose} disabled={isSaving} />
         </header>
         <textarea
           value={draft}
           onChange={(event) => onDraftChange(event.target.value)}
+          disabled={isSaving || writeLocked}
           spellCheck={false}
           className="min-h-0 flex-1 resize-none bg-transparent px-4 py-3 text-[13px] leading-relaxed
                      text-canvas-text outline-none placeholder:text-canvas-text-muted"
@@ -89,7 +84,7 @@ function TextEditorDialog({
           <span className="text-[11px] text-canvas-text-muted">{draft.length} {t('字')}</span>
           <button
             type="button"
-            disabled={isSaving}
+            disabled={isSaving || writeLocked}
             onClick={() => { void submit(); }}
             className="h-8 rounded-lg bg-indigo-500/90 px-4 text-xs font-medium text-white
                        transition-colors hover:bg-indigo-500 disabled:cursor-wait disabled:opacity-60"
@@ -215,6 +210,16 @@ export default function SeriesRail() {
   </>;
 }
 
+interface SeriesScriptEditor {
+  projectId: string;
+  seriesId: string;
+  seriesName: string;
+  exchangeEpoch: number;
+  runtimeEpoch?: string;
+  initialScript: string;
+  draft: string;
+}
+
 function SeriesRailPanel({ onOpenWorkbench }: { onOpenWorkbench: (mode: 'editor' | 'split') => void }) {
   const t = useT();
   const {
@@ -239,7 +244,13 @@ function SeriesRailPanel({ onOpenWorkbench }: { onOpenWorkbench: (mode: 'editor'
   const [assetsOpen, setAssetsOpen] = useState(false);
   const [sourceOpen, setSourceOpen] = useState(false);
   // 打开编辑器时就把草稿装好，弹窗内部不用再和外部值同步
-  const [editorDraft, setEditorDraft] = useState<string | null>(null);
+  const [scriptEditor, setScriptEditorState] = useState<SeriesScriptEditor | null>(null);
+  const scriptEditorRef = useRef<SeriesScriptEditor | null>(null);
+  const pendingScriptSave = useRef(false);
+  const setScriptEditor = useCallback((next: SeriesScriptEditor | null) => {
+    scriptEditorRef.current = next;
+    setScriptEditorState(next);
+  }, []);
   const [episodeNameDialog, setEpisodeNameDialog] = useState<{ episodeId?: string } | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
@@ -253,6 +264,26 @@ function SeriesRailPanel({ onOpenWorkbench }: { onOpenWorkbench: (mode: 'editor'
   const nativeSeries = (series as typeof series & { nativeView?: { canvasId: string | null } })?.nativeView?.canvasId === null;
   const originalWork = series?.series?.originalWork;
   const script = series?.series?.script ?? '';
+  const editingSeriesId = scriptEditor?.seriesId;
+  const scriptWriteLocked = useSyncExternalStore(subscribeEpisodeEditorWrites,
+    () => isEpisodeEditorWriteLocked(editingSeriesId ?? seriesId ?? undefined));
+  useEffect(() => {
+    if (!editingSeriesId) return;
+    return registerEpisodeEditorSession(editingSeriesId, () => {
+      const editor = scriptEditorRef.current;
+      return { dirty: editor?.seriesId === editingSeriesId && editor.draft !== editor.initialScript,
+        saving: editor?.seriesId === editingSeriesId && pendingScriptSave.current };
+    }, () => {
+      const before = scriptEditorRef.current;
+      return () => {
+        if (!before || scriptEditorRef.current !== before) return;
+        const owner = useAppStore.getState().projects.find((item) => item.id === editingSeriesId);
+        if (!owner || (owner.exchangeEpoch ?? 0) !== before.exchangeEpoch) return;
+        const next = owner.series?.script ?? '';
+        setScriptEditor({ ...before, initialScript: next, draft: next });
+      };
+    });
+  }, [editingSeriesId, setScriptEditor]);
 
   if (!currentProjectId || !series) return null;
   const ready = projectLoadStatus === 'ready';
@@ -268,26 +299,52 @@ function SeriesRailPanel({ onOpenWorkbench }: { onOpenWorkbench: (mode: 'editor'
   };
 
   const handleUploadOriginal = () => runBusy('original', async () => {
-    const uploaded = await uploadSourceFileToProject('txt,md', currentProjectId);
-    if (!uploaded) return;
-    if (!uploaded.filePath) {
-      showToast(t('原著需要保存到项目目录，请在桌面端添加'), 'error');
-      return;
+    try { await attachSeriesOriginalFile(currentProjectId, series.id); }
+    catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      const known = ['原著所属项目不存在', '原著所属项目或引用已变化，请重新添加',
+        '原著需要保存到项目目录，请在桌面端添加', '无法确认原著位于原项目目录，请重新添加', '原著引用未保存，已复制的文件保留在原项目目录'];
+      showToast(t(known.includes(message) ? message : '添加原著失败，请检查项目目录后重试'), 'error');
     }
-    const projectDir = await getProjectDataDir(currentProjectId);
-    await updateSeriesInfo({
-      originalWork: {
-        fileName: uploaded.fileName,
-        relativePath: toProjectRelativePath(uploaded.filePath, projectDir),
-        addedAt: Date.now(),
-      },
-    });
   });
 
   const handleRemoveOriginal = () => runBusy('original', async () => {
     // 只解除引用，文件留在项目目录里，避免误删用户的原稿。
     await updateSeriesInfo({ originalWork: undefined });
   });
+
+  const saveScript = async (next: string) => {
+    const editor = scriptEditorRef.current;
+    if (!editor || pendingScriptSave.current || isEpisodeEditorWriteLocked(editor.seriesId)) return false;
+    const assertCurrent = () => {
+      const state = useAppStore.getState();
+      if (state.currentProjectId !== editor.projectId
+        || seriesOwnerId(state.projects, editor.projectId) !== editor.seriesId
+        || state.projectExecutionContext?.runtimeEpoch !== editor.runtimeEpoch) {
+        throw new Error('剧本所属项目已变化，已保留草稿');
+      }
+    };
+    try {
+      assertCurrent();
+    } catch {
+      showToast(t('剧本所属项目已变化，已保留草稿'), 'error');
+      return false;
+    }
+    pendingScriptSave.current = true;
+    try {
+      const saved = await updateSeriesInfo({ script: next }, {
+        expectedSeriesId: editor.seriesId, expectedExchangeEpoch: editor.exchangeEpoch,
+        expectedScript: editor.initialScript, assertCurrent,
+      });
+      if (saved) settleEpisodeEditorSessions(editor.seriesId);
+      return saved;
+    } catch {
+      showToast(t('剧本保存失败，已保留草稿'), 'error');
+      return false;
+    } finally {
+      pendingScriptSave.current = false;
+    }
+  };
 
   return (
     <>
@@ -397,8 +454,16 @@ function SeriesRailPanel({ onOpenWorkbench }: { onOpenWorkbench: (mode: 'editor'
                   </div>
                   <button
                     type="button"
-                    disabled={!ready}
-                    onClick={() => setEditorDraft(script)}
+                    disabled={!ready || scriptWriteLocked}
+                    onClick={() => {
+                      if (isEpisodeEditorWriteLocked(series.id)) return;
+                      const state = useAppStore.getState();
+                      const owner = state.projects.find((item) => item.id === series.id);
+                      if (!owner || state.currentProjectId !== currentProjectId || seriesOwnerId(state.projects, currentProjectId) !== owner.id) return;
+                      const text = owner.series?.script ?? '';
+                      setScriptEditor({ projectId: currentProjectId, seriesId: owner.id, seriesName: owner.name, exchangeEpoch: owner.exchangeEpoch ?? 0,
+                        runtimeEpoch: state.projectExecutionContext?.runtimeEpoch, initialScript: text, draft: text });
+                    }}
                     className="flex h-8 items-center gap-1 rounded-lg border border-canvas-border bg-canvas-card
                                px-2 text-left leading-none transition-colors hover:bg-canvas-hover
                                disabled:cursor-not-allowed disabled:opacity-40"
@@ -581,13 +646,17 @@ function SeriesRailPanel({ onOpenWorkbench }: { onOpenWorkbench: (mode: 'editor'
       </div>
 
       <TextEditorDialog
-        isOpen={editorDraft !== null}
+        isOpen={scriptEditor !== null}
         title={t('剧本')}
-        hint={t('{name} · 整部剧共用', { name: series.name })}
-        draft={editorDraft ?? ''}
-        onDraftChange={setEditorDraft}
-        onClose={() => setEditorDraft(null)}
-        onSave={(next) => updateSeriesInfo({ script: next })}
+        hint={t('{name} · 整部剧共用', { name: scriptEditor?.seriesName ?? series.name })}
+        draft={scriptEditor?.draft ?? ''}
+        writeLocked={scriptWriteLocked}
+        onDraftChange={(draft) => {
+          const editor = scriptEditorRef.current;
+          if (editor && !isEpisodeEditorWriteLocked(editor.seriesId)) setScriptEditor({ ...editor, draft });
+        }}
+        onClose={() => setScriptEditor(null)}
+        onSave={saveScript}
       />
       {episodeNameDialog && (
         <EpisodeNameDialog

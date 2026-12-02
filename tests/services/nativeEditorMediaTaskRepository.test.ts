@@ -12,7 +12,7 @@ import { assertNativeEditorMediaPrepared, claimNativeEditorMediaTask, commitNati
 import { retainNativeEditorMediaOutput, reviewNativeEditorMediaTask } from '../../src/services/indexedDb/nativeEditorMediaTaskRepository';
 import { retainNativeEditorMediaOutputs, listNativeEditorMediaArtifactsForProject } from '../../src/services/indexedDb/nativeEditorMediaTaskRepository';
 const content = vi.hoisted(() => ({ read: vi.fn() }));
-vi.mock('../../src/services/nativeMediaLocalResult', () => ({ readNativeMediaLocalResult: content.read }));
+vi.mock('../../src/services/ai/nativeMedia/nativeMediaLocalResult', () => ({ readNativeMediaLocalResult: content.read }));
 
 const projectId = 'p2-11111111-1111-4111-8111-111111111111', canvasId = 'c2-22222222-2222-4222-8222-222222222222';
 const context: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, projectId, projectEpoch: 1,

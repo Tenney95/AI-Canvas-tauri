@@ -13,7 +13,7 @@ import type {
   AgentStep,
   ProviderModelChoice,
 } from '../../types/agent';
-import type { MediaModelOption } from '../nodes/shared/defaultModels';
+import type { MediaModelOption } from '../../services/ai/modelCatalog';
 import AgentToolDetails from './AgentToolDetails';
 import { useT } from '../../i18n';
 import { MAX_PROVIDER_MODEL_SELECTION, queryProviderModels, toggleProviderModelSelection } from '../../services/chat/providerModelCatalogService';

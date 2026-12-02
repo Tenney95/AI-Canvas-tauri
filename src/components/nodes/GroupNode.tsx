@@ -13,7 +13,7 @@ import { useAppStore, type AppState } from '../../store/useAppStore';
 import { GROUP_COLOR_PALETTE } from '../../types';
 import { useNodeLocked } from '../../hooks/useNodeLocked';
 import AnimatedButton from '../shared/AnimatedButton';
-import { batchExecuteNodes, type BatchContext } from '../../utils/batchExecute';
+import { batchExecuteNodes, type BatchContext } from '../../services/ai/batchExecute';
 import { getGroupChildImageKey, type GroupCoverItem } from '../../utils/groupChildImageKey';
 import { useT } from '../../i18n';
 import ViewportImage from '../shared/ViewportImage';
@@ -202,6 +202,7 @@ function GroupNode({ id, data, selected }: NodeProps) {
               <span>{t('{count} 节点', { count: childCount })}</span>
               <AnimatedButton
                 data-tooltip={t('展开分组')}
+                aria-label={t('展开分组')}
                 onClick={() => toggleGroupCollapsed(id)}
                 className="canvas-group-folder-btn nodrag"
               >
@@ -284,6 +285,7 @@ function GroupNode({ id, data, selected }: NodeProps) {
           </span>
           <AnimatedButton
             data-tooltip={t('折叠为文件夹')}
+            aria-label={t('折叠为文件夹')}
             onClick={() => toggleGroupCollapsed(id)}
             className="canvas-group-collapse-btn nodrag"
           >

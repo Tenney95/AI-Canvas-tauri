@@ -3,34 +3,50 @@
  */
 import { t } from '../i18n';
 
-import type { Node } from '@xyflow/react';
+import type { Edge, Node } from '@xyflow/react';
 import type { StateCreator } from 'zustand';
 import type { AppState } from './useAppStore';
-import type { BaseNodeData, NodeGroup } from '../types';
+import type { BaseNodeData, NodeGroup, ShotFrameBinding } from '../types';
 import { generateId, computeImageNodeDimensions, blobToDataUrl } from './store.utils';
 import { textNodeHeight } from '../utils/num';
 import * as fileService from '../services/fileService';
-import { copyNodeMedia, needsNodeMediaCopy, discardCopiedNodeMedia } from '../services/nodeMediaCopy';
-import { registerCanvasImport, isCanvasDerivationFresh, completeCanvasDerivation } from '../services/canvasDerivationGuard';
-import { AI_APP_COPY_MESSAGE, isAiAppNode } from '../services/aiApps/aiAppCreation';
+import { copyNodeMedia, needsNodeMediaCopy, discardCopiedNodeMedia, snapshotShotlistBinding } from '../services/nodeMediaCopy';
+import { registerCanvasImport, isCanvasDerivationFresh, completeCanvasDerivation, canvasMediaImportsPaused,
+  trackCanvasMediaImport } from '../services/canvasDerivationGuard';
+import { AI_APP_COPY_MESSAGE, assertAiAppNodeInsertion, isAiAppNode } from '../services/aiApps/aiAppCreation';
 import { collectCanvasDescendantIds } from '../utils/canvasHierarchy';
 import { clearGroupLayoutData } from '../utils/groupCollapseLayout';
+import { FILE_EXT_IMAGE, FILE_EXT_VIDEO, FILE_EXT_AUDIO } from '../utils/sourceFileType';
+import { appendExplicitGroupMembers, appendPreparedNodes, prepareDuplicateNodeData } from './nodes/nodeLifecycle';
+
+const GENERATION_DRAFT_TYPES = new Set<BaseNodeData['type']>([
+  'ai-text', 'ai-image', 'ai-video', 'ai-audio', 'ai-animation', 'ai-panorama',
+]);
 
 export interface ClipboardSlice {
   clipboard: {
     nodes: Node<BaseNodeData>[];
     groups: NodeGroup[];
+    /** 旧剪贴板可能没有连线快照。 */
+    edges?: Edge[];
     /** 复制时所在项目；粘贴到别的项目时需要把媒体文件复制过来 */
     projectId: string | null;
   };
   copySelectedNodes: () => boolean;
-  pasteNodes: (position: { x: number; y: number }) => Promise<void>;
+  duplicateSelectedNodes: () => Promise<void>;
+  pasteNodes: (position: { x: number; y: number }, mode?: 'duplicate') => Promise<void>;
   pasteExternalContent: (position: { x: number; y: number }) => Promise<void>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   pasteExternalFromDataTransfer: (dt: any, position: { x: number; y: number }, maxItems?: number, actionName?: string) => Promise<void>;
 }
 
-// ---- helper: 粘贴媒体落盘 ----
+// ---- helper: 粘贴媒体落盘与节点构造 ----
+
+interface PastedMedia {
+  url: string;
+  filePath?: string;
+  fileName?: string;
+}
 
 /** mime 子类型 → 文件扩展名（仅列出不一致的） */
 const EXT_BY_MIME_SUBTYPE: Record<string, string> = { jpeg: 'jpg', 'svg+xml': 'svg', mpeg: 'mp3' };
@@ -52,7 +68,7 @@ async function persistPastedMedia(
   dataUrl: string,
   label: string,
   fallbackExt: string,
-): Promise<{ url: string; filePath?: string; fileName?: string }> {
+): Promise<PastedMedia> {
   if (projectId) {
     try {
       const fileName = fileService.buildNodeFileName(label, extFromDataUrl(dataUrl, fallbackExt), 'paste');
@@ -66,11 +82,38 @@ async function persistPastedMedia(
   return { url: dataUrl };
 }
 
+const PASTED_MEDIA_URL_FIELD = {
+  'ai-image': 'imageUrl',
+  'ai-video': 'videoUrl',
+  'ai-audio': 'audioUrl',
+} as const;
+const PASTED_AUDIO_DIMENSIONS = { nodeWidth: 260, nodeHeight: 140 };
+
+function createPastedMediaNode(
+  id: string,
+  type: keyof typeof PASTED_MEDIA_URL_FIELD,
+  position: Node<BaseNodeData>['position'],
+  label: string,
+  media: PastedMedia,
+  imageDimensions?: Awaited<ReturnType<typeof computeImageNodeDimensions>>,
+): Node<BaseNodeData> {
+  return {
+    id,
+    type,
+    position,
+    data: {
+      label, type, role: 'source', [PASTED_MEDIA_URL_FIELD[type]]: media.url,
+      filePath: media.filePath, fileName: media.fileName, status: 'success',
+      ...(type === 'ai-audio' ? PASTED_AUDIO_DIMENSIONS : imageDimensions),
+    },
+  };
+}
+
 export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice> = (set, get) => ({
   clipboard: { nodes: [], groups: [], projectId: null },
 
   copySelectedNodes: () => {
-    const { nodes, selectedNodeIds, groups } = get();
+    const { nodes, selectedNodeIds, groups, edges, currentProjectId } = get();
     if (selectedNodeIds.length === 0) return false;
 
     // Collect all node IDs to copy: selected + descendants of selected group nodes
@@ -86,35 +129,74 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
     const copiedNodes = nodes
       .filter((n) => idsToCopy.has(n.id))
       .map((n) => ({ ...n, data: { ...n.data } }));
+    if (copiedNodes.some((node) => node.data.shotlistRows?.length)) {
+      const byId = new Map(nodes.map((node) => [node.id, node.data]));
+      const snapshot = <K extends ShotFrameBinding['kind']>(binding: ShotFrameBinding & { kind: K }) => {
+        const source = byId.get(binding.nodeId);
+        return source ? snapshotShotlistBinding(binding, source) : binding;
+      };
+      for (const { data } of copiedNodes) {
+        if (data.shotlistRows) data.shotlistRows = data.shotlistRows.map((row) => ({ ...row,
+          frame: row.frame && snapshot(row.frame), video: row.video && snapshot(row.video) }));
+      }
+    }
     const copiedGroups = groups.filter((g) => idsToCopy.has(g.id)).map((g) => ({ ...g }));
+    const copiedEdges = edges.filter((edge) => idsToCopy.has(edge.target)).map((edge) => ({ ...edge }));
     set({
-      clipboard: { nodes: copiedNodes, groups: copiedGroups, projectId: get().currentProjectId },
+      clipboard: { nodes: copiedNodes, groups: copiedGroups, edges: copiedEdges, projectId: currentProjectId },
     });
     return true;
   },
 
-  pasteNodes: async (_position) => {
+  duplicateSelectedNodes: async () => {
+    if (!get().copySelectedNodes()) return;
+    const [anchor] = get().clipboard.nodes;
+    if (anchor) await get().pasteNodes(anchor.position, 'duplicate');
+  },
+
+  pasteNodes: async (_position, mode) => {
     const { clipboard } = get();
     if (clipboard.nodes.length === 0) return;
     if (clipboard.nodes.some(isAiAppNode)) {
       get().showToast(AI_APP_COPY_MESSAGE, 'error');
       return;
     }
+    const idMap = new Map(clipboard.nodes.map((node) => [node.id, `node-${generateId()}`]));
+    const crossProject = clipboard.projectId !== get().currentProjectId;
     let copiedNodes = clipboard.nodes;
-    if (copiedNodes.some((node) => needsNodeMediaCopy(node.data))) {
+    if (mode === 'duplicate') {
+      copiedNodes = copiedNodes.map((node) => {
+        if (node.data.role === 'source' || !GENERATION_DRAFT_TYPES.has(node.data.type)) return node;
+        const data = prepareDuplicateNodeData(node.data, node.type, idMap.get(node.id)!, false);
+        // 扩图垫图仍用于这份草稿的下一次生成，媒体复制沿用下方流程。
+        if (node.data.outpaintInput) data.outpaintInput = { ...node.data.outpaintInput };
+        return { ...node, data };
+      });
+    }
+    if (copiedNodes.some((node) => needsNodeMediaCopy(node.data, crossProject))) {
       const guard = registerCanvasImport(get());
       if (!guard) { get().showToast('请先创建项目再复制媒体', 'error'); return; }
       get().showToast('正在复制素材…');
       const staged: { data: BaseNodeData; source: BaseNodeData }[] = [];
       let ready = false;
       try {
-        copiedNodes = [];
-        for (const node of clipboard.nodes) {
-          const data = needsNodeMediaCopy(node.data) ? await copyNodeMedia(node.data, guard.projectId) : node.data;
+        const copiedSources = new Map<string, BaseNodeData>();
+        const bindingIds = new Map(idMap);
+        const shotlist = crossProject ? { copiedSources, targetId: (id: string) => {
+          if (!bindingIds.has(id)) bindingIds.set(id, `node-${generateId()}`);
+          return bindingIds.get(id)!;
+        } } : undefined;
+        // 一同粘贴的媒体节点先分配目标文件，分镜快照与该新来源指向同一份素材。
+        const order = crossProject && copiedNodes.some((node) => node.data.shotlistRows?.length)
+          ? [...copiedNodes].sort((a, b) => Number(!!a.data.shotlistRows?.length) - Number(!!b.data.shotlistRows?.length))
+          : copiedNodes;
+        for (const node of order) {
+          const data = needsNodeMediaCopy(node.data, crossProject) ? await copyNodeMedia(node.data, guard.projectId, shotlist) : node.data;
           if (data !== node.data) staged.push({ data, source: node.data });
           if (!isCanvasDerivationFresh(guard, get())) { get().showToast('画布已变化，请重新粘贴'); return; }
-          copiedNodes.push({ ...node, data });
+          copiedSources.set(node.id, data);
         }
+        copiedNodes = copiedNodes.map((node) => ({ ...node, data: copiedSources.get(node.id)! }));
         ready = true;
       } catch {
         if (get().currentProjectId === guard.projectId) get().showToast('素材复制失败，请重新粘贴', 'error');
@@ -127,13 +209,8 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
     get().commitToHistory();
 
     const offset = { x: 30, y: 30 };
-    const idMap = new Map<string, string>();
-
-    // Build IDs for ALL copied nodes first
-    clipboard.nodes.forEach((node) => {
-      const newId = `node-${generateId()}`;
-      idMap.set(node.id, newId);
-    });
+    const live = get();
+    const liveNodeIds = new Set(live.nodes.map((node) => node.id));
 
     // Prepare new nodes with remapped parentId and group ID
     const newNodes: Node<BaseNodeData>[] = copiedNodes.map((node, idx) => {
@@ -145,16 +222,24 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
         position: { x: node.position.x + offset.x * (idx + 1), y: node.position.y + offset.y * (idx + 1) },
         selected: false,
       };
-      // Remap parentId
-      if (newNode.parentId && idMap.has(newNode.parentId)) {
-        newNode.parentId = idMap.get(newNode.parentId);
-      } else if (newNode.parentId && clipboard.projectId !== get().currentProjectId) {
-        newNode.parentId = undefined;
-        newNode.extent = undefined;
+      if (newNode.parentId) {
+        const copiedParentId = idMap.get(newNode.parentId);
+        if (copiedParentId) {
+          newNode.parentId = copiedParentId;
+        } else if (crossProject || !liveNodeIds.has(newNode.parentId)) {
+          newNode.parentId = undefined;
+          newNode.extent = undefined;
+        }
       }
       // Remap data.groupId for group nodes
       if (newNode.data?.groupId && idMap.has(newNode.data.groupId as string)) {
         newNode.data = { ...newNode.data, groupId: idMap.get(newNode.data.groupId as string) };
+      }
+      const production = newNode.data.shotlistProductionSource;
+      if (crossProject && production) {
+        const sheetId = idMap.get(production.nodeId);
+        if (sheetId) newNode.data.shotlistProductionSource = { ...production, nodeId: sheetId };
+        else delete newNode.data.shotlistProductionSource;
       }
       return newNode;
     });
@@ -166,7 +251,7 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
       nodeIds: g.nodeIds.map((nid) => idMap.get(nid) || nid),
       createdAt: Date.now(),
     }));
-    const usedNames = new Set(get().groups.map((group) => group.name));
+    const usedNames = new Set(live.groups.map((group) => group.name));
     for (const group of newGroups) {
       const baseName = group.name;
       let suffix = 2;
@@ -176,33 +261,28 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
       if (groupNode) groupNode.data = { ...groupNode.data, label: group.name };
     }
 
-    // Add new groups to store
-    set((s) => ({
-      groups: [...s.groups, ...newGroups],
-    }));
-
-    // Add nodes: group nodes first, children after (xyflow requirement)
     const groupNodes = newNodes.filter((n) => n.type === 'group');
     const childNodes = newNodes.filter((n) => n.type !== 'group');
-    get().addNodesTransient([...groupNodes, ...childNodes]);
 
-    // Re-create incoming edges for pasted nodes. Internal sources are remapped to
-    // their pasted copies, while external sources keep pointing to the new nodes.
-    const { edges } = get();
-    const newEdges = edges
-      .filter((edge) => idMap.has(edge.target))
+    // 跨项目只接回一同复制的节点，同项目可保留仍在画布上的上游节点。
+    const newEdges = (clipboard.edges ?? (crossProject ? [] : live.edges))
+      .filter((edge) => idMap.has(edge.target) && (idMap.has(edge.source) || (!crossProject && liveNodeIds.has(edge.source))))
       .map((edge) => ({
         ...edge,
         id: `edge-${generateId()}`,
         source: idMap.get(edge.source) ?? edge.source,
         target: idMap.get(edge.target)!,
       }));
-    if (newEdges.length > 0) {
-      set((state) => ({ edges: [...state.edges, ...newEdges] }));
-    }
+    assertAiAppNodeInsertion(newNodes);
+    set((state) => {
+      // React Flow 要先看到分组，再看到组内节点。
+      const nodes = appendPreparedNodes(state, [...groupNodes, ...childNodes]);
+      const groups = appendExplicitGroupMembers({ nodes, groups: [...state.groups, ...newGroups] }, newNodes);
+      return { nodes, groups, edges: newEdges.length ? [...state.edges, ...newEdges] : state.edges };
+    });
 
     get().commitToHistory();
-    get().showToast(t('已粘贴 {count} 个节点', { count: clipboard.nodes.length }));
+    get().showToast(mode === 'duplicate' ? t('节点已创建副本') : t('已粘贴 {count} 个节点', { count: clipboard.nodes.length }));
 
   },
 
@@ -252,16 +332,7 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
           const media = await persistPastedMedia(projectId, dataUrl, '粘贴图像', 'png');
           const dims = await computeImageNodeDimensions(media.url);
 
-          const newNode: Node<BaseNodeData> = {
-            id: `node-${generateId()}`,
-            type: 'ai-image',
-            position: nodePos,
-            data: {
-              label: '粘贴图像', type: 'ai-image', role: 'source', imageUrl: media.url,
-              filePath: media.filePath, fileName: media.fileName, status: 'success', ...dims,
-            },
-          };
-          addPastedNode(newNode);
+          addPastedNode(createPastedMediaNode(`node-${generateId()}`, 'ai-image', nodePos, '粘贴图像', media, dims));
           pastedCount++;
         } else if (item.types.some((t) => t.startsWith('video/'))) {
           const videoType = item.types.find((t) => t.startsWith('video/'))!;
@@ -269,16 +340,7 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
           const dataUrl = await blobToDataUrl(blob);
           const media = await persistPastedMedia(projectId, dataUrl, '粘贴视频', 'mp4');
 
-          const newNode: Node<BaseNodeData> = {
-            id: `node-${generateId()}`,
-            type: 'ai-video',
-            position: nodePos,
-            data: {
-              label: '粘贴视频', type: 'ai-video', role: 'source', videoUrl: media.url,
-              filePath: media.filePath, fileName: media.fileName, status: 'success',
-            },
-          };
-          addPastedNode(newNode);
+          addPastedNode(createPastedMediaNode(`node-${generateId()}`, 'ai-video', nodePos, '粘贴视频', media));
           pastedCount++;
         } else if (item.types.some((t) => t.startsWith('audio/'))) {
           const audioType = item.types.find((t) => t.startsWith('audio/'))!;
@@ -286,16 +348,7 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
           const dataUrl = await blobToDataUrl(blob);
           const media = await persistPastedMedia(projectId, dataUrl, '粘贴音频', 'mp3');
 
-          const newNode: Node<BaseNodeData> = {
-            id: `node-${generateId()}`,
-            type: 'ai-audio',
-            position: nodePos,
-            data: {
-              label: '粘贴音频', type: 'ai-audio', role: 'source', audioUrl: media.url,
-              filePath: media.filePath, fileName: media.fileName, status: 'success', nodeWidth: 260, nodeHeight: 140,
-            },
-          };
-          addPastedNode(newNode);
+          addPastedNode(createPastedMediaNode(`node-${generateId()}`, 'ai-audio', nodePos, '粘贴音频', media));
           pastedCount++;
         } else if (item.types.includes('text/html')) {
           const htmlBlob = await item.getType('text/html');
@@ -320,16 +373,7 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
             if (dataUrl) {
               const media = await persistPastedMedia(projectId, dataUrl, '粘贴图像', 'png');
               const dims = await computeImageNodeDimensions(media.url);
-              const newNode: Node<BaseNodeData> = {
-                id: `node-${generateId()}`,
-                type: 'ai-image',
-                position: nodePos,
-                data: {
-                  label: '粘贴图像', type: 'ai-image', role: 'source', imageUrl: media.url,
-                  filePath: media.filePath, fileName: media.fileName, status: 'success', ...dims,
-                },
-              };
-              addPastedNode(newNode);
+              addPastedNode(createPastedMediaNode(`node-${generateId()}`, 'ai-image', nodePos, '粘贴图像', media, dims));
               pastedCount++;
             }
           }
@@ -343,14 +387,10 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
             const filePath = fileService.fileUriToPath(uri);
             const ext = filePath.split('.').pop()?.toLowerCase() || '';
 
-            const imageExts = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'];
-            const videoExts = ['mp4', 'webm', 'avi', 'mov', 'mkv'];
-            const audioExts = ['mp3', 'wav', 'ogg', 'flac', 'aac'];
-
             let mediaType: 'image' | 'video' | 'audio' | null = null;
-            if (imageExts.includes(ext)) mediaType = 'image';
-            else if (videoExts.includes(ext)) mediaType = 'video';
-            else if (audioExts.includes(ext)) mediaType = 'audio';
+            if (FILE_EXT_IMAGE.includes(ext)) mediaType = 'image';
+            else if (FILE_EXT_VIDEO.includes(ext)) mediaType = 'video';
+            else if (FILE_EXT_AUDIO.includes(ext)) mediaType = 'audio';
 
             if (mediaType) {
               const dataUrl = await fileService.readFileToDataUrl(filePath);
@@ -363,40 +403,13 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
                 if (mediaType === 'image') {
                   const media = await persistPastedMedia(projectId, dataUrl, baseLabel, ext);
                   const dims = await computeImageNodeDimensions(media.url);
-                  const newNode: Node<BaseNodeData> = {
-                    id: `node-${generateId()}`,
-                    type: 'ai-image',
-                    position: uriNodePos,
-                    data: {
-                      label: srcName, type: 'ai-image', role: 'source', imageUrl: media.url,
-                      filePath: media.filePath, fileName: media.fileName, status: 'success', ...dims,
-                    },
-                  };
-                  addPastedNode(newNode);
+                  addPastedNode(createPastedMediaNode(`node-${generateId()}`, 'ai-image', uriNodePos, srcName, media, dims));
                 } else if (mediaType === 'video') {
                   const media = await persistPastedMedia(projectId, dataUrl, baseLabel, ext);
-                  const newNode: Node<BaseNodeData> = {
-                    id: `node-${generateId()}`,
-                    type: 'ai-video',
-                    position: uriNodePos,
-                    data: {
-                      label: srcName, type: 'ai-video', role: 'source', videoUrl: media.url,
-                      filePath: media.filePath, fileName: media.fileName, status: 'success',
-                    },
-                  };
-                  addPastedNode(newNode);
+                  addPastedNode(createPastedMediaNode(`node-${generateId()}`, 'ai-video', uriNodePos, srcName, media));
                 } else if (mediaType === 'audio') {
                   const media = await persistPastedMedia(projectId, dataUrl, baseLabel, ext);
-                  const newNode: Node<BaseNodeData> = {
-                    id: `node-${generateId()}`,
-                    type: 'ai-audio',
-                    position: uriNodePos,
-                    data: {
-                      label: srcName, type: 'ai-audio', role: 'source', audioUrl: media.url,
-                      filePath: media.filePath, fileName: media.fileName, status: 'success', nodeWidth: 260, nodeHeight: 140,
-                    },
-                  };
-                  addPastedNode(newNode);
+                  addPastedNode(createPastedMediaNode(`node-${generateId()}`, 'ai-audio', uriNodePos, srcName, media));
                 }
                 pastedCount++;
               }
@@ -440,7 +453,7 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
   },
 
   pasteExternalFromDataTransfer: async (dt, position, maxItems = 10, actionName = '粘贴') => {
-    if (!dt || get().projectWorkspaceView === 'script') return;
+    if (!dt || canvasMediaImportsPaused() || get().projectWorkspaceView === 'script') return;
     const currentProjectId = get().currentProjectId;
     const projectId = currentProjectId && currentProjectId !== 'default' ? currentProjectId : null;
     const isSameProject = () => get().currentProjectId === currentProjectId;
@@ -460,52 +473,31 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
       }
       get().addNodeTransient(node);
     };
-    const imageExts = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'];
-    const videoExts = ['mp4', 'webm', 'avi', 'mov', 'mkv'];
-    const audioExts = ['mp3', 'wav', 'ogg', 'flac', 'aac'];
 
     // 粘贴媒体统一先落盘到项目目录（与上传一致），失败/浏览器环境回退 dataUrl
     const addImageNode = async (dataUrl: string, idx: number) => {
       const media = await persistPastedMedia(projectId, dataUrl, '粘贴图像', 'png');
       const dims = await computeImageNodeDimensions(media.url);
-      const newNode: Node<BaseNodeData> = {
-        id: `node-${generateId()}`,
-        type: 'ai-image',
-        position: { x: position.x + offsets[idx].x, y: position.y + offsets[idx].y },
-        data: {
-          label: '粘贴图像', type: 'ai-image', role: 'source', imageUrl: media.url,
-          filePath: media.filePath, fileName: media.fileName, status: 'success', ...dims,
-        },
-      };
-      addPastedNode(newNode);
+      addPastedNode(createPastedMediaNode(
+        `node-${generateId()}`, 'ai-image', { x: position.x + offsets[idx].x, y: position.y + offsets[idx].y },
+        '粘贴图像', media, dims,
+      ));
     };
 
     const addVideoNode = async (dataUrl: string, idx: number) => {
       const media = await persistPastedMedia(projectId, dataUrl, '粘贴视频', 'mp4');
-      const newNode: Node<BaseNodeData> = {
-        id: `node-${generateId()}`,
-        type: 'ai-video',
-        position: { x: position.x + offsets[idx].x, y: position.y + offsets[idx].y },
-        data: {
-          label: '粘贴视频', type: 'ai-video', role: 'source', videoUrl: media.url,
-          filePath: media.filePath, fileName: media.fileName, status: 'success',
-        },
-      };
-      addPastedNode(newNode);
+      addPastedNode(createPastedMediaNode(
+        `node-${generateId()}`, 'ai-video', { x: position.x + offsets[idx].x, y: position.y + offsets[idx].y },
+        '粘贴视频', media,
+      ));
     };
 
     const addAudioNode = async (dataUrl: string, idx: number) => {
       const media = await persistPastedMedia(projectId, dataUrl, '粘贴音频', 'mp3');
-      const newNode: Node<BaseNodeData> = {
-        id: `node-${generateId()}`,
-        type: 'ai-audio',
-        position: { x: position.x + offsets[idx].x, y: position.y + offsets[idx].y },
-        data: {
-          label: '粘贴音频', type: 'ai-audio', role: 'source', audioUrl: media.url,
-          filePath: media.filePath, fileName: media.fileName, status: 'success', nodeWidth: 260, nodeHeight: 140,
-        },
-      };
-      addPastedNode(newNode);
+      addPastedNode(createPastedMediaNode(
+        `node-${generateId()}`, 'ai-audio', { x: position.x + offsets[idx].x, y: position.y + offsets[idx].y },
+        '粘贴音频', media,
+      ));
     };
 
     const addTextNode = (text: string, idx: number, fileName?: string) => {
@@ -527,7 +519,7 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
     if (hasMarkdownFile && !parseGuard) return;
     let parsedItems: ParsedDTItem[];
     try {
-      parsedItems = await parseDataTransferItems(dt);
+      parsedItems = await trackCanvasMediaImport(currentProjectId, parseDataTransferItems(dt));
       if (parseGuard && !isCanvasDerivationFresh(parseGuard, get())) return;
     } finally {
       if (parseGuard) completeCanvasDerivation(parseGuard);
@@ -535,7 +527,7 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
     if (!canAdd() || parsedItems.length === 0) return;
 
     for (const p of parsedItems) {
-      if (!canAdd() || pastedCount >= maxItems) break;
+      if (canvasMediaImportsPaused() || !canAdd() || pastedCount >= maxItems) break;
       const off = offsets[pastedCount] || { x: pastedCount * 40, y: pastedCount * 40 };
 
       if (p.kind === 'file' && p.filePath && projectId) {
@@ -544,7 +536,7 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
         const fileName = filePath.split(/[\\/]/).pop() || 'file';
         const extLower = fileName.split('.').pop()?.toLowerCase() || '';
 
-        if (imageExts.includes(extLower)) {
+        if (FILE_EXT_IMAGE.includes(extLower)) {
           const nodeId = `node-${generateId()}`;
           const newNode: Node<BaseNodeData> = {
             id: nodeId,
@@ -556,7 +548,7 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
           pastedCount++;
 
           // Copy file to project data dir asynchronously
-          fileService.copyFileToProjectData(filePath, projectId).then(async (result) => {
+          void trackCanvasMediaImport(projectId, fileService.copyFileToProjectData(filePath, projectId).then(async (result) => {
             if (result?.assetUrl) {
               const dims = await computeImageNodeDimensions(result.assetUrl);
               get().updateNodeDataTransient(nodeId, {
@@ -578,61 +570,49 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
             }
           }).catch((err) => {
             get().updateNodeDataTransient(nodeId, { status: 'error', error: err instanceof Error ? err.message : '复制失败' });
-          });
-        } else if (videoExts.includes(extLower)) {
+          }), nodeId);
+        } else {
+          const isVideo = FILE_EXT_VIDEO.includes(extLower);
+          if (!isVideo && !FILE_EXT_AUDIO.includes(extLower)) continue;
+          const type = isVideo ? 'ai-video' : 'ai-audio';
           const nodeId = `node-${generateId()}`;
           const newNode: Node<BaseNodeData> = {
-            id: nodeId, type: 'ai-video',
+            id: nodeId, type,
             position: { x: position.x + off.x, y: position.y + off.y },
-            data: { label: fileName, type: 'ai-video', role: 'source', status: 'loading', nodeWidth: 280, nodeHeight: 160 },
+            data: {
+              label: fileName, type, role: 'source', status: 'loading',
+              ...(isVideo ? { nodeWidth: 280, nodeHeight: 160 } : PASTED_AUDIO_DIMENSIONS),
+            },
           };
           addPastedNode(newNode);
           pastedCount++;
 
-          fileService.copyFileToProjectData(filePath, projectId).then((result) => {
+          void trackCanvasMediaImport(projectId, fileService.copyFileToProjectData(filePath, projectId).then((result) => {
             if (result?.assetUrl) {
               get().updateNodeDataTransient(nodeId, {
-                label: result.fileName, videoUrl: result.assetUrl, filePath: result.filePath,
+                label: result.fileName, [PASTED_MEDIA_URL_FIELD[type]]: result.assetUrl, filePath: result.filePath,
                 fileName: result.fileName, status: 'success',
               });
+            } else {
+              get().updateNodeDataTransient(nodeId, { status: 'error', error: '无法读取文件' });
             }
           }).catch((err) => {
             get().updateNodeDataTransient(nodeId, { status: 'error', error: err instanceof Error ? err.message : '复制失败' });
-          });
-        } else if (audioExts.includes(extLower)) {
-          const nodeId = `node-${generateId()}`;
-          const newNode: Node<BaseNodeData> = {
-            id: nodeId, type: 'ai-audio',
-            position: { x: position.x + off.x, y: position.y + off.y },
-            data: { label: fileName, type: 'ai-audio', role: 'source', status: 'loading', nodeWidth: 260, nodeHeight: 140 },
-          };
-          addPastedNode(newNode);
-          pastedCount++;
-
-          fileService.copyFileToProjectData(filePath, projectId).then((result) => {
-            if (result?.assetUrl) {
-              get().updateNodeDataTransient(nodeId, {
-                label: result.fileName, audioUrl: result.assetUrl, filePath: result.filePath,
-                fileName: result.fileName, status: 'success',
-              });
-            }
-          }).catch((err) => {
-            get().updateNodeDataTransient(nodeId, { status: 'error', error: err instanceof Error ? err.message : '复制失败' });
-          });
+          }), nodeId);
         }
       } else if (p.kind === 'file' && p.filePath) {
         // No projectId available — read into memory
-        const dataUrl = await fileService.readFileToDataUrl(p.filePath);
+        const dataUrl = await trackCanvasMediaImport(currentProjectId, fileService.readFileToDataUrl(p.filePath));
         if (dataUrl) {
           const ext = (p.filePath || '').split('.').pop()?.toLowerCase() || '';
-          if (imageExts.includes(ext)) {
-            await addImageNode(dataUrl, pastedCount);
+          if (FILE_EXT_IMAGE.includes(ext)) {
+            await trackCanvasMediaImport(currentProjectId, addImageNode(dataUrl, pastedCount));
             pastedCount++;
-          } else if (videoExts.includes(ext)) {
-            await addVideoNode(dataUrl, pastedCount);
+          } else if (FILE_EXT_VIDEO.includes(ext)) {
+            await trackCanvasMediaImport(currentProjectId, addVideoNode(dataUrl, pastedCount));
             pastedCount++;
-          } else if (audioExts.includes(ext)) {
-            await addAudioNode(dataUrl, pastedCount);
+          } else if (FILE_EXT_AUDIO.includes(ext)) {
+            await trackCanvasMediaImport(currentProjectId, addAudioNode(dataUrl, pastedCount));
             pastedCount++;
           }
         }
@@ -654,7 +634,7 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
         pastedCount++;
       } else if (p.kind === 'image') {
         // 浏览器复制的图像走此分支：先落盘再建节点，避免 base64 常驻节点数据
-        await addImageNode(p.dataUrl!, pastedCount);
+        await trackCanvasMediaImport(currentProjectId, addImageNode(p.dataUrl!, pastedCount));
         pastedCount++;
       } else if (p.kind === 'text') {
         addTextNode(p.text!, pastedCount);
@@ -694,8 +674,7 @@ async function parseDataTransferItems(dt: DataTransfer): Promise<ParsedDTItem[]>
       items.push({ kind: 'markdown', file });
       continue;
     }
-    const imageExts = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'];
-    if (imageExts.includes(ext)) {
+    if (FILE_EXT_IMAGE.includes(ext)) {
       try {
         const dataUrl = await blobToDataUrl(file);
         items.push({ kind: 'image', dataUrl });
@@ -720,7 +699,7 @@ async function parseDataTransferItems(dt: DataTransfer): Promise<ParsedDTItem[]>
     // Fallback: try reading as dataUrl
     try {
       const dataUrl = await blobToDataUrl(file);
-      if (imageExts.includes(ext)) {
+      if (FILE_EXT_IMAGE.includes(ext)) {
         items.push({ kind: 'image', dataUrl });
       }
     } catch {

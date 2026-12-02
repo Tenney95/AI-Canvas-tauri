@@ -24,45 +24,33 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from '@iconify/react';
-import { Cloud, RefreshCw } from 'lucide-react';
+import { Cloud, Link2, RefreshCw } from 'lucide-react';
 import { motion, AnimatePresence, MotionConfig, useReducedMotion } from 'framer-motion';
 import { useShallow } from 'zustand/react/shallow';
-import { cursorPosition, getCurrentWindow } from '@tauri-apps/api/window';
 import { useAppStore } from '../store/useAppStore';
 import { listTopLevelProjects, listEpisodes, projectMemoryOwnerId, seriesOwnerId } from '../store/store.utils';
+import type { NativeProjectViewItem } from '../store/nativeProjectView';
 import {
-  getProjectDataDir,
-  listGlobalFolderContents,
-  listExternalFolderContents,
   selectAssetFolderFiles,
-  createAssetSubfolder,
-  resolveAssetFolderDirectory,
-  copyAssetFolder,
-  importAssetFilesToFolder,
-  addAssetFilesToGlobal,
-  pickAssetFolder,
-  saveAssetToPermanent,
   deletePermanentFile,
   revealFileInFolder,
-  openDirectoryInFileManager,
   isTauriEnv,
-  extractFilesFromNodeData,
   CATEGORY_LABELS,
   type AssetFileEntry,
   type FileCategory,
-  type AssetFolderEntry,
   type AssetFolderSelection,
 } from '../services/fileService';
-import { copyFile, copyText, readClipboardFolders } from '../services/clipboardService';
+import { copyFile, copyText } from '../services/clipboardService';
 import { loadAssetImageDetails } from '../services/assetImageDetails';
 import { loadAssetVideoHistory } from '../services/assetVideoDetails';
-import { getAllAssetMeta, getAssetLastUsedTimes, putAssetMeta, deleteAssetMeta, imageHistoryReferenceKey } from '../services/indexedDbService';
-import { startAssetDrag, prepareDragIcon } from '../utils/assetDrag';
-import { isExternalDropCaptured, setExternalDropCaptured } from '../utils/dropCapture';
-import { nativeDropClientPosition } from '../utils/nativeDropPosition';
+import { getAssetLastUsedTimes } from '../services/indexedDbService';
+import { prepareDragIcon } from '../utils/assetDrag';
 import { ALL_CATEGORIES, CATEGORY_ICONS, shortFolderName } from '../utils/assetFormat';
 import { sortAssetFiles } from '../utils/assetSort';
+import { assetKey, useAssetFileInventory, useAssetFilterRow, type FileTabKey, type TabKey } from './assets/useAssetFileInventory';
+import { isDraggableEntry, isLocalAssetFile, useAssetFolderActions } from './assets/useAssetFolderActions';
 import AssetThumb from './shared/AssetThumb';
+import PanelResizeHandle from './shared/PanelResizeHandle';
 import PopupCloseButton from './shared/PopupCloseButton';
 import Select from './shared/Select';
 import Tabs, { type TabItem } from './shared/Tabs';
@@ -74,6 +62,7 @@ import CanvasNodeCardContent from './assets/CanvasNodeCardContent';
 import AssetFolderNavigation from './assets/AssetFolderNavigation';
 import AssetImagePreview from './assets/AssetImagePreview';
 import AssetFileContextMenu from './assets/AssetFileContextMenu';
+import AssetAddMenu from './assets/AssetAddMenu';
 import { useResourceVideoPreview } from '../hooks/useResourceVideoPreview';
 import type { AssetImageBatchEntry } from '../types/assetImage';
 import type { DramaAssetCategory, DramaAssetKind } from '../types/dramaAssets';
@@ -89,37 +78,7 @@ const GlobalCreativeAssetsPanel = lazy(() => import('./assets/GlobalCreativeAsse
 const GlobalCreativeAssetFileDialog = lazy(() => import('./assets/GlobalCreativeAssetsPanel').then((module) => ({ default: module.GlobalCreativeAssetFileDialog })));
 const AssetRepairDialog = lazy(() => import('./assets/AssetRepairDialog'));
 const SharedProjectBindingDialog = lazy(() => import('./assets/SharedProjectBindingDialog'));
-
-/** 仅磁盘真实文件可拖拽（排除节点引用的 node:// / virtual:// 虚拟路径）*/
-function isDraggableEntry(file: AssetFileEntry): boolean {
-  return !!file.path && !file.path.startsWith('node://') && !file.path.startsWith('virtual://');
-}
-
-function isLocalAssetFile(file: AssetFileEntry): boolean {
-  return isDraggableEntry(file) && file.availability !== 'offline'
-    && (!/^[a-z][\w+.-]*:/i.test(file.path) || /^[a-z]:[\\/]/i.test(file.path));
-}
-
-type FileTabKey = 'project' | 'permanent';
-type TabKey = FileTabKey | 'drama' | 'ark' | 'nodes' | 'refmods';
-type FileLoadError = {
-  message: string;
-  failures?: { projectId: string; reason: string }[];
-};
-
-/** 仅展示固定错误类别，原生异常可能含本地路径或连接凭据。 */
-function projectFileFailureReason(error: unknown): string {
-  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
-  if (message === '文件引用写入事务失败') return '文件索引保存失败';
-  if (message === '项目文件身份范围无效，请重新预览'
-    || message === '项目文件包含其他来源的资产身份，请先复制为独立项目资产'
-    || message === '项目文件资产身份存在歧义，请先修复'
-    || message === '资产身份已变化，请重新扫描'
-    || message === '素材已被清理，请重新加载后重试') return '文件身份校验失败';
-  if (message === '文件引用迁移记录损坏，停止分配文件名'
-    || message === '读取文件引用迁移记录失败') return '文件迁移记录读取失败';
-  return '读取失败';
-}
+const WsagentSharedImagesDialog = lazy(() => import('./assets/WsagentSharedImagesDialog'));
 
 /** 单页渲染数量（增量加载步长）— 限制 DOM 规模 */
 const PAGE_SIZE = 48;
@@ -128,6 +87,8 @@ const MAX_TAG_CHIPS = 24;
 const MIN_WATERFALL_COLUMNS = 2;
 const MAX_WATERFALL_COLUMNS = 6;
 const DEFAULT_WATERFALL_COLUMNS = 3;
+const ASSETS_DRAWER_MIN_WIDTH = 320;
+const ASSETS_DRAWER_MAX_WIDTH = 720;
 const FILE_SORT_OPTIONS: { value: AssetSortBy; label: string }[] = [
   { value: 'name', label: '名称' },
   { value: 'createdAt', label: '创建时间' },
@@ -139,10 +100,6 @@ const FILE_SORT_OPTIONS: { value: AssetSortBy; label: string }[] = [
 function normalizeWaterfallColumns(value: number | undefined): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_WATERFALL_COLUMNS;
   return Math.min(MAX_WATERFALL_COLUMNS, Math.max(MIN_WATERFALL_COLUMNS, Math.round(value)));
-}
-
-function assetKey(file: AssetFileEntry): string {
-  return file.assetId ?? file.path;
 }
 
 const backdropVariants = { hidden: { opacity: 0 }, visible: { opacity: 1 } };
@@ -246,14 +203,24 @@ export default function AssetsPanel() {
   const canManageProjectSharing = sharingProjectReady && !!currentOwnerId && currentOwnerId === viewProjectId
     && (visibleTab === 'project' || visibleTab === 'drama');
   const [sharingOwner, setSharingOwner] = useState<{ id: string; name: string; sync?: boolean } | null>(null);
+  const [wsagentOwner, setWsagentOwner] = useState<string>();
   // 视图离开时撤销弹窗，返回旧视图也不能重新打开已取消的操作。
   if (sharingOwner && (!assetsPanelOpen || !canManageProjectSharing || sharingOwner.id !== sharingOwnerId)) setSharingOwner(null);
-  const viewProjectIds = useMemo(() => viewProjectId
-    ? [viewProjectId, ...listEpisodes(projects, viewProjectId).map((project) => project.id)] : [], [projects, viewProjectId]);
-  const [projectFileOwners, setProjectFileOwners] = useState(new Map<string, string>());
-  const projectIdForFile = useCallback((file: AssetFileEntry) => activeTab === 'project'
-    ? projectFileOwners.get(file.path) ?? selectedProjectId ?? currentProjectId ?? undefined
-    : undefined, [activeTab, projectFileOwners, selectedProjectId, currentProjectId]);
+  if (wsagentOwner && (!assetsPanelOpen || !canManageProjectSharing || wsagentOwner !== sharingOwnerId)) setWsagentOwner(undefined);
+  const viewProjectIds = useAppStore(useShallow((state) => viewProjectId
+    ? [viewProjectId, ...listEpisodes(state.projects, viewProjectId).map((project) => project.id)] : []));
+  const nativeFileOwner = (projects.find((project) => project.id === viewProjectId) as Partial<NativeProjectViewItem> | undefined)
+    ?.nativeView?.projectId;
+  const folders = useMemo(() => assetFolders ?? [], [assetFolders]);
+  const {
+    setProjectFileOwners, projectIdForFile, projectFiles, setProjectFiles, permanentFiles,
+    setPermanentFiles, externalFolders, globalRootPath, folderSelection, setFolderSelection,
+    deletedFilePathsRef, folderScanTruncated, tagMap, setTagMap, loading, loadError, loadControllerRef,
+    cancelFileScan, loadTags, loadFiles, addTag, removeTag,
+  } = useAssetFileInventory({
+    activeTab, currentProjectId, selectedProjectId, baseDataDir, viewProjectIds, nativeFileOwner,
+    folders,
+  });
   const [activeCategory, setActiveCategory] = useState<FileCategory | null>(null);
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -262,22 +229,25 @@ export default function AssetsPanel() {
   const deferredNodeSearch = useDeferredValue(nodeSearch);
   const isDrawer = assetsPanelMode === 'drawer';
   const isPage = assetsPanelMode === 'page';
+  // 抽屉退场后会卸载 DOM，组件内保留宽度供同一会话重开。
+  const drawerWrapperRef = useRef<HTMLDivElement | null>(null);
+  const drawerWidthRef = useRef('');
+  const setDrawerWrapper = useCallback((wrapper: HTMLDivElement | null) => {
+    drawerWrapperRef.current = wrapper;
+    if (wrapper) wrapper.style.width = drawerWidthRef.current;
+  }, []);
+  const resizeDrawer = useCallback((width: number) => {
+    // 用现有侧栏偏移和窗口边距限宽，拖动时无需重渲染资产列表。
+    drawerWidthRef.current = `min(${Math.round(width)}px, calc(100vw - var(--assets-drawer-left) - 12px))`;
+    if (drawerWrapperRef.current) drawerWrapperRef.current.style.width = drawerWidthRef.current;
+  }, []);
   const waterfallColumns = isDrawer ? DEFAULT_WATERFALL_COLUMNS : normalizeWaterfallColumns(assetWaterfallColumns);
   const sortBy: AssetSortBy = assetSortBy === 'createdAt' || assetSortBy === 'modifiedAt' || assetSortBy === 'size' || assetSortBy === 'usedAt'
     ? assetSortBy : 'name';
   const sortOrder: AssetSortOrder = assetSortOrder === 'desc' ? 'desc' : 'asc';
   const [assetUsage, setAssetUsage] = useState<ReadonlyMap<string, number>>(() => new Map());
 
-  const [projectFiles, setProjectFiles] = useState<AssetFileEntry[]>([]);
-  const [permanentFiles, setPermanentFiles] = useState<AssetFileEntry[]>([]);
-  const [externalFolders, setExternalFolders] = useState<AssetFolderEntry[]>([]);
-  const [globalRootPath, setGlobalRootPath] = useState<string | null>(null);
-  const [folderProgress, setFolderProgress] = useState<string | null>(null);
   const folderOperationRef = useRef<AbortController | null>(null);
-  const [folderDropTarget, setFolderDropTarget] = useState<AssetFolderSelection | null>(null);
-  const internalFolderDragRef = useRef<AssetFileEntry | null>(null);
-  const dragEndTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const [folderSelection, setFolderSelection] = useState<AssetFolderSelection>({ kind: 'all' });
   const [textPreview, setTextPreview] = useState<{ file: AssetFileEntry; scope: string } | null>(null);
   const [imagePreview, setImagePreview] = useState<{ path: string; scope: string } | null>(null);
   const [batchReverse, setBatchReverse] = useState<{ scope: string; entries: AssetImageBatchEntry[] } | null>(null);
@@ -303,19 +273,14 @@ export default function AssetsPanel() {
     setHoverDetails((previous) => previous ? { ...previous, text: '' } : null);
   }, [cancelHoverRead]);
   // 删除不改画布节点；防止刷新时将节点中残留的旧路径重新补入列表。
-  const deletedFilePathsRef = useRef(new Set<string>());
   const closeFileMenu = useCallback(() => {
     fileOperationRef.current?.abort();
     setFileMenu(null);
   }, []);
   const closeImagePreview = useCallback(() => setImagePreview(null), []);
-  const [folderScanTruncated, setFolderScanTruncated] = useState(false);
   // 标签 Map（path -> tags），作为标签的唯一真相源，编辑时只更新它，避免重新读盘
-  const [tagMap, setTagMap] = useState<Record<string, string[]>>({});
   const [arkAssetCount, setArkAssetCount] = useState(0);
 
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState<FileLoadError | null>(null);
   const [busy, setBusy] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
@@ -323,14 +288,6 @@ export default function AssetsPanel() {
   const [editingPath, setEditingPath] = useState<string | null>(null);
   const [tagDraft, setTagDraft] = useState('');
   const [filterRowExpanded, setFilterRowExpanded] = useState(false);
-  const [filterRowOverflow, setFilterRowOverflow] = useState(false);
-  const [visibleFilterItemCount, setVisibleFilterItemCount] = useState(Number.POSITIVE_INFINITY);
-  const filterRowRef = useRef<HTMLDivElement | null>(null);
-  const filterListRef = useRef<HTMLDivElement | null>(null);
-  const loadRequestRef = useRef(0);
-  const loadControllerRef = useRef<AbortController | null>(null);
-  const projectFilesScopeRef = useRef<string | null>(null);
-  const permanentFilesScopeRef = useRef<string | null>(null);
 
   // 同一组件在两种展示方式之间复用；每次从画布打开时跟随当前项目。
   const presentation = assetsPanelOpen ? assetsPanelMode : null;
@@ -357,7 +314,6 @@ export default function AssetsPanel() {
     }
   }
 
-  const folders = useMemo(() => assetFolders ?? [], [assetFolders]);
   const [previousRequest, setPreviousRequest] = useState<typeof assetsPanelRequest>(null);
   if (assetsPanelRequest !== previousRequest) {
     setPreviousRequest(assetsPanelRequest);
@@ -388,300 +344,20 @@ export default function AssetsPanel() {
     void saveConfig({ silent: true }).catch(() => toast('列数设置保存失败'));
   }, [saveConfig, toast, updateConfig]);
 
-  // 载入标签元数据 → Map
-  const loadTags = useCallback(async () => {
-    try {
-      const metas = await getAllAssetMeta();
-      const map: Record<string, string[]> = {};
-      for (const m of metas) if (m.tags?.length) map[m.assetId] = m.tags;
-      setTagMap(map);
-    } catch { /* ignore */ }
-  }, [setTagMap]);
-
-  // 载入文件列表（按 Tab 聚合）
-  const loadFiles = useCallback(async () => {
-    loadControllerRef.current?.abort();
-    const controller = new AbortController();
-    loadControllerRef.current = controller;
-    const requestId = ++loadRequestRef.current;
-    const isCurrentRequest = () => !controller.signal.aborted && requestId === loadRequestRef.current
-      && useAppStore.getState().assetsPanelOpen
-      && currentProjectId === useAppStore.getState().currentProjectId
-      && baseDataDir === useAppStore.getState().config.baseDataDir;
-    let publishTimer: ReturnType<typeof setTimeout> | null = null;
-    let lastPublishAt = 0;
-    let publishFiles: (() => void) | undefined;
-    const cancelPublish = () => {
-      if (publishTimer !== null) clearTimeout(publishTimer);
-      publishTimer = null;
-    };
-    const publishProgress = () => {
-      if (!isCurrentRequest()) return;
-      const remaining = 80 - (Date.now() - lastPublishAt);
-      if (lastPublishAt === 0 || remaining <= 0) {
-        cancelPublish();
-        lastPublishAt = Date.now();
-        publishFiles?.();
-      } else if (publishTimer === null) {
-        publishTimer = setTimeout(() => {
-          publishTimer = null;
-          if (!isCurrentRequest()) return;
-          lastPublishAt = Date.now();
-          publishFiles?.();
-        }, remaining);
-      }
-    };
-    controller.signal.addEventListener('abort', cancelPublish, { once: true });
-    setLoading(true);
-    setLoadError(null);
-    try {
-      if (activeTab === 'project') {
-        const scope = JSON.stringify([baseDataDir, viewProjectIds]);
-        if (projectFilesScopeRef.current !== scope) {
-          projectFilesScopeRef.current = scope;
-          setProjectFiles([]);
-          setProjectFileOwners(new Map());
-        }
-        if (!viewProjectIds.length) { setProjectFiles([]); setProjectFileOwners(new Map()); return; }
-        const { projectAssetSyncService } = await import('../services/fs/sharedAssetSync');
-        if (!isCurrentRequest()) return;
-        // 父目录的首批文件也可能属于分集；展示前解析真实归属，避免详情写入父项目。
-        const projectRoots = viewProjectIds.length > 1 ? await Promise.all(viewProjectIds.map(async (projectId) => {
-          const directory = await getProjectDataDir(projectId).catch(() => null);
-          return { projectId, prefix: directory ? `${imageHistoryReferenceKey(directory) ?? directory}/` : null };
-        })) : [];
-        if (!isCurrentRequest()) return;
-        const fileOwner = (file: AssetFileEntry, fallbackProjectId: string) => {
-          const path = imageHistoryReferenceKey(file.path) ?? file.path;
-          let owner = fallbackProjectId;
-          let prefixLength = 0;
-          for (const root of projectRoots) {
-            if (root.prefix && path.startsWith(root.prefix) && root.prefix.length >= prefixLength) {
-              owner = root.projectId;
-              prefixLength = root.prefix.length;
-            }
-          }
-          return owner;
-        };
-        const owners = new Map<string, string>();
-        const diskEntries = new Map<string, AssetFileEntry>();
-        publishFiles = () => {
-          const snapshot = Array.from(diskEntries.entries());
-          const ownerSnapshot = Array.from(owners.entries());
-          setProjectFiles((previous) => {
-            const merged = new Map(previous.map((file) => [imageHistoryReferenceKey(file.path) ?? file.path, file]));
-            for (const [key, file] of snapshot) merged.set(key, file);
-            return Array.from(merged.values());
-          });
-          setProjectFileOwners((previous) => new Map([...previous, ...ownerSnapshot]));
-        };
-        const receiveFiles = (entries: AssetFileEntry[], projectId: string) => {
-          if (!isCurrentRequest()) return;
-          for (const file of entries) {
-            diskEntries.set(imageHistoryReferenceKey(file.path) ?? file.path, file);
-            owners.set(file.path, fileOwner(file, projectId));
-            deletedFilePathsRef.current.delete(file.path);
-          }
-          if (entries.length) publishProgress();
-        };
-        const failures: NonNullable<FileLoadError['failures']> = [];
-        // 父项目后读取分集，重叠目录中的文件沿用具体分集的身份和历史归属。
-        for (const projectId of viewProjectIds) {
-          const previousEntries = new Map(diskEntries);
-          const previousOwners = new Map(owners);
-          let entries: AssetFileEntry[] | null = null;
-          let failureReason = '读取失败';
-          // 单个目录/索引读取失败不丢弃整部剧；短暂故障仅自动重读一次。
-          for (let attempt = 0; attempt < 2; attempt++) {
-            if (attempt > 0) {
-              diskEntries.clear();
-              for (const [key, file] of previousEntries) diskEntries.set(key, file);
-              owners.clear();
-              for (const [path, owner] of previousOwners) owners.set(path, owner);
-            }
-            try { entries = await projectAssetSyncService.readProjectFiles(projectId, {
-              signal: controller.signal,
-              onFiles: (batch) => receiveFiles(batch, projectId),
-            }); }
-            catch (error) {
-              if (!isCurrentRequest()) return;
-              failureReason = projectFileFailureReason(error);
-              if (attempt === 0) await new Promise<void>((resolve) => setTimeout(resolve, 100));
-            }
-            if (!isCurrentRequest()) return;
-            if (entries !== null) break;
-          }
-          if (entries === null) failures.push({ projectId, reason: failureReason });
-          receiveFiles(entries ?? [], projectId);
-        }
-        const diskFiles = Array.from(diskEntries.values());
-        if (!isCurrentRequest()) return;
-        // 原生返回反斜杠路径，目录扫描使用正斜杠；旧节点还可能带 Windows 长路径前缀。
-        // 与提示词关联复用同一比较键，已有磁盘条目优先，不追加大小为 0 的节点副本。
-        const known = new Set(diskFiles.map((f) => imageHistoryReferenceKey(f.path) ?? f.path));
-        for (const file of diskFiles) deletedFilePathsRef.current.delete(file.path);
-        const nodeEntries: AssetFileEntry[] = [];
-        // 仅当查看的是「当前项目」时，才并入画布上尚未落盘的节点文件
-        // （store.nodes 始终是当前项目的画布，其他项目无法从内存取节点）
-        if (currentProjectId && viewProjectIds.includes(currentProjectId)) {
-          for (const node of useAppStore.getState().nodes) {
-            const entry = extractFilesFromNodeData(node.data as Record<string, unknown>);
-            if (!entry) continue;
-            const key = imageHistoryReferenceKey(entry.path) ?? entry.path;
-            if (!known.has(key) && !deletedFilePathsRef.current.has(entry.path)) {
-              nodeEntries.push(entry);
-              known.add(key);
-              owners.set(entry.path, currentProjectId);
-            }
-          }
-        }
-        if (failures.length < viewProjectIds.length || nodeEntries.length || diskFiles.length) {
-          const combined = [...diskFiles, ...nodeEntries];
-          const projected: AssetFileEntry[] = [];
-          // 节点补充条目也经同一适配口过滤，旧版本不会因节点仍引用它而回到当前资产列表。
-          for (const projectId of viewProjectIds) {
-            const entries = await projectAssetSyncService.projectFileView(projectId,
-              combined.filter((file) => owners.get(file.path) === projectId), { signal: controller.signal });
-            if (!isCurrentRequest()) return;
-            for (const file of entries) { projected.push(file); owners.set(file.path, projectId); }
-          }
-          setProjectFileOwners(owners);
-          setProjectFiles(projected);
-        }
-        if (failures.length) setLoadError({ message: '项目文件读取未完成，已保留可用资源，请重试。', failures });
-      } else {
-        const scope = JSON.stringify([baseDataDir, folders]);
-        if (permanentFilesScopeRef.current !== scope) {
-          permanentFilesScopeRef.current = scope;
-          setPermanentFiles([]);
-          setExternalFolders([]);
-          setGlobalRootPath(null);
-          setFolderScanTruncated(false);
-        }
-        const discovered = new Map<string, AssetFileEntry>();
-        publishFiles = () => {
-          const snapshot = Array.from(discovered.entries());
-          setPermanentFiles((previous) => {
-            const merged = new Map(previous.map((file) => [file.path, file]));
-            for (const [path, file] of snapshot) merged.set(path, file);
-            return Array.from(merged.values());
-          });
-        };
-        const receiveFiles = (entries: AssetFileEntry[]) => {
-          if (!isCurrentRequest()) return;
-          for (const file of entries) {
-            if (discovered.get(file.path)?.source !== 'global' || file.source === 'global') discovered.set(file.path, file);
-          }
-          if (entries.length) publishProgress();
-        };
-        // 永久 = 全局 file 目录 + 登记的外部文件夹（递归）
-        const [globalContents, contents] = await Promise.all([
-          listGlobalFolderContents({ signal: controller.signal, onFiles: receiveFiles }),
-          listExternalFolderContents(folders, { signal: controller.signal, onFiles: receiveFiles }),
-        ]);
-        if (!isCurrentRequest()) return;
-        const seen = new Set<string>();
-        const merged: AssetFileEntry[] = [];
-        for (const f of [...globalContents.files, ...contents.files]) {
-          if (seen.has(f.path)) continue;
-          seen.add(f.path);
-          merged.push(f);
-        }
-        setPermanentFiles(merged);
-        const allFolders = Array.from(new Map([...globalContents.folders, ...contents.folders]
-          .map((folder) => [JSON.stringify([folder.rootPath, folder.relativePath]), folder])).values());
-        setGlobalRootPath(globalContents.rootPath);
-        setExternalFolders(allFolders);
-        setFolderScanTruncated(contents.truncated || globalContents.truncated);
-        setFolderSelection((selection) => selection.kind === 'folder'
-          && !allFolders.some((folder) => folder.rootPath === selection.rootPath && folder.relativePath === selection.relativePath)
-          ? { kind: 'all' } : selection);
-      }
-    } catch {
-      if (isCurrentRequest()) {
-        publishFiles?.();
-        setLoadError({ message: '资源读取失败，请重试。' });
-      }
-    } finally {
-      cancelPublish();
-      controller.signal.removeEventListener('abort', cancelPublish);
-      if (isCurrentRequest()) setLoading(false);
-      controller.abort();
-      if (loadControllerRef.current === controller) loadControllerRef.current = null;
-    }
-  }, [activeTab, currentProjectId, baseDataDir, viewProjectIds, folders]);
-
   useEffect(() => {
     if (assetsPanelOpen && isFileTab) {
       // 异步读取外部文件和 IndexedDB 标签；setState 发生在 Promise 完成后。
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       void loadFiles().then(loadTags);
       void prepareDragIcon();
     }
-    return () => {
-      loadRequestRef.current += 1;
-      loadControllerRef.current?.abort();
-    };
-  }, [assetsPanelOpen, isFileTab, loadFiles, loadTags]);
+    return cancelFileScan;
+  }, [assetsPanelOpen, isFileTab, loadFiles, loadTags, cancelFileScan]);
 
   useEffect(() => () => { folderOperationRef.current?.abort(); }, [assetsPanelOpen, activeTab, currentProjectId]);
 
   useEffect(() => {
     if (assetsPanelOpen && visibleTab === 'permanent') void loadGlobalDramaAssets().catch(() => {});
   }, [assetsPanelOpen, visibleTab, loadGlobalDramaAssets]);
-
-  const handleCreateSubfolder = async (selection: AssetFolderSelection, name: string) => {
-    if (folderOperationRef.current) throw new Error('请等待当前目录操作完成');
-    const controller = new AbortController();
-    folderOperationRef.current = controller; setBusy(true);
-    try {
-      await createAssetSubfolder(selection, useAppStore.getState().config.assetFolders ?? [], name);
-      if (!controller.signal.aborted) { await loadFiles(); toast('文件夹已创建'); }
-    } finally {
-      if (folderOperationRef.current === controller) { folderOperationRef.current = null; setBusy(false); }
-    }
-  };
-
-  const handleOpenFolder = async (selection: AssetFolderSelection) => {
-    try {
-      const directory = await resolveAssetFolderDirectory(selection, useAppStore.getState().config.assetFolders ?? []);
-      await openDirectoryInFileManager(directory);
-    } catch {
-      toast('打开目录失败，请检查文件夹位置和权限');
-    }
-  };
-
-  const handleFolderClipboard = async (selection: AssetFolderSelection, operation: 'copy' | 'paste') => {
-    if (folderOperationRef.current) return;
-    const controller = new AbortController();
-    folderOperationRef.current = controller; setBusy(true);
-    try {
-      const directory = await resolveAssetFolderDirectory(selection, useAppStore.getState().config.assetFolders ?? []);
-      if (controller.signal.aborted) return;
-      if (operation === 'copy') {
-        if (!(await copyFile(directory))) throw new Error('复制失败，请检查目录权限和系统剪贴板');
-        if (!controller.signal.aborted) toast('文件夹已复制，可在这里或系统中粘贴');
-      } else {
-        const sources = await readClipboardFolders();
-        for (const [index, source] of sources.entries()) {
-          if (controller.signal.aborted) throw new Error('复制已取消；已复制内容保留在目标目录');
-          setFolderProgress(translate('正在粘贴文件夹 {index}/{total}…', { index: index + 1, total: sources.length }));
-          await copyAssetFolder(source, directory, { signal: controller.signal, onProgress: ({ transferredBytes, totalBytes }) => {
-            if (!controller.signal.aborted) setFolderProgress(translate('正在粘贴文件夹 {index}/{total} · {progress}%', { index: index + 1, total: sources.length, progress: totalBytes ? Math.min(100, Math.round(transferredBytes / totalBytes * 100)) : 100 }));
-          } });
-        }
-        if (!controller.signal.aborted) toast(translate('已粘贴 {count} 个文件夹', { count: sources.length }));
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '目录操作失败，请检查权限';
-      if (useAppStore.getState().assetsPanelOpen) toast(controller.signal.aborted ? '复制已取消；已复制内容保留在目标目录' : message);
-    } finally {
-      if (folderOperationRef.current === controller) {
-        folderOperationRef.current = null; setBusy(false); setFolderProgress(null);
-      }
-      if (operation === 'paste' && useAppStore.getState().assetsPanelOpen && useAppStore.getState().currentProjectId === currentProjectId) await loadFiles();
-    }
-  };
 
   useEffect(() => {
     if (!assetsPanelOpen || visibleTab !== 'drama') return;
@@ -719,280 +395,26 @@ export default function AssetsPanel() {
     }
   }, [currentProjectId, handleClose, isDrawer, toast]);
 
-  const dragMonitorRef = useRef<(() => void) | null>(null);
-  const pointerDragStopRef = useRef<(() => void) | null>(null);
-  const suppressDragClickRef = useRef(0);
-  const releaseDropCaptureRef = useRef<(() => void) | null>(null);
-  useEffect(() => () => {
-    dragMonitorRef.current?.();
-    pointerDragStopRef.current?.();
-    if (isDrawer) releaseDropCaptureRef.current?.();
-    internalFolderDragRef.current = null;
-    clearTimeout(dragEndTimerRef.current);
-  }, [assetsPanelOpen, assetsPanelMode, currentProjectId, isDrawer]);
-  useEffect(() => {
-    if (!assetsPanelOpen || isDrawer) return;
-    // 整页或弹窗覆盖画布时，不允许窗口级 drop 在背后创建节点。
-    // 尊重先前已存在的独占状态；拖出弹窗时提前释放，露出的画布可接收落点。
-    const previouslyCaptured = isExternalDropCaptured();
-    setExternalDropCaptured(true);
-    const release = () => {
-      if (releaseDropCaptureRef.current !== release) return;
-      releaseDropCaptureRef.current = null;
-      setExternalDropCaptured(previouslyCaptured);
-    };
-    releaseDropCaptureRef.current = release;
-    return release;
-  }, [assetsPanelOpen, isDrawer]);
+  const handleSelectFolder = useCallback((selection: AssetFolderSelection) => {
+    setGlobalCreativeKind(null);
+    setFolderSelection(selection);
+    setActiveCategory(null);
+    setActiveTag(null);
+    setEditingPath(null);
+    setFilterRowExpanded(false);
+    setVisibleCount(PAGE_SIZE);
+  }, [setFolderSelection]);
 
-  const folderTargetAt = useCallback((x: number, y: number): AssetFolderSelection | null => {
-    if (!assetsPanelOpen || activeTab !== 'permanent' || visibleTab !== 'permanent' || globalCreativeKind || folderOperationRef.current) return null;
-    const encoded = document.elementFromPoint?.(x, y)?.closest('[data-asset-folder-target]')?.getAttribute('data-asset-folder-target');
-    if (!encoded) return null;
-    try {
-      const target: AssetFolderSelection = JSON.parse(encoded);
-      if (target.kind === 'global') return globalRootPath ? target : null;
-      if (target.kind === 'folder' && externalFolders.some((folder) => folder.availability === 'online'
-        && folder.rootPath === target.rootPath && folder.relativePath === target.relativePath)) return target;
-    } catch { /* 非目录落点不接收文件。 */ }
-    return null;
-  }, [assetsPanelOpen, activeTab, visibleTab, globalCreativeKind, globalRootPath, externalFolders]);
-
-  const highlightFolder = useCallback((target: AssetFolderSelection | null) => {
-    setFolderDropTarget((previous) => JSON.stringify(previous) === JSON.stringify(target) ? previous : target);
-  }, []);
-
-  const receiveFolderDrop = useCallback(async (selection: AssetFolderSelection, paths: string[], internal: AssetFileEntry | null) => {
-    if (folderOperationRef.current) return;
-    dismissHover(); highlightFolder(null);
-    const controller = new AbortController();
-    folderOperationRef.current = controller; setBusy(true);
-    const moving = internal?.category === 'image' && (internal.source === 'global' || internal.source === 'folder');
-    setFolderProgress(moving ? '正在移动图片…' : translate('正在导入 {count} 个文件…', { count: paths.length }));
-    try {
-      const options = { signal: controller.signal, onProgress: ({ transferredBytes, totalBytes }: { transferredBytes: number; totalBytes: number | null }) => {
-        if (!controller.signal.aborted) setFolderProgress(translate('{action} · {progress}%', { action: moving ? translate('正在移动') : translate('正在导入'), progress: totalBytes ? Math.min(100, Math.round(transferredBytes / totalBytes * 100)) : 100 }));
-      } };
-      if (moving) {
-        const result = await useAppStore.getState().moveGlobalAssetToFolder(internal, selection, options);
-        toast(result.moved ? '图片已移动到文件夹' : '图片已在此文件夹内');
-      } else {
-        const count = await importAssetFilesToFolder(paths, selection, useAppStore.getState().config.assetFolders ?? [], options);
-        toast(translate('已导入 {count} 个文件，外部原文件保留', { count }));
-      }
-    } catch {
-      if (useAppStore.getState().assetsPanelOpen) toast(controller.signal.aborted
-        ? '操作已取消，原文件和已完成的副本均保留' : '操作未完成，原文件已保留；请检查目录权限或文件是否已变化');
-    } finally {
-      if (folderOperationRef.current === controller) { folderOperationRef.current = null; setBusy(false); setFolderProgress(null); }
-      if (useAppStore.getState().assetsPanelOpen && useAppStore.getState().currentProjectId === currentProjectId) await loadFiles().then(loadTags);
-    }
-  }, [dismissHover, highlightFolder, currentProjectId, loadFiles, loadTags, toast]);
-
-  // 原生插件拖拽与系统外部拖入使用不同事件通道；同时监听并去重。
-  const nativeFolderHandlersRef = useRef({ folderTargetAt, highlightFolder, receiveFolderDrop });
-  useEffect(() => { nativeFolderHandlersRef.current = { folderTargetAt, highlightFolder, receiveFolderDrop }; }, [folderTargetAt, highlightFolder, receiveFolderDrop]);
-  useEffect(() => {
-    if (!assetsPanelOpen || activeTab !== 'permanent' || visibleTab !== 'permanent' || !isTauriEnv()) return;
-    let disposed = false;
-    const unlisten: Array<() => void> = [];
-    let lastDrop = { signature: '', time: 0 };
-    let drawerCapture: boolean | null = null;
-    let releaseTimer: ReturnType<typeof setTimeout> | undefined;
-    const releaseDrawer = () => {
-      if (drawerCapture !== null) { setExternalDropCaptured(drawerCapture); drawerCapture = null; }
-    };
-    const handle = (payload: { type: string; paths?: string[]; position?: { x: number; y: number } }) => {
-      if (disposed) return;
-      const handlers = nativeFolderHandlersRef.current;
-      if (payload.type === 'leave') { handlers.highlightFolder(null); releaseDrawer(); return; }
-      const point = payload.position ? nativeDropClientPosition(payload.position) : null;
-      const target = point ? handlers.folderTargetAt(point.x, point.y) : null;
-      handlers.highlightFolder(target);
-      if (isDrawer && target && drawerCapture === null) {
-        drawerCapture = isExternalDropCaptured(); setExternalDropCaptured(true);
-      }
-      if (payload.type !== 'drop') { if (!target) releaseDrawer(); return; }
-      // 留到本次事件分发结束，避免背后的画布也消费此落点。
-      clearTimeout(releaseTimer); releaseTimer = setTimeout(releaseDrawer, 0);
-      if (!target || !payload.paths?.length) return;
-      const signature = JSON.stringify([target, payload.paths]);
-      if (lastDrop.signature === signature && Date.now() - lastDrop.time < 400) return;
-      lastDrop = { signature, time: Date.now() };
-      const internal = internalFolderDragRef.current;
-      const same = (path: string) => {
-        const normalized = path.replace(/^\\\\\?\\/, '').replace(/\\/g, '/');
-        return /^[a-z]:\//i.test(normalized) || normalized.startsWith('//') ? normalized.toLowerCase() : normalized;
-      };
-      const movingFile = internal && payload.paths.length === 1 && same(internal.path) === same(payload.paths[0]) ? internal : null;
-      internalFolderDragRef.current = null;
-      void handlers.receiveFolderDrop(target, payload.paths, movingFile);
-    };
-    void (async () => {
-      try {
-        const [{ getCurrentWebview }, { listen }] = await Promise.all([import('@tauri-apps/api/webview'), import('@tauri-apps/api/event')]);
-        if (disposed) return;
-        const first = await getCurrentWebview().onDragDropEvent(({ payload }) => handle(payload));
-        if (disposed) { first(); return; } unlisten.push(first);
-        // 同进程插件也可能只投递到窗口通道；悬停和离开必须与 drop 一起补齐。
-        for (const type of ['enter', 'over', 'drop', 'leave'] as const) {
-          const stop = await listen<{ paths?: string[]; position?: { x: number; y: number } }>(`tauri://drag-${type}`, ({ payload }) => handle({ ...payload, type }));
-          if (disposed) { stop(); return; } unlisten.push(stop);
-        }
-      } catch { /* 浏览器预览不具备系统拖放能力。 */ }
-    })();
-    return () => { disposed = true; unlisten.forEach((stop) => stop()); clearTimeout(releaseTimer); releaseDrawer(); nativeFolderHandlersRef.current.highlightFolder(null); };
-  }, [assetsPanelOpen, activeTab, visibleTab, isDrawer]);
-
-  // 原生拖拽不会持续发送 DOM dragover；所有展示模式用系统坐标检测目录，弹窗额外检测越界。
-  // startAssetDrag 仍在 dragstart 中同步调用，避免丢失鼠标手势。
-  const handleCardDragStart = useCallback((file: AssetFileEntry, e: DragEvent) => {
-    dismissHover();
-    if (!isDraggableEntry(file)) return;
-    e.preventDefault();
-    dragMonitorRef.current?.();
-    clearTimeout(dragEndTimerRef.current);
-    if (isDrawer) releaseDropCaptureRef.current?.();
-    const folderDrag = activeTab === 'permanent' && isLocalAssetFile(file);
-    internalFolderDragRef.current = folderDrag ? file : null;
-    if (folderDrag && isDrawer) {
-      // 同进程原生拖拽可能没有 over 事件；从开始就阻止画布抢先消费目录落点。
-      const previouslyCaptured = isExternalDropCaptured();
-      setExternalDropCaptured(true);
-      const release = () => {
-        if (releaseDropCaptureRef.current !== release) return;
-        releaseDropCaptureRef.current = null; setExternalDropCaptured(previouslyCaptured);
-      };
-      releaseDropCaptureRef.current = release;
-    }
-    if (!folderDrag && (isPage || isDrawer || !currentProjectId)) {
-      startAssetDrag(file, undefined, e.currentTarget as Element);
-      if (isDrawer) setAssetsPanelOpen(false);
-      return;
-    }
-    // 整页布局没有 .assets-panel 类，沿用三种布局共有的容器标记。
-    const bounds = e.currentTarget?.closest('[data-resource-video-boundary]')?.getBoundingClientRect();
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const stop = () => {
-      stopped = true;
-      if (timer !== undefined) clearTimeout(timer);
-      if (dragMonitorRef.current === stop) dragMonitorRef.current = null;
-      highlightFolder(null);
-    };
-    dragMonitorRef.current = stop;
-    if (bounds && bounds.width > 0 && bounds.height > 0) {
-      void (async () => {
-        try {
-          const nativeWindow = getCurrentWindow();
-          const [origin, scale] = await Promise.all([nativeWindow.innerPosition(), nativeWindow.scaleFactor()]);
-          if (!Number.isFinite(scale) || scale <= 0) { stop(); return; }
-          const checkPosition = async () => {
-            if (stopped) return;
-            try {
-              const point = await cursorPosition();
-              if (stopped) return;
-              const state = useAppStore.getState();
-              if (!state.assetsPanelOpen || state.assetsPanelMode !== assetsPanelMode || state.currentProjectId !== currentProjectId) { stop(); return; }
-              const x = (point.x - origin.x) / scale;
-              const y = (point.y - origin.y) / scale;
-              if (!Number.isFinite(x) || !Number.isFinite(y)) { stop(); return; }
-              highlightFolder(nativeFolderHandlersRef.current.folderTargetAt(x, y));
-              if (!isPage && (x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom)) {
-                stop(); releaseDropCaptureRef.current?.(); setAssetsPanelOpen(false); return;
-              }
-              timer = setTimeout(() => { void checkPosition(); }, 50);
-            } catch { stop(); }
-          };
-          await checkPosition();
-        } catch { stop(); }
-      })();
-    }
-    startAssetDrag(file, () => {
-      stop();
-      // 同一进程的 drop 可能晚于原生结束回调；短暂保留来源以区分移动与复制。
-      dragEndTimerRef.current = setTimeout(() => {
-        internalFolderDragRef.current = null;
-        if (isDrawer) releaseDropCaptureRef.current?.();
-      }, 400);
-    }, e.currentTarget as Element);
-  }, [currentProjectId, isDrawer, isPage, assetsPanelMode, activeTab, highlightFolder, setAssetsPanelOpen, dismissHover]);
-
-  // Windows 原生 DoDragDrop 会占用窗口事件循环，库内反馈不能依赖拖拽期间的 IPC。
-  // 保持 Pointer Events 到目录落点；越过面板边界时才同步交给系统文件拖拽。
-  const handleCardPointerDown = useCallback((file: AssetFileEntry, event: ReactPointerEvent<HTMLDivElement>) => {
-    if (activeTab !== 'permanent' || file.category !== 'image' || !isLocalAssetFile(file)
-      || folderOperationRef.current || event.button !== 0 || event.pointerType !== 'mouse') return;
-    const control = (event.target as HTMLElement).closest('button, input, textarea, select, a');
-    if (control && !control.classList.contains('asset-image-preview-trigger')) return;
-    const card = event.currentTarget;
-    const bounds = card.closest('[data-resource-video-boundary]')?.getBoundingClientRect();
-    if (!bounds || !card.setPointerCapture) return;
-    pointerDragStopRef.current?.();
-    event.preventDefault();
-    const pointerId = event.pointerId;
-    const start = { x: event.clientX, y: event.clientY };
-    let dragging = false;
-    let stopped = false;
-    let ghost: HTMLImageElement | null = null;
-    const stop = () => {
-      if (stopped) return;
-      stopped = true;
-      window.removeEventListener('pointermove', move, true);
-      window.removeEventListener('pointerup', up, true);
-      window.removeEventListener('pointercancel', cancel, true);
-      window.removeEventListener('blur', stop);
-      window.removeEventListener('keydown', key, true);
-      card.removeEventListener('lostpointercapture', stop);
-      if (card.hasPointerCapture(pointerId)) card.releasePointerCapture(pointerId);
-      ghost?.remove();
-      highlightFolder(null);
-      if (pointerDragStopRef.current === stop) pointerDragStopRef.current = null;
-    };
-    const move = (e: PointerEvent) => {
-      if (stopped || e.pointerId !== pointerId) return;
-      if (!(e.buttons & 1)) { stop(); return; }
-      if (!dragging && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 6) return;
-      if (!dragging) {
-        dragging = true; card.setPointerCapture(pointerId); dismissHover();
-        if (file.assetUrl) {
-          ghost = document.createElement('img');
-          ghost.src = file.assetUrl; ghost.alt = '';
-          ghost.setAttribute('aria-hidden', 'true');
-          ghost.className = 'pointer-events-none fixed left-0 top-0 z-[320] h-20 w-20 rounded-lg object-contain opacity-80 shadow-lg';
-          document.body.appendChild(ghost);
-        }
-      }
-      e.preventDefault();
-      suppressDragClickRef.current = Date.now() + 400;
-      if (ghost) ghost.style.transform = `translate(${e.clientX + 12}px, ${e.clientY + 12}px)`;
-      highlightFolder(nativeFolderHandlersRef.current.folderTargetAt(e.clientX, e.clientY));
-      if (e.clientX < bounds.left || e.clientX > bounds.right || e.clientY < bounds.top || e.clientY > bounds.bottom) {
-        stop();
-        handleCardDragStart(file, { currentTarget: card, preventDefault: () => e.preventDefault() } as DragEvent<HTMLDivElement>);
-        if (!isPage) { releaseDropCaptureRef.current?.(); setAssetsPanelOpen(false); }
-      }
-    };
-    const up = (e: PointerEvent) => {
-      if (stopped || e.pointerId !== pointerId) return;
-      const target = dragging ? nativeFolderHandlersRef.current.folderTargetAt(e.clientX, e.clientY) : null;
-      if (dragging) { e.preventDefault(); suppressDragClickRef.current = Date.now() + 400; }
-      stop();
-      if (target) void nativeFolderHandlersRef.current.receiveFolderDrop(target, [file.path], file);
-    };
-    const cancel = (e: PointerEvent) => { if (e.pointerId === pointerId) stop(); };
-    const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault(); e.stopImmediatePropagation(); stop();
-    };
-    pointerDragStopRef.current = stop;
-    window.addEventListener('pointermove', move, true);
-    window.addEventListener('pointerup', up, true);
-    window.addEventListener('pointercancel', cancel, true);
-    window.addEventListener('blur', stop);
-    window.addEventListener('keydown', key, true);
-    card.addEventListener('lostpointercapture', stop);
-  }, [activeTab, dismissHover, handleCardDragStart, highlightFolder, isPage, setAssetsPanelOpen]);
+  const {
+    folderProgress, folderDropTarget, handleCreateSubfolder, handleOpenFolder, handleFolderClipboard,
+    pointerDragStopRef, suppressDragClickRef, handleCardDragStart, handleCardPointerDown, handleAddFiles,
+    handleAddFolder, handleRemoveFolder, handleSavePermanent,
+  } = useAssetFolderActions({
+    assetsPanelOpen, assetsPanelMode, setAssetsPanelOpen, currentProjectId, updateConfig, saveConfig,
+    activeTab, globalCreativeKind, visibleTab, isDrawer, isPage, externalFolders, globalRootPath,
+    folderSelection, folderOperationRef, dismissHover, setBusy, setAddMenuOpen, folders, toast,
+    loadFiles, loadTags, handleSelectFolder,
+  });
 
   // Esc 关闭
   useEffect(() => {
@@ -1011,18 +433,7 @@ export default function AssetsPanel() {
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [assetsPanelOpen, handleClose, isDrawer, isPage, batchReverse]);
-
-  // 点击外部关闭「添加」菜单
-  const addWrapRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    if (!addMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (addWrapRef.current && !addWrapRef.current.contains(e.target as Node)) setAddMenuOpen(false);
-    };
-    document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
-  }, [addMenuOpen]);
+  }, [assetsPanelOpen, handleClose, isDrawer, isPage, batchReverse, pointerDragStopRef]);
 
   // 原始文件（按 Tab）
   const rawFiles = useMemo(() => activeTab === 'project' ? projectFiles : selectAssetFolderFiles(permanentFiles, folderSelection),
@@ -1031,15 +442,6 @@ export default function AssetsPanel() {
     folder.rootPath === folderSelection.rootPath && folder.relativePath === folderSelection.relativePath) : undefined;
   const folderLabel = folderSelection.kind === 'all' ? translate('全部资产') : folderSelection.kind === 'global' ? translate('导入文件')
     : `${shortFolderName(folderSelection.rootPath)}${folderSelection.relativePath ? ` / ${folderSelection.relativePath.replace(/\//g, ' / ')}` : ''}`;
-  const handleSelectFolder = useCallback((selection: AssetFolderSelection) => {
-    setGlobalCreativeKind(null);
-    setFolderSelection(selection);
-    setActiveCategory(null);
-    setActiveTag(null);
-    setEditingPath(null);
-    setFilterRowExpanded(false);
-    setVisibleCount(PAGE_SIZE);
-  }, []);
 
   // 合并标签（useMemo，标签变化时不动文件数组）
   const files = useMemo(
@@ -1067,65 +469,9 @@ export default function AssetsPanel() {
     [categoryCounts],
   );
 
-  const measureFilterRowOverflow = useCallback(() => {
-    const row = filterRowRef.current;
-    const list = filterListRef.current;
-    if (!row || !list) return;
-
-    const rowStyle = window.getComputedStyle(row);
-    const availableWidth = row.clientWidth
-      - (Number.parseFloat(rowStyle.paddingLeft) || 0)
-      - (Number.parseFloat(rowStyle.paddingRight) || 0);
-    const rowGap = Number.parseFloat(rowStyle.columnGap) || 0;
-    const listGap = Number.parseFloat(window.getComputedStyle(list).columnGap) || 0;
-    const items = Array.from(list.children) as HTMLElement[];
-    const itemWidths = items.map((item) => {
-      const itemStyle = window.getComputedStyle(item);
-      return item.getBoundingClientRect().width
-        + (Number.parseFloat(itemStyle.marginLeft) || 0)
-        + (Number.parseFloat(itemStyle.marginRight) || 0);
-    });
-    const contentWidth = itemWidths.reduce((total, width) => total + width, 0)
-      + Math.max(0, items.length - 1) * listGap;
-    const hasOverflow = contentWidth > availableWidth + 1;
-
-    setFilterRowOverflow(hasOverflow);
-    if (!hasOverflow) {
-      setVisibleFilterItemCount(items.length);
-      setFilterRowExpanded(false);
-      return;
-    }
-    if (filterRowExpanded) {
-      setVisibleFilterItemCount(items.length);
-      return;
-    }
-
-    const collapsedWidth = availableWidth - 28 - rowGap;
-    let usedWidth = 0;
-    let visibleCount = 0;
-    for (const width of itemWidths) {
-      const nextWidth = usedWidth + (visibleCount > 0 ? listGap : 0) + width;
-      if (nextWidth > collapsedWidth) break;
-      usedWidth = nextWidth;
-      visibleCount++;
-    }
-    if (items[visibleCount - 1]?.hasAttribute('data-filter-separator')) visibleCount--;
-    setVisibleFilterItemCount(visibleCount);
-  }, [filterRowExpanded]);
-
-  useEffect(() => {
-    if (!assetsPanelOpen || visibleTab === 'drama' || visibleTab === 'nodes') return;
-    const row = filterRowRef.current;
-    if (!row) return;
-
-    const frame = window.requestAnimationFrame(measureFilterRowOverflow);
-    const resizeObserver = new ResizeObserver(measureFilterRowOverflow);
-    resizeObserver.observe(row);
-    return () => {
-      window.cancelAnimationFrame(frame);
-      resizeObserver.disconnect();
-    };
-  }, [assetsPanelOpen, categoryCounts, measureFilterRowOverflow, tagList, visibleTab]);
+  const { filterRowOverflow, visibleFilterItemCount, filterRowRef, filterListRef } = useAssetFilterRow({
+    assetsPanelOpen, visibleTab, categoryCounts, tagList, filterRowExpanded, setFilterRowExpanded,
+  });
 
   // 先筛选、整体排序，再分页和分列，避免只重排已加载的卡片。
   const filteredFiles = useMemo(() => {
@@ -1327,71 +673,6 @@ export default function AssetsPanel() {
     return () => io.disconnect();
   }, [totalResultCount, visibleCount, visibleTab, folderSelection]);
 
-  // ── 添加文件 / 文件夹 ──
-  const handleAddFiles = useCallback(async () => {
-    setAddMenuOpen(false);
-    setBusy(true);
-    try {
-      const target: AssetFolderSelection = folderSelection.kind === 'all' ? { kind: 'global' } : folderSelection;
-      const n = await addAssetFilesToGlobal(target, useAppStore.getState().config.assetFolders ?? []);
-      if (n > 0) { toast(translate('已添加 {count} 个文件', { count: n })); if (activeTab === 'permanent') await loadFiles(); }
-    } catch { toast('添加失败'); } finally { setBusy(false); }
-  }, [activeTab, folderSelection, loadFiles, toast]);
-
-  const handleAddFolder = useCallback(async () => {
-    setAddMenuOpen(false);
-    setBusy(true);
-    try {
-      const path = await pickAssetFolder();
-      if (path && !folders.includes(path)) {
-        updateConfig({ assetFolders: [...folders, path] });
-        await saveConfig();
-        toast(translate('已添加文件夹：{name}', { name: shortFolderName(path) }));
-      }
-    } catch { toast('添加失败'); } finally { setBusy(false); }
-  }, [folders, updateConfig, saveConfig, toast]);
-
-  const handleRemoveFolder = useCallback(async (path: string) => {
-    updateConfig({ assetFolders: folders.filter((f) => f !== path) });
-    try { await saveConfig(); } catch { return; }
-    if (folderSelection.kind === 'folder' && folderSelection.rootPath === path) handleSelectFolder({ kind: 'all' });
-    // config.assetFolders 的变更触发 loadFiles，避免用旧目录清单再次覆盖新结果。
-  }, [folders, updateConfig, saveConfig, folderSelection, handleSelectFolder]);
-
-  // ── 全局资产 / 删除 ──
-  const handleSavePermanent = useCallback(async (file: AssetFileEntry) => {
-    const dest = await saveAssetToPermanent(file);
-    toast(dest ? translate('已保存：{name}', { name: file.name }) : '保存失败');
-    if (dest && activeTab === 'permanent') await loadFiles();
-  }, [activeTab, loadFiles, toast]);
-
-  // ── 标签编辑（手动）──
-  const persistTags = useCallback(async (assetId: string, path: string, tags: string[]) => {
-    setTagMap((prev) => {
-      const next = { ...prev };
-      if (tags.length) next[assetId] = tags; else delete next[assetId];
-      return next;
-    });
-    try {
-      if (tags.length) await putAssetMeta({ assetId, path, tags, taggedBy: 'manual', updatedAt: Date.now() });
-      else await deleteAssetMeta(assetId);
-    } catch { /* ignore */ }
-  }, [setTagMap]);
-
-  const addTag = useCallback((file: AssetFileEntry, raw: string) => {
-    const tag = raw.trim();
-    if (!tag) return;
-    const key = assetKey(file);
-    const cur = tagMap[key] ?? [];
-    if (cur.includes(tag)) return;
-    persistTags(key, file.path, [...cur, tag]);
-  }, [tagMap, persistTags]);
-
-  const removeTag = useCallback((file: AssetFileEntry, tag: string) => {
-    const key = assetKey(file);
-    persistTags(key, file.path, (tagMap[key] ?? []).filter((t) => t !== tag));
-  }, [tagMap, persistTags]);
-
   const switchTab = useCallback((tab: TabKey) => {
     setNodeListOpen(tab === 'nodes');
     setRefmodLibraryOpen(tab === 'refmods');
@@ -1429,10 +710,13 @@ export default function AssetsPanel() {
             transition={{ duration: 0.2 }}
             onClick={handleClose}
           />}
-          <div className={isPage ? 'absolute inset-0 z-40' : `assets-panel-wrapper${isDrawer ? ' assets-panel-wrapper--drawer' : ''}`}>
+          <div
+            ref={isDrawer ? setDrawerWrapper : undefined}
+            className={isPage ? 'absolute inset-0 z-40' : `assets-panel-wrapper${isDrawer ? ' assets-panel-wrapper--drawer' : ''}`}
+          >
             <motion.div
               data-resource-video-boundary
-              className={isPage ? 'assets-library-page flex h-full min-h-0 w-full flex-col overflow-hidden bg-canvas-bg pb-3' : `assets-panel glass-panel ui-dialog-surface${isDrawer ? ' assets-panel--drawer' : ''}`}
+              className={isPage ? 'assets-library-page flex h-full min-h-0 w-full flex-col overflow-hidden bg-canvas-bg pb-3' : `assets-panel glass-panel ui-dialog-surface${isDrawer ? ' assets-panel--drawer pr-2' : ''}`}
               role={isPage ? 'main' : isDrawer ? 'region' : 'dialog'}
               aria-label={isPage ? translate('资源库') : isDrawer ? translate('资产库快捷面板') : translate('资产管理')}
               aria-modal={isDrawer || isPage ? undefined : true}
@@ -1448,18 +732,30 @@ export default function AssetsPanel() {
               initial="hidden" animate="visible" exit="exit"
               onClick={(e) => e.stopPropagation()}
             >
+              {isDrawer && (
+                <PanelResizeHandle
+                  edge="right"
+                  minWidth={ASSETS_DRAWER_MIN_WIDTH}
+                  maxWidth={ASSETS_DRAWER_MAX_WIDTH}
+                  onResize={resizeDrawer}
+                />
+              )}
               {/* Header */}
               <div data-tauri-drag-region={isPage ? true : undefined} className={isPage ? `relative flex h-11 shrink-0 items-center gap-3 pr-3 ${macWindowControls ? 'pl-28' : 'pl-3'}` : 'assets-panel-header px-2.5 py-2'}>
                 {isPage && <button type="button" autoFocus className="ui-btn ui-btn--ghost ui-btn--sm" onClick={handleClose}>
                   <Icon icon="mdi:arrow-left" width="16" aria-hidden="true" /> {translate("返回启动页")}
                 </button>}
-                <h2 className="assets-panel-title">
+                <h2 className={`assets-panel-title${isDrawer ? ' shrink-0 whitespace-nowrap' : ''}`}>
                   {isPage ? translate('资源库') : isDrawer ? translate('资产库') : translate('资产管理')}
                   {!isDrawer && !isPage && <span className="assets-panel-subtitle">
                     {visibleTab === 'drama' ? translate('管理人物、场景和道具简介与绑图') : visibleTab === 'ark' ? translate('管理火山方舟虚拟人像素材') : visibleTab === 'refmods' ? translate('引用 ComfyUI 中的 H3 角色参考包') : isNodeList ? translate('查看当前画布中的全部节点') : translate('拖拽卡片到画布即可添加节点')}
                   </span>}
                 </h2>
-                {canManageProjectSharing && <div className="ml-auto flex shrink-0 items-center gap-1">
+                {canManageProjectSharing && <div className={`ml-auto flex shrink-0 items-center ${isDrawer ? 'gap-0' : 'gap-1'}`}>
+                  <button type="button" className={isDrawer ? 'ui-icon-btn ui-icon-btn--ghost ui-icon-btn--sm' : 'ui-btn ui-btn--ghost ui-btn--sm'} disabled={!isTauriEnv()}
+                    aria-label={translate('WSAGENT 共享图片')} title={translate('WSAGENT 共享图片')} onClick={() => {
+                    if (sharingOwnerId) setWsagentOwner(sharingOwnerId);
+                  }}><Link2 size={14} aria-hidden="true" />{!isDrawer && translate('WSAGENT 共享图片')}</button>
                   <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" disabled={!isTauriEnv()} onClick={() => {
                     if (sharingOwnerId) setSharingOwner({ id: sharingOwnerId, name: projects.find((project) => project.id === currentOwnerId)?.name ?? '' });
                   }}><Cloud size={14} aria-hidden="true" />{translate('项目共享')}</button>
@@ -1552,32 +848,8 @@ export default function AssetsPanel() {
                     setBatchReverse({ scope: previewScope, entries: batchImages.map((file) => ({ file: { ...file }, projectId: projectIdForFile(file) })) });
                   }}><Icon icon="lucide:sparkles" aria-hidden="true" />{translate("批量反推")}</button>}
                 {visibleTab === 'permanent' && (
-                  <div className="assets-add-wrap" ref={addWrapRef}>
-                    <motion.button
-                      type="button" className="ui-btn ui-btn--primary ui-btn--sm" disabled={busy}
-                      onClick={() => setAddMenuOpen((v) => !v)}
-                      whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.97 }}
-                    >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                        <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
-                      </svg>
-                      {translate("添加")}
-                    </motion.button>
-                    <AnimatePresence>
-                      {addMenuOpen && (
-                        <motion.div
-                          className="assets-add-menu"
-                          initial={{ opacity: 0, y: -6, scale: 0.96 }}
-                          animate={{ opacity: 1, y: 0, scale: 1 }}
-                          exit={{ opacity: 0, y: -6, scale: 0.96, transition: fadeFast }}
-                          transition={springSmooth}
-                        >
-                          <button type="button" onClick={handleAddFiles}>{translate("📄 添加文件")}</button>
-                          <button type="button" onClick={handleAddFolder}>{translate("📁 添加文件夹")}</button>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                  </div>
+                  <AssetAddMenu open={addMenuOpen} setOpen={setAddMenuOpen} disabled={busy}
+                    buttonClassName="ui-btn ui-btn--primary ui-btn--sm" onAddFiles={handleAddFiles} onAddFolder={handleAddFolder} />
                 )}
               </div> : null}
               </div>
@@ -1899,6 +1171,10 @@ export default function AssetsPanel() {
     if (loadControllerRef.current) void loadFiles().then(loadTags);
   };
   return <>{presentationPanel}
+    {assetsPanelOpen && wsagentOwner && canManageProjectSharing && wsagentOwner === sharingOwnerId && <Suspense fallback={null}>
+      <WsagentSharedImagesDialog key={wsagentOwner} ownerId={wsagentOwner}
+        ownerName={projects.find((project) => project.id === currentOwnerId)?.name ?? ''} onClose={() => setWsagentOwner(undefined)} />
+    </Suspense>}
     {assetsPanelOpen && sharingOwner && canManageProjectSharing && sharingOwner.id === sharingOwnerId && <Suspense fallback={null}>
       <SharedProjectBindingDialog key={sharingOwner.id} localOwnerId={sharingOwner.id} ownerName={sharingOwner.name} autoPreview={sharingOwner.sync} onClose={() => setSharingOwner(null)} />
     </Suspense>}
@@ -1918,6 +1194,15 @@ export default function AssetsPanel() {
         canFileActions={isLocalAssetFile(fileMenu.file) && isTauriEnv()}
         canCopyPrompt={fileMenu.file.category === 'image' || fileMenu.file.category === 'video'}
         onCopy={() => performFileAction('copy')} onCopyPrompt={() => performFileAction('prompt')}
+        onPublishShared={activeTab === 'project' && canManageProjectSharing && sharingOwnerId && isTauriEnv()
+          && fileMenu.file.category === 'image' && fileMenu.file.availability !== 'offline' && isLocalAssetFile(fileMenu.file) ? async () => {
+            const fileProjectId = projectIdForFile(fileMenu.file);
+            if (!fileProjectId || fileScopeRef.current !== fileMenu.scope) throw new Error('项目文件范围已切换');
+            const { publishWsagentProjectFile } = await import('../services/wsagentSharedImages');
+            if (fileScopeRef.current !== fileMenu.scope) throw new Error('项目文件范围已切换');
+            await publishWsagentProjectFile(sharingOwnerId, fileProjectId, fileMenu.file.path, fileMenu.file.name);
+            toast(translate('图片已发布到 WSAGENT 共享库'));
+          } : undefined}
         onCreateCreativeAsset={fileMenu.file.category === 'image' && fileMenu.file.availability !== 'offline' ? async (kind) => {
           const target = fileMenu;
           fileOperationRef.current?.abort();

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
 import { RUNNINGHUB_MODEL_MANIFEST, RUNNINGHUB_LEGACY_MODELS, getRunningHubModel, parseRunningHubModelParameter } from '../../src/services/ai/providers/runninghubModelManifest';
 import { getImageCapabilityTemplate } from '../../src/services/ai/modelCapabilityTemplates';
-import { defaultModelGroups, getConfiguredModelGroups } from '../../src/components/nodes/shared/defaultModels';
+import { defaultModelGroups, getConfiguredModelGroups } from '../../src/services/ai/modelCatalog';
 import { fetchProviderModelCatalog } from '../../src/services/ai/providerCatalogService';
 import { getImageCapability } from '../../src/services/ai/mediaModelCapabilities';
 import type { AppConfig } from '../../src/types';

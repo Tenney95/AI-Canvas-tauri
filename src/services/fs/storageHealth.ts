@@ -11,18 +11,20 @@ import {
   getProjectConversations, getConversationMessages, type HistoryPageCursor,
 } from '../indexedDbService';
 import { localMediaUrlToPath } from '../../utils/mediaUrl';
+import { isProjectAgentInternalFile, isProjectAgentWorkspaceDirectory } from '../../utils/agentProjectWorkspace';
 import { fingerprintAssetImage } from './assetImageMetadata';
 import { listProjectImportRecoveries } from '../indexedDb/projectImportRepository';
 import { openDB } from '../indexedDb/schema';
 import { assertLegacyProjectWritesAllowed } from '../indexedDb/legacyProjectWriteGuard';
-import { safeExchangePath } from '../projectExchangeDomain';
+import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import { getRelativeAssetPath } from './assetIndex';
 import { configValuesEqual } from '../configPatch';
+import { isChatImageFileName, parseChatImageReferences, nativeChatImagePaths } from '../../utils/chatImageReference';
 import { collectLegacyCharacterVisualPaths, isLegacyCharacterVisualCandidatePath } from '../characterVisualHistory';
 import type { ProjectCatalogEntry } from '../projectModelRouter';
 import type { readNativeProjectCapture } from '../indexedDb/nativeProjectRepository';
 import type { NativeProjectViewItem } from '../../store/nativeProjectView';
-import { forgetUndoTrashEntry, isUndoTrashPathProtected, readUndoTrashEntries, relativeUndoTrashPath, type UndoTrashEntry } from './undoTrashJournal';
+import { forgetUndoTrashEntry, isUndoTrashMoveActive, isUndoTrashPathProtected, readUndoTrashEntries, relativeUndoTrashPath, storageCleanupDirectory, type UndoTrashEntry } from './undoTrashJournal';
 import {
   readNativeStorageSnapshot, nativeStorageProjectRows, nativeStorageProjectProtected,
   collectNativeStorageReferences, type NativeStorageSnapshot,
@@ -30,6 +32,19 @@ import {
 
 type NativeStorageScope = { entry: Extract<ProjectCatalogEntry, { dataModel: 'native' }>;
   capture: NonNullable<Awaited<ReturnType<typeof readNativeProjectCapture>>>; roots: Map<string, string> };
+
+export type StorageLiveReferences = Set<string> | { paths: Set<string>; chatImageNames: ReadonlySet<string> };
+type StorageReferenceSource = Set<string> | (() => StorageLiveReferences | Promise<StorageLiveReferences>);
+
+function addLiveReferences(references: Set<string>, live: StorageLiveReferences, roots: Iterable<string | null>): void {
+  for (const path of live instanceof Set ? live : live.paths) references.add(pathKey(path));
+  if (live instanceof Set) return;
+  // 未打开的会话草稿也可以保留附件；用完整附件身份保护各作品主根中的同名文件。
+  const names = [...live.chatImageNames].filter(isChatImageFileName);
+  for (const root of new Set(roots)) if (root) {
+    for (const name of names) references.add(pathKey(joinPath(root, name)));
+  }
+}
 
 /** 只使用目录与新库共同证明的素材根；扫描不认领、创建或迁移目录。 */
 async function readNativeStorageScopes(catalog: readonly ProjectCatalogEntry[], signal?: AbortSignal): Promise<NativeStorageScope[]> {
@@ -68,7 +83,7 @@ function nativeCleanupProtectedPath(filePath: string, root: string): boolean {
   const relative = pathKey(filePath).slice(pathKey(root).replace(/\/+$/, '').length).replace(/^\/+/, '');
   const parts = relative.split('/');
   return !relative || parts.some((part) => part.startsWith('.'))
-    || ['media', 'imports'].includes(parts[0]);
+    || ['media', 'imports'].includes(parts[0]) || isProjectAgentInternalFile(relative);
 }
 
 /** 服务层自行复核原生引用，不相信旧报告或调用方传入的可删标记。 */
@@ -88,8 +103,9 @@ async function assertStorageCleanupPath(filePath: string, trashDirectory?: strin
       if (!record) throw new Error('回收前无法核对旧项目引用');
       collectReferences(record, legacyReferences, root);
     }
-    if (entry.project.parentId) continue;
     const relative = root && getRelativeAssetPath(filePath, root);
+    if (relative && isProjectAgentInternalFile(relative)) throw new Error('文件由项目 Agent 管理');
+    if (entry.project.parentId) continue;
     if (root && relative && (isLegacyCharacterVisualCandidatePath(relative)
       || isReferenced(filePath, new Set((await collectLegacyCharacterVisualPaths(entry.project.id, root)).map(pathKey))))) {
       throw new Error('文件仍被角色生成历史引用');
@@ -160,6 +176,7 @@ function pathKey(value: string): string {
 function collectReferences(value: unknown, paths: Set<string>, root?: string): void {
   if (typeof value === 'string') {
     if (/^(?:[a-z]:[/\\]|[/\\])/i.test(value) || localMediaUrlToPath(value)) paths.add(pathKey(value));
+    if (root) collectChatImageReferences(value, paths, root);
   } else if (Array.isArray(value)) {
     value.forEach((item) => collectReferences(item, paths, root));
   } else if (value && typeof value === 'object') {
@@ -187,6 +204,13 @@ function collectReferences(value: unknown, paths: Set<string>, root?: string): v
   }
 }
 
+function collectChatImageReferences(text: string, paths: Set<string>, root: string): void {
+  if (!text.includes('@image{')) return;
+  for (const { fileName } of parseChatImageReferences(text)) {
+    paths.add(pathKey(joinPath(root, fileName)));
+  }
+}
+
 function isReferenced(path: string, paths: Set<string>): boolean {
   const key = pathKey(path);
   if (paths.has(key)) return true;
@@ -202,8 +226,9 @@ function isReferenced(path: string, paths: Set<string>): boolean {
 async function collectNativeScopeReferences(scope: NativeStorageScope, snapshot: NativeStorageSnapshot, signal?: AbortSignal): Promise<Set<string>> {
   const { project } = scope.capture.aggregate;
   const paths = new Set<string>();
+  const chatImages = { rootRef: project.storageRootRef, paths: nativeChatImagePaths(project.storageRootRef, scope.capture.exchange) };
   const collect = (value: unknown, rootRef = project.storageRootRef) => {
-    for (const path of collectNativeStorageReferences(value, scope.roots, rootRef)) paths.add(pathKey(path));
+    for (const path of collectNativeStorageReferences(value, scope.roots, rootRef, chatImages)) paths.add(pathKey(path));
   };
   collect(scope.capture.aggregate);
   const rows = nativeStorageProjectRows(snapshot, project.id);
@@ -222,7 +247,7 @@ async function collectNativeScopeReferences(scope: NativeStorageScope, snapshot:
       if (!page.nextCursor) throw new Error('历史引用读取不完整');
       cursor = page.nextCursor;
     } while (cursor);
-    for (const conversation of await getProjectConversations(id)) {
+    for (const conversation of await getProjectConversations(id, { includeDeleted: true })) {
       let offset = 0;
       while (true) {
         checkAbort(signal);
@@ -237,7 +262,8 @@ async function collectNativeScopeReferences(scope: NativeStorageScope, snapshot:
   }
   // 没有文件发布租约的内容区和目录身份文件不纳入自动清理。
   for (const root of scope.roots.values()) {
-    for (const name of ['media', 'imports', '.trash']) paths.add(`${pathKey(joinPath(root, name))}/`);
+    for (const name of ['media', 'imports']) paths.add(`${pathKey(joinPath(root, name))}/`);
+    paths.add(`${pathKey(joinPath(root, '.trash'))}/`);
     paths.add(pathKey(joinPath(root, '.ai-canvas-native-project.json')));
   }
   return paths;
@@ -252,8 +278,9 @@ export async function collectStorageLiveFilePaths(projectId: string | null, valu
   if (entry?.dataModel === 'native') {
     const [scope] = await readNativeStorageScopes([entry]);
     const canvas = scope.capture.aggregate.canvases.find((canvas) => canvas.id === projectId);
+    const primary = scope.capture.aggregate.project.storageRootRef;
     return new Set([...collectNativeStorageReferences(value, scope.roots,
-      canvas?.storageRootRef ?? scope.capture.aggregate.project.storageRootRef)].map(pathKey));
+      canvas?.storageRootRef ?? primary, { rootRef: primary, paths: nativeChatImagePaths(primary, scope.capture.exchange) })].map(pathKey));
   }
   const root = await getProjectDataDir(projectId);
   if (!root) throw new Error('当前项目的实时文件引用无法确认');
@@ -268,6 +295,13 @@ interface ScanFileEntry {
   name: string;
   path: string;
   size: number;
+  emptyFileIdentity?: string;
+}
+
+/** 空内容不能区分新旧文件，保留平台能提供的创建/修改时间与文件号。 */
+function emptyFileIdentity(info: Awaited<ReturnType<typeof lstat>>): string | undefined {
+  const fields = [info.birthtime?.getTime(), info.mtime?.getTime(), info.dev, info.ino];
+  return fields.some((field) => field != null) ? JSON.stringify(fields) : undefined;
 }
 
 export interface ProjectStorageInfo {
@@ -292,10 +326,10 @@ export interface ProjectStorageInfo {
 export interface TrashInfo {
   projectId: string;
   projectName: string;
-  /** .trash 目录路径 */
   trashDir: string;
-  /** .trash 目录内文件总大小 */
   trashSize: number;
+  /** 未完成永久清理的暂存文件可定位，始终保留以供恢复。 */
+  retainedCleanup?: true;
   /** 文件数量 */
   fileCount: number;
   /** 全部已读取文件及其项目、历史、恢复点或实时状态引用标记。 */
@@ -306,8 +340,12 @@ export interface TrashInfo {
 
 export interface OrphanFileInfo {
   path: string;
+  root: string;
   name: string;
   size: number;
+  /** 可供用户确认清理的扫描保留此份内容的摘要。 */
+  digest?: string;
+  emptyFileIdentity?: string;
   projectId: string;
   projectName: string;
 }
@@ -316,7 +354,7 @@ export interface DuplicateFileGroup {
   /** 同名同大小初筛后，用固定块 SHA-256 链确认内容相同。 */
   key: string;
   /** 重复文件列表 */
-  files: { path: string; name: string; size: number; projectId: string; projectName: string; referenced: boolean; canDelete: boolean }[];
+  files: Array<OrphanFileInfo & { referenced: boolean; canDelete: boolean }>;
   /** 仅统计未被引用且不是保留副本的文件；总览里不与孤儿文件重复累计。 */
   reclaimableSize: number;
 }
@@ -384,6 +422,7 @@ export interface StorageHealthReport {
 export interface StorageHealthScanOptions {
   /** 清理前只核对引用时，可以跳过无关文件的重复内容摘要。 */
   includeDuplicates?: boolean;
+  captureOrphanDigests?: boolean;
   signal?: AbortSignal;
 }
 
@@ -425,6 +464,7 @@ async function scanDirRecursive(
   signal?: AbortSignal,
   excludedDirectories: ReadonlySet<string> = new Set(),
   skipHidden = false,
+  projectRoot?: string,
 ): Promise<{ files: ScanFileEntry[]; entries: Awaited<ReturnType<typeof readDir>> }> {
   checkAbort(signal);
   const result: { files: ScanFileEntry[]; entries: Awaited<ReturnType<typeof readDir>> } = { files: [], entries: [] };
@@ -447,16 +487,19 @@ async function scanDirRecursive(
     if (entry.isDirectory && (excludedRootDirectories.includes(entry.name)
       || skipProjectDirectories && (entry.name === '.trash' || entry.name === 'AppData'))) continue;
     const entryPath = joinPath(dirPath, entry.name);
+    const relative = projectRoot && getRelativeAssetPath(entryPath, projectRoot);
+    if (relative && (entry.isDirectory ? isProjectAgentWorkspaceDirectory(relative) : isProjectAgentInternalFile(relative))) continue;
     if (entry.isDirectory && excludedDirectories.has(pathKey(entryPath).replace(/\/+$/, ''))) continue;
     try {
       const info = await lstat(entryPath);
       checkAbort(signal);
       if (info.isSymlink) { onIssue(entry.name, 'symlink'); continue; }
       if (info.isDirectory) {
-        const nested = await scanDirRecursive(entryPath, onIssue, [], skipProjectDirectories, signal, excludedDirectories, skipHidden);
+        const nested = await scanDirRecursive(entryPath, onIssue, [], skipProjectDirectories, signal, excludedDirectories, skipHidden, projectRoot);
         result.files.push(...nested.files);
       } else if (info.isFile) {
-        result.files.push({ name: entry.name, path: entryPath, size: info.size });
+        result.files.push({ name: entry.name, path: entryPath, size: info.size,
+          ...(!info.size ? { emptyFileIdentity: emptyFileIdentity(info) } : {}) });
       } else {
         onIssue(entry.name, 'unavailable');
       }
@@ -509,6 +552,7 @@ async function scanDuplicateFiles(
         const content = await fingerprintAssetImage(file.path, signal);
         checkAbort(signal);
         if (content.bytes !== file.size) { onIssue(file, 'changed'); continue; }
+        file.digest = content.digest;
         const group = byDigest.get(content.digest) ?? [];
         group.push(file);
         byDigest.set(content.digest, group);
@@ -549,7 +593,7 @@ type StorageIssueHandler = (area: StorageHealthIssue['area'], projectName: strin
 
 /** 引用核对与目录盘点分开，删除单个文件时不用重新列出所有素材。 */
 async function readStorageReferences(
-  projects: CanvasProject[], nodeFilePaths: Set<string> | (() => Set<string> | Promise<Set<string>>),
+  projects: CanvasProject[], nodeFilePaths: StorageReferenceSource,
   signal: AbortSignal | undefined, onIssue: StorageIssueHandler,
 ) {
   // 项目列表只有摘要；必须读取所有完整项目，不能用当前画布推断其他项目无引用。
@@ -567,14 +611,14 @@ async function readStorageReferences(
     const catalog = await listProjectCatalog(); checkAbort(signal);
     nativeScopes = await readNativeStorageScopes(catalog, signal);
     if (nativeScopes.length) nativeSnapshot = await readNativeStorageSnapshot({ signal });
-    const nativeViews = new Map<string, NativeProjectViewItem>();
-    if (nativeScopes.length) {
-      const { projectNativeCatalogEntry } = await import('../../store/nativeProjectView');
-      for (const scope of nativeScopes) for (const view of projectNativeCatalogEntry(scope.entry)) nativeViews.set(view.id, view);
-    }
-    for (const project of projects) {
-      const binding = (project as Partial<NativeProjectViewItem>).nativeView, native = nativeViews.get(project.id);
-      if (binding ? !native || !configValuesEqual(binding, native.nativeView) : !!native) throw new Error('项目目录身份已变化');
+    if (nativeScopes.length || projects.some((project) => (project as Partial<NativeProjectViewItem>).nativeView)) {
+      const { matchesNativeProjectCatalogBinding, projectNativeCatalogEntry } = await import('../../store/nativeProjectView');
+      const nativeViews = new Map<string, NativeProjectViewItem['nativeView']>();
+      for (const scope of nativeScopes) for (const view of projectNativeCatalogEntry(scope.entry)) nativeViews.set(view.id, view.nativeView);
+      for (const project of projects) {
+        const binding = (project as Partial<NativeProjectViewItem>).nativeView;
+        if (!matchesNativeProjectCatalogBinding(binding, nativeViews.get(project.id))) throw new Error('项目目录身份已变化');
+      }
     }
     const allProjects = new Map(projects.filter((project) => !(project as Partial<NativeProjectViewItem>).nativeView).map((project) => [project.id, project]));
     for (const entry of catalog) if (entry.dataModel === 'legacy') allProjects.set(entry.project.id, entry.project);
@@ -607,7 +651,7 @@ async function readStorageReferences(
         if (!page.nextCursor) throw new Error('历史引用读取不完整');
         cursor = page.nextCursor;
       } while (cursor);
-      for (const conversation of await getProjectConversations(project.id)) {
+      for (const conversation of await getProjectConversations(project.id, { includeDeleted: true })) {
         checkAbort(signal);
         let offset = 0;
         while (true) {
@@ -637,9 +681,9 @@ async function readStorageReferences(
       }
     }
     checkAbort(signal);
-    const livePaths = typeof nodeFilePaths === 'function' ? await nodeFilePaths() : nodeFilePaths;
+    const live = typeof nodeFilePaths === 'function' ? await nodeFilePaths() : nodeFilePaths;
     checkAbort(signal);
-    for (const path of livePaths) references.add(pathKey(path));
+    addLiveReferences(references, live, roots.values());
   } catch (error) {
     checkAbort(signal);
     throw new StorageHealthScanError(issueReason(error));
@@ -692,7 +736,7 @@ async function assertStorageReferencesCurrent(
  */
 export async function scanStorageHealth(
   projects: CanvasProject[],
-  nodeFilePaths: Set<string> | (() => Set<string> | Promise<Set<string>>),
+  nodeFilePaths: StorageReferenceSource,
   assetFolders: { path: string; label: string }[] = [],
   options: StorageHealthScanOptions = {},
 ): Promise<StorageHealthReport> {
@@ -725,6 +769,7 @@ export async function scanStorageHealth(
 
   // 分集可能共用一个素材目录。目录只扫描一次，所有统计再按文件路径去重。
   const scannedRoots = new Set<string>();
+  const projectRootKeys = new Set(projects.flatMap((project) => projectRoots(project.id)).map((root) => pathKey(root).replace(/\/+$/, '')));
   const rootEntries = new Map<string, Awaited<ReturnType<typeof readDir>>>();
   const seenFiles = new Set<string>();
   const files: OrphanFileInfo[] = [];
@@ -750,7 +795,7 @@ export async function scanStorageHealth(
         if (!await exists(directory)) continue;
         inventory = await scanDirRecursive(directory,
           (name, reason) => addIssue('project', project.name, name, reason), ['.thumbnail'], true, signal,
-          new Set(dataDirs.map((root) => pathKey(root).replace(/\/+$/, '')).filter((other) => other !== rootKey)), nativeDirectory);
+          projectRootKeys, nativeDirectory, directory);
       } catch (error) {
         checkAbort(signal);
         addIssue('project', project.name, directory, issueReason(error));
@@ -770,7 +815,7 @@ export async function scanStorageHealth(
         info.categories[category] = count;
         info.fileSize += file.size;
         info.fileCount++;
-        files.push({ ...file, projectId: project.id, projectName: project.name });
+        files.push({ ...file, root: directory, projectId: project.id, projectName: project.name });
       }
     }
   }
@@ -780,12 +825,33 @@ export async function scanStorageHealth(
   for (const project of projects) {
     for (const root of projectRoots(project.id)) {
       checkAbort(signal);
+      const entries = rootEntries.get(pathKey(root).replace(/\/+$/, ''));
+      const cleanupDir = storageCleanupDirectory(root);
+      if (!scannedTrashes.has(pathKey(cleanupDir)) && entries?.some((entry) => entry.name === 'AppData' && entry.isDirectory)) {
+        scannedTrashes.add(pathKey(cleanupDir));
+        try {
+          const parent = await lstat(joinPath(root, 'AppData'));
+          if (!parent.isDirectory || parent.isSymlink) throw new Error('暂存目录路径已变化');
+          if (await exists(cleanupDir)) {
+            const { files } = await scanDirRecursive(cleanupDir,
+              (name, reason) => addIssue('trash', project.name, name, reason), [], false, signal);
+            const retained = files.filter((file) => !seenFiles.has(pathKey(file.path)));
+            if (retained.length) {
+              for (const file of retained) seenFiles.add(pathKey(file.path));
+              const trashSize = retained.reduce((sum, file) => sum + file.size, 0);
+              report.trashes.push({ projectId: project.id, projectName: project.name, trashDir: cleanupDir,
+                trashSize, fileCount: retained.length, retainedCleanup: true, reclaimableSize: 0, reclaimableCount: 0,
+                files: retained.map(({ path, size }) => ({ path, size, referenced: true })) });
+              report.trashSize += trashSize;
+            }
+          }
+        } catch (error) { checkAbort(signal); addIssue('trash', project.name, cleanupDir, issueReason(error)); }
+      }
       const trashDir = joinPath(root, '.trash');
       const key = pathKey(trashDir);
       if (scannedTrashes.has(key)) continue;
       scannedTrashes.add(key);
       // 根目录已经列出过；没有 .trash 就不访问它，避免把隐藏路径的 scope 拒绝当成扫描失败。
-      const entries = rootEntries.get(pathKey(root).replace(/\/+$/, ''));
       if (!entries?.some((entry) => entry.name === '.trash')) continue;
       const inventory = await scanDirRecursive(trashDir,
         (name, reason) => addIssue('trash', project.name, name, reason), [], false, signal);
@@ -817,6 +883,20 @@ export async function scanStorageHealth(
   report.orphans = files.filter((file) => !isReferenced(file.path, references));
   if (includeDuplicates) report.duplicates = await scanDuplicateFiles(files, references,
     (file, reason) => addIssue('duplicates', file.projectName, file.name, reason), signal);
+  if (options.captureOrphanDigests && report.complete) {
+    for (const file of report.orphans) {
+      checkAbort(signal);
+      if (file.digest || !file.size) continue;
+      try {
+        const content = await fingerprintAssetImage(file.path, signal);
+        if (content.bytes !== file.size || !/^[a-f0-9]{64}$/.test(content.digest)) throw new Error('文件已变化');
+        file.digest = content.digest;
+      } catch (error) {
+        checkAbort(signal);
+        addIssue('project', file.projectName, file.name, issueReason(error));
+      }
+    }
+  }
   report.totalSize = report.projectSize + report.trashSize;
   // 重复文件里的可删项本来就是未引用文件，不再加第二遍。
   report.reclaimableSize = report.trashes.reduce((sum, trash) => sum + trash.reclaimableSize, 0)
@@ -853,13 +933,13 @@ export async function scanStorageHealth(
 
 /** 每次删除仍读取当前引用，但只检查目标文件；重复删除另外核对保留副本。 */
 export async function verifyStorageCleanupFile(
-  projects: CanvasProject[], nodeFilePaths: Set<string> | (() => Set<string> | Promise<Set<string>>),
-  expected: Pick<OrphanFileInfo, 'path' | 'name' | 'size'>,
-  options: { signal?: AbortSignal; trashDir?: string;
+  projects: CanvasProject[], nodeFilePaths: StorageReferenceSource,
+  expected: Pick<OrphanFileInfo, 'path' | 'name' | 'size' | 'digest'> & { root?: string; projectId?: string },
+  options: { signal?: AbortSignal; trashDir?: string; staged?: UndoTrashEntry;
     duplicate?: { key: string; keeper: Pick<OrphanFileInfo, 'path' | 'name' | 'size'> } } = {},
 ): Promise<boolean> {
   if (!isTauriEnv()) return false;
-  const { signal, trashDir, duplicate } = options;
+  const { signal, trashDir, duplicate, staged } = options;
   const fail: StorageIssueHandler = () => { throw new StorageHealthScanError('changed'); };
   try {
     checkAbort(signal);
@@ -876,12 +956,15 @@ export async function verifyStorageCleanupFile(
       const parts = owner.relative.split('/');
       if (parts.some((part) => !part || part === '.' || part === '..')) throw new Error('文件路径已变化');
       if (trash) {
-        if (pathKey(trash) !== pathKey(joinPath(owner.root, '.trash')) || !relativeUndoTrashPath(file.path, trash)) {
+        const expectedDirectory = staged ? storageCleanupDirectory(owner.root) : joinPath(owner.root, '.trash');
+        const relative = relativeUndoTrashPath(file.path, trash);
+        if (pathKey(trash) !== pathKey(expectedDirectory) || !relative || staged && relative.includes('/')) {
           throw new Error('回收路径已变化');
         }
       } else {
         const native = nativeRoots.has(pathKey(owner.root));
-        if (parts.some(isSystemMetadata) || parts.slice(0, -1).some((part, index) => part === '.trash' || part === 'AppData'
+        if (isProjectAgentInternalFile(owner.relative) || parts.some(isSystemMetadata)
+          || parts.slice(0, -1).some((part, index) => part === '.trash' || part === 'AppData'
           || index === 0 && part === '.thumbnail') || native && nativeCleanupProtectedPath(file.path, owner.root)) {
           throw new Error('文件不在可清理范围');
         }
@@ -898,28 +981,40 @@ export async function verifyStorageCleanupFile(
       checkAbort(signal);
       if (!info.isFile || info.isSymlink || info.size !== file.size) throw new Error('文件已变化');
     };
-    await inspect(expected, trashDir);
+    const owner = roots.find((root) => getRelativeAssetPath(expected.path, root) !== undefined);
+    if (expected.root && (!owner || pathKey(owner) !== pathKey(expected.root))) return false;
+    if (expected.projectId && owner && !snapshot.projectRoots(expected.projectId).some((root) => pathKey(root) === pathKey(owner))) return false;
+    if (staged && (trashDir || !isUndoTrashMoveActive(staged) || pathKey(staged.originalPath) !== pathKey(expected.path)
+      || !owner || pathKey(owner) !== pathKey(staged.root))) return false;
+    const target = staged ? { ...expected, path: staged.stagedPath } : expected;
+    const targetTrash = staged ? storageCleanupDirectory(staged.root) : trashDir;
+    await inspect(target, targetTrash);
     if (isReferenced(expected.path, snapshot.references)) return false;
+    if (staged && isReferenced(staged.stagedPath, snapshot.references)) return false;
     if (trashDir && isUndoTrashPathProtected(expected.path, trashDir, await readUndoTrashEntries(trashDir), snapshot.references)) return false;
     if (duplicate) {
       const { keeper, key } = duplicate;
       if (pathKey(keeper.path) === pathKey(expected.path) || keeper.name !== expected.name || keeper.size !== expected.size) return false;
       await inspect(keeper);
       const [targetContent, keeperContent] = await Promise.all([
-        fingerprintAssetImage(expected.path, signal), fingerprintAssetImage(keeper.path, signal),
+        fingerprintAssetImage(target.path, signal), fingerprintAssetImage(keeper.path, signal),
       ]);
       if (!/^[a-f0-9]{64}$/.test(targetContent.digest) || key !== `${expected.size}|${expected.name}|${targetContent.digest}`
         || targetContent.bytes !== expected.size || keeperContent.bytes !== keeper.size || keeperContent.digest !== targetContent.digest) return false;
+    } else if (!trashDir && !staged && expected.digest !== undefined) {
+      const content = await fingerprintAssetImage(target.path, signal);
+      if (!/^[a-f0-9]{64}$/.test(expected.digest) || content.bytes !== expected.size || content.digest !== expected.digest) return false;
     }
     await assertStorageReferencesCurrent(snapshot, signal, fail);
     const live = typeof nodeFilePaths === 'function' ? await nodeFilePaths() : nodeFilePaths;
     const currentReferences = snapshot.references;
-    for (const path of live) currentReferences.add(pathKey(path));
+    addLiveReferences(currentReferences, live, snapshot.roots.values());
     if (isReferenced(expected.path, currentReferences)) return false;
+    if (staged && isReferenced(staged.stagedPath, currentReferences)) return false;
     if (trashDir && isUndoTrashPathProtected(expected.path, trashDir, await readUndoTrashEntries(trashDir), currentReferences)) return false;
     const { isNodeMediaCopySource } = await import('../nodeMediaCopy');
-    if (isNodeMediaCopySource(expected.path)) return false;
-    await inspect(expected, trashDir);
+    if (isNodeMediaCopySource(expected.path) || staged && isNodeMediaCopySource(staged.stagedPath)) return false;
+    await inspect(target, targetTrash);
     if (duplicate) await inspect(duplicate.keeper);
     checkAbort(signal);
     return true;
@@ -1037,27 +1132,61 @@ async function removeDirContents(dirPath: string, result: CleanupResult, verify:
   return !retained && result.failedCount === failuresBefore;
 }
 
-/**
- * 删除指定的孤儿文件
- */
-export async function deleteOrphanFile(filePath: string, verify?: (path: string) => Promise<boolean>): Promise<boolean> {
-  if (!isTauriEnv()) return false;
+export class StorageCleanupStagedError extends Error {
+  readonly stagedPath: string;
+  constructor(stagedPath: string) {
+    super('文件已保留在项目回收暂存目录');
+    this.stagedPath = stagedPath;
+  }
+}
+
+type ConfirmedStorageFile = Pick<OrphanFileInfo, 'path' | 'root' | 'size' | 'digest' | 'emptyFileIdentity'>;
+export type StorageCleanupVerifier = (originalPath: string, staged?: UndoTrashEntry) => Promise<boolean>;
+
+/** 正常路径只用于可恢复的移动；永久删除只对本次有日志的唯一暂存名执行。 */
+export async function deleteOrphanFile(file: ConfirmedStorageFile, verify?: StorageCleanupVerifier, signal?: AbortSignal): Promise<boolean> {
+  if (!isTauriEnv() || !verify || !Number.isSafeInteger(file.size) || file.size < 0
+    || (file.size > 0 ? !/^[a-f0-9]{64}$/.test(file.digest ?? '') : !file.emptyFileIdentity)) return false;
+  let stagedPath: string | undefined;
+  let attemptedPath: string | undefined;
   try {
-    await assertStorageCleanupPath(filePath);
-    if (!verify || !await verify(filePath)) return false;
-    const info = await lstat(filePath);
-    if (!info.isFile || info.isSymlink) return false;
-    await assertStorageCleanupPath(filePath);
-    await remove(filePath);
-    return true;
+    await assertStorageCleanupPath(file.path);
+    checkAbort(signal);
+    const { stageProjectCleanupPath } = await import('./trash');
+    return await stageProjectCleanupPath(file.path, file.root, async (entry) => {
+      try {
+        if (!await verify(file.path)) return false;
+        await assertStorageCleanupPath(file.path);
+        const info = await lstat(file.path);
+        checkAbort(signal);
+        if (!info.isFile || info.isSymlink || info.size !== file.size || !file.size && emptyFileIdentity(info) !== file.emptyFileIdentity) return false;
+      } catch { return false; } // 尚未移动，可以撤销本轮日志。
+      attemptedPath = entry.stagedPath;
+      return true;
+    }, async (entry) => {
+      stagedPath = entry.stagedPath;
+      const before = await lstat(stagedPath);
+      if (!before.isFile || before.isSymlink || before.size !== file.size || !file.size && emptyFileIdentity(before) !== file.emptyFileIdentity) throw new Error('文件已变化');
+      if (file.size > 0) {
+        const content = await fingerprintAssetImage(stagedPath, signal);
+        if (content.bytes !== file.size || content.digest !== file.digest) throw new Error('文件已变化');
+      }
+      await assertStorageCleanupPath(file.path);
+      if (!await verify(file.path, entry)) throw new Error('文件引用已变化');
+      const current = await lstat(stagedPath);
+      if (!current.isFile || current.isSymlink || current.size !== before.size || current.dev !== before.dev || current.ino !== before.ino
+        || current.mtime?.getTime() !== before.mtime?.getTime() || current.birthtime?.getTime() !== before.birthtime?.getTime()) throw new Error('暂存文件已变化');
+      checkAbort(signal);
+      await remove(stagedPath);
+      await forgetUndoTrashEntry(entry).catch(() => undefined);
+    });
   } catch {
+    if (stagedPath) throw new StorageCleanupStagedError(stagedPath);
+    // 移动回执丢失时依靠已写入的日志定位，绝不再从原路径删除。
+    if (attemptedPath && await exists(attemptedPath).catch(() => false)) throw new StorageCleanupStagedError(attemptedPath);
     return false;
   }
 }
 
-/**
- * 删除调用方已复核为未引用的重复副本
- */
-export async function deleteDuplicateFile(filePath: string, verify?: (path: string) => Promise<boolean>): Promise<boolean> {
-  return deleteOrphanFile(filePath, verify);
-}
+/** 重复副本和普通孤儿使用同一暂存删除过程，核对函数另外验证保留副本。 */
+export const deleteDuplicateFile = deleteOrphanFile;

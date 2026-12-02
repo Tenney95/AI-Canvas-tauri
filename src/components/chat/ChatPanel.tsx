@@ -23,19 +23,20 @@ import {
   useMemo,
   useRef,
   useSyncExternalStore,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { useShallow } from 'zustand/react/shallow';
 import { openDetachedChatWindow } from '../../services/chat/chatWindowLifecycle';
 import { useAppStore } from '../../store/useAppStore';
-import { projectMemoryOwnerId, seriesOwnerId } from '../../store/store.utils';
+import { projectMemoryOwnerId } from '../../store/store.utils';
+import { resolveConversationProjectScope } from '../../services/chat/conversationProjectScope';
 import { GENERAL_ASSISTANT_SCOPE_ID } from '../../services/chat/assistantScope';
 import ConversationList from './ConversationList';
 import ChatHeader from './ChatHeader';
 import ChatMessages, { type ChatScrollRequest } from './ChatMessages';
 import ChatInput from './ChatInput';
+import PanelResizeHandle from '../shared/PanelResizeHandle';
 import TeamExecutionPicker from '../shared/agentTeams/TeamExecutionPicker';
 import CreationProfilePicker from '../shared/creationProfiles/CreationProfilePicker';
 import type { CreationProfileChoicePreview, CreationProfileOption, CreationProfileSelection } from '../../types/creationProfile';
@@ -71,7 +72,7 @@ import {
   cancelScheduledAgentExecution,
 } from '../../services/chat/agentScheduler';
 import { rewindAgentTaskCanvas } from '../../services/chat/agentRewindService';
-import { completeMediaMessageDelivery, getRecoverableMessageTask, retryMediaArtifactPersist, retryMediaMessageTask } from '../../services/ai/generationRuntime';
+import { completeMediaMessageDelivery, findMediaMessage, getRecoverableMessageTask, retryMediaArtifactPersist, retryMediaMessageTask } from '../../services/ai/generationRuntime';
 import { estimateConversationUsage } from '../../services/chat/contextManager';
 import {
   getAgentModeToast,
@@ -118,12 +119,6 @@ const CHAT_PANEL_DEFAULT_WIDTH = 480;
 const CHAT_PANEL_MIN_WIDTH = 320;
 const CHAT_PANEL_MAX_WIDTH = 720;
 const CHAT_PANEL_VIEWPORT_GUTTER = 64;
-
-interface ChatPanelResizeGesture {
-  pointerId: number;
-  startX: number;
-  startWidth: number;
-}
 
 interface ChatPanelProps {
   detached?: boolean;
@@ -174,6 +169,8 @@ export default function ChatPanel({
     setActiveConversation,
     updateConversation,
     loadConversationMessages,
+    chatHistoryPage,
+    loadOlderConversationMessages,
     showToast,
     assistantModelId,
     generalModels,
@@ -208,6 +205,8 @@ export default function ChatPanel({
       setActiveConversation: s.setActiveConversation,
       updateConversation: s.updateConversation,
       loadConversationMessages: s.loadConversationMessages,
+      chatHistoryPage: s.chatHistoryPage,
+      loadOlderConversationMessages: s.loadOlderConversationMessages,
       showToast: s.showToast,
       assistantModelId: s.config.assistantModelId,
       generalModels: s.config.generalModels ?? [],
@@ -225,10 +224,10 @@ export default function ChatPanel({
 
   // ── detached 模式数据 ──
   const effectiveConversations = detached ? (detachedSnapshot?.conversations ?? []) : conversations;
-  const conversationScopeId = currentProjectId ? seriesOwnerId(projects, currentProjectId) : GENERAL_ASSISTANT_SCOPE_ID;
+  const conversationScope = resolveConversationProjectScope(projects, currentProjectId ?? GENERAL_ASSISTANT_SCOPE_ID);
   const effectiveActiveConversationId = detached ? (detachedSnapshot?.activeConversationId ?? null)
     : activeConversationId !== MCP_SETTINGS_CONVERSATION_ID
-      && !conversations.some((conversation) => conversation.id === activeConversationId && conversation.projectId === conversationScopeId)
+      && !conversations.some((conversation) => conversation.id === activeConversationId && conversationScope.projectIds.has(conversation.projectId))
       ? null : activeConversationId;
   const effectiveMessages = useMemo(
     () => detached ? (detachedSnapshot?.messages ?? []) : messages,
@@ -375,6 +374,18 @@ export default function ChatPanel({
       : [],
     [effectiveMessages, effectiveActiveConversationId],
   );
+  const localHistory = chatHistoryPage?.conversationId === effectiveActiveConversationId ? chatHistoryPage : null;
+  const olderMessages = detached ? detachedSnapshot?.olderMessages : localHistory?.messages;
+  const displayMessages = useMemo(() => {
+    if (!olderMessages?.length) return conversationMessages;
+    const liveIds = new Set(conversationMessages.map((message) => message.id));
+    return [...olderMessages.filter((message) => message.conversationId === effectiveActiveConversationId && !liveIds.has(message.id)), ...conversationMessages];
+  }, [olderMessages, conversationMessages, effectiveActiveConversationId]);
+  const loadEarlier = useCallback(() => {
+    if (!effectiveActiveConversationId) return;
+    if (detached) void emitAction({ type: 'load_older_messages', conversationId: effectiveActiveConversationId });
+    else void loadOlderConversationMessages(effectiveActiveConversationId);
+  }, [detached, effectiveActiveConversationId, emitAction, loadOlderConversationMessages]);
   const [getMessageImageFiles] = useState(() => {
     const cache = new WeakMap<ChatMessage, { content: string; fileNames: string[] }>();
     return (message: ChatMessage) => {
@@ -386,8 +397,8 @@ export default function ChatPanel({
     };
   });
   const historyImageFileNames = useMemo(
-    () => conversationMessages.flatMap(getMessageImageFiles),
-    [conversationMessages, getMessageImageFiles],
+    () => displayMessages.flatMap(getMessageImageFiles),
+    [displayMessages, getMessageImageFiles],
   );
   const draftImageFileNames = useMemo(
     () => parseChatImageReferences(inputValue).map((image) => image.fileName),
@@ -427,7 +438,6 @@ export default function ChatPanel({
   const chatPanelRef = useRef<HTMLElement | null>(null);
   const preferredChatPanelWidthRef = useRef(CHAT_PANEL_DEFAULT_WIDTH);
   const chatPanelWidthInitializedRef = useRef(false);
-  const chatPanelResizeGestureRef = useRef<ChatPanelResizeGesture | null>(null);
 
   const applyDockedChatPanelWidth = useCallback((preferredWidth: number) => {
     const shell = chatPanelRef.current?.closest<HTMLElement>('.app-shell');
@@ -464,57 +474,10 @@ export default function ChatPanel({
     return () => window.removeEventListener('resize', syncWidthToViewport);
   }, [applyDockedChatPanelWidth, chatOpen, chatPanelDetached, detached]);
 
-  useEffect(() => () => {
-    chatPanelResizeGestureRef.current = null;
-    document.body.classList.remove('chat-panel-resizing');
-  }, []);
-
-  const handleChatPanelResizePointerDown = useCallback((
-    event: ReactPointerEvent<HTMLDivElement>,
-  ) => {
-    if (detached || event.button !== 0) return;
-    const panel = chatPanelRef.current;
-    if (!panel) return;
-
-    chatPanelResizeGestureRef.current = {
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startWidth: panel.getBoundingClientRect().width,
-    };
-    event.currentTarget.setPointerCapture(event.pointerId);
-    document.body.classList.add('chat-panel-resizing');
-    event.preventDefault();
-  }, [detached]);
-
-  const handleChatPanelResizePointerMove = useCallback((
-    event: ReactPointerEvent<HTMLDivElement>,
-  ) => {
-    const gesture = chatPanelResizeGestureRef.current;
-    if (!gesture || gesture.pointerId !== event.pointerId) return;
-
-    const preferredWidth = Math.min(
-      CHAT_PANEL_MAX_WIDTH,
-      Math.max(
-        CHAT_PANEL_MIN_WIDTH,
-        gesture.startWidth + gesture.startX - event.clientX,
-      ),
-    );
+  const resizeDockedChatPanel = useCallback((preferredWidth: number) => {
     preferredChatPanelWidthRef.current = preferredWidth;
     applyDockedChatPanelWidth(preferredWidth);
   }, [applyDockedChatPanelWidth]);
-
-  const handleChatPanelResizePointerEnd = useCallback((
-    event: ReactPointerEvent<HTMLDivElement>,
-  ) => {
-    const gesture = chatPanelResizeGestureRef.current;
-    if (!gesture || gesture.pointerId !== event.pointerId) return;
-
-    chatPanelResizeGestureRef.current = null;
-    document.body.classList.remove('chat-panel-resizing');
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-  }, []);
   // 记忆挂在剧集项目上，分集画布要按归属项目取
   const memoryOwnerId = useAppStore((s) => (
     effectiveProjectId ? projectMemoryOwnerId(s.projects, effectiveProjectId) : null
@@ -742,7 +705,7 @@ export default function ChatPanel({
   const handleAddMediaToCanvas = useCallback((messageId: string) => {
     if (detached) return;
     const store = useAppStore.getState();
-    const message = store.messages.find((item) => item.id === messageId);
+    const message = findMediaMessage((item) => item.id === messageId, store);
     if (!message?.mediaResult) return;
 
     store.updateMessage(messageId, { canvasStatus: 'pending', canvasError: undefined });
@@ -765,7 +728,7 @@ export default function ChatPanel({
   const handleRetryMediaSave = useCallback(async (messageId: string) => {
     if (detached) return;
     const store = useAppStore.getState();
-    const message = store.messages.find((item) => item.id === messageId);
+    const message = findMediaMessage((item) => item.id === messageId, store);
     if (!message) return;
     const projectId = store.currentProjectId;
     try {
@@ -780,9 +743,9 @@ export default function ChatPanel({
         projectId,
       );
       const currentStore = useAppStore.getState();
-      if (currentStore.currentProjectId !== projectId
-        || !currentStore.messages.some((item) => item.id === messageId && item.conversationId === message.conversationId
-          && item.mediaResult?.id === message.mediaResult?.id)) return;
+      const currentMessage = findMediaMessage((item) => item.id === messageId, currentStore);
+      if (currentStore.currentProjectId !== projectId || currentMessage?.conversationId !== message.conversationId
+        || currentMessage.mediaResult?.id !== message.mediaResult.id) return;
       currentStore.updateMessage(messageId, { mediaResult: artifact });
       let canvasReady = true;
       if (message.canvasNodeId) {
@@ -1151,14 +1114,11 @@ export default function ChatPanel({
               : { type: 'spring', visualDuration: 0.35, bounce: 0 }}
           >
             {!detached && (
-              <div
-                aria-hidden="true"
-                className="chat-panel-resize-handle"
-                onPointerDown={handleChatPanelResizePointerDown}
-                onPointerMove={handleChatPanelResizePointerMove}
-                onPointerUp={handleChatPanelResizePointerEnd}
-                onPointerCancel={handleChatPanelResizePointerEnd}
-                onLostPointerCapture={handleChatPanelResizePointerEnd}
+              <PanelResizeHandle
+                edge="left"
+                minWidth={CHAT_PANEL_MIN_WIDTH}
+                maxWidth={CHAT_PANEL_MAX_WIDTH}
+                onResize={resizeDockedChatPanel}
               />
             )}
             {/* Header */}
@@ -1287,7 +1247,10 @@ export default function ChatPanel({
                   {/* Messages */}
                   <ChatMessages
                     hasCanvas={!!effectiveProjectId}
-                    messages={conversationMessages}
+                    messages={displayMessages}
+                    historyRemaining={detached ? detachedSnapshot?.historyRemaining : localHistory?.remaining}
+                    historyLoading={detached ? detachedSnapshot?.historyLoading : localHistory?.loading}
+                    onLoadEarlier={loadEarlier}
                     conversationId={effectiveActiveConversationId}
                     scrollRequest={scrollRequest}
                     imagePreviewUrls={imagePreviewUrls}

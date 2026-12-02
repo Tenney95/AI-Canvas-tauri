@@ -13,13 +13,13 @@
  */
 import { useAppStore } from '../../store/useAppStore';
 import { pickImageOutputParameters, resolveConfiguredImageOutput } from './imageOutputParameters';
-import { supportsNativeMediaProtocol } from '../nativeMediaCapabilities';
+import { supportsNativeMediaProtocol } from './nativeMedia/nativeMediaCapabilities';
 import {
   isTauriEnv,
   isTransientMediaUrl,
   persistMediaUrlToProjectData,
 } from '../fileService';
-import { comfyBaseUrlFor } from '../comfyServers';
+import { comfyBaseUrlFor } from '../comfyWorkflow/comfyServers';
 import { isRunningHubWorkflow, mediaProviderConfigId, workflowExecution, runningHubConnection } from '../workflowExecutionService';
 import { getRunningHubModel } from './providers/runninghubModelManifest';
 import { workflowApiConnection } from '../workflowApi/workflowApiAdapter';
@@ -39,7 +39,7 @@ import { resolveImageOutputsPerJob, resolveImageParameterCapability } from './me
 import { assertSafeMediaParameterStrings, resolveConfiguredImageBackground, resolveConfiguredImageQuality } from './modelCapabilityValidation';
 import { resolveVideoModelCapability } from './videoModelCapabilityResolver';
 import { generateAudio, persistAudioGenerationResult } from './generateAudio';
-import { findMediaModelOption } from '../../components/nodes/shared/defaultModels';
+import { findMediaModelOption } from './modelCatalog';
 import { videoLongSideFromLabel } from '../aiDimensions';
 import { resolveImageGenerationParameters, resolveProjectGenerationPrompt } from '../projectSettingsService';
 import type { BaseNodeData, NodeType } from '../../types';
@@ -57,10 +57,10 @@ import { persistMessage } from '../chat/chatHistoryService';
 import { applyImageBatchResults, imageBatchArtifactId } from '../imageBatchService';
 import type { CanvasDerivationGuard } from '../canvasDerivationGuard';
 import { captureLegacyCanvasContext, isProjectExpectedContextCurrent } from '../projectExecutionContext';
-import { registerNativeVideoSubmissionGuard } from '../nativeVideoSubmission';
-import { bindNativeMediaOrigin } from '../nativeMediaOrigin';
+import { registerNativeVideoSubmissionGuard } from './nativeMedia/nativeVideoSubmission';
+import { bindNativeMediaOrigin } from './nativeMedia/nativeMediaOrigin';
 import { videoInputFingerprintMaterial } from '../videoBatchPlanning';
-import { nativeMediaInputMaterial } from '../nativeMediaInput';
+import { nativeMediaInputMaterial } from './nativeMedia/nativeMediaInput';
 
 const MODEL_MENTION_RE = /@model\{([^|}\s]+)(?:\|[^}]*)?\}/i;
 
@@ -377,7 +377,7 @@ export async function runMediaGeneration(
       messageId: runninghubTaskContext.messageId, ...(message.agentTaskId ? { agentTaskId: message.agentTaskId } : {}),
       modelId: model.configId,
       deliveryMode: intent.deliveryMode };
-    const { persistNativeMediaOrigin } = await import('../nativeMediaOriginPersistence');
+    const { persistNativeMediaOrigin } = await import('./nativeMedia/nativeMediaOriginPersistence');
     await persistNativeMediaOrigin(context, origin); guard();
     const unbind = bindNativeMediaOrigin(context.canvasId, trackingNodeId, origin, intent.deliveryMode === 'chat' ? { material, assertCurrent: guard } : undefined);
     try { return await generateMediaArtifact(intent, projectId, signal, trackingNodeId, runninghubTaskContext, model, parameters, guard); }
@@ -690,12 +690,20 @@ export function getRecoverableMessageTaskSnapshot(message: ChatMessage, projectI
     && matchesRecoverableMessageTask(message.id, message, task));
 }
 
+/** 先找实时消息，再找当前会话已翻开的旧卡片。过时的同 ID 副本不能覆盖实时状态。 */
+export function findMediaMessage(match: (message: ChatMessage) => boolean, state = useAppStore.getState()): ChatMessage | undefined {
+  const live = state.messages.find(match);
+  const page = state.chatHistoryPage;
+  if (live || !page || page.conversationId !== state.activeConversationId) return live;
+  return page.messages.find((older) => match(older) && !state.messages.some((message) => message.id === older.id));
+}
+
 /** 只暴露原消息的任务身份，不从消息或模型提供的 URL 重建查询协议。 */
 export function getRecoverableMessageTask(messageId: string, projectId?: string | null): PendingTask | undefined {
   const state = useAppStore.getState();
   const targetProjectId = projectId ?? state.currentProjectId;
   if (!targetProjectId) return undefined;
-  const message = state.messages.find((item) => item.id === messageId);
+  const message = findMediaMessage((item) => item.id === messageId, state);
   return getPendingTasksForProject(targetProjectId).find((task) => matchesRecoverableMessageTask(messageId, message, task));
 }
 
@@ -708,7 +716,7 @@ export async function retryMediaMessageTask(messageId: string): Promise<void> {
     await resumeMediaNodeTask(task.nodeId);
   } catch (error) {
     const state = useAppStore.getState();
-    const message = state.messages.find((item) => item.id === messageId && item.conversationId === task.mediaContext?.conversationId);
+    const message = findMediaMessage((item) => item.id === messageId && item.conversationId === task.mediaContext?.conversationId, state);
     if (state.currentProjectId === task.projectId && message
       && !getRecoverableMessageTask(messageId, task.projectId)
       && (!message.mediaResult || message.mediaResult.taskReceipt?.taskId === task.taskId
@@ -728,7 +736,7 @@ export async function completeMediaMessageDelivery(messageId: string, artifact: 
     return;
   }
   const state = useAppStore.getState();
-  const message = state.messages.find((item) => item.id === messageId && item.mediaResult?.id === artifact.id);
+  const message = findMediaMessage((item) => item.id === messageId && item.mediaResult?.id === artifact.id, state);
   if (state.currentProjectId !== receipt.projectId || !message) {
     pauseMediaTask(receipt, undefined, 'canvas_changed');
     return;
@@ -741,10 +749,10 @@ export async function completeMediaMessageDelivery(messageId: string, artifact: 
     }
     const expected = task?.nodeType === 'ai-image' ? task.expectedImageOutputs ?? 1 : 1;
     if (expected > 1) {
-      const grouped = Array.from({ length: expected }, (_, index) => state.messages.find((item) =>
+      const grouped = Array.from({ length: expected }, (_, index) => findMediaMessage((item) =>
         item.conversationId === message.conversationId
         && item.mediaResult?.id === imageBatchArtifactId(receipt, index)
-        && sameMediaReceipt(item.mediaResult.taskReceipt, receipt)));
+        && sameMediaReceipt(item.mediaResult.taskReceipt, receipt), state));
       const ready = (item: typeof message | undefined) => !!item && item.mediaResult?.persistence !== 'failed'
         && (item.mediaResult?.deliveryMode === 'chat' || item.canvasStatus === 'created')
         && (item.mediaResult?.deliveryMode === 'chat' || state.nodes.some((node) =>
@@ -753,9 +761,9 @@ export async function completeMediaMessageDelivery(messageId: string, artifact: 
       for (const item of grouped) await persistMessage(item!, receipt.projectId, message.conversationId);
       const current = useAppStore.getState();
       if (current.currentProjectId !== receipt.projectId || grouped.some((item) =>
-        !current.messages.some((live) => live.id === item!.id && live.mediaResult === item!.mediaResult
+        !findMediaMessage((live) => live.id === item!.id && live.mediaResult === item!.mediaResult
           && (live.mediaResult?.deliveryMode === 'chat' || live.canvasStatus === 'created'
-            && current.nodes.some((node) => node.id === live.canvasNodeId && node.data.artifactId === live.mediaResult?.id))))) {
+            && current.nodes.some((node) => node.id === live.canvasNodeId && node.data.artifactId === live.mediaResult?.id)), current))) {
         pauseMediaTask(receipt, undefined, 'canvas_changed');
         return;
       }
@@ -765,7 +773,7 @@ export async function completeMediaMessageDelivery(messageId: string, artifact: 
     await persistMessage(message, receipt.projectId, message.conversationId);
     const current = useAppStore.getState();
     if (current.currentProjectId !== receipt.projectId
-      || !current.messages.some((item) => item.id === messageId && item.mediaResult?.id === artifact.id)) {
+      || !findMediaMessage((item) => item.id === messageId && item.mediaResult?.id === artifact.id, current)) {
       pauseMediaTask(receipt, undefined, 'canvas_changed');
       return;
     }
@@ -783,7 +791,7 @@ export async function deliverMediaMessageGroup(
     isCurrent?: () => boolean; allowCanvas?: boolean } = {},
 ): Promise<{ complete: boolean; canvasReady: boolean; artifactIds: string[] }> {
   const state = useAppStore.getState();
-  const root = state.messages.find((message) => message.id === messageId);
+  const root = findMediaMessage((message) => message.id === messageId, state);
   if (!root) throw new Error('原媒体消息已不存在，结果仍保留');
   const projectId = delivery.taskReceipt?.projectId ?? state.currentProjectId;
   const artifacts = mediaDeliveryResults(delivery);
@@ -791,7 +799,7 @@ export async function deliverMediaMessageGroup(
   const expected = delivery.expectedOutputCount ?? artifacts.length;
   const isCurrent = () => !options.signal?.aborted && options.isCurrent?.() !== false
     && useAppStore.getState().currentProjectId === projectId
-    && useAppStore.getState().messages.some((message) => message.id === messageId && message.conversationId === root.conversationId);
+    && Boolean(findMediaMessage((message) => message.id === messageId && message.conversationId === root.conversationId));
   if (!isCurrent()) throw new Error('原项目或对话已变化，结果仍保留');
   let canvasReady = !options.targetNodeId;
   if (options.targetNodeId && options.allowCanvas !== false
@@ -817,7 +825,7 @@ export async function deliverMediaMessageGroup(
   const current = useAppStore.getState();
   for (const [index, artifact] of artifacts.entries()) {
     const outputMessageId = index === 0 ? messageId : `media-output-${artifact.id}`;
-    const existing = current.messages.find((message) => message.id === outputMessageId);
+    const existing = findMediaMessage((message) => message.id === outputMessageId, current);
     if (existing && existing.conversationId !== root.conversationId) throw new Error('媒体消息身份不匹配，结果仍保留');
     if (!existing) current.addMessage({ id: outputMessageId, conversationId: root.conversationId, role: 'assistant',
       content: `候选图片 ${index + 1}/${expected}`, timestamp: artifact.createdAt, status: 'done' });
@@ -834,7 +842,7 @@ export async function deliverMediaMessageGroup(
   if (projectId && (!allReady || !delivery.taskReceipt)) {
     try {
       for (const artifact of artifacts) {
-        const message = useAppStore.getState().messages.find((item) => item.mediaResult?.id === artifact.id
+        const message = findMediaMessage((item) => item.mediaResult?.id === artifact.id
           && item.conversationId === root.conversationId);
         if (message) await persistMessage(message, projectId, root.conversationId);
         if (!isCurrent()) throw new Error('原项目或对话已变化，结果仍保留');
@@ -861,7 +869,7 @@ async function recoverMediaMessage(task: PendingTask, urls: string[], signal?: A
   const isCurrent = () => {
     const state = useAppStore.getState();
     return !signal?.aborted && state.currentProjectId === task.projectId
-      && state.messages.some((message) => message.id === context.messageId && message.conversationId === context.conversationId)
+      && Boolean(findMediaMessage((message) => message.id === context.messageId && message.conversationId === context.conversationId, state))
       && getPendingTasksForProject(task.projectId).some((saved) => saved.nodeId === task.nodeId
         && saved.taskId === task.taskId && saved.attemptId === task.attemptId);
   };
@@ -874,7 +882,7 @@ async function recoverMediaMessage(task: PendingTask, urls: string[], signal?: A
   const sourceUrl = urls[0];
   if (!sourceUrl) throw new Error('任务已完成，但没有可保存的媒体结果');
   const state = useAppStore.getState();
-  const existing = state.messages.find((message) => message.id === context.messageId)?.mediaResult;
+  const existing = findMediaMessage((message) => message.id === context.messageId, state)?.mediaResult;
   const previous = existing?.taskReceipt?.taskId === task.taskId
     && existing.taskReceipt.attemptId === task.attemptId ? existing : undefined;
   const nodeId = context.deliveryMode === 'node+message' ? context.canvasNodeId ?? task.nodeId : undefined;
@@ -903,12 +911,12 @@ async function recoverMediaMessage(task: PendingTask, urls: string[], signal?: A
       createdAt: previous?.createdAt ?? Date.now(),
     };
     const current = useAppStore.getState();
-    const currentArtifact = current.messages.find((message) => message.id === context.messageId)?.mediaResult;
+    const currentArtifact = findMediaMessage((message) => message.id === context.messageId, current)?.mediaResult;
     const appendRecovered = !!currentArtifact && (currentArtifact.taskReceipt?.taskId !== task.taskId
       || currentArtifact.taskReceipt?.attemptId !== task.attemptId);
     const deliveryMessageId = appendRecovered ? `media-recovered-${task.nodeId}-${task.attemptId ?? task.taskId}` : context.messageId;
     if (appendRecovered) {
-      if (!current.messages.some((message) => message.id === deliveryMessageId)) {
+      if (!findMediaMessage((message) => message.id === deliveryMessageId, current)) {
         current.addMessage({ id: deliveryMessageId, conversationId: context.conversationId, role: 'assistant',
           content: '已取回原媒体任务', timestamp: Date.now(), status: 'done' });
       }
@@ -923,7 +931,7 @@ async function recoverMediaMessage(task: PendingTask, urls: string[], signal?: A
       canvasStatus: nodeId ? canvasReady ? 'created' : 'failed' : 'none', canvasNodeId: nodeId,
       canvasError: canvasReady ? undefined : '原画布已变化，结果已保存，任务尚待回填',
     });
-    const message = useAppStore.getState().messages.find((item) => item.id === deliveryMessageId);
+    const message = findMediaMessage((item) => item.id === deliveryMessageId);
     if (message) await persistMessage(message, task.projectId, context.conversationId);
     if (!isCurrent()) throw new Error('原项目或对话已变化，任务仍保留');
     if (!canvasReady) {
@@ -941,12 +949,12 @@ async function recoverMediaMessageGroup(task: PendingTask, urls: string[], signa
   const receipt: MediaTaskReceipt = { projectId: task.projectId, nodeId: task.nodeId,
     taskId: task.taskId, attemptId: task.attemptId };
   const state = useAppStore.getState();
-  const original = state.messages.find((message) => message.id === context.messageId && message.conversationId === context.conversationId)!;
+  const original = findMediaMessage((message) => message.id === context.messageId && message.conversationId === context.conversationId, state)!;
   const appendRecovered = original.mediaResult && !matchesMessageTaskReceipt(original.mediaResult.taskReceipt, task);
   const rootMessageId = appendRecovered ? `media-recovered-${task.nodeId}-${task.attemptId ?? task.taskId}` : original.id;
   const recoveryContext = appendRecovered ? { ...context, deliveryMode: 'message' as const, canvasNodeId: undefined } : context;
   if (appendRecovered) {
-    if (!state.messages.some((message) => message.id === rootMessageId)) state.addMessage({ id: rootMessageId,
+    if (!findMediaMessage((message) => message.id === rootMessageId, state)) state.addMessage({ id: rootMessageId,
       conversationId: context.conversationId!, role: 'assistant',
       content: '原画布已变化，原任务候选仅保存到对话，可逐图添加到画布', timestamp: Date.now(), status: 'done' });
     updatePendingTask(task.nodeId, { mediaContext: { ...recoveryContext, messageId: rootMessageId } }, task.taskId, task.attemptId);
@@ -954,7 +962,7 @@ async function recoverMediaMessageGroup(task: PendingTask, urls: string[], signa
   const nodeId = recoveryContext.deliveryMode === 'node+message' ? recoveryContext.canvasNodeId ?? task.nodeId : undefined;
   const guard = nodeId ? registerCanvasDerivation(state, nodeId) : null;
   const isCurrent = () => !signal?.aborted && useAppStore.getState().currentProjectId === task.projectId
-    && useAppStore.getState().messages.some((message) => message.id === rootMessageId && message.conversationId === context.conversationId)
+    && Boolean(findMediaMessage((message) => message.id === rootMessageId && message.conversationId === context.conversationId))
     && getPendingTasksForProject(task.projectId).some((saved) => sameMediaReceipt(receipt, { projectId: saved.projectId,
       nodeId: saved.nodeId, taskId: saved.taskId, attemptId: saved.attemptId }));
   try {
@@ -962,7 +970,7 @@ async function recoverMediaMessageGroup(task: PendingTask, urls: string[], signa
     for (const [index, sourceUrl] of urls.slice(0, task.expectedImageOutputs).entries()) {
       throwIfAborted(signal);
       const id = imageBatchArtifactId(receipt, index);
-      const previous = useAppStore.getState().messages.find((message) => message.conversationId === context.conversationId
+      const previous = findMediaMessage((message) => message.conversationId === context.conversationId
         && message.mediaResult?.id === id && matchesMessageTaskReceipt(message.mediaResult.taskReceipt, task))?.mediaResult;
       if (previous?.persistence === 'saved' && previous.filePath) {
         artifacts.push({ ...previous, taskReceipt: receipt,

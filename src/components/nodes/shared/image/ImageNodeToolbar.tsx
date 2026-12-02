@@ -11,6 +11,7 @@ import ToolbarEditor from '../toolbar/ToolbarEditor';
 import ToolbarZones from '../toolbar/ToolbarZones';
 import { useNodePluginToolbar } from '../toolbar/NodePluginToolbarButtons';
 import { getHiddenDefaultToolbarButtons } from '../toolbar/toolbarRegistry';
+import { STORYBOARD_GRIDS } from '../slashCommands';
 import { resolvePresetAction, resolvePresetDef, createPresetNode } from '../toolbar/presetAction';
 import { executeGenerationWithImagePromptChoice as executeGeneration } from '../../../../services/imagePromptOverflowService';
 import { requestPresetSequence } from '../../../../services/presetSequenceService';
@@ -26,7 +27,7 @@ interface ImageNodeToolbarProps {
   onSubjectMatting?: () => void;
   onCameraStudio?: () => void;
   onExpand?: () => void;
-  onMultiGrid?: (side: number) => void;
+  onMultiGrid?: (rows: number, cols: number) => void;
   onCustomGrid?: () => void;
   onCompose?: () => void;
   onFullscreen?: () => void;
@@ -39,8 +40,6 @@ interface ImageNodeToolbarProps {
   isUpscaling?: boolean;
   isSubjectMattingRunning?: boolean;
 }
-
-const GRID_PRESETS = [2, 3, 4, 5];
 
 function ImageNodeToolbar({
   nodeId: _nodeId,
@@ -113,10 +112,10 @@ function ImageNodeToolbar({
     return () => cancelAnimationFrame(raf);
   }, [gridMenuOpen]);
 
-  const pickGrid = useCallback((side: number) => (e: React.MouseEvent) => {
+  const pickGrid = useCallback((rows: number, cols: number) => (e: React.MouseEvent) => {
     e.stopPropagation();
     setGridMenuOpen(false);
-    onMultiGrid?.(side);
+    onMultiGrid?.(rows, cols);
   }, [onMultiGrid]);
 
   const pickCustom = useCallback((e: React.MouseEvent) => {
@@ -287,13 +286,15 @@ function ImageNodeToolbar({
               onClick={(e) => e.stopPropagation()}
             >
               <div className="multigrid-menu-title">{t('选择宫格')}</div>
-              {GRID_PRESETS.map((side) => (
-                <button key={side} type="button" className="multigrid-menu-item" onClick={pickGrid(side)}>
-                  <span>{t('{count}宫格', { count: side * side })}</span>
+              {STORYBOARD_GRIDS.map((grid) => (
+                <button key={grid.id} type="button" className="multigrid-menu-item" onClick={pickGrid(grid.rows, grid.cols)}>
+                  <Icon icon={grid.icon} width={15} height={15} />
+                  <span>{t(grid.title)}</span>
                 </button>
               ))}
               <div className="multigrid-menu-divider" />
               <button type="button" className="multigrid-menu-item multigrid-menu-item--custom" onClick={pickCustom}>
+                <Icon icon="mdi:crop" width={15} height={15} />
                 <span>{t('自定义裁切')}</span>
               </button>
             </div>

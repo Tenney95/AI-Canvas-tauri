@@ -60,12 +60,12 @@ vi.mock('../../src/components/nodes/shared/useNodeRename', () => ({
     handleRename: vi.fn(),
   }),
 }));
-vi.mock('../../src/services/directorSceneService', () => ({
+vi.mock('../../src/services/director/directorSceneService', () => ({
   loadDirectorScene: vi.fn(),
   saveDirectorScene: vi.fn(),
 }));
-vi.mock('../../src/services/directorRuntimeRegistry', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../../src/services/directorRuntimeRegistry')>(),
+vi.mock('../../src/services/director/directorRuntimeRegistry', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/services/director/directorRuntimeRegistry')>(),
   exportDirectorRuntimeVideo: vi.fn(),
   getDirectorRuntimeAvailability: vi.fn(),
 }));
@@ -74,31 +74,31 @@ vi.mock('../../src/services/fileService', async (importOriginal) => ({
   saveDataUrlToProjectData: vi.fn(),
   isTauriEnv: vi.fn(() => true),
 }));
-vi.mock('../../src/services/directorPrevisService', async (original) => ({
-  ...await original<typeof import('../../src/services/directorPrevisService')>(),
+vi.mock('../../src/services/director/directorPrevisService', async (original) => ({
+  ...await original<typeof import('../../src/services/director/directorPrevisService')>(),
   loadDirectorPrevisScene: vi.fn(),
 }));
-vi.mock('../../src/services/directorPrevisRenderer', () => ({ createDirectorPrevisRenderer: vi.fn() }));
+vi.mock('../../src/services/director/directorPrevisRenderer', () => ({ createDirectorPrevisRenderer: vi.fn() }));
 
 import DirectorDeskNode from '../../src/components/nodes/DirectorDeskNode';
 import { useAppStore } from '../../src/store/useAppStore';
-import { createDefaultDirectorScene } from '../../src/services/directorBlenderRuntimeService';
-import { loadDirectorScene } from '../../src/services/directorSceneService';
+import { createDefaultDirectorScene } from '../../src/services/director/directorBlenderRuntimeService';
+import { loadDirectorScene } from '../../src/services/director/directorSceneService';
 import {
   exportDirectorRuntimeVideo,
   getDirectorRuntimeAvailability,
   type DirectorRuntimeVideoResult,
-} from '../../src/services/directorRuntimeRegistry';
+} from '../../src/services/director/directorRuntimeRegistry';
 import {
   buildDirectorResultManifestRelativePath,
   buildDirectorSceneRelativePath,
-} from '../../src/services/directorSceneSchema';
+} from '../../src/services/director/directorSceneSchema';
 import { isTauriEnv, saveDataUrlToProjectData } from '../../src/services/fileService';
-import { loadDirectorPrevisScene } from '../../src/services/directorPrevisService';
-import { createDefaultPrevisScene } from '../../src/services/directorPrevisSchema';
-import { createDirectorPrevisRenderer } from '../../src/services/directorPrevisRenderer';
+import { loadDirectorPrevisScene } from '../../src/services/director/directorPrevisService';
+import { createDefaultPrevisScene } from '../../src/services/director/directorPrevisSchema';
+import { createDirectorPrevisRenderer } from '../../src/services/director/directorPrevisRenderer';
 import { collectNodeFileReferences } from '../../src/services/fs/trash';
-import { resetDirectorNodeOperationsForTests, startDirectorNodeOperation } from '../../src/services/directorNodeOperationService';
+import { resetDirectorNodeOperationsForTests, startDirectorNodeOperation } from '../../src/services/director/directorNodeOperationService';
 
 const scene = createDefaultDirectorScene('director-1');
 const sceneHash = 'a'.repeat(64);

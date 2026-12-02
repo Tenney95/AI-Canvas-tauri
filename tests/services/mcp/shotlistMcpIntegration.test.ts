@@ -8,8 +8,8 @@ vi.mock('../../../src/services/fileService', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../src/services/fileService')>(),
   persistMediaUrlToProjectData: media.persist,
 }));
-vi.mock('../../../src/components/nodes/shared/defaultModels', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../../../src/components/nodes/shared/defaultModels')>(),
+vi.mock('../../../src/services/ai/modelCatalog', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/services/ai/modelCatalog')>(),
   findMediaModelOption: (value: string) => value === 'image/model' ? { value, provider: 'image', mediaKind: 'image' } : undefined,
 }));
 import { useAppStore } from '../../../src/store/useAppStore';

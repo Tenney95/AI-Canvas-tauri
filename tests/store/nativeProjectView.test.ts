@@ -10,23 +10,28 @@ import type { CanvasContext } from '../../src/types/project';
 import { useAppStore } from '../../src/store/useAppStore';
 import { createProjectSlice } from '../../src/store/store.projects';
 import { createHistorySlice } from '../../src/store/store.history';
-import { createNativeEpisode, createNativeProject, convertNativeProjectToSeries, listNativeProjectIdentities, readNativeProjectCapture, saveNativeCanvas,
-  type NativeProjectAggregate } from '../../src/services/indexedDb/nativeProjectRepository';
+import { createNativeEpisode, createNativeProject, convertNativeProjectToSeries, listNativeProjectIdentities, readNativeProjectCapture, readNativeProjectSelection, saveNativeProjectView,
+  EPISODE_CONTENTS, openNativeProjectDatabase, TRANSFER, transact, type NativeProjectAggregate } from '../../src/services/indexedDb/nativeProjectRepository';
 import { prepareNativeMediaTask, recordNativeMediaSubmission, listNativeMediaTasks } from '../../src/services/indexedDb/nativeMediaTaskRepository';
-import * as nativeDelivery from '../../src/services/nativeMediaDelivery';
+import * as nativeDelivery from '../../src/services/indexedDb/nativeMediaDelivery';
+import { readNativeOutputHistory } from '../../src/services/indexedDb/nativeOutputHistory';
 import { sha256BytesHex } from '../../src/services/mediaDataUrl';
 import { videoInputFingerprintMaterial } from '../../src/services/videoBatchPlanning';
 import type { ProjectCatalogEntry } from '../../src/services/projectModelRouter';
 import type { EpisodeRecord, ProjectRecord } from '../../src/types/project';
 import { hydrateNativeProjectView, nativeEpisodeDisplayNumbers, projectNativeCatalogEntry } from '../../src/store/nativeProjectView';
+import { registerNativeProjectFolders, syncNativeAssetSearchRoots } from '../../src/services/fileService';
 import { listEpisodes, projectMemoryOwnerId, resolveOpenTargetId, seriesOwnerId } from '../../src/store/store.utils';
-import { nativeMediaInputMaterial } from '../../src/services/nativeMediaInput';
+import { nativeCanvasMediaInputMaterial } from '../../src/services/ai/nativeMedia/nativeMediaInput';
 import { retainNativeMediaOutputs } from '../../src/services/indexedDb/nativeMediaCollectionRepository';
+import { restoreProjectRecord, serializeProjectRecord } from '../../src/services/storageService';
+import { trackCanvasMediaImport } from '../../src/services/canvasDerivationGuard';
 
-const nativeDisplayIo = vi.hoisted(() => ({ inspect: vi.fn(), assetUrl: vi.fn(), normalizeMedia: vi.fn() }));
+const nativeDisplayIo = vi.hoisted(() => ({ inspect: vi.fn(), assetUrl: vi.fn(), normalizeMedia: vi.fn(), readContent: vi.fn() }));
 vi.mock('@tauri-apps/api/core', async (original) => ({ ...await original<typeof import('@tauri-apps/api/core')>(),
   invoke: async (command: string, input: unknown) => {
     if (command === 'inspect_project_archive_assets') return nativeDisplayIo.inspect(input);
+    if (command === 'read_native_project_media') return nativeDisplayIo.readContent(input);
     throw new Error(`unexpected native fixture command: ${command}`);
   } }));
 vi.mock('../../src/services/fs/core', async (original) => ({ ...await original<typeof import('../../src/services/fs/core')>(),
@@ -176,34 +181,166 @@ describe('新项目 Store 媒体投递与自动保存串行', () => {
         return revision;
       },
       showToast: vi.fn(), loadConversationsForProject: vi.fn(async () => {}), repairInterruptedForProject: vi.fn(async () => {}),
+      repairNativeWorkConversationsOnFirstOpen: vi.fn(async () => {}),
       loadAgentTasksForProject: vi.fn(async () => {}), loadProjectMemoriesForProject: vi.fn(async () => {}),
     } as unknown as AppState));
   }
-  async function fixture(sourceType: 'ai-video' | 'ai-image' | 'ai-animation' | 'ai-panorama' | 'ai-audio' = 'ai-video') {
+  async function fixture(sourceType: 'ai-video' | 'ai-image' | 'ai-animation' | 'ai-panorama' | 'ai-audio' = 'ai-video', music = false, lastViewedAt?: number) {
     const initial = await createNativeProject({ projectId, name: '隔离剧集', kind: 'series' });
     const first = await createNativeEpisode({ projectId, expectedProjectEpoch: initial.project.epoch, episodeId: episodeA, canvasId: canvasA, name: '第一集' });
     const aggregate = await createNativeEpisode({ projectId, expectedProjectEpoch: first.project.epoch, episodeId: episodeB, canvasId: canvasB, name: '第二集' });
-    await saveNativeCanvas({ projectId, expectedProjectEpoch: aggregate.project.epoch, canvasId: canvasA, episodeId: episodeA,
-      expectedCanvasEpoch: 1, expectedCanvasRevision: 0, document: { nodes: [{ ...sourceNode(), type: sourceType, data: { ...sourceNode().data, type: sourceType } }], edges: [], groups: [] } });
+    await saveNativeProjectView({ projectId, expectedProjectEpoch: aggregate.project.epoch, canvasId: canvasA, episodeId: episodeA,
+      expectedCanvasEpoch: 1, expectedCanvasRevision: 0, document: { nodes: [{ ...sourceNode(), type: sourceType, data: { ...sourceNode().data, type: sourceType,
+        ...(music ? { provider: 'apimart', model: 'apimart/flowmusic', musicTitle: '上一首', musicLyrics: '旧歌词', musicClipId: 'old-clip' } : {}) } }], edges: [], groups: [] } });
     const store = fixtureStore(aggregate);
     expect(await store.getState().switchProject(canvasA)).toBe(canvasA);
     const context = store.getState().projectExecutionContext;
     if (context?.kind !== 'canvas') throw new Error('fixture canvas unavailable');
+    if (lastViewedAt !== undefined) {
+      store.setState(({ dramaAssets }) => ({ dramaAssets: { ...dramaAssets, lastViewedAt } }));
+      expect(await store.getState().saveCurrentProjectSilent()).toBe(canvasA);
+    }
     const saved = await readNativeProjectCapture(projectId);
     const document = saved?.aggregate.canvases.find((canvas) => canvas.id === canvasA);
     if (!document) throw new Error('fixture document unavailable');
-    const fingerprint = await sha256BytesHex(new TextEncoder().encode(sourceType === 'ai-video'
-      ? videoInputFingerprintMaterial(store.getState().nodes[0], store.getState()) : nativeMediaInputMaterial(store.getState().nodes[0], store.getState(), 'media-input-v3')));
+    const state = store.getState();
+    const fingerprint = await sha256BytesHex(new TextEncoder().encode(
+      nativeCanvasMediaInputMaterial(state.nodes[0], state, sourceType === 'ai-video' ? 'video-input-v1' : 'media-input-v3'),
+    ));
     const category = sourceType === 'ai-audio' ? 'audio' : sourceType === 'ai-video' ? 'video' : 'image';
-    const prepared = await prepareNativeMediaTask({ context, operationId: crypto.randomUUID(), nodeId: 'video-node', providerConfigId: 'volcengine',
+    const prepared = await prepareNativeMediaTask({ context, operationId: crypto.randomUUID(), nodeId: 'video-node', providerConfigId: music ? 'apimart' : 'volcengine',
       providerBase: 'https://provider.example/api/v3', category, sourceCanvasRevision: document.revision, inputFingerprint: fingerprint,
-      ...(sourceType !== 'ai-video' ? { fingerprintScheme: 'media-input-v3', modelRef: 'volcengine/fixture', protocolDigest: 'b'.repeat(64), requestFingerprint: 'c'.repeat(64) } : {}) });
+      ...(sourceType !== 'ai-video' ? { fingerprintScheme: 'media-input-v3', modelRef: music ? 'apimart/flowmusic' : 'volcengine/fixture',
+        protocolDigest: 'b'.repeat(64), requestFingerprint: 'c'.repeat(64) } : {}),
+      ...(music ? { submissionKind: 'async', recovery: { kind: 'builtin-audio', modelId: 'flowmusic', digest: 'b'.repeat(64) } } as const : {}) });
     const receipt = await recordNativeMediaSubmission(prepared.operationId, prepared.lease, { taskId: 'original-paid-task' });
     const originalHistory = { nodes: [], edges: [], groups: [] };
     const agent = { id: 'agent-active', projectId: canvasA, status: 'running' } as AppState['agentTasks'][number];
     store.setState({ history: [originalHistory], historyIndex: 0, agentTasks: [agent] });
     return { store, receipt, context: context as CanvasContext, originalHistory, agent };
   }
+
+  async function putPendingUpdate(operationId: string, phase: 'media_publishing' | 'db_committed') {
+    const database = (await openNativeProjectDatabase(false, {}))!;
+    try {
+      await transact(database, 'readwrite', {}, (tx) => new Promise<void>((resolve, reject) => {
+        const write = tx.objectStore(TRANSFER).add({ id: operationId, projectId, targetProjectId: projectId, operationId,
+          kind: 'project-model-import', mode: 'update-existing', phase, sequence: 1, updatedAt: 1 });
+        write.onsuccess = () => resolve(); write.onerror = () => reject(write.error);
+      }), [TRANSFER]);
+    } finally { database.close(); }
+  }
+
+  it('换集只构建目标作品的列表，同时重新核对其他作品的素材目录', async () => {
+    const { store } = await fixture();
+    const other = await createNativeProject({ name: '其他作品' });
+    const projectList = vi.spyOn(await import('../../src/store/nativeProjectView'), 'projectNativeCatalogEntry');
+    vi.mocked(registerNativeProjectFolders).mockClear();
+    vi.mocked(syncNativeAssetSearchRoots).mockClear();
+
+    await expect(store.getState().switchProject(canvasB)).resolves.toBe(canvasB);
+    expect(new Set(projectList.mock.calls.map(([entry]) => entry.project.id))).toEqual(new Set([projectId]));
+    expect(registerNativeProjectFolders).toHaveBeenCalledWith(expect.arrayContaining([
+      { id: other.project.id, projectId: other.project.id },
+    ]));
+    expect(syncNativeAssetSearchRoots).toHaveBeenCalledWith(expect.arrayContaining([projectId, other.project.id]));
+  });
+
+  it('重开待收尾作品时进入只读，干净画布可以切换且不会发起保存', async () => {
+    const initial = await createNativeProject({ projectId, canvasId: canvasA, name: '待收尾' });
+    const other = await createNativeProject({ canvasId: canvasB, name: '其他作品' });
+    await putPendingUpdate(crypto.randomUUID(), 'db_committed');
+    const store = fixtureStore(initial);
+    await store.getState().refreshProjectCatalog();
+    expect(await store.getState().switchProject(canvasA)).toBe(canvasA);
+    expect(store.getState()).toMatchObject({ projectLoadStatus: 'readonly', projectExecutionContext: null,
+      nativeProjectWriteBlock: { projectId, phase: 'db_committed' } });
+    expect(store.getState().hasUnsavedNativeProjectWriteBlock()).toBe(false);
+    await expect(store.getState().saveCurrentProjectSilent()).resolves.toBeUndefined();
+    expect(store.getState().autoSaveFailure).toBeNull();
+    expect(await store.getState().switchProject(canvasB)).toBe(other.canvas!.id);
+    expect(store.getState()).toMatchObject({ projectLoadStatus: 'ready', nativeProjectWriteBlock: null });
+    expect((await readNativeProjectCapture(projectId))?.changeRevision).toBe(0);
+  });
+
+  it('首次遇到持久更新守卫时保留未保存编辑，撤销原操作后才重新开放写入', async () => {
+    const initial = await createNativeProject({ projectId, canvasId: canvasA, name: '待处理' });
+    await createNativeProject({ canvasId: canvasB, name: '其他作品' });
+    const store = fixtureStore(initial);
+    await store.getState().refreshProjectCatalog();
+    expect(await store.getState().switchProject(canvasA)).toBe(canvasA);
+    const draft = { ...sourceNode(), data: { ...sourceNode().data, status: 'idle' as const, label: '未保存编辑' } };
+    store.setState({ nodes: [draft] });
+    const operationId = crypto.randomUUID();
+    await putPendingUpdate(operationId, 'media_publishing');
+    await expect(store.getState().saveCurrentProjectSilent()).resolves.toBeUndefined();
+    expect(store.getState()).toMatchObject({ projectLoadStatus: 'readonly', nativeProjectWriteBlock: { operationId } });
+    expect(store.getState().hasUnsavedNativeProjectWriteBlock()).toBe(true);
+    await expect(store.getState().switchProject(canvasB)).resolves.toBeUndefined();
+    await expect(store.getState().settleProjectTransfer(projectId, operationId, 'continue')).rejects.toThrow('未保存');
+    expect(store.getState().nodes).toEqual([draft]);
+    await store.getState().settleProjectTransfer(projectId, operationId, 'abandon');
+    expect(store.getState()).toMatchObject({ projectLoadStatus: 'ready', nativeProjectWriteBlock: null, nodes: [draft] });
+    await expect(store.getState().saveCurrentProjectSilent()).resolves.toBe(canvasA);
+    expect((await readNativeProjectCapture(projectId))?.aggregate.canvas?.nodes).toEqual([draft]);
+  });
+
+  it('素材尚未回填时保留当前画布，回填后切换会保存素材关联', async () => {
+    const initial = await createNativeProject({ projectId, canvasId: canvasA, name: '当前作品' });
+    await createNativeProject({ canvasId: canvasB, name: '其他作品' });
+    const store = fixtureStore(initial);
+    await store.getState().refreshProjectCatalog();
+    expect(await store.getState().switchProject(canvasA)).toBe(canvasA);
+    const placeholder = sourceNode();
+    store.setState({ nodes: [placeholder] });
+    let complete!: () => void;
+    const pending = trackCanvasMediaImport(canvasA, new Promise<void>((resolve) => { complete = resolve; }), placeholder.id);
+    try {
+      await expect(store.getState().switchProject(canvasB)).resolves.toBeUndefined();
+      await expect(store.getState().createProject('新项目')).resolves.toBeUndefined();
+      await expect(store.getState().returnToStartPage()).resolves.toBe(false);
+      expect(store.getState().currentProjectId).toBe(canvasA);
+      expect((await readNativeProjectCapture(projectId))?.aggregate.canvas?.nodes).toEqual([]);
+      store.setState({ nodes: [{ ...placeholder, data: { ...placeholder.data, status: 'success', videoUrl: 'clip.mp4', relativePath: 'clip.mp4' } }] });
+    } finally { complete(); await pending; }
+    await expect(store.getState().switchProject(canvasB)).resolves.toBe(canvasB);
+    expect((await readNativeProjectCapture(projectId))?.aggregate.canvas?.nodes).toMatchObject([
+      { id: placeholder.id, data: { status: 'success', videoUrl: 'clip.mp4', relativePath: 'clip.mp4' } },
+    ]);
+  });
+
+  it('有在途媒体任务时仍能保存普通项目剧本和助手文本模型，保留原任务租约', async () => {
+    const initial = await createNativeProject({ projectId, canvasId: canvasA, name: '当前作品' });
+    const { canvas } = await saveNativeProjectView({ projectId, expectedProjectEpoch: initial.project.epoch, canvasId: canvasA,
+      episodeId: null, expectedCanvasEpoch: initial.canvas!.epoch, expectedCanvasRevision: initial.canvas!.revision,
+      document: { nodes: [sourceNode()], edges: [], groups: [] } });
+    const store = fixtureStore(initial);
+    expect(await store.getState().switchProject(canvasA)).toBe(canvasA);
+    const { projectExecutionContext: context, nodes } = store.getState();
+    if (context?.kind !== 'canvas') throw new Error('fixture canvas unavailable');
+    const inputFingerprint = await sha256BytesHex(new TextEncoder().encode(videoInputFingerprintMaterial(nodes[0], store.getState())));
+    const pending = await prepareNativeMediaTask({ context, operationId: crypto.randomUUID(), nodeId: 'video-node', providerConfigId: 'volcengine',
+      providerBase: 'https://provider.example/api/v3', category: 'video', sourceCanvasRevision: canvas.revision, inputFingerprint });
+    const receipt = await recordNativeMediaSubmission(pending.operationId, pending.lease, { taskId: 'original-paid-task' });
+    await expect(store.getState().updateSeriesInfo({ script: '粘贴的全剧正文' }, { expectedSeriesId: canvasA, expectedScript: '' })).resolves.toBe(true);
+    await expect(store.getState().updateProjectSettings({ defaultModels: { text: 'general/writer' } })).resolves.toBe(true);
+    await expect(store.getState().updateSeriesInfo({ script: '过期草稿' }, { expectedSeriesId: canvasA, expectedScript: '' })).resolves.toBe(false);
+
+    expect(store.getState().projectExecutionContext).toBe(context);
+    expect(store.getState().nodes).toBe(nodes);
+    const persisted = (await readNativeProjectCapture(projectId))!.aggregate;
+    expect(persisted.project).toMatchObject({ kind: 'standalone', epoch: initial.project.epoch, defaultSettings: { defaultModels: { text: 'general/writer' } } });
+    expect(persisted.canvas).toEqual(canvas);
+    expect(persisted.content.script).toBe('粘贴的全剧正文');
+    expect(await listNativeMediaTasks(projectId)).toContainEqual(receipt);
+    await expect(convertNativeProjectToSeries({ projectId, expectedProjectEpoch: persisted.project.epoch,
+      expectedCanvasId: canvasA, expectedCanvasEpoch: canvas.epoch, expectedCanvasRevision: canvas.revision,
+      expectedStandaloneRevision: 0, episodeId: episodeA, name: '第一集' })).rejects.toThrow('project-media-task-pending');
+
+    const reopened = fixtureStore(persisted);
+    expect(await reopened.getState().switchProject(canvasA)).toBe(canvasA);
+    expect(reopened.getState().projects.find((item) => item.id === canvasA)?.series?.script).toBe('粘贴的全剧正文');
+  });
 
   it.each(['standalone', 'existing-conflict'] as const)('Store 实际新增分集处理 %s 集号并保留原数据', async (scenario) => {
     const initial = await createNativeProject({ projectId, canvasId: canvasA, name: '隔离作品' });
@@ -217,11 +354,15 @@ describe('新项目 Store 媒体投递与自动保存串行', () => {
     }
     const store = fixtureStore(aggregate);
     expect(await store.getState().switchProject(canvasA)).toBe(canvasA);
-    const added = await store.getState().addEpisodes([{ name: '新分集' }]);
+    const added = await store.getState().addEpisodes([{ name: '新分集', outline: ' 新分集大纲 ' },
+      { name: '次项失败', outline: 42 as unknown as string }, { name: '不再提交', outline: '尚未创建' }]);
     expect(added).toHaveLength(1);
     const persisted = (await readNativeProjectCapture(projectId))!.aggregate;
     const first = persisted.episodes.find((episode) => episode.canvasId === canvasA)!;
     const created = persisted.episodes.find((episode) => episode.canvasId === added[0])!;
+    expect(persisted.episodes.map((episode) => episode.name)).not.toContain('次项失败');
+    expect(persisted.episodes.map((episode) => episode.name)).not.toContain('不再提交');
+    expect(persisted.episodeContents.find((body) => body.episodeId === created.id)).toMatchObject({ revision: 0, outline: '新分集大纲' });
     expect(first.displayNo).toBeUndefined();
     expect(created.displayNo).toBe(scenario === 'standalone' ? 2 : 3);
     if (scenario === 'existing-conflict') expect(persisted.episodes.find((episode) => episode.id === episodeB)?.displayNo).toBe(1);
@@ -235,6 +376,72 @@ describe('新项目 Store 媒体投递与自动保存串行', () => {
     const promise = new Promise<T>((done) => { resolve = done; });
     return { promise, resolve };
   }
+
+  it.each(['切集', '新增', '重排', '作品改名', '删除他集'] as const)('%s 准备重载时的迟到编辑仍留在原画布且可以保存', async (operation) => {
+    const initial = await createNativeProject({ projectId, name: '隔离剧集', kind: 'series' });
+    const first = await createNativeEpisode({ projectId, expectedProjectEpoch: initial.project.epoch, episodeId: episodeA, canvasId: canvasA, name: '第一集' });
+    const aggregate = await createNativeEpisode({ projectId, expectedProjectEpoch: first.project.epoch, episodeId: episodeB, canvasId: canvasB, name: '第二集' });
+    const store = fixtureStore(aggregate);
+    await expect(store.getState().switchProject(canvasA)).resolves.toBe(canvasA);
+    const entered = deferred<void>(), release = deferred<void>();
+    vi.mocked(restoreProjectRecord).mockImplementationOnce(async (record) => {
+      entered.resolve();
+      await release.promise;
+      return record;
+    });
+    const actions = store.getState();
+    const operations = {
+      切集: () => actions.switchProject(canvasB),
+      新增: () => actions.addEpisodes([{ name: '新集' }]),
+      重排: () => actions.moveEpisode(canvasA, 1),
+      作品改名: () => actions.renameProject(projectId, '作品新名称'),
+      删除他集: () => actions.deleteProject(canvasB),
+    };
+    const task = operations[operation]();
+    await entered.promise;
+    const lateNode = { ...sourceNode(), data: { ...sourceNode().data, prompt: '等待期间的新编辑' } };
+    store.setState({ nodes: [lateNode] });
+    release.resolve();
+    const result = await task;
+    if (operation === '切集' || operation === '删除他集') expect(result).toBeUndefined();
+    else if (operation === '新增') expect(result).toHaveLength(1);
+    else expect(result).toBe(true);
+
+    expect(store.getState()).toMatchObject({ currentProjectId: canvasA, nodes: [lateNode], switchingProjectName: null, projectLoadStatus: 'ready' });
+    await expect(store.getState().saveCurrentProjectSilent()).resolves.toBe(canvasA);
+    const persisted = (await readNativeProjectCapture(projectId))!.aggregate;
+    expect(persisted.canvases.find((canvas) => canvas.id === canvasA)?.nodes).toEqual([lateNode]);
+    expect(persisted.canvases.find((canvas) => canvas.id === canvasB)?.nodes).toEqual(operation === '删除他集' ? undefined : []);
+    if (operation === '作品改名') expect(persisted.project.name).toBe('作品新名称');
+    if (operation === '切集') await expect(store.getState().switchProject(canvasB)).resolves.toBe(canvasB);
+  });
+
+  it.each(['分集改名', '删除他集', '删除当前集', '删除整项目'] as const)('%s 核对前置保存实际提交的画布版本', async (operation) => {
+    const initial = await createNativeProject({ projectId, name: '隔离剧集', kind: 'series' });
+    const first = await createNativeEpisode({ projectId, expectedProjectEpoch: initial.project.epoch, episodeId: episodeA, canvasId: canvasA, name: '第一集' });
+    const aggregate = await createNativeEpisode({ projectId, expectedProjectEpoch: first.project.epoch, episodeId: episodeB, canvasId: canvasB, name: '第二集' });
+    const store = fixtureStore(aggregate);
+    await expect(store.getState().switchProject(canvasA)).resolves.toBe(canvasA);
+    const entered = deferred<void>(), release = deferred<void>();
+    vi.mocked(serializeProjectRecord).mockImplementationOnce(async (record) => { entered.resolve(); await release.promise; return record; });
+    const actions = store.getState();
+    const deleteTargets = { 删除他集: canvasB, 删除当前集: canvasA, 删除整项目: projectId };
+    const task = operation === '分集改名' ? actions.renameProject(canvasA, '本集新名称')
+      : actions.deleteProject(deleteTargets[operation]);
+    await entered.promise;
+    const lateNode = { ...sourceNode(), data: { ...sourceNode().data, prompt: '保存期间的新编辑' } };
+    store.setState({ nodes: [lateNode] });
+    release.resolve();
+    await task;
+
+    expect(store.getState()).toMatchObject({ currentProjectId: canvasA, nodes: [lateNode], switchingProjectName: null, projectLoadStatus: 'ready' });
+    await expect(store.getState().saveCurrentProjectSilent()).resolves.toBe(canvasA);
+    const persisted = (await readNativeProjectCapture(projectId))!.aggregate;
+    expect(persisted.canvases.find((canvas) => canvas.id === canvasA)?.nodes).toEqual([lateNode]);
+    expect(persisted.episodes.find((episode) => episode.id === episodeA)?.name).toBe(operation === '分集改名' ? '本集新名称' : '第一集');
+    expect(persisted.canvases.some((canvas) => canvas.id === canvasB)).toBe(operation !== '删除他集');
+  });
+
   function pauseBeforeDatabaseCommit() {
     const gate = deferred<void>(), entered = deferred<AbortSignal>();
     const actual = nativeDelivery.commitNativeMediaDelivery;
@@ -341,7 +548,7 @@ describe('新项目 Store 媒体投递与自动保存串行', () => {
   it('准备屏障不放宽原输入或runtime守卫，异常后释放仍允许原保存队列继续', async () => {
     const { store, receipt, context } = await fixture();
     const preparation = await store.getState().beginNativeMediaSubmissionPreparation(context);
-    const { assertNativeVideoSubmissionInput } = await import('../../src/services/nativeVideoSubmission');
+    const { assertNativeVideoSubmissionInput } = await import('../../src/services/ai/nativeMedia/nativeVideoSubmission');
     vi.spyOn(useAppStore, 'getState').mockImplementation(() => store.getState());
     const original = store.getState().nodes;
     try {
@@ -366,6 +573,28 @@ describe('新项目 Store 媒体投递与自动保存串行', () => {
     expect(state.history).toHaveLength(2); expect(state.history[0]).toBe(originalHistory); expect(state.historyIndex).toBe(1);
     expect(state.nodes[0].data).toMatchObject({ status: 'success', relativePath: mediaPath, videoUrl: mediaUrl });
     expect((await listNativeMediaTasks(projectId))[0]).toMatchObject({ status: 'delivered', remoteTaskId: 'original-paid-task', resultRelativePath: mediaPath });
+  });
+
+  it('第二集正文缺失时，第一集的节点、原任务回执和原始生成记录仍能一起落库', async () => {
+    const { store, receipt, context } = await fixture();
+    const db = (await openNativeProjectDatabase(false, {}))!;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(EPISODE_CONTENTS, 'readwrite');
+        tx.objectStore(EPISODE_CONTENTS).delete(episodeB);
+        tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error);
+      });
+    } finally { db.close(); }
+
+    await store.getState().commitNativeMediaResult(receipt, mediaPath, context);
+    expect(store.getState().nodes[0].data).toMatchObject({ status: 'success', videoUrl: mediaUrl });
+    const saved = await readNativeProjectSelection(projectId, canvasA);
+    expect(saved?.canvas?.nodes).toMatchObject([{ id: receipt.nodeId, data: { status: 'success', videoUrl: mediaPath } }]);
+    expect(await listNativeMediaTasks(projectId)).toMatchObject([{ status: 'delivered', remoteTaskId: receipt.remoteTaskId, resultRelativePath: mediaPath }]);
+    expect(await readNativeOutputHistory(canvasA)).toMatchObject([{ entry: {
+      nodeId: receipt.nodeId, projectId: canvasA, prompt: '保留原请求', output: mediaPath,
+    } }]);
+    expect(await readNativeOutputHistory(canvasB)).toEqual([]);
   });
 
   it.each(['ai-image', 'ai-video', 'ai-audio', 'ai-animation', 'ai-panorama'] as const)('%s的完整混合候选即使通用恢复隐藏展示字段，也按本回执原根SHA回填所有结果', async (sourceType) => {
@@ -393,6 +622,83 @@ describe('新项目 Store 媒体投递与自动保存串行', () => {
     const saved = (await readNativeProjectCapture(projectId))!.aggregate.canvases.find((canvas) => canvas.id === canvasA)!;
     for (const [ordinal, file] of files.entries()) expect((saved.nodes[ordinal] as Node<BaseNodeData>).data).toMatchObject({ relativePath: file.relativePath, output: file.relativePath });
     expect((await listNativeMediaTasks(projectId))[0]).toMatchObject({ status: 'delivered', localResults: files });
+  });
+
+  it('图片提交后和回填期间查看素材库，原图片仍会回到原节点', async () => {
+    const { store, context, receipt } = await fixture('ai-image', false, 10);
+    const sha256 = 'd'.repeat(64);
+    const file = { category: 'image' as const, relativePath: `media/${sha256}.png`, sha256, bytes: 10 };
+    const retained = await retainNativeMediaOutputs(receipt, [file]);
+    store.setState(({ dramaAssets }) => ({ dramaAssets: { ...dramaAssets, lastViewedAt: 20 } }));
+    const paused = pauseBeforeDatabaseCommit();
+    const delivery = store.getState().commitNativeMediaResult(retained, file.relativePath, context);
+    await Promise.race([paused.entered.promise, delivery.then(() => { throw new Error('fixture expected paused commit'); })]);
+    store.setState(({ dramaAssets }) => ({ dramaAssets: { ...dramaAssets, lastViewedAt: 30 } }));
+    paused.gate.resolve(undefined);
+    await delivery;
+    expect(store.getState().dramaAssets.lastViewedAt).toBe(30);
+    expect(store.getState().nodes[0]).toMatchObject({ id: receipt.nodeId, data: { status: 'success', relativePath: file.relativePath } });
+    expect((await readNativeProjectSelection(projectId, canvasA))?.canvas?.nodes).toMatchObject([
+      { id: receipt.nodeId, data: { status: 'success', imageUrl: file.relativePath } },
+    ]);
+    expect((await listNativeMediaTasks(projectId))[0]).toMatchObject({ operationId: receipt.operationId, status: 'delivered' });
+  });
+
+  it('提示词修改后请求保存原图，保留缓存及回执，不覆盖新输入', async () => {
+    const { store, context, receipt } = await fixture('ai-image');
+    const sha256 = 'd'.repeat(64);
+    const file = { category: 'image' as const, relativePath: `media/${sha256}.png`, sha256, bytes: 10 };
+    const retained = await retainNativeMediaOutputs(receipt, [file]);
+    store.setState(({ nodes }) => ({ nodes: nodes.map((node) => ({ ...node, data: { ...node.data, prompt: '下一次生成的提示词' } })) }));
+    await expect(store.getState().commitNativeMediaResult(retained, file.relativePath, context))
+      .rejects.toMatchObject({ name: 'NativeMediaInputChanged' });
+    expect(store.getState().nodes[0].data.prompt).toBe('下一次生成的提示词');
+    expect(store.getState().nodes[0].data.imageUrl).toBeUndefined();
+    expect((await listNativeMediaTasks(projectId))[0]).toMatchObject({ operationId: receipt.operationId, status: 'submitted', localResults: [file] });
+  });
+
+  it('回写新图片只恢复本轮节点，跳过同画布已有的视频', async () => {
+    const { store, context, receipt } = await fixture('ai-image');
+    const oldVideo = { ...sourceNode(), id: 'old-video', data: { ...sourceNode().data, status: 'success' as const,
+      artifactId: `native-media-${crypto.randomUUID()}`, relativePath: mediaPath, videoUrl: mediaUrl } };
+    store.setState(({ nodes }) => ({ nodes: [...nodes, oldVideo] }));
+    const sha256 = 'b'.repeat(64);
+    const file = { category: 'image' as const, relativePath: `media/${sha256}.png`, sha256, bytes: 10 };
+    const retained = await retainNativeMediaOutputs(receipt, [file]);
+    vi.mocked(restoreProjectRecord).mockClear();
+    await store.getState().commitNativeMediaResult(retained, file.relativePath, context);
+    expect(vi.mocked(restoreProjectRecord).mock.calls.map(([record]) => (record.nodes as Node[]).map((node) => node.id)))
+      .toEqual([[receipt.nodeId]]);
+    expect(store.getState().nodes.find((node) => node.id === oldVideo.id)).toBe(oldVideo);
+    const selection = await readNativeProjectSelection(projectId, canvasA);
+    expect(selection?.canvas?.nodes).toMatchObject([{ id: receipt.nodeId, data: { relativePath: file.relativePath } },
+      { id: oldVideo.id, data: { relativePath: mediaPath, videoUrl: mediaPath } }]);
+  });
+
+  it('APIMart 缓存交付按音轨读取原资料，校验失败保留回执，重试后节点及落盘内容一致', async () => {
+    const { store, context, receipt } = await fixture('ai-audio', true);
+    const tracks = [
+      { musicTitle: '', musicLyrics: '', musicClipId: '' },
+      { musicTitle: '第二首', musicLyrics: '第二首的歌词', musicClipId: 'clip-2' },
+    ];
+    const content = new Map<string, Uint8Array>();
+    const files = await Promise.all(tracks.map(async (track, ordinal) => {
+      const data = new TextEncoder().encode(JSON.stringify(track));
+      const hash = await sha256BytesHex(data);
+      const musicTrackFile = { relativePath: `media/${hash}.json`, bytes: data.length, sha256: hash, mimeType: 'application/json' as const };
+      content.set(musicTrackFile.relativePath, data);
+      const sha256 = (ordinal ? 'b' : 'a').repeat(64);
+      return { category: 'audio' as const, relativePath: `media/${sha256}.wav`, sha256, bytes: 10, musicTrackFile };
+    }));
+    const retained = await retainNativeMediaOutputs(receipt, files);
+    nativeDisplayIo.readContent.mockResolvedValueOnce([0]);
+    await expect(store.getState().commitNativeMediaResult(retained, files[0].relativePath, context)).rejects.toThrow('内容文件已变化');
+    expect((await listNativeMediaTasks(projectId))[0].status).toBe('submitted');
+    nativeDisplayIo.readContent.mockImplementation(({ reference }) => content.get(reference.relativePath));
+    await store.getState().commitNativeMediaResult(retained, files[0].relativePath, context);
+    const expected = tracks.map((track, index) => ({ data: { ...track, relativePath: files[index].relativePath } }));
+    expect(store.getState().nodes).toMatchObject(expected);
+    expect((await readNativeProjectSelection(projectId, canvasA))?.canvas?.nodes).toMatchObject(expected);
   });
 
   it.each(['sha', 'url'] as const)('本机候选%s证据失败时不把空白展示提交为delivered', async (failure) => {

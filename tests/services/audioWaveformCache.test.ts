@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn<typeof fetch>(), nativeFetch: vi.fn<typeof fetch>(),
   decode: vi.fn<(data: ArrayBuffer) => Promise<AudioBuffer>>() }));
-vi.mock('../../src/services/comfyMediaSource', () => ({ shouldLoadNativeComfyMedia: (source: string) => source.startsWith('comfy:') }));
+vi.mock('../../src/services/comfyWorkflow/comfyMediaSource', () => ({ shouldLoadNativeComfyMedia: (source: string) => source.startsWith('comfy:') }));
 vi.mock('../../src/services/ai/httpTransport', () => ({ corsSafeFetch: mocks.nativeFetch }));
 let acquire: typeof import('../../src/components/nodes/shared/audio/audioWaveformCache').acquireAudioWaveform;
 function deferred<T>() {

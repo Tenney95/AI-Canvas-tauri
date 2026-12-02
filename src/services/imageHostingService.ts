@@ -1,3 +1,4 @@
+import { IMAGE_HOSTING_CREDENTIAL_REF } from './storage/uploadCredentialRefs';
 import type { ImageHostingConfig, ImageHostingMediaKind } from '../types/imageHosting';
 import type { ApiProviderConfig } from '../types';
 import { deleteAppSecret, readAppSecret, writeAppSecret } from './providerSecretService';
@@ -7,7 +8,6 @@ import { validatePathExpression } from './ai/modelProtocolShared';
 import { isRemoteMediaUrl } from '../utils/mediaUrl';
 import { startUploadDiagnostics, logUploadFailureResponse, logUploadNetworkFailure } from './uploadDiagnostics';
 
-const CREDENTIAL_REF = /^secret:image-host\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const FIELD_NAME = /^[\w.[\]-]{1,128}$/;
 type HostingConnection = Pick<ApiProviderConfig, 'apiKey' | 'baseUrl'>;
 
@@ -60,7 +60,7 @@ export function validateImageHosting(config: ImageHostingConfig, hasNewKey = fal
       try { origin = new URL(connection?.baseUrl ?? ''); } catch { throw new Error('沿用连接 Key 时需填写当前连接的接口地址'); }
       if (origin.username || origin.password || origin.origin !== endpoint.origin) throw new Error('沿用连接 Key 只允许上传到当前连接的同源地址');
       if (!connection?.apiKey.trim()) throw new Error('请先填写当前连接的 API Key');
-    } else if (!hasNewKey && !CREDENTIAL_REF.test(config.credentialRef ?? '')) throw new Error('请填写图床密钥');
+    } else if (!hasNewKey && !IMAGE_HOSTING_CREDENTIAL_REF.test(config.credentialRef ?? '')) throw new Error('请填写图床密钥');
   }
   const names = new Set([config.fileField.trim(), ...(config.auth === 'form' ? [config.authField!.trim()] : [])]);
   if (config.fileNameField !== undefined) {
@@ -106,7 +106,9 @@ export async function persistImageHosting(config: ImageHostingConfig | undefined
 }
 
 export async function deleteImageHostingCredential(ref: string | undefined): Promise<void> {
-  if (ref && CREDENTIAL_REF.test(ref)) await deleteAppSecret(ref.slice('secret:'.length));
+  if (ref && IMAGE_HOSTING_CREDENTIAL_REF.test(ref) && !await deleteAppSecret(ref.slice('secret:'.length))) {
+    throw new Error('旧图床凭据未能清理，请稍后重试');
+  }
 }
 
 /** 上传仍由 uploadService 排队、限时和缓存；这里只处理图床自身的合同。 */

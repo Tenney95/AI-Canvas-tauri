@@ -7,7 +7,7 @@ import type {
   VideoInputConstraints,
   VideoModelCapability,
 } from '../../types/aiTypes';
-import { acquireComfyMediaSource, isNativeComfyMediaSource, shouldLoadNativeComfyMedia, type ComfyMediaSourceLease } from '../comfyMediaSource';
+import { acquireComfyMediaSource, isNativeComfyMediaSource, shouldLoadNativeComfyMedia, type ComfyMediaSourceLease } from '../comfyWorkflow/comfyMediaSource';
 
 export interface ReferenceMediaMetadata {
   durationSeconds?: number;

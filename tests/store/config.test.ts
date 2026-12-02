@@ -21,11 +21,20 @@ const fileMocks = vi.hoisted(() => {
     saveProject: vi.fn(async (record: { id: string }) => record.id),
     saveConfig: vi.fn<(config: unknown, options?: ConfigSaveOptions) => Promise<string[]>>(async () => []),
     setBaseDataDir: vi.fn(),
+    isTauriEnv: vi.fn(() => false),
     syncAuthorizedDirectories: vi.fn(async () => undefined),
   };
 });
 
 vi.mock('../../src/services/fileService', () => fileMocks);
+const storageMocks = vi.hoisted(() => ({ invoke: vi.fn(), listProjects: vi.fn() }));
+vi.mock('@tauri-apps/api/core', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@tauri-apps/api/core')>(), invoke: storageMocks.invoke,
+}));
+vi.mock('../../src/services/indexedDb/nativeProjectRepository', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/services/indexedDb/nativeProjectRepository')>(),
+  listNativeProjects: storageMocks.listProjects,
+}));
 
 import { useAppStore } from '../../src/store/useAppStore';
 
@@ -45,11 +54,68 @@ beforeEach(() => {
   fileMocks.loadProjectData.mockResolvedValue(null);
   fileMocks.saveProject.mockClear();
   fileMocks.setBaseDataDir.mockClear();
+  fileMocks.isTauriEnv.mockReset().mockReturnValue(false);
+  storageMocks.invoke.mockReset();
+  storageMocks.listProjects.mockReset().mockResolvedValue([]);
   fileMocks.syncAuthorizedDirectories.mockReset();
   fileMocks.syncAuthorizedDirectories.mockResolvedValue(undefined);
 });
 
 describe('config hydration guard', () => {
+  it('rejects a storage root that cannot resolve existing native projects before publishing settings', async () => {
+    const projectId = 'p2-11111111-1111-4111-8111-111111111111';
+    fileMocks.isTauriEnv.mockReturnValue(true);
+    fileMocks.loadConfig.mockResolvedValue({ providers: {}, baseDataDir: '/original' });
+    storageMocks.listProjects.mockResolvedValue([{ id: projectId }]);
+    storageMocks.invoke.mockRejectedValue(new Error('different storage root'));
+    await useAppStore.getState().loadConfig();
+    fileMocks.setBaseDataDir.mockClear();
+    fileMocks.syncAuthorizedDirectories.mockClear();
+
+    useAppStore.getState().updateConfig({ baseDataDir: '/other', language: 'en-US' });
+    await expect(useAppStore.getState().saveConfig()).rejects.toThrow('已保留原保存根目录');
+    expect(storageMocks.invoke).toHaveBeenCalledWith('verify_native_project_storage_root', { baseDataDir: '/other', projectIds: [projectId] });
+    expect(fileMocks.saveConfig).not.toHaveBeenCalled();
+    expect(fileMocks.setBaseDataDir).not.toHaveBeenCalled();
+    expect(fileMocks.syncAuthorizedDirectories).not.toHaveBeenCalled();
+    expect(useAppStore.getState().config).toMatchObject({ baseDataDir: '/original', language: 'en-US' });
+  });
+  it('Magpie 独立按连接投影目录与手动窗口，恢复自动时不会复用旧投影', () => {
+    const save = useAppStore.getState().saveProviderConfig;
+    const selected = { id: 'shared', name: 'Shared', category: 'text' as const, provider: 'magpie-a' };
+    const group = { ...selected, id: 'group/mixed' };
+    const directory = (window: number) => [selected, group].map((model) => ({
+      ...model, catalogTextLimits: { source: 'magpie' as const, contextWindow: window, maxOutputTokens: 8_000 },
+    }));
+    const config = { name: 'Magpie', catalogId: 'magpie', apiKey: 'fixture', baseUrl: 'https://magpie.example' };
+    save('magpie-a', { ...config, selectedModels: [{ ...selected, contextWindow: 96_000 }, group], catalogModels: directory(128_000) });
+    save('magpie-b', { ...config, selectedModels: [{ ...selected, provider: 'magpie-b' }], catalogModels: directory(256_000) });
+    const model = (connection: string, id: string) => useAppStore.getState().config.generalModels!
+      .find((item) => item.providerConfigId === connection && item.modelId === id)!;
+    const stableId = model('magpie-a', 'shared').id;
+    expect(model('magpie-a', 'shared')).toMatchObject({ contextWindow: 96_000, catalogMaxOutputTokens: 8_000 });
+    expect(model('magpie-a', group.id).contextWindow).toBe(32_000);
+    expect(model('magpie-b', 'shared').contextWindow).toBe(256_000);
+    expect(useAppStore.getState().config.providers['magpie-a'].baseUrl).toBe('https://magpie.example/v1');
+
+    save('magpie-a', { ...config, selectedModels: [selected, group], catalogModels: directory(128_000) });
+    expect(model('magpie-a', 'shared')).toMatchObject({ id: stableId, contextWindow: 128_000 });
+    save('magpie-a', { ...config, selectedModels: [selected, group], catalogModels: [] });
+    expect(model('magpie-a', 'shared')).toMatchObject({ id: stableId, contextWindow: 32_000 });
+    expect(model('magpie-a', 'shared').catalogMaxOutputTokens).toBeUndefined();
+  });
+  it('Magpie 的远端媒体候选不能直接保存为可调用模型', () => {
+    const save = useAppStore.getState().saveProviderConfig;
+    const candidate = { id: 'provider/video', name: 'Video', category: 'video' as const, provider: 'magpie-test' };
+    const config = { name: 'Magpie', catalogId: 'magpie', apiKey: 'fixture', baseUrl: 'https://magpie.example' };
+    expect(() => save('magpie-test', { ...config, selectedModels: [candidate], catalogModels: [candidate] }))
+      .toThrow('请先配置调用协议');
+    expect(() => save('magpie-test', { ...config,
+      selectedModels: [{ ...candidate, executionProfile: { preset: 'openai-chat' } }], catalogModels: [candidate],
+    })).toThrow('需要媒体调用协议');
+    expect(useAppStore.getState().config.providers['magpie-test']).toBeUndefined();
+  });
+
   it.each(['custom-openai', 'cccapi', 'xai', 'google', 'sora2u', 'toapis', 'libapi'])(
     '%s 的声明式模型同步保留稳定身份、连接隔离及取消勾选语义', (catalogId) => {
       useAppStore.setState((state) => ({ config: { ...state.config,
@@ -171,7 +237,7 @@ describe('config hydration guard', () => {
     useAppStore.getState().saveProviderConfig('cccapi-stable', useAppStore.getState().config.providers['cccapi-stable']);
     expect(useAppStore.getState().config.generalModels!.find((model) => model.providerConfigId === 'cccapi-stable')!.id).toBe(stable.id);
     useAppStore.getState().updateConfig({ assistantImageModelId: `general/${stable.id}` });
-    useAppStore.setState({ nodes: [
+    useAppStore.setState({ projectLoadStatus: 'ready', nodes: [
       { id: 'legacy', type: 'ai-image', position: { x: 0, y: 0 }, data: { label: 'Image', type: 'ai-image', provider: 'cccapi', model: 'cccapi/gpt-image-2' } },
       { id: 'stable', type: 'ai-image', position: { x: 0, y: 0 }, data: { label: 'Image', type: 'ai-image', provider: 'general', model: `general/${stable.id}` } },
       { id: 'free', type: 'ai-image', position: { x: 0, y: 0 }, data: { label: 'Image', type: 'ai-image', provider: 'general', model: `general/${free.id}` } },
@@ -182,6 +248,7 @@ describe('config hydration guard', () => {
     expect(state.config.providers['cccapi-stable'].apiKey).toBe('cccapi-stable-fixture');
     expect(state.config.assistantImageModelId).toBe(`general/${stable.id}`);
     expect(state.nodes.map((node) => node.data.model)).toEqual(['cccapi/gpt-image-2', `general/${stable.id}`, undefined]);
+    expect(fileMocks.saveProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'default', nodes: state.nodes }));
   });
   it('removes only the chosen Relay group and reserves legacy aliases for the root connection', async () => {
     useAppStore.setState((state) => ({ config: { ...state.config, providers: {}, generalModels: [] } }));
@@ -194,7 +261,7 @@ describe('config hydration guard', () => {
     const image = models.find((model) => model.providerConfigId === 'relay-image')!;
     const video = models.find((model) => model.providerConfigId === 'relay-video')!;
     useAppStore.getState().updateConfig({ assistantImageModelId: `general/${video.id}` });
-    useAppStore.setState({ nodes: [
+    useAppStore.setState({ projectLoadStatus: 'ready', nodes: [
       { id: 'legacy', type: 'ai-image', position: { x: 0, y: 0 }, data: { label: 'Image', type: 'ai-image', provider: 'relayonapi', model: 'relayonapi/image-2.5-flare' } },
       { id: 'image', type: 'ai-image', position: { x: 0, y: 0 }, data: { label: 'Image', type: 'ai-image', provider: 'general', model: `general/${image.id}` } },
       { id: 'video', type: 'ai-image', position: { x: 0, y: 0 }, data: { label: 'Image', type: 'ai-image', provider: 'general', model: `general/${video.id}` } },
@@ -209,6 +276,8 @@ describe('config hydration guard', () => {
     expect(state.config.generalModels!.map((model) => model.providerConfigId)).toEqual(['relay-video']);
     expect(state.config.assistantImageModelId).toBe(`general/${video.id}`);
     expect(state.nodes.map((node) => node.data.model)).toEqual([undefined, undefined, `general/${video.id}`]);
+    expect(fileMocks.saveProject).toHaveBeenCalledTimes(2);
+    expect(fileMocks.saveProject).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'default', nodes: state.nodes }));
   });
   it('persists an activated appearance before reporting the save as complete', async () => {
     fileMocks.loadConfig.mockResolvedValue({ providers: {} });

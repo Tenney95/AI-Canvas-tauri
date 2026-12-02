@@ -17,7 +17,7 @@ const ACTIONS = new Set(['flush_draft', 'edit_text', 'edit_creative', 'select_ep
   'original_open', 'original_edit', 'original_save', 'original_reload', 'original_generate', 'original_apply',
   'original_discard_candidate', 'original_cancel',
   'article_generate', 'article_apply', 'article_cancel', 'article_discard_candidate',
-  'outline_list', 'outline_create', 'outline_import', 'outline_open', 'outline_edit', 'outline_save', 'outline_reload', 'outline_select_builtin',
+  'outline_list', 'outline_create', 'outline_import', 'outline_open', 'outline_trash', 'outline_edit', 'outline_save', 'outline_reload', 'outline_select_builtin',
   'shotlist', 'split_draft', 'extract_series', 'close_asset_preview', 'commit_asset_preview', 'asset', 'settle_editor',
   'set_execution', 'set_team_mode', 'save_team_profile', 'team_control', 'team_artifact', 'team_amend', 'view_agent_task',
   'select_assistant_model', 'save_assistant_team_profile',
@@ -48,7 +48,7 @@ export function createScriptWorkbenchWindowHost(options: {
   getContext?: () => ProjectWindowContext | null;
   onRequest: (request: ScriptWorkbenchRequest) => Promise<unknown>;
   onDetachedChange: (detached: boolean) => void;
-  onReplySent?: () => void;
+  onReplySent?: (request: ScriptWorkbenchRequest) => void;
 }): ScriptWorkbenchWindowHost {
   let disposed = false;
   let lifecycleGeneration = 0;
@@ -212,7 +212,7 @@ export function createScriptWorkbenchWindowHost(options: {
         // 读取可重读，编辑已由单调序号防重；付费和写入请求身份保留至本窗口会话结束。
         if (['flush_draft', 'read_source', 'read_split_material', 'team_artifact', 'preview_creation_profile', 'refresh_external_agents',
           'story_graph_detail', 'story_graph_resolve_evidence', 'story_graph_filter', 'story_graph_locate'].includes(payload.action.type)) requests.delete(payload.requestId);
-        options.onReplySent?.();
+        options.onReplySent?.(payload);
       }).catch(() => {});
       })().catch(() => {});
     }));

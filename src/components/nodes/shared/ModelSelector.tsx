@@ -5,7 +5,7 @@
  */
 import { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { calcAnchoredPosition } from '../../../utils/popupPosition';
+import { trackModelMenuPosition } from '../../shared/modelMenuPosition';
 import type {
   GeneralModelConfig,
   NodeType,
@@ -18,16 +18,19 @@ import {
   defaultModelGroups,
   getConfiguredModelGroups,
   getGeneralModelGroups,
-} from './defaultModels';
+} from '../../../services/ai/modelCatalog';
 import { useAppStore } from '../../../store/useAppStore';
 import { useT } from '../../../i18n';
 import ProviderBadge from '../../shared/ProviderBadge';
-import { ModelMenu, type ModelPickerGroup } from '../../shared/ModelPicker';
+import { ModelMenu, type ModelMenuProps, type ModelPickerGroup } from '../../shared/ModelPicker';
 import { resolveAppearanceMode } from '../../../services/appearance/appearanceRuntime';
-import { comfyBaseUrlFor, DEFAULT_COMFY_URL, probeComfyServer } from '../../../services/comfyServers';
+import { comfyBaseUrlFor, DEFAULT_COMFY_URL, probeComfyServer } from '../../../services/comfyWorkflow/comfyServers';
 import { getGenerationNodeType } from '../../../utils/nodeGeneration';
 import { getModelPreferenceType, saveModelPreference, saveWorkflowModelPreference } from '../../../services/modelPreferenceService';
 import { isTauriEnv } from '../../../services/fs/core';
+
+const EMPTY_WORKFLOWS: WorkflowDefinition[] = [];
+const EMPTY_GENERAL_MODELS: GeneralModelConfig[] = [];
 
 interface ModelSelectorProps {
   nodeType: NodeType;
@@ -58,6 +61,15 @@ interface ModelSelectorProps {
   defaultExpandedGroupIds?: string[];
 }
 
+function getMenuHost(trigger: HTMLElement): 'main' | 'detached' | 'dialog' {
+  if (new URLSearchParams(window.location.search).get('view')) return 'detached';
+  // 设置面板使用 ModalOverlay 的默认层级 250。上层弹窗可能有草稿，留给用户自行关闭。
+  for (let layer = trigger.closest<HTMLElement>('[aria-modal="true"]'); layer; layer = layer.parentElement) {
+    if (Number.parseInt(window.getComputedStyle(layer).zIndex, 10) >= 250) return 'dialog';
+  }
+  return 'main';
+}
+
 export default function ModelSelector({
   nodeType,
   disabled = false,
@@ -73,14 +85,15 @@ export default function ModelSelector({
   onWorkflowSelect,
   groups = defaultModelGroups,
   configuredGroupsOverride,
-  workflows = [],
+  workflows = EMPTY_WORKFLOWS,
   generalModelsOverride,
   groupAvailability,
   defaultExpandedGroupIds = [],
 }: ModelSelectorProps) {
   const t = useT();
-  const [open, setOpen] = useState(false);
-  if (disabled && open) setOpen(false);
+  const [menuHost, setMenuHost] = useState<ReturnType<typeof getMenuHost> | null>(null);
+  const open = menuHost !== null;
+  if (disabled && open) setMenuHost(null);
   const [editorOpening, setEditorOpening] = useState(false);
   const editorOpeningRef = useRef(false);
   const [workflowsCollapsed, setWorkflowsCollapsed] = useState(true);
@@ -91,9 +104,8 @@ export default function ModelSelector({
   // 读取配置 — 判断哪些 provider 有 API Key
   const config = useAppStore((s) => s.config);
   const configProviders = config.providers;
-  const configuredGeneralModels = config.generalModels || [];
   const dreaminaLoggedIn = !!config.dreaminaAuth?.loggedIn;
-  const generalModels = generalModelsOverride ?? configuredGeneralModels;
+  const generalModels = generalModelsOverride ?? config.generalModels ?? EMPTY_GENERAL_MODELS;
 
   const configuredGroups = useMemo(
     () => configuredGroupsOverride ?? getConfiguredModelGroups(config, modelNodeType, groups, {
@@ -113,16 +125,14 @@ export default function ModelSelector({
     },
   ), [config, generalModels, modelNodeType, t]);
 
-  /** 合并默认分组与通用模型分组 */
-  const allGroups = useMemo(() => {
-    return [...configuredGroups, ...generalModelGroups];
-  }, [configuredGroups, generalModelGroups]);
+  // 触发按钮和菜单共用同一份目录，全景图和动画节点也按各自映射的模型类型筛选。
+  const filteredGroups = useMemo(() => [...configuredGroups, ...generalModelGroups]
+    .map((group) => ({ ...group, models: group.models.filter((model) => model.nodeTypes.includes(modelNodeType)) }))
+    .filter((group) => group.models.length > 0), [configuredGroups, generalModelGroups, modelNodeType]);
 
   // 所有分组默认收起，仅展开 defaultExpandedGroupIds 显式指定的分组。
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => {
-    const ids = allGroups
-      .map((g) => ({ ...g, models: g.models.filter((m) => m.nodeTypes.includes(modelNodeType)) }))
-      .filter((g) => g.models.length > 0)
+    const ids = filteredGroups
       .map((g) => g.id)
       .filter((id) => !defaultExpandedGroupIds.includes(id));
     return new Set(ids);
@@ -162,40 +172,14 @@ export default function ModelSelector({
     const trigger = ref.current?.querySelector<HTMLButtonElement>('.model-selector-trigger');
     const dropdown = dropdownRef.current;
     if (!trigger || !dropdown) return;
-    const update = () => {
-      const rect = trigger.getBoundingClientRect();
-      const availableHeight = Math.max(rect.top - 12, window.innerHeight - rect.bottom - 12, 0);
-      dropdown.style.width = `${Math.min(380, Math.max(0, window.innerWidth - 16))}px`;
-      dropdown.style.maxHeight = `${Math.min(360, availableHeight)}px`;
-      let layer = 300;
-      for (let parent: HTMLElement | null = ref.current; parent; parent = parent.parentElement) {
-        const value = Number.parseInt(window.getComputedStyle(parent).zIndex, 10);
-        if (Number.isFinite(value)) layer = Math.max(layer, value + 1);
-      }
-      dropdown.style.zIndex = String(layer);
-      const position = calcAnchoredPosition(rect, dropdown.offsetWidth, dropdown.offsetHeight, 4, 8);
-      dropdown.style.left = `${position.left}px`;
-      dropdown.style.top = `${position.top}px`;
-      dropdown.dataset.placement = position.placement;
-    };
-    update();
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
-    observer?.observe(dropdown);
-    observer?.observe(trigger);
-    window.addEventListener('resize', update);
-    document.addEventListener('scroll', update, true);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener('resize', update);
-      document.removeEventListener('scroll', update, true);
-    };
+    return trackModelMenuPosition(trigger, dropdown);
   }, [open]);
 
   // 点击外部关闭（捕获阶段避免 React Flow 拦截）
   useEffect(() => {
     const handler = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node) && !dropdownRef.current?.contains(e.target as Node)) {
-        setOpen(false);
+        setMenuHost(null);
       }
     };
     if (open) {
@@ -209,7 +193,7 @@ export default function ModelSelector({
     const handler = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape' || (e.key === 'Tab' && dropdownRef.current?.contains(e.target as Node))) {
-        setOpen(false);
+        setMenuHost(null);
         ref.current?.querySelector<HTMLButtonElement>('.model-selector-trigger')?.focus({ preventScroll: true });
         if (e.key === 'Escape') {
           e.preventDefault();
@@ -222,15 +206,6 @@ export default function ModelSelector({
     }
     return () => window.removeEventListener('keydown', handler, true);
   }, [open, disabled]);
-
-  // 筛选当前节点类型下可用的模型分组
-  // 全景图和动画节点只复用生图模型，不复用图片节点的参数 UI
-  const filteredGroups = allGroups
-    .map((g) => ({
-      ...g,
-      models: g.models.filter((m) => m.nodeTypes.includes(modelNodeType)),
-    }))
-    .filter((g) => g.models.length > 0);
 
   // 只展示调用方真实绑定；历史偏好在 UI 新建时写入，旧节点和临时表单不做隐式回填。
   const effectiveModel = selectedModel || undefined;
@@ -277,17 +252,17 @@ export default function ModelSelector({
   );
 
   // 与生成时一致：未绑定或服务器已删除时回落默认地址；云端工作流不检测 ComfyUI。
-  const workflowUrls = useMemo(() => new Map(matchingWorkflows
+  const menuOpen = open && !disabled;
+  const menuWorkflows = menuOpen && onWorkflowSelect ? matchingWorkflows : EMPTY_WORKFLOWS;
+  const workflowUrls = useMemo(() => new Map(menuWorkflows
     .filter((workflow) => !workflow.adapterType || workflow.adapterType === 'comfyui')
     .map((workflow) => {
       const bound = config.comfyServers?.find((server) => server.id === workflow.serverId)?.url;
       const normalize = (url?: string) => (url ?? '').trim().replace(/\/+$/, '');
       return [workflow.id, normalize(bound) || normalize(config.comfyUIUrl)];
-    })), [matchingWorkflows, config.comfyServers, config.comfyUIUrl]);
-  const probeUrlsKey = JSON.stringify([...new Set(workflowUrls.values())].filter(Boolean).sort());
-  const canSelectWorkflow = !!onWorkflowSelect;
+    })), [menuWorkflows, config.comfyServers, config.comfyUIUrl]);
+  const probeUrlsKey = useMemo(() => JSON.stringify([...new Set(workflowUrls.values())].filter(Boolean).sort()), [workflowUrls]);
   useEffect(() => {
-    if (!open || !canSelectWorkflow) return;
     const urls = JSON.parse(probeUrlsKey) as string[];
     if (urls.length === 0) return;
     const controller = new AbortController();
@@ -306,8 +281,8 @@ export default function ModelSelector({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [open, canSelectWorkflow, probeUrlsKey]);
-  const visibleWorkflows = matchingWorkflows.filter((workflow) => {
+  }, [probeUrlsKey]);
+  const visibleWorkflows = menuWorkflows.filter((workflow) => {
     const url = workflowUrls.get(workflow.id);
     return url === undefined || availableComfyUrls[url] === true;
   });
@@ -321,7 +296,7 @@ export default function ModelSelector({
     if (!currentWorkflow || !canEditWorkflow || editorOpeningRef.current) return;
     editorOpeningRef.current = true;
     setEditorOpening(true);
-    setOpen(false);
+    setMenuHost(null);
     try {
       const { openComfyUIWorkflowEditor } = await import('../../../services/comfyUIWindowService');
       const result = await openComfyUIWorkflowEditor(
@@ -359,7 +334,7 @@ export default function ModelSelector({
 
   // 业务目录、凭据可用性与模型偏好留在宿主，公用菜单只接收展示条目。
   const workflowGroupId = '__workflows';
-  const menuGroups: ModelPickerGroup[] = filteredGroups.map((group) => ({
+  const menuGroups: ModelPickerGroup[] = menuOpen ? filteredGroups.map((group) => ({
     id: group.id,
     label: group.name,
     description: group.description,
@@ -369,8 +344,8 @@ export default function ModelSelector({
       ? t('请在桌面应用的设置中连接 Muse 并完成网页登录')
       : t('请先在设置中配置 {name} API Key', { name: group.name }),
     items: group.models.map((model) => ({ value: model.value, label: model.label, description: model.description })),
-  }));
-  if (onWorkflowSelect && visibleWorkflows.length > 0) {
+  })) : [];
+  if (visibleWorkflows.length > 0) {
     menuGroups.push({
       id: workflowGroupId,
       label: t('工作流'),
@@ -383,10 +358,34 @@ export default function ModelSelector({
       })),
     });
   }
-  const expandedGroupIds = [
-    ...filteredGroups.filter((group) => !collapsedGroups.has(group.id)).map((group) => group.id),
-    ...(!workflowsCollapsed ? [workflowGroupId] : []),
-  ];
+  let emptyText: string | undefined;
+  let emptyAction: ModelMenuProps['emptyAction'];
+  if (menuOpen && menuGroups.length === 0) {
+    const hasLocalWorkflows = workflowUrls.size > 0;
+    const checking = hasLocalWorkflows && [...workflowUrls.values()].some((url) => url && availableComfyUrls[url] === undefined);
+    if (checking) {
+      emptyText = t('正在检查 ComfyUI 工作流连接…');
+    } else {
+      const tab = hasLocalWorkflows ? 'ComfyUI' : 'API Key';
+      if (hasLocalWorkflows) {
+        emptyText = t('已导入的 ComfyUI 工作流暂不可用，请检查服务器连接。');
+      } else if (menuHost !== 'detached' && !configuredGroupsOverride && !generalModels.length && !dreaminaLoggedIn && !Object.keys(configProviders).length) {
+        emptyText = t('尚未添加模型连接。');
+      } else {
+        emptyText = t('当前用途没有可选模型，请检查连接和已启用的模型。');
+      }
+      if (menuHost === 'main') {
+        emptyAction = { label: t('打开 {tab} 设置', { tab }), onClick: () => {
+          setMenuHost(null);
+          useAppStore.getState().setSettingsOpen(true, hasLocalWorkflows ? 'comfyui' : 'api');
+        } };
+      } else {
+        const hint = menuHost === 'detached' ? t('请前往主窗口的「设置 → {tab}」。', { tab })
+          : t('关闭当前弹窗后，请前往「设置 → {tab}」。', { tab });
+        emptyText = `${emptyText} ${hint}`;
+      }
+    }
+  }
   const selectMenuItem = (value: string) => {
     if (disabled) return;
     const group = filteredGroups.find((candidate) => candidate.models.some((model) => model.value === value));
@@ -395,7 +394,7 @@ export default function ModelSelector({
       if (persistPreference) saveModelPreference(generationNodeType, model.value);
       onSelect(model);
       onWorkflowSelect?.(undefined);
-      setOpen(false);
+      setMenuHost(null);
       ref.current?.querySelector<HTMLButtonElement>('.model-selector-trigger')?.focus({ preventScroll: true });
       return;
     }
@@ -403,7 +402,7 @@ export default function ModelSelector({
     if (workflow && onWorkflowSelect) {
       if (persistPreference) saveWorkflowModelPreference(generationNodeType, workflow);
       onWorkflowSelect(workflow.id);
-      setOpen(false);
+      setMenuHost(null);
       ref.current?.querySelector<HTMLButtonElement>('.model-selector-trigger')?.focus({ preventScroll: true });
     }
   };
@@ -439,8 +438,9 @@ export default function ModelSelector({
         title={displayLabel}
         onClick={(e) => {
           e.stopPropagation();
-          if (!open) setAvailableComfyUrls({});
-          setOpen(!open);
+          if (open) { setMenuHost(null); return; }
+          setAvailableComfyUrls({});
+          setMenuHost(getMenuHost(e.currentTarget));
         }}
       >
         <span className={appearance === 'pill' ? 'ui-model-pill__avatar' : 'model-selector-icon'}>
@@ -479,7 +479,7 @@ export default function ModelSelector({
           title={t('清除当前模型选择')}
           onClick={(event) => {
             event.stopPropagation();
-            setOpen(false);
+            setMenuHost(null);
             onClear?.();
           }}
         >
@@ -492,7 +492,7 @@ export default function ModelSelector({
       {workflowEditorTarget === undefined ? workflowEditButton
         : workflowEditorTarget && workflowEditButton && createPortal(workflowEditButton, workflowEditorTarget)}
 
-      {open && !disabled && createPortal(
+      {menuOpen && createPortal(
         <div
           ref={dropdownRef}
           className="ui-model-menu__surface nowheel nodrag nopan"
@@ -500,13 +500,18 @@ export default function ModelSelector({
         >
           <ModelMenu
             groups={menuGroups}
+            emptyText={emptyText}
+            emptyAction={emptyAction}
             value={selectedWorkflowId ? `workflow:${selectedWorkflowId}` : effectiveModel}
             onChange={selectMenuItem}
             onClose={() => {
-              setOpen(false);
+              setMenuHost(null);
               ref.current?.querySelector<HTMLButtonElement>('.model-selector-trigger')?.focus({ preventScroll: true });
             }}
-            expandedGroupIds={expandedGroupIds}
+            expandedGroupIds={[
+              ...filteredGroups.filter((group) => !collapsedGroups.has(group.id)).map((group) => group.id),
+              ...(!workflowsCollapsed ? [workflowGroupId] : []),
+            ]}
             onGroupToggle={(groupId) => {
               if (groupId === workflowGroupId) setWorkflowsCollapsed((collapsed) => !collapsed);
               else toggleGroup(groupId);

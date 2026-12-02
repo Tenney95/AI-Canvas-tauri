@@ -6,7 +6,7 @@ import type { CanvasContext } from '../../src/types/project';
 import { VIDEO_EDITOR_SCHEMA_VERSION, type VideoEditorProjectRecord } from '../../src/types/videoEditor';
 import { createNativeProject, convertNativeProjectToSeries, deleteNativeEpisode, readNativeProjectCapture,
   NATIVE_PROJECT_DATABASE_NAME, NATIVE_PROJECT_DATABASE_VERSION, EXCHANGE, openNativeProjectDatabase, transact } from '../../src/services/indexedDb/nativeProjectRepository';
-import { readNativeVideoEditorProject, writeNativeVideoEditorProject, deleteNativeVideoEditorProject,
+import { readNativeVideoEditorProject, writeNativeVideoEditorProject,
   listNativeVideoEditorProjectsForProject, bindNativeVideoEditorSession,
   revokeNativeVideoEditorSession } from '../../src/services/indexedDb/nativeVideoEditorRepository';
 import { replaceNativeVideoEditorInTransaction, validateNativeVideoEditorUpdateMedia } from '../../src/services/indexedDb/nativeVideoEditorUpdate';
@@ -48,7 +48,8 @@ describe('新画布剪辑仓储', () => {
     expect(await readNativeVideoEditorProject(initial.id, current, { factory })).toEqual(initial);
     await deleteNativeEpisode({ projectId, expectedProjectEpoch: converted.project.epoch, episodeId, expectedCanvasId: canvasId,
       expectedEpisodeRevision: 0, expectedContentRevision: 0, expectedCanvasEpoch: converted.canvas!.epoch, expectedCanvasRevision: 0 }, { factory });
-    await expect(deleteNativeVideoEditorProject(initial.id, current, { factory })).rejects.toThrow();
+    await expect(writeNativeVideoEditorProject({ ...initial, name: '迟到写入' }, current, null, { factory }))
+      .rejects.toThrow('canvas-not-in-project');
     expect(await listNativeVideoEditorProjectsForProject(projectId, { factory })).toEqual([initial]);
   });
 

@@ -222,7 +222,7 @@ describe('MCP operation durable claims', () => {
       expect((await db.getAgentTask(claim.receipt.taskId))?.mcpOperation?.revisionAfter).toBe(stored);
     });
 
-  it.each(['task', 'conversation', 'permanent-conversation', 'project-tasks'])('retains a monotonically numbered key tombstone after %s deletion', async (kind) => {
+  it.each(['task', 'conversation', 'project-tasks'])('retains a monotonically numbered key tombstone after %s deletion', async (kind) => {
     const { api, db, input, identity, projectId } = await setup();
     const claim = await api.claimMcpOperation(identity, input);
     const stale = (await db.getAgentTask(claim.receipt.taskId))!;
@@ -230,7 +230,6 @@ describe('MCP operation durable claims', () => {
     const before = (await api.getMcpOperationReceipt(projectId, { operationId: claim.receipt.operationId }))!;
     if (kind === 'task') await db.deleteAgentTask(claim.receipt.taskId);
     else if (kind === 'conversation') await db.deleteConversationAgentTasks(input.conversationId);
-    else if (kind === 'permanent-conversation') await db.permanentlyDeleteConversation(input.conversationId);
     else await db.deleteProjectAgentTasks(projectId);
     await db.putAgentTask(stale);
     expect(await db.getAgentTask(claim.receipt.taskId)).toBeNull();

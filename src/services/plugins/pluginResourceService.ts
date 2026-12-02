@@ -27,7 +27,7 @@ import {
   getProjectDataDir,
   joinPath,
 } from '../fs/core';
-import { assertSafeProjectRelativePath } from '../fs/projectFiles';
+import { assertSafeProjectRelativePath, readBoundedProjectFile } from '../fs/projectFiles';
 import type { PluginLineArtImage } from './pluginImageService';
 import { clearPluginPromptReferences, clearPluginPromptReferencesForPlugin } from './pluginPromptReferenceService';
 
@@ -732,6 +732,25 @@ export async function resolvePluginMediaWorkspaceInputs(
   return [{ resourceId: lease.ref.resourceId, path: identity.path }];
 }
 
+/** 仅供原生切图宿主使用。源路径不进入插件载荷或结果。 */
+export async function resolvePluginUiSliceSource(
+  context: PluginResourceReadContext,
+  resources: PluginInvocationResources,
+): Promise<string> {
+  if (!context.permissions.includes('files.connected.read') || !context.permissions.includes('files.output.create')) {
+    throw new Error('切图需要当前节点读取与输出权限');
+  }
+  if (resources.self.length !== 1) throw new Error('切图需要当前节点的一张本地项目图片');
+  const lease = requireLease(context, resources.self[0].resourceId);
+  if (lease.ref.origin !== 'node-self' || lease.sourceNodeId !== context.nodeId
+    || !lease.ref.mediaType.startsWith('image/') || lease.bytes || lease.packageResourceId) {
+    throw new Error('切图仅支持当前节点授权的本地项目图片');
+  }
+  const identity = await revalidateProjectLease(context, lease);
+  requireLease(context, lease.ref.resourceId);
+  return identity.path;
+}
+
 /** 仅供宿主模型适配器使用；返回值不得进入插件输入或日志。 */
 export async function resolvePluginResourceHostUrl(
   context: PluginResourceReadContext,
@@ -747,6 +766,21 @@ export async function resolvePluginResourceHostUrl(
   if (!convert) throw new Error('当前环境不能解析本地媒体资源');
   requireLease(context, resourceId);
   return convert(identity.path);
+}
+
+/** 有界原件只交给主窗口业务服务，插件仍只持有输入端口的短期句柄。 */
+export async function readConnectedPluginResourceForHost(
+  context: PluginResourceReadContext, resourceId: string, maxBytes: number,
+): Promise<Uint8Array> {
+  const lease = requireLease(context, resourceId);
+  if (lease.ref.origin !== 'connection' || lease.ref.size <= 0 || lease.ref.size > maxBytes) {
+    throw new Error('连线资源超出授权范围');
+  }
+  const identity = await revalidateProjectLease(context, lease);
+  const data = await readBoundedProjectFile({ projectId: context.projectId, relativePath: identity.relativePath, maxBytes });
+  requireLease(context, resourceId);
+  await revalidateProjectLease(context, lease);
+  return data;
 }
 
 /** 最终节点集写回使用；只返回宿主登记的派生字节副本。 */

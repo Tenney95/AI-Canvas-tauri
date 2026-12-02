@@ -4,14 +4,11 @@
 import { lazy, Suspense, useCallback, useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { ReactFlow,
-  Background,
-  BackgroundVariant,
   ConnectionMode,
   SelectionMode,
   PanOnScrollMode,
   useReactFlow,
   useStoreApi,
-  useViewport,
   ReactFlowProvider,
   Panel,
   type OnSelectionChangeParams,
@@ -33,6 +30,7 @@ import CanvasNoteNode from './noteNodes/CanvasNoteNode';
 import PluginNode from './nodes/PluginNode';
 import AiAppNode from './nodes/AiAppNode';
 import NodeRenderBoundary from './nodes/shared/NodeRenderBoundary';
+import { CanvasHandleFilter } from './nodes/shared/GooeyBtn';
 import CanvasNodeLodBoundary from './nodes/shared/CanvasNodeLodBoundary';
 import { CanvasNodeLodContext } from '../hooks/useCanvasNodeLod';
 import { createCanvasNodeLodRuntime } from '../services/canvasNodeLodRuntime';
@@ -44,6 +42,8 @@ import ConnectionMenu from './canvas/ConnectionMenu';
 import CanvasContextMenu from './canvas/CanvasContextMenu';
 import NodeContextMenu from './canvas/NodeContextMenu';
 import CanvasToolbar from './canvas/CanvasToolbar';
+import { CanvasGrid, ConnectionDropPreview, SnapLinesOverlay } from './canvas/CanvasGuides';
+import { useCanvasViewportInteraction } from './canvas/useCanvasViewportInteraction';
 import EpisodeWorkbench from './canvas/EpisodeWorkbench';
 import CanvasDrawingToolbar from './canvas/CanvasDrawingToolbar';
 import CanvasNoteStylePanel from './canvas/CanvasNoteStylePanel';
@@ -55,6 +55,9 @@ import CanvasEmptyState from './canvas/CanvasEmptyState';
 import HistoryTimelinePanel from './canvas/HistoryTimelinePanel';
 import SelectedNodeFlowEdge from './canvas/SelectedNodeFlowEdge';
 import CanvasEdgeLayer from './canvas/CanvasEdgeLayer';
+import CanvasFarNodeLayer from './canvas/CanvasFarNodeLayer';
+import { installCanvasFarNodeBenchmark } from '../services/canvasFarNodeBenchmark';
+import { canUseCanvasFarNodeLayer } from '../services/canvasFarNodeMode';
 import { CanvasEdgePanePointerContext, useCanvasEdgePanePointer } from '../hooks/useCanvasEdgePanePointer';
 import CanvasRadialMenu, { CanvasLongPressIndicator } from './canvas/CanvasRadialMenu';
 import NodePluginToolDialog from './nodes/shared/toolbar/NodePluginToolDialog';
@@ -80,20 +83,18 @@ import {
 } from '../utils/canvasRenderProjection';
 import { useNodeCreation } from '../hooks/useNodeCreation';
 import { useCanvasDrawing } from '../hooks/useCanvasDrawing';
-import { useCanvasWheelZoom } from '../hooks/useCanvasWheelZoom';
 import { useCanvasViewportPreferences } from '../hooks/useCanvasViewportPreferences';
 import ViewportImage from './shared/ViewportImage';
-import { getCanvasLockedZoom, normalizeCanvasZoom } from '../utils/canvasViewportPreferences';
 import type { BaseNodeData } from '../types';
 import type { CanvasEdgeDisplayMode } from '../types/canvasEdges';
+import { isWsagentSharedImagesNode } from '../types/wsagentShared';
 import { isShotRowBlank, SHOTLIST_FRAME_SOURCE_TYPES, STORYBOARD_CELL_SOURCE_TYPES } from '../types';
-import type { Node as RFNode, NodeProps, NodeTypes, OnMove } from '@xyflow/react';
-import { useNodeSnap, ResizeSnapContext, type SnapLine } from '../hooks/useNodeSnap';
+import type { Node as RFNode, NodeProps, NodeTypes } from '@xyflow/react';
+import { useNodeSnap, ResizeSnapContext } from '../hooks/useNodeSnap';
 import { setCanvasPointerPosition } from '../services/canvasPointerService';
 import {
   CANVAS_PAN_BY_EVENT,
   CANVAS_PAN_DURATION_MS,
-  registerCanvasViewportController,
   type CanvasPanByDetail,
 } from '../services/canvasViewportService';
 
@@ -162,6 +163,7 @@ const nodeTypes: NodeTypes = withNodeRenderBoundaries({
 });
 
 const sharedEdgeType = Object.assign(SelectedNodeFlowEdge, { renderLayer: CanvasEdgeLayer });
+if (canUseCanvasFarNodeLayer()) Object.assign(nodeTypes['source-image'], { renderFarLayer: CanvasFarNodeLayer });
 const edgeTypes: EdgeTypes = {
   default: sharedEdgeType,
   smoothstep: SelectedNodeFlowEdge,
@@ -186,16 +188,6 @@ const DEFAULT_EDGE_STYLE = { stroke: 'var(--canvas-edge)', strokeWidth: 1.5 };
 const isMacDesktop = typeof window !== 'undefined' && '__TAURI__' in window
   && typeof navigator !== 'undefined' && /Macintosh|Mac OS X/.test(navigator.userAgent);
 const easeOutCubic = (progress: number) => 1 - (1 - progress) ** 3;
-const CANVAS_INTERACTING_CLASS = 'canvas-interacting';
-type CanvasInteractionKind = 'node' | 'viewport' | 'wheel';
-const NODE_TOOLBAR_MIN_SCREEN_SCALE = 0.8;
-const NODE_TOOLBAR_MAX_SCREEN_SCALE = 1.25;
-const NODE_TOOLBAR_SCALE_EPSILON = 0.0005;
-const VISIBLE_NODE_TOOLBARS = '.node-toolbar-shell.is-visible .node-floating-toolbar, .node:hover .node-floating-toolbar, .node.selected .node-floating-toolbar';
-const VISIBLE_GOOEY_BUTTONS = '.react-flow__node:hover .gooey-btn-wrapper, .react-flow__node.selected .gooey-btn-wrapper, .node-handle:hover .gooey-btn-wrapper';
-const ZOOM_TARGET_STRUCTURE = '.react-flow__node, .node, .node-toolbar-shell, .node-floating-toolbar, .node-handle, .gooey-btn-wrapper';
-const ZOOM_POINTER_CONTEXT = '.node-toolbar-shell, .node-handle, .node, .react-flow__node';
-
 // ── 交互模式预设（冻结对象，避免每次 render 产生新身份，导致 React Flow 内部 effect 重跑、拖拽掉帧）──
 const DEFAULT_INTERACTION = Object.freeze({
   // Mac 双指滑动继续平移；普通鼠标由原生层识别后单独交给缩放 Hook。
@@ -226,212 +218,14 @@ const CLASSIC_INTERACTION = Object.freeze({
 });
 const INLINE_EDIT_DOUBLE_CLICK_DELAY_MS = 280;
 
-// ── Snap lines overlay ──
-type SpacingSnapLine = Extract<SnapLine, { kind: 'spacing' }>;
-
-function formatSpacingDistance(distance: number): string {
-  return Number.isInteger(distance) ? String(distance) : distance.toFixed(1);
-}
-
-function SpacingGuideMarks({ line, index }: { line: SpacingSnapLine; index: number }) {
-  const label = formatSpacingDistance(line.distance);
-  return (
-    <g key={`spacing-${line.type}-${index}`}>
-      {line.segments.map((segment, segmentIndex) => {
-        const middle = (segment.start + segment.end) / 2;
-        return line.type === 'horizontal' ? (
-          <g key={`horizontal-gap-${segmentIndex}`}>
-            <line
-              x1={segment.start}
-              y1={line.crossPosition}
-              x2={segment.end}
-              y2={line.crossPosition}
-              stroke="var(--brand)"
-              strokeWidth={1}
-              vectorEffect="non-scaling-stroke"
-            />
-            <line
-              x1={segment.start}
-              y1={line.crossPosition - 4}
-              x2={segment.start}
-              y2={line.crossPosition + 4}
-              stroke="var(--brand)"
-              strokeWidth={1}
-              vectorEffect="non-scaling-stroke"
-            />
-            <line
-              x1={segment.end}
-              y1={line.crossPosition - 4}
-              x2={segment.end}
-              y2={line.crossPosition + 4}
-              stroke="var(--brand)"
-              strokeWidth={1}
-              vectorEffect="non-scaling-stroke"
-            />
-            <text
-              x={middle}
-              y={line.crossPosition - 6}
-              fill="var(--brand)"
-              stroke="var(--theme-bg)"
-              strokeWidth={3}
-              paintOrder="stroke"
-              fontSize={11}
-              fontWeight={600}
-              textAnchor="middle"
-            >
-              {label}
-            </text>
-          </g>
-        ) : (
-          <g key={`vertical-gap-${segmentIndex}`}>
-            <line
-              x1={line.crossPosition}
-              y1={segment.start}
-              x2={line.crossPosition}
-              y2={segment.end}
-              stroke="var(--brand)"
-              strokeWidth={1}
-              vectorEffect="non-scaling-stroke"
-            />
-            <line
-              x1={line.crossPosition - 4}
-              y1={segment.start}
-              x2={line.crossPosition + 4}
-              y2={segment.start}
-              stroke="var(--brand)"
-              strokeWidth={1}
-              vectorEffect="non-scaling-stroke"
-            />
-            <line
-              x1={line.crossPosition - 4}
-              y1={segment.end}
-              x2={line.crossPosition + 4}
-              y2={segment.end}
-              stroke="var(--brand)"
-              strokeWidth={1}
-              vectorEffect="non-scaling-stroke"
-            />
-            <text
-              x={line.crossPosition - 6}
-              y={middle}
-              fill="var(--brand)"
-              stroke="var(--theme-bg)"
-              strokeWidth={3}
-              paintOrder="stroke"
-              fontSize={11}
-              fontWeight={600}
-              textAnchor="end"
-              dominantBaseline="middle"
-            >
-              {label}
-            </text>
-          </g>
-        );
-      })}
-    </g>
-  );
-}
-
-function SnapLinesOverlay({ lines }: { lines: SnapLine[] }) {
-  const { x, y, zoom } = useViewport();
-  if (lines.length === 0) return null;
-  return (
-    <div
-      className="pointer-events-none"
-      style={{
-        position: 'absolute',
-        inset: 0,
-        zIndex: 999,
-        transform: `translate(${x}px, ${y}px) scale(${zoom})`,
-        transformOrigin: '0 0',
-      }}
-    >
-      <svg
-        style={{
-          position: 'absolute',
-          left: 0,
-          top: 0,
-          width: 1,
-          height: 1,
-          overflow: 'visible',
-        }}
-      >
-        {lines.map((line, i) => {
-          if (line.kind === 'spacing') {
-            return <SpacingGuideMarks key={`spacing-${line.type}-${i}`} line={line} index={i} />;
-          }
-          return line.type === 'horizontal' ? (
-            <line
-              key={`h-${i}`}
-              x1={-99999}
-              y1={line.position}
-              x2={99999}
-              y2={line.position}
-              stroke="var(--brand)"
-              strokeWidth={1}
-              strokeDasharray="4 4"
-              opacity={0.7}
-            />
-          ) : (
-            <line
-              key={`v-${i}`}
-              x1={line.position}
-              y1={-99999}
-              x2={line.position}
-              y2={99999}
-              stroke="var(--brand)"
-              strokeWidth={1}
-              strokeDasharray="4 4"
-              opacity={0.7}
-            />
-          );
-        })}
-      </svg>
-    </div>
-  );
-}
-
-function CanvasGrid({ color }: { color: string }) {
-  const { zoom } = useViewport();
-  // 以常用的约 50% 视图为基准，避免固定画布间距缩小后在屏幕上过密。
-  const gap = zoom < 0.38 ? 80 : zoom < 0.62 ? 40 : zoom < 0.85 ? 30 : 20;
-  return <Background variant={BackgroundVariant.Dots} gap={gap} size={1} color={color} />;
-}
-
-function ConnectionDropPreview({
-  sources,
-  position,
-  direction,
-}: {
-  sources: { x: number; y: number }[];
-  position: { x: number; y: number };
-  direction: 'input' | 'output';
-}) {
-  const flow = useReactFlow();
-  useViewport();
-  const sign = direction === 'input' ? -1 : 1;
-
-  return (
-    <svg className="canvas-selection-connect-preview" aria-hidden="true">
-      {sources.map((source, index) => {
-        const start = flow.flowToScreenPosition(source);
-        const bend = Math.max(36, Math.abs(position.x - start.x) / 2);
-        return (
-          <path
-            key={index}
-            d={`M ${start.x} ${start.y} C ${start.x + sign * bend} ${start.y}, ${position.x - sign * bend} ${position.y}, ${position.x} ${position.y}`}
-          />
-        );
-      })}
-    </svg>
-  );
-}
-
 interface CanvasProps {
   onReady?: (projectId: string) => void;
 }
 
 function CanvasInner({ onReady }: CanvasProps) {
+  useEffect(() => {
+    if (import.meta.env.DEV) return installCanvasFarNodeBenchmark();
+  }, []);
   const nodes = useAppStore((s) => s.nodes);
   const edges = useAppStore((s) => s.edges);
   const renderableGraph = useMemo(
@@ -486,9 +280,7 @@ function CanvasInner({ onReady }: CanvasProps) {
     endUserMove,
     restoreInitialView,
     markViewportReady,
-    recordViewport,
-    rememberViewport,
-  } = viewportPreferences;
+      } = viewportPreferences;
   const readyProjectRef = useRef<string | null>(null);
   useEffect(() => {
     if (!viewportPreferences.hydrated || !currentProjectId || readyProjectRef.current === currentProjectId
@@ -512,314 +304,12 @@ function CanvasInner({ onReady }: CanvasProps) {
     nodeLodRuntime.setPerformanceMode(getPerformanceModeEnabled());
     return subscribePerformanceMode(() => nodeLodRuntime.setPerformanceMode(getPerformanceModeEnabled()));
   }, [nodeLodRuntime]);
-  useEffect(() => {
-    nodeLodRuntime.activate();
-    const { x, y, zoom } = reactFlowInstance.getViewport();
-    const { width, height } = flowStore.getState();
-    nodeLodRuntime.viewport(zoom, (width / 2 - x) / zoom, (height / 2 - y) / zoom);
-    nodeLodRuntime.interaction(activeInteractionsRef.current.size > 0);
-    return () => nodeLodRuntime.deactivate();
-  }, [nodeLodRuntime, reactFlowInstance, flowStore]);
-  const activeCanvasPanRef = useRef<{
-    startX: number;
-    startY: number;
-    detail: CanvasPanByDetail;
-  } | null>(null);
-
-  useEffect(() => registerCanvasViewportController({
-    rememberViewport,
-    getSnapshot: () => {
-      const viewport = reactFlowInstance.getViewport();
-      const topLeft = reactFlowInstance.screenToFlowPosition({ x: 0, y: 0 });
-      const bottomRight = reactFlowInstance.screenToFlowPosition({
-        x: window.innerWidth,
-        y: window.innerHeight,
-      });
-      return {
-        ...viewport,
-        visibleBounds: {
-          x: topLeft.x,
-          y: topLeft.y,
-          width: bottomRight.x - topLeft.x,
-          height: bottomRight.y - topLeft.y,
-        },
-      };
-    },
-    setViewport: async (viewport, duration = 0) => {
-      wheelZoomCancelRef.current?.();
-      const config = useAppStore.getState().config;
-      const zoom = getCanvasLockedZoom(config) ?? normalizeCanvasZoom(viewport.zoom, config);
-      await reactFlowInstance.setViewport({ ...viewport, zoom }, { duration, interpolate: 'linear' });
-    },
-    fitView: async (options = {}) => {
-      wheelZoomCancelRef.current?.();
-      const ids = options.nodeIds ? new Set(options.nodeIds) : null;
-      const nodes = ids
-        ? reactFlowInstance.getNodes().filter((node) => ids.has(node.id))
-        : undefined;
-      await fitCanvasView({
-        nodes,
-        padding: options.padding ?? 0.25,
-        duration: options.duration ?? 0,
-      });
-    },
-  }), [reactFlowInstance, fitCanvasView, rememberViewport]);
-  const activeInteractionsRef = useRef(new Set<CanvasInteractionKind>());
-  const interactionReleaseFramesRef = useRef<Record<CanvasInteractionKind, number>>({
-    node: 0,
-    viewport: 0,
-    wheel: 0,
-  });
-
-  const nodeToolbarScaleRef = useRef(Number.NaN);
-  const gooeyScaleRef = useRef(Number.NaN);
-  const latestCanvasZoomRef = useRef(Number.NaN);
-  const localToolbarsRef = useRef(new Set<HTMLElement>());
-  const localGooeyButtonsRef = useRef(new Set<HTMLElement>());
-  const cachedZoomTargetsRef = useRef(new WeakSet<Set<HTMLElement>>());
-  const zoomTargetsObserverRef = useRef<MutationObserver | null>(null);
-  const zoomTargetsRefreshFrameRef = useRef(0);
-
-  const clearLocalZoomCompensation = useCallback(() => {
-    localToolbarsRef.current.forEach((element) => element.style.removeProperty('--toolbar-zoom-compensation'));
-    localGooeyButtonsRef.current.forEach((element) => element.style.removeProperty('--gooey-inv-zoom'));
-    localToolbarsRef.current.clear();
-    localGooeyButtonsRef.current.clear();
-    cachedZoomTargetsRef.current.delete(localToolbarsRef.current);
-    cachedZoomTargetsRef.current.delete(localGooeyButtonsRef.current);
-  }, []);
-
-  const updateNodeZoomCompensation = useCallback((zoom: number, refreshTargets = false) => {
-    const canvasRoot = canvasRootRef.current;
-    if (!canvasRoot || !Number.isFinite(zoom) || zoom <= 0) return;
-    const previousZoom = latestCanvasZoomRef.current;
-    latestCanvasZoomRef.current = zoom;
-    const gooeyCompensation = Math.min(1, 1 / zoom);
-    const clampedScreenScale = Math.min(
-      NODE_TOOLBAR_MAX_SCREEN_SCALE,
-      Math.max(NODE_TOOLBAR_MIN_SCREEN_SCALE, zoom),
-    );
-    const compensation = clampedScreenScale / zoom;
-
-    if (activeInteractionsRef.current.size > 0) {
-      // 普通平移无需查找控件；缩放只改控件自身，避免根变量让整个媒体子树重算样式。
-      if (!refreshTargets && zoom === previousZoom) return;
-      const updateLocal = (selector: string, elements: Set<HTMLElement>, property: string, value: number) => {
-        // 所有模式只在首次使用、挂载/可见状态变化时搜索；空结果也缓存。
-        // 交互中继续更新已淡出的控件，避免退场期间缩放补偿跳变。
-        if (refreshTargets || !cachedZoomTargetsRef.current.has(elements)) {
-          canvasRoot.querySelectorAll<HTMLElement>(selector).forEach((element) => elements.add(element));
-          cachedZoomTargetsRef.current.add(elements);
-        }
-        const text = String(value);
-        elements.forEach((element) => {
-          if (!canvasRoot.contains(element)) {
-            element.style.removeProperty(property);
-            elements.delete(element);
-          } else if (element.style.getPropertyValue(property) !== text) {
-            element.style.setProperty(property, text);
-          }
-        });
-      };
-      if (localToolbarsRef.current.size > 0
-        || !(Math.abs(compensation - nodeToolbarScaleRef.current) < NODE_TOOLBAR_SCALE_EPSILON)) {
-        updateLocal(VISIBLE_NODE_TOOLBARS, localToolbarsRef.current, '--toolbar-zoom-compensation', compensation);
-      }
-      if (localGooeyButtonsRef.current.size > 0 || gooeyCompensation !== gooeyScaleRef.current) {
-        updateLocal(VISIBLE_GOOEY_BUTTONS, localGooeyButtonsRef.current, '--gooey-inv-zoom', gooeyCompensation);
-      }
-      return;
-    }
-
-    // 根引用只记录已发布的值；整段交互结束时先同步，再移除局部覆盖。
-    if (gooeyCompensation !== gooeyScaleRef.current) {
-      gooeyScaleRef.current = gooeyCompensation;
-      canvasRoot.style.setProperty('--gooey-inv-zoom', String(gooeyCompensation));
-    }
-    if (!(Math.abs(compensation - nodeToolbarScaleRef.current) < NODE_TOOLBAR_SCALE_EPSILON)) {
-      nodeToolbarScaleRef.current = compensation;
-      canvasRoot.style.setProperty('--node-toolbar-zoom-compensation', String(compensation));
-    }
-    clearLocalZoomCompensation();
-  }, [clearLocalZoomCompensation]);
-
-  const refreshLocalZoomTargets = useCallback(() => {
-    if (activeInteractionsRef.current.size === 0) return;
-    if (zoomTargetsRefreshFrameRef.current) return;
-    // 同帧的节点挂载、选中变化与指针穿越共用一次查询，不在每个子元素事件中扫描。
-    zoomTargetsRefreshFrameRef.current = requestAnimationFrame(() => {
-      zoomTargetsRefreshFrameRef.current = 0;
-      if (activeInteractionsRef.current.size > 0) updateNodeZoomCompensation(latestCanvasZoomRef.current, true);
-    });
-  }, [updateNodeZoomCompensation]);
-
-  const handleZoomTargetPointer = useCallback((event: PointerEvent) => {
-    const target = event.target instanceof Element ? event.target.closest(ZOOM_POINTER_CONTEXT) : null;
-    const previous = event.relatedTarget instanceof Element ? event.relatedTarget.closest(ZOOM_POINTER_CONTEXT) : null;
-    if (target === previous) return;
-    refreshLocalZoomTargets();
-  }, [refreshLocalZoomTargets]);
-
-  const stopObservingZoomTargets = useCallback(() => {
-    if (zoomTargetsRefreshFrameRef.current) cancelAnimationFrame(zoomTargetsRefreshFrameRef.current);
-    zoomTargetsRefreshFrameRef.current = 0;
-    zoomTargetsObserverRef.current?.disconnect();
-    zoomTargetsObserverRef.current = null;
-    canvasRootRef.current?.removeEventListener('pointerover', handleZoomTargetPointer);
-    canvasRootRef.current?.removeEventListener('pointerout', handleZoomTargetPointer);
-  }, [handleZoomTargetPointer]);
-
-  useEffect(() => {
-    updateNodeZoomCompensation(reactFlowInstance.getViewport().zoom);
-  }, [reactFlowInstance, updateNodeZoomCompensation]);
-
-  const setCanvasInteraction = useCallback((kind: CanvasInteractionKind, active: boolean) => {
-    const wasInteracting = activeInteractionsRef.current.size > 0;
-    if (active) activeInteractionsRef.current.add(kind);
-    else activeInteractionsRef.current.delete(kind);
-    const interacting = activeInteractionsRef.current.size > 0;
-    if (wasInteracting === interacting) return;
-    nodeLodRuntime.interaction(interacting);
-    if (interacting) {
-      const canvasRoot = canvasRootRef.current;
-      if (canvasRoot) {
-        // 只在交互期间监听挂载/选中与 hover；不读取布局，也不监听自身的 style 写入。
-        const observer = new MutationObserver((records) => {
-          if (records.some((record) => {
-            if (record.type === 'attributes') {
-              return record.target instanceof Element && record.target.matches('.react-flow__node, .node, .node-toolbar-shell');
-            }
-            // 图片加载、文本/图标更新不影响可见工具栏目标；只处理相关结构的新增与移除。
-            const affectsTargets = (node: Node) => node instanceof Element
-              && (node.matches(ZOOM_TARGET_STRUCTURE) || node.querySelector(ZOOM_TARGET_STRUCTURE) !== null);
-            return Array.from(record.addedNodes).some(affectsTargets) || Array.from(record.removedNodes).some(affectsTargets);
-          })) {
-            refreshLocalZoomTargets();
-          }
-        });
-        zoomTargetsObserverRef.current = observer;
-        observer.observe(canvasRoot, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
-        canvasRoot.addEventListener('pointerover', handleZoomTargetPointer, { passive: true });
-        canvasRoot.addEventListener('pointerout', handleZoomTargetPointer, { passive: true });
-      }
-    } else {
-      stopObservingZoomTargets();
-      updateNodeZoomCompensation(reactFlowInstance.getViewport().zoom);
-    }
-    document.documentElement.classList.toggle(CANVAS_INTERACTING_CLASS, interacting);
-  }, [handleZoomTargetPointer, nodeLodRuntime, reactFlowInstance, refreshLocalZoomTargets, stopObservingZoomTargets, updateNodeZoomCompensation]);
-
-  const beginCanvasInteraction = useCallback((kind: CanvasInteractionKind) => {
-    const pendingFrame = interactionReleaseFramesRef.current[kind];
-    if (pendingFrame) cancelAnimationFrame(pendingFrame);
-    interactionReleaseFramesRef.current[kind] = 0;
-    setCanvasInteraction(kind, true);
-  }, [setCanvasInteraction]);
-
-  const endCanvasInteraction = useCallback((kind: CanvasInteractionKind) => {
-    const state = useAppStore.getState();
-    if (!state.activeNodeId || document.querySelector('.ai-dialog-float.is-expanded')) {
-      setCanvasInteraction(kind, false);
-      return;
-    }
-
-    const pendingFrame = interactionReleaseFramesRef.current[kind];
-    if (pendingFrame) cancelAnimationFrame(pendingFrame);
-    interactionReleaseFramesRef.current[kind] = requestAnimationFrame(() => {
-      const latestState = useAppStore.getState();
-      const activeNodeId = latestState.activeNodeId;
-      if (activeNodeId) {
-        const nodeElement = document.querySelector<HTMLElement>(
-          `.react-flow__node[data-id="${activeNodeId}"]`,
-        );
-        const nodeRect = nodeElement?.getBoundingClientRect();
-        if (nodeRect) {
-          latestState.openNodeDialog(activeNodeId, {
-            x: nodeRect.left + nodeRect.width / 2,
-            y: nodeRect.bottom,
-          });
-        }
-      }
-
-      interactionReleaseFramesRef.current[kind] = requestAnimationFrame(() => {
-        interactionReleaseFramesRef.current[kind] = 0;
-        setCanvasInteraction(kind, false);
-      });
-    });
-  }, [setCanvasInteraction]);
-
-  useEffect(() => () => {
-    Object.values(interactionReleaseFramesRef.current).forEach((frameId) => {
-      if (frameId) cancelAnimationFrame(frameId);
-    });
-    activeInteractionsRef.current.clear();
-    stopObservingZoomTargets();
-    clearLocalZoomCompensation();
-    document.documentElement.classList.remove(CANVAS_INTERACTING_CLASS);
-  }, [clearLocalZoomCompensation, stopObservingZoomTargets]);
-
-  const handleCanvasViewportMoveStart = useCallback<OnMove>((event) => {
-    if (event) beginUserMove();
-    beginCanvasInteraction('viewport');
-  }, [beginCanvasInteraction, beginUserMove]);
-
-  const handleCanvasViewportMoveEnd = useCallback<OnMove>(() => {
-    if (activeInteractionsRef.current.has('wheel')) {
-      setCanvasInteraction('viewport', false);
-      return;
-    }
-    endUserMove();
-    rememberViewport();
-    endCanvasInteraction('viewport');
-  }, [endCanvasInteraction, endUserMove, rememberViewport, setCanvasInteraction]);
-
-  const handleCanvasViewportMove = useCallback<OnMove>((_, viewport) => {
-    const { width, height } = flowStore.getState();
-    const config = useAppStore.getState().config;
-    const zoom = getCanvasLockedZoom(config) ?? normalizeCanvasZoom(viewport.zoom, config);
-    if (zoom !== viewport.zoom) {
-      // 配置可能在旧镜头动画或手势进行中变化；以画布中心纠正迟到的越界视口。
-      const ratio = zoom / viewport.zoom;
-      void reactFlowInstance.setViewport({
-        x: width / 2 + (viewport.x - width / 2) * ratio,
-        y: height / 2 + (viewport.y - height / 2) * ratio,
-        zoom,
-      });
-      return;
-    }
-    recordViewport(viewport, { width, height });
-    nodeLodRuntime.viewport(viewport.zoom, (width / 2 - viewport.x) / viewport.zoom, (height / 2 - viewport.y) / viewport.zoom);
-    updateNodeZoomCompensation(viewport.zoom);
-    const activePan = activeCanvasPanRef.current;
-    if (!activePan) return;
-    activePan.detail.onProgress?.({
-      deltaX: viewport.x - activePan.startX,
-      deltaY: viewport.y - activePan.startY,
-    });
-  }, [flowStore, nodeLodRuntime, reactFlowInstance, recordViewport, updateNodeZoomCompensation]);
-
-  const handleWheelZoomStart = useCallback(() => {
-    beginUserMove();
-    beginCanvasInteraction('wheel');
-  }, [beginCanvasInteraction, beginUserMove]);
-  const handleWheelZoomEnd = useCallback((interrupted: boolean) => {
-    endUserMove();
-    rememberViewport();
-    if (interrupted) setCanvasInteraction('wheel', false);
-    else endCanvasInteraction('wheel');
-  }, [endCanvasInteraction, endUserMove, rememberViewport, setCanvasInteraction]);
-  useCanvasWheelZoom({
-    rootRef: canvasRootRef,
-    cancelRef: wheelZoomCancelRef,
-    enabled: interactionMode === 'default' && !viewportPreferences.locked,
-    nativeMouseWheel: isMacDesktop,
-    projectId: currentProjectId,
-    getViewport: reactFlowInstance.getViewport,
-    setViewport: reactFlowInstance.setViewport,
-    onStart: handleWheelZoomStart,
-    onEnd: handleWheelZoomEnd,
-    minZoom: viewportPreferences.minZoom,
-    maxZoom: viewportPreferences.maxZoom,
+  const {
+    activeCanvasPanRef, beginCanvasInteraction, endCanvasInteraction,
+    handleCanvasViewportMove, handleCanvasViewportMoveStart, handleCanvasViewportMoveEnd,
+  } = useCanvasViewportInteraction({
+    reactFlowInstance, flowStore, viewportPreferences, nodeLodRuntime, canvasRootRef,
+    wheelZoomCancelRef, interactionMode, isMacDesktop, currentProjectId,
   });
 
   const {
@@ -922,9 +412,20 @@ function CanvasInner({ onReady }: CanvasProps) {
     [reactFlowInstance],
   );
 
+  const cancelClickConnection = useCallback(() => {
+    if (flowStore.getState().connectionClickStartHandle) {
+      flowStore.setState({ connectionClickStartHandle: null });
+    }
+  }, [flowStore]);
+
+  useEffect(() => {
+    cancelClickConnection();
+  }, [cancelClickConnection, currentProjectId]);
+
   const handleCanvasPaneClick = useCallback(() => {
+    cancelClickConnection();
     closeNodeDialog();
-  }, [closeNodeDialog]);
+  }, [cancelClickConnection, closeNodeDialog]);
 
   const toggleGrid = useCallback(() => setShowGrid((v) => !v), []);
   const toggleLine = useCallback(() => {
@@ -956,53 +457,14 @@ function CanvasInner({ onReady }: CanvasProps) {
 
   // ── Node context menu ──
   const {
-    menu: nodeCtxMenu,
-    menuRef: nodeCtxMenuRef,
+    menuProps: nodeCtxMenuProps,
     openMenu: openNodeCtxMenu,
-    handleCopy,
-    handleCut,
-    handleCopyText,
-    handleCutText,
-    handleDuplicate,
-    handleRename,
-    showRename,
-    handleToggleLock,
-    isNodeLocked,
-    handleConvertImage,
-    showImageConversion,
-    imageConversionLabel,
-    handleUngroup,
-    handleOpenGroupFolder,
-    handleDelete,
-    handleShowInFolder,
-    showInFolder,
-    handleCopyFilePath,
-    handleSaveAs,
-    showSaveAs,
     cancelSaveAsDownload,
-    handleOpenInPS,
-    showOpenInPS,
-    handleEditVideo,
-    showEditVideo,
-    editVideoLabel,
-    handleOpenInJianying,
-    handleOpenInPremiere,
-    showOpenInVideoEditor,
-    handleCopyMedia,
-    showCopyMedia,
-    copyMediaLabel,
     characterCaptureNodeId,
-    handleAddToCharacter,
     closeCharacterCapture,
-    showAddToCharacter,
-    pluginTools,
-    handlePluginTool,
     pendingPluginTool,
     closePluginToolDialog,
   } = useNodeContextMenu();
-  const isGroupNode = nodeCtxMenu.nodeId
-    ? nodes.find((n) => n.id === nodeCtxMenu.nodeId && n.type === 'group') != null
-    : false;
 
   // ── Canvas context menu ──
   const {
@@ -1121,7 +583,7 @@ function CanvasInner({ onReady }: CanvasProps) {
       activeCanvasPanRef.current = null;
       window.removeEventListener(CANVAS_PAN_BY_EVENT, handler);
     };
-  }, [reactFlowInstance]);
+  }, [activeCanvasPanRef, reactFlowInstance]);
 
   // ── Focus node events (history / Agent-created node batch) ──
   useEffect(() => {
@@ -1240,7 +702,8 @@ function CanvasInner({ onReady }: CanvasProps) {
       const isNeverDialogNode =
         liveNode.type === 'group' ||
         liveNode.type === 'canvas-note' ||
-        liveNode.data?.type === 'ai-markdown';
+        liveNode.data?.type === 'ai-markdown' ||
+        isWsagentSharedImagesNode(liveNode.data);
       if (isNeverDialogNode) {
         // 用户已经切换了选中节点，关闭可能仍停留在上一个节点上的对话框，避免浮层卡在错处。
         closeNodeDialog();
@@ -1312,11 +775,15 @@ function CanvasInner({ onReady }: CanvasProps) {
   );
 
   const duplicateDrag = useRef<ReturnType<typeof createNodeDuplicateDrag> | null>(null);
+  const [nodesDragging, setNodesDragging] = useState(false);
+  const markDragStart = useCallback(() => setNodesDragging(true), []);
+  const markDragEnd = useCallback(() => setNodesDragging(false), []);
 
   // Alt 拖出副本，兼容已有 Ctrl/⌘ 手势；原节点及其引用留在原位。
   const handleNodeDragStart = useCallback(
     (evt: React.MouseEvent, node: RFNode<BaseNodeData>) => {
       const liveNode = hydrateCanvasNodeData(node, useAppStore.getState().nodes);
+      markDragStart();
       beginCanvasInteraction('node');
       if (liveNode.type === 'canvas-note') commitToHistory();
       onNodeDragStart(evt, liveNode);
@@ -1324,7 +791,7 @@ function CanvasInner({ onReady }: CanvasProps) {
         ? createNodeDuplicateDrag(useAppStore.getState, liveNode.id)
         : null;
     },
-    [beginCanvasInteraction, commitToHistory, onNodeDragStart],
+    [beginCanvasInteraction, commitToHistory, markDragStart, onNodeDragStart],
   );
 
   // 仅在线型切换时重建，避免每帧新对象触发 React Flow 内部更新
@@ -1554,17 +1021,24 @@ function CanvasInner({ onReady }: CanvasProps) {
   useEffect(() => {
     const reset = () => {
       dragPreview.cancel();
+      markDragEnd();
       clearSbDropTarget(); clearShotlistDropTarget(); clearFolderDropTarget(); clearGhostNodeHidden();
       setDropGhost(null);
     };
     window.addEventListener('blur', reset);
-    return () => { window.removeEventListener('blur', reset); reset(); };
-  }, [currentProjectId, dragPreview, clearSbDropTarget, clearShotlistDropTarget, clearFolderDropTarget, clearGhostNodeHidden]);
+    window.addEventListener('pointercancel', markDragEnd);
+    return () => {
+      window.removeEventListener('blur', reset);
+      window.removeEventListener('pointercancel', markDragEnd);
+      reset();
+    };
+  }, [currentProjectId, dragPreview, markDragEnd, clearSbDropTarget, clearShotlistDropTarget, clearFolderDropTarget, clearGhostNodeHidden]);
 
   // ── Auto group/ungroup on drag stop ──
   const handleNodeDragStop = useCallback(
     (event: React.MouseEvent, node: RFNode, draggedNodes: RFNode[]) => {
       dragPreview.cancel();
+      markDragEnd();
       endCanvasInteraction('node');
       const stack = document.elementsFromPoint(event.clientX, event.clientY);
       const cell = findStoryboardDropHit(node, stack)?.emptyCell ?? null;
@@ -1624,7 +1098,7 @@ function CanvasInner({ onReady }: CanvasProps) {
       )));
       onNodeDragStop();
     },
-    [dragPreview, onNodeDragStop, settleNodeGroupingOnDragStop, findStoryboardDropHit, clearSbDropTarget, clearGhostNodeHidden, endCanvasInteraction, findShotlistDropHit, clearShotlistDropTarget, clearFolderDropTarget],
+    [dragPreview, markDragEnd, onNodeDragStop, settleNodeGroupingOnDragStop, findStoryboardDropHit, clearSbDropTarget, clearGhostNodeHidden, endCanvasInteraction, findShotlistDropHit, clearShotlistDropTarget, clearFolderDropTarget],
   );
 
   return (
@@ -1650,6 +1124,8 @@ function CanvasInner({ onReady }: CanvasProps) {
         onDoubleClick={onDoubleClick}
         onSelectionChange={onSelectionChange}
         onSelectionEnd={onSelectionEnd}
+        onSelectionDragStart={markDragStart}
+        onSelectionDragStop={markDragEnd}
         onNodeDragStart={handleNodeDragStart}
         onNodeDrag={handleNodeDrag}
         onNodeDragStop={handleNodeDragStop}
@@ -1703,7 +1179,7 @@ function CanvasInner({ onReady }: CanvasProps) {
 
         {/* 操作记录 — 撤销 / 还原 + 可回溯的操作列表 */}
         <Panel position="top-right" className="canvas-history-slot">
-          <HistoryTimelinePanel />
+          <HistoryTimelinePanel nodesDragging={nodesDragging} />
         </Panel>
 
         {canvasNoteToolbarVisible && (
@@ -1821,38 +1297,7 @@ function CanvasInner({ onReady }: CanvasProps) {
       />, document.body)}
 
       {/* Node context menu */}
-      {createPortal(<NodeContextMenu
-        visible={nodeCtxMenu.visible}
-        position={nodeCtxMenu.position}
-        menuRef={nodeCtxMenuRef}
-        onCopy={handleCopy}
-        onCut={handleCut}
-        hasTextSelection={nodeCtxMenu.textSelection != null}
-        onCopyText={handleCopyText}
-        onCutText={handleCutText}
-        onDuplicate={handleDuplicate}
-        onRename={showRename ? handleRename : undefined}
-        onToggleLock={handleToggleLock}
-        isLocked={isNodeLocked}
-        onConvertImage={showImageConversion ? handleConvertImage : undefined}
-        imageConversionLabel={imageConversionLabel}
-        onAddToCharacter={showAddToCharacter ? handleAddToCharacter : undefined}
-        onUngroup={isGroupNode ? handleUngroup : undefined}
-        onOpenGroupFolder={isGroupNode ? handleOpenGroupFolder : undefined}
-        onDelete={handleDelete}
-        onShowInFolder={showInFolder ? handleShowInFolder : undefined}
-        onCopyFilePath={showInFolder ? handleCopyFilePath : undefined}
-        onSaveAs={showSaveAs ? handleSaveAs : undefined}
-        onOpenInPS={showOpenInPS ? handleOpenInPS : undefined}
-        onEditVideo={showEditVideo ? handleEditVideo : undefined}
-        editVideoLabel={editVideoLabel}
-        onOpenInJianying={showOpenInVideoEditor ? handleOpenInJianying : undefined}
-        onOpenInPremiere={showOpenInVideoEditor ? handleOpenInPremiere : undefined}
-        onCopyMedia={showCopyMedia ? handleCopyMedia : undefined}
-        copyMediaLabel={copyMediaLabel}
-        pluginTools={pluginTools}
-        onPluginTool={handlePluginTool}
-      />, document.body)}
+      {createPortal(<NodeContextMenu {...nodeCtxMenuProps} />, document.body)}
 
       <NodeOutputDownloadDialog onCancel={cancelSaveAsDownload} />
 
@@ -1900,7 +1345,9 @@ function CanvasInner({ onReady }: CanvasProps) {
 export default function Canvas({ onReady }: CanvasProps) {
   return (
     <ReactFlowProvider>
-      <CanvasInner onReady={onReady} />
+      <CanvasHandleFilter>
+        <CanvasInner onReady={onReady} />
+      </CanvasHandleFilter>
     </ReactFlowProvider>
   );
 }

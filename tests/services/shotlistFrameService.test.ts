@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ generate: vi.fn(), persist: vi.fn() }));
 vi.mock('../../src/services/ai/generateImage', () => ({ generateImage: mocks.generate }));
-vi.mock('../../src/components/nodes/shared/defaultModels', () => ({
+vi.mock('../../src/services/ai/modelCatalog', () => ({
   findMediaModelOption: (value: string) => value === 'image/model' ? { value, provider: 'image', mediaKind: 'image' } : undefined,
 }));
 vi.mock('../../src/services/fileService', () => ({

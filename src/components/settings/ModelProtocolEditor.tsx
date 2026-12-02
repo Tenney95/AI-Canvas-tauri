@@ -3,9 +3,8 @@
  */
 import Select from '../shared/Select';
 import { Icon } from '@iconify/react';
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type {
-  GeneralModelCategory,
   ImageReferenceRequestMode,
   ProviderModelSelection,
 } from '../../types';
@@ -15,12 +14,8 @@ import type {
   NormalizedModelExecutionProtocol,
   ModelProtocolAuthType,
   ModelProtocolBodyEncoding,
-  ModelProtocolPollTemplate,
   ModelProtocolPollRetryConfig,
-  ModelProtocolPollResponseConfig,
-  ModelProtocolRequestTemplate,
   ModelProtocolResponseType,
-  ModelProtocolResultConfig,
   ProtocolJsonValue,
   VideoModelCapability,
 } from '../../types/aiTypes';
@@ -29,49 +24,29 @@ import {
   getDefaultModelProtocolPollRetryConfig,
   getModelProtocolPreset,
   parseModelExecutionProtocol,
-  previewModelProtocolRequest,
-  previewModelProtocolResponse,
-  validateModelExecutionProtocol,
-  type ModelProtocolRequestPreview,
-  type ModelProtocolResponsePreviewEntry,
   type ModelProtocolVariables,
 } from '../../services/ai/modelProtocol';
-import {
-  getCategoryProtocolVariables,
-  getProtocolVariableDescription,
-} from '../../services/ai/modelProtocolVariables';
+import { getProtocolVariableDescription } from '../../services/ai/modelProtocolVariables';
 import PopupCloseButton from '../shared/PopupCloseButton';
 import {
-  assertRealProtocolTestVariables, buildVideoTestVariables, defaultVideoTestScenario,
-  describeProtocolTestRunBlocker, resolveProtocolTestRunDraft,
-  nativeProtocolTestMessages, pluginProtocolChoice, parsePluginProtocolChoice,
+  defaultVideoTestScenario,
+  pluginProtocolChoice, parsePluginProtocolChoice,
   type ProtocolChoice, type VideoTestReferences, type VideoTestScenario,
 } from './modelProtocolTestRun';
 import { useT } from '../../i18n';
 import { copyText } from '../../services/clipboardService';
-import { buildGoogleImageParts, resolveImageTemplateDimensions } from '../../services/ai/imageModelTemplates';
-import { resolveConfiguredImageOutput } from '../../services/ai/imageOutputParameters';
-import {
-  buildChatApiRequest,
-  isNativeTextProtocolPreset,
-  parseChatApiResponse,
-  resolveNativeTextChatProtocol,
-} from '../../services/ai/chatApiProtocol';
-import { corsSafeFetch } from '../../services/ai/httpTransport';
-import { parseResponseError } from '../../services/ai/httpUtils';
+import { isNativeTextProtocolPreset } from '../../services/ai/chatApiProtocol';
 import { createSeedanceQuickAdaptTemplate } from '../../services/ai/seedanceModelCapabilities';
 import { createH3QuickAdaptTemplate } from '../../services/ai/h3ModelCapabilities';
-import { assertModelProtocolResult, assertModelProtocolResultMapping, resolveConfiguredImageBackground } from '../../services/ai/modelCapabilityValidation';
-import {
-  discardProtocolTestSession, getProtocolTestSession, pauseProtocolTestSession,
-  resumeProtocolTestSession, startProtocolTestSession, subscribeProtocolTestSession,
-  ProtocolTestSessionError,
-} from '../../services/ai/modelProtocolTestSession';
 import { confirmAction } from '../../services/confirmDialog';
 import { useAppStore } from '../../store/useAppStore';
 import type { InstalledPlugin, PluginModelProtocolReference } from '../../types/plugin';
 import { listPluginProtocolPresets, type PluginProtocolPresetEntry } from '../../services/plugins/pluginProtocolPresetService';
-import { resolvePluginModelProtocol } from '../../services/ai/pluginModelProtocol';
+import {
+  CATEGORY_VARIABLES, MULTIPART_FILE_FIELDS, PRESET_LABELS, createProtocolFormActions, getAvailableChoices, isJsonObject,
+  parseDraft, protocolDraftErrors, serializeJson,
+} from './modelProtocol/protocolFormMappings';
+import { createPreviewVariables, useProtocolTrial } from './modelProtocol/useProtocolTrial';
 
 const EMPTY_PLUGINS: InstalledPlugin[] = [];
 
@@ -80,9 +55,11 @@ type JsonFieldKind = 'object' | 'value';
 
 interface ModelProtocolEditorProps {
   workflowMode?: boolean;
+  readOnlyProtocol?: boolean;
   initialPreviewVariables?: ModelProtocolVariables;
   model: ProviderModelSelection;
   inheritanceLabel?: string;
+  catalogId?: string;
   /** 试跑用的真实凭据与网关地址；缺任意一个就只能做本地预览。 */
   apiKey: string;
   baseUrl: string;
@@ -105,47 +82,6 @@ interface JsonDraftFieldProps {
   onChange: (value: ProtocolJsonValue | undefined) => void;
   onValidityChange: (fieldId: string, error?: string) => void;
 }
-
-interface ProtocolPreviewState {
-  preview?: ModelProtocolRequestPreview;
-  error?: string;
-}
-
-interface ProtocolTestRunState {
-  status: 'idle' | 'running' | 'success' | 'error';
-  message?: string;
-  /** 成功时的结果摘要，不保留完整响应或内联媒体正文。 */
-  detail?: string;
-}
-
-interface ProtocolResponsePreviewState {
-  entries?: ModelProtocolResponsePreviewEntry[];
-  error?: string;
-}
-
-const PRESET_LABELS: Record<ProtocolChoice, string> = {
-  legacy: '自动兼容（旧方式）',
-  'openai-chat': 'OpenAI Chat',
-  'openai-responses': 'OpenAI Responses',
-  'anthropic-chat': 'Anthropic Messages',
-  'gemini-chat': 'Google Gemini generateContent',
-  'openai-image': 'OpenAI 同步图片（旧预设）',
-  'openai-gpt-image': 'OpenAI GPT-Image 官方 Images',
-  'gpt-image-gateway-json': 'GPT-Image 中转站 JSON（images 参考图）',
-  'google-image-native': 'Google Gemini 原生图片（文生图）',
-  'xai-image-native': 'xAI Images 原生图片（文生图）',
-  'agnes-video': 'Agnes 异步视频',
-  custom: '高级自定义 JSON',
-  plugin: '插件协议预设',
-};
-
-// 可用变量列表由 modelProtocolVariables 总表派生，避免与运行时实际提供的变量脱节
-const CATEGORY_VARIABLES: Record<GeneralModelCategory, string[]> = {
-  text: getCategoryProtocolVariables('text'),
-  image: getCategoryProtocolVariables('image'),
-  video: getCategoryProtocolVariables('video'),
-  audio: getCategoryProtocolVariables('audio'),
-};
 
 const SUBMIT_TASK_ID_DESCRIPTION = '仅用于轮询请求：提交响应中解析出的任务 ID';
 
@@ -184,128 +120,6 @@ function ProtocolVariablePanel({ variables, textareaId, onInsert, t, submitTaskI
       ><code className="font-mono">{`{{${variable}}}`}</code></button>)}
     </div>
   </aside>;
-}
-
-function createPreviewVariables(model: ProviderModelSelection): ModelProtocolVariables {
-  const common = {
-    model: model.id,
-    prompt: 'A cinematic product shot',
-  };
-  if (model.category === 'text') {
-    return {
-      ...common,
-      messages: [{ role: 'user', content: '介绍这个模型' }],
-      stream: false,
-    };
-  }
-  if (model.category === 'image') {
-    const imageSize = model.imageCapability?.defaultResolution ?? model.imageCapability?.resolutions?.[0] ?? '1K';
-    const aspectRatio = model.imageCapability?.defaultRatio ?? model.imageCapability?.ratios?.[0] ?? '1:1';
-    const imageUrls: string[] = [];
-    // 未完成的编辑草稿不能让整个设置窗口加载失败；真实发送仍严格校验尺寸。
-    let dimensions = { width: 1024, height: 1024 };
-    let imageBackground: string | undefined;
-    let imageOutput: ReturnType<typeof resolveConfiguredImageOutput> = {};
-    try { dimensions = resolveImageTemplateDimensions(model.imageCapability, imageSize, aspectRatio); } catch { /* 保留预览占位 */ }
-    try { imageBackground = resolveConfiguredImageBackground(model.imageCapability); } catch { /* 无效能力留待保存时报告 */ }
-    try { imageOutput = resolveConfiguredImageOutput(model.imageCapability, {}); } catch { /* 编辑草稿留待保存时校验 */ }
-    return {
-      ...common,
-      imageSize,
-      imageQuality: model.imageCapability?.qualities?.length ? model.imageCapability.defaultQuality : undefined,
-      imageBackground,
-      ...imageOutput,
-      aspectRatio,
-      size: `${dimensions.width}x${dimensions.height}`,
-      ...dimensions,
-      n: 1,
-      batchCount: 1,
-      imageUrls: imageUrls.length ? imageUrls : undefined,
-      googleImageParts: buildGoogleImageParts(common.prompt, imageUrls),
-    };
-  }
-  if (model.category === 'video') {
-    return {
-      ...common,
-      duration: model.videoCapability?.defaultDuration ?? model.videoCapability?.durations?.[0] ?? model.videoCapability?.minDuration,
-      aspectRatio: model.videoCapability?.defaultRatio ?? model.videoCapability?.ratios?.[0],
-      seedanceResolution: model.videoCapability?.defaultResolution ?? model.videoCapability?.resolutions?.[0],
-      fps: model.videoCapability?.defaultFrameRate ?? model.videoCapability?.frameRates?.[0],
-      n: 1,
-      batchCount: 1,
-    };
-  }
-  return {
-    ...common,
-    audioVoice: 'alloy',
-    audioFormat: 'wav',
-    audioSpeed: 1,
-    duration: 10,
-    musicTitle: 'Sample Track',
-    musicLyrics: '',
-    musicBpm: 120,
-    n: 1,
-    batchCount: 1,
-  };
-}
-
-function createResponseSample(): ProtocolJsonValue {
-  return {
-    task_id: 'task_example',
-    video_id: 'video_example',
-    id: 'task_example',
-    status: 'completed',
-    progress: 100,
-    url: 'https://cdn.example/result.mp4',
-    video_url: 'https://cdn.example/result.mp4',
-    data: [{
-      url: 'https://cdn.example/result.png',
-      b64_json: 'aGVsbG8=',
-      caption: '生成完成',
-    }],
-    result: {
-      url: 'https://cdn.example/result.png',
-      text: '生成完成',
-    },
-    choices: [{ message: { content: '生成完成' } }],
-    error: null,
-  };
-}
-
-function getAvailableChoices(category: GeneralModelCategory, current: ProtocolChoice): ProtocolChoice[] {
-  if (category === 'text') return ['legacy', 'openai-chat', 'openai-responses', 'anthropic-chat', 'gemini-chat', 'custom'];
-  if (category === 'image') return ['legacy', 'gpt-image-gateway-json', 'openai-gpt-image',
-    'google-image-native', 'xai-image-native', ...(current === 'openai-image' ? ['openai-image' as const] : []), 'custom'];
-  if (category === 'video') return ['legacy', 'agnes-video', 'custom'];
-  return ['legacy', 'custom'];
-}
-
-function parseDraft(value: string): { protocol?: NormalizedModelExecutionProtocol; error?: string } {
-  try {
-    const parsed: unknown = JSON.parse(value);
-    const errors = validateModelExecutionProtocol(parsed);
-    if (errors.length > 0) return { error: errors[0] };
-    return { protocol: parseModelExecutionProtocol(parsed) };
-  } catch (error) {
-    return { error: error instanceof Error ? error.message : '协议 JSON 无效' };
-  }
-}
-
-function protocolDraftErrors(protocol: NormalizedModelExecutionProtocol, category: GeneralModelCategory): string[] {
-  const errors = validateModelExecutionProtocol(protocol);
-  if (!errors.length) {
-    try { assertModelProtocolResultMapping(category, protocol); }
-    catch (error) { errors.push(error instanceof Error ? error.message : '结果映射无效'); }
-  }
-  return errors;
-}
-
-function serializeJson(value: unknown): string {
-  return JSON.stringify(value ?? {}, null, 2);
-}
-
-function isJsonObject(value: ProtocolJsonValue | undefined): value is Record<string, ProtocolJsonValue> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
 function JsonDraftField({
@@ -405,29 +219,13 @@ function JsonDraftField({
   </div> : editor;
 }
 
-function createDefaultPoll(category: GeneralModelCategory): ModelProtocolPollTemplate {
-  return {
-    method: 'GET',
-    // 视频接口没有统一查询端点；保持无效直到用户按文档填写，避免重新制造
-    // /tasks/{id} 这类看似可执行、实则 404 的猜测协议。
-    path: category === 'video' ? '' : '/tasks/{{submit.task_id}}',
-    response: {
-      statusPath: 'status',
-      successValues: ['completed'],
-      failureValues: ['failed', 'error'],
-      result: category === 'text' ? { textPath: 'result.text' } : { urlPath: 'url' },
-      errorPath: 'error.message',
-      progressPath: 'progress',
-    },
-    intervalMs: 3000,
-  };
-}
-
 export default function ModelProtocolEditor({
   workflowMode = false,
+  readOnlyProtocol = false,
   initialPreviewVariables,
   model,
   inheritanceLabel,
+  catalogId,
   apiKey,
   baseUrl,
   onChange,
@@ -468,27 +266,8 @@ export default function ModelProtocolEditor({
   const [error, setError] = useState<string | null>(() => initialPreset === 'custom'
     ? protocolDraftErrors(initialProtocol, model.category)[0] ?? null : null);
   const [formRevision, setFormRevision] = useState(0);
-  const [previewVariablesJson, setPreviewVariablesJson] = useState(
-    () => serializeJson(initialPreviewVariables ?? createPreviewVariables(model)),
-  );
-  const [testVariablesJson, setTestVariablesJson] = useState(
-    () => serializeJson(initialPreviewVariables ?? createPreviewVariables(model)),
-  );
-  const [testScenario, setTestScenario] = useState<VideoTestScenario>(() => defaultVideoTestScenario(model));
-  const [testReferences, setTestReferences] = useState<VideoTestReferences>({ firstImage: '', lastImage: '', images: '', videos: '', audios: '' });
   const trialVariablesId = useId();
-  const sessionIdentity = useMemo(() => ({
-    scopeId: testSessionScope ?? (model.provider || 'protocol-editor'), modelId: model.id, baseUrl,
-  }), [testSessionScope, model.provider, model.id, baseUrl]);
-  const sessionObserver = useMemo(() => ({
-    subscribe: (listener: () => void) => subscribeProtocolTestSession(sessionIdentity, listener),
-    getSnapshot: () => getProtocolTestSession(sessionIdentity),
-  }), [sessionIdentity]);
-  const session = useSyncExternalStore(sessionObserver.subscribe, sessionObserver.getSnapshot, () => undefined);
   useEffect(() => { onDraftInvalidChange?.(unsyncedDraft); }, [unsyncedDraft, onDraftInvalidChange]);
-  const [responseSampleJson, setResponseSampleJson] = useState(
-    () => serializeJson(createResponseSample()),
-  );
   const previewVariablesId = useId();
   const previewVariablesErrorId = `${previewVariablesId}-error`;
   const responseSampleId = useId();
@@ -500,15 +279,16 @@ export default function ModelProtocolEditor({
   const protocolSelectionRef = useRef<{ start: number; end: number } | null>(null);
   const pendingProtocolCaretRef = useRef<number | null>(null);
   const invalidFormFieldsRef = useRef(new Set<string>());
-  const testRunContext = useMemo(() => ({ identity: sessionIdentity, authenticated: !!apiKey.trim() }), [sessionIdentity, apiKey]);
-  const [testRunState, setTestRunState] = useState<{ context: object; value: ProtocolTestRunState }>(
-    () => ({ context: testRunContext, value: { status: 'idle' } }),
-  );
-  const testRun: ProtocolTestRunState = testRunState.context === testRunContext ? testRunState.value : { status: 'idle' };
-  const setTestRun = (value: ProtocolTestRunState) => setTestRunState({ context: testRunContext, value });
-  const testAbortRef = useRef<AbortController | null>(null);
-  useEffect(() => () => { testAbortRef.current?.abort(); pauseProtocolTestSession(sessionIdentity); }, [sessionIdentity, apiKey]);
-  useEffect(() => () => testAbortRef.current?.abort(), []);
+  const {
+    previewVariablesJson, setPreviewVariablesJson, testVariablesJson, setTestVariablesJson,
+    setTestScenario, klingVideoContract, klingFrameMode, activeTestScenario, supportsTestKeyframes, testReferences, setTestReferences, session, responseSampleJson,
+    setResponseSampleJson, testRun, previewState, supportsStructuredResponse, responsePreviewState,
+    runProtocolTest, resumeProtocolTest, cancelProtocolTest, trialRunning, sessionMessage,
+    testRunDisabledReason, discardTrial, resetTrialForTemplate,
+  } = useProtocolTrial({
+    model, catalogId, initialPreviewVariables, workflowMode, testSessionScope, apiKey, baseUrl, preset,
+    protocol, protocolJson, error, invalidFormFieldsRef, pluginReference, pluginUnavailable, t,
+  });
   useEffect(() => {
     onValidityChange(!error && invalidFormFieldsRef.current.size === 0);
   }, [error, onValidityChange]);
@@ -612,7 +392,7 @@ export default function ModelProtocolEditor({
   ).catch(() => false);
 
   const allowFormTransform = () => {
-    if (!invalidFormFieldsRef.current.size) return true;
+    if (!invalidFormFieldsRef.current.size && !(view === 'json' && unsyncedDraft)) return true;
     setNavigationError(t('请先修正当前草稿再切换视图，未完成的内容已保留。'));
     editorRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus({ preventScroll: true });
     return false;
@@ -675,10 +455,7 @@ export default function ModelProtocolEditor({
     const template = templateId === 'h3'
       ? createH3QuickAdaptTemplate('h3-standard', 'apimart')
       : createSeedanceQuickAdaptTemplate(templateId === 'sd2.0' ? '2.0-standard' : '2.5', 'apimart');
-    testAbortRef.current?.abort();
-    pauseProtocolTestSession(sessionIdentity);
-    testAbortRef.current = null;
-    setTestRun({ status: 'idle' });
+    resetTrialForTemplate();
     protocolSelectionRef.current = null;
     pendingProtocolCaretRef.current = null;
     invalidFormFieldsRef.current.clear();
@@ -693,195 +470,7 @@ export default function ModelProtocolEditor({
     publishProtocol(parseModelExecutionProtocol(template.executionProfile.protocol!));
   };
 
-  const changeMode = (mode: ModelExecutionProtocol['mode']) => {
-    if (!allowFormTransform()) return;
-    updateProtocol((draft) => {
-      draft.mode = mode;
-      if (mode === 'sync') {
-        delete draft.poll;
-        draft.response = {
-          type: 'json',
-          result: model.category === 'text'
-            ? { textPath: 'choices.0.message.content' }
-            : { urlPath: 'data.*.url' },
-          errorPath: draft.response.errorPath,
-        };
-      } else {
-        draft.response = {
-          type: 'json',
-          taskIdPath: draft.response.taskIdPath ?? 'task_id',
-          errorPath: draft.response.errorPath,
-        };
-        draft.poll ??= createDefaultPoll(model.category);
-      }
-    });
-  };
-
-  const changeAuthType = (type: ModelProtocolAuthType) => {
-    updateProtocol((draft) => {
-      if (type === 'header') draft.auth = { type, name: 'X-API-Key' };
-      else if (type === 'query') draft.auth = { type, name: 'api_key' };
-      else draft.auth = { type };
-    });
-  };
-
-  const changeResponseType = (responseType: ModelProtocolResponseType) => {
-    updateProtocol((draft) => {
-      draft.response.type = responseType;
-      if (responseType === 'json') {
-        const result = draft.response.result ?? {};
-        if (!result.urlPath && !result.textPath && !result.base64Path) {
-          if (model.category === 'text') result.textPath = 'choices.0.message.content';
-          else result.urlPath = 'data.*.url';
-        }
-        draft.response.result = result;
-        return;
-      }
-      if (responseType === 'text') delete draft.response.result;
-      else draft.response.result = draft.response.result?.mimeType
-        ? { mimeType: draft.response.result.mimeType }
-        : {};
-    });
-  };
-
-  const insertSizeMapping = (mapping: string) => {
-    if (!mapping) return;
-    if (!allowFormTransform()) return;
-    updateProtocol((draft) => {
-      const body = isJsonObject(draft.submit.body) ? draft.submit.body : {};
-      if (mapping === 'size') body.size = '{{size}}';
-      if (mapping === 'dimensions') {
-        body.width = '{{width}}';
-        body.height = '{{height}}';
-      }
-      if (mapping === 'image-semantic') {
-        body.resolution = '{{imageSize}}';
-        body.aspect_ratio = '{{aspectRatio}}';
-      }
-      if (mapping === 'video-standard') {
-        body.resolution = '{{videoResolution}}';
-        body.num_frames = '{{videoFrames}}';
-        body.frame_rate = '{{videoFps}}';
-      }
-      if (mapping === 'seedance') {
-        body.resolution = '{{seedanceResolution}}';
-        body.ratio = '{{seedanceRatio}}';
-        body.duration = '{{seedanceDuration}}';
-      }
-      if (mapping === 'seedance-openai') {
-        body.resolution = '{{seedanceResolution}}';
-        body.aspect_ratio = '{{aspectRatio}}';
-        body.duration = '{{duration}}';
-        body.generate_audio = '{{generateAudio}}';
-      }
-      draft.submit.body = body;
-    });
-    setFormRevision((current) => current + 1);
-  };
-
-  const insertMultipartFile = (fieldName: string) => {
-    if (!fieldName) return;
-    if (!allowFormTransform()) return;
-    updateProtocol((draft) => {
-      const body = isJsonObject(draft.submit.body) ? draft.submit.body : {};
-      body[fieldName] = {
-        $file: '{{imageUrls.0}}',
-        filename: 'reference.png',
-      };
-      draft.submit.bodyEncoding = 'multipart';
-      draft.submit.body = body;
-    });
-    setFormRevision((current) => current + 1);
-  };
-
-  const insertJsonReferenceArray = (fieldName: string) => {
-    if (!fieldName) return;
-    if (!allowFormTransform()) return;
-    updateProtocol((draft) => {
-      const body = isJsonObject(draft.submit.body) ? draft.submit.body : {};
-      body[fieldName] = '{{imageUrls}}';
-      draft.submit.bodyEncoding = 'json';
-      draft.submit.body = body;
-    });
-    setFormRevision((current) => current + 1);
-  };
-
-  const insertVideoReferenceField = (mapping: string) => {
-    if (!allowFormTransform()) return;
-    const mappings: Record<string, string> = {
-      image_urls: 'imageUrls',
-      first_image: 'firstImage',
-      last_image: 'lastImage',
-      reference_image_urls: 'referenceImageUrls',
-      video_urls: 'videoUrls',
-      reference_video_url: 'referenceVideoUrl',
-      reference_video_urls: 'referenceVideoUrls',
-      audio_urls: 'audioUrls',
-      audio_url: 'audioUrl',
-      reference_audio_urls: 'referenceAudioUrls',
-    };
-    const variable = mappings[mapping];
-    if (!variable) return;
-    updateProtocol((draft) => {
-      const body = isJsonObject(draft.submit.body) ? draft.submit.body : {};
-      body[mapping] = `{{${variable}}}`;
-      draft.submit.bodyEncoding = 'json';
-      draft.submit.body = body;
-    });
-    setFormRevision((current) => current + 1);
-  };
-
-  const updateSubmit = (patch: Partial<ModelProtocolRequestTemplate>) => {
-    updateProtocol((draft) => {
-      draft.submit = { ...draft.submit, ...patch };
-    });
-  };
-
-  const updatePoll = (patch: Partial<ModelProtocolPollTemplate>) => {
-    updateProtocol((draft) => {
-      draft.poll = { ...(draft.poll ?? createDefaultPoll(model.category)), ...patch };
-    });
-  };
-
-  const updateResponse = (patch: Partial<NormalizedModelExecutionProtocol['response']>) => {
-    updateProtocol((draft) => {
-      draft.response = { ...draft.response, ...patch };
-    });
-  };
-
-  const updateResponseResult = (patch: Partial<ModelProtocolResultConfig>) => {
-    updateProtocol((draft) => {
-      draft.response.result = { ...(draft.response.result ?? {}), ...patch };
-    });
-  };
-
-  const updatePollResponse = (patch: Partial<ModelProtocolPollResponseConfig>) => {
-    updateProtocol((draft) => {
-      const currentPoll = draft.poll ?? createDefaultPoll(model.category);
-      currentPoll.response = { ...currentPoll.response, ...patch };
-      draft.poll = currentPoll;
-    });
-  };
-
-  const updatePollResult = (patch: Partial<ModelProtocolResultConfig>) => {
-    updateProtocol((draft) => {
-      const currentPoll = draft.poll ?? createDefaultPoll(model.category);
-      currentPoll.response.result = { ...currentPoll.response.result, ...patch };
-      draft.poll = currentPoll;
-    });
-  };
-
-  const updatePollRetry = (patch: Partial<ModelProtocolPollRetryConfig>) => {
-    updateProtocol((draft) => {
-      const currentPoll = draft.poll ?? createDefaultPoll(model.category);
-      currentPoll.retry = {
-        ...getDefaultModelProtocolPollRetryConfig(),
-        ...currentPoll.retry,
-        ...patch,
-      };
-      draft.poll = currentPoll;
-    });
-  };
+  const formActions = () => createProtocolFormActions({ model, allowFormTransform, updateProtocol, setFormRevision });
 
   const auth = protocol.auth ?? { type: 'bearer' as const };
   const availableVariables = workflowMode && initialPreviewVariables
@@ -896,206 +485,10 @@ export default function ModelProtocolEditor({
     ...getDefaultModelProtocolPollRetryConfig(),
     ...poll?.retry,
   };
-  const previewState = useMemo<ProtocolPreviewState>(() => {
-    if (preset !== 'custom') return {};
-    try {
-      if (error) throw new Error(error);
-      const parsed = JSON.parse(previewVariablesJson) as ProtocolJsonValue;
-      if (!isJsonObject(parsed)) throw new Error('示例变量必须是 JSON 对象');
-      const currentProtocol = resolveProtocolTestRunDraft(
-        preset, protocol, protocolJson,
-      );
-      return {
-        preview: previewModelProtocolRequest({
-          baseUrl: baseUrl.trim() || 'https://preview.invalid',
-          protocol: currentProtocol,
-          variables: parsed,
-        }),
-      };
-    } catch (previewError) {
-      return {
-        error: previewError instanceof Error ? previewError.message : '请求预览失败',
-      };
-    }
-  }, [preset, previewVariablesJson, protocol, protocolJson, baseUrl, error]);
-  const supportsStructuredResponse = protocol.mode === 'async'
-    || protocol.response.type === 'json';
-  const responsePreviewState = useMemo<ProtocolResponsePreviewState>(() => {
-    if (preset !== 'custom' || !supportsStructuredResponse) return {};
-    try {
-      if (error) throw new Error(error);
-      const parsed = JSON.parse(responseSampleJson) as ProtocolJsonValue;
-      if (!isJsonObject(parsed) && !Array.isArray(parsed)) {
-        throw new Error('响应示例必须是 JSON 对象或数组');
-      }
-      const currentProtocol = resolveProtocolTestRunDraft(
-        preset, protocol, protocolJson,
-      );
-      return { entries: previewModelProtocolResponse(currentProtocol, parsed) };
-    } catch (previewError) {
-      return {
-        error: previewError instanceof Error ? previewError.message : '返回值结构预览失败',
-      };
-    }
-  }, [preset, protocol, protocolJson, responseSampleJson, supportsStructuredResponse, error]);
-
-  /**
-   * 拿真实凭据把当前协议跑一次。
-   *
-   * 本地预览只能证明模板渲染得出来，证明不了厂商认这些字段——中转站最常见的失败
-   * 是 400 unsupported field，只有真发一次请求才看得到。这会产生真实调用与计费，
-   * 所以只在用户点按钮时执行；拿到任务 ID 后可暂停、续查，不重提生成。
-   */
-  const describeTestError = (testError: unknown): string => {
-    if (testError instanceof ProtocolTestSessionError) {
-      const messages = {
-        'invalid-identity': '试跑连接地址无效，请检查接口地址',
-        'existing-session': '已有试跑记录，请先继续查询或放弃记录',
-        'session-limit': '保留的试跑任务过多，请先处理已有记录',
-        'not-resumable': '当前任务暂时不能继续查询',
-        busy: '任务仍在处理中，请稍后操作',
-        paused: '查询已暂停',
-        'submission-uncertain': '提交状态不确定，请先到厂商后台确认',
-        'different-origin': '任务查询地址与当前连接不同源',
-      };
-      return t(messages[testError.code]);
-    }
-    return t(testError instanceof Error ? testError.message.split(apiKey || '\0').join('[REDACTED]') : '试跑失败');
-  };
-  const resultDetail = (result: { urls?: string[]; text?: string; taskId?: string }) => serializeJson({
-    ...result, urls: result.urls?.map((url) => url.startsWith('data:') ? '[inline media]' : url),
-    text: result.text?.slice(0, 2000),
-  }).split(apiKey || '\0').join('[REDACTED]');
-
-  const runProtocolTest = async () => {
-    if (testAbortRef.current && !testAbortRef.current.signal.aborted) return;
-    if (getProtocolTestSession(sessionIdentity)) return;
-    if (describeProtocolTestRunBlocker(preset, apiKey, baseUrl, !!error || invalidFormFieldsRef.current.size > 0)) return;
-    let variables: ModelProtocolVariables;
-    try {
-      const parsed = JSON.parse(testVariablesJson) as ProtocolJsonValue;
-      if (!isJsonObject(parsed)) throw new Error('试跑变量必须是 JSON 对象');
-      assertRealProtocolTestVariables(parsed);
-      variables = workflowMode ? parsed : { ...parsed, model: model.id };
-    } catch (parseError) {
-      setTestRun({
-        status: 'error',
-        message: describeTestError(parseError),
-      });
-      return;
-    }
-    testAbortRef.current?.abort();
-    const controller = new AbortController();
-    testAbortRef.current = controller;
-    setTestRun({ status: 'running' });
-    let lease: Awaited<ReturnType<typeof resolvePluginModelProtocol>> | undefined;
-    try {
-      if (preset === 'plugin') lease = await resolvePluginModelProtocol({ preset: 'plugin', plugin: pluginReference }, () => useAppStore.getState().installedPlugins, controller);
-      const nativeChatProtocol = lease?.adapter ?? (isNativeTextProtocolPreset(preset)
-        ? resolveNativeTextChatProtocol({ preset })
-        : undefined);
-      let result: { urls?: string[]; text?: string; taskId?: string };
-      if (nativeChatProtocol) {
-        const request = buildChatApiRequest({
-          protocol: nativeChatProtocol,
-          apiKey,
-          baseUrl,
-          model: model.id,
-          messages: nativeProtocolTestMessages(variables),
-          stream: false,
-          signal: controller.signal,
-        });
-        await lease?.assertCurrent();
-        controller.signal.throwIfAborted();
-        const response = await corsSafeFetch(request.url, request.init);
-        if (!response.ok) await parseResponseError(response, `API 请求失败 (${response.status})`);
-        const payload: unknown = await response.json();
-        await lease?.assertCurrent();
-        result = { text: parseChatApiResponse(payload, nativeChatProtocol).text };
-      } else {
-        const currentProtocol = resolveProtocolTestRunDraft(
-          preset, protocol, protocolJson, invalidFormFieldsRef.current.size > 0,
-        );
-        assertModelProtocolResultMapping(model.category, currentProtocol);
-        if (!workflowMode && model.category === 'video') {
-          variables = await buildVideoTestVariables(model, testScenario, testReferences, variables);
-        }
-        if (controller.signal.aborted) return;
-        result = await startProtocolTestSession({ identity: sessionIdentity, category: model.category, apiKey, protocol: currentProtocol, variables });
-      }
-      if (controller.signal.aborted) return;
-      assertModelProtocolResult(model.category, result);
-      const parts = [
-        result.urls?.length ? t('返回 {count} 个结果地址', { count: result.urls.length }) : '',
-        result.text ? t('返回文本 {count} 字', { count: result.text.length }) : '',
-        result.taskId ? t('任务 ID {id}', { id: result.taskId }) : '',
-      ].filter(Boolean);
-      setTestRun({
-        status: 'success',
-        message: parts.join('，') || t('调用成功，但没有解析出结果'),
-        detail: resultDetail(result),
-      });
-    } catch (runError) {
-      if (controller.signal.aborted) {
-        if (testAbortRef.current === controller) setTestRun({ status: 'error', message: t('协议调用已取消，请检查插件状态后重试。') });
-        return;
-      }
-      setTestRun({
-        status: 'error',
-        message: describeTestError(runError),
-      });
-    } finally {
-      lease?.release();
-      if (testAbortRef.current === controller) testAbortRef.current = null;
-    }
-  };
-
-  const resumeProtocolTest = async () => {
-    if (testAbortRef.current && !testAbortRef.current.signal.aborted) return;
-    if (!apiKey.trim() || !getProtocolTestSession(sessionIdentity)?.canResume) return;
-    setTestRun({ status: 'running' });
-    const controller = new AbortController();
-    testAbortRef.current = controller;
-    try {
-      const result = await resumeProtocolTestSession({ identity: sessionIdentity, apiKey });
-      if (controller.signal.aborted) return;
-      assertModelProtocolResult(session?.category ?? model.category, result);
-      setTestRun({ status: 'success', message: t('原任务查询完成，未重新提交生成'),
-        detail: resultDetail(result) });
-    } catch (queryError) {
-      if (controller.signal.aborted) return;
-      setTestRun({ status: 'error', message: describeTestError(queryError) });
-    } finally {
-      if (testAbortRef.current === controller) testAbortRef.current = null;
-    }
-  };
-
-  const cancelProtocolTest = () => {
-    testAbortRef.current?.abort();
-    testAbortRef.current = null;
-    pauseProtocolTestSession(sessionIdentity);
-    setTestRun({ status: 'idle' });
-  };
-
-  const trialRunning = testRun.status === 'running' || session?.status === 'submitting' || session?.status === 'polling';
-  const sessionMessage = session?.status === 'uncertain'
-    ? t('提交状态不确定，请先到厂商后台确认；不会自动重新提交。')
-    : session?.status === 'paused'
-      ? t('查询已暂停，任务仍保留；继续查询不会重新生成。')
-      : session?.status === 'failed' ? t('上游任务已失败，不能继续查询生成结果。') : '';
-
-  const testRunBlocker = describeProtocolTestRunBlocker(preset, apiKey, baseUrl, !!error || pluginUnavailable);
-  const testRunDisabledReason = testRunBlocker === 'legacy-preset'
-    ? t('「自动兼容」不走声明式协议，无法试跑')
-    : testRunBlocker === 'missing-base-url'
-      ? t('先填写接口地址')
-      : testRunBlocker === 'missing-api-key'
-        ? t('先填写 API Key')
-        : testRunBlocker === 'invalid-draft'
-          ? t('先修正当前协议草稿中的错误')
-          : '';
   const showReferenceRequest = model.category === 'image' && !workflowMode
     && (preset === 'openai-image' || preset === 'legacy');
+  const fileFields = !workflowMode && (model.category === 'image' || model.category === 'video')
+    ? MULTIPART_FILE_FIELDS[model.category] : undefined;
 
   return (
     <section ref={editorRef} className="provider-protocol-editor is-small" aria-label={t('{name} 调用协议', { name: model.name })}>
@@ -1107,7 +500,7 @@ export default function ModelProtocolEditor({
         <PopupCloseButton ariaLabel={t('关闭协议设置')} onClick={onClose} />
       </div>
 
-      <div className={`provider-protocol-topbar ${showReferenceRequest ? 'has-reference-mode' : ''}`}>
+      {!readOnlyProtocol && <div className={`provider-protocol-topbar ${showReferenceRequest ? 'has-reference-mode' : ''}`}>
         <label className="provider-protocol-field">
           <span>{t('协议预设')}</span>
           <Select fixedMenu value={preset === 'plugin' ? selectedPluginKey : preset} onChange={changePreset}>
@@ -1148,15 +541,28 @@ export default function ModelProtocolEditor({
             </button>
           </div>
         ) : null}
-      </div>
+      </div>}
 
       {preset === 'plugin' && <p role="status" className="text-xs text-canvas-text-secondary">
         {selectedPlugin?.available ? t('协议由宿主适配器执行，凭据由连接注入。') : t(selectedPlugin?.reason ?? '协议插件未就绪，请检查插件设置中的健康状态。')}
       </p>}
 
-      {preset === 'custom' ? (
+      {preset === 'custom' && !readOnlyProtocol ? (
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-canvas-text-secondary">
           <span>{t('按文档配置 → 预览请求与响应 → 试跑验证')}</span>
+          {fileFields && <label className="provider-protocol-field">
+            <span>{t('插入文件字段')} (Multipart)</span>
+            <Select fixedMenu value="" aria-label={t('插入文件字段')}
+              disabled={unsyncedDraft || (protocol.submit.body !== undefined && !isJsonObject(protocol.submit.body))}
+              onChange={(field) => {
+                if (Object.hasOwn(fileFields, field)) formActions().insertMultipartFile(field, fileFields[field]);
+              }}>
+              <option value="">{t('选择字段')}</option>
+              {Object.entries(fileFields).map(([field, variable]) => (
+                <option key={field} value={field}>{field}: {variable}</option>
+              ))}
+            </Select>
+          </label>}
           <div className="flex items-center gap-2">
             <span role="status" className="text-xs text-canvas-text-secondary">
               {copyStatus === 'success' ? t('已复制') : copyStatus === 'error' ? t('复制失败，请重试') : ''}
@@ -1178,6 +584,7 @@ export default function ModelProtocolEditor({
                   '- 仅使用下列当前类别可用的变量；保留双花括号模板，不要替换成示例值。',
                   '- 多参考素材的 $forEach 仅用于 JSON body 数组元素，格式为 {"$forEach":"{{referenceImageUrls}}","$value":{"image_url":{"url":"{{referenceImageUrls}}"}}}；字段形状必须以厂商文档为准。根变量仅允许 referenceImageUrls/referenceVideoUrls/referenceAudioUrls，并且必须属于下列可用变量。',
                   '- 可选数组元素使用 {"$whenPresent":"{{imageUrls.0}}","$value":{...}}；条件必须是完整变量模板，禁止表达式或动态键。',
+                  ...(fileFields ? ['- 接口要求随请求上传参考文件时，submit.bodyEncoding 选 multipart。请求体文件字段使用 {"$file":"{{变量}}"}，数组变量按顺序重复同名文件字段，字段名按厂商文档填写。'] : []),
                   `- 异步任务通过 response.taskIdPath 提取任务 ID，在 poll 中使用 {{${submitTaskIdVariable}}}，不要写死任务编号。`,
                   `- 异步完成后另行读取二进制时，在 poll.response.result 中配置 download: {"method":"GET","path":"/按厂商文档填写/{{${submitTaskIdVariable}}}/content"} 和 mimeType；不能同时配置 urlPath/textPath/base64Path/fetchUrl。`,
                   '',
@@ -1216,21 +623,22 @@ export default function ModelProtocolEditor({
           <summary className="cursor-pointer text-xs text-canvas-text-secondary">{t('真实试跑配置')}</summary>
           <p className="my-2 text-xs text-canvas-text-muted">{t('试跑变量与本地预览分开；只有点击试跑才会发送真实请求。')}</p>
           {!workflowMode && model.category === 'video' ? <div className="mb-2 grid gap-2 sm:grid-cols-2">
-            <label className="ui-field sm:col-span-2"><span className="ui-label">{t('试跑场景')}</span>
-              <Select fixedMenu disabled={trialRunning} value={testScenario} onChange={(value) => setTestScenario(value as VideoTestScenario)}>
+            {!klingVideoContract ? <label className="ui-field sm:col-span-2"><span className="ui-label">{t('试跑场景')}</span>
+              <Select fixedMenu disabled={trialRunning} value={activeTestScenario} onChange={(value) => setTestScenario(value as VideoTestScenario)}>
                 <option value="text">{t('文生视频（无参考素材）')}</option>
-                <option value="keyframe">{t('首尾帧（不混用参考素材）')}</option>
+                {supportsTestKeyframes ? <option value="keyframe">{t('首尾帧（不混用参考素材）')}</option> : null}
                 <option value="reference">{t('多参考素材（不使用首尾帧）')}</option>
               </Select>
-            </label>
-            <p className="m-0 text-xs text-canvas-text-muted sm:col-span-2">{t('视频素材由上方场景填写，JSON 只调整参数；未声明的参数可留空。')}</p>
-            {(testScenario === 'keyframe'
-              ? [['firstImage', '首帧图片地址'], ['lastImage', '尾帧图片地址（可选）']]
-              : testScenario === 'reference' ? [['images', '参考图片地址（每行一条）'], ['videos', '参考视频地址（每行一条）'], ['audios', '参考音频地址（每行一条）']] : []
+            </label> : null}
+            {!klingVideoContract ? <p className="m-0 text-xs text-canvas-text-muted sm:col-span-2">{t('视频素材由上方场景填写，JSON 只调整参数；未声明的参数可留空。')}</p> : null}
+            {(activeTestScenario === 'keyframe'
+              ? [['firstImage', '首帧图片地址'], ...(klingFrameMode === 'keyframes'
+                ? [['images', '中间帧地址（每行一条，可选）']] : []), ...(klingFrameMode !== 'single' ? [['lastImage', '尾帧图片地址（可选）']] : [])]
+              : activeTestScenario === 'reference' ? [['images', '参考图片地址（每行一条）'], ['videos', '参考视频地址（每行一条）'], ['audios', '参考音频地址（每行一条）']] : []
             ).map(([field, label]) => <label key={field} className="ui-field min-w-0">
               <span className="ui-label">{t(label)}</span>
               <textarea className="ui-textarea" rows={2} value={testReferences[field as keyof VideoTestReferences]}
-                disabled={trialRunning} spellCheck={false}
+                disabled={trialRunning} spellCheck={false} autoCorrect="off" autoCapitalize="none"
                 onChange={(event) => setTestReferences((current) => ({ ...current, [field]: event.target.value }))} />
             </label>)}
           </div> : null}
@@ -1264,7 +672,7 @@ export default function ModelProtocolEditor({
           {session && !trialRunning ? <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" onClick={() => {
             void confirmAction(t('放弃查询记录不会停止上游任务；再次试跑会创建新任务并可能计费。'),
               { title: t('放弃试跑记录？'), okLabel: t('放弃记录'), cancelLabel: t('保留任务') }).then((confirmed) => {
-              if (confirmed) { discardProtocolTestSession(sessionIdentity); setTestRun({ status: 'idle' }); }
+              if (confirmed) discardTrial();
             }).catch(() => {});
           }}>{t('放弃记录')}</button> : null}
           <small className="text-[11px] text-canvas-text-muted">
@@ -1276,7 +684,8 @@ export default function ModelProtocolEditor({
         {session?.taskId ? <p className="mt-1 break-all text-xs text-canvas-text-muted">{t('任务 ID {id}', { id: session.taskId })}</p> : null}
         {session ? <p className="mt-1 text-xs text-canvas-text-muted">{t('查询记录仅保留到应用关闭或刷新。')}</p> : null}
         {testRun.message ? (
-          <div className={`provider-catalog-message is-${testRun.status === 'error' ? 'error' : 'ready'} mt-2`}>
+          <div role={testRun.status === 'error' ? 'alert' : 'status'}
+            className={`provider-catalog-message is-${testRun.status === 'error' ? 'error' : 'ready'} mt-2`}>
             <Icon
               icon={testRun.status === 'error' ? 'mdi:alert-circle-outline' : 'mdi:check-circle-outline'}
               width="14"
@@ -1291,7 +700,7 @@ export default function ModelProtocolEditor({
         ) : null}
       </div>
 
-      {preset === 'custom' && !simpleEditor && view === 'form' ? (
+      {preset === 'custom' && !readOnlyProtocol && !simpleEditor && view === 'form' ? (
         <div className="provider-protocol-form">
           <section className="provider-protocol-form-section">
             <div className="provider-protocol-section-title">
@@ -1301,14 +710,14 @@ export default function ModelProtocolEditor({
             <div className="provider-protocol-grid is-three">
               <label className="provider-protocol-field">
                 <span>{t('执行模式')}</span>
-                <Select fixedMenu value={protocol.mode} onChange={(selectedOptionValue) => changeMode(selectedOptionValue as ModelExecutionProtocol['mode'])}>
+                <Select fixedMenu value={protocol.mode} onChange={(selectedOptionValue) => formActions().changeMode(selectedOptionValue as ModelExecutionProtocol['mode'])}>
                   <option value="sync">{t('同步返回')}</option>
                   <option value="async">{t('异步轮询')}</option>
                 </Select>
               </label>
               <label className="provider-protocol-field">
                 <span>{t('鉴权方式')}</span>
-                <Select fixedMenu value={auth.type} onChange={(selectedOptionValue) => changeAuthType(selectedOptionValue as ModelProtocolAuthType)}>
+                <Select fixedMenu value={auth.type} onChange={(selectedOptionValue) => formActions().changeAuthType(selectedOptionValue as ModelProtocolAuthType)}>
                   <option value="bearer">Bearer</option>
                   <option value="header">{t('自定义 Header')}</option>
                   <option value="query">{t('Query 参数')}</option>
@@ -1374,18 +783,18 @@ export default function ModelProtocolEditor({
             <div className="provider-protocol-grid is-request">
               <label className="provider-protocol-field">
                 <span>{t('方法')}</span>
-                <Select fixedMenu value={protocol.submit.method} onChange={(selectedOptionValue) => updateSubmit({ method: selectedOptionValue as 'GET' | 'POST' })}>
+                <Select fixedMenu value={protocol.submit.method} onChange={(selectedOptionValue) => formActions().updateSubmit({ method: selectedOptionValue as 'GET' | 'POST' })}>
                   <option value="POST">POST</option>
                   <option value="GET">GET</option>
                 </Select>
               </label>
               <label className="provider-protocol-field">
                 <span>{t('路径')}</span>
-                <input value={protocol.submit.path} onChange={(event) => updateSubmit({ path: event.target.value })} />
+                <input value={protocol.submit.path} onChange={(event) => formActions().updateSubmit({ path: event.target.value })} />
               </label>
               <label className="provider-protocol-field">
                 <span>{t('路径基准')}</span>
-                <Select fixedMenu value={protocol.submit.pathMode ?? 'append'} onChange={(selectedOptionValue) => updateSubmit({ pathMode: selectedOptionValue as 'append' | 'origin' })}>
+                <Select fixedMenu value={protocol.submit.pathMode ?? 'append'} onChange={(selectedOptionValue) => formActions().updateSubmit({ pathMode: selectedOptionValue as 'append' | 'origin' })}>
                   <option value="append">{t('连接地址')}</option>
                   <option value="origin">{t('域名根路径')}</option>
                 </Select>
@@ -1396,7 +805,7 @@ export default function ModelProtocolEditor({
                 <span>{t('请求体编码')}</span>
                 <Select fixedMenu
                   value={protocol.submit.bodyEncoding ?? 'json'}
-                  onChange={(selectedOptionValue) => updateSubmit({
+                  onChange={(selectedOptionValue) => formActions().updateSubmit({
                     bodyEncoding: selectedOptionValue as ModelProtocolBodyEncoding,
                   })}
                 >
@@ -1408,7 +817,7 @@ export default function ModelProtocolEditor({
               {model.category === 'image' || model.category === 'video' ? (
                 <label className="provider-protocol-field provider-protocol-size-insert">
                   <span>{t('插入尺寸字段')}</span>
-                  <Select fixedMenu value="" onChange={(selectedOptionValue) => insertSizeMapping(selectedOptionValue)}>
+                  <Select fixedMenu value="" onChange={(selectedOptionValue) => formActions().insertSizeMapping(selectedOptionValue)}>
                     <option value="">{t('选择映射')}</option>
                     <option value="size">size: widthxheight</option>
                     <option value="dimensions">width + height</option>
@@ -1419,10 +828,10 @@ export default function ModelProtocolEditor({
                   </Select>
                 </label>
               ) : null}
-              {model.category === 'image' && protocol.submit.bodyEncoding === 'multipart' ? (
+              {workflowMode && model.category === 'image' && protocol.submit.bodyEncoding === 'multipart' ? (
                 <label className="provider-protocol-field">
                   <span>{t('插入文件字段')}</span>
-                  <Select fixedMenu value="" onChange={(selectedOptionValue) => insertMultipartFile(selectedOptionValue)}>
+                  <Select fixedMenu value="" onChange={(selectedOptionValue) => formActions().insertMultipartFile(selectedOptionValue)}>
                     <option value="">{t('选择字段')}</option>
                     <option value="image">image: imageUrls.0</option>
                     <option value="file">file: imageUrls.0</option>
@@ -1433,7 +842,7 @@ export default function ModelProtocolEditor({
               {model.category === 'image' && protocol.submit.bodyEncoding !== 'multipart' ? (
                 <label className="provider-protocol-field">
                   <span>{t('插入参考图字段')}</span>
-                  <Select fixedMenu value="" onChange={(selectedOptionValue) => insertJsonReferenceArray(selectedOptionValue)}>
+                  <Select fixedMenu value="" onChange={(selectedOptionValue) => formActions().insertJsonReferenceArray(selectedOptionValue)}>
                     <option value="">{t('选择字段')}</option>
                     <option value="image">image: imageUrls</option>
                     <option value="image_urls">image_urls: imageUrls</option>
@@ -1443,7 +852,7 @@ export default function ModelProtocolEditor({
               {model.category === 'video' && protocol.submit.bodyEncoding !== 'multipart' ? (
                 <label className="provider-protocol-field">
                   <span>{t('插入参考素材字段')}</span>
-                  <Select fixedMenu value="" onChange={(selectedOptionValue) => insertVideoReferenceField(selectedOptionValue)}>
+                  <Select fixedMenu value="" onChange={(selectedOptionValue) => formActions().insertVideoReferenceField(selectedOptionValue)}>
                     <option value="">{t('选择字段')}</option>
                     <option value="image_urls">image_urls</option>
                     <option value="first_image">first_image</option>
@@ -1466,7 +875,7 @@ export default function ModelProtocolEditor({
                 value={protocol.submit.headers}
                 rows={4}
                 onValidityChange={updateFormValidity}
-                onChange={(value) => updateSubmit({ headers: value as Record<string, string> })}
+                onChange={(value) => formActions().updateSubmit({ headers: value as Record<string, string> })}
               />
               <JsonDraftField
                 fieldId="submit-query"
@@ -1474,7 +883,7 @@ export default function ModelProtocolEditor({
                 value={protocol.submit.query}
                 rows={4}
                 onValidityChange={updateFormValidity}
-                onChange={(value) => updateSubmit({ query: value as Record<string, ProtocolJsonValue> })}
+                onChange={(value) => formActions().updateSubmit({ query: value as Record<string, ProtocolJsonValue> })}
               />
             </div>
             <JsonDraftField
@@ -1486,7 +895,7 @@ export default function ModelProtocolEditor({
               rows={16}
               variables={availableVariables}
               onValidityChange={updateFormValidity}
-              onChange={(value) => updateSubmit({ body: value })}
+              onChange={(value) => formActions().updateSubmit({ body: value })}
             />
           </section>
 
@@ -1502,7 +911,7 @@ export default function ModelProtocolEditor({
                     <span>{t('响应类型')}</span>
                     <Select fixedMenu
                       value={protocol.response.type}
-                      onChange={(selectedOptionValue) => changeResponseType(selectedOptionValue as ModelProtocolResponseType)}
+                      onChange={(selectedOptionValue) => formActions().changeResponseType(selectedOptionValue as ModelProtocolResponseType)}
                     >
                       <option value="json">JSON</option>
                       <option value="text">{t('原始文本')}</option>
@@ -1515,7 +924,7 @@ export default function ModelProtocolEditor({
                       <input
                         value={responseResult.mimeType ?? ''}
                         placeholder={model.category === 'video' ? 'video/mp4' : model.category === 'audio' ? 'audio/mpeg' : 'image/png'}
-                        onChange={(event) => updateResponseResult({ mimeType: event.target.value || undefined })}
+                        onChange={(event) => formActions().updateResponseResult({ mimeType: event.target.value || undefined })}
                       />
                     </label>
                   ) : null}
@@ -1523,7 +932,7 @@ export default function ModelProtocolEditor({
                     <span>{t('错误路径')}</span>
                     <input
                       value={protocol.response.errorPath ?? ''}
-                      onChange={(event) => updateResponse({ errorPath: event.target.value || undefined })}
+                      onChange={(event) => formActions().updateResponse({ errorPath: event.target.value || undefined })}
                     />
                   </label>
                 </div>
@@ -1533,21 +942,21 @@ export default function ModelProtocolEditor({
                       <span>{t('URL 结果路径')}</span>
                       <input
                         value={responseResult.urlPath ?? ''}
-                        onChange={(event) => updateResponseResult({ urlPath: event.target.value || undefined })}
+                        onChange={(event) => formActions().updateResponseResult({ urlPath: event.target.value || undefined })}
                       />
                     </label>
                     <label className="provider-protocol-field">
                       <span>{t('文本结果路径')}</span>
                       <input
                         value={responseResult.textPath ?? ''}
-                        onChange={(event) => updateResponseResult({ textPath: event.target.value || undefined })}
+                        onChange={(event) => formActions().updateResponseResult({ textPath: event.target.value || undefined })}
                       />
                     </label>
                     <label className="provider-protocol-field">
                       <span>{t('Base64 结果路径')}</span>
                       <input
                         value={responseResult.base64Path ?? ''}
-                        onChange={(event) => updateResponseResult({ base64Path: event.target.value || undefined })}
+                        onChange={(event) => formActions().updateResponseResult({ base64Path: event.target.value || undefined })}
                       />
                     </label>
                     {responseResult.base64Path ? (
@@ -1556,7 +965,7 @@ export default function ModelProtocolEditor({
                         <input
                           value={responseResult.mimeType ?? ''}
                           placeholder={model.category === 'video' ? 'video/mp4' : model.category === 'audio' ? 'audio/mpeg' : 'image/png'}
-                          onChange={(event) => updateResponseResult({ mimeType: event.target.value || undefined })}
+                          onChange={(event) => formActions().updateResponseResult({ mimeType: event.target.value || undefined })}
                         />
                       </label>
                     ) : null}
@@ -1570,25 +979,25 @@ export default function ModelProtocolEditor({
                     <span>{t('任务 ID 路径')}</span>
                     <input
                       value={protocol.response.taskIdPath ?? ''}
-                      onChange={(event) => updateResponse({ taskIdPath: event.target.value })}
+                      onChange={(event) => formActions().updateResponse({ taskIdPath: event.target.value })}
                     />
                   </label>
                   <label className="provider-protocol-field">
                     <span>{t('轮询方法')}</span>
-                    <Select fixedMenu value={poll.method} onChange={(selectedOptionValue) => updatePoll({ method: selectedOptionValue as 'GET' | 'POST' })}>
+                    <Select fixedMenu value={poll.method} onChange={(selectedOptionValue) => formActions().updatePoll({ method: selectedOptionValue as 'GET' | 'POST' })}>
                       <option value="GET">GET</option>
                       <option value="POST">POST</option>
                     </Select>
                   </label>
                   <label className="provider-protocol-field">
                     <span>{t('轮询间隔 ms')}</span>
-                    <input type="number" min={1000} max={60000} value={poll.intervalMs ?? 3000} onChange={(event) => updatePoll({ intervalMs: Number(event.target.value) })} />
+                    <input type="number" min={1000} max={60000} value={poll.intervalMs ?? 3000} onChange={(event) => formActions().updatePoll({ intervalMs: Number(event.target.value) })} />
                   </label>
                   <label className="provider-protocol-field">
                     <span>{t('轮询请求体编码')}</span>
                     <Select fixedMenu
                       value={poll.bodyEncoding ?? 'json'}
-                      onChange={(selectedOptionValue) => updatePoll({
+                      onChange={(selectedOptionValue) => formActions().updatePoll({
                         bodyEncoding: selectedOptionValue as Exclude<ModelProtocolBodyEncoding, 'multipart'>,
                       })}
                     >
@@ -1600,11 +1009,11 @@ export default function ModelProtocolEditor({
                 <div className="provider-protocol-grid is-request">
                   <label className="provider-protocol-field provider-protocol-path-field">
                     <span>{t('轮询路径')}</span>
-                    <input value={poll.path} onChange={(event) => updatePoll({ path: event.target.value })} />
+                    <input value={poll.path} onChange={(event) => formActions().updatePoll({ path: event.target.value })} />
                   </label>
                   <label className="provider-protocol-field">
                     <span>{t('路径基准')}</span>
-                    <Select fixedMenu value={poll.pathMode ?? 'append'} onChange={(selectedOptionValue) => updatePoll({ pathMode: selectedOptionValue as 'append' | 'origin' })}>
+                    <Select fixedMenu value={poll.pathMode ?? 'append'} onChange={(selectedOptionValue) => formActions().updatePoll({ pathMode: selectedOptionValue as 'append' | 'origin' })}>
                       <option value="append">{t('连接地址')}</option>
                       <option value="origin">{t('域名根路径')}</option>
                     </Select>
@@ -1617,7 +1026,7 @@ export default function ModelProtocolEditor({
                     value={poll.headers}
                     rows={4}
                     onValidityChange={updateFormValidity}
-                    onChange={(value) => updatePoll({ headers: value as Record<string, string> })}
+                    onChange={(value) => formActions().updatePoll({ headers: value as Record<string, string> })}
                   />
                   <JsonDraftField
                     fieldId="poll-query"
@@ -1625,7 +1034,7 @@ export default function ModelProtocolEditor({
                     value={poll.query}
                     rows={4}
                     onValidityChange={updateFormValidity}
-                    onChange={(value) => updatePoll({ query: value as Record<string, ProtocolJsonValue> })}
+                    onChange={(value) => formActions().updatePoll({ query: value as Record<string, ProtocolJsonValue> })}
                   />
                 </div>
                 <JsonDraftField
@@ -1635,27 +1044,27 @@ export default function ModelProtocolEditor({
                   kind="value"
                   rows={5}
                   onValidityChange={updateFormValidity}
-                  onChange={(value) => updatePoll({ body: value })}
+                  onChange={(value) => formActions().updatePoll({ body: value })}
                 />
                 <div className="provider-protocol-grid is-three">
                   <label className="provider-protocol-field">
                     <span>{t('状态路径')}</span>
-                    <input value={pollResponse?.statusPath ?? ''} onChange={(event) => updatePollResponse({ statusPath: event.target.value })} />
+                    <input value={pollResponse?.statusPath ?? ''} onChange={(event) => formActions().updatePollResponse({ statusPath: event.target.value })} />
                   </label>
                   <label className="provider-protocol-field">
                     <span>{t('成功状态')}</span>
-                    <input value={pollResponse?.successValues.join(', ') ?? ''} onChange={(event) => updatePollResponse({ successValues: event.target.value.split(',').map((item) => item.trim()).filter(Boolean) })} />
+                    <input value={pollResponse?.successValues.join(', ') ?? ''} onChange={(event) => formActions().updatePollResponse({ successValues: event.target.value.split(',').map((item) => item.trim()).filter(Boolean) })} />
                   </label>
                   <label className="provider-protocol-field">
                     <span>{t('失败状态')}</span>
-                    <input value={pollResponse?.failureValues.join(', ') ?? ''} onChange={(event) => updatePollResponse({ failureValues: event.target.value.split(',').map((item) => item.trim()).filter(Boolean) })} />
+                    <input value={pollResponse?.failureValues.join(', ') ?? ''} onChange={(event) => formActions().updatePollResponse({ failureValues: event.target.value.split(',').map((item) => item.trim()).filter(Boolean) })} />
                   </label>
                 </div>
                 <label className="provider-protocol-field">
                   <span>{t('结果获取方式')}</span>
                   <Select fixedMenu value={pollResult?.download ? 'download' : 'response'} onChange={(value) => {
                     const mimeType = pollResult?.mimeType;
-                    updatePollResponse({ result: value === 'download'
+                    formActions().updatePollResponse({ result: value === 'download'
                       ? { mimeType, download: { method: 'GET', path: '' } }
                       : { mimeType, urlPath: 'url' } });
                   }}>
@@ -1669,11 +1078,11 @@ export default function ModelProtocolEditor({
                       <label className="provider-protocol-field provider-protocol-path-field">
                         <span>{t('结果下载路径（GET）')}</span>
                         <input value={pollResult.download.path} placeholder={t('按接口文档填写，包含本次任务 ID 变量')}
-                          onChange={(event) => updatePollResult({ download: { ...pollResult.download!, path: event.target.value } })} />
+                          onChange={(event) => formActions().updatePollResult({ download: { ...pollResult.download!, path: event.target.value } })} />
                       </label>
                       <label className="provider-protocol-field">
                         <span>{t('路径基准')}</span>
-                        <Select fixedMenu value={pollResult.download.pathMode ?? 'append'} onChange={(value) => updatePollResult({
+                        <Select fixedMenu value={pollResult.download.pathMode ?? 'append'} onChange={(value) => formActions().updatePollResult({
                           download: { ...pollResult.download!, pathMode: value as 'append' | 'origin' },
                         })}>
                           <option value="append">{t('连接地址')}</option>
@@ -1684,7 +1093,7 @@ export default function ModelProtocolEditor({
                     <label className="provider-protocol-field">
                       <span>{t('备用 MIME 类型')}</span>
                       <input value={pollResult.mimeType ?? ''} placeholder={model.category === 'audio' ? 'audio/mpeg' : 'video/mp4'}
-                        onChange={(event) => updatePollResult({ mimeType: event.target.value || undefined })} />
+                        onChange={(event) => formActions().updatePollResult({ mimeType: event.target.value || undefined })} />
                     </label>
                     <p className="text-xs text-canvas-text-muted">{t('仅在轮询成功后读取，同源校验与鉴权沿用当前连接；高级请求头和 Query 可在 JSON 中配置。')}</p>
                   </>
@@ -1692,19 +1101,19 @@ export default function ModelProtocolEditor({
                   <div className="provider-protocol-grid is-three">
                     <label className="provider-protocol-field">
                       <span>{t('URL 结果路径')}</span>
-                      <input value={pollResult?.urlPath ?? ''} onChange={(event) => updatePollResult({
+                      <input value={pollResult?.urlPath ?? ''} onChange={(event) => formActions().updatePollResult({
                         urlPath: event.target.value || undefined,
                       })} />
                     </label>
                     <label className="provider-protocol-field">
                       <span>{t('文本结果路径')}</span>
-                      <input value={pollResult?.textPath ?? ''} onChange={(event) => updatePollResult({
+                      <input value={pollResult?.textPath ?? ''} onChange={(event) => formActions().updatePollResult({
                         textPath: event.target.value || undefined,
                       })} />
                     </label>
                     <label className="provider-protocol-field">
                       <span>{t('Base64 结果路径')}</span>
-                      <input value={pollResult?.base64Path ?? ''} onChange={(event) => updatePollResult({
+                      <input value={pollResult?.base64Path ?? ''} onChange={(event) => formActions().updatePollResult({
                         base64Path: event.target.value || undefined,
                       })} />
                     </label>
@@ -1714,7 +1123,7 @@ export default function ModelProtocolEditor({
                         <input
                           value={pollResult.mimeType ?? ''}
                           placeholder={model.category === 'video' ? 'video/mp4' : model.category === 'audio' ? 'audio/mpeg' : 'image/png'}
-                          onChange={(event) => updatePollResult({ mimeType: event.target.value || undefined })}
+                          onChange={(event) => formActions().updatePollResult({ mimeType: event.target.value || undefined })}
                         />
                       </label>
                     ) : null}
@@ -1723,11 +1132,11 @@ export default function ModelProtocolEditor({
                 <div className="provider-protocol-grid">
                   <label className="provider-protocol-field">
                     <span>{t('错误路径')}</span>
-                    <input value={pollResponse?.errorPath ?? ''} onChange={(event) => updatePollResponse({ errorPath: event.target.value || undefined })} />
+                    <input value={pollResponse?.errorPath ?? ''} onChange={(event) => formActions().updatePollResponse({ errorPath: event.target.value || undefined })} />
                   </label>
                   <label className="provider-protocol-field">
                     <span>{t('进度路径')}</span>
-                    <input value={pollResponse?.progressPath ?? ''} onChange={(event) => updatePollResponse({ progressPath: event.target.value || undefined })} />
+                    <input value={pollResponse?.progressPath ?? ''} onChange={(event) => formActions().updatePollResponse({ progressPath: event.target.value || undefined })} />
                   </label>
                 </div>
                 <details className="border-t border-canvas-border pt-2.5 text-[12px] text-canvas-text-muted">
@@ -1743,7 +1152,7 @@ export default function ModelProtocolEditor({
                           min={1}
                           max={10000}
                           value={poll.maxAttempts ?? ''}
-                          onChange={(event) => updatePoll({
+                          onChange={(event) => formActions().updatePoll({
                             maxAttempts: Number.isFinite(event.target.valueAsNumber)
                               ? event.target.valueAsNumber
                               : undefined,
@@ -1757,7 +1166,7 @@ export default function ModelProtocolEditor({
                           min={1}
                           max={86400}
                           value={poll.maxDurationMs === undefined ? '' : poll.maxDurationMs / 1000}
-                          onChange={(event) => updatePoll({
+                          onChange={(event) => formActions().updatePoll({
                             maxDurationMs: Number.isFinite(event.target.valueAsNumber)
                               ? Math.round(event.target.valueAsNumber * 1000)
                               : undefined,
@@ -1771,7 +1180,7 @@ export default function ModelProtocolEditor({
                           min={0}
                           max={10}
                           value={pollRetry.maxRetries}
-                          onChange={(event) => updatePollRetry({ maxRetries: event.target.valueAsNumber })}
+                          onChange={(event) => formActions().updatePollRetry({ maxRetries: event.target.valueAsNumber })}
                         />
                       </label>
                     </div>
@@ -1780,7 +1189,7 @@ export default function ModelProtocolEditor({
                         <span>{t('退避策略')}</span>
                         <Select fixedMenu
                           value={pollRetry.backoff}
-                          onChange={(selectedOptionValue) => updatePollRetry({
+                          onChange={(selectedOptionValue) => formActions().updatePollRetry({
                             backoff: selectedOptionValue as ModelProtocolPollRetryConfig['backoff'],
                           })}
                         >
@@ -1796,14 +1205,14 @@ export default function ModelProtocolEditor({
                           min={1000}
                           max={300000}
                           value={pollRetry.maxDelayMs}
-                          onChange={(event) => updatePollRetry({ maxDelayMs: event.target.valueAsNumber })}
+                          onChange={(event) => formActions().updatePollRetry({ maxDelayMs: event.target.valueAsNumber })}
                         />
                       </label>
                       <label className="provider-protocol-field">
                         <span>{t('重试 HTTP 状态码')}</span>
                         <input
                           value={pollRetry.httpStatuses.join(', ')}
-                          onChange={(event) => updatePollRetry({
+                          onChange={(event) => formActions().updatePollRetry({
                             httpStatuses: event.target.value
                               .split(',')
                               .map((item) => item.trim())
@@ -1818,7 +1227,7 @@ export default function ModelProtocolEditor({
                         <input
                           type="checkbox"
                           checked={pollRetry.honorRetryAfter}
-                          onChange={(event) => updatePollRetry({ honorRetryAfter: event.target.checked })}
+                          onChange={(event) => formActions().updatePollRetry({ honorRetryAfter: event.target.checked })}
                         />
                         <span>{t('遵循 Retry-After')}</span>
                       </label>
@@ -1826,7 +1235,7 @@ export default function ModelProtocolEditor({
                         <input
                           type="checkbox"
                           checked={pollRetry.retryNetworkErrors}
-                          onChange={(event) => updatePollRetry({ retryNetworkErrors: event.target.checked })}
+                          onChange={(event) => formActions().updatePollRetry({ retryNetworkErrors: event.target.checked })}
                         />
                         <span>{t('重试网络错误')}</span>
                       </label>
@@ -1853,7 +1262,7 @@ export default function ModelProtocolEditor({
         </div>
       ) : null}
 
-      {preset === 'custom' && (simpleEditor || view === 'json') ? (
+      {preset === 'custom' && !readOnlyProtocol && (simpleEditor || view === 'json') ? (
         <div className="min-w-0 space-y-3">
           <div className={PROTOCOL_JSON_EDITOR_LAYOUT}>
             <ProtocolVariablePanel
@@ -1949,6 +1358,14 @@ export default function ModelProtocolEditor({
           </aside>
           </details>
         </div>
+      ) : null}
+
+      {readOnlyProtocol && preset === 'custom' ? (
+        <details className="text-xs text-canvas-text-secondary">
+          <summary className="cursor-pointer">{t('声明式协议 JSON')}</summary>
+          <pre tabIndex={0} role="region" aria-label={t('声明式协议 JSON')}
+            className="max-h-80 overflow-auto whitespace-pre-wrap break-all p-2 font-mono"><code>{protocolJson}</code></pre>
+        </details>
       ) : null}
 
       {preset === 'custom' ? (

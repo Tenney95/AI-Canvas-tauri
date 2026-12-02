@@ -43,6 +43,6 @@
 4. 用外部编辑器修改已绑定 TXT，再从工作台保存，应提示冲突并保留草稿。回归保存中切项目／换原著、目录不可写与数据库保存失败后重试，不能把旧上下文写到新项目或报告假成功。
 5. 导出并导入包含稿件的项目，检查 TXT 随归档携带且原文／分集仍可保存；三方合并冲突时分集正文与对应文件引用一起选择。回归深浅主题、长集名及窄窗口。
 
-用户可在仓库根目录执行：`npx vitest run tests/services/assetTextFileCreation.test.ts tests/services/originalWritingService.test.ts tests/services/episodeScriptFileService.test.ts tests/services/manuscriptFileReference.test.ts tests/store/projectSeries.test.ts tests/components/originalWritingEditor.test.tsx tests/components/scriptWorkbench.test.tsx tests/services/storageServiceProjectLoad.test.ts tests/services/projectTransferService.test.ts tests/services/projectMergeService.test.ts`。这些自动化入口不能代替桌面文件和多窗口验收。
+用户可在仓库根目录执行：`npx vitest run tests/services/assetTextFileCreation.test.ts tests/services/originalWritingService.test.ts tests/services/episodeScriptFileService.test.ts tests/services/manuscriptFileReference.test.ts tests/store/projectSeries.test.ts tests/components/originalWritingEditor.test.tsx tests/components/scriptWorkbench.test.tsx tests/services/storageServiceProjectLoad.test.ts tests/services/projectTransfer/projectTransferService.test.ts tests/services/projectTransfer/projectMergeService.test.ts`。这些自动化入口不能代替桌面文件和多窗口验收。
 
 旧原文及改名前文件保留，项目正文继续保存在项目记录中；发现文件同步失败时先保留当前草稿和文件，不自动清理或批量覆盖。回退实现前先导出项目并备份稿件目录。

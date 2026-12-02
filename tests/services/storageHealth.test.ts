@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import type { CanvasProject } from '../../src/types';
-import type { CanvasDocument, ProjectRecord } from '../../src/types/project';
+import type { CanvasDocument, EpisodeRecord, ProjectRecord } from '../../src/types/project';
 import type { NativeProjectAggregate } from '../../src/services/indexedDb/nativeProjectRepository';
 import type { ProjectCatalogEntry } from '../../src/services/projectModelRouter';
 import type { NativeProjectViewItem } from '../../src/store/nativeProjectView';
@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   digests: new Map<string, string>(),
   roots: new Map<string, string>(),
   exists: vi.fn(),
+  rename: vi.fn(),
+  mkdir: vi.fn(),
   readDir: vi.fn(),
   lstat: vi.fn(),
   stat: vi.fn(),
@@ -55,6 +57,8 @@ vi.mock('@tauri-apps/plugin-fs', () => ({
   stat: mocks.stat,
   remove: mocks.remove,
   exists: mocks.exists,
+  rename: mocks.rename,
+  mkdir: mocks.mkdir,
 }));
 vi.mock('../../src/services/fs/core', () => ({
   isTauriEnv: () => true,
@@ -77,8 +81,12 @@ vi.mock('../../src/services/indexedDb/projectImportRepository', () => ({ listPro
 vi.mock('../../src/services/indexedDb/schema', () => ({ openDB: mocks.openDB, STORE_METADATA: 'metadata' }));
 vi.mock('../../src/services/indexedDb/legacyProjectWriteGuard', () => ({ assertLegacyProjectWritesAllowed: mocks.assertLegacyProjectWritesAllowed }));
 
-import { clearTrashDir, collectNodeFilePaths, collectStorageLiveFilePaths, deleteOrphanFile, prepareTrashCleanup, scanStorageHealth, verifyStorageCleanupFile } from '../../src/services/fs/storageHealth';
-import { stageUndoTrashMove } from '../../src/services/fs/undoTrashJournal';
+import { clearTrashDir, collectNodeFilePaths, collectStorageLiveFilePaths, deleteOrphanFile, prepareTrashCleanup, scanStorageHealth, verifyStorageCleanupFile, type StorageCleanupVerifier } from '../../src/services/fs/storageHealth';
+import { readUndoTrashEntries, stageUndoTrashMove, storageCleanupDirectory } from '../../src/services/fs/undoTrashJournal';
+
+function confirmedFile(path: string) {
+  return { path, root: '/' + path.split('/')[1], size: mocks.sizes.get(path) ?? 0, digest: mocks.digests.get(path) ?? 'f'.repeat(64) };
+}
 
 function project(id: string): CanvasProject {
   return { id, name: id, createdAt: 1, updatedAt: 1 };
@@ -133,6 +141,21 @@ describe('storage health accounting and cleanup', () => {
       return { isDirectory: directory, isFile: !directory, isSymlink: false,
         size: mocks.sizes.get(path) ?? 0, mtime: new Date(0) };
     };
+    mocks.mkdir.mockImplementation(async (path: string, options?: { recursive?: boolean }) => {
+      if (mocks.directories.has(path)) return;
+      const parent = path.slice(0, path.lastIndexOf('/'));
+      if (options?.recursive && parent && !mocks.directories.has(parent)) await mocks.mkdir(parent, options);
+      mocks.directories.set(path, []);
+      mocks.directories.get(parent)?.push(path.slice(parent.length + 1));
+    });
+    mocks.rename.mockImplementation(async (source: string, target: string) => {
+      const size = mocks.sizes.get(source);
+      if (size === undefined || mocks.sizes.has(target)) throw new Error('unexpected rename');
+      mocks.sizes.set(target, size);
+      mocks.sizes.delete(source);
+      mocks.digests.set(target, mocks.digests.get(source) ?? 'f'.repeat(64));
+      mocks.digests.delete(source);
+    });
     mocks.lstat.mockImplementation(fileInfo);
     mocks.stat.mockImplementation(fileInfo);
     mocks.fingerprintAssetImage.mockImplementation(async (path: string) => ({
@@ -183,6 +206,98 @@ describe('storage health accounting and cleanup', () => {
     expect(mocks.lstat).not.toHaveBeenCalledWith('/p/unrelated.mp4');
   });
 
+  it('扫描后原路径换为同大小的不同图片，旧确认不会移动新图', async () => {
+    addFiles('/p', { 'image.png': 10, 'used.png': 20 });
+    const projects = [project('p')], refs = new Set(['/p/used.png']);
+    const { orphans: [file] } = await scanStorageHealth(projects, refs, [], { captureOrphanDigests: true });
+    expect(mocks.fingerprintAssetImage.mock.calls.map(([path]) => path)).toEqual([file.path]);
+    mocks.digests.set(file.path, 'a'.repeat(64));
+    const removed = await deleteOrphanFile(file, () => verifyStorageCleanupFile(projects, refs, file));
+    expect(removed).toBe(false);
+    expect(mocks.rename).not.toHaveBeenCalled();
+    expect(mocks.remove).not.toHaveBeenCalled();
+  });
+
+  it('移动瞬间换入同大小的不同文件时保留实际暂存件和原路径日志', async () => {
+    addFiles('/p', { 'image.png': 10 });
+    const projects = [project('p')], refs = new Set<string>();
+    const { orphans: [file] } = await scanStorageHealth(projects, refs, [], { captureOrphanDigests: true });
+    const rename = mocks.rename.getMockImplementation()!;
+    mocks.rename.mockImplementationOnce(async (source, target) => {
+      mocks.digests.set(source, 'b'.repeat(64));
+      await rename(source, target);
+    });
+    await expect(deleteOrphanFile(file, (_path, staged) => verifyStorageCleanupFile(projects, refs, file, { staged })))
+      .rejects.toMatchObject({ stagedPath: expect.stringContaining(`${storageCleanupDirectory('/p')}/`) });
+    const [entry] = await readUndoTrashEntries(storageCleanupDirectory('/p'));
+    expect(entry.originalPath).toBe(file.path);
+    expect(mocks.digests.get(entry.stagedPath)).toBe('b'.repeat(64));
+    expect(mocks.remove).not.toHaveBeenCalled();
+  });
+
+  it('移动后原路径被新图片占用，永久清理只删除已核对的暂存件', async () => {
+    addFiles('/p', { 'image.png': 10 });
+    const projects = [project('p')], refs = new Set<string>();
+    const { orphans: [file] } = await scanStorageHealth(projects, refs, [], { captureOrphanDigests: true });
+    const removed = await deleteOrphanFile(file, (_path, staged) => {
+      if (staged) { mocks.sizes.set(file.path, 10); mocks.digests.set(file.path, 'c'.repeat(64)); }
+      return verifyStorageCleanupFile(projects, refs, file, { staged });
+    });
+    expect(removed).toBe(true);
+    expect(mocks.digests.get(file.path)).toBe('c'.repeat(64));
+    expect(mocks.sizes.get(file.path)).toBe(10);
+    expect(mocks.remove.mock.calls).toEqual([[mocks.rename.mock.calls[0][1]]]);
+    expect(await readUndoTrashEntries(storageCleanupDirectory('/p'))).toEqual([]);
+  });
+
+  it('旧项目在其他盘符时使用扫描到的根，确认后改根则保留原文件', async () => {
+    const root = 'D:/作品/旧项目';
+    mocks.roots.set('p', root);
+    addFiles(root, { 'image.png': 10 });
+    const projects = [project('p')], refs = new Set<string>();
+    const { orphans: [file] } = await scanStorageHealth(projects, refs, [], { captureOrphanDigests: true });
+    const verify: StorageCleanupVerifier = (_path, staged) =>
+      verifyStorageCleanupFile(projects, refs, file, { staged });
+    expect(file.root).toBe(root);
+    mocks.roots.set('p', 'E:/作品/旧项目');
+    expect(await deleteOrphanFile(file, verify)).toBe(false);
+    expect(mocks.rename).not.toHaveBeenCalled();
+    mocks.roots.set('p', root);
+    expect(await deleteOrphanFile(file, verify)).toBe(true);
+    expect(mocks.rename).toHaveBeenCalledWith(file.path, expect.stringContaining(`${storageCleanupDirectory(root)}/`));
+  });
+
+  it('新项目子根的本次暂存可清理，既有 .trash 文件仍受保护', async () => {
+    const native = nativeProject(), root = native.secondaryPath;
+    addFiles('/native', {});
+    addFiles(root, { 'unused.png': 10 });
+    addFiles(root + '/.trash', { 'older.png': 10 });
+    mocks.directories.get(root)!.push('.trash');
+    const projects = [native.view], refs = new Set<string>();
+    const { orphans: [file], trashes } = await scanStorageHealth(projects, refs, [], { captureOrphanDigests: true });
+    expect(trashes[0].files[0].referenced).toBe(true);
+    expect(file.root).toBe(root);
+    expect(await deleteOrphanFile(file, (_path, staged) => verifyStorageCleanupFile(projects, refs, file, { staged }))).toBe(true);
+    expect(mocks.rename).toHaveBeenCalledWith(file.path, expect.stringContaining(`${storageCleanupDirectory(root)}/`));
+    expect(mocks.sizes.has(root + '/.trash/older.png')).toBe(true);
+  });
+
+  it('空文件的身份变化会使确认失效，移动失败保留源文件', async () => {
+    addFiles('/p', { 'empty.txt': 0 });
+    const projects = [project('p')], refs = new Set<string>();
+    const { orphans: [file] } = await scanStorageHealth(projects, refs, [], { captureOrphanDigests: true });
+    const initialStat = mocks.lstat.getMockImplementation()!;
+    mocks.lstat.mockImplementation(async (path) => ({ ...await initialStat(path), mtime: new Date(10) }));
+    expect(await deleteOrphanFile(file, () => verifyStorageCleanupFile(projects, refs, file))).toBe(false);
+    expect(mocks.rename).not.toHaveBeenCalled();
+    mocks.lstat.mockImplementation(initialStat);
+    mocks.rename.mockRejectedValueOnce(new Error('busy'));
+    expect(await deleteOrphanFile(file, () => verifyStorageCleanupFile(projects, refs, file))).toBe(false);
+    expect(mocks.sizes.get(file.path)).toBe(0);
+    expect(mocks.remove).not.toHaveBeenCalled();
+    expect(mocks.fingerprintAssetImage).not.toHaveBeenCalled();
+  });
+
   it('引用核对期间新增实时引用或目标祖先变为链接时保留文件', async () => {
     addFiles('/p', { 'image.png': 10 });
     const file = { path: '/p/image.png', name: 'image.png', size: 10 };
@@ -190,6 +305,24 @@ describe('storage health accounting and cleanup', () => {
     expect(await verifyStorageCleanupFile([project('p')], live, file)).toBe(false);
     mocks.lstat.mockImplementation(async () => ({ isDirectory: true, isSymlink: true, isFile: false, size: 0 }));
     expect(await verifyStorageCleanupFile([project('p')], new Set(), file)).toBe(false);
+    expect(mocks.remove).not.toHaveBeenCalled();
+  });
+
+  it('Agent 工作区与旧脚本不进入清理，旧报告也不能删除', async () => {
+    const owner = project('p');
+    mocks.getAllProjects.mockResolvedValue([owner]);
+    addFiles('/p', { '_verify_v215.py': 4, 'user.py': 7 });
+    mocks.directories.get('/p')!.push('.agent-workspace', 'agent-results');
+    addFiles('/p/.agent-workspace', { 'draft.json': 8 });
+    addFiles('/p/agent-results', { 'result.json': 9 });
+
+    const report = await scanStorageHealth([owner], new Set(), [], { includeDuplicates: false });
+    expect(report.orphans.map((file) => file.path)).toEqual(['/p/user.py']);
+    expect(mocks.readDir).not.toHaveBeenCalledWith('/p/.agent-workspace');
+    expect(mocks.readDir).not.toHaveBeenCalledWith('/p/agent-results');
+    const file = { path: '/p/_verify_v215.py', name: '_verify_v215.py', size: 4 };
+    expect(await verifyStorageCleanupFile([owner], new Set(), file)).toBe(false);
+    expect(await deleteOrphanFile(confirmedFile(file.path), async () => true)).toBe(false);
     expect(mocks.remove).not.toHaveBeenCalled();
   });
 
@@ -267,7 +400,7 @@ describe('storage health accounting and cleanup', () => {
     expect(report.issues).toContainEqual(expect.objectContaining({ reason: 'native-protected' }));
     expect(mocks.invoke).toHaveBeenCalledWith('resolve_native_project_media_subroot', expect.objectContaining({ projectId: native.projectId, create: false }));
     expect(mocks.readDir).not.toHaveBeenCalledWith(`${native.secondaryPath}/.thumbnail`);
-    expect(await deleteOrphanFile('/native/paid-result.png', async () => true)).toBe(false);
+    expect(await deleteOrphanFile(confirmedFile('/native/paid-result.png'), async () => true)).toBe(false);
     expect(await clearTrashDir('/native/.trash', async () => true, [{ path: '/native/.trash/old.png', size: 5, digest: 'f'.repeat(64) }]))
       .toMatchObject({ deletedCount: 0, failedCount: 1 });
     await expect(prepareTrashCleanup(report.trashes)).rejects.toThrow();
@@ -311,10 +444,29 @@ describe('storage health accounting and cleanup', () => {
     expect(mocks.readDir).not.toHaveBeenCalledWith('/native/.private');
     for (const path of ['/native/used.png', '/native/media/paid.png', '/native/imports/retained.png',
       '/native/.trash/old.png', '/native/.ai-canvas-native-project.json']) {
-      expect(await deleteOrphanFile(path, async () => true)).toBe(false);
+      expect(await deleteOrphanFile(confirmedFile(path), async () => true)).toBe(false);
     }
-    expect(await deleteOrphanFile('/native/unused.png', async () => true)).toBe(true);
-    expect(mocks.remove.mock.calls.map(([path]) => path)).toEqual(['/native/unused.png']);
+    expect(await deleteOrphanFile(confirmedFile('/native/unused.png'), async () => true)).toBe(true);
+    expect(mocks.rename).toHaveBeenCalledWith('/native/unused.png', expect.stringContaining(`${storageCleanupDirectory('/native')}/`));
+    expect(mocks.remove).toHaveBeenCalledWith(mocks.rename.mock.calls[0][1]);
+  });
+
+  it('从作品主根保护回收站会话和未发送草稿引用的助手参考图', async () => {
+    const native = nativeProject();
+    const sent = 'chat-ref-11111111-1111-4111-8111-111111111111.png';
+    const draft = 'chat-ref-22222222-2222-4222-8222-222222222222.png';
+    addFiles('/native', { [sent]: 10, [draft]: 20, 'unused.png': 30 });
+    addFiles(native.secondaryPath, {});
+    mocks.getProjectConversations.mockImplementation(async (id: string, options?: { includeDeleted?: boolean }) =>
+      id === native.canvasId && options?.includeDeleted ? [{ id: 'trash-chat', deletedAt: 1 }] : []);
+    mocks.getConversationMessages.mockResolvedValue({ messages: [{ content: `参考 @image{${sent}|人物}` }], total: 1 });
+    const live = () => ({ paths: new Set<string>(), chatImageNames: new Set([draft]) });
+
+    const report = await scanStorageHealth([native.view], live);
+    expect(report.orphans.map((file) => file.path)).toEqual(['/native/unused.png']);
+    expect(await deleteOrphanFile(confirmedFile(`/native/${sent}`), async () => true)).toBe(false);
+    expect(await verifyStorageCleanupFile([native.view], live, { path: `/native/${draft}`, name: draft, size: 20 })).toBe(false);
+    expect(mocks.remove).not.toHaveBeenCalled();
   });
 
   it.each(['task', 'transfer'])('新作品有未完成 %s 时只保护自身，旧项目仍可清理', async (pending) => {
@@ -335,9 +487,10 @@ describe('storage health accounting and cleanup', () => {
 
     expect(report).toMatchObject({ complete: true, reclaimableSize: 7 });
     expect(report.orphans.map((file) => file.path)).toEqual(['/legacy/unused.png']);
-    expect(await deleteOrphanFile('/native/pending.png', async () => true)).toBe(false);
-    expect(await deleteOrphanFile('/legacy/unused.png', async () => true)).toBe(true);
-    expect(mocks.remove.mock.calls.map(([path]) => path)).toEqual(['/legacy/unused.png']);
+    expect(await deleteOrphanFile(confirmedFile('/native/pending.png'), async () => true)).toBe(false);
+    expect(await deleteOrphanFile(confirmedFile('/legacy/unused.png'), async () => true)).toBe(true);
+    expect(mocks.rename).toHaveBeenCalledWith('/legacy/unused.png', expect.stringContaining(`${storageCleanupDirectory('/legacy')}/`));
+    expect(mocks.remove).toHaveBeenCalledWith(mocks.rename.mock.calls[0][1]);
   });
 
   it('新项目相对引用继承所属素材根，不把子根文件误保护为同名主根文件', async () => {
@@ -351,9 +504,10 @@ describe('storage health accounting and cleanup', () => {
 
     expect(report.complete).toBe(true);
     expect(report.orphans.map((file) => file.path)).toEqual(['/native/same.png']);
-    expect(await deleteOrphanFile(`${native.secondaryPath}/same.png`, async () => true)).toBe(false);
-    expect(await deleteOrphanFile('/native/same.png', async () => true)).toBe(true);
-    expect(mocks.remove.mock.calls.map(([path]) => path)).toEqual(['/native/same.png']);
+    expect(await deleteOrphanFile(confirmedFile(`${native.secondaryPath}/same.png`), async () => true)).toBe(false);
+    expect(await deleteOrphanFile(confirmedFile('/native/same.png'), async () => true)).toBe(true);
+    expect(mocks.rename).toHaveBeenCalledWith('/native/same.png', expect.stringContaining(`${storageCleanupDirectory('/native')}/`));
+    expect(mocks.remove).toHaveBeenCalledWith(mocks.rename.mock.calls[0][1]);
   });
 
   it('实时引用使用当前画布的子根，拒绝未绑定素材根的相对引用', async () => {
@@ -383,7 +537,7 @@ describe('storage health accounting and cleanup', () => {
       return true;
     });
 
-    expect(await deleteOrphanFile('/native/unused.png', verify)).toBe(false);
+    expect(await deleteOrphanFile(confirmedFile('/native/unused.png'), verify)).toBe(false);
     expect(verify).toHaveBeenCalledOnce();
     expect(mocks.sizes.has('/native/unused.png')).toBe(true);
     expect(mocks.remove).not.toHaveBeenCalled();
@@ -403,7 +557,7 @@ describe('storage health accounting and cleanup', () => {
 
     expect(report.complete).toBe(true);
     expect(report.orphans.map((file) => file.path)).toEqual(['/native/unused.png']);
-    expect(await deleteOrphanFile('/native/historical.png', async () => true)).toBe(false);
+    expect(await deleteOrphanFile(confirmedFile('/native/historical.png'), async () => true)).toBe(false);
     expect(mocks.remove).not.toHaveBeenCalled();
   });
 
@@ -428,7 +582,7 @@ describe('storage health accounting and cleanup', () => {
       return true;
     });
 
-    expect(await deleteOrphanFile('/native/unused.png', verify)).toBe(false);
+    expect(await deleteOrphanFile(confirmedFile('/native/unused.png'), verify)).toBe(false);
     expect(verify).toHaveBeenCalledOnce();
     expect(mocks.sizes.has('/native/unused.png')).toBe(true);
     expect(mocks.remove).not.toHaveBeenCalled();
@@ -439,7 +593,7 @@ describe('storage health accounting and cleanup', () => {
     addFiles('/native', { 'unknown.png': 10 });
     mocks.readNativeStorageSnapshot.mockRejectedValue(new Error('snapshot unavailable'));
     await expect(scanStorageHealth([native.view], new Set())).rejects.toThrow('存储引用读取不完整');
-    expect(await deleteOrphanFile('/native/unknown.png', async () => true)).toBe(false);
+    expect(await deleteOrphanFile(confirmedFile('/native/unknown.png'), async () => true)).toBe(false);
     expect(mocks.remove).not.toHaveBeenCalled();
   });
 
@@ -453,13 +607,38 @@ describe('storage health accounting and cleanup', () => {
     expect(mocks.getProjectById).not.toHaveBeenCalled();
   });
 
+  it('已打开的分集允许核对存储，仍保留本机权威画布和正文引用的文件', async () => {
+    const native = nativeProject();
+    const owner: ProjectRecord = { ...native.aggregate.project, kind: 'series' };
+    const episode: EpisodeRecord = { id: 'e2-55555555-5555-4555-8555-555555555555', projectId: owner.id,
+      canvasId: native.canvasId, orderRank: 0, name: '第一集', createdAt: 1, updatedAt: 1,
+      epoch: 1, revision: 1, settingsPolicy: { mode: 'inherit', overrides: {} } };
+    const canvas: CanvasDocument = { ...native.aggregate.canvas!, episodeId: episode.id,
+      nodes: [{ data: { relativePath: 'used.png' } }] };
+    const aggregate: NativeProjectAggregate = { ...native.aggregate, project: owner, canvas, canvases: [canvas], episodes: [episode],
+      episodeContents: [{ episodeId: episode.id, storageRootRef: native.primary, revision: 4,
+        scriptFile: { fileName: 'script.txt', relativePath: 'script.txt' } }] };
+    mocks.listProjectCatalog.mockResolvedValue([{ dataModel: 'native', project: owner, episodes: [episode], episodeIds: [episode.id], canvasIds: [canvas.id] }]);
+    mocks.readNativeProjectCapture.mockResolvedValue({ aggregate, changeRevision: 10, exchange: null, includesHistory: false });
+    addFiles('/native', { 'used.png': 10, 'unused.png': 20, 'script.txt': 30 });
+    addFiles(native.secondaryPath, {});
+    const view: NativeProjectViewItem = { ...native.view, parentId: owner.id, nativeView: { ...native.view.nativeView,
+      episodeId: episode.id, orderRank: episode.orderRank, episodeRevision: episode.revision, episodeContentRevision: 4 } };
+
+    const report = await scanStorageHealth([view], new Set());
+    expect(report.complete).toBe(true);
+    expect(report.orphans.map((file) => file.path)).toEqual(['/native/unused.png']);
+    expect(await verifyStorageCleanupFile([view], new Set(), { path: '/native/used.png', name: 'used.png', size: 10 })).toBe(false);
+    expect(mocks.remove).not.toHaveBeenCalled();
+  });
+
   it('迁移冻结或模型切换时，不扫描为可清理结果，也不删除孤儿文件或回收站', async () => {
     addFiles('/a', { 'orphan.png': 10 });
     mocks.directories.set('/a/.trash', ['old.png']);
     mocks.sizes.set('/a/.trash/old.png', 5);
     mocks.assertLegacyProjectWritesAllowed.mockRejectedValue(new Error('项目模型状态已改变'));
     await expect(scanStorageHealth([project('a')], new Set())).rejects.toThrow('存储引用读取不完整');
-    expect(await deleteOrphanFile('/a/orphan.png', async () => true)).toBe(false);
+    expect(await deleteOrphanFile(confirmedFile('/a/orphan.png'), async () => true)).toBe(false);
     expect(await clearTrashDir('/a/.trash', async () => true, [{ path: '/a/.trash/old.png', size: 5, digest: 'f'.repeat(64) }])).toMatchObject({ deletedCount: 0, failedCount: 1 });
     expect(mocks.remove).not.toHaveBeenCalled();
   });
@@ -470,7 +649,7 @@ describe('storage health accounting and cleanup', () => {
       mocks.assertLegacyProjectWritesAllowed.mockRejectedValue(new Error('项目模型状态已改变'));
       return true;
     });
-    expect(await deleteOrphanFile('/a/orphan.png', verify)).toBe(false);
+    expect(await deleteOrphanFile(confirmedFile('/a/orphan.png'), verify)).toBe(false);
     expect(verify).toHaveBeenCalledOnce();
     expect(mocks.remove).not.toHaveBeenCalled();
   });
@@ -509,7 +688,7 @@ describe('storage health accounting and cleanup', () => {
 
     const report = await scanStorageHealth([project('a')], new Set());
     expect(report.orphans.map((file) => file.path)).toEqual(['/a/unused.png']);
-    expect(await deleteOrphanFile('/a/renamed.png', async () => true)).toBe(false);
+    expect(await deleteOrphanFile(confirmedFile('/a/renamed.png'), async () => true)).toBe(false);
     expect(mocks.remove).not.toHaveBeenCalled();
   });
 

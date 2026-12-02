@@ -432,9 +432,9 @@ env_key = "AI_CANVAS_CODEX_API_KEY"
 相关用例已写入，尚未执行。可在仓库根目录执行下列命令；以下是验收计划，不是已运行记录，用户明确授权前助手不执行。
 
 ```powershell
-npx vitest run tests/services/pluginContractCatalog.test.ts tests/services/pluginHealthService.test.ts tests/services/chat/pluginInspectionTools.test.ts
-npx vitest run tests/services/pluginPreviewService.test.ts tests/services/pluginUiFrameDocument.test.ts tests/services/pluginPreviewBootstrap.test.ts
-npx vitest run tests/services/pluginDependencyService.test.ts tests/services/pluginLifecycleScope.test.ts tests/services/creationProfileManifest.test.ts tests/services/creationProfileService.test.ts
+npx vitest run tests/services/plugins/pluginContractCatalog.test.ts tests/services/plugins/pluginHealthService.test.ts tests/services/chat/pluginInspectionTools.test.ts
+npx vitest run tests/services/plugins/pluginPreviewService.test.ts tests/services/plugins/pluginUiFrameDocument.test.ts tests/services/plugins/pluginPreviewBootstrap.test.ts
+npx vitest run tests/services/plugins/pluginDependencyService.test.ts tests/services/plugins/pluginLifecycleScope.test.ts tests/services/creationProfileManifest.test.ts tests/services/creationProfileService.test.ts
 npx vitest run tests/services/chat/agentDurabilityService.test.ts tests/services/chat/agentResultService.test.ts tests/services/chat/resultTools.test.ts tests/services/chat/conversationBranchService.test.ts
 npx vitest run tests/services/chat/teamGraphService.test.ts tests/services/chat/teamTaskBoardPersistence.test.ts tests/components/agentTeamControls.test.tsx
 npx vitest run tests/scripts/aiCanvasCli.test.mjs tests/services/chat/externalAgentRegistry.test.ts tests/services/chat/codexAppServerAdapter.test.ts tests/scripts/nativeAppCommandAcl.test.ts

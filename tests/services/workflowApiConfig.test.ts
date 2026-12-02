@@ -5,9 +5,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseConnectionShare, serializeConnection } from '../../src/services/ai/providerConnectionTransfer';
 import { getProviderDefinition, fetchProviderModelCatalog } from '../../src/services/ai/providerCatalogService';
 import { testProviderConnection } from '../../src/services/testConnection';
-import { saveAutodlWorkflowTemplate, saveWorkflowApiDrafts, parseWorkflowApiFields } from '../../src/services/workflowApi/workflowApiConfig';
+import { saveWorkflowApiDrafts, parseWorkflowApiFields } from '../../src/services/workflowApi/workflowApiConfig';
 import { useAppStore } from '../../src/store/useAppStore';
-import { findMediaModelOption } from '../../src/components/nodes/shared/defaultModels';
+import { findMediaModelOption } from '../../src/services/ai/modelCatalog';
 import { workflowExecution } from '../../src/services/workflowExecutionService';
 import { createWorkflowApiDraft } from '../../src/services/workflowApi/workflowApiDefinition';
 import { WORKFLOW_RANDOM_SEED } from '../../src/services/workflowSeed';
@@ -44,36 +44,41 @@ describe('工作流 API 配置与目录', () => {
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
   it('模板保存复用工作流 Store，编辑保持同一 ID，视频菜单使用正确执行类型', async () => {
-    await saveAutodlWorkflowTemplate('autodl-workflow', { seed: 0, duration: 12, resolution: '480p', ratio: '1:1' });
+    const draft = createWorkflowApiDraft('autodl');
+    await saveWorkflowApiDrafts('autodl-workflow', [draft]);
     const first = useAppStore.getState().workflows[0];
-    await saveAutodlWorkflowTemplate('autodl-workflow', { seed: 0, duration: 7 });
+    const edited = structuredClone(draft);
+    edited.manifest.parameters.duration.default = 7;
+    await saveWorkflowApiDrafts('autodl-workflow', [edited]);
     const workflows = useAppStore.getState().workflows;
     expect(workflows).toHaveLength(1); expect(workflows[0].id).toBe(first.id);
-    expect(workflowExecution(workflows[0])).toMatchObject({ provider: 'workflow-api', workflowId: first.id, seedanceDuration: 7 });
+    expect(workflows[0].workflowApi).toMatchObject({ version: 2, parameters: { duration: { default: 7 } } });
+    expect(workflowExecution(workflows[0])).toMatchObject({ provider: 'workflow-api', workflowId: first.id, workflowInputs: {} });
     expect(findMediaModelOption(`workflow-api/${first.id}`, [], undefined, workflows)).toMatchObject({ provider: 'workflow-api', groupName: '工作流 API', providerConfigId: 'autodl-workflow', mediaKind: 'video' });
   });
-  it('分享往返保留默认参数、绑定新连接并排除 Token', async () => {
-    await saveAutodlWorkflowTemplate('autodl-workflow', { seed: 0, duration: 15, resolution: '480p', ratio: '1:1' });
-    const share = serializeConnection(connection, useAppStore.getState().workflows);
-    expect(share).not.toContain(connection.apiKey);
-    const parsed = parseConnectionShare(share)!;
+  it('旧版分享导入为 V2 草稿，保留默认值、绑定新连接并排除 Token', async () => {
+    const text = serializeConnection(connection);
+    expect(text).not.toContain(connection.apiKey);
+    const share = JSON.parse(text);
+    share.workflowApi.defaults = { seed: 0, duration: 15, resolution: '480p', ratio: '1:1' };
+    const parsed = parseConnectionShare(JSON.stringify(share))!;
     expect(parsed.config.apiKey).toBe(''); expect(parsed.config.selectedModels).toEqual([]);
-    expect(parsed.workflowApiDrafts?.[0].manifest.parameters).toMatchObject({ seed: { default: 0 }, duration: { default: 15 }, resolution: { default: '480p(1:1)' } });
+    const parameters = { seed: { default: 0 }, duration: { default: 15 }, resolution: { default: '480p(1:1)' } };
+    expect(parsed.workflowApiDrafts?.[0].manifest).toMatchObject({ version: 2, parameters });
     await saveWorkflowApiDrafts('new-connection', parsed.workflowApiDrafts!);
-    expect(useAppStore.getState().workflows[1].workflowApi?.connectionId).toBe('new-connection');
+    expect(useAppStore.getState().workflows[0].workflowApi).toMatchObject({ version: 2, connectionId: 'new-connection', parameters });
   });
   it.each(['unknown-workflow', '../../other'])('导入拒绝未知工作流 %s，不回退到普通模型', (workflowId) => {
     const share = JSON.parse(serializeConnection(connection)); share.workflowApi.workflowId = workflowId;
     expect(parseConnectionShare(JSON.stringify(share))).toBeNull();
   });
-  it('损坏的地址、manifest、默认值和重复参数在保存前拒绝', async () => {
-    for (const patch of [{ token: 'secret' }, { defaults: { duration: null } }, { adapter: 'other' }]) {
+  it('损坏的地址、manifest、默认值和重复参数在保存前拒绝', () => {
+    for (const patch of [{ token: 'secret' }, { defaults: { duration: null } }, { defaults: { duration: 16 } }, { adapter: 'other' }]) {
       const share = JSON.parse(serializeConnection(connection)); Object.assign(share.workflowApi, patch);
       expect(parseConnectionShare(JSON.stringify(share))).toBeNull();
     }
     const share = JSON.parse(serializeConnection(connection)); share.connection.baseUrl = 'https://user:password@autodl.art/v1';
     expect(parseConnectionShare(JSON.stringify(share))).toBeNull();
-    await expect(saveAutodlWorkflowTemplate('autodl-workflow', { duration: 16 })).rejects.toThrow();
     expect(mocks.save).not.toHaveBeenCalled();
     expect(parseWorkflowApiFields({ 'workflow::seed': '0' })).toEqual({ seed: 0 });
     expect(() => parseWorkflowApiFields({ seed: '1', 'workflow::seed': '2' })).toThrow('重复');

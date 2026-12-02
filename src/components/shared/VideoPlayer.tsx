@@ -7,7 +7,7 @@ import { releaseViewportVideoElement } from './viewportVideoResource';
 import { useT } from '../../i18n';
 import { useComfyMediaSource } from '../../hooks/useComfyMediaSource';
 import { useComfyImageSource } from '../../hooks/useComfyImageSource';
-import { shouldLoadNativeComfyMedia } from '../../services/comfyMediaSource';
+import { shouldLoadNativeComfyMedia } from '../../services/comfyWorkflow/comfyMediaSource';
 
 export interface VideoPlayerMetadata { width: number; height: number; duration: number }
 export interface VideoPlayerProps {

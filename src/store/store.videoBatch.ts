@@ -63,8 +63,8 @@ export const createVideoBatchSlice: StateCreator<AppState, [], [], VideoBatchSli
       try {
         const { signal } = controller;
         if (recovery.nativeOperationId) {
-          const { inspectNativeVolcengineTask, resumeNativeVolcengineTask } = await import('../services/nativeVolcengineRecovery');
-          const { readNativeMediaRecoverySummary } = await import('../services/nativeMediaRecoverySummary');
+          const { inspectNativeVolcengineTask, resumeNativeVolcengineTask } = await import('../services/ai/nativeMedia/nativeVolcengineRecovery');
+          const { readNativeMediaRecoverySummary } = await import('../services/ai/nativeMedia/nativeMediaRecoverySummary');
           const record = await inspectNativeVolcengineTask(recovery.nativeOperationId);
           signal.throwIfAborted();
           if (record.canvasId !== projectId || record.nodeId !== nodeId || record.category !== 'video'

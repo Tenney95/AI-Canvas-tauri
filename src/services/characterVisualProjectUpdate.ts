@@ -1,4 +1,4 @@
-import { getConfiguredModelGroups, getGeneralModelGroups } from '../components/nodes/shared/defaultModels';
+import { getConfiguredModelGroups, getGeneralModelGroups } from './ai/modelCatalog';
 import { t } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 import { seriesOwnerId } from '../store/store.utils';

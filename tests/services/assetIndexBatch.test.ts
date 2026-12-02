@@ -40,15 +40,74 @@ describe('项目素材的跨平台相对路径', () => {
     { root: '/project/data', path: '/project/DATA/image.png', relative: undefined },
     { root: '/project/data', path: '/project/database/image.png', relative: undefined },
     { root: 'C:/Project/Data', path: 'c:/project/data/Image.PNG', relative: 'Image.PNG' },
+    { root: 'D:/', path: 'd:/Project/Image.PNG', relative: 'Project/Image.PNG' },
+    { root: 'D:\\', path: 'd:\\Project\\Image.PNG', relative: 'Project/Image.PNG' },
+    { root: '\\\\?\\D:\\', path: 'd:/Project/Image.PNG', relative: 'Project/Image.PNG' },
+    { root: 'D:', path: 'd:/Project/Image.PNG', relative: 'Project/Image.PNG' },
+    { root: 'd:', path: 'D:/Project/Image.PNG', relative: 'Project/Image.PNG' },
+    { root: 'D:/', path: 'D:Project/Image.PNG', relative: undefined },
+    { root: 'D:/', path: 'E:/Project/Image.PNG', relative: undefined },
+    { root: 'D:/Project', path: 'd:/ProjectCopy/Image.PNG', relative: undefined },
     { root: '//Server/Share/Data', path: '//server/share/data/Image.PNG', relative: 'Image.PNG' },
     { root: '//Server/Share/Data', path: '//server/other/data/Image.PNG', relative: undefined },
   ])('$root ← $path', async ({ root, path, relative }) => {
     const { getRelativeAssetPath } = await import('../../src/services/fs/assetIndex');
     expect(getRelativeAssetPath(path, root)).toBe(relative);
   });
+
+  it('按盘符根登记素材时，将相对路径与规范化盘符一并保存', async () => {
+    const { identifyAsset } = await import('../../src/services/fs/assetIndex');
+    const { getAssetIndexById } = await import('../../src/services/indexedDbService');
+    const indexed = await identifyAsset('d:/Project/Image.PNG', { rootPath: 'D:/', source: 'folder' });
+    expect(await getAssetIndexById(indexed.assetId)).toMatchObject({
+      rootPath: 'D:', relativePath: 'Project/Image.PNG',
+    });
+  });
+
+  it('首次按路径登记原生项目文件时使用绑定主根，刷新已有素材时复用定位', async () => {
+    const core = await import('../../src/services/fs/core');
+    vi.spyOn(core, 'getNativeProjectOwner').mockReturnValue('project');
+    const getRoot = vi.spyOn(core, 'getProjectDataDir').mockResolvedValue('D:/Project');
+    const { identifyAsset } = await import('../../src/services/fs/assetIndex');
+    const db = await import('../../src/services/indexedDbService');
+    const options = { projectId: 'canvas', source: 'project' as const };
+    const path = 'd:/project/Image.PNG';
+
+    const saved = await identifyAsset(path, options);
+    expect(await db.getAssetIndexById(saved.assetId)).toMatchObject({
+      rootPath: 'D:/Project', relativePath: 'Image.PNG', projectId: 'canvas',
+    });
+    expect(await identifyAsset(path, options)).toEqual(saved);
+    expect(getRoot).toHaveBeenCalledExactlyOnceWith('canvas');
+  });
+
+  it.each(['D:/Project/roots/r2-test/image.png', 'D:/ProjectCopy/image.png', 'D:/Project/../image.png'])(
+    '不把子根或主根外的文件登记为主根内相对路径（%s）', async (path) => {
+      const core = await import('../../src/services/fs/core');
+      vi.spyOn(core, 'getNativeProjectOwner').mockReturnValue('project');
+      vi.spyOn(core, 'getProjectDataDir').mockResolvedValue('D:/Project');
+      const { identifyAsset } = await import('../../src/services/fs/assetIndex');
+      const result = await identifyAsset(path, { source: 'project', projectId: 'project' });
+      expect(result.rootPath).toBeUndefined();
+      expect(result.relativePath).toBeUndefined();
+    },
+  );
 });
 
 describe('asset index batch persistence', () => {
+  it('非零修改时间只查旧索引，修改时间为零时仍查原生恢复素材', async () => {
+    const db = await import('../../src/services/indexedDbService');
+    const native = await import('../../src/services/indexedDb/nativeAssetRepository');
+    const legacy = record('legacy');
+    await db.putAssetIndex(legacy);
+    const readNative = vi.spyOn(native, 'readNativeAssets').mockResolvedValue([]);
+
+    await expect(db.getAssetIndexesByFingerprint('1:1')).resolves.toEqual([legacy]);
+    expect(readNative).not.toHaveBeenCalled();
+    await expect(db.getAssetIndexesByFingerprint('1:0')).resolves.toEqual([]);
+    expect(readNative).toHaveBeenCalledOnce();
+  });
+
   it('reads the relocation journal once after every tombstone check and does not cache across batches', async () => {
     const db = await import('../../src/services/indexedDbService');
     await seed('metadata', [{ id: 'media-relocations', moves: [] }]);

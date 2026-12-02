@@ -3,7 +3,7 @@
  *
  * 复用结构化提示词与解析，只返回可审阅候选。入库由显式提交动作完成。
  */
-import { getConfiguredModelGroups } from '../components/nodes/shared/defaultModels';
+import { getConfiguredModelGroups } from './ai/modelCatalog';
 import {
   fillTemplate,
   getSlashCommands,

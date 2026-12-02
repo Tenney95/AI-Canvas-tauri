@@ -39,6 +39,8 @@ const mocks = vi.hoisted(() => ({
     customStyles: [] as Array<Record<string, unknown>>,
     workflows: [] as WorkflowDefinition[],
     messages: [] as ChatMessage[],
+    activeConversationId: 'conversation-1',
+    chatHistoryPage: null as { conversationId: string; messages: ChatMessage[] } | null,
     updateMessage: vi.fn(),
     addMessage: vi.fn(),
   },
@@ -49,7 +51,7 @@ vi.mock('../../src/store/useAppStore', () => ({
     getState: () => mocks.storeState,
   },
 }));
-vi.mock('../../src/components/nodes/shared/defaultModels', () => ({
+vi.mock('../../src/services/ai/modelCatalog', () => ({
   findMediaModelOption: (modelRef: string) => ({
     value: modelRef,
     label: modelRef,
@@ -91,7 +93,7 @@ vi.mock('../../src/services/pollManager', () => ({
   updatePendingTask: mocks.updatePendingTask,
 }));
 vi.mock('../../src/services/chat/chatHistoryService', () => ({ persistMessage: mocks.persistMessage }));
-vi.mock('../../src/services/nativeMediaOriginPersistence', () => ({ persistNativeMediaOrigin: mocks.persistNativeMediaOrigin }));
+vi.mock('../../src/services/ai/nativeMedia/nativeMediaOriginPersistence', () => ({ persistNativeMediaOrigin: mocks.persistNativeMediaOrigin }));
 
 import {
   MEDIA_PERSIST_FAILED_MESSAGE,
@@ -126,6 +128,7 @@ beforeEach(() => {
   mocks.storeState.customStyles = [];
   mocks.storeState.workflows = [];
   mocks.storeState.messages = [];
+  mocks.storeState.chatHistoryPage = null;
   mocks.storeState.config.generalModels = [];
   mocks.storeState.config.providers = { openai: { name: 'OpenAI', apiKey: 'secret' } };
   mocks.generateImage.mockResolvedValue({ url: 'https://cdn.example/image.png', width: 1, height: 1 });
@@ -889,22 +892,26 @@ describe('async media task identity', () => {
     expect(getRecoverableMessageTask(childMessage.id)).toBeUndefined();
   });
 
-  it('从任何子图确认交付前都必须持久化同一作业全部四条消息', async () => {
+  it.each([false, true])('从任何子图确认交付前持久化同一作业全部消息，历史分页 %s', async (history) => {
     const receipt = { projectId: 'project-1', nodeId: 'mj-tracking', taskId: 'mj-original', attemptId: 'mj-attempt' };
     const task: PendingTask = { ...receipt, nodeType: 'ai-image', provider: 'general', taskType: 'custom-protocol',
       submitted: true, batchCount: 4, expectedImageOutputs: 4, mediaContext: { projectId: 'project-1', conversationId: 'conversation-1',
         messageId: 'mj-message', deliveryMode: 'message' } };
     mocks.getPendingTasksForProject.mockReturnValue([task]);
-    mocks.storeState.messages = Array.from({ length: 4 }, (_, index): ChatMessage => ({ id: `mj-${index}`,
+    const messages = Array.from({ length: 4 }, (_, index): ChatMessage => ({ id: `mj-${index}`,
       conversationId: 'conversation-1', role: 'assistant', content: '', timestamp: 1, status: 'done',
       mediaResult: { id: imageBatchArtifactId(receipt, index), kind: 'image', taskReceipt: receipt, deliveryMode: 'chat',
         url: `asset://mj-${index}.png`, sourceUrl: `https://cdn.example/mj-${index}.png`, persistence: 'saved',
         prompt: '猫', provider: 'general', modelId: 'general/mj', createdAt: 1 } }));
+    if (history) {
+      mocks.storeState.chatHistoryPage = { conversationId: 'conversation-1', messages: messages.slice(0, 3) };
+      mocks.storeState.messages = messages.slice(3);
+    } else mocks.storeState.messages = messages;
     mocks.persistMessage.mockRejectedValueOnce(new Error('history unavailable'));
-    await completeMediaMessageDelivery('mj-2', mocks.storeState.messages[2].mediaResult!, true);
+    await completeMediaMessageDelivery('mj-2', messages[2].mediaResult!, true);
     expect(mocks.completeMediaNodeTask).not.toHaveBeenCalled();
     mocks.persistMessage.mockResolvedValue(undefined);
-    await completeMediaMessageDelivery('mj-2', mocks.storeState.messages[2].mediaResult!, true);
+    await completeMediaMessageDelivery('mj-2', messages[2].mediaResult!, true);
     expect(mocks.completeMediaNodeTask).toHaveBeenCalledWith(receipt);
     expect(mocks.persistMessage.mock.calls.slice(-4).map(([message]) => message.id)).toEqual(['mj-0', 'mj-1', 'mj-2', 'mj-3']);
   });

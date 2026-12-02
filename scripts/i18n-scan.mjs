@@ -13,6 +13,7 @@
  */
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import ts from 'typescript';
 
 const ROOT = process.cwd();
 const args = process.argv.slice(2);
@@ -37,8 +38,6 @@ const wrapped = new Map(); // 真正被 t('中文') 包裹
 const bare = new Map(); // 未包裹：text -> { files, kind }
 
 const RE_STRING = /(['"`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
-/** 只认 `t(`，不吃 showToast( / confirmAction( 等以 t 结尾的函数 */
-const RE_T_CALL = /(?<![\w$.])t\(\s*$/;
 
 const RE_TOAST = /showToast|toast\.(success|error|info|warning)|\.toast\(/;
 const RE_DIALOG = /confirmAction|confirm\(|showConfirm|Modal\.confirm|window\.alert|\balert\(|askConfirm|openConfirm/;
@@ -52,19 +51,38 @@ function isCommentLine(line) {
 
 for (const file of files) {
   const src = readFileSync(file, 'utf8');
+  if (!CJK.test(src)) continue;
   const rel = relative(ROOT, file).replace(/\\/g, '/');
+  const tree = ts.createSourceFile(file, src, ts.ScriptTarget.Latest);
+  const wrappedStarts = new Set();
+  // 条件可以动态变化，两个结果分支里的固定文案仍然可以逐个检查。
+  function collectWrapped(arg) {
+    if (ts.isParenthesizedExpression(arg)) {
+      collectWrapped(arg.expression);
+    } else if (ts.isConditionalExpression(arg)) {
+      collectWrapped(arg.whenTrue);
+      collectWrapped(arg.whenFalse);
+    } else if (ts.isStringLiteralLike(arg) && CJK.test(arg.text)) {
+      const start = arg.getStart(tree);
+      const text = src.slice(start + 1, arg.end - 1);
+      if (!wrapped.has(text)) wrapped.set(text, new Set());
+      wrapped.get(text).add(rel);
+      wrappedStarts.add(start);
+    }
+  }
+  function visit(node) {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 't') {
+      const arg = node.arguments[0];
+      if (arg) collectWrapped(arg);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(tree);
   let m;
   RE_STRING.lastIndex = 0;
   while ((m = RE_STRING.exec(src))) {
     const text = m[2];
-    if (!CJK.test(text)) continue;
-    if (/[{}<>]/.test(text)) continue; // 跳过含占位符/标签片段的复杂串
-    const before = src.slice(Math.max(0, m.index - 12), m.index);
-    if (RE_T_CALL.test(before.trimEnd())) {
-      if (!wrapped.has(text)) wrapped.set(text, new Set());
-      wrapped.get(text).add(rel);
-      continue;
-    }
+    if (wrappedStarts.has(m.index) || !CJK.test(text) || /[{}<>]/.test(text)) continue;
     // 未包裹：按所在行上下文分类
     const lineStart = src.lastIndexOf('\n', m.index) + 1;
     const line = src.slice(lineStart, src.indexOf('\n', m.index) === -1 ? src.length : src.indexOf('\n', m.index));

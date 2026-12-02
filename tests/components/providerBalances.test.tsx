@@ -46,7 +46,7 @@ vi.mock('../../src/components/shared/AnimatedButton', () => ({ default: 'button'
 vi.mock('../../src/components/shared/ProviderBadge', () => ({ default: 'badge' }));
 vi.mock('../../src/components/settings/ProviderConnectionDialog', () => ({ default: 'dialog' }));
 vi.mock('../../src/components/settings/DreaminaLoginModal', () => ({ default: 'dreamina' }));
-vi.mock('../../src/components/nodes/shared/defaultModels', () => ({ defaultModelGroups: [] }));
+vi.mock('../../src/services/ai/modelCatalog', () => ({ defaultModelGroups: [] }));
 
 import ApiKeySettings from '../../src/components/settings/ApiKeySettings';
 

@@ -6,6 +6,7 @@ use crate::path_policy::{
     ensure_trusted_caller, is_link_or_reparse, reauthorize_existing_plain_directory_with_roots,
     PathAccess,
 };
+use crate::registry_write::{write_registry_file, RegistryWriteErrors, RegistryWriteMode};
 use crate::skill_archive::{safe_archive_path, MAX_ENTRIES, MAX_EXPANDED_BYTES, MAX_FILE_BYTES};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -221,33 +222,18 @@ fn write_registry(directory: &Path, registry: &Registry) -> Result<(), String> {
     let file = directory.join("sources.json");
     let temporary = directory.join(format!("{}.tmp", new_source_id()));
     let backup = directory.join("sources.json.bak");
-    let result = (|| {
-        let mut output = OpenOptions::new().write(true).create_new(true).open(&temporary)
-            .map_err(|_| "无法保存 Skill 来源注册表")?;
-        output.write_all(&bytes).and_then(|_| output.sync_all()).map_err(|_| "无法保存 Skill 来源注册表")?;
-        drop(output);
-        match fs::symlink_metadata(&file) {
-            Ok(_) => {
-                plain_file(&file)?;
-                match fs::symlink_metadata(&backup) {
-                    Ok(_) => { plain_file(&backup)?; fs::remove_file(&backup).map_err(|_| "无法更新 Skill 来源注册表")?; },
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-                    Err(_) => return Err("无法更新 Skill 来源注册表".into()),
-                }
-                fs::rename(&file, &backup).map_err(|_| "无法更新 Skill 来源注册表")?;
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-            Err(_) => return Err("无法更新 Skill 来源注册表".into()),
-        }
-        if fs::rename(&temporary, &file).is_err() {
-            if !file.exists() && plain_file(&backup).is_ok() { let _ = fs::rename(&backup, &file); }
-            return Err("无法提交 Skill 来源注册表".into());
-        }
-        if plain_file(&backup).is_ok() { let _ = fs::remove_file(&backup); }
-        Ok(())
-    })();
-    if result.is_err() && plain_file(&temporary).is_ok() { let _ = fs::remove_file(&temporary); }
-    result
+    write_registry_file(
+        &file,
+        &temporary,
+        &backup,
+        &bytes,
+        RegistryWriteMode::ExclusiveSynced(plain_file),
+        RegistryWriteErrors {
+            write: "无法保存 Skill 来源注册表",
+            prepare: "无法更新 Skill 来源注册表",
+            commit: "无法提交 Skill 来源注册表",
+        },
+    )
 }
 
 fn new_source_id() -> String {
@@ -625,6 +611,12 @@ fn plan_managed_removal(root: &Path, target: &Path, directory: bool,
 
 fn execute_managed_removal(plan: &SkillRemovalPlan,
     authorize: &impl Fn(&Path) -> Result<(), String>) -> Result<(), String> {
+    #[cfg(windows)]
+    for entry in plan.entries.iter().filter(|entry| !entry.directory) {
+        if removal_metadata(&plan.root, &entry.path, false)?.permissions().readonly() {
+            return Err(REMOVE_ERROR.into());
+        }
+    }
     let directories: BTreeMap<_, _> = plan.entries.iter().filter(|entry| entry.directory)
         .map(|entry| (entry.path.as_path(), entry.identity)).collect();
     // 广度优先预检的逆序保证先删子项；不用 remove_dir_all 跟随后来替换的父目录。
@@ -638,9 +630,11 @@ fn execute_managed_removal(plan: &SkillRemovalPlan,
                 if file_id::get_file_id(ancestor).ok().as_ref() != Some(identity) { return Err(REMOVE_CHANGED.into()); }
             }
         }
-        removal_metadata(&plan.root, &entry.path, entry.directory)?;
+        let _metadata = removal_metadata(&plan.root, &entry.path, entry.directory)?;
         authorize(&entry.path)?;
         if file_id::get_file_id(&entry.path).ok() != Some(entry.identity) { return Err(REMOVE_CHANGED.into()); }
+        #[cfg(windows)]
+        if !entry.directory && _metadata.permissions().readonly() { return Err(REMOVE_ERROR.into()); }
         let result = if entry.directory { fs::remove_dir(&entry.path) } else { fs::remove_file(&entry.path) };
         result.map_err(|_| REMOVE_ERROR)?;
     }

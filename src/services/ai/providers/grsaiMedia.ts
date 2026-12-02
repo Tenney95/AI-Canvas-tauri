@@ -2,10 +2,8 @@
 import { GRSAI_BASE_URL } from '../../../constants/api';
 import { useAppStore } from '../../../store/useAppStore';
 import { captureLegacyCanvasContext } from '../../projectExecutionContext';
-import { assertNativeVideoSubmissionInput, captureNativeVideoSubmissionBaseline, isNativeVideoSubmissionGuard, type NativeMediaSubmissionPreparation } from '../../nativeVideoSubmission';
-import { assertNativeMediaPrepared, prepareNativeMediaTask, recordNativeMediaSubmission, type NativeMediaTaskRecord } from '../../indexedDb/nativeMediaTaskRepository';
-import { sha256BytesHex } from '../../mediaDataUrl';
-import { projectModelSourceToken } from '../../projectModelComparisonMaterial';
+import { assertNativeBuiltinVideoPrepared, assertNativeVideoSubmissionInput, isNativeVideoSubmissionGuard, prepareNativeBuiltinVideoTask, retainNativeVideoSubmissionFailure, type NativeMediaSubmissionPreparation } from '../nativeMedia/nativeVideoSubmission';
+import { recordNativeMediaSubmission, type NativeMediaTaskRecord } from '../../indexedDb/nativeMediaTaskRepository';
 import { captureVideoTaskGeneration, cleanupNodePolling, pauseMediaTask, registerNodePolling, removeFailedMediaTask, savePendingTask, updatePendingTask } from '../../pollManager';
 import { PollTaskFailedError } from '../../pollTask';
 import { getHttpResponseError } from '../httpUtils';
@@ -17,8 +15,8 @@ import { extractModelName } from '../helpers';
 import { resolveImageUrlArray } from '../imageUtils';
 import { pollResolvedModelProtocol, submitModelProtocol } from '../modelProtocol';
 import type { MediaProviderAdapter } from '../mediaProviderRegistry';
-import { continueNativeMediaTask, createNativeMediaPendingError } from '../../nativeMediaTaskContinuation';
-import { isSafeNativeProtocolTaskId } from '../../nativeProtocolContext';
+import { continueNativeMediaTask, createNativeMediaPendingError } from '../nativeMedia/nativeMediaTaskContinuation';
+import { isSafeNativeProtocolTaskId } from '../nativeMedia/nativeProtocolContext';
 
 export const grsaiMediaProviderAdapter: MediaProviderAdapter = {
   providerId: 'grsai', capabilities: ['video'],
@@ -44,7 +42,7 @@ export const grsaiMediaProviderAdapter: MediaProviderAdapter = {
     if (!Number.isInteger(duration) || duration < 1 || duration > capability.maxDuration!) {
       throw new Error(`GRSAI H3 ${resolution} 时长仅支持 1–${capability.maxDuration} 秒`);
     }
-    const nodeSignal = params.nodeId ? registerNodePolling(params.nodeId) : undefined;
+    const nodeSignal = params.nodeId ? registerNodePolling(params.nodeId, externalSignal) : undefined;
     const projectId = useAppStore.getState().currentProjectId;
     const videoGeneration = captureVideoTaskGeneration(params.nodeId);
     let receipt: MediaTaskReceipt | undefined;
@@ -54,7 +52,7 @@ export const grsaiMediaProviderAdapter: MediaProviderAdapter = {
     let nativePreparation: NativeMediaSubmissionPreparation | undefined;
     let nativeRemoteId: string | undefined;
     const nativeContext = captureLegacyCanvasContext(useAppStore.getState());
-    const signal = nodeSignal && externalSignal ? AbortSignal.any([nodeSignal, externalSignal]) : nodeSignal ?? externalSignal;
+    const signal = nodeSignal ?? externalSignal;
     try {
       signal?.throwIfAborted();
       const imageReferences = input.references?.filter((ref) => ref.kind === 'image');
@@ -76,13 +74,9 @@ export const grsaiMediaProviderAdapter: MediaProviderAdapter = {
         if (nativeContext?.modelGeneration !== 1) throw new Error('原生视频画布已切换，未提交请求');
         nativePreparation = await useAppStore.getState().beginNativeMediaSubmissionPreparation(nativeContext);
         signal?.throwIfAborted();
-        const baseline = await captureNativeVideoSubmissionBaseline(nativeContext, params.nodeId!, undefined, 'media-input-v3', { preparedReferences: true, preparation: nativePreparation });
-        const protocolDigest = await sha256BytesHex(new TextEncoder().encode(projectModelSourceToken(GRSAI_H3_PROTOCOL)));
-        nativeTask = await prepareNativeMediaTask({ context: nativeContext, operationId: crypto.randomUUID(), nodeId: params.nodeId!,
-          inputFingerprint: baseline.inputFingerprint, sourceCanvasRevision: baseline.canvasRevision, fingerprintScheme: 'media-input-v3',
-          modelRef: `grsai/${model}`, protocolDigest, requestFingerprint: await sha256BytesHex(new TextEncoder().encode(projectModelSourceToken(variables))),
-          recovery: { kind: 'builtin-video', modelId: model, digest: protocolDigest },
-          providerConfigId: 'grsai', providerBase: baseUrl, category: 'video' });
+        nativeTask = await prepareNativeBuiltinVideoTask(nativeContext, params.nodeId!, nativePreparation, {
+          providerConfigId: 'grsai', providerBase: baseUrl, modelId: model, requestMaterial: variables,
+        });
       }
       signal?.throwIfAborted();
       if (beforeSubmit) await beforeSubmit();
@@ -90,11 +84,9 @@ export const grsaiMediaProviderAdapter: MediaProviderAdapter = {
       if (!nativeTask && params.nodeId && projectId) receipt = savePendingTask({ nodeId: params.nodeId, projectId, nodeType: 'ai-video',
         provider: 'grsai', providerConfigId: 'grsai', taskId: '', taskType: 'custom-protocol', videoGeneration, submitted: false });
       if (nativeTask) {
-        if (!nativeContext) throw new Error('原媒体画布已变化');
-        await assertNativeVideoSubmissionInput(nativeTask, nativeContext);
-        await assertNativeMediaPrepared(nativeTask, { preparation: nativePreparation });
+        const context = await assertNativeBuiltinVideoPrepared(nativeTask, nativeContext, nativePreparation);
         await beforeSubmit?.();
-        await assertNativeVideoSubmissionInput(nativeTask, nativeContext);
+        await assertNativeVideoSubmissionInput(nativeTask, context);
         signal?.throwIfAborted();
       }
       nativePreparation?.assertCurrent(); requestSent = true; nativePreparation?.release();
@@ -126,8 +118,7 @@ export const grsaiMediaProviderAdapter: MediaProviderAdapter = {
       if (error instanceof Error && ['NativeMediaTaskPending', 'NativeMediaTaskDelivered', 'NativeMediaTaskFailed'].includes(error.name)) throw error;
       const certainHttpRejection = !receipt?.taskId && getHttpResponseError(error)?.definitiveFailure === true;
       if (nativeTask) {
-        await recordNativeMediaSubmission(nativeTask.operationId, nativeTask.lease,
-          nativeRemoteId ? { taskId: nativeRemoteId } : !requestSent || rejected || certainHttpRejection ? { notStarted: true } : { unknown: true }).catch(() => undefined);
+        await retainNativeVideoSubmissionFailure(nativeTask, nativeRemoteId, !requestSent || rejected || certainHttpRejection);
         if (requestSent && !rejected && !certainHttpRejection) throw createNativeMediaPendingError(nativeTask, error);
       }
       if (receipt) {

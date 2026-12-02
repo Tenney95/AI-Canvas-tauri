@@ -120,7 +120,7 @@ Adobe 2026 调研显示内容生产仍有流程和数据整合障碍，Wistia �
 | 角色模型配置仍有缺口 | [SubAgentProfile](../../src/types/subAgent.ts) 没有每角色模型字段；[公开派工工具](../../src/services/chat/tools/subAgentTools.ts) schema 只有 profileId、assignment，派工未传 modelId | 不能宣传用户现在已经能为每个角色配置不同模型的通用集群 |
 | 已有实现 | 子 Agent 工具白名单为画布查询与 Skill 读取，禁止嵌套；返回文本，父任务落地；[agentTaskService.ts](../../src/services/chat/agentTaskService.ts) 重启修复为 paused | 适合有限只读审查；不是自主联网、制作、写画布的完整团队 |
 | 已有实现 | [canvasDerivationGuard.ts](../../src/services/canvasDerivationGuard.ts) 校验项目与 revision；[videoBatchRunner.ts](../../src/services/videoBatchRunner.ts) 保留 unknown，重启不盲目重投 | 可用于验证避免重复付费、错误写回与恢复成本 |
-| 已有实现但验收有限 | [分镜](../../src/services/shotlistService.ts)、[资产包](../../src/services/dramaAssetTransferService.ts)、[v3 项目归档](../../src/services/projectTransferService.ts)、[剪辑入口](../../src/services/videoEditorService.ts) | 可复用素材和交接基础；不等于输出一致性或客户一次通过率已经成立 |
+| 已有实现但验收有限 | [分镜](../../src/services/shotlistService.ts)、[资产包](../../src/services/dramaAssetTransferService.ts)、[v3 项目归档](../../src/services/projectTransfer/projectTransferService.ts)、[剪辑入口](../../src/services/videoEditorService.ts) | 可复用素材和交接基础；不等于输出一致性或客户一次通过率已经成立 |
 | 已有实现及规划有明确区分 | [S3 模块](../文件与存储模块.md)为手动同步；[导入更新专项](./2026-10-30-project-import-update-merge.md)有三方合并与恢复点，仍有桌面缺口 | 不把项目交换、S3 当作多人实时共编；自动同步和实时协作不能提前计入价值 |
 | 局部成本基础 | [方舟账本](../../src/services/billing/volcengineBillingService.ts)区分估算与 usage；[价格快照](../../src/services/billing/volcenginePricing.ts)标记 2026-09-26 | 不是实时全厂商官方账单，也没有完整合格交付成本 |
 | 尚无证据的设想 | 本次定向抽查未见实际付款队列、自然复用、客户批准率、完整人工分钟和跨厂商交付成本证据 | 这些先用人工记录取得，不能靠增设一批功能证明 |

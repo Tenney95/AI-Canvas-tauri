@@ -11,8 +11,8 @@ import {
   loadComfyRefmodCatalog,
   loadComfyRefmodCatalogDetails,
   resolveComfyRefmodServerIdentity,
-} from '../../services/comfyRefmodService';
-import { appendRefmodsToVideoNode } from '../../services/comfyRefmodNodeService';
+} from '../../services/comfyWorkflow/comfyRefmodService';
+import { appendRefmodsToVideoNode } from '../../services/comfyWorkflow/comfyRefmodNodeService';
 import { COMFY_REFMOD_MIME, normalizeComfyRefmodAssets } from '../../utils/comfyRefmod';
 import { mergeRefmodCatalogEntries, refmodMatchesQuery } from '../../utils/comfyRefmodAssets';
 import type {

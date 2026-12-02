@@ -69,10 +69,17 @@ vi.mock('../../src/components/shared/AssetThumb', () => ({ default: 'asset-thumb
 import SettingsPanel from '../../src/components/SettingsPanel';
 import CanvasRadialMenu from '../../src/components/canvas/CanvasRadialMenu';
 import AssetSearchWindow from '../../src/components/AssetSearchWindow';
+import AssetAddMenu from '../../src/components/assets/AssetAddMenu';
 
 let tree: unknown;
+let assetMenuTree: unknown;
 let component: () => unknown;
-function render() { driver.cursor = 0; tree = component(); }
+function render() {
+  driver.cursor = 0;
+  tree = component();
+  const menu = all(tree, (element) => element.type === AssetAddMenu)[0];
+  assetMenuTree = menu && AssetAddMenu(menu.props as unknown as Parameters<typeof AssetAddMenu>[0]);
+}
 function all(root: unknown, predicate: (e: Element) => boolean): Element[] {
   if (Array.isArray(root)) return root.flatMap((v) => all(v, predicate));
   if (!root || typeof root !== 'object' || !('props' in root)) return [];
@@ -85,7 +92,7 @@ function text(root: unknown): string {
   return root && typeof root === 'object' && 'props' in root ? text((root as Element).props.children) : '';
 }
 function button(label: string): Element {
-  const found = all(tree, (e) => e.type === 'button' && (e.props['aria-label'] === label || text(e.props.children).trim() === label))[0];
+  const found = all([tree, assetMenuTree], (e) => e.type === 'button' && (e.props['aria-label'] === label || text(e.props.children).trim() === label))[0];
   if (!found) throw new Error(`Missing button: ${label}`);
   return found;
 }

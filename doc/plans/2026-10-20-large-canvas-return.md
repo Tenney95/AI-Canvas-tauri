@@ -57,7 +57,7 @@ DOM 只能在所属窗口主线程访问，项目预览仅提取有界媒体，M
 自动回归由用户在仓库根目录执行，本次未运行：
 
 ```powershell
-npx vitest run tests/store/projects.test.ts tests/services/projectSnapshotService.test.ts tests/services/indexedDbService.test.ts tests/services/storageServiceProjectLoad.test.ts tests/services/projectTransferService.test.ts tests/services/projectArchiveSerialization.test.ts
+npx vitest run tests/store/projects.test.ts tests/services/projectSnapshotService.test.ts tests/services/indexedDbService.test.ts tests/services/storageServiceProjectLoad.test.ts tests/services/projectTransfer/projectTransferService.test.ts tests/services/projectTransfer/projectArchiveSerialization.test.ts
 npx vitest run tests/services/episodeLayout.test.ts tests/services/canvasHierarchy.test.ts tests/store/clipboard.test.ts tests/services/mcp/mcpUiRuntimeService.test.ts
 ```
 

@@ -16,23 +16,12 @@ import AssetFileContextMenu from '../assets/AssetFileContextMenu';
 import { copyFile, copyText } from '../../services/clipboardService';
 import { deletePermanentFile, isTauriEnv, revealFileInFolder } from '../../services/fileService';
 import { useAppStore } from '../../store/useAppStore';
+import { listenForReorderCancel, moveReorderPointer, releaseReorderDrag, useReorderAutoScroll, type ReorderDrag } from './horizontalReorder';
 
 const GAP = 8;
 
-interface ReferenceDragSession {
-  id: string;
-  pointerId: number;
-  startX: number;
-  startY: number;
-  clientX: number;
-  clientY: number;
-  grabX: number;
-  grabY: number;
-  width: number;
-  height: number;
+interface ReferenceDragSession extends ReorderDrag {
   lastCenter: number;
-  active: boolean;
-  order: string[];
 }
 
 export interface ReferenceStageBox {
@@ -78,39 +67,20 @@ export default function CharacterReferenceGallery({
     ? preview.flatMap((id) => references.find((item) => item.id === id) ?? []) : references;
   const floatingReference = dragging && references.find((reference) => reference.id === dragging.id);
 
-  const releasePointer = useCallback((drag: ReferenceDragSession) => {
-    const container = containerRef.current;
-    if (container?.hasPointerCapture(drag.pointerId)) container.releasePointerCapture(drag.pointerId);
-  }, []);
   const cancelDrag = useCallback(() => {
-    const drag = dragRef.current;
-    dragRef.current = null;
-    if (drag) releasePointer(drag);
+    releaseReorderDrag(dragRef, containerRef.current);
     setDragging(null);
     setPreview(null);
-  }, [releasePointer]);
+  }, []);
   useEffect(() => () => {
     if (dragRef.current) cancelDrag();
   }, [references, ratios, box.height, cancelDrag]);
   useEffect(() => {
     mountedRef.current = true;
-    const cancel = (event: Event) => {
-      if (!dragRef.current) return;
-      if (event instanceof KeyboardEvent) {
-        if (event.key !== 'Escape') return;
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      }
-      cancelDrag();
-    };
-    window.addEventListener('keydown', cancel, true);
-    window.addEventListener('blur', cancel);
-    window.addEventListener('resize', cancel);
+    const stopListening = listenForReorderCancel(dragRef, cancelDrag, true);
     return () => {
       mountedRef.current = false;
-      window.removeEventListener('keydown', cancel, true);
-      window.removeEventListener('blur', cancel);
-      window.removeEventListener('resize', cancel);
+      stopListening();
     };
   }, [cancelDrag]);
 
@@ -143,26 +113,7 @@ export default function CharacterReferenceGallery({
     }
   }, [transform]);
 
-  useEffect(() => {
-    if (!dragging) return;
-    let frame = 0;
-    let previousTime = performance.now();
-    const scroll = (time: number) => {
-      const drag = dragRef.current;
-      const container = containerRef.current;
-      if (!drag || !container) return;
-      const rect = container.getBoundingClientRect();
-      const edge = Math.min(48, rect.width / 4);
-      const speed = drag.clientX < rect.left + edge ? -Math.min(1, (rect.left + edge - drag.clientX) / edge)
-        : drag.clientX > rect.right - edge ? Math.min(1, (drag.clientX - rect.right + edge) / edge) : 0;
-      container.scrollLeft += speed * Math.min(time - previousTime, 32) * 0.65;
-      previousTime = time;
-      updateDrag(drag);
-      frame = requestAnimationFrame(scroll);
-    };
-    frame = requestAnimationFrame(scroll);
-    return () => cancelAnimationFrame(frame);
-  }, [dragging, updateDrag]);
+  useReorderAutoScroll(dragging, dragRef, containerRef, updateDrag);
 
   function startDrag(event: PointerEvent<HTMLButtonElement>, id: string) {
     if (event.button !== 0 || !event.isPrimary || event.pointerType === 'touch') return;
@@ -180,20 +131,12 @@ export default function CharacterReferenceGallery({
     };
   }
   function moveDrag(event: PointerEvent<HTMLDivElement>) {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    drag.clientX = event.clientX;
-    drag.clientY = event.clientY;
-    if (!drag.active) {
-      if (Math.hypot(drag.clientX - drag.startX, drag.clientY - drag.startY) < 6) return;
-      drag.active = true;
+    moveReorderPointer(event, dragRef.current, (drag) => {
       suppressClickRef.current = true;
       // 超过阈值才捕获，普通点击与双击仍落在图片按钮上。
       containerRef.current?.setPointerCapture(event.pointerId);
       setDragging({ ...drag });
-    }
-    event.preventDefault();
-    updateDrag(drag);
+    }, updateDrag);
   }
   async function saveOrder(ids: string[]) {
     setPreview(ids);
@@ -205,10 +148,8 @@ export default function CharacterReferenceGallery({
     }
   }
   function finishDrag(event: PointerEvent<HTMLDivElement>) {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    dragRef.current = null;
-    releasePointer(drag);
+    const drag = releaseReorderDrag(dragRef, containerRef.current, event.pointerId);
+    if (!drag) return;
     setDragging(null);
     if (drag.active && references.some((item, index) => item.id !== drag.order[index])) void saveOrder(drag.order);
     else setPreview(null);

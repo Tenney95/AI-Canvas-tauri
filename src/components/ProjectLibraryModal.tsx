@@ -8,7 +8,8 @@ import { motion } from 'framer-motion';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore';
 import { GENERAL_ASSISTANT_SCOPE_ID } from '../services/chat/assistantScope';
-import { listTopLevelProjects, resolveOpenTargetId, seriesOwnerId } from '../store/store.utils';
+import { listTopLevelProjects, resolveProjectCardTargetId, seriesOwnerId } from '../store/store.utils';
+import type { NativeProjectViewItem } from '../store/nativeProjectView';
 import type { CanvasProject } from '../types';
 import * as fileService from '../services/fileService';
 import { calcFixedPosition } from '../utils/popupPosition';
@@ -20,6 +21,7 @@ import { useT } from '../i18n';
 const RecentAssetsSection = lazy(() => import('./assets/RecentAssetsSection'));
 const ProjectImportDialog = lazy(() => import('./projectImport/ProjectImportDialog'));
 const ProjectImportRecoveryDialog = lazy(() => import('./projectImport/ProjectImportRecoveryDialog'));
+const PendingProjectImports = lazy(() => import('./projectImport/PendingProjectImports'));
 
 type ProjectSort = 'updated' | 'created' | 'name';
 
@@ -89,6 +91,7 @@ function ProjectSnapshotPreview({ snapshot }: { snapshot?: string }) {
         <img
           src={snapshot}
           alt=""
+          loading="lazy"
           className="h-full w-full object-cover"
           draggable={false}
         />
@@ -150,12 +153,10 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
   // 项目库只列顶层项目；分集在画布右侧的分集栏里管理。
   const topLevelProjects = useMemo(() => listTopLevelProjects(projects), [projects]);
   const activeProjectId = currentProjectId ? seriesOwnerId(projects, currentProjectId) : null;
+  const openedCanvasId = projectLoadStatus === 'ready' || projectLoadStatus === 'readonly' ? currentProjectId : null;
   const deleteEpisodeCount = deleteTarget ? projects.filter((project) => project.parentId === deleteTarget.id).length : 0;
-
-  const deletableProjectCount = useMemo(
-    () => topLevelProjects.filter((project) => project.id !== 'default').length,
-    [topLevelProjects],
-  );
+  const deleteBinding = (deleteTarget as Partial<NativeProjectViewItem> | null)?.nativeView;
+  const recycleMediaOnDelete = isTauri && deleteBinding?.episodeId === null;
 
   const visibleProjects = useMemo(() => {
     const normalizedQuery = query.trim().toLocaleLowerCase('zh-CN');
@@ -169,6 +170,37 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
         return right.updatedAt - left.updatedAt;
       });
   }, [activeProjectId, topLevelProjects, query, sort]);
+
+  const coverTargets = useMemo(() => {
+    const targets = new Map<string, CanvasProject | undefined>();
+    if (!isOpen || resourcePageOpen) return targets;
+    const byId = new Map(projects.map((project) => [project.id, project]));
+    for (const project of visibleProjects) {
+      if (project.snapshot) continue;
+      const targetId = project.id === activeProjectId && openedCanvasId
+        ? openedCanvasId : resolveProjectCardTargetId(projects, project.id);
+      targets.set(project.id, byId.get(targetId));
+    }
+    return targets;
+  }, [projects, visibleProjects, activeProjectId, openedCanvasId, isOpen, resourcePageOpen]);
+  const [nativeCovers, setNativeCovers] = useState<{ targets: typeof coverTargets; snapshots: Map<string, string> }>();
+  useEffect(() => {
+    if (!isOpen || resourcePageOpen) return;
+    const targets = [...coverTargets.values()].flatMap((project) => {
+      const binding = (project as NativeProjectViewItem | undefined)?.nativeView;
+      return !project?.snapshot && binding?.canvasId ? [{ projectId: binding.projectId, canvasId: binding.canvasId }] : [];
+    });
+    if (!targets.length) return;
+    const controller = new AbortController();
+    void import('../services/indexedDb/nativeProjectRepository')
+      .then(({ readNativeCanvasPreviews }) => readNativeCanvasPreviews(targets, { signal: controller.signal }))
+      .then((previews) => {
+        if (!controller.signal.aborted) {
+          setNativeCovers({ targets: coverTargets, snapshots: new Map([...previews].map(([id, preview]) => [id, preview.snapshot])) });
+        }
+      }).catch(() => { /* 封面不可读时仍允许打开项目。 */ });
+    return () => controller.abort();
+  }, [coverTargets, isOpen, resourcePageOpen]);
 
   useLayoutEffect(() => {
     const grid = projectGridRef.current;
@@ -231,20 +263,22 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
 
   const openProject = async (projectId: string, openWorkbench = false) => {
     if (projectBusy || listUnavailable) return;
-    // 在画布中再次点当前剧集时，保留正在编辑的分集，不切回第一集。
-    if (projectId === activeProjectId && projectLoadStatus === 'ready') {
-      if (openWorkbench && currentProjectId) useAppStore.getState().requestScriptWorkbenchOpen(currentProjectId);
+    // 当前剧集直接沿用已打开的画布，即使本机偏好不可读也不用重新加载。
+    if (projectId === activeProjectId && openedCanvasId) {
+      if (openWorkbench && projectLoadStatus === 'ready') useAppStore.getState().requestScriptWorkbenchOpen(openedCanvasId);
       closeLibrary();
       return;
     }
     // 只有从项目库切走才重拍缩略图 —— 这里是唯一会看到缩略图的地方
     setIsOpeningProject(true);
     try {
-      await switchProject(projectId, { captureSnapshot: !isStartPage });
+      const targetId = resolveProjectCardTargetId(useAppStore.getState().projects, projectId);
+      const openedId = await switchProject(targetId, { captureSnapshot: !isStartPage });
       const state = useAppStore.getState();
-      if (state.currentProjectId === resolveOpenTargetId(state.projects, projectId)
-        && state.projectLoadStatus === 'ready') {
-        if (openWorkbench && state.currentProjectId) state.requestScriptWorkbenchOpen(state.currentProjectId);
+      if (openedId === targetId && state.currentProjectId === targetId
+        && (targetId === projectId || state.projects.some((project) => project.id === targetId && project.parentId === projectId))
+        && (state.projectLoadStatus === 'ready' || state.projectLoadStatus === 'readonly')) {
+        if (openWorkbench && state.projectLoadStatus === 'ready') state.requestScriptWorkbenchOpen(targetId);
         closeLibrary();
       }
     } catch {
@@ -257,7 +291,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
   const submitNewProject = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const name = newProjectName.trim();
-    if (!name || projectBusy || listUnavailable) return;
+    if (!name || projectBusy) return;
     const projectId = await createProject(name);
     if (projectId) closeLibrary();
   };
@@ -331,7 +365,8 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
     if (!deleteTarget || isDeleting) return;
     setIsDeleting(true);
     try {
-      await deleteProject(deleteTarget.id);
+      if (recycleMediaOnDelete) await deleteProject(deleteTarget.id, { recycleMedia: true });
+      else await deleteProject(deleteTarget.id);
       setDeleteTarget(null);
     } finally {
       setIsDeleting(false);
@@ -348,9 +383,9 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
     }
   };
 
-  const canDeleteProject = (project: CanvasProject) => (
-    project.id !== 'default' && deletableProjectCount > 1
-  );
+  const canDeleteProject = (project: CanvasProject) => !projectBusy && (project.id === 'default'
+    ? projectLoadStatus === 'error' && currentProjectId === null
+    : projectLoadStatus === 'ready');
 
   const projectHeading = (
     <div className="flex shrink-0 items-baseline gap-2">
@@ -459,7 +494,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
               type="button"
               onClick={() => setIsCreating(true)}
               className="ui-btn ui-btn--primary ui-btn--sm"
-              disabled={isCreating || projectBusy || listUnavailable}
+              disabled={isCreating || projectBusy}
             >
               <Icon icon="mdi:plus" width="14" height="14" aria-hidden="true" />
               {t('新建')}
@@ -467,7 +502,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
           </div>
           {listUnavailable ? (
             <div className="ui-alert ui-alert--warning mt-3 flex items-center justify-between gap-2" role="alert">
-              <span>{t('项目列表读取失败，请重试后再打开或新建项目')}</span>
+              <span>{t('项目列表读取失败。可以重试，也可以新建项目。')}</span>
               <button type="button" className="ui-btn ui-btn--sm" onClick={() => void useAppStore.getState().initFromDb()}>
                 {t('重试')}
               </button>
@@ -482,6 +517,9 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
           aria-hidden={deleteTarget ? true : undefined}
           className={`min-h-0 flex-1 overflow-y-auto p-3${isStartPage ? ' bg-canvas-bg/60' : ''}`}
         >
+          {isTauri && isOpen && !resourcePageOpen && <Suspense fallback={null}>
+            <PendingProjectImports suspended={projectBusy || duplicatingId !== null} />
+          </Suspense>}
           <div ref={projectGridRef} style={isStartPage ? { maxHeight: projectGridMaxHeight } : undefined}
             className={`grid gap-3 ${isStartPage
             ? 'content-start overflow-y-auto [scrollbar-gutter:stable] grid-cols-[repeat(auto-fill,minmax(min(100%,240px),1fr))]'
@@ -521,7 +559,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                   </button>
                   <button
                     type="submit"
-                    disabled={!newProjectName.trim() || projectBusy || listUnavailable}
+                    disabled={!newProjectName.trim() || projectBusy}
                     className="inline-flex h-8 items-center gap-1.5 rounded-md bg-indigo-500 px-3 text-xs font-medium text-white transition-colors hover:bg-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     {isCreatingProject ? (
@@ -536,7 +574,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                 <button
                   type="button"
                   onClick={() => setIsCreating(true)}
-                  disabled={projectBusy || listUnavailable}
+                  disabled={projectBusy}
                   className="group flex min-h-[188px] flex-col items-center justify-center rounded-lg border border-dashed border-canvas-border bg-canvas-surface/60 text-canvas-text-muted transition-[border-color,background-color,color] duration-150 hover:border-indigo-400/40 hover:bg-canvas-surface hover:text-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60"
                 >
                   <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-canvas-border bg-canvas-card transition-colors group-hover:border-indigo-400/30 group-hover:bg-indigo-500/10">
@@ -549,6 +587,9 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
             {visibleProjects.map((project) => {
               const isCurrent = project.id === activeProjectId;
               const isEditingName = renameTargetId === project.id;
+              const coverTarget = coverTargets.get(project.id);
+              const snapshot = project.snapshot ?? coverTarget?.snapshot ?? (coverTarget && nativeCovers?.targets === coverTargets
+                ? nativeCovers.snapshots.get(coverTarget.id) : undefined);
               return (
                 <div
                   key={project.id}
@@ -571,10 +612,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                     className="block w-full border-b border-canvas-border text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-400/60"
                   >
                     {/* 剧集自己没有画布，缩略图取点开后会看到的那一集 */}
-                    <ProjectSnapshotPreview
-                      snapshot={project.snapshot
-                        ?? projects.find((item) => item.id === resolveOpenTargetId(projects, project.id))?.snapshot}
-                    />
+                    <ProjectSnapshotPreview snapshot={snapshot} />
                   </button>
 
                   {isEditingName ? (
@@ -678,17 +716,16 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                             className={duplicatingId === project.id ? 'animate-spin' : undefined}
                           />
                         </button>
-                        {canDeleteProject(project) ? (
-                          <button
-                            type="button"
-                            aria-label={t('删除项目 {name}', { name: project.name })}
-                            data-tooltip={t('删除项目')}
-                            onClick={() => setDeleteTarget(project)}
-                            className="flex h-8 w-8 items-center justify-center rounded-md text-canvas-text-muted transition-colors hover:bg-red-500/10 hover:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/50"
-                          >
-                            <Icon icon="mdi:trash-can-outline" width="17" height="17" aria-hidden="true" />
-                          </button>
-                        ) : null}
+                        <button
+                          type="button"
+                          aria-label={t('删除项目 {name}', { name: project.name })}
+                          data-tooltip={t('删除项目')}
+                          disabled={!canDeleteProject(project)}
+                          onClick={() => setDeleteTarget(project)}
+                          className="flex h-8 w-8 items-center justify-center rounded-md text-canvas-text-muted transition-colors hover:bg-red-500/10 hover:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/50 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <Icon icon="mdi:trash-can-outline" width="17" height="17" aria-hidden="true" />
+                        </button>
                       </div>
                     </div>
                   )}
@@ -782,20 +819,17 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
               />
               <ProjectMenuItem icon="mdi:history" label={t('导入更新恢复点')} disabled={projectBusy}
                 onClick={() => { setRecoveryOwnerId(seriesOwnerId(projects, contextMenu.project.id)); setContextMenu(null); }} />
-              {canDeleteProject(contextMenu.project) ? (
-                <>
-                  <div className="my-1 border-t border-canvas-border" />
-                  <ProjectMenuItem
-                    icon="mdi:trash-can-outline"
-                    label={t('删除项目')}
-                    danger
-                    onClick={() => {
-                      setDeleteTarget(contextMenu.project);
-                      setContextMenu(null);
-                    }}
-                  />
-                </>
-              ) : null}
+              <div className="my-1 border-t border-canvas-border" />
+              <ProjectMenuItem
+                icon="mdi:trash-can-outline"
+                label={t('删除项目')}
+                danger
+                disabled={!canDeleteProject(contextMenu.project)}
+                onClick={() => {
+                  setDeleteTarget(contextMenu.project);
+                  setContextMenu(null);
+                }}
+              />
             </div>
           </div>,
           document.body,
@@ -827,7 +861,12 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                     ? t('删除整部剧“{name}”？', { name: deleteTarget.name })
                     : t('删除“{name}”？', { name: deleteTarget.name })}</h3>
                   <p id="delete-project-description" className="mt-1.5 text-xs leading-5 text-canvas-text-secondary">
-                    {deleteEpisodeCount > 0
+                    {deleteTarget.id === 'default' ? t('这张卡片是加载项目列表时显示的占位项。确认后会从当前列表移除，本地项目和素材都会保留。') : recycleMediaOnDelete ? <>
+                      {deleteEpisodeCount > 0
+                        ? t('将移除整部剧及其 {count} 个分集的项目记录。', { count: deleteEpisodeCount })
+                        : t('将移除此项目的项目记录。')}{' '}
+                      {t('符合条件的素材目录将移入系统回收站。受到保护或回收失败时，素材目录会保留。项目记录不能直接撤销。')}
+                    </> : deleteEpisodeCount > 0
                       ? t('将移除整部剧及其 {count} 个分集的项目记录；历史回执和素材文件保留。本操作不能直接撤销。', { count: deleteEpisodeCount })
                       : t('将移除此项目的项目记录；历史回执和素材文件保留。本操作不能直接撤销。')}
                   </p>
@@ -845,12 +884,12 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                 </button>
                 <button
                   type="button"
-                  disabled={isDeleting}
+                  disabled={isDeleting || !canDeleteProject(deleteTarget)}
                   onClick={() => void confirmDeleteProject()}
                   className="inline-flex h-9 items-center gap-2 rounded-md bg-red-500 px-3.5 text-xs font-medium text-white transition-colors hover:bg-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/60 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {isDeleting ? <Icon icon="mdi:loading" width="16" height="16" className="animate-spin" aria-hidden="true" /> : null}
-                  {isDeleting ? t('正在删除') : t('确认删除')}
+                  {isDeleting ? t('正在删除') : recycleMediaOnDelete ? t('删除并回收素材') : t('确认删除')}
                 </button>
               </div>
             </motion.div>

@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 import type { ProjectArchiveBusinessV4 } from '../../src/types/projectArchiveV4';
 import type { ProjectModelTransferCapture, ProjectModelTransferExchange } from '../../src/types/projectModelTransfer';
 import type { VideoEditorProjectRecord } from '../../src/types/videoEditor';
-import { buildProjectExchangeSnapshotV2 } from '../../src/services/projectArchiveV4';
+import { buildProjectExchangeSnapshotV2 } from '../../src/services/projectTransfer/projectArchiveV4';
 import { pinNativeHistoricalEditorMedia } from '../../src/services/nativeProjectHistoricalEditorMedia';
 
 it('删集时把历史剪辑依赖的原文件固定到协作快照，遇到同 ID 不同版本则拒绝', () => {

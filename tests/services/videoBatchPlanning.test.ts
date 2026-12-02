@@ -8,11 +8,11 @@ const memoryMocks = vi.hoisted(() => ({
   resolve: vi.fn(async (): Promise<ComfyH3MemorySettings | undefined> => undefined),
   probe: vi.fn(async () => true),
 }));
-vi.mock('../../src/services/comfyH3Memory', async (original) => ({
-  ...await original<typeof import('../../src/services/comfyH3Memory')>(), resolveComfyH3MemorySettings: memoryMocks.resolve,
+vi.mock('../../src/services/comfyWorkflow/comfyH3Memory', async (original) => ({
+  ...await original<typeof import('../../src/services/comfyWorkflow/comfyH3Memory')>(), resolveComfyH3MemorySettings: memoryMocks.resolve,
 }));
-vi.mock('../../src/services/comfyServers', async (original) => ({
-  ...await original<typeof import('../../src/services/comfyServers')>(), probeComfyServer: memoryMocks.probe,
+vi.mock('../../src/services/comfyWorkflow/comfyServers', async (original) => ({
+  ...await original<typeof import('../../src/services/comfyWorkflow/comfyServers')>(), probeComfyServer: memoryMocks.probe,
 }));
 import { useAppStore } from '../../src/store/useAppStore';
 import { checkVideoServices, inspectVideoNode, videoInputFingerprint } from '../../src/services/videoBatchPlanning';

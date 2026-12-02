@@ -17,7 +17,7 @@ vi.mock('../../src/services/fs/characterVisualFiles', async (importOriginal) => 
   ...await importOriginal<typeof import('../../src/services/fs/characterVisualFiles')>(),
   saveCharacterVisualResult: vi.fn(),
 }));
-vi.mock('../../src/services/nativeMediaLocalResult', () => ({ readNativeMediaLocalResult: files.read, captureNativeMediaLocalResult: vi.fn() }));
+vi.mock('../../src/services/ai/nativeMedia/nativeMediaLocalResult', () => ({ readNativeMediaLocalResult: files.read, captureNativeMediaLocalResult: vi.fn() }));
 
 beforeEach(() => {
   vi.stubGlobal('indexedDB', new IDBFactory());

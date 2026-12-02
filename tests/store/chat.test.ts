@@ -3,26 +3,34 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatConversation, ChatMessage } from '../../src/types/chat';
+import type { NativeProjectViewItem } from '../../src/store/nativeProjectView';
+
+type HistoryPage = { messages: ChatMessage[]; total: number; oldest?: { id: string; sequence: number } };
 
 const historyMocks = vi.hoisted(() => ({
   saveConversation: vi.fn(async () => undefined),
   softDeleteConversation: vi.fn(async (conversation: ChatConversation) => conversation),
   loadProjectConversations: vi.fn<() => Promise<ChatConversation[]>>(),
-  loadMessages: vi.fn<() => Promise<{ messages: ChatMessage[]; total: number }>>(),
+  loadMessages: vi.fn<() => Promise<HistoryPage>>(),
   persistMessage: vi.fn(async () => undefined),
   clearConversationMessages: vi.fn(async () => undefined),
-  repairInterruptedMessages: vi.fn(async () => [] as string[]),
+  repairInterruptedMessages: vi.fn<(projectId: string) => Promise<string[]>>().mockResolvedValue([]),
 }));
 const chatWindowMocks = vi.hoisted(() => ({
   close: vi.fn<(sessionId?: string) => Promise<void>>(),
   sessionId: vi.fn<() => string | undefined>(),
 }));
+const nativeProjectMocks = vi.hoisted(() => ({ listRetiredCanvases: vi.fn<() => Promise<string[]>>() }));
 
 vi.mock('../../src/services/chat/chatHistoryService', () => historyMocks);
 vi.mock('../../src/services/chat/chatWindowService', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/services/chat/chatWindowService')>(),
   emitCloseChatWindow: chatWindowMocks.close,
   getMainChatWindowSessionId: chatWindowMocks.sessionId,
+}));
+vi.mock('../../src/services/indexedDb/nativeProjectRepository', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/services/indexedDb/nativeProjectRepository')>(),
+  listNativeRetiredCanvasIds: nativeProjectMocks.listRetiredCanvases,
 }));
 
 import { useAppStore } from '../../src/store/useAppStore';
@@ -78,6 +86,7 @@ beforeEach(() => {
   useAppStore.setState({ currentProjectId: 'project-1' });
   historyMocks.loadProjectConversations.mockReset();
   historyMocks.loadMessages.mockReset();
+  nativeProjectMocks.listRetiredCanvases.mockReset().mockResolvedValue([]);
   chatWindowMocks.close.mockReset().mockResolvedValue(undefined);
   chatWindowMocks.sessionId.mockReset().mockReturnValue('old-window-session');
 });
@@ -345,6 +354,56 @@ describe('chat conversation restoration', () => {
     } finally { warning.mockRestore(); }
   });
 
+  it('pages older messages once, preserving concurrent live replies and the model history window', async () => {
+    const chat = conversation('long', 1);
+    const latest = Array.from({ length: 200 }, (_, i) => message(`m${i + 50}`, chat.id));
+    const older = Array.from({ length: 50 }, (_, i) => message(`m${i}`, chat.id));
+    const cursor = { id: 'm50', sequence: 50 };
+    useAppStore.setState({ conversations: [chat], activeConversationId: chat.id });
+    let resolve!: (value: HistoryPage) => void;
+    historyMocks.loadMessages.mockResolvedValueOnce({ messages: latest, total: 250, oldest: cursor })
+      .mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    await useAppStore.getState().loadConversationMessages(chat.id);
+    const pending = useAppStore.getState().loadOlderConversationMessages(chat.id);
+    await useAppStore.getState().loadOlderConversationMessages(chat.id);
+    expect(historyMocks.loadMessages).toHaveBeenCalledTimes(2);
+    expect(historyMocks.loadMessages).toHaveBeenLastCalledWith(chat.id, 0, 60, cursor);
+    expect(useAppStore.getState().chatHistoryPage?.loading).toBe(true);
+    useAppStore.getState().addMessage(message('just-arrived', chat.id));
+    const live = useAppStore.getState().messages;
+    resolve({ messages: older, total: 50, oldest: { id: 'm0', sequence: 0 } });
+    await pending;
+    expect(useAppStore.getState().messages).toBe(live);
+    expect(live).toHaveLength(201);
+    expect(live.at(-1)?.id).toBe('just-arrived');
+    expect(useAppStore.getState().chatHistoryPage).toMatchObject({ messages: older, remaining: 0, loading: false });
+    useAppStore.getState().updateMessage('m1', { content: '手工恢复的旧消息' });
+    expect(useAppStore.getState().chatHistoryPage?.messages[1].content).toBe('手工恢复的旧消息');
+    expect(useAppStore.getState().messages).toBe(live);
+  });
+
+  it('retries a failed older page and discards a response after switching away and back', async () => {
+    const chat = conversation('long', 1);
+    const next = conversation('next', 2);
+    const cursor = { id: 'm50', sequence: 50 };
+    const showToast = vi.fn();
+    useAppStore.setState({ conversations: [chat, next], activeConversationId: chat.id, showToast,
+      chatHistoryPage: { conversationId: chat.id, remaining: 50, loading: false, oldest: cursor, messages: [] } });
+    let resolve!: (value: HistoryPage) => void;
+    historyMocks.loadMessages.mockRejectedValueOnce(new Error('数据库读取失败'))
+      .mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    await useAppStore.getState().loadOlderConversationMessages(chat.id);
+    expect(showToast).toHaveBeenCalledWith('数据库读取失败', 'error');
+    expect(useAppStore.getState().chatHistoryPage).toMatchObject({ remaining: 50, loading: false, oldest: cursor });
+    const pending = useAppStore.getState().loadOlderConversationMessages(chat.id);
+    useAppStore.getState().setActiveConversation(next.id);
+    useAppStore.getState().setActiveConversation(chat.id);
+    resolve({ messages: [message('stale', chat.id)], total: 1, oldest: { id: 'stale', sequence: 0 } });
+    await pending;
+    expect(useAppStore.getState().chatHistoryPage).toBeNull();
+    expect(useAppStore.getState().messages).toEqual([]);
+  });
+
   it('ignores old conversation messages that arrive while the next project history is loading', async () => {
     const old = conversation('conv-old-project', 1);
     const next = { ...conversation('conv-next-project', 2), projectId: 'project-2' };
@@ -572,6 +631,67 @@ describe('chat conversation restoration', () => {
     expect(historyMocks.loadProjectConversations).toHaveBeenCalledWith('project-1');
     const id = useAppStore.getState().createConversation('project-1');
     expect(useAppStore.getState().conversations.find((c) => c.id === id)?.projectId).toBe('project-1');
+  });
+
+  it('转剧集后保留旧画布会话、原消息和草稿，新建会话始终属于作品', async () => {
+    const projectId = 'p2-series';
+    const firstCanvas: NativeProjectViewItem = { id: 'c2-first', name: '独立画布', createdAt: 1, updatedAt: 1,
+      nativeView: { projectId, canvasId: 'c2-first', episodeId: null } };
+    const owner: NativeProjectViewItem = { id: projectId, name: '剧集', createdAt: 1, updatedAt: 1,
+      nativeView: { projectId, canvasId: null, episodeId: null } };
+    const currentCanvas: NativeProjectViewItem = { id: 'c2-second', name: '第二集', parentId: projectId, createdAt: 2, updatedAt: 2,
+      nativeView: { projectId, canvasId: 'c2-second', episodeId: 'e2-second' } };
+    useAppStore.setState({ projects: [firstCanvas], currentProjectId: firstCanvas.id });
+    const createdId = useAppStore.getState().createConversation(firstCanvas.id);
+    const created = useAppStore.getState().conversations.find((item) => item.id === createdId)!;
+    expect(created.projectId).toBe(projectId);
+
+    const original = { ...conversation('conv-original', 1), projectId: firstCanvas.id };
+    const originalMessage = message('original-message', original.id);
+    const firstEpisode: NativeProjectViewItem = { ...firstCanvas, parentId: projectId,
+      nativeView: { ...firstCanvas.nativeView, episodeId: 'e2-first' } };
+    storageValues.clear();
+    storageValues.set(`ai-canvas.chat.active-conversation:${firstCanvas.id}`, original.id);
+    useAppStore.setState({ projects: [owner, firstEpisode, currentCanvas], currentProjectId: currentCanvas.id,
+      conversations: [], activeConversationId: null, chatComposerDrafts: { [original.id]: '原会话草稿' } });
+    historyMocks.loadProjectConversations.mockResolvedValue([created, original, conversation('unrelated', 3)]);
+    historyMocks.loadMessages.mockResolvedValue({ messages: [originalMessage], total: 1 });
+
+    await useAppStore.getState().loadConversationsForProject(currentCanvas.id);
+
+    expect(historyMocks.loadProjectConversations).toHaveBeenCalledWith(projectId, [firstCanvas.id, currentCanvas.id]);
+    expect(useAppStore.getState()).toMatchObject({ conversations: [created, original], activeConversationId: original.id,
+      chatComposerLiveDraft: '原会话草稿', messages: [originalMessage] });
+    expect(storageValues.get(`ai-canvas.chat.active-conversation:${projectId}`)).toBe(original.id);
+    const nextId = useAppStore.getState().createConversation(currentCanvas.id);
+    expect(useAppStore.getState().conversations.find((item) => item.id === nextId)?.projectId).toBe(projectId);
+  });
+
+  it('通过所属作品的退役身份继续显示原会话', async () => {
+    const projectId = 'p2-retired-canvas-owner';
+    const remaining: NativeProjectViewItem = { id: 'c2-remaining', name: '当前分集', parentId: projectId, createdAt: 1, updatedAt: 1,
+      nativeView: { projectId, canvasId: 'c2-remaining', episodeId: 'e2-remaining' } };
+    const original = { ...conversation('conv-retired', 1), projectId: 'c2-retired' };
+    useAppStore.setState({ projects: [remaining], currentProjectId: remaining.id });
+    nativeProjectMocks.listRetiredCanvases.mockResolvedValue([original.projectId]);
+    historyMocks.loadProjectConversations.mockResolvedValue([original]);
+    historyMocks.loadMessages.mockResolvedValue({ messages: [], total: 0 });
+
+    await useAppStore.getState().loadConversationsForProject(remaining.id);
+
+    expect(nativeProjectMocks.listRetiredCanvases).toHaveBeenCalledWith(projectId);
+    expect(historyMocks.loadProjectConversations).toHaveBeenCalledWith(projectId, [remaining.id, original.projectId]);
+    expect(useAppStore.getState()).toMatchObject({ activeConversationId: original.id, conversations: [original] });
+  });
+
+  it('同一作品首次打开前只修复一次中断消息', async () => {
+    const { repairNativeWorkConversationsOnFirstOpen } = useAppStore.getState();
+    const owner = 'p2-first-open-repair';
+    const first = repairNativeWorkConversationsOnFirstOpen(owner);
+    expect(repairNativeWorkConversationsOnFirstOpen(owner)).toBe(first);
+    await first;
+    await repairNativeWorkConversationsOnFirstOpen(owner);
+    expect(historyMocks.repairInterruptedMessages.mock.calls.filter(([projectId]) => projectId === owner)).toHaveLength(1);
   });
 
   it('falls back to the first available conversation when the saved one no longer exists', async () => {

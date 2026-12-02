@@ -5,7 +5,7 @@ import type { ShotRow } from '../types/shotlist';
 import { buildShotFramePrompt } from '../types/shotlist';
 import { useAppStore } from '../store/useAppStore';
 import { generateId } from '../store/store.utils';
-import { findMediaModelOption } from '../components/nodes/shared/defaultModels';
+import { findMediaModelOption } from './ai/modelCatalog';
 import { generateImage } from './ai/generateImage';
 import { persistMediaUrlToProjectData } from './fileService';
 import { resolveProjectGenerationPrompt } from './projectSettingsService';

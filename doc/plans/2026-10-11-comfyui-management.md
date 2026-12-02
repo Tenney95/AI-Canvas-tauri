@@ -26,7 +26,7 @@
 4. 在测试副本禁用所需插件、使用封装工作流或复杂共享链、构造不兼容字段；应在生成提交前提示处理方式，不能产生新任务或部分改写原图。查询过程中取消／切项目不能回填旧回执；损坏的导入回执不能使参数弹窗崩溃。
 5. 视频批次先预检再修改全局 H3 设置，应要求重新检查；预检后和轮到后续节点执行前的策略变化都不能按新参数悄悄提交。检查后重新提交仍保持既有串行与不确定任务不重投语义。深浅主题及窄窗口中检查设置、下拉和数值单位。
 
-用户需要运行检查时，在仓库根目录可执行 `npx vitest run tests/services/comfyH3Memory.test.ts tests/services/comfyLaunchSettingsService.test.ts tests/components/comfyLaunchSettings.test.tsx tests/services/videoBatchPlanning.test.ts tests/services/videoBatchGeneration.test.ts tests/store/videoBatch.test.ts`；在 `src-tauri` 目录可执行 `cargo test comfyui::launch_settings::tests --lib` 和 `cargo check --locked --lib`。这些命令均未执行，仍需真实桌面生成与显存对比。回滚仅撤销本节策略、UI 与白名单参数补丁；不删除已有任务、模型、原工作流或用户配置文件。
+用户需要运行检查时，在仓库根目录可执行 `npx vitest run tests/services/comfyWorkflow/comfyH3Memory.test.ts tests/services/comfyLaunchSettingsService.test.ts tests/components/comfyLaunchSettings.test.tsx tests/services/videoBatchPlanning.test.ts tests/services/videoBatchGeneration.test.ts tests/store/videoBatch.test.ts`；在 `src-tauri` 目录可执行 `cargo test comfyui::launch_settings::tests --lib` 和 `cargo check --locked --lib`。这些命令均未执行，仍需真实桌面生成与显存对比。回滚仅撤销本节策略、UI 与白名单参数补丁；不删除已有任务、模型、原工作流或用户配置文件。
 
 2026-10-28 依赖安装阶段反馈与页面内取消已实现，待用户验收，未运行测试或构建。复用原生确认和授权，新增固定阶段/包名 Channel 与仅取消本会话任务的命令；检查恢复记录期间也合作退出，进程结束前保持操作锁和忙碌状态。取消不回滚已完成的软件包变更，不提供原始 pip 日志。范围、验证入口和回滚统一记录在[可靠性计划](./2026-09-08-comfyui-reliability.md#2026-10-28-正式结果查询授权与依赖安装反馈)。
 

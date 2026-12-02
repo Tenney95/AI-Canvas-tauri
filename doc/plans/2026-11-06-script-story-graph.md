@@ -233,8 +233,8 @@
 npx vitest run tests/services/storyGraphService.test.ts tests/services/storyGraphExtractionService.test.ts tests/components/storyGraphPanel.test.tsx
 npx vitest run tests/store/projects.test.ts tests/services/indexedDbService.test.ts tests/services/storageServiceProjectLoad.test.ts
 npx vitest run tests/services/scriptWorkbenchWindowService.test.ts tests/components/scriptWorkbench.test.tsx
-npx vitest run tests/services/projectTransferService.test.ts tests/services/projectArchiveValidation.test.ts tests/services/projectArchiveSerialization.test.ts tests/services/projectArchiveRoundTrip.test.ts
-npx vitest run tests/services/projectExchangeRoundTrip.test.ts tests/services/projectMergeService.test.ts tests/services/projectImportService.test.ts tests/services/projectImportPersistence.test.ts tests/services/projectImportRecoveryService.test.ts
+npx vitest run tests/services/projectTransfer/projectTransferService.test.ts tests/services/projectTransfer/projectArchiveValidation.test.ts tests/services/projectTransfer/projectArchiveSerialization.test.ts tests/services/projectTransfer/projectArchiveRoundTrip.test.ts
+npx vitest run tests/services/projectTransfer/projectExchangeRoundTrip.test.ts tests/services/projectTransfer/projectMergeService.test.ts tests/services/projectTransfer/projectImportService.test.ts tests/services/projectTransfer/projectImportPersistence.test.ts tests/services/projectTransfer/projectImportRecoveryService.test.ts
 ```
 
 用户后续要求推送时按现有 pre-push 执行完整 `npm run ci`；本方案不自动授权 Rust 检查、桌面验收或真实模型调用。

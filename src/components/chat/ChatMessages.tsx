@@ -22,6 +22,9 @@ export interface ChatScrollRequest {
 interface ChatMessagesProps extends ChatReferenceHandlers {
   hasCanvas?: boolean;
   messages: ChatMessage[];
+  historyRemaining?: number;
+  historyLoading?: boolean;
+  onLoadEarlier?: () => void;
   conversationId?: string | null;
   scrollRequest?: ChatScrollRequest | null;
   imagePreviewUrls?: Record<string, string>;
@@ -85,6 +88,9 @@ function mapChatMessageRows<T>(
 export default function ChatMessages({
   hasCanvas = false,
   messages,
+  historyRemaining = 0,
+  historyLoading = false,
+  onLoadEarlier,
   conversationId: requestedConversationId,
   scrollRequest,
   imagePreviewUrls,
@@ -126,6 +132,10 @@ export default function ChatMessages({
     conversationId: string;
     height: number;
     top: number;
+    firstMessageId?: string;
+    anchor?: Element | null;
+    anchorTop?: number;
+    sawLoading?: boolean;
   } | null>(null);
   const [scrollState, setScrollState] = useState<ChatScrollState>({
     conversationId,
@@ -162,7 +172,7 @@ export default function ChatMessages({
     }
     return '';
   }, [messages, visibleStartIndex]);
-  const hiddenMessageCount = visibleStartIndex;
+  const hiddenMessageCount = visibleStartIndex + historyRemaining;
   const agentTaskById = useMemo(
     () => new Map(agentTasks.map((task) => [task.id, task])),
     [agentTasks],
@@ -204,13 +214,28 @@ export default function ChatMessages({
   );
 
   const loadOlderMessages = useCallback(() => {
+    const readPage = visibleStartIndex === 0 && historyRemaining > 0;
+    if (readPage && historyLoading) return;
     const container = messagesRef.current;
     if (container) {
+      const anchor = container.querySelector?.('[data-load-chat-history]')?.nextElementSibling;
       pendingOlderScrollRef.current = {
+        anchor,
+        anchorTop: anchor?.getBoundingClientRect().top,
         conversationId,
         height: container.scrollHeight,
         top: container.scrollTop,
+        firstMessageId: readPage ? messages[0]?.id : undefined,
       };
+    }
+    if (readPage) {
+      // 先为即将插到顶部的旧消息留出窗口，保存当前滚动位置。
+      cancelPendingScroll();
+      isNearBottomRef.current = false;
+      setScrollState((current) => ({ ...current, conversationId, isNearBottom: false }));
+      setRenderWindow({ conversationId, limit: renderLimit + MESSAGE_BATCH_SIZE, messageCount: messages.length + MESSAGE_BATCH_SIZE });
+      onLoadEarlier?.();
+      return;
     }
     setRenderWindow((current) => ({
       conversationId,
@@ -221,7 +246,7 @@ export default function ChatMessages({
       ),
       messageCount: messages.length,
     }));
-  }, [conversationId, messages.length, renderLimit]);
+  }, [conversationId, messages, renderLimit, visibleStartIndex, historyRemaining, historyLoading, onLoadEarlier, cancelPendingScroll]);
 
   useLayoutEffect(() => {
     if (activeConversationRef.current !== conversationId) {
@@ -247,12 +272,23 @@ export default function ChatMessages({
     const pending = pendingOlderScrollRef.current;
     const container = messagesRef.current;
     if (!pending || pending.conversationId !== conversationId || !container) return;
-    container.scrollTop = pending.top + (container.scrollHeight - pending.height);
+    if (pending.firstMessageId && messages[0]?.id === pending.firstMessageId) {
+      if (historyLoading) pending.sawLoading = true;
+      else if (pending.sawLoading) pendingOlderScrollRef.current = null;
+      return;
+    }
+    if (pending.anchor?.isConnected && pending.anchorTop !== undefined) {
+      container.scrollTop += pending.anchor.getBoundingClientRect().top - pending.anchorTop;
+    } else {
+      container.scrollTop = pending.top + (container.scrollHeight - pending.height);
+    }
     pendingOlderScrollRef.current = null;
-  }, [cancelPendingScroll, conversationId, messages, renderLimit, renderWindow.conversationId]);
+  }, [cancelPendingScroll, conversationId, historyLoading, messages, renderLimit, renderWindow.conversationId]);
 
   const handleScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
     const container = event.currentTarget;
+    const pending = pendingOlderScrollRef.current;
+    if (pending?.anchor && pending.firstMessageId) pending.anchorTop = pending.anchor.getBoundingClientRect().top;
     const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
     const nextIsNearBottom = distanceFromBottom < 80;
     const wasNearBottom = isNearBottomRef.current;
@@ -310,8 +346,9 @@ export default function ChatMessages({
     }
 
     const previousIds = new Set(previousMessages.map((message) => message.id));
+    const firstExistingIndex = previousMessages.length ? messages.findIndex((message) => message.id === previousMessages[0].id) : -1;
     const newAssistantMessages = messages.filter(
-      (message) => message.role !== 'user' && !previousIds.has(message.id),
+      (message, index) => index >= firstExistingIndex && message.role !== 'user' && !previousIds.has(message.id),
     ).length;
     const previousLast = previousMessages[previousMessages.length - 1];
     const currentLast = messages[messages.length - 1];
@@ -339,6 +376,7 @@ export default function ChatMessages({
   const scrollToLatest = useCallback(() => {
     const container = messagesRef.current;
     if (!container) return;
+    pendingOlderScrollRef.current = null;
     container.scrollTo({
       top: container.scrollHeight,
       behavior: reduceMotion ? 'auto' : 'smooth',
@@ -386,7 +424,9 @@ export default function ChatMessages({
         {hiddenMessageCount > 0 && (
           <button
             type="button"
+            data-load-chat-history
             onClick={loadOlderMessages}
+            disabled={visibleStartIndex === 0 && historyLoading}
             className="mx-auto min-h-8 rounded-md border border-canvas-border px-3 py-1 text-[11px] text-canvas-text-secondary transition-colors hover:bg-canvas-hover hover:text-canvas-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/50"
           >
             {t('加载更早消息（还有 {count} 条）', { count: hiddenMessageCount })}

@@ -1,6 +1,8 @@
 /** 助手与剧本工作台共用团队发起、排队与恢复入口；主窗口是唯一执行源。 */
 import { useAppStore } from '../../../store/useAppStore';
-import { listEpisodes, seriesOwnerId } from '../../../store/store.utils';
+import { listEpisodes } from '../../../store/store.utils';
+import { needsNativeEpisodeContent } from '../../../store/nativeProjectView';
+import { isConversationInProjectScope, resolveConversationProjectScope } from '../conversationProjectScope';
 import type { AgentMode, AgentTask } from '../../../types/agent';
 import type { AgentTeamProfile, TeamInvocationContext, TeamTemplateId } from '../../../types/agentTeam';
 import type { ChatMessage } from '../../../types/chat';
@@ -13,7 +15,7 @@ import { extractMentionedNodeIds, sanitizeDomainText } from '../subAgentMaterial
 import { MAX_INTERJECTION_CHARS } from '../agentInterjection';
 import { isWorkbenchTeamTaskInScope, readEpisodeWorkspaceScope } from '../../episodeWorkspaceScope';
 import { hashTeamText, readTeamArtifactText } from './teamArtifactService';
-import { normalizeTeamProfile, TEAM_TEMPLATE_LABELS } from './teamProfileService';
+import { getTeamReadersForTemplate, normalizeTeamProfile, TEAM_TEMPLATE_LABELS } from './teamProfileService';
 import { amendTeamRun, captureTeamModelFingerprints, executeTeamRun, MAX_TEAM_INPUT_CHARS, prepareTeamRun, waitForTeamRunIdle } from './teamRuntime';
 import { captureCreationProfile, intersectCreationTools, resolveCreationTeamProfile } from '../../creationProfiles/creationProfileService';
 import { buildStoryGraphWritingContext } from '../../storyGraphWritingContext';
@@ -29,6 +31,8 @@ export interface TeamInvocationInput {
   context?: TeamInvocationContext;
   materials?: string;
   originalText?: string;
+  /** 仅传给本次冻结的输入产物，用于按纲写正文前的大纲判定。 */
+  outlineForReaders?: string;
   requestId?: string;
   profile?: AgentTeamProfile;
   /** 文章改写显式沿用已校验来源会话的组合包；其他工作台入口仍读取分集配置。 */
@@ -85,6 +89,7 @@ function explicitNodeMaterials(content: string, projectId: string): string {
 
 function summarizeTask(task: AgentTask): string {
   if (task.status === 'completed') return '团队已完成本轮协作，请在任务详情查看候选、审阅和裁决。候选尚未自动应用。';
+  if (task.status === 'paused' && task.errorCode === 'TEAM_READER_REJECTED') return '读者判定未通过，请查看团队详情中的票决与候选。';
   if (task.status === 'paused') return '团队已暂停，已完成成果保留。请查看任务详情中的原因后继续。';
   if (task.status === 'stopped') return '团队任务已停止，已完成成果保留。';
   if (task.status === 'failed') return '团队本轮未完成，已完成成果保留。请在任务详情查看原因。';
@@ -147,13 +152,15 @@ function acceptInvocation(input: TeamInvocationInput): PendingInvocation {
     || (state.currentProjectId !== projectId && !workbenchScope) || state.projectLoadStatus !== 'ready')) {
     throw new Error('请先打开团队任务所属项目');
   }
-  const ownerId = seriesOwnerId(state.projects, projectId);
+  const scope = resolveConversationProjectScope(state.projects, projectId);
+  const inScope = (conversationProjectId: string) => context.source === 'script-workbench'
+    ? conversationProjectId === scope.ownerId : scope.projectIds.has(conversationProjectId);
   let conversation = state.conversations.find((item) => item.id === input.conversationId && !item.deletedAt);
-  if (input.conversationId && (!conversation || conversation.projectId !== ownerId || !conversation.id.startsWith('conv-'))) {
+  if (input.conversationId && (!conversation || !inScope(conversation.projectId) || !conversation.id.startsWith('conv-'))) {
     throw new Error('来源对话与任务项目不一致');
   }
   if (context.target && (isGeneralAssistantScope(projectId) || context.target.episodeId !== projectId
-    || context.target.seriesId !== ownerId || (workbenchScope && context.target.seriesId !== workbenchScope.owner.id))) {
+    || context.target.seriesId !== scope.ownerId || (workbenchScope && context.target.seriesId !== workbenchScope.owner.id))) {
     throw new Error('团队成果目标与当前分集不一致');
   }
   const projectScope = captureAgentProjectScope(state, { projectId,
@@ -161,24 +168,27 @@ function acceptInvocation(input: TeamInvocationInput): PendingInvocation {
   const assertCurrent = () => assertAgentProjectContext(useAppStore.getState(), { projectId, projectScope }, { checkRevision: false });
   assertCurrent();
   if (!conversation) conversation = state.conversations.find((item) => item.id === state.activeConversationId
-    && item.projectId === ownerId && !item.deletedAt && item.id.startsWith('conv-'));
+    && inScope(item.projectId) && !item.deletedAt && item.id.startsWith('conv-'));
   const creationOwner = input.creationProfileSource === 'conversation' ? conversation
     : context.source === 'script-workbench' ? state.projects.find((item) => item.id === projectId && !!item.parentId) : conversation;
   const creationSelection = creationOwner?.creationProfile ? structuredClone(creationOwner.creationProfile) : undefined;
   const profile = normalizeTeamProfile(structuredClone(input.profile
     ?? resolveCreationTeamProfile(creationSelection, creationOwner?.teamProfileOverride)));
+  const needsOutlineForReaders = input.templateId === 'script'
+    && getTeamReadersForTemplate(profile, input.templateId).some((reader) => reader.scope === 'outline');
+  const outlineForReaders = needsOutlineForReaders ? input.outlineForReaders : undefined;
   const materials = input.materials ?? explicitNodeMaterials(content, projectId);
   if (content.length + materials.length > MAX_TEAM_INPUT_CHARS) throw new Error('团队目标与材料超过总上限，请按场景或章节拆分，不会截断原稿');
   const signature = JSON.stringify({ projectId, conversationId: input.conversationId, content,
     profile, creationSelection, creationProfileSource: input.creationProfileSource,
-    templateId: input.templateId, context, materials, originalText: input.originalText, mode: input.mode });
+    templateId: input.templateId, context, materials, originalText: input.originalText, outlineForReaders, mode: input.mode });
   const previous = invocations.get(requestId);
   if (previous) {
     if (previous.signature !== signature) throw new Error('同一请求身份不能用于不同的团队任务');
     return previous;
   }
   if (!conversation) {
-    const active = state.conversations.find((item) => item.id === state.activeConversationId && item.projectId === ownerId
+    const active = state.conversations.find((item) => item.id === state.activeConversationId && inScope(item.projectId)
       && !item.deletedAt && item.id.startsWith('conv-'));
     const conversationId = active?.id ?? state.createConversation(projectId, '团队创作');
     conversation = useAppStore.getState().conversations.find((item) => item.id === conversationId)!;
@@ -195,11 +205,12 @@ function acceptInvocation(input: TeamInvocationInput): PendingInvocation {
   addMessage({ id: result.assistantMessageId, conversationId: conversation.id, role: 'assistant',
     content: '正在准备团队任务快照。', timestamp: now + 1, status: 'queued', agentTaskId: taskId });
   const frozen = { ...input, content, projectId, context, profile, materials, mode, conversationId: conversation.id };
+  const conversationOwnerId = conversation.projectId;
   const cancellation = { canceled: false };
   const sourceAvailable = () => {
     if (cancellation.canceled) return false;
     assertCurrent();
-    return useAppStore.getState().conversations.some((item) => item.id === frozen.conversationId && !item.deletedAt && item.projectId === ownerId);
+    return useAppStore.getState().conversations.some((item) => item.id === frozen.conversationId && !item.deletedAt && item.projectId === conversationOwnerId);
   };
   const ready = (async () => {
     const creation = await captureCreationProfile(creationSelection, projectId);
@@ -213,6 +224,7 @@ function acceptInvocation(input: TeamInvocationInput): PendingInvocation {
     let runContext = context;
     let runMaterials = materials;
     let originalText = frozen.originalText;
+    let runOutlineForReaders = outlineForReaders;
     const episode = state.projects.find((item) => item.id === projectId && !!item.parentId);
     if (!context.target && context.source === 'assistant' && input.templateId !== 'general' && episode) {
       const { captureEpisodeTeamContext } = await import('./teamResultApplyService');
@@ -220,10 +232,12 @@ function acceptInvocation(input: TeamInvocationInput): PendingInvocation {
       runContext = { ...captured.context, source: 'assistant' };
       runMaterials = [captured.materials, materials].filter(Boolean).join('\n\n');
       originalText = captured.originalText;
+      if (needsOutlineForReaders) runOutlineForReaders = captured.outlineForReaders;
     }
     if (skillBindings.length) runMaterials = [runMaterials, expandSkillBindings(content, skillBindings)].filter(Boolean).join('\n\n');
     if (content.length + runMaterials.length > MAX_TEAM_INPUT_CHARS) throw new Error('材料超过团队总上限，请按场景拆分任务');
-    const digest = await hashTeamText(JSON.stringify({ signature, context: runContext, materials: runMaterials, originalText }));
+    const digest = await hashTeamText(JSON.stringify({ signature, context: runContext, materials: runMaterials,
+      originalText, outlineForReaders: runOutlineForReaders }));
     const existing = useAppStore.getState().agentTasks.find((item) => item.id === taskId) ?? await loadAgentTask(taskId);
     if (!sourceAvailable()) return;
     if (existing) {
@@ -242,14 +256,17 @@ function acceptInvocation(input: TeamInvocationInput): PendingInvocation {
     if ('error' in captured) throw captured.error;
     const modelFingerprints = captured.value;
     const currentConversation = useAppStore.getState().conversations.find((item) => item.id === frozen.conversationId && !item.deletedAt);
-    if (!currentConversation || currentConversation.projectId !== ownerId) throw new Error('来源对话已移除');
+    if (!currentConversation || currentConversation.projectId !== conversationOwnerId) throw new Error('来源对话已移除');
     await saveConversation(currentConversation);
     if (!sourceAvailable()) return;
     // 同一请求只核对原始提交与稿件。仅新任务投影当前已保存图谱，后续阶段沿用材料快照。
     const target = runContext.source === 'script-workbench' ? runContext.target : undefined;
     if (target) {
-      const live = useAppStore.getState();
-      const scope = readEpisodeWorkspaceScope(live, target.episodeId);
+      const before = useAppStore.getState();
+      const initialScope = readEpisodeWorkspaceScope(before, target.episodeId);
+      if (needsNativeEpisodeContent(initialScope?.episode)) await before.loadEpisodeCreative(target.episodeId);
+      if (!sourceAvailable()) return;
+      const live = useAppStore.getState(), scope = readEpisodeWorkspaceScope(live, target.episodeId);
       if (!scope || scope.owner.id !== target.seriesId) throw new Error('工作台分集或剧集已变化，请重新发起');
       const separator = runMaterials ? '\n\n' : '';
       const graphContext = buildStoryGraphWritingContext(scope.owner.series?.storyGraph, {
@@ -272,7 +289,7 @@ function acceptInvocation(input: TeamInvocationInput): PendingInvocation {
     await saveAgentTask(task);
     const teamRun = await prepareTeamRun({ taskId, projectId, conversationId: frozen.conversationId,
       prompt: content, profile, templateId: frozen.templateId, context: runContext, materials: runMaterials,
-      originalText, modelFingerprints, assertCurrent,
+      originalText, outlineForReaders: runOutlineForReaders, modelFingerprints, assertCurrent,
     });
     const current = useAppStore.getState().agentTasks.find((item) => item.id === taskId);
     if (!current) return;
@@ -353,13 +370,13 @@ export async function openAgentTaskInAssistant(taskId: string): Promise<void> {
   const state = useAppStore.getState();
   const task = state.agentTasks.find((item) => item.id === taskId);
   if (!task) throw new Error('任务不存在');
-  const owner = seriesOwnerId(state.projects, state.currentProjectId ?? GENERAL_ASSISTANT_SCOPE_ID);
-  const conversation = state.conversations.find((item) => item.id === task.conversationId && item.projectId === owner && !item.deletedAt);
+  const scope = resolveConversationProjectScope(state.projects, state.currentProjectId ?? GENERAL_ASSISTANT_SCOPE_ID);
+  const conversation = state.conversations.find((item) => item.id === task.conversationId && scope.projectIds.has(item.projectId) && !item.deletedAt);
   if (!conversation) throw new Error('请先回到任务所属项目再查看');
   state.setActiveConversation(task.conversationId);
   await state.loadConversationMessages(task.conversationId);
   const latest = useAppStore.getState();
-  if (seriesOwnerId(latest.projects, latest.currentProjectId ?? GENERAL_ASSISTANT_SCOPE_ID) !== owner
+  if (resolveConversationProjectScope(latest.projects, latest.currentProjectId ?? GENERAL_ASSISTANT_SCOPE_ID).ownerId !== scope.ownerId
     || latest.activeConversationId !== task.conversationId
     || !latest.conversations.some((item) => item.id === conversation.id && !item.deletedAt)
     || !latest.agentTasks.some((item) => item.id === taskId)) return;
@@ -388,7 +405,7 @@ export async function readTeamTaskArtifact(taskId: string, artifactId: string): 
   const task = state.agentTasks.find((item) => item.id === taskId && item.executionKind === 'team');
   const scope = state.currentProjectId ?? GENERAL_ASSISTANT_SCOPE_ID;
   const conversation = state.conversations.find((item) => item.id === task?.conversationId && !item.deletedAt);
-  if (!task?.teamRun || !conversation || conversation.projectId !== seriesOwnerId(state.projects, scope)) {
+  if (!task?.teamRun || !conversation || !isConversationInProjectScope(state.projects, scope, conversation.projectId)) {
     throw new Error('任务不属于当前项目范围');
   }
   const artifact = task.teamRun.artifacts.find((item) => item.id === artifactId);
@@ -400,7 +417,7 @@ export async function readTeamTaskArtifact(taskId: string, artifactId: string): 
       && (!latestTask || !isWorkbenchTeamTaskInScope(current, latestTask)))
     || !latestTask?.teamRun?.artifacts.some((item) => item.id === artifact.id && item.sha256 === artifact.sha256)
     || !current.conversations.some((item) => item.id === conversation.id && !item.deletedAt
-      && item.projectId === seriesOwnerId(current.projects, current.currentProjectId ?? GENERAL_ASSISTANT_SCOPE_ID))) {
+      && isConversationInProjectScope(current.projects, current.currentProjectId ?? GENERAL_ASSISTANT_SCOPE_ID, item.projectId))) {
     throw new Error('项目或任务已经变化，请重新查看成果');
   }
   return text;

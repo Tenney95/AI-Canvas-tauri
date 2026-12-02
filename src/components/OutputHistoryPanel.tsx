@@ -297,7 +297,8 @@ export default function OutputHistoryPanel() {
   const recoveryAvailable = (entry: OutputHistoryEntry) => recoveryTasks.some((task) => sameHistoryMediaTask(entry.recoveryTask, task));
   const [search, setSearch] = useState('');
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
-  const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmClearProject, setConfirmClearProject] = useState<string | null>(null);
+  const [clearing, setClearing] = useState(false);
   /** 手动收起：只保留标题栏，方便固定时连续跳节点又不挡画布 */
   const [collapsed, setCollapsed] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -399,11 +400,19 @@ export default function OutputHistoryPanel() {
     });
   }, [abandonHistoryDownload, showToast]);
 
-  const handleClearAll = useCallback(() => {
-    clearAllHistory();
-    setConfirmClear(false);
-    showToast(t('已清空全部历史记录'));
-  }, [clearAllHistory, showToast]);
+  const handleClearAll = useCallback(async () => {
+    if (clearing || !confirmClearProject || useAppStore.getState().currentProjectId !== confirmClearProject) return;
+    setClearing(true);
+    try {
+      await clearAllHistory();
+      setConfirmClearProject(null);
+      if (useAppStore.getState().currentProjectId === confirmClearProject) showToast(t('已清空全部历史记录'));
+    } catch {
+      if (useAppStore.getState().currentProjectId === confirmClearProject) showToast(t('删除失败，请重试'), 'error');
+    } finally {
+      setClearing(false);
+    }
+  }, [clearing, confirmClearProject, clearAllHistory, showToast]);
 
   const handleLocateNode = useCallback(
     (entry: OutputHistoryEntry) => {
@@ -884,18 +893,20 @@ export default function OutputHistoryPanel() {
             {/* Footer — 固定小窗不放清空/导出 */}
             {!historyPinned && historyTotalCount > 0 && (
               <div className="flex items-center justify-between px-3 py-3 border-t border-canvas-border shrink-0 bg-canvas-surface/80">
-                {confirmClear ? (
+                {currentProjectId && confirmClearProject === currentProjectId ? (
                   <div className="flex items-center gap-2">
                     <span className="text-[11px] text-canvas-text-secondary">{t('确认清空全部历史？')}</span>
                     <AnimatedButton
                       className="text-[11px] px-2.5 py-1 rounded-md bg-red-500/20 text-red-400 hover:bg-red-500/30 transition-colors"
+                      disabled={clearing}
                       onClick={handleClearAll}
                     >
                       {t('确认清空')}
                     </AnimatedButton>
                     <AnimatedButton
                       className="text-[11px] px-2.5 py-1 rounded-md text-canvas-text-muted hover:text-canvas-text hover:bg-canvas-hover transition-colors"
-                      onClick={() => setConfirmClear(false)}
+                      disabled={clearing}
+                      onClick={() => setConfirmClearProject(null)}
                     >
                       {t('取消')}
                     </AnimatedButton>
@@ -903,7 +914,8 @@ export default function OutputHistoryPanel() {
                 ) : (
                   <AnimatedButton
                     className="text-[11px] px-2.5 py-1 rounded-md text-canvas-text-muted hover:text-red-400 hover:bg-red-500/10 transition-colors"
-                    onClick={() => setConfirmClear(true)}
+                    disabled={clearing}
+                    onClick={() => setConfirmClearProject(currentProjectId)}
                   >
                     {t('清空全部历史')}
                   </AnimatedButton>

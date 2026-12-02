@@ -7,7 +7,7 @@ import { canvasImageTier, createCanvasImageDisplay, prepareCanvasImage, type Dis
 
 const { acquire, cached } = vi.hoisted(() => ({ acquire: vi.fn(), cached: vi.fn() }));
 const native = vi.hoisted(() => ({ matches: vi.fn(() => false), acquire: vi.fn() }));
-vi.mock('../../src/services/comfyImageSource', () => ({ shouldLoadNativeComfyImage: native.matches, acquireComfyImageSource: native.acquire }));
+vi.mock('../../src/services/comfyWorkflow/comfyImageSource', () => ({ shouldLoadNativeComfyImage: native.matches, acquireComfyImageSource: native.acquire }));
 vi.mock('../../src/components/nodes/shared/image/canvasImagePreviewCache', () => ({
   acquireCanvasImagePreview: acquire, acquireCachedCanvasImagePreview: cached,
 }));

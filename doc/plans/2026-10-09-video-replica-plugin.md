@@ -320,7 +320,7 @@
 3. 准备或读取期间关闭、切换项目、停用/升级插件、删除节点或原地替换视频，应终止旧请求，无迟到播放器或模型调用。损坏视频/无编码能力应显示错误并保留静态定位；音频与画面仍需实机核对。
 4. 核对全片生成、对白/原声、模型与 ComfyUI 后台流程继续使用原有任务、预检和租约；这一项需要用户单独执行付费验收。普通资源读取仍受原额度约束，预览句柄不能读任意文件、乱序、重复分块或输出成图像节点。
 
-可选命令（本次未运行）：宿主目录 `npx vitest run tests/services/pluginVideoPlaybackService.test.ts tests/services/pluginResourceService.test.ts tests/services/pluginUiSessionService.test.ts`；插件目录 `node --test video-replica/tests/ui.test.mjs`、`python -m unittest discover -s video-replica/tests -p test_main.py`。
+可选命令（本次未运行）：宿主目录 `npx vitest run tests/services/plugins/pluginVideoPlaybackService.test.ts tests/services/plugins/pluginResourceService.test.ts tests/services/plugins/pluginUiSessionService.test.ts`；插件目录 `node --test video-replica/tests/ui.test.mjs`、`python -m unittest discover -s video-replica/tests -p test_main.py`。
 
 回滚恢复本阶段前的插件与宿主播放接入；现有生成任务与保存引用无需迁移，旧手动草稿不会转换为生成任务。
 
@@ -346,7 +346,7 @@
 3. 打开界面后移走或替换源视频/引用文件，再尝试启动；预期指出授权、文件读取或引用解析问题，并保留原有项目、版本与画布变更拒绝。取消启动后不应继续后续提交。
 4. 数量明确为 0，或同时缺少参考数量和 `video-to-video` 操作声明时，预期继续拒绝。数量未知但声明支持视频参考的较长段按不超过 15 秒工作区间继续拆分，不丢弃选中的控制类型；如有总参考时长约束，仍按控制类型数量缩短分段。切项目、取消、换版及素材变更的原拒绝行为保持，失败后不自动重投付费请求。
 
-可选命令（本次未运行）：宿主目录 `npx vitest run tests/services/pluginVideoReplicaPlanning.test.ts tests/services/pluginVideoReplicaJobService.test.ts tests/services/pluginUiSessionService.test.ts`。
+可选命令（本次未运行）：宿主目录 `npx vitest run tests/services/plugins/pluginVideoReplicaPlanning.test.ts tests/services/plugins/pluginVideoReplicaJobService.test.ts tests/services/plugins/pluginUiSessionService.test.ts`。
 
 回滚可恢复本节前的规划器与启动错误处理；任务摘要、已安装插件和保存引用无需迁移。
 
@@ -367,7 +367,7 @@
 3. 验证视觉模型认证/权限失败、限流、超时、图片输入不支持等路径显示对应说明，进度停在尚未完成的段，不调用该段视频生成、不自动重试，不显示接口正文或敏感字段。已有旧任务只能展示旧错误文字，不能伪造具体原因。
 4. 切换项目、删除源节点、停用或更新插件时，旧观察会话和快照不可访问。重启应用仅展示摘要并暂停/待核对；在深浅主题、窄窗口分别检查恢复后的表单、胶囊、时间轴和进度，不应出现可用的旧资源句柄。
 
-可选命令（未运行）：宿主目录 `npx vitest run tests/services/pluginVideoReplicaJobService.test.ts tests/services/pluginUiSessionService.test.ts`；插件目录 `node --test video-replica/tests/ui.test.mjs`。
+可选命令（未运行）：宿主目录 `npx vitest run tests/services/plugins/pluginVideoReplicaJobService.test.ts tests/services/plugins/pluginUiSessionService.test.ts`；插件目录 `node --test video-replica/tests/ui.test.mjs`。
 
 回滚撤回本节中的显示快照与 UI 恢复分支，恢复旧安装 UI；任务摘要和已生成节点无需迁移。
 
@@ -380,7 +380,7 @@
 
 桌面验收：使用更新后的宿主，在失败任务中点击“新建复刻”或重新配置新任务，保持原视觉模型与视频模型。分别准备只有 1–2 镜和至少 3 镜的短视频，在计划付费验收时启动；分析应使用一张带编号/时间码的联系表，并在分析成功后继续准备控制素材与视频生成。检查镜头顺序和首帧引用未变；联系表缺失、抽帧不全、取消或素材变更时应停止后续提交，旧失败任务不会自动重投。可先清空可选视觉分析模型验证跳过该步骤的路径，预期仍保留控制视频、参考图及对白流程。
 
-可选命令（本次未运行）：宿主目录 `npx vitest run tests/services/pluginVideoReplicaJobService.test.ts`。回滚可恢复原逐帧分析输入，已保存任务与插件安装记录无需迁移。
+可选命令（本次未运行）：宿主目录 `npx vitest run tests/services/plugins/pluginVideoReplicaJobService.test.ts`。回滚可恢复原逐帧分析输入，已保存任务与插件安装记录无需迁移。
 
 ## 23. 实际调试与失败后重新开始（2026-10-21，已实现、定向测试通过并打包）
 

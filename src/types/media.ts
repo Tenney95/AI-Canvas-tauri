@@ -47,7 +47,19 @@ export interface NativeMediaOrigin {
 }
 export interface NativeMediaLocalResult { relativePath: string; bytes: number; sha256: string }
 /** 完整的原作业产物集合；序号是投递身份，不能用请求数量截断。 */
-export interface NativeMediaLocalOutput extends NativeMediaLocalResult { category: MediaKind }
+export interface NativeMediaLocalOutput extends NativeMediaLocalResult {
+  category: MediaKind;
+  musicTrackFile?: NativeAudioContentFile;
+}
+export interface NativeAudioContentFile extends NativeMediaLocalResult { mimeType: 'application/json' }
+export interface NativeMusicTrackMetadata { musicTitle: string; musicLyrics: string; musicClipId: string }
+/** 已归档对话素材的本地文件绑定，只用于展示。 */
+export interface NativeArchiveChatMedia extends NativeMediaLocalResult {
+  fileId: string;
+  storageRootRef: string;
+  kind: MediaKind;
+  audioPurpose?: 'speech' | 'music';
+}
 export interface NativeMediaCompletion {
   taskCount: number; failedTasks: number;
   failedSubmissions?: number; unknownSubmissions?: number; notStartedSubmissions?: number;
@@ -60,6 +72,8 @@ export interface NativeMediaRecoveryBinding {
   serverId?: string;
   digest?: string;
   expectedCount?: number;
+  imageOutputCountRange?: import('./aiTypes').ImageOutputCountRange;
+  credentialProof?: string;
 }
 export interface NativeApimartImageBatch {
   version: 1;
@@ -179,12 +193,15 @@ export interface CharacterImageTaskRecovery {
   modelRef: string;
   configurationDigest: string;
   expectedCount: number;
+  imageOutputCountRange?: import('./aiTypes').ImageOutputCountRange;
   tasks: Array<{ taskId: string; recoveryContext?: Record<string, unknown> }>;
   builtinMode?: 'standard' | 'protocol' | 'volcengine' | 'ccc' | 'dreamina';
-  workflow?: import('../services/nativeWorkflowRepository').NativeWorkflowDescriptor;
+  workflow?: import('../services/indexedDb/nativeWorkflowRepository').NativeWorkflowDescriptor;
   query?: {
     modelId: string;
     digest: string;
+    serverId?: string;
+    credentialProof?: string;
   };
   mediaDownloadAccess?: import('./aiTypes').MediaDownloadAccess;
 }

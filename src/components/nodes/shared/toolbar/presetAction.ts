@@ -8,7 +8,7 @@ import type { Node, Edge } from '@xyflow/react';
 import { getSlashCommands, fillTemplate } from '../slashCommands';
 import { generateId, useAppStore } from '../../../../store/useAppStore';
 import { derivedNodePlacement } from '../../../../store/store.utils';
-import { defaultModelGroups } from '../defaultModels';
+import { defaultModelGroups } from '../../../../services/ai/modelCatalog';
 import { getGenerationNodeType } from '../../../../utils/nodeGeneration';
 import { executeGenerationWithImagePromptChoice as executeGeneration } from '../../../../services/imagePromptOverflowService';
 import { requestPresetSequence } from '../../../../services/presetSequenceService';

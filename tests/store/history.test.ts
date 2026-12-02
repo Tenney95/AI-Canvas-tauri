@@ -8,6 +8,10 @@ import { createCanvasNoteData } from '../../src/types';
 import { saveModelPreference } from '../../src/services/modelPreferenceService';
 import { workflowExecution } from '../../src/services/workflowExecutionService';
 import { createWorkflowApiDraft } from '../../src/services/workflowApi/workflowApiDefinition';
+import { useAppStore } from '../../src/store/useAppStore';
+import { createNodeFileDeletionContext } from '../../src/store/store.nodes';
+import { registerCanvasDeletionTests } from './history/canvasDeletion';
+import { registerBatchHistoryTests } from './history/batchHistory';
 
 const fileMocks = vi.hoisted(() => ({
   copyFileToProjectData: vi.fn(async () => ({ filePath: 'project/copy.png', assetUrl: 'asset://project/copy.png' })),
@@ -32,7 +36,7 @@ const fileMocks = vi.hoisted(() => ({
     if (sceneId) return [`project/director/scenes/${sceneId}`];
     return data.filePath ? [data.filePath] : [];
   }),
-  restoreFromUndoTrash: vi.fn(async () => undefined),
+  restoreUndoTrashForHistory: vi.fn<typeof import('../../src/services/fileService').restoreUndoTrashForHistory>(async () => 'untracked'),
   // 重做前会先确认文件属于当前项目，默认放行以保持既有断言
   isProjectOwnedFile: vi.fn(async () => true),
   // 撤销前要等文件暂存落定，默认立即完成
@@ -40,7 +44,7 @@ const fileMocks = vi.hoisted(() => ({
   isFileMissing: vi.fn(async () => false),
 }));
 const nodeExitMocks = vi.hoisted(() => {
-  const pending = new Set<Promise<void>>();
+  const pending = new Set<Promise<unknown>>();
   return {
     pending,
     playNodeExit: vi.fn<(_ids: string[]) => Promise<void>>(async () => undefined),
@@ -66,14 +70,11 @@ vi.mock('../../src/services/pollManager', () => ({
 vi.mock('../../src/utils/nodeAnimations', () => ({
   playNodeExit: nodeExitMocks.playNodeExit,
   waitForPendingNodeExits: nodeExitMocks.waitForPendingNodeExits,
+  trackNodeExitPreparation: (work: Promise<unknown>) => {
+    nodeExitMocks.pending.add(work);
+    void work.finally(() => nodeExitMocks.pending.delete(work));
+  },
 }));
-
-import { useAppStore } from '../../src/store/useAppStore';
-import { createNodeFileDeletionContext, isCanvasConnectionValid } from '../../src/store/store.nodes';
-import {
-  getConnectionMenuOptions,
-  resolveNodeBodyHandle,
-} from '../../src/hooks/useConnectionDropMenu';
 
 function node(id: string, data: Partial<BaseNodeData> = {}): Node<BaseNodeData> {
   return {
@@ -135,6 +136,16 @@ beforeEach(() => {
 });
 
 describe('节点回收的实时引用保护', () => {
+  it('回收前按作品绑定解析未保存的聊天消息和输入框上的参考图', () => {
+    const sent = 'chat-ref-11111111-1111-4111-8111-111111111111.png';
+    const draft = 'chat-ref-22222222-2222-4222-8222-222222222222.png';
+    useAppStore.setState({ currentProjectId: 'project-1', messages: [{ id: 'message', conversationId: 'chat',
+      role: 'user', content: `@image{${sent}|one}`, status: 'done', timestamp: 1 }],
+      chatImageDrafts: { chat: [{ fileName: draft, label: 'two', size: 1 }] } });
+    const context = createNodeFileDeletionContext(useAppStore.getState, [], new Set(), 'project-1');
+    expect(context.getLiveKeepPaths((name) => `imports/root/${name}`)).toEqual(
+      new Set([`imports/root/${sent}`, `imports/root/${draft}`]));
+  });
   it('移动前重新读取新增节点及聊天引用，项目切换或待删节点变化时拒绝继续', () => {
     const removed = node('removed', { filePath: 'project/removed.png' });
     useAppStore.setState({ currentProjectId: 'project-1', nodes: [removed], messages: [] });
@@ -156,182 +167,11 @@ describe('节点回收的实时引用保护', () => {
   });
 });
 
+const historyFixture = { fileMocks, nodeExitMocks, node, groupNode, directorSceneReference, canvasNoteNode };
+export type HistoryFixture = typeof historyFixture;
+
 describe('shared canvas deletion', () => {
-  function holdExit() {
-    let finish!: () => void;
-    const pending = new Promise<void>((resolve) => { finish = resolve; });
-    nodeExitMocks.playNodeExit.mockReturnValueOnce(pending);
-    return async () => { finish(); await pending; await Promise.resolve(); };
-  }
-
-  it('does nothing for an empty selection and clears selected edges immediately before one undoable removal', async () => {
-    useAppStore.setState({ nodes: [node('a'), node('b')], edges: [{ id: 'edge', source: 'a', target: 'b' }] });
-    expect(useAppStore.getState().deleteSelectedCanvasElements()).toBe(false);
-    expect(fileMocks.deleteNodeFiles).not.toHaveBeenCalled();
-    expect(nodeExitMocks.playNodeExit).not.toHaveBeenCalled();
-    expect(useAppStore.getState().history).toEqual([]);
-    const finish = holdExit();
-    useAppStore.setState({ edges: [{ id: 'edge', source: 'a', target: 'b', selected: true }] });
-    expect(useAppStore.getState().deleteSelectedCanvasElements()).toBe(true);
-    expect(useAppStore.getState().edges[0].selected).toBe(false);
-    expect(useAppStore.getState().deleteSelectedCanvasElements()).toBe(false);
-    await finish();
-    expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual(['a', 'b']);
-    expect(useAppStore.getState().edges).toEqual([]);
-    expect(useAppStore.getState().history).toHaveLength(1);
-    expect(await useAppStore.getState().undo()).toBe(true);
-    expect(useAppStore.getState().edges.map((edge) => edge.id)).toEqual(['edge']);
-    expect(await useAppStore.getState().redo()).toBe(true);
-    expect(useAppStore.getState().edges).toEqual([]);
-  });
-
-  it.each(['selection', 'batch'] as const)('keeps the 50-root API limit separate from complete manual selections (%s)', async (mode) => {
-    const nodes = Array.from({ length: 60 }, (_, index) => node(`node-${index}`));
-    useAppStore.setState({ nodes: [...nodes, node('survivor')], selectedNodeIds: nodes.map((item) => item.id) });
-    const commit = useAppStore.getState().commitToHistory;
-    const commitSpy = vi.fn(commit);
-    useAppStore.setState({ commitToHistory: commitSpy });
-    const finish = holdExit();
-    if (mode === 'selection') {
-      expect(useAppStore.getState().deleteSelectedCanvasElements()).toBe(true);
-      expect(useAppStore.getState().selectedNodeIds).toEqual([]);
-    } else useAppStore.getState().deleteNodesBatch(nodes.map((item) => item.id));
-    useAppStore.getState().setSelectedNodeIds(['survivor']);
-    await finish();
-    expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual(mode === 'selection'
-      ? ['survivor'] : [...nodes.slice(50).map((item) => item.id), 'survivor']);
-    expect(useAppStore.getState().selectedNodeIds).toEqual(['survivor']);
-    expect(commitSpy).toHaveBeenCalledTimes(1);
-  });
-
-  it('deletes mixed edges and the last child of a mapped group while retaining manual empty groups', async () => {
-    const folder = groupNode('folder-node');
-    folder.data = { ...folder.data, groupId: 'folder-record' } as unknown as BaseNodeData;
-    const child = { ...node('child'), parentId: folder.id };
-    const empty = groupNode('manual-empty');
-    useAppStore.setState({ nodes: [folder, child, empty, node('a'), node('b')], selectedNodeIds: [child.id],
-      groups: [
-        { id: 'folder-record', name: 'Folder', nodeIds: [child.id], color: '#fff', createdAt: 0 },
-        { id: empty.id, name: 'Empty', nodeIds: [], color: '#fff', createdAt: 0 },
-      ], edges: [{ id: 'independent', source: 'a', target: 'b', selected: true },
-        { id: 'folder-edge', source: folder.id, target: 'a' }],
-    });
-    expect(useAppStore.getState().deleteSelectedCanvasElements()).toBe(true);
-    await Promise.resolve();
-    expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual([empty.id, 'a', 'b']);
-    expect(useAppStore.getState().groups.map((group) => group.id)).toEqual([empty.id]);
-    expect(useAppStore.getState().edges).toEqual([]);
-    expect(fileMocks.deleteNodeFiles).toHaveBeenCalledWith([child.data], expect.any(Set), expect.anything(), ['Folder'], expect.anything());
-    expect(await useAppStore.getState().undo()).toBe(true);
-    expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual([folder.id, child.id, empty.id, 'a', 'b']);
-  });
-
-  it('shares file-reference protection and keeps artifact-owned media out of file staging', async () => {
-    const removed = node('removed', { filePath: 'project/shared.png' });
-    const artifact = node('artifact', { artifactId: 'artifact-1', filePath: 'project/artifact.png' });
-    useAppStore.setState({ currentProjectId: 'project-1', nodes: [removed, artifact,
-      node('director', { directorCaptureFilePaths: ['project/shared.png'] })], selectedNodeIds: [removed.id, artifact.id] });
-    useAppStore.getState().deleteSelectedCanvasElements();
-    expect(fileMocks.deleteNodeFiles).toHaveBeenCalledWith([removed.data], new Set(['project/shared.png', 'project/artifact.png']),
-      'project-1', [], expect.objectContaining({ deletedNodeIds: [removed.id, artifact.id] }));
-    await Promise.resolve();
-  });
-
-  it.each(['switch-back', 'import', 'exchange-epoch', 'native-runtime'] as const)('rejects a stale exit after same-ID canvas replacement (%s)', async (boundary) => {
-    const original = node('same-id', { label: 'old' });
-    const replacement = node('same-id', { label: 'replacement' });
-    const context = { kind: 'canvas' as const, schemaVersion: 2 as const, modelGeneration: 1, runtimeEpoch: 'old-runtime',
-      projectId: 'owner', projectEpoch: 1, canvasId: 'project-1', canvasEpoch: 1, canvasRevision: 1, episodeId: null };
-    useAppStore.setState({ currentProjectId: 'project-1', nodes: [original],
-      projects: [{ id: 'project-1', name: 'Project', createdAt: 1, updatedAt: 1, exchangeEpoch: 1 }],
-      ...(boundary === 'native-runtime' ? { projectExecutionContext: context } : {}) });
-    const finish = holdExit();
-    useAppStore.getState().deleteNode(original.id);
-    const fileContext = fileMocks.deleteNodeFiles.mock.calls[0][4]!;
-    if (boundary === 'switch-back') {
-      useAppStore.setState({ currentProjectId: 'other' });
-      useAppStore.setState({ currentProjectId: 'project-1', nodes: [replacement] });
-    } else if (boundary === 'import') useAppStore.setState({ nodes: [replacement], history: [], historyIndex: -1 });
-    else if (boundary === 'exchange-epoch') useAppStore.setState({ nodes: [replacement], projects: [
-      { id: 'project-1', name: 'Project', createdAt: 1, updatedAt: 1, exchangeEpoch: 2 },
-    ] });
-    else useAppStore.setState({ nodes: [replacement], projectExecutionContext: { ...context, runtimeEpoch: 'new-runtime' } });
-    expect(fileContext.getLiveKeepPaths()).toBeNull();
-    await finish();
-    expect(useAppStore.getState().nodes).toEqual([replacement]);
-  });
-
-  it('does not delete a replacement that reuses an ID after the original leaves the canvas', async () => {
-    useAppStore.setState({ nodes: [node('same-id')] });
-    const finish = holdExit();
-    useAppStore.getState().deleteNode('same-id');
-    useAppStore.setState({ nodes: [] });
-    const replacement = node('same-id', { label: 'new incarnation' });
-    useAppStore.setState({ nodes: [replacement] });
-    await finish();
-    expect(useAppStore.getState().nodes).toEqual([replacement]);
-  });
-
-  it.each(['undo', 'redo'] as const)('keeps already-restored same-ID nodes when an old exit finishes after %s', async (transition) => {
-    useAppStore.setState({ nodes: [node('same-id')] });
-    useAppStore.getState().commitToHistory();
-    useAppStore.getState().updateNodePositionTransient('same-id', { x: 100, y: 20 });
-    const finish = holdExit();
-    useAppStore.getState().deleteNode('same-id');
-    expect(await useAppStore.getState().undo()).toBe(true);
-    if (transition === 'redo') expect(await useAppStore.getState().redo()).toBe(true);
-    const restored = useAppStore.getState().nodes;
-    await finish();
-    expect(useAppStore.getState().nodes).toEqual(restored);
-    expect(useAppStore.getState().nodes[0].position).toEqual(transition === 'undo' ? { x: 0, y: 0 } : { x: 100, y: 20 });
-  });
-
-  it('allows progress, geometry, revision changes and history prefix trimming while preserving a new selection', async () => {
-    useAppStore.setState({ nodes: [node('removed'), node('survivor')], selectedNodeIds: ['removed'] });
-    const finish = holdExit();
-    useAppStore.getState().deleteSelectedCanvasElements();
-    useAppStore.getState().updateNodeDataTransient('removed', { status: 'loading', mediaTaskStage: 'querying' });
-    for (let index = 1; index <= 60; index += 1) {
-      useAppStore.getState().updateNodePositionTransient('survivor', { x: index, y: 0 });
-      useAppStore.getState().commitToHistory();
-      useAppStore.getState().incrementRevision();
-    }
-    useAppStore.getState().setSelectedNodeIds(['survivor']);
-    await finish();
-    expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual(['survivor']);
-    expect(useAppStore.getState().nodes[0].position).toEqual({ x: 60, y: 0 });
-    expect(useAppStore.getState().selectedNodeIds).toEqual(['survivor']);
-  });
-
-  it('invalidates file staging after synchronous exit setup failure and still supports a later deletion', async () => {
-    useAppStore.setState({ nodes: [node('removed')] });
-    nodeExitMocks.playNodeExit.mockImplementationOnce(() => { throw new Error('exit setup failed'); });
-    expect(() => useAppStore.getState().deleteNode('removed')).toThrow('exit setup failed');
-    expect(fileMocks.deleteNodeFiles.mock.calls[0][4]!.getLiveKeepPaths()).toBeNull();
-    expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual(['removed']);
-    useAppStore.getState().deleteNode('removed');
-    await Promise.resolve();
-    expect(useAppStore.getState().nodes).toEqual([]);
-  });
-
-  it('completes deletion if the exit promise rejects', async () => {
-    useAppStore.setState({ nodes: [node('removed')] });
-    nodeExitMocks.playNodeExit.mockRejectedValueOnce(new Error('exit failed'));
-    useAppStore.getState().deleteNode('removed');
-    await Promise.resolve();
-    expect(useAppStore.getState().nodes).toEqual([]);
-  });
-
-  it('finishes independent overlapping deletions without cancelling either operation', async () => {
-    useAppStore.setState({ nodes: [node('a'), node('b'), node('c')] });
-    const finishFirst = holdExit();
-    useAppStore.getState().deleteNode('a');
-    const finishSecond = holdExit();
-    useAppStore.getState().deleteNodesBatch(['a', 'b']);
-    await finishFirst();
-    await finishSecond();
-    expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual(['c']);
-  });
+  registerCanvasDeletionTests(historyFixture);
 });
 
 describe('工作流模型与尺寸的新建偏好', () => {
@@ -801,6 +641,51 @@ describe('automatic connection mentions', () => {
     expect(useAppStore.getState().edges).toHaveLength(1);
   });
 
+  it('adds image and shot list mentions to a closed AI previs editor without replacing the legacy prompt', () => {
+    useAppStore.setState({
+      currentProjectId: 'p',
+      nodes: [
+        { ...node('source', { label: '角色图', type: 'source-image', role: 'source' }), type: 'source-image' },
+        { ...node('sheet', { label: '分镜表', type: 'ai-shotlist' }), type: 'ai-shotlist' },
+        { ...node('target', { type: 'ai-director', role: 'source', directorRuntimeKind: 'ai-threejs',
+          directorPrevisPrompt: '摄影机绕到正面' }), type: 'ai-director' },
+      ],
+      activeNodeId: null,
+    });
+    connect();
+    expect(targetPrompt()).toBe('摄影机绕到正面 @{source:角色图}');
+    expect(useAppStore.getState().connectSelectedNodes(['source', 'sheet'], 'target', 'p')).toBe(1);
+    expect(targetPrompt()).toBe('摄影机绕到正面 @{source:角色图} @{sheet:分镜表}');
+  });
+
+  it.each([['lightweight-web', true], ['blender', true], ['ai-threejs', false]] as const)(
+    'connects a director with runtime %s and auto-mention %s without inserting a mention',
+    (runtime, enabled) => {
+      useAppStore.setState({
+        nodes: [node('source'), { ...node('target', { type: 'ai-director', role: 'source',
+          directorRuntimeKind: runtime, prompt: '原描述' }), type: 'ai-director' }],
+        config: { ...useAppStore.getState().config, autoMentionOnConnect: enabled },
+        activeNodeId: 'target',
+      });
+      connect();
+      expect(targetPrompt()).toBe('原描述');
+      expect(useAppStore.getState().edges).toHaveLength(1);
+    },
+  );
+
+  it('stores an empty AI previs draft after disconnecting the last reference in a legacy prompt', () => {
+    useAppStore.setState({
+      nodes: [
+        node('source'),
+        { ...node('target', { type: 'ai-director', role: 'source', directorRuntimeKind: 'ai-threejs',
+          directorPrevisPrompt: '@{source:素材}' }), type: 'ai-director' },
+      ],
+      edges: [{ id: 'edge', source: 'source', target: 'target' }],
+    });
+    useAppStore.getState().onEdgesChange([{ type: 'remove', id: 'edge' }]);
+    expect(targetPrompt()).toBe('');
+  });
+
   it('keeps manual references and does not duplicate mentions after a rename or reconnect', () => {
     useAppStore.setState({ nodes: [node('source', { label: '新名称' }), node('target', { prompt: '@{source:旧名称} 描述' })] });
     connect();
@@ -1064,653 +949,7 @@ describe('multi-selection connections', () => {
 });
 
 describe('batch canvas history', () => {
-  it('undo and redo preserve the independent file created by media duplication', async () => {
-    useAppStore.setState({ currentProjectId: 'p', projectLoadStatus: 'ready',
-      projects: [{ id: 'p', name: '测试项目', createdAt: 1, updatedAt: 1 }], nodes: [{ ...node('source'), type: 'ai-image',
-      data: { type: 'ai-image', label: 'image', filePath: 'project/original.png', imageUrl: 'asset://project/original.png' } }],
-      history: [], historyIndex: -1 });
-    await useAppStore.getState().duplicateNode('source');
-    const clone = useAppStore.getState().nodes.find((item) => item.id !== 'source')!;
-    expect(clone.data.filePath).toBe('project/copy.png');
-    expect(await useAppStore.getState().undo()).toBe(true);
-    expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual(['source']);
-    expect(await useAppStore.getState().redo()).toBe(true);
-    expect(useAppStore.getState().nodes.find((item) => item.id === clone.id)?.data.filePath).toBe('project/copy.png');
-    expect(useAppStore.getState().nodes.find((item) => item.id === 'source')?.data.filePath).toBe('project/original.png');
-  });
-
-  it('restores the first deleted batch with one undo and supports redo', async () => {
-    const nodes = [
-      node('node-a', { filePath: 'project/node-a.png' }),
-      node('node-b'),
-      node('node-c'),
-    ];
-    const edges: Edge[] = [
-      { id: 'edge-a-b', source: 'node-a', target: 'node-b' },
-      { id: 'edge-b-c', source: 'node-b', target: 'node-c' },
-    ];
-    const groups: NodeGroup[] = [{
-      id: 'group-1',
-      name: 'Batch',
-      nodeIds: ['node-a', 'node-b'],
-      color: '#6366f1',
-      createdAt: 1,
-    }];
-    useAppStore.setState({
-      currentProjectId: 'project-1',
-      nodes,
-      edges,
-      groups,
-      history: [],
-      historyIndex: -1,
-    });
-    const originalCommit = useAppStore.getState().commitToHistory;
-    const commitSpy = vi.fn(() => originalCommit());
-    useAppStore.setState({ commitToHistory: commitSpy });
-
-    useAppStore.getState().deleteNodesBatch(['node-a', 'node-b']);
-
-    await vi.waitFor(() => {
-      expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual(['node-c']);
-    });
-    expect(commitSpy).toHaveBeenCalledTimes(1);
-    expect(useAppStore.getState()).toMatchObject({ historyIndex: 0 });
-    expect(useAppStore.getState().history).toHaveLength(1);
-    expect(useAppStore.getState().edges).toEqual([]);
-    expect(useAppStore.getState().groups).toEqual([]);
-
-    await expect(useAppStore.getState().undo()).resolves.toBe(true);
-
-    expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual([
-      'node-a',
-      'node-b',
-      'node-c',
-    ]);
-    expect(useAppStore.getState().edges.map((item) => item.id)).toEqual([
-      'edge-a-b',
-      'edge-b-c',
-    ]);
-    expect(useAppStore.getState().groups).toEqual(groups);
-    expect(useAppStore.getState()).toMatchObject({ historyIndex: -1 });
-    expect(fileMocks.restoreFromUndoTrash).toHaveBeenCalledWith('project/node-a.png', 'project-1');
-
-    await expect(useAppStore.getState().redo()).resolves.toBe(true);
-
-    expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual(['node-c']);
-    expect(useAppStore.getState()).toMatchObject({ historyIndex: 0 });
-    expect(fileMocks.deleteNodeFiles).toHaveBeenCalledWith(
-      expect.arrayContaining([expect.objectContaining({ filePath: 'project/node-a.png' })]), expect.any(Set), expect.anything(), expect.any(Array),
-      expect.objectContaining({ deletedNodeIds: expect.any(Array), getLiveKeepPaths: expect.any(Function) }),
-    );
-    await expect(useAppStore.getState().redo()).resolves.toBe(false);
-  });
-
-  it('restores and re-trashes a deleted Blender Director scene bundle through history', async () => {
-    const director = {
-      ...node('director-1', {
-        type: 'ai-director',
-        directorScene: directorSceneReference('scene-history'),
-      }),
-      type: 'ai-director',
-    };
-    useAppStore.setState({
-      currentProjectId: 'project-1',
-      nodes: [director],
-      history: [],
-      historyIndex: -1,
-    });
-
-    useAppStore.getState().deleteNode(director.id);
-    await vi.waitFor(() => expect(useAppStore.getState().nodes).toEqual([]));
-
-    await expect(useAppStore.getState().undo()).resolves.toBe(true);
-    expect(fileMocks.restoreFromUndoTrash).toHaveBeenCalledWith(
-      'project/director/scenes/scene-history', 'project-1',
-    );
-
-    await expect(useAppStore.getState().redo()).resolves.toBe(true);
-    expect(fileMocks.deleteNodeFiles).toHaveBeenCalledWith(
-      [director.data], expect.any(Set), 'project-1', [],
-      expect.objectContaining({ deletedNodeIds: expect.any(Array), getLiveKeepPaths: expect.any(Function) }),
-    );
-  });
-
-  it('removes an empty group with its last child and restores both through history', async () => {
-    const group = groupNode('group-1');
-    const child = { ...node('node-a'), parentId: group.id };
-    const groups: NodeGroup[] = [{
-      id: group.id,
-      name: 'Group',
-      nodeIds: [child.id],
-      color: '#6366f1',
-      createdAt: 1,
-    }];
-    useAppStore.setState({
-      nodes: [group, child, node('node-b')],
-      edges: [{ id: 'edge-group', source: group.id, target: 'node-b' }],
-      groups,
-      history: [],
-      historyIndex: -1,
-    });
-
-    useAppStore.getState().deleteNode(child.id);
-
-    await vi.waitFor(() => {
-      expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual(['node-b']);
-    });
-    expect(useAppStore.getState().groups).toEqual([]);
-    expect(fileMocks.deleteNodeFiles).toHaveBeenCalledWith([child.data], expect.any(Set), expect.anything(), ['Group'],
-      expect.objectContaining({ deletedNodeIds: expect.any(Array), getLiveKeepPaths: expect.any(Function) }));
-    expect(useAppStore.getState().edges).toEqual([]);
-
-    await expect(useAppStore.getState().undo()).resolves.toBe(true);
-    expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual([
-      group.id,
-      child.id,
-      'node-b',
-    ]);
-    expect(useAppStore.getState().nodes[0].style).toEqual({ width: 400, height: 300 });
-    expect(useAppStore.getState().groups).toEqual(groups);
-    expect(fileMocks.restoreFromUndoTrash).toHaveBeenCalledWith('project/Group', expect.anything());
-
-    await expect(useAppStore.getState().redo()).resolves.toBe(true);
-    expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual(['node-b']);
-    expect(useAppStore.getState().groups).toEqual([]);
-  });
-
-  it.each(['single', 'batch', 'selection'])('deletes a whole group and restores its folder before files (%s)', async (mode) => {
-    const folder = groupNode('group-folder');
-    const child = { ...node('media-child', { filePath: 'project/Folder/image.png' }), parentId: folder.id };
-    useAppStore.setState({ currentProjectId: 'project-1', nodes: [folder, child],
-      groups: [{ id: folder.id, name: 'Folder', nodeIds: [child.id], color: '#fff', createdAt: 0 }],
-      history: [], historyIndex: -1,
-    });
-    if (mode === 'single') useAppStore.getState().deleteNode(folder.id);
-    else if (mode === 'batch') useAppStore.getState().deleteNodesBatch([folder.id, child.id]);
-    else {
-      useAppStore.getState().setSelectedNodeIds([folder.id, child.id]);
-      useAppStore.getState().deleteSelectedCanvasElements();
-    }
-    await vi.waitFor(() => expect(useAppStore.getState().nodes).toEqual([]));
-    expect(fileMocks.deleteNodeFiles).toHaveBeenLastCalledWith([folder.data, child.data], expect.any(Set), 'project-1', ['Folder'],
-      expect.objectContaining({ deletedNodeIds: expect.any(Array), getLiveKeepPaths: expect.any(Function) }));
-    fileMocks.restoreFromUndoTrash.mockClear();
-    await useAppStore.getState().undo();
-    expect(fileMocks.restoreFromUndoTrash).toHaveBeenNthCalledWith(1, 'project/Folder', 'project-1');
-    expect(fileMocks.restoreFromUndoTrash).toHaveBeenNthCalledWith(2, 'project/Folder/image.png', 'project-1');
-    await useAppStore.getState().redo();
-    expect(fileMocks.deleteNodeFiles).toHaveBeenLastCalledWith([folder.data, child.data], expect.any(Set), 'project-1', ['Folder'],
-      expect.objectContaining({ deletedNodeIds: expect.any(Array), getLiveKeepPaths: expect.any(Function) }));
-  });
-
-  it('removes an empty group when React Flow removes its last child', () => {
-    const group = groupNode('group-1');
-    const child = { ...node('node-a'), parentId: group.id };
-    useAppStore.setState({
-      nodes: [group, child],
-      groups: [{
-        id: group.id,
-        name: 'Group',
-        nodeIds: [child.id],
-        color: '#6366f1',
-        createdAt: 1,
-      }],
-      history: [],
-      historyIndex: -1,
-    });
-
-    useAppStore.getState().onNodesChange([{ type: 'remove', id: child.id }]);
-
-    expect(useAppStore.getState().nodes).toEqual([]);
-    expect(useAppStore.getState().groups).toEqual([]);
-    expect(useAppStore.getState().history).toHaveLength(1);
-  });
-
-  it('waits for a pending exit before restoring a quickly undone deletion', async () => {
-    let finishExit!: () => void;
-    const rawExit = new Promise<void>((resolve) => {
-      finishExit = resolve;
-    });
-    const trackedExit = rawExit.finally(() => nodeExitMocks.pending.delete(trackedExit));
-    nodeExitMocks.pending.add(trackedExit);
-    nodeExitMocks.playNodeExit.mockReturnValueOnce(trackedExit);
-    useAppStore.setState({ nodes: [node('node-a')], history: [], historyIndex: -1 });
-
-    useAppStore.getState().deleteNode('node-a');
-    const undoResult = useAppStore.getState().undo();
-
-    await vi.waitFor(() => {
-      expect(nodeExitMocks.waitForPendingNodeExits).toHaveBeenCalled();
-    });
-    expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual(['node-a']);
-
-    finishExit();
-    await expect(undoResult).resolves.toBe(true);
-
-    expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual(['node-a']);
-    expect(useAppStore.getState()).toMatchObject({ historyIndex: -1 });
-  });
-
-  it('waits for the file staging to settle before restoring media', async () => {
-    let finishStaging!: () => void;
-    const staging = new Promise<undefined>((resolve) => { finishStaging = () => resolve(undefined); });
-    fileMocks.waitForPendingNodeFileDeletions.mockReturnValueOnce(staging);
-    useAppStore.setState({
-      currentProjectId: 'project-1',
-      nodes: [node('node-a', { filePath: 'project/clip.mp4' })],
-      history: [],
-      historyIndex: -1,
-    });
-
-    useAppStore.getState().deleteNode('node-a');
-    await vi.waitFor(() => {
-      expect(useAppStore.getState().nodes).toEqual([]);
-    });
-
-    const undoResult = useAppStore.getState().undo();
-    // 放掉足够多的微任务，让 undo 跑到「文件还原」那一步为止
-    for (let tick = 0; tick < 20; tick += 1) await Promise.resolve();
-    // 暂存还没落定，此时还原会扑空——文件随后才被搬走，节点复活也是死的
-    expect(fileMocks.restoreFromUndoTrash).not.toHaveBeenCalled();
-
-    finishStaging();
-    await expect(undoResult).resolves.toBe(true);
-    expect(fileMocks.restoreFromUndoTrash).toHaveBeenCalledWith('project/clip.mp4', 'project-1');
-  });
-
-  it('undoes and redoes a node move from the gesture start position', async () => {
-    useAppStore.setState({
-      nodes: [node('node-a', { label: 'A', nodeWidth: 280, nodeHeight: 160 })],
-      history: [],
-      historyIndex: -1,
-    });
-    useAppStore.getState().commitToHistory();
-    useAppStore.setState({
-      nodes: [{
-        ...useAppStore.getState().nodes[0],
-        position: { x: 120, y: 80 },
-        data: { ...useAppStore.getState().nodes[0].data, label: 'Current' },
-      }],
-    });
-
-    await expect(useAppStore.getState().undo()).resolves.toBe(true);
-    expect(useAppStore.getState().nodes[0]).toMatchObject({
-      position: { x: 0, y: 0 },
-      data: { label: 'Current' },
-    });
-
-    await expect(useAppStore.getState().redo()).resolves.toBe(true);
-    expect(useAppStore.getState().nodes[0]).toMatchObject({
-      position: { x: 120, y: 80 },
-      data: { label: 'Current' },
-    });
-  });
-
-  it('undoes and redoes a node resize from the gesture start size', async () => {
-    useAppStore.setState({
-      nodes: [node('node-a', { nodeWidth: 280, nodeHeight: 160 })],
-      history: [],
-      historyIndex: -1,
-    });
-    useAppStore.getState().commitToHistory();
-    useAppStore.setState({
-      nodes: [{
-        ...useAppStore.getState().nodes[0],
-        data: {
-          ...useAppStore.getState().nodes[0].data,
-          nodeWidth: 420,
-          nodeHeight: 260,
-        },
-      }],
-    });
-    useAppStore.getState().commitToHistory();
-
-    await expect(useAppStore.getState().undo()).resolves.toBe(true);
-    expect(useAppStore.getState().nodes[0].data).toMatchObject({
-      nodeWidth: 280,
-      nodeHeight: 160,
-    });
-
-    await expect(useAppStore.getState().redo()).resolves.toBe(true);
-    expect(useAppStore.getState().nodes[0].data).toMatchObject({
-      nodeWidth: 420,
-      nodeHeight: 260,
-    });
-  });
-
-  it('undoes and redoes React Flow style dimensions', async () => {
-    useAppStore.setState({ nodes: [groupNode('group-a')], history: [], historyIndex: -1 });
-    useAppStore.getState().commitToHistory();
-    useAppStore.setState({
-      nodes: [{ ...useAppStore.getState().nodes[0], style: { width: 520, height: 360 } }],
-    });
-    useAppStore.getState().commitToHistory();
-
-    await expect(useAppStore.getState().undo()).resolves.toBe(true);
-    expect(useAppStore.getState().nodes[0].style).toMatchObject({ width: 400, height: 300 });
-
-    await expect(useAppStore.getState().redo()).resolves.toBe(true);
-    expect(useAppStore.getState().nodes[0].style).toMatchObject({ width: 520, height: 360 });
-  });
-
-  it('undoes node creation without reverting existing node layout or data', async () => {
-    useAppStore.setState({ nodes: [node('node-a', { label: 'A', nodeWidth: 280 })], history: [], historyIndex: -1 });
-    useAppStore.getState().addNode(node('node-b'));
-    useAppStore.setState({
-      nodes: useAppStore.getState().nodes.map((item) => item.id === 'node-a'
-        ? { ...item, position: { x: 75, y: 90 }, data: { ...item.data, label: 'Current', nodeWidth: 440 } }
-        : item),
-    });
-
-    await expect(useAppStore.getState().undo()).resolves.toBe(true);
-
-    expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual(['node-a']);
-    expect(useAppStore.getState().nodes[0]).toMatchObject({
-      position: { x: 75, y: 90 },
-      data: { label: 'Current', nodeWidth: 440 },
-    });
-    expect(useAppStore.getState().historyIndex).toBe(-1);
-  });
-
-  it('undoes an edge creation while keeping current node data', async () => {
-    useAppStore.setState({
-      nodes: [node('node-a', { label: 'A' }), node('node-b')],
-      edges: [],
-      history: [],
-      historyIndex: -1,
-    });
-    useAppStore.getState().onConnect({
-      source: 'node-a',
-      target: 'node-b',
-      sourceHandle: null,
-      targetHandle: null,
-    });
-    useAppStore.setState({
-      nodes: useAppStore.getState().nodes.map((item) => item.id === 'node-a'
-        ? { ...item, data: { ...item.data, label: 'Current' } }
-        : item),
-    });
-
-    await expect(useAppStore.getState().undo()).resolves.toBe(true);
-
-    expect(useAppStore.getState().edges).toEqual([]);
-    expect(useAppStore.getState().nodes[0].data.label).toBe('Current');
-  });
-
-  it('normalizes loose connections to right-side output and left-side input', () => {
-    useAppStore.setState({
-      nodes: [node('node-a'), node('node-b')],
-      edges: [],
-      history: [],
-      historyIndex: -1,
-    });
-
-    // 用户从 A 的左侧输入端拖到 B 的右侧输出端，React Flow 会把拖拽起点暂记为 source。
-    useAppStore.getState().onConnect({
-      source: 'node-a',
-      target: 'node-b',
-      sourceHandle: 'left',
-      targetHandle: 'right',
-    });
-
-    expect(useAppStore.getState().edges).toEqual([
-      expect.objectContaining({
-        source: 'node-b',
-        sourceHandle: 'right',
-        target: 'node-a',
-        targetHandle: 'left',
-      }),
-    ]);
-
-    useAppStore.getState().onConnect({
-      source: 'node-a',
-      target: 'node-b',
-      sourceHandle: 'left',
-      targetHandle: 'left',
-    });
-    expect(useAppStore.getState().edges).toHaveLength(1);
-  });
-
-  it('uses the same handle roles for drag validation and node-body drops', () => {
-    expect(isCanvasConnectionValid({
-      source: 'node-a', target: 'node-b', sourceHandle: 'right', targetHandle: 'left',
-    })).toBe(true);
-    expect(isCanvasConnectionValid({
-      source: 'node-a', target: 'node-b', sourceHandle: 'left', targetHandle: 'right',
-    })).toBe(true);
-    expect(isCanvasConnectionValid({
-      source: 'node-a', target: 'node-b', sourceHandle: 'right', targetHandle: 'right',
-    })).toBe(false);
-    expect(resolveNodeBodyHandle(149, 100, 100)).toBe('left');
-    expect(resolveNodeBodyHandle(150, 100, 100)).toBe('right');
-  });
-
-  it('offers upstream node types when a connection starts from an input handle', () => {
-    expect(getConnectionMenuOptions('ai-video', 'input').map((option) => option.type)).toEqual([
-      'ai-text',
-      'ai-image',
-      'ai-storyboard',
-      'ai-director',
-      'ai-video',
-    ]);
-  });
-
-  it('offers text and video targets from generated and imported video nodes', () => {
-    const targets = getConnectionMenuOptions('ai-video', 'output');
-    expect(targets.map((option) => option.type)).toEqual(['ai-text', 'ai-video']);
-    expect(getConnectionMenuOptions('source-video', 'output')).toEqual(targets);
-  });
-
-  it('offers downstream node types from library reference images', () => {
-    expect(getConnectionMenuOptions('source-image', 'output')).toEqual(
-      getConnectionMenuOptions('ai-image', 'output'),
-    );
-  });
-
-  it('treats storyboard cell state as structural history', async () => {
-    useAppStore.setState({
-      nodes: [node('storyboard', {
-        type: 'ai-storyboard',
-        label: 'Before',
-        storyboardExtracted: [false],
-      })],
-      history: [],
-      historyIndex: -1,
-    });
-    useAppStore.getState().commitToHistory();
-    useAppStore.setState({
-      nodes: [{
-        ...useAppStore.getState().nodes[0],
-        data: {
-          ...useAppStore.getState().nodes[0].data,
-          label: 'Current',
-          storyboardExtracted: [true],
-        },
-      }],
-    });
-    useAppStore.getState().commitToHistory();
-
-    await expect(useAppStore.getState().undo()).resolves.toBe(true);
-
-    expect(useAppStore.getState().nodes[0].data).toMatchObject({
-      label: 'Current',
-      storyboardExtracted: [false],
-    });
-  });
-
-  it('undoes canvas note geometry and style without changing AI node history semantics', async () => {
-    const note = canvasNoteNode('note-a');
-    useAppStore.setState({ nodes: [note], history: [], historyIndex: -1 });
-
-    expect(useAppStore.getState().updateCanvasNote('note-a', {
-      width: 240,
-      height: 140,
-      style: { strokeColor: '#ef4444', opacity: 60 },
-    })).toBe(true);
-    useAppStore.getState().updateNodePositionTransient('note-a', { x: 80, y: 90 });
-
-    await expect(useAppStore.getState().undo()).resolves.toBe(true);
-    expect(useAppStore.getState().nodes[0]).toMatchObject({
-      position: { x: 10, y: 20 },
-      data: {
-        note: {
-          width: 160,
-          height: 100,
-          style: { strokeColor: 'var(--theme-text)', opacity: 100 },
-        },
-      },
-    });
-
-    await expect(useAppStore.getState().redo()).resolves.toBe(true);
-    expect(useAppStore.getState().nodes[0]).toMatchObject({
-      position: { x: 80, y: 90 },
-      data: {
-        note: {
-          width: 240,
-          height: 140,
-          style: { strokeColor: '#ef4444', opacity: 60 },
-        },
-      },
-    });
-  });
-
-  it('moves canvas notes through the shared layer order with one undo step', async () => {
-    useAppStore.setState({
-      nodes: [node('ai-a'), canvasNoteNode('note-a'), node('ai-b')],
-      history: [],
-      historyIndex: -1,
-    });
-
-    expect(useAppStore.getState().moveCanvasNoteLayer('note-a', 'front')).toBe(true);
-    expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual(['ai-a', 'ai-b', 'note-a']);
-
-    await expect(useAppStore.getState().undo()).resolves.toBe(true);
-    expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual(['ai-a', 'note-a', 'ai-b']);
-  });
-
-  it('converts image nodes and image notes in place with undo support', async () => {
-    useAppStore.setState({
-      nodes: [{
-        ...node('image-a', {
-          type: 'ai-image',
-          role: 'source',
-          imageUrl: 'asset://image-a.png',
-          filePath: '/project/image-a.png',
-          nodeWidth: 360,
-          nodeHeight: 240,
-        }),
-        type: 'ai-image',
-        position: { x: 30, y: 40 },
-        draggable: false,
-      }],
-      history: [],
-      historyIndex: -1,
-    });
-
-    expect(useAppStore.getState().convertImageNodeKind('image-a')).toBe('to-note');
-    expect(useAppStore.getState().nodes[0]).toMatchObject({
-      id: 'image-a',
-      type: 'canvas-note',
-      position: { x: 30, y: 40 },
-      draggable: false,
-      data: {
-        type: 'canvas-note',
-        imageUrl: 'asset://image-a.png',
-        filePath: '/project/image-a.png',
-        note: { kind: 'image', width: 360, height: 240 },
-      },
-    });
-
-    expect(useAppStore.getState().convertImageNodeKind('image-a')).toBe('to-node');
-    expect(useAppStore.getState().nodes[0]).toMatchObject({
-      type: 'ai-image',
-      data: {
-        type: 'ai-image',
-        role: 'source',
-        imageUrl: 'asset://image-a.png',
-        nodeWidth: 360,
-        nodeHeight: 240,
-      },
-    });
-    expect(useAppStore.getState().nodes[0].data.note).toBeUndefined();
-
-    await expect(useAppStore.getState().undo()).resolves.toBe(true);
-    expect(useAppStore.getState().nodes[0]).toMatchObject({
-      type: 'canvas-note',
-      data: { note: { kind: 'image', width: 360, height: 240 } },
-    });
-  });
-
-  it('does not convert a connected image node or create history', () => {
-    useAppStore.setState({
-      nodes: [
-        { ...node('image-a', { type: 'ai-image', imageUrl: 'asset://image-a.png' }), type: 'ai-image' },
-        node('target'),
-      ],
-      edges: [{ id: 'edge-a', source: 'image-a', target: 'target' }],
-      history: [],
-      historyIndex: -1,
-    });
-
-    expect(useAppStore.getState().convertImageNodeKind('image-a')).toBe('connected');
-    expect(useAppStore.getState().nodes[0].type).toBe('ai-image');
-    expect(useAppStore.getState().history).toEqual([]);
-  });
-
-  it('undoes and redoes character-library node hiding with its association', async () => {
-    useAppStore.setState({
-      nodes: [node('character-image', { type: 'ai-image', imageUrl: 'asset://character.png' })],
-      history: [],
-      historyIndex: -1,
-    });
-
-    expect(useAppStore.getState().linkNodeToCharacter('character-image', {
-      scope: 'project',
-      characterId: 'character-1',
-      referenceImageId: 'reference-1',
-    }, true)).toBe(true);
-    expect(useAppStore.getState().nodes[0].data).toMatchObject({
-      hiddenByCharacterLibrary: true,
-      characterLibraryLinks: [{
-        scope: 'project',
-        characterId: 'character-1',
-        referenceImageId: 'reference-1',
-      }],
-    });
-
-    await expect(useAppStore.getState().undo()).resolves.toBe(true);
-    expect(useAppStore.getState().nodes[0].data.hiddenByCharacterLibrary).toBeUndefined();
-    expect(useAppStore.getState().nodes[0].data.characterLibraryLinks).toBeUndefined();
-
-    await expect(useAppStore.getState().redo()).resolves.toBe(true);
-    expect(useAppStore.getState().nodes[0].data.hiddenByCharacterLibrary).toBe(true);
-    expect(useAppStore.getState().nodes[0].data.characterLibraryLinks).toEqual([{
-      scope: 'project',
-      characterId: 'character-1',
-      referenceImageId: 'reference-1',
-    }]);
-  });
-
-  it('undoes RefMod bindings within the same workflow without changing model files', async () => {
-    useAppStore.setState({ nodes: [node('h3', { workflowId: 'wf-a', provider: 'comfyui', model: 'comfyui/workflow' })], history: [], historyIndex: -1 });
-    const reference = { endpointFingerprint: 'a'.repeat(64), loaderType: 'minimax-h3' as const, fileName: 'Alice', strength: 0.8,
-      loaderNodeId: '1', slot: 1, workflowId: 'wf-a', originalFileName: '(none)', replaceExisting: true };
-    useAppStore.getState().updateNodeData('h3', { comfyRefmods: [reference] });
-    await expect(useAppStore.getState().undo()).resolves.toBe(true);
-    expect(useAppStore.getState().nodes[0].data.comfyRefmods).toBeUndefined();
-    await expect(useAppStore.getState().redo()).resolves.toBe(true);
-    expect(useAppStore.getState().nodes[0].data.comfyRefmods).toEqual([reference]);
-  });
-
-  it('does not transplant an old RefMod slot replacement when undo keeps the current workflow', async () => {
-    const reference = { endpointFingerprint: 'a'.repeat(64), loaderType: 'minimax-h3' as const, fileName: 'Alice', strength: 1,
-      loaderNodeId: '1', slot: 1, workflowId: 'wf-a', originalFileName: 'Bob', replaceExisting: true };
-    useAppStore.setState({ nodes: [node('h3', { workflowId: 'wf-a', provider: 'comfyui', model: 'comfyui/workflow', comfyRefmods: [reference] })], history: [], historyIndex: -1 });
-    useAppStore.getState().updateNodeData('h3', { workflowId: 'wf-b', comfyRefmods: undefined });
-    await useAppStore.getState().undo();
-    expect(useAppStore.getState().nodes[0].data.workflowId).toBe('wf-b');
-    expect(useAppStore.getState().nodes[0].data.comfyRefmods).toBeUndefined();
-  });
+  registerBatchHistoryTests(historyFixture);
 });
 
 

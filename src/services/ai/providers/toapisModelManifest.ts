@@ -68,6 +68,12 @@ const K_RESOLUTIONS = { resolutions: ['1K', '2K', '4K'], defaultResolution: '1K'
 const METADATA_RESOLUTION: Body = { metadata: { resolution: '{{imageSize}}' } };
 const GPT_QUALITIES = ['low', 'medium', 'high'];
 const GPT_25_QUALITIES = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'];
+const GPT_IMAGE_2_OVERRIDES: ImageModelCapability = {
+  resolutions: ['1k', '2k', '4k'], defaultResolution: '1k', ratios: GPT_RATIOS,
+  maxImageReferences: 14, supportsBatch: true, maxBatchCount: 8,
+};
+const GPT_IMAGE_2_REFERENCE_FIELDS: ModelProtocolVariables = { reference_images: '{{imageUrls}}', image_urls: undefined };
+const SEEDREAM_BATCH_OVERRIDES: ImageModelCapability = { maxImageReferences: 10, supportsBatch: true, maxBatchCount: 8 };
 
 /** 渠道未公布的像素、质量、背景和引用上限不能从同型号基础能力补齐。 */
 function channelImageCapability(
@@ -83,16 +89,13 @@ function channelImageCapability(
 }
 
 const IMAGE_MODELS: ProviderModelSelection[] = [
-  ...images(['gpt-image-2'], channelImageCapability('gpt-image-2', {
-    resolutions: ['1k', '2k', '4k'], defaultResolution: '1k', ratios: GPT_RATIOS,
-    maxImageReferences: 14, supportsBatch: true, maxBatchCount: 8,
-  }), { resolution: '{{imageSize}}', reference_images: '{{imageUrls}}', image_urls: undefined }),
+  ...images(['gpt-image-2'], channelImageCapability('gpt-image-2', GPT_IMAGE_2_OVERRIDES),
+    { resolution: '{{imageSize}}', ...GPT_IMAGE_2_REFERENCE_FIELDS }),
   // https://docs.toapis.com/docs/cn/api-reference/images/gpt-image-2-vip/generation
   ...images(['gpt-image-2-vip'], channelImageCapability('gpt-image-2', {
-    resolutions: ['1k', '2k', '4k'], defaultResolution: '1k', ratios: GPT_RATIOS,
-    maxImageReferences: 14, supportsBatch: true, maxBatchCount: 8,
+    ...GPT_IMAGE_2_OVERRIDES,
     qualities: GPT_QUALITIES, defaultQuality: 'medium',
-  }), { resolution: '{{imageSize}}', quality: '{{imageQuality}}', reference_images: '{{imageUrls}}', image_urls: undefined }),
+  }), { resolution: '{{imageSize}}', quality: '{{imageQuality}}', ...GPT_IMAGE_2_REFERENCE_FIELDS }),
   // https://docs.toapis.com/docs/cn/api-reference/images/gpt-image-2/official
   ...images(['gpt-image-2-official'], channelImageCapability('gpt-image-2', { ratios: GPT_RATIOS,
     maxImageReferences: 16, supportsBatch: true, maxBatchCount: 4,
@@ -140,19 +143,15 @@ const IMAGE_MODELS: ProviderModelSelection[] = [
   ...images(['qwen-image-3.0', 'qwen-image-3.0-pro'], {
     resolutions: ['1K', '2K'], defaultResolution: '1K', ratios: RATIOS, maxImageReferences: 3,
   }, { resolution: '{{imageSize}}' }),
-  ...images(['doubao-seedream-4-0'], channelImageCapability('seedream-4', {
-    maxImageReferences: 10, supportsBatch: true, maxBatchCount: 8,
-  }), METADATA_RESOLUTION),
-  ...images(['doubao-seedream-4-5'], channelImageCapability('seedream-4.5', {
-    maxImageReferences: 10, supportsBatch: true, maxBatchCount: 8,
-  }), METADATA_RESOLUTION),
+  ...images(['doubao-seedream-4-0'], channelImageCapability('seedream-4', SEEDREAM_BATCH_OVERRIDES), METADATA_RESOLUTION),
+  ...images(['doubao-seedream-4-5'], channelImageCapability('seedream-4.5', SEEDREAM_BATCH_OVERRIDES), METADATA_RESOLUTION),
   ...images(['doubao-seedream-5-0'], channelImageCapability('seedream-5-lite', {
     resolutions: ['2K', '3K'], ratios: WIDE_RATIOS,
-    maxImageReferences: 10, supportsBatch: true, maxBatchCount: 8,
+    ...SEEDREAM_BATCH_OVERRIDES,
   }), METADATA_RESOLUTION),
   ...images(['doubao-seedream-5-0-pro'], channelImageCapability('seedream-5-pro', {
     resolutions: ['1K', '2K'], defaultResolution: '1K', ratios: WIDE_RATIOS,
-    maxImageReferences: 10, supportsBatch: true, maxBatchCount: 8,
+    ...SEEDREAM_BATCH_OVERRIDES,
   }), METADATA_RESOLUTION),
   ...images(['flux-kontext-pro', 'flux-kontext-max'], {
     ratios: WIDE_RATIOS, maxImageReferences: 1, hasResolutionField: false,
@@ -171,6 +170,10 @@ const IMAGE_MODELS: ProviderModelSelection[] = [
 /** 保留数组元素与角色，不把第二张普通参考图当成尾帧。 */
 const videoRoles = [{ $forEach: '{{referenceVideoUrls}}', $value: { url: '{{referenceVideoUrls}}', role: 'reference_video' } }];
 const audioRoles = [{ $forEach: '{{referenceAudioUrls}}', $value: { url: '{{referenceAudioUrls}}', role: 'reference_audio' } }];
+const VIDEO_ROLE_REFERENCE_FIELDS: Body = {
+  image_with_roles: '{{imageWithRoles}}', video_with_roles: videoRoles, audio_with_roles: audioRoles,
+};
+const SEEDANCE_VIDEO_REFERENCE_FIELDS: Body = { ...VIDEO_ROLE_REFERENCE_FIELDS, generate_audio: '{{generateAudio}}' };
 const videoList = [{ $forEach: '{{referenceVideoUrls}}', $value: { video_url: '{{referenceVideoUrls}}' } }];
 const firstFrame = [{ $whenPresent: '{{firstImage}}', $value: '{{firstImage}}' }];
 const framePair = [...firstFrame, { $whenPresent: '{{lastImage}}', $value: '{{lastImage}}' }];
@@ -184,6 +187,11 @@ const FRAME_RATIOS: Pick<VideoModelCapability, 'inputModeCapabilities'> = {
     text: { ratios: SEEDANCE_RATIOS.filter((ratio) => ratio !== 'adaptive'), defaultRatio: '16:9' },
     keyframe: { ratios: ['adaptive'], defaultRatio: 'adaptive' },
   },
+};
+const SEEDANCE_20_STANDARD_FAST_OVERRIDES: VideoModelCapability = {
+  ratios: SEEDANCE_RATIOS, ...FRAME_RATIOS, automaticDurationValue: -1,
+  supportsStandaloneAudio: false, allowFrameAndReferenceMix: false,
+  maxVideoReferences: undefined, maxAudioReferences: undefined,
 };
 
 function channelVideoCapability(
@@ -208,24 +216,16 @@ function videos(ids: string[], capability: VideoModelCapability, overrides: Mode
 }
 
 const VIDEO_MODELS: ProviderModelSelection[] = [
-  ...videos(['seedance-2'], channelVideoCapability('seedance-2.0', {
-    ratios: SEEDANCE_RATIOS, ...FRAME_RATIOS, automaticDurationValue: -1,
-    supportsStandaloneAudio: false, allowFrameAndReferenceMix: false,
-    maxVideoReferences: undefined, maxAudioReferences: undefined,
-  }), { image_with_roles: '{{imageWithRoles}}', video_with_roles: videoRoles, audio_with_roles: audioRoles, generate_audio: '{{generateAudio}}' }),
-  ...videos(['seedance-2-fast'], channelVideoCapability('seedance-2.0-fast', {
-    ratios: SEEDANCE_RATIOS, ...FRAME_RATIOS, automaticDurationValue: -1,
-    supportsStandaloneAudio: false, allowFrameAndReferenceMix: false,
-    maxVideoReferences: undefined, maxAudioReferences: undefined,
-  }), { image_with_roles: '{{imageWithRoles}}', video_with_roles: videoRoles, audio_with_roles: audioRoles, generate_audio: '{{generateAudio}}' }),
+  ...videos(['seedance-2'], channelVideoCapability('seedance-2.0', SEEDANCE_20_STANDARD_FAST_OVERRIDES), SEEDANCE_VIDEO_REFERENCE_FIELDS),
+  ...videos(['seedance-2-fast'], channelVideoCapability('seedance-2.0-fast', SEEDANCE_20_STANDARD_FAST_OVERRIDES), SEEDANCE_VIDEO_REFERENCE_FIELDS),
   ...videos(['seedance-2-mini'], channelVideoCapability('seedance-2.0-mini', {
     ratios: SEEDANCE_RATIOS, ...FRAME_RATIOS,
     supportsStandaloneAudio: false, allowFrameAndReferenceMix: false,
-  }), { image_with_roles: '{{imageWithRoles}}', video_with_roles: videoRoles, audio_with_roles: audioRoles, generate_audio: '{{generateAudio}}' }),
+  }), SEEDANCE_VIDEO_REFERENCE_FIELDS),
   ...videos(['seedance-2-5'], channelVideoCapability('seedance-2.5', {
     ratios: SEEDANCE_RATIOS, ...FRAME_RATIOS,
     defaultDuration: 5, allowFrameAndReferenceMix: false,
-  }), { image_with_roles: '{{imageWithRoles}}', video_with_roles: videoRoles, audio_with_roles: audioRoles, generate_audio: '{{generateAudio}}' }),
+  }), SEEDANCE_VIDEO_REFERENCE_FIELDS),
   ...videos(['seedance-2.5-ext'], channelVideoCapability('seedance-2.5', {
     resolutions: ['720p'], ratios: VIDEO_RATIOS, minDuration: 10, defaultDuration: 10,
     automaticDurationValue: undefined, inputModeCapabilities: undefined,
@@ -240,11 +240,11 @@ const VIDEO_MODELS: ProviderModelSelection[] = [
   ...videos(['MiniMax-H3'], channelVideoCapability('minimax-h3', {
     resolutions: ['768p', '2K'], ratios: SEEDANCE_RATIOS, ...FRAME_RATIOS,
     supportsAudio: undefined, supportsStandaloneAudio: false,
-  }), { image_with_roles: '{{imageWithRoles}}', video_with_roles: videoRoles, audio_with_roles: audioRoles }),
+  }), VIDEO_ROLE_REFERENCE_FIELDS),
   ...videos(['MiniMax-H3-Max'], channelVideoCapability('minimax-h3-max', {
     ratios: SEEDANCE_RATIOS, ...FRAME_RATIOS,
     supportsAudio: undefined, supportsStandaloneAudio: false,
-  }), { image_with_roles: '{{imageWithRoles}}', video_with_roles: videoRoles, audio_with_roles: audioRoles }),
+  }), VIDEO_ROLE_REFERENCE_FIELDS),
   ...videos(['MiniMax-H3-Max-Turbo'], channelVideoCapability('minimax-h3-max', {
     operations: ['text-to-video', 'image-to-video'],
     ratios: SEEDANCE_RATIOS, ...FRAME_RATIOS,

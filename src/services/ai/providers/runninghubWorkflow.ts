@@ -7,12 +7,13 @@ import { resolveRunningHubParameters, runningHubFieldValue, runningHubParameterK
 import { runningHubConnection, isRunningHubWorkflow, saveCloudWorkflowOutputs, getCloudWorkflowPersistedOutput } from '../../workflowExecutionService';
 import { runningHubSiteId } from '../../runninghubSiteCredentials';
 import { runningHubRequest, uploadRunningHubMedia, RunningHubRequestError } from './runninghubClient';
+import { RUNNINGHUB_AUDIO_OUTPUT_TYPE } from './runninghubModelResult';
 import { pollTask, PollTaskFailedError } from '../../pollTask';
 import { cancelNodePolling, cleanupNodePolling, getPendingTasksForProject, registerNodePolling, removePendingTask, savePendingTask, updatePendingTask } from '../../pollManager';
 import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation } from '../../canvasDerivationGuard';
 import { resolveRunningHubInputRouting, splitRunningHubPrompt, type RunningHubInputRouting } from './runninghubWorkflowInputs';
 import { resolveWorkflowSeed } from '../../workflowSeed';
-import { isNativeWorkflowExecution, nativeWorkflowDigest } from '../../nativeWorkflowExecution';
+import { isNativeWorkflowExecution, nativeWorkflowDigest } from '../nativeMedia/nativeWorkflowExecution';
 
 export class RunningHubTaskFailed extends PollTaskFailedError {
   override name = 'Error';
@@ -100,7 +101,7 @@ export function parseRunningHubOutputs(payload: unknown, kind: RunningHubMediaKi
     const type = item.fileType.toLowerCase().replace(/^\./, '');
     const mediaKind = /^(?:image|png|jpg|jpeg|webp|gif|avif|bmp)$/.test(type) ? 'image'
       : /^(?:video|mp4|webm|mov|mkv)$/.test(type) ? 'video'
-        : /^(?:audio|wav|mp3|ogg|flac|m4a|aac)$/.test(type) ? 'audio' : undefined;
+        : RUNNINGHUB_AUDIO_OUTPUT_TYPE.test(type) ? 'audio' : undefined;
     const nodeId = typeof item.nodeId === 'string' ? item.nodeId : typeof item.nodeId === 'number' && Number.isSafeInteger(item.nodeId) ? String(item.nodeId) : undefined;
     if (mediaKind !== kind || (outputNodeIds.length && (!nodeId || !outputNodeIds.includes(nodeId)))) continue;
     result.push({ url: url.toString(), kind, nodeId });
@@ -156,8 +157,8 @@ export async function executeRunningHubWorkflow(params: {
   const nativeChat = nativeMode && context?.deliveryMode === 'chat';
   const trackingId = nodeId ?? (context ? `runninghub-message-${context.messageId}` : undefined);
   if (trackingId && projectId && getPendingTasksForProject(projectId).some((task) => task.nodeId === trackingId && task.taskType === 'runninghub-workflow')) throw new Error('已有 RunningHub 任务，请先继续查询或确认远端任务结束');
-  const nodeSignal = trackingId ? registerNodePolling(trackingId) : undefined;
-  const signal = nodeSignal && externalSignal ? AbortSignal.any([nodeSignal, externalSignal]) : nodeSignal ?? externalSignal;
+  const nodeSignal = trackingId ? registerNodePolling(trackingId, externalSignal) : undefined;
+  const signal = nodeSignal ?? externalSignal;
   const guard = nodeId && !nativeChat ? registerCanvasDerivation(store, nodeId) : null;
   const fresh = () => !signal?.aborted && (!nodeId || nativeChat || (!!guard && isCanvasDerivationFresh(guard, useAppStore.getState())))
     && (!context || (useAppStore.getState().currentProjectId === context.projectId && useAppStore.getState().messages.some((message) => message.id === context.messageId && message.conversationId === context.conversationId)));
@@ -175,7 +176,7 @@ export async function executeRunningHubWorkflow(params: {
     if (!fresh()) throw new Error('画布已变化，请重新生成');
     stage('提交任务');
     if (nativeMode) {
-      const { submitNativeWorkflowTask } = await import('../../nativeWorkflowTasks');
+      const { submitNativeWorkflowTask } = await import('../nativeMedia/nativeWorkflowTasks');
       return await submitNativeWorkflowTask({ nodeId: trackingId, signal, beforeSubmit: params.beforeSubmit, secretValues: [connection.apiKey],
       descriptor: { adapter: 'runninghub-workflow', workflowId: workflow.id, connectionId: manifest.connectionId,
         providerBase: connection.baseUrl, category: params.kind, outputNodeIds: manifest.outputNodeIds,
@@ -237,16 +238,23 @@ export async function cancelRunningHubNodeTask(nodeId: string): Promise<'cancell
   if (!task.taskId) throw new Error('提交状态未知，请先到 RunningHub 平台确认任务');
   updatePendingTask(nodeId, { runninghubRecoveryState: 'cancel_pending' }, task.taskId);
   const connection = runningHubConnection(store.config.providers, task.providerConfigId === 'runninghub-model' ? 'runninghub-model' : 'runninghub', task.runninghubSite);
-  await runningHubRequest(connection, '/task/openapi/cancel', { taskId: task.taskId });
-  const status = await runningHubRequest(connection, '/task/openapi/status', { taskId: task.taskId });
-  if (['FAILED', 'CANCELED', 'CANCELLED'].includes(String(status.data).toUpperCase())) {
+  const status = await cancelRunningHubWorkflowTask(connection, task.taskId);
+  if (status === 'ended') {
     removePendingTask(nodeId, task.taskId); return 'cancelled';
   }
-  if (status.data === 'SUCCESS') {
+  if (status === 'completed') {
     updatePendingTask(nodeId, { runninghubRecoveryState: 'save_pending' }, task.taskId);
     throw new Error('任务已完成，请继续查询并保存产物');
   }
   throw new Error('RunningHub 已接受取消请求，但尚未确认任务结束，请继续查询或稍后再次终止');
+}
+
+export async function cancelRunningHubWorkflowTask(connection: RunningHubConnection, taskId: string): Promise<'ended' | 'completed' | 'pending'> {
+  await runningHubRequest(connection, '/task/openapi/cancel', { taskId });
+  const status = await runningHubRequest(connection, '/task/openapi/status', { taskId });
+  const value = String(status.data).toUpperCase();
+  if (['FAILED', 'CANCELED', 'CANCELLED'].includes(value)) return 'ended';
+  return value === 'SUCCESS' ? 'completed' : 'pending';
 }
 
 /** 仅在调用方已完成保存与回填后结束恢复记录；失败时保留任务供保存重试。 */

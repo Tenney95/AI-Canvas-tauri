@@ -42,7 +42,7 @@ ComfyUI 的四个进度命令直接接收 `Channel<String>`，前端服务始终
 
 可选定向命令（均由用户执行）：
 
-- 仓库根目录：`npx vitest run tests/services/updateService.test.ts tests/services/pluginMarketplace.test.ts tests/services/fileServiceSaveAs.test.ts tests/services/fileServiceDownload.test.ts`
+- 仓库根目录：`npx vitest run tests/services/updateService.test.ts tests/services/plugins/pluginMarketplace.test.ts tests/services/fileServiceSaveAs.test.ts tests/services/fileServiceDownload.test.ts`
 - `src-tauri/`：`cargo test --lib download_progress_tests`、`cargo test --lib file_transfer::tests`、`cargo check --lib`
 
 自动化回归不代替真实桌面下载、更新安装与取消验收。

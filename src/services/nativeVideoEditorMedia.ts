@@ -2,7 +2,7 @@
 import { exists, stat } from '@tauri-apps/plugin-fs';
 import { getRelativeAssetPath, resolveIndexedAssetPath } from './fs/assetIndex';
 import { localMediaUrlToPath, isTauriAssetUrl } from '../utils/mediaUrl';
-import { safeExchangePath } from './projectExchangeDomain';
+import { safeExchangePath } from './projectTransfer/projectExchangeDomain';
 import type { VideoEditorClip, VideoEditorProjectRecord } from '../types/videoEditor';
 
 const copyCache = new Map<string, { size: number; modified: number; destination: string }>();

@@ -12,7 +12,7 @@ import { readChatImageReference } from '../../src/services/chat/chatImageReferen
 import { GENERAL_ASSISTANT_SCOPE_ID } from '../../src/services/chat/assistantScope';
 import { loadGlobalDramaAssetCards } from '../../src/services/globalDramaAssetService';
 import { getAssetIndexByPath } from '../../src/services/indexedDbService';
-import { defaultModelGroups } from '../../src/components/nodes/shared/defaultModels';
+import { defaultModelGroups } from '../../src/services/ai/modelCatalog';
 
 vi.mock('../../src/services/fileService', async (original) => ({
   ...await original<typeof import('../../src/services/fileService')>(),

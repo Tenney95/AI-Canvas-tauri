@@ -1,7 +1,8 @@
-﻿/**
+/**
  * Config slice — API provider configuration (keys, URLs) persistence
  */
 import type { StateCreator } from 'zustand';
+import { invoke } from '@tauri-apps/api/core';
 import type { AppState } from './useAppStore';
 import type {
   ApiProviderConfig,
@@ -21,7 +22,6 @@ import * as fileService from '../services/fileService';
 import {
   setBaseDataDir,
   syncAuthorizedDirectories,
-  type ProjectSaveData,
 } from '../services/fileService';
 import { setLocale, t } from '../i18n';
 import { applyConfigPatch, ConfigConflictError, configValuesEqual, configWithoutSecrets, createConfigPatch } from '../services/configPatch';
@@ -32,7 +32,8 @@ import { migrateLegacyAppearance } from '../services/appearance/appearanceMigrat
 import { syncPerformanceModeRuntime } from '../services/performanceModeRuntime';
 import { hydrateRunningHubAliases, isRunningHubCredentialAlias } from '../services/runninghubSiteCredentials';
 import { normalizeComfyRefmodAssets } from '../utils/comfyRefmod';
-import { getProviderPolicy } from '../services/ai/providerPolicies';
+import { assertMagpieMediaSelection, getProviderPolicy, readPositiveTokenCount, resolveMagpieContextWindow } from '../services/ai/providerPolicies';
+import { normalizeMagpieBaseUrl } from '../services/ai/providerBaseUrl';
 import { parseCreationProfile } from '../services/creationProfiles/creationProfileManifest';
 import { getBillingStorageErrorMessage } from '../services/billing/billingStorageErrors';
 
@@ -61,6 +62,23 @@ const defaultConfig: AppConfig = {
 
 const MODEL_PREF_KEY = 'canvas-model-prefs';
 
+class ProjectStorageRootError extends Error {
+  constructor(cause: unknown) {
+    super('所选目录无法打开现有新项目的素材，已保留原保存根目录。请重新选择项目原本所在的目录。', { cause });
+  }
+}
+
+async function verifyProjectStorageRoot(baseDataDir: string | undefined): Promise<void> {
+  if (!fileService.isTauriEnv()) return;
+  try {
+    const { listNativeProjects } = await import('../services/indexedDb/nativeProjectRepository');
+    const projectIds = (await listNativeProjects()).map((project) => project.id);
+    if (projectIds.length) await invoke('verify_native_project_storage_root', { baseDataDir, projectIds });
+  } catch (error) {
+    throw new ProjectStorageRootError(error);
+  }
+}
+
 function syncNodeToolbarMode(mode: AppConfig['nodeToolbarMode']): void {
   if (typeof document === 'undefined') return;
   document.documentElement.dataset.nodeToolbarMode = mode ?? 'icons';
@@ -88,7 +106,7 @@ function migrateLegacyPerformanceMode(config: AppConfig): AppConfig {
 interface RemovedModelReferences {
   generalModelIds: Set<string>;
   providerIds: Set<string>;
-  providerPrefixes: Set<string>;
+  providerPrefixes: string[];
 }
 
 export interface ConfigSlice {
@@ -109,12 +127,12 @@ export interface ConfigSlice {
   setProviderUrl: (providerName: string, url: string) => void;
   setProviderConfig: (providerName: string, cfg: Partial<ApiProviderConfig>) => void;
   saveProviderConfig: (providerName: string, cfg: ApiProviderConfig) => void;
-  removeProviderConfig: (providerName: string) => Promise<void>;
+  removeProviderConfig: (providerNames: string | readonly string[]) => Promise<void>;
   addGeneralModel: (model: Omit<GeneralModelConfig, 'id'>) => void;
   updateGeneralModel: (id: string, model: Partial<GeneralModelConfig>) => void;
   removeGeneralModel: (id: string) => void;
   /** 失败始终拒绝并保留修改；保留 throwOnError 参数兼容既有调用方。 */
-  saveConfig: (options?: { silent?: boolean; throwOnError?: boolean }) => Promise<void>;
+  saveConfig: (options?: { silent?: boolean; throwOnError?: boolean; rollbackNewProviderId?: string }) => Promise<void>;
   loadConfig: () => Promise<void>;
 }
 
@@ -143,14 +161,30 @@ function syncProviderModels(
       .map((model) => [model.modelId, model]),
   );
   const otherModels = generalModels.filter((model) => model.providerConfigId !== providerConfigId);
+  const magpieCatalog = config.catalogId === 'magpie'
+    ? new Map(config.catalogModels?.map((model) => [model.id, model])) : undefined;
   const selectedModels = config.selectedModels.map((model) => {
     const existing = linkedModels.get(model.id);
+    const listed = magpieCatalog?.get(model.id);
+    const textLimits = listed?.category === 'text' ? listed.catalogTextLimits : undefined;
+    if (magpieCatalog) {
+      assertMagpieMediaSelection(model);
+      if (listed && model.category !== listed.category) {
+        throw new Error(`模型“${model.name}”的类别与当前 Magpie 目录不一致，请核对模型与调用协议`);
+      }
+    }
+    const contextWindow = magpieCatalog
+      ? model.category === 'text' ? resolveMagpieContextWindow({ ...model, catalogTextLimits: textLimits }) : undefined
+      : model.contextWindow ?? existing?.contextWindow;
+    const catalogMaxOutputTokens = model.category === 'text' && textLimits?.source === 'magpie'
+      ? readPositiveTokenCount(textLimits.maxOutputTokens) : undefined;
     return {
       id: existing?.id || createGeneralModelId(providerConfigId, model.id),
       name: model.name,
       modelId: model.id,
       category: model.category,
-      contextWindow: model.contextWindow ?? existing?.contextWindow,
+      contextWindow,
+      ...(catalogMaxOutputTokens !== undefined ? { catalogMaxOutputTokens } : {}),
       description: model.description ?? existing?.description,
       inputModalities: model.inputModalities ?? existing?.inputModalities,
       providerConfigId,
@@ -166,43 +200,27 @@ function syncProviderModels(
 
 function collectRemovedModelReferences(
   config: AppConfig,
-  providerConfigId: string,
+  removed: ReadonlySet<string>,
 ): RemovedModelReferences {
-  const provider = config.providers[providerConfigId];
-  // runninghub 仅保存工作流凭据；标准模型连接使用 runninghub-model。
-  const isWorkflowOnlyProvider = providerConfigId === 'runninghub';
-  const providerIds = new Set<string>(isWorkflowOnlyProvider ? [] : [providerConfigId]);
-  const providerPrefixes = new Set<string>(
-    isWorkflowOnlyProvider ? [] : [`${providerConfigId}/`],
-  );
-
-  if (providerConfigId === 'runninghub-model') {
-    providerIds.add('runninghub');
-    providerPrefixes.add('runninghub/');
+  const providerIds = new Set<string>();
+  for (const id of removed) {
+    // runninghub 只保存工作流凭据，删除模型连接时才清理 runninghub/ 模型。
+    if (id === 'runninghub') continue;
+    providerIds.add(id);
+    if (id === 'runninghub-model') providerIds.add('runninghub');
+    const provider = config.providers[id];
+    const grouped = provider?.catalogId === 'cccapi' || provider?.catalogId === 'relayonapi'
+      || (id === 'relayonapi' && !provider?.catalogId);
+    // 旧分组缓存可能写着目录的厂商名，只清当前连接的模型。
+    if (grouped || !provider) continue;
+    if (provider.catalogId && provider.catalogId !== 'custom-openai') providerIds.add(provider.catalogId);
+    for (const model of provider.selectedModels ?? []) providerIds.add(model.provider);
   }
-  const isGroupedProvider = provider?.catalogId === 'cccapi'
-    || provider?.catalogId === 'relayonapi'
-    || (providerConfigId === 'relayonapi' && !provider?.catalogId);
-  if (!isWorkflowOnlyProvider && provider?.catalogId
-    && provider.catalogId !== 'custom-openai' && !isGroupedProvider) {
-    providerIds.add(provider.catalogId);
-    providerPrefixes.add(`${provider.catalogId}/`);
-  }
-  for (const model of isWorkflowOnlyProvider ? [] : (provider?.selectedModels ?? [])) {
-    // 分组目录中的 provider 可能来自旧缓存；删除只影响当前连接的模型身份。
-    if (isGroupedProvider) continue;
-    providerIds.add(model.provider);
-    providerPrefixes.add(`${model.provider}/`);
-  }
-
   return {
-    generalModelIds: new Set(
-      (config.generalModels ?? [])
-        .filter((model) => model.providerConfigId === providerConfigId)
-        .map((model) => model.id),
-    ),
+    generalModelIds: new Set((config.generalModels ?? [])
+      .filter((model) => removed.has(model.providerConfigId)).map((model) => model.id)),
     providerIds,
-    providerPrefixes,
+    providerPrefixes: [...providerIds].map((id) => `${id}/`),
   };
 }
 
@@ -215,7 +233,7 @@ function isRemovedModelReference(
   if (value.startsWith('general/')) {
     return references.generalModelIds.has(value.slice('general/'.length));
   }
-  return [...references.providerPrefixes].some((prefix) => value.startsWith(prefix));
+  return references.providerPrefixes.some((prefix) => value.startsWith(prefix));
 }
 
 function clearProjectModelReferences(
@@ -293,6 +311,7 @@ function sanitizeGeneralModel(
     modelId: model.modelId,
     category: model.category,
     contextWindow: model.contextWindow,
+    ...(model.catalogMaxOutputTokens !== undefined ? { catalogMaxOutputTokens: model.catalogMaxOutputTokens } : {}),
     description: model.description,
     inputModalities: model.inputModalities,
     providerConfigId,
@@ -376,15 +395,24 @@ function migrateLegacyGeneralModels(config: AppConfig): AppConfig {
   return { ...normalizedConfig, providers, generalModels: migratedModels };
 }
 
+function removeNewProvider(config: AppConfig, id: string): void {
+  delete config.providers[id];
+  config.generalModels = config.generalModels?.filter((model) => model.providerConfigId !== id);
+}
+
 export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (rawSet, get) => {
   let tail: Promise<unknown> = Promise.resolve();
+  const pendingProviderCreations = new Map<string, { failed: boolean }>();
   const enqueue = <T>(operation: () => Promise<T>): Promise<T> => {
     const result = tail.then(operation);
     tail = result.catch(() => {});
     return result;
   };
-  const set = (partial: Partial<AppState> | ((state: AppState) => Partial<AppState>)) => rawSet((state) => {
-    if (areSettingsMutationsFrozen()) return {};
+  const set = (
+    partial: Partial<AppState> | ((state: AppState) => Partial<AppState>),
+    { reconcile = false }: { reconcile?: boolean } = {},
+  ) => rawSet((state) => {
+    if (!reconcile && areSettingsMutationsFrozen()) return {};
     const next = typeof partial === 'function' ? partial(state) : partial;
     if (!next.config || next.config === state.config) return next;
     const secretChanges = { ...state.configSecretChanges };
@@ -415,6 +443,11 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
       configSaveStatus: state.configSaveStatus === 'saving' ? 'saving' : dirty ? 'dirty' : 'idle',
       configSaveError: null };
   });
+  const rollbackNewProvider = (id: string) => set((state) => {
+    const config = { ...state.config, providers: { ...state.config.providers } };
+    removeNewProvider(config, id);
+    return { config };
+  }, { reconcile: true });
   registerSettingsPersistence('config', {
     flush: async (retry) => {
       await tail;
@@ -454,9 +487,6 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
       }
       return { config };
     });
-    if ('baseDataDir' in partial && partial.baseDataDir !== undefined) {
-      setBaseDataDir(partial.baseDataDir);
-    }
     if ('nodeToolbarMode' in partial) {
       syncNodeToolbarMode(partial.nodeToolbarMode);
     }
@@ -492,7 +522,7 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
     // 声明式任务恢复读取连接保存的地址；分享省略默认地址时也保留完整执行身份。
     const nextConfig = cfg.catalogId === 'libapi' || (!cfg.catalogId && providerName === 'libapi')
       ? { ...cfg, baseUrl: cfg.baseUrl?.trim() || LIBAPI_BASE_URL }
-      : cfg;
+      : cfg.catalogId === 'magpie' ? { ...cfg, baseUrl: normalizeMagpieBaseUrl(cfg.baseUrl) || undefined } : cfg;
     set((state) => ({
       config: {
         ...state.config,
@@ -506,12 +536,14 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
     }));
   },
 
-  removeProviderConfig: async (providerName) => {
+  removeProviderConfig: async (providerNames) => {
     if (areSettingsMutationsFrozen()) return;
     const state = get();
-    const references = collectRemovedModelReferences(state.config, providerName);
+    const removed = new Set(typeof providerNames === 'string' ? [providerNames] : providerNames);
+    if (!removed.size) return;
+    const references = collectRemovedModelReferences(state.config, removed);
     const providers = { ...state.config.providers };
-    delete providers[providerName];
+    for (const id of removed) delete providers[id];
 
     const nextNodes = clearNodeModelReferences(state.nodes, references);
     const now = Date.now();
@@ -527,7 +559,7 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
       ...state.config,
       providers,
       generalModels: (state.config.generalModels ?? []).filter(
-        (model) => model.providerConfigId !== providerName,
+        (model) => !removed.has(model.providerConfigId),
       ),
     };
     if (isRemovedModelReference(nextConfig.assistantModelId, references)) {
@@ -547,41 +579,34 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
     // 原生凭据由保存配置的事务成功后清理；保存失败不能先删掉 Key。
 
     const currentProjectId = state.currentProjectId;
+    let cleanupFailed = false;
     if (currentProjectChanged && currentProjectId) {
-      await get().saveCurrentProjectSilent();
+      try { cleanupFailed = await get().saveCurrentProjectSilent() !== currentProjectId; }
+      catch { cleanupFailed = true; }
     }
 
+    const savedIds = new Set<string>();
     const summaries = await fileService.loadProjectsList();
-    const changedRecords: ProjectSaveData[] = [];
     for (const summary of summaries) {
       if (summary.id === currentProjectId) continue;
-      const record = await fileService.loadProjectData(summary.id);
-      if (!record || !Array.isArray(record.nodes)) continue;
-      const settings = clearProjectModelReferences(record.settings, references);
-      const nodes = clearNodeModelReferences(
-        record.nodes as Array<{ data: BaseNodeData }>,
-        references,
-      );
-      if (settings === record.settings && !nodes.changed) continue;
-      changedRecords.push({ ...record, settings, nodes: nodes.nodes, updatedAt: now });
+      try {
+        const record = await fileService.loadProjectData(summary.id);
+        if (!record || !Array.isArray(record.nodes)) continue;
+        const settings = clearProjectModelReferences(record.settings, references);
+        const nodes = clearNodeModelReferences(record.nodes as Array<{ data: BaseNodeData }>, references);
+        if (settings === record.settings && !nodes.changed) continue;
+        await fileService.saveProject({ ...record, settings, nodes: nodes.nodes, updatedAt: now });
+        savedIds.add(record.id);
+      } catch { cleanupFailed = true; }
     }
-    if (changedRecords.length === 0) return;
-
-    const results = await Promise.allSettled(
-      changedRecords.map((record) => fileService.saveProject(record)),
-    );
-    const savedIds = new Set<string>();
-    results.forEach((result, index) => {
-      if (result.status === 'fulfilled') savedIds.add(changedRecords[index].id);
-      else console.warn('[设置] 厂商已删除，但部分项目模型引用清理失败', result.reason);
-    });
-    if (savedIds.size > 0) {
+    if (savedIds.size) {
       set((latest) => ({
         projects: latest.projects.map((project) => (
           savedIds.has(project.id) ? { ...project, updatedAt: now } : project
         )),
       }));
     }
+    if (cleanupFailed) throw new Error('连接已删除，但部分项目的模型引用清理失败，请检查相关项目');
   },
 
   addGeneralModel: (model) =>
@@ -614,7 +639,9 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
     })),
 
   saveConfig: (options) => {
+    const newProviderId = options?.rollbackNewProviderId;
     if (!get().configHydrated) {
+      if (newProviderId) rollbackNewProvider(newProviderId);
       const message = '配置尚未完成加载，不能保存设置';
       if (!get().configSaveError) rawSet({ configSaveStatus: 'error', configSaveError: message });
       const rejected = Promise.reject<void>(new Error(message));
@@ -625,20 +652,29 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
     const secretChanges = { ...get().configSecretChanges };
     const revision = get().configRevision;
     const hydrated = get().configHydrated;
+    const earlierCreations = [...pendingProviderCreations];
+    const creation = newProviderId ? { failed: false } : undefined;
+    if (newProviderId && creation) pendingProviderCreations.set(newProviderId, creation);
     return enqueue(async () => {
       let committed: unknown;
       let committedFailure: unknown;
       let unstored: string[] = [];
       let directoriesSynced = false;
       try {
+        for (const [id, earlier] of earlierCreations) {
+          if (!earlier.failed || id === newProviderId) continue;
+          removeNewProvider(snapshot, id);
+          delete secretChanges[id];
+        }
         if (!hydrated) throw new Error('配置尚未完成加载，不能保存设置');
         rawSet({ configSaveStatus: 'saving', configSaveError: null });
         const normalized = migrateLegacyGeneralModels(snapshot);
         const changes = createConfigPatch(get().configEditBaseline, configWithoutSecrets(normalized));
+        if (changes.some((change) => change.path[0] === 'baseDataDir')) await verifyProjectStorageRoot(normalized.baseDataDir);
         const baseline = get().configPersistedBaseline;
         try {
           unstored = await fileService.saveConfig(normalized, {
-            baseline, changes, secretChanges,
+            baseline, changes, secretChanges, rollbackNewProviderId: newProviderId,
             onCommitted: (value) => { committed = value; },
           });
         } catch (error) {
@@ -675,8 +711,8 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
         syncNodeLabelVisible(merged.nodeLabelVisible);
         syncPerformanceMode(merged.performanceMode);
         setLocale(merged.language);
-        setBaseDataDir(merged.baseDataDir);
-        await syncAuthorizedDirectories(merged);
+        await syncAuthorizedDirectories({ ...merged, baseDataDir: ordinary.baseDataDir as AppConfig['baseDataDir'] });
+        setBaseDataDir(ordinary.baseDataDir as AppConfig['baseDataDir']);
         directoriesSynced = true;
         try {
           await import('../services/billing/volcengineBillingService')
@@ -689,8 +725,17 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
         rawSet({ configSaveStatus: get().configDirty ? 'dirty' : 'saved', configSaveError: null });
         if (!options?.silent && get().configRevision === revision) get().showToast('设置已保存');
       } catch (error) {
+        if (newProviderId && creation && committed === undefined) {
+          // 在下一个排队的保存开始前撤销副本，并使已捕获的快照丢弃这次创建。
+          creation.failed = true;
+          rollbackNewProvider(newProviderId);
+        }
         const conflict = error instanceof ConfigConflictError;
+        if (error instanceof ProjectStorageRootError && get().config.baseDataDir === snapshot.baseDataDir) {
+          set((state) => ({ config: { ...state.config, baseDataDir: state.configEditBaseline.baseDataDir as AppConfig['baseDataDir'] } }));
+        }
         const message = conflict ? error.message
+          : error instanceof ProjectStorageRootError ? error.message
           : error instanceof Error && error.name === 'ConfigCleanupError' ? error.message
           : !hydrated ? '配置尚未完成加载，不能保存设置'
             : committed !== undefined
@@ -700,6 +745,10 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
         rawSet({ configSaveStatus: conflict ? 'conflict' : 'error', configSaveError: message });
         get().showToast(message, 'error');
         throw conflict ? new ConfigConflictError() : new Error(message);
+      } finally {
+        if (newProviderId && pendingProviderCreations.get(newProviderId) === creation) {
+          pendingProviderCreations.delete(newProviderId);
+        }
       }
     });
   },

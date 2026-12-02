@@ -9,8 +9,8 @@ import {
   isDirectorDeskRuntimeAvailable,
   removeDirectorDeskRuntime,
   type DirectorDeskRuntimeStatus,
-} from '../../services/directorDeskRuntimeService';
-import { closeDirectorDeskWindow } from '../../services/directorDeskWindowService';
+} from '../../services/director/directorDeskRuntimeService';
+import { closeDirectorDeskWindow } from '../../services/director/directorDeskWindowService';
 import { useT } from '../../i18n';
 
 function formatBytes(bytes: number): string {

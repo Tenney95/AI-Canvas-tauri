@@ -11,11 +11,11 @@ import {
 import { sha256BytesHex } from '../../src/services/mediaDataUrl';
 import { IDBFactory } from 'fake-indexeddb';
 import { openProjectModelFixtureDatabase, createProjectModelStagingRepository } from '../../src/services/indexedDb/projectModelStagingRepository';
-import { beginProjectModelFixtureBusinessSession } from '../../src/services/indexedDb/projectModelBusinessRepository';
 import { readLegacyMigrationSnapshot } from '../../src/services/indexedDb/projectModelMigrationRepository';
 import { projectModelSourceToken, readProjectModelSourceToken } from '../../src/services/projectModelComparisonMaterial';
 import { fingerprintProjectModelSource } from '../../src/services/projectModelSourceFingerprint';
 import type { ProjectModelStagingJournal } from '../../src/types/projectModelJournal';
+import { seedHistoricalBusinessMarker } from './projectModelFixtureMarkers';
 
 beforeEach(() => vi.stubGlobal('crypto', webcrypto));
 afterEach(() => vi.unstubAllGlobals());
@@ -71,8 +71,9 @@ async function fixtureSource(options: { empty?: boolean; business?: boolean } = 
   try {
     await staging.prepare({ operationId: 'old-journal', generation: 1, source: snapshot.source,
       sourceDigest: await fingerprintProjectModelSource(backup.manifest), backupOperationId: 'original-backup', backupManifestDigest: 'a'.repeat(64) });
-    await staging.stageNextBatch({ operationId: 'old-journal', batchSize: 500 }); await staging.verify({ operationId: 'old-journal' });
-    if (options.business) await beginProjectModelFixtureBusinessSession(database, { operationId: 'old-journal', generation: 1, sessionId: 'business-session' });
+    await staging.stageNextBatch({ operationId: 'old-journal', batchSize: 500 });
+    const verified = await staging.verify({ operationId: 'old-journal' });
+    if (options.business) await seedHistoricalBusinessMarker(database, verified);
     const names = Array.from(database.objectStoreNames);
     const captured = await new Promise<ProjectModelBackupSource['stores']>((resolve, reject) => {
       const tx = database.transaction(names, 'readonly');
@@ -216,6 +217,16 @@ describe('项目模型本地备份', () => {
     expect(memory.order.at(-1)).toBe('complete.json');
     expect((await readVerifiedProjectModelBackup(memory.port)).source).toEqual(original);
     expect(original.stores[0].records[0].value).toMatchObject({ episodeScript: '保留中文稿件' });
+  });
+
+  it('旧画布损坏时仍可备份和读回原值', async () => {
+    const record = { id: 'legacy-canvas', name: '旧项目', nodes: null, edges: [] };
+    const memory = memoryPort();
+    const bundle = await createProjectModelBackup(source(record), { operationId: 'legacy-broken-canvas' });
+    const verified = await writeVerifiedProjectModelBackup(bundle, memory.port);
+    expect(verified.manifest.format).toBe('project-model-backup-v1');
+    expect(verified.source.stores[0].records[0].value).toEqual(record);
+    expect((await readVerifiedProjectModelBackup(memory.port)).source).toEqual(verified.source);
   });
 
   it('保留undefined、稀疏数组、非有限数、日期、共享buffer/view和Blob', async () => {

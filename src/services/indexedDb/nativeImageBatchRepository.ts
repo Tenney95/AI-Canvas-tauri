@@ -1,7 +1,7 @@
 /** APIMart每个POST和每个原任务候选集合的耐久收据，不重新提交未知请求。 */
 import type { NativeApimartImageBatch, NativeMediaLocalResult, NativeMediaSubmissionPreparation } from '../../types/media';
 import { validateNativeMediaTaskRecord, type NativeMediaTaskRecord } from './nativeMediaTaskRepository';
-import { nativeImageBatchResults, nativeImageBatchSettled } from '../nativeImageBatch';
+import { nativeImageBatchResults, nativeImageBatchSettled } from '../ai/nativeMedia/nativeImageBatch';
 import { configValuesEqual } from '../configPatch';
 import { EXCHANGE, ROOTS, CANVASES, REVISIONS, TRANSFER, assertNoPendingNativeSharedSync, openNativeProjectDatabase, transact, type NativeProjectOptions } from './nativeProjectRepository';
 import type { CanvasDocument, ProjectRecord } from '../../types/project';
@@ -95,7 +95,7 @@ export function sealNativeImageBatchSubmissions(record: NativeMediaTaskRecord, o
 export async function retainNativeImageBatchTask(record: NativeMediaTaskRecord, taskId: string,
   outcome: { results: NativeMediaLocalResult[] } | { failed: true }, options: NativeProjectOptions = {}) {
   if ('results' in outcome) {
-    const { readNativeMediaLocalResult } = await import('../nativeMediaLocalResult');
+    const { readNativeMediaLocalResult } = await import('../ai/nativeMedia/nativeMediaLocalResult');
     for (const result of outcome.results) await readNativeMediaLocalResult(record.canvasId, result);
   }
   return change(record, (current) => {

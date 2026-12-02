@@ -11,6 +11,16 @@ describe('configuration three-way merge', () => {
     const current = { theme: 'light', providers: { a: { name: 'A', baseUrl: 'new' } } };
     expect(applyConfigPatch(current, createConfigPatch(base, next))).toEqual({ theme: 'light', providers: { a: { name: 'B', baseUrl: 'new' } } });
   });
+  it('keeps writes to aliased nested records on their respective paths', () => {
+    const upload = { bucket: 'shared', ref: 'original' };
+    const provider = { upload };
+    const base = { a: provider, b: provider, c: { upload } };
+    const next = { a: { upload: { bucket: 'changed', ref: 'new' } }, b: provider, c: { upload: { bucket: 'shared' } } };
+    const patch = createConfigPatch(base, next);
+    expect(applyConfigPatch(base, patch)).toEqual(next);
+    expect(applyConfigPatch(base, patch, false)).toEqual(next);
+    expect(upload).toEqual({ bucket: 'shared', ref: 'original' });
+  });
   it('rejects competing updates to the same field but accepts an idempotent retry', () => {
     const patch = createConfigPatch({ theme: 'dark' }, { theme: 'light' });
     expect(() => applyConfigPatch({ theme: 'system' }, patch)).toThrow(ConfigConflictError);

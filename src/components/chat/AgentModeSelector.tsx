@@ -36,7 +36,7 @@ export default function AgentModeSelector({
   const t = useT();
   return (
     <div
-      className="pointer-events-auto flex items-center rounded-md border border-canvas-border bg-canvas-bg/60 p-px"
+      className="ui-segmented ui-segmented--sm pointer-events-auto"
       role="group"
       aria-label={t('Agent 模式')}
     >
@@ -44,7 +44,7 @@ export default function AgentModeSelector({
         <button
           key={item.value}
           type="button"
-          className={`flex h-6 min-w-9 items-center justify-center rounded px-1.5 text-[10px] font-medium transition-colors
+          className={`flex h-6 min-w-9 items-center justify-center rounded-[var(--ui-radius-sm)] px-1.5 text-[10px] font-medium transition-colors
                       focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/50
                       ${mode === item.value
                         ? item.value === 'autonomous'

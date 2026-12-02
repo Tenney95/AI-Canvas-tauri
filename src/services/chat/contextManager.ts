@@ -12,11 +12,11 @@
  */
 import { useAppStore } from '../../store/useAppStore';
 import { projectMemoryOwnerId } from '../../store/store.utils';
+import { getConfiguredModelGroups } from '../ai/modelCatalog';
 import {
-  getConfiguredModelGroups,
   resolveTextModelContextSpec,
   type TextModelContextSpec,
-} from '../../components/nodes/shared/defaultModels';
+} from '../ai/textModelCapabilities';
 import { loadMessages } from './chatHistoryService';
 import { compressConversationContext } from './contextCompressionService';
 import type { AssistantModelMessage } from '../ai/assistantStream';
@@ -114,7 +114,7 @@ export function resolveAssistantContextSpec(projectId?: string, modelId?: string
 }
 
 function toAssistantContextSpec(
-  model: Pick<GeneralModelConfig, 'modelId' | 'contextWindow' | 'name'> | null,
+  model: Pick<GeneralModelConfig, 'modelId' | 'contextWindow' | 'catalogMaxOutputTokens' | 'name'> | null,
 ): AssistantContextSpec {
   const spec = resolveTextModelContextSpec(model);
   return {

@@ -59,7 +59,8 @@ export interface ProjectModelTransferCapture {
   retiredEditorRecords?: import('./videoEditor').VideoEditorProjectRecord[];
   /** 新库完成回执冻结的产物闭包，任务和预算本身不导出或回滚。 */
   nativeMediaResults?: Array<{ operationId: string; ordinal?: number; canvasId: string; relativePath: string; category: 'image' | 'video' | 'audio';
-    providerConfigId: string; createdAt: number; origin?: import('./media').NativeMediaOrigin }>;
+    providerConfigId: string; createdAt: number; origin?: import('./media').NativeMediaOrigin; storageRootRef?: string;
+    delivered?: true; bytes?: number; sha256?: string }>;
   nativeEditorMediaArtifacts?: Array<{ operationId: string; canvasId: string; path: string }>;
 }
 export interface ProjectModelTransferMedia {
@@ -145,12 +146,4 @@ export interface ProjectModelTransferExportJournal {
   updatedAt: number;
   packageDigest?: string;
   outputRef?: string;
-}
-
-/** 只在内存由受信编排器装配；字面量 verified/opaque ID 从不代替原生读回校验。 */
-export interface ProjectModelTransferSafety {
-  verifyRestoreBackup?: (proof: ProjectModelVerifiedRestoreProof, capture: ProjectModelTransferCapture) => Promise<void>;
-  verifyRestoreCommit?: (proof: ProjectModelVerifiedRestoreProof, capture: ProjectModelTransferCapture, journal: ProjectModelTransferImportJournal) => Promise<void>;
-  verifyMediaPublication?: (journal: ProjectModelTransferImportJournal, mediaPublicationRef: string) => Promise<void>;
-  verifyExportPublication?: (journal: ProjectModelTransferExportJournal, receipt: { packageDigest: string; outputRef: string }) => Promise<void>;
 }

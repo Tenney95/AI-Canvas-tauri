@@ -17,8 +17,8 @@ import { saveRunningHubOutputs, RunningHubTaskFailed, type RunningHubReferences 
 import { getRunningHubModel, isLegacyRunningHubModel, parseRunningHubModelParameter, runningHubFrameRole, type RunningHubModelDefinition, type RunningHubModelValue } from './runninghubModelManifest';
 import { parseRunningHubModelOutputs, readRunningHubModelStatus } from './runninghubModelResult';
 import { mapImageDimensions } from '../../aiDimensions';
-import { isNativeWorkflowExecution, nativeWorkflowDigest } from '../../nativeWorkflowExecution';
-import { isSafeNativeProtocolTaskId } from '../../nativeProtocolContext';
+import { isNativeWorkflowExecution, nativeWorkflowDigest } from '../nativeMedia/nativeWorkflowExecution';
+import { isSafeNativeProtocolTaskId } from '../nativeMedia/nativeProtocolContext';
 export type { RunningHubConnection } from '../../../types/runninghub';
 export { parseRunningHubModelOutputs } from './runninghubModelResult';
 
@@ -234,8 +234,8 @@ export async function executeRunningHubModel(params: ModelParams, kind: RunningH
   const editorAnchor = getVideoEditorTransitionAnchor(nodeId);
   const trackingId = nodeId ?? (context ? `runninghub-message-${context.messageId}` : undefined);
   if (trackingId && projectId && getPendingTasksForProject(projectId).some((task) => task.nodeId === trackingId)) throw new Error('已有 RunningHub 任务，请先继续查询或确认远端任务结束');
-  const nodeSignal = trackingId ? registerNodePolling(trackingId) : undefined;
-  const signal = nodeSignal && externalSignal ? AbortSignal.any([nodeSignal, externalSignal]) : nodeSignal ?? externalSignal;
+  const nodeSignal = trackingId ? registerNodePolling(trackingId, externalSignal) : undefined;
+  const signal = nodeSignal ?? externalSignal;
   const guard = nodeId && !nativeChat ? registerCanvasDerivation(store, editorAnchor ?? nodeId) : null;
   const fresh = () => !signal?.aborted && (!nodeId || nativeChat || (!!guard && isCanvasDerivationFresh(guard, useAppStore.getState())))
     && (!context || (useAppStore.getState().currentProjectId === context.projectId && useAppStore.getState().messages.some((message) => message.id === context.messageId && message.conversationId === context.conversationId)));
@@ -267,7 +267,7 @@ export async function executeRunningHubModel(params: ModelParams, kind: RunningH
     if (beforeSubmit) await beforeSubmit();
     if (!fresh()) throw new Error('画布已变化，未提交任务');
     if (nativeMode) {
-      const { submitNativeWorkflowTask } = await import('../../nativeWorkflowTasks');
+      const { submitNativeWorkflowTask } = await import('../nativeMedia/nativeWorkflowTasks');
       const selected = definition;
       return await submitNativeWorkflowTask({ nodeId: trackingId, signal, beforeSubmit, count, secretValues: [connection.apiKey],
         descriptor: { adapter: 'runninghub-model', modelId: selected.id, connectionId: 'runninghub-model', providerBase: connection.baseUrl,

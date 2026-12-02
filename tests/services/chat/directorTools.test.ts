@@ -12,17 +12,17 @@ import { registerDirectorAgentTools } from '../../../src/services/chat/tools/dir
 import {
   cancelDirectorOperation, DirectorOperationError, getDirectorNodeState, getDirectorOperation,
   setDirectorNodeRuntime, startDirectorNodeOperation,
-} from '../../../src/services/directorNodeOperationService';
+} from '../../../src/services/director/directorNodeOperationService';
 import type { DirectorOperationSnapshot } from '../../../src/types/directorOperation';
 import type { McpToolCallResult } from '../../../src/types/mcp';
-import { createDefaultPrevisScene } from '../../../src/services/directorPrevisSchema';
+import { createDefaultPrevisScene } from '../../../src/services/director/directorPrevisSchema';
 import { readVerifiedProjectFile, writeImmutableProjectFile } from '../../../src/services/fs/projectFiles';
 import { generateText } from '../../../src/services/ai/generateText';
 import { handleMcpBridgeRequest, listMcpTools } from '../../../src/services/mcp/mcpControlService';
 import { resetAgentToolsRegistrationForTests } from '../../../src/services/chat/tools';
 
-vi.mock('../../../src/services/directorNodeOperationService', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../../../src/services/directorNodeOperationService')>(),
+vi.mock('../../../src/services/director/directorNodeOperationService', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/services/director/directorNodeOperationService')>(),
   cancelDirectorOperation: vi.fn(), getDirectorNodeState: vi.fn(), getDirectorOperation: vi.fn(),
   setDirectorNodeRuntime: vi.fn(), startDirectorNodeOperation: vi.fn(),
 }));
@@ -324,8 +324,8 @@ describe('Three.js previs MCP tools', () => {
   it('discovers, creates, switches, writes and reads via the real MCP dispatcher without app model calls or approvals', async () => {
     unregisters.forEach((unregister) => unregister()); unregisters = [];
     useAppStore.setState({ nodes: [] });
-    const actual = await vi.importActual<typeof import('../../../src/services/directorNodeOperationService')>(
-      '../../../src/services/directorNodeOperationService');
+    const actual = await vi.importActual<typeof import('../../../src/services/director/directorNodeOperationService')>(
+      '../../../src/services/director/directorNodeOperationService');
     vi.mocked(setDirectorNodeRuntime).mockImplementation(actual.setDirectorNodeRuntime);
     const tools = await listMcpTools('full');
     expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining([

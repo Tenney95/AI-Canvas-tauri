@@ -1,7 +1,7 @@
 /** 原生恢复点的受控重映射：保留原始字段，不从便携投影重建用户内容。 */
 import type { ProjectModelTransferAggregate } from '../types/projectModelTransfer';
 import type { VideoEditorProjectRecord } from '../types/videoEditor';
-import { safeExchangePath } from './projectExchangeDomain';
+import { safeExchangePath } from './projectTransfer/projectExchangeDomain';
 import { validateNativeVideoEditorRecord } from './videoEditorRecordValidation';
 
 export interface NativeRecoveryIdentityMapping { from: string; to: string }

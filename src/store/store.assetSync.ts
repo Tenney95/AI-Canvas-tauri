@@ -441,7 +441,6 @@ export const createAssetSyncSlice: StateCreator<AppState, [], [], AssetSyncSlice
     removeSharedStorageConnection: async (id, revision) => {
       ensureSettingsWritable();
       if ([...resetRuns.values()].some((runtime) => runtime.binding.connectionId === id)) throw new Error(sharedStorageErrorMessage('busy'));
-      cancelConnection(id);
       await enqueueConfigPersistence(async () => { acceptSnapshot(await removeSharedStorageConnection(id, revision)); });
     },
     bindSharedProject: (input) => execute(input, () => bindSharedStorageProject(input)),

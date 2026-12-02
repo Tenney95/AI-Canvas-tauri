@@ -18,7 +18,7 @@
 
 import type { Node } from '@xyflow/react';
 import type { ChatConversation, ChatImageReference, ChatMessage, ChatPanelView } from '../../types/chat';
-import type { MediaModelOption } from '../../components/nodes/shared/defaultModels';
+import type { MediaModelOption } from '../ai/modelCatalog';
 import type { BaseNodeData, GeneralModelConfig, ModelGroup, PromptSubmitShortcut } from '../../types';
 import type { SkillPickerOption } from '../../types/agentPackage';
 import type { DramaAssetLibrary } from '../../types/dramaAssets';
@@ -143,6 +143,9 @@ export interface ChatStateSnapshot {
   conversations: ChatConversation[];
   activeConversationId: string | null;
   messages: ChatMessage[];
+  olderMessages?: ChatMessage[];
+  historyRemaining?: number;
+  historyLoading?: boolean;
   agentTasks: AgentTask[];
   agentTaskFocus?: AgentTaskFocusRequest | null;
   projectId: string | null;
@@ -185,12 +188,15 @@ interface ChatEntityPatch<T> {
 export interface ChatStatePatch {
   conversations: ChatEntityPatch<ChatConversation>;
   messages: ChatEntityPatch<ChatMessage>;
+  olderMessages?: ChatEntityPatch<ChatMessage>;
   agentTasks: ChatEntityPatch<AgentTask>;
   /** 新补丁按节点 ID 同步；fields.nodes 保留旧完整补丁的读取兼容。 */
   nodes?: ChatEntityPatch<Node<BaseNodeData>>;
   fields: Partial<{
     windowFrame: ProjectWindowFrame | null;
     activeConversationId: string | null;
+    historyRemaining: number;
+    historyLoading: boolean;
     agentTaskFocus: AgentTaskFocusRequest | null;
     projectId: string | null;
     projectName: string | null;
@@ -310,6 +316,8 @@ export function createChatStatePatch(
   const fields: ChatStatePatch['fields'] = {};
   setChangedField(fields, 'windowFrame', previous.windowFrame, next.windowFrame);
   setChangedField(fields, 'activeConversationId', previous.activeConversationId, next.activeConversationId);
+  setChangedField(fields, 'historyRemaining', previous.historyRemaining ?? 0, next.historyRemaining ?? 0);
+  setChangedField(fields, 'historyLoading', previous.historyLoading ?? false, next.historyLoading ?? false);
   setChangedField(fields, 'agentTaskFocus', previous.agentTaskFocus, next.agentTaskFocus);
   setChangedField(fields, 'projectId', previous.projectId, next.projectId);
   setChangedField(fields, 'projectName', previous.projectName, next.projectName);
@@ -343,6 +351,7 @@ export function createChatStatePatch(
   return {
     conversations: createEntityPatch(previous.conversations, next.conversations),
     messages: createEntityPatch(previous.messages, next.messages),
+    olderMessages: previous.olderMessages === next.olderMessages ? undefined : createEntityPatch(previous.olderMessages ?? [], next.olderMessages ?? []),
     agentTasks: createEntityPatch(previous.agentTasks, next.agentTasks),
     nodes: previous.nodes === next.nodes ? undefined : createEntityPatch(previous.nodes, next.nodes),
     fields,
@@ -356,6 +365,7 @@ function hasEntityPatchChanges(patch: ChatEntityPatch<unknown>): boolean {
 export function hasChatStatePatchChanges(patch: ChatStatePatch): boolean {
   return Object.keys(patch.fields).length > 0
     || [patch.conversations, patch.messages, patch.agentTasks].some(hasEntityPatchChanges)
+    || (!!patch.olderMessages && hasEntityPatchChanges(patch.olderMessages))
     || (!!patch.nodes && hasEntityPatchChanges(patch.nodes));
 }
 
@@ -398,6 +408,7 @@ export function applyChatStatePatch(
       : (fields.promptSubmitShortcut ?? current.promptSubmitShortcut),
     conversations: applyEntityPatch(current.conversations, patch.conversations),
     messages: applyEntityPatch(current.messages, patch.messages),
+    ...(patch.olderMessages ? { olderMessages: applyEntityPatch(current.olderMessages ?? [], patch.olderMessages) } : {}),
     agentTasks: applyEntityPatch(current.agentTasks, patch.agentTasks),
   };
 }
@@ -418,6 +429,7 @@ export type ChatAction = (
       executionSelection?: AssistantExecutionSelection;
       requestId?: string;
     }
+  | { type: 'load_older_messages'; conversationId: string }
   | { type: 'switch_conversation'; conversationId: string }
   | { type: 'create_conversation'; projectId: string; title?: string }
   | { type: 'rename_conversation'; conversationId: string; title: string }

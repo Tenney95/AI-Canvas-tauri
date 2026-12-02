@@ -3,12 +3,14 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BaseNodeData } from '../../src/types';
+import type { CanvasContext } from '../../src/types/project';
 import type { AppState } from '../../src/store/useAppStore';
+import type { CharacterDirectionGridResult } from '../../src/services/onnxService';
 
 const mocks = vi.hoisted(() => ({
-  store: { currentProjectId: 'p', nodes: [] as Array<{ id: string; data: BaseNodeData }>,
+  store: { currentProjectId: 'p', nodes: [] as Array<{ id: string; type?: BaseNodeData['type']; position?: { x: number; y: number }; data: BaseNodeData }>,
     config: { theme: 'dark' as const, providers: {} }, commitToHistory: vi.fn(), getCurrentRevision: vi.fn(() => 0),
-    workflows: [], projects: [], customStyles: [], updateNodeDataTransient: vi.fn(), updateNodeData: vi.fn(),
+    workflows: [], projects: [], customStyles: [], addNode: vi.fn(), updateNodeDataTransient: vi.fn(), updateNodeData: vi.fn(),
     recordOutputHistory: vi.fn(), showToast: vi.fn(), mergeDramaExtract: vi.fn(),
     normalizeNativeMediaGenerationInputs: vi.fn(), projectExecutionContext: undefined as AppState['projectExecutionContext'] },
   generate: vi.fn(), persist: vi.fn(), guardFresh: true, completeGuard: vi.fn(),
@@ -18,9 +20,13 @@ const mocks = vi.hoisted(() => ({
   tasks: [] as Array<import('../../src/services/pollManager').PendingTask>,
   polling: new Map<string, { controller: AbortController; signal: AbortSignal }>(),
   imageOutputs: vi.fn(() => 1),
+  createDirectionGrid: vi.fn<(filePath: string) => Promise<CharacterDirectionGridResult>>(),
+  convertFileSrc: vi.fn<(filePath: string) => string>(),
+  moveToTrash: vi.fn<(filePath: string, options?: { throwOnError?: boolean; nativeProjectId?: string }) => Promise<void>>(),
 }));
 vi.mock('../../src/store/useAppStore', () => ({ useAppStore: { getState: () => mocks.store } }));
-vi.mock('../../src/store/store.utils', () => ({ generateId: () => 'test-id', derivedNodePlacement: vi.fn() }));
+vi.mock('../../src/store/store.utils', () => ({ generateId: () => 'test-id',
+  derivedNodePlacement: vi.fn(() => ({ position: { x: 240, y: 30 } })) }));
 vi.mock('../../src/services/aiService', () => ({ generateVideo: mocks.generate, generateImage: mocks.image,
   generateImagesBatch: mocks.imageBatch, generateAudio: mocks.audio, generateText: mocks.text, generateTextResult: mocks.textResult,
   buildPanoramaPrompt: (prompt: string) => prompt }));
@@ -29,17 +35,18 @@ vi.mock('../../src/services/ai/mediaModelCapabilities', async (original) => ({
   ...await original<typeof import('../../src/services/ai/mediaModelCapabilities')>(),
   resolveImageOutputsPerJob: mocks.imageOutputs,
 }));
-vi.mock('../../src/services/fileService', () => ({ persistMediaUrlToProjectData: mocks.persist }));
+vi.mock('../../src/services/fileService', () => ({ persistMediaUrlToProjectData: mocks.persist, moveToTrash: mocks.moveToTrash }));
 vi.mock('../../src/services/imageBatchService', () => ({ applyImageBatchResults: mocks.applyBatch,
   failImageBatchNodes: vi.fn(), prepareImageBatchNodes: mocks.prepareBatch }));
 vi.mock('../../src/services/projectSettingsService', () => ({ getProjectModelKind: () => 'video', parseProjectModelRef: () => undefined,
   resolveProjectGenerationPrompt: ({ prompt }: { prompt: string }) => prompt }));
 vi.mock('../../src/services/dramaAssetExtract', () => ({ postProcessDramaExtractOutput: mocks.processText,
   prepareDramaExtractPrompt: (prompt: string) => prompt }));
-vi.mock('@tauri-apps/api/core', () => ({ convertFileSrc: vi.fn() }));
+vi.mock('@tauri-apps/api/core', () => ({ convertFileSrc: mocks.convertFileSrc }));
+vi.mock('../../src/services/onnxService', () => ({ createCharacterDirectionGrid: mocks.createDirectionGrid }));
 vi.mock('../../src/services/ai/videoRequestResolver', () => ({ resolveVideoSubmissionControls: (options: { seedanceDuration?: number }) => ({ seedanceDuration: options.seedanceDuration }) }));
 vi.mock('../../src/services/shotlistService', () => ({ generateShotlistRows: mocks.shotlist }));
-vi.mock('../../src/services/directorPrevisService', () => ({ generateDirectorPrevis: mocks.director }));
+vi.mock('../../src/services/director/directorPrevisService', () => ({ generateDirectorPrevis: mocks.director }));
 vi.mock('../../src/services/workflowExecutionService', () => ({ isCloudWorkflow: () => false, getCloudWorkflowPersistedOutput: () => undefined }));
 vi.mock('../../src/services/workflowApi/workflowApiAdapter', () => ({ completeWorkflowApiNodeTask: vi.fn() }));
 vi.mock('../../src/services/ai/providers/runninghubWorkflow', () => ({ completeRunningHubNodeTask: vi.fn() }));
@@ -50,6 +57,9 @@ vi.mock('../../src/services/videoBatchPlanning', () => ({ videoInputFingerprint:
 vi.mock('../../src/services/pollManager', () => ({
   prepareMediaNodeGeneration: mocks.prepareMedia, completeMediaNodeTask: mocks.completeMedia, pauseMediaTask: mocks.pauseMedia,
   registerMediaNodeOperation: mocks.registerOperation,
+  isNativeMediaNodeBusy: () => false,
+  trackNativeMediaNodeRun: vi.fn((_canvasId: string, _nodeId: string, _controller?: AbortController) => () => {}),
+  refreshNativeMediaNodeRecovery: vi.fn().mockResolvedValue(undefined),
   registerNodePolling: vi.fn((nodeId: string, parentSignal?: AbortSignal) => {
     mocks.polling.get(nodeId)?.controller.abort();
     const controller = new AbortController();
@@ -72,7 +82,7 @@ vi.mock('../../src/services/pollManager', () => ({
 }));
 
 import { executeGeneration, type GenerationLease } from '../../src/services/generationService';
-import { cleanupNodePolling, registerNodePolling, VideoPollingPausedError } from '../../src/services/pollManager';
+import { cleanupNodePolling, registerNodePolling, trackNativeMediaNodeRun, VideoPollingPausedError } from '../../src/services/pollManager';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -95,6 +105,7 @@ beforeEach(() => {
   vi.clearAllMocks(); mocks.guardFresh = true; mocks.store.currentProjectId = 'p';
   mocks.tasks = [];
   mocks.store.projectExecutionContext = undefined;
+  mocks.store.getCurrentRevision.mockReset().mockReturnValue(0);
   mocks.store.normalizeNativeMediaGenerationInputs.mockReset().mockResolvedValue({ targetPatch: {}, nodePatches: new Map() });
   mocks.polling.clear();
   mocks.store.nodes = [{ id: 'video', data: data() }];
@@ -181,7 +192,153 @@ describe('节点扩图的独立输入', () => {
   });
 });
 
+describe('原生角色八向宫格', () => {
+  const context: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'runtime',
+    projectId: 'p', projectEpoch: 1, canvasId: 'p', episodeId: null, canvasEpoch: 1, canvasRevision: 0 };
+  const nodeId = 'character';
+  const operationId = '32e78e03-1b5f-4523-b99f-1a35580d1998';
+  const artifactId = `native-media-${operationId}`;
+  const relativePath = `media/${'1'.repeat(64)}.png`;
+  const filePath = `/project/${relativePath}`;
+  const grid: CharacterDirectionGridResult = { grid_path: '/project/media/character-grid.png', cell_size: 512, grid_size: 1536 };
+  const prompt = '生成同一角色的八个方向';
+  const generate = () => executeGeneration(nodeId, prompt, 'character-8-direction-grid');
+
+  function deliver(patch: Partial<BaseNodeData> = {}) {
+    const source = mocks.store.nodes[0];
+    mocks.store.nodes = [{ ...source, data: { ...source.data, status: 'success', artifactId, relativePath,
+      filePath, imageUrl: `asset://localhost/project/${relativePath}`, ...patch } }];
+    // 原生保存已推进画布修订，已交付的原图仍应允许本地派生。
+    mocks.store.projectExecutionContext = { ...context, canvasRevision: context.canvasRevision + 1 };
+    mocks.store.getCurrentRevision.mockReturnValue(context.canvasRevision + 1);
+    throw Object.assign(new Error('原图已交付'), { name: 'NativeMediaTaskDelivered', nativeOperationId: operationId });
+  }
+
+  beforeEach(() => {
+    mocks.store.projectExecutionContext = context;
+    mocks.store.nodes = [{ id: nodeId, type: 'ai-image', position: { x: 0, y: 30 },
+      data: { type: 'ai-image', role: 'generator', label: '角色', prompt, provider: 'general', model: 'general/image' } }];
+    mocks.createDirectionGrid.mockReset().mockResolvedValue(grid);
+    mocks.convertFileSrc.mockReset().mockReturnValue('asset://localhost/project/media/character-grid.png');
+    mocks.moveToTrash.mockReset().mockResolvedValue(undefined);
+  });
+
+  it('沿用单个原生生成任务并从已落盘的本轮原图派生一个 3×3 分镜节点', async () => {
+    mocks.imageBatch.mockImplementationOnce(async () => deliver());
+
+    expect(await generate()).toEqual({ success: true });
+    expect(mocks.imageBatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ nodeId, prompt }), 1, undefined, expect.any(Function));
+    expect(mocks.image).not.toHaveBeenCalled();
+    expect(mocks.persist).not.toHaveBeenCalled();
+    expect(mocks.createDirectionGrid).toHaveBeenCalledExactlyOnceWith(filePath);
+    expect(mocks.store.addNode).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      type: 'ai-storyboard',
+      data: expect.objectContaining({ type: 'ai-storyboard', role: 'source', status: 'success',
+        filePath: grid.grid_path, imageWidth: grid.grid_size, imageHeight: grid.grid_size,
+        storyboardRows: 3, storyboardCols: 3 }),
+    }));
+    expect(mocks.store.nodes[0].data).toMatchObject({ status: 'success', artifactId, filePath, relativePath });
+    expectNoCommit();
+  });
+
+  it.each([
+    { why: '节点展示的是另一轮成功原图', patch: { artifactId: 'native-media-f32362ca-3970-4632-b2fb-2f22a36fe742' } },
+    { why: '节点尚未交付成功', patch: { status: 'loading' as const } },
+    { why: '节点缺少本机文件地址', patch: { filePath: undefined } },
+    { why: '节点缺少已归档的相对路径', patch: { relativePath: undefined } },
+  ])('$why 时跳过本地派生', async ({ patch }) => {
+    mocks.imageBatch.mockImplementationOnce(async () => deliver(patch));
+
+    expect((await generate()).success).toBe(true);
+    expect(mocks.createDirectionGrid).not.toHaveBeenCalled();
+    expect(mocks.store.addNode).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    Object.assign(new Error('仍待保存原图'), { name: 'NativeMediaTaskPending', nativeOperationId: operationId, localResultAvailable: true }),
+    new Error('模型拒绝原图请求'),
+  ])('原图未交付（%s）时跳过派生', async (error) => {
+    mocks.imageBatch.mockRejectedValueOnce(error);
+
+    expect(await generate()).toMatchObject({ success: false, message: error.message });
+    expect(mocks.imageBatch).toHaveBeenCalledOnce();
+    expect(mocks.createDirectionGrid).not.toHaveBeenCalled();
+    expect(mocks.store.addNode).not.toHaveBeenCalled();
+  });
+
+  it('提交守卫在本节点的参考图被替换后阻止付费请求', async () => {
+    const source = mocks.store.nodes[0];
+    const originalImage = { filePath: '/project/reference.png', imageUrl: 'asset://localhost/project/reference.png' };
+    mocks.store.nodes = [{ ...source, data: { ...source.data, ...originalImage } }];
+    const submit = vi.fn();
+    mocks.imageBatch.mockImplementationOnce(async (_params, _count, _signal, assertCurrent: () => Promise<void>) => {
+      const current = mocks.store.nodes[0];
+      mocks.store.nodes = [{ ...current, data: { ...current.data, imageUrl: 'asset://localhost/project/replacement.png' } }];
+      await assertCurrent();
+      submit();
+      deliver();
+    });
+
+    expect(await executeGeneration(nodeId, `${prompt}\n@{${nodeId}:角色}`, 'character-8-direction-grid')).toEqual({
+      success: false, message: '原媒体输入已变化，未提交请求',
+    });
+    expect(submit).not.toHaveBeenCalled();
+    expect(mocks.createDirectionGrid).not.toHaveBeenCalled();
+  });
+
+  it('本地处理失败时保留已交付的原图和生成成功状态', async () => {
+    mocks.imageBatch.mockImplementationOnce(async () => deliver());
+    mocks.createDirectionGrid.mockRejectedValueOnce(new Error('本地处理失败'));
+
+    expect(await generate()).toEqual({ success: true });
+    expect(mocks.createDirectionGrid).toHaveBeenCalledExactlyOnceWith(filePath);
+    expect(mocks.store.addNode).not.toHaveBeenCalled();
+    expect(mocks.store.showToast).toHaveBeenCalledWith('原图已生成，8 向宫格处理失败', 'error');
+    expect(mocks.store.nodes[0].data).toMatchObject({ status: 'success', artifactId, filePath, relativePath });
+    expectNoCommit();
+  });
+
+  it.each(['画布已重新打开', '已交付原图被替换'])('处理期间%s时不写回分镜节点', async (change) => {
+    const gridWork = deferred<CharacterDirectionGridResult>();
+    mocks.imageBatch.mockImplementationOnce(async () => deliver());
+    mocks.createDirectionGrid.mockReturnValueOnce(gridWork.promise);
+    const generation = generate();
+    await vi.waitFor(() => expect(mocks.createDirectionGrid).toHaveBeenCalledExactlyOnceWith(filePath));
+    if (change === '画布已重新打开') {
+      mocks.store.projectExecutionContext = { ...context, runtimeEpoch: 'replacement-runtime', canvasRevision: 1 };
+    } else {
+      const source = mocks.store.nodes[0];
+      mocks.store.nodes = [{ ...source, data: { ...source.data, filePath: '/project/replaced.png' } }];
+    }
+    gridWork.resolve(grid);
+
+    expect(await generation).toEqual({ success: true });
+    expect(mocks.store.addNode).not.toHaveBeenCalled();
+    expect(mocks.moveToTrash).toHaveBeenCalledOnce();
+    expect(mocks.moveToTrash.mock.calls[0][0]).toBe(grid.grid_path);
+    expectNoCommit();
+  });
+});
+
 describe('节点视频生成的宿主任务租约', () => {
+  it('新项目主动取消工作流时中止原请求，正常取消不记红色错误或失败历史', async () => {
+    mocks.store.projectExecutionContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'runtime',
+      projectId: 'p', projectEpoch: 1, canvasId: 'p', episodeId: null, canvasEpoch: 1, canvasRevision: 0 };
+    mocks.store.nodes[0].data = { ...data(), provider: 'comfyui', model: 'comfyui/workflow', workflowId: 'wf-1' };
+    const response = deferred<never>();
+    mocks.generate.mockReturnValueOnce(response.promise);
+    const pending = run();
+    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce());
+    const controller = vi.mocked(trackNativeMediaNodeRun).mock.calls[0][2];
+    expect(mocks.generate.mock.calls[0][1]).toBe(controller?.signal);
+    controller!.abort();
+    response.reject(new DOMException('请求已取消', 'AbortError'));
+    expect(await pending).toEqual(cancelled);
+    expectNoCommit();
+    expect(mocks.store.showToast).not.toHaveBeenCalled();
+  });
+
   it('新项目先规范化参考素材，再冻结原生提交守卫；同一次生成不会因身份补齐自行失效', async () => {
     mocks.store.projectExecutionContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'runtime',
       projectId: 'p', projectEpoch: 1, canvasId: 'p', episodeId: null, canvasEpoch: 1, canvasRevision: 0 };
@@ -386,6 +543,36 @@ describe('节点视频生成的宿主任务租约', () => {
     expect(mocks.persist).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { scenario: '仅本张交付', completes: true },
+    { scenario: '额外的画布编辑', completes: false },
+    { scenario: '其他任务的产物', completes: false },
+    { scenario: '已重新打开画布', completes: false },
+  ])('新项目串行生图在$scenario 后核对下一张提交资格', async ({ scenario, completes }) => {
+    const context: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'runtime',
+      projectId: 'p', projectEpoch: 1, canvasId: 'p', episodeId: null, canvasEpoch: 1, canvasRevision: 0 };
+    mocks.store.projectExecutionContext = context;
+    const input: BaseNodeData = { type: 'ai-image', label: '连续图片', prompt: '山谷', provider: 'general', model: 'general/image', batchCount: 2 };
+    mocks.store.nodes = [{ id: 'video', data: input }];
+    mocks.prepareBatch.mockImplementationOnce(() => {
+      mocks.store.nodes.push({ id: 'copy', data: { ...input, batchCount: 1, status: 'loading' } });
+      return { nodeIds: ['video', 'copy'] };
+    });
+    mocks.imageBatch.mockImplementation(async ({ nodeId }: { nodeId: string }) => {
+      const operationId = `op-${nodeId}`;
+      const revision = mocks.store.getCurrentRevision() + (scenario === '额外的画布编辑' ? 2 : 1);
+      mocks.store.getCurrentRevision.mockReturnValue(revision);
+      mocks.store.projectExecutionContext = { ...context, canvasRevision: revision,
+        runtimeEpoch: scenario === '已重新打开画布' ? 'reopened' : context.runtimeEpoch };
+      mocks.store.nodes = mocks.store.nodes.map((node) => node.id !== nodeId ? node : {
+        ...node, data: { ...node.data, status: 'success', artifactId: `native-media-${scenario === '其他任务的产物' ? 'other' : operationId}` },
+      });
+      throw Object.assign(new Error('已交付'), { name: 'NativeMediaTaskDelivered', nativeOperationId: operationId });
+    });
+    expect((await run()).success).toBe(completes);
+    expect(mocks.imageBatch.mock.calls.map(([options]) => options.nodeId)).toEqual(completes ? ['video', 'copy'] : ['video']);
+  });
+
   it('submits K fixed-output jobs sequentially and creates 4K output slots without changing the parent revision', async () => {
     const input: BaseNodeData = { ...data(), type: 'ai-image', model: 'general/mj', batchCount: 2 };
     mocks.store.nodes = [{ id: 'video', data: input }];
@@ -412,6 +599,30 @@ describe('节点视频生成的宿主任务租约', () => {
     expect(mocks.store.commitToHistory).toHaveBeenCalledOnce();
     expect(mocks.applyBatch.mock.calls.every(([options]) => options.commitHistory === false && options.batch.expectedOutputCount === 4)).toBe(true);
     expect(mocks.store.getCurrentRevision()).toBe(0);
+  });
+
+  it('原生顺序组图以已交付的实际数量显示完成提示', async () => {
+    const capabilities = await import('../../src/services/ai/mediaModelCapabilities');
+    const capability = vi.spyOn(capabilities, 'resolveImageParameterCapability').mockReturnValue({
+      modelId: 'series-auto', resolutionStyle: 'K', resolutions: ['2K'], ratios: ['1:1'], supportsBatch: false,
+      outputCountRange: { min: 2, max: 10 },
+    });
+    try {
+      mocks.store.projectExecutionContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'runtime',
+        projectId: 'p', projectEpoch: 1, canvasId: 'p', episodeId: null, canvasEpoch: 1, canvasRevision: 0 };
+      const input: BaseNodeData = { ...data(), type: 'ai-image', model: 'general/series-auto', batchCount: 2 };
+      mocks.store.nodes = [{ id: 'video', data: input }];
+      mocks.imageOutputs.mockReturnValue(10);
+      mocks.prepareBatch.mockImplementationOnce(() => {
+        mocks.store.nodes.push({ id: 'copy', data: { ...input, batchCount: 1 } });
+        return { nodeIds: ['video', 'copy'], batchGroupId: 'batch' };
+      });
+      for (const imageOutputCount of [3, 5]) mocks.imageBatch.mockRejectedValueOnce(
+        Object.assign(new Error('fixture delivered'), { name: 'NativeMediaTaskDelivered', imageOutputCount }));
+      expect(await run(undefined, input)).toEqual({ success: true });
+      expect(mocks.imageBatch.mock.calls.map(([options]) => options.nodeId)).toEqual(['video', 'copy']);
+      expect(mocks.store.showToast).toHaveBeenCalledWith('批量生成完成：2 次作业，共 8 张候选');
+    } finally { capability.mockRestore(); }
   });
 
   it('默认 PNG 不回写生成输入，连续两张图片沿用同一租约且历史保存有效格式', async () => {
@@ -617,6 +828,21 @@ describe('ComfyUI 图片与音频交付边界', () => {
     expect(mocks.store.updateNodeData).not.toHaveBeenCalled();
     expect(mocks.completeComfy).not.toHaveBeenCalled();
     expect(mocks.pauseComfy).toHaveBeenCalledWith('media', 'original', expect.any(Function), expect.objectContaining({ message: '音频已生成，但保存失败；请继续保存原结果' }));
+  });
+
+  it.each([
+    new DOMException('音频提供方取消', 'AbortError'),
+    new Error('请求已取消'),
+    new Error('任务已被取消'),
+  ])('音频弹窗沿用取消分类，%s 不写失败历史', async (reason) => {
+    setup('ai-audio');
+    mocks.audio.mockRejectedValueOnce(reason);
+
+    await expect(executeGeneration('media')).resolves.toEqual(cancelled);
+
+    expect(mocks.audio).toHaveBeenCalledOnce();
+    expect(mocks.persistAudio).not.toHaveBeenCalled();
+    expectNoCommit();
   });
 
   it.each(['ai-image', 'ai-audio'] as const)('%s 把原保存异常交给恢复层，不确认任务或重新生成', async (kind) => {

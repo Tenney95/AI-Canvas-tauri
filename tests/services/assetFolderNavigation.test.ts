@@ -7,13 +7,15 @@ const mocks = vi.hoisted(() => ({
   directories: new Map<string, Array<{ name: string; isDirectory: boolean; isFile: boolean; isSymlink?: boolean }>>(),
   readDir: vi.fn(),
   stat: vi.fn(),
+  remove: vi.fn(),
   tauri: true,
   exists: vi.fn(), mkdir: vi.fn(),
   open: vi.fn(), readFile: vi.fn(), writeFile: vi.fn(), uniquePath: vi.fn(),
   copyStream: vi.fn(),
+  pendingTargets: vi.fn<() => Promise<ReadonlySet<string>>>(),
 }));
 vi.mock('@tauri-apps/plugin-fs', () => ({
-  readDir: mocks.readDir, stat: mocks.stat, exists: mocks.exists,
+  readDir: mocks.readDir, stat: mocks.stat, remove: mocks.remove, exists: mocks.exists,
   writeFile: mocks.writeFile, readFile: mocks.readFile, mkdir: mocks.mkdir,
 }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: mocks.open }));
@@ -24,7 +26,7 @@ vi.mock('../../src/services/fs/core', async (importOriginal) => ({
   joinPath: (...parts: string[]) => parts.join('/'),
   getBaseDir: async () => '/global',
   getConvertFileSrc: async () => (path: string) => `asset://${path}`,
-  resolveUniqueDestPath: mocks.uniquePath, listDirectoryFiles: vi.fn(),
+  resolveUniqueDestPath: mocks.uniquePath,
   getFileCategory: () => 'image', CATEGORY_EXTENSIONS: { image: ['.png'] },
 }));
 vi.mock('../../src/services/fs/assetIndex', async (importOriginal) => ({
@@ -40,11 +42,13 @@ vi.mock('../../src/services/fs/trash', () => ({ moveToTrash: vi.fn() }));
 vi.mock('../../src/services/indexedDb/mediaRelocations', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/services/indexedDb/mediaRelocations')>(),
   retiredMediaPaths: async () => new Set<string>(),
+  pendingAssetMoveTargets: mocks.pendingTargets,
 }));
 
 import { listExternalFolderContents, listExternalFolderFiles, selectAssetFolderFiles, listGlobalFolderContents, createAssetSubfolder, resolveAssetFolderDirectory, addAssetFilesToGlobal, saveToPermanent, saveAssetToPermanent, walkDirectoryFiles } from '../../src/services/fs/assetLibrary';
 import type { AssetFileEntry } from '../../src/services/fs/core';
 import { isNativeMediaPendingFile } from '../../src/utils/nativeMediaPendingFile';
+import { NATIVE_PROJECT_BINDING_FILE } from '../../src/utils/nativeProjectBindingFile';
 
 function directory(path: string, names: string[]) {
   mocks.directories.set(path, names.map((name) => ({
@@ -53,7 +57,9 @@ function directory(path: string, names: string[]) {
 }
 beforeEach(() => {
   mocks.tauri = true;
-  mocks.exists.mockReset().mockResolvedValue(true);
+  mocks.remove.mockClear();
+  mocks.exists.mockReset().mockImplementation(async (path: string) => !path.endsWith(`/${NATIVE_PROJECT_BINDING_FILE}`)
+    || !!mocks.directories.get(path.slice(0, path.lastIndexOf('/')))?.some((entry) => entry.name === NATIVE_PROJECT_BINDING_FILE));
   mocks.mkdir.mockReset().mockResolvedValue(undefined);
   mocks.open.mockReset().mockResolvedValue(['/source/角色.png']);
   mocks.readFile.mockReset().mockResolvedValue(new Uint8Array([1, 2, 3]));
@@ -61,6 +67,8 @@ beforeEach(() => {
   mocks.copyStream.mockReset().mockImplementation(async (_source: string, destination: string) => ({ path: destination, totalBytes: 3 }));
   mocks.uniquePath.mockReset().mockImplementation(async (directory: string, name: string) => `${directory}/${name}`);
   mocks.directories.clear();
+  mocks.pendingTargets.mockReset().mockResolvedValue(new Set());
+  mocks.stat.mockClear();
   mocks.readDir.mockImplementation(async (path: string) => {
     const entries = mocks.directories.get(path);
     if (!entries) throw new Error('Unavailable directory');
@@ -74,6 +82,37 @@ beforeEach(() => {
 });
 
 describe('global asset folder browsing', () => {
+  it.each(['global', 'folder'] as const)('读取目录期间出现的移动副本不分配身份或发布卡片（%s）', async (source) => {
+    const root = source === 'global' ? '/global/file' : '/library';
+    const target = `${root}/moving.png`, shown = `${root}/other.png`;
+    directory(root, ['moving.png', 'other.png']);
+    mocks.readDir.mockImplementationOnce(async (path: string) => {
+      mocks.pendingTargets.mockResolvedValue(new Set([target]));
+      return mocks.directories.get(path);
+    });
+    const streamed: AssetFileEntry[] = [];
+    const options = { onFiles: (files: AssetFileEntry[]) => { streamed.push(...files); } };
+    const result = source === 'global' ? await listGlobalFolderContents(options) : await listExternalFolderContents([root], options);
+    expect(result.files.map((file) => file.path)).toEqual([shown]);
+    expect(streamed.map((file) => file.path)).toEqual([shown]);
+    expect(result.folders[0].fileCount).toBe(1);
+    expect(mocks.stat).not.toHaveBeenCalledWith(target);
+    mocks.pendingTargets.mockResolvedValue(new Set());
+    expect((await walkDirectoryFiles(root, { source })).map((file) => file.path)).toEqual([target, shown]);
+  });
+  it('注册项目上级或子目录时跳过整个项目子树，其他外部素材正常展示', async () => {
+    directory('/global', ['hero.png', '作品/']);
+    directory('/global/作品', [NATIVE_PROJECT_BINDING_FILE, '专用图.png', '分组/']);
+    directory('/global/作品/分组', ['分组图.png']);
+    const result = await listExternalFolderContents(['/global', '/global/作品/分组']);
+    expect(result.files.map((file) => file.path)).toEqual(['/global/hero.png']);
+    expect(result.folders.map((folder) => folder.relativePath)).toEqual(['']);
+    expect(mocks.stat).not.toHaveBeenCalledWith(`/global/作品/${NATIVE_PROJECT_BINDING_FILE}`);
+    expect(mocks.readDir).not.toHaveBeenCalledWith('/global/作品/分组');
+    expect(selectAssetFolderFiles([{ name: NATIVE_PROJECT_BINDING_FILE, path: `/global/作品/${NATIVE_PROJECT_BINDING_FILE}`,
+      size: 1, category: 'text' }], { kind: 'all' })).toEqual([]);
+  });
+
   it('只识别原生媒体的完整暂存命名，保留普通 pending、点文件和最终素材', () => {
     const hash = 'a'.repeat(64);
     for (const extension of ['', ...['png', 'jpg', 'webp', 'gif', 'mp4', 'webm', 'mov', 'mp3', 'wav', 'ogg', 'opus', 'aac', 'flac', 'pcm', 'json'].map((value) => `.${value}`)]) {
@@ -101,6 +140,7 @@ describe('global asset folder browsing', () => {
     expect(batches).toEqual(files);
     for (const name of pending) expect(mocks.stat).not.toHaveBeenCalledWith(`/scan/${name}`);
     expect(mocks.directories.get('/scan')).toHaveLength(pending.length + visible.length);
+    expect(mocks.remove).not.toHaveBeenCalled();
   });
 
   it('全局、外部和聚合目录选择同时过滤旧内存列表中的原生暂存项', () => {
@@ -138,6 +178,8 @@ describe('global asset folder browsing', () => {
     { selection: { kind: 'folder' as const, rootPath: '/global/file', relativePath: '人设' }, roots: [], destination: '/global/file/人设/角色.png' },
     { selection: { kind: 'folder' as const, rootPath: '/library', relativePath: '人物' }, roots: ['/library'], destination: '/library/人物/角色.png' },
   ])('adds picked files to the selected directory: $destination', async ({ selection, roots, destination }) => {
+    directory('/global/file', ['人设/']);
+    directory('/global/file/人设', []);
     await expect(addAssetFilesToGlobal(selection, roots)).resolves.toBe(1);
     expect(mocks.copyStream).toHaveBeenCalledExactlyOnceWith('/source/角色.png', destination);
     expect(mocks.readFile).not.toHaveBeenCalled();
@@ -178,13 +220,25 @@ describe('global asset folder browsing', () => {
     expect(mocks.writeFile).not.toHaveBeenCalled();
   });
 
-  it('decodes a virtual asset across multiple base64 chunks without changing its bytes', async () => {
+  it.each(['virtual://image', 'node://project/node'])('decodes %s across multiple base64 chunks without changing its bytes', async (path) => {
     const assetUrl = `data:image/png;base64,${'AAAA'.repeat(100_000)}`;
-    await expect(saveAssetToPermanent({ path: 'virtual://image', name: '角色.png', assetUrl } as AssetFileEntry))
+    await expect(saveAssetToPermanent({ path, name: '角色.png', assetUrl } as AssetFileEntry))
       .resolves.toBe('/global/file/角色.png');
-    expect(mocks.writeFile).toHaveBeenCalledExactlyOnceWith('/global/file/角色.png', new Uint8Array(300_000));
+    expect(mocks.writeFile).toHaveBeenCalledExactlyOnceWith('/global/file/角色.png', new Uint8Array(300_000), { createNew: true });
     expect(mocks.copyStream).not.toHaveBeenCalled();
     expect(mocks.readFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps same-name embedded images distinct by project and node until they have a disk path', async () => {
+    const { extractFilesFromNodeData } = await vi.importActual<typeof import('../../src/services/fileService')>('../../src/services/fileService');
+    const image = { fileName: '角色.png', imageUrl: 'data:image/png;base64,AQID' };
+    const owner = { projectId: 'project-a', nodeId: 'image-a' };
+    const first = extractFilesFromNodeData(image, owner);
+    const second = extractFilesFromNodeData(image, { ...owner, nodeId: 'image-b' });
+    const otherProject = extractFilesFromNodeData(image, { ...owner, projectId: 'project-b' });
+    expect(new Set([first?.path, second?.path, otherProject?.path]).size).toBe(3);
+    expect(extractFilesFromNodeData({ imageUrl: image.imageUrl }, owner)?.name).toBe('file.png');
+    expect(extractFilesFromNodeData({ ...image, filePath: '/project/角色.png' }, owner)?.path).toBe('/project/角色.png');
   });
 
   it('does not fall back to the import root for removed or invalid target folders', async () => {
@@ -213,14 +267,13 @@ describe('global asset folder browsing', () => {
   });
 
   it('creates a real child only under a registered directory and refuses names and collisions', async () => {
-    mocks.exists.mockResolvedValue(false);
+    mocks.exists.mockImplementation(async (path: string) => path === '/library/人物/existing');
     const selection = { kind: 'folder' as const, rootPath: '/library', relativePath: '人物' };
     await expect(createAssetSubfolder(selection, ['/library'], ' 表情 ')).resolves.toBe('/library/人物/表情');
     expect(mocks.mkdir).toHaveBeenCalledExactlyOnceWith('/library/人物/表情');
     for (const name of ['../escape', 'a/b', 'a\\b', '..', 'CON', 'NUL.txt', 'folder.', '']) {
       await expect(createAssetSubfolder(selection, ['/library'], name)).rejects.toThrow('名称无效');
     }
-    mocks.exists.mockResolvedValue(true);
     await expect(createAssetSubfolder(selection, ['/library'], 'existing')).rejects.toThrow('已存在');
     expect(mocks.mkdir).toHaveBeenCalledTimes(1);
     await expect(resolveAssetFolderDirectory(selection, [])).rejects.toThrow('已移除');

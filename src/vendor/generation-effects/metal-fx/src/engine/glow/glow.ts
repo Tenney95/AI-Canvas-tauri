@@ -590,11 +590,3 @@ export function carryGlowState(prev: GlowHandles, next: GlowHandles): void {
   next.dEnv = prev.relocMul;
   next.env.style.opacity = prev.relocMul.toFixed(3);
 }
-
-export function resizeGlow(handles: GlowHandles, container: HTMLElement, opts: GlowOptions): GlowHandles {
-  for (const el of Array.from(container.querySelectorAll('.metal-fx-glow-svg'))) {
-    if (el.parentNode === container) container.removeChild(el);
-  }
-  void handles;
-  return injectGlow(container, opts);
-}

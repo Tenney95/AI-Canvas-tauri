@@ -27,7 +27,34 @@ interface TimelineRow extends HistoryOperationLabel {
   index: number;
 }
 
-export default function HistoryTimelinePanel() {
+interface CommittedTimeline {
+  history: readonly HistorySnapshotLike[] | null;
+  translate: ReturnType<typeof useT>;
+  labels: WeakMap<HistorySnapshotLike, { next: HistorySnapshotLike; label: HistoryOperationLabel }>;
+  rows: TimelineRow[];
+}
+
+function buildCommittedTimeline(
+  history: CommittedTimeline['history'],
+  translate: CommittedTimeline['translate'],
+  previous?: CommittedTimeline,
+): CommittedTimeline {
+  const previousLabels = previous?.translate === translate ? previous.labels : undefined;
+  if (!history) return { history, translate, labels: previousLabels ?? new WeakMap(), rows: [] };
+  const labels: CommittedTimeline['labels'] = new WeakMap();
+  const rows: TimelineRow[] = [];
+  for (let index = 1; index < history.length; index += 1) {
+    const before = history[index - 1];
+    const next = history[index];
+    const cached = previousLabels?.get(before);
+    const entry = cached?.next === next ? cached : { next, label: describeCanvasChange(before, next, translate) };
+    labels.set(before, entry);
+    rows.push({ ...entry.label, index: index - 1 });
+  }
+  return { history, translate, labels, rows };
+}
+
+export default function HistoryTimelinePanel({ nodesDragging }: { nodesDragging: boolean }) {
   const t = useT();
   const [expanded, setExpanded] = useState(true);
   const [hoverOpen, setHoverOpen] = useState(false);
@@ -55,8 +82,8 @@ export default function HistoryTimelinePanel() {
     void saveConfig({ silent: true });
   };
   // 最新一条操作的效果只存在于实时状态里（commitToHistory 记录的是改动前快照），
-  // 只在列表可见且停在最新历史时订阅实时图，收起后不再逐帧扫描全部节点。
-  const trackLive = showRows && history.length > 0 && historyIndex === history.length - 1;
+  // 拖动期间只显示已完成的记录，松手后再用最终位置计算最新一行。
+  const trackLive = showRows && !nodesDragging && history.length > 0 && historyIndex === history.length - 1;
   const live = useAppStore(useShallow((state) => trackLive ? {
     nodes: state.nodes, edges: state.edges, groups: state.groups,
   } : null));
@@ -64,21 +91,15 @@ export default function HistoryTimelinePanel() {
   const canUndo = historyIndex >= 0 && history.length > 0;
   const canRedo = historyIndex < history.length - 1;
 
-  const committedRows = useMemo<TimelineRow[]>(() => {
-    if (!showRows) return [];
-    const rows: TimelineRow[] = [];
-    for (let index = 1; index < history.length; index += 1) {
-      rows.push({
-        ...describeCanvasChange(
-          history[index - 1] as HistorySnapshotLike,
-          history[index] as HistorySnapshotLike,
-          t,
-        ),
-        index: index - 1,
-      });
-    }
-    return rows;
-  }, [showRows, history, t]);
+  // 只在可见历史或语言变化时更新标题。收起时只留下弱引用缓存。
+  const visibleHistory = showRows ? history : null;
+  const [committed, setCommitted] = useState(() => buildCommittedTimeline(null, t));
+  let committedRows = committed.rows;
+  if (visibleHistory !== committed.history || t !== committed.translate) {
+    const updated = buildCommittedTimeline(visibleHistory, t, committed);
+    committedRows = updated.rows;
+    setCommitted(updated);
+  }
 
   const latestRow = useMemo<TimelineRow | null>(() => {
     if (!trackLive || !live) return null;

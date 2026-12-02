@@ -2,7 +2,7 @@
  * 角色声音片段的浏览器侧读取工具：本地音频转 data URL、读取时长。
  * 落盘与全局资产归档在 services/characterLibraryService.ts。
  */
-import { acquireComfyMediaSource } from '../../services/comfyMediaSource';
+import { acquireComfyMediaSource } from '../../services/comfyWorkflow/comfyMediaSource';
 
 export function readAudioFile(file: File): Promise<string> {
   return new Promise((resolve, reject) => {

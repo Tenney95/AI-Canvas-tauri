@@ -1,7 +1,7 @@
 import type { VideoEditorProjectRecord } from '../types/videoEditor';
 import { VIDEO_EDITOR_SCHEMA_VERSION } from '../types/videoEditor';
 import { isTauriAssetUrl } from '../utils/mediaUrl';
-import { safeExchangePath } from './projectExchangeDomain';
+import { safeExchangePath } from './projectTransfer/projectExchangeDomain';
 import { hasControlCharacters } from '../utils/controlCharacters';
 
 export function validateNativeVideoEditorRecord(record: VideoEditorProjectRecord, canvasId: string): void {

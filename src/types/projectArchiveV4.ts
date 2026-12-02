@@ -2,7 +2,7 @@
  * Project/Episode/Canvas 的归档合同。P0 只冻结结构，现有 v1/v2/v3 解析器和导出版本不因此升版。
  * 本机迁移备份另用 project-model-backup-v1，不得调用项目包脱敏器替代完整备份。
  */
-import type { ProjectArchiveChatPayload } from '../services/projectTransferService';
+import type { ProjectArchiveChatPayload } from '../services/projectTransfer/projectTransferService';
 import type { VideoEditorProjectRecord } from './videoEditor';
 import type {
   ProjectExchangeEntityKind,
@@ -85,6 +85,8 @@ export interface ProjectExchangeBundleV2 {
   head: ProjectExchangeRevisionReference & { canonicalVersion: 2 };
   revisions: Array<ProjectExchangeRevision | ProjectExchangeRevisionV2>;
   ancestors: Array<ProjectExchangeRevisionHeader | ProjectExchangeRevisionHeaderV2>;
+  /** 被有界历史裁剪的父版本身份。只标明证明到此结束，不能替代父版本正文或摘要验证。 */
+  historyBoundary?: ProjectExchangeRevisionReference[];
   files: Array<{
     mediaId: string;
     /** 安全 assets/ 相对路径，不能传给本机文件接口当绝对路径。 */
@@ -173,6 +175,14 @@ export interface ProjectArchiveOutputHistoryV4 {
   params?: Record<string, string | number | boolean>;
 }
 
+/** 助手媒体卡片仅关联归档内的素材，不能恢复任务身份。 */
+export interface ProjectArchiveChatMediaV4 {
+  messageId: string;
+  fileId: string;
+  kind: import('./media').MediaKind;
+  audioPurpose?: 'speech' | 'music';
+}
+
 /** 只携带可阅读白名单内容，不携带任务/回执或租约。 */
 export interface ProjectArchiveHistoryV4 {
   /** 旧 workbenchTarget 不再与新绑定并存，避免 active/retired 双权威。 */
@@ -181,6 +191,7 @@ export interface ProjectArchiveHistoryV4 {
     outputs?: ProjectArchiveOutputHistoryV4[];
   };
   workbenchTargets: Array<{ conversationId: string; target: ProjectArchiveWorkbenchTargetV4 }>;
+  mediaCards?: ProjectArchiveChatMediaV4[];
   /** 会话、记忆与输出原本所属画布；输出必须声明，消息沿用所属会话。 */
   scopes?: Array<{ kind: 'conversation' | 'memory' | 'output'; id: string; canvasId: string; retired?: true }>;
 }

@@ -177,42 +177,55 @@ export function removeClips(
   return relayoutSequential(kept);
 }
 
-/**
- * 跨轨删除选中片段。工程必须至少保留一个视频/图片片段；
- * 主轨删除后压实，叠加轨和音频轨保持剩余片段的时间位置。
- */
+/** 选区可跨轨，锁定的片段要留下，工程还得有一个视频或图片。 */
+export function getClipDeletion(
+  tracks: VideoEditorTrack[],
+  clipIds: Set<string> | string[],
+): Set<string> | 'locked' | 'lastMedia' {
+  const selected = clipIds instanceof Set ? clipIds : new Set(clipIds);
+  if (!selected.size) return 'locked';
+  const deletable = new Set<string>();
+  let hasRemainingMedia = false;
+  for (const track of tracks) {
+    for (const clip of track.clips) {
+      if (!track.locked && selected.has(clip.id)) deletable.add(clip.id);
+      else if (track.kind === 'video' && clip.kind !== 'text') hasRemainingMedia = true;
+    }
+  }
+  if (!deletable.size) return 'locked';
+  return hasRemainingMedia ? deletable : 'lastMedia';
+}
+
+/** 主轨删除后压实，叠加轨和音频轨保持剩余片段的时间位置。 */
 export function removeClipsFromTracks(
   tracks: VideoEditorTrack[],
   clipIds: Set<string> | string[],
 ): VideoEditorTrack[] {
-  const ids = clipIds instanceof Set ? clipIds : new Set(clipIds);
-  const remainingVideoClips = tracks
-    .filter((track) => track.kind === 'video')
-    .flatMap((track) => track.clips)
-    .filter((clip) => !ids.has(clip.id));
-  if (remainingVideoClips.length === 0) return tracks;
-
-  let changed = false;
-  const next = tracks.map((track) => {
+  const ids = getClipDeletion(tracks, clipIds);
+  if (!(ids instanceof Set)) return tracks;
+  return tracks.map((track) => {
+    if (track.locked) return track;
     const kept = track.clips.filter((clip) => !ids.has(clip.id));
     if (kept.length === track.clips.length) return track;
-    changed = true;
     return {
       ...track,
       clips: track.kind === 'video' && !track.overlay ? relayoutSequential(kept) : kept,
     };
   });
-  return changed ? next : tracks;
 }
 
-/** 片段的所有边界时刻，用作吸附候选 */
-export function clipEdges(clips: VideoEditorClip[]): number[] {
-  const edges = [0];
-  for (const clip of clips) {
-    edges.push(clip.timelineStart);
-    edges.push(clip.timelineStart + getClipDuration(clip));
+/** 拖动中的片段跳过自身边沿，零点和播放头仍可吸附。 */
+export function* timelineSnapPoints(tracks: VideoEditorTrack[], playhead: number, exceptClipId?: string) {
+  yield 0;
+  yield playhead;
+  for (const track of tracks) {
+    if (track.kind !== 'video') continue;
+    for (const clip of track.clips) {
+      if (clip.id === exceptClipId) continue;
+      yield clip.timelineStart;
+      yield getClipEnd(clip);
+    }
   }
-  return [...new Set(edges)].sort((a, b) => a - b);
 }
 
 /**
@@ -221,7 +234,7 @@ export function clipEdges(clips: VideoEditorClip[]): number[] {
  */
 export function snapTime(
   time: number,
-  candidates: number[],
+  candidates: Iterable<number>,
   pixelsPerSecond: number,
   tolerancePx = SNAP_TOLERANCE_PX,
 ): number {
@@ -229,10 +242,10 @@ export function snapTime(
   const tolerance = tolerancePx / pixelsPerSecond;
 
   let best = time;
-  let bestDistance = tolerance;
+  let bestDistance = Infinity;
   for (const candidate of candidates) {
     const distance = Math.abs(candidate - time);
-    if (distance <= bestDistance) {
+    if (distance <= tolerance && (distance < bestDistance || (distance === bestDistance && candidate > best))) {
       best = candidate;
       bestDistance = distance;
     }

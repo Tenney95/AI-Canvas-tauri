@@ -14,7 +14,14 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('react', async (original) => ({
   ...await original<typeof import('react')>(),
-  useMemo: <T,>(factory: () => T) => factory(),
+  useMemo: <T,>(factory: () => T, deps: readonly unknown[]) => {
+    const index = hooks.index++;
+    const previous = hooks.values[index] as { value: T; deps: readonly unknown[] } | undefined;
+    if (previous && previous.deps.length === deps.length && deps.every((dep, i) => Object.is(dep, previous.deps[i]))) return previous.value;
+    const value = factory();
+    hooks.values[index] = { value, deps };
+    return value;
+  },
   useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
   useCallback: <T,>(callback: T) => callback,
   useEffect: (effect: () => void | (() => void)) => { hooks.effects.push(effect); },
@@ -40,7 +47,9 @@ vi.mock('../../src/services/plugins/pluginUiWindowService', () => ({
 }));
 vi.mock('../../src/services/plugins/pluginUiSessionService', () => ({ createPluginUiFrameSession: mocks.frame }));
 vi.mock('../../src/services/plugins/pluginModelCatalog', () => ({
-  buildPluginModelCatalog: () => [], collectDeclaredModelCategories: () => [],
+  buildPluginModelCatalog: (_config: unknown, _categories: unknown, workflows: Array<{ id: string; name: string }> = []) =>
+    workflows.map(({ id, name }) => ({ id: `comfyui/${id}`, name, category: 'video' })),
+  collectDeclaredModelCategories: () => ['video'],
 }));
 
 import NodePluginToolDialog from '../../src/components/nodes/shared/toolbar/NodePluginToolDialog';
@@ -100,6 +109,18 @@ afterEach(() => {
 });
 
 describe('plugin dialog window button', () => {
+  it('refreshes workflow model options while the form stays open', () => {
+    pluginTool.permissions = ['models.read'];
+    pluginTool.tool.dialog = { fields: [{ id: 'video', label: '视频', type: 'model', modelCategories: ['video'] }] };
+    const state = mocks.getState();
+    const options = () => elements(render()).filter((item) => item.type === 'option' && item.props.value)
+      .map((item) => item.props.value);
+    mocks.getState.mockReturnValue({ ...state, workflows: [{ id: 'first', name: '工作流 1' }] });
+    expect(options()).toEqual(['comfyui/first']);
+    mocks.getState.mockReturnValue({ ...state, workflows: [{ id: 'second', name: '工作流 2' }] });
+    expect(options()).toEqual(['comfyui/second']);
+  });
+
   it('opens a modal and sandboxed frame by default, with the window button beside close', async () => {
     expect(render()?.type).toBe(ModalOverlay);
     await mount();

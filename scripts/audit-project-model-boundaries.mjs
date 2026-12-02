@@ -10,7 +10,7 @@ const stores = new Set(['projects', 'projectSummaries']);
 const storeSymbols = new Set(['STORE_PROJECTS', 'STORE_PROJECT_SUMMARIES']);
 const legacyApis = new Set(['getProjectById', 'getAllProjects', 'saveProjectToDb', 'saveProject', 'loadProjectData', 'loadProjectsList',
   'deleteProjectFromDb', 'deleteProjectData', 'updateProjectSnapshot', 'updateProjectStoryGraphCAS', 'getLastActiveProjectId',
-  'setLastActiveProjectId', 'createLegacyProjectRepository', 'readProjectImportScope']);
+  'setLastActiveProjectId', 'readProjectImportScope']);
 const facadeModule = /(?:fileService|storageService|indexedDbService|projectRepository|projectImportRepository)$/;
 const materialSymbols = new Set(['isProjectModelFixtureBackupStore']);
 const parse = (file, source) => ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
