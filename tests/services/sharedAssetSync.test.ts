@@ -3,7 +3,7 @@
  */
 import { webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AssetIndexRecord } from '../../src/services/indexedDbService';
+import type { AssetIndexRecord, AssetMetaRecord } from '../../src/services/indexedDbService';
 import type { DramaAssetLibrary, DramaCharacter } from '../../src/types/dramaAssets';
 import type { SharedAssetSyncLocalState, SharedSyncDownloadInput, SharedSyncPrepareInput, SharedSyncRemoteAsset,
   SharedSyncHead, SharedSyncAssetDeletePreviewInput, SharedSyncAssetDeleteApplyInput } from '../../src/types/assetSync';
@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   roots: new Map<string, string>(),
   deleted: [] as SharedSyncHead[],
   imageRecords: [] as AssetImageRecord[],
+  tags: new Map<string, AssetMetaRecord>(),
   changedPaths: new Set<string>(),
   prepare: vi.fn(), publish: vi.fn(), recover: vi.fn(), download: vi.fn(), acknowledge: vi.fn(),
   previewDelete: vi.fn(), applyDelete: vi.fn(),
@@ -44,7 +45,11 @@ vi.mock('../../src/services/fs/assetImageMetadata', () => ({ readSharedAssetImag
 vi.mock('../../src/services/indexedDbService', () => ({
   getAllProjects: vi.fn(async () => [{ id: 'owner' }, { id: 'episode', parentId: 'owner' }]),
   getAssetIndexById: vi.fn(async (id: string) => mocks.indexes.get(id)),
-  getAllAssetMeta: vi.fn(async () => []), getAssetMetaById: vi.fn(async () => undefined),
+  getAssetMetaById: vi.fn(async (id: string) => structuredClone(mocks.tags.get(id))),
+  getAssetMetadataForAssets: vi.fn(async (ids: ReadonlySet<string>) => ({
+    tags: structuredClone(new Map([...mocks.tags].filter(([id]) => ids.has(id)))),
+    images: structuredClone(mocks.imageRecords.filter((record) => ids.has(record.assetId))),
+  })),
   getAssetImageRecordsForAssets: vi.fn(async (ids: ReadonlySet<string>) => structuredClone(mocks.imageRecords.filter((record) => ids.has(record.assetId)))),
 }));
 vi.mock('../../src/services/indexedDb/sharedAssetSyncRepository', () => ({
@@ -102,6 +107,7 @@ beforeEach(() => {
   vi.clearAllMocks(); prepared.clear(); mocks.repo = { mappings: [], outbox: [], conflicts: [] }; mocks.indexes.clear(); mocks.cloud = []; mocks.deleted = [];
   mocks.roots = new Map([['owner', '/project/owner'], ['episode', '/project/episode']]);
   mocks.imageRecords = [];
+  mocks.tags.clear();
   mocks.changedPaths.clear();
   mocks.list.mockResolvedValue([]);
   mocks.listHeads.mockImplementation(async () => ({ assets: structuredClone(mocks.cloud), deletedAssets: structuredClone(mocks.deleted), complete: true }));
@@ -603,6 +609,18 @@ describe('手动项目资产同步协调', () => {
     expect(mocks.prepare).not.toHaveBeenCalled(); expect(mocks.publish).not.toHaveBeenCalled();
   });
 
+  it('成批核对旧映射，逐项带上该批原有基线', async () => {
+    const value = context({ version: 2, characters: [], scenes: [], props: [] });
+    const mappings = Array.from({ length: 129 }, (_, i) => ({
+      ownerId: 'owner', connectionId: 'connection', connectionRevision: '1', libraryId: 'library', sharedProjectId: 'shared-project',
+      id: `mapping-${i}`, kind: 'file' as const, localEntityId: `local-${i}`, sharedAssetId: `shared-${i}`, members: [], media: [], updatedAt: 1,
+    }));
+    mocks.repo.mappings = mappings;
+    await buildSharedAssetSyncPreview(value);
+    expect(mocks.putPlan.mock.calls.map(([input]) => input.mappings.length)).toEqual([128, 1]);
+    expect(mocks.putPlan.mock.calls.map(([input]) => input.expectedMappings)).toEqual([mappings.slice(0, 128), mappings.slice(128)]);
+  });
+
   it('Windows 接收端可应用人物本地素材地址，完成后不重复下载或上传', async () => {
     const asset = remoteFile();
     asset.head.kind = 'character';
@@ -653,9 +671,11 @@ describe('手动项目资产同步协调', () => {
     const record: AssetImageRecord = { id: 'asset-image:project-image:digest', assetId: index.assetId, contentDigest: 'a'.repeat(64),
       fileName: 'image.png', prompt: '以 @{project-node:项目图片} 为参考', references: [], revision: 1, updatedAt: 1 };
     mocks.imageRecords = [record, { ...record, assetId: 'other-project' }]; mocks.image.mockResolvedValue({ record, references: [] });
+    mocks.tags.set(index.assetId, { assetId: index.assetId, tags: ['当前项目'], updatedAt: 1 });
+    mocks.tags.set('other-project', { assetId: 'other-project', tags: ['其他项目'], updatedAt: 1 });
     const session = await projectAssetSyncService.preview(value);
-    const { getAssetImageRecordsForAssets } = await import('../../src/services/indexedDbService');
-    expect(getAssetImageRecordsForAssets).toHaveBeenCalledExactlyOnceWith(new Set([index.assetId]), value.signal);
+    const { getAssetMetadataForAssets } = await import('../../src/services/indexedDbService');
+    expect(getAssetMetadataForAssets).toHaveBeenCalledExactlyOnceWith(new Set([index.assetId]), { signal: value.signal });
     expect(mocks.image).toHaveBeenCalledWith(expect.objectContaining({ assetId: index.assetId }), 'owner', value.signal, [record]);
     expect(session.items.some((item) => item.direction === 'blocked')).toBe(false);
     const mapping = session.mappings.find((entry) => entry.kind === 'character')!;
@@ -668,6 +688,7 @@ describe('手动项目资产同步协调', () => {
     expect(card.data.referenceImages![0].prompt).toBe(`参考 ${wireMention}，保持原造型`);
     expect(card.data.actions![0].prompt).toBe(`让 ${wireMention} 向前走`);
     expect(file.imageMetadata?.prompt).toBe(`以 ${wireMention} 为参考`);
+    expect(file.tags).toEqual(['当前项目']);
     expect(preparedInputs.every((input) => input.sources.length === 1 && input.sources[0].filePath === index.path)).toBe(true);
     expect(source.referenceImages[0].prompt).toBe('参考 @{project-node:项目图片}，保持原造型');
     expect(record.prompt).toBe('以 @{project-node:项目图片} 为参考');
@@ -970,12 +991,14 @@ describe('手动项目资产同步协调', () => {
     expect(mocks.repo.mappings.find((entry) => entry.id === oldMapping.id)).toEqual(oldMapping);
   });
 
-  it('新代人物可引用旧代已下载的本地媒体，但使用新共享身份', async () => {
+  it.each([true, false])('新代人物可引用隐藏媒体并保留其标签基线，存在旧代映射 %s', async (hasOldMapping) => {
     const index = { assetId: 'old-image', path: '/project/owner/.shared-sync/files/old-character/old-revision/image.png',
       relativePath: '.shared-sync/files/old-character/old-revision/image.png', rootPath: '/project/owner', projectId: 'owner',
       source: 'project', fingerprint: '10:10', size: 10, mtimeMs: 10, status: 'online', updatedAt: 1 } satisfies AssetIndexRecord;
     mocks.indexes.set(index.assetId, index);
-    mocks.repo.mappings = [{ ownerId: 'owner', connectionId: 'connection', connectionRevision: '1', libraryId: 'library',
+    const tags = { assetId: index.assetId, tags: ['头像'], updatedAt: 1 };
+    mocks.tags.set(index.assetId, tags);
+    if (hasOldMapping) mocks.repo.mappings = [{ ownerId: 'owner', connectionId: 'connection', connectionRevision: '1', libraryId: 'library',
       sharedProjectId: 'shared-project', generation: 'legacy', id: 'old-mapping', kind: 'character', localEntityId: 'local-character',
       sharedAssetId: 'old-character', members: [], media: [{ sharedMediaId: 'image', localAssetId: index.assetId, projectId: 'owner',
         relativePath: index.relativePath, sha256: 'a'.repeat(64), bytes: 10 }], updatedAt: 1 }];
@@ -988,6 +1011,11 @@ describe('手动项目资产同步协调', () => {
     expect(session.mappings[0].sharedAssetId).not.toBe('old-character');
     expect(mocks.prepare).toHaveBeenCalledWith(expect.objectContaining({ generation: 'new-generation',
       sources: [expect.objectContaining({ filePath: index.path })] }));
+    const execution = commitExecution();
+    await executeSharedAssetSync(session, execution);
+    expect(execution.applyDownload).toHaveBeenCalledWith(expect.objectContaining({ commit: expect.objectContaining({
+      tags: [{ assetId: index.assetId, expected: tags, next: tags }],
+    }) }));
   });
 
   it('新代人物可继续引用旧代声音和动作媒体', async () => {
@@ -1010,8 +1038,8 @@ describe('手动项目资产同步协调', () => {
     expect(session.items).toMatchObject([{ kind: 'character', direction: 'upload' }]);
     const sources = (mocks.prepare.mock.calls[0][0] as SharedSyncPrepareInput).sources;
     expect(sources.map((source) => source.filePath)).toEqual(expect.arrayContaining([audio.path, video.path]));
-    const { getAssetImageRecordsForAssets } = await import('../../src/services/indexedDbService');
-    expect(getAssetImageRecordsForAssets).toHaveBeenCalledExactlyOnceWith(new Set([audio.assetId, video.assetId]), value.signal);
+    const { getAssetMetadataForAssets } = await import('../../src/services/indexedDbService');
+    expect(getAssetMetadataForAssets).toHaveBeenCalledExactlyOnceWith(new Set([audio.assetId, video.assetId]), { signal: value.signal });
   });
 
   it('列表适配保持流式onFiles，并在身份识别前注入同owner范围及历史路径', async () => {
@@ -1035,7 +1063,7 @@ describe('手动项目资产同步协调', () => {
     expect(onFiles).toHaveBeenLastCalledWith([current]);
   });
 
-  it.each([false, true])('上传提交核对原本没有专属信息的图片，预览后新增记录 %s', async (changed) => {
+  it.each(['unchanged', 'image', 'tags'])('上传提交核对预览时没有标签和专属信息的图片，变化类型 %s', async (change) => {
     const index: AssetIndexRecord = { assetId: 'image', path: '/project/owner/image.png', relativePath: 'image.png', rootPath: '/project/owner',
       projectId: 'owner', source: 'project', fingerprint: '10:10', size: 10, mtimeMs: 10, status: 'online', updatedAt: 1 };
     mocks.indexes.set(index.assetId, index);
@@ -1043,16 +1071,23 @@ describe('手动项目资产同步协调', () => {
       category: 'image', source: 'project', size: 10 }], complete: true });
     const session = await buildSharedAssetSyncPreview(context({ version: 2, characters: [], scenes: [], props: [] }));
     const execution = commitExecution();
-    if (changed) {
+    if (change === 'image') {
       mocks.imageRecords.push({ id: 'asset-image:old-key', assetId: index.assetId, contentDigest: 'a'.repeat(64),
         fileName: 'image.png', prompt: '预览后新增', references: [], revision: 1, updatedAt: 1 });
       await expect(executeSharedAssetSync(session, execution)).rejects.toThrow('图片专属信息已变化');
       expect(execution.applyDownload).not.toHaveBeenCalled();
       return;
     }
+    if (change === 'tags') {
+      mocks.tags.set(index.assetId, { assetId: index.assetId, tags: ['新增'], updatedAt: 3 });
+      await expect(executeSharedAssetSync(session, execution)).rejects.toThrow('项目文件或标签已变化');
+      expect(execution.applyDownload).not.toHaveBeenCalled();
+      return;
+    }
     await executeSharedAssetSync(session, execution);
     expect(execution.applyDownload).toHaveBeenCalledWith(expect.objectContaining({ commit: expect.objectContaining({
       expectedImageRecords: [{ assetId: index.assetId, records: [] }], expectedIndexes: [index],
+      tags: [{ assetId: index.assetId, expected: null, next: null }],
     }) }));
   });
 

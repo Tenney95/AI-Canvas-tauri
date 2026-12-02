@@ -78,14 +78,7 @@ import {
 } from '../../src/types/videoEditor';
 import { computeDrawRect, renderFrameAt } from '../../src/services/videoCompositor';
 import { exportComposite, exportLosslessConcat, exportLosslessTrim, resolveCompositeAudioMode } from '../../src/services/videoEditorMediaService';
-import {
-  createTrack,
-  moveTrack,
-  placeClipAt,
-  removeTrack,
-  removeVolumePoint,
-  setVolumePoint,
-} from '../../src/components/videoEditor/timelineOps';
+import { createTrack, moveTrack } from '../../src/components/videoEditor/timelineOps';
 
 function clip(overrides: Partial<VideoEditorClip> & { id: string }): VideoEditorClip {
   return {
@@ -459,15 +452,6 @@ describe('轨道管理', () => {
     expect(createTrack('audio', base).kind).toBe('audio');
   });
 
-  it('refuses to delete the main video track', () => {
-    expect(removeTrack(base, 'v1')).toBe(base);
-  });
-
-  it('deletes overlay and audio tracks', () => {
-    const withOverlay = [...base, createTrack('video', base)];
-    expect(removeTrack(withOverlay, withOverlay[1].id)).toHaveLength(1);
-  });
-
   it('never reorders a track below the main video track', () => {
     const overlay = createTrack('video', base);
     const tracks = [...base, overlay];
@@ -480,36 +464,6 @@ describe('轨道管理', () => {
     const second = { ...createTrack('video', base), id: 'o2' };
     const tracks = [...base, first, second];
     expect(moveTrack(tracks, first.id, 1).map((track) => track.id)).toEqual(['v1', 'o2', 'o1']);
-  });
-});
-
-describe('placeClipAt', () => {
-  it('moves an overlay clip freely without packing', () => {
-    const clips = [clip({ id: 'a', timelineStart: 0 })];
-    expect(placeClipAt(clips, 'a', 4.5)[0].timelineStart).toBe(4.5);
-  });
-
-  it('never lets a clip start before zero', () => {
-    expect(placeClipAt([clip({ id: 'a' })], 'a', -3)[0].timelineStart).toBe(0);
-  });
-});
-
-describe('音量包络编辑', () => {
-  it('adds points in time order', () => {
-    let target = setVolumePoint(clip({ id: 'a' }), 2, 0.5);
-    target = setVolumePoint(target, 0, 1);
-    expect(target.volumePoints).toEqual([{ t: 0, gain: 1 }, { t: 2, gain: 0.5 }]);
-  });
-
-  it('replaces a point at the same time instead of duplicating it', () => {
-    let target = setVolumePoint(clip({ id: 'a' }), 1, 0.2);
-    target = setVolumePoint(target, 1, 0.9);
-    expect(target.volumePoints).toEqual([{ t: 1, gain: 0.9 }]);
-  });
-
-  it('drops the envelope entirely once the last point is removed', () => {
-    const target = setVolumePoint(clip({ id: 'a' }), 1, 0.2);
-    expect(removeVolumePoint(target, 1).volumePoints).toBeUndefined();
   });
 });
 

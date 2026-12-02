@@ -34,6 +34,7 @@ vi.mock('../../src/i18n', async (importOriginal) => ({
 }));
 
 import { useNodeContextMenu } from '../../src/hooks/useNodeContextMenu';
+import * as videoEditor from '../../src/services/videoEditorService';
 
 class SelectionTextarea {
   isConnected = true;
@@ -89,6 +90,26 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe('画布右键素材菜单', () => {
+  it('关闭时跳过节点扫描，多选剪辑按选择顺序送入可用素材', async () => {
+    const [text] = driver.state.nodes;
+    const video = { ...text, id: 'video', type: 'source-video', data: { type: 'source-video', label: '视频', videoUrl: 'video.mp4' } } as const;
+    const image = { ...text, id: 'image', type: 'source-image', data: { type: 'source-image', label: '图片', imageUrl: 'image.png' } } as const;
+    driver.state = { ...driver.state, config: { ...driver.state.config, theme: 'light' },
+      nodes: [video, text, image], selectedNodeIds: [image.id, 'missing', text.id, video.id] };
+    const find = vi.spyOn(driver.state.nodes, 'find');
+    const openEditor = vi.spyOn(videoEditor, 'openVideoEditorForNodes').mockResolvedValue(undefined);
+
+    expect(renderMenu().menuProps.onEditVideo).toBeUndefined();
+    expect(find).not.toHaveBeenCalled();
+    await openMenu().onEditVideo?.();
+
+    expect(openEditor).toHaveBeenCalledExactlyOnceWith({ projectId: 'a', theme: 'light',
+      nodes: [image, video].map(({ id, type, data }) => ({ id, type, data })) });
+    expect(renderMenu().menuProps.onEditVideo).toBeUndefined();
+  });
+});
 
 describe('画布右键文字剪切', () => {
   it.each(['rejected', 'unavailable'])('系统剪贴板写入失败时保留原文和节点剪贴板（%s）', async (failure) => {

@@ -31,6 +31,23 @@ vi.mock('../../../src/services/comfyWorkflow/comfyWorkflowService', () => ({
 
 setupVideoFixture(comfyMocks.executeVideo);
 
+it('取消视频生成时停止读取后续提示词参考图', async () => {
+  const controller = new AbortController();
+  const read = vi.spyOn(fileService, 'readFileToDataUrl').mockImplementation(async () => {
+    controller.abort();
+    return 'data:image/png;base64,YQ==';
+  });
+  try {
+    const result = generateVideo({
+      provider: 'comfyui', model: 'comfyui/workflow', workflowId: 'flow',
+      prompt: '依次参考 @asset{first.png} 和 @asset{second.png}',
+    }, controller.signal);
+    await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+    expect(read).toHaveBeenCalledExactlyOnceWith('first.png', { signal: controller.signal });
+    expect(comfyMocks.executeVideo).not.toHaveBeenCalled();
+  } finally { read.mockRestore(); }
+});
+
 describe('方舟参考素材优先使用本地副本', () => {
   const localUrl = (path: string) => `asset://localhost/${encodeURIComponent(path)}`;
   const mediaNode = (id: string, kind: 'image' | 'video' | 'audio'): Node<BaseNodeData> => ({

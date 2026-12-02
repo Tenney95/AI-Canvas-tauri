@@ -1,8 +1,8 @@
 /**
  * sharedAssetSyncRepository — 回归测试：共享资产下载原子提交。
  */
-import { IDBFactory } from 'fake-indexeddb';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SharedAssetMapping, SharedAssetOutboxEntry } from '../../src/types/assetSync';
 import type { AssetImageRecord } from '../../src/types/assetImage';
 import type { AssetIndexRecord, AssetMetaRecord } from '../../src/services/indexedDbService';
@@ -39,6 +39,7 @@ beforeEach(() => {
   Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: new IDBFactory() });
   vi.resetModules();
 });
+afterEach(() => vi.restoreAllMocks());
 
 async function read(store: string, key: string): Promise<unknown> {
   const { openDB } = await import('../../src/services/indexedDb/schema');
@@ -63,6 +64,25 @@ function commit(): SharedAssetSyncCommitInput {
 }
 
 describe('共享资产下载原子提交', () => {
+  it('批量核对映射，只有变化项落盘；基线被修改或删除时整批回滚', async () => {
+    const { putSharedAssetSyncPlan } = await import('../../src/services/indexedDb/sharedAssetSyncRepository');
+    const first = { ...mapping(), generation: 'legacy' };
+    const second = { ...first, id: 'second', localEntityId: 'local-2', sharedAssetId: 'shared-2' };
+    const save = (mappings: SharedAssetMapping[], expectedMappings: SharedAssetMapping[]) =>
+      putSharedAssetSyncPlan({ ownerId: 'owner', mappings, expectedMappings, outbox: [] });
+    await save([first, second], []);
+    const put = vi.spyOn(IDBObjectStore.prototype, 'put');
+    const next = { ...second, updatedAt: 2 };
+    await save([first, next], [first, second]);
+    expect(put).toHaveBeenCalledExactlyOnceWith(next);
+    const edit = { ...first, updatedAt: 3 };
+    await expect(save([edit, next], [first, second])).rejects.toThrow('已变化');
+    expect(await read('sharedAssetMappings', first.id)).toEqual(first);
+    const missing = { ...second, id: 'missing' };
+    await expect(save([missing], [missing])).rejects.toThrow('已变化');
+    expect(await read('sharedAssetMappings', missing.id)).toBeUndefined();
+  });
+
   it('v25 同步数据迁移为 legacy，不同代次可以保留同一素材映射', async () => {
     const oldDb = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open('ai-canvas-db', 25);

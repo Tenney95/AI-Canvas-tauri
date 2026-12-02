@@ -370,12 +370,15 @@ export async function materializeProjectModelArchiveBusiness(business: ProjectAr
   } };
 }
 
-async function historyOrigin(capture: ProjectModelTransferCapture, row: ProjectModelTransferHistoryRow): Promise<string> {
-  const binding = capture.historyBindings.find((item) => item.kind === row.kind && item.localId === row.value.id);
-  const explicit = binding?.archiveOriginId ?? row.value.archiveOriginId;
-  if (typeof explicit === 'string' && /^[a-f0-9]{64}$/.test(explicit)) return explicit;
-  if (/^[a-f0-9]{64}$/.test(row.archiveOriginId)) return row.archiveOriginId;
-  return legacyArchiveHistoryOrigin(archiveHistoryOriginRoot(capture.aggregate), row.kind, row.value.id);
+function createHistoryOriginResolver(capture: ProjectModelTransferCapture) {
+  const bindings = indexArchiveItemsBy(capture.historyBindings, (item) => `${item.kind}:${item.localId}`);
+  const root = archiveHistoryOriginRoot(capture.aggregate);
+  return (row: ProjectModelTransferHistoryRow) => {
+    const explicit = bindings.get(`${row.kind}:${row.value.id}`)?.archiveOriginId ?? row.value.archiveOriginId;
+    if (typeof explicit === 'string' && /^[a-f0-9]{64}$/.test(explicit)) return explicit;
+    if (/^[a-f0-9]{64}$/.test(row.archiveOriginId)) return row.archiveOriginId;
+    return legacyArchiveHistoryOrigin(root, row.kind, row.value.id);
+  };
 }
 function captureChatMedia(capture: ProjectModelTransferCapture, mappings: ProjectModelTransferIdMapEntry[],
   bindings: ProjectModelTransferExchange['fileBindings'], assets: ProjectModelArchiveAsset[], files: ProjectArchiveFileV4[],
@@ -431,10 +434,8 @@ async function captureHistory(capture: ProjectModelTransferCapture, business: Pr
   const payload = portableArchiveChat({ conversations: rows('conversation').map((item) => item.value) as never,
     messages: rows('message').map((item) => item.value) as never, memories: rows('memory').map((item) => item.value) as never });
   const source = new Map(capture.history.map((item) => [`${item.kind}:${item.value.id}`, item]));
-  const origin = async (kind: ProjectModelTransferHistoryRow['kind'], id: string) => {
-    const row = source.get(`${kind}:${id}`)!;
-    return historyOrigin(capture, row);
-  };
+  const historyOrigin = createHistoryOriginResolver(capture);
+  const origin = (kind: ProjectModelTransferHistoryRow['kind'], id: string) => historyOrigin(source.get(`${kind}:${id}`)!);
   const logicalEpisode = (id: string) => {
     const alias = capture.aggregate.bindings.find((binding) => binding.legacyId === id && binding.episodeId);
     // 原生工作台用画布 ID 打开分集，会话里也保存了这个 ID。
@@ -498,23 +499,32 @@ export async function importProjectModelArchiveHistory(source: ValidatedProjectA
   const rows: ProjectModelTransferHistoryRow[] = [], ids = new Map<string, string>();
   const origin = (kind: string, row: { id: string; archiveOriginId?: string }) => row.archiveOriginId ?? digest([source.snapshot.lineageId, kind, row.id]);
   const existing = new Map<string, ProjectModelTransferHistoryRow['value']>();
-  for (const item of expected?.history ?? []) {
-    const value = await historyOrigin(expected!, item);
-    const identity = `${item.kind}:${value}`;
-    const previous = existing.get(identity);
-    if (previous && previous.id !== item.value.id) throw new Error('历史来源映射有歧义');
-    existing.set(identity, item.value);
+  if (expected?.history.length) {
+    const historyOrigin = createHistoryOriginResolver(expected);
+    for (const item of expected.history) {
+      const identity = `${item.kind}:${await historyOrigin(item)}`;
+      const previous = existing.get(identity);
+      if (previous && previous.id !== item.value.id) throw new Error('历史来源映射有歧义');
+      existing.set(identity, item.value);
+    }
   }
+  const localBindings = indexArchiveItemsBy(expected?.historyBindings.filter((item) => item.sourceNamespace === namespace) ?? [],
+    (item) => `${item.kind}:${item.archiveOriginId}`);
+  const targets = indexArchiveItemsBy(history.workbenchTargets, (item) => item.conversationId);
+  const scopes = indexArchiveItemsBy(native ? history.scopes ?? [] : [], (item) => `${item.kind}:${item.id}`);
+  const identities = indexArchiveItemsBy(native?.identities ?? [], (item) => `${item.kind}:${item.sourceId}`);
+  const episodes = indexArchiveItemsBy(native?.episodes ?? [], (item) => item.id);
+  const conversationOwners = new Map<string, string>();
   const add = async (kind: ProjectModelTransferHistoryRow['kind'], value: { id: string; [field: string]: unknown }, existingOutputOwner?: string) => {
     const archiveOriginId = await origin(kind, value), id = await archiveHistoryLocalId(targetId, namespace, kind, archiveOriginId);
     ids.set(`${kind}:${value.id}`, id);
-    const local = expected?.historyBindings.find((binding) => binding.sourceNamespace === namespace && binding.kind === kind
-      && binding.archiveOriginId === archiveOriginId)?.localId ?? existing.get(`${kind}:${archiveOriginId}`)?.id;
-    const historicalTarget = kind === 'conversation' ? history.workbenchTargets.find((binding) => binding.conversationId === value.id)?.target : undefined;
+    const identity = `${kind}:${archiveOriginId}`;
+    const local = localBindings.get(identity)?.localId ?? existing.get(identity)?.id;
+    const historicalTarget = kind === 'conversation' ? targets.get(value.id)?.target : undefined;
+    const scope = scopes.get(`${kind}:${value.id}`);
     let owner = targetId;
     if (native && kind === 'conversation') {
-      const scope = history.scopes?.find((item) => item.kind === kind && item.id === value.id);
-      owner = scope ? native.identities.find((item) => item.kind === 'canvas' && item.sourceId === scope.canvasId)?.localId ?? ''
+      owner = scope ? identities.get(`canvas:${scope.canvasId}`)?.localId ?? ''
         : native.defaultCanvasId ?? targetId;
       if (!owner) throw new Error('项目包会话缺少画布身份映射');
       if (historicalTarget?.state === 'retired') {
@@ -522,26 +532,22 @@ export async function importProjectModelArchiveHistory(source: ValidatedProjectA
         value = { ...value, archiveHistoricalTarget: historicalTarget };
       }
       if (historicalTarget?.state === 'active' && historicalTarget.kind === 'episode') {
-        const episodeId = native.identities.find((item) => item.kind === 'episode' && item.sourceId === historicalTarget.episodeId)?.localId;
-        const canvasId = native.episodes.find((item) => item.id === episodeId)?.canvasId;
+        const episode = identities.get(`episode:${historicalTarget.episodeId}`);
+        const canvasId = episode && episodes.get(episode.localId)?.canvasId;
         if (!canvasId) throw new Error('工作台历史缺少分集画布映射');
         owner = targetId;
         value = { ...value, workbenchTarget: { seriesId: targetId, episodeId: canvasId } };
       }
+      if (!conversationOwners.has(id)) conversationOwners.set(id, owner);
     }
-    if (native && kind === 'memory') {
-      const scope = history.scopes?.find((item) => item.kind === kind && item.id === value.id);
-      if (scope) {
-        const canvasId = native.identities.find((item) => item.kind === 'canvas' && item.sourceId === scope.canvasId)?.localId;
-        if (!canvasId) throw new Error('项目包记忆缺少画布身份映射');
-        value = { ...value, archiveCanvasScope: { canvasId, ...(scope.retired ? { retired: true } : {}) } };
-      }
+    if (native && kind === 'memory' && scope) {
+      const canvasId = identities.get(`canvas:${scope.canvasId}`)?.localId;
+      if (!canvasId) throw new Error('项目包记忆缺少画布身份映射');
+      value = { ...value, archiveCanvasScope: { canvasId, ...(scope.retired ? { retired: true } : {}) } };
     }
     if (kind === 'output') {
       if (!native?.fileBindings) throw new Error('输出历史缺少素材身份映射');
-      const scope = history.scopes?.find((item) => item.kind === 'output' && item.id === value.id);
-      owner = existingOutputOwner ?? (scope
-        ? native.identities.find((item) => item.kind === 'canvas' && item.sourceId === scope.canvasId)?.localId : undefined) ?? '';
+      owner = existingOutputOwner ?? (scope ? identities.get(`canvas:${scope.canvasId}`)?.localId : undefined) ?? '';
       if (!owner) throw new Error('输出历史缺少画布身份映射');
       value = materializeArchiveOutputHistory(value as unknown as NonNullable<ProjectArchiveHistoryV4['payload']['outputs']>[number],
         source.files, native.identities, native.fileBindings) as typeof value;
@@ -576,11 +582,12 @@ export async function importProjectModelArchiveHistory(source: ValidatedProjectA
   }
   for (const row of rows) {
     if (row.kind === 'message') {
-      row.value.conversationId = ids.get(`conversation:${row.value.conversationId}`);
+      const conversationId = ids.get(`conversation:${row.value.conversationId}`);
+      row.value.conversationId = conversationId;
       if (native) {
-        const conversation = rows.find((item) => item.kind === 'conversation' && item.value.id === row.value.conversationId);
-        if (!conversation) throw new Error('项目包消息缺少来源会话');
-        row.value.projectId = conversation.value.projectId;
+        const owner = conversationId === undefined ? undefined : conversationOwners.get(conversationId);
+        if (owner === undefined) throw new Error('项目包消息缺少来源会话');
+        row.value.projectId = owner;
       }
     }
     if (row.kind === 'memory') {

@@ -1,13 +1,13 @@
 /** 新剪辑记录只在独立 fake IndexedDB 中演练；不访问真实项目。 */
 import { webcrypto } from 'node:crypto';
-import { IDBFactory } from 'fake-indexeddb';
+import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CanvasContext } from '../../src/types/project';
 import { VIDEO_EDITOR_SCHEMA_VERSION, type VideoEditorProjectRecord } from '../../src/types/videoEditor';
 import { createNativeProject, convertNativeProjectToSeries, deleteNativeEpisode, readNativeProjectCapture,
   NATIVE_PROJECT_DATABASE_NAME, NATIVE_PROJECT_DATABASE_VERSION, EXCHANGE, openNativeProjectDatabase, transact } from '../../src/services/indexedDb/nativeProjectRepository';
 import { readNativeVideoEditorProject, writeNativeVideoEditorProject,
-  listNativeVideoEditorProjectsForProject, bindNativeVideoEditorSession,
+  listNativeVideoEditorProjectsForProject, indexNativeVideoEditorProjectsByCanvas, bindNativeVideoEditorSession,
   revokeNativeVideoEditorSession } from '../../src/services/indexedDb/nativeVideoEditorRepository';
 import { replaceNativeVideoEditorInTransaction, validateNativeVideoEditorUpdateMedia } from '../../src/services/indexedDb/nativeVideoEditorUpdate';
 import type { ProjectModelTransferExchange } from '../../src/types/projectModelTransfer';
@@ -28,6 +28,24 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('新画布剪辑仓储', () => {
+  it('一次游标扫描按作品和画布取回工程', async () => {
+    const otherProject = 'p2-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const otherCanvas = 'c2-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    await createNativeProject({ projectId: otherProject, canvasId: otherCanvas, name: '另一个作品' }, { factory });
+    const first = record(), second = { ...first, id: `${otherCanvas}::node`, projectId: otherCanvas };
+    await writeNativeVideoEditorProject(first, context(), null, { factory });
+    await writeNativeVideoEditorProject(second, context({ projectId: otherProject, canvasId: otherCanvas }), null, { factory });
+    const cursor = vi.spyOn(IDBObjectStore.prototype, 'openCursor');
+    try {
+      const lookup = await indexNativeVideoEditorProjectsByCanvas(new Set([projectId, otherProject]), { factory });
+      expect(lookup(projectId, canvasId)).toEqual([first]);
+      expect(lookup(otherProject, otherCanvas)).toEqual([second]);
+      expect(lookup(otherProject, canvasId)).toEqual([]);
+      expect(() => lookup('unknown', canvasId)).toThrow('所属作品已变化');
+      expect(cursor).toHaveBeenCalledTimes(1);
+    } finally { cursor.mockRestore(); }
+  });
+
   it('与新画布同事务保存、比较版本并推进作品变更号，不升级新库', async () => {
     const initial = record();
     await writeNativeVideoEditorProject(initial, context(), { expected: null }, { factory });
@@ -51,6 +69,8 @@ describe('新画布剪辑仓储', () => {
     await expect(writeNativeVideoEditorProject({ ...initial, name: '迟到写入' }, current, null, { factory }))
       .rejects.toThrow('canvas-not-in-project');
     expect(await listNativeVideoEditorProjectsForProject(projectId, { factory })).toEqual([initial]);
+    const lookup = await indexNativeVideoEditorProjectsByCanvas(new Set([projectId]), { factory });
+    expect(lookup(projectId, canvasId)).toEqual([initial]);
   });
 
   it('更新事务比较全部旧工程，原子替换并撤销旧窗口租约', async () => {

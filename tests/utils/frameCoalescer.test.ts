@@ -41,6 +41,20 @@ describe('drag preview frames', () => {
     expect(run).toHaveBeenLastCalledWith('next');
   });
 
+  it('flushes the latest input immediately and leaves reentrant work for the next frame', () => {
+    const clock = frames(), run = vi.fn<(value: string) => void>();
+    const preview = createFrameCoalescer(run);
+    run.mockImplementationOnce(() => preview.schedule('next gesture'));
+    preview.schedule('old'); preview.schedule('last');
+
+    preview.flush();
+    expect(run).toHaveBeenCalledExactlyOnceWith('last');
+    expect(clock.callbacks.size).toBe(1);
+    clock.flush();
+    preview.flush();
+    expect(run.mock.calls).toEqual([['last'], ['next gesture']]);
+  });
+
   it('drops queued work on stop, blur or project change, and accepts a new gesture', () => {
     const clock = frames(), run = vi.fn();
     const preview = createFrameCoalescer(run);

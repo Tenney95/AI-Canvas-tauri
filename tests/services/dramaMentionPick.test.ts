@@ -402,7 +402,7 @@ describe('音频节点的角色声音引用', () => {
   });
 });
 
-describe('视频请求中的角色素材归属', () => {
+describe('生成请求中的角色素材归属', () => {
   beforeEach(() => {
     useAppStore.setState(useAppStore.getInitialState(), true);
   });
@@ -450,5 +450,28 @@ describe('视频请求中的角色素材归属', () => {
     } finally {
       merge.mockRestore();
     }
+  });
+
+  it('聊天拼图失败时用主图，下次成功后重复引用同一张拼图', async () => {
+    const card = character();
+    card.referenceImages![0].imageUrl = actionImage;
+    card.referenceImages![1].imageUrl = actionGif;
+    useAppStore.setState({ dramaAssets: { ...emptyDramaAssetLibrary(), characters: [card] } });
+    const merger = await import('../../src/services/characterReferenceMerge');
+    const merged = 'data:image/png;base64,bWVyZ2Vk';
+    const merge = vi.spyOn(merger, 'mergeReferenceImages').mockResolvedValueOnce(null).mockResolvedValue(merged);
+    const mention = '@drama{char_1#all:林小满}';
+    try {
+      const chat = await resolvePromptToChatContent([mention, mention, mention].join(' '));
+      expect(chat.textContent).toBe('图片1（林小满） 图片2（林小满 全部参考图） 图片2（林小满 全部参考图）');
+      expect(chat.content).toEqual([
+        { type: 'text', text: chat.textContent },
+        { type: 'image_url', image_url: { url: actionImage } },
+        { type: 'image_url', image_url: { url: merged } },
+      ]);
+      expect(merge).toHaveBeenCalledTimes(2);
+      await resolvePromptToChatContent(mention);
+      expect(merge).toHaveBeenCalledTimes(3);
+    } finally { merge.mockRestore(); }
   });
 });

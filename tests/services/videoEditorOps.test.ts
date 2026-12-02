@@ -16,7 +16,6 @@ import {
   MIN_PIXELS_PER_SECOND,
   moveClipTo,
   duplicateClipInTracks,
-  removeClips,
   removeClipsFromTracks,
   rectsIntersect,
   snapTime,
@@ -115,10 +114,12 @@ describe('track-aware clip operations', () => {
     expect(updated[1].clips[0].timelineStart).toBe(7);
   });
 
-  it('removes selected clips across tracks while preserving overlay positions', () => {
-    const updated = removeClipsFromTracks(multitrack(), ['b', 'overlay-a']);
+  it('removes selected clips across tracks and closes the gap on the main track', () => {
+    const tracks = multitrack();
+    tracks[0].clips = threeClips();
+    const updated = removeClipsFromTracks(tracks, ['b', 'overlay-a']);
 
-    expect(updated[0].clips.map((entry) => entry.id)).toEqual(['a']);
+    expect(updated[0].clips.map((entry) => [entry.id, entry.timelineStart])).toEqual([['a', 0], ['c', 4]]);
     expect(updated[1].clips).toEqual([]);
   });
 
@@ -187,23 +188,6 @@ describe('duplicateClip', () => {
     const [, copy] = duplicateClip(clips, 'a');
     expect(copy.sourceIn).toBe(2);
     expect(copy.sourceOut).toBe(5);
-  });
-});
-
-describe('removeClips', () => {
-  it('drops the given clips and closes the gap', () => {
-    const kept = removeClips(threeClips(), ['b']);
-    expect(kept.map((entry) => entry.id)).toEqual(['a', 'c']);
-    expect(kept.map((entry) => entry.timelineStart)).toEqual([0, 4]);
-  });
-
-  it('removes several at once', () => {
-    expect(removeClips(threeClips(), ['a', 'c']).map((entry) => entry.id)).toEqual(['b']);
-  });
-
-  it('refuses to empty the timeline', () => {
-    const clips = threeClips();
-    expect(removeClips(clips, ['a', 'b', 'c'])).toBe(clips);
   });
 });
 

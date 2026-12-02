@@ -299,11 +299,12 @@ async function resolveVideoReferenceInput(
   nodeId: string | undefined,
   /** 调用方直接给定的参考媒体；排在最前，保证首/尾帧角色按调用方的顺序分配 */
   explicitReferences: readonly MediaReference[] = [],
-  options: { promptFirst?: boolean; preserveDeclaredRoles?: boolean; sortKeyframes?: boolean; klingFrameMode?: 'single' | 'keyframes'; target?: 'remote' | 'local'; apimartModel?: string; legacyPrompt?: string; provider?: string; suppressWarning?: boolean; preferLocalMedia?: boolean; roleAwareReferences?: boolean } = {},
+  options: { promptFirst?: boolean; preserveDeclaredRoles?: boolean; sortKeyframes?: boolean; klingFrameMode?: 'single' | 'keyframes'; target?: 'remote' | 'local'; apimartModel?: string; legacyPrompt?: string; provider?: string; suppressWarning?: boolean; preferLocalMedia?: boolean; roleAwareReferences?: boolean; signal?: AbortSignal } = {},
 ): Promise<VideoGenerationReferenceInput> {
   const cameraSettings = useAppStore.getState().nodes.find((node) => node.id === nodeId)?.data.cameraSettings;
   const promptInput = await resolvePromptWithMediaRefs(rawPrompt, { preserveBindings: true,
-    preferLocalMedia: options.provider === 'volcengine' || options.preferLocalMedia, cameraSettings });
+    preferLocalMedia: options.provider === 'volcengine' || options.preferLocalMedia, cameraSettings, signal: options.signal });
+  options.signal?.throwIfAborted();
   const connected = collectConnectedReferenceMedia(nodeId);
   const nodeItems = resolveVideoNodeReferences(nodeId);
   // RH 先按来源节点归一本地副本，再去重，避免共享原图的其他节点提前被删掉。
@@ -331,6 +332,7 @@ async function resolveVideoReferenceInput(
     promptInput.references, connected.references.map(canonicalReference)];
   const [explicit, fromNode, fromPrompt, fromConnections] = options.provider === 'volcengine' || options.preferLocalMedia
     ? await Promise.all(groups.map((group) => Promise.all(group.map(localizeReference)))) : groups;
+  options.signal?.throwIfAborted();
   const regularReferences = options.roleAwareReferences
     ? mergeSandReferences([...explicit, ...fromNode, ...fromPrompt, ...fromConnections].map((reference) =>
       ({ ...reference, url: getMediaReferenceUrl(reference) })))
@@ -645,6 +647,7 @@ export async function generateVideo(
     && !isNativeVideoSubmissionGuard(beforeSubmit)) {
     throw new Error('请从原画布视频节点发起任务，无法验证输入时不提交');
   }
+  signal?.throwIfAborted();
   // 内置 Provider 与本地工作流暂时保持旧归一化；通用模型交给 capability-aware
   // canonical resolver，避免在读到模型的 30 秒能力前先被全局 15 秒上限截断。
   if (params.provider !== 'workflow-api' && (!['general', 'runninghub'].includes(params.provider) || params.workflowId)) {
@@ -725,13 +728,14 @@ export async function generateVideo(
   }
   // 解析 @{nodeId:label} 引用为对应节点的实际输出内容
   const prompt = await resolveNodeReferencesAsync(rawPrompt);
+  signal?.throwIfAborted();
 
   // ComfyUI 工作流执行路径：连线音频兜底填充工作流的 audio IO 节点（唇形同步等）
   if (params.workflowId) {
     const workflow = useAppStore.getState().workflows.find((item) => item.id === params.workflowId);
     const runninghubWorkflow = isRunningHubWorkflow(workflow);
     const referenceInput = await resolveVideoReferenceInput(rawPrompt, params.nodeId, params.referenceMedia ?? [], {
-      promptFirst: !workflow?.adapterType || workflow.adapterType === 'comfyui',
+      signal, promptFirst: !workflow?.adapterType || workflow.adapterType === 'comfyui',
       preserveDeclaredRoles: provider === 'workflow-api' || runninghubWorkflow, target: 'local',
       provider: runninghubWorkflow ? 'runninghub' : provider,
       legacyPrompt: workflow?.adapterType === 'workflow-api' || runninghubWorkflow ? undefined : prompt,
@@ -783,7 +787,7 @@ export async function generateVideo(
       prompt,
       resolveReferenceInput: async () => {
         return resolveVideoReferenceInput(rawPrompt, params.nodeId, params.referenceMedia ?? [], {
-          target: provider === 'runninghub' || provider === 'muse' ? 'local' : 'remote',
+          signal, target: provider === 'runninghub' || provider === 'muse' ? 'local' : 'remote',
           preserveDeclaredRoles: provider === 'runninghub' || provider === 'muse',
           provider,
           apimartModel: provider === 'apimart' ? extractModelName(model, provider) : undefined,
@@ -796,7 +800,7 @@ export async function generateVideo(
 
   // 即梦视频：按参考素材自动路由文生、图生、首尾帧或全模态 CLI 子命令
   if (provider === 'dreamina') {
-    const referenceInput = await resolveVideoReferenceInput(rawPrompt, params.nodeId, params.referenceMedia ?? [], { provider });
+    const referenceInput = await resolveVideoReferenceInput(rawPrompt, params.nodeId, params.referenceMedia ?? [], { provider, signal });
     const dreaminaPrompt = referenceInput.prompt;
     if (!dreaminaPrompt.trim()) throw new Error('提示词不能为空');
     const capability = getDreaminaVideoCapability(model);
@@ -826,7 +830,7 @@ export async function generateVideo(
       throw new Error('未配置 火山方舟 的服务地址\n请在「设置 → API Key」中添加');
     }
     const modelName = extractModelName(model, provider);
-    const referenceInput = await resolveVideoReferenceInput(rawPrompt, params.nodeId, params.referenceMedia ?? [], { provider, target: 'local' });
+    const referenceInput = await resolveVideoReferenceInput(rawPrompt, params.nodeId, params.referenceMedia ?? [], { provider, signal, target: 'local' });
     const assetReferences = (referenceInput.references ?? []).filter((reference) => reference.provider === 'volcengine');
     const isSeedance25 = isVolcengineSeedance25Model(modelName);
     const capability = getVolcengineSeedanceCapability(modelName);
@@ -927,7 +931,7 @@ export async function generateVideo(
           || !current.config.generalModels?.includes(sourceModel)) throw new Error('MAGI-2 原模型或连接已变化');
       };
       const references = await resolveVideoReferenceInput(rawPrompt, params.nodeId, params.referenceMedia ?? [],
-        { preserveDeclaredRoles: true, provider, target: 'local', preferLocalMedia: true, roleAwareReferences: true });
+        { signal, preserveDeclaredRoles: true, provider, target: 'local', preferLocalMedia: true, roleAwareReferences: true });
       const input = (references.references ?? referencesFromLegacyInput(references)).map((reference) =>
         ({ ...reference, url: getMediaReferenceUrl(reference) }));
       const request = resolveCanonicalVideoRequest({ ...params, model: gm.modelId, prompt: references.prompt },
@@ -979,7 +983,7 @@ export async function generateVideo(
       rawPrompt,
       params.nodeId,
       params.referenceMedia ?? [],
-      { preserveDeclaredRoles: true, sortKeyframes: usesLibapiProtocol, klingFrameMode, provider,
+      { signal, preserveDeclaredRoles: true, sortKeyframes: usesLibapiProtocol, klingFrameMode, provider,
         ...(policy.referenceTransport === 'request-files' || klingFrameMode || customFiles ? { target: 'local', preferLocalMedia: true } : {}) },
     );
     const canonicalParams = {

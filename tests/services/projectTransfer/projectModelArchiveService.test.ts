@@ -286,9 +286,12 @@ describe('项目归档投影', () => {
       prompt: '生成当时的提示词', output: 'asset://original', mediaUrl: 'asset://original', filePath: '/isolated/private.png',
       relativePath: binding.localRelativePath, storageRootRef: root, model: 'general/original', provider: 'fixture', status: 'success',
       recoveryTask: { taskId: 'never-execute' }, params: { aspectRatio: '1:1', originalInputUnavailable: true } } }];
+    const firstBinding = { destinationProjectId: capture.aggregate.project.id, sourceNamespace: 'first-source',
+      kind: 'output' as const, archiveOriginId: 'c'.repeat(64), localId: 'original-history' };
+    capture.historyBindings = [firstBinding, { ...firstBinding, sourceNamespace: 'second-source', archiveOriginId: 'd'.repeat(64) }];
     const archived = await asArchive(await prepareProjectModelArchiveCapture(capture, assets));
     const output = archived.payload.history!.payload.outputs![0];
-    expect(output).toMatchObject({ nodeId: 'deleted-node', prompt: '生成当时的提示词', fileId: 'F2', output: '' });
+    expect(output).toMatchObject({ archiveOriginId: firstBinding.archiveOriginId, nodeId: 'deleted-node', prompt: '生成当时的提示词', fileId: 'F2', output: '' });
     expect(archived.payload.history!.scopes).toContainEqual({ kind: 'output', id: output.id, canvasId: 'C' });
     expect(JSON.stringify(output)).not.toContain('asset:'); expect(output).not.toHaveProperty('recoveryTask');
     expect(output).not.toHaveProperty('filePath');
@@ -310,6 +313,10 @@ describe('项目归档投影', () => {
     expect(known).toHaveLength(1);
     expect(known[0]).toMatchObject({ existingLocalId: imported[0].value.id, value: { projectId: 'new-canvas' } });
     expect(known[0].value).not.toHaveProperty('relativePath');
+    const bound = await importProjectModelArchiveHistory(archived, 'new-project', 'lineage', { ...capture, history: imported,
+      historyBindings: [firstBinding, { ...firstBinding, sourceNamespace: 'lineage', localId: 'target-history' }] },
+      { appendChat: false, appendMemories: false }, { identities: [], episodes: [], fileBindings: [], outputOrigins: new Set() });
+    expect(bound[0].existingLocalId).toBe('target-history');
   });
 
   it('新副本保留会话的画布归属和已删除工作台的只读来源', async () => {
@@ -320,12 +327,20 @@ describe('项目归档投影', () => {
         role: 'user', content: '正文', status: 'done', createdAt: 1, updatedAt: 1 }], memories: [] },
       workbenchTargets: [{ conversationId: 'conversation', target: { state: 'retired', kind: 'episode', projectId: 'P', id: 'old-episode' } }],
       scopes: [{ kind: 'conversation', id: 'conversation', canvasId: 'C' }] };
-    const rows = await importProjectModelArchiveHistory(source, 'new-project', 'lineage', null,
+    const { conversations, messages } = source.payload.history.payload;
+    conversations.push({ ...conversations[0], id: 'general' });
+    messages.push({ ...messages[0], id: 'general-message', conversationId: 'general' });
+    const restore = () => importProjectModelArchiveHistory(source, 'new-project', 'lineage', null,
       { appendChat: true, appendMemories: false }, { identities: [{ kind: 'canvas', sourceId: 'C', localId: 'new-canvas' }], episodes: [] });
+    const rows = await restore();
     const conversation = rows.find((row) => row.kind === 'conversation')!, message = rows.find((row) => row.kind === 'message')!;
     expect(conversation.value).toMatchObject({ projectId: 'new-canvas', archiveHistoricalTarget: { state: 'retired', id: 'old-episode' } });
     expect(conversation.value.workbenchTarget).toBeUndefined();
     expect(message.value).toMatchObject({ projectId: 'new-canvas', conversationId: conversation.value.id });
+    const general = rows.find((row) => row.kind === 'conversation' && row.value.projectId === 'new-project')!;
+    expect(rows.filter((row) => row.kind === 'message')[1].value).toMatchObject({ projectId: 'new-project', conversationId: general.value.id });
+    messages[1].conversationId = 'missing';
+    await expect(restore()).rejects.toThrow('消息缺少来源会话');
   });
   it('新结构导入保留双根同名素材的逻辑身份和独立落盘路径，导出复用原协作身份', async () => {
     let source = await archive();

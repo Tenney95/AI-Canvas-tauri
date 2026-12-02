@@ -546,7 +546,7 @@ async function injectMediaIntoWorkflow(
   media: Record<ComfyMediaKind, string[]>,
   baseUrl: string,
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<string[]> {
   const assignments: Array<{ nodeId: string; key: string; kind: ComfyMediaKind; url: string }> = [];
   const unfilled: string[] = [];
   const hasAutomaticMedia = Object.values(media).some((urls) => urls.some((url) => url.trim()));
@@ -590,7 +590,20 @@ async function injectMediaIntoWorkflow(
     inputs[key] = uploaded.subfolder ? `${uploaded.subfolder}/${uploaded.name}` : uploaded.name;
     if (inputs.upload !== undefined) inputs.upload = kind;
   }
-  for (const nodeId of unfilled) await pruneOptionalMediaNode(workflowObj, nodeId, baseUrl);
+  return unfilled;
+}
+
+function indexMediaConsumers(workflowObj: Record<string, Record<string, unknown>>) {
+  const consumers = new Map<string, Array<{ nodeId: string; key: string }>>();
+  for (const [nodeId, node] of Object.entries(workflowObj)) {
+    for (const [key, value] of Object.entries(node?.inputs ?? {})) {
+      if (!Array.isArray(value) || typeof value[0] !== 'string') continue;
+      const group = consumers.get(value[0]);
+      if (group) group.push({ nodeId, key });
+      else consumers.set(value[0], [{ nodeId, key }]);
+    }
+  }
+  return consumers;
 }
 
 /**
@@ -602,32 +615,26 @@ async function pruneOptionalMediaNode(
   workflowObj: Record<string, Record<string, unknown>>,
   startNodeId: string,
   baseUrl: string,
+  consumers: ReturnType<typeof indexMediaConsumers>,
 ): Promise<void> {
   const chain = new Set([startNodeId]);
   const optionalRefs: Array<[Record<string, unknown>, string]> = [];
-  const queue = [startNodeId];
 
-  while (queue.length > 0) {
-    const current = queue.shift()!;
+  for (const current of chain) {
     let consumed = false;
-    for (const [nodeId, nodeData] of Object.entries(workflowObj)) {
-      const inputs = nodeData?.inputs as Record<string, unknown> | undefined;
-      if (!inputs) continue;
-      for (const [key, value] of Object.entries(inputs)) {
-        if (!Array.isArray(value) || value[0] !== current) continue;
-        consumed = true;
-        const classType = typeof nodeData.class_type === 'string' ? nodeData.class_type : '';
-        const specs = key.includes('.') || !classType
-          ? null
-          : await fetchNodeInputSpecs(baseUrl, classType);
-        // autogrow 插槽使用带点号的键；其他节点以 ComfyUI 的 optional 声明为准。
-        if (key.includes('.') || specs?.[key]?.optional === true) {
-          optionalRefs.push([inputs, key]);
-        } else if (!chain.has(nodeId)) {
-          // 必填输入：只有把消费者一起摘掉才合法，继续往下判断
-          chain.add(nodeId);
-          queue.push(nodeId);
-        }
+    for (const { nodeId, key } of consumers.get(current) ?? []) {
+      const node = workflowObj[nodeId];
+      const inputs = node?.inputs as Record<string, unknown> | undefined;
+      const link = inputs?.[key];
+      // 前一个空槽可能已摘掉共享节点或连线。
+      if (!inputs || !Array.isArray(link) || link[0] !== current) continue;
+      consumed = true;
+      const classType = typeof node.class_type === 'string' ? node.class_type : '';
+      const specs = key.includes('.') || !classType ? null : await fetchNodeInputSpecs(baseUrl, classType);
+      if (key.includes('.') || specs?.[key]?.optional === true) {
+        optionalRefs.push([inputs, key]);
+      } else {
+        chain.add(nodeId);
       }
     }
     // 没有任何下游的节点是出图/存盘之类的终点，摘掉等于毁掉工作流
@@ -646,8 +653,15 @@ async function pruneOptionalMediaNode(
 async function pruneUnfilledOptionalMediaBranches(
   workflowObj: Record<string, Record<string, unknown>>,
   ioNodes: WorkflowIONode[],
+  unfilled: readonly string[],
   baseUrl: string,
 ): Promise<void> {
+  let consumers: ReturnType<typeof indexMediaConsumers> | undefined;
+  const prune = (nodeId: string) => {
+    consumers ??= indexMediaConsumers(workflowObj);
+    return pruneOptionalMediaNode(workflowObj, nodeId, baseUrl, consumers);
+  };
+  for (const nodeId of unfilled) await prune(nodeId);
   for (const ioNode of ioNodes) {
     if (ioNode.type === 'prompt') continue;
     const inputs = workflowObj[ioNode.nodeId]?.inputs as Record<string, unknown> | undefined;
@@ -657,7 +671,7 @@ async function pruneUnfilledOptionalMediaBranches(
     if (!inputKey) continue;
     const value = inputs[inputKey];
     if (value !== null && value !== undefined && (typeof value !== 'string' || value.trim())) continue;
-    await pruneOptionalMediaNode(workflowObj, ioNode.nodeId, baseUrl);
+    await prune(ioNode.nodeId);
   }
 }
 
@@ -755,12 +769,12 @@ async function submitComfyUIWorkflow(
   }
   if (speechControls) applyAudioSpeechSettings(workflowObj, speechControls, speech?.settings, workflowInputs);
 
-  await injectMediaIntoWorkflow(workflowObj, workflowInputs, ioNodes, wf.defaultNodes, {
+  const unfilled = await injectMediaIntoWorkflow(workflowObj, workflowInputs, ioNodes, wf.defaultNodes, {
     image: promptMedia.imageUrls ?? [], video: promptMedia.videoUrls ?? [], audio: referenceAudioUrls,
   }, baseUrl, signal);
 
   // 空上传节点即使只服务于可选参考位，也会在 ComfyUI prompt 校验阶段先报错。
-  await pruneUnfilledOptionalMediaBranches(workflowObj, ioNodes, baseUrl);
+  await pruneUnfilledOptionalMediaBranches(workflowObj, ioNodes, unfilled, baseUrl);
   parameterAssignments = parameterAssignments.filter((assignment) => !assignment.randomSeed || Object.hasOwn(workflowObj, assignment.field.nodeId));
 
   // 返回 workflowObj 让调用方注入尺寸/视频参数后再提交

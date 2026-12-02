@@ -25,6 +25,12 @@ import { createSafeImagePreviewSource, type SafeImagePreviewSource } from './ima
 /* ── 类型 ── */
 type AspectPreset = 'free' | '1:1' | '4:3' | '16:9' | '3:4' | '9:16';
 type CropMode = 'rect' | 'pen';
+type CropOutput = { width: number; height: number; draw: (ctx: CanvasRenderingContext2D) => void };
+
+const CROP_MESSAGES = {
+  rect: { output: '矩形裁切输出', canvasError: '矩形裁切画布初始化失败，请重试', failure: '矩形裁切失败，请重试' },
+  pen: { output: '钢笔裁切输出', canvasError: '钢笔裁切画布初始化失败，请重试', failure: '钢笔裁切失败，请重试' },
+};
 
 interface CropEditorProps {
   isOpen: boolean;
@@ -263,67 +269,38 @@ export default function CropEditor({ isOpen, imageUrl, onClose, onStart, onSave,
     resetViewport();
   }, [cancelPendingCrop, resetViewport]);
 
-  /* ── 钢笔裁切：沿贝塞尔路径裁切为透明 PNG ── */
-  const confirmPen = useCallback(async () => {
-    const img = imgRef.current;
-    const data = penRef.current?.getData();
-    if (!img || !data || !data.closed || data.anchors.length < 3) return;
+  const confirmCrop = useCallback(async (prepare: () => CropOutput) => {
     const operation = beginConfirm();
     if (!operation) return;
-    const { natW, natH } = imgSize;
-
+    const messages = CROP_MESSAGES[mode];
     let canvas: HTMLCanvasElement | null = null;
     let started = false;
     let delivered = false;
     try {
-      // 控制点凸包包络即路径包围盒，取整并裁到图像范围
-      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-      const acc = (p: { x: number; y: number }) => {
-        minX = Math.min(minX, p.x); minY = Math.min(minY, p.y);
-        maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y);
-      };
-      for (const a of data.anchors) {
-        acc(a.p);
-        if (a.hIn) acc(a.hIn);
-        if (a.hOut) acc(a.hOut);
-      }
-      minX = Math.max(0, Math.floor(minX));
-      minY = Math.max(0, Math.floor(minY));
-      maxX = Math.min(natW, Math.ceil(maxX));
-      maxY = Math.min(natH, Math.ceil(maxY));
-      const bw = Math.max(1, maxX - minX);
-      const bh = Math.max(1, maxY - minY);
-      assertEditorCanvasBudget(bw, bh, '钢笔裁切输出');
-
+      const { width, height, draw } = prepare();
+      assertEditorCanvasBudget(width, height, messages.output);
       onStart?.();
       started = true;
       resetLocal();
-
       canvas = document.createElement('canvas');
-      canvas.width = bw;
-      canvas.height = bh;
+      canvas.width = width;
+      canvas.height = height;
       const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('钢笔裁切画布初始化失败，请重试');
-
-      ctx.translate(-minX, -minY);
-      tracePenPath(ctx, data.anchors);
-      ctx.clip();
-
-      ctx.drawImage(img, 0, 0, natW, natH);
-
+      if (!ctx) throw new Error(messages.canvasError);
+      draw(ctx);
       const dataUrl = await canvasToDataUrl(canvas);
       if (!operation.isCurrent()) return;
       delivered = true;
-      await onSave(dataUrl, { width: bw, height: bh });
+      await onSave(dataUrl, { width, height });
     } catch (err) {
       if (!operation.isCurrent()) return;
-      console.error('[CropEditor] pen crop failed:', err);
-      setFailure(err instanceof Error ? err.message : '钢笔裁切失败，请重试');
+      console.error('[CropEditor]', messages.failure, err);
+      setFailure(err instanceof Error ? err.message : messages.failure);
       if (started && !delivered) {
         try {
           await onSave('', { width: 0, height: 0 });
         } catch (deliveryError) {
-          console.error('[CropEditor] failed to deliver pen crop failure:', deliveryError);
+          console.error('[CropEditor] 交付裁切失败结果时出错', deliveryError);
         }
       }
     } finally {
@@ -333,76 +310,55 @@ export default function CropEditor({ isOpen, imageUrl, onClose, onStart, onSave,
       }
       finishConfirm(operation);
     }
-  }, [beginConfirm, finishConfirm, imgSize, onSave, onStart, resetLocal]);
+  }, [beginConfirm, finishConfirm, mode, onSave, onStart, resetLocal]);
 
-  /* ── 矩形裁切 ── */
-  const confirmRect = useCallback(async () => {
-    const img = imgRef.current;
-    if (!img || !completedCrop || completedCrop.width <= 0 || completedCrop.height <= 0) return;
-    const operation = beginConfirm();
-    if (!operation) return;
-
-    const { x, y, width, height } = completedCrop;
-
-    // completedCrop 坐标基于 DOM 视觉渲染尺寸（含 CSS transform scale），需换算到自然分辨率
-    const visualW = img.clientWidth * scale;
-    const visualH = img.clientHeight * scale;
-    const scaleX = img.naturalWidth / visualW;
-    const scaleY = img.naturalHeight / visualH;
-
-    let canvas: HTMLCanvasElement | null = null;
-    let started = false;
-    let delivered = false;
-    try {
-      const destW = Math.round(width * scaleX);
-      const destH = Math.round(height * scaleY);
-      assertEditorCanvasBudget(destW, destH, '矩形裁切输出');
-
-      onStart?.();
-      started = true;
-      resetLocal();
-
-      canvas = document.createElement('canvas');
-      canvas.width = destW;
-      canvas.height = destH;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('矩形裁切画布初始化失败，请重试');
-
-      ctx.drawImage(
-        img,
-        x * scaleX, y * scaleY, width * scaleX, height * scaleY,
-        0, 0, destW, destH,
-      );
-
-      const dataUrl = await canvasToDataUrl(canvas);
-      if (!operation.isCurrent()) return;
-      delivered = true;
-      await onSave(dataUrl, { width: destW, height: destH });
-    } catch (err) {
-      if (!operation.isCurrent()) return;
-      console.error('[CropEditor] crop failed:', err);
-      setFailure(err instanceof Error ? err.message : '矩形裁切失败，请重试');
-      if (started && !delivered) {
-        try {
-          await onSave('', { width: 0, height: 0 });
-        } catch (deliveryError) {
-          console.error('[CropEditor] failed to deliver crop failure:', deliveryError);
-        }
-      }
-    } finally {
-      if (canvas) {
-        canvas.width = 1;
-        canvas.height = 1;
-      }
-      finishConfirm(operation);
-    }
-  }, [beginConfirm, completedCrop, finishConfirm, onSave, onStart, resetLocal, scale]);
-
-  /* ── 确认裁切：立即关闭弹窗 → 后台裁切 → 回调 onSave ── */
   const handleConfirm = useCallback(() => {
-    if (mode === 'pen') return confirmPen();
-    return confirmRect();
-  }, [mode, confirmPen, confirmRect]);
+    const img = imgRef.current;
+    if (!img) return;
+    if (mode === 'pen') {
+      const data = penRef.current?.getData();
+      if (!data?.closed || data.anchors.length < 3) return;
+      return confirmCrop(() => {
+        const { natW, natH } = imgSize;
+        // 控制点的外接矩形需要取整并裁到源图范围内。
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        const includePoint = (p: { x: number; y: number }) => {
+          minX = Math.min(minX, p.x); minY = Math.min(minY, p.y);
+          maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y);
+        };
+        for (const anchor of data.anchors) {
+          includePoint(anchor.p);
+          if (anchor.hIn) includePoint(anchor.hIn);
+          if (anchor.hOut) includePoint(anchor.hOut);
+        }
+        minX = Math.max(0, Math.floor(minX));
+        minY = Math.max(0, Math.floor(minY));
+        return {
+          width: Math.max(1, Math.min(natW, Math.ceil(maxX)) - minX),
+          height: Math.max(1, Math.min(natH, Math.ceil(maxY)) - minY),
+          draw(ctx) {
+            ctx.translate(-minX, -minY);
+            tracePenPath(ctx, data.anchors);
+            ctx.clip();
+            ctx.drawImage(img, 0, 0, natW, natH);
+          },
+        };
+      });
+    }
+
+    if (!completedCrop || completedCrop.width <= 0 || completedCrop.height <= 0) return;
+    return confirmCrop(() => {
+      // 框选坐标包含视图缩放，先换算成原图像素。
+      const scaleX = img.naturalWidth / (img.clientWidth * scale);
+      const scaleY = img.naturalHeight / (img.clientHeight * scale);
+      const { x, y, width, height } = completedCrop;
+      const destW = Math.round(width * scaleX), destH = Math.round(height * scaleY);
+      return {
+        width: destW, height: destH,
+        draw: (ctx) => ctx.drawImage(img, x * scaleX, y * scaleY, width * scaleX, height * scaleY, 0, 0, destW, destH),
+      };
+    });
+  }, [completedCrop, confirmCrop, imgSize, mode, scale]);
 
   /* ── 宽高比切换 ── */
   const handleAspectChange = useCallback(

@@ -307,18 +307,20 @@ export async function resolvePromptToChatContent(rawPrompt: string, options?: { 
         lastIndex = chipRegex.lastIndex;
         continue;
       }
-      const mergedUrl = dramaAsset && mergeAll
-        ? await resolveMergedCharacterImage(
-          dramaAsset,
-          nodes as Array<{ id: string; data?: Record<string, unknown> }>,
-        )
-        : null;
-      if (dramaAsset && mergedUrl) {
-        const key = `drama:${dramaId}`;
-        const idx = imageKeyToIndex.get(key) ?? appendImage(key, { url: mergedUrl });
-        parts.push(`图片${idx}（${dramaAsset.name || dramaName} 全部参考图）`);
-        lastIndex = chipRegex.lastIndex;
-        continue;
+      if (dramaAsset && mergeAll) {
+        // 拼图单独编号，前一次只取到主图时，这里还能再试一次。
+        const key = `drama-merged:${assetId}`;
+        let idx = imageKeyToIndex.get(key);
+        if (idx === undefined) {
+          const url = await resolveMergedCharacterImage(dramaAsset, nodes);
+          signal?.throwIfAborted();
+          if (url) idx = appendImage(key, { url });
+        }
+        if (idx !== undefined) {
+          parts.push(`图片${idx}（${dramaAsset.name || dramaName} 全部参考图）`);
+          lastIndex = chipRegex.lastIndex;
+          continue;
+        }
       }
       const imgRef = resolvePromptDramaImageRef(dramaAsset, nodes, referenceImageId, dramaName);
       if (imgRef) {

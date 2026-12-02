@@ -130,6 +130,35 @@ describe('asset index batch persistence', () => {
     await expect(db.getAssetImageRecords(undefined, (row) => row.assetId === 'current')).resolves.toEqual([rebound]);
   });
 
+  it('按本轮素材身份读取旧标签和图片，原生标签和图片只取一次', async () => {
+    const db = await import('../../src/services/indexedDbService');
+    const native = await import('../../src/services/indexedDb/nativeAssetRepository');
+    const { STORE_ASSET_META_V2, STORE_METADATA } = await import('../../src/services/indexedDb/schema');
+    const nativeId = 'na2-00000000-0000-4000-8000-000000000001';
+    const legacyTags = { assetId: 'current', tags: [], updatedAt: 2 };
+    const nativeTags = { assetId: nativeId, tags: ['角色'], updatedAt: 1 };
+    const rebound = { id: 'asset-image:previous', assetId: 'current' };
+    const nativeImage = { id: `asset-image:${nativeId}:digest`, assetId: nativeId, contentDigest: 'a'.repeat(64),
+      fileName: 'hero.png', prompt: '', references: [], revision: 1, updatedAt: 2 };
+    await seed(STORE_ASSET_META_V2, [legacyTags, { ...legacyTags, assetId: 'unrelated' }]);
+    await seed(STORE_METADATA, [rebound, { id: 'asset-image:unrelated', assetId: 'unrelated' }]);
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    const readNative = vi.spyOn(native, 'readNativeAssets').mockResolvedValue([{ assetId: nativeId, projectId: 'project', ownerId: 'project',
+      rootRef: 'root', primary: true, relativePath: 'hero.png', bytes: 1, sha256: 'a'.repeat(64), createdAt: 1, tags: nativeTags, images: [nativeImage] }]);
+    const signal = new AbortController().signal;
+
+    await expect(db.getAssetMetadataForAssets(new Set())).resolves.toEqual({ tags: new Map(), images: [] });
+    await expect(db.getAssetMetadataForAssets(new Set([nativeId]), { signal: AbortSignal.abort() })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(readNative).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+    await expect(db.getAssetMetadataForAssets(new Set(['current', nativeId, 'missing']), { signal })).resolves.toEqual({
+      tags: new Map([['current', legacyTags], [nativeId, nativeTags]]), images: [rebound, nativeImage],
+    });
+    const legacyKeys = get.mock.calls.flatMap(([key], i) => (get.mock.contexts[i] as IDBObjectStore).name === STORE_ASSET_META_V2 ? [key] : []);
+    expect(legacyKeys).toEqual(['current', 'missing']);
+    expect(readNative).toHaveBeenCalledExactlyOnceWith({ signal }, [nativeId]);
+  });
+
   it('非零修改时间只查旧索引，修改时间为零时仍查原生恢复素材', async () => {
     const db = await import('../../src/services/indexedDbService');
     const native = await import('../../src/services/indexedDb/nativeAssetRepository');

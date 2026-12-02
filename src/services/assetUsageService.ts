@@ -12,6 +12,7 @@ import { listProjectCatalog } from './projectModelRouter';
 import { GENERAL_ASSISTANT_SCOPE_ID } from './chat/assistantScope';
 import { readNativeProjectCapture, listNativeRetiredCanvasIds, type NativeProjectAggregate } from './indexedDb/nativeProjectRepository';
 import { visitProjectImportRecoveries } from './indexedDb/projectImportRepository';
+import { indexNativeVideoEditorProjectsByCanvas } from './indexedDb/nativeVideoEditorRepository';
 import { matchesNativeProjectCatalogBinding, projectNativeCatalogEntry, type NativeProjectViewItem } from '../store/nativeProjectView';
 import {
   getProjectById, getAllGlobalCharacters, getAllGlobalDramaAssets,
@@ -274,6 +275,7 @@ export async function loadAssetUsage(target: AssetUsageProbe | readonly AssetUsa
     nativeRoots.set(ownerId, roots);
   }
   const rootsByProject = new Map<string, string | undefined>();
+  const nativeEditors = await indexNativeVideoEditorProjectsByCanvas(new Set(nativeCaptures.keys()), { signal });
   const recoveryChecks = new Map<string, (value: unknown) => void>();
   for (const project of projects.values()) {
     check(signal);
@@ -352,7 +354,7 @@ export async function loadAssetUsage(target: AssetUsageProbe | readonly AssetUsa
       cursor = page.nextCursor;
     } while (cursor);
     await scanConversationsAndTasks(project.id, project.id, project.name, (value) => matchesAssetUsage(value, target, context));
-    for (const editor of await listVideoEditorProjectsByProject(project.id)) if (matchesAssetUsage(editor, target, context)) add({ key: `video-editor:${editor.id}`, kind: 'video-editor',
+    for (const editor of await listVideoEditorProjectsByProject(project.id, nativeEditors)) if (matchesAssetUsage(editor, target, context)) add({ key: `video-editor:${editor.id}`, kind: 'video-editor',
       projectId: project.id, projectName: project.name, nodeId: editor.nodeId, name: t('剪辑工程') });
   }
   if (recoveryChecks.size) await visitProjectImportRecoveries((recovery) => {
@@ -392,7 +394,7 @@ export async function loadAssetUsage(target: AssetUsageProbe | readonly AssetUsa
         cursor = page.nextCursor;
       } while (cursor);
       await scanConversationsAndTasks(id, view.id, view.name, matches);
-      for (const editor of await listVideoEditorProjectsByProject(id)) if (matches(editor)) add({ key: `video-editor:${editor.id}`, kind: 'video-editor',
+      for (const editor of await listVideoEditorProjectsByProject(id, nativeEditors)) if (matches(editor)) add({ key: `video-editor:${editor.id}`, kind: 'video-editor',
         projectId: view.id, projectName: view.name, name: t('剪辑工程') });
     }
   }

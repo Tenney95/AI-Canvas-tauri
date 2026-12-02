@@ -126,17 +126,25 @@ describe('MCP 剪辑工程', () => {
     await expect(createControlledEditor(context(), { shotlistNodeId: sheet.id })).rejects.toThrow('素材节点不存在');
     expect((await listControlledEditors(context())).total).toBe(before);
   });
-  it('updates cut timing, overlay text and music in one versioned write', async () => {
+  it('preserves overlay timing and envelopes across versioned track edits', async () => {
     const created = await createControlledEditor(context(), { nodeIds: ['image'] });
     const main = track(); main.clips.push({ ...main.clips[0], id: 'c2', timelineStart: 99, sourceOut: 20 });
+    const points = [{ t: 0, gain: 0 }, { t: 1, gain: 1 }, { t: 24, gain: 0 }];
+    const music: VideoEditorTrackInput = { id: 'bgm', kind: 'audio', name: '音乐', clips: [
+      { id: 'music', kind: 'video', nodeId: 'audio', sourceIn: 2, sourceOut: 26, timelineStart: 4.5, volume: 0.4, volumePoints: points },
+    ] };
     const next = await updateControlledEditor(context(), { editorId: created.editorId, expectedVersion: created.version,
-      tracks: [main, { id: 'bgm', kind: 'audio', name: '音乐', clips: [
-        { id: 'music', kind: 'video', nodeId: 'audio', sourceIn: 2, sourceOut: 26, timelineStart: 0, volume: 0.4,
-          volumePoints: [{ t: 0, gain: 0 }, { t: 1, gain: 1 }, { t: 24, gain: 0 }] },
-      ] }], output: { width: 1920, height: 1080, frameRate: 24 } });
-    expect(next.duration).toBe(24); expect(next.tracks[0].clips[1].timelineStart).toBe(4);
+      tracks: [main, music], output: { width: 1920, height: 1080, frameRate: 24 } });
+    expect(next.duration).toBe(28.5); expect(next.tracks[0].clips[1].timelineStart).toBe(4);
+    expect(next.tracks[1].clips[0]).toMatchObject({ timelineStart: 4.5, volumePoints: points });
     expect(next.version).not.toBe(created.version);
     await expect(updateControlledEditor(context(), { editorId: created.editorId, expectedVersion: created.version, name: 'stale' })).rejects.toThrow('版本');
+    delete music.clips[0].volumePoints;
+    const cleared = await updateControlledEditor(context(), { editorId: created.editorId, expectedVersion: next.version, tracks: [main, music] });
+    expect(cleared.tracks[1].clips[0].volumePoints).toBeUndefined();
+    const removed = await updateControlledEditor(context(), { editorId: created.editorId, expectedVersion: cleared.version, tracks: [main] });
+    expect(removed.tracks.map((item) => item.id)).toEqual(['main']);
+    expect(removed.duration).toBe(24);
   });
   it('binds an authorized video node as an audio-only track for preserving the original sound', () => {
     const video = mediaNode('original', 'source-video');
@@ -202,11 +210,14 @@ describe('MCP 剪辑工程', () => {
     await expect(updateControlledEditor(context(), { editorId: created.editorId, expectedVersion: created.version, name: 'x' })).rejects.toThrow('关闭');
   });
   it.each([
+    (tracks: VideoEditorTrackInput[]) => { tracks[0].overlay = true; },
+    (tracks: VideoEditorTrackInput[]) => { tracks[0].clips[0].timelineStart = -1; },
     (tracks: VideoEditorTrackInput[]) => { tracks[0].clips[0].sourceOut = 0; },
     (tracks: VideoEditorTrackInput[]) => { tracks[0].clips[0].sourceOut = 301; },
     (tracks: VideoEditorTrackInput[]) => { tracks[0].clips[0].nodeId = 'missing'; },
     (tracks: VideoEditorTrackInput[]) => { tracks[0].clips[0].id = 'main'; },
     (tracks: VideoEditorTrackInput[]) => { tracks[0].clips[0].volumePoints = [{ t: 1, gain: 1 }, { t: 0, gain: 1 }]; },
+    (tracks: VideoEditorTrackInput[]) => { tracks[0].clips[0].volumePoints = [{ t: 1, gain: 1 }, { t: 1, gain: 0.5 }]; },
     (tracks: VideoEditorTrackInput[]) => { tracks[0].clips[0].transitionIn = { kind: 'fade', duration: 5 }; },
   ])('rejects invalid cuts, missing media, IDs, envelopes and transitions', (edit) => {
     const tracks = [track()]; edit(tracks); expect(() => bindVideoEditorTracks(tracks)).toThrow();

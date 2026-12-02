@@ -9,7 +9,7 @@ import type { SharedAssetConflict, SharedAssetMapping, SharedAssetOutboxEntry, S
   SharedAssetSyncStatus, SharedProjectBinding, SharedSyncBindingIdentity, SharedSyncDraft, SharedSyncMediaKind,
   SharedSyncMemberKind, SharedSyncOperationInput, SharedSyncPayload, SharedSyncPublishResult,
   SharedSyncRemoteAsset, SharedSyncRevision, SharedSyncHead } from '../../types/assetSync';
-import { getAllAssetMeta, getAllProjects, getAssetImageRecordsForAssets, getAssetIndexById, getAssetMetaById,
+import { getAllProjects, getAssetMetadataForAssets, getAssetImageRecordsForAssets, getAssetIndexById, getAssetMetaById,
   type AssetIndexRecord, type AssetMetaRecord } from '../indexedDbService';
 import { loadSharedAssetSyncState, patchSharedAssetSyncOperation, putSharedAssetSyncPlan,
   type SharedAssetSyncCommitInput, type SharedAssetSyncCommitResult } from '../indexedDb/sharedAssetSyncRepository';
@@ -378,18 +378,21 @@ function newOperation(mapping: SharedAssetMapping, direction: 'upload' | 'downlo
     ...(remote ? { revision: remote.revision, revisionDigest: remote.head.revisionDigest } : {}),
     phase: 'planned', createdAt: Date.now(), updatedAt: Date.now() };
 }
-async function persist(session: SharedAssetSyncSession, mapping: SharedAssetMapping, operation?: SharedAssetOutboxEntry, conflicts?: SharedAssetConflict[]): Promise<void> {
+async function persist(session: SharedAssetSyncSession, mappings: SharedAssetMapping[], operation?: SharedAssetOutboxEntry, conflicts?: SharedAssetConflict[]): Promise<void> {
   guard(session.context);
-  await putSharedAssetSyncPlan({ ownerId: session.context.binding.ownerId, mappings: [mapping], outbox: operation ? [operation] : [],
-    expectedMappings: session.savedMappings.has(mapping.id) ? [session.savedMappings.get(mapping.id)!] : [], conflicts });
-  session.savedMappings.set(mapping.id, structuredClone(mapping)); guard(session.context);
+  const saved = structuredClone(mappings);
+  for (const mapping of saved) mapping.generation ??= 'legacy';
+  const expectedMappings = saved.flatMap(({ id }) => session.savedMappings.get(id) ?? []);
+  await putSharedAssetSyncPlan({ ownerId: session.context.binding.ownerId, mappings: saved, outbox: operation ? [operation] : [], expectedMappings, conflicts });
+  for (const mapping of saved) session.savedMappings.set(mapping.id, mapping);
+  guard(session.context);
 }
 async function conflict(session: SharedAssetSyncSession, mapping: SharedAssetMapping, reason: SharedAssetConflict['reason'], remote?: SharedSyncRemoteAsset,
   operation?: SharedAssetOutboxEntry): Promise<SharedAssetOutboxEntry | undefined> {
   const row: SharedAssetConflict = { ...identity(session.context.binding), id: crypto.randomUUID(), sharedAssetId: mapping.sharedAssetId,
     kind: mapping.kind, operationId: operation?.operationId, baseRevisionId: mapping.acceptedRevisionId,
     remoteRevisionId: remote?.head.revisionId, reason, createdAt: Date.now() };
-  await persist(session, mapping, undefined, [row]);
+  await persist(session, [mapping], undefined, [row]);
   if (operation) return patchSharedAssetSyncOperation(operation.operationId, { phase: 'conflict', errorCode: 'conflict' });
 }
 async function operationPhase(item: SessionOperation, phase: SharedAssetOutboxEntry['phase'], extra: Partial<Pick<SharedAssetOutboxEntry, 'revision' | 'revisionDigest' | 'errorCode'>> = {}) {
@@ -451,7 +454,7 @@ async function cleanupInputs(session: SharedAssetSyncSession, operation: SharedA
   await remove(path, { recursive: true });
 }
 async function prepare(session: SharedAssetSyncSession, item: SessionOperation, draft: SharedSyncDraft, sources: Source[]): Promise<void> {
-  await persist(session, item.mapping, { ...item.operation, draft }); item.operation.draft = draft;
+  await persist(session, [item.mapping], { ...item.operation, draft }); item.operation.draft = draft;
   await operationPhase(item, 'preparing');
   const staged: Array<{ mediaId: string; filePath: string }> = [];
   let directory: string | undefined;
@@ -530,11 +533,11 @@ export async function buildSharedAssetSyncPreview(context: SharedAssetSyncContex
     else for (const reference of asset.revision.payload.imageMetadata?.references ?? []) member(mapping, 'imageReference', reference.id, true);
   }
   if (new Set(session.mappings.map((mapping) => mapping.sharedAssetId)).size !== session.mappings.length) throw new Error('共享资产映射存在歧义');
-  for (const mapping of session.mappings) {
-    await persist(session, mapping);
+  const batchSize = 128;
+  for (let offset = 0; offset < session.mappings.length; offset += batchSize) {
+    await persist(session, session.mappings.slice(offset, offset + batchSize));
   }
   const files = new Map<string, LocalFile>();
-  const tags = new Map((await getAllAssetMeta()).map((record) => [record.assetId, record]));
   const projectIds = entry?.dataModel === 'native'
     ? [entry.project.id, ...projectNativeCatalogEntry(entry).map((project) => project.id)]
     : context.projects.filter((project) => project.id === ownerId || project.parentId === ownerId).map((project) => project.id);
@@ -558,7 +561,7 @@ export async function buildSharedAssetSyncPreview(context: SharedAssetSyncContex
       const index = await getAssetIndexById(file.assetId);
       if (!index || index.source !== 'project' || !index.projectId || !projectIds.includes(index.projectId)
         || index.status !== 'online' || pathKey(index.path) !== pathKey(file.path)) throw new Error('项目文件身份已变化，请重新预览');
-      files.set(pathKey(file.path), { file, index, tags: tags.get(file.assetId) ?? null, image: null,
+      files.set(pathKey(file.path), { file, index, tags: null, image: null,
         imageRecordsSnapshot: [] });
     }
   }
@@ -587,15 +590,19 @@ export async function buildSharedAssetSyncPreview(context: SharedAssetSyncContex
     const currentFile = mapping.kind === 'file' && mapping.currentFileAssetId === index.assetId;
     const relativePath = currentFile ? fileDisplayPath(mapping, index) : index.relativePath;
     const name = relativePath?.split('/').at(-1) ?? index.path.split(/[\\/]/).at(-1)!;
-    const local: LocalFile = { index, tags: tags.get(index.assetId) ?? null, image: null,
+    const local: LocalFile = { index, tags: null, image: null,
       imageRecordsSnapshot: [], file: {
       assetId: index.assetId, name, path: index.path, relativePath,
       category, size: info.size, source: 'project', availability: 'online' } };
     fileById.set(index.assetId, local); files.set(pathKey(index.path), local);
   }
-  const imageRecords = await readLocalImageRecords(fileById.keys(), context.signal);
+  const metadata = await getAssetMetadataForAssets(new Set(fileById.keys()), { signal: context.signal });
   guard(context);
-  for (const local of fileById.values()) local.imageRecordsSnapshot = imageRecords.get(local.index.assetId) ?? [];
+  const imageRecords = groupImageRecords(metadata.images);
+  for (const local of fileById.values()) {
+    local.tags = metadata.tags.get(local.index.assetId) ?? null;
+    local.imageRecordsSnapshot = imageRecords.get(local.index.assetId) ?? [];
+  }
   // 旧版将未知提交写成终态冲突；仅恢复其原待办身份，不创建替代版本或推断已清理。
   const unresolvedUnknown = new Set<string>();
   for (const row of stored.conflicts.filter((row) => sameBinding(row, context.binding) && row.reason === 'unknownCommit')) {
@@ -652,7 +659,7 @@ export async function buildSharedAssetSyncPreview(context: SharedAssetSyncContex
       }
       const prior = stored.conflicts.find((row) => sameBinding(row, context.binding) && row.sharedAssetId === mapping.sharedAssetId
         && row.reason === 'remoteDeleted' && row.remoteRevisionId === deleted.revisionId && row.baseRevisionId === mapping.acceptedRevisionId);
-      await persist(session, mapping, undefined, [prior ?? { ...identity(context.binding), id: crypto.randomUUID(),
+      await persist(session, [mapping], undefined, [prior ?? { ...identity(context.binding), id: crypto.randomUUID(),
         sharedAssetId: mapping.sharedAssetId, kind: mapping.kind, baseRevisionId: mapping.acceptedRevisionId,
         remoteRevisionId: deleted.revisionId, reason: 'remoteDeleted', createdAt: Date.now() }]);
       previewItem(session, mapping, card?.name ?? local?.file.name ?? itemName(mapping), 'conflict',
@@ -748,7 +755,7 @@ export async function buildSharedAssetSyncPreview(context: SharedAssetSyncContex
     }
     if (!card && !local) {
       if (cloud && !mapping.acceptedRevisionId) {
-        const operation = newOperation(mapping, 'download', cloud); await persist(session, mapping, operation);
+        const operation = newOperation(mapping, 'download', cloud); await persist(session, [mapping], operation);
         session.operations.push({ operation, mapping, remote: cloud }); previewItem(session, mapping, itemName(mapping, cloud.revision), 'download');
       } else if (mapping.acceptedRevisionId) {
         await conflict(session, mapping, 'missingLocal', cloud);
@@ -811,8 +818,9 @@ export async function buildSharedAssetSyncPreview(context: SharedAssetSyncContex
               }
               const info = await lstat(index.path);
               if (!info.isFile || info.isSymlink || info.size !== index.size) throw new Error('资产媒体已变化，请先修复身份');
-              found = { index, tags: tags.get(index.assetId) ?? null, image: null,
-                imageRecordsSnapshot: await getAssetImageRecordsForAssets(new Set([index.assetId]), context.signal), file: {
+              const details = await getAssetMetadataForAssets(new Set([index.assetId]), { signal: context.signal });
+              guard(context);
+              found = { index, tags: details.tags.get(index.assetId) ?? null, image: null, imageRecordsSnapshot: details.images, file: {
                 assetId: index.assetId, path: index.path, name: index.path.split(/[\\/]/).at(-1)!,
                 relativePath: index.relativePath, category: getFileCategory(index.path), size: info.size, source: 'project' } };
               fileById.set(index.assetId, found); files.set(pathKey(index.path), found);
@@ -853,7 +861,7 @@ export async function buildSharedAssetSyncPreview(context: SharedAssetSyncContex
           previewItem(session, mapping, card?.name ?? local!.file.name, 'blocked', missingRemoteDependency);
           continue;
         }
-        const download = newOperation(mapping, 'download', cloud); await persist(session, mapping, download);
+        const download = newOperation(mapping, 'download', cloud); await persist(session, [mapping], download);
         session.operations.push({ operation: download, mapping, remote: cloud, local, mediaLocals: item.mediaLocals });
         previewItem(session, mapping, card?.name ?? local!.file.name, 'download');
       } else if (mapping.baselineDigest === digest && cloud) {
@@ -919,10 +927,9 @@ export async function buildSharedAssetSyncPreview(context: SharedAssetSyncContex
   return session;
 }
 
-async function readLocalImageRecords(ids: Iterable<string>, signal?: AbortSignal) {
-  const assetIds = new Set(ids);
+function groupImageRecords(records: AssetImageRecord[]) {
   const byAsset = new Map<string, AssetImageRecord[]>();
-  for (const record of await getAssetImageRecordsForAssets(assetIds, signal)) {
+  for (const record of records) {
     const group = byAsset.get(record.assetId);
     if (group) group.push(record);
     else byAsset.set(record.assetId, [record]);
@@ -946,7 +953,7 @@ async function verifyLocalFiles(files: readonly LocalFile[], assertCurrent: () =
     }
   }
   // 文件和参考图核对完再读一次当前记录，预览时没有专属信息的文件也要核对。
-  const current = await readLocalImageRecords(files.map(({ index }) => index.assetId), signal);
+  const current = groupImageRecords(await getAssetImageRecordsForAssets(new Set(files.map(({ index }) => index.assetId)), signal));
   assertCurrent();
   if (files.some((file) => !configValuesEqual(current.get(file.index.assetId) ?? [], file.imageRecordsSnapshot))) {
     throw new Error('图片专属信息已变化，请重新预览');

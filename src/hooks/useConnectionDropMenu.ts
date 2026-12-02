@@ -9,6 +9,7 @@ import { getWsagentMediaOutputKind, isCanvasConnectionValid } from '../store/sto
 import type { BaseNodeData, NodeType } from '../types';
 import { getPreferredNodeModel } from '../services/modelPreferenceService';
 import { createUiNodeData } from '../services/uiNodeCreationData';
+import { getCanvasNodeById } from '../utils/canvasRenderProjection';
 
 const SELECTION_MENU_TYPE = '__selection__';
 
@@ -322,7 +323,7 @@ export function useConnectionDropMenu(smoothLine: boolean) {
     [menu, reactFlowInstance, addNodeWithEdge, addNodeFromSelection, smoothLine],
   );
 
-  const sourceNode = nodes.find((n) => n.id === menu.sourceNodeId);
+  const sourceNode = menu.visible && menu.sourceNodeId ? getCanvasNodeById(nodes, menu.sourceNodeId) : undefined;
   const connectionMenuMap = menu.direction === 'input'
     ? INPUT_CONNECTION_MENU_MAP
     : CONNECTION_MENU_MAP;

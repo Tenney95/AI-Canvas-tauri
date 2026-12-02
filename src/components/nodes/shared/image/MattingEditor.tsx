@@ -9,6 +9,7 @@ import MattingToolbar from './MattingToolbar';
 import { MAX_MATTING_CANVAS_EDGE, MAX_MATTING_HISTORY_BYTES } from './imageResourceBudget';
 import { floodFillImageData, trimImageDataHistory } from './mattingUtils';
 import { loadSafeImage } from './imageUtils';
+import { createFrameCoalescer } from '../../../../utils/frameCoalescer';
 import { useDialogFocus } from '../../../../hooks/useDialogFocus';
 import { useT } from '../../../../i18n';
 
@@ -46,6 +47,7 @@ export default function MattingEditor({
   const strokeBaseline = useRef<ImageData | null>(null);
   const strokePoints = useRef<{ x: number; y: number }[]>([]);
   const isDrawing = useRef(false);
+  const strokeFrames = useMemo(() => createFrameCoalescer<() => void>((draw) => draw()), []);
   const historyRef = useRef<ImageData[]>([]);
   const loadEpochRef = useRef(0);
   const canvasReadyRef = useRef(false);
@@ -87,9 +89,6 @@ export default function MattingEditor({
     const canvas = canvasRef.current;
     return () => {
       historyRef.current = [];
-      strokeBaseline.current = null;
-      strokePoints.current = [];
-      isDrawing.current = false;
       if (canvas) {
         canvas.width = 1;
         canvas.height = 1;
@@ -100,14 +99,15 @@ export default function MattingEditor({
   useLayoutEffect(() => {
     loadEpochRef.current += 1;
     canvasReadyRef.current = false;
-    isDrawing.current = false;
-    strokeBaseline.current = null;
-    strokePoints.current = [];
     return () => {
       loadEpochRef.current += 1;
       canvasReadyRef.current = false;
+      strokeFrames.cancel();
+      isDrawing.current = false;
+      strokeBaseline.current = null;
+      strokePoints.current = [];
     };
-  }, [isOpen, imageUrl, initialMask]);
+  }, [isOpen, imageUrl, initialMask, strokeFrames]);
 
   const resetView = useCallback(() => {
     setScale(1);
@@ -198,6 +198,15 @@ export default function MattingEditor({
     });
   }, []);
 
+  const finishStroke = useCallback(() => {
+    if (!isDrawing.current) return;
+    strokeFrames.flush();
+    isDrawing.current = false;
+    strokeBaseline.current = null;
+    strokePoints.current = [];
+    pushHistory();
+  }, [pushHistory, strokeFrames]);
+
   const restoreHistory = useCallback((idx: number) => {
     const canvas = canvasRef.current;
     if (!canvas || !canvasReadyRef.current) return;
@@ -230,6 +239,7 @@ export default function MattingEditor({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
+      finishStroke();
       // 中键 或 空格+左键 → 平移视图（不绘制）
       if (e.button === 1 || spaceDown.current) {
         isPanning.current = true;
@@ -259,12 +269,30 @@ export default function MattingEditor({
       strokeBaseline.current = ctx.getImageData(0, 0, canvas.width, canvas.height);
       strokePoints.current = [{ x, y }];
     },
-    [tool, brushMode, getCanvasCoords],
+    [tool, brushMode, finishStroke, getCanvasCoords],
   );
+
+  const drawStroke = useCallback(() => {
+    const ctx = canvasRef.current?.getContext('2d');
+    const baseline = strokeBaseline.current;
+    const points = strokePoints.current;
+    if (!ctx || !baseline || !points.length) return;
+    ctx.putImageData(baseline, 0, 0);
+    ctx.save();
+    ctx.globalCompositeOperation = tool === 'brush' && brushMode === 'normal' ? 'source-over' : 'destination-out';
+    ctx.strokeStyle = tool === 'brush' ? MASK_COLOR : '#000';
+    ctx.lineWidth = brushSize;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(points[0].x, points[0].y);
+    for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+    ctx.stroke();
+    ctx.restore();
+  }, [tool, brushMode, brushSize]);
 
   const handlePointerMove = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
-      // 平移视图
       if (isPanning.current) {
         const dx = e.clientX - panStart.current.x;
         const dy = e.clientY - panStart.current.y;
@@ -273,41 +301,12 @@ export default function MattingEditor({
       }
       if (!canvasReadyRef.current || !isDrawing.current || tool === 'bucket') return;
       e.preventDefault();
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-
       const [x, y] = getCanvasCoords(e);
+      // 每个点都留下，一帧内只用最新的笔刷设置重画一次完整笔迹。
       strokePoints.current.push({ x, y });
-
-      const baseline = strokeBaseline.current;
-      if (baseline) ctx.putImageData(baseline, 0, 0);
-
-      const points = strokePoints.current;
-      if (points.length < 1) return;
-
-      const op =
-        tool === 'brush'
-          ? (brushMode === 'normal' ? 'source-over' : ('destination-out' as const))
-          : ('destination-out' as const);
-      const color = tool === 'brush' ? MASK_COLOR : '#000';
-
-      ctx.save();
-      ctx.globalCompositeOperation = op;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = brushSize;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.beginPath();
-      ctx.moveTo(points[0].x, points[0].y);
-      for (let i = 1; i < points.length; i++) {
-        ctx.lineTo(points[i].x, points[i].y);
-      }
-      ctx.stroke();
-      ctx.restore();
+      strokeFrames.schedule(drawStroke);
     },
-    [tool, brushMode, brushSize, getCanvasCoords],
+    [drawStroke, getCanvasCoords, strokeFrames, tool],
   );
 
   const handlePointerUp = useCallback(
@@ -321,49 +320,49 @@ export default function MattingEditor({
       }
       const canvas = canvasRef.current;
       if (canvas?.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
-      if (!isDrawing.current) return;
-      isDrawing.current = false;
-      strokeBaseline.current = null;
-      strokePoints.current = [];
-      pushHistory();
+      finishStroke();
     },
-    [pushHistory],
+    [finishStroke],
   );
 
   // ── Undo / Redo / Clear ──
   const handleUndo = useCallback(() => {
     if (!canvasReadyRef.current) return;
+    finishStroke();
     setHistory((current) => {
       const newIdx = current.idx - 1;
       if (newIdx < 0) return current;
       restoreHistory(newIdx);
       return { ...current, idx: newIdx };
     });
-  }, [restoreHistory]);
+  }, [finishStroke, restoreHistory]);
 
   const handleRedo = useCallback(() => {
     if (!canvasReadyRef.current) return;
+    finishStroke();
     setHistory((current) => {
       const newIdx = current.idx + 1;
       if (newIdx >= historyRef.current.length) return current;
       restoreHistory(newIdx);
       return { ...current, idx: newIdx };
     });
-  }, [restoreHistory]);
+  }, [finishStroke, restoreHistory]);
 
   const handleClear = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas || !canvasReadyRef.current) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+    finishStroke();
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     pushHistory();
-  }, [pushHistory]);
+  }, [finishStroke, pushHistory]);
 
   // ── Save ──
   const handleSave = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas || !canvasReadyRef.current) return;
+    strokeFrames.flush();
     // 画布内部是满 alpha；导出时统一乘以显示透明度，得到处处一致的半透明蒙版
     const out = document.createElement('canvas');
     try {
@@ -379,7 +378,7 @@ export default function MattingEditor({
       out.width = 1;
       out.height = 1;
     }
-  }, [onSave]);
+  }, [onSave, strokeFrames]);
 
   // ── Keyboard shortcuts ──
   useEffect(() => {
@@ -532,6 +531,7 @@ export default function MattingEditor({
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
             />
           </div>
         </div>

@@ -1513,18 +1513,54 @@ export async function getAllAssetMeta(): Promise<AssetMetaRecord[]> {
   const [legacy, native] = await Promise.all([legacy_getAllAssetMeta(), (await import('./indexedDb/nativeAssetRepository')).readNativeAssets()]);
   return [...legacy, ...native.flatMap((asset) => asset.tags ? [asset.tags] : [])];
 }
-/** 找回的旧图片可能沿用原主键，只有记录里的 assetId 表示现在的归属。 */
-export async function getAssetImageRecordsForAssets(assetIds: ReadonlySet<string>, signal?: AbortSignal): Promise<AssetImageRecord[]> {
+async function readLegacyAssetTags(assetIds: readonly string[], signal?: AbortSignal): Promise<Map<string, AssetMetaRecord>> {
+  const tags = new Map<string, AssetMetaRecord>();
+  if (!assetIds.length) return tags;
+  const db = await openDB();
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_ASSET_META_V2, 'readonly');
+    const store = tx.objectStore(STORE_ASSET_META_V2);
+    const keys = assetIds.values();
+    const read = () => {
+      if (signal?.aborted) return;
+      const key = keys.next();
+      if (key.done) return;
+      const request = store.get(key.value);
+      request.onsuccess = () => {
+        if (request.result) tags.set(key.value, request.result);
+        read();
+      };
+    };
+    for (let i = 0; i < Math.min(128, assetIds.length); i++) read();
+    tx.oncomplete = () => signal?.aborted ? reject(signal.reason) : resolve(tags);
+    tx.onabort = tx.onerror = () => reject(tx.error ?? new Error('素材标签读取失败'));
+  });
+}
+
+/** 同步同时需要标签和图片记录时，每个原生素材只读一次。 */
+export async function getAssetMetadataForAssets(assetIds: ReadonlySet<string>, { signal, includeTags = true }: {
+  signal?: AbortSignal; includeTags?: boolean;
+} = {}) {
   signal?.throwIfAborted();
   const nativeIds = [...assetIds].filter((id) => id.startsWith('na2-'));
-  const records = nativeIds.length === assetIds.size ? [] : await legacy_getAssetImageRecords(signal, (record) => assetIds.has(record.assetId));
-  if (!nativeIds.length) return records;
-  const repository = await import('./indexedDb/nativeAssetRepository');
-  for (const asset of await repository.readNativeAssets({ signal }, nativeIds)) {
-    for (const image of asset.images ?? []) records.push(image);
+  const tags = includeTags && nativeIds.length < assetIds.size
+    ? await readLegacyAssetTags([...assetIds].filter((id) => !id.startsWith('na2-')), signal) : new Map<string, AssetMetaRecord>();
+  // 找回的旧图片可能沿用原主键，只有记录里的 assetId 表示现在的归属。
+  const images = nativeIds.length === assetIds.size ? [] : await legacy_getAssetImageRecords(signal, (record) => assetIds.has(record.assetId));
+  if (nativeIds.length) {
+    const repository = await import('./indexedDb/nativeAssetRepository');
+    for (const asset of await repository.readNativeAssets({ signal }, nativeIds)) {
+      if (includeTags && asset.tags) tags.set(asset.assetId, asset.tags);
+      for (const image of asset.images ?? []) images.push(image);
+    }
   }
   signal?.throwIfAborted();
-  return records;
+  return { tags, images };
+}
+
+export async function getAssetImageRecordsForAssets(assetIds: ReadonlySet<string>, signal?: AbortSignal): Promise<AssetImageRecord[]> {
+  return (await getAssetMetadataForAssets(assetIds, { signal, includeTags: false })).images;
 }
 export async function getAssetImageRecords(signal?: AbortSignal, matches?: (record: AssetImageRecord) => boolean): Promise<AssetImageRecord[]> {
   signal?.throwIfAborted();

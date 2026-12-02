@@ -119,14 +119,14 @@ export async function revokeNativeVideoEditorSession(canvasId: string, sessionId
   } finally { db.close(); }
 }
 
-/** 归档/恢复检查使用所有活动及墓碑画布的原始工程；不依赖画布仍然活动。 */
-export async function listNativeVideoEditorProjectsForProject(projectId: string, options: NativeProjectOptions = {}): Promise<VideoEditorProjectRecord[]> {
-  if (!isNativeProjectId(projectId)) throw new Error('新项目身份无效');
+async function visitNativeVideoEditorProjects(projectIds: ReadonlySet<string>, visit: (owner: string, record: VideoEditorProjectRecord) => void,
+  options: NativeProjectOptions): Promise<void> {
+  if (![...projectIds].every(isNativeProjectId)) throw new Error('新项目身份无效');
+  if (!projectIds.size) return;
   const db = await openNativeProjectDatabase(false, options);
-  if (!db) return [];
+  if (!db) return;
   try {
-    return await transact(db, 'readonly', options, async (tx) => {
-      const result: VideoEditorProjectRecord[] = [];
+    await transact(db, 'readonly', options, async (tx) => {
       await new Promise<void>((resolve, reject) => {
         const cursor = tx.objectStore(EXCHANGE).openCursor(IDBKeyRange.bound(PREFIX, `${PREFIX}\uffff`));
         cursor.onsuccess = () => {
@@ -136,14 +136,38 @@ export async function listNativeVideoEditorProjectsForProject(projectId: string,
           if (!row || row.kind !== 'video-editor-v1' || typeof row.ownerProjectId !== 'string' || !isNativeProjectId(row.ownerProjectId)
             || typeof row.canvasId !== 'string' || !isNativeCanvasId(row.canvasId) || !row.record
             || row.projectId !== keyFor(row.record.id)) { reject(new Error('剪辑工程索引损坏')); return; }
-          if (row.ownerProjectId === projectId) { try { validateStored(row.record, row.canvasId); result.push(row.record); } catch (error) { reject(error); return; } }
+          if (projectIds.has(row.ownerProjectId)) {
+            try { validateStored(row.record, row.canvasId); visit(row.ownerProjectId, row.record); }
+            catch (error) { reject(error); return; }
+          }
           item.continue();
         };
         cursor.onerror = () => reject(cursor.error ?? new Error('剪辑工程索引读取失败'));
       });
-      return result;
     }, [EXCHANGE]);
   } finally { db.close(); }
+}
+
+/** 归档要按原顺序保留作品里所有画布的剪辑工程，包括已删除的画布。 */
+export async function listNativeVideoEditorProjectsForProject(projectId: string, options: NativeProjectOptions = {}): Promise<VideoEditorProjectRecord[]> {
+  const records: VideoEditorProjectRecord[] = [];
+  await visitNativeVideoEditorProjects(new Set([projectId]), (_owner, record) => records.push(record), options);
+  return records;
+}
+
+/** 一次使用位置检查只扫一次剪辑工程，读取时仍按所属作品和画布取回。 */
+export async function indexNativeVideoEditorProjectsByCanvas(projectIds: ReadonlySet<string>, options: NativeProjectOptions = {}) {
+  const groups = new Map<string, VideoEditorProjectRecord[]>();
+  await visitNativeVideoEditorProjects(projectIds, (owner, record) => {
+    const key = `${owner}/${record.projectId}`;
+    const group = groups.get(key);
+    if (group) group.push(record);
+    else groups.set(key, [record]);
+  }, options);
+  return (owner: string, canvasId: string) => {
+    if (!projectIds.has(owner)) throw new Error('剪辑工程所属作品已变化');
+    return groups.get(`${owner}/${canvasId}`) ?? [];
+  };
 }
 
 /** 已删除画布只能作为只读历史范围，墓碑不是编辑授权。 */

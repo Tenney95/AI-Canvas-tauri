@@ -5,6 +5,7 @@ import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import { useAppStore } from '../store/useAppStore';
 import { getActiveTextSelection, isTextSelectionCurrent, type ActiveTextSelection } from '../utils/textSelection';
 import { startNodeRename } from '../utils/nodeRename';
+import { getCanvasNodeById } from '../utils/canvasRenderProjection';
 import {
   ensureGroupFolder,
   openDirectoryInFileManager,
@@ -240,7 +241,7 @@ export function useNodeContextMenu() {
     'source-image', 'source-video', 'source-audio',
     'ai-markdown', 'ai-storyboard', 'ai-animation',
   ];
-  const currentNode = nodes.find((n) => n.id === menu.nodeId);
+  const currentNode = menu.visible && menu.nodeId ? getCanvasNodeById(nodes, menu.nodeId) : undefined;
   const nodeType = (currentNode?.type) as NodeType | undefined;
   const nodeData = currentNode?.data as BaseNodeData | undefined;
   const showRename = nodeType != null
@@ -432,19 +433,17 @@ export function useNodeContextMenu() {
   // ── 内置视频编辑器（独立窗口）──
   // 右键点在多选内时，把整批可用素材（视频 + 图片）一起送进时间轴
   const editVideoNodes = useMemo(() => {
-    if (!menu.nodeId) return [];
-    const clicked = nodes.find((candidate) => candidate.id === menu.nodeId);
-    if (!clicked) return [];
-    const batch = selectedNodeIds.length > 1 && selectedNodeIds.includes(menu.nodeId)
+    if (!currentNode) return [];
+    const batch = selectedNodeIds.length > 1 && selectedNodeIds.includes(currentNode.id)
       // 按当前选择顺序取节点，保证时间轴排布与用户的选择次序一致
       ? selectedNodeIds
-        .map((id) => nodes.find((candidate) => candidate.id === id))
+        .map((id) => getCanvasNodeById(nodes, id))
         .filter((candidate): candidate is RFNode<BaseNodeData> => !!candidate)
-      : [clicked];
+      : [currentNode];
     return batch
       .map((node) => ({ id: node.id, type: node.type, data: node.data }))
       .filter(isEditableMediaNode);
-  }, [menu.nodeId, nodes, selectedNodeIds]);
+  }, [currentNode, nodes, selectedNodeIds]);
 
   const showEditVideo = editVideoNodes.length > 0 && hasVideoSource(editVideoNodes);
   const editVideoLabel = editVideoNodes.length > 1
@@ -599,7 +598,7 @@ export function useNodeContextMenu() {
     });
   }, [closeMenu, menu.nodeId, t]);
 
-  const isGroupNode = !!menu.nodeId && nodes.some((node) => node.id === menu.nodeId && node.type === 'group');
+  const isGroupNode = currentNode?.type === 'group';
   const menuProps: NodeContextMenuProps = {
     visible: menu.visible,
     position: menu.position,

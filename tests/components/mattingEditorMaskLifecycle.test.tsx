@@ -123,13 +123,21 @@ function replayEffects() {
   for (const slot of slots) slot.cleanup = slot.setup() || undefined;
 }
 const toolbar = (tree: Element[]) => tree.find((element) => element.type === MattingToolbar)!.props as unknown as ComponentProps<typeof MattingToolbar>;
-const pointer = () => ({ button: 0, clientX: 1, clientY: 1, pointerId: 1, preventDefault() {} });
-function paint(tree: Element[]) {
+function sendPointer(tree: Element[], name: string, clientX = 1, clientY = 1) {
   const handlers = tree.find((element) => element.type === 'canvas')!.props;
-  for (const name of ['onPointerDown', 'onPointerMove', 'onPointerUp']) (handlers[name] as (event: unknown) => void)(pointer());
+  (handlers[name] as (event: unknown) => void)({ button: 0, clientX, clientY, pointerId: 1, preventDefault() {} });
+}
+function paint(tree: Element[]) {
+  for (const name of ['onPointerDown', 'onPointerMove', 'onPointerUp']) sendPointer(tree, name);
 }
 async function settle() { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); }
 
+const frames = new Map<number, FrameRequestCallback>();
+function advanceFrame() {
+  const batch = [...frames.values()];
+  frames.clear();
+  for (const callback of batch) callback(0);
+}
 beforeEach(() => {
   driver.index = 0; driver.slots = []; driver.effects = [];
   driver.loadSafeImage.mockReset().mockResolvedValue(safeMask('safe-mask'));
@@ -137,12 +145,54 @@ beforeEach(() => {
   image = { src: '', naturalWidth: 2, naturalHeight: 2, decode: vi.fn(async () => undefined) };
   vi.stubGlobal('window', new EventTarget());
   vi.stubGlobal('document', { body: {}, createElement: () => new Canvas() });
-  vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
-  vi.stubGlobal('cancelAnimationFrame', vi.fn());
+  frames.clear();
+  let frameId = 0;
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frames.set(++frameId, callback);
+    return frameId;
+  });
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
 });
 afterEach(() => { unmount(); vi.unstubAllGlobals(); });
 
 describe('saved mask editing lifecycle', () => {
+  it.each(['onPointerUp', 'onPointerCancel'])('paints every sampled point once per frame and finishes on %s', async (finish) => {
+    const input = props();
+    render(input); flushEffects(); await settle(); advanceFrame();
+    const tree = render(input);
+    sendPointer(tree, 'onPointerDown', 0, 0);
+    sendPointer(tree, 'onPointerMove', 0.5, 0);
+    sendPointer(tree, 'onPointerMove', 1, 0.5);
+    expect(canvas.context.stroke).not.toHaveBeenCalled();
+    advanceFrame();
+    expect(canvas.context.stroke).toHaveBeenCalledTimes(1);
+    expect(canvas.context.lineTo.mock.calls).toEqual([[0.5, 0], [1, 0.5]]);
+
+    sendPointer(tree, 'onPointerMove', 1.5, 1);
+    sendPointer(tree, finish);
+    expect(canvas.context.stroke).toHaveBeenCalledTimes(2);
+    expect(canvas.context.lineTo.mock.calls.slice(2)).toEqual([[0.5, 0], [1, 0.5], [1.5, 1]]);
+    advanceFrame();
+    expect(canvas.context.stroke).toHaveBeenCalledTimes(2);
+    expect(toolbar(render(input)).canUndo).toBe(true);
+    toolbar(render(input)).onUndo();
+    expect(toolbar(render(input)).canUndo).toBe(false);
+  });
+
+  it.each(['source-change', 'close', 'unmount'])('drops a pending brush frame on %s', async (change) => {
+    const input = props();
+    render(input); flushEffects(); await settle(); advanceFrame();
+    const tree = render(input);
+    sendPointer(tree, 'onPointerDown'); sendPointer(tree, 'onPointerMove');
+    if (change === 'unmount') unmount();
+    else {
+      render(change === 'close' ? { ...input, isOpen: false } : { ...input, imageUrl: 'asset://localhost/new.png' });
+      flushEffects();
+    }
+    advanceFrame();
+    expect(canvas.context.stroke).not.toHaveBeenCalled();
+  });
+
   it('still paints and saves a new mask when no initial mask exists', async () => {
     const input = { ...props(), initialMask: undefined };
     render(input); flushEffects(); await settle();

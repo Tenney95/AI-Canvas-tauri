@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GENERAL_ASSISTANT_SCOPE_ID } from '../../src/services/chat/assistantScope';
 import type { AssetUsageTarget } from '../../src/types/assetUsage';
 const io = vi.hoisted(() => ({ projects: vi.fn(), project: vi.fn(), globals: vi.fn(), details: vi.fn(), nativeCapture: vi.fn(), retired: vi.fn(), history: vi.fn(),
-  conversations: vi.fn(), messages: vi.fn(), tasks: vi.fn(), recoveries: vi.fn(),
+  conversations: vi.fn(), messages: vi.fn(), tasks: vi.fn(), recoveries: vi.fn(), editorIndex: vi.fn(), editors: vi.fn(),
   nativeCatalog: [] as unknown[],
   state: { value: {} as Record<string, unknown> } }));
 vi.mock('@tauri-apps/api/core', async (importOriginal) => ({
@@ -15,6 +15,7 @@ vi.mock('../../src/services/projectModelRouter', () => ({ listProjectCatalog: as
   ...(await io.projects()).map((project: unknown) => ({ dataModel: 'legacy', project })), ...io.nativeCatalog,
 ] }));
 vi.mock('../../src/services/indexedDb/nativeProjectRepository', () => ({ readNativeProjectCapture: io.nativeCapture, listNativeRetiredCanvasIds: io.retired }));
+vi.mock('../../src/services/indexedDb/nativeVideoEditorRepository', () => ({ indexNativeVideoEditorProjectsByCanvas: io.editorIndex }));
 vi.mock('../../src/services/indexedDb/projectImportRepository', () => ({ visitProjectImportRecoveries: io.recoveries }));
 vi.mock('../../src/services/fileService', () => ({ getBaseDir: async () => '/base', getProjectDataDir: async (id: string) => `/data/${id}`,
   joinPath: (...parts: string[]) => parts.join('/') }));
@@ -23,7 +24,7 @@ vi.mock('../../src/services/indexedDbService', () => ({
   getAllProjects: io.projects, getProjectById: io.project, getAllGlobalCharacters: io.globals,
   getAllGlobalDramaAssets: async () => [], getHistoryEntriesPage: io.history,
   getProjectConversations: io.conversations, getConversationMessages: io.messages,
-  getProjectAgentTasks: io.tasks, listVideoEditorProjectsByProject: async () => [], getAllWorkflows: async () => [], getAllPresets: async () => [],
+  getProjectAgentTasks: io.tasks, listVideoEditorProjectsByProject: io.editors, getAllWorkflows: async () => [], getAllPresets: async () => [],
   getAssetImageRecords: async (_signal: AbortSignal | undefined, matches: (record: unknown) => boolean) => (await io.details()).filter(matches),
 }));
 import { assetUsageFileTreesOverlap, loadAssetDirectoryUsage, loadAssetUsage, matchesAssetUsage } from '../../src/services/assetUsageService';
@@ -33,6 +34,7 @@ beforeEach(() => {
   io.nativeCatalog = []; io.retired.mockResolvedValue([]); io.history.mockResolvedValue({ records: [], hasMore: false });
   io.conversations.mockResolvedValue([]); io.messages.mockResolvedValue({ messages: [], total: 0 });
   io.tasks.mockResolvedValue([]);
+  io.editorIndex.mockResolvedValue(() => []); io.editors.mockResolvedValue([]);
   io.recoveries.mockResolvedValue(undefined);
   io.state.value = { currentProjectId: 'project', projects: [{ id: 'project', name: '项目' }], projectName: '项目', nodes: [],
     dramaAssets: { characters: [], scenes: [], props: [] }, globalCharacters: [], globalScenes: [], globalProps: [], history: [], messages: [], workflows: [], userPresets: [] };
@@ -202,12 +204,20 @@ describe('asset usage identity matching', () => {
     io.nativeCatalog = [{ dataModel: 'native', project: root, episodes: [], episodeIds: [], canvasIds: [] }];
     io.nativeCapture.mockResolvedValue({ changeRevision: 1, aggregate: { project: root, content: { projectId: root.id },
       episodes: [], episodeContents: [], canvases: [] } });
-    io.retired.mockResolvedValue(['retired-canvas']);
+    io.retired.mockResolvedValue(['retired-canvas', 'empty-canvas']);
+    const lookup = (_owner: string, canvas: string) => canvas === 'retired-canvas' ? [{ id: 'old-editor', filePath: file.path }] : [];
+    io.editorIndex.mockResolvedValue(lookup);
+    io.editors.mockImplementation(async (canvas: string, getEditors: typeof lookup) => getEditors(root.id, canvas));
     io.history.mockImplementation(async (id: string) => ({ records: id === 'retired-canvas' ? [{ id: 'old-history',
       nodeId: 'old-node', nodeLabel: '旧历史', filePath: file.path }] : [], hasMore: false }));
     io.project.mockResolvedValue({ id: 'project', name: '项目', nodes: [] });
     const report = await loadAssetUsage(file);
     expect(report.locations).toContainEqual(expect.objectContaining({ kind: 'history', key: 'history:old-history' }));
+    expect(report.locations).toContainEqual(expect.objectContaining({ kind: 'video-editor', key: 'video-editor:old-editor', projectId: root.id }));
+    expect(io.editorIndex).toHaveBeenCalledTimes(1);
+    expect(io.editorIndex).toHaveBeenCalledWith(new Set([root.id]), { signal: undefined });
+    expect(io.editors).toHaveBeenCalledWith('retired-canvas', lookup);
+    expect(io.editors).toHaveBeenCalledWith('empty-canvas', lookup);
     io.history.mockImplementation(async (id: string) => ({ records: id === 'retired-canvas' ? [{ id: 'old-history',
       nodeId: 'old-node', nodeLabel: '旧历史', prompt: '@{removed-node:引用}' }] : [], hasMore: false }));
     await expect(loadAssetUsage(file)).rejects.toThrow('历史引用无法确认');

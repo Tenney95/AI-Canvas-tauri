@@ -232,12 +232,15 @@ export async function getVideoEditorProject(id: string, context?: Readonly<Canva
 
 export async function listVideoEditorProjectsByProject(
   projectId: string,
+  nativeLookup?: (owner: string, canvasId: string) => readonly VideoEditorProjectRecord[],
 ): Promise<VideoEditorProjectRecord[]> {
   const scope = await nativeReadScope(projectId);
-  if (scope?.retiredOwner) return (await listNativeVideoEditorProjectsForProject(scope.retiredOwner)).filter((record) => record.projectId === projectId);
-  if (scope?.context) {
-    const context = scope.context;
-    const records = (await listNativeVideoEditorProjectsForProject(context.projectId)).filter((record) => record.projectId === projectId);
+  const owner = scope?.context?.projectId ?? scope?.retiredOwner;
+  if (owner) {
+    const records = nativeLookup ? [...nativeLookup(owner, projectId)]
+      : (await listNativeVideoEditorProjectsForProject(owner)).filter((record) => record.projectId === projectId);
+    const context = scope?.context;
+    if (!context) return records;
     return Promise.all(records.sort((a, b) => b.updatedAt - a.updatedAt)
       .map((record) => restoreNativeVideoEditorRecord(record, () => assertNativeVideoEditorContext(context))));
   }

@@ -166,17 +166,6 @@ export function duplicateClipInTracks(
   return next;
 }
 
-/** 删除若干片段并压实；至少保留一个片段 */
-export function removeClips(
-  clips: VideoEditorClip[],
-  clipIds: Set<string> | string[],
-): VideoEditorClip[] {
-  const ids = clipIds instanceof Set ? clipIds : new Set(clipIds);
-  const kept = clips.filter((clip) => !ids.has(clip.id));
-  if (kept.length === 0) return clips;
-  return relayoutSequential(kept);
-}
-
 /** 选区可跨轨，锁定的片段要留下，工程还得有一个视频或图片。 */
 export function getClipDeletion(
   tracks: VideoEditorTrack[],
@@ -285,16 +274,6 @@ export function createTrack(
   };
 }
 
-/** 删除轨道；主视频轨不允许删除 */
-export function removeTrack(
-  tracks: VideoEditorTrack[],
-  trackId: string,
-): VideoEditorTrack[] {
-  const mainVideo = tracks.find((track) => track.kind === 'video');
-  if (mainVideo?.id === trackId) return tracks;
-  return tracks.filter((track) => track.id !== trackId);
-}
-
 /**
  * 调整轨道叠加顺序。数组顺序即自下而上的图层顺序，
  * 主视频轨固定在最底层，不参与换序。
@@ -313,34 +292,4 @@ export function moveTrack(
   const next = [...tracks];
   [next[from], next[to]] = [next[to], next[from]];
   return next;
-}
-
-/** 把片段放到叠加轨的指定时间点（叠加轨允许留空，不做磁吸压实） */
-export function placeClipAt(
-  clips: VideoEditorClip[],
-  clipId: string,
-  timelineStart: number,
-): VideoEditorClip[] {
-  return clips.map((clip) => (
-    clip.id === clipId ? { ...clip, timelineStart: Math.max(0, timelineStart) } : clip
-  ));
-}
-
-/** 在音量包络上增删控制点，按时间排序保持可插值 */
-export function setVolumePoint(
-  clip: VideoEditorClip,
-  t: number,
-  gain: number,
-): VideoEditorClip {
-  const points = [...(clip.volumePoints ?? [])];
-  const existing = points.findIndex((point) => Math.abs(point.t - t) < 1e-3);
-  if (existing >= 0) points[existing] = { t, gain };
-  else points.push({ t, gain });
-  points.sort((a, b) => a.t - b.t);
-  return { ...clip, volumePoints: points };
-}
-
-export function removeVolumePoint(clip: VideoEditorClip, t: number): VideoEditorClip {
-  const points = (clip.volumePoints ?? []).filter((point) => Math.abs(point.t - t) >= 1e-3);
-  return { ...clip, volumePoints: points.length > 0 ? points : undefined };
 }

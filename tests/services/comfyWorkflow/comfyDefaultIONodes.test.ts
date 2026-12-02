@@ -342,6 +342,28 @@ describe('ComfyUI 默认 IO 节点', () => {
     expect(submittedWorkflow()['20'].inputs.image).toBeNull();
   });
 
+  it('多个空槽共享中间节点时，后处理的空槽按剩余连接判断', async () => {
+    registerWorkflow();
+    mocks.storeState.workflows[0].ioNodes = ['20', '21'].map((nodeId) => ({ nodeId, type: 'image', title: nodeId }));
+    mocks.storeState.workflows[0].fileContent = JSON.stringify({
+      '20': { class_type: 'LoadImageCustom', inputs: { image: '' } },
+      '21': { class_type: 'LoadImageCustom', inputs: { image: '' } },
+      '22': { class_type: 'SharedEmptyInputs', inputs: { a: ['20', 0], b: ['21', 0] } },
+      '8': { class_type: 'LoadImageCustom', inputs: { image: '原图.png' } },
+      '9': { class_type: 'SaveImage', inputs: { 'optional.ref': ['22', 0], images: ['8', 0] } },
+    });
+    const previous = mocks.corsSafeFetch.getMockImplementation()!;
+    mocks.corsSafeFetch.mockImplementation((url: string, init: RequestInit) => url.endsWith('/object_info/SharedEmptyInputs')
+      ? jsonResponse({ SharedEmptyInputs: { input: { required: { a: ['IMAGE', {}], b: ['IMAGE', {}] } } } })
+      : previous(url, init));
+    await executeComfyUIGenerate(baseParams);
+    const submitted = submittedWorkflow();
+    expect(submitted['20']).toBeUndefined();
+    expect(submitted['22']).toBeUndefined();
+    expect(submitted['21'].inputs.image).toBe('');
+    expect(submitted['9'].inputs).toEqual({ images: ['8', 0] });
+  });
+
   it('显式提示词不能写入时报告映射错误，不覆盖连线', async () => {
     registerWorkflow();
     mocks.storeState.workflows[0].fileContent = JSON.stringify({ '6': { class_type: 'CLIPTextEncode', inputs: { text: ['source', 0] } } });
