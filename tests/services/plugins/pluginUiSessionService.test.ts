@@ -427,7 +427,8 @@ describe('pluginUiSessionService', () => {
     const crop = { type: 'model.generate', uiSliceCrop: true, modelId: 'image',
       imageUrls: ['data:image/png;base64,AA=='], prompt: '生成裁片' };
     try {
-      expect(await session.request('context', null)).toMatchObject({ ok: true, value: { host: { uiSliceCropGenerationLimit: 2048 } } });
+      expect(await session.request('context', null)).toMatchObject({ ok: true,
+        value: { host: { uiSliceCropGenerationLimit: 2048, uiSliceUnlimitedReview: true } } });
       expect(await session.request('effect', { ...crop, modelId: 'vision' })).toMatchObject({ ok: false });
       expect(await session.request('effect', { ...crop, imageUrls: ['https://example.com/image.png'] })).toMatchObject({ ok: false });
       expect(await session.request('effect', { ...crop, resourceIds: ['source'] })).toMatchObject({ ok: false });
@@ -443,10 +444,21 @@ describe('pluginUiSessionService', () => {
         expect(await session.request('context', null)).toMatchObject({ ok: true });
       }
       expect(await session.request('context', null)).toMatchObject({ ok: false, error: expect.stringContaining('请求次数') });
+      const review = (sequence: number) => session.request('effect', {
+        type: 'model.generate', modelId: 'vision', prompt: '整图识别', uiSliceReviewSequence: sequence,
+      });
+      for (let sequence = 1; sequence <= 200; sequence++) expect(await review(sequence)).toMatchObject({ ok: true });
+      expect(await review(1)).toMatchObject({ ok: false, error: expect.stringContaining('已处理') });
+      expect(await review(200)).toMatchObject({ ok: false, error: expect.stringContaining('已处理') });
+      expect(await review(200.5)).toMatchObject({ ok: false, error: expect.stringContaining('请求次数') });
+      expect(await review(201)).toMatchObject({ ok: true });
+      expect(await session.request('effect', { type: 'settings.get', key: 'wait', uiSliceReviewSequence: 202 }))
+        .toMatchObject({ ok: false, error: expect.stringContaining('请求次数') });
       for (let attempt = 4; attempt <= 2048; attempt++) {
         expect(await session.request('effect', crop)).toMatchObject({ ok: true });
       }
-      expect(await session.request('effect', crop)).toMatchObject({ ok: false, error: expect.stringContaining('生图次数') });
+      expect(await session.request('effect', { ...crop, uiSliceReviewSequence: 202 }))
+        .toMatchObject({ ok: false, error: expect.stringContaining('生图次数') });
       expect(await session.request('close', null)).toMatchObject({ ok: true });
     } finally {
       session.dispose();

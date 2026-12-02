@@ -98,6 +98,11 @@ gtk = "=0.18.2"
 webview2-com = "=0.39.1"
 windows-core = "=0.62.2"
 windows = { version = "0.58", features = [
+  "Foundation_Collections",
+  "Globalization",
+  "Graphics_Imaging",
+  "Media_Ocr",
+  "Storage_Streams",
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dwm",
   "Win32_System_DataExchange",
@@ -110,6 +115,7 @@ windows = { version = "0.58", features = [
   "Win32_Security_Authorization",
   "Win32_UI_Shell",
   "Win32_System_Com",
+  "Win32_System_WinRT",
   "Win32_Foundation",
 ] }
 

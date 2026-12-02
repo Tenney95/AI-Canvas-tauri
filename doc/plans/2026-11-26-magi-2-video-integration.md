@@ -101,7 +101,7 @@ Sand 原生与 Ark 的创建、查询配额按组织共享，各 20 次／60 秒
 
 离线验收从仓库根目录运行 `npm run test:typecheck`、`npm run lint`、`npm run build` 和 `npm test`。PR 分支通过类型检查、ESLint、生产构建及全量 Vitest（847 个文件、15,762 项）。Vite 报告部分模块同时被静态和动态导入的分包警告。同站点的其他自定义视频使用原协议续查，Sand 和中转站的冻结合同均校验原模型 ID。
 
-Rust 验收在 Windows PR 工作树的 `src-tauri` 下运行。设置 `NO_PROXY` 让回环地址直连，`UI_SLICE_INTEROP_DIR` 指向包含 `payload/draft.zip` 的 PS‑Tidy 夹具目录，`UI_SLICE_INTEROP_SOURCE` 指向配套原图。`cargo test --locked --lib --features tauri-channel-tests -- --include-ignored --test-threads=1` 通过 686 项、跳过 0 项。`cargo check --locked --lib` 亦通过。176 MiB 压力用例验证固定 1 MiB 读缓冲复用、正式文件逐块内容和临时文件清理。文件传输遇到 `Interrupted` 时重新检查取消再读取。PS‑Tidy 原生 worker 回读 AI Canvas 导出的草稿，保留双环孔洞和待补项。
+Rust 验收在 Windows PR 工作树的 `src-tauri` 下运行。设置 `NO_PROXY` 让回环地址直连，并准备全量验收所需的原生集成夹具。`cargo test --locked --lib --features tauri-channel-tests -- --include-ignored --test-threads=1` 通过 686 项、跳过 0 项。`cargo check --locked --lib` 亦通过。176 MiB 压力用例验证固定 1 MiB 读缓冲复用、正式文件逐块内容和临时文件清理。文件传输遇到 `Interrupted` 时重新检查取消再读取。
 
 本轮一手合同补充 [Higgsfield 多参](https://open.higgsfield.ai/models/sand/magi-2/reference-to-video/api-reference)、[Higgsfield 查询](https://docs.higgsfield.ai/docs/api-reference/requests/get-request-status)、[BeatAPI 上传](https://docs.beatapi.io/quick-guide#upload-an-input-file)、[Nereo 提交](https://api.nereo.io/docs/api-reference/submit-request)和[Nereo 查询](https://api.nereo.io/docs/api-reference/get-request-status)。
 

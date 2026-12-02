@@ -6,6 +6,7 @@ import type { InstalledPlugin, PluginNodeToolManifest, PluginUiWindowBinding, Pl
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(), isTauri: vi.fn(), create: vi.fn(), getState: vi.fn(),
+  getUiSliceReviewSequence: vi.fn(),
   channels: [] as Array<{ onmessage: (event: PluginUiWindowEvent) => void }>,
 }));
 vi.mock('@tauri-apps/api/core', () => ({
@@ -17,7 +18,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 vi.mock('../../../src/store/useAppStore', () => ({ useAppStore: { getState: mocks.getState } }));
 vi.mock('../../../src/services/plugins/pluginUiSessionService', () => ({
-  createPluginUiNativeSession: mocks.create, MAX_UI_SLICE_CROP_GENERATIONS: 2048,
+  createPluginUiNativeSession: mocks.create, getUiSliceReviewSequence: mocks.getUiSliceReviewSequence, MAX_UI_SLICE_CROP_GENERATIONS: 2048,
 }));
 import {
   closePluginUiWindow, getPluginUiWindowStates, openPluginUiWindow, pluginUiWindowUnavailableReason,
@@ -67,6 +68,7 @@ async function openWindowForTool(pluginId: string, toolId: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.getUiSliceReviewSequence.mockReset();
   mocks.channels.length = 0;
   active = true;
   binding = fixtureBinding();
@@ -229,6 +231,28 @@ describe('pluginUiWindowService', () => {
     expect(request).toHaveBeenCalledTimes(192); expect(dispose).not.toHaveBeenCalled();
     send('effect');
     expect(dispose).toHaveBeenCalledOnce(); expect(request).toHaveBeenCalledTimes(192);
+  });
+
+  it('passes sequential slice reviews after the ordinary window budget and rejects a replay', async () => {
+    await openWindowForTool('ai-canvas.ui-slice', 'slice-image');
+    mocks.getUiSliceReviewSequence.mockImplementation((_pluginId, _toolId, payload) => payload?.uiSliceReviewSequence);
+    for (let index = 0; index < 192; index++) {
+      send();
+      await Promise.resolve(); await Promise.resolve();
+    }
+    const review = (sequence: number) => emit({ type: 'request', binding, requestId: crypto.randomUUID(), kind: 'effect',
+      payload: { type: 'model.generate', uiSliceReviewSequence: sequence } });
+    for (let sequence = 1; sequence <= 200; sequence++) {
+      review(sequence);
+      await Promise.resolve(); await Promise.resolve();
+    }
+    expect(mocks.getUiSliceReviewSequence).toHaveBeenLastCalledWith('ai-canvas.ui-slice', 'slice-image',
+      { type: 'model.generate', uiSliceReviewSequence: 200 });
+    expect(request).toHaveBeenCalledTimes(392);
+    expect(getPluginUiWindowStates('project-1')[0]).toMatchObject({ requestCount: 392, pendingRequests: 0 });
+    review(1);
+    expect(request).toHaveBeenCalledTimes(392);
+    expect(dispose).toHaveBeenCalledOnce();
   });
 
   it.each(['close', 'extra crop', 'replay'] as const)('keeps both slice budgets independent through %s', async (ending) => {

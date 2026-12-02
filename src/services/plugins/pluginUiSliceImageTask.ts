@@ -4,7 +4,7 @@ import type { CharacterImageTaskRecovery, NativeMediaLocalResult } from '../../t
 import { useAppStore } from '../../store/useAppStore';
 import { generateImagesBatch } from '../ai/generateImage';
 import { getHttpResponseError } from '../ai/httpUtils';
-import { resolveImageOutputsPerJob, resolveImageParameterCapability } from '../ai/mediaModelCapabilities';
+import { resolveImageOutputsPerJob, resolveImageParameterCapability, type ImageCapability } from '../ai/mediaModelCapabilities';
 import { getProviderDefinition } from '../ai/providerCatalogService';
 import { registerCharacterImageTaskContext, validateCharacterImageTaskRecovery } from '../characterImageTaskContext';
 import { characterImageConfigurationDigest, recoverCharacterImageTask } from '../characterImageTaskRecovery';
@@ -40,6 +40,32 @@ interface SliceSource {
   description: string;
 }
 
+export type UiSlicePlacement = {
+  algorithm: 'selection-v1';
+  issue?: 'empty' | 'opaque' | 'aspect' | 'reference';
+};
+
+interface PlacedImage {
+  file: NativeMediaLocalResult;
+  placement: UiSlicePlacement;
+  targetWidth: number;
+  targetHeight: number;
+}
+
+export interface UiSlicePreparedImage extends PlacedImage {
+  width: number;
+  height: number;
+  previewPngBase64: string;
+}
+
+export interface UiSliceGenerationTarget {
+  width: number;
+  height: number;
+  cropReference: boolean;
+  subject: boolean;
+  prepare: (file: NativeMediaLocalResult, signal: AbortSignal, assertCurrent: () => void) => Promise<UiSlicePreparedImage>;
+}
+
 export interface UiSliceImageCandidate extends SliceSource {
   id: string;
   file: NativeMediaLocalResult;
@@ -49,11 +75,13 @@ export interface UiSliceImageCandidate extends SliceSource {
   prompt: string;
   width: number;
   height: number;
+  placed?: PlacedImage & { subject: boolean };
 }
 
 export interface UiSliceImageDestination extends SliceSource {
   previousId?: string;
   candidates: Map<string, UiSliceImageCandidate>;
+  target?: UiSliceGenerationTarget;
 }
 
 const active = new Set<string>();
@@ -134,6 +162,29 @@ async function previewOriginal(imageUrl: string, signal: AbortSignal) {
   } finally { URL.revokeObjectURL(url); }
 }
 
+function selectionImageParameters(target: UiSliceGenerationTarget | undefined, capability: ImageCapability | undefined) {
+  const options = capability?.ratios;
+  if (!target || !capability || !options?.length) return {};
+  for (const imageSize of capability.resolutions ?? []) {
+    const presets = capability.dimensionPresets?.[imageSize];
+    const aspectRatio = options.find((option) => presets?.[option]?.[0] === target.width && presets?.[option]?.[1] === target.height);
+    if (aspectRatio) return { imageSize, aspectRatio };
+  }
+  let closest: string | undefined;
+  let distance = Infinity;
+  for (const option of options) {
+    const match = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/u.exec(option);
+    if (!match) continue;
+    const error = Math.abs(Math.log(Number(match[1]) * target.height / (Number(match[2]) * target.width)));
+    if (error < distance) {
+      distance = error;
+      closest = option;
+    }
+  }
+  const aspectRatio = target.cropReference && distance > 0.05 && options.includes('auto') ? 'auto' : closest;
+  return aspectRatio ? { aspectRatio } : {};
+}
+
 export async function generateUiSliceImage(params: AIImageGenParams, sourceNodeId: string, destination: UiSliceImageDestination,
   sessionSignal: AbortSignal, assertFresh: () => void) {
   const state = useAppStore.getState(), context = captureLegacyCanvasContext(state);
@@ -164,6 +215,8 @@ export async function generateUiSliceImage(params: AIImageGenParams, sourceNodeI
   if (capability?.supportsImageReference === false || capability?.maxImageReferences === 0) throw new Error('所选模型不支持参考图');
   if (resolveImageOutputsPerJob(params.model, params.provider, config) > 1 || (capability?.minBatchCount ?? 1) > 1
     || (capability?.outputCountRange?.max ?? 1) > 1) throw new Error('每个切图需要一个独立结果，请选择单图模型');
+  const generationParams = params.aspectRatio === undefined && params.imageSize === undefined
+    ? { ...params, ...selectionImageParameters(destination.target, capability) } : params;
   const assertCurrent = () => {
     signal.throwIfAborted();
     assertFresh();
@@ -270,24 +323,30 @@ export async function generateUiSliceImage(params: AIImageGenParams, sourceNodeI
           }
           throw delivered;
         } });
-        try { await generateImagesBatch(params, 1, signal, task.beforeSubmit); }
+        try { await generateImagesBatch(generationParams, 1, signal, task.beforeSubmit); }
         catch (error) { if (!file || error !== delivered && !(error instanceof Error && error.name === delivered.name)) throw error; }
         finally { task.release(); }
       }
     }
     if (!file) throw new Error('未取得该切图的完整原图');
     assertCurrent();
-    const { imageUrl } = await resolveUiSliceImageFile(context.canvasId, file);
-    const { preview, width, height } = await previewOriginal(imageUrl, signal).catch(async (error) => {
-      if (error instanceof InvalidSliceImage && latest) await commit({ ...latest, status: 'failed' });
-      throw error;
-    });
+    const target = destination.target;
+    const prepared = target && await target.prepare(file, signal, assertCurrent);
+    const { preview, width, height } = prepared
+      ? { preview: 'data:image/png;base64,' + prepared.previewPngBase64, width: prepared.width, height: prepared.height }
+      : await resolveUiSliceImageFile(context.canvasId, file).then(({ imageUrl }) => previewOriginal(imageUrl, signal)).catch(async (error) => {
+        if (error instanceof InvalidSliceImage && latest) await commit({ ...latest, status: 'failed' });
+        throw error;
+      });
+    const placed = prepared && target ? { file: prepared.file, placement: prepared.placement, subject: target.subject,
+      targetWidth: prepared.targetWidth, targetHeight: prepared.targetHeight } : undefined;
     const previewSha256 = await sha256BytesHex(encoder.encode(preview));
     assertCurrent();
     destination.candidates.set(operationId, { id: operationId, file, previewSha256, width, height, prompt: params.prompt, model: params.model,
       provider: params.provider, selection: destination.selection, sourceSha256: destination.sourceSha256,
-      sourceWidth: destination.sourceWidth, sourceHeight: destination.sourceHeight, description: destination.description });
-    return { url: preview, width, height, uiSliceCandidateId: operationId };
+      sourceWidth: destination.sourceWidth, sourceHeight: destination.sourceHeight, description: destination.description, placed });
+    return { url: preview, width, height, outputSha256: file.sha256, uiSliceCandidateId: operationId,
+      ...(placed ? { targetWidth: placed.targetWidth, targetHeight: placed.targetHeight, placement: placed.placement } : {}) };
   } finally {
     unsubscribe?.();
     active.delete(key);

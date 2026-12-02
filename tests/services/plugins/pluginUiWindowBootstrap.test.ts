@@ -38,7 +38,7 @@ const reply = (value: unknown) => JSON.stringify({ ok: true, value });
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 function harness(options: { invoke?: Invoke; embedded?: boolean; location?: string; mount?: (root: unknown, props: Props) => unknown } = {}) {
-  const root = { replaceChildren: vi.fn() };
+  const root = { replaceChildren: vi.fn(), after: vi.fn() };
   const listeners = new Map<string, (event?: unknown) => void>();
   const mount = vi.fn(options.mount ?? (() => undefined));
   const invoke = vi.fn<Invoke>(options.invoke ?? (async (_command, { request }) => reply(request.kind === 'context' ? initialContext : true)));
@@ -66,6 +66,7 @@ function harness(options: { invoke?: Invoke; embedded?: boolean; location?: stri
   new Script(source, { filename: 'window-bootstrap.js' }).runInNewContext({
     window: windowStub, document, URL,
     crypto: { randomUUID: () => `request-${sequence += 1}` },
+    Event,
     CustomEvent: class {
       type: string;
       detail: unknown;
@@ -200,5 +201,42 @@ describe('dedicated native plugin window bootstrap', () => {
     await flush();
     await expect(host.mount.mock.calls[0][1].submit()).rejects.toThrow('画布已变化');
     expect(host.invoke.mock.calls.map(([, args]) => args.request.kind)).toEqual(['context', 'submit']);
+  });
+
+  it('sends a cancelable close request to the plugin on a native title-bar close', async () => {
+    const host = harness();
+    await flush();
+    const dispatch = vi.mocked(host.windowStub.dispatchEvent as ReturnType<typeof vi.fn>);
+    dispatch.mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const requestClose = host.listeners.get('ai-canvas-native-close-request');
+    expect(requestClose).toBeDefined();
+    requestClose?.();
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'ai-canvas-plugin-close-request', cancelable: true }));
+    expect(host.invoke.mock.calls.map(([, args]) => args.request.kind)).toEqual(['context']);
+    requestClose?.();
+    expect(host.invoke.mock.calls.map(([, args]) => args.request.kind)).toEqual(['context', 'close']);
+  });
+
+  it('shares an in-flight close and preserves the mounted editor if close is refused', async () => {
+    let refuseClose!: (error: Error) => void;
+    const host = harness({ invoke: async (_command, { request }) => request.kind === 'close'
+      ? new Promise((_resolve, reject) => { refuseClose = reject; }) : reply(initialContext) });
+    await flush();
+    host.root.replaceChildren.mockClear();
+    vi.mocked(host.windowStub.dispatchEvent as ReturnType<typeof vi.fn>).mockReturnValue(true);
+    const requestClose = host.listeners.get('ai-canvas-native-close-request');
+    requestClose?.();
+    requestClose?.();
+    const pendingClose = host.mount.mock.calls[0][1].close();
+    expect(host.invoke.mock.calls.map(([, args]) => args.request.kind)).toEqual(['context', 'close']);
+    refuseClose(new Error('暂时无法关闭'));
+    await expect(pendingClose).rejects.toThrow('暂时无法关闭');
+    expect(host.root.replaceChildren).not.toHaveBeenCalled();
+    expect(host.root.after).toHaveBeenCalledWith(expect.objectContaining({ textContent: '暂时无法关闭' }));
+    requestClose?.();
+    expect(host.invoke.mock.calls.map(([, args]) => args.request.kind)).toEqual(['context', 'close', 'close']);
+    refuseClose(new Error('仍无法关闭'));
+    await flush();
+    expect(host.root.after).toHaveBeenCalledOnce();
   });
 });

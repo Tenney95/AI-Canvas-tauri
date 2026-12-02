@@ -2,13 +2,20 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import type { PluginInvocationResources } from '../../types/plugin';
 import { resolvePluginUiSliceSource, type PluginResourceReadContext } from './pluginResourceService';
 
+import { getProjectDataDir, joinPath } from '../fileService';
+import type { UiSliceGenerationTarget, UiSliceImageCandidate, UiSlicePreparedImage } from './pluginUiSliceImageTask';
+import { isNativeMediaContentPath } from '../ai/nativeMedia/nativeMediaContentPath';
+
 export const UI_SLICE_PLUGIN_ID = 'ai-canvas.ui-slice';
 export const UI_SLICE_TOOL_ID = 'slice-image';
 
-type UiSliceEffect = 'image.uiSlice.inspect' | 'image.uiSlice.publish' | 'image.uiSlice.openDraft';
+const CANDIDATE_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
+
+type UiSliceEffect = 'image.uiSlice.inspect' | 'image.uiSlice.publish' | 'image.uiSlice.openDraft' | 'image.uiSlice.ocr';
 
 export function isUiSliceEffect(type: unknown): type is UiSliceEffect {
-  return type === 'image.uiSlice.inspect' || type === 'image.uiSlice.publish' || type === 'image.uiSlice.openDraft';
+  return type === 'image.uiSlice.inspect' || type === 'image.uiSlice.publish'
+    || type === 'image.uiSlice.openDraft' || type === 'image.uiSlice.ocr';
 }
 
 interface ImageSnapshot {
@@ -32,6 +39,7 @@ interface Options {
   context: PluginResourceReadContext;
   resources: PluginInvocationResources;
   state: UiSliceSessionState;
+  candidates?: ReadonlyMap<string, UiSliceImageCandidate>;
   signal: AbortSignal;
   assertFresh: () => void;
 }
@@ -41,8 +49,8 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function readItems(value: unknown, snapshot: ImageSnapshot) {
-  if (!Array.isArray(value) || value.length === 0 || value.length > 128) throw new Error('请选择 1–128 个素材');
+function readItems(value: unknown, snapshot: ImageSnapshot, allowEmpty = false) {
+  if (!Array.isArray(value) || (!allowEmpty && !value.length) || value.length > 128) throw new Error('请选择 1–128 个素材');
   let totalPixels = 0;
   return value.map((input: unknown) => {
     const { label, rect, rings } = object(input);
@@ -106,6 +114,54 @@ export async function openPluginUiSliceSession(context: UiSliceHostIdentity, nat
   };
 }
 
+export function bindUiSliceGenerationTarget(context: PluginResourceReadContext, resources: PluginInvocationResources,
+  snapshot: NonNullable<UiSliceSessionState['snapshot']>, selection: Record<string, unknown>,
+  placement: unknown, assumeSrgb: unknown, cropReference: boolean): UiSliceGenerationTarget {
+  if ((placement !== 'subject' && placement !== 'frame') || (placement === 'subject' && !cropReference)
+    || typeof assumeSrgb !== 'boolean' || !snapshot.verifiedColorInterpretations.has(assumeSrgb)) {
+    throw new Error('生成尺寸或原图色彩设置未确认，请重新核对选区');
+  }
+  const subject = placement === 'subject';
+  let item;
+  if (cropReference) item = readItems([selection], snapshot)[0];
+  else {
+    const [gap] = readMissing([{ name: selection.name, reason: selection.reason, box: selection.normalizedBox }]);
+    const box = gap.box;
+    if (!box) throw new Error('请先确认待补区域的像素位置');
+    const rect = { x0: Math.floor(box[0] * snapshot.width / 1000), y0: Math.floor(box[1] * snapshot.height / 1000),
+      x1: Math.ceil(box[2] * snapshot.width / 1000), y1: Math.ceil(box[3] * snapshot.height / 1000) };
+    item = readItems([{ label: gap.name, rect, rings: [] }], snapshot)[0];
+  }
+  const width = item.rect.x1 - item.rect.x0, height = item.rect.y1 - item.rect.y0;
+  return { width, height, cropReference, subject, async prepare(file, signal, assertCurrent) {
+    const projectId = context.expectedContext?.canvasId ?? context.projectId;
+    if (!isNativeMediaContentPath(file.relativePath, file.sha256)) throw new Error('生成原图缺少完整的项目内容身份');
+    const sourcePath = await resolvePluginUiSliceSource(context, resources);
+    const root = await getProjectDataDir(projectId);
+    if (!root) throw new Error('找不到生成原图所在的项目目录');
+    const identity = { pluginId: context.pluginId, toolId: UI_SLICE_TOOL_ID, sourceDigest: context.sourceDigest,
+      revisionDigest: context.revisionDigest, invocationId: context.invocationId };
+    const requestId = crypto.randomUUID();
+    const cancel = () => { void invoke('cancel_plugin_host_effect', { pluginId: context.pluginId, requestId }).catch(() => undefined); };
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      assertCurrent();
+      const result = await invoke<UiSlicePreparedImage>('execute_plugin_host_effect', { identity, requestId,
+        effect: { type: 'image.uiSlice.prepareGeneration', request: { projectId, sourcePath, sourceSha256: snapshot.sourceSha256,
+          assumeSrgb, item, subject, generatedPath: joinPath(root, file.relativePath), outputSha256: file.sha256 } } });
+      assertCurrent();
+      if (result.targetWidth !== width || result.targetHeight !== height || result.placement?.algorithm !== 'selection-v1'
+        || !result.previewPngBase64 || !isNativeMediaContentPath(result.file?.relativePath, result.file?.sha256)
+        || !result.file.relativePath.endsWith('.png')) throw new Error('生图成品与原选区的像素尺寸不一致');
+      return result;
+    } catch (error) {
+      throw typeof error === 'string' ? new Error(error) : error;
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+  } };
+}
+
 export async function executePluginUiSlice(options: Options) {
   const { type, context, resources, signal, assertFresh, state } = options;
   if (!isTauri()) throw new Error('切图需要 AI Canvas 桌面端');
@@ -138,7 +194,7 @@ export async function executePluginUiSlice(options: Options) {
       );
       assertActive();
       rememberSnapshot(state, { sourceSha256: info.sourceSha256, width: info.width, height: info.height }, input.assumeSrgb);
-      return { ...info, supportsDraftSaveAs: true };
+      return { ...info, supportsDraftSaveAs: true, supportsDraftFileName: true };
     }
     if (type === 'image.uiSlice.openDraft') {
       if (typeof input.assumeSrgb !== 'boolean') throw new Error('色彩确认参数无效');
@@ -146,7 +202,8 @@ export async function executePluginUiSlice(options: Options) {
       if (typeof selectionId !== 'string') return { cancelled: true };
       selectionPending = true;
       const info = await execute<ImageSnapshot & {
-        previewPngBase64: string; items: unknown; missing: unknown; draftRef: string;
+        previewPngBase64: string; items: unknown; missing: unknown; draftRef: string; fileName?: string; textWorkpack?: unknown;
+        generationPreviews?: Record<string, string>;
       }>(
         { type, sourcePath, selectionId, assumeSrgb: input.assumeSrgb },
       );
@@ -160,10 +217,10 @@ export async function executePluginUiSlice(options: Options) {
       const items = readItems(info.items.map((item: unknown) => {
         const entry = object(item);
         return { ...entry, rings: entry.rings ?? [] };
-      }), snapshot);
+      }), snapshot, info.textWorkpack !== undefined);
       const missing = readMissing(info.missing);
       rememberSnapshot(state, snapshot, input.assumeSrgb);
-      return { ...info, items, missing, supportsDraftSaveAs: true };
+      return { ...info, items, missing, supportsDraftSaveAs: true, supportsDraftFileName: true };
     }
     const snapshot = state.snapshot;
     const { assumeSrgb } = input;
@@ -171,10 +228,77 @@ export async function executePluginUiSlice(options: Options) {
       || !snapshot.verifiedColorInterpretations.has(assumeSrgb)) {
       throw new Error('图片或色彩解释已变化，请重新分析并审核选区');
     }
-    const items = readItems(input.items, snapshot);
-    const missing = readMissing(input.missing);
+    if (type === 'image.uiSlice.ocr') {
+      const { limit } = input;
+      if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 128) {
+        throw new Error('文字候选数量无效');
+      }
+      const result = await execute({ type, sourcePath, sourceSha256: snapshot.sourceSha256, assumeSrgb, limit });
+      assertActive();
+      return result;
+    }
     const includeSource = input.includeSource === true;
+    const textWorkpack = input.textWorkpack === undefined ? undefined : object(input.textWorkpack);
+    const items = readItems(input.items, snapshot, includeSource && textWorkpack !== undefined);
+    const missing = readMissing(input.missing);
+    const history: unknown = textWorkpack?.generationHistory ?? [];
+    if (!Array.isArray(history) || history.length > 128) throw new Error('生成历史数量无效');
+    if (textWorkpack !== undefined && (!includeSource || !Array.isArray(textWorkpack.images)
+      || textWorkpack.images.length !== items.length || !Array.isArray(textWorkpack.texts)
+      || (!textWorkpack.texts.length && !items.length && !history.length) || textWorkpack.texts.length + items.length > 128
+      || new TextEncoder().encode(JSON.stringify(textWorkpack)).length > 896 * 1024)) {
+      throw new Error('文字工作包格式或容量无效');
+    }
+    const historyDraftRef = input.historyDraftRef;
+    if (historyDraftRef !== undefined && (typeof historyDraftRef !== 'string' || !/^[a-f0-9]{64}$/u.test(historyDraftRef))) throw new Error('生成历史工作包引用无效');
+    const generationFiles: { id: string; path: string; placedSha256?: string }[] = [];
+    if (history.length) {
+      let root: string | null | undefined;
+      for (const rawVersion of history) {
+        const version = object(rawVersion);
+        if (typeof version.id !== 'string' || !CANDIDATE_ID.test(version.id)) throw new Error('生成版本身份无效');
+        const candidate = options.candidates?.get(version.id);
+        if (!candidate) {
+          if (!historyDraftRef) throw new Error('生成原图未绑定到当前会话或工作包');
+          continue;
+        }
+        const selection = object(JSON.parse(candidate.selection));
+        let recordedRect: unknown[];
+        if (version.reference === 'crop') {
+          const { x0, y0, x1, y1 } = object(selection.rect);
+          recordedRect = [x0, y0, x1, y1];
+          if (version.name !== selection.label || version.layer !== selection.index
+            || JSON.stringify(version.rings) !== JSON.stringify(selection.rings)) throw new Error('生成版本与提交时的裁片不匹配');
+        } else {
+          const box = selection.normalizedBox;
+          if (version.reference !== 'source' || version.name !== selection.name || !Array.isArray(box) || box.length !== 4
+            || !Array.isArray(version.rings) || version.rings.length) throw new Error('生成版本与提交时的待补选区不匹配');
+          recordedRect = [Math.floor(box[0] * snapshot.width / 1000), Math.floor(box[1] * snapshot.height / 1000),
+            Math.ceil(box[2] * snapshot.width / 1000), Math.ceil(box[3] * snapshot.height / 1000)];
+        }
+        if (candidate.sourceSha256 !== snapshot.sourceSha256 || candidate.file.sha256 !== version.outputSha256
+          || candidate.model !== version.model || candidate.provider !== version.provider || candidate.prompt !== version.prompt
+          || candidate.description !== version.description || JSON.stringify(recordedRect) !== JSON.stringify(version.rect)
+          || candidate.width !== version.width || candidate.height !== version.height || !isNativeMediaContentPath(candidate.file.relativePath, candidate.file.sha256)) {
+          throw new Error('生成版本与原图回执不匹配');
+        }
+        const placed = candidate.placed;
+        if (JSON.stringify(placed?.placement) !== JSON.stringify(version.placement)
+          || (placed && placed.subject !== (version.reference === 'crop' && typeof version.ownerKey === 'string' && !!version.ownerKey))) {
+          throw new Error('生成版本的尺寸校验状态与该候选不匹配');
+        }
+        root ??= await getProjectDataDir(context.expectedContext?.canvasId ?? context.projectId);
+        if (!root) throw new Error('找不到生成原图所在的项目目录');
+        generationFiles.push({ id: candidate.id, path: joinPath(root, candidate.file.relativePath),
+          ...(placed ? { placedSha256: placed.file.sha256 } : {}) });
+      }
+    }
     const newDraft = includeSource && input.newDraft === true;
+    const fileName = input.fileName;
+    if (fileName !== undefined && (!includeSource || input.draftRef !== undefined
+      || typeof fileName !== 'string' || !fileName.length || fileName.length > 255)) {
+      throw new Error('新工作包文件名无效');
+    }
     let draftRef: string | undefined;
     let selectionId: string | undefined;
     if (includeSource && input.draftRef !== undefined) {
@@ -185,6 +309,7 @@ export async function executePluginUiSlice(options: Options) {
     } else {
       const selected = await execute<string | null>({
         type: 'image.uiSlice.pick', purpose: includeSource ? 'saveDraft' : 'export',
+        ...(fileName !== undefined ? { fileName } : {}),
       });
       if (typeof selected !== 'string') return { cancelled: true };
       selectionPending = true;
@@ -194,8 +319,8 @@ export async function executePluginUiSlice(options: Options) {
       if (currentPath !== sourcePath) throw new Error('源图已改变，请重新打开切图界面');
     });
     const receipt = await execute<{ draftRef?: string; fileName: string; assetCount: number }>(
-      { type, sourcePath, selectionId, items, missing, includeSource, newDraft, draftRef,
-        sourceSha256: snapshot.sourceSha256, assumeSrgb },
+      { type, sourcePath, selectionId, items, missing, includeSource, newDraft, draftRef, textWorkpack,
+        ...(history.length ? { generationFiles, historyDraftRef } : {}), sourceSha256: snapshot.sourceSha256, assumeSrgb },
     );
     selectionPending = false;
     assertActive();

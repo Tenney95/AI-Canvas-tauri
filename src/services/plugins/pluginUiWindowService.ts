@@ -5,7 +5,7 @@ import type {
   InstalledPlugin, PluginJsonValue, PluginNodeToolManifest, PluginUiRequestKind,
   PluginUiWindowBinding, PluginUiWindowEvent,
 } from '../../types/plugin';
-import { createPluginUiNativeSession, MAX_UI_SLICE_CROP_GENERATIONS } from './pluginUiSessionService';
+import { createPluginUiNativeSession, getUiSliceReviewSequence, MAX_UI_SLICE_CROP_GENERATIONS } from './pluginUiSessionService';
 import { UI_SLICE_PLUGIN_ID, UI_SLICE_TOOL_ID } from './pluginUiSliceService';
 import { captureLegacyCanvasContext, isProjectExpectedContextCurrent, parseProjectExpectedContext } from '../projectExecutionContext';
 
@@ -44,6 +44,8 @@ interface WindowRecord {
   seenRequests: Set<string>;
   replicaStatusRequests: number;
   sliceCropRequests: number;
+  sliceReviewSequence: number;
+  sliceReviewRequests: number;
   closeRequested: boolean;
   pending: number;
   awaitingClose?: boolean;
@@ -148,18 +150,24 @@ async function receive(record: WindowRecord, event: PluginUiWindowEvent): Promis
   const replicaStatus = isReplicaStatusRequest(payload);
   const sliceCrop = payload?.type === 'model.generate' && payload.uiSliceCrop === true
     && record.target.pluginId === UI_SLICE_PLUGIN_ID && record.target.toolId === UI_SLICE_TOOL_ID;
+  const reviewSequence = getUiSliceReviewSequence(record.target.pluginId, record.target.toolId, payload);
   const ordinaryRequests = record.seenRequests.size - record.replicaStatusRequests - record.sliceCropRequests - Number(record.closeRequested);
   if (event.type !== 'request' || !REQUEST_ID.test(event.requestId)
     || !REQUEST_KINDS.has(event.kind) || record.seenRequests.has(event.requestId)
     || record.pending >= 8
     || (replicaStatus && record.replicaStatusRequests >= MAX_REPLICA_STATUS_REQUESTS)
     || (sliceCrop && record.sliceCropRequests >= MAX_UI_SLICE_CROP_GENERATIONS)
-    || (!replicaStatus && !sliceCrop && event.kind !== 'close' && ordinaryRequests >= MAX_REQUESTS)
+    || (reviewSequence !== undefined && reviewSequence <= record.sliceReviewSequence)
+    || (!replicaStatus && !sliceCrop && reviewSequence === undefined && event.kind !== 'close' && ordinaryRequests >= MAX_REQUESTS)
     || (event.kind === 'close' && record.closeRequested)) {
     disposeRecord(record, true);
     return;
   }
-  record.seenRequests.add(event.requestId);
+  if (reviewSequence === undefined) record.seenRequests.add(event.requestId);
+  else {
+    record.sliceReviewSequence = reviewSequence;
+    record.sliceReviewRequests += 1;
+  }
   if (replicaStatus) record.replicaStatusRequests += 1;
   if (sliceCrop) record.sliceCropRequests += 1;
   if (event.kind === 'close') record.closeRequested = true;
@@ -206,7 +214,7 @@ export function getPluginUiWindowStates(projectId: string, nodeId?: string) {
       ...record.target,
       phase: record.awaitingClose ? 'awaiting-close' as const : record.opened ? 'open' as const : 'opening' as const,
       contextResponded: record.contextResponded,
-      requestCount: record.seenRequests.size,
+      requestCount: record.seenRequests.size + record.sliceReviewRequests,
       pendingRequests: record.pending,
     }));
 }
@@ -280,6 +288,7 @@ export async function openPluginUiWindow(options: OpenWindowOptions): Promise<Pl
     key, target: { projectId, nodeId: options.nodeId, pluginId: options.plugin.id, toolId: options.tool.id }, expectedContext,
     channel, disposed: false, nativeStarted: false, opened: false, contextResponded: false,
     seenRequests: new Set(), replicaStatusRequests: 0, sliceCropRequests: 0, closeRequested: false, pending: 0,
+    sliceReviewSequence: 0, sliceReviewRequests: 0,
     // 推迟到 microtask，先完成登记；重复调用共享同一创建 Promise，不重复 mint。
     ready: Promise.resolve().then(async () => {
       try {

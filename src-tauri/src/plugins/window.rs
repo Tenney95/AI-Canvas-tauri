@@ -112,7 +112,7 @@ impl PluginWindowRequest {
         let effect_type = self.payload.get("type").and_then(Value::as_str);
         let model = self.kind == RequestKind::Effect && effect_type == Some("model.generate");
         let waits = match (self.kind, effect_type) {
-            (RequestKind::Effect, Some("model.generate" | "image.uiSlice.inspect" | "image.uiSlice.openDraft" | "image.uiSlice.publish")) => {
+            (RequestKind::Effect, Some("model.generate" | "image.uiSlice.inspect" | "image.uiSlice.ocr" | "image.uiSlice.openDraft" | "image.uiSlice.publish")) => {
                 self.payload.get("uiSliceWait")
             }
             (RequestKind::Submit, _) => self.payload.get("data").and_then(|data| data.get("uiSliceWait")),
@@ -194,8 +194,20 @@ struct Session {
     seen_requests: BTreeSet<String>,
     replica_status_requests: usize,
     ui_slice_crop_requests: usize,
+    ui_slice_review_sequence: u64,
+    page_bridge_ready: bool,
     close_requested: bool,
     confirming_close: bool,
+}
+
+impl Session {
+    fn can_delegate_close(&self) -> bool {
+        let identity = &self.options.binding.identity;
+        self.page_bridge_ready
+            && self.pending.is_empty()
+            && identity.plugin_id == "ai-canvas.ui-slice"
+            && identity.tool_id == "slice-image"
+    }
 }
 
 #[derive(Default)]
@@ -353,6 +365,7 @@ fn enqueue(
 ) -> Result<oneshot::Receiver<Result<String, String>>, String> {
     if !valid_uuid(&request.request_id)
         || session.seen_requests.contains(&request.request_id)
+        || session.pending.contains_key(&request.request_id)
         || serde_json::to_vec(&request.payload)
             .map_err(|_| "请求序列化失败")?
             .len()
@@ -362,11 +375,31 @@ fn enqueue(
     }
     let replica_status = is_replica_status_request(request);
     let identity = &session.options.binding.identity;
-    let slice_crop = identity.plugin_id == "ai-canvas.ui-slice"
+    let slice_effect = identity.plugin_id == "ai-canvas.ui-slice"
         && identity.tool_id == "slice-image"
-        && request.kind == RequestKind::Effect
-        && request.payload.get("type").and_then(Value::as_str) == Some("model.generate")
+        && request.kind == RequestKind::Effect;
+    let effect_type = request.payload.get("type").and_then(Value::as_str);
+    let slice_crop = slice_effect
+        && effect_type == Some("model.generate")
         && request.payload.get("uiSliceCrop").and_then(Value::as_bool) == Some(true);
+    let review_sequence = if slice_effect
+        && !slice_crop
+        && matches!(
+            effect_type,
+            Some("model.generate" | "image.uiSlice.inspect" | "image.uiSlice.ocr")
+        )
+    {
+        request
+            .payload
+            .get("uiSliceReviewSequence")
+            .and_then(Value::as_u64)
+            .filter(|sequence| (1..=9_007_199_254_740_991).contains(sequence))
+    } else {
+        None
+    };
+    if review_sequence.is_some_and(|sequence| sequence <= session.ui_slice_review_sequence) {
+        return Err("切图识别请求已处理".into());
+    }
     let ordinary_requests = session.seen_requests.len()
         - session.replica_status_requests
         - session.ui_slice_crop_requests
@@ -376,7 +409,9 @@ fn enqueue(
     } else if slice_crop {
         session.ui_slice_crop_requests >= MAX_UI_SLICE_CROP_GENERATIONS
     } else {
-        request.kind != RequestKind::Close && ordinary_requests >= MAX_REQUESTS
+        review_sequence.is_none()
+            && request.kind != RequestKind::Close
+            && ordinary_requests >= MAX_REQUESTS
     };
     if session.pending.len() >= MAX_PENDING
         || budget_exhausted
@@ -386,13 +421,18 @@ fn enqueue(
         return Err("插件请求达到会话上限或已有操作正在执行".into());
     }
     let (sender, receiver) = oneshot::channel();
-    session.seen_requests.insert(request.request_id.clone());
+    if let Some(sequence) = review_sequence {
+        session.ui_slice_review_sequence = sequence;
+    } else {
+        session.seen_requests.insert(request.request_id.clone());
+    }
     if replica_status {
         session.replica_status_requests += 1;
     }
     if slice_crop {
         session.ui_slice_crop_requests += 1;
     }
+    session.page_bridge_ready |= request.kind == RequestKind::Context;
     session.close_requested |= request.kind == RequestKind::Close;
     session.pending.insert(
         request.request_id.clone(),
@@ -545,6 +585,8 @@ pub async fn open_plugin_ui_window<R: Runtime>(
                     seen_requests: BTreeSet::new(),
                     replica_status_requests: 0,
                     ui_slice_crop_requests: 0,
+                    ui_slice_review_sequence: 0,
+                    page_bridge_ready: false,
                     close_requested: false,
                     confirming_close: false,
                 },
@@ -827,20 +869,35 @@ pub(crate) fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEven
         }
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
-            if session.pending.is_empty() {
+            if session.close_requested || session.confirming_close {
+                return;
+            }
+            let delegate = session.can_delegate_close();
+            if !delegate && session.pending.is_empty() {
                 drop(guard);
                 revoke_session(&binding, CloseReason::WindowClosed);
                 return;
             }
-            if session.confirming_close {
-                return;
-            }
             session.confirming_close = true;
             drop(guard);
+            if delegate
+                && window.app_handle().get_webview_window(window.label()).is_some_and(|webview| {
+                    webview
+                        .eval("window.dispatchEvent(new Event('ai-canvas-native-close-request'))")
+                        .is_ok()
+                })
+            {
+                reset_confirming_close(&binding);
+                return;
+            }
             window
                 .app_handle()
                 .dialog()
-                .message("插件仍有操作正在执行。关闭将取消当前会话，未输出内容不会保存。")
+                .message(if delegate {
+                    "无法联系插件界面。关闭将结束当前会话，未保存的草稿修改将丢失。"
+                } else {
+                    "插件仍有操作正在执行。关闭将取消当前会话，未输出内容不会保存。"
+                })
                 .title("关闭插件窗口？")
                 .kind(MessageDialogKind::Warning)
                 .buttons(MessageDialogButtons::OkCancelCustom(
@@ -851,14 +908,20 @@ pub(crate) fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEven
                 .show(move |confirmed| {
                     if confirmed {
                         revoke_session(&binding, CloseReason::WindowClosed);
-                    } else if let Ok(mut sessions) = SESSIONS.lock() {
-                        if let Ok(session) = sessions.bound_mut(&binding) {
-                            session.confirming_close = false;
-                        }
+                    } else {
+                        reset_confirming_close(&binding);
                     }
                 });
         }
         _ => {}
+    }
+}
+
+fn reset_confirming_close(binding: &PluginWindowBinding) {
+    if let Ok(mut sessions) = SESSIONS.lock() {
+        if let Ok(session) = sessions.bound_mut(binding) {
+            session.confirming_close = false;
+        }
     }
 }
 
@@ -900,6 +963,8 @@ mod tests {
             seen_requests: BTreeSet::new(),
             replica_status_requests: 0,
             ui_slice_crop_requests: 0,
+            ui_slice_review_sequence: 0,
+            page_bridge_ready: false,
             close_requested: false,
             confirming_close: false,
         }
@@ -1181,6 +1246,29 @@ mod tests {
     }
 
     #[test]
+    fn ui_slice_delegates_title_bar_close_only_after_the_page_bridge_is_ready_and_idle() {
+        let mut slicing = session();
+        slicing.options.binding.identity.plugin_id = "ai-canvas.ui-slice".into();
+        slicing.options.binding.identity.tool_id = "slice-image".into();
+        assert!(!slicing.can_delegate_close());
+
+        let context = request(RequestKind::Context, 1);
+        let _context_reply = enqueue(&mut slicing, &context).unwrap();
+        assert!(!slicing.can_delegate_close());
+        settle(&mut slicing, &context.request_id, String::new()).unwrap();
+        assert!(slicing.can_delegate_close());
+
+        let effect = request(RequestKind::Effect, 2);
+        let _effect_reply = enqueue(&mut slicing, &effect).unwrap();
+        assert!(!slicing.can_delegate_close());
+        settle(&mut slicing, &effect.request_id, String::new()).unwrap();
+        assert!(slicing.can_delegate_close());
+
+        slicing.options.binding.identity.tool_id = "other-tool".into();
+        assert!(!slicing.can_delegate_close());
+    }
+
+    #[test]
     fn count_concurrency_and_payload_limits_include_close_escape_hatch() {
         let mut session = session();
         for number in 0..MAX_PENDING {
@@ -1233,6 +1321,43 @@ mod tests {
         assert!(enqueue(&mut slicing, &crop(next)).is_err());
         assert!(enqueue(&mut slicing, &request(RequestKind::Context, next + 1)).is_err());
         assert!(enqueue(&mut slicing, &request(RequestKind::Close, next + 2)).is_ok());
+    }
+
+    #[test]
+    fn slice_review_uses_its_sequence_without_growing_the_request_history() {
+        let mut ordinary = session();
+        let mut slicing = session();
+        slicing.options.binding.identity.plugin_id = "ai-canvas.ui-slice".into();
+        slicing.options.binding.identity.tool_id = "slice-image".into();
+        for number in 0..MAX_REQUESTS {
+            let context = request(RequestKind::Context, number);
+            assert!(enqueue(&mut ordinary, &context).is_ok());
+            assert!(enqueue(&mut slicing, &context).is_ok());
+            ordinary.pending.clear();
+            slicing.pending.clear();
+        }
+        let review = |number, sequence, effect| {
+            let mut request = request(RequestKind::Effect, number);
+            request.payload = json!({"type": effect, "uiSliceReviewSequence": sequence});
+            request
+        };
+        let first = review(500, 1, "model.generate");
+        assert!(enqueue(&mut ordinary, &first).is_err());
+        assert!(enqueue(&mut slicing, &first).is_ok());
+        assert!(enqueue(&mut slicing, &review(501, 2, "image.uiSlice.inspect")).is_err());
+        slicing.pending.clear();
+        for sequence in 2..=200 {
+            let effect = if sequence % 2 == 0 { "image.uiSlice.inspect" } else { "image.uiSlice.ocr" };
+            assert!(enqueue(&mut slicing, &review(500 + sequence, sequence, effect)).is_ok());
+            slicing.pending.clear();
+        }
+        assert!(enqueue(&mut slicing, &review(701, 1, "model.generate")).is_err());
+        assert!(enqueue(&mut slicing, &review(702, 201, "image.uiSlice.publish")).is_err());
+        assert!(enqueue(&mut slicing, &review(703, 201, "model.generate")).is_ok());
+        assert_eq!(slicing.seen_requests.len(), MAX_REQUESTS);
+        assert_eq!(slicing.ui_slice_review_sequence, 201);
+        assert_eq!(slicing.ui_slice_crop_requests, 0);
+        assert!(enqueue(&mut slicing, &request(RequestKind::Close, 704)).is_ok());
     }
 
     #[test]

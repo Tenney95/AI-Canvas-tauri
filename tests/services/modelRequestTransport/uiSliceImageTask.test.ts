@@ -155,6 +155,30 @@ it('原生切图逐项提交，复取已保存原图，显式重生才再次付�
   expect(mocks.fetch).toHaveBeenCalledTimes(3);
 });
 
+it('按精确选区尺寸提交模型请求，返回原位成品并保留原图回执', async () => {
+  useAppStore.setState((state) => ({ config: { ...state.config, generalModels: state.config.generalModels!.map((model) => ({
+    ...model, imageCapability: { resolutions: ['1K', '2K'], defaultResolution: '1K', ratios: ['1:1', '3:2'], defaultRatio: '1:1',
+      dimensionPresets: { '1K': { '1:1': [1024, 1024], '3:2': [768, 512] }, '2K': { '1:1': [2048, 2048], '3:2': [1536, 1024] } } },
+  })) } }));
+  const destination = target();
+  const rawFile = { relativePath: `media/${'b'.repeat(64)}.png`, sha256: 'b'.repeat(64), bytes: 4321 };
+  const placedFile = { relativePath: `media/${'c'.repeat(64)}.png`, sha256: 'c'.repeat(64), bytes: 6170 };
+  const placement = { algorithm: 'selection-v1' as const };
+  const prepare = vi.fn().mockResolvedValue({ width: 1024, height: 1024, targetWidth: 1536, targetHeight: 1024,
+    placement, file: placedFile, previewPngBase64: 'cGxhY2Vk' });
+  destination.target = { width: 1536, height: 1024, cropReference: true, subject: true, prepare };
+  mocks.fetch.mockResolvedValueOnce(jsonResponse({ data: [{ url: 'https://cdn.example/original.png' }] }));
+
+  const result = await generate(destination);
+
+  expect(JSON.parse(String(mocks.fetch.mock.calls[0][1].body))).toMatchObject({ size: '1536x1024', image: [reference], n: 1 });
+  expect(prepare).toHaveBeenCalledExactlyOnceWith(rawFile, expect.any(AbortSignal), expect.any(Function));
+  expect(result).toMatchObject({ url: 'data:image/png;base64,cGxhY2Vk', outputSha256: rawFile.sha256,
+    width: 1024, height: 1024, targetWidth: 1536, targetHeight: 1024, placement });
+  expect(destination.candidates.get(result.uiSliceCandidateId)).toMatchObject({ file: rawFile,
+    placed: { file: placedFile, placement, targetWidth: 1536, targetHeight: 1024 } });
+});
+
 it('同步提交的响应丢失时重开仍不会重复提交', async () => {
   mocks.fetch.mockRejectedValue(new Error('连接中断'));
   await expect(generate(target())).rejects.toThrow();
