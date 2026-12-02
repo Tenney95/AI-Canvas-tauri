@@ -2,12 +2,14 @@
  * TextNodeToolbar 文本节点浮动工具栏 + 编辑态支持
  */
 import { useT } from '../../../i18n';
-import { memo, useState, useCallback, useLayoutEffect, useRef } from 'react';
+import { memo, useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Icon } from '@iconify/react';
 import type { BaseNodeData } from '../../../types';
 import AnimatedButton from '../../shared/AnimatedButton';
 import NodeToolbarLayout, { type RenderedToolbarButton } from './toolbar/NodeToolbarLayout';
 import { useAppStore } from '../../../store/useAppStore';
+import { copyText } from '../../../services/clipboardService';
+import { getGenerationNodeType } from '../../../utils/nodeGeneration';
 import { STORYBOARD_GRIDS } from './slashCommands';
 import StoryboardGridDialog, { type StoryboardGrid } from './StoryboardGridDialog';
 
@@ -74,38 +76,46 @@ function StoryboardGridButton({ label, icon, disabled, onChoose }: {
 interface TextNodeToolbarProps {
   nodeId: string;
   data: BaseNodeData;
-  onCopy: (text: string) => void;
-  onClearEmptyLines: () => void;
-  onShowPrompt: () => void;
+  onChangeOutput: (value: string) => void;
   onFullscreen: () => void;
 }
 
-function TextNodeToolbar({ nodeId, data, onCopy, onClearEmptyLines, onShowPrompt, onFullscreen }: TextNodeToolbarProps) {
+function TextNodeToolbar({ nodeId, data, onChangeOutput, onFullscreen }: TextNodeToolbarProps) {
   const t = useT();
   const [copied, setCopied] = useState(false);
   const projectId = useAppStore((state) => state.currentProjectId);
   const [gridRequest, setGridRequest] = useState<{ grid: StoryboardGrid; projectId: string | null } | null>(null);
   if (gridRequest && gridRequest.projectId !== projectId) setGridRequest(null);
 
-  const handleCopy = useCallback(
-    (e: React.MouseEvent) => {
-      e.stopPropagation();
-      if (!data.output) return;
-      onCopy(data.output);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    },
-    [data.output, onCopy],
-  );
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
 
-  const handleClearEmptyLines = useCallback(
-    (e: React.MouseEvent) => {
-      e.stopPropagation();
-      if (!data.output) return;
-      onClearEmptyLines();
-    },
-    [data.output, onClearEmptyLines],
-  );
+  const handleCopy = async (event: React.MouseEvent) => {
+    event.stopPropagation();
+    if (!data.output) {
+      useAppStore.getState().showToast(t('暂无文本可复制'), 'error');
+      return;
+    }
+    const ok = await copyText(data.output);
+    setCopied(ok);
+    if (!ok) useAppStore.getState().showToast(t('复制失败，请手动复制'), 'error');
+  };
+
+  const handleClearEmptyLines = (event: React.MouseEvent) => {
+    event.stopPropagation();
+    if (!data.output) return;
+    const cleaned = data.output.replace(/\n{3,}/g, '\n\n');
+    if (cleaned !== data.output) onChangeOutput(cleaned);
+  };
+
+  const handleShowPrompt = (event: React.MouseEvent) => {
+    event.stopPropagation();
+    const rect = event.currentTarget.closest('.react-flow__node')?.getBoundingClientRect();
+    useAppStore.getState().openNodeDialog(nodeId, rect ? { x: rect.left + rect.width / 2, y: rect.bottom } : undefined);
+  };
 
   const handleReversePrompt = (event: React.MouseEvent) => {
     event.stopPropagation();
@@ -119,13 +129,13 @@ function TextNodeToolbar({ nodeId, data, onCopy, onClearEmptyLines, onShowPrompt
   const actionMap: Record<string, (e: React.MouseEvent) => void> = {
     copy: handleCopy,
     clearEmptyLines: handleClearEmptyLines,
-    showPrompt: (e) => { e.stopPropagation(); onShowPrompt(); },
+    showPrompt: handleShowPrompt,
     reversePrompt: handleReversePrompt,
     fullscreen: (e) => { e.stopPropagation(); onFullscreen(); },
   };
   const hasText = Boolean(data.output?.trim() || data.prompt?.trim());
   const isButtonVisible = (key: string) => {
-    if (key === 'storyboardGrid') return data.type === 'ai-text' || data.type === 'source-text';
+    if (key === 'storyboardGrid') return getGenerationNodeType(data.type) === 'ai-text';
     return key !== 'reversePrompt' || hasText;
   };
 
@@ -167,6 +177,7 @@ function TextNodeToolbar({ nodeId, data, onCopy, onClearEmptyLines, onShowPrompt
       <NodeToolbarLayout
         nodeId={nodeId}
         nodeType="ai-text"
+        pluginNodeType={data.type}
         actions={actionMap}
         renderButton={renderActionButton}
         isButtonVisible={isButtonVisible}

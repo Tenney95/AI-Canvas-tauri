@@ -1,4 +1,4 @@
-/** MarkdownNode 上传回归：读取正文、复用项目文件与阻止迟到结果覆盖。 */
+/** MarkdownNode 工具栏、文件上传与自动保存回归。 */
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { BaseNodeData } from '../../src/types';
@@ -9,6 +9,7 @@ const driver = vi.hoisted(() => ({
   state: {
     currentProjectId: 'p' as string | null, projectLoadStatus: 'ready', switchingProjectName: null as string | null,
     isCreatingProject: false, isReturningToStartPage: false,
+    selectedNodeIds: ['md'],
     nodes: [] as Array<{ id: string; data: BaseNodeData }>,
     getCurrentRevision: vi.fn(() => 0), updateNodeData: vi.fn(), updateNodeDataTransient: vi.fn(),
     commitToHistory: vi.fn(), showToast: vi.fn(),
@@ -53,6 +54,8 @@ vi.mock('../../src/services/fileService', () => ({
 }));
 vi.mock('@xyflow/react', () => ({ Handle: 'node-handle', Position: { Left: 'left', Right: 'right' } }));
 vi.mock('../../src/components/nodes/shared/NodeLabel', () => ({ default: 'node-label' }));
+vi.mock('../../src/components/nodes/shared/NodeToolbarShell', () => ({ default: 'node-toolbar-shell' }));
+vi.mock('../../src/components/nodes/shared/TextNodeToolbar', () => ({ default: 'text-node-toolbar' }));
 vi.mock('../../src/components/nodes/shared/GooeyBtn', () => ({ default: 'gooey-button' }));
 vi.mock('../../src/components/nodes/shared/ResizeHandle', () => ({ default: 'resize-handle' }));
 vi.mock('../../src/components/nodes/shared/useNodeRename', () => ({
@@ -89,7 +92,7 @@ function find(predicate: (element: Element) => boolean) {
 function currentData() { return driver.state.nodes[0].data; }
 function render() {
   stateIndex = effectIndex = 0;
-  tree = MarkdownNode({ id: 'md', data: currentData() });
+  tree = MarkdownNode({ id: 'md', data: currentData(), selected: driver.state.selectedNodeIds.includes('md') });
   pending.splice(0).forEach((effect) => effect());
 }
 async function settle() { await new Promise<void>((resolve) => setImmediate(resolve)); render(); }
@@ -98,8 +101,10 @@ function click(label: string) {
   render();
 }
 function editor() { return find((element) => element.type === 'markdown-editor'); }
+function toolbar() { return find((element) => element.type === 'text-node-toolbar'); }
 function editAndSave(content: string) {
-  click('全屏显示');
+  (toolbar().props.onFullscreen as () => void)(); render();
+  expect(find((element) => element.type === 'fullscreen-overlay').props.isOpen).toBe(true);
   (editor().props.onChange as (value: string) => void)(content); render();
   (editor().props.onSave as () => void)();
 }
@@ -112,6 +117,7 @@ beforeEach(() => {
   values.length = effects.length = pending.length = 0;
   driver.state.currentProjectId = 'p'; driver.state.projectLoadStatus = 'ready'; driver.state.switchingProjectName = null;
   driver.state.isCreatingProject = driver.state.isReturningToStartPage = false;
+  driver.state.selectedNodeIds = ['md'];
   driver.state.nodes = [{ id: 'md', data: {
     type: 'ai-markdown', label: '原文', output: '节点原有草稿', fileName: '原文.md', filePath: oldPath,
     relativePath: 'data/原文.md', assetId: 'old-asset', assetSource: 'project',
@@ -131,7 +137,40 @@ beforeEach(() => {
 });
 afterEach(() => {
   effects.forEach((effect) => effect.cleanup?.());
+  vi.useRealTimers();
   cancelProjectCanvasDerivations('p'); cancelProjectCanvasDerivations('other');
+});
+
+it('单选 Markdown 时显示文本工具栏，多选或选中其他节点时隐藏', () => {
+  render();
+  const shell = () => find((element) => element.type === 'node-toolbar-shell');
+  expect(shell().props.visible).toBe(true);
+  expect(elements(shell().props.children)).toContain(toolbar());
+  expect(toolbar().props).toMatchObject({ nodeId: 'md', data: currentData() });
+  const header = find((element) => element.props.className === 'markdown-node-toolbar');
+  expect(elements(header).filter((element) => element.type === 'animated-button')).toHaveLength(3);
+  expect(elements(header).map((element) => element.props['data-tooltip'])).toContain('上传 .md 文件');
+  for (const selection of [['md', 'other'], ['other']]) {
+    driver.state.selectedNodeIds = selection;
+    render();
+    expect(shell().props.visible).toBe(false);
+  }
+});
+
+it('工具栏修改正文后保留 Markdown 编辑历史，并自动保存到原文件', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const original = '# 标题\n\n\n正文';
+  const cleaned = '# 标题\n\n正文';
+  driver.state.nodes[0].data.output = original;
+  const history: string[] = [];
+  driver.state.commitToHistory.mockImplementation(() => { history.push(currentData().output ?? ''); });
+  render(); await settle();
+  (toolbar().props.onChangeOutput as (value: string) => void)(cleaned);
+  expect(currentData().output).toBe(cleaned);
+  expect(history).toEqual([original, cleaned]);
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(driver.save).toHaveBeenCalledExactlyOnceWith(oldPath, oldSnapshot, cleaned, expect.any(AbortSignal));
+  expect(driver.binary).not.toHaveBeenCalled();
 });
 
 it('从复制后的项目文件读取中文多行正文，复用原路径并以读取摘要继续保存', async () => {

@@ -11,6 +11,7 @@ import type {
 } from '../types';
 import { generateId } from '../store/store.utils';
 import { useAppStore } from '../store/useAppStore';
+import { getGenerationNodeType } from '../utils/nodeGeneration';
 import { executeGeneration } from './generationService';
 import {
   MAX_PRESET_CONCURRENCY,
@@ -119,7 +120,9 @@ export function buildPresetSequencePlan({
     const mention = '@{' + referenceNode.id + ':' + referenceLabel + '}';
     const prompt = composeStepPrompt(step.promptTemplate, values, currentPrompt, mention);
     const dimensions = computeNodeDimensions(step.nodeType, step.aspectRatio);
-    const canInheritModel = previousNode.data.type === step.nodeType;
+    const previousType = previousNode.data.type;
+    const modelType = previousType === 'ai-markdown' ? getGenerationNodeType(previousType) : previousType;
+    const canInheritModel = modelType === step.nodeType;
     const provider = step.provider || (canInheritModel ? previousNode.data.provider : undefined);
 
     const data: BaseNodeData = {

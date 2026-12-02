@@ -26,7 +26,6 @@ function AITextNode({ id, data, selected }: { id: string; data: BaseNodeData; se
   const updateNodeData = useAppStore((s) => s.updateNodeData);
   const updateNodeDataTransient = useAppStore((s) => s.updateNodeDataTransient);
   const commitToHistory = useAppStore((s) => s.commitToHistory);
-  const openNodeDialog = useAppStore((s) => s.openNodeDialog);
   const isSingleSelection = useAppStore((s) => s.selectedNodeIds.length <= 1);
   const isSource = data.role === 'source';
   const [isUploading, setIsUploading] = useState(false);
@@ -36,15 +35,6 @@ function AITextNode({ id, data, selected }: { id: string; data: BaseNodeData; se
   const [isFullscreen, setIsFullscreen] = useState<boolean | null>(null);
   const fullscreenTextareaRef = useRef<HTMLTextAreaElement>(null);
   const fullscreenEditActiveRef = useRef(false);
-
-  // ── Copy ──
-  const handleCopyToClipboard = useCallback(async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      // clipboard API unavailable — silently ignore
-    }
-  }, []);
 
   // ── 节点内编辑：双击已有内容或空占位区进入 ──
   const inlineTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -110,32 +100,13 @@ function AITextNode({ id, data, selected }: { id: string; data: BaseNodeData; se
   );
 
   // ── Toolbar actions ──
-  const handleCopyToClipboardFn = useCallback(
-    (text: string) => handleCopyToClipboard(text),
-    [handleCopyToClipboard],
-  );
-
-  const handleClearEmptyLines = useCallback(() => {
-    if (!data.output) return;
-    const cleaned = data.output.replace(/\n{3,}/g, '\n\n');
-    if (cleaned !== data.output) {
-      updateNodeData(id, { output: cleaned });
-    }
-  }, [id, data.output, updateNodeData]);
+  const handleToolbarOutputChange = useCallback((output: string) => {
+    updateNodeData(id, { output });
+  }, [id, updateNodeData]);
 
   const handleOpenFullscreen = useCallback(() => {
     setIsFullscreen(true);
   }, []);
-
-  const handleShowPrompt = useCallback(() => {
-    const nodeElement = document.querySelector(`.react-flow__node[data-id="${id}"]`);
-    if (nodeElement) {
-      const rect = nodeElement.getBoundingClientRect();
-      openNodeDialog(id, { x: rect.left + rect.width / 2, y: rect.bottom });
-      return;
-    }
-    openNodeDialog(id);
-  }, [id, openNodeDialog]);
 
   const finishFullscreenEdit = useCallback(() => {
     if (!fullscreenEditActiveRef.current) return;
@@ -227,9 +198,7 @@ function AITextNode({ id, data, selected }: { id: string; data: BaseNodeData; se
         <TextNodeToolbar
           nodeId={id}
           data={data}
-          onCopy={handleCopyToClipboardFn}
-          onClearEmptyLines={handleClearEmptyLines}
-          onShowPrompt={handleShowPrompt}
+          onChangeOutput={handleToolbarOutputChange}
           onFullscreen={handleOpenFullscreen}
         />
       </NodeToolbarShell>

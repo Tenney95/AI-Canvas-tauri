@@ -5,6 +5,8 @@ import { memo, useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import { Handle, Position } from '@xyflow/react';
 import type { BaseNodeData } from '../../types';
 import NodeLabel from './shared/NodeLabel';
+import NodeToolbarShell from './shared/NodeToolbarShell';
+import TextNodeToolbar from './shared/TextNodeToolbar';
 import GooeyBtn from './shared/GooeyBtn';
 import FullscreenOverlay from '../shared/FullscreenOverlay';
 import { useNodeRename } from './shared/useNodeRename';
@@ -26,6 +28,7 @@ function MarkdownNode({ id, data, selected }: { id: string; data: BaseNodeData; 
   const updateNodeDataTransient = useAppStore((s) => s.updateNodeDataTransient);
   const commitToHistory = useAppStore((s) => s.commitToHistory);
   const currentProjectId = useAppStore((s) => s.currentProjectId);
+  const isSingleSelection = useAppStore((s) => s.selectedNodeIds.length <= 1);
   const showToast = useAppStore((s) => s.showToast);
 
   // ── Edit / Preview toggle ──
@@ -54,29 +57,6 @@ function MarkdownNode({ id, data, selected }: { id: string; data: BaseNodeData; 
     finishContentEdit();
     setIsFullscreen(false);
   }, [finishContentEdit]);
-
-  // ── Copy content ──
-  const [copied, setCopied] = useState(false);
-  const copyResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const handleCopy = useCallback(async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    const content = (data.output as string) || '';
-    if (!content) {
-      showToast(t('暂无文本可复制'), 'error');
-      return;
-    }
-
-    try {
-      await navigator.clipboard.writeText(content);
-      setCopied(true);
-      showToast(t('文本已复制'));
-      if (copyResetTimer.current) clearTimeout(copyResetTimer.current);
-      copyResetTimer.current = setTimeout(() => setCopied(false), 1500);
-    } catch {
-      showToast(t('复制失败，请手动复制'), 'error');
-    }
-  }, [data.output, showToast, t]);
 
   // ── Upload ──
   const { isUploading, handleUpload } = useSourceFileUpload('.md');
@@ -233,7 +213,6 @@ function MarkdownNode({ id, data, selected }: { id: string; data: BaseNodeData; 
 
   useEffect(() => () => {
     if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
-    if (copyResetTimer.current) clearTimeout(copyResetTimer.current);
   }, []);
 
   // ── Resize（四角 + 四边，Shift 锁比例；逻辑统一在 ResizeHandle 内）──
@@ -269,6 +248,11 @@ function MarkdownNode({ id, data, selected }: { id: string; data: BaseNodeData; 
     },
     [commitToHistory, doSave, id, updateNodeDataTransient],
   );
+
+  const handleToolbarOutputChange = useCallback((value: string) => {
+    handleContentChange(value);
+    finishContentEdit();
+  }, [handleContentChange, finishContentEdit]);
 
   // ── Markdown preview HTML ──（memo：编辑时每次按键都会重渲染，避免全文重复解析）
   const previewHtml = useMemo(() => renderMarkdown((data.output as string) || ''), [data.output]);
@@ -306,6 +290,9 @@ function MarkdownNode({ id, data, selected }: { id: string; data: BaseNodeData; 
   return (
     <>
     <div className="node-wrapper relative" style={{ width: nodeWidth }}>
+      <NodeToolbarShell visible={selected && isSingleSelection}>
+        <TextNodeToolbar nodeId={id} data={data} onChangeOutput={handleToolbarOutputChange} onFullscreen={handleOpenFullscreen} />
+      </NodeToolbarShell>
       <NodeLabel
         kind="ai-markdown"
         label={displayLabel}
@@ -358,34 +345,6 @@ function MarkdownNode({ id, data, selected }: { id: string; data: BaseNodeData; 
                   <line x1="12" y1="3" x2="12" y2="15" />
                 </svg>
               )}
-            </AnimatedButton>
-            <AnimatedButton
-              type="button"
-              className="markdown-mode-btn"
-              onClick={handleCopy}
-              data-tooltip={copied ? t('已复制') : t('复制文本')}
-              aria-label={copied ? t('已复制') : t('复制文本')}
-            >
-              {copied ? (
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
-              ) : (
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                </svg>
-              )}
-            </AnimatedButton>
-            <AnimatedButton
-              type="button"
-              className="markdown-mode-btn"
-              onClick={(e) => { e.stopPropagation(); handleOpenFullscreen(); }}
-              data-tooltip={t('全屏显示')}
-            >
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
-              </svg>
             </AnimatedButton>
           </div>
         </div>

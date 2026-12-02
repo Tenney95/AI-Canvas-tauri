@@ -4,6 +4,7 @@
 import { useAppStore } from '../../store/useAppStore';
 import { t } from '../../i18n';
 import { isRemoteMediaUrl } from '../../utils/mediaUrl';
+import { getGenerationNodeType } from '../../utils/nodeGeneration';
 import { readFileToDataUrl, getFileCategory, getAssetUrlFromPath } from '../fileService';
 import { imageUrlReachable, resolveNodeImageUrl, mergeImageWithOverlays } from './imageUtils';
 import { cropImageCell, cropImageByRanges } from '../../components/nodes/shared/image/imageUtils';
@@ -736,7 +737,7 @@ async function resolvePromptReferences(
       return mediaLabel('image', idx);
     }
 
-    if (nodeType === 'ai-text' || nodeType === 'source-text') {
+    if (getGenerationNodeType(nodeType) === 'ai-text') {
       const output = node.data.output as string | undefined;
       if (typeof output === 'string' && output.trim()) return output;
       return '';

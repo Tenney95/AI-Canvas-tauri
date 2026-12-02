@@ -7,6 +7,7 @@ import { getPreferredNodeModel } from '../../../services/modelPreferenceService'
 import { workflowExecution } from '../../../services/workflowExecutionService';
 import { derivedNodePlacement, generateId } from '../../../store/store.utils';
 import { useAppStore } from '../../../store/useAppStore';
+import { getGenerationNodeType } from '../../../utils/nodeGeneration';
 import ModalOverlay from '../../shared/ModalOverlay';
 import MentionEditor, { type MentionEditorHandle } from './MentionEditor';
 import ModelSelector from './ModelSelector';
@@ -58,7 +59,7 @@ export default function StoryboardGridDialog({ nodeId, grid, projectId, onClose 
     if (!selected || submitted.current) return;
     const state = useAppStore.getState();
     const source = state.nodes.find((node) => node.id === nodeId);
-    if (state.currentProjectId !== projectId || !source || !['ai-text', 'source-text'].includes(source.data.type)) {
+    if (state.currentProjectId !== projectId || !source || getGenerationNodeType(source.data.type) !== 'ai-text') {
       onClose();
       return;
     }
