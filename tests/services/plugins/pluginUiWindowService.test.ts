@@ -191,6 +191,34 @@ describe('pluginUiWindowService', () => {
     expect(getPluginUiWindowStates('project-1')[0]).toMatchObject({ contextResponded: false, requestCount: 1 });
   });
 
+  it('preserves the editor after a multibyte submit error and lets the user retry', async () => {
+    await openWindowForTool('ai-canvas.ui-slice', 'slice-image');
+    const prefix = '保存失败：' + '切'.repeat(336);
+    request.mockResolvedValueOnce({ ok: false, error: `${prefix}🖼️` });
+    const invoke = mocks.invoke.getMockImplementation()!;
+    const encoder = new TextEncoder();
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === 'respond_plugin_ui_window_request' && args.reply.error
+        && encoder.encode(args.reply.error).byteLength > 1024) throw new Error('插件回包格式无效');
+      return invoke(command, args);
+    });
+
+    send('submit');
+    await vi.waitFor(() => expect(finishRequest).toHaveBeenCalledOnce());
+    expect(replies()[0][1].reply).toEqual({ ok: false, error: prefix });
+    expect(closes()).toHaveLength(0);
+    expect(dispose).not.toHaveBeenCalled();
+
+    request.mockResolvedValueOnce({ ok: true, value: true });
+    send('submit');
+    await vi.waitFor(() => expect(replies()).toHaveLength(2));
+    expect(replies()[1][1].reply).toEqual({ ok: true, value: true });
+    expect(getPluginUiWindowStates('project-1')[0]).toMatchObject({ phase: 'awaiting-close' });
+    expect(closes()).toHaveLength(0);
+    send('close');
+    await vi.waitFor(() => expect(closes()).toHaveLength(1));
+  });
+
   it('keeps 2048 status polls separate from ordinary requests and retains their replay protection', async () => {
     await openPluginUiWindow(options);
     let first: PluginUiWindowEvent | undefined;

@@ -58,6 +58,14 @@ const REQUEST_KINDS = new Set<PluginUiRequestKind>(['context', 'effect', 'set-pa
 const MAX_REQUESTS = 192;
 const MAX_REPLICA_STATUS_REQUESTS = 2048;
 const REPLICA_JOB_ID = /^video-replica-[a-zA-Z0-9-]{1,80}$/u;
+const replyErrorBytes = new Uint8Array(1024);
+const replyErrorEncoder = new TextEncoder();
+const replyErrorDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+
+function boundReplyError(message: string): string {
+  const { written } = replyErrorEncoder.encodeInto(message, replyErrorBytes);
+  return replyErrorDecoder.decode(replyErrorBytes.subarray(0, written));
+}
 
 function isReplicaStatusRequest(payload: Record<string, unknown> | undefined): boolean {
   if (payload?.type !== 'video.replicaJob.status' || typeof payload.jobId !== 'string'
@@ -186,7 +194,7 @@ async function receive(record: WindowRecord, event: PluginUiWindowEvent): Promis
     }
     await invoke('respond_plugin_ui_window_request', {
       binding: session.binding, requestId: event.requestId,
-      reply: reply.error ? { ...reply, error: reply.error.slice(0, 1024) } : reply,
+      reply: reply.error ? { ...reply, error: boundReplyError(reply.error) } : reply,
     });
     if (!record.disposed && event.kind === 'context' && reply.ok) record.contextResponded = true;
     if (!record.disposed) {
