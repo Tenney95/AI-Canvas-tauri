@@ -7,7 +7,7 @@ import { getProviderDefinition, fetchProviderModelCatalog } from '../../src/serv
 import { testProviderConnection } from '../../src/services/testConnection';
 import { saveWorkflowApiDrafts, parseWorkflowApiFields } from '../../src/services/workflowApi/workflowApiConfig';
 import { useAppStore } from '../../src/store/useAppStore';
-import { findMediaModelOption } from '../../src/services/ai/modelCatalog';
+import { findMediaModelOption, getMediaModelOptions } from '../../src/services/ai/modelCatalog';
 import { workflowExecution } from '../../src/services/workflowExecutionService';
 import { createWorkflowApiDraft } from '../../src/services/workflowApi/workflowApiDefinition';
 import { WORKFLOW_RANDOM_SEED } from '../../src/services/workflowSeed';
@@ -55,6 +55,28 @@ describe('工作流 API 配置与目录', () => {
     expect(workflows[0].workflowApi).toMatchObject({ version: 2, parameters: { duration: { default: 7 } } });
     expect(workflowExecution(workflows[0])).toMatchObject({ provider: 'workflow-api', workflowId: first.id, workflowInputs: {} });
     expect(findMediaModelOption(`workflow-api/${first.id}`, [], undefined, workflows)).toMatchObject({ provider: 'workflow-api', groupName: '工作流 API', providerConfigId: 'autodl-workflow', mediaKind: 'video' });
+  });
+  it('删除连接后重新加载工作流库，媒体目录只保留现有连接下的同名模板', async () => {
+    const { saveWorkflow } = await vi.importActual<typeof import('../../src/services/fileService')>('../../src/services/fileService');
+    const kept = createWorkflowApiDraft('autodl');
+    const removed = createWorkflowApiDraft('autodl');
+    const store = useAppStore.getState();
+    store.saveProviderConfig('workflow-api-a', connection);
+    store.saveProviderConfig('workflow-api-b', connection);
+    mocks.save.mockImplementationOnce(saveWorkflow).mockImplementationOnce(saveWorkflow);
+    await saveWorkflowApiDrafts('workflow-api-a', [kept]);
+    await saveWorkflowApiDrafts('workflow-api-b', [removed]);
+    const options = () => {
+      const { config, workflows } = useAppStore.getState();
+      return getMediaModelOptions([], config, workflows).filter((model) => model.provider === 'workflow-api');
+    };
+    expect(options().map((model) => [model.label, model.workflowId])).toEqual([[kept.name, kept.id], [kept.name, removed.id]]);
+
+    await store.removeProviderConfig('workflow-api-b');
+    useAppStore.setState({ workflows: [] });
+    await store.loadWorkflows();
+    expect(useAppStore.getState().workflows.some((workflow) => workflow.id === removed.id)).toBe(true);
+    expect(options().map((model) => model.workflowId)).toEqual([kept.id]);
   });
   it('旧版分享导入为 V2 草稿，保留默认值、绑定新连接并排除 Token', async () => {
     const text = serializeConnection(connection);

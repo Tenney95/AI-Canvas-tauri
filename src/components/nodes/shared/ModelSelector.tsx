@@ -18,6 +18,7 @@ import {
   defaultModelGroups,
   getConfiguredModelGroups,
   getGeneralModelGroups,
+  isWorkflowModelVisible,
 } from '../../../services/ai/modelCatalog';
 import { useAppStore } from '../../../store/useAppStore';
 import { useT } from '../../../i18n';
@@ -283,6 +284,7 @@ export default function ModelSelector({
     };
   }, [probeUrlsKey]);
   const visibleWorkflows = menuWorkflows.filter((workflow) => {
+    if (!isWorkflowModelVisible(workflow, configProviders)) return false;
     const url = workflowUrls.get(workflow.id);
     return url === undefined || availableComfyUrls[url] === true;
   });

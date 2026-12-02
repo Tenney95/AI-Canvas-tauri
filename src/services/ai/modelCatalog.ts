@@ -898,10 +898,19 @@ export function getGeneralModelGroups(
   return groups;
 }
 
-export function getWorkflowMediaModelOptions(workflows: readonly WorkflowDefinition[]): MediaModelOption[] {
+/** 工作流定义独立存储，列出 API 工作流时须核对它原来绑定的连接。 */
+export function isWorkflowModelVisible(workflow: WorkflowDefinition, providers: AppConfig['providers']): boolean {
+  if (workflow.adapterType !== 'workflow-api') return true;
+  const connectionId = workflow.workflowApi?.connectionId;
+  return !!connectionId && Object.hasOwn(providers, connectionId);
+}
+
+export function getWorkflowMediaModelOptions(
+  workflows: readonly WorkflowDefinition[], providers?: AppConfig['providers'],
+): MediaModelOption[] {
   return workflows.flatMap((workflow) => {
     const mediaKind = WORKFLOW_MEDIA_KIND[workflow.category];
-    if (!mediaKind) return [];
+    if (!mediaKind || (providers && !isWorkflowModelVisible(workflow, providers))) return [];
     const api = workflow.adapterType === 'workflow-api';
     const cloud = isRunningHubWorkflow(workflow) || api;
     if (cloud && !(api ? workflow.workflowApi : workflow.runninghub)) return [];
@@ -990,7 +999,7 @@ export function getMediaModelOptions(
     });
 
   const unique = new Map<string, MediaModelOption>();
-  for (const model of [...builtIn, ...custom, ...getWorkflowMediaModelOptions(workflows)]) {
+  for (const model of [...builtIn, ...custom, ...getWorkflowMediaModelOptions(workflows, config?.providers)]) {
     unique.set(`${model.mediaKind}:${model.value}`, model);
   }
   return [...unique.values()];

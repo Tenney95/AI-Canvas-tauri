@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPortal } from 'react-dom';
 import type { BaseNodeData, ModelGroup, NodeType, WorkflowDefinition } from '../../src/types';
+import { createWorkflowApiDraft } from '../../src/services/workflowApi/workflowApiDefinition';
 import { getGenerationNodeType, resolveGenerationNodeData } from '../../src/utils/nodeGeneration';
 import { ModelMenu, type ModelMenuProps } from '../../src/components/shared/ModelPicker';
 
@@ -47,7 +48,8 @@ vi.mock('../../src/services/comfyWorkflow/comfyServers', () => ({
   probeComfyServer: driver.probe, comfyBaseUrlFor: driver.resolveUrl, DEFAULT_COMFY_URL: 'http://127.0.0.1:8188',
 }));
 vi.mock('../../src/services/comfyUIWindowService', () => ({ openComfyUIWorkflowEditor: driver.editor }));
-vi.mock('../../src/services/ai/modelCatalog', () => ({
+vi.mock('../../src/services/ai/modelCatalog', async (original) => ({
+  ...await original<typeof import('../../src/services/ai/modelCatalog')>(),
   defaultModelGroups: [], getConfiguredModelGroups: () => [], getGeneralModelGroups: () => [],
 }));
 vi.mock('../../src/components/shared/ProviderBadge', () => ({ default: 'badge' }));
@@ -67,10 +69,16 @@ function workflow(id: string, extra: Partial<WorkflowDefinition> = {}): Workflow
   return { id, name: id, category: 'ai-image', fileName: `${id}.json`, fileContent: '{}', createdAt: 0, updatedAt: 0, ...extra };
 }
 const select = vi.fn();
-function render(workflows: WorkflowDefinition[], selectedWorkflowId?: string, workflowEditorTarget?: HTMLElement | null) {
+const apiConnection = { name: '工作流 API', catalogId: 'workflow-api', apiKey: '', baseUrl: 'https://workflow.example.com' };
+function apiWorkflow(id: string, connectionId: string, outputKind: 'image' | 'video' = 'image') {
+  const draft = createWorkflowApiDraft(outputKind === 'video' ? 'autodl' : 'blank');
+  return workflow(id, { category: `ai-${outputKind}`, name: draft.name, fileName: '', fileContent: '', adapterType: 'workflow-api',
+    workflowApi: { ...draft.manifest, outputKind, connectionId } });
+}
+function render(workflows: WorkflowDefinition[], selectedWorkflowId?: string, workflowEditorTarget?: HTMLElement | null, nodeType: NodeType = 'ai-image') {
   driver.stateIndex = 0;
   driver.effectIndex = 0;
-  const tree = ModelSelector({ nodeType: 'ai-image', workflows, selectedWorkflowId, workflowEditorTarget, onSelect: vi.fn(), onWorkflowSelect: select });
+  const tree = ModelSelector({ nodeType, workflows, selectedWorkflowId, workflowEditorTarget, onSelect: vi.fn(), onWorkflowSelect: select });
   driver.pending.splice(0).forEach((effect) => effect());
   return all(tree);
 }
@@ -88,6 +96,7 @@ beforeEach(() => {
   driver.states = []; driver.effects = []; driver.pending = [];
   driver.probe.mockReset().mockResolvedValue(false);
   driver.openSettings.mockReset();
+  driver.config.providers = {};
   driver.editor.mockReset().mockResolvedValue({ missingNodeClasses: [] });
   driver.resolveUrl.mockReset().mockReturnValue('https://comfy.example.com');
   driver.config.comfyServers = [{ id: 'remote', name: '远程', url: 'https://comfy.example.com' }];
@@ -287,7 +296,8 @@ describe('模型选择器工作流可用性', () => {
   });
 
   it('普通模型与云端工作流不显示 ComfyUI 编辑按钮', () => {
-    const flows = [workflow('cloud', { adapterType: 'runninghub' }), workflow('api', { adapterType: 'workflow-api' })];
+    driver.config.providers = { 'workflow-api-a': apiConnection };
+    const flows = [workflow('cloud', { adapterType: 'runninghub' }), apiWorkflow('api', 'workflow-api-a')];
     for (const id of [undefined, 'cloud', 'api']) {
       expect(render(flows, id).some((element) => element.props['aria-label'] === '在 ComfyUI 中编辑')).toBe(false);
     }
@@ -339,9 +349,31 @@ describe('模型选择器工作流可用性', () => {
   });
 
   it('ComfyUI 离线不隐藏 RunningHub 和工作流 API', async () => {
-    const flows = [workflow('local'), workflow('cloud', { adapterType: 'runninghub' }), workflow('api', { adapterType: 'workflow-api' })];
+    driver.config.providers = { 'workflow-api-a': apiConnection };
+    const flows = [workflow('local'), workflow('cloud', { adapterType: 'runninghub' }), apiWorkflow('api', 'workflow-api-a')];
     open(flows);
     await vi.advanceTimersByTimeAsync(0);
-    expect(items(render(flows))).toHaveLength(2);
+    expect(items(render(flows)).map((item) => item.value)).toEqual(['workflow:cloud', 'workflow:api']);
+  });
+
+  it('视频菜单保留不同连接的同名模板，删除连接后重开只列出仍配置的工作流', () => {
+    driver.config.providers = { 'workflow-api-a': apiConnection, 'workflow-api-b': apiConnection };
+    const flows = [apiWorkflow('first', 'workflow-api-a', 'video'), apiWorkflow('second', 'workflow-api-b', 'video'),
+      apiWorkflow('orphan', 'workflow-api-old', 'video')];
+    const draw = () => render(flows, 'first', undefined, 'ai-video');
+    const toggle = () => click(draw().find((element) => String(element.props.className).startsWith('model-selector-trigger'))!);
+    select.mockClear();
+    toggle();
+    expect(items(draw()).map(({ label, value }) => [label, value])).toEqual([
+      [flows[0].name, 'workflow:first'], [flows[0].name, 'workflow:second'],
+    ]);
+    toggle();
+    driver.config.providers = { 'workflow-api-b': apiConnection };
+    toggle();
+    const elements = draw();
+    expect(items(elements).map((item) => item.value)).toEqual(['workflow:second']);
+    expect(elements.find((element) => element.props.className === 'model-selector-label')?.props.children).toBe(flows[0].name);
+    menu(elements)!.onChange('workflow:first');
+    expect(select).not.toHaveBeenCalled();
   });
 });
