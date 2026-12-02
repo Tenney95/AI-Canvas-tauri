@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import Select from '../shared/Select';
 import NumberStepper from '../shared/NumberStepper';
 
@@ -16,22 +16,22 @@ export function NumberStepperDemo() {
   const dynamicRadius = Math.min(val / 3, 20);
 
   return (
-    <div className="ui-stack ui-stack--loose">
+    <div className="ui-stack">
       {/* 实时交互试验台 */}
-      <div className="rounded-xl border border-canvas-border bg-canvas-surface p-4">
+      <div className="rounded-lg border border-canvas-border bg-canvas-surface p-3">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-canvas-border pb-2.5">
           <div className="text-xs font-semibold text-canvas-text">实时交互试验台</div>
-          <div className="flex items-center gap-1.5 text-[11px] text-canvas-text-muted">
-            <span>快捷操作:</span>
-            <kbd className="rounded border border-canvas-border bg-canvas-card px-1 py-0.5 font-mono text-[10px] text-canvas-text-secondary">↑ / ↓ (±1)</kbd>
-            <kbd className="rounded border border-canvas-border bg-canvas-card px-1 py-0.5 font-mono text-[10px] text-canvas-text-secondary">Shift + ↑ / ↓ (±10)</kbd>
-            <kbd className="rounded border border-canvas-border bg-canvas-card px-1 py-0.5 font-mono text-[10px] text-canvas-text-secondary">左右拖拽</kbd>
-            <kbd className="rounded border border-canvas-border bg-canvas-card px-1 py-0.5 font-mono text-[10px] text-canvas-text-secondary">滚轮微调</kbd>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-canvas-text-muted">
+            <span>快捷操作：</span>
+            <kbd className="ui-kbd">↑ / ↓ (±1)</kbd>
+            <kbd className="ui-kbd">Shift + ↑ / ↓ (±10)</kbd>
+            <kbd className="ui-kbd">左右拖拽</kbd>
+            <kbd className="ui-kbd">滚轮微调</kbd>
           </div>
         </div>
 
         {/* 视口预览节点 */}
-        <div className="mb-4 flex flex-col items-center justify-center rounded-lg border border-dashed border-canvas-border bg-canvas-card/60 p-6">
+        <div className="mb-3 flex flex-col items-center justify-center rounded-lg border border-dashed border-canvas-border bg-canvas-card/80 p-5">
           <div
             className="flex items-center justify-center bg-gradient-to-tr from-brand to-indigo-500 font-mono text-xs font-bold text-white shadow-md transition-all duration-150"
             style={{ width: clampedSize, height: clampedSize, borderRadius: dynamicRadius }}
@@ -56,13 +56,13 @@ export function NumberStepperDemo() {
             onScrubStateChange={setScrubbing}
             aria-label="试验台尺寸控制"
           />
-          <div className="flex items-center gap-2 text-[11px] text-canvas-text-muted">
+          <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] text-canvas-text-muted">
             <span className={`inline-block h-1.5 w-1.5 rounded-full ${scrubbing ? 'bg-brand animate-pulse' : 'bg-canvas-text-muted'}`} />
             <span>{scrubbing ? '左右滑动微调中… (按住 Shift 加速)' : '直接点击数字编辑，或左右拖拽、滚轮、上下按键调节'}</span>
             <button
               type="button"
               onClick={() => setVal(40)}
-              className="ml-2 text-xs text-brand hover:underline"
+              className="ui-btn ui-btn--link ml-1"
             >
               重置 40px
             </button>
@@ -72,7 +72,7 @@ export function NumberStepperDemo() {
 
       {/* 尺寸规格与状态 */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="flex flex-col justify-between gap-3 rounded-lg border border-canvas-border bg-canvas-card p-3">
+        <div className="flex flex-col justify-between gap-3 rounded-lg border border-canvas-border bg-canvas-surface p-3">
           <div>
             <div className="text-xs font-semibold text-canvas-text">紧凑型 · Mini 26px</div>
             <div className="mt-0.5 text-[11px] text-canvas-text-muted">密集浮动弹窗、节点内部</div>
@@ -82,11 +82,11 @@ export function NumberStepperDemo() {
           </div>
         </div>
 
-        <div className="flex flex-col justify-between gap-3 rounded-lg border border-canvas-border bg-canvas-card p-3">
+        <div className="flex flex-col justify-between gap-3 rounded-lg border border-canvas-border bg-canvas-surface p-3">
           <div>
             <div className="flex items-center gap-1.5">
               <span className="text-xs font-semibold text-canvas-text">标准型 · 32px</span>
-              <span className="rounded bg-brand/15 px-1 py-0.2 text-[9px] font-bold text-brand">默认</span>
+              <span className="ui-badge ui-badge--primary">默认</span>
             </div>
             <div className="mt-0.5 text-[11px] text-canvas-text-muted">侧边属性栏、坐标调节首选</div>
           </div>
@@ -95,7 +95,7 @@ export function NumberStepperDemo() {
           </div>
         </div>
 
-        <div className="flex flex-col justify-between gap-3 rounded-lg border border-canvas-border bg-canvas-card p-3">
+        <div className="flex flex-col justify-between gap-3 rounded-lg border border-canvas-border bg-canvas-surface p-3">
           <div>
             <div className="text-xs font-semibold text-canvas-text">突出型 · Prominent 40px</div>
             <div className="mt-0.5 text-[11px] text-canvas-text-muted">全局画布缩放、主工具栏</div>
@@ -105,7 +105,7 @@ export function NumberStepperDemo() {
           </div>
         </div>
 
-        <div className="flex flex-col justify-between gap-3 rounded-lg border border-canvas-border bg-canvas-card p-3">
+        <div className="flex flex-col justify-between gap-3 rounded-lg border border-canvas-border bg-canvas-surface p-3">
           <div>
             <div className="text-xs font-semibold text-canvas-text">只读锁定 · Disabled</div>
             <div className="mt-0.5 text-[11px] text-canvas-text-muted">图层锁定或计算只读项</div>
@@ -116,8 +116,8 @@ export function NumberStepperDemo() {
         </div>
       </div>
 
-      <div className="rounded-lg border border-canvas-border bg-canvas-card p-3">
-        <div className="mb-2 text-xs font-semibold text-canvas-text">多尺寸联动与状态响应</div>
+      <div className="rounded-lg border border-canvas-border bg-canvas-surface p-3">
+        <div className="mb-1 text-xs font-semibold text-canvas-text">多尺寸联动与状态响应</div>
         <p className="ui-hint mb-3">各尺寸档位均支持双向受控绑定；微调按钮随主题自动适配背景、描边与悬浮色。</p>
         <div className="flex flex-wrap items-center gap-3">
           <NumberStepper value={val} onChange={setVal} min={4} max={180} unit="px" size="sm" aria-label="紧凑数字微调" />
@@ -127,7 +127,7 @@ export function NumberStepperDemo() {
         </div>
       </div>
 
-      <div className="ui-card p-3">
+      <div className="rounded-lg border border-canvas-border bg-canvas-surface p-3">
         <label className="ui-label" htmlFor="sg-number-draft">键入草稿与边界 · 无单位</label>
         <div className="ui-row mt-2">
           <NumberStepper id="sg-number-draft" value={draftValue} onChange={setDraftValue}
@@ -139,7 +139,7 @@ export function NumberStepperDemo() {
 
       {/* 工程场景与多单位 */}
       <div className="grid gap-3 sm:grid-cols-2">
-        <div className="flex flex-col justify-between rounded-lg border border-canvas-border bg-canvas-card p-3">
+        <div className="flex flex-col justify-between rounded-lg border border-canvas-border bg-canvas-surface p-3">
           <div className="mb-2 text-xs font-semibold text-canvas-text">双向滑块联动 (Slider Sync)</div>
           <div className="flex items-center justify-between gap-3">
             <span className="text-xs text-canvas-text-secondary">不透明度</span>
@@ -150,15 +150,17 @@ export function NumberStepperDemo() {
             min={0}
             max={100}
             value={opacity}
+            aria-label="不透明度滑块"
+            style={{ '--range-progress': `${opacity}%` } as CSSProperties}
             onChange={(e) => setOpacity(Number(e.target.value))}
-            className="mt-3 h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-canvas-border accent-brand"
+            className="ui-slider mt-3"
           />
         </div>
 
-        <div className="rounded-lg border border-canvas-border bg-canvas-card p-3">
+        <div className="rounded-lg border border-canvas-border bg-canvas-surface p-3">
           <div className="mb-2 text-xs font-semibold text-canvas-text">物理工程单位适配</div>
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2 rounded-md bg-canvas-surface/60 px-2.5 py-1.5">
+            <div className="flex items-center justify-between gap-2 rounded-md bg-canvas-card/80 px-2.5 py-1.5">
               <div>
                 <span className="text-xs font-medium text-canvas-text">旋转角度</span>
                 <span className="ml-1.5 text-[10px] text-canvas-text-muted">0° ~ 360°</span>
@@ -166,7 +168,7 @@ export function NumberStepperDemo() {
               <NumberStepper value={angle} onChange={setAngle} min={0} max={360} unit="deg" size="sm" />
             </div>
 
-            <div className="flex items-center justify-between gap-2 rounded-md bg-canvas-surface/60 px-2.5 py-1.5">
+            <div className="flex items-center justify-between gap-2 rounded-md bg-canvas-card/80 px-2.5 py-1.5">
               <div>
                 <span className="text-xs font-medium text-canvas-text">动画过渡</span>
                 <span className="ml-1.5 text-[10px] text-canvas-text-muted">步进 50ms</span>
@@ -174,7 +176,7 @@ export function NumberStepperDemo() {
               <NumberStepper value={duration} onChange={setDuration} min={50} max={2000} step={50} unit="ms" size="sm" />
             </div>
 
-            <div className="flex items-center justify-between gap-2 rounded-md bg-canvas-surface/60 px-2.5 py-1.5">
+            <div className="flex items-center justify-between gap-2 rounded-md bg-canvas-card/80 px-2.5 py-1.5">
               <div>
                 <span className="text-xs font-medium text-canvas-text">缩放倍率</span>
                 <span className="ml-1.5 text-[10px] text-canvas-text-muted">浮点 0.1x</span>

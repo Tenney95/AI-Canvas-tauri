@@ -634,7 +634,7 @@ function SelectionSection() {
         </div>
       </Demo>
 
-      <Demo label="滑块与数字输入" code=".ui-slider / .ui-input.ui-input--sm">
+      <Demo label="滑块与数字输入" code=".ui-slider / <NumberStepper size=&quot;sm&quot; />">
         <div className="max-w-xs">
           <CloudWorkflowParameterField name="megapixels" label="百万像素" type="number"
             min={0.2} max={36} step={0.05} value={slider} onChange={setSlider} />

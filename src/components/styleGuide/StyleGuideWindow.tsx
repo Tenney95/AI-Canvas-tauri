@@ -176,14 +176,14 @@ export default function StyleGuideWindow() {
       {/* 自绘标题栏（无系统边框窗口） */}
       <header
         data-tauri-drag-region
-        className="flex min-h-11 shrink-0 items-center gap-2 px-3 py-1.5 select-none"
+        className="flex min-h-11 shrink-0 items-center gap-2 border-b border-canvas-border px-3 py-1.5 select-none"
       >
         <h1 className="m-0 min-w-0 truncate text-sm font-semibold text-canvas-text sm:text-[15px]">样式预览 · UI Kit</h1>
         <span className="hidden text-[11px] text-canvas-text-muted lg:inline">
           公用控件与类名模板 · 点击代码块可复制
         </span>
 
-        <div className="ml-auto flex shrink-0 items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <div className="ui-segmented" role="group" aria-label={t('预览主题')}>
             {([
               { mode: 'follow', label: '跟随外观', hint: '实时同步外观设置的全部界面颜色' },
@@ -204,7 +204,7 @@ export default function StyleGuideWindow() {
           </div>
           <button
             type="button"
-            className="ui-icon-btn"
+            className="ui-icon-btn ui-icon-btn--ghost"
             onClick={minimizeWin}
             aria-label={t('最小化')}
             data-tooltip={t('最小化')}
@@ -215,7 +215,7 @@ export default function StyleGuideWindow() {
           </button>
           <button
             type="button"
-            className="ui-icon-btn ui-icon-btn--danger"
+            className="ui-close-btn"
             onClick={closeWin}
             aria-label={t('关闭')}
             data-tooltip={t('关闭')}
@@ -233,6 +233,11 @@ export default function StyleGuideWindow() {
           <div className="shrink-0 border-b border-canvas-border p-2">
             <label htmlFor="sg-directory-search" className="sr-only">搜索组件目录</label>
             <div className="ui-input-group">
+              <span className="ui-input-affix pr-0" aria-hidden="true">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </svg>
+              </span>
               <input
                 ref={searchRef}
                 id="sg-directory-search"
@@ -257,7 +262,7 @@ export default function StyleGuideWindow() {
               />
               {search ? <button
                 type="button"
-                className="ui-icon-btn ui-icon-btn--ghost ui-icon-btn--sm self-center"
+                className="ui-icon-btn ui-icon-btn--ghost ui-icon-btn--sm mr-1 self-center"
                 aria-label="清空目录搜索"
                 onClick={() => { setSearch(''); searchRef.current?.focus(); }}
               >
@@ -286,7 +291,7 @@ export default function StyleGuideWindow() {
                     aria-current={activeId === section.id ? 'location' : undefined}
                     className={`w-full rounded-md px-2 py-1.5 text-left text-xs leading-relaxed transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-brand ${
                       activeId === section.id
-                        ? 'bg-[var(--brand-alpha-15)] text-brand-light'
+                        ? 'bg-[var(--brand-alpha-15)] font-medium text-brand-light'
                         : 'text-canvas-text-secondary hover:bg-canvas-hover hover:text-canvas-text'
                     }`}
                   >

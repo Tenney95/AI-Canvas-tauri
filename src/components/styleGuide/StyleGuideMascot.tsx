@@ -32,24 +32,37 @@ const DEMO_CHOICES = [...STATUS_CHOICES, ...CLIP_CHOICES];
 
 interface MascotPlaybackProps {
   choice: PreviewChoice;
+  playbackId: number;
+  pokeId: number;
   theme: 'dark' | 'light';
   reduceMotion: boolean;
 }
 
-/** 随 Mascot 一起放在 Suspense 内，确保播放指令发出时，真实组件的句柄已经就绪。 */
-function MascotPlayback({ choice, theme, reduceMotion }: MascotPlaybackProps) {
+/** 随 Mascot 一起放在 Suspense 内，复用同一个 WebGL 实例，切换表情走弹簧丝滑过渡。 */
+function MascotPlayback({ choice, playbackId, pokeId, theme, reduceMotion }: MascotPlaybackProps) {
   const handleRef = useRef<MascotHandle | null>(null);
   const [status, setStatus] = useState<MascotStatus>('idle');
 
   useEffect(() => {
     if (choice.kind === 'clip') {
-      handleRef.current?.playClip(choice.id);
+      setStatus('idle');
+      handleRef.current?.playClip(choice.id, { force: true });
       return;
     }
-    // 先挂载待机，再切到目标状态，成功/失败才能走真实的状态转场反应。
-    const frame = requestAnimationFrame(() => setStatus(choice.id));
-    return () => cancelAnimationFrame(frame);
-  }, [choice]);
+    handleRef.current?.clearClip();
+    if (choice.id === 'success' || choice.id === 'error') {
+      // 确保渲染循环至少消费一帧 idle 再切入目标状态，成功/失败与重播都能稳定触发蹦跳或摇头。
+      setStatus('idle');
+      const timer = window.setTimeout(() => setStatus(choice.id), 45);
+      return () => window.clearTimeout(timer);
+    }
+    setStatus(choice.id);
+    return undefined;
+  }, [choice, playbackId]);
+
+  useEffect(() => {
+    if (pokeId > 0) handleRef.current?.poke();
+  }, [pokeId]);
 
   return (
     <Mascot
@@ -68,6 +81,7 @@ export default function StyleGuideMascot({ theme }: { theme: 'dark' | 'light' })
   const [pageVisible, setPageVisible] = useState(() => !document.hidden);
   const [choice, setChoice] = useState<PreviewChoice>(STATUS_CHOICES[0]);
   const [playbackId, setPlaybackId] = useState(0);
+  const [pokeId, setPokeId] = useState(0);
   const [small, setSmall] = useState(false);
   const [looping, setLooping] = useState(false);
   const [manualReduceMotion, setManualReduceMotion] = useState(false);
@@ -154,7 +168,10 @@ export default function StyleGuideMascot({ theme }: { theme: 'dark' | 'light' })
         </div>
       </div>
 
-      <div ref={stageRef} className="flex h-72 items-center justify-center bg-canvas-surface">
+      <div
+        ref={stageRef}
+        className="relative flex h-72 items-center justify-center overflow-hidden bg-canvas-surface bg-[radial-gradient(circle_at_50%_46%,var(--brand-alpha-12)_0%,transparent_66%)]"
+      >
         <div
           className={small ? 'h-[100px] w-[100px]' : 'h-60 w-60'}
           role="img"
@@ -163,7 +180,13 @@ export default function StyleGuideMascot({ theme }: { theme: 'dark' | 'light' })
           {active ? (
             <LazyLoadBoundary label="吉祥物预览">
               <Suspense fallback={<p className="text-center text-xs text-canvas-text-muted">正在加载吉祥物…</p>}>
-                <MascotPlayback key={playbackId} choice={choice} theme={theme} reduceMotion={reduceMotion} />
+                <MascotPlayback
+                  choice={choice}
+                  playbackId={playbackId}
+                  pokeId={pokeId}
+                  theme={theme}
+                  reduceMotion={reduceMotion}
+                />
               </Suspense>
             </LazyLoadBoundary>
           ) : null}
@@ -204,6 +227,14 @@ export default function StyleGuideMascot({ theme }: { theme: 'dark' | 'light' })
           <button type="button" className="ui-btn ui-btn--sm" onClick={() => selectChoice(choice)}>
             重新播放
           </button>
+          <button
+            type="button"
+            className="ui-btn ui-btn--sm"
+            disabled={reduceMotion}
+            onClick={() => setPokeId((value) => value + 1)}
+          >
+            戳一戳
+          </button>
           <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" onClick={() => selectChoice(STATUS_CHOICES[0])}>
             回到待机
           </button>
@@ -213,7 +244,7 @@ export default function StyleGuideMascot({ theme }: { theme: 'dark' | 'light' })
             ? '系统已开启减少动态，预览保留静态表情。'
             : reduceMotion
               ? '已开启减少动态，预览保留静态表情。'
-              : '移动鼠标查看眼神与身体跟随；思考状态可查看加载彩带。'}
+              : '移动鼠标查看眼神与身体跟随，点击吉祥物可触发果冻弹跳；思考状态可查看加载彩带。'}
           {' '}明暗主题跟随窗口右上角切换。
         </p>
       </div>

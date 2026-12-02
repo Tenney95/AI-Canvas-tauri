@@ -58,6 +58,7 @@
 }
 .ui-checkbox + label,
 .ui-radio + label {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -74,16 +75,31 @@
   flex: none;
   border: 1px solid var(--border-secondary);
   background: var(--white-alpha-04);
-  transition: background var(--transition-base), border-color var(--transition-base);
+  transition: background var(--transition-base), border-color var(--transition-base), box-shadow var(--transition-base);
 }
 .ui-checkbox + label::before { border-radius: 4px; }
 .ui-radio + label::before { border-radius: 50%; }
 
+.ui-checkbox:hover:not(:disabled) + label::before,
+.ui-radio:hover:not(:disabled) + label::before {
+  border-color: color-mix(in srgb, var(--brand) 60%, var(--border-secondary));
+}
 .ui-checkbox:checked + label::before {
   border-color: var(--brand);
   background: var(--brand);
-  /* 对勾用纯 CSS 边框画，避免引入图标依赖 */
-  box-shadow: inset 0 0 0 3px var(--theme-surface);
+}
+/* 对勾用纯 CSS 边框绘制，跟随 --brand-contrast 且不与焦点环 box-shadow 冲突 */
+.ui-checkbox:checked + label::after {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 50%;
+  width: 5px;
+  height: 8.5px;
+  border-right: 1.8px solid var(--brand-contrast);
+  border-bottom: 1.8px solid var(--brand-contrast);
+  transform: translateY(-60%) rotate(45deg);
+  pointer-events: none;
 }
 .ui-radio:checked + label::before {
   border-color: var(--brand);
@@ -95,54 +111,20 @@
   border-color: var(--border-focus);
   box-shadow: var(--ui-focus-ring);
 }
+.ui-radio:checked:focus-visible + label::before {
+  border-color: var(--brand);
+  box-shadow: inset 0 0 0 3px var(--theme-surface), var(--ui-focus-ring);
+}
 .ui-checkbox:disabled + label,
 .ui-radio:disabled + label {
   opacity: 0.45;
   cursor: var(--cursor-not-allowed, not-allowed);
 }
 
+/* 滑块视觉由 range-controls.css 统一维护，此处仅保留容器宽度基线。 */
 .ui-slider {
   width: 100%;
-  height: 18px;
-  appearance: none;
-  -webkit-appearance: none;
-  background: transparent;
-  cursor: var(--cursor-pointer, pointer);
-}
-.ui-slider::-webkit-slider-runnable-track {
-  height: 4px;
-  border-radius: 999px;
-  background: var(--white-alpha-10);
-}
-.ui-slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  width: 14px;
-  height: 14px;
-  margin-top: -5px;
-  border: 2px solid var(--theme-surface);
-  border-radius: 50%;
-  background: var(--brand);
-  box-shadow: var(--ui-control-shadow);
-  transition: transform var(--transition-base);
-}
-.ui-slider::-webkit-slider-thumb:hover { transform: scale(1.15); }
-.ui-slider::-moz-range-track {
-  height: 4px;
-  border-radius: 999px;
-  background: var(--white-alpha-10);
-}
-.ui-slider::-moz-range-thumb {
-  width: 14px;
-  height: 14px;
-  border: 2px solid var(--theme-surface);
-  border-radius: 50%;
-  background: var(--brand);
-}
-.ui-slider:focus-visible {
-  outline: none;
-}
-.ui-slider:focus-visible::-webkit-slider-thumb {
-  box-shadow: 0 0 0 4px var(--brand-alpha-20);
+  min-width: 0;
 }
 
 /* Tabs / 页签：真实组件 shared/Tabs.tsx 负责焦点及弹簧滚动。 */
@@ -214,13 +196,18 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  height: var(--ui-control-h);
   padding: 2px;
   border: 1px solid var(--theme-border);
   border-radius: var(--ui-radius);
   background: color-mix(in srgb, var(--theme-bg) 65%, var(--theme-card));
 }
 .ui-segmented__item {
-  padding: 4px 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0 10px;
   border: none;
   border-radius: var(--ui-radius-sm);
   background: transparent;
@@ -228,12 +215,21 @@
   font-family: inherit;
   font-size: var(--ui-font-sm);
   font-weight: 500;
+  line-height: 1;
   cursor: var(--cursor-pointer, pointer);
   transition: background var(--transition-base), color var(--transition-base);
 }
-.ui-segmented__item:hover:not(.is-active) {
+.ui-segmented__item:hover:not(.is-active):not(:disabled) {
   color: var(--theme-text);
   background: var(--theme-hover);
+}
+.ui-segmented__item:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--border-focus);
+}
+.ui-segmented__item:disabled {
+  opacity: 0.4;
+  cursor: var(--cursor-not-allowed, not-allowed);
 }
 .ui-segmented__item.is-active {
   background: var(--theme-surface);
@@ -243,14 +239,12 @@
     inset 0 0 0 1px var(--border-subtle);
 }
 .ui-segmented--sm {
+  height: var(--ui-control-h-sm);
   padding: 1px;
   border-radius: var(--ui-radius-md);
 }
 .ui-segmented--sm .ui-segmented__item {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 24px;
+  height: 100%;
   padding: 0 8px;
   border-radius: var(--ui-radius-sm);
   line-height: 1;
@@ -272,17 +266,20 @@
   display: flex;
   flex-wrap: wrap;
   width: 100%;
+  height: auto;
   padding: 3px;
   background: var(--theme-bg);
   border: 1px solid var(--theme-card);
 }
 .ui-segmented--brand > .ui-segmented__item {
   flex: 1 1 auto;
+  height: auto;
   min-width: 0;
   max-width: 100%;
   padding: 6px 12px;
   font-size: var(--ui-font);
   font-weight: 500;
+  line-height: 1.3;
   overflow-wrap: anywhere;
   transition: var(--transition-colors), transform var(--transition-base), box-shadow var(--transition-base);
 }

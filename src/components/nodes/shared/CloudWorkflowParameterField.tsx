@@ -12,6 +12,7 @@ import {
   type CloudWorkflowParameterControlSpec,
 } from '../../../services/cloudWorkflowParameterControls';
 import Select from '../../shared/Select';
+import NumberStepper from '../../shared/NumberStepper';
 import { useT } from '../../../i18n';
 import { createWorkflowSeed, isRandomWorkflowSeed, isWorkflowSeedParameter, workflowSeedBounds, WORKFLOW_RANDOM_SEED } from '../../../services/workflowSeed';
 
@@ -29,6 +30,10 @@ interface CloudWorkflowParameterFieldProps extends CloudWorkflowParameterControl
 }
 
 const parseNumber = (text: string) => text.trim() === '' ? NaN : Number(text);
+const decimalPlaces = (text: string) => {
+  const match = text.trim().match(/\.(\d+)$/);
+  return match ? match[1].length : 0;
+};
 const rangeStyle = (progress: number): CSSProperties => ({ '--range-progress': `${Math.min(100, Math.max(0, progress))}%` } as CSSProperties);
 
 /** 小数滑块也可以精确键入，不把保留的原值自动吸附到刻度。 */
@@ -65,6 +70,7 @@ export default function CloudWorkflowParameterField({
   const validBounds = [bounds.min, bounds.max, bounds.step].every(Number.isFinite) && bounds.step > 0 && bounds.max >= bounds.min;
   const validRange = validBounds && bounds.max > bounds.min;
   const hasDecimalInput = control.kind === 'number-slider' && validBounds && bounds.precision > 0;
+  const decimalPrecision = Math.max(bounds.precision, decimalPlaces(effectiveValue));
   const showValueBadge = isSlider && !hasDecimalInput;
   const rangeHasValue = validBounds && Number.isFinite(numericValue) && numericValue >= bounds.min && numericValue <= bounds.max;
   const stepIndex = (numericValue - bounds.min) / bounds.step;
@@ -166,7 +172,7 @@ export default function CloudWorkflowParameterField({
         {control.currentOptionIndex < 0 && <p className="ui-hint">{t('选择档位后可拖动调整。')}</p>}
       </div>
         : control.kind === 'number-slider' ? <div className={hasDecimalInput
-          ? 'grid min-w-0 grid-cols-[minmax(0,1fr)_4.5rem] items-center gap-x-2 gap-y-1' : 'rh-duration-slider'}>
+          ? 'grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1' : 'rh-duration-slider'}>
           <input id={hasDecimalInput ? `${id}-slider` : id} className={hasDecimalInput ? 'ui-slider min-w-0' : 'w-full'}
             type="range" min={Number.isFinite(bounds.min) ? bounds.min : 0} max={validBounds ? bounds.max : Number.isFinite(bounds.min) ? bounds.min : 0}
             step={rangeHasValue && !onSliderStep ? 'any' : Number.isFinite(bounds.step) && bounds.step > 0 ? bounds.step : 1} value={rangeHasValue ? numericValue : Number.isFinite(bounds.min) ? bounds.min : 0}
@@ -181,16 +187,23 @@ export default function CloudWorkflowParameterField({
               setDecimalDraft(null);
               onChange(formatCloudWorkflowSliderValue(next, bounds.precision));
             }} />
-          {hasDecimalInput && <input id={id} className="ui-input ui-input--sm text-right tabular-nums" type="number" inputMode="decimal"
-            aria-label={accessibleLabel} min={bounds.min} max={bounds.max} step="any" value={decimalDraft ?? effectiveValue}
-            required={required} disabled={disabled} onBlur={() => setDecimalDraft(null)}
-            onChange={(event) => {
-              const raw = event.target.value;
-              const number = parseNumber(raw);
-              const valid = Number.isFinite(number) && number >= bounds.min && number <= bounds.max;
-              setDecimalDraft(valid ? null : raw);
-              if (valid) onChange(raw);
-            }} />}
+          {hasDecimalInput && (rangeHasValue ? <NumberStepper id={id} size="sm" value={numericValue}
+            min={bounds.min} max={bounds.max} step={bounds.step} precision={decimalPrecision}
+            disabled={disabled} aria-label={accessibleLabel}
+            onChange={(next) => {
+              setDecimalDraft(null);
+              onChange(formatCloudWorkflowSliderValue(next, decimalPrecision));
+            }} />
+            : <input id={id} className="ui-input ui-input--sm w-[4.5rem] text-right tabular-nums" type="number" inputMode="decimal"
+              aria-label={accessibleLabel} min={bounds.min} max={bounds.max} step="any" value={decimalDraft ?? effectiveValue}
+              required={required} disabled={disabled} onBlur={() => setDecimalDraft(null)}
+              onChange={(event) => {
+                const raw = event.target.value;
+                const number = parseNumber(raw);
+                const valid = Number.isFinite(number) && number >= bounds.min && number <= bounds.max;
+                setDecimalDraft(valid ? null : raw);
+                if (valid) onChange(raw);
+              }} />)}
           {validBounds && <div className="rh-duration-labels gap-1" role="group" aria-labelledby={labelId}>
             {cloudWorkflowSliderTicks(bounds).map((tick) => <button type="button" key={tick} disabled={disabled}
               className={`rh-duration-tick truncate disabled:cursor-not-allowed disabled:opacity-50 ${tick === effectiveValue ? 'active' : ''}`}

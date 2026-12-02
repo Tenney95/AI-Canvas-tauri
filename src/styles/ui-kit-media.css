@@ -34,7 +34,7 @@
 .ui-video-player__control-left { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .ui-video-player__control.ui-btn { display: inline-flex; width: 32px; height: 32px; min-height: 0; flex-shrink: 0; align-items: center; justify-content: center; border: none; padding: 0; border-radius: var(--ui-radius); background: transparent; color: var(--theme-text); }
 .ui-video-player__control.ui-btn:hover:not(:disabled) { background: var(--white-alpha-10); }
-.ui-video-player__control.ui-btn:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.ui-video-player__control.ui-btn:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; box-shadow: none; }
 .ui-video-player__control > svg { width: 20px; height: 20px; }
 .ui-video-player__play-icon { fill: currentColor; stroke-width: 0; }
 .ui-video-player__speed-trigger.ui-btn { width: auto; min-width: 32px; padding: 0 6px; font-size: var(--ui-font-lg); font-weight: 500; font-variant-numeric: tabular-nums; }

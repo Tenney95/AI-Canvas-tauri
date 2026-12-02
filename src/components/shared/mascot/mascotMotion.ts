@@ -117,11 +117,11 @@ export function samplePerformancePose(
   target: MascotPerformancePose,
 ): MascotPerformancePose {
   const relaxed = clipId === 'sleep' || clipId === 'sleepy' || clipId === 'rest';
-  const breath = Math.sin(time * (relaxed ? 0.65 : 1.05));
-  target.x = Math.sin(time * 0.43) * (relaxed ? 0.004 : 0.012);
-  target.lift = breath * (relaxed ? 0.012 : 0.025);
-  target.squashY = 1 + breath * (relaxed ? 0.012 : 0.009);
-  target.tilt = Math.sin(time * 0.57) * (relaxed ? 0.009 : 0.022);
+  const breath = Math.sin(time * (relaxed ? 0.68 : 1.12));
+  target.x = Math.sin(time * 0.46) * (relaxed ? 0.005 : 0.018);
+  target.lift = breath * (relaxed ? 0.015 : 0.036);
+  target.squashY = 1 + breath * (relaxed ? 0.015 : 0.016);
+  target.tilt = Math.sin(time * 0.6) * (relaxed ? 0.011 : 0.03);
   target.yaw = 0;
   target.pitch = 0;
   target.eyeOpen = 1;

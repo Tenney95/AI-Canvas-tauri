@@ -475,16 +475,21 @@
   border: none;
   /* 底层保持完整遮挡，圆角悬浮效果由独立背景层绘制。 */
   border-radius: 0;
+  background: var(--glass-bg);
   color: var(--theme-text);
   cursor: var(--cursor-pointer, pointer);
   text-align: left;
   font-family: inherit;
 }
+:is(.ui-model-menu__header, .model-group-header) > * {
+  position: relative;
+  z-index: 1;
+}
 :is(.ui-model-menu__header, .model-group-header)::before {
   content: '';
   position: absolute;
   inset: 0;
-  z-index: -1;
+  z-index: 0;
   border-radius: var(--ui-radius-sm);
   background: transparent;
   pointer-events: none;
