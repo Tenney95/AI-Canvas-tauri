@@ -8,14 +8,11 @@ import type { BaseNodeData } from '../../../types';
 import AnimatedButton from '../../shared/AnimatedButton';
 import NodeToolbarLayout, { type RenderedToolbarButton } from './toolbar/NodeToolbarLayout';
 import { useAppStore } from '../../../store/useAppStore';
-import { derivedNodePlacement, generateId } from '../../../store/store.utils';
-import { executeGenerationWithImagePromptChoice } from '../../../services/imagePromptOverflowService';
-import { getPreferredNodeModel } from '../../../services/modelPreferenceService';
-import { fillTemplate, STORYBOARD_GRIDS } from './slashCommands';
-import { resolveEffectiveModel } from './toolbar/presetAction';
+import { STORYBOARD_GRIDS } from './slashCommands';
+import StoryboardGridDialog, { type StoryboardGrid } from './StoryboardGridDialog';
 
-function StoryboardGridButton({ nodeId, label, icon, disabled }: {
-  nodeId: string; label: string; icon: string; disabled: boolean;
+function StoryboardGridButton({ label, icon, disabled, onChoose }: {
+  label: string; icon: string; disabled: boolean; onChoose: (grid: StoryboardGrid) => void;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -33,34 +30,6 @@ function StoryboardGridButton({ nodeId, label, icon, disabled }: {
     document.addEventListener('mousedown', closeOutside, true);
     return () => document.removeEventListener('mousedown', closeOutside, true);
   }, [open]);
-
-  const generateGrid = (grid: (typeof STORYBOARD_GRIDS)[number]) => {
-    setOpen(false);
-    const state = useAppStore.getState();
-    const source = state.nodes.find((node) => node.id === nodeId);
-    if (!source) return;
-    const sourceLabel = (source.data.label || source.id).replace(/[{}\r\n]/g, ' ');
-    // 正文通过引用实时读取；只有提示词的节点则直接拿提示词编排分镜。
-    const story = source.data.output?.trim() ? `@{${source.id}:${sourceLabel}}` : source.data.prompt?.trim();
-    if (!story) return;
-    const id = `node-${generateId()}`;
-    const model = getPreferredNodeModel('ai-image', state) ?? resolveEffectiveModel('ai-image');
-    state.addNodeWithEdge({
-      id,
-      type: 'ai-image',
-      ...derivedNodePlacement(source, 60),
-      data: {
-        type: 'ai-image',
-        role: 'generator',
-        status: 'idle',
-        label: `${t(grid.storyMode)} · ${t(grid.title)}`,
-        prompt: fillTemplate(`分镜类型：${grid.storyMode}。\n${grid.promptTemplate}`, story),
-        ...model,
-      },
-    }, { id: generateId(), source: nodeId, target: id, sourceHandle: 'right', targetHandle: 'left' });
-    if (model) void executeGenerationWithImagePromptChoice(id);
-    else state.openNodeDialog(id);
-  };
 
   return (
     <div ref={wrapper} className="multigrid-wrap nodrag"
@@ -86,7 +55,11 @@ function StoryboardGridButton({ nodeId, label, icon, disabled }: {
           onClick={(event) => event.stopPropagation()}>
           {STORYBOARD_GRIDS.map((grid) => (
             <button key={grid.id} type="button" className="multigrid-menu-item" title={t(grid.description)}
-              disabled={disabled} onClick={() => generateGrid(grid)}>
+              disabled={disabled} onClick={() => {
+                setOpen(false);
+                trigger.current?.focus?.();
+                onChoose(grid);
+              }}>
               <Icon icon={grid.icon} width={15} height={15} />
               <span className="whitespace-nowrap">{t(grid.storyMode)}</span>
               <span className="ml-auto whitespace-nowrap text-xs text-canvas-text-muted">{t(grid.title)}</span>
@@ -110,6 +83,9 @@ interface TextNodeToolbarProps {
 function TextNodeToolbar({ nodeId, data, onCopy, onClearEmptyLines, onShowPrompt, onFullscreen }: TextNodeToolbarProps) {
   const t = useT();
   const [copied, setCopied] = useState(false);
+  const projectId = useAppStore((state) => state.currentProjectId);
+  const [gridRequest, setGridRequest] = useState<{ grid: StoryboardGrid; projectId: string | null } | null>(null);
+  if (gridRequest && gridRequest.projectId !== projectId) setGridRequest(null);
 
   const handleCopy = useCallback(
     (e: React.MouseEvent) => {
@@ -155,7 +131,8 @@ function TextNodeToolbar({ nodeId, data, onCopy, onClearEmptyLines, onShowPrompt
 
   const renderActionButton = ({ key, label, icon, isPreset, onClick }: RenderedToolbarButton) => {
     if (key === 'storyboardGrid') {
-      return <StoryboardGridButton key={key} nodeId={nodeId} label={label} icon={icon} disabled={!hasText} />;
+      return <StoryboardGridButton key={key} label={label} icon={icon} disabled={!hasText}
+        onChoose={(grid) => setGridRequest({ grid, projectId })} />;
     }
     if (key === 'copy' && copied) {
       return (
@@ -186,13 +163,24 @@ function TextNodeToolbar({ nodeId, data, onCopy, onClearEmptyLines, onShowPrompt
   };
 
   return (
-    <NodeToolbarLayout
-      nodeId={nodeId}
-      nodeType="ai-text"
-      actions={actionMap}
-      renderButton={renderActionButton}
-      isButtonVisible={isButtonVisible}
-    />
+    <>
+      <NodeToolbarLayout
+        nodeId={nodeId}
+        nodeType="ai-text"
+        actions={actionMap}
+        renderButton={renderActionButton}
+        isButtonVisible={isButtonVisible}
+      />
+      {gridRequest && (
+        // Portal 事件仍沿 React 树冒泡，弹窗操作不能触发源节点或画布快捷键。
+        <div className="contents" onClick={(event) => event.stopPropagation()}
+          onDoubleClick={(event) => event.stopPropagation()} onContextMenu={(event) => event.stopPropagation()}
+          onKeyDown={(event) => event.stopPropagation()}>
+          <StoryboardGridDialog nodeId={nodeId} grid={gridRequest.grid} projectId={gridRequest.projectId}
+            onClose={() => setGridRequest(null)} />
+        </div>
+      )}
+    </>
   );
 }
 
