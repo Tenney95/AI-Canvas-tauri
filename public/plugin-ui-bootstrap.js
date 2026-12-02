@@ -44,9 +44,11 @@
   function requestTimeoutMs(kind, payload) {
     if (kind !== 'effect' && kind !== 'submit') return REQUEST_TIMEOUT_MS;
     const defaults = context?.host?.uiSliceWait;
-    const model = kind === 'effect' && payload?.type === 'model.generate';
+    const effectType = payload?.type;
+    const model = kind === 'effect' && effectType === 'model.generate';
     const sliceOperation = kind === 'submit' || (kind === 'effect'
-      && (payload?.type === 'image.uiSlice.inspect' || payload?.type === 'image.uiSlice.openDraft' || payload?.type === 'image.uiSlice.publish'));
+      && (effectType === 'image.uiSlice.inspect' || effectType === 'image.uiSlice.ocr'
+        || effectType === 'image.uiSlice.openDraft' || effectType === 'image.uiSlice.publish'));
     if (!defaults || (!model && !sliceOperation)) return LONG_REQUEST_TIMEOUT_MS;
     const waits = (kind === 'submit' ? payload?.data?.uiSliceWait : payload?.uiSliceWait) ?? defaults;
     const { hostSeconds, modelSeconds, replySeconds } = waits;

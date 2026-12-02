@@ -31,6 +31,7 @@ export interface NumberStepperProps {
   id?: string;
   name?: string;
   precision?: number;
+  strictInput?: boolean;
   'aria-label'?: string;
   title?: string;
   /** 拖拽微调状态变化回调 */
@@ -49,11 +50,12 @@ function roundToPrecision(val: number, precision: number): number {
   return Math.round(val * factor) / factor;
 }
 
-function parseInputValue(text: string, unit?: string): number | undefined {
+function parseInputValue(text: string, unit?: string, strictInput = false): number | undefined {
   let raw = text.trim();
   if (unit && raw.toLowerCase().endsWith(unit.toLowerCase())) {
     raw = raw.slice(0, -unit.length).trim();
   }
+  if (strictInput && !/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/iu.test(raw)) return undefined;
   const parsed = parseFloat(raw);
   return Number.isNaN(parsed) ? undefined : parsed;
 }
@@ -73,6 +75,7 @@ export default function NumberStepper({
   id,
   name,
   precision: precisionProp,
+  strictInput = false,
   'aria-label': ariaLabel,
   title,
   onScrubStateChange,
@@ -84,6 +87,12 @@ export default function NumberStepper({
     const clamped = Math.max(min, Math.min(max, v));
     return roundToPrecision(clamped, precision);
   }, [min, max, precision]);
+  const parseDraft = useCallback((text: string) => {
+    const parsed = parseInputValue(text, unit, strictInput);
+    return strictInput && (parsed === undefined || !Number.isFinite(parsed) || parsed < min || parsed > max)
+      ? undefined
+      : parsed;
+  }, [max, min, strictInput, unit]);
 
   // 当用户主动编辑时使用 draftText，未编辑时直接派生当前 value
   const [draftText, setDraftText] = useState<string | null>(null);
@@ -174,13 +183,13 @@ export default function NumberStepper({
     if (disabled) return;
     const draft = draftTextRef.current;
     const current = draft === null ? latestValueRef.current
-      : latestClampRef.current(parseInputValue(draft, unit) ?? latestValueRef.current);
+      : latestClampRef.current(parseDraft(draft) ?? latestValueRef.current);
     const next = latestClampRef.current(current + delta);
     updateDraftText(null);
     if (next !== latestValueRef.current) {
       latestOnChangeRef.current(next);
     }
-  }, [disabled, unit, updateDraftText]);
+  }, [disabled, parseDraft, updateDraftText]);
 
   // 长按连续触发
   const startRepeat = (direction: 1 | -1, isShift: boolean) => {
@@ -237,9 +246,10 @@ export default function NumberStepper({
   const commitInput = () => {
     const draft = draftTextRef.current;
     if (draft === null) return;
-    const next = clamp(parseInputValue(draft, unit) ?? value);
+    const parsed = parseDraft(draft);
     updateDraftText(null);
-    onChange(next);
+    if (!strictInput) onChange(clamp(parsed ?? value));
+    else if (parsed !== undefined && parsed !== value) onChange(parsed);
   };
 
   // 水平拖拽微调 (Scrubbing)
@@ -290,10 +300,11 @@ export default function NumberStepper({
 
   const sizeClass = size === 'sm' ? 'ui-stepper--sm' : size === 'lg' ? 'ui-stepper--lg' : '';
 
-  const activeValue = clamp(draftText === null ? value : parseInputValue(draftText, unit) ?? value);
+  const activeValue = clamp(draftText === null ? value : parseDraft(draftText) ?? value);
   const canIncrease = !disabled && activeValue < max;
   const canDecrease = !disabled && activeValue > min;
-  const displayValue = draftText !== null ? draftText : String(clamp(value));
+  const formattedValue = String(strictInput ? value : clamp(value));
+  const displayValue = draftText ?? formattedValue;
 
   return (
     <div
@@ -327,7 +338,7 @@ export default function NumberStepper({
           aria-valuemax={max !== Infinity ? max : undefined}
           aria-disabled={disabled}
           onFocus={() => {
-            updateDraftText(String(clamp(value)));
+            updateDraftText(formattedValue);
             inputRef.current?.select();
           }}
           onBlur={commitInput}

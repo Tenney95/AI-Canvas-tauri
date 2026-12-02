@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import type { NumberStepperProps } from '../../../src/components/shared/NumberStepper';
 import type { WorkflowDefinition } from '../../../src/types';
 import type { ComfyWorkflowParameter } from '../../../src/types/comfyWorkflow';
 import { WORKFLOW_RANDOM_SEED } from '../../../src/services/workflowSeed';
@@ -69,26 +70,36 @@ export function registerEditingControlTests() {
     await installReactHookDriver();
     installStoreMock(createStore([], () => 1));
     const Field = (await import('../../../src/components/nodes/shared/CloudWorkflowParameterField')).default;
+    const NumberStepper = (await import('../../../src/components/shared/NumberStepper')).default;
     const onChange = vi.fn();
     const props = { name: 'target_megapixels', label: '百万像素', type: 'number' as const,
       min: 0.2, max: 36, step: 0.1, onChange };
     const draw = (value: string) => Field({ ...props, value });
-    const getInput = (tree: unknown, type: string) => findElement(tree, (element) => element.type === 'input' && element.props.type === type);
-    const edit = (tree: unknown, type: string, value: string) => {
-      (getInput(tree, type).props.onChange as (event: { target: { value: string } }) => void)({ target: { value } });
+    const getSlider = (tree: unknown) => findElement(tree, (element) => element.type === 'input' && element.props.type === 'range');
+    const getNumberInput = (tree: unknown) => {
+      const stepper = findElement(tree, (element) => element.type === NumberStepper);
+      return findElement(NumberStepper(stepper.props as unknown as NumberStepperProps), (element) => element.props.role === 'spinbutton');
     };
-    const original = draw('2.1');
-    edit(original, 'number', '');
-    edit(original, 'number', '36.1');
+    const edit = (input: ReturnType<typeof getSlider>, value: string) => {
+      (input.props.onChange as (event: { target: { value: string } }) => void)({ target: { value } });
+    };
+    const numberInput = getNumberInput(draw('2.1'));
+    const blur = numberInput.props.onBlur as () => void;
+    for (const invalid of ['', '36.1', '2.', '2.1oops', '0x10']) {
+      edit(numberInput, invalid);
+      blur();
+    }
     expect(onChange).not.toHaveBeenCalled();
-    edit(original, 'number', '2.15');
-    expect(onChange).toHaveBeenLastCalledWith('2.15');
+    edit(numberInput, '2.15');
+    expect(onChange).not.toHaveBeenCalled();
+    blur();
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('2.15');
     const precise = draw('2.15');
-    expect(getInput(precise, 'range').props.value).toBe(2.15);
-    expect(getInput(precise, 'range').props.disabled).toBe(false);
-    edit(precise, 'range', '2.27');
+    expect(getSlider(precise).props.value).toBe(2.15);
+    expect(getSlider(precise).props.disabled).toBe(false);
+    edit(getSlider(precise), '2.27');
     expect(onChange).toHaveBeenLastCalledWith('2.3');
-    expect(getInput(draw('2.3'), 'number').props.value).toBe('2.3');
+    expect(getNumberInput(draw('2.3')).props.value).toBe('2.3');
   });
 
   it('种子面板不抽值，随机/固定切换、一次填入和固定编辑按操作写回', async () => {

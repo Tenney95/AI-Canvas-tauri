@@ -383,25 +383,40 @@ mod windows_files {
         fs::{MetadataExt, OpenOptionsExt},
         io::AsRawHandle,
     };
-    use std::path::Path;
-    use windows::Win32::{
-        Foundation::HANDLE,
-        Storage::FileSystem::{
-            FileBasicInfo, SetFileInformationByHandle, FILE_ATTRIBUTE_HIDDEN, FILE_BASIC_INFO,
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
+    use std::path::{Component, Path, Prefix};
+    use windows::{
+        core::PCWSTR,
+        Win32::{
+            Foundation::{HANDLE, MAX_PATH},
+            Storage::FileSystem::{
+                FileBasicInfo, MoveFileExW, SetFileInformationByHandle, FILE_ATTRIBUTE_HIDDEN,
+                FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+                FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
+                MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+            },
         },
     };
 
     use super::is_link;
 
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
-    }
-
-    fn wide(path: &Path) -> Vec<u16> {
-        path.as_os_str().encode_wide().chain(Some(0)).collect()
+    fn wide(path: &Path) -> std::io::Result<Vec<u16>> {
+        let mut encoded: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        if encoded.len() < MAX_PATH as usize {
+            return Ok(encoded);
+        }
+        let absolute = std::path::absolute(path)?;
+        let Some(Component::Prefix(prefix)) = absolute.components().next() else {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        };
+        let (verbatim, skip) = match prefix.kind() {
+            Prefix::Disk(_) => (r"\\?\", 0),
+            Prefix::UNC(..) => (r"\\?\UNC\", 2),
+            _ => ("", 0),
+        };
+        encoded.clear();
+        encoded.extend(verbatim.encode_utf16());
+        encoded.extend(absolute.as_os_str().encode_wide().skip(skip).chain(Some(0)));
+        Ok(encoded)
     }
 
     fn directory_attributes(file: &File, error: &'static str) -> Result<u32, String> {
@@ -464,13 +479,18 @@ mod windows_files {
     }
 
     pub fn replace(source: &Path, destination: &Path) -> Result<(), String> {
-        let source = wide(source);
-        let destination = wide(destination);
+        const ERROR: &str = "缩略图缓存原子写入失败";
+        let source = wide(source).map_err(|_| ERROR)?;
+        let destination = wide(destination).map_err(|_| ERROR)?;
         // SAFETY: 路径均来自已验证的同一缓存目录，UTF-16 缓冲区存活至调用返回。
-        if unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), 0x1 | 0x8) } == 0 {
-            return Err("缩略图缓存原子写入失败".into());
+        unsafe {
+            MoveFileExW(
+                PCWSTR(source.as_ptr()),
+                PCWSTR(destination.as_ptr()),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
         }
-        Ok(())
+        .map_err(|_| ERROR.into())
     }
 }
 
@@ -593,7 +613,7 @@ fn publish_cache_parts(
         Ok(true)
     })();
     // 只清理本次 create_new 创建的临时文件，从不遍历或删除缓存目录里的用户文件。
-    if validate_descendant(root, &temporary, false).is_ok() {
+    if !matches!(result, Ok(true)) && validate_descendant(root, &temporary, false).is_ok() {
         let _ = fs::remove_file(&temporary);
     }
     result
@@ -967,6 +987,35 @@ mod tests {
         assert!(publish_cache_file(&project.0, "sprite.json", b"single part", || Ok(true)).unwrap());
         assert_eq!(fs::read(directory.join("sprite.json")).unwrap(), b"single part");
         assert!(fs::read_dir(directory).unwrap().all(|entry| !entry.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn publishes_and_cleans_up_cache_on_long_windows_paths() {
+        use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt};
+        use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let fixture = Fixture::new();
+        let project = fixture.0.join("深".repeat(72)).join("project".repeat(20));
+        fs::create_dir_all(&project).unwrap();
+        let root = crate::path_policy::canonicalize_simplified(&project).unwrap();
+        let directory = root.join(CACHE_DIRECTORY);
+        let name = "sprite-v1-preview.json";
+        let destination = directory.join(name);
+        assert!(destination.as_os_str().encode_wide().count() >= 260);
+        assert!(publish_cache_file(&root, name, b"first", || Ok(true)).unwrap());
+        assert!(publish_cache_file(&root, name, b"updated", || Ok(true)).unwrap());
+
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0)
+            .open(&destination)
+            .unwrap();
+        assert!(publish_cache_file(&root, name, b"blocked", || Ok(true)).is_err());
+        drop(held);
+
+        assert_eq!(read_cache_file(&root, name, 64).unwrap(), b"updated");
+        assert_eq!(fs::read_dir(directory).unwrap().count(), 1);
     }
 
     #[test]

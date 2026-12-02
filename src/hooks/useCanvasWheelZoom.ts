@@ -45,8 +45,12 @@ export function bindCanvasWheelZoom(element: HTMLElement, options: WheelZoomOpti
   let lastAdvancedAt = 0;
   let lastInputAt = 0;
   let direction = 0;
-  let screen = { x: 0, y: 0 };
-  let anchor = { x: 0, y: 0 };
+  let screenX = 0;
+  let screenY = 0;
+  let anchorX = 0;
+  let anchorY = 0;
+  let windowX = 0;
+  let windowY = 0;
   let lastApplied: Viewport | null = null;
 
   const cancel = (interrupted = true) => {
@@ -60,6 +64,7 @@ export function bindCanvasWheelZoom(element: HTMLElement, options: WheelZoomOpti
     || Math.abs(viewport.y - lastApplied.y) > 0.01
     || Math.abs(viewport.zoom - lastApplied.zoom) > 0.00001
   );
+  const windowMoved = () => window.screenX !== windowX || window.screenY !== windowY;
   const advance = (now: number) => {
     const elapsed = now - lastAdvancedAt;
     if (elapsed <= 0) return;
@@ -71,18 +76,20 @@ export function bindCanvasWheelZoom(element: HTMLElement, options: WheelZoomOpti
   };
   const tick = (now: number) => {
     frame = 0;
+    if (!active) return;
     // fitView、键盘定位或其他导航已经接管时，旧滚轮不能再把视口拉回。
     const viewport = options.getViewport();
-    if (viewportChanged(viewport)) { cancel(); return; }
+    if (windowMoved() || viewportChanged(viewport)) { interrupt(); return; }
     advance(now);
     const settled = reducedMotion || now - lastInputAt >= WHEEL_TRANSITION_MS;
     const zoom = settled ? targetZoom : Math.exp(logZoom);
     if (zoom !== viewport.zoom) {
-      const next = { x: screen.x - anchor.x * zoom, y: screen.y - anchor.y * zoom, zoom };
+      const next = { x: screenX - anchorX * zoom, y: screenY - anchorY * zoom, zoom };
       lastApplied = next;
       // 输入事件只计算数值，每帧至多提交一次；默认 duration=0，避免叠加另一层动画。
       void options.setViewport(next);
     }
+    if (!active || frame) return;
     if (!settled) frame = requestAnimationFrame(tick);
     else cancel(false);
   };
@@ -102,7 +109,7 @@ export function bindCanvasWheelZoom(element: HTMLElement, options: WheelZoomOpti
     if (rect.width <= 0 || rect.height <= 0) return;
     event.preventDefault();
     event.stopPropagation();
-    if (viewportChanged(viewport)) cancel();
+    if (active && (windowMoved() || viewportChanged(viewport))) cancel();
 
     // 8% 是灵敏度基准，不是固定档位；保留细小增量和浏览器合并后的完整输入。
     const units = event.deltaMode === 1 ? 40 : event.deltaMode === 2 ? WHEEL_DELTA_PER_NOTCH : 1;
@@ -123,11 +130,15 @@ export function bindCanvasWheelZoom(element: HTMLElement, options: WheelZoomOpti
     targetLogZoom = Math.log(targetZoom);
     direction = nextDirection;
     lastInputAt = inputAt;
-    screen = { x: event.clientX - rect.left, y: event.clientY - rect.top };
-    anchor = { x: (screen.x - viewport.x) / viewport.zoom, y: (screen.y - viewport.y) / viewport.zoom };
+    screenX = event.clientX - rect.left;
+    screenY = event.clientY - rect.top;
+    anchorX = (screenX - viewport.x) / viewport.zoom;
+    anchorY = (screenY - viewport.y) / viewport.zoom;
+    windowX = window.screenX;
+    windowY = window.screenY;
     lastApplied = viewport;
     if (!active) { active = true; options.onStart(); }
-    if (!frame) frame = requestAnimationFrame(tick);
+    if (active && !frame) frame = requestAnimationFrame(tick);
   };
   const interrupt = () => {
     // Date.now 的毫秒精度边界也算作旧输入，避免同毫秒切项目后的回写。
@@ -165,25 +176,25 @@ export function bindCanvasWheelZoom(element: HTMLElement, options: WheelZoomOpti
     interrupt();
     window.addEventListener(NATIVE_MOUSE_WHEEL, onNativeWheel);
     window.addEventListener('ai-canvas:native-wheel-cancel', interrupt);
-    window.addEventListener('pointerdown', interrupt, { capture: true });
     window.addEventListener('keydown', interrupt, { capture: true });
     // WebKit 原生捏合不一定产生 ctrl+wheel，也可能产生 gesturestart。
     window.addEventListener('gesturestart', interrupt, { capture: true });
   }
   element.addEventListener('wheel', onWheel, { capture: true, passive: false });
-  element.addEventListener('pointerdown', interrupt, { capture: true });
+  window.addEventListener('pointerdown', interrupt, { capture: true });
+  window.addEventListener('resize', interrupt);
   window.addEventListener('blur', interrupt);
   document.addEventListener('visibilitychange', onVisibilityChange);
   return { cancel: interrupt, destroy: () => {
     if (options.nativeMouseWheel) {
       window.removeEventListener(NATIVE_MOUSE_WHEEL, onNativeWheel);
       window.removeEventListener('ai-canvas:native-wheel-cancel', interrupt);
-      window.removeEventListener('pointerdown', interrupt, { capture: true });
       window.removeEventListener('keydown', interrupt, { capture: true });
       window.removeEventListener('gesturestart', interrupt, { capture: true });
     }
     element.removeEventListener('wheel', onWheel, { capture: true });
-    element.removeEventListener('pointerdown', interrupt, { capture: true });
+    window.removeEventListener('pointerdown', interrupt, { capture: true });
+    window.removeEventListener('resize', interrupt);
     window.removeEventListener('blur', interrupt);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     interrupt();

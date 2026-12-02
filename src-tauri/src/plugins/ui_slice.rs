@@ -1,5 +1,6 @@
 use super::ui_slice_pixels::{self as pixels, Item, Rect, MAX_ITEMS, MAX_SOURCE_BYTES, NORMALIZATION};
 use super::UiSliceSelection;
+use super::ui_slice_text::{decode_generation, fit_generation, generation_entry, place_generation, Generation, GenerationAsset, TextWorkpack, LEGACY, MAX_GENERATIONS, MAX_REVIEW_BYTES, WORKPACK, WORKPACK_V2};
 use crate::path_policy::{
     authorize_existing_plain_file, authorize_existing_plain_file_with_roots, authorize_path_with_roots,
     is_link_or_reparse, reauthorize_existing_plain_directory_with_roots, PathAccess,
@@ -9,7 +10,7 @@ use crate::native_project_media::AnchoredDirectory;
 #[cfg(not(any(windows, target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))))]
 use unsupported_export::AnchoredDirectory;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use image::RgbaImage;
+use image::{ImageFormat, RgbaImage};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -196,6 +197,28 @@ pub(super) fn inspect<R: Runtime>(
     inspect_snapshot(&snapshot, cancel)
 }
 
+pub(super) fn ocr<R: Runtime>(
+    app: &AppHandle<R>, source: &str, source_sha256: &str, assume_srgb: bool,
+    limit: usize, cancel: &CancellationToken,
+) -> Result<Value, String> {
+    #[cfg(windows)]
+    {
+        if !(1..=MAX_ITEMS).contains(&limit) {
+            return Err("文字候选数量无效".into());
+        }
+        let snapshot = read_snapshot(app, source, assume_srgb, cancel)?;
+        if snapshot.raw_digest != source_sha256 {
+            return Err("源图已改变，请重新读取后识别文字".into());
+        }
+        super::ui_slice_ocr::recognize(&snapshot.image, limit, cancel)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, source, source_sha256, assume_srgb, limit, cancel);
+        Err("本地 OCR 需要 Windows；此平台可使用视觉模型或手工录入".into())
+    }
+}
+
 fn encode_preview(
     image: &RgbaImage,
     mut edge: u32,
@@ -280,6 +303,14 @@ fn has_only_fields(value: &Value, fields: &[&str]) -> bool {
     value.as_object().is_some_and(|object| object.keys().all(|key| fields.contains(&key.as_str())))
 }
 
+fn is_slice_asset_entry(name: &str) -> bool {
+    name.strip_prefix("assets/slice-")
+        .and_then(|stem| stem.strip_suffix(".png"))
+        .filter(|number| number.len() == 3 && number.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|number| number.parse::<usize>().ok())
+        .is_some_and(|number| (1..=MAX_ITEMS).contains(&number))
+}
+
 fn decode_draft_png(bytes: &[u8]) -> Result<RgbaImage, String> {
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         || bytes.get(12..16) != Some(&b"IHDR"[..])
@@ -288,6 +319,108 @@ fn decode_draft_png(bytes: &[u8]) -> Result<RgbaImage, String> {
         return Err("工作稿图片必须是 RGBA8 PNG".into());
     }
     pixels::decode(bytes, false)
+}
+
+fn generation_image(bytes: &[u8], sha256: &str) -> Result<(&'static str, RgbaImage), String> {
+    if pixels::digest(bytes) != sha256 { return Err("生成原图摘要不匹配".into()); }
+    let format = image::guess_format(bytes).map_err(|_| "无法识别生成原图格式")?;
+    let extension = match format {
+        ImageFormat::Png => "png", ImageFormat::Jpeg => "jpg", ImageFormat::WebP => "webp", ImageFormat::Gif => "gif",
+        _ => return Err("生成图需为 PNG、JPEG、WebP 或 GIF".into()),
+    };
+    Ok((extension, decode_generation(bytes, format)?))
+}
+
+fn generation_reference(version: &Generation) -> Result<Item, String> {
+    let [x0, y0, x1, y1] = version.rect;
+    let rect = serde_json::from_value(json!({ "x0": x0, "y0": y0, "x1": x1, "y1": y1 }))
+        .map_err(|_| "生成前选区坐标无效")?;
+    Ok(Item { label: version.name.clone(), rect, rings: version.rings.clone() })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GenerationFile {
+    id: String,
+    path: String,
+    #[serde(rename = "placedSha256")]
+    placed_sha256: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct GenerationSources<'a> {
+    pub(super) files: &'a [GenerationFile],
+    pub(super) draft: Option<&'a DraftFile>,
+}
+
+fn open_history_draft<R: Runtime>(app: &AppHandle<R>, draft: &DraftFile) -> Result<ZipArchive<BufReader<File>>, String> {
+    let id = validate_draft_target(app, draft)?;
+    let file = open_for_read(&draft.path).map_err(|_| "无法读取工作包中的生成原图")?;
+    let metadata = file.metadata().map_err(|_| "生成历史工作包已变化")?;
+    if opened_file_id(&file).ok() != Some(id) || metadata.len() > MAX_ARCHIVE_BYTES
+        || metadata.modified().ok().is_none_or(|time| draft_version(id, metadata.len(), time) != draft.version) {
+        return Err("生成历史工作包已变化".into());
+    }
+    ZipArchive::new(BufReader::new(file)).map_err(|_| "生成历史工作包无效".into())
+}
+
+fn generation_file<R: Runtime>(app: &AppHandle<R>, raw: &str, cancel: &CancellationToken) -> Result<Vec<u8>, String> {
+    let path = authorize_existing_plain_file(app, raw).map_err(|_| "生成原图未获读授权")?;
+    let id = file_id::get_file_id(&path).map_err(|_| "无法核对生成原图身份")?;
+    let file = open_for_read(&path).map_err(|_| "无法读取生成原图")?;
+    let metadata = file.metadata().map_err(|_| "无法读取生成原图信息")?;
+    let bytes = metadata.len();
+    if bytes == 0 || bytes > MAX_SOURCE_BYTES || is_link_or_reparse(&metadata) || opened_file_id(&file).ok() != Some(id)
+        || authorize_existing_plain_file(app, raw).ok().as_ref() != Some(&path) {
+        return Err("生成原图身份或大小无效".into());
+    }
+    let mut reader = file.take(bytes + 1);
+    let mut output = Vec::with_capacity(bytes as usize);
+    let mut scratch = [0; 64 * 1024];
+    loop {
+        pixels::check_cancelled(cancel)?;
+        let count = reader.read(&mut scratch).map_err(|_| "生成原图读取失败")?;
+        if count == 0 { break; }
+        output.extend_from_slice(&scratch[..count]);
+    }
+    if output.len() as u64 != bytes { return Err("生成原图读取期间已变化".into()); }
+    Ok(output)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PrepareGeneration {
+    pub(super) project_id: String,
+    source_path: String,
+    source_sha256: String,
+    assume_srgb: bool,
+    item: Item,
+    subject: bool,
+    generated_path: String,
+    output_sha256: String,
+}
+
+pub(super) fn prepare_generation<R: Runtime>(app: &AppHandle<R>, request: &PrepareGeneration,
+    cancel: &CancellationToken) -> Result<(Value, Vec<u8>), String> {
+    let source = read_snapshot(app, &request.source_path, request.assume_srgb, cancel)?;
+    if source.raw_digest != request.source_sha256 { return Err("原图在生图期间已改变".into()); }
+    pixels::validate_items(std::slice::from_ref(&request.item), &source.image)?;
+    let (target_width, target_height) = (request.item.rect.width(), request.item.rect.height());
+    let mut before = RgbaImage::new(target_width, target_height);
+    pixels::render(&source.image, &request.item, &mut before, cancel)?;
+    drop(source);
+    let raw = generation_file(app, &request.generated_path, cancel)?;
+    let (_, generated) = generation_image(&raw, &request.output_sha256)?;
+    drop(raw);
+    let (width, height) = generated.dimensions();
+    pixels::check_cancelled(cancel)?;
+    let (placed, placement) = place_generation(generated, &before, request.subject);
+    drop(before);
+    let png = pixels::png(placed.as_raw(), target_width, target_height)?;
+    if decode_draft_png(&png)? != placed { return Err("生成后摆放图回读像素不一致".into()); }
+    let preview = encode_preview(&placed, 192, 175_000, cancel)?;
+    Ok((json!({"width": width, "height": height, "targetWidth": target_width, "targetHeight": target_height,
+        "placement": placement, "previewPngBase64": STANDARD.encode(preview)}), png))
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -351,7 +484,7 @@ pub(super) fn open_draft<R: Runtime>(
     let entry_count = u16::from_le_bytes([end[10], end[11]]) as usize;
     if &end[..4] != b"PK\x05\x06" || end[4..8] != [0, 0, 0, 0]
         || end[8..10] != end[10..12] || end[20..22] != [0, 0]
-        || entry_count > pixels::MAX_ITEMS + 3
+        || entry_count > pixels::MAX_ITEMS + 3 + MAX_GENERATIONS * 3
     {
         return Err("工作稿 ZIP 不支持分卷、注释或 ZIP64".into());
     }
@@ -360,22 +493,27 @@ pub(super) fn open_draft<R: Runtime>(
     if archive.len() < 3 || archive.len() != entry_count {
         return Err("工作稿条目数无效".into());
     }
-    let mut names = std::collections::HashSet::new();
+    let mut names = std::collections::HashSet::with_capacity(entry_count);
     for index in 0..archive.len() {
         let entry = archive.by_index(index).map_err(|_| "工作稿条目不可读")?;
         let name = entry.name();
         let allowed = matches!(name, "manifest.json" | "review.json" | "source.png")
-            || (1..=pixels::MAX_ITEMS).any(|number| name == format!("assets/slice-{number:03}.png"));
+            || generation_entry(name)
+            || is_slice_asset_entry(name);
         if !allowed || !names.insert(name.to_owned()) { return Err("工作稿包含重复或不支持的条目".into()); }
     }
     let manifest_bytes = read_zip_entry(&mut archive, "manifest.json", 4 * 1024 * 1024, cancel)?;
-    let review_bytes = read_zip_entry(&mut archive, "review.json", 1024 * 1024, cancel)?;
+    let review_bytes = read_zip_entry(&mut archive, "review.json", MAX_REVIEW_BYTES, cancel)?;
     let manifest: Value = serde_json::from_slice(&manifest_bytes).map_err(|_| "工作稿清单无效")?;
     let review: Value = serde_json::from_slice(&review_bytes).map_err(|_| "工作稿审核记录无效")?;
+    let extended = manifest["schema"] == WORKPACK_V2;
+    let with_text = extended || manifest["schema"] == WORKPACK;
     if !has_only_fields(&manifest, &["schema", "packId", "reviewSha256", "source", "assets", "instances", "missing"])
+        || (!extended && review.get("generationAssets").is_some())
         || !has_only_fields(&manifest["source"], &["sha256", "rgbaSha256", "width", "height", "normalization", "file", "fileSha256"])
-        || !has_only_fields(&review, &["schema", "normalization", "sourceSha256", "assumeSrgb", "items", "missing"])
-        || manifest["schema"] != "ai-canvas-ui-slice/1" || review["schema"] != "ai-canvas-ui-slice-review/1"
+        || !has_only_fields(&review, &["schema", "normalization", "sourceSha256", "assumeSrgb", "items", "missing", "textWorkpack", "generationAssets"])
+        || (!with_text && manifest["schema"] != LEGACY) || review["schema"] != "ai-canvas-ui-slice-review/1"
+        || with_text != review.get("textWorkpack").is_some()
         || manifest["reviewSha256"] != pixels::digest(&review_bytes)
         || manifest["packId"] != pixels::digest(&review_bytes)
         || manifest["source"]["file"] != "source.png"
@@ -395,19 +533,35 @@ pub(super) fn open_draft<R: Runtime>(
         return Err("工作稿原图摘要不匹配".into());
     }
     let original = decode_draft_png(&source_bytes)?;
+    drop(source_bytes);
     if original.dimensions() != source.image.dimensions() || original.as_raw() != source.image.as_raw() {
         return Err("工作稿原图与当前图片像素不同".into());
     }
     drop(original);
     let items: Vec<Item> = serde_json::from_value(review["items"].clone()).map_err(|_| "工作稿选区无效")?;
-    pixels::validate_items(&items, &source.image)?;
+    if !with_text || !items.is_empty() {
+        pixels::validate_items(&items, &source.image)?;
+    }
+    let mut workpack = if with_text {
+        let workpack: TextWorkpack = serde_json::from_value(review["textWorkpack"].clone())
+            .map_err(|_| "文字工作包格式无效")?;
+        workpack.validate(items.len(), source.image.width(), source.image.height())?;
+        if extended != workpack.extended() { return Err("切图工作包版本与数据不一致".into()); }
+        Some(workpack)
+    } else { None };
+    let history = workpack.as_mut().map(|pack| pack.generation_history.as_mut_slice()).unwrap_or_default();
+    let generation_assets: Vec<GenerationAsset> = match review.get("generationAssets") {
+        Some(value) => serde_json::from_value(value.clone()).map_err(|_| "生成素材清单无效")?,
+        None => Vec::new(),
+    };
+    if generation_assets.len() != history.len() { return Err("生成版本与文件数量不一致".into()); }
     let missing: Vec<Missing> = serde_json::from_value(review.get("missing").cloned().unwrap_or_else(|| json!([])))
         .map_err(|_| "工作稿待补项无效")?;
     validate_missing(&missing)?;
     if manifest["missing"] != json!(missing) { return Err("工作稿待补项不一致".into()); }
     let assets = manifest["assets"].as_array().ok_or("工作稿素材清单无效")?;
     let instances = manifest["instances"].as_array().ok_or("工作稿实例清单无效")?;
-    if assets.len() != items.len() || instances.len() != items.len() || names.len() != items.len() + 3 {
+    if assets.len() != items.len() || instances.len() != items.len() || names.len() != items.len() + 3 + history.len() * 3 {
         return Err("工作稿素材数量不一致".into());
     }
     let mut scratch = Vec::with_capacity(render_capacity(&items));
@@ -430,6 +584,42 @@ pub(super) fn open_draft<R: Runtime>(
             || actual.as_raw() != &scratch || asset["rgbaSha256"] != pixels::digest(&scratch)
         { return Err("工作稿素材像素与选区不一致".into()); }
     }
+    let mut history_previews = serde_json::Map::new();
+    for (version, asset) in history.iter_mut().zip(&generation_assets) {
+        let stem = format!("generation/{}", version.id);
+        let original = read_zip_entry(&mut archive, &format!("{stem}.original"), MAX_SOURCE_BYTES, cancel)?;
+        let (format, generated) = generation_image(&original, &version.output_sha256)?;
+        drop(original);
+        if asset.id != version.id || asset.format != format || generated.dimensions() != (version.width, version.height) {
+            return Err("生成素材清单、像素尺寸与原图不一致".into());
+        }
+        let item = generation_reference(version)?;
+        let (width, height) = (item.rect.width(), item.rect.height());
+        let before = read_zip_entry(&mut archive, &format!("{stem}-before.png"), MAX_SOURCE_BYTES, cancel)?;
+        let after = read_zip_entry(&mut archive, &format!("{stem}-after.png"), MAX_SOURCE_BYTES, cancel)?;
+        if pixels::digest(&before) != asset.before_sha256 || pixels::digest(&after) != asset.after_sha256 {
+            return Err("生成前后图摘要不匹配".into());
+        }
+        let before_image = decode_draft_png(&before)?;
+        drop(before);
+        let after_image = decode_draft_png(&after)?;
+        drop(after);
+        scratch.resize(width as usize * height as usize * 4, 0);
+        pixels::render(&source.image, &item, &mut scratch, cancel)?;
+        if before_image.dimensions() != (width, height) || before_image.as_raw() != &scratch {
+            return Err("生成前后图与原始素材或摆放区域不一致".into());
+        }
+        if version.placement.is_none() && after_image != fit_generation(generated.clone(), width, height) {
+            return Err("旧版生成后图片与生成原图及摆放区域不一致".into());
+        }
+        let (placed, placement) = place_generation(generated, &before_image, version.align_subject());
+        if version.placement.is_some_and(|recorded| recorded != placement || after_image != placed) {
+            return Err("生成后图片或尺寸校验状态与对齐规则不一致".into());
+        }
+        version.placement = Some(placement);
+        let preview = encode_preview(&placed, 96, 23 * 1024, cancel)?;
+        history_previews.insert(version.id.clone(), json!(STANDARD.encode(preview)));
+    }
     let file = archive.into_inner().into_inner();
     let current = file.metadata().map_err(|_| "无法核对工作稿文件")?;
     if current.len() != metadata.len() || current.modified().ok() != Some(modified)
@@ -438,8 +628,16 @@ pub(super) fn open_draft<R: Runtime>(
         || authorize_existing_plain_file_with_roots(app, archive_path, roots).ok().as_ref() != Some(&path)
     { return Err("工作稿读取期间已改变".into()); }
     let mut result = inspect_snapshot(&source, cancel)?;
+    result["fileName"] = json!(path.file_name().and_then(|name| name.to_str()).ok_or("工作稿文件名无效")?);
     result["items"] = json!(items);
     result["missing"] = json!(missing);
+    if with_text {
+        result["textWorkpack"] = review["textWorkpack"].clone();
+        if let Some(workpack) = workpack.filter(|pack| !pack.generation_history.is_empty()) {
+            result["textWorkpack"]["generationHistory"] = json!(workpack.generation_history);
+        }
+    }
+    if !history_previews.is_empty() { result["generationPreviews"] = json!(history_previews); }
     result["draft"] = json!(DraftFile {
         path, version: draft_version(identity, metadata.len(), modified), parent_identity: format!("{parent_id:?}"),
     });
@@ -507,6 +705,13 @@ impl ExportDirectory {
             Ok((identity, metadata)) if metadata.is_file() && !is_link_or_reparse(&metadata) => Ok(Some((identity, metadata))),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             _ => Err("目标归档无法核对或不是普通文件".into()),
+        }
+    }
+
+    fn ensure_workpack_target_available(&self, name: &OsStr) -> Result<(), String> {
+        match self.current(name) {
+            Ok(None) => Ok(()),
+            _ => Err("所选工作包文件名已被占用或不可用，请换一个名称".into()),
         }
     }
 
@@ -639,9 +844,36 @@ fn verify_archive(
     hash_stream(&mut BufReader::new(file), MAX_ARCHIVE_BYTES, cancel)
 }
 
+pub(super) fn workpack_file_name(name: &str) -> Result<String, String> {
+    let (stem, has_zip_extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) if extension.eq_ignore_ascii_case("zip") => (stem, true),
+        _ => (name, false),
+    };
+    if stem.trim_matches(|ch: char| ch == '.' || ch.is_whitespace()).is_empty()
+        || name.ends_with(['.', ' '])
+        || name.chars().any(|ch| ch.is_control() || "/\\:<>\"|?*".contains(ch))
+    {
+        return Err("工作包文件名不能为空或包含非法字符".into());
+    }
+    let device = stem.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let numbered_device = device.strip_prefix("COM").or_else(|| device.strip_prefix("LPT"))
+        .is_some_and(|suffix| matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"));
+    if matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || numbered_device
+    {
+        return Err("工作包文件名不能使用系统保留名称".into());
+    }
+    let name = if has_zip_extension { name.to_owned() } else { format!("{name}.zip") };
+    let name_length = if cfg!(windows) { name.encode_utf16().count() } else { name.len() };
+    if name_length > 255 {
+        return Err("工作包文件名过长，请缩短名称".into());
+    }
+    Ok(name)
+}
+
 pub(super) enum Destination<'a> {
     Directory(&'a UiSliceSelection),
-    NewDraft(&'a UiSliceSelection),
+    NewWorkpack(&'a UiSliceSelection),
     OverwriteDraft(&'a DraftFile),
 }
 
@@ -707,6 +939,7 @@ fn replace_windows_draft(file: &File, target: &Path) -> Result<(), String> {
     }.map_err(|_| error.into())
 }
 
+#[cfg(test)]
 pub(super) fn publish<R: Runtime>(
     app: &AppHandle<R>,
     params: Publish<'_>,
@@ -714,11 +947,31 @@ pub(super) fn publish<R: Runtime>(
     cancel: &CancellationToken,
     commit: impl FnOnce(&mut dyn FnMut() -> Result<(), String>) -> Result<(), String>,
 ) -> Result<Value, String> {
-    let (directory, selected_directory, new_draft, overwrite_draft) = match params.destination {
-        Destination::Directory(selection) | Destination::NewDraft(selection) => {
+    publish_with_text(app, params, None, GenerationSources::default(), request_id, cancel, commit)
+}
+
+pub(super) fn publish_with_text<R: Runtime>(
+    app: &AppHandle<R>,
+    params: Publish<'_>,
+    text_workpack: Option<&TextWorkpack>,
+    generation_sources: GenerationSources<'_>,
+    request_id: &str,
+    cancel: &CancellationToken,
+    commit: impl FnOnce(&mut dyn FnMut() -> Result<(), String>) -> Result<(), String>,
+) -> Result<Value, String> {
+    let (directory, selected_directory, workpack_name, overwrite_draft) = match params.destination {
+        Destination::Directory(selection) | Destination::NewWorkpack(selection) => {
+            let workpack_name = if matches!(params.destination, Destination::NewWorkpack(_)) {
+                Some(workpack_file_name(selection.archive_name.as_deref().ok_or("缺少工作包文件名")?)?)
+            } else {
+                None
+            };
             validate_export_directory(app, selection)?;
             let directory = ExportDirectory::open(selection.path.clone(), selection.identity)?;
-            (directory, Some(selection), matches!(params.destination, Destination::NewDraft(_)), None)
+            if let Some(name) = workpack_name.as_deref() {
+                directory.ensure_workpack_target_available(OsStr::new(name))?;
+            }
+            (directory, Some(selection), workpack_name, None)
         }
         Destination::OverwriteDraft(draft) => {
             validate_draft_target(app, draft)?;
@@ -727,31 +980,40 @@ pub(super) fn publish<R: Runtime>(
             if format!("{identity:?}") != draft.parent_identity {
                 return Err("原草稿所在目录已变化，请重新打开草稿".into());
             }
-            (ExportDirectory::open(path, identity)?, None, false, Some(draft))
+            (ExportDirectory::open(path, identity)?, None, None, Some(draft))
         }
     };
     let source = read_snapshot(app, params.source, params.assume_srgb, cancel)?;
     if source.raw_digest != params.source_sha256 {
         return Err("源图已改变，请重新打开切图界面".into());
     }
-    pixels::validate_items(params.items, &source.image)?;
+    if text_workpack.is_none() || !params.items.is_empty() {
+        pixels::validate_items(params.items, &source.image)?;
+    }
     validate_missing(params.missing)?;
     let mut review_value = json!({ "schema": "ai-canvas-ui-slice-review/1", "normalization": NORMALIZATION,
         "sourceSha256": source.raw_digest, "assumeSrgb": params.assume_srgb, "items": params.items });
     if !params.missing.is_empty() {
         review_value["missing"] = json!(params.missing);
     }
-    let review = serde_json::to_vec(&review_value)
+    if let Some(workpack) = text_workpack {
+        if !params.include_source {
+            return Err("文字工作包须包含规范原图".into());
+        }
+        workpack.validate(params.items.len(), source.image.width(), source.image.height())?;
+        review_value["textWorkpack"] = json!(workpack);
+    }
+    let input_review = serde_json::to_vec(&review_value)
         .map_err(|_| "无法记录切图审核")?;
-    let pack_id = pixels::digest(&review);
+    let input_id = pixels::digest(&input_review);
     let name = if let Some(draft) = overwrite_draft {
         draft.path.file_name().and_then(|name| name.to_str()).ok_or("原草稿文件名无效")?.to_owned()
-    } else if new_draft {
-        format!("ui-slice-draft-{request_id}.zip")
+    } else if let Some(name) = &workpack_name {
+        name.clone()
     } else if params.include_source {
-        format!("ui-slice-draft-{}.zip", &pack_id[..24])
+        format!("ui-slice-draft-{}.zip", &input_id[..24])
     } else {
-        format!("ui-slice-{}.zip", &pack_id[..24])
+        format!("ui-slice-{}.zip", &input_id[..24])
     };
     let target_name = OsStr::new(&name);
     directory.verify()?;
@@ -805,8 +1067,69 @@ pub(super) fn publish<R: Runtime>(
         instances.push(json!({ "instanceId": format!("instance-{:03}", index + 1), "assetId": asset_id, "rect": item.rect }));
         entries.push((path, file_sha256));
     }
+    let history = text_workpack.map(|pack| pack.generation_history.as_slice()).unwrap_or_default();
+    let files: std::collections::HashMap<_, _> = generation_sources.files.iter().map(|file| (file.id.as_str(), file)).collect();
+    if files.len() != generation_sources.files.len() || files.len() > history.len()
+        || files.keys().any(|id| !history.iter().any(|version| version.id == *id)) { return Err("生成原图引用无效".into()); }
+    let mut prior_archive = if history.len() > files.len() {
+        Some(open_history_draft(app, generation_sources.draft.ok_or("找不到生成历史工作包")?)?)
+    } else { None };
+    let mut generation_assets = Vec::with_capacity(history.len());
+    for version in history {
+        pixels::check_cancelled(cancel)?;
+        let stem = format!("generation/{}", version.id);
+        let name = format!("{stem}.original");
+        let file = files.get(version.id.as_str());
+        let raw = if let Some(file) = file {
+            generation_file(app, &file.path, cancel)?
+        } else {
+            read_zip_entry(prior_archive.as_mut().ok_or("找不到生成历史")?, &name, MAX_SOURCE_BYTES, cancel)?
+        };
+        let (format, image) = generation_image(&raw, &version.output_sha256)?;
+        if image.dimensions() != (version.width, version.height) { return Err("生成图尺寸与回执不匹配".into()); }
+        let reference = generation_reference(version)?;
+        let (before, _) = pixels::render_verified(&source.image, &reference, &mut scratch, cancel)?;
+        let placed = if let Some(expected) = version.placement {
+            let reference_image = decode_draft_png(&before)?;
+            let (placed, placement) = place_generation(image, &reference_image, version.align_subject());
+            if placement != expected { return Err("生成图尺寸校验状态已变化，请重新打开工作包".into()); }
+            placed
+        } else {
+            fit_generation(image, reference.rect.width(), reference.rect.height())
+        };
+        let after = pixels::png(placed.as_raw(), placed.width(), placed.height())?;
+        if decode_draft_png(&after)? != placed { return Err("生成后摆放图回读像素不一致".into()); }
+        let after_sha256 = pixels::digest(&after);
+        if version.placement.is_some() && file.is_some_and(|file| file.placed_sha256.as_deref() != Some(after_sha256.as_str())) {
+            return Err("工作包生图成品与预览的摘要不一致".into());
+        }
+        let asset = GenerationAsset { id: version.id.clone(), format: format.into(), before_sha256: pixels::digest(&before), after_sha256 };
+        for (path, data, digest) in [(name, raw, version.output_sha256.clone()),
+            (format!("{stem}-before.png"), before, asset.before_sha256.clone()), (format!("{stem}-after.png"), after, asset.after_sha256.clone())] {
+            pixels::check_cancelled(cancel)?;
+            encoded_bytes += data.len() as u64;
+            if encoded_bytes > MAX_ARCHIVE_BYTES { return Err("切图归档超过 512 MiB".into()); }
+            zip.start_file(&path, options).map_err(|_| "生成素材条目写入失败")?;
+            zip.write_all(&data).map_err(|_| "生成素材写入失败")?;
+            entries.push((path, digest));
+        }
+        generation_assets.push(asset);
+    }
+    drop(prior_archive);
+    let review = if generation_assets.is_empty() { input_review } else {
+        review_value["generationAssets"] = json!(generation_assets);
+        serde_json::to_vec(&review_value).map_err(|_| "无法记录生成素材审核")?
+    };
+    if review.len() as u64 > MAX_REVIEW_BYTES { return Err("切图审核记录超过 4 MiB".into()); }
+    let pack_id = pixels::digest(&review);
+    let schema = match text_workpack {
+        Some(pack) if pack.extended() => WORKPACK_V2,
+        Some(_) => WORKPACK,
+        None => LEGACY,
+    };
     let mut manifest_value = json!({
-        "schema": "ai-canvas-ui-slice/1", "packId": pack_id, "reviewSha256": pixels::digest(&review),
+        "schema": schema,
+        "packId": pack_id, "reviewSha256": pixels::digest(&review),
         "source": { "sha256": source.raw_digest, "rgbaSha256": source.pixel_digest,
             "width": source.image.width(), "height": source.image.height(), "normalization": NORMALIZATION },
         "assets": assets, "instances": instances, "missing": params.missing
@@ -860,7 +1183,7 @@ pub(super) fn publish<R: Runtime>(
             }
             Ok(Some((file, identity, modified)))
         };
-    let reused = if overwrite_draft.is_some() || new_draft { None } else { matches_published()? };
+    let reused = if overwrite_draft.is_some() || workpack_name.is_some() { None } else { matches_published()? };
     commit(&mut || {
         pixels::check_cancelled(cancel)?;
         if let Some(selection) = selected_directory {
@@ -882,6 +1205,9 @@ pub(super) fn publish<R: Runtime>(
                 return Err("已有切图归档在提交前已变化".into());
             }
         } else {
+            if workpack_name.is_some() {
+                directory.ensure_workpack_target_available(target_name)?;
+            }
             #[cfg(windows)]
             let published =
                 crate::native_project_media::rename_windows_media_file(writer.get_ref(), &directory.path.join(target_name))
@@ -902,7 +1228,13 @@ pub(super) fn publish<R: Runtime>(
                 if result.is_err() { let _ = directory.remove_owned(target_name, stage.identity); }
                 result
             });
-            published.map_err(|_| "切图发布结果需核对。重试同一选区可校验已有整包")?;
+            published.map_err(|_| {
+                if workpack_name.is_some() {
+                    "无法确认工作包已保存，请检查所选文件后重试"
+                } else {
+                    "切图发布结果需核对。重试同一选区可校验已有整包"
+                }
+            })?;
         }
         directory.verify()
     })?;
@@ -930,7 +1262,34 @@ mod tests {
     fn select(path: &Path) -> UiSliceSelection {
         let path = crate::path_policy::canonicalize_simplified(path).unwrap();
         let identity = file_id::get_file_id(&path).unwrap();
-        UiSliceSelection { path, identity }
+        UiSliceSelection { path, identity, archive_name: None }
+    }
+
+    #[test]
+    fn ui_slice_archive_entry_names_use_exact_canonical_indices() {
+        for index in 1..=MAX_ITEMS {
+            assert!(is_slice_asset_entry(&format!("assets/slice-{index:03}.png")));
+        }
+        for name in ["assets/slice-000.png", "assets/slice-129.png", "assets/slice-01.png",
+            "assets/slice-0001.png", "assets/slice-+01.png", "assets/slice-001.PNG", "other/slice-001.png"] {
+            assert!(!is_slice_asset_entry(name));
+        }
+    }
+
+    #[test]
+    fn workpack_names_keep_unicode_and_require_a_safe_zip_basename() {
+        for (input, expected) in [
+            ("钻石商店 v2", "钻石商店 v2.zip"),
+            ("UI 1.2", "UI 1.2.zip"),
+            ("工作包.ZIP", "工作包.ZIP"),
+        ] {
+            assert_eq!(workpack_file_name(input).unwrap(), expected);
+        }
+        for input in ["", " ", ".zip", "..", "draft.", "draft.zip ", "folder/child", "a\\b",
+            "draft.zip:stream", "draft\nname", "con.zip", "PRN .zip", "LPT¹.zip"] {
+            assert!(workpack_file_name(input).is_err(), "invalid name accepted: {input:?}");
+        }
+        assert!(workpack_file_name(&"x".repeat(252)).is_err());
     }
 
     #[cfg(any(target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
@@ -986,6 +1345,105 @@ mod tests {
         }
         let png = STANDARD.decode(encoded).unwrap();
         assert!(pixels::decode(&png, false).unwrap() == snapshot.image);
+    }
+
+    #[test]
+    fn generation_workpack_roundtrips_original_placement_and_editable_text() {
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_fs::init())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let root = std::env::temp_dir().join(crate::comfyui::media_source::new_id().unwrap());
+        fs::create_dir(&root).unwrap();
+        let source_path = root.join("source.png");
+        let generated_path = root.join("generated.png");
+        let source_pixels = RgbaImage::from_fn(8, 8, |x, y| image::Rgba([x as u8, y as u8, 7, 255]));
+        let source = pixels::png(source_pixels.as_raw(), 8, 8).unwrap();
+        let generated = pixels::png(&[255, 238, 17, 255, 255, 238, 17, 255, 0, 0, 230, 0, 0, 0, 230, 0], 2, 2).unwrap();
+        fs::write(&source_path, &source).unwrap();
+        fs::write(&generated_path, &generated).unwrap();
+        let scope = app.fs_scope();
+        scope.allow_file(&source_path).unwrap();
+        scope.allow_file(&generated_path).unwrap();
+
+        let id = "00000000-0000-4000-8000-000000000001";
+        let items: Vec<Item> = serde_json::from_value(json!([
+            {"label":"页签底板","rect":{"x0":0,"y0":0,"x1":8,"y1":8},"rings":[]},
+            {"label":"钻石图标","rect":{"x0":1,"y0":2,"x1":5,"y1":6},"rings":[]}
+        ])).unwrap();
+        let workpack: TextWorkpack = serde_json::from_value(json!({
+            "gameTitle":"Fixture Game","titleSource":"fixture",
+            "images":[
+                {"nodeKey":"tab","englishName":"tabBacking","description":"页签","prompt":"底板留空"},
+                {"nodeKey":"diamond","parentKey":"tab","englishName":"diamondIcon","description":"钻石","prompt":"保留高光"}
+            ],
+            "texts":[{"id":"00000000-0000-4000-8000-000000000002","beforeImage":1,"parentKey":"tab",
+                "name":"钻石价签","englishName":"diamondPrice","text":"8.00","transcript":"8．00",
+                "x":4,"y":5,"align":"left","font":"ArialMT","size":2,"fill":[1,2,3],"stroke":{"width":1,"color":[255,255,255]},
+                "shadow":{"distance":1,"angle":120,"blur":0,"opacity":30,"color":[0,0,0]},
+                "evidence":[4,3,8,6],"approved":true,"visible":false}],
+            "generationHistory":[{"id":id,"ownerKey":"diamond","name":"钻石图标","englishName":"diamondIcon",
+                "description":"被前景遮挡","prompt":"补全左下角","model":"fixture-model","provider":"fixture",
+                "createdAt":1,"outputSha256":pixels::digest(&generated),"width":2,"height":2,"layer":3,
+                "rect":[1,2,5,6],"rings":[],"reference":"crop","occlusion":"左下角遮挡","inference":"按对称轮廓补全"}]
+        })).unwrap();
+        let token = CancellationToken::new();
+        let source_hash = pixels::digest(&source);
+        let request = serde_json::from_value(json!({
+            "projectId": "fixture-project", "sourcePath": &source_path, "sourceSha256": &source_hash,
+            "assumeSrgb": true, "item": &items[1], "subject": true, "generatedPath": &generated_path,
+            "outputSha256": pixels::digest(&generated),
+        })).unwrap();
+        let (prepared, placed_png) = prepare_generation(app.handle(), &request, &token).unwrap();
+        assert_eq!(json!([prepared["width"], prepared["height"], prepared["targetWidth"], prepared["targetHeight"]]), json!([2, 2, 4, 4]));
+        assert_eq!(STANDARD.decode(prepared["previewPngBase64"].as_str().unwrap()).unwrap(), placed_png);
+        assert_eq!(decode_draft_png(&placed_png).unwrap().dimensions(), (4, 4));
+        assert_eq!(fs::read(&generated_path).unwrap(), generated);
+        let selection = UiSliceSelection { archive_name: Some("钻石商店 v2".into()), ..select(&root) };
+        let publish = |destination, files, draft, request_id, pack: &TextWorkpack| publish_with_text(app.handle(), Publish {
+            source: source_path.to_str().unwrap(), destination, source_sha256: &source_hash,
+            assume_srgb: true, items: &items, missing: &[], include_source: true,
+        }, Some(pack), GenerationSources { files, draft }, request_id, &token, |commit| commit());
+        let files = [GenerationFile {
+            id: id.into(),
+            path: generated_path.to_string_lossy().into_owned(),
+            placed_sha256: None,
+        }];
+        let receipt = publish(Destination::NewWorkpack(&selection), &files, None, "version-roundtrip", &workpack).unwrap();
+        assert_eq!(receipt["fileName"], "钻石商店 v2.zip");
+        let target = root.join(receipt["fileName"].as_str().unwrap());
+        {
+            let mut archive = ZipArchive::new(File::open(&target).unwrap()).unwrap();
+            let name = format!("generation/{id}");
+            assert_eq!(read_zip_entry(&mut archive, &format!("{name}.original"), MAX_SOURCE_BYTES, &token).unwrap(), generated);
+            let before = read_zip_entry(&mut archive, &format!("{name}-before.png"), MAX_SOURCE_BYTES, &token).unwrap();
+            assert_eq!(*decode_draft_png(&before).unwrap().get_pixel(0, 0), *source_pixels.get_pixel(1, 2));
+            let after = read_zip_entry(&mut archive, &format!("{name}-after.png"), MAX_SOURCE_BYTES, &token).unwrap();
+            let fitted = decode_draft_png(&after).unwrap();
+            assert_eq!(fitted.dimensions(), (4, 4));
+            assert_eq!(*fitted.get_pixel(0, 0), image::Rgba([255, 238, 17, 255]));
+            assert_eq!(*fitted.get_pixel(0, 3), image::Rgba([0, 0, 0, 0]));
+        }
+        let reopen = || open_draft(app.handle(), &select(&target), source_path.to_str().unwrap(), true, &token).unwrap();
+        let restored = reopen();
+        let mut migrated = json!(workpack);
+        migrated["generationHistory"][0]["placement"] = json!({"algorithm": "selection-v1", "issue": "aspect"});
+        assert_eq!(prepared["placement"], migrated["generationHistory"][0]["placement"]);
+        assert_eq!(restored["textWorkpack"], migrated);
+        assert_eq!(restored["generationPreviews"][id], prepared["previewPngBase64"]);
+        let draft: DraftFile = serde_json::from_value(restored["draft"].clone()).unwrap();
+        let migrated_pack: TextWorkpack = serde_json::from_value(migrated.clone()).unwrap();
+        publish(Destination::OverwriteDraft(&draft), &[], Some(&draft), "version-resave", &migrated_pack).unwrap();
+        let reopened = reopen();
+        assert_eq!(reopened["textWorkpack"], migrated);
+        assert_eq!(reopened["generationPreviews"], restored["generationPreviews"]);
+        if let Some(path) = std::env::var_os("UI_SLICE_V2_FIXTURE") {
+            fs::copy(&target, path).unwrap();
+        }
+        fs::remove_file(target).unwrap();
+        fs::remove_file(source_path).unwrap();
+        fs::remove_file(generated_path).unwrap();
+        fs::remove_dir(root).unwrap();
     }
 
     #[test]
@@ -1091,8 +1549,12 @@ mod tests {
         let updated = save_edited(Destination::OverwriteDraft(&overwrite), "overwrite").unwrap();
         assert_eq!(updated["fileName"], "当前草稿.zip");
         assert!(save_edited(Destination::OverwriteDraft(&overwrite), "stale").is_err());
-        let copy = save_edited(Destination::NewDraft(&selected_directory), "copy").unwrap();
-        let second_copy = save_edited(Destination::NewDraft(&selected_directory), "copy-again").unwrap();
+        let copy_selection = UiSliceSelection { archive_name: Some("工作包副本.ZIP".into()), ..select(&directory) };
+        let copy = save_edited(Destination::NewWorkpack(&copy_selection), "copy").unwrap();
+        assert_eq!(copy["fileName"], "工作包副本.ZIP");
+        assert!(save_edited(Destination::NewWorkpack(&copy_selection), "same-name").unwrap_err().contains("文件名已被占用"));
+        let second_selection = UiSliceSelection { archive_name: Some("工作包副本 2".into()), ..select(&directory) };
+        let second_copy = save_edited(Destination::NewWorkpack(&second_selection), "copy-again").unwrap();
         assert_ne!(copy["fileName"], second_copy["fileName"]);
         assert_eq!(fs::read(&named_draft).unwrap(), fs::read(directory.join(copy["fileName"].as_str().unwrap())).unwrap());
         let reopened = open_draft(app.handle(), &select(&named_draft), source.to_str().unwrap(), true, &token).unwrap();

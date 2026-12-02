@@ -189,10 +189,10 @@ export default function CloudWorkflowParameterField({
             }} />
           {hasDecimalInput && (rangeHasValue ? <NumberStepper id={id} size="sm" value={numericValue}
             min={bounds.min} max={bounds.max} step={bounds.step} precision={decimalPrecision}
-            disabled={disabled} aria-label={accessibleLabel}
+            strictInput disabled={disabled} aria-label={accessibleLabel}
             onChange={(next) => {
               setDecimalDraft(null);
-              onChange(formatCloudWorkflowSliderValue(next, decimalPrecision));
+              onChange(String(next));
             }} />
             : <input id={id} className="ui-input ui-input--sm w-[4.5rem] text-right tabular-nums" type="number" inputMode="decimal"
               aria-label={accessibleLabel} min={bounds.min} max={bounds.max} step="any" value={decimalDraft ?? effectiveValue}

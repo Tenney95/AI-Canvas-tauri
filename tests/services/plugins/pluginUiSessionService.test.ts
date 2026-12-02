@@ -341,6 +341,36 @@ describe('pluginUiSessionService', () => {
     }
   });
 
+  it.each([
+    { platform: 'Win32', desktop: true, available: true },
+    { platform: 'MacIntel', desktop: true, available: false },
+    { platform: 'Linux x86_64', desktop: true, available: false },
+    { platform: 'Win32', desktop: false, available: false },
+  ])('exposes local slice OCR only on Windows desktop ($platform, desktop=$desktop)', async ({ platform, desktop, available }) => {
+    const sliceTool = { ...tool, id: 'slice-image' };
+    const installed: InstalledPlugin = { ...plugin, id: 'ai-canvas.ui-slice',
+      manifest: { ...plugin.manifest, id: 'ai-canvas.ui-slice', apiVersion: 2,
+        requiredCapabilities: ['image.uiSlice'], contributes: { nodeTools: [sliceTool] } } };
+    mocks.getState().installedPlugins = [installed];
+    mocks.isTauri.mockReturnValue(desktop);
+    mocks.invoke.mockResolvedValue(null);
+    vi.stubGlobal('navigator', { platform });
+    let session: Awaited<ReturnType<typeof createPluginUiNativeSession>> | undefined;
+    try {
+      session = await createPluginUiNativeSession({
+        plugin: installed, tool: sliceTool, nodeId: 'target', exportName: 'dialog', onClose: vi.fn(),
+      });
+      expect(await session.request('context', null)).toMatchObject({
+        ok: true, value: { host: { uiSliceLocalOcr: available, uiSliceTextWorkpack: true } },
+      });
+    } finally {
+      session?.dispose();
+      vi.unstubAllGlobals();
+      mocks.isTauri.mockReturnValue(false);
+      mocks.invoke.mockReset();
+    }
+  });
+
   it('can publish a restored selection in either verified color interpretation of the same source', async () => {
     const sliceTool = { ...tool, id: 'slice-image' };
     const installed: InstalledPlugin = { ...plugin, id: 'ai-canvas.ui-slice',
@@ -427,7 +457,8 @@ describe('pluginUiSessionService', () => {
     const crop = { type: 'model.generate', uiSliceCrop: true, modelId: 'image',
       imageUrls: ['data:image/png;base64,AA=='], prompt: '生成裁片' };
     try {
-      expect(await session.request('context', null)).toMatchObject({ ok: true, value: { host: { uiSliceCropGenerationLimit: 2048 } } });
+      expect(await session.request('context', null)).toMatchObject({ ok: true,
+        value: { host: { uiSliceCropGenerationLimit: 2048, uiSliceUnlimitedReview: true } } });
       expect(await session.request('effect', { ...crop, modelId: 'vision' })).toMatchObject({ ok: false });
       expect(await session.request('effect', { ...crop, imageUrls: ['https://example.com/image.png'] })).toMatchObject({ ok: false });
       expect(await session.request('effect', { ...crop, resourceIds: ['source'] })).toMatchObject({ ok: false });
@@ -443,10 +474,21 @@ describe('pluginUiSessionService', () => {
         expect(await session.request('context', null)).toMatchObject({ ok: true });
       }
       expect(await session.request('context', null)).toMatchObject({ ok: false, error: expect.stringContaining('请求次数') });
+      const review = (sequence: number) => session.request('effect', {
+        type: 'model.generate', modelId: 'vision', prompt: '整图识别', uiSliceReviewSequence: sequence,
+      });
+      for (let sequence = 1; sequence <= 200; sequence++) expect(await review(sequence)).toMatchObject({ ok: true });
+      expect(await review(1)).toMatchObject({ ok: false, error: expect.stringContaining('已处理') });
+      expect(await review(200)).toMatchObject({ ok: false, error: expect.stringContaining('已处理') });
+      expect(await review(200.5)).toMatchObject({ ok: false, error: expect.stringContaining('请求次数') });
+      expect(await review(201)).toMatchObject({ ok: true });
+      expect(await session.request('effect', { type: 'settings.get', key: 'wait', uiSliceReviewSequence: 202 }))
+        .toMatchObject({ ok: false, error: expect.stringContaining('请求次数') });
       for (let attempt = 4; attempt <= 2048; attempt++) {
         expect(await session.request('effect', crop)).toMatchObject({ ok: true });
       }
-      expect(await session.request('effect', crop)).toMatchObject({ ok: false, error: expect.stringContaining('生图次数') });
+      expect(await session.request('effect', { ...crop, uiSliceReviewSequence: 202 }))
+        .toMatchObject({ ok: false, error: expect.stringContaining('生图次数') });
       expect(await session.request('close', null)).toMatchObject({ ok: true });
     } finally {
       session.dispose();

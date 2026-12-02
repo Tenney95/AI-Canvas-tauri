@@ -73,6 +73,9 @@ it('uses custom and unlimited timeouts only for UI slice requests', async () => 
     [{ type: 'model.generate', uiSliceWait: { ...custom, modelSeconds: 0 } }, undefined],
     [{ type: 'model.generate', uiSliceWait: { ...custom, replySeconds: 0 } }, undefined],
     [{ type: 'image.uiSlice.inspect', uiSliceWait: custom }, 19_000],
+    [{ type: 'image.uiSlice.ocr' }, 182_000],
+    [{ type: 'image.uiSlice.ocr', uiSliceWait: { ...custom, hostSeconds: 300 } }, 302_000],
+    [{ type: 'image.uiSlice.ocr', uiSliceWait: { ...custom, hostSeconds: 0 } }, undefined],
     [{ type: 'image.uiSlice.publish', uiSliceWait: { ...custom, hostSeconds: 0 } }, undefined],
     [{ type: 'settings.get', uiSliceWait: { ...custom, hostSeconds: 0 } }, 180_000],
   ] as const;

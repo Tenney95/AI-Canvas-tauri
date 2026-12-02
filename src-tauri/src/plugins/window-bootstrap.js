@@ -13,6 +13,8 @@
   let busy = false;
   let disposed = false;
   let cleanup = null;
+  let closeRequest = null;
+  let closeStatus = null;
   const pending = new Set();
 
   Object.defineProperty(window, '__AI_CANVAS_PLUGIN_HOST__', {
@@ -54,6 +56,24 @@
     });
   }
 
+  function closeWindow() {
+    return closeRequest ??= request('close').catch((error) => {
+      closeRequest = null;
+      throw error;
+    });
+  }
+
+  function showCloseError(error) {
+    if (!root || disposed) return;
+    if (!closeStatus) {
+      closeStatus = document.createElement('div');
+      closeStatus.className = 'plugin-ui-status';
+      closeStatus.setAttribute('role', 'status');
+      root.after(closeStatus);
+    }
+    closeStatus.textContent = error.message;
+  }
+
   async function withBusy(operation) {
     if (busy) throw new Error('插件界面正在执行操作');
     busy = true;
@@ -93,11 +113,11 @@
           const result = await request('submit', { data: { ...context.parameters, ...data } });
           // 只有页面真正收到成功才请求关闭，避免关闭命令先于原生 submit 回包恢复。
           // 成功已确认；收尾期间销毁导致 close Promise 拒绝不应把已完成的提交显示成失败。
-          void request('close').catch(() => {});
+          void closeWindow().catch(() => {});
           return result;
         });
       },
-      close() { return request('close'); },
+      close: closeWindow,
       toast(message, type = 'success') { return request('toast', { message, type }); },
     });
   }
@@ -158,10 +178,18 @@
     }).catch(() => { /* 会话被撤销时由原生层关闭窗口。 */ });
   });
 
+  function requestWindowClose() {
+    if (disposed || closeRequest) return;
+    const handled = !window.dispatchEvent(new Event('ai-canvas-plugin-close-request', { cancelable: true }));
+    if (handled || busy || closeRequest) return;
+    void closeWindow().catch(showCloseError);
+  }
+
+  window.addEventListener('ai-canvas-native-close-request', requestWindowClose);
   window.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || busy || disposed) return;
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
     event.preventDefault();
-    void request('close').catch((error) => showStatus(error.message));
+    requestWindowClose();
   });
 
   void boot().catch((error) => {

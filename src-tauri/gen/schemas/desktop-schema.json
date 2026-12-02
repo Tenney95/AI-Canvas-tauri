@@ -2271,6 +2271,12 @@
           "markdownDescription": "Only the native cold-maintenance window may inspect its exclusive fixture lease and managed backup materials."
         },
         {
+          "description": "Prepares reference files and submits them to the built-in RelayOn video endpoint.",
+          "type": "string",
+          "const": "allow-relayon-video-upload",
+          "markdownDescription": "Prepares reference files and submits them to the built-in RelayOn video endpoint."
+        },
+        {
           "description": "剪辑窗口仅可解析主窗口绑定的原会话素材根。",
           "type": "string",
           "const": "allow-video-editor-native-root-read",

@@ -52,8 +52,8 @@ dialog .character-actions-shot{width:1912px}
 <div class="group">0.11.15 更新入口</div>
 <a href="#updates-0-11-15">↳ 节点副本与输入控件改进</a>
 <div class="group">0.11.14 更新入口</div>
-<a href="#updates-0-11-14">↳ MAGI-2 视频与 UI 切图工作台</a>
-<a href="#magi-video-0-11-14">↳ 配置 MAGI-2 和续查原任务</a><a href="#ui-slice-0-11-14">↳ 安装并使用 UI 切图再生</a><a href="#media-fixes-0-11-14">↳ 大图预览与 Seedream 5.5</a>
+<a href="#updates-0-11-14">↳ MAGI-2 视频与媒体改进</a>
+<a href="#magi-video-0-11-14">↳ 配置 MAGI-2 和续查原任务</a><a href="#media-fixes-0-11-14">↳ 大图预览与 Seedream 5.5</a>
 <div class="group">0.11.13 更新入口</div>
 <a href="#updates-0-11-13">↳ 提示词反推与媒体生成改进</a>
 <a href="#reverse-prompt-0-11-13">↳ 从画布素材反推提示词</a><a href="#mcp-media-0-11-13">↳ 通过 MCP 运行节点和生图</a><a href="#comfy-video-0-11-13">↳ 调整本地视频参数</a><a href="#provider-copy-0-11-13">↳ 创建自定义接口副本</a>
@@ -128,7 +128,7 @@ dialog .character-actions-shot{width:1912px}
 </header>
 <div class="actions"><button class="action" id="print" type="button">打印 / 保存为 PDF</button><button class="action" id="theme" type="button" aria-pressed="false">切换深色阅读</button><a class="action" href="#project-settings">先看项目设置 →</a><a class="action" href="#connection">直接看自定义接口 →</a></div>
 <aside class="tip"><b>0.11.16 · 宫格分镜与生成设置</b>。查看<a href="#updates-0-11-16">如何从文本生成宫格分镜</a>。安装包及公开状态以 GitHub Releases 为准。</aside>
-<aside class="tip"><b>0.11.14 · MAGI-2 视频与 UI 切图工作台</b>。查看<a href="#magi-video-0-11-14">配置 MAGI-2 和续查原任务</a>、<a href="#ui-slice-0-11-14">安装并使用 UI 切图再生</a>及<a href="#media-fixes-0-11-14">大图预览与 Seedream 5.5</a>。</aside>
+<aside class="tip"><b>0.11.14 · MAGI-2 视频与媒体改进</b>。查看<a href="#magi-video-0-11-14">配置 MAGI-2 和续查原任务</a>及<a href="#media-fixes-0-11-14">大图预览与 Seedream 5.5</a>。</aside>
 <aside class="tip"><b>0.11.13 · 提示词反推与媒体生成改进</b>。查看<a href="#reverse-prompt-0-11-13">从画布素材反推提示词</a>、<a href="#mcp-media-0-11-13">通过 MCP 运行节点和生图</a>、<a href="#comfy-video-0-11-13">调整本地视频参数</a>和<a href="#provider-copy-0-11-13">创建自定义接口副本</a>。</aside>
 <aside class="tip"><b>0.11.12 · 参考素材直传与画布恢复改进</b>。查看<a href="#reference-upload-0-11-12">参考素材上传</a>和<a href="#project-recovery-0-11-12">图片回填与分集续开</a>。</aside>
 <aside class="tip"><b>0.11.10 · 重构画布渲染层性能提升70%</b>。查看<a href="#canvas-rendering-0-11-10">远景渲染与性能对照</a>、<a href="#project-recovery-0-11-10">恢复项目导入</a>和<a href="#media-recovery-0-11-10">取回媒体结果</a>。</aside>
@@ -1200,18 +1200,12 @@ dialog .character-actions-shot{width:1912px}
 </ol>
 </section>
 
-<section id="updates-0-11-14"><h2>0.11.14 · MAGI-2 视频与 UI 切图工作台</h2>
+<section id="updates-0-11-14"><h2>0.11.14 · MAGI-2 视频与媒体改进</h2>
 <h3 id="magi-video-0-11-14">配置 MAGI-2 和续查原任务</h3>
 <ol class="steps">
 <li>进入<b>设置 → API Key</b>。选择 Sand AI 国际站或中国站的 Ark／原生 v2 连接，或者选择 Higgsfield、BeatAPI、Nereo。填入该连接的 Key，加载并启用 <b>MAGI-2</b>。在调用协议里预览请求，需验证账户权限时用短视频试跑。</li>
 <li>在项目的视频节点选择刚配置的连接和 <b>MAGI-2</b>，填写提示词并按需添加参考素材。Sand 原生 v2 需要提示词，素材使用普通参考。Sand Ark 支持首帧与首尾帧。Higgsfield 和 Nereo 使用公网 HTTPS 素材。桌面上用本地首尾帧制作剪辑 AI 转场时，可选 Sand Ark 或 BeatAPI。</li>
 <li>查询中断或切换项目后，回到原项目和生成节点，按<a href="#media-task-recovery">媒体任务恢复步骤</a>查询同一个任务。续查需要原连接和 Key。提交状态未知时，先核对平台任务记录再决定是否重新生成。</li>
-</ol>
-<h3 id="ui-slice-0-11-14">安装并使用 UI 切图再生</h3>
-<ol class="steps">
-<li>在桌面端打开<b>设置 → 插件</b>，选择或拖入<a href="https://github.com/Tenney95/AI-Canvas-tauri/tree/v0.11.14/plugins/ui-slice">源码中的 <code>plugins/ui-slice</code> 文件夹</a>，核对权限后安装并启用。</li>
-<li>选中已有图片的图像节点，从工具栏打开<b>UI 切图再生</b>。选择<b>识别模型</b>后点击<b>AI 分层并切图</b>，在原图上核对和编辑选区，也可手动新增选区。</li>
-<li>需要补图时选择<b>生图模型</b>，按单项、选中项或全部切图生图。核对候选后可添加到画布，需要继续编辑时先保存识别草稿。交付裁片时用<b>导出所选 ZIP</b>或<b>导出全部 ZIP</b>，选择保存位置。</li>
 </ol>
 <h3 id="media-fixes-0-11-14">大图预览与 Seedream 5.5</h3>
 <ul><li>本地图片的<a href="#image-comparison">全屏预览与对比</a>移除了文件大小和像素尺寸上限，能否显示取决于本机解码能力。远程图片继续受传输上限约束。</li><li>火山方舟的 Seedream 5.5 修复了普通单图请求。使用图片节点选择该模型后，可按模型支持的 1K、1.5K 或 2K 生成单张图片。</li></ul>

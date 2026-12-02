@@ -162,6 +162,31 @@ it('imports a protocol-only package through native folder review and displays it
   } finally { h.dispose(); }
 });
 
+type RepositoryKeyEvent = Pick<KeyboardEvent, 'isComposing' | 'keyCode'>;
+
+function enterRepository(harness: Awaited<ReturnType<typeof setup>>, nativeEvent: RepositoryKeyEvent = { isComposing: false, keyCode: 13 }) {
+  const repositoryInput = () => findElement(harness.renderFull(), (props) => props['aria-label'] === 'GitHub 插件仓库地址')!;
+  (repositoryInput().props.onChange as (event: { target: { value: string } }) => void)({ target: { value: 'example/plugin' } });
+  const preventDefault = vi.fn();
+  (repositoryInput().props.onKeyDown as (event: { key: string; nativeEvent: RepositoryKeyEvent; preventDefault: () => void }) => void)({
+    key: 'Enter', nativeEvent, preventDefault,
+  });
+  return preventDefault;
+}
+
+it('does not start installing when Enter confirms IME composition', async () => {
+  const harness = await setup();
+  try {
+    expect(enterRepository(harness, { isComposing: true, keyCode: 13 })).not.toHaveBeenCalled();
+    expect(enterRepository(harness, { isComposing: false, keyCode: 229 })).not.toHaveBeenCalled();
+    expect(harness.resolveGithub).not.toHaveBeenCalled();
+
+    expect(enterRepository(harness)).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(harness.install).toHaveBeenCalledOnce());
+    expect(harness.resolveGithub).toHaveBeenCalledOnce();
+  } finally { harness.dispose(); }
+});
+
 async function triggerInstall(harness: Awaited<ReturnType<typeof setup>>, entry: 'native' | 'browser' | 'github') {
   if (entry === 'native') { await harness.send(drop()); return; }
   if (entry === 'browser') {
@@ -174,9 +199,7 @@ async function triggerInstall(harness: Awaited<ReturnType<typeof setup>>, entry:
     });
     return;
   }
-  const repositoryInput = () => findElement(harness.renderFull(), (props) => props['aria-label'] === 'GitHub 插件仓库地址')!;
-  (repositoryInput().props.onChange as (event: { target: { value: string } }) => void)({ target: { value: 'example/plugin' } });
-  (repositoryInput().props.onKeyDown as (event: { key: string }) => void)({ key: 'Enter' });
+  enterRepository(harness);
 }
 
 it.each(['native', 'browser', 'github'] as const)('waits for speech dependency preparation after review and before %s installation', async (entry) => {

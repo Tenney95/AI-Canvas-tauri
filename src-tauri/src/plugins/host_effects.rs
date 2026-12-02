@@ -22,6 +22,11 @@ use url::Url;
 mod ui_slice;
 #[path = "ui_slice_pixels.rs"]
 mod ui_slice_pixels;
+#[path = "ui_slice_text.rs"]
+mod ui_slice_text;
+#[cfg(windows)]
+#[path = "ui_slice_ocr.rs"]
+mod ui_slice_ocr;
 
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -74,10 +79,19 @@ pub(crate) enum HostEffect {
     UiSliceSessionClose,
     #[serde(rename = "image.uiSlice.inspect", rename_all = "camelCase")]
     UiSliceInspect { source_path: String, assume_srgb: bool },
+    #[serde(rename = "image.uiSlice.ocr", rename_all = "camelCase")]
+    UiSliceOcr { source_path: String, source_sha256: String, assume_srgb: bool, limit: usize },
     #[serde(rename = "image.uiSlice.pick", rename_all = "camelCase")]
-    UiSlicePick { purpose: UiSlicePicker },
+    UiSlicePick { purpose: UiSlicePicker, file_name: Option<String> },
     #[serde(rename = "image.uiSlice.openDraft", rename_all = "camelCase")]
     UiSliceOpenDraft { source_path: String, selection_id: String, assume_srgb: bool },
+    #[serde(rename = "image.uiSlice.prepareGeneration", rename_all = "camelCase")]
+    UiSlicePrepareGeneration {
+        request: ui_slice::PrepareGeneration,
+        expected_root: String,
+        #[serde(default)]
+        legacy_output: bool,
+    },
     #[serde(rename = "image.uiSlice.publish", rename_all = "camelCase")]
     UiSlicePublish {
         source_path: String,
@@ -92,6 +106,10 @@ pub(crate) enum HostEffect {
         #[serde(default)]
         new_draft: bool,
         draft_ref: Option<String>,
+        text_workpack: Option<ui_slice_text::TextWorkpack>,
+        #[serde(default)]
+        generation_files: Vec<ui_slice::GenerationFile>,
+        history_draft_ref: Option<String>,
     },
 }
 
@@ -653,10 +671,21 @@ const UI_SLICE_PLUGIN_ID: &str = "ai-canvas.ui-slice";
 const UI_SLICE_TOOL_ID: &str = "slice-image";
 const UI_SLICE_SESSION_CLOSED: &str = "切图会话已关闭";
 const UI_SLICE_SELECTION_INVALID: &str = "文件选择已失效，请重新选择";
+const UI_SLICE_STORAGE_ERROR: &str = "切图素材目录不可用或归属未能确认。请重新打开原项目并检查文件保存位置。";
+const UI_SLICE_PNG_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+fn ui_slice_root_identity(directory: &Path) -> Result<file_id::FileId, String> {
+    let metadata = fs::symlink_metadata(directory).map_err(|_| UI_SLICE_STORAGE_ERROR)?;
+    if !metadata.is_dir() || crate::path_policy::is_link_or_reparse(&metadata) {
+        return Err(UI_SLICE_STORAGE_ERROR.into());
+    }
+    file_id::get_file_id(directory).map_err(|_| UI_SLICE_STORAGE_ERROR.into())
+}
 
 pub(super) struct UiSliceSelection {
     pub(super) path: PathBuf,
     pub(super) identity: file_id::FileId,
+    pub(super) archive_name: Option<String>,
 }
 
 struct PickedUiSlicePath {
@@ -776,9 +805,15 @@ async fn pick_ui_slice_path(
     identity: &PluginHostIdentity,
     request_id: &str,
     purpose: UiSlicePicker,
+    file_name: Option<&str>,
     native_window: bool,
     token: &CancellationToken,
 ) -> Result<Value, String> {
+    let archive_name = match (purpose, file_name) {
+        (UiSlicePicker::SaveDraft, Some(name)) => Some(ui_slice::workpack_file_name(name)?),
+        (_, None) => None,
+        _ => return Err("只有保存工作包时可指定文件名".into()),
+    };
     let _picker = tokio::select! {
         biased;
         _ = token.cancelled() => return Err("切图操作已取消".into()),
@@ -799,7 +834,11 @@ async fn pick_ui_slice_path(
     match purpose {
         UiSlicePicker::OpenDraft => dialog.set_title("选择切图工作稿")
             .add_filter("切图工作稿", &["zip"]).pick_file(done),
-        UiSlicePicker::SaveDraft => dialog.set_title("选择识别草稿保存目录").pick_folder(done),
+        UiSlicePicker::SaveDraft if archive_name.is_some() => dialog.set_title("选择 PS 工作包保存目录").pick_folder(done),
+        UiSlicePicker::SaveDraft => dialog.set_title("保存 PS 工作包")
+            .add_filter("PS 工作包", &["zip"])
+            .set_file_name(format!("ui-slice-draft-{request_id}.zip"))
+            .save_file(done),
         UiSlicePicker::Export => dialog.set_title("选择切图 ZIP 保存目录").pick_folder(done),
     }
     // 系统对话框没有取消句柄。等它关闭再释放选择器，已取消的请求不会登记路径。
@@ -807,6 +846,13 @@ async fn pick_ui_slice_path(
     ui_slice_pixels::check_cancelled(token)?;
     let Some(selected) = selected else { return Ok(Value::Null); };
     let path = selected.simplified().into_path().map_err(|_| "请选择本机路径")?;
+    let (path, archive_name) = if purpose == UiSlicePicker::SaveDraft && archive_name.is_none() {
+        let name = path.file_name().and_then(|name| name.to_str()).ok_or("请选择有效的工作包文件名")?;
+        let parent = path.parent().filter(|parent| parent.is_absolute()).ok_or("请选择本机保存目录")?;
+        (parent.to_path_buf(), Some(name.to_owned()))
+    } else {
+        (path, archive_name)
+    };
     let root = crate::path_policy::canonicalize_simplified(&path).map_err(|_| "所选路径不可用")?;
     let file_identity = file_id::get_file_id(&root).map_err(|_| "无法确认所选路径身份")?;
     let roots = std::slice::from_ref(&root);
@@ -830,7 +876,7 @@ async fn pick_ui_slice_path(
             ui_slice_pixels::check_cancelled(token)?;
             session.selection = Some(PickedUiSlicePath {
                 id: request_id.to_owned(), purpose, created_at: Instant::now(),
-                selection: UiSliceSelection { path: verified, identity: file_identity },
+                selection: UiSliceSelection { path: verified, identity: file_identity, archive_name },
             });
             Ok(Value::String(request_id.to_owned()))
         })
@@ -851,8 +897,8 @@ pub async fn execute_plugin_host_effect(
     }
     if matches!(&effect,
         HostEffect::UiSliceSessionOpen { .. } | HostEffect::UiSliceSessionClose
-        | HostEffect::UiSliceInspect { .. } | HostEffect::UiSlicePick { .. }
-        | HostEffect::UiSliceOpenDraft { .. } | HostEffect::UiSlicePublish { .. }
+        | HostEffect::UiSliceInspect { .. } | HostEffect::UiSlicePick { .. } | HostEffect::UiSliceOcr { .. }
+        | HostEffect::UiSliceOpenDraft { .. } | HostEffect::UiSlicePublish { .. } | HostEffect::UiSlicePrepareGeneration { .. }
     ) {
         if identity.plugin_id != UI_SLICE_PLUGIN_ID || identity.tool_id != UI_SLICE_TOOL_ID {
             return Err("当前插件工具不能使用切图能力".into());
@@ -882,8 +928,8 @@ pub async fn execute_plugin_host_effect(
             Ok((session.native_window, session.token.clone()))
         })?;
         let lease = RequestLease::register(&identity.plugin_id, &request_id, Some(&session_token))?;
-        if let HostEffect::UiSlicePick { purpose } = effect {
-            return pick_ui_slice_path(&app, &identity, &request_id, purpose, native_window, &lease.token).await;
+        if let HostEffect::UiSlicePick { purpose, ref file_name } = effect {
+            return pick_ui_slice_path(&app, &identity, &request_id, purpose, file_name.as_deref(), native_window, &lease.token).await;
         }
         let slot = tokio::select! {
             biased;
@@ -908,6 +954,11 @@ pub async fn execute_plugin_host_effect(
                     authorize(&mut || Ok(()))?;
                     Ok(result)
                 }
+                HostEffect::UiSliceOcr { source_path, source_sha256, assume_srgb, limit } => {
+                    let result = ui_slice::ocr(&app, &source_path, &source_sha256, assume_srgb, limit, &lease.token)?;
+                    authorize(&mut || Ok(()))?;
+                    Ok(result)
+                }
                 HostEffect::UiSliceOpenDraft { source_path, selection_id, assume_srgb } => {
                     let selection = with_ui_slice_session(&identity, |session| {
                         session.take_selection(&selection_id, UiSlicePicker::OpenDraft)
@@ -917,21 +968,51 @@ pub async fn execute_plugin_host_effect(
                     let source_sha256 = result["sourceSha256"].as_str().ok_or("切图原图回执无效")?.to_owned();
                     save_ui_slice_draft(&identity, &lease.token, result, source_sha256, None)
                 }
+                HostEffect::UiSlicePrepareGeneration { request, expected_root, legacy_output } => {
+                    let resolve_root = || {
+                        let directory = if legacy_output {
+                            crate::path_policy::authorize_existing_plain_directory(&app, &expected_root)
+                        } else {
+                            crate::native_project_media::resolve_native_project_media_root(webview.clone(), request.project_id.clone())
+                                .map(PathBuf::from)
+                                .and_then(|root| if root == Path::new(&expected_root) { Ok(root) } else { Err(UI_SLICE_STORAGE_ERROR.into()) })
+                        }.map_err(|_| UI_SLICE_STORAGE_ERROR)?;
+                        let identity = ui_slice_root_identity(&directory)?;
+                        Ok::<_, String>((directory, identity))
+                    };
+                    let root = resolve_root()?;
+                    let (mut result, png) = ui_slice::prepare_generation(&app, &request, &lease.token)?;
+                    if png.len() > UI_SLICE_PNG_MAX_BYTES { return Err("原位成品超过 32 MiB 保存上限".into()); }
+                    if resolve_root()? != root { return Err(UI_SLICE_STORAGE_ERROR.into()); }
+                    authorize(&mut || Ok(()))?;
+                    if legacy_output {
+                        use base64::{engine::general_purpose::STANDARD, Engine};
+                        result["pngSha256"] = json!(ui_slice_pixels::digest(&png));
+                        result["pngBase64"] = json!(STANDARD.encode(&png));
+                    } else {
+                        let file = crate::native_project_media::write_native_project_media(
+                            webview.clone(), request.project_id.clone(), "image/png".into(), png,
+                        ).map_err(|_| "切图素材目录写入失败。请检查原项目的目录权限和剩余空间，原有文件已保留。")?;
+                        if resolve_root()? != root { return Err(UI_SLICE_STORAGE_ERROR.into()); }
+                        result["file"] = json!(file);
+                    }
+                    authorize(&mut || Ok(()))?;
+                    Ok(result)
+                }
                 HostEffect::UiSlicePublish {
                     source_path, selection_id, source_sha256, assume_srgb, items, missing, include_source,
-                    new_draft, draft_ref,
+                    new_draft, draft_ref, text_workpack, generation_files, history_draft_ref,
                 } => {
                     let selection;
                     let draft;
                     let destination = match (selection_id.as_deref(), new_draft, draft_ref.as_deref()) {
-                        (Some(id), false, None) => {
-                            let purpose = if include_source { UiSlicePicker::SaveDraft } else { UiSlicePicker::Export };
-                            selection = with_ui_slice_session(&identity, |session| session.take_selection(id, purpose))?;
-                            ui_slice::Destination::Directory(&selection)
-                        }
-                        (Some(id), true, None) if include_source => {
+                        (Some(id), _, None) if include_source => {
                             selection = with_ui_slice_session(&identity, |session| session.take_selection(id, UiSlicePicker::SaveDraft))?;
-                            ui_slice::Destination::NewDraft(&selection)
+                            ui_slice::Destination::NewWorkpack(&selection)
+                        }
+                        (Some(id), false, None) => {
+                            selection = with_ui_slice_session(&identity, |session| session.take_selection(id, UiSlicePicker::Export))?;
+                            ui_slice::Destination::Directory(&selection)
                         }
                         (None, false, Some(id)) if include_source => {
                             draft = with_ui_slice_session(&identity, |session| {
@@ -944,10 +1025,15 @@ pub async fn execute_plugin_host_effect(
                         }
                         _ => return Err("切图保存目标无效".into()),
                     };
-                    let result = ui_slice::publish(&app, ui_slice::Publish {
+                    let history_draft = history_draft_ref.as_deref().map(|id| with_ui_slice_session(&identity, |session| {
+                        session.drafts.get(id).filter(|draft| draft.source_sha256 == source_sha256)
+                            .map(|draft| draft.file.clone()).ok_or_else(|| "生成历史工作包已失效，请重新打开".into())
+                    })).transpose()?;
+                    let result = ui_slice::publish_with_text(&app, ui_slice::Publish {
                         source: &source_path, destination, source_sha256: &source_sha256,
                         assume_srgb, items: &items, missing: &missing, include_source,
-                    }, &request_id, &lease.token, authorize)?;
+                    }, text_workpack.as_ref(), ui_slice::GenerationSources { files: &generation_files, draft: history_draft.as_ref() },
+                        &request_id, &lease.token, authorize)?;
                     save_ui_slice_draft(&identity, &lease.token, result, source_sha256, draft_ref)
                 }
                 _ => unreachable!("slice effects matched above"),
@@ -1016,6 +1102,46 @@ mod tests {
             permissions: vec!["settings.read".into(), "settings.write".into()],
             network_origins: vec![],
         }
+    }
+
+    #[test]
+    fn ui_slice_prepare_generation_defaults_to_native_output() {
+        let mut effect = json!({ "type": "image.uiSlice.prepareGeneration", "expectedRoot": "fixture-root", "request": {
+            "projectId": "fixture", "sourcePath": "source.png", "sourceSha256": "a".repeat(64),
+            "assumeSrgb": false, "item": { "label": "fixture", "rect": { "x0": 0, "y0": 0, "x1": 2, "y1": 2 } },
+            "subject": true, "generatedPath": "generated.png", "outputSha256": "b".repeat(64)
+        }});
+        let decode = |effect| match serde_json::from_value::<HostEffect>(effect).unwrap() {
+            HostEffect::UiSlicePrepareGeneration { expected_root, legacy_output, .. } => {
+                assert_eq!(expected_root, "fixture-root");
+                legacy_output
+            }
+            _ => panic!("unexpected host effect"),
+        };
+        assert!(!decode(effect.clone()));
+        effect["legacyOutput"] = json!(true);
+        assert!(decode(effect.clone()));
+        effect.as_object_mut().unwrap().remove("expectedRoot");
+        assert!(serde_json::from_value::<HostEffect>(effect).is_err());
+    }
+
+    #[test]
+    fn ui_slice_directory_identity_rejects_replacement() {
+        let directory = std::env::temp_dir().join(format!("ai-canvas-ui-slice-root-{}", test_id()));
+        let previous = directory.with_extension("previous");
+        assert!(ui_slice_root_identity(&directory).is_err());
+        fs::create_dir(&directory).unwrap();
+        let original = ui_slice_root_identity(&directory).unwrap();
+        fs::rename(&directory, &previous).unwrap();
+        fs::create_dir(&directory).unwrap();
+        let replacement = ui_slice_root_identity(&directory);
+        fs::remove_dir(&directory).unwrap();
+        fs::write(&directory, b"not a directory").unwrap();
+        let not_directory = ui_slice_root_identity(&directory);
+        fs::remove_file(&directory).unwrap();
+        fs::remove_dir(&previous).unwrap();
+        assert_ne!(replacement.unwrap(), original);
+        assert!(not_directory.is_err());
     }
 
     #[test]
@@ -1371,7 +1497,7 @@ mod tests {
         let selected = || PickedUiSlicePath {
             id: "selection".into(), purpose: UiSlicePicker::Export,
             selection: UiSliceSelection {
-                path: PathBuf::from("output"), identity: file_id::FileId::new_inode(1, 2),
+                path: PathBuf::from("output"), identity: file_id::FileId::new_inode(1, 2), archive_name: None,
             },
             created_at: Instant::now(),
         };

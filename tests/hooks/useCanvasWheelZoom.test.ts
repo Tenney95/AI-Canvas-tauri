@@ -18,7 +18,7 @@ let frames: Map<number, FrameRequestCallback>;
 let now: number;
 let nextFrame: number;
 let destroy: () => void;
-let win: EventTarget;
+let win: EventTarget & { screenX: number; screenY: number };
 let doc: EventTarget & { hidden: boolean };
 let onStart: ReturnType<typeof vi.fn<() => void>>;
 let onEnd: ReturnType<typeof vi.fn<(interrupted: boolean) => void>>;
@@ -53,7 +53,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   surface = new Surface(); viewport = { x: 20, y: 30, zoom: 1 };
   frames = new Map(); now = 0; nextFrame = 0;
-  win = new EventTarget(); doc = Object.assign(new EventTarget(), { hidden: false });
+  win = Object.assign(new EventTarget(), { screenX: 20, screenY: 30 });
+  doc = Object.assign(new EventTarget(), { hidden: false });
   onStart = vi.fn(); onEnd = vi.fn();
   setViewport = vi.fn(async next => { viewport = next; return true; });
   vi.stubGlobal('Element', Surface);
@@ -366,7 +367,7 @@ describe('canvas fine wheel zoom', () => {
 
   it('cancels queued input before dragging or another navigation takes control', () => {
     wheel(-100);
-    surface.dispatchEvent(new Event('pointerdown'));
+    win.dispatchEvent(new Event('pointerdown'));
     const before = { ...viewport };
     frameAt(200);
     expect(viewport).toEqual(before);
@@ -376,6 +377,72 @@ describe('canvas fine wheel zoom', () => {
     frameAt(230);
     expect(viewport).toEqual({ x: 40, y: 80, zoom: 2 });
     expect(frames.size).toBe(0);
+  });
+
+  it('keeps hover passive and stops queued zoom at a press outside the flow', () => {
+    wheel(-120);
+    frameAt(16);
+    const displayed = viewport;
+    win.dispatchEvent(new Event('pointermove'));
+    expect(frames.size).toBe(1);
+    expect(viewport).toBe(displayed);
+
+    win.dispatchEvent(new Event('pointerdown'));
+    frameAt(100);
+    expect(viewport).toBe(displayed);
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith(true);
+
+    wheel(-120);
+    frameAt(160);
+    expect(viewport.zoom).toBeCloseTo(displayed.zoom * 1.08, 8);
+    expect(onEnd).toHaveBeenNthCalledWith(2, false);
+  });
+
+  it('unbinds the window press listener when the wheel interaction is disposed', () => {
+    const remove = vi.spyOn(win, 'removeEventListener');
+    destroy();
+    expect(remove).toHaveBeenCalledWith('pointerdown', expect.any(Function), { capture: true });
+  });
+
+  it.each(['move', 'resize'])('stops the old wheel target on window %s without replaying it', kind => {
+    wheel(-120);
+    frameAt(16);
+    const displayed = viewport;
+    if (kind === 'move') win.screenX += 80;
+    else win.dispatchEvent(new Event('resize'));
+    frameAt(32);
+    expect(viewport).toBe(displayed);
+    expect(frames.size).toBe(0);
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith(true);
+
+    wheel(120);
+    frameAt(100);
+    expect(viewport.zoom).toBeCloseTo(displayed.zoom / 1.08, 8);
+  });
+
+  it('does not queue another frame if the viewport update synchronously interrupts the gesture', () => {
+    setViewport.mockImplementationOnce(async next => {
+      viewport = next;
+      win.dispatchEvent(new Event('resize'));
+      return true;
+    });
+    wheel(-120);
+    frameAt(16);
+    const displayed = viewport;
+    expect(frames.size).toBe(0);
+    frameAt(100);
+    expect(setViewport).toHaveBeenCalledOnce();
+    expect(viewport).toBe(displayed);
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it('does not queue the first frame if starting the gesture synchronously hands off the viewport', () => {
+    onStart.mockImplementationOnce(() => { win.dispatchEvent(new Event('pointerdown')); });
+    wheel(-120);
+    expect(frames.size).toBe(0);
+    frameAt(60);
+    expect(setViewport).not.toHaveBeenCalled();
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith(true);
   });
 
   it('cleans up pending frames and input listeners when switching project or unmounting', () => {

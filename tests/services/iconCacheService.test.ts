@@ -7,6 +7,15 @@ import { _api, addIcon, getIcon, loadIcon } from '@iconify/react';
 const cacheKey = (name: string) => `ai-canvas:iconify:v1:${name}`;
 const body = '<path d="M1 1h10v10H1z"/>';
 
+function fallbackIconRequest(icon: string) {
+  const config = _api.getAPIConfig('');
+  const resource = config?.resources[1];
+  if (!config || !resource) throw new Error('Iconify fallback API resource is missing');
+  const url = new URL('cachetest.json', resource + config.path);
+  url.searchParams.set('icons', icon);
+  return url.href;
+}
+
 async function initialize(fetcher = vi.fn<typeof fetch>()) {
   _api.setFetch(fetcher);
   const { initializeIconCache } = await import('../../src/services/iconCacheService');
@@ -92,13 +101,16 @@ describe('Iconify 持久缓存', () => {
   });
 
   it('存储配额不足时图标仍可加载且保留已有缓存', async () => {
-    localStorage.setItem(cacheKey('cachetest:kept'), JSON.stringify({ body }));
-    vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+    const existing = JSON.stringify({ body });
+    localStorage.setItem(cacheKey('cachetest:kept'), existing);
+    const write = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('quota'); });
     const response = Response.json({ prefix: 'cachetest', icons: { overflow: { body } } });
     const { cachedFetch } = await initialize(vi.fn<typeof fetch>().mockResolvedValue(response));
-    await expect(cachedFetch('https://api.simplesvg.com/cachetest.json?icons=overflow')).resolves.toBe(response);
+    await expect(cachedFetch(fallbackIconRequest('overflow'))).resolves.toBe(response);
+    expect(write).toHaveBeenCalledWith(cacheKey('cachetest:overflow'), expect.any(String));
     expect(getIcon('cachetest:overflow')?.body).toBe(body);
-    expect(localStorage.getItem(cacheKey('cachetest:kept'))).not.toBeNull();
+    expect(localStorage.getItem(cacheKey('cachetest:overflow'))).toBeNull();
+    expect(localStorage.getItem(cacheKey('cachetest:kept'))).toBe(existing);
   });
 
   it('存储不可访问时内置图标仍可显示，并保留原有请求适配器', async () => {
@@ -117,7 +129,7 @@ describe('Iconify 持久缓存', () => {
       .mockResolvedValueOnce(Response.json({ prefix: 'different', icons: { mismatch: { body } } }));
     const { cachedFetch } = await initialize(fetcher);
     await cachedFetch('https://api.iconify.design/cachetest.json?icons=error');
-    await cachedFetch('https://api.unisvg.com/cachetest.json?icons=error');
+    await cachedFetch(fallbackIconRequest('error'));
     await cachedFetch('https://example.com/cachetest.json?icons=external');
     await cachedFetch('https://api.iconify.design/cachetest.json?icons=mismatch');
     expect(localStorage.length).toBe(0);

@@ -84,7 +84,7 @@ export default memo(function CanvasEdgeStrokeLayer({ models, store, zIndex, onUn
     let failed = false;
     let styles: [StrokeStyle, StrokeStyle] | null = null;
     let media: MediaQueryList | undefined;
-    let previousViewport = '';
+    let { width: observedWidth, height: observedHeight } = store.getState();
     let clipBounds: CanvasEdgeClipRect | undefined;
     let clipVersion = 0;
     let clipScale = 0;
@@ -160,6 +160,7 @@ export default memo(function CanvasEdgeStrokeLayer({ models, store, zIndex, onUn
         let drawn = 0;
         let culled = 0;
         let fallbacks = 0;
+        let appliedStyle: StrokeStyle | undefined;
         for (const model of modelsRef.current) {
           const source = model.path[0];
           let cached = paths.get(model.edge.id);
@@ -181,9 +182,12 @@ export default memo(function CanvasEdgeStrokeLayer({ models, store, zIndex, onUn
           }
           if (!cached.path) { culled++; continue; }
           if (cached.fallback) fallbacks++;
-          ctx.strokeStyle = style.color;
-          ctx.lineWidth = style.width;
-          ctx.globalAlpha = Number.isFinite(style.opacity) ? style.opacity : 1;
+          if (style !== appliedStyle) {
+            ctx.strokeStyle = style.color;
+            ctx.lineWidth = style.width;
+            ctx.globalAlpha = Number.isFinite(style.opacity) ? style.opacity : 1;
+            appliedStyle = style;
+          }
           // Keep source-over order, including overlap of translucent edges.
           // Combining paths into one stroke would change their appearance.
           ctx.stroke(cached.path);
@@ -201,11 +205,12 @@ export default memo(function CanvasEdgeStrokeLayer({ models, store, zIndex, onUn
         onUnavailable();
       }
     };
+    const drawFrame = () => {
+      frame = null;
+      draw();
+    };
     const schedule = () => {
-      if (!disposed && !failed && frame === null) frame = view.requestAnimationFrame(() => {
-        frame = null;
-        draw();
-      });
+      if (!disposed && !failed && frame === null) frame = view.requestAnimationFrame(drawFrame);
     };
     updateRef.current = () => {
       modelsChanged = true;
@@ -213,9 +218,11 @@ export default memo(function CanvasEdgeStrokeLayer({ models, store, zIndex, onUn
       for (const id of paths.keys()) if (!ids.has(id)) paths.delete(id);
       schedule();
     };
-    const unsubscribe = store.subscribe((state) => {
-      const key = `${state.transform.join(',')},${state.width},${state.height}`;
-      if (key !== previousViewport) { previousViewport = key; schedule(); }
+    const unsubscribe = store.subscribe(({ width, height }) => {
+      if (width === observedWidth && height === observedHeight) return;
+      observedWidth = width;
+      observedHeight = height;
+      schedule();
     });
     // A large jump may commit inside a rAF. Restore missing coverage before this paint.
     const viewportObserver = new MutationObserver(() => draw(true));

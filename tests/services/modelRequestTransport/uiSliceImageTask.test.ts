@@ -2,15 +2,17 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useAppStore } from '../../../src/store/useAppStore';
 import { openDB, STORE_METADATA } from '../../../src/services/indexedDb/schema';
+import { MediaPersistenceError } from '../../../src/services/fileService';
 import { generateUiSliceImage, type UiSliceImageDestination } from '../../../src/services/plugins/pluginUiSliceImageTask';
 import { jsonResponse, setupTransportFixture } from './transportFixture';
 
-const mocks = vi.hoisted(() => ({ fetch: vi.fn(), persist: vi.fn(), verifyFile: vi.fn() }));
+const mocks = vi.hoisted(() => ({ fetch: vi.fn(), persist: vi.fn(), verifyFile: vi.fn(), projectDir: vi.fn(), owner: vi.fn(), stat: vi.fn() }));
+vi.mock('@tauri-apps/plugin-fs', async (load) => ({ ...await load<typeof import('@tauri-apps/plugin-fs')>(), lstat: mocks.stat }));
 vi.mock('../../../src/services/ai/httpTransport', () => ({ corsSafeFetch: mocks.fetch, logAiResponse: vi.fn() }));
 vi.mock('../../../src/services/ai/nativeMedia/nativeMediaResultPersistence', () => ({ persistNativeMediaResult: mocks.persist }));
 vi.mock('../../../src/services/ai/nativeMedia/nativeMediaLocalResult', () => ({ readNativeMediaLocalResult: mocks.verifyFile }));
 vi.mock('../../../src/services/fileService', async (load) => ({
-  ...await load<typeof import('../../../src/services/fileService')>(), getProjectDataDir: async () => 'project',
+  ...await load<typeof import('../../../src/services/fileService')>(), getProjectDataDir: mocks.projectDir, getNativeProjectOwner: mocks.owner,
   getAssetUrlFromPath: async () => 'asset://localhost/project/image.png',
 }));
 vi.mock('../../../src/services/fs/imageSourceBlob', () => ({ readImageSourceBlob: async () => new Blob(['png']) }));
@@ -35,6 +37,9 @@ beforeEach(() => {
   }));
   mocks.persist.mockReset().mockResolvedValue({ sha256: 'b'.repeat(64), relativePath: 'media/' + 'b'.repeat(64) + '.png', bytes: 4321 });
   mocks.verifyFile.mockReset();
+  mocks.projectDir.mockReset().mockResolvedValue('project');
+  mocks.owner.mockReset().mockReturnValue('project');
+  mocks.stat.mockReset().mockResolvedValue({ isDirectory: true, isSymlink: false });
   vi.stubGlobal('Image', class { naturalWidth = 800; naturalHeight = 400; async decode() {} });
   vi.stubGlobal('document', { createElement: () => ({ getContext: () => ({ drawImage() {} }), toDataURL: () => preview }) });
 });
@@ -153,6 +158,139 @@ it('原生切图逐项提交，复取已保存原图，显式重生才再次付�
   const regenerated = await generate({ ...first, previousId: result.uiSliceCandidateId });
   expect(regenerated.uiSliceCandidateId).not.toBe(result.uiSliceCandidateId);
   expect(mocks.fetch).toHaveBeenCalledTimes(3);
+});
+
+it('按精确选区尺寸提交模型请求，返回原位成品并保留原图回执', async () => {
+  useAppStore.setState((state) => ({ config: { ...state.config, generalModels: state.config.generalModels!.map((model) => ({
+    ...model, imageCapability: { resolutions: ['1K', '2K'], defaultResolution: '1K', ratios: ['1:1', '3:2'], defaultRatio: '1:1',
+      dimensionPresets: { '1K': { '1:1': [1024, 1024], '3:2': [768, 512] }, '2K': { '1:1': [2048, 2048], '3:2': [1536, 1024] } } },
+  })) } }));
+  const destination = target();
+  const rawFile = { relativePath: `media/${'b'.repeat(64)}.png`, sha256: 'b'.repeat(64), bytes: 4321 };
+  const placedFile = { relativePath: `media/${'c'.repeat(64)}.png`, sha256: 'c'.repeat(64), bytes: 6170 };
+  const placement = { algorithm: 'selection-v1' as const };
+  const prepare = vi.fn().mockResolvedValue({ width: 1024, height: 1024, targetWidth: 1536, targetHeight: 1024,
+    placement, file: placedFile, previewPngBase64: 'cGxhY2Vk' });
+  destination.target = { width: 1536, height: 1024, cropReference: true, subject: true, prepare };
+  mocks.fetch.mockResolvedValueOnce(jsonResponse({ data: [{ url: 'https://cdn.example/original.png' }] }));
+
+  const result = await generate(destination);
+
+  expect(JSON.parse(String(mocks.fetch.mock.calls[0][1].body))).toMatchObject({ size: '1536x1024', image: [reference], n: 1 });
+  expect(prepare).toHaveBeenCalledExactlyOnceWith(rawFile, { root: 'project', assertRoot: expect.any(Function) }, expect.any(AbortSignal), expect.any(Function));
+  expect(result).toMatchObject({ url: 'data:image/png;base64,cGxhY2Vk', outputSha256: rawFile.sha256,
+    width: 1024, height: 1024, targetWidth: 1536, targetHeight: 1024, placement });
+  expect(destination.candidates.get(result.uiSliceCandidateId)).toMatchObject({ file: rawFile,
+    placed: { file: placedFile, placement, targetWidth: 1536, targetHeight: 1024 } });
+});
+
+it('素材目录不可用时不提交生图，恢复目录后才发送', async () => {
+  mocks.projectDir.mockRejectedValueOnce(new Error('目录归属未知'));
+  mocks.stat.mockRejectedValueOnce(new Error('目录已移走'));
+  await expect(generate(target())).rejects.toThrow('本次未向生图服务发送请求');
+  await expect(generate(target())).rejects.toThrow('本次未向生图服务发送请求');
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  expect(mocks.persist).not.toHaveBeenCalled();
+  mocks.fetch.mockResolvedValueOnce(jsonResponse({ data: [{ url: 'https://cdn.example/original.png' }] }));
+  await expect(generate(target())).resolves.toMatchObject({ url: preview });
+  expect(mocks.fetch).toHaveBeenCalledTimes(1);
+});
+
+it('未登记的原生作品目录不会回退到旧目录，也不消耗生图请求', async () => {
+  mocks.owner.mockReturnValue(undefined);
+  await expect(generate(target())).rejects.toThrow('切图素材目录归属未能确认');
+  expect(mocks.projectDir).not.toHaveBeenCalled();
+  expect(mocks.fetch).not.toHaveBeenCalled();
+});
+
+it('保存位置在领取回执后变化时，不发送旧请求；目录恢复后可正常首次提交', async () => {
+  mocks.projectDir.mockResolvedValueOnce('project').mockResolvedValueOnce('different-project');
+  await expect(generate(target())).rejects.toThrow('切图素材目录归属未能确认');
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  mocks.fetch.mockResolvedValueOnce(jsonResponse({ data: [{ url: 'https://cdn.example/original.png' }] }));
+  await expect(generate(target())).resolves.toMatchObject({ url: preview });
+  expect(mocks.fetch).toHaveBeenCalledTimes(1);
+});
+
+it.each([0, 1])('同路径换目录或变成符号链接时，在提交前拒绝（项目代际=%s）', async (modelGeneration) => {
+  const context = useAppStore.getState().projectExecutionContext!;
+  useAppStore.setState({ projectExecutionContext: { ...context, modelGeneration } });
+  if (modelGeneration === 0) mocks.owner.mockReturnValue(undefined);
+  const directory = { isDirectory: true, isSymlink: false, birthtime: new Date(1000), dev: 1, ino: 100 };
+  mocks.stat.mockResolvedValueOnce(directory).mockResolvedValueOnce({ ...directory, ino: 200 });
+  await expect(generate(target())).rejects.toThrow('切图素材目录归属未能确认');
+  mocks.stat.mockResolvedValueOnce(directory).mockResolvedValueOnce({ ...directory, isSymlink: true });
+  await expect(generate(target())).rejects.toThrow('切图素材目录不可用');
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  mocks.stat.mockResolvedValue(directory);
+  mocks.fetch.mockResolvedValueOnce(jsonResponse({ data: [{ url: 'https://cdn.example/original.png' }] }));
+  await expect(generate(target())).resolves.toMatchObject({ url: preview });
+  expect(mocks.fetch).toHaveBeenCalledTimes(1);
+});
+
+it('付费请求返回前换了保存位置时，不将生成原图写进新目录或再次提交', async () => {
+  const originalConfig = useAppStore.getState().config;
+  mocks.fetch.mockImplementationOnce(async () => {
+    useAppStore.setState({ config: { ...originalConfig, baseDataDir: 'different-project' } });
+    return jsonResponse({ data: [{ url: 'https://cdn.example/original.png' }] });
+  });
+  const destination = target();
+  await expect(generate(destination)).rejects.toThrow('切图素材目录归属未能确认');
+  expect(mocks.persist).not.toHaveBeenCalled();
+  expect(destination.candidates.size).toBe(0);
+  useAppStore.setState({ config: originalConfig });
+  await expect(generate(destination)).rejects.toThrow('提交结果未知');
+  expect(mocks.fetch).toHaveBeenCalledTimes(1);
+});
+
+it('原件已完成落盘后窗口关闭，保留回执但不写回已关闭窗口', async () => {
+  const controller = new AbortController();
+  const destination = target();
+  const persisted = { sha256: 'b'.repeat(64), relativePath: 'media/' + 'b'.repeat(64) + '.png', bytes: 4321 };
+  mocks.fetch.mockResolvedValueOnce(jsonResponse({ data: [{ url: 'https://cdn.example/original.png' }] }));
+  mocks.persist.mockImplementationOnce(async () => { controller.abort(); return persisted; });
+  await expect(generateUiSliceImage(params, sourceNode, destination, controller.signal, () => {})).rejects.toMatchObject({ name: 'AbortError' });
+  expect(destination.candidates.size).toBe(0);
+  await expect(generate(destination)).resolves.toMatchObject({ url: preview });
+  expect(mocks.fetch).toHaveBeenCalledTimes(1);
+  expect(mocks.persist).toHaveBeenCalledTimes(1);
+});
+
+it('原图因磁盘空间不足无法保存时不把未知结果当作可重新提交', async () => {
+  mocks.persist.mockRejectedValueOnce(new MediaPersistenceError('目标磁盘空间不足'));
+  mocks.fetch.mockResolvedValueOnce(jsonResponse({ data: [{ url: 'https://cdn.example/original.png' }] }));
+  await expect(generate(target())).rejects.toThrow('切图素材目录写入失败');
+  await expect(generate(target())).rejects.toThrow('提交结果未知');
+  expect(mocks.fetch).toHaveBeenCalledTimes(1);
+});
+
+it('原图未通过本地回读核验时返回存储失败且不再次提交', async () => {
+  mocks.persist.mockRejectedValueOnce(new Error('同步结果文件身份无法核验'));
+  mocks.fetch.mockResolvedValueOnce(jsonResponse({ data: [{ url: 'https://cdn.example/original.png' }] }));
+  const destination = target();
+  await expect(generate(destination)).rejects.toThrow('无法确认生成原图已完整保存');
+  expect(destination.candidates.size).toBe(0);
+  await expect(generate(destination)).rejects.toThrow('提交结果未知');
+  expect(mocks.fetch).toHaveBeenCalledTimes(1);
+});
+
+it('原位保存失败后重试复用已落盘原图，不重复提交模型', async () => {
+  const destination = target();
+  const placedFile = { relativePath: `media/${'c'.repeat(64)}.png`, sha256: 'c'.repeat(64), bytes: 6170 };
+  const placement = { algorithm: 'selection-v1' as const };
+  const prepare = vi.fn().mockRejectedValueOnce(new Error('切图素材目录写入失败')).mockResolvedValueOnce({
+    width: 1024, height: 1024, targetWidth: 64, targetHeight: 64, placement, file: placedFile, previewPngBase64: 'cGxhY2Vk',
+  });
+  destination.target = { width: 64, height: 64, cropReference: true, subject: true, prepare };
+  mocks.fetch.mockResolvedValueOnce(jsonResponse({ data: [{ url: 'https://cdn.example/original.png' }] }));
+
+  await expect(generate(destination)).rejects.toThrow('模型原图已保存，原位成品未完成');
+  expect(destination.candidates.size).toBe(0);
+  await expect(generate(destination)).resolves.toMatchObject({ targetWidth: 64, targetHeight: 64, placement });
+  expect(mocks.fetch).toHaveBeenCalledTimes(1);
+  expect(mocks.persist).toHaveBeenCalledTimes(1);
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(prepare.mock.calls[0][0]).toEqual(prepare.mock.calls[1][0]);
 });
 
 it('同步提交的响应丢失时重开仍不会重复提交', async () => {

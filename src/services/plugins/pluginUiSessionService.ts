@@ -3,7 +3,7 @@
  *
  * iframe 与专用原生 Channel 使用不同的来源验证，共用同一个资源/effect/写回权威。
  */
-import { convertFileSrc } from '@tauri-apps/api/core';
+import { convertFileSrc, isTauri } from '@tauri-apps/api/core';
 import { isLocalMediaUrl as isLocalReference } from '../../utils/mediaUrl';
 import { getLocale, type Locale } from '../../i18n';
 import type { NodeType } from '../../types';
@@ -43,7 +43,7 @@ import {
   type PluginResourceReadContext,
 } from './pluginResourceService';
 import { executeWsagentPluginEffect, getWsagentPluginNode, isWsagentPluginEffect, isWsagentPluginTool } from './pluginWsagentSharedImages';
-import { executePluginUiSlice, isUiSliceEffect, openPluginUiSliceSession, UI_SLICE_PLUGIN_ID, UI_SLICE_TOOL_ID, type UiSliceSessionState } from './pluginUiSliceService';
+import { bindUiSliceGenerationTarget, executePluginUiSlice, isUiSliceEffect, openPluginUiSliceSession, UI_SLICE_PLUGIN_ID, UI_SLICE_TOOL_ID, type UiSliceSessionState } from './pluginUiSliceService';
 import type { UiSliceImageCandidate } from './pluginUiSliceImageTask';
 
 const MESSAGE_CHANNEL = 'ai-canvas-plugin-ui-v1';
@@ -125,6 +125,7 @@ interface PluginUiSession {
   effectAbortController?: AbortController;
   uiSlice?: UiSliceSessionState;
   uiSliceCropGenerations?: number;
+  uiSliceReviewSequence?: number;
   sliceCandidates?: Map<string, UiSliceImageCandidate>;
   trustedMediaReferences: Set<string>;
   onClose: () => void;
@@ -377,6 +378,13 @@ async function waitForUiSliceOperation<T>(
   }
 }
 
+export function getUiSliceReviewSequence(pluginId: string, toolId: string, payload: Record<string, unknown> | undefined): number | undefined {
+  if (pluginId !== UI_SLICE_PLUGIN_ID || toolId !== UI_SLICE_TOOL_ID || !payload) return undefined;
+  const { type, uiSliceCrop, uiSliceReviewSequence: sequence } = payload;
+  const review = (type === 'model.generate' && uiSliceCrop !== true) || type === 'image.uiSlice.inspect' || type === 'image.uiSlice.ocr';
+  return review && typeof sequence === 'number' && Number.isSafeInteger(sequence) && sequence > 0 ? sequence : undefined;
+}
+
 async function dispatchRequest(
   session: PluginUiSession,
   request: { kind: string; payload: unknown },
@@ -384,16 +392,21 @@ async function dispatchRequest(
   if (!session.ready || session.completed || sessions.get(session.sessionId) !== session) {
     return { ok: false, error: '插件界面会话不可用' };
   }
-  const effectType = request.kind === 'effect' && request.payload && typeof request.payload === 'object' && 'type' in request.payload
-    ? request.payload.type : undefined;
-  const modelInput = effectType === 'model.generate' ? request.payload as Record<string, unknown> : undefined;
+  const effectPayload = request.kind === 'effect' && request.payload && typeof request.payload === 'object' && !Array.isArray(request.payload)
+    ? request.payload as Record<string, unknown> : undefined;
+  const effectType = effectPayload?.type;
+  const modelInput = effectType === 'model.generate' ? effectPayload : undefined;
   const cropGeneration = modelInput?.uiSliceCrop === true;
   const sliceCropRequest = cropGeneration && session.pluginId === UI_SLICE_PLUGIN_ID && session.tool.id === UI_SLICE_TOOL_ID;
+  const reviewSequence = getUiSliceReviewSequence(session.pluginId, session.tool.id, effectPayload);
+  if (reviewSequence !== undefined && reviewSequence <= (session.uiSliceReviewSequence ?? 0)) {
+    return { ok: false, error: '切图识别请求已处理' };
+  }
   const replicaObservation = !!session.replicaJobId && request.kind === 'effect'
     && (effectType === 'video.replicaJob.status' || effectType === 'video.replicaJob.cancel' || effectType === 'video.replicaJob.restart');
   const playbackRead = request.kind === 'effect' && effectType === 'video.readPlayback';
   if (playbackRead && (session.playbackReadFailures ?? 0) >= 4) return { ok: false, error: '播放预览读取已失效，请重新打开插件' };
-  const ordinaryRequest = request.kind !== 'close' && !replicaObservation && !playbackRead && !sliceCropRequest;
+  const ordinaryRequest = request.kind !== 'close' && !replicaObservation && !playbackRead && !sliceCropRequest && reviewSequence === undefined;
   if (ordinaryRequest && session.requestCount >= MAX_UI_REQUESTS) {
     return { ok: false, error: '插件界面请求次数已达上限' };
   }
@@ -418,6 +431,10 @@ async function dispatchRequest(
     const plugin = resolveLivePlugin(session, !session.replicaJobId);
     const uiSliceTool = plugin.id === UI_SLICE_PLUGIN_ID && session.tool.id === UI_SLICE_TOOL_ID
       && plugin.manifest.requiredCapabilities?.includes('image.uiSlice');
+    if (reviewSequence !== undefined) {
+      if (!uiSliceTool) throw new Error('当前插件工具不能使用切图能力');
+      session.uiSliceReviewSequence = reviewSequence;
+    }
     if (session.replicaJobId && (request.kind === 'set-parameters' || request.kind === 'submit'
       || (request.kind === 'effect' && !replicaObservation))) {
       throw new Error('当前界面仅观察已启动任务；不能执行普通操作或再次提交');
@@ -440,8 +457,10 @@ async function dispatchRequest(
           value: {
             host: uiSliceTool ? {
               ...PLUGIN_HOST, uiSliceWait: UI_SLICE_WAIT_DEFAULTS, uiSliceDraft: true,
-              uiSliceRetainsSnapshots: true,
-              uiSliceCropGenerationLimit: MAX_UI_SLICE_CROP_GENERATIONS, uiSliceOriginalImages: true,
+              uiSliceRetainsSnapshots: true, uiSliceTextWorkpack: true, uiSliceGenerationHistory: true,
+              uiSliceLocalOcr: isTauri() && typeof navigator !== 'undefined' && /^win/i.test(navigator.platform),
+              uiSliceSelectionPlacement: true,
+              uiSliceCropGenerationLimit: MAX_UI_SLICE_CROP_GENERATIONS, uiSliceOriginalImages: true, uiSliceUnlimitedReview: true,
             } : PLUGIN_HOST,
             surface: session.surface,
             theme: appliedTheme === 'light' || appliedTheme === 'dark' ? appliedTheme
@@ -476,17 +495,19 @@ async function dispatchRequest(
           if (!waits) {
             throw new Error('当前插件工具不能使用切图能力');
           }
-          const limit = effectType === 'image.uiSlice.publish' ? MAX_UI_EXPORT_EFFECTS : MAX_UI_EFFECTS;
-          const budget = effectType === 'image.uiSlice.publish' ? 'exportEffectBudget' : 'mediaEffectBudget';
-          if ((session[budget] ?? 0) >= limit) throw new Error('本次切图操作达到上限，请重新打开插件');
-          session[budget] = (session[budget] ?? 0) + 1;
+          if (reviewSequence === undefined) {
+            const limit = effectType === 'image.uiSlice.publish' ? MAX_UI_EXPORT_EFFECTS : MAX_UI_EFFECTS;
+            const budget = effectType === 'image.uiSlice.publish' ? 'exportEffectBudget' : 'mediaEffectBudget';
+            if ((session[budget] ?? 0) >= limit) throw new Error('本次切图操作达到上限，请重新打开插件');
+            session[budget] = (session[budget] ?? 0) + 1;
+          }
           const controller = new AbortController();
           session.effectAbortController = controller;
           try {
             const operation = executePluginUiSlice({
               type: effectType, payload: request.payload, resources: session.resources,
               context: resourceReadContext(session, plugin), signal: controller.signal,
-              state: session.uiSlice ??= {}, assertFresh: () => { resolveLivePlugin(session); },
+              state: session.uiSlice ??= {}, candidates: session.sliceCandidates, assertFresh: () => { resolveLivePlugin(session); },
             });
             const value = await waitForSlice(operation, controller, waits.hostSeconds, '切图操作');
             return { ok: true, value: { type: effectType, ok: true, value: normalizeJson(value) } };
@@ -597,7 +618,7 @@ async function dispatchRequest(
         } else if (effectType === 'resource.export' || effectType === 'resource.createText') {
           if ((session.exportEffectBudget ?? 0) >= MAX_UI_EXPORT_EFFECTS) throw new Error('本次会话导出达到 12 次上限');
           session.exportEffectBudget = (session.exportEffectBudget ?? 0) + 1;
-        } else if (!cropGeneration) {
+        } else if (!cropGeneration && reviewSequence === undefined) {
           if (session.effectBudget >= MAX_UI_EFFECTS) throw new Error(`宿主操作不能超过 ${MAX_UI_EFFECTS} 次`);
           session.effectBudget += 1;
         }
@@ -605,6 +626,7 @@ async function dispatchRequest(
         session.effectAbortController = controller;
         try {
           let sliceImage;
+          const readContext = resourceReadContext(session, plugin);
           if (modelInput?.uiSliceSelection !== undefined) {
             const snapshot = session.uiSlice?.snapshot;
             if (!uiSliceTool || !snapshot || modelInput.uiSliceSourceSha256 !== snapshot.sourceSha256
@@ -620,6 +642,8 @@ async function dispatchRequest(
             sliceImage = { sourceSha256: snapshot.sourceSha256, sourceWidth: snapshot.width, sourceHeight: snapshot.height,
               description: modelInput.uiSliceDescription, selection: modelInput.uiSliceSelection,
               previousId: typeof modelInput.uiSlicePreviousId === 'string' ? modelInput.uiSlicePreviousId : undefined,
+              ...(modelInput.uiSlicePlacement === undefined ? {} : { target: bindUiSliceGenerationTarget(readContext, session.resources,
+                snapshot, selection, modelInput.uiSlicePlacement, modelInput.uiSliceAssumeSrgb, cropGeneration) }),
               candidates: session.sliceCandidates ??= new Map() };
           }
           const operation = executePluginUiHostEffect({
@@ -634,7 +658,7 @@ async function dispatchRequest(
             models: cropModels ?? modelCatalog(plugin, session.tool),
             trustedMediaReferences: session.trustedMediaReferences,
             resources: session.resources,
-            resourceReadContext: resourceReadContext(session, plugin),
+            resourceReadContext: readContext,
             signal: controller.signal,
           });
           const result = await (waits && effectType === 'model.generate'

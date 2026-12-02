@@ -896,7 +896,9 @@ export default function PluginSettings() {
             value={repositoryInput}
             onChange={(event) => setRepositoryInput(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === 'Enter') void installGithubPlugin(repositoryInput);
+              if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+              event.preventDefault();
+              void installGithubPlugin(repositoryInput);
             }}
             placeholder={t("GitHub 仓库地址，例如 owner/my-plugin")}
             aria-label={t("GitHub 插件仓库地址")}

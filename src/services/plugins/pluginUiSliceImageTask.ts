@@ -1,14 +1,15 @@
+import { lstat } from '@tauri-apps/plugin-fs';
 import { DEFAULT_BASE_URLS } from '../../constants/api';
 import type { AIImageGenParams } from '../../types/aiTypes';
 import type { CharacterImageTaskRecovery, NativeMediaLocalResult } from '../../types/media';
 import { useAppStore } from '../../store/useAppStore';
 import { generateImagesBatch } from '../ai/generateImage';
 import { getHttpResponseError } from '../ai/httpUtils';
-import { resolveImageOutputsPerJob, resolveImageParameterCapability } from '../ai/mediaModelCapabilities';
+import { resolveImageOutputsPerJob, resolveImageParameterCapability, type ImageCapability } from '../ai/mediaModelCapabilities';
 import { getProviderDefinition } from '../ai/providerCatalogService';
 import { registerCharacterImageTaskContext, validateCharacterImageTaskRecovery } from '../characterImageTaskContext';
 import { characterImageConfigurationDigest, recoverCharacterImageTask } from '../characterImageTaskRecovery';
-import { getAssetUrlFromPath, getProjectDataDir, joinPath } from '../fileService';
+import { getAssetUrlFromPath, getNativeProjectOwner, getProjectDataDir, joinPath, MediaPersistenceError } from '../fileService';
 import { readImageSourceBlob } from '../fs/imageSourceBlob';
 import { openDB, STORE_METADATA } from '../indexedDb/schema';
 import { sha256BytesHex } from '../mediaDataUrl';
@@ -40,6 +41,37 @@ interface SliceSource {
   description: string;
 }
 
+export type UiSlicePlacement = {
+  algorithm: 'selection-v1';
+  issue?: 'empty' | 'opaque' | 'aspect' | 'reference';
+};
+
+interface PlacedImage {
+  file: NativeMediaLocalResult;
+  placement: UiSlicePlacement;
+  targetWidth: number;
+  targetHeight: number;
+}
+
+export interface UiSlicePreparedImage extends PlacedImage {
+  width: number;
+  height: number;
+  previewPngBase64: string;
+}
+
+interface UiSliceStorage {
+  root: string;
+  assertRoot: () => Promise<void>;
+}
+
+export interface UiSliceGenerationTarget {
+  width: number;
+  height: number;
+  cropReference: boolean;
+  subject: boolean;
+  prepare: (file: NativeMediaLocalResult, storage: UiSliceStorage, signal: AbortSignal, assertCurrent: () => void) => Promise<UiSlicePreparedImage>;
+}
+
 export interface UiSliceImageCandidate extends SliceSource {
   id: string;
   file: NativeMediaLocalResult;
@@ -49,11 +81,13 @@ export interface UiSliceImageCandidate extends SliceSource {
   prompt: string;
   width: number;
   height: number;
+  placed?: PlacedImage & { subject: boolean };
 }
 
 export interface UiSliceImageDestination extends SliceSource {
   previousId?: string;
   candidates: Map<string, UiSliceImageCandidate>;
+  target?: UiSliceGenerationTarget;
 }
 
 const active = new Set<string>();
@@ -97,9 +131,10 @@ async function receiptTransaction(id: string, change?: (old?: SliceReceipt) => S
 }
 
 export async function resolveUiSliceImageFile(projectId: string, file: NativeMediaLocalResult) {
-  await readNativeMediaLocalResult(projectId, file);
   const root = await getProjectDataDir(projectId);
   if (!root) throw new Error('切图结果的项目目录不可用');
+  await readNativeMediaLocalResult(projectId, file);
+  if (await getProjectDataDir(projectId) !== root) throw new Error('切图结果的项目目录已变化，请重新打开原项目');
   const filePath = joinPath(root, file.relativePath);
   const imageUrl = await getAssetUrlFromPath(filePath);
   return { filePath, imageUrl, relativePath: file.relativePath, thumbnailUrl: imageUrl, output: imageUrl };
@@ -134,13 +169,44 @@ async function previewOriginal(imageUrl: string, signal: AbortSignal) {
   } finally { URL.revokeObjectURL(url); }
 }
 
+function selectionImageParameters(target: UiSliceGenerationTarget | undefined, capability: ImageCapability | undefined) {
+  const options = capability?.ratios;
+  if (!target || !capability || !options?.length) return {};
+  for (const imageSize of capability.resolutions ?? []) {
+    const presets = capability.dimensionPresets?.[imageSize];
+    const aspectRatio = options.find((option) => presets?.[option]?.[0] === target.width && presets?.[option]?.[1] === target.height);
+    if (aspectRatio) return { imageSize, aspectRatio };
+  }
+  let closest: string | undefined;
+  let distance = Infinity;
+  for (const option of options) {
+    const match = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/u.exec(option);
+    if (!match) continue;
+    const error = Math.abs(Math.log(Number(match[1]) * target.height / (Number(match[2]) * target.width)));
+    if (error < distance) {
+      distance = error;
+      closest = option;
+    }
+  }
+  const aspectRatio = target.cropReference && distance > 0.05 && options.includes('auto') ? 'auto' : closest;
+  return aspectRatio ? { aspectRatio } : {};
+}
+
 export async function generateUiSliceImage(params: AIImageGenParams, sourceNodeId: string, destination: UiSliceImageDestination,
   sessionSignal: AbortSignal, assertFresh: () => void) {
   const state = useAppStore.getState(), context = captureLegacyCanvasContext(state);
-  if (!context || params.nodeId || params.image_urls?.length !== 1 || !params.prompt.trim()) {
+  if (!context || context.modelGeneration !== 0 && context.modelGeneration !== 1
+    || params.nodeId || params.image_urls?.length !== 1 || !params.prompt.trim()) {
     throw new Error('切图生图需要当前项目、单张参考图和素材描述');
   }
   const config = state.config;
+  const owner = context.modelGeneration === 1 ? context.projectId : undefined;
+  const storageChanged = () => new Error('切图素材目录归属未能确认。请重新打开原项目后重试。');
+  const assertStorageBinding = (current = useAppStore.getState().config) => {
+    if (getNativeProjectOwner(context.canvasId) !== owner || current.baseDataDir !== config.baseDataDir) {
+      throw storageChanged();
+    }
+  };
   const selectedModel = params.provider === 'general'
     ? config.generalModels?.find((item) => 'general/' + item.id === params.model) : undefined;
   const connectionId = params.provider === 'general' ? selectedModel?.providerConfigId : mediaProviderConfigId(params.provider);
@@ -164,10 +230,13 @@ export async function generateUiSliceImage(params: AIImageGenParams, sourceNodeI
   if (capability?.supportsImageReference === false || capability?.maxImageReferences === 0) throw new Error('所选模型不支持参考图');
   if (resolveImageOutputsPerJob(params.model, params.provider, config) > 1 || (capability?.minBatchCount ?? 1) > 1
     || (capability?.outputCountRange?.max ?? 1) > 1) throw new Error('每个切图需要一个独立结果，请选择单图模型');
+  const generationParams = params.aspectRatio === undefined && params.imageSize === undefined
+    ? { ...params, ...selectionImageParameters(destination.target, capability) } : params;
   const assertCurrent = () => {
     signal.throwIfAborted();
     assertFresh();
     const current = useAppStore.getState().config;
+    assertStorageBinding(current);
     if (connectionChanged(current) || selectedModel && current.generalModels !== config.generalModels
       && current.generalModels?.find((item) => item.id === selectedModel.id) !== selectedModel) {
       throw connectionError();
@@ -182,10 +251,47 @@ export async function generateUiSliceImage(params: AIImageGenParams, sourceNodeI
   if (active.has(key)) throw new Error('该切图的生成或续查正在进行');
   active.add(key);
   // 续查会重新读取站点凭据。设置变化时先停止轮询，避免把原任务 ID 发送给另一个账户。
-  const unsubscribe = connectionAbort && useAppStore.subscribe((current) => {
-    if (connectionChanged(current.config)) connectionAbort.abort(connectionError());
-  });
+  let unsubscribe: (() => void) | undefined;
   try {
+    unsubscribe = connectionAbort && useAppStore.subscribe((current) => {
+      if (connectionChanged(current.config)) connectionAbort.abort(connectionError());
+    });
+    const readDirectory = async (root: string) => {
+      const directory = await lstat(root);
+      if (!directory.isDirectory || directory.isSymlink) throw new Error('项目素材目录不是可访问的普通目录');
+      return directory;
+    };
+    let projectRoot: string;
+    let directory: Awaited<ReturnType<typeof lstat>>;
+    try {
+      const root = await getProjectDataDir(context.canvasId);
+      if (!root) throw new Error('项目素材目录不存在');
+      directory = await readDirectory(root);
+      projectRoot = root;
+    } catch (cause) {
+      assertCurrent();
+      throw new Error('切图素材目录不可用。本次未向生图服务发送请求，请检查原项目的文件保存位置。', { cause });
+    }
+    const assertStorageRoot = async () => {
+      assertStorageBinding();
+      let root: string | null;
+      let current: typeof directory | undefined;
+      try {
+        root = await getProjectDataDir(context.canvasId);
+        if (root === projectRoot) current = await readDirectory(root);
+      } catch (cause) {
+        throw new Error('切图素材目录不可用。请检查原项目的文件保存位置。', { cause });
+      }
+      assertStorageBinding();
+      if (root !== projectRoot || current && (current.dev !== directory.dev || current.ino !== directory.ino
+        || current.birthtime?.getTime() !== directory.birthtime?.getTime())) throw storageChanged();
+    };
+    const assertStorageCurrent = async () => {
+      assertCurrent();
+      try { await assertStorageRoot(); }
+      finally { assertCurrent(); }
+    };
+    assertCurrent();
     const prior = await receiptTransaction(key);
     const configurationDigest = await characterImageConfigurationDigest(params.model, connectionId);
     let file = prior?.status === 'saved' && prior.operationId !== destination.previousId
@@ -205,9 +311,23 @@ export async function generateUiSliceImage(params: AIImageGenParams, sourceNodeI
         throw new InvalidSliceImage('模型没有返回完整的单张切图结果');
       }
       assertCurrent();
-      file = await persistNativeMediaResult(outputs[0].url, context.canvasId, { category: 'image', label: 'UI切图-' + operationId,
-        missingFileMessage: '生成原图尚未保存', mediaDownloadAccess: row.recovery.mediaDownloadAccess, signal, assertCurrent });
-      await commit({ ...row, status: 'saved', file });
+      let saved: NativeMediaLocalResult;
+      try {
+        saved = await persistNativeMediaResult(outputs[0].url, context.canvasId, { category: 'image', label: 'UI切图-' + operationId,
+          missingFileMessage: '生成原图尚未保存', mediaDownloadAccess: row.recovery.mediaDownloadAccess, signal, assertCurrent: assertStorageCurrent });
+      } catch (cause) {
+        await assertStorageCurrent();
+        if (cause instanceof MediaPersistenceError) {
+          if (['path_access', 'permission', 'disk_space', 'missing_file', 'unknown'].includes(cause.failureKind)) {
+            throw new Error('切图素材目录写入失败。' + cause.message, { cause });
+          }
+          throw cause;
+        }
+        throw new Error('切图素材目录写入失败。无法确认生成原图已完整保存，请检查目录权限和剩余空间。', { cause });
+      }
+      await assertStorageRoot();
+      await commit({ ...row, status: 'saved', file: saved });
+      file = saved;
     };
     assertCurrent();
     if (!file) {
@@ -221,7 +341,7 @@ export async function generateUiSliceImage(params: AIImageGenParams, sourceNodeI
         if (prior.credentialProof !== await nativeQueryCredentialProof(operationId, connectionId, apiKey ?? '')) {
           throw new Error('请恢复该切图提交时的连接凭据再续查');
         }
-        assertCurrent();
+        await assertStorageCurrent();
         try { await saveOutput(await recoverCharacterImageTask(prior.recovery, operationId, signal), prior); }
         catch (error) {
           if (error instanceof PollTaskFailedError || error instanceof InvalidSliceImage) await commit({ ...prior, status: 'failed' });
@@ -247,7 +367,7 @@ export async function generateUiSliceImage(params: AIImageGenParams, sourceNodeI
               assertCurrent();
               if (claimed) throw new Error('该切图请求已经提交');
               await commit(row);
-              try { assertCurrent(); }
+              try { await assertStorageCurrent(); }
               catch (error) {
                 await commit({ ...row, status: 'failed' });
                 throw error;
@@ -270,24 +390,34 @@ export async function generateUiSliceImage(params: AIImageGenParams, sourceNodeI
           }
           throw delivered;
         } });
-        try { await generateImagesBatch(params, 1, signal, task.beforeSubmit); }
+        try { await generateImagesBatch(generationParams, 1, signal, task.beforeSubmit); }
         catch (error) { if (!file || error !== delivered && !(error instanceof Error && error.name === delivered.name)) throw error; }
         finally { task.release(); }
       }
     }
     if (!file) throw new Error('未取得该切图的完整原图');
     assertCurrent();
-    const { imageUrl } = await resolveUiSliceImageFile(context.canvasId, file);
-    const { preview, width, height } = await previewOriginal(imageUrl, signal).catch(async (error) => {
-      if (error instanceof InvalidSliceImage && latest) await commit({ ...latest, status: 'failed' });
-      throw error;
+    const target = destination.target;
+    const prepared = target && await target.prepare(file, { root: projectRoot, assertRoot: assertStorageRoot }, signal, assertCurrent).catch((cause: unknown) => {
+      assertCurrent();
+      const detail = cause instanceof Error ? cause.message : '宿主未返回原位成品';
+      throw new Error('模型原图已保存，原位成品未完成 · ' + detail, { cause });
     });
+    const { preview, width, height } = prepared
+      ? { preview: 'data:image/png;base64,' + prepared.previewPngBase64, width: prepared.width, height: prepared.height }
+      : await resolveUiSliceImageFile(context.canvasId, file).then(({ imageUrl }) => previewOriginal(imageUrl, signal)).catch(async (error) => {
+        if (error instanceof InvalidSliceImage && latest) await commit({ ...latest, status: 'failed' });
+        throw error;
+      });
+    const placed = prepared && target ? { file: prepared.file, placement: prepared.placement, subject: target.subject,
+      targetWidth: prepared.targetWidth, targetHeight: prepared.targetHeight } : undefined;
     const previewSha256 = await sha256BytesHex(encoder.encode(preview));
-    assertCurrent();
+    await assertStorageCurrent();
     destination.candidates.set(operationId, { id: operationId, file, previewSha256, width, height, prompt: params.prompt, model: params.model,
       provider: params.provider, selection: destination.selection, sourceSha256: destination.sourceSha256,
-      sourceWidth: destination.sourceWidth, sourceHeight: destination.sourceHeight, description: destination.description });
-    return { url: preview, width, height, uiSliceCandidateId: operationId };
+      sourceWidth: destination.sourceWidth, sourceHeight: destination.sourceHeight, description: destination.description, placed });
+    return { url: preview, width, height, outputSha256: file.sha256, uiSliceCandidateId: operationId,
+      ...(placed ? { targetWidth: placed.targetWidth, targetHeight: placed.targetHeight, placement: placed.placement } : {}) };
   } finally {
     unsubscribe?.();
     active.delete(key);

@@ -41,6 +41,7 @@ import { generateImage } from '../ai/generateImage';
 import { generateVideo } from '../ai/generateVideo';
 import { generateAudio } from '../ai/generateAudio';
 import { moveToTrash, saveBinaryToProjectData } from '../fileService';
+import { readVerifiedProjectFile, writeImmutableProjectFile } from '../fs/projectFiles';
 import { inspectVideoNode } from '../videoBatchPlanning';
 import type { VideoPreflightItem } from '../../types/videoBatch';
 import {
@@ -87,6 +88,70 @@ import { sha256BytesHex } from '../mediaDataUrl';
 export { collectTrustedNodeMediaReferences, parsePluginVideoReplicaEffect } from './pluginRuntimeContract';
 
 const MAX_HOST_EFFECTS = PLUGIN_HOST.limits.tool.total;
+const MAX_SLICE_IMAGE_BYTES = 128 * 1024 * 1024;
+
+async function placeUiSliceCandidate(projectId: string, candidate: UiSliceImageCandidate, selection: Record<string, unknown>,
+  assertCurrent: () => void) {
+  const { sourceWidth, sourceHeight } = candidate;
+  let width = sourceWidth, height = sourceHeight;
+  const { rect, normalizedBox } = selection;
+  if (rect !== undefined || normalizedBox !== undefined) {
+    const { x0, y0, x1, y1 } = recordValue(rect);
+    const box = rect !== undefined ? [x0, y0, x1, y1] : normalizedBox;
+    const boxWidth = rect !== undefined ? sourceWidth : 1000;
+    const boxHeight = rect !== undefined ? sourceHeight : 1000;
+    if (!Array.isArray(box) || box.length !== 4 || !box.every((value, index) => Number.isSafeInteger(value)
+      && value >= 0 && value <= (index % 2 ? boxHeight : boxWidth)) || box[0] >= box[2] || box[1] >= box[3]) {
+      throw new Error('切图候选的原位选区无效');
+    }
+    width = Math.ceil(box[2] * sourceWidth / boxWidth) - Math.floor(box[0] * sourceWidth / boxWidth);
+    height = Math.ceil(box[3] * sourceHeight / boxHeight) - Math.floor(box[1] * sourceHeight / boxHeight);
+  }
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 || width * height > 32_000_000) {
+    throw new Error('切图候选的目标尺寸无效或超过像素上限');
+  }
+  const { resolveUiSliceImageFile } = await import('./pluginUiSliceImageTask');
+  if (candidate.placed) {
+    const { file, placement, targetWidth, targetHeight } = candidate.placed;
+    if (targetWidth !== width || targetHeight !== height) throw new Error('生图成品与原选区的像素尺寸不一致');
+    if (placement.issue) throw new Error('该生图的主体尺寸待核对，未添加到画布；请重新生成或使用原裁片');
+    return { ...await resolveUiSliceImageFile(projectId, file), imageWidth: width, imageHeight: height };
+  }
+  let file = candidate.file;
+  if (width !== candidate.width || height !== candidate.height) {
+    const { relativePath, bytes: length, sha256: originalSha256 } = file;
+    const bytes = await readVerifiedProjectFile({ projectId,
+      reference: { relativePath, bytes: length, sha256: originalSha256 }, maxBytes: MAX_SLICE_IMAGE_BYTES });
+    assertCurrent();
+    const url = URL.createObjectURL(new Blob([Uint8Array.from(bytes)]));
+    const canvas = document.createElement('canvas');
+    try {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      assertCurrent();
+      if (image.naturalWidth !== candidate.width || image.naturalHeight !== candidate.height) throw new Error('生成原图尺寸与回执不符');
+      canvas.width = width;
+      canvas.height = height;
+      const drawing = canvas.getContext('2d');
+      if (!drawing) throw new Error('无法建立目标尺寸的切图画布');
+      const scale = Math.min(width / candidate.width, height / candidate.height);
+      const fittedWidth = Math.max(1, Math.min(width, Math.round(candidate.width * scale)));
+      const fittedHeight = Math.max(1, Math.min(height, Math.round(candidate.height * scale)));
+      drawing.drawImage(image, Math.floor((width - fittedWidth) / 2), Math.floor((height - fittedHeight) / 2), fittedWidth, fittedHeight);
+      const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!png?.size || png.size > MAX_SLICE_IMAGE_BYTES) throw new Error('无法保存目标尺寸的切图 PNG');
+      const data = new Uint8Array(await png.arrayBuffer());
+      const sha256 = await sha256BytesHex(data);
+      file = { relativePath: `media/${sha256}.png`, bytes: data.byteLength, sha256 };
+      await writeImmutableProjectFile({ projectId, reference: file, data, maxBytes: MAX_SLICE_IMAGE_BYTES, assertCurrent });
+    } finally {
+      URL.revokeObjectURL(url);
+      canvas.width = canvas.height = 0;
+    }
+  }
+  return { ...await resolveUiSliceImageFile(projectId, file), imageWidth: width, imageHeight: height };
+}
 
 function reserveToolEffect(counts: Record<string, number>, effect: PluginNodeHostEffect): void {
   const category = effect.type === 'model.generate' ? 'model'
@@ -1099,16 +1164,16 @@ export async function executeNodePluginTool(
       } else if (pluginTool.tool.output.mode === 'create-node') {
         if (candidate) {
           const provenance = recordValue(data.uiSliceSource);
+          const selection = JSON.parse(candidate.selection) as Record<string, unknown>;
           if (data.prompt !== candidate.prompt || data.model !== candidate.model
             || data.provider !== candidate.provider || data.description !== candidate.description
             || provenance.width !== candidate.sourceWidth || provenance.height !== candidate.sourceHeight
             || provenance.sha256 !== candidate.sourceSha256 || provenance.nodeId !== nodeId
-            || !Object.entries(JSON.parse(candidate.selection) as Record<string, unknown>).every(([key, value]) =>
+            || !Object.entries(selection).every(([key, value]) =>
               configValuesEqual(provenance[key], value))) {
             throw new Error('切图候选与描述或模型不匹配，未添加到画布');
           }
-          const { resolveUiSliceImageFile } = await import('./pluginUiSliceImageTask');
-          Object.assign(data, await resolveUiSliceImageFile(projectId, candidate.file), { imageWidth: candidate.width, imageHeight: candidate.height });
+          Object.assign(data, await placeUiSliceCandidate(projectId, candidate, selection, assertExecutionFresh));
           assertExecutionFresh();
         }
         const nodeType = pluginTool.tool.output.nodeType ?? sourceNode.data.type;
