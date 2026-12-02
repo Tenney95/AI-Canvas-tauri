@@ -3,7 +3,7 @@
  */
 import type { Edge, Node, NodeChange } from '@xyflow/react';
 import type { BaseNodeData } from '../types';
-import { withCanvasEdgeLayer, withCanvasNodeLayer } from './canvasElementLayering';
+import { CANVAS_EDGE_Z_INDEX, withCanvasEdgeLayer, withCanvasNodeLayer } from './canvasElementLayering';
 
 type CanvasNode = Node<BaseNodeData>;
 
@@ -19,8 +19,8 @@ export interface CanvasNodeProjectionCache {
 }
 
 export interface CanvasEdgeProjection {
-  layeredEdges: Edge[];
   incidentEdgeIndexesByNodeId: Map<string, number[]>;
+  getLayeredEdges: (smoothLine: boolean) => Edge[];
 }
 
 let indexedNodes: readonly CanvasNode[] | null = null;
@@ -215,11 +215,21 @@ export function projectTransientCanvasNode(node: CanvasNode): CanvasNode {
   return applyCanvasNodeRenderLayout(node, node.data);
 }
 
+function isOrdinaryDisplayEdge(edge: Edge): boolean {
+  return !edge.type || edge.type === 'default' || edge.type === 'smoothstep';
+}
+
+function projectEdgeRoute(edges: readonly Edge[], route: 'smoothstep' | 'default'): Edge[] {
+  return edges.map((edge) => {
+    const type = isOrdinaryDisplayEdge(edge) ? route : edge.type;
+    return edge.type === type ? withCanvasEdgeLayer(edge) : { ...edge, type, zIndex: CANVAS_EDGE_Z_INDEX };
+  });
+}
+
 export function createCanvasEdgeProjection(edges: readonly Edge[]): CanvasEdgeProjection {
   const cached = edgeProjectionCache.get(edges);
   if (cached) return cached;
 
-  const layeredEdges = edges.map(withCanvasEdgeLayer);
   const incidentEdgeIndexesByNodeId = new Map<string, number[]>();
   const addIncidentIndex = (nodeId: string, edgeIndex: number) => {
     const indexes = incidentEdgeIndexesByNodeId.get(nodeId);
@@ -232,7 +242,14 @@ export function createCanvasEdgeProjection(edges: readonly Edge[]): CanvasEdgePr
     if (edge.target !== edge.source) addIncidentIndex(edge.target, edgeIndex);
   });
 
-  const projection = { layeredEdges, incidentEdgeIndexesByNodeId };
+  let orthogonal: Edge[] | undefined;
+  let curved: Edge[] | undefined;
+  const projection: CanvasEdgeProjection = {
+    incidentEdgeIndexesByNodeId,
+    getLayeredEdges: (smoothLine) => smoothLine
+      ? (orthogonal ??= projectEdgeRoute(edges, 'smoothstep'))
+      : (curved ??= projectEdgeRoute(edges, 'default')),
+  };
   edgeProjectionCache.set(edges, projection);
   return projection;
 }
@@ -242,7 +259,8 @@ export function projectSelectedCanvasEdges(
   selectedNodeIds: readonly string[],
   smoothLine: boolean,
 ): Edge[] {
-  if (selectedNodeIds.length === 0) return projection.layeredEdges;
+  const layeredEdges = projection.getLayeredEdges(smoothLine);
+  if (selectedNodeIds.length === 0) return layeredEdges;
 
   const selectedEdgeIndexes = new Set<number>();
   for (const nodeId of selectedNodeIds) {
@@ -250,24 +268,22 @@ export function projectSelectedCanvasEdges(
       selectedEdgeIndexes.add(edgeIndex);
     }
   }
-  if (selectedEdgeIndexes.size === 0) return projection.layeredEdges;
-
-  const selectedEdges = [...projection.layeredEdges];
+  let selectedEdges: Edge[] | undefined;
   let animatedEdges = 0;
   for (const edgeIndex of selectedEdgeIndexes) {
-    const edge = projection.layeredEdges[edgeIndex];
-    selectedEdges[edgeIndex] = withCanvasEdgeLayer({
+    const edge = layeredEdges[edgeIndex];
+    if (!isOrdinaryDisplayEdge(edge)) continue;
+    selectedEdges ??= layeredEdges.slice();
+    selectedEdges[edgeIndex] = {
       ...edge,
       type: 'selected-node-flow',
       data: {
         ...edge.data,
         // 只限制渲染装饰，完整边、输入引用与剪断交互仍全部保留。
         selectedNodeFlowAnimated: animatedEdges++ < MAX_SELECTED_EDGE_FLOW_ANIMATIONS,
-        selectedNodeFlowBaseType: edge.type === 'smoothstep' || (!edge.type && smoothLine)
-          ? 'smoothstep'
-          : 'default',
+        selectedNodeFlowBaseType: edge.type,
       },
-    });
+    };
   }
-  return selectedEdges;
+  return selectedEdges ?? layeredEdges;
 }

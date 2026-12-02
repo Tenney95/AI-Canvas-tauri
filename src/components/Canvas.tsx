@@ -184,7 +184,7 @@ const hiddenEdgeTypes: EdgeTypes = {
 const PRO_OPTIONS = { hideAttribution: true };
 const PAN_ON_DRAG_DEFAULT = [1, 2]; // 默认交互：右键(2) + 中键(1) 拖拽平移
 const PAN_ON_DRAG_CLASSIC = [0];    // 传统交互：左键(0) 拖拽平移
-const DEFAULT_EDGE_STYLE = { stroke: 'var(--canvas-edge)', strokeWidth: 1.5 };
+const DEFAULT_EDGE_OPTIONS = { style: { stroke: 'var(--canvas-edge)', strokeWidth: 1.5 }, animated: false };
 const isMacDesktop = typeof window !== 'undefined' && '__TAURI__' in window
   && typeof navigator !== 'undefined' && /Macintosh|Mac OS X/.test(navigator.userAgent);
 const easeOutCubic = (progress: number) => 1 - (1 - progress) ** 3;
@@ -241,7 +241,6 @@ function CanvasInner({ onReady }: CanvasProps) {
       && !(node.parentId && collapsed.has(node.parentId))).length;
   }, [nodes, selectedNodeIds]);
   const connectNode = useAppStore((s) => s.onConnect);
-  const setEdges = useAppStore((s) => s.setEdges);
   const setSelectedNodeIds = useAppStore((s) => s.setSelectedNodeIds);
   const applyStableNodeChanges = useAppStore((s) => s.onNodesChange);
   const handleEdgesChange = useAppStore((s) => s.onEdgesChange);
@@ -387,12 +386,6 @@ function CanvasInner({ onReady }: CanvasProps) {
   useEffect(() => { localStorage.setItem('canvas-showGrid', String(showGrid)); }, [showGrid]);
   useEffect(() => { localStorage.setItem('canvas-edgeDisplayMode', edgeDisplayMode); }, [edgeDisplayMode]);
   useEffect(() => { localStorage.setItem('canvas-smoothLine', String(smoothLine)); }, [smoothLine]);
-
-  // Sync existing edges when line type changes
-  useEffect(() => {
-    setEdges(edges.map((e) => ({ ...e, type: smoothLine ? 'smoothstep' : 'default' })));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [smoothLine]);
 
   // Track the live canvas pointer so keyboard-created nodes can place their top-left corner here.
   const handleCanvasPointer = useCallback(
@@ -794,16 +787,6 @@ function CanvasInner({ onReady }: CanvasProps) {
     [beginCanvasInteraction, commitToHistory, markDragStart, onNodeDragStart],
   );
 
-  // 仅在线型切换时重建，避免每帧新对象触发 React Flow 内部更新
-  const defaultEdgeOptions = useMemo(
-    () => ({
-      type: smoothLine ? 'smoothstep' : 'default',
-      style: DEFAULT_EDGE_STYLE,
-      animated: false,
-    }),
-    [smoothLine],
-  );
-
   const projectedCanvasNodes = useMemo(
     () => projectCanvasNodesForReactFlow(renderableGraph.nodes, nodeProjectionCache),
     [nodeProjectionCache, renderableGraph.nodes],
@@ -818,9 +801,10 @@ function CanvasInner({ onReady }: CanvasProps) {
     () => createCanvasEdgeProjection(renderableGraph.edges),
     [renderableGraph.edges],
   );
-  const renderedEdges = useMemo(() => {
-    return projectSelectedCanvasEdges(edgeProjection, selectedNodeIds, smoothLine);
-  }, [edgeProjection, selectedNodeIds, smoothLine]);
+  const renderedEdges = useMemo(
+    () => projectSelectedCanvasEdges(edgeProjection, selectedNodeIds, smoothLine),
+    [edgeProjection, selectedNodeIds, smoothLine],
+  );
 
   // ── Node change handler ──
   const handleNodesChange = useCallback(
@@ -1142,7 +1126,7 @@ function CanvasInner({ onReady }: CanvasProps) {
         fitViewOptions={viewportPreferences.initialFitOptions}
         minZoom={viewportPreferences.minZoom}
         maxZoom={viewportPreferences.maxZoom}
-        defaultEdgeOptions={defaultEdgeOptions}
+        defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
         proOptions={PRO_OPTIONS}
         {...drawingInteraction}
         {...edgePanePointer.handlers}

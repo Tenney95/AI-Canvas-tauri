@@ -202,17 +202,43 @@ describe('canvas render projection', () => {
 
     expect(createCanvasEdgeProjection(edges)).toBe(projection);
     expect(projection.incidentEdgeIndexesByNodeId.get('d')).toEqual([2]);
-    expect(projectSelectedCanvasEdges(projection, [], false)).toBe(projection.layeredEdges);
+    const layeredEdges = projection.getLayeredEdges(false);
+    expect(projectSelectedCanvasEdges(projection, [], false)).toBe(layeredEdges);
 
     const selected = projectSelectedCanvasEdges(projection, ['b', 'd'], false);
-    expect(selected[0]).not.toBe(projection.layeredEdges[0]);
-    expect(selected[1]).not.toBe(projection.layeredEdges[1]);
-    expect(selected[2]).not.toBe(projection.layeredEdges[2]);
-    expect(selected[3]).toBe(projection.layeredEdges[3]);
+    expect(selected[0]).not.toBe(layeredEdges[0]);
+    expect(selected[1]).not.toBe(layeredEdges[1]);
+    expect(selected[2]).not.toBe(layeredEdges[2]);
+    expect(selected[3]).toBe(layeredEdges[3]);
     expect(selected[0].type).toBe('selected-node-flow');
-    expect(selected[1].data?.selectedNodeFlowBaseType).toBe('smoothstep');
+    expect(selected[1].data?.selectedNodeFlowBaseType).toBe('default');
     expect(selected[2].data?.selectedNodeFlowBaseType).toBe('default');
     expect(edges.every((edge) => edge.type !== 'selected-node-flow')).toBe(true);
+  });
+
+  it('switches ordinary routes as cached render data without rewriting the project or custom edges', () => {
+    const data = Object.freeze({ inputOrder: 2 });
+    const edges: Edge[] = [
+      Object.freeze({ id: 'ab', source: 'a', target: 'b', type: 'smoothstep', data }),
+      Object.freeze({ id: 'ac', source: 'a', target: 'c', type: 'straight', zIndex: 0 }),
+      Object.freeze({ id: 'bc', source: 'b', target: 'c' }),
+    ];
+    Object.freeze(edges);
+    const projection = createCanvasEdgeProjection(edges);
+    const curved = projectSelectedCanvasEdges(projection, [], false);
+    const orthogonal = projectSelectedCanvasEdges(projection, [], true);
+
+    expect(curved.map((edge) => edge.type)).toEqual(['default', 'straight', 'default']);
+    expect(orthogonal.map((edge) => edge.type)).toEqual(['smoothstep', 'straight', 'smoothstep']);
+    expect(projectSelectedCanvasEdges(projection, [], false)).toBe(curved);
+    expect(projectSelectedCanvasEdges(projection, [], true)).toBe(orthogonal);
+    expect(curved[0].data).toBe(data);
+    expect(curved[1]).toBe(edges[1]);
+    expect(orthogonal[1]).toBe(edges[1]);
+    const selected = projectSelectedCanvasEdges(projection, ['a'], false);
+    expect(selected[0].data?.selectedNodeFlowBaseType).toBe('default');
+    expect(selected[1]).toBe(edges[1]);
+    expect(edges.map((edge) => edge.type)).toEqual(['smoothstep', 'straight', undefined]);
   });
 
   it('keeps a far connected node available to @ through the full Store graph', () => {
