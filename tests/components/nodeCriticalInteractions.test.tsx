@@ -326,7 +326,7 @@ async function setupImageFullscreen() {
     const toolbar = findElement(tree, (element) => typeof element.props.onFullscreen === 'function');
     return { tree, setters: setters.slice(renderOffset), open: toolbar.props.onFullscreen as () => Promise<void>,
       openCustomGrid: toolbar.props.onCustomGrid as () => void,
-      createGrid: toolbar.props.onMultiGrid as (side: number) => Promise<void> };
+      createGrid: toolbar.props.onMultiGrid as (rows: number, cols: number) => Promise<void> };
   };
   const first = renderNode('image-source');
   const openCustomGrid = () => {
@@ -380,7 +380,7 @@ describe('image fullscreen save barrier', () => {
       const { computeImageNodeDimensions } = await import('../../src/components/nodes/shared/image/imageUtils');
       const size = deferred<{ nodeWidth: number; nodeHeight: number }>();
       vi.mocked(computeImageNodeDimensions).mockReturnValueOnce(size.promise);
-      const creating = setup.createGrid(3);
+      const creating = setup.createGrid(3, 3);
       if (change === '切换项目') setup.store.currentProjectId = 'project-b';
       if (change === '替换原图') setup.store.nodes[0].data = { ...setup.store.nodes[0].data, filePath: 'other.png' };
       if (change === '删除源节点') setup.store.nodes = [];
@@ -395,6 +395,17 @@ describe('image fullscreen save barrier', () => {
       expect(setup.store.commitToHistory).not.toHaveBeenCalled();
     },
   );
+
+  it('15 宫格按文本分镜的三行五列创建节点', async () => {
+    const setup = await setupImageFullscreen();
+    const { computeImageNodeDimensions } = await import('../../src/components/nodes/shared/image/imageUtils');
+    vi.mocked(computeImageNodeDimensions).mockResolvedValue({ nodeWidth: 280, nodeHeight: 158 });
+    await setup.createGrid(3, 5);
+    expect(setup.store.addNode).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      type: 'ai-storyboard',
+      data: expect.objectContaining({ storyboardRows: 3, storyboardCols: 5, filePath: '/project/image.png' }),
+    }));
+  });
 
   it.each([true, false])('自定义宫格保留开窗时的来源和用户的裁切线（期间切换项目 %s）', async (switchProject) => {
     const setup = await setupImageFullscreen();

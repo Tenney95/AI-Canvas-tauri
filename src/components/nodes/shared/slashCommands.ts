@@ -77,6 +77,7 @@ const HORIZONTAL_STORYBOARD_OUTPUT = `最终只输出一张完整的横版故事
 export const STORYBOARD_GRIDS = [
   {
     id: 'grid-4',
+    rows: 2, cols: 2,
     title: '4宫格',
     storyMode: '剧情推演',
     icon: 'icon-park-outline:grid-four',
@@ -85,6 +86,7 @@ export const STORYBOARD_GRIDS = [
   },
   {
     id: 'grid-9',
+    rows: 3, cols: 3,
     title: '9宫格',
     storyMode: '情绪递进',
     icon: 'icon-park-outline:grid-nine',
@@ -93,6 +95,7 @@ export const STORYBOARD_GRIDS = [
   },
   {
     id: 'grid-15',
+    rows: 3, cols: 5,
     title: '15宫格',
     storyMode: '连贯分镜',
     icon: 'mdi:grid',
@@ -101,6 +104,7 @@ export const STORYBOARD_GRIDS = [
   },
   {
     id: 'grid-16',
+    rows: 4, cols: 4,
     title: '16宫格',
     storyMode: '动作序列',
     icon: 'icon-park-outline:grid-sixteen',
@@ -109,6 +113,7 @@ export const STORYBOARD_GRIDS = [
   },
   {
     id: 'grid-25',
+    rows: 5, cols: 5,
     title: '25宫格',
     storyMode: '创意分镜',
     icon: 'icon-park-outline:grid-sixteen',

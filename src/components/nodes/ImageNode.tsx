@@ -486,7 +486,7 @@ function AIImageNode({ id, data, selected }: { id: string; data: BaseNodeData; s
       const name = source.data.label || t('图像');
       const label = lines
         ? t('{name} 自定义宫格{rows}×{cols}', { name, rows, cols })
-        : t('{name} 宫格{side}×{side}', { name, side: rows });
+        : t('{name} 宫格{rows}×{cols}', { name, rows, cols });
       live.addNode({
         id: `node-${generateId()}`,
         type: 'ai-storyboard',
@@ -499,15 +499,15 @@ function AIImageNode({ id, data, selected }: { id: string; data: BaseNodeData; s
         },
       });
       live.showToast(lines ? t('已按线生成 {rows}×{cols} 自定义宫格节点', { rows, cols })
-        : t('已生成 {side}×{side} 宫格分镜节点', { side: rows }));
+        : t('已生成 {rows}×{cols} 宫格分镜节点', { rows, cols }));
     } finally {
       cancelCanvasDerivation(guard);
     }
   }, [t]);
 
-  const handleMultiGrid = useCallback((side: number) => {
+  const handleMultiGrid = useCallback((rows: number, cols: number) => {
     const request = beginGrid();
-    if (request) return createGrid(request, side, side);
+    if (request) return createGrid(request, rows, cols);
   }, [beginGrid, createGrid]);
   const handleOpenCustomGrid = useCallback(() => {
     if (!customGrid) setCustomGrid(beginGrid());

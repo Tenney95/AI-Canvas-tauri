@@ -83,7 +83,6 @@ const imageEditor: Record<string, string> = {
   "高清超分": "Upscale",
   "自动识别主体": "Detect subject automatically",
   "宫格裁切": "Grid crop",
-  "{count}宫格": "{count}-cell grid",
   "自定义裁切": "Custom crop",
   "画笔 {mode} B": "Brush {mode} B",
   "(擦除模式)": "(erase mode)",
