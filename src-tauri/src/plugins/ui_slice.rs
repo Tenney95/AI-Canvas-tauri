@@ -303,6 +303,14 @@ fn has_only_fields(value: &Value, fields: &[&str]) -> bool {
     value.as_object().is_some_and(|object| object.keys().all(|key| fields.contains(&key.as_str())))
 }
 
+fn is_slice_asset_entry(name: &str) -> bool {
+    name.strip_prefix("assets/slice-")
+        .and_then(|stem| stem.strip_suffix(".png"))
+        .filter(|number| number.len() == 3 && number.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|number| number.parse::<usize>().ok())
+        .is_some_and(|number| (1..=MAX_ITEMS).contains(&number))
+}
+
 fn decode_draft_png(bytes: &[u8]) -> Result<RgbaImage, String> {
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         || bytes.get(12..16) != Some(&b"IHDR"[..])
@@ -485,13 +493,13 @@ pub(super) fn open_draft<R: Runtime>(
     if archive.len() < 3 || archive.len() != entry_count {
         return Err("工作稿条目数无效".into());
     }
-    let mut names = std::collections::HashSet::new();
+    let mut names = std::collections::HashSet::with_capacity(entry_count);
     for index in 0..archive.len() {
         let entry = archive.by_index(index).map_err(|_| "工作稿条目不可读")?;
         let name = entry.name();
         let allowed = matches!(name, "manifest.json" | "review.json" | "source.png")
             || generation_entry(name)
-            || (1..=pixels::MAX_ITEMS).any(|number| name == format!("assets/slice-{number:03}.png"));
+            || is_slice_asset_entry(name);
         if !allowed || !names.insert(name.to_owned()) { return Err("工作稿包含重复或不支持的条目".into()); }
     }
     let manifest_bytes = read_zip_entry(&mut archive, "manifest.json", 4 * 1024 * 1024, cancel)?;
@@ -525,6 +533,7 @@ pub(super) fn open_draft<R: Runtime>(
         return Err("工作稿原图摘要不匹配".into());
     }
     let original = decode_draft_png(&source_bytes)?;
+    drop(source_bytes);
     if original.dimensions() != source.image.dimensions() || original.as_raw() != source.image.as_raw() {
         return Err("工作稿原图与当前图片像素不同".into());
     }
@@ -591,17 +600,20 @@ pub(super) fn open_draft<R: Runtime>(
         if pixels::digest(&before) != asset.before_sha256 || pixels::digest(&after) != asset.after_sha256 {
             return Err("生成前后图摘要不匹配".into());
         }
-        let (before, after) = (decode_draft_png(&before)?, decode_draft_png(&after)?);
+        let before_image = decode_draft_png(&before)?;
+        drop(before);
+        let after_image = decode_draft_png(&after)?;
+        drop(after);
         scratch.resize(width as usize * height as usize * 4, 0);
         pixels::render(&source.image, &item, &mut scratch, cancel)?;
-        if before.dimensions() != (width, height) || before.as_raw() != &scratch {
+        if before_image.dimensions() != (width, height) || before_image.as_raw() != &scratch {
             return Err("生成前后图与原始素材或摆放区域不一致".into());
         }
-        if version.placement.is_none() && after != fit_generation(generated.clone(), width, height) {
+        if version.placement.is_none() && after_image != fit_generation(generated.clone(), width, height) {
             return Err("旧版生成后图片与生成原图及摆放区域不一致".into());
         }
-        let (placed, placement) = place_generation(generated, &before, version.align_subject());
-        if version.placement.is_some_and(|recorded| recorded != placement || after != placed) {
+        let (placed, placement) = place_generation(generated, &before_image, version.align_subject());
+        if version.placement.is_some_and(|recorded| recorded != placement || after_image != placed) {
             return Err("生成后图片或尺寸校验状态与对齐规则不一致".into());
         }
         version.placement = Some(placement);
@@ -1251,6 +1263,17 @@ mod tests {
         let path = crate::path_policy::canonicalize_simplified(path).unwrap();
         let identity = file_id::get_file_id(&path).unwrap();
         UiSliceSelection { path, identity, archive_name: None }
+    }
+
+    #[test]
+    fn ui_slice_archive_entry_names_use_exact_canonical_indices() {
+        for index in 1..=MAX_ITEMS {
+            assert!(is_slice_asset_entry(&format!("assets/slice-{index:03}.png")));
+        }
+        for name in ["assets/slice-000.png", "assets/slice-129.png", "assets/slice-01.png",
+            "assets/slice-0001.png", "assets/slice-+01.png", "assets/slice-001.PNG", "other/slice-001.png"] {
+            assert!(!is_slice_asset_entry(name));
+        }
     }
 
     #[test]
