@@ -4,7 +4,9 @@
 import { useAppStore } from '../../store/useAppStore';
 import { t } from '../../i18n';
 import { isRemoteMediaUrl } from '../../utils/mediaUrl';
+import { getGenerationNodeType } from '../../utils/nodeGeneration';
 import { readFileToDataUrl, getFileCategory, getAssetUrlFromPath } from '../fileService';
+import { isTauriEnv } from '../fs/core';
 import { imageUrlReachable, resolveNodeImageUrl, mergeImageWithOverlays } from './imageUtils';
 import { cropImageCell, cropImageByRanges } from '../../components/nodes/shared/image/imageUtils';
 import { parseDramaMentionId } from '../../types/dramaAssets';
@@ -63,6 +65,18 @@ function promptImageFields(data?: BaseNodeData) {
 function promptNodeImageUrl(data: BaseNodeData): string | undefined {
   const url = data.imageUrl || data.thumbnailUrl;
   return typeof url === 'string' && url.trim() ? url : undefined;
+}
+
+async function readPromptAssetImage(path: string, name: string, signal?: AbortSignal): Promise<string> {
+  let dataUrl = await readFileToDataUrl(path, signal ? { signal } : undefined);
+  signal?.throwIfAborted();
+  if (!dataUrl && isTauriEnv()) {
+    const { readRelocatedAssetImage } = await import('../fs/assetFileMove');
+    dataUrl = await readRelocatedAssetImage(path, signal);
+  }
+  signal?.throwIfAborted();
+  if (!dataUrl) throw new Error(t('参考图引用已失效：{name}', { name }));
+  return dataUrl;
 }
 
 function resolvePromptDramaImageRef(
@@ -253,10 +267,9 @@ export async function resolvePromptToChatContent(rawPrompt: string, options?: { 
         const key = `asset:${match[1]}`;
         let idx = imageKeyToIndex.get(key);
         if (idx === undefined) {
-          const dataUrl = await readFileToDataUrl(assetPath, signal ? { signal } : undefined);
-          if (dataUrl) idx = appendImage(key, { url: dataUrl });
+          idx = appendImage(key, { url: await readPromptAssetImage(assetPath, assetName, signal) });
         }
-        if (idx !== undefined) parts.push(`图片${idx}`);
+        parts.push(`图片${idx}`);
       }
       lastIndex = chipRegex.lastIndex;
       continue;
@@ -538,9 +551,7 @@ async function resolvePromptReferences(
       signal?.throwIfAborted();
     }
     if (category === 'image' && !assetImageMap.has(m[1])) {
-      const dataUrl = await readFileToDataUrl(p, signal ? { signal } : undefined);
-      signal?.throwIfAborted();
-      if (dataUrl) assetImageMap.set(m[1], dataUrl);
+      assetImageMap.set(m[1], await readPromptAssetImage(p, name, signal));
     }
   }
 
@@ -736,7 +747,7 @@ async function resolvePromptReferences(
       return mediaLabel('image', idx);
     }
 
-    if (nodeType === 'ai-text' || nodeType === 'source-text') {
+    if (getGenerationNodeType(nodeType) === 'ai-text') {
       const output = node.data.output as string | undefined;
       if (typeof output === 'string' && output.trim()) return output;
       return '';

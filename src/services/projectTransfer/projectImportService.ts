@@ -1,6 +1,7 @@
 /** 项目包预览与更新编排。会话仅驻留内存，任何预览都不写已有项目。 */
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
+import { exists } from '@tauri-apps/plugin-fs';
 import * as files from '../fileService';
 import { readArchiveProject, readArchiveChat, readArchiveEpisodes, restoreProjectArchive,
   type ProjectArchiveManifest, type ProjectArchiveChatPayload, type ProjectImportResult } from './projectTransferService';
@@ -24,10 +25,10 @@ import { normalizeConversationWorkbenchTarget } from '../chat/workbenchConversat
 import { openDB } from '../indexedDb/schema';
 import { assertLegacyProjectWritesAllowed } from '../indexedDb/legacyProjectWriteGuard';
 import { throwProjectImportCommitFailure } from './projectImportOutcome';
-import { verifyPreparedProjectImportMedia } from './projectImportResumeService';
+import { resumeProjectImportOperation, verifyPreparedProjectImportMedia } from './projectImportResumeService';
 import { assertLegacyProjectArchiveRoots } from './projectArchiveRoots';
 import type { NativeProjectImportTransfer } from './nativeProjectImportTransfer';
-export { resumeProjectImportOperation } from './projectImportResumeService';
+export { resumeProjectImportOperation };
 
 /** 接收端重建本机令牌；可交换语义不含该令牌，旧候选还受 exchangeEpoch 约束。 */
 function restoreImportedGraphRevisions(records: ProjectSaveData[], before: readonly ProjectSaveData[]): ProjectSaveData[] {
@@ -62,8 +63,7 @@ export function nativeImportPreview(sessionId: string, targetId: string,
     label: change.entityKey }));
   return { sessionId, targetId, expectedRecords: [], expectedState: null,
     local: null as unknown as ExchangeCapture, incoming: null as unknown as ExchangeCapture,
-    plan: { ...nativeUpdate.plan, changes, alreadyApplied: changes.length === 0 && !nativeUpdate.editorChoiceRequired
-      && !nativeUpdate.pendingOutputs.length } as unknown as ProjectMergePlan,
+    plan: { ...nativeUpdate.plan, changes, alreadyApplied: nativeUpdate.alreadyApplied } as unknown as ProjectMergePlan,
     baseStatus: 'found', localDirectory: '', incomingHead: null, localHead: null, nativeUpdate };
 }
 export interface ProjectImportOptions extends NativeProjectImportTransfer {
@@ -73,7 +73,11 @@ export interface ProjectImportOptions extends NativeProjectImportTransfer {
 const sessions = new Map<string, PreparedProjectImport>();
 const cleanedSessions = new WeakSet<PreparedProjectImport>();
 const sessionCleanups = new WeakMap<PreparedProjectImport, Promise<void>>();
-const importAttempts = new WeakMap<PreparedProjectImport, { intent: string; result: Promise<ProjectImportResult> }>();
+interface ImportIntent { intent: string; preview: ProjectImportPreview | null }
+const importAttempts = new WeakMap<PreparedProjectImport, ImportIntent & { result: Promise<ProjectImportResult> }>();
+type ImportCounts = Pick<ProjectImportResult, 'assetCount' | 'conversationCount' | 'memoryCount'>;
+const frozenUpdates = new WeakMap<PreparedProjectImport, ImportIntent & { operationId: string; counts: ImportCounts }>();
+const recoveryCopyIds = new WeakMap<ProjectImportPreview, string>();
 const successfulImportSessions = new WeakSet<PreparedProjectImport>();
 const sessionControllers = new WeakMap<PreparedProjectImport, AbortController>();
 const sessionReaders = new WeakMap<PreparedProjectImport, Set<Promise<void>>>();
@@ -112,7 +116,7 @@ export async function closePreparedProjectImport(session: PreparedProjectImport)
   sessionControllers.get(session)?.abort();
   await Promise.all([...(sessionReaders.get(session) ?? [])]);
   // journal 已冻结原暂存引用；pending/失败/未知提交都不能因关闭预览丢掉恢复来源。
-  if (importAttempts.has(session) && !successfulImportSessions.has(session)) return;
+  if ((importAttempts.has(session) || frozenUpdates.has(session)) && !successfulImportSessions.has(session)) return;
   let pending = sessionCleanups.get(session);
   if (!pending) {
     pending = files.deleteProjectDataDir(session.stagingProjectId, { throwOnError: true }).then(() => { cleanedSessions.add(session); });
@@ -364,8 +368,11 @@ async function historyRows(session: PreparedProjectImport, records: ProjectSaveD
 }
 
 /** 恢复点的媒体也复制到独立路径，之后编辑原文件不会改掉恢复点字节。 */
-async function freezeRecovery(capture: ExchangeCapture, records: ProjectSaveData[], directory: string, options: Pick<ProjectImportOptions, 'signal' | 'onTransfer'> = {}) {
-  const operationId = crypto.randomUUID(), paths = new Map<string, string>();
+async function freezeRecovery(capture: ExchangeCapture, records: ProjectSaveData[], directory: string, options: Pick<ProjectImportOptions, 'signal' | 'onTransfer'> = {},
+  preview?: ProjectImportPreview) {
+  const previous = preview && recoveryCopyIds.get(preview);
+  const operationId = previous ?? crypto.randomUUID(), paths = new Map<string, string>();
+  if (preview) recoveryCopyIds.set(preview, operationId);
   const assets = capture.snapshot.entities.filter((item) => item.kind === 'file').map((entity) => {
     const descriptor = capture.snapshot.media.find((item) => item.id === entity.data.mediaId)!;
     const path = capture.files.get(entity.id)!;
@@ -373,34 +380,65 @@ async function freezeRecovery(capture: ExchangeCapture, records: ProjectSaveData
     paths.set(entity.id, `imports/${operationId}/${destinationPath}`);
     return { path, destinationPath, bytes: descriptor.bytes, sha256: descriptor.sha256 };
   });
-  options.signal?.throwIfAborted(); options.onTransfer?.(operationId);
-  await invoke('publish_project_import_assets', { stagingDir: directory, projectDir: directory, operationId, assets });
+  const frozen = assets.map((asset) => ({ path: `imports/${operationId}/${asset.destinationPath}`, bytes: asset.bytes, sha256: asset.sha256 }));
+  options.signal?.throwIfAborted();
+  if (previous && await exists(files.joinPath(directory, 'imports', previous))) {
+    await verifyPreparedProjectImportMedia(directory, frozen);
+  } else {
+    options.onTransfer?.(operationId);
+    await invoke('publish_project_import_assets', { stagingDir: directory, projectDir: directory, operationId, assets });
+  }
   options.signal?.throwIfAborted();
   const identities = capture.identities.map((identity) => identity.kind === 'file' && paths.has(identity.id) ? { ...identity, localId: paths.get(identity.id)! } : { ...identity });
   return { records: materializeExchangeSnapshot(capture.snapshot, identities, records, records[0].dataFolder ?? records[0].id, paths), identities,
-    assets: assets.map((asset) => ({ path: `imports/${operationId}/${asset.destinationPath}`, bytes: asset.bytes, sha256: asset.sha256 })) };
+    assets: frozen };
+}
+
+function importResult(records: ProjectSaveData[], counts: ImportCounts): ProjectImportResult {
+  const record = records[0];
+  return { projectId: record.id, projectName: record.name, createdAt: record.createdAt, updatedAt: record.updatedAt,
+    dataFolder: record.dataFolder ?? record.id, settings: record.settings, series: record.series,
+    episodes: records.slice(1).map((item) => toProjectSummaryRecord(item)!), warnings: [], missingAssetCount: 0, ...counts };
 }
 
 export function applyProjectImport(session: PreparedProjectImport, preview: ProjectImportPreview | null,
   choices: Readonly<Record<string, ProjectMergeSide>>, options: ProjectImportOptions, assertCurrent?: () => void): Promise<ProjectImportResult> {
   requireSession(session);
   if (session.manifest.formatVersion === 4) return Promise.reject(new Error('新结构项目包不能通过旧项目更新入口应用'));
-  const intent = JSON.stringify([preview?.expectedRecords, preview?.expectedState, choices, options.appendChat, options.appendMemories, options.independent]);
+  const intent = JSON.stringify([Object.keys(choices).sort().map((key) => [key, choices[key]]),
+    options.appendChat, options.appendMemories, options.independent]);
   const previous = importAttempts.get(session);
-  if (previous) {
-    if (previous.intent !== intent) return Promise.reject(new Error('该预览已有提交尝试，请先核对原操作并重新预览'));
-    return previous.result;
-  }
+  const frozen = frozenUpdates.get(session);
+  const accepted = previous ?? frozen;
+  if (accepted && (accepted.preview !== preview || accepted.intent !== intent)) return Promise.reject(new Error('该预览已有提交尝试，请先核对原操作并重新预览'));
+  if (previous) return previous.result;
   const controller = new AbortController(); sessionControllers.set(session, controller);
   const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
-  const result = applyPreparedProjectImport(session, preview, structuredClone(choices), { ...options, signal }, assertCurrent);
-  importAttempts.set(session, { intent, result });
-  void result.then(() => { successfulImportSessions.add(session); }, () => undefined);
+  const run = async () => {
+    try {
+      let imported: ProjectImportResult;
+      if (frozen) {
+        const restored = await resumeProjectImportOperation(frozen.operationId, { signal, assertCurrent, onTransfer: options.onTransfer });
+        imported = importResult(restored.records, frozen.counts);
+      } else {
+        imported = await applyPreparedProjectImport(session, preview, structuredClone(choices), { ...options, signal }, assertCurrent,
+          preview ? (operationId, counts) => frozenUpdates.set(session, { intent, preview, operationId, counts }) : undefined);
+      }
+      successfulImportSessions.add(session);
+      return imported;
+    } catch (error) {
+      if (preview) importAttempts.delete(session);
+      throw error;
+    }
+  };
+  const result = preview ? withPreparedProjectImportRead(session, run) : run();
+  importAttempts.set(session, { intent, preview, result });
   return result;
 }
 
 async function applyPreparedProjectImport(session: PreparedProjectImport, preview: ProjectImportPreview | null,
-  choices: Readonly<Record<string, ProjectMergeSide>>, options: ProjectImportOptions, assertCurrent?: () => void): Promise<ProjectImportResult> {
+  choices: Readonly<Record<string, ProjectMergeSide>>, options: ProjectImportOptions, assertCurrent?: () => void,
+  onFrozen?: (operationId: string, counts: ImportCounts) => void): Promise<ProjectImportResult> {
   requireSession(session);
   await assertLegacyProjectWritesAllowed(await openDB());
   if (!preview && !session.bundle) return restoreProjectArchive(session.archivePath, undefined, options, session);
@@ -423,7 +461,7 @@ async function applyPreparedProjectImport(session: PreparedProjectImport, previe
     incomingAssets.push({ ...digest, destinationPath }); paths.set(entity.id, `imports/${operationId}/${destinationPath}`);
   }
   if (preview && !configValuesEqual(preview.expectedRecords, await readProjectImportScope(ownerId))) throw new Error('项目在预览后发生变化，请重新对比');
-  await beginProjectImportOperation(operationId, ownerId, session.stagingProjectId, session.stagingFolder);
+  if (!preview) await beginProjectImportOperation(operationId, ownerId, session.stagingProjectId, session.stagingFolder);
   options.signal?.throwIfAborted();
   // 文件映射使用接收端的实际相对路径，同时保留被替换位置的本机墓碑。
   const identities = remapImportIdentities(
@@ -457,7 +495,7 @@ async function applyPreparedProjectImport(session: PreparedProjectImport, previe
   }
   const headers = new Map([...graph.ancestors, ...(session.bundle?.ancestors ?? [])].filter((item) => !revisions.has(item.revisionId) && item.lineageId === state?.lineageId).map((item) => [item.revisionId, item]));
   const history = await historyRows(session, records, options, identities);
-  const recovery = preview ? await freezeRecovery(preview.local, preview.expectedRecords, targetDir, options) : null;
+  const recovery = preview ? await freezeRecovery(preview.local, preview.expectedRecords, targetDir, options, preview) : null;
   const commit: ProjectImportCommit = { operationId, expectedRecords: preview?.expectedRecords ?? [], records,
     expectedState: preview?.expectedState ?? null, state, revisions: [...revisions.values()], ancestors: [...headers.values()], history, label: '导入更新前',
     assertCurrent: () => { options.signal?.throwIfAborted(); assertCurrent?.(); }, signal: options.signal,
@@ -466,8 +504,13 @@ async function applyPreparedProjectImport(session: PreparedProjectImport, previe
     const media = snapshot.media.find((item) => item.id === entity.data.mediaId)!;
     return { path: safeExchangePath(paths.get(entity.id)!), bytes: media.bytes, sha256: media.sha256 };
   });
+  const counts = { assetCount: paths.size, conversationCount: history.filter((row) => row.store === 'chatConversations').length,
+    memoryCount: history.filter((row) => row.store === 'projectMemories').length };
+  commit.assertCurrent?.();
   await savePreparedProjectImportOperation(operationId, { commit, media: { mode: 'publish', targetFolder: folder,
-    assets: incomingAssets, required: [...required, ...(recovery?.assets ?? [])], verified: true } });
+    assets: incomingAssets, required: [...required, ...(recovery?.assets ?? [])], verified: true } },
+    preview ? { stagingProjectId: session.stagingProjectId, stagingFolder: session.stagingFolder } : undefined);
+  onFrozen?.(operationId, counts);
   options.signal?.throwIfAborted();
   await advanceProjectImportOperation(operationId, 'media_publishing');
   options.onTransfer?.(operationId);
@@ -485,11 +528,7 @@ async function applyPreparedProjectImport(session: PreparedProjectImport, previe
   } catch (error) {
     return throwProjectImportCommitFailure(error, operationId, ownerId, committed, () => readProjectImportOperation(operationId));
   }
-  const record = records[0];
-  return { projectId: ownerId, projectName: record.name, createdAt: record.createdAt, updatedAt: record.updatedAt, dataFolder: folder,
-    settings: record.settings, series: record.series, episodes: records.slice(1).map((item) => toProjectSummaryRecord(item)!), warnings: [],
-    assetCount: paths.size, missingAssetCount: 0, conversationCount: history.filter((row) => row.store === 'chatConversations').length,
-    memoryCount: history.filter((row) => row.store === 'projectMemories').length };
+  return importResult(records, counts);
 }
 
 /** 恢复也是一次新的本机修订；不倒退写入代际，也不撤销已经处理的远端父链。 */

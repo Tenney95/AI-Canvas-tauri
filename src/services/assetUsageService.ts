@@ -429,7 +429,8 @@ export async function loadAssetUsage(target: AssetUsageProbe | readonly AssetUsa
   for (const workflow of latest.workflows) if (matchesAssetUsage(workflowReferences(workflow), target, { globalKinds })) add({ key: `workflow:${workflow.id}`, kind: 'workflow', name: workflow.name, live: true });
   for (const preset of latest.userPresets) if (matchesAssetUsage(preset, target, { globalKinds })) add({ key: `preset:${preset.id}`, kind: 'preset', name: preset.name, live: true });
   const base = await getBaseDir(); check(signal);
-  for (const details of await getAssetImageRecords(signal)) if (matchesAssetUsage(details, target, { root: base ?? undefined, globalKinds })) {
+  const usedImages = await getAssetImageRecords(signal, (record) => matchesAssetUsage(record, target, { root: base ?? undefined, globalKinds }));
+  for (const details of usedImages) {
     add({ key: `image-details:${details.id}`, kind: 'image-details', name: details.fileName });
   }
   check(signal);

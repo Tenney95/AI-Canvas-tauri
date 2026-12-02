@@ -1,6 +1,7 @@
 import { act } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import TextNodeToolbar from '../../src/components/nodes/shared/TextNodeToolbar';
+import { resolvePromptWithImageRefs } from '../../src/services/ai/promptResolver';
 import { executeGenerationWithImagePromptChoice } from '../../src/services/imagePromptOverflowService';
 import { useAppStore } from '../../src/store/useAppStore';
 import type { BaseNodeData, ModelOption } from '../../src/types';
@@ -30,8 +31,10 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function mount(output: string, prompt: string) {
-  const data: BaseNodeData = { type: 'ai-text', label: '剧情', output, prompt, model: 'general/writer', provider: 'general' };
+async function mount(output: string, prompt: string, type: 'ai-text' | 'ai-markdown' = 'ai-text') {
+  const data: BaseNodeData = { type, label: '剧情', output, prompt, model: 'general/writer', provider: 'general' };
+  const onChangeOutput = vi.fn();
+  const onFullscreen = vi.fn();
   useAppStore.setState({
     currentProjectId: 'project',
     config: {
@@ -46,9 +49,10 @@ async function mount(output: string, prompt: string) {
     selectedNodeIds: ['script'],
   });
   await act(async () => {
-    renderer.updateContainer(<TextNodeToolbar nodeId="script" data={data} onCopy={vi.fn()} onClearEmptyLines={vi.fn()}
-      onShowPrompt={vi.fn()} onFullscreen={vi.fn()} />, root, null);
+    renderer.updateContainer(<TextNodeToolbar nodeId="script" data={data} onChangeOutput={onChangeOutput}
+      onFullscreen={onFullscreen} />, root, null);
   });
+  return { onChangeOutput, onFullscreen };
 }
 
 function button(label: string) {
@@ -57,10 +61,11 @@ function button(label: string) {
   return item!;
 }
 
-async function click(label: string) {
+async function click(label: string, currentTarget?: { closest: (selector: string) => unknown }) {
   const item = button(label);
   expect(item.props.disabled).not.toBe(true);
-  await act(async () => { (item.props.onClick as (event: { stopPropagation(): void }) => void)({ stopPropagation() {} }); });
+  const event = { stopPropagation() {}, currentTarget };
+  await act(async () => { await (item.props.onClick as (e: typeof event) => void | Promise<void>)(event); });
 }
 
 function control(type: string) {
@@ -112,6 +117,44 @@ it('15 宫格预选项目图片模型，确认后使用新模型、补充要求�
   expect(result.data.prompt).toContain('三行五列');
   expect(edges).toEqual([expect.objectContaining({ source: 'script', target: result.id })]);
   expect(executeGenerationWithImagePromptChoice).toHaveBeenCalledExactlyOnceWith(result.id);
+});
+
+it('Markdown 节点生成 15 宫格时，图片模型读到引用中的 Markdown 原文', async () => {
+  const markdown = '# 雨夜\n\n车站只剩下**最后一盏灯**。';
+  await mount(markdown, '原提示词', 'ai-markdown');
+  await click('宫格分镜');
+  await click('连贯分镜15宫格');
+  await click('生成');
+
+  const { nodes: canvasNodes, edges } = useAppStore.getState();
+  expect(canvasNodes).toHaveLength(2);
+  const result = canvasNodes[1];
+  expect(edges).toEqual([expect.objectContaining({ source: 'script', target: result.id })]);
+  expect(executeGenerationWithImagePromptChoice).toHaveBeenCalledExactlyOnceWith(result.id);
+  const prompt = result.data.prompt!;
+  expect(prompt).toContain('@{script:剧情}');
+  expect(await resolvePromptWithImageRefs(prompt)).toEqual({
+    prompt: prompt.replace('@{script:剧情}', markdown), imageUrls: [],
+  });
+});
+
+it.each(['ai-text', 'ai-markdown'] as const)('%s 的共用工具操作当前节点和原文', async (type) => {
+  const original = '# 剧情\n\n\n**雨停了**';
+  const { onChangeOutput, onFullscreen } = await mount(original, '备用提示词', type);
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  await click('复制');
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(original);
+  await click('清除空行');
+  expect(onChangeOutput).toHaveBeenCalledExactlyOnceWith('# 剧情\n\n**雨停了**');
+  await click('反推提示词');
+  expect(useAppStore.getState().reversePromptRequest).toMatchObject({ kind: 'text', sourceNodeId: 'script', text: original });
+  await click('全屏显示');
+  expect(onFullscreen).toHaveBeenCalledOnce();
+  const rect = { left: 10, width: 280, bottom: 190 };
+  const currentTarget = { closest: () => ({ getBoundingClientRect: () => rect }) };
+  await click('查看提示词', currentTarget);
+  expect(useAppStore.getState()).toMatchObject({ activeNodeId: 'script', dialogPosition: { x: 150, y: 190 } });
 });
 
 it('切换分镜风格只替换预设段落，保留手写要求、节点及素材引用', async () => {

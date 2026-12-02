@@ -23,6 +23,8 @@ const LONG_PRESS_MS = 600;
 
 interface UseToolbarEditOptions {
   nodeType: string;
+  /** 多种节点共用布局时，插件按当前节点的实际类型筛选。 */
+  pluginNodeType?: string;
 }
 
 export interface UseToolbarEditReturn {
@@ -64,7 +66,7 @@ export interface UseToolbarEditReturn {
   removedButtons: ToolbarButtonDef[];
 }
 
-export function useToolbarEdit({ nodeType }: UseToolbarEditOptions): UseToolbarEditReturn {
+export function useToolbarEdit({ nodeType, pluginNodeType = nodeType }: UseToolbarEditOptions): UseToolbarEditReturn {
   const t = useT();
   const savedLayout = useAppStore((s) => s.toolbarLayouts[nodeType]);
   const setToolbarLayout = useAppStore((s) => s.setToolbarLayout);
@@ -72,8 +74,8 @@ export function useToolbarEdit({ nodeType }: UseToolbarEditOptions): UseToolbarE
 
   const registry = useMemo(() => [
     ...getButtonRegistry(nodeType).map((button) => ({ ...button, label: t(button.label) })),
-    ...getPluginToolbarButtonRegistry(installedPlugins, nodeType),
-  ], [installedPlugins, nodeType, t]);
+    ...getPluginToolbarButtonRegistry(installedPlugins, pluginNodeType),
+  ], [installedPlugins, nodeType, pluginNodeType, t]);
 
   const [isEditing, setIsEditing] = useState(false);
   const [dirtyLayout, setDirtyLayoutState] = useState<ToolbarLayout | null>(null);

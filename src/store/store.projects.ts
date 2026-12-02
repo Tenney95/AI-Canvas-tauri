@@ -74,7 +74,7 @@ interface NativeRuntime {
   mediaGeneration?: number;
 }
 
-function nativeCanvasDocumentChanged(saved: NativeRuntime['savedView'], state: AppState): boolean {
+function canvasDocumentChanged(saved: NativeRuntime['savedView'], state: AppState): boolean {
   // 流程图的选中和测量变化不会改变用户编辑的内容。
   const nodeContent = (node: Node<BaseNodeData>) => ({ ...node, selected: undefined, measured: undefined, dragging: undefined, resizing: undefined });
   const edgeContent = (edge: Edge) => ({ ...edge, selected: undefined });
@@ -84,7 +84,7 @@ function nativeCanvasDocumentChanged(saved: NativeRuntime['savedView'], state: A
 }
 
 function nativeCanvasHasUnsavedEdits(runtime: NativeRuntime | undefined, state: AppState): boolean {
-  return !runtime || runtime.library !== state.dramaAssets || nativeCanvasDocumentChanged(runtime.savedView, state);
+  return !runtime || runtime.library !== state.dramaAssets || canvasDocumentChanged(runtime.savedView, state);
 }
 
 function nativeLibraryContentChanged(saved: DramaAssetLibrary, current: DramaAssetLibrary): boolean {
@@ -185,7 +185,7 @@ async function activateNativeProject(set: ProjectSliceSet, get: ProjectSliceGet,
   let view: NativeRuntime['savedView'] = loadedView, dramaAssets = loadedLibrary;
   if (previousView) {
     // 分集结构事务只更新元数据。匹配实际落盘版本后，沿用这些版本上的实时编辑和保存基线。
-    if (nativeCanvasDocumentChanged(previousView.savedView, current)) {
+    if (canvasDocumentChanged(previousView.savedView, current)) {
       const before = previousView.loaded.selection.canvas;
       if (before?.id !== canvas?.id || before?.revision !== canvas?.revision || before?.storageRootRef !== canvas?.storageRootRef) {
         throw new Error('画布已变化，当前编辑已保留');
@@ -633,6 +633,27 @@ function invalidateSeriesLibrarySave() {
   seriesLibrarySaveEpoch += 1;
 }
 const importPreviewGuards = new WeakMap<ProjectImportPreview, () => void>();
+type LegacyImportView = Pick<AppState, 'currentProjectId' | 'projectName' | 'projects' | 'nodes' | 'edges' | 'groups' | 'dramaAssets'>;
+const loadedLegacyImportViews = new WeakMap<ProjectSliceGet, (current: AppState) => boolean>();
+
+/** 续办会重载画布。只用已读回或已确认保存的视图判断编辑是否仍在内存里。 */
+function legacyImportViewMatches({ currentProjectId, projectName, projects, nodes, edges, groups, dramaAssets }: LegacyImportView) {
+  const ownerId = projects.find((item) => item.id === currentProjectId)?.parentId ?? currentProjectId;
+  const family = (rows: CanvasProject[]) => rows.filter((item) => item.id === ownerId || item.parentId === ownerId);
+  const summaries = new Map(family(projects).map((item) => [item.id, item]));
+  return (current: AppState) => {
+    if (current.currentProjectId !== currentProjectId || current.projectName !== projectName
+      || nativeLibraryContentChanged(dramaAssets, current.dramaAssets) || canvasDocumentChanged({ nodes, edges, groups }, current)) return false;
+    if (current.projects === projects) return true;
+    const latest = family(current.projects);
+    // 保存会更新摘要时间；两个摘要的业务字段仍须相同。
+    return summaries.size === latest.length && latest.every((now) => {
+      const previous = summaries.get(now.id);
+      return previous === now || !!previous && configValuesEqual({ ...previous, updatedAt: now.updatedAt }, now);
+    });
+  };
+}
+
 
 function waitForProjectSaveQueue(projectId: string): Promise<void> {
   const queue = projectSaveQueues.get(projectId);
@@ -1085,7 +1106,7 @@ export type NativeMediaContext = typeof nativeMediaContext;
 const projectTransferContext = {
   NATIVE_PROJECT_PENDING_EDITS, nativeLibraryContentChanged, hasNativeProjectDrafts, nativeKnownIds,
   nativeRuntime, nativeBinding, loadProjectCatalog, activateNativeProject, runNativeImportMutation,
-  projectAssetSyncBarriers, projectImportsApplying, invalidateSeriesLibrarySave, importPreviewGuards,
+  projectAssetSyncBarriers, projectImportsApplying, invalidateSeriesLibrarySave, importPreviewGuards, legacyImportViewMatches, loadedLegacyImportViews,
   waitForProjectSaveQueue,
   getProjectSwitchSequence,
 };
@@ -1103,7 +1124,7 @@ export type SeriesStructureContext = ReturnType<typeof seriesStructureContext>;
 const projectNavigationContext = (rememberActiveProject: (id: string) => void) => ({
   NATIVE_PROJECT_PENDING_EDITS, nativeCanvasHasUnsavedEdits, hasMediaImportBlockingNavigation,
   nativeKnownIds, nativeRuntime, nativeBinding, loadProjectCatalog, activateNativeProject,
-  projectInitializations, episodeCreativeWrites, getProjectGroups, withLoadedProjectSummaries,
+  projectInitializations, episodeCreativeWrites, getProjectGroups, withLoadedProjectSummaries, legacyImportViewMatches, loadedLegacyImportViews,
   hasProjectCanvasData, rememberActiveProject, projectAssetSyncBarriers, projectImportsApplying,
   invalidateSeriesLibrarySave, waitForProjectSaveQueue, waitForLoadingPaint,
   getProjectSwitchSequence,
@@ -1132,6 +1153,8 @@ export const createProjectSlice: StateCreator<AppState, [], [], ProjectSlice> = 
     projectSaveOutcomes.set(get, runtime);
     // One subscription per Store survives action rebinding without duplicating observers.
     api.subscribe((state, previous) => {
+      if (state.currentProjectId !== previous.currentProjectId && (state.currentProjectId === null
+        || nativeBinding(state.projects.find((project) => project.id === state.currentProjectId)))) loadedLegacyImportViews.delete(get);
       if (state.currentProjectId !== previous.currentProjectId
         || state.projectLoadStatus === 'loading' && previous.projectLoadStatus !== 'loading'
         || state.projectExecutionContext?.runtimeEpoch !== previous.projectExecutionContext?.runtimeEpoch) {

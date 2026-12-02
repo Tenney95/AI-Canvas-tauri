@@ -39,7 +39,7 @@ vi.mock('../../src/services/indexedDb/nativeProjectRepository', async (original)
 }));
 vi.mock('../../src/services/indexedDbService', () => ({
   loadProjectAssetPathLookup: async () => (paths: string[]) => Promise.all(paths.map(() => io.index())),
-  getAssetIndexById: io.index, getAssetMetaById: io.tags, getAssetImageRecords: io.images, putAssetIndexes: io.repairIndexes,
+  getAssetIndexById: io.index, getAssetMetaById: io.tags, getAssetImageRecordsForAssets: io.images, putAssetIndexes: io.repairIndexes,
 }));
 
 import { walkDirectoryFiles } from '../../src/services/fs/assetLibrary';
@@ -139,6 +139,7 @@ it('同一素材的多个引用只捕获一次，图片元数据按读取顺序�
   expect(snapshots).toHaveLength(1);
   expect(snapshots[0].images).toEqual([image, second]);
   expect(snapshots[0].images?.[0].references).not.toBe(image.references);
+  expect(io.images).toHaveBeenCalledExactlyOnceWith(new Set([index.assetId]));
   expect(io.index).toHaveBeenCalledExactlyOnceWith(index.assetId);
 });
 

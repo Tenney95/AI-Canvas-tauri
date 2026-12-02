@@ -190,14 +190,15 @@ describe('云工作流参数默认展示', () => {
     const html = renderToStaticMarkup(<CloudWorkflowParameterField name="resolution" label="分辨率" type="number"
       value="1.6" min={1} max={2} step={0.5} onChange={ignoreChange} />);
     const sliderInput = html.match(/<input[^>]*type="range"[^>]*>/)?.[0] ?? '';
-    const numericInput = html.match(/<input[^>]*type="number"[^>]*>/)?.[0] ?? '';
+    const stepperInput = html.match(/<input[^>]*role="spinbutton"[^>]*>/)?.[0] ?? '';
     expect(sliderInput).toContain('class="ui-slider min-w-0"');
     expect(sliderInput).toContain('value="1.6"');
     expect(sliderInput).toContain('step="any"');
     expect(sliderInput).not.toContain('disabled=""');
-    expect(numericInput).toContain('class="ui-input ui-input--sm text-right tabular-nums"');
-    expect(numericInput).toContain('value="1.6"');
-    expect(html.indexOf(sliderInput)).toBeLessThan(html.indexOf(numericInput));
+    expect(html).toContain('ui-stepper ui-stepper--sm');
+    expect(stepperInput).toContain('class="ui-stepper__input"');
+    expect(stepperInput).toContain('value="1.6"');
+    expect(html.indexOf(sliderInput)).toBeLessThan(html.indexOf(stepperInput));
   });
 
   it('数值型分辨率使用固定端点，普通数字字段仍可输入', () => {
@@ -206,7 +207,8 @@ describe('云工作流参数默认展示', () => {
     const sliderInput = resolution.match(/<input[^>]*type="range"[^>]*>/)?.[0] ?? '';
     expect(sliderInput).toContain('min="0.2"');
     expect(sliderInput).toContain('max="4"');
-    expect(resolution).toContain('type="number"');
+    expect(resolution).toContain('role="spinbutton"');
+    expect(resolution).toContain('value="1.5"');
     const seed = renderToStaticMarkup(<CloudWorkflowParameterField name="seed" label="种子" type="number" value="0" onChange={ignoreChange} />);
     expect(seed).toContain('type="number"');
     expect(seed).toContain('value="0"');

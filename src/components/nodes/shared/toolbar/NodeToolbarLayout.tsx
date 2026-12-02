@@ -1,4 +1,5 @@
 import type { MouseEvent, ReactNode } from 'react';
+import type { NodeType } from '../../../../types';
 import { useToolbarEdit } from '../../../../hooks/useToolbarEdit';
 import { useAppStore } from '../../../../store/useAppStore';
 import { useNodePluginToolbar } from './NodePluginToolbarButtons';
@@ -18,6 +19,7 @@ export interface RenderedToolbarButton {
 interface NodeToolbarLayoutProps {
   nodeId: string;
   nodeType: 'ai-audio' | 'ai-video' | 'ai-text' | 'ai-panorama';
+  pluginNodeType?: NodeType;
   actions: Partial<Record<string, RenderedToolbarButton['onClick']>>;
   renderButton: (button: RenderedToolbarButton) => ReactNode;
   uploadOnly?: boolean;
@@ -26,11 +28,11 @@ interface NodeToolbarLayoutProps {
 }
 
 export default function NodeToolbarLayout({
-  nodeId, nodeType, actions, renderButton, uploadOnly, isButtonVisible, onPresetClick,
+  nodeId, nodeType, pluginNodeType, actions, renderButton, uploadOnly, isButtonVisible, onPresetClick,
 }: NodeToolbarLayoutProps) {
   const text = nodeType === 'ai-text';
   const panorama = nodeType === 'ai-panorama';
-  const edit = useToolbarEdit({ nodeType });
+  const edit = useToolbarEdit({ nodeType, pluginNodeType });
   const plugin = useNodePluginToolbar({ nodeId, ...(text ? { iconSize: 12, rounded: true } : {}) });
   const userPresets = useAppStore((state) => state.userPresets);
   const hiddenButtons = getHiddenDefaultToolbarButtons(edit.registry, edit.activeButtonKeys);

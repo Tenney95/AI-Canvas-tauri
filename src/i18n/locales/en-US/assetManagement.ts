@@ -1,5 +1,6 @@
 /** Creative asset selection, transfer, references, usage, and repair. */
 const assetManagement: Record<string, string> = {
+  "请在项目库打开该作品的导入恢复点，恢复缺失素材。": "Open this project’s import recovery points in the project library to restore the missing asset.",
   "{action} · {progress}%": "{action} · {progress}%",
   "画布撤销记录": "Canvas undo history",
   "没有匹配": "No matches",
@@ -151,7 +152,6 @@ const assetManagement: Record<string, string> = {
   "失效素材清理记录无效，请检查存储": "The missing media cleanup record is invalid. Check storage.",
   "素材已被清理，请重新加载后重试": "This media record has been cleared. Reload before retrying.",
   "失效素材清理批次无效": "The missing media cleanup batch is invalid",
-  "失效素材清理扫描超过上限，请按目录分批处理": "The missing media cleanup scan reached its limit. Process one folder at a time.",
   "失效素材清理已取消": "Missing media cleanup cancelled",
   "失效素材清理保存失败": "Could not save missing media cleanup",
   "失效素材清理读取失败": "Could not load missing media cleanup data",

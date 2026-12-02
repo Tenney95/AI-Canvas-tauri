@@ -382,6 +382,11 @@ async function packCapturedProjectArchive(capture: LegacyProjectArchiveCapture, 
     assetsDir,
     outputPath,
     expectedAssets,
+  }).catch(async (error: unknown) => {
+    if ((error instanceof Error ? error.message : error) !== 'project-archive-output-occupied') throw error;
+    // 原生端确认没有写入同名文件，现在才可以解除本次导出的占用。
+    await advanceLegacyArchiveExport(operationId, operation.sequence, 'output-occupied');
+    throw new Error('导出位置已有同名文件，请换一个文件名', { cause: error });
   });
   if (result.operationId !== operationId || !result.publicationRef || !result.archiveSha256) {
     throw new Error(`归档发布结果尚未确认，请核对原操作 ${operationId}；未推进协作版本，未自动重发`);

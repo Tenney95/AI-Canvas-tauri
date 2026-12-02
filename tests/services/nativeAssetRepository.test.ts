@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
-import { addNativeAssetsInTransaction, readNativeAsset, readNativeAssetsForProject, validateNativeAsset, type NativeAssetRecord } from '../../src/services/indexedDb/nativeAssetRepository';
+import { addNativeAssetsInTransaction, readNativeAsset, readNativeAssets, readNativeAssetsForProject, validateNativeAsset, type NativeAssetRecord } from '../../src/services/indexedDb/nativeAssetRepository';
 import { createNativeProject, EXCHANGE, openNativeProjectDatabase, transact } from '../../src/services/indexedDb/nativeProjectRepository';
 
 const asset = (): NativeAssetRecord => ({ assetId: 'na2-11111111-1111-4111-8111-111111111111',
@@ -33,6 +33,8 @@ describe('同库恢复素材身份', () => {
       }, [EXCHANGE]);
       await expect(readNativeAssetsForProject(first.project.id, { factory })).resolves.toEqual([row]);
       await expect(readNativeAssetsForProject(second.project.id, { factory })).rejects.toThrow('恢复素材');
+      await expect(readNativeAssets({ factory }, [row.assetId])).resolves.toEqual([row]);
+      await expect(readNativeAssets({ factory }, [other.assetId])).rejects.toThrow('恢复素材');
     } finally { db.close(); }
   });
 

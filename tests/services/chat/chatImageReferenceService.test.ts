@@ -32,6 +32,28 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); clearConversationFileGrants('chat-1'); });
 
 describe('chat image references', () => {
+  it('reports a missing asset image by name for chat and generation', async () => {
+    const read = vi.spyOn(files, 'readFileToDataUrl').mockResolvedValue(null);
+    const token = `@asset{${encodeURIComponent('/library/参考.png')}}`;
+    await expect(resolvePromptToChatContent(token)).rejects.toThrow('参考图引用已失效：参考.png');
+    await expect(resolvePromptWithImageRefs(token)).rejects.toThrow('参考图引用已失效：参考.png');
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses the verified move for an old desktop prompt and preserves direct read errors', async () => {
+    vi.spyOn(core, 'isTauriEnv').mockReturnValue(true);
+    const read = vi.spyOn(files, 'readFileToDataUrl').mockResolvedValue(null);
+    const moves = await import('../../../src/services/fs/assetFileMove');
+    const recover = vi.spyOn(moves, 'readRelocatedAssetImage').mockResolvedValue(dataUrl);
+    const token = `@asset{${encodeURIComponent('/old/参考.png')}}`;
+    expect((await resolvePromptToChatContent(token)).content).toContainEqual({ type: 'image_url', image_url: { url: dataUrl } });
+    expect((await resolvePromptWithImageRefs(token)).imageUrls).toEqual([dataUrl]);
+    const limit = new Error('图片超过读取上限');
+    read.mockRejectedValueOnce(limit);
+    await expect(resolvePromptWithImageRefs(token)).rejects.toBe(limit);
+    expect(recover).toHaveBeenCalledTimes(2);
+  });
+
   it('stores general chat references in their own scope without opening or creating a project', async () => {
     useAppStore.setState((state) => ({ currentProjectId: null,
       conversations: state.conversations.map((conversation) => ({ ...conversation, projectId: GENERAL_ASSISTANT_SCOPE_ID })) }));

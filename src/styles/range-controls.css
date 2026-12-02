@@ -65,12 +65,12 @@ html body input[type='range']:not([data-native-range])::-moz-range-track {
 }
 
 html body input[type='range']:not([data-native-range])::-moz-range-thumb {
-  width: 9px;
-  height: 9px;
+  width: 13px;
+  height: 13px;
   border: 2px solid var(--range-thumb-border, var(--theme-surface));
   border-radius: 50%;
   background: var(--range-thumb-color, var(--brand));
-  box-shadow: 0 2px 6px var(--black-alpha-30);
+  box-shadow: 0 0 0 1px var(--brand-alpha-30), 0 2px 6px var(--black-alpha-30);
 }
 
 html body input[type='range']:not([data-native-range]):disabled {

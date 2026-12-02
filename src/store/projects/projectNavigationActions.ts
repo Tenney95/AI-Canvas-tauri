@@ -61,6 +61,12 @@ export function createProjectNavigationActions(
   } = context;
   const loadNativeEntry = (projectId: string) => loadProjectCatalog(projectId)
     .catch((error: unknown) => readNativeEntryAfterCatalogError(projectId, error));
+  const setLoadedLegacyView = (view: Partial<AppState> & Pick<AppState, 'projects' | 'projectName' | 'nodes' | 'edges' | 'groups' | 'dramaAssets'>,
+    libraryConfirmed = true) => {
+    if (libraryConfirmed) context.loadedLegacyImportViews.set(get, context.legacyImportViewMatches({ ...view, currentProjectId: view.currentProjectId ?? get().currentProjectId }));
+    else context.loadedLegacyImportViews.delete(get);
+    set(view);
+  };
   return {
     createProject: async (name, options) => {
       const current = get();
@@ -424,7 +430,7 @@ export function createProjectNavigationActions(
               get().showToast('替代项目的所属剧集加载失败，已阻止空共享资料覆盖原数据', 'error');
               return;
             }
-            set({
+            setLoadedLegacyView({
               projects: withLoadedProjectSummaries(get().projects, data, ownerData),
               projectName: data.name,
               nodes: data.nodes as Node<BaseNodeData>[],
@@ -553,7 +559,7 @@ export function createProjectNavigationActions(
         }
 
         assertCanReplaceSource();
-        set({
+        setLoadedLegacyView({
           projects: withLoadedProjectSummaries(get().projects, data, ownerData),
           currentProjectId: id,
           projectExecutionContext: undefined,
@@ -565,7 +571,7 @@ export function createProjectNavigationActions(
           history: [],
           historyIndex: -1,
           dramaAssets,
-        });
+        }, ownerData !== null || dramaAssets === source.dramaAssets);
         rememberActiveProject(id);
         // 恢复当前项目的待续轮询任务
         // finally清除切换标记后才能取得本次恢复租约，不能在loading边界重绑。
@@ -716,7 +722,7 @@ export function createProjectNavigationActions(
             const ownerId = data.parentId ?? targetId;
             const ownerData = ownerId === targetId ? data : await fileService.loadProjectData(ownerId, loadOptions);
             assertCurrent();
-            set({
+            setLoadedLegacyView({
               projects: withLoadedProjectSummaries(mapped, data, ownerData),
               currentProjectId: targetId,
               projectExecutionContext: undefined,
@@ -812,7 +818,7 @@ export function createProjectNavigationActions(
               const ownerId = data.parentId ?? targetId;
               const ownerData = ownerId === targetId ? data : await fileService.loadProjectData(ownerId, loadOptions);
               assertInitialization();
-              set({
+              setLoadedLegacyView({
                 projects: withLoadedProjectSummaries(mapped, data, ownerData),
                 currentProjectId: targetId,
                 projectExecutionContext: undefined,

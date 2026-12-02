@@ -874,11 +874,9 @@ const nodes = {
 
   // ── MarkdownNode ──
   '暂无文本可复制': 'No text to copy',
-  '文本已复制': 'Text copied',
   '复制失败，请手动复制': 'Copy failed, please copy manually',
   'Markdown 文档': 'Markdown document',
   '上传 .md 文件': 'Upload .md file',
-  '复制文本': 'Copy text',
   '全屏显示': 'Fullscreen',
   '# Markdown 文档&#10;&#10;点击上方按钮上传 .md 文件，或直接在此编辑…':
     '# Markdown document&#10;&#10;Upload an .md file with the button above, or edit directly here…',

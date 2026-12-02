@@ -20,8 +20,11 @@ export interface MediaRelocation {
   renamedFileName?: string;
   /** 全局资产移动：项目引用不再使用原项目相对路径，身份保持不变。 */
   assetMove?: { assetId: string; rootPath: string; source: 'project' | 'global' | 'folder'; projectId?: string;
-    digest: string; totalBytes: number; mtimeMs: number; repair?: boolean };
+    digest: string; totalBytes: number; mtimeMs: number; sourceStamp?: string; repair?: boolean };
 }
+export const GLOBAL_ASSET_MOVE_DOMAIN = 'global-assets';
+/** 主窗口提交或完成移动后让正在扫描的目录重新读取待回收清单。 */
+export let globalAssetMoveRevision = 0;
 const JOURNAL_ID = 'media-relocations';
 const STORES = ['projects', 'history', 'chatMessages', 'assetIndex', 'assetMeta', 'assetMetaV2',
   'globalCharacters', 'globalDramaAssets', 'videoEditorProjects', 'agentTasks', 'workflows', 'presets', 'projectExchangeStates'];
@@ -120,8 +123,8 @@ export async function releaseAssetMoveCopy(assetId: string, oldPath: string, dir
   });
 }
 
-/** 精确文件引用迁移；显式修复另同步真实 @asset 路径 token，普通正文不改。 */
-export function relocateMediaReferences<T>(value: T, moves: readonly MediaRelocation[]): T {
+/** 移动素材时更新提示词中的 @asset 引用；显式修复还会检查旧记录里的标记。 */
+export function relocateMediaReferences<T>(value: T, moves: readonly MediaRelocation[], updatePromptTokens = true): T {
   // 只迁移本机映射，不改不可变版本。局部共享副本保留旧文件身份，新副本在捕获时另分配。
   if (value && typeof value === 'object' && 'identities' in value && 'ownerId' in value
     && Array.isArray(value.identities)) {
@@ -140,7 +143,7 @@ export function relocateMediaReferences<T>(value: T, moves: readonly MediaReloca
       if (localId === identity.localId) return identity;
       changed = true; return { ...identity, localId };
     });
-    if (changed) return { ...state, identities } as T;
+    return changed ? { ...state, identities } as T : value;
   }
   const lookup = new Map(moves.map((move) => [pathKey(move.oldPath), move]));
   const repairs = new Map(moves.filter((move) => move.assetMove?.repair).map((move) => [move.assetMove!.assetId, move]));
@@ -157,7 +160,7 @@ export function relocateMediaReferences<T>(value: T, moves: readonly MediaReloca
     return result;
   };
   const seen = new WeakMap<object, unknown>();
-  const visit = (item: unknown): unknown => {
+  const visit = (item: unknown, promptField = false): unknown => {
     if (typeof item === 'string') {
       const direct = resolve(item);
       if (direct) return direct.newPath;
@@ -168,7 +171,8 @@ export function relocateMediaReferences<T>(value: T, moves: readonly MediaReloca
       return item.replace(/@asset\{([^}\r\n]+)\}/g, (token, encoded: string) => {
         try {
           const path = decodeURIComponent(encoded);
-          if (!moves.some((move) => move.assetMove?.repair && pathKey(move.oldPath) === pathKey(path))) return token;
+          const first = lookup.get(pathKey(path));
+          if (!first?.assetMove || (!first.assetMove.repair && !(updatePromptTokens && promptField))) return token;
           const move = resolve(path);
           return move ? `@asset{${encodeURIComponent(move.newPath)}}` : token;
         } catch { return token; }
@@ -191,7 +195,9 @@ export function relocateMediaReferences<T>(value: T, moves: readonly MediaReloca
     seen.set(item, next);
     let changed = false;
     for (const [key, child] of Object.entries(item)) {
-      const rewritten = visit(child);
+      const executable = key === 'prompt' || key === 'chatComposerDraft' || key === 'chatComposerLiveDraft'
+        || key === 'chatComposerDrafts' || key === 'workflowInputs' || key === 'content' && original.role === 'user';
+      const rewritten = visit(child, executable || (promptField && typeof child === 'string'));
       (next as Record<string, unknown>)[key] = rewritten;
       if (rewritten !== child) changed = true;
     }
@@ -286,7 +292,7 @@ function collectRelocationReferences(value: unknown): Set<string> | null {
   return indexable ? references : null;
 }
 
-function relocateJournalReferences<T>(value: T, moves: readonly MediaRelocation[]): T {
+function relocateJournalReferences<T>(value: T, moves: readonly MediaRelocation[], pending: readonly MediaRelocation[]): T {
   if (!moves.length) return value;
   // 只有一条日志时直接执行，省掉额外建立索引的开销。
   let references = moves.length > 1 ? collectRelocationReferences(value) : null;
@@ -296,7 +302,8 @@ function relocateJournalReferences<T>(value: T, moves: readonly MediaRelocation[
       && (move.oldAssetUrl === undefined || !references.has(move.oldAssetUrl))) continue;
     const next = move.ownerId
       ? relocateOwnedMediaReferences(current, move, move.ownerId)
-      : relocateMediaReferences(current, [move]);
+      : relocateMediaReferences(current, [move], pending.some((entry) => entry.oldPath === move.oldPath
+        && entry.newPath === move.newPath && entry.assetMove?.assetId === move.assetMove?.assetId));
     if (references && next !== current) {
       // 旧索引项最多让无效规则多跑一遍；补上可能新写入的字符串，就不用再扫整条记录。
       const added = collectRelocationReferences([move, move.newPath.replace(/\\/g, '/').split('/').pop(),
@@ -310,10 +317,11 @@ function relocateJournalReferences<T>(value: T, moves: readonly MediaRelocation[
 }
 
 /** Read the relocation journal inside the writer's transaction so stale saves cannot resurrect old paths. */
-export function withRelocatedMedia<T>(tx: IDBTransaction, value: T, write: (next: T) => void): void {
+export function withRelocatedMedia<T>(tx: IDBTransaction, value: T, write: (next: T, journalVersion: number) => void): void {
   withLegacyRelocationWrite(tx, () => {
     const request = tx.objectStore(STORE_METADATA).get(JOURNAL_ID);
-    request.onsuccess = () => write(relocateJournalReferences(value, request.result?.moves ?? []));
+    request.onsuccess = () => write(relocateJournalReferences(value, request.result?.moves ?? [], request.result?.pending ?? []),
+      relocationJournalVersion(request.result));
   });
 }
 
@@ -355,9 +363,10 @@ export async function persistMediaRelocation(move: MediaRelocation, sharedNodeId
           const directory = move.newPath.replace(/\\/g, '/').split('/').slice(0, -1).join('/');
           tx.objectStore(STORE_METADATA).delete(copyPlanKey(move.assetMove.assetId, move.oldPath, directory));
         }
-        for (const name of stores) {
+        for (const name of move.assetMove ? [...stores, STORE_METADATA] : stores) {
           const store = tx.objectStore(name);
-          const request = store.openCursor();
+          const request = store.openCursor(name === STORE_METADATA
+            ? IDBKeyRange.bound('asset-image:', 'asset-image:\uffff', true) : undefined);
           request.onsuccess = () => {
             const cursor = request.result;
             if (!cursor) return;
@@ -377,6 +386,7 @@ export async function persistMediaRelocation(move: MediaRelocation, sharedNodeId
     tx.oncomplete = () => resolve();
     tx.onerror = tx.onabort = () => reject(failure ?? tx.error ?? new Error('文件引用迁移失败'));
   });
+  if (move.projectId === GLOBAL_ASSET_MOVE_DOMAIN) globalAssetMoveRevision++;
 }
 
 /** 明确选择并验证过的失效文件一起重连；旧索引、目标占用及引用迁移共享同一事务。 */
@@ -441,13 +451,65 @@ export async function persistAssetRepairBatch(
   });
 }
 
-export async function pendingMediaRelocations(projectId: string): Promise<MediaRelocation[]> {
+interface RelocationJournal { moves: MediaRelocation[]; pending: MediaRelocation[] }
+
+/** 日志只追加，每条移动在登记和完成时各计一次；旧日志也能读出同一版本。 */
+function relocationJournalVersion(row?: RelocationJournal): number {
+  const registered = row?.moves?.length ?? 0;
+  return registered + (registered - (row?.pending?.length ?? 0));
+}
+
+export async function readPendingMediaRelocations(projectId: string): Promise<{ moves: MediaRelocation[]; version: number }> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const request = db.transaction(STORE_METADATA).objectStore(STORE_METADATA).get(JOURNAL_ID);
-    request.onsuccess = () => resolve((request.result?.pending ?? []).filter((move: MediaRelocation) => move.projectId === projectId));
+    request.onsuccess = () => resolve({ moves: (request.result?.pending ?? []).filter((move: MediaRelocation) => move.projectId === projectId),
+      version: relocationJournalVersion(request.result) });
     request.onerror = () => reject(request.error);
   });
+}
+
+export async function pendingMediaRelocations(projectId: string): Promise<MediaRelocation[]> {
+  return (await readPendingMediaRelocations(projectId)).moves;
+}
+
+/** 关闭的画布可能仍持有旧路径。只承认已完成、同一身份和同一内容的唯一移动链。 */
+export async function completedAssetMoveForPath(path: string) {
+  const db = await openDB();
+  const journal = await new Promise<{ moves: MediaRelocation[]; pending: MediaRelocation[] } | undefined>((resolve, reject) => {
+    const read = db.transaction(STORE_METADATA).objectStore(STORE_METADATA).get(JOURNAL_ID);
+    read.onsuccess = () => resolve(read.result);
+    read.onerror = () => reject(read.error);
+  });
+  if (!Array.isArray(journal?.moves) || !Array.isArray(journal.pending)) return;
+  const steps = new Map<string, MediaRelocation | null>();
+  for (const move of journal.moves) {
+    if (typeof move?.oldPath !== 'string') return;
+    const key = pathKey(move.oldPath);
+    steps.set(key, steps.has(key) ? null : move);
+  }
+  for (const move of journal.pending) {
+    if (typeof move?.oldPath !== 'string') return;
+    steps.set(pathKey(move.oldPath), null);
+  }
+  let key = pathKey(path);
+  const sources: string[] = [];
+  let last: MediaRelocation['assetMove'];
+  let target = '';
+  while (steps.has(key)) {
+    const move = steps.get(key);
+    const proof = move?.assetMove;
+    if (!proof?.assetId || move?.projectId !== GLOBAL_ASSET_MOVE_DOMAIN || proof.repair
+      || !/^[a-f0-9]{64}$/.test(proof.digest) || !Number.isSafeInteger(proof.totalBytes) || proof.totalBytes < 0
+      || typeof move.newPath !== 'string' || !move.newPath
+      || last && (last.assetId !== proof.assetId || last.digest !== proof.digest || last.totalBytes !== proof.totalBytes)) return;
+    steps.set(key, null);
+    sources.push(move.oldPath);
+    last = proof;
+    target = move.newPath;
+    key = pathKey(target);
+  }
+  if (last) return { sources, target, assetId: last.assetId, digest: last.digest, totalBytes: last.totalBytes };
 }
 
 /** 旧路径仍用于修复迟到的保存，不能再分配给另一份项目文件。 */
@@ -486,4 +548,5 @@ export async function completeMediaRelocation(move: MediaRelocation): Promise<vo
     tx.oncomplete = () => resolve();
     tx.onerror = tx.onabort = () => reject(failure ?? tx.error);
   });
+  if (move.projectId === GLOBAL_ASSET_MOVE_DOMAIN) globalAssetMoveRevision++;
 }

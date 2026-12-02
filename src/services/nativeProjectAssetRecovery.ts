@@ -5,7 +5,7 @@ import type { VideoEditorProjectRecord } from '../types/videoEditor';
 import type { NativeAssetRecord } from './indexedDb/nativeAssetRepository';
 import { listNativeRetiredCanvasIds } from './indexedDb/nativeProjectRepository';
 import type { NativeRecoveryAssetMapping, NativeRecoveryFileMapping, NativeRecoveryIdentityMapping } from './nativeProjectRawRecovery';
-import { getAssetImageRecords, getAssetIndexById, getAssetMetaById, putAssetIndexes } from './indexedDbService';
+import { getAssetImageRecordsForAssets, getAssetIndexById, getAssetMetaById, putAssetIndexes } from './indexedDbService';
 import type { NativeGlobalRecoveryFile } from './projectTransfer/nativeProjectArchiveService';
 import type { ProjectModelArchiveAsset } from './projectTransfer/projectModelArchiveService';
 import { projectArchiveDisplayLabel, safeExchangePath } from './projectTransfer/projectExchangeDomain';
@@ -105,7 +105,7 @@ export async function captureNativeAssetSnapshots(aggregate: ProjectModelTransfe
     if (descriptor && file.bytes === descriptor.bytes && file.sha256 === descriptor.sha256) globalAssetIds.add(file.assetId);
   }
   const imagesByAsset = new Map<string, NonNullable<NativeAssetSnapshot['images']>>();
-  for (const image of await getAssetImageRecords()) {
+  for (const image of await getAssetImageRecordsForAssets(new Set(references.keys()))) {
     if (!references.has(image.assetId)) continue;
     const records = imagesByAsset.get(image.assetId);
     if (records) records.push(image);

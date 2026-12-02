@@ -279,7 +279,8 @@ function assertPreparedPortable(input: unknown, field = '', depth = 0, state = {
 
 /** 只冻结第一次分配的业务、历史和媒体材料；不保存回调/AbortSignal，不重新分配身份。 */
 export async function savePreparedProjectImportOperation(operationId: string,
-  input: { commit: ProjectImportCommit; media: LegacyProjectImportPrepared['media'] }): Promise<void> {
+  input: { commit: ProjectImportCommit; media: LegacyProjectImportPrepared['media'] },
+  staging?: { stagingProjectId: string; stagingFolder: string }): Promise<void> {
   const { assertCurrent: _assertCurrent, signal: _signal, expectedRecords, ...body } = input.commit;
   assertPreparedPortable(body); assertPreparedPortable(input.media);
   const commit = structuredClone(body), media = structuredClone(input.media);
@@ -319,6 +320,10 @@ export async function savePreparedProjectImportOperation(operationId: string,
   }
   const commitDigest = await preparedDigest({ commit, sourceRecordDigests });
   const prepared: LegacyProjectImportPrepared = { version: 1, commit, sourceRecordDigests, commitDigest, media };
+  if (staging) {
+    if (!sourceRecordDigests.length || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$/.test(operationId) || !staging.stagingProjectId) throw new Error('更新操作身份无效');
+    safeExchangePath(staging.stagingFolder);
+  }
   const db = await openDB();
   await new Promise<void>((resolve, reject) => {
     const tx = projectTransferWriteTransaction(db, STORE_METADATA); let failure: unknown;
@@ -327,6 +332,15 @@ export async function savePreparedProjectImportOperation(operationId: string,
       request.onsuccess = () => {
         try {
           const operation = request.result as LegacyProjectImportOperation | undefined;
+          if (staging && !operation) {
+            const now = Date.now();
+            store.add({ id: `project-import-operation:${operationId}`, operationId, ownerId: commit.records[0].id,
+              ...staging, phase: 'prepared', sequence: 1, createdAt: now, updatedAt: now, prepared } satisfies LegacyProjectImportOperation);
+            return;
+          }
+          if (staging && (operation?.stagingProjectId !== staging.stagingProjectId || operation?.stagingFolder !== staging.stagingFolder)) {
+            throw new Error('原导入操作的暂存来源已变化');
+          }
           if (!operation || operation.ownerId !== commit.records[0].id) throw new Error('原导入操作不存在或目标已变化');
           if (operation.prepared) {
             if (!configValuesEqual(operation.prepared, prepared)) throw new Error('原导入操作已冻结其他材料');
@@ -362,6 +376,48 @@ export async function readProjectImportOperation(operationId: string): Promise<L
     const tx = db.transaction(STORE_METADATA, 'readonly'), request = tx.objectStore(STORE_METADATA).get(`project-import-operation:${operationId}`);
     tx.oncomplete = () => resolve(request.result ?? null);
     tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('导入操作记录不可读'));
+  });
+}
+
+export function isFrozenLegacyProjectUpdate(row: LegacyProjectImportOperation | null): row is LegacyProjectImportOperation & { prepared: LegacyProjectImportPrepared } {
+  const prepared = row?.prepared, commit = prepared?.commit, media = prepared?.media;
+  return !!row && typeof row.operationId === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$/.test(row.operationId)
+    && row.id === `project-import-operation:${row.operationId}` && typeof row.ownerId === 'string' && !!row.ownerId
+    && prepared?.version === 1 && commit?.operationId === row.operationId && typeof prepared.commitDigest === 'string'
+    && Array.isArray(commit.records) && commit.records[0]?.id === row.ownerId && !commit.records[0].parentId
+    && commit.records.every((record, i) => typeof record?.id === 'string' && !!record.id && (i === 0 || record.parentId === row.ownerId))
+    && Array.isArray(commit.revisions) && Array.isArray(commit.ancestors) && Array.isArray(commit.history)
+    && media?.mode === 'publish' && media.verified === true && typeof media.targetFolder === 'string' && !!media.targetFolder
+    && Array.isArray(media.assets) && Array.isArray(media.required)
+    && Array.isArray(prepared.sourceRecordDigests)
+    && prepared.sourceRecordDigests.every((record) => typeof record?.id === 'string' && !!record.id && /^[a-f0-9]{64}$/.test(record.sha256))
+    && prepared.sourceRecordDigests.some((record) => record.id === row.ownerId);
+}
+
+export interface PendingLegacyProjectUpdate {
+  projectId: string; operationId: string; projectName: string; updatedAt: number;
+  phase: 'prepared' | 'media_publishing' | 'media_ready' | 'db_committed' | 'projected';
+}
+export async function listPendingLegacyProjectUpdates(signal?: AbortSignal): Promise<PendingLegacyProjectUpdate[]> {
+  signal?.throwIfAborted();
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_METADATA, 'readonly'), rows: PendingLegacyProjectUpdate[] = [];
+    const prefix = 'project-import-operation:';
+    const request = tx.objectStore(STORE_METADATA).openCursor(IDBKeyRange.bound(prefix, prefix + '\uffff'));
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor || signal?.aborted) return;
+      const row = cursor.value as LegacyProjectImportOperation;
+      if (isFrozenLegacyProjectUpdate(row) && (row.phase === 'prepared' || row.phase === 'media_publishing'
+        || row.phase === 'media_ready' || row.phase === 'db_committed' || row.phase === 'projected')) {
+        rows.push({ projectId: row.ownerId, projectName: row.prepared.commit.records[0].name, operationId: row.operationId,
+          phase: row.phase, updatedAt: row.updatedAt ?? row.createdAt });
+      }
+      cursor.continue();
+    };
+    tx.oncomplete = () => signal?.aborted ? reject(signal.reason) : resolve(rows);
+    tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('读取待处理导入失败'));
   });
 }
 

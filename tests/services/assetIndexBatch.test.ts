@@ -95,6 +95,41 @@ describe('项目素材的跨平台相对路径', () => {
 });
 
 describe('asset index batch persistence', () => {
+  it('清理失效素材跨页核对旧标签、图片和输出历史，仅删除原身份', async () => {
+    const db = await import('../../src/services/indexedDbService');
+    const { openDB, STORE_ASSET_INDEX, STORE_ASSET_META, STORE_METADATA, STORE_HISTORY } = await import('../../src/services/indexedDb/schema');
+    const missing = record('z-missing');
+    const keep = record('keep');
+    await seed(STORE_ASSET_INDEX, [missing, keep]);
+    const keys = Array.from({ length: 80 }, (_, index) => index.toString().padStart(3, '0'));
+    await seed(STORE_ASSET_META, [...keys.map((id) => ({ path: '/assets/' + id })), { path: missing.path }]);
+    await seed(STORE_METADATA, [...keys.map((id) => ({ id: 'asset-image:' + id, assetId: keep.assetId })),
+      { id: 'asset-image:z-old-key', assetId: missing.assetId }]);
+    await seed(STORE_HISTORY, keys.map((id) => ({ id, projectId: 'p', filePath: id === '031' || id === '079' ? missing.path : keep.path })));
+    const removed = await db.forgetMissingAssetRecords([missing]);
+    expect(removed).toEqual({ assetIds: [missing.assetId], historyIds: ['031', '079'], deletedHistoryCounts: { p: 2 } });
+    const stores = (await openDB()).transaction([STORE_ASSET_META, STORE_METADATA, STORE_HISTORY]);
+    const keysIn = (name: string) => new Promise<IDBValidKey[]>((resolve, reject) => {
+      const request = stores.objectStore(name).getAllKeys();
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const [tags, metadata, history] = await Promise.all([keysIn(STORE_ASSET_META), keysIn(STORE_METADATA), keysIn(STORE_HISTORY)]);
+    expect(tags).toHaveLength(keys.length);
+    expect(metadata.filter((key) => String(key).startsWith('asset-image:'))).toHaveLength(keys.length);
+    expect(history).toEqual(keys.filter((id) => !removed.historyIds.includes(id)));
+    expect(await db.getAssetIndexById(keep.assetId)).toEqual(keep);
+  });
+
+  it('无关旧图片超过图库上限时仍按当前素材身份读取已改绑的旧主键', async () => {
+    const db = await import('../../src/services/indexedDbService');
+    const { STORE_METADATA } = await import('../../src/services/indexedDb/schema');
+    const rebound = { id: 'asset-image:z-old-owner', assetId: 'current' };
+    await seed(STORE_METADATA, [...Array.from({ length: 10_001 }, (_, index) => ({ id: 'asset-image:' + index, assetId: 'other' })), rebound]);
+    await expect(db.getAssetImageRecordsForAssets(new Set(['current']))).resolves.toEqual([rebound]);
+    await expect(db.getAssetImageRecords(undefined, (row) => row.assetId === 'current')).resolves.toEqual([rebound]);
+  });
+
   it('非零修改时间只查旧索引，修改时间为零时仍查原生恢复素材', async () => {
     const db = await import('../../src/services/indexedDbService');
     const native = await import('../../src/services/indexedDb/nativeAssetRepository');
@@ -224,6 +259,28 @@ describe('asset index batch persistence', () => {
     expect((await db.getAssetIndexById('b'))?.size).toBe(1);
     expect(await db.getAssetMetaById('a')).toBeUndefined();
     expect(await db.getAssetMetaById('b')).toBeUndefined();
+  });
+
+  it('扫描开头读到的移动版本在实际写入时已改变，整批不登记，刷新后可以识别替换的文件', async () => {
+    const db = await import('../../src/services/indexedDbService');
+    const journal = await import('../../src/services/indexedDb/mediaRelocations');
+    const { identifyAssetBatch } = await import('../../src/services/fs/assetIndex');
+    const source = record('moved');
+    const move: MediaRelocation = { projectId: journal.GLOBAL_ASSET_MOVE_DOMAIN, oldPath: source.path,
+      newPath: '/destination/moved.png', relativePath: 'moved.png', assetUrl: 'asset://moved',
+      assetMove: { assetId: source.assetId, source: 'folder', rootPath: '/destination', digest: 'a'.repeat(64), totalBytes: 1, mtimeMs: 1 } };
+    await db.putAssetIndex(source);
+    const scan = await journal.readPendingMediaRelocations(move.projectId);
+    await journal.persistMediaRelocation(move);
+    const file = { path: source.path, options: { size: 1, mtimeMs: 1, source: 'global' as const, rootPath: '/assets' } };
+    await expect(identifyAssetBatch([file], undefined, scan.version)).rejects.toBeInstanceOf(db.AssetScanRelocationChanged);
+    expect(await db.getAssetIndexByPath(source.path)).toBeUndefined();
+    expect((await db.getAssetIndexById(source.assetId))?.path).toBe(move.newPath);
+    await journal.completeMediaRelocation(move);
+    const refreshed = await journal.readPendingMediaRelocations(move.projectId);
+    const [replacement] = await identifyAssetBatch([{ ...file, options: { ...file.options, mtimeMs: 2 } }], undefined, refreshed.version);
+    expect(replacement.assetId).not.toBe(source.assetId);
+    expect(replacement.path).toBe(source.path);
   });
 
   it('still applies a committed relocation to stale scan records inside the batch', async () => {

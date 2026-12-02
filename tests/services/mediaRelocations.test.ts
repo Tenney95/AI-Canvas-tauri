@@ -60,6 +60,51 @@ it('atomically repairs stable identities, missing global image snapshots and met
   expect((await read(db, 'metadata', 'media-relocations'))?.moves).toEqual([repair]);
 });
 
+it('moves executable asset tokens once and preserves descriptions and newly reused paths', async () => {
+  const relocation = await import('../../src/services/indexedDb/mediaRelocations');
+  const { openDB } = await import('../../src/services/indexedDb/schema');
+  const db = await openDB();
+  const fileMove: MediaRelocation = { ...move, projectId: 'global-assets', assetMove: { assetId: 'stable', source: 'folder',
+    rootPath: 'D:/p', totalBytes: 4, mtimeMs: 20, digest: 'a'.repeat(64) } };
+  const token = `@asset{${encodeURIComponent(move.oldPath)}}`;
+  const newToken = `@asset{${encodeURIComponent(move.newPath)}}`;
+  const data = { prompt: `${move.oldPath} ${token} @asset{%ZZ}`, output: token, workflowInputs: { image: token } };
+  const expected = { ...data, prompt: `${move.oldPath} ${newToken} @asset{%ZZ}`, workflowInputs: { image: newToken } };
+  await put(db, 'projects', { id: 'p', nodes: [{ data }] });
+  await put(db, 'metadata', { id: 'asset-image:another', prompt: token });
+  await put(db, 'metadata', { id: 'frozen:another', prompt: token });
+  await relocation.persistMediaRelocation(fileMove);
+  expect((await read(db, 'projects', 'p'))?.nodes).toEqual([{ data: expected }]);
+  expect((await read(db, 'metadata', 'asset-image:another'))?.prompt).toBe(newToken);
+  expect((await read(db, 'metadata', 'frozen:another'))?.prompt).toBe(token);
+  expect(relocation.relocateMediaReferences([{ role: 'user', content: token }, { role: 'assistant', content: token }], [fileMove]))
+    .toEqual([{ role: 'user', content: newToken }, { role: 'assistant', content: token }]);
+  expect(await replayJournal(db, data, [fileMove])).toEqual(data);
+});
+
+it('only recovers a unique completed chain for the same image and content', async () => {
+  const { completedAssetMoveForPath } = await import('../../src/services/indexedDb/mediaRelocations');
+  const { openDB } = await import('../../src/services/indexedDb/schema');
+  const db = await openDB();
+  const first = { ...move, projectId: 'global-assets', assetMove: { assetId: 'original', source: 'folder',
+    rootPath: 'D:/p', totalBytes: 4, mtimeMs: 20, digest: 'a'.repeat(64) } } satisfies MediaRelocation;
+  const second = { ...first, oldPath: first.newPath, newPath: 'D:/p/final/a.png' };
+  const save = (moves: MediaRelocation[], pending: MediaRelocation[] = []) =>
+    put(db, 'metadata', { id: 'media-relocations', moves, pending });
+  await save([first, second]);
+  expect(await completedAssetMoveForPath(first.oldPath)).toEqual({ sources: [first.oldPath, second.oldPath],
+    target: second.newPath, assetId: 'original', totalBytes: 4, digest: first.assetMove.digest });
+  for (const conflict of [{ ...second, newPath: first.oldPath }, { ...second, assetMove: { ...second.assetMove, assetId: 'other' } },
+    { ...second, assetMove: { ...second.assetMove, digest: 'b'.repeat(64) } }]) {
+    await save([first, conflict]);
+    expect(await completedAssetMoveForPath(first.oldPath)).toBeUndefined();
+  }
+  await save([first, { ...first, newPath: second.newPath }]);
+  expect(await completedAssetMoveForPath(first.oldPath)).toBeUndefined();
+  await save([first, second], [second]);
+  expect(await completedAssetMoveForPath(first.oldPath)).toBeUndefined();
+});
+
 it('rejects changed or duplicate repair identities before any persisted reference is changed', async () => {
   const relocation = await import('../../src/services/indexedDb/mediaRelocations');
   const { openDB } = await import('../../src/services/indexedDb/schema');

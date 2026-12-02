@@ -146,6 +146,30 @@ describe('buildPresetSequencePlan', () => {
     expect(nodes[1].data.workflowId).toBe('wf-step');
   });
 
+  it('Markdown 来源的高级文本预设沿用文本模型和工作流，后续图片步骤单独选模型', () => {
+    const { nodes } = buildPresetSequencePlan({
+      preset: {
+        ...preset, nodeType: 'ai-text',
+        advanced: {
+          parameters: [],
+          steps: [
+            { id: 's1', name: '提取剧情', nodeType: 'ai-text', promptTemplate: '总结' },
+            { id: 's2', name: '绘制', nodeType: 'ai-image', promptTemplate: '绘制' },
+          ],
+        },
+      },
+      sourceNode: source({ type: 'ai-markdown', label: '剧本', model: 'comfyui/workflow', provider: 'comfyui', workflowId: 'wf-script' }),
+      values: {},
+    });
+    expect(nodes[0].data).toMatchObject({
+      type: 'ai-text', model: 'comfyui/workflow', provider: 'comfyui', workflowId: 'wf-script',
+      prompt: '@{node-src:剧本}\n总结',
+    });
+    expect(nodes[1].data.model).toBeUndefined();
+    expect(nodes[1].data.provider).toBeUndefined();
+    expect(nodes[1].data.workflowId).toBeUndefined();
+  });
+
   it('非 comfyui 步骤不带 workflowId', () => {
     const { nodes } = buildPresetSequencePlan({
       preset,

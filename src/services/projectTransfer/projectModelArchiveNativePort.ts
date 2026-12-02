@@ -20,7 +20,7 @@ interface SourceRoot { rootRef: string; directory: string }
 type NativeAsset = ArchiveAssetDigest & { sourceRootRef?: string; sourceRelativePath?: string; destinationPath?: string };
 type AssetContentDigest = Pick<ArchiveAssetDigest, 'bytes' | 'sha256'>;
 const sameAsset = (a: AssetContentDigest, b: AssetContentDigest) => a.bytes === b.bytes && a.sha256 === b.sha256;
-function matchesAssetInventory(expected: readonly ArchiveAssetDigest[], actual: readonly ArchiveAssetDigest[]): boolean {
+export function matchesAssetInventory(expected: readonly ArchiveAssetDigest[], actual: readonly ArchiveAssetDigest[]): boolean {
   if (expected.length !== actual.length) return false;
   const byPath = new Map(expected.map((asset) => [asset.path, asset] as const));
   if (byPath.size !== expected.length) return false;

@@ -89,9 +89,10 @@ const pollMocks = vi.hoisted(() => ({
   stopPollingForDeletedProjects: vi.fn(),
   getPendingTasksForProject: vi.fn(() => []),
 }));
-const importMocks = vi.hoisted(() => ({ prepare: vi.fn(), preview: vi.fn(), apply: vi.fn(), restore: vi.fn() }));
+const importMocks = vi.hoisted(() => ({ prepare: vi.fn(), preview: vi.fn(), apply: vi.fn(), restore: vi.fn(), resume: vi.fn() }));
 vi.mock('../../src/services/projectTransfer/projectImportService', () => ({ prepareProjectImport: importMocks.prepare,
-  previewProjectImport: importMocks.preview, applyProjectImport: importMocks.apply, restoreProjectImportRecovery: importMocks.restore }));
+  previewProjectImport: importMocks.preview, applyProjectImport: importMocks.apply,
+  restoreProjectImportRecovery: importMocks.restore, resumeProjectImportOperation: importMocks.resume }));
 const lifecycleMocks = vi.hoisted(() => ({ deleteContent: vi.fn() }));
 vi.mock('../../src/services/indexedDb/legacyProjectLifecycleRepository', () => ({
   deleteLegacyProjectContent: lifecycleMocks.deleteContent, swapLegacyEpisodeOrder: vi.fn(),
@@ -201,6 +202,78 @@ beforeEach(() => {
 });
 
 describe('项目提交后交接保护', () => {
+  it('启动页恢复旧更新时拦截未知画布和后台任务，并在提交前重查', async () => {
+    const repo = await import('../../src/services/indexedDb/projectImportRepository');
+    const owner = { id: 'resume-owner', name: '原作品', createdAt: 1, updatedAt: 1, nodes: [], edges: [] };
+    const operationId = 'original-update', digest = 'a'.repeat(64);
+    const read = vi.spyOn(repo, 'readProjectImportOperation').mockResolvedValue({
+      id: `project-import-operation:${operationId}`, operationId, ownerId: owner.id, phase: 'media_ready', sequence: 3, createdAt: 1,
+      prepared: { version: 1, commitDigest: digest, sourceRecordDigests: [{ id: owner.id, sha256: digest }],
+        commit: { operationId, records: [owner], state: null, expectedState: null, revisions: [], ancestors: [], history: [], label: '导入更新前' },
+        media: { mode: 'publish', verified: true, targetFolder: owner.id, assets: [], required: [] } },
+    });
+    const run = () => useAppStore.getState().settleProjectTransfer(owner.id, operationId, 'continue');
+    try {
+      useAppStore.setState({ projects: [owner], currentProjectId: owner.id });
+      await expect(run()).rejects.toThrow('尚未确认保存的编辑');
+      useAppStore.setState({ currentProjectId: null, videoBatchBusy: true });
+      await expect(run()).rejects.toThrow('执行任务');
+      expect(importMocks.resume).not.toHaveBeenCalled();
+      useAppStore.setState({ videoBatchBusy: false });
+      importMocks.resume.mockImplementationOnce(async (_id: string, options: { assertCurrent: () => void }) => {
+        useAppStore.setState({ videoBatchBusy: true });
+        options.assertCurrent();
+      });
+      await expect(run()).rejects.toThrow('执行任务');
+      useAppStore.setState({ videoBatchBusy: false });
+      await expect(run()).resolves.toBeUndefined();
+      expect(importMocks.resume).toHaveBeenCalledTimes(2);
+    } finally { read.mockRestore(); }
+  });
+  it('从旧画布直接继续原更新，保留未保存编辑；干净画布提交后重开原分集', async () => {
+    const repo = await import('../../src/services/indexedDb/projectImportRepository');
+    const owner = { id: 'continue-series', name: '剧集', createdAt: 1, updatedAt: 1, nodes: [], edges: [] };
+    const episode = { ...owner, id: 'continue-episode', parentId: owner.id, episodeNo: 2, name: '第二集' };
+    const operationId = 'continue-original', digest = 'a'.repeat(64);
+    const read = vi.spyOn(repo, 'readProjectImportOperation').mockResolvedValue({
+      id: `project-import-operation:${operationId}`, ownerId: owner.id, operationId, phase: 'media_ready', sequence: 3, createdAt: 1,
+      prepared: { version: 1, commitDigest: digest, sourceRecordDigests: [owner, episode].map(({ id }) => ({ id, sha256: digest })),
+        commit: { operationId, records: [owner, episode], state: null, expectedState: null, revisions: [], ancestors: [], history: [], label: '导入更新前' },
+        media: { mode: 'publish', verified: true, targetFolder: owner.id, assets: [], required: [] } },
+    });
+    const session = { id: 'same-preview' } as PreparedProjectImport;
+    const preview = { sessionId: session.id, targetId: owner.id } as ProjectImportPreview;
+    const run = () => useAppStore.getState().settleProjectTransfer(owner.id, operationId, 'continue');
+    try {
+      fileMocks.loadProjectsList.mockResolvedValue([owner, episode]);
+      fileMocks.loadProjectData.mockImplementation(async (id: string) => id === owner.id ? owner : episode);
+      useAppStore.setState({ projects: [owner, episode], currentProjectId: null });
+      await expect(useAppStore.getState().switchProject(episode.id)).resolves.toBe(episode.id);
+      const initial = useAppStore.getState();
+      useAppStore.setState({ projectName: '未保存标题' });
+      await expect(run()).rejects.toThrow('尚未确认保存的编辑');
+      expect(useAppStore.getState().projectName).toBe('未保存标题');
+      useAppStore.setState({ projectName: initial.projectName, saveCurrentProjectSilent: async () => {
+        useAppStore.setState({ projectName: '保存期间的新编辑' });
+        return episode.id;
+      } });
+      await expect(initial.previewProjectImport(session, owner.id)).rejects.toThrow('已有新编辑');
+      await expect(run()).rejects.toThrow('尚未确认保存的编辑');
+      expect(importMocks.resume).not.toHaveBeenCalled();
+      useAppStore.setState({ projectName: initial.projectName, saveCurrentProjectSilent: initial.saveCurrentProjectSilent });
+      importMocks.preview.mockResolvedValue(preview);
+      await initial.previewProjectImport(session, owner.id);
+      const beforeResume = fileMocks.saveProject.mock.calls.length;
+      importMocks.resume.mockImplementation(async (_id: string, options: { assertCurrent: () => void }) => {
+        expect(useAppStore.getState().projectLoadStatus).toBe('loading');
+        options.assertCurrent();
+        fileMocks.loadProjectData.mockImplementation(async (id: string) => id === owner.id ? owner : { ...episode, name: '更新后的第二集' });
+      });
+      await expect(run()).resolves.toBeUndefined();
+      expect(fileMocks.saveProject).toHaveBeenCalledTimes(beforeResume);
+      expect(useAppStore.getState()).toMatchObject({ currentProjectId: episode.id, projectName: '更新后的第二集', projectLoadStatus: 'ready' });
+    } finally { read.mockRestore(); }
+  });
   it.each(['committed', 'unknown'] as const)('导入返回 %s 时保留 error，不能把旧画布恢复 ready', async (outcome) => {
     const owner = { id: `import-owner-${outcome}`, name: '整部剧', createdAt: 1, updatedAt: 1 };
     const episode = { id: `import-episode-${outcome}`, parentId: owner.id, name: '第一集', createdAt: 1, updatedAt: 1 };

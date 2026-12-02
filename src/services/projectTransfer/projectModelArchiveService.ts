@@ -437,7 +437,8 @@ async function captureHistory(capture: ProjectModelTransferCapture, business: Pr
   };
   const logicalEpisode = (id: string) => {
     const alias = capture.aggregate.bindings.find((binding) => binding.legacyId === id && binding.episodeId);
-    const localId = alias?.episodeId ?? id;
+    // 原生工作台用画布 ID 打开分集，会话里也保存了这个 ID。
+    const localId = alias?.episodeId ?? capture.aggregate.episodes.find((episode) => episode.canvasId === id)?.id ?? id;
     return mappings.find((mapping) => mapping.kind === 'episode' && mapping.localId === localId)?.sourceId ?? localId;
   };
   const workbenchTargets: ProjectArchiveHistoryV4['workbenchTargets'] = [];

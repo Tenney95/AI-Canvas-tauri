@@ -53,22 +53,23 @@ vi.mock('../../src/store/useAppStore', () => ({
   useAppStore: Object.assign((selector: (s: typeof state) => unknown) => selector(state), { getState: () => state }),
 }));
 vi.mock('../../src/components/nodes/shared/toolbar/toolbarRegistry', () => ({
-  getButtonRegistry: () => [], getPluginToolbarButtonRegistry: () => [],
+  getButtonRegistry: () => [], getPluginToolbarButtonRegistry: vi.fn(() => []),
   getDefaultLayout: () => ({ version: 1, zones: [{ id: 'main', name: '默认', buttonKeys: ['copy'] }] }),
   migrateToolbarLayout: (_type: string, layout: ToolbarLayout) => layout,
 }));
 import { useToolbarEdit } from '../../src/hooks/useToolbarEdit';
+import { getPluginToolbarButtonRegistry } from '../../src/components/nodes/shared/toolbar/toolbarRegistry';
 vi.mock('@tauri-apps/plugin-dialog', () => ({ ask: state.ask }));
 import { prepareSettingsClose, resumeSettingsPersistence } from '../../src/services/configPersistenceQueue';
 
 let edit: UseToolbarEditReturn;
 let cleanups: Array<() => void> = [];
-function HookHarness() {
-  return useToolbarEdit({ nodeType: 'text' });
+function HookHarness(nodeType: string, pluginNodeType?: string) {
+  return useToolbarEdit({ nodeType, pluginNodeType });
 }
-function renderHook() {
+function renderHook(nodeType = 'text', pluginNodeType?: string) {
   harness.cursor = 0; harness.effectCursor = 0;
-  edit = HookHarness();
+  edit = HookHarness(nodeType, pluginNodeType);
   harness.pending.splice(0).forEach((effect) => effect());
   cleanups = harness.effects.map((effect) => effect.cleanup).filter((fn): fn is () => void => typeof fn === 'function');
 }
@@ -90,6 +91,17 @@ beforeEach(() => {
 afterEach(() => { cleanups.forEach((fn) => fn()); resumeSettingsPersistence(); vi.useRealTimers(); });
 
 describe('toolbar edit save lifecycle', () => {
+  it('uses the same saved text layout with plugins matching the current node', () => {
+    const layout = { version: 2, zones: [{ id: 'shared', name: '自定义', buttonKeys: ['fullscreen', 'more'] }] };
+    state.toolbarLayouts['ai-text'] = layout;
+    renderHook('ai-text', 'ai-markdown');
+    expect(edit.layout).toBe(layout);
+    expect(getPluginToolbarButtonRegistry).toHaveBeenLastCalledWith(state.installedPlugins, 'ai-markdown');
+    renderHook('ai-text');
+    expect(edit.layout).toBe(layout);
+    expect(getPluginToolbarButtonRegistry).toHaveBeenLastCalledWith(state.installedPlugins, 'ai-text');
+  });
+
   it('preserves a conflicted draft on cancel and replaces it only after confirmed successful reload', async () => {
     await longPress(); edit.renameZone('main', '我的草稿'); renderHook();
     state.toolbarSaveErrors.text = 'conflict';

@@ -19,7 +19,7 @@ vi.mock('../../../src/services/fileService', () => ({
   isTauriEnv: () => true, buildProjectFolderName: (name: string, id: string) => `${name}-${id}`,
   registerProjectFolder: vi.fn(), registerProjectFolders: vi.fn(), ensureProjectDataDir: async () => '/projects/recipient',
   deleteProjectDataDir: mocks.delete, notifyProjectDiskChanged: vi.fn(),
-  getProjectDataDir: mocks.rootDirectory,
+  getProjectDataDir: mocks.rootDirectory, joinPath: (...parts: string[]) => parts.join('/'),
 }));
 vi.mock('../../../src/services/indexedDb/projectExchangeRepository', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../src/services/indexedDb/projectExchangeRepository')>(),
@@ -336,6 +336,45 @@ describe('项目导入历史追加编排', () => {
     expect(history.find((row) => row.store === 'projectMemories')!.value.source).toEqual({
       conversationId: conversation.value.id, messageId: message.value.id, unavailable: false,
     });
+  });
+
+  it('旧更新冻结失败可用同一预览重试，恢复点文件不会再复制', async () => {
+    const local = project('recipient'), session = await prepareArchive([project('source')], [emptyChat()], 2);
+    mocks.read.mockResolvedValue([local]);
+    const preview = await previewProjectImport(session, local.id);
+    const choices = Object.fromEntries(preview.plan.changes.map((change) => [change.id, 'incoming'] as const));
+    const options = { appendChat: false, appendMemories: false };
+    mocks.prepare.mockRejectedValueOnce(new Error('冻结失败'));
+    await expect(applyProjectImport(session, preview, choices, options)).rejects.toThrow('冻结失败');
+    mocks.exists.mockResolvedValue(true);
+    await expect(applyProjectImport(session, preview, choices, options)).resolves.toMatchObject({ projectId: local.id });
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'publish_project_import_assets')).toHaveLength(2);
+    expect(mocks.commit).toHaveBeenCalledOnce();
+  });
+
+  it('旧更新已提交后按同一冻结操作收尾，拒绝更改选择或重写媒体', async () => {
+    const local = project('recipient'), session = await prepareArchive([project('source')], [emptyChat()], 2);
+    mocks.read.mockResolvedValue([local]);
+    const preview = await previewProjectImport(session, local.id);
+    const choices = Object.fromEntries(preview.plan.changes.map((change) => [change.id, 'incoming'] as const));
+    const options = { appendChat: false, appendMemories: false };
+    mocks.advance.mockImplementation(async (_id: string, phase: string) => {
+      if (phase === 'projected') throw new Error('收尾失败');
+    });
+    await expect(applyProjectImport(session, preview, choices, options)).rejects.toMatchObject({ outcome: 'committed' });
+    const { operationId, records } = committed();
+    mocks.readOperation.mockResolvedValue({ phase: 'db_committed', operationId, ownerId: local.id });
+    mocks.read.mockResolvedValue(records);
+    mocks.advance.mockResolvedValue(undefined);
+    const publishes = mocks.invoke.mock.calls.filter(([command]) => command === 'publish_project_import_assets').length;
+    await expect(applyProjectImport(session, preview, choices, { ...options, appendChat: true })).rejects.toThrow('已有提交尝试');
+    const result = applyProjectImport(session, preview, choices, options);
+    expect(applyProjectImport(session, preview, choices, options)).toBe(result);
+    await expect(result).resolves.toMatchObject({ projectId: local.id });
+    expect(mocks.readOperation).toHaveBeenCalledWith(operationId);
+    expect(mocks.prepare).toHaveBeenCalledOnce();
+    expect(mocks.commit).toHaveBeenCalledOnce();
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'publish_project_import_assets')).toHaveLength(publishes);
   });
 
   it('合并保留分集删除时不向墓碑映射追加历史，依赖该集的记忆标记不可回溯', async () => {
