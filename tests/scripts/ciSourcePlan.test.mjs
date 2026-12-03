@@ -33,7 +33,7 @@ describe('仅在版本打包时选择可靠检查范围', () => {
     expect(baseline).toHaveBeenCalledWith(input.api, { repository: input.repository, branch: 'master', ancestors: [base], excludeSha: sha });
   });
 
-  it('高风险全量必须包含三平台 Rust；只有版本或文档改动交由冻结阶段保留类型与构建', async () => {
+  it('高风险全量包含 Rust 预检，仅改版本或文档时由冻结阶段保留类型检查与构建', async () => {
     const { input, state } = fixture();
     state.readPlan.mockReturnValueOnce({ base, sha, mode: 'full', rust: false, reason: '权限规则变化' });
     await expect(planSourceCi(input, state)).resolves.toMatchObject({ mode: 'full', rust: true, reason: '权限规则变化' });
@@ -84,7 +84,10 @@ describe('仅在版本打包时选择可靠检查范围', () => {
     expect(workflow).toContain('ci-plan-${{ github.sha }}-${{ github.run_attempt }}');
     expect(workflow).toContain('ci:affected -- --execute-plan release-ci-plan.json --build');
     expect(workflow).toContain('npm run test -- --shard=${{ matrix.shard }}');
-    expect(workflow).toContain('cargo check --lib --locked');
+    const nativeChecks = workflow.slice(workflow.indexOf('\n  rust-platform:'), workflow.indexOf('\n  rust:'));
+    const platforms = [...nativeChecks.matchAll(/- platform: (\S+)/g)].map((match) => match[1]);
+    expect(platforms.sort()).toEqual(['Windows', 'macOS']);
+    expect(nativeChecks).toContain('cargo check --lib --locked');
     expect(workflow).toContain('Affected source quality ({0})');
     expect(workflow).toContain('frontend-dist-${{ github.sha }}-${{ github.run_attempt }}');
     expect(workflow).not.toContain('Source CI baseline');

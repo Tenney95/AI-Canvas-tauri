@@ -193,9 +193,6 @@ jobs:
           - platform: macOS
             os: macos-latest
             cache_key: ci-macos-check
-          - platform: Linux
-            os: ubuntu-latest
-            cache_key: ci-linux-check
 
     steps:
       - uses: actions/checkout@v4
@@ -205,12 +202,6 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@1.99.1
-
-      - name: Install Linux Tauri dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libgtk-3-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev
 
       - name: Cache Rust check dependencies
         uses: Swatinem/rust-cache@v2.9.3

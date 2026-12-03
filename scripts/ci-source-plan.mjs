@@ -59,7 +59,7 @@ async function freezePlan(env) {
       `## 打包检查计划：${plan.mode}\n\n- 标签：\`${plan.tag}\`\n- 源码：\`${plan.sha}\`\n`
       + `- 完整基线：\`${plan.base || '无'}\`\n- 选择原因：${plan.reason}\n- Rust 预检矩阵：\`${plan.rust}\`\n`
       + '- 两种模式均执行完整应用／测试类型检查和真实生产构建；检查清单保存在本次 ci-plan 产物。\n\n'
-      + (plan.mode === 'full' ? '全量执行全部前端测试及三平台 Rust 门禁。\n'
+      + (plan.mode === 'full' ? '全量执行全部前端测试及 Windows、macOS 的 Rust 检查。\n'
         : `### lint 文件（${plan.lintFiles.length}）\n${names(plan.lintFiles)}\n\n### 测试文件（${plan.testFiles.length}）\n${names(plan.testFiles)}\n`), 'utf8');
   }
   console.log(`已冻结 ${plan.mode} 打包检查计划。${plan.reason}。`);
