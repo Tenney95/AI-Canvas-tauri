@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { APIMART_BASE_URL, GRSAI_BASE_URL } from '../../src/constants/api';
 import { useAppStore } from '../../src/store/useAppStore';
-import { createMediaDownloadAccess, resolveMediaDownloadRequest, sanitizeMediaDownloadAccess, sanitizeMediaResultUrls } from '../../src/services/ai/mediaDownloadAccess';
+import { createMediaDownloadAccess, requiresImageContainerValidation, resolveMediaDownloadRequest, sanitizeMediaDownloadAccess, sanitizeMediaResultUrls } from '../../src/services/ai/mediaDownloadAccess';
 import { buildRunningHubSiteProviders, runningHubCredentialId } from '../../src/services/runninghubSiteCredentials';
 
 beforeEach(() => {
@@ -27,6 +27,17 @@ describe('media download authorization', () => {
   it('leaves signed external CDN URLs intact without credentials', async () => {
     const url = 'https://cdn.example/video.mp4?signature=a%2fb%2Bc';
     expect(await resolveMediaDownloadRequest(url, createMediaDownloadAccess('original', 'https://gateway.example/v1'))).toEqual({ url });
+  });
+
+  it('验证无后缀图片的容器，同时保持 CDN 鉴权隔离', async () => {
+    const baseAccess = createMediaDownloadAccess('grsai', GRSAI_BASE_URL, { type: 'bearer' });
+    const gifAccess = createMediaDownloadAccess('grsai', GRSAI_BASE_URL, { type: 'bearer' }, { validateImageContainer: true });
+    expect(requiresImageContainerValidation(baseAccess)).toBe(false);
+    expect(sanitizeMediaDownloadAccess({ ...baseAccess, validateImageContainer: 'true' })).toEqual(baseAccess);
+    expect(sanitizeMediaDownloadAccess(gifAccess)).toEqual({ ...baseAccess, validateImageContainer: true });
+    expect(requiresImageContainerValidation(gifAccess)).toBe(true);
+    const url = 'https://cdn.example/download?signature=a%2fb%2Bc';
+    expect(await resolveMediaDownloadRequest(url, gifAccess)).toEqual({ url });
   });
 
   it.each([

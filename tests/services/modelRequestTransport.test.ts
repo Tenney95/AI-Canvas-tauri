@@ -11,7 +11,7 @@ const transportMocks = vi.hoisted(() => ({
 vi.mock('../../src/services/ai/httpTransport', () => transportMocks);
 
 import { streamAssistantReply } from '../../src/services/ai/assistantStream';
-import { generateImagesBatch } from '../../src/services/ai/generateImage';
+import { generateImage, generateImagesBatch } from '../../src/services/ai/generateImage';
 import { generateText } from '../../src/services/ai/generateText';
 import { reversePromptAndTags } from '../../src/services/ai/reversePrompt';
 import { generateVideo } from '../../src/services/ai/generateVideo';
@@ -368,6 +368,18 @@ describe('model request transport boundary', () => {
     const [url, init] = transportMocks.corsSafeFetch.mock.calls[0];
     expect(url).toBe('https://grsai.dakka.com.cn/v1/chat/completions');
     expect(JSON.parse(init.body)).toMatchObject({ model: modelId, stream: false });
+  });
+
+  it.each(['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'])('保留 %s 无后缀 GIF 产物的下载描述', async (modelId) => {
+    useAppStore.setState((state) => ({ config: { ...state.config, providers: { grsai: { name: 'GRSAI', apiKey: 'fixture-key' } } } }));
+    const url = 'https://cdn.example/download?signature=gif-fixture';
+    const payload = { status: 'succeeded', results: [{ url }] };
+    transportMocks.corsSafeFetch.mockResolvedValueOnce(jsonResponse(payload)).mockResolvedValueOnce(jsonResponse(payload));
+    const params = { provider: 'grsai', model: `grsai/${modelId}`, prompt: '钟摆动画', imageSize: '2K', aspectRatio: '16:9' };
+    const mediaDownloadAccess = { providerConfigId: 'grsai', origin: 'https://grsai.dakka.com.cn',
+      auth: { type: 'bearer' }, validateImageContainer: true };
+    await expect(generateImage(params)).resolves.toMatchObject({ url, mediaDownloadAccess });
+    await expect(generateImagesBatch(params, 1)).resolves.toMatchObject({ mediaDownloadAccess, results: [{ url, mediaDownloadAccess }] });
   });
 
   it.each(['nano-banana-2.1', 'nano-banana-2-lite', 'gpt-image-2.5', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'])('submits GRSAI %s through its native image contract', async (modelId) => {

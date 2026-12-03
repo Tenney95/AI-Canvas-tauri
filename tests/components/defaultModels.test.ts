@@ -211,6 +211,10 @@ describe('内置厂商动态模型目录', () => {
     const models = defaultModelGroups.find((group) => group.id === 'grsai')?.models ?? [];
 
     expect(models.map((model) => model.value)).toEqual([
+      'grsai/gpt-6.2-astra',
+      'grsai/gpt-6.2-sol',
+      'grsai/gpt-6.1-terra',
+      'grsai/gpt-6.1-sol',
       'grsai/gpt-6-astra',
       'grsai/gpt-5.6-sol',
       'grsai/gpt-5.6-terra',
@@ -220,9 +224,13 @@ describe('内置厂商动态模型目录', () => {
       'grsai/nano-banana-2.1',
       'grsai/gpt-image-2.5',
       'grsai/gpt-image-2.6',
+      'grsai/gpt-image-2.6-flare',
+      'grsai/gpt-image-2.6-sunburst',
       'grsai/gpt-image-2.5-flare',
       'grsai/gpt-image-2.5-sunburst',
       'grsai/minimax-h3',
+      'grsai/wan-3.0',
+      'grsai/agnes-video-2.5',
       'grsai/gpt-image-2',
       'grsai/gpt-image-2-vip',
       'grsai/nano-banana-pro',
@@ -245,9 +253,26 @@ describe('内置厂商动态模型目录', () => {
       'grsai/gemini-2.5-flash',
       'grsai/gemini-2.5-pro',
     ]);
-    expect(models.filter((model) => model.nodeTypes.includes('ai-image'))).toHaveLength(18);
-    expect(models.filter((model) => model.nodeTypes.includes('ai-text'))).toHaveLength(14);
-    expect(models.filter((model) => model.nodeTypes.includes('ai-video'))).toHaveLength(1);
+    expect(models.filter((model) => model.nodeTypes.includes('ai-image'))).toHaveLength(20);
+    expect(models.filter((model) => model.nodeTypes.includes('ai-text'))).toHaveLength(18);
+    expect(models.filter((model) => model.nodeTypes.includes('ai-video'))).toHaveLength(3);
+  });
+
+  it.each([
+    ['gpt-6.2-astra', 'text'], ['gpt-6.2-sol', 'text'], ['gpt-6.1-terra', 'text'], ['gpt-6.1-sol', 'text'],
+    ['gpt-image-2.6-flare', 'image'], ['gpt-image-2.6-sunburst', 'image'],
+    ['wan-3.0', 'video'], ['agnes-video-2.5', 'video'],
+  ] as const)('GRSAI %s 仅在该连接勾选后进入对应菜单', (id, category) => {
+    const model = getProviderDefinition('grsai')!.models!.find((entry) => entry.id === id)!;
+    expect(model.category).toBe(category);
+    if (category === 'text') expect(model.executionProfile).toEqual({ preset: 'openai-chat' });
+    const config: AppConfig = { theme: 'dark', providers: {
+      grsai: { name: 'GRSAI', apiKey: 'fixture', selectedModels: [] },
+    } };
+    expect(getConfiguredModelGroups(config, `ai-${category}`)).toEqual([]);
+    config.providers.grsai.selectedModels = [model];
+    const options = getConfiguredModelGroups(config, `ai-${category}`).flatMap((group) => group.models);
+    expect(options.map((option) => option.value)).toEqual([`grsai/${id}`]);
   });
 
   it('把已选的 GRSAI 旧版模型 ID 映射到当前官网模型', () => {

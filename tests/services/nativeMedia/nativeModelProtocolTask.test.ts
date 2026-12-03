@@ -1,10 +1,12 @@
 /** 固定协议恢复合同；不发起网络请求。测试源码待用户运行。 */
-import { webcrypto } from 'node:crypto';
+import { createHash, webcrypto } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import { GRSAI_H3_PROTOCOL } from '../../../src/services/ai/grsaiModels';
 import { nativeProtocolTaskDigest, nativeProtocolTaskIdContext, captureNativeProtocolContext,
   resolveNativeProtocolContext, validateNativeProtocolContext, nativeProtocolQueryDigest,
   nativeMediaProtocolRequestDigest } from '../../../src/services/ai/nativeMedia/nativeModelProtocolTask';
+import { nativeBuiltinVideoProtocolDigest, resolveNativeGrsaiVideoRecoveryProtocol } from '../../../src/services/ai/nativeMedia/nativeBuiltinVideoProtocol';
+import { projectModelSourceToken } from '../../../src/services/projectModelComparisonMaterial';
 
 afterEach(() => vi.unstubAllGlobals());
 it('原任务 ID 可重建查询；依赖输入、响应其他字段或危险路径的协议拒绝', () => {
@@ -23,6 +25,30 @@ it('模型或查询协议改变会改变冻结摘要', async () => {
   expect(await nativeProtocolTaskDigest('model-b', GRSAI_H3_PROTOCOL)).not.toBe(original);
   const changed = structuredClone(GRSAI_H3_PROTOCOL); changed.poll!.path += '&v=2';
   expect(await nativeProtocolTaskDigest('model-a', changed)).not.toBe(original);
+});
+it('GRSAI 原任务保留旧 H3 摘要，只允许匹配记录型号的合同续查', async () => {
+  vi.stubGlobal('crypto', webcrypto);
+  const legacyDigest = createHash('sha256').update(projectModelSourceToken(GRSAI_H3_PROTOCOL)).digest('hex');
+  const wanDigest = await nativeBuiltinVideoProtocolDigest('grsai', 'wan-3.0');
+  const agnesDigest = await nativeBuiltinVideoProtocolDigest('grsai', 'agnes-video-2.5');
+  expect(await nativeBuiltinVideoProtocolDigest('grsai', 'minimax-h3')).toBe(legacyDigest);
+  expect(await resolveNativeGrsaiVideoRecoveryProtocol({ protocolDigest: legacyDigest })).toBe(GRSAI_H3_PROTOCOL);
+  expect(new Set([legacyDigest, wanDigest, agnesDigest]).size).toBe(3);
+  expect(await nativeBuiltinVideoProtocolDigest('grsai', 'grsai/wan-3.0')).toBe(wanDigest);
+  const row = {
+    protocolDigest: wanDigest,
+    modelRef: 'grsai/wan-3.0',
+    recovery: { kind: 'builtin-video' as const, modelId: 'wan-3.0', digest: wanDigest },
+  };
+  expect((await resolveNativeGrsaiVideoRecoveryProtocol(row))?.poll?.path).toBe(GRSAI_H3_PROTOCOL.poll?.path);
+  expect(await resolveNativeGrsaiVideoRecoveryProtocol({ ...row, modelRef: undefined })).toBeDefined();
+  expect(await resolveNativeGrsaiVideoRecoveryProtocol({ ...row, recovery: undefined })).toBeDefined();
+  expect(await resolveNativeGrsaiVideoRecoveryProtocol({ ...row, modelRef: 'grsai/agnes-video-2.5' })).toBeUndefined();
+  expect(await resolveNativeGrsaiVideoRecoveryProtocol({ ...row, recovery: { ...row.recovery, digest: legacyDigest } })).toBeUndefined();
+  expect(await resolveNativeGrsaiVideoRecoveryProtocol({ modelRef: 'other/wan-3.0', protocolDigest: wanDigest })).toBeUndefined();
+  expect(await resolveNativeGrsaiVideoRecoveryProtocol({ modelRef: 'grsai/unknown', protocolDigest: legacyDigest })).toBeUndefined();
+  expect(await resolveNativeGrsaiVideoRecoveryProtocol({ protocolDigest: wanDigest })).toBeUndefined();
+  await expect(nativeBuiltinVideoProtocolDigest('grsai', 'unknown')).rejects.toThrow('查询合同');
 });
 it('原生视频请求摘要稳定绑定重复的内联素材及原参数', async () => {
   vi.stubGlobal('crypto', webcrypto);

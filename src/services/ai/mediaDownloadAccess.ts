@@ -37,20 +37,23 @@ export function sanitizeMediaDownloadAccess(value: unknown): MediaDownloadAccess
       auth = { type: raw.type, ...(raw.name !== undefined ? { name: raw.name } : {}),
         ...(raw.prefix !== undefined ? { prefix: raw.prefix } : {}) };
     }
-    return { providerConfigId: input.providerConfigId, origin: origin.origin, ...(auth ? { auth } : {}) };
+    return { providerConfigId: input.providerConfigId, origin: origin.origin, ...(auth ? { auth } : {}),
+      ...(input.validateImageContainer === true ? { validateImageContainer: true as const } : {}) };
   } catch { return; }
 }
 
-export function createMediaDownloadAccess(providerConfigId: string, baseUrl: string, auth?: ModelProtocolAuthConfig): MediaDownloadAccess {
-  const access = sanitizeMediaDownloadAccess({ providerConfigId, origin: httpUrl(baseUrl).origin, auth });
+export function createMediaDownloadAccess(providerConfigId: string, baseUrl: string, auth?: ModelProtocolAuthConfig,
+  options?: Pick<MediaDownloadAccess, 'validateImageContainer'>): MediaDownloadAccess {
+  const access = sanitizeMediaDownloadAccess({ providerConfigId, origin: httpUrl(baseUrl).origin, auth,
+    validateImageContainer: options?.validateImageContainer });
   if (!access) throw new Error('媒体下载鉴权配置无效');
   return access;
 }
 
-/** 官方图片交付会返回无后缀链接；按原连接决定容器校验，不限制结果的 CDN 来源。 */
+/** 指定格式或已知无后缀的图片交付按实际容器保存，CDN 仍按原鉴权规则处理。 */
 export function requiresImageContainerValidation(access?: MediaDownloadAccess): boolean {
   const safe = sanitizeMediaDownloadAccess(access);
-  return Boolean(safe && isRelayonOfficialBaseUrl(`${safe.origin}/v1`));
+  return Boolean(safe && (safe.validateImageContainer || isRelayonOfficialBaseUrl(`${safe.origin}/v1`)));
 }
 
 export interface MediaDownloadRequest {

@@ -31,6 +31,42 @@ vi.mock('../../../src/services/comfyWorkflow/comfyWorkflowService', () => ({
 
 setupVideoFixture(comfyMocks.executeVideo);
 
+describe('GRSAI 视频生成入口', () => {
+  it.each([
+    [{ seedanceDuration: 30 }, 30],
+    [{ videoFrames: 721 }, 30],
+    [{ seedanceDuration: 31 }, 31],
+  ] as const)('forwards Wan duration to the adapter (%j)', async (duration, expected) => {
+    const adapter = mediaProviderRegistry.getVideoAdapter('grsai')!;
+    const submit = vi.spyOn(adapter, 'generateVideo').mockResolvedValue({ url: 'https://cdn.example/result.mp4' });
+    try {
+      await generateVideo({ provider: 'grsai', model: 'grsai/wan-3.0', prompt: '短片', ...duration });
+      expect(submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        params: expect.objectContaining({ seedanceDuration: expected }),
+      }));
+    } finally { submit.mockRestore(); }
+  });
+
+  it('retains a shared image in both explicit Agnes keyframe slots', async () => {
+    const adapter = mediaProviderRegistry.getVideoAdapter('grsai')!;
+    const frame = 'https://cdn.example/frame.png';
+    const submit = vi.spyOn(adapter, 'generateVideo').mockImplementation(async ({ resolveReferenceInput }) => {
+      const input = await resolveReferenceInput();
+      expect(input.references?.map(({ role, url }) => ({ role, url }))).toEqual([
+        { role: 'first_frame', url: frame }, { role: 'last_frame', url: frame },
+      ]);
+      return { url: 'https://cdn.example/result.mp4' };
+    });
+    try {
+      await generateVideo({ provider: 'grsai', model: 'grsai/agnes-video-2.5', prompt: '循环短片', referenceMedia: [
+        { kind: 'image', role: 'first_frame', url: frame, origin: 'connection' },
+        { kind: 'image', role: 'last_frame', url: frame, origin: 'connection' },
+      ] });
+      expect(submit).toHaveBeenCalledOnce();
+    } finally { submit.mockRestore(); }
+  });
+});
+
 it('取消视频生成时停止读取后续提示词参考图', async () => {
   const controller = new AbortController();
   const read = vi.spyOn(fileService, 'readFileToDataUrl').mockImplementation(async () => {

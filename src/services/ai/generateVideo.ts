@@ -85,6 +85,7 @@ import {
   isVolcengineSeedance25Model,
 } from './volcengineVideoModels';
 import { getDreaminaVideoCapability } from './dreaminaModels';
+import { getGrsaiVideoCapability } from './grsaiModels';
 import { assertVideoInputConstraints } from './videoInputValidation';
 import { resolveKlingModelContract, resolveTianheVideoExecutionProfile, usesTianheVideoProtocol } from './providerCatalogService';
 import { klingKeyframeVariables, orderKlingFrames, resolveKlingInlineReferences } from './providers/klingImageResponse';
@@ -301,7 +302,7 @@ async function resolveVideoReferenceInput(
   nodeId: string | undefined,
   /** 调用方直接给定的参考媒体；排在最前，保证首/尾帧角色按调用方的顺序分配 */
   explicitReferences: readonly MediaReference[] = [],
-  options: { promptFirst?: boolean; preserveDeclaredRoles?: boolean; sortKeyframes?: boolean; klingFrameMode?: 'single' | 'keyframes'; target?: 'remote' | 'local'; apimartModel?: string; legacyPrompt?: string; provider?: string; suppressWarning?: boolean; preferLocalMedia?: boolean; roleAwareReferences?: boolean; signal?: AbortSignal } = {},
+  options: { promptFirst?: boolean; preserveDeclaredRoles?: boolean; sortKeyframes?: boolean; klingFrameMode?: 'single' | 'keyframes'; target?: 'remote' | 'local'; apimartModel?: string; frameFields?: boolean; legacyPrompt?: string; provider?: string; suppressWarning?: boolean; preferLocalMedia?: boolean; roleAwareReferences?: boolean; signal?: AbortSignal } = {},
 ): Promise<VideoGenerationReferenceInput> {
   const cameraSettings = useAppStore.getState().nodes.find((node) => node.id === nodeId)?.data.cameraSettings;
   const promptInput = await resolvePromptWithMediaRefs(rawPrompt, { preserveBindings: true,
@@ -363,10 +364,10 @@ async function resolveVideoReferenceInput(
   const imageUrls = getMediaReferenceUrls(references, 'image');
   const videoUrls = getMediaReferenceUrls(references, 'video');
   const audioUrls = getMediaReferenceUrls(references, 'audio');
-  // APIMart 的带角色数组先发送首尾帧再发送参考图；独立帧字段不占参考图数组编号。
+  // 带角色数组先发送首尾帧再发送参考图；独立帧字段不占参考图数组编号。
   const apimartCapability = options.apimartModel ? getApimartSeedanceCapability(options.apimartModel) : undefined;
   const explicitFrames = hasManualFrameRoles([...explicitReferences, ...nodeItems]);
-  const imageLayout = explicitFrames && apimartCapability?.frameFields ? 'frame-fields'
+  const imageLayout = explicitFrames && (options.frameFields || apimartCapability?.frameFields) ? 'frame-fields'
     : explicitFrames && apimartCapability?.imageWithRoles ? 'frames-first' : undefined;
   const hasCharacterBindings = promptInput.segments?.some((segment) => typeof segment !== 'string' && segment.character);
   const imageLabel = options.klingFrameMode === 'single' ? () => '首帧图片'
@@ -678,6 +679,8 @@ export async function generateVideo(
     throw new Error('请从原画布视频节点发起任务，无法验证输入时不提交');
   }
   signal?.throwIfAborted();
+  const grsaiCapability = params.provider === 'grsai' ? getGrsaiVideoCapability(params.model, params.seedanceResolution) : undefined;
+  const grsaiFrameFields = grsaiCapability?.supportsKeyframes === true;
   // 内置 Provider 与本地工作流暂时保持旧归一化；通用模型交给 capability-aware
   // canonical resolver，避免在读到模型的 30 秒能力前先被全局 15 秒上限截断。
   if (params.provider !== 'workflow-api' && (!['general', 'runninghub'].includes(params.provider) || params.workflowId)) {
@@ -685,11 +688,13 @@ export async function generateVideo(
     const volcengineCapability = params.provider === 'volcengine'
       ? getVolcengineSeedanceCapability(params.model)
       : undefined;
-    const maxDuration = volcengineCapability?.maxDuration;
+    const maxDuration = grsaiFrameFields ? grsaiCapability.maxDuration : volcengineCapability?.maxDuration;
     const preservesAutomaticDuration = volcengineCapability?.automaticDurationValue !== undefined
       && (params.seedanceDuration === volcengineCapability.automaticDurationValue
         || (params.seedanceDuration === undefined && params.videoFrames === undefined));
-    const seedanceDuration = preservesAutomaticDuration
+    // 新 GRSAI 合同在适配器校验用户指定的精确时长；仅旧帧数需要提前换算。
+    const preservesGrsaiDuration = grsaiFrameFields && (params.seedanceDuration !== undefined || params.videoFrames === undefined);
+    const seedanceDuration = preservesAutomaticDuration || preservesGrsaiDuration
       ? params.seedanceDuration
       : resolveVideoDurationSeconds(params.seedanceDuration, params.videoFrames, videoFps, maxDuration);
     params = {
@@ -821,6 +826,9 @@ export async function generateVideo(
           preserveDeclaredRoles: provider === 'runninghub' || provider === 'muse',
           provider,
           apimartModel: provider === 'apimart' ? extractModelName(model, provider) : undefined,
+          frameFields: grsaiFrameFields,
+          preferLocalMedia: grsaiFrameFields,
+          roleAwareReferences: grsaiFrameFields,
         });
       },
       signal,

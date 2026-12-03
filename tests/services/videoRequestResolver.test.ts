@@ -31,6 +31,20 @@ describe('resolveVideoSubmissionControls', () => {
     });
   });
 
+  it('keeps the selected GRSAI model duration until the adapter can validate it', () => {
+    const wan = { provider: 'grsai', model: 'grsai/wan-3.0' };
+    expect(resolveVideoSubmissionControls({ ...wan, seedanceDuration: 30, videoFrames: 361 }))
+      .toMatchObject({ seedanceDuration: 30, videoFrames: undefined });
+    expect(resolveVideoSubmissionControls({ ...wan, seedanceDuration: 31 }))
+      .toMatchObject({ seedanceDuration: 31 });
+    expect(resolveVideoSubmissionControls({ ...wan, videoFrames: 721 }))
+      .toMatchObject({ seedanceDuration: 30 });
+    expect(resolveVideoSubmissionControls({ provider: 'grsai', model: 'agnes-video-2.5', seedanceDuration: 3.5 }))
+      .toMatchObject({ seedanceDuration: 3.5 });
+    expect(resolveVideoSubmissionControls({ provider: 'grsai', model: 'grsai/minimax-h3', seedanceDuration: 30 }))
+      .toMatchObject({ seedanceDuration: 15, videoFrames: 361 });
+  });
+
   it.each([19, 30, -1, undefined])('defers official duration %s to model-aware normalization', (duration) => {
     expect(resolveVideoSubmissionControls({
       provider: 'volcengine',

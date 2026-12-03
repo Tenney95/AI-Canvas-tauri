@@ -474,11 +474,12 @@ export interface GenerationRecovery {
   nativeOperationId?: string;
 }
 
-/** 结果下载仅持久化连接身份与鉴权方式，密钥在实际下载时读取。 */
+/** 结果下载仅持久化非密钥描述，密钥在实际下载时读取。 */
 export interface MediaDownloadAccess {
   providerConfigId: string;
   origin: string;
   auth?: ModelProtocolAuthConfig;
+  validateImageContainer?: true;
 }
 
 export interface MediaTaskContext {

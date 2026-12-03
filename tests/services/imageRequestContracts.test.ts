@@ -23,10 +23,29 @@ describe('built-in image request contracts', () => {
     expect(() => contractFor('gpt-image-2.6', '1K', '16:9')).toThrow('1:1');
     expect(() => resolveBuiltInImageRequestContract(getProviderDefinition('grsai'),
       'gpt-image-2.6', '1K', '1:1', 'high')).toThrow('不支持质量');
-    expect(resolveBuiltInImageRequestContract(getProviderDefinition('grsai'), 'gpt-image-2.6-flare', '1K', '1:1')).toBeUndefined();
-    expect(resolveBuiltInImageRequestContract(getProviderDefinition('grsai'), 'gpt-image-2.6-sunburst', '1K', '1:1')).toBeUndefined();
     expect(resolveBuiltInImageRequestContract(getProviderDefinition('cccapi'), 'gpt-image-2.6', '1K', '1:1'))
       .toEqual({ kind: 'standard', imageReferenceRequestMode: 'edits-multipart' });
+  });
+
+  it.each(['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'])('提交 %s 的 GIF、精确像素和质量', (model) => {
+    const definition = getProviderDefinition('grsai');
+    for (const [size, pixels, quality] of [
+      ['1K', '1280x720', 'low'], ['2K', '2048x1152', 'medium'], ['4K', '3840x2160', 'high'],
+    ]) {
+      const contract = resolveBuiltInImageRequestContract(definition, model, size, '16:9', quality, 'transparent');
+      if (contract?.kind !== 'protocol') throw new Error(`缺少 ${model} 的图片请求合同`);
+      const request = previewModelProtocolRequest({
+        baseUrl: 'https://gateway.example/v1', protocol: contract.protocol,
+        variables: { model, prompt: '钟摆动画', imageUrls: [] },
+      });
+      expect(request.relativeUrl).toBe('/v1/api/generate');
+      expect(request.body).toEqual({ model, prompt: '钟摆动画', images: [], aspectRatio: pixels, quality,
+        outputFormat: 'gif', replyType: 'json' });
+    }
+    expect(contractFor(model).protocol.submit.body).toMatchObject({ outputFormat: 'gif', quality: 'medium' });
+    for (const quality of ['auto', 'xhigh', 'max']) {
+      expect(() => resolveBuiltInImageRequestContract(definition, model, '2K', '16:9', quality)).toThrow('不支持质量');
+    }
   });
 
   it.each(['gpt-image-2-vip', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'])(

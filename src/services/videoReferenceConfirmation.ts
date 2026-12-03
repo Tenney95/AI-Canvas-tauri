@@ -63,7 +63,7 @@ export async function confirmVideoReferencesBeforeGeneration(nodeId: string, ove
     return false;
   };
   try {
-    const controls = resolveVideoSubmissionControls({ ...data, provider, workflowId });
+    const controls = resolveVideoSubmissionControls({ ...data, model, provider, workflowId });
     let prompt = resolveProjectGenerationPrompt({ prompt: rawPrompt, data, settings, customStyles: initial.customStyles });
     prompt = applyGenerationCameraPrompt(prompt, initial.nodes, data.cameraSettings, controls.seedanceDuration);
     // Load cold global cards before capturing their reference fingerprint. This

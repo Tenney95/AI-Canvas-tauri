@@ -18,12 +18,15 @@ const GPT_RESOLUTIONS: Record<string, string[]> = {
   'gpt-image-2': ['1K'], 'gpt-image-2.5': ['1K'], 'gpt-image-2.6': ['1K'],
   'gpt-image-2-vip': ['1K', '2K', '4K'],
   'gpt-image-2.5-flare': ['1K', '2K', '4K'], 'gpt-image-2.5-sunburst': ['1K', '2K', '4K'],
+  'gpt-image-2.6-flare': ['1K', '2K', '4K'], 'gpt-image-2.6-sunburst': ['1K', '2K', '4K'],
 };
 // https://qmy27nhsd9.apifox.cn/452409160e0.md：质量与输出分辨率是独立合同。
 const GPT_QUALITIES: Record<string, string[]> = {
   'gpt-image-2': ['auto'], 'gpt-image-2.5': ['auto'], 'gpt-image-2.6': ['auto'], 'gpt-image-2-vip': ['medium'],
   'gpt-image-2.5-flare': ['low', 'medium', 'high'],
   'gpt-image-2.5-sunburst': ['low', 'medium', 'high', 'xhigh', 'max'],
+  'gpt-image-2.6-flare': ['low', 'medium', 'high'],
+  'gpt-image-2.6-sunburst': ['low', 'medium', 'high'],
 };
 
 const IMAGE_TEMPLATE_IDS: Record<string, ImageCapabilityTemplateId> = {
@@ -35,6 +38,7 @@ const IMAGE_TEMPLATE_IDS: Record<string, ImageCapabilityTemplateId> = {
   'gpt-image-2': 'gpt-image-2', 'gpt-image-2-vip': 'gpt-image-2',
   'gpt-image-2.5': 'gpt-image-2.5', 'gpt-image-2.6': 'gpt-image-2.6',
   'gpt-image-2.5-flare': 'gpt-image-2.5', 'gpt-image-2.5-sunburst': 'gpt-image-2.5',
+  'gpt-image-2.6-flare': 'gpt-image-2.6', 'gpt-image-2.6-sunburst': 'gpt-image-2.6',
 };
 
 export function getGrsaiImageCapability(model: string): ImageModelCapability | undefined {
@@ -70,8 +74,45 @@ export function getGrsaiImageCapability(model: string): ImageModelCapability | u
   }) : structuredClone(channel);
 }
 
+const GRSAI_REFERENCE_VIDEO_DEFAULTS = {
+  operations: ['text-to-video', 'image-to-video', 'video-to-video'],
+  defaultResolution: '720p',
+  ratios: ['16:9', '9:16', '21:9', '4:3', '1:1', '3:4'],
+  defaultRatio: '16:9',
+  defaultDuration: 5,
+  supportsStandaloneAudio: true,
+  supportsKeyframes: true,
+} satisfies VideoModelCapability;
+
+// https://qmy27nhsd9.apifox.cn/531060669e0.md
+// https://qmy27nhsd9.apifox.cn/523334530e0.md
+const GRSAI_REFERENCE_VIDEO_CAPABILITIES = {
+  'wan-3.0': {
+    ...GRSAI_REFERENCE_VIDEO_DEFAULTS,
+    resolutions: ['480p', '720p', '1080p'],
+    minDuration: 2, maxDuration: 30,
+    maxImageReferences: 10, maxAudioReferences: 5, maxVideoReferences: 5,
+    inputConstraints: {
+      referenceVideo: { totalDurationSeconds: { max: 15 } },
+      referenceAudio: { durationSeconds: { max: 15 } },
+    },
+  },
+  'agnes-video-2.5': {
+    ...GRSAI_REFERENCE_VIDEO_DEFAULTS,
+    resolutions: ['720p', '1080p', '2k'],
+    minDuration: 4, maxDuration: 12,
+    maxImageReferences: 5, maxAudioReferences: 3,
+  },
+} satisfies Record<string, VideoModelCapability>;
+
+function isGrsaiReferenceVideoModel(id?: string): id is keyof typeof GRSAI_REFERENCE_VIDEO_CAPABILITIES {
+  return id !== undefined && Object.prototype.hasOwnProperty.call(GRSAI_REFERENCE_VIDEO_CAPABILITIES, id);
+}
+
 export function getGrsaiVideoCapability(model?: string, resolution?: string): VideoModelCapability | undefined {
-  if (model?.replace(/^grsai\//, '') !== 'minimax-h3') return undefined;
+  const id = model?.replace(/^grsai\//, '');
+  if (isGrsaiReferenceVideoModel(id)) return structuredClone(GRSAI_REFERENCE_VIDEO_CAPABILITIES[id]);
+  if (id !== 'minimax-h3') return undefined;
   return getVideoCapabilityTemplate('minimax-h3', {
     operations: ['text-to-video', 'image-to-video'],
     resolutions: ['480p', '768p', '1080p'], defaultResolution: '768p',
@@ -102,8 +143,29 @@ export const GRSAI_H3_PROTOCOL: NormalizedModelExecutionProtocol = {
   },
 };
 
+const GRSAI_REFERENCE_VIDEO_PROTOCOL: NormalizedModelExecutionProtocol = {
+  ...GRSAI_H3_PROTOCOL,
+  submit: {
+    ...GRSAI_H3_PROTOCOL.submit,
+    body: {
+      model: '{{model}}', prompt: '{{prompt}}', aspectRatio: '{{aspectRatio}}',
+      resolution: '{{resolution}}', duration: '{{duration}}', images: '{{imageUrls}}',
+      audios: '{{audioUrls}}', videos: '{{videoUrls}}', firstFrame: '{{firstImage}}',
+      lastFrame: '{{lastImage}}', replyType: 'async',
+    },
+  },
+};
+
+export function getGrsaiVideoProtocol(model?: string): NormalizedModelExecutionProtocol | undefined {
+  const id = model?.replace(/^grsai\//, '');
+  if (id === 'minimax-h3') return GRSAI_H3_PROTOCOL;
+  return isGrsaiReferenceVideoModel(id) ? GRSAI_REFERENCE_VIDEO_PROTOCOL : undefined;
+}
+
 export const GRSAI_ADDED_MODELS: readonly ProviderModelSelection[] = [
   ...[
+    ['gpt-6.2-astra', 'GPT-6.2 Astra'], ['gpt-6.2-sol', 'GPT-6.2 Sol'],
+    ['gpt-6.1-terra', 'GPT-6.1 Terra'], ['gpt-6.1-sol', 'GPT-6.1 Sol'],
     ['gpt-6-astra', 'GPT-6 Astra'], ['gpt-5.6-sol', 'GPT-5.6 Sol'], ['gpt-5.6-terra', 'GPT-5.6 Terra'],
     ['gemini-3.5-flash-lite', 'Gemini 3.5 Flash Lite'], ['gemini-3.7-flash', 'Gemini 3.7 Flash'], ['gemini-3.8-flash', 'Gemini 3.8 Flash'],
   ].map(([id, name]): ProviderModelSelection => ({ id, name, provider: 'grsai', category: 'text',
@@ -112,10 +174,18 @@ export const GRSAI_ADDED_MODELS: readonly ProviderModelSelection[] = [
     ['nano-banana-2.1', 'Nano Banana 2.1', '新一代图片生成与编辑，支持 1K/2K/4K'],
     ['gpt-image-2.5', 'GPT Image 2.5', '图片生成与编辑，仅支持 1K'],
     ['gpt-image-2.6', 'GPT Image 2.6', '1K 基础款；当前仅开放已确认的正方形与 auto 质量'],
+    ['gpt-image-2.6-flare', 'GPT Image 2.6 Flare', 'GIF 图片生成，支持 1K/2K/4K'],
+    ['gpt-image-2.6-sunburst', 'GPT Image 2.6 Sunburst', 'GIF 图片生成，支持 1K/2K/4K'],
     ['gpt-image-2.5-flare', 'GPT Image 2.5 Flare', '支持 1K/2K/4K；官方当前维护中（2026-10-07）'],
     ['gpt-image-2.5-sunburst', 'GPT Image 2.5 Sunburst', '支持 1K/2K/4K；官方当前维护中（2026-10-07）'],
   ].map(([id, name, description]): ProviderModelSelection => ({ id, name, description, provider: 'grsai', category: 'image' })),
   { id: 'minimax-h3', name: 'MiniMax H3', provider: 'grsai', category: 'video',
     description: '1–15 秒，1080p 最长 10 秒；最多 9 张参考图、3 段参考音频',
     videoCapability: getGrsaiVideoCapability('minimax-h3') },
+  { id: 'wan-3.0', name: 'Wan 3.0', provider: 'grsai', category: 'video',
+    description: '2–30 秒，支持 480p／720p／1080p、首尾帧及图像、音频、视频参考',
+    videoCapability: getGrsaiVideoCapability('wan-3.0') },
+  { id: 'agnes-video-2.5', name: 'Agnes Video 2.5', provider: 'grsai', category: 'video',
+    description: '4–12 秒，支持 720p／1080p／2K、首尾帧及图像、音频、视频参考',
+    videoCapability: getGrsaiVideoCapability('agnes-video-2.5') },
 ];

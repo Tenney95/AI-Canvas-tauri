@@ -697,11 +697,15 @@ async function runImageBatch(
     const apiKey = providerConfig?.apiKey || '';
     const baseUrl = providerConfig?.baseUrl?.trim() || providerDefinition?.defaultBaseUrl || '';
     if (!apiKey) throw new Error(`未配置 ${providerDefinition?.name} 的 API Key\n请在「设置 → API Key」中配置`);
+    const body = builtInContract.protocol.submit.body;
+    const gifDownloadAccess = body && typeof body === 'object' && 'outputFormat' in body && body.outputFormat === 'gif'
+      ? createMediaDownloadAccess(connectionId, baseUrl, builtInContract.protocol.auth, { validateImageContainer: true })
+      : undefined;
     if (characterGuard) {
       return await runNativeCharacterImageTask({ guard: characterGuard, modelRef: model, connectionId,
         requestMaterial: [builtInContract.protocol, modelName, prompt, imageQuality, imageBackground, allImageUrls],
         dimensions: builtInContract.dimensions, expectedCount: requestedCount, signal,
-        mediaDownloadAccess: createMediaDownloadAccess(connectionId, baseUrl, builtInContract.protocol.auth),
+        mediaDownloadAccess: gifDownloadAccess ?? createMediaDownloadAccess(connectionId, baseUrl, builtInContract.protocol.auth),
         execute: async (beforePost) => {
           const result = await executeModelProtocol({ apiKey, baseUrl, protocol: builtInContract.protocol,
             variables: { model: modelName, prompt, imageQuality, imageBackground, imageUrls: allImageUrls },
@@ -715,7 +719,7 @@ async function runImageBatch(
         secrets: [apiKey],
         expectedCount: requestedCount, modelRef: generalModel ? `general/${generalModel.id}` : `${connectionId}/${modelName}`,
         requestMaterial: [builtInContract.protocol, modelName, prompt, imageQuality, imageBackground, allImageUrls], signal, beforeSubmit,
-        mediaDownloadAccess: createMediaDownloadAccess(connectionId, baseUrl, builtInContract.protocol.auth),
+        mediaDownloadAccess: gifDownloadAccess ?? createMediaDownloadAccess(connectionId, baseUrl, builtInContract.protocol.auth),
         execute: async (beforePost) => {
           await beforePost();
           const result = await executeModelProtocol({ apiKey, baseUrl, protocol: builtInContract.protocol,
@@ -738,14 +742,16 @@ async function runImageBatch(
         signal?.throwIfAborted();
         const url = result.urls?.[0];
         if (!url) throw new Error('图片生成返回结果为空');
-        results.push({ url, ...builtInContract.dimensions });
+        results.push({ url, ...builtInContract.dimensions, ...(gifDownloadAccess ? { mediaDownloadAccess: gifDownloadAccess } : {}) });
       } catch (error) {
         if (signal?.aborted || (error instanceof Error && error.name === 'AbortError') || !results.length) throw error;
         break;
       }
     }
+    const mediaDownloadAccess = gifDownloadAccess ?? (characterWorkbench
+      ? createMediaDownloadAccess(connectionId, baseUrl, builtInContract.protocol.auth) : undefined);
     return { requestedCount, results, failedCount: requestedCount - results.length,
-      ...(characterWorkbench ? { mediaDownloadAccess: createMediaDownloadAccess(connectionId, baseUrl, builtInContract.protocol.auth) } : {}) };
+      ...(mediaDownloadAccess ? { mediaDownloadAccess } : {}) };
   }
 
   const registeredAdapter = mediaProviderRegistry.getImageAdapter(provider);

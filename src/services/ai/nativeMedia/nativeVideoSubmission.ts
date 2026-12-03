@@ -112,7 +112,7 @@ export async function prepareNativeBuiltinVideoTask(context: CanvasContext, node
   const { providerConfigId, providerBase, modelId, requestMaterial, imageReference } = input;
   const fingerprintScheme = 'media-input-v3';
   const baseline = await captureNativeVideoSubmissionBaseline(context, nodeId, imageReference, fingerprintScheme, { preparedReferences: true, preparation });
-  const protocolDigest = await nativeBuiltinVideoProtocolDigest(providerConfigId);
+  const protocolDigest = await nativeBuiltinVideoProtocolDigest(providerConfigId, modelId);
   return prepareNativeMediaTask({ context, operationId: crypto.randomUUID(), nodeId,
     inputFingerprint: baseline.inputFingerprint, sourceCanvasRevision: baseline.canvasRevision, fingerprintScheme,
     modelRef: `${providerConfigId}/${modelId}`, protocolDigest,

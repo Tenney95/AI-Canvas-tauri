@@ -15,6 +15,7 @@ import type {
   VideoParameterCapabilityOverride,
 } from '../../types/aiTypes';
 import { mixedPromptPrefixLimit } from './imagePromptLimits';
+import { getGrsaiVideoCapability } from './grsaiModels';
 import {
   DEFAULT_VIDEO_DURATION_SECONDS,
   DEFAULT_VIDEO_FPS,
@@ -49,6 +50,7 @@ export type VideoSubmissionControlParams = Pick<
 
 export interface ResolveVideoSubmissionControlOptions extends VideoSubmissionControlParams {
   provider: string;
+  model?: string;
   workflowId?: string;
 }
 
@@ -61,15 +63,24 @@ export function resolveVideoSubmissionControls(
   options: ResolveVideoSubmissionControlOptions,
 ): VideoSubmissionControlParams {
   const directGeneralProtocol = options.provider === 'general' && !options.workflowId;
-  if (directGeneralProtocol || options.provider === 'workflow-api' || options.provider === 'muse') {
+  const grsaiCapability = options.provider === 'grsai' && !options.workflowId
+    ? getGrsaiVideoCapability(options.model) : undefined;
+  if (directGeneralProtocol || options.provider === 'workflow-api' || options.provider === 'muse'
+    || grsaiCapability?.supportsKeyframes) {
+    // Wan／Agnes 的显式秒数交给适配器校验，旧节点仅有帧数时按型号上限换算。
+    const legacyGrsaiDuration = grsaiCapability?.supportsKeyframes && options.seedanceDuration === undefined
+      ? options.videoFrames === undefined ? grsaiCapability.defaultDuration
+        : resolveVideoDurationSeconds(undefined, options.videoFrames, options.videoFps, grsaiCapability.maxDuration)
+      : undefined;
+    const seedanceDuration = options.seedanceDuration ?? legacyGrsaiDuration;
     return {
       videoResolution: options.videoResolution,
       videoFps: options.videoFps,
       // API 视频统一以 duration 为用户语义；有 duration 时不再同时提交可能陈旧的 legacy frameCount。
-      videoFrames: options.seedanceDuration === undefined ? options.videoFrames : undefined,
+      videoFrames: seedanceDuration === undefined ? options.videoFrames : undefined,
       seedanceResolution: options.seedanceResolution,
       seedanceRatio: options.seedanceRatio,
-      seedanceDuration: options.seedanceDuration,
+      seedanceDuration,
     };
   }
 

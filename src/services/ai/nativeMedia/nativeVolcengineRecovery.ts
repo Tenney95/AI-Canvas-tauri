@@ -6,11 +6,8 @@ import { pollVolcengineVideoTask } from '../providers/volcengineVideoQuery';
 import { persistMediaUrlToProjectData } from '../../fileService';
 import { APIMART_BASE_URL, GRSAI_BASE_URL, VOLCENGINE_BASE_URL } from '../../../constants/api';
 import { PollTaskFailedError } from '../../pollTask';
-import { GRSAI_H3_PROTOCOL } from '../grsaiModels';
 import { resolvePoll, pollResolvedModelProtocol } from '../modelProtocolPoll';
 import { assertModelProtocolApiKey } from '../modelProtocolRequest';
-import { sha256BytesHex } from '../../mediaDataUrl';
-import { projectModelSourceToken } from '../../projectModelComparisonMaterial';
 import { queryApimartVideoResult } from '../apimartVideoResult';
 import { createMediaDownloadAccess } from '../mediaDownloadAccess';
 import { VIDEO_POLL_MAX_DURATION_MS } from '../../pollManager';
@@ -21,7 +18,7 @@ import { resolveNativeProtocolContext } from './nativeModelProtocolTask';
 import { nativeMediaLocalOutputs } from './nativeMediaCollection';
 import { captureNativeMediaLocalResult, readNativeMediaLocalResult } from './nativeMediaLocalResult';
 import { retainNativeMediaOutputs } from '../../indexedDb/nativeMediaCollectionRepository';
-import { nativeBuiltinVideoProtocolDigest } from './nativeBuiltinVideoProtocol';
+import { nativeBuiltinVideoProtocolDigest, resolveNativeGrsaiVideoRecoveryProtocol } from './nativeBuiltinVideoProtocol';
 import { getProviderPolicy, resolveProviderCatalogId } from '../providerPolicies';
 import { assertMinimaxQueryResponse, usesMinimaxModelProtocol } from '../providers/minimaxModelManifest';
 import { assertSandOrigin, sandSite } from '../providers/sandVideoContract';
@@ -147,7 +144,9 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
   assertModelProtocolApiKey(generalProtocol?.auth, apiKey);
   const isVolcengine = !generalExpected && record.providerConfigId === 'volcengine';
   const isGrsai = !generalExpected && record.providerConfigId === 'grsai';
-  if (record.recovery?.kind === 'builtin-video' && (await nativeBuiltinVideoProtocolDigest(record.providerConfigId) !== record.protocolDigest
+  const grsaiProtocol = isGrsai ? await resolveNativeGrsaiVideoRecoveryProtocol(record) : undefined;
+  if (isGrsai && !grsaiProtocol) throw new Error('原视频查询协议已变化，请核对原任务，不会自动重投');
+  if (!isGrsai && record.recovery?.kind === 'builtin-video' && (await nativeBuiltinVideoProtocolDigest(record.providerConfigId) !== record.protocolDigest
     || record.recovery.digest !== record.protocolDigest)) throw new Error('原内置视频查询合同已变化，未重新提交生成');
   const configuredBaseUrl = general?.baseUrl || provider.baseUrl?.trim()
     || (frozenProtocol ? getProviderDefinition(record.providerConfigId, provider)?.defaultBaseUrl : undefined)
@@ -158,9 +157,6 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
   if ((sand || gateway) && !binding?.credentialProof) throw new Error('MAGI-2 原任务缺少凭据证明，请到原平台核对');
   const baseUrl = sand ? assertSandOrigin(sand.id, configuredBaseUrl)
     : gateway ? assertMagiGatewayOrigin(gateway, configuredBaseUrl) : configuredBaseUrl;
-  if (isGrsai && await sha256BytesHex(new TextEncoder().encode(projectModelSourceToken(GRSAI_H3_PROTOCOL))) !== record.protocolDigest) {
-    throw new Error('原视频查询协议已变化，请核对原任务，不会自动重投');
-  }
   if (normalizeNativeMediaProviderBase(baseUrl) !== record.providerBase) {
     throw new Error('视频连接地址已变化，请恢复原连接后继续查询');
   }
@@ -196,9 +192,9 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
     })() : isVolcengine
       ? await pollVolcengineVideoTask({ apiKey, baseUrl, taskId, signal: controller.signal,
         maxDuration: VIDEO_POLL_MAX_DURATION_MS, onFailed: (status) => { remoteFailed = status; } })
-      : isGrsai ? await (async () => {
+      : grsaiProtocol ? await (async () => {
         if (!/^[A-Za-z0-9_-]{1,160}$/.test(taskId)) throw new Error('原任务 ID 不能安全用于查询，请到原平台核对');
-        const poll = resolvePoll(baseUrl, GRSAI_H3_PROTOCOL.poll!, GRSAI_H3_PROTOCOL.auth, { submit: { id: taskId } });
+        const poll = resolvePoll(baseUrl, grsaiProtocol.poll!, grsaiProtocol.auth, { submit: { id: taskId } });
         try {
           const result = await pollResolvedModelProtocol(poll, apiKey, controller.signal, baseUrl);
           if (!result.urls?.length || result.urls.length > 128) throw new Error('原视频任务产物集合为空或超过安全上限');

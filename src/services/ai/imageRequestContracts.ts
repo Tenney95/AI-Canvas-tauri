@@ -24,9 +24,10 @@ const GRSAI_NANO_MODELS = new Set([
   'nano-banana-2-2k-cl', 'nano-banana-2-4k-cl', 'nano-banana-pro',
   'nano-banana-pro-vt', 'nano-banana-pro-cl', 'nano-banana-pro-vip', 'nano-banana-pro-4k-vip',
 ]);
+const GRSAI_GIF_ONLY_MODELS = new Set(['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst']);
 const GRSAI_GPT_MODELS = new Set([
   'gpt-image-2', 'gpt-image-2-vip', 'gpt-image-2.5', 'gpt-image-2.6',
-  'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst',
+  'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', ...GRSAI_GIF_ONLY_MODELS,
 ]);
 
 const GRSAI_NANO_RATIOS = new Set(['auto', '1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '5:4', '4:5', '21:9']);
@@ -77,7 +78,7 @@ export function resolveBuiltInImageRequestContract(
     const size = pixels ? `${pixels[0]}x${pixels[1]}` : undefined;
     if (aspectRatio !== 'auto' && !size) throw new Error(`GRSAI ${modelId} 不支持比例 ${aspectRatio}`);
     if (size) dimensions = dimensionsFromSize(size);
-    // 基础款只支持 1K，直接提交比例；VIP/2.5 增强款要求精确像素。
+    // VIP 和 Flare/Sunburst 增强款使用精确像素。
     sizeFields = { aspectRatio: isBase || aspectRatio === 'auto' ? aspectRatio : size!,
       quality: resolveConfiguredImageQuality(capability, imageQuality) ?? (isBase ? 'auto' : 'medium') };
   }
@@ -92,7 +93,9 @@ export function resolveBuiltInImageRequestContract(
       submit: {
         method: 'POST', path: '/api/generate', bodyEncoding: 'json',
         body: { model: '{{model}}', prompt: '{{prompt}}', images: '{{imageUrls}}',
-          ...sizeFields, ...(background ? { background } : {}), replyType: 'json' },
+          ...sizeFields, ...(background ? { background } : {}),
+          // 通用接口默认 PNG，增强款按上新公告显式请求 GIF。
+          ...(GRSAI_GIF_ONLY_MODELS.has(modelId) ? { outputFormat: 'gif' } : {}), replyType: 'json' },
       },
       response: { type: 'json', result: { urlPath: 'results.*.url' }, errorPath: 'error' },
     },

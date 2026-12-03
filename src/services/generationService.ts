@@ -501,7 +501,7 @@ export async function executeGeneration(
   }
   if (nodeType === 'ai-image' || nodeType === 'ai-video') {
     try {
-      const duration = nodeType === 'ai-video' ? resolveVideoSubmissionControls({ ...data, provider: nodeProvider, workflowId }).seedanceDuration : undefined;
+      const duration = nodeType === 'ai-video' ? resolveVideoSubmissionControls({ ...data, model: nodeModel, provider: nodeProvider, workflowId }).seedanceDuration : undefined;
       effectivePrompt = applyGenerationCameraPrompt(effectivePrompt, store.nodes, data.cameraSettings, duration);
     } catch (error) {
       const message = error instanceof Error ? error.message : '镜头引用无效';
@@ -781,6 +781,7 @@ export async function executeGeneration(
         seedanceRatio,
         seedanceDuration,
       } = resolveVideoSubmissionControls({
+        model: nodeModel,
         provider: nodeProvider,
         workflowId,
         videoResolution: data.videoResolution as number | undefined,
