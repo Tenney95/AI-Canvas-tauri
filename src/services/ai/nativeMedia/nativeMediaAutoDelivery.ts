@@ -23,6 +23,7 @@ export interface NativeMediaAutoDeliveryOptions {
   allowOriginalCccTaskQuery?: boolean;
   queryProtocol?: BoundQuery;
   showPausedProtocol?: ShowPausedProtocol;
+  onDelivered?: (context: CanvasContext, nodeId: string, operationId: string) => void;
 }
 function sameCanvas(record: NativeMediaTaskRecord, context: CanvasContext): boolean {
   return record.ownerProjectId === context.projectId && record.canvasId === context.canvasId && record.episodeId === context.episodeId
@@ -120,12 +121,20 @@ export function deliverNativeMediaCachedResult(operationId: string, context: Can
     if (!record || !sameCanvas(record, context) || !ACTIVE_NATIVE_MEDIA_STATES.includes(record.status)) return false;
     if (isNodeBusy?.(record.canvasId, record.nodeId)) return false;
     const targetId = record.nodeId, target = useAppStore.getState().nodes.find((node) => node.id === targetId);
-    const products = target ? productFields.map((field) => target.data[field]) : undefined;
+    const targetData = target?.data;
+    const products = targetData ? productFields.map((field) => targetData[field]) : undefined;
     const chatOnly = record.origin?.deliveryMode === 'chat';
+    // 回执已经冻结整批原图时，用当前节点输入接收结果。需要续查或提升的任务仍核对原输入。
+    const targetType = record.targetNodeType ?? 'ai-image';
+    const adoptSavedImage = record.status === 'submitted' && record.category === 'image' && !chatOnly
+      && !record.syncDownload && completeLocalSet(record) && ['ai-image', 'ai-animation', 'ai-panorama'].includes(targetType);
+    if (adoptSavedImage && (target?.type !== targetType || targetData?.type !== targetType || targetData.role === 'source')) return false;
     unsubscribe = useAppStore.subscribe(() => {
       const state = useAppStore.getState(), live = state.nodes.find((node) => node.id === targetId);
       if (!isProjectExpectedContextCurrent(context, state, { checkCanvasRevision: false })) { controller.abort(); return; }
-      if (!chatOnly && (!live || !target || live.type !== target.type || productFields.some((field, ordinal) => live.data[field] !== products?.[ordinal]))) {
+      if (!chatOnly && (!live || !target || live.type !== target.type || live.data.role !== targetData?.role
+        || (adoptSavedImage && live.data.status === 'success' && targetData?.status !== 'success')
+        || productFields.some((field, ordinal) => live.data[field] !== products?.[ordinal]))) {
         // Store在IDB complete内同步发布的本op原文件是本次成功，不作为用户替换而取消。
         if (committing && live?.data.status === 'success' && live.data.artifactId === committing.artifactId
           && live.data.relativePath === committing.relativePath && (!committing.rootRef || live.data.storageRootRef === committing.rootRef)) {
@@ -136,7 +145,7 @@ export function deliverNativeMediaCachedResult(operationId: string, context: Can
     });
     if (await protectedSuccess(record)) return false;
     current(context, signal);
-    if (record.origin?.deliveryMode !== 'chat') {
+    if (!chatOnly && !adoptSavedImage) {
       if (!useAppStore.getState().nodes.some((node) => node.id === targetId)) return false;
       const { assertNativeVideoSubmissionInput } = await import('./nativeVideoSubmission');
       current(context, signal);
@@ -182,7 +191,8 @@ export function deliverNativeMediaCachedResult(operationId: string, context: Can
       await commitNativeMediaMessageDelivery(claimed, files[0].relativePath, { signal });
     } else {
       committing = { artifactId: `native-media-${claimed.operationId}`, relativePath: files[0].relativePath, rootRef: claimed.resultRootRef };
-      await useAppStore.getState().commitNativeMediaResult(claimed, files[0].relativePath, context, signal);
+      await useAppStore.getState().commitNativeMediaResult(claimed, files[0].relativePath, context, signal,
+        adoptSavedImage ? 'adopt-saved-image' : undefined);
     }
     // 聊天视图投影失败不把已经提交的原回执误报为未交付。
     try { const { projectNativeMediaMessages } = await import('./nativeMediaMessages'); await projectNativeMediaMessages(); }
@@ -213,6 +223,12 @@ export function resumeNativeMediaLocalResults(canvasId: string, options: NativeM
   const controller = new AbortController();
   const unsubscribe = useAppStore.subscribe(() => { if (!isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })) controller.abort(); });
   const attemptedProtocols = new Set<string>();
+  const deliverCached = async (record: NativeMediaTaskRecord, query?: 'ccc') => {
+    const delivered = await deliverNativeMediaCachedResult(record.operationId, context, controller.signal, options.isNodeBusy, query)
+      .catch(() => false);
+    if (delivered) options.onDelivered?.(context, record.nodeId, record.operationId);
+    return delivered;
+  };
   const projectStopped = (record: NativeMediaTaskRecord) => {
     const status = useAppStore.getState().nodes.find((node) => node.id === record.nodeId)?.data.status;
     return status === 'loading' || status === 'idle' && hasBoundProtocolTask(record)
@@ -235,8 +251,11 @@ export function resumeNativeMediaLocalResults(canvasId: string, options: NativeM
           continue;
         }
         // 优先全部本机缓存，慢的服务商查询不能挡住同画布已有结果。
-        const delivered = await deliverNativeMediaCachedResult(record.operationId, context, controller.signal, options.isNodeBusy).catch(() => false);
-        if (delivered) continue;
+        if (await deliverCached(record)) continue;
+        if (record.category === 'image' && completeLocalSet(record)) {
+          await projectStopped(record);
+          continue;
+        }
         if (record.recovery?.kind === 'general-protocol') {
           // 在同画布的其他查询结束前，已知任务也提供手动续查入口。
           await projectStopped(record);
@@ -255,7 +274,7 @@ export function resumeNativeMediaLocalResults(canvasId: string, options: NativeM
           if (options.isNodeBusy?.(canvasId, query.nodeId)) continue;
           attemptedProtocols.add(query.operationId);
           await queue.queryProtocol?.(query, context, controller.signal).catch(() => false);
-        } else await deliverNativeMediaCachedResult(query.operationId, context, controller.signal, options.isNodeBusy, 'ccc').catch(() => false);
+        } else if (await deliverCached(query, 'ccc')) continue;
         await projectStopped(query);
       }
     } while (queue.repeat && !controller.signal.aborted);

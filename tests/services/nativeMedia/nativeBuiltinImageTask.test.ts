@@ -7,12 +7,12 @@ import type { ApiProviderConfig, BaseNodeData } from '../../../src/types';
 import type { NativeMediaSubmissionPreparation } from '../../../src/types/media';
 import type { NativeMediaTaskRecord } from '../../../src/services/indexedDb/nativeMediaTaskRepository';
 import type { FileTransferOptions } from '../../../src/services/fileService';
-type FixtureState = { currentProjectId: string; projectExecutionContext: CanvasContext; nodes: unknown[]; messages: unknown[]; config: {
+type FixtureState = { currentProjectId: string; projectExecutionContext: CanvasContext; projects: { id: string }[]; nodes: unknown[]; messages: unknown[]; config: {
   providers: Record<string, Partial<Pick<ApiProviderConfig, 'apiKey' | 'baseUrl' | 'catalogId'>>>;
 };
   beginNativeMediaSubmissionPreparation: (context: CanvasContext) => Promise<NativeMediaSubmissionPreparation>;
   updateNodeDataTransient: (nodeId: string, data: Partial<BaseNodeData>) => void;
-  commitNativeMediaResult: (record: NativeMediaTaskRecord, path: string, context: CanvasContext, signal?: AbortSignal) => Promise<void> };
+  commitNativeMediaResult: (record: NativeMediaTaskRecord, path: string, context: CanvasContext, signal?: AbortSignal, mode?: 'adopt-saved-image') => Promise<void> };
 const io = vi.hoisted(() => ({ context: null as unknown as CanvasContext, state: null as unknown as FixtureState,
   listeners: new Set<() => void>(), query: vi.fn(), invoke: vi.fn(), dispatcher: vi.fn(), fetch: vi.fn(), persist: vi.fn(), files: new Map<string, string>(),
   polling: new AbortController(), cleanupPolling: vi.fn(), legacySave: vi.fn(), legacyRemove: vi.fn(), assertInput: vi.fn(), readLocal: vi.fn(), captureLocal: vi.fn(),
@@ -70,7 +70,7 @@ beforeEach(async () => {
   const nodes = [{ id: 'source', type: 'ai-image', position: { x: 0, y: 0 }, data: { type: 'ai-image', prompt: '原输入' } }];
   await saveNativeProjectView({ projectId: root.project.id, canvasId: root.canvas!.id, episodeId: null, expectedProjectEpoch: root.project.epoch,
     expectedCanvasEpoch: root.canvas!.epoch, expectedCanvasRevision: 0, document: { nodes, edges: [], groups: [] } });
-  io.state = { currentProjectId: io.context.canvasId, projectExecutionContext: io.context, nodes, messages: [],
+  io.state = { currentProjectId: io.context.canvasId, projectExecutionContext: io.context, projects: [{ id: io.context.canvasId }], nodes, messages: [],
     config: { providers: { fixture: { apiKey: 'fixture-test-only', baseUrl: 'https://fixture.example' } } },
     updateNodeDataTransient: io.updateTransient,
     beginNativeMediaSubmissionPreparation: async (context) => {
@@ -277,6 +277,54 @@ async function oldInlineUnknown(keepInline: boolean) {
   io.state.commitNativeMediaResult = commit;
   return { record: current, commit };
 }
+
+it.each(['输入已改', '已选历史图', '校验时选回原图', '已改为素材节点', '文件校验失败'] as const)('完整本机图片自动回填：%s', async (scenario) => {
+  const op = crypto.randomUUID();
+  const prepared = await prepareNativeMediaTask({ context: io.context, operationId: op, nodeId: 'source',
+    category: 'image', submissionKind: 'sync', providerConfigId: 'fixture', providerBase: 'https://fixture.example',
+    modelRef: 'fixture/image-model', protocolDigest: 'c'.repeat(64), requestFingerprint: 'd'.repeat(64),
+    fingerprintScheme: 'media-input-v3', inputFingerprint: 'a'.repeat(64), sourceCanvasRevision: io.canvasRevision });
+  const file = { category: 'image' as const, bytes: 12, sha256: 'b'.repeat(64), relativePath: `media/${'b'.repeat(64)}.png` };
+  const retained = await retainNativeMediaOutputs(prepared, [file]);
+  expect(retained.status).toBe('submitted');
+  const node = io.state.nodes[0] as { data: BaseNodeData };
+  node.data = { ...node.data, prompt: '生成之后的新描述', status: 'idle', mediaTaskState: 'delivery_pending',
+    ...(scenario === '已改为素材节点' ? { role: 'source' as const } : {}),
+    ...(scenario === '校验时选回原图' ? { imageUrl: 'https://fixture.example/history' } : {}),
+    ...(scenario === '已选历史图' ? { status: 'success' as const, imageUrl: 'https://fixture.example/history' } : {}) };
+  await saveNativeProjectView({ projectId: io.context.projectId, canvasId: io.context.canvasId, episodeId: null,
+    expectedProjectEpoch: io.context.projectEpoch, expectedCanvasEpoch: io.context.canvasEpoch,
+    expectedCanvasRevision: io.canvasRevision, document: { nodes: io.state.nodes, edges: [], groups: [] } });
+  if (scenario !== '已改为素材节点') io.assertInput.mockRejectedValue(new Error('原媒体输入或画布已变化'));
+  io.readLocal.mockClear();
+  if (scenario === '文件校验失败') io.readLocal.mockRejectedValue(new Error('原文件摘要变化'));
+  if (scenario === '校验时选回原图') io.readLocal.mockImplementationOnce(async () => {
+    io.state.updateNodeDataTransient('source', { status: 'success' });
+    io.listeners.forEach((listener) => listener());
+  });
+  const commit = vi.spyOn(io.state, 'commitNativeMediaResult');
+  const onDelivered = vi.fn();
+  await resumeNativeMediaLocalResults(io.context.canvasId, { allowOriginalCccTaskQuery: true, onDelivered });
+  const [receipt] = await listNativeMediaTasks(io.context.projectId);
+  if (scenario === '输入已改') {
+    expect(onDelivered).toHaveBeenCalledExactlyOnceWith(io.context, 'source', op);
+    expect(commit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ operationId: op }), file.relativePath,
+      io.context, expect.any(AbortSignal), 'adopt-saved-image');
+    expect(receipt).toMatchObject({ operationId: op, status: 'delivered' });
+    const capture = await readNativeProjectCapture(io.context.projectId);
+    expect(capture!.aggregate.canvases[0].nodes[0]).toMatchObject({
+      id: 'source', data: { prompt: '生成之后的新描述', relativePath: file.relativePath, status: 'success' },
+    });
+  } else {
+    expect(onDelivered).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+    expect(receipt).toEqual(retained);
+    if (scenario === '已选历史图') expect(node.data.imageUrl).toBe('https://fixture.example/history');
+    else if (scenario === '已改为素材节点') expect(io.readLocal).not.toHaveBeenCalled();
+    else expect(io.readLocal).toHaveBeenCalledWith(io.context.canvasId, file);
+  }
+  for (const network of [io.query, io.fetch, io.dispatcher, io.invoke]) expect(network).not.toHaveBeenCalled();
+});
 
 it('旧catch误降unknown但私有inline字节完整时，重启后离线自动回填，不查询或重发', async () => {
   const { record, commit } = await oldInlineUnknown(true);

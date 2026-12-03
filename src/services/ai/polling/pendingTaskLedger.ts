@@ -514,6 +514,7 @@ export async function resumeNativeMediaLocalDelivery(canvasId: string, nodeId?: 
   const { resumeNativeMediaLocalResults } = await import('../nativeMedia/nativeMediaAutoDelivery');
   await resumeNativeMediaLocalResults(canvasId, { nodeId, allowOriginalCccTaskQuery: true,
     isNodeBusy: isNativeMediaDeliveryBusy, queryProtocol: nodeId ? undefined : queryNativeProtocolReceipt,
+    onDelivered: clearNativeMediaNodeRecovery,
     showPausedProtocol: (record, expected, saving) =>
       showNativeMediaNodeRecovery(expected, record.nodeId, record.operationId, saving ? 'delivery_pending' : 'paused') });
 }
