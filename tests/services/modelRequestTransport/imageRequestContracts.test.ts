@@ -19,6 +19,7 @@ import { createImageQuickAdaptTemplate } from '../../../src/services/ai/imageMod
 import { uploadToRemote } from '../../../src/services/uploadService';
 import { clearProjectTasks, getPendingTasksForProject } from '../../../src/services/pollManager';
 import { AIGCSI_BASE_URL } from '../../../src/services/ai/providers/aigcsiModelManifest';
+import type { ImageReferenceRequestMode } from '../../../src/types';
 import type { ModelExecutionProfile, ProtocolJsonValue } from '../../../src/types/aiTypes';
 import { configureKling } from './klingImageFixture';
 import { jsonResponse, setupTransportFixture } from './transportFixture';
@@ -127,6 +128,112 @@ describe('GPT Image 2.6 的厂商请求合同', () => {
         providerConfigId: 'ccc-26', mediaRecoveryState: 'delivery_pending' });
     }
     clearProjectTasks(projectId);
+  });
+
+  function configureCcc26Variants(modelId: string, profile?: ModelExecutionProfile, referenceMode?: ImageReferenceRequestMode) {
+    const connectionId = 'ccc-variant-images';
+    const execution = { executionProfile: profile, imageReferenceRequestMode: referenceMode };
+    useAppStore.setState((state) => ({ config: { ...state.config, providers: {
+      ...state.config.providers,
+      'ccc-other-images': { name: '另一 CCC 分组', catalogId: 'cccapi', apiKey: 'other-ccc-key', baseUrl: 'https://cccapi.cn/v1' },
+      [connectionId]: { name: 'CCC 图片分组', catalogId: 'cccapi', apiKey: 'selected-ccc-key', baseUrl: 'https://cccapi.cn/v1',
+        selectedModels: [{ id: modelId, name: modelId, category: 'image', provider: connectionId, ...execution }] },
+    }, generalModels: [{ id: 'ccc-variant', name: modelId, modelId, category: 'image', providerConfigId: connectionId,
+      ...execution }] } }));
+    return { connectionId, params: { provider: 'general', model: 'general/ccc-variant', prompt: '沿用人物造型',
+      imageSize: '2K', aspectRatio: '4:5' } };
+  }
+
+  const cccReferencePng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8Z0AAAAASUVORK5CYII=';
+
+  function mockCccReferenceFile() {
+    const bytes = Uint8Array.from(atob(cccReferencePng), (character) => character.charCodeAt(0));
+    return vi.mocked(globalThis.fetch).mockResolvedValueOnce(new Response(bytes, { headers: { 'Content-Type': 'image/png' } }));
+  }
+
+  it.each([
+    { modelId: 'gpt-image-2.6-flare', preset: undefined, direct: true },
+    { modelId: 'gpt-image-2.6-sunburst', preset: undefined, direct: false },
+    { modelId: 'gpt-image-2.6-flare', preset: 'openai-image', direct: false },
+    { modelId: 'gpt-image-2.6-sunburst', preset: 'openai-gpt-image', direct: false },
+  ] as const)('CCC $modelId 将本地参考原序内联并以原分组查询（预设 $preset，直连 $direct）', async ({ modelId, preset, direct }) => {
+    const { connectionId, params } = configureCcc26Variants(modelId, preset ? { preset } : undefined);
+    const local = 'asset://localhost/ccc-local-reference.png';
+    const first = 'https://reference.example/first.png';
+    const last = 'https://reference.example/last.webp?signature=fixture';
+    const localFetch = mockCccReferenceFile();
+    transportMocks.corsSafeFetch.mockResolvedValueOnce(jsonResponse({ data: [{ status: 'submitted', task_id: 'ccc-inline-task' }] }))
+      .mockResolvedValueOnce(jsonResponse({ data: { id: 'ccc-inline-task', status: 'completed',
+        result: { images: [{ url: ['https://cdn.example/ccc-inline.png'] }] } } }));
+    await expect(generateImagesBatch({ ...params,
+      ...(direct ? { provider: connectionId, model: `${connectionId}/${modelId}` } : {}), image_urls: [first, local, last],
+    }, 1)).resolves.toMatchObject({ failedCount: 0, results: [{ url: 'https://cdn.example/ccc-inline.png' }] });
+
+    expect(localFetch).toHaveBeenCalledExactlyOnceWith(local, expect.anything());
+    const calls = transportMocks.corsSafeFetch.mock.calls;
+    expect(calls.map(([url, init]) => [url, init.method])).toEqual([
+      ['https://cccapi.cn/v1/images/generations', 'POST'], ['https://cccapi.cn/v1/tasks/ccc-inline-task', 'GET'],
+    ]);
+    for (const [, init] of calls) expect(new Headers(init.headers).get('Authorization')).toBe('Bearer selected-ccc-key');
+    expect(new Headers(calls[0][1].headers).get('Content-Type')).toBe('application/json');
+    const body = JSON.parse(String(calls[0][1].body));
+    expect(body).toMatchObject({ model: modelId, n: 1, image_urls: [first, `data:image/png;base64,${cccReferencePng}`, last] });
+    expect(body).not.toHaveProperty('image');
+  });
+
+  it('CCC 2.6 在发送前拒绝超过 16 张参考图', async () => {
+    const { params } = configureCcc26Variants('gpt-image-2.6-sunburst');
+    const imageUrls = Array.from({ length: 17 }, (_, index) => `asset://localhost/ccc-reference-${index + 1}.png`);
+
+    await expect(generateImagesBatch({ ...params, image_urls: imageUrls }, 1)).rejects.toThrow('最多支持 16 张参考图');
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(transportMocks.corsSafeFetch).not.toHaveBeenCalled();
+  });
+
+  it('CCC 2.6 参考图读取失败时保留文件错误并停止提交', async () => {
+    const { params } = configureCcc26Variants('gpt-image-2.6-sunburst');
+    vi.mocked(globalThis.fetch).mockResolvedValueOnce(new Response(null, { status: 404 }));
+
+    await expect(generateImagesBatch({ ...params, image_urls: ['asset://localhost/ccc-missing.png'] }, 1))
+      .rejects.toThrow('读取参考图 1 失败 (404)');
+    expect(transportMocks.corsSafeFetch).not.toHaveBeenCalled();
+  });
+
+  it('CCC 同名 2.6 模型显式配置的自定义参考协议仍沿原地址和字段发送', async () => {
+    const modelId = 'gpt-image-2.6-sunburst';
+    const { params } = configureCcc26Variants(modelId, { preset: 'custom', protocol: {
+      version: 2, mode: 'sync', auth: { type: 'bearer' },
+      submit: { method: 'POST', path: '/custom/portrait', body: { model: '{{model}}', attachments: '{{inlineReferences}}' } },
+      response: { type: 'json', result: { urlPath: 'data.*.url' } },
+    } });
+    const local = 'asset://localhost/ccc-custom-reference.png';
+    const localFetch = mockCccReferenceFile();
+    transportMocks.corsSafeFetch.mockResolvedValueOnce(jsonResponse({ data: [{ url: 'https://cdn.example/ccc-custom.png' }] }));
+
+    await expect(generateImagesBatch({ ...params, image_urls: [local] }, 1))
+      .resolves.toMatchObject({ failedCount: 0, results: [{ url: 'https://cdn.example/ccc-custom.png' }] });
+    expect(localFetch).toHaveBeenCalledExactlyOnceWith(local, expect.anything());
+    expect(transportMocks.corsSafeFetch).toHaveBeenCalledOnce();
+    const [url, init] = transportMocks.corsSafeFetch.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://cccapi.cn/v1/custom/portrait');
+    expect(JSON.parse(String(init.body))).toEqual({ model: modelId, attachments: [`data:image/png;base64,${cccReferencePng}`] });
+  });
+
+  it('CCC 同名 2.6 模型显式指定的旧 JSON 参考字段仍按原设置发送', async () => {
+    const { params } = configureCcc26Variants('gpt-image-2.6-sunburst', { preset: 'openai-gpt-image' }, 'generation-json-image-data-urls');
+    const local = 'asset://localhost/ccc-explicit-reference.png';
+    const localFetch = mockCccReferenceFile();
+    transportMocks.corsSafeFetch.mockResolvedValueOnce(jsonResponse({ data: [{ url: 'https://cdn.example/ccc-explicit.png' }] }));
+
+    await expect(generateImagesBatch({ ...params, image_urls: [local] }, 1))
+      .resolves.toMatchObject({ results: [{ url: 'https://cdn.example/ccc-explicit.png' }] });
+    expect(localFetch).toHaveBeenCalledExactlyOnceWith(local, expect.anything());
+    expect(transportMocks.corsSafeFetch).toHaveBeenCalledOnce();
+    const [url, init] = transportMocks.corsSafeFetch.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://cccapi.cn/v1/images/generations');
+    const body = JSON.parse(String(init.body));
+    expect(body.image).toEqual([`data:image/png;base64,${cccReferencePng}`]);
+    expect(body).not.toHaveProperty('image_urls');
   });
 
   it.each(['text', 'legacy', 'style', 'character'] as const)('CCC 五视图只在确有内容参考图时发送原肖像编辑段落（%s）', async (referenceKind) => {

@@ -159,6 +159,14 @@ function mergeImageUrls(primary: string[], extra: string[]): string[] {
   return out;
 }
 
+async function resolveCccReferenceImages(urls: string[], signal?: AbortSignal): Promise<string[]> {
+  if (urls.length > 16) throw new Error('CCC GPT Image 2.6 最多支持 16 张参考图');
+  const localImages = await resolveImageDataUrlArray(urls.filter((url) => !isRemoteMediaUrl(url)),
+    signal, IMAGE_GENERATION_DATA_URL_BUDGET);
+  let localIndex = 0;
+  return urls.map((url) => isRemoteMediaUrl(url) ? url : localImages[localIndex++]);
+}
+
 /**
  * 参考图前缀说明。
  * styleAsFirst=true 时图片1 为项目风格母图（只迁风格）；其余为内容参考。
@@ -447,12 +455,17 @@ async function runImageBatch(
   }
   // 已确认的内置合同优先，未知模型、自定义连接与工作流保持自己的协议。
   const builtInContract = params.workflowId ? undefined
-    : resolveBuiltInImageRequestContract(providerDefinition, modelName, imageSize, aspectRatio, imageQuality, imageBackground);
-  const declaredCapability = !params.workflowId && !builtInContract
+    : resolveBuiltInImageRequestContract(providerDefinition, modelName, imageSize, aspectRatio, imageQuality, imageBackground, {
+      profile: effectiveProfile,
+      referenceMode: generalModel?.imageReferenceRequestMode ?? selectedModel?.imageReferenceRequestMode,
+    });
+  const usesCccLocalReferenceImages = builtInContract?.referenceInput === 'local-data-url';
+  const usesConfiguredCapabilities = !builtInContract || usesCccLocalReferenceImages;
+  const declaredCapability = !params.workflowId && usesConfiguredCapabilities
     ? toapisContract?.imageCapability ?? relayonContract?.imageCapability ?? generalModel?.imageCapability
       ?? (isCccImage ? selectedModel?.imageCapability : undefined) : undefined;
-  const configuredCapability = !params.workflowId && !builtInContract ? outputCapability ?? declaredCapability : undefined;
-  if (!builtInContract && generalModel) {
+  const configuredCapability = !params.workflowId && usesConfiguredCapabilities ? outputCapability ?? declaredCapability : undefined;
+  if (usesConfiguredCapabilities && generalModel) {
     // 显式声明仍接受完整协议校验；目录派生的布局/选项不冒充用户对全部协议字段的承诺。
     assertModelCapabilityProtocol({ id: generalModel.modelId, name: generalModel.name, category: 'image',
       provider: connectionId, executionProfile: effectiveProfile,
@@ -515,7 +528,8 @@ async function runImageBatch(
     : localMedia
     ? { prompt: localMedia.prompt, imageUrls: getMediaReferenceUrls(localMedia.references, 'image', 'local'), segments: undefined }
     : await resolvePromptWithImageRefs(rawPrompt, {
-      preferLocalImages: usesImageMultipart || usesCustomImageFiles || usesImageDataUrls || usesVolcengineTos || referencesUseRequestFiles || providerDefinition?.id === 'toapis' || isLibapi || !!providerConfig?.imageHosting?.enabled,
+      preferLocalImages: usesCccLocalReferenceImages || usesImageMultipart || usesCustomImageFiles || usesImageDataUrls
+        || usesVolcengineTos || referencesUseRequestFiles || providerDefinition?.id === 'toapis' || isLibapi || !!providerConfig?.imageHosting?.enabled,
       preserveBindings: usesKlingProtocol, cameraSettings, signal,
     });
   if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
@@ -663,6 +677,7 @@ async function runImageBatch(
     allImageUrls = await resolveKlingInlineReferences(allImageUrls, signal);
   } else allImageUrls = usesVolcengineTos ? await resolveImageUrlArray(allImageUrls, connectionId, signal)
     : provider === 'runninghub' || usesImageMultipart || (customFileProtocol && !usesImageDataUrls) ? allImageUrls
+    : usesCccLocalReferenceImages ? await resolveCccReferenceImages(allImageUrls, signal)
     : usesImageDataUrls || usesCustomImageFiles
     ? await resolveImageDataUrlArray(allImageUrls, signal, usesRelayonImageFiles ? RELAYON_FILE_IMAGE_BUDGET
       : customFileProtocol || usesGoogleImageParts || usesCustomInlineReferences || characterWorkbench || referencesUseRequestFiles && usesCustomImageFiles ? IMAGE_GENERATION_DATA_URL_BUDGET : undefined)

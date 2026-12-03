@@ -2,7 +2,8 @@
  * 内置图片接口合同。按已确认的厂商身份选择协议，不按域名或模型名称猜兼容性。
  * 标准 Images 复用 standardImage；厂商 JSON 映射复用 modelProtocol。
  */
-import type { NormalizedModelExecutionProtocol } from '../../types/aiTypes';
+import type { ImageReferenceRequestMode } from '../../types';
+import type { ModelExecutionProfile, NormalizedModelExecutionProtocol } from '../../types/aiTypes';
 import type { ProviderDefinition } from './providerCatalogService';
 import { mapImageDimensions } from '../aiDimensions';
 import { getGrsaiImageCapability } from './grsaiModels';
@@ -11,6 +12,11 @@ import { resolveConfiguredImageBackground, resolveConfiguredImageQuality } from 
 export type BuiltInImageRequestContract = {
   kind: 'standard';
   imageReferenceRequestMode: 'edits-multipart';
+  referenceInput?: undefined;
+} | {
+  kind: 'standard';
+  imageReferenceRequestMode?: undefined;
+  referenceInput: 'local-data-url';
 } | {
   kind: 'protocol';
   referenceInput: 'data-url';
@@ -45,8 +51,18 @@ export function resolveBuiltInImageRequestContract(
   aspectRatio: string,
   imageQuality?: string,
   imageBackground?: string,
+  configured?: { profile?: ModelExecutionProfile; referenceMode?: ImageReferenceRequestMode },
 ): BuiltInImageRequestContract | undefined {
   if (definition?.id === 'cccapi') {
+    if (modelId === 'gpt-image-2.6-flare' || modelId === 'gpt-image-2.6-sunburst') {
+      const profile = configured?.profile;
+      const usesDefaultProfile = !profile || (profile.protocol === undefined && profile.plugin === undefined
+        && (profile.preset === 'openai-image' || profile.preset === 'openai-gpt-image'));
+      // CCC 2.6 变体在 image_urls 中接收公网地址或 Data URL，沿用标准的任务查询。
+      return usesDefaultProfile && configured?.referenceMode === undefined
+        ? { kind: 'standard', referenceInput: 'local-data-url' }
+        : undefined;
+    }
     const model = definition.models?.find((item) => item.id === modelId);
     return model?.category === 'image' && model.imageReferenceRequestMode === 'edits-multipart'
       ? { kind: 'standard', imageReferenceRequestMode: 'edits-multipart' }
