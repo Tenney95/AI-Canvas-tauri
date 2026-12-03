@@ -7,6 +7,7 @@ const transportMocks = vi.hoisted(() => ({
 
 vi.mock('../../../src/services/ai/httpTransport', () => transportMocks);
 
+import { resolvePresetAction } from '../../../src/components/nodes/shared/toolbar/presetAction';
 import { generateImage, generateImagesBatch, inspectImagePromptLength } from '../../../src/services/ai/generateImage';
 import { registerCharacterImageTaskContext } from '../../../src/services/characterImageTaskContext';
 import { getProviderDefinition, KLING_BASE_URL } from '../../../src/services/ai/providerCatalogService';
@@ -126,6 +127,77 @@ describe('GPT Image 2.6 的厂商请求合同', () => {
         providerConfigId: 'ccc-26', mediaRecoveryState: 'delivery_pending' });
     }
     clearProjectTasks(projectId);
+  });
+
+  it.each(['text', 'legacy', 'style', 'character'] as const)('CCC 五视图只在确有内容参考图时发送原肖像编辑段落（%s）', async (referenceKind) => {
+    const projectId = 'ccc-character-sheet';
+    const modelId = 'gpt-image-2.6';
+    useAppStore.getState().saveProviderConfig('ccc-character', { name: 'CCC', catalogId: 'cccapi',
+      apiKey: 'ccc-character-fixture', baseUrl: 'https://cccapi.cn/v1',
+      selectedModels: [{ id: modelId, name: 'GPT Image 2.6', category: 'image', provider: 'ccc-character' }] });
+    const selected = useAppStore.getState().config.generalModels!.find((item) => item.providerConfigId === 'ccc-character')!;
+    const encoded = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8Z0AAAAASUVORK5CYII=';
+    const reference = `data:image/png;base64,${encoded}`;
+    if (referenceKind === 'style') {
+      useAppStore.setState({ currentProjectId: projectId, projects: [{ id: projectId, name: '人物设定测试', createdAt: 1,
+        updatedAt: 1, settings: { visualStyle: { styleReference: { imageUrl: reference, enabled: true } } } }] });
+    }
+    if (referenceKind === 'style' || referenceKind === 'character') {
+      const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
+      vi.mocked(globalThis.fetch).mockResolvedValueOnce(new Response(bytes, { headers: { 'Content-Type': 'image/png' } }));
+    }
+    const subject = '戴圆框眼镜、穿灰斗篷的年轻旅人';
+    const style = '附加风格：克制的胶片色调';
+    const rawFraming = 'head-to-toe orthographic full-body views';
+    const action = resolvePresetAction('char-three-view-face', 'ai-image', `${subject}。 ${rawFraming}`, [])!;
+    const originalPortrait = 'Enhance the portrait while strictly preserving';
+    expect(action.filledPrompt).toContain(originalPortrait);
+    const prompt = referenceKind === 'legacy' ? action.filledPrompt
+      .replace(/^(?:素材：本次未附参考图时|摄影质感：呈现真实肤质).*\n/gm, '')
+      .replace('若附有参考图，省略其场景、布景和环境色。', '参考图的场景、布景和环境色不带入成图。')
+      .replace('视觉风格遵循下方描述，有人物参考图时结合参考图的人物风格。', '视觉风格遵循人物参考与描述。')
+      .replace(/输出前核对：[^\n]+$/, '输出前核对：上排两个完整头部；下排正、侧、背三格均为颈根以下，零头部；三列脚底对齐；全图统一中性灰摄影棚背景。')
+      : action.filledPrompt;
+    transportMocks.corsSafeFetch.mockResolvedValueOnce(jsonResponse({ data: [{ url: 'https://cdn.example/character.png' }] }));
+
+    const result = await generateImagesBatch({ provider: 'general', model: `general/${selected.id}`,
+      prompt: `${prompt}\n\n${style}`, imageSize: '2K', aspectRatio: '4:5',
+      ...(referenceKind === 'character' ? { image_urls: [reference] } : {}) }, 1);
+    expect(result.results[0].url).toBe('https://cdn.example/character.png');
+    expect(transportMocks.corsSafeFetch).toHaveBeenCalledOnce();
+    const [url, init] = transportMocks.corsSafeFetch.mock.calls[0] as [string, RequestInit];
+    expect(init.method).toBe('POST');
+    let submittedPrompt: string;
+    if (referenceKind === 'text' || referenceKind === 'legacy') {
+      expect(url).toBe('https://cccapi.cn/v1/images/generations');
+      const body = JSON.parse(String(init.body));
+      expect(body).toMatchObject({ model: modelId, n: 1 });
+      expect(body).not.toHaveProperty('image');
+      submittedPrompt = body.prompt;
+    } else {
+      expect(url).toBe('https://cccapi.cn/v1/images/edits');
+      expect(init.body).toBeInstanceOf(FormData);
+      const form = init.body as FormData;
+      const files = form.getAll('image[]') as File[];
+      expect(files).toHaveLength(1);
+      expect(files[0].size).toBe(atob(encoded).length);
+      submittedPrompt = String(form.get('prompt'));
+    }
+    expect(submittedPrompt).toContain('上二下三的两排布局');
+    expect(submittedPrompt).toContain('正面面部特写、侧面面部特写');
+    expect(submittedPrompt).toContain('下排三格的上边缘切在衣领开口与颈根处');
+    expect(submittedPrompt).toContain('orthographic neck-down body crops, framed from the base of the neck to the soles');
+    expect(submittedPrompt).not.toContain(rawFraming);
+    expect(submittedPrompt).toContain(subject);
+    expect(submittedPrompt).toContain(style);
+    if (referenceKind === 'character') expect(submittedPrompt).toContain(originalPortrait);
+    else {
+      expect(submittedPrompt).toContain('仅依据下方文字描述创作人物，直接输出五视图成图。');
+      expect(submittedPrompt).not.toContain(originalPortrait);
+      expect(submittedPrompt).not.toContain('Keep the exact same background from the reference image');
+      expect(submittedPrompt).not.toContain('Re-render the subject');
+    }
+    if (referenceKind === 'style') expect(submittedPrompt).toContain('【项目风格母图】');
   });
 
   it.each([

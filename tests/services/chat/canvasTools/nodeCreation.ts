@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { resolvePresetAction } from '../../../../src/components/nodes/shared/toolbar/presetAction';
 import { useAppStore } from '../../../../src/store/useAppStore';
 import { registerShotlistAgentTools } from '../../../../src/services/chat/tools/shotlistTools';
 import { resolveCreateNodePositions } from '../../../../src/services/chat/tools/canvas/nodeOperations';
@@ -256,6 +257,50 @@ export function registerNodeCreationTests({ node, context, loadGlobalAssets, exe
     const library = useAppStore.getState().dramaAssets;
     expect([...library.characters, ...library.scenes, ...library.props][0]).toMatchObject({ imageNodeId: image.id, imageUrl: 'generated.png' });
     expect(executeGeneration).not.toHaveBeenCalled();
+  });
+
+  it('MCP 角色参考图默认复用双面部特写预设，保留显式退出和画幅', async () => {
+    const character: DramaAsset = { id: 'character-1', kind: 'character', name: '角色甲', key: '角色甲',
+      identity: '山中旅人', summary: '携带旧灯笼', visualNotes: '灰斗篷', importance: 'main', confirmed: true,
+      source: 'manual', createdAt: 1, updatedAt: 1 };
+    useAppStore.getState().upsertDramaAsset(character);
+    const mcp = { ...context(), conversationId: 'mcp-control-p1', mcpSessionId: 'test-bridge' };
+    const prompt = '保留银色发饰 @{n1:参考图}';
+    const input = { nodes: [
+      { type: 'ai-image', label: '显式描述', dramaAssetId: character.id, prompt },
+      { type: 'ai-image', label: '角色库描述', dramaAssetId: character.id },
+      { type: 'ai-image', label: '关闭预设', dramaAssetId: character.id, imagePreset: 'none', prompt },
+      { type: 'ai-image', label: '手动构图', dramaAssetId: character.id, aspectRatio: '16:9', prompt },
+      { type: 'ai-image', label: '普通图片', prompt },
+      { type: 'ai-image', label: '未入库角色', imagePreset: 'char-three-view-face', prompt },
+    ] };
+    const prepared = prepareAgentToolCall({ callId: 'character-portraits', toolId: 'canvas_create_nodes', input }, mcp);
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+    expect((await prepared.prepared.definition.execute(mcp, prepared.prepared.input)).status).toBe('success');
+
+    const { nodes, edges } = useAppStore.getState();
+    const find = (label: string) => nodes.find((item) => item.data.label === label)!;
+    const expected = resolvePresetAction('char-three-view-face', 'ai-image', prompt, [])!.filledPrompt;
+    expect(find('显式描述').data).toMatchObject({ prompt: expected, aspectRatio: '4:5', dramaAssetId: character.id, status: 'idle' });
+    expect(find('角色库描述').data).toMatchObject({ prompt: expect.stringContaining('灰斗篷'), aspectRatio: '4:5' });
+    expect(find('关闭预设').data.prompt).toBe(prompt);
+    expect(find('手动构图').data).toMatchObject({ prompt, aspectRatio: '16:9' });
+    expect(find('普通图片').data.prompt).toBe(prompt);
+    expect(find('未入库角色').data).toMatchObject({ prompt: expected, aspectRatio: '4:5', status: 'idle' });
+    expect(edges).toContainEqual(expect.objectContaining({ source: 'n1', target: find('显式描述').id }));
+    expect(executeGeneration).not.toHaveBeenCalled();
+  });
+
+  it('MCP 显式角色预设与画幅冲突时在整批写入前拒绝', async () => {
+    const mcp = { ...context(), conversationId: 'mcp-control-p1', mcpSessionId: 'test-bridge' };
+    const before = useAppStore.getState().nodes;
+    const result = await getAgentTool('canvas_create_nodes')!.execute(mcp, { nodes: [
+      { type: 'ai-image', label: '普通图片', prompt: '蓝色茶杯' },
+      { type: 'ai-image', label: '冲突画幅', imagePreset: 'char-three-view-face', aspectRatio: '1:1' },
+    ] });
+    expect(result).toMatchObject({ status: 'error', summary: expect.stringContaining('4:5') });
+    expect(useAppStore.getState().nodes).toBe(before);
   });
 
   it('rejects invalid asset links before writing any nodes in a batch', async () => {

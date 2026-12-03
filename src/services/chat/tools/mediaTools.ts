@@ -2,6 +2,7 @@
  * 注册图片、视频和音频生成工具；媒体调用沿用项目默认值、统一运行时和固定 Policy 边界。
  */
 import { useAppStore } from '../../../store/useAppStore';
+import { resolvePresetAction } from '../../../components/nodes/shared/toolbar/presetAction';
 import { isTauriEnv } from '../../fs/core';
 import { comfyBaseUrlFor } from '../../comfyWorkflow/comfyServers';
 import { fetchNodeInputSpecs } from '../../comfyWorkflow/comfyWorkflowService';
@@ -66,6 +67,7 @@ interface GenerateMediaInput extends Pick<MediaGenerationIntent, 'audioVoice' | 
   | 'imageQuality' | 'imageBackground' | 'videoFps' | 'generateAudio'>, ImageOutputParameters {
   kind: MediaKind;
   prompt: string;
+  imagePreset?: 'char-three-view-face';
   modelRef?: string;
   deliveryMode: MediaDeliveryMode;
   audioPurpose?: AudioGenerationPurpose;
@@ -173,9 +175,21 @@ function resolveMediaToolDimensions(input: GenerateMediaInput, projectId: string
 
 function resolveMediaToolInput(
   input: GenerateMediaInput,
-  context: { projectId: string; mode: string },
+  context: { projectId: string; mode: string; conversationId: string },
 ): GenerateMediaInput {
   assertSafeMediaParameterStrings(input);
+  let characterPreset: Pick<GenerateMediaInput, 'prompt' | 'aspectRatio'> | undefined;
+  if (input.imagePreset !== undefined) {
+    if (input.kind !== 'image' || context.conversationId !== `mcp-control-${context.projectId}`) {
+      throw new Error('imagePreset 仅用于 MCP 生图');
+    }
+    const preset = resolvePresetAction(input.imagePreset, 'ai-image', input.prompt, []);
+    const aspectRatio = preset?.override?.aspectRatio;
+    if (!preset || !aspectRatio || (input.aspectRatio !== undefined && input.aspectRatio !== aspectRatio)) {
+      throw new Error('人物三视图＋双面部特写需要使用预设的 4:5 比例');
+    }
+    characterPreset = { prompt: preset.filledPrompt, aspectRatio };
+  }
   const store = useAppStore.getState();
   const projectSettings = store.projects.find(
     (project) => project.id === context.projectId,
@@ -198,6 +212,7 @@ function resolveMediaToolInput(
   }
   const resolved: GenerateMediaInput = {
     ...input,
+    ...characterPreset,
     ...(modelRef ? { modelRef } : {}),
   };
   if (input.kind === 'image') {
@@ -566,6 +581,7 @@ export function registerMediaAgentTools(): Array<() => void> {
         '若项目已设置该类型默认模型则直接使用；自主模式开启自动路由后，可依据模型能力与用户自定义说明选择。',
         '图片 prompt 可以原样包含用户提供的 @{nodeId:label} 或 @asset{path} 引用，',
         '运行时会自动解析为参考图输入；无需先读取节点原 prompt，也不要要求用户重新描述图片。',
+        'MCP 直接生成人物设定图时，默认传 imagePreset="char-three-view-face"，工具会用人物描述和引用填充「人物三视图＋双面部特写」模板，并设置 4:5。要求其他构图时省略 imagePreset。',
         '图片和视频可按模型能力传入 aspectRatio、resolution。图片省略时优先使用当前项目设置，其次使用模型支持的 2K、9:16。图片质量和背景另用 imageQuality、imageBackground（空字符串表示接口默认）。视频还可传 duration、videoFps、generateAudio。',
         'RunningHub 图片模型和云工作流用 modelParameters 或 workflowInputs。已保存的 ComfyUI 图片工作流通过 media_workflow_parameters 读取可写宽高，再用 workflowInputs 指定。自动时长只允许模型声明的负数。',
         '自定义 API 省略视频参数时由模型 capability / 接口默认值决定，内置模型与工作流才锁定项目默认值。',
@@ -585,6 +601,8 @@ export function registerMediaAgentTools(): Array<() => void> {
             maxLength: 12000,
             description: '生成或编辑要求；图片编辑时必须原样保留用户给出的节点或资产引用标记。',
           },
+          imagePreset: { type: 'string', enum: ['char-three-view-face'],
+            description: '仅 MCP 生图：用 prompt 中的人物描述和引用套用内置人物三视图＋双面部特写。' },
           modelRef: { type: 'string', minLength: 1, maxLength: 240 },
           modelParameters: {
             type: 'array', maxItems: 100, description: 'RunningHub 标准模型专属参数；先用 media_model_parameters 读取合同。值为字符串，数组使用 JSON 字符串数组，数字/布尔值由本地还原。',

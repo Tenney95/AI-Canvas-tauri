@@ -650,8 +650,8 @@ export function relayonImageVariables(modelId: string, variables: ModelProtocolV
   const size = `${dimensions[0]}x${dimensions[1]}`;
   if (variables.size !== undefined && variables.size !== size) throw new Error('RelayOnAPI 图片 size 与所选分辨率、比例不一致');
   return { ...variables, ...output, imageSize: isMidjourneyModel(modelId) ? resolution!.toLowerCase() : resolution,
-    // PNG文件编辑沿用编辑接口的默认输出；文生的格式字段不带入此请求。
-    ...(isImage26Variant(modelId) && urls.length > 0 && output.imageOutputFormat === 'png'
+    // PNG 带参考图或非方图由基础 2.6 通道处理，使用接口的默认输出格式。
+    ...(isImage26Variant(modelId) && output.imageOutputFormat === 'png' && (urls.length > 0 || ratio !== '1:1')
       ? { imageOutputFormat: undefined } : {}),
     ...(isImage26Variant(modelId) && variables.imageQuality === 'auto' ? { imageQuality: undefined } : {}),
     aspectRatio: ratio, size, width: dimensions[0], height: dimensions[1],

@@ -2,6 +2,7 @@
  * mediaTools — 回归测试：media task recovery tools。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resolvePresetAction } from '../../../src/components/nodes/shared/toolbar/presetAction';
 import { useAppStore } from '../../../src/store/useAppStore';
 import { registerMediaAgentTools } from '../../../src/services/chat/tools/mediaTools';
 import {
@@ -601,6 +602,39 @@ describe('media_generate display parameters', () => {
     await tool.execute({ ...mcp, signal: new AbortController().signal }, resolvedInput);
     expect(generate).toHaveBeenCalledWith(expect.objectContaining({ resolution, aspectRatio }), mcp.projectId,
       expect.any(AbortSignal), undefined, expect.objectContaining({ messageId: 'image-message' }));
+  });
+
+  it('MCP 直接生图仅在选择人物设定图预设时应用完整模板和 4:5', async () => {
+    configureVisualModels();
+    const mcp = { ...context, conversationId: 'mcp-control-project-1', mode: 'autonomous' as const, mcpSessionId: 'test-bridge' };
+    useAppStore.setState((state) => ({
+      config: { ...state.config, generalModels: state.config.generalModels!.map((model) => model.id !== 'image-custom' ? model
+        : { ...model, imageCapability: { resolutions: ['2K'], ratios: ['1:1', '4:5'] } }) },
+      projects: state.projects.map((project) => ({ ...project, settings: { ...project.settings,
+        generation: { ...project.settings?.generation, imageAspectRatio: '1:1' } } })),
+      messages: [{ id: 'character-sheet-message', conversationId: mcp.conversationId, role: 'assistant', content: '',
+        timestamp: 1, status: 'executing', agentTaskId: mcp.taskId }],
+    }));
+    const prompt = '戴圆框眼镜的旅人，参考 @{n1:原画}';
+    const expected = resolvePresetAction('char-three-view-face', 'ai-image', prompt, [])!.filledPrompt;
+    const generate = vi.spyOn(generationRuntime, 'runMediaGeneration').mockResolvedValue({ id: 'character-sheet', kind: 'image',
+      deliveryMode: 'chat', url: 'https://cdn.example/character.png', sourceUrl: 'https://cdn.example/character.png',
+      persistence: 'skipped', prompt: expected, modelId: 'general/image-custom', provider: 'general', createdAt: 1 });
+    const input = { kind: 'image', modelRef: 'general/image-custom', prompt, deliveryMode: 'chat' };
+    const call = { callId: 'character-sheet', toolId: 'media_generate' };
+    expect(prepareAgentToolCall({ ...call, input }, mcp)).toMatchObject({ ok: true, prepared: { input: { prompt, aspectRatio: '1:1' } } });
+    expect(prepareAgentToolCall({ ...call, input: { ...input, imagePreset: 'char-three-view-face', aspectRatio: '1:1' } }, mcp))
+      .toMatchObject({ ok: false, result: { summary: expect.stringContaining('4:5') } });
+    expect(prepareAgentToolCall({ ...call, input: { ...input, imagePreset: 'char-three-view-face' } }, context))
+      .toMatchObject({ ok: false, result: { summary: expect.stringContaining('仅用于 MCP 生图') } });
+    expect(generate).not.toHaveBeenCalled();
+
+    const chosen = prepareAgentToolCall({ ...call, input: { ...input, imagePreset: 'char-three-view-face' } }, mcp);
+    expect(chosen).toMatchObject({ ok: true, prepared: { input: { prompt: expected, aspectRatio: '4:5' } } });
+    if (!chosen.ok) return;
+    expect((await chosen.prepared.definition.execute({ ...mcp, signal: new AbortController().signal }, chosen.prepared.input)).status).toBe('success');
+    expect(generate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: expected, aspectRatio: '4:5' }),
+      mcp.projectId, expect.any(AbortSignal), undefined, expect.objectContaining({ messageId: 'character-sheet-message' }));
   });
 
   it('直连 APIMart 以实际适配器校验图片分辨率，无效值不会回退或创建占位', async () => {

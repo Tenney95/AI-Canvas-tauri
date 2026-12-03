@@ -68,6 +68,8 @@ SDK 入口先加载 `mcpSdkCsp.ts`，复用 SDK 必需且已锁定的 Zod，配�
 
 ## 按需工具发现
 
+MCP 创建与项目角色绑定的 `ai-image` 节点时，默认套用内置「人物三视图＋双面部特写」及 `4:5`。调用者可在 `prompt` 写人物描述与参考引用，省略时用角色档案填充。需要其他构图时传 `imagePreset: "none"`，也可以显式选择其他比例。未绑定资产的新节点或通过 `media_generate` 直接生成人物设定图时，传 `imagePreset: "char-three-view-face"`，由工具展开同一模板并设置 `4:5`。该预设要求模型支持 `4:5`。
+
 角色、场景和道具先查询库再复用，工具发现入口的业务规则明确库引用优先、先绑图后使用。`drama_reference_image_add` 同时覆盖项目场景/道具，资产查询返回 `imageReady`，画布详情返回同图的 `preferredMention`；MCP 创建/更新提示词会将唯一同图节点引用转换为精确库引用以减少新连线。新建项目参考图可向 `canvas_create_nodes` 传 `dramaAssetId`，生成成功后自动回填。匹配边界、全局前缀与待验收项见[角色与短剧资产](./角色与短剧资产模块.md)。客户端需刷新工具目录或重新连接以获取新合同；不更改 transport、Policy 或既有连线。
 
 导演台预演提供 `director_get_previs_schema`、`director_get_previs_scene` 与 `director_set_previs_scene`，仅在 MCP 控制上下文开放。客户端先取得合同和示例，再创建或查询 `ai-director`、选择 `ai-threejs` 并写入 `sceneJson`；读回返回完整场景，未保存时为 `null`。两项读取为 `read`，写入为 `canvas_write`，仍经 Policy 和项目/实例/派生守卫；不执行外部 JS，也不额外调用应用内模型。场景保存后的节点截图由宿主同步，完整合同与验收见[导演模块](./导演台与Blender模块.md)。

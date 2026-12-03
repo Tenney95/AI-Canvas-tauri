@@ -13,6 +13,7 @@
  * 公共前置处理（prompt 解析、图床上传、空值校验）统一在此完成。
  */
 import { useAppStore } from '../../store/useAppStore';
+import { resolveDualFaceSheetPrompt } from '../../components/nodes/shared/slashCommands';
 import { isRemoteMediaUrl } from '../../utils/mediaUrl';
 import { klingImageReferenceValue, resolveKlingInlineReferences } from './providers/klingImageResponse';
 import { t } from '../../i18n';
@@ -548,6 +549,8 @@ async function runImageBatch(
     mergeMediaReferences(runninghubMedia.references, collectConnectedReferenceMedia(params.nodeId).references.map(canonicalImageReference)),
   ) : undefined;
   if (referenceMedia) allImageUrls = getMediaReferenceUrls(referenceMedia, 'image', 'local');
+  const styleImageCount = styleAsFirst ? 1 : 0;
+  const hasContentImages = allImageUrls.length > styleImageCount;
   const boundPrompt = usesKlingProtocol && imageSegments ? renderKlingImageMentions(imageSegments, allImageUrls) : resolvedPrompt;
   let prompt = characterWorkbench || standaloneCandidate ? resolvedPrompt : enrichPromptWithReferenceHints(
     runninghubMedia && referenceMedia ? compileVideoReferencePrompt(runninghubMedia, referenceMedia, { target: 'local' }) : boundPrompt,
@@ -556,6 +559,7 @@ async function runImageBatch(
     aspectRatio,
     usesKlingProtocol ? klingImageLabel : undefined,
   );
+  if (!params.workflowId) prompt = resolveDualFaceSheetPrompt(prompt, hasContentImages);
   if (usesMinimaxImageProtocol) prompt = prompt.trim();
   let limit = usesMinimaxImageProtocol ? MINIMAX_IMAGE_PROMPT_LIMIT
     : params.workflowId ? undefined : imagePromptCharacterLimit(modelName, executionProfile?.preset,
@@ -587,16 +591,19 @@ async function runImageBatch(
     if (provider === 'workflow-api' && workflow?.adapterType !== 'workflow-api') throw new Error('请先配置并选择工作流 API');
     if (workflow?.adapterType === 'workflow-api') {
       const refs = mergeMediaReferences(collectPromptNodeMediaUrls(rawPrompt).references, collectConnectedReferenceMedia(params.nodeId).references);
+      const workflowImages = mergeImageUrls(allImageUrls, getMediaReferenceUrls(refs, 'image', 'local'));
       const result = await executeWorkflowApiMedia({ workflowId: workflow.id, nodeId: params.nodeId, taskContext: params.workflowApiTaskContext,
-        prompt, inputs: parseWorkflowApiFields(params.workflowInputs, workflow.workflowApi), references: {
-          image: mergeImageUrls(allImageUrls, getMediaReferenceUrls(refs, 'image', 'local')),
+        prompt: resolveDualFaceSheetPrompt(prompt, workflowImages.length > styleImageCount),
+        inputs: parseWorkflowApiFields(params.workflowInputs, workflow.workflowApi), references: {
+          image: workflowImages,
           video: getMediaReferenceUrls(refs, 'video', 'local'), audio: getMediaReferenceUrls(refs, 'audio', 'local'),
         }, beforeSubmit }, signal);
       return singleResult({ ...result, ...mapImageDimensions(imageSize, aspectRatio) });
     }
     if (isRunningHubWorkflow(workflow)) {
       const refs = referenceMedia ?? [];
-      const outputs = await executeRunningHubWorkflow({ ...params, workflowId: params.workflowId, rawWorkflowPrompt, prompt, kind: 'image', references: {
+      const outputs = await executeRunningHubWorkflow({ ...params, workflowId: params.workflowId, rawWorkflowPrompt,
+        prompt: resolveDualFaceSheetPrompt(prompt, hasContentImages), kind: 'image', references: {
         image: allImageUrls,
         video: getMediaReferenceUrls(refs, 'video', 'local'), audio: getMediaReferenceUrls(refs, 'audio', 'local'),
       } }, signal, beforeSubmit);
@@ -605,10 +612,11 @@ async function runImageBatch(
     const connected = collectConnectedReferenceMedia(params.nodeId).references;
     const refs = mergeMediaReferences(comfyMedia?.references ?? [], connected);
     let images = mergeImageUrls(allImageUrls, getMediaReferenceUrls(connected, 'image', 'local'));
+    const comfyPrompt = resolveDualFaceSheetPrompt(resolvedPrompt, images.length > 0);
     if (styleMasterUrl) images = mergeImageUrls(images, [styleMasterUrl]);
     const styleHint = styleMasterUrl ? `\n【项目风格母图】图片${images.indexOf(styleMasterUrl) + 1} 只用于风格、色彩和光影参考。` : '';
-    const comfyPrompt = enrichPromptWithReferenceHints(resolvedPrompt, images.length, false, aspectRatio) + styleHint;
-    return singleResult(await executeComfyUIGenerate({ ...params, prompt: comfyPrompt }, signal, images, {
+    const submittedPrompt = enrichPromptWithReferenceHints(comfyPrompt, images.length, false, aspectRatio) + styleHint;
+    return singleResult(await executeComfyUIGenerate({ ...params, prompt: submittedPrompt }, signal, images, {
       videoUrls: getMediaReferenceUrls(refs, 'video', 'local'), audioUrls: getMediaReferenceUrls(refs, 'audio', 'local'),
     }, beforeSubmit));
   }

@@ -2,6 +2,7 @@
  * 注册画布查询与写入工具，并通过命令注册表、项目校验和 revision 防护执行节点操作。
  */
 import type { Node } from '@xyflow/react';
+import { resolvePresetAction } from '../../../components/nodes/shared/toolbar/presetAction';
 import { useAppStore } from '../../../store/useAppStore';
 import { pickImageOutputParameters } from '../../ai/imageOutputParameters';
 import { isBatchConnectableNode } from '../../../store/store.nodes';
@@ -90,6 +91,9 @@ import {
 
 type RunContext = Omit<AgentToolContext, 'signal'>;
 type CanvasState = ReturnType<typeof useAppStore.getState>;
+type CanvasCreateInput = {
+  nodes: Array<CreateNodesInput['nodes'][number] & { imagePreset?: 'char-three-view-face' | 'none' }>;
+};
 interface SelectedRunTarget {
   nodeId: string;
   label: string;
@@ -319,7 +323,7 @@ export function registerCanvasAgentTools(): Array<() => void> {
         return executeCanvasCommand('select', targetIds, context, '选择节点');
       },
     }),
-    registerAgentTool<CreateNodesInput>({
+    registerAgentTool<CanvasCreateInput>({
       id: 'canvas_create_nodes',
       title: '新建画布节点',
       description: [
@@ -327,6 +331,7 @@ export function registerCanvasAgentTools(): Array<() => void> {
         AGENT_NODE_LAYOUT_GUIDANCE,
         '角色、场景和道具优先使用 drama_asset_list/get 返回的 @drama 库引用，不为库引用创建连线。只有未入库素材和真实生成依赖使用 @{nodeId:label}；节点引用会自动连线，不要重复连接。MCP 会把能唯一匹配库内同一张图片的节点引用转为精确库引用，保持 Picture 顺序。',
         '为已有资产新建参考图时传 dramaAssetId（仅项目 ai-image），生成成功后自动回填库条目；已有图用 drama_reference_image_add 绑定。先完成绑图再创建下游，不能把只有文字设定的库条目当图片。',
+        'MCP 生成人物设定图默认用「人物三视图＋双面部特写」4:5。关联项目角色时省略 imagePreset 和 aspectRatio 即可，未关联角色时传 imagePreset="char-three-view-face"。prompt 写人物描述与参考引用。需要其他构图时传 imagePreset="none"。',
         'type 按这个节点最终要产出什么来选，不要因为内容是文字描述就一律建文本节点：',
         '产物是画面的（角色设定图、场景图、道具图、关键帧、单张分镜）用 ai-image，把画面描述写进 prompt；',
         '产物是镜头的用 ai-video，配乐旁白用 ai-audio，多宫格图片也用 ai-image。分镜表不是视频生成的必建前置；仅需直接制作视频时不额外创建 ai-shotlist 或剧本快照，只有需要逐镜审稿、统一时长或按表剪辑时才建表，并先查询复用已有表。',
@@ -368,6 +373,8 @@ export function registerCanvasAgentTools(): Array<() => void> {
                   description: '可用模型 ID；先用 app_get_state 查询，工作流 ID 会正确绑定到节点。' },
                 dramaAssetId: { type: 'string', minLength: 1, maxLength: 160,
                   description: '仅 ai-image：已有项目人物/场景/道具 ID；新节点作为其参考图，生成后自动回填资产库。不是提示词输入引用。' },
+                imagePreset: { type: 'string', enum: ['char-three-view-face', 'none'],
+                  description: '仅 MCP 的 ai-image。char-three-view-face 套用内置人物三视图＋双面部特写。none 使用自定义提示词。' },
                 aspectRatio: { type: 'string', enum: ASPECT_RATIOS },
                 imageSize: { type: 'string', enum: [...PROJECT_IMAGE_SIZES] },
                 imageQuality: { type: 'string', minLength: 1, maxLength: 40, description: '仅图片模型声明支持的质量档位。' },
@@ -394,8 +401,12 @@ export function registerCanvasAgentTools(): Array<() => void> {
         },
       },
       effect: 'canvas_write',
-      resolveInput: (input) => {
+      resolveInput: (input, context) => {
         for (const node of input.nodes) {
+          if (node.imagePreset !== undefined
+            && (node.type !== 'ai-image' || context.conversationId !== `mcp-control-${context.projectId}`)) {
+            throw new Error('imagePreset 仅用于 MCP 创建图片节点');
+          }
           if ((node.imageQuality !== undefined && !isSafeMediaParameterText(node.imageQuality, 'imageQuality'))
             || (node.imageBackground !== undefined && !isSafeMediaParameterText(node.imageBackground, 'imageBackground'))
             || (node.videoResolution !== undefined && !isSafeMediaParameterText(node.videoResolution, 'resolution'))) {
@@ -441,13 +452,38 @@ export function registerCanvasAgentTools(): Array<() => void> {
           .find((project) => project.id === context.projectId)?.settings?.generation?.videoAspectRatio;
         // 布局与落库共用最终视频比例，不能等插入 Store 后才补项目默认值。
         const referenceState = useAppStore.getState();
-        const nodeInputs = input.nodes.map((node) => ({
-          ...node,
-          ...(node.type === 'ai-video' && node.aspectRatio === undefined && projectRatio ? { aspectRatio: projectRatio } : {}),
-          ...(mcp && node.prompt && !isSourceNodeType(node.type) && !node.content?.trim()
-            ? { prompt: preferDramaLibraryReferences(node.prompt, referenceState.nodes,
-              referenceState.dramaAssets, globalAssets ?? listGlobalDramaAssets(referenceState)) } : {}),
-        }));
+        const nodeInputs: CreateNodesInput['nodes'] = [];
+        for (const node of input.nodes) {
+          const nodeInput = {
+            ...node,
+            ...(node.type === 'ai-video' && node.aspectRatio === undefined && projectRatio ? { aspectRatio: projectRatio } : {}),
+            ...(mcp && node.prompt && !isSourceNodeType(node.type) && !node.content?.trim()
+              ? { prompt: preferDramaLibraryReferences(node.prompt, referenceState.nodes,
+                referenceState.dramaAssets, globalAssets ?? listGlobalDramaAssets(referenceState)) } : {}),
+          };
+          if (mcp && node.type === 'ai-image' && node.imagePreset !== 'none') {
+            const asset = node.dramaAssetId ? findDramaAsset(referenceState.dramaAssets, node.dramaAssetId) : undefined;
+            const character = asset?.kind === 'character' ? asset : undefined;
+            const explicitPreset = node.imagePreset === 'char-three-view-face';
+            if (explicitPreset || character) {
+              const description = nodeInput.prompt?.trim() || (character
+                ? [character.name, character.identity, character.summary, character.visualNotes, character.wardrobeDefault]
+                  .map((part) => part?.trim()).filter(Boolean).join('，')
+                : node.label.trim());
+              const preset = resolvePresetAction('char-three-view-face', 'ai-image', description, []);
+              const aspectRatio = preset?.override?.aspectRatio;
+              if (!preset || !aspectRatio || (explicitPreset && node.aspectRatio !== undefined && node.aspectRatio !== aspectRatio)) {
+                const message = '人物三视图＋双面部特写需要使用预设的 4:5 比例';
+                return { status: 'error', summary: message, modelContent: message };
+              }
+              if (node.aspectRatio === undefined || node.aspectRatio === aspectRatio) {
+                nodeInput.prompt = preset.filledPrompt;
+                nodeInput.aspectRatio = aspectRatio;
+              }
+            }
+          }
+          nodeInputs.push(nodeInput);
+        }
         const positions = resolveCreateNodePositions(context, nodeInputs);
         const nodes = nodeInputs.map((nodeInput, index) => createCanvasNode(
           nodeInput,
