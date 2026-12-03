@@ -64,14 +64,15 @@ function MediaTaskStatus({ nodeId, overlay = false, children }: { nodeId: string
   };
   const resume = () => {
     if (busy || opening) return;
-    const result = task ? resumeMediaNodeTask(task.nodeId)
+    const result = nativeOperationId && selected ? resumeNativeMediaFromNode(nodeId, nativeOperationId, selected)
+      : task ? resumeMediaNodeTask(task.nodeId)
       : nativeOperationId ? resumeNativeMediaFromNode(nodeId, nativeOperationId) : undefined;
     if (!result) return;
     setBusy(true);
     void result.catch((error: unknown) => {
       if (imageKey && getNativeMediaNodeRecovery(nodeId) !== nativeOperationId) return;
       if (selected && error instanceof Error && error.name === 'NativeMediaInputChanged') {
-        showToast(t('生成时的输入与当前节点不符，可查看已保存原图。'), 'error');
+        showToast(t('画布已变化，结果未回填；请在原节点继续取回'), 'error');
         return;
       }
       showToast(imageKey ? imageMessage : t(deliveryPending ? '媒体已生成，保存或回填尚未完成；可继续取回原结果。'

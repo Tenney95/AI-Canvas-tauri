@@ -89,6 +89,20 @@ describe('跨媒体原任务续取入口', () => {
     expect(mocks.resume).not.toHaveBeenCalled();
   });
 
+  it('点击继续回填时直接采用当前任务已核验的本机图片', async () => {
+    mocks.nativeOperationId = 'saved-operation';
+    mocks.state.nodes[0].data.mediaTaskState = 'delivery_pending';
+    const saved = { ordinal: 0, sha256: 'e'.repeat(64) };
+    mocks.images.mockResolvedValue([saved]);
+    await vi.waitFor(() => expect(originalButton()).toBeDefined());
+    const button = elements(render(true)).find((element) => element.props['aria-label'] === '继续回填')!;
+    (button.props.onClick as () => void)();
+    await vi.waitFor(() => expect(mocks.busy).toBe(false));
+    expect(mocks.resumeNative).toHaveBeenCalledExactlyOnceWith('media', 'saved-operation', saved);
+    expect(mocks.resume).not.toHaveBeenCalled();
+    expect(mocks.reveal).not.toHaveBeenCalled();
+  });
+
   it('待下载、提交未知、网页和旧任务都不显示查看原图', async () => {
     mocks.nativeOperationId = 'original-operation';
     mocks.state.nodes[0].data.mediaTaskState = 'delivery_pending';
@@ -109,7 +123,7 @@ describe('跨媒体原任务续取入口', () => {
   });
 
   it.each([
-    ['NativeMediaInputChanged', '生成时的输入与当前节点不符，可查看已保存原图。'],
+    ['NativeMediaInputChanged', '画布已变化，结果未回填；请在原节点继续取回'],
     ['Error', '原图已保存到本机，尚未回填到节点。'],
   ])('已保存原图的回填失败仅根据已核对的原因提示：%s', async (name, message) => {
     mocks.nativeOperationId = 'original-operation';

@@ -473,7 +473,7 @@ export function registerMediaMessageRecoveryHandler(handler: MediaMessageRecover
 }
 
 /** 覆盖同步等待和交付阶段；不把运行时租约写入持久化。 */
-export function registerMediaNodeOperation(nodeId: string, ownsGeneration = false): (() => void) & { isCurrent: () => boolean } {
+export function registerMediaNodeOperation(nodeId: string, ownsGeneration = false, notifyNativeDelivery = true): (() => void) & { isCurrent: () => boolean } {
   const projectId = runtime.mediaTaskContexts.get(nodeId)?.projectId ?? useAppStore.getState().currentProjectId;
   if (projectId && runtime.stoppedProjectIds.has(projectId)) throw new DOMException('项目已删除，本地交付已停止', 'AbortError');
   const key = JSON.stringify([projectId, nodeId]);
@@ -488,7 +488,7 @@ export function registerMediaNodeOperation(nodeId: string, ownsGeneration = fals
     if (operations.size === 0 && runtime.activeMediaOperations.get(key) === operations) {
       runtime.activeMediaOperations.delete(key);
       runtime.latestMediaOperationOwners.delete(key);
-      if (projectId) void resumeNativeMediaLocalDelivery(projectId, nodeId).finally(() => {
+      if (projectId) void (notifyNativeDelivery ? resumeNativeMediaLocalDelivery(projectId, nodeId) : Promise.resolve()).finally(() => {
         // 切回画布时旧查询可能尚在释放，回查该节点以补齐启动扫描跳过的原回执。
         const context = captureLegacyCanvasContext(useAppStore.getState());
         if (context?.modelGeneration === 1 && context.canvasId === projectId && !getNativeMediaNodeRecovery(nodeId)) {
@@ -755,23 +755,67 @@ export async function reviewNativeMediaFromNode(nodeId: string, operationId: str
   }
 }
 
-export async function resumeNativeMediaFromNode(nodeId: string, operationId: string): Promise<void> {
+export async function resumeNativeMediaFromNode(nodeId: string, operationId: string, savedImage?: NativeMediaNodeImage): Promise<void> {
   const { context, node, isCurrent } = nativeMediaNodeActionTarget(nodeId, operationId);
   if (node.data.mediaTaskState === 'submit_unknown') throw new Error('原媒体任务需要核对');
   const store = useAppStore.getState();
   const wasSaving = node.data.mediaTaskState === 'delivery_pending';
   const controller = new AbortController();
-  const release = registerMediaNodeOperation(nodeId, true);
+  // 显式采用只能消费本机文件，释放占用时也不唤醒可能查询远端任务的调度器。
+  const release = registerMediaNodeOperation(nodeId, true, !savedImage);
   const signal = registerNodePolling(nodeId, controller.signal);
   const finish = trackNativeMediaNodeRun(context.canvasId, nodeId, controller);
   const unsubscribe = useAppStore.subscribe(() => { if (!isCurrent()) controller.abort(); });
   try {
     const original = await inspectNativeMediaNodeRecovery(context, nodeId, operationId, signal);
     if (!original || !isCurrent() || original.state === 'submit_unknown') throw new Error('原媒体任务已变化，请重新核对');
-    store.updateNodeDataTransient(nodeId, { status: 'loading', mediaTaskState: undefined, mediaTaskStage: 'querying' });
-    const { resumeNativeVolcengineTask } = await import('../nativeMedia/nativeVolcengineRecovery');
-    signal.throwIfAborted();
-    await resumeNativeVolcengineTask(operationId, signal, { allowUnstartedStage: false });
+    if (savedImage) {
+      const { record } = original;
+      if (!isTauriEnv() || !wasSaving || original.state !== 'delivery_pending' || record.status !== 'submitted'
+        || record.syncDownload || record.category !== 'image' || node.data.type !== (record.targetNodeType ?? 'ai-image')) {
+        throw new Error('原图片任务尚无完整本机产物');
+      }
+      const { nativeMediaLocalOutputs } = await import('../nativeMedia/nativeMediaCollection');
+      const { nativeImageBatchSettled } = await import('../nativeMedia/nativeImageBatch');
+      const files = nativeMediaLocalOutputs(record);
+      const chosen = files[savedImage.ordinal];
+      if (record.apimartImageBatch && !nativeImageBatchSettled(record.apimartImageBatch)
+        || files[0]?.category !== 'image' || files.some((file) => !Number.isSafeInteger(file.bytes) || file.bytes <= 0)
+        || !Number.isSafeInteger(savedImage.ordinal) || chosen?.category !== 'image' || chosen.sha256 !== savedImage.sha256) {
+        throw new Error('原图已变化或不可用');
+      }
+      const { nativeCanvasMediaInputMaterial } = await import('../nativeMedia/nativeMediaInput');
+      const material = nativeCanvasMediaInputMaterial(node, store, record.fingerprintScheme);
+      const assertCurrent = () => {
+        signal.throwIfAborted();
+        const state = useAppStore.getState(), live = state.nodes.find((item) => item.id === nodeId);
+        const fields = ['imageUrl', 'output', 'sourceUrl', 'thumbnailUrl', 'relativePath', 'filePath', 'assetId', 'artifactId',
+          'storageRootRef', 'mattingMask', 'annotation', 'annotationLayer'] as const;
+        if (!isCurrent() || !release.isCurrent() || !live || live.data.type !== node.data.type
+          || fields.some((key) => live.data[key] !== node.data[key])
+          || nativeCanvasMediaInputMaterial(live, state, record.fingerprintScheme) !== material) {
+          const error = new Error('当前图片节点已变化，请重新核对原图');
+          error.name = 'NativeMediaInputChanged';
+          throw error;
+        }
+      };
+      const { claimNativeMediaRecovery } = await import('../../indexedDb/nativeMediaTaskRepository');
+      assertCurrent();
+      const claimed = await claimNativeMediaRecovery(operationId, context, { signal,
+        expectedSubmission: { lease: record.lease, revision: record.revision } });
+      assertCurrent();
+      // 选择项确认的是本次所见的原图；事务按原顺序核验并一次交付整批，首图回到原节点。
+      await store.commitNativeMediaResult(claimed, files[0]!.relativePath, context, signal, 'adopt-saved-image');
+      if (claimed.origin) {
+        const { projectNativeMediaMessages } = await import('../nativeMedia/nativeMediaMessages');
+        await projectNativeMediaMessages().catch(() => undefined);
+      }
+    } else {
+      store.updateNodeDataTransient(nodeId, { status: 'loading', mediaTaskState: undefined, mediaTaskStage: 'querying' });
+      const { resumeNativeVolcengineTask } = await import('../nativeMedia/nativeVolcengineRecovery');
+      signal.throwIfAborted();
+      await resumeNativeVolcengineTask(operationId, signal, { allowUnstartedStage: false });
+    }
     const current = useAppStore.getState();
     if (release.isCurrent() && isCurrent()) {
       clearNativeMediaNodeRecovery(context, nodeId, operationId);
@@ -801,7 +845,7 @@ export async function resumeNativeMediaFromNode(nodeId: string, operationId: str
     throw error;
   } finally {
     unsubscribe();
-    cleanupNodePolling(nodeId, signal);
+    cleanupNodePolling(nodeId, signal, !savedImage);
     release();
     finish();
   }

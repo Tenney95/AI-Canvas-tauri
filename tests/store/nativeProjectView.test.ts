@@ -657,6 +657,76 @@ describe('新项目 Store 媒体投递与自动保存串行', () => {
     expect((await listNativeMediaTasks(projectId))[0]).toMatchObject({ operationId: receipt.operationId, status: 'submitted', localResults: [file] });
   });
 
+  it.each([true, false])('手动采用整组本机原图，按输入是否变化（%s）记录原始生成资料', async (changed) => {
+    const { store, context, receipt } = await fixture('ai-image');
+    const files = (['image', 'image', 'audio'] as const).map((category, ordinal) => {
+      const sha256 = String.fromCharCode(97 + ordinal).repeat(64);
+      return { category, relativePath: `media/${sha256}.${category === 'image' ? 'png' : 'wav'}`, sha256, bytes: 10 };
+    });
+    const retained = await retainNativeMediaOutputs(receipt, files);
+    const prompt = changed ? '下一张图使用 @drama{new-character}' : '保留原请求';
+    const reference: Node<BaseNodeData> = { id: 'current-image-reference', type: 'source-image', position: { x: 20, y: 30 },
+      data: { type: 'source-image', role: 'source', label: '现在的参考图', relativePath: 'media/current-reference.png' } };
+    const edges = changed ? [{ id: 'current-image-link', source: reference.id, target: receipt.nodeId }] : [];
+    if (changed) store.setState(({ nodes }) => ({
+      nodes: [...nodes.map((node) => ({ ...node, data: { ...node.data, prompt, imageQuality: 'high' } })), reference], edges,
+    }));
+    await store.getState().commitNativeMediaResult(retained, files[0].relativePath, context, undefined, 'adopt-saved-image');
+    const expected = files.map((file) => ({ data: {
+      ...(file.category === 'image' ? { prompt, ...(changed ? { imageQuality: 'high' } : {}) } : { type: 'source-audio' }),
+      relativePath: file.relativePath, status: 'success',
+    } }));
+    const primary = { id: receipt.nodeId, ...expected[0] };
+    const referenceShape = { id: reference.id, data: { relativePath: reference.data.relativePath } };
+    const expectedNodes = [primary, ...(changed ? [referenceShape] : []), ...expected.slice(1)];
+    const savedCanvas = (await readNativeProjectSelection(projectId, canvasA))?.canvas;
+    expect(store.getState().nodes).toMatchObject(expectedNodes);
+    expect(savedCanvas?.nodes).toMatchObject(expectedNodes);
+    expect(store.getState().edges).toEqual(edges);
+    expect(savedCanvas?.edges).toEqual(edges);
+    const history = await readNativeOutputHistory(canvasA);
+    expect(history).toHaveLength(files.length);
+    for (const { entry } of history) {
+      expect(entry.prompt).toBe(changed ? '' : prompt);
+      expect(entry.params?.originalInputUnavailable).toBe(changed ? true : undefined);
+      expect(entry.params?.imageQuality).toBeUndefined();
+    }
+    expect(await listNativeMediaTasks(projectId)).toMatchObject([{ status: 'delivered', inputFingerprint: receipt.inputFingerprint }]);
+    expect(store.getState().history).toHaveLength(2);
+  });
+
+  it('手动采用拒绝没有本机产物的旧任务及与回执不符的主图', async () => {
+    const { store, context, receipt } = await fixture('ai-image');
+    const sha256 = 'd'.repeat(64);
+    const file = { category: 'image' as const, relativePath: `media/${sha256}.png`, sha256, bytes: 10 };
+    await expect(store.getState().commitNativeMediaResult(receipt, file.relativePath, context, undefined, 'adopt-saved-image')).rejects.toThrow();
+    const retained = await retainNativeMediaOutputs(receipt, [file]);
+    await expect(store.getState().commitNativeMediaResult(retained, `media/${'e'.repeat(64)}.png`, context, undefined, 'adopt-saved-image')).rejects.toThrow();
+    expect(await listNativeMediaTasks(projectId)).toMatchObject([{ status: 'submitted', localResults: [file] }]);
+    expect(await readNativeOutputHistory(canvasA)).toEqual([]);
+  });
+
+  it('点击采用后等待画布保存期间又编辑节点时，原图仍保留待回填', async () => {
+    const { store, context, receipt } = await fixture('ai-image');
+    const sha256 = 'd'.repeat(64);
+    const file = { category: 'image' as const, relativePath: `media/${sha256}.png`, sha256, bytes: 10 };
+    const retained = await retainNativeMediaOutputs(receipt, [file]);
+    const gate = deferred<void>(), entered = deferred<void>();
+    const save = store.getState().saveCurrentProjectSilent;
+    store.setState({ saveCurrentProjectSilent: async () => {
+      entered.resolve(undefined); await gate.promise; return save();
+    } });
+    const delivery = store.getState().commitNativeMediaResult(retained, file.relativePath, context, undefined, 'adopt-saved-image');
+    await Promise.race([entered.promise, delivery.then(() => { throw new Error('fixture expected pending save'); })]);
+    store.setState(({ nodes }) => ({ nodes: nodes.map((node) => ({ ...node, data: { ...node.data, prompt: '点击后再次编辑' } })) }));
+    const failed = expect(delivery).rejects.toMatchObject({ name: 'NativeMediaInputChanged' });
+    gate.resolve(undefined); await failed;
+    expect(store.getState().nodes[0].data.imageUrl).toBeUndefined();
+    expect((await readNativeProjectSelection(projectId, canvasA))?.canvas?.nodes).toMatchObject([{ data: { prompt: '点击后再次编辑' } }]);
+    expect(await listNativeMediaTasks(projectId)).toMatchObject([{ status: 'submitted', localResults: [file] }]);
+    expect(await readNativeOutputHistory(canvasA)).toEqual([]);
+  });
+
   it('回写新图片只恢复本轮节点，跳过同画布已有的视频', async () => {
     const { store, context, receipt } = await fixture('ai-image');
     const oldVideo = { ...sourceNode(), id: 'old-video', data: { ...sourceNode().data, status: 'success' as const,

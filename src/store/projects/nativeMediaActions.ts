@@ -152,28 +152,44 @@ export function createNativeMediaActions(
       } catch (error) { release(); throw error; }
     },
 
-    commitNativeMediaResult: async (record, relativePath, expected, signal) => {
+    commitNativeMediaResult: async (record, relativePath, expected, signal, mode) => {
       signal?.throwIfAborted();
-      const { safeExchangePath } = await import('../../services/projectTransfer/projectExchangeDomain');
       const scheme = record.fingerprintScheme;
+      const adopting = mode === 'adopt-saved-image';
+      const initial = get();
+      const clickedNode = adopting ? initial.nodes.find((node) => node.id === record.nodeId) : undefined;
+      const clickedMaterial = clickedNode && nativeCanvasMediaInputMaterial(clickedNode, initial, scheme);
+      const { safeExchangePath } = await import('../../services/projectTransfer/projectExchangeDomain');
       if (record.category !== 'video' && scheme !== 'media-input-v2' && scheme !== 'media-input-v3' || safeExchangePath(relativePath) !== relativePath
         || expected.kind !== 'canvas' || expected.canvasId !== record.canvasId || expected.projectId !== record.ownerProjectId
         || !isProjectExpectedContextCurrent(expected, get(), { checkCanvasRevision: false })) throw new Error('原画布已切换，媒体结果已保留');
+      if (adopting) {
+        const { nativeMediaLocalOutputs } = await import('../../services/ai/nativeMedia/nativeMediaCollection');
+        const files = nativeMediaLocalOutputs(record);
+        if (record.status !== 'submitted' || record.category !== 'image' || record.origin?.deliveryMode === 'chat'
+          || !clickedNode || clickedNode.data.role === 'source' || clickedNode.data.type !== (record.targetNodeType ?? 'ai-image')
+          || !['ai-image', 'ai-animation', 'ai-panorama'].includes(clickedNode.data.type)
+          || record.syncDownload || files[0]?.category !== 'image' || files[0].relativePath !== relativePath) {
+          throw new Error('原图片任务或已保存的候选不匹配，未回填');
+        }
+      }
       const assertSource = async () => {
         signal?.throwIfAborted();
         const state = get(), node = state.nodes.find((item) => item.id === record.nodeId);
         if (!node) throw new Error('原媒体节点或参考素材已变化，结果已保留');
         const material = nativeCanvasMediaInputMaterial(node, state, scheme);
-        if (material.includes('@drama{') && !record.recovery) throw new Error('原视频引用了尚不可安全验证的全局素材，结果已保留');
+        if (!adopting && material.includes('@drama{') && !record.recovery) throw new Error('原视频引用了尚不可安全验证的全局素材，结果已保留');
         const matches = await matchesNativeCanvasMediaInputFingerprint(node, state, scheme, material, record.inputFingerprint);
         const latest = get(), latestNode = latest.nodes.find((item) => item.id === record.nodeId);
         if (!latestNode || !isProjectExpectedContextCurrent(expected, latest, { checkCanvasRevision: false })) throw new Error('原画布或媒体节点已变化，结果已保留');
-        if (!matches || material !== nativeCanvasMediaInputMaterial(latestNode, latest, scheme)) {
+        // 手动采用仅允许本次点击之前的输入差异。保存或等待写锁期间的编辑须重新确认。
+        if ((!matches && !adopting) || (adopting && (latestNode.data !== clickedNode?.data || material !== clickedMaterial))
+          || material !== nativeCanvasMediaInputMaterial(latestNode, latest, scheme)) {
           const error = new Error('原媒体节点或参考素材已变化，结果已保留');
           error.name = 'NativeMediaInputChanged';
           throw error;
         }
-        return material;
+        return { material, matches };
       };
       await assertSource();
       if (await get().saveCurrentProjectSilent() !== record.canvasId
@@ -190,7 +206,7 @@ export function createNativeMediaActions(
       let unsubscribe = () => {};
       try {
         await prior;
-        const material = await assertSource();
+        const { material, matches } = await assertSource();
         if (nativeRuntime.get(get) !== runtime) throw new Error('原画布已重新加载，媒体结果保留');
         const expectedCanvasRevision = runtime.loaded.selection.canvas?.revision;
         const expectedAssetsRevision = runtime.loaded.content.revisions.assets;
@@ -284,6 +300,7 @@ export function createNativeMediaActions(
         const { commitNativeMediaDelivery } = await import('../../services/indexedDb/nativeMediaDelivery');
         assertCurrent();
         await commitNativeMediaDelivery({ record, expectedCanvasRevision: canvas.revision, expectedAssetsRevision,
+          ...(adopting ? { adoptSavedImage: { originalInputUnavailable: !matches } } : {}),
           document: { nodes, edges: canvas.edges, groups: canvas.groups } }, { signal: controller.signal, onCommitted: (committed) => {
             unsubscribe(); unsubscribe = () => {};
             // 幂等回执不能把前置保存已推进的版本倒退，也不重复投影或记历史。

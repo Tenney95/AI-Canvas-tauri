@@ -126,7 +126,7 @@ describe('新画布异步任务提交边界', () => {
     }
   });
 
-  it('从原图片批次定位可核验的候选，文件变化或回执被替换时停止', async () => {
+  function seedSavedImageBatch() {
     const context: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, projectId: 'p2-fixture',
       projectEpoch: 3, canvasId: 'project-1', canvasEpoch: 2, canvasRevision: 4, episodeId: null, runtimeEpoch: 'image-run' };
     const rootRef = 'r2-11111111-1111-4111-8111-111111111111';
@@ -148,6 +148,73 @@ describe('新画布异步任务提交边界', () => {
     };
     useAppStore.setState({ projectExecutionContext: context, nodes: [{ id: 'image', type: 'ai-image', position: { x: 0, y: 0 },
       data: { type: 'ai-image', label: '图', prompt: '已经改过的提示词' } }] });
+    return { context, files, operationId, receipt, rootRef };
+  }
+
+  it.each(['single', 'collection', 'mixed', 'apimart'] as const)('显式采用 %s 原图只交付本机回执，主图和候选沿用原顺序', async (kind) => {
+    const { context, receipt, files, operationId } = seedSavedImageBatch();
+    const selectedOrdinal = kind === 'single' ? 0 : 1;
+    const savedImage = { ordinal: selectedOrdinal, sha256: files[selectedOrdinal]!.sha256 };
+    const localResults = files.map((file) => ({ ...file, category: 'image' as const }));
+    const audioDigest = 'c'.repeat(64);
+    const record: NativeMediaTaskRecord = kind === 'apimart' ? receipt : {
+      ...receipt, submissionKind: 'sync', apimartImageBatch: undefined, remoteTaskId: undefined, resultRelativePath: files[0]!.relativePath,
+      ...(kind === 'single' ? { localResult: files[0]! } : { localResults: kind === 'mixed'
+        ? [...localResults, { category: 'audio', sha256: audioDigest, bytes: 24, relativePath: `media/${audioDigest}.wav` }] : localResults }),
+    };
+    const claimed = { ...record, lease: 'new-lease', revision: record.revision + 1 };
+    const repository = await import('../../src/services/indexedDb/nativeMediaTaskRepository');
+    const recovery = await import('../../src/services/ai/nativeMedia/nativeVolcengineRecovery');
+    vi.spyOn(fileService, 'isTauriEnv').mockReturnValue(true);
+    vi.spyOn(repository, 'readAvailableNativeMediaTask').mockResolvedValue(record);
+    const claim = vi.spyOn(repository, 'claimNativeMediaRecovery').mockResolvedValue(claimed);
+    const resume = vi.spyOn(recovery, 'resumeNativeVolcengineTask').mockResolvedValue();
+    const commit = vi.fn().mockResolvedValue(undefined);
+    useAppStore.setState({ commitNativeMediaResult: commit });
+    try {
+      await refreshNativeMediaNodeRecovery(context, 'image', operationId);
+      await resumeNativeMediaFromNode('image', operationId, savedImage);
+      expect(resume).not.toHaveBeenCalled();
+      expect(claim).toHaveBeenCalledExactlyOnceWith(operationId, context, {
+        expectedSubmission: { lease: record.lease, revision: record.revision }, signal: expect.any(AbortSignal),
+      });
+      expect(commit).toHaveBeenCalledExactlyOnceWith(claimed, files[0]!.relativePath, context, expect.any(AbortSignal), 'adopt-saved-image');
+      expect(getNativeMediaNodeRecovery('image')).toBeUndefined();
+    } finally { clearNativeMediaNodeRecovery(context, 'image', operationId); }
+  });
+
+  it('已选的原图摘要发生变化或原批次尚未结算时，保留原图且不转入查询', async () => {
+    const { context, receipt, files, operationId } = seedSavedImageBatch();
+    const repository = await import('../../src/services/indexedDb/nativeMediaTaskRepository');
+    const recovery = await import('../../src/services/ai/nativeMedia/nativeVolcengineRecovery');
+    vi.spyOn(fileService, 'isTauriEnv').mockReturnValue(true);
+    const read = vi.spyOn(repository, 'readAvailableNativeMediaTask').mockResolvedValue(receipt);
+    vi.spyOn(repository, 'listNativeMediaTasks').mockResolvedValue([receipt]);
+    const claim = vi.spyOn(repository, 'claimNativeMediaRecovery');
+    const resume = vi.spyOn(recovery, 'resumeNativeVolcengineTask').mockResolvedValue();
+    const coordinator = vi.spyOn(await import('../../src/services/ai/nativeMedia/nativeMediaAutoDelivery'), 'resumeNativeMediaLocalResults')
+      .mockResolvedValue(undefined);
+    const commit = vi.fn().mockResolvedValue(undefined);
+    useAppStore.setState({ commitNativeMediaResult: commit });
+    try {
+      await refreshNativeMediaNodeRecovery(context, 'image', operationId);
+      await expect(resumeNativeMediaFromNode('image', operationId, { ordinal: 1, sha256: files[0]!.sha256 })).rejects.toThrow();
+      const partial: NativeMediaTaskRecord = { ...receipt, apimartImageBatch: {
+        ...receipt.apimartImageBatch!, submissions: [{ id: operationId, state: 'submitted', taskIds: ['original', 'pending'] }],
+        tasks: [receipt.apimartImageBatch!.tasks[0]!, { taskId: 'pending', state: 'submitted' }],
+      } };
+      read.mockResolvedValue(partial);
+      await expect(resumeNativeMediaFromNode('image', operationId, { ordinal: 0, sha256: files[0]!.sha256 })).rejects.toThrow();
+      expect(claim).not.toHaveBeenCalled();
+      expect(resume).not.toHaveBeenCalled();
+      expect(coordinator).not.toHaveBeenCalled();
+      expect(commit).not.toHaveBeenCalled();
+      expect(getNativeMediaNodeRecovery('image')).toBe(operationId);
+    } finally { clearNativeMediaNodeRecovery(context, 'image', operationId); }
+  });
+
+  it('从原图片批次定位可核验的候选，文件变化或回执被替换时停止', async () => {
+    const { context, files, operationId, receipt, rootRef } = seedSavedImageBatch();
     const repository = await import('../../src/services/indexedDb/nativeMediaTaskRepository');
     const project = await import('../../src/services/indexedDb/nativeProjectRepository');
     const fs = await import('../../src/services/fs/core');
