@@ -370,16 +370,36 @@ describe('model request transport boundary', () => {
     expect(JSON.parse(init.body)).toMatchObject({ model: modelId, stream: false });
   });
 
+  it.each(['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'])('%s 带参考图按 4:5、2K、medium 生成静态 PNG', async (modelId) => {
+    useAppStore.setState((state) => ({ config: { ...state.config, providers: { grsai: { name: 'GRSAI', apiKey: 'fixture-key' } } } }));
+    const reference = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j0XkAAAAASUVORK5CYII=';
+    const url = 'https://cdn.example/portrait.png';
+    transportMocks.corsSafeFetch.mockResolvedValueOnce(jsonResponse({ status: 'succeeded', results: [{ url }] }));
+    const prompt = '依照参考图绘制人物肖像';
+    const batch = await generateImagesBatch({ provider: 'grsai', model: `grsai/${modelId}`, prompt,
+      imageSize: '2K', aspectRatio: '4:5', imageQuality: 'medium', image_urls: [reference] }, 1);
+
+    expect(batch.results).toEqual([{ url, width: 1792, height: 2240 }]);
+    expect(transportMocks.corsSafeFetch).toHaveBeenCalledOnce();
+    const [endpoint, init] = transportMocks.corsSafeFetch.mock.calls[0];
+    expect(endpoint).toBe('https://grsai.dakka.com.cn/v1/api/generate');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({ model: modelId, prompt: expect.stringContaining(prompt),
+      images: [reference], aspectRatio: '1792x2240', quality: 'medium', outputFormat: 'png', replyType: 'json' });
+  });
+
   it.each(['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'])('保留 %s 无后缀 GIF 产物的下载描述', async (modelId) => {
     useAppStore.setState((state) => ({ config: { ...state.config, providers: { grsai: { name: 'GRSAI', apiKey: 'fixture-key' } } } }));
     const url = 'https://cdn.example/download?signature=gif-fixture';
     const payload = { status: 'succeeded', results: [{ url }] };
     transportMocks.corsSafeFetch.mockResolvedValueOnce(jsonResponse(payload)).mockResolvedValueOnce(jsonResponse(payload));
-    const params = { provider: 'grsai', model: `grsai/${modelId}`, prompt: '钟摆动画', imageSize: '2K', aspectRatio: '16:9' };
+    const params = { provider: 'grsai', model: `grsai/${modelId}`, prompt: '钟摆动画', imageSize: '2K', aspectRatio: '16:9',
+      imageOutputFormat: 'gif' as const };
     const mediaDownloadAccess = { providerConfigId: 'grsai', origin: 'https://grsai.dakka.com.cn',
       auth: { type: 'bearer' }, validateImageContainer: true };
     await expect(generateImage(params)).resolves.toMatchObject({ url, mediaDownloadAccess });
     await expect(generateImagesBatch(params, 1)).resolves.toMatchObject({ mediaDownloadAccess, results: [{ url, mediaDownloadAccess }] });
+    expect(transportMocks.corsSafeFetch.mock.calls.map(([, init]) => JSON.parse(init.body).outputFormat)).toEqual(['gif', 'gif']);
   });
 
   it.each(['nano-banana-2.1', 'nano-banana-2-lite', 'gpt-image-2.5', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'])('submits GRSAI %s through its native image contract', async (modelId) => {
@@ -392,6 +412,7 @@ describe('model request transport boundary', () => {
     const body = JSON.parse(init.body);
     expect(body).toMatchObject({ model: modelId, replyType: 'json', images: [] });
     expect(body).not.toHaveProperty('resolution');
+    expect(body).not.toHaveProperty('outputFormat');
     if (modelId === 'nano-banana-2-lite') expect(body.imageSize).toBe('1K');
     else if (modelId === 'nano-banana-2.1') expect(body.imageSize).toBe('4K');
     else expect(body).toMatchObject({ aspectRatio: modelId === 'gpt-image-2.5' ? '16:9' : '3840x2160', quality: modelId === 'gpt-image-2.5' ? 'auto' : 'medium' });

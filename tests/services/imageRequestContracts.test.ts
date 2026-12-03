@@ -27,7 +27,7 @@ describe('built-in image request contracts', () => {
       .toEqual({ kind: 'standard', imageReferenceRequestMode: 'edits-multipart' });
   });
 
-  it.each(['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'])('提交 %s 的 GIF、精确像素和质量', (model) => {
+  it.each(['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'])('%s 默认提交 PNG，并保留精确像素和质量', (model) => {
     const definition = getProviderDefinition('grsai');
     for (const [size, pixels, quality] of [
       ['1K', '1280x720', 'low'], ['2K', '2048x1152', 'medium'], ['4K', '3840x2160', 'high'],
@@ -36,13 +36,17 @@ describe('built-in image request contracts', () => {
       if (contract?.kind !== 'protocol') throw new Error(`缺少 ${model} 的图片请求合同`);
       const request = previewModelProtocolRequest({
         baseUrl: 'https://gateway.example/v1', protocol: contract.protocol,
-        variables: { model, prompt: '钟摆动画', imageUrls: [] },
+        variables: { model, prompt: '钟摆照片', imageUrls: [] },
       });
       expect(request.relativeUrl).toBe('/v1/api/generate');
-      expect(request.body).toEqual({ model, prompt: '钟摆动画', images: [], aspectRatio: pixels, quality,
-        outputFormat: 'gif', replyType: 'json' });
+      expect(request.body).toEqual({ model, prompt: '钟摆照片', images: [], aspectRatio: pixels, quality,
+        outputFormat: 'png', replyType: 'json' });
     }
-    expect(contractFor(model).protocol.submit.body).toMatchObject({ outputFormat: 'gif', quality: 'medium' });
+    expect(contractFor(model).protocol.submit.body).toMatchObject({ outputFormat: 'png', quality: 'medium' });
+    const gif = resolveBuiltInImageRequestContract(definition, model, '2K', '16:9', undefined, undefined, { imageOutputFormat: 'gif' });
+    expect(gif?.kind === 'protocol' && gif.protocol.submit.body).toMatchObject({ outputFormat: 'gif', quality: 'medium' });
+    expect(() => resolveBuiltInImageRequestContract(definition, model, '2K', '16:9', undefined, undefined, { imageOutputFormat: 'svg' }))
+      .toThrow('图片输出格式');
     for (const quality of ['auto', 'xhigh', 'max']) {
       expect(() => resolveBuiltInImageRequestContract(definition, model, '2K', '16:9', quality)).toThrow('不支持质量');
     }

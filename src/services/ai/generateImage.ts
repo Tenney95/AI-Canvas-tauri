@@ -458,6 +458,7 @@ async function runImageBatch(
     : resolveBuiltInImageRequestContract(providerDefinition, modelName, imageSize, aspectRatio, imageQuality, imageBackground, {
       profile: effectiveProfile,
       referenceMode: generalModel?.imageReferenceRequestMode ?? selectedModel?.imageReferenceRequestMode,
+      imageOutputFormat: imageOutput.imageOutputFormat,
     });
   const usesCccLocalReferenceImages = builtInContract?.referenceInput === 'local-data-url';
   const usesConfiguredCapabilities = !builtInContract || usesCccLocalReferenceImages;

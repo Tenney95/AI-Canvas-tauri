@@ -3,10 +3,11 @@
  * 标准 Images 复用 standardImage；厂商 JSON 映射复用 modelProtocol。
  */
 import type { ImageReferenceRequestMode } from '../../types';
-import type { ModelExecutionProfile, NormalizedModelExecutionProtocol } from '../../types/aiTypes';
+import type { ImageOutputFormat, ModelExecutionProfile, NormalizedModelExecutionProtocol } from '../../types/aiTypes';
 import type { ProviderDefinition } from './providerCatalogService';
 import { mapImageDimensions } from '../aiDimensions';
 import { getGrsaiImageCapability } from './grsaiModels';
+import { resolveConfiguredImageOutput } from './imageOutputParameters';
 import { resolveConfiguredImageBackground, resolveConfiguredImageQuality } from './modelCapabilityValidation';
 
 export type BuiltInImageRequestContract = {
@@ -30,10 +31,9 @@ const GRSAI_NANO_MODELS = new Set([
   'nano-banana-2-2k-cl', 'nano-banana-2-4k-cl', 'nano-banana-pro',
   'nano-banana-pro-vt', 'nano-banana-pro-cl', 'nano-banana-pro-vip', 'nano-banana-pro-4k-vip',
 ]);
-const GRSAI_GIF_ONLY_MODELS = new Set(['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst']);
 const GRSAI_GPT_MODELS = new Set([
   'gpt-image-2', 'gpt-image-2-vip', 'gpt-image-2.5', 'gpt-image-2.6',
-  'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', ...GRSAI_GIF_ONLY_MODELS,
+  'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', 'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst',
 ]);
 
 const GRSAI_NANO_RATIOS = new Set(['auto', '1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '5:4', '4:5', '21:9']);
@@ -51,7 +51,7 @@ export function resolveBuiltInImageRequestContract(
   aspectRatio: string,
   imageQuality?: string,
   imageBackground?: string,
-  configured?: { profile?: ModelExecutionProfile; referenceMode?: ImageReferenceRequestMode },
+  configured?: { profile?: ModelExecutionProfile; referenceMode?: ImageReferenceRequestMode; imageOutputFormat?: ImageOutputFormat },
 ): BuiltInImageRequestContract | undefined {
   if (definition?.id === 'cccapi') {
     if (modelId === 'gpt-image-2.6-flare' || modelId === 'gpt-image-2.6-sunburst') {
@@ -79,6 +79,7 @@ export function resolveBuiltInImageRequestContract(
     throw new Error(`GRSAI ${modelId} 当前仅确认 1:1 比例，请在参数中选择 1:1`);
   }
   const background = resolveConfiguredImageBackground(capability, imageBackground);
+  const { imageOutputFormat } = resolveConfiguredImageOutput(capability, { imageOutputFormat: configured?.imageOutputFormat });
   const normalizedSize = capability && !capability.resolutions?.includes(requestedSize)
     ? capability.defaultResolution! : requestedSize;
   let dimensions = mapImageDimensions(normalizedSize, aspectRatio);
@@ -110,8 +111,7 @@ export function resolveBuiltInImageRequestContract(
         method: 'POST', path: '/api/generate', bodyEncoding: 'json',
         body: { model: '{{model}}', prompt: '{{prompt}}', images: '{{imageUrls}}',
           ...sizeFields, ...(background ? { background } : {}),
-          // 通用接口默认 PNG，增强款按上新公告显式请求 GIF。
-          ...(GRSAI_GIF_ONLY_MODELS.has(modelId) ? { outputFormat: 'gif' } : {}), replyType: 'json' },
+          ...(imageOutputFormat ? { outputFormat: imageOutputFormat } : {}), replyType: 'json' },
       },
       response: { type: 'json', result: { urlPath: 'results.*.url' }, errorPath: 'error' },
     },

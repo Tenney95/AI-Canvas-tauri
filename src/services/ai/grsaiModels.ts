@@ -51,6 +51,8 @@ export function getGrsaiImageCapability(model: string): ImageModelCapability | u
       defaultQuality: id === 'gpt-image-2' || id === 'gpt-image-2.5' || id === 'gpt-image-2.6' ? 'auto' : 'medium' } : {}),
     ...(id === 'gpt-image-2-vip' || id === 'gpt-image-2.5-flare' || id === 'gpt-image-2.5-sunburst'
       ? { backgrounds: ['transparent'] } : {}),
+    ...(id === 'gpt-image-2.6-flare' || id === 'gpt-image-2.6-sunburst'
+      ? { outputFormats: ['png', 'gif'], defaultOutputFormat: 'png' } : {}),
     // 2.6 当前仅确认官方 1024x1024 / auto 示例，不继承 2.5 的比例及透明能力。
     ratios: id === 'gpt-image-2.6' ? ['1:1'] : GPT_RESOLUTIONS[id] ? GRSAI_GPT_RATIOS
       : id.startsWith('nano-banana-2') && id !== 'nano-banana-2-lite'
@@ -174,8 +176,8 @@ export const GRSAI_ADDED_MODELS: readonly ProviderModelSelection[] = [
     ['nano-banana-2.1', 'Nano Banana 2.1', '新一代图片生成与编辑，支持 1K/2K/4K'],
     ['gpt-image-2.5', 'GPT Image 2.5', '图片生成与编辑，仅支持 1K'],
     ['gpt-image-2.6', 'GPT Image 2.6', '1K 基础款；当前仅开放已确认的正方形与 auto 质量'],
-    ['gpt-image-2.6-flare', 'GPT Image 2.6 Flare', 'GIF 图片生成，支持 1K/2K/4K'],
-    ['gpt-image-2.6-sunburst', 'GPT Image 2.6 Sunburst', 'GIF 图片生成，支持 1K/2K/4K'],
+    ['gpt-image-2.6-flare', 'GPT Image 2.6 Flare', '默认 PNG，可选 GIF，支持 1K/2K/4K'],
+    ['gpt-image-2.6-sunburst', 'GPT Image 2.6 Sunburst', '默认 PNG，可选 GIF，支持 1K/2K/4K'],
     ['gpt-image-2.5-flare', 'GPT Image 2.5 Flare', '支持 1K/2K/4K；官方当前维护中（2026-10-07）'],
     ['gpt-image-2.5-sunburst', 'GPT Image 2.5 Sunburst', '支持 1K/2K/4K；官方当前维护中（2026-10-07）'],
   ].map(([id, name, description]): ProviderModelSelection => ({ id, name, description, provider: 'grsai', category: 'image' })),
