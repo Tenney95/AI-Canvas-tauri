@@ -1,7 +1,7 @@
 /**
  * MediaTaskStatus — 提供媒体任务状态界面与交互。
  */
-import { memo, useEffect, useState, type ReactNode } from 'react';
+import { memo, useEffect, useState, type ReactNode, type SyntheticEvent } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { getCanvasNodeById } from '../../../utils/canvasRenderProjection';
 import { RotateCw } from 'lucide-react';
@@ -140,9 +140,12 @@ function MediaTaskStatus({ nodeId, overlay = false, children }: { nodeId: string
       showToast(t('原媒体任务未能解除占用，请重新核对。'), 'error');
     }).finally(() => setBusy(false));
   };
-  return <div className={overlay ? 'generation-progress-overlay generation-progress-overlay--interactive nodrag nopan text-center'
+  const stopControlEvent = (event: SyntheticEvent) => {
+    if (!overlay || (event.target instanceof Element && event.target.closest('.nodrag'))) event.stopPropagation();
+  };
+  return <div className={overlay ? 'generation-progress-overlay generation-progress-overlay--interactive text-center'
     : 'ui-card nodrag nopan flex flex-wrap items-center gap-2 p-2'}
-    onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}
+    onPointerDown={stopControlEvent} onClick={stopControlEvent}
     onDoubleClick={(event) => event.stopPropagation()}>
     <div className={`flex min-w-0 flex-col gap-1${overlay ? ' max-w-full items-center' : ' flex-1'}`}>
       <span role="status" className={`break-words text-canvas-text-secondary${overlay ? ' line-clamp-3 text-[11px]' : ' text-xs'}`} title={message}>{message}</span>
@@ -159,9 +162,9 @@ function MediaTaskStatus({ nodeId, overlay = false, children }: { nodeId: string
         </button>
       </details>}
     </div>
-    {!canQuery && overlay && <button type="button" className={`ui-btn ui-btn--sm ui-btn--node-${kind} shrink-0`}
+    {!canQuery && overlay && <button type="button" className={`ui-btn ui-btn--sm ui-btn--node-${kind} shrink-0 nodrag nopan`}
       onClick={() => useAppStore.getState().openNodeDialog(nodeId)}>{t('查看任务详情')}</button>}
-    {originals && selected && <div className="flex flex-wrap items-center justify-center gap-1">
+    {originals && selected && <div className="nodrag nopan flex flex-wrap items-center justify-center gap-1">
       {originals.images.length > 1 && <Select size="sm" value={selected.ordinal} disabled={opening}
         aria-label={t('选择已保存的原图')}
         options={originals.images.map((image) => ({ value: String(image.ordinal), label: t('原图 {number}', { number: image.ordinal + 1 }) }))}
@@ -169,7 +172,7 @@ function MediaTaskStatus({ nodeId, overlay = false, children }: { nodeId: string
       <button type="button" className="ui-btn ui-btn--sm ui-btn--secondary" disabled={opening}
         onClick={() => void reveal()}>{t('查看已保存原图')}</button>
     </div>}
-    {canQuery && <button type="button" className={`ui-btn ui-btn--sm ui-btn--node-${kind} shrink-0`} disabled={busy || opening}
+    {canQuery && <button type="button" className={`ui-btn ui-btn--sm ui-btn--node-${kind} shrink-0 nodrag nopan`} disabled={busy || opening}
       aria-label={resumeLabel} onClick={resume}>
       <RotateCw size={14} aria-hidden="true" />{resumeLabel}
     </button>}
