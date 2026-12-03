@@ -6,10 +6,13 @@ import {
   fetchProviderModelCatalog,
   getProviderDefinition,
   getProviderDefinitions,
+  getTianheVideoRecoveryProfiles,
   createConnectionId,
   isRetiredProviderConnection,
   resolveProviderImageModelForValidation,
+  resolveTianheVideoExecutionProfile,
 } from '../../src/services/ai/providerCatalogService';
+import { createH3QuickAdaptTemplate } from '../../src/services/ai/h3ModelCapabilities';
 import { SORA2U_MODEL_MANIFEST } from '../../src/services/ai/providers/sora2uModelManifest';
 import {
   defaultModelGroups,
@@ -18,6 +21,8 @@ import {
   getMediaModelOptions,
 } from '../../src/services/ai/modelCatalog';
 import { assertVideoModelCapability } from '../../src/services/ai/videoRequestResolver';
+import { buildModelProtocolRequest } from '../../src/services/ai/modelProtocol';
+import { resolvePoll } from '../../src/services/ai/modelProtocolPoll';
 import { parseConnectionShare, serializeConnection } from '../../src/services/ai/providerConnectionTransfer';
 import { LIBAPI_MODEL_MANIFEST } from '../../src/services/ai/providers/libapiModelManifest';
 import { AIGCSI_MODEL_MANIFEST } from '../../src/services/ai/providers/aigcsiModelManifest';
@@ -27,6 +32,7 @@ import { useAppStore } from '../../src/store/useAppStore';
 import type { ApiProviderConfig, AppConfig, ProviderModelSelection } from '../../src/types';
 import { getProviderPolicy } from '../../src/services/ai/providerPolicies';
 import { resolveGeneralModelConnection } from '../../src/services/ai/helpers';
+import { buildChatModelCatalog } from '../../src/services/chat/detachedChatSyncController';
 import { jsonResponse } from './providerCatalogService/catalogResponse';
 
 it('远端目录优先使用类别声明，并保留嵌套提示词与长时长能力', async () => {
@@ -235,6 +241,158 @@ describe('MiniMax 官方本地候选目录', () => {
     const groups = getGeneralModelGroups(models, config, 'ai-video');
     expect(groups.map((group) => group.id)).toEqual(['general-provider-domestic', 'general-provider-international']);
     expect(getProviderDefinition('minimax', { catalogId: 'custom-openai' })!.models).toBeUndefined();
+  });
+});
+
+describe('天河文本与视频模型目录', () => {
+  const textIds = ['Qwen3.8-27B', 'GLM-5.3', 'deepseek-ai/DeepSeek-V4.1-Flash'];
+  const videoIds = ['MiniMax-H3-Ref2VA', 'MiniMax-H3-FL2VA'];
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('新建和刷新都列出三款文本模型和两款 H3 视频模型，无需联网', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const definition = getProviderDefinition('tianhe')!;
+    expect(getProviderDefinitions()).toContain(definition);
+    expect(definition).toMatchObject({
+      name: '天河-大连融合算力平台', defaultBaseUrl: 'https://hcc-chat.shuzhisuanwang.com/v1/',
+      allowCustomBaseUrl: false, catalogAdapter: 'local-manifest',
+      policy: { syncGeneralModels: true, publicUploadFallback: 'deny', referenceTransport: 'inline-data',
+        catalog: { connectionTest: 'catalog' } },
+    });
+    const modelIds = [...textIds, ...videoIds].sort();
+    expect(definition.models?.map((model) => model.id).sort()).toEqual(modelIds);
+    expect(definition.models?.filter((model) => model.category === 'video').map((model) => model.id)).toEqual(videoIds);
+    const result = await fetchProviderModelCatalog({
+      providerId: 'my-tianhe', config: { catalogId: 'tianhe', name: '天河', apiKey: '' },
+      fallbackModels: [...getProviderDefinition('minimax')!.models!],
+    });
+    expect(result.source).toBe('local-manifest');
+    expect(result.warning).toContain('未验证 API Key');
+    expect(result.models.map((model) => model.id).sort()).toEqual(modelIds);
+    for (const id of textIds) {
+      expect(result.models.find((model) => model.id === id)).toMatchObject({
+        category: 'text', provider: 'my-tianhe', inputModalities: ['text'], executionProfile: { preset: 'openai-chat' },
+      });
+    }
+    expect(result.models.find((model) => model.id === 'MiniMax-H3-Ref2VA')).toMatchObject({
+      category: 'video', provider: 'my-tianhe',
+      videoCapability: {
+        operations: ['image-to-video', 'video-to-video'], requiresReference: true, supportsKeyframes: false,
+        durations: [4, 5, 6], defaultDuration: 5, resolutions: ['768P'],
+        inputModeCapabilities: { reference: { defaultRatio: 'adaptive', ratios: expect.arrayContaining(['adaptive', '16:9', '9:16']) } },
+        inputConstraints: { promptMinCharacters: 1, maxBase64DecodedBytes: 48 * 1024 * 1024 },
+        maxImageReferences: 9, maxVideoReferences: 3, maxAudioReferences: 0,
+      },
+    });
+    expect(result.models.find((model) => model.id === 'MiniMax-H3-FL2VA')).toMatchObject({
+      category: 'video', provider: 'my-tianhe',
+      videoCapability: {
+        operations: ['text-to-video', 'image-to-video'], supportsKeyframes: true, allowFrameAndReferenceMix: false,
+        durations: [4, 5, 6], defaultDuration: 4, resolutions: ['768P'],
+        inputModeCapabilities: { text: { defaultRatio: '16:9', ratios: expect.arrayContaining(['16:9', '9:16']) },
+          keyframe: { defaultRatio: 'adaptive', ratios: ['adaptive'] } },
+        inputConstraints: { promptMinCharacters: 1, maxBase64DecodedBytes: 48 * 1024 * 1024 },
+        maxImageReferences: 2, maxVideoReferences: 0, maxAudioReferences: 0,
+      },
+    });
+    const official = getProviderDefinition('minimax')!.models!;
+    expect(official.some((model) => modelIds.includes(model.id))).toBe(false);
+    expect(official.find((model) => model.id === 'MiniMax-H3')?.executionProfile?.protocol?.poll?.intervalMs).toBe(5000);
+    for (const model of result.models.filter((item) => item.category === 'video')) {
+      expect(model.executionProfile?.protocol).toMatchObject({
+        submit: { bodyEncoding: 'multipart' }, poll: { intervalMs: 10_000, maxDurationMs: 1_200_000 },
+      });
+      expect(model.executionProfile?.protocol?.submit.maxBodyBytes).toBeUndefined();
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('启用后，文本节点和对话助手选择同一连接下的文本模型', () => {
+    const previous = useAppStore.getState().config;
+    const definition = getProviderDefinition('tianhe')!;
+    const connectionId = 'my-tianhe-text';
+    const groupId = `general-provider-${connectionId}`;
+    try {
+      useAppStore.getState().saveProviderConfig(connectionId, {
+        name: '天河', catalogId: definition.id, apiKey: 'tianhe-text-fixture', selectedModels: [...definition.models!],
+      });
+      const state = useAppStore.getState();
+      const nodeGroup = getGeneralModelGroups(state.config.generalModels!, state.config, 'ai-text').find((group) => group.id === groupId);
+      const chatGroup = buildChatModelCatalog(state).assistantModelGroups.find((group) => group.id === groupId);
+      expect(nodeGroup?.models.map((model) => model.label).sort()).toEqual([...textIds].sort());
+      expect(chatGroup?.models).toEqual(nodeGroup?.models);
+      for (const option of nodeGroup!.models) {
+        expect(resolveGeneralModelConnection(option.value)).toMatchObject({
+          providerConfigId: connectionId, model: { modelId: option.label, executionProfile: { preset: 'openai-chat' } },
+        });
+      }
+    } finally { useAppStore.setState({ config: previous }); }
+  });
+
+  it('通过天河视频表单提交远程参考素材，并按同一个任务 ID 查询和下载 MP4', async () => {
+    const definition = getProviderDefinition('tianhe')!;
+    const model = definition.models!.find((item) => item.id === 'MiniMax-H3-Ref2VA')!;
+    const baseUrl = definition.defaultBaseUrl!;
+    const imageUrl = 'https://assets.example/ref.jpg';
+    const videoUrl = 'https://assets.example/ref.mp4';
+    const secondImageUrl = 'https://assets.example/ref-2.jpg';
+    const request = buildModelProtocolRequest({
+      baseUrl, apiKey: 'fixture', protocol: model.executionProfile!.protocol!,
+      variables: { model: model.id, prompt: '沿着河岸前进', aspectRatio: 'adaptive',
+        duration: 6, durationText: '6', imageUrls: [{ image_url: imageUrl }, { image_url: secondImageUrl }],
+        videoUrls: [{ video_url: videoUrl }],
+        parameters: { tianhe: { urls: true, options: { task: 'ref2va' } } } },
+    });
+    expect(request.url).toBe('https://hcc-chat.shuzhisuanwang.com/v1/videos');
+    expect(new Headers(request.init.headers).get('Authorization')).toBe('Bearer fixture');
+    expect(new Headers(request.init.headers).get('Content-Type')).toMatch(/^multipart\/form-data; boundary=/);
+    const form = await new Response(request.init.body, { headers: request.init.headers }).formData();
+    expect(Object.fromEntries(form)).toEqual({
+      model: 'MiniMax-H3-Ref2VA', prompt: '沿着河岸前进', seconds: '6', short_edge: '768', fps: '24',
+      aspect_ratio: 'adaptive', extra_params: JSON.stringify({ task: 'ref2va' }),
+      image_reference: JSON.stringify([{ image_url: imageUrl }, { image_url: secondImageUrl }]),
+      video_reference: JSON.stringify([{ video_url: videoUrl }]),
+    });
+    expect(form.getAll('image_reference')).toHaveLength(1);
+    expect(form.getAll('video_reference')).toHaveLength(1);
+    expect(request.protocol.response).toMatchObject({ taskIdPath: 'id', errorPath: 'error.message' });
+    const poll = resolvePoll(baseUrl, request.protocol.poll!, request.protocol.auth, { submit: { id: 'task-123' } });
+    expect(poll).toMatchObject({
+      method: 'GET', url: 'https://hcc-chat.shuzhisuanwang.com/v1/videos/task-123', auth: { type: 'bearer' },
+      statusPath: 'status', successValues: ['completed'], failureValues: ['failed', 'cancelled'],
+      progressPath: 'progress', errorPath: 'error.message', resultMimeType: 'video/mp4',
+      resultDownload: { url: 'https://hcc-chat.shuzhisuanwang.com/v1/videos/task-123/content' },
+    });
+  });
+
+  it.each(videoIds)('%s 只迁移原样保存的旧协议，恢复任务时仍可匹配原协议', (id) => {
+    const current = getProviderDefinition('tianhe')!.models!.find((model) => model.id === id)!.executionProfile!;
+    const legacy = createH3QuickAdaptTemplate('h3-standard', 'minimax').executionProfile;
+    Object.assign(legacy.protocol!.poll!, { intervalMs: 10_000, maxDurationMs: 1_200_000 });
+    const jsonProfiles = ['{{duration}}', '{{durationText}}'].map((seconds) => {
+      const profile = structuredClone(current);
+      const submit = profile.protocol!.submit;
+      submit.bodyEncoding = 'json';
+      submit.maxBodyBytes = 64 * 1024 * 1024;
+      submit.body = { model: '{{model}}', prompt: '{{prompt}}', seconds, size: '{{seedanceResolution}}',
+        metadata: { ratio: '{{aspectRatio}}', content: '{{seedanceContent}}' } };
+      return profile;
+    });
+    const historical = [legacy, ...jsonProfiles];
+    for (const profile of historical) {
+      const saved = structuredClone(profile);
+      expect(resolveTianheVideoExecutionProfile(id, profile)).toEqual(current);
+      expect(profile).toEqual(saved);
+
+      const custom = structuredClone(profile);
+      custom.protocol!.poll!.intervalMs = 11_000;
+      expect(resolveTianheVideoExecutionProfile(id, custom)).toEqual(custom);
+      expect(getTianheVideoRecoveryProfiles(id, custom)).toEqual([custom]);
+    }
+    for (const profile of [...historical, current]) {
+      expect(getTianheVideoRecoveryProfiles(id, profile)).toEqual(expect.arrayContaining([...historical, current]));
+    }
   });
 });
 

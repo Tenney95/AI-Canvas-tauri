@@ -10,6 +10,7 @@ import * as videoInputValidation from '../../../src/services/ai/videoInputValida
 import * as volcengineBilling from '../../../src/services/billing/volcengineBillingService';
 import * as httpTransport from '../../../src/services/ai/httpTransport';
 import { resolveVideoSubmissionControls } from '../../../src/services/ai/videoRequestResolver';
+import { getProviderDefinition, getTianheVideoRecoveryProfiles } from '../../../src/services/ai/providerCatalogService';
 import { RELAYON_MODEL_MANIFEST } from '../../../src/services/ai/providers/relayonModelManifest';
 import { MINIMAX_BASE_URL, MINIMAX_MODEL_MANIFEST } from '../../../src/services/ai/providers/minimaxModelManifest';
 import { getPendingTasksForProject, removePendingTask } from '../../../src/services/pollManager';
@@ -195,6 +196,162 @@ describe('MiniMax 官方视频素材与任务交付', () => {
       expect(image).not.toHaveBeenCalled();
       expect(fetchMock).not.toHaveBeenCalled();
     } finally { image.mockRestore(); }
+  });
+});
+
+describe('天河 MiniMax H3', () => {
+  const refModel = 'MiniMax-H3-Ref2VA';
+  const frameModel = 'MiniMax-H3-FL2VA';
+  const connectionId = 'my-tianhe-video';
+
+  function configure(modelId: string, savedTemplate?: string) {
+    const definition = getProviderDefinition('tianhe')!;
+    const selected = definition.models!.find((item) => item.id === modelId)!;
+    useAppStore.getState().saveProviderConfig(connectionId, {
+      name: definition.name, catalogId: definition.id, baseUrl: definition.defaultBaseUrl,
+      apiKey: 'tianhe-fixture', selectedModels: [selected],
+    });
+    const model = useAppStore.getState().config.generalModels!.find((item) =>
+      item.providerConfigId === connectionId && item.modelId === modelId)!;
+    if (savedTemplate) {
+      const profile = getTianheVideoRecoveryProfiles(modelId, model.executionProfile).find(({ protocol }) => {
+        if (savedTemplate === '/v2/video_generation') return protocol?.submit.path === savedTemplate;
+        return protocol?.submit.bodyEncoding === 'json'
+          && (protocol.submit.body as Record<string, ProtocolJsonValue>).seconds === savedTemplate;
+      });
+      expect(profile).toBeDefined();
+      useAppStore.getState().updateGeneralModel(model.id, { executionProfile: profile });
+    }
+    return { provider: 'general', model: `general/${model.id}`, prompt: '根据参考素材拍摄同一场景', seedanceDuration: 5 };
+  }
+
+  async function mockVideoTask() {
+    const { Output, BufferTarget, Mp4OutputFormat, EncodedVideoPacketSource, EncodedPacket } = await import('mediabunny');
+    const target = new BufferTarget();
+    const mp4 = new Output({ target, format: new Mp4OutputFormat({ fastStart: 'in-memory' }) });
+    const video = new EncodedVideoPacketSource('vp9');
+    mp4.addVideoTrack(video);
+    await mp4.start();
+    await video.add(new EncodedPacket(new Uint8Array([0x82, 0x49, 0x83, 0x42, 0, 0, 0]), 'key', 0, 1), {
+      decoderConfig: { codec: 'vp09.00.10.08', codedWidth: 16, codedHeight: 16 },
+    });
+    video.close();
+    await mp4.finalize();
+    const bytes = new Uint8Array(target.buffer!);
+    const output = `data:video/mp4;base64,${btoa(String.fromCharCode(...bytes))}`;
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ id: 'tianhe-task' }))
+      .mockResolvedValueOnce(Response.json({ id: 'tianhe-task', status: 'completed', progress: 100 }))
+      .mockResolvedValueOnce(new Response(bytes, { headers: { 'Content-Type': 'video/mp4' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    return { fetchMock, output };
+  }
+
+  async function submittedForm(init: RequestInit) {
+    expect(new Headers(init.headers).get('Content-Type')).toMatch(/^multipart\/form-data; boundary=/);
+    return new Response(init.body, { headers: init.headers }).formData();
+  }
+
+  it('旧数字秒数模板改用表单提交，混合来源的素材按图片、视频顺序上传', async () => {
+    const params = configure(refModel, '{{duration}}');
+    const localImage = 'asset://localhost/person.webp';
+    const localVideo = 'asset://localhost/motion.mp4';
+    const remoteImage = 'https://media.example/scene.webp';
+    const remoteVideo = 'https://media.example/camera.mp4';
+    const read = vi.spyOn(fileService, 'readFileToDataUrl').mockImplementation(async (url) => {
+      if (url === localImage) return 'data:image/webp;base64,YQ==';
+      if (url === remoteImage) return 'data:image/webp;base64,Yg==';
+      if (url === remoteVideo) return 'data:video/mp4;base64,Yw==';
+      if (url === localVideo) return 'data:video/mp4;base64,ZA==';
+      throw new Error('只应读取本次选中的素材');
+    });
+    const constraints = vi.spyOn(videoInputValidation, 'assertVideoInputConstraints').mockResolvedValue(undefined);
+    const { fetchMock, output } = await mockVideoTask();
+    try {
+      await expect(generateVideo({ ...params, referenceMedia: [
+        { kind: 'image', role: 'reference', origin: 'connection', url: localImage, sourceUrl: 'https://expired.example/person.webp' },
+        { kind: 'image', role: 'reference', origin: 'connection', url: remoteImage },
+        { kind: 'video', role: 'reference', origin: 'connection', url: remoteVideo },
+        { kind: 'video', role: 'reference', origin: 'connection', url: localVideo },
+      ] })).resolves.toMatchObject({ url: output });
+      expect(read.mock.calls.map(([url]) => url).sort()).toEqual([localImage, remoteImage, remoteVideo, localVideo].sort());
+      expect(fetchMock.mock.calls.map(([url, init]) => [init.method, url, new Headers(init.headers).get('Authorization')])).toEqual([
+        ['POST', 'https://hcc-chat.shuzhisuanwang.com/v1/videos', 'Bearer tianhe-fixture'],
+        ['GET', 'https://hcc-chat.shuzhisuanwang.com/v1/videos/tianhe-task', 'Bearer tianhe-fixture'],
+        ['GET', 'https://hcc-chat.shuzhisuanwang.com/v1/videos/tianhe-task/content', 'Bearer tianhe-fixture'],
+      ]);
+      const form = await submittedForm(fetchMock.mock.calls[0][1]);
+      expect(form.has('image_reference')).toBe(false);
+      expect(form.has('video_reference')).toBe(false);
+      expect(Object.fromEntries(form)).toMatchObject({
+        model: refModel, prompt: params.prompt, seconds: '5', short_edge: '768', fps: '24',
+        aspect_ratio: 'adaptive', extra_params: JSON.stringify({ task: 'ref2va' }),
+      });
+      const files = form.getAll('input_references') as File[];
+      expect(files.map((file) => file.type)).toEqual(['image/webp', 'image/webp', 'video/mp4', 'video/mp4']);
+      expect(await Promise.all(files.map((file) => file.text()))).toEqual(['a', 'b', 'c', 'd']);
+    } finally { read.mockRestore(); constraints.mockRestore(); }
+  });
+
+  it('Ref2VA 缺少参考素材时停止，不提交视频任务', async () => {
+    const params = configure(refModel);
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(generateVideo(params)).rejects.toThrow(/参考素材/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('Ref2VA 全部使用 HTTPS 素材时，每类 URL 以一个 JSON 表单字段提交', async () => {
+    const params = configure(refModel);
+    const imageUrl = 'https://media.example/portrait.webp';
+    const videoUrl = 'https://media.example/action.mp4';
+    const read = vi.spyOn(fileService, 'readFileToDataUrl');
+    const constraints = vi.spyOn(videoInputValidation, 'assertVideoInputConstraints').mockResolvedValue(undefined);
+    try {
+      const { fetchMock, output } = await mockVideoTask();
+      await expect(generateVideo({ ...params, referenceMedia: [
+        { kind: 'image', role: 'reference', origin: 'connection', url: imageUrl },
+        { kind: 'video', role: 'reference', origin: 'connection', url: videoUrl },
+      ] })).resolves.toMatchObject({ url: output });
+      const form = await submittedForm(fetchMock.mock.calls[0][1]);
+      expect(form.getAll('image_reference')).toEqual([JSON.stringify([{ image_url: imageUrl }])]);
+      expect(form.getAll('video_reference')).toEqual([JSON.stringify([{ video_url: videoUrl }])]);
+      expect(form.has('input_references')).toBe(false);
+      expect(read).not.toHaveBeenCalled();
+    } finally { read.mockRestore(); constraints.mockRestore(); }
+  });
+
+  const first: MediaReference = { kind: 'image', role: 'first_frame', origin: 'connection', url: 'https://media.example/start.png' };
+  const last: MediaReference = { kind: 'image', role: 'last_frame', origin: 'connection', url: 'https://media.example/end.png' };
+
+  it.each([
+    { mode: '旧官方路径下的纯文字', frames: [], savedTemplate: '/v2/video_generation', indices: [] },
+    { mode: '仅首帧', frames: [first], indices: [0] },
+    { mode: '旧字符串秒数模板下的仅尾帧', frames: [last], savedTemplate: '{{durationText}}', indices: [-1] },
+    { mode: '首尾帧', frames: [first, last], indices: [0, -1] },
+  ])('FL2VA 按$mode生成，远程图片按角色传 URL 和帧序号', async ({ frames, savedTemplate, indices }) => {
+    const params = configure(frameModel, savedTemplate);
+    const { fetchMock, output } = await mockVideoTask();
+    await expect(generateVideo({ ...params, seedanceRatio: '16:9', referenceMedia: frames })).resolves.toMatchObject({ url: output });
+    const form = await submittedForm(fetchMock.mock.calls[0][1]);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://hcc-chat.shuzhisuanwang.com/v1/videos');
+    const options = frames.length ? { task: 'fl2va', frame_indices: indices } : { task: 't2va' };
+    expect(JSON.parse(String(form.get('extra_params')))).toEqual(options);
+    expect(Object.fromEntries(form)).toEqual({
+      model: frameModel, prompt: params.prompt, seconds: '5', short_edge: '768', fps: '24',
+      aspect_ratio: frames.length ? 'adaptive' : '16:9', extra_params: expect.any(String),
+      ...(frames.length ? { image_reference: JSON.stringify(frames.map((frame) => ({ image_url: frame.url }))) } : {}),
+    });
+  });
+
+  it.each([
+    { mode: '普通参考图', frames: [{ ...first, role: 'reference' as const }] },
+    { mode: '两张首帧', frames: [first, { ...last, role: 'first_frame' as const }] },
+  ])('FL2VA 在提交前拒绝$mode', async ({ frames }) => {
+    const params = configure(frameModel);
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(generateVideo({ ...params, referenceMedia: frames })).rejects.toThrow(/帧/);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

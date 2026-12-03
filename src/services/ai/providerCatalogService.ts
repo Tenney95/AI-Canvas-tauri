@@ -41,6 +41,7 @@ import { LIBAPI_MODEL_MANIFEST, matchLibapiCatalog, resolveLibapiModelId } from 
 import { RELAYON_BASE_URL, RELAYON_MODEL_MANIFEST, matchRelayonCatalog, resolveRelayonImageModelContract } from './providers/relayonModelManifest';
 import { AIGCSI_BASE_URL, AIGCSI_MODEL_MANIFEST, matchAigcsiCatalog, normalizeAigcsiCatalogItems } from './providers/aigcsiModelManifest';
 import { MINIMAX_BASE_URL, MINIMAX_MODEL_MANIFEST } from './providers/minimaxModelManifest';
+import { createH3QuickAdaptTemplate } from './h3ModelCapabilities';
 import { SAND_CONNECTIONS, sandModelManifest, sandSite } from './providers/sandVideoContract';
 import { MAGI_VIDEO_GATEWAYS, magiGatewayManifest, magiVideoGateway } from './providers/magiVideoGateways';
 import { assertImageModelCapability, isModelProtocolPresetId } from './modelCapabilityValidation';
@@ -447,6 +448,120 @@ const SORA2U_HIDDEN_MODEL_IDS = [
 ] as const;
 const SORA2U_HIDDEN_MODEL_ID_SET = new Set<string>(SORA2U_HIDDEN_MODEL_IDS);
 
+const TIANHE_H3_IDS = ['MiniMax-H3-Ref2VA', 'MiniMax-H3-FL2VA'] as const;
+const TIANHE_H3_ID_SET = new Set<string>(TIANHE_H3_IDS);
+const TIANHE_H3_POLL_SCHEDULE = { intervalMs: 10_000, maxDurationMs: 1_200_000 };
+const TIANHE_H3_LEGACY_TEMPLATE = createH3QuickAdaptTemplate('h3-standard', 'minimax');
+const TIANHE_H3_LEGACY_PROFILE = TIANHE_H3_LEGACY_TEMPLATE.executionProfile;
+Object.assign(TIANHE_H3_LEGACY_PROFILE.protocol!.poll!, TIANHE_H3_POLL_SCHEDULE);
+
+const createTianheH3JsonProfile = (seconds: '{{duration}}' | '{{durationText}}') => ({
+  preset: 'custom',
+  protocol: {
+    version: 2,
+    mode: 'async',
+    auth: { type: 'bearer' },
+    submit: {
+      method: 'POST', path: '/v1/videos', pathMode: 'origin', bodyEncoding: 'json',
+      maxBodyBytes: TIANHE_H3_LEGACY_PROFILE.protocol!.submit.maxBodyBytes,
+      body: {
+        model: '{{model}}',
+        prompt: '{{prompt}}',
+        seconds,
+        size: '{{seedanceResolution}}',
+        metadata: { ratio: '{{aspectRatio}}', content: '{{seedanceContent}}' },
+      },
+    },
+    response: { type: 'json', taskIdPath: 'id', errorPath: 'error.message' },
+    poll: {
+      method: 'GET', path: '/v1/videos/{{submit.id}}', pathMode: 'origin',
+      ...TIANHE_H3_POLL_SCHEDULE,
+      response: {
+        statusPath: 'status', successValues: ['completed'], failureValues: ['failed', 'cancelled'],
+        errorPath: 'error.message', progressPath: 'progress',
+        result: {
+          download: { method: 'GET', path: '/v1/videos/{{submit.id}}/content', pathMode: 'origin' },
+          mimeType: 'video/mp4',
+        },
+      },
+    },
+  },
+}) satisfies ModelExecutionProfile;
+const TIANHE_H3_JSON_PROFILE = createTianheH3JsonProfile('{{durationText}}');
+const TIANHE_H3_PROFILE: ModelExecutionProfile = {
+  preset: 'custom',
+  protocol: {
+    ...TIANHE_H3_JSON_PROFILE.protocol,
+    submit: {
+      method: 'POST', path: '/v1/videos', pathMode: 'origin', bodyEncoding: 'multipart',
+      body: {
+        model: '{{model}}', prompt: '{{prompt}}', seconds: '{{durationText}}',
+        short_edge: 768, fps: 24, aspect_ratio: '{{aspectRatio}}',
+        extra_params: '{{parameters.tianhe.options}}',
+        image_reference: [{ $whenPresent: '{{parameters.tianhe.urls}}', $value: '{{imageUrls}}' }],
+        video_reference: [{ $whenPresent: '{{parameters.tianhe.urls}}', $value: '{{videoUrls}}' }],
+        input_references: [
+          { $whenPresent: '{{parameters.tianhe.files}}', $value: { $file: '{{imageUrls}}', filename: 'reference.png' } },
+          { $whenPresent: '{{parameters.tianhe.files}}', $value: { $file: '{{videoUrls}}', filename: 'reference.mp4' } },
+        ],
+      },
+    },
+  },
+};
+const TIANHE_H3_KNOWN_PROFILES = [
+  TIANHE_H3_PROFILE, TIANHE_H3_JSON_PROFILE, createTianheH3JsonProfile('{{duration}}'), TIANHE_H3_LEGACY_PROFILE,
+].map((profile) => ({ profile, key: comparableProtocol(profile) }));
+
+export function usesTianheVideoProtocol(modelId: string, profile: ModelExecutionProfile | undefined): boolean {
+  const key = TIANHE_H3_ID_SET.has(modelId) ? comparableProtocol(profile) : undefined;
+  return key !== undefined && key === TIANHE_H3_KNOWN_PROFILES[0]?.key;
+}
+
+export function resolveTianheVideoExecutionProfile(modelId: string, profile: ModelExecutionProfile | undefined): ModelExecutionProfile | undefined {
+  const key = TIANHE_H3_ID_SET.has(modelId) ? comparableProtocol(profile) : undefined;
+  const saved = key ? TIANHE_H3_KNOWN_PROFILES.find((candidate) => candidate.key === key) : undefined;
+  return saved && saved.profile !== TIANHE_H3_PROFILE ? structuredClone(TIANHE_H3_PROFILE) : profile;
+}
+
+/** 旧回执按原协议查任务，用户手改的协议只用当前保存的版本匹配。 */
+export function getTianheVideoRecoveryProfiles(modelId: string, profile: ModelExecutionProfile | undefined): ModelExecutionProfile[] {
+  if (!profile) return [];
+  const key = TIANHE_H3_ID_SET.has(modelId) ? comparableProtocol(profile) : undefined;
+  if (!key || !TIANHE_H3_KNOWN_PROFILES.some((candidate) => candidate.key === key)) return [profile];
+  return [profile, ...TIANHE_H3_KNOWN_PROFILES
+    .filter((candidate) => candidate.key !== key)
+    .map((candidate) => structuredClone(candidate.profile))];
+}
+
+function tianheH3Model(id: typeof TIANHE_H3_IDS[number]): ProviderModelSelection {
+  const capability = structuredClone(TIANHE_H3_LEGACY_TEMPLATE.capability);
+  const referenceModel = id === 'MiniMax-H3-Ref2VA';
+  const modes = capability.inputModeCapabilities!;
+  const input: VideoModelCapability = referenceModel ? {
+    operations: ['image-to-video', 'video-to-video'], requiresReference: true, supportsKeyframes: false,
+    maxImageReferences: capability.maxImageReferences, maxVideoReferences: capability.maxVideoReferences,
+    inputConstraints: { referenceVideo: capability.inputConstraints?.referenceVideo },
+    inputModeCapabilities: { reference: modes.reference }, defaultRatio: 'adaptive',
+  } : {
+    operations: ['text-to-video', 'image-to-video'], supportsKeyframes: true, allowFrameAndReferenceMix: false,
+    maxImageReferences: 2, maxVideoReferences: 0,
+    inputModeCapabilities: { text: modes.text, keyframe: { ...modes.keyframe, ratioFromFirstFrame: true } },
+    defaultRatio: '16:9',
+  };
+  return {
+    id, name: id, provider: 'tianhe', category: 'video', inputModalities: ['text', 'image'],
+    description: referenceModel ? '参考图或参考视频生成有声视频，4–6 秒'
+      : '提示词、首帧或尾帧生成有声视频，768p，4–6 秒',
+    videoCapability: {
+      ...input, supportsStandaloneAudio: false, maxAudioReferences: 0,
+      durations: [4, 5, 6], minDuration: 4, maxDuration: 6, defaultDuration: referenceModel ? 5 : 4,
+      resolutions: ['768P'], defaultResolution: '768P', ratios: capability.ratios,
+      inputConstraints: { ...input.inputConstraints, promptMinCharacters: 1, maxBase64DecodedBytes: 48 * 1024 * 1024 },
+    },
+    executionProfile: structuredClone(TIANHE_H3_PROFILE),
+  };
+}
+
 export const WEB_SEARCH_PROVIDER_IDS: readonly WebSearchProviderId[] = [
   'tavily',
   'bocha',
@@ -551,6 +666,19 @@ const BUILT_IN_PROVIDER_ENTRIES: Omit<ProviderDefinition, 'policy'>[] = [
     credentials: [{ ...API_KEY_FIELD, placeholder: '填写 MiniMax 官方 API Key' },
       { key: 'baseUrl', label: '接口地址', required: false, placeholder: MINIMAX_BASE_URL }],
     models: MINIMAX_MODEL_MANIFEST,
+  },
+  {
+    id: 'tianhe', name: '天河-大连融合算力平台', badgeText: 'TH', authType: 'api-key', catalogAdapter: 'local-manifest',
+    description: '提供 Qwen、GLM、DeepSeek 文本对话和 MiniMax H3 视频生成。',
+    defaultBaseUrl: 'https://hcc-chat.shuzhisuanwang.com/v1/', allowCustomBaseUrl: false,
+    externalUrl: 'https://hcc.shuzhisuanwang.com/console/overview', credentials: [API_KEY_FIELD],
+    models: [
+      ...TIANHE_H3_IDS.map(tianheH3Model),
+      ...['Qwen3.8-27B', 'GLM-5.3', 'deepseek-ai/DeepSeek-V4.1-Flash'].map((id): ProviderModelSelection => ({
+        id, name: id, provider: 'tianhe', category: 'text', inputModalities: ['text'],
+        executionProfile: { preset: 'openai-chat' },
+      })),
+    ],
   },
   ...SAND_CONNECTIONS.map((site): Omit<ProviderDefinition, 'policy'> => ({
     id: site.id, name: site.name, badgeText: 'SA', authType: 'api-key', catalogAdapter: 'local-manifest',
@@ -1367,11 +1495,12 @@ export async function fetchProviderModelCatalog(
     return { models: [...models.values()], source: 'local-manifest' };
   }
   if (definition.catalogAdapter === 'local-manifest') {
-    // 即梦与 MiniMax 使用已核实的本地合同；过期的界面 fallback 不能隐藏新型号，也不代表 Key 已验证。
-    const fixedMagi = sandSite(definition.id) || magiVideoGateway(definition.id);
-    if (fixedMagi || ['dreamina', 'minimax', 'muse', 'kling', 'replicate'].includes(definition.id)) {
+    // 这些厂商以随应用发布的目录为准，旧界面传来的候选不能盖过新型号。
+    const unverifiedCatalog = sandSite(definition.id) || magiVideoGateway(definition.id)
+      || ['minimax', 'tianhe', 'kling', 'replicate'].includes(definition.id);
+    if (unverifiedCatalog || definition.id === 'dreamina' || definition.id === 'muse') {
       return { models: normalizeModels([...(definition.models ?? [])], providerId), source: 'local-manifest',
-        ...(fixedMagi || ['minimax', 'kling', 'replicate'].includes(definition.id) ? { warning: '当前展示内置候选模型，未验证 API Key 或模型权限。' } : {}) };
+        ...(unverifiedCatalog ? { warning: '当前展示内置候选模型，未验证 API Key 或模型权限。' } : {}) };
     }
     return { models: definition.id === 'grsai'
       ? mergeRemoteCatalogMetadata(normalizedFallback, [...GRSAI_ADDED_MODELS])

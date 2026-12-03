@@ -9,7 +9,7 @@ import { useAppStore } from '../store/useAppStore';
 import { captureLegacyCanvasContext, isProjectExpectedContextCurrent } from './projectExecutionContext';
 import { extractModelName, resolveGeneralModelConnection } from './ai/helpers';
 import { getProviderPolicy, resolveProviderCatalogId } from './ai/providerPolicies';
-import { buildCanonicalVideoProtocolVariables, buildVolcengineVideoRequestBody } from './ai/generateVideo';
+import { buildCanonicalVideoProtocolVariables, buildVolcengineVideoRequestBody, tianheVideoVariables } from './ai/generateVideo';
 import { buildModelProtocolRequest, resolveModelExecutionProfile, submitModelProtocol } from './ai/modelProtocol';
 import { resolvePoll, pollResolvedModelProtocol } from './ai/modelProtocolPoll';
 import { findModelProtocolForEachCapabilityConflicts, findUnusedReferenceVariables } from './ai/modelProtocolRuntime';
@@ -52,6 +52,7 @@ import { libapiVideoVariables, usesLibapiModelProtocol } from './ai/providers/li
 import { toapisVideoVariables } from './ai/providers/toapisModelManifest';
 import { relayonVideoVariables, usesRelayonModelProtocol, resolveRelayonVideoExecutionProfile, RELAYON_VIDEO_RESULT_URL_PATHS } from './ai/providers/relayonModelManifest';
 import { normalizeRelayonVideoSubmitResponse } from './ai/providers/relayonTaskIdentity';
+import { resolveTianheVideoExecutionProfile, usesTianheVideoProtocol } from './ai/providerCatalogService';
 import { nativeQueryCredentialProof, resolveNativeRecoveryProtocol } from './ai/nativeMedia/nativeProtocolRecovery';
 import { aigcsiVideoVariables, usesAigcsiModelProtocol } from './ai/providers/aigcsiModelManifest';
 import { minimaxVideoVariables, resolveMinimaxExecutionProfile, usesMinimaxModelProtocol, assertMinimaxQueryResponse } from './ai/providers/minimaxModelManifest';
@@ -152,6 +153,7 @@ function connection(modelRef: string, providerHint = 'general', forRecovery = fa
   const profile = sand ? sandProfile(sand.id, found.model.modelId)
     : gateway ? { preset: 'custom' as const, protocol: magiGatewayProtocol(gateway, 'image-to-video') }
     : catalogId === 'minimax' ? resolveMinimaxExecutionProfile(found.model.modelId, found.model.executionProfile)
+    : catalogId === 'tianhe' && !forRecovery ? resolveTianheVideoExecutionProfile(found.model.modelId, found.model.executionProfile)
     : catalogId === 'relayonapi' && !forRecovery ? resolveRelayonVideoExecutionProfile(found.model.modelId, found.model.executionProfile)
       : found.model.executionProfile;
   const protocol = resolveModelExecutionProfile(profile);
@@ -175,6 +177,7 @@ function generalVariables(selected: Extract<EditorConnection, { kind: 'general' 
   if (selected.catalogId === 'relayonapi' && usesRelayonModelProtocol(id, selected.profile)) return relayonVideoVariables(id, variables);
   if (selected.catalogId === 'aigc-si' && usesAigcsiModelProtocol(id, selected.profile)) return aigcsiVideoVariables(variables);
   if (selected.catalogId === 'minimax' && usesMinimaxModelProtocol(id, selected.profile)) return minimaxVideoVariables(canonical, variables);
+  if (selected.catalogId === 'tianhe' && usesTianheVideoProtocol(id, selected.profile)) return tianheVideoVariables(canonical, variables);
   return variables;
 }
 async function saveOutputs(row: NativeEditorMediaTask, urls: readonly string[], selected: EditorConnection,

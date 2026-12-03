@@ -1,6 +1,7 @@
 /** 恢复按原回执摘要选择协议；渠道模板更新不能替换原查询或取件合同。 */
 import type { ModelExecutionProfile, NormalizedModelExecutionProtocol } from '../../../types/aiTypes';
 import { resolveModelExecutionProfile } from '../modelProtocol';
+import { getTianheVideoRecoveryProfiles } from '../providerCatalogService';
 import { getRelayonVideoRecoveryProfiles } from '../providers/relayonModelManifest';
 import { replicatePredictionProtocolV1 } from '../providers/replicateModelManifest';
 import type { MediaKind } from '../../../types/media';
@@ -82,7 +83,7 @@ export function nativeQueryCredentialProof(operationId: string, connectionId: st
 interface NativeRecoveryProtocolOptions {
   modelId: string;
   profile: ModelExecutionProfile | undefined;
-  /** 仅真实万象视频连接允许读取已确认的新旧内置合同。 */
+  /** 用原连接的厂商身份查找该厂商发布过的查询协议。 */
   catalogId?: string;
   /** 部分旧回执只保留查询摘要；缺失时仍不能通过完整摘要匹配。 */
   protocolDigest?: string;
@@ -97,7 +98,8 @@ export async function resolveNativeRecoveryProtocol(
 ): Promise<NormalizedModelExecutionProtocol | undefined> {
   const profiles = options.catalogId === 'relayonapi'
     ? getRelayonVideoRecoveryProfiles(options.modelId, options.profile)
-    : options.profile ? [options.profile] : [];
+    : options.catalogId === 'tianhe' ? getTianheVideoRecoveryProfiles(options.modelId, options.profile)
+      : options.profile ? [options.profile] : [];
   const candidates = profiles.flatMap((profile) => {
     try {
       const protocol = resolveModelExecutionProfile(profile);

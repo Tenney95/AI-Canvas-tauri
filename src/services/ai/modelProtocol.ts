@@ -271,7 +271,7 @@ async function submitBuiltModelProtocol(options: SubmitModelProtocolOptions, bui
 
   let payload: unknown = sand ? await readSandTaskResponse(response, 'create', sand.createStatus)
     : gateway ? await readMagiGatewayTaskResponse(response, gateway.name, gateway.createStatuses)
-    : await readJsonResponse(response, '模型请求失败', responseConfig.errorPath, options.apiKey, debug);
+    : await readJsonResponse(response, '模型任务提交失败', responseConfig.errorPath, options.apiKey, debug);
   try {
     if (sand) validateSandTask(payload, undefined, options.apiKey);
     if (gateway) validateMagiGatewayTask(gateway, payload, undefined, options.apiKey);

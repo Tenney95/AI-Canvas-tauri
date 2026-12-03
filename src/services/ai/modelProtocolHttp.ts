@@ -177,14 +177,16 @@ export async function readJsonResponse(
         ? payload.error.message
         : isRecord(payload) && typeof payload.message === 'string'
           ? payload.message
-          : rawText.trim() || `${label} (${response.status})`;
+          : rawText.trim();
     if (response.status === 429 && /no deployments available/i.test(message)) {
       throw new ModelProtocolHttpError(response.status, '所选模型暂无可用部署，请稍后手动重试（429）',
         parseRetryAfterMs(response.headers.get('Retry-After')), classifyHttpResponseFailure(response.status, payload));
     }
+    const summary = `${label} (${response.status})`;
+    const detail = redactModelProtocolErrorText(message.trim(), apiKey);
     throw new ModelProtocolHttpError(
       response.status,
-      `${label} (${response.status}): ${redactModelProtocolErrorText(message, apiKey)}`,
+      detail && detail !== summary ? `${summary}: ${detail}` : summary,
       parseRetryAfterMs(response.headers.get('Retry-After')),
       classifyHttpResponseFailure(response.status, payload),
     );

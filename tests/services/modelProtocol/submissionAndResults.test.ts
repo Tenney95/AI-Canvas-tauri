@@ -386,6 +386,18 @@ describe('structured submission failures', () => {
     expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['POST', 'GET']);
   });
 
+  it.each([
+    [null, '模型任务提交失败 (404)'],
+    ['模型任务提交失败 (404)', '模型任务提交失败 (404)'],
+    [JSON.stringify({ error: { message: 'Unknown model' } }), '模型任务提交失败 (404): Unknown model'],
+  ])('reports a submit 404 once and preserves gateway details (%s)', async (body, message) => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(body, { status: 404 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(submitModelProtocol({ protocol, apiKey: 'fixture', baseUrl: 'https://gateway.example/v1', variables: { prompt: 'scene' } }))
+      .rejects.toMatchObject({ status: 404, message });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it('accepts usable results and IDs without treating an empty errorPath as a failure', async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({ id: 'accepted', error: { message: '' } }))
       .mockResolvedValueOnce(jsonResponse({ data: [{ url: 'https://cdn.example/result.png' }], error: false, status: 'completed' }));

@@ -60,6 +60,7 @@ import {
   resolveMediaReferenceUrl,
   uploadToRemote,
 } from '../../src/services/uploadService';
+import { resolveImageUrlsSequentially } from '../../src/services/ai/referenceMediaPreparation';
 
 function responseFor(blob: Blob): Response {
   return {
@@ -229,6 +230,26 @@ describe('uploadService 内存上传治理', () => {
     })).rejects.toThrow('不会改传图床');
     expect(mocks.invoke).not.toHaveBeenCalled();
     expect(mocks.assertMediaDataUrlWithinLimit).not.toHaveBeenCalled();
+  });
+
+  it('剪辑台按首尾顺序内联天河转场帧，同名自定义连接仍使用配置的托管方式', async () => {
+    const firstFrame = 'data:image/webp;base64,Zmlyc3Q=';
+    const lastFrame = 'data:image/webp;base64,bGFzdA==';
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    mocks.getState.mockReturnValue({ config: { providers: {
+      'editor-tianhe': { catalogId: 'tianhe', imageHosting: { enabled: true, uploadUrl: 'https://unused.example/upload' } },
+      tianhe: { catalogId: 'custom-openai' },
+    } } });
+    await expect(resolveImageUrlsSequentially([firstFrame, lastFrame], 'editor-tianhe'))
+      .resolves.toEqual([firstFrame, lastFrame]);
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const hosted = 'https://cdn.example/editor-custom-frame.webp';
+    mocks.invoke.mockResolvedValueOnce({ status: 200, body: btoa(JSON.stringify({ success: true, files: [{ url: hosted }] })) });
+    await expect(resolveImageUrlsSequentially([firstFrame], 'tianhe')).resolves.toEqual([hosted]);
+    expect(mocks.invoke).toHaveBeenCalledWith('proxy_fetch', { req: expect.objectContaining({ url: 'https://uguu.se/upload.php' }) });
   });
 
   it('Data URL scheme 大小写不能绕过预算和 publicUrl 上传', async () => {

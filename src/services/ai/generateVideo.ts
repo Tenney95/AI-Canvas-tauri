@@ -74,6 +74,8 @@ import { isRelayonOfficialBaseUrl } from './relayonProviderGroups';
 import {
   createMediaDataUrlBudget,
   getAssetUrlFromPath,
+  isMediaDataUrl,
+  MEDIA_DATA_URL_TOTAL_MAX_BYTES,
   readFileToDataUrl,
   type MediaDataUrlBudget,
 } from '../fileService';
@@ -84,7 +86,7 @@ import {
 } from './volcengineVideoModels';
 import { getDreaminaVideoCapability } from './dreaminaModels';
 import { assertVideoInputConstraints } from './videoInputValidation';
-import { resolveKlingModelContract } from './providerCatalogService';
+import { resolveKlingModelContract, resolveTianheVideoExecutionProfile, usesTianheVideoProtocol } from './providerCatalogService';
 import { klingKeyframeVariables, orderKlingFrames, resolveKlingInlineReferences } from './providers/klingImageResponse';
 import {
   resolveCanonicalVideoRequest,
@@ -636,6 +638,34 @@ export function buildCanonicalVideoProtocolVariables(
   };
 }
 
+/** H3 用索引区分首尾帧，普通参考按图片和视频各自的顺序交付。 */
+export function tianheVideoVariables(request: CanonicalVideoRequest, variables: ModelProtocolVariables): ModelProtocolVariables {
+  const keyframes = [
+    { url: variables.firstImage, index: 0 },
+    { url: variables.lastImage, index: -1 },
+  ].flatMap(({ url, index }) => typeof url === 'string' ? [{ url, index }] : []);
+  const images = keyframes.length ? keyframes.map(({ url }) => url) : request.references.images.map(({ url }) => url);
+  const videos = request.references.videos.map(({ url }) => url);
+  const media = [...images, ...videos];
+  const files = media.some(isMediaDataUrl);
+  if (files && !media.every(isMediaDataUrl)) throw new Error('天河 H3 混合引用需要将所有素材准备为文件后才能提交');
+  const task = request.modelId === 'MiniMax-H3-Ref2VA' ? 'ref2va' : keyframes.length ? 'fl2va' : 't2va';
+  const imageUrls = files ? images : images.map((image_url) => ({ image_url }));
+  const videoUrls = files ? videos : videos.map((video_url) => ({ video_url }));
+  return {
+    ...variables,
+    aspectRatio: variables.aspectRatio ?? (task === 't2va' ? '16:9' : 'adaptive'),
+    imageUrls: imageUrls.length ? imageUrls : undefined,
+    videoUrls: videoUrls.length ? videoUrls : undefined,
+    parameters: {
+      tianhe: {
+        ...(files ? { files: true } : { urls: true }),
+        options: { task, ...(keyframes.length ? { frame_indices: keyframes.map(({ index }) => index) } : {}) },
+      },
+    },
+  };
+}
+
 export async function generateVideo(
   params: AIVideoGenParams,
   signal?: AbortSignal,
@@ -962,8 +992,11 @@ export async function generateVideo(
       return { url: urls[0], taskReceipt: urls.taskReceipt, mediaDownloadAccess: urls.mediaDownloadAccess };
     }
     if (catalogId === 'minimax') gm = { ...gm, executionProfile: resolveMinimaxExecutionProfile(gm.modelId, gm.executionProfile) };
+    if (catalogId === 'tianhe') gm = { ...gm, executionProfile: resolveTianheVideoExecutionProfile(gm.modelId, gm.executionProfile) };
     const usesMinimaxProtocol = catalogId === 'minimax' && usesMinimaxModelProtocol(gm.modelId, gm.executionProfile);
+    const usesTianheProtocol = catalogId === 'tianhe' && usesTianheVideoProtocol(gm.modelId, gm.executionProfile);
     if (usesMinimaxProtocol) resolveMinimaxBaseUrl(connection.baseUrl);
+    const tianheFrameModel = catalogId === 'tianhe' && gm.modelId === 'MiniMax-H3-FL2VA';
     const isToapis = catalogId === 'toapis';
     const isLibapi = catalogId === 'libapi';
     const usesRelayonProtocol = catalogId === 'relayonapi' && usesRelayonModelProtocol(gm.modelId, gm.executionProfile);
@@ -972,6 +1005,7 @@ export async function generateVideo(
     const klingFrameMode = klingContract?.videoFrameMode;
     const usesAigcsiProtocol = catalogId === 'aigc-si' && usesAigcsiModelProtocol(gm.modelId, gm.executionProfile);
     const policy = getProviderPolicy(catalogId);
+    const inlineReferences = policy.referenceTransport === 'inline-data';
     const publicUrlProvider = policy.upload || (usesRelayonProtocol && policy.referenceTransport === 'public-url')
       ? connection.providerConfigId : undefined;
     const usesLibapiProtocol = isLibapi && usesLibapiModelProtocol(gm.modelId, gm.executionProfile);
@@ -983,8 +1017,8 @@ export async function generateVideo(
       rawPrompt,
       params.nodeId,
       params.referenceMedia ?? [],
-      { signal, preserveDeclaredRoles: true, sortKeyframes: usesLibapiProtocol, klingFrameMode, provider,
-        ...(policy.referenceTransport === 'request-files' || klingFrameMode || customFiles ? { target: 'local', preferLocalMedia: true } : {}) },
+      { signal, preserveDeclaredRoles: true, sortKeyframes: usesLibapiProtocol, roleAwareReferences: tianheFrameModel, klingFrameMode, provider,
+        ...(inlineReferences || policy.referenceTransport === 'request-files' || klingFrameMode || customFiles ? { target: 'local', preferLocalMedia: true } : {}) },
     );
     const canonicalParams = {
       ...params,
@@ -997,6 +1031,15 @@ export async function generateVideo(
       references: originalReferences,
       capability: videoCapability,
     });
+    if (tianheFrameModel) {
+      const frames = preflight.references.all;
+      if (frames.some(({ kind, role }) => kind !== 'image' || (role !== 'first_frame' && role !== 'last_frame'))) {
+        throw new Error('天河 FL2VA 只接收首帧或尾帧图片，请设置图片角色，或改用 Ref2VA 引用普通素材');
+      }
+      if (new Set(frames.map(({ role }) => role)).size < frames.length) {
+        throw new Error('天河 FL2VA 的首帧和尾帧各只能设置一张图片');
+      }
+    }
     if (klingFrameMode === 'single' && preflight.references.images[0]?.role === 'last_frame') {
       throw new Error('Kling 4.0 Flash 仅支持首帧，请将尾帧改为首帧或切换到多关键帧模型');
     }
@@ -1037,7 +1080,9 @@ export async function generateVideo(
       const relayonUpload = usesRelayonUpload
         ? await prepareRelayonVideoUpload(originalReferences, signal) : undefined;
       try {
-        const dataUrlBudget = createMediaDataUrlBudget('本次视频模型参考媒体');
+        const inlineLimit = inlineReferences ? videoCapability?.inputConstraints?.maxBase64DecodedBytes : undefined;
+        const dataUrlBudget = createMediaDataUrlBudget('本次视频模型参考媒体',
+          inlineLimit === undefined ? undefined : Math.min(MEDIA_DATA_URL_TOTAL_MAX_BYTES, inlineLimit));
         let remoteReferences: MediaReference[];
         let multipartVariables: ModelProtocolVariables | undefined;
         let fileValidationUrls: Pick<VideoGenerationReferenceInput, 'imageUrls' | 'videoUrls' | 'audioUrls'> | undefined;
@@ -1050,6 +1095,20 @@ export async function generateVideo(
           remoteReferences = prepared.references;
           multipartVariables = prepared.variables;
           fileValidationUrls = prepared.validation;
+        } else if (inlineReferences) {
+          // H3 一次请求只用一种参考素材传输。含本地文件时，把同组的公网引用也读成文件。
+          const useTianheFiles = usesTianheProtocol && preflight.references.all.some(({ url }) => !isRemoteMediaUrl(url));
+          remoteReferences = await mapSequentially(preflight.references.all, async (reference) => {
+            if (useTianheFiles && isRemoteMediaUrl(reference.url)) {
+              const dataUrl = await readFileToDataUrl(reference.url, { kind: reference.kind, signal, dataUrlBudget });
+              if (!dataUrl || !isMediaDataUrl(dataUrl)) throw new Error('天河 H3 无法读取混合引用中的公网素材，请重新导入后再生成');
+              return { ...reference, url: dataUrl, sourceUrl: dataUrl };
+            }
+            const url = await resolveMediaReferenceUrl(reference.url, {
+              kind: reference.kind, provider: connection.providerConfigId, mode: 'dataUrl', signal, dataUrlBudget,
+            });
+            return { ...reference, url, sourceUrl: url };
+          }, signal);
         } else {
           const remoteImageUrls = klingFrameMode
             ? await resolveKlingInlineReferences(getMediaReferenceUrls(originalReferences, 'image', 'local'), signal)
@@ -1108,6 +1167,7 @@ export async function generateVideo(
             : usesRelayonProtocol ? relayonVideoVariables(gm.modelId, canonicalVariables)
             : usesAigcsiProtocol ? aigcsiVideoVariables(canonicalVariables)
             : usesMinimaxProtocol ? minimaxVideoVariables(canonicalRequest, canonicalVariables)
+            : usesTianheProtocol ? tianheVideoVariables(canonicalRequest, canonicalVariables)
             : multipartVariables ? { ...canonicalVariables, ...multipartVariables } : canonicalVariables,
         });
         const url = urls[0];

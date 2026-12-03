@@ -19,8 +19,8 @@ export interface ProviderPolicy {
   readonly upload?: 'apimart' | 'toapis' | 'libapi' | 'minimax' | 'volcengine-tos';
   /** 内置中转站不能把参考素材改传连接图床或全局公共托管。 */
   readonly publicUploadFallback?: 'deny';
-  /** 公网地址或随模型请求提交文件；后者不允许回退到独立图床上传。 */
-  readonly referenceTransport?: 'public-url' | 'request-files';
+  /** 参考素材可使用公网地址、随请求提交的文件或内联的 data URL。 */
+  readonly referenceTransport?: 'public-url' | 'request-files' | 'inline-data';
   /** 仅为每次新媒体提交注入应用生成的幂等身份，不启用提交重试。 */
   readonly submitIdempotency?: boolean;
 }
@@ -61,6 +61,9 @@ const POLICY_OVERRIDES: Record<string, PolicyOverrides> = {
   kling: { syncGeneralModels: true, referenceTransport: 'request-files', publicUploadFallback: 'deny' },
   minimax: { syncGeneralModels: true, upload: 'minimax',
     modelMenuGroup: { scope: 'connection', description: '使用当前 MiniMax 官方连接中的图片、视频和语音模型' } },
+  tianhe: { syncGeneralModels: true, referenceTransport: 'inline-data', publicUploadFallback: 'deny',
+    catalog: { connectionTest: 'catalog' },
+    modelMenuGroup: { scope: 'connection', description: '使用当前天河连接中启用的文本和视频模型' } },
   sora2u: { syncGeneralModels: true, publicUploadFallback: 'deny',
     modelMenuGroup: { scope: 'connection', description: 'Seedance 视频与图片模型' } },
   cccapi: { syncGeneralModels: true, publicUploadFallback: 'deny',

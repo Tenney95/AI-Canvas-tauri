@@ -1049,7 +1049,7 @@ async function uploadReference(
  *
  * @param url     原始 URL（方舟统一经 TOS；其他连接公网原样返回）
  * @param options.provider 提供商标识，决定上传图床
- * @param options.mode     目标形态：'publicUrl'（默认）| 'dataUrl'
+ * @param options.mode     可显式指定 'publicUrl' 或 'dataUrl'。省略时按当前连接的素材传输方式处理。
  * @param options.kind     媒体类型（image / video / audio），用于 apimart 图床分流
  */
 export async function resolveMediaReferenceUrl(
@@ -1063,14 +1063,16 @@ export async function resolveMediaReferenceUrl(
   } = {},
 ): Promise<string> {
   const {
-    provider = '', mode = 'publicUrl', kind = 'image', signal, dataUrlBudget,
+    provider = '', kind = 'image', signal, dataUrlBudget,
   } = options;
   if (signal?.aborted) throw abortReason(signal);
   // 方舟本地与远端参考统一经 TOS；内联只作受限原生传输，不向上游发送 Base64。
   const providerConfig = useAppStore.getState().config.providers[provider];
-  if (getProviderPolicy(resolveProviderCatalogId(provider, providerConfig)).upload === 'volcengine-tos') {
+  const policy = getProviderPolicy(resolveProviderCatalogId(provider, providerConfig));
+  if (policy.upload === 'volcengine-tos') {
     return uploadToRemote(url, provider, kind, signal);
   }
+  const mode = options.mode ?? (policy.referenceTransport === 'inline-data' ? 'dataUrl' : 'publicUrl');
   // Windows 的 Tauri asset URL 也使用 HTTP，仍需读取并上传本地素材。
   if (isRemoteMediaUrl(url)) return url;
   if (isMediaDataUrl(url) && mode === 'dataUrl') {
