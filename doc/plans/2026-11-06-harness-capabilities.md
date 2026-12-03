@@ -502,3 +502,107 @@ npx vitest run tests/services/chat/agentBudgetService.test.ts tests/services/cha
 ```
 
 回退限于本节预算判定、回执交付及组件展开状态；不删除历史任务、结果引用或用户材料，不清零累计用量。
+
+## 9. 同轮读写顺序与插件合同分页（2026-12-03）
+
+助手按模型的提案顺序执行获准工具。相邻的只读调用共享原有并发上限。写入等待前面的读取结束，后面的读取能看到这次写入的结果。工具返回时即记录画布版本，回执落盘期间的手动编辑会使余下写入失效。工具返回写入失败时，后续读取仍可核对现场，余下写入沿用原有规则取消。若任务级异常导致本轮退出，已开始的读取先收尾。参考 [Harness 批量工具调度](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/core/tools/src/batch.ts#L186-L229)。
+
+`plugin_host_inspect` 查询宿主、Manifest、SDK 或 UI 时直接读取公开合同。浏览已安装插件时，只展开本页的插件摘要。关键词搜索仍匹配全部公开字段。混合目录的游标范围包含静态合同和最多 512 个已安装插件，可以用返回的 `nextOffset` 读到末页。参考 [Harness 按需工具目录](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/mcp/mcp-client/src/tool-loading.ts#L109-L159)。
+
+本次未运行测试，待用户验收。在 Tauri 项目画布选一个文本节点，让助手在同一轮先更新节点文字再读取该节点，按当前模式完成审批，在时间线核对调用顺序和读回的新文字。再让助手查询 SDK 的 `network.request` 参数，随后分页列出已安装插件，核对条目和末页标记。写入失败、并发边界和超过 512 项的翻页由仓库根目录的定向回归覆盖。
+
+```sh
+npx vitest run tests/services/chat/agentRoundExecutor.test.ts tests/services/plugins/pluginContractCatalog.test.ts
+```
+
+## 10. 助手完成操作任务（2026-12-03）
+
+用户已确认三个阶段的文件范围、影响和回退方式，并分别批准原位生成与受限插件写回。前两阶段实施后，用户分别确认进入下一阶段。三阶段源码均已实现，待用户测试及桌面验收。
+
+### 10.1 操作任务按实际结果收尾
+
+本阶段参考 Harness 在继续目标前检查活动状态、接纳新输入并撤下过时请求的做法。AI Canvas 在原任务里复核用户要求，创建结果以实际分集 ID 为准。[Harness 目标续跑与用户输入](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/goal/goal-round-driver/src/index.ts#L271-L333)
+
+普通项目助手准备结束操作任务时，综合本轮用户请求、候选答复和宿主回执核对交付。拆分剧集作为第一个可逐项验证的业务。回执记录按请求顺序实际创建的分集 ID 和未创建数量。分项输入指纹只用于核实身份，大纲正文仅在本次执行中使用。旧任务、后台恢复和项目切换都以原任务的证据为准。
+
+语义不明确且本轮有相关工具时，最多增加一次使用当前文本模型的无工具核验，计入任务用量。咨询和实际操作可能使用相同词汇，因此部分画布咨询也可能多一次模型延迟。核验意见不授予权限。仅对明确的操作请求开启一次补做流程，继续复用现有工具、审批和停止规则。部分成功时，只有原批次、当前项目及缺项身份均可确认，才能提交剩余部分。用户拒绝、写入结果未知或无法核实时，显示实际进度与阻碍。Plan 和工作台的只读草案保持各自的交付方式。
+
+| 拟改文件 | 内容 |
+|---|---|
+| `src/types/agent.ts`、`src/services/chat/toolRegistry.ts` | 定义宿主产生的可选交付证据，兼容旧记录 |
+| `src/services/chat/tools/seriesTools.ts` | 从实际创建结果生成有序分项回执 |
+| `src/services/chat/agentCompletionReview.ts`（新增） | 无工具核验、适用条件、核验结果校验和补做上限 |
+| `src/services/chat/agentRuntime.ts`、`src/services/chat/agentRoundExecutor.ts` | 将核验接到最终收尾分支，登记用量、状态及真实回执 |
+| `src/services/chat/agentCheckpointService.ts`、`src/services/chat/conversationExecutionController.ts` | 恢复已有成果，向用户展示实际结果或阻碍 |
+| `src/components/chat/AgentTaskTimeline.tsx` | 展示未交付项及暂停原因 |
+| `src/i18n/locales/en-US/chat.ts`、`src/i18n/locales/ja-JP/chat.ts`、`src/i18n/locales/ko-KR/chat.ts` | 更新任务状态文案 |
+| `tests/services/chat/agentCompletionReview.test.ts`（新增）、`tests/services/chat/agentRoundExecutor.test.ts`、`tests/services/chat/seriesTools.test.ts`、`tests/services/chat/conversationExecutionController.test.ts` | 覆盖建议与执行、零工具说明、部分创建、拒绝和未知写入 |
+| `doc/对话助手-Agent能力实施方案.md`、`doc/plans/2026-11-06-harness-capabilities.md` | 记录完成条件、验证状态及回退 |
+
+第一阶段从普通 B/C 项目对话的实际流式入口生效。“给我拆集建议”保留文本答复。“创建分集画布”核对本次提交的 ID、剧集归属和项目目录。若模型只作承诺，原任务可以接着读材料、提交创建。部分成功时只接纳原清单剩余项的标题、大纲和顺序全部相符的提案。用户在审批期间改口，待提交的旧提案失效。继续任务时会取回同一会话、同一任务的用户补充消息。若无法确认旧回执与补充消息的先后，旧回执只供核对。分集与其他交付并存时，宿主单列已核实数量，并保留文字草稿供核对其他成果。
+
+新结构画布建集成功后会刷新项目版本。宿主确认版本变化来自这次完整写入且所有回执 ID 仍在原剧集中时，允许对单一建集请求做只读收尾。这次校验不会恢复旧版本的写入权限。部分结果、混合交付、期间收到新要求或发生外部切换时，仍按当时可核实的进度提示并暂停。
+
+验收时还需覆盖拒绝审批、部分创建后重启、旧项目首拆升为剧集、补做前后切换项目。拒绝、写入结果未知或身份变化时检查暂停原因和原项目，不再次提交旧批次。核验只能看到有界且脱敏的用户要求，材料不足时可能暂停。本次未运行测试，待用户验收。可在仓库根目录运行以下定向用例。
+
+```sh
+npx vitest run tests/services/chat/agentCompletionReview.test.ts tests/services/chat/agentRoundExecutor.test.ts tests/services/chat/seriesTools.test.ts tests/services/chat/conversationExecutionController.test.ts
+```
+
+### 10.2 运行选中的现有画布节点
+
+**权限确认 A**。新结构项目画布内，允许普通项目助手通过 `canvas_run_nodes` 提交真实生成。B 模式按次审批，展示目标节点和实际模型或工作流。C 模式按原策略直接执行，可能产生模型费用。目标与本轮显式模型不符时先解决冲突。审批、原生准备和实际提交都核对同一批节点及生成输入。
+
+沿用原位生成、预检和恢复通道。在付费提交前，将真实节点 ID 和原生操作 ID 绑定到此次助手任务步骤并保存。拆批生成按实际子节点分别登记，未接通可靠回执的类型在提交前给出原因。进程重启或结果未知时按原操作核实。旧画布、MCP 原有回执和通用助手维持原作用域。
+
+| 拟改文件 | 内容 |
+|---|---|
+| `src/services/chat/agentProjectContext.ts`、`src/services/chat/tools/canvasTools.ts` | 限定入口，冻结节点与有效模型，展示审批目标，按项交付 |
+| `src/types/agent.ts`、`src/services/chat/toolRegistry.ts`、`src/services/chat/agentRoundExecutor.ts` | 将工具步骤、调用身份与节点回执关联 |
+| `src/services/chat/agentDurabilityService.ts`、`src/services/chat/agentCheckpointService.ts` | 在提交前保存原生操作身份，恢复原回执 |
+| `src/services/generationService.ts`、`src/services/ai/nativeMedia/nativeMediaOrigin.ts`、`src/services/indexedDb/nativeMediaTaskRepository.ts` | 从真实生成准备流程取得操作 ID，拆批时沿用原调用归属 |
+| `tests/services/chat/canvasRunNodesLease.test.ts`、`tests/services/chat/agentRoundExecutor.test.ts`、`tests/services/chat/agentDurabilityService.test.ts`、`tests/services/chat/agentResumeContext.test.ts` | 覆盖审批、切项目、逐项落盘失败和恢复 |
+| `tests/services/mcp/mcpToolCatalog.test.ts`、`tests/services/nativeMedia/nativeMediaTaskRepository.test.ts`、`tests/services/generationServiceReplicaLease.test.ts` | 核对两个入口的可见性、真实原生回执和生成租约 |
+| `doc/对话助手-Agent能力实施方案.md`、`doc/plans/2026-11-06-harness-capabilities.md` | 记录开放范围、验收与回退 |
+
+第二阶段源码已接到普通项目对话的 `canvas_run_nodes`，本次未运行测试，待用户验收。助手第一次规划前由宿主记下当前选区，实际目标还须处于提案时的选区。审批卡列出节点、有效模型或工作流。本轮另行指定的模型要与节点配置一致。当前提交和追加指令、模型、连线或生成输入发生冲突时，停止原提案。批次由实际生成入口在提交生成前登记各节点和操作 ID。个别厂商会在此前上传参考素材。在时间线打开对应步骤的调用详情，可用 `media_pending_tasks` 查询原操作，支持续取时使用同一对 ID 调用 `media_resume_task`。
+
+逐张拆批时，子节点不能完整继承父节点输入连线，源图片节点还可能在第一张交付后替换自己的素材。这两类组合会在审批前提示把节点生成数量改为 1。其余具备原生回执且能保留完整输入的批次按实际子节点登记。
+
+前提是打开新结构项目画布，已为拟运行的媒体节点配置支持原生回执的模型或工作流。请先选一个节点，在 B 模式要求“运行选中的节点”，核对审批卡并先测试拒绝。决定实际调用时，再发新请求并批准，在原节点和步骤详情核对产物与操作 ID。要验收 C 模式或拆批，请留意所选模型的实际费用。另测审批时改选、切换项目、模型冲突、提交失败和未完成批次恢复。可在仓库根目录运行以下用例。
+
+```sh
+npx vitest run tests/services/chat/canvasRunNodesLease.test.ts tests/services/chat/agentRoundExecutor.test.ts tests/services/chat/agentDurabilityService.test.ts tests/services/chat/agentResumeContext.test.ts tests/services/mcp/mcpToolCatalog.test.ts tests/services/nativeMedia/nativeMediaTaskRepository.test.ts tests/services/generationServiceReplicaLease.test.ts
+```
+
+### 10.3 使用当前节点的插件动作
+
+**权限确认 B**。普通项目助手可发现并执行已安装、启用、通过原生版本核验的 JavaScript 节点动作。本阶段适用于参数由普通表单声明、只修改当前节点的工具。B 模式在写回前按现有策略请求操作审批，C 模式按现有策略直接执行。列表只投影适用节点、动作与公开参数。自定义 UI、可信 Python、网络、模型、文件资源和派生节点等能力继续走各自的原入口。
+
+复用现有主窗口和原生注册表，在既有诊断命令中增加仅主窗口可用的只读清单核验。执行绑定插件双摘要、依赖、参数、节点与画布版本。任务取消、插件被停用或节点被外部编辑时丢弃迟到结果。宿主回执区分字段实际发生变化与结果相同。
+
+| 拟改文件 | 内容 |
+|---|---|
+| `src-tauri/src/plugins/registry.rs`、`src-tauri/src/plugins/registry/manifest.rs` | 用现有摘要算法核验前端清单与原生活动版本 |
+| `src/types/plugin.ts`、`src/services/plugins/pluginAgentNodeActions.ts`（新增） | 核验结果类型、按节点发现动作、公开参数校验 |
+| `src/services/plugins/pluginRuntime.ts`、`src/services/chat/tools/pluginInspectionTools.ts` | 复用节点运行时，接入只读查询与受策略约束的写入，返回实际写回结果 |
+| `src-tauri/src/plugins/registry/tests.rs`、`tests/services/plugins/pluginRuntime/nodeExecution.ts`、`tests/services/chat/pluginInspectionTools.test.ts` | 覆盖清单不匹配、取消、换版、编辑冲突及正常写回 |
+| `doc/插件平台模块.md`、`doc/plans/2026-11-06-harness-capabilities.md` | 记录适用插件、权限边界与桌面验收 |
+
+第三阶段已接入 `plugin_node_list_actions` 和 `plugin_node_run_action`。在 Tauri 普通项目对话指定一个节点，助手可按候选页发现动作，使用返回的工具身份及表单参数运行。主窗口在原生命令中用私有快照核对完整清单，执行和写回前分别验证。写回前预演 Store 的联动结果，任何超出声明字段或当前节点的变化都会阻止写回。实际变化写一次历史，结果相同会单独报告。节点被编辑、依赖换版或用户取消时，迟到的结果无法写回。公开插件合同的查询继续使用 `plugin_host_inspect`。
+
+本次未运行测试，待用户验收。在仓库根目录可以运行以下命令，随后按 10.4 的示例在 Tauri 主窗口检查真实 QuickJS 执行、撤销及取消。
+
+```sh
+npx vitest run tests/services/chat/pluginInspectionTools.test.ts tests/services/plugins/pluginRuntime.test.ts
+cargo check --manifest-path src-tauri/Cargo.toml
+cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+### 10.4 验收和回退
+
+1. 在已配置文本模型的项目对话中，分别问“这段剧本适合怎么拆成六集”和“把这段剧本拆成六集并创建分集画布”。前者交付建议，后者按原剧集下六个实际创建的分集验收。部分创建时核对已建、缺项和停止原因。
+2. 在新结构画布选择已配置模型及输入的生成节点，先核对 B 模式的审批内容，再核对结果节点及原生操作回执。拒绝、切换项目、部分生成或恢复时，核对请求次数和原节点状态。真实模型调用由用户在桌面验收时决定。
+3. 在 Tauri 安装开发规范里的“输出转大写”示例。在输出为 `hello` 的目标节点执行并指定前缀 `标题：`，期望原节点输出为 `标题：HELLO`。随后留空前缀再执行一次，期望回执显示字段值相同。撤销一次应回到 `hello`。另测执行期间编辑节点、停用插件和取消任务。插件执行或返回值校验失败时，任务回执只显示失败原因类别。
+
+各阶段可独立回退。收尾阶段可恢复原结束分支，保留已创建的分集及回执。原位生成可收回普通项目助手入口，已提交的任务仍可按原操作核实。插件阶段可撤下新增助手工具，用户已安装的插件继续使用原来的工具栏。三阶段均沿用现有依赖、数据库版本和 Tauri capability。测试和桌面验收待用户授权。

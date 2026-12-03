@@ -10,7 +10,7 @@ import { claimNativeMediaRecovery, isNativeMediaLeaseCurrent, listNativeMediaTas
   reviewNativeMediaTask, failNativeMediaTask } from '../../../src/services/indexedDb/nativeMediaTaskRepository';
 import { retainNativeMediaOutputs } from '../../../src/services/indexedDb/nativeMediaCollectionRepository';
 import { commitNativeMediaDelivery, commitNativeMediaMessageDelivery } from '../../../src/services/indexedDb/nativeMediaDelivery';
-import { bindNativeMediaOrigin } from '../../../src/services/ai/nativeMedia/nativeMediaOrigin';
+import { bindNativeMediaOperationObserver, bindNativeMediaOrigin } from '../../../src/services/ai/nativeMedia/nativeMediaOrigin';
 import type { CanvasContext } from '../../../src/types/project';
 const localFiles = vi.hoisted(() => ({ read: vi.fn(async () => {}), capture: vi.fn() }));
 vi.mock('../../../src/services/ai/nativeMedia/nativeMediaLocalResult', () => ({ readNativeMediaLocalResult: localFiles.read, captureNativeMediaLocalResult: localFiles.capture }));
@@ -29,6 +29,43 @@ async function fixture() {
 }
 
 describe('新画布媒体回执账本', () => {
+  it.each([false, true])('先落盘原节点和操作，再等待助手回执；关联失败后关闭未提交的占位（批次 %s）', async (batch) => {
+    const context = await fixture(), operationId = crypto.randomUUID(), nodeId = 'actual-output-node';
+    const { canvas } = await saveNativeProjectView({ projectId: context.projectId, expectedProjectEpoch: context.projectEpoch,
+      canvasId: context.canvasId, episodeId: null, expectedCanvasEpoch: context.canvasEpoch, expectedCanvasRevision: 0,
+      document: { nodes: [{ id: nodeId, data: { type: 'ai-image' } }], edges: [], groups: [] } }, { factory });
+    let rejectReceipt!: (error: Error) => void;
+    const receipt = new Promise<void>((_, reject) => { rejectReceipt = reject; });
+    const observer = vi.fn(() => receipt);
+    const release = bindNativeMediaOperationObserver(context.canvasId, nodeId, observer);
+    try {
+      expect(() => bindNativeMediaOrigin(context.canvasId, nodeId, { conversationId: 'other', messageId: 'other', deliveryMode: 'both' })).toThrow('已有活动调用');
+      const submit = vi.fn();
+      const prepare = (id: string) => prepareNativeMediaTask({ context, operationId: id, nodeId, category: 'image', providerConfigId: 'apimart',
+        providerBase: 'https://example.test', modelRef: 'apimart/image', protocolDigest: 'a'.repeat(64), requestFingerprint: 'b'.repeat(64),
+        inputFingerprint: 'c'.repeat(64), sourceCanvasRevision: canvas.revision, fingerprintScheme: 'media-input-v3', submissionKind: 'async',
+        ...(batch ? { apimartImageBatch: { version: 1, requestedCount: 2,
+          submissions: [0, 1].map(() => ({ id: crypto.randomUUID(), state: 'prepared' as const, taskIds: [] })), tasks: [] } } : {}) }, { factory });
+      const generation = prepare(operationId).then(submit);
+      await vi.waitFor(() => expect(observer).toHaveBeenCalledWith(nodeId, operationId));
+      const original = await readAvailableNativeMediaTask(context.projectId, context.canvasId, operationId, { factory });
+      expect(original).toMatchObject({ nodeId, operationId, status: 'prepared' });
+      expect(original?.origin).toBeUndefined();
+      expect(submit).not.toHaveBeenCalled();
+      rejectReceipt(new Error('助手任务已取消'));
+      await expect(generation).rejects.toThrow('未提交生成');
+      const failed = await readAvailableNativeMediaTask(context.projectId, context.canvasId, operationId, { factory });
+      expect(failed?.status).toBe('failed');
+      if (batch) expect(failed?.apimartImageBatch?.submissions.map((item) => item.state)).toEqual(['not-started', 'not-started']);
+      expect(submit).not.toHaveBeenCalled();
+      observer.mockResolvedValueOnce(undefined);
+      const next = crypto.randomUUID();
+      await prepare(next).then(submit);
+      expect(observer).toHaveBeenLastCalledWith(nodeId, next);
+      expect(submit).toHaveBeenCalledWith(expect.objectContaining({ operationId: next, nodeId }));
+    } finally { release(); }
+  });
+
   it('从 v1 只升级索引，按画布、节点、原消息和操作读取旧回执', async () => {
     const context = await fixture(), unrelated = await fixture();
     const nodeId = 'media-message-' + crypto.randomUUID();

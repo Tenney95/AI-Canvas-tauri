@@ -10,14 +10,23 @@ import { resolveShotVideoDuration } from '../../../types/shotlist';
 import { resolveSingleShotlistRowReference } from '../../shotlistPromptService';
 import type { McpOperationItemReceipt } from '../../../types/agent';
 import { MAX_IMAGE_BATCH_COUNT } from '../../../types/aiTypes';
-import { executeGeneration, type GenerationLease } from '../../generationService';
+import { executeGeneration, resolveSequentialImageBatch, type GenerationLease } from '../../generationService';
+import { resolveGenerationSelection } from '../../generationInput';
+import { resolveMediaModel, extractModelMention } from '../../ai/generationRuntime';
+import { supportsNativeMediaProtocol } from '../../ai/nativeMedia/nativeMediaCapabilities';
+import { nativeCanvasMediaInputMaterial } from '../../ai/nativeMedia/nativeMediaInput';
+import { collectConnectedReferenceMedia } from '../../ai/connectedReferenceMedia';
+import { comfyBaseUrlFor } from '../../comfyWorkflow/comfyServers';
+import { getMediaGenerationCategory, resolveGenerationNodeData } from '../../../utils/nodeGeneration';
 import { getPendingTasksForProject } from '../../pollManager';
 import { recordMcpOperationProgress } from '../../mcp/mcpOperationService';
 import { getProjectModelKind, parseProjectModelRef, PROJECT_IMAGE_SIZES } from '../../projectSettingsService';
 import { isProjectExpectedContextCurrent } from '../../projectExecutionContext';
 import { generationInputSnapshot, getCanvasNodeHash, matchesCanvasNodeSnapshot } from '../canvasNodeVersion';
 import { validateAgentToolInput } from '../agentToolSchemas';
-import { registerAgentTool, type AgentToolExecutionResult } from '../toolRegistry';
+import { registerAgentTool, type AgentToolContext, type AgentToolExecutionResult } from '../toolRegistry';
+import { isAssistantNativeCanvasContext } from '../agentProjectContext';
+import { isAgentTaskBudgetLimited } from '../agentBudgetService';
 import { isSafeMediaParameterText } from '../../ai/modelCapabilityValidation';
 import { findDramaAsset, listGlobalDramaAssets, preferDramaLibraryReferences } from '../../dramaAssetPrompt';
 import { AGENT_NODE_LAYOUT, AGENT_NODE_LAYOUT_GUIDANCE } from '../agentCanvasLayout';
@@ -78,6 +87,140 @@ import {
   prepareNodeUpdate,
   applyPreparedNodeUpdates,
 } from './canvas/nodeOperations';
+
+type RunContext = Omit<AgentToolContext, 'signal'>;
+type CanvasState = ReturnType<typeof useAppStore.getState>;
+interface SelectedRunTarget {
+  nodeId: string;
+  label: string;
+  modelRef: string;
+  modelDisplay: string;
+  material: string;
+}
+interface SelectedRun {
+  taskId: string;
+  messages: Array<{ id: string; content: string }>;
+  selection: string[];
+  targets: SelectedRunTarget[];
+  completed: Set<string>;
+}
+
+// 卡片和执行器共享同一个已解析参数对象。完整输入只在本轮内存里比对。
+const selectedRuns = new WeakMap<NodeTargetInput, SelectedRun>();
+
+function selectedRunTask(context: RunContext, state: CanvasState) {
+  const scope = context.executionContext ?? context.projectScope;
+  const task = state.agentTasks.find((item) => item.id === context.taskId);
+  if (!isAssistantNativeCanvasContext(context) || !scope || !isProjectExpectedContextCurrent(scope, state, { checkCanvasRevision: false })
+    || !task || task.projectId !== context.projectId || task.conversationId !== context.conversationId
+    || task.workbenchTarget || task.mcpOperation || isAgentTaskBudgetLimited(task)
+    || ['paused', 'failed', 'stopped', 'completed'].includes(task.status)) {
+    throw new Error('原项目、助手任务或画布已变化，不能运行这些节点');
+  }
+  return task;
+}
+
+function selectedRunMaterial(node: Node<BaseNodeData>, state: CanvasState) {
+  const media = nativeCanvasMediaInputMaterial(node, state, 'media-input-v3');
+  const { workflowId } = resolveGenerationSelection(resolveGenerationNodeData(node.data)!, state);
+  const workflow = state.workflows.find((item) => item.id === workflowId);
+  const connection = workflow?.runninghub?.connectionId ?? workflow?.workflowApi?.connectionId;
+  const endpoint = connection ? state.config.providers[connection]?.baseUrl : workflow ? comfyBaseUrlFor(workflow.id) : undefined;
+  const text = JSON.stringify([node.data.prompt, node.data.workflowInputs]);
+  const expandedInputs = getMediaGenerationCategory(node.data.type) === 'video' || /@drama\{|\/(shot|cell)\//.test(text)
+    ? nativeCanvasMediaInputMaterial(node, state, undefined) : undefined;
+  return JSON.stringify([media, expandedInputs, collectConnectedReferenceMedia(node.id, state).references, workflow, endpoint]);
+}
+
+function runUserMessages(task: ReturnType<typeof selectedRunTask>, state: CanvasState) {
+  return state.messages.filter((message) => message.role === 'user' && message.conversationId === task.conversationId
+    && (message.id === task.userMessageId || message.agentTaskId === task.id));
+}
+
+function runModelMentions(goal: string, messages: Array<{ content: string }>): string[] {
+  const text = messages.findLast((message) => /@model\{/i.test(message.content))?.content ?? goal;
+  return [...text.matchAll(/@model\{[^}]*\}/gi)].map(([token]) => extractModelMention(token) ?? '');
+}
+
+function selectedRunTarget(node: Node<BaseNodeData>, state: CanvasState, mentions: string[]): SelectedRunTarget {
+  const kind = getMediaGenerationCategory(node.data.type);
+  if (!kind) throw new Error('仅支持有原生回执的图片、视频和音频节点');
+  const { model, provider, workflowId, error } = resolveGenerationSelection(resolveGenerationNodeData(node.data)!, state);
+  if (error || !model || !provider) throw new Error(error || '节点尚未配置模型');
+  const ref = provider === 'comfyui' && workflowId ? `comfyui/${workflowId}` : model;
+  const resolved = resolveMediaModel(kind, ref);
+  if (resolved.provider !== provider || resolved.workflowId !== workflowId
+    || !supportsNativeMediaProtocol(kind, provider, workflowId, state.workflows)) {
+    throw new Error('节点模型尚不能提供原生任务回执，未提交生成');
+  }
+  const batch = resolveSequentialImageBatch(node.id, node.data, state, provider, model, workflowId);
+  if (batch.assistantInputIssue) throw new Error(batch.assistantInputIssue);
+  for (const mentioned of mentions) {
+    if (!mentioned || resolveMediaModel(kind, mentioned).configId !== resolved.configId) {
+      throw new Error('节点模型与本轮 @model 选择不一致，请核对后重新运行');
+    }
+  }
+  const label = node.data.displayLabel || node.data.label;
+  const modelName = workflowId ? state.workflows.find((entry) => entry.id === workflowId)?.name
+    : provider === 'general' ? state.config.generalModels?.find((entry) => `general/${entry.id}` === resolved.configId)?.name : undefined;
+  const modelDisplay = modelName ? `${modelName}（${resolved.configId}）` : resolved.configId;
+  const count = kind === 'image' ? Math.min(MAX_IMAGE_BATCH_COUNT, Math.max(1, Math.floor(Number(node.data.batchCount) || 1))) : 1;
+  return { nodeId: node.id, label: `${label}（${node.data.displayId ?? node.id}）`,
+    modelRef: resolved.configId, material: selectedRunMaterial(node, state),
+    modelDisplay: count > 1 ? `${modelDisplay} · 节点批量设置 ${count}` : modelDisplay };
+}
+
+function prepareSelectedRun(input: NodeTargetInput, context: RunContext): NodeTargetInput {
+  if (!isAssistantNativeCanvasContext(context)) return input;
+  const state = useAppStore.getState();
+  const task = selectedRunTask(context, state);
+  const selection = [...state.selectedNodeIds];
+  const nodeIds = resolveTargetIds({ ...input, selected: true });
+  const nodes = state.nodes.filter((node) => nodeIds.includes(node.id));
+  if (!nodes.length || nodes.length > MAX_RUN_NODES || input.selected === false || input.nodeIds?.length === 0 || input.displayIds?.length === 0
+    || nodeIds.some((id) => !task.nativeRunSelectedNodeIds?.includes(id))
+    || input.nodeIds?.some((id) => !nodeIds.includes(id))
+    || input.displayIds?.some((id) => !nodes.some((node) => Number(node.data.displayId) === id))) {
+    throw new Error(`请在当前选区内指定 1 至 ${MAX_RUN_NODES} 个目标节点`);
+  }
+  if (nodes.some((node) => node.data.status === 'loading')) throw new Error('所选节点正在生成，请先核对原任务');
+  const messages = runUserMessages(task, state).map(({ id, content }) => ({ id, content }));
+  const mentions = runModelMentions(task.goal, messages);
+  const targets = nodes.map((node) => selectedRunTarget(node, state, mentions));
+  const effective = { nodeIds };
+  selectedRuns.set(effective, { taskId: task.id, messages, selection, targets, completed: new Set() });
+  return effective;
+}
+
+function verifySelectedRun(input: NodeTargetInput, context: RunContext): SelectedRun | undefined {
+  const state = useAppStore.getState();
+  const run = selectedRuns.get(input);
+  if (!run && !isAssistantNativeCanvasContext(context)) {
+    const scope = context.executionContext ?? context.projectScope;
+    if ((scope?.modelGeneration || state.projectExecutionContext?.modelGeneration)
+      && context.conversationId !== `mcp-control-${context.projectId}`) {
+      throw new Error('当前助手上下文无权运行新结构画布节点');
+    }
+    return undefined;
+  }
+  const task = selectedRunTask(context, state);
+  if (!run || run.taskId !== task.id || run.targets.some((target) => !task.nativeRunSelectedNodeIds?.includes(target.nodeId))
+    || run.selection.length !== state.selectedNodeIds.length || run.selection.some((id) => !state.selectedNodeIds.includes(id))) {
+    throw new Error('画布选区已变化，请重新提出运行请求');
+  }
+  const messages = runUserMessages(task, state);
+  if (messages.length !== run.messages.length || messages.some((message, index) => message.id !== run.messages[index].id
+    || message.content !== run.messages[index].content)) throw new Error('用户已补充本轮要求，请按最新消息重新规划');
+  const mentions = runModelMentions(task.goal, messages);
+  for (const target of run.targets) {
+    if (run.completed.has(target.nodeId)) continue;
+    const node = state.nodes.find((item) => item.id === target.nodeId);
+    if (!node) throw new Error('原节点已移除');
+    const live = selectedRunTarget(node, state, mentions);
+    if (live.modelRef !== target.modelRef || live.material !== target.material) throw new Error('节点模型或生成输入已变化，请重新提出运行请求');
+  }
+  return run;
+}
 
 export function registerCanvasAgentTools(): Array<() => void> {
   return [
@@ -862,7 +1005,7 @@ export function registerCanvasAgentTools(): Array<() => void> {
       description: [
         `按节点自身的提示词、模型和连线输入运行生成，一次最多 ${MAX_RUN_NODES} 个节点，串行执行。`,
         '这是真实的付费模型调用；Plan 模式拒绝，B 协作模式由 Policy 请求确认，C 自主模式与 MCP 会话直接执行。只想改参数不生成时用 canvas_update_nodes。',
-        '正在生成中的节点会被跳过。新结构画布可通过 MCP 运行，调用时可带 operationKey 保留逐项回执。',
+        '新结构画布的普通助手只能运行任务开始时已选中且此刻仍被选中的媒体节点，沿用各节点的模型；本轮 @model 须与节点模型一致。MCP 可带 operationKey 保留逐项回执。',
       ].join(''),
       inputSchema: {
         type: 'object',
@@ -870,11 +1013,23 @@ export function registerCanvasAgentTools(): Array<() => void> {
         additionalProperties: false,
       },
       effect: 'media_generation',
-      authorize: authorizeCurrentProject,
+      resolveInput: prepareSelectedRun,
+      authorize: (context, input) => {
+        try { verifySelectedRun(input, context); return authorizeCurrentProject(context); }
+        catch (error) { return { allowed: false, reason: error instanceof Error ? error.message : '节点运行授权已失效' }; }
+      },
       summarizeInput: (input) => `运行 ${resolveTargetIds(input).length} 个画布节点`,
+      buildInputDisplay: (input) => {
+        const run = selectedRuns.get(input);
+        return run ? { fields: run.targets.map((target) => ({ label: target.label, value: target.modelDisplay })),
+          note: '按上述节点已配置的模型和输入生成，可能产生费用。' } : {};
+      },
       execute: async (context, input) => {
         assertCanvasRevision(context);
-        const targetIds = resolveTargetIds(input);
+        const run = verifySelectedRun(input, context);
+        const recordOperation = context.recordNativeNodeOperation;
+        if (run && !recordOperation) throw new Error('缺少当前助手步骤的原生回执绑定，未提交生成');
+        const targetIds = run ? run.targets.map((target) => target.nodeId) : resolveTargetIds(input);
         if (targetIds.length === 0) {
           return { status: 'error', summary: '没有找到匹配节点', modelContent: '没有找到匹配节点' };
         }
@@ -920,6 +1075,7 @@ export function registerCanvasAgentTools(): Array<() => void> {
                 throw new Error('项目或运行输入已变化，未提交生成');
               }
               assertCanvasRevision(context);
+              if (run) verifySelectedRun(input, context);
               if (tracksOperation) assertOperationOwner();
               const currentSettings = live.projects.find((project) => project.id === context.projectId)?.settings;
               for (const [nodeId, expected] of inputs) {
@@ -932,6 +1088,14 @@ export function registerCanvasAgentTools(): Array<() => void> {
               const live = useAppStore.getState(), node = live.nodes.find((entry) => entry.id === nodeId);
               if (!node || node.data.status === 'loading' || !['ai-image', 'ai-animation', 'ai-panorama', 'ai-video', 'ai-audio', 'source-image', 'source-video', 'source-audio'].includes(node.data.type)) continue;
               const normalized = await live.normalizeNativeMediaGenerationInputs(nodeId);
+              if (run && normalized.nodePatches.size) {
+                // 只把宿主刚才回补的字段投到旧快照上，等待期间用户改过的输入仍会被下面的复核挡住。
+                const expected = { ...live, nodes: live.nodes.map((item) => normalized.nodePatches.has(item.id)
+                  ? { ...item, data: { ...item.data, ...normalized.nodePatches.get(item.id) } } : item) };
+                for (const target of run.targets) {
+                  target.material = selectedRunMaterial(expected.nodes.find((item) => item.id === target.nodeId)!, expected);
+                }
+              }
               // 只用受控回补证明更新授权快照；异步期间其他真实输入编辑仍与原快照比较。
               for (const [id, patch] of normalized.nodePatches) {
                 const previous = inputData.get(id);
@@ -951,8 +1115,10 @@ export function registerCanvasAgentTools(): Array<() => void> {
             activeNodeId = nodeId;
             enteredGeneration = false;
             if (context.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+            if (run) verifySelectedRun(input, context);
             const node = useAppStore.getState().nodes.find((candidate) => candidate.id === nodeId);
             if (!node) {
+              if (run) throw new Error('原节点已移除');
               results.push({ nodeId, status: 'missing' });
               if (tracksOperation) {
                 updateItem(nodeId, 'failed', 'CANVAS_NODE_MISSING');
@@ -961,6 +1127,7 @@ export function registerCanvasAgentTools(): Array<() => void> {
               continue;
             }
             if (node.data.status === 'loading') {
+              if (run) throw new Error('节点正在生成，请先核对原任务');
               results.push({ nodeId, status: 'skipped', message: '节点正在生成中' });
               if (tracksOperation) {
                 updateItem(nodeId, 'not_started', 'CANVAS_NODE_BUSY');
@@ -982,6 +1149,7 @@ export function registerCanvasAgentTools(): Array<() => void> {
                 : undefined;
             const issue = !usesWorkflow && parameters ? mediaSettingsIssue(data.type, parameters, data) : undefined;
             if (issue) {
+              if (run) throw new Error(issue);
               results.push({ nodeId, status: 'failed', message: issue });
               if (tracksOperation) {
                 updateItem(nodeId, 'failed', 'CANVAS_NODE_PARAMETER_INVALID');
@@ -992,6 +1160,7 @@ export function registerCanvasAgentTools(): Array<() => void> {
             let leaseInvalidated = false;
             const lease: GenerationLease = { signal: context.signal, assertFresh: () => {
               if (context.signal.aborted) { leaseInvalidated = true; throw new DOMException('请求已取消', 'AbortError'); }
+              if (run) verifySelectedRun(input, context);
               if (tracksOperation) {
                 try { assertOperationOwner(); } catch (error) { leaseInvalidated = true; throw error; }
               }
@@ -1012,7 +1181,29 @@ export function registerCanvasAgentTools(): Array<() => void> {
               await lease.assertFresh();
             }
             enteredGeneration = true;
-            const result = await executeGeneration(nodeId, undefined, undefined, undefined, lease);
+            const preparedOperations = new Set<string>();
+            const committedOperations = new Set<string>();
+            const result = run && recordOperation
+              ? await executeGeneration(nodeId, undefined, undefined, undefined, lease, {
+                onNativeOperationPrepared: async (actualNodeId, operationId) => {
+                  preparedOperations.add(operationId);
+                  await recordOperation(actualNodeId, operationId);
+                },
+                onNativeResultCommitted: (operationId) => { committedOperations.add(operationId); },
+              })
+              : await executeGeneration(nodeId, undefined, undefined, undefined, lease);
+            if (run) {
+              const delivered = preparedOperations.size > 0
+                && [...preparedOperations].every((operationId) => committedOperations.has(operationId));
+              if (!result.success || !delivered) {
+                const unknown = preparedOperations.size > 0 || result.success || !!result.recovery;
+                updateItem(nodeId, unknown ? 'unknown' : 'failed',
+                  unknown ? 'CANVAS_NODE_RESULT_UNCONFIRMED' : 'CANVAS_NODE_GENERATION_FAILED');
+                throw new Error(result.message || (unknown ? '尚未核实原节点的交付回执' : '节点生成失败'));
+              }
+              updateItem(nodeId, 'succeeded');
+              run.completed.add(nodeId);
+            }
             if (tracksOperation) {
               // 已交付的结果先登记本项目revision；不能被随后的journal等待或取消漏记。
               const current = useAppStore.getState();
@@ -1030,11 +1221,11 @@ export function registerCanvasAgentTools(): Array<() => void> {
             if (context.signal.aborted) throw new DOMException('请求已取消', 'AbortError');
             // 生成期间用户可能切走项目，后续节点不能再往这张画布写
             if (!isTargetCanvas(useAppStore.getState())) {
-              if (tracksOperation) throw new Error('生成期间项目已切换');
+              if (tracksOperation || run) throw new Error('生成期间项目已切换');
               results.push({ nodeId, status: 'aborted', message: '生成期间项目已切换' });
               break;
             }
-            if (!tracksOperation) useAppStore.getState().incrementRevision();
+            if (!tracksOperation && !run) useAppStore.getState().incrementRevision();
             if (!tracksOperation) results.push({
               nodeId,
               status: result.success ? 'success' : 'failed',
@@ -1042,6 +1233,18 @@ export function registerCanvasAgentTools(): Array<() => void> {
             });
           }
         } catch (error) {
+          if (run) {
+            const active = operationItems.find((item) => item.nodeId === activeNodeId);
+            if (active && active.status === 'not_started' && enteredGeneration) {
+              updateItem(active.nodeId, 'unknown', 'CANVAS_NODE_RESULT_UNCONFIRMED');
+            }
+            const unconfirmed = operationItems.some((item) => item.status === 'unknown' || item.status === 'succeeded');
+            const summary = unconfirmed ? `已核实 ${run.completed.size}/${targetIds.length} 个节点，批次已停止，请先核对原任务`
+              : error instanceof Error ? error.message : '运行节点失败';
+            return { status: 'error', summary, retryable: false,
+              errorCode: unconfirmed ? 'CANVAS_NODE_RESULT_UNCONFIRMED' : 'CANVAS_NODE_GENERATION_FAILED',
+              modelContent: JSON.stringify({ summary, items: operationItems, retryable: false }) };
+          }
           if (!tracksOperation) throw error;
           const activeItem = operationItems.find((item) => item.nodeId === activeNodeId);
           if (activeNodeId && activeItem?.status === 'started') updateItem(activeNodeId, enteredGeneration ? 'unknown' : 'failed',
@@ -1062,7 +1265,7 @@ export function registerCanvasAgentTools(): Array<() => void> {
           summary: `已运行 ${succeeded}/${targetIds.length} 个节点`,
           modelContent: JSON.stringify({
             results,
-            ...(tracksOperation ? { items: operationItems, retryable: false } : {}),
+            ...(tracksOperation || run ? { items: operationItems, retryable: false } : {}),
             ...(tracksOperation ? { projectId: context.projectId,
               ...(operationRevision !== undefined ? { revision: operationRevision } : {}) }
               : { revision: useAppStore.getState().getCurrentRevision() }),

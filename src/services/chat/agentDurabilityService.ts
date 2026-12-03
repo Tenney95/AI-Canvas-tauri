@@ -1,14 +1,15 @@
 /** 持久化成功才允许进入调用；不承诺外部系统恰好执行一次。 */
 import { useAppStore } from '../../store/useAppStore';
-import type { AgentDispatchRecord, AgentStep, AgentTask } from '../../types/agent';
+import type { AgentDispatchRecord, AgentNativeNodeOperation, AgentStep, AgentTask } from '../../types/agent';
 import { AGENT_TERMINAL_STATUSES } from '../../types/agent';
 import { saveAgentTask } from './agentTaskService';
 import { assertCreationProfileSnapshot } from '../creationProfiles/creationProfileService';
-import { unmaterializedToolDispatches } from './agentCheckpointService';
+import { isAgentNativeNodeOperation, unmaterializedToolDispatches } from './agentCheckpointService';
 
 type ToolStepSettlement = Pick<AgentStep, 'id' | 'outputSummary' | 'errorCode' | 'toolCall'> & {
   status: 'succeeded' | 'failed';
 };
+type ToolStepPatch = ToolStepSettlement | Pick<AgentStep, 'id' | 'toolCall'>;
 
 export class AgentDurabilityError extends Error {
   readonly code = 'AGENT_DURABILITY_FAILED';
@@ -28,7 +29,7 @@ function taskForDispatch(taskId: string, signal?: AbortSignal): AgentTask {
   return task;
 }
 
-function replaceDispatch(taskId: string, record: AgentDispatchRecord, toolStep?: ToolStepSettlement): AgentTask {
+function replaceDispatch(taskId: string, record: AgentDispatchRecord, toolStep?: ToolStepPatch): AgentTask {
   const state = useAppStore.getState();
   const task = state.agentTasks.find((item) => item.id === taskId);
   if (!task) throw new DOMException('任务已删除', 'AbortError');
@@ -48,7 +49,7 @@ function replaceDispatch(taskId: string, record: AgentDispatchRecord, toolStep?:
   return useAppStore.getState().agentTasks.find((item) => item.id === taskId)!;
 }
 
-async function persistBarrier(taskId: string, record: AgentDispatchRecord, toolStep?: ToolStepSettlement): Promise<void> {
+async function persistBarrier(taskId: string, record: AgentDispatchRecord, toolStep?: ToolStepPatch): Promise<void> {
   try { await saveAgentTask(replaceDispatch(taskId, record, toolStep)); }
   catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
@@ -94,6 +95,58 @@ export function unmaterializedTeamDispatches(task: AgentTask): AgentDispatchReco
       && run.artifacts.some((artifact) => artifact.id === stage.artifactId && artifact.stageId === stage.id)));
 }
 
+function pauseNativeNodeReplay(task: AgentTask, attemptedStepId?: string): never {
+  const message = '本任务已有原生节点操作，请先按原 nodeId 和 operationId 核实。需要重新生成时请新建请求。';
+  useAppStore.getState().updateAgentTask(task.id, {
+    steps: task.steps.map((step) => step.id === attemptedStepId && step.status === 'running'
+      && !step.toolCall?.nativeNodeOperations?.length
+      ? { ...step, status: 'skipped', updatedAt: Date.now(), errorCode: 'AGENT_NATIVE_OPERATION_REPLAY', errorMessage: message } : step),
+    status: 'paused', pausedReason: 'delivery_unconfirmed', errorCode: 'AGENT_NATIVE_OPERATION_REPLAY', errorMessage: message,
+  });
+  throw new Error(message);
+}
+
+/** 原生准备已给这项生成分配操作 ID。保存成功后，调用方才能进入可能付费的提交。 */
+export async function recordAgentNativeNodeOperation(input: AgentNativeNodeOperation & {
+  taskId: string; stepId: string; callId: string; dispatchId: string; signal: AbortSignal;
+}): Promise<void> {
+  const { taskId, stepId, callId, dispatchId, nodeId, operationId, signal } = input;
+  if (!isAgentNativeNodeOperation({ nodeId, operationId })) throw new Error('节点或原生操作身份无效');
+  const binding = () => {
+    const task = taskForDispatch(taskId, signal);
+    const dispatch = task.dispatches?.find((item) => item.id === dispatchId);
+    const step = task.steps.find((item) => item.id === stepId);
+    if (task.mcpOperation || task.conversationId.startsWith('mcp-control-') || task.workbenchTarget
+      || !dispatch || dispatch.phase !== 'dispatched' || dispatch.recovery || dispatch.stepId !== stepId
+      || dispatch.kind !== 'tool' || dispatch.toolId !== 'canvas_run_nodes' || dispatch.effect !== 'media_generation'
+      || !step || step.taskId !== taskId || step.status !== 'running' || !step.toolCall || step.toolCall.callId !== callId
+      || step.toolCall.toolId !== dispatch.toolId || step.toolCall.effect !== dispatch.effect) {
+      throw new Error('原生操作与当前助手任务、步骤或工具调用不匹配');
+    }
+    return { task, dispatch, call: step.toolCall };
+  };
+  const { task, dispatch, call } = binding();
+  const operations = call.nativeNodeOperations ?? [];
+  const resumeCount = task.resumeCount ?? 0;
+  for (const previous of task.steps) {
+    if (previous.id === stepId || previous.taskId !== taskId || previous.toolCall?.toolId !== 'canvas_run_nodes') continue;
+    const prior = previous.toolCall.nativeNodeOperations ?? [];
+    if (prior.some((item) => item.operationId === operationId)) throw new Error('原生操作已属于另一条工具调用');
+  }
+  const existing = operations.find((item) => item.operationId === operationId);
+  if (existing && existing.nodeId !== nodeId) throw new Error('原生操作已经绑定其他生成节点');
+  const items = existing ? operations : [...operations, { nodeId, operationId }];
+  await persistBarrier(taskId, dispatch, { id: stepId, toolCall: {
+    ...call, nativeNodeOperations: items, nativeOperationResumeCount: resumeCount,
+    resultDisplay: { entities: items.map((item) => ({
+      id: item.operationId, title: item.nodeId, fields: [{ label: '原操作 ID', value: item.operationId }],
+    })) },
+  } });
+  if (!binding().call.nativeNodeOperations?.some((item) => item.nodeId === nodeId && item.operationId === operationId)) {
+    throw new Error('原生操作关联在保存期间已改变，未放行提交');
+  }
+}
+
 export async function beginAgentDispatch(input: {
   taskId: string; id?: string; kind: AgentDispatchRecord['kind']; toolId?: string; stepId?: string;
   runRevision?: number;
@@ -101,6 +154,19 @@ export async function beginAgentDispatch(input: {
   revalidate?: () => void;
 }): Promise<AgentDispatchRecord> {
   const task = taskForDispatch(input.taskId, input.signal);
+  if (input.kind === 'tool' && input.toolId === 'canvas_run_nodes' && input.effect === 'media_generation'
+    && !task.mcpOperation && !task.conversationId.startsWith('mcp-control-')) {
+    const uncertainBatch = task.steps.some((step) => {
+      const call = step.toolCall;
+      if (step.taskId !== task.id || call?.toolId !== 'canvas_run_nodes' || !call.nativeNodeOperations?.length) return false;
+      // 恢复后即使筛选条件看起来不同，拆批也可能从同一源节点生成全新的子节点。
+      if (step.status !== 'succeeded' || (call.nativeOperationResumeCount ?? 0) < (task.resumeCount ?? 0)) return true;
+      const previous = task.dispatches?.find((record) => record.stepId === step.id && record.toolId === input.toolId);
+      return !!previous && (previous.phase !== 'settled' || previous.outcome !== 'succeeded'
+        || !!previous.recovery || previous.materializationBlocked === true);
+    });
+    if (uncertainBatch) pauseNativeNodeReplay(task, input.stepId);
+  }
   if (input.kind === 'team-model' && unmaterializedTeamDispatches(task).some((record) => record.stepId === input.stepId)) {
     throw new Error('原团队阶段没有可恢复成果，请明确补充新要求或新建任务，普通继续不会重投');
   }
@@ -141,7 +207,7 @@ export async function settleAgentDispatch(
   if (!current) throw new DOMException('任务已删除', 'AbortError');
   const stored = current.dispatches?.find((item) => item.id === record.id);
   if (!stored) return;
-  const toolStep = options.toolStep;
+  let toolStep = options.toolStep;
   if (toolStep) {
     const step = current.steps.find((item) => item.id === stored.stepId);
     if (stored.kind !== 'tool' || toolStep.id !== stored.stepId || !step?.toolCall || !toolStep.toolCall
@@ -150,6 +216,11 @@ export async function settleAgentDispatch(
       || toolStep.toolCall.effect !== stored.effect
       || (stored.phase === 'settled' ? stored.outcome : outcome) !== toolStep.status) {
       throw new Error('工具结算步骤与原调用身份或执行结论不匹配');
+    }
+    if (step.toolCall.nativeNodeOperations) {
+      toolStep = { ...toolStep, toolCall: { ...toolStep.toolCall, nativeNodeOperations: step.toolCall.nativeNodeOperations,
+        nativeOperationResumeCount: step.toolCall.nativeOperationResumeCount,
+        resultDisplay: toolStep.toolCall.resultDisplay ?? step.toolCall.resultDisplay } };
     }
   }
   if (stored.phase === 'settled') {

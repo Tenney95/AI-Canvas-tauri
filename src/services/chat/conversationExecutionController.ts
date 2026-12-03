@@ -1,6 +1,7 @@
 /**
  * conversationExecutionController — 编排消息提交、任务续跑与会话审批。
  */
+import { t } from '../../i18n';
 import { sanitizeDomainText } from './subAgentMaterials';
 import { subscribeAgentLifecycle } from './agentLifecycle';
 /**
@@ -82,6 +83,8 @@ interface StreamingMessageBuffer {
   append: (delta: string) => void;
   appendReasoning: (delta: string) => void;
   flush: () => void;
+  resetText: () => void;
+  finish: (content: string, status: 'done' | 'interrupted') => void;
   cancel: () => void;
 }
 
@@ -135,20 +138,30 @@ function createStreamingMessageBuffer(
   const original = useAppStore.getState().messages.find((item) => item.id === messageId);
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const flushPending = () => {
+  const flushPending = (replacement?: string, finalStatus?: 'done' | 'interrupted') => {
     flushTimer = null;
-    if (closed || (!pendingText && !reasoningDirty)) return;
+    if ((closed && !finalStatus) || (replacement === undefined && !pendingText && !reasoningDirty)) return;
     const delta = pendingText;
     pendingText = '';
     const store = useAppStore.getState();
     const message = store.messages.find((item) => item.id === messageId);
     if (!message || message.conversationId !== original?.conversationId || message.agentTaskId !== original?.agentTaskId) return;
-    store.updateMessageTransient(messageId, {
-      content: (message.content || '') + delta,
+    const content = {
+      content: replacement ?? (message.content || '') + delta,
       ...(reasoningDirty ? { reasoning: sanitizeDomainText(reasoning).replace(/\b(?:sk|key|token)-[A-Za-z0-9_-]*/gi, '[已脱敏密钥]'), reasoningTruncated: reasoning.length >= 12000 } : {}),
-      status: 'streaming',
-      activity: delta ? 'responding' : 'planning',
-    });
+    };
+    if (finalStatus) {
+      closed = true;
+      store.updateMessage(messageId, {
+        ...content, status: finalStatus, activity: undefined, activityStartedAt: undefined,
+        finishReason: undefined, responseError: undefined,
+      });
+    } else if (replacement !== undefined) {
+      // 先前的审批预览可能已保存，补做时也要清掉那份候选回复。
+      store.updateMessage(messageId, { ...content, status: 'streaming', activity: 'planning' });
+    } else {
+      store.updateMessageTransient(messageId, { ...content, status: 'streaming', activity: delta ? 'responding' : 'planning' });
+    }
     reasoningDirty = false;
     onProgress?.();
   };
@@ -157,6 +170,11 @@ function createStreamingMessageBuffer(
     if (!flushTimer) return;
     clearTimeout(flushTimer);
     flushTimer = null;
+  };
+
+  const flush = (replacement?: string, finalStatus?: 'done' | 'interrupted') => {
+    clearFlushTimer();
+    flushPending(replacement, finalStatus);
   };
 
   return {
@@ -173,10 +191,9 @@ function createStreamingMessageBuffer(
       reasoningDirty = true;
       if (!flushTimer) flushTimer = setTimeout(flushPending, STREAMING_UI_FLUSH_INTERVAL_MS);
     },
-    flush: () => {
-      clearFlushTimer();
-      flushPending();
-    },
+    flush,
+    resetText: () => flush(''),
+    finish: flush,
     cancel: () => {
       clearFlushTimer();
       pendingText = '';
@@ -585,6 +602,8 @@ function driveAgentTask(
           const userMessage = task.skillBindings === undefined
             ? expandSkillReferences(text, [...store.userSkills, ...store.agentPackageSkills])
             : expandSkillBindings(text, task.skillBindings);
+          let completedText: string | undefined;
+          let deliveryDraft = '';
           const outcome = await runAgentLoop({
             taskId,
             systemPrompt: [buildAssistantSystemPrompt({
@@ -601,15 +620,13 @@ function driveAgentTask(
             signal,
             callbacks: {
               onTextDelta: streamingMessage.append,
-          onReasoningDelta: streamingMessage.appendReasoning,
+              onTextReset: streamingMessage.resetText,
+              onDeliveryDraft: (draft) => {
+                deliveryDraft = draft;
+              },
+              onReasoningDelta: streamingMessage.appendReasoning,
               onComplete: (fullText) => {
-                streamingMessage.flush();
-                streamingMessage.cancel();
-                useAppStore.getState().updateMessage(assistantMessageId, {
-                  content: fullText,
-                  status: 'done',
-                });
-                onProgress?.();
+                completedText = fullText;
               },
               onApprovalRequired: (step) => {
                 streamingMessage.flush();
@@ -642,16 +659,22 @@ function driveAgentTask(
                 failed = true;
                 useAppStore.getState().updateMessage(assistantMessageId, {
                   content: useAppStore.getState().messages.find((item) => item.id === assistantMessageId)?.content || `处理失败: ${error}`,
-              responseError: sanitizeDomainText(error).slice(0, 1000),
+                  responseError: sanitizeDomainText(error).slice(0, 1000),
                   status: useAppStore.getState().agentTasks.find((item) => item.id === taskId)?.status === 'paused' ? 'interrupted' : 'error',
                   finishReason: 'error',
                 });
               },
             },
           });
-          if (outcome === 'paused' && useAppStore.getState().agentTasks.find(
-            (item) => item.id === taskId,
-          )?.pausedReason === 'model_output_truncated') {
+          signal.throwIfAborted();
+          const pausedTask = outcome === 'paused' ? useAppStore.getState().agentTasks.find((item) => item.id === taskId) : undefined;
+          if (pausedTask?.pausedReason === 'delivery_unconfirmed') {
+            const reason = pausedTask.errorMessage || t('尚未确认任务交付');
+            const content = deliveryDraft.trim() ? `${reason}\n\n${t('助手草稿')}\n\n${deliveryDraft}` : reason;
+            streamingMessage.finish(content, 'interrupted');
+          } else if (outcome === 'completed' && completedText !== undefined) {
+            streamingMessage.finish(completedText, 'done');
+          } else if (pausedTask?.pausedReason === 'model_output_truncated') {
             streamingMessage.flush();
             streamingMessage.cancel();
             const current = useAppStore.getState().messages.find((item) => item.id === assistantMessageId);

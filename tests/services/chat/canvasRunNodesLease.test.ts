@@ -2,17 +2,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Node } from '@xyflow/react';
 import type { BaseNodeData } from '../../../src/types';
-import type { GenerationLease, GenerationResult } from '../../../src/services/generationService';
+import type { GenerationLease, GenerationOptions, GenerationResult } from '../../../src/services/generationService';
 import { useAppStore } from '../../../src/store/useAppStore';
 import { registerCanvasAgentTools } from '../../../src/services/chat/tools/canvasTools';
-import { clearAgentToolRegistryForTests, getAgentTool, type AgentToolContext } from '../../../src/services/chat/toolRegistry';
+import { clearAgentToolRegistryForTests, getAgentTool, prepareAgentToolCall, type AgentToolContext } from '../../../src/services/chat/toolRegistry';
+import { evaluateAgentToolPolicy } from '../../../src/services/chat/policyEngine';
 import * as operationProgress from '../../../src/services/mcp/mcpOperationService';
 import { DEFAULT_AGENT_TASK_BUDGET, type AgentTask, type McpOperationUpdate } from '../../../src/types/agent';
 
 const generate = vi.hoisted(() => vi.fn<(
-  nodeId: string, overridePrompt?: string, postProcess?: unknown, passData?: BaseNodeData, lease?: GenerationLease,
+  nodeId: string, overridePrompt?: string, postProcess?: unknown, passData?: BaseNodeData, lease?: GenerationLease, options?: GenerationOptions,
 ) => Promise<GenerationResult>>());
-vi.mock('../../../src/services/generationService', () => ({ executeGeneration: generate }));
+vi.mock('../../../src/services/generationService', async (original) => ({
+  ...await original<typeof import('../../../src/services/generationService')>(), executeGeneration: generate,
+}));
 
 function node(id: string): Node<BaseNodeData> {
   return { id, type: 'ai-image', position: { x: 0, y: 0 }, data: {
@@ -54,6 +57,133 @@ function keyedTask() {
       sequence: current.mcpOperation!.sequence + 1, updatedAt: Date.now() });
   });
 }
+
+function assistantRun(mode: AgentTask['mode'] = 'collaborative', selected = ['first']) {
+  const projectScope = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'native-assistant',
+    projectId: 'owner', projectEpoch: 1, canvasId: 'p', episodeId: null, canvasEpoch: 1, canvasRevision: 0 } as const;
+  const task: AgentTask = { id: 'local-task', projectId: 'p', conversationId: 'ordinary-chat', projectScope,
+    mode, goal: '运行所选节点', nativeRunSelectedNodeIds: selected, userMessageId: 'original',
+    status: 'running', steps: [], modelRounds: 1, toolCallCount: 0, budget: { ...DEFAULT_AGENT_TASK_BUDGET }, createdAt: 1, updatedAt: 1 };
+  useAppStore.setState((state) => ({ agentTasks: [task], projectExecutionContext: projectScope, selectedNodeIds: selected,
+    nodes: state.nodes.map((item) => ({ ...item, data: { ...item.data, provider: 'general', model: 'general/image-a' } })),
+    config: { ...state.config, providers: { 'test-connection': { name: '模型接口', baseUrl: 'https://unit.test/v1', apiKey: '' } },
+      generalModels: ['image-a', 'image-b'].map((id) => ({ id, name: id, modelId: id, category: 'image' as const, providerConfigId: 'test-connection' })) },
+    normalizeNativeMediaGenerationInputs: vi.fn(async () => ({ targetPatch: {}, nodePatches: new Map() })) }));
+  const recordNativeNodeOperation = vi.fn(async (_nodeId: string, _operationId: string) => {});
+  const ctx: AgentToolContext = { ...context(new AbortController().signal), taskId: task.id, conversationId: task.conversationId,
+    mode, projectScope, recordNativeNodeOperation };
+  const prepare = (input: Record<string, unknown> = { selected: true }) =>
+    prepareAgentToolCall({ callId: 'call', toolId: 'canvas_run_nodes', input }, ctx);
+  return { ctx, prepare, recordNativeNodeOperation };
+}
+
+describe('ordinary assistant selected media nodes', () => {
+  it.each(['collaborative', 'autonomous'] as const)('uses the fixed %s policy and original node receipt', async (mode) => {
+    const { ctx, prepare, recordNativeNodeOperation } = assistantRun(mode);
+    const proposal = prepare();
+    if (!proposal.ok) throw new Error(proposal.result.summary);
+    const { definition, input } = proposal.prepared;
+    expect(input).toEqual({ nodeIds: ['first'] });
+    expect(evaluateAgentToolPolicy(definition, input, ctx).outcome).toBe(mode === 'collaborative' ? 'require_approval' : 'allow');
+    expect(definition.buildInputDisplay?.(input, ctx)).toMatchObject({ fields: [{ label: 'first（first）', value: 'image-a（general/image-a）' }] });
+    generate.mockImplementationOnce(async (id, _p, _post, _d, lease, options) => {
+      await lease!.assertFresh();
+      await options!.onNativeOperationPrepared!(id, 'original-operation');
+      options!.onNativeResultCommitted!('original-operation', 1);
+      return { success: true };
+    });
+    const result = await definition.execute(ctx, input);
+    expect(result.status).toBe('success');
+    expect(JSON.parse(result.modelContent).items).toEqual([{ nodeId: 'first', status: 'succeeded' }]);
+    expect(recordNativeNodeOperation).toHaveBeenCalledWith('first', 'original-operation');
+  });
+
+  it('rejects explicit targets outside the selection, later agent selections, and tasks without the initial selection', () => {
+    const { prepare } = assistantRun();
+    expect(prepare({ nodeIds: [] }).ok).toBe(false);
+    expect(prepare({ displayIds: [] }).ok).toBe(false);
+    expect(prepare({ nodeIds: ['first', 'second'] }).ok).toBe(false);
+    useAppStore.setState({ selectedNodeIds: ['second'] });
+    expect(prepare().ok).toBe(false);
+    useAppStore.setState((state) => ({ selectedNodeIds: ['first'], agentTasks: state.agentTasks.map((task) => ({ ...task, nativeRunSelectedNodeIds: undefined })) }));
+    expect(prepare().ok).toBe(false);
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it.each(['selection', 'model', 'connected source', 'provider', 'new instruction'] as const)('rejects a changed %s after approval', async (change) => {
+    const { ctx, prepare } = assistantRun();
+    useAppStore.setState({ edges: [{ id: 'reference', source: 'second', target: 'first' }] });
+    const proposal = prepare();
+    if (!proposal.ok) throw new Error(proposal.result.summary);
+    const state = useAppStore.getState();
+    if (change === 'selection') useAppStore.setState({ selectedNodeIds: ['second'] });
+    if (change === 'model') state.updateNodeDataTransient('first', { model: 'general/image-b' });
+    if (change === 'connected source') state.updateNodeDataTransient('second', { imageUrl: 'changed-image' });
+    if (change === 'provider') useAppStore.setState({ config: { ...state.config, providers: {} } });
+    if (change === 'new instruction') useAppStore.setState({ messages: [{ id: 'pause', conversationId: ctx.conversationId,
+      agentTaskId: ctx.taskId, role: 'user', content: '先别运行', status: 'done', timestamp: 2 }] });
+    const { definition, input } = proposal.prepared;
+    expect(evaluateAgentToolPolicy(definition, input, ctx).outcome).toBe('deny');
+    await expect(definition.execute(ctx, input)).rejects.toThrow();
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it('uses the most recent explicit model from this task and conversation', () => {
+    const { ctx, prepare } = assistantRun();
+    const instruction = { id: 'change-model', conversationId: ctx.conversationId, agentTaskId: ctx.taskId,
+      role: 'user' as const, content: '@model{general/image-b}', status: 'done' as const, timestamp: 2 };
+    useAppStore.setState({ messages: [instruction] });
+    expect(prepare().ok).toBe(false);
+    useAppStore.setState({ messages: [{ ...instruction, agentTaskId: 'other-task' }] });
+    expect(prepare().ok).toBe(true);
+    useAppStore.setState({ messages: [{ ...instruction, conversationId: 'other-chat' }] });
+    expect(prepare().ok).toBe(true);
+  });
+
+  it('requires host binding even with a valid proposal', async () => {
+    const { ctx, prepare } = assistantRun();
+    const proposal = prepare();
+    if (!proposal.ok) throw new Error(proposal.result.summary);
+    await expect(proposal.prepared.definition.execute({ ...ctx, recordNativeNodeOperation: undefined }, proposal.prepared.input))
+      .rejects.toThrow('原生回执绑定');
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it('checks connected inputs before a sequential image batch can be approved', () => {
+    const { prepare } = assistantRun();
+    useAppStore.getState().updateNodeDataTransient('first', { batchCount: 2 });
+    expect(prepare().ok).toBe(true);
+    useAppStore.setState({ edges: [{ id: 'reference', source: 'second', target: 'first' }] });
+    expect(prepare().ok).toBe(false);
+    useAppStore.getState().updateNodeDataTransient('first', { batchCount: 1 });
+    expect(prepare().ok).toBe(true);
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it.each(['unconfirmed success', 'wrong receipt', 'original pending', 'partial batch'] as const)('stops the batch on %s', async (outcome) => {
+    const { ctx, prepare } = assistantRun('autonomous', ['first', 'second']);
+    const proposal = prepare();
+    if (!proposal.ok) throw new Error(proposal.result.summary);
+    generate.mockImplementation(async (id, _p, _post, _d, _lease, options) => {
+      if (outcome === 'unconfirmed success') return { success: true };
+      await options!.onNativeOperationPrepared!(id, id);
+      if (outcome === 'wrong receipt') {
+        options!.onNativeResultCommitted!('another-operation', 1);
+        return { success: true };
+      }
+      if (outcome === 'partial batch' && id === 'first') {
+        options!.onNativeResultCommitted!(id, 1);
+        return { success: true };
+      }
+      return { success: false, recovery: { state: 'unknown', nativeOperationId: id } };
+    });
+    const result = await proposal.prepared.definition.execute(ctx, proposal.prepared.input);
+    expect(result).toMatchObject({ status: 'error', retryable: false, errorCode: 'CANVAS_NODE_RESULT_UNCONFIRMED' });
+    expect(JSON.parse(result.modelContent).items.map((item: { status: string }) => item.status)).toEqual(
+      outcome === 'partial batch' ? ['succeeded', 'unknown'] : ['unknown', 'not_started']);
+    expect(generate.mock.calls).toHaveLength(outcome === 'partial batch' ? 2 : 1);
+  });
+});
 
 describe('keyed canvas_run_nodes progress', () => {
   it('records a pending native result as unconfirmed', async () => {

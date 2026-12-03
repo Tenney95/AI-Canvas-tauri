@@ -55,21 +55,65 @@ fn protocol_catalog_only_exposes_verified_enabled_native_snapshot() {
     stage_revision_at(&directory, id.clone(), revision.clone(), source, None).unwrap();
     let mut registry = read_registry_at(&directory).unwrap();
     commit_activation_at(&directory, &mut registry, &id, &revision.revision_digest, true, false).unwrap();
-    let status = health_status_at(&directory, &registry, &id);
+    let status = health_status_at(&directory, &registry, &id, None);
     assert_eq!(status.health_code, "ready");
     assert_eq!(status.model_protocols, revision.model_protocols);
+    assert!(serde_json::to_value(&status).unwrap().get("manifestVerified").is_none());
     registry.plugins.get_mut(&id).unwrap().enabled = false;
-    assert!(health_status_at(&directory, &registry, &id).model_protocols.is_empty());
+    assert!(health_status_at(&directory, &registry, &id, None).model_protocols.is_empty());
     let mut changed = revision.clone();
     changed.model_protocols[0].adapter = "openai-compatible".into();
     assert!(stage_revision_at(&directory, id.clone(), changed, source, None).is_err());
     registry = read_registry_at(&directory).unwrap();
-    assert_eq!(health_status_at(&directory, &registry, &id).model_protocols, revision.model_protocols);
+    assert_eq!(health_status_at(&directory, &registry, &id, None).model_protocols, revision.model_protocols);
     fs::write(revision_file(&directory, &id, &revision), "changed").unwrap();
-    let damaged = health_status_at(&directory, &registry, &id);
+    let damaged = health_status_at(&directory, &registry, &id, None);
     assert_eq!(damaged.health_code, "invalid");
     assert!(damaged.model_protocols.is_empty());
     fs::remove_dir_all(directory).ok();
+}
+
+#[test]
+fn verifies_the_active_javascript_tool_manifest_with_its_private_resources() {
+    let directory = temporary_directory("assistant-tool-manifest");
+    let source = "definePlugin({ tools: {} });";
+    let mut value = manifest("javascript");
+    let ui = "globalThis.Example = () => null;";
+    let bytes = b"abc";
+    value["permissions"] = json!(["node.read", "node.write", "ui.custom", "plugin.resources.read"]);
+    value["ui"] = json!({"entry": "ui.js", "integrity": source_digest(ui), "exports": {"example":"Example"}});
+    value["resources"] = json!([{"id":"data", "path":"data.txt", "bytes":bytes.len(),
+        "mediaType":"text/plain", "integrity":format!("{:x}", Sha256::digest(bytes))}]);
+    value["contributes"]["nodeTools"][0]["description"] = json!("Original contract");
+    let payloads = [PluginPackageResourcePayload { id: "data".into(), bytes: bytes.to_vec() }];
+    let (id, mut revision) = parse_revision_with_resources(&value, source, Some(ui), &payloads).unwrap();
+    assert!(apply_native_stage_approval(&mut revision, Some(true)));
+    stage_revision_with_resources_at(&directory, id.clone(), revision.clone(), source, Some(ui), &payloads).unwrap();
+    let mut registry = read_registry_at(&directory).unwrap();
+    commit_activation_at(&directory, &mut registry, &id, &revision.revision_digest, true, true).unwrap();
+    let status = |registry: &PluginRegistry, manifest: &Value| health_status_at(&directory, registry, &id, Some(manifest));
+    assert_eq!(status(&registry, &value).manifest_verified, Some(true));
+    let mut changed = value.clone();
+    changed["contributes"]["nodeTools"][0]["description"] = json!("Different contract, same tool and source");
+    let mismatch = status(&registry, &changed);
+    assert!(mismatch.snapshot_verified);
+    assert_eq!(mismatch.manifest_verified, Some(false));
+    registry.plugins.get_mut(&id).unwrap().enabled = false;
+    assert_eq!(status(&registry, &value).manifest_verified, Some(false));
+    registry.plugins.get_mut(&id).unwrap().enabled = true;
+    fs::write(resource_snapshot_path(&directory, &id, &revision, "data"), b"bad").unwrap();
+    let damaged = status(&registry, &value);
+    assert!(!damaged.snapshot_verified);
+    assert_eq!(damaged.manifest_verified, Some(false));
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn manifest_proof_input_is_bounded_in_utf8_bytes_before_parsing() {
+    assert!(parse_manifest_for_verification(r#"{"id":"example.plugin"}"#).is_ok());
+    assert!(parse_manifest_for_verification("{").is_err());
+    let oversized = format!(r#"{{"name":"{}"}}"#, "图".repeat(MAX_MANIFEST_BYTES / 3));
+    assert!(parse_manifest_for_verification(&oversized).unwrap_err().contains("64 KiB"));
 }
 
 #[test]

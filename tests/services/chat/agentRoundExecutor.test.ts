@@ -3,10 +3,11 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AGENT_TASK_METRICS, type AgentApprovalResolution, type AgentMode, type AgentTask } from '../../../src/types/agent';
-import type { AssistantModelMessage } from '../../../src/services/ai/assistantStream';
+import type { AssistantModelMessage, StreamingCallOptions } from '../../../src/services/ai/assistantStream';
 import type { ProposedToolCall, ToolResultSummary } from '../../../src/types/chat';
 import * as taskService from '../../../src/services/chat/agentTaskService';
 import * as resultService from '../../../src/services/chat/agentResultService';
+import * as durabilityService from '../../../src/services/chat/agentDurabilityService';
 import { executeRegisteredAgentToolCall } from '../../../src/services/chat/agentToolExecution';
 import { MCP_GLOBAL_TOOL_NAMES, MCP_SETTINGS_CONVERSATION_ID, MCP_SETTINGS_SCOPE_ID, MCP_SETTINGS_TOOL_NAMES } from '../../../src/services/mcp/mcpSettingsScope';
 import { buildChatApiRequest, ChatRequestBudgetError, type ChatApiMessage } from '../../../src/services/ai/chatApiProtocol';
@@ -36,10 +37,11 @@ vi.mock('../../../src/services/chat/contextManager', () => ({
   resolveAssistantContextSpec: vi.fn(() => ({ inputBudget: 100_000 })),
 }));
 
-import { executeAgentRound, prepareApprovalInput, resolveApprovalSelection, type AgentRoundCallbacks } from '../../../src/services/chat/agentRoundExecutor';
+import { executeAgentRound, prepareApprovalInput, resolveApprovalSelection, type AgentDeliveryRun, type AgentRoundCallbacks } from '../../../src/services/chat/agentRoundExecutor';
 import { transitionAgentTask } from '../../../src/services/chat/agentRuntime';
 import { registerCanvasAgentTools } from '../../../src/services/chat/tools/canvasTools';
 import { registerMediaAgentTools } from '../../../src/services/chat/tools/mediaTools';
+import { registerSeriesAgentTools } from '../../../src/services/chat/tools/seriesTools';
 import {
   clearAgentToolRegistryForTests,
   getAgentTool,
@@ -50,6 +52,7 @@ import { useAppStore } from '../../../src/store/useAppStore';
 import { registerProviderConfigAgentTools } from '../../../src/services/chat/tools/providerConfigTools';
 import { clearProviderModelCatalogsForTests, clearProviderModelCatalogsForTask, createProviderModelCatalog } from '../../../src/services/chat/providerModelCatalogService';
 import { subscribeAgentLifecycle, type AgentLifecycleEvent } from '../../../src/services/chat/agentLifecycle';
+import { closeAgentInterjectionBuffer, enqueueAgentInterjection, openAgentInterjectionBuffer } from '../../../src/services/chat/agentInterjection';
 
 afterEach(() => { clearProviderModelCatalogsForTests(); vi.restoreAllMocks(); });
 
@@ -333,6 +336,309 @@ function runRound(
   });
 }
 
+describe('新画布生成的助手调用身份', () => {
+  it.each(['success', 'unknown'] as const)('真实子节点回执在 %s 结算后仍属于原调用', async (outcome) => {
+    const state = useAppStore.getState();
+    const projectScope = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'active-canvas',
+      projectId: 'owner', projectEpoch: 1, canvasId: 'project-1', episodeId: null, canvasEpoch: 1,
+      canvasRevision: state.getCurrentRevision() } as const;
+    useAppStore.setState({ projectExecutionContext: projectScope });
+    state.updateAgentTask('task-round', { projectScope });
+    const operationId = crypto.randomUUID();
+    let lateRecord: ((nodeId: string, operationId: string) => Promise<void>) | undefined;
+    registerAgentTool({ id: 'canvas_run_nodes', title: '运行节点', description: '运行所选节点', effect: 'media_generation',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      execute: async ({ recordNativeNodeOperation }) => {
+        if (!recordNativeNodeOperation) throw new Error('缺少当前助手调用的回执入口');
+        lateRecord = recordNativeNodeOperation;
+        await recordNativeNodeOperation('actual-replica', operationId);
+        if (outcome === 'unknown') throw new Error('厂商结果未知');
+        return { status: 'success', summary: '已生成', modelContent: '已生成' };
+      } });
+    arrangeCalls([{ toolId: 'canvas_run_nodes', callId: 'original-call', input: {} }]);
+    if (outcome === 'unknown') await expect(runRound()).rejects.toThrow('厂商结果未知');
+    else expect((await runRound()).outcome).toBe('continue');
+    const task = useAppStore.getState().agentTasks[0];
+    expect(task.steps[0].toolCall).toMatchObject({
+      callId: 'original-call', nativeNodeOperations: [{ nodeId: 'actual-replica', operationId }],
+    });
+    const dispatch = task.dispatches?.find((entry) => entry.stepId === task.steps[0].id);
+    expect(dispatch?.phase).toBe(outcome === 'unknown' ? 'outcome_unknown' : 'settled');
+    await expect(lateRecord!('other-node', crypto.randomUUID())).rejects.toThrow();
+    expect(useAppStore.getState().agentTasks[0].steps[0].toolCall?.nativeNodeOperations).toHaveLength(1);
+  });
+});
+
+describe('分集任务收尾核验', () => {
+  const episodes = [{ title: '重逢', outline: '两人在车站相遇' }, { title: '离别', outline: '列车驶出站台' }];
+  const split = (callId: string, items = episodes): ProposedToolCall => ({
+    callId, toolId: 'series_split_episodes', input: { episodes: items },
+  });
+
+  function arrangeDelivery(goal = '请在当前项目实际创建两个分集画布', mode: AgentMode = 'autonomous') {
+    registerSeriesAgentTools();
+    useAppStore.getState().updateAgentTask('task-round', { goal, mode, status: 'running' });
+    useAppStore.getState().updateConversation('conversation-1', { agentMode: mode });
+    // 每次只落地第一项，可以用真实分集工具同时覆盖完整与部分成功的回执。
+    const addEpisodes = vi.fn(async (entries: Array<{ name?: string; outline?: string }>) => {
+      const id = `episode-${entries[0].name}`;
+      useAppStore.setState((state) => ({ projects: [...state.projects, { id, name: entries[0].name ?? id,
+        episodeOutline: entries[0].outline, parentId: 'project-1', createdAt: 1, updatedAt: 1 }] }));
+      return [id];
+    });
+    useAppStore.setState({ addEpisodes });
+    const messages: AssistantModelMessage[] = [{ role: 'user', content: goal }];
+    const deliveryRun: AgentDeliveryRun = { userUpdates: [], splitCallIds: new Set() };
+    const onComplete = vi.fn(), onTextReset = vi.fn(), onDeliveryDraft = vi.fn<(draft: string) => void>();
+    const waitForApproval = vi.fn(async () => ({ approved: true }));
+    const signal = new AbortController().signal;
+    let fullText = '', totalToolResultChars = 0;
+    async function round(reply: string | ProposedToolCall, review?: { kind: 'answer' | 'episodes' | 'mixed'; expectedCount?: number },
+      duringReview?: () => void) {
+      streamAssistantReplyMock.mockImplementationOnce(async ({ onEvent }: StreamingCallOptions) => {
+        if (typeof reply === 'string') onEvent({ type: 'text.delta', delta: reply });
+        else onEvent({ type: 'tool.call.final', call: reply });
+        onEvent({ type: 'done', finishReason: 'stop' });
+      });
+      if (review) streamAssistantReplyMock.mockImplementationOnce(async ({ tools, onEvent }: StreamingCallOptions) => {
+        expect(tools).toEqual([]);
+        duringReview?.();
+        onEvent({ type: 'text.delta', delta: JSON.stringify(review) });
+        onEvent({ type: 'done', finishReason: 'stop' });
+      });
+      const result = await executeAgentRound({ taskId: 'task-round', messages, signal, deliveryRun, fullText,
+        totalToolResultChars, callbacks: { onComplete, onTextReset, onDeliveryDraft }, transitionTask: transitionAgentTask, waitForApproval });
+      fullText = result.fullText;
+      totalToolResultChars = result.totalToolResultChars;
+      return result;
+    }
+    return { round, addEpisodes, onComplete, onTextReset, onDeliveryDraft, waitForApproval };
+  }
+
+  it.each(['direct', 'repair', 'mixed', 'correction', 'extra-refresh', 'removed-during-review'] as const)(
+    '新画布建集后的只读收尾：%s', async (scenario) => {
+      const { round, addEpisodes, onComplete } = arrangeDelivery(
+        scenario === 'mixed' ? '请创建两集并另写一份宣传方案' : '请创建两集分集画布',
+        scenario === 'repair' ? 'collaborative' : 'autonomous',
+      );
+      const state = useAppStore.getState();
+      const original = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'original',
+        projectId: 'series-owner', projectEpoch: 4, canvasId: 'project-1', episodeId: 'current-episode',
+        canvasEpoch: 1, canvasRevision: state.getCurrentRevision() } as const;
+      const active = { ...state.projects[0], parentId: original.projectId,
+        nativeView: { projectId: original.projectId, episodeId: original.episodeId, canvasId: original.canvasId } };
+      useAppStore.setState({ projects: [{ ...state.projects[0], id: original.projectId }, active], projectExecutionContext: original });
+      state.updateAgentTask('task-round', { projectScope: original });
+      addEpisodes.mockImplementationOnce(async (entries) => {
+        useAppStore.setState({ projectExecutionContext: null, switchingProjectName: '正在更新分集' });
+        const created = entries.map(({ name }, i) => ({ id: `new-${i}`, name: name!, parentId: original.projectId, createdAt: 1, updatedAt: 1 }));
+        const next = { ...original, projectEpoch: original.projectEpoch + entries.length, runtimeEpoch: 'published' };
+        useAppStore.setState((live) => ({ projects: [...live.projects, ...created], projectExecutionContext: next }));
+        if (scenario === 'extra-refresh') useAppStore.setState({ projectExecutionContext: { ...next, runtimeEpoch: 'opened-again' } });
+        useAppStore.setState({ switchingProjectName: null });
+        if (scenario === 'correction') enqueueAgentInterjection('task-round', '先等等，我还需要修改宣传方案');
+        return created.map(({ id }) => id);
+      });
+      const decision = { kind: scenario === 'mixed' ? 'mixed' as const : 'episodes' as const, expectedCount: 2 };
+      openAgentInterjectionBuffer('task-round');
+      try {
+        if (scenario === 'repair') expect((await round('我接下来创建', decision)).outcome).toBe('continue');
+        const result = await round(split('native-split'), scenario === 'repair' || scenario === 'extra-refresh' || scenario === 'correction'
+          ? undefined : decision, scenario === 'removed-during-review' ? () => {
+          useAppStore.setState((live) => ({ projects: live.projects.filter((project) => project.id !== 'new-0') }));
+        } : undefined);
+        if (scenario === 'direct' || scenario === 'repair') {
+          expect(result).toMatchObject({ outcome: 'completed', fullText: expect.stringContaining('2 个分集') });
+          expect(onComplete).toHaveBeenCalledOnce();
+          expect(streamAssistantReplyMock).toHaveBeenCalledTimes(scenario === 'repair' ? 3 : 2);
+        } else {
+          expect(result.outcome).toBe(scenario === 'extra-refresh' ? 'continue' : 'paused');
+          if (scenario === 'removed-during-review') expect(result.fullText).toContain('1 个分集');
+          expect(onComplete).not.toHaveBeenCalled();
+        }
+        expect(addEpisodes).toHaveBeenCalledOnce();
+        expect(useAppStore.getState().agentTasks[0].projectScope).toEqual(original);
+      } finally { closeAgentInterjectionBuffer('task-round'); }
+    },
+  );
+
+  it.each(['collaborative', 'autonomous'] as const)('在 %s 按原策略补做，使用实际创建回执结束', async (mode) => {
+    const { round, addEpisodes, onComplete, onTextReset, waitForApproval } = arrangeDelivery('请帮我创建一个分集画布', mode);
+    expect(await round('已经完成了', { kind: 'episodes', expectedCount: 1 })).toMatchObject({ outcome: 'continue', fullText: '' });
+    expect(onTextReset).toHaveBeenCalledOnce();
+    expect(onComplete).not.toHaveBeenCalled();
+    expect(addEpisodes).not.toHaveBeenCalled();
+    expect((await round(split('create-one', [episodes[0]]))).outcome).toBe('continue');
+    expect(waitForApproval).toHaveBeenCalledTimes(mode === 'collaborative' ? 1 : 0);
+    expect(addEpisodes).toHaveBeenCalledOnce();
+    const final = await round('模型声称创建了九十集');
+    expect(final.outcome).toBe('completed');
+    expect(onComplete).toHaveBeenCalledWith(expect.stringContaining('1 个分集'));
+    expect(final.fullText).not.toMatch(/九十|已经完成了/u);
+    expect(streamAssistantReplyMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('分集咨询保留原回复，没有创建或补做', async () => {
+    const { round, addEpisodes, onComplete, onTextReset } = arrangeDelivery('怎样写分集大纲？只给建议');
+    const advice = '每集先明确角色目标，再围绕一次选择推进剧情。';
+    expect(await round(advice, { kind: 'answer' })).toMatchObject({ outcome: 'completed', fullText: advice });
+    expect(onComplete).toHaveBeenCalledWith(advice);
+    expect(onTextReset).not.toHaveBeenCalled();
+    expect(addEpisodes).not.toHaveBeenCalled();
+  });
+
+  it('建集并另给文字建议时只补做一次建集，将前后两份草稿留给用户核实', async () => {
+    const { round, addEpisodes, onComplete, onDeliveryDraft } = arrangeDelivery('请创建一个分集，并在回复中给出本集大纲和修改建议');
+    const firstDraft = '我会建好分集。\n\n大纲：末班车到站时，两位主角第一次相遇。';
+    const latestDraft = '修改建议：让车门合拢的声音打断对白。';
+    expect(await round(firstDraft, { kind: 'mixed', expectedCount: 1 })).toMatchObject({ outcome: 'continue', fullText: '' });
+    expect(addEpisodes).not.toHaveBeenCalled();
+    expect((await round(split('mixed-repair', [episodes[0]]))).outcome).toBe('continue');
+    const repair = streamAssistantReplyMock.mock.lastCall![0] as StreamingCallOptions;
+    const repairWrites = repair.tools?.map((tool) => tool.function.name).filter((name) => getAgentTool(name)?.effect !== 'read');
+    expect(repairWrites).toEqual(['series_split_episodes']);
+    expect(addEpisodes).toHaveBeenCalledOnce();
+    const final = await round(latestDraft);
+    expect(final.outcome).toBe('paused');
+    expect(useAppStore.getState().agentTasks[0]).toMatchObject({
+      status: 'paused', pausedReason: 'delivery_unconfirmed', errorMessage: expect.stringContaining('1 个分集'),
+    });
+    const draft = onDeliveryDraft.mock.lastCall?.[0];
+    expect(draft).toContain(firstDraft);
+    expect(draft).toContain(latestDraft);
+    expect(onComplete).not.toHaveBeenCalled();
+    expect(streamAssistantReplyMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('Plan 的创建请求只返回规划，不发起补做核验', async () => {
+    const { round, addEpisodes, waitForApproval } = arrangeDelivery(undefined, 'plan');
+    const plan = '建议先确定两集的主线，再拆分每集大纲。';
+    expect(await round(plan)).toMatchObject({ outcome: 'completed', fullText: plan });
+    expect(streamAssistantReplyMock).toHaveBeenCalledOnce();
+    expect(waitForApproval).not.toHaveBeenCalled();
+    expect(addEpisodes).not.toHaveBeenCalled();
+  });
+
+  it.each(['仅剩余项', '重复首项'] as const)('部分创建后校验原清单，补做提案为%s', async (variant) => {
+    const { round, addEpisodes, onComplete } = arrangeDelivery();
+    expect((await round(split('split-both'))).outcome).toBe('continue');
+    expect((await round('两集都完成了', { kind: 'episodes', expectedCount: 2 })).outcome).toBe('continue');
+    const valid = variant === '仅剩余项';
+    const attempt = await round(split('repair', [episodes[valid ? 1 : 0]]));
+    const final = attempt.outcome === 'continue' ? await round('两集都完成了') : attempt;
+    expect(addEpisodes).toHaveBeenCalledTimes(valid ? 2 : 1);
+    if (valid) {
+      expect(addEpisodes).toHaveBeenLastCalledWith([{ name: '离别', outline: '列车驶出站台' }]);
+      expect(final.outcome).toBe('completed');
+      expect(onComplete).toHaveBeenCalledWith(expect.stringContaining('2 个分集'));
+    } else {
+      expect(final.outcome).toBe('paused');
+      expect(onComplete).not.toHaveBeenCalled();
+    }
+  });
+
+  it('模型还没回复完成就重提整批时，只保留第一次实际创建的分集', async () => {
+    const { round, addEpisodes, onComplete } = arrangeDelivery();
+    expect((await round(split('first-batch'))).outcome).toBe('continue');
+    const second = await round(split('same-batch-new-call'));
+    expect(second.outcome).toBe('paused');
+    expect(addEpisodes).toHaveBeenCalledOnce();
+    expect(useAppStore.getState().projects.filter((item) => item.parentId === 'project-1').map((item) => item.name)).toEqual(['重逢']);
+    expect(onComplete).not.toHaveBeenCalled();
+    expect(streamAssistantReplyMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('恢复持久化的部分回执后，不能把新模型提出的尾项当作原执行段的补做授权', async () => {
+    const { round, addEpisodes } = arrangeDelivery();
+    await round(split('before-restart'));
+    const saved = structuredClone(useAppStore.getState().agentTasks[0]);
+    expect(saved.steps[0].toolCall?.episodeDelivery?.createdIds).toEqual(['episode-重逢']);
+    useAppStore.setState({ agentTasks: [{ ...saved, status: 'running', resumeCount: 1 }] });
+    arrangeCalls([split('after-restart', [episodes[1]])]);
+    const resumed = await executeAgentRound({
+      taskId: saved.id, signal: new AbortController().signal, messages: [{ role: 'user', content: saved.goal }],
+      fullText: '', totalToolResultChars: 0, deliveryRun: { userUpdates: [], splitCallIds: new Set() },
+      transitionTask: transitionAgentTask, waitForApproval: async () => ({ approved: true }),
+    });
+    expect(resumed.outcome).toBe('paused');
+    expect(useAppStore.getState().agentTasks[0]).toMatchObject({ pausedReason: 'delivery_unconfirmed',
+      errorMessage: expect.stringContaining('1 个分集') });
+    expect(addEpisodes).toHaveBeenCalledOnce();
+  });
+
+  it('补做读取材料后收到“只给建议”，按新要求收尾并撤下原先的补写指令', async () => {
+    const { round, addEpisodes, onComplete } = arrangeDelivery();
+    const correction = '先别创建分集，只说这样拆是否合适。';
+    openAgentInterjectionBuffer('task-round');
+    try {
+      const read = vi.fn(async () => {
+        enqueueAgentInterjection('task-round', correction);
+        return { status: 'success' as const, summary: '已读材料', modelContent: '两人相遇后离别。' };
+      });
+      registerAgentTool({ id: 'read_selected_material', title: '读取材料', description: '读取材料', effect: 'read',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false }, execute: read });
+      await round('我会建好分集', { kind: 'episodes', expectedCount: 2 });
+      expect((await round({ callId: 'read', toolId: 'read_selected_material', input: {} })).outcome).toBe('continue');
+      const advice = '相遇和离别各有一次决定，适合作为两集的收尾。';
+      expect(await round(advice, { kind: 'answer' })).toMatchObject({ outcome: 'completed', fullText: advice });
+      expect(read).toHaveBeenCalledOnce();
+      const review = streamAssistantReplyMock.mock.lastCall?.[0] as StreamingCallOptions;
+      expect(JSON.parse(review.userMessage)).toMatchObject({ userUpdates: [correction] });
+      const answer = streamAssistantReplyMock.mock.calls.at(-2)?.[0] as StreamingCallOptions;
+      expect(answer.messages?.some((message) => message.role === 'system' && String(message.content).includes('尚无实际创建回执'))).toBe(false);
+      expect(addEpisodes).not.toHaveBeenCalled();
+      expect(onComplete).toHaveBeenCalledWith(advice);
+    } finally {
+      closeAgentInterjectionBuffer('task-round');
+    }
+  });
+
+  it.each(['首次提案', '补做提案'] as const)('%s等待审批时用户取消建集，通过原审批也不会开始写入', async (proposal) => {
+    const { round, addEpisodes, onComplete, waitForApproval } = arrangeDelivery('请创建一个分集', 'collaborative');
+    const correction = '取消创建分集，只在回复里给建议。';
+    openAgentInterjectionBuffer('task-round');
+    try {
+      if (proposal === '补做提案') {
+        expect((await round('我来创建', { kind: 'episodes', expectedCount: 1 })).outcome).toBe('continue');
+      }
+      waitForApproval.mockImplementationOnce(async () => {
+        expect(useAppStore.getState().agentTasks[0].status).toBe('waiting_approval');
+        enqueueAgentInterjection('task-round', correction);
+        return { approved: true };
+      });
+      expect((await round(split('stale-approval', [episodes[0]]))).outcome).toBe('continue');
+      expect(waitForApproval).toHaveBeenCalledOnce();
+      expect(addEpisodes).not.toHaveBeenCalled();
+      const advice = '建议从两位主角上车前的选择开始写。';
+      expect(await round(advice, { kind: 'answer' })).toMatchObject({ outcome: 'completed', fullText: advice });
+      expect(onComplete).toHaveBeenCalledWith(advice);
+      expect(addEpisodes).not.toHaveBeenCalled();
+    } finally {
+      closeAgentInterjectionBuffer('task-round');
+    }
+  });
+
+  it.each(['用户拒绝', '原写入结果未知', '补做仍只承诺'] as const)('%s时暂停并保留已确认的数量', async (boundary) => {
+    const { round, addEpisodes, onComplete, waitForApproval } = arrangeDelivery(undefined, 'collaborative');
+    if (boundary === '用户拒绝') {
+      waitForApproval.mockResolvedValueOnce({ approved: false });
+      await round(split('denied'));
+    } else if (boundary === '原写入结果未知') {
+      useAppStore.getState().updateAgentTask('task-round', { dispatches: [{
+        id: 'unknown', kind: 'tool', toolId: 'series_split_episodes', effect: 'canvas_write', preparedAt: 1, phase: 'outcome_unknown',
+      }] });
+    }
+    const result = await round('我会创建两集', { kind: 'episodes', expectedCount: 2 });
+    const final = boundary === '补做仍只承诺' ? await round('已经完成') : result;
+    expect(final.outcome).toBe('paused');
+    expect(useAppStore.getState().agentTasks[0]).toMatchObject({
+      pausedReason: 'delivery_unconfirmed', errorCode: 'AGENT_DELIVERY_UNCONFIRMED', errorMessage: expect.stringContaining('0 个分集'),
+    });
+    expect(onComplete).not.toHaveBeenCalled();
+    expect(addEpisodes).not.toHaveBeenCalled();
+  });
+});
+
 it('ordinary tasks keep all tool receipts after exceeding former cumulative and segment limits', async () => {
   const execute = vi.fn(async () => ({ status: 'success' as const, summary: '读取完成', modelContent: 'done' }));
   registerAgentTool({ id: 'read_past_old_budget', title: '读取', description: '读取', effect: 'read',
@@ -489,7 +795,7 @@ it.each(['plan', 'collaborative', 'autonomous'] as const)('Muse %s rounds comple
   expect(streamAssistantReplyMock).toHaveBeenCalledOnce();
 });
 
-function arrangeRead(beforeReturn: () => void) {
+function arrangeRead(beforeReturn: () => void | Promise<void>) {
   registerAgentTool({
     id: 'round_read_boundary',
     title: 'Read boundary',
@@ -497,7 +803,7 @@ function arrangeRead(beforeReturn: () => void) {
     effect: 'read',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     execute: async () => {
-      beforeReturn();
+      await beforeReturn();
       return { status: 'success', summary: 'read complete', modelContent: 'read complete' };
     },
   });
@@ -634,7 +940,7 @@ describe('agent round executor', () => {
 
   it('checks task state even when its caller has not aborted the signal', async () => {
     arrangeCanvas();
-    arrangeRead(() => transitionAgentTask('task-round', 'paused'));
+    arrangeRead(() => { transitionAgentTask('task-round', 'paused'); });
     arrangeCalls([
       { callId: 'read-pause', toolId: 'round_read_boundary', input: {} },
       { callId: 'write-after-pause', toolId: 'canvas_update_nodes', input: { nodeIds: ['b'], prompt: 'too late' } },
@@ -654,6 +960,71 @@ describe('agent round executor', () => {
     await runRound(undefined, { onToolResult: (result) => results.push(result) });
     expect(nodePrompt('b')).toBe('initial');
     expect(results.at(-1)?.status).toBe('denied');
+  });
+
+  it('runs adjacent reads concurrently and lets a later read see the proposed write', async () => {
+    arrangeCanvas();
+    const task = useAppStore.getState().agentTasks[0];
+    useAppStore.getState().updateAgentTask(task.id, { budget: { ...task.budget, maxParallelReadTools: 2 } });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const observed: Array<ReturnType<typeof nodePrompt>> = [];
+    arrangeRead(async () => {
+      observed.push(nodePrompt('a'));
+      await gate;
+    });
+    arrangeCalls([
+      { callId: 'before-1', toolId: 'round_read_boundary', input: {} },
+      { callId: 'before-2', toolId: 'round_read_boundary', input: {} },
+      { callId: 'write', toolId: 'canvas_update_nodes', input: { nodeIds: ['a'], prompt: 'updated' } },
+      { callId: 'after', toolId: 'round_read_boundary', input: {} },
+    ]);
+    const round = runRound();
+    try {
+      await vi.waitFor(() => expect(observed).toHaveLength(2));
+      expect(nodePrompt('a')).toBe('initial');
+    } finally {
+      release();
+      await round;
+    }
+    expect(observed).toEqual(['initial', 'initial', 'updated']);
+  });
+
+  it('drains running reads and skips queued calls after a round-level error', async () => {
+    arrangeCanvas();
+    const task = useAppStore.getState().agentTasks[0];
+    useAppStore.getState().updateAgentTask(task.id, { budget: { ...task.budget, maxParallelReadTools: 2 } });
+    let finishFirst!: () => void;
+    let finishSecond!: () => void;
+    const first = new Promise<void>((resolve) => { finishFirst = resolve; });
+    const second = new Promise<void>((resolve) => { finishSecond = resolve; });
+    const read = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+      .mockReturnValueOnce(first).mockReturnValueOnce(second);
+    arrangeRead(read);
+    arrangeCalls([
+      { callId: 'first', toolId: 'round_read_boundary', input: {} },
+      { callId: 'second', toolId: 'round_read_boundary', input: {} },
+      { callId: 'queued', toolId: 'round_read_boundary', input: {} },
+      { callId: 'write', toolId: 'canvas_update_nodes', input: { nodeIds: ['a'], prompt: 'too late' } },
+    ]);
+    const failure = new Error('injected round callback failure');
+    const onToolResult = vi.fn().mockImplementationOnce(() => { throw failure; });
+    const onRejected = vi.fn();
+    const round = runRound(undefined, { onToolResult }).catch(onRejected);
+    try {
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+      finishFirst();
+      await vi.waitFor(() => expect(onToolResult).toHaveBeenCalledOnce());
+      expect(onRejected).not.toHaveBeenCalled();
+    } finally {
+      finishFirst();
+      finishSecond();
+      await round;
+    }
+    expect(onRejected).toHaveBeenCalledWith(failure);
+    expect(onToolResult).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(nodePrompt('a')).toBe('initial');
   });
 
   it('rejects the entire stale write batch without overwriting a user edit', async () => {
@@ -688,19 +1059,51 @@ describe('agent round executor', () => {
     expect(nodePrompt('b')).toBe('user B');
   });
 
+  it.each([false, true])('keeps edits made during settlement outside the next write baseline (revision changes: %s)', async (bumpRevision) => {
+    arrangeCanvas();
+    arrangeCalls([
+      { callId: 'write-a', toolId: 'canvas_update_nodes', input: { nodeIds: ['a'], prompt: 'agent A' } },
+      { callId: 'write-b', toolId: 'canvas_update_nodes', input: { nodeIds: ['b'], prompt: 'stale B' } },
+    ]);
+    let expectedCheckpoint: { revisionAfter: number; historyIndexAfter: number } | undefined;
+    const settle = durabilityService.settleAgentDispatch;
+    vi.spyOn(durabilityService, 'settleAgentDispatch').mockImplementation(async (...args) => {
+      if (args[3]?.toolStep?.toolCall?.callId === 'write-a') {
+        await Promise.resolve();
+        const state = useAppStore.getState();
+        expectedCheckpoint = { revisionAfter: state.getCurrentRevision(), historyIndexAfter: state.historyIndex };
+        state.updateNodesDataBatch(['b'], { prompt: 'user B' });
+        if (bumpRevision) state.incrementRevision();
+      }
+      await settle(...args);
+    });
+    await runRound();
+    expect(nodePrompt('a')).toBe('agent A');
+    expect(nodePrompt('b')).toBe('user B');
+    const [first, second] = useAppStore.getState().agentTasks[0].steps;
+    expect(expectedCheckpoint).toBeDefined();
+    expect(first.toolCall?.canvasCheckpoint).toMatchObject(expectedCheckpoint!);
+    expect(second.errorCode).toBe('AGENT_CANVAS_REVISION_CHANGED');
+  });
+
   it('cancels dependent writes after a preceding write fails without automatically retrying it', async () => {
     arrangeCanvas();
     const execute = vi.fn(async () => ({ status: 'error' as const, retryable: true, summary: 'write failed', modelContent: 'write failed' }));
+    const read = vi.fn();
+    arrangeRead(read);
     registerAgentTool({
       id: 'failed_write', title: 'Failed write', description: 'Failed write', effect: 'canvas_write',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false }, execute,
     });
     arrangeCalls([
       { callId: 'fail', toolId: 'failed_write', input: {} },
+      { callId: 'inspect', toolId: 'round_read_boundary', input: {} },
       { callId: 'dependent', toolId: 'canvas_update_nodes', input: { nodeIds: ['b'], prompt: 'depends on failed write' } },
     ]);
     await runRound();
     expect(execute).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledOnce();
+    expect(execute.mock.invocationCallOrder[0]).toBeLessThan(read.mock.invocationCallOrder[0]);
     expect(nodePrompt('b')).toBe('initial');
     expect(useAppStore.getState().agentTasks[0].steps.at(-1)?.errorCode).toBe('AGENT_WRITE_BATCH_ABORTED');
   });

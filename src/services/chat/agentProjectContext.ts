@@ -27,9 +27,20 @@ export function captureAgentProjectScope(state: ProjectExecutionContextState,
   } catch { return undefined; }
 }
 
+type ToolProjectContext = Pick<AgentToolContext, 'executionContext' | 'projectScope'>
+  & Partial<Pick<AgentToolContext, 'projectId' | 'conversationId' | 'mode' | 'mcpSessionId'>>;
+
+export function isAssistantNativeCanvasContext(context: ToolProjectContext): boolean {
+  const target = context.executionContext ?? context.projectScope;
+  return target?.kind === 'canvas' && target.modelGeneration === 1 && !!target.runtimeEpoch
+    && target.canvasId === context.projectId && !isGeneralAssistantScope(context.projectId)
+    && !!context.conversationId && !context.conversationId.startsWith('mcp-control-') && context.mcpSessionId === undefined
+    && (context.mode === 'collaborative' || context.mode === 'autonomous');
+}
+
 /** 旧任务缺显式字段时保留原工具合同；有类型上下文后禁止以空项目启动画布/付费能力。 */
 export function isAgentToolProjectContextCompatible(tool: Pick<AgentToolDefinition, 'id' | 'effect'>,
-  context: Pick<AgentToolContext, 'executionContext' | 'projectScope'> & Partial<Pick<AgentToolContext, 'projectId' | 'conversationId'>>, input?: unknown,
+  context: ToolProjectContext, input?: unknown,
   state?: ProjectExecutionContextState): boolean {
   const target = context.executionContext ?? context.projectScope;
   if (!target) return true;
@@ -37,6 +48,7 @@ export function isAgentToolProjectContextCompatible(tool: Pick<AgentToolDefiniti
   if (target.modelGeneration > 0 && tool.effect === 'media_generation') {
     if (target.modelGeneration !== 1 || target.kind !== 'canvas') return false;
     if (tool.id === 'canvas_run_nodes' || tool.id === 'comfyui_execute_workflow') {
+      if (tool.id === 'canvas_run_nodes' && isAssistantNativeCanvasContext(context)) return true;
       return context.projectId === target.canvasId && context.conversationId === `mcp-control-${target.canvasId}`;
     }
     if (!['media_generate', 'media_resume_generation_stage'].includes(tool.id)) return false;

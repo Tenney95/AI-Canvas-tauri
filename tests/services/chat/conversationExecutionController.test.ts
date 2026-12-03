@@ -71,6 +71,7 @@ import type { MediaGenerationResult } from '../../../src/types/media';
 import type { ChatMessage } from '../../../src/types/chat';
 import type { CreationProfileSnapshot } from '../../../src/types/creationProfile';
 import { pauseAgentTask } from '../../../src/services/chat/agentTaskControl';
+import * as agentRuntime from '../../../src/services/chat/agentRuntime';
 import { WORKBENCH_AGENT_READ_TOOLS } from '../../../src/services/episodeWorkspaceScope';
 
 function arrangeConversation(): void {
@@ -95,6 +96,18 @@ function arrangeConversation(): void {
     messages: [],
     agentTasks: [],
   });
+}
+
+function arrangeReplyModel(): void {
+  useAppStore.setState((state) => ({
+    config: {
+      ...state.config,
+      assistantModelId: 'reply-test',
+      providers: { ...state.config.providers, reply: { name: 'Reply test', baseUrl: 'https://example.invalid/v1', apiKey: 'test-only' } },
+      generalModels: [{ id: 'reply-test', name: 'Reply test', category: 'text', providerConfigId: 'reply', modelId: 'reply-model' }],
+    },
+    conversations: state.conversations.map((conversation) => ({ ...conversation, agentMode: 'plan' as const })),
+  }));
 }
 
 beforeEach(() => {
@@ -496,15 +509,7 @@ describe('conversation execution controller', () => {
     { body: 'data:{"choices":[{"delta":{"content":"尚未完成的回复"},"finish_reason":"length"}]}\n\n', contentType: 'text/event-stream', status: 'paused', messageStatus: 'partial', text: '尚未完成的回复' },
     { body: 'data:{"choices":[{"delta":{"reasoning_content":"api_key=secret-only C:\\\\private\\\\file inspect"}}]}\n\ndata:{"choices":[{"delta":{"content":"已经收到的正文"}}]}\n\ndata:{"error":{"message":"network interrupted"}}\n\n', contentType: 'text/event-stream', status: 'failed', messageStatus: 'error', text: '已经收到的正文' },
   ])('keeps a visible final message for $body', async ({ body, contentType, status, messageStatus, text }) => {
-    useAppStore.setState((state) => ({
-      config: {
-        ...state.config,
-        assistantModelId: 'reply-test',
-        providers: { ...state.config.providers, reply: { name: 'Reply test', baseUrl: 'https://example.invalid/v1', apiKey: 'test-only' } },
-        generalModels: [{ id: 'reply-test', name: 'Reply test', category: 'text', providerConfigId: 'reply', modelId: 'reply-model' }],
-      },
-      conversations: state.conversations.map((conversation) => ({ ...conversation, agentMode: 'plan' as const })),
-    }));
+    arrangeReplyModel();
     const fetchMock = vi.fn().mockResolvedValue(new Response(body, { headers: { 'Content-Type': contentType } }));
     vi.stubGlobal('fetch', fetchMock);
     let execution: ConversationAgentExecution | undefined;
@@ -534,6 +539,53 @@ describe('conversation execution controller', () => {
     if (status === 'paused') {
       expect(state.agentTasks.find((task) => task.id === result.taskId)?.pausedReason).toBe('model_output_truncated');
       expect(state.messages.find((message) => message.id === result.assistantMessageId)?.finishReason).toBe('length');
+    }
+  });
+
+  it.each([
+    { outcome: 'paused', withDraft: false },
+    { outcome: 'paused', withDraft: true },
+    { outcome: 'completed', withDraft: true },
+  ] as const)('replaces the candidate with the $outcome delivery outcome (draft $withDraft)', async ({ outcome, withDraft }) => {
+    arrangeReplyModel();
+    const delivered = '已核对两个节点的结果。';
+    const pending = '还有一个节点缺少交付回执。已确认 1/2 个节点。';
+    const draft = '  第一集：初遇\n\n第二集：重逢  ';
+    const result = submitConversationMessage({ content: '请处理这两个节点', conversationId: 'conversation-1' });
+    if (result.status !== 'started') throw new Error('Expected a scheduled reply');
+    const reply = () => useAppStore.getState().messages.find((entry) => entry.id === result.assistantMessageId)!;
+    const loop = vi.spyOn(agentRuntime, 'runAgentLoop').mockImplementationOnce(async ({ taskId, callbacks }) => {
+      callbacks?.onTextDelta?.('马上处理');
+      await vi.waitFor(() => expect(reply().content).toBe('马上处理'));
+      callbacks?.onTextDelta?.('尚未刷新的候选结论');
+      if (withDraft) callbacks?.onDeliveryDraft?.(draft);
+      callbacks?.onTextReset?.();
+      expect(reply().content).toBe('');
+      callbacks?.onTextDelta?.('正在补做');
+      await vi.waitFor(() => expect(reply().content).toBe('正在补做'));
+      callbacks?.onTextDelta?.('最终结论尚待确认');
+      if (outcome === 'completed') {
+        callbacks?.onComplete?.(delivered);
+      } else {
+        useAppStore.getState().updateAgentTask(taskId, {
+          status: 'paused', pausedReason: 'delivery_unconfirmed',
+          errorCode: 'AGENT_DELIVERY_UNCONFIRMED', errorMessage: pending,
+        });
+      }
+      return outcome;
+    });
+    try {
+      const execution = schedulerMocks.schedule.mock.calls[0][0] as ConversationAgentExecution;
+      execution.onStart?.();
+      await execution.run();
+      expect(reply()).toMatchObject(outcome === 'completed'
+        ? { status: 'done', content: delivered }
+        : { status: 'interrupted', content: withDraft ? `${pending}\n\n助手草稿\n\n${draft}` : pending });
+      expect(JSON.stringify(useAppStore.getState().agentTasks)).not.toContain('初遇');
+      expect(reply().activity).toBeUndefined();
+      expect(reply().responseError).toBeUndefined();
+    } finally {
+      loop.mockRestore();
     }
   });
 

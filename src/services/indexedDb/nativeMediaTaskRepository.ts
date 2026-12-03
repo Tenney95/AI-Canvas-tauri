@@ -1,7 +1,7 @@
 /** 新画布媒体回执账本：只记录原任务身份和恢复条件，不读取或改写旧待续队列。 */
 import { isImageOutputCountRange } from '../ai/modelCapabilityValidation';
 import type { NativeVideoImageReference } from '../ai/nativeMedia/nativeVideoImageReference';
-import { readNativeMediaOrigin, type NativeMediaOrigin } from '../ai/nativeMedia/nativeMediaOrigin';
+import { readNativeMediaOperationObserver, readNativeMediaOrigin, type NativeMediaOrigin } from '../ai/nativeMedia/nativeMediaOrigin';
 import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import type { NativeMediaLocalResult, NativeMediaLocalOutput, NativeMediaRecoveryBinding, NativeMediaCompletion, NativeApimartImageBatch } from '../../types/media';
 import type { NativeMediaSubmissionPreparation } from '../../types/media';
@@ -243,13 +243,14 @@ export async function prepareNativeMediaTask(input: { context: CanvasContext; op
   sourceCanvasRevision: number; imageReference?: NativeVideoImageReference; category: NativeMediaTaskRecord['category'] }, options: NativeProjectOptions = {}): Promise<NativeMediaTaskRecord> {
   const context = structuredClone(input.context);
   const origin = readNativeMediaOrigin(context.canvasId, input.nodeId);
+  const observer = readNativeMediaOperationObserver(context.canvasId, input.nodeId);
   if (context.kind !== 'canvas' || context.modelGeneration !== 1 || !context.runtimeEpoch
     || !isNativeProjectId(context.projectId) || !isNativeCanvasId(context.canvasId)
     || !UUID.test(input.operationId) || !id(input.nodeId) || !id(input.providerConfigId)) return fail('媒体任务缺少有效的新画布身份');
   if (input.category !== 'video' && !['media-input-v2', 'media-input-v3'].includes(input.fingerprintScheme ?? '')) return fail('新图片和音频任务需要版本化的完整输入合同');
   const db = await openNativeProjectDatabase(false, options); if (!db) return fail();
   try {
-    return await transact(db, 'readwrite', options, async (tx) => {
+    const prepared = await transact(db, 'readwrite', options, async (tx) => {
       if (tx.durability !== 'strict') return fail('媒体回执需要严格耐久存储，未提交生成');
       await assertNoPendingNativeSharedSync(tx, context.projectId);
       const owner = await req(tx.objectStore(ROOTS).get(context.projectId)) as ProjectRecord | undefined;
@@ -272,6 +273,7 @@ export async function prepareNativeMediaTask(input: { context: CanvasContext; op
       if (!savedCanvas || savedCanvas.revision !== record.sourceCanvasRevision) return fail('已保存画布版本已变化，未提交生成');
       const savedNode = savedCanvas.nodes.find((node) => node && typeof node === 'object' && (node as { id?: unknown }).id === record.nodeId) as { data?: { type?: unknown } } | undefined;
       const savedType = savedNode?.data?.type;
+      if (observer && !savedNode) return fail('保存的画布缺少原媒体节点，未提交生成');
       if (savedNode && getMediaGenerationCategory(savedType) !== record.category) return fail('原节点与媒体类型不一致');
       if (isAlternateMediaTarget(savedType, record.category)) record.targetNodeType = savedType;
       if (origin && (origin.deliveryMode === 'chat' ? !/^media-message-[0-9a-f-]{36}$/.test(record.nodeId)
@@ -294,6 +296,22 @@ export async function prepareNativeMediaTask(input: { context: CanvasContext; op
       await req(store.add(record));
       return record;
     }, [ROOTS, CANVASES, EXCHANGE, TRANSFER], true);
+    if (observer) {
+      try {
+        await observer(prepared.nodeId, prepared.operationId);
+      } catch (cause) {
+        // 厂商还没拿到这次调用。即使调用方刚取消，也要用原租约关闭未发出的占位。
+        const cleanup = { factory: options.factory };
+        if (prepared.apimartImageBatch) {
+          const { sealNativeImageBatchSubmissions } = await import('./nativeImageBatchRepository');
+          await sealNativeImageBatchSubmissions(prepared, cleanup);
+        } else {
+          await recordNativeMediaSubmission(prepared.operationId, prepared.lease, { notStarted: true }, cleanup);
+        }
+        throw new Error('助手任务未能关联原媒体回执，未提交生成', { cause });
+      }
+    }
+    return prepared;
   } finally { db.close(); }
 }
 

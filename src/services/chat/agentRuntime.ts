@@ -5,6 +5,9 @@
  * 模型上下文、工具执行器和多轮循环的按需运行时。
  */
 import { useAppStore } from '../../store/useAppStore';
+import { listEpisodes, seriesOwnerId } from '../../store/store.utils';
+import { AGENT_TERMINAL_STATUSES } from '../../types/agent';
+import { ProjectExecutionContextError } from '../projectExecutionContext';
 import type { AssistantModelMessage } from '../ai/assistantStream';
 import {
   assembleAgentContext,
@@ -14,7 +17,8 @@ import {
   closeAgentInterjectionBuffer,
   openAgentInterjectionBuffer,
 } from './agentInterjection';
-import { buildAgentResumeContext } from './agentCheckpointService';
+import { buildAgentResumeContext, getResumedAgentUserUpdates } from './agentCheckpointService';
+import { getEpisodeDeliveryState } from './agentCompletionReview';
 import { compactAgentMessages } from './contextCompressionService';
 import { evaluateAgentLifetimeUsage, isAgentTaskBudgetLimited } from './agentBudgetService';
 import { clearProviderDocsTask } from './providerDocsGrantService';
@@ -25,6 +29,7 @@ import { assertAgentProjectContext, captureAgentProjectScope } from './agentProj
 import { clearProviderModelCatalogsForTask } from './providerModelCatalogService';
 import {
   executeAgentRound,
+  type AgentDeliveryRun,
   type AgentRoundCallbacks,
 } from './agentRoundExecutor';
 import {
@@ -72,25 +77,71 @@ export async function runAgentLoop({
   callbacks = {},
   excludeMessageIds,
 }: AgentLoopOptions): Promise<AgentExecutionOutcome> {
-  const initialTask = useAppStore.getState().agentTasks.find((item) => item.id === taskId);
+  const initialState = useAppStore.getState();
+  const initialTask = initialState.agentTasks.find((item) => item.id === taskId);
   if (!initialTask) throw new Error(`未找到 Agent 任务: ${taskId}`);
   const projectScope = initialTask.projectScope ?? captureAgentProjectScope(useAppStore.getState(), initialTask);
   const assertProject = () => assertAgentProjectContext(useAppStore.getState(), { ...initialTask, projectScope }, { checkRevision: false });
-  assertProject();
+  const resumedUpdates = getResumedAgentUserUpdates(initialTask, initialState.messages);
+  const userUpdates = resumedUpdates.map((message) => message.content.trim());
+  const deliveryRun: AgentDeliveryRun = {
+    userUpdates,
+    splitCallIds: new Set(),
+    // 恢复时无法确认历史回执与最后一次插话的先后，保留旧回执供核对，从本段起算交付。
+    baselineStepCount: resumedUpdates.length ? initialTask.steps.length : initialTask.completionReview?.baselineStepCount,
+  };
+  const pauseChangedDelivery = (error: unknown): boolean => {
+    if (!(error instanceof ProjectExecutionContextError) || signal.aborted) return false;
+    const state = useAppStore.getState();
+    const task = state.agentTasks.find((item) => item.id === taskId);
+    if (!task || task.status === 'paused' || AGENT_TERMINAL_STATUSES.has(task.status)) return false;
+    const newSteps = task.steps.slice(initialTask.steps.length);
+    const hasReceipt = newSteps.some((step) => step.status === 'succeeded'
+      && step.toolCall?.toolId === 'series_split_episodes' && step.toolCall.episodeDelivery);
+    if (!hasReceipt && !deliveryRun.repairing && task.completionReview?.state !== 'repair') return false;
+
+    const sameCanvas = state.currentProjectId === task.projectId;
+    let count = 0;
+    let reason = sameCanvas ? '原画布的身份或版本已变化' : '当前项目已切换';
+    if (sameCanvas && state.projectLoadStatus === 'ready' && !state.switchingProjectName
+      && !state.isCreatingProject && !state.isReturningToStartPage && state.projects.some((project) => project.id === task.projectId)) {
+      const ownerId = seriesOwnerId(state.projects, task.projectId);
+      if (projectScope && projectScope.kind !== 'global' && projectScope.projectId !== ownerId) reason = '当前画布的剧集归属已变化';
+      if (state.projects.some((project) => project.id === ownerId && !project.parentId)) {
+        const ids = new Set(listEpisodes(state.projects, ownerId).map((episode) => episode.id));
+        count = getEpisodeDeliveryState(newSteps, ownerId, ids).createdCount;
+      }
+    }
+    const result = count ? `本次回执中的 ${count} 个分集仍可在原画布所属剧集中核实` : '本次创建的分集数量尚未核实';
+    transitionAgentTask(taskId, 'paused', {
+      pausedReason: 'delivery_unconfirmed', errorCode: 'AGENT_DELIVERY_UNCONFIRMED',
+      errorMessage: `${reason}，${result}。任务已暂停，请核对原剧集的分集清单后再处理剩余工作。`,
+      completionReview: { ...task.completionReview, state: 'blocked' },
+    });
+    callbacks.onTextReset?.();
+    return true;
+  };
 
   // 按当前模型上下文预算组装历史；接近上限时自动压缩，压缩失败不发送超限请求
   let messages: AssistantModelMessage[];
   let currentUserMessage: AssistantModelMessage;
   try {
+    assertProject();
+    if (resumedUpdates.length && initialTask.completionReview?.state === 'answer') {
+      initialState.updateAgentTask(taskId, { completionReview: undefined });
+    }
+    const currentRequest = userUpdates.length
+      ? [userMessage, '用户在本任务执行期间补充了以下要求。较新的要求优先：', ...userUpdates].join('\n\n')
+      : userMessage;
     const assembled = initialTask.creationProfile?.contextPolicyRef === 'explicit-materials'
-      ? { messages: [{ role: 'system' as const, content: systemPrompt }, { role: 'user' as const, content: userMessage }] }
+      ? { messages: [{ role: 'system' as const, content: systemPrompt }, { role: 'user' as const, content: currentRequest }] }
       : await assembleAgentContext({
       conversationId: initialTask.conversationId,
       projectId: initialTask.projectId,
       includeProjectContext: !initialTask.workbenchTarget,
       systemPrompt,
-      userMessage,
-      excludeMessageIds,
+      userMessage: currentRequest,
+      excludeMessageIds: resumedUpdates.length ? [...(excludeMessageIds ?? []), ...resumedUpdates.map((message) => message.id)] : excludeMessageIds,
       signal,
       assertCurrent: assertProject,
     });
@@ -115,6 +166,7 @@ export async function runAgentLoop({
     clearWebAccessTask(taskId);
     clearProviderModelCatalogsForTask(taskId);
     if (signal.aborted) throw error;
+    if (pauseChangedDelivery(error)) return 'paused';
     if (error instanceof ContextBudgetError) {
       transitionAgentTask(taskId, 'paused', {
         pausedReason: 'context_compression_failed',
@@ -151,6 +203,7 @@ export async function runAgentLoop({
       let round: Awaited<ReturnType<typeof executeAgentRound>>;
       try { assertProject(); round = await executeAgentRound({
         taskId,
+        deliveryRun,
         projectScope,
         signal,
         messages,
@@ -175,6 +228,9 @@ export async function runAgentLoop({
       if (round.outcome !== 'continue') return round.outcome;
     }
     throw new DOMException('Aborted', 'AbortError');
+  } catch (error) {
+    if (pauseChangedDelivery(error)) return 'paused';
+    throw error;
   } finally {
     closeAgentInterjectionBuffer(taskId);
     clearProviderDocsTask(taskId);

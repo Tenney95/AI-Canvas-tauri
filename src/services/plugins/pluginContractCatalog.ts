@@ -4,15 +4,7 @@ import { PLUGIN_HOST } from './pluginHost';
 import { resolvePluginDependencies } from './pluginDependencyService';
 import { parsePluginModelProtocols } from './pluginManifest';
 
-export const PLUGIN_INSPECT_SCHEMA = {
-  type: 'object' as const, additionalProperties: false,
-  properties: {
-    section: { type: 'string' as const, enum: ['host', 'manifest', 'sdk', 'ui', 'plugins'] },
-    query: { type: 'string' as const, maxLength: 120 },
-    offset: { type: 'integer' as const, minimum: 0, maximum: 512 },
-    limit: { type: 'integer' as const, minimum: 1, maximum: 8 },
-  },
-};
+const MAX_INSTALLED_CONTRACTS = 512;
 
 /** keyof 联合要求覆盖真实 SDK effect；不是新增 effect 或执行授权。 */
 const EFFECT_FIELDS = {
@@ -87,27 +79,7 @@ const PUBLIC_CONTRACTS: readonly PluginContractEntry[] = [
     uiKit: '仅源码开发参考，宿主组件与 ui-* 样式未注入隔离页面',
     isolation: 'sandbox allow-scripts；独立原生 WebView；严格 CSP；主窗口 Broker',
   } },
-];
-
-export function inspectPluginContract(input: PluginInspectInput = {}, plugins: readonly InstalledPlugin[] = []) {
-  const { section, query = '', offset = 0, limit = 4 } = input;
-  if ((section && !['host', 'manifest', 'sdk', 'ui', 'plugins'].includes(section)) || query.length > 120
-    || !Number.isSafeInteger(offset) || offset < 0 || offset > 512
-    || !Number.isSafeInteger(limit) || limit < 1 || limit > 8) throw new Error('插件合同查询参数无效');
-  const installed: PluginContractEntry[] = plugins.filter((plugin) => /^[a-z0-9](?:[a-z0-9._-]{1,126}[a-z0-9])?$/u.test(plugin.id)).slice(0, 512).map((plugin) => {
-    const dependencies = resolvePluginDependencies(plugins, plugin.id);
-    let modelProtocols: ReturnType<typeof parsePluginModelProtocols> = [];
-    try { modelProtocols = parsePluginModelProtocols(plugin.manifest.contributes.modelProtocols); } catch { /* 损坏声明不进入公开摘要。 */ }
-    return { id: plugin.id, section: 'plugins', summary: `${plugin.id} · ${plugin.enabled ? '配置启用' : '配置停用'}`, contract: {
-      id: plugin.id, version: /^[\d.]{1,32}$/u.test(plugin.manifest.version) ? plugin.manifest.version : 'custom',
-      runtime: plugin.manifest.runtime, enabled: plugin.enabled,
-      modelProtocols: modelProtocols.map(({ id, category, adapter }) => ({ id, category, adapter })),
-      dependenciesReady: dependencies.ready, reasons: dependencies.ready ? [] : ['必需依赖未满足或声明存在循环'],
-      nativeHealth: '需在插件设置中刷新原生健康状态，配置启用不等于实际生效',
-    } };
-  });
-  const needle = query.toLocaleLowerCase();
-  const effectEntries: PluginContractEntry[] = Object.entries(EFFECT_FIELDS).map(([type, fields]) => ({
+  ...Object.entries(EFFECT_FIELDS).map(([type, fields]): PluginContractEntry => ({
     id: type, section: 'sdk', summary: `SDK effect ${type}（? 表示可选字段）`, contract: { type, fields,
       inputSchema: { type: 'object', additionalProperties: false, required: ['type', ...fields.filter((field) => !field.endsWith('?'))],
         properties: { type: { type: 'string', const: type }, ...Object.fromEntries(fields.map((field) => {
@@ -115,12 +87,62 @@ export function inspectPluginContract(input: PluginInspectInput = {}, plugins: r
           return [name, FIELD_SCHEMAS[name] ?? {}];
         })) } },
       authority: '按 Manifest 权限、资源租约、宿主额度与原生活动 revision 再次校验，不代表授权' },
-  }));
-  const entries = [...PUBLIC_CONTRACTS, ...effectEntries, ...installed].filter((entry) => (!section || entry.section === section)
-    && (!needle || `${entry.id} ${entry.summary} ${JSON.stringify(entry.contract)}`.toLocaleLowerCase().includes(needle)));
+  })),
+];
+
+export const PLUGIN_INSPECT_SCHEMA = {
+  type: 'object' as const, additionalProperties: false,
+  properties: {
+    section: { type: 'string' as const, enum: ['host', 'manifest', 'sdk', 'ui', 'plugins'] },
+    query: { type: 'string' as const, maxLength: 120 },
+    offset: { type: 'integer' as const, minimum: 0, maximum: PUBLIC_CONTRACTS.length + MAX_INSTALLED_CONTRACTS },
+    limit: { type: 'integer' as const, minimum: 1, maximum: 8 },
+  },
+};
+
+function installedContract(plugin: InstalledPlugin, plugins: readonly InstalledPlugin[]): PluginContractEntry {
+  const dependencies = resolvePluginDependencies(plugins, plugin.id);
+  let modelProtocols: ReturnType<typeof parsePluginModelProtocols> = [];
+  try { modelProtocols = parsePluginModelProtocols(plugin.manifest.contributes.modelProtocols); } catch { /* 损坏声明不进入公开摘要。 */ }
+  return { id: plugin.id, section: 'plugins', summary: `${plugin.id} · ${plugin.enabled ? '配置启用' : '配置停用'}`, contract: {
+    id: plugin.id, version: /^[\d.]{1,32}$/u.test(plugin.manifest.version) ? plugin.manifest.version : 'custom',
+    runtime: plugin.manifest.runtime, enabled: plugin.enabled,
+    modelProtocols: modelProtocols.map(({ id, category, adapter }) => ({ id, category, adapter })),
+    dependenciesReady: dependencies.ready, reasons: dependencies.ready ? [] : ['必需依赖未满足或声明存在循环'],
+    nativeHealth: '需在插件设置中刷新原生健康状态，配置启用不等于实际生效',
+  } };
+}
+
+export function inspectPluginContract(input: PluginInspectInput = {}, plugins: readonly InstalledPlugin[] = []) {
+  const { section, query = '', offset = 0, limit = 4 } = input;
+  const schema = PLUGIN_INSPECT_SCHEMA.properties;
+  if ((section && !schema.section.enum.includes(section)) || query.length > schema.query.maxLength
+    || !Number.isSafeInteger(offset) || offset < 0 || offset > schema.offset.maximum
+    || !Number.isSafeInteger(limit) || limit < 1 || limit > schema.limit.maximum) throw new Error('插件合同查询参数无效');
+  const needle = query.toLocaleLowerCase();
+  const matchesQuery = (entry: PluginContractEntry) => !needle
+    || `${entry.id} ${entry.summary} ${JSON.stringify(entry.contract)}`.toLocaleLowerCase().includes(needle);
+  const entries = PUBLIC_CONTRACTS.filter((entry) => (!section || entry.section === section) && matchesQuery(entry));
   const page = entries.slice(offset, offset + limit);
+  let total = entries.length;
+  if (!section || section === 'plugins') {
+    let installedCount = 0;
+    for (const plugin of plugins) {
+      if (installedCount === MAX_INSTALLED_CONTRACTS) break;
+      if (!/^[a-z0-9](?:[a-z0-9._-]{1,126}[a-z0-9])?$/u.test(plugin.id)) continue;
+      installedCount++;
+      const onPage = total >= offset && page.length < limit;
+      // 浏览时只展开当前页。搜索还要查看其他插件的公开摘要，才能按协议或依赖状态命中。
+      if (onPage || needle) {
+        const entry = installedContract(plugin, plugins);
+        if (!matchesQuery(entry)) continue;
+        if (onPage) page.push(entry);
+      }
+      total++;
+    }
+  }
   // 固定单页字节预算，整个条目裁剪，不能截断 JSON。
   while (page.length && new TextEncoder().encode(JSON.stringify(page)).length > 16 * 1024) page.pop();
-  return { entries: structuredClone(page), total: entries.length, hasMore: offset + page.length < entries.length,
+  return { entries: structuredClone(page), total, hasMore: offset + page.length < total,
     nextOffset: offset + page.length, hostVersion: PLUGIN_HOST.version };
 }

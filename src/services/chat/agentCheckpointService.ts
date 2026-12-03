@@ -4,10 +4,34 @@
 import type {
   AgentCanvasCheckpoint,
   AgentDispatchRecord,
+  AgentNativeNodeOperation,
   AgentReplanReason,
   AgentStep,
   AgentTask,
 } from '../../types/agent';
+import type { ChatMessage } from '../../types/chat';
+import { hasControlCharacters } from '../../utils/controlCharacters';
+
+export function getResumedAgentUserUpdates(
+  task: Pick<AgentTask, 'id' | 'conversationId' | 'userMessageId' | 'resumeCount'>,
+  messages: readonly ChatMessage[],
+): ChatMessage[] {
+  if (!task.resumeCount) return [];
+  return messages.filter((message) => message.role === 'user' && message.conversationId === task.conversationId
+    && message.agentTaskId === task.id && message.id !== task.userMessageId && message.content.trim())
+    .sort((first, second) => first.timestamp - second.timestamp);
+}
+
+export function isAgentNativeNodeId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= 256
+    && !hasControlCharacters(value) && !/[/\\]/u.test(value);
+}
+
+export function isAgentNativeNodeOperation(value: unknown): value is AgentNativeNodeOperation {
+  if (!value || typeof value !== 'object' || !('nodeId' in value) || !('operationId' in value)) return false;
+  return isAgentNativeNodeId(value.nodeId) && typeof value.operationId === 'string'
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value.operationId);
+}
 
 /** 已知成功但缺少原成功步骤的写入不能凭普通继续重新执行。只读工具仍可重试。 */
 export function unmaterializedToolDispatches(task: AgentTask): AgentDispatchRecord[] {
@@ -99,6 +123,22 @@ function buildReplanDirective(task: AgentTask): string {
 
 export function buildAgentResumeContext(task: AgentTask): string {
   const sections: string[] = [];
+  const nativeSteps = task.steps.filter((step) => step.taskId === task.id && step.toolCall?.toolId === 'canvas_run_nodes'
+    && step.toolCall.effect === 'media_generation' && Array.isArray(step.toolCall.nativeNodeOperations) && step.toolCall.nativeNodeOperations.length);
+  if (nativeSteps.length && !task.mcpOperation && !task.conversationId.startsWith('mcp-control-')) {
+    const lines = ['以下是原任务在付费前保存的节点与原生操作 ID，不能凭此判断生成成功。先用 media_pending_tasks 只读核对同一 nodeId 和 operationId。只有原回执 canResume=true 才能用 media_resume_task 续取该操作。回执缺失或不一致时请用户核实，不要重新调用 canvas_run_nodes 或 media_generate。'];
+    let size = lines[0].length;
+    for (const step of nativeSteps.slice().reverse()) {
+      for (const item of step.toolCall!.nativeNodeOperations!) {
+        if (!isAgentNativeNodeOperation(item)) continue;
+        const line = JSON.stringify({ step: step.index + 1, nodeId: item.nodeId, operationId: item.operationId });
+        size += line.length + 1;
+        if (size <= 6_000) lines.push(line);
+      }
+    }
+    if (size > 6_000) lines.push('这里只列出部分操作。其余条目须在原节点核对，不能用同一节点的其他操作替代。');
+    sections.push(lines.join('\n'));
+  }
   const unmaterialized = unmaterializedToolDispatches(task);
   if (unmaterialized.length) sections.push(`以下工具已成功返回，但原成功步骤不完整，禁止重新提交；请先只读核实，新意图须新建任务：${
     unmaterialized.slice(-20).map((item) => `${item.toolId}（${item.id}）`).join('；')}`);
@@ -118,6 +158,15 @@ export function buildAgentResumeContext(task: AgentTask): string {
     const lines = completed.slice(-20).map((step) => {
       const state = step.status === 'succeeded' ? '成功' : step.status === 'failed' ? '失败' : '跳过';
       const result = step.outputSummary || step.toolCall?.resultSummary || step.errorCode || '无结果摘要';
+      if (step.toolCall?.toolId === 'series_split_episodes') {
+        const receipt = step.toolCall.episodeDelivery;
+        const count = receipt?.createdIds?.length;
+        const requested = receipt?.itemDigests?.length;
+        const detail = step.status === 'succeeded' && count && requested && count <= requested
+          ? `上次已核实这批的前 ${count}/${requested} 集。继续前用 series_get_state 核对当前剧集及已创建分集；不要再提交已创建的条目。`
+          : '没有可核验的分集写入凭据。只用 series_get_state 或 episode_read 核实，不能重新提交这批分集。';
+        return `- ${state}：${step.title}（series_split_episodes）— ${result}。 ${detail}`;
+      }
       return `- ${state}：${step.title}（${step.toolCall?.toolId ?? step.kind}）— ${result}`;
     });
     sections.push([

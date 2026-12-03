@@ -19,6 +19,8 @@ import { useAppStore } from '../../../src/store/useAppStore';
 import { registerSeriesAgentTools } from '../../../src/services/chat/tools/seriesTools';
 import { readSeriesSource } from '../../../src/services/seriesSourceService';
 import { AGENT_RESULT_PREVIEW_CHARS } from '../../../src/services/chat/agentResultService';
+import { digestAgentDispatchInput } from '../../../src/services/chat/agentDurabilityService';
+import { buildAgentResumeContext } from '../../../src/services/chat/agentCheckpointService';
 import {
   clearAgentToolRegistryForTests,
   getAgentTool,
@@ -289,6 +291,13 @@ describe('series_split_episodes', () => {
       { name: undefined, outline: '列车终于进站' },
     ]);
     expect(result.status).toBe('success');
+    expect(result.episodeDelivery).toEqual({
+      ownerId: 'series', createdIds: ['new-0', 'new-1'],
+      itemDigests: await Promise.all([
+        { title: '通讯器', outline: '林夏听见十年前的自己' }, { title: '', outline: '列车终于进站' },
+      ].map((item) => digestAgentDispatchInput('series_split_episodes:item', item))),
+    });
+    expect(JSON.stringify(result.episodeDelivery)).not.toContain('列车终于进站');
     expect(JSON.parse(result.modelContent).created).toEqual([
       { episodeNo: 2, name: '通讯器' },
       { episodeNo: 3, name: '第 3 集' },
@@ -296,7 +305,7 @@ describe('series_split_episodes', () => {
     unregisters.forEach((unregister) => unregister());
   });
 
-  it('一集都没建成时报错且可重试', async () => {
+  it('没有已建分集回执时先核实，不自动补写', async () => {
     useAppStore.setState({ addEpisodes: vi.fn(async () => []) });
     const unregisters = registerSeriesAgentTools();
     const definition = getAgentTool('series_split_episodes');
@@ -304,7 +313,9 @@ describe('series_split_episodes', () => {
     const result = await definition!.execute(context(), { episodes: [{ outline: '大纲' }] });
 
     expect(result.status).toBe('error');
-    expect(result.retryable).toBe(true);
+    expect(result.retryable).toBe(false);
+    expect(result.episodeDelivery).toBeUndefined();
+    expect(result.modelContent).toContain('series_get_state');
     unregisters.forEach((unregister) => unregister());
   });
 
@@ -317,11 +328,59 @@ describe('series_split_episodes', () => {
         episodes: [{ outline: '首项提交' }, { outline: '次项未创建' }],
       });
       expect(result).toMatchObject({ status: 'success', summary: '已创建 1 个分集画布，另有 1 个未创建' });
-      expect(JSON.parse(result.modelContent)).toEqual({ created: [{ id: '已提交画布' }], createdIds: ['已提交画布'], partial: 1 });
+      expect(JSON.parse(result.modelContent)).toMatchObject({ created: [{ id: '已提交画布' }], createdIds: ['已提交画布'], partial: 1,
+        note: expect.stringContaining('不要重新提交') });
+      expect(result.episodeDelivery).toBeUndefined();
       expect(addEpisodes).toHaveBeenCalledOnce();
     } finally {
       unregisters.forEach((unregister) => unregister());
     }
+  });
+
+  it('普通项目晋升为剧集后，以新归属核实已提交前缀，恢复时能区分已建和剩余项', async () => {
+    const first = { id: 'ep-1', name: '原项目', createdAt: 1, updatedAt: 1 };
+    useAppStore.setState({ projects: [first], addEpisodes: vi.fn(async () => {
+      useAppStore.setState({ projects: [
+        { ...first, parentId: 'promoted', episodeNo: 1 }, { ...first, id: 'promoted' },
+        { ...first, id: 'new-episode', name: '下车', parentId: 'promoted', episodeNo: 2 },
+      ] });
+      return ['new-episode'];
+    }) });
+    const unregisters = registerSeriesAgentTools();
+    try {
+      const result = await getAgentTool('series_split_episodes')!.execute(context(), {
+        episodes: [{ title: '下车', outline: '第一段正文' }, { outline: '第二段正文' }],
+      });
+      expect(result.episodeDelivery).toMatchObject({ ownerId: 'promoted', createdIds: ['new-episode'] });
+      expect(result.episodeDelivery?.itemDigests).toHaveLength(2);
+      const restored = buildAgentResumeContext({ steps: [{
+        id: 'step', taskId: 'task', index: 0, kind: 'tool', status: 'succeeded', title: '拆分分集', createdAt: 1, updatedAt: 1,
+        toolCall: { callId: 'split', toolId: 'series_split_episodes', effect: 'canvas_write', retryCount: 0, episodeDelivery: result.episodeDelivery },
+      }] } as AgentTask);
+      expect(restored).toContain('1/2');
+      expect(restored).not.toContain('第二段正文');
+    } finally { unregisters.forEach((unregister) => unregister()); }
+  });
+
+  it.each(['项目切走又切回', '分集归属不匹配', '返回重复 ID', '返回已有 ID'] as const)('写入后%s时不能签发分集交付凭据', async (scenario) => {
+    useAppStore.setState({ addEpisodes: vi.fn(async () => {
+      if (scenario === '项目切走又切回') {
+        useAppStore.setState({ currentProjectId: 'other' });
+        useAppStore.setState({ currentProjectId: 'ep-1' });
+      }
+      useAppStore.setState((state) => ({ projects: [...state.projects, {
+        id: 'new-episode', name: '新分集', createdAt: 1, updatedAt: 1,
+        parentId: scenario === '分集归属不匹配' ? 'other' : 'series', episodeNo: 2,
+      }] }));
+      return scenario === '返回已有 ID' ? ['ep-1']
+        : scenario === '返回重复 ID' ? ['new-episode', 'new-episode'] : ['new-episode'];
+    }) });
+    const unregisters = registerSeriesAgentTools();
+    try {
+      await expect(getAgentTool('series_split_episodes')!.execute(context(), {
+        episodes: [{ outline: '甲' }, { outline: '乙' }],
+      })).rejects.toThrow('series_get_state');
+    } finally { unregisters.forEach((unregister) => unregister()); }
   });
 });
 

@@ -14,7 +14,11 @@ import { readFileSync } from 'node:fs';
 import { LOCALES, setLocale } from '../../../../src/i18n';
 import type { InstalledPlugin, PluginInvocationResources } from '../../../../src/types/plugin';
 import { PLUGIN_HOST } from '../../../../src/services/plugins/pluginHost';
+import { resolvePluginDependencies } from '../../../../src/services/plugins/pluginDependencyService';
+import { useAppStore } from '../../../../src/store/useAppStore';
+import { mergeNodeDataWithShotDurations } from '../../../../src/store/nodes/nodeLifecycle';
 import {
+  executeAssistantPluginNodeAction,
   executeNodePluginTool,
   executePluginNode,
   getAvailablePluginNodes,
@@ -24,6 +28,151 @@ import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDeriva
 import type { PluginRuntimeMocks } from '../pluginRuntime.test';
 
 export function registerNodeExecutionTests(mocks: PluginRuntimeMocks) {
+  function setupAssistantAction() {
+    const controller = new AbortController();
+    const state = useAppStore.getState();
+    const update = vi.fn<typeof state.updateNodesDataBatch>((ids, patch) => {
+      mocks.state = { ...mocks.state, nodes: mergeNodeDataWithShotDurations(useAppStore.getState().nodes, new Set(ids), patch) };
+      mocks.subscribers.forEach((listener) => listener());
+    });
+    const incrementRevision = vi.fn(() => ++mocks.revision);
+    mocks.state = { ...mocks.state, updateNodesDataBatch: update, incrementRevision };
+    const request = {
+      projectId: 'project-1', nodeId: 'node-1', pluginId: plugin.id, toolId: 'rewrite',
+      sourceDigest: plugin.sourceDigest!, revisionDigest: plugin.revisionDigest!,
+      dependencyFingerprint: resolvePluginDependencies(state.installedPlugins, plugin.id).fingerprint,
+      parameters: {}, signal: controller.signal, assertAuthorized: vi.fn(), verifyManifest: vi.fn(async () => {}),
+    };
+    return { controller, request, update, incrementRevision };
+  }
+
+  it('executes the restricted action with no grants and returns only fields the store actually changed', async () => {
+    const { request, update, incrementRevision } = setupAssistantAction();
+    const result = await executeAssistantPluginNodeAction(request);
+    expect(result).toEqual({ changedFields: ['output'] });
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith(['node-1'], { output: 'after' });
+    expect(incrementRevision).toHaveBeenCalledOnce();
+    expect(request.verifyManifest).toHaveBeenCalledTimes(2);
+    expect(mocks.invoke).toHaveBeenCalledWith('execute_node_plugin_tool', expect.objectContaining({
+      pluginId: plugin.id, toolId: 'rewrite', sourceDigest: request.sourceDigest, revisionDigest: request.revisionDigest,
+      input: expect.objectContaining({ node: { id: 'node-1', type: 'ai-text', data: { label: '文本', output: 'before' } },
+        models: [], resources: { self: [], incoming: [], inputs: {}, package: [], derived: [] } }),
+    }));
+    expect(mocks.subscribers.size).toBe(0);
+  });
+
+  it('leaves history alone when the restricted action returns the existing value', async () => {
+    const { request, update, incrementRevision } = setupAssistantAction();
+    mocks.invoke.mockResolvedValueOnce({ data: { output: 'before' }, message: '已经修改' });
+    await expect(executeAssistantPluginNodeAction(request)).resolves.toEqual({ changedFields: [] });
+    expect(update).not.toHaveBeenCalled();
+    expect(incrementRevision).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('includes linked image dimensions in authorization and the receipt (dimensions declared: %s)', async (declareDimensions) => {
+    const installed = structuredClone(plugin);
+    const tool = installed.manifest.contributes.nodeTools[0];
+    tool.nodeTypes = ['ai-image'];
+    tool.inputFields = ['aspectRatio'];
+    tool.output.fields = declareDimensions ? ['aspectRatio', 'nodeWidth', 'nodeHeight'] : ['aspectRatio'];
+    const original = useAppStore.getState().nodes[0];
+    const data = { ...original.data, type: 'ai-image', aspectRatio: '1:1', nodeWidth: 200, nodeHeight: 200 };
+    mocks.state = { ...mocks.state, installedPlugins: [installed], nodes: [{ ...original, type: 'ai-image', data }] };
+    const { request, update } = setupAssistantAction();
+    mocks.invoke.mockResolvedValueOnce({ data: { aspectRatio: '2:1' } });
+    const result = executeAssistantPluginNodeAction(request);
+    if (!declareDimensions) {
+      await expect(result).rejects.toThrow('未声明的节点字段');
+      expect(update).not.toHaveBeenCalled();
+      expect(useAppStore.getState().nodes[0].data).toBe(data);
+      return;
+    }
+    await expect(result).resolves.toEqual({ changedFields: ['aspectRatio', 'nodeWidth', 'nodeHeight'] });
+    expect(update).toHaveBeenCalledOnce();
+    expect(useAppStore.getState().nodes[0].data).toMatchObject({ aspectRatio: '2:1', nodeWidth: 280, nodeHeight: 140 });
+  });
+
+  it.each([
+    { data: {} },
+    { data: { prompt: '未声明的字段' } },
+    { effect: { type: 'model.generate', modelId: 'general/text-1', prompt: '不要调用' } },
+  ])('rejects an empty patch, an undeclared field or an extra host effect', async (raw) => {
+    const { request, update } = setupAssistantAction();
+    mocks.invoke.mockResolvedValueOnce(raw);
+    await expect(executeAssistantPluginNodeAction(request)).rejects.toThrow();
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+    expect(mocks.generateText).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['native', '插件动作执行失败'],
+    ['field', '插件动作返回的数据未通过校验'],
+  ])('keeps private text from a %s failure out of the assistant receipt', async (source, message) => {
+    const { request, update } = setupAssistantAction();
+    const privateText = '未公开的节点正文';
+    if (source === 'native') mocks.invoke.mockRejectedValueOnce(`QuickJS: ${privateText}`);
+    else mocks.invoke.mockResolvedValueOnce({ data: { [privateText]: '插件返回值' } });
+    await expect(executeAssistantPluginNodeAction(request)).rejects.toMatchObject({
+      message, cause: expect.objectContaining({ message: expect.stringContaining(privateText) }),
+    });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('drops a native result when the frozen authorization or manifest proof is revoked before writeback', async () => {
+    for (const changed of ['authorization', 'manifest']) {
+      const { request, update } = setupAssistantAction();
+      request.verifyManifest.mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
+        if (changed === 'manifest') throw new Error('原生清单不匹配');
+        request.assertAuthorized.mockImplementation(() => { throw new Error('审批目标已变化'); });
+      });
+      await expect(executeAssistantPluginNodeAction(request)).rejects.toThrow(changed === 'manifest' ? '清单' : '审批');
+      expect(update).not.toHaveBeenCalled();
+      expect(mocks.subscribers.size).toBe(0);
+    }
+  });
+
+  it('preserves an edit even when it has no new canvas revision', async () => {
+    const { request, update } = setupAssistantAction();
+    request.verifyManifest.mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
+      const nodes = useAppStore.getState().nodes.map((node) => ({ ...node, data: { ...node.data, output: '用户编辑' } }));
+      mocks.state = { ...mocks.state, nodes };
+    });
+    await expect(executeAssistantPluginNodeAction(request)).rejects.toThrow('节点已变化');
+    expect(useAppStore.getState().nodes[0].data.output).toBe('用户编辑');
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('forwards task cancellation to the running native action and discards its reply', async () => {
+    const { request, controller, update } = setupAssistantAction();
+    mocks.invoke.mockImplementationOnce(async () => {
+      controller.abort();
+      return { data: { output: '取消后的结果' } };
+    });
+    await expect(executeAssistantPluginNodeAction(request)).rejects.toThrow('已取消');
+    expect(mocks.invoke).toHaveBeenCalledWith('cancel_node_plugin_tool', expect.objectContaining({ pluginId: plugin.id }));
+    expect(update).not.toHaveBeenCalled();
+    expect(mocks.subscribers.size).toBe(0);
+  });
+
+  it.each(['disabled', 'revision', 'dependency'])('drops a restricted result after a change to %s', async (change) => {
+    const dependency = { ...plugin, id: 'dependency', manifest: { ...plugin.manifest, id: 'dependency' } };
+    const owner = { ...plugin, manifest: { ...plugin.manifest, dependencies: [{ pluginId: dependency.id }] } };
+    mocks.state = { ...mocks.state, installedPlugins: [owner, dependency] };
+    const { request, update } = setupAssistantAction();
+    mocks.invoke.mockImplementationOnce(async () => {
+      const plugins = change === 'disabled' ? [{ ...owner, enabled: false }, dependency]
+        : change === 'revision' ? [{ ...owner, revisionDigest: 'e'.repeat(64) }, dependency]
+          : [owner, { ...dependency, revisionDigest: 'e'.repeat(64) }];
+      mocks.state = { ...mocks.state, installedPlugins: plugins };
+      return { data: { output: '旧结果' } };
+    });
+    await expect(executeAssistantPluginNodeAction(request)).rejects.toThrow();
+    expect(update).not.toHaveBeenCalled();
+    expect(mocks.subscribers.size).toBe(0);
+  });
+
   it('preserves native string diagnostics as an Error without writing the node', async () => {
     const diagnostic = '插件工具执行失败（error · 调用）：Error: E2E_ERROR [已隐藏]\n    at main.js:3:17';
     mocks.invoke.mockRejectedValueOnce(diagnostic);

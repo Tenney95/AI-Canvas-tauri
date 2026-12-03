@@ -8,7 +8,7 @@ vi.mock('../../../src/store/useAppStore', () => ({ useAppStore: { getState: () =
   updateAgentTask: (id: string, patch: Partial<AgentTask>) => { Object.assign(fixture.tasks.find((task) => task.id === id)!, patch); },
 }) } }));
 vi.mock('../../../src/services/chat/agentTaskService', () => ({ saveAgentTask: fixture.save }));
-import { beginAgentDispatch, settleAgentDispatch, resolveAgentDispatchOutcome, unmaterializedTeamDispatches, AgentDurabilityError } from '../../../src/services/chat/agentDurabilityService';
+import { beginAgentDispatch, recordAgentNativeNodeOperation, settleAgentDispatch, resolveAgentDispatchOutcome, unmaterializedTeamDispatches, AgentDurabilityError } from '../../../src/services/chat/agentDurabilityService';
 import { unmaterializedToolDispatches } from '../../../src/services/chat/agentCheckpointService';
 
 beforeEach(() => {
@@ -19,6 +19,96 @@ beforeEach(() => {
 });
 
 describe('Agent 执行持久化屏障', () => {
+  async function startNativeNodes(callId = 'node-call', inputDigest = 'a'.repeat(64)) {
+    const task = fixture.tasks[0];
+    const step = { id: `step-${callId}`, taskId: task.id, index: task.steps.length, kind: 'tool' as const,
+      title: '运行画布节点', status: 'running' as const, createdAt: 1, updatedAt: 1,
+      toolCall: { callId, toolId: 'canvas_run_nodes', retryCount: 0, effect: 'media_generation' as const } };
+    task.steps.push(step);
+    const dispatch = await beginAgentDispatch({ taskId: task.id, stepId: step.id, kind: 'tool',
+      toolId: step.toolCall.toolId, effect: step.toolCall.effect, inputDigest });
+    const origin = { taskId: task.id, stepId: step.id, callId, dispatchId: dispatch.id, signal: new AbortController().signal };
+    return { task, step, dispatch, origin };
+  }
+
+  it('每项付费前都保存原生节点与操作身份，并在工具结算时保留拆批条目', async () => {
+    const { task, step, dispatch, origin } = await startNativeNodes();
+    const first = { nodeId: 'n-original', operationId: crypto.randomUUID() };
+    const replica = { nodeId: 'n-replica', operationId: crypto.randomUUID() };
+    const snapshots: AgentTask[] = [];
+    fixture.save.mockImplementation(async (snapshot: AgentTask) => { snapshots.push(structuredClone(snapshot)); });
+    await Promise.all([recordAgentNativeNodeOperation({ ...origin, ...first }), recordAgentNativeNodeOperation({ ...origin, ...replica })]);
+    expect(snapshots[0].steps[0].toolCall?.nativeNodeOperations).toEqual([first]);
+    expect(snapshots.at(-1)?.steps[0].toolCall?.nativeNodeOperations).toEqual([first, replica]);
+    expect(snapshots.at(-1)?.steps[0].toolCall?.resultDisplay?.entities?.map((entry) => [entry.title, entry.id]))
+      .toEqual([[first.nodeId, first.operationId], [replica.nodeId, replica.operationId]]);
+    await recordAgentNativeNodeOperation({ ...origin, ...first });
+    await expect(recordAgentNativeNodeOperation({ ...origin, ...first, nodeId: replica.nodeId })).rejects.toThrow('其他生成节点');
+    await settleAgentDispatch(task.id, dispatch, 'succeeded', { toolStep: { id: step.id, status: 'succeeded', toolCall: step.toolCall } });
+    expect(task.steps[0].toolCall?.nativeNodeOperations).toEqual([first, replica]);
+    expect(task.steps[0].toolCall?.resultDisplay?.entities).toHaveLength(2);
+    await expect(recordAgentNativeNodeOperation({ ...origin, ...replica })).rejects.toThrow('不匹配');
+    const secondRun = await startNativeNodes('next-call');
+    const next = { nodeId: first.nodeId, operationId: crypto.randomUUID() };
+    await expect(recordAgentNativeNodeOperation({ ...secondRun.origin, ...first })).rejects.toThrow('另一条工具调用');
+    await recordAgentNativeNodeOperation({ ...secondRun.origin, ...next });
+    expect(task.steps[1].toolCall?.nativeNodeOperations).toEqual([next]);
+  });
+
+  it('错误的任务、步骤、调用、派发与 MCP 身份不能附加原生回执', async () => {
+    const { task, origin } = await startNativeNodes();
+    const item = { ...origin, nodeId: 'node', operationId: crypto.randomUUID() };
+    fixture.save.mockClear();
+    for (const change of [{ taskId: 'other-task' }, { stepId: 'other-step' }, { callId: 'other-call' }, { dispatchId: 'other-dispatch' }]) {
+      await expect(recordAgentNativeNodeOperation({ ...item, ...change })).rejects.toThrow();
+    }
+    for (const nodeId of ['/tmp/imported', 'C:\\private\\file', 'line\nbreak']) {
+      await expect(recordAgentNativeNodeOperation({ ...item, nodeId })).rejects.toThrow('身份无效');
+    }
+    task.conversationId = 'mcp-control-project';
+    await expect(recordAgentNativeNodeOperation(item)).rejects.toThrow('不匹配');
+    expect(fixture.save).not.toHaveBeenCalled();
+    expect(task.steps[0].toolCall?.nativeNodeOperations).toBeUndefined();
+  });
+
+  it('节点回执保存期间停止，晚到的保存成功也不能开始付费', async () => {
+    const { origin } = await startNativeNodes();
+    const controller = new AbortController();
+    fixture.save.mockImplementationOnce(async () => { controller.abort(); });
+    const paid = vi.fn();
+    await expect(recordAgentNativeNodeOperation({ ...origin, signal: controller.signal, nodeId: 'n', operationId: crypto.randomUUID() })
+      .then(paid)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(paid).not.toHaveBeenCalled();
+  });
+
+  it('第二项无法保存时只放行第一项，部分批次换筛选条件也不能重投', async () => {
+    const { origin, task, step, dispatch } = await startNativeNodes();
+    const paid = vi.fn();
+    const first = { nodeId: 'node-a', operationId: crypto.randomUUID() };
+    await recordAgentNativeNodeOperation({ ...origin, ...first }).then(paid);
+    fixture.save.mockRejectedValueOnce(new Error('disk unavailable'));
+    await expect(recordAgentNativeNodeOperation({ ...origin, nodeId: 'node-b', operationId: crypto.randomUUID() }).then(paid))
+      .rejects.toBeInstanceOf(AgentDurabilityError);
+    expect(paid).toHaveBeenCalledOnce();
+    expect(task.status).toBe('paused');
+    await settleAgentDispatch(task.id, dispatch, 'failed', { toolStep: { id: step.id, status: 'failed', toolCall: step.toolCall } });
+    task.status = 'running';
+    await expect(startNativeNodes('changed-selection', 'b'.repeat(64))).rejects.toThrow('原生节点操作');
+    expect(task).toMatchObject({ status: 'paused', errorCode: 'AGENT_NATIVE_OPERATION_REPLAY' });
+    expect(task.dispatches).toHaveLength(1);
+  });
+
+  it('恢复成功批次后，改筛选表达式再运行同一节点会停在付费前', async () => {
+    const { task, step, dispatch, origin } = await startNativeNodes();
+    await recordAgentNativeNodeOperation({ ...origin, nodeId: 'original-node', operationId: crypto.randomUUID() });
+    await settleAgentDispatch(task.id, dispatch, 'succeeded', { toolStep: { id: step.id, status: 'succeeded', toolCall: step.toolCall } });
+    task.resumeCount = 1;
+    await expect(startNativeNodes('changed-selector', 'b'.repeat(64))).rejects.toThrow('原生节点操作');
+    expect(task.steps[1].status).toBe('skipped');
+    expect(task.steps[1].toolCall?.nativeNodeOperations).toBeUndefined();
+    expect(task.dispatches).toHaveLength(1);
+  });
+
   it('工具结论与原成功步骤在同一快照落盘，进程中断后仍保留身份与预算', async () => {
     const task = fixture.tasks[0];
     task.modelRounds = 7; task.toolCallCount = 19; task.resumeCount = 3;

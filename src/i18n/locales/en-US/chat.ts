@@ -537,6 +537,8 @@ const chat = {
   '你已暂停': 'Paused by you',
   '已达模型轮次上限': 'Model round limit reached',
   '已达工具调用上限': 'Tool call limit reached',
+  '尚未确认任务交付': 'Task delivery has not been confirmed',
+  '助手草稿': 'Assistant draft',
   '工具结果已达上限': 'Tool result limit reached',
   '上下文接近模型上限': 'Context is near the model limit',
   '已达任务总预算上限': 'Total task budget reached',

@@ -27,7 +27,7 @@ use dependencies::{
 };
 pub(crate) use manifest::validate_plugin_id;
 use manifest::{
-    ensure_host_compatibility, host_version_parts, parse_revision_with_resources,
+    ensure_host_compatibility, host_version_parts, parse_manifest_for_verification, parse_revision_with_resources,
     validate_compatibility_shape, validate_model_protocols, validate_package_resource_path,
     validate_source_digest, validate_tool_id,
 };
@@ -255,6 +255,8 @@ pub struct PluginRegistrationStatus {
     permissions: Vec<String>,
     declared_tool_ids: Vec<String>,
     snapshot_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    manifest_verified: Option<bool>,
     health_code: String,
     dependency_fingerprint: Option<String>,
     model_protocols: Vec<PluginModelProtocol>,
@@ -622,6 +624,7 @@ fn status_for(plugin_id: &str, record: Option<&PluginRegistration>) -> PluginReg
             .map(|item| item.declared_tool_ids.clone())
             .unwrap_or_default(),
         snapshot_verified: false,
+        manifest_verified: None,
         health_code: "unavailable".into(),
         dependency_fingerprint: None,
         model_protocols: Vec::new(),
@@ -1046,32 +1049,59 @@ pub async fn get_plugin_registration_status(
     app: AppHandle,
     webview: Webview,
     plugin_id: String,
+    manifest_json: Option<String>,
 ) -> Result<PluginRegistrationStatus, String> {
     ensure_trusted_caller(&webview)?;
+    if manifest_json.is_some() && webview.label() != "main" {
+        return Err("只有主窗口可以核对插件工具声明".into());
+    }
     validate_plugin_id(&plugin_id)?;
+    let manifest = manifest_json.as_deref().map(parse_manifest_for_verification).transpose()?;
     let private_dir = plugin_private_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = REGISTRY_LOCK.lock().map_err(|_| "插件信任注册表锁异常".to_string())?;
         let registry = read_registry_at(&private_dir)?;
-        Ok(health_status_at(&private_dir, &registry, &plugin_id))
+        Ok(health_status_at(&private_dir, &registry, &plugin_id, manifest.as_ref()))
     }).await.map_err(|_| "插件诊断未完成".to_string())?
 }
 
-fn health_status_at(private_dir: &Path, registry: &PluginRegistry, plugin_id: &str) -> PluginRegistrationStatus {
+fn health_status_at(private_dir: &Path, registry: &PluginRegistry, plugin_id: &str, manifest: Option<&Value>) -> PluginRegistrationStatus {
     let record = registry.plugins.get(plugin_id);
     let mut status = status_for(plugin_id, record);
+    status.manifest_verified = manifest.map(|_| false);
     let Some(record) = record else { status.health_code = "missing".into(); return status; };
     let Some(active) = record.active.as_ref() else { status.health_code = "invalid".into(); return status; };
-    status.snapshot_verified = read_verified_source_at(private_dir, plugin_id, active).is_ok()
-        && read_verified_ui_source_at(private_dir, plugin_id, active).is_ok()
-        && active.resources.iter().all(|resource| read_verified_resource_at(private_dir, plugin_id, active, &resource.id).is_ok());
     status.dependency_fingerprint = dependency_fingerprint(registry, plugin_id).ok();
-    status.health_code = if !status.snapshot_verified || ensure_native_execution_approved(active).is_err() { "invalid" }
+    let approved = ensure_native_execution_approved(active).is_ok();
+    let candidate = manifest.filter(|_| record.enabled && active.runtime == "javascript" && approved && status.dependency_fingerprint.is_some());
+    let verification = verify_registration_snapshot_at(private_dir, plugin_id, active, candidate);
+    status.snapshot_verified = verification.is_ok();
+    if let Some(verified) = status.manifest_verified.as_mut() {
+        *verified = verification.unwrap_or(false);
+    }
+    status.health_code = if !status.snapshot_verified || !approved { "invalid" }
         else if !record.enabled { "disabled" }
         else if status.dependency_fingerprint.is_none() { "blocked" }
         else { "ready" }.into();
     if status.health_code == "ready" { status.model_protocols = active.model_protocols.clone(); }
     status
+}
+
+fn verify_registration_snapshot_at(private_dir: &Path, plugin_id: &str, active: &PluginRevision, manifest: Option<&Value>) -> Result<bool, String> {
+    let source = read_verified_source_at(private_dir, plugin_id, active)?;
+    let ui = read_verified_ui_source_at(private_dir, plugin_id, active)?;
+    let mut payloads = Vec::new();
+    for resource in &active.resources {
+        let bytes = read_verified_resource_at(private_dir, plugin_id, active, &resource.id)?;
+        if manifest.is_some() {
+            payloads.push(PluginPackageResourcePayload { id: resource.id.clone(), bytes });
+        }
+    }
+    // 普通诊断只逐项核验快照。主窗口还要用这些私有字节重算安装时的完整版本摘要。
+    Ok(manifest.is_some_and(|value| {
+        parse_revision_with_resources(value, &source, ui.as_deref(), &payloads)
+            .is_ok_and(|(id, parsed)| id == plugin_id && revision_security_manifest_matches(active, &parsed))
+    }))
 }
 
 pub(crate) fn load_plugin_for_execution<R: Runtime>(

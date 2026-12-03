@@ -2,7 +2,7 @@
  * Agent 工具的注册、可用性过滤与本地 schema 校验中心；实际权限仍由 Policy Engine 决定。
  */
 import { useAppStore } from '../../store/useAppStore';
-import type { AgentMode, AgentToolDisplaySnapshot } from '../../types/agent';
+import type { AgentEpisodeDeliveryReceipt, AgentMode, AgentToolDisplaySnapshot } from '../../types/agent';
 import type { ProposedToolCall, ToolResultSummary, WebSource } from '../../types/chat';
 import type { McpContent } from '../../types/mcp';
 import type { SkillReadBudget } from './skillReadService';
@@ -35,6 +35,8 @@ export interface AgentToolContext {
   conversationId: string;
   /** 由本机 MCP 控制桥提供，只在本次工具调用中使用。 */
   mcpSessionId?: string;
+  /** 原生生成准备好后，由宿主把真实操作绑定到正在执行的工具步骤。 */
+  recordNativeNodeOperation?: (nodeId: string, operationId: string) => Promise<void>;
   mode: AgentMode;
   /** 任务级工具上限；缺省表示不额外限制，空数组表示无工具。 */
   toolAllowlist?: string[];
@@ -59,6 +61,9 @@ export interface AgentToolExecutionResult {
   /** 仅由 MCP 控制层返回的瞬时富内容；不得进入模型上下文、消息或任务持久化。 */
   mcpContent?: McpContent[];
   resultPolicy?: AgentResultPolicy;
+  episodeDelivery?: AgentEpisodeDeliveryReceipt;
+  /** 本次建集结束时宿主发布的画布，仅供同一轮只读核验，不作为后续工具的执行上下文。 */
+  episodeDeliveryCanvas?: import('../../types/project').CanvasContext;
 }
 
 export interface AgentToolDefinition<TInput = unknown> {

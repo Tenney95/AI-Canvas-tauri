@@ -4,6 +4,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   clearAgentToolRegistryForTests,
+  getAvailableAgentTools,
   getAgentTool,
   prepareAgentToolCall,
   registerAgentTool,
@@ -96,9 +97,19 @@ describe('MCP tool catalog', () => {
     try {
       useAppStore.setState({ config: { ...config, comfyUIUrl: 'http://127.0.0.1:8188' } });
       expect(describeMcpToolCatalog(mcp, { names }).tools.map((tool) => tool.name)).toEqual(names);
+      for (const mode of ['collaborative', 'autonomous'] as const) {
+        const available = getAvailableAgentTools({ ...assistant, taskId: '', mode }).map((tool) => tool.id);
+        expect(available).toContain('canvas_run_nodes');
+        expect(available).not.toContain('comfyui_execute_workflow');
+      }
+      for (const forbidden of [{ ...assistant, mode: 'plan' as const }, { ...assistant, projectId: 'assistant-global' },
+        { ...assistant, mcpSessionId: 'other-session' }, { ...assistant, conversationId: 'mcp-control-other' }]) {
+        expect(getAvailableAgentTools(forbidden).map((tool) => tool.id)).not.toContain('canvas_run_nodes');
+      }
       for (const call of calls) {
         expect(searchMcpToolCatalog(mcp, { query: call.toolId }).tools[0]?.name).toBe(call.toolId);
         expect(prepareAgentToolCall(call, mcp).ok).toBe(true);
+        // 只有目录上下文，没有实际助手任务和选区，不能把发现结果当成执行凭据。
         expect(prepareAgentToolCall(call, assistant).ok).toBe(false);
         expect(prepareAgentToolCall(call, otherCanvas).ok).toBe(false);
       }

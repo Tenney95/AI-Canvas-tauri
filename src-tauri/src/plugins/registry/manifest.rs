@@ -537,6 +537,14 @@ pub(super) fn ensure_host_compatibility(minimum: Option<&str>, capabilities: &[S
     Ok(())
 }
 
+/// 先按 IPC 传来的原文检查大小，再解析主窗口请求核对的声明。
+pub(super) fn parse_manifest_for_verification(json: &str) -> Result<Value, String> {
+    if json.len() > MAX_MANIFEST_BYTES {
+        return Err("插件 Manifest 超过 64 KiB 上限".into());
+    }
+    serde_json::from_str(json).map_err(|_| "待核对的插件 Manifest 不是有效 JSON".into())
+}
+
 pub(super) fn parse_revision_with_resources(
     manifest: &Value,
     source: &str,

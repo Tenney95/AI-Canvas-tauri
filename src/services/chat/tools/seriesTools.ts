@@ -6,7 +6,7 @@
 import { useAppStore } from '../../../store/useAppStore';
 import { listEpisodes, seriesOwnerId } from '../../../store/store.utils';
 import { readScopedSeriesMaterial, readSeriesSource, type SeriesSplitMaterialScope } from '../../seriesSourceService';
-import { registerAgentTool, type AgentToolExecutionResult } from '../toolRegistry';
+import { registerAgentTool, type AgentToolContext, type AgentToolExecutionResult } from '../toolRegistry';
 import type { AgentToolSchema } from '../agentToolSchemas';
 import {
   CREATIVE_FIELD_IDS,
@@ -14,10 +14,12 @@ import {
 } from '../../seriesCreativeService';
 import type { CanvasProject, EpisodeCreativeInfo } from '../../../types';
 import { needsNativeEpisodeContent, type NativeProjectViewBinding } from '../../../store/nativeProjectView';
-import { captureLegacyEpisodeContext } from '../../projectExecutionContext';
+import { captureLegacyEpisodeContext, isProjectExpectedContextCurrent } from '../../projectExecutionContext';
+import { isAssistantNativeCanvasContext } from '../agentProjectContext';
 import { isWorkbenchAgentTaskInScope } from '../../episodeWorkspaceScope';
 import { EpisodeEditorWriteBlockedError, prepareEpisodeEditorRebase, withEpisodeEditorWrite } from '../../episodeEditorSessionService';
 import { AGENT_RESULT_PREVIEW_CHARS } from '../agentResultService';
+import { digestEpisodeDeliveryItem } from '../agentCompletionReview';
 
 /** 单次回给模型的正文上限；原著动辄几十万字，必须分段读。 */
 const MAX_TEXT_CHUNK = 6000;
@@ -37,6 +39,85 @@ interface EpisodeReadInput {
 
 interface SplitInput {
   episodes: Array<{ title?: string; outline: string }>;
+}
+
+async function splitEpisodes(context: AgentToolContext, input: SplitInput): Promise<AgentToolExecutionResult> {
+  const initial = useAppStore.getState();
+  const target = initial.projects.find((project) => project.id === context.projectId);
+  const checkState = '请用 series_get_state 核对当前剧集，必要时用 episode_read 查看已创建分集。不要重新提交这批分集。';
+  let projectChanged = false;
+  const original = initial.projectExecutionContext;
+  const handoff: { writing?: boolean; frozen?: boolean; changed?: boolean; canvas?: AgentToolExecutionResult['episodeDeliveryCanvas'] } = {};
+  const stop = useAppStore.subscribe((state, previous) => {
+    if (state.currentProjectId !== context.projectId) projectChanged = true;
+    if (!handoff.writing || original?.kind !== 'canvas') return;
+    if (state.projectLoadStatus !== 'ready' || state.isCreatingProject || state.isReturningToStartPage) handoff.changed = true;
+    const was = previous.projectExecutionContext, next = state.projectExecutionContext;
+    if (was?.runtimeEpoch === next?.runtimeEpoch) return;
+    if (!handoff.frozen && was?.runtimeEpoch === original.runtimeEpoch && next === null) handoff.frozen = true;
+    else if (handoff.frozen && !handoff.canvas && was === null && next?.kind === 'canvas') handoff.canvas = next;
+    else handoff.changed = true;
+  });
+  try {
+    const itemDigests = await Promise.all(input.episodes.map(digestEpisodeDeliveryItem));
+    const before = useAppStore.getState();
+    context.signal.throwIfAborted();
+    const currentTarget = before.projects.find((project) => project.id === context.projectId);
+    if (!target || !currentTarget || initial.currentProjectId !== context.projectId || projectChanged
+      || before.currentProjectId !== context.projectId || currentTarget.parentId !== target.parentId) {
+      return { status: 'error', summary: '目标项目已变化，未创建分集', errorCode: 'SERIES_CHANGED',
+        modelContent: '目标项目已变化，未提交分集创建。请先确认当前剧集。', retryable: false };
+    }
+    const existingIds = new Set(before.projects.map((project) => project.id));
+    const entries = input.episodes.map((episode) => ({ name: episode.title, outline: episode.outline }));
+    handoff.writing = isAssistantNativeCanvasContext(context) && original?.kind === 'canvas'
+      && isProjectExpectedContextCurrent(original, before);
+    const createdIds = await before.addEpisodes(entries);
+    if (createdIds.length === 0) {
+      return { status: 'error', summary: '分集创建失败', modelContent: `本次未确认创建任何新分集。${checkState}`,
+        errorCode: 'SERIES_SPLIT_FAILED', retryable: false };
+    }
+    const current = useAppStore.getState();
+    if (context.signal.aborted || projectChanged || current.currentProjectId !== context.projectId
+      || createdIds.length > entries.length || new Set(createdIds).size !== createdIds.length
+      || createdIds.some((id) => existingIds.has(id))) {
+      // 写入已经开始，交给执行器保留“结果未知”，之后只能核实。
+      throw new Error(`分集创建结果尚未核实。${checkState}`);
+    }
+    // 普通项目第一次拆分时，Store 会把原画布挂到新建的剧集下。
+    const active = current.projects.find((project) => project.id === context.projectId);
+    const ownerId = active && seriesOwnerId(current.projects, active.id);
+    const episodes = createdIds.map((id) => current.projects.find((project) => project.id === id));
+    if (!ownerId || !current.projects.some((project) => project.id === ownerId && !project.parentId)
+      || (target.parentId && target.parentId !== ownerId) || episodes.some((episode) => episode && episode.parentId !== ownerId)) {
+      throw new Error(`分集归属尚未核实。${checkState}`);
+    }
+    const confirmed = current.projectLoadStatus === 'ready' && episodes.every(Boolean);
+    const partial = entries.length - createdIds.length;
+    const next = handoff.canvas;
+    const verifiedCanvas = confirmed && !partial && !handoff.changed && original?.kind === 'canvas' && next
+      && next === current.projectExecutionContext && next.projectId === ownerId && original.projectId === ownerId
+      && next.canvasId === original.canvasId && next.canvasId === context.projectId && !!next.episodeId
+      && !!active && next.episodeId === nativeEpisodeId(active) && next.runtimeEpoch !== original.runtimeEpoch
+      && next.canvasRevision === original.canvasRevision
+      && next.modelGeneration === 1 && next.projectEpoch === original.projectEpoch + createdIds.length
+      && next.canvasEpoch === original.canvasEpoch + (original.episodeId === null ? 1 : 0)
+      && (original.episodeId === null || next.episodeId === original.episodeId);
+    return {
+      status: 'success',
+      summary: partial ? `已创建 ${createdIds.length} 个分集画布，另有 ${partial} 个未创建` : `已创建 ${createdIds.length} 个分集画布`,
+      ...(confirmed ? { episodeDelivery: { ownerId, itemDigests, createdIds } } : {}),
+      ...(verifiedCanvas ? { episodeDeliveryCanvas: next } : {}),
+      modelContent: JSON.stringify({
+        created: episodes.map((episode, index) => episode ? { episodeNo: episode.episodeNo, name: episode.name } : { id: createdIds[index] }),
+        createdIds,
+        partial: partial || undefined,
+        ...(!confirmed ? { note: `分集目录尚未核实本次提交。${checkState}` } : {}),
+      }),
+    };
+  } finally {
+    stop();
+  }
 }
 
 interface UpdateCreativeFieldInput {
@@ -531,38 +612,7 @@ export function registerSeriesAgentTools(): Array<() => void> {
       effect: 'canvas_write',
       authorize: authorizeCurrentProject,
       summarizeInput: (input) => `拆分为 ${input.episodes.length} 个分集画布`,
-      execute: async (_context, input): Promise<AgentToolExecutionResult> => {
-        const entries = input.episodes.map((episode) => ({
-          name: episode.title,
-          outline: episode.outline,
-        }));
-        const createdIds = await useAppStore.getState().addEpisodes(entries);
-        if (createdIds.length === 0) {
-          return {
-            status: 'error',
-            summary: '分集创建失败',
-            modelContent: '本次未确认创建任何新分集，请核对项目后重试',
-            errorCode: 'SERIES_SPLIT_FAILED',
-            retryable: true,
-          };
-        }
-        const projects = useAppStore.getState().projects;
-        const created = createdIds.map((id) => {
-          const episode = projects.find((project) => project.id === id);
-          return episode ? { episodeNo: episode.episodeNo, name: episode.name } : { id };
-        });
-        const partial = entries.length - createdIds.length;
-        return {
-          status: 'success',
-          summary: partial > 0 ? `已创建 ${createdIds.length} 个分集画布，另有 ${partial} 个未创建`
-            : `已创建 ${createdIds.length} 个分集画布`,
-          modelContent: JSON.stringify({
-            created,
-            createdIds,
-            partial: partial > 0 ? partial : undefined,
-          }),
-        };
-      },
+      execute: splitEpisodes,
     }),
   ];
 }

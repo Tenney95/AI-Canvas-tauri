@@ -210,6 +210,19 @@ export interface AgentToolDisplaySnapshot {
   note?: string;
 }
 
+/** itemDigests 按提交顺序覆盖整批，createdIds 只记录已核对归属的连续前缀。 */
+export interface AgentEpisodeDeliveryReceipt {
+  ownerId: string;
+  itemDigests: string[];
+  createdIds: string[];
+}
+
+/** 来自原生准备记录。只有原生媒体账本能说明这次操作有没有提交、产物是否已交付。 */
+export interface AgentNativeNodeOperation {
+  nodeId: string;
+  operationId: string;
+}
+
 export interface AgentToolCallSnapshot {
   callId: string;
   toolId: string;
@@ -225,6 +238,9 @@ export interface AgentToolCallSnapshot {
   inputFingerprint?: string;
   canvasCheckpoint?: AgentCanvasCheckpoint;
   resultReference?: AgentResultReference;
+  episodeDelivery?: AgentEpisodeDeliveryReceipt;
+  nativeNodeOperations?: AgentNativeNodeOperation[];
+  nativeOperationResumeCount?: number;
 }
 
 /** 调用前后持久化的安全回执；dispatched 不证明远端已受理。 */
@@ -438,6 +454,13 @@ export interface AgentTask {
   status: AgentTaskStatus;
   steps: AgentStep[];
   dispatches?: AgentDispatchRecord[];
+  /** 首次规划前冻结的选区；继续任务时仍按当时的节点解释“选中的节点”。 */
+  nativeRunSelectedNodeIds?: string[];
+  completionReview?: {
+    state: 'checking' | 'answer' | 'repair' | 'blocked';
+    expectedCount?: number;
+    baselineStepCount?: number;
+  };
   creationProfile?: CreationProfileSnapshot;
   /** 组合包准备未完成时，暂停/重启不能绕过异步能力与持久化前置条件。 */
   creationProfilePreparation?: 'pending' | 'ready' | 'failed';

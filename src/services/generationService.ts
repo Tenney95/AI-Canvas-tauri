@@ -35,12 +35,14 @@ import { completeRunningHubNodeTask } from './ai/providers/runninghubWorkflow';
 import { registerCanvasDerivation, isCanvasDerivationFresh, completeCanvasDerivation } from './canvasDerivationGuard';
 import { videoInputFingerprint, videoInputFingerprintMaterial } from './videoBatchPlanning';
 import { registerNativeVideoSubmissionGuard } from './ai/nativeMedia/nativeVideoSubmission';
+import { bindNativeMediaOperationObserver, readNativeMediaOperationObserver, readNativeMediaOrigin, type NativeMediaOperationObserver } from './ai/nativeMedia/nativeMediaOrigin';
+import { isMediaOperationActive } from './ai/polling/pendingTaskLedger';
 import { nativeMediaInputMaterial } from './ai/nativeMedia/nativeMediaInput';
 import { nativeMediaOutputArtifactId } from './ai/nativeMedia/nativeMediaCollectionCanvas';
 import { beginComfyNodeDelivery, cancelNodePolling, cleanupNodePolling, completeComfyNodeTask, completeMediaNodeTask, getPendingTasksForProject, pauseComfyNodeDelivery, pauseMediaNodeTask, pauseMediaTask, prepareMediaNodeGeneration, registerMediaNodeOperation, registerNodePolling, isMediaTaskPausedError, refreshNativeMediaNodeRecovery } from './pollManager';
 import { isNativeMediaNodeBusy, trackNativeMediaNodeRun } from './pollManager';
 import { isProjectExpectedContextCurrent } from './projectExecutionContext';
-import { resolveGenerationNodeData } from '../utils/nodeGeneration';
+import { getGenerationNodeType, getMediaGenerationCategory, resolveGenerationNodeData } from '../utils/nodeGeneration';
 import { applyGenerationCameraPrompt } from './shotlistPromptService';
 import { resolveImageOutputsPerJob, resolveImageParameterCapability } from './ai/mediaModelCapabilities';
 import { resolveConfiguredImageBackground, resolveConfiguredImageQuality } from './ai/modelCapabilityValidation';
@@ -145,6 +147,8 @@ export interface GenerationOptions {
   comfyH3ExpectedSettings?: string;
   history?: 'transient';
   silent?: boolean;
+  /** 每个真实节点的原生回执都要先关联到宿主任务，再提交生成。 */
+  onNativeOperationPrepared?: NativeMediaOperationObserver;
   onNativeResultCommitted?: (operationId: string, revision: number) => void;
 }
 
@@ -178,6 +182,21 @@ export function usesSequentialImageBatch(
   if (provider !== 'general') return false;
   const capability = resolveImageParameterCapability(model, provider, config);
   return capability?.supportsBatch === false || capability?.maxBatchCount === 1;
+}
+
+export function resolveSequentialImageBatch(nodeId: string, data: BaseNodeData,
+  state: Pick<AppState, 'projectExecutionContext' | 'config' | 'edges'>, provider: string, model: string, workflowId?: string,
+): { count: number; assistantInputIssue?: string } {
+  const count = Math.min(MAX_IMAGE_BATCH_COUNT, Math.max(1, Math.floor(Number(data.batchCount) || 1)));
+  if (getGenerationNodeType(data.type) !== 'ai-image' || count === 1) return { count: 0 };
+  const native = state.projectExecutionContext?.modelGeneration === 1;
+  const nativeSplit = native && !workflowId && !['apimart', 'runninghub'].includes(provider);
+  if (!nativeSplit && !usesSequentialImageBatch(provider, model, state.config, workflowId)) return { count: 0 };
+  // 子节点不复制输入连线，原始图片节点还会在第一张交付时替换自身素材。
+  if (native && (data.type === 'source-image' || state.edges?.some((edge) => edge.target === nodeId))) {
+    return { count, assistantInputIssue: '逐张生成无法为每个子节点保留原素材或输入连线，请将节点生成数量设为 1 后再运行' };
+  }
+  return { count };
 }
 
 function currentImageBatch(nodeId: string): SequentialImageBatch | undefined {
@@ -377,8 +396,9 @@ export async function executeGeneration(
   const store = useAppStore.getState();
   const notify: typeof store.showToast = (...args) => { if (!batchOptions?.silent) store.showToast(...args); };
   const updateResult = batchOptions?.history === 'transient' ? store.updateNodeDataTransient : store.updateNodeData;
-  const data = resolveGenerationNodeData(passData ?? store.nodes.find((n) => n.id === nodeId)?.data);
-  if (!data) return { success: false, message: '节点不存在' };
+  const originalData = passData ?? store.nodes.find((n) => n.id === nodeId)?.data;
+  const data = resolveGenerationNodeData(originalData);
+  if (!data || !originalData) return { success: false, message: '节点不存在' };
   if (data.type === 'ai-image' && data.outpaintInput
     && (typeof data.outpaintInput.url !== 'string' || !data.outpaintInput.url.trim())) {
     const message = '扩图垫图不可用，请重新打开原图创建扩图';
@@ -387,6 +407,18 @@ export async function executeGeneration(
   }
 
   const nodeType = data?.type;
+  const executionContext = store.projectExecutionContext;
+  const nativeCanvas = executionContext?.kind === 'canvas' && executionContext.modelGeneration === 1 ? executionContext : undefined;
+  const mediaSubmission = !!getMediaGenerationCategory(nodeType);
+  const onPrepared = batchOptions?.onNativeOperationPrepared;
+  if (onPrepared && (!nativeCanvas || !mediaSubmission || !store.nodes.some((node) => node.id === nodeId))) {
+    return { success: false, message: '此节点缺少可关联的原生媒体回执，未提交生成' };
+  }
+  // 手动或 MCP 先开始时不能借用助手回执；助手先领取后，其他入口也要等它释放。
+  if (nativeCanvas && (readNativeMediaOperationObserver(nativeCanvas.canvasId, nodeId)
+    || onPrepared && (isMediaOperationActive(nativeCanvas.canvasId, nodeId) || readNativeMediaOrigin(nativeCanvas.canvasId, nodeId)))) {
+    return { success: false, message: '此媒体节点已有活动调用，未重新提交' };
+  }
   const rawPrompt = overridePrompt ?? (data?.prompt as string) ?? '';
   if (nodeType === 'ai-video' && store.projectExecutionContext?.modelGeneration === 1) {
     const original = store.nodes.find((node) => node.id === nodeId);
@@ -456,16 +488,16 @@ export async function executeGeneration(
   let effectivePrompt = resolveProjectGenerationPrompt({
     prompt: rawPrompt, data, settings: projectSettings, customStyles: store.customStyles,
   });
-  const sequentialCount = Math.min(MAX_IMAGE_BATCH_COUNT, Math.max(1, Math.floor(Number(data.batchCount) || 1)));
-  const nativeSequentialImages = store.projectExecutionContext?.modelGeneration === 1 && !workflowId && !['apimart', 'runninghub'].includes(nodeProvider);
-  if (nodeType === 'ai-image' && sequentialCount > 1 && (nativeSequentialImages || usesSequentialImageBatch(nodeProvider, nodeModel, store.config, workflowId))) {
+  const batchPlan = resolveSequentialImageBatch(nodeId, originalData, store, nodeProvider, nodeModel, workflowId);
+  if (batchPlan.count) {
+    if (onPrepared && batchPlan.assistantInputIssue) return { success: false, message: batchPlan.assistantInputIssue };
     if (postProcess) {
       const message = resolveImageOutputsPerJob(nodeModel, nodeProvider, store.config) > 1
         ? '固定多候选模型暂不支持图片后处理，请选择单图模型' : '批量生成暂不支持图片后处理，请将数量设为 1';
       notify(message, 'error');
       return { success: false, message };
     }
-    return runSequentialImageBatch(nodeId, sequentialCount, { ...data, provider: nodeProvider, model: nodeModel, workflowId }, rawPrompt, lease, batchOptions);
+    return runSequentialImageBatch(nodeId, batchPlan.count, { ...data, provider: nodeProvider, model: nodeModel, workflowId }, rawPrompt, lease, batchOptions);
   }
   if (nodeType === 'ai-image' || nodeType === 'ai-video') {
     try {
@@ -479,9 +511,7 @@ export async function executeGeneration(
   }
 
   const submittingProjectId = store.currentProjectId;
-  const mediaSubmission = ['ai-image', 'ai-animation', 'ai-panorama', 'ai-video', 'ai-audio'].includes(nodeType);
   const localComfyTask = !!workflowId && !cloudWorkflow;
-  const executionContext = store.projectExecutionContext;
   const nativeComfyVideoContext = nodeType === 'ai-video' && localComfyTask
     && executionContext?.kind === 'canvas' && executionContext.modelGeneration === 1 ? executionContext : undefined;
   if (mediaSubmission || localComfyTask) {
@@ -555,7 +585,15 @@ export async function executeGeneration(
   };
 
   const generationFinished = nativeWorkflow && trackNativeMediaNodeRun(nativeWorkflow.canvasId, nodeId, cancellation);
+  let releaseObserver: (() => void) | undefined;
   try {
+    if (nativeCanvas && onPrepared) {
+      releaseObserver = bindNativeMediaOperationObserver(nativeCanvas.canvasId, nodeId, async (actualNodeId, operationId) => {
+        await assertLease();
+        await onPrepared(actualNodeId, operationId);
+        await assertLease();
+      });
+    }
     store.updateNodeDataTransient(nodeId, { status: 'loading', error: undefined, videoTaskState: undefined, mediaTaskState: undefined });
     if (nodeType === 'ai-image' || nodeType === 'ai-animation') {
       const isAnimation = nodeType === 'ai-animation';
@@ -1034,6 +1072,7 @@ export async function executeGeneration(
     notify(msg, 'error');
     return { success: false, message: msg };
   } finally {
+    releaseObserver?.();
     if (!mediaDelivered && taskReceipt) pauseMediaTask(taskReceipt, undefined, isStillCurrentSubmission() ? 'delivery_pending' : 'canvas_changed');
     if (comfyTaskId) pauseComfyNodeDelivery(nodeId, comfyTaskId, isStillCurrentSubmission, comfyDeliveryError);
     if (savingSignal) cleanupNodePolling(nodeId, savingSignal);

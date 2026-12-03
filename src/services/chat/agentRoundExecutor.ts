@@ -11,6 +11,8 @@ import { estimateTokens } from './tokenEstimate';
 import { isMcpGlobalToolContext } from '../mcp/mcpSettingsScope';
 import { isGeneralAssistantScope, isGeneralAssistantToolContext } from './assistantScope';
 import { useAppStore } from '../../store/useAppStore';
+import { seriesOwnerId } from '../../store/store.utils';
+import { configValuesEqual } from '../configPatch';
 import { isWorkbenchAgentTaskInScope, isWorkbenchTeamTaskInScope } from '../episodeWorkspaceScope';
 import { getPreparedProviderCatalogApproval, MAX_PROVIDER_MODEL_SELECTION, validateProviderModelSelection } from './providerModelCatalogService';
 import {
@@ -58,19 +60,22 @@ import {
   evaluateAgentLifetimeUsage,
   isAgentTaskBudgetLimited,
 } from './agentBudgetService';
-import { drainAgentInterjections } from './agentInterjection';
+import { drainAgentInterjections, type AgentInterjection } from './agentInterjection';
 import { buildAssistantToolGuidance } from './agentPromptGuidance';
 import { addAgentTaskMetrics, appendAgentEvent } from './agentJournal';
 import {
   findSucceededDuplicateWrite,
   fingerprintToolInput,
+  isAgentNativeNodeId,
+  unmaterializedToolDispatches,
 } from './agentCheckpointService';
 import { emitAgentLifecycleEvent } from './agentLifecycle';
 import { createSkillReadBudget } from './skillReadService';
-import { AgentDurabilityError, beginAgentDispatch, digestAgentDispatchInput, settleAgentDispatch } from './agentDurabilityService';
+import { AgentDurabilityError, beginAgentDispatch, digestAgentDispatchInput, recordAgentNativeNodeOperation, settleAgentDispatch } from './agentDurabilityService';
 import { AGENT_RESULT_PAGE_CHARS, AGENT_RESULT_PREVIEW_CHARS, captureAgentResult } from './agentResultService';
-import { assertAgentProjectContext, captureAgentProjectScope } from './agentProjectContext';
+import { assertAgentProjectContext, captureAgentProjectScope, isAssistantNativeCanvasContext } from './agentProjectContext';
 import { isProjectExpectedContextCurrent, ProjectExecutionContextError } from '../projectExecutionContext';
+import { digestEpisodeDeliveryItem, getEpisodeDeliveryState, isEpisodeDeliveryTopic, matchesEpisodeRepairInput, reviewAgentCompletion } from './agentCompletionReview';
 
 // 每次 runAgentLoop 都创建自己的 messages 数组；恢复候选跨只读轮次保留，
 // 不包含当前执行段新完成的步骤，也不写入 Store/IndexedDB。数组释放后自动回收。
@@ -79,6 +84,8 @@ const toolGuidanceMessages = new WeakMap<AssistantModelMessage[], AssistantModel
 
 export interface AgentRoundCallbacks {
   onTextDelta?: (delta: string) => void;
+  onTextReset?: () => void;
+  onDeliveryDraft?: (draft: string) => void;
   onReasoningDelta?: (delta: string) => void;
   onComplete?: (fullText: string) => void;
   onToolResult?: (result: ToolResultSummary) => void;
@@ -86,8 +93,22 @@ export interface AgentRoundCallbacks {
   onError?: (error: string) => void;
 }
 
+/** 只在当前执行段使用。重启后不能凭上次模型的分集清单重新写入。 */
+export interface AgentDeliveryRun {
+  userUpdates: string[];
+  pendingUpdates?: AgentInterjection[];
+  splitCallIds: Set<string>;
+  splitDenied?: boolean;
+  repairing?: boolean;
+  repairReads?: Set<string>;
+  baselineStepCount?: number;
+  repairGuidance?: AssistantModelMessage;
+  mixedDraft?: string;
+}
+
 export interface AgentRoundOptions {
   taskId: string;
+  deliveryRun?: AgentDeliveryRun;
   /** 执行段入口冻结的legacy scope，不能在上下文读取/轮次之间重新捕获。 */
   projectScope?: AgentTask['projectScope'];
   /** 当前执行段指定的文本模型，不持久化到任务。 */
@@ -123,7 +144,9 @@ export interface ExecutedToolCall {
   /** 瞬时结果交付失败，不改变工具已执行的真实状态或持久化审计。 */
   mcpResultError?: boolean;
   /** 仅供串行编排使用；固定在工具返回时，不吸收后续回调造成的画布变化。 */
-  canvasRevisionAfter?: number;
+  canvasAfter?: { revision: number; historyIndex: number };
+  episodeCompletion?: { stepId: string; canvas: NonNullable<AgentToolExecutionResult['episodeDeliveryCanvas']>;
+    receipt: NonNullable<AgentToolExecutionResult['episodeDelivery']> };
 }
 
 const MCP_TEXT_RESULT_MAX_BYTES = 512 * 1024;
@@ -328,6 +351,13 @@ export function buildToolInputDisplay(
   }
 }
 
+function toolResultDisplay(result: AgentToolExecutionResult, call: NonNullable<AgentStep['toolCall']>) {
+  const receiptDisplay = call.nativeNodeOperations?.length ? call.resultDisplay : undefined;
+  if (!receiptDisplay) return sanitizeToolDisplay(result.display);
+  if (!result.display) return receiptDisplay;
+  return sanitizeToolDisplay({ ...result.display, entities: [...(receiptDisplay.entities ?? []), ...(result.display.entities ?? [])] });
+}
+
 /**
  * 一个工具调用允许的自动重试次数。
  * 只有只读工具在瞬时错误时重试；付费媒体、画布写入、文件写入和永久删除永不自动重试。
@@ -395,6 +425,7 @@ export async function executePreparedToolCall(
   step: AgentStep,
   policyMode?: AgentMode,
   checkpointReplayStepIds?: ReadonlySet<string>,
+  recheckDelivery?: () => void,
 ): Promise<ExecutedToolCall> {
   assertAgentTaskActive(taskId, context.signal);
   const startedAt = Date.now();
@@ -411,7 +442,8 @@ export async function executePreparedToolCall(
     // 审批等待、前序读取和重试退避期间，停止/降级/撤权都必须即时生效。
     assertAgentTaskActive(taskId, context.signal);
     const currentTask = getTask(taskId);
-    const executionContext = { ...context, mode: resolveAgentExecutionMode(currentTask, policyMode) };
+    const executionContext: AgentToolContext = { ...context, mode: resolveAgentExecutionMode(currentTask, policyMode) };
+    delete executionContext.recordNativeNodeOperation;
     try { assertAgentProjectContext(useAppStore.getState(), executionContext); }
     catch {
       return rejectPreparedToolCall(taskId, call, prepared, step, 'CONTEXT_REFRESH_REQUIRED',
@@ -489,41 +521,68 @@ export async function executePreparedToolCall(
     try {
       assertAgentTaskActive(taskId, context.signal);
       const inputDigest = await digestAgentDispatchInput(call.toolId, prepared.input);
+      const revalidate = (checkRevision = true) => {
+        assertAgentTaskActive(taskId, context.signal);
+        assertAgentProjectContext(useAppStore.getState(), executionContext, { checkRevision });
+        recheckDelivery?.();
+        const live = getTask(taskId);
+        if (getAgentTool(call.toolId) !== prepared.definition
+          || (live.toolAllowlist !== undefined && !live.toolAllowlist.includes(call.toolId))) {
+          throw new Error('保存执行记录期间工具已变更或被撤权，未执行工具');
+        }
+        executionContext.mode = resolveAgentExecutionMode(live, policyMode);
+        const freshPolicy = evaluateAgentToolPolicy(prepared.definition, prepared.input, executionContext);
+        const liveStep = live.steps.find((item) => item.id === step.id);
+        if (freshPolicy.outcome === 'deny'
+          || (freshPolicy.outcome === 'require_approval' && liveStep?.approval?.status !== 'approved')) {
+          throw new Error('保存执行记录期间权限已变化，未执行工具');
+        }
+        const liveWorkbenchAgentScope = prepared.definition.effect === 'read'
+          && live.projectId === context.projectId && live.conversationId === context.conversationId
+          && isWorkbenchAgentTaskInScope(useAppStore.getState(), live, call.toolId);
+        if (live.workbenchTarget && !liveWorkbenchAgentScope) {
+          throw new Error('保存执行记录期间工作台目标或只读工具范围已失效，未执行工具');
+        }
+        if (!globalScopeActive && !workbenchScopeActive && !liveWorkbenchAgentScope
+          && useAppStore.getState().currentProjectId !== context.projectId) {
+          throw new Error('保存执行记录期间项目已切换，未执行工具');
+        }
+        if (prepared.definition.effect === 'canvas_write' && context.baseRevision !== undefined
+          && useAppStore.getState().getCurrentRevision() !== context.baseRevision) {
+          throw new Error('保存执行记录期间画布已变化，未执行工具');
+        }
+      };
       dispatch = await beginAgentDispatch({
         taskId, kind: 'tool', toolId: call.toolId, stepId: step.id,
-        effect: prepared.definition.effect, inputDigest, signal: context.signal,
-        revalidate: () => {
-          assertAgentTaskActive(taskId, context.signal);
-          assertAgentProjectContext(useAppStore.getState(), executionContext);
-          const live = getTask(taskId);
-          if (getAgentTool(call.toolId) !== prepared.definition
-            || (live.toolAllowlist !== undefined && !live.toolAllowlist.includes(call.toolId))) {
-            throw new Error('保存执行记录期间工具已变更或被撤权，未执行工具');
-          }
-          executionContext.mode = resolveAgentExecutionMode(live, policyMode);
-          const freshPolicy = evaluateAgentToolPolicy(prepared.definition, prepared.input, executionContext);
-          const liveStep = live.steps.find((item) => item.id === step.id);
-          if (freshPolicy.outcome === 'deny'
-            || (freshPolicy.outcome === 'require_approval' && liveStep?.approval?.status !== 'approved')) {
-            throw new Error('保存执行记录期间权限已变化，未执行工具');
-          }
-          const liveWorkbenchAgentScope = prepared.definition.effect === 'read'
-            && live.projectId === context.projectId && live.conversationId === context.conversationId
-            && isWorkbenchAgentTaskInScope(useAppStore.getState(), live, call.toolId);
-          if (live.workbenchTarget && !liveWorkbenchAgentScope) {
-            throw new Error('保存执行记录期间工作台目标或只读工具范围已失效，未执行工具');
-          }
-          if (!globalScopeActive && !workbenchScopeActive && !liveWorkbenchAgentScope
-            && useAppStore.getState().currentProjectId !== context.projectId) {
-            throw new Error('保存执行记录期间项目已切换，未执行工具');
-          }
-          if (prepared.definition.effect === 'canvas_write' && context.baseRevision !== undefined
-            && useAppStore.getState().getCurrentRevision() !== context.baseRevision) {
-            throw new Error('保存执行记录期间画布已变化，未执行工具');
-          }
-        },
+        effect: prepared.definition.effect, inputDigest, signal: context.signal, revalidate,
       });
+      if (call.toolId === 'canvas_run_nodes' && prepared.definition.effect === 'media_generation'
+        && isAssistantNativeCanvasContext(executionContext) && !currentTask.mcpOperation
+        && !currentTask.workbenchTarget && !isAgentTaskBudgetLimited(currentTask)) {
+        const dispatchId = dispatch.id;
+        executionContext.recordNativeNodeOperation = async (nodeId, operationId) => {
+          // 拆批本身会修改画布版本。节点输入和租约由原生准备流程单独复核。
+          revalidate(false);
+          await recordAgentNativeNodeOperation({ taskId, stepId: step.id, callId: call.callId, dispatchId,
+            nodeId, operationId, signal: context.signal });
+          revalidate(false);
+        };
+      }
       const result = await prepared.definition.execute(executionContext, prepared.input);
+      // 工具一返回就记下它留下的版本和撤销位置，保存回执期间用户仍可编辑画布。
+      const stateAfterExecution = useAppStore.getState();
+      const canvasAfter = result.status === 'success' && stateAfterExecution.currentProjectId === context.projectId
+        && (prepared.definition.effect === 'canvas_write' || prepared.definition.effect === 'media_generation')
+        ? { revision: stateAfterExecution.getCurrentRevision(), historyIndex: stateAfterExecution.historyIndex }
+        : undefined;
+      if (executionContext.recordNativeNodeOperation) {
+        const live = getTask(taskId);
+        if (live.pausedReason === 'durability_failed' && live.status === 'paused') throw new AgentDurabilityError();
+        if (result.status === 'error' && result.errorCode === 'CANVAS_NODE_RESULT_UNCONFIRMED') {
+          // 一批节点可能只提交了前几项；用原生回执核实后再允许任务继续。
+          throw Object.assign(new Error(result.summary), { code: result.errorCode });
+        }
+      }
       // 只读结果没有外部副作用；取消后不能写入完成步骤或交付迟到正文。
       if (prepared.definition.effect === 'read') assertAgentTaskActive(taskId, context.signal);
       returnedResult = result;
@@ -531,10 +590,12 @@ export async function executePreparedToolCall(
       const persistentSummary = sanitizePersistentSummary(result.summary);
       const currentToolCall = getTask(taskId).steps.find((item) => item.id === step.id)?.toolCall
         ?? step.toolCall!;
+      const episodeDelivery = call.toolId === 'series_split_episodes' && result.episodeDelivery
+        ? { episodeDelivery: result.episodeDelivery } : {};
       // 最小成功步骤与真实执行结论同一快照落盘；大结果保存、切集或交付失败不能留下可重投窗口。
       await settleAgentDispatch(taskId, dispatch, status, { toolStep: {
         id: step.id, status, outputSummary: persistentSummary, errorCode: result.errorCode,
-        toolCall: { ...currentToolCall, callId: call.callId, toolId: call.toolId, effect: prepared.definition.effect,
+        toolCall: { ...currentToolCall, ...episodeDelivery, callId: call.callId, toolId: call.toolId, effect: prepared.definition.effect,
           retryCount, finishedAt: Date.now(), resultSummary: persistentSummary, errorCode: result.errorCode },
       } });
       if (prepared.definition.effect === 'read') assertAgentTaskActive(taskId, context.signal);
@@ -546,8 +607,6 @@ export async function executePreparedToolCall(
         && !isWorkbenchAgentTaskInScope(useAppStore.getState(), taskAfterExecution, call.toolId)) {
         throw new Error('工具响应期间工作台目标或会话已失效，未接纳该结果');
       }
-      const revisionAfterExecution = useAppStore.getState().getCurrentRevision();
-      const historyIndexAfterExecution = useAppStore.getState().historyIndex;
       if (result.status === 'error' && result.retryable && retryCount < maxRetries) {
         assertAgentTaskActive(taskId, context.signal);
         retryCount += 1;
@@ -590,22 +649,16 @@ export async function executePreparedToolCall(
           policy: { ...prepared.definition.resultPolicy, ...result.resultPolicy,
             storage: persistResult ? 'project' : 'memory', authorize: authorizeResult } });
       if (!changesContext) assertAgentProjectContext(useAppStore.getState(), executionContext, { checkRevision: false });
-      const checkpointAfter = checkpointBefore && result.status === 'success'
-        ? {
-            historyIndex: historyIndexAfterExecution,
-            revision: revisionAfterExecution,
-          }
-        : undefined;
-      const canvasCheckpoint = checkpointBefore && checkpointAfter
+      const canvasCheckpoint = checkpointBefore && canvasAfter
         && (
-          checkpointBefore.historyIndex !== checkpointAfter.historyIndex
-          || checkpointBefore.revision !== checkpointAfter.revision
+          checkpointBefore.historyIndex !== canvasAfter.historyIndex
+          || checkpointBefore.revision !== canvasAfter.revision
         )
         ? {
             historyIndexBefore: checkpointBefore.historyIndex,
-            historyIndexAfter: checkpointAfter.historyIndex,
+            historyIndexAfter: canvasAfter.historyIndex,
             revisionBefore: checkpointBefore.revision,
-            revisionAfter: checkpointAfter.revision,
+            revisionAfter: canvasAfter.revision,
             ...((context.executionContext ?? context.projectScope)?.modelGeneration
               ? { runtimeEpoch: (context.executionContext ?? context.projectScope)?.runtimeEpoch } : {}),
           }
@@ -616,10 +669,11 @@ export async function executePreparedToolCall(
         errorCode: result.errorCode,
         toolCall: {
           ...currentToolCall,
+          ...episodeDelivery,
           retryCount,
           finishedAt: Date.now(),
           resultSummary: persistentSummary,
-          resultDisplay: sanitizeToolDisplay(result.display),
+          resultDisplay: toolResultDisplay(result, currentToolCall),
           errorCode: result.errorCode,
           canvasCheckpoint,
           resultReference: captured.reference,
@@ -665,10 +719,9 @@ export async function executePreparedToolCall(
         },
         modelContent,
         ...preserveMcpToolContent(result, context, prepared.definition.effect),
-        canvasRevisionAfter: result.status === 'success'
-          && (prepared.definition.effect === 'canvas_write' || prepared.definition.effect === 'media_generation')
-          ? revisionAfterExecution
-          : undefined,
+        canvasAfter,
+        ...(call.toolId === 'series_split_episodes' && result.episodeDelivery && result.episodeDeliveryCanvas
+          ? { episodeCompletion: { stepId: step.id, canvas: result.episodeDeliveryCanvas, receipt: result.episodeDelivery } } : {}),
       };
     } catch (error) {
       if (error instanceof AgentDurabilityError) throw error;
@@ -684,7 +737,7 @@ export async function executePreparedToolCall(
         const status = returnedResult.status === 'success' ? 'succeeded' : 'failed';
         updateStep(taskId, step.id, { status, outputSummary: sanitizePersistentSummary(returnedResult.summary),
           errorCode, errorMessage: message, toolCall: { ...liveCall, retryCount, finishedAt: Date.now(), errorCode,
-            resultSummary: sanitizePersistentSummary(returnedResult.summary), resultDisplay: sanitizeToolDisplay(returnedResult.display) } });
+            resultSummary: sanitizePersistentSummary(returnedResult.summary), resultDisplay: toolResultDisplay(returnedResult, liveCall) } });
         addAgentTaskMetrics(taskId, { toolDurationMs: Date.now() - startedAt });
         appendAgentEvent(taskId, 'tool_end', { toolId: call.toolId, callId: call.callId,
           effect: prepared.definition.effect, status, errorCode, durationMs: Date.now() - startedAt, retryCount });
@@ -729,15 +782,19 @@ export async function executePreparedToolCall(
       const message = sanitizePersistentSummary(
         error instanceof Error ? error.message : '工具执行失败',
       );
+      const liveCall = getTask(taskId).steps.find((item) => item.id === step.id)?.toolCall ?? step.toolCall!;
+      const nativeUnconfirmed = executionContext.recordNativeNodeOperation && error instanceof Error
+        && 'code' in error && error.code === 'CANVAS_NODE_RESULT_UNCONFIRMED';
+      const errorCode = nativeUnconfirmed ? 'CANVAS_NODE_RESULT_UNCONFIRMED' : 'AGENT_TOOL_EXCEPTION';
       updateStep(taskId, step.id, {
         status: 'failed',
-        errorCode: 'AGENT_TOOL_EXCEPTION',
+        errorCode,
         errorMessage: message,
         toolCall: {
-          ...step.toolCall!,
+          ...liveCall,
           retryCount,
           finishedAt: Date.now(),
-          errorCode: 'AGENT_TOOL_EXCEPTION',
+          errorCode,
           resultSummary: message,
         },
       });
@@ -748,7 +805,7 @@ export async function executePreparedToolCall(
         callId: call.callId,
         effect: prepared.definition.effect,
         status: 'failed',
-        errorCode: 'AGENT_TOOL_EXCEPTION',
+        errorCode,
         durationMs,
         retryCount,
       });
@@ -759,12 +816,13 @@ export async function executePreparedToolCall(
         phase: 'end',
         status: 'failed',
         durationMs,
-        errorCode: 'AGENT_TOOL_EXCEPTION',
+        errorCode,
       });
       if (dispatch && prepared.definition.effect !== 'read') {
         useAppStore.getState().updateAgentTask(taskId, {
-          status: 'paused', pausedReason: 'tool_outcome_unknown', errorCode: 'TOOL_OUTCOME_UNKNOWN',
-          errorMessage: '工具已进入调用但结果未知，请先核实原操作；不会自动重投',
+          status: 'paused', pausedReason: nativeUnconfirmed ? 'delivery_unconfirmed' : 'tool_outcome_unknown', errorCode: 'TOOL_OUTCOME_UNKNOWN',
+          errorMessage: nativeUnconfirmed ? `${message}。请按步骤中的原生操作回执核实本批结果。`
+            : '工具已进入调用但结果未知，请先核实原操作；不会自动重投',
         });
         throw error;
       }
@@ -782,17 +840,23 @@ async function runWithConcurrency<T>(
   worker: (item: T) => Promise<void>,
 ): Promise<void> {
   let cursor = 0;
+  const failures: unknown[] = [];
   const workers = Array.from(
     { length: Math.min(concurrency, items.length) },
     async () => {
-      while (cursor < items.length) {
-        const index = cursor;
-        cursor += 1;
-        await worker(items[index]);
+      try {
+        while (cursor < items.length && failures.length === 0) {
+          const index = cursor++;
+          await worker(items[index]);
+        }
+      } catch (error) {
+        // 停止领取新任务，等已经开始的读取收尾，再把第一个异常交回运行时。
+        failures.push(error);
       }
     },
   );
   await Promise.all(workers);
+  if (failures.length) throw failures[0];
 }
 
 export function prepareApprovalInput(
@@ -984,8 +1048,46 @@ export function updateAgentToolApprovalStep(
   }));
 }
 
+const EPISODE_SPLIT_TOOL = 'series_split_episodes';
+
+function episodeProgress(task: AgentTask, run: AgentDeliveryRun, beforeStepId?: string) {
+  const state = useAppStore.getState();
+  const ownerId = seriesOwnerId(state.projects, task.projectId);
+  const ids = new Set(state.projects.filter((project) => project.parentId === ownerId).map((episode) => episode.id));
+  const boundary = beforeStepId ? task.steps.findIndex((step) => step.id === beforeStepId) : task.steps.length;
+  const steps = task.steps.slice(0, Math.max(0, boundary));
+  const prior = steps.filter((step) => step.toolCall?.toolId === EPISODE_SPLIT_TOOL);
+  const progress = getEpisodeDeliveryState(steps, ownerId, ids);
+  const unknownWrite = task.dispatches?.some((dispatch) => dispatch.kind === 'tool' && dispatch.effect !== 'read'
+    && (!beforeStepId || beforeStepId !== dispatch.stepId)
+    && (dispatch.phase === 'dispatched' || dispatch.phase === 'outcome_unknown' || dispatch.materializationBlocked || !!dispatch.recovery));
+  const sinceUpdate = run.baselineStepCount ? getEpisodeDeliveryState(steps.slice(run.baselineStepCount), ownerId, ids) : progress;
+  return { ...progress, prior, sinceUpdate, blocked: progress.blocked || boundary < 0 || !!unknownWrite || !!run.splitDenied
+    || unmaterializedToolDispatches(task).length > 0
+    || !state.projects.some((project) => project.id === task.projectId)
+    || state.currentProjectId !== task.projectId || state.projectLoadStatus !== 'ready' };
+}
+
+/** 部分写入只能补原清单的尾项，恢复后的旧请求或结果未知的写入不能重投。 */
+async function canSubmitEpisodeBatch(task: AgentTask, run: AgentDeliveryRun, input: unknown, ignoreStepId?: string) {
+  const progress = episodeProgress(task, run, ignoreStepId);
+  const { prior } = progress;
+  if (progress.blocked || prior.some((step) => !run.splitCallIds.has(step.toolCall!.callId))) return false;
+  if (!input || typeof input !== 'object' || !('episodes' in input) || !Array.isArray(input.episodes)) return false;
+  const expected = task.completionReview?.expectedCount;
+  if (run.repairing && ((progress.hasReceipt && !progress.pendingDigests.length)
+    || (expected !== undefined && progress.sinceUpdate.createdCount + input.episodes.length !== expected))) return false;
+  if (progress.pendingDigests.length) return matchesEpisodeRepairInput(input, progress.pendingDigests);
+  if (!prior.length) return true;
+  const created = new Set(prior.flatMap((step) => step.toolCall!.episodeDelivery!.itemDigests));
+  // 此处的 input 已通过分集工具本地 schema；不同批次仍可按提案顺序创建。
+  const digests = await Promise.all(input.episodes.map(digestEpisodeDeliveryItem));
+  return digests.every((digest) => !created.has(digest));
+}
+
 export async function executeAgentRound({
   taskId,
+  deliveryRun,
   projectScope,
   modelId,
   signal,
@@ -1012,7 +1114,6 @@ export async function executeAgentRound({
   };
   assertAgentProjectContext(useAppStore.getState(), contextBase);
 
-  const task = getTask(taskId);
   // 模型流式返回和逐个工具审批都可能耗时较久，其间用户可能下调模式；
   // 每次策略判定前重新读取当前会话模式，确保降级（如切到 B / Plan）立即生效。
   const readCurrentMode = () => resolveAgentExecutionMode(getTask(taskId));
@@ -1024,6 +1125,7 @@ export async function executeAgentRound({
   };
   let checkpointReplayStepIds = checkpointReplayCandidates.get(messages);
   if (!checkpointReplayStepIds) {
+    const task = getTask(taskId);
     const historyContext = task.executionContext ?? task.projectScope;
     const historyProven = !!historyContext && historyContext.kind === 'canvas'
       && isProjectExpectedContextCurrent(historyContext, useAppStore.getState(), { checkCanvasRevision: false });
@@ -1034,12 +1136,25 @@ export async function executeAgentRound({
   }
   const replayStepIds = checkpointReplayStepIds;
   const applyInterjections = (previousReply?: AssistantModelMessage): boolean => {
-    const interjections = drainAgentInterjections(taskId);
+    const interjections = [...(deliveryRun?.pendingUpdates?.splice(0) ?? []), ...drainAgentInterjections(taskId)];
     if (interjections.length === 0) return false;
     // 新要求不是恢复重放；前一轮回复也要带给模型，才能理解用户在修改什么。
     replayStepIds.clear();
+    if (deliveryRun) {
+      const live = getTask(taskId);
+      deliveryRun.baselineStepCount = live.steps.length;
+      const guidanceIndex = deliveryRun.repairGuidance ? messages.indexOf(deliveryRun.repairGuidance) : -1;
+      if (guidanceIndex >= 0) messages.splice(guidanceIndex, 1);
+      deliveryRun.repairGuidance = undefined;
+      deliveryRun.repairReads = undefined;
+      if (deliveryRun.mixedDraft !== undefined) callbacks.onDeliveryDraft?.('');
+      deliveryRun.mixedDraft = undefined;
+      deliveryRun.repairing = false;
+      if (live.completionReview) useAppStore.getState().updateAgentTask(taskId, { completionReview: undefined });
+    }
     if (previousReply) messages.push(previousReply);
     for (const interjection of interjections) {
+      deliveryRun?.userUpdates.push(interjection.text);
       addAgentTaskMetrics(taskId, { interjectionCount: 1 });
       appendAgentEvent(taskId, 'interjection_applied', { interjectionId: interjection.id });
       messages.push({
@@ -1052,7 +1167,13 @@ export async function executeAgentRound({
     }
     return true;
   };
-  applyInterjections();
+  const wasRepairing = deliveryRun?.repairing;
+  if (applyInterjections() && wasRepairing) {
+    callbacks.onTextReset?.();
+    fullText = '';
+  }
+  const updateCount = deliveryRun?.userUpdates.length;
+  const task = getTask(taskId);
 
   // 终身上限先于单段预算判定：累计 token 没有单段计数器，只能在这里逐轮复核
   const lifetime = evaluateAgentLifetimeUsage(task);
@@ -1076,7 +1197,45 @@ export async function executeAgentRound({
   const inputBudget = contextSpec ? contextSpec.contextWindow - contextSpec.outputBudget
     : resolveAssistantContextSpec(task.projectId, modelId).inputBudget;
   const supportsTools = resolvedModel?.supportsTools !== false;
-  const tools = supportsTools ? buildAssistantFunctionTools(roundContext) : [];
+  let tools = supportsTools ? buildAssistantFunctionTools(roundContext) : [];
+  // 任务自己选中的节点不能扩大这次付费操作的范围。第一次模型调用的持久化屏障也保存这份选区。
+  if (task.nativeRunSelectedNodeIds === undefined && task.modelRounds === 0 && !(task.resumeCount || task.steps.length)
+    && !task.workbenchTarget && !task.mcpOperation && !isAgentTaskBudgetLimited(task) && isAssistantNativeCanvasContext(roundContext)
+    && tools.some((tool) => tool.function.name === 'canvas_run_nodes')) {
+    useAppStore.getState().updateAgentTask(taskId, { nativeRunSelectedNodeIds: useAppStore.getState().selectedNodeIds.filter(isAgentNativeNodeId) });
+  }
+  const splitAvailable = tools.some((tool) => tool.function.name === EPISODE_SPLIT_TOOL);
+  const eligibleForReview = !!deliveryRun && !task.workbenchTarget && !isAgentTaskBudgetLimited(task)
+    && !isGeneralAssistantScope(task.projectId) && !task.conversationId.startsWith('mcp-control-');
+  const repairing = eligibleForReview && task.completionReview?.state === 'repair' && deliveryRun.repairing;
+  const pauseDelivery = (message: string): AgentRoundResult => {
+    const review = getTask(taskId).completionReview;
+    transitionTask(taskId, 'paused', {
+      pausedReason: 'delivery_unconfirmed', errorCode: 'AGENT_DELIVERY_UNCONFIRMED', errorMessage: message,
+      completionReview: { ...review, state: 'blocked' },
+    });
+    callbacks.onTextReset?.();
+    return { outcome: 'paused', fullText: message, totalToolResultChars };
+  };
+  const completeEpisodes = (count: number): AgentRoundResult => {
+    const text = `已在项目中创建 ${count} 个分集画布，已按本次回执逐项核对。`;
+    useAppStore.getState().updateAgentTask(taskId, { completionReview: {
+      state: 'answer', expectedCount: count, baselineStepCount: deliveryRun?.baselineStepCount,
+    } });
+    callbacks.onComplete?.(text);
+    return { outcome: 'completed', fullText: text, totalToolResultChars };
+  };
+  if (eligibleForReview && task.completionReview && task.completionReview.state !== 'answer' && !repairing) {
+    const progress = episodeProgress(task, deliveryRun);
+    return pauseDelivery(`当前可核实已创建 ${progress.createdCount} 个分集。上次交付核验已结束或被中断，请核对项目后对剩余工作发起新请求。`);
+  }
+  if (repairing) {
+    if (!splitAvailable || readCurrentMode() === 'plan') {
+      return pauseDelivery(`当前可核实已创建 ${episodeProgress(task, deliveryRun).createdCount} 个分集。当前会话已无法创建分集，补做已停止。`);
+    }
+    tools = tools.filter((tool) => tool.function.name === EPISODE_SPLIT_TOOL || getAgentTool(tool.function.name)?.effect === 'read');
+    roundContext.toolAllowlist = tools.map((tool) => tool.function.name);
+  }
   const toolGuidance = supportsTools
     ? buildAssistantToolGuidance(tools.map((tool) => tool.function.name), roundContext.mode, inputBudget)
     : '当前文本模型仅提供文本或图片问答，不能调用应用工具。请直接回答，不能宣称已读取文件、操作画布或执行工具；需要操作时说明此能力限制。';
@@ -1225,6 +1384,11 @@ export async function executeAgentRound({
     });
     return { outcome: 'paused', fullText, totalToolResultChars };
   }
+  if (proposedCalls.length && (repairing || (eligibleForReview && splitAvailable && proposedCalls.some((call) => call.toolId === EPISODE_SPLIT_TOOL)))
+    && applyInterjections({ role: 'assistant', content: roundText })) {
+    callbacks.onTextReset?.();
+    return { outcome: 'continue', fullText: '', totalToolResultChars };
+  }
   if (proposedCalls.length === 0) {
     // 流式回复期间可能有新要求，结束前再取一次，避免关闭缓冲时漏掉。
     if (applyInterjections({ role: 'assistant', content: roundText })) {
@@ -1233,6 +1397,80 @@ export async function executeAgentRound({
         callbacks.onTextDelta?.('\n\n');
       }
       return { outcome: 'continue', fullText, totalToolResultChars };
+    }
+    const splitWasAttempted = completedRoundTask.steps.some((step) => step.toolCall?.toolId === EPISODE_SPLIT_TOOL)
+      || completedRoundTask.dispatches?.some((record) => record.toolId === EPISODE_SPLIT_TOOL)
+      || !!deliveryRun?.splitDenied;
+    const splitStillAllowed = readCurrentMode() !== 'plan'
+      && (completedRoundTask.toolAllowlist === undefined || completedRoundTask.toolAllowlist.includes(EPISODE_SPLIT_TOOL));
+    if (eligibleForReview && deliveryRun && (splitWasAttempted || repairing)
+      && (!splitStillAllowed || !splitAvailable || !resolvedModel)) {
+      const progress = episodeProgress(completedRoundTask, deliveryRun);
+      return pauseDelivery(`当前可核实已创建 ${progress.createdCount} 个分集。当前会话无法继续执行分集操作，请核对项目。`);
+    }
+    const previousAnswer = task.completionReview?.state === 'answer' ? task.completionReview : undefined;
+    if (eligibleForReview && deliveryRun && resolvedModel && splitAvailable && splitStillAllowed
+      && (!previousAnswer || previousAnswer.expectedCount !== undefined || splitWasAttempted)
+      && (repairing || splitWasAttempted || isEpisodeDeliveryTopic(task.goal, deliveryRun.userUpdates, roundText))) {
+      let progress = episodeProgress(getTask(taskId), deliveryRun);
+      const decision = repairing || previousAnswer?.expectedCount !== undefined
+        ? { kind: deliveryRun.mixedDraft !== undefined ? 'mixed' as const : 'episodes' as const, expectedCount: task.completionReview?.expectedCount }
+        : await reviewAgentCompletion({
+          taskId, projectId: task.projectId, resolvedModel, goal: task.goal, interjections: deliveryRun.userUpdates,
+          candidate: roundText, evidence: { createdCount: progress.createdCount, pendingCount: progress.pendingDigests.length, blocked: progress.blocked },
+          signal, assertCurrent: () => {
+            assertAgentTaskActive(taskId, signal);
+            assertAgentProjectContext(useAppStore.getState(), contextBase, { checkRevision: false });
+          },
+        });
+      assertAgentTaskActive(taskId, signal);
+      if (applyInterjections({ role: 'assistant', content: roundText })) {
+        callbacks.onTextReset?.();
+        return { outcome: 'continue', fullText: '', totalToolResultChars };
+      }
+      progress = episodeProgress(getTask(taskId), deliveryRun);
+      const count = progress.createdCount;
+      if (decision.kind === 'mixed') {
+        const prior = deliveryRun.mixedDraft;
+        deliveryRun.mixedDraft = prior && fullText && fullText !== prior ? `${prior}\n\n${fullText}` : fullText || prior || '';
+        callbacks.onDeliveryDraft?.(deliveryRun.mixedDraft);
+      }
+      if (decision.kind === 'blocked' || (decision.kind === 'answer' && splitWasAttempted && !deliveryRun.userUpdates.length
+        && (progress.blocked || progress.pendingDigests.length))) {
+        return pauseDelivery(`当前可核实已创建 ${count} 个分集。未能确认用户要求或交付状态，请核对目标和项目中的分集。`);
+      }
+      if (decision.kind === 'episodes' || decision.kind === 'mixed') {
+        const expected = decision.expectedCount;
+        const scope = expected === undefined ? '' : `，目标为 ${expected} 个`;
+        const current = progress.sinceUpdate;
+        if (!progress.blocked && current.hasReceipt && !progress.pendingDigests.length && (expected === undefined || expected === current.createdCount)) {
+          if (decision.kind === 'mixed') {
+            return pauseDelivery(`已核实创建 ${current.createdCount} 个分集。请求还包含其他交付内容，请结合助手草稿与任务记录核实。`);
+          }
+          return completeEpisodes(current.createdCount);
+        } else {
+          const missing = progress.pendingDigests.length;
+          const lastSplit = getTask(taskId).steps.filter((step) => step.toolCall?.toolId === EPISODE_SPLIT_TOOL).at(-1)?.toolCall;
+          const intact = !lastSplit || missing > 0 && deliveryRun.splitCallIds.has(lastSplit.callId)
+            && (expected === undefined || count + missing === expected);
+          if (repairing || progress.blocked || !intact || count !== current.createdCount
+            || readCurrentMode() === 'plan' || (task.resumeCount ?? 0) > 0) {
+            return pauseDelivery(`当前可核实已创建 ${count} 个分集${scope}。剩余工作未能核实交付，请检查分集和操作记录后继续。`);
+          }
+          deliveryRun.repairing = true;
+          useAppStore.getState().updateAgentTask(taskId, { completionReview: { state: 'repair', expectedCount: expected, baselineStepCount: deliveryRun.baselineStepCount } });
+          deliveryRun.repairGuidance = {
+            role: 'system',
+            content: missing
+              ? `宿主核实原清单的前 ${count} 项已创建，后 ${missing} 项尚未创建。只提交原清单剩余的完整尾项，逐字保留标题和大纲。成功项不得再次提交。`
+              : `用户明确要求在当前项目创建分集，尚无实际创建回执${scope}。先读所需材料，再按原请求调用 series_split_episodes。保留用户要求的文字成果，缺少材料或授权时说明阻碍。`,
+          };
+          messages.push({ role: 'assistant', content: roundText }, deliveryRun.repairGuidance);
+          callbacks.onTextReset?.();
+          return { outcome: 'continue', fullText: '', totalToolResultChars };
+        }
+      }
+      if (decision.kind === 'answer') useAppStore.getState().updateAgentTask(taskId, { completionReview: { state: 'answer' } });
     }
     callbacks.onComplete?.(fullText);
     return { outcome: 'completed', fullText, totalToolResultChars };
@@ -1249,6 +1487,31 @@ export async function executeAgentRound({
     ...current,
     toolCallCount: current.toolCallCount + proposedCalls.length,
   }));
+  const splitProposed = proposedCalls.some((call) => call.toolId === EPISODE_SPLIT_TOOL);
+  if (eligibleForReview && splitProposed && splitAvailable && deliveryRun
+    && new Set(proposedCalls.map((call) => call.callId)).size !== proposedCalls.length) {
+    return pauseDelivery(`当前可核实已创建 ${episodeProgress(currentTask, deliveryRun).createdCount} 个分集。本轮调用标识重复，未提交这批操作。`);
+  }
+  if (repairing) {
+    if (proposedCalls.some((call) => !roundContext.toolAllowlist?.includes(call.toolId))) {
+      return pauseDelivery(`当前可核实已创建 ${episodeProgress(currentTask, deliveryRun).createdCount} 个分集。补做提案超出本次范围，未执行这批操作。`);
+    }
+    const reads = deliveryRun.repairReads ??= new Set();
+    const fingerprints = proposedCalls.filter((call) => call.toolId !== EPISODE_SPLIT_TOOL).map((call) => fingerprintToolInput(call.toolId, call.input));
+    if (!splitProposed && fingerprints.every((key) => reads.has(key))) {
+      return pauseDelivery(`当前可核实已创建 ${episodeProgress(currentTask, deliveryRun).createdCount} 个分集。补做没有取得新的分集回执，请核对原始材料及工具记录。`);
+    }
+    fingerprints.forEach((key) => reads.add(key));
+  }
+  if (eligibleForReview && deliveryRun && splitAvailable && splitProposed) {
+    // 先核整轮，避免刚为前序操作建好审批步骤，才发现分集提案不成立。
+    for (const call of proposedCalls.filter((item) => item.toolId === EPISODE_SPLIT_TOOL)) {
+      const proposed = prepareAgentToolCall(call, roundContext);
+      if (proposed.ok && !await canSubmitEpisodeBatch(currentTask, deliveryRun, proposed.prepared.input)) {
+        return pauseDelivery(`当前可核实已创建 ${episodeProgress(currentTask, deliveryRun).createdCount} 个分集。本次提案与可确认的剩余分集不符，已停止提交。请核对分集与原操作记录。`);
+      }
+    }
+  }
 
   messages.push({
     role: 'assistant',
@@ -1370,50 +1633,87 @@ export async function executeAgentRound({
     });
   }
 
-  const readCalls = allowedCalls.filter((item) => item.prepared.definition.effect === 'read');
-  const writeCalls = allowedCalls.filter((item) => item.prepared.definition.effect !== 'read');
   assertAgentTaskActive(taskId, signal);
   if (allowedCalls.length > 0) transitionTask(taskId, 'waiting_tool');
-  await runWithConcurrency(
-    readCalls,
-    getTask(taskId).budget.maxParallelReadTools,
-    async (item) => {
-      const result = await executePreparedToolCall(
-        taskId,
-        item.call,
-        item.prepared,
-        item.context,
-        item.step,
-      );
-      results.set(item.call.callId, result);
-      callbacks.onToolResult?.(result.summary);
-    },
-  );
-  // 只接纳成功画布工具在返回时固定的版本；失败或外部变更后整批剩余写入失效。
+  // 只接纳工具成功返回时记录的画布版本，后续读取和写入共用这条基线。
   let writeBaseRevision = roundContext.baseRevision;
+  let writeBaseHistory: number | undefined;
   let writeBatchFailed = false;
-  for (const item of writeCalls) {
+  let index = 0;
+  while (index < allowedCalls.length) {
     assertAgentTaskActive(taskId, signal);
-    const revisionChanged = useAppStore.getState().getCurrentRevision() !== writeBaseRevision;
-    const result = writeBatchFailed || revisionChanged
-      ? rejectPreparedToolCall(
-          taskId, item.call, item.prepared, item.step,
-          revisionChanged ? 'AGENT_CANVAS_REVISION_CHANGED' : 'AGENT_WRITE_BATCH_ABORTED',
-          revisionChanged
-            ? '画布已变更，本轮剩余写操作已取消，请先重新读取画布再规划'
-            : '本轮前序写操作未成功，剩余写操作已取消，请根据实际结果重新规划',
-        )
-      : await executePreparedToolCall(
-          taskId,
-          item.call,
-          item.prepared,
+    const item = allowedCalls[index];
+    if (item.prepared.definition.effect === 'read') {
+      // 连续的读取可以一起跑。遇到写入先收齐这组结果，写完才开始下一组。
+      const start = index;
+      while (index < allowedCalls.length && allowedCalls[index].prepared.definition.effect === 'read') index++;
+      const reads = allowedCalls.slice(start, index);
+      await runWithConcurrency(reads, getTask(taskId).budget.maxParallelReadTools, async (read) => {
+        const result = await executePreparedToolCall(taskId, read.call, read.prepared,
+          { ...read.context, baseRevision: writeBaseRevision }, read.step);
+        results.set(read.call.callId, result);
+        callbacks.onToolResult?.(result.summary);
+      });
+      continue;
+    }
+
+    index++;
+    const state = useAppStore.getState();
+    const revisionChanged = state.getCurrentRevision() !== writeBaseRevision
+      || writeBaseHistory !== undefined && state.historyIndex !== writeBaseHistory;
+    const splitRun = eligibleForReview && item.call.toolId === EPISODE_SPLIT_TOOL ? deliveryRun : undefined;
+    const batchMismatch = splitRun && !await canSubmitEpisodeBatch(getTask(taskId), splitRun, item.prepared.input, item.step.id);
+    let result: ExecutedToolCall;
+    if (batchMismatch || writeBatchFailed || revisionChanged) {
+      const code = batchMismatch ? 'AGENT_DELIVERY_UNCONFIRMED'
+        : revisionChanged ? 'AGENT_CANVAS_REVISION_CHANGED' : 'AGENT_WRITE_BATCH_ABORTED';
+      const reason = batchMismatch ? '分集回执或原清单已变化，未提交本次操作'
+        : revisionChanged ? '画布已变更，本轮剩余写操作已取消，请先重新读取画布再规划'
+          : '本轮前序写操作未成功，剩余写操作已取消，请根据实际结果重新规划';
+      result = rejectPreparedToolCall(taskId, item.call, item.prepared, item.step, code, reason);
+    } else {
+      try {
+        result = await executePreparedToolCall(
+          taskId, item.call, item.prepared,
           { ...item.context, baseRevision: writeBaseRevision },
           item.step,
           undefined,
           checkpointReplayStepIds,
+          splitRun ? () => {
+            const pending = drainAgentInterjections(taskId);
+            if (pending.length) (splitRun.pendingUpdates ??= []).push(...pending);
+            if (splitRun.pendingUpdates?.length || updateCount !== splitRun.userUpdates.length) {
+              throw new Error('用户已补充要求，本次旧的分集提案未提交');
+            }
+            if (episodeProgress(getTask(taskId), splitRun, item.step.id).blocked) {
+              throw new Error('原分集的回执已失效，未提交本次操作');
+            }
+          } : undefined,
         );
+      } catch (error) {
+        const paused = getTask(taskId);
+        if (!signal.aborted && item.call.toolId === 'canvas_run_nodes' && paused.status === 'paused'
+          && paused.pausedReason === 'delivery_unconfirmed') {
+          callbacks.onTextReset?.();
+          return { outcome: 'paused', fullText: paused.errorMessage ?? '', totalToolResultChars };
+        }
+        throw error;
+      }
+    }
     if (result.summary.status === 'success') {
-      writeBaseRevision = result.canvasRevisionAfter ?? writeBaseRevision;
+      if (result.canvasAfter) {
+        writeBaseRevision = result.canvasAfter.revision;
+        writeBaseHistory = result.canvasAfter.historyIndex;
+      }
+      if (splitRun) {
+        const receipt = getTask(taskId).steps.find((step) => step.id === item.step.id)?.toolCall?.episodeDelivery;
+        if (receipt) {
+          splitRun.splitCallIds.add(item.call.callId);
+          splitRun.repairReads?.clear();
+        } else {
+          splitRun.splitDenied = true;
+        }
+      }
     } else {
       writeBatchFailed = true;
     }
@@ -1427,6 +1727,9 @@ export async function executeAgentRound({
   for (const call of proposedCalls) {
     const result = results.get(call.callId);
     if (!result) continue;
+    if (eligibleForReview && splitAvailable && deliveryRun && call.toolId === EPISODE_SPLIT_TOOL && result.summary.status !== 'success') {
+      deliveryRun.splitDenied = true;
+    }
     // 结果回读已在原服务按页和任务限制；保留完整 JSON，不能截断正文后仍返回跳过内容的 nextOffset。
     const modelContent = call.toolId === 'agent_result_read'
       ? result.modelContent
@@ -1445,5 +1748,43 @@ export async function executeAgentRound({
     });
   }
 
+  const lastCall = proposedCalls.at(-1);
+  const proof = lastCall?.toolId === EPISODE_SPLIT_TOOL ? results.get(lastCall.callId)?.episodeCompletion : undefined;
+  if (proof && deliveryRun && eligibleForReview && resolvedModel && splitAvailable) {
+    // 建集会更新原画布的 epoch。只用这次返回的快照验收，不把它交给下一轮工具。
+    const assertReceipt = () => {
+      assertAgentTaskActive(taskId, signal);
+      const state = useAppStore.getState(), live = getTask(taskId);
+      const step = live.steps.find((item) => item.id === proof.stepId);
+      if (state.projectLoadStatus !== 'ready' || state.currentProjectId !== task.projectId
+        || !isProjectExpectedContextCurrent(proof.canvas, state) || state.switchingProjectName || state.isCreatingProject || state.isReturningToStartPage
+        || readCurrentMode() === 'plan' || (live.toolAllowlist && !live.toolAllowlist.includes(EPISODE_SPLIT_TOOL))
+        || step?.status !== 'succeeded' || step.taskId !== taskId || step.toolCall?.toolId !== EPISODE_SPLIT_TOOL
+        || step.toolCall.callId !== lastCall?.callId || step.toolCall.effect !== 'canvas_write' || proof.receipt.ownerId !== proof.canvas.projectId
+        || !configValuesEqual(step.toolCall.episodeDelivery, proof.receipt)
+        || !live.dispatches?.some((item) => item.stepId === step.id && item.toolId === EPISODE_SPLIT_TOOL
+          && item.phase === 'settled' && item.outcome === 'succeeded' && !item.recovery && !item.materializationBlocked)) {
+        throw new ProjectExecutionContextError();
+      }
+    };
+    assertReceipt();
+    const progress = episodeProgress(getTask(taskId), deliveryRun);
+    const count = progress.sinceUpdate.createdCount;
+    const pause = (verified: number) => pauseDelivery(`当前可核实已创建 ${verified} 个分集。剩余要求尚未核实，请核对原剧集和任务记录。`);
+    if (applyInterjections() || progress.blocked || !progress.sinceUpdate.hasReceipt || progress.pendingDigests.length
+      || proposedCalls.some((call) => results.get(call.callId)?.summary.status !== 'success')) return pause(progress.createdCount);
+    const decision = repairing
+      ? { kind: deliveryRun.mixedDraft === undefined ? 'episodes' : 'mixed', expectedCount: task.completionReview?.expectedCount }
+      : await reviewAgentCompletion({ taskId, projectId: task.projectId, resolvedModel, goal: task.goal,
+        interjections: deliveryRun.userUpdates, candidate: roundText,
+        evidence: { createdCount: count, pendingCount: 0, blocked: false }, signal, assertCurrent: assertReceipt });
+    assertReceipt();
+    const latest = episodeProgress(getTask(taskId), deliveryRun);
+    if (applyInterjections()) return pause(latest.createdCount);
+    if (decision.kind === 'mixed' && deliveryRun.mixedDraft === undefined && fullText) callbacks.onDeliveryDraft?.(fullText);
+    if (latest.blocked || !latest.sinceUpdate.hasReceipt || latest.pendingDigests.length || latest.sinceUpdate.createdCount !== count
+      || decision.kind !== 'episodes' || decision.expectedCount !== undefined && decision.expectedCount !== count) return pause(latest.createdCount);
+    return completeEpisodes(count);
+  }
   return { outcome: 'continue', fullText, totalToolResultChars };
 }

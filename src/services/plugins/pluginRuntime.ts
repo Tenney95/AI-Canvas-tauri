@@ -30,6 +30,8 @@ import { isProjectExpectedContextCurrent } from '../projectExecutionContext';
 import { resolvePluginDependencies } from './pluginDependencyService';
 import { createPluginLifecycleScope } from './pluginLifecycleScope';
 import { derivedNodePlacement, generateId } from '../../store/store.utils';
+import { mergeNodeDataWithShotDurations } from '../../store/nodes/nodeLifecycle';
+import { isAssistantPluginNodeTool } from './pluginAgentNodeActions';
 import {
   completeCanvasDerivation,
   isCanvasDerivationFresh,
@@ -201,12 +203,15 @@ function requirePluginRevisionDigest(
   return digest;
 }
 
-function requireCurrentPluginRevision(pluginId: string, sourceDigest: string, revisionDigest: string) {
+function requireCurrentPluginRevision(pluginId: string, sourceDigest: string, revisionDigest: string, expectedDependencies?: string) {
   const current = useAppStore.getState();
   requirePluginSourceDigest(current.installedPlugins, pluginId, sourceDigest);
   requirePluginRevisionDigest(current.installedPlugins, pluginId, revisionDigest);
   assertPluginCompatibility(current.installedPlugins.find((plugin) => plugin.id === pluginId)!.manifest);
-  if (!resolvePluginDependencies(current.installedPlugins, pluginId).ready) throw new Error('插件依赖已失效');
+  const dependencies = resolvePluginDependencies(current.installedPlugins, pluginId);
+  if (!dependencies.ready || (expectedDependencies !== undefined && dependencies.fingerprint !== expectedDependencies)) {
+    throw new Error('插件依赖已失效');
+  }
   return current;
 }
 
@@ -218,6 +223,7 @@ function createPluginInvocationId(): string {
 function watchPluginExecution(
   pluginId: string, sourceDigest: string, revisionDigest: string,
   guard: CanvasDerivationGuard, upstream?: AbortSignal,
+  originalNodeData?: BaseNodeData,
 ) {
   const scope = createPluginLifecycleScope();
   const dependencyFingerprint = resolvePluginDependencies(useAppStore.getState().installedPlugins, pluginId).fingerprint;
@@ -227,9 +233,9 @@ function watchPluginExecution(
   const check = () => {
     if (controller.signal.aborted || !scope.isActive()) return;
     try {
-      const state = requireCurrentPluginRevision(pluginId, sourceDigest, revisionDigest);
-      if (resolvePluginDependencies(state.installedPlugins, pluginId).fingerprint !== dependencyFingerprint) cancel();
-      if (!isCanvasDerivationFresh(guard, state)) cancel();
+      const state = requireCurrentPluginRevision(pluginId, sourceDigest, revisionDigest, dependencyFingerprint);
+      if (!isCanvasDerivationFresh(guard, state)
+        || (originalNodeData && state.nodes.find((node) => node.id === guard.sourceNodeId)?.data !== originalNodeData)) cancel();
     } catch { cancel(); }
   };
   const unsubscribe = useAppStore.subscribe(check);
@@ -961,6 +967,97 @@ function dispatchPluginVideoBatch(identity: PluginInvocationIdentity, projectId:
     });
   } catch {
     useAppStore.getState().showToast('视频节点已创建，批次未启动；请检查项目、插件或模型配置');
+  }
+}
+
+/** 助手只运行一次已批准的节点动作，复用原生执行、画布租约和返回值校验。 */
+export async function executeAssistantPluginNodeAction(action: {
+  projectId: string;
+  nodeId: string;
+  pluginId: string;
+  toolId: string;
+  sourceDigest: string;
+  revisionDigest: string;
+  dependencyFingerprint: string;
+  parameters: Record<string, PluginJsonValue>;
+  signal?: AbortSignal;
+  assertAuthorized: () => void;
+  verifyManifest: () => Promise<void>;
+}): Promise<{ changedFields: string[] }> {
+  const { projectId, nodeId, pluginId, toolId, sourceDigest, revisionDigest, dependencyFingerprint } = action;
+  action.assertAuthorized();
+  const before = requireCurrentPluginRevision(pluginId, sourceDigest, revisionDigest, dependencyFingerprint);
+  const target = before.nodes.find((node) => node.id === nodeId);
+  const plugin = before.installedPlugins.find((item) => item.id === pluginId)!;
+  const tool = plugin.manifest.contributes.nodeTools?.find((item) => item.id === toolId);
+  if (before.currentProjectId !== projectId || !target || !tool || !isAssistantPluginNodeTool(plugin, tool, target.data.type)) {
+    throw new Error('当前项目或节点不支持这个插件动作');
+  }
+  const manifestJson = JSON.stringify(plugin.manifest);
+  const parameters = normalizePluginToolParameters(action.parameters);
+  const cancellation = new AbortController();
+  const signal = action.signal ? AbortSignal.any([action.signal, cancellation.signal]) : cancellation.signal;
+  const guard = registerCanvasDerivation(before, nodeId, { onCancel: () => cancellation.abort() });
+  if (!guard) throw new Error('无法创建插件执行保护');
+  const execution = watchPluginExecution(pluginId, sourceDigest, revisionDigest, guard, signal, target.data);
+  const assertCurrent = () => {
+    action.assertAuthorized();
+    const current = requireCurrentPluginRevision(pluginId, sourceDigest, revisionDigest, dependencyFingerprint);
+    if (!isCanvasDerivationFresh(guard, current) || current.nodes.find((node) => node.id === nodeId)?.data !== target.data) {
+      throw new Error('画布或节点已变化，插件结果未写入');
+    }
+    if (JSON.stringify(current.installedPlugins.find((item) => item.id === pluginId)?.manifest) !== manifestJson) {
+      throw new Error('插件清单已变化，请重新选择动作');
+    }
+    if (execution.signal.aborted) throw new Error('插件操作已取消');
+    return current;
+  };
+  try {
+    assertCurrent();
+    await action.verifyManifest();
+    assertCurrent();
+    const input = buildInvocationInput(projectId, target, tool.inputFields, parameters, {
+      iteration: 0, models: [], resources: { self: [], incoming: [], inputs: {}, package: [], derived: [] },
+    });
+    input.host = PLUGIN_HOST;
+    const raw = await invokePluginTool({ pluginId, toolId, sourceDigest, revisionDigest, invocationId: createPluginInvocationId() },
+      input, execution.signal).catch((cause: unknown) => {
+      assertCurrent();
+      throw new Error('插件动作执行失败', { cause });
+    });
+    assertCurrent();
+    let result: ReturnType<typeof validateResult>;
+    try {
+      result = validateResult(raw, tool.output, collectNodeToolMediaReferences(input), target.data.type);
+    } catch (cause) {
+      throw new Error('插件动作返回的数据未通过校验', { cause });
+    }
+    if (result.effect || !result.data) throw new Error('助手插件动作只可返回当前节点的字段');
+    const patch = preserveHostShotVideos(result.data, target.data.shotlistRows);
+    await action.verifyManifest();
+    const current = assertCurrent();
+    const beforeData = target.data;
+    if (Object.keys(patch).every((key) => configValuesEqual(beforeData[key], patch[key]))) return { changedFields: [] };
+    // 宽高比会联动画框，提示词也可能同步分镜。先核对实际会改到哪些节点和字段。
+    const proposed = mergeNodeDataWithShotDurations(current.nodes, new Set([nodeId]), patch as Partial<BaseNodeData>);
+    if (proposed.some((node, index) => node.id !== nodeId && node !== current.nodes[index])) {
+      throw new Error('该插件结果会同时修改关联节点，未写入');
+    }
+    const next = proposed.find((node) => node.id === nodeId)!;
+    const changedFieldsIn = (data: BaseNodeData) => [...new Set([...Object.keys(beforeData), ...Object.keys(data)])]
+      .filter((key) => !configValuesEqual(beforeData[key], data[key]));
+    const changes = changedFieldsIn(next.data);
+    if (!changes.length) return { changedFields: [] };
+    if (changes.some((key) => !tool.output.fields.includes(key))) throw new Error('该插件结果会修改未声明的节点字段，未写入');
+    current.updateNodesDataBatch([nodeId], patch as Partial<BaseNodeData>);
+    const committed = useAppStore.getState().nodes.find((node) => node.id === nodeId);
+    if (!committed) throw new Error('无法核对插件写回的目标节点');
+    const changedFields = changedFieldsIn(committed.data);
+    if (changedFields.length) current.incrementRevision();
+    return { changedFields };
+  } finally {
+    execution.dispose();
+    completeCanvasDerivation(guard);
   }
 }
 

@@ -402,10 +402,31 @@ export interface PluginRegistrationStatus {
   activeRevisionDigest: string | null;
   version: string | null;
   snapshotVerified?: boolean;
+  /** 主窗口传入完整清单时，原生用活动私有快照重新核对。 */
+  manifestVerified?: boolean;
+  runtime?: PluginRuntime | null;
+  declaredToolIds?: string[];
   healthCode?: 'ready' | 'disabled' | 'missing' | 'blocked' | 'invalid';
   dependencyFingerprint?: string;
   /** 仅在原生快照核验且活动版本可用时返回。 */
   modelProtocols?: PluginModelProtocolManifest[];
+}
+
+/** 可供普通项目助手选择的动作。只暴露表单合同和原生版本身份。 */
+export interface PluginAgentNodeAction {
+  nodeId: string;
+  nodeType: NodeType;
+  pluginId: string;
+  pluginName: string;
+  toolId: string;
+  title: string;
+  sourceDigest: string;
+  revisionDigest: string;
+  dependencyFingerprint: string;
+  inputFields: string[];
+  outputFields: string[];
+  fields: Array<Pick<PluginDialogFieldManifest, 'id' | 'label' | 'required' | 'description' | 'defaultValue' | 'options'>
+    & { type: PluginDialogFieldType }>;
 }
 
 export interface PluginHealthSnapshot {
