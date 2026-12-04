@@ -21,6 +21,49 @@ import * as fileService from '../../../src/services/fileService';
 import * as tauriCore from '@tauri-apps/api/core';
 
 export function registerRuntimeIdentityTests() {
+  it.each([
+    { delivery: '成片直链', direct: true, url: 'https://media.example/h3.mp4?signature=keep%2Fthis' },
+    { delivery: '原取件接口', direct: false, url: 'data:video/mp4;base64,AQID' },
+  ])('旧天河视频回执在连接地址留空时能按原任务 ID 通过$delivery下载', async ({ direct, url }) => {
+    const origin = 'https://hcc-chat.shuzhisuanwang.com';
+    const taskId = 'task_h3_original';
+    const queryUrl = `${origin}/v1/videos/${taskId}`;
+    const providerConfigId = 'my-tianhe';
+    const nodeId = 'h3-video';
+    useAppStore.setState((state) => ({
+      nodes: [{ id: nodeId, type: 'ai-video', position: { x: 0, y: 0 },
+        data: { type: 'ai-video', label: '天河视频', status: 'idle' } }],
+      config: { ...state.config, providers: { [providerConfigId]: {
+        catalogId: 'tianhe', name: '天河', apiKey: 'original-fixture', baseUrl: '',
+      } } },
+    }));
+    const mediaDownloadAccess = { providerConfigId, origin, auth: { type: 'bearer' as const } };
+    const receipt = savePendingTask({ nodeId, projectId: 'project-1', nodeType: 'ai-video', provider: 'general',
+      taskType: 'custom-protocol', providerConfigId, taskId, submitted: true, mediaRecoveryState: 'query_paused',
+      mediaDownloadAccess, protocolPoll: { method: 'GET', url: queryUrl, auth: { type: 'bearer' },
+        statusPath: 'status', successValues: ['completed'], failureValues: ['failed', 'cancelled'],
+        progressPath: 'progress', errorPath: 'error.message', resultMimeType: 'video/mp4',
+        resultDownload: { url: `${queryUrl}/content` }, intervalMs: 1 },
+    });
+    const payload = direct ? { id: taskId, status: 'SUCCESS', output: { url } } : { id: taskId, status: 'completed' };
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json(payload))
+      .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'video/mp4' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    const persist = vi.spyOn(fileService, 'persistMediaUrlToProjectData')
+      .mockResolvedValue({ mediaUrl: 'asset://h3-saved', sourceUrl: url });
+    try {
+      await resumeMediaNodeTask(nodeId, undefined, receipt);
+      const expectedRequests = [[queryUrl, 'GET', 'Bearer original-fixture']];
+      if (!direct) expectedRequests.push([`${queryUrl}/content`, 'GET', 'Bearer original-fixture']);
+      expect(fetchMock.mock.calls.map(([endpoint, init]) => [endpoint, init.method, new Headers(init.headers).get('Authorization')]))
+        .toEqual(expectedRequests);
+      expect(persist).toHaveBeenCalledWith(url, 'project-1', 'ai-video', '天河视频', {
+        mediaDownloadAccess, signal: expect.any(AbortSignal),
+      });
+      expect(getMediaTaskReceipt(nodeId)).toBeUndefined();
+    } finally { persist.mockRestore(); }
+  });
+
   it('ComfyUI 提交未知跨重启保留防重，只有明确确认才能解除', async () => {
     useAppStore.setState({ nodes: [{ id: 'uncertain', type: 'ai-image', position: { x: 0, y: 0 },
       data: { type: 'ai-image', label: '图片', status: 'idle' } }] });

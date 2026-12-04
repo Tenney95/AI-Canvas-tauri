@@ -72,12 +72,14 @@ export async function resolveMediaDownloadRequest(url: string, access?: MediaDow
   const providers = useAppStore.getState().config.providers;
   const id = safe.providerConfigId;
   const provider = providers[id];
+  const catalogId = resolveProviderCatalogId(id, provider);
   const runningHub = id === 'runninghub' || id === 'runninghub-model';
   const connection = provider && runningHub ? resolveRunningHubCredential(providers, id, runningHubSiteId(safe.origin)) : provider;
   const defaultBaseUrl = runningHub ? RUNNINGHUB_MODEL_BASE_URL
     : id === 'apimart' ? APIMART_BASE_URL : id === 'grsai' ? GRSAI_BASE_URL : '';
-  const currentBaseUrl = connection?.baseUrl || defaultBaseUrl;
-  const relayonOfficialOrigin = resolveProviderCatalogId(id, provider) === 'relayonapi'
+  const currentBaseUrl = connection?.baseUrl?.trim() || defaultBaseUrl
+    || (provider && catalogId === 'tianhe' ? (await import('./providerCatalogService')).getProviderDefinition(id, provider)?.defaultBaseUrl : undefined);
+  const relayonOfficialOrigin = catalogId === 'relayonapi'
     && isRelayonOfficialBaseUrl(currentBaseUrl) && isRelayonOfficialBaseUrl(`${safe.origin}/v1`);
   if (!connection || !currentBaseUrl || httpUrl(currentBaseUrl).origin !== safe.origin && !relayonOfficialOrigin) {
     throw new Error('原媒体连接或接口地址已变化，请检查原连接配置');

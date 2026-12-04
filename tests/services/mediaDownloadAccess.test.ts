@@ -29,6 +29,22 @@ describe('media download authorization', () => {
     expect(await resolveMediaDownloadRequest(url, createMediaDownloadAccess('original', 'https://gateway.example/v1'))).toEqual({ url });
   });
 
+  it('天河别名连接使用目录默认地址为原任务的同源媒体下载鉴权', async () => {
+    const origin = 'https://hcc-chat.shuzhisuanwang.com';
+    const providerConfigId = 'my-tianhe';
+    useAppStore.setState((state) => ({ config: { ...state.config, providers: { ...state.config.providers,
+      [providerConfigId]: { catalogId: 'tianhe', name: '天河', apiKey: 'tianhe-fixture' },
+    } } }));
+    const url = `${origin}/v1/videos/task_original/content`;
+    const access = createMediaDownloadAccess(providerConfigId, origin, { type: 'bearer' });
+    expect(await resolveMediaDownloadRequest(url, access)).toEqual({
+      url, downloadAccess: { origin, headers: { Authorization: 'Bearer tianhe-fixture' } },
+    });
+    const foreign = 'https://gateway.example';
+    await expect(resolveMediaDownloadRequest(`${foreign}/video`, createMediaDownloadAccess(providerConfigId, foreign)))
+      .rejects.toThrow('原媒体连接');
+  });
+
   it('验证无后缀图片的容器，同时保持 CDN 鉴权隔离', async () => {
     const baseAccess = createMediaDownloadAccess('grsai', GRSAI_BASE_URL, { type: 'bearer' });
     const gifAccess = createMediaDownloadAccess('grsai', GRSAI_BASE_URL, { type: 'bearer' }, { validateImageContainer: true });

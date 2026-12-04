@@ -43,6 +43,7 @@ import {
 import type { BaseNodeData } from '../../../types';
 import type { MediaDownloadAccess } from '../../../types/aiTypes';
 import { createMediaDownloadAccess, sanitizeMediaResultUrls } from '../mediaDownloadAccess';
+import { getProviderDefinition } from '../providerCatalogService';
 import { resolveProviderCatalogId } from '../providerPolicies';
 import { assertSandOrigin, isSandId, sandProtocolFor, SAND_SITES, sandSite, sandTaskRequest } from '../providers/sandVideoContract';
 import { nativeQueryCredentialProof } from '../nativeMedia/nativeProtocolRecovery';
@@ -797,7 +798,9 @@ async function resumeCustomProtocol(task: PendingTask, parentSignal?: AbortSigna
     const catalogId = resolveProviderCatalogId(providerConfigId!, providerConfig);
     const activeSand = sandSite(catalogId);
     const activeGateway = magiVideoGateway(catalogId);
-    let queryBase = providerConfig.baseUrl;
+    let queryBase = catalogId === 'tianhe'
+      ? providerConfig.baseUrl?.trim() || getProviderDefinition(providerConfigId!, providerConfig)?.defaultBaseUrl
+      : providerConfig.baseUrl;
     let querySignal = signal;
     if (originalSand || firstPoll?.magiGateway === true || task.credentialProof) {
       if (polls.length !== 1 || !task.attemptId || !task.credentialProof

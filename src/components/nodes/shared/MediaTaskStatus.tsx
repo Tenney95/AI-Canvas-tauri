@@ -7,12 +7,78 @@ import { getCanvasNodeById } from '../../../utils/canvasRenderProjection';
 import { RotateCw } from 'lucide-react';
 import { useAppStore } from '../../../store/useAppStore';
 import { discardMediaTask, getNativeMediaNodeRecovery, getPendingTasksForProject, hasMuseQueryIdentity, listNativeMediaNodeImages,
-  resumeMediaNodeTask, resumeNativeMediaFromNode, revealNativeMediaNodeImage, reviewNativeMediaFromNode, type NativeMediaNodeImage } from '../../../services/pollManager';
+  resumeMediaNodeTask, resumeNativeMediaFromNode, revealNativeMediaNodeImage, reviewNativeMediaFromNode, type NativeMediaNodeImage, type PendingTask } from '../../../services/pollManager';
 import { isTauriEnv } from '../../../services/fs/core';
+import { MediaPersistenceError } from '../../../services/fileService';
+import { getHttpResponseError } from '../../../services/ai/httpUtils';
+import { isPollTimeoutError } from '../../../services/pollTask';
 import { COMFY_OUTPUT_UNAVAILABLE_MESSAGE, COMFY_TEXT_OUTPUT_UNAVAILABLE_MESSAGE, getComfyQueryAuthorizationMessage } from '../../../services/comfyWorkflow/comfyPolling';
 import { useT } from '../../../i18n';
 import { GenerationWaitTime } from './NodeGenerationProgress';
 import Select from '../../shared/Select';
+
+type Translate = ReturnType<typeof useT>;
+type MediaFailureDiagnostic = PendingTask['mediaFailureDiagnostic'];
+
+function formatMediaFailure(t: Translate, diagnostic: MediaFailureDiagnostic, canvasChanged = false): string | undefined {
+  const status = (diagnostic?.kind === 'http' || diagnostic?.kind === 'persistence') && typeof diagnostic.httpStatus === 'number'
+    && Number.isInteger(diagnostic.httpStatus) && diagnostic.httpStatus >= 400 && diagnostic.httpStatus <= 599
+    ? diagnostic.httpStatus : undefined;
+  if (diagnostic?.kind === 'persistence') {
+    if (status !== undefined) return t(status === 401 || status === 403 ? '下载鉴权被拒绝（HTTP {status}），请检查原连接的 Key 或权限'
+      : status === 404 || status === 410 ? '下载地址已失效或资源不存在（HTTP {status}），可继续查询原任务'
+        : '媒体下载失败（HTTP {status}），原任务已保留', { status });
+    return t({
+      timeout: '下载等待超时，原任务已保留，可继续取回',
+      network: '下载连接中断，原任务已保留，可继续取回',
+      path_access: '保存目录未获应用授权，请在设置中重新选择目录',
+      permission: '保存目录无法写入，请检查目录权限',
+      disk_space: '目标磁盘空间不足，清理后可继续保存',
+      missing_file: '项目目录或源文件不存在，请检查保存位置',
+      invalid_media: '下载内容为空、不完整或格式无效，可继续取回原任务',
+      connection_changed: '原连接或接口地址已变化，请检查原连接配置',
+      missing_key: '原连接尚未填写 Key，请补填后继续保存',
+      unknown: '媒体保存失败，请检查保存目录和媒体来源',
+      http: '媒体下载请求失败，原任务已保留',
+    }[diagnostic.failureKind ?? 'unknown']);
+  }
+  if (diagnostic?.kind === 'canvas_changed' || canvasChanged) return t('画布已变化，结果未回填；请在原节点继续取回');
+  if (status !== undefined) return t(status === 504 || status === 408 ? '等待服务商响应超时（HTTP {status}）'
+    : status === 429 ? '接口限频或容量不足（HTTP {status}）'
+      : status >= 500 ? '服务商或网关返回异常（HTTP {status}）' : '接口请求被拒绝（HTTP {status}）', { status });
+  if (diagnostic?.kind === 'timeout') return t('等待服务商响应超时，尚未确认最终结果');
+  if (diagnostic?.kind === 'network') return t('网络连接中断，未收到完整结果');
+}
+
+const resumeFailureMessages = new Map([
+  ['该模型所在的连接还没有填写 API Key，请在「设置 → API Key」中补填后重试', '原连接尚未填写 Key，请补填后继续保存'],
+  ['原媒体连接不存在，请恢复原连接后续查', '原连接或接口地址已变化，请检查原连接配置'],
+  ['视频连接地址已变化，请恢复原连接后继续查询', '原连接或接口地址已变化，请检查原连接配置'],
+  ['原账户的 API Key 已变化，请恢复原凭据后继续查询', '原账户的 API Key 已变化，请恢复原凭据后继续查询'],
+  ['原模型或查询协议已变化，请恢复原配置后续查', '模型配置已变化，请恢复原连接后继续查询'],
+  ['原媒体查询合同已变化，原任务已保留', '模型配置已变化，请恢复原连接后继续查询'],
+  ['模型二进制结果内容为空', '下载内容为空、不完整或格式无效，可继续取回原任务'],
+  ['模型二进制结果实际返回了 JSON 或 HTML，请检查厂商响应的 MIME 与结果映射', '下载内容为空、不完整或格式无效，可继续取回原任务'],
+  ['模型单个二进制结果超过 64 MiB，请改用结果 URL 或原生文件下载', '模型单个二进制结果超过 64 MiB，请改用结果 URL 或原生文件下载'],
+]);
+
+function formatResumeFailure(t: Translate, error: unknown): string | undefined {
+  if (error instanceof MediaPersistenceError) {
+    return formatMediaFailure(t, { kind: 'persistence', failureKind: error.failureKind, httpStatus: error.httpStatus });
+  }
+  const http = getHttpResponseError(error);
+  if (http) {
+    return formatMediaFailure(t, http.message.startsWith('模型结果下载失败')
+      ? { kind: 'persistence', failureKind: 'http', httpStatus: http.status }
+      : { kind: 'http', httpStatus: http.status });
+  }
+  if (isPollTimeoutError(error)) return formatMediaFailure(t, { kind: 'timeout' });
+  if (error instanceof TypeError && /failed to fetch|network error|load failed/i.test(error.message)) {
+    return formatMediaFailure(t, { kind: 'network' });
+  }
+  const message = error instanceof Error ? resumeFailureMessages.get(error.message) : undefined;
+  return message ? t(message) : undefined;
+}
 
 /** 节点和提示词窗口共用；继续查询只读取原任务，不重新提交生成。 */
 function MediaTaskStatus({ nodeId, overlay = false, children }: { nodeId: string; overlay?: boolean; children?: ReactNode }) {
@@ -75,8 +141,8 @@ function MediaTaskStatus({ nodeId, overlay = false, children }: { nodeId: string
         showToast(t('画布已变化，结果未回填；请在原节点继续取回'), 'error');
         return;
       }
-      showToast(imageKey ? imageMessage : t(deliveryPending ? '媒体已生成，保存或回填尚未完成；可继续取回原结果。'
-        : '暂时无法继续查询，请检查连接配置'), 'error');
+      showToast(imageKey ? imageMessage : formatResumeFailure(t, error)
+        ?? t(deliveryPending ? '媒体已生成，保存或回填尚未完成；可继续取回原结果。' : '查询已暂停，任务已保留'), 'error');
     }).finally(() => setBusy(false));
   };
 
@@ -92,37 +158,7 @@ function MediaTaskStatus({ nodeId, overlay = false, children }: { nodeId: string
         ? task?.nodeType === 'ai-text' ? t('文本已生成，回填或保存尚未完成；可继续取回原结果。')
           : t('媒体已生成，保存或回填尚未完成；可继续取回原结果。')
         : t('查询已暂停，任务已保留'));
-  const diagnostic = task?.mediaFailureDiagnostic;
-  const httpStatus = (diagnostic?.kind === 'http' || diagnostic?.kind === 'persistence') && typeof diagnostic.httpStatus === 'number'
-    && Number.isInteger(diagnostic.httpStatus) && diagnostic.httpStatus >= 400 && diagnostic.httpStatus <= 599
-    ? diagnostic.httpStatus : undefined;
-  const persistenceMessages = {
-    timeout: t('下载等待超时，原任务已保留，可继续取回'),
-    network: t('下载连接中断，原任务已保留，可继续取回'),
-    path_access: t('保存目录未获应用授权，请在设置中重新选择目录'),
-    permission: t('保存目录无法写入，请检查目录权限'),
-    disk_space: t('目标磁盘空间不足，清理后可继续保存'),
-    missing_file: t('项目目录或源文件不存在，请检查保存位置'),
-    invalid_media: t('下载内容为空、不完整或格式无效，可继续取回原任务'),
-    connection_changed: t('原连接或接口地址已变化，请检查原连接配置'),
-    missing_key: t('原连接尚未填写 Key，请补填后继续保存'),
-    unknown: t('媒体保存失败，请检查保存目录和媒体来源'),
-    http: t('媒体下载请求失败，原任务已保留'),
-  };
-  const diagnosticMessage = diagnostic?.kind === 'persistence'
-    ? httpStatus !== undefined
-      ? t(httpStatus === 401 || httpStatus === 403 ? '下载鉴权被拒绝（HTTP {status}），请检查原连接的 Key 或权限'
-        : httpStatus === 404 || httpStatus === 410 ? '下载地址已失效或资源不存在（HTTP {status}），可继续查询原任务'
-          : '媒体下载失败（HTTP {status}），原任务已保留', { status: httpStatus })
-      : persistenceMessages[diagnostic.failureKind ?? 'unknown']
-    : diagnostic?.kind === 'canvas_changed' || task?.mediaRecoveryReason === 'canvas_changed'
-      ? t('画布已变化，结果未回填；请在原节点继续取回')
-    : httpStatus !== undefined
-    ? t(httpStatus === 504 || httpStatus === 408 ? '等待服务商响应超时（HTTP {status}）'
-      : httpStatus === 429 ? '接口限频或容量不足（HTTP {status}）'
-        : httpStatus >= 500 ? '服务商或网关返回异常（HTTP {status}）' : '接口请求被拒绝（HTTP {status}）', { status: httpStatus })
-    : diagnostic?.kind === 'timeout' ? t('等待服务商响应超时，尚未确认最终结果')
-      : diagnostic?.kind === 'network' ? t('网络连接中断，未收到完整结果') : undefined;
+  const diagnosticMessage = formatMediaFailure(t, task?.mediaFailureDiagnostic, task?.mediaRecoveryReason === 'canvas_changed');
   const taskNodeType = task?.nodeType ?? nodeType;
   const kind = taskNodeType === 'ai-video' ? 'video' : taskNodeType === 'ai-text' ? 'text' : taskNodeType === 'ai-audio' ? 'audio' : 'image';
   const identity = nativeOperationId ? JSON.stringify([projectId, nodeId, nativeOperationId])

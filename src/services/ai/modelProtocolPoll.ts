@@ -48,6 +48,7 @@ import { redactVolcengineError } from './providers/volcengineError';
 import { sandTaskRequest, validateSandTask } from './providers/sandVideoContract';
 import { waitForSandRequest } from './providers/sandRateLimit';
 import { magiGatewayTaskRequest, validateMagiGatewayTask } from './providers/magiVideoGateways';
+import { readTianheVideoResultUrl, tianheVideoTaskIdFromPoll } from './providers/tianheVideoResult';
 
 export function resolvePoll(
   baseUrl: string,
@@ -215,6 +216,24 @@ async function pollResolvedModelProtocolRequest(
   }
   const successValues = new Set(poll.successValues.map(normalizeStatus));
   const failureValues = new Set(poll.failureValues.map(normalizeStatus));
+  const tianheTaskId = tianheVideoTaskIdFromPoll(poll);
+  if (tianheTaskId) {
+    if (expectedTaskId !== undefined && tianheTaskId !== expectedTaskId) {
+      throw new Error('天河查询地址与原任务回执的 ID 不一致，请核对原任务');
+    }
+    for (const status of ['succeed', 'succeeded', 'success', 'done', 'finished']) successValues.add(status);
+    for (const status of ['failure', 'error', 'canceled']) failureValues.add(status);
+  }
+  const statusPaths = tianheTaskId
+    ? [poll.statusPath, 'state', 'task_status', 'data.status', 'data.state', 'data.task_status', 'task.status']
+    : [poll.statusPath];
+  const readStatus = (payload: unknown) => {
+    for (const path of statusPaths) {
+      const status = normalizeStatus(readModelProtocolFirstScalar(payload, path));
+      if (status) return status;
+    }
+    return '';
+  };
   const klingTaskId = getKlingImageQueryTaskId(poll);
   if (klingTaskId && expectedTaskId !== undefined && klingTaskId !== expectedTaskId) {
     throw new Error('Kling 查询地址与原任务回执的 ID 不一致，请核对原任务');
@@ -312,8 +331,12 @@ async function pollResolvedModelProtocolRequest(
       return 'throw';
     },
     isComplete: (payload) => {
-      const status = normalizeStatus(readModelProtocolFirstScalar(payload, poll.statusPath));
+      const status = readStatus(payload);
       if (!successValues.has(status)) return null;
+      if (tianheTaskId) {
+        const url = readTianheVideoResultUrl(payload, poll.url, apiKey);
+        if (url) return { urls: [url] };
+      }
       if (poll.resultDownload) return {};
       const resultUrlPaths = [poll.resultUrlPath, ...(poll.resultUrlFallbackPaths ?? [])].filter(
         (path): path is string => typeof path === 'string' && path.length > 0,
@@ -347,9 +370,10 @@ async function pollResolvedModelProtocolRequest(
       };
     },
     isFailed: (payload) => {
-      const status = normalizeStatus(readModelProtocolFirstScalar(payload, poll.statusPath));
+      const status = readStatus(payload);
       if (!failureValues.has(status)) return null;
-      const detail = poll.errorPath ? readModelProtocolFirstScalar(payload, poll.errorPath) : undefined;
+      const detail = (poll.errorPath ? readModelProtocolFirstScalar(payload, poll.errorPath) : undefined)
+        || (tianheTaskId ? readModelProtocolFirstScalar(payload, 'task.error.message') : undefined);
       return redactModelProtocolErrorText(`模型任务失败：${detail || status}`, apiKey);
     },
     interval: poll.intervalMs,
@@ -358,7 +382,7 @@ async function pollResolvedModelProtocolRequest(
     timeoutMsg: '模型任务轮询超时',
     signal,
   });
-  if (poll.resultDownload) {
+  if (poll.resultDownload && !result.urls?.length) {
     const download = poll.resultDownload;
     return {
       urls: await withPollRequestDeadline((querySignal) => fetchSameOriginResultUrls(

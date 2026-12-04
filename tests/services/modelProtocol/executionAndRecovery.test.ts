@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ModelExecutionProtocol } from '../../../src/types/aiTypes';
+import type { ModelExecutionProtocol, ResolvedModelProtocolPoll } from '../../../src/types/aiTypes';
 import {
   buildModelProtocolRequest,
   executeModelProtocol,
@@ -19,6 +19,96 @@ import { getPendingTasksForProject, MediaTaskPausedError, VideoPollingPausedErro
 import { jsonResponse, setupProtocolFixture } from './protocolFixture';
 
 setupProtocolFixture();
+
+describe('天河 H3 已提交任务的结果取回', () => {
+  const baseUrl = 'https://hcc-chat.shuzhisuanwang.com/v1';
+  const taskId = 'task_h3-original';
+  const queryUrl = `${baseUrl}/videos/${taskId}`;
+  const contentUrl = `${queryUrl}/content`;
+  const signedUrl = 'https://media.example/result.mp4?signature=keep%2Fthis';
+  const poll: ResolvedModelProtocolPoll = {
+    method: 'GET', url: queryUrl, auth: { type: 'bearer' }, statusPath: 'status',
+    successValues: ['completed'], failureValues: ['failed', 'cancelled'],
+    errorPath: 'error.message', progressPath: 'progress', resultMimeType: 'video/mp4',
+    resultDownload: { url: contentUrl }, intervalMs: 1, maxAttempts: 2,
+  };
+
+  it.each([
+    { field: 'video_url', payload: { id: taskId, status: 'SUCCESS', video_url: signedUrl,
+      output: 'https://media.example/output.mp4' } },
+    { field: 'url.url', payload: { id: taskId, status: 'done', url: { url: signedUrl },
+      output: 'https://media.example/output.mp4' } },
+    { field: 'output.url', payload: { id: taskId, status: 'succeed', video_url: contentUrl, output: { url: signedUrl } } },
+    { field: 'output 数组', payload: { id: taskId, status: 'completed', output: [signedUrl, 'https://media.example/alternate.mp4'] } },
+    { field: 'task.content.url', payload: { task: { id: taskId, status: 'succeeded', content: { url: signedUrl } },
+      metadata: { url: 'https://media.example/alternate.mp4' } } },
+    { field: 'content.url', payload: { id: taskId, status: 'succeeded', content: { url: signedUrl } } },
+    { field: 'metadata.url', payload: { id: taskId, status: 'completed', metadata: { url: signedUrl } } },
+    { field: 'url', payload: { id: taskId, status: 'completed', url: signedUrl, video_url: 'https://media.example/alternate.mp4' } },
+    { field: 'download_url', payload: { id: taskId, state: 'finished', download_url: signedUrl } },
+    { field: 'data.download_url', payload: { data: { id: taskId, task_status: 'FINISHED', download_url: signedUrl } } },
+    { field: 'video.video_url', payload: { id: taskId, task_status: 'succeeded', video: { video_url: signedUrl } } },
+    { field: 'result 字符串', payload: { data: { id: taskId, state: 'completed' }, result: signedUrl } },
+    { field: 'urls', payload: { id: taskId, status: 'completed', urls: [signedUrl] } },
+  ])('完成时采用 $field 的签名地址，只查询原任务一次', async ({ payload }) => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse(payload));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await pollResolvedModelProtocol(poll, 'fixture-key', undefined, baseUrl, undefined, undefined, taskId);
+    expect(result.urls).toEqual([signedUrl]);
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init.method, new Headers(init.headers).get('Authorization')]))
+      .toEqual([[queryUrl, 'GET', 'Bearer fixture-key']]);
+  });
+
+  it('保留原任务取件地址上的签名参数，拒绝切换到其他任务', async () => {
+    const signedContentUrl = `${contentUrl}?signature=keep%2Fthis`;
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({ id: taskId, status: 'completed',
+      metadata: { url: `${baseUrl}/videos/other-task/content?signature=other` }, url: signedContentUrl }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(pollResolvedModelProtocol(poll, 'fixture-key', undefined, baseUrl, undefined, undefined, 'other-task'))
+      .rejects.toThrow('天河查询地址与原任务回执的 ID 不一致');
+    expect(fetchMock).not.toHaveBeenCalled();
+    await expect(pollResolvedModelProtocol(poll, 'fixture-key', undefined, baseUrl, undefined, undefined, taskId))
+      .resolves.toMatchObject({ urls: [signedContentUrl] });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { scenario: '完成回包只有文件名', base: baseUrl, fields: { file_name: 'finished.mp4' } },
+    { scenario: '成片地址无效', base: baseUrl, fields: { metadata: { url: 'file:///video.mp4' } } },
+    { scenario: '网关返回原任务取件地址', base: baseUrl, fields: { metadata: { url: contentUrl } } },
+    { scenario: '直链带有 API Key 或指向其他任务', base: baseUrl, fields: {
+      video_url: 'https://media.example/result.mp4?token=fixture-key',
+      output: { url: `${baseUrl}/videos/other-task/content?signature=other` },
+    } },
+    { scenario: '天河协议有自定义查询头', base: baseUrl, fields: { metadata: { url: signedUrl } },
+      headers: { 'X-Profile': 'custom' } },
+    { scenario: '其他厂商的协议只配置了取件', base: 'https://gateway.example/v1', fields: { metadata: { url: signedUrl } } },
+  ])('$scenario 时仍通过原任务的鉴权取件接口下载', async ({ base, fields, headers }) => {
+    const query = `${base}/videos/${taskId}`;
+    const download = `${query}/content`;
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ id: taskId, status: 'completed', ...fields }))
+      .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'video/mp4' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await pollResolvedModelProtocol({ ...poll, url: query, headers, resultDownload: { url: download } },
+      'fixture-key', undefined, base);
+    expect(result.urls).toEqual(['data:video/mp4;base64,AQID']);
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init.method, new Headers(init.headers).get('Authorization')]))
+      .toEqual([[query, 'GET', 'Bearer fixture-key'], [download, 'GET', 'Bearer fixture-key']]);
+  });
+
+  it.each([
+    { task: { id: taskId, status: 'failed', error: { message: '上游生成失败' }, content: { url: signedUrl } } },
+    { id: taskId, status: 'ERROR', error: { message: '上游生成失败' }, video_url: signedUrl },
+  ])('处理中继续查询，失败时报告任务错误，即使回包已经带有 URL', async (payload) => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ id: taskId, status: 'in_progress', metadata: { url: signedUrl } }))
+      .mockResolvedValueOnce(jsonResponse(payload));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(pollResolvedModelProtocol(poll, 'fixture-key', undefined, baseUrl)).rejects.toThrow('上游生成失败');
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([queryUrl, queryUrl]);
+  });
+});
 
 describe('declarative model execution protocol', () => {
   it.each(['image', 'audio'] as const)('retains a submitted %s task after a non-timeout query failure', async (category) => {

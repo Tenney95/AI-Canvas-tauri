@@ -4,6 +4,7 @@
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BaseNodeData } from '../../src/types';
+import { HttpResponseError } from '../../src/services/ai/httpUtils';
 
 const mocks = vi.hoisted(() => ({
   state: { currentProjectId: 'project' as string | null,
@@ -135,6 +136,20 @@ describe('跨媒体原任务续取入口', () => {
     (resume.props.onClick as () => void)();
     await vi.waitFor(() => expect(mocks.state.showToast).toHaveBeenCalledExactlyOnceWith(message, 'error'));
     expect(mocks.reveal).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { error: new HttpResponseError(502, '模型结果下载失败 (502): 上游敏感响应'), message: '媒体下载失败（HTTP 502），原任务已保留' },
+    { error: new HttpResponseError(401, '模型任务查询失败 (401): 上游敏感响应'), message: '接口请求被拒绝（HTTP 401）' },
+    { error: new Error('视频连接地址已变化，请恢复原连接后继续查询'), message: '原连接或接口地址已变化，请检查原连接配置' },
+    { error: new Error('未知错误包含本地路径'), message: '查询已暂停，任务已保留' },
+  ])('原生视频续查失败只显示已分类的原因（$message）', async ({ error, message }) => {
+    mocks.nativeOperationId = 'original-operation';
+    mocks.state.nodes[0].data = { type: 'ai-video', label: '视频', mediaTaskState: 'paused', status: 'idle' };
+    mocks.resumeNative.mockRejectedValue(error);
+    (queryButton()!.props.onClick as () => void)();
+    await vi.waitFor(() => expect(mocks.state.showToast).toHaveBeenCalledExactlyOnceWith(message, 'error'));
+    expect(mocks.resumeNative).toHaveBeenCalledExactlyOnceWith('media', 'original-operation');
   });
 
   it('切换任务后丢弃旧列表，卸载后取消定位并忽略迟到的错误', async () => {
