@@ -7,6 +7,7 @@ import { createPortal } from 'react-dom';
 import type { PromptSubmitShortcut, WorkflowIONodeType } from '../../../types';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore, type AppState } from '../../../store/useAppStore';
+import { filterHiddenCanvasElements } from '../../../store/store.nodes';
 import { createCanvasNodeDataSelector } from '../../../utils/canvasNodeDataSelector';
 import { getCanvasNodeById } from '../../../utils/canvasRenderProjection';
 import { Icon } from '@iconify/react';
@@ -679,6 +680,28 @@ const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(functi
     setShowMention(false);
     setChipMenu({ target: { chip, prompt: serializeDOM(root), projectId: currentProjectId, nodeId }, x: event.clientX, y: event.clientY });
   }, [disabledRef, composingRef, isCurrentEditorOwner, cancelChipDragRef, lastChipClickRef, handleEditorMouseLeave, historyRef, replacementChipRef, setChipMenu, currentProjectId, nodeId]);
+  const chipReferenceId = chipMenu?.target.chip.getAttribute('data-ref-id');
+  const locateNodeId = chipReferenceId && nodeMetaMap.has(chipReferenceId)
+    ? parseShotlistRowMentionId(chipReferenceId)?.nodeId ?? chipReferenceId.replace(/\/cell\/\d+$/, '')
+    : undefined;
+  const locateMenuChip = () => {
+    closeChipMenu();
+    if (!chipMenu || !locateNodeId || !isCurrentChipTarget(chipMenu.target)) return;
+    const state = useAppStore.getState();
+    const node = getCanvasNodeById(state.nodes, locateNodeId);
+    if (!node) {
+      state.showToast(t('引用节点已不存在'), 'error');
+      return;
+    }
+    const visibleNodes = filterHiddenCanvasElements(state.nodes, state.edges).nodes;
+    if (node.hidden || !visibleNodes.includes(node)) {
+      state.showToast(t('节点已隐藏'), 'error');
+      return;
+    }
+    if (nodeId && state.activeNodeId === nodeId) state.closeNodeDialog();
+    state.setSelectedNodeIds([locateNodeId]);
+    window.dispatchEvent(new CustomEvent('canvas-focus-node', { detail: { nodeId: locateNodeId, pulse: true } }));
+  };
   const replaceMenuChip = useCallback(() => {
     closeChipMenu();
     if (!chipMenu || !isCurrentChipTarget(chipMenu.target)) return;
@@ -1234,7 +1257,8 @@ const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(functi
       />
       {chipMenu && !disabled && chipMenu.target.projectId === currentProjectId && chipMenu.target.nodeId === nodeId
         && chipMenu.target.prompt === prompt
-        && <MentionChipMenu x={chipMenu.x} y={chipMenu.y} onReplace={replaceMenuChip} onDelete={deleteMenuChip} onClose={closeChipMenu} />}
+        && <MentionChipMenu x={chipMenu.x} y={chipMenu.y} onReplace={replaceMenuChip}
+          onLocate={locateNodeId ? locateMenuChip : undefined} onDelete={deleteMenuChip} onClose={closeChipMenu} />}
       {refmodUiError && <p className="ui-alert ui-alert--warning mt-2 text-xs" role="alert">{refmodUiError}</p>}
       {activeRefmodSession && <Suspense fallback={null}><ComfyRefmodMentionSettings key={`${activeRefmodSession.nodeSnapshot}:${refmodOptions.catalog?.fetchedAt ?? 'loading'}`}
         workflow={activeRefmodSession.workflow} asset={activeRefmodSession.asset} initial={activeRefmodSession.initial}

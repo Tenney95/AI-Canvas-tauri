@@ -7,10 +7,11 @@ import { Icon } from '@iconify/react';
 import { useT } from '../../../i18n';
 import { calcFixedPosition } from '../../../utils/popupPosition';
 
-export default function MentionChipMenu({ x, y, onReplace, onDelete, onClose }: {
+export default function MentionChipMenu({ x, y, onReplace, onLocate, onDelete, onClose }: {
   x: number;
   y: number;
   onReplace: () => void;
+  onLocate?: () => void;
   onDelete: () => void;
   onClose: (restoreFocus?: boolean) => void;
 }) {
@@ -68,6 +69,9 @@ export default function MentionChipMenu({ x, y, onReplace, onDelete, onClose }: 
       <button type="button" role="menuitem" className="ui-menu__item" onClick={onReplace}>
         <Icon icon="lucide:replace" width={14} aria-hidden="true" />{t('替换')}
       </button>
+      {onLocate && <button type="button" role="menuitem" className="ui-menu__item" onClick={onLocate}>
+        <Icon icon="lucide:locate-fixed" width={14} aria-hidden="true" />{t('定位节点')}
+      </button>}
       <button type="button" role="menuitem" className="ui-menu__item is-danger" onClick={onDelete}>
         <Icon icon="lucide:trash-2" width={14} aria-hidden="true" />{t('删除')}
       </button>
