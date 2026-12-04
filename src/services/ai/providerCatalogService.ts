@@ -123,6 +123,15 @@ const API_KEY_FIELD: ProviderCredentialField = {
   secret: true,
 };
 
+export const VOLCENGINE_SEED_AUDIO_MODEL_ID = 'doubao-seed-audio-1-5-261128';
+export const VOLCENGINE_ADDED_MODELS: readonly ProviderModelSelection[] = [
+  { id: 'doubao-seedream-5-5-261028', name: 'Seedream 5.5', category: 'image', provider: 'volcengine',
+    description: '文生图和多参考图编辑，支持 1K/1.5K/2K 与最多 10 张参考图' },
+  { id: VOLCENGINE_SEED_AUDIO_MODEL_ID, name: 'Seed Audio 1.5', category: 'audio', provider: 'volcengine',
+    description: '根据提示词和参考素材生成对白、环境音、音效与配乐' },
+];
+const VOLCENGINE_CANDIDATE_WARNING = '已补充火山方舟官方模型候选，未验证当前 API Key 的调用权限。请在方舟开通对应模型。';
+
 // Kling 新版 API（非旧版 model_name / AK-SK JWT 接口）。
 // https://www.klingai.com/document-api/api/image/4-0/image-generation
 export const KLING_BASE_URL = 'https://api-singapore.klingai.com';
@@ -752,6 +761,7 @@ const BUILT_IN_PROVIDER_ENTRIES: Omit<ProviderDefinition, 'policy'>[] = [
       API_KEY_FIELD,
       { key: 'baseUrl', label: '接口地址', required: false, placeholder: VOLCENGINE_BASE_URL },
     ],
+    models: VOLCENGINE_ADDED_MODELS,
   },
   {
     id: 'runninghub-model',
@@ -1474,7 +1484,9 @@ export async function fetchProviderModelCatalog(
   const definition = getProviderDefinition(providerId, config);
   if (!definition) throw new Error('未知厂商目录');
   if (definition.retired) throw new Error('该内置厂商已下架');
-  const normalizedFallback = normalizeModels(fallbackModels, providerId)
+  const volcengineCandidates = definition.id === 'volcengine'
+    ? VOLCENGINE_ADDED_MODELS.map((model) => ({ ...model, provider: providerId })) : [];
+  const normalizedFallback = normalizeModels([...volcengineCandidates, ...fallbackModels], providerId)
     .filter((model) => isProviderModelVisible(definition.id, model.id));
 
   if (definition.id === 'runninghub-model') {
@@ -1553,6 +1565,23 @@ export async function fetchProviderModelCatalog(
       normalizedFallback,
       definition.id,
     );
+    if (definition.id === 'volcengine') {
+      const byId = new Map(volcengineCandidates.map((model) => [model.id, model]));
+      const remoteIds = new Set(catalogModels.map((model) => model.id));
+      const missing = volcengineCandidates.filter((model) => !remoteIds.has(model.id));
+      return {
+        models: [...catalogModels.map((model) => {
+          const candidate = byId.get(model.id);
+          if (!candidate) return model;
+          return model.category === candidate.category
+            ? { ...candidate, ...model, name: candidate.name, executionProfile: undefined }
+            : candidate;
+        }), ...missing],
+        source: 'remote',
+        resolvedBaseUrl: baseUrl,
+        ...(missing.length ? { warning: VOLCENGINE_CANDIDATE_WARNING } : {}),
+      };
+    }
     return {
       models: definition.id === 'cccapi' ? filterCccGroupModels(catalogModels, config.cccGroup) : catalogModels,
       source: 'remote',
@@ -1567,7 +1596,8 @@ export async function fetchProviderModelCatalog(
     // CCC 分组权限由 Key 决定，不能用全站目录伪装成该 Key 的可用模型。
     const fallback = definition.policy.catalog.fallback;
     if (fallback !== 'deny' && !(fallback === 'ungrouped-only' && config.cccGroup) && normalizedFallback.length > 0) {
-      return { models: normalizedFallback, source: 'local-fallback', warning };
+      return { models: normalizedFallback, source: 'local-fallback',
+        warning: definition.id === 'volcengine' ? `${warning}。${VOLCENGINE_CANDIDATE_WARNING}` : warning };
     }
     throw new Error(warning, { cause: error });
   }

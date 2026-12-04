@@ -12,6 +12,9 @@ vi.mock('../../src/services/ai/httpTransport', () => transportMocks);
 
 import { streamAssistantReply } from '../../src/services/ai/assistantStream';
 import { generateImage, generateImagesBatch } from '../../src/services/ai/generateImage';
+import { generateAudio } from '../../src/services/ai/generateAudio';
+import { runMediaGeneration } from '../../src/services/ai/generationRuntime';
+import { supportsNativeMediaProtocol } from '../../src/services/ai/nativeMedia/nativeMediaCapabilities';
 import { generateText } from '../../src/services/ai/generateText';
 import { reversePromptAndTags } from '../../src/services/ai/reversePrompt';
 import { generateVideo } from '../../src/services/ai/generateVideo';
@@ -25,9 +28,119 @@ import { generateImageStandard } from '../../src/services/ai/providers/standardI
 import { analyzeModelProtocolExamples } from '../../src/services/ai/modelProtocolImport';
 import { useAppStore } from '../../src/store/useAppStore';
 import { uploadToRemote } from '../../src/services/uploadService';
+import * as uploads from '../../src/services/uploadService';
 import { jsonResponse, setupTransportFixture } from './modelRequestTransport/transportFixture';
 
 setupTransportFixture(transportMocks.corsSafeFetch);
+
+it('Seedream 5.5 选用方舟原有的 1.5K 竖图请求', async () => {
+  useAppStore.setState((state) => ({ config: { ...state.config,
+    providers: { volcengine: { name: '火山方舟', apiKey: 'ark-image-fixture' } } } }));
+  const url = 'https://cdn.example/seedream-5-5.png';
+  transportMocks.corsSafeFetch.mockResolvedValueOnce(jsonResponse({ data: [{ url, size: '1152x2048' }] }));
+  await expect(generateImagesBatch({ provider: 'volcengine', model: 'volcengine/doubao-seedream-5-5-261028',
+    prompt: '冬日站台', imageSize: '1.5K', aspectRatio: '9:16' }, 1))
+    .resolves.toMatchObject({ results: [{ url, width: 1152, height: 2048 }] });
+  expect(transportMocks.corsSafeFetch).toHaveBeenCalledOnce();
+  const [endpoint, init] = transportMocks.corsSafeFetch.mock.calls[0];
+  expect(endpoint).toBe('https://ark.cn-beijing.volces.com/api/v3/images/generations');
+  expect(JSON.parse(init.body)).toMatchObject({ model: 'doubao-seedream-5-5-261028', size: '1152x2048' });
+});
+
+describe('火山方舟 Seed-Audio 1.5', () => {
+  const modelId = 'doubao-seed-audio-1-5-261128';
+  const endpoint = 'https://ark.cn-beijing.volces.com/api/v3/contents/generations';
+  const ark = { name: '火山方舟', apiKey: 'ark-fixture', catalogId: 'volcengine' };
+  const url = 'https://cdn.example/seed-audio.wav';
+  const result = () => jsonResponse({ id: 'request-only', content: { audios: [{ url }] } });
+  const send = (prompt: string, nodeId?: string) => generateAudio({
+    provider: 'volcengine', model: `volcengine/${modelId}`, prompt, nodeId,
+  });
+  const image = { id: 'image', type: 'source-image', position: { x: 0, y: 0 },
+    data: { type: 'source-image' as const, label: '场景', imageUrl: 'https://example.test/scene.png' } };
+  const audio = { id: 'audio', type: 'source-audio', position: { x: 0, y: 0 },
+    data: { type: 'source-audio' as const, label: '音效', audioUrl: 'https://example.test/sound.wav' } };
+  const video = { id: 'video', type: 'source-video', position: { x: 0, y: 0 },
+    data: { type: 'source-video' as const, label: '画面', videoUrl: 'https://example.test/scene.mp4' } };
+
+  it.each([false, true])('用原版同步协议提交文生音频（通用模型 %s）', async (general) => {
+    useAppStore.setState((state) => ({ config: { ...state.config, providers: { volcengine: ark, 'ark-group': ark },
+      generalModels: [{ id: 'ark-audio', name: 'Seed Audio 1.5', category: 'audio',
+        modelId, providerConfigId: 'ark-group' }] } }));
+    transportMocks.corsSafeFetch.mockResolvedValueOnce(result());
+    const prompt = '生成室内脚步声，保留文本 {{model}}';
+    const output = general ? generateAudio({ provider: 'general', model: 'general/ark-audio', prompt }) : send(prompt);
+    await expect(output).resolves.toMatchObject({ url });
+    expect(transportMocks.corsSafeFetch).toHaveBeenCalledOnce();
+    const [requestUrl, init] = transportMocks.corsSafeFetch.mock.calls[0];
+    expect(requestUrl).toBe(endpoint);
+    expect(init).toMatchObject({ method: 'POST', headers: { Authorization: 'Bearer ark-fixture' } });
+    expect(JSON.parse(init.body)).toMatchObject({ model: modelId, output_format: 'wav', content: [{ type: 'text', text: prompt }] });
+  });
+
+  it.each([
+    { nodes: [image], prompt: '为 @{image:场景} 设计环境声', refs: [
+      { type: 'image_url', image_url: { url: 'https://private.example/image' }, role: 'reference_image' }] },
+    { nodes: [video, audio], prompt: '结合 @{video:画面}，用 @{audio:音效} 的音色说：故事开始了。', refs: [
+      { type: 'video_url', video_url: { url: 'https://private.example/video' }, role: 'reference_video' },
+      { type: 'audio_url', audio_url: { url: 'https://private.example/audio' }, role: 'reference_audio' }] },
+  ])('使用方舟 TOS 准备 $prompt 的参考素材', async ({ nodes, prompt, refs }) => {
+    useAppStore.setState((state) => ({ nodes, config: { ...state.config, providers: { volcengine: ark } } }));
+    const resolve = vi.spyOn(uploads, 'resolveMediaReferenceUrl')
+      .mockImplementation(async (_url, options) => `https://private.example/${options.kind}`);
+    transportMocks.corsSafeFetch.mockResolvedValueOnce(result());
+    await expect(send(prompt)).resolves.toMatchObject({ url });
+    expect(resolve).toHaveBeenCalledTimes(refs.length);
+    expect(resolve.mock.calls.every(([, options]) => options.provider === 'volcengine' && options.mode === 'publicUrl')).toBe(true);
+    expect(transportMocks.corsSafeFetch).toHaveBeenCalledOnce();
+    const body = JSON.parse(transportMocks.corsSafeFetch.mock.calls[0][1].body);
+    expect(body.content).toHaveLength(1 + refs.length);
+    expect(body.content[0]).toMatchObject({ type: 'text', text: expect.not.stringContaining('@{') });
+    if (nodes.some((node) => node.id === 'audio')) expect(body.content[0].text).toContain('@音频1');
+    expect(body.content.slice(1)).toEqual(expect.arrayContaining(refs));
+  });
+
+  it('混用图片和音频时拒绝请求，且未上传或调用模型', async () => {
+    useAppStore.setState((state) => ({ nodes: [image, audio], config: { ...state.config, providers: { volcengine: ark } } }));
+    const resolve = vi.spyOn(uploads, 'resolveMediaReferenceUrl');
+    await expect(send('为 @{image:场景} 添加 @{audio:音效}')).rejects.toThrow(/图片.*音频/);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(transportMocks.corsSafeFetch).not.toHaveBeenCalled();
+  });
+
+  it('对话通过共用媒体入口执行方舟音频，原生项目允许进入该适配器', async () => {
+    useAppStore.setState((state) => ({ config: { ...state.config, providers: { volcengine: {
+      ...ark, selectedModels: [{ id: modelId, provider: 'volcengine', name: 'Seed Audio 1.5', category: 'audio' }],
+    } } } }));
+    transportMocks.corsSafeFetch.mockResolvedValueOnce(result());
+    expect(supportsNativeMediaProtocol('audio', 'volcengine')).toBe(true);
+    await expect(runMediaGeneration({ kind: 'audio', prompt: '旁白说：故事开始了。',
+      modelRef: `volcengine/${modelId}`, deliveryMode: 'chat' })).resolves.toMatchObject({ kind: 'audio', provider: 'volcengine', url });
+    expect(transportMocks.corsSafeFetch).toHaveBeenCalledOnce();
+  });
+
+  it('保留已有通用模型显式配置的调用协议', async () => {
+    useAppStore.setState((state) => ({ config: { ...state.config, providers: { volcengine: ark },
+      generalModels: [{ id: 'ark-custom-audio', name: '已有方舟音频', category: 'audio', modelId,
+        providerConfigId: 'volcengine', executionProfile: { preset: 'custom', protocol: {
+          version: 2, mode: 'sync', auth: { type: 'bearer' },
+          submit: { method: 'POST', path: '/existing-audio', body: { model: '{{model}}', prompt: '{{prompt}}' } },
+          response: { type: 'json', result: { urlPath: 'url' } },
+        } } }] } }));
+    transportMocks.corsSafeFetch.mockResolvedValueOnce(jsonResponse({ url }));
+    await expect(generateAudio({ provider: 'general', model: 'general/ark-custom-audio', prompt: '保留原协议' })).resolves.toMatchObject({ url });
+    expect(transportMocks.corsSafeFetch).toHaveBeenCalledOnce();
+    expect(transportMocks.corsSafeFetch.mock.calls[0][0]).toBe('https://ark.cn-beijing.volces.com/api/v3/existing-audio');
+  });
+
+  it('已收到方舟拒绝时返回原错误，不轮询或重复提交', async () => {
+    useAppStore.setState((state) => ({ config: { ...state.config, providers: { volcengine: ark } } }));
+    transportMocks.corsSafeFetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'fixture refused' } }),
+      { status: 400, headers: { 'Content-Type': 'application/json' } }));
+    await expect(send('广播剧片头')).rejects.toThrow('fixture refused');
+    expect(transportMocks.corsSafeFetch).toHaveBeenCalledOnce();
+  });
+});
 
 describe('standard image error credentials', () => {
   it('APIMart upload checks its own credentials without borrowing another provider key', async () => {

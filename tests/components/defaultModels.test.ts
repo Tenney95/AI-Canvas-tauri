@@ -1,7 +1,7 @@
 /**
  * defaultModels — 回归测试：DeepSeek 文本模型的图片输入能力。
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   defaultModelGroups,
   findMediaModelOption,
@@ -13,7 +13,7 @@ import {
 } from '../../src/components/nodes/shared/defaultModels';
 import type { AppConfig, ProviderModelSelection } from '../../src/types';
 import { APIMART_OMNI_MODELS, replaceLegacyApimartOmni } from '../../src/services/ai/apimartVideoModels';
-import { getProviderDefinition, isProviderModelVisible } from '../../src/services/ai/providerCatalogService';
+import { fetchProviderModelCatalog, getProviderDefinition, isProviderModelVisible } from '../../src/services/ai/providerCatalogService';
 
 describe('Amam 图片与视频模型菜单', () => {
   it('默认目录不自动启用；勾选后使用当前连接的独立分组，并供对话媒体选择使用', () => {
@@ -90,6 +90,61 @@ function createConfig(selectedModels: ProviderModelSelection[]): AppConfig {
 }
 
 describe('内置厂商动态模型目录', () => {
+  it('火山 Seedream 5.5 和 Seed Audio 1.5 勾选后只进入相应的节点与对话菜单', () => {
+    const models = getProviderDefinition('volcengine')!.models!;
+    const config: AppConfig = { theme: 'dark', providers: {
+      volcengine: { name: '火山方舟', apiKey: 'fixture', selectedModels: [] },
+    } };
+    expect(getMediaModelOptions([], config)).toEqual([]);
+    for (const [id, category, label] of [
+      ['doubao-seedream-5-5-261028', 'image', 'Seedream 5.5'],
+      ['doubao-seed-audio-1-5-261128', 'audio', 'Seed Audio 1.5'],
+    ] as const) {
+      const candidate = models.find((item) => item.id === id);
+      expect(candidate).toMatchObject({ category, name: label, provider: 'volcengine' });
+      expect(candidate?.executionProfile).toBeUndefined();
+      config.providers.volcengine.selectedModels = [candidate!];
+      const options = getConfiguredModelGroups(config, `ai-${category}`).flatMap((group) => group.models);
+      expect(options).toEqual([expect.objectContaining({ value: `volcengine/${id}`, label })]);
+      expect(options[0]?.audioPurpose).toBeUndefined();
+      expect(getMediaModelOptions([], config)).toEqual([expect.objectContaining({
+        value: `volcengine/${id}`, mediaKind: category,
+      })]);
+    }
+  });
+
+  it('火山远程目录保留其他模型，纠正已知型号分类并补充缺失候选，标记权限未验证', async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({ data: [
+      { id: 'doubao-seedream-5-5-261028', name: 'unverified display name', category: 'text' },
+      { id: 'ark-remote-model', name: 'Ark Remote Model', category: 'text' },
+    ] }));
+    vi.stubGlobal('fetch', fetch);
+    const result = await fetchProviderModelCatalog({
+      providerId: 'volcengine', config: { name: '火山方舟', apiKey: 'fixture' },
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(result.source).toBe('remote');
+    expect(result.warning).toContain('未验证');
+    expect(result.models).toHaveLength(3);
+    expect(result.models).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'doubao-seedream-5-5-261028', name: 'Seedream 5.5', category: 'image' }),
+      expect.objectContaining({ id: 'doubao-seed-audio-1-5-261128', name: 'Seed Audio 1.5', category: 'audio' }),
+      expect.objectContaining({ id: 'ark-remote-model', name: 'Ark Remote Model', category: 'text' }),
+    ]));
+    expect(result.models.find((item) => item.id === 'doubao-seed-audio-1-5-261128')?.executionProfile).toBeUndefined();
+  });
+
+  it('火山目录拉取失败时保留内置新模型候选及权限提示', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response(null, { status: 403 })));
+    const result = await fetchProviderModelCatalog({
+      providerId: 'volcengine', config: { name: '火山方舟', apiKey: 'fixture' },
+    });
+    expect(result.source).toBe('local-fallback');
+    expect(result.warning).toContain('未验证');
+    expect(result.models.map((model) => model.id).sort())
+      .toEqual(['doubao-seed-audio-1-5-261128', 'doubao-seedream-5-5-261028']);
+  });
+
   it('火山 Seedream 5.0 Flash 归类为图片，只有勾选后才进入节点与对话菜单', () => {
     const id = 'doubao-seedream-5-0-flash-260915';
     const option = defaultModelGroups.find((group) => group.id === 'volcengine')!.models

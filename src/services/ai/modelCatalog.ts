@@ -20,7 +20,7 @@ import { MUSE_MODEL_MANIFEST } from './museModels';
 import { APIMART_OMNI_MODELS, APIMART_UPDATED_VIDEO_MODELS, isLegacyApimartOmni, replaceLegacyApimartOmni } from './apimartVideoModels';
 import { GRSAI_ADDED_MODELS } from './grsaiModels';
 import { resolveAudioParameterCapability } from './mediaModelCapabilities';
-import { getProviderDefinition, isRetiredProviderConnection } from './providerCatalogService';
+import { getProviderDefinition, isRetiredProviderConnection, VOLCENGINE_ADDED_MODELS } from './providerCatalogService';
 import { resolveRelayonGroup } from './relayonProviderGroups';
 
 export type MediaModelKind = 'image' | 'video' | 'audio';
@@ -429,7 +429,7 @@ export const defaultModelGroups: ModelGroup[] = [
   {
     id: 'volcengine',
     name: '火山方舟',
-    description: 'Ark Seedream 图像生成 API',
+    description: '火山方舟文本、图片、视频与音频模型',
     iconType: 'badge',
     badgeText: 'V',
     models: [
@@ -438,6 +438,11 @@ export const defaultModelGroups: ModelGroup[] = [
         ['doubao-seed-2-0-pro-260215', 'doubao-seed-2-0-pro', '适合复杂文本生成与推理', 'DB'],
         ['doubao-seed-2-0-lite-260428', 'doubao-seed-2-0-lite', '适合高频文本任务', 'DL'],
       ]),
+      // --- 新发布的媒体模型 ---
+      ...VOLCENGINE_ADDED_MODELS.map((model): ModelOption => ({
+        value: `volcengine/${model.id}`, provider: 'volcengine', label: model.name, description: model.description,
+        iconType: 'badge', badgeText: 'V', nodeTypes: CATEGORY_TO_NODE_TYPES[model.category],
+      })),
       // --- 图片模型 ---
       ...badgeModelOptions('volcengine', 'ai-image', 'V', [
         ['doubao-seedream-5-0-pro-260628', 'Seedream 5.0 Pro', '旗舰单图模型，支持文生图/多图参考，1K/1.5K/2K，最多 10 张参考图'],

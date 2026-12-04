@@ -13,6 +13,7 @@ import { apimartMediaProviderAdapter } from './providers/apimartMedia';
 import { runninghubMediaProviderAdapter } from './providers/runninghubMedia';
 import { grsaiMediaProviderAdapter } from './providers/grsaiMedia';
 import { museMediaProviderAdapter } from './providers/museMedia';
+import { volcengineAudioProviderAdapter } from './providers/volcengineAudio';
 
 export type MediaProviderCapability = 'image' | 'video' | 'audio';
 
@@ -130,4 +131,5 @@ export const mediaProviderRegistry = new MediaProviderRegistry([
   runninghubMediaProviderAdapter,
   grsaiMediaProviderAdapter,
   museMediaProviderAdapter,
+  volcengineAudioProviderAdapter,
 ]);
