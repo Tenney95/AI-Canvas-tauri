@@ -18,6 +18,8 @@ AI Canvas 是已发布图片的权威库，两个应用分别保存自己的作�
 - WSAGENT Electron 主进程使用加密存储保存项目凭据，通过现有 Go 媒体库物化原件，保存共享来源并避免循环发布。生成参考沿用正常项目媒资入口。AI Canvas 负责解除项目授权。
 - 插件源码归入 WSAGENT 的 `source/plugins/ai-canvas-wsagent`，版本为 `0.1.0`。WSAGENT 由同一个按钮提交内置的 `wsagent.aicplugin`，并读取 AI Canvas 的通用[桌面插件投递回执](../插件开发规范.md#桌面软件投递插件包)。宿主只按完整包摘要识别已登记发行包，安装沿用现有插件注册与启用流程。
 - 互联层在安装后，通过原有受保护的本机凭据查询请求对应的 WSAGENT 项目。只在 AI Canvas 仍打开配对画布时添加节点。Windows 由 AI Canvas 的当前用户 NSIS 安装程序注册通用包类型，已运行实例通过受保护的 Windows 事件接收唤醒。Windows 本期覆盖插件注入与项目配对，MSI 安装器的文件关联待单独适配。
+- Windows 本机联调时先用 `tauri dev` 打开 AI Canvas，再在启动 FrameCue 的 PowerShell 里把 `FRAMECUE_AI_CANVAS_DEV_EXE` 设为该开发版 `ai-canvas-tauri.exe` 的绝对路径。FrameCue 通过该程序将请求转交给已运行的开发版，使用当前账号 `LocalAppData\Temp\ai-canvas-dev` 下的独立收件目录。开发版仅接收命中原生受信摘要清单的 WSAGENT 包，继续沿用安装事务和回执。开发版未运行时，FrameCue 会报告唤醒失败。
+- 2026-12-04 Windows 双桌面验收覆盖从 FrameCue 首页发起安装。FrameCue 显示「插件已就绪」，同一个 AI Canvas 开发窗口显示「WSAGENT 互联」0.1.0 已启用，重复投递返回 `unchanged`。验收环境保留了 Windows 自定义临时目录，未设置文件关联。
 - 插件声明 `wsagent.autoConnect`、`wsagent.sharedImages` 宿主能力与 `wsagent.shared-images` 权限。AI Canvas 隐藏该连接节点的通用模型输入，保留专用素材面板。主窗口 Broker 复核项目、节点、插件版本及直接连线授权。
 - 插件 `0.1.0` 增加 `wsagent.projectMedia` 宿主能力。列表和有界缩略图经配对的同机接口读取。取用时由原生层流式保存原件，单份上限 4 GiB，复核项目配对和文件的目标目录。节点记录端口选择的素材身份，取回的素材节点引用当前 AI Canvas 项目副本。已发布的共享图片继续由 AI Canvas 的共享库管理。
 - 创作资产以 Canvas 业务 ID 与 WSAGENT 文档条目 ID 配对。AI Canvas 随打开的作品自动同步，本端保存触发短延迟检查，另每三秒检查对端。WSAGENT 核对条目版本再写入，项目页接收正常的文档变更通知。连接中断后重试。双方改不同文字字段时合并，同一字段各自改为不同内容时保留两端记录并提示。全局库、分集草稿、声音、动作和模型绑定始终归原应用。卡片删除各端独立；确认改名沿用原身份。

@@ -786,10 +786,11 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let receive_plugin_delivery = maintenance_request.is_none();
     #[cfg(windows)]
-    let windows_plugin_wake = if maintenance_request.is_none() && !tauri::is_dev() {
+    let windows_plugin_wake = if maintenance_request.is_none() {
         use plugin_delivery::{prepare_windows_launch, WindowsLaunch};
         match prepare_windows_launch(&context.config().identifier) {
             WindowsLaunch::EndPackageInvocation => return,
+            WindowsLaunch::RejectDevelopmentInvocation => std::process::exit(1),
             WindowsLaunch::Continue(wake) => wake,
         }
     } else {

@@ -267,6 +267,10 @@ mod desktop {
     }
 
     fn base_dir(app: &AppHandle) -> DeliveryResult<PathBuf> {
+        #[cfg(windows)]
+        if tauri::is_dev() {
+            return windows_platform::development_base().map_err(|_| IO_ERROR);
+        }
         app.path().temp_dir().map_err(|_| IO_ERROR)
     }
 
@@ -542,6 +546,13 @@ mod desktop {
                 }
             }
         };
+        #[cfg(windows)]
+        let parsed = parsed.and_then(|package| {
+            if tauri::is_dev() && package.trusted_publisher.as_deref() != Some("WSAGENT") {
+                return Err(INVALID);
+            }
+            Ok(package)
+        });
         let package = match parsed {
             Ok(package) => package,
             Err(error) => {
@@ -1066,6 +1077,7 @@ mod desktop {
 
         pub(crate) enum WindowsLaunch {
             EndPackageInvocation,
+            RejectDevelopmentInvocation,
             Continue(Option<WindowsWake>),
         }
 
@@ -1144,14 +1156,45 @@ mod desktop {
             Ok((owned, existed))
         }
 
+        pub(super) fn development_base() -> io::Result<PathBuf> {
+            Ok(local_app_data()?.join("Temp").join("ai-canvas-dev"))
+        }
+
         pub(crate) fn prepare_windows_launch(app_id: &str) -> WindowsLaunch {
-            let base = std::env::temp_dir();
+            let development = tauri::is_dev();
             let mut args = std::env::args_os().skip(1);
-            let startup_request = args
+            let argument = args
                 .next()
-                .filter(|_| args.next().is_none())
-                .and_then(|argument| id_from_path(Path::new(&argument), &base).map(str::to_owned));
-            match create_event(app_id) {
+                .map(PathBuf::from);
+            let single_argument = args.next().is_none();
+            let development_package = development && argument.as_deref().is_some_and(|path| {
+                path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("aicplugin"))
+            });
+            let base = if development {
+                match development_base() {
+                    Ok(base) => base,
+                    Err(_) if development_package => return WindowsLaunch::RejectDevelopmentInvocation,
+                    Err(_) => return WindowsLaunch::Continue(None),
+                }
+            } else {
+                std::env::temp_dir()
+            };
+            let startup_request = argument.as_deref()
+                .filter(|_| single_argument)
+                .and_then(|path| id_from_path(path, &base).map(str::to_owned));
+            let event_id = if development { format!("{app_id}.dev") } else { app_id.into() };
+            let event = create_event(&event_id);
+            if development_package {
+                // A developer launch forwards a request only to an existing dev window.
+                let (Ok((event, true)), Some(id)) = (event, startup_request) else {
+                    return WindowsLaunch::RejectDevelopmentInvocation;
+                };
+                return match PinnedDirectory::open(&base).and_then(|directory| directory.stage_wake(&id)) {
+                    Ok(()) if unsafe { SetEvent(HANDLE(event.as_raw_handle())) }.is_ok() => WindowsLaunch::EndPackageInvocation,
+                    _ => WindowsLaunch::RejectDevelopmentInvocation,
+                };
+            }
+            match event {
                 Ok((event, false)) => WindowsLaunch::Continue(Some(WindowsWake {
                     event,
                     base,
