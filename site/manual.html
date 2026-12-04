@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="AI Canvas 0.11.17 操作说明书，涵盖 Markdown 宫格分镜、素材整理、媒体生成与项目导入续办。">
-<title>AI Canvas 0.11.17 · 操作说明书</title>
+<meta name="description" content="AI Canvas 0.11.18 操作说明书，涵盖节点引用定位、项目助手、新模型和媒体生成。">
+<title>AI Canvas 0.11.18 · 操作说明书</title>
 <style>
 /* Standalone document: a small copy of the application's base.css color tokens. */
 :root{color-scheme:dark;--theme-bg:#0a0a0f;--theme-surface:#14141c;--theme-card:#1a1a26;--theme-border:#2a2a3a;--theme-hover:#252535;--theme-text:#dddde4;--theme-text-secondary:#8888a0;--brand:#6366f1;--brand-light:#818cf8;--brand-pale:#a5b4fc;--node-markdown:#a855f7;--success:#22c55e;--success-bg:rgba(16,185,129,.15);--warning:#f97316;--warning-bg:rgba(249,115,22,.15);--danger:#ef4444;--white:#fff;--black-alpha-30:rgba(0,0,0,.3)}
@@ -34,7 +34,7 @@ dialog .character-actions-shot{width:1912px}
 <body>
 <a class="skip" href="#main">跳到正文</a>
 <nav class="toc" aria-label="说明书目录">
-<div class="toc-head"><strong>AI Canvas</strong><button class="action toc-toggle" id="toc-toggle" type="button" aria-expanded="true" aria-controls="toc-links">收起目录</button></div><small>0.11.17 · 操作说明书<br>从素材整理到逐镜制作</small>
+<div class="toc-head"><strong>AI Canvas</strong><button class="action toc-toggle" id="toc-toggle" type="button" aria-expanded="true" aria-controls="toc-links">收起目录</button></div><small>0.11.18 · 操作说明书<br>从素材整理到逐镜制作</small>
 <a class="back" href="index.html">← 返回软件首页</a>
 <label for="search">查找章节或操作</label><input id="search" type="search" placeholder="如：文件夹、回收站、视频批次" autocomplete="off" aria-describedby="search-status" aria-controls="search-results toc-links">
 <p id="search-status" class="search-status" role="status">支持空格分隔关键词；Ctrl + F 查找全文。</p>
@@ -47,6 +47,8 @@ dialog .character-actions-shot{width:1912px}
 <a href="#connection">06 · 添加厂商与模型</a><a href="#provider-sites">↳ 国内 / 国际站切换</a><a href="#image-quick-templates">↳ 图片快速模板</a><a href="#connection-transfer">↳ JSON 文件导入导出</a><a href="#import">07 · 接口说明与手动配置</a><a href="#protocol">08 · 调用协议与视频预设</a><a href="#protocol-json-editor">↳ JSON 变量插入与预览</a><a href="#variables">09 · 变量与结果路径</a><a href="#sync">10 · 同步图像接口示例</a><a href="#async">11 · 异步视频接口示例</a><a href="#async-download">↳ 完成后同源下载</a><a href="#api-check">12 · 验证与接口排错</a>
 <div class="group">日常制作与维护</div>
 <a href="#comfy">13 · 本地与云端工作流</a><a href="#comfy-install">↳ 安装官方 ComfyUI</a><a href="#assets">14 · 资源库、文件夹与创作资产</a><a href="#asset-image-batch-reverse">↳ 批量反推提示词与标签</a><a href="#assistant">15 · AI 助手与任务</a><a href="#ai-app">↳ AI 应用节点</a><a href="#director">16 · 分镜制作与 3D 导演台</a><a href="#plugins">17 · 插件与 MCP 控制</a><a href="#mcp-ai-app">↳ 调用 AI 应用动作</a><a href="#storage">18 · 保存、备份与迁移</a><a href="#shortcuts">19 · 快捷键速查</a><a href="#faq">20 · 常见问题</a><a href="#checklist">21 · 使用前检查单</a><a href="#appearance">22 · 外观主题与预设</a><a href="#about">说明书范围与版本</a>
+<div class="group">0.11.18 更新入口</div>
+<a href="#updates-0-11-18">↳ 新模型、助手任务与画布引用定位</a>
 <div class="group">0.11.17 更新入口</div>
 <a href="#updates-0-11-17">↳ Markdown 宫格分镜与项目导入续办</a>
 <div class="group">0.11.16 更新入口</div>
@@ -126,10 +128,10 @@ dialog .character-actions-shot{width:1912px}
 <div class="eyebrow">AI CANVAS · USER MANUAL</div>
 <h1>AI Canvas 操作说明书<br>从首次生成到完整创作</h1>
 <p>从启动页选择项目，在资源库整理素材，再用无限画布连接文本、图像、视频与音频。按步骤完成首次出图、剧本分集、逐镜生成和剪辑；需要接入自己的服务时，查阅接口与工作流示例。</p>
-<span class="badge">0.11.17 说明书</span><span class="badge">2026-12-02 内容核对</span><span class="badge">截图内嵌 · 可离线阅读</span>
+<span class="badge">0.11.18 说明书</span><span class="badge">2026-12-04 内容核对</span><span class="badge">截图内嵌 · 可离线阅读</span>
 </header>
 <div class="actions"><button class="action" id="print" type="button">打印 / 保存为 PDF</button><button class="action" id="theme" type="button" aria-pressed="false">切换深色阅读</button><a class="action" href="#project-settings">先看项目设置 →</a><a class="action" href="#connection">直接看自定义接口 →</a></div>
-<aside class="tip"><a href="#updates-0-11-17">0.11.17 · Markdown 宫格分镜与项目导入续办</a></aside>
+<aside class="tip"><a href="#updates-0-11-18">0.11.18 · 新模型、助手任务与画布引用定位</a></aside>
 <aside class="tip"><b>0.11.14 · MAGI-2 视频与媒体改进</b>。查看<a href="#magi-video-0-11-14">配置 MAGI-2 和续查原任务</a>及<a href="#media-fixes-0-11-14">大图预览与 Seedream 5.5</a>。</aside>
 <aside class="tip"><b>0.11.13 · 提示词反推与媒体生成改进</b>。查看<a href="#reverse-prompt-0-11-13">从画布素材反推提示词</a>、<a href="#mcp-media-0-11-13">通过 MCP 运行节点和生图</a>、<a href="#comfy-video-0-11-13">调整本地视频参数</a>和<a href="#provider-copy-0-11-13">创建自定义接口副本</a>。</aside>
 <aside class="tip"><b>0.11.12 · 参考素材直传与画布恢复改进</b>。查看<a href="#reference-upload-0-11-12">参考素材上传</a>和<a href="#project-recovery-0-11-12">图片回填与分集续开</a>。</aside>
@@ -1189,6 +1191,15 @@ dialog .character-actions-shot{width:1912px}
 <p>ComfyUI H3 低显存优化默认关闭，启用前核对工作流和后端插件。Windows 更新受保护目录时按需请求同账户 UAC，标准用户不能通过另一个管理员账户继续安装。以上能力须在桌面端按实际工作流验收。</p>
 </section>
 
+<section id="updates-0-11-18"><h2>0.11.18 · 新模型、助手任务与画布引用定位</h2>
+<h3>从提示词回到引用节点</h3>
+<p>在节点的提示词里右键单击一个节点引用胶囊，选择<b>定位节点</b>。画布会聚焦引用的节点。若引用的是分镜行或宫格裁片，画布会聚焦所属的分镜表或宫格节点。</p>
+<h3>启用新模型</h3>
+<p>打开<b>设置 → API Key</b>，选择火山方舟、天河或 GRSAI 连接，勾选所需的新模型后保存。确认当前连接具备相应模型的调用权限。天河 H3 若收到上游取件错误，可在原视频节点选择<b>继续查询 / 保存</b>续查原任务。</p>
+<h3>用项目助手处理分集和生成任务</h3>
+<p>要求助手实际创建分集后，在任务时间线核对实际创建的分集。在新结构项目中，可让助手运行已选中的生成节点。中断后查看任务时间线，并按原任务继续核对结果。B 模式需要逐次审批，C 模式可自动提交并产生模型费用。</p>
+</section>
+
 <section id="updates-0-11-17"><h2>0.11.17 · Markdown 宫格分镜与项目导入续办</h2>
 <h3>用 Markdown 正文生成宫格分镜</h3>
 <p>选中一个有正文的 Markdown 节点，从浮动工具栏打开<b>宫格分镜</b>，选择格数、风格和图片模型，点击<b>生成</b>。画布上会出现与 Markdown 相连的图片节点。这个工具栏与文本节点共用快捷指令和自定义排列，也可以从这里复制原文或全屏编辑。</p>
@@ -1454,7 +1465,7 @@ dialog .character-actions-shot{width:1912px}
 </section>
 
 <section id="about"><h2>说明书范围与版本</h2>
-<p>本说明书面向 <b>0.11.17 源码</b>，<b>2026-12-02</b> 核对 Markdown 节点工具栏和旧项目导入续办入口。安装包及公开状态见<a href="https://github.com/Tenney95/AI-Canvas-tauri/releases">GitHub Releases</a>。截图可用于辨认功能位置，部分控件请以当前桌面界面为准。</p>
+<p>本说明书面向 <b>0.11.18 源码</b>，<b>2026-12-04</b> 核对引用定位、新模型设置及项目助手操作入口。安装包及公开状态见<a href="https://github.com/Tenney95/AI-Canvas-tauri/releases">GitHub Releases</a>。截图可用于辨认功能位置，部分控件请以当前桌面界面为准。</p>
 <p>各版更新范围见<a href="https://github.com/Tenney95/AI-Canvas-tauri/blob/master/doc/发布记录.md">发布记录</a>。原有应用数据库沿用 <b>v27</b>，新项目使用独立项目库。新结构项目包为 <b>v4</b>，旧 <b>v1–v3</b> 包继续兼容。旧项目不会自动迁移。升级前请备份项目与应用数据，回退时从备份恢复。Windows Legacy 不含本地 ONNX 与自动更新。macOS 仅 Apple Silicon 临时签名，下载后可能需要在系统安全设置中允许打开。Linux 安装包暂停。各平台安装升级、触屏、笔、真实模型和项目导入恢复以桌面端实际验收为准。</p>
 <h3 id="source-updates-0-10-19">0.10.19 范围与兼容提示</h3>
 <ul><li>武器仍为道具子类型，数据库维持 v26；旧客户端不支持新武器字段，团队应统一升级。</li><li>本集清单和资产库分别管理；提取不直接入库，角色引用不自动加入武器参考。</li><li>项目云同步仍为手动，不共享全局资产，也未新增自动监听或删除传播。</li></ul>
@@ -1471,7 +1482,7 @@ dialog .character-actions-shot{width:1912px}
 <p>内容依据当前版本的启动页、资源库、设置界面、应用帮助与相关操作实现核对。接口示例用于本地配置校验，<b>未调用真实厂商接口</b>；所有 example.com 地址与示例模型 ID 均为占位内容。按钮准备草稿、创建节点、实际模型生成和媒体保存是不同步骤，请按各章检查实际结果。</p>
 <p class="small">页面所需样式、脚本和十一张截图均在当前 HTML 内，无外部字体或 CDN 依赖。可直接双击离线打开；点击“返回软件首页”需同时保留 site 目录中的首页。打印按钮使用浏览器打印功能，可选择保存为 PDF。</p>
 </section>
-<footer>AI Canvas · 0.11.17 操作说明书 · 2026-12-02 内容核对<br>从一个节点开始，逐步完成你的创作。</footer>
+<footer>AI Canvas · 0.11.18 操作说明书 · 2026-12-04 内容核对<br>从一个节点开始，逐步完成你的创作。</footer>
 </main>
 <dialog id="zoom" aria-label="放大界面截图"><button class="action" id="zoom-close" type="button">关闭放大图（Esc）</button><div class="zoom-box"></div></dialog>
 <!-- 编辑 site/manual.js 后运行 node scripts/sync-site-manual.mjs -->

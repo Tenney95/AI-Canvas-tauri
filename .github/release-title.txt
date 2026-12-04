@@ -1,1 +1,1 @@
-AI Canvas v0.11.17 - Markdown 宫格分镜与项目导入续办
+AI Canvas v0.11.18 - 新模型、助手任务与画布引用定位
