@@ -18,7 +18,8 @@ describe('媒体引用内存守卫接线', () => {
 
   it('通用视频的音视频引用共享一个请求级 Data URL 总预算', () => {
     const videoSource = source('generateVideo.ts');
-    expect(videoSource).toContain("createMediaDataUrlBudget('本次视频模型参考媒体')");
+    expect(videoSource).toContain("const dataUrlBudget = createMediaDataUrlBudget('本次视频模型参考媒体',");
+    expect(videoSource).toContain('Math.min(MEDIA_DATA_URL_TOTAL_MAX_BYTES, inlineLimit)');
     expect(videoSource).toContain("originalReferences, 'video', dataUrlBudget, signal");
     expect(videoSource).toContain("originalReferences, 'audio', dataUrlBudget, signal");
   });

@@ -141,8 +141,10 @@ function MediaTaskStatus({ nodeId, overlay = false, children }: { nodeId: string
         showToast(t('画布已变化，结果未回填；请在原节点继续取回'), 'error');
         return;
       }
-      showToast(imageKey ? imageMessage : formatResumeFailure(t, error)
-        ?? t(deliveryPending ? '媒体已生成，保存或回填尚未完成；可继续取回原结果。' : '查询已暂停，任务已保留'), 'error');
+      const fallbackMessage = deliveryPending
+        ? '媒体已生成，保存或回填尚未完成；可继续取回原结果。'
+        : task ? '暂时无法继续查询，请检查连接配置' : '查询已暂停，任务已保留';
+      showToast(imageKey ? imageMessage : formatResumeFailure(t, error) ?? t(fallbackMessage), 'error');
     }).finally(() => setBusy(false));
   };
 

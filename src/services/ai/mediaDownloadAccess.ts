@@ -79,7 +79,7 @@ export async function resolveMediaDownloadRequest(url: string, access?: MediaDow
     : id === 'apimart' ? APIMART_BASE_URL : id === 'grsai' ? GRSAI_BASE_URL : '';
   const currentBaseUrl = connection?.baseUrl?.trim() || defaultBaseUrl
     || (provider && catalogId === 'tianhe' ? (await import('./providerCatalogService')).getProviderDefinition(id, provider)?.defaultBaseUrl : undefined);
-  const relayonOfficialOrigin = catalogId === 'relayonapi'
+  const relayonOfficialOrigin = catalogId === 'relayonapi' && !!currentBaseUrl
     && isRelayonOfficialBaseUrl(currentBaseUrl) && isRelayonOfficialBaseUrl(`${safe.origin}/v1`);
   if (!connection || !currentBaseUrl || httpUrl(currentBaseUrl).origin !== safe.origin && !relayonOfficialOrigin) {
     throw new Error('原媒体连接或接口地址已变化，请检查原连接配置');

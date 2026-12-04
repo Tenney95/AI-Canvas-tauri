@@ -10,7 +10,7 @@ import { estimateTokens } from './tokenEstimate';
  */
 import { isMcpGlobalToolContext } from '../mcp/mcpSettingsScope';
 import { isGeneralAssistantScope, isGeneralAssistantToolContext } from './assistantScope';
-import { useAppStore } from '../../store/useAppStore';
+import { useAppStore, type AppState } from '../../store/useAppStore';
 import { seriesOwnerId } from '../../store/store.utils';
 import { configValuesEqual } from '../configPatch';
 import { isWorkbenchAgentTaskInScope, isWorkbenchTeamTaskInScope } from '../episodeWorkspaceScope';
@@ -76,6 +76,7 @@ import { AGENT_RESULT_PAGE_CHARS, AGENT_RESULT_PREVIEW_CHARS, captureAgentResult
 import { assertAgentProjectContext, captureAgentProjectScope, isAssistantNativeCanvasContext } from './agentProjectContext';
 import { isProjectExpectedContextCurrent, ProjectExecutionContextError } from '../projectExecutionContext';
 import { digestEpisodeDeliveryItem, getEpisodeDeliveryState, isEpisodeDeliveryTopic, matchesEpisodeRepairInput, reviewAgentCompletion } from './agentCompletionReview';
+import { matchesCanvasNodeSnapshot } from './canvasNodeVersion';
 
 // 每次 runAgentLoop 都创建自己的 messages 数组；恢复候选跨只读轮次保留，
 // 不包含当前执行段新完成的步骤，也不写入 Store/IndexedDB。数组释放后自动回收。
@@ -135,6 +136,18 @@ export interface AgentRoundResult {
   totalToolResultChars: number;
 }
 
+interface CanvasWriteBaseline {
+  revision: number;
+  historyIndex: number;
+  nodes: AppState['nodes'];
+}
+
+function matchesCanvasWriteBaseline(baseline: CanvasWriteBaseline, state: AppState): boolean {
+  return baseline.revision === state.getCurrentRevision() && baseline.historyIndex === state.historyIndex
+    && (baseline.nodes === state.nodes || (baseline.nodes.length === state.nodes.length
+      && baseline.nodes.every((node, index) => matchesCanvasNodeSnapshot(node, state.nodes[index]))));
+}
+
 export interface ExecutedToolCall {
   summary: ToolResultSummary;
   /** 工具已明确返回时的真实effect结论，与交付是否成功分开。 */
@@ -144,7 +157,7 @@ export interface ExecutedToolCall {
   /** 瞬时结果交付失败，不改变工具已执行的真实状态或持久化审计。 */
   mcpResultError?: boolean;
   /** 仅供串行编排使用；固定在工具返回时，不吸收后续回调造成的画布变化。 */
-  canvasAfter?: { revision: number; historyIndex: number };
+  canvasAfter?: CanvasWriteBaseline;
   episodeCompletion?: { stepId: string; canvas: NonNullable<AgentToolExecutionResult['episodeDeliveryCanvas']>;
     receipt: NonNullable<AgentToolExecutionResult['episodeDelivery']> };
 }
@@ -426,6 +439,7 @@ export async function executePreparedToolCall(
   policyMode?: AgentMode,
   checkpointReplayStepIds?: ReadonlySet<string>,
   recheckDelivery?: () => void,
+  writeBaseline?: CanvasWriteBaseline,
 ): Promise<ExecutedToolCall> {
   assertAgentTaskActive(taskId, context.signal);
   const startedAt = Date.now();
@@ -551,6 +565,9 @@ export async function executePreparedToolCall(
           && useAppStore.getState().getCurrentRevision() !== context.baseRevision) {
           throw new Error('保存执行记录期间画布已变化，未执行工具');
         }
+        if (checkRevision && writeBaseline && !matchesCanvasWriteBaseline(writeBaseline, useAppStore.getState())) {
+          throw new Error('保存执行记录期间画布已变化，未执行工具');
+        }
       };
       dispatch = await beginAgentDispatch({
         taskId, kind: 'tool', toolId: call.toolId, stepId: step.id,
@@ -569,11 +586,11 @@ export async function executePreparedToolCall(
         };
       }
       const result = await prepared.definition.execute(executionContext, prepared.input);
-      // 工具一返回就记下它留下的版本和撤销位置，保存回执期间用户仍可编辑画布。
+      // 普通节点编辑可能既不增加 revision 也不增加撤销位置，须保留工具刚返回的节点快照。
       const stateAfterExecution = useAppStore.getState();
       const canvasAfter = result.status === 'success' && stateAfterExecution.currentProjectId === context.projectId
         && (prepared.definition.effect === 'canvas_write' || prepared.definition.effect === 'media_generation')
-        ? { revision: stateAfterExecution.getCurrentRevision(), historyIndex: stateAfterExecution.historyIndex }
+        ? { revision: stateAfterExecution.getCurrentRevision(), historyIndex: stateAfterExecution.historyIndex, nodes: stateAfterExecution.nodes }
         : undefined;
       if (executionContext.recordNativeNodeOperation) {
         const live = getTask(taskId);
@@ -1635,14 +1652,14 @@ export async function executeAgentRound({
 
   assertAgentTaskActive(taskId, signal);
   if (allowedCalls.length > 0) transitionTask(taskId, 'waiting_tool');
-  // 只接纳工具成功返回时记录的画布版本，后续读取和写入共用这条基线。
-  let writeBaseRevision = roundContext.baseRevision;
-  let writeBaseHistory: number | undefined;
+  // 只接纳工具成功返回时记录的画布基线，保留结算过程中发生的外部修改。
+  let writeBaseline: CanvasWriteBaseline | undefined;
   let writeBatchFailed = false;
   let index = 0;
   while (index < allowedCalls.length) {
     assertAgentTaskActive(taskId, signal);
     const item = allowedCalls[index];
+    const writeBaseRevision = writeBaseline?.revision ?? roundContext.baseRevision;
     if (item.prepared.definition.effect === 'read') {
       // 连续的读取可以一起跑。遇到写入先收齐这组结果，写完才开始下一组。
       const start = index;
@@ -1659,8 +1676,8 @@ export async function executeAgentRound({
 
     index++;
     const state = useAppStore.getState();
-    const revisionChanged = state.getCurrentRevision() !== writeBaseRevision
-      || writeBaseHistory !== undefined && state.historyIndex !== writeBaseHistory;
+    const revisionChanged = writeBaseline ? !matchesCanvasWriteBaseline(writeBaseline, state)
+      : state.getCurrentRevision() !== writeBaseRevision;
     const splitRun = eligibleForReview && item.call.toolId === EPISODE_SPLIT_TOOL ? deliveryRun : undefined;
     const batchMismatch = splitRun && !await canSubmitEpisodeBatch(getTask(taskId), splitRun, item.prepared.input, item.step.id);
     let result: ExecutedToolCall;
@@ -1689,6 +1706,7 @@ export async function executeAgentRound({
               throw new Error('原分集的回执已失效，未提交本次操作');
             }
           } : undefined,
+          writeBaseline,
         );
       } catch (error) {
         const paused = getTask(taskId);
@@ -1702,8 +1720,7 @@ export async function executeAgentRound({
     }
     if (result.summary.status === 'success') {
       if (result.canvasAfter) {
-        writeBaseRevision = result.canvasAfter.revision;
-        writeBaseHistory = result.canvasAfter.historyIndex;
+        writeBaseline = result.canvasAfter;
       }
       if (splitRun) {
         const receipt = getTask(taskId).steps.find((step) => step.id === item.step.id)?.toolCall?.episodeDelivery;

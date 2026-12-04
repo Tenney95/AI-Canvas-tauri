@@ -6,8 +6,9 @@ import type { Node } from '@xyflow/react';
 import { useAppStore } from '../../../src/store/useAppStore';
 import { registerCanvasAgentTools } from '../../../src/services/chat/tools/canvasTools';
 import { validateAgentToolInput } from '../../../src/services/chat/agentToolSchemas';
-import { clearAgentToolRegistryForTests, getAgentTool, type AgentToolContext } from '../../../src/services/chat/toolRegistry';
+import { clearAgentToolRegistryForTests, getAgentTool, prepareAgentToolCall, type AgentToolContext } from '../../../src/services/chat/toolRegistry';
 import type { BaseNodeData } from '../../../src/types';
+import { DEFAULT_AGENT_TASK_BUDGET, type AgentTask } from '../../../src/types/agent';
 import { emptyDramaAssetLibrary, type DramaAsset } from '../../../src/types/dramaAssets';
 import type { AssetTextSnapshot } from '../../../src/services/fileService';
 import type { ArchiveAssetDigest } from '../../../src/services/projectTransfer/projectExchangeDomain';
@@ -20,7 +21,9 @@ const cloudOutputRepair = vi.hoisted(() => ({ invoke: vi.fn(), directory: vi.fn(
 vi.mock('@tauri-apps/api/core', async (original) => ({
   ...await original<typeof import('@tauri-apps/api/core')>(), invoke: cloudOutputRepair.invoke,
 }));
-vi.mock('../../../src/services/generationService', () => ({ executeGeneration }));
+vi.mock('../../../src/services/generationService', async (original) => ({
+  ...await original<typeof import('../../../src/services/generationService')>(), executeGeneration,
+}));
 vi.mock('../../../src/services/globalDramaAssetService', () => ({ loadGlobalDramaAssetCards: loadGlobalAssets }));
 vi.mock('../../../src/services/fileService', async (original) => ({
   ...await original<typeof import('../../../src/services/fileService')>(),
@@ -58,6 +61,28 @@ function context(): AgentToolContext {
     mode: 'autonomous',
     signal: new AbortController().signal,
   } as AgentToolContext;
+}
+
+function prepareNativeLeaseRun() {
+  const projectScope = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'native-run',
+    projectId: 'owner', projectEpoch: 1, canvasId: 'p1', episodeId: null, canvasEpoch: 1, canvasRevision: 0 } as const;
+  const nodeIds = ['n1', 'n2'];
+  const recordNativeNodeOperation = vi.fn<NonNullable<AgentToolContext['recordNativeNodeOperation']>>().mockResolvedValue(undefined);
+  const ctx = { ...context(), projectScope, recordNativeNodeOperation, baseRevision: useAppStore.getState().getCurrentRevision() };
+  const task: AgentTask = {
+    id: ctx.taskId, projectId: ctx.projectId, conversationId: ctx.conversationId, mode: ctx.mode, projectScope,
+    userMessageId: 'original', goal: '运行所选节点', status: 'running', nativeRunSelectedNodeIds: [...nodeIds],
+    steps: [], modelRounds: 1, toolCallCount: 0, budget: { ...DEFAULT_AGENT_TASK_BUDGET }, createdAt: 1, updatedAt: 1,
+  };
+  useAppStore.setState((state) => ({
+    agentTasks: [task], projectExecutionContext: projectScope, selectedNodeIds: nodeIds,
+    nodes: state.nodes.map((item) => ({ ...item, data: { ...item.data, provider: 'general', model: 'general/image-a' } })),
+    config: { ...state.config, providers: { 'test-connection': { name: '模型接口', baseUrl: 'https://unit.test/v1', apiKey: '' } },
+      generalModels: [{ id: 'image-a', name: 'image-a', modelId: 'image-a', category: 'image', providerConfigId: 'test-connection' }] },
+  }));
+  const proposal = prepareAgentToolCall({ callId: 'native-run', toolId: 'canvas_run_nodes', input: { nodeIds } }, ctx);
+  if (!proposal.ok) throw new Error(proposal.result.summary);
+  return { ctx, ...proposal.prepared, recordNativeNodeOperation };
 }
 
 beforeEach(() => {
@@ -986,10 +1011,9 @@ describe('canvas agent tools', () => {
 
   it('native run freezes host leases after controlled reference metadata patches, including overlapping selected references', async () => {
     const references = [{ id: 'ref', kind: 'frame' as const, role: 'reference' as const, url: 'asset://localhost/project/ref.png' }];
-    useAppStore.setState({ nodes: [node('n1', { videoReferences: references }), node('n2', { videoReferences: references })],
-      edges: [{ id: 'reference', source: 'n2', target: 'n1' }],
-      projectExecutionContext: { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'native-run',
-        projectId: 'owner', projectEpoch: 1, canvasId: 'p1', episodeId: null, canvasEpoch: 1, canvasRevision: 0 } });
+    useAppStore.setState({ nodes: [node('n1', { prompt: '第一张参考图', videoReferences: references }), node('n2', { prompt: '第二张参考图', videoReferences: references })],
+      edges: [{ id: 'reference', source: 'n2', target: 'n1' }] });
+    const { ctx, definition, input, recordNativeNodeOperation } = prepareNativeLeaseRun();
     const normalize = vi.fn(async (nodeId: string) => {
       const state = useAppStore.getState(), target = state.nodes.find((item) => item.id === nodeId)!;
       if (target.data.videoReferences?.[0].assetId) return { targetPatch: {}, nodePatches: new Map<string, Partial<BaseNodeData>>() };
@@ -998,20 +1022,25 @@ describe('canvas agent tools', () => {
       return { targetPatch: patch, nodePatches: new Map([['n1', patch], ['n2', patch]]) };
     });
     useAppStore.setState({ normalizeNativeMediaGenerationInputs: normalize });
-    for (let count = 0; count < 2; count++) executeGeneration.mockImplementationOnce(async (nodeId, _prompt, _post, _data, lease) => {
-      await normalize(nodeId); await lease?.assertFresh(); return { success: true };
+    for (let count = 0; count < 2; count++) executeGeneration.mockImplementationOnce(async (nodeId, _prompt, _post, _data, lease, options) => {
+      await normalize(nodeId);
+      await lease!.assertFresh();
+      const operationId = crypto.randomUUID();
+      await options!.onNativeOperationPrepared!(nodeId, operationId);
+      options!.onNativeResultCommitted!(operationId, useAppStore.getState().getCurrentRevision());
+      return { success: true };
     });
-    const result = await getAgentTool('canvas_run_nodes')!.execute(context(), { nodeIds: ['n1', 'n2'] });
+    const result = await definition.execute(ctx, input);
     expect(result.status).toBe('success'); expect(executeGeneration).toHaveBeenCalledTimes(2);
     expect(JSON.parse(result.modelContent).results.every((item: { status: string }) => item.status === 'success')).toBe(true);
+    expect(recordNativeNodeOperation.mock.calls.map(([nodeId]) => nodeId)).toEqual(['n1', 'n2']);
     expect(normalize).toHaveBeenCalledTimes(4);
   });
 
   it('native host preparation never accepts another selected node real edit as a fresh authorization baseline', async () => {
     const references = [{ id: 'ref', kind: 'frame' as const, role: 'reference' as const, url: 'asset://localhost/project/ref.png' }];
-    useAppStore.setState({ nodes: [node('n1', { videoReferences: references }), node('n2', { prompt: '原授权提示词' })], edges: [],
-      projectExecutionContext: { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'native-run',
-        projectId: 'owner', projectEpoch: 1, canvasId: 'p1', episodeId: null, canvasEpoch: 1, canvasRevision: 0 } });
+    useAppStore.setState({ nodes: [node('n1', { prompt: '第一张参考图', videoReferences: references }), node('n2', { prompt: '原授权提示词' })], edges: [] });
+    const { ctx, definition, input, recordNativeNodeOperation } = prepareNativeLeaseRun();
     let finish!: () => void;
     const gate = new Promise<void>((resolve) => { finish = resolve; });
     const normalize = vi.fn(async () => {
@@ -1021,12 +1050,14 @@ describe('canvas agent tools', () => {
       return { targetPatch: patch, nodePatches: new Map([['n1', patch]]) };
     });
     useAppStore.setState({ normalizeNativeMediaGenerationInputs: normalize });
-    const pending = getAgentTool('canvas_run_nodes')!.execute(context(), { nodeIds: ['n1', 'n2'] });
+    const pending = definition.execute(ctx, input);
     expect(normalize).toHaveBeenCalledOnce();
     useAppStore.getState().updateNodeDataTransient('n2', { prompt: '准备期间真实新输入' });
     finish();
-    await expect(pending).rejects.toThrow(/输入已变化/);
+    await expect(pending).resolves.toMatchObject({ status: 'error', summary: expect.stringMatching(/输入已变化/),
+      errorCode: 'CANVAS_NODE_GENERATION_FAILED' });
     expect(executeGeneration).not.toHaveBeenCalled();
+    expect(recordNativeNodeOperation).not.toHaveBeenCalled();
     expect(useAppStore.getState().nodes[1].data.prompt).toBe('准备期间真实新输入');
   });
 

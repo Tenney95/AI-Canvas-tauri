@@ -94,14 +94,16 @@ describe('方舟参考素材优先使用本地副本', () => {
   });
   async function capture(params: Partial<AIVideoGenParams>) {
     let captured: VideoGenerationReferenceInput | undefined;
-    const unregister = mediaProviderRegistry.register({ providerId: 'volcengine', capabilities: ['video'],
+    const getVideoAdapter = vi.spyOn(mediaProviderRegistry, 'getVideoAdapter').mockReturnValueOnce({
+      providerId: 'volcengine', capabilities: ['video'],
       async generateVideo({ resolveReferenceInput }) {
-        captured = await resolveReferenceInput(); return { url: 'https://cdn.example/result.mp4' };
+        captured = await resolveReferenceInput();
+        return { url: 'https://cdn.example/result.mp4' };
       },
     });
     try {
       await generateVideo({ provider: 'volcengine', model: 'volcengine/doubao-seedance-2-5-260628', prompt: '保留参考动作', ...params });
-    } finally { unregister(); }
+    } finally { getVideoAdapter.mockRestore(); }
     expect(captured).toBeDefined();
     return captured!;
   }

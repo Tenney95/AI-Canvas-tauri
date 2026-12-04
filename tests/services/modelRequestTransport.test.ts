@@ -87,17 +87,17 @@ describe('火山方舟 Seed-Audio 1.5', () => {
   ])('使用方舟 TOS 准备 $prompt 的参考素材', async ({ nodes, prompt, refs }) => {
     useAppStore.setState((state) => ({ nodes, config: { ...state.config, providers: { volcengine: ark } } }));
     const resolve = vi.spyOn(uploads, 'resolveMediaReferenceUrl')
-      .mockImplementation(async (_url, options) => `https://private.example/${options.kind}`);
+      .mockImplementation(async (_url, options) => `https://private.example/${options?.kind}`);
     transportMocks.corsSafeFetch.mockResolvedValueOnce(result());
     await expect(send(prompt)).resolves.toMatchObject({ url });
     expect(resolve).toHaveBeenCalledTimes(refs.length);
-    expect(resolve.mock.calls.every(([, options]) => options.provider === 'volcengine' && options.mode === 'publicUrl')).toBe(true);
+    expect(resolve.mock.calls.every(([, options]) => options?.provider === 'volcengine' && options.mode === 'publicUrl')).toBe(true);
     expect(transportMocks.corsSafeFetch).toHaveBeenCalledOnce();
     const body = JSON.parse(transportMocks.corsSafeFetch.mock.calls[0][1].body);
     expect(body.content).toHaveLength(1 + refs.length);
     expect(body.content[0]).toMatchObject({ type: 'text', text: expect.not.stringContaining('@{') });
     if (nodes.some((node) => node.id === 'audio')) expect(body.content[0].text).toContain('@音频1');
-    expect(body.content.slice(1)).toEqual(expect.arrayContaining(refs));
+    expect(body.content.slice(1)).toEqual(expect.arrayContaining([...refs]));
   });
 
   it('混用图片和音频时拒绝请求，且未上传或调用模型', async () => {

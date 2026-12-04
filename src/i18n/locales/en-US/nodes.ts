@@ -805,7 +805,6 @@ const nodes = {
   '原图已保存到本机，尚未回填到节点。': 'The original image is saved on this device. It has not been added to the node yet.',
   '图片尚未回填，可继续取回原结果。': 'The image has not been added to the node. Resume to download or save the original result.',
   '查看已保存原图': 'Show saved original in folder',
-  '生成时的输入与当前节点不符，可查看已保存原图。': 'The node inputs have changed since generation. You can still view the saved original.',
   '选择已保存的原图': 'Select a saved original image',
   '原图 {number}': 'Original {number}',
   '继续回填': 'Add to node',
