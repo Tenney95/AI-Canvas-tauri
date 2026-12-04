@@ -36,6 +36,7 @@ import { getProviderPolicy, resolveProviderCatalogId, type ProviderPolicy } from
 import { sha256BytesHex } from './mediaDataUrl';
 import { redactModelProtocolError, redactModelProtocolErrorText } from './ai/modelProtocolHttp';
 import { assertMinimaxResponse, resolveMinimaxBaseUrl } from './ai/providers/minimaxModelManifest';
+import { assertMetasoBaseUrl, METASO_BASE_URL } from './ai/providers/metasoModelManifest';
 import type { ApiProviderConfig } from '../types';
 import { uploadCustomImage } from './imageHostingService';
 import { startUploadDiagnostics, logUploadFailureResponse, logUploadNetworkFailure, logUploadTransport } from './uploadDiagnostics';
@@ -671,41 +672,52 @@ async function readMinimaxUploadResponse(response: Response, signal?: AbortSigna
 
 /** 官方素材直传失败不回退公共图床；私有引用只交付给本次连接及上传用途。 */
 async function uploadToMinimax(url: string, connection: UploadConnection, kind: MediaDataUrlKind,
-  purpose: MinimaxFilePurpose, signal?: AbortSignal, source?: UploadIdentity['source']): Promise<string> {
+  purpose: MinimaxFilePurpose, signal?: AbortSignal, source?: UploadIdentity['source'],
+  metasoConnectionId?: string): Promise<string> {
   const apiKey = connection.apiKey?.trim();
-  if (!apiKey) throw new Error('MiniMax 素材上传失败：请在「设置 → API Key → MiniMax 官方」填写当前连接的 Key');
-  const baseUrl = resolveMinimaxBaseUrl(connection.baseUrl);
+  const providerName = metasoConnectionId ? '秘塔' : 'MiniMax';
+  if (!apiKey) throw new Error(metasoConnectionId ? '秘塔素材上传失败，请填写当前连接的 API Key'
+    : 'MiniMax 素材上传失败：请在「设置 → API Key → MiniMax 官方」填写当前连接的 Key');
+  const baseUrl = metasoConnectionId
+    ? assertMetasoBaseUrl(connection.baseUrl?.trim() || METASO_BASE_URL)
+    : resolveMinimaxBaseUrl(connection.baseUrl);
   const { blob, ext } = await urlToBlob(url, kind, undefined, signal, source);
   const limitMb = purpose === 'image_generation_input' ? 64
     : kind === 'image' ? 30 : kind === 'video' ? 50 : kind === 'audio' ? 15 : 0;
   if (!limitMb) throw new Error('MiniMax 官方上传仅支持图片、视频或音频参考');
-  if (!blob.size || blob.size > limitMb * 1024 * 1024) throw new Error(`MiniMax ${mediaKindLabel(kind)}必须为非空文件，单个文件不能超过 ${limitMb} MB`);
+  if (!blob.size || blob.size > limitMb * 1024 * 1024) throw new Error(`${providerName} ${mediaKindLabel(kind)}必须为非空文件，单个文件不能超过 ${limitMb} MB`);
   const mimeExtension = ext.toLowerCase().split(';')[0];
   const pathExtension = localMediaUrlToPath(url)?.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
   const extension = mimeExtension === 'octet-stream' && pathExtension ? pathExtension : mimeExtension;
   const aliases: Record<string, string> = { jpeg: 'jpg', quicktime: 'mov', mpeg: 'mp3', 'x-wav': 'wav', wave: 'wav', 'vnd.wave': 'wav' };
   const filenameExt = aliases[extension] ?? extension;
   const allowed = kind === 'image' ? ['jpg', 'png', 'webp', 'heic', 'heif'] : kind === 'video' ? ['mp4', 'mov'] : ['mp3', 'wav'];
-  if (!allowed.includes(filenameExt)) throw new Error(`MiniMax ${mediaKindLabel(kind)}格式不支持，请改用${kind === 'image' ? ' JPG / PNG / WebP / HEIC / HEIF' : kind === 'video' ? ' MP4 / MOV' : ' MP3 / WAV'}`);
+  if (!allowed.includes(filenameExt)) throw new Error(`${providerName} ${mediaKindLabel(kind)}格式不支持，请改用${kind === 'image' ? ' JPG / PNG / WebP / HEIC / HEIF' : kind === 'video' ? ' MP4 / MOV' : ' MP3 / WAV'}`);
   const form = new FormData();
   form.append('purpose', purpose);
   form.append('file', blob, `reference.${filenameExt}`);
+  if (metasoConnectionId) assertUploadConnection(metasoConnectionId, connection);
   const response = await corsSafeFetch(`${baseUrl}/v1/files/upload`, {
     method: 'POST', headers: { Authorization: `Bearer ${apiKey}` }, body: form, signal,
   }).catch((error: unknown) => {
     signal?.throwIfAborted();
     if (error instanceof Error && error.name === 'AbortError') throw error;
-    throw new Error('MiniMax 官方参考素材上传失败，本轮尚未提交生成请求。请检查连接后重试。', { cause: error });
+    throw new Error(`${metasoConnectionId ? '秘塔' : 'MiniMax 官方'}参考素材上传失败，本轮尚未提交生成请求。请检查连接后重试。`, { cause: error });
   });
   const payload = await readMinimaxUploadResponse(response, signal);
   assertMinimaxResponse(payload);
-  if (!response.ok) throw new Error(`MiniMax ${mediaKindLabel(kind)}上传失败（HTTP ${response.status}），请核对当前连接与文件限制`);
-  const result = payload as { base_resp?: { status_code?: unknown }; file?: { file_id?: unknown } } | null;
+  if (!response.ok) throw new Error(`${providerName} ${mediaKindLabel(kind)}上传失败（HTTP ${response.status}），请核对当前连接与文件限制`);
+  const result = payload as { base_resp?: { status_code?: unknown }; file?: { file_id?: unknown; download_url?: unknown } } | null;
   const fileId = result?.file?.file_id;
-  if (result?.base_resp?.status_code !== 0 || typeof fileId !== 'string' || !/^[1-9]\d{0,19}$/.test(fileId)) {
-    throw new Error('MiniMax 上传未返回有效文件 ID，本次尚未提交生成请求');
+  if ((metasoConnectionId || result?.base_resp?.status_code === 0) && typeof fileId === 'string' && /^[1-9]\d{0,19}$/.test(fileId)) {
+    return `mm_file://${fileId}`;
   }
-  return `mm_file://${fileId}`;
+  const download = result?.file?.download_url;
+  if (metasoConnectionId && typeof download === 'string' && isRemoteMediaUrl(download)) {
+    const url = new URL(download);
+    if (url.protocol === 'https:' && !url.username && !url.password) return download;
+  }
+  throw new Error(`${providerName} 上传未返回有效文件 ID，本次尚未提交生成请求`);
 }
 
 // ── APIMart 上传 ──
@@ -929,15 +941,26 @@ export function uploadMinimaxImageReference(url: string, provider: string, signa
   return uploadReference(url, provider, 'image', signal, 'image_generation_input');
 }
 
+/** 秘塔 H3 视频本地素材直传。其他秘塔模型按各自的公开参考素材合同处理。 */
+export function uploadMetasoVideoReference(url: string, provider: string, kind: 'image' | 'video' | 'audio', signal?: AbortSignal): Promise<string> {
+  return uploadReference(url, provider, kind, signal, 'video_generation_input', true);
+}
+
 async function uploadReference(
   url: string,
   provider: string,
   kind: MediaDataUrlKind,
   signal?: AbortSignal,
   minimaxPurpose: MinimaxFilePurpose = 'video_generation_input',
+  metasoVideo = false,
 ): Promise<string> {
   const providerConfig = useAppStore.getState().config.providers[provider];
-  const policy = getProviderPolicy(resolveProviderCatalogId(provider, providerConfig));
+  const catalogId = resolveProviderCatalogId(provider, providerConfig);
+  const policy = getProviderPolicy(catalogId);
+  if (metasoVideo) {
+    if (catalogId !== 'metaso' || !providerConfig || !isLocalImageUrl(url)) throw new Error('秘塔 H3 上传仅接收当前连接的本机素材');
+    assertMetasoBaseUrl(providerConfig.baseUrl?.trim() || METASO_BASE_URL);
+  }
   const usesTos = policy.upload === 'volcengine-tos';
   const isMinimaxImage = minimaxPurpose === 'image_generation_input';
   if (isMinimaxImage) {
@@ -961,7 +984,7 @@ async function uploadReference(
   if (policy.referenceTransport === 'request-files') {
     throw new Error('万象本地参考素材须随模型请求提交文件；当前调用路径仅接收公网 URL，请配置该模型支持的文件或内联传输协议，不会改传全局图床');
   }
-  if (policy.publicUploadFallback === 'deny' && !dedicatedUploadForKind(policy, kind)) {
+  if (policy.publicUploadFallback === 'deny' && !metasoVideo && !dedicatedUploadForKind(policy, kind)) {
     throw new Error(`当前内置连接尚未接入${mediaKindLabel(kind)}独立文件上传，请使用模型支持的文件或内联传输协议，或公开可访问的 HTTPS 素材地址；不会改传图床`);
   }
   if (uploadQueueQuarantine) throw new UploadQueueQuarantinedError();
@@ -975,7 +998,8 @@ async function uploadReference(
   const key = isMinimaxImage ? `${identity.key}:image_generation_input` : identity.key;
 
   // 查缓存（内存 → localStorage），命中且未过期则直接返回
-  const cached = identity.cacheable ? getCachedUrl(key, !usesTos) : null;
+  const persistCache = !usesTos && !metasoVideo;
+  const cached = identity.cacheable ? getCachedUrl(key, persistCache) : null;
   if (cached) return cached;
 
   const existing = pendingUploads.get(key);
@@ -992,10 +1016,10 @@ async function uploadReference(
   const pending = runUploadSerially(async (operationSignal) => {
     assertUploadConnection(provider, connection);
     // 排队期间另一个调用可能已完成上传，再查一次缓存避免重复传输。
-    const queuedCached = identity.cacheable ? getCachedUrl(key, !usesTos) : null;
+    const queuedCached = identity.cacheable ? getCachedUrl(key, persistCache) : null;
     if (queuedCached) return queuedCached;
 
-    const upload = dedicatedUploadForKind(getProviderPolicy(resolveProviderCatalogId(provider, connection)), kind);
+    const upload = metasoVideo ? 'minimax' : dedicatedUploadForKind(getProviderPolicy(resolveProviderCatalogId(provider, connection)), kind);
     const customImageHosting = upload ? undefined : kind === 'image' && connection.imageHosting?.enabled ? connection.imageHosting
       : connection.globalImageHosting?.provider !== 'uguu' ? connection.globalImageHosting?.config : undefined;
     let customUrl: string | undefined;
@@ -1013,7 +1037,7 @@ async function uploadReference(
       : upload === 'libapi'
       ? await uploadToLibapi(url, connection, kind, operationSignal, identity.source)
       : upload === 'minimax'
-      ? await uploadToMinimax(url, connection, kind, minimaxPurpose, operationSignal, identity.source)
+      ? await uploadToMinimax(url, connection, kind, minimaxPurpose, operationSignal, identity.source, metasoVideo ? provider : undefined)
       : upload === 'apimart'
       ? await uploadToApimart(url, connection, operationSignal, identity.source)
       : await uploadToUguu(url, kind, operationSignal, identity.source));
@@ -1021,7 +1045,7 @@ async function uploadReference(
     // 写入双层缓存（2.5 小时有效期）
     operationSignal.throwIfAborted();
     assertUploadConnection(provider, connection);
-    if (identity.cacheable) setCachedUrl(key, publicUrl, !usesTos);
+    if (identity.cacheable) setCachedUrl(key, publicUrl, persistCache);
     return publicUrl;
   }, controller.signal).catch((err) => {
     const sourceType = isMediaDataUrl(url) ? 'data' : url.split(':', 1)[0] || 'unknown';

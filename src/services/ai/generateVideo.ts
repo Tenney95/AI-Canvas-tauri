@@ -67,7 +67,7 @@ import { savePendingTask, updatePendingTask, removePendingTask, registerNodePoll
 import { corsSafeFetch } from './httpTransport';
 import { IMAGE_GENERATION_DATA_URL_BUDGET, resolveImageDataUrlArray, resolveImageUrlArray } from './imageUtils';
 import { mapSequentially, resolveImageUrlsSequentially } from './referenceMediaPreparation';
-import { resolveMediaReferenceUrl } from '../uploadService';
+import { resolveMediaReferenceUrl, uploadMetasoVideoReference } from '../uploadService';
 import { getRelayonVideoFileKinds, relayonVideoVariables, usesRelayonModelProtocol } from './providers/relayonModelManifest';
 import { prepareRelayonVideoUpload } from './providers/relayonVideoUpload';
 import { isRelayonOfficialBaseUrl } from './relayonProviderGroups';
@@ -106,6 +106,7 @@ import { assertSandOrigin, assertSandReferenceLayout, mergeSandReferences, sandP
 import { assertSandReferenceSources, prepareBeatApiReferences, prepareSandAssets } from './providers/sandAssetUpload';
 import { assertMagiGatewayOrigin, compileMagiGatewayRequest, magiVideoGateway } from './providers/magiVideoGateways';
 import { minimaxVideoVariables, resolveMinimaxBaseUrl, resolveMinimaxExecutionProfile, usesMinimaxModelProtocol } from './providers/minimaxModelManifest';
+import { assertMetasoBaseUrl, assertMetasoVideoInput, METASO_H3_VIDEO, METASO_MODEL_MANIFEST, metasoVideoVariables } from './providers/metasoModelManifest';
 
 export { compileVideoReferencePrompt } from './referencePrompt';
 
@@ -1003,7 +1004,18 @@ export async function generateVideo(
     if (catalogId === 'tianhe') gm = { ...gm, executionProfile: resolveTianheVideoExecutionProfile(gm.modelId, gm.executionProfile) };
     const usesMinimaxProtocol = catalogId === 'minimax' && usesMinimaxModelProtocol(gm.modelId, gm.executionProfile);
     const usesTianheProtocol = catalogId === 'tianhe' && usesTianheVideoProtocol(gm.modelId, gm.executionProfile);
+    const usesMetasoProtocol = catalogId === 'metaso'
+      && METASO_MODEL_MANIFEST.some((entry) => entry.category === 'video' && entry.id === connection.model.modelId);
+    const usesMetasoH3 = usesMetasoProtocol && gm.modelId === METASO_H3_VIDEO;
     if (usesMinimaxProtocol) resolveMinimaxBaseUrl(connection.baseUrl);
+    if (usesMetasoProtocol) {
+      assertMetasoBaseUrl(connection.baseUrl);
+      if (!connection.apiKey.trim()) throw new Error('请填写当前秘塔连接的 API Key');
+    }
+    const assertMetasoConnectionCurrent = () => {
+      if (useAppStore.getState().config.providers[connection.providerConfigId] !== connection.provider
+        || resolveGeneralModel(model) !== gm) throw new Error('秘塔模型或连接配置已变化，请重新发起生成');
+    };
     const tianheFrameModel = catalogId === 'tianhe' && gm.modelId === 'MiniMax-H3-FL2VA';
     const isToapis = catalogId === 'toapis';
     const isLibapi = catalogId === 'libapi';
@@ -1025,13 +1037,19 @@ export async function generateVideo(
       rawPrompt,
       params.nodeId,
       params.referenceMedia ?? [],
-      { signal, preserveDeclaredRoles: true, sortKeyframes: usesLibapiProtocol, roleAwareReferences: tianheFrameModel, klingFrameMode, provider,
-        ...(inlineReferences || policy.referenceTransport === 'request-files' || klingFrameMode || customFiles ? { target: 'local', preferLocalMedia: true } : {}) },
+      { signal, preserveDeclaredRoles: true, sortKeyframes: usesLibapiProtocol, roleAwareReferences: tianheFrameModel || usesMetasoProtocol,
+        klingFrameMode, provider,
+        ...(usesMetasoH3 || inlineReferences || policy.referenceTransport === 'request-files' || klingFrameMode || customFiles
+          ? { target: 'local', preferLocalMedia: true } : {}) },
     );
     const canonicalParams = {
       ...params,
       model: gm.modelId,
       prompt: referenceInput.prompt,
+      ...(usesMetasoProtocol && params.seedanceResolution ? {
+        seedanceResolution: videoCapability?.resolutions?.find((resolution) =>
+          resolution.toLowerCase() === params.seedanceResolution?.toLowerCase()) ?? params.seedanceResolution,
+      } : {}),
     };
     const originalReferences = referenceInput.references ?? referencesFromLegacyInput(referenceInput);
     // 所有能力和组合错误都必须在素材上传或付费提交前失败。
@@ -1072,6 +1090,31 @@ export async function generateVideo(
     if (usesMinimaxProtocol) {
       minimaxVideoVariables(preflight, buildCanonicalVideoProtocolVariables(preflight));
     }
+    if (usesMetasoProtocol) {
+      assertMetasoVideoInput(preflight);
+      for (const reference of originalReferences) {
+        if ([reference.url, reference.sourceUrl].some((value) => /^mm_file:/i.test(value?.trim() ?? ''))) {
+          throw new Error('秘塔私有文件引用只用于当前连接的上传结果，请重新导入素材');
+        }
+        const source = getMediaReferenceUrl(reference);
+        if (usesMetasoH3 && isLocalMediaUrl(source)) continue;
+        const url = isRemoteMediaUrl(source) ? new URL(source) : undefined;
+        if (url?.protocol !== 'https:' || url.username || url.password) {
+          throw new Error(usesMetasoH3 ? '秘塔 H3 参考素材须为本机文件或可公开访问的 HTTPS 地址'
+            : '秘塔 Seedance 参考素材须为可公开访问的 HTTPS 地址');
+        }
+      }
+      const videoConstraints = videoCapability?.inputConstraints?.referenceVideo;
+      const totalDuration = videoConstraints?.totalDurationSeconds;
+      // 单个 H3 视频可达 15.5 秒，多段参考视频的总时长上限为 15 秒。
+      const validationCapability = usesMetasoH3 && preflight.references.videos.length > 1 ? {
+        ...videoCapability,
+        inputConstraints: { ...videoCapability?.inputConstraints, referenceVideo: {
+          ...videoConstraints, totalDurationSeconds: { ...totalDuration, max: Math.min(totalDuration?.max ?? 15, 15) },
+        } },
+      } : videoCapability;
+      await assertVideoInputConstraints(referenceInput, validationCapability, gm.name, { signal });
+    }
     if (policy.upload === 'minimax') {
       if (originalReferences.some((reference) => /^mm_file:/i.test(reference.url))) {
         throw new Error('MiniMax 私有文件引用只用于当前连接的上传结果，请重新引用本地素材后生成');
@@ -1094,7 +1137,15 @@ export async function generateVideo(
         let remoteReferences: MediaReference[];
         let multipartVariables: ModelProtocolVariables | undefined;
         let fileValidationUrls: Pick<VideoGenerationReferenceInput, 'imageUrls' | 'videoUrls' | 'audioUrls'> | undefined;
-        if (relayonUpload) {
+        if (usesMetasoProtocol) {
+          remoteReferences = await mapSequentially(originalReferences, async (reference) => {
+            assertMetasoConnectionCurrent();
+            const source = getMediaReferenceUrl(reference);
+            const url = usesMetasoH3 && isLocalMediaUrl(source)
+              ? await uploadMetasoVideoReference(source, connection.providerConfigId, reference.kind, signal) : source;
+            return { ...reference, url, sourceUrl: url };
+          }, signal);
+        } else if (relayonUpload) {
           remoteReferences = relayonUpload.references;
           // 时长、宽高等模型要求仍由原素材校验，文件标记只用于提交。
           fileValidationUrls = referenceInput;
@@ -1154,13 +1205,14 @@ export async function generateVideo(
           videoUrls: compatibility.videoUrls,
           audioUrls: compatibility.audioUrls,
         };
-        if (policy.upload !== 'minimax') {
+        if (policy.upload !== 'minimax' && !usesMetasoProtocol) {
           const validationInput = fileValidationUrls ? { ...resolvedReferenceInput, ...fileValidationUrls } : resolvedReferenceInput;
           await assertVideoInputConstraints(validationInput, videoCapability, gm.name, { signal });
         }
         if (signal?.aborted) throw signal.reason ?? new DOMException('请求已取消', 'AbortError');
         if (beforeSubmit) await beforeSubmit();
         if (signal?.aborted) throw signal.reason ?? new DOMException('请求已取消', 'AbortError');
+        if (usesMetasoProtocol) assertMetasoConnectionCurrent();
         const canonicalVariables = buildCanonicalVideoProtocolVariables(canonicalRequest);
         const urls = await runConfiguredModelProtocol({
           model: gm,
@@ -1169,6 +1221,7 @@ export async function generateVideo(
           signal,
           beforeSubmit,
           relayonUpload,
+          ...(usesMetasoProtocol ? { assertConnectionCurrent: assertMetasoConnectionCurrent } : {}),
           variables: klingFrameMode ? klingKeyframeVariables(canonicalVariables, klingFrameMode)
             : isToapis ? toapisVideoVariables(canonicalRequest, canonicalVariables)
             : usesLibapiProtocol ? libapiVideoVariables(canonicalRequest, canonicalVariables)
@@ -1176,6 +1229,7 @@ export async function generateVideo(
             : usesAigcsiProtocol ? aigcsiVideoVariables(canonicalVariables)
             : usesMinimaxProtocol ? minimaxVideoVariables(canonicalRequest, canonicalVariables)
             : usesTianheProtocol ? tianheVideoVariables(canonicalRequest, canonicalVariables)
+            : usesMetasoProtocol ? metasoVideoVariables(canonicalRequest, canonicalVariables)
             : multipartVariables ? { ...canonicalVariables, ...multipartVariables } : canonicalVariables,
         });
         const url = urls[0];

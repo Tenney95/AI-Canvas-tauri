@@ -41,6 +41,7 @@ import { LIBAPI_MODEL_MANIFEST, matchLibapiCatalog, resolveLibapiModelId } from 
 import { RELAYON_BASE_URL, RELAYON_MODEL_MANIFEST, matchRelayonCatalog, resolveRelayonImageModelContract } from './providers/relayonModelManifest';
 import { AIGCSI_BASE_URL, AIGCSI_MODEL_MANIFEST, matchAigcsiCatalog, normalizeAigcsiCatalogItems } from './providers/aigcsiModelManifest';
 import { MINIMAX_BASE_URL, MINIMAX_MODEL_MANIFEST } from './providers/minimaxModelManifest';
+import { METASO_BASE_URL, METASO_EXTERNAL_URL, METASO_MODEL_MANIFEST } from './providers/metasoModelManifest';
 import { createH3QuickAdaptTemplate } from './h3ModelCapabilities';
 import { SAND_CONNECTIONS, sandModelManifest, sandSite } from './providers/sandVideoContract';
 import { MAGI_VIDEO_GATEWAYS, magiGatewayManifest, magiVideoGateway } from './providers/magiVideoGateways';
@@ -675,6 +676,12 @@ const BUILT_IN_PROVIDER_ENTRIES: Omit<ProviderDefinition, 'policy'>[] = [
     credentials: [{ ...API_KEY_FIELD, placeholder: '填写 MiniMax 官方 API Key' },
       { key: 'baseUrl', label: '接口地址', required: false, placeholder: MINIMAX_BASE_URL }],
     models: MINIMAX_MODEL_MANIFEST,
+  },
+  {
+    id: 'metaso', name: '秘塔 Metaso', badgeText: 'MS', authType: 'api-key', catalogAdapter: 'local-manifest',
+    description: '提供 MiniMax H3、Seedance 视频及 MiniMax H3 Image，使用同一秘塔 API Key。',
+    defaultBaseUrl: METASO_BASE_URL, allowCustomBaseUrl: false, externalUrl: METASO_EXTERNAL_URL,
+    credentials: [API_KEY_FIELD], models: METASO_MODEL_MANIFEST,
   },
   {
     id: 'tianhe', name: '天河-大连融合算力平台', badgeText: 'TH', authType: 'api-key', catalogAdapter: 'local-manifest',
@@ -1509,7 +1516,7 @@ export async function fetchProviderModelCatalog(
   if (definition.catalogAdapter === 'local-manifest') {
     // 这些厂商以随应用发布的目录为准，旧界面传来的候选不能盖过新型号。
     const unverifiedCatalog = sandSite(definition.id) || magiVideoGateway(definition.id)
-      || ['minimax', 'tianhe', 'kling', 'replicate'].includes(definition.id);
+      || ['minimax', 'metaso', 'tianhe', 'kling', 'replicate'].includes(definition.id);
     if (unverifiedCatalog || definition.id === 'dreamina' || definition.id === 'muse') {
       return { models: normalizeModels([...(definition.models ?? [])], providerId), source: 'local-manifest',
         ...(unverifiedCatalog ? { warning: '当前展示内置候选模型，未验证 API Key 或模型权限。' } : {}) };

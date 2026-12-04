@@ -61,6 +61,8 @@ const POLICY_OVERRIDES: Record<string, PolicyOverrides> = {
   kling: { syncGeneralModels: true, referenceTransport: 'request-files', publicUploadFallback: 'deny' },
   minimax: { syncGeneralModels: true, upload: 'minimax',
     modelMenuGroup: { scope: 'connection', description: '使用当前 MiniMax 官方连接中的图片、视频和语音模型' } },
+  metaso: { syncGeneralModels: true, publicUploadFallback: 'deny', catalog: { connectionTest: 'catalog' },
+    modelMenuGroup: { scope: 'connection', description: '使用当前秘塔连接中的图片和视频模型' } },
   tianhe: { syncGeneralModels: true, referenceTransport: 'inline-data', publicUploadFallback: 'deny',
     catalog: { connectionTest: 'catalog' },
     modelMenuGroup: { scope: 'connection', description: '使用当前天河连接中启用的文本和视频模型' } },

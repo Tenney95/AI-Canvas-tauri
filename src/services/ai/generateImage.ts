@@ -14,7 +14,7 @@
  */
 import { useAppStore } from '../../store/useAppStore';
 import { resolveDualFaceSheetPrompt } from '../../components/nodes/shared/slashCommands';
-import { isRemoteMediaUrl } from '../../utils/mediaUrl';
+import { isLocalMediaUrl, isRemoteMediaUrl } from '../../utils/mediaUrl';
 import { klingImageReferenceValue, resolveKlingInlineReferences } from './providers/klingImageResponse';
 import { t } from '../../i18n';
 import { getEnabledProjectStyleReferenceUrl } from '../projectSettingsService';
@@ -53,6 +53,10 @@ import { assertLibapiImageInput, libapiImageExecutionProfile, libapiImageVariabl
 import { RELAYON_IMAGE_REFERENCE_LIMIT, relayonImageVariables, resolveRelayonImageExecutionProfile, resolveRelayonImageModelContract, usesRelayonImageFileUpload, usesRelayonModelProtocol } from './providers/relayonModelManifest';
 import { resolveRelayonImageBaseUrl } from './relayonProviderGroups';
 import { aigcsiImageExecutionProfile, usesAigcsiModelProtocol } from './providers/aigcsiModelManifest';
+import {
+  assertMetasoBaseUrl, METASO_H3_IMAGE, METASO_IMAGE_PROMPT_LIMIT, METASO_IMAGE_REFERENCE_LIMIT,
+  METASO_IMAGE_REQUEST_BODY_LIMIT,
+} from './providers/metasoModelManifest';
 import { resolveImageOutputsPerJob, resolveImageExecutionCapability } from './mediaModelCapabilities';
 import { DREAMINA_IMAGE_RATIOS } from './dreaminaModels';
 import { compileVideoReferencePrompt } from './referencePrompt';
@@ -60,6 +64,7 @@ import { isNativeVideoSubmissionGuard } from './nativeMedia/nativeVideoSubmissio
 import { isNativeCharacterImageSubmissionGuard, runNativeCharacterImageTask } from '../nativeCharacterImageTask';
 import { isCharacterImageTaskContext } from '../characterImageTaskContext';
 import { uploadMinimaxImageReference } from '../uploadService';
+import { parseRasterImageDimensions } from '../rasterImageDimensions';
 import { assertImageOutputInput, resolveConfiguredImageOutput, resolveImageOutputCapability } from './imageOutputParameters';
 import { isOpenAIPaintMaskContract } from './characterImageMask';
 import { assertImagePromptLength, imagePromptCharacterCount, imagePromptCharacterLimit, ImagePromptOverflowError } from './imagePromptLimits';
@@ -167,6 +172,53 @@ async function resolveCccReferenceImages(urls: string[], signal?: AbortSignal): 
   return urls.map((url) => isRemoteMediaUrl(url) ? url : localImages[localIndex++]);
 }
 
+async function resolveMetasoImageReferences(urls: string[], prompt: string, signal?: AbortSignal): Promise<string[]> {
+  if (urls.length > METASO_IMAGE_REFERENCE_LIMIT) {
+    throw new Error(`秘塔 MiniMax-H3-Image 最多支持 ${METASO_IMAGE_REFERENCE_LIMIT} 张参考图`);
+  }
+  if (!urls.length) return [];
+  const isHosted = urls.map((url) => {
+    if (/^https?:\/\//i.test(url)) {
+      const parsed = new URL(url);
+      if (!parsed.username && !parsed.password) return isRemoteMediaUrl(url);
+    } else if (isLocalMediaUrl(url)) return false;
+    throw new Error('秘塔参考图须为本机图片或无账号密码的 HTTP(S) 公网图片');
+  });
+  // 预留固定字段、数组与 Data URL 前缀，按 Base64 4/3 开销限制本机转换的用量。
+  const encoder = new TextEncoder();
+  const metadataBytes = 4096 + encoder.encode(JSON.stringify(prompt)).byteLength;
+  const hostedBytes = urls.reduce((sum, url, index) =>
+    sum + (isHosted[index] ? encoder.encode(JSON.stringify(url)).byteLength : 0), 0);
+  const inlineBudget = Math.floor((METASO_IMAGE_REQUEST_BODY_LIMIT - metadataBytes - hostedBytes) / 4) * 3;
+  if (inlineBudget < 0) throw new Error('秘塔生图请求体不能超过 64 MiB');
+  const localImages = await resolveImageDataUrlArray(urls.filter((_, index) => !isHosted[index]), signal, {
+    maxImageBytes: 30 * 1024 * 1024,
+    maxTotalBytes: inlineBudget,
+  });
+  let encodedBytes = 0;
+  for (const image of localImages) {
+    const prefix = /^data:image\/(?:png|jpe?g|webp);base64,/i.exec(image)?.[0];
+    const body = prefix ? image.slice(prefix.length) : '';
+    if (!body || /[^a-z\d+/=]/i.test(body)) throw new Error('秘塔本机参考图须为 PNG、JPEG 或 WebP 图片');
+    // 只解码约 1 MiB 的文件头检查常见图片尺寸，复杂文件仍由秘塔服务端校验。
+    const headerBase64Length = 4 * Math.ceil(1024 * 1024 / 3);
+    const header = Uint8Array.from(atob(body.slice(0, headerBase64Length)), (character) => character.charCodeAt(0));
+    const dimensions = parseRasterImageDimensions(header);
+    if (dimensions) {
+      const { width, height } = dimensions;
+      if (Math.min(width, height) < 256 || Math.max(width, height) > 5760 || width / height < 0.4 || width / height > 2.5) {
+        throw new Error('秘塔参考图的宽高须为 256–5760 像素，宽高比须为 0.4–2.5');
+      }
+    }
+    encodedBytes += image.length;
+  }
+  if (metadataBytes + hostedBytes + encodedBytes > METASO_IMAGE_REQUEST_BODY_LIMIT) {
+    throw new Error('秘塔生图请求体不能超过 64 MiB');
+  }
+  let localIndex = 0;
+  return urls.map((url, index) => isHosted[index] ? url : localImages[localIndex++]);
+}
+
 /**
  * 参考图前缀说明。
  * styleAsFirst=true 时图片1 为项目风格母图（只迁风格）；其余为内容参考。
@@ -207,14 +259,16 @@ function enrichPromptWithReferenceHints(
 }
 
 const klingImageLabel = (ordinal: number) => `@image${ordinal}`;
+const metasoImageLabel = (ordinal: number) => `<Picture ${ordinal}>`;
 
-function renderKlingImageMentions(segments: PromptMediaSegment[], imageUrls: readonly string[]): string {
+function renderOrderedImageMentions(segments: PromptMediaSegment[], imageUrls: readonly string[],
+  imageLabel: (ordinal: number) => string): string {
   return segments.map((segment) => {
     if (typeof segment === 'string') return segment;
-    // Kling 的内联转换保留此处顺序，编号与 request contents 中的 id 一致。
+    // 素材转换保留此处顺序，编号与请求中的图片位置一致。
     const index = imageUrls.indexOf(segment.reference.url.trim());
     if (index < 0) throw new Error('引用素材未进入图片请求，请重新选择素材');
-    const label = klingImageLabel(index + 1);
+    const label = imageLabel(index + 1);
     const name = segment.character?.name.replace(/[\r\n\t]+/g, ' ').trim();
     return name ? `${name}〔${label}〕` : label;
   }).join('');
@@ -325,7 +379,8 @@ export async function inspectImagePromptLength(
   const connectionId = generalModel?.providerConfigId ?? params.provider;
   const state = useAppStore.getState();
   const definition = getProviderDefinition(connectionId, state.config.providers[connectionId]);
-  const limit = imagePromptCharacterLimit(modelId, generalModel?.executionProfile?.preset, definition?.id,
+  const limit = definition?.id === 'metaso' && modelId === METASO_H3_IMAGE ? METASO_IMAGE_PROMPT_LIMIT
+    : imagePromptCharacterLimit(modelId, generalModel?.executionProfile?.preset, definition?.id,
     resolveImageExecutionCapability(params.model, params.provider, state.config));
   if (limit === undefined && definition?.id !== 'minimax') return;
   const prepared = await runImageBatch(params, 1, signal, undefined, true);
@@ -407,6 +462,17 @@ async function runImageBatch(
   }
   const catalogModel = providerDefinition?.models?.find((item) => item.id === modelName);
   const selectedModel = providerConfig?.selectedModels?.find((item) => item.id === modelName);
+  const usesMetasoImage = !params.workflowId && providerDefinition?.id === 'metaso' && modelName === METASO_H3_IMAGE;
+  const assertMetasoConnection = () => {
+    if (useAppStore.getState().config.providers[connectionId] !== providerConfig) {
+      throw new Error('秘塔连接在准备参考图期间已变化，请重新生成');
+    }
+    assertMetasoBaseUrl(providerConfig?.baseUrl);
+  };
+  if (usesMetasoImage) {
+    assertMetasoConnection();
+    if (!inspectOnly && !providerConfig?.apiKey?.trim()) throw new Error('请在「设置 → API Key」中填写秘塔 API Key');
+  }
   const isMinimaxImage = !params.workflowId && providerDefinition?.id === 'minimax' && catalogModel?.category === 'image';
   const minimaxProfile = isMinimaxImage ? resolveMinimaxImageExecutionProfile(modelName,
     generalModel?.executionProfile ?? selectedModel?.executionProfile, 1) : undefined;
@@ -422,7 +488,8 @@ async function runImageBatch(
   const cccExecutionProfile = isCccImage ? resolveCccGeminiImageExecutionProfile(
     modelName, generalModel?.executionProfile ?? selectedModel?.executionProfile,
   ) : undefined;
-  const effectiveProfile = cccExecutionProfile ?? minimaxProfile ?? toapisContract?.executionProfile
+  const effectiveProfile = (usesMetasoImage ? catalogModel?.executionProfile : undefined)
+    ?? cccExecutionProfile ?? minimaxProfile ?? toapisContract?.executionProfile
     ?? relayonContract?.executionProfile ?? characterRoute?.profile ?? generalModel?.executionProfile
     ?? (isKlingImage ? selectedModel?.executionProfile ?? catalogModel?.executionProfile : undefined);
   if (isCccImage && /^(?:gemini-.*image|nano-banana)/i.test(modelName)
@@ -432,11 +499,12 @@ async function runImageBatch(
   // 直连节点仍绑定原连接；只为已配置协议构造本轮执行描述，不写入或迁移用户配置。
   const declarativeModel: GeneralModelConfig | undefined = generalModel ?? (isCccImage || isKlingImage && effectiveProfile
     || !params.workflowId && providerDefinition?.id === 'relayonapi' && effectiveProfile
-    || isMinimaxImage && effectiveProfile ? {
+    || (isMinimaxImage || usesMetasoImage) && effectiveProfile ? {
     id: modelName, modelId: modelName, name: selectedModel?.name ?? catalogModel?.name ?? modelName,
     category: 'image', providerConfigId: connectionId,
   } : undefined);
-  const parameterCapability = params.workflowId ? undefined : resolveImageExecutionCapability(model, provider, config);
+  const parameterCapability = params.workflowId ? undefined : usesMetasoImage ? catalogModel?.imageCapability
+    : resolveImageExecutionCapability(model, provider, config);
   const imageOutput = resolveConfiguredImageOutput(parameterCapability, params);
   const outputCapability = resolveImageOutputCapability(parameterCapability, imageOutput.imageOutputFormat);
   const klingContract = isKlingImage ? resolveKlingModelContract(modelName, effectiveProfile) : undefined;
@@ -463,7 +531,8 @@ async function runImageBatch(
   const usesCccLocalReferenceImages = builtInContract?.referenceInput === 'local-data-url';
   const usesConfiguredCapabilities = !builtInContract || usesCccLocalReferenceImages;
   const declaredCapability = !params.workflowId && usesConfiguredCapabilities
-    ? toapisContract?.imageCapability ?? relayonContract?.imageCapability ?? generalModel?.imageCapability
+    ? usesMetasoImage ? catalogModel?.imageCapability
+    : toapisContract?.imageCapability ?? relayonContract?.imageCapability ?? generalModel?.imageCapability
       ?? (isCccImage ? selectedModel?.imageCapability : undefined) : undefined;
   const configuredCapability = !params.workflowId && usesConfiguredCapabilities ? outputCapability ?? declaredCapability : undefined;
   if (usesConfiguredCapabilities && generalModel) {
@@ -472,7 +541,7 @@ async function runImageBatch(
       provider: connectionId, executionProfile: effectiveProfile,
       imageReferenceRequestMode: generalModel.imageReferenceRequestMode, imageCapability: declaredCapability });
   }
-  if (configuredCapability && (generalModel || isMinimaxImage || isKlingImage)) {
+  if (configuredCapability && (generalModel || isMinimaxImage || isKlingImage || usesMetasoImage)) {
     ({ imageSize, aspectRatio } = resolveConfiguredImageParameters(configuredCapability,
       { imageSize: params.imageSize, aspectRatio: params.aspectRatio, imageQuality, imageBackground, count: inspectOnly ? configuredCapability.minBatchCount ?? 1 : requestedCount }));
   }
@@ -529,9 +598,9 @@ async function runImageBatch(
     : localMedia
     ? { prompt: localMedia.prompt, imageUrls: getMediaReferenceUrls(localMedia.references, 'image', 'local'), segments: undefined }
     : await resolvePromptWithImageRefs(rawPrompt, {
-      preferLocalImages: usesCccLocalReferenceImages || usesImageMultipart || usesCustomImageFiles || usesImageDataUrls
+      preferLocalImages: usesCccLocalReferenceImages || usesImageMultipart || usesCustomImageFiles || usesImageDataUrls || usesMetasoImage
         || usesVolcengineTos || referencesUseRequestFiles || providerDefinition?.id === 'toapis' || isLibapi || !!providerConfig?.imageHosting?.enabled,
-      preserveBindings: usesKlingProtocol, cameraSettings, signal,
+      preserveBindings: usesKlingProtocol || usesMetasoImage, cameraSettings, signal,
     });
   if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
 
@@ -566,25 +635,29 @@ async function runImageBatch(
   if (referenceMedia) allImageUrls = getMediaReferenceUrls(referenceMedia, 'image', 'local');
   const styleImageCount = styleAsFirst ? 1 : 0;
   const hasContentImages = allImageUrls.length > styleImageCount;
-  const boundPrompt = usesKlingProtocol && imageSegments ? renderKlingImageMentions(imageSegments, allImageUrls) : resolvedPrompt;
+  const imageLabel = usesKlingProtocol ? klingImageLabel : usesMetasoImage ? metasoImageLabel : undefined;
+  const boundPrompt = imageLabel && imageSegments ? renderOrderedImageMentions(imageSegments, allImageUrls, imageLabel) : resolvedPrompt;
   let prompt = characterWorkbench || standaloneCandidate ? resolvedPrompt : enrichPromptWithReferenceHints(
     runninghubMedia && referenceMedia ? compileVideoReferencePrompt(runninghubMedia, referenceMedia, { target: 'local' }) : boundPrompt,
     allImageUrls.length,
     styleAsFirst,
     aspectRatio,
-    usesKlingProtocol ? klingImageLabel : undefined,
+    imageLabel,
   );
   if (!params.workflowId) prompt = resolveDualFaceSheetPrompt(prompt, hasContentImages);
-  if (usesMinimaxImageProtocol) prompt = prompt.trim();
+  if (usesMinimaxImageProtocol || usesMetasoImage) prompt = prompt.trim();
   let limit = usesMinimaxImageProtocol ? MINIMAX_IMAGE_PROMPT_LIMIT
+    : usesMetasoImage ? METASO_IMAGE_PROMPT_LIMIT
     : params.workflowId ? undefined : imagePromptCharacterLimit(modelName, executionProfile?.preset,
     providerDefinition?.id, parameterCapability, prompt);
   if (inspectOnly) return { prompt, modelName, limit };
   if (!params.workflowId) {
     if (limit !== undefined && params.imagePromptResolution) {
       if (params.imagePromptResolution.original !== prompt) throw new Error(t('画布或生成输入已变化，请重新生成'));
-      prompt = usesMinimaxImageProtocol ? params.imagePromptResolution.replacement.trim() : params.imagePromptResolution.replacement;
-      if (!usesMinimaxImageProtocol) limit = imagePromptCharacterLimit(modelName, executionProfile?.preset, providerDefinition?.id, parameterCapability, prompt);
+      prompt = usesMinimaxImageProtocol || usesMetasoImage ? params.imagePromptResolution.replacement.trim() : params.imagePromptResolution.replacement;
+      if (!usesMinimaxImageProtocol && !usesMetasoImage) {
+        limit = imagePromptCharacterLimit(modelName, executionProfile?.preset, providerDefinition?.id, parameterCapability, prompt);
+      }
     }
     assertImagePromptLength(modelName, prompt, limit, imagePromptCharacterCount(params.prompt));
   }
@@ -658,7 +731,12 @@ async function runImageBatch(
   const aigcsiExecutionProfile = usesAigcsiProtocol ? aigcsiImageExecutionProfile(allImageUrls.length) : undefined;
   // 方舟固定接收 URL；历史模型的 Base64/multipart 偏好不能绕过专用 TOS 上传。
   // multipart 直接读取原始参考图，避免本地图片先上传图床再下载回来的额外网络依赖。
-  if (usesMinimaxImageProtocol) {
+  if (usesMetasoImage) {
+    if (!prompt) throw new Error('提示词不能为空');
+    assertMetasoConnection();
+    allImageUrls = await resolveMetasoImageReferences(allImageUrls, prompt, signal);
+    assertMetasoConnection();
+  } else if (usesMinimaxImageProtocol) {
     if (!prompt) throw new Error('提示词不能为空');
     if (allImageUrls.length > MINIMAX_IMAGE_REFERENCE_LIMIT) {
       throw new Error(`MiniMax 图片最多支持 ${MINIMAX_IMAGE_REFERENCE_LIMIT} 张参考图`);
@@ -812,7 +890,7 @@ async function runImageBatch(
         height: dimensions.height,
         n: requestedCount,
         batchCount: requestedCount,
-        imageUrls: usesMinimaxImageProtocol ? allImageUrls.map((image_url) => ({ image_url }))
+        imageUrls: usesMinimaxImageProtocol || usesMetasoImage ? allImageUrls.map((image_url) => ({ image_url }))
           : usesKlingProtocol ? allImageUrls.map(klingImageReferenceValue)
           : providerDefinition?.id === 'toapis' ? toapisImageReferences(modelName, allImageUrls) : allImageUrls,
         referenceUrls: allImageUrls.some((url) => isRemoteMediaUrl(url) && /^https:\/\//i.test(url))
@@ -830,6 +908,7 @@ async function runImageBatch(
         nodeId: params.nodeId,
         signal,
         beforeSubmit,
+        ...(usesMetasoImage ? { assertConnectionCurrent: assertMetasoConnection } : {}),
         ...(outputsPerJob > 1 && !imageOutputCountRange ? { expectedImageOutputs: outputsPerJob } : {}),
         imageOutputCountRange,
         ...(usesRelayonProtocol ? { useRelayonImageApi: true } : {}),

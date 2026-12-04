@@ -244,6 +244,36 @@ describe('MiniMax 官方本地候选目录', () => {
   });
 });
 
+describe('秘塔六款内置模型', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('刷新内置目录保留六个官方型号、当前连接身份与用户指定的网页链接', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const definition = getProviderDefinition('metaso')!;
+    expect(getProviderDefinitions()).toContain(definition);
+    expect(definition).toMatchObject({
+      defaultBaseUrl: 'https://metaso.cn/api/minimax',
+      externalUrl: 'https://metaso.cn/minimax-h3/?s=tauri',
+      allowCustomBaseUrl: false,
+      policy: { syncGeneralModels: true, publicUploadFallback: 'deny', catalog: { connectionTest: 'catalog' } },
+    });
+    const result = await fetchProviderModelCatalog({
+      providerId: 'metaso-saved', config: { catalogId: 'metaso', name: '秘塔', apiKey: '' },
+      fallbackModels: [{ id: 'stale', name: '旧候选', category: 'video', provider: 'metaso-saved' }],
+    });
+    expect(result.source).toBe('local-manifest');
+    expect(result.warning).toContain('未验证 API Key');
+    expect(result.models.every((model) => model.provider === 'metaso-saved')).toBe(true);
+    expect(result.models.filter((model) => model.category === 'video').map((model) => model.id).sort())
+      .toEqual(['MiniMax-H3', 'seedance-2.0', 'seedance-2.0-fast', 'seedance-2.0-mini', 'seedance-2.5']);
+    expect(result.models.filter((model) => model.category === 'image').map((model) => model.id)).toEqual(['MiniMax-H3-Image']);
+    expect(result.models).toHaveLength(6);
+    expect(getProviderDefinition('metaso', { catalogId: 'custom-openai' })?.id).toBe('custom-openai');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
 describe('天河文本与视频模型目录', () => {
   const textIds = ['Qwen3.8-27B', 'GLM-5.3', 'deepseek-ai/DeepSeek-V4.1-Flash'];
   const videoIds = ['MiniMax-H3-Ref2VA', 'MiniMax-H3-FL2VA'];
