@@ -38,6 +38,7 @@ src-tauri/target/
 src-tauri/update-key.key
 
 promo-video
+promo-models
 
 # 临时诊断文件（勿提交）
 release_list.json

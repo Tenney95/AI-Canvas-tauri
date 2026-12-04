@@ -2247,6 +2247,12 @@
           "markdownDescription": "资源搜索窗口只可解析已绑定的新项目素材根。"
         },
         {
+          "description": "Allows the main window to claim and complete local OS-open plugin deliveries.",
+          "type": "string",
+          "const": "allow-plugin-delivery",
+          "markdownDescription": "Allows the main window to claim and complete local OS-open plugin deliveries."
+        },
+        {
           "description": "Allows only the native-registered plugin window session bridge.",
           "type": "string",
           "const": "allow-plugin-ui-window-request",
@@ -2289,10 +2295,10 @@
           "markdownDescription": "Allows the main window to upload authorized reference media to fixed Beijing TOS endpoints."
         },
         {
-          "description": "Allows the main window to manage WSAGENT pairing and shared projects, and consume a validated WSAGENT plugin installation request.",
+          "description": "Allows the main window to manage WSAGENT pairing and shared projects, and resolve the paired project for plugin placement.",
           "type": "string",
           "const": "allow-wsagent-shared",
-          "markdownDescription": "Allows the main window to manage WSAGENT pairing and shared projects, and consume a validated WSAGENT plugin installation request."
+          "markdownDescription": "Allows the main window to manage WSAGENT pairing and shared projects, and resolve the paired project for plugin placement."
         },
         {
           "description": "Denies the fixed Codex runtime commands.",

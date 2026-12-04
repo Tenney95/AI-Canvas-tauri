@@ -41,6 +41,7 @@ import {
   resolveProviderImageModelForValidation,
   type ProviderDefinition,
 } from '../../services/ai/providerCatalogService';
+import { SAND_CONNECTIONS } from '../../services/ai/providers/sandVideoContract';
 import { normalizeBaseUrl, normalizeMagpieBaseUrl } from '../../services/ai/providerBaseUrl';
 import { testProviderConnection } from '../../services/testConnection';
 import { confirmAction } from '../../services/confirmDialog';
@@ -57,6 +58,7 @@ import type { WorkflowApiDraft } from '../../types/workflowApi';
 import { normalizeWorkflowApiBaseUrl } from '../../services/workflowApi/autodlWorkflowManifest';
 import { editableWorkflowApiManifest, validateDeclarativeWorkflowManifest } from '../../services/workflowApi/workflowApiDefinition';
 import ProviderWebSearchPicker from './providerConnection/ProviderWebSearchPicker';
+import SandConnectionCards from './providerConnection/SandConnectionCards';
 import ProviderImageHostingSettings from './providerConnection/ProviderImageHostingSettings';
 import VolcengineAssetLibrarySettings from '../volcengine/VolcengineAssetLibrarySettings';
 import VolcengineTosSettings from './VolcengineTosSettings';
@@ -71,6 +73,8 @@ import {
   type CatalogStatus,
   type ProviderConnectionDialogProps,
 } from './providerConnection/providerConnectionShared';
+
+const sandConnectionIds = new Set<string>(SAND_CONNECTIONS.map(({ id }) => id));
 
 function applyKnownVideoTemplateDefaults(
   model: ProviderModelSelection,
@@ -116,7 +120,7 @@ export default function ProviderConnectionDialog({
   onDreaminaLogin,
   onClose,
   onSave,
-  onSaveCccGroups,
+  onSaveCccGroups: onSaveGroupedConnections,
   onCopyCccGroup,
   onRemoveCccGroup,
   forceSingleGroupEdit = false,
@@ -146,6 +150,8 @@ export default function ProviderConnectionDialog({
     ? (fallbackModels[initialDefinition.id] || []) : [];
   const initialBaseUrl = initialConfig?.baseUrl || initialDefinition?.defaultBaseUrl || '';
   const [definitionId, setDefinitionId] = useState(initialDefinitionId);
+  const [showSandConnections, setShowSandConnections] = useState(false);
+  const [sandKeys, setSandKeys] = useState<Record<string, string>>({});
   const [connectionName, setConnectionName] = useState(initialConfig?.name || initialDefinition?.name || '');
   const [chatApiProtocol, setChatApiProtocol] = useState<ChatApiProtocol>(
     () => resolveChatApiProtocol(initialConfig?.chatApiProtocol),
@@ -259,7 +265,10 @@ export default function ProviderConnectionDialog({
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
+  const sandDefinitions = definitions.filter((item) => sandConnectionIds.has(item.id));
+  const sandGroupItem = sandDefinitions[0];
   const availableDefinitions = definitions.filter((item) => {
+    if (sandConnectionIds.has(item.id)) return item === sandGroupItem;
     if (item.kind === 'web-search') {
       return item.id === 'tavily' && (!hasWebSearchConnection || isWebSearchProvider);
     }
@@ -270,6 +279,11 @@ export default function ProviderConnectionDialog({
       || item.id === initialDefinitionId
       || !connectedProviderIds.includes(item.id);
   });
+  const sandCards = showSandConnections ? sandDefinitions.map((item) => {
+    const saved = Object.entries(providerConfigs).find(([id, config]) => getProviderDefinition(id, config)?.id === item.id);
+    return { definition: item, connectionId: saved?.[0] ?? item.id, config: saved?.[1] };
+  }) : [];
+  const hasSandKeys = Object.values(sandKeys).some((key) => key.trim());
 
   const filteredModels = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
@@ -332,11 +346,12 @@ export default function ProviderConnectionDialog({
   }, [apiKey, baseUrl, definition, dreaminaLoggedIn, museCredentialReady, workflowApiKey, activeRunningHubSite, siteKeys]);
   const workflowOnlyConnection = definition?.id === 'runninghub-model' && !apiKey.trim();
 
-  const hasConnectionChanges = () => (definition?.id === 'custom-openai' || definition?.id === 'volcengine')
-    && (apiKey !== draftBaseline.apiKey
-      || !!imageHostingApiKey
-      || !!tosCredentials.accessKeyId || !!tosCredentials.secretAccessKey
-      || serializeConnectionDraft(currentConnectionDraft()) !== draftBaseline.snapshot);
+  const hasConnectionChanges = () => (showSandConnections && hasSandKeys)
+    || ((definition?.id === 'custom-openai' || definition?.id === 'volcengine')
+      && (apiKey !== draftBaseline.apiKey
+        || !!imageHostingApiKey
+        || !!tosCredentials.accessKeyId || !!tosCredentials.secretAccessKey
+        || serializeConnectionDraft(currentConnectionDraft()) !== draftBaseline.snapshot));
 
   const navigateWithDraftGuard = async (navigate: () => void, discardConnection = false): Promise<boolean> => {
     if (savingRef.current || navigationPendingRef.current) return false;
@@ -802,7 +817,42 @@ export default function ProviderConnectionDialog({
       abortRef.current?.abort();
       closeProtocolEditor();
       setDefinitionId('');
+      setShowSandConnections(false);
+      setSandKeys({});
     }, true);
+  };
+
+  const saveSandConnections = async () => {
+    if (!hasSandKeys || savingRef.current || navigationPendingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    setCatalogMessage('');
+    try {
+      const updates: Record<string, ApiProviderConfig> = {};
+      const savedAt = Date.now();
+      for (const { definition: item, connectionId: id, config } of sandCards) {
+        const key = sandKeys[item.id]?.trim();
+        if (!key) continue;
+        if (config) {
+          updates[id] = { ...config, apiKey: key };
+          continue;
+        }
+        if (providerConfigs[id]) throw new Error(t('保存失败'));
+        const models = item.models?.map((model) => ({ ...model, provider: id })) ?? [];
+        updates[id] = {
+          name: item.name, apiKey: key, baseUrl: item.defaultBaseUrl, catalogId: item.id,
+          selectedModels: models, catalogModels: structuredClone(models), catalogUpdatedAt: savedAt,
+        };
+      }
+      await onSaveGroupedConnections(updates);
+      setSandKeys({});
+      onClose();
+    } catch (error) {
+      setCatalogMessage(error instanceof Error ? error.message : t('保存失败'));
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
   };
 
   const handleSave = async (savedAt: number) => {
@@ -912,7 +962,7 @@ export default function ProviderConnectionDialog({
       <header className="provider-dialog-header">
         <div>
           <span className="provider-dialog-kicker">{editing ? t('编辑连接') : t('新建连接')}</span>
-          <h3>{isWebSearchProvider ? t('联网搜索') : definition ? isWorkflowApi ? t(definition.name) : definition.name : t('选择 API 厂商')}</h3>
+          <h3>{isWebSearchProvider ? t('联网搜索') : definition ? isWorkflowApi ? t(definition.name) : definition.name : showSandConnections ? 'Sand AI' : t('选择 API 厂商')}</h3>
         </div>
         <div className="flex items-center gap-2">
           {definition?.id === 'custom-openai' && (
@@ -929,29 +979,43 @@ export default function ProviderConnectionDialog({
         </div>
       </header>
 
-      {!definition ? (
+      {showSandConnections ? (
+        <SandConnectionCards cards={sandCards} keys={sandKeys} saving={saving} canSave={hasSandKeys} error={catalogMessage}
+          onKeyChange={(id, value) => setSandKeys((current) => ({ ...current, [id]: value }))}
+          onReturnToPicker={returnToDefinitionPicker} onClose={closeDialog} onSave={saveSandConnections} />
+      ) : !definition ? (
         <div className="provider-dialog-body provider-picker-body">
           <div className="provider-picker-grid">
-            {availableDefinitions.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className="provider-picker-item"
-                onClick={() => chooseDefinition(item)}
-              >
-                <span className={`provider-badge provider-badge--${item.id}`}>{item.badgeText}</span>
-                <span className="provider-picker-copy">
-                  <strong>{item.kind === 'web-search' ? t('联网搜索') : item.kind === 'workflow-api' ? t(item.name) : item.name}</strong>
-                  <small>{item.kind === 'web-search' ? t('Tavily、博查、智谱与 Exa') : item.kind === 'workflow-api' ? t(item.description) : item.description}</small>
-                </span>
-                <Icon icon="mdi:chevron-right" width="18" />
-              </button>
-            ))}
+            {availableDefinitions.map((item) => {
+              const isSandGroup = item === sandGroupItem;
+              const name = isSandGroup ? 'Sand AI' : item.kind === 'web-search' ? t('联网搜索')
+                : item.kind === 'workflow-api' ? t(item.name) : item.name;
+              const description = isSandGroup ? 'MAGI-2 · Ark / v2' : item.kind === 'web-search' ? t('Tavily、博查、智谱与 Exa')
+                : item.kind === 'workflow-api' ? t(item.description) : item.description;
+              return (
+                <button
+                  key={isSandGroup ? 'sand-ai-group' : item.id}
+                  type="button"
+                  className="provider-picker-item"
+                  onClick={isSandGroup ? () => {
+                    setCatalogMessage('');
+                    setShowSandConnections(true);
+                  } : () => chooseDefinition(item)}
+                >
+                  <span className={`provider-badge provider-badge--${item.id}`}>{item.badgeText}</span>
+                  <span className="provider-picker-copy">
+                    <strong>{name}</strong>
+                    <small>{description}</small>
+                  </span>
+                  <Icon icon="mdi:chevron-right" width="18" />
+                </button>
+              );
+            })}
           </div>
         </div>
       ) : definition.id === 'cccapi' || (definition.id === 'relayonapi' && !forceSingleGroupEdit && !initialModelId) ? (
         <CccGroupConnectionsForm provider={definition.id === 'relayonapi' ? 'relayonapi' : 'cccapi'} providerConfigs={providerConfigs} presetModels={fallbackModels[definition.id] || []}
-          onSave={onSaveCccGroups} onClose={closeDialog} onReturnToPicker={editing ? undefined : returnToDefinitionPicker}
+          onSave={onSaveGroupedConnections} onClose={closeDialog} onReturnToPicker={editing ? undefined : returnToDefinitionPicker}
           onCopyConnection={onCopyCccGroup} onRemoveConnection={onRemoveCccGroup} onEditRelayGroup={onEditRelayGroup} />
       ) : (
         <>
