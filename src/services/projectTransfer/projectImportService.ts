@@ -163,13 +163,25 @@ export async function prepareProjectImport(): Promise<PreparedProjectImport | nu
   if (!files.isTauriEnv()) throw new Error('项目导入仅在桌面版可用');
   const archivePath = await open({ multiple: false, title: '选择项目包', filters: [{ name: 'AI Canvas 项目包', extensions: ['aicanvas'] }] });
   if (typeof archivePath !== 'string' || !archivePath) return null;
+  return prepareProjectImportSource({ archivePath });
+}
+
+export function prepareNovelWriterProjectImport(requestId: string): Promise<PreparedProjectImport> {
+  return prepareProjectImportSource({ requestId });
+}
+
+async function prepareProjectImportSource(input: { archivePath: string } | { requestId: string }): Promise<PreparedProjectImport> {
   const stagingProjectId = crypto.randomUUID(), stagingFolder = files.buildProjectFolderName('导入预览', stagingProjectId);
   files.registerProjectFolder(stagingProjectId, stagingFolder);
   try {
     const directory = await files.ensureProjectDataDir(stagingProjectId); if (!directory) throw new Error('无法准备导入目录');
-    const unpacked = await invoke<{ texts: Record<string, string>; assets: ArchiveAssetDigest[] }>('unpack_project_archive', { archivePath, assetsDir: directory });
+    type UnpackedArchive = { texts: Record<string, string>; assets: ArchiveAssetDigest[] };
+    const unpacked = 'requestId' in input
+      ? await invoke<UnpackedArchive>('novelwriter_sync_unpack', { requestId: input.requestId, assetsDir: directory })
+      : await invoke<UnpackedArchive>('unpack_project_archive', { archivePath: input.archivePath, assetsDir: directory });
     const manifest = JSON.parse(unpacked.texts['manifest.json'] ?? 'null') as ProjectArchiveManifest | null;
     const isV4 = manifest?.formatVersion === 4;
+    if ('requestId' in input && !isV4) throw new Error('请选择 NovelWriter 导出的 v4 项目包。');
     const contents = isV4 ? null : await readProjectArchiveContents(unpacked);
     let nativeSource: ValidatedProjectArchiveV4 | null = null, nativeSourceError: string | undefined;
     try {
@@ -181,7 +193,8 @@ export async function prepareProjectImport(): Promise<PreparedProjectImport | nu
     }
     if (isV4 && !nativeSource) throw new Error('项目包校验失败');
     const source = contents ?? { manifest: nativeSource!.manifest, records: [], chat: [], assets: nativeSource!.assets, bundle: null, sourceState: null };
-    const session: PreparedProjectImport = { id: crypto.randomUUID(), stagingProjectId, stagingFolder, archivePath, directory,
+    const session: PreparedProjectImport = { id: crypto.randomUUID(), stagingProjectId, stagingFolder,
+      archivePath: 'archivePath' in input ? input.archivePath : '', directory,
       ...source, nativeSource, ...(nativeSourceError ? { nativeSourceError } : {}), disposed: false };
     sessions.set(session.id, session); return session;
   } catch (error) { await files.deleteProjectDataDir(stagingProjectId, { throwOnError: true }).catch(() => undefined); throw error; }

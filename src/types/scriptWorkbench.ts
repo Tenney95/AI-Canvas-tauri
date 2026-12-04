@@ -16,6 +16,7 @@ import type { StoryGraphAssetOption, StoryGraphCandidateSelection, StoryGraphEvi
 import type { ProjectWindowContext } from './projectWindow';
 import type { SeriesSplitSkillOption } from '../services/seriesSplitSkillService';
 
+export type NovelWriterProjectLinkState = 'unlinked' | 'linked' | 'syncing';
 export type WorkbenchEditorTab = 'outline' | 'original' | 'script' | 'creative' | 'characters' | 'scenes' | 'props' | 'story-graph';
 export type WorkbenchPendingAction = { type: 'close' } | { type: 'switch'; episodeId: string };
 export interface WorkbenchCreativeDraft {
@@ -44,6 +45,7 @@ export interface ScriptWorkbenchSnapshot {
   windowContext?: ProjectWindowContext | null;
   sessionId: string; revision: number; acceptedEditSequence: number; draftVersion: number;
   series: { id: string; name: string; hasScript: boolean; hasOriginal: boolean; originalAddedAt?: number; updatedAt?: number; exchangeEpoch?: number } | null;
+  novelWriterLinkState?: NovelWriterProjectLinkState;
   episodes: Array<{ id: string; name: string; scriptLength: number; hasOutline: boolean; contentPending?: boolean }>;
   currentEpisode: WorkbenchEpisode | null;
   canvasProjectId: string | null;

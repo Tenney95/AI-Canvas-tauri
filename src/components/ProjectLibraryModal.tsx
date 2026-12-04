@@ -12,6 +12,7 @@ import { listTopLevelProjects, resolveProjectCardTargetId, seriesOwnerId } from 
 import type { NativeProjectViewItem } from '../store/nativeProjectView';
 import type { CanvasProject } from '../types';
 import * as fileService from '../services/fileService';
+import { getNovelWriterProjectLineage, unlinkNovelWriterProject } from '../services/projectTransfer/novelWriterProjectLink';
 import { calcFixedPosition } from '../utils/popupPosition';
 import ModalOverlay from './shared/ModalOverlay';
 import PopupCloseButton from './shared/PopupCloseButton';
@@ -138,7 +139,8 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
   const [deleteTarget, setDeleteTarget] = useState<CanvasProject | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [exportingId, setExportingId] = useState<string | null>(null);
-  const [isImporting, setIsImporting] = useState(false);
+  const [importMode, setImportMode] = useState<'standard' | 'novelWriter' | null>(null);
+  const isImporting = importMode !== null;
   const [recoveryOwnerId, setRecoveryOwnerId] = useState<string | null>(null);
   const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ project: CanvasProject; x: number; y: number } | null>(null);
@@ -157,6 +159,9 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
   const deleteEpisodeCount = deleteTarget ? projects.filter((project) => project.parentId === deleteTarget.id).length : 0;
   const deleteBinding = (deleteTarget as Partial<NativeProjectViewItem> | null)?.nativeView;
   const recycleMediaOnDelete = isTauri && deleteBinding?.episodeId === null;
+  const menuBinding = (contextMenu?.project as Partial<NativeProjectViewItem> | undefined)?.nativeView;
+  const linkedMenuProjectId = isTauri && menuBinding?.episodeId === null && getNovelWriterProjectLineage(menuBinding.projectId)
+    ? menuBinding.projectId : null;
 
   const visibleProjects = useMemo(() => {
     const normalizedQuery = query.trim().toLocaleLowerCase('zh-CN');
@@ -355,10 +360,10 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
     }
   };
 
-  const runImportProject = () => {
+  const runImportProject = (mode: 'standard' | 'novelWriter' = 'standard') => {
     if (projectBusy || listUnavailable) return;
     if (isImporting || exportingId) return;
-    setIsImporting(true);
+    setImportMode(mode);
   };
 
   const confirmDeleteProject = async () => {
@@ -396,7 +401,8 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
 
   const content = (
       <div className="relative flex min-h-0 flex-1 select-none flex-col" aria-busy={projectBusy}>
-        {isImporting && <Suspense fallback={null}><ProjectImportDialog onClose={() => setIsImporting(false)} onImported={() => { setIsImporting(false); closeLibrary(); }} /></Suspense>}
+        {isImporting && <Suspense fallback={null}><ProjectImportDialog novelWriter={importMode === 'novelWriter'}
+          onClose={() => setImportMode(null)} onImported={() => { setImportMode(null); closeLibrary(); }} /></Suspense>}
         {recoveryOwnerId && <Suspense fallback={null}><ProjectImportRecoveryDialog ownerId={recoveryOwnerId} onClose={() => setRecoveryOwnerId(null)} /></Suspense>}
         <header
           inert={deleteTarget ? true : undefined}
@@ -481,14 +487,20 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
               className="ui-btn ui-btn--secondary ui-btn--sm"
             >
               <Icon
-                icon={isImporting ? 'mdi:loading' : 'mdi:tray-arrow-down'}
+                icon={importMode === 'standard' ? 'mdi:loading' : 'mdi:tray-arrow-down'}
                 width="14"
                 height="14"
                 aria-hidden="true"
-                className={isImporting ? 'animate-spin' : undefined}
+                className={importMode === 'standard' ? 'animate-spin' : undefined}
               />
-              {isImporting ? t('正在导入') : t('导入')}
+              {importMode === 'standard' ? t('正在导入') : t('导入')}
             </button>
+
+            {isTauri && <button type="button" onClick={() => runImportProject('novelWriter')}
+              disabled={projectBusy || listUnavailable || exportingId !== null} className="ui-btn ui-btn--secondary ui-btn--sm">
+              <Icon icon="mdi:link-variant" width="14" height="14" aria-hidden="true" />
+              {t('关联 NovelWriter')}
+            </button>}
 
             <button
               type="button"
@@ -765,7 +777,8 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
             <div
               role="menu"
               aria-label={t('项目操作')}
-              style={calcFixedPosition(contextMenu.x, contextMenu.y, PROJECT_MENU_WIDTH, isStartPage ? START_PAGE_PROJECT_MENU_HEIGHT : PROJECT_MENU_HEIGHT)}
+              style={calcFixedPosition(contextMenu.x, contextMenu.y, PROJECT_MENU_WIDTH,
+                (isStartPage ? START_PAGE_PROJECT_MENU_HEIGHT : PROJECT_MENU_HEIGHT) + (linkedMenuProjectId ? 32 : 0))}
               onMouseDown={(event) => event.stopPropagation()}
               className="fixed w-40 select-none overflow-hidden rounded-lg border border-canvas-border bg-canvas-card py-1 shadow-xl"
             >
@@ -819,6 +832,11 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
               />
               <ProjectMenuItem icon="mdi:history" label={t('导入更新恢复点')} disabled={projectBusy}
                 onClick={() => { setRecoveryOwnerId(seriesOwnerId(projects, contextMenu.project.id)); setContextMenu(null); }} />
+              {linkedMenuProjectId && <ProjectMenuItem icon="mdi:link-variant-off" label={t('解除 NovelWriter 关联')} disabled={projectBusy}
+                onClick={() => {
+                  if (!unlinkNovelWriterProject(linkedMenuProjectId)) useAppStore.getState().showToast(t('无法解除 NovelWriter 关联。'), 'error');
+                  setContextMenu(null);
+                }} />}
               <div className="my-1 border-t border-canvas-border" />
               <ProjectMenuItem
                 icon="mdi:trash-can-outline"

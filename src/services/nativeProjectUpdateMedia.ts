@@ -6,6 +6,7 @@ import { captureNativeProjectArchive, materializeNativeArchiveGlobalAssets, veri
 import { createBoundProjectModelArchiveExportPort, createBoundProjectModelArchiveImportPort, matchesAssetInventory } from './projectTransfer/projectModelArchiveNativePort';
 import { prepareProjectModelArchiveCapture, readProjectModelArchive } from './projectTransfer/projectModelArchiveService';
 import { serializeProjectArchiveV4 } from './projectTransfer/projectArchiveV4';
+import { buildProjectExchangeBundleV2, createProjectExchangeRevisionV2 } from './projectTransfer/projectExchangeV2Format';
 import { safeExchangePath, type ArchiveAssetDigest } from './projectTransfer/projectExchangeDomain';
 import { configValuesEqual } from './configPatch';
 import type { ProjectModelArchiveAsset } from './projectTransfer/projectModelArchiveService';
@@ -148,7 +149,14 @@ export async function createNativeUpdateBackup(expected: ProjectModelTransferCap
   if (after.value.sourceToken !== expected.sourceToken || after.changeRevision !== expected.sessionRevision) {
     throw new Error('备份期间项目内容发生变化，原备份已保留，未更新');
   }
-  return { backup, oldAssets, assetSnapshots, recoveryState: { capture: portable, exchange: prepared.exchange, assets: nativeUpdateInventory(assets), globalFiles, referenceFiles, missingFiles: structuredClone(missingFiles) as NativeMissingAssetProof[], currentFilesOnly } };
+  // 独立备份包只记录自身快照；本机恢复点仍须保留已接受的协作父链。
+  let exchange = prepared.exchange;
+  if (expected.exchange) {
+    const head = await createProjectExchangeRevisionV2(prepared.snapshot, [expected.exchange.localHead]);
+    const bundle = await buildProjectExchangeBundleV2({ packageId: crypto.randomUUID(), head, sources: [expected.exchange.bundle] });
+    exchange = { ...exchange, localHead: bundle.head, bundle };
+  }
+  return { backup, oldAssets, assetSnapshots, recoveryState: { capture: portable, exchange, assets: nativeUpdateInventory(assets), globalFiles, referenceFiles, missingFiles: structuredClone(missingFiles) as NativeMissingAssetProof[], currentFilesOnly } };
 }
 
 /** 原生回执和文件摘要须在发布前及提交前核验；不能把布尔值当备份证明。 */

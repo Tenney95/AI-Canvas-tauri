@@ -31,6 +31,7 @@ const MAX_ARCHIVE_ENTRIES: usize = 200_000;
 const MAX_EXPANDED_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 /// 文本条目（项目 JSON、对话 JSON）解包时的总量上限，避免异常归档撑爆内存。
 const MAX_TEXT_BYTES: u64 = 512 * 1024 * 1024;
+pub(crate) const MAX_PROJECT_ARCHIVE_BYTES: u64 = MAX_EXPANDED_BYTES + MAX_TEXT_BYTES;
 const MAX_EXTENSION_BYTES: u64 = 64 * 1024;
 const IO_BUFFER_BYTES: usize = 1024 * 1024;
 
@@ -339,7 +340,7 @@ pub struct ProjectImportAsset { path: String, destination_path: String, bytes: u
 struct ImportProgress { task_id: String, transferred_bytes: u64, total_bytes: u64 }
 
 /// 后台任务排队期间目录可能变化，开始读写前复核入口捕获的真实路径。
-fn reauthorize_archive_path<R: Runtime>(app: &AppHandle<R>, path: &Path, access: PathAccess) -> Result<(), String> {
+pub(crate) fn reauthorize_archive_path<R: Runtime>(app: &AppHandle<R>, path: &Path, access: PathAccess) -> Result<(), String> {
     if authorize_path(app, &path.to_string_lossy(), access)? != path {
         return Err("项目归档路径已变化，请重新操作".into());
     }
@@ -1203,13 +1204,21 @@ pub async fn unpack_project_archive<R: Runtime>(
 }
 
 fn unpack_archive(archive_file: &Path, target_dir: &Path) -> Result<ProjectArchiveUnpackResult, String> {
+    unpack_archive_from(target_dir, || File::open(archive_file)
+        .map_err(|error| format!("打开项目归档失败: {error}")))
+}
+
+pub(crate) fn unpack_archive_file(file: File, target_dir: &Path) -> Result<ProjectArchiveUnpackResult, String> {
+    unpack_archive_from(target_dir, || Ok(file))
+}
+
+fn unpack_archive_from(target_dir: &Path, open: impl FnOnce() -> Result<File, String>) -> Result<ProjectArchiveUnpackResult, String> {
     if !target_dir.is_dir() {
         return Err("导入目标目录不存在".to_string());
     }
     if fs::read_dir(&target_dir).map_err(|_| "无法读取导入暂存目录")?.next().is_some() { return Err("项目包只能解压至空目录".into()); }
 
-    let mut file =
-        File::open(&archive_file).map_err(|error| format!("打开项目归档失败: {error}"))?;
+    let mut file = open()?;
     validate_archive_stream(GzDecoder::new(BufReader::new(&mut file)))?;
     file.seek(SeekFrom::Start(0)).map_err(|_| "无法重新读取已校验的归档")?;
     let decoder = GzDecoder::new(BufReader::new(file));

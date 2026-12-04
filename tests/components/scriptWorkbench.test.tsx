@@ -62,6 +62,20 @@ function shotlistButton(html: string): string | undefined {
 }
 
 describe('剧本工作台共享视图', () => {
+  it.each([
+    ['linked', '已关联 NovelWriter'],
+    ['syncing', '正在与 NovelWriter 同步'],
+  ] as const)('从主窗口快照显示 NovelWriter 状态 %s', (novelWriterLinkState, label) => {
+    const html = renderToStaticMarkup(<ScriptWorkbenchView snapshot={{ ...snapshot(), novelWriterLinkState }}
+      dispatch={vi.fn(async () => undefined)} />);
+    expect(html).toMatch(new RegExp(`role="status"[^>]*>${label}`));
+  });
+
+  it('未关联作品的工作台不显示 NovelWriter 标记', () => {
+    const html = renderToStaticMarkup(<ScriptWorkbenchView snapshot={snapshot()} dispatch={vi.fn(async () => undefined)} />);
+    expect(html).not.toContain('NovelWriter');
+  });
+
   it('整页用返回和画布导航替代关闭入口，不直接关闭或丢弃未保存正文', () => {
     const state = { ...snapshot(), isDirty: true,
       draft: { ...snapshot().draft, outline: '尚未保存的大纲草稿' } };

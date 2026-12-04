@@ -36,7 +36,7 @@ import { toProjectSummaryRecord } from '../services/indexedDb/projectSummary';
 import { describeStorageError } from '../services/storageQuota';
 import type { DramaAssetLibrary } from '../types/dramaAssets';
 import type { ProjectImportPreview } from '../services/projectTransfer/projectImportService';
-import { assertEpisodeEditorReady } from '../services/episodeEditorSessionService';
+import { assertEpisodeEditorReady, isEpisodeEditorWriteLocked } from '../services/episodeEditorSessionService';
 import type { ProjectExpectedContext, EpisodeSettingsPolicy } from '../types/project';
 import {
   saveNativeProjectView, saveNativeProjectContent, readNativeProjectCapture, updateNativeProjectMetadata,
@@ -109,6 +109,25 @@ function hasNativeProjectDrafts(state: AppState, runtime: NativeRuntime | undefi
     for (const item of state.projects) if (item.id !== projectId && nativeBinding(item)?.projectId === projectId) assertEpisodeEditorReady(item.id);
     return false;
   } catch { return true; }
+}
+
+/** 后台送达不可替活动画布保存草稿，也不可抢占项目的文件、生成或工作台提交。 */
+export function isNativeProjectReadyForDelivery(get: () => AppState, projectId: string): boolean {
+  const state = get();
+  const affected = new Set([projectId, ...state.projects.filter((item) => nativeBinding(item)?.projectId === projectId).map((item) => item.id)]);
+  const active = !!state.currentProjectId && affected.has(state.currentProjectId);
+  if (state.projectLoadStatus !== 'ready' || state.switchingProjectName || state.isCreatingProject || state.isReturningToStartPage
+    || state.videoBatchBusy || active && (nativeCanvasHasUnsavedEdits(nativeRuntime.get(get), state)
+      || hasPendingCanvasMediaImport(state) || state.nodes.some((node) => node.data.status === 'loading'))
+    || state.agentTasks.some((task) => affected.has(task.projectId) && !['completed', 'failed', 'stopped', 'paused'].includes(task.status))) return false;
+  try {
+    for (const id of affected) {
+      if (projectImportsApplying.has(id) || projectAssetSyncBarriers.has(id) || pendingProjectSaves.has(id)
+        || isEpisodeEditorWriteLocked(id) || getPendingTasksForProject(id).length) return false;
+      assertEpisodeEditorReady(id);
+    }
+    return true;
+  } catch { return false; }
 }
 const nativeKnownIds: Set<string> = import.meta.hot?.data.nativeKnownIds ?? new Set();
 const nativeRuntime: WeakMap<() => AppState, NativeRuntime> = import.meta.hot?.data.nativeRuntime ?? new WeakMap();

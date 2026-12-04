@@ -3,9 +3,21 @@ import { webcrypto } from 'node:crypto';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const fixtureVerification = vi.hoisted(() => ({ verify: vi.fn(async () => {}) }));
+const fixtureBackup = vi.hoisted(() => ({ capture: vi.fn(), unpack: vi.fn(), pack: vi.fn(), recover: vi.fn() }));
 // 只在 Vitest 替身模块中注入物理文件证据；生产仓储没有允许调用方替换核验的参数。
 vi.mock('../../src/services/nativeProjectUpdateVerification', () => ({ verifyNativeProjectUpdateCommit: fixtureVerification.verify }));
-import { createNativeProject, createNativeEpisode, readNativeProjectCapture, saveNativeProjectView,
+vi.mock('@tauri-apps/api/core', async (original) => ({ ...await original<typeof import('@tauri-apps/api/core')>(), invoke: fixtureBackup.unpack }));
+vi.mock('@tauri-apps/plugin-fs', async (original) => ({ ...await original<typeof import('@tauri-apps/plugin-fs')>(), mkdir: vi.fn(), remove: vi.fn(async () => {}) }));
+vi.mock('../../src/services/fileService', async (original) => ({ ...await original<typeof import('../../src/services/fileService')>(), getBaseDir: async () => '/fixture' }));
+vi.mock('../../src/services/projectTransfer/nativeProjectArchiveService', async (original) => ({
+  ...await original<typeof import('../../src/services/projectTransfer/nativeProjectArchiveService')>(), captureNativeProjectArchive: fixtureBackup.capture,
+}));
+vi.mock('../../src/services/projectTransfer/projectModelArchiveNativePort', async (original) => ({
+  ...await original<typeof import('../../src/services/projectTransfer/projectModelArchiveNativePort')>(),
+  createBoundProjectModelArchiveExportPort: () => ({ inspectAssets: async () => [], pack: fixtureBackup.pack,
+    recoverExportPublication: fixtureBackup.recover, verifyExportPublication: async () => {} }),
+}));
+import { createNativeProject, createNativeEpisode, readNativeProjectCapture, saveNativeProjectView, saveNativeProjectContent,
   prepareNativeProjectExport, advanceNativeProjectExport, prepareNativeProjectUpdate, readNativeProjectUpdate,
   advanceNativeProjectUpdate, commitNativeProjectUpdate, abortNativeProjectUpdate, listNativeContentRecoveryPoints,
   deleteNativeProject, listNativeProjectPendingTransfers, listNativeRetiredIdentityIds, NATIVE_PROJECT_DATABASE_NAME } from '../../src/services/indexedDb/nativeProjectRepository';
@@ -14,6 +26,8 @@ import { projectArchivePayloadFromSnapshotV2, readProjectArchiveV4Files } from '
 import { createProjectExchangeRevisionV2, parseProjectExchangeBundleV2 } from '../../src/services/projectTransfer/projectExchangeV2Format';
 import { rebindRetiredNativeSnapshot } from '../../src/services/nativeProjectIdentityRebind';
 import { materializeNativeRawRecovery } from '../../src/services/nativeProjectRawRecovery';
+import { createNativeUpdateBackup } from '../../src/services/nativeProjectUpdateMedia';
+import type { ProjectArchiveJsonEntry, ProjectArchiveSerializationResponse } from '../../src/services/projectTransfer/projectArchiveSerialization';
 import type { ProjectModelTransferCapture } from '../../src/types/projectModelTransfer';
 
 const id = (prefix: 'p2' | 'e2' | 'c2', digit: string) => `${prefix}-${digit.repeat(8)}-${digit.repeat(4)}-4${digit.repeat(3)}-8${digit.repeat(3)}-${digit.repeat(12)}`;
@@ -80,6 +94,56 @@ async function ready(input: Parameters<typeof prepareNativeProjectUpdate>[0]) {
 }
 
 describe('新项目更新 journal', () => {
+  it('独立备份包保持无父版本，本机恢复记录保留原有协作父链', async () => {
+    const published = await setup(), project = published.aggregate.project;
+    await saveNativeProjectContent({ projectId: project.id, expectedProjectEpoch: project.epoch,
+      expectedRevisions: { script: published.aggregate.content.revisions.script },
+      patch: { script: '备份须保留的本机剧本 GUI_NW_422150309' } }, { factory });
+    const expected = await capture(project.id), operationId = uuid('9'), input = await updateInput(expected, operationId);
+    const receipt = { outputRef: 'fixture-backup', packageDigest: 'e'.repeat(64) };
+    const workerScope = { onmessage: null as ((event: MessageEvent<ProjectArchiveJsonEntry[]>) => void) | null,
+      postMessage: (_response: ProjectArchiveSerializationResponse) => {} };
+    vi.stubGlobal('self', workerScope);
+    await import('../../src/services/projectTransfer/projectArchiveSerializationWorker');
+    vi.stubGlobal('Worker', class {
+      onmessage: ((event: MessageEvent<ProjectArchiveSerializationResponse>) => void) | null = null;
+      postMessage(entries: ProjectArchiveJsonEntry[]) {
+        const data = structuredClone(entries);
+        queueMicrotask(() => {
+          workerScope.postMessage = (response) => this.onmessage?.({ data: structuredClone(response) } as MessageEvent<ProjectArchiveSerializationResponse>);
+          workerScope.onmessage!({ data } as MessageEvent<ProjectArchiveJsonEntry[]>);
+        });
+      }
+      terminate() {}
+    });
+    let texts: Record<string, string> = {};
+    fixtureBackup.capture.mockResolvedValue({ value: expected, changeRevision: expected.sessionRevision });
+    fixtureBackup.recover.mockReset().mockRejectedValueOnce(new Error('尚未打包')).mockResolvedValue(receipt);
+    fixtureBackup.pack.mockImplementation(async (_operation, entries: { path: string; content: string }[]) => {
+      texts = Object.fromEntries(entries.map((item) => [item.path, item.content]));
+      return receipt;
+    });
+    fixtureBackup.unpack.mockImplementation(async (command: string) => {
+      if (command !== 'unpack_project_archive') throw new Error(`未知命令 ${command}`);
+      return { texts, assets: [] };
+    });
+
+    const { backup, oldAssets, assetSnapshots, recoveryState } = await createNativeUpdateBackup(expected, operationId);
+    const physical = await parseProjectExchangeBundleV2(texts['exchange.json']);
+    const logical = recoveryState.exchange.bundle;
+    expect(physical.revisions).toHaveLength(1);
+    expect(physical.revisions[0]).toMatchObject({ parents: [] });
+    expect(physical.head).not.toEqual(expected.exchange!.localHead);
+    const recoveryHead = logical.revisions.find((entry) => entry.revisionId === logical.head.revisionId);
+    expect(recoveryHead).toMatchObject({ parents: [expected.exchange!.localHead], snapshot: physical.revisions[0].snapshot });
+    expect(logical.packageId).not.toBe(physical.packageId);
+    const verifiedInput = { ...input, backup, oldAssets, oldAssetSnapshots: assetSnapshots, recoveryState };
+    await expect(prepareNativeProjectUpdate({ ...verifiedInput, recoveryState: { ...recoveryState,
+      exchange: { ...recoveryState.exchange, bundle: physical, localHead: physical.head } } }, { factory }))
+      .rejects.toThrow('accepted-history-truncated');
+    await expect(prepareNativeProjectUpdate(verifiedInput, { factory })).resolves.toMatchObject({ phase: 'prepared' });
+  });
+
   it.each([false, true])('权威媒体或备份核验失败时禁止提交；原 journal 保持可恢复（旧导出回执=%s）', async (legacyReceipt) => {
     const expected = await setup(legacyReceipt), operationId = uuid('7'), input = await updateInput(expected, operationId);
     const operation = await ready(input);

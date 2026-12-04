@@ -1,0 +1,175 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AI Canvas v4 manifest and native Project Exchange v2",
+  "description": "Structural schema for a v4 manifest or an exchange bundle whose history consists of canonical v2 revisions. Use the AI Canvas reader to verify the archive, digests, reference graph, ancestry and business payload.",
+  "oneOf": [
+    { "$ref": "#/$defs/manifest" },
+    { "$ref": "#/$defs/exchange" }
+  ],
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" },
+    "digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "bytes", "sha256"],
+      "properties": {
+        "path": {
+          "enum": ["project.json", "episodes.json", "canvases.json", "contents.json", "exchange.json", "history.json", "video-editor.json", "asset-metadata.json"]
+        },
+        "bytes": { "$ref": "#/$defs/count" },
+        "sha256": { "$ref": "#/$defs/digest" }
+      }
+    },
+    "manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["formatVersion", "packageId", "exportedAt", "projectId", "projectName", "projectKind", "episodeCount", "canvasCount", "entries"],
+      "properties": {
+        "formatVersion": { "const": 4 },
+        "packageId": { "$ref": "#/$defs/id" },
+        "exportedAt": { "$ref": "#/$defs/count" },
+        "appVersion": { "type": "string", "maxLength": 8388608 },
+        "projectId": { "$ref": "#/$defs/id" },
+        "projectName": { "type": "string", "maxLength": 8388608 },
+        "projectKind": { "enum": ["standalone", "series"] },
+        "episodeCount": { "$ref": "#/$defs/count" },
+        "canvasCount": { "$ref": "#/$defs/count" },
+        "entries": {
+          "type": "array", "minItems": 5, "maxItems": 8, "uniqueItems": true,
+          "items": { "$ref": "#/$defs/entry" },
+          "allOf": [
+            { "contains": { "properties": { "path": { "const": "project.json" } } }, "maxContains": 1 },
+            { "contains": { "properties": { "path": { "const": "episodes.json" } } }, "maxContains": 1 },
+            { "contains": { "properties": { "path": { "const": "canvases.json" } } }, "maxContains": 1 },
+            { "contains": { "properties": { "path": { "const": "contents.json" } } }, "maxContains": 1 },
+            { "contains": { "properties": { "path": { "const": "exchange.json" } } }, "maxContains": 1 }
+          ]
+        }
+      }
+    },
+    "revisionRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["canonicalVersion", "revisionId"],
+      "properties": {
+        "canonicalVersion": { "const": 2 },
+        "revisionId": { "$ref": "#/$defs/digest" }
+      }
+    },
+    "revisionFields": {
+      "type": "object",
+      "required": ["canonicalVersion", "lineageId", "revisionId", "contentDigest", "parents", "adapterVersion"],
+      "properties": {
+        "canonicalVersion": { "const": 2 },
+        "lineageId": { "$ref": "#/$defs/id" },
+        "revisionId": { "$ref": "#/$defs/digest" },
+        "contentDigest": { "$ref": "#/$defs/digest" },
+        "parents": { "type": "array", "items": { "$ref": "#/$defs/revisionRef" }, "maxItems": 2, "uniqueItems": true },
+        "adapterVersion": { "const": "project-model-1" }
+      }
+    },
+    "revision": {
+      "$ref": "#/$defs/revisionFields",
+      "required": ["snapshot"],
+      "properties": { "snapshot": { "$ref": "#/$defs/snapshot" } },
+      "unevaluatedProperties": false
+    },
+    "ancestor": {
+      "$ref": "#/$defs/revisionFields",
+      "unevaluatedProperties": false
+    },
+    "entityKey": {
+      "type": "object",
+      "required": ["kind", "scopeId", "id"],
+      "properties": {
+        "kind": {
+          "enum": ["project", "episode", "canvas", "node", "edge", "group", "character", "scene", "prop", "referenceImage", "voiceClip", "action", "actionMedia", "shot", "file", "imageMetadata"]
+        },
+        "scopeId": { "$ref": "#/$defs/id" },
+        "id": { "$ref": "#/$defs/id" }
+      }
+    },
+    "entityRef": {
+      "$ref": "#/$defs/entityKey",
+      "unevaluatedProperties": false
+    },
+    "entity": {
+      "$ref": "#/$defs/entityKey",
+      "required": ["data", "references"],
+      "properties": {
+        "data": { "type": "object", "not": { "required": ["id"] } },
+        "references": {
+          "type": "array", "maxItems": 1000000, "uniqueItems": true,
+          "items": { "$ref": "#/$defs/entityRef" }
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "media": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "extension", "bytes", "sha256"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "kind": { "enum": ["image", "video", "audio", "file"] },
+        "extension": { "type": "string", "pattern": "^[a-z0-9]{1,16}$" },
+        "bytes": { "$ref": "#/$defs/count" },
+        "sha256": { "$ref": "#/$defs/digest" }
+      }
+    },
+    "historicalTarget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "kind", "projectId", "id"],
+      "properties": {
+        "state": { "const": "retired" },
+        "kind": { "enum": ["episode", "canvas", "standalone-creative"] },
+        "projectId": { "$ref": "#/$defs/id" },
+        "id": { "$ref": "#/$defs/id" }
+      }
+    },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["format", "canonicalVersion", "lineageId", "rootProjectId", "complete", "entities", "media", "historicalTargets"],
+      "properties": {
+        "format": { "const": "ai-canvas-project-snapshot" },
+        "canonicalVersion": { "const": 2 },
+        "lineageId": { "$ref": "#/$defs/id" },
+        "rootProjectId": { "$ref": "#/$defs/id" },
+        "complete": { "const": true },
+        "entities": { "type": "array", "maxItems": 200000, "items": { "$ref": "#/$defs/entity" } },
+        "media": { "type": "array", "maxItems": 200000, "items": { "$ref": "#/$defs/media" } },
+        "historicalTargets": { "type": "array", "maxItems": 200000, "items": { "$ref": "#/$defs/historicalTarget" } }
+      }
+    },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mediaId", "archivePath"],
+      "properties": {
+        "mediaId": { "$ref": "#/$defs/id" },
+        "archivePath": { "type": "string", "pattern": "^assets/.+" }
+      }
+    },
+    "exchange": {
+      "type": "object",
+      "description": "The native reader also enforces a combined limit of 256 revisions and ancestors.",
+      "additionalProperties": false,
+      "required": ["format", "version", "packageId", "lineageId", "head", "revisions", "ancestors", "files"],
+      "properties": {
+        "format": { "const": "ai-canvas-project-exchange" },
+        "version": { "const": 2 },
+        "packageId": { "$ref": "#/$defs/id" },
+        "lineageId": { "$ref": "#/$defs/id" },
+        "head": { "$ref": "#/$defs/revisionRef" },
+        "revisions": { "type": "array", "minItems": 1, "maxItems": 256, "items": { "$ref": "#/$defs/revision" } },
+        "ancestors": { "type": "array", "maxItems": 256, "items": { "$ref": "#/$defs/ancestor" } },
+        "historyBoundary": { "type": "array", "maxItems": 512, "uniqueItems": true, "items": { "$ref": "#/$defs/revisionRef" } },
+        "files": { "type": "array", "maxItems": 200000, "items": { "$ref": "#/$defs/file" } }
+      }
+    }
+  }
+}

@@ -10,6 +10,8 @@ import { readProjectArchiveV4Files } from '../../services/projectTransfer/projec
 import { assertSelectedOutputHistoryFiles } from '../../services/projectTransfer/projectOutputHistoryArchive';
 import { NATIVE_EDITOR_CHOICE_KEY } from '../../services/videoEditorArchive';
 import { NativeProjectImportPausedError } from '../../services/projectTransfer/nativeProjectImportTransfer';
+import type { NovelWriterDeliveryReview } from '../../services/projectTransfer/novelWriterDelivery';
+import { beginNovelWriterProjectSync, getNovelWriterProjectLineage, linkNovelWriterProject } from '../../services/projectTransfer/novelWriterProjectLink';
 import type { ProjectExchangeValue } from '../../types/projectExchange';
 import ModalOverlay from '../shared/ModalOverlay';
 import PopupCloseButton from '../shared/PopupCloseButton';
@@ -34,23 +36,30 @@ function Value({ value, media }: { value: ProjectExchangeValue | undefined; medi
     {text.length > 8000 && <button type="button" className="ui-btn ui-btn--sm ui-btn--ghost" onClick={() => setExpanded(!expanded)}>{t(expanded ? '收起全文' : '显示全文')}</button>}
   </div>;
 }
-export default function ProjectImportDialog({ onClose, onImported }: { onClose: () => void; onImported: () => void }) {
+type ProjectImportDialogProps =
+  | { onClose: () => void; onImported: () => void; novelWriter?: boolean; reviewedDelivery?: never }
+  | { onClose?: never; onImported?: never; novelWriter?: true; reviewedDelivery: NovelWriterDeliveryReview };
+
+export default function ProjectImportDialog({ onClose, onImported, novelWriter: linkImport = false, reviewedDelivery }: ProjectImportDialogProps) {
+  const novelWriter = linkImport || !!reviewedDelivery;
   const t = useT(), projects = useAppStore((state) => state.projects);
+  const title = t(reviewedDelivery ? '核对 NovelWriter 同步' : novelWriter ? '关联 NovelWriter' : '导入与更新项目');
   const prepare = useAppStore((state) => state.prepareProjectImport), compare = useAppStore((state) => state.previewProjectImport);
   const apply = useAppStore((state) => state.importProject);
-  const [session, setSession] = useState<PreparedProjectImport | null>(null), sessionRef = useRef<PreparedProjectImport | null>(null);
+  const [session, setSession] = useState<PreparedProjectImport | null>(reviewedDelivery?.session ?? null);
+  const sessionRef = useRef<PreparedProjectImport | null>(reviewedDelivery?.session ?? null);
   const [baseline, setBaseline] = useState<PreparedProjectImport | null>(null), baselineRef = useRef<PreparedProjectImport | null>(null);
   const pendingCleanup = useRef(new Set<PreparedProjectImport>());
   const [baseConfirmed, setBaseConfirmed] = useState(false);
-  const [mode, setMode] = useState<'new' | 'update'>('new'), [targetId, setTargetId] = useState('');
-  const [preview, setPreview] = useState<ProjectImportPreview | null>(null), [choices, setChoices] = useState<Record<string, ProjectMergeSide>>({});
+  const [mode, setMode] = useState<'new' | 'update'>(reviewedDelivery ? 'update' : 'new'), [targetId, setTargetId] = useState(reviewedDelivery?.targetId ?? '');
+  const [preview, setPreview] = useState<ProjectImportPreview | null>(reviewedDelivery?.preview ?? null), [choices, setChoices] = useState<Record<string, ProjectMergeSide>>({});
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [appendChat, setAppendChat] = useState(false), [appendMemories, setAppendMemories] = useState(false);
   const [applying, setApplying] = useState(false);
   const transfer = useRef<{ id?: string; controller: AbortController; legacy?: boolean } | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
   const [transferStatus, setTransferStatus] = useState<'idle' | 'transfer' | 'backup' | 'cancelling'>('idle');
   const [cancelNotice, setCancelNotice] = useState('');
-  const [independent, setIndependent] = useState(false), [conflictsOnly, setConflictsOnly] = useState(true), [query, setQuery] = useState(''), [page, setPage] = useState(0);
+  const [independent, setIndependent] = useState(false), [conflictsOnly, setConflictsOnly] = useState(!reviewedDelivery), [query, setQuery] = useState(''), [page, setPage] = useState(0);
   const candidates = projects.filter((project) => !project.parentId && (session?.manifest.formatVersion !== 4 || 'nativeView' in project));
   const nativeUpdateMode = mode === 'update' && (!!preview?.nativeUpdate || session?.manifest.formatVersion === 4
     || candidates.some((project) => project.id === targetId && 'nativeView' in project));
@@ -64,6 +73,8 @@ export default function ProjectImportDialog({ onClose, onImported }: { onClose: 
   const filtered = useMemo(() => preview?.plan.changes.filter((change) => (!conflictsOnly || change.conflict)
     && `${change.label} ${change.field} ${labels[change.kind]}`.toLowerCase().includes(query.toLowerCase())) ?? [], [preview, conflictsOnly, query]);
   const conflicts = preview?.plan.changes.filter((change) => change.conflict) ?? [];
+  const deliveryAlreadyApplied = !!reviewedDelivery && !!preview?.plan.alreadyApplied;
+  const associateExisting = !reviewedDelivery && novelWriter && mode === 'update' && !!preview?.nativeUpdate && preview.plan.alreadyApplied;
   const editorChoiceRequired = !!preview?.nativeUpdate?.editorChoiceRequired;
   const unresolved = conflicts.filter((change) => !choices[change.id]).length
     + (editorChoiceRequired && !choices[NATIVE_EDITOR_CHOICE_KEY] ? 1 : 0);
@@ -93,7 +104,8 @@ export default function ProjectImportDialog({ onClose, onImported }: { onClose: 
       await retryCleanup();
       if (sessionRef.current) await cleanupSession(sessionRef.current);
       if (baselineRef.current) await cleanupSession(baselineRef.current);
-      sessionRef.current = null; baselineRef.current = null; onClose();
+      sessionRef.current = null; baselineRef.current = null;
+      if (reviewedDelivery) reviewedDelivery.finish('cancelled'); else onClose?.();
     }
     catch (cause) { setError(cause instanceof Error ? cause.message : t('清理暂存素材失败，请重试')); setBusy(false); }
   };
@@ -103,6 +115,9 @@ export default function ProjectImportDialog({ onClose, onImported }: { onClose: 
     try {
       await retryCleanup();
       next = await prepare(); if (!next) return;
+      if (novelWriter && (next.manifest.formatVersion !== 4 || !next.nativeSource)) {
+        throw new Error(t('请选择 NovelWriter 导出的 v4 项目包。'));
+      }
       if (sessionRef.current) await cleanupSession(sessionRef.current);
       if (baselineRef.current) await cleanupSession(baselineRef.current);
       baselineRef.current = null; setBaseline(null); setBaseConfirmed(false);
@@ -116,7 +131,13 @@ export default function ProjectImportDialog({ onClose, onImported }: { onClose: 
   };
   const runCompare = async () => {
     if (!session || !targetId) return; setBusy(true); setError(''); setCancelNotice(''); setPreview(null); setChoices({});
-    try { const result = await compare(session, targetId, baseConfirmed ? baseline ?? undefined : undefined); setPreview(result); setPage(0); }
+    try {
+      reviewedDelivery?.assertTarget();
+      reviewedDelivery?.assertReady();
+      const result = await compare(session, targetId, baseConfirmed ? baseline ?? undefined : undefined);
+      reviewedDelivery?.assertTarget(result);
+      setPreview(result); setPage(0);
+    }
     catch (cause) { setError(cause instanceof Error ? cause.message : t('对比失败')); } finally { setBusy(false); }
   };
   const chooseBaseline = async () => {
@@ -138,38 +159,79 @@ export default function ProjectImportDialog({ onClose, onImported }: { onClose: 
     if (!session) return; setBusy(true); setError(''); setCancelNotice('');
     setApplying(true);
     const controller = new AbortController(); setTransferStatus('idle'); setProgress(null);
+    let finishSync: (() => void) | undefined;
     try {
       await retryCleanup();
-      const id = await apply(session, mode === 'update' ? preview : null, choices, {
-        appendChat: !nativeUpdateMode && appendChat, appendMemories: !nativeUpdateMode && appendMemories, independent,
-        signal: controller.signal,
-        onTransfer: (id) => {
-          if (controller.signal.aborted) return;
-          transfer.current = { id, controller, legacy: true };
-          setTransferStatus('transfer'); setProgress(0);
-        },
-        onNativeProgress: (event) => {
-          if (controller.signal.aborted) return;
-          switch (event.phase) {
-            case 'copy':
-              transfer.current = { controller };
-              setTransferStatus('transfer'); setProgress(event.percent);
-              break;
-            case 'publish':
-              transfer.current = { id: event.taskId, controller };
-              setTransferStatus('transfer'); setProgress(0);
-              break;
-            default:
-              transfer.current = null;
-              setTransferStatus(event.phase); setProgress(null);
-          }
-        },
-      });
-      if (!id) throw new Error(t('项目导入未完成'));
+      const update = novelWriter && mode === 'update' ? preview?.nativeUpdate : undefined;
+      const lineage = novelWriter && session.manifest.formatVersion === 4 ? session.nativeSource?.snapshot.lineageId : undefined;
+      const targetProjectId = update?.expected.aggregate.project.id;
+      if (novelWriter && !lineage) throw new Error(t('请选择 NovelWriter 导出的 v4 项目包。'));
+      if (novelWriter && mode === 'update' && (!update || !preview || preview.sessionId !== session.id
+        || preview.targetId !== targetId || update.source.snapshot.lineageId !== lineage)) {
+        throw new Error(t('预览后项目内容已变化，请重新对比'));
+      }
+      if (targetProjectId) {
+        const linked = getNovelWriterProjectLineage(targetProjectId);
+        if (linked && linked !== lineage) throw new Error(t('这个项目已关联另一个 NovelWriter 作品。'));
+      }
+      reviewedDelivery?.assertTarget(preview);
+      reviewedDelivery?.assertReady();
+      let id: string | undefined;
+      if ((associateExisting || deliveryAlreadyApplied) && targetProjectId) {
+        // 已接收的版本只建立关系。重新对比确保关联的仍是这个原生项目。
+        const latest = await compare(session, targetId);
+        const latestUpdate = latest.nativeUpdate;
+        if (!latest.plan.alreadyApplied || latest.sessionId !== session.id || latest.targetId !== targetId || !latestUpdate
+          || latestUpdate.expected.aggregate.project.id !== targetProjectId || latestUpdate.source.snapshot.lineageId !== lineage) {
+          setPreview(latest); setChoices({});
+          throw new Error(t('预览后项目内容已变化，请重新对比'));
+        }
+        reviewedDelivery?.assertTarget(latest);
+        id = targetProjectId;
+      } else {
+        if (targetProjectId) finishSync = beginNovelWriterProjectSync(targetProjectId);
+        id = await apply(session, mode === 'update' ? preview : null, choices, {
+          appendChat: !nativeUpdateMode && appendChat, appendMemories: !nativeUpdateMode && appendMemories,
+          independent: !novelWriter && independent,
+          signal: controller.signal,
+          onTransfer: (id) => {
+            if (controller.signal.aborted) return;
+            transfer.current = { id, controller, legacy: true };
+            setTransferStatus('transfer'); setProgress(0);
+          },
+          onNativeProgress: (event) => {
+            if (controller.signal.aborted) return;
+            switch (event.phase) {
+              case 'copy':
+                transfer.current = { controller };
+                setTransferStatus('transfer'); setProgress(event.percent);
+                break;
+              case 'publish':
+                transfer.current = { id: event.taskId, controller };
+                setTransferStatus('transfer'); setProgress(0);
+                break;
+              default:
+                transfer.current = null;
+                setTransferStatus(event.phase); setProgress(null);
+            }
+          },
+        });
+      }
+      if (!id || reviewedDelivery && id !== targetProjectId) throw new Error(t('项目导入未完成'));
+      if (lineage && !reviewedDelivery) {
+        if (!linkNovelWriterProject(id, lineage)) {
+          useAppStore.getState().showToast(t(associateExisting ? '无法保存 NovelWriter 关联。' : '项目已导入，但无法保存 NovelWriter 关联。'), 'info');
+        } else if (associateExisting) {
+          useAppStore.getState().showToast(t('已关联 NovelWriter'));
+        }
+      }
+      finishSync?.();
+      finishSync = undefined;
       // 数据库已提交；暂存清理失败不能误报为项目导入失败。
       await closePreparedProjectImport(session).catch(() => useAppStore.getState().showToast('项目已导入，暂存目录清理失败，可在存储健康中检查', 'info'));
       if (baselineRef.current) await closePreparedProjectImport(baselineRef.current).catch(() => undefined);
-      sessionRef.current = null; baselineRef.current = null; onImported();
+      sessionRef.current = null; baselineRef.current = null;
+      if (reviewedDelivery) reviewedDelivery.finish(deliveryAlreadyApplied ? 'noChanges' : 'applied'); else onImported?.();
     } catch (cause) {
       if (cause instanceof NativeProjectImportPausedError) {
         setCancelNotice(t('已取消导入，原操作 {id} 已保留，可继续原操作', { id: cause.operationId }));
@@ -179,34 +241,38 @@ export default function ProjectImportDialog({ onClose, onImported }: { onClose: 
         setError(cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : t('导入失败'));
       }
     } finally {
+      finishSync?.();
       transfer.current = null;
       setTransferStatus('idle');
       setApplying(false);
       setBusy(false);
     }
   };
-  return <ModalOverlay isOpen onClose={() => void close()} ariaLabel={t('导入与更新项目')}
-    zIndex={applying && mode === 'update' && preview?.nativeUpdate ? ACTIVE_UPDATE_Z_INDEX : 350} closeOnBackdrop={!busy}
+  return <ModalOverlay isOpen onClose={() => void close()} ariaLabel={title}
+    zIndex={applying && mode === 'update' && preview?.nativeUpdate ? ACTIVE_UPDATE_Z_INDEX : reviewedDelivery ? 360 : 350} closeOnBackdrop={!busy}
     className="ui-dialog-surface flex max-h-[calc(100dvh-24px)] w-[min(1000px,calc(100vw-24px))] flex-col text-canvas-text">
     <header className="flex items-center justify-between border-b border-canvas-border p-3">
-      <h2 className="text-sm font-semibold">{t('导入与更新项目')}</h2><PopupCloseButton onClick={() => void close()} disabled={busy} />
+      <h2 className="text-sm font-semibold">{title}</h2><PopupCloseButton onClick={() => void close()} disabled={busy} />
     </header>
     <div className="min-h-0 space-y-3 overflow-y-auto p-3" aria-busy={busy}>
+      {novelWriter && !reviewedDelivery && <p className="text-xs text-canvas-text-secondary">{t('选择从 NovelWriter 导出的新版 .aicanvas 项目包。关联后可从这里手动导入更新。')}</p>}
       <div className="flex flex-wrap items-center gap-3">
-        <button type="button" className="ui-btn ui-btn--secondary" disabled={busy} onClick={() => void chooseFile()}>{t(session ? '重新选择项目包' : '选择项目包')}</button>
+        {!reviewedDelivery && <button type="button" className="ui-btn ui-btn--secondary" disabled={busy} onClick={() => void chooseFile()}>{t(session ? '重新选择项目包' : '选择项目包')}</button>}
         {session && <span className="min-w-0 break-all text-xs text-canvas-text-secondary">{session.manifest.projectName} · {session.manifest.episodeCount ?? Math.max(0, session.records.length - 1)} {t('个分集')} · {session.assets.length} {t('个素材')} · v{session.manifest.formatVersion}</span>}
       </div>
       {session && <>
-        <fieldset disabled={busy} className="flex flex-wrap gap-3 text-sm"><legend className="sr-only">{t('导入方式')}</legend>
+        {!reviewedDelivery && <fieldset disabled={busy} className="flex flex-wrap gap-3 text-sm"><legend className="sr-only">{t('导入方式')}</legend>
           <label className="flex items-center gap-2"><input type="radio" name="project-import-mode" checked={mode === 'new'} onChange={() => { setMode('new'); setPreview(null); }} />{t('导入为新项目')}</label>
           <label className="flex items-center gap-2"><input type="radio" name="project-import-mode" checked={mode === 'update'} onChange={() => setMode('update')} />{t('更新已有项目')}</label>
-        </fieldset>
+        </fieldset>}
         {session.manifest.formatVersion === 4 && mode === 'update' && <p className="text-xs text-canvas-text-secondary">{t('更新前会核对共同来源并保存恢复点；素材、分集和剪辑工程的冲突需要明确选择。')}</p>}
         {session.nativeSourceError && mode === 'new' && <p role="alert" className="ui-alert ui-alert--danger text-xs">{t(session.nativeSourceError)}</p>}
-        {mode === 'new' ? <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={independent} disabled={busy} onChange={(event) => setIndependent(event.target.checked)} />{t('作为独立副本，开始新的协作来源')}</label>
-          : <div className="flex flex-wrap items-center gap-2"><Select aria-label={t('要更新的项目')} value={targetId} disabled={busy} onChange={(value) => { setTargetId(value); setPreview(null); setChoices({}); }} className="min-w-0 flex-1">
+        {mode === 'new' && !novelWriter && <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={independent} disabled={busy} onChange={(event) => setIndependent(event.target.checked)} />{t('作为独立副本，开始新的协作来源')}</label>}
+        {mode === 'update' && <div className="flex flex-wrap items-center gap-2">{reviewedDelivery ? (
+          <p className="min-w-0 flex-1 break-words text-sm">{t('同步目标')} · {reviewedDelivery.projectName}</p>
+        ) : <Select aria-label={t('要更新的项目')} value={targetId} disabled={busy} onChange={(value) => { setTargetId(value); setPreview(null); setChoices({}); }} className="min-w-0 flex-1">
             <option value="">{t('请选择目标项目或整部剧')}</option>{candidates.map((project) => <option key={project.id} value={project.id}>{project.name} · {project.id.slice(0, 8)}</option>)}
-          </Select><button type="button" className="ui-btn ui-btn--secondary" disabled={busy || !targetId} onClick={() => void runCompare()}>{t(preview ? '重新对比' : '对比改动')}</button></div>}
+          </Select>}<button type="button" className="ui-btn ui-btn--secondary" disabled={busy || !targetId} onClick={() => void runCompare()}>{t(preview ? '重新对比' : '对比改动')}</button></div>}
         {session.manifest.formatVersion !== 4 && !session.bundle && <div className="space-y-2"><p className="ui-alert text-xs">{t('旧项目包没有可靠共同版本。更新时每项差异都需要人工选择；请仔细核对分集与删除项。')}</p>
           {mode === 'update' && <><button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" disabled={busy} onClick={() => void chooseBaseline()}>{t('补充最初交接的项目包')}</button>
             {baseline && <label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={baseConfirmed} disabled={busy} onChange={(event) => { setBaseConfirmed(event.target.checked); setPreview(null); }} />
@@ -269,7 +335,7 @@ export default function ProjectImportDialog({ onClose, onImported }: { onClose: 
         if (current.legacy && current.id) void invoke('cancel_file_transfer', { taskId: current.id }).catch(() => undefined);
       }}>{t('取消导入')}</button>}
       <button type="button" className="ui-btn ui-btn--secondary" disabled={busy} onClick={() => void close()}>{t('取消')}</button>
-      <button type="button" className="ui-btn ui-btn--primary" disabled={busy || !session || mode === 'new' && !session.nativeSource || mode === 'update' && (!preview || unresolved > 0 || !!dependencyError || preview.plan.alreadyApplied)} onClick={() => void runApply()}>{t(mode === 'update' ? '应用更新' : '导入为新项目')}</button>
+      <button type="button" className="ui-btn ui-btn--primary" disabled={busy || !session || mode === 'new' && !session.nativeSource || mode === 'update' && (!preview || unresolved > 0 || !!dependencyError || preview.plan.alreadyApplied && !associateExisting && !deliveryAlreadyApplied)} onClick={() => void runApply()}>{t(deliveryAlreadyApplied ? '确认' : associateExisting ? '关联 NovelWriter' : mode === 'update' ? '应用更新' : '导入为新项目')}</button>
     </footer>
   </ModalOverlay>;
 }

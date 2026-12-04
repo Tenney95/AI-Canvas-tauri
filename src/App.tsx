@@ -50,6 +50,9 @@ import { getBuiltinAppearanceTheme, normalizeAppearanceTheme } from './services/
 import { getAppearanceForConfig } from './services/appearance/appearanceMigration';
 import { installStyleGuideAppearanceSource } from './services/appearance/appearanceWindowSync';
 import { restoreAfterWebviewTermination } from './services/webviewRecoveryService';
+import type { NovelWriterDeliveryReview } from './services/projectTransfer/novelWriterDelivery';
+
+const ProjectImportDialog = lazy(() => import('./components/projectImport/ProjectImportDialog'));
 
 const isTauri = typeof window !== 'undefined' && '__TAURI__' in window;
 
@@ -205,6 +208,7 @@ export default function App() {
   const [revealedProjectId, setRevealedProjectId] = useState<string | null>(null);
   const nativePerformanceSynced = useRef(false);
   const [projectBootReady, setProjectBootReady] = useState(false);
+  const [novelWriterReview, setNovelWriterReview] = useState<NovelWriterDeliveryReview | null>(null);
   const showCanvas = projectBootReady && currentProjectId !== null;
   const projectWorkspaceView = useAppStore((state) => state.projectWorkspaceView);
   const scriptWorkbenchPageVisible = showCanvas && projectWorkspaceView === 'script';
@@ -271,6 +275,15 @@ export default function App() {
   useEffect(() => {
     void initFromDb().then(() => setProjectBootReady(true));
   }, [initFromDb]);
+  useEffect(() => {
+    if (!isTauri || !projectBootReady || !splashDone) return;
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    void import('./services/projectTransfer/novelWriterDelivery').then(({ observeNovelWriterDelivery }) => {
+      if (!disposed) stop = observeNovelWriterDelivery(setNovelWriterReview, () => !closeInProgress.current);
+    }).catch(() => undefined);
+    return () => { disposed = true; stop?.(); };
+  }, [projectBootReady, splashDone]);
   useEffect(() => {
     if (!isTauri || !projectBootReady) return;
     let disposed = false;
@@ -717,6 +730,11 @@ export default function App() {
         {canvasVisible && <Header />}
         {showCanvas && currentProjectId && nativeProjectWriteBlock && <ProjectTransferNotice key={nativeProjectWriteBlock.projectId}
           ownerId={currentProjectId} />}
+        {novelWriterReview && <LazyLoadBoundary label="核对 NovelWriter 同步" resetKey={novelWriterReview.requestId}>
+          <Suspense fallback={<LazyLoadFallback label="核对 NovelWriter 同步" />}>
+            <ProjectImportDialog key={novelWriterReview.requestId} novelWriter reviewedDelivery={novelWriterReview} />
+          </Suspense>
+        </LazyLoadBoundary>}
         <Titlebar />
         {canvasVisible && <SessionProjectTabs />}
         <LazyLoadBoundary label="设置面板">

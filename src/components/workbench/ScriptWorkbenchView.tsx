@@ -154,6 +154,8 @@ export default function ScriptWorkbenchView({ snapshot, dispatch: dispatchAction
 }: ScriptWorkbenchViewProps) {
   const t = useT();
   const activeAssetKind = WORKBENCH_ASSET_KINDS[snapshot.activeTab];
+  const novelWriterSyncing = snapshot.novelWriterLinkState === 'syncing';
+  const showNovelWriterLink = novelWriterSyncing || snapshot.novelWriterLinkState === 'linked';
   const pageHeader = !standalone && presentation === 'page';
   const nativeWindowControls = isTauriEnv();
   const macWindowControls = nativeWindowControls && typeof navigator !== 'undefined'
@@ -309,7 +311,13 @@ export default function ScriptWorkbenchView({ snapshot, dispatch: dispatchAction
             <Icon icon="lucide:notebook-pen" className="h-4 w-4" />
           </span>}
           <div className="min-w-0 flex-1">
-            <h2 className="truncate text-sm font-semibold">{t('剧本创作工作台')}</h2>
+            <div className="flex flex-wrap items-center gap-x-2">
+              <h2 className="truncate text-sm font-semibold">{t('剧本创作工作台')}</h2>
+              {showNovelWriterLink && <span role="status"
+                className={`ui-badge ${novelWriterSyncing ? 'ui-badge--info' : 'ui-badge--success'}`}>
+                {novelWriterSyncing ? t('正在与 NovelWriter 同步') : t('已关联 NovelWriter')}
+              </span>}
+            </div>
             <p className="truncate text-[11px] text-canvas-text-muted">
               {series?.name ?? t('当前剧集')} · {currentEpisode?.name ?? t('还没有分集')}
             </p>

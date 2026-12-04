@@ -7,7 +7,7 @@ import { useShallow } from 'zustand/react/shallow';
 import type { EpisodeCreativeInfo } from '../types';
 import { useAppStore } from '../store/useAppStore';
 import { listEpisodes, seriesOwnerId } from '../store/store.utils';
-import { needsNativeEpisodeContent } from '../store/nativeProjectView';
+import { needsNativeEpisodeContent, type NativeProjectViewItem } from '../store/nativeProjectView';
 import {
   analyzeEpisodeScript,
   buildCreativeFieldPolishPrompt,
@@ -54,6 +54,7 @@ import { getAppearanceForConfig } from '../services/appearance/appearanceMigrati
 import { createScriptWorkbenchWindowHost, focusScriptWorkbenchWindow, type ScriptWorkbenchWindowHost } from '../services/scriptWorkbenchWindowService';
 import { registerScriptWorkbenchAppClose, type ScriptWorkbenchExitTarget } from '../services/scriptWorkbenchAppClose';
 import { captureProjectWindowContext, isProjectWindowContextCurrent } from '../services/projectWindowContext';
+import { getNovelWriterProjectLinkState, subscribeNovelWriterProjectLink } from '../services/projectTransfer/novelWriterProjectLink';
 import { loadProjectAgentTasks } from '../services/chat/agentTaskService';
 import { buildSeriesChapterPrompt, indexSeriesSplitMaterial, readSeriesChapter, readSeriesSource } from '../services/seriesSourceService';
 import type { SeriesSourcePart } from '../types/seriesSource';
@@ -222,6 +223,11 @@ export default function ScriptWorkbench({
 
   const [seriesId] = useState(() => currentProjectId ? seriesOwnerId(projects, currentProjectId) : null);
   const series = projects.find((project) => project.id === seriesId) ?? null;
+  const currentSeriesId = currentProjectId ? seriesOwnerId(projects, currentProjectId) : null;
+  const novelWriterProjectId = currentSeriesId === seriesId
+    ? (series as Partial<NativeProjectViewItem> | null)?.nativeView?.projectId : undefined;
+  const novelWriterLinkState = useSyncExternalStore(subscribeNovelWriterProjectLink,
+    () => getNovelWriterProjectLinkState(novelWriterProjectId), () => 'unlinked');
   const episodes = useMemo(
     () => (seriesId ? listEpisodes(projects, seriesId) : []),
     [projects, seriesId],
@@ -255,7 +261,7 @@ export default function ScriptWorkbench({
   }, []);
   const acceptedEditSequenceRef = useRef(0);
   const [acceptedEditSequence, setAcceptedEditSequence] = useState(0);
-  const workspaceReady = !!series && !!currentProjectId && seriesOwnerId(projects, currentProjectId) === seriesId
+  const workspaceReady = !!series && !!currentProjectId && currentSeriesId === seriesId
     && projectLoadStatus === 'ready' && !isCreatingProject && !isReturningToStartPage && switchingProjectName === null;
   const contentPending = needsNativeEpisodeContent(currentEpisode);
   const runtimeEpoch = projectExecutionContext?.runtimeEpoch;
@@ -944,6 +950,7 @@ export default function ScriptWorkbench({
     draftVersion: currentEpisodeId ? draftVersionByEpisode[currentEpisodeId] ?? 0 : 0,
     series: series ? { id: series.id, name: series.name, hasScript: !!series.series?.script?.trim(), hasOriginal: !!series.series?.originalWork,
       originalAddedAt: series.series?.originalWork?.addedAt, updatedAt: series.updatedAt, exchangeEpoch: series.exchangeEpoch ?? 0 } : null,
+    novelWriterLinkState,
     episodes: episodes.map((episode) => ({ id: episode.id, name: episode.name, scriptLength: episode.episodeScript?.length ?? 0,
       hasOutline: !!episode.episodeOutline?.trim(), ...(needsNativeEpisodeContent(episode) ? { contentPending: true } : {}) })),
     currentEpisode: currentEpisode ? { id: currentEpisode.id, parentId: currentEpisode.parentId, name: currentEpisode.name,

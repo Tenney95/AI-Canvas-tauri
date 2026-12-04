@@ -196,6 +196,8 @@ mod plugin_ui;
 mod plugin_window;
 #[path = "files/project_archive.rs"]
 mod project_archive;
+#[path = "files/novelwriter_delivery.rs"]
+mod novelwriter_delivery;
 #[path = "files/project_model_safety.rs"]
 mod project_model_safety;
 #[path = "files/project_execution_context.rs"]
@@ -931,6 +933,10 @@ pub fn run() {
             project_archive::pack_project_archive,
             project_archive::verify_project_archive_publication,
             project_archive::unpack_project_archive,
+            novelwriter_delivery::novelwriter_sync_publish_bindings,
+            novelwriter_delivery::novelwriter_sync_list,
+            novelwriter_delivery::novelwriter_sync_unpack,
+            novelwriter_delivery::novelwriter_sync_respond,
             project_archive::inspect_project_archive_assets,
             project_archive::publish_project_import_assets,
             skill_archive::read_skill_archive,
