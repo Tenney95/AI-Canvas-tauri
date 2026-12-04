@@ -408,7 +408,7 @@ function SeriesRailPanel({ onOpenWorkbench }: { onOpenWorkbench: (mode: 'editor'
           <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:thin]">
             <section className="grid min-w-0 grid-cols-1 gap-2 border-b border-border-subtle p-2">
               <div className="flex min-w-0 items-start gap-2">
-                <div className="grid min-w-0 flex-1 gap-1.5">
+                <div className="grid min-w-0 flex-1 grid-cols-1 gap-1.5">
                   <div className="flex min-h-[var(--ui-control-h-sm)] items-center gap-1.5 text-[11px] font-semibold text-canvas-text-secondary">
                     <Icon icon="lucide:book-open" className="h-3.5 w-3.5 shrink-0" />
                     <span className="truncate">{t('原著')}</span>
@@ -416,7 +416,7 @@ function SeriesRailPanel({ onOpenWorkbench }: { onOpenWorkbench: (mode: 'editor'
                       onClick={() => setSourceOpen(true)}>{t('章节浏览')}</button>
                   </div>
                   <div className="flex h-8 items-center gap-1 rounded-lg border border-canvas-border bg-canvas-card px-2 leading-none">
-                    <span className="min-w-0 flex-1 truncate text-[11px] text-canvas-text-secondary">
+                    <span className="min-w-0 flex-1 truncate text-[11px] text-canvas-text-secondary" title={originalWork?.fileName}>
                       {originalWork?.fileName ?? t('未添加（txt / md）')}
                     </span>
                     <button
