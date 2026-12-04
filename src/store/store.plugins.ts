@@ -221,6 +221,7 @@ export const createPluginSlice: StateCreator<AppState, [], [], PluginSlice> = (s
     manifest: PluginManifest,
     source: string,
     options?: PluginInstallOptions,
+    assertDeliveryCurrent?: () => Promise<void>,
   ): Promise<InstalledPlugin> => {
     if (manifest.runtime === 'python' && options?.trustedPythonConfirmed !== true) {
       throw new Error('安装可信 Python 插件前必须确认其可访问本机资源');
@@ -256,7 +257,11 @@ export const createPluginSlice: StateCreator<AppState, [], [], PluginSlice> = (s
           throw new Error('插件源码摘要与用户确认的版本不一致');
         }
       }
+      // 原生暂存可能等待授权。撤回时由同一个事务恢复原有注册。
+      if (assertDeliveryCurrent) await assertDeliveryCurrent();
       await savePluginToDb(plugin);
+      // 写入期间撤回仍可回滚。此后完成租约撤销与原生激活，避免留下半次安装。
+      if (assertDeliveryCurrent) await assertDeliveryCurrent();
       if (previous) {
         set((state) => ({
           installedPlugins: state.installedPlugins.map((item) => (
@@ -460,9 +465,19 @@ export const createPluginSlice: StateCreator<AppState, [], [], PluginSlice> = (s
           const plugin = await installPluginBundleCore(manifest, source, {
             ...options,
             expectedSourceDigest: sourceDigest,
-          });
-          if (!plugin.enabled) await setPluginEnabledCore(plugin.id, true, options);
-          return { changed: true, revisionDigest: pluginExecutionIdentity(plugin).revisionDigest };
+          }, options.assertDeliveryCurrent);
+          const installed = { changed: true, revisionDigest: pluginExecutionIdentity(plugin).revisionDigest };
+          if (plugin.enabled) return installed;
+          if (options.assertDeliveryCurrent) {
+            try {
+              await options.assertDeliveryCurrent();
+            } catch {
+              // 新版本已安装。投递失效时保留当前停用状态。
+              return installed;
+            }
+          }
+          await setPluginEnabledCore(plugin.id, true, options);
+          return installed;
         }
         await verifyDeliveredArtifacts(manifest, options);
         await options.assertDeliveryCurrent?.();

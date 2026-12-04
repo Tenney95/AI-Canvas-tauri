@@ -200,6 +200,37 @@ describe('插件由用户安装', () => {
     });
   });
 
+  it('rolls back native staging when the sender withdraws a delivery during approval', async () => {
+    const { slice, getState } = createSlice();
+    const stageEntered = createDeferred<void>();
+    const approval = createDeferred<void>();
+    const withdrawn = new Error('投递已撤回');
+    let current = true;
+    nativeMocks.invoke.mockImplementation(async (command: string) => {
+      if (command !== 'stage_plugin_revision') return null;
+      stageEntered.resolve();
+      await approval.promise;
+      return { pluginId: 'example.desktop-delivery', sourceDigest: deliveredSourceDigest, revisionDigest: REVISION_DIGEST_B };
+    });
+
+    const install = slice.installDeliveredPluginBundle(deliveredManifest, 'source', {
+      expectedSourceDigest: deliveredSourceDigest,
+      uiSource: 'ui source',
+      async assertDeliveryCurrent() { if (!current) throw withdrawn; },
+    });
+    const rejected = expect(install).rejects.toBe(withdrawn);
+    await stageEntered.promise;
+    current = false;
+    approval.resolve();
+
+    await rejected;
+    expect(dbMocks.savePluginToDb).not.toHaveBeenCalled();
+    expect(nativeMocks.invoke.mock.calls.map(([command]) => command)).toEqual([
+      'stage_plugin_revision', 'remove_plugin_registration',
+    ]);
+    expect(getState().installedPlugins).toEqual([]);
+  });
+
   it('refuses a delivery when its reviewed revision changed before the installation transaction', async () => {
     const existing = createInstalledPluginFixture('example.desktop-delivery');
     const { slice, getState } = createSlice([existing]);
