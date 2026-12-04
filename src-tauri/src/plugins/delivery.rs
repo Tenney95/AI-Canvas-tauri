@@ -266,12 +266,15 @@ mod desktop {
         }
     }
 
-    fn base_dir(app: &AppHandle) -> DeliveryResult<PathBuf> {
+    fn base_dir(_app: &AppHandle) -> DeliveryResult<PathBuf> {
         #[cfg(windows)]
-        if tauri::is_dev() {
-            return windows_platform::development_base().map_err(|_| IO_ERROR);
+        {
+            windows_platform::delivery_base(tauri::is_dev()).map_err(|_| IO_ERROR)
         }
-        app.path().temp_dir().map_err(|_| IO_ERROR)
+        #[cfg(target_os = "macos")]
+        {
+            _app.path().temp_dir().map_err(|_| IO_ERROR)
+        }
     }
 
     fn id_from_path<'a>(path: &'a Path, base: &Path) -> Option<&'a str> {
@@ -1156,8 +1159,12 @@ mod desktop {
             Ok((owned, existed))
         }
 
-        pub(super) fn development_base() -> io::Result<PathBuf> {
-            Ok(local_app_data()?.join("Temp").join("ai-canvas-dev"))
+        pub(super) fn delivery_base(development: bool) -> io::Result<PathBuf> {
+            let base = local_app_data()?.join("Temp");
+            if development {
+                return Ok(base.join("ai-canvas-dev"));
+            }
+            Ok(base)
         }
 
         pub(crate) fn prepare_windows_launch(app_id: &str) -> WindowsLaunch {
@@ -1167,24 +1174,21 @@ mod desktop {
                 .next()
                 .map(PathBuf::from);
             let single_argument = args.next().is_none();
-            let development_package = development && argument.as_deref().is_some_and(|path| {
+            let plugin_package = argument.as_deref().is_some_and(|path| {
                 path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("aicplugin"))
             });
-            let base = if development {
-                match development_base() {
-                    Ok(base) => base,
-                    Err(_) if development_package => return WindowsLaunch::RejectDevelopmentInvocation,
-                    Err(_) => return WindowsLaunch::Continue(None),
-                }
-            } else {
-                std::env::temp_dir()
+            let base = match delivery_base(development) {
+                Ok(base) => base,
+                Err(_) if plugin_package && development => return WindowsLaunch::RejectDevelopmentInvocation,
+                Err(_) if plugin_package => return WindowsLaunch::EndPackageInvocation,
+                Err(_) => return WindowsLaunch::Continue(None),
             };
             let startup_request = argument.as_deref()
                 .filter(|_| single_argument)
                 .and_then(|path| id_from_path(path, &base).map(str::to_owned));
             let event_id = if development { format!("{app_id}.dev") } else { app_id.into() };
             let event = create_event(&event_id);
-            if development_package {
+            if development && plugin_package {
                 // A developer launch forwards a request only to an existing dev window.
                 let (Ok((event, true)), Some(id)) = (event, startup_request) else {
                     return WindowsLaunch::RejectDevelopmentInvocation;
