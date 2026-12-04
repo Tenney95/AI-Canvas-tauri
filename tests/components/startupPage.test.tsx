@@ -16,8 +16,6 @@ const driver = vi.hoisted(() => ({
   },
   nativeShortcuts: new Map<string, (event: { state?: string }) => void>(),
   rejectNativeResourceSearch: false,
-  listRetainedFolders: vi.fn(),
-  recycleRetainedFolder: vi.fn(),
 }));
 
 vi.mock('react', async () => ({
@@ -51,10 +49,6 @@ vi.mock('../../src/components/shared/PopupCloseButton', () => ({ default: 'close
 vi.mock('../../src/components/shared/Select', () => ({ default: 'select-control' }));
 vi.mock('../../src/components/assets/RecentAssetsSection', () => ({ default: 'recent-assets-section' }));
 vi.mock('../../src/services/fileService', () => ({}));
-vi.mock('../../src/services/fs/nativeProjectRecycle', () => ({
-  listRetainedNativeProjectRecycleFolders: driver.listRetainedFolders,
-  recyclePreviouslyRetainedNativeProjectDirectory: driver.recycleRetainedFolder,
-}));
 vi.mock('../../src/utils/assetSearchWindow', () => ({ openAssetSearchWindow: vi.fn() }));
 vi.mock('../../src/utils/nodeAnimations', () => ({ playNodeExit: vi.fn() }));
 vi.mock('../../src/services/pollManager', () => ({ cancelNodePolling: vi.fn() }));
@@ -95,15 +89,18 @@ function find(tree: Element, predicate: (element: Element) => boolean) {
   expect(element).toBeDefined();
   return element;
 }
-function button(tree: Element, label: string) {
+function buttonWithLabel(label: string) {
   const text = (value: unknown): string => {
     if (Array.isArray(value)) return value.map(text).join('');
     if (typeof value === 'string') return value;
     if (value && typeof value === 'object' && 'props' in value) return text((value as Element).props.children);
     return '';
   };
-  return find(tree, (element) => element.type === 'button'
-    && (text(element.props.children) === label || element.props['aria-label'] === label));
+  return (element: Element) => element.type === 'button'
+    && (text(element.props.children) === label || element.props['aria-label'] === label);
+}
+function button(tree: Element, label: string) {
+  return find(tree, buttonWithLabel(label));
 }
 async function click(element: Element) {
   await (element.props.onClick as () => unknown)();
@@ -302,25 +299,13 @@ describe('project startup page', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
-  it('只在打开后读取遗留目录，单次确认只处理选中的原请求', async () => {
+  it('桌面项目库不再提供回收遗留目录入口', () => {
     vi.stubGlobal('window', { __TAURI__: {} });
     try {
-      driver.listRetainedFolders.mockResolvedValue([
-        { projectId: 'p2-other', requestId: 'other-request', deletedAt: 2, name: '其他目录' },
-        { projectId: 'p2-retired', requestId: 'retained-request', deletedAt: 1, name: '双桌面验收' },
-      ]);
-      driver.recycleRetainedFolder.mockResolvedValue('recycled');
       const tree = render();
-      expect(driver.listRetainedFolders).not.toHaveBeenCalled();
-      await click(button(tree, '回收遗留目录'));
-      await click(button(render(), '回收“其他目录”'));
-      expect(driver.recycleRetainedFolder).not.toHaveBeenCalled();
-      await click(button(render(), '取消'));
-      expect(driver.recycleRetainedFolder).not.toHaveBeenCalled();
-      await click(button(render(), '回收“双桌面验收”'));
-      expect(driver.recycleRetainedFolder).not.toHaveBeenCalled();
-      await click(button(render(), '回收目录并清理恢复点'));
-      expect(driver.recycleRetainedFolder).toHaveBeenCalledExactlyOnceWith('p2-retired', 'retained-request');
+      expect(button(tree, '关联 NovelWriter')).toBeDefined();
+      expect(findAll(tree, buttonWithLabel('回收遗留目录'))).toHaveLength(0);
+      expect(findAll(render(false), buttonWithLabel('回收遗留目录'))).toHaveLength(0);
     } finally { vi.unstubAllGlobals(); }
   });
 

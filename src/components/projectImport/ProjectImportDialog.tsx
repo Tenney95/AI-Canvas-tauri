@@ -1,9 +1,10 @@
 /** 只读项目包比较；不挂载画布节点、插件或生成控件。 */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { Upload } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { closePreparedProjectImport, projectImportMediaPreview, type PreparedProjectImport, type ProjectImportPreview } from '../../services/projectTransfer/projectImportService';
+import { closePreparedProjectImport, prepareDroppedProjectImport, projectImportMediaPreview, type PreparedProjectImport, type ProjectImportPreview } from '../../services/projectTransfer/projectImportService';
 import { resolveProjectMerge, type ProjectMergeChange, type ProjectMergeSide } from '../../services/projectTransfer/projectMergeService';
 import { resolveProjectMergeV2 } from '../../services/projectTransfer/projectMergeV2Service';
 import { readProjectArchiveV4Files } from '../../services/projectTransfer/projectArchiveV4';
@@ -13,6 +14,8 @@ import { NativeProjectImportPausedError } from '../../services/projectTransfer/n
 import type { NovelWriterDeliveryReview } from '../../services/projectTransfer/novelWriterDelivery';
 import { beginNovelWriterProjectSync, getNovelWriterProjectLineage, linkNovelWriterProject } from '../../services/projectTransfer/novelWriterProjectLink';
 import type { ProjectExchangeValue } from '../../types/projectExchange';
+import { isExternalDropCaptured, setExternalDropCaptured } from '../../utils/dropCapture';
+import { nativeDropClientPosition } from '../../utils/nativeDropPosition';
 import ModalOverlay from '../shared/ModalOverlay';
 import PopupCloseButton from '../shared/PopupCloseButton';
 import Select from '../shared/Select';
@@ -48,6 +51,12 @@ export default function ProjectImportDialog({ onClose, onImported, novelWriter: 
   const apply = useAppStore((state) => state.importProject);
   const [session, setSession] = useState<PreparedProjectImport | null>(reviewedDelivery?.session ?? null);
   const sessionRef = useRef<PreparedProjectImport | null>(reviewedDelivery?.session ?? null);
+  const showDropZone = !reviewedDelivery && !session;
+  const dropZoneRef = useRef<HTMLButtonElement>(null);
+  const dropHintId = useId();
+  const [dragOver, setDragOver] = useState(false);
+  const [dropUnavailable, setDropUnavailable] = useState(false);
+  const choosingFile = useRef(false);
   const [baseline, setBaseline] = useState<PreparedProjectImport | null>(null), baselineRef = useRef<PreparedProjectImport | null>(null);
   const pendingCleanup = useRef(new Set<PreparedProjectImport>());
   const [baseConfirmed, setBaseConfirmed] = useState(false);
@@ -98,7 +107,7 @@ export default function ProjectImportDialog({ onClose, onImported, novelWriter: 
     for (const prepared of [...pendingCleanup.current]) await cleanupSession(prepared);
   };
   const close = async () => {
-    if (busy) return;
+    if (busy || choosingFile.current) return;
     setBusy(true);
     try {
       await retryCleanup();
@@ -109,12 +118,14 @@ export default function ProjectImportDialog({ onClose, onImported, novelWriter: 
     }
     catch (cause) { setError(cause instanceof Error ? cause.message : t('清理暂存素材失败，请重试')); setBusy(false); }
   };
-  const chooseFile = async () => {
+  const chooseFile = async (prepareArchive = prepare) => {
+    if (busy || choosingFile.current) return;
+    choosingFile.current = true;
     setBusy(true); setError(''); setCancelNotice('');
     let next: PreparedProjectImport | null = null;
     try {
       await retryCleanup();
-      next = await prepare(); if (!next) return;
+      next = await prepareArchive(); if (!next) return;
       if (novelWriter && (next.manifest.formatVersion !== 4 || !next.nativeSource)) {
         throw new Error(t('请选择 NovelWriter 导出的 v4 项目包。'));
       }
@@ -127,8 +138,51 @@ export default function ProjectImportDialog({ onClose, onImported, novelWriter: 
     } catch (cause) {
       if (next) await cleanupSession(next).catch(() => undefined);
       setError(pendingCleanup.current.size ? t('清理暂存素材失败，请重试关闭或重新选择项目包') : cause instanceof Error ? cause.message : t('读取项目包失败'));
-    } finally { setBusy(false); }
+    } finally {
+      choosingFile.current = false;
+      setBusy(false);
+    }
   };
+  const acceptDrop = useEffectEvent((paths: string[]) => {
+    if (busy || choosingFile.current || sessionRef.current) return;
+    const [path] = paths;
+    if (paths.length !== 1 || !path || !/\.aicanvas$/i.test(path)) {
+      setError(t('请拖入一个 .aicanvas 项目包。'));
+      return;
+    }
+    void chooseFile(() => prepareDroppedProjectImport(path));
+  });
+  useEffect(() => {
+    if (!showDropZone || typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    const previouslyCaptured = isExternalDropCaptured();
+    setExternalDropCaptured(true);
+    void import('@tauri-apps/api/webview').then(async ({ getCurrentWebview }) => {
+      if (!active) return;
+      const stop = await getCurrentWebview().onDragDropEvent(({ payload }) => {
+        if (!active) return;
+        if (payload.type === 'leave') {
+          setDragOver(false);
+          return;
+        }
+        const { x, y } = nativeDropClientPosition(payload.position);
+        const button = dropZoneRef.current;
+        const inside = !!button && !button.disabled && button.contains(document.elementFromPoint(x, y));
+        setDragOver(inside && payload.type !== 'drop');
+        if (inside && payload.type === 'drop') acceptDrop(payload.paths);
+      });
+      if (active) unlisten = stop;
+      else stop();
+    }).catch(() => {
+      if (active) setDropUnavailable(true);
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+      setExternalDropCaptured(previouslyCaptured);
+    };
+  }, [showDropZone]);
   const runCompare = async () => {
     if (!session || !targetId) return; setBusy(true); setError(''); setCancelNotice(''); setPreview(null); setChoices({});
     try {
@@ -256,11 +310,19 @@ export default function ProjectImportDialog({ onClose, onImported, novelWriter: 
     </header>
     <div className="min-h-0 space-y-3 overflow-y-auto p-3" aria-busy={busy}>
       {novelWriter && !reviewedDelivery && <p className="text-xs text-canvas-text-secondary">{t('选择从 NovelWriter 导出的新版 .aicanvas 项目包。关联后可从这里手动导入更新。')}</p>}
-      <div className="flex flex-wrap items-center gap-3">
-        {!reviewedDelivery && <button type="button" className="ui-btn ui-btn--secondary" disabled={busy} onClick={() => void chooseFile()}>{t(session ? '重新选择项目包' : '选择项目包')}</button>}
-        {session && <span className="min-w-0 break-all text-xs text-canvas-text-secondary">{session.manifest.projectName} · {session.manifest.episodeCount ?? Math.max(0, session.records.length - 1)} {t('个分集')} · {session.assets.length} {t('个素材')} · v{session.manifest.formatVersion}</span>}
-      </div>
+      {showDropZone && <button ref={dropZoneRef} type="button" disabled={busy}
+        className={`ui-dropzone w-full disabled:opacity-60${dragOver && !busy ? ' is-dragover' : ''}`}
+        aria-label={t('选择项目包')} aria-describedby={dropHintId} onClick={() => void chooseFile()}
+        onDragOver={(event) => event.preventDefault()} onDrop={(event) => event.preventDefault()}>
+        <span className="ui-dropzone__title">{t(dropUnavailable ? '选择项目包' : '把项目包拖到这里')}</span>
+        <span className="ui-dropzone__icon" aria-hidden="true"><Upload size={22} /></span>
+        <span id={dropHintId} className="ui-dropzone__hint">{t(dropUnavailable ? '拖放接收不可用，请点击选择项目包' : '支持 .aicanvas 项目包，点击这里也可以选择。')}</span>
+      </button>}
       {session && <>
+        <div className="flex flex-wrap items-center gap-3">
+          {!reviewedDelivery && <button type="button" className="ui-btn ui-btn--secondary" disabled={busy} onClick={() => void chooseFile()}>{t('重新选择项目包')}</button>}
+          <span className="min-w-0 break-all text-xs text-canvas-text-secondary">{session.manifest.projectName} · {session.manifest.episodeCount ?? Math.max(0, session.records.length - 1)} {t('个分集')} · {session.assets.length} {t('个素材')} · v{session.manifest.formatVersion}</span>
+        </div>
         {!reviewedDelivery && <fieldset disabled={busy} className="flex flex-wrap gap-3 text-sm"><legend className="sr-only">{t('导入方式')}</legend>
           <label className="flex items-center gap-2"><input type="radio" name="project-import-mode" checked={mode === 'new'} onChange={() => { setMode('new'); setPreview(null); }} />{t('导入为新项目')}</label>
           <label className="flex items-center gap-2"><input type="radio" name="project-import-mode" checked={mode === 'update'} onChange={() => setMode('update')} />{t('更新已有项目')}</label>

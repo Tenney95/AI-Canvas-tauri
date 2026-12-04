@@ -6,9 +6,13 @@ import type { PreparedProjectImport, ProjectImportOptions } from '../../src/serv
 import type { NovelWriterDeliveryReview } from '../../src/services/projectTransfer/novelWriterDelivery';
 import { NativeProjectImportPausedError, type NativeProjectImportProgress } from '../../src/services/projectTransfer/nativeProjectImportTransfer';
 import { getNovelWriterProjectLineage, getNovelWriterProjectLinkState } from '../../src/services/projectTransfer/novelWriterProjectLink';
+import { isExternalDropCaptured } from '../../src/utils/dropCapture';
 
+type NativeDrop = (event: { payload: { type: 'drop'; paths: string[]; position: { x: number; y: number } } }) => void;
 const driver = vi.hoisted(() => ({
   prepare: vi.fn<() => Promise<PreparedProjectImport | null>>(), compare: vi.fn(), apply: vi.fn(),
+  prepareDropped: vi.fn<(path: string) => Promise<PreparedProjectImport>>(),
+  listenForDrop: vi.fn<(handle: NativeDrop) => Promise<() => void>>(),
   cleanup: vi.fn<(session: PreparedProjectImport) => Promise<void>>(), toast: vi.fn(),
   onClose: vi.fn(), onImported: vi.fn(),
 }));
@@ -18,11 +22,14 @@ vi.mock('../../src/store/useAppStore', () => {
     importProject: driver.apply, showToast: driver.toast };
   return { useAppStore: Object.assign(<T,>(selector: (value: typeof state) => T) => selector(state), { getState: () => state }) };
 });
-vi.mock('../../src/services/projectTransfer/projectImportService', () => ({ closePreparedProjectImport: driver.cleanup, projectImportMediaPreview: () => null }));
+vi.mock('../../src/services/projectTransfer/projectImportService', () => ({
+  closePreparedProjectImport: driver.cleanup, prepareDroppedProjectImport: driver.prepareDropped, projectImportMediaPreview: () => null,
+}));
 vi.mock('../../src/services/projectTransfer/projectMergeService', () => ({ resolveProjectMerge: vi.fn() }));
 vi.mock('../../src/services/projectTransfer/projectMergeV2Service', () => ({ resolveProjectMergeV2: () => ({ entities: [], media: [] }) }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock('@tauri-apps/api/webview', () => ({ getCurrentWebview: () => ({ onDragDropEvent: driver.listenForDrop }) }));
 vi.mock('../../src/i18n', () => ({ useT: () => (key: string) => key }));
 vi.mock('../../src/components/shared/ModalOverlay', () => ({ default: ({ children }: { children: ReactNode }) => <section>{children}</section> }));
 vi.mock('../../src/components/shared/Select', () => ({ default: ({ children, onChange }: { children: ReactNode; onChange: (value: string) => void }) =>
@@ -62,6 +69,45 @@ afterEach(async () => {
   if (root) await act(async () => { renderer.updateContainer(null, root!, null); });
   root = undefined;
   vi.unstubAllGlobals();
+});
+
+it('只暂存放在上传区内的单个项目包，读取后仍需确认导入', async () => {
+  const unlisten = vi.fn();
+  const elementFromPoint = vi.fn();
+  driver.listenForDrop.mockResolvedValueOnce(unlisten);
+  driver.prepareDropped.mockResolvedValueOnce(session('拖入的项目'));
+  vi.stubGlobal('navigator', { platform: 'Win32' });
+  vi.stubGlobal('window', { __TAURI_INTERNALS__: {}, devicePixelRatio: 2 });
+  vi.stubGlobal('document', { elementFromPoint });
+  await mount();
+  await vi.dynamicImportSettled();
+  const dropzone = nodes(container).find((value) => value.props['aria-label'] === '选择项目包');
+  expect(dropzone?.props.className).toContain('ui-dropzone');
+  expect(isExternalDropCaptured()).toBe(true);
+  const hit = {};
+  Object.assign(dropzone!, { contains: (target: unknown) => target === hit });
+  const handleDrop = driver.listenForDrop.mock.calls[0]![0];
+  const drop = (paths: string[]) => act(async () => handleDrop({ payload: { type: 'drop', paths, position: { x: 40, y: 60 } } }));
+  const archivePath = 'C:/测试/项目.AICANVAS';
+
+  elementFromPoint.mockReturnValueOnce(null);
+  await drop([archivePath]);
+  expect(elementFromPoint).toHaveBeenCalledWith(20, 30);
+  expect(driver.prepareDropped).not.toHaveBeenCalled();
+
+  elementFromPoint.mockReturnValue(hit);
+  await drop(['C:/测试/文档.txt']);
+  expect(text(container)).toContain('请拖入一个 .aicanvas 项目包。');
+  await drop([archivePath, 'C:/测试/另一项目.aicanvas']);
+  expect(text(container)).toContain('请拖入一个 .aicanvas 项目包。');
+  expect(driver.prepareDropped).not.toHaveBeenCalled();
+
+  await drop([archivePath]);
+  expect(driver.prepareDropped).toHaveBeenCalledExactlyOnceWith(archivePath);
+  expect(text(container)).toContain('拖入的项目');
+  expect(driver.apply).not.toHaveBeenCalled();
+  expect(unlisten).toHaveBeenCalledOnce();
+  expect(isExternalDropCaptured()).toBe(false);
 });
 
 it.each(['关闭', '重新选择'] as const)('旧、新暂存均清理失败后，%s会重试两个句柄', async (retry) => {

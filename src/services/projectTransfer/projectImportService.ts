@@ -166,6 +166,10 @@ export async function prepareProjectImport(): Promise<PreparedProjectImport | nu
   return prepareProjectImportSource({ archivePath });
 }
 
+export function prepareDroppedProjectImport(archivePath: string): Promise<PreparedProjectImport> {
+  return prepareProjectImportSource({ archivePath });
+}
+
 export function prepareNovelWriterProjectImport(requestId: string): Promise<PreparedProjectImport> {
   return prepareProjectImportSource({ requestId });
 }
