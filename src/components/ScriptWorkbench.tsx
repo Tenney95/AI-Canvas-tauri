@@ -227,7 +227,7 @@ export default function ScriptWorkbench({
   const novelWriterProjectId = currentSeriesId === seriesId
     ? (series as Partial<NativeProjectViewItem> | null)?.nativeView?.projectId : undefined;
   const novelWriterLinkState = useSyncExternalStore(subscribeNovelWriterProjectLink,
-    () => getNovelWriterProjectLinkState(novelWriterProjectId), () => 'unlinked');
+    () => getNovelWriterProjectLinkState(novelWriterProjectId), () => 'unlinked' as const);
   const episodes = useMemo(
     () => (seriesId ? listEpisodes(projects, seriesId) : []),
     [projects, seriesId],
