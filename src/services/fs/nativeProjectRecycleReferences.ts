@@ -14,14 +14,21 @@ import { waitForPendingNodeFileDeletions } from './trash';
 const record = (value: unknown): Record<string, unknown> | undefined => value && typeof value === 'object' && !Array.isArray(value)
   ? value as Record<string, unknown> : undefined;
 
-function assertRetiredScope(snapshot: NativeStorageSnapshot, projectId: string): void {
+export class NativeProjectRecoveryDependencyError extends Error {
+  constructor() { super('项目目录仍有恢复点依赖'); }
+}
+
+function assertRetiredScope(snapshot: NativeStorageSnapshot, projectId: string, includeRecoveryPoints: boolean): void {
   const rows = nativeStorageProjectRows(snapshot, projectId);
   if (!rows.retired.some((row) => row.kind === 'project' && row.id === projectId)) throw new Error('待回收项目缺少删除回执');
   if (nativeStorageProjectProtected(snapshot, projectId)) throw new Error('原项目仍保留待确认的任务或传输');
-  if (rows.transfers.some((row) => record(row)?.kind === 'native-content-recovery')) throw new Error('项目目录仍有恢复点依赖');
+  if (!includeRecoveryPoints && rows.transfers.some((row) => record(row)?.kind === 'native-content-recovery')) {
+    throw new NativeProjectRecoveryDependencyError();
+  }
 }
 
-export async function assertNativeProjectRecycleReferences(projectId: string, root: string): Promise<() => void> {
+export async function assertNativeProjectRecycleReferences(projectId: string, root: string,
+  includeRecoveryPoints = false): Promise<() => void> {
   if (!assetUsageFileTreesOverlap(root, root)) throw new Error('无法核对待回收项目目录');
   await waitForPendingNodeFileDeletions();
   const { useAppStore } = await import('../../store/useAppStore');
@@ -39,7 +46,7 @@ export async function assertNativeProjectRecycleReferences(projectId: string, ro
     readNativeStorageSnapshot(), resolveProjectModel(projectId), getGlobalFilesDir(), getAllAssetIndexes(),
   ]);
   if (existing.dataModel !== 'missing') throw new Error('项目仍在使用，未移动素材目录');
-  assertRetiredScope(snapshot, projectId);
+  assertRetiredScope(snapshot, projectId, includeRecoveryPoints);
   const libraryRoots = [...(initialConfig.assetFolders ?? []), ...(globalRoot ? [globalRoot] : [])];
   if (!globalRoot || libraryRoots.some((path) => !assetUsageFileTreesOverlap(path, path) || assetUsageFileTreesOverlap(root, path))) {
     throw new Error('无法确认待回收目录与已登记素材库相互独立');
@@ -75,7 +82,7 @@ export async function assertNativeProjectRecycleReferences(projectId: string, ro
   if (latestProject.dataModel !== 'missing' || !configValuesEqual(latest, snapshot)) {
     throw new Error('核对期间项目目录、引用或文件操作发生变化');
   }
-  assertRetiredScope(latest, projectId);
+  assertRetiredScope(latest, projectId, includeRecoveryPoints);
   assertReferencesCurrent();
   return assertReferencesCurrent;
 }

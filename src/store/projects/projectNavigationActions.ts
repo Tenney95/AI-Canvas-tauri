@@ -223,6 +223,8 @@ export function createProjectNavigationActions(
           assertCanDelete();
           const recycle = recycleRequestId ? await import('../../services/fs/nativeProjectRecycle') : undefined;
           const recycleRoot = recycle ? await recycle.readNativeProjectRecycleRoot(native.projectId) : undefined;
+          const recycleInput = recycleRequestId ? { recycleRequestId,
+            ...(recycleRoot && options?.includeRecoveryPoints === true ? { includeRecoveryPoints: true } : {}) } : {};
           assertCanDelete();
           if (native.episodeId) {
             const episode = capture.aggregate.episodes.find((item) => item.id === native.episodeId);
@@ -237,7 +239,7 @@ export function createProjectNavigationActions(
             const ids = capture.aggregate.canvases.map((canvas) => canvas.id);
             ids.forEach((canvasId) => { cancelProjectCanvasDerivations(canvasId); stopProjectAgentTasks(canvasId); });
             await commitDeletion((options) => deleteNativeProject({ projectId: native.projectId, expectedProjectEpoch: capture.aggregate.project.epoch,
-              expectedChangeRevision: capture.changeRevision, ...(recycleRequestId ? { recycleRequestId } : {}) }, options));
+              expectedChangeRevision: capture.changeRevision, ...recycleInput }, options));
             projectDeleted = true;
             stopPollingForDeletedProjects(ids);
           }
@@ -268,6 +270,7 @@ export function createProjectNavigationActions(
                 }
               });
               if (result === 'recycled') get().showToast(t('项目已删除，素材已移入系统回收站'));
+              else if (result === 'retained-recovery-points') get().showToast(t('项目已删除。因恢复点仍需要这些素材，目录已保留。'), 'info');
               else get().showToast(result === 'retained' ? t('项目已删除，素材目录已保留')
                 : t('项目已删除，素材回收结果待核对'), 'info');
             }

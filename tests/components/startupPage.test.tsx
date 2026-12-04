@@ -2,6 +2,7 @@
  * startupPage — 回归测试：project startup page。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { NativeProjectViewItem } from '../../src/store/nativeProjectView';
 import type { AppState } from '../../src/store/useAppStore';
 
 interface Element { type: unknown; props: Record<string, unknown> & { children?: unknown } }
@@ -15,6 +16,8 @@ const driver = vi.hoisted(() => ({
   },
   nativeShortcuts: new Map<string, (event: { state?: string }) => void>(),
   rejectNativeResourceSearch: false,
+  listRetainedFolders: vi.fn(),
+  recycleRetainedFolder: vi.fn(),
 }));
 
 vi.mock('react', async () => ({
@@ -48,6 +51,10 @@ vi.mock('../../src/components/shared/PopupCloseButton', () => ({ default: 'close
 vi.mock('../../src/components/shared/Select', () => ({ default: 'select-control' }));
 vi.mock('../../src/components/assets/RecentAssetsSection', () => ({ default: 'recent-assets-section' }));
 vi.mock('../../src/services/fileService', () => ({}));
+vi.mock('../../src/services/fs/nativeProjectRecycle', () => ({
+  listRetainedNativeProjectRecycleFolders: driver.listRetainedFolders,
+  recyclePreviouslyRetainedNativeProjectDirectory: driver.recycleRetainedFolder,
+}));
 vi.mock('../../src/utils/assetSearchWindow', () => ({ openAssetSearchWindow: vi.fn() }));
 vi.mock('../../src/utils/nodeAnimations', () => ({ playNodeExit: vi.fn() }));
 vi.mock('../../src/services/pollManager', () => ({ cancelNodePolling: vi.fn() }));
@@ -101,7 +108,6 @@ function button(tree: Element, label: string) {
 async function click(element: Element) {
   await (element.props.onClick as () => unknown)();
 }
-
 beforeEach(() => {
   vi.clearAllMocks();
   driver.values = [];
@@ -275,6 +281,46 @@ describe('project startup page', () => {
       await click(button(render(), '确认删除'));
       expect(driver.state.deleteProject).toHaveBeenCalledOnce();
       expect(driver.state.deleteProject).toHaveBeenCalledWith(id);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('桌面整项目取消时不变更，单次确认后只删除选中项目并请求回收目录和清理恢复点', async () => {
+    vi.stubGlobal('window', { __TAURI__: {} });
+    try {
+      const project: NativeProjectViewItem = { ...driver.state.projects[0], nativeView: { projectId: 'p1', episodeId: null, canvasId: null } };
+      const other: NativeProjectViewItem = { ...project, id: 'p2', name: '另一个项目', nativeView: { projectId: 'p2', episodeId: null, canvasId: null } };
+      driver.state.projects = [project, other];
+      driver.state.deleteProject = vi.fn(async () => undefined);
+      await click(button(render(), '删除项目 另一个项目'));
+      expect(driver.state.deleteProject).not.toHaveBeenCalled();
+      await click(button(render(), '取消'));
+      expect(driver.state.deleteProject).not.toHaveBeenCalled();
+      await click(button(render(), '删除项目 示例项目'));
+      expect(driver.state.deleteProject).not.toHaveBeenCalled();
+      await click(button(render(), '删除'));
+      expect(driver.state.deleteProject).toHaveBeenCalledExactlyOnceWith('p1', { recycleMedia: true, includeRecoveryPoints: true });
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('只在打开后读取遗留目录，单次确认只处理选中的原请求', async () => {
+    vi.stubGlobal('window', { __TAURI__: {} });
+    try {
+      driver.listRetainedFolders.mockResolvedValue([
+        { projectId: 'p2-other', requestId: 'other-request', deletedAt: 2, name: '其他目录' },
+        { projectId: 'p2-retired', requestId: 'retained-request', deletedAt: 1, name: '双桌面验收' },
+      ]);
+      driver.recycleRetainedFolder.mockResolvedValue('recycled');
+      const tree = render();
+      expect(driver.listRetainedFolders).not.toHaveBeenCalled();
+      await click(button(tree, '回收遗留目录'));
+      await click(button(render(), '回收“其他目录”'));
+      expect(driver.recycleRetainedFolder).not.toHaveBeenCalled();
+      await click(button(render(), '取消'));
+      expect(driver.recycleRetainedFolder).not.toHaveBeenCalled();
+      await click(button(render(), '回收“双桌面验收”'));
+      expect(driver.recycleRetainedFolder).not.toHaveBeenCalled();
+      await click(button(render(), '回收目录并清理恢复点'));
+      expect(driver.recycleRetainedFolder).toHaveBeenCalledExactlyOnceWith('p2-retired', 'retained-request');
     } finally { vi.unstubAllGlobals(); }
   });
 

@@ -8,6 +8,7 @@ import { createNativeProject, readNativeProject, listNativeProjectIdentities, re
   convertNativeProjectToSeries, createNativeEpisode, appendNativeEpisodesInOrder, saveNativeEpisodeContent,
   reorderNativeEpisodes, deleteNativeEpisode, readNativeProjectCapture, readNativeProjectSelection, readNativeProjectContent,
   readNativeEpisodeContent, saveNativeProjectContent, saveNativeProjectView, deleteNativeProject, transitionNativeProjectRecycle,
+  allowsNativeProjectRecoveryRecycle, listRetainedNativeProjectRecycles, restartRetainedNativeProjectRecycle,
   openNativeProjectDatabase, transact, assertNoPendingNativeSharedSync, ROOTS, CONTENTS, CANVASES, EPISODES, EPISODE_CONTENTS, RETIRED,
   REVISIONS, EXCHANGE, TRANSFER, NATIVE_PROJECT_DATABASE_VERSION,
   updateNativeProjectMetadata, updateNativeEpisodeMetadata, updateNativeEpisodeComposite, NATIVE_PROJECT_DATABASE_NAME } from '../../src/services/indexedDb/nativeProjectRepository';
@@ -551,6 +552,54 @@ describe('独立新项目仓储', () => {
     await deleteNativeProject({ projectId: project.id, expectedProjectEpoch: project.epoch, expectedChangeRevision: 0, now: 200 }, { factory });
     expect(await transitionNativeProjectRecycle(project.id, crypto.randomUUID(), 'pending', 'recycling', { factory })).toBe(false);
     expect(await readRetiredProject(project.id)).toEqual({ id: project.id, projectId: project.id, kind: 'project', deletedAt: 200 });
+  });
+
+  it('包含恢复点的回收只在目录回收成功后清理本项目，保留其他恢复点和审计记录', async () => {
+    const { project } = await createNativeProject({ name: '含恢复点' }, { factory });
+    const { project: other } = await createNativeProject({ name: '其他作品' }, { factory });
+    const recovery = (projectId: string) => ({ operationId: `recovery-${crypto.randomUUID()}`, projectId,
+      kind: 'native-content-recovery', phase: 'ready', createdAt: 100, aggregate: { project: { id: projectId } } });
+    const ownPoint = recovery(project.id), otherPoint = recovery(other.id);
+    const audit = { operationId: 'retained-audit', projectId: project.id, kind: 'project-model-export', phase: 'registered' };
+    const db = (await openNativeProjectDatabase(false, { factory }))!;
+    try {
+      await transact(db, 'readwrite', { factory }, (tx) => new Promise<void>((resolve, reject) => {
+        const store = tx.objectStore(TRANSFER);
+        store.put(ownPoint); store.put(otherPoint);
+        const writing = store.put(audit);
+        writing.onsuccess = () => resolve(); writing.onerror = () => reject(writing.error);
+      }), [TRANSFER]);
+      const requestId = crypto.randomUUID();
+      const input = { projectId: project.id, expectedProjectEpoch: project.epoch, expectedChangeRevision: 0, recycleRequestId: requestId, now: 200 };
+      const { recycleRequestId: _request, ...withoutRecycle } = input;
+      await expect(deleteNativeProject({ ...withoutRecycle, includeRecoveryPoints: true }, { factory })).rejects.toThrow('invalid-identity');
+      await deleteNativeProject({ ...input, includeRecoveryPoints: true }, { factory });
+      expect(await allowsNativeProjectRecoveryRecycle(project.id, requestId, { factory })).toBe(true);
+      expect(await transitionNativeProjectRecycle(project.id, requestId, 'pending', 'recycling', { factory })).toBe(true);
+      expect(await listNativeContentRecoveryPoints(project.id, { factory })).toEqual([ownPoint]);
+      expect(await transitionNativeProjectRecycle(project.id, requestId, 'recycling', 'retained', { factory })).toBe(true);
+      expect(await listNativeContentRecoveryPoints(project.id, { factory })).toEqual([ownPoint]);
+      expect(await allowsNativeProjectRecoveryRecycle(project.id, requestId, { factory })).toBe(false);
+      expect(await listRetainedNativeProjectRecycles({ factory })).toEqual([{ projectId: project.id, requestId, deletedAt: 200 }]);
+
+      const newRequestId = crypto.randomUUID();
+      expect(await restartRetainedNativeProjectRecycle(project.id, crypto.randomUUID(), newRequestId, { factory })).toBe(false);
+      const attempts = await Promise.all([1, 2].map(() => restartRetainedNativeProjectRecycle(project.id, requestId, newRequestId, { factory })));
+      expect(attempts).toEqual([true, false]);
+      expect(await transitionNativeProjectRecycle(project.id, requestId, 'pending', 'recycling', { factory })).toBe(false);
+      expect(await allowsNativeProjectRecoveryRecycle(project.id, newRequestId, { factory })).toBe(true);
+      expect(await transitionNativeProjectRecycle(project.id, newRequestId, 'pending', 'recycling', { factory })).toBe(true);
+      expect(await restartRetainedNativeProjectRecycle(project.id, newRequestId, crypto.randomUUID(), { factory })).toBe(false);
+      expect(await transitionNativeProjectRecycle(project.id, newRequestId, 'recycling', 'recycled', { factory })).toBe(true);
+      expect(await listRetainedNativeProjectRecycles({ factory })).toEqual([]);
+      expect(await listNativeContentRecoveryPoints(project.id, { factory })).toEqual([]);
+      expect(await listNativeContentRecoveryPoints(other.id, { factory })).toEqual([otherPoint]);
+      const persistedAudit = await transact(db, 'readonly', { factory }, (tx) => new Promise((resolve, reject) => {
+        const reading = tx.objectStore(TRANSFER).get(audit.operationId);
+        reading.onsuccess = () => resolve(reading.result); reading.onerror = () => reject(reading.error);
+      }), [TRANSFER]);
+      expect(persistedAudit).toEqual(audit);
+    } finally { db.close(); }
   });
 
   it('回收墓碑写入失败时，回滚事务中已排队的项目和画布删除', async () => {

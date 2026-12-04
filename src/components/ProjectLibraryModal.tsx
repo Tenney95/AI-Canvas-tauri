@@ -8,6 +8,7 @@ import { motion } from 'framer-motion';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore';
 import { GENERAL_ASSISTANT_SCOPE_ID } from '../services/chat/assistantScope';
+import type { RetainedNativeProjectRecycleFolder } from '../services/fs/nativeProjectRecycle';
 import { listTopLevelProjects, resolveProjectCardTargetId, seriesOwnerId } from '../store/store.utils';
 import type { NativeProjectViewItem } from '../store/nativeProjectView';
 import type { CanvasProject } from '../types';
@@ -25,8 +26,9 @@ const ProjectImportRecoveryDialog = lazy(() => import('./projectImport/ProjectIm
 const PendingProjectImports = lazy(() => import('./projectImport/PendingProjectImports'));
 
 type ProjectSort = 'updated' | 'created' | 'name';
+type DeleteTarget = { kind: 'project'; project: CanvasProject } | { kind: 'retained'; folder: RetainedNativeProjectRecycleFolder };
+type RetainedFolderPanel = { phase: 'loading' } | { phase: 'ready'; folders: RetainedNativeProjectRecycleFolder[] } | { phase: 'error' };
 
-const isTauri = typeof window !== 'undefined' && '__TAURI__' in window;
 const isMacOSPlatform = () => typeof navigator !== 'undefined' && /Macintosh|Mac OS X/.test(navigator.userAgent);
 
 interface ProjectLibraryModalProps {
@@ -109,6 +111,7 @@ function ProjectSnapshotPreview({ snapshot }: { snapshot?: string }) {
 
 export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'modal' }: ProjectLibraryModalProps) {
   const t = useT();
+  const isTauri = typeof window !== 'undefined' && '__TAURI__' in window;
   const isStartPage = presentation === 'page';
   const isMacOS = isMacOSPlatform();
   const resourcePageOpen = useAppStore((state) => isStartPage && state.assetsPanelOpen && state.assetsPanelMode === 'page');
@@ -136,8 +139,10 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
   const [renameTargetId, setRenameTargetId] = useState<string | null>(null);
   const [renameProjectName, setRenameProjectName] = useState('');
   const [isRenaming, setIsRenaming] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<CanvasProject | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [retainedPanel, setRetainedPanel] = useState<RetainedFolderPanel | null>(null);
+  const retainedLoad = useRef<AbortController | undefined>(undefined);
   const [exportingId, setExportingId] = useState<string | null>(null);
   const [importMode, setImportMode] = useState<'standard' | 'novelWriter' | null>(null);
   const isImporting = importMode !== null;
@@ -156,8 +161,9 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
   const topLevelProjects = useMemo(() => listTopLevelProjects(projects), [projects]);
   const activeProjectId = currentProjectId ? seriesOwnerId(projects, currentProjectId) : null;
   const openedCanvasId = projectLoadStatus === 'ready' || projectLoadStatus === 'readonly' ? currentProjectId : null;
-  const deleteEpisodeCount = deleteTarget ? projects.filter((project) => project.parentId === deleteTarget.id).length : 0;
-  const deleteBinding = (deleteTarget as Partial<NativeProjectViewItem> | null)?.nativeView;
+  const projectToDelete = deleteTarget?.kind === 'project' ? deleteTarget.project : null;
+  const deleteEpisodeCount = projectToDelete ? projects.filter((project) => project.parentId === projectToDelete.id).length : 0;
+  const deleteBinding = (projectToDelete as Partial<NativeProjectViewItem> | null)?.nativeView;
   const recycleMediaOnDelete = isTauri && deleteBinding?.episodeId === null;
   const menuBinding = (contextMenu?.project as Partial<NativeProjectViewItem> | undefined)?.nativeView;
   const linkedMenuProjectId = isTauri && menuBinding?.episodeId === null && getNovelWriterProjectLineage(menuBinding.projectId)
@@ -235,6 +241,13 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
     return () => cancelAnimationFrame(focusFrame);
   }, [isCreating]);
 
+  useEffect(() => () => retainedLoad.current?.abort(), []);
+
+  const closeRetainedPanel = () => {
+    retainedLoad.current?.abort();
+    setRetainedPanel(null);
+  };
+
   const closeLibrary = () => {
     setQuery('');
     setContextMenu(null);
@@ -245,11 +258,12 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
     setIsRenaming(false);
     setDeleteTarget(null);
     setIsDeleting(false);
+    closeRetainedPanel();
     onClose();
   };
 
   const requestClose = () => {
-    if (projectBusy) return;
+    if (projectBusy || isDeleting) return;
     if (contextMenu) {
       setContextMenu(null);
       return;
@@ -261,6 +275,10 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
     if (renameTargetId) {
       setRenameTargetId(null);
       setRenameProjectName('');
+      return;
+    }
+    if (retainedPanel) {
+      closeRetainedPanel();
       return;
     }
     if (!isStartPage) closeLibrary();
@@ -366,12 +384,43 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
     setImportMode(mode);
   };
 
+  const loadRetainedPanel = async () => {
+    retainedLoad.current?.abort();
+    const controller = new AbortController();
+    retainedLoad.current = controller;
+    setRetainedPanel({ phase: 'loading' });
+    try {
+      const { listRetainedNativeProjectRecycleFolders } = await import('../services/fs/nativeProjectRecycle');
+      const folders = await listRetainedNativeProjectRecycleFolders();
+      if (!controller.signal.aborted) setRetainedPanel({ phase: 'ready', folders });
+    } catch {
+      if (!controller.signal.aborted) setRetainedPanel({ phase: 'error' });
+    }
+  };
+
+  const canDeleteProject = (project: CanvasProject) => !projectBusy && (project.id === 'default'
+    ? projectLoadStatus === 'error' && currentProjectId === null
+    : projectLoadStatus === 'ready');
+  const canConfirmDelete = projectToDelete ? canDeleteProject(projectToDelete) : !projectBusy && projectLoadStatus === 'ready';
+
   const confirmDeleteProject = async () => {
-    if (!deleteTarget || isDeleting) return;
+    if (!deleteTarget || isDeleting || !canConfirmDelete) return;
     setIsDeleting(true);
     try {
-      if (recycleMediaOnDelete) await deleteProject(deleteTarget.id, { recycleMedia: true });
-      else await deleteProject(deleteTarget.id);
+      if (deleteTarget.kind === 'retained') {
+        const { projectId, requestId } = deleteTarget.folder;
+        const { recyclePreviouslyRetainedNativeProjectDirectory } = await import('../services/fs/nativeProjectRecycle');
+        const result = await recyclePreviouslyRetainedNativeProjectDirectory(projectId, requestId);
+        const showToast = useAppStore.getState().showToast;
+        if (result === 'recycled') showToast(t('素材已移入系统回收站，恢复点已清理'));
+        else if (result === 'unconfirmed') showToast(t('项目已删除，素材回收结果待核对'), 'info');
+        else showToast(t('未能回收此目录，恢复点已保留'), 'info');
+        void loadRetainedPanel();
+      } else if (recycleMediaOnDelete) await deleteProject(deleteTarget.project.id, { recycleMedia: true, includeRecoveryPoints: true });
+      else await deleteProject(deleteTarget.project.id);
+      setDeleteTarget(null);
+    } catch {
+      useAppStore.getState().showToast(t('无法确认清理结果，请检查系统回收站。'), 'error');
       setDeleteTarget(null);
     } finally {
       setIsDeleting(false);
@@ -387,10 +436,6 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
       openProject(visibleProjects[0].id);
     }
   };
-
-  const canDeleteProject = (project: CanvasProject) => !projectBusy && (project.id === 'default'
-    ? projectLoadStatus === 'error' && currentProjectId === null
-    : projectLoadStatus === 'ready');
 
   const projectHeading = (
     <div className="flex shrink-0 items-baseline gap-2">
@@ -502,6 +547,13 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
               {t('关联 NovelWriter')}
             </button>}
 
+            {isTauri && <button type="button" aria-expanded={!!retainedPanel} aria-controls={retainedPanel ? 'retained-project-folders' : undefined}
+              onClick={retainedPanel ? closeRetainedPanel : loadRetainedPanel}
+              disabled={projectBusy || projectLoadStatus !== 'ready'} className="ui-btn ui-btn--secondary ui-btn--sm">
+              <Icon icon="mdi:folder-remove-outline" width="14" height="14" aria-hidden="true" />
+              {t('回收遗留目录')}
+            </button>}
+
             <button
               type="button"
               onClick={() => setIsCreating(true)}
@@ -532,6 +584,22 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
           {isTauri && isOpen && !resourcePageOpen && <Suspense fallback={null}>
             <PendingProjectImports suspended={projectBusy || duplicatingId !== null} />
           </Suspense>}
+          {retainedPanel && <section id="retained-project-folders" aria-label={t('回收遗留目录')}
+            className="mb-3 max-h-52 overflow-y-auto rounded-md border border-canvas-border bg-canvas-surface p-2">
+            {retainedPanel.phase === 'loading' && <p role="status" className="text-xs text-canvas-text-secondary">{t('正在读取遗留目录')}</p>}
+            {retainedPanel.phase === 'error' && <div className="flex items-center justify-between gap-2">
+              <span role="alert" className="text-xs text-canvas-text-secondary">{t('无法读取遗留目录')}</span>
+              <button type="button" className="ui-btn ui-btn--sm" onClick={() => void loadRetainedPanel()}>{t('重试')}</button>
+            </div>}
+            {retainedPanel.phase === 'ready' && (retainedPanel.folders.length > 0 ? <ul>
+              {retainedPanel.folders.map((folder) => <li key={folder.projectId} className="flex items-center justify-between gap-2 py-1">
+                <span className="min-w-0 break-all text-xs text-canvas-text">{folder.name}</span>
+                <button type="button" aria-label={t('回收“{name}”', { name: folder.name })}
+                  className="ui-btn ui-btn--secondary ui-btn--sm shrink-0" disabled={projectBusy || projectLoadStatus !== 'ready'}
+                  onClick={() => setDeleteTarget({ kind: 'retained', folder })}>{t('回收')}</button>
+              </li>)}
+            </ul> : <p className="text-xs text-canvas-text-secondary">{t('没有可回收的遗留目录')}</p>)}
+          </section>}
           <div ref={projectGridRef} style={isStartPage ? { maxHeight: projectGridMaxHeight } : undefined}
             className={`grid gap-3 ${isStartPage
             ? 'content-start overflow-y-auto [scrollbar-gutter:stable] grid-cols-[repeat(auto-fill,minmax(min(100%,240px),1fr))]'
@@ -733,7 +801,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                           aria-label={t('删除项目 {name}', { name: project.name })}
                           data-tooltip={t('删除项目')}
                           disabled={!canDeleteProject(project)}
-                          onClick={() => setDeleteTarget(project)}
+                          onClick={() => setDeleteTarget({ kind: 'project', project })}
                           className="flex h-8 w-8 items-center justify-center rounded-md text-canvas-text-muted transition-colors hover:bg-red-500/10 hover:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/50 disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           <Icon icon="mdi:trash-can-outline" width="17" height="17" aria-hidden="true" />
@@ -844,7 +912,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                 danger
                 disabled={!canDeleteProject(contextMenu.project)}
                 onClick={() => {
-                  setDeleteTarget(contextMenu.project);
+                  setDeleteTarget({ kind: 'project', project: contextMenu.project });
                   setContextMenu(null);
                 }}
               />
@@ -875,15 +943,22 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                   <Icon icon="mdi:alert-outline" width="21" height="21" aria-hidden="true" />
                 </span>
                 <div className="min-w-0">
-                  <h3 id="delete-project-title" className="text-sm font-semibold text-canvas-text">{deleteEpisodeCount > 0
-                    ? t('删除整部剧“{name}”？', { name: deleteTarget.name })
-                    : t('删除“{name}”？', { name: deleteTarget.name })}</h3>
+                  <h3 id="delete-project-title" className="text-sm font-semibold text-canvas-text">{deleteTarget.kind === 'retained'
+                    ? t('回收“{name}”的遗留素材？', { name: deleteTarget.folder.name })
+                    : deleteEpisodeCount > 0
+                      ? t('删除整部剧“{name}”？', { name: deleteTarget.project.name })
+                      : t('删除“{name}”？', { name: deleteTarget.project.name })}</h3>
                   <p id="delete-project-description" className="mt-1.5 text-xs leading-5 text-canvas-text-secondary">
-                    {deleteTarget.id === 'default' ? t('这张卡片是加载项目列表时显示的占位项。确认后会从当前列表移除，本地项目和素材都会保留。') : recycleMediaOnDelete ? <>
+                    {deleteTarget.kind === 'retained' ? <>
+                      {t('素材目录移入系统回收站后，清理此项目的恢复点。共享引用或在途任务会阻止回收。')}{' '}
+                      {t('清理后的恢复点无法在应用内撤销。')}
+                    </>
+                    : deleteTarget.project.id === 'default' ? t('这张卡片是加载项目列表时显示的占位项。确认后会从当前列表移除，本地项目和素材都会保留。') : recycleMediaOnDelete ? <>
                       {deleteEpisodeCount > 0
                         ? t('将移除整部剧及其 {count} 个分集的项目记录。', { count: deleteEpisodeCount })
                         : t('将移除此项目的项目记录。')}{' '}
-                      {t('符合条件的素材目录将移入系统回收站。受到保护或回收失败时，素材目录会保留。项目记录不能直接撤销。')}
+                      {t('素材目录移入系统回收站后，清理此项目的恢复点。共享引用或在途任务会阻止回收。')}{' '}
+                      {t('项目记录和清理后的恢复点无法在应用内撤销。')}
                     </> : deleteEpisodeCount > 0
                       ? t('将移除整部剧及其 {count} 个分集的项目记录；历史回执和素材文件保留。本操作不能直接撤销。', { count: deleteEpisodeCount })
                       : t('将移除此项目的项目记录；历史回执和素材文件保留。本操作不能直接撤销。')}
@@ -902,12 +977,13 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                 </button>
                 <button
                   type="button"
-                  disabled={isDeleting || !canDeleteProject(deleteTarget)}
-                  onClick={() => void confirmDeleteProject()}
+                  disabled={isDeleting || !canConfirmDelete}
+                  onClick={confirmDeleteProject}
                   className="inline-flex h-9 items-center gap-2 rounded-md bg-red-500 px-3.5 text-xs font-medium text-white transition-colors hover:bg-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/60 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {isDeleting ? <Icon icon="mdi:loading" width="16" height="16" className="animate-spin" aria-hidden="true" /> : null}
-                  {isDeleting ? t('正在删除') : recycleMediaOnDelete ? t('删除并回收素材') : t('确认删除')}
+                  {isDeleting ? t('正在删除') : deleteTarget.kind === 'retained' ? t('回收目录并清理恢复点')
+                    : recycleMediaOnDelete ? t('删除') : t('确认删除')}
                 </button>
               </div>
             </motion.div>

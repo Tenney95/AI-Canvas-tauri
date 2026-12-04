@@ -152,7 +152,7 @@ export interface ProjectSlice {
   beginNativeMediaSubmissionPreparation: (expected: import('../../types/project').CanvasContext) => Promise<NativeMediaSubmissionPreparation>;
   /** 复制项目（含分集、对话与素材），复制完不切画布。 */
   duplicateProject: (id: string) => Promise<string | undefined>;
-  deleteProject: (id: string, options?: { recycleMedia?: boolean }) => Promise<void>;
+  deleteProject: (id: string, options?: { recycleMedia?: boolean; includeRecoveryPoints?: boolean }) => Promise<void>;
   /** 成功返回实际打开的项目 ID；captureSnapshot 仅项目库使用，signal 只在本次加载内存中保留。 */
   switchProject: (id: string, options?: { captureSnapshot?: boolean; signal?: AbortSignal }) => Promise<string | undefined>;
   /** 保存当前画布后返回启动页；保存失败不卸载当前画布。 */

@@ -51,18 +51,39 @@ interface NativeProjectRetirement {
   projectId: string;
   kind: 'project';
   deletedAt: number;
-  recycle?: { requestId: string; phase: NativeProjectRecyclePhase; projectEpoch: number; storageRootRef: string };
+  recycle?: { requestId: string; phase: NativeProjectRecyclePhase; projectEpoch: number; storageRootRef: string; includeRecoveryPoints?: true };
+}
+
+type RecyclableRetirement = NativeProjectRetirement & { recycle: NonNullable<NativeProjectRetirement['recycle']> };
+type TransferScopeRow = { kind?: string; phase?: string };
+
+function hasNativeRecycleRequest(tombstone: NativeProjectRetirement | undefined, projectId: string): tombstone is RecyclableRetirement {
+  const recycle = tombstone?.recycle;
+  return !!tombstone && !!recycle && tombstone.id === projectId && tombstone.projectId === projectId && tombstone.kind === 'project'
+    && Number.isSafeInteger(tombstone.deletedAt) && tombstone.deletedAt >= 0
+    && typeof recycle.requestId === 'string' && recycleRequestIdPattern.test(recycle.requestId)
+    && Number.isSafeInteger(recycle.projectEpoch) && recycle.projectEpoch >= 0
+    && typeof recycle.storageRootRef === 'string' && rootRefPattern.test(recycle.storageRootRef)
+    && (recycle.includeRecoveryPoints === undefined || recycle.includeRecoveryPoints === true);
+}
+
+function assertProjectTransfersSettled(transfers: TransferScopeRow[]): void {
+  if (transfers.some((entry) => !(entry.kind === 'project-model-export' && ['registered', 'aborted'].includes(entry.phase ?? ''))
+    && !(entry.kind === 'project-model-import' && ['finalized', 'aborted'].includes(entry.phase ?? ''))
+    && !(entry.kind === 'native-content-recovery' && entry.phase === 'ready')
+    && !(entry.kind === 'native-shared-sync' && ['finalized', 'aborted'].includes(entry.phase ?? '')))) fail('project-transfer-present');
 }
 
 /** 删除独立库聚合，保留身份墓碑和审计；桌面显式回收请求与逻辑删除同事务提交。 */
 export async function deleteNativeProject(input: { projectId: string; expectedProjectEpoch: number; expectedChangeRevision: number;
-  recycleRequestId?: string; now?: number },
+  recycleRequestId?: string; includeRecoveryPoints?: boolean; now?: number },
   options: NativeProjectOptions = {}): Promise<void> {
   const fixed = structuredClone(input), now = timestamp(fixed.now);
   const recycleRequestId = fixed.recycleRequestId;
   if (!isNativeProjectId(fixed.projectId) || !Number.isSafeInteger(fixed.expectedProjectEpoch) || fixed.expectedProjectEpoch < 0
     || !Number.isSafeInteger(fixed.expectedChangeRevision) || fixed.expectedChangeRevision < 0
-    || recycleRequestId !== undefined && (typeof recycleRequestId !== 'string' || !recycleRequestIdPattern.test(recycleRequestId))) {
+    || recycleRequestId !== undefined && (typeof recycleRequestId !== 'string' || !recycleRequestIdPattern.test(recycleRequestId))
+    || fixed.includeRecoveryPoints !== undefined && (typeof fixed.includeRecoveryPoints !== 'boolean' || recycleRequestId === undefined)) {
     return fail('invalid-identity');
   }
   const database = await openNativeProjectDatabase(false, options);
@@ -75,17 +96,15 @@ export async function deleteNativeProject(input: { projectId: string; expectedPr
       if (!current) return fail('project-not-found');
       const [revision, transfers] = await Promise.all([
         request(tx.objectStore(REVISIONS).get(fixed.projectId)) as Promise<{ projectId: string; changeRevision: number } | undefined>,
-        request(tx.objectStore(TRANSFER).index('projectId').getAll(fixed.projectId)) as Promise<Array<{ kind?: string; phase?: string }>>,
+        request(tx.objectStore(TRANSFER).index('projectId').getAll(fixed.projectId)) as Promise<TransferScopeRow[]>,
       ]);
       if (!revision || revision.projectId !== fixed.projectId || !Number.isSafeInteger(revision.changeRevision) || revision.changeRevision < 0) return fail('invalid-project-revision');
       if (current.project.epoch !== fixed.expectedProjectEpoch || revision.changeRevision !== fixed.expectedChangeRevision) return fail('project-version-conflict');
-      if (transfers.some((entry) => !(entry.kind === 'project-model-export' && ['registered', 'aborted'].includes(entry.phase ?? ''))
-        && !(entry.kind === 'project-model-import' && ['finalized', 'aborted'].includes(entry.phase ?? ''))
-        && !(entry.kind === 'native-content-recovery' && entry.phase === 'ready')
-        && !(entry.kind === 'native-shared-sync' && ['finalized', 'aborted'].includes(entry.phase ?? '')))) return fail('project-transfer-present');
+      assertProjectTransfersSettled(transfers);
       const retirement: NativeProjectRetirement = { id: fixed.projectId, projectId: fixed.projectId, kind: 'project', deletedAt: now };
       if (recycleRequestId !== undefined) retirement.recycle = { requestId: recycleRequestId, phase: 'pending',
-        projectEpoch: current.project.epoch, storageRootRef: current.project.storageRootRef };
+        projectEpoch: current.project.epoch, storageRootRef: current.project.storageRootRef,
+        ...(fixed.includeRecoveryPoints === true ? { includeRecoveryPoints: true } : {}) };
       await Promise.all([
         request(tx.objectStore(ROOTS).delete(fixed.projectId)), request(tx.objectStore(CONTENTS).delete(fixed.projectId)),
         request(tx.objectStore(REVISIONS).delete(fixed.projectId)),
@@ -98,6 +117,72 @@ export async function deleteNativeProject(input: { projectId: string; expectedPr
           request(tx.objectStore(RETIRED).add({ id: canvas.id, projectId: fixed.projectId, kind: 'canvas', deletedAt: now }))]),
       ]);
     }, STORES, recycleRequestId !== undefined);
+  } finally { database.close(); }
+}
+
+export interface NativeRetainedProjectRecycle { projectId: string; requestId: string; deletedAt: number }
+
+/** 只列出已经删除、确曾发起回收且明确保留目录的作品。 */
+export async function listRetainedNativeProjectRecycles(options: NativeProjectOptions = {}): Promise<NativeRetainedProjectRecycle[]> {
+  const database = await openNativeProjectDatabase(false, options);
+  if (!database) return [];
+  try {
+    return await transact(database, 'readonly', options, async (tx) => {
+      const [retired, activeIds] = await Promise.all([
+        request(tx.objectStore(RETIRED).getAll()) as Promise<NativeProjectRetirement[]>,
+        request(tx.objectStore(ROOTS).getAllKeys()),
+      ]);
+      const active = new Set(activeIds);
+      return retired.flatMap((row) => isNativeProjectId(row?.id) && !active.has(row.id) && hasNativeRecycleRequest(row, row.id)
+        && row.recycle.phase === 'retained' ? [{ projectId: row.id, requestId: row.recycle.requestId, deletedAt: row.deletedAt }] : [])
+        .sort((a, b) => b.deletedAt - a.deletedAt);
+    }, [ROOTS, RETIRED]);
+  } finally { database.close(); }
+}
+
+/** 新确认只替换明确保留的同一请求，处理中或缺少原回执时失败关闭。 */
+export async function restartRetainedNativeProjectRecycle(projectId: string, previousRequestId: string, requestId: string,
+  options: NativeProjectOptions = {}): Promise<boolean> {
+  if (!isNativeProjectId(projectId) || typeof previousRequestId !== 'string' || !recycleRequestIdPattern.test(previousRequestId)
+    || typeof requestId !== 'string' || !recycleRequestIdPattern.test(requestId) || previousRequestId === requestId) return false;
+  const database = await openNativeProjectDatabase(false, options);
+  if (!database) return false;
+  try {
+    return await transact(database, 'readwrite', options, async (tx) => {
+      if (tx.durability !== 'strict') return fail('strict-durability-unavailable');
+      const retired = tx.objectStore(RETIRED);
+      const [existing, tombstone] = await Promise.all([
+        request(tx.objectStore(ROOTS).get(projectId)),
+        request(retired.get(projectId)) as Promise<NativeProjectRetirement | undefined>,
+      ]);
+      if (existing !== undefined || !hasNativeRecycleRequest(tombstone, projectId)
+        || tombstone.recycle.phase !== 'retained' || tombstone.recycle.requestId !== previousRequestId) return false;
+      await assertNoPendingNativeMediaTasks(tx, projectId);
+      const transfers = await request(tx.objectStore(TRANSFER).index('projectId').getAll(projectId)) as TransferScopeRow[];
+      assertProjectTransfersSettled(transfers);
+      validateNativeRecoveryPoints(transfers, projectId);
+      await request(retired.put({ ...tombstone, recycle: { ...tombstone.recycle, requestId,
+        phase: 'pending', includeRecoveryPoints: true } } satisfies NativeProjectRetirement));
+      return true;
+    }, [ROOTS, RETIRED, EXCHANGE, TRANSFER], true);
+  } finally { database.close(); }
+}
+
+/** 放行仅绑定此次活动回收请求及其已提交的整项目清理意图。 */
+export async function allowsNativeProjectRecoveryRecycle(projectId: string, requestId: string,
+  options: NativeProjectOptions = {}): Promise<boolean> {
+  if (!isNativeProjectId(projectId) || typeof requestId !== 'string' || !recycleRequestIdPattern.test(requestId)) return false;
+  const database = await openNativeProjectDatabase(false, options);
+  if (!database) return false;
+  try {
+    return await transact(database, 'readonly', options, async (tx) => {
+      const [existing, tombstone] = await Promise.all([
+        request(tx.objectStore(ROOTS).get(projectId)),
+        request(tx.objectStore(RETIRED).get(projectId)) as Promise<NativeProjectRetirement | undefined>,
+      ]);
+      return existing === undefined && hasNativeRecycleRequest(tombstone, projectId) && tombstone.recycle.requestId === requestId
+        && (tombstone.recycle.phase === 'pending' || tombstone.recycle.phase === 'recycling') && tombstone.recycle.includeRecoveryPoints === true;
+    }, [ROOTS, RETIRED]);
   } finally { database.close(); }
 }
 
@@ -117,15 +202,21 @@ export async function transitionNativeProjectRecycle(projectId: string, requestI
         request(tx.objectStore(ROOTS).get(projectId)),
         request(retired.get(projectId)) as Promise<NativeProjectRetirement | undefined>,
       ]);
-      const recycle = tombstone?.recycle;
-      if (existing !== undefined || !tombstone || tombstone.id !== projectId || tombstone.projectId !== projectId || tombstone.kind !== 'project'
-        || !Number.isSafeInteger(tombstone.deletedAt) || tombstone.deletedAt < 0 || !recycle || recycle.requestId !== requestId
-        || recycle.phase !== expected || !Number.isSafeInteger(recycle.projectEpoch) || recycle.projectEpoch < 0
-        || typeof recycle.storageRootRef !== 'string' || !rootRefPattern.test(recycle.storageRootRef)) return false;
+      if (existing !== undefined || !hasNativeRecycleRequest(tombstone, projectId)
+        || tombstone.recycle.requestId !== requestId || tombstone.recycle.phase !== expected) return false;
+      const { recycle } = tombstone;
       if (next === 'recycling') await assertNoPendingNativeMediaTasks(tx, projectId);
-      await request(retired.put({ ...tombstone, recycle: { ...recycle, phase: next } } satisfies NativeProjectRetirement));
+      const transfer = tx.objectStore(TRANSFER);
+      const recoveryPoints = recycle.includeRecoveryPoints && next !== 'retained'
+        ? validateNativeRecoveryPoints(await request(transfer.index('projectId').getAll(projectId)), projectId)
+        : [];
+      await Promise.all([
+        request(retired.put({ ...tombstone, recycle: { ...recycle, phase: next } } satisfies NativeProjectRetirement)),
+        // 尚未收到系统回收成功回执时，恢复点仍应保有原记录。
+        ...(next === 'recycled' ? recoveryPoints.map((point) => request(transfer.delete(point.operationId))) : []),
+      ]);
       return true;
-    }, [ROOTS, RETIRED, EXCHANGE], true);
+    }, [ROOTS, RETIRED, EXCHANGE, TRANSFER], true);
   } finally { database.close(); }
 }
 
@@ -363,6 +454,14 @@ export interface NativeContentRecoveryPoint {
   intent?: { expectedRevision: number; sourceToken: string; next: ProjectModelTransferAggregate; exchange: ProjectModelTransferExchange | null };
 }
 
+function validateNativeRecoveryPoints(rows: ReadonlyArray<{ kind?: string }>, projectId: string): NativeContentRecoveryPoint[] {
+  const points = rows.filter((row): row is NativeContentRecoveryPoint => row.kind === 'native-content-recovery');
+  for (const point of points) if (point.projectId !== projectId || point.phase !== 'ready'
+    || typeof point.operationId !== 'string' || !/^recovery-[A-Za-z0-9][A-Za-z0-9-]{0,110}$/.test(point.operationId)
+    || !Number.isSafeInteger(point.createdAt) || point.createdAt < 0 || point.aggregate?.project?.id !== projectId) return fail('invalid-recovery');
+  return points;
+}
+
 export async function listNativeContentRecoveryPoints(projectId: string, options: NativeProjectOptions = {}): Promise<NativeContentRecoveryPoint[]> {
   if (!isNativeProjectId(projectId)) return fail('invalid-project-id');
   const database = await openNativeProjectDatabase(false, options);
@@ -370,11 +469,7 @@ export async function listNativeContentRecoveryPoints(projectId: string, options
   try {
     return await transact(database, 'readonly', options, async (tx) => {
       const rows = await request(tx.objectStore(TRANSFER).index('projectId').getAll(projectId)) as Array<{ kind?: string }>;
-      const points = rows.filter((row): row is NativeContentRecoveryPoint => row.kind === 'native-content-recovery');
-      for (const point of points) if (point.projectId !== projectId || point.phase !== 'ready'
-        || !/^recovery-[A-Za-z0-9][A-Za-z0-9-]{0,110}$/.test(point.operationId)
-        || !Number.isSafeInteger(point.createdAt) || point.createdAt < 0 || point.aggregate?.project?.id !== projectId) return fail('invalid-recovery');
-      return points.sort((a, b) => b.createdAt - a.createdAt);
+      return validateNativeRecoveryPoints(rows, projectId).sort((a, b) => b.createdAt - a.createdAt);
     }, [TRANSFER]);
   } finally { database.close(); }
 }
