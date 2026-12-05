@@ -50,7 +50,6 @@ const project = {
   '项目记录和清理后的恢复点无法在应用内撤销。': 'Project records and removed recovery points cannot be restored in the app.',
   '回收': 'Recycle',
   '无法确认清理结果，请检查系统回收站。': 'Could not confirm cleanup. Check the system trash.',
-  '删除并回收素材': 'Delete and recycle media',
   '项目已删除，素材已移入系统回收站': 'Project deleted. Media moved to the system trash.',
   '项目已删除，素材目录已保留': 'Project deleted. The media folder was kept.',
   '项目已删除。因恢复点仍需要这些素材，目录已保留。': 'Project deleted. The media folder was kept because recovery points still use it.',

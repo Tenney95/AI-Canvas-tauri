@@ -822,14 +822,13 @@ export default function ProviderConnectionDialog({
     }, true);
   };
 
-  const saveSandConnections = async () => {
+  const saveSandConnections = async (savedAt: number) => {
     if (!hasSandKeys || savingRef.current || navigationPendingRef.current) return;
     savingRef.current = true;
     setSaving(true);
     setCatalogMessage('');
     try {
       const updates: Record<string, ApiProviderConfig> = {};
-      const savedAt = Date.now();
       for (const { definition: item, connectionId: id, config } of sandCards) {
         const key = sandKeys[item.id]?.trim();
         if (!key) continue;
@@ -982,7 +981,7 @@ export default function ProviderConnectionDialog({
       {showSandConnections ? (
         <SandConnectionCards cards={sandCards} keys={sandKeys} saving={saving} canSave={hasSandKeys} error={catalogMessage}
           onKeyChange={(id, value) => setSandKeys((current) => ({ ...current, [id]: value }))}
-          onReturnToPicker={returnToDefinitionPicker} onClose={closeDialog} onSave={saveSandConnections} />
+          onReturnToPicker={returnToDefinitionPicker} onClose={closeDialog} onSave={() => saveSandConnections(Date.now())} />
       ) : !definition ? (
         <div className="provider-dialog-body provider-picker-body">
           <div className="provider-picker-grid">

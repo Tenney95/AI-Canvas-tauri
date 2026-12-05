@@ -111,9 +111,10 @@ it('updates refreshed story-graph script evidence but reviews actual evidence or
   const edited = { ...old, quote: '第一轮实时同步 GUI_NW_422150309_ONLINE',
     sourceHash: 'b'.repeat(64), start: 2, end: 33 };
   const event = { id: 'sg.event.ep001', kind: 'event', origin: 'ai', episodeIds: ['ep-001'], evidence: [old] };
+  // The mocked merge boundary only needs the populated preview fields in this fixture.
   const review = (nodes: unknown[], localEvent = event, conflict = false) => needsNovelWriterDeliveryReview(
     preview([{ kind: 'project', field: 'content.storyGraph', automatic: 'incoming', conflict,
-      local: { nodes: [localEvent] }, incoming: { nodes } }]) as Parameters<typeof needsNovelWriterDeliveryReview>[0]);
+      local: { nodes: [localEvent] }, incoming: { nodes } }]) as unknown as Parameters<typeof needsNovelWriterDeliveryReview>[0]);
   expect(review([{ ...event, evidence: [edited] }])).toBe(false);
   expect(review([{ ...event, evidence: [] }])).toBe(true);
   expect(review([])).toBe(true);
