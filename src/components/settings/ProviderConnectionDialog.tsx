@@ -981,7 +981,7 @@ export default function ProviderConnectionDialog({
       {showSandConnections ? (
         <SandConnectionCards cards={sandCards} keys={sandKeys} saving={saving} canSave={hasSandKeys} error={catalogMessage}
           onKeyChange={(id, value) => setSandKeys((current) => ({ ...current, [id]: value }))}
-          onReturnToPicker={returnToDefinitionPicker} onClose={closeDialog} onSave={() => saveSandConnections(Date.now())} />
+          onReturnToPicker={returnToDefinitionPicker} onClose={closeDialog} onSave={saveSandConnections} />
       ) : !definition ? (
         <div className="provider-dialog-body provider-picker-body">
           <div className="provider-picker-grid">

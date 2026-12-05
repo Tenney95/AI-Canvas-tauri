@@ -127,6 +127,10 @@ describe('新建 Sand AI 连接', () => {
   const cards = () => elements(tree).filter((element) => element.props.className === 'provider-picker-item');
   const sandPage = () => elements(tree).find((element) => element.type === SandConnectionCards)!.props as unknown as
     ComponentProps<typeof SandConnectionCards>;
+  const clickSaveSand = () => {
+    const button = elements(SandConnectionCards(sandPage())).find((element) => element.props.children === '保存全部分组')!;
+    return (button.props.onClick as () => Promise<void>)();
+  };
   const choose = (id: string) => {
     const card = cards().find((element) => element.key === id)!;
     (card.props.onClick as () => void)();
@@ -151,7 +155,7 @@ describe('新建 Sand AI 连接', () => {
     sandPage().onKeyChange('sand-ai', '  fixture-intl ');
     sandPage().onKeyChange('sand-ai-cn-v2', 'fixture-cn');
     render();
-    await sandPage().onSave();
+    await clickSaveSand();
     expect(props.onSaveCccGroups).toHaveBeenCalledExactlyOnceWith({
       'sand-ai': expect.objectContaining({ catalogId: 'sand-ai', baseUrl: 'https://api.sand.ai', apiKey: 'fixture-intl',
         selectedModels: [expect.objectContaining({ id: 'magi-2', provider: 'sand-ai' })] }),
@@ -175,7 +179,7 @@ describe('新建 Sand AI 连接', () => {
     expect(storedInput.props).toMatchObject({ value: '', placeholder: 'API Key 已配置' });
     sandPage().onKeyChange('sand-ai-cn-v2', 'fixture-updated');
     render();
-    await sandPage().onSave();
+    await clickSaveSand();
     expect(props.onSaveCccGroups).toHaveBeenCalledExactlyOnceWith({ 'sand-saved': { ...saved, apiKey: 'fixture-updated' } });
 
     props = { ...props, connectionId: 'sand-saved', initialConfig: saved };

@@ -13,7 +13,7 @@ interface SandConnectionCardsProps {
   onKeyChange: (id: string, value: string) => void;
   onReturnToPicker: () => void;
   onClose: () => void;
-  onSave: () => Promise<void>;
+  onSave: (savedAt: number) => Promise<void>;
 }
 
 export default function SandConnectionCards({
@@ -50,7 +50,7 @@ export default function SandConnectionCards({
     <footer className="provider-dialog-footer">
       <div className="ml-auto">
         <AnimatedButton type="button" className="provider-secondary-btn" disabled={saving} onClick={onClose}>{t('取消')}</AnimatedButton>
-        <AnimatedButton type="button" className="provider-primary-btn" disabled={saving || !canSave} onClick={onSave}>
+        <AnimatedButton type="button" className="provider-primary-btn" disabled={saving || !canSave} onClick={() => onSave(Date.now())}>
           {saving ? t('保存中') : t('保存全部分组')}
         </AnimatedButton>
       </div>
