@@ -139,8 +139,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
   const [deleteTarget, setDeleteTarget] = useState<CanvasProject | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [exportingId, setExportingId] = useState<string | null>(null);
-  const [importMode, setImportMode] = useState<'standard' | 'novelWriter' | null>(null);
-  const isImporting = importMode !== null;
+  const [isImporting, setIsImporting] = useState(false);
   const [recoveryOwnerId, setRecoveryOwnerId] = useState<string | null>(null);
   const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ project: CanvasProject; x: number; y: number } | null>(null);
@@ -360,10 +359,9 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
     }
   };
 
-  const runImportProject = (mode: 'standard' | 'novelWriter' = 'standard') => {
-    if (projectBusy || listUnavailable) return;
-    if (isImporting || exportingId) return;
-    setImportMode(mode);
+  const runImportProject = () => {
+    if (projectBusy || listUnavailable || exportingId) return;
+    setIsImporting(true);
   };
 
   const canDeleteProject = (project: CanvasProject) => !projectBusy && (project.id === 'default'
@@ -405,8 +403,8 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
 
   const content = (
       <div className="relative flex min-h-0 flex-1 select-none flex-col" aria-busy={projectBusy}>
-        {isImporting && <Suspense fallback={null}><ProjectImportDialog novelWriter={importMode === 'novelWriter'}
-          onClose={() => setImportMode(null)} onImported={() => { setImportMode(null); closeLibrary(); }} /></Suspense>}
+        {isImporting && <Suspense fallback={null}><ProjectImportDialog
+          onClose={() => setIsImporting(false)} onImported={() => { setIsImporting(false); closeLibrary(); }} /></Suspense>}
         {recoveryOwnerId && <Suspense fallback={null}><ProjectImportRecoveryDialog ownerId={recoveryOwnerId} onClose={() => setRecoveryOwnerId(null)} /></Suspense>}
         <header
           inert={deleteTarget ? true : undefined}
@@ -485,26 +483,20 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
 
             <button
               type="button"
-              onClick={() => void runImportProject()}
+              onClick={runImportProject}
               disabled={projectBusy || listUnavailable || exportingId !== null}
               data-tooltip={t('从 .aicanvas 项目包导入')}
               className="ui-btn ui-btn--secondary ui-btn--sm"
             >
               <Icon
-                icon={importMode === 'standard' ? 'mdi:loading' : 'mdi:tray-arrow-down'}
+                icon={isImporting ? 'mdi:loading' : 'mdi:tray-arrow-down'}
                 width="14"
                 height="14"
                 aria-hidden="true"
-                className={importMode === 'standard' ? 'animate-spin' : undefined}
+                className={isImporting ? 'animate-spin' : undefined}
               />
-              {importMode === 'standard' ? t('正在导入') : t('导入')}
+              {isImporting ? t('正在导入') : t('导入')}
             </button>
-
-            {isTauri && <button type="button" onClick={() => runImportProject('novelWriter')}
-              disabled={projectBusy || listUnavailable || exportingId !== null} className="ui-btn ui-btn--secondary ui-btn--sm">
-              <Icon icon="mdi:link-variant" width="14" height="14" aria-hidden="true" />
-              {t('关联 NovelWriter')}
-            </button>}
 
             <button
               type="button"

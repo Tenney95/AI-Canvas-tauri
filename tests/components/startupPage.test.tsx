@@ -299,13 +299,14 @@ describe('project startup page', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
-  it('桌面项目库不再提供回收遗留目录入口', () => {
+  it('桌面项目库统一提供导入入口，并且不再提供回收遗留目录入口', () => {
     vi.stubGlobal('window', { __TAURI__: {} });
     try {
-      const tree = render();
-      expect(button(tree, '关联 NovelWriter')).toBeDefined();
-      expect(findAll(tree, buttonWithLabel('回收遗留目录'))).toHaveLength(0);
-      expect(findAll(render(false), buttonWithLabel('回收遗留目录'))).toHaveLength(0);
+      for (const tree of [render(), render(false)]) {
+        expect(findAll(tree, buttonWithLabel('导入'))).toHaveLength(1);
+        expect(findAll(tree, buttonWithLabel('关联 NovelWriter'))).toHaveLength(0);
+        expect(findAll(tree, buttonWithLabel('回收遗留目录'))).toHaveLength(0);
+      }
     } finally { vi.unstubAllGlobals(); }
   });
 

@@ -732,7 +732,7 @@ export default function App() {
           ownerId={currentProjectId} />}
         {novelWriterReview && <LazyLoadBoundary label="核对 NovelWriter 同步" resetKey={novelWriterReview.requestId}>
           <Suspense fallback={<LazyLoadFallback label="核对 NovelWriter 同步" />}>
-            <ProjectImportDialog key={novelWriterReview.requestId} novelWriter reviewedDelivery={novelWriterReview} />
+            <ProjectImportDialog key={novelWriterReview.requestId} reviewedDelivery={novelWriterReview} />
           </Suspense>
         </LazyLoadBoundary>}
         <Titlebar />

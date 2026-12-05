@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { PreparedProjectImport, ProjectImportOptions } from '../../src/services/projectTransfer/projectImportService';
 import type { NovelWriterDeliveryReview } from '../../src/services/projectTransfer/novelWriterDelivery';
 import { NativeProjectImportPausedError, type NativeProjectImportProgress } from '../../src/services/projectTransfer/nativeProjectImportTransfer';
-import { getNovelWriterProjectLineage, getNovelWriterProjectLinkState } from '../../src/services/projectTransfer/novelWriterProjectLink';
+import { getNovelWriterProjectLineage, getNovelWriterProjectLinkState, linkNovelWriterProject } from '../../src/services/projectTransfer/novelWriterProjectLink';
 import { isExternalDropCaptured } from '../../src/utils/dropCapture';
 
 type NativeDrop = (event: { payload: { type: 'drop'; paths: string[]; position: { x: number; y: number } } }) => void;
@@ -46,11 +46,12 @@ function session(id: string): PreparedProjectImport {
     records: [{ id, name: id, nodes: [], edges: [], createdAt: 0, updatedAt: 0 }], chat: [], assets: [],
     bundle: null, sourceState: null, nativeSource: {} as NonNullable<PreparedProjectImport['nativeSource']>, disposed: false };
 }
-async function mount(novelWriter = false, reviewedDelivery?: NovelWriterDeliveryReview) {
+async function mount(reviewedDelivery?: NovelWriterDeliveryReview) {
   container = node('root');
   root = renderer.createRoot(container);
   await act(async () => {
-    renderer.updateContainer(<ProjectImportDialog novelWriter={novelWriter} reviewedDelivery={reviewedDelivery} onClose={driver.onClose} onImported={driver.onImported} />, root!, null);
+    renderer.updateContainer(reviewedDelivery ? <ProjectImportDialog reviewedDelivery={reviewedDelivery} />
+      : <ProjectImportDialog onClose={driver.onClose} onImported={driver.onImported} />, root!, null);
   });
 }
 async function click(label: string) {
@@ -211,10 +212,20 @@ it('传输阶段显示进度，取消后普通提示可继续原操作，暂存�
   expect(driver.onImported).toHaveBeenCalledOnce();
 });
 
-function novelWriterArchive(): PreparedProjectImport {
+const novelWriterSlug = 'voice-probe';
+const novelWriterLineage = `lineage-${novelWriterSlug}`;
+
+function novelWriterArchive(packageVersion: 'current' | 'historical' = 'current'): PreparedProjectImport {
   const prepared = session('NovelWriter项目包');
-  prepared.manifest = { ...prepared.manifest, formatVersion: 4 };
-  prepared.nativeSource = { snapshot: { lineageId: 'novelwriter-lineage' } } as NonNullable<PreparedProjectImport['nativeSource']>;
+  const revisionId = 'a'.repeat(64), exportedAt = 1_796_456_000_000;
+  const rootProjectId = `series-${novelWriterSlug}`;
+  const packageId = `pkg-${packageVersion === 'current' ? revisionId : novelWriterSlug}-${exportedAt}`;
+  prepared.manifest = { ...prepared.manifest, formatVersion: 4, projectId: rootProjectId, exportedAt };
+  prepared.nativeSource = {
+    manifest: { projectKind: 'series', packageId, exportedAt, projectId: rootProjectId },
+    payload: { exchange: { head: { revisionId } } },
+    snapshot: { rootProjectId, lineageId: novelWriterLineage },
+  } as NonNullable<PreparedProjectImport['nativeSource']>;
   return prepared;
 }
 
@@ -241,7 +252,7 @@ it('接收确认只显示已关联画布，应用后返回已同步', async () =
   useLinkStorage();
   const delivery = reviewedRequest();
   driver.apply.mockResolvedValueOnce('native');
-  await mount(true, delivery);
+  await mount(delivery);
   expect(text(container)).toContain('核对 NovelWriter 同步');
   expect(text(container)).toContain(delivery.projectName);
   expect(text(container)).not.toContain('选择项目包');
@@ -255,7 +266,7 @@ it('接收确认只显示已关联画布，应用后返回已同步', async () =
 
 it('取消接收确认不会修改已关联画布', async () => {
   const delivery = reviewedRequest();
-  await mount(true, delivery);
+  await mount(delivery);
   await click('取消');
   expect(driver.cleanup).toHaveBeenCalledWith(delivery.session);
   expect(driver.apply).not.toHaveBeenCalled();
@@ -270,7 +281,7 @@ async function compareNovelWriterUpdate(prepared: PreparedProjectImport, already
   driver.prepare.mockResolvedValueOnce(prepared);
   driver.compare.mockResolvedValueOnce(preview);
   if (alreadyApplied) driver.compare.mockResolvedValueOnce(preview);
-  await mount(true); await click('选择项目包');
+  await mount(); await click('选择项目包');
   const updateRadio = nodes(container).find((value) => value.type === 'label' && text(value) === '更新已有项目');
   const input = nodes(updateRadio!).find((value) => value.type === 'input')!;
   await act(async () => { (input.props.onChange as (event: unknown) => void)({ target: { checked: true } }); });
@@ -279,27 +290,58 @@ async function compareNovelWriterUpdate(prepared: PreparedProjectImport, already
   await click('对比改动');
 }
 
-it('专用入口拒绝旧归档并释放暂存，普通导入入口保持兼容', async () => {
+it('统一导入保留旧版归档兼容，不建立 NovelWriter 关联', async () => {
+  useLinkStorage();
   const prepared = session('旧版项目包');
   driver.prepare.mockResolvedValueOnce(prepared);
-  await mount(true); await click('选择项目包');
-  expect(text(container)).toContain('请选择 NovelWriter 导出的 v4 项目包。');
+  driver.apply.mockResolvedValueOnce('legacy-import');
+  await mount(); await click('选择项目包'); await click('导入为新项目');
   expect(driver.cleanup).toHaveBeenCalledWith(prepared);
-  expect(driver.apply).not.toHaveBeenCalled();
+  expect(driver.apply).toHaveBeenCalledWith(prepared, null, {}, expect.anything());
+  expect(getNovelWriterProjectLineage('legacy-import')).toBeNull();
 });
 
-it('从专用入口导入成功后关联实际原生项目及谱系', async () => {
+it.each(['current', 'historical'] as const)('统一导入成功后关联已验证的 NovelWriter 原生项目 %s', async (version) => {
   useLinkStorage();
-  const prepared = novelWriterArchive();
+  const prepared = novelWriterArchive(version);
   driver.prepare.mockResolvedValueOnce(prepared);
   driver.apply.mockImplementationOnce(async () => {
     expect(getNovelWriterProjectLineage('imported-project')).toBeNull();
     return 'imported-project';
   });
-  await mount(true); await click('选择项目包'); await click('导入为新项目');
-  expect(getNovelWriterProjectLineage('imported-project')).toBe('novelwriter-lineage');
+  await mount(); await click('选择项目包'); await click('导入为新项目');
+  expect(getNovelWriterProjectLineage('imported-project')).toBe(novelWriterLineage);
   expect(getNovelWriterProjectLinkState('imported-project')).toBe('linked');
   expect(driver.onImported).toHaveBeenCalledOnce();
+});
+
+it('仅匹配剧集与谱系名称的普通 v4 包导入后保持未关联', async () => {
+  useLinkStorage();
+  const prepared = novelWriterArchive();
+  prepared.nativeSource!.manifest.packageId = '53b78380-3262-4e5f-a383-1d737f9f1516';
+  driver.prepare.mockResolvedValueOnce(prepared);
+  driver.apply.mockResolvedValueOnce('ordinary-import');
+  await mount(); await click('选择项目包'); await click('导入为新项目');
+  expect(driver.apply).toHaveBeenCalledWith(prepared, null, {}, expect.anything());
+  expect(getNovelWriterProjectLineage('ordinary-import')).toBeNull();
+});
+
+it('已关联的 NovelWriter 来源禁止重复关联，但仍可作为独立副本导入', async () => {
+  useLinkStorage();
+  expect(linkNovelWriterProject('native', novelWriterLineage)).toBe(true);
+  const prepared = novelWriterArchive();
+  driver.prepare.mockResolvedValueOnce(prepared);
+  driver.apply.mockResolvedValueOnce('independent-copy');
+  await mount(); await click('选择项目包'); await click('导入为新项目');
+  expect(text(container)).toContain('该 NovelWriter 作品已关联其他项目。请更新已关联的项目，或作为独立副本导入。');
+  expect(driver.apply).not.toHaveBeenCalled();
+  const checkbox = nodes(container).find((value) => value.type === 'label' && text(value) === '作为独立副本，开始新的协作来源');
+  const input = nodes(checkbox!).find((value) => value.type === 'input')!;
+  await act(async () => { (input.props.onChange as (event: unknown) => void)({ target: { checked: true } }); });
+  await click('导入为新项目');
+  expect(driver.apply).toHaveBeenCalledWith(prepared, null, {}, expect.objectContaining({ independent: true }));
+  expect(getNovelWriterProjectLineage('independent-copy')).toBeNull();
+  expect(getNovelWriterProjectLineage('native')).toBe(novelWriterLineage);
 });
 
 it('仅在向选定原生项目应用更新时显示同步，失败后清除状态', async () => {
@@ -320,7 +362,7 @@ it('仅在向选定原生项目应用更新时显示同步，失败后清除状�
 it('已接收的共同版本只建立关联，不再次应用项目更新', async () => {
   useLinkStorage();
   await compareNovelWriterUpdate(novelWriterArchive(), true);
-  await click('关联 NovelWriter');
+  await click('确认');
   expect(driver.compare).toHaveBeenCalledTimes(2);
   expect(driver.apply).not.toHaveBeenCalled();
   expect(getNovelWriterProjectLinkState('native')).toBe('linked');

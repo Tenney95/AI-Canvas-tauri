@@ -40,13 +40,24 @@ function Value({ value, media }: { value: ProjectExchangeValue | undefined; medi
   </div>;
 }
 type ProjectImportDialogProps =
-  | { onClose: () => void; onImported: () => void; novelWriter?: boolean; reviewedDelivery?: never }
-  | { onClose?: never; onImported?: never; novelWriter?: true; reviewedDelivery: NovelWriterDeliveryReview };
+  | { onClose: () => void; onImported: () => void; reviewedDelivery?: never }
+  | { onClose?: never; onImported?: never; reviewedDelivery: NovelWriterDeliveryReview };
 
-export default function ProjectImportDialog({ onClose, onImported, novelWriter: linkImport = false, reviewedDelivery }: ProjectImportDialogProps) {
-  const novelWriter = linkImport || !!reviewedDelivery;
+function novelWriterArchiveLineage(session: PreparedProjectImport | null): string | undefined {
+  const source = session?.manifest.formatVersion === 4 ? session.nativeSource : null;
+  if (source?.manifest?.projectKind !== 'series') return;
+  const { rootProjectId, lineageId } = source.snapshot;
+  const suffix = /^series-([A-Za-z0-9][A-Za-z0-9_-]{0,63})$/.exec(rootProjectId)?.[1];
+  if (!suffix || lineageId !== `lineage-${suffix}`) return;
+  const { packageId, exportedAt } = source.manifest;
+  const { revisionId } = source.payload.exchange.head;
+  // NovelWriter stamps the validated head (historically the slug). AI Canvas uses a UUID even for a re-export of this lineage.
+  if (packageId === `pkg-${revisionId}-${exportedAt}` || packageId === `pkg-${suffix}-${exportedAt}`) return lineageId;
+}
+
+export default function ProjectImportDialog({ onClose, onImported, reviewedDelivery }: ProjectImportDialogProps) {
   const t = useT(), projects = useAppStore((state) => state.projects);
-  const title = t(reviewedDelivery ? '核对 NovelWriter 同步' : novelWriter ? '关联 NovelWriter' : '导入与更新项目');
+  const title = t(reviewedDelivery ? '核对 NovelWriter 同步' : '导入与更新项目');
   const prepare = useAppStore((state) => state.prepareProjectImport), compare = useAppStore((state) => state.previewProjectImport);
   const apply = useAppStore((state) => state.importProject);
   const [session, setSession] = useState<PreparedProjectImport | null>(reviewedDelivery?.session ?? null);
@@ -82,8 +93,10 @@ export default function ProjectImportDialog({ onClose, onImported, novelWriter: 
   const filtered = useMemo(() => preview?.plan.changes.filter((change) => (!conflictsOnly || change.conflict)
     && `${change.label} ${change.field} ${labels[change.kind]}`.toLowerCase().includes(query.toLowerCase())) ?? [], [preview, conflictsOnly, query]);
   const conflicts = preview?.plan.changes.filter((change) => change.conflict) ?? [];
+  const lineage = reviewedDelivery ? session?.nativeSource?.snapshot.lineageId
+    : mode === 'new' && independent ? undefined : novelWriterArchiveLineage(session);
   const deliveryAlreadyApplied = !!reviewedDelivery && !!preview?.plan.alreadyApplied;
-  const associateExisting = !reviewedDelivery && novelWriter && mode === 'update' && !!preview?.nativeUpdate && preview.plan.alreadyApplied;
+  const associateExisting = !reviewedDelivery && !!lineage && mode === 'update' && !!preview?.nativeUpdate && preview.plan.alreadyApplied;
   const editorChoiceRequired = !!preview?.nativeUpdate?.editorChoiceRequired;
   const unresolved = conflicts.filter((change) => !choices[change.id]).length
     + (editorChoiceRequired && !choices[NATIVE_EDITOR_CHOICE_KEY] ? 1 : 0);
@@ -126,13 +139,10 @@ export default function ProjectImportDialog({ onClose, onImported, novelWriter: 
     try {
       await retryCleanup();
       next = await prepareArchive(); if (!next) return;
-      if (novelWriter && (next.manifest.formatVersion !== 4 || !next.nativeSource)) {
-        throw new Error(t('请选择 NovelWriter 导出的 v4 项目包。'));
-      }
       if (sessionRef.current) await cleanupSession(sessionRef.current);
       if (baselineRef.current) await cleanupSession(baselineRef.current);
       baselineRef.current = null; setBaseline(null); setBaseConfirmed(false);
-      sessionRef.current = next; setSession(next); setPreview(null); setChoices({});
+      sessionRef.current = next; setSession(next); setPreview(null); setChoices({}); setIndependent(false);
       if (next.manifest.formatVersion === 4) setMode('new');
       next = null;
     } catch (cause) {
@@ -216,17 +226,20 @@ export default function ProjectImportDialog({ onClose, onImported, novelWriter: 
     let finishSync: (() => void) | undefined;
     try {
       await retryCleanup();
-      const update = novelWriter && mode === 'update' ? preview?.nativeUpdate : undefined;
-      const lineage = novelWriter && session.manifest.formatVersion === 4 ? session.nativeSource?.snapshot.lineageId : undefined;
+      const update = lineage && mode === 'update' ? preview?.nativeUpdate : undefined;
       const targetProjectId = update?.expected.aggregate.project.id;
-      if (novelWriter && !lineage) throw new Error(t('请选择 NovelWriter 导出的 v4 项目包。'));
-      if (novelWriter && mode === 'update' && (!update || !preview || preview.sessionId !== session.id
+      if (reviewedDelivery && !lineage) throw new Error(t('请选择 NovelWriter 导出的 v4 项目包。'));
+      if (lineage && mode === 'update' && (!update || !preview || preview.sessionId !== session.id
         || preview.targetId !== targetId || update.source.snapshot.lineageId !== lineage)) {
         throw new Error(t('预览后项目内容已变化，请重新对比'));
       }
       if (targetProjectId) {
         const linked = getNovelWriterProjectLineage(targetProjectId);
         if (linked && linked !== lineage) throw new Error(t('这个项目已关联另一个 NovelWriter 作品。'));
+      }
+      if (lineage && !reviewedDelivery && useAppStore.getState().projects.some((project) =>
+        !project.parentId && project.id !== targetProjectId && getNovelWriterProjectLineage(project.id) === lineage)) {
+        throw new Error(t('该 NovelWriter 作品已关联其他项目。请更新已关联的项目，或作为独立副本导入。'));
       }
       reviewedDelivery?.assertTarget(preview);
       reviewedDelivery?.assertReady();
@@ -246,7 +259,7 @@ export default function ProjectImportDialog({ onClose, onImported, novelWriter: 
         if (targetProjectId) finishSync = beginNovelWriterProjectSync(targetProjectId);
         id = await apply(session, mode === 'update' ? preview : null, choices, {
           appendChat: !nativeUpdateMode && appendChat, appendMemories: !nativeUpdateMode && appendMemories,
-          independent: !novelWriter && independent,
+          independent: mode === 'new' && independent,
           signal: controller.signal,
           onTransfer: (id) => {
             if (controller.signal.aborted) return;
@@ -271,7 +284,7 @@ export default function ProjectImportDialog({ onClose, onImported, novelWriter: 
           },
         });
       }
-      if (!id || reviewedDelivery && id !== targetProjectId) throw new Error(t('项目导入未完成'));
+      if (!id || targetProjectId && id !== targetProjectId) throw new Error(t('项目导入未完成'));
       if (lineage && !reviewedDelivery) {
         if (!linkNovelWriterProject(id, lineage)) {
           useAppStore.getState().showToast(t(associateExisting ? '无法保存 NovelWriter 关联。' : '项目已导入，但无法保存 NovelWriter 关联。'), 'info');
@@ -309,7 +322,6 @@ export default function ProjectImportDialog({ onClose, onImported, novelWriter: 
       <h2 className="text-sm font-semibold">{title}</h2><PopupCloseButton onClick={() => void close()} disabled={busy} />
     </header>
     <div className="min-h-0 space-y-3 overflow-y-auto p-3" aria-busy={busy}>
-      {novelWriter && !reviewedDelivery && <p className="text-xs text-canvas-text-secondary">{t('选择从 NovelWriter 导出的新版 .aicanvas 项目包。关联后可从这里手动导入更新。')}</p>}
       {showDropZone && <button ref={dropZoneRef} type="button" disabled={busy}
         className={`ui-dropzone w-full disabled:opacity-60${dragOver && !busy ? ' is-dragover' : ''}`}
         aria-label={t('选择项目包')} aria-describedby={dropHintId} onClick={() => void chooseFile()}
@@ -329,7 +341,7 @@ export default function ProjectImportDialog({ onClose, onImported, novelWriter: 
         </fieldset>}
         {session.manifest.formatVersion === 4 && mode === 'update' && <p className="text-xs text-canvas-text-secondary">{t('更新前会核对共同来源并保存恢复点；素材、分集和剪辑工程的冲突需要明确选择。')}</p>}
         {session.nativeSourceError && mode === 'new' && <p role="alert" className="ui-alert ui-alert--danger text-xs">{t(session.nativeSourceError)}</p>}
-        {mode === 'new' && !novelWriter && <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={independent} disabled={busy} onChange={(event) => setIndependent(event.target.checked)} />{t('作为独立副本，开始新的协作来源')}</label>}
+        {mode === 'new' && <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={independent} disabled={busy} onChange={(event) => setIndependent(event.target.checked)} />{t('作为独立副本，开始新的协作来源')}</label>}
         {mode === 'update' && <div className="flex flex-wrap items-center gap-2">{reviewedDelivery ? (
           <p className="min-w-0 flex-1 break-words text-sm">{t('同步目标')} · {reviewedDelivery.projectName}</p>
         ) : <Select aria-label={t('要更新的项目')} value={targetId} disabled={busy} onChange={(value) => { setTargetId(value); setPreview(null); setChoices({}); }} className="min-w-0 flex-1">
@@ -397,7 +409,7 @@ export default function ProjectImportDialog({ onClose, onImported, novelWriter: 
         if (current.legacy && current.id) void invoke('cancel_file_transfer', { taskId: current.id }).catch(() => undefined);
       }}>{t('取消导入')}</button>}
       <button type="button" className="ui-btn ui-btn--secondary" disabled={busy} onClick={() => void close()}>{t('取消')}</button>
-      <button type="button" className="ui-btn ui-btn--primary" disabled={busy || !session || mode === 'new' && !session.nativeSource || mode === 'update' && (!preview || unresolved > 0 || !!dependencyError || preview.plan.alreadyApplied && !associateExisting && !deliveryAlreadyApplied)} onClick={() => void runApply()}>{t(deliveryAlreadyApplied ? '确认' : associateExisting ? '关联 NovelWriter' : mode === 'update' ? '应用更新' : '导入为新项目')}</button>
+      <button type="button" className="ui-btn ui-btn--primary" disabled={busy || !session || mode === 'new' && !session.nativeSource || mode === 'update' && (!preview || unresolved > 0 || !!dependencyError || preview.plan.alreadyApplied && !associateExisting && !deliveryAlreadyApplied)} onClick={() => void runApply()}>{t(deliveryAlreadyApplied || associateExisting ? '确认' : mode === 'update' ? '应用更新' : '导入为新项目')}</button>
     </footer>
   </ModalOverlay>;
 }
