@@ -615,13 +615,38 @@ describe('ComfyUI 任务恢复合同', () => {
     expect(promptCalls()).toHaveLength(1);
   });
 
-  it('重开项目不会自动查询待交付视频，新生成前保留独立恢复节点', async () => {
+  it('重开项目直接保存原视频，重复扫描共享一次保存，history 清空也不重投', async () => {
+    configureVideo();
+    const { url } = await executeComfyUIVideoGenerate(params);
+    const queries = mocks.history.mock.calls.length;
+    mocks.history.mockRejectedValue(new Error('history 已清空'));
+    let finish!: () => void;
+    mocks.persist.mockImplementationOnce(async () => {
+      expect(useAppStore.getState().nodes[0].data.mediaTaskStage).toBe('saving');
+      await new Promise<void>((resolve) => { finish = resolve; });
+      return { mediaUrl: 'asset://restored.mp4', sourceUrl: url, filePath: 'restored.mp4' };
+    });
+    await resumePendingTasks('p1');
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    await resumePendingTasks('p1');
+    finish();
+    await vi.waitFor(() => expect(pending()).toEqual([]));
+    expect(useAppStore.getState().nodes[0].data).toMatchObject({ status: 'success', videoUrl: 'asset://restored.mp4' });
+    expect(mocks.persist).toHaveBeenCalledOnce();
+    expect(mocks.persist.mock.calls[0][0]).toBe(url);
+    expect(mocks.history).toHaveBeenCalledTimes(queries);
+    expect(promptCalls()).toHaveLength(1);
+  });
+
+  it('重开后自动保存失败保留视频，新生成前可分离旧任务并手动取回', async () => {
     configureVideo();
     await executeComfyUIVideoGenerate(params);
     const queries = mocks.history.mock.calls.length;
+    mocks.persist.mockRejectedValueOnce(new MediaPersistenceError('磁盘空间不足'));
     await resumePendingTasks('p1');
+    await vi.waitFor(() => expect(useAppStore.getState().nodes[0].data.videoTaskState).toBe('paused'));
     expect(mocks.history).toHaveBeenCalledTimes(queries);
-    expect(useAppStore.getState().nodes[0].data.videoTaskState).toBe('paused');
+    expect(mocks.persist).toHaveBeenCalledOnce();
     useAppStore.getState().updateNodeDataTransient('n1', { prompt: 'new prompt', seedanceRatio: '16:9' });
     prepareVideoNodeGeneration('n1');
     const recovery = useAppStore.getState().nodes.find((node) => node.id !== 'n1')!;
@@ -632,6 +657,24 @@ describe('ComfyUI 任务恢复合同', () => {
     expect(useAppStore.getState().nodes.find((node) => node.id === 'n1')?.data.videoUrl).toBeUndefined();
     expect(promptCalls()).toHaveLength(1);
   });
+
+  it.each(['已停止', '取消待确认', '消息', '提交未知', '另一份已选视频'] as const)(
+    '%s 的节点重开两次也不会唤醒原视频下载或覆盖画布', async (state) => {
+      configureVideo();
+      savePendingTask({ ...task, nodeType: 'ai-video', comfyOutputFile: { filename: 'original.mp4', type: 'output' },
+        comfyRecoveryState: state === '取消待确认' ? 'cancel_pending' : 'save_pending',
+        mediaRecoveryState: state === '提交未知' ? 'submit_unknown' : state === '已停止' ? 'query_paused' : 'delivery_pending',
+        ...(state === '消息' ? { mediaContext: { projectId: 'p1', conversationId: 'c1', messageId: 'm1', deliveryMode: 'message' as const } } : {}) });
+      if (state === '另一份已选视频') useAppStore.getState().updateNodeDataTransient('n1', { status: 'success', videoUrl: 'chosen.mp4' });
+      await resumePendingTasks('p1');
+      await resumePendingTasks('p1');
+      expect(pending()[0]?.taskId).toBe(task.taskId);
+      expect(mocks.persist).not.toHaveBeenCalled();
+      expect(mocks.history).not.toHaveBeenCalled();
+      expect(promptCalls()).toHaveLength(0);
+      if (state === '另一份已选视频') expect(useAppStore.getState().nodes[0].data.videoUrl).toBe('chosen.mp4');
+    },
+  );
 
   it('ComfyUI 明确失败不转成暂停，取消未确认的视频不自动查询或允许新提交', async () => {
     configureVideo();

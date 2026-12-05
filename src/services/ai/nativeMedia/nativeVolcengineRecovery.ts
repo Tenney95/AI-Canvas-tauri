@@ -15,7 +15,7 @@ import { resolveNativeProtocolConnection } from './nativeProtocolConnection';
 import { nativeQueryCredentialProof, resolveNativeQueryContract, resolveNativeRecoveryProtocol } from './nativeProtocolRecovery';
 import { getProviderDefinition } from '../providerCatalogService';
 import { resolveNativeProtocolContext } from './nativeModelProtocolTask';
-import { nativeMediaLocalOutputs } from './nativeMediaCollection';
+import { isSavedComfyVideo, nativeMediaLocalOutputs } from './nativeMediaCollection';
 import { captureNativeMediaLocalResult, readNativeMediaLocalResult } from './nativeMediaLocalResult';
 import { retainNativeMediaOutputs } from '../../indexedDb/nativeMediaCollectionRepository';
 import { nativeBuiltinVideoProtocolDigest, resolveNativeGrsaiVideoRecoveryProtocol } from './nativeBuiltinVideoProtocol';
@@ -69,6 +69,13 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
   if (found.apimartImageBatch) {
     const { resumeNativeApimartImageBatch } = await import('./nativeApimartImageRecovery');
     return resumeNativeApimartImageBatch(operationId, externalSignal);
+  }
+  if (isSavedComfyVideo(found)) {
+    const { deliverNativeMediaCachedResult } = await import('./nativeMediaAutoDelivery');
+    if (!await deliverNativeMediaCachedResult(operationId, context, externalSignal)) {
+      throw new Error('原视频节点或本机成片已变化，未回填');
+    }
+    return;
   }
   if (found.localResults?.length || found.syncDownload || found.submissionKind === 'sync' && found.localResult) {
     let record = await claimNativeMediaRecovery(operationId, context, { signal: externalSignal });

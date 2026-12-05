@@ -144,7 +144,7 @@ export interface ProjectSlice {
   settleProjectTransfer: (ownerId: string, operationId: string, action: 'continue' | 'abandon') => Promise<void>;
   /** 事务提交原媒体结果，保存并重载当前画布；原租约失效时不覆盖其他作品。 */
   commitNativeMediaResult: (record: NativeMediaTaskRecord, relativePath: string, expected: ProjectExpectedContext,
-    signal?: AbortSignal, mode?: 'adopt-saved-image') => Promise<void>;
+    signal?: AbortSignal, mode?: 'adopt-saved-image' | 'adopt-saved-comfy-video') => Promise<void>;
   /** 在冻结本轮生成输入前补齐当前节点和引用素材的落盘身份，不创建历史或提交付费请求。 */
   normalizeNativeMediaGenerationInputs: (nodeId: string, input?: BaseNodeData) => Promise<{
     targetPatch: Partial<BaseNodeData>; nodePatches: Map<string, Partial<BaseNodeData>>;

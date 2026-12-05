@@ -36,6 +36,18 @@ const NORMALIZED_MEDIA_FIELDS = [
   'directorCaptureUrls', 'directorCaptureFilePaths', 'directorCaptureRelativePaths', '__nativeUnavailableMediaFields',
 ] as const satisfies readonly (keyof BaseNodeData)[];
 
+/** 其他节点的轮询状态不参与本次成片回填。位置、输入、产物和节点增删仍须核对。 */
+function onlyOtherNodeProgressChanged(before: Node<BaseNodeData>[], current: Node<BaseNodeData>[], targetId: string): boolean {
+  return before.length === current.length && current.every((node, index) => {
+    const previous = before[index];
+    if (node === previous) return true;
+    if (node.id === targetId || node.id !== previous.id) return false;
+    const { status, error, mediaTaskStage, mediaTaskState, videoTaskState, runninghubStage } = node.data;
+    return configValuesEqual(node, { ...previous, data: { ...previous.data,
+      status, error, mediaTaskStage, mediaTaskState, videoTaskState, runninghubStage } });
+  });
+}
+
 export function createNativeMediaActions(
   set: ProjectSliceSet,
   get: ProjectSliceGet,
@@ -155,7 +167,8 @@ export function createNativeMediaActions(
     commitNativeMediaResult: async (record, relativePath, expected, signal, mode) => {
       signal?.throwIfAborted();
       const scheme = record.fingerprintScheme;
-      const adopting = mode === 'adopt-saved-image';
+      const adopting = mode !== undefined;
+      const adoptVideo = mode === 'adopt-saved-comfy-video';
       const initial = get();
       const clickedNode = adopting ? initial.nodes.find((node) => node.id === record.nodeId) : undefined;
       const clickedMaterial = clickedNode && nativeCanvasMediaInputMaterial(clickedNode, initial, scheme);
@@ -164,12 +177,19 @@ export function createNativeMediaActions(
         || expected.kind !== 'canvas' || expected.canvasId !== record.canvasId || expected.projectId !== record.ownerProjectId
         || !isProjectExpectedContextCurrent(expected, get(), { checkCanvasRevision: false })) throw new Error('原画布已切换，媒体结果已保留');
       if (adopting) {
-        const { nativeMediaLocalOutputs } = await import('../../services/ai/nativeMedia/nativeMediaCollection');
+        const { isSavedComfyVideo, nativeMediaLocalOutputs } = await import('../../services/ai/nativeMedia/nativeMediaCollection');
         const files = nativeMediaLocalOutputs(record);
-        if (record.status !== 'submitted' || record.category !== 'image' || record.origin?.deliveryMode === 'chat'
-          || !clickedNode || clickedNode.data.role === 'source' || clickedNode.data.type !== (record.targetNodeType ?? 'ai-image')
-          || !['ai-image', 'ai-animation', 'ai-panorama'].includes(clickedNode.data.type)
-          || record.syncDownload || files[0]?.category !== 'image' || files[0].relativePath !== relativePath) {
+        if (adoptVideo) {
+          if (!isSavedComfyVideo(record) || clickedNode?.type !== 'ai-video' || clickedNode.data.type !== 'ai-video'
+            || clickedNode.data.role === 'source' || files[0]?.relativePath !== relativePath
+            || clickedNode.data.status === 'success' && (clickedNode.data.videoUrl || clickedNode.data.output || clickedNode.data.filePath)
+              && (clickedNode.data.artifactId !== `native-media-${record.operationId}` || clickedNode.data.relativePath !== relativePath)) {
+            throw new Error('原视频节点或本机成片已变化，未回填');
+          }
+        } else if (record.status !== 'submitted' || record.category !== 'image' || record.origin?.deliveryMode === 'chat'
+            || !clickedNode || clickedNode.data.role === 'source' || clickedNode.data.type !== (record.targetNodeType ?? 'ai-image')
+            || !['ai-image', 'ai-animation', 'ai-panorama'].includes(clickedNode.data.type)
+            || record.syncDownload || files[0]?.category !== 'image' || files[0].relativePath !== relativePath) {
           throw new Error('原图片任务或已保存的候选不匹配，未回填');
         }
       }
@@ -182,7 +202,7 @@ export function createNativeMediaActions(
         const matches = await matchesNativeCanvasMediaInputFingerprint(node, state, scheme, material, record.inputFingerprint);
         const latest = get(), latestNode = latest.nodes.find((item) => item.id === record.nodeId);
         if (!latestNode || !isProjectExpectedContextCurrent(expected, latest, { checkCanvasRevision: false })) throw new Error('原画布或媒体节点已变化，结果已保留');
-        // 手动采用仅允许本次点击之前的输入差异。保存或等待写锁期间的编辑须重新确认。
+        // 采用本机产物只允许本次交付开始前的输入差异，保存或等待写锁期间仍核对目标。
         if ((!matches && !adopting) || (adopting && (latestNode.data !== clickedNode?.data || material !== clickedMaterial))
           || material !== nativeCanvasMediaInputMaterial(latestNode, latest, scheme)) {
           const error = new Error('原媒体节点或参考素材已变化，结果已保留');
@@ -211,13 +231,16 @@ export function createNativeMediaActions(
         const expectedCanvasRevision = runtime.loaded.selection.canvas?.revision;
         const expectedAssetsRevision = runtime.loaded.content.revisions.assets;
         const before = get();
+        let acceptedNodes = before.nodes;
         const assertCurrent = () => {
           controller.signal.throwIfAborted();
           const current = get(), node = current.nodes.find((item) => item.id === record.nodeId);
-          if (nativeRuntime.get(get) !== runtime || !node || current.nodes !== before.nodes || current.edges !== before.edges
+          if (nativeRuntime.get(get) !== runtime || !node || current.nodes !== acceptedNodes
+            && !(adoptVideo && onlyOtherNodeProgressChanged(acceptedNodes, current.nodes, record.nodeId)) || current.edges !== before.edges
             || current.groups !== before.groups || (scheme !== 'media-input-v3' && current.dramaAssets !== before.dramaAssets)
             || nativeCanvasMediaInputMaterial(node, current, scheme) !== material
             || !isProjectExpectedContextCurrent(expected, current, { checkCanvasRevision: false })) throw new Error('原画布在媒体交付期间变化，产物已保留');
+          acceptedNodes = current.nodes;
         };
         unsubscribe = api.subscribe(() => { try { assertCurrent(); } catch { controller.abort(); } });
         assertCurrent();
@@ -300,7 +323,7 @@ export function createNativeMediaActions(
         const { commitNativeMediaDelivery } = await import('../../services/indexedDb/nativeMediaDelivery');
         assertCurrent();
         await commitNativeMediaDelivery({ record, expectedCanvasRevision: canvas.revision, expectedAssetsRevision,
-          ...(adopting ? { adoptSavedImage: { originalInputUnavailable: !matches } } : {}),
+          ...(adopting ? { adoptSaved: { kind: adoptVideo ? 'comfy-video' as const : 'image' as const, originalInputUnavailable: !matches } } : {}),
           document: { nodes, edges: canvas.edges, groups: canvas.groups } }, { signal: controller.signal, onCommitted: (committed) => {
             unsubscribe(); unsubscribe = () => {};
             // 幂等回执不能把前置保存已推进的版本倒退，也不重复投影或记历史。

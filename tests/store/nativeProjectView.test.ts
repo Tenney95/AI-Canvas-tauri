@@ -11,7 +11,7 @@ import { useAppStore } from '../../src/store/useAppStore';
 import { createProjectSlice } from '../../src/store/store.projects';
 import { createHistorySlice } from '../../src/store/store.history';
 import { createNativeEpisode, createNativeProject, convertNativeProjectToSeries, listNativeProjectIdentities, readNativeProjectCapture, readNativeProjectSelection, saveNativeProjectView,
-  EPISODE_CONTENTS, openNativeProjectDatabase, TRANSFER, transact, type NativeProjectAggregate } from '../../src/services/indexedDb/nativeProjectRepository';
+  EPISODE_CONTENTS, EXCHANGE, openNativeProjectDatabase, TRANSFER, transact, type NativeProjectAggregate } from '../../src/services/indexedDb/nativeProjectRepository';
 import { prepareNativeMediaTask, recordNativeMediaSubmission, listNativeMediaTasks } from '../../src/services/indexedDb/nativeMediaTaskRepository';
 import * as nativeDelivery from '../../src/services/indexedDb/nativeMediaDelivery';
 import { readNativeOutputHistory } from '../../src/services/indexedDb/nativeOutputHistory';
@@ -185,13 +185,15 @@ describe('新项目 Store 媒体投递与自动保存串行', () => {
       loadAgentTasksForProject: vi.fn(async () => {}), loadProjectMemoriesForProject: vi.fn(async () => {}),
     } as unknown as AppState));
   }
-  async function fixture(sourceType: 'ai-video' | 'ai-image' | 'ai-animation' | 'ai-panorama' | 'ai-audio' = 'ai-video', music = false, lastViewedAt?: number) {
+  async function fixture(source: 'ai-video' | 'comfy-video' | 'ai-image' | 'ai-animation' | 'ai-panorama' | 'ai-audio' = 'ai-video', music = false, lastViewedAt?: number) {
+    const comfy = source === 'comfy-video', sourceType = comfy ? 'ai-video' : source;
     const initial = await createNativeProject({ projectId, name: '隔离剧集', kind: 'series' });
     const first = await createNativeEpisode({ projectId, expectedProjectEpoch: initial.project.epoch, episodeId: episodeA, canvasId: canvasA, name: '第一集' });
     const aggregate = await createNativeEpisode({ projectId, expectedProjectEpoch: first.project.epoch, episodeId: episodeB, canvasId: canvasB, name: '第二集' });
     await saveNativeProjectView({ projectId, expectedProjectEpoch: aggregate.project.epoch, canvasId: canvasA, episodeId: episodeA,
       expectedCanvasEpoch: 1, expectedCanvasRevision: 0, document: { nodes: [{ ...sourceNode(), type: sourceType, data: { ...sourceNode().data, type: sourceType,
-        ...(music ? { provider: 'apimart', model: 'apimart/flowmusic', musicTitle: '上一首', musicLyrics: '旧歌词', musicClipId: 'old-clip' } : {}) } }], edges: [], groups: [] } });
+        ...(music ? { provider: 'apimart', model: 'apimart/flowmusic', musicTitle: '上一首', musicLyrics: '旧歌词', musicClipId: 'old-clip' } : {}),
+        ...(comfy ? { provider: 'comfyui', model: 'workflow/fixture', workflowId: 'fixture' } : {}) } }], edges: [], groups: [] } });
     const store = fixtureStore(aggregate);
     expect(await store.getState().switchProject(canvasA)).toBe(canvasA);
     const context = store.getState().projectExecutionContext;
@@ -205,13 +207,16 @@ describe('新项目 Store 媒体投递与自动保存串行', () => {
     if (!document) throw new Error('fixture document unavailable');
     const state = store.getState();
     const fingerprint = await sha256BytesHex(new TextEncoder().encode(
-      nativeCanvasMediaInputMaterial(state.nodes[0], state, sourceType === 'ai-video' ? 'video-input-v1' : 'media-input-v3'),
+      nativeCanvasMediaInputMaterial(state.nodes[0], state, sourceType === 'ai-video' && !comfy ? 'video-input-v1' : 'media-input-v3'),
     ));
     const category = sourceType === 'ai-audio' ? 'audio' : sourceType === 'ai-video' ? 'video' : 'image';
-    const prepared = await prepareNativeMediaTask({ context, operationId: crypto.randomUUID(), nodeId: 'video-node', providerConfigId: music ? 'apimart' : 'volcengine',
+    const prepared = await prepareNativeMediaTask({ context, operationId: crypto.randomUUID(), nodeId: 'video-node', providerConfigId: comfy ? 'comfyui' : music ? 'apimart' : 'volcengine',
       providerBase: 'https://provider.example/api/v3', category, sourceCanvasRevision: document.revision, inputFingerprint: fingerprint,
       ...(sourceType !== 'ai-video' ? { fingerprintScheme: 'media-input-v3', modelRef: music ? 'apimart/flowmusic' : 'volcengine/fixture',
         protocolDigest: 'b'.repeat(64), requestFingerprint: 'c'.repeat(64) } : {}),
+      ...(comfy ? { submissionKind: 'async', fingerprintScheme: 'media-input-v3', modelRef: 'workflow/fixture',
+        recovery: { kind: 'workflow', workflowId: 'fixture', digest: 'b'.repeat(64) },
+        protocolDigest: 'b'.repeat(64), requestFingerprint: 'c'.repeat(64) } as const : {}),
       ...(music ? { submissionKind: 'async', recovery: { kind: 'builtin-audio', modelId: 'flowmusic', digest: 'b'.repeat(64) } } as const : {}) });
     const receipt = await recordNativeMediaSubmission(prepared.operationId, prepared.lease, { taskId: 'original-paid-task' });
     const originalHistory = { nodes: [], edges: [], groups: [] };
@@ -703,6 +708,82 @@ describe('新项目 Store 媒体投递与自动保存串行', () => {
     const retained = await retainNativeMediaOutputs(receipt, [file]);
     await expect(store.getState().commitNativeMediaResult(retained, `media/${'e'.repeat(64)}.png`, context, undefined, 'adopt-saved-image')).rejects.toThrow();
     expect(await listNativeMediaTasks(projectId)).toMatchObject([{ status: 'submitted', localResults: [file] }]);
+    expect(await readNativeOutputHistory(canvasA)).toEqual([]);
+  });
+
+  it.each(['progress', 'replacement', 'other-edit'] as const)('ComfyUI 本机视频在交付期间处理 %s，保留当前输入和其他节点', async (change) => {
+    const { store, context, receipt } = await fixture('comfy-video');
+    const file = { category: 'video' as const, relativePath: mediaPath, bytes: 10, sha256: 'a'.repeat(64) };
+    const retained = await retainNativeMediaOutputs(receipt, [file]);
+    const other = { ...sourceNode(), id: 'other-comfy-task' };
+    store.setState(({ nodes }) => ({ nodes: [
+      { ...nodes[0], data: { ...nodes[0].data, prompt: '下一轮的提示词' } }, other,
+    ] }));
+    const paused = pauseBeforeDatabaseCommit();
+    const delivery = store.getState().commitNativeMediaResult(retained, mediaPath, context, undefined, 'adopt-saved-comfy-video');
+    await Promise.race([paused.entered.promise, delivery.then(() => { throw new Error('expected pending delivery'); })]);
+    store.setState(({ nodes }) => ({ nodes: nodes.map((node) => {
+      if (change === 'replacement') return node.id === receipt.nodeId ? { ...node, data: { ...node.data, videoUrl: 'replacement.mp4' } } : node;
+      return node.id === other.id ? { ...node, data: { ...node.data,
+        ...(change === 'progress' ? { mediaTaskStage: 'saving' as const } : { prompt: '另一个镜头的新输入' }) } } : node;
+    }) }));
+    paused.gate.resolve(undefined);
+    if (change === 'progress') {
+      await delivery;
+      expect(store.getState().nodes).toMatchObject([
+        { data: { prompt: '下一轮的提示词', status: 'success', videoUrl: mediaUrl } },
+        { data: { mediaTaskStage: 'saving' } },
+      ]);
+      expect(await listNativeMediaTasks(projectId)).toMatchObject([{ operationId: receipt.operationId, status: 'delivered' }]);
+      expect(await readNativeOutputHistory(canvasA)).toMatchObject([{ entry: { prompt: '', params: { originalInputUnavailable: true } } }]);
+    } else {
+      await expect(delivery).rejects.toThrow();
+      expect(await listNativeMediaTasks(projectId)).toMatchObject([{ operationId: receipt.operationId, status: 'submitted', localResults: [file] }]);
+      expect(await readNativeOutputHistory(canvasA)).toEqual([]);
+    }
+  });
+
+  it('同节点已切换到其他成片或已有更新回执，旧 ComfyUI 视频无法覆盖', async () => {
+    const { store, context, receipt } = await fixture('comfy-video');
+    const file = { category: 'video' as const, relativePath: mediaPath, bytes: 10, sha256: 'a'.repeat(64) };
+    const retained = await retainNativeMediaOutputs(receipt, [file]);
+    const nodes = store.getState().nodes;
+    store.setState({ nodes: nodes.map((node) => ({ ...node, data: { ...node.data, status: 'success', videoUrl: 'user-choice.mp4' } })) });
+    const save = () => store.getState().commitNativeMediaResult(retained, mediaPath, context, undefined, 'adopt-saved-comfy-video');
+    await expect(save()).rejects.toThrow('原视频节点或本机成片已变化');
+    expect(store.getState().nodes[0].data.videoUrl).toBe('user-choice.mp4');
+    store.setState({ nodes });
+    const paused = pauseBeforeDatabaseCommit();
+    const delivery = save();
+    await Promise.race([paused.entered.promise, delivery.then(() => { throw new Error('expected pending delivery'); })]);
+    // 模拟旧版本留下两轮记录；新回执在领取租约和最终投递之间出现。
+    const laterId = crypto.randomUUID(), db = (await openNativeProjectDatabase(false, {}))!;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(EXCHANGE, 'readwrite');
+        tx.objectStore(EXCHANGE).put({ ...receipt, operationId: laterId,
+          projectId: receipt.projectId.replace(receipt.operationId, laterId), sourceCanvasRevision: receipt.sourceCanvasRevision + 1 });
+        tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error);
+      });
+    } finally { db.close(); }
+    paused.gate.resolve(undefined);
+    await expect(delivery).rejects.toThrow('原媒体任务已变化');
+    expect(await readNativeOutputHistory(canvasA)).toEqual([]);
+    expect(await listNativeMediaTasks(projectId)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ operationId: receipt.operationId, status: 'submitted', localResults: [file] }),
+      expect.objectContaining({ operationId: laterId, status: 'submitted' }),
+    ]));
+  });
+
+  it('混合媒体回执不能当作一批 ComfyUI 视频自动采用', async () => {
+    const { store, context, receipt } = await fixture('comfy-video');
+    const sha256 = 'b'.repeat(64);
+    const retained = await retainNativeMediaOutputs(receipt, [
+      { category: 'video', relativePath: mediaPath, bytes: 10, sha256: 'a'.repeat(64) },
+      { category: 'image', relativePath: `media/${sha256}.png`, bytes: 10, sha256 },
+    ]);
+    await expect(store.getState().commitNativeMediaResult(retained, mediaPath, context, undefined, 'adopt-saved-comfy-video'))
+      .rejects.toThrow('原视频节点或本机成片已变化');
     expect(await readNativeOutputHistory(canvasA)).toEqual([]);
   });
 

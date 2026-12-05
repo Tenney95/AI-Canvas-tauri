@@ -29,6 +29,7 @@ import { createNativeWorkflowReceipt, readNativeWorkflowReceipt, beginNativeWork
   retainNativeWorkflowTaskOutputs, DYNAMIC_COMFY_WORKFLOW_MODEL_REF, isNativeWorkflowReceiptFor, validateNativeWorkflowReceipt } from '../../../src/services/indexedDb/nativeWorkflowRepository';
 import { nativeWorkflowDigest, nativeComfyOutputFiles, submitNativeWorkflowTask, resumeNativeWorkflowTask, isNativeWorkflowExecution } from '../../../src/services/ai/nativeMedia/nativeWorkflowTasks';
 import { registerNativeVideoSubmissionGuard } from '../../../src/services/ai/nativeMedia/nativeVideoSubmissionGuard';
+import { resumeNativeMediaLocalResults } from '../../../src/services/ai/nativeMedia/nativeMediaAutoDelivery';
 
 const base = 'http://127.0.0.1:8188';
 const output = (letter: string) => ({ relativePath: `media/${letter.repeat(64)}.png`, bytes: 12, sha256: letter.repeat(64), category: 'image' as const });
@@ -106,10 +107,11 @@ it.each([undefined, 'default'])('动态 ComfyUI 续查绑定原服务器 %s，�
   expect((await listNativeMediaTasks(context.projectId))[0]).toMatchObject({ status: 'delivered', localResults: [output('a')] });
   expect(submit).toHaveBeenCalledOnce();
 });
-it('新项目 ComfyUI 视频在落盘前切换保存中，保存失败且 history 清空仍可续取原视频', async () => {
+it.each(['手动继续', '节点释放', '重开画布', '另选历史视频'] as const)('新项目 ComfyUI 视频保存中断且 history 清空后的%s', async (trigger) => {
   const { context, descriptor } = await fixture();
   const nodeId = 'video-node', promptId = 'original-video-prompt';
-  const video = { id: nodeId, type: 'ai-video', data: { status: 'loading', mediaTaskStage: undefined as string | undefined } };
+  const video = { id: nodeId, type: 'ai-video', data: { type: 'ai-video', status: 'loading', videoUrl: 'previous.mp4',
+    mediaTaskState: undefined as string | undefined, mediaTaskStage: undefined as string | undefined } };
   const progress: Partial<Record<string, { projectId: string; requestId: string; promptId: string }>> = {
     [nodeId]: { projectId: context.canvasId, requestId: 'original-progress', promptId },
   };
@@ -146,11 +148,60 @@ it('新项目 ComfyUI 视频在落盘前切换保存中，保存失败且 histor
 
   driver.query.mockRejectedValue(new Error('history 已清空'));
   video.data.mediaTaskStage = undefined;
-  await resumeNativeWorkflowTask(record.operationId);
+  if (trigger === '手动继续') await resumeNativeWorkflowTask(record.operationId);
+  else {
+    video.data.status = 'idle';
+    // 原输出已确定，工作流编辑或移除后仍能从原受信服务器取件。
+    driver.state.workflows = [];
+    const options = trigger === '节点释放' ? { nodeId } : {};
+    if (trigger === '重开画布') driver.state.projectExecutionContext = { ...context, runtimeEpoch: 'restarted' };
+    await resumeNativeMediaLocalResults(context.canvasId, { ...options, isNodeBusy: () => true });
+    expect(driver.persist).toHaveBeenCalledOnce();
+    const config = driver.state.config;
+    driver.state.config = { providers: {}, comfyUIUrl: 'http://127.0.0.1:8189' };
+    await resumeNativeMediaLocalResults(context.canvasId, options);
+    expect(driver.persist).toHaveBeenCalledOnce();
+    driver.state.config = config;
+    driver.persist.mockRejectedValueOnce(new Error('本机目录仍不可写'));
+    await resumeNativeMediaLocalResults(context.canvasId, options);
+    expect(video.data).toMatchObject({ status: 'idle', mediaTaskState: 'delivery_pending', videoUrl: 'previous.mp4' });
+    expect(driver.persist).toHaveBeenCalledTimes(2);
+    if (trigger === '另选历史视频') {
+      driver.persist.mockImplementationOnce(async () => {
+        video.data = { ...video.data, status: 'success', videoUrl: 'chosen.mp4', mediaTaskState: undefined, mediaTaskStage: undefined };
+        for (const listener of driver.listeners) listener();
+        return { filePath: file.relativePath };
+      });
+      await resumeNativeMediaLocalResults(context.canvasId, options);
+      await resumeNativeMediaLocalResults(context.canvasId, options);
+      expect(driver.persist).toHaveBeenCalledTimes(3);
+      expect(commit).not.toHaveBeenCalled();
+      expect(video.data).toMatchObject({ status: 'success', videoUrl: 'chosen.mp4', mediaTaskStage: undefined });
+      expect(driver.query).toHaveBeenCalledOnce(); expect(submit).toHaveBeenCalledOnce();
+      return;
+    }
+    await Promise.all([resumeNativeMediaLocalResults(context.canvasId, options), resumeNativeMediaLocalResults(context.canvasId, options)]);
+    expect(driver.persist).toHaveBeenCalledTimes(3);
+  }
   expect(commit).toHaveBeenCalledWith(expect.objectContaining({ operationId: record.operationId }), file.relativePath,
-    context, expect.any(AbortSignal));
+    driver.state.projectExecutionContext, expect.any(AbortSignal), 'adopt-saved-comfy-video');
   expect(driver.query).toHaveBeenCalledTimes(1);
   expect(submit).toHaveBeenCalledOnce();
+});
+it('新项目视频仅有 promptId 时不自动查 history 或提交，仍允许手动续查', async () => {
+  const { context, descriptor } = await fixture('video');
+  const nodeId = 'video-node', mediaTaskState = 'paused';
+  driver.state.nodes = [{ id: nodeId, type: 'ai-video', data: { type: 'ai-video', status: 'idle', mediaTaskState } }];
+  driver.query.mockRejectedValue(new Error('history 暂时不可用'));
+  const submit = vi.fn(async () => ({ taskId: 'original-video' }));
+  await expect(submitNativeWorkflowTask({ nodeId, descriptor, requestMaterial: {}, beforeSubmit: () => {}, submit }))
+    .rejects.toMatchObject({ name: 'NativeMediaTaskPending' });
+  const [record] = await listNativeMediaTasks(context.projectId);
+  await resumeNativeMediaLocalResults(context.canvasId);
+  expect((await listNativeMediaTasks(context.projectId))[0]).toMatchObject({ operationId: record.operationId, lease: record.lease, revision: record.revision });
+  expect(driver.persist).not.toHaveBeenCalled(); expect(driver.query).toHaveBeenCalledOnce();
+  await expect(resumeNativeWorkflowTask(record.operationId)).rejects.toThrow('history 暂时不可用');
+  expect(driver.query).toHaveBeenCalledTimes(2); expect(submit).toHaveBeenCalledOnce();
 });
 it.each([['image', 'images', 'png'], ['video', 'videos', 'mp4'], ['audio', 'audio', 'wav']] as const)(
   '新项目 %s 确认远端产物后按设置释放本机显存，释放响应不阻塞交付', async (category, key, extension) => {

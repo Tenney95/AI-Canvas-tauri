@@ -4,7 +4,7 @@ import type { CanvasContext } from '../../../types/project';
 import type { NativeMediaTaskRecord } from '../../indexedDb/nativeMediaTaskRepository';
 import { ACTIVE_NATIVE_MEDIA_STATES, claimNativeMediaRecovery, listNativeMediaTasks,
   readAvailableNativeMediaTask } from '../../indexedDb/nativeMediaTaskRepository';
-import { nativeMediaLocalOutputs } from './nativeMediaCollection';
+import { isSavedComfyVideo, nativeMediaLocalOutputs } from './nativeMediaCollection';
 import { nativeImageBatchSettled } from './nativeImageBatch';
 import { readNativeMediaLocalResult } from './nativeMediaLocalResult';
 import { captureLegacyCanvasContext, isProjectExpectedContextCurrent } from '../../projectExecutionContext';
@@ -14,6 +14,7 @@ import { readNativeMediaRecoverySummary } from './nativeMediaRecoverySummary';
 const deliveries = new Map<string, Promise<boolean>>();
 const autoDeliveryStates = [...ACTIVE_NATIVE_MEDIA_STATES, 'failed'] as const;
 type BoundQuery = (record: NativeMediaTaskRecord, context: CanvasContext, signal: AbortSignal) => Promise<boolean>;
+type OriginalQuery = 'ccc' | 'retained-comfy-video' | 'protocol-auto';
 type ShowPausedProtocol = (record: NativeMediaTaskRecord, context: CanvasContext, saving: boolean) => void;
 interface DeliveryQueue { repeat: boolean; nodes: Set<string> | null; allowOriginalCccTaskQuery: boolean; queryProtocol?: BoundQuery; promise: Promise<void> }
 const queues = new Map<string, DeliveryQueue>();
@@ -36,6 +37,11 @@ function current(context: CanvasContext, signal?: AbortSignal): void {
 function completeLocalSet(record: NativeMediaTaskRecord): boolean {
   return !!record.localResults?.length || record.submissionKind === 'sync' && !!record.localResult
     || !!record.apimartImageBatch && nativeImageBatchSettled(record.apimartImageBatch) && nativeMediaLocalOutputs(record).length > 0;
+}
+
+function isComfyVideoWorkflow(record: NativeMediaTaskRecord): boolean {
+  return record.status === 'submitted' && record.category === 'video' && record.providerConfigId === 'comfyui'
+    && record.recovery?.kind === 'workflow' && !record.targetNodeType && record.origin?.deliveryMode !== 'chat';
 }
 
 /** 仅由具有原凭据证明的版本化查询合同进入自动网络恢复。 */
@@ -106,7 +112,7 @@ async function protectedSuccess(record: NativeMediaTaskRecord): Promise<boolean>
 
 /** 默认只消费本机文件；远端查询必须由原画布协调器明确启用。 */
 export function deliverNativeMediaCachedResult(operationId: string, context: CanvasContext, signal?: AbortSignal,
-  isNodeBusy?: (canvasId: string, nodeId: string) => boolean, query?: 'ccc' | 'protocol-auto'): Promise<boolean> {
+  isNodeBusy?: (canvasId: string, nodeId: string) => boolean, query?: OriginalQuery, showPaused?: ShowPausedProtocol): Promise<boolean> {
   const key = `${context.projectId}/${context.canvasId}/${context.runtimeEpoch}/${operationId}`;
   const existing = deliveries.get(key); if (existing) return existing;
   const externalSignal = signal, controller = new AbortController(), abort = () => controller.abort();
@@ -114,6 +120,7 @@ export function deliverNativeMediaCachedResult(operationId: string, context: Can
   signal = controller.signal;
   let unsubscribe = () => {};
   let committing: { artifactId: string; relativePath: string; rootRef?: string } | undefined;
+  let restoreSaving: (() => void) | undefined;
   const work = (async () => {
     current(context, signal);
     let record = await readAvailableNativeMediaTask(context.projectId, context.canvasId, operationId, { signal });
@@ -124,16 +131,33 @@ export function deliverNativeMediaCachedResult(operationId: string, context: Can
     const targetData = target?.data;
     const products = targetData ? productFields.map((field) => targetData[field]) : undefined;
     const chatOnly = record.origin?.deliveryMode === 'chat';
-    // 回执已经冻结整批原图时，用当前节点输入接收结果。需要续查或提升的任务仍核对原输入。
-    const targetType = record.targetNodeType ?? 'ai-image';
+    // 已冻结的本机成片和原图可以交付给原节点；需要继续查询的任务仍核对原输入。
+    const targetType = record.targetNodeType ?? `ai-${record.category}`;
     const adoptSavedImage = record.status === 'submitted' && record.category === 'image' && !chatOnly
       && !record.syncDownload && completeLocalSet(record) && ['ai-image', 'ai-animation', 'ai-panorama'].includes(targetType);
-    if (adoptSavedImage && (target?.type !== targetType || targetData?.type !== targetType || targetData.role === 'source')) return false;
+    const savedVideo = isSavedComfyVideo(record);
+    const resumeComfyFiles = !completeLocalSet(record) && isComfyVideoWorkflow(record) && query === 'retained-comfy-video';
+    const comfyVideo = savedVideo || resumeComfyFiles;
+    if ((adoptSavedImage || comfyVideo) && (target?.type !== targetType || targetData?.type !== targetType || targetData.role === 'source')) return false;
+    const original = record;
+    const markSaving = () => {
+      current(context, signal);
+      if (isNodeBusy?.(context.canvasId, targetId)) throw new DOMException('原节点正在处理', 'AbortError');
+      useAppStore.getState().updateNodeDataTransient(targetId, { status: 'loading', mediaTaskState: undefined, mediaTaskStage: 'saving' });
+      restoreSaving = () => {
+        const state = useAppStore.getState(), live = state.nodes.find((node) => node.id === targetId);
+        if (!controller.signal.aborted && !isNodeBusy?.(context.canvasId, targetId) && live?.data.status === 'loading' && live.data.mediaTaskStage === 'saving') {
+          if (showPaused) showPaused(original, context, true);
+          else state.updateNodeDataTransient(targetId, { status: 'idle', mediaTaskStage: undefined, mediaTaskState: 'delivery_pending' });
+        }
+      };
+    };
     unsubscribe = useAppStore.subscribe(() => {
       const state = useAppStore.getState(), live = state.nodes.find((node) => node.id === targetId);
       if (!isProjectExpectedContextCurrent(context, state, { checkCanvasRevision: false })) { controller.abort(); return; }
+      if (comfyVideo && isNodeBusy?.(context.canvasId, targetId)) { controller.abort(); return; }
       if (!chatOnly && (!live || !target || live.type !== target.type || live.data.role !== targetData?.role
-        || (adoptSavedImage && live.data.status === 'success' && targetData?.status !== 'success')
+        || ((adoptSavedImage || comfyVideo) && live.data.status === 'success' && targetData?.status !== 'success')
         || productFields.some((field, ordinal) => live.data[field] !== products?.[ordinal]))) {
         // Store在IDB complete内同步发布的本op原文件是本次成功，不作为用户替换而取消。
         if (committing && live?.data.status === 'success' && live.data.artifactId === committing.artifactId
@@ -145,7 +169,14 @@ export function deliverNativeMediaCachedResult(operationId: string, context: Can
     });
     if (await protectedSuccess(record)) return false;
     current(context, signal);
-    if (!chatOnly && !adoptSavedImage) {
+    if (resumeComfyFiles) {
+      const { resumeNativeWorkflowTask } = await import('./nativeWorkflowTasks');
+      await resumeNativeWorkflowTask(operationId, signal, { expected: record, onSaving: markSaving,
+        onCommitting: (ready, relativePath) => { committing = { artifactId: `native-media-${ready.operationId}`, relativePath, rootRef: ready.resultRootRef }; } });
+      restoreSaving = undefined;
+      return true;
+    }
+    if (!chatOnly && !adoptSavedImage && !savedVideo) {
       if (!useAppStore.getState().nodes.some((node) => node.id === targetId)) return false;
       const { assertNativeVideoSubmissionInput } = await import('./nativeVideoSubmission');
       current(context, signal);
@@ -176,13 +207,19 @@ export function deliverNativeMediaCachedResult(operationId: string, context: Can
       if (!retained) return false; record = retained;
     }
     if (record.status !== 'submitted' || !completeLocalSet(record)) return false;
+    const expectedSubmission = { lease: record.lease, revision: record.revision };
+    const claim = () => claimNativeMediaRecovery(operationId, context, { signal, expectedSubmission });
+    let claimed: NativeMediaTaskRecord | undefined;
+    if (savedVideo) {
+      claimed = await claim();
+      markSaving();
+    }
     const files = nativeMediaLocalOutputs(record);
     for (const file of files) { current(context, signal); await readNativeMediaLocalResult(record.canvasId, file); }
     current(context, signal);
     if (isNodeBusy?.(record.canvasId, record.nodeId)) return false;
     if (record.origin?.deliveryMode !== 'chat' && !useAppStore.getState().nodes.some((node) => node.id === record.nodeId)) return false;
-    const claimed = await claimNativeMediaRecovery(record.operationId, context, { signal,
-      expectedSubmission: { lease: record.lease, revision: record.revision } });
+    claimed ??= await claim();
     current(context, signal);
     if (isNodeBusy?.(claimed.canvasId, claimed.nodeId)) return false;
     if (claimed.origin?.deliveryMode === 'chat') {
@@ -192,13 +229,15 @@ export function deliverNativeMediaCachedResult(operationId: string, context: Can
     } else {
       committing = { artifactId: `native-media-${claimed.operationId}`, relativePath: files[0].relativePath, rootRef: claimed.resultRootRef };
       await useAppStore.getState().commitNativeMediaResult(claimed, files[0].relativePath, context, signal,
-        adoptSavedImage ? 'adopt-saved-image' : undefined);
+        adoptSavedImage ? 'adopt-saved-image' : savedVideo ? 'adopt-saved-comfy-video' : undefined);
+      restoreSaving = undefined;
     }
     // 聊天视图投影失败不把已经提交的原回执误报为未交付。
     try { const { projectNativeMediaMessages } = await import('./nativeMediaMessages'); await projectNativeMediaMessages(); }
     catch { /* 完成回执和画布已提交，后续打开原对话再水化展示。 */ }
     return true;
   })().finally(() => {
+    restoreSaving?.();
     unsubscribe(); externalSignal?.removeEventListener('abort', abort); controller.abort();
     if (deliveries.get(key) === work) deliveries.delete(key);
   });
@@ -223,8 +262,9 @@ export function resumeNativeMediaLocalResults(canvasId: string, options: NativeM
   const controller = new AbortController();
   const unsubscribe = useAppStore.subscribe(() => { if (!isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })) controller.abort(); });
   const attemptedProtocols = new Set<string>();
-  const deliverCached = async (record: NativeMediaTaskRecord, query?: 'ccc') => {
-    const delivered = await deliverNativeMediaCachedResult(record.operationId, context, controller.signal, options.isNodeBusy, query)
+  const attemptedComfyVideos = new Set<string>();
+  const deliverCached = async (record: NativeMediaTaskRecord, query?: OriginalQuery) => {
+    const delivered = await deliverNativeMediaCachedResult(record.operationId, context, controller.signal, options.isNodeBusy, query, options.showPausedProtocol)
       .catch(() => false);
     if (delivered) options.onDelivered?.(context, record.nodeId, record.operationId);
     return delivered;
@@ -248,6 +288,16 @@ export function resumeNativeMediaLocalResults(canvasId: string, options: NativeM
           || options.isNodeBusy?.(canvasId, record.nodeId)) continue;
         if (!ACTIVE_NATIVE_MEDIA_STATES.includes(record.status)) {
           if (record.status === 'failed') await projectStopped(record);
+          continue;
+        }
+        if (isComfyVideoWorkflow(record) && !completeLocalSet(record)) {
+          if (!attemptedComfyVideos.has(record.operationId)) originalQueries.push(record);
+          continue;
+        }
+        if (isSavedComfyVideo(record)) {
+          if (attemptedComfyVideos.has(record.operationId)) continue;
+          attemptedComfyVideos.add(record.operationId);
+          await deliverCached(record);
           continue;
         }
         // 优先全部本机缓存，慢的服务商查询不能挡住同画布已有结果。
@@ -274,6 +324,10 @@ export function resumeNativeMediaLocalResults(canvasId: string, options: NativeM
           if (options.isNodeBusy?.(canvasId, query.nodeId)) continue;
           attemptedProtocols.add(query.operationId);
           await queue.queryProtocol?.(query, context, controller.signal).catch(() => false);
+        } else if (isComfyVideoWorkflow(query)) {
+          if (completeLocalSet(query)) continue;
+          attemptedComfyVideos.add(query.operationId);
+          if (await deliverCached(query, 'retained-comfy-video')) continue;
         } else if (await deliverCached(query, 'ccc')) continue;
         await projectStopped(query);
       }

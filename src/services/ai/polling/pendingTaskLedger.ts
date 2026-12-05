@@ -812,7 +812,12 @@ export async function resumeNativeMediaFromNode(nodeId: string, operationId: str
         await projectNativeMediaMessages().catch(() => undefined);
       }
     } else {
-      store.updateNodeDataTransient(nodeId, { status: 'loading', mediaTaskState: undefined, mediaTaskStage: 'querying' });
+      const savingComfyVideo = original.record.category === 'video' && original.record.providerConfigId === 'comfyui'
+        && original.state === 'delivery_pending';
+      if (savingComfyVideo && useAppStore.getState().nodes.find((item) => item.id === nodeId)?.data !== node.data) {
+        throw new Error('原视频节点已变化，成片已保留');
+      }
+      store.updateNodeDataTransient(nodeId, { status: 'loading', mediaTaskState: undefined, mediaTaskStage: savingComfyVideo ? 'saving' : 'querying' });
       const { resumeNativeVolcengineTask } = await import('../nativeMedia/nativeVolcengineRecovery');
       signal.throwIfAborted();
       await resumeNativeVolcengineTask(operationId, signal, { allowUnstartedStage: false });
@@ -846,9 +851,9 @@ export async function resumeNativeMediaFromNode(nodeId: string, operationId: str
     throw error;
   } finally {
     unsubscribe();
-    cleanupNodePolling(nodeId, signal, !savedImage);
-    release();
+    cleanupNodePolling(nodeId, signal, false);
     finish();
+    release();
   }
 }
 

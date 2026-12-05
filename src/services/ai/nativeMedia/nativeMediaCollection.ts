@@ -7,6 +7,16 @@ import { isNativeMediaContentPath } from './nativeMediaContentPath';
 import { validateNativeAudioContentFile } from '../../nativeAudioContent';
 
 export const MAX_NATIVE_MEDIA_OUTPUTS = 128;
+/** 已取得完整本机成片的原 ComfyUI 画布回执，可以直接交付，无须再查工作流。 */
+export function isSavedComfyVideo(record: NativeMediaTaskRecord): boolean {
+  return record.providerConfigId === 'comfyui' && record.category === 'video' && record.status === 'submitted'
+    && !record.targetNodeType && !record.syncDownload && record.origin?.deliveryMode !== 'chat'
+    && (!record.recovery || record.recovery.kind === 'workflow')
+    && (record.localResults
+      ? record.localResults.length > 0 && record.localResults.every((file) => file.category === 'video')
+      : record.submissionKind === 'sync' && !!record.localResult);
+}
+
 export function validateNativeMediaLocalOutputs(value: readonly NativeMediaLocalOutput[]): void {
   if (!Array.isArray(value) || !value.length || value.length > MAX_NATIVE_MEDIA_OUTPUTS) throw new Error('原媒体产物集合不完整或超过上限');
   for (const file of value) {

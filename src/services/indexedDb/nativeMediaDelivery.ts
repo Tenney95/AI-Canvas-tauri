@@ -11,6 +11,7 @@ import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import { nativeImageBatchResults, nativeImageBatchSettled } from '../ai/nativeMedia/nativeImageBatch';
 import { assertNativeImageBatchCanvas } from '../ai/nativeMedia/nativeImageBatchCanvas';
 import { assertNativeMediaCollectionCanvas } from '../ai/nativeMedia/nativeMediaCollectionCanvas';
+import { isSavedComfyVideo } from '../ai/nativeMedia/nativeMediaCollection';
 import { writeNativeOutputHistory } from './nativeOutputHistory';
 import { readMusicTrackMetadata } from '../nativeAudioContent';
 
@@ -121,7 +122,7 @@ export async function commitNativeMediaMessageDelivery(record: NativeMediaTaskRe
  * 相同请求可只读复核已提交结果，不再次写画布；任务 lease 或内容不同一律拒绝。
  */
 export async function commitNativeMediaDelivery(input: { record: NativeMediaTaskRecord; expectedCanvasRevision: number;
-  expectedAssetsRevision: number; document: CanvasBody; adoptSavedImage?: { originalInputUnavailable: boolean } },
+  expectedAssetsRevision: number; document: CanvasBody; adoptSaved?: { kind: 'image' | 'comfy-video'; originalInputUnavailable: boolean } },
   options: NativeMediaDeliveryOptions = {}): Promise<NativeMediaDeliveryResult> {
   const fixed = structuredClone(input), original = validateNativeMediaTaskRecord(fixed.record);
   if (!hasSubmittedResult(original) || !Number.isSafeInteger(fixed.expectedCanvasRevision)
@@ -148,11 +149,12 @@ export async function commitNativeMediaDelivery(input: { record: NativeMediaTask
         return { record: current, canvasRevision: current.committedCanvasRevision, changeRevision: revision.changeRevision, alreadyCommitted: true };
       }
       if (current.status !== 'submitted' || current.revision !== original.revision) return fail();
-      if (fixed.adoptSavedImage && (current.category !== 'image' || current.origin?.deliveryMode === 'chat'
+      if (fixed.adoptSaved && ((fixed.adoptSaved.kind === 'image' ? current.category !== 'image' : !isSavedComfyVideo(current))
+        || current.origin?.deliveryMode === 'chat'
         || current.nodeId !== original.nodeId || current.inputFingerprint !== original.inputFingerprint
         || !configValuesEqual(current.localResult, original.localResult)
         || isNativeMediaTaskSuperseded(current, await readRelatedNativeMediaTasks(tx, current)))) {
-        return fail('原图片任务已变化，未采用已保存原图');
+        return fail('原媒体任务已变化，未回填已保存的产物');
       }
       await assertNoPendingNativeSharedSync(tx, current.ownerProjectId);
       const { project, canvas, episode } = await readCanvasTarget(tx, current.ownerProjectId, current.canvasId);
@@ -175,6 +177,7 @@ export async function commitNativeMediaDelivery(input: { record: NativeMediaTask
       if (current.apimartImageBatch && resultRelativePath !== nativeImageBatchResults(current)[0]?.relativePath) return fail('图片批次主图不属于原候选集合');
       if (current.localResults && resultRelativePath !== current.localResults[0].relativePath) return fail('媒体主结果不属于原完整产物集合');
       const originalNode = findDeliveryNode(canvas.nodes, current.nodeId);
+      if (fixed.adoptSaved?.kind === 'comfy-video' && originalNode?.data?.role === 'source') return fail();
       const mediaKey = current.category === 'video' ? 'videoUrl' : current.category === 'image' ? 'imageUrl' : 'audioUrl';
       const targetType = current.targetNodeType ?? `ai-${current.category}`;
       if (originalNode?.data?.type !== targetType || target?.data?.type !== targetType
@@ -184,7 +187,7 @@ export async function commitNativeMediaDelivery(input: { record: NativeMediaTask
       const delivered = validateNativeMediaTaskRecord({ ...current, status: 'delivered', deliveryDigest,
         resultRelativePath,
         committedCanvasRevision: updated.revision, revision: increment(current.revision), updatedAt: Date.now() });
-      await writeNativeOutputHistory(tx, delivered, canvas, project.storageRootRef, fixed.adoptSavedImage);
+      await writeNativeOutputHistory(tx, delivered, canvas, project.storageRootRef, fixed.adoptSaved);
       await Promise.all([req(tx.objectStore(CANVASES).put(updated)), req(tx.objectStore(ROOTS).put({ ...project, updatedAt: Date.now() })),
         req(tx.objectStore(REVISIONS).put({ projectId: project.id, changeRevision: increment(revision.changeRevision) })),
         req(store.put(delivered))]);

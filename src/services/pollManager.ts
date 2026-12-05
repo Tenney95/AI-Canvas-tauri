@@ -12,6 +12,7 @@ import { useAppStore } from '../store/useAppStore';
 import type { BaseNodeData } from '../types';
 import type { MediaDownloadAccess, MediaTaskReceipt } from '../types/aiTypes';
 import { sanitizeMediaResultUrls } from './ai/mediaDownloadAccess';
+import { findComfyOutputFile } from './comfyWorkflow/comfyOutputs';
 import { isHistoryMediaDownloadPending } from './historyMediaRecovery';
 import {
   runtime,
@@ -225,6 +226,13 @@ export function abandonHistoryMediaDownload(receipt: MediaTaskReceipt): void {
   }
 }
 
+/** 自动续存只认原 ComfyUI 已确认的视频描述，没有文件时仍走原查询策略。 */
+function hasConfirmedComfyVideo(task: PendingTask): boolean {
+  return task.taskType === 'comfyui' && task.nodeType === 'ai-video' && task.comfyRecoveryState === 'save_pending'
+    && !!task.baseUrl && !!task.comfyOutputFile
+    && !!findComfyOutputFile({ cached: { videos: [task.comfyOutputFile] } }, ['video']);
+}
+
 /**
  * 按现有回执续查原任务或重新下载。已有续查时，旁观者的信号仅取消自己的等待。
  * 发起新生成使用 executeGeneration。
@@ -262,7 +270,8 @@ export function resumeMediaNodeTask(nodeId: string, externalSignal?: AbortSignal
     updatePendingTask(nodeId, { mediaRecoveryState: task.mediaRecoveryState === 'delivery_pending' ? 'delivery_pending' : 'query_paused',
       ...(task.nodeType === 'ai-video' ? { videoRecoveryState: 'paused' as const } : {}) }, task.taskId, task.attemptId);
     if (store.nodes.some((node) => node.id === nodeId)) store.updateNodeDataTransient(nodeId, {
-      status: 'loading', error: undefined, videoTaskState: undefined, mediaTaskState: undefined, mediaTaskStage: 'querying',
+      status: 'loading', error: undefined, videoTaskState: undefined, mediaTaskState: undefined,
+      mediaTaskStage: hasConfirmedComfyVideo(task) ? 'saving' : 'querying',
       ...(task.videoGenerationStartedAt ? { generationStartedAt: task.videoGenerationStartedAt } : {}) });
   } catch (error) {
     return Promise.reject(error);
@@ -343,7 +352,7 @@ export function getPendingTaskCoveredNodeIds(
 
 /**
  * 恢复指定项目下所有待续任务。
- * 未暂停的 loading 任务可续查；暂停和提交未知记录保留，等待用户处理。
+ * 优先续存已确认的 ComfyUI 视频；未暂停的 loading 任务可续查，其余暂停和提交未知记录保留。
  * 调用时机：应用初始化（initFromDb）、切换项目（switchProject）。
  */
 export async function resumePendingTasks(projectId: string): Promise<void> {
@@ -413,7 +422,9 @@ export async function resumePendingTasks(projectId: string): Promise<void> {
       continue;
     }
     if (isRecoverableMediaTask(task)) {
-      if (!task.submitted || !task.taskId || task.mediaSubmissionUncertain) {
+      const confirmedVideo = hasConfirmedComfyVideo(task);
+      if (!task.submitted || !task.taskId || task.mediaSubmissionUncertain
+        || confirmedVideo && task.mediaRecoveryState === 'submit_unknown') {
         pauseMediaTask(receiptForTask(task), undefined, 'submit_unknown');
         continue;
       }
@@ -421,10 +432,20 @@ export async function resumePendingTasks(projectId: string): Promise<void> {
         pauseMediaTask(receiptForTask(task), undefined, 'query_interrupted');
         continue;
       }
+      if (confirmedVideo && !task.mediaContext?.messageId && !task.comfyQueryHttpStatus
+        && task.mediaRecoveryState !== 'query_paused'
+        && nodeData?.type === 'ai-video' && nodeData.role !== 'source' && nodeData.status !== 'success') {
+        // 原项目就绪后只下载已识别的文件。并发扫描共享节点占用，失败由恢复器保留回执。
+        if (!runtime.videoResumePromises.has(task.nodeId) && !isComfyNodeDeliveryActive(projectId, task.nodeId)) {
+          void resumeMediaNodeTask(task.nodeId, undefined, receiptForTask(task)).catch(() => undefined);
+        }
+        continue;
+      }
       if (task.mediaRecoveryState || task.comfyQueryHttpStatus || task.comfyRecoveryState === 'save_pending'
         || (task.nodeType === 'ai-video' && task.videoRecoveryState === 'paused')) {
         pauseMediaTask(receiptForTask(task), undefined,
           task.mediaRecoveryState === 'delivery_pending' || task.comfyRecoveryState === 'save_pending'
+            && !(task.mediaRecoveryState === 'query_paused' && confirmedVideo)
             ? 'delivery_pending' : task.mediaRecoveryReason ?? 'query_interrupted');
         continue;
       }

@@ -126,6 +126,57 @@ describe('新画布异步任务提交边界', () => {
     }
   });
 
+  it.each(['保留上一轮预览', '保存期间另选视频'] as const)('手动续存已落盘的 ComfyUI 视频时显示保存中，%s', async (action) => {
+    const context: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, projectId: 'p2-fixture',
+      projectEpoch: 1, canvasId: 'project-1', canvasEpoch: 1, canvasRevision: 0, episodeId: null, runtimeEpoch: 'video-run' };
+    const operationId = crypto.randomUUID(), sha256 = 'a'.repeat(64);
+    const file = { category: 'video' as const, relativePath: `media/${sha256}.mp4`, sha256, bytes: 320 };
+    const record: NativeMediaTaskRecord = { projectId: 'media-task:' + operationId, kind: 'native-media-task-v1', operationId,
+      ownerProjectId: context.projectId, canvasId: context.canvasId, canvasEpoch: 1, projectEpoch: 1, episodeId: null, nodeId: 'video',
+      category: 'video', inputFingerprint: 'b'.repeat(64), providerConfigId: 'comfyui',
+      providerBase: 'http://127.0.0.1:8188', status: 'submitted', submissionKind: 'async', sourceCanvasRevision: 0,
+      remoteTaskId: 'original-prompt', lease: 'lease', revision: 1, createdAt: 1, updatedAt: 1,
+      localResults: [file], resultRelativePath: file.relativePath };
+    const repository = await import('../../src/services/indexedDb/nativeMediaTaskRepository');
+    const local = await import('../../src/services/ai/nativeMedia/nativeMediaLocalResult');
+    const query = vi.spyOn(await import('../../src/services/ai/nativeMedia/nativeComfyRecovery'), 'resumeNativeComfyTask');
+    vi.spyOn(repository, 'listNativeMediaTasks').mockResolvedValue([record]);
+    vi.spyOn(repository, 'readAvailableNativeMediaTask').mockResolvedValue(record);
+    vi.spyOn(repository, 'claimNativeMediaRecovery').mockResolvedValue(record);
+    vi.spyOn(await import('../../src/services/ai/nativeMedia/nativeMediaAutoDelivery'), 'resumeNativeMediaLocalResults').mockResolvedValue();
+    const read = vi.spyOn(local, 'readNativeMediaLocalResult').mockImplementation(async () => {
+      expect(useAppStore.getState().nodes[0].data.mediaTaskStage).toBe('saving');
+      if (action === '保存期间另选视频') {
+        useAppStore.getState().updateNodeDataTransient('video', { status: 'success', videoUrl: 'selected.mp4' });
+      }
+    });
+    const commit = vi.fn(async () => {
+      useAppStore.getState().updateNodeDataTransient('video', { status: 'success', videoUrl: file.relativePath,
+        relativePath: file.relativePath, artifactId: `native-media-${operationId}` });
+    });
+    useAppStore.setState({ projectExecutionContext: context, commitNativeMediaResult: commit,
+      nodes: [{ id: 'video', type: 'ai-video', position: { x: 0, y: 0 },
+        data: { type: 'ai-video', label: '视频', status: 'idle', videoUrl: 'previous-preview.mp4' } }] });
+    try {
+      await refreshNativeMediaNodeRecovery(context, 'video', operationId);
+      const resume = resumeNativeMediaFromNode('video', operationId);
+      if (action === '保存期间另选视频') {
+        await expect(resume).rejects.toThrow();
+        expect(commit).not.toHaveBeenCalled();
+        expect(useAppStore.getState().nodes[0].data.videoUrl).toBe('selected.mp4');
+        expect(query).not.toHaveBeenCalled();
+        return;
+      }
+      await resume;
+      expect(read).toHaveBeenCalledExactlyOnceWith(context.canvasId, file);
+      expect(commit).toHaveBeenCalledExactlyOnceWith(record, file.relativePath, context, expect.any(AbortSignal), 'adopt-saved-comfy-video');
+      expect(useAppStore.getState().nodes[0].data.artifactId).toBe(`native-media-${operationId}`);
+      expect(useAppStore.getState().nodes[0].data.videoUrl).toBe(file.relativePath);
+      expect(query).not.toHaveBeenCalled();
+      expect(getNativeMediaNodeRecovery('video')).toBeUndefined();
+    } finally { clearNativeMediaNodeRecovery(context, 'video', operationId); }
+  });
+
   function seedSavedImageBatch() {
     const context: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, projectId: 'p2-fixture',
       projectEpoch: 3, canvasId: 'project-1', canvasEpoch: 2, canvasRevision: 4, episodeId: null, runtimeEpoch: 'image-run' };

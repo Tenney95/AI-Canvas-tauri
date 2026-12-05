@@ -13,7 +13,7 @@ import type { AppConfig, BaseNodeData, ImagePostProcess } from '../types';
 import { MAX_IMAGE_BATCH_COUNT, type GenerationRecovery, type MediaTaskReceipt, type TextGenerationResult } from '../types/aiTypes';
 import { generateText, generateTextResult, generateImage, generateImagesBatch, generateVideo, generateAudio, buildPanoramaPrompt } from './aiService';
 import { persistAudioGenerationResult } from './ai/generateAudio';
-import { moveToTrash, persistMediaUrlToProjectData, type PersistedProjectMedia } from './fileService';
+import { MediaPersistenceError, moveToTrash, persistMediaUrlToProjectData, type PersistedProjectMedia } from './fileService';
 import {
   applyImageBatchResults,
   failImageBatchNodes,
@@ -828,8 +828,20 @@ export async function executeGeneration(
       }
       if (taskReceipt) store.updateNodeDataTransient(nodeId, { mediaTaskStage: 'saving' });
       const signal = beginMediaSaving();
+      const saveVideo = (projectId: string) => persistMediaUrlToProjectData(result.url, projectId, 'ai-video', data.label,
+        { mediaDownloadAccess: result.mediaDownloadAccess, signal });
       const persisted = getCloudWorkflowPersistedOutput(result.workflowApiOutputs ?? result.runninghubOutputs, result.url) ?? (submittingProjectId
-        ? await persistMediaUrlToProjectData(result.url, submittingProjectId, 'ai-video', data.label, { mediaDownloadAccess: result.mediaDownloadAccess, signal })
+        ? await saveVideo(submittingProjectId).catch(async (error: unknown) => {
+          if (!localComfyTask || !taskReceipt || !isStillCurrentSubmission() || !(error instanceof MediaPersistenceError)) throw error;
+          const transient = error.failureKind === 'network' || error.failureKind === 'timeout' || error.failureKind === 'http'
+            && (error.httpStatus === 408 || error.httpStatus === 429 || (error.httpStatus ?? 0) >= 500);
+          if (!transient) throw error;
+          if (lease) await assertLease();
+          const retained = getPendingTasksForProject(submittingProjectId).find((task) => sameHistoryMediaTask(task, taskReceipt));
+          if (!isStillCurrentSubmission() || retained?.taskType !== 'comfyui' || !isHistoryMediaDownloadPending(retained)
+            || !retained.comfyOutputFile || retained.mediaRecoveryState === 'query_paused') throw error;
+          return saveVideo(submittingProjectId);
+        })
         : { mediaUrl: result.url, sourceUrl: result.url });
       if (lease) await assertLease();
       if (!isStillCurrentSubmission()) {
@@ -1098,7 +1110,7 @@ export async function executeGeneration(
     }
     if (videoOwner && videoSubmissionOwners.get(submissionKey) === videoOwner) videoSubmissionOwners.delete(submissionKey);
     if (cloudGuard) completeCanvasDerivation(cloudGuard);
-    endOperation?.();
     generationFinished?.();
+    endOperation?.();
   }
 }

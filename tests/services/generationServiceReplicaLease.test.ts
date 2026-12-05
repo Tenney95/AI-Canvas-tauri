@@ -36,7 +36,10 @@ vi.mock('../../src/services/ai/mediaModelCapabilities', async (original) => ({
   ...await original<typeof import('../../src/services/ai/mediaModelCapabilities')>(),
   resolveImageOutputsPerJob: mocks.imageOutputs,
 }));
-vi.mock('../../src/services/fileService', () => ({ persistMediaUrlToProjectData: mocks.persist, moveToTrash: mocks.moveToTrash }));
+vi.mock('../../src/services/fileService', async (importOriginal) => ({
+  MediaPersistenceError: (await importOriginal<typeof import('../../src/services/fileService')>()).MediaPersistenceError,
+  persistMediaUrlToProjectData: mocks.persist, moveToTrash: mocks.moveToTrash,
+}));
 vi.mock('../../src/services/imageBatchService', () => ({ applyImageBatchResults: mocks.applyBatch,
   failImageBatchNodes: vi.fn(), prepareImageBatchNodes: mocks.prepareBatch }));
 vi.mock('../../src/services/projectSettingsService', () => ({ getProjectModelKind: () => 'video', parseProjectModelRef: () => undefined,
@@ -916,6 +919,36 @@ describe('ComfyUI 图片与音频交付边界', () => {
 
 describe('跨媒体异步任务交付确认', () => {
   const receipt = { projectId: 'p', nodeId: 'video', taskId: 'original', attemptId: 'first' };
+
+  it('普通项目的 ComfyUI 成片下载瞬断时自动再保存一次，只回填当前回执', async () => {
+    const { MediaPersistenceError } = await import('../../src/services/fileService');
+    const url = 'http://comfy.test/view?filename=movie.mp4&type=output';
+    mocks.store.nodes[0].data = { ...data(), provider: 'comfyui', model: 'comfyui/workflow', workflowId: 'wf' };
+    mocks.tasks = [{ ...receipt, provider: 'comfyui', taskType: 'comfyui', nodeType: 'ai-video', submitted: true,
+      baseUrl: 'http://comfy.test', comfyRecoveryState: 'save_pending', comfyOutputFile: { filename: 'movie.mp4', type: 'output' } }];
+    mocks.generate.mockResolvedValueOnce({ url, taskReceipt: receipt });
+    mocks.persist.mockRejectedValueOnce(new MediaPersistenceError('connection reset'));
+    expect(await run()).toEqual({ success: true });
+    expect(mocks.persist.mock.calls.map(([source]) => source)).toEqual([url, url]);
+    expect(mocks.generate).toHaveBeenCalledOnce();
+    expect(mocks.store.recordOutputHistory).toHaveBeenCalledOnce();
+    expect(mocks.completeMedia).toHaveBeenCalledExactlyOnceWith(receipt);
+  });
+
+  it.each(['持续断网', '磁盘已满', '回执已更换'] as const)('ComfyUI 成片%s时保留正确的任务且不循环保存', async (failure) => {
+    const { MediaPersistenceError } = await import('../../src/services/fileService');
+    mocks.store.nodes[0].data = { ...data(), provider: 'comfyui', model: 'comfyui/workflow', workflowId: 'wf' };
+    mocks.tasks = [{ ...receipt, attemptId: failure === '回执已更换' ? 'replacement' : receipt.attemptId,
+      provider: 'comfyui', taskType: 'comfyui', nodeType: 'ai-video', submitted: true, baseUrl: 'http://comfy.test',
+      comfyRecoveryState: 'save_pending', comfyOutputFile: { filename: 'movie.mp4', type: 'output' } }];
+    mocks.generate.mockResolvedValueOnce({ url: 'http://comfy.test/view?filename=movie.mp4', taskReceipt: receipt });
+    mocks.persist.mockRejectedValue(new MediaPersistenceError(failure === '磁盘已满' ? '磁盘空间不足' : 'connection reset'));
+    expect((await run()).success).toBe(false);
+    expect(mocks.persist).toHaveBeenCalledTimes(failure === '持续断网' ? 2 : 1);
+    expect(mocks.generate).toHaveBeenCalledOnce();
+    expect(mocks.completeMedia).not.toHaveBeenCalled();
+    expect(mocks.store.updateNodeData).not.toHaveBeenCalled();
+  });
 
   it('视频保存继承原生成连接的下载描述，不写入节点或历史', async () => {
     const mediaDownloadAccess = { providerConfigId: 'relay-video', origin: 'https://relayonapi.com', auth: { type: 'bearer' as const } };
