@@ -7,7 +7,7 @@ import { Icon } from '@iconify/react';
 import { Sparkles } from 'lucide-react';
 import LazyLoadBoundary from '../../shared/LazyLoadBoundary';
 import SendShortcutMenu from '../../shared/SendShortcutMenu';
-import { lazy, Suspense, useState, useRef, useCallback, useEffect, useMemo, type ReactNode } from 'react';
+import { lazy, Suspense, useState, useRef, useCallback, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { useReducedMotion } from 'framer-motion';
 const MetalFx = lazy(() => import('./PolishMetalFx'));
 const CinematographyDialog = lazy(() => import('../ShotlistCinematographyDialog'));
@@ -376,6 +376,15 @@ function AnimationPoseIcon({ action }: { action: AnimationAction }) {
   }
 }
 
+// 面板关闭再打开时，准备中的提交仍归原项目和节点。
+const imageSubmissions = new Set<string>();
+const imageSubmissionListeners = new Set<() => void>();
+
+function subscribeImageSubmissions(listener: () => void) {
+  imageSubmissionListeners.add(listener);
+  return () => { imageSubmissionListeners.delete(listener); };
+}
+
 interface PromptPanelProps {
   onPolish?: () => void;
   polishOpen?: boolean;
@@ -402,7 +411,7 @@ interface PromptPanelProps {
   onCancelGeneration?: () => void;
   onChange: (value: string, previousValue?: string) => void;
   onContinuousEditEnd?: () => void;
-  onSubmit: (overridePrompt?: string, postProcess?: ImagePostProcess) => void;
+  onSubmit: (overridePrompt?: string, postProcess?: ImagePostProcess) => void | Promise<void>;
   onModelSelect: (model: ModelOption) => void;
   onClearModel?: () => void;
   onWorkflowSelect?: (workflowId: string | undefined) => void;
@@ -484,7 +493,7 @@ export default function PromptPanel({
   onAnimationActionChange,
   animationFrames = 8,
   onAnimationFramesChange,
-  canGenerate = true,
+  canGenerate: nodeCanGenerate = true,
   isGenerating = false,
   onCancelGeneration,
   onChange,
@@ -551,6 +560,11 @@ export default function PromptPanel({
 }: PromptPanelProps) {
   const t = useT();
   const projectId = useAppStore((state) => state.currentProjectId ?? undefined);
+  const imageSubmissionKey = JSON.stringify([projectId, nodeId]);
+  const imageSubmissionPending = useSyncExternalStore(subscribeImageSubmissions,
+    () => imageSubmissions.has(imageSubmissionKey), () => false);
+  const canGenerate = nodeCanGenerate && !imageSubmissionPending;
+  const submitBusy = isGenerating || imageSubmissionPending;
   const reduceMotion = useReducedMotion();
   const polishIconPathRef = useRef<Path2D | null>(null);
   const capturePolishIcon = useCallback((icon: SVGSVGElement | null) => {
@@ -702,17 +716,37 @@ export default function PromptPanel({
   const pendingPresetAction = useAppStore((s) => s.pendingPresetAction);
   const setPendingPresetAction = useAppStore((s) => s.setPendingPresetAction);
 
-  const handleSubmit = useCallback((overridePrompt?: string, postProcess?: ImagePostProcess) => {
-    const sourcePrompt = overridePrompt ?? prompt;
-    onSubmit(expandSkillReferences(sourcePrompt, listRuntimeSkills()), postProcess);
-  }, [onSubmit, prompt]);
+  const handleSubmit = useCallback(async (count: number, overridePrompt?: string, postProcess?: ImagePostProcess) => {
+    const trackSubmission = !isGenerating && ['ai-image', 'ai-animation', 'ai-panorama'].includes(nodeType);
+    if (trackSubmission) {
+      if (imageSubmissions.has(imageSubmissionKey)) return;
+      imageSubmissions.add(imageSubmissionKey);
+      imageSubmissionListeners.forEach((listener) => listener());
+    }
+    try {
+      onChangeBatchCount?.(count);
+      setBatchMenuOpen(false);
+      const sourcePrompt = overridePrompt ?? prompt;
+      const submission = onSubmit(expandSkillReferences(sourcePrompt, listRuntimeSkills()), postProcess);
+      if (submission) await submission;
+    } catch (error) {
+      if (!trackSubmission) throw error;
+      const current = useAppStore.getState();
+      if ((current.currentProjectId ?? undefined) === projectId && current.activeNodeId === nodeId) {
+        showToast(error instanceof Error ? error.message : t('生成失败'), 'error');
+      }
+    } finally {
+      if (trackSubmission) {
+        imageSubmissions.delete(imageSubmissionKey);
+        imageSubmissionListeners.forEach((listener) => listener());
+      }
+    }
+  }, [imageSubmissionKey, isGenerating, nodeId, nodeType, onChangeBatchCount, onSubmit, projectId, prompt, showToast, t]);
 
   const imageBatchMinimum = nodeType === 'ai-image' && !selectedWorkflowId ? imageCapability?.minBatchCount ?? 1 : 1;
   const handleSingleSubmit = useCallback((overridePrompt?: string, postProcess?: ImagePostProcess) => {
-    onChangeBatchCount?.(imageBatchMinimum);
-    setBatchMenuOpen(false);
-    handleSubmit(overridePrompt, postProcess);
-  }, [handleSubmit, imageBatchMinimum, onChangeBatchCount]);
+    void handleSubmit(imageBatchMinimum, overridePrompt, postProcess);
+  }, [handleSubmit, imageBatchMinimum]);
 
   const clearBatchLongPress = useCallback(() => {
     if (batchLongPressTimerRef.current) {
@@ -759,10 +793,8 @@ export default function PromptPanel({
 
   const handleBatchSelect = useCallback((count: number) => (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
-    onChangeBatchCount?.(count);
-    setBatchMenuOpen(false);
-    handleSubmit();
-  }, [handleSubmit, onChangeBatchCount]);
+    void handleSubmit(count);
+  }, [handleSubmit]);
 
   useEffect(() => clearBatchLongPress, [clearBatchLongPress]);
 
@@ -994,15 +1026,22 @@ export default function PromptPanel({
     />
   );
   const generatingFallback = <span className="ui-spinner" role="img" aria-label={t('生成中')} />;
+  const generatingIcon = performanceMode ? generatingFallback : (
+    <LazyLoadBoundary label={t('生成按钮动画')} errorFallback={generatingFallback}>
+      <Suspense fallback={generatingFallback}>
+        <ThinkingOrb state="composing" size={20} aria-label={t('生成中')} />
+      </Suspense>
+    </LazyLoadBoundary>
+  );
   const submitButton = (
     <button
       type="button"
-      className={`ui-ai-input__icon-btn ui-ai-input__submit prompt-btn prompt-submit-btn${isGenerating ? ' is-generating' : ''} ${!canGenerate || !hasGenerationInput ? 'disabled' : ''}`}
-      aria-label={isGenerating ? t('生成中') : t('调用模型生成')}
+      className={`ui-ai-input__icon-btn ui-ai-input__submit prompt-btn prompt-submit-btn${submitBusy ? ' is-generating' : ''} ${!canGenerate || !hasGenerationInput ? 'disabled' : ''}`}
+      aria-label={submitBusy ? t('生成中') : t('调用模型生成')}
       disabled={!canGenerate || !hasGenerationInput}
       aria-haspopup="menu"
       aria-expanded={!!shortcutMenuAnchor || (batchSupported && batchMenuOpen)}
-      data-tooltip={`${isGenerating ? t('生成中') : imageOutputRange
+      data-tooltip={`${submitBusy ? t('生成中') : imageOutputRange
         ? t('每次作业自动返回 {min}–{max} 张候选图', { min: imageOutputRange.min, max: imageOutputRange.max }) : imageOutputsPerJob > 1
         ? t('点击生成 {count} 张候选图，长按选择作业次数', { count: imageOutputsPerJob })
         : (batchSupported ? (imageBatchMinimum > 1
@@ -1014,13 +1053,7 @@ export default function PromptPanel({
       onPointerLeave={clearBatchLongPress}
       onClick={handleSubmitClick}
     >
-      {isGenerating && !performanceMode ? (
-        <LazyLoadBoundary label={t('生成按钮动画')} errorFallback={generatingFallback}>
-          <Suspense fallback={generatingFallback}>
-            <ThinkingOrb state="composing" size={20} aria-label={t('生成中')} />
-          </Suspense>
-        </LazyLoadBoundary>
-      ) : (
+      {submitBusy ? generatingIcon : (
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <line x1="12" y1="19" x2="12" y2="5" />
           <polyline points="5 12 12 5 19 12" />
