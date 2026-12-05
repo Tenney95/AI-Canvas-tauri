@@ -3,6 +3,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAppStore } from '../../../src/store/useAppStore';
+import { generateCharacterVoicePrompt } from '../../../src/services/characterVoicePrompt';
 import { registerDramaAssetAgentTools } from '../../../src/services/chat/tools/dramaAssetTools';
 import {
   clearAgentToolRegistryForTests,
@@ -11,6 +12,8 @@ import {
 } from '../../../src/services/chat/toolRegistry';
 import type { DramaAsset, DramaCharacter, DramaProp, DramaScene } from '../../../src/types/dramaAssets';
 import { emptyDramaAssetLibrary } from '../../../src/types/dramaAssets';
+
+vi.mock('../../../src/services/characterVoicePrompt', () => ({ generateCharacterVoicePrompt: vi.fn() }));
 
 function character(overrides: Partial<DramaCharacter> = {}): DramaCharacter {
   return {
@@ -53,6 +56,7 @@ function visualAsset(kind: 'scene' | 'prop', id = `${kind}-1`): DramaScene | Dra
 
 beforeEach(() => {
   clearAgentToolRegistryForTests();
+  vi.mocked(generateCharacterVoicePrompt).mockReset();
   useAppStore.setState(useAppStore.getInitialState(), true);
   useAppStore.setState({
     currentProjectId: 'p1',
@@ -296,6 +300,86 @@ describe('drama asset agent tools', () => {
     expect(updated.voiceClips).toHaveLength(1);
     expect(updated.summary).toBe('沉默寡言的刑警');
     unregisters.forEach((unregister) => unregister());
+  });
+
+  it.each([
+    { scope: 'project', projectId: 'p1' },
+    { scope: 'global', projectId: undefined },
+  ] as const)('saves a generated voice prompt for a new $scope MCP character', async ({ scope, projectId }) => {
+    registerDramaAssetAgentTools();
+    const signal = new AbortController().signal;
+    const mcp = { ...context(), mcpSessionId: 'mcp-session', signal };
+    const text = '低音区，清晰咬字，收尾略带气声，语速偏慢。';
+    vi.mocked(generateCharacterVoicePrompt).mockResolvedValue({ status: 'generated', text });
+    useAppStore.setState({ saveGlobalDramaAsset: vi.fn(async (asset: DramaAsset) => {
+      if (asset.kind !== 'character') return false;
+      useAppStore.setState({ globalCharacters: [asset] });
+      return true;
+    }) });
+
+    const upsert = getAgentTool('drama_asset_upsert')!;
+    const result = await upsert.execute(mcp, { scope, kind: 'character', name: '纸人', visualNotes: '白色纸面' });
+    expect(result.status).toBe('success');
+    const receipt = JSON.parse(result.modelContent);
+    expect(receipt).toMatchObject({ scope, voicePromptStatus: 'generated' });
+    expect(result.modelContent).not.toContain(text);
+    expect(generateCharacterVoicePrompt).toHaveBeenCalledWith(
+      expect.objectContaining({ name: '纸人', visualNotes: '白色纸面' }), projectId, signal);
+    const read = await getAgentTool('drama_asset_get')!.execute(mcp, { scope, assetId: receipt.id });
+    expect(JSON.parse(read.modelContent).brief).toContain(text);
+  });
+
+  it('preserves explicit voice prompts and skips generation outside MCP', async () => {
+    registerDramaAssetAgentTools();
+    const upsert = getAgentTool('drama_asset_upsert')!;
+    const mcp = { ...context(), mcpSessionId: 'mcp-session', signal: new AbortController().signal };
+    const supplied = await upsert.execute(mcp, {
+      kind: 'character', assetId: 'char_1', voiceNotes: '手写音色',
+    });
+    expect(JSON.parse(supplied.modelContent).voicePromptStatus).toBe('existing');
+    const updated = await upsert.execute(mcp, { kind: 'character', assetId: 'char_1', summary: '另一个角色简介' });
+    expect(JSON.parse(updated.modelContent).voicePromptStatus).toBe('existing');
+    expect(useAppStore.getState().dramaAssets.characters[0].voiceNotes).toBe('手写音色');
+    const ordinary = await upsert.execute(context(), { kind: 'character', name: '普通对话角色' });
+    expect(ordinary.status).toBe('success');
+    expect(JSON.parse(ordinary.modelContent)).not.toHaveProperty('voicePromptStatus');
+    expect(generateCharacterVoicePrompt).not.toHaveBeenCalled();
+  });
+
+  it('saves an MCP update when its character voice prompt cannot be generated', async () => {
+    registerDramaAssetAgentTools();
+    const initial = character({ voiceNotes: undefined });
+    useAppStore.setState({ dramaAssets: { ...emptyDramaAssetLibrary(), characters: [initial] } });
+    vi.mocked(generateCharacterVoicePrompt).mockResolvedValue({ status: 'unavailable' });
+    const mcp = { ...context(), mcpSessionId: 'mcp-session', signal: new AbortController().signal };
+    const result = await getAgentTool('drama_asset_upsert')!.execute(mcp, {
+      kind: 'character', assetId: initial.id, summary: '保留提交的其他资料',
+    });
+    expect(result.status).toBe('success');
+    expect(JSON.parse(result.modelContent).voicePromptStatus).toBe('unavailable');
+    expect(useAppStore.getState().dramaAssets.characters[0]).toMatchObject({ summary: '保留提交的其他资料' });
+    expect(useAppStore.getState().dramaAssets.characters[0].voiceNotes).toBeUndefined();
+  });
+
+  it('rejects a concurrent role update while MCP is generating its voice prompt', async () => {
+    registerDramaAssetAgentTools();
+    const initial = character({ voiceNotes: undefined });
+    useAppStore.setState({ dramaAssets: { ...emptyDramaAssetLibrary(), characters: [initial] } });
+    vi.mocked(generateCharacterVoicePrompt).mockImplementationOnce(async () => {
+      useAppStore.setState({ dramaAssets: { ...emptyDramaAssetLibrary(), characters: [
+        { ...initial, voiceNotes: '刚保存的手写音色' },
+      ] } });
+      return { status: 'generated', text: '迟到的模型输出' };
+    });
+
+    const mcp = { ...context(), mcpSessionId: 'mcp-session', signal: new AbortController().signal };
+    const result = await getAgentTool('drama_asset_upsert')!.execute(mcp, {
+      kind: 'character', assetId: initial.id, summary: '待提交的简介',
+    });
+    expect(result.status).toBe('error');
+    expect(useAppStore.getState().dramaAssets.characters[0]).toMatchObject({
+      voiceNotes: '刚保存的手写音色', summary: initial.summary,
+    });
   });
 
   it('deletes assets as a permanent delete', async () => {

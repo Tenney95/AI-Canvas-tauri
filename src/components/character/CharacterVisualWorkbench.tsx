@@ -8,6 +8,7 @@ import type { CharacterVisualGenerationParameters } from '../../types/media';
 import { pickImageOutputParameters } from '../../services/ai/imageOutputParameters';
 import { canonicalXiaohongshuReferenceUrl } from '../../utils/xiaohongshuReferenceUrl';
 import { polishCharacterVisualPrompt } from '../../services/characterVisualPromptPolish';
+import { generateCharacterVoicePrompt } from '../../services/characterVoicePrompt';
 import {
   closeCharacterXiaohongshuReference, focusCharacterXiaohongshuReference, importCharacterXiaohongshuReference,
   listenForCharacterXiaohongshuWindow, openCharacterXiaohongshuReference, setCharacterXiaohongshuStatus,
@@ -59,7 +60,7 @@ interface CharacterVisualWorkbenchProps {
   onAdopt: (candidate: CharacterVisualCandidate, makePrimary: boolean, signal: AbortSignal) => void | Promise<void>;
   onKeepReference: (reference: CharacterVisualReference) => void;
   onResumeDraft?: (target: CharacterVisualTarget, name: string) => void;
-  onApplyFields: (patch: Partial<Pick<DramaCharacter, 'visualNotes' | 'wardrobeDefault'>>) => void;
+  onApplyFields: (patch: Partial<Pick<DramaCharacter, 'visualNotes' | 'wardrobeDefault' | 'voiceNotes'>>) => void;
   assertCurrent?: () => void;
 }
 
@@ -200,11 +201,13 @@ export default function CharacterVisualWorkbench({
   const [optimizedPrompt, setOptimizedPrompt] = useState('');
   const uploadInput = useRef<HTMLInputElement>(null);
   const actionRef = useRef<AbortController | null>(null);
+  const voicePromptRequest = useRef<AbortController | null>(null);
   const xiaohongshu = useRef<XiaohongshuWindow | null>(null);
   const onXiaohongshuImport = useRef<((reference: CharacterXiaohongshuReference) => void) | null>(null);
   const isTargetCurrent = scope === 'global' || sourceProjectId === projectId && projectReady && Boolean(target.ownerId);
 
   useEffect(() => () => actionRef.current?.abort(), []);
+  useLayoutEffect(() => () => voicePromptRequest.current?.abort(), []);
   useEffect(() => () => {
     const session = xiaohongshu.current;
     xiaohongshu.current = null;
@@ -516,11 +519,44 @@ export default function CharacterVisualWorkbench({
     event.preventDefault();
     importFiles(images);
   };
+  const assertGenerationCurrent = (signal: AbortSignal) => {
+    signal.throwIfAborted();
+    assertCurrent?.();
+    if (scope === 'project' && useAppStore.getState().currentProjectId !== sourceProjectId) {
+      throw new Error(t('原角色工作区已切换，请重新打开'));
+    }
+  };
+
+  const closeWorkbench = () => {
+    voicePromptRequest.current?.abort();
+    onClose();
+  };
+
+  const fillVoicePrompt = async () => {
+    if (character.voiceNotes?.trim() || voicePromptRequest.current) return;
+    const controller = new AbortController();
+    voicePromptRequest.current = controller;
+    try {
+      assertGenerationCurrent(controller.signal);
+      const result = await generateCharacterVoicePrompt(character, target.projectId, controller.signal);
+      assertGenerationCurrent(controller.signal);
+      if (result.status === 'generated' && result.text) onApplyFields({ voiceNotes: result.text });
+      if (result.status === 'unavailable' || result.status === 'failed') {
+        useAppStore.getState().showToast(t('音色提示词未生成，可稍后补填'), 'info');
+      }
+    } catch {
+      // Cancellation and stale drafts cannot receive a result.
+    } finally {
+      voicePromptRequest.current = null;
+    }
+  };
+
   const generate = () => {
     if (!model || !prompt.trim() || availableMessage) return;
     void runAction('generate', async (signal) => {
       let baseSnapshot: string | undefined;
       const isDerived = operation !== 'appearance';
+      if (!isDerived) void fillVoicePrompt();
       const result = await generateCharacterVisual({
         ...generationValues, workflowId: model.workflowId,
         target, operation, prompt, model: model.id, provider: model.provider,
@@ -529,13 +565,7 @@ export default function CharacterVisualWorkbench({
         mask: activeMask ? { pngDataUrl: activeMask.pngDataUrl, referenceId: activeMask.referenceId, baseDigest: activeMask.baseDigest } : undefined,
         characterName: character.name, isNew,
         onBaseSnapshot: isDerived ? (dataUrl) => { baseSnapshot = dataUrl; } : undefined,
-        assertCurrent: () => {
-          signal.throwIfAborted();
-          assertCurrent?.();
-          if (scope === 'project' && useAppStore.getState().currentProjectId !== sourceProjectId) {
-            throw new Error(t('原角色工作区已切换，请重新打开'));
-          }
-        },
+        assertCurrent: () => assertGenerationCurrent(signal),
       }, signal);
       if (signal.aborted) return;
       setComparison(baseSnapshot && result.candidates.length > 0 ? { runId: result.id, url: baseSnapshot } : undefined);
@@ -585,14 +615,14 @@ export default function CharacterVisualWorkbench({
   };
 
   return (<>
-    <ModalOverlay isOpen onClose={onClose} ariaLabel={t('角色形象工作台')} zIndex={280}
+    <ModalOverlay isOpen onClose={closeWorkbench} ariaLabel={t('角色形象工作台')} zIndex={280}
       className="ui-dialog-surface max-h-[calc(100vh-48px)] w-[min(1120px,calc(100vw-48px))]">
       <header className="ui-card__header shrink-0 justify-between">
         <div className="min-w-0">
           <h2 className="ui-card__title">{t('角色形象工作台')}</h2>
           {character.name && <p className="ui-card__desc truncate">{character.name}</p>}
         </div>
-        <PopupCloseButton onClick={onClose} />
+        <PopupCloseButton onClick={closeWorkbench} />
       </header>
 
       <div className="ui-stack min-h-0 overflow-y-auto p-3" onPaste={pasteImages}>
@@ -905,7 +935,7 @@ export default function CharacterVisualWorkbench({
           {error ? <p role="alert">{error}</p> : availableMessage}
         </div>
         <div className="flex gap-2">
-          <button type="button" className="ui-btn ui-btn--secondary" onClick={onClose}>{t('返回角色编辑')}</button>
+          <button type="button" className="ui-btn ui-btn--secondary" onClick={closeWorkbench}>{t('返回角色编辑')}</button>
           <button type="button" className="ui-btn ui-btn--primary" onClick={generate}
             disabled={Boolean(pending) || !prompt.trim() || Boolean(availableMessage)}>
             {t(pending === 'generate' ? '生成中…' : '生成候选图')}
@@ -929,7 +959,7 @@ export default function CharacterVisualWorkbench({
           }} />}
         {auxiliary === 'multi' && <CharacterVisualMultiView target={target} character={character} isNew={isNew}
           models={listCharacterVisualModels(target, 'appearance', 0, config)} references={references} runs={runs} assertCurrent={assertCurrent}
-          onGenerated={addRun} onComposite={(result) => {
+          onSubmitGeneration={fillVoicePrompt} onGenerated={addRun} onComposite={(result) => {
             setSelectedRunId(result.id.slice(0, 36));
             setSelectedCandidateId(result.id);
             setHistoryRevision((value) => value + 1);

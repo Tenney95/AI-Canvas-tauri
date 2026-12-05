@@ -9,7 +9,7 @@ import { Download } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { t as translate, useT } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
-import type { DramaAsset, DramaAssetCategory, DramaAssetKind, DramaAssetWriteOptions } from '../types/dramaAssets';
+import type { DramaAsset, DramaAssetCategory, DramaAssetKind, DramaAssetWriteOptions, DramaCharacter } from '../types/dramaAssets';
 import { DRAMA_ASSET_CATEGORY_LABEL, MAX_DRAMA_REFERENCE_IMAGES, normalizeDramaVisualAsset } from '../types/dramaAssets';
 import { findDramaAssetByKind, formatDramaAssetTextBrief } from '../services/dramaAssetPrompt';
 import { confirmAction } from '../services/confirmDialog';
@@ -17,6 +17,7 @@ import Select from './shared/Select';
 import { uploadSourceFileToProject, isTauriEnv } from '../services/fileService';
 import { generateId, seriesOwnerId } from '../store/store.utils';
 import { normalizeAssetKey } from '../services/dramaAssetExtract';
+import { generateCharacterVoicePrompt } from '../services/characterVoicePrompt';
 import { exportProjectDramaAssets, importProjectDramaAssets } from '../services/dramaAssetTransferService';
 import type { DramaAssetIdentity } from '../services/dramaAssetTransferFormat';
 import { dramaAssetIdentityKey, getDramaAssetCategory, matchesDramaAssetCategory } from '../services/dramaAssetSearch';
@@ -130,7 +131,7 @@ export default function DramaAssetsPanel({ compact = false }: { compact?: boolea
 
   const runOperation = async (
     kind: 'upload' | 'import' | 'export' | 'copy' | 'save',
-    task: (projectId: string, ownerId: string, options: DramaAssetWriteOptions & { onProgress: (text: string) => void }) => Promise<void>,
+    task: (projectId: string, ownerId: string, options: DramaAssetWriteOptions & { signal: AbortSignal; onProgress: (text: string) => void }) => Promise<void>,
   ) => {
     const initial = useAppStore.getState();
     if (operationRef.current || !initial.assetsPanelOpen || !initial.dramaAssetsPanelOpen) return;
@@ -243,7 +244,7 @@ export default function DramaAssetsPanel({ compact = false }: { compact?: boolea
     }
   };
 
-  const handleUpload = (category: DramaAssetCategory, assetId?: string) => runOperation('upload', async (_projectId, ownerId, options) => {
+  const handleUpload = (category: DramaAssetCategory, assetId?: string) => runOperation('upload', async (projectId, ownerId, options) => {
       const kind: DramaAssetKind = category === 'weapon' ? 'prop' : category;
       const before = findDramaAssetByKind(useAppStore.getState().dramaAssets, kind, assetId ?? '');
       if (before && before.kind !== 'character' && (normalizeDramaVisualAsset(before).referenceImages?.length ?? 0) >= MAX_DRAMA_REFERENCE_IMAGES) {
@@ -273,7 +274,7 @@ export default function DramaAssetsPanel({ compact = false }: { compact?: boolea
       if (kind === 'character') {
         const referenceId = `reference-${generateId()}`;
         const character = existing?.kind === 'character' ? existing : undefined;
-        const saved = await latest.saveCharacterCard('project', {
+        const nextCharacter: DramaCharacter = {
           ...asset, kind: 'character', identity: character?.identity ?? '',
           referenceImages: [...(character?.referenceImages ?? []), {
             id: referenceId, kind: 'primary', imageUrl: uploaded.dataUrl, prompt: '',
@@ -282,9 +283,17 @@ export default function DramaAssetsPanel({ compact = false }: { compact?: boolea
           }],
           primaryReferenceImageId: referenceId,
           avatarReferenceImageId: undefined, avatarCrop: undefined,
-        }, options);
+        };
+        const voice = character ? undefined : await generateCharacterVoicePrompt(nextCharacter, projectId, options.signal);
+        options.assertCurrent?.();
+        if (voice?.status === 'generated') nextCharacter.voiceNotes = voice.text;
+        const saved = await latest.saveCharacterCard('project', nextCharacter, character ? options : { ...options, awaitProjectSave: true });
         options.assertCurrent?.();
         if (!saved) throw new Error(translate('角色素材保存失败'));
+        if (voice?.status === 'unavailable' || voice?.status === 'failed') {
+          showToast(t('音色提示词未生成，可稍后补填'), 'info');
+          return;
+        }
       } else {
         const referenceId = `reference-${generateId()}`;
         const visual = existing && existing.kind !== 'character' ? normalizeDramaVisualAsset(existing) : undefined;

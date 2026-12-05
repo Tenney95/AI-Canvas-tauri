@@ -10,6 +10,7 @@ import { Icon } from '@iconify/react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore, generateId } from '../store/useAppStore';
 import { normalizeAssetKey } from '../services/dramaAssetExtract';
+import { generateCharacterVoicePrompt } from '../services/characterVoicePrompt';
 import { clamp } from '../utils/num';
 import { canonicalXiaohongshuReferenceUrl } from '../utils/xiaohongshuReferenceUrl';
 import {
@@ -593,8 +594,19 @@ function CharacterAssetEditorDialog({
       ? await import('../services/characterVisualWorkbenchService').catch(() => null) : null;
     const visualTarget = workbench?.captureCharacterVisualTarget(scope, payload.id);
     let saved: boolean;
+    let voicePromptMissing = false;
     try {
       assertEditorCurrent();
+      if (!payload.voiceNotes?.trim()) {
+        const voicePrompt = await generateCharacterVoicePrompt(payload,
+          scope === 'project' ? editorProjectId ?? undefined : undefined, controller.signal);
+        assertEditorCurrent();
+        if (voicePrompt.text) {
+          payload.voiceNotes = voicePrompt.text;
+          patchDraft({ voiceNotes: voicePrompt.text });
+        }
+        voicePromptMissing = voicePrompt.status === 'unavailable' || voicePrompt.status === 'failed';
+      }
       saved = await saveCharacterCard(scope, payload, {
         signal: controller.signal,
         assertCurrent: assertEditorCurrent,
@@ -608,7 +620,8 @@ function CharacterAssetEditorDialog({
     if (controller.signal.aborted) return;
     saveController.current = null; setSaving(false);
     if (!saved) return;
-    showToast(scope === 'project' ? t('角色已保存到本项目') : t('角色已保存到全局资产'));
+    if (voicePromptMissing) showToast(t('音色提示词未生成，可稍后补填'), 'info');
+    else showToast(scope === 'project' ? t('角色已保存到本项目') : t('角色已保存到全局资产'));
     onSaved(payload.id);
     onClose();
   };
@@ -673,6 +686,15 @@ function CharacterAssetEditorDialog({
               placeholder={t('发型、五官、体态、服饰等稳定视觉特征')}
             />
           </label>
+          <label className="character-field character-field-wide">
+            <span>{t('音色特征')}</span>
+            <textarea
+              value={draft.voiceNotes ?? ''}
+              onChange={(event) => patchDraft({ voiceNotes: event.target.value || undefined })}
+              rows={2}
+              placeholder={t('音色、口音、语速，例如：低沉沙哑，语速偏慢，带轻微南方口音')}
+            />
+          </label>
           <label className="character-field">
             <span>{t('性格')}</span>
             <input
@@ -685,14 +707,6 @@ function CharacterAssetEditorDialog({
             <input
               value={draft.wardrobeDefault ?? ''}
               onChange={(event) => patchDraft({ wardrobeDefault: event.target.value || undefined })}
-            />
-          </label>
-          <label className="character-field character-field-wide">
-            <span>{t('声音特征')}</span>
-            <input
-              value={draft.voiceNotes ?? ''}
-              onChange={(event) => patchDraft({ voiceNotes: event.target.value || undefined })}
-              placeholder={t('音色、口音、语速，例如：低沉沙哑，语速偏慢，带轻微南方口音')}
             />
           </label>
         </section>
@@ -1049,7 +1063,13 @@ function CharacterAssetEditorDialog({
               onAdopt={adoptVisualCandidate}
               onKeepReference={keepVisualReference}
               onResumeDraft={resumeVisualDraft}
-              onApplyFields={(patch) => { assertEditorCurrent(); patchDraft(patch); }}
+              onApplyFields={({ voiceNotes, ...patch }) => {
+                assertEditorCurrent();
+                setDraft((current) => ({
+                  ...current, ...patch, updatedAt: Date.now(),
+                  voiceNotes: current.voiceNotes?.trim() ? current.voiceNotes : voiceNotes ?? current.voiceNotes,
+                }));
+              }}
             />
           </Suspense>
         </LazyLoadBoundary>

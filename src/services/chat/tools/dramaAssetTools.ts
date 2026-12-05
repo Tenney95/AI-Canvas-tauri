@@ -7,6 +7,7 @@
 import { useAppStore } from '../../../store/useAppStore';
 import type { CharacterLibraryScope } from '../../../store/store.dramaAssets';
 import { isEligibleCharacterReferenceNode, isEligibleCharacterVoiceNode } from '../../../store/store.dramaAssets';
+import { sameCharacterContent } from '../../../store/dramaAssets/assetMutations';
 import type {
   CharacterReferenceKind,
   CharacterVoiceKind,
@@ -16,7 +17,9 @@ import type {
   DramaCharacter,
 } from '../../../types/dramaAssets';
 import { buildDramaActionMentionId, buildDramaMentionId, buildDramaVoiceMentionId, formatDramaMention, MAX_CHARACTER_WEAPONS, normalizeDramaCharacter } from '../../../types/dramaAssets';
+import { generateCharacterVoicePrompt } from '../../characterVoicePrompt';
 import { formatDramaAssetTextBrief, listDramaAssetsFlat, resolveDramaAssetImageRef } from '../../dramaAssetPrompt';
+import { assertAgentProjectContext } from '../agentProjectContext';
 import {
   registerAgentTool,
   type AgentToolExecutionResult,
@@ -430,7 +433,8 @@ export function registerDramaAssetAgentTools(): Array<() => void> {
         '专属字段按类型区分：人物 identity/personality/wardrobeDefault/voiceNotes，',
         '场景 placeType/timeOfDay/atmosphere/spatialNotes，道具 ownerName/category/significance/propType。武器仍使用 kind=prop、propType=weapon；propType 为空字符串表示普通道具。',
         '人物 weaponIds 为同作用域的武器卡片 ID 数组，可绑定多个武器，空数组解除绑定。绑定本身不会自动向生成任务添加武器图片。',
-        '人物/场景/道具的已有参考图通过 drama_reference_image_add 从画布节点绑定；仅项目资产的新建 ai-image 可传 dramaAssetId，生成后自动回填。全局资产先生成图片，再以 scope=global 绑定。人物音色用 drama_voice_add。返回的 mention 应优先用于下游提示词，减少节点连线。',
+        'voiceNotes 是音色提示词。MCP 提交人物时若该字段为空，会尝试用默认文本模型补写，并返回 voicePromptStatus。用 drama_voice_add 绑定声音片段。',
+        '人物/场景/道具的已有参考图通过 drama_reference_image_add 从画布节点绑定；仅项目资产的新建 ai-image 可传 dramaAssetId，生成后自动回填。全局资产先生成图片，再以 scope=global 绑定。返回的 mention 应优先用于下游提示词，减少节点连线。',
       ].join(''),
       inputSchema: upsertInputSchema,
       effect: 'asset_write',
@@ -491,8 +495,39 @@ export function registerDramaAssetAgentTools(): Array<() => void> {
           updatedAt: now,
         } as DramaAsset;
 
-        const store = useAppStore.getState();
         const options = scopedWriteOptions(context, input.scope);
+        let voicePromptStatus: Awaited<ReturnType<typeof generateCharacterVoicePrompt>>['status'] | undefined;
+        if (context.mcpSessionId && merged.kind === 'character') {
+          voicePromptStatus = 'existing';
+          if (!merged.voiceNotes?.trim()) {
+            const original = existing?.kind === 'character' ? existing : undefined;
+            const assertScopeCurrent = options.assertCurrent;
+            const assertTargetCurrent = () => {
+              assertScopeCurrent();
+              if (context.executionContext || (input.scope !== 'global' && context.projectScope)) {
+                assertAgentProjectContext(useAppStore.getState(), context);
+              }
+              const latest = findScopedAsset(input.scope, merged.id);
+              if (latest !== original && (latest?.kind !== 'character' || !sameCharacterContent(original, latest))) {
+                throw new Error('角色已修改或删除，请重新查询后再提交');
+              }
+            };
+            try {
+              assertTargetCurrent();
+              const result = await generateCharacterVoicePrompt(merged,
+                input.scope === 'global' ? undefined : context.projectId, context.signal);
+              assertTargetCurrent();
+              voicePromptStatus = result.status;
+              if (result.status === 'generated' && result.text) merged.voiceNotes = result.text;
+              options.assertCurrent = assertTargetCurrent;
+            } catch {
+              const message = '角色或项目已变化，请重新查询后再提交';
+              return scopedContextFailure(context, input.scope) ?? { status: 'error', summary: message, modelContent: message };
+            }
+          }
+        }
+
+        const store = useAppStore.getState();
         if (input.scope === 'global') {
           const saved = await store.saveGlobalDramaAsset(merged, options);
           const afterSaveFailure = scopedContextFailure(context, input.scope);
@@ -525,6 +560,7 @@ export function registerDramaAssetAgentTools(): Array<() => void> {
             scope: input.scope ?? 'project',
             mention: assetMention(merged, input.scope),
             created: !existing,
+            ...(voicePromptStatus ? { voicePromptStatus } : {}),
           }),
         };
       },

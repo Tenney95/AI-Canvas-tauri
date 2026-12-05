@@ -1,11 +1,13 @@
 import { t, useT } from '../../i18n';
 import Select from '../shared/Select';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
 import { isEligibleCharacterReferenceNode, isEligibleCharacterVoiceNode } from '../../store/store.dramaAssets';
 import { normalizeAssetKey } from '../../services/dramaAssetExtract';
+import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation } from '../../services/canvasDerivationGuard';
+import { generateCharacterVoicePrompt } from '../../services/characterVoicePrompt';
 import type { CharacterActionCategory, CharacterReferenceKind, CharacterVoiceKind, DramaCharacter } from '../../types/dramaAssets';
 import ModalOverlay from '../shared/ModalOverlay';
 import PopupCloseButton from '../shared/PopupCloseButton';
@@ -112,6 +114,10 @@ export default function CharacterNodeCaptureDialog({
   const [actionName, setActionName] = useState(sourceNode?.data.label || '');
   const [actionPrompt, setActionPrompt] = useState(sourceNode?.data.prompt ?? '');
   const [saving, setSaving] = useState(false);
+  const voicePromptController = useRef<AbortController | null>(null);
+  const preparingVoicePrompt = saving && captureTab === 'reference' && targetMode === 'new';
+
+  useEffect(() => () => voicePromptController.current?.abort(), [isOpen, sourceNodeId]);
 
   useEffect(() => {
     if (scope === 'global') void loadGlobalCharacters();
@@ -144,7 +150,13 @@ export default function CharacterNodeCaptureDialog({
     if (tab === 'action') setTargetMode('existing');
   };
 
+  const close = () => {
+    voicePromptController.current?.abort();
+    onClose();
+  };
+
   const handleCapture = async () => {
+    if (saving || voicePromptController.current) return;
     if (!sourceNode) {
       showToast(t('无法读取来源节点'), 'error');
       return;
@@ -260,26 +272,57 @@ export default function CharacterNodeCaptureDialog({
       return;
     }
 
+    const controller = new AbortController();
+    const guard = newCharacter ? registerCanvasDerivation(useAppStore.getState(), sourceNodeId, {
+      onCancel: () => controller.abort(),
+    }) : null;
+    if (newCharacter && !guard) {
+      showToast(t('角色素材归属已变化'), 'error');
+      return;
+    }
+    if (guard) voicePromptController.current = controller;
     setSaving(true);
-    const result = await captureImageNodeToCharacter({
-      nodeId: sourceNodeId,
-      scope,
-      characterId: targetMode === 'existing' ? effectiveCharacterId : undefined,
-      newCharacter,
-      kind,
-      prompt: prompt.trim(),
-      hideNode,
-    });
-    setSaving(false);
-    if (!result) return;
-    showToast(hideNode ? t('已添加到角色库，画布节点已隐藏') : t('已添加到角色库'));
-    onClose();
+    try {
+      let voicePromptMissing = false;
+      if (newCharacter && guard) {
+        const voice = await generateCharacterVoicePrompt(newCharacter, scope === 'project' ? guard.projectId : undefined, controller.signal);
+        controller.signal.throwIfAborted();
+        const current = useAppStore.getState();
+        const currentSource = current.nodes.find((node) => node.id === sourceNodeId);
+        if (!isCanvasDerivationFresh(guard, current)
+          || (currentSource?.data.imageUrl ?? currentSource?.data.thumbnailUrl) !== imageUrl) {
+          showToast(t('角色素材归属已变化'), 'error');
+          return;
+        }
+        if (voice.status === 'generated') newCharacter = { ...newCharacter, voiceNotes: voice.text };
+        voicePromptMissing = voice.status === 'unavailable' || voice.status === 'failed';
+      }
+      const result = await captureImageNodeToCharacter({
+        nodeId: sourceNodeId,
+        scope,
+        characterId: targetMode === 'existing' ? effectiveCharacterId : undefined,
+        newCharacter,
+        kind,
+        prompt: prompt.trim(),
+        hideNode,
+      });
+      if (!result || controller.signal.aborted) return;
+      if (voicePromptMissing) showToast(t('音色提示词未生成，可稍后补填'), 'info');
+      else showToast(hideNode ? t('已添加到角色库，画布节点已隐藏') : t('已添加到角色库'));
+      onClose();
+    } catch {
+      if (!controller.signal.aborted) showToast(t('角色素材保存失败'), 'error');
+    } finally {
+      if (guard) completeCanvasDerivation(guard);
+      if (voicePromptController.current === controller) voicePromptController.current = null;
+      setSaving(false);
+    }
   };
 
   return (
     <ModalOverlay
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={close}
       ariaLabel={t('添加到角色库')}
       className="character-capture-dialog ui-dialog-surface"
     >
@@ -288,7 +331,7 @@ export default function CharacterNodeCaptureDialog({
           <h2>{t('添加到角色库')}</h2>
           <p>{sourceNode?.data.label || t('画布节点')}</p>
         </div>
-        <PopupCloseButton onClick={onClose} />
+        <PopupCloseButton onClick={close} />
       </header>
 
       <div className="flex gap-1 border-b border-canvas-border px-4 py-2" role="tablist" aria-label={t('添加类型')}>
@@ -296,7 +339,7 @@ export default function CharacterNodeCaptureDialog({
           type="button"
           role="tab"
           aria-selected={captureTab === 'reference'}
-          disabled={!imageUrl}
+          disabled={!imageUrl || preparingVoicePrompt}
           className={`flex min-h-8 items-center gap-1.5 rounded-md px-3 text-[11px] transition-[color,background-color,transform] duration-150 ease-out active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-40 ${captureTab === 'reference' ? 'bg-canvas-hover text-canvas-text' : 'text-canvas-text-muted hover:text-canvas-text'}`}
           onClick={() => switchCaptureTab('reference')}
         >
@@ -307,7 +350,7 @@ export default function CharacterNodeCaptureDialog({
           type="button"
           role="tab"
           aria-selected={captureTab === 'action'}
-          disabled={!actionMedia}
+          disabled={!actionMedia || preparingVoicePrompt}
           className={`flex min-h-8 items-center gap-1.5 rounded-md px-3 text-[11px] transition-[color,background-color,transform] duration-150 ease-out active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-40 ${captureTab === 'action' ? 'bg-canvas-hover text-canvas-text' : 'text-canvas-text-muted hover:text-canvas-text'}`}
           onClick={() => switchCaptureTab('action')}
         >
@@ -315,7 +358,7 @@ export default function CharacterNodeCaptureDialog({
           {t('动作素材')}
         </button>
         {audioUrl ? (
-          <button type="button" role="tab" aria-selected={captureTab === 'voice'}
+          <button type="button" role="tab" aria-selected={captureTab === 'voice'} disabled={preparingVoicePrompt}
             className={`ui-btn ui-btn--sm ${captureTab === 'voice' ? 'is-active' : ''}`}
             onClick={() => switchCaptureTab('voice')}>
             <Icon icon="lucide:audio-lines" width="14" height="14" aria-hidden="true" />
@@ -377,6 +420,7 @@ export default function CharacterNodeCaptureDialog({
 
         <section
           className="character-capture-options"
+          inert={preparingVoicePrompt}
           aria-label={captureTab === 'voice' ? t('角色与声音信息') : captureTab === 'reference' ? t('角色与参考图信息') : t('角色与动作信息')}
         >
           <div className="character-capture-group">
@@ -649,7 +693,7 @@ export default function CharacterNodeCaptureDialog({
       </div>
 
       <footer className="character-dialog-footer">
-        <button type="button" className="character-button-secondary" onClick={onClose}>{t('取消')}</button>
+        <button type="button" className="character-button-secondary" onClick={close}>{t('取消')}</button>
         <button
           type="button"
           className="character-button-primary"

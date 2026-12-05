@@ -25,13 +25,14 @@ interface Props {
   references: CharacterVisualReference[];
   runs: readonly CharacterVisualRun[];
   assertCurrent?: () => void;
+  onSubmitGeneration: () => void;
   onGenerated: (run: CharacterVisualRun) => void;
   onComposite: (candidate: CharacterVisualCandidate) => void;
   onClose: () => void;
 }
 
 export default function CharacterVisualMultiView({
-  target, character, isNew, models, references, runs, assertCurrent, onGenerated, onComposite, onClose,
+  target, character, isNew, models, references, runs, assertCurrent, onSubmitGeneration, onGenerated, onComposite, onClose,
 }: Props) {
   const t = useT();
   const [modelId, setModelId] = useState('');
@@ -136,6 +137,7 @@ export default function CharacterVisualMultiView({
             onSelect={(item) => setModelId(item.id)} onChange={(patch) => setGenerationParameters((current) => ({ ...current, ...patch }))} />
           <button type="button" className="ui-btn ui-btn--primary" disabled={pending || !missingViews.length || missingViews.some((view) => !generationRatio(view))}
             onClick={() => void run('sheet', async (signal) => {
+              onSubmitGeneration();
               for (const view of missingViews) {
                 if (!await generate(view, signal)) break;
               }
@@ -151,7 +153,10 @@ export default function CharacterVisualMultiView({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="ui-card__title">{t(view.label)}</h3>
                 <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" disabled={pending || !generationRatio(view)}
-                  onClick={() => void run(view.id, async (signal) => { await generate(view, signal); })}>
+                  onClick={() => void run(view.id, async (signal) => {
+                    onSubmitGeneration();
+                    await generate(view, signal);
+                  })}>
                   {t(active === view.id ? '生成中…' : view.candidateIds.length ? '重做此图' : '生成此图')}
                 </button>
               </div>
