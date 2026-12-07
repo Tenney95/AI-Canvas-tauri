@@ -44,6 +44,7 @@ import type { ImageHostingConfig } from '../../src/types/imageHosting';
 import { IMAGE_HOSTING_TEMPLATES } from '../../src/services/imageHostingTemplates';
 import { MUSE_MODEL_MANIFEST } from '../../src/services/ai/museModels';
 import { getProviderDefinition, KLING_BASE_URL } from '../../src/services/ai/providerCatalogService';
+import { defaultModelGroups, getConfiguredModelGroups, getMediaModelOptions } from '../../src/services/ai/modelCatalog';
 import type { ProviderModelSelection } from '../../src/types';
 
 type Element = ReactElement<Record<string, unknown> & { children?: unknown }>;
@@ -116,6 +117,58 @@ beforeEach(() => {
   render();
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it('APIMart 旧连接直接合并本批候选，保存前保留原勾选且不用拉取模型', async () => {
+  const existing: ProviderModelSelection = { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', category: 'text', provider: 'apimart' };
+  const cacheId = process.env.APIMART_VERIFY_CACHE_ID ?? 'legacy-cached';
+  const cached: ProviderModelSelection = { id: cacheId, name: 'Legacy Cached', category: 'text', provider: 'apimart' };
+  const newCandidates = [
+    ['gpt-6.2-sol', 'text'],
+    ['gemini-4-neon', 'text'],
+    ['gpt-image-2.6-ext', 'image'],
+    ['gemini-nano-banana-2.1', 'image'],
+    ['gemini-nano-banana-2.1-ext', 'image'],
+    ['gemini-omni-1.2-flash', 'video'],
+    ['gemini-omni-1.2-flash-ext', 'video'],
+  ] as const;
+  const saved: ApiProviderConfig = {
+    name: 'APIMart', apiKey: 'fixture-apimart-key', baseUrl: 'https://api.apimart.ai/v1',
+    catalogModels: [cached], selectedModels: [existing],
+  };
+  const models = defaultModelGroups.find((group) => group.id === 'apimart')!.models;
+  const local: ProviderModelSelection[] = newCandidates.flatMap(([id, category]) => {
+    const model = models.find((entry) => entry.value === 'apimart/' + id && entry.nodeTypes.includes(`ai-${category}`));
+    return model ? [{ id, name: model.label, category, provider: 'apimart' }] : [];
+  });
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  driver.scope = { values: [], index: 0 };
+  props = { ...props, connectionId: 'apimart', initialConfig: saved, initialModelId: undefined,
+    providerConfigs: { apimart: saved }, fallbackModels: { apimart: local } };
+  render();
+
+  expect(section().filteredModels.map((model) => model.id)).toEqual([
+    ...newCandidates.map(([id]) => id), cached.id, existing.id,
+  ]);
+  expect([...section().selectedIds]).toEqual([existing.id]);
+  for (const id of ['gpt-6.2-sol', 'gemini-nano-banana-2.1', 'gemini-omni-1.2-flash']) {
+    section().onToggleModel(id);
+    render();
+  }
+  click('保存更改');
+  await settle();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(props.onSave).toHaveBeenCalledOnce();
+  const [, savedConnection] = vi.mocked(props.onSave).mock.calls[0];
+  const retained = savedConnection.catalogModels?.find((model) => model.id === cacheId);
+  expect(retained?.name).toBe(cached.name);
+  if (process.env.APIMART_VERIFY_CACHE_ID) console.info('Saved APIMart catalog model:', retained?.id);
+  const updatedConfig = { providers: { apimart: savedConnection } };
+  const text = getConfiguredModelGroups(updatedConfig, 'ai-text').flatMap((group) => group.models.map((model) => model.value));
+  expect(text).toEqual(['apimart/gpt-6.1-sol', 'apimart/gpt-6.2-sol']);
+  const media = getMediaModelOptions([], updatedConfig).map((model) => model.value);
+  expect(media).toEqual(['apimart/gemini-nano-banana-2.1', 'apimart/gemini-omni-1.2-flash']);
+});
 
 describe('新建 Sand AI 连接', () => {
   const variants = [

@@ -577,6 +577,63 @@ describe('APIMart 新图片模型合同', () => {
       .toEqual({ width: 512, height: 512 });
     expect(getImageCapability('google/gemini-3.1-flash-image-preview')?.resolutions).toEqual(['1K']);
   });
+
+  it('Nano Banana 2.1 官方版允许四张和高分辨率极端比例', () => {
+    const modelId = 'gemini-nano-banana-2.1';
+    const model = `apimart/${modelId}`;
+    const imageUrls = ['https://cdn.example/reference.png'];
+    expect(buildImageCapabilityRequest(model, 'edit', { resolution: '2k', ratio: '16:9', count: 4, imageUrls }))
+      .toEqual({ body: { model: modelId, prompt: 'edit', resolution: '2K', size: '16:9', n: 4, image_urls: imageUrls },
+        dimensions: { width: 2752, height: 1536 }, requestedCount: 4 });
+    expect(buildImageCapabilityRequest(model, 'panorama', { resolution: '4K', ratio: '8:1' })?.body)
+      .toMatchObject({ resolution: '4K', size: '8:1' });
+    expect(buildImageCapabilityRequest(model, 'automatic crop', {})?.body)
+      .toMatchObject({ resolution: '1K', size: 'auto', n: 1 });
+  });
+
+  it('Nano Banana 2.1 Ext 只在 1K 接受极端比例，每次只提交一张', () => {
+    const modelId = 'gemini-nano-banana-2.1-ext';
+    const model = `apimart/${modelId}`;
+    expect(getImageCapability(model)?.supportsBatch).toBe(false);
+    expect(buildImageCapabilityRequest(model, 'panorama', { resolution: '1k', ratio: '4:1', count: 4 })?.body)
+      .toEqual({ model: modelId, prompt: 'panorama', resolution: '1K', size: '4:1', n: 1 });
+    expect(buildImageCapabilityRequest(model, 'landscape', { resolution: '4K', ratio: '16:9' })?.body)
+      .toMatchObject({ resolution: '4K', size: '16:9', n: 1 });
+    expect(() => buildImageCapabilityRequest(model, 'panorama', { resolution: '2k', ratio: '4:1' }))
+      .toThrow('4:1 仅支持 1K');
+    expect(() => buildImageCapabilityRequest(model, 'panorama', { resolution: '4K', ratio: '1:8' }))
+      .toThrow('1:8 仅支持 1K');
+  });
+
+  it('GPT Image 2.6 Ext 默认使用 Flare，独立限制比例、数量与质量', () => {
+    const modelId = 'gpt-image-2.6-ext';
+    const model = `apimart/${modelId}`;
+    const imageUrls = ['https://cdn.example/reference.png'];
+    expect(getImageCapability(model)).toMatchObject({ supportsBatch: false, maxImageReferences: 16 });
+    expect(buildImageCapabilityRequest(model, 'edit', {
+      resolution: '4K', ratio: '21:9', count: 4, imageQuality: 'XHIGH', imageBackground: 'transparent', imageUrls,
+    })).toEqual({ body: { model: modelId, prompt: 'edit', version: 'flare', resolution: '4k', size: '21:9',
+      n: 1, quality: 'xhigh', image_urls: imageUrls }, dimensions: { width: 3840, height: 1648 }, requestedCount: 1 });
+    expect(buildImageCapabilityRequest(model, 'generate', {})?.body)
+      .toEqual({ model: modelId, prompt: 'generate', version: 'flare', resolution: '1k', size: 'auto', n: 1 });
+    expect(() => buildImageCapabilityRequest(model, 'generate', { ratio: '9:21' })).toThrow('不支持比例 9:21');
+  });
+
+  it('GPT Image 2.6 Ext 在高分辨率拒绝已声明为 GIF 或 BMP 的参考图', () => {
+    const model = 'apimart/gpt-image-2.6-ext';
+    const gif = 'data:image/gif;base64,R0lGODlh';
+    const bmp = 'data:image/bmp;base64,Qk0=';
+    expect(() => buildImageCapabilityRequest(model, 'edit', { resolution: '2K', imageUrls: [gif] }))
+      .toThrow('参考图不支持 GIF 或 BMP');
+    expect(() => buildImageCapabilityRequest(model, 'edit', { resolution: '4k', imageUrls: [bmp] }))
+      .toThrow('参考图不支持 GIF 或 BMP');
+    expect(buildImageCapabilityRequest(model, 'edit', { resolution: '1K', imageUrls: [gif, bmp] })?.body)
+      .toMatchObject({ resolution: '1k', image_urls: [gif, bmp] });
+    const convertedUrl = 'https://cdn.example/reference.gif?format=png';
+    expect(buildImageCapabilityRequest(model, 'edit', { resolution: '2K', imageUrls: [convertedUrl] })?.body)
+      .toMatchObject({ resolution: '2k', image_urls: [convertedUrl] });
+  });
+
   it('将 Grok 2.0 官方比例写入 aspect_ratio，保留三图顺序', () => {
     const imageUrls = ['https://cdn.example/a.png', 'https://cdn.example/b.png', 'https://cdn.example/c.png'];
     const request = buildImageCapabilityRequest('apimart/grok-imagine-image-2.0', 'edit', { resolution: '2K', ratio: '9:20', imageUrls, count: 10 });

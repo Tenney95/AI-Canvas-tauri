@@ -83,6 +83,17 @@ const GPT_IMAGE_25_CAPABILITY: Omit<ImageCapability, 'modelId'> = {
   }),
 };
 
+// https://docs.apimart.ai/cn/api-reference/images/gemini-nano-banana-2.1/generation
+const APIMART_NANO_BANANA_21_EXTREME_RATIOS = ['1:4', '4:1', '1:8', '8:1'];
+const APIMART_NANO_BANANA_21_CAPABILITY: Omit<ImageCapability, 'modelId'> = {
+  ...getImageCapabilityTemplate('nano-banana-2.1', {
+    ratios: ['auto', ...COMMON_RATIOS, '4:5', '5:4', '21:9', ...APIMART_NANO_BANANA_21_EXTREME_RATIOS],
+    defaultRatio: 'auto',
+  }),
+  resolutionStyle: 'K',
+  dimensionPresets: getImageSizePresets('google-nano-banana-2.1'),
+};
+
 function createFlux2ImageCapability(modelId: string): ImageCapability {
   return {
     modelId,
@@ -312,6 +323,12 @@ const APIMART_IMAGE_CAPABILITIES: Record<string, ImageCapability> = {
     ...IMAGE_CAPABILITIES['gemini-3-pro-image-preview'], modelId,
     resolutions: ['1K', '2K', '4K'], ratios: ['auto', ...COMMON_RATIOS, '4:5', '5:4', '21:9'],
   }])),
+  'gemini-nano-banana-2.1': {
+    ...APIMART_NANO_BANANA_21_CAPABILITY, modelId: 'gemini-nano-banana-2.1', supportsBatch: true, maxBatchCount: 4,
+  },
+  'gemini-nano-banana-2.1-ext': {
+    ...APIMART_NANO_BANANA_21_CAPABILITY, modelId: 'gemini-nano-banana-2.1-ext',
+  },
   // https://docs.apimart.ai/cn/api-reference/images/gpt-image-2/official
   'gpt-image-2-official': { ...GPT_IMAGE_25_CAPABILITY, modelId: 'gpt-image-2-official', supportsDataUrlReference: true,
     dimensionPresets: undefined, qualities: ['auto', 'low', 'medium', 'high'], defaultQuality: 'auto' },
@@ -320,6 +337,14 @@ const APIMART_IMAGE_CAPABILITIES: Record<string, ImageCapability> = {
     resolutions: ['1K', '2K', '4K'], defaultResolution: '1K',
     ratios: ['auto', ...COMMON_RATIOS, '5:4', '4:5', '21:9'],
     dimensionPresets: undefined, supportsDataUrlReference: true,
+    staticFields: { version: 'flare' },
+  },
+  // https://docs.apimart.ai/cn/api-reference/images/gpt-image-2.6-ext/generation
+  'gpt-image-2.6-ext': {
+    ...GPT_IMAGE_25_CAPABILITY, modelId: 'gpt-image-2.6-ext',
+    ratios: ['auto', ...COMMON_RATIOS, '5:4', '4:5', '21:9'], defaultRatio: 'auto',
+    supportsBatch: false, maxBatchCount: 1, supportsDataUrlReference: true,
+    qualities: ['auto', 'low', 'medium', 'high', 'xhigh', 'max'],
     staticFields: { version: 'flare' },
   },
   ...Object.fromEntries(['seedream-5-0-pro', 'seedream-5-0-flash'].map((modelId) => [modelId, {
@@ -614,6 +639,16 @@ export function buildImageCapabilityRequest(
     throw new Error(`图片模型 "${capability.modelId}" 不支持比例 ${params.ratio}，可选：${capability.ratios.join('、')}`);
   }
   const ratio = requestedRatio ?? capability.defaultRatio ?? '1:1';
+
+  if (capability.modelId === 'gemini-nano-banana-2.1-ext' && resolution !== '1K'
+    && APIMART_NANO_BANANA_21_EXTREME_RATIOS.includes(ratio)) {
+    throw new Error(`Nano Banana 2.1 Ext 的比例 ${ratio} 仅支持 1K`);
+  }
+  // 仅检查显式声明的 Data URL MIME，公网图片格式由 APIMart 按实际文件校验。
+  if (capability.modelId === 'gpt-image-2.6-ext' && resolution !== '1k'
+    && imageUrls.some((url) => /^data:image\/(?:gif|bmp|x-ms-bmp)[;,]/i.test(url))) {
+    throw new Error('GPT Image 2.6 Ext 的 2K/4K 参考图不支持 GIF 或 BMP');
+  }
 
   const body: Record<string, unknown> = {
     ...capability.staticFields,

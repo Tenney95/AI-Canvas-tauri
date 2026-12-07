@@ -17,7 +17,7 @@ import { RUNNINGHUB_MODEL_MANIFEST, isLegacyRunningHubModel, getRunningHubModel,
 import { isRunningHubWorkflow, workflowExecution } from '../workflowExecutionService';
 import { DREAMINA_IMAGE_MODELS, DREAMINA_VIDEO_MODELS } from './dreaminaModels';
 import { MUSE_MODEL_MANIFEST } from './museModels';
-import { APIMART_OMNI_MODELS, APIMART_UPDATED_VIDEO_MODELS, isLegacyApimartOmni, replaceLegacyApimartOmni } from './apimartVideoModels';
+import { APIMART_OMNI_12_MODELS, APIMART_OMNI_MODELS, APIMART_UPDATED_VIDEO_MODELS, isLegacyApimartOmni, replaceLegacyApimartOmni } from './apimartVideoModels';
 import { GRSAI_ADDED_MODELS } from './grsaiModels';
 import { resolveAudioParameterCapability } from './mediaModelCapabilities';
 import { getProviderDefinition, isRetiredProviderConnection, VOLCENGINE_ADDED_MODELS } from './providerCatalogService';
@@ -60,6 +60,33 @@ const WORKFLOW_MEDIA_KIND: Partial<Record<WorkflowCategory, MediaModelKind>> = {
   'ai-audio': 'audio',
 };
 
+const APIMART_TEXT_UPDATES = [
+  ['gpt-6.2-astra', 'GPT-6.2 Astra'],
+  ['gpt-6.2-sol', 'GPT-6.2 Sol'],
+  ['gpt-6.1-terra', 'GPT-6.1 Terra'],
+  ['gpt-6-astra', 'GPT-6 Astra'],
+  ['gpt-6-sol', 'GPT-6 Sol'],
+  ['gpt-6-luna', 'GPT-6 Luna'],
+  ['gemini-4-neon', 'Gemini 4 Neon'],
+  ['gemini-4-hydrogen', 'Gemini 4 Hydrogen'],
+  ['gemini-4-carbon', 'Gemini 4 Carbon'],
+  ['gemini-3.6-flash', 'Gemini 3.6 Flash'],
+  ['gemini-3.5-flash-lite', 'Gemini 3.5 Flash-Lite'],
+];
+
+const APIMART_IMAGE_UPDATES = [
+  ['gpt-image-2.6-ext', 'GPT Image 2.6 Ext (Flare)', '1K/2K/4K，支持质量与最多 16 张参考图'],
+  ['gemini-nano-banana-2.1', 'Nano Banana 2.1', '1K/2K/4K，支持参考图与单次最多 4 张'],
+  ['gemini-nano-banana-2.1-ext', 'Nano Banana 2.1 Ext', '1K/2K/4K，极端比例仅 1K，单次 1 张'],
+];
+
+// 没有勾选记录的旧连接沿用原有默认模型。新增候选需要明确勾选。
+const APIMART_OPT_IN_MODEL_REFS = new Set([
+  ...APIMART_TEXT_UPDATES.map(([id]) => `apimart/${id}`),
+  ...APIMART_IMAGE_UPDATES.map(([id]) => `apimart/${id}`),
+  ...APIMART_OMNI_12_MODELS.map(({ id }) => `apimart/${id}`),
+]);
+
 export const defaultModelGroups: ModelGroup[] = [
   // ========================================
   // 文本生成模型
@@ -82,6 +109,7 @@ export const defaultModelGroups: ModelGroup[] = [
         ['qwen3.8-27b', 'Qwen 3.8 27B'],
         ['claude-opus-5-5', 'Claude Opus 5.5'],
         ['glm-5.3-flash', 'GLM 5.3 Flash'],
+        ...APIMART_TEXT_UPDATES,
       ].map(([id, label]): ModelOption => ({
         value: `apimart/${id}`, provider: 'apimart', label,
         description: 'APIMart OpenAI 兼容文本模型', iconType: 'badge', badgeText: 'AM', nodeTypes: ['ai-text'],
@@ -103,6 +131,7 @@ export const defaultModelGroups: ModelGroup[] = [
         ['grok-imagine-1.5-apimart', 'Grok Imagine 1.5', '支持最多 5 张参考图编辑'],
         ['grok-imagine-2.0-ext', 'Grok Imagine 2.0 Ext', '仅文生图，单次最多 12 张'],
         ['grok-imagine-image-2.0', 'Grok Imagine Image 2.0 官方', '1K/2K，最多 3 张参考图'],
+        ...APIMART_IMAGE_UPDATES,
       ].map(([id, label, description]): ModelOption => ({
         value: `apimart/${id}`, provider: 'apimart', label, description,
         iconType: 'badge', badgeText: 'AM', nodeTypes: ['ai-image'],
@@ -774,7 +803,8 @@ export function getConfiguredModelGroups(
     const models = group.models.filter((model) => {
       if (group.id === 'runninghub' && filterSelectedModels && selectedIds === null && !isLegacyRunningHubModel(model.value)) return false;
       if (!model.nodeTypes.includes(modelNodeType)) return false;
-      if (!filterSelectedModels || selectedIds === null) return true;
+      if (!filterSelectedModels) return true;
+      if (selectedIds === null) return group.id !== 'apimart' || !APIMART_OPT_IN_MODEL_REFS.has(model.value);
       return selectedIds.has(normalizedCatalogModelId(model.value, modelProvider));
     }).map((model) => {
       const selected = selectedModels?.find(

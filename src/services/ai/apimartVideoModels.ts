@@ -44,7 +44,7 @@ export interface ApimartSeedanceCapability {
   /** 按角色收集图片，再映射到该模型使用的数组格式。 */
   imageWithRoles?: boolean;
   /** Omni 使用独立的参考素材与时长合同，不套用 Seedance 首尾帧互斥规则。 */
-  omniVariant?: 'flash' | 'ext' | 'preview';
+  omniVariant?: 'flash' | 'ext' | 'preview' | 'flash-1.2' | 'ext-1.2';
   durationMode?: 'automatic' | 'without-video';
   requestVariant?: 'flux3' | 'happyhorse' | 'wan3' | 'kling-v3' | 'kling-turbo' | 'pixverse' | 'grok';
   inputConstraints?: VideoModelCapability['inputConstraints'];
@@ -59,6 +59,16 @@ export const APIMART_OMNI_MODELS: readonly ProviderModelSelection[] = [
     description: '最高 4K，4/6/8/10 秒；1 或 3 张参考图，单视频参考时由模型决定时长' },
   { id: 'gemini-omni-flash-preview', name: 'Gemini Omni Flash Preview', category: 'video', provider: 'apimart',
     description: '720p，时长自动；最多 16 张参考图和 1 个参考视频' },
+];
+
+const OMNI_12_FLASH_ID = 'gemini-omni-1.2-flash';
+const OMNI_12_EXT_ID = 'gemini-omni-1.2-flash-ext';
+
+export const APIMART_OMNI_12_MODELS: readonly ProviderModelSelection[] = [
+  { id: OMNI_12_FLASH_ID, name: 'Gemini Omni 1.2 Flash', category: 'video', provider: 'apimart',
+    description: '3–15 秒，最高 4K，支持首尾帧、最多 10 张图片和单视频编辑' },
+  { id: OMNI_12_EXT_ID, name: 'Gemini Omni 1.2 Flash Ext', category: 'video', provider: 'apimart',
+    description: '3–15 秒，最高 4K，支持首尾帧、最多 10 张参考图和单视频编辑' },
 ];
 
 export function isLegacyApimartOmni(model: string): boolean {
@@ -185,6 +195,12 @@ const OMNI_CAPABILITY: ApimartSeedanceCapability = {
   inputConstraints: { referenceVideo: { durationSeconds: { max: 10 } } },
 };
 
+const OMNI_12_CAPABILITY: ApimartSeedanceCapability = {
+  ...OMNI_CAPABILITY, modelId: OMNI_12_FLASH_ID, omniVariant: 'flash-1.2',
+  maxDuration: 15, defaultDuration: 10, durationMode: undefined,
+  inputConstraints: { referenceVideo: { durationSeconds: { max: 15 } } },
+};
+
 const NEW_VIDEO_BASE: ApimartSeedanceCapability = {
   modelId: '', resolutions: ['720p', '1080p'], defaultResolution: '720p',
   ratios: ['16:9', '9:16', '1:1', '4:3', '3:4'], defaultRatio: '16:9', ratioField: 'aspect_ratio',
@@ -257,7 +273,8 @@ export const APIMART_UPDATED_VIDEO_MODELS: readonly ProviderModelSelection[] = [
   ['kling-3.0-turbo', 'Kling 3.0 Turbo', '3–15 秒，720p/1080p，支持显式首帧'],
   ['pixverse-v6', 'Pixverse V6', '1–15 秒，支持多图参考和首尾帧过渡'],
   ['grok-imagine-1.5-video-ext', 'Grok Imagine 1.5 Video', '6–15 秒，最多 7 张参考图'],
-].map(([id, name, description]) => ({ id, name, description, category: 'video', provider: 'apimart' }));
+].map(([id, name, description]): ProviderModelSelection => ({ id, name, description, category: 'video', provider: 'apimart' }))
+  .concat(APIMART_OMNI_12_MODELS);
 
 const APIMART_SEEDANCE_CAPABILITIES: Record<string, ApimartSeedanceCapability> = {
   ...NEW_VIDEO_CAPABILITIES,
@@ -277,6 +294,8 @@ const APIMART_SEEDANCE_CAPABILITIES: Record<string, ApimartSeedanceCapability> =
     omniVariant: 'preview', resolutions: ['720p'], maxImageReferences: 16,
     inputConstraints: { referenceVideo: { durationSeconds: { min: 1, max: 24 } } },
   },
+  [OMNI_12_FLASH_ID]: OMNI_12_CAPABILITY,
+  [OMNI_12_EXT_ID]: { ...OMNI_12_CAPABILITY, modelId: OMNI_12_EXT_ID, omniVariant: 'ext-1.2' },
   'doubao-seedance-1-0-pro-fast': createApimartSeedance10ProCapability('doubao-seedance-1-0-pro-fast'),
   'doubao-seedance-1-0-pro-quality': createApimartSeedance10ProCapability('doubao-seedance-1-0-pro-quality'),
   'doubao-seedance-1-5-pro': {
@@ -518,6 +537,8 @@ function buildOmniRequest(
   prompt: string,
   params: ApimartSeedanceRequestParams,
 ): Record<string, unknown> {
+  const variant = capability.omniVariant;
+  const isOmni12 = variant === 'flash-1.2' || variant === 'ext-1.2';
   const images = (params.imageUrls ?? []).filter(Boolean);
   const videos = (params.videoUrls ?? []).filter(Boolean);
   const first = params.firstFrameUrl?.trim();
@@ -526,9 +547,10 @@ function buildOmniRequest(
   if (params.audioUrls?.length) throw new Error('Omni 不支持参考音频');
   if (params.operation && !capability.operations.includes(params.operation)) throw new Error('Omni 不支持该生成方式');
   if (videos.length > 1) throw new Error('Omni 最多支持 1 个参考视频');
+  if (isOmni12 && !prompt.trim()) throw new Error('Omni 1.2 提示词不能为空');
   if (!prompt.trim() && !images.length && !videos.length && !first && !last) throw new Error('提示词或参考素材至少提供一项');
-  if (capability.omniVariant === 'ext' && !prompt.trim()) throw new Error('Omni Ext 提示词不能为空');
-  if (last && capability.omniVariant !== 'flash') throw new Error('该 Omni 模型不支持尾帧，请使用 Gemini Omni 1.1 Flash');
+  if (variant === 'ext' && !prompt.trim()) throw new Error('Omni Ext 提示词不能为空');
+  if (last && (variant === 'ext' || variant === 'preview')) throw new Error('该 Omni 模型不支持尾帧，请使用 Gemini Omni 1.1 Flash');
   if (last && !first) throw new Error('Omni 尾帧必须同时提供首帧');
   if (images.length + Number(Boolean(first)) + Number(Boolean(last)) > capability.maxImageReferences) {
     throw new Error(`Omni 图片与首尾帧合计最多 ${capability.maxImageReferences} 张`);
@@ -543,7 +565,24 @@ function buildOmniRequest(
   if (!capability.ratios.includes(ratio)) throw new Error('Omni 比例仅支持 16:9 / 9:16');
   const body: Record<string, unknown> = { model: capability.modelId, prompt, resolution };
   if (!videos.length) body.aspect_ratio = ratio;
-  if (capability.omniVariant === 'ext') {
+  if (isOmni12) {
+    if (variant === 'ext-1.2' && first && (images.length || videos.length)) {
+      throw new Error('Omni 1.2 Ext 首尾帧不能混用普通参考图或视频');
+    }
+    if (first) body.first_frame_image = first;
+    if (last) body.last_frame_image = last;
+    if (images.length) body.image_urls = images;
+    if (!videos.length) {
+      const duration = params.duration ?? capability.defaultDuration;
+      const maxDuration = last ? 10 : capability.maxDuration;
+      if (duration === undefined || !Number.isInteger(duration) || duration < capability.minDuration || duration > maxDuration) {
+        throw new Error(`Omni 1.2 时长必须是 ${capability.minDuration}–${maxDuration} 秒的整数`);
+      }
+      body.duration = duration;
+    } else if (variant === 'ext-1.2') {
+      body.omni_reference_task_type = 'edit';
+    }
+  } else if (variant === 'ext') {
     if (first && images.length) throw new Error('Omni Ext 首帧模式不能混用参考图');
     const referenceImages = first ? [first] : images;
     if (referenceImages.length && ![1, 3].includes(referenceImages.length)) throw new Error('Omni Ext 参考图只能为 1 张或 3 张');
@@ -558,7 +597,7 @@ function buildOmniRequest(
       }
       body.duration = duration;
     }
-  } else if (capability.omniVariant === 'flash') {
+  } else if (variant === 'flash') {
     if (first) body.first_frame_image = first;
     if (last) body.last_frame_image = last;
     if (images.length) body.image_urls = images;

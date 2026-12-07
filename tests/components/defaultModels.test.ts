@@ -197,6 +197,17 @@ describe('内置厂商动态模型目录', () => {
       'apimart/qwen3.8-27b',
       'apimart/claude-opus-5-5',
       'apimart/glm-5.3-flash',
+      'apimart/gpt-6.2-astra',
+      'apimart/gpt-6.2-sol',
+      'apimart/gpt-6.1-terra',
+      'apimart/gpt-6-astra',
+      'apimart/gpt-6-sol',
+      'apimart/gpt-6-luna',
+      'apimart/gemini-4-neon',
+      'apimart/gemini-4-hydrogen',
+      'apimart/gemini-4-carbon',
+      'apimart/gemini-3.6-flash',
+      'apimart/gemini-3.5-flash-lite',
     ]);
     for (const [id, kind] of [['grok-imagine-image-2.0', 'image'], ['seedream-5-0-flash', 'image'], ['wan3.0-video', 'video'], ['seedance-2.5', 'video'], ['suno-v6-mini', 'audio'], ['flowmusic-lyria-3.5', 'audio']]) {
       expect(models.find((model) => model.value === `apimart/${id}`)?.nodeTypes).toContain(`ai-${kind}`);
@@ -206,6 +217,17 @@ describe('内置厂商动态模型目录', () => {
       .toEqual(['apimart/gpt-5.4']);
     expect(getConfiguredModelGroups(configured, 'ai-image')).toEqual([]);
     expect(getConfiguredModelGroups(configured, 'ai-audio')).toEqual([]);
+  });
+  it('APIMart 新候选也从没有勾选记录的旧连接运行菜单隐藏，保留历史默认模型', () => {
+    const config: AppConfig = { theme: 'dark', providers: { apimart: { name: 'APIMart', apiKey: 'fixture' } } };
+    const apimartText = getConfiguredModelGroups(config, 'ai-text').find((group) => group.id === 'apimart')!.models;
+    expect(apimartText.map((model) => model.value)).toContain('apimart/gemini-4-argon');
+    expect(apimartText.map((model) => model.value)).not.toContain('apimart/gpt-6.2-sol');
+    const mediaRefs = getMediaModelOptions([], config).map((model) => model.value);
+    expect(mediaRefs).toContain('apimart/gpt-image-2.6-flare');
+    expect(mediaRefs).toContain('apimart/gemini-omni-1.1-flash');
+    expect(mediaRefs).not.toContain('apimart/gemini-nano-banana-2.1');
+    expect(mediaRefs).not.toContain('apimart/gemini-omni-1.2-flash');
   });
   it('云工作流进入媒体目录并保留指定连接，旧无参数合同的云 ID 不再作为可运行选项', () => {
     const config: AppConfig = { theme: 'dark', providers: { runninghub: { name: 'RH 工作流', apiKey: 'configured' } } };

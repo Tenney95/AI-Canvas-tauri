@@ -29,7 +29,7 @@ import {
   type FlowMusicGenerationRequest,
 } from '../apimartAudio';
 import { generateApimartImagesBatch, generateApimartVideo } from '../apimartGen';
-import { getApimartSeedanceCapability, isApimartSeedanceModel } from '../apimartVideoModels';
+import { getApimartSeedanceCapability } from '../apimartVideoModels';
 import { getMediaReferenceUrl } from '../connectedReferenceMedia';
 import { assertVideoInputConstraints } from '../videoInputValidation';
 import { extractModelName } from '../helpers';
@@ -215,7 +215,8 @@ export const apimartMediaProviderAdapter: MediaProviderAdapter = {
     const { apiKey, baseUrl } = resolveApimartConnection();
     const modelName = extractModelName(params.model, params.provider);
     const referenceInput = await resolveReferenceInput();
-    if (!isApimartSeedanceModel(modelName)) {
+    const capability = getApimartSeedanceCapability(modelName);
+    if (!capability) {
       if (referenceInput.operation === 'video-to-video') {
         throw new Error(`APIMart 视频模型 "${modelName}" 暂不支持视频到视频生成`);
       }
@@ -224,15 +225,11 @@ export const apimartMediaProviderAdapter: MediaProviderAdapter = {
       signal?.throwIfAborted();
       return generateApimartVideo(apiKey, baseUrl, modelName, prompt, params.nodeId, {}, signal, beforeSubmit);
     }
-    if (
-      !referenceInput.prompt.trim()
-      && referenceInput.imageUrls.length === 0
-      && referenceInput.videoUrls.length === 0
-      && referenceInput.audioUrls.length === 0
-    ) {
+    const requiresPrompt = capability.omniVariant === 'flash-1.2' || capability.omniVariant === 'ext-1.2';
+    const hasReferences = referenceInput.imageUrls.length || referenceInput.videoUrls.length || referenceInput.audioUrls.length;
+    if (!referenceInput.prompt.trim() && (requiresPrompt || !hasReferences)) {
       throw new Error('提示词不能为空');
     }
-    const capability = getApimartSeedanceCapability(modelName);
     // MiniMax-H3 用独立首/尾帧字段；Seedance 2.0/2.5 用 image_with_roles 数组。
     // 两者都需从 references 按 role 拆分首/尾帧，其余 role=reference 的图作多模态参考图。
     // 无 references（调用方未提供角色信息）时回退为普通参考图 image_urls。
@@ -242,19 +239,20 @@ export const apimartMediaProviderAdapter: MediaProviderAdapter = {
     let imageWithRoles: Array<{ url: string; role: 'first_frame' | 'last_frame' | 'reference_image' }> = [];
     const references = referenceInput.references ?? [];
     if (
-      (capability?.frameFields || capability?.imageWithRoles)
+      (capability.frameFields || capability.imageWithRoles)
       && references.length > 0
       && hasExplicitFrameRoles(params)
     ) {
       const frameRefs = references.filter((ref) => ref.kind === 'image'
         && (ref.role === 'first_frame' || ref.role === 'last_frame'));
-      if (capability?.omniVariant) {
+      if (capability.omniVariant) {
         for (const role of ['first_frame', 'last_frame']) {
           if (frameRefs.filter((ref) => ref.role === role).length > 1) {
             throw new Error('Omni 每种首尾帧角色只能选择 1 张图片');
           }
         }
-        if (capability.omniVariant !== 'flash' && frameRefs.some((ref) => ref.role === 'last_frame')) {
+        if ((capability.omniVariant === 'ext' || capability.omniVariant === 'preview')
+          && frameRefs.some((ref) => ref.role === 'last_frame')) {
           throw new Error('该 Omni 模型不支持尾帧，请使用 Gemini Omni 1.1 Flash');
         }
       }
@@ -264,7 +262,7 @@ export const apimartMediaProviderAdapter: MediaProviderAdapter = {
         signal,
       );
       const frameRoles = frameRefs.map((ref) => ref.role);
-      if (capability?.frameFields) {
+      if (capability.frameFields) {
         firstFrameUrl = frameRoles.includes('first_frame')
           ? frameUrls[frameRoles.indexOf('first_frame')]
           : undefined;
@@ -287,7 +285,7 @@ export const apimartMediaProviderAdapter: MediaProviderAdapter = {
       );
       // Seedance 2.0/2.5 走 image_with_roles，与 image_urls 互斥；参考图必须并入同一数组
       // （role=reference_image），否则首尾帧 + 参考图会被判为互斥直接报错。
-      if (capability?.imageWithRoles) {
+      if (capability.imageWithRoles) {
         imageWithRoles = [
           ...imageWithRoles,
           ...referenceUrls.map((url) => ({ url, role: 'reference_image' as const })),
@@ -311,7 +309,7 @@ export const apimartMediaProviderAdapter: MediaProviderAdapter = {
       signal,
     );
     if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
-    if (capability?.omniVariant || capability?.requestVariant) {
+    if (capability.omniVariant || capability.requestVariant) {
       const constraints = structuredClone(capability.inputConstraints);
       if (capability.requestVariant === 'wan3' && constraints?.referenceVideo && params.seedanceDuration !== -1) {
         constraints.referenceVideo.totalDurationSeconds = { max: Math.min(15, Math.max(0, 30 - (params.seedanceDuration ?? 5))) };
