@@ -10,7 +10,7 @@ import { getModelProtocolPresetVideoCapability } from './modelProtocolPresets';
 import { SORA2U_MODEL_MANIFEST, withSora2uReferenceLimits } from './providers/sora2uModelManifest';
 import { resolveProviderCatalogId } from './providerPolicies';
 import { resolveRelayonVideoCapability } from './providers/relayonModelManifest';
-import { resolveKlingModelContract } from './providerCatalogService';
+import { resolveKlingModelContract, resolveTianheVideoCapability } from './providerCatalogService';
 import { resolveEffectivePromptLimits } from './imagePromptLimits';
 import { sandVideoCapability, SAND_VIDEO_MODEL_ID, sandSite } from './providers/sandVideoContract';
 import { magiGatewayCapability, magiVideoGateway } from './providers/magiVideoGateways';
@@ -49,6 +49,7 @@ export function resolveConfiguredVideoCapability(
   const verifiedGateway = gateway && magiGatewayCapability(gateway, modelId);
   if (verifiedGateway) return withVerifiedVideoLimits(verifiedGateway, configured);
   if (catalogId === 'relayonapi') return resolveRelayonVideoCapability(modelId, profile, configured);
+  if (catalogId === 'tianhe') return resolveTianheVideoCapability(modelId, profile, configured);
   if (catalogId === 'kling') {
     const verified = resolveKlingModelContract(modelId, profile)?.videoCapability;
     if (verified) return withVerifiedVideoLimits(verified, configured);

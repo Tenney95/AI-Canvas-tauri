@@ -21,6 +21,7 @@ import {
   getMediaModelOptions,
 } from '../../src/services/ai/modelCatalog';
 import { assertVideoModelCapability } from '../../src/services/ai/videoRequestResolver';
+import { resolveConfiguredVideoCapability } from '../../src/services/ai/videoModelCapabilityResolver';
 import { buildModelProtocolRequest } from '../../src/services/ai/modelProtocol';
 import { resolvePoll } from '../../src/services/ai/modelProtocolPoll';
 import { parseConnectionShare, serializeConnection } from '../../src/services/ai/providerConnectionTransfer';
@@ -277,6 +278,7 @@ describe('秘塔六款内置模型', () => {
 describe('天河文本与视频模型目录', () => {
   const textIds = ['Qwen3.8-27B', 'GLM-5.3', 'deepseek-ai/DeepSeek-V4.1-Flash'];
   const videoIds = ['MiniMax-H3-Ref2VA', 'MiniMax-H3-FL2VA'];
+  const h3Durations = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
   afterEach(() => vi.unstubAllGlobals());
 
   it('新建和刷新都列出三款文本模型和两款 H3 视频模型，无需联网', async () => {
@@ -310,7 +312,7 @@ describe('天河文本与视频模型目录', () => {
       category: 'video', provider: 'my-tianhe',
       videoCapability: {
         operations: ['image-to-video', 'video-to-video'], requiresReference: true, supportsKeyframes: false,
-        durations: [4, 5, 6], defaultDuration: 5, resolutions: ['768P'],
+        minDuration: 4, maxDuration: 15, defaultDuration: 5, resolutions: ['768P'],
         inputModeCapabilities: { reference: { defaultRatio: 'adaptive', ratios: expect.arrayContaining(['adaptive', '16:9', '9:16']) } },
         inputConstraints: { promptMinCharacters: 1, maxBase64DecodedBytes: 48 * 1024 * 1024 },
         maxImageReferences: 9, maxVideoReferences: 3, maxAudioReferences: 0,
@@ -320,7 +322,7 @@ describe('天河文本与视频模型目录', () => {
       category: 'video', provider: 'my-tianhe',
       videoCapability: {
         operations: ['text-to-video', 'image-to-video'], supportsKeyframes: true, allowFrameAndReferenceMix: false,
-        durations: [4, 5, 6], defaultDuration: 4, resolutions: ['768P'],
+        minDuration: 4, maxDuration: 15, defaultDuration: 4, resolutions: ['768P'],
         inputModeCapabilities: { text: { defaultRatio: '16:9', ratios: expect.arrayContaining(['16:9', '9:16']) },
           keyframe: { defaultRatio: 'adaptive', ratios: ['adaptive'] } },
         inputConstraints: { promptMinCharacters: 1, maxBase64DecodedBytes: 48 * 1024 * 1024 },
@@ -331,6 +333,7 @@ describe('天河文本与视频模型目录', () => {
     expect(official.some((model) => modelIds.includes(model.id))).toBe(false);
     expect(official.find((model) => model.id === 'MiniMax-H3')?.executionProfile?.protocol?.poll?.intervalMs).toBe(5000);
     for (const model of result.models.filter((item) => item.category === 'video')) {
+      expect(model.videoCapability?.durations).toBeUndefined();
       expect(model.executionProfile?.protocol).toMatchObject({
         submit: { bodyEncoding: 'multipart' }, poll: { intervalMs: 10_000, maxDurationMs: 1_200_000 },
       });
@@ -363,7 +366,27 @@ describe('天河文本与视频模型目录', () => {
     } finally { useAppStore.setState({ config: previous }); }
   });
 
-  it('通过天河视频表单提交远程参考素材，并按同一个任务 ID 查询和下载 MP4', async () => {
+  it.each(videoIds)('%s 的旧连接使用时长范围并保留自定义配置', (id) => {
+    const model = getProviderDefinition('tianhe')!.models!.find((item) => item.id === id)!;
+    const saved = { ...model.videoCapability!, durations: [4, 5, 6], minDuration: 4, maxDuration: 6 };
+    const savedExpanded = { ...saved, durations: h3Durations, maxDuration: 15 };
+    for (const profile of getTianheVideoRecoveryProfiles(id, model.executionProfile)) {
+      for (const capability of [saved, savedExpanded]) {
+        expect(resolveConfiguredVideoCapability('tianhe', id, profile, capability)).toEqual({
+          ...capability, durations: undefined, maxDuration: 15,
+        });
+      }
+    }
+    const custom = { ...saved, durations: [4, 5], maxDuration: 5 };
+    expect(resolveConfiguredVideoCapability('tianhe', id, model.executionProfile, custom)).toBe(custom);
+    expect(resolveConfiguredVideoCapability('custom-openai', id, model.executionProfile, saved)).toBe(saved);
+    const customProfile = structuredClone(model.executionProfile!);
+    customProfile.protocol!.poll!.intervalMs = 11_000;
+    expect(resolveConfiguredVideoCapability('tianhe', id, customProfile, saved)).toBe(saved);
+    expect(saved.durations).toEqual([4, 5, 6]);
+  });
+
+  it.each([6, 15])('通过天河视频表单提交 %s 秒和远程参考素材，并按同一任务 ID 查询和下载 MP4', async (duration) => {
     const definition = getProviderDefinition('tianhe')!;
     const model = definition.models!.find((item) => item.id === 'MiniMax-H3-Ref2VA')!;
     const baseUrl = definition.defaultBaseUrl!;
@@ -373,7 +396,7 @@ describe('天河文本与视频模型目录', () => {
     const request = buildModelProtocolRequest({
       baseUrl, apiKey: 'fixture', protocol: model.executionProfile!.protocol!,
       variables: { model: model.id, prompt: '沿着河岸前进', aspectRatio: 'adaptive',
-        duration: 6, durationText: '6', imageUrls: [{ image_url: imageUrl }, { image_url: secondImageUrl }],
+        duration, durationText: String(duration), imageUrls: [{ image_url: imageUrl }, { image_url: secondImageUrl }],
         videoUrls: [{ video_url: videoUrl }],
         parameters: { tianhe: { urls: true, options: { task: 'ref2va' } } } },
     });
@@ -382,7 +405,7 @@ describe('天河文本与视频模型目录', () => {
     expect(new Headers(request.init.headers).get('Content-Type')).toMatch(/^multipart\/form-data; boundary=/);
     const form = await new Response(request.init.body, { headers: request.init.headers }).formData();
     expect(Object.fromEntries(form)).toEqual({
-      model: 'MiniMax-H3-Ref2VA', prompt: '沿着河岸前进', seconds: '6', short_edge: '768', fps: '24',
+      model: 'MiniMax-H3-Ref2VA', prompt: '沿着河岸前进', seconds: String(duration), short_edge: '768', fps: '24',
       aspect_ratio: 'adaptive', extra_params: JSON.stringify({ task: 'ref2va' }),
       image_reference: JSON.stringify([{ image_url: imageUrl }, { image_url: secondImageUrl }]),
       video_reference: JSON.stringify([{ video_url: videoUrl }]),

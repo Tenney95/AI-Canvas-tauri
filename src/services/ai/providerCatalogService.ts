@@ -460,6 +460,7 @@ const SORA2U_HIDDEN_MODEL_ID_SET = new Set<string>(SORA2U_HIDDEN_MODEL_IDS);
 
 const TIANHE_H3_IDS = ['MiniMax-H3-Ref2VA', 'MiniMax-H3-FL2VA'] as const;
 const TIANHE_H3_ID_SET = new Set<string>(TIANHE_H3_IDS);
+const TIANHE_H3_DURATION_BOUNDS = { minDuration: 4, maxDuration: 15 };
 const TIANHE_H3_POLL_SCHEDULE = { intervalMs: 10_000, maxDurationMs: 1_200_000 };
 const TIANHE_H3_LEGACY_TEMPLATE = createH3QuickAdaptTemplate('h3-standard', 'minimax');
 const TIANHE_H3_LEGACY_PROFILE = TIANHE_H3_LEGACY_TEMPLATE.executionProfile;
@@ -543,6 +544,22 @@ export function getTianheVideoRecoveryProfiles(modelId: string, profile: ModelEx
     .map((candidate) => structuredClone(candidate.profile))];
 }
 
+/** 将已保存的内置整秒档位恢复为时长范围，以便复用滑杆。 */
+export function resolveTianheVideoCapability(
+  modelId: string,
+  profile: ModelExecutionProfile | undefined,
+  capability: VideoModelCapability | undefined,
+): VideoModelCapability | undefined {
+  const { minDuration, maxDuration } = TIANHE_H3_DURATION_BOUNDS;
+  if (!TIANHE_H3_ID_SET.has(modelId) || capability?.minDuration !== minDuration
+    || (capability.maxDuration !== 6 && capability.maxDuration !== maxDuration)
+    || capability.durations?.length !== capability.maxDuration - minDuration + 1
+    || !capability.durations.every((seconds, index) => seconds === minDuration + index)) return capability;
+  const key = comparableProtocol(profile);
+  if (!key || !TIANHE_H3_KNOWN_PROFILES.some((candidate) => candidate.key === key)) return capability;
+  return { ...capability, ...TIANHE_H3_DURATION_BOUNDS, durations: undefined };
+}
+
 function tianheH3Model(id: typeof TIANHE_H3_IDS[number]): ProviderModelSelection {
   const capability = structuredClone(TIANHE_H3_LEGACY_TEMPLATE.capability);
   const referenceModel = id === 'MiniMax-H3-Ref2VA';
@@ -558,13 +575,15 @@ function tianheH3Model(id: typeof TIANHE_H3_IDS[number]): ProviderModelSelection
     inputModeCapabilities: { text: modes.text, keyframe: { ...modes.keyframe, ratioFromFirstFrame: true } },
     defaultRatio: '16:9',
   };
+  const { minDuration, maxDuration } = TIANHE_H3_DURATION_BOUNDS;
+  const durationLabel = `${minDuration}–${maxDuration} 秒`;
   return {
     id, name: id, provider: 'tianhe', category: 'video', inputModalities: ['text', 'image'],
-    description: referenceModel ? '参考图或参考视频生成有声视频，4–6 秒'
-      : '提示词、首帧或尾帧生成有声视频，768p，4–6 秒',
+    description: referenceModel ? `参考图或参考视频生成有声视频，${durationLabel}`
+      : `提示词、首帧或尾帧生成有声视频，768p，${durationLabel}`,
     videoCapability: {
       ...input, supportsStandaloneAudio: false, maxAudioReferences: 0,
-      durations: [4, 5, 6], minDuration: 4, maxDuration: 6, defaultDuration: referenceModel ? 5 : 4,
+      minDuration, maxDuration, defaultDuration: referenceModel ? 5 : 4,
       resolutions: ['768P'], defaultResolution: '768P', ratios: capability.ratios,
       inputConstraints: { ...input.inputConstraints, promptMinCharacters: 1, maxBase64DecodedBytes: 48 * 1024 * 1024 },
     },
