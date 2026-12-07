@@ -51,6 +51,7 @@ pub struct ConsoleLine {
 pub struct ComfyUIRuntimeStartResult {
     run_id: Option<String>,
     status: RuntimeStatus,
+    stop_requested: bool,
     port: u16,
     message: String,
 }
@@ -60,6 +61,7 @@ pub struct ComfyUIRuntimeStartResult {
 pub struct ComfyUIRuntimeSnapshot {
     run_id: Option<String>,
     status: RuntimeStatus,
+    stop_requested: bool,
     port: u16,
     exit_code: Option<i32>,
     lines: Vec<ConsoleLine>,
@@ -115,7 +117,8 @@ impl RuntimeRun {
     }
 
     fn start_result(&self) -> ComfyUIRuntimeStartResult {
-        ComfyUIRuntimeStartResult { run_id: Some(self.id.clone()), status: self.status, port: self.port, message: self.message.clone() }
+        ComfyUIRuntimeStartResult { run_id: Some(self.id.clone()), status: self.status, stop_requested: self.stop_requested,
+            port: self.port, message: self.message.clone() }
     }
 
     fn snapshot(&self, run_id: Option<&str>, after: Option<u64>) -> ComfyUIRuntimeSnapshot {
@@ -123,7 +126,8 @@ impl RuntimeRun {
         let lines: Vec<_> = self.lines.iter().filter(|line| line.sequence > after).take(SNAPSHOT_LINES).cloned().collect();
         let next_sequence = lines.last().map_or(after, |line| line.sequence);
         ComfyUIRuntimeSnapshot {
-            run_id: Some(self.id.clone()), status: self.status, port: self.port, exit_code: self.exit_code,
+            run_id: Some(self.id.clone()), status: self.status, stop_requested: self.stop_requested,
+            port: self.port, exit_code: self.exit_code,
             truncated: self.lines.front().is_some_and(|line| line.sequence > after.saturating_add(1)),
             lines, next_sequence, message: self.message.clone(),
         }
@@ -573,7 +577,8 @@ pub fn get_comfyui_runtime_status(webview: tauri::Webview, app: tauri::AppHandle
     if let Some(run) = current.as_ref().filter(|run| Some(&run.installation) == root.as_ref()) {
         return Ok(run.start_result());
     }
-    Ok(ComfyUIRuntimeStartResult { run_id: None, status: RuntimeStatus::Idle, port: launch_settings::configured_port(&app)?,
+    Ok(ComfyUIRuntimeStartResult { run_id: None, status: RuntimeStatus::Idle, stop_requested: false,
+        port: launch_settings::configured_port(&app)?,
         message: "当前安装尚未由本应用启动。".into() })
 }
 
@@ -609,12 +614,23 @@ pub async fn start_comfyui_managed(webview: tauri::Webview, app: tauri::AppHandl
 
 #[tauri::command]
 pub async fn stop_comfyui_managed(webview: tauri::Webview, app: tauri::AppHandle, run_id: String) -> Result<String, String> {
-    let (session, root) = management_context(&webview, &app)?;
+    let management = if webview.label() == "main" {
+        crate::path_policy::ensure_trusted_caller(&webview)?;
+        None
+    } else {
+        Some(management_context(&webview, &app)?)
+    };
     if run_id.len() > 96 || run_id.is_empty() || run_id.chars().any(char::is_control) {
         return Err("ComfyUI 运行标识无效".into());
     }
     let _guard = management::lock_operations().await;
-    recheck_management(&webview, &app, &session, &root)?;
+    let root = if let Some((session, root)) = management {
+        recheck_management(&webview, &app, &session, &root)?;
+        root
+    } else {
+        crate::path_policy::ensure_trusted_caller(&webview)?;
+        installation::current_installation_root(&app)?.ok_or_else(|| "请先设置 ComfyUI 安装目录".to_string())?
+    };
     let shared = app.state::<ComfyUIRuntimeState>().shared.clone();
     let mut current = shared.run.lock().map_err(|_| "ComfyUI 运行状态不可用".to_string())?;
     let run = current.as_mut().filter(|run| run.id == run_id && run.installation == root && run.status.is_owned_active())
@@ -636,7 +652,8 @@ pub async fn get_comfyui_runtime_snapshot(webview: tauri::Webview, app: tauri::A
         let current = shared.run.lock().map_err(|_| "ComfyUI 运行状态不可用".to_string())?;
         match current.as_ref().filter(|run| run.installation == root) {
             Some(run) => run.snapshot(run_id.as_deref(), after_sequence),
-            None => ComfyUIRuntimeSnapshot { run_id: None, status: RuntimeStatus::Idle, port: launch_settings::configured_port(&app)?,
+            None => ComfyUIRuntimeSnapshot { run_id: None, status: RuntimeStatus::Idle, stop_requested: false,
+                port: launch_settings::configured_port(&app)?,
                 exit_code: None, lines: Vec::new(), next_sequence: 0, truncated: false,
                 message: "尚未由本应用启动当前安装；从这里启动后即可查看实时输出。".into() },
         }

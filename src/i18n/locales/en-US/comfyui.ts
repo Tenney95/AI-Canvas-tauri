@@ -294,6 +294,7 @@ const comfyui: Record<string, string> = {
   "仅清空当前显示，重新打开窗口可读取保留的最近输出": "Only clears the current display. Reopen to load retained recent output.",
   "清空显示": "Clear display",
   "停止服务": "Stop service",
+  "终止服务": "Stop service",
   "仅保留最近的输出，较早内容已省略。": "Only recent output is retained. Earlier output has been omitted.",
   "ComfyUI 命令行输出": "ComfyUI command-line output",
   "暂无运行输出": "No runtime output yet",

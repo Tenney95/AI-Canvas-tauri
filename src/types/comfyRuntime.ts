@@ -4,6 +4,7 @@ export type ComfyRuntimeStatus = 'idle' | 'starting' | 'running' | 'exited' | 'f
 export interface ComfyRuntimeStartResult {
   runId: string | null;
   status: ComfyRuntimeStatus;
+  stopRequested?: boolean;
   port: number;
   message: string;
 }

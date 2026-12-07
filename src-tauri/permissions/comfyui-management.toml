@@ -23,3 +23,8 @@ commands.allow = [
   "list_comfyui_model_dedupe_recoveries",
   "recover_comfyui_model_dedupe",
 ]
+
+[[permission]]
+identifier = "allow-comfyui-main-stop"
+description = "Allows the main window to request stopping the current app-owned ComfyUI run."
+commands.allow = ["stop_comfyui_managed"]

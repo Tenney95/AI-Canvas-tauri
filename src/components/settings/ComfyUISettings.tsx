@@ -17,8 +17,11 @@ import {
   openComfyManagementWindow,
   selectComfyInstallation,
 } from '../../services/comfyManagementService';
-import { getComfyUIRuntimeStatus, launchComfyUI } from '../../services/comfyRuntimeService';
+import { getComfyUIRuntimeStatus, launchComfyUI, stopManagedComfyUI } from '../../services/comfyRuntimeService';
 import { syncComfyRuntimeUrl } from '../../services/comfyRuntimeHostSync';
+import { confirmAction } from '../../services/confirmDialog';
+import { isTauriEnv } from '../../services/fileService';
+import type { ComfyRuntimeStartResult } from '../../types/comfyRuntime';
 import { getAppearanceForConfig } from '../../services/appearance/appearanceMigration';
 import {
   DEFAULT_COMFY_URL,
@@ -37,6 +40,7 @@ const ComfyInstallDialog = lazy(() => import('../comfyui/ComfyInstallDialog'));
 
 const INPUT_CLASS = 'ui-input ui-input--sm';
 const COMFY_ACTION_BUTTON_CLASS = 'ui-btn ui-btn--sm ui-btn--block min-w-0 [&>svg]:shrink-0';
+const COMFY_LAUNCH_BUTTON_CLASS = '[&.ui-btn]:border-transparent [&.ui-btn]:bg-purple-500/15 [&.ui-btn]:text-purple-400 [&.ui-btn:hover:not(:disabled):not(.is-active)]:border-transparent [&.ui-btn:hover:not(:disabled):not(.is-active)]:bg-purple-500/25 [&.ui-btn:hover:not(:disabled):not(.is-active)]:text-purple-400';
 const DEFAULT_SERVER_STATUS_KEY = '__default__';
 const STATUS_REFRESH_INTERVAL_MS = 15_000;
 const STATUS_DEBOUNCE_MS = 250;
@@ -115,6 +119,9 @@ export default function ComfyUISettings() {
   })));
   const t = useT();
   const [launching, setLaunching] = useState(false);
+  const [runtimeState, setRuntimeState] = useState<{ installation: string; runtime: ComfyRuntimeStartResult } | null>(null);
+  const [confirmingStop, setConfirmingStop] = useState(false);
+  const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   const [managing, setManaging] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
@@ -130,6 +137,14 @@ export default function ComfyUISettings() {
   } | null>(null);
   const [memoryAction, setMemoryAction] = useState<'refresh' | ComfyMemoryReleaseMode | null>(null);
   const comfyUIPath = config.comfyUIPath;
+  const installation = comfyUIPath?.trim();
+  const runtime = runtimeState?.installation === installation ? runtimeState?.runtime : undefined;
+  const stopRunId = runtime?.status === 'running' ? runtime.runId : null;
+  const activeRunId = runtime?.status === 'starting' ? runtime.runId : stopRunId;
+  const stopping = !!activeRunId && (runtime?.stopRequested === true || stoppingRunId === activeRunId);
+  const buttonStarting = !stopRunId && (launching || runtime?.status === 'starting');
+  const serviceStatus = stopping || (stopRunId && status === 'idle') ? null : buttonStarting ? 'starting'
+    : runtime?.status === 'exited' && status === 'ready' ? 'idle' : status;
   const servers = useMemo(() => config.comfyServers ?? [], [config.comfyServers]);
   const memoryTargets = useMemo(() => [
     {
@@ -142,6 +157,26 @@ export default function ComfyUISettings() {
   const memoryTarget = memoryTargets.find((target) => target.key === memoryTargetKey) ?? memoryTargets[0];
   const memoryStats = memorySnapshot?.url === memoryTarget.url ? memorySnapshot.stats ?? null : null;
   const memoryError = memorySnapshot?.url === memoryTarget.url ? memorySnapshot.error ?? null : null;
+
+  useEffect(() => {
+    if (!installation || !isTauriEnv()) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      try {
+        const runtime = await getComfyUIRuntimeStatus();
+        if (active) setRuntimeState((current) => current?.installation === installation
+          && current.runtime.runId === runtime.runId && current.runtime.status === runtime.status
+          && current.runtime.stopRequested === runtime.stopRequested ? current : { installation, runtime });
+      } catch {
+        if (active) setRuntimeState(null);
+      } finally {
+        if (active) timer = setTimeout(poll, 1000);
+      }
+    };
+    void poll();
+    return () => { active = false; clearTimeout(timer); };
+  }, [installation]);
 
   useEffect(() => {
     let disposed = false;
@@ -301,30 +336,38 @@ export default function ComfyUISettings() {
       const base = `http://127.0.0.1:${runtime.port}`;
       const deadline = Date.now() + 300_000;
       let ready = false;
+      const canWaitForRuntime = async () => {
+        if (!runtime.runId || runtime.status === 'external') return true;
+        const current = await getComfyUIRuntimeStatus();
+        if (current.runId !== runtime.runId || current.port !== runtime.port) {
+          throw new Error(t('ComfyUI 运行实例已变更，请在设置与管理中查看运行输出'));
+        }
+        if (current.stopRequested) {
+          setStatus('idle');
+          return false;
+        }
+        if (current.status === 'failed' || current.status === 'exited') throw new Error(current.message);
+        return true;
+      };
       while (Date.now() < deadline) {
         if (useAppStore.getState().config.comfyUIPath?.trim() !== comfyPath) {
           throw new Error(t('ComfyUI 安装目录已变更，请在设置与管理中查看当前运行状态'));
         }
-        if (runtime.runId && runtime.status !== 'external') {
-          const current = await getComfyUIRuntimeStatus();
-          if (current.runId !== runtime.runId || current.port !== runtime.port) {
-            throw new Error(t('ComfyUI 运行实例已变更，请在设置与管理中查看运行输出'));
-          }
-          if (current.status === 'failed' || current.status === 'exited') throw new Error(current.message);
-        }
+        if (!await canWaitForRuntime()) return;
         if (await probeComfyServer(base)) {
           ready = true;
           break;
         }
         await new Promise((resolve) => setTimeout(resolve, 2000));
       }
-      setStatus(ready ? 'ready' : 'failed');
       if (ready) {
         if (useAppStore.getState().config.comfyUIPath?.trim() !== comfyPath) {
           throw new Error(t('ComfyUI 安装目录已变更，请在设置与管理中查看当前运行状态'));
         }
+        if (!await canWaitForRuntime()) return;
         await openComfyUI(base);
       }
+      setStatus(ready ? 'ready' : 'failed');
       showToast(
         ready ? t('ComfyUI 服务已就绪') : t('等待 ComfyUI 服务就绪超时，请在设置与管理中查看运行输出'),
         ready ? 'success' : 'error',
@@ -334,6 +377,23 @@ export default function ComfyUISettings() {
       showToast(typeof error === 'string' ? error : error instanceof Error ? error.message : t('启动 ComfyUI 失败'), 'error');
     } finally {
       setLaunching(false);
+    }
+  };
+
+  const stop = async (runId: string) => {
+    setConfirmingStop(true);
+    try {
+      if (!await confirmAction('停止此应用启动的 ComfyUI 服务，正在执行的生成任务会中断。', {
+        title: '停止 ComfyUI', okLabel: '终止服务',
+      })) return;
+      setStoppingRunId(runId);
+      await stopManagedComfyUI(runId);
+      setStatus('idle');
+    } catch (error) {
+      setStoppingRunId(null);
+      showToast(t(error instanceof Error ? error.message : String(error)), 'error');
+    } finally {
+      setConfirmingStop(false);
     }
   };
 
@@ -425,23 +485,13 @@ export default function ComfyUISettings() {
             <div className="grid grid-cols-3 gap-2">
               <AnimatedButton
                 type="button"
-                className={`${COMFY_ACTION_BUTTON_CLASS} [&.ui-btn]:border-transparent [&.ui-btn]:bg-purple-500/15 [&.ui-btn]:text-purple-400 [&.ui-btn:hover:not(:disabled):not(.is-active)]:border-transparent [&.ui-btn:hover:not(:disabled):not(.is-active)]:bg-purple-500/25 [&.ui-btn:hover:not(:disabled):not(.is-active)]:text-purple-400`}
-                onClick={launch}
-                disabled={launching || managing || choosingPath || installOpen}
+                className={`${COMFY_ACTION_BUTTON_CLASS} ${stopRunId || stopping ? 'ui-btn--danger' : COMFY_LAUNCH_BUTTON_CLASS}`}
+                onClick={stopRunId ? () => void stop(stopRunId) : launch}
+                disabled={stopping || buttonStarting || confirmingStop || managing || choosingPath || installOpen}
               >
-                {launching ? (
-                  <>
-                    <svg className="animate-spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <circle cx="12" cy="12" r="10" strokeDasharray="32" strokeDashoffset="8" />
-                    </svg>
-                    {t('正在启动…')}
-                  </>
-                ) : (
-                  <>
-                    <Icon icon="lucide:play" width="14" height="14" />
-                    {t('启动 ComfyUI')}
-                  </>
-                )}
+                <Icon icon={stopping || buttonStarting ? 'lucide:loader-circle' : stopRunId ? 'lucide:square' : 'lucide:play'}
+                  width="14" height="14" className={stopping || buttonStarting ? 'animate-spin' : undefined} />
+                {stopping ? t('正在停止…') : buttonStarting ? t('正在启动…') : stopRunId ? t('终止服务') : t('启动 ComfyUI')}
               </AnimatedButton>
               <AnimatedButton
                 type="button"
@@ -462,10 +512,10 @@ export default function ComfyUISettings() {
                 {t('打开 ComfyUI 页面')}
               </AnimatedButton>
             </div>
-            {status === 'starting' && <p className="text-[11px] text-canvas-text-secondary mt-2 flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />{t('正在等待 ComfyUI 服务就绪，可打开设置查看实时运行输出')}</p>}
-            {status === 'ready' && <p className="text-[11px] text-emerald-400 mt-2 flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />{t('ComfyUI 服务已就绪（{url}），可以开始使用', { url: config.comfyUIUrl?.trim() || 'http://127.0.0.1:8188' })}</p>}
-            {status === 'failed' && <p className="text-[11px] text-red-400 mt-2 flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-red-400 shrink-0" />{t('服务未就绪，可在设置与管理的运行输出中查看日志')}</p>}
-            {status === 'idle' && <p className="text-[11px] text-canvas-text-muted mt-2">{t('服务就绪后会自动在软件内打开 ComfyUI 窗口，也可以使用右侧按钮手动打开')}</p>}
+            {serviceStatus === 'starting' && <p className="text-[11px] text-canvas-text-secondary mt-2 flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />{t('正在等待 ComfyUI 服务就绪，可打开设置查看实时运行输出')}</p>}
+            {serviceStatus === 'ready' && <p className="text-[11px] text-emerald-400 mt-2 flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />{t('ComfyUI 服务已就绪（{url}），可以开始使用', { url: config.comfyUIUrl?.trim() || 'http://127.0.0.1:8188' })}</p>}
+            {serviceStatus === 'failed' && <p className="text-[11px] text-red-400 mt-2 flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-red-400 shrink-0" />{t('服务未就绪，可在设置与管理的运行输出中查看日志')}</p>}
+            {serviceStatus === 'idle' && <p className="text-[11px] text-canvas-text-muted mt-2">{t('服务就绪后会自动在软件内打开 ComfyUI 窗口，也可以使用右侧按钮手动打开')}</p>}
           </div>
         </div>
       </div>

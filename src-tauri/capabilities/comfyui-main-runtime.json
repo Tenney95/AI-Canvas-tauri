@@ -1,0 +1,6 @@
+{
+  "identifier": "comfyui-main-runtime",
+  "description": "Stop the main window's current app-owned ComfyUI run.",
+  "windows": ["main"],
+  "permissions": ["allow-comfyui-main-stop"]
+}

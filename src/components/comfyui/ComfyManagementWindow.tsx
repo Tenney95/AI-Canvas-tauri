@@ -222,13 +222,21 @@ export default function ComfyManagementWindow() {
   const isPluginTab = tab === 'extensions' || tab === 'catalog';
   const isListTab = isPluginTab || tab === 'models' || tab === 'console';
   const running = runtime?.status === 'starting' || runtime?.status === 'running';
+  const stopRunId = runtime?.status === 'running' ? runtime.runId : null;
+  const stopping = running && runtime?.stopRequested === true;
+  const runtimePending = stopping || runtime?.status === 'starting';
 
   return <div className="fixed inset-0 flex flex-col bg-canvas-bg text-canvas-text">
     <header className="shrink-0 border-b border-canvas-border bg-canvas-surface p-3 space-y-3">
       <div className="ui-row ui-row--between"><div className="min-w-0"><h1 className="text-base font-semibold">ComfyUI {t('管理')}</h1><p className="ui-hint break-all">{snapshot?.installationName || t('本地安装管理')}</p></div>
         <div className="ui-row">
           <button type="button" className="ui-icon-btn ui-icon-btn--sm" aria-label={t('刷新列表')} title={t('重新读取本地安装和插件信息；外部修改后请刷新')} disabled={!!busy} onClick={() => void run(t('刷新列表'), async () => { await refreshSnapshot(); return t('安装信息已刷新'); })}><Icon icon="lucide:refresh-cw" width={16} aria-hidden="true" /></button>
-          <button type="button" className="ui-btn ui-btn--primary ui-btn--sm" disabled={!!busy || !snapshot || running} onClick={start}><Icon icon={runtime?.status === 'starting' ? 'lucide:loader-circle' : 'lucide:play'} width={14} className={runtime?.status === 'starting' ? 'animate-spin' : undefined} />{runtime?.status === 'starting' ? t('正在启动') : running ? t('运行中') : t('启动 ComfyUI')}</button>
+          <button type="button" className={`ui-btn ui-btn--sm ${stopRunId || stopping ? 'ui-btn--danger' : 'ui-btn--primary'}`}
+            disabled={!!busy || !snapshot || runtimePending || (running && !stopRunId)}
+            onClick={() => { if (stopRunId) stop(stopRunId); else start(); }}>
+            <Icon icon={runtimePending ? 'lucide:loader-circle' : stopRunId ? 'lucide:square' : 'lucide:play'} width={14} className={runtimePending ? 'animate-spin' : undefined} />
+            {stopping ? t('正在停止…') : runtimePending ? t('正在启动') : stopRunId ? t('终止服务') : t('启动 ComfyUI')}
+          </button>
           <button type="button" className="ui-btn ui-btn--primary ui-btn--sm" disabled={!!busy || !snapshot?.gitAvailable} onClick={updateAll}><Icon icon="lucide:package-check" width={14} />{t('一键更新')}</button></div>
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-3">
@@ -305,7 +313,7 @@ export default function ComfyManagementWindow() {
         className={tab === 'models' ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'hidden'}>
         <ComfyModelDedupe key={modelsRevision} active={tab === 'models'} busy={!!busy} run={run} />
       </div>}
-      {snapshot && tab === 'console' && <ComfyRuntimeConsole runtime={runtime} error={runtimeError} busy={!!busy} onRetry={refreshRuntime} onClear={clearDisplay} onStop={stop} />}
+      {snapshot && tab === 'console' && <ComfyRuntimeConsole runtime={runtime} error={runtimeError} busy={!!busy || stopping} onRetry={refreshRuntime} onClear={clearDisplay} onStop={stop} />}
     </main>
     <ModalOverlay isOpen={!!versionRepository} onClose={() => { if (!busy) setVersionRepository(null); }} ariaLabel={t('插件版本')} className="w-[calc(100%_-_24px)] max-w-5xl max-h-[85vh] bg-canvas-surface" closeOnBackdrop={!busy}>
       {versionRepository && <><div className="ui-row ui-row--between border-b border-canvas-border p-3"><h2 className="text-sm font-semibold">{versionRepository.name} · {t('切换版本')}</h2><button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" aria-label={t('关闭')} disabled={!!busy} onClick={() => setVersionRepository(null)}><Icon icon="lucide:x" width={16} /></button></div><div className="p-3 ui-scroll space-y-3"><RepositorySummary repository={versionRepository} /><ComfyVersionList repository={versionRepository} busy={!!busy} onSwitch={(reference, title) => switchVersion(versionRepository, reference, title)} /></div></>}

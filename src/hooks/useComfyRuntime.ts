@@ -43,6 +43,7 @@ export function useComfyRuntime(enabled: boolean) {
         setRuntime((current) => {
           const sameRun = !!current && current.runId === next.runId;
           if (sameRun && !next.lines.length && current.status === next.status && current.port === next.port
+            && current.stopRequested === next.stopRequested
             && current.exitCode === next.exitCode && current.message === next.message
             && current.nextSequence === next.nextSequence && !next.truncated) return current;
           const previous = sameRun ? current.lines : [];
