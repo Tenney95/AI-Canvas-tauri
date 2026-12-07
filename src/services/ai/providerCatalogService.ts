@@ -691,7 +691,8 @@ const BUILT_IN_PROVIDER_ENTRIES: Omit<ProviderDefinition, 'policy'>[] = [
     models: [
       ...TIANHE_H3_IDS.map(tianheH3Model),
       ...['Qwen3.8-27B', 'GLM-5.3', 'deepseek-ai/DeepSeek-V4.1-Flash'].map((id): ProviderModelSelection => ({
-        id, name: id, provider: 'tianhe', category: 'text', inputModalities: ['text'],
+        id, name: id, provider: 'tianhe', category: 'text',
+        inputModalities: id === 'GLM-5.3' ? ['text', 'image'] : ['text'],
         executionProfile: { preset: 'openai-chat' },
       })),
     ],

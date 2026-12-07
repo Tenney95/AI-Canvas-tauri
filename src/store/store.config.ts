@@ -10,6 +10,7 @@ import type {
   BaseNodeData,
   GeneralModelConfig,
   ProjectSettings,
+  ProviderModelSelection,
 } from '../types';
 import {
   CCCAPI_BASE_URL,
@@ -32,7 +33,7 @@ import { migrateLegacyAppearance } from '../services/appearance/appearanceMigrat
 import { syncPerformanceModeRuntime } from '../services/performanceModeRuntime';
 import { hydrateRunningHubAliases, isRunningHubCredentialAlias } from '../services/runninghubSiteCredentials';
 import { normalizeComfyRefmodAssets } from '../utils/comfyRefmod';
-import { assertMagpieMediaSelection, getProviderPolicy, readPositiveTokenCount, resolveMagpieContextWindow } from '../services/ai/providerPolicies';
+import { assertMagpieMediaSelection, getProviderPolicy, readPositiveTokenCount, resolveMagpieContextWindow, resolveProviderCatalogId } from '../services/ai/providerPolicies';
 import { normalizeMagpieBaseUrl } from '../services/ai/providerBaseUrl';
 import { parseCreationProfile } from '../services/creationProfiles/creationProfileManifest';
 import { getBillingStorageErrorMessage } from '../services/billing/billingStorageErrors';
@@ -322,14 +323,32 @@ function sanitizeGeneralModel(
   };
 }
 
+const TIANHE_GLM_53_MODEL_ID = 'GLM-5.3';
+
+function upgradeTianheGlmSelections(models?: ProviderModelSelection[]): ProviderModelSelection[] | undefined {
+  if (!models) return models;
+  const legacy = models.find((model) => model.id === TIANHE_GLM_53_MODEL_ID && model.category === 'text'
+    && !model.inputModalitiesManual && !model.inputModalities?.includes('image'));
+  if (!legacy) return models;
+  return models.map((model) => model === legacy ? { ...model, inputModalities: ['text', 'image'] } : model);
+}
+
+function upgradeTianheGlmConnection(providerId: string, provider: ApiProviderConfig): ApiProviderConfig {
+  if (resolveProviderCatalogId(providerId, provider) !== 'tianhe') return provider;
+  const selectedModels = upgradeTianheGlmSelections(provider.selectedModels);
+  const catalogModels = upgradeTianheGlmSelections(provider.catalogModels);
+  if (selectedModels === provider.selectedModels && catalogModels === provider.catalogModels) return provider;
+  return { ...provider, selectedModels, catalogModels };
+}
+
 function migrateLegacyGeneralModels(config: AppConfig): AppConfig {
-  let providerUrlsChanged = false;
+  let providersChanged = false;
   const normalizedProviders = Object.fromEntries(
     Object.entries(config.providers).map(([providerId, provider]) => {
       const normalizedBaseUrl = provider.baseUrl?.trim().replace(/\/+$/, '');
       const isCcc = provider.catalogId === 'cccapi' || (!provider.catalogId && providerId === 'cccapi');
       if (isCcc && !normalizedBaseUrl) {
-        providerUrlsChanged = true;
+        providersChanged = true;
         return [providerId, { ...provider, baseUrl: CCCAPI_BASE_URL }];
       }
       const isGrsai = providerId === 'grsai' || provider.catalogId === 'grsai';
@@ -337,13 +356,15 @@ function migrateLegacyGeneralModels(config: AppConfig): AppConfig {
         || normalizedBaseUrl === `${GRSAI_LEGACY_BASE_URL}/v1`
         || normalizedBaseUrl === GRSAI_GLOBAL_BASE_URL;
       if (!isGrsai || !isLegacyGrsaiUrl) {
-        return [providerId, provider];
+        const upgraded = upgradeTianheGlmConnection(providerId, provider);
+        if (upgraded !== provider) providersChanged = true;
+        return [providerId, upgraded];
       }
-      providerUrlsChanged = true;
+      providersChanged = true;
       return [providerId, { ...provider, baseUrl: GRSAI_BASE_URL }];
     }),
   );
-  const normalizedConfig = providerUrlsChanged
+  const normalizedConfig = providersChanged
     ? { ...config, providers: normalizedProviders }
     : config;
   const generalModels = (normalizedConfig.generalModels ?? []) as LegacyGeneralModelConfig[];
@@ -359,7 +380,16 @@ function migrateLegacyGeneralModels(config: AppConfig): AppConfig {
 
   let nextCustomIndex = 1;
   const migratedModels = generalModels.map((model) => {
-    if (model.providerConfigId) return sanitizeGeneralModel(model, model.providerConfigId);
+    if (model.providerConfigId) {
+      const sanitized = sanitizeGeneralModel(model, model.providerConfigId);
+      const provider = providers[model.providerConfigId];
+      if (model.modelId !== TIANHE_GLM_53_MODEL_ID || model.category !== 'text'
+        || resolveProviderCatalogId(model.providerConfigId, provider) !== 'tianhe') return sanitized;
+      const selection = provider?.selectedModels?.find((candidate) => candidate.id === model.modelId && candidate.category === 'text');
+      return selection
+        ? { ...sanitized, inputModalities: selection.inputModalities }
+        : sanitized;
+    }
     const signature = `${model.openaiUrl || ''}\u0000${model.apiKey || ''}`;
     let providerConfigId = connectionBySignature.get(signature);
     if (!providerConfigId) {
@@ -522,7 +552,8 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
     // 声明式任务恢复读取连接保存的地址；分享省略默认地址时也保留完整执行身份。
     const nextConfig = cfg.catalogId === 'libapi' || (!cfg.catalogId && providerName === 'libapi')
       ? { ...cfg, baseUrl: cfg.baseUrl?.trim() || LIBAPI_BASE_URL }
-      : cfg.catalogId === 'magpie' ? { ...cfg, baseUrl: normalizeMagpieBaseUrl(cfg.baseUrl) || undefined } : cfg;
+      : cfg.catalogId === 'magpie' ? { ...cfg, baseUrl: normalizeMagpieBaseUrl(cfg.baseUrl) || undefined }
+        : upgradeTianheGlmConnection(providerName, cfg);
     set((state) => ({
       config: {
         ...state.config,

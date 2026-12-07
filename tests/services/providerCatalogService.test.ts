@@ -302,7 +302,8 @@ describe('天河文本与视频模型目录', () => {
     expect(result.models.map((model) => model.id).sort()).toEqual(modelIds);
     for (const id of textIds) {
       expect(result.models.find((model) => model.id === id)).toMatchObject({
-        category: 'text', provider: 'my-tianhe', inputModalities: ['text'], executionProfile: { preset: 'openai-chat' },
+        category: 'text', provider: 'my-tianhe', executionProfile: { preset: 'openai-chat' },
+        inputModalities: id === 'GLM-5.3' ? ['text', 'image'] : ['text'],
       });
     }
     expect(result.models.find((model) => model.id === 'MiniMax-H3-Ref2VA')).toMatchObject({
@@ -352,6 +353,8 @@ describe('天河文本与视频模型目录', () => {
       const chatGroup = buildChatModelCatalog(state).assistantModelGroups.find((group) => group.id === groupId);
       expect(nodeGroup?.models.map((model) => model.label).sort()).toEqual([...textIds].sort());
       expect(chatGroup?.models).toEqual(nodeGroup?.models);
+      expect(nodeGroup?.models.filter((model) => model.inputModalities?.includes('image')).map((model) => model.label))
+        .toEqual(['GLM-5.3']);
       for (const option of nodeGroup!.models) {
         expect(resolveGeneralModelConnection(option.value)).toMatchObject({
           providerConfigId: connectionId, model: { modelId: option.label, executionProfile: { preset: 'openai-chat' } },

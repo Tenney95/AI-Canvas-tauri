@@ -2,10 +2,11 @@
  * config — 回归测试：config hydration guard。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppConfig } from '../../src/types';
+import type { AppConfig, ProviderModelSelection } from '../../src/types';
 import type { ConfigSaveOptions, LoadedConfig } from '../../src/services/storageService';
 import { ConfigConflictError, configWithoutSecrets } from '../../src/services/configPatch';
 import { cloneAppearanceTheme, getBuiltinAppearanceTheme } from '../../src/services/appearance/appearanceDefaults';
+import { buildPluginModelCatalog } from '../../src/services/plugins/pluginModelCatalog';
 
 const fileMocks = vi.hoisted(() => {
   const loadConfig = vi.fn();
@@ -686,6 +687,42 @@ describe('config hydration guard', () => {
     const saved = fileMocks.saveConfig.mock.calls[0]?.[0] as AppConfig | undefined;
     expect(JSON.stringify(saved?.generalModels)).not.toContain('legacy-secret');
     expect(saved?.generalModels?.[0]).toEqual(model);
+  });
+
+  it('加载旧天河连接时让已启用的 GLM-5.3 进入插件视觉目录，并保留手动设置', async () => {
+    const legacy: ProviderModelSelection = {
+      id: 'GLM-5.3', name: 'GLM-5.3', category: 'text', provider: 'tianhe', inputModalities: ['text'],
+      executionProfile: { preset: 'openai-chat' },
+    };
+    const connections = [
+      { id: 'tianhe-existing', catalogId: 'tianhe', selectedModels: [legacy] },
+      { id: 'tianhe-manual', catalogId: 'tianhe', selectedModels: [{ ...legacy, inputModalitiesManual: true }] },
+      { id: 'tianhe-disabled', catalogId: 'tianhe', selectedModels: [] },
+      { id: 'custom', catalogId: 'custom-openai', selectedModels: [legacy] },
+    ];
+    fileMocks.loadConfig.mockResolvedValue({
+      providers: Object.fromEntries(connections.map(({ id, catalogId, selectedModels }) => [id, {
+        catalogId, name: id, apiKey: 'fixture', selectedModels, catalogModels: [legacy],
+      }])),
+      generalModels: connections.filter((item) => item.selectedModels.length).map(({ id }) => ({
+        id: `${id}-glm`, name: legacy.name, modelId: legacy.id, category: legacy.category,
+        providerConfigId: id, inputModalities: legacy.inputModalities, executionProfile: legacy.executionProfile,
+      })),
+    });
+
+    await useAppStore.getState().loadConfig();
+
+    const { config } = useAppStore.getState();
+    expect(config.providers['tianhe-existing'].selectedModels?.[0].inputModalities).toEqual(['text', 'image']);
+    expect(config.providers['tianhe-manual'].selectedModels?.[0]).toMatchObject({
+      inputModalities: ['text'], inputModalitiesManual: true,
+    });
+    expect(config.providers['tianhe-disabled'].selectedModels).toEqual([]);
+    expect(config.providers['tianhe-disabled'].catalogModels?.[0].inputModalities).toEqual(['text', 'image']);
+    expect(config.providers.custom.selectedModels?.[0].inputModalities).toEqual(['text']);
+    expect(buildPluginModelCatalog(config, ['text'], [])
+      .filter((model) => model.inputModalities?.includes('image')).map((model) => model.id))
+      .toEqual(['general/tianhe-existing-glm']);
   });
 
   it('migrates the legacy GRSAI default URL without changing custom endpoints', async () => {
