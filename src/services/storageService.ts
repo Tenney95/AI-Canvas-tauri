@@ -155,6 +155,11 @@ function canvasReferenceDisplay(projectId: string, data: BaseNodeData, lookup: P
     ? nativeMediaDisplayContext(projectId, lookup) : undefined;
 }
 
+function readAssetRootRef(rootRef: unknown): string | undefined {
+  if (rootRef !== undefined && typeof rootRef !== 'string') throw new Error('原媒体根身份无效');
+  return rootRef;
+}
+
 async function styleReferenceDirectory(projectId: string, directory: string, lookup: ProjectFileLookup): Promise<string> {
   if (!isNativeCanvasId(projectId) || !getNativeProjectOwner(projectId)) return directory;
   return await (await nativeMediaDisplayContext(projectId, lookup)).styleDirectory() ?? directory;
@@ -459,11 +464,11 @@ async function serializeProjectNodes(
     if (!node.data) return node;
     let nodeData = node.data;
     const canvasDisplay = await canvasReferenceDisplay(context.projectId, nodeData, context);
-    const sourceRoot = nodeData.storageRootRef ?? canvasDisplay?.defaultRootRef;
+    const sourceRoot = canvasDisplay ? readAssetRootRef(nodeData.storageRootRef) ?? canvasDisplay.defaultRootRef : undefined;
     const directoryFor = (rootRef: string | undefined) => canvasDisplay && rootRef !== undefined && rootRef !== canvasDisplay.primaryRootRef
       ? canvasDisplay.resolve.directory(rootRef) : context.projectDir;
     const serializeReference = async <T extends AssetReferenceLike>(reference: T, parentRoot: string | undefined) => {
-      let rootRef = reference.storageRootRef ?? sourceRoot;
+      let rootRef = canvasDisplay ? readAssetRootRef(reference.storageRootRef) ?? sourceRoot : undefined;
       let directory = await directoryFor(rootRef);
       const filePath = reference.filePath ?? assetUrlToPath(reference.imageUrl || reference.videoUrl || reference.audioUrl || reference.url);
       if (canvasDisplay && directory !== context.projectDir && filePath && getRelativeAssetPath(filePath, directory) === undefined) {
@@ -500,8 +505,7 @@ async function serializeProjectNodes(
     let nativeResultDirectory: string | undefined;
     if (getNativeProjectOwner(context.projectId) && isNativeMediaResultArtifact(data.artifactId) && nativeMediaContentDigest(data.relativePath)) {
       const display = await nativeMediaDisplayContext(context.projectId, context);
-      if (data.storageRootRef !== undefined && typeof data.storageRootRef !== 'string') throw new Error('原媒体根身份无效');
-      const directory = await display.resolve.directory(data.storageRootRef ?? display.defaultRootRef);
+      const directory = await display.resolve.directory(readAssetRootRef(data.storageRootRef) ?? display.defaultRootRef);
       const expected = joinPath(directory, data.relativePath!);
       const actual = data.filePath ?? assetUrlToPath(data.imageUrl || data.videoUrl || data.audioUrl);
       if (!actual || projectFileLookupKey(actual) === projectFileLookupKey(expected)) {
@@ -510,7 +514,7 @@ async function serializeProjectNodes(
       }
     }
     if (!nativeResultDirectory) data = await serializeReference(data, canvasDisplay?.defaultRootRef);
-    const targetRoot = data.storageRootRef ?? sourceRoot;
+    const targetRoot = canvasDisplay ? readAssetRootRef(data.storageRootRef) ?? sourceRoot : undefined;
     if (getNativeProjectOwner(context.projectId) && data.relativePath) {
       const expectedPath = joinPath(nativeResultDirectory ?? await directoryFor(targetRoot), data.relativePath);
       for (const key of NODE_MEDIA_URL_KEYS) {
@@ -575,7 +579,7 @@ async function serializeProjectNodes(
       data = {
         ...data,
         directorCaptureUrls: captures.map((capture) => capture.url),
-        directorCaptureFilePaths: captures.map((capture) => capture.filePath),
+        directorCaptureFilePaths: captures.map((capture) => capture.filePath ?? ''),
       };
       const previous = data.directorCaptureRelativePaths;
       if (getNativeProjectOwner(context.projectId) && (captures.some((capture) => capture.filePath)
@@ -902,11 +906,12 @@ async function restoreProjectNodes(nodes: unknown, projectId: string, lookup: Pr
   const restoreNode = async (node: PersistedNodeLike) => {
     if (!node.data) return node;
     const canvasDisplay = await canvasReferenceDisplay(projectId, node.data, lookup)?.catch(() => null);
-    const nodeRoot = node.data.storageRootRef ?? canvasDisplay?.defaultRootRef;
     const restoreReference = async <T extends AssetReferenceLike>(reference: T, key?: AssetReferenceUrlKey): Promise<T> => {
       try {
         if (canvasDisplay === null) throw new Error('画布素材根不可用');
-        const rootRef = reference.storageRootRef ?? nodeRoot;
+        const rootRef = canvasDisplay
+          ? readAssetRootRef(reference.storageRootRef) ?? readAssetRootRef(node.data?.storageRootRef) ?? canvasDisplay.defaultRootRef
+          : undefined;
         const directory = canvasDisplay && rootRef !== undefined && rootRef !== canvasDisplay.primaryRootRef
           ? await canvasDisplay.resolve.directory(rootRef) : projectDir;
         return restoreAssetReferenceSafely(reference, projectId, directory, lookup, key);
@@ -927,8 +932,7 @@ async function restoreProjectNodes(nodes: unknown, projectId: string, lookup: Pr
     if (owner && digest && isNativeMediaResultArtifact(node.data.artifactId) && projection) {
       try {
         const display = await nativeMediaDisplayContext(projectId, lookup);
-        if (node.data.storageRootRef !== undefined && typeof node.data.storageRootRef !== 'string') throw new Error('原媒体根身份无效');
-        const rootRef = node.data.storageRootRef ?? display.defaultRootRef;
+        const rootRef = readAssetRootRef(node.data.storageRootRef) ?? display.defaultRootRef;
         const resolved = await display.resolve(rootRef, { relativePath: node.data.relativePath!, sha256: digest });
         data = { ...node.data, [projection]: resolved.url, output: resolved.url, sourceUrl: resolved.url,
           ...(projection !== 'audioUrl' ? { thumbnailUrl: resolved.url } : {}), filePath: resolved.filePath };
@@ -942,7 +946,9 @@ async function restoreProjectNodes(nodes: unknown, projectId: string, lookup: Pr
     if (getNativeProjectOwner(projectId) && data.relativePath && !data.filePath) {
       const missing = NODE_MEDIA_URL_KEYS.filter((key) => data[key] === data.relativePath || node.data?.[key] === data.relativePath);
       if (missing.length) {
-        data = { ...data, __nativeUnavailableMediaFields: [...new Set([...(data.__nativeUnavailableMediaFields ?? []), ...missing])] };
+        const previous = data.__nativeUnavailableMediaFields;
+        const unavailable = Array.isArray(previous) ? [...new Set([...previous, ...missing])] : missing;
+        data = { ...data, __nativeUnavailableMediaFields: unavailable };
         for (const key of missing) data = { ...data, [key]: undefined };
       }
     }
