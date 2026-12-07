@@ -211,18 +211,43 @@ export async function readProjectModelArchive(texts: Record<string, string>, ass
 function mapGraph(value: unknown, project: (id: string) => string): unknown {
   return value ? remapStoryGraphBindings({ ...value as StoryGraph, revision: 0 }, project, (asset) => asset.id, 0) : value;
 }
+function styleReferenceFields(value: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (value.op === 'set' && value.value && typeof value.value === 'object' && !Array.isArray(value.value)) {
+    return value.value as Record<string, unknown>;
+  }
+  return Object.hasOwn(value, 'op') ? undefined : value;
+}
+
 /** 只投影有类型语义的根/文件字段，正文、名称和提示词中的同名字符串保持原值。 */
 function storageReferences(value: unknown, currentRoot: string, root: (id: string) => string,
-  path: (rootRef: string, relativePath: string) => string, field = ''): unknown {
+  path: (rootRef: string, relativePath: string) => string, field = '', nativeSettings = false): unknown {
   if (typeof value === 'string' && value && ['relativePath', 'imageRelativePath', 'directorCaptureRelativePaths'].includes(field)) {
     return path(currentRoot, safeExchangePath(value));
   }
-  if (Array.isArray(value)) return value.map((item) => storageReferences(item, currentRoot, root, path, field));
+  if (Array.isArray(value)) return value.map((item) => storageReferences(item, currentRoot, root, path, field, nativeSettings));
   if (!value || typeof value !== 'object') return value;
-  const bound = typeof (value as { storageRootRef?: unknown }).storageRootRef === 'string'
-    ? (value as { storageRootRef: string }).storageRootRef : currentRoot;
-  return Object.fromEntries(Object.entries(value).map(([field, item]) => [field,
-    field === 'storageRootRef' && typeof item === 'string' ? root(item) : storageReferences(item, bound, root, path, field)]));
+  const source = value as Record<string, unknown>;
+  const bound = typeof source.storageRootRef === 'string' ? source.storageRootRef : currentRoot;
+  const mapped = Object.fromEntries(Object.entries(source).map(([key, item]) => [key,
+    key === 'storageRootRef' && typeof item === 'string' ? root(item) : storageReferences(item, bound, root, path, key, nativeSettings)]));
+  // 已和本行相对路径一致的展示字段只是镜像，独立来源地址按原值保留。
+  if (typeof mapped.relativePath === 'string' && mapped.relativePath) {
+    for (const key of ['imageUrl', 'videoUrl', 'audioUrl', 'thumbnailUrl', 'sourceUrl', 'url']) {
+      if (source[key] === source.relativePath) mapped[key] = mapped.relativePath;
+    }
+  }
+  if (typeof mapped.imageRelativePath === 'string' && mapped.imageRelativePath && source.imageUrl === source.imageRelativePath) {
+    mapped.imageUrl = mapped.imageRelativePath;
+  }
+  if (nativeSettings && field === 'styleReference') {
+    const reference = styleReferenceFields(mapped);
+    if (reference && typeof reference.relativePath === 'string' && reference.relativePath) {
+      // 本机设置读取 DTO 的 filePath；归档用 relativePath 关联经过核验的素材。
+      reference.filePath = reference.relativePath;
+      delete reference.relativePath;
+    }
+  }
+  return mapped;
 }
 const rootPathKey = (root: string, path: string) => JSON.stringify([root, path]);
 
@@ -340,6 +365,7 @@ export async function materializeProjectModelArchiveBusiness(business: ProjectAr
     if (!binding) throw new Error('正文引用缺少可落盘的文件绑定'); return binding.localRelativePath;
   };
   const material = (value: unknown, rootRef = primary) => storageReferences(value, rootRef, root, path);
+  const settings = (value: unknown, rootRef = primary) => storageReferences(value, rootRef, root, path, '', true);
   const contentData = material(business.contents.project.data) as unknown as Omit<ProjectContent, 'projectId' | 'revisions'>;
   contentData.storyGraph = mapGraph(contentData.storyGraph, (id) => business.episodes.some((episode) => episode.id === id)
     ? local('episode', id) : sourceIdentities.get(identityKey('episode', id))?.localId ?? id) as typeof contentData.storyGraph;
@@ -353,12 +379,12 @@ export async function materializeProjectModelArchiveBusiness(business: ProjectAr
     storageRootRef: expected?.aggregate.project.storageRootRef ?? root(primary),
     createdAt: expected?.aggregate.project.createdAt ?? now, updatedAt: now, epoch: 0,
     storageBindings,
-    defaultSettings: material(business.project.defaultSettings) as ProjectModelTransferAggregate['project']['defaultSettings'] };
+    defaultSettings: settings(business.project.defaultSettings) as ProjectModelTransferAggregate['project']['defaultSettings'] };
   return { identities, fileBindings, media, aggregate: { project,
     content: { ...contentData, projectId, revisions: { source: 0, script: 0, storyGraph: 0, assets: 0 } },
     episodes: business.episodes.map((episode) => ({ ...episode, id: local('episode', episode.id), projectId,
       canvasId: local('canvas', episode.canvasId), createdAt: now, updatedAt: now, epoch: 0, revision: 0,
-      settingsPolicy: material(episode.settingsPolicy, String(business.contents.episodes.find((item) => item.episodeId === episode.id)?.data.storageRootRef ?? primary)) as ProjectModelTransferAggregate['episodes'][number]['settingsPolicy'],
+      settingsPolicy: settings(episode.settingsPolicy, String(business.contents.episodes.find((item) => item.episodeId === episode.id)?.data.storageRootRef ?? primary)) as ProjectModelTransferAggregate['episodes'][number]['settingsPolicy'],
       creationProfile: episode.creationProfile as unknown as ProjectModelTransferAggregate['episodes'][number]['creationProfile'],
       teamProfileOverride: episode.teamProfileOverride as unknown as ProjectModelTransferAggregate['episodes'][number]['teamProfileOverride'] })),
     episodeContents: business.contents.episodes.map((content) => ({ ...material(content.data, String(content.data.storageRootRef ?? primary)) as Omit<EpisodeContent, 'episodeId' | 'revision'>,

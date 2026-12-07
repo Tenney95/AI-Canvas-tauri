@@ -271,7 +271,7 @@ async function prepareNativeArchiveMaterial(capture: ProjectModelTransferCapture
     copySources ? { files: globalFiles, preview: true, copySources } : { files: globalFiles });
   const original = await port.inspectAssets(portable, copySources ? globalFiles : undefined);
   const { captureNativeArchiveAssetSnapshots, rebindNativeAssetReferenceFiles } = await import('../nativeProjectAssetRecovery');
-  const captured = await captureNativeArchiveAssetSnapshots(portable, original, globalFiles);
+  const captured = await captureNativeArchiveAssetSnapshots(portable, original, globalFiles, { allowImportedFileWithoutIndex: true });
   const { freezeNativeAssetImageReferences } = await import('../nativeAssetReferenceFiles');
   const frozen = await freezeNativeAssetImageReferences(capture.aggregate.project.id, operationId, captured, copySources);
   portable.assetMetadata = frozen.snapshots; rebindNativeAssetReferenceFiles(portable, frozen.referenceFiles);

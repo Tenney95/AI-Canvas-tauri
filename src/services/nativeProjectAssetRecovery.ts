@@ -11,6 +11,7 @@ import type { ProjectModelArchiveAsset } from './projectTransfer/projectModelArc
 import { projectArchiveDisplayLabel, safeExchangePath } from './projectTransfer/projectExchangeDomain';
 import { invoke } from '@tauri-apps/api/core';
 import { stripVerbatimPrefix } from './fs/core';
+import { readProjectArchiveV4Files } from './projectTransfer/projectArchiveV4';
 
 export interface NativeAssetSnapshot {
   assetId: string; rootRef: string; path: string; ownerId: string; bytes: number; sha256: string;
@@ -18,6 +19,7 @@ export interface NativeAssetSnapshot {
 }
 
 type OriginalAssetDescriptor = Pick<ProjectModelArchiveAsset, 'rootRef' | 'path' | 'bytes' | 'sha256' | 'backupSourceRelativePath'>;
+type ImportedFileProof = (assetId: string, descriptor: OriginalAssetDescriptor) => boolean;
 const historyFields = new Set(['taskReceipt', 'mediaTaskReceipt', 'executionContext', 'projectScope', 'agentTask', 'mcpOperation', 'dispatchHistory', 'volcengineBinding']);
 const assetReferenceFields = [['assetId', 'relativePath'], ['imageAssetId', 'imageRelativePath']] as const;
 
@@ -58,8 +60,8 @@ export function rebindNativeAssetReferenceFiles(capture: ProjectModelTransferCap
 
 export async function captureNativeAssetSnapshots(aggregate: ProjectModelTransferAggregate, editors: readonly VideoEditorProjectRecord[],
   files: readonly OriginalAssetDescriptor[],
-  globalFiles: readonly NativeGlobalRecoveryFile[] = []): Promise<NativeAssetSnapshot[]> {
-  const references = new Map<string, { rootRef: string; path: string }>();
+  globalFiles: readonly NativeGlobalRecoveryFile[] = [], importedFileProof?: ImportedFileProof): Promise<NativeAssetSnapshot[]> {
+  const references = new Map<string, { rootRef: string; path: string; needsGlobalIndex: boolean }>();
   let count = 0;
   const walk = (value: unknown, root: string, field = '') => {
     if (++count > 1_000_000) throw new Error('恢复素材引用过多');
@@ -73,7 +75,9 @@ export async function captureNativeAssetSnapshots(aggregate: ProjectModelTransfe
       if (typeof path !== 'string') throw new Error('素材身份缺少受控相对路径');
       const previous = references.get(id);
       if (previous && (previous.rootRef !== bound || previous.path !== path)) throw new Error('素材身份引用了不同根或路径');
-      if (!previous) references.set(id, { rootRef: bound, path });
+      const needsGlobalIndex = idKey === 'imageAssetId' || row.assetSource === 'global';
+      if (previous) previous.needsGlobalIndex ||= needsGlobalIndex;
+      else references.set(id, { rootRef: bound, path, needsGlobalIndex });
     }
     for (const key in row) {
       if (Object.hasOwn(row, key)) walk(row[key], bound, key);
@@ -118,10 +122,17 @@ export async function captureNativeAssetSnapshots(aggregate: ProjectModelTransfe
   const activeCanvasIds = new Set(aggregate.canvases.map((canvas) => canvas.id));
   const rootMismatch = '素材索引根与原生文件根不一致';
   let retiredCanvasIds: Set<string> | undefined;
+  const belongsToProject = async (ownerId: string) => {
+    if (ownerId === projectId || activeCanvasIds.has(ownerId)) return true;
+    retiredCanvasIds ??= new Set(await listNativeRetiredCanvasIds(projectId));
+    return retiredCanvasIds.has(ownerId);
+  };
   for (const [assetId, reference] of references) {
     const descriptor = filesByRoot.get(reference.rootRef)?.get(reference.path);
     const global = globalAssetIds.has(assetId);
     let index = await getAssetIndexById(assetId);
+    if (descriptor && !global && !reference.needsGlobalIndex && importedFileProof?.(assetId, descriptor)
+      && (!index || index.source === 'project' && index.projectId && !await belongsToProject(index.projectId))) continue;
     if (!descriptor || !index || index.source !== (global ? 'global' : 'project') || index.size !== descriptor.bytes) {
       throw assetProofError(reference.path);
     }
@@ -132,11 +143,8 @@ export async function captureNativeAssetSnapshots(aggregate: ProjectModelTransfe
       if (!index.projectId || (index.relativePath !== reference.path && !(index.relativePath === undefined && repairLocation))) {
         throw assetProofError(reference.path);
       }
+      if (!await belongsToProject(index.projectId)) throw assetProofError(reference.path);
       if (activeCanvasIds.has(index.projectId)) ownerId = index.projectId;
-      else if (index.projectId !== projectId) {
-        retiredCanvasIds ??= new Set(await listNativeRetiredCanvasIds(projectId));
-        if (!retiredCanvasIds.has(index.projectId)) throw assetProofError(reference.path);
-      }
       let root = roots.get(reference.rootRef);
       if (!root) {
         const resolved = reference.rootRef === aggregate.project.storageRootRef
@@ -162,17 +170,52 @@ export async function captureNativeAssetSnapshots(aggregate: ProjectModelTransfe
     const tags = await getAssetMetaById(assetId);
     const { path: _path, ...portableTags } = tags ?? {};
     const imageRecords = imagesByAsset.get(assetId);
-    snapshots.push({ assetId, ...reference, ownerId, bytes: descriptor.bytes, sha256: descriptor.sha256,
+    snapshots.push({ assetId, rootRef: reference.rootRef, path: reference.path, ownerId, bytes: descriptor.bytes, sha256: descriptor.sha256,
       ...(tags ? { tags: portableTags as NativeAssetSnapshot['tags'] } : {}),
       images: imageRecords ? imageRecords.map((image) => structuredClone(image)) : [] });
   }
   return snapshots.sort((a, b) => a.assetId.localeCompare(b.assetId));
 }
 
+type ArchiveAssetCapture = Pick<ProjectModelTransferCapture, 'aggregate' | 'editorRecords' | 'assetMetadata'>
+  & Partial<Pick<ProjectModelTransferCapture, 'exchange'>>;
+
+/** 导入包的文件绑定和本轮原生摘要同时匹配时，可只归档文件，原库的素材 ID 不作为索引。 */
+function importedArchiveFileProof(capture: ArchiveAssetCapture): ImportedFileProof | undefined {
+  const exchange = capture.exchange;
+  const head = exchange?.bundle.revisions.find((revision) => revision.canonicalVersion === 2
+    && revision.revisionId === exchange.localHead.revisionId && exchange.localHead.canonicalVersion === 2);
+  if (!exchange || head?.canonicalVersion !== 2) return undefined;
+  const roots = new Map(exchange.identities.filter((item) => item.kind === 'storage-root').map((item) => [item.sourceId, item.localId]));
+  const files = new Map(readProjectArchiveV4Files(head.snapshot).map((file) => [file.id, file]));
+  const media = new Map(head.snapshot.media.map((item) => [item.id, item]));
+  const location = (rootRef: string, path: string) => JSON.stringify([rootRef, path]);
+  const expected = new Map<string, Pick<OriginalAssetDescriptor, 'bytes' | 'sha256'> | null>();
+  for (const binding of exchange.fileBindings) {
+    const rootRef = roots.get(binding.rootRef);
+    if (!rootRef) continue;
+    const key = location(rootRef, binding.localRelativePath);
+    const file = files.get(binding.id);
+    // 原地导出的文件绑定不继承这个回退。导入会给包内路径加上独立的发布目录。
+    const prefix = /^imports\/[A-Za-z0-9][A-Za-z0-9-]{0,127}-root-(?:0|[1-9][0-9]*)\//.exec(binding.localRelativePath)?.[0];
+    const descriptor = prefix && binding.localRelativePath.slice(prefix.length) === binding.relativePath
+      && file?.rootRef === binding.rootRef && file.relativePath === binding.relativePath ? media.get(file.mediaId) : undefined;
+    expected.set(key, expected.has(key) ? null : descriptor ?? null);
+  }
+  const indexedIds = new Set(capture.assetMetadata?.map((item) => item.assetId));
+  const indexedFiles = new Set(capture.assetMetadata?.map((item) => location(item.rootRef, item.path)));
+  return (assetId, descriptor) => {
+    const key = location(descriptor.rootRef, descriptor.path), previous = expected.get(key);
+    return !!previous && descriptor.backupSourceRelativePath === undefined && !indexedIds.has(assetId) && !indexedFiles.has(key)
+      && previous.bytes === descriptor.bytes && previous.sha256 === descriptor.sha256;
+  };
+}
+
 /** 项目可以保留正文已不再引用的标签和图片记录，只随仍匹配的原文件一起归档。 */
-export async function captureNativeArchiveAssetSnapshots(capture: Pick<ProjectModelTransferCapture, 'aggregate' | 'editorRecords' | 'assetMetadata'>,
-  files: readonly OriginalAssetDescriptor[], globalFiles: readonly NativeGlobalRecoveryFile[] = []): Promise<NativeAssetSnapshot[]> {
-  const snapshots = await captureNativeAssetSnapshots(capture.aggregate, capture.editorRecords ?? [], files, globalFiles);
+export async function captureNativeArchiveAssetSnapshots(capture: ArchiveAssetCapture, files: readonly OriginalAssetDescriptor[],
+  globalFiles: readonly NativeGlobalRecoveryFile[] = [], options?: { allowImportedFileWithoutIndex: boolean }): Promise<NativeAssetSnapshot[]> {
+  const importedFileProof = options?.allowImportedFileWithoutIndex ? importedArchiveFileProof(capture) : undefined;
+  const snapshots = await captureNativeAssetSnapshots(capture.aggregate, capture.editorRecords ?? [], files, globalFiles, importedFileProof);
   if (!capture.assetMetadata?.length) return snapshots;
   const capturedIds = new Set(snapshots.map((asset) => asset.assetId));
   const remaining = capture.assetMetadata.filter((asset) => !capturedIds.has(asset.assetId));

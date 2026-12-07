@@ -17,6 +17,7 @@ import { buildProjectMergePlanV2, resolveProjectMergeV2 } from '../../../src/ser
 import { readProjectArchiveContents } from '../../../src/services/projectTransfer/projectImportService';
 import { materializeNativeArchiveAssetMetadata } from '../../../src/services/projectTransfer/nativeArchiveAssetMetadata';
 import { materializeArchiveVideoEditorProjects, NATIVE_EDITOR_CHOICE_KEY } from '../../../src/services/videoEditorArchive';
+import { validateProjectModelTransferAggregate } from '../../../src/services/indexedDb/projectModelBusinessRepository';
 
 vi.mock('../../../src/services/projectTransfer/projectImportService', () => ({ readProjectArchiveContents: vi.fn() }));
 vi.mock('../../../src/services/projectTransfer/projectMergeWorkerClient', async () => {
@@ -74,6 +75,70 @@ async function asArchive(value: Awaited<ReturnType<typeof prepareProjectModelArc
 beforeEach(() => { vi.clearAllMocks(); vi.stubGlobal('crypto', webcrypto); });
 afterEach(() => { vi.unstubAllGlobals(); });
 describe('项目归档投影', () => {
+  it.each([
+    { location: 'default', imageMirror: true },
+    { location: 'override', imageMirror: true },
+    { location: 'pinned', imageMirror: true },
+    { location: 'default', imageMirror: false },
+  ] as const)('本机风格参考图可导入并无损重导出 $location $imageMirror', async ({ location, imageMirror }) => {
+    const { capture, assets } = await seedNativeArchive(await archive(), 'style-source');
+    const { project, canvases, episodes, episodeContents } = capture.aggregate;
+    const canvas = canvases[0];
+    const asset = assets.find((item) => item.rootRef === (location === 'default' ? project.storageRootRef : canvas.storageRootRef))!;
+    const reference = { filePath: asset.path, ...(imageMirror ? { imageUrl: asset.path } : {}), fileName: 'same.png', enabled: true };
+    const settings = { visualStyle: { styleReference: reference } };
+    if (location === 'default') project.defaultSettings = settings;
+    else {
+      project.kind = 'series';
+      const episodeId = 'e2-00000000-0000-4000-8000-000000000031';
+      canvas.episodeId = episodeId;
+      episodes.push({ id: episodeId, projectId: project.id, canvasId: canvas.id, name: '第一集', orderRank: 0,
+        createdAt: 1, updatedAt: 1, epoch: 0, revision: 0, settingsPolicy: location === 'pinned'
+          ? { mode: 'legacy-pinned', snapshot: settings }
+          : { mode: 'inherit', overrides: { visualStyle: { styleReference: { op: 'set', value: reference } } } } });
+      episodeContents.push({ episodeId, revision: 0, storageRootRef: canvas.storageRootRef });
+    }
+    expect(() => validateProjectModelTransferAggregate(capture.aggregate)).not.toThrow();
+
+    const archiveWithStyle = await asArchive(await prepareProjectModelArchiveCapture(capture, assets));
+    const imported = await seedNativeArchive(archiveWithStyle, 'style-destination');
+    const incoming = imported.capture.aggregate;
+    expect(() => validateProjectModelTransferAggregate(incoming)).not.toThrow();
+    const policy = incoming.episodes[0]?.settingsPolicy;
+    const override = policy?.mode === 'inherit' ? policy.overrides.visualStyle?.styleReference : undefined;
+    const restored = location === 'default' ? incoming.project.defaultSettings?.visualStyle?.styleReference
+      : policy?.mode === 'legacy-pinned' ? policy.snapshot.visualStyle?.styleReference
+        : override?.op === 'set' ? override.value : undefined;
+    const targetRoot = location === 'default' ? incoming.project.storageRootRef : incoming.canvases[0].storageRootRef;
+    const targetPath = imported.assets.find((item) => item.rootRef === targetRoot)!.path;
+    expect(restored).toEqual({ filePath: targetPath, ...(imageMirror ? { imageUrl: targetPath } : {}), fileName: 'same.png', enabled: true });
+    const reexport = await prepareProjectModelArchiveCapture(imported.capture, imported.assets);
+    expect(reexport.snapshot).toEqual(archiveWithStyle.snapshot);
+  });
+
+  it('重新绑定贴图地址的镜像，保留独立来源、远程地址和文本字面量', async () => {
+    const { capture, assets } = await seedNativeArchive(await archive(), 'mirror-source');
+    const [canvas] = capture.aggregate.canvases;
+    const local = assets.find((item) => item.rootRef === canvas.storageRootRef)!.path;
+    const node = canvas.nodes[0] as { data: Record<string, unknown> };
+    Object.assign(node.data, { imageUrl: local, thumbnailUrl: local, sourceUrl: local,
+      videoUrl: 'independent.png', url: 'https://example.com/source.png', prompt: local,
+      imageReference: { imageRelativePath: local, imageUrl: local } });
+
+    const portable = await asArchive(await prepareProjectModelArchiveCapture(capture, assets));
+    expect(portable.payload.canvases[0].nodes[0].data).toMatchObject({ relativePath: 'same.png', imageUrl: 'same.png',
+      thumbnailUrl: 'same.png', sourceUrl: 'same.png', videoUrl: 'independent.png', url: 'https://example.com/source.png', prompt: local,
+      imageReference: { imageRelativePath: 'same.png', imageUrl: 'same.png' } });
+    const imported = await seedNativeArchive(portable, 'mirror-destination');
+    const targetCanvas = imported.capture.aggregate.canvases[0];
+    const targetPath = imported.assets.find((item) => item.rootRef === targetCanvas.storageRootRef)!.path;
+    expect(targetCanvas.nodes[0]).toMatchObject({ data: { relativePath: targetPath, imageUrl: targetPath, thumbnailUrl: targetPath,
+      sourceUrl: targetPath, videoUrl: 'independent.png', url: 'https://example.com/source.png', prompt: local,
+      imageReference: { imageRelativePath: targetPath, imageUrl: targetPath } } });
+    const reexport = await prepareProjectModelArchiveCapture(imported.capture, imported.assets);
+    expect(reexport.snapshot).toEqual(portable.snapshot);
+  });
+
   it('独立副本按包内实际条目核验素材，再进入本机暂存', async () => {
     const source = await archive();
     const files = await import('../../../src/services/fileService');

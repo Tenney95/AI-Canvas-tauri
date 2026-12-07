@@ -35,6 +35,7 @@ import {
 import { exists, mkdir, writeFile } from '@tauri-apps/plugin-fs';
 import { invoke } from '@tauri-apps/api/core';
 import type { BaseNodeData, ProjectSettings, ProjectTextFileReference } from '../types';
+import { isNativeCanvasId } from '../types/project';
 import { normalizeProjectTextFileReference } from '../utils/manuscriptFileReference';
 import {
   getAssetUrlFromPath,
@@ -79,6 +80,7 @@ interface AssetReferenceLike {
   filePath?: string;
   assetId?: string;
   relativePath?: string;
+  storageRootRef?: string;
   imageUrl?: string;
   videoUrl?: string;
   audioUrl?: string;
@@ -109,20 +111,53 @@ interface MaterializedInlineMedia {
 
 interface ProjectFileLookup {
   existsByPath: Map<string, Promise<boolean>>;
-  nativeMediaDisplay?: Promise<{ defaultRootRef: string; primaryRootRef: string; resolve: NativeMediaDisplayResolver }>;
+  nativeMediaDisplay?: Promise<{
+    defaultRootRef: string;
+    primaryRootRef: string;
+    resolve: NativeMediaDisplayResolver;
+    styleDirectory: () => Promise<string | undefined>;
+  }>;
 }
 
 function nativeMediaDisplayContext(projectId: string, lookup: ProjectFileLookup): NonNullable<ProjectFileLookup['nativeMediaDisplay']> {
   lookup.nativeMediaDisplay ??= (async () => {
     const owner = getNativeProjectOwner(projectId);
     if (!owner) throw new Error('原媒体作品归属不可用');
-    const { readNativeProjectSelection } = await import('./indexedDb/nativeProjectRepository');
+    const { readNativeProjectSelection, readNativeEpisodeContent } = await import('./indexedDb/nativeProjectRepository');
     const selection = await readNativeProjectSelection(owner, projectId);
     if (!selection?.canvas || selection.canvas.id !== projectId || selection.project.id !== owner) throw new Error('原媒体画布归属不可用');
+    const resolve = createNativeMediaDisplayResolver(selection.project);
     return { defaultRootRef: selection.canvas.storageRootRef, primaryRootRef: selection.project.storageRootRef,
-      resolve: createNativeMediaDisplayResolver(selection.project) };
+      resolve, styleDirectory: async () => {
+        const episode = selection.episode;
+        const policy = episode?.settingsPolicy;
+        const reference = policy?.mode === 'legacy-pinned' ? policy.snapshot.visualStyle?.styleReference
+          : policy?.overrides.visualStyle?.styleReference?.op === 'set' ? policy.overrides.visualStyle.styleReference.value : undefined;
+        if (!episode || !reference?.filePath) return undefined;
+        const body = await readNativeEpisodeContent(owner, episode.id);
+        if (!body) throw new Error('分集风格素材根不可用');
+        return resolve.directory(body.content.storageRootRef);
+      } };
   })();
   return lookup.nativeMediaDisplay;
+}
+
+function hasCanvasMedia(data: BaseNodeData): boolean {
+  return Boolean(data.storageRootRef || data.relativePath || data.filePath
+    || NODE_MEDIA_URL_KEYS.some((key) => assetUrlToPath(data[key]))
+    || data.storyboardOverrides?.length || data.shotlistRows?.length || data.videoReferences?.length
+    || data.runninghubOutputs?.length || data.workflowApiOutputs?.length
+    || data.directorCaptureUrls?.length || data.directorCaptureRelativePaths?.length);
+}
+
+function canvasReferenceDisplay(projectId: string, data: BaseNodeData, lookup: ProjectFileLookup) {
+  return isNativeCanvasId(projectId) && getNativeProjectOwner(projectId) && hasCanvasMedia(data)
+    ? nativeMediaDisplayContext(projectId, lookup) : undefined;
+}
+
+async function styleReferenceDirectory(projectId: string, directory: string, lookup: ProjectFileLookup): Promise<string> {
+  if (!isNativeCanvasId(projectId) || !getNativeProjectOwner(projectId)) return directory;
+  return await (await nativeMediaDisplayContext(projectId, lookup)).styleDirectory() ?? directory;
 }
 
 interface MediaSerializationContext extends ProjectFileLookup {
@@ -130,6 +165,7 @@ interface MediaSerializationContext extends ProjectFileLookup {
   projectDir: string;
   cache: Map<string, Promise<MaterializedInlineMedia>>;
   directoryReady?: Promise<void>;
+  allowUnindexedProjectPath?: boolean;
 }
 
 /** 只在当前项目的一次保存/加载内复用；不缓存授权，也不跨操作保留文件状态。 */
@@ -360,16 +396,20 @@ async function serializeAssetReference<T extends AssetReferenceLike>(
     return stripNativeUrls(reused);
   }
 
-  // 文件可能已被外部删除/移动：identifyAsset 会 stat 失败抛错，
-  // 不拦住的话整个项目保存都会失败（下次加载再按 assetId 重新识别）
   const identity = await identifyAsset(normalizedPath, {
     assetId: data.assetId,
     rootPath: normalizedDir,
     projectId,
     source: 'project',
   }).catch(() => null);
-  if (!identity) return data;
-  const serialized: T = { ...data, assetId: identity.assetId, relativePath: identity.relativePath };
+  // 普通项目引用可以凭相对路径重开。索引失败后重新确认文件仍在。
+  if (!identity && (!context.allowUnindexedProjectPath || !getNativeProjectOwner(projectId)
+    || !await exists(normalizedPath).catch(() => false))) return data;
+  const serialized: T = {
+    ...data,
+    assetId: identity?.assetId,
+    relativePath: identity ? identity.relativePath : projectRelativePath,
+  };
   delete (serialized as AssetReferenceLike).filePath;
   return stripNativeUrls(serialized);
 }
@@ -418,6 +458,30 @@ async function serializeProjectNodes(
   return mapWithConcurrency(nodes as PersistedNodeLike[], concurrency, async (node) => {
     if (!node.data) return node;
     let nodeData = node.data;
+    const canvasDisplay = await canvasReferenceDisplay(context.projectId, nodeData, context);
+    const sourceRoot = nodeData.storageRootRef ?? canvasDisplay?.defaultRootRef;
+    const directoryFor = (rootRef: string | undefined) => canvasDisplay && rootRef !== undefined && rootRef !== canvasDisplay.primaryRootRef
+      ? canvasDisplay.resolve.directory(rootRef) : context.projectDir;
+    const serializeReference = async <T extends AssetReferenceLike>(reference: T, parentRoot: string | undefined) => {
+      let rootRef = reference.storageRootRef ?? sourceRoot;
+      let directory = await directoryFor(rootRef);
+      const filePath = reference.filePath ?? assetUrlToPath(reference.imageUrl || reference.videoUrl || reference.audioUrl || reference.url);
+      if (canvasDisplay && directory !== context.projectDir && filePath && getRelativeAssetPath(filePath, directory) === undefined) {
+        // 新上传写入作品主根；已有根内相对引用不得改绑到主根中的同名文件。
+        const primaryRelative = getRelativeAssetPath(filePath, context.projectDir);
+        if (!reference.relativePath || (primaryRelative && primaryRelative !== reference.relativePath)) {
+          rootRef = canvasDisplay.primaryRootRef;
+          directory = context.projectDir;
+        } else {
+          throw new Error('素材路径与原画布素材根不一致');
+        }
+      }
+      const stored = await serializeAssetReference(reference, { ...context, projectDir: directory });
+      return canvasDisplay && stored.relativePath && rootRef !== parentRoot
+        ? { ...stored, storageRootRef: rootRef } : stored;
+    };
+    const serializeNested = async <T extends AssetReferenceLike>(reference: T, parentRoot: string | undefined) =>
+      serializeReference(await materializeAssetReference(reference, context), parentRoot);
     const missingFields = nodeData.__nativeUnavailableMediaFields;
     if (getNativeProjectOwner(context.projectId) && typeof nodeData.relativePath === 'string'
       && Array.isArray(missingFields)) {
@@ -445,9 +509,10 @@ async function serializeProjectNodes(
         nativeResultDirectory = directory; data = { ...data }; delete data.filePath;
       }
     }
-    if (!nativeResultDirectory) data = await serializeAssetReference(data, context);
+    if (!nativeResultDirectory) data = await serializeReference(data, canvasDisplay?.defaultRootRef);
+    const targetRoot = data.storageRootRef ?? sourceRoot;
     if (getNativeProjectOwner(context.projectId) && data.relativePath) {
-      const expectedPath = joinPath(nativeResultDirectory ?? context.projectDir, data.relativePath);
+      const expectedPath = joinPath(nativeResultDirectory ?? await directoryFor(targetRoot), data.relativePath);
       for (const key of NODE_MEDIA_URL_KEYS) {
         const value = data[key];
         const path = typeof value === 'string' ? assetUrlToPath(value) : undefined;
@@ -456,7 +521,7 @@ async function serializeProjectNodes(
     }
     if (data.outpaintInput) {
       const native = Boolean(getNativeProjectOwner(context.projectId));
-      let inputContext = context;
+      const inputContext = { ...context, allowUnindexedProjectPath: false };
       let storageRootRef = data.outpaintInput.storageRootRef;
       if (native) {
         const display = await nativeMediaDisplayContext(context.projectId, context);
@@ -464,7 +529,7 @@ async function serializeProjectNodes(
         if (isTransientMediaValue(data.outpaintInput.url) && storageRootRef !== display.primaryRootRef) {
           throw new Error('新扩图垫图必须保存至作品主素材根');
         }
-        inputContext = { ...context, projectDir: await display.resolve.directory(storageRootRef) };
+        inputContext.projectDir = await display.resolve.directory(storageRootRef);
       }
       const input = await serializeAssetReference(await materializeAssetReference(data.outpaintInput, inputContext), inputContext);
       if (native && (!input.relativePath || !nativePortablePath(input.relativePath)
@@ -474,39 +539,28 @@ async function serializeProjectNodes(
       data = { ...data, outpaintInput: { ...input, ...(native ? { storageRootRef } : {}) } };
     }
     if (Array.isArray(data.storyboardOverrides)) {
-      const storyboardOverrides = await mapWithConcurrency(data.storyboardOverrides, 4, async (override) => {
-        if (!override) return null;
-        const materialized = await materializeAssetReference(override, context);
-        return serializeAssetReference(materialized, context);
-      });
+      const storyboardOverrides = await mapWithConcurrency(data.storyboardOverrides, 4,
+        async (override) => override ? serializeNested(override, targetRoot) : null);
       data = { ...data, storyboardOverrides };
     }
     if (Array.isArray(data.shotlistRows)) {
       const shotlistRows = await mapWithConcurrency(data.shotlistRows, 4, async (row) => {
         if (!row.frame && !row.video) return row;
-        const frame = row.frame
-          ? await serializeAssetReference(await materializeAssetReference(row.frame, context), context)
-          : row.frame;
-        const video = row.video
-          ? await serializeAssetReference(await materializeAssetReference(row.video, context), context)
-          : row.video;
+        const frame = row.frame ? await serializeNested(row.frame, targetRoot) : row.frame;
+        const video = row.video ? await serializeNested(row.video, targetRoot) : row.video;
         return { ...row, frame, video };
       });
       data = { ...data, shotlistRows };
     }
     if (Array.isArray(data.videoReferences)) {
-      const videoReferences = await mapWithConcurrency(data.videoReferences, 4, async (reference) => {
-        const materialized = await materializeAssetReference(reference, context);
-        return serializeAssetReference(materialized, context);
-      });
+      const videoReferences = await mapWithConcurrency(data.videoReferences, 4,
+        (reference) => serializeNested(reference, targetRoot));
       data = { ...data, videoReferences };
     }
     for (const field of ['runninghubOutputs', 'workflowApiOutputs'] as const) {
       const outputs = data[field];
       if (Array.isArray(outputs)) {
-        data = { ...data, [field]: await mapWithConcurrency(outputs, 4, async (output) => (
-          serializeAssetReference(await materializeAssetReference(output, context), context)
-        )) };
+        data = { ...data, [field]: await mapWithConcurrency(outputs, 4, (output) => serializeNested(output, targetRoot)) };
       }
     }
     if (Array.isArray(data.directorCaptureUrls)) {
@@ -514,7 +568,7 @@ async function serializeProjectNodes(
         ? data.directorCaptureFilePaths as string[]
         : [];
       const captures = await mapWithConcurrency(data.directorCaptureUrls, 2, async (url, index) => {
-        if (!isTransientMediaValue(url)) return { url, filePath: existingPaths[index] };
+        if (!isTransientMediaValue(url)) return { url, filePath: existingPaths[index] || assetUrlToPath(url) };
         const persisted = await persistTransientMedia(url, context, 'image');
         return { url: persisted.assetUrl, filePath: persisted.filePath };
       });
@@ -523,12 +577,20 @@ async function serializeProjectNodes(
         directorCaptureUrls: captures.map((capture) => capture.url),
         directorCaptureFilePaths: captures.map((capture) => capture.filePath),
       };
-      if (getNativeProjectOwner(context.projectId) && captures.some((capture) => capture.filePath)) {
-        const relativePaths = await Promise.all(captures.map(async (capture) => {
-          const relative = capture.filePath && getRelativeAssetPath(capture.filePath, context.projectDir);
-          if (!relative || !await projectFileExists(capture.filePath!, context)) throw new Error('导演台素材不属于当前项目');
-          return relative;
-        }));
+      const previous = data.directorCaptureRelativePaths;
+      if (getNativeProjectOwner(context.projectId) && (captures.some((capture) => capture.filePath)
+        || (previous?.length === captures.length && captures.some((capture) => !capture.url)))) {
+        const directory = await directoryFor(targetRoot);
+        const matchesPrevious = previous?.length === captures.length && captures.every(({ filePath }, index) =>
+          !filePath || getRelativeAssetPath(filePath, directory) === previous[index]);
+        const relativePaths = await mapWithConcurrency(captures, 2, async ({ filePath, url }, index) => {
+          const relative = filePath && getRelativeAssetPath(filePath, directory);
+          if (relative && nativePortablePath(relative) && await projectFileExists(filePath!, context)) return relative;
+          // 只有重开时保留的原位置可以继续引用暂缺截图，且不能把未保存的新图当成旧位置。
+          const retained = !filePath && !url && matchesPrevious ? previous?.[index] : undefined;
+          if (retained && nativePortablePath(retained)) return retained;
+          throw new Error('导演台素材不属于当前项目');
+        });
         data = { ...data, directorCaptureRelativePaths: relativePaths, directorCaptureFilePaths: undefined,
           directorCaptureUrls: relativePaths };
       }
@@ -563,18 +625,21 @@ async function serializeProjectSettings(
   const relativePath = native && reference.filePath && !/^(?:[a-z]:[\\/]|[\\/])/i.test(reference.filePath)
     ? reference.filePath : undefined;
   if (relativePath && !nativePortablePath(relativePath)) throw new Error('风格参考图路径无效');
+  const projectDir = reference.filePath ? await styleReferenceDirectory(context.projectId, context.projectDir, context) : context.projectDir;
+  if (projectDir !== context.projectDir && reference.filePath && !relativePath
+    && !getRelativeAssetPath(reference.filePath, projectDir)) throw new Error('风格参考图不属于分集素材根');
   const materialized = await materializeAssetReference(relativePath
-    ? { ...reference, filePath: joinPath(context.projectDir, relativePath) } : reference, context);
+    ? { ...reference, filePath: joinPath(projectDir, relativePath) } : reference, context);
   const styleReference = await serializeAssetReference(
     materialized,
-    context,
+    { ...context, projectDir },
   );
   if (native) {
     const serialized = styleReference as typeof styleReference & { relativePath?: string };
     const portable = serialized.relativePath ?? relativePath;
     if (reference.filePath && !portable) throw new Error('风格参考图未能保存到新项目');
     return { ...settings, visualStyle: { ...settings.visualStyle, styleReference: {
-      ...(portable ? { filePath: portable, imageUrl: portable } : { imageUrl: serialized.imageUrl }),
+      ...(portable ? { filePath: portable, imageUrl: serialized.imageUrl ? portable : undefined } : { imageUrl: serialized.imageUrl }),
       fileName: serialized.fileName, enabled: serialized.enabled,
     } } };
   }
@@ -628,10 +693,10 @@ async function restoreAssetReference<T extends AssetReferenceLike>(
   // 保存成功的记录不会留 filePath；还留着说明上次保存没能收敛身份，此时 filePath 指的才是最后
   // 一次生成的文件，relativePath 还停在上一张图上。项目目录被移动/复制时 storedPath 不在本项目
   // 目录内，仍旧让 relativePath 先来。
+  const native = Boolean(getNativeProjectOwner(projectId));
   const asKey = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-  const insideProject = (path: string | undefined) => (
-    Boolean(path && asKey(path).startsWith(`${asKey(projectDir)}/`))
-  );
+  const insideProject = (path: string | undefined) => Boolean(path && (native
+    ? getRelativeAssetPath(path, projectDir) : asKey(path).startsWith(`${asKey(projectDir)}/`)));
   const storedInsideProject = insideProject(storedPath);
   // 目录被移动/复制时，storedPath 与 displayedPath 指的都是原目录，只能让 relativePath 先来
   const candidates = storedInsideProject
@@ -641,6 +706,7 @@ async function restoreAssetReference<T extends AssetReferenceLike>(
       : [relativeCandidate, storedPath];
   let filePath: string | undefined;
   for (const candidate of candidates) {
+    if (native && !insideProject(candidate)) continue;
     if (candidate && await projectFileExists(candidate, lookup).catch(() => false)) {
       filePath = candidate;
       break;
@@ -835,6 +901,23 @@ async function restoreProjectNodes(nodes: unknown, projectId: string, lookup: Pr
 
   const restoreNode = async (node: PersistedNodeLike) => {
     if (!node.data) return node;
+    const canvasDisplay = await canvasReferenceDisplay(projectId, node.data, lookup)?.catch(() => null);
+    const nodeRoot = node.data.storageRootRef ?? canvasDisplay?.defaultRootRef;
+    const restoreReference = async <T extends AssetReferenceLike>(reference: T, key?: AssetReferenceUrlKey): Promise<T> => {
+      try {
+        if (canvasDisplay === null) throw new Error('画布素材根不可用');
+        const rootRef = reference.storageRootRef ?? nodeRoot;
+        const directory = canvasDisplay && rootRef !== undefined && rootRef !== canvasDisplay.primaryRootRef
+          ? await canvasDisplay.resolve.directory(rootRef) : projectDir;
+        return restoreAssetReferenceSafely(reference, projectId, directory, lookup, key);
+      } catch {
+        const unavailable = { ...reference, filePath: undefined };
+        for (const mediaKey of ASSET_REFERENCE_URL_KEYS) {
+          if (unavailable[mediaKey] === reference.relativePath || assetUrlToPath(unavailable[mediaKey])) unavailable[mediaKey] = undefined;
+        }
+        return unavailable;
+      }
+    };
     const type = node.type ?? node.data.type;
     const projection = ['ai-image', 'source-image', 'ai-animation', 'ai-panorama', 'ai-storyboard'].includes(String(type))
       ? 'imageUrl' : ['ai-video', 'source-video'].includes(String(type)) ? 'videoUrl'
@@ -855,11 +938,11 @@ async function restoreProjectNodes(nodes: unknown, projectId: string, lookup: Pr
         data = { ...node.data, [projection]: undefined, output: undefined, sourceUrl: undefined, thumbnailUrl: undefined,
           filePath: undefined, __nativeUnavailableMediaFields: [projection, 'output', 'sourceUrl', 'thumbnailUrl'] };
       }
-    } else data = await restoreAssetReferenceSafely(node.data, projectId, projectDir, lookup, projection);
+    } else data = await restoreReference(node.data, projection);
     if (getNativeProjectOwner(projectId) && data.relativePath && !data.filePath) {
-      const missing = NODE_MEDIA_URL_KEYS.filter((key) => data[key] === data.relativePath);
+      const missing = NODE_MEDIA_URL_KEYS.filter((key) => data[key] === data.relativePath || node.data?.[key] === data.relativePath);
       if (missing.length) {
-        data = { ...data, __nativeUnavailableMediaFields: missing };
+        data = { ...data, __nativeUnavailableMediaFields: [...new Set([...(data.__nativeUnavailableMediaFields ?? []), ...missing])] };
         for (const key of missing) data = { ...data, [key]: undefined };
       }
     }
@@ -884,7 +967,7 @@ async function restoreProjectNodes(nodes: unknown, projectId: string, lookup: Pr
     }
     if (Array.isArray(data.storyboardOverrides)) {
       const storyboardOverrides = await mapWithConcurrency(data.storyboardOverrides, 4, async (override) => (
-        override ? restoreAssetReferenceSafely(override, projectId, projectDir, lookup, 'url') : null
+        override ? restoreReference(override, 'url') : null
       ));
       data = { ...data, storyboardOverrides };
     }
@@ -892,17 +975,17 @@ async function restoreProjectNodes(nodes: unknown, projectId: string, lookup: Pr
       const shotlistRows = await mapWithConcurrency(data.shotlistRows, 4, async (row) => ({
         ...row,
         frame: row.frame
-          ? await restoreAssetReferenceSafely(row.frame, projectId, projectDir, lookup, 'url')
+          ? await restoreReference(row.frame, 'url')
           : row.frame,
         video: row.video
-          ? await restoreAssetReferenceSafely(row.video, projectId, projectDir, lookup, 'url')
+          ? await restoreReference(row.video, 'url')
           : row.video,
       }));
       data = { ...data, shotlistRows };
     }
     if (Array.isArray(data.videoReferences)) {
       const videoReferences = await mapWithConcurrency(data.videoReferences, 4, (reference) => (
-        restoreAssetReferenceSafely(reference, projectId, projectDir, lookup, 'url')
+        restoreReference(reference, 'url')
       ));
       data = { ...data, videoReferences };
     }
@@ -910,13 +993,13 @@ async function restoreProjectNodes(nodes: unknown, projectId: string, lookup: Pr
       const outputs = data[field];
       if (Array.isArray(outputs)) {
         data = { ...data, [field]: await mapWithConcurrency(outputs, 4, (output) => (
-          restoreAssetReferenceSafely(output, projectId, projectDir, lookup, 'url')
+          restoreReference(output, 'url')
         )) };
       }
     }
     if (Array.isArray(data.directorCaptureRelativePaths)) {
       const captures = await mapWithConcurrency(data.directorCaptureRelativePaths, 2, async (relativePath) => {
-        const restored = await restoreAssetReferenceSafely({ relativePath } as AssetReferenceLike, projectId, projectDir, lookup);
+        const restored = await restoreReference({ relativePath } as AssetReferenceLike);
         return { filePath: restored.filePath ?? '', url: restored.filePath ? await getAssetUrlFromPath(restored.filePath) : '' };
       });
       if (getNativeProjectOwner(projectId) && captures.some((capture) => !capture.filePath)) {
@@ -973,9 +1056,8 @@ async function restoreProjectSettings(
     const relativePath = reference.filePath;
     if (!nativePortablePath(relativePath)) throw new Error('风格参考图路径无效');
     const restored = await restoreAssetReferenceSafely<AssetReferenceLike>({ relativePath, imageUrl: reference.imageUrl }, projectId, projectDir, lookup, 'imageUrl');
-    const styleReference = restored.filePath
-      ? { filePath: restored.filePath, imageUrl: restored.imageUrl, fileName: reference.fileName, enabled: reference.enabled }
-      : { __nativeMissingStylePath: relativePath, fileName: reference.fileName, enabled: reference.enabled };
+    const styleReference = { filePath: restored.filePath ?? relativePath, imageUrl: restored.imageUrl,
+      fileName: reference.fileName, enabled: reference.enabled };
     return { ...settings, visualStyle: { ...settings.visualStyle, styleReference } };
   }
   const styleReference = await restoreAssetReferenceSafely(reference, projectId, projectDir, lookup, 'imageUrl');
@@ -1076,6 +1158,7 @@ export async function serializeProjectRecord(
     projectDir,
     cache: new Map(),
     existsByPath: new Map(),
+    allowUnindexedProjectPath: true,
   };
   const referencedNodes = await recoverVideoReferenceIdentities(data.nodes, data.dramaAssets, data.parentId);
   const nodes = await serializeProjectNodes(referencedNodes, context);
@@ -1260,7 +1343,9 @@ export async function restoreProjectRecord(persistedRecord: ProjectSaveData, opt
     let settings = persistedRecord.settings;
     if (projectDir) {
       try {
-        settings = await restoreProjectSettings(settings, id, projectDir, lookup);
+        const styleDirectory = settings?.visualStyle?.styleReference?.filePath
+          ? await styleReferenceDirectory(id, projectDir, lookup) : projectDir;
+        settings = await restoreProjectSettings(settings, id, styleDirectory, lookup);
       } catch {
         console.warn('[项目加载] 项目风格参考图恢复失败，已保留原始设置', { projectId: id });
       }

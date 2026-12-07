@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { AssetIndexRecord } from '../../src/services/indexedDbService';
 import type { AssetImageRecord } from '../../src/types/assetImage';
-import type { ProjectModelTransferAggregate } from '../../src/types/projectModelTransfer';
+import type { ProjectModelTransferAggregate, ProjectModelTransferCapture } from '../../src/types/projectModelTransfer';
 
 const io = vi.hoisted(() => ({
   index: vi.fn(), getRoot: vi.fn(), retiredCanvasIds: vi.fn(), identifyAsset: vi.fn(), tags: vi.fn(),
@@ -160,6 +160,82 @@ it.each([true, false])('补录元数据同时核对根、路径、大小和摘�
   expect(detached.images).not.toBe(first.images);
   if (hasReference) expect(snapshots[0].tags?.tags).toEqual(['场景']);
   else expect(io.index).not.toHaveBeenCalled();
+});
+
+const importedPath = 'imports/old-import-root-0/image.png';
+const importedAssets = [{ ...assets[0], path: importedPath }];
+
+function importedArchiveCapture(localPath = importedPath): Pick<ProjectModelTransferCapture, 'aggregate' | 'assetMetadata' | 'exchange'> {
+  const logicalRoot = 'archive-root', fileId = 'archive-file', mediaId = 'archive-media', lineageId = 'archive-lineage';
+  const head = { canonicalVersion: 2 as const, revisionId: 'b'.repeat(64) };
+  const content = { ...capture.content, reference: { assetId: index.assetId, relativePath: localPath } };
+  return {
+    aggregate: { ...capture, content },
+    assetMetadata: [],
+    exchange: {
+      lineageId, localHead: head, stateVersion: 1, published: [],
+      identities: [{ kind: 'storage-root', sourceId: logicalRoot, localId: rootRef }],
+      fileBindings: [{ id: fileId, rootRef: logicalRoot, relativePath, localRelativePath: localPath }],
+      bundle: { format: 'ai-canvas-project-exchange', version: 2, packageId: 'archive-package', lineageId, head,
+        ancestors: [], files: [{ mediaId, archivePath: 'assets/image.png' }],
+        revisions: [{ ...head, lineageId, contentDigest: 'c'.repeat(64), adapterVersion: 'project-model-1', parents: [], snapshot: {
+          format: 'ai-canvas-project-snapshot', canonicalVersion: 2, lineageId, rootProjectId: projectId, complete: true, historicalTargets: [],
+          entities: [{ kind: 'file', scopeId: projectId, id: fileId, data: { rootRef: logicalRoot, relativePath, mediaId }, references: [] }],
+          media: [{ id: mediaId, kind: 'image', extension: 'png', bytes: assets[0].bytes, sha256: assets[0].sha256 }],
+        } }],
+      },
+    },
+  };
+}
+
+it.each([
+  { scenario: '没有本机索引', assetIndex: undefined },
+  { scenario: '索引属于其他作品', assetIndex: { ...index, projectId: otherCanvasId, size: 9 } },
+])('已导入文件的本轮摘要匹配时，$scenario 仍可归档文件', async ({ assetIndex }) => {
+  io.index.mockResolvedValue(assetIndex);
+  const imported = importedArchiveCapture();
+  await expect(captureNativeArchiveAssetSnapshots(imported, importedAssets, [], { allowImportedFileWithoutIndex: true })).resolves.toEqual([]);
+  await expect(captureNativeArchiveAssetSnapshots(imported, importedAssets)).rejects.toThrow('原素材缺少本项目索引或文件摘要证明');
+  expect(io.tags).not.toHaveBeenCalled();
+  expect(io.repairIndexes).not.toHaveBeenCalled();
+});
+
+it.each([
+  { scenario: '大小不同', files: [{ ...importedAssets[0], bytes: 9 }] },
+  { scenario: '摘要不同', files: [{ ...importedAssets[0], sha256: 'b'.repeat(64) }] },
+  { scenario: '根不同', files: [{ ...importedAssets[0], rootRef: 'other-root' }] },
+  { scenario: '相对路径不同', files: [{ ...importedAssets[0], path: 'other.png' }] },
+  { scenario: '同路径存在多份描述', files: importedAssets.concat(importedAssets) },
+  { scenario: '替代备份', files: [{ ...importedAssets[0], backupSourceRelativePath: 'backup.png' }] },
+])('归档文件证明不足时拒绝无索引导出（$scenario）', async ({ files }) => {
+  io.index.mockResolvedValue(undefined);
+  await expect(captureNativeArchiveAssetSnapshots(importedArchiveCapture(), files, [], { allowImportedFileWithoutIndex: true }))
+    .rejects.toThrow('原素材缺少本项目索引或文件摘要证明');
+});
+
+it('允许已导入文件直接导出时仍读取本机标签，明确的全局引用不可使用该回退', async () => {
+  const imported = importedArchiveCapture();
+  const options = { allowImportedFileWithoutIndex: true };
+  io.index.mockResolvedValue({ ...index, relativePath: importedPath, path: `${directory}/${importedPath}` });
+  await expect(captureNativeArchiveAssetSnapshots(imported, importedAssets, [], options)).resolves.toMatchObject([
+    { assetId: index.assetId, tags: { tags: ['场景'] } },
+  ]);
+  io.index.mockResolvedValue(undefined);
+  const global = { ...imported, aggregate: { ...capture, content: { ...capture.content,
+    reference: { assetId: index.assetId, relativePath: importedPath, assetSource: 'global' } } } };
+  await expect(captureNativeArchiveAssetSnapshots(global, importedAssets, [], options))
+    .rejects.toThrow('原素材缺少本项目索引或文件摘要证明');
+});
+
+it('原地导出的绑定或仍有本机元数据的文件不可使用无索引回退', async () => {
+  io.index.mockResolvedValue(undefined);
+  const options = { allowImportedFileWithoutIndex: true };
+  await expect(captureNativeArchiveAssetSnapshots(importedArchiveCapture(relativePath), assets, [], options))
+    .rejects.toThrow('原素材缺少本项目索引或文件摘要证明');
+  const imported = importedArchiveCapture();
+  imported.assetMetadata = [{ ...importedAssets[0], assetId: 'local-metadata', ownerId: projectId }];
+  await expect(captureNativeArchiveAssetSnapshots(imported, importedAssets, [], options))
+    .rejects.toThrow('原素材缺少本项目索引或文件摘要证明');
 });
 
 it.each([
