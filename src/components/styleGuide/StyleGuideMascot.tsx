@@ -6,9 +6,11 @@ import type { MascotHandle, MascotStatus } from '../shared/mascot/Mascot';
 import { MASCOT_CLIPS, type MascotClipId } from '../shared/mascot/mascotClips';
 
 const Mascot = lazy(() => import('../shared/mascot/Mascot'));
+const PacmanDownloadMascot = lazy(() => import('../shared/mascot/PacmanDownloadMascot'));
 
 type PreviewChoice =
   | { kind: 'status'; id: MascotStatus; label: string }
+  | { kind: 'download'; id: 'downloading'; label: string }
   | { kind: 'clip'; id: MascotClipId; label: string };
 
 const STATUS_CHOICES: readonly PreviewChoice[] = [
@@ -16,6 +18,7 @@ const STATUS_CHOICES: readonly PreviewChoice[] = [
   { kind: 'status', id: 'thinking', label: '思考' },
   { kind: 'status', id: 'success', label: '成功' },
   { kind: 'status', id: 'error', label: '失败' },
+  { kind: 'download', id: 'downloading', label: '下载' },
 ];
 const CLIP_CHOICES: readonly PreviewChoice[] = [
   { kind: 'clip', id: 'excited', label: '兴奋' },
@@ -41,11 +44,15 @@ interface MascotPlaybackProps {
 /** 随 Mascot 一起放在 Suspense 内，复用同一个 WebGL 实例，切换表情走弹簧丝滑过渡。 */
 function MascotPlayback({ choice, playbackId, pokeId, theme, reduceMotion }: MascotPlaybackProps) {
   const handleRef = useRef<MascotHandle | null>(null);
+  const lastPokeIdRef = useRef(pokeId);
   const [readyReaction, setReadyReaction] = useState<number>();
+  const isDownload = choice.kind === 'download';
   const isReaction = choice.kind === 'status' && (choice.id === 'success' || choice.id === 'error');
-  const status = choice.kind === 'clip' || (isReaction && readyReaction !== playbackId) ? 'idle' : choice.id;
+  const status: MascotStatus =
+    choice.kind === 'status' && (!isReaction || readyReaction === playbackId) ? choice.id : 'idle';
 
   useEffect(() => {
+    if (isDownload) return;
     if (choice.kind === 'clip') {
       handleRef.current?.playClip(choice.id, { force: true });
       return;
@@ -54,11 +61,17 @@ function MascotPlayback({ choice, playbackId, pokeId, theme, reduceMotion }: Mas
     if (!isReaction) return;
     const timer = window.setTimeout(() => setReadyReaction(playbackId), 45);
     return () => window.clearTimeout(timer);
-  }, [choice, isReaction, playbackId]);
+  }, [choice, isDownload, isReaction, playbackId]);
 
   useEffect(() => {
-    if (pokeId > 0) handleRef.current?.poke();
-  }, [pokeId]);
+    if (pokeId === lastPokeIdRef.current) return;
+    lastPokeIdRef.current = pokeId;
+    if (!isDownload && pokeId > 0) handleRef.current?.poke();
+  }, [isDownload, pokeId]);
+
+  if (isDownload) {
+    return <PacmanDownloadMascot key={playbackId} reduceMotion={reduceMotion} />;
+  }
 
   return (
     <Mascot
@@ -102,7 +115,12 @@ export default function StyleGuideMascot({ theme }: { theme: 'dark' | 'light' })
 
   useEffect(() => {
     if (!looping || !active || reduceMotion) return;
-    const duration = choice.kind === 'clip' ? MASCOT_CLIPS[choice.id].duration : 2.2;
+    const duration =
+      choice.kind === 'clip'
+        ? MASCOT_CLIPS[choice.id].duration
+        : choice.kind === 'download'
+          ? 2.8
+          : 2.2;
     // 给一次性反应留出回落时间，困倦则播完一整次点头再切换。
     const holdSeconds = Number.isFinite(duration)
       ? duration + 0.9
@@ -168,7 +186,13 @@ export default function StyleGuideMascot({ theme }: { theme: 'dark' | 'light' })
         className="relative flex h-72 items-center justify-center overflow-hidden bg-canvas-surface bg-[radial-gradient(circle_at_50%_46%,var(--brand-alpha-12)_0%,transparent_66%)]"
       >
         <div
-          className={small ? 'h-[100px] w-[100px]' : 'h-60 w-60'}
+          className={
+            small
+              ? 'h-[100px] w-[100px]'
+              : choice.kind === 'download'
+                ? 'h-56 w-96 max-w-full'
+                : 'h-60 w-60'
+          }
           role="img"
           aria-label={`吉祥物预览：${choice.label}`}
         >
@@ -225,7 +249,7 @@ export default function StyleGuideMascot({ theme }: { theme: 'dark' | 'light' })
           <button
             type="button"
             className="ui-btn ui-btn--sm"
-            disabled={reduceMotion}
+            disabled={reduceMotion || choice.kind === 'download'}
             onClick={() => setPokeId((value) => value + 1)}
           >
             戳一戳
@@ -239,7 +263,9 @@ export default function StyleGuideMascot({ theme }: { theme: 'dark' | 'light' })
             ? '系统已开启减少动态，预览保留静态表情。'
             : reduceMotion
               ? '已开启减少动态，预览保留静态表情。'
-              : '移动鼠标查看眼神与身体跟随，点击吉祥物可触发果冻弹跳；思考状态可查看加载彩带。'}
+              : choice.kind === 'download'
+                ? '下载状态展示模型与应用更新时的 3D 吃豆人动画，可切换 100px 与放大查看对比构图。'
+                : '移动鼠标查看眼神与身体跟随，点击吉祥物可触发果冻弹跳；思考状态可查看加载彩带。'}
           {' '}明暗主题跟随窗口右上角切换。
         </p>
       </div>

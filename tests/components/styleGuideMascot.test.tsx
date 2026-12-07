@@ -13,6 +13,11 @@ const fixture = vi.hoisted(() => ({
 }));
 
 vi.mock('framer-motion', () => ({ useReducedMotion: () => false }));
+vi.mock('../../src/components/shared/mascot/PacmanDownloadMascot', () => ({
+  default: function PacmanDownloadMascotStub({ reduceMotion }: { reduceMotion?: boolean }) {
+    return <div data-pacman-download="true" data-reduce-motion={Boolean(reduceMotion)} />;
+  },
+}));
 vi.mock('../../src/components/shared/mascot/Mascot', () => ({
   default: function MascotStub({ status, loading, handleRef }: {
     status: MascotStatus;
@@ -47,6 +52,7 @@ beforeEach(async () => {
   container = node('root');
   root = renderer.createRoot(container);
   await import('../../src/components/shared/mascot/Mascot');
+  await import('../../src/components/shared/mascot/PacmanDownloadMascot');
   await act(async () => { renderer.updateContainer(<StyleGuideMascot theme="dark" />, root, null); });
   await act(async () => {
     notifyVisibility([{ isIntersecting: true }]);
@@ -110,4 +116,25 @@ it('切换状态或表情片段会取消上一轮反应，不覆盖新选择', a
   await click('戳一戳');
   expect(fixture.poke).toHaveBeenCalledOnce();
   expect(fixture.mount).toHaveBeenCalledOnce();
+});
+
+it('切换到下载状态会展示吃豆人预览并传递减少动态开关', async () => {
+  await click('下载');
+  await act(async () => { await vi.dynamicImportSettled(); });
+  expect(nodes(container).find((item) => item.props['data-pacman-download'])?.props).toMatchObject({
+    'data-pacman-download': 'true',
+    'data-reduce-motion': false,
+  });
+  const pokeBtn = nodes(container).find((item) => item.type === 'button' && text(item) === '戳一戳');
+  expect(pokeBtn?.props.disabled).toBe(true);
+
+  const reduceSwitch = nodes(container).find((item) => item.props.role === 'switch');
+  expect(reduceSwitch).toBeDefined();
+  await act(async () => { (reduceSwitch!.props.onClick as () => void)(); });
+  expect(nodes(container).find((item) => item.props['data-pacman-download'])?.props).toMatchObject({
+    'data-reduce-motion': true,
+  });
+
+  await click('回到待机');
+  expectMascot('idle');
 });
