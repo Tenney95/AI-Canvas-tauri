@@ -7,7 +7,7 @@ use std::{
     collections::HashSet,
     fs::{self, File, OpenOptions},
     future::Future,
-    io::{self, Cursor, Read, Write},
+    io::{self, Cursor, Read, Seek, Write},
     path::{Path, PathBuf},
     process::Command,
     sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
@@ -218,8 +218,93 @@ fn blocked_download_headers(content_type: Option<&str>, content_length: Option<u
         || content_length.is_some_and(|length| length != expected_bytes)
 }
 
-fn download(app: &AppHandle, target: &Target, archive: &Path, release: &Release, variant: &Variant,
+struct ArchiveCache { path: PathBuf, directory_identity: file_id::FileId }
+
+impl ArchiveCache {
+    fn new(app: &AppHandle, variant: &Variant) -> Result<Self, String> {
+        let directory = installation::storage_directory(app, true)?
+            .ok_or_else(|| "无法定位官方安装包缓存".to_string())?;
+        let directory_identity = file_id::get_file_id(&directory).map_err(|_| "无法确认安装包缓存目录身份".to_string())?;
+        Ok(Self { path: directory.join(format!("portable-{}.7z", variant.sha256.to_ascii_lowercase())), directory_identity })
+    }
+
+    fn checked_directory(&self) -> Result<&Path, String> {
+        let directory = self.path.parent().ok_or_else(|| "无法定位官方安装包缓存".to_string())?;
+        if plain_parent(directory)? != directory || file_id::get_file_id(directory).ok() != Some(self.directory_identity) {
+            return Err("安装包缓存目录已变化，请重新开始安装".into());
+        }
+        Ok(directory)
+    }
+
+    fn remove(&self, open_file: File) -> Result<(), String> {
+        self.checked_directory()?;
+        let identity = file_id::get_file_id(&self.path).map_err(|_| "无法确认缓存安装包身份".to_string())?;
+        drop(open_file);
+        self.checked_directory()?;
+        let metadata = fs::symlink_metadata(&self.path).map_err(|_| "无法读取缓存安装包".to_string())?;
+        if !metadata.is_file() || linked(&metadata) || file_id::get_file_id(&self.path).ok() != Some(identity) {
+            return Err("缓存安装包已变化，已保留供核对".into());
+        }
+        fs::remove_file(&self.path).map_err(|error| format!("无法清理缓存安装包：{error}"))
+    }
+}
+
+fn open_archive(path: &Path) -> Result<Option<File>, String> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).share_mode(FILE_SHARE_READ.0);
+    }
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !linked(&metadata) => {}
+        Ok(_) => return Err("官方安装包必须是普通文件".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("无法读取官方安装包：{error}")),
+    }
+    let file = options.open(path).map_err(|error| format!("无法打开官方安装包：{error}"))?;
+    let metadata = file.metadata().map_err(|_| "无法确认官方安装包类型".to_string())?;
+    if !metadata.is_file() || linked(&metadata) {
+        return Err("官方安装包必须是普通文件".into());
+    }
+    Ok(Some(file))
+}
+
+fn verify_archive(file: &mut File, variant: &Variant, control: &Control) -> Result<bool, String> {
+    control.emit("verifying", 0, Some(variant.bytes))?;
+    if file.metadata().map_err(|_| "无法读取官方安装包大小".to_string())?.len() != variant.bytes {
+        return Ok(false);
+    }
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1024 * 1024];
+    let mut done = 0;
+    let mut last = Instant::now();
+    loop {
+        control.check()?;
+        let count = file.read(&mut buffer).map_err(|_| "安装包校验读取失败".to_string())?;
+        if count == 0 { break; }
+        done += count as u64;
+        if done > variant.bytes { return Ok(false); }
+        hasher.update(&buffer[..count]);
+        if last.elapsed() >= Duration::from_millis(150) {
+            control.emit("verifying", done, Some(variant.bytes))?;
+            last = Instant::now();
+        }
+    }
+    if done != variant.bytes || !format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(&variant.sha256) {
+        return Ok(false);
+    }
+    file.rewind().map_err(|_| "无法复位已校验的安装包".to_string())?;
+    control.emit("verifying", done, Some(variant.bytes))?;
+    Ok(true)
+}
+
+fn download(cache: &ArchiveCache, release: &Release, variant: &Variant,
     control: &mut Control, runtime: &tokio::runtime::Handle) -> Result<(), String> {
+    crate::file_transfer::ensure_disk_space(cache.checked_directory()?, Some(variant.bytes))
+        .map_err(|error| format!("安装包缓存检查失败：{error}"))?;
     let client = reqwest::Client::builder().user_agent("AI-Canvas/ComfyUI-installer")
         .connect_timeout(Duration::from_millis(crate::github_fallback::policy().connect_timeout_ms)).https_only(true)
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -238,7 +323,7 @@ fn download(app: &AppHandle, target: &Target, archive: &Path, release: &Release,
         control.emit("connecting", 0, Some(variant.bytes))?;
         let retryable = AtomicBool::new(false);
         let attempt = (|| {
-            checked_path(app, target, archive)?;
+            cache.checked_directory()?;
             let response = runtime.block_on(network(client.get(&url).send(), control, &retryable))?;
             if !response.status().is_success() {
                 retryable.store(crate::github_fallback::transient_status(response.status().as_u16()), Ordering::Release);
@@ -252,29 +337,14 @@ fn download(app: &AppHandle, target: &Target, archive: &Path, release: &Release,
             }
             let mut reader = ResponseReader { response, pending: Cursor::new(Vec::new()), runtime: runtime.clone(), control, retryable: &retryable };
             let mut last = Instant::now();
-            crate::file_transfer::stream_to_file(&control.job.id, &mut reader, archive,
+            cache.checked_directory()?;
+            crate::file_transfer::stream_to_file(&control.job.id, &mut reader, &cache.path,
                 Some(variant.bytes), Some(variant.bytes), Some(variant.bytes),
                 || Ok(control.job.cancelled.load(Ordering::Acquire)),
                 |done| { if last.elapsed() >= Duration::from_millis(150) || done == variant.bytes {
                     let _ = control.emit("downloading", done, Some(variant.bytes)); last = Instant::now();
                 } },
-                |temporary| {
-                    control.emit("verifying", 0, Some(variant.bytes))?;
-                    let mut verified_at = Instant::now();
-                    let mut file = File::open(temporary).map_err(|_| "无法读取待校验的安装包".to_string())?;
-                    let mut hasher = Sha256::new();
-                    let mut buffer = vec![0u8; 1024 * 1024];
-                    let mut done = 0;
-                    loop {
-                        control.check()?;
-                        let count = file.read(&mut buffer).map_err(|_| "安装包校验读取失败".to_string())?;
-                        if count == 0 { break; }
-                        hasher.update(&buffer[..count]); done += count as u64;
-                        if verified_at.elapsed() >= Duration::from_millis(150) { control.emit("verifying", done, Some(variant.bytes))?; verified_at = Instant::now(); }
-                    }
-                    if !format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(&variant.sha256) { return Err("安装包 SHA-256 与内置官方清单不一致，已拒绝解压".into()); }
-                    control.emit("verifying", done, Some(variant.bytes))
-                })?;
+                |_| cache.checked_directory().map(|_| ()))?;
             Ok(())
         })();
         if attempt.is_ok() { return Ok(()); }
@@ -282,6 +352,27 @@ fn download(app: &AppHandle, target: &Target, archive: &Path, release: &Release,
         if source == "mirror" || !retryable.load(Ordering::Acquire) { return attempt; }
     }
     Err("官方和国内加速源均未能完成下载".into())
+}
+
+fn verified_install_archive(target: &Target, cache: &ArchiveCache, release: &Release, variant: &Variant,
+    control: &mut Control, runtime: &tokio::runtime::Handle) -> Result<File, String> {
+    cache.checked_directory()?;
+    if let Some(mut file) = open_archive(&cache.path)? {
+        if verify_archive(&mut file, variant, control)? { return Ok(file); }
+        cache.remove(file)?;
+    }
+    if volume_id(target.parent_identity) == volume_id(cache.directory_identity) {
+        check_target_space(target, variant.bytes.saturating_mul(5).saturating_add(RESERVE))?;
+    }
+    download(cache, release, variant, control, runtime)?;
+    cache.checked_directory()?;
+    // 缓存文件只作候选。校验和解压共用只读句柄，防止路径替换或内容改写。
+    let mut file = open_archive(&cache.path)?.ok_or_else(|| "找不到已下载的官方安装包".to_string())?;
+    if !verify_archive(&mut file, variant, control)? {
+        cache.remove(file)?;
+        return Err("安装包大小或 SHA-256 与内置官方清单不一致，已拒绝解压".into());
+    }
+    Ok(file)
 }
 
 fn archive_path(name: &str) -> Result<PathBuf, String> {
@@ -297,12 +388,33 @@ fn archive_path(name: &str) -> Result<PathBuf, String> {
     Ok(result)
 }
 
-fn unpack(app: &AppHandle, target: &Target, archive: &Path, content: &Path, control: &Control) -> Result<PathBuf, String> {
-    checked_path(app, target, archive)?;
+fn create_archive_directories(content: &Path, directory: &Path, check: impl Fn(&Path) -> Result<(), String>) -> Result<(), String> {
+    if !directory.starts_with(content) { return Err("解压目录超出暂存范围".into()); }
+    let mut missing = Vec::new();
+    for current in directory.ancestors().take_while(|path| *path != content) {
+        match fs::symlink_metadata(current) {
+            Ok(metadata) if metadata.is_dir() && !linked(&metadata) => {
+                check(current)?;
+                break;
+            }
+            Ok(_) => return Err("解压目录已被文件、链接或目录联接占用".into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => missing.push(current),
+            Err(error) => return Err(format!("无法访问安装包子目录：{error}")),
+        }
+    }
+    for current in missing.into_iter().rev() {
+        check(current)?;
+        fs::create_dir(current).map_err(|error| format!("无法创建安装包子目录：{error}"))?;
+    }
+    Ok(())
+}
+
+fn unpack(app: &AppHandle, target: &Target, archive: &mut File, content: &Path, control: &Control) -> Result<PathBuf, String> {
     checked_path(app, target, content)?;
     fs::create_dir(content).map_err(|_| "无法创建独立解压目录".to_string())?;
-    let mut reader = sevenz_rust::SevenZReader::open(archive, sevenz_rust::Password::empty())
+    let mut reader = sevenz_rust2::ArchiveReader::new(archive, sevenz_rust2::Password::empty())
         .map_err(|_| "无法打开已校验的官方 7z 安装包".to_string())?;
+    reader.set_thread_count(1);
     let files = &reader.archive().files;
     if files.is_empty() || files.len() > MAX_ENTRIES { return Err("安装包文件数量超过限制".into()); }
     let mut expanded = 0u64;
@@ -329,14 +441,14 @@ fn unpack(app: &AppHandle, target: &Target, archive: &Path, content: &Path, cont
         let write = (|| -> Result<(), String> {
             control.check()?;
             let path = content.join(archive_path(&entry.name)?);
-            checked_path(app, target, &path)?;
+            let check = |entry: &Path| checked_path(app, target, entry).map(|_| ());
+            // 7z 解码可能先交出有数据的文件，再交出目录。路径授权要求直接父目录已存在。
             if entry.is_directory {
-                fs::create_dir_all(&path).map_err(|_| "无法创建安装包子目录".to_string())?;
-                return Ok(());
+                return create_archive_directories(content, &path, check);
             }
             let parent = path.parent().ok_or_else(|| "解压目标无效".to_string())?;
-            fs::create_dir_all(parent).map_err(|_| "无法创建安装包父目录".to_string())?;
-            checked_path(app, target, &path)?;
+            create_archive_directories(content, parent, check)?;
+            check(&path)?;
             let mut output = OpenOptions::new().write(true).create_new(true).open(&path)
                 .map_err(|_| "无法创建解压文件（禁止覆盖）".to_string())?;
             let mut buffer = vec![0u8; 1024 * 1024];
@@ -354,7 +466,7 @@ fn unpack(app: &AppHandle, target: &Target, archive: &Path, content: &Path, cont
             if file_bytes != entry.size { return Err("安装包解压文件不完整".into()); }
             Ok(())
         })();
-        match write { Ok(()) => Ok(true), Err(error) => { failure = Some(error); Err(sevenz_rust::Error::other("安装解压已中断")) } }
+        match write { Ok(()) => Ok(true), Err(error) => { failure = Some(error); Err(sevenz_rust2::Error::Other("安装解压已中断".into())) } }
     });
     if result.is_err() { return Err(failure.unwrap_or_else(|| "安装包解压或 CRC 校验失败".into())); }
     control.emit("extracting", completed, Some(expanded))?;
@@ -423,22 +535,63 @@ impl Drop for StageGuard<'_> {
     }
 }
 
+fn preflight_target(app: &AppHandle, target: &Target, stage: &Path) -> Result<(), String> {
+    let probe = stage.join("write-check");
+    checked_path(app, target, &probe)?;
+    fs::create_dir(&probe).map_err(|error| format!("安装位置无法创建子目录：{error}"))?;
+    let identity = file_id::get_file_id(&probe).map_err(|_| "无法确认安装位置测试目录的身份".to_string())?;
+    let sample = probe.join("write-check");
+    checked_path(app, target, &sample)?;
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&sample)
+        .map_err(|error| format!("安装位置无法创建文件：{error}"))?;
+    file.write_all(b"AI Canvas").and_then(|()| file.sync_all())
+        .map_err(|error| format!("安装位置无法写入文件：{error}"))?;
+    drop(file);
+    fs::remove_file(&sample).map_err(|error| format!("安装位置无法清理测试文件：{error}"))?;
+
+    // 与实际发布相同，从暂存目录移动到所选父目录，使用本次任务的独有名称。
+    let moved = stage.with_extension("probe");
+    checked_path(app, target, &probe)?;
+    checked_path(app, target, &moved)?;
+    fs::rename(&probe, &moved).map_err(|error| format!("安装位置无法重命名新目录：{error}"))?;
+    checked_path(app, target, &moved)?;
+    let metadata = fs::symlink_metadata(&moved).map_err(|_| "无法访问安装位置测试目录".to_string())?;
+    if !metadata.is_dir() || linked(&metadata) || file_id::get_file_id(&moved).ok() != Some(identity) {
+        return Err("安装位置测试目录已变化，已保留供核对".into());
+    }
+    fs::remove_dir(&moved).map_err(|error| format!("安装位置无法清理空的测试目录：{error}"))
+}
+
+fn volume_id(identity: file_id::FileId) -> u64 {
+    match identity {
+        file_id::FileId::Inode { device_id, .. } => device_id,
+        file_id::FileId::LowRes { volume_serial_number, .. } => u64::from(volume_serial_number),
+        file_id::FileId::HighRes { volume_serial_number, .. } => volume_serial_number,
+    }
+}
+
+fn check_target_space(target: &Target, required_space: u64) -> Result<(), String> {
+    if fs2::available_space(&target.parent).map_err(|_| "无法读取目标磁盘空间".to_string())? < required_space {
+        return Err(format!("安装磁盘剩余空间不足，请至少预留 {:.1} GiB", required_space as f64 / (1024.0 * 1024.0 * 1024.0)));
+    }
+    Ok(())
+}
+
 fn install(app: &AppHandle, target: &Target, release: Release, variant: Variant, mut control: Control,
     runtime: tokio::runtime::Handle) -> Result<InstallResult, String> {
     target_available(app, target)?;
     let old_settings = launch_settings::load_settings(app)?;
-    let required_space = variant.bytes.saturating_mul(5).saturating_add(RESERVE);
-    if fs2::available_space(&target.parent).map_err(|_| "无法读取目标磁盘空间".to_string())? < required_space {
-        return Err(format!("安装磁盘剩余空间不足，请至少预留 {:.1} GiB", required_space as f64 / (1024.0 * 1024.0 * 1024.0)));
-    }
+    check_target_space(target, variant.bytes.saturating_mul(4).saturating_add(RESERVE))?;
     let stage = target.parent.join(format!(".ai-canvas-comfyui-install-{}", control.job.id));
     checked_path(app, target, &stage)?;
-    fs::create_dir(&stage).map_err(|_| "无法创建独立安装临时目录".to_string())?;
+    fs::create_dir(&stage).map_err(|error| format!("安装位置无法创建临时目录：{error}"))?;
     let identity = file_id::get_file_id(&stage).map_err(|_| "无法确认安装临时目录身份；本次临时空目录已保留，请核对安装位置".to_string())?;
     let mut stage_guard = StageGuard { app, target, path: &stage, identity, finished: false };
     let result = (|| {
-        download(app, target, &stage.join("portable.7z"), &release, &variant, &mut control, &runtime)?;
-        let payload = unpack(app, target, &stage.join("portable.7z"), &stage.join("content"), &control)?;
+        preflight_target(app, target, &stage)?;
+        let cache = ArchiveCache::new(app, &variant)?;
+        let mut archive = verified_install_archive(target, &cache, &release, &variant, &mut control, &runtime)?;
+        let payload = unpack(app, target, &mut archive, &stage.join("content"), &control)?;
         let warning = check_environment(app, &payload, &variant, &control)?;
         control.emit("committing", 0, None)?;
         target_available(app, target)?;
@@ -452,7 +605,13 @@ fn install(app: &AppHandle, target: &Target, release: Release, variant: Variant,
             control.job.committing.store(true, Ordering::Release);
         }
         // 本安装器只在 Windows 执行；目录 rename 不替换已存在的目标目录。
-        fs::rename(&payload, &target.path).map_err(|_| "无法发布新安装目录，目标可能已存在；未覆盖原目录".to_string())?;
+        fs::rename(&payload, &target.path).map_err(|error| {
+            if fs::symlink_metadata(&target.path).is_ok() {
+                "目标文件夹已经存在，请更换位置或文件夹名称；安装不会覆盖已有文件".into()
+            } else {
+                format!("无法将临时目录发布为新安装目录：{error}")
+            }
+        })?;
         let settings = launch_settings::ComfyUILaunchSettings {
             port: old_settings.port,
             vram_mode: if variant.id.starts_with("cpu") { launch_settings::VramMode::Cpu } else { launch_settings::VramMode::Auto },
@@ -466,6 +625,8 @@ fn install(app: &AppHandle, target: &Target, release: Release, variant: Variant,
                 else { "安装已解压，但目录授权和启动设置恢复失败；请检查应用数据目录权限并重新选择安装" }.into());
         }
         management::invalidate_management_cache(app);
+        // 缓存仍可供后续使用。若被占用，保留它也不影响已安装环境的自动启动。
+        let _ = cache.remove(archive);
         Ok(InstallResult { path: target.path.to_string_lossy().into_owned(), version: release.version, warning })
     })();
     let cleaned = stage_guard.finish();
@@ -517,13 +678,38 @@ pub async fn install_comfyui_portable(webview: Webview, app: AppHandle, target_i
         let control = Control { job, channel: on_progress, source: "official" };
         control.check()?;
         install(&worker_app, &target, release, variant, control, runtime)
-    }).await.map_err(|_| "安装任务中断，请核对所选目录；原安装授权仍由原生记录决定".to_string())?;
+    }).await.map_err(|error| {
+        if matches!(error, tauri::Error::JoinError(join) if join.is_panic()) {
+            "ComfyUI 安装后台任务异常退出，请查看启动终端中的 Rust 报错。重试时可复用完整的缓存包".to_string()
+        } else {
+            "ComfyUI 安装后台任务中断，请重试。重试时可复用完整的缓存包".to_string()
+        }
+    })?;
     result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn creates_checked_parents_when_archive_yields_files_before_directories() {
+        let root = std::env::temp_dir().join(super::super::model_dedupe::opaque_id("comfy-archive-tree"));
+        fs::create_dir(&root).unwrap();
+        let file = root.join("portable/ComfyUI/comfy/cli_args.py");
+        let check = |path: &Path| {
+            if path.parent().is_some_and(Path::is_dir) { Ok(()) }
+            else { Err("直接父目录必须已存在".to_string()) }
+        };
+        assert!(check(&file).is_err());
+        create_archive_directories(&root, file.parent().unwrap(), check).unwrap();
+        check(&file).unwrap();
+        fs::write(&file, b"fixture").unwrap();
+        create_archive_directories(&root, &root.join("portable/ComfyUI"), check).unwrap();
+        assert!(create_archive_directories(&root, &file.join("invalid"), check).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn blocked_or_incomplete_download_headers_allow_source_fallback() {
         assert!(blocked_download_headers(Some("text/html; charset=utf-8"), Some(200), 1_000));

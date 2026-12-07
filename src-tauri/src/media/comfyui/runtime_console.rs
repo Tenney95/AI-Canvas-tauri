@@ -171,8 +171,10 @@ fn is_comfyui_stats(bytes: &[u8]) -> bool {
 
 /// 仅在 spawn_blocking 或 supervise 原生线程调用；不把 HTTP 客户端带进异步运行时。
 fn probe_comfyui_port(port: u16) -> PortService {
+    // Windows 的空闲回环端口也可能要两秒才明确拒绝连接。
+    let connect_timeout = if cfg!(windows) { Duration::from_secs(3) } else { Duration::from_millis(100) };
     match TcpStream::connect_timeout(
-        &SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port), Duration::from_millis(100),
+        &SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port), connect_timeout,
     ) {
         Ok(connection) => drop(connection),
         Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => return PortService::Free,
