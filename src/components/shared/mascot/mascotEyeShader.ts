@@ -93,15 +93,26 @@ const float LID_THICKNESS = ${EYE_LID_HALF_THICKNESS};
 float eyeDistance(vec2 p) {
   float halfW = BASE_HALF_WIDTH * max(uWidth, 0.001);
   float t = clamp(p.x / halfW, -1.0, 1.0);
-  // 眼睑中心线：curve 给眉眼弧度，slant 给 > < 的斜势
+  // 眼睑中心线：curve 给眉眼弧度，轻度 slant 给内外眼角自然起伏
   float arch = max(1.0 - t * t, 0.0);
-  float center = (uCurve * arch + uSlant * t) * BASE_HALF_HEIGHT;
-  float halfH = uOpen * uHeight * BASE_HALF_HEIGHT + LID_THICKNESS;
+  float center = (uCurve * arch + uSlant * 0.16 * t) * BASE_HALF_HEIGHT;
+  float openH = uOpen * uHeight * BASE_HALF_HEIGHT;
+  float halfH = openH + LID_THICKNESS;
   // 圆角半径参考原胶囊：r = min(w, h * 0.6)，这样睁眼时两端是圆的，
   // 闭眼时因为 halfH 很小半径也变得很小，变成一条可见的细线
   float radius = min(halfW, halfH * 0.6);
   vec2 q = vec2(abs(p.x), abs(p.y - center)) - vec2(halfW, halfH) + radius;
-  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+  float baseDist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+
+  // slant 主要驱动上眼睑眉弓斜切：压低内侧上睑、保留饱满下眼睑，避免整只眼被切变成尖叶
+  float absS = abs(uSlant);
+  if (absS < 0.001 || openH < 0.001) return baseDist;
+  float slope = uSlant * 1.05;
+  float cutY = uCurve * BASE_HALF_HEIGHT + halfH - openH * (1.45 * absS);
+  float browDist = (p.y - (cutY + slope * p.x)) * inversesqrt(1.0 + slope * slope);
+  float k = 0.044 * smoothstep(0.0, 0.2, absS);
+  float h = max(k - abs(baseDist - browDist), 0.0) / max(k, 1e-5);
+  return max(baseDist, browDist) + h * h * k * 0.25;
 }
 
 void main() {
@@ -168,14 +179,25 @@ export function eyeDistanceAt(x: number, y: number, shape: EyeShapeParams): numb
   const halfW = BASE_HALF_WIDTH * Math.max(shape.width, 0.001);
   const t = Math.min(Math.max(x / halfW, -1), 1);
   const arch = Math.max(1 - t * t, 0);
-  const center = (shape.curve * arch + shape.slant * t) * BASE_HALF_HEIGHT;
-  const halfH = shape.open * shape.height * BASE_HALF_HEIGHT + EYE_LID_HALF_THICKNESS;
+  const center = (shape.curve * arch + shape.slant * 0.16 * t) * BASE_HALF_HEIGHT;
+  const openH = shape.open * shape.height * BASE_HALF_HEIGHT;
+  const halfH = openH + EYE_LID_HALF_THICKNESS;
   const radius = Math.min(halfW, halfH * 0.6);
   const qx = Math.abs(x) - halfW + radius;
   const qy = Math.abs(y - center) - halfH + radius;
   const inside = Math.max(qx, 0) ** 2 + Math.max(qy, 0) ** 2;
   const outside = Math.min(Math.max(qx, qy), 0);
-  return Math.sqrt(inside) + outside - radius;
+  const baseDist = Math.sqrt(inside) + outside - radius;
+
+  const absS = Math.abs(shape.slant);
+  if (absS < 0.001 || openH < 0.001) return baseDist;
+  const slope = shape.slant * 1.05;
+  const cutY = shape.curve * BASE_HALF_HEIGHT + halfH - openH * (1.45 * absS);
+  const browDist = (y - (cutY + slope * x)) / Math.sqrt(1 + slope * slope);
+  const smoothT = Math.min(Math.max(absS / 0.2, 0), 1);
+  const k = 0.044 * smoothT * smoothT * (3 - 2 * smoothT);
+  const h = Math.max(k - Math.abs(baseDist - browDist), 0) / Math.max(k, 1e-5);
+  return Math.max(baseDist, browDist) + h * h * k * 0.25;
 }
 
 /** 判断某点是否落在眼睛内部，供测试与调试使用。 */

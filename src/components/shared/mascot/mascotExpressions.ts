@@ -16,6 +16,8 @@ import type { EyeShapeParams } from './mascotEyeShader';
 export interface EyeExpression extends EyeShapeParams {
   /** 整体旋转（弧度）。正值逆时针。 */
   rotationZ: number;
+  /** 水平位移，正值向右（左眼正、右眼负表示向眉心聚拢）。 */
+  offsetX: number;
   /** 纵向位移，正值向上。 */
   offsetY: number;
 }
@@ -36,8 +38,8 @@ export interface MascotExpression {
   body: BodyPose;
 }
 
-/** 单只眼睛占的参数个数：open/curve/slant/width/height/rotationZ/offsetY。 */
-export const EYE_STRIDE = 7;
+/** 单只眼睛占的参数个数：open/curve/slant/width/height/rotationZ/offsetX/offsetY。 */
+export const EYE_STRIDE = 8;
 /** 身体参数在向量中的起始下标。 */
 export const BODY_OFFSET = EYE_STRIDE * 2;
 /** 表情向量的总长度。 */
@@ -65,7 +67,8 @@ export function flattenExpression(
     target[base + 3] = source.width;
     target[base + 4] = source.height;
     target[base + 5] = source.rotationZ;
-    target[base + 6] = source.offsetY;
+    target[base + 6] = source.offsetX;
+    target[base + 7] = source.offsetY;
   }
   target[BODY_OFFSET] = expression.body.squashY;
   target[BODY_OFFSET + 1] = expression.body.lift;
@@ -86,7 +89,8 @@ export function readEyeExpression(
   target.width = source[base + 3];
   target.height = source[base + 4];
   target.rotationZ = source[base + 5];
-  target.offsetY = source[base + 6];
+  target.offsetX = source[base + 6];
+  target.offsetY = source[base + 7];
   return target;
 }
 
@@ -103,7 +107,7 @@ export function createExpressionVector(): Float32Array {
 }
 
 const DEFAULT_EYE: EyeExpression = {
-  open: 1, curve: 0, slant: 0, width: 1, height: 1, rotationZ: 0, offsetY: 0,
+  open: 1, curve: 0, slant: 0, width: 1, height: 1, rotationZ: 0, offsetX: 0, offsetY: 0,
 };
 const DEFAULT_BODY: BodyPose = { squashY: 1, lift: 0, tilt: 0 };
 
@@ -142,20 +146,21 @@ export const EXPRESSIONS: Record<ExpressionId, MascotExpression> = {
   // 待机：原实现的 scaleY=1 / 无旋转，这里完全等价于基准眼型
   neutral: symmetric({}),
 
-  // 思考：略微眯起并轻微不对称，比原实现少了旋转、多了点弧度，读起来像在斟酌
+  // 思考：略微眯起并轻微不对称，向眉心微微聚拢，读起来像在斟酌
   thinking: expression(
-    { open: 0.72, curve: 0.05, rotationZ: -0.04 },
-    { open: 0.62, curve: 0.05, rotationZ: 0.04, offsetY: 0.02 },
+    { open: 0.72, curve: 0.05, rotationZ: -0.04, offsetX: 0.012 },
+    { open: 0.62, curve: 0.05, rotationZ: 0.04, offsetX: -0.012, offsetY: 0.02 },
     { tilt: 0.05 },
   ),
 
   // 成功：原实现靠压扁 + 反向旋转凑出眯眼笑，这里直接用上凸弯月 ^ ^ 表达
   success: symmetric({ open: 0.3, curve: 0.55, width: 1.05, height: 0.9, offsetY: 0.025 }),
 
-  // 失败：半闭 + 内低外高的斜势，配合旋转读起来像皱眉
+  // 失败：内高外低的八字委屈眼 + 微微下沉，与生气的内低外高斜眉明确区分
   error: expression(
-    { open: 0.58, slant: -0.3, rotationZ: 0.48, offsetY: -0.025 },
-    { open: 0.58, slant: 0.3, rotationZ: -0.48, offsetY: -0.025 },
+    { open: 0.66, curve: -0.06, slant: 0.36, width: 1.05, height: 0.9, rotationZ: -0.14, offsetX: -0.012, offsetY: -0.028 },
+    { open: 0.66, curve: -0.06, slant: -0.36, width: 1.05, height: 0.9, rotationZ: 0.14, offsetX: 0.012, offsetY: -0.028 },
+    { squashY: 0.96, lift: -0.025 },
   ),
 
   /* ── 生命周期 ── */
@@ -185,27 +190,31 @@ export const EXPRESSIONS: Record<ExpressionId, MascotExpression> = {
 
   /* ── 反应 ── */
 
-  // 兴奋：瞪大且上凸，配合身体拉伸
-  excited: symmetric({ open: 1.15, curve: 0.3, width: 1.1, height: 1.15 }, {
-    squashY: 1.06, lift: 0.05,
-  }),
+  // 兴奋：瞪大且上凸，双眼微张配合身体拉伸
+  excited: expression(
+    { open: 1.15, curve: 0.3, width: 1.1, height: 1.15, offsetX: -0.012 },
+    { open: 1.15, curve: 0.3, width: 1.1, height: 1.15, offsetX: 0.012 },
+    { squashY: 1.06, lift: 0.05 },
+  ),
 
-  // 惊讶：瞪到最大最圆，curve 归零以免和「开心」混淆
-  surprised: symmetric({ open: 1.25, width: 1.25, height: 1.2 }, {
-    squashY: 1.08, lift: 0.03,
-  }),
+  // 惊讶：瞪到最大最圆并微微外扩，curve 归零以免和「开心」混淆
+  surprised: expression(
+    { open: 1.25, width: 1.25, height: 1.2, offsetX: -0.022 },
+    { open: 1.25, width: 1.25, height: 1.2, offsetX: 0.022 },
+    { squashY: 1.08, lift: 0.03 },
+  ),
 
-  // 怀疑：一只眯一只睁，即 < ○ > 的异形眼
+  // 怀疑：一只压低眉弓一只睁圆，即斜眉打量感
   suspicious: expression(
-    { open: 0.85, slant: -0.35, width: 0.95, height: 0.9, rotationZ: -0.15 },
-    { open: 1.05, width: 1.02, height: 1.02 },
+    { open: 0.85, slant: -0.35, width: 0.95, height: 0.9, rotationZ: -0.15, offsetX: 0.014 },
+    { open: 1.05, width: 1.02, height: 1.02, offsetX: -0.006 },
     { tilt: -0.07 },
   ),
 
-  // 生气：半闭成尖角，内低外高配合旋转形成 > <
+  // 生气：压低内侧眉弓形成利落斜切，下眼睑保持饱满圆润并向眉心聚拢，读起来像气鼓鼓的瞪眼
   angry: expression(
-    { open: 0.6, slant: -0.45, rotationZ: 0.3, width: 0.95 },
-    { open: 0.6, slant: 0.45, rotationZ: -0.3, width: 0.95 },
-    { squashY: 0.96, lift: -0.02 },
+    { open: 0.72, curve: -0.04, slant: -0.54, width: 1.2, height: 0.86, rotationZ: 0.08, offsetX: 0.026, offsetY: -0.015 },
+    { open: 0.72, curve: -0.04, slant: 0.54, width: 1.2, height: 0.86, rotationZ: -0.08, offsetX: -0.026, offsetY: -0.015 },
+    { squashY: 0.94, lift: -0.025 },
   ),
 };

@@ -20,7 +20,7 @@ import { EYE_PARAM_LIMITS } from '../../src/components/shared/mascot/mascotEyeSh
 const IDS = Object.keys(EXPRESSIONS) as ExpressionId[];
 
 function blankEye(): EyeExpression {
-  return { open: 0, curve: 0, slant: 0, width: 0, height: 0, rotationZ: 0, offsetY: 0 };
+  return { open: 0, curve: 0, slant: 0, width: 0, height: 0, rotationZ: 0, offsetX: 0, offsetY: 0 };
 }
 
 function blankBody(): BodyPose {
@@ -61,6 +61,7 @@ describe('mascotExpressions', () => {
       expect(eye.width).toBe(1);
       expect(eye.height).toBe(1);
       expect(eye.rotationZ).toBe(0);
+      expect(eye.offsetX).toBe(0);
       expect(eye.offsetY).toBe(0);
     }
     expect(EXPRESSIONS.neutral.body).toEqual({ squashY: 1, lift: 0, tilt: 0 });
@@ -87,11 +88,18 @@ describe('mascotExpressions', () => {
     expect(left.rotationZ).not.toBeCloseTo(right.rotationZ, 3);
   });
 
-  it('mirrors the slant for angry so both eyes point inward', () => {
-    const [left, right] = EXPRESSIONS.angry.eyes;
-    expect(Math.sign(left.slant)).toBe(-Math.sign(right.slant));
-    expect(left.slant).not.toBe(0);
-    expect(Math.sign(left.rotationZ)).toBe(-Math.sign(right.rotationZ));
+  it('mirrors the slant for angry so both eyes point inward, opposite to worried error eyes', () => {
+    const [angryLeft, angryRight] = EXPRESSIONS.angry.eyes;
+    expect(Math.sign(angryLeft.slant)).toBe(-Math.sign(angryRight.slant));
+    expect(angryLeft.slant).toBeLessThan(0);
+    expect(Math.sign(angryLeft.rotationZ)).toBe(-Math.sign(angryRight.rotationZ));
+    expect(angryLeft.offsetX).toBeGreaterThan(0);
+    expect(angryRight.offsetX).toBeLessThan(0);
+
+    // 失败态采用内高外低的八字委屈眼，与生气斜眉方向相反以区分语义
+    const [errorLeft, errorRight] = EXPRESSIONS.error.eyes;
+    expect(errorLeft.slant).toBeGreaterThan(0);
+    expect(errorRight.slant).toBeLessThan(0);
   });
 
   it('stays inside the parameter limits the eye plane was sized for', () => {

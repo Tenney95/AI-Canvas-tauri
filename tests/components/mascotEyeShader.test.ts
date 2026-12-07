@@ -87,6 +87,10 @@ describe('eyeDistanceAt', () => {
     // 取反后左右互换，两只眼用相反符号即可凑出对称的斜眼
     const mirrored: EyeShapeParams = { ...OPEN, slant: -0.5 };
     expect(centerAt(0.1, mirrored)).toBeLessThan(centerAt(-0.1, mirrored));
+    // 眉弓斜切主要压低内侧上眼睑，保留饱满下眼睑（而非整只眼切变成菱形尖叶）
+    expect(heightAt(-0.06, mirrored)).toBeGreaterThan(heightAt(0.06, mirrored));
+    expect(isInsideEye(0.06, -0.08, mirrored)).toBe(true);
+    expect(isInsideEye(0.06, 0.12, mirrored)).toBe(false);
   });
 
   it('is symmetric about the vertical axis when curve and slant are zero', () => {

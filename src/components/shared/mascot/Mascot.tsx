@@ -111,11 +111,16 @@ import {
 /* ── 可调参数 ── */
 const SPHERE_RADIUS = 1;
 const EYE_MAX_ANGLE = 0.42; // 眼睛跟随鼠标的最大偏转（弧度）
-/** 眼睛在球面上的基准高度，表情里的 offsetY 叠加在它之上。 */
+/** 眼睛在球面上的基准位置，表情里的 offsetX / offsetY 叠加在它之上。 */
+const EYE_BASE_X = 0.225;
 const EYE_BASE_Y = 0.04;
+const EYE_SURFACE_LIFT = 0.045;
 const HEAD_MAX_ANGLE = 0.16; // 身体比眼神慢半拍跟随，保留转头的重量感
 const FOLLOW_LERP = 0.12; // 跟随平滑系数（沿用旧手感，换算成帧率无关的速率后使用）
 const FOLLOW_RATE = rateFromLerp(FOLLOW_LERP);
+const LIGHT_APPROACH_RATE = rateFromLerp(0.1);
+const COLOR_APPROACH_RATE = rateFromLerp(0.14);
+const BLUSH_APPROACH_RATE = rateFromLerp(0.12);
 const BLINK_MIN = 2.2; // 两次眨眼最小间隔（秒）
 const BLINK_MAX = 5.5; // 两次眨眼最大间隔（秒）
 const GAZE_SPRING = createSpringConfig(3.2, 0.92);
@@ -130,7 +135,9 @@ const STATUS_TRANSITION_ACTIVE_MS = 320;
 const THINKING_POINTER_PRIORITY_MS = 900;
 const THINKING_GAZE_MIN_INTERVAL = 0.8;
 const THINKING_GAZE_MAX_INTERVAL = 1.4;
-const FUR_SHELL_COUNT = 52;
+const FUR_SHELL_COUNT_LARGE = 44;
+const FUR_SHELL_COUNT_COMPACT = 26;
+const FUR_COMPACT_MAX_PX = 132;
 const FUR_LENGTH = 0.2;
 const FUR_NOISE_SIZE = 256;
 const FUR_NOISE_SCALE = 3.2;
@@ -192,6 +199,20 @@ const STATUS_COLORS: Record<Exclude<MascotStatus, 'idle'>, number> = {
   error: 0xd98282,
 };
 
+/** 表情片段的克制边光与微发光联动，仅在业务状态为 idle 时叠加，避免盖过任务状态色。 */
+const CLIP_ACCENTS: Partial<Record<MascotClipId, {
+  color: number;
+  emissiveScale: number;
+  rimBoost: number;
+}>> = {
+  angry: { color: 0xf06b6b, emissiveScale: 0.95, rimBoost: 0.22 },
+  excited: { color: 0x6ed4b2, emissiveScale: 0.8, rimBoost: 0.18 },
+  surprised: { color: 0x76b8ff, emissiveScale: 0.72, rimBoost: 0.18 },
+  remind: { color: 0x8e9aff, emissiveScale: 0.85, rimBoost: 0.2 },
+  sleep: { color: 0x6f7ea8, emissiveScale: 0, rimBoost: -0.06 },
+  sleepy: { color: 0x7887b0, emissiveScale: 0, rimBoost: -0.04 },
+};
+
 const DEFAULT_RIM_COLOR = 0xa8b3ff;
 
 const MASCOT_PALETTE: Record<MascotTheme, {
@@ -233,23 +254,23 @@ const MASCOT_PALETTE: Record<MascotTheme, {
     statusRimBoost: 0.22,
   },
   light: {
-    body: 0x88909e,
-    eyes: 0xf7f9fc,
+    body: 0x7e889b,
+    eyes: 0xf9fbff,
     blush: 0xff7496,
-    emissive: 0xaab4c6,
-    roughness: 0.54,
-    metalness: 0.1,
+    emissive: 0xa4b2cb,
+    roughness: 0.56,
+    metalness: 0.04,
     clearcoat: 0.08,
-    clearcoatRoughness: 0.6,
+    clearcoatRoughness: 0.58,
     opacity: 1,
-    rimLightIntensity: 0.42,
-    furRimStrength: 0.22,
-    hoverEmissiveIntensity: 0.08,
-    hoverKeyLightIntensity: 1.65,
-    shadow: 0x4b5566,
+    rimLightIntensity: 0.62,
+    furRimStrength: 0.34,
+    hoverEmissiveIntensity: 0.14,
+    hoverKeyLightIntensity: 1.68,
+    shadow: 0x455064,
     shadowOpacity: 0.22,
-    statusEmissiveIntensity: 0.1,
-    statusRimBoost: 0.14,
+    statusEmissiveIntensity: 0.12,
+    statusRimBoost: 0.18,
   },
 };
 
@@ -358,7 +379,7 @@ void main() {
   float velvetTip = rim * (0.35 + 0.65 * vFurLayer);
   float variation = mix(0.94, 1.03, noiseSample.g);
   float rootShade = mix(0.68, 1.04, smoothstep(0.0, 0.88, strandPosition));
-  vec3 color = uFurColor * (0.68 + 0.24 * diffuse + 0.1 * skyFill) * variation * rootShade;
+  vec3 color = uFurColor * (0.64 + 0.28 * diffuse + 0.12 * skyFill) * variation * rootShade;
   color += uRimColor * velvetTip * uRimStrength;
   color += uGlowColor * uGlow * (0.2 + 0.42 * rim);
 
@@ -604,10 +625,15 @@ export default function Mascot({
       updateHatPalette();
       return hat;
     };
+    let staticDirty = true;
+    const markStaticDirty = () => {
+      staticDirty = true;
+    };
     const mascotApi = handle.current;
     mascotApi.setDirectorHat = (visible) => {
       if (!visible && !directorHat) return;
       const hat = directorHat ?? ensureDirectorHat();
+      markStaticDirty();
       gsap.killTweensOf([hat.position, hat.rotation]);
       if (visible) {
         hat.visible = true;
@@ -645,9 +671,9 @@ export default function Mascot({
     sphere.renderOrder = 1;
     head.add(sphere);
 
-    /* ── 短绒：参考 shells 技术，以实例缩放把多层球面合并为一次绘制 ── */
+    /* ── 短绒：参考 shells 技术，按容器尺寸自适应壳层数，降低 100px 挂件填充开销 ── */
     const furNoise = createFurNoiseTexture();
-    const furGeometry = new SphereGeometry(SPHERE_RADIUS, 48, 32);
+    const furGeometry = new SphereGeometry(SPHERE_RADIUS, 36, 24);
     const furUniforms = {
       uFurNoise: { value: furNoise },
       uFurColor: { value: new Color(initialPalette.body) },
@@ -670,16 +696,26 @@ export default function Mascot({
       transparent: true,
       depthWrite: false,
     });
-    const fur = new InstancedMesh(furGeometry, furMat, FUR_SHELL_COUNT);
+    const fur = new InstancedMesh(furGeometry, furMat, FUR_SHELL_COUNT_LARGE);
     const furMatrix = new Matrix4();
-    for (let index = 0; index < FUR_SHELL_COUNT; index += 1) {
-      const layer = (index + 1) / FUR_SHELL_COUNT;
-      const scale = 1 + FUR_LENGTH * layer;
-      furMatrix.makeScale(scale, scale, scale);
-      fur.setMatrixAt(index, furMatrix);
-    }
-    fur.instanceMatrix.needsUpdate = true;
-    fur.computeBoundingSphere();
+    let appliedFurShellCount = 0;
+    const applyFurShellDensity = (w: number, h: number) => {
+      const targetCount = Math.max(w, h) <= FUR_COMPACT_MAX_PX
+        ? FUR_SHELL_COUNT_COMPACT
+        : FUR_SHELL_COUNT_LARGE;
+      if (targetCount === appliedFurShellCount) return;
+      appliedFurShellCount = targetCount;
+      fur.count = targetCount;
+      for (let index = 0; index < targetCount; index += 1) {
+        const layer = (index + 1) / targetCount;
+        const scale = 1 + FUR_LENGTH * layer;
+        furMatrix.makeScale(scale, scale, scale);
+        fur.setMatrixAt(index, furMatrix);
+      }
+      fur.instanceMatrix.needsUpdate = true;
+      fur.computeBoundingSphere();
+    };
+    applyFurShellDensity(width, height);
     fur.renderOrder = 2;
     head.add(fur);
 
@@ -757,7 +793,13 @@ export default function Mascot({
         depthWrite: false,
       });
       const eye = new Mesh(eyeGeo, eyeMat);
-      eye.position.set(sign * 0.22, EYE_BASE_Y, SPHERE_RADIUS * 1.01);
+      const baseEyeX = sign * EYE_BASE_X;
+      eye.position.set(
+        baseEyeX,
+        EYE_BASE_Y,
+        Math.sqrt(SPHERE_RADIUS * SPHERE_RADIUS - baseEyeX * baseEyeX) + EYE_SURFACE_LIFT,
+      );
+      eye.rotation.y = Math.asin(baseEyeX / SPHERE_RADIUS) * 0.92;
       eye.renderOrder = 4;
       eyeGroup.add(eye);
       eyes.push(eye);
@@ -836,7 +878,7 @@ export default function Mascot({
     );
     // 复用的读取缓冲，避免每帧给两个眼睛各分配一个对象
     const scratchEye: EyeExpression = {
-      open: 1, curve: 0, slant: 0, width: 1, height: 1, rotationZ: 0, offsetY: 0,
+      open: 1, curve: 0, slant: 0, width: 1, height: 1, rotationZ: 0, offsetX: 0, offsetY: 0,
     };
     const scratchBody: BodyPose = { squashY: 1, lift: 0, tilt: 0 };
     const performancePose: MascotPerformancePose = {
@@ -880,11 +922,17 @@ export default function Mascot({
     api.playClip = (id, options) => {
       if (options?.force) {
         startClip(clipState, id);
+        markStaticDirty();
         return true;
       }
-      return requestClip(clipState, id);
+      const played = requestClip(clipState, id);
+      if (played) markStaticDirty();
+      return played;
     };
-    api.clearClip = () => stopClip(clipState);
+    api.clearClip = () => {
+      stopClip(clipState);
+      markStaticDirty();
+    };
     api.poke = triggerPoke;
 
     /* ── 眨眼调度 ── */
@@ -945,6 +993,7 @@ export default function Mascot({
     let lastTime = performance.now();
     let lastRenderedAt = lastTime;
     let t = 0;
+    let prevMotionEnabled = !reduceMotionRef.current;
 
     const render = (now: number) => {
       raf = requestAnimationFrame(render);
@@ -956,6 +1005,24 @@ export default function Mascot({
       }
       const motionEnabled = !reduceMotionRef.current;
       const visualStatus = statusRef.current;
+      const nextThemeCheck = themeRef.current;
+      if (motionEnabled !== prevMotionEnabled) {
+        prevMotionEnabled = motionEnabled;
+        staticDirty = true;
+      }
+      const hasFiniteClip = clipState.clipId !== null && Number.isFinite(MASCOT_CLIPS[clipState.clipId].duration);
+      if (!motionEnabled) {
+        const needsStaticRender = staticDirty
+          || visualStatus !== previousVisualStatus
+          || nextThemeCheck !== appliedTheme
+          || hasFiniteClip
+          || loadObj.val > 0.002;
+        if (!needsStaticRender) {
+          lastRenderedAt = now;
+          lastTime = now;
+          return;
+        }
+      }
       const isHovering = motionEnabled && finePointerQuery.matches && hovering;
       const reportedDragForce = getDragForceRef.current?.();
       const dragMotionActive = motionEnabled && Boolean(
@@ -1046,9 +1113,10 @@ export default function Mascot({
 
       // 思考态与待机态都会在光标静止后自主张望，待机态等得更久、看得更远、节奏更慢。
       const isThinking = visualStatus === 'thinking';
-      // 睡眠 / 打盹 / 放松期间角色不关注外界：视线回正，既不跟随鼠标也不自主张望
+      // 睡眠 / 打盹 / 放松期间角色不关注外界：视线回正，既不跟随鼠标也不自主张望；
+      // 反应类片段仍可跟随活跃光标，但暂停随机张望，避免斜着眼朝墙角生气或惊讶。
       const gazeLocked = isGazeLocked(clipState);
-      const canWander = motionEnabled && (visualStatus === 'idle' || isThinking) && !gazeLocked;
+      const canWander = motionEnabled && (visualStatus === 'idle' || isThinking) && clipState.clipId === null;
       const wanderDelay = isThinking ? THINKING_POINTER_PRIORITY_MS : IDLE_GAZE_DELAY_MS;
       const wanderActive = canWander && now - lastPointerMoveAt >= wanderDelay;
       if (wanderActive && !wanderEngaged) nextWanderAt = t; // 刚接管视线就换个新落点
@@ -1178,12 +1246,19 @@ export default function Mascot({
       }
       for (let index = 0; index < eyes.length; index += 1) {
         const eye = eyes[index];
+        const sign = index === 0 ? -1 : 1;
         readEyeExpression(expressionCurrent, index, scratchEye);
         const eyeBlink = blinkEye < 0 || blinkEye === index ? blink : 1;
         scratchEye.open *= eyeBlink * (motionEnabled ? performancePose.eyeOpen : 1);
         applyEyeShape(eyeUniformsList[index], scratchEye);
+        const eyeX = sign * EYE_BASE_X + scratchEye.offsetX;
+        eye.position.set(
+          eyeX,
+          EYE_BASE_Y + scratchEye.offsetY,
+          Math.sqrt(Math.max(SPHERE_RADIUS * SPHERE_RADIUS - eyeX * eyeX, 0.25)) + EYE_SURFACE_LIFT,
+        );
+        eye.rotation.y = Math.asin(MathUtils.clamp(eyeX / SPHERE_RADIUS, -0.5, 0.5)) * 0.92;
         eye.rotation.z = scratchEye.rotationZ;
-        eye.position.y = EYE_BASE_Y + scratchEye.offsetY;
       }
       readBodyPose(expressionCurrent, scratchBody);
 
@@ -1201,33 +1276,43 @@ export default function Mascot({
         ? performanceSprings.lift.value + (reactionPose?.lift ?? 0) + scratchBody.lift + hoverLift + pokeAnchorLift
         : 0;
 
-      // 状态色只进入低强度自发光和侧缘光，悬浮反馈仍保持更高优先级。
+      // 状态色与反应片段色只进入低强度自发光和侧缘光，悬浮反馈仍保持更高优先级。
       const activePalette = MASCOT_PALETTE[appliedTheme];
       const wantLoad = loadingRef.current;
       const hasStatusColor = visualStatus !== 'idle';
-      const statusColor = visualStatus === 'idle'
-        ? activePalette.emissive
-        : STATUS_COLORS[visualStatus];
-      targetEmissiveColor.setHex(statusColor);
-      targetRimColor.setHex(hasStatusColor ? statusColor : DEFAULT_RIM_COLOR);
-      sphereMat.emissive.lerp(targetEmissiveColor, 0.14);
-      rimLight.color.lerp(targetRimColor, 0.14);
+      const clipAccent = !hasStatusColor && clipState.clipId ? CLIP_ACCENTS[clipState.clipId] : undefined;
+      const accentHex = hasStatusColor
+        ? STATUS_COLORS[visualStatus]
+        : clipAccent ? clipAccent.color : activePalette.emissive;
+      const rimHex = hasStatusColor
+        ? STATUS_COLORS[visualStatus]
+        : clipAccent ? clipAccent.color : DEFAULT_RIM_COLOR;
+      targetEmissiveColor.setHex(accentHex);
+      targetRimColor.setHex(rimHex);
+      const colorStep = motionEnabled ? 1 - Math.exp(-COLOR_APPROACH_RATE * deltaSeconds) : 1;
+      sphereMat.emissive.lerp(targetEmissiveColor, colorStep);
+      rimLight.color.lerp(targetRimColor, colorStep);
       furUniforms.uRimColor.value.copy(rimLight.color);
       const targetEmissive = isHovering
         ? activePalette.hoverEmissiveIntensity
-        : hasStatusColor ? activePalette.statusEmissiveIntensity : 0;
-      sphereMat.emissiveIntensity = MathUtils.lerp(
-        sphereMat.emissiveIntensity,
-        targetEmissive,
-        0.1,
-      );
+        : hasStatusColor
+          ? activePalette.statusEmissiveIntensity
+          : clipAccent ? activePalette.statusEmissiveIntensity * clipAccent.emissiveScale : 0;
+      sphereMat.emissiveIntensity = motionEnabled
+        ? exponentialApproach(sphereMat.emissiveIntensity, targetEmissive, LIGHT_APPROACH_RATE, deltaSeconds)
+        : targetEmissive;
       furUniforms.uGlowColor.value.copy(sphereMat.emissive);
       furUniforms.uGlow.value = sphereMat.emissiveIntensity;
-      furUniforms.uRimStrength.value = MathUtils.lerp(
-        furUniforms.uRimStrength.value,
-        activePalette.furRimStrength + (hasStatusColor ? activePalette.statusRimBoost * 0.5 : 0) + (isHovering ? 0.1 : 0),
-        0.1,
+      const rimBoost = hasStatusColor
+        ? activePalette.statusRimBoost
+        : clipAccent ? clipAccent.rimBoost : 0;
+      const targetFurRim = Math.max(
+        activePalette.furRimStrength + rimBoost * 0.5 + (isHovering ? 0.1 : 0),
+        0.08,
       );
+      furUniforms.uRimStrength.value = motionEnabled
+        ? exponentialApproach(furUniforms.uRimStrength.value, targetFurRim, LIGHT_APPROACH_RATE, deltaSeconds)
+        : targetFurRim;
       const targetBlush = visualStatus === 'success' || clipState.clipId === 'excited'
         ? 0.46
         : clipState.clipId === 'remind' || clipState.clipId === 'wake'
@@ -1235,17 +1320,17 @@ export default function Mascot({
           : isHovering && visualStatus !== 'error' && clipState.clipId !== 'angry'
             ? 0.24
             : 0;
-      blushUniforms.uOpacity.value = MathUtils.lerp(blushUniforms.uOpacity.value, targetBlush, 0.12);
-      rimLight.intensity = MathUtils.lerp(
-        rimLight.intensity,
-        activePalette.rimLightIntensity + (hasStatusColor ? activePalette.statusRimBoost : 0),
-        0.1,
-      );
-      keyLight.intensity = MathUtils.lerp(
-        keyLight.intensity,
-        isHovering ? activePalette.hoverKeyLightIntensity : 1.4,
-        0.1,
-      );
+      blushUniforms.uOpacity.value = motionEnabled
+        ? exponentialApproach(blushUniforms.uOpacity.value, targetBlush, BLUSH_APPROACH_RATE, deltaSeconds)
+        : targetBlush;
+      const targetRimIntensity = Math.max(activePalette.rimLightIntensity + rimBoost, 0.12);
+      rimLight.intensity = motionEnabled
+        ? exponentialApproach(rimLight.intensity, targetRimIntensity, LIGHT_APPROACH_RATE, deltaSeconds)
+        : targetRimIntensity;
+      const targetKeyIntensity = isHovering ? activePalette.hoverKeyLightIntensity : 1.4;
+      keyLight.intensity = motionEnabled
+        ? exponentialApproach(keyLight.intensity, targetKeyIntensity, LIGHT_APPROACH_RATE, deltaSeconds)
+        : targetKeyIntensity;
       hoverScale = motionEnabled
         ? exponentialApproach(hoverScale, isHovering ? 1.04 : 1, FOLLOW_RATE, deltaSeconds)
         : 1;
@@ -1323,6 +1408,7 @@ export default function Mascot({
       }
 
       renderer.render(scene, camera);
+      if (!motionEnabled) staticDirty = false;
     };
     raf = requestAnimationFrame(render);
 
@@ -1332,7 +1418,9 @@ export default function Mascot({
       const h = container.clientHeight || 1;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      applyFurShellDensity(w, h);
       renderer.setSize(w, h);
+      markStaticDirty();
     });
     resizeObserver.observe(container);
 
