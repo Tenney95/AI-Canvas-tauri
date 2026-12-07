@@ -3,8 +3,7 @@
 //! # 职责
 //! - 对主进程完全隔离：即使 DirectML 初始化驱动级死锁，也只杀死本进程
 //! - stdin/stdout JSON lines 协议与主进程通信
-//! - 处理五类请求：probe（GPU 探测）、upscale（超分）、matting（主体识别）、
-//!   asr（本地语音转文本）、quit（退出）
+//! - 处理 GPU 探测、超分、主体识别、语音转文本、视频深度与退出请求。
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -54,6 +53,7 @@ pub fn run() {
             "upscale" => handle_upscale(&request, &id),
             "matting" => handle_matting(&request, &id),
             "asr" => handle_asr(&request, &id),
+            "video_depth" => handle_video_depth(&request, &id),
             "quit" => {
                 emit(&json!({"type":"ok","id":id,"result":"bye"}));
                 break;
@@ -78,6 +78,51 @@ fn emit_success(id: &Value, result: Value) {
 
 fn emit_error(id: &Value, error: String) {
     emit(&json!({ "id": id, "type": "error", "error": error }));
+}
+
+fn handle_video_depth(request: &Value, id: &Value) {
+    let result = super::video_depth::process(
+        request,
+        |model| create_video_depth_session(request, model),
+        |done, total| emit(&json!({ "id": id, "type": "progress", "done": done, "total": total })),
+    );
+    match result {
+        Ok(result) => emit_success(id, result),
+        Err((error, retry_cpu)) => emit(&json!({
+            "id": id, "type": "error", "error": error, "retryCpu": retry_cpu,
+        })),
+    }
+}
+
+fn create_video_depth_session(request: &Value, model: &[u8]) -> Result<ort::session::Session, String> {
+    const ERROR: &str = "视频深度模型无法初始化";
+    let mut builder = ort::session::Session::builder().map_err(|_| ERROR)?
+        .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Disable)
+        .map_err(|_| ERROR)?;
+    if request.get("ep").and_then(Value::as_str) == Some("directml") {
+        let device = request.get("device_id").and_then(Value::as_i64).unwrap_or(0) as i32;
+        builder = builder.with_memory_pattern(false).map_err(|_| ERROR)?
+            .with_parallel_execution(false).map_err(|_| ERROR)?
+            .with_execution_providers([
+                ort::execution_providers::DirectMLExecutionProvider::default().with_device_id(device).build().error_on_failure(),
+            ]).map_err(|_| ERROR)?;
+    }
+    builder.commit_from_memory(model).map_err(|_| ERROR.into())
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a verified external video depth model and staged raw-frame fixture"]
+fn video_depth_real_model_smoke() {
+    let fixture = std::env::var_os("AICANVAS_VIDEO_DEPTH_SMOKE_REQUEST").expect("external fixture request path");
+    let request: Value = serde_json::from_slice(&std::fs::read(fixture).expect("fixture request"))
+        .expect("valid fixture request JSON");
+    let result = super::video_depth::process(&request, |model| create_video_depth_session(&request, model), |_, _| {})
+        .expect("video depth worker inference");
+    assert_eq!(result["frameCount"], request["spec"]["frameCount"]);
+    assert_eq!(result["width"], request["spec"]["crop"]["width"]);
+    assert_eq!(result["height"], request["spec"]["crop"]["height"]);
+    println!("VIDEO_DEPTH_WORKER_RESULT={result}");
 }
 
 // 在当前 handler 内回包，让 Session 等推理资源在终止帧发出后再释放。

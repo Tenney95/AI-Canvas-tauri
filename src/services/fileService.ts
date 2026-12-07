@@ -546,7 +546,7 @@ export async function saveBinaryToProjectData(
   data: Uint8Array,
   projectId: string,
   fileName: string,
-  options: Pick<FileTransferOptions, 'throwOnError' | 'assertCurrent'> = {},
+  options: Pick<FileTransferOptions, 'throwOnError' | 'assertCurrent' | 'staging'> = {},
 ): Promise<{ filePath: string; assetUrl: string } | null> {
   if (!isTauriEnv()) return null;
   await options.assertCurrent?.();
@@ -557,11 +557,15 @@ export async function saveBinaryToProjectData(
 
   let destPath: string;
   try {
-    destPath = await resolveUniqueDestPath(dataDir, fileName, true);
-    await options.assertCurrent?.();
-    await writeFile(destPath, data, { createNew: true });
-    await options.assertCurrent?.();
-    notifyProjectDiskChanged();
+    if (options.staging) {
+      destPath = await saveProjectBytes(dataDir, fileName, data, false, undefined, options.assertCurrent, options.staging);
+    } else {
+      destPath = await resolveUniqueDestPath(dataDir, fileName, true);
+      await options.assertCurrent?.();
+      await writeFile(destPath, data, { createNew: true });
+      await options.assertCurrent?.();
+      notifyProjectDiskChanged();
+    }
   } catch (err) {
     if (options.throwOnError || options.assertCurrent) throw err;
     console.error('Failed to save binary to project data:', fileName, err);

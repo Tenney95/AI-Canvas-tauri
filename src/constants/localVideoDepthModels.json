@@ -1,0 +1,16 @@
+{
+  "assets": [
+    {
+      "name": "video-depth-anything-small-364x644.onnx",
+      "url": "https://github.com/Tenney95/AI-Canvas-tauri/releases/download/models-video-depth-v1/video-depth-anything-small-364x644.onnx",
+      "bytes": 116311481,
+      "sha256": "484a46d1d0fcc18c8ffb7bb7cf8b08021889cd6668f4c76ef2182a9f6004d401"
+    },
+    {
+      "name": "video-depth-anything-small-644x364.onnx",
+      "url": "https://github.com/Tenney95/AI-Canvas-tauri/releases/download/models-video-depth-v1/video-depth-anything-small-644x364.onnx",
+      "bytes": 116311481,
+      "sha256": "99a96fcdd3c42bb2b78e12ee255500c276faa5953a36939866a9881e4417cfcd"
+    }
+  ]
+}

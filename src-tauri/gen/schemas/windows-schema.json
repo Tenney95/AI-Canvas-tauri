@@ -2253,6 +2253,12 @@
           "markdownDescription": "资源搜索窗口只可解析已绑定的新项目素材根。"
         },
         {
+          "description": "Allows the main window to run local video depth inference.",
+          "type": "string",
+          "const": "allow-native-video-depth",
+          "markdownDescription": "Allows the main window to run local video depth inference."
+        },
+        {
           "description": "Allows the main window to claim and complete local OS-open plugin deliveries.",
           "type": "string",
           "const": "allow-plugin-delivery",

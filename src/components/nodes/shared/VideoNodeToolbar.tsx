@@ -5,7 +5,9 @@ import { useT } from '../../../i18n';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import AnimatedButton from '../../shared/AnimatedButton';
+import { isTauriEnv } from '../../../services/fileService';
 import NodeToolbarLayout, { type RenderedToolbarButton } from './toolbar/NodeToolbarLayout';
+import { VIDEO_DEPTH_TOOLBAR_KEY } from './toolbar/toolbarRegistry';
 
 /** 截帧位置：首帧 / 播放头当前帧 / 尾帧 */
 export type CaptureFramePosition = 'first' | 'current' | 'last';
@@ -21,6 +23,8 @@ interface VideoNodeToolbarProps {
   onCaptureFrame: (position: CaptureFramePosition) => void;
   onExtractAudio: () => void;
   isExtractingAudio?: boolean;
+  onExtractDepth: () => void;
+  depthProgress?: number;
   onFullscreen: () => void;
   onCopyFile: () => void;
   onReversePrompt: () => void;
@@ -29,7 +33,8 @@ interface VideoNodeToolbarProps {
 }
 
 function VideoNodeToolbar({
-  nodeId, onCaptureFrame, onExtractAudio, isExtractingAudio, onFullscreen, onCopyFile, onReversePrompt, onShowPrompt, isReversingPrompt,
+  nodeId, onCaptureFrame, onExtractAudio, isExtractingAudio, onExtractDepth, depthProgress,
+  onFullscreen, onCopyFile, onReversePrompt, onShowPrompt, isReversingPrompt,
 }: VideoNodeToolbarProps) {
   const t = useT();
   // ── 截帧子菜单：与图像节点的宫格菜单同一套结构与样式 ──
@@ -76,6 +81,7 @@ function VideoNodeToolbar({
     copyFile: (e) => { e.stopPropagation(); onCopyFile(); },
     captureFrame: toggleFrameMenu,
     extractAudio: (e) => { e.stopPropagation(); if (!isExtractingAudio) onExtractAudio(); },
+    [VIDEO_DEPTH_TOOLBAR_KEY]: (e) => { e.stopPropagation(); onExtractDepth(); },
     showPrompt: (e) => { e.stopPropagation(); onShowPrompt(); },
     reversePrompt: (e) => { e.stopPropagation(); if (!isReversingPrompt) onReversePrompt(); },
     fullscreen: (e) => { e.stopPropagation(); onFullscreen(); },
@@ -118,7 +124,10 @@ function VideoNodeToolbar({
 
     const isReversing = key === 'reversePrompt' && isReversingPrompt;
     const isExtracting = key === 'extractAudio' && isExtractingAudio;
-    const tooltip = isExtracting ? t('正在提取音频...') : isReversing ? t('反推中...') : label;
+    const isExtractingDepth = key === VIDEO_DEPTH_TOOLBAR_KEY && depthProgress !== undefined;
+    const tooltip = isExtractingDepth
+      ? t('正在提取深度视频 {progress}% · 点击取消', { progress: depthProgress })
+      : isExtracting ? t('正在提取音频...') : isReversing ? t('反推中...') : label;
     return (
       <AnimatedButton
         key={key}
@@ -128,13 +137,14 @@ function VideoNodeToolbar({
         disabled={isReversing || isExtracting}
         onClick={onClick}
       >
-        <Icon icon={isExtracting ? 'mdi:loading' : icon}
-          className={isExtracting ? 'motion-safe:animate-spin' : undefined} width={14} height={14} />
+        <Icon icon={isExtracting || isExtractingDepth ? 'mdi:loading' : icon}
+          className={isExtracting || isExtractingDepth ? 'motion-safe:animate-spin' : undefined} width={14} height={14} />
       </AnimatedButton>
     );
   };
 
-  return <NodeToolbarLayout nodeId={nodeId} nodeType="ai-video" actions={actionMap} renderButton={renderActionButton} />;
+  return <NodeToolbarLayout nodeId={nodeId} nodeType="ai-video" actions={actionMap} renderButton={renderActionButton}
+    isButtonVisible={(key) => key !== VIDEO_DEPTH_TOOLBAR_KEY || isTauriEnv()} />;
 }
 
 export default memo(VideoNodeToolbar);

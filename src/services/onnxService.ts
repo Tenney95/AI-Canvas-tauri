@@ -5,6 +5,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import speechModels from '../constants/localSpeechModels.json';
+import videoDepthModels from '../constants/localVideoDepthModels.json';
 
 /** 图像超分结果 */
 export interface UpscaleResult {
@@ -75,6 +76,7 @@ const MODEL_REGISTRY: Record<string, string> = {
     'https://huggingface.co/briaai/RMBG-1.4/resolve/main/onnx/model.onnx',
   // 与原生校验器共用固定 revision、大小和 SHA-256；不跟随上游 main 漂移。
   ...Object.fromEntries(speechModels.assets.map((asset) => [asset.name, asset.url])),
+  ...Object.fromEntries(videoDepthModels.assets.map((asset) => [asset.name, asset.url])),
 };
 
 /** 语音转文本用的模型文件名 */

@@ -1,4 +1,4 @@
-/** 主窗口持有全片任务；ReShot 仍是插件执行，媒体生成和合成复用宿主平台。 */
+/** 主窗口持有全片任务，协调原生深度、插件控制素材和宿主生成与合成。 */
 import type { Edge, Node } from '@xyflow/react';
 import type { BaseNodeData } from '../../types';
 import type { CanvasContext } from '../../types/project';
@@ -26,6 +26,7 @@ import { inspectVideoNode, videoInputFingerprint } from '../videoBatchPlanning';
 import { createControlledEditor, updateControlledEditor } from '../videoEditorControlService';
 import { probeControlledNode } from '../videoEditorInspectionService';
 import { createVideoInput, probeVideoSource } from '../videoEditorMediaService';
+import { extractVideoDepth, hasNativeVideoDepthModel, isNativeVideoDepthSupported } from '../videoDepthService';
 import { startControlledExport, getControlledExport, cancelControlledExport } from '../videoEditorExportService';
 import { buildPluginModelCatalog, getPluginVideoReplicaSupport } from './pluginModelCatalog';
 import { executeNodePluginTool, executePluginUiHostEffect } from './pluginRuntime';
@@ -445,6 +446,13 @@ async function runJob(job: ReplicaJob, context: StartContext, request: PluginVid
     for (const assertMediaFresh of mediaLeases.values()) await assertMediaFresh();
     check();
   };
+  const supportsNativeDepth = context.pluginId === 'com.aicanvas.video-replica' && context.tool.tool.id === 'replicate'
+    && request.controls.includes('depth') && isNativeVideoDepthSupported();
+  const useNativeDepth = supportsNativeDepth && await hasNativeVideoDepthModel(probe.width, probe.height);
+  if (supportsNativeDepth && !useNativeDepth) {
+    job.summary.warnings = [...(job.summary.warnings ?? []), '原生深度模型未准备，使用原有 ReShot 深度处理'];
+  }
+  const pluginControls = useNativeDepth ? request.controls.filter((control) => control !== 'depth') : request.controls;
   const update = async (patch: Partial<PluginVideoReplicaJobSummary>) => {
     Object.assign(job.summary, patch, { updatedAt: Date.now() }); await savePluginVideoReplicaJob(job.summary);
   };
@@ -563,13 +571,30 @@ async function runJob(job: ReplicaJob, context: StartContext, request: PluginVid
         }
         await checkInputs();
         if (!request.controls.length) continue;
+        const nativeDepth = useNativeDepth ? {
+          order: batch.flatMap((part) => request.controls.map((control) => `control_${part.key}_${control}`)),
+          keys: batch.map((part) => `control_${part.key}_depth`),
+          render: async (signal: AbortSignal) => {
+            const url = await resolvePluginResourceHostUrl(readContext, source.resourceId);
+            const outputs = new Map<string, Blob>();
+            for (const part of batch) {
+              await checkInputs();
+              signal.throwIfAborted();
+              const clip = await extractVideoDepth({ url, sourcePath: inputPath, projectId: context.projectId, signal,
+                startSeconds: part.inPoint, endSeconds: part.outPoint, referenceDuration: part.referenceDuration });
+              await checkInputs();
+              outputs.set(`control_${part.key}_depth`, clip);
+            }
+            return outputs;
+          },
+        } : undefined;
         const output = await executeNodePluginTool(context.tool, context.nodeId, {
-          operation: 'replicate-segment', videoResourceId: source.resourceId, controls: request.controls,
+          operation: 'replicate-segment', videoResourceId: source.resourceId, controls: pluginControls,
           character: '', scene: '', style: '', generation: { backend: 'materials' },
           shots: batch.map((part) => ({ key: part.key, inPoint: part.inPoint, outPoint: part.outPoint,
             referenceDuration: part.referenceDuration, description: plainText(description), prompt: '保留参考段构图、动作和运镜；控制素材仅表示空间与运动。',
           })),
-        }, { invocationId, guard: batchGuard, resources, signal: job.controller.signal }, { materialsOnly: true,
+        }, { invocationId, guard: batchGuard, resources, signal: job.controller.signal }, { materialsOnly: true, nativeDepth,
           materialLayout: { position: { x: originX, y: rowY + controlNodes.length * (mediaHeight + gap) }, nodeWidth, nodeHeight: mediaHeight, gap } });
         if (!output) throw new ReplicaFailure('插件没有返回有效分段素材');
         const mediaNodes = output.nodes.filter((node) => node.data.type === 'source-video');

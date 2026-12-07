@@ -22,6 +22,16 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+it.each(['364x644', '644x364'])('uses the existing ONNX download for the %s depth profile', async (profile) => {
+  const modelName = `video-depth-anything-small-${profile}.onnx`;
+  await downloadModel(modelName, { taskId: 'depth-download' });
+  expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith('download_onnx_model', {
+    modelName,
+    taskId: 'depth-download',
+    url: `https://github.com/Tenney95/AI-Canvas-tauri/releases/download/models-video-depth-v1/${modelName}`,
+  });
+});
+
 describe('共享本地语音模型管理', () => {
   it.each([
     [[], true], [[ASR_MODEL], false], [[ASR_VOCAB], false], [[ASR_MODEL, ASR_VOCAB], false],

@@ -159,3 +159,8 @@ commands.allow = [
 identifier = "allow-main-webview-recovery"
 description = "Allows the main window to consume its one-shot WebContent recovery status."
 commands.allow = ["consume_webview_recovery"]
+
+[[permission]]
+identifier = "allow-native-video-depth"
+description = "Allows the main window to run local video depth inference."
+commands.allow = ["onnx_video_depth"]

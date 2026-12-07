@@ -66,9 +66,44 @@ describe('toolbar layout migration', () => {
       zones: [{ id: 'custom', name: '自定义', buttonKeys: ['crop', 'history', 'more'] }],
     });
     expect(migrateToolbarLayout('ai-video', { ...current, version: 1 })).toEqual({
-      version: 2,
-      zones: [{ id: 'custom', name: '自定义', buttonKeys: ['crop', 'history', 'more'] }],
+      version: 4,
+      zones: [{ id: 'custom', name: '自定义', buttonKeys: ['crop', 'history', 'extractVideoDepth', 'more'] }],
     });
+  });
+
+  it('pins the depth video tool ahead of More and keeps customized video layouts', () => {
+    const depthTool = 'extractVideoDepth';
+    const legacyTool = 'com.aicanvas.video-replica:extract-depth';
+    const defaults = getDefaultLayout('ai-video');
+    expect(defaults.zones[0].buttonKeys.slice(-2)).toEqual([depthTool, 'more']);
+    expect(getButtonRegistry('ai-video').map((button) => button.key)).toContain(depthTool);
+
+    const custom = {
+      version: 2,
+      zones: [
+        { id: 'preview', name: '预览', buttonKeys: ['fullscreen'] },
+        { id: 'tools', name: '工具', buttonKeys: ['showPrompt', 'more', 'captureFrame'] },
+      ],
+    };
+    const migrated = migrateToolbarLayout('ai-video', custom);
+    expect(migrated).toEqual({ version: 4, zones: [
+      custom.zones[0],
+      { ...custom.zones[1], buttonKeys: ['showPrompt', depthTool, 'more', 'captureFrame'] },
+    ] });
+    const hidden = getHiddenDefaultToolbarButtons(
+      [{ key: depthTool, label: '提取深度视频', icon: 'lucide:layers', defaultZone: '更多' }],
+      new Set(migrated.zones.flatMap((zone) => zone.buttonKeys)),
+    );
+    expect(hidden).toEqual([]);
+
+    const hiddenMore = { version: 2, zones: [custom.zones[0]] };
+    expect(migrateToolbarLayout('ai-video', hiddenMore).zones[0].buttonKeys).toEqual(['fullscreen', depthTool]);
+    const hiddenDepth = { ...hiddenMore, version: 3 };
+    expect(migrateToolbarLayout('ai-video', hiddenDepth)).toEqual({ ...hiddenDepth, version: 4 });
+    expect(migrateToolbarLayout('ai-video', {
+      version: 3,
+      zones: [custom.zones[0], { ...custom.zones[1], buttonKeys: [legacyTool, 'showPrompt', 'more'] }],
+    }).zones[1].buttonKeys).toEqual([depthTool, 'showPrompt', 'more']);
   });
 
   it('adds history to existing v3 image layouts once', () => {
@@ -199,6 +234,22 @@ describe('toolbar layout migration', () => {
     })]);
     expect(getDefaultLayout('ai-text').zones.flatMap((zone) => zone.buttonKeys))
       .not.toContain('example.plugin:uppercase');
+    const replica: InstalledPlugin = {
+      ...plugin,
+      id: 'com.aicanvas.video-replica',
+      manifest: {
+        ...plugin.manifest,
+        id: 'com.aicanvas.video-replica',
+        contributes: {
+          nodeTools: ['replicate', 'extract-depth'].map((id) => ({
+            ...plugin.manifest.contributes.nodeTools![0],
+            id, nodeTypes: ['ai-video', 'source-video'],
+          })),
+        },
+      },
+    };
+    expect(getPluginToolbarButtonRegistry([replica], 'ai-video').map((button) => button.key))
+      .toEqual(['com.aicanvas.video-replica:replicate']);
 
     const registry = [...getButtonRegistry('ai-text'), ...pluginButtons];
     const hidden = getHiddenDefaultToolbarButtons(

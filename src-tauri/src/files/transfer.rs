@@ -284,39 +284,53 @@ fn download_to_file_with_access<V>(
 where
     V: FnOnce(&Path, &DownloadMetadata) -> Result<(), String>,
 {
-    let result = (|| {
-        if is_cancelled(task_id)? {
-            return Err("文件传输已取消".to_string());
-        }
-        if access.is_none() && crate::github_fallback::mirror_url(url).is_some() {
-            let mut validate = Some(validate_temp);
-            return crate::github_fallback::retry(url, |source| {
-                use crate::github_fallback::Failure;
-                if is_cancelled(task_id).map_err(Failure::terminal)? {
-                    return Err(Failure::terminal("文件传输已取消"));
-                }
-                let mut reader = crate::github_fallback::get(source)?;
-                let metadata = download_metadata(reader.response.content_length(), reader.response.headers());
-                download_reader_to_file(
-                    task_id, &mut reader, destination, max_bytes, metadata,
-                    |path, metadata| validate.take().expect("download validator consumed once")(path, metadata),
-                    |bytes, total| emit_transfer_progress(app, task_id, bytes, total),
-                ).map_err(|message| Failure { message, retryable: reader.network_failed })
-            });
-        }
-        let response = fetch_media_download(url, access, || is_cancelled(task_id), MEDIA_DOWNLOAD_IDLE_TIMEOUT)?;
-        download_media_response_to_file(
-            task_id,
-            response,
-            destination,
-            max_bytes,
-            MEDIA_DOWNLOAD_IDLE_TIMEOUT,
-            validate_temp,
-            |bytes, total| emit_transfer_progress(app, task_id, bytes, total),
-        )
-    })();
+    let result = download_to_file_attempt(app, task_id, url, destination, max_bytes, access, validate_temp);
     clear_cancelled(task_id);
     result
+}
+
+/// 下载后仍需安装的调用方负责在整个任务结束后清理取消标记。
+pub(crate) fn download_to_file_attempt<V>(
+    app: &AppHandle,
+    task_id: &str,
+    url: &str,
+    destination: &Path,
+    max_bytes: Option<u64>,
+    access: Option<&MediaDownloadAccess>,
+    validate_temp: V,
+) -> Result<FileTransferResult, String>
+where
+    V: FnOnce(&Path, &DownloadMetadata) -> Result<(), String>,
+{
+    if is_cancelled(task_id)? {
+        return Err("文件传输已取消".to_string());
+    }
+    if access.is_none() && crate::github_fallback::mirror_url(url).is_some() {
+        let mut validate = Some(validate_temp);
+        return crate::github_fallback::retry(url, |source| {
+            use crate::github_fallback::Failure;
+            if is_cancelled(task_id).map_err(Failure::terminal)? {
+                return Err(Failure::terminal("文件传输已取消"));
+            }
+            let mut reader = crate::github_fallback::get(source)?;
+            let metadata = download_metadata(reader.response.content_length(), reader.response.headers());
+            download_reader_to_file(
+                task_id, &mut reader, destination, max_bytes, metadata,
+                |path, metadata| validate.take().expect("download validator consumed once")(path, metadata),
+                |bytes, total| emit_transfer_progress(app, task_id, bytes, total),
+            ).map_err(|message| Failure { message, retryable: reader.network_failed })
+        });
+    }
+    let response = fetch_media_download(url, access, || is_cancelled(task_id), MEDIA_DOWNLOAD_IDLE_TIMEOUT)?;
+    download_media_response_to_file(
+        task_id,
+        response,
+        destination,
+        max_bytes,
+        MEDIA_DOWNLOAD_IDLE_TIMEOUT,
+        validate_temp,
+        |bytes, total| emit_transfer_progress(app, task_id, bytes, total),
+    )
 }
 
 fn validate_media_download_url(url: &reqwest::Url) -> Result<(), String> {

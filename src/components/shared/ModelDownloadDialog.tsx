@@ -19,7 +19,7 @@ interface ModelInfo {
   loadingText: string;
 }
 
-const MODEL_MAP: Record<'upscale' | 'matting' | 'asr', ModelInfo> = {
+const MODEL_MAP = {
   upscale: {
     title: '超分模型未安装',
     description:
@@ -38,10 +38,16 @@ const MODEL_MAP: Record<'upscale' | 'matting' | 'asr', ModelInfo> = {
       '首次使用语音转文本需要下载 SenseVoice Small 语音识别模型（约 230MB，int8 量化）。模型保存在本地，之后无需重复下载，也不需要联网或配置 API Key。模型来自阿里 FunASR 团队，已按其开源协议保留署名。',
     loadingText: '正在下载语音识别模型...',
   },
-};
+  videoDepth: {
+    title: '视频深度模型未安装',
+    description:
+      '首次提取需要下载适合当前视频方向的模型（约 116 MB）。下载并校验后，再点击「提取深度视频」。',
+    loadingText: '正在下载视频深度模型...',
+  },
+} satisfies Record<string, ModelInfo>;
 
 export interface ModelDownloadDialogProps {
-  type: 'upscale' | 'matting' | 'asr';
+  type: keyof typeof MODEL_MAP;
   showPrompt: boolean;
   showDownloading: boolean;
   progress?: ModelDownloadProgress | null;

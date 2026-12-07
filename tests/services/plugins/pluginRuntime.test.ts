@@ -264,7 +264,9 @@ describe('node plugin runtime', () => {
 });
 
 describe('trusted Python media workspace', () => {
-  function setup(enabled = true, materialsOnly = false) {
+  type HostTask = NonNullable<Parameters<typeof executeNodePluginTool>[4]>;
+
+  function setup(enabled = true, materialsOnly = false, nativeDepth = false) {
     const bytes = new Uint8Array([
       0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0,
       0, 0, 0, 8, 109, 111, 111, 118,
@@ -275,10 +277,11 @@ describe('trusted Python media workspace', () => {
     const payload: { data: { nodes: PluginNodeSetItem[]; edges: PluginNodeSetEdge[] }; artifacts: Array<typeof artifact> } = {
       data: { nodes: [{ key: 'control', nodeType: 'source-video', artifactKey: 'depth', data: { label: '深度视频' } }], edges: [] }, artifacts: [artifact],
     };
-    const workspacePlugin: InstalledPlugin = { ...plugin, manifest: { ...plugin.manifest, apiVersion: 2,
+    const pluginId = nativeDepth ? 'com.aicanvas.video-replica' : plugin.id;
+    const workspacePlugin: InstalledPlugin = { ...plugin, id: pluginId, manifest: { ...plugin.manifest, id: pluginId, apiVersion: 2,
       runtime: 'python', entry: 'main.py', requiredCapabilities: enabled ? ['python.mediaWorkspace', 'python.executionTimeout', ...(materialsOnly ? ['video.replicaPipeline'] : [])] : [],
       permissions: ['node.read', 'node.write', 'files.connected.read', 'files.output.create'],
-      contributes: { nodeTools: [{ id: 'controls', title: '生成控制视频', nodeTypes: ['source-video'],
+      contributes: { nodeTools: [{ id: nativeDepth ? 'replicate' : 'controls', title: '生成控制视频', nodeTypes: ['source-video'],
         placements: ['node-context-menu'], inputFields: ['label'], resourceAccess: { self: true },
         ...(enabled ? { pythonExecution: { timeoutSeconds: 120, mediaWorkspace: true } } : {}),
         output: { mode: 'create-node-set', nodeTypes: ['source-video', 'ai-shotlist'], maxNodes: 25, fields: ['label'] } }] },
@@ -298,7 +301,7 @@ describe('trusted Python media workspace', () => {
     mocks.saveBinaryToProjectData.mockImplementation(async (_bytes, _project, fileName: string) => ({
       assetUrl: `asset://localhost/${fileName}`, filePath: `G:\\project\\${fileName}`,
     }));
-    const run = (materialLayout?: NonNullable<Parameters<typeof executeNodePluginTool>[4]>['materialLayout']) => executeNodePluginTool(tool, 'node-1', {}, { invocationId: 'native-video-invoke', guard, resources }, materialsOnly ? { materialsOnly: true, materialLayout } : undefined)
+    const run = (materialLayout?: HostTask['materialLayout'], depth?: HostTask['nativeDepth']) => executeNodePluginTool(tool, 'node-1', {}, { invocationId: 'native-video-invoke', guard, resources }, materialsOnly ? { materialsOnly: true, materialLayout, nativeDepth: depth } : undefined)
       .finally(() => completeCanvasDerivation(guard));
     return { run, payload, bytes, tool, workspacePlugin };
   }
@@ -311,6 +314,32 @@ describe('trusted Python media workspace', () => {
     expect(result.nodeIdsByKey.control).toBe(result.nodes[0].id);
     expect(mocks.addNodesWithEdges).toHaveBeenCalledTimes(1);
     expect(mocks.startVideoBatch).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('writes one ordered material batch with native depth (depth-only %s)', async (depthOnly) => {
+    const { run, bytes } = setup(true, true, true);
+    const native = 'control_native_depth';
+    const outputs = new Map([[native, new Blob([bytes], { type: 'video/mp4' })]]);
+    const render = vi.fn(async () => outputs);
+    const order = depthOnly ? [native] : [native, 'control'];
+    const result = await run(undefined, { order, keys: [native], render });
+    expect(Object.keys(result?.nodeIdsByKey ?? {})).toEqual(order);
+    expect(render).toHaveBeenCalledOnce();
+    expect(mocks.addNodesWithEdges).toHaveBeenCalledOnce();
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'execute_node_plugin_tool')).toHaveLength(depthOnly ? 0 : 1);
+    const workspaceIndex = mocks.invoke.mock.calls.findIndex(([command]) => command === 'prepare_plugin_media_workspace');
+    if (depthOnly) expect(workspaceIndex).toBe(-1);
+    else expect(render.mock.invocationCallOrder[0]).toBeLessThan(mocks.invoke.mock.invocationCallOrder[workspaceIndex]);
+    expect(mocks.saveBinaryToProjectData).toHaveBeenCalledTimes(order.length);
+  });
+
+  it('rejects an invalid host depth clip before saving any mixed control video', async () => {
+    const { run } = setup(true, true, true);
+    const native = 'control_native_depth';
+    const render = async () => new Map([[native, new Blob(['not a video'], { type: 'video/mp4' })]]);
+    await expect(run(undefined, { order: [native, 'control'], keys: [native], render })).rejects.toThrow('宿主深度视频产物无效');
+    expect(mocks.saveBinaryToProjectData).not.toHaveBeenCalled();
+    expect(mocks.addNodesWithEdges).not.toHaveBeenCalled();
   });
 
   it('rejects a host material invocation without pipeline capability before saving', async () => {

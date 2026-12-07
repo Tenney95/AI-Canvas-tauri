@@ -170,6 +170,25 @@ pub mod onnx {
     ) -> Result<String, String> {
         unsupported()
     }
+
+    #[tauri::command]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn onnx_video_depth(
+        webview: tauri::Webview,
+        _project_id: String,
+        _source_path: String,
+        _project_root: String,
+        _task_id: String,
+        _width: usize,
+        _height: usize,
+        _frame_count: usize,
+        _crop: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        if webview.label() != "main" { return Err("视频深度提取仅主窗口可调用".into()); }
+        crate::path_policy::ensure_trusted_caller(&webview)
+            .map_err(|_| "视频深度提取仅主窗口可调用")?;
+        unsupported()
+    }
 }
 mod path_policy;
 #[path = "platform/secure_random.rs"]
@@ -1053,6 +1072,7 @@ pub fn run() {
             onnx::image_upscale,
             onnx::subject_matting,
             onnx::speech_to_text,
+            onnx::onnx_video_depth,
             onnx::character_direction_grid,
             sprite_export::export_sprite_frames,
             sprite_processing::preview_sprite_sheet,

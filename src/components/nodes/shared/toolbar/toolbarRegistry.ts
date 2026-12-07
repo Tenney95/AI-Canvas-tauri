@@ -8,22 +8,27 @@ import { getAvailableNodePluginTools } from '../../../../services/plugins/plugin
 // ── 通用图标（复用 inline SVG 太繁琐，用 iconify name，回退到 emoji）──
 
 export const TOOLBAR_MORE_KEY = 'more';
+export const VIDEO_DEPTH_TOOLBAR_KEY = 'extractVideoDepth';
+const LEGACY_VIDEO_DEPTH_TOOLBAR_KEY = 'com.aicanvas.video-replica:extract-depth';
+const VIDEO_TOOLBAR_VERSION = 4;
 
 export function getPluginToolbarButtonKey(pluginTool: AvailableNodePluginTool): string {
   return `${pluginTool.pluginId}:${pluginTool.tool.id}`;
 }
 
-/** 把启用插件贡献的节点工具映射为可编辑 Toolbar 按钮；默认不进入布局，因此显示在“更多”。 */
+/** 把启用插件贡献的节点工具映射为可编辑 Toolbar 按钮；未固定的工具显示在“更多”。 */
 export function getPluginToolbarButtonRegistry(
   plugins: InstalledPlugin[],
   nodeType: string,
 ): ToolbarButtonDef[] {
-  return getAvailableNodePluginTools(plugins, nodeType as NodeType, 'node-toolbar').map((pluginTool) => ({
-    key: getPluginToolbarButtonKey(pluginTool),
-    label: `${pluginTool.tool.title} · ${pluginTool.pluginName}`,
-    icon: pluginTool.tool.icon || 'lucide:blocks',
-    defaultZone: '更多',
-  }));
+  return getAvailableNodePluginTools(plugins, nodeType as NodeType, 'node-toolbar')
+    .map((pluginTool) => ({
+      key: getPluginToolbarButtonKey(pluginTool),
+      label: `${pluginTool.tool.title} · ${pluginTool.pluginName}`,
+      icon: pluginTool.tool.icon || 'lucide:blocks',
+      defaultZone: '更多',
+    }))
+    .filter((button) => button.key !== LEGACY_VIDEO_DEPTH_TOOLBAR_KEY);
 }
 
 function createMoreButton(defaultZone: string): ToolbarButtonDef {
@@ -54,6 +59,7 @@ export const VIDEO_BUTTONS: ToolbarButtonDef[] = [
   { key: 'showPrompt',     label: '查看提示词',  icon: 'mdi:message-text-outline',      defaultZone: '常用' },
   { key: 'reversePrompt',  label: '反推提示词',  icon: 'mdi:text-search',               defaultZone: '常用' },
   { key: 'fullscreen',     label: '全屏预览',    icon: 'mdi:fullscreen',                defaultZone: '常用' },
+  { key: VIDEO_DEPTH_TOOLBAR_KEY, label: '提取深度视频', icon: 'lucide:layers',           defaultZone: '常用' },
   createMoreButton('常用'),
 ];
 
@@ -118,7 +124,7 @@ function buildLayout(buttons: ToolbarButtonDef[], version = 1): ToolbarLayout {
 }
 
 export const DEFAULT_TEXT_LAYOUT      = buildLayout(TEXT_BUTTONS, 2);
-export const DEFAULT_VIDEO_LAYOUT     = buildLayout(VIDEO_BUTTONS, 2);
+export const DEFAULT_VIDEO_LAYOUT     = buildLayout(VIDEO_BUTTONS, VIDEO_TOOLBAR_VERSION);
 export const DEFAULT_PANORAMA_LAYOUT  = buildLayout(PANORAMA_BUTTONS, 2);
 export const DEFAULT_IMAGE_LAYOUT     = buildLayout(IMAGE_BUTTONS, 8);
 export const DEFAULT_AUDIO_LAYOUT     = buildLayout(AUDIO_BUTTONS, 3);
@@ -232,6 +238,43 @@ function migrateAudioLayout(layout: ToolbarLayout): ToolbarLayout {
   return { ...layout, zones: [{ id: 'zone-audio-asr', name: '常用', buttonKeys: ['speechToText'] }] };
 }
 
+/** 将旧插件按钮替换成内置按钮。v3 中移出的按钮，仍在原来的「更多」中。 */
+function migrateVideoLayout(layout: ToolbarLayout): ToolbarLayout {
+  const hasLegacy = layout.zones.some((zone) => zone.buttonKeys.includes(LEGACY_VIDEO_DEPTH_TOOLBAR_KEY));
+  if (layout.version >= VIDEO_TOOLBAR_VERSION && !hasLegacy) return layout;
+  const current = { ...layout, version: Math.max(layout.version, VIDEO_TOOLBAR_VERSION) };
+  let hasDepth = layout.zones.some((zone) => zone.buttonKeys.includes(VIDEO_DEPTH_TOOLBAR_KEY));
+  if (hasLegacy) {
+    const zones = layout.zones.map((zone) => {
+      if (!zone.buttonKeys.includes(LEGACY_VIDEO_DEPTH_TOOLBAR_KEY)) return zone;
+      const buttonKeys: string[] = [];
+      for (const key of zone.buttonKeys) {
+        if (key !== LEGACY_VIDEO_DEPTH_TOOLBAR_KEY) buttonKeys.push(key);
+        else if (!hasDepth) {
+          buttonKeys.push(VIDEO_DEPTH_TOOLBAR_KEY);
+          hasDepth = true;
+        }
+      }
+      return { ...zone, buttonKeys };
+    });
+    return { ...current, zones };
+  }
+  if (layout.version >= 3 || hasDepth) return current;
+
+  const moreZoneIndex = layout.zones.findIndex((zone) => zone.buttonKeys.includes(TOOLBAR_MORE_KEY));
+  const zoneIndex = moreZoneIndex >= 0 ? moreZoneIndex : layout.zones.length - 1;
+  if (zoneIndex < 0) {
+    return { ...current, zones: [{ id: 'zone-0', name: '常用', buttonKeys: [VIDEO_DEPTH_TOOLBAR_KEY] }] };
+  }
+  const zone = layout.zones[zoneIndex];
+  const buttonKeys = [...zone.buttonKeys];
+  const moreIndex = buttonKeys.indexOf(TOOLBAR_MORE_KEY);
+  buttonKeys.splice(moreIndex >= 0 ? moreIndex : buttonKeys.length, 0, VIDEO_DEPTH_TOOLBAR_KEY);
+  const zones = [...layout.zones];
+  zones[zoneIndex] = { ...zone, buttonKeys };
+  return { ...current, zones };
+}
+
 /**
  * 为旧布局补入一次“更多”按钮。布局升到当前版本后，用户主动隐藏“更多”不会再被补回。
  */
@@ -244,7 +287,7 @@ export function migrateToolbarLayout(nodeType: string, layout: ToolbarLayout): T
       : ['ai-text', 'ai-video', 'ai-panorama'].includes(nodeType)
         ? 2
         : layout.version;
-  if (layout.version >= targetVersion) return layout;
+  if (layout.version >= targetVersion) return nodeType === 'ai-video' ? migrateVideoLayout(layout) : layout;
 
   const migrated = nodeType === 'ai-image'
     ? migrateImageLayoutToV7(layout)
@@ -273,7 +316,8 @@ export function migrateToolbarLayout(nodeType: string, layout: ToolbarLayout): T
     }
   }
 
-  return { ...migrated, zones, version: targetVersion };
+  const withMore = { ...migrated, zones, version: targetVersion };
+  return nodeType === 'ai-video' ? migrateVideoLayout(withMore) : withMore;
 }
 
 /** 根据 nodeType 获取按钮注册表 */

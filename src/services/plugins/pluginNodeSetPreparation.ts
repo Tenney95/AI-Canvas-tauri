@@ -17,6 +17,7 @@ import type {
 import { useAppStore } from '../../store/useAppStore';
 import { computeImageNodeDimensions, derivedNodePlacement, generateId } from '../../store/store.utils';
 import { moveToTrash, saveBinaryToProjectData } from '../fileService';
+import { ProjectFileStaging } from '../fs/projectFileStaging';
 import { sha256BytesHex } from '../mediaDataUrl';
 import { inspectVideoNode } from '../videoBatchPlanning';
 import type { VideoPreflightItem } from '../../types/videoBatch';
@@ -49,6 +50,7 @@ interface PreparedPluginNodeSet {
   edges: Edge[];
   nodeIdsByKey: Record<string, string>;
   rollback: () => Promise<void>;
+  commit: () => void;
   assertGenerationModelsFresh: () => void;
   assertReferencesFresh: () => Promise<void>;
   videoPreflight: VideoPreflightItem[];
@@ -64,6 +66,8 @@ export async function preparePluginNodeSet(options: {
   resourceContext: PluginResourceReadContext;
   assertFresh: () => void;
   artifacts?: PluginNativeMediaArtifactRef[];
+  /** 已由宿主推理与编码、从未通过插件返回值解析的视频。 */
+  hostVideos?: ReadonlyMap<string, Blob>;
   identity?: PluginInvocationIdentity;
   models: PluginModelSummary[];
   resources: PluginInvocationResources;
@@ -132,8 +136,9 @@ export async function preparePluginNodeSet(options: {
   }>();
   const nodeIds = new Map(options.nodeSet.nodes.map((item) => [item.key, `node-${generateId()}`]));
   const savedVideos = new Map<string, { assetUrl: string; filePath: string; fileName: string }>();
+  const hostStaging = new ProjectFileStaging(async (path) => { await moveToTrash(path); });
   const rollback = async () => {
-    await Promise.all(savedPaths.map((filePath) => moveToTrash(filePath)));
+    await Promise.all([hostStaging.discard(), ...savedPaths.map((filePath) => moveToTrash(filePath))]);
   };
   const validateImages = () => {
     options.assertFresh();
@@ -153,14 +158,31 @@ export async function preparePluginNodeSet(options: {
       videoBytes.set(artifact.key, await readNativeMediaArtifact(options.identity, artifact, options.assertFresh));
     }
     const retainedArtifactKeys = new Set(options.nodeSet.nodes.flatMap((item) => item.artifactKey ? [item.artifactKey] : []));
-    for (const artifact of options.artifacts ?? []) {
-      if (!retainedArtifactKeys.has(artifact.key)) continue;
+    let combinedVideoBytes = [...videoBytes.values()].reduce((total, bytes) => total + bytes.byteLength, 0);
+    for (const [key, clip] of options.hostVideos ?? []) {
+      if (!retainedArtifactKeys.has(key) || videoBytes.has(key) || clip.type !== 'video/mp4'
+        || clip.size < 12 || clip.size > 16 * 1024 * 1024) throw new Error('宿主深度视频产物无效或超过 16 MiB');
+      combinedVideoBytes += clip.size;
+      if (combinedVideoBytes > 48 * 1024 * 1024) throw new Error('控制视频总大小超过 48 MiB');
       options.assertFresh();
-      const saved = await saveBinaryToProjectData(videoBytes.get(artifact.key)!, options.projectId, `plugin-video-${artifact.key}.mp4`, { throwOnError: true });
-      if (saved) savedPaths.push(saved.filePath);
-      if (!saved?.assetUrl) throw new Error(`无法保存视频产物「${artifact.key}」`);
+      const bytes = new Uint8Array(await clip.arrayBuffer());
+      if (bytes[4] !== 102 || bytes[5] !== 116 || bytes[6] !== 121 || bytes[7] !== 112) {
+        throw new Error('宿主深度视频文件头无效');
+      }
+      videoBytes.set(key, bytes);
+    }
+    for (const [key, bytes] of videoBytes) {
+      if (!retainedArtifactKeys.has(key)) continue;
+      const fromHost = options.hostVideos?.has(key);
       options.assertFresh();
-      savedVideos.set(artifact.key, { ...saved, fileName: saved.filePath.replace(/\\/gu, '/').split('/').at(-1)! });
+      const saved = await saveBinaryToProjectData(bytes, options.projectId, `plugin-video-${key}.mp4`, {
+        throwOnError: true,
+        ...(fromHost ? { staging: hostStaging, assertCurrent: options.assertFresh } : {}),
+      });
+      if (saved && !fromHost) savedPaths.push(saved.filePath);
+      if (!saved?.assetUrl) throw new Error(`无法保存视频产物「${key}」`);
+      options.assertFresh();
+      savedVideos.set(key, { ...saved, fileName: saved.filePath.replace(/\\/gu, '/').split('/').at(-1)! });
     }
     for (const item of options.nodeSet.nodes) {
       if (!item.resourceId) continue;
@@ -324,7 +346,8 @@ export async function preparePluginNodeSet(options: {
     const generationIds = new Set([...generations.keys()].map((key) => nodeIds.get(key)!));
     const videoPreflight = nodes.filter((node) => generationIds.has(node.id)).map((node) => inspectVideoNode(node, workspace));
     if (videoPreflight.some((item) => item.issues.length)) throw new Error('视频生成节点预检失败，请检查模型与本批参考媒体');
-    return { nodes, edges, nodeIdsByKey: Object.fromEntries(nodeIds), rollback, assertGenerationModelsFresh, assertReferencesFresh, videoPreflight };
+    return { nodes, edges, nodeIdsByKey: Object.fromEntries(nodeIds), rollback, commit: () => hostStaging.commit(),
+      assertGenerationModelsFresh, assertReferencesFresh, videoPreflight };
   } catch (error) {
     await rollback();
     throw error;

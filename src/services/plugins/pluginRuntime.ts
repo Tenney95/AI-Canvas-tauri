@@ -12,11 +12,13 @@ import type {
   AvailableNodePluginTool,
   InstalledPlugin,
   NodePluginInvocationInput,
+  NodePluginExecutionResult,
   PluginCustomNodePortManifest,
   PluginModelSummary,
   PluginNodeHostEffect,
   PluginNodeHostEffectResult,
   PluginNodeInvocationInput,
+  PluginNodeSetItem,
   PluginJsonValue,
   PluginPermission,
   PluginPlacement,
@@ -1061,6 +1063,31 @@ export async function executeAssistantPluginNodeAction(action: {
   }
 }
 
+interface ReplicaNativeDepthMaterials {
+  order: readonly string[];
+  keys: readonly string[];
+  render: (signal: AbortSignal) => Promise<ReadonlyMap<string, Blob>>;
+}
+
+function orderReplicaMaterials(
+  existing: readonly PluginNodeSetItem[], depth: ReplicaNativeDepthMaterials, outputs: ReadonlyMap<string, Blob>,
+): PluginNodeSetItem[] {
+  if (outputs.size !== depth.keys.length || depth.keys.some((key) => !outputs.has(key))) {
+    throw new Error('宿主深度视频产物与本批分段不匹配');
+  }
+  const byKey = new Map(existing.map((item) => [item.key, item]));
+  for (const [index, key] of depth.keys.entries()) {
+    if (byKey.has(key)) throw new Error('复刻控制素材重复');
+    byKey.set(key, { key, nodeType: 'source-video', artifactKey: key, data: { label: `镜头 ${index + 1} · 深度` } });
+  }
+  if (byKey.size !== depth.order.length) throw new Error('复刻控制素材数量不匹配');
+  return depth.order.map((key) => {
+    const node = byKey.get(key);
+    if (!node || node.nodeType !== 'source-video' || !node.artifactKey) throw new Error('复刻控制素材缺少视频产物');
+    return node;
+  });
+}
+
 export async function executeNodePluginTool(
   pluginTool: AvailableNodePluginTool,
   nodeId: string,
@@ -1074,7 +1101,7 @@ export async function executeNodePluginTool(
     signal?: AbortSignal;
   },
   /** 仅宿主后台任务使用，不从插件 JSON、SDK 或 UI 请求反序列化。 */
-  hostTask?: { materialsOnly: true; materialLayout?: PluginMaterialLayout },
+  hostTask?: { materialsOnly: true; materialLayout?: PluginMaterialLayout; nativeDepth?: ReplicaNativeDepthMaterials },
 ): Promise<void | { nodes: Node<BaseNodeData>[]; edges: Edge[]; nodeIdsByKey: Record<string, string> }> {
   const before = useAppStore.getState();
   const projectId = before.currentProjectId;
@@ -1092,6 +1119,13 @@ export async function executeNodePluginTool(
   );
   const installedPlugin = before.installedPlugins.find((item) => item.id === pluginTool.pluginId);
   if (!installedPlugin) throw new Error('插件已被卸载');
+  const nativeDepth = hostTask?.nativeDepth;
+  if (nativeDepth && (pluginTool.pluginId !== 'com.aicanvas.video-replica' || pluginTool.tool.id !== 'replicate'
+    || !installedPlugin.manifest.requiredCapabilities?.includes('video.replicaPipeline')
+    || !pluginTool.tool.pythonExecution?.mediaWorkspace || pluginTool.tool.output.mode !== 'create-node-set')) {
+    throw new Error('原生深度素材仅供已授权的视频复刻后台任务使用');
+  }
+  const depthOnly = !!nativeDepth && nativeDepth.keys.length === nativeDepth.order.length;
   const ownsExecutionLease = !executionLease;
   const invocationId = executionLease?.invocationId ?? createPluginInvocationId();
   const cancellation = new AbortController();
@@ -1122,7 +1156,7 @@ export async function executeNodePluginTool(
   const identity: PluginInvocationIdentity = {
     pluginId: pluginTool.pluginId, sourceDigest, revisionDigest, toolId: pluginTool.tool.id, invocationId,
   };
-  const usesNativeMedia = pluginTool.tool.pythonExecution?.mediaWorkspace === true;
+  const usesNativeMedia = !depthOnly && pluginTool.tool.pythonExecution?.mediaWorkspace === true;
   let mediaWorkspaceAttempted = false;
   let pendingVideoBatch: { items: VideoPreflightItem[]; assertModelsFresh: () => void } | undefined;
 
@@ -1163,6 +1197,9 @@ export async function executeNodePluginTool(
       permissions: pluginTool.permissions,
       state: useAppStore.getState(),
     });
+    // 深度推理可能比 Python 媒体工作区的有效期长，先取得宿主素材再创建工作区。
+    const hostVideos = nativeDepth ? await nativeDepth.render(execution.signal) : undefined;
+    assertExecutionFresh();
     if (usesNativeMedia) {
       if (pluginTool.runtime !== 'python' || installedPlugin.manifest.apiVersion !== 2
         || !installedPlugin.manifest.requiredCapabilities?.includes('python.mediaWorkspace')
@@ -1196,7 +1233,7 @@ export async function executeNodePluginTool(
           trustedMediaReferences.add(reference);
         }
       }
-      const rawResult = await invokePluginTool({
+      const rawResult = depthOnly ? undefined : await invokePluginTool({
         pluginId: pluginTool.pluginId,
         sourceDigest,
         revisionDigest,
@@ -1217,7 +1254,7 @@ export async function executeNodePluginTool(
         outputReferences = new Set(trustedMediaReferences).add(preview);
         assertExecutionFresh();
       }
-      const result = validateResult(
+      const result: NodePluginExecutionResult = depthOnly ? { nodeSet: { nodes: [] } } : validateResult(
         rawResult,
         pluginTool.tool.output,
         outputReferences,
@@ -1307,6 +1344,9 @@ export async function executeNodePluginTool(
           const nodes = nodeSet.nodes.filter((item) => item.nodeType === 'source-video' || item.nodeType === 'source-audio');
           const keys = new Set(nodes.map((item) => item.key));
           nodeSet = { nodes, edges: nodeSet.edges?.filter((edge) => keys.has(edge.sourceKey) && keys.has(edge.targetKey)) };
+          if (nativeDepth && hostVideos) {
+            nodeSet = { ...nodeSet, nodes: orderReplicaMaterials(nodeSet.nodes, nativeDepth, hostVideos) };
+          }
         }
         const prepared = await preparePluginNodeSet({
           nodeSet,
@@ -1315,6 +1355,7 @@ export async function executeNodePluginTool(
           resourceContext: resourceReadContext(),
           assertFresh,
           artifacts: result.artifacts,
+          hostVideos,
           identity: usesNativeMedia ? identity : undefined,
           models,
           resources,
@@ -1330,6 +1371,7 @@ export async function executeNodePluginTool(
           if (prepared.videoPreflight.length && useAppStore.getState().videoBatchBusy) throw new Error('已有视频批次正在执行');
           requireCurrentPluginRevision(pluginTool.pluginId, sourceDigest, revisionDigest)
             .addNodesWithEdges(prepared.nodes, prepared.edges);
+          if (hostVideos) prepared.commit();
         } catch (error) {
           await prepared.rollback();
           throw error;

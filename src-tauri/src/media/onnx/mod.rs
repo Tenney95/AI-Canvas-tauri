@@ -18,6 +18,9 @@ mod gpu;
 pub mod worker;
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 mod asr;
+mod video_depth;
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+mod video_depth_temporal;
 
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 pub mod worker {
@@ -127,7 +130,7 @@ const MANAGED_MODEL_FILES: [&str; 4] = [
 ];
 
 #[derive(Deserialize)]
-struct SpeechModelAsset {
+struct PinnedModelAsset {
     name: String,
     url: String,
     bytes: u64,
@@ -135,16 +138,30 @@ struct SpeechModelAsset {
 }
 
 #[derive(Deserialize)]
-struct SpeechModelManifest {
-    assets: Vec<SpeechModelAsset>,
+struct PinnedModelManifest {
+    assets: Vec<PinnedModelAsset>,
 }
 
-fn speech_model_asset(model_name: &str) -> Option<&'static SpeechModelAsset> {
-    static MANIFEST: OnceLock<SpeechModelManifest> = OnceLock::new();
+#[cfg(test)]
+type SpeechModelAsset = PinnedModelAsset;
+
+fn speech_model_asset(model_name: &str) -> Option<&'static PinnedModelAsset> {
+    static MANIFEST: OnceLock<PinnedModelManifest> = OnceLock::new();
     MANIFEST.get_or_init(|| {
         serde_json::from_str(include_str!("../../../../src/constants/localSpeechModels.json"))
             .expect("invalid embedded speech model manifest")
     }).assets.iter().find(|asset| asset.name == model_name)
+}
+
+fn video_depth_model_asset(model_name: &str) -> Option<&'static PinnedModelAsset> {
+    static MANIFEST: OnceLock<PinnedModelManifest> = OnceLock::new();
+    MANIFEST.get_or_init(|| {
+        serde_json::from_str(include_str!("../../../../src/constants/localVideoDepthModels.json"))
+            .expect("invalid embedded video depth model manifest")
+    }).assets.iter().find(|asset| {
+        asset.name.eq_ignore_ascii_case(model_name)
+            || !model_name.is_ascii() && asset.name.to_ascii_uppercase() == model_name.to_uppercase()
+    })
 }
 
 fn model_storage_error(error: &std::io::Error, action: &str) -> String {
@@ -157,20 +174,33 @@ fn model_storage_error(error: &std::io::Error, action: &str) -> String {
     }
 }
 
-fn validate_speech_model_url(asset: &SpeechModelAsset, url: &str) -> Result<(), String> {
+fn validate_speech_model_url(asset: &PinnedModelAsset, url: &str) -> Result<(), String> {
     if url != asset.url {
         return Err("语音模型下载地址与应用内置固定版本不一致，请更新应用后重试".into());
     }
     Ok(())
 }
 
+fn validate_video_depth_download(asset: &PinnedModelAsset, url: &str, task_id: &str) -> Result<(), String> {
+    if url != asset.url {
+        return Err("视频深度模型下载地址与应用内置固定版本不一致，请更新应用后重试".into());
+    }
+    if task_id.is_empty() || task_id.len() > 128
+        || !task_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return Err("传输标识无效".into());
+    }
+    Ok(())
+}
+
 /// 缓存和新下载都验证完整大小及 SHA-256；错误页、LFS 指针和截断文件不能视为已安装。
 /// None 表示文件缺失或内容不匹配；读取/取消错误保留为错误，不能当损坏文件直接删除。
-fn verified_speech_model_size(
+fn verified_pinned_model_size(
     path: &Path,
-    asset: &SpeechModelAsset,
+    asset: &PinnedModelAsset,
     content_type: Option<&str>,
     task_id: Option<&str>,
+    read_action: &str,
 ) -> Result<Option<u64>, String> {
     if content_type.is_some_and(|value| {
         matches!(value.split(';').next().unwrap_or_default().trim(),
@@ -181,13 +211,24 @@ fn verified_speech_model_size(
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(model_storage_error(&error, "读取语音模型")),
+        Err(error) => return Err(model_storage_error(&error, read_action)),
     };
-    if !metadata.file_type().is_file() || metadata.len() != asset.bytes {
+    if !metadata.is_file() || crate::path_policy::is_link_or_reparse(&metadata) || metadata.len() != asset.bytes {
         return Ok(None);
     }
-    let mut file = std::fs::File::open(path)
-        .map_err(|error| model_storage_error(&error, "读取语音模型"))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
+    }
+    let mut file = options.open(path).map_err(|error| model_storage_error(&error, read_action))?;
+    let metadata = file.metadata().map_err(|error| model_storage_error(&error, read_action))?;
+    if !metadata.is_file() || crate::path_policy::is_link_or_reparse(&metadata) || metadata.len() != asset.bytes {
+        return Ok(None);
+    }
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     let mut bytes = 0_u64;
@@ -195,8 +236,7 @@ fn verified_speech_model_size(
         if task_id.map(crate::file_transfer::is_cancelled).transpose()?.unwrap_or(false) {
             return Err("文件传输已取消".into());
         }
-        let read = file.read(&mut buffer)
-            .map_err(|error| model_storage_error(&error, "读取语音模型"))?;
+        let read = file.read(&mut buffer).map_err(|error| model_storage_error(&error, read_action))?;
         if read == 0 { break; }
         bytes += read as u64;
         if bytes > asset.bytes { return Ok(None); }
@@ -204,6 +244,15 @@ fn verified_speech_model_size(
     }
     Ok((bytes == asset.bytes && format!("{:x}", hasher.finalize()) == asset.sha256)
         .then_some(bytes))
+}
+
+fn verified_speech_model_size(
+    path: &Path,
+    asset: &PinnedModelAsset,
+    content_type: Option<&str>,
+    task_id: Option<&str>,
+) -> Result<Option<u64>, String> {
+    verified_pinned_model_size(path, asset, content_type, task_id, "读取语音模型")
 }
 
 fn validate_model_name(model_name: &str) -> Result<(), String> {
@@ -255,12 +304,20 @@ fn validate_onnx_file(path: &Path, content_type: Option<&str>) -> Result<u64, St
 
 #[tauri::command]
 pub async fn check_model_exists(model_name: String) -> Result<bool, String> {
+    let depth = video_depth_model_asset(&model_name);
+    if cfg!(not(windows)) && depth.is_some() {
+        return Ok(false);
+    }
     tauri::async_runtime::spawn_blocking(move || {
         validate_model_name(&model_name)?;
         let asset = speech_model_asset(&model_name);
         let models = models_dir().map_err(|error| {
             if asset.is_some() { "无法准备语音模型目录，请检查目录权限和磁盘空间".into() } else { error }
         })?;
+        if let Some(asset) = depth {
+            return verified_pinned_model_size(&models.join(&asset.name), asset, None, None, "读取视频深度模型")
+                .map(|size| size.is_some());
+        }
         let model_path = models.join(&model_name);
         if let Some(asset) = asset {
             return verified_speech_model_size(&model_path, asset, None, None)
@@ -338,19 +395,30 @@ async fn download_onnx_model_inner(
     task_id: String,
 ) -> Result<String, String> {
     validate_model_name(&model_name)?;
-    let asset = speech_model_asset(&model_name);
-    if let Some(asset) = asset { validate_speech_model_url(asset, &url)?; }
+    let depth = video_depth_model_asset(&model_name);
+    let speech = speech_model_asset(&model_name);
+    if let Some(asset) = depth {
+        if cfg!(not(windows)) {
+            return Err("当前平台尚未支持本地视频深度推理".into());
+        }
+        validate_video_depth_download(asset, &url, &task_id)?;
+    } else if let Some(asset) = speech {
+        validate_speech_model_url(asset, &url)?;
+    }
+    let asset = depth.or(speech);
     if crate::file_transfer::is_cancelled(&task_id)? { return Err("文件传输已取消".into()); }
     let models = models_dir().map_err(|error| {
         if asset.is_some() { "无法准备模型目录，请检查目录权限和磁盘空间".into() } else { error }
     })?;
     std::fs::create_dir_all(&models).map_err(|error| model_storage_error(&error, "创建模型目录"))?;
 
-    let dest = models.join(&model_name);
+    let dest = models.join(depth.map_or(model_name.as_str(), |asset| &asset.name));
     let cached_dest = dest.clone();
     let cached_task = task_id.clone();
     let cached_size = tauri::async_runtime::spawn_blocking(move || {
-        if let Some(asset) = asset {
+        if let Some(asset) = depth {
+            verified_pinned_model_size(&cached_dest, asset, None, Some(&cached_task), "读取视频深度模型")
+        } else if let Some(asset) = speech {
             verified_speech_model_size(&cached_dest, asset, None, Some(&cached_task))
         } else {
             Ok(cached_dest.is_file().then(|| validate_onnx_file(&cached_dest, None).ok()).flatten())
@@ -361,10 +429,12 @@ async fn download_onnx_model_inner(
     }
     match std::fs::symlink_metadata(&dest) {
         Ok(metadata) => {
-            if !metadata.file_type().is_file() {
+            if !metadata.is_file() || depth.is_some() && crate::path_policy::is_link_or_reparse(&metadata) {
                 return Err("模型目标不是普通文件，请检查模型目录后重试".into());
             }
-            std::fs::remove_file(&dest).map_err(|error| model_storage_error(&error, "清理无效模型缓存"))?;
+            if depth.is_none() {
+                std::fs::remove_file(&dest).map_err(|error| model_storage_error(&error, "清理无效模型缓存"))?;
+            }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(model_storage_error(&error, "读取模型缓存")),
@@ -443,13 +513,13 @@ fn model_source_failures(
     format!("{}失败：{}；{}失败：{}", label(first), first_message, label(second), second_message)
 }
 
-/// 沿用原子落盘；语音资源必须通过固定版本的完整 SHA-256 才可发布。
+/// 沿用原子落盘；固定资源必须通过完整 SHA-256 才可安装。
 async fn download_to_models_dir(
     app: tauri::AppHandle,
     task_id: String,
     url: String,
     dest: std::path::PathBuf,
-    asset: Option<&'static SpeechModelAsset>,
+    asset: Option<&'static PinnedModelAsset>,
 ) -> Result<crate::file_transfer::FileTransferResult, crate::file_transfer::DownloadFailure> {
     tauri::async_runtime::spawn_blocking(move || {
         // 普通 ONNX 的 GitHub 地址保留既有公开下载兜底；语音固定资产只走下方校验入口。
@@ -459,27 +529,57 @@ async fn download_to_models_dir(
                 |temp_path, metadata| validate_onnx_file(temp_path, metadata.content_type.as_deref()).map(|_| ()),
             ).map_err(|message| crate::file_transfer::DownloadFailure { message, retryable: false });
         }
-        crate::file_transfer::download_model_to_file_attempt(
-            &app,
-            &task_id,
-            &url,
-            &dest,
-            Some(asset.map_or(MAX_ONNX_MODEL_BYTES, |asset| asset.bytes)),
-            |temp_path, metadata| {
-                if let Some(asset) = asset {
-                    verified_speech_model_size(temp_path, asset, metadata.content_type.as_deref(), Some(&task_id))?
-                        .ok_or_else(|| "语音模型大小或 SHA-256 校验不符，文件未安装；请重试或检查下载源".to_string())
-                        .map(|_| ())
-                } else {
-                    validate_onnx_file(temp_path, metadata.content_type.as_deref()).map(|_| ())
-                }
-            },
-        )
+        let depth = asset.is_some_and(|asset| video_depth_model_asset(&asset.name).is_some());
+        // 独占传输到同目录暂存文件，校验通过后再替换损坏的深度模型缓存。
+        let staged = depth.then(|| dest.with_file_name(format!(".video-depth-{task_id}.staged")));
+        let max_bytes = Some(asset.map_or(MAX_ONNX_MODEL_BYTES, |asset| asset.bytes));
+        let validate_temp = |temp_path: &Path, metadata: &crate::file_transfer::DownloadMetadata| {
+            if let Some(asset) = asset.filter(|_| depth) {
+                verified_pinned_model_size(temp_path, asset, metadata.content_type.as_deref(), Some(&task_id), "读取视频深度模型")?
+                    .ok_or_else(|| "视频深度模型大小或 SHA-256 校验不符，文件未安装".to_string())
+                    .map(|_| ())
+            } else if let Some(asset) = asset {
+                verified_speech_model_size(temp_path, asset, metadata.content_type.as_deref(), Some(&task_id))?
+                    .ok_or_else(|| "语音模型大小或 SHA-256 校验不符，文件未安装；请重试或检查下载源".to_string())
+                    .map(|_| ())
+            } else {
+                validate_onnx_file(temp_path, metadata.content_type.as_deref()).map(|_| ())
+            }
+        };
+        let mut result = if let Some(staged) = &staged {
+            crate::file_transfer::download_to_file_attempt(&app, &task_id, &url, staged, max_bytes, None, validate_temp)
+                .map_err(|message| crate::file_transfer::DownloadFailure { message, retryable: false })?
+        } else {
+            crate::file_transfer::download_model_to_file_attempt(&app, &task_id, &url, &dest, max_bytes, validate_temp)?
+        };
+        if let Some(staged) = staged {
+            if let Err(message) = publish_video_depth_download(&staged, &dest, &task_id) {
+                let _ = std::fs::remove_file(&staged);
+                return Err(crate::file_transfer::DownloadFailure { message, retryable: false });
+            }
+            result.path = dest.to_string_lossy().into_owned();
+        }
+        Ok(result)
     })
     .await
     .map_err(|_| crate::file_transfer::DownloadFailure {
         message: "模型下载任务执行失败，请重试".into(), retryable: false,
     })?
+}
+
+fn publish_video_depth_download(staged: &Path, dest: &Path, task_id: &str) -> Result<(), String> {
+    if crate::file_transfer::is_cancelled(task_id)? {
+        return Err("文件传输已取消".into());
+    }
+    match std::fs::symlink_metadata(dest) {
+        Ok(metadata) if !metadata.is_file() || crate::path_policy::is_link_or_reparse(&metadata) => {
+            return Err("模型目标不是普通文件，请检查模型目录后重试".into());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(model_storage_error(&error, "读取模型缓存")),
+    }
+    std::fs::rename(staged, dest).map_err(|error| model_storage_error(&error, "安装视频深度模型"))
 }
 
 // ════════════════════════════════════════════════
@@ -998,6 +1098,25 @@ fn prepare_image_inference_paths(
         ));
     }
     Ok((model_path, output_path))
+}
+
+/// 本地视频深度时序推理。只允许主窗口提交固定规格的项目视频暂存任务。
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn onnx_video_depth(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    project_id: String,
+    source_path: String,
+    project_root: String,
+    task_id: String,
+    width: usize,
+    height: usize,
+    frame_count: usize,
+    crop: video_depth::Crop,
+) -> Result<Value, String> {
+    video_depth::extract(app, webview, project_id, source_path, project_root, task_id,
+        video_depth::DepthSpec { width, height, frame_count, crop }).await
 }
 
 // ════════════════════════════════════════════════

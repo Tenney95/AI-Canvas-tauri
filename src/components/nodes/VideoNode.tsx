@@ -18,6 +18,8 @@ import { acquireComfyMediaSource } from '../../services/comfyWorkflow/comfyMedia
 import VideoNodeToolbar, { type CaptureFramePosition } from './shared/VideoNodeToolbar';
 import NodeToolbarShell from './shared/NodeToolbarShell';
 import { useVideoAudioExtraction } from './shared/video/useVideoAudioExtraction';
+import { useVideoDepthExtraction } from './shared/video/useVideoDepthExtraction';
+import ModelDownloadDialog from '../shared/ModelDownloadDialog';
 import {
   acquireCanvasVideoPoster,
   releaseCanvasVideo,
@@ -521,6 +523,7 @@ function AIVideoNode({ id, data, selected }: { id: string; data: BaseNodeData; s
      ════════════════════════════════════════════ */
   const [isReversingPrompt, setIsReversingPrompt] = useState(false);
   const { isExtractingAudio, handleExtractAudio } = useVideoAudioExtraction(id, data.videoUrl);
+  const { depthProgress, handleExtractDepth, depthModelDialog } = useVideoDepthExtraction(id, data.videoUrl, data.filePath);
   const handleOpenFullscreen = useCallback(() => {
     if (!data.videoUrl && !data.thumbnailUrl) return;
     const compactVideo = videoRef.current;
@@ -995,6 +998,8 @@ function AIVideoNode({ id, data, selected }: { id: string; data: BaseNodeData; s
             onCaptureFrame={handleCaptureFrame}
             onExtractAudio={handleExtractAudio}
             isExtractingAudio={isExtractingAudio}
+            onExtractDepth={handleExtractDepth}
+            depthProgress={depthProgress}
             onFullscreen={handleOpenFullscreen}
             onCopyFile={handleCopyFile}
             onReversePrompt={handleReversePrompt}
@@ -1142,6 +1147,9 @@ function AIVideoNode({ id, data, selected }: { id: string; data: BaseNodeData; s
           ) : null)}
         </div>
       </FullscreenOverlay>
+      {(depthModelDialog.showPrompt || depthModelDialog.showDownloading) && (
+        <ModelDownloadDialog type="videoDepth" {...depthModelDialog} />
+      )}
     </div>
   );
 }

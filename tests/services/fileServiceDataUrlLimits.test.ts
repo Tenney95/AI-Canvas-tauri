@@ -11,19 +11,22 @@ const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   mkdir: vi.fn(),
   open: vi.fn(),
+  openNative: vi.fn(),
   readFile: vi.fn(),
   resolveUniqueDestPath: vi.fn(),
   stat: vi.fn(),
+  writeFile: vi.fn(),
   nativeComfy: vi.fn(() => false),
   nativeFetch: vi.fn(),
 }));
 
 vi.mock('@tauri-apps/plugin-fs', () => ({
   mkdir: mocks.mkdir,
+  open: mocks.openNative,
   readFile: mocks.readFile,
   rename: vi.fn(),
   stat: mocks.stat,
-  writeFile: vi.fn(),
+  writeFile: mocks.writeFile,
 }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: mocks.open, save: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
@@ -73,10 +76,39 @@ import {
   assertMediaDataUrlSize,
   assertMediaDataUrlWithinLimit,
   readFileToDataUrl,
+  saveBinaryToProjectData,
   uploadSourceFileToProject,
 } from '../../src/services/fileService';
+import { ProjectFileStaging } from '../../src/services/fs/projectFileStaging';
 
 afterEach(() => vi.unstubAllGlobals());
+
+it('recycles a staged binary file when the canvas becomes stale after writing', async () => {
+  const destination = 'D:/project/depth.mp4';
+  mocks.writeFile.mockClear();
+  mocks.ensureProjectDataDir.mockResolvedValue('D:/project');
+  mocks.resolveUniqueDestPath.mockResolvedValue(destination);
+  let current = true;
+  const write = vi.fn((bytes: Uint8Array) => {
+    current = false;
+    return Promise.resolve(bytes.length);
+  });
+  const close = vi.fn(async () => undefined);
+  mocks.openNative.mockResolvedValue({ write, close });
+  const recycle = vi.fn<(path: string) => Promise<void>>().mockResolvedValue(undefined);
+  const staging = new ProjectFileStaging(recycle);
+  const assertCurrent = () => { if (!current) throw new Error('stale canvas'); };
+
+  await expect(saveBinaryToProjectData(new Uint8Array([1, 2, 3]), 'project', 'depth.mp4', {
+    staging, assertCurrent, throwOnError: true,
+  })).rejects.toThrow('stale canvas');
+  expect(write).toHaveBeenCalledOnce();
+  expect(close).toHaveBeenCalledOnce();
+  expect(recycle).not.toHaveBeenCalled();
+  await staging.discard();
+  expect(recycle).toHaveBeenCalledExactlyOnceWith(destination);
+  expect(mocks.writeFile).not.toHaveBeenCalled();
+});
 
 describe('fileService Data URL 内存预算', () => {
   beforeEach(() => {
