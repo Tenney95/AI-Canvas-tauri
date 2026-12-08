@@ -178,6 +178,8 @@ export interface DramaAssetsSlice {
   unbindDramaAssetImage: (kind: DramaAssetKind, id: string) => void;
   /** 生成成功后：按 imageNodeId / dramaAssetId 回写 imageUrl，音频节点则刷新已绑定的角色声音 */
   syncDramaAssetImageFromNode: (imageNodeId: string, imageUrl: string) => void;
+  /** 打开画布后批量补绑：把带 dramaAssetId 且已出图但尚未入库的节点一次性回写进创作资产（母图优先、变体追加）。 */
+  syncAllDramaAssetImagesFromNodes: () => void;
   loadGlobalCharacters: () => Promise<void>;
   loadGlobalDramaAssets: () => Promise<void>;
   importGlobalDramaAssets: (assets: readonly DramaAsset[], options?: DramaAssetWriteOptions) => Promise<number>;
@@ -288,6 +290,170 @@ export interface DramaAssetsSlice {
     characterId: string,
     clipId: string,
   ) => string | null;
+}
+
+function applyDramaAssetImageSync(
+  lib: DramaAssetLibrary,
+  nodes: AppState['nodes'],
+  imageNodeId: string,
+  imageUrl: string,
+): { next: DramaAssetLibrary; changed: boolean } {
+  const node = nodes.find((n) => n.id === imageNodeId);
+  // 重新生成会换一份本地文件，绑定关系跟着节点走
+  const nodeFileIdentity = {
+    assetId: node?.data?.assetId as string | undefined,
+    relativePath: node?.data?.relativePath as string | undefined,
+    filePath: node?.data?.filePath as string | undefined,
+  };
+  let changed = false;
+
+  const syncList = <T extends DramaAsset>(list: T[]): T[] =>
+    list.map((item) => {
+      if (item.kind !== 'character') {
+        const visual = normalizeDramaVisualAsset(item);
+        const references = visual.referenceImages ?? [];
+        const matching = references.find((reference) =>
+          reference.sourceNodeId === imageNodeId
+          || (!!nodeFileIdentity.relativePath && reference.relativePath === nodeFileIdentity.relativePath),
+        );
+        const ownsNode = node?.data.dramaAssetId === item.id && node?.data.dramaAssetKind === item.kind;
+        if (!matching && (!ownsNode || references.length >= MAX_DRAMA_REFERENCE_IMAGES)) return item;
+        const now = Date.now();
+        const reference: DramaAssetReferenceImage = {
+          ...matching,
+          id: matching?.id ?? `reference-${generateId()}`,
+          label: matching?.label ?? node?.data.label ?? '',
+          prompt: matching?.prompt ?? node?.data.prompt ?? '',
+          ...nodeFileIdentity,
+          assetSource: undefined,
+          imageUrl,
+          sourceNodeId: imageNodeId,
+          createdAt: matching?.createdAt ?? now,
+          updatedAt: now,
+        };
+        const updated = syncDramaVisualAssetPrimary({
+          ...visual,
+          referenceImages: matching
+            ? references.map((entry) => entry.id === matching.id ? reference : entry)
+            : [...references, reference],
+          // 已有显式主图时（例如母场景四视图），后续变体只追加到参考图列表，不抢占主图。
+          primaryReferenceImageId: (item.referenceImages?.length ? visual.primaryReferenceImageId : undefined) || reference.id,
+          updatedAt: now,
+        });
+        if (matching && item.referenceImages && matching.imageUrl === imageUrl
+          && sameImageIdentity(matching, nodeFileIdentity) && !matching.assetSource
+          && item.primaryReferenceImageId === updated.primaryReferenceImageId
+          && item.imageNodeId === updated.imageNodeId && item.imageUrl === updated.imageUrl
+          && sameImageIdentity(item, updated) && item.imageAssetId === updated.imageAssetId
+          && item.imageRelativePath === updated.imageRelativePath) return item;
+        changed = true;
+        return updated as T;
+      }
+      // 音频节点重新生成后刷新已绑定的角色声音（同一节点不会既是图像又是音频来源）
+      const voiceClips: CharacterVoiceClip[] = item.voiceClips ?? [];
+      const matchingVoiceClip = voiceClips.find((clip) => clip.sourceNodeId === imageNodeId);
+      if (matchingVoiceClip) {
+        if (matchingVoiceClip.audioUrl === imageUrl) return item;
+        changed = true;
+        return {
+          ...item,
+          voiceClips: voiceClips.map((clip) =>
+            clip.sourceNodeId === imageNodeId
+              ? { ...clip, ...nodeFileIdentity, audioUrl: imageUrl, updatedAt: Date.now() }
+              : clip,
+          ),
+          updatedAt: Date.now(),
+        };
+      }
+      const matchingReference = item.referenceImages?.find((reference) =>
+        reference.sourceNodeId === imageNodeId
+        || (!!nodeFileIdentity.relativePath && reference.relativePath === nodeFileIdentity.relativePath),
+      );
+      if (item.imageNodeId === imageNodeId || matchingReference) {
+        const primary = item.referenceImages?.find((reference) => reference.id === item.primaryReferenceImageId) ?? item.referenceImages?.[0];
+        const syncPrimary = item.imageNodeId === imageNodeId || primary?.id === matchingReference?.id;
+        const matchedUnchanged = !matchingReference
+          || (matchingReference.imageUrl === imageUrl && sameImageIdentity(matchingReference, nodeFileIdentity));
+        if ((!syncPrimary || (item.imageUrl === imageUrl && sameImageIdentity(item, nodeFileIdentity)
+          && !item.imageAssetId && !item.imageRelativePath)) && matchedUnchanged) return item;
+        changed = true;
+        return {
+          ...item,
+          ...(syncPrimary ? { ...nodeFileIdentity, imageUrl, imageAssetId: undefined, imageRelativePath: undefined } : {}),
+          referenceImages: (item.referenceImages ?? []).map((reference) =>
+            reference.id === matchingReference?.id
+              ? { ...reference, ...nodeFileIdentity, imageUrl, sourceNodeId: reference.sourceNodeId ?? imageNodeId, updatedAt: Date.now() }
+              : reference,
+          ),
+          updatedAt: Date.now(),
+        };
+      }
+      return item;
+    });
+
+  const next: DramaAssetLibrary = {
+    ...lib,
+    characters: syncList(lib.characters),
+    scenes: syncList(lib.scenes),
+    props: syncList(lib.props),
+  };
+
+  // 按节点 data.dramaAssetId 补绑（一键创建与 00 总览画布换装/定妆路径兜底）
+  const dramaAssetId = node?.data?.dramaAssetId as string | undefined;
+  const dramaAssetKind = node?.data?.dramaAssetKind as DramaAssetKind | undefined;
+  if (dramaAssetId && dramaAssetKind === 'character') {
+    const asset = findDramaAssetByKind(next, dramaAssetKind, dramaAssetId) as DramaCharacter | undefined;
+    if (asset) {
+      const existingRefs = asset.referenceImages ?? [];
+      const alreadyTracked = existingRefs.some((ref) =>
+        ref.sourceNodeId === imageNodeId || (!!nodeFileIdentity.relativePath && ref.relativePath === nodeFileIdentity.relativePath),
+      );
+      if (!alreadyTracked && existingRefs.length > 0) {
+        if (existingRefs.length < MAX_DRAMA_REFERENCE_IMAGES) {
+          const now = Date.now();
+          const extraRef = {
+            id: `reference-${generateId()}`,
+            kind: 'other' as const,
+            prompt: node?.data.prompt ?? '',
+            ...nodeFileIdentity,
+            imageUrl,
+            sourceNodeId: imageNodeId,
+            createdAt: now,
+            updatedAt: now,
+          };
+          changed = true;
+          next.characters = next.characters.map((c) =>
+            c.id === dramaAssetId ? { ...c, referenceImages: [...existingRefs, extraRef], updatedAt: now } : c,
+          );
+        }
+      } else if (!alreadyTracked && (asset.imageNodeId !== imageNodeId || asset.imageUrl !== imageUrl || !sameImageIdentity(asset, nodeFileIdentity))) {
+        const now = Date.now();
+        const primaryRef = {
+          id: `reference-${generateId()}`,
+          kind: 'primary' as const,
+          prompt: node?.data.prompt ?? '',
+          ...nodeFileIdentity,
+          imageUrl,
+          sourceNodeId: imageNodeId,
+          createdAt: now,
+          updatedAt: now,
+        };
+        changed = true;
+        const bindPatch = {
+          ...nodeFileIdentity, imageNodeId, imageUrl,
+          imageAssetId: undefined, imageRelativePath: undefined,
+          referenceImages: [primaryRef], primaryReferenceImageId: primaryRef.id,
+          avatarReferenceImageId: asset.avatarReferenceImageId ?? primaryRef.id,
+          updatedAt: now,
+        };
+        next.characters = next.characters.map((c) =>
+          c.id === dramaAssetId ? { ...c, ...bindPatch } : c,
+        );
+      }
+    }
+  }
+
+  return { next, changed };
 }
 
 export const createDramaAssetsSlice: StateCreator<AppState, [], [], DramaAssetsSlice> = (set, get, api) => {
@@ -609,121 +775,36 @@ export const createDramaAssetsSlice: StateCreator<AppState, [], [], DramaAssetsS
   },
 
   syncDramaAssetImageFromNode: (imageNodeId, imageUrl) => {
-    const lib = get().dramaAssets;
-    const node = get().nodes.find((n) => n.id === imageNodeId);
-    // 重新生成会换一份本地文件，绑定关系跟着节点走
-    const nodeFileIdentity = {
-      assetId: node?.data?.assetId as string | undefined,
-      relativePath: node?.data?.relativePath as string | undefined,
-      filePath: node?.data?.filePath as string | undefined,
-    };
+    const result = applyDramaAssetImageSync(get().dramaAssets, get().nodes, imageNodeId, imageUrl);
+    if (!result.changed) return;
+    set({ dramaAssets: result.next });
+    silentSave(get);
+  },
+
+  syncAllDramaAssetImagesFromNodes: () => {
+    const nodes = get().nodes;
+    const isVariantNode = (id: string) => /-(?:scenevar|scene-rev|outfit|propvar)-/i.test(id);
+    const candidates = nodes
+      .filter((node) => {
+        const d = node.data;
+        if (!d?.dramaAssetId || !d?.dramaAssetKind) return false;
+        if (d.type !== 'ai-image' && d.type !== 'source-image') return false;
+        if (d.status !== 'success' && d.role !== 'source') return false;
+        return typeof d.imageUrl === 'string' && d.imageUrl.length > 0;
+      })
+      .sort((a, b) => Number(isVariantNode(a.id)) - Number(isVariantNode(b.id)));
+    if (candidates.length === 0) return;
+    let lib = get().dramaAssets;
     let changed = false;
-
-    const syncList = <T extends DramaAsset>(list: T[]): T[] =>
-      list.map((item) => {
-        if (item.kind !== 'character') {
-          const visual = normalizeDramaVisualAsset(item);
-          const references = visual.referenceImages ?? [];
-          const matching = references.find((reference) => reference.sourceNodeId === imageNodeId);
-          const ownsNode = node?.data.dramaAssetId === item.id && node?.data.dramaAssetKind === item.kind;
-          if (!matching && (!ownsNode || references.length >= MAX_DRAMA_REFERENCE_IMAGES)) return item;
-          const now = Date.now();
-          const reference: DramaAssetReferenceImage = {
-            ...matching,
-            id: matching?.id ?? `reference-${generateId()}`,
-            label: matching?.label ?? node?.data.label ?? '',
-            prompt: matching?.prompt ?? node?.data.prompt ?? '',
-            ...nodeFileIdentity,
-            assetSource: undefined,
-            imageUrl,
-            sourceNodeId: imageNodeId,
-            createdAt: matching?.createdAt ?? now,
-            updatedAt: now,
-          };
-          const updated = syncDramaVisualAssetPrimary({
-            ...visual,
-            referenceImages: matching
-              ? references.map((entry) => entry.id === matching.id ? reference : entry)
-              : [...references, reference],
-            // 已绑定的次参考只刷新自身；首次补绑才选择新图为主图。
-            primaryReferenceImageId: matching ? visual.primaryReferenceImageId : reference.id,
-            updatedAt: now,
-          });
-          if (matching && item.referenceImages && matching.imageUrl === imageUrl
-            && sameImageIdentity(matching, nodeFileIdentity) && !matching.assetSource
-            && item.primaryReferenceImageId === updated.primaryReferenceImageId
-            && item.imageNodeId === updated.imageNodeId && item.imageUrl === updated.imageUrl
-            && sameImageIdentity(item, updated) && item.imageAssetId === updated.imageAssetId
-            && item.imageRelativePath === updated.imageRelativePath) return item;
-          changed = true;
-          return updated as T;
-        }
-        // 音频节点重新生成后刷新已绑定的角色声音（同一节点不会既是图像又是音频来源）
-        const voiceClips: CharacterVoiceClip[] = item.voiceClips ?? [];
-        const matchingVoiceClip = voiceClips.find((clip) => clip.sourceNodeId === imageNodeId);
-        if (matchingVoiceClip) {
-          if (matchingVoiceClip.audioUrl === imageUrl) return item;
-          changed = true;
-          return {
-            ...item,
-            voiceClips: voiceClips.map((clip) =>
-              clip.sourceNodeId === imageNodeId
-                ? { ...clip, ...nodeFileIdentity, audioUrl: imageUrl, updatedAt: Date.now() }
-                : clip,
-            ),
-            updatedAt: Date.now(),
-          };
-        }
-        const matchingReference = item.referenceImages?.find((reference) => reference.sourceNodeId === imageNodeId);
-        if (item.imageNodeId === imageNodeId || matchingReference) {
-          const primary = item.referenceImages?.find((reference) => reference.id === item.primaryReferenceImageId) ?? item.referenceImages?.[0];
-          const syncPrimary = item.imageNodeId === imageNodeId || primary?.sourceNodeId === imageNodeId;
-          const referencesUnchanged = (item.referenceImages ?? []).every((reference) => (
-            reference.sourceNodeId !== imageNodeId || reference.imageUrl === imageUrl && sameImageIdentity(reference, nodeFileIdentity)
-          ));
-          if ((!syncPrimary || item.imageUrl === imageUrl && sameImageIdentity(item, nodeFileIdentity)
-            && !item.imageAssetId && !item.imageRelativePath) && referencesUnchanged) return item;
-          changed = true;
-          return {
-            ...item,
-            ...(syncPrimary ? { ...nodeFileIdentity, imageUrl, imageAssetId: undefined, imageRelativePath: undefined } : {}),
-            ...{
-              referenceImages: (item.referenceImages ?? []).map((reference) =>
-                reference.sourceNodeId === imageNodeId
-                  ? { ...reference, ...nodeFileIdentity, imageUrl, updatedAt: Date.now() }
-                  : reference,
-              ),
-            },
-            updatedAt: Date.now(),
-          };
-        }
-        return item;
-      });
-
-    const next: DramaAssetLibrary = {
-      ...lib,
-      characters: syncList(lib.characters),
-      scenes: syncList(lib.scenes),
-      props: syncList(lib.props),
-    };
-
-    // 按节点 data.dramaAssetId 补绑（一键创建路径兜底）
-    const dramaAssetId = node?.data?.dramaAssetId as string | undefined;
-    const dramaAssetKind = node?.data?.dramaAssetKind as DramaAssetKind | undefined;
-    if (dramaAssetId && dramaAssetKind === 'character') {
-      const asset = findDramaAssetByKind(next, dramaAssetKind, dramaAssetId);
-      if (asset && (asset.imageNodeId !== imageNodeId || asset.imageUrl !== imageUrl || !sameImageIdentity(asset, nodeFileIdentity))) {
+    for (const node of candidates) {
+      const res = applyDramaAssetImageSync(lib, nodes, node.id, node.data.imageUrl as string);
+      if (res.changed) {
+        lib = res.next;
         changed = true;
-        const bindPatch = { ...nodeFileIdentity, imageNodeId, imageUrl,
-          imageAssetId: undefined, imageRelativePath: undefined, updatedAt: Date.now() };
-        next.characters = next.characters.map((c) =>
-          c.id === dramaAssetId ? { ...c, ...bindPatch } : c,
-        );
       }
     }
-
     if (!changed) return;
-    set({ dramaAssets: next });
+    set({ dramaAssets: lib });
     silentSave(get);
   },
 

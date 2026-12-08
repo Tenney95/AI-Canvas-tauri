@@ -324,6 +324,7 @@ export async function applyImageBatchResults({
       imageWidth: item.persisted.width ?? item.result.width,
       imageHeight: item.persisted.height ?? item.result.height,
     });
+    store.syncDramaAssetImageFromNode?.(targetNodeId, item.persisted.mediaUrl);
     deliveredIndexes.add(item.index);
   });
 

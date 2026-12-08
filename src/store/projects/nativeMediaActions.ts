@@ -340,6 +340,13 @@ export function createNativeMediaActions(
             let historyFailure: unknown;
             try { get().commitToHistory(); } catch (error) { historyFailure = error; }
             try { set({ nodes: rebased }); } finally { get().incrementRevision(); }
+            if ((record.category === 'image' || record.category === 'audio') && typeof primaryMedia === 'string' && primaryMedia) {
+              queueMicrotask(() => {
+                if (nativeRuntime.get(get) === runtime && get().currentProjectId === record.canvasId) {
+                  get().syncDramaAssetImageFromNode(record.nodeId, primaryMedia);
+                }
+              });
+            }
             if (get().historyPanelOpen) void get().loadHistoryFromDb();
             if (historyFailure) throw historyFailure;
           } });

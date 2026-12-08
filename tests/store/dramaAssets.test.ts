@@ -12,7 +12,8 @@ import {
 } from '../../src/store/store.dramaAssets';
 import { filterHiddenCanvasElements } from '../../src/store/store.nodes';
 import type { CharacterActionMedia, DramaAsset, DramaCharacter, DramaProp, DramaScene } from '../../src/types/dramaAssets';
-import { emptyDramaAssetLibrary } from '../../src/types/dramaAssets';
+import { emptyDramaAssetLibrary, normalizeDramaAssetLibrary } from '../../src/types/dramaAssets';
+import { projectModelSourceToken } from '../../src/services/indexedDb/projectModelStagingRepository';
 import { sortCharactersForLibrary } from '../../src/services/characterOrder';
 import type { BaseNodeData } from '../../src/types';
 
@@ -386,6 +387,76 @@ describe('项目创作资产主图身份同步', () => {
       relativePath: 'regenerated.png', filePath: '/project/regenerated.png' });
     expect(current.referenceImages?.[1].assetSource).toBeUndefined();
     expect(current.imageAssetId).toBeUndefined();
+  });
+
+  it('打开总览画布时批量补绑已出图的场景/道具/换装，母图优先不让变体抢占主图且不重复导入同路径图', () => {
+    const existingCharRef = {
+      id: 'ref-char-main', kind: 'primary' as const, prompt: '',
+      imageUrl: 'asset://localhost/char-001.png', relativePath: 'media/media-img-char-001.png',
+      createdAt: 1, updatedAt: 1,
+    };
+    const char1 = sampleCharacter({
+      id: 'char-001', name: '陆拾', imageUrl: existingCharRef.imageUrl, relativePath: existingCharRef.relativePath,
+      referenceImages: [existingCharRef], primaryReferenceImageId: existingCharRef.id, avatarReferenceImageId: existingCharRef.id,
+    });
+    const scene1: DramaScene = {
+      kind: 'scene', id: 'scene-001', name: '凶宅客厅', key: '凶宅客厅', summary: '', visualNotes: '',
+      importance: 'main', source: 'ai', confirmed: true, createdAt: 1, updatedAt: 1, referenceImages: [],
+    };
+    const prop1: DramaProp = {
+      kind: 'prop', id: 'prop-001', name: '超大号保温杯', key: '超大号保温杯', summary: '', visualNotes: '',
+      importance: 'main', source: 'ai', confirmed: true, createdAt: 1, updatedAt: 1, referenceImages: [],
+    };
+    useAppStore.setState({
+      dramaAssets: normalizeDramaAssetLibrary({ ...emptyDramaAssetLibrary(), characters: [char1], scenes: [scene1], props: [prop1] }),
+      nodes: [
+        // 故意把变体节点排在母场景节点前面，验证母图优先成为主图
+        { id: 'node-setup-scenevar-scene-001-01', type: 'ai-image', position: { x: 0, y: 0 }, data: {
+          type: 'ai-image', label: '【同景变化】凶宅客厅·入夜胶带布防态', status: 'success',
+          imageUrl: 'asset://localhost/scene-var.png', relativePath: 'imports/scene-var.png',
+          dramaAssetId: 'scene-001', dramaAssetKind: 'scene',
+        } },
+        { id: 'node-setup-scene-001', type: 'ai-image', position: { x: 0, y: 0 }, data: {
+          type: 'ai-image', label: '【场景四视图】凶宅客厅', status: 'success',
+          imageUrl: 'asset://localhost/scene-main.png', relativePath: 'imports/scene-main.png',
+          dramaAssetId: 'scene-001', dramaAssetKind: 'scene',
+        } },
+        { id: 'node-setup-prop-001', type: 'ai-image', position: { x: 0, y: 0 }, data: {
+          type: 'ai-image', label: '【道具定妆】超大号保温杯', status: 'success',
+          imageUrl: 'asset://localhost/prop-1.png', relativePath: 'imports/prop-1.png',
+          dramaAssetId: 'prop-001', dramaAssetKind: 'prop',
+        } },
+        { id: 'node-setup-char-001', type: 'ai-image', position: { x: 0, y: 0 }, data: {
+          type: 'ai-image', label: '【人物定妆】陆拾', status: 'success',
+          imageUrl: 'asset://localhost/char-001.png', relativePath: 'media/media-img-char-001.png',
+          dramaAssetId: 'char-001', dramaAssetKind: 'character',
+        } },
+        { id: 'node-setup-outfit-char-001-01', type: 'ai-image', position: { x: 0, y: 0 }, data: {
+          type: 'ai-image', label: '【同人换装】陆拾·试睡全副武装', status: 'success',
+          imageUrl: 'asset://localhost/outfit-1.png', relativePath: 'imports/outfit-1.png',
+          dramaAssetId: 'char-001', dramaAssetKind: 'character',
+        } },
+      ],
+    });
+    useAppStore.getState().syncAllDramaAssetImagesFromNodes();
+    const { characters, scenes, props } = useAppStore.getState().dramaAssets;
+    expect(scenes[0].referenceImages).toHaveLength(2);
+    expect(scenes[0].imageNodeId).toBe('node-setup-scene-001');
+    expect(scenes[0].relativePath).toBe('imports/scene-main.png');
+    expect(props[0].referenceImages).toHaveLength(1);
+    expect(props[0].relativePath).toBe('imports/prop-1.png');
+    expect(characters[0].referenceImages).toHaveLength(2);
+    expect(characters[0].primaryReferenceImageId).toBe('ref-char-main');
+    expect(characters[0].referenceImages?.[1]).toMatchObject({ sourceNodeId: 'node-setup-outfit-char-001-01', relativePath: 'imports/outfit-1.png' });
+    // 回写后的库必须严格满足原生保存的 sameNormalized(normalizeDramaAssetLibrary) 等价校验（不触发 invalid-drama-assets）
+    const afterSync = useAppStore.getState().dramaAssets;
+    expect(projectModelSourceToken(JSON.parse(JSON.stringify(afterSync)))).toBe(
+      projectModelSourceToken(JSON.parse(JSON.stringify(normalizeDramaAssetLibrary(afterSync)))),
+    );
+    expect(useAppStore.getState().saveCurrentProjectSilent).toHaveBeenCalledOnce();
+    // 二次调用幂等不重复保存
+    useAppStore.getState().syncAllDramaAssetImagesFromNodes();
+    expect(useAppStore.getState().saveCurrentProjectSilent).toHaveBeenCalledOnce();
   });
 
   it('新增次参考不改变导入主图，替换当前参考或编辑主视觉同步完整身份', async () => {

@@ -239,7 +239,14 @@ async function activateNativeProject(set: ProjectSliceSet, get: ProjectSliceGet,
     ...view,
     ...(preserveHistory ? {} : { history: [], historyIndex: -1 }), dramaAssets,
   }));
-  if (canvas && !nativeProjectWriteBlock) void resumePendingTasks(activeId).catch(() => { /* 原缓存保留，下次原画布就绪再交付。 */ });
+  if (canvas && !nativeProjectWriteBlock) {
+    queueMicrotask(() => {
+      if (get().currentProjectId === activeId && !get().nativeProjectWriteBlock) {
+        get().syncAllDramaAssetImagesFromNodes();
+      }
+    });
+    void resumePendingTasks(activeId).catch(() => { /* 原缓存保留，下次原画布就绪再交付。 */ });
+  }
   return activeId;
 }
 
