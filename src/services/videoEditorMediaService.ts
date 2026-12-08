@@ -300,6 +300,71 @@ export interface VideoFrameCanvasSample {
   canvas: HTMLCanvasElement | OffscreenCanvas;
 }
 
+/** 在主视频轨上直接抽取一帧，返回的画布由调用方编码和释放。 */
+export async function decodeVideoFrameAt(
+  source: string,
+  targetTime: number | 'last',
+  maxDimension: number,
+  signal: AbortSignal,
+): Promise<VideoFrameCanvasSample | null> {
+  if (!Number.isInteger(maxDimension) || maxDimension <= 0) throw new Error('抽帧尺寸必须是正整数');
+  if (targetTime !== 'last' && !Number.isFinite(targetTime)) throw new Error('抽帧时间点无效');
+  signal.throwIfAborted();
+  const input = await createVideoInput(source);
+  let disposed = false;
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    input.dispose();
+  };
+  signal.addEventListener('abort', dispose, { once: true });
+  let sample: VideoFrameCanvasSample | null = null;
+  try {
+    signal.throwIfAborted();
+    const track = await input.getPrimaryVideoTrack();
+    signal.throwIfAborted();
+    if (!track) return null;
+    const decodable = await track.canDecode();
+    signal.throwIfAborted();
+    if (!decodable) return null;
+
+    const [firstTimestamp, end] = await Promise.all([track.getFirstTimestamp(), track.computeDuration()]);
+    signal.throwIfAborted();
+    const { displayWidth, displayHeight } = track;
+    const start = Math.max(0, firstTimestamp);
+    if (![firstTimestamp, end, displayWidth, displayHeight].every(Number.isFinite)
+      || end < start || displayWidth <= 0 || displayHeight <= 0) return null;
+
+    // 主视频轨的结束位置是开区间，整段媒体时长可能还包括更长的音轨。
+    const last = Math.max(start, end - 0.000001);
+    const requestedTime = targetTime === 'last' ? last : Math.min(last, Math.max(start, targetTime));
+    const limit = Math.min(maxDimension, Math.max(1, Math.round(Math.max(displayWidth, displayHeight))));
+    const dimensions = displayWidth >= displayHeight ? { width: limit } : { height: limit };
+    const sink = new CanvasSink(track, { ...dimensions, fit: 'contain', poolSize: 0 });
+    for await (const frame of sink.canvasesAtTimestamps([requestedTime])) {
+      if (frame) {
+        sample = {
+          requestedTime, actualTime: frame.timestamp, duration: frame.duration,
+          width: frame.canvas.width, height: frame.canvas.height, canvas: frame.canvas,
+        };
+      }
+      break;
+    }
+    signal.throwIfAborted();
+    return sample;
+  } catch (error) {
+    if (sample) {
+      sample.canvas.width = 1;
+      sample.canvas.height = 1;
+    }
+    signal.throwIfAborted();
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', dispose);
+    dispose();
+  }
+}
+
 /** 顺序处理小尺寸视频帧；调用方必须在下一轮前消费 canvas，不保留池中的画布。 */
 export async function* iterateVideoFrames(
   input: Input,

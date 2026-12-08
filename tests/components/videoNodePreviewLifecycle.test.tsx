@@ -12,7 +12,8 @@ const driver = vi.hoisted(() => ({
   effects: [] as Array<{ deps?: readonly unknown[]; cleanup?: () => void }>,
   pending: [] as Array<() => void>, stateIndex: 0, refIndex: 0, effectIndex: 0,
   callbacks: [] as Array<{ callback: unknown; deps?: readonly unknown[] }>, upload: vi.fn(),
-  acquire: vi.fn(), ready: vi.fn(), seek: vi.fn(), rerender: undefined as (() => void) | undefined,
+  acquire: vi.fn(), ready: vi.fn(), seek: vi.fn(), present: vi.fn(), decodeFrame: vi.fn(),
+  downloadVideo: vi.fn(), saveFrame: vi.fn(), drawFrame: vi.fn(), rerender: undefined as (() => void) | undefined,
   editorSubscriber: undefined as EditorSubscriber | undefined, editorBindingCurrent: false,
   transitionImports: 0, transitionLoadStarted: undefined as (() => void) | undefined,
   transitionLoadGate: undefined as Promise<void> | undefined,
@@ -63,7 +64,7 @@ vi.mock('../../src/hooks/useCanvasNodeLod', () => ({ useCanvasNodeLodProtection:
 vi.mock('../../src/components/nodes/shared/useNodeRename', () => ({ useNodeRename: () => ({ displayLabel: 'Video', handleRename: vi.fn() }) }));
 vi.mock('../../src/components/nodes/shared/useSourceFileUpload', () => ({ useSourceFileUpload: () => ({ isUploading: false, handleUpload: driver.upload }) }));
 vi.mock('../../src/services/fileService', () => ({
-  downloadUrlAndSave: vi.fn(), saveDataUrlToProjectData: vi.fn(), buildNodeFileName: () => 'frame.jpg',
+  downloadUrlAndSave: driver.downloadVideo, saveDataUrlToProjectData: driver.saveFrame, buildNodeFileName: () => 'frame.jpg',
   isTauriEnv: () => true, saveBinaryToProjectData: driver.saveAudio,
 }));
 vi.mock('../../src/services/clipboardService', () => ({ copyFile: vi.fn() }));
@@ -80,7 +81,8 @@ vi.mock('../../src/services/videoEditorWindowService', async (original) => ({
   },
 }));
 vi.mock('../../src/store/store.utils', () => ({ blobToDataUrl: async () => 'data:image/jpeg;base64,frame', derivedNodePlacement: () => ({ position: { x: 0, y: 0 } }) }));
-vi.mock('../../src/utils/videoSeek', () => ({ seekVideoTo: driver.seek }));
+vi.mock('../../src/services/videoEditorMediaService', () => ({ decodeVideoFrameAt: driver.decodeFrame }));
+vi.mock('../../src/utils/videoSeek', () => ({ seekVideoTo: driver.seek, afterVideoFramePresented: driver.present }));
 vi.mock('../../src/components/shared/VideoPlayer', () => ({ default: 'VideoPlayer' }));
 
 class FakeVideo {
@@ -90,6 +92,8 @@ class FakeVideo {
   play = vi.fn(() => { this.paused = false; return Promise.resolve(); });
   pause = vi.fn(() => { this.paused = true; });
   load = vi.fn();
+  addEventListener = vi.fn();
+  removeEventListener = vi.fn();
   getAttribute = () => this.src;
   removeAttribute = vi.fn((_name: string) => { this.src = ''; this.readyState = 0; });
 }
@@ -132,6 +136,10 @@ function deferred<T>() {
   const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
   return { promise, resolve, reject };
 }
+function frameCanvas() {
+  return { width: 1280, height: 720, getContext: () => ({ drawImage: driver.drawFrame }),
+    toBlob: (callback: (blob: Blob) => void) => callback(new Blob(['frame'], { type: 'image/jpeg' })) };
+}
 function render() {
   driver.stateIndex = driver.refIndex = driver.effectIndex = 0;
   driver.callbacks = [];
@@ -163,6 +171,14 @@ beforeEach(async () => {
   driver.acquire.mockReset().mockReturnValue(new Promise(() => {}));
   driver.ready.mockReset().mockResolvedValue(undefined);
   driver.seek.mockReset().mockImplementation(async (video: FakeVideo, time: number) => { video.currentTime = time; });
+  driver.present.mockReset().mockImplementation((_video: FakeVideo, callback: () => void) => {
+    callback();
+    return () => {};
+  });
+  driver.decodeFrame.mockReset().mockResolvedValue(null);
+  driver.downloadVideo.mockReset();
+  driver.saveFrame.mockReset();
+  driver.drawFrame.mockReset();
   driver.upload.mockReset().mockResolvedValue(null);
   driver.extractAudio.mockReset();
   driver.saveAudio.mockReset().mockResolvedValue({ assetUrl: 'asset://extracted.m4a', filePath: 'extracted.m4a' });
@@ -194,8 +210,7 @@ beforeEach(async () => {
     vi.doMock(`../../src/components/nodes/shared/${name}`, () => ({ default: name }));
   }
   vi.doMock('../../src/components/shared/FullscreenOverlay', () => ({ default: 'FullscreenOverlay' }));
-  vi.stubGlobal('document', { createElement: () => ({ width: 0, height: 0, getContext: () => ({ drawImage: vi.fn() }),
-    toBlob: (callback: (blob: Blob) => void) => callback(new Blob(['frame'])) }) });
+  vi.stubGlobal('document', { createElement: (tag: string) => tag === 'video' ? new FakeVideo() : frameCanvas() });
   Node = (await import('../../src/components/nodes/VideoNode')).default as unknown as typeof Node;
 });
 
@@ -651,6 +666,7 @@ describe('video node demand loading', () => {
     const completion = (named('VideoNodeToolbar').props.onCaptureFrame as () => Promise<void>)();
     expect(store.addNode).not.toHaveBeenCalled();
     expect(store.showToast).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(driver.ready).toHaveBeenCalled());
     store.currentProjectId = 'project-b';
     render();
     expect((driver.ready.mock.calls[0][1] as AbortSignal).aborted).toBe(true);
@@ -676,12 +692,20 @@ describe('video node demand loading', () => {
 
   it('completes a requested frame capture once delayed video pixels become ready', async () => {
     const ready = deferred<void>();
+    const presented = deferred<() => void>();
     driver.ready.mockReturnValue(ready.promise);
+    driver.present.mockImplementation((_video: FakeVideo, callback: () => void) => {
+      presented.resolve(callback);
+      return () => {};
+    });
     selected = true;
     render();
     const completion = (named('VideoNodeToolbar').props.onCaptureFrame as () => Promise<void>)();
     expect(store.addNode).not.toHaveBeenCalled();
     ready.resolve();
+    const present = await presented.promise;
+    expect(store.addNode).not.toHaveBeenCalled();
+    present();
     await completion;
     expect(store.addNode).toHaveBeenCalledOnce();
     expect(store.addNode.mock.calls[0][0].data.imageUrl).toBe('data:image/jpeg;base64,frame');
@@ -692,9 +716,10 @@ describe('video node demand loading', () => {
     driver.seek.mockReturnValue(seek.promise);
     selected = true;
     render();
+    requestPlayback();
+    compact!.pause();
     const completion = (named('VideoNodeToolbar').props.onCaptureFrame as () => Promise<void>)();
-    await Promise.resolve();
-    expect(driver.seek).toHaveBeenCalled();
+    await vi.waitFor(() => expect(driver.seek).toHaveBeenCalled());
     const signal = driver.ready.mock.calls[0][1] as AbortSignal;
     (named('VideoPlayer').props.onPause as () => void)();
     selected = false;
@@ -715,8 +740,7 @@ describe('video node demand loading', () => {
     requestPlayback();
     compact!.currentTime = 4;
     const completion = (named('VideoNodeToolbar').props.onCaptureFrame as () => Promise<void>)();
-    await Promise.resolve();
-    expect(driver.seek).toHaveBeenCalled();
+    await vi.waitFor(() => expect(driver.seek).toHaveBeenCalled());
     store.nodes[0].data = { ...store.nodes[0].data, videoUrl: 'asset://new.mp4' };
     render();
     requestPlayback();
@@ -727,6 +751,67 @@ describe('video node demand loading', () => {
     expect(compact!.currentTime).toBe(1);
     expect(store.addNode).not.toHaveBeenCalled();
     expect(store.showToast).not.toHaveBeenCalled();
+  });
+
+  it.each([['first', 0], ['current', 4], ['last', 'last']] as const)(
+    'requests decoded %s pixels at the right time without moving the playing video', async (position, time) => {
+      const canvas = frameCanvas();
+      driver.decodeFrame.mockResolvedValue({ canvas });
+      driver.saveFrame.mockResolvedValue({ assetUrl: 'asset://frames/frame.jpg', filePath: 'frames/frame.jpg' });
+      selected = true;
+      render();
+      requestPlayback();
+      compact!.currentTime = 4;
+      await (named('VideoNodeToolbar').props.onCaptureFrame as (kind: typeof position) => Promise<void>)(position);
+      expect(driver.decodeFrame).toHaveBeenCalledExactlyOnceWith('asset://video.mp4', time, 1280, expect.any(AbortSignal));
+      expect(driver.seek).not.toHaveBeenCalled();
+      expect(compact!.currentTime).toBe(4);
+      expect(compact!.paused).toBe(false);
+      expect(driver.saveFrame).toHaveBeenCalledExactlyOnceWith('data:image/jpeg;base64,frame', 'project-a', 'frame.jpg');
+      expect(store.addNode).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'ai-image', data: expect.objectContaining({ imageUrl: 'asset://frames/frame.jpg', imageWidth: 1280, imageHeight: 720 }),
+      }));
+      expect(canvas.width).toBe(1);
+    },
+  );
+
+  it('discards an independently decoded frame after the source changes', async () => {
+    const decoded = deferred<{ canvas: ReturnType<typeof frameCanvas> }>();
+    driver.decodeFrame.mockReturnValue(decoded.promise);
+    selected = true;
+    render();
+    const completion = (named('VideoNodeToolbar').props.onCaptureFrame as () => Promise<void>)();
+    await vi.waitFor(() => expect(driver.decodeFrame).toHaveBeenCalled());
+    store.nodes[0].data = { ...store.nodes[0].data, videoUrl: 'asset://replacement.mp4' };
+    render();
+    const canvas = frameCanvas();
+    decoded.resolve({ canvas });
+    await completion;
+    expect((driver.decodeFrame.mock.calls[0][3] as AbortSignal).aborted).toBe(true);
+    expect(canvas.width).toBe(1);
+    expect(driver.saveFrame).not.toHaveBeenCalled();
+    expect(store.addNode).not.toHaveBeenCalled();
+  });
+
+  it('localizes a CORS-restricted source and decodes the same clicked frame from the saved file', async () => {
+    const remoteUrl = 'https://example.test/video.mp4';
+    const savedUrl = 'asset://saved-video.mp4';
+    driver.decodeFrame.mockResolvedValueOnce(null).mockResolvedValueOnce({ canvas: frameCanvas() });
+    driver.drawFrame.mockImplementation(() => { throw new DOMException('Canvas may not be exported', 'SecurityError'); });
+    driver.downloadVideo.mockResolvedValue({ assetUrl: savedUrl, filePath: 'saved-video.mp4' });
+    store.nodes[0].data.videoUrl = remoteUrl;
+    selected = true;
+    render();
+    requestPlayback();
+    compact!.currentTime = 3;
+    await (named('VideoNodeToolbar').props.onCaptureFrame as () => Promise<void>)();
+    expect(driver.downloadVideo).toHaveBeenCalledExactlyOnceWith(remoteUrl, 'project-a', 'video-source');
+    expect(driver.decodeFrame.mock.calls.map(([url, time]) => [url, time])).toEqual([[remoteUrl, 3], [savedUrl, 3]]);
+    expect(compact!.currentTime).toBe(3);
+    expect(store.updateNodeData).toHaveBeenCalledWith('video', {
+      videoUrl: savedUrl, filePath: 'saved-video.mp4', sourceUrl: remoteUrl,
+    });
+    expect(store.addNode).toHaveBeenCalledOnce();
   });
 
   it('does not emit reverse-prompt frames after the source revision changes while loading', async () => {
