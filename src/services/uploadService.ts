@@ -3,7 +3,7 @@
  * 将 asset://localhost/... 或 data:... 等本地媒体转为模型可读取的 URL
  *
  * 上传策略：
- *  - APIMart 连接 → /uploads/images（仅图片，需 API Key）
+ *  - APIMart 连接 → /uploads/images、/uploads/audios、/uploads/videos（需 API Key）
  *  - ToAPIs 连接 → 当前站点 /uploads/{images,videos,audios}（仅使用该连接 Key）
  *  - LibAPI 连接 → /v1/files（仅使用该连接 Key）
  *  - MiniMax 官方连接 → /v1/files/upload（返回当前连接的 mm_file 素材引用）
@@ -76,7 +76,7 @@ type UploadConnection = Readonly<Pick<ApiProviderConfig, 'catalogId' | 'baseUrl'
 }>;
 
 function dedicatedUploadForKind(policy: Readonly<ProviderPolicy>, kind: MediaDataUrlKind): ProviderPolicy['upload'] {
-  return policy.upload === 'apimart' && kind !== 'image' ? undefined : policy.upload;
+  return policy.upload === 'apimart' && kind === 'other' ? undefined : policy.upload;
 }
 
 function captureUploadConnection(provider: string, kind: MediaDataUrlKind = 'image'): UploadConnection {
@@ -722,23 +722,49 @@ async function uploadToMinimax(url: string, connection: UploadConnection, kind: 
 
 // ── APIMart 上传 ──
 
-async function uploadToApimart(url: string, apimartConfig: UploadConnection, signal?: AbortSignal, source?: UploadIdentity['source']): Promise<string> {
-  const apiKey = apimartConfig?.apiKey?.trim() || '';
-  const uploadBaseUrl = (apimartConfig?.baseUrl || DEFAULT_UPLOAD_BASE).trim().replace(/\/+$/, '');
+const APIMART_UPLOAD_PATHS = {
+  image: '/uploads/images',
+  audio: '/uploads/audios?retention_days=3',
+  video: '/uploads/videos?retention_days=3',
+} as const;
+
+async function uploadToApimart(
+  url: string,
+  connection: UploadConnection,
+  signal: AbortSignal,
+  source: UploadIdentity['source'],
+  beforeUpload: () => void,
+): Promise<string> {
+  const { kind, apiKey } = connection;
+  if (kind === 'other') throw new Error('APIMart 参考素材上传仅支持图片、音频和视频');
+  const label = kind === 'image' ? '图片' : mediaKindLabel(kind);
+  const uploadBaseUrl = (connection.baseUrl || DEFAULT_UPLOAD_BASE).trim().replace(/\/+$/, '');
 
   if (!apiKey) {
-    throw new Error('未配置 APIMart 的 API Key，无法上传图片\n请在「设置 → API Key → APIMart」中配置');
+    throw new Error(`未配置 APIMart 的 API Key，无法上传${label}\n请在「设置 → API Key → APIMart」中配置`);
   }
 
-  const original = await urlToBlob(url, 'image', undefined, signal, source, false);
-  const blob = await prepareApimartImageUpload(original.blob, signal);
-  const ext = blob.type === 'image/png' ? 'png' : blob.type === 'image/jpeg' ? 'jpg' : original.ext;
-  signal?.throwIfAborted();
+  const original = await urlToBlob(url, kind, undefined, signal, source, false);
+  let blob = original.blob;
+  let ext = original.ext;
+  if (kind === 'image') {
+    blob = await prepareApimartImageUpload(blob, signal);
+    ext = blob.type === 'image/png' ? 'png' : blob.type === 'image/jpeg' ? 'jpg' : ext;
+  } else {
+    const limitMiB = kind === 'audio' ? 15 : 50;
+    if (!blob.size) throw new Error(`APIMart ${label}文件为空`);
+    if (blob.size > limitMiB * 1024 * 1024) {
+      throw new Error(`APIMart ${label}单个文件不能超过 ${limitMiB} MiB`);
+    }
+    ext = publicUploadExtension(url, kind, ext);
+  }
 
   const formData = new FormData();
   formData.append('file', blob, `canvas-upload-${Date.now()}.${ext}`);
 
-  const resp = await corsSafeFetch(`${uploadBaseUrl}/uploads/images`, {
+  signal.throwIfAborted();
+  beforeUpload();
+  const resp = await corsSafeFetch(`${uploadBaseUrl}${APIMART_UPLOAD_PATHS[kind]}`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${apiKey}` },
     body: formData,
@@ -747,13 +773,13 @@ async function uploadToApimart(url: string, apimartConfig: UploadConnection, sig
 
   if (!resp.ok) {
     const errBody = await resp.text().catch(() => '');
-    throw new Error(`图片上传失败 (${resp.status}): ${redactModelProtocolErrorText(errBody, apiKey).slice(0, 200)}`);
+    throw new Error(`${label}上传失败 (${resp.status}): ${redactModelProtocolErrorText(errBody, apiKey).slice(0, 200)}`);
   }
 
-  const result = (await resp.json()) as { url?: unknown };
-  signal?.throwIfAborted();
-  if (typeof result.url !== 'string' || !isRemoteMediaUrl(result.url)) {
-    throw new Error('图片上传失败: 未返回有效公网 URL');
+  const result = (await resp.json()) as { url?: unknown } | null;
+  signal.throwIfAborted();
+  if (typeof result?.url !== 'string' || !isRemoteMediaUrl(result.url)) {
+    throw new Error(`${label}上传失败: 未返回有效公网 URL`);
   }
 
   return result.url;
@@ -1039,7 +1065,8 @@ async function uploadReference(
       : upload === 'minimax'
       ? await uploadToMinimax(url, connection, kind, minimaxPurpose, operationSignal, identity.source, metasoVideo ? provider : undefined)
       : upload === 'apimart'
-      ? await uploadToApimart(url, connection, operationSignal, identity.source)
+      ? await uploadToApimart(url, connection, operationSignal, identity.source,
+        () => assertUploadConnection(provider, connection))
       : await uploadToUguu(url, kind, operationSignal, identity.source));
 
     // 写入双层缓存（2.5 小时有效期）
