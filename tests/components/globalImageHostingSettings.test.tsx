@@ -98,13 +98,15 @@ beforeEach(() => {
 });
 
 describe('全局图床设置', () => {
-  it('内置三类媒体服务后增加自定义，国内会员服务在前，默认 Uguu，取消不保存', () => {
-    expect(text(tree)).toContain('图床 · Uguu');
+  it('全局图床默认未配置，国内会员服务在前，取消不保存', () => {
+    expect(text(tree)).toContain('图床 · 未配置');
     click('配置');
     const select = elements(tree).find((item) => item.type === 'hosting-select')!;
-    expect(select.props.value).toBe('uguu');
-    expect(elements(select.props.children).filter((item) => item.type === 'option').map((item) => item.props.value))
-      .toEqual(['bohe', 'uguu', 'catbox', 'imagekit', 'cloudinary', 'custom']);
+    const options = elements(select.props.children).filter((item) => item.type === 'option');
+    expect(select.props.value).toBe('');
+    expect(options[0].props).toMatchObject({ value: '', disabled: true });
+    expect(options.slice(1).map((item) => item.props.value)).toEqual(['bohe', 'catbox', 'imagekit', 'cloudinary', 'custom']);
+    expect(elements(tree).find((item) => item.type === 'button' && text(item.props.children) === '保存图床设置')!.props.disabled).toBe(true);
     expect(text(tree)).toContain('视频 64 MiB');
     choose('imagekit'); key('draft-key'); click('取消');
     expect(driver.update).not.toHaveBeenCalled();
@@ -189,6 +191,24 @@ describe('全局图床设置', () => {
     expect(driver.state.config.imageHosting).toEqual(legacy);
     expect(driver.update).not.toHaveBeenCalled();
     expect(driver.persist).not.toHaveBeenCalled(); expect(driver.remove).not.toHaveBeenCalled();
+  });
+
+  it('旧 Uguu 选择提示重新配置，只有明确选择并保存后才使用新服务', async () => {
+    const uguu: ImageHostingConfig = { enabled: true, uploadUrl: 'https://uguu.se/upload.php', fileField: 'files[]',
+      responseUrlPath: 'files[0].url', auth: 'none' };
+    const legacy: GlobalImageHostingConfig = { provider: 'uguu', configs: { uguu } };
+    driver.state.config.imageHosting = legacy;
+    render();
+    expect(text(tree)).toContain('Uguu 已从应用移除，请重新选择图床');
+    click('配置');
+    expect(elements(tree).find((item) => item.type === 'hosting-select')!.props.value).toBe('');
+    click('保存图床设置'); await settle();
+    expect(driver.state.config.imageHosting).toBe(legacy);
+    expect(driver.persist).not.toHaveBeenCalled();
+    choose('catbox'); click('保存图床设置'); await settle();
+    expect(driver.state.config.imageHosting).toMatchObject({ provider: 'catbox', configs: { uguu } });
+    expect(driver.persist).toHaveBeenCalledOnce();
+    expect(driver.remove).not.toHaveBeenCalled();
   });
 
   it('Cloudinary 旧图片端点升级为 auto，保留 Cloud name 和预设且不改原草稿对象', async () => {

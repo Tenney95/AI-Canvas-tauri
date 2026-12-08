@@ -2,9 +2,23 @@
  * uploadServiceMemory — 回归测试：uploadService 内存上传治理。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { GlobalImageHostingConfig } from '../../src/types/imageHosting';
+
+const hostingUrl = 'https://uploads.example/reference';
+const configuredHosting: GlobalImageHostingConfig = {
+  provider: 'custom',
+  configs: { custom: {
+    enabled: true, uploadUrl: hostingUrl, fileField: 'file', responseUrlPath: 'files[0].url', auth: 'none',
+  } },
+};
+
+type HostingProxyEvent =
+  | { event: 'meta'; status: number; headers: [string, string][] }
+  | { event: 'chunk'; body: string }
+  | { event: 'done' };
 
 const mocks = vi.hoisted(() => ({
-  getState: vi.fn(() => ({ config: { providers: {} } })),
+  getState: vi.fn<() => { config: { providers: object; imageHosting?: GlobalImageHostingConfig } }>(),
   assertMediaDataUrlSize: vi.fn((bytes: number, kind: string) => {
     const limits: Record<string, number> = {
       image: 32 * 1024 * 1024,
@@ -26,7 +40,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../src/store/useAppStore', () => ({
   useAppStore: {
-    getState: mocks.getState,
+    getState: () => ({ config: { imageHosting: configuredHosting, ...mocks.getState().config } }),
   },
 }));
 vi.mock('../../src/services/fs/core', () => ({
@@ -51,7 +65,17 @@ vi.mock('../../src/services/fileService', () => ({
   isMediaDataUrl: (value: string) => /^data:/i.test(value),
   readFileToDataUrl: vi.fn(),
 }));
-vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
+vi.mock('@tauri-apps/api/core', () => ({
+  Channel: class { onmessage?: (event: HostingProxyEvent) => void },
+  invoke: async (command: string, args: { onEvent?: { onmessage?: (event: HostingProxyEvent) => void } }) => {
+    const response = await mocks.invoke(command, args) as { status: number; body: string };
+    if (command !== 'proxy_stream_fetch' || !args.onEvent) return response;
+    const channel = args.onEvent;
+    channel.onmessage?.({ event: 'meta', status: response.status, headers: [['content-type', 'application/json']] });
+    channel.onmessage?.({ event: 'chunk', body: response.body });
+    channel.onmessage?.({ event: 'done' });
+  },
+}));
 vi.mock('@tauri-apps/plugin-fs', () => ({ lstat: mocks.lstat }));
 vi.mock('../../src/services/fs/assetImageMetadata', () => ({ fingerprintAssetImage: mocks.fingerprintAssetImage }));
 
@@ -75,6 +99,7 @@ describe('uploadService 内存上传治理', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.getState.mockReturnValue({ config: { providers: {} } });
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
     mocks.lstat.mockRejectedValue(new Error('文件指纹不可用'));
     mocks.fingerprintAssetImage.mockReset();
     const storage = new Map<string, string>();
@@ -91,12 +116,27 @@ describe('uploadService 内存上传治理', () => {
 
   it('Blob 超过媒体预算时不进入 multipart 和 Tauri IPC', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => responseFor({
-      size: 8 * 1024 * 1024 + 1,
-      type: 'application/octet-stream',
+      size: 32 * 1024 * 1024 + 1,
+      type: 'image/png',
     } as Blob)));
 
-    await expect(uploadToRemote('asset://localhost/large.bin', '', 'other'))
+    await expect(uploadToRemote('asset://localhost/large.png', '', 'image'))
       .rejects.toThrow('超过内存转换上限');
+    expect(mocks.invoke).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: '没有配置', imageHosting: undefined },
+    { name: '旧全局 Uguu', imageHosting: { provider: 'uguu', configs: {} } as const },
+  ])('$name 时需要公网链接的本地素材在缓存和上传前报错', async ({ imageHosting }) => {
+    mocks.getState.mockReturnValue({ config: { providers: {}, imageHosting } });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const readCache = vi.spyOn(localStorage, 'getItem');
+
+    await expect(uploadToRemote('asset://localhost/no-hosting.png')).rejects.toThrow(/选择|配置/);
+    expect(readCache).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
     expect(mocks.invoke).not.toHaveBeenCalled();
   });
 
@@ -213,7 +253,7 @@ describe('uploadService 内存上传治理', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const firstBody = mocks.invoke.mock.calls[0]?.[1]?.req?.body as string;
     expect(() => atob(firstBody)).not.toThrow();
-    expect(atob(firstBody)).toContain('Content-Disposition: form-data; name="files[]"');
+    expect(atob(firstBody)).toContain('Content-Disposition: form-data; name="file"');
     expect(atob(firstBody)).toContain(String.fromCharCode(...fileBytes));
   });
 
@@ -222,6 +262,7 @@ describe('uploadService 内存上传治理', () => {
     ['video', 'mp4', 'video/mp4', '/uploads/videos?retention_days=3'],
     ['image', 'png', 'image/png', '/uploads/images'],
   ] as const)('APIMart %s 本地素材经当前连接 multipart 上传', async (kind, extension, mime, endpoint) => {
+    vi.stubGlobal('window', undefined);
     const baseUrl = 'https://api.apib.ai/v1';
     const source = `asset://localhost/素材.${extension}`;
     const result = `https://cdn.example/apimart/reference.${extension}`;
@@ -250,6 +291,7 @@ describe('uploadService 内存上传治理', () => {
     ['audio', 15 * 1024 * 1024, 'audio/wav'],
     ['video', 50 * 1024 * 1024, 'video/mp4'],
   ] as const)('APIMart %s 超过接口文件上限时在上传请求前拒绝', async (kind, limit, mime) => {
+    vi.stubGlobal('window', undefined);
     const source = `asset://localhost/${kind}-large`;
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(responseFor({ size: limit + 1, type: mime } as Blob));
     mocks.getState.mockReturnValue({ config: { providers: { apimart: { apiKey: 'fixture-current-key' } } } });
@@ -261,6 +303,7 @@ describe('uploadService 内存上传治理', () => {
   });
 
   it('APIMart 音频额度不足时停止并脱敏，已公开的素材直链仍原样交给生成接口', async () => {
+    vi.stubGlobal('window', undefined);
     const source = 'asset://localhost/额度测试.wav';
     const apiKey = 'fixture-private-audio-key';
     const publicUrl = 'https://cdn.example/reference.wav?clip=123';
@@ -296,7 +339,7 @@ describe('uploadService 内存上传治理', () => {
     const hosted = 'https://cdn.example/editor-custom-frame.webp';
     mocks.invoke.mockResolvedValueOnce({ status: 200, body: btoa(JSON.stringify({ success: true, files: [{ url: hosted }] })) });
     await expect(resolveImageUrlsSequentially([firstFrame], 'tianhe')).resolves.toEqual([hosted]);
-    expect(mocks.invoke).toHaveBeenCalledWith('proxy_fetch', { req: expect.objectContaining({ url: 'https://uguu.se/upload.php' }) });
+    expect(mocks.invoke).toHaveBeenCalledWith('proxy_stream_fetch', expect.objectContaining({ req: expect.objectContaining({ url: hostingUrl }) }));
   });
 
   it('Data URL scheme 大小写不能绕过预算和 publicUrl 上传', async () => {
@@ -317,7 +360,7 @@ describe('uploadService 内存上传治理', () => {
       'image',
       '图片参考',
     );
-    expect(mocks.invoke).toHaveBeenCalledWith('proxy_fetch', expect.any(Object));
+    expect(mocks.invoke).toHaveBeenCalledWith('proxy_stream_fetch', expect.any(Object));
   });
 
   it('Data URL 超长 header 在生成缓存键和 multipart 前被拒绝', async () => {
@@ -352,7 +395,7 @@ describe('uploadService 内存上传治理', () => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     mocks.invoke.mockImplementation(async (command: string) => {
-      if (command !== 'proxy_fetch') return true;
+      if (command !== 'proxy_stream_fetch') return true;
       await gate;
       return {
         status: 200,
@@ -368,7 +411,7 @@ describe('uploadService 内存上传治理', () => {
       'https://cdn.example/shared.png',
       'https://cdn.example/shared.png',
     ]);
-    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'proxy_fetch')).toHaveLength(1);
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'proxy_stream_fetch')).toHaveLength(1);
   });
 
   it('同源并发中单个消费者取消不会中止其他消费者', async () => {
@@ -378,7 +421,7 @@ describe('uploadService 内存上传治理', () => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     mocks.invoke.mockImplementation(async (command: string) => {
-      if (command !== 'proxy_fetch') return true;
+      if (command !== 'proxy_stream_fetch') return true;
       await gate;
       return {
         status: 200,
@@ -400,7 +443,7 @@ describe('uploadService 内存上传治理', () => {
 
     release();
     await expect(survivor).resolves.toBe('https://cdn.example/still-shared.png');
-    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'proxy_fetch')).toHaveLength(1);
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'proxy_stream_fetch')).toHaveLength(1);
     expect(mocks.invoke.mock.calls.some(([command]) => command === 'cancel_proxy_fetch')).toBe(false);
   });
 
@@ -413,7 +456,7 @@ describe('uploadService 内存上传治理', () => {
     const failureGate = new Promise<void>((resolve) => { releaseFailure = resolve; });
     let proxyCalls = 0;
     mocks.invoke.mockImplementation(async (command: string) => {
-      if (command !== 'proxy_fetch') return true;
+      if (command !== 'proxy_stream_fetch') return true;
       proxyCalls += 1;
       if (proxyCalls === 1) {
         await failureGate;
@@ -446,7 +489,7 @@ describe('uploadService 内存上传治理', () => {
     }))));
     let proxyCalls = 0;
     mocks.invoke.mockImplementation(async (command: string) => {
-      if (command !== 'proxy_fetch') return true;
+      if (command !== 'proxy_stream_fetch') return true;
       proxyCalls += 1;
       return {
         status: 200,
@@ -547,7 +590,7 @@ describe('uploadService 内存上传治理', () => {
       success: true, files: [{ url: 'https://cdn.example/custom-same-name' }],
     })) });
     await expect(uploadToRemote('data:image/png;base64,BAUG', provider)).resolves.toBe('https://cdn.example/custom-same-name');
-    expect(mocks.invoke).toHaveBeenCalledWith('proxy_fetch', { req: expect.objectContaining({ url: 'https://uguu.se/upload.php' }) });
+    expect(mocks.invoke).toHaveBeenCalledWith('proxy_stream_fetch', expect.objectContaining({ req: expect.objectContaining({ url: hostingUrl }) }));
   });
 
   it('外部取消会调用 cancel_proxy_fetch 真正停止原生上传', async () => {
@@ -567,14 +610,14 @@ describe('uploadService 内存上传治理', () => {
       'asset://localhost/cancel-source.png', '', 'image', controller.signal,
     );
     await vi.waitFor(() => expect(
-      mocks.invoke.mock.calls.some(([command]) => command === 'proxy_fetch'),
+      mocks.invoke.mock.calls.some(([command]) => command === 'proxy_stream_fetch'),
     ).toBe(true));
     controller.abort(new DOMException('用户取消', 'AbortError'));
 
     await expect(task).rejects.toMatchObject({ name: 'AbortError' });
     await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith(
       'cancel_proxy_fetch',
-      expect.objectContaining({ requestId: expect.stringMatching(/^media-upload-/) }),
+      expect.objectContaining({ requestId: expect.stringMatching(/^proxy-/) }),
     ));
   });
 
@@ -582,28 +625,28 @@ describe('uploadService 内存上传治理', () => {
     vi.stubGlobal('fetch', vi.fn(async () => responseFor(new Blob([new Uint8Array([21, 22, 23])], {
       type: 'image/png',
     }))));
-    let finishArrayBuffer: (buffer: ArrayBuffer) => void = () => undefined;
-    const arrayBufferSpy = vi.spyOn(Blob.prototype, 'arrayBuffer').mockImplementationOnce(
-      () => new Promise<ArrayBuffer>((resolve) => { finishArrayBuffer = resolve; }),
+    let finishRead: (result: ReadableStreamReadResult<Uint8Array>) => void = () => undefined;
+    const readSpy = vi.spyOn(ReadableStreamDefaultReader.prototype, 'read').mockImplementationOnce(
+      () => new Promise<ReadableStreamReadResult<Uint8Array>>((resolve) => { finishRead = resolve; }),
     );
     const controller = new AbortController();
     try {
       const task = uploadToRemote(
         'asset://localhost/cancel-before-encoding.png', '', 'image', controller.signal,
       );
-      await vi.waitFor(() => expect(arrayBufferSpy).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(readSpy).toHaveBeenCalledOnce());
       controller.abort(new DOMException('取消 multipart', 'AbortError'));
       await expect(task).rejects.toMatchObject({ name: 'AbortError' });
-      finishArrayBuffer(new Uint8Array([21, 22, 23]).buffer);
+      finishRead({ value: new Uint8Array([21, 22, 23]), done: false });
       for (let index = 0; index < 4; index += 1) await Promise.resolve();
       expect(mocks.bytePartsToBase64Async).not.toHaveBeenCalled();
-      expect(mocks.invoke).not.toHaveBeenCalledWith('proxy_fetch', expect.anything());
+      expect(mocks.invoke).not.toHaveBeenCalledWith('proxy_stream_fetch', expect.anything());
     } finally {
-      arrayBufferSpy.mockRestore();
+      readSpy.mockRestore();
     }
   });
 
-  it('120 秒超时会真正中止原生代理，底层结算后才释放队列', async () => {
+  it('120 秒超时会中止原生代理并允许后续素材上传', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('fetch', vi.fn(async () => responseFor(new Blob([new Uint8Array([16, 17, 18])], {
       type: 'image/png',
@@ -627,12 +670,12 @@ describe('uploadService 内存上传治理', () => {
     const task = uploadToRemote('asset://localhost/timeout-source.png');
     const timeoutRejection = expect(task).rejects.toThrow('媒体上传等待超过 120 秒');
     // Blob／multipart 准备还要经过真实异步任务，不能靠固定微任务次数判断请求已启动。
-    await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('proxy_fetch', expect.anything()));
+    await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('proxy_stream_fetch', expect.anything()));
     await vi.advanceTimersByTimeAsync(UPLOAD_TIMEOUT_MS);
     await timeoutRejection;
     expect(mocks.invoke).toHaveBeenCalledWith(
       'cancel_proxy_fetch',
-      expect.objectContaining({ requestId: expect.stringMatching(/^media-upload-/) }),
+      expect.objectContaining({ requestId: expect.stringMatching(/^proxy-/) }),
     );
     await vi.advanceTimersByTimeAsync(0);
     keepProxyPending = false;
@@ -640,42 +683,36 @@ describe('uploadService 内存上传治理', () => {
       .resolves.toBe('https://cdn.example/after-timeout.png');
   });
 
-  it('原生 invoke 未结算时保持受控隔离，不会提前启动下一个大上传', async () => {
+  it('本机素材读取未结算时保持受控隔离，不会提前启动下一个大上传', async () => {
     vi.useFakeTimers();
-    vi.stubGlobal('fetch', vi.fn(async () => responseFor(new Blob([new Uint8Array([31, 32, 33])], {
+    const loaded = responseFor(new Blob([new Uint8Array([31, 32, 33])], {
       type: 'image/png',
-    }))));
-    let rejectStuckProxy: (reason: unknown) => void = () => undefined;
-    let proxyCalls = 0;
-    mocks.invoke.mockImplementation((command: string) => {
-      if (command === 'cancel_proxy_fetch') return Promise.resolve(true);
-      proxyCalls += 1;
-      if (proxyCalls === 1) {
-        return new Promise((_, reject) => { rejectStuckProxy = reject; });
-      }
-      return Promise.resolve({
-        status: 200,
-        body: btoa(JSON.stringify({
-          success: true,
-          files: [{ url: 'https://cdn.example/after-isolation.png' }],
-        })),
-      });
-    });
+    }));
+    let rejectStuckRead: (reason: unknown) => void = () => undefined;
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectStuckRead = reject; }))
+      .mockResolvedValue(loaded);
+    vi.stubGlobal('fetch', fetchMock);
+    mocks.invoke.mockResolvedValue({ status: 200, body: btoa(JSON.stringify({
+      success: true, files: [{ url: 'https://cdn.example/after-isolation.png' }],
+    })) });
 
     const stuck = uploadToRemote('asset://localhost/stuck-native.png');
     const stuckRejection = expect(stuck).rejects.toThrow('媒体上传等待超过 120 秒');
-    await vi.waitFor(() => expect(proxyCalls).toBe(1));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     await vi.advanceTimersByTimeAsync(UPLOAD_TIMEOUT_MS);
     await stuckRejection;
 
     const isolated = uploadToRemote('asset://localhost/must-not-overlap.png');
     await expect(isolated).rejects.toThrow('已隔离新上传');
-    expect(proxyCalls).toBe(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(mocks.invoke).not.toHaveBeenCalled();
 
-    rejectStuckProxy(new Error('模拟原生层最终结算'));
+    rejectStuckRead(new Error('模拟素材读取最终结算'));
     await vi.advanceTimersByTimeAsync(0);
     await expect(uploadToRemote('asset://localhost/after-isolation.png'))
       .resolves.toBe('https://cdn.example/after-isolation.png');
-    expect(proxyCalls).toBe(2);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
   });
 });

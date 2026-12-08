@@ -48,23 +48,34 @@ fn magi_gateway_task_transport_is_scoped_to_model_routes() {
     )));
 }
 
-#[test]
-fn macos_proxy_fallback_is_scoped_to_the_fixed_uguu_upload_endpoints() {
-    for endpoint in ["https://uguu.se/upload.php", "https://uguu.se/upload"] {
-        assert!(is_uguu_upload(&test_request(endpoint.into(), "POST")));
-        assert!(!is_uguu_upload(&test_request(endpoint.into(), "GET")));
-    }
-    for url in [
-        "http://uguu.se/upload",
-        "http://uguu.se/upload.php",
-        "https://uguu.se/upload?output=text",
-        "https://uguu.se/upload.php?output=text",
-        "https://uguu.se/upload.php/",
-        "https://uguu.se.example/upload",
-        "https://api.example/upload",
-    ] {
-        assert!(!is_uguu_upload(&test_request(url.into(), "POST")));
-    }
+#[tokio::test]
+async fn custom_upload_keeps_multipart_body_and_native_transport_diagnostics() {
+    let state = ProxyHttpState::new().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/upload.php", listener.local_addr().unwrap());
+    let mut request = test_request(url.clone(), "POST");
+    request.upload_diagnostic_id = Some("custom-upload".into());
+    request.headers.push(("Content-Type".into(), "multipart/form-data; boundary=fixture".into()));
+    let body = "--fixture\r\nContent-Disposition: form-data; name=\"media\"\r\n\r\nfixture\r\n--fixture--\r\n";
+    request.body = Some(base64::engine::general_purpose::STANDARD.encode(body));
+    let user_agent = upload_diagnostic_user_agent(&request).unwrap();
+    let server = serve_test_responses(listener, vec![
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".into(),
+    ]);
+
+    let response = send_proxy_request(&state, request).await.unwrap();
+    let diagnostics = upload_response_diagnostics(&response, &state.upload_proxy_snapshot, user_agent);
+    assert_eq!(diagnostics.http_version, "HTTP/1.1");
+    assert_eq!(diagnostics.final_url, url);
+    assert_eq!(diagnostics.user_agent, "AI-Canvas/0.1");
+    assert_eq!(diagnostics.proxy_policy, "reqwest automatic; actual route not exposed");
+    assert_eq!(response.bytes().await.unwrap().as_ref(), b"ok");
+
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("POST /upload.php "));
+    assert!(requests[0].to_ascii_lowercase().contains("\r\ncontent-type: multipart/form-data; boundary=fixture\r\n"));
+    assert!(requests[0].ends_with(body));
 }
 
 #[test]
@@ -278,7 +289,7 @@ async fn public_downloads_follow_cross_origin_redirects_without_automatic_refere
         let target_server = serve_test_responses(target, vec![
             "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".into(),
         ]);
-        let (response, _) = send_proxy_request(&state, request).await.unwrap();
+        let response = send_proxy_request(&state, request).await.unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK);
         assert_eq!(source_server.join().unwrap().len(), 1);
         let requests = target_server.join().unwrap();
@@ -298,7 +309,7 @@ async fn same_origin_307_preserves_headers_and_post_body() {
         "HTTP/1.1 307 Temporary Redirect\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".into(),
     ]);
-    let (response, _) = send_proxy_request(&state, request).await.unwrap();
+    let response = send_proxy_request(&state, request).await.unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     let requests = server.join().unwrap();
     assert_eq!(requests.len(), 2);

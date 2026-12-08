@@ -7,7 +7,7 @@ vi.mock('../../src/services/providerSecretService', () => ({
 }));
 vi.mock('../../src/services/ai/httpTransport', () => ({ corsSafeFetch: mocks.fetch }));
 
-import { deleteImageHostingCredential, persistImageHosting, uploadCustomImage, validateImageHosting } from '../../src/services/imageHostingService';
+import { assertImageHostingEndpointAvailable, deleteImageHostingCredential, persistImageHosting, uploadCustomImage, validateImageHosting } from '../../src/services/imageHostingService';
 import { IMAGE_HOSTING_TEMPLATES, PUBLIC_IMAGE_HOSTING_TEMPLATES, normalizeGlobalImageHostingConfig, resolveGlobalImageHosting } from '../../src/services/imageHostingTemplates';
 
 const ref = 'secret:image-host/01234567-0123-4123-8123-0123456789ab';
@@ -56,11 +56,12 @@ describe('自定义图床合同', () => {
     expect(mocks.fetch).toHaveBeenCalledOnce();
   });
 
-  it('内置通用服务之外可自定义接口，国内会员 API 在前且默认仍为 Uguu', () => {
+  it('内置通用服务之外可自定义接口，国内会员 API 在前，无默认图床', () => {
     expect(PUBLIC_IMAGE_HOSTING_TEMPLATES.map((item) => item.id))
-      .toEqual(['bohe', 'uguu', 'catbox', 'imagekit', 'cloudinary', 'custom']);
+      .toEqual(['bohe', 'catbox', 'imagekit', 'cloudinary', 'custom']);
     expect(new Set(PUBLIC_IMAGE_HOSTING_TEMPLATES.map((item) => item.id)).size).toBe(PUBLIC_IMAGE_HOSTING_TEMPLATES.length);
-    expect(resolveGlobalImageHosting().uploadUrl).toBe('https://uguu.se/upload.php');
+    expect(IMAGE_HOSTING_TEMPLATES.map((item) => item.id)).toEqual(['apimart', 'toapis', 'libapi']);
+    expect(() => resolveGlobalImageHosting()).toThrow('未配置全局图床');
     expect(resolveGlobalImageHosting({ provider: 'bohe', configs: {} }).maxFileBytes).toBe(30_000_000);
   });
 
@@ -142,10 +143,11 @@ describe('自定义图床合同', () => {
     await expect(uploadCustomImage(blob, 'reference.png', member)).rejects.toThrow('未返回有效');
   });
 
-  it('全局缺省使用 Uguu，配置损坏或沿用模型密钥时不能静默换站', () => {
-    const legacy = { ...resolveGlobalImageHosting(), uploadUrl: 'https://uguu.se/upload' };
-    expect(resolveGlobalImageHosting({ provider: 'uguu', configs: { uguu: legacy } }).uploadUrl).toBe('https://uguu.se/upload.php');
-    expect(resolveGlobalImageHosting({ provider: 'custom', configs: { custom: legacy } }).uploadUrl).toBe('https://uguu.se/upload');
+  it('旧 Uguu、配置损坏或沿用模型密钥时不能静默换站', () => {
+    const legacy = { ...base, uploadUrl: 'https://uguu.se/upload' };
+    const saved = { provider: 'uguu', configs: { uguu: legacy } } as const;
+    expect(() => resolveGlobalImageHosting(saved)).toThrow('Uguu 已从应用移除');
+    expect(saved.configs.uguu).toBe(legacy);
     expect(() => resolveGlobalImageHosting({ provider: 'unknown', configs: {} } as never)).toThrow('重新选择');
     expect(() => resolveGlobalImageHosting({ provider: 'catbox', configs: { catbox: { ...base, enabled: false } } })).toThrow('已停用');
     expect(() => resolveGlobalImageHosting({ provider: 'imagekit', configs: { imagekit: { ...base, credentialSource: 'connection' } } })).toThrow('自己的密钥');
@@ -154,7 +156,25 @@ describe('自定义图床合同', () => {
     expect(resolveGlobalImageHosting({ provider: 'catbox', configs: {} }).formFields![0].value).toBe('fileupload');
   });
 
-  it.each(['bohe', 'uguu', 'catbox', 'imagekit', 'cloudinary'] as const)('%s 三类素材共用已选服务的上传合同，不携带模型 Key', async (provider) => {
+  it.each(['/upload', '/upload.php'])('旧 Uguu %s 在保存、缓存复用或上传前提示更换地址', async (path) => {
+    const connection = { apiKey: 'model-key', baseUrl: 'https://uguu.se/' };
+    const legacy: ImageHostingConfig = { ...base, uploadUrl: `https://uguu.se${path}`, auth: 'bearer', credentialRef: ref };
+    const saved = resolveGlobalImageHosting({ provider: 'custom', configs: { custom: legacy } });
+    const legacyConnection = { ...legacy, uploadUrl: `{{baseUrl}}${path}` };
+    expect(() => assertImageHostingEndpointAvailable(saved)).toThrow('更换上传地址');
+    expect(() => assertImageHostingEndpointAvailable(legacyConnection, connection.baseUrl)).toThrow('更换上传地址');
+    await expect(persistImageHosting(saved, 'replacement-key')).rejects.toThrow('更换上传地址');
+    await expect(uploadCustomImage(blob, 'reference.png', legacyConnection, undefined, { connection })).rejects.toThrow('更换上传地址');
+    expect(() => assertImageHostingEndpointAvailable({ ...legacy, enabled: false })).not.toThrow();
+    expect(() => assertImageHostingEndpointAvailable({ ...legacy, uploadUrl: `https://uguu.se.example${path}` })).not.toThrow();
+    expect(() => assertImageHostingEndpointAvailable({ ...legacy, uploadUrl: 'incomplete-address' })).not.toThrow();
+    expect(mocks.write).not.toHaveBeenCalled();
+    expect(mocks.read).not.toHaveBeenCalled();
+    expect(mocks.remove).not.toHaveBeenCalled();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['bohe', 'catbox', 'imagekit', 'cloudinary'] as const)('%s 三类素材共用已选服务的上传合同，不携带模型 Key', async (provider) => {
     let config = resolveGlobalImageHosting({ provider, configs: {} });
     if (config.auth !== 'none') config = { ...config, credentialRef: ref };
     if (provider === 'bohe') config = { ...config, uploadUrl: 'https://member.example/api/upload/' };
@@ -163,8 +183,7 @@ describe('自定义图床合同', () => {
     for (const kind of ['image', 'video', 'audio'] as const) {
       const extension = kind === 'image' ? 'png' : kind === 'video' ? 'mp4' : 'wav';
       const url = `https://cdn.example/reference.${extension}`;
-      const payload = provider === 'uguu' ? { success: true, files: [{ url }] }
-        : provider === 'cloudinary' ? { secure_url: url }
+      const payload = provider === 'cloudinary' ? { secure_url: url }
         : provider === 'bohe' ? { status: 'success', url } : { url };
       mocks.fetch.mockResolvedValueOnce(provider === 'catbox' ? new Response(url) : json(payload));
       expect(await uploadCustomImage(new Blob([kind], { type: `${kind}/${extension}` }), `reference.${extension}`, config, undefined,
@@ -271,18 +290,17 @@ describe('自定义图床合同', () => {
     ['apimart', '/uploads/images', 'file', { url: 'https://cdn.example/image.png' }],
     ['toapis', '/uploads/images', 'file', { success: true, data: { url: 'https://cdn.example/image.png' } }],
     ['libapi', '/files', 'file', { url: 'https://cdn.example/image.png' }],
-    ['uguu', 'https://uguu.se/upload.php', 'files[]', { success: true, files: [{ url: 'https://cdn.example/image.png' }] }],
   ] as const)('%s 模板遵循内置请求字段、响应路径及连接身份', async (id, path, field, payload) => {
     const config = structuredClone(IMAGE_HOSTING_TEMPLATES.find((item) => item.id === id)!.config);
     const connection = { baseUrl: 'https://relay.example/team/v1/', apiKey: 'current-connection-key' };
     mocks.fetch.mockResolvedValueOnce(json(payload));
     expect(await uploadCustomImage(blob, 'reference.png', config, undefined, { connection })).toBe('https://cdn.example/image.png');
     const [url, init] = mocks.fetch.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe(id === 'uguu' ? path : `https://relay.example/team/v1${path}`);
+    expect(url).toBe(`https://relay.example/team/v1${path}`);
     const form = init.body as FormData;
     expect(form.get(String(field))).toBeInstanceOf(Blob);
     expect(form.get('purpose')).toBe(id === 'toapis' ? 'generation' : null);
-    expect(new Headers(init.headers).get('Authorization')).toBe(id === 'uguu' ? null : 'Bearer current-connection-key');
+    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer current-connection-key');
     expect(mocks.read).not.toHaveBeenCalled();
   });
 

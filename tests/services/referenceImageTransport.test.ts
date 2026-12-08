@@ -10,6 +10,9 @@ vi.mock('../../src/services/providerSecretService', async (original) => ({
 }));
 vi.mock('@tauri-apps/api/core', async (original) => ({
   ...await original<object>(), invoke: mocks.invoke, isTauri: () => mocks.optimizerNative,
+  Channel: class {
+    onmessage: (message: unknown) => void = () => undefined;
+  },
 }));
 vi.mock('../../src/services/fs/core', async (original) => ({
   ...await original<object>(), isTauriEnv: () => mocks.native,
@@ -69,6 +72,13 @@ function publicHostingResponse(provider: PublicImageHostingProvider, url: string
   return provider === 'catbox' ? new Response(url) : json(provider === 'cloudinary' ? { secure_url: url }
     : provider === 'bohe' ? { status: 'success', url } : provider === 'custom' ? { data: { url } } : { url });
 }
+function selectCustomHosting(): ImageHostingConfig {
+  const config = publicHostingFixture('custom');
+  useAppStore.setState((state) => ({ config: { ...state.config,
+    imageHosting: { provider: 'custom', configs: { custom: config } },
+  } }));
+  return config;
+}
 const asDataUrl = async (blob: Blob) => `data:${blob.type};base64,${Buffer.from(await blob.arrayBuffer()).toString('base64')}`;
 const imageMarker = async (blob: Blob) => new Uint8Array(await blob.slice(41, 42).arrayBuffer())[0];
 async function assertPreparedPng(blob: Blob, marker: number) {
@@ -85,6 +95,22 @@ async function optimizePng(command: string, input: ArrayBuffer): Promise<ArrayBu
 const decode = vi.fn();
 const encode = vi.fn();
 const localFetch = vi.fn();
+
+async function mockNativeHostingResponse(status: number, body: string, headers: [string, string][]) {
+  mocks.native = true;
+  vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+  const { corsSafeFetch } = await vi.importActual<typeof import('../../src/services/ai/httpTransport')>(
+    '../../src/services/ai/httpTransport',
+  );
+  mocks.transport.mockImplementation(corsSafeFetch);
+  mocks.invoke.mockImplementation(async (command, payload) => {
+    if (command === 'cancel_proxy_fetch') return;
+    if (command !== 'proxy_stream_fetch') return optimizePng(command, payload);
+    payload.onEvent.onmessage({ event: 'meta', status, headers });
+    payload.onEvent.onmessage({ event: 'chunk', body });
+    payload.onEvent.onmessage({ event: 'done' });
+  });
+}
 
 beforeEach(() => {
   vi.resetAllMocks(); mocks.native = false; mocks.optimizerNative = true;
@@ -698,14 +724,47 @@ describe('全局托管覆盖图片、视频和音频', () => {
     expect(mocks.invoke).not.toHaveBeenCalled();
   });
 
-  it.each(['scdn', 'picui', 'helloimg', 'imgurl', 'imgbb', 'freeimage'] as const)('旧图片专用候选 %s 要求重新选择，不静默换服务', async (provider) => {
+  it.each(['scdn', 'picui', 'helloimg', 'imgurl', 'imgbb', 'freeimage', 'uguu'] as const)('旧图床 %s 要求重新选择，不静默换服务', async (provider) => {
     useAppStore.setState((state) => ({ config: { ...state.config, imageHosting: { provider, configs: {} } } }));
     await expect(uploadToRemote('data:audio/mpeg;base64,MDEy', 'legacy-image-only-global', 'audio')).rejects.toThrow('重新选择');
     expect(mocks.transport).not.toHaveBeenCalled(); expect(localFetch).not.toHaveBeenCalled();
   });
 
+  it('未选择全局图床时先提示配置，无须公网链接的素材继续可用', async () => {
+    useAppStore.setState((state) => ({ config: { ...state.config, imageHosting: undefined } }));
+    const provider = 'unconfigured-hosting-connection';
+    const local = 'data:audio/mpeg;base64,NDI=';
+    const remote = 'https://media.example/voice.mp3';
+    await expect(resolveMediaReferenceUrl(local, { provider, kind: 'audio', mode: 'publicUrl' })).rejects.toThrow('未配置全局图床');
+    await expect(resolveMediaReferenceUrl(local, { provider, kind: 'audio', mode: 'dataUrl' })).resolves.toBe(local);
+    await expect(resolveMediaReferenceUrl(remote, { provider, kind: 'audio', mode: 'publicUrl' })).resolves.toBe(remote);
+    expect(mocks.transport).not.toHaveBeenCalled();
+    expect(localFetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['https://uguu.se/upload', 'https://uguu.se/upload.php'])('旧图床地址 %s 在读取缓存前被拒绝', async (uploadUrl) => {
+    const provider = 'retired-hosting-connection';
+    const oldConfig = { ...publicHostingFixture('custom'), uploadUrl };
+    useAppStore.setState((state) => ({ config: { ...state.config,
+      imageHosting: { provider: 'custom', configs: { custom: oldConfig } },
+      providers: { ...state.config.providers,
+        [provider]: { name: '旧图床连接', apiKey: 'fixture', catalogId: 'custom-openai', imageHosting: oldConfig },
+      },
+    } }));
+    const getItem = vi.fn(() => JSON.stringify({ url: 'https://media.example/cached', expiresAt: Date.now() + 60_000 }));
+    vi.stubGlobal('localStorage', { getItem });
+    const audio = 'data:audio/mpeg;base64,MDEy';
+    await expect(uploadToRemote(audio, provider, 'audio')).rejects.toThrow(/Uguu.*更换上传地址/);
+    await expect(uploadToRemote(await asDataUrl(png(35, 0)), provider, 'image')).rejects.toThrow(/Uguu.*更换上传地址/);
+    expect(getItem).not.toHaveBeenCalled();
+    expect(mocks.transport).not.toHaveBeenCalled();
+    expect(localFetch).not.toHaveBeenCalled();
+    expect(useAppStore.getState().config.providers[provider].imageHosting).toEqual(oldConfig);
+    expect(useAppStore.getState().config.imageHosting?.configs.custom).toEqual(oldConfig);
+  });
+
   it.each((['catbox', 'custom'] as const).flatMap((hostingProvider) =>
-    (['video', 'audio'] as const).map((kind) => ({ hostingProvider, kind }))))('$hostingProvider 的 $kind 公共上传失败停止，不改用默认 Uguu', async ({ hostingProvider, kind }) => {
+    (['video', 'audio'] as const).map((kind) => ({ hostingProvider, kind }))))('$hostingProvider 的 $kind 公共上传失败停止，不切换服务', async ({ hostingProvider, kind }) => {
     const config = publicHostingFixture(hostingProvider);
     useAppStore.setState((state) => ({ config: { ...state.config,
       imageHosting: { provider: hostingProvider, configs: { [hostingProvider]: config } },
@@ -857,7 +916,7 @@ describe('共享参考图压缩的实际请求边界', () => {
     expect(mocks.readSecret).not.toHaveBeenCalled();
   });
 
-  it.each(['catbox', 'custom'] as const)('全局 %s 图片上传失败时直接报错，不重试或切换到 Uguu', async (hostingProvider) => {
+  it.each(['catbox', 'custom'] as const)('全局 %s 图片上传失败时直接报错，不重试或切换服务', async (hostingProvider) => {
     const config = publicHostingFixture(hostingProvider);
     useAppStore.setState((state) => ({ config: { ...state.config,
       imageHosting: { provider: hostingProvider, configs: { [hostingProvider]: config } },
@@ -1031,11 +1090,11 @@ describe('共享参考图压缩的实际请求边界', () => {
 
   it.each(['apimart', 'custom-relay', 'cccapi', 'google', 'xai'])('%s 公网 URL 上传复用压缩并沿用缓存', async (provider) => {
     useAppStore.setState((state) => ({ config: { ...state.config,
-      imageHosting: undefined,
       providers: { apimart: { name: 'APIMart', apiKey: 'test-key', baseUrl: 'https://upload.example/v1' } },
     } }));
-    localFetch.mockResolvedValue(json({ success: true, files: [{ url: 'https://cdn.example/ready.png' }] }));
-    mocks.transport.mockResolvedValue(json({ url: 'https://cdn.example/ready.png' }));
+    const hosting = selectCustomHosting();
+    const readyUrl = 'https://cdn.example/ready.png';
+    mocks.transport.mockResolvedValue(provider === 'apimart' ? json({ url: readyUrl }) : publicHostingResponse('custom', readyUrl));
     const source = await asDataUrl(png(7));
     if (provider === 'cccapi') {
       await expect(uploadToRemote(source, provider)).rejects.toThrow('不会改传图床');
@@ -1044,28 +1103,27 @@ describe('共享参考图压缩的实际请求边界', () => {
       expect(mocks.invoke).not.toHaveBeenCalled();
       return;
     }
-    expect(await uploadToRemote(source, provider)).toBe('https://cdn.example/ready.png');
-    const uploads = provider === 'apimart' ? mocks.transport : localFetch;
-    const [endpoint, init] = uploads.mock.calls.find(([, request]) => request?.method === 'POST')!;
-    expect(endpoint).toBe(provider === 'apimart' ? 'https://upload.example/v1/uploads/images' : 'https://uguu.se/upload.php');
-    const file = (init.body as FormData).get(provider === 'apimart' ? 'file' : 'files[]') as File;
+    expect(await uploadToRemote(source, provider)).toBe(readyUrl);
+    const [endpoint, init] = mocks.transport.mock.calls.find(([, request]) => request?.method === 'POST')!;
+    expect(endpoint).toBe(provider === 'apimart' ? 'https://upload.example/v1/uploads/images' : hosting.uploadUrl);
+    const file = (init.body as FormData).get(provider === 'apimart' ? 'file' : hosting.fileField) as File;
     await assertPreparedPng(file, 7);
     expect(file.name).toMatch(/\.png$/);
     await uploadToRemote(source, provider);
-    expect(uploads).toHaveBeenCalledOnce();
+    expect(mocks.transport).toHaveBeenCalledOnce();
+    expect(localFetch).not.toHaveBeenCalled();
     expect(mocks.invoke).toHaveBeenCalledOnce();
     expect(decode).not.toHaveBeenCalled();
   });
 
   it('桌面图床 IPC 的 multipart 字节也已压缩，MIME 与后缀一致', async () => {
-    mocks.native = true;
+    selectCustomHosting();
     localFetch.mockResolvedValue(new Response(png(8)));
-    mocks.invoke.mockImplementation(async (command, payload) => command === 'proxy_fetch'
-      ? { status: 200, body: btoa(JSON.stringify({ success: true, files: [{ url: 'https://cdn.example/native.png' }] })) }
-      : optimizePng(command, payload));
-    await uploadToRemote('asset://localhost/native.png', 'native-relay');
-    const [command, payload] = mocks.invoke.mock.calls.find(([name]) => name === 'proxy_fetch')!;
-    expect(command).toBe('proxy_fetch');
+    const result = 'https://cdn.example/native.png';
+    await mockNativeHostingResponse(200, btoa(JSON.stringify({ data: { url: result } })), [['content-type', 'application/json']]);
+    expect(await uploadToRemote('asset://localhost/native.png', 'native-relay')).toBe(result);
+    const [command, payload] = mocks.invoke.mock.calls.find(([name]) => name === 'proxy_stream_fetch')!;
+    expect(command).toBe('proxy_stream_fetch');
     const body = atob(payload.req.body);
     expect(body).toContain('Content-Type: image/png');
     expect(body).toMatch(/filename="[^\r\n"]+\.png"/);
@@ -1075,47 +1133,43 @@ describe('共享参考图压缩的实际请求边界', () => {
     expect(body.length).toBeLessThan(1024);
   });
 
-  it('桌面 Uguu 502 诊断保留超过 200 字符的网关尾部，原上传错误和单次提交语义保持', async () => {
+  it('桌面图床 502 诊断保留超过 200 字符的网关尾部，原上传错误和单次提交语义保持', async () => {
     vi.stubEnv('DEV', true);
     try {
-      mocks.native = true;
+      const hosting = selectCustomHosting();
       const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
       vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       const tail = 'diagnostic-upstream-failure-tail';
       const errorBody = `<html><title>502 Bad Gateway</title><body>${'!'.repeat(300)} ${tail}</body></html>`;
       localFetch.mockResolvedValue(new Response(png(81)));
-      mocks.invoke.mockImplementation(async (command, payload) => command === 'proxy_fetch'
-        ? { status: 502, body: Buffer.from(errorBody).toString('base64'), headers: [['content-type', 'text/html'], ['server', 'nginx']] }
-        : optimizePng(command, payload));
-      await expect(uploadToRemote('asset://localhost/uguu-diagnostic-502.png', 'uguu-diagnostic-502-relay'))
-        .rejects.toThrow('Uguu 上传失败 (502)');
-      const uploadCalls = mocks.invoke.mock.calls.filter(([command]) => command === 'proxy_fetch');
+      await mockNativeHostingResponse(502, Buffer.from(errorBody).toString('base64'), [['content-type', 'text/html'], ['server', 'nginx']]);
+      await expect(uploadToRemote('asset://localhost/hosting-diagnostic-502.png', 'hosting-diagnostic-502-relay'))
+        .rejects.toThrow('HTTP 502');
+      const uploadCalls = mocks.invoke.mock.calls.filter(([command]) => command === 'proxy_stream_fetch');
       expect(uploadCalls).toHaveLength(1);
-      expect(uploadCalls[0][1].req.url).toBe('https://uguu.se/upload.php');
+      expect(uploadCalls[0][1].req.url).toBe(hosting.uploadUrl);
       expect(uploadCalls[0][1].req.uploadDiagnosticId).toMatch(/^upload-/);
       const event = info.mock.calls.filter(([label]) => label === '[Upload Diagnostics]')
         .map(([, value]) => JSON.parse(String(value)) as Record<string, unknown>)
         .find((value) => value.stage === 'http-error');
-      expect(event).toMatchObject({ id: uploadCalls[0][1].req.uploadDiagnosticId, source: 'uguu', status: 502, truncated: false,
+      expect(event).toMatchObject({ id: uploadCalls[0][1].req.uploadDiagnosticId, source: 'custom', status: 502, truncated: false,
         body: expect.stringContaining(tail), headers: expect.arrayContaining([['server', 'nginx']]) });
-      expect(mocks.transport).not.toHaveBeenCalled();
+      expect(mocks.transport).toHaveBeenCalledOnce();
     } finally { vi.unstubAllEnvs(); }
   });
 
-  it('桌面 Uguu 502 的诊断正文不是合法 Base64 时仍抛原 HTTP 错误，不重试或泄出解码异常', async () => {
+  it('桌面图床 502 的原生响应分块不是合法 Base64 时仍保留 HTTP 错误', async () => {
     vi.stubEnv('DEV', true);
     try {
-      mocks.native = true;
+      selectCustomHosting();
       vi.spyOn(console, 'info').mockImplementation(() => undefined);
       vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       localFetch.mockResolvedValue(new Response(png(82)));
-      mocks.invoke.mockImplementation(async (command, payload) => command === 'proxy_fetch'
-        ? { status: 502, body: 'not base64!', headers: [['content-type', 'text/html']] }
-        : optimizePng(command, payload));
-      await expect(uploadToRemote('asset://localhost/uguu-diagnostic-invalid.png', 'uguu-diagnostic-invalid-relay'))
-        .rejects.toThrow('Uguu 上传失败 (502): not base64!');
-      expect(mocks.invoke.mock.calls.filter(([command]) => command === 'proxy_fetch')).toHaveLength(1);
-      expect(mocks.transport).not.toHaveBeenCalled();
+      await mockNativeHostingResponse(502, 'not base64!', [['content-type', 'text/html']]);
+      await expect(uploadToRemote('asset://localhost/hosting-diagnostic-invalid.png', 'hosting-diagnostic-invalid-relay'))
+        .rejects.toThrow('HTTP 502');
+      expect(mocks.invoke.mock.calls.filter(([command]) => command === 'proxy_stream_fetch')).toHaveLength(1);
+      expect(mocks.transport).toHaveBeenCalledOnce();
     } finally { vi.unstubAllEnvs(); }
   });
 
@@ -1135,6 +1189,7 @@ describe('共享参考图压缩的实际请求边界', () => {
     useAppStore.setState((state) => ({ config: { ...state.config,
       providers: { apimart: { name: 'APIMart', apiKey: 'test-key', baseUrl: 'https://upload.example/v1' } },
     } }));
+    const hosting = selectCustomHosting();
     // 内联字节有稳定摘要；Web 中无法核实内容的 asset URL 按新策略不复用缓存。
     const localUrl = await asDataUrl(new Blob([`media-${provider}-${kind}`], { type: kind === 'image' ? 'image/png' : `${kind}/${ext}` }));
     const generatedUrl = `https://expired.example/generated.${ext}`;
@@ -1143,10 +1198,9 @@ describe('共享参考图压缩的实际请求边界', () => {
     let uploads = 0;
     const upload = async () => {
       const uploadedUrl = `https://cdn.example/expiry-${++uploads}.${ext}`;
-      return json(provider === 'apimart' && kind === 'image'
-        ? { url: uploadedUrl } : { success: true, files: [{ url: uploadedUrl }] });
+      return provider === 'apimart' && kind === 'image'
+        ? json({ url: uploadedUrl }) : publicHostingResponse('custom', uploadedUrl);
     };
-    localFetch.mockImplementation(upload);
     mocks.transport.mockImplementation(upload);
     const resolve = () => resolveMediaReferenceUrl(url, { provider, kind, mode: 'publicUrl' });
     if (provider === 'apimart' && kind !== 'image') {
@@ -1166,18 +1220,19 @@ describe('共享参考图压缩的实际请求边界', () => {
     expect(await resolve()).toBe(`https://cdn.example/expiry-2.${ext}`);
     now += 1;
     expect(await resolve()).toBe(`https://cdn.example/expiry-2.${ext}`);
-    const requests = [...localFetch.mock.calls, ...mocks.transport.mock.calls].filter(([, init]) => init?.method === 'POST');
+    const requests = mocks.transport.mock.calls.filter(([, init]) => init?.method === 'POST');
     expect(requests).toHaveLength(2);
     const apimartImage = provider === 'apimart' && kind === 'image';
     for (const [endpoint, init] of requests) {
-      expect(endpoint).toBe(apimartImage ? 'https://upload.example/v1/uploads/images' : 'https://uguu.se/upload.php');
-      expect((init.body as FormData).has(apimartImage ? 'file' : 'files[]')).toBe(true);
+      expect(endpoint).toBe(apimartImage ? 'https://upload.example/v1/uploads/images' : hosting.uploadUrl);
+      expect((init.body as FormData).has(apimartImage ? 'file' : hosting.fileField)).toBe(true);
       if (apimartImage) expect(init.headers).toEqual({ Authorization: 'Bearer test-key' });
     }
     expect(localFetch.mock.calls.some(([source]) => source === generatedUrl)).toBe(false);
   });
 
   it('@ 图片有本地副本时，即使旧生成地址能加载也走本地上传', async () => {
+    const hosting = selectCustomHosting();
     const loaded = vi.fn();
     vi.stubGlobal('Image', class {
       onload: (() => void) | null = null;
@@ -1191,10 +1246,10 @@ describe('共享参考图压缩的实际请求边界', () => {
     }] });
     const media = await resolvePromptWithMediaRefs('@{expiry-mentioned:参考图}');
     expect(media.imageUrls).toEqual(['asset://localhost/native-reference.png']);
-    localFetch.mockImplementation(async (_url, init?: RequestInit) => init?.method === 'POST'
-      ? json({ success: true, files: [{ url: 'https://cdn.example/mentioned-upload.png' }] })
-      : new Response(new Blob(['image'], { type: 'image/png' })));
+    localFetch.mockResolvedValue(new Response(new Blob(['image'], { type: 'image/png' })));
+    mocks.transport.mockResolvedValueOnce(publicHostingResponse('custom', 'https://cdn.example/mentioned-upload.png'));
     expect(await resolveImageUrlArray(media.imageUrls, 'mentioned-expiry-relay')).toEqual(['https://cdn.example/mentioned-upload.png']);
+    expect(mocks.transport).toHaveBeenCalledExactlyOnceWith(hosting.uploadUrl, expect.objectContaining({ method: 'POST' }), expect.anything());
   });
 
   it('RunningHub 图片上传复用压缩，视频原字节保留', async () => {

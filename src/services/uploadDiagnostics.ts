@@ -1,7 +1,7 @@
 /** 开发模式的上传诊断；只输出脱敏元数据和有界错误响应，不记录素材正文或持久化。 */
 export interface UploadDiagnosticContext {
   id: string;
-  source: 'uguu' | 'custom';
+  source: 'custom';
   endpoint: string;
   startedAt: number;
   secrets: string[];

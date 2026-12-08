@@ -69,9 +69,6 @@ mod theme_assets;
 mod local_fonts;
 #[path = "media/reference_image_upload.rs"]
 mod reference_image_upload;
-#[cfg(target_os = "macos")]
-#[path = "media/uguu_system_proxy.rs"]
-mod uguu_system_proxy;
 #[path = "media/volcengine_tos.rs"]
 mod volcengine_tos;
 #[path = "media/relayon_video_upload.rs"]

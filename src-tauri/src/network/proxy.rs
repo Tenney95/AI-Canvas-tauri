@@ -9,9 +9,6 @@ use std::{
 use tauri::ipc::Channel;
 use url::Url;
 
-#[cfg(target_os = "macos")]
-use crate::uguu_system_proxy;
-
 static PROXY_FETCH_REQUEST_ID: AtomicU64 = AtomicU64::new(0);
 
 const PROXY_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -139,7 +136,6 @@ fn upload_response_diagnostics(
     response: &reqwest::Response,
     snapshot: &UploadProxySnapshot,
     user_agent: String,
-    proxy_policy: &'static str,
 ) -> UploadDiagnostics {
     UploadDiagnostics {
         http_version: format!("{:?}", response.version()),
@@ -149,7 +145,7 @@ fn upload_response_diagnostics(
         no_proxy_present: snapshot.no_proxy_present,
         proxy_snapshot_time_ms: snapshot.time_ms,
         user_agent,
-        proxy_policy,
+        proxy_policy: "reqwest automatic; actual route not exposed",
     }
 }
 
@@ -214,11 +210,8 @@ fn proxy_redirect_rejection(
     None
 }
 
-fn build_proxy_http_client(
-    same_origin_only: bool,
-    proxy: Option<reqwest::Proxy>,
-) -> Result<reqwest::Client, String> {
-    let builder = reqwest::Client::builder()
+fn build_proxy_http_client(same_origin_only: bool) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
         .user_agent("AI-Canvas/0.1")
         .connect_timeout(PROXY_HTTP_CONNECT_TIMEOUT)
         .pool_idle_timeout(PROXY_HTTP_POOL_IDLE_TIMEOUT)
@@ -233,33 +226,9 @@ fn build_proxy_http_client(
             } else {
                 attempt.follow()
             }
-        }));
-    let builder = match proxy {
-        Some(proxy) => builder.proxy(proxy),
-        None => builder,
-    };
-    builder.build().map_err(|error| format!("创建 HTTP 客户端失败: {error}"))
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn is_uguu_upload(req: &ProxyFetchRequest) -> bool {
-    // 已配置的连接可能仍使用公开 API 的旧地址。
-    req.method == "POST"
-        && matches!(req.url.as_str(), "https://uguu.se/upload.php" | "https://uguu.se/upload")
-}
-
-#[cfg(target_os = "macos")]
-fn system_uguu_proxy(req: &ProxyFetchRequest) -> Option<reqwest::Proxy> {
-    // 优先使用进程的显式代理配置，只给这两个 Uguu 上传地址补系统代理。
-    if !is_uguu_upload(req)
-        || ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
-            .into_iter()
-            .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
-    {
-        return None;
-    }
-    let proxy_url = uguu_system_proxy::https_proxy_url(&req.url)?;
-    Some(reqwest::Proxy::https(proxy_url).ok()?.no_proxy(reqwest::NoProxy::from_env()))
+        }))
+        .build()
+        .map_err(|error| format!("创建 HTTP 客户端失败: {error}"))
 }
 
 pub(super) struct ProxyHttpState {
@@ -276,8 +245,8 @@ impl ProxyHttpState {
         // 在本进程创建 HTTP 客户端时仅保留脱敏代理摘要，不读取其他进程环境。
         let upload_proxy_snapshot = UploadProxySnapshot::capture();
         Ok(Self {
-            client: build_proxy_http_client(true, None)?,
-            download_client: build_proxy_http_client(false, None)?,
+            client: build_proxy_http_client(true)?,
+            download_client: build_proxy_http_client(false)?,
             video_task_client: reqwest::Client::builder()
                 .user_agent("AI-Canvas/0.1")
                 .connect_timeout(PROXY_HTTP_CONNECT_TIMEOUT)
@@ -566,7 +535,7 @@ fn is_magi_gateway_task_request(req: &ProxyFetchRequest) -> bool {
 async fn send_proxy_request(
     state: &ProxyHttpState,
     req: ProxyFetchRequest,
-) -> Result<(reqwest::Response, &'static str), String> {
+) -> Result<reqwest::Response, String> {
     if req.body.is_some() && req.text_body.is_some() {
         return Err("请求体格式重复".into());
     }
@@ -585,25 +554,13 @@ async fn send_proxy_request(
     };
     let method = reqwest::Method::from_bytes(req.method.as_bytes())
         .map_err(|e| format!("无效的 HTTP 方法: {e}"))?;
-    #[cfg(target_os = "macos")]
-    let system_proxy = system_uguu_proxy(&req);
-    #[cfg(not(target_os = "macos"))]
-    let system_proxy: Option<reqwest::Proxy> = None;
-    let system_client = system_proxy
-        .map(|proxy| build_proxy_http_client(true, Some(proxy)))
-        .transpose()?;
     // Key 可以放进任意合法请求头，只有明确无调用方请求头的下载才允许跨来源。
-    let (client, proxy_policy) = if let Some(client) = &system_client {
-        (client, "macOS system proxy for Uguu; respects NO_PROXY")
+    let client = if is_sand_task_request(&req) || is_magi_gateway_task_request(&req) {
+        &state.video_task_client
+    } else if is_public_proxy_download(&req) {
+        &state.download_client
     } else {
-        let client = if is_sand_task_request(&req) || is_magi_gateway_task_request(&req) {
-            &state.video_task_client
-        } else if is_public_proxy_download(&req) {
-            &state.download_client
-        } else {
-            &state.client
-        };
-        (client, "reqwest automatic; actual route not exposed")
+        &state.client
     };
     let mut request = client.request(method, &req.url);
     for (key, value) in req.headers {
@@ -623,8 +580,7 @@ async fn send_proxy_request(
         }
     }
 
-    let response = request.send().await.map_err(proxy_transport_error)?;
-    Ok((response, proxy_policy))
+    request.send().await.map_err(proxy_transport_error)
 }
 
 fn response_size_error(max_bytes: usize, resource_name: &str) -> String {
@@ -707,9 +663,9 @@ pub(super) async fn proxy_fetch(
     )?;
 
     let request = async {
-        let (response, proxy_policy) = send_proxy_request(&state, req).await?;
+        let response = send_proxy_request(&state, req).await?;
         let upload_diagnostics = upload_user_agent.map(|user_agent| {
-            upload_response_diagnostics(&response, &state.upload_proxy_snapshot, user_agent, proxy_policy)
+            upload_response_diagnostics(&response, &state.upload_proxy_snapshot, user_agent)
         });
 
         let status = response.status().as_u16();
@@ -753,9 +709,9 @@ pub(super) async fn proxy_stream_fetch(
     )?;
 
     let request = async {
-        let (mut response, proxy_policy) = send_proxy_request(&state, req).await?;
+        let mut response = send_proxy_request(&state, req).await?;
         let upload_diagnostics = upload_user_agent.map(|user_agent| {
-            upload_response_diagnostics(&response, &state.upload_proxy_snapshot, user_agent, proxy_policy)
+            upload_response_diagnostics(&response, &state.upload_proxy_snapshot, user_agent)
         });
         ensure_content_length_within_limit(&response, response_limit, resource_name)?;
         let status = response.status().as_u16();
@@ -799,7 +755,7 @@ pub(super) async fn fetch_image_data_url(
     state: tauri::State<'_, ProxyHttpState>,
     url: String,
 ) -> Result<String, String> {
-    let (response, _) = send_proxy_request(&state, ProxyFetchRequest {
+    let response = send_proxy_request(&state, ProxyFetchRequest {
         request_id: None,
         upload_diagnostic_id: None,
         magi_gateway: false,

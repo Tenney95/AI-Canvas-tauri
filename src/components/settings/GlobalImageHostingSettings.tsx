@@ -10,8 +10,13 @@ import { openExternal } from './providerConnection/providerConnectionShared';
 import ProviderImageHostingSettings from './providerConnection/ProviderImageHostingSettings';
 import Select from '../shared/Select';
 
-function copySettings(config?: GlobalImageHostingConfig): GlobalImageHostingConfig {
-  return { provider: config?.provider ?? 'uguu', configs: structuredClone(config?.configs ?? {}) };
+type GlobalImageHostingDraft = Omit<GlobalImageHostingConfig, 'provider'> & { provider: PublicImageHostingProvider | '' };
+
+function copySettings(config?: GlobalImageHostingConfig): GlobalImageHostingDraft {
+  return {
+    provider: config?.provider === 'uguu' ? '' : config?.provider ?? '',
+    configs: structuredClone(config?.configs ?? {}),
+  };
 }
 
 export default function GlobalImageHostingSettings() {
@@ -21,15 +26,15 @@ export default function GlobalImageHostingSettings() {
   const hydrated = useAppStore((state) => state.configHydrated);
   const [editing, setEditing] = useState(false);
   const [baseline, setBaseline] = useState<GlobalImageHostingConfig>();
-  const [draft, setDraft] = useState<GlobalImageHostingConfig>(() => copySettings());
+  const [draft, setDraft] = useState(() => copySettings());
   const [keys, setKeys] = useState<Partial<Record<PublicImageHostingProvider, string>>>({});
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [error, setError] = useState('');
   const template = PUBLIC_IMAGE_HOSTING_TEMPLATES.find((item) => item.id === draft.provider);
   const docsUrl = template?.docsUrl;
-  const selectedLabel = PUBLIC_IMAGE_HOSTING_TEMPLATES.find((item) => item.id === (saved?.provider ?? 'uguu'))?.label;
-  const current = template ? normalizeGlobalImageHostingConfig(draft.provider, { ...template.config, ...draft.configs[draft.provider] }) : undefined;
+  const selectedLabel = PUBLIC_IMAGE_HOSTING_TEMPLATES.find((item) => item.id === saved?.provider)?.label;
+  const current = template ? normalizeGlobalImageHostingConfig(template.id, { ...template.config, ...draft.configs[template.id] }) : undefined;
   const optionalKey = draft.provider === 'catbox';
   const needsKey = optionalKey || draft.provider === 'imagekit' || draft.provider === 'bohe';
   const keyLabel = draft.provider === 'catbox' ? t('User hash（可选）')
@@ -46,8 +51,8 @@ export default function GlobalImageHostingSettings() {
     setEditing(true);
   };
   const patch = (value: Partial<ImageHostingConfig>) => {
-    if (!current) return;
-    setDraft((previous) => ({ ...previous, configs: { ...previous.configs, [previous.provider]: { ...current, ...value } } }));
+    if (!current || !template) return;
+    setDraft((previous) => ({ ...previous, configs: { ...previous.configs, [template.id]: { ...current, ...value } } }));
     setError('');
   };
   const cleanUnusedCredential = async (ref?: string) => {
@@ -56,7 +61,8 @@ export default function GlobalImageHostingSettings() {
     catch { useAppStore.getState().showToast(t('旧图床凭据未能清理，请稍后重试'), 'error'); }
   };
   const save = async () => {
-    if (busyRef.current || !current || !hydrated) return;
+    if (busyRef.current || !current || !template || !hydrated) return;
+    const { id: provider } = template;
     busyRef.current = true;
     setBusy(true);
     setError('');
@@ -65,13 +71,13 @@ export default function GlobalImageHostingSettings() {
     try {
       if (!sameSettings(useAppStore.getState().config.imageHosting, baseline)) throw new Error(t('图床配置已变化，请取消后重新打开配置'));
       const config: ImageHostingConfig = { ...current, enabled: true, credentialSource: 'separate' };
-      const key = keys[draft.provider]?.trim() ?? '';
+      const key = keys[provider]?.trim() ?? '';
       if (optionalKey) {
         config.auth = key || config.credentialRef ? 'form' : 'none';
         config.authField = 'userhash';
       }
       if (config.auth === 'none') delete config.credentialRef;
-      if (draft.provider === 'bohe') {
+      if (provider === 'bohe') {
         let endpoint: URL;
         try { endpoint = new URL(config.uploadUrl.trim()); }
         catch { throw new Error(t('请从会员后台复制完整的 HTTPS 上传 API 地址')); }
@@ -80,7 +86,7 @@ export default function GlobalImageHostingSettings() {
         }
         config.uploadUrl = endpoint.href;
       }
-      if (draft.provider === 'cloudinary') {
+      if (provider === 'cloudinary') {
         if (!/^[a-zA-Z0-9_-]{1,128}$/.test(cloudName) || cloudName.includes('{{')) throw new Error(t('请填写有效的 Cloud name'));
         if (!uploadPreset.trim()) throw new Error(t('请填写允许 unsigned 上传的 Upload preset'));
         config.formFields = [{ name: 'upload_preset', value: uploadPreset.trim() }];
@@ -89,7 +95,7 @@ export default function GlobalImageHostingSettings() {
       if (!persisted) throw new Error(t('图床配置保存失败'));
       if (persisted.credentialRef !== current.credentialRef) newRef = persisted.credentialRef;
       if (!sameSettings(useAppStore.getState().config.imageHosting, baseline)) throw new Error(t('图床配置已变化，请取消后重新打开配置'));
-      next = { provider: draft.provider, configs: { ...baseline?.configs, [draft.provider]: persisted } };
+      next = { provider, configs: { ...baseline?.configs, [provider]: persisted } };
       useAppStore.getState().updateConfig({ imageHosting: next });
       if (!sameSettings(useAppStore.getState().config.imageHosting, next)) throw new Error(t('当前无法修改设置，请稍后重试'));
       await useAppStore.getState().saveConfig({ silent: true, throwOnError: true });
@@ -109,7 +115,7 @@ export default function GlobalImageHostingSettings() {
       } else {
         if (next && sameSettings(state.config.imageHosting, next)) state.updateConfig({ imageHosting: baseline });
         await cleanUnusedCredential(newRef);
-        setError(cause instanceof Error ? cause.message : t('图床配置保存失败'));
+        setError(t(cause instanceof Error ? cause.message : '图床配置保存失败'));
       }
     } finally {
       busyRef.current = false;
@@ -120,10 +126,11 @@ export default function GlobalImageHostingSettings() {
   return <section className="ui-card mb-2" aria-label={t('图床设置')}>
     <div className="ui-card__header">
       <div className="min-w-0 flex-1">
-        <h3 className="ui-card__title">{t('图床')} · {selectedLabel ? t(selectedLabel) : t('待重新选择')}</h3>
+        <h3 className="ui-card__title">{t('图床')} · {t(selectedLabel ?? (saved ? '待重新选择' : '未配置'))}</h3>
         <p className="ui-card__desc">{t('本地图片、视频和音频需要公网链接，且当前连接没有对应上传方式时，使用这里的服务。')}</p>
-        {(saved?.provider ?? 'uguu') === 'uguu' && <p className="ui-card__desc">{t('Uguu 临时链接约 3 小时后过期。')}</p>}
-        {!selectedLabel && <p role="alert" className="ui-error">{t('已保存的服务不在音视频兼容列表中，请重新选择；原配置和密钥仍保留。')}</p>}
+        {!selectedLabel && saved && <p role="alert" className="ui-error">{saved.provider === 'uguu'
+          ? t('Uguu 已从应用移除，请重新选择图床。原配置和密钥仍保留。')
+          : t('已保存的服务不在音视频兼容列表中，请重新选择；原配置和密钥仍保留。')}</p>}
       </div>
       {!editing && <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm shrink-0" disabled={!hydrated}
         aria-expanded={false} aria-controls={`${id}-editor`} onClick={begin}>{t('配置')}</button>}
@@ -131,28 +138,28 @@ export default function GlobalImageHostingSettings() {
     {editing && <div id={`${id}-editor`} className="ui-card__body space-y-3">
       <label className="ui-field">
         <span className="ui-label">{t('图片、视频与音频托管服务')}</span>
-        <Select<PublicImageHostingProvider> fixedMenu value={draft.provider} disabled={busy} onChange={(provider) => {
+        <Select<PublicImageHostingProvider | ''> fixedMenu value={draft.provider} disabled={busy} onChange={(provider) => {
           setDraft((previous) => ({ ...previous, provider })); setError('');
         }}>
           {!template && <option value={draft.provider} disabled>{t('请选择兼容图片、视频和音频的服务')}</option>}
           {PUBLIC_IMAGE_HOSTING_TEMPLATES.map((item) => <option key={item.id} value={item.id}>{t(item.label)}</option>)}
         </Select>
-        {template ? <small className="ui-hint">{t(template.description)}</small>
-          : <small className="ui-error">{t('已保存的图床类型不可用，请重新选择')}</small>}
+        {template && <small className="ui-hint">{t(template.description)}</small>}
+        {!template && draft.provider && <small className="ui-error">{t('已保存的图床类型不可用，请重新选择')}</small>}
       </label>
       {draft.provider === 'custom' && current && <ProviderImageHostingSettings scope="global" config={current} disabled={busy}
           onChange={(config) => patch({ ...config, credentialSource: 'separate' })}
           apiKey={keys.custom ?? ''}
           onApiKeyChange={(value) => setKeys((previous) => ({ ...previous, custom: value }))} />}
-      {needsKey && current && <label className="ui-field">
+      {needsKey && current && template && <label className="ui-field">
         <span className="ui-label">{keyLabel}</span>
         <input type="password" autoComplete="new-password" className="ui-input w-full" disabled={busy}
-          value={keys[draft.provider] ?? ''} placeholder={current.credentialRef ? t('已保存密钥，留空保持不变')
+          value={keys[template.id] ?? ''} placeholder={current.credentialRef ? t('已保存密钥，留空保持不变')
             : optionalKey ? t('留空使用游客上传') : t('填写此图床的密钥')}
-          onChange={(event) => setKeys((previous) => ({ ...previous, [draft.provider]: event.target.value }))} />
+          onChange={(event) => setKeys((previous) => ({ ...previous, [template.id]: event.target.value }))} />
         <small className="ui-hint">{t('密钥保存在本机凭据存储中，留空保留已保存密钥。')}</small>
         {optionalKey && current.credentialRef && <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm w-fit" disabled={busy}
-          onClick={() => { patch({ credentialRef: undefined, auth: 'none' }); setKeys((previous) => ({ ...previous, [draft.provider]: '' })); }}>
+          onClick={() => { patch({ credentialRef: undefined, auth: 'none' }); setKeys((previous) => ({ ...previous, [template.id]: '' })); }}>
           {t('移除密钥，改用游客上传')}
         </button>}
       </label>}

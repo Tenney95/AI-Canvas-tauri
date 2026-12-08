@@ -212,8 +212,9 @@ describe('MiniMax 官方素材直传与媒体交付', () => {
       images: [{ image_url: 'mm_file://2201' }, { image_url: remote }] });
   });
 
-  it('上传业务失败和非法格式明确报错，不回退 Uguu', async () => {
+  it('上传业务失败和非法格式明确报错，不回退公共图床', async () => {
     configureMinimax();
+    useAppStore.setState((state) => ({ config: { ...state.config, imageHosting: { provider: 'catbox', configs: {} } } }));
     const directFetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('不应回退公共图床'));
     transportMocks.corsSafeFetch.mockResolvedValueOnce(jsonResponse({ base_resp: { status_code: 1004, status_msg: 'authorization failed' } }));
     await expect(uploadToRemote('data:audio/mpeg;base64,ZmFpbA==', 'my-minimax', 'audio')).rejects.toThrow();

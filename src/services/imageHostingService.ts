@@ -11,10 +11,29 @@ import { startUploadDiagnostics, logUploadFailureResponse, logUploadNetworkFailu
 const FIELD_NAME = /^[\w.[\]-]{1,128}$/;
 type HostingConnection = Pick<ApiProviderConfig, 'apiKey' | 'baseUrl'>;
 
-function uploadEndpoint(config: ImageHostingConfig, baseUrl?: string): URL {
+function resolveUploadUrl(config: ImageHostingConfig, baseUrl?: string): string {
   const raw = config.uploadUrl.trim();
-  const url = raw.startsWith('{{baseUrl}}/')
+  return raw.startsWith('{{baseUrl}}/')
     ? `${(baseUrl ?? '').trim().replace(/\/+$/, '')}${raw.slice('{{baseUrl}}'.length)}` : raw;
+}
+
+function assertUploadEndpointAvailable(endpoint: URL): void {
+  if (endpoint.origin === 'https://uguu.se' && (endpoint.pathname === '/upload' || endpoint.pathname === '/upload.php')
+    && !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash) {
+    throw new Error('Uguu 已从应用移除，请在图床设置中更换上传地址');
+  }
+}
+
+/** 复用旧上传缓存前仅检查已移除的地址，完整校验仍在保存或发送时进行。 */
+export function assertImageHostingEndpointAvailable(config: ImageHostingConfig, baseUrl?: string): void {
+  if (!config.enabled || typeof config.uploadUrl !== 'string') return;
+  let endpoint: URL;
+  try { endpoint = new URL(resolveUploadUrl(config, baseUrl)); } catch { return; }
+  assertUploadEndpointAvailable(endpoint);
+}
+
+function uploadEndpoint(config: ImageHostingConfig, baseUrl?: string): URL {
+  const url = resolveUploadUrl(config, baseUrl);
   if (url.includes('{{') || url.includes('}}')) throw new Error('请先填写图床上传地址中的配置项');
   let endpoint: URL;
   try { endpoint = new URL(url); } catch { throw new Error('请填写有效的图床上传地址；使用 {{baseUrl}} 时需先填写连接接口地址'); }
@@ -22,6 +41,7 @@ function uploadEndpoint(config: ImageHostingConfig, baseUrl?: string): URL {
     || endpoint.username || endpoint.password || endpoint.hash || endpoint.search) {
     throw new Error('图床上传地址须为不含账号、查询参数或片段的 HTTP(S) 地址，密钥请单独填写');
   }
+  assertUploadEndpointAvailable(endpoint);
   return endpoint;
 }
 

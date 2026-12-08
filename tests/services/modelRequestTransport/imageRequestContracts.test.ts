@@ -467,24 +467,30 @@ describe('ToAPIs 参考素材上传与图片提交', () => {
 
 describe('上传策略使用显式厂商身份', () => {
   it.each(['toapis', 'libapi'])('连接 ID 为 %s 但显式配置为自定义时不使用内置上传或泄露 Key', async (connectionId) => {
-    useAppStore.setState((state) => ({ config: { ...state.config, providers: {
-      ...state.config.providers,
-      [connectionId]: { name: '自定义连接', catalogId: 'custom-openai', apiKey: 'private-custom-upload-fixture',
-        baseUrl: 'https://custom-upload.example/v1' },
-    } } }));
-    const directFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(jsonResponse({
-      success: true, files: [{ url: `https://cdn.example/custom-${connectionId}-reference` }],
-    }));
+    const uploadUrl = 'https://hosting.example/upload';
+    useAppStore.setState((state) => ({ config: { ...state.config,
+      imageHosting: { provider: 'custom', configs: { custom: {
+        enabled: true, uploadUrl, fileField: 'file', responseUrlPath: 'url', auth: 'none',
+      } } },
+      providers: {
+        ...state.config.providers,
+        [connectionId]: { name: '自定义连接', catalogId: 'custom-openai', apiKey: 'private-custom-upload-fixture',
+          baseUrl: 'https://custom-upload.example/v1' },
+      },
+    } }));
+    const directFetch = vi.mocked(globalThis.fetch);
+    transportMocks.corsSafeFetch.mockResolvedValueOnce(jsonResponse({ url: `https://cdn.example/custom-${connectionId}-reference` }));
 
     await expect(uploadToRemote('data:audio/mpeg;base64,cG9saWN5LW92ZXJyaWRl', connectionId, 'audio'))
       .resolves.toBe(`https://cdn.example/custom-${connectionId}-reference`);
 
-    expect(transportMocks.corsSafeFetch).not.toHaveBeenCalled();
-    expect(directFetch).toHaveBeenCalledExactlyOnceWith('https://uguu.se/upload.php', expect.objectContaining({
+    expect(directFetch).not.toHaveBeenCalled();
+    expect(transportMocks.corsSafeFetch).toHaveBeenCalledExactlyOnceWith(uploadUrl, expect.objectContaining({
       method: 'POST', body: expect.any(FormData),
-    }));
-    expect(directFetch.mock.calls[0][1]?.headers).toBeUndefined();
-    expect([...(directFetch.mock.calls[0][1]?.body as FormData).keys()]).toEqual(['files[]']);
+    }), expect.objectContaining({ sensitive: true }));
+    const init = transportMocks.corsSafeFetch.mock.calls[0][1] as RequestInit;
+    expect([...new Headers(init.headers)]).toEqual([['accept', 'application/json']]);
+    expect([...(init.body as FormData).keys()]).toEqual(['file']);
   });
 });
 
