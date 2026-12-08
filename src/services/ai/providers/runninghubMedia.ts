@@ -173,7 +173,23 @@ export async function buildRunningHubModelRequest(
   }
   // 标准模型的流式/内联 Base64 产物不能冒充统一 URL 异步合同。
   if (body.stream === true || body.enable_base64_output === true) throw new Error('当前节点使用异步 URL 结果，请关闭流式和 Base64 输出');
-  if (model.id.includes('doubao-seed-audio') && body.audio_url && body.image_url) throw new Error('豆包音频的图片参考与音频参考不能同时使用');
+  if (model.id.includes('doubao-seed-audio')
+    && (body.image_url || body.imageUrl)
+    && (body.audio_url || (Array.isArray(body.audioUrls) && body.audioUrls.length > 0))) {
+    throw new Error('豆包音频的图片参考与音频参考不能同时使用');
+  }
+  if (/^(?:seedream-v5\.5|dola-Seedream-5\.5)\//.test(model.id)) {
+    if (body.outputFormat === 'jpeg' && body.background === 'transparent') {
+      throw new Error('Seedream 5.5 的透明背景需要 PNG 输出');
+    }
+    if (body.resolution === undefined && (body.width !== undefined || body.height !== undefined)) {
+      const { width = 1024, height = 1024 } = body;
+      if (typeof width !== 'number' || typeof height !== 'number' || width * height < 921600 || width * height > 8294400
+        || width / height < 1 / 16 || width / height > 16) {
+        throw new Error('Seedream 5.5 自定义尺寸需为 921600–8294400 像素，宽高比在 1:16–16:1 内');
+      }
+    }
+  }
   if (model.id.includes('qwen-image-3') && typeof body.size === 'string') {
     const match = /^(\d+)\*(\d+)$/.exec(body.size);
     if (!match || Number(match[1]) * Number(match[2]) < 512 * 512 || Number(match[1]) * Number(match[2]) > 2048 * 2048) throw new Error('Qwen Image 3 尺寸需为宽*高，总像素在 512²–2048² 内');

@@ -42,19 +42,22 @@ describe('LIBAPI 已审计的内置合同', () => {
     }
   });
   it('仅注册普通生成型号，不将退役、超分、声纹、转写或数字人列入生成目录', () => {
-    expect(LIBAPI_MODEL_MANIFEST.filter((item) => item.category === 'text').map((item) => item.id).sort()).toEqual([
+    const textIds = LIBAPI_MODEL_MANIFEST.filter((item) => item.category === 'text').map((item) => item.id);
+    expect(new Set(textIds).size).toBe(71);
+    expect(textIds).toEqual(expect.arrayContaining([
       'cl-opus-5-5', 'deepseek-v4.1-flash', 'gk-4.7', 'glm-5.3-flash',
       'gm-3.8-flash', 'gm-4-argon', 'gt-6.1-sol', 'qwen3.8-flash',
-    ].sort());
-    expect(LIBAPI_MODEL_MANIFEST.filter((item) => item.category === 'image')).toHaveLength(22);
-    expect(LIBAPI_MODEL_MANIFEST.filter((item) => item.category === 'video')).toHaveLength(31);
+      'gt-6.2-astra', 'gt-6.2-sol', 'gm-4-neon', 'gm-4-carbon', 'gm-4-hydrogen', 'cl-fable-5-2', 'cl-sonnet-5-5',
+    ]));
+    expect(LIBAPI_MODEL_MANIFEST.filter((item) => item.category === 'image')).toHaveLength(28);
+    expect(LIBAPI_MODEL_MANIFEST.filter((item) => item.category === 'video')).toHaveLength(33);
     expect(LIBAPI_MODEL_MANIFEST.filter((item) => item.category === 'audio').map((item) => item.id).sort()).toEqual([
-      'speech-2.8', 'music', 'gm-3.1-flash-tts', 'gm-2.5-pro-tts', 'gt-4o-mini-tts', 'doubao-tts-2.0',
+      'speech-2.8', 'music', 'gm-3.1-flash-tts', 'gm-2.5-pro-tts', 'gt-4o-mini-tts', 'doubao-tts-2.0', 'gm-3.8-flash-tts',
     ].sort());
     for (const id of ['happyhorse-1-0', 'gk-video-3', 'mj_imagine', 'aliyun-image-superres', 'face-repaint',
       'kling-v3-motion-control', 'vo-4-omni-v2v', 'kling-v3-omni-cankao', 'kling-avatar', 'kling-lip-sync',
       'aliyun-video-superres', 'voice-design', 'voice-clone', 'whisper-1',
-      'deepseek-v4-flash', 'gt-6-sol', 'cl-sonnet-4-6', 'qwen3.8-27b']) {
+      'gt-cx-auto-review', 'gt-5.3-cx', 'qwen3.8-27b']) {
       expect(resolveLibapiModelId(id), id).toBeUndefined();
     }
     expect(model('deepseek-v4.1-flash').inputModalities).toEqual(['text', 'image']);
@@ -69,12 +72,25 @@ describe('LIBAPI 已审计的内置合同', () => {
     const original = structuredClone(remote);
     const matched = matchLibapiCatalog(remote);
     expect(matched.map((item) => [item.id, item.category])).toEqual([
-      ['gpt-6.1-sol', 'text'], ['gpt-image-2.5-flare', 'image'], ['seedance-2-5', 'video'],
+      ['gpt-6.1-sol', 'text'], ['gpt-6-sol', 'text'], ['gpt-image-2.5-flare', 'image'], ['seedance-2-5', 'video'],
     ]);
     expect(matched.every((item) => item.provider === 'libapi-personal')).toBe(true);
     expect(resolveLibapiModelId('gt-6.1-sol')).toBe('gpt-6.1-sol');
     expect(resolveLibapiModelId('gt-image-2.5-flare')).toBe('gpt-image-2.5-flare');
     expect(remote).toEqual(original);
+  });
+
+  it('新候选保留公开别名和对应的普通媒体能力，旧模型合同仍可查找', () => {
+    expect(model('gt-6.2-astra')).toMatchObject({ inputModalities: ['text', 'image'], contextWindow: 1_050_000 });
+    expect(model('deepseek-v4-flash').inputModalities).toEqual(['text']);
+    expect(model('gt-image-2.6-sunburst').imageCapability).toMatchObject({ defaultQuality: 'low', maxImageReferences: 16 });
+    expect(model('doubao-seedream-5-5').imageCapability?.resolutions).toEqual(['2k']);
+    expect(model('happywan').videoCapability).toMatchObject({ maxImageReferences: 50, maxVideoReferences: 10, maxAudioReferences: 10 });
+    expect(model('viduq4').videoCapability).toMatchObject({ requiresReference: true, maxImageReferences: 2 });
+    expect(getLibapiAudioCapability('gm-3.8-flash-tts')).toMatchObject({ defaultVoice: 'Zephyr', defaultFormat: 'wav' });
+    expect(resolveLibapiModelId('sr-2-official')).toBe('sora-2-official');
+    expect(resolveLibapiModelId('wan2.7-video')).toBe('wan2.7-video');
+    expect(resolveLibapiModelId('gm-3.1-flash-tts')).toBe('gemini-3.1-flash-tts');
   });
 
   it('每个媒体合同均使用合法异步协议，原任务查询两小时且不设置提交重试', () => {

@@ -1,4 +1,4 @@
-/** RunningHub 标准模型合同。目录来自 2026-09-08 官方 OpenAPI；不包含示例素材或鉴权数据。 */
+/** RunningHub 标准模型合同来自官方 OpenAPI；不包含示例素材或鉴权数据。 */
 import type { RunningHubMediaKind } from '../../../types/runninghub';
 import { getImageCapabilityTemplate, getVideoCapabilityTemplate, type ImageCapabilityTemplateId, type VideoCapabilityTemplateId } from '../modelCapabilityTemplates';
 
@@ -48,6 +48,35 @@ function runningHubDurationOptions(id: VideoCapabilityTemplateId, automatic = fa
 function runningHubTextRatios(id: VideoCapabilityTemplateId): string[] {
   return getVideoCapabilityTemplate(id).inputModeCapabilities!.text!.ratios!;
 }
+
+function createRunningHubSeedreamParameters(variant: '5.0-flash' | '5.5' | '5.5-dola', editing: boolean): RunningHubModelParameter[] {
+  const flash = variant === '5.0-flash';
+  const dimensionSchema = { type: 'integer' as const, minimum: 240, maximum: flash ? 8192 : 11520, multipleOf: 1 };
+  return [
+    { name: 'prompt', label: '提示词', schema: { type: 'string', minLength: 5, ...(variant === '5.5-dola' ? { maxLength: 5000 } : {}) }, required: true, binding: 'prompt' },
+    ...(editing ? [{ name: 'imageUrls', label: '参考图片列表', schema: { type: 'array', minItems: 1, maxItems: 10, items: { type: 'string', format: 'uri' } }, required: true, binding: 'image', mediaKind: 'image' } as const] : []),
+    { name: 'resolution', label: '分辨率', schema: { type: 'string', enum: flash ? ['1k', '1.5k', '2k'] : ['1K', '1.5K', '2K'] }, defaultValue: flash ? '2k' : '2K', hint: '清空档位可使用自定义宽高' },
+    { name: 'width', label: '宽度', schema: { ...dimensionSchema } },
+    { name: 'height', label: '高度', schema: { ...dimensionSchema } },
+    { name: 'outputFormat', label: '输出格式', schema: { type: 'string', enum: flash ? ['jpeg', 'png'] : ['png', 'jpeg'] }, defaultValue: flash ? 'jpeg' : 'png' },
+    ...(flash ? [] : [
+      { name: 'watermark', label: '水印', schema: { type: 'string' as const, enum: ['false', 'true'] }, defaultValue: 'false' },
+      { name: 'background', label: '背景', schema: { type: 'string' as const, enum: ['auto', 'transparent', 'opaque'] }, defaultValue: 'auto' },
+      { name: 'optimizePromptMode', label: '提示词优化', schema: { type: 'string' as const, enum: ['standard'] }, defaultValue: 'standard' },
+    ]),
+  ];
+}
+
+const RUNNINGHUB_SEED_AUDIO_15_PARAMETERS: RunningHubModelParameter[] = [
+  { name: 'prompt', label: '提示词', schema: { type: 'string', maxLength: 5000 }, required: true, binding: 'prompt' },
+  { name: 'audioUrls', label: '参考音频列表', schema: { type: 'array', maxItems: 6, items: { type: 'string', format: 'uri' } }, binding: 'audio', mediaKind: 'audio', hint: '最多 6 段 WAV 或 MP3，与参考图互斥' },
+  { name: 'imageUrl', label: '参考图片', schema: { type: 'string', format: 'uri' }, binding: 'image', mediaKind: 'image', hint: '最多 1 张，与参考音频互斥' },
+  { name: 'outputFormat', label: '输出格式', schema: { type: 'string', enum: ['wav', 'mp3', 'pcm', 'ogg_opus'] }, defaultValue: 'wav' },
+  { name: 'sampleRate', label: '采样率', schema: { type: 'string', enum: ['8000', '16000', '24000', '32000', '44100', '48000'] }, defaultValue: '44100', hint: '选择 ogg_opus 时由厂商固定为 48000 Hz' },
+  { name: 'speechRate', label: '语速', schema: { type: 'integer', minimum: -50, maximum: 100, multipleOf: 1 }, defaultValue: 0 },
+  { name: 'loudnessRate', label: '音量', schema: { type: 'integer', minimum: -50, maximum: 100, multipleOf: 1 }, defaultValue: 0 },
+  { name: 'pitchRate', label: '音调', schema: { type: 'integer', minimum: -12, maximum: 12, multipleOf: 1 }, defaultValue: 0 },
+];
 
 /** Identical endpoint contracts reuse factories; each call creates independent parameter objects. */
 const createTopazImageCropParameters = (): RunningHubModelParameter[] => [{"name":"cropToFill","label":"cropToFill","schema":{"type":"boolean"},"defaultValue":false,"hint":"Crop output to exactly fill requested width and height"}];
@@ -528,6 +557,13 @@ export const RUNNINGHUB_MODEL_MANIFEST: readonly RunningHubModelDefinition[] = [
   {"id":"rhart-video/video-depth-converter","label":"rh-video-to-depth","kind":"video","source":"https://www.runninghub.ai/runninghub-api-doc-en/api-510573734.md","operation":"video-to-video","parameters":[{"name":"9##video","label":"9##video","schema":{"type":"string","format":"uri"},"required":true,"mediaKind":"video","binding":"video","referenceIndex":0,"hint":"video"},{"name":"43##select","label":"43##select","schema":{"type":"string","enum":["1","2","3"]},"required":true,"defaultValue":"1","hint":"resolution"},{"name":"4##colormap","label":"4##colormap","schema":{"type":"string","enum":["1"]},"required":true,"hint":"colorMapping"}]},
   {"id":"minimax/h3-max-turbo/image-to-video","label":"minimax-h3-max-turbo/image-to-video","kind":"video","source":"https://www.runninghub.ai/runninghub-api-doc-en/api-510773979.md","operation":"image-to-video","parameters":[{"name":"prompt","label":"提示词","schema":{"type":"string","maxLength":2048},"required":true,"binding":"prompt","hint":"Text prompt describing how the first frame should move."},{"name":"firstFrameUrl","label":"首帧图片","schema":{"type":"string","format":"uri"},"required":true,"binding":"image","referenceIndex":0,"mediaKind":"image","hint":"First-frame image."},{"name":"lastFrameUrl","label":"尾帧图片","schema":{"type":"string","format":"uri"},"binding":"image","referenceIndex":1,"mediaKind":"image","hint":"Optional last-frame image."},...createHailuoH3MaxTurboResolutionAndDurationParameters()]},
   {"id":"minimax/h3-max-turbo/text-to-video","label":"minimax-h3-max-turbo/text-to-video","kind":"video","source":"https://www.runninghub.ai/runninghub-api-doc-en/api-510773980.md","operation":"text-to-video","parameters":[{"name":"prompt","label":"提示词","schema":{"type":"string","maxLength":2048},"required":true,"binding":"prompt","hint":"Text prompt describing the video to generate."},...createHailuoH3MaxTurboResolutionAndDurationParameters(),{"name":"aspectRatio","label":"画面比例","schema":{"type":"string","enum":runningHubTextRatios('minimax-h3-max')},"required":true,"defaultValue":"16:9","hint":"Aspect ratio of the generated video."}]},
+  { id: 'seedream-v5.5/text-to-image', label: 'Seedream 5.5 文生图', kind: 'image', source: 'https://www.runninghub.cn/runninghub-api-doc-cn/api-535396528.md', operation: 'text-to-image', parameters: createRunningHubSeedreamParameters('5.5', false) },
+  { id: 'seedream-v5.5/image-to-image', label: 'Seedream 5.5 图生图', kind: 'image', source: 'https://www.runninghub.cn/runninghub-api-doc-cn/api-535396530.md', operation: 'image-to-image', parameters: createRunningHubSeedreamParameters('5.5', true) },
+  { id: 'dola-Seedream-5.5/text-to-image', label: 'Dola Seedream 5.5 文生图', kind: 'image', source: 'https://www.runninghub.cn/runninghub-api-doc-cn/api-535396529.md', operation: 'text-to-image', parameters: createRunningHubSeedreamParameters('5.5-dola', false) },
+  { id: 'dola-Seedream-5.5/image-to-image', label: 'Dola Seedream 5.5 图生图', kind: 'image', source: 'https://www.runninghub.cn/runninghub-api-doc-cn/api-535396531.md', operation: 'image-to-image', parameters: createRunningHubSeedreamParameters('5.5-dola', true) },
+  { id: 'seedream-v5-flash/text-to-image', label: 'Seedream 5.0 Flash 文生图', kind: 'image', source: 'https://www.runninghub.cn/runninghub-api-doc-cn/api-519905082.md', operation: 'text-to-image', parameters: createRunningHubSeedreamParameters('5.0-flash', false) },
+  { id: 'seedream-v5-flash/image-to-image', label: 'Seedream 5.0 Flash 图生图', kind: 'image', source: 'https://www.runninghub.cn/runninghub-api-doc-cn/api-519905081.md', operation: 'image-to-image', parameters: createRunningHubSeedreamParameters('5.0-flash', true) },
+  { id: 'bytedance/doubao-seed-audio-1.5/audio-generation', label: '豆包 Seed Audio 1.5 音频生成', kind: 'audio', source: 'https://www.runninghub.cn/runninghub-api-doc-cn/api-542971846.md', operation: 'audio-to-audio', parameters: RUNNINGHUB_SEED_AUDIO_15_PARAMETERS, audioPurpose: 'speech' },
 ];
 
 /** 已保存的七个模型选择保持原 ID；图像引用使原组合模型选择其编辑操作。 */

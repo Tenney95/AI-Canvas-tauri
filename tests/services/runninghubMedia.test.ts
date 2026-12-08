@@ -184,11 +184,38 @@ describe('RunningHub 标准媒体执行', () => {
         else if (s.type === 'array') values[field.name] = JSON.stringify(Array(Math.max(1, s.minItems ?? 0)).fill(s.items?.enum?.[0] ?? 'value'));
         else values[field.name] = 'x'.repeat(Math.max(20, s.minLength ?? 0)).slice(0, s.maxLength ?? 200);
       }
-      if (model.id.includes('doubao-seed-audio')) delete values.image_url;
+      if (model.id.includes('doubao-seed-audio')) {
+        delete values.image_url;
+        delete values.imageUrl;
+      }
       await expect(buildRunningHubModelRequest(connection, model, '测试模型输入的提示词足够长用于验证参数转换', values), model.id).resolves.toBeTypeOf('object');
     }
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
+  it('Seedream 5.5 保留官方档位和自定义分辨率，在上传前拒绝无效组合', async () => {
+    const model = getRunningHubModel('seedream-v5.5/image-to-image')!;
+    const prompt = '保留人物并修改场景光线';
+    const reference = 'https://input.test/portrait.png';
+    await expect(buildRunningHubModelRequest(connection, model, prompt, { outputFormat: 'jpeg', background: 'transparent' }, { image: [reference] }))
+      .rejects.toThrow('透明背景需要 PNG');
+    await expect(buildRunningHubModelRequest(connection, model, prompt, { resolution: '', width: '3841', height: '2160' }, { image: [reference] }))
+      .rejects.toThrow('921600–8294400');
+    expect(mocks.upload).not.toHaveBeenCalled();
+    const body = await buildRunningHubModelRequest(connection, model, prompt, { resolution: '', width: '3840', height: '2160' }, { image: [reference] });
+    expect(body).toMatchObject({ width: 3840, height: 2160, outputFormat: 'png', imageUrls: [uploadedUrl(reference)] });
+    expect(body).not.toHaveProperty('resolution');
+  });
+
+  it('Seed Audio 1.5 按字段上传参考并拒绝音频与图片混用', async () => {
+    const model = getRunningHubModel('bytedance/doubao-seed-audio-1.5/audio-generation')!;
+    const references = { image: ['https://input.test/scene.png'], audio: ['https://input.test/voice.wav'] };
+    await expect(buildRunningHubModelRequest(connection, model, '为场景生成音频', {}, references)).rejects.toThrow('不能同时使用');
+    expect(mocks.upload).not.toHaveBeenCalled();
+    await expect(buildRunningHubModelRequest(connection, model, '参考录音生成音频', {}, { audio: references.audio })).resolves.toMatchObject({
+      audioUrls: [uploadedUrl(references.audio[0], 'audio')], outputFormat: 'wav', sampleRate: '44100',
+    });
+  });
+
   it('H3 首尾帧、显式覆盖和本地上传按合同执行，数量错误先于上传', async () => {
     const model = getRunningHubModel(ids.video)!;
     await expect(buildRunningHubModelRequest(connection, model, 'test', {}, {

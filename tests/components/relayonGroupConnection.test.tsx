@@ -88,6 +88,8 @@ describe('万象分组连接', () => {
     expect(field('Claudekiro号池 API Key').props.value).toBe(original.apiKey);
     expect(field(`所属分组 ${id}`).props.value).toBe('Claudekiro号池');
     expect(field('启用 Claudekiro号池 claude-opus-5-5').props.checked).toBe(true);
+    expect(field('启用 Claudekiro号池 claude-fable-5-1').props.checked).toBe(false);
+    expect(driver.catalog).not.toHaveBeenCalled();
     expect(field(`编辑模型参数 ${id}`).props.disabled).toBe(false);
     await save();
     expect(props.onSave).toHaveBeenCalledExactlyOnceWith({});
@@ -171,10 +173,12 @@ describe('万象分组连接', () => {
     expect(original).toEqual(before);
   });
 
-  it('已保存十五款图片目录自动补两款未选候选，不联网、改写旧配置或自动启用', async () => {
+  it('已保存十五款图片目录自动补八款未选候选，保存时只启用手动勾选的型号', async () => {
     const id = 'relay-saved-images';
+    const addedImageIds = ['image-2.6-flare-01', 'image-2.6-sunburst-01', 'image-2-02',
+      'image-2.5-flare-02', 'image-2.5-sunburst-02', 'image-2.6-02', 'image-2.6-flare-02', 'image-2.6-sunburst-02'];
     const catalogModels = props.presetModels.filter((model) => model.category === 'image'
-      && !['image-2.6-flare-01', 'image-2.6-sunburst-01'].includes(model.id)).map((model) => ({ ...structuredClone(model), provider: id }));
+      && !addedImageIds.includes(model.id)).map((model) => ({ ...structuredClone(model), provider: id }));
     expect(catalogModels).toHaveLength(15);
     const original = { name: '旧图片连接', apiKey: 'saved-image-fixture', catalogId: 'relayonapi', relayonGroup: 'image',
       baseUrl: 'https://relayonapi.com/v1', catalogModels, selectedModels: [structuredClone(catalogModels[0])] };
@@ -182,7 +186,7 @@ describe('万象分组连接', () => {
     props.providerConfigs = { [id]: original };
     render();
     expect(field(`启用 image ${catalogModels[0].id}`).props.checked).toBe(true);
-    for (const modelId of ['image-2.6-flare-01', 'image-2.6-sunburst-01']) {
+    for (const modelId of addedImageIds) {
       expect(field(`启用 image ${modelId}`).props.checked).toBe(false);
       expect(field(`启用 video ${modelId}`)).toBeUndefined();
     }
@@ -190,11 +194,12 @@ describe('万象分组连接', () => {
     await save();
     expect(props.onSave).toHaveBeenCalledExactlyOnceWith({});
     toggle('image', 'image-2.6-flare-01'); toggle('image', 'image-2.6-sunburst-01');
+    toggle('image', 'image-2.6-02');
     await save();
     const saved = vi.mocked(props.onSave).mock.calls[1][0][id];
-    expect(saved.selectedModels).toHaveLength(3);
+    expect(saved.selectedModels).toHaveLength(4);
     expect(saved.selectedModels?.map((model) => model.id)).toEqual(expect.arrayContaining([
-      catalogModels[0].id, 'image-2.6-flare-01', 'image-2.6-sunburst-01',
+      catalogModels[0].id, 'image-2.6-flare-01', 'image-2.6-sunburst-01', 'image-2.6-02',
     ]));
     expect(saved.catalogModels).toEqual(before.catalogModels);
     expect(original).toEqual(before);

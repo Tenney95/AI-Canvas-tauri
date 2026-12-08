@@ -6,6 +6,7 @@
  * Image 2.6 01 使用独立官网像素表；旧 2.5 兼容能力仅用于严格识别历史配置。
  * 2026-11-17 两款 2.6 变体依官网启用 PNG/GIF/SVG；GIF/SVG 仅方图文生，文件编辑单图 image、多图 image[]。
  * SD 2.5 C2／C3 按用户确认复用 C1 参数与协议，暂无独立文档，仍待真实渠道验收。
+ * 2026-12-08 从 https://api.relayonapi.com/api/pricing 核对文本分组及 ColorFlowAI 文生图型号。
  * 其余型号不推断质量、背景或未公开的首尾帧合同。
  */
 import type { ProviderModelSelection } from '../../../types';
@@ -25,6 +26,9 @@ export const RELAYON_VIDEO_BASE_URL = 'https://api.relayonapi.com/v1';
 
 export const RELAYON_TEXT_MODEL_IDS = [
   'gemini-3.8-flash', 'gemini-4-argon', 'gpt-6.1-sol', 'claude-opus-5-5',
+  'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.6-terra',
+  'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro',
+  'claude-sonnet-5-5', 'claude-fable-5-1', 'claude-haiku-5-5',
 ] as const;
 
 const TEXT_MODEL_NAMES: Record<typeof RELAYON_TEXT_MODEL_IDS[number], string> = {
@@ -32,6 +36,18 @@ const TEXT_MODEL_NAMES: Record<typeof RELAYON_TEXT_MODEL_IDS[number], string> = 
   'gemini-4-argon': 'Gemini 4 Argon',
   'gpt-6.1-sol': 'GPT 6.1 Sol',
   'claude-opus-5-5': 'Claude Opus 5.5',
+  'gpt-6.2-astra': 'GPT 6.2 Astra',
+  'gpt-6.2-sol': 'GPT 6.2 Sol',
+  'gpt-6-astra': 'GPT 6 Astra',
+  'gpt-6-sol': 'GPT 6 Sol',
+  'gpt-5.6-sol': 'GPT 5.6 Sol',
+  'gpt-5.6-terra': 'GPT 5.6 Terra',
+  'gemini-4-hydrogen': 'Gemini 4 Hydrogen',
+  'gemini-4-carbon': 'Gemini 4 Carbon',
+  'gemini-3.1-pro': 'Gemini 3.1 Pro',
+  'claude-sonnet-5-5': 'Claude Sonnet 5.5',
+  'claude-fable-5-1': 'Claude Fable 5.1',
+  'claude-haiku-5-5': 'Claude Haiku 5.5',
 };
 
 export const RELAYON_MIDJOURNEY_MODEL_IDS = [
@@ -40,10 +56,20 @@ export const RELAYON_MIDJOURNEY_MODEL_IDS = [
 
 export const RELAYON_IMAGE_26_VARIANT_MODEL_IDS = ['image-2.6-flare-01', 'image-2.6-sunburst-01'] as const;
 
+const COLORFLOW_IMAGE_MODEL_NAMES = {
+  'image-2-02': 'Image 2 02',
+  'image-2.5-flare-02': 'Image 2.5 Flare 02',
+  'image-2.5-sunburst-02': 'Image 2.5 Sunburst 02',
+  'image-2.6-02': 'Image 2.6 02',
+  'image-2.6-flare-02': 'Image 2.6 Flare 02',
+  'image-2.6-sunburst-02': 'Image 2.6 Sunburst 02',
+} as const;
+export const RELAYON_COLORFLOW_IMAGE_MODEL_IDS = Object.keys(COLORFLOW_IMAGE_MODEL_NAMES) as (keyof typeof COLORFLOW_IMAGE_MODEL_NAMES)[];
+
 export const RELAYON_IMAGE_MODEL_IDS = [
   'image-2-01', 'Image-2.5-Flare', 'image-2.5-flare-01', 'Image-2.5-Sunburst', 'image-2.5-sunburst-01',
   'nano-banana-2', 'nano-banana-2.1', 'nano-banana-pro', 'Seedream 5.0 Pro',
-  'image-2.6-01', ...RELAYON_IMAGE_26_VARIANT_MODEL_IDS, ...RELAYON_MIDJOURNEY_MODEL_IDS,
+  'image-2.6-01', ...RELAYON_IMAGE_26_VARIANT_MODEL_IDS, ...RELAYON_MIDJOURNEY_MODEL_IDS, ...RELAYON_COLORFLOW_IMAGE_MODEL_IDS,
 ] as const;
 
 const SD_25_COMPATIBLE_MODEL_IDS = ['sd-2.5-c2', 'sd-2.5-c3'] as const;
@@ -107,6 +133,7 @@ const BANANA_PIXELS = getImageSizePresets('relayon-nano-banana');
 const SEEDREAM_PIXELS = getImageSizePresets('relayon-seedream-5-pro');
 const MIDJOURNEY_PIXELS = getImageSizePresets('relayon-midjourney');
 const MIDJOURNEY_8_PIXELS = getImageSizePresets('relayon-midjourney-8');
+const COLORFLOW_IMAGE_PIXELS: ImageDimensions = { '1K': { '1:1': [1024, 1024] } };
 
 function isMidjourneyModel(modelId: string): boolean {
   return RELAYON_MIDJOURNEY_MODEL_IDS.some((id) => id === modelId);
@@ -117,6 +144,7 @@ function isImage26Variant(modelId: string): boolean {
 }
 
 function imageModel(id: string, name: string, pixels: ImageDimensions, maxReferences: number): ProviderModelSelection {
+  const supportsImageReference = maxReferences > 0;
   const hasImageOptions = id === 'Image-2.5-Flare' || id === 'Image-2.5-Sunburst';
   const hasOutputFormats = isImage26Variant(id);
   const hasBase64Result = hasOutputFormats || isMidjourneyModel(id) || ['image-2-01', 'Image-2.5-Flare', 'image-2.5-flare-01', 'Image-2.5-Sunburst', 'image-2.5-sunburst-01', 'image-2.6-01'].includes(id);
@@ -141,12 +169,14 @@ function imageModel(id: string, name: string, pixels: ImageDimensions, maxRefere
     ...formatCapability,
     ...channelCapability,
   }) : { defaultResolution: '1K', defaultRatio: '1:1', supportsBatch: false, maxBatchCount: 1,
-    supportsImageReference: true, supportsDataUrlReference: true, ...channelCapability };
+    supportsImageReference, supportsDataUrlReference: supportsImageReference, ...channelCapability };
   const protocol: NormalizedModelExecutionProtocol = {
     version: 2, mode: 'sync', auth: { type: 'bearer' },
     submit: { method: 'POST', path: '/images/generations', bodyEncoding: 'json',
-      body: { model: '{{model}}', prompt: '{{prompt}}', resolution: '{{imageSize}}',
-        aspect_ratio: '{{aspectRatio}}', size: '{{size}}', n: 1, response_format: 'url', image: '{{imageUrls}}',
+      body: { model: '{{model}}', prompt: '{{prompt}}',
+        ...(supportsImageReference ? { resolution: '{{imageSize}}', aspect_ratio: '{{aspectRatio}}' } : {}),
+        size: '{{size}}', n: 1, response_format: 'url',
+        ...(supportsImageReference ? { image: '{{imageUrls}}' } : {}),
         ...(hasImageOptions || hasOutputFormats ? { quality: '{{imageQuality}}' } : {}),
         ...(hasImageOptions ? { background: '{{imageBackground}}' } : {}),
         ...(hasOutputFormats ? { output_format: '{{imageOutputFormat}}', frame_count: '{{imageFrameCount}}',
@@ -154,8 +184,9 @@ function imageModel(id: string, name: string, pixels: ImageDimensions, maxRefere
     response: { type: 'json', errorPath: 'error.message', result: { urlPath: 'data.*.url',
       ...(hasBase64Result ? { base64Path: 'data.*.b64_json', mimeType: 'image/png' } : {}) } },
   };
-  return { id, name, provider: 'relayonapi', category: 'image', inputModalities: ['text', 'image'],
-    imageReferenceRequestMode: 'generation-json-image-data-urls',
+  return { id, name, provider: 'relayonapi', category: 'image',
+    inputModalities: supportsImageReference ? ['text', 'image'] : ['text'],
+    ...(supportsImageReference ? { imageReferenceRequestMode: 'generation-json-image-data-urls' as const } : {}),
     imageCapability,
     executionProfile: { preset: 'custom', protocol } };
 }
@@ -337,6 +368,7 @@ export const RELAYON_MODEL_MANIFEST: readonly ProviderModelSelection[] = [
   imageModel('image-2.6-sunburst-01', 'Image 2.6 Sunburst 01', IMAGE_26_VARIANT_PIXELS, 8),
   ...RELAYON_MIDJOURNEY_MODEL_IDS.map((id) => imageModel(id, id,
     id === 'Midjourney v8.1' || id === 'Midjourney v8.2' ? MIDJOURNEY_8_PIXELS : MIDJOURNEY_PIXELS, 1)),
+  ...RELAYON_COLORFLOW_IMAGE_MODEL_IDS.map((id) => imageModel(id, COLORFLOW_IMAGE_MODEL_NAMES[id], COLORFLOW_IMAGE_PIXELS, 0)),
   ...PREVIOUS_VIDEO_MODELS.map(currentVideoModel),
 ];
 

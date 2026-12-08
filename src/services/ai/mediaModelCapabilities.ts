@@ -292,11 +292,45 @@ const IMAGE_CAPABILITIES: Record<string, ImageCapability> = {
   },
 };
 
-/**
- * 历史旧 ID → 文档新 ID 的归一化别名，兼容 defaultModels 中已保存的旧配置。
- */
+// https://docs.apimart.ai/cn/api-reference/images/mai-image-2.7/generation
+const APIMART_MAI_27_DIMENSIONS = {
+  '1K': {
+    '1:1': [1024, 1024], '4:3': [1152, 864], '3:4': [864, 1152],
+    '3:2': [1248, 832], '2:3': [832, 1248], '16:9': [1344, 768], '9:16': [768, 1344],
+    '2:1': [1536, 768], '1:2': [768, 1536], '21:9': [1792, 768], '9:21': [768, 1792],
+    '4:1': [3072, 768], '1:4': [768, 3072],
+  },
+  '2K': {
+    '1:1': [2048, 2048], '4:3': [2336, 1760], '3:4': [1760, 2336],
+    '3:2': [2496, 1664], '2:3': [1664, 2496], '16:9': [2720, 1536], '9:16': [1536, 2720],
+    '2:1': [2880, 1440], '1:2': [1440, 2880], '21:9': [3104, 1312], '9:21': [1312, 3104],
+    '4:1': [4096, 1024], '1:4': [1024, 4096],
+  },
+} as const;
+
 // APIMart 的同名中转模型合同独立于火山等直连能力，避免覆盖其像素表。
 const APIMART_IMAGE_CAPABILITIES: Record<string, ImageCapability> = {
+  // https://apimart.ai/zh/model/seedream-5-5
+  'seedream-5-5': {
+    modelId: 'seedream-5-5', resolutionStyle: 'K', resolutions: ['1K', '1.5K', '2K'], defaultResolution: '2K',
+    ratios: [...COMMON_RATIOS, '2:1', '1:2', '21:9'], defaultRatio: '1:1',
+    supportsImageReference: true, maxImageReferences: 10, supportsDataUrlReference: true,
+    supportsBatch: false, maxBatchCount: 1, backgrounds: ['auto', 'opaque', 'transparent'],
+  },
+  // https://docs.apimart.ai/cn/api-reference/images/minimax-h3-image/generation
+  ...Object.fromEntries(['minimax-h3-image', 'minimax-h3-image-highspeed'].map((modelId) => [modelId, {
+    modelId, resolutionStyle: 'K', resolutions: ['1K', '2K', '4K'], defaultResolution: '4K',
+    ratios: ['auto', ...COMMON_RATIOS, '1:2', '2:1', '1:3', '3:1', '9:21', '21:9'], defaultRatio: 'auto',
+    supportsImageReference: true, maxImageReferences: 16, supportsDataUrlReference: true,
+    supportsBatch: true, maxBatchCount: 10, promptMaxCharacters: 32_000,
+  }])),
+  ...Object.fromEntries(['mai-image-2.7', 'mai-image-2.7-flash'].map((modelId) => [modelId, {
+    modelId, resolutionStyle: 'K', resolutions: ['1K', '2K'], defaultResolution: '1K',
+    ratios: Object.keys(APIMART_MAI_27_DIMENSIONS['1K']), defaultRatio: '1:1',
+    dimensionPresets: APIMART_MAI_27_DIMENSIONS,
+    supportsImageReference: true, maxImageReferences: 5, supportsDataUrlReference: true,
+    supportsBatch: false, maxBatchCount: 1, promptMaxCharacters: 20_000,
+  }])),
   // https://docs.apimart.ai/cn/api-reference/images/gpt-image-1/generation
   ...Object.fromEntries(['gpt-image-1-official', 'gpt-image-1.5-official'].map((modelId) => [modelId, {
     ...IMAGE_CAPABILITIES[modelId.replace('-official', '')], modelId,

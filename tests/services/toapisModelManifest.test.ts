@@ -27,17 +27,41 @@ function ref(kind: MediaReference['kind'], number: number, role: MediaReference[
 }
 
 describe('ToAPIs 已核对的渠道合同', () => {
-  it('只保留用户指定的九个文本型号，并以远端实际返回的精确 ID 决定可用性', () => {
-    expect(TOAPIS_TEXT_MODEL_IDS).toEqual(['gemini-3.8-flash', 'gemini-4-argon', 'qwen3.8-flash', 'deepseek-v4.1-flash',
+  it('保留原有文本顺序并同步官方普通对话候选，以远端实际返回的精确 ID 决定可用性', () => {
+    expect(TOAPIS_TEXT_MODEL_IDS.slice(0, 9)).toEqual(['gemini-3.8-flash', 'gemini-4-argon', 'qwen3.8-flash', 'deepseek-v4.1-flash',
       'gpt-6.1-sol', 'grok-4.7', 'qwen3.8-27b', 'claude-opus-5-5', 'glm-5.3-flash']);
-    const result = matchToapisCatalog(['gpt-6.1-sol', 'gpt-5.6-sol', 'MiniMax-H3', 'suno', 'unknown-video'].map((id) => ({
+    expect(new Set(TOAPIS_TEXT_MODEL_IDS).size).toBe(108);
+    const result = matchToapisCatalog(['gpt-6.1-sol', 'gpt-5.6-sol', 'gpt-6.2-sol', 'gemini-4-carbon',
+      'gpt-5.3-codex-official', 'MiniMax-H3', 'suno', 'unknown-video'].map((id) => ({
       id, name: id, provider: 'toapis-user', category: 'text',
     })));
     expect(result.map((item) => [item.id, item.category])).toEqual([
-      ['gpt-6.1-sol', 'text'], ['MiniMax-H3', 'video'], ['suno', 'audio'],
+      ['gpt-6.1-sol', 'text'], ['gpt-5.6-sol', 'text'], ['gpt-6.2-sol', 'text'], ['gemini-4-carbon', 'text'],
+      ['MiniMax-H3', 'video'], ['suno', 'audio'],
     ]);
     expect(result.every((item) => item.provider === 'toapis-user')).toBe(true);
     expect(result.find((item) => item.id === 'qwen3.8-27b')).toBeUndefined();
+  });
+
+  it('按 ToAPIs 渠道合同声明标准 GPT 2.6、H3、Seedance Flash 和 Omni 1.2', () => {
+    expect(model('gpt-image-2.6-flare').imageCapability).toMatchObject({ qualities: ['high'], maxImageReferences: 10 });
+    expect(model('gpt-image-2.6-sunburst').executionProfile?.protocol?.submit.body).toMatchObject({
+      reference_images: '{{imageUrls}}', quality: 'high',
+    });
+    expect(model('doubao-seedream-5-5').executionProfile?.protocol?.submit.body).toMatchObject({
+      aspect_ratio: '{{aspectRatio}}', resolution: '{{imageSize}}',
+    });
+    for (const id of ['MiniMax-H3-Highspeed', 'MiniMax-H3-Lite']) {
+      expect(model(id).videoCapability).toMatchObject({ resolutions: ['480P', '768P'], minDuration: 4, maxDuration: 15 });
+      expect(model(id).executionProfile?.protocol?.submit.body).toMatchObject({ image_with_roles: '{{imageWithRoles}}' });
+    }
+    expect(model('seedance-2-5-flash').videoCapability).toMatchObject({
+      resolutions: ['480p', '720p'], maxImageReferences: 10, maxVideoReferences: 5, maxAudioReferences: 5,
+    });
+    expect(model('gemini-omni-1.2-flash-preview').executionProfile?.protocol).toMatchObject({
+      submit: { path: '/videos/generations', body: { first_image_url: '{{firstImage}}', last_image_url: '{{lastImage}}' } },
+      poll: { path: '/videos/generations/{{submit.id}}', response: { result: { urlPath: 'result.data.*.url' } } },
+    });
   });
 
   it('每个内置媒体合同都可解析，动态选项必须有请求映射，不混入官方音频开关', () => {
@@ -242,7 +266,7 @@ describe('ToAPIs 已核对的渠道合同', () => {
     },
   );
 
-  it('2.6 仅接受已公布的两个 official ID，认证目录仍决定是否可选', () => {
+  it('2.6 接受已公布的标准版与 official 精确 ID，认证目录仍决定是否可选', () => {
     const result = matchToapisCatalog(['gpt-image-2.6-flare-official', 'gpt-image-2.6-sunburst-official',
       'gpt-image-2.6-official', 'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'].map((id) => ({
       id, name: id, provider: 'my-toapis', category: 'text',
@@ -250,6 +274,8 @@ describe('ToAPIs 已核对的渠道合同', () => {
     expect(result.map((item) => [item.id, item.category, item.provider])).toEqual([
       ['gpt-image-2.6-flare-official', 'image', 'my-toapis'],
       ['gpt-image-2.6-sunburst-official', 'image', 'my-toapis'],
+      ['gpt-image-2.6-flare', 'image', 'my-toapis'],
+      ['gpt-image-2.6-sunburst', 'image', 'my-toapis'],
     ]);
   });
 

@@ -676,7 +676,7 @@ describe('LibAPI 内置目录与连接身份', () => {
 describe('万象 API 内置目录与连接身份', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('默认提供四个主流文本及已适配媒体候选，不自动启用型号', () => {
+  it('默认提供已适配的文本和媒体候选，不自动启用型号', () => {
     const definition = getProviderDefinition('relayonapi');
     expect(definition).toMatchObject({
       name: '万象 API（RelayOnAPI）', defaultBaseUrl: 'https://relayonapi.com/v1', modelsPath: '/models',
@@ -688,8 +688,11 @@ describe('万象 API 内置目录与连接身份', () => {
     });
     expect(definition?.models?.filter((model) => model.category === 'text').map((model) => model.id)).toEqual([
       'gemini-3.8-flash', 'gemini-4-argon', 'gpt-6.1-sol', 'claude-opus-5-5',
+      'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.6-terra',
+      'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro',
+      'claude-sonnet-5-5', 'claude-fable-5-1', 'claude-haiku-5-5',
     ]);
-    expect(definition?.models).toHaveLength(34);
+    expect(definition?.models).toHaveLength(52);
     expect(definition?.models?.filter((model) => model.category === 'image').map((model) => model.id)).toEqual([...RELAYON_IMAGE_MODEL_IDS]);
     expect(definition?.models?.filter((model) => model.category === 'video').map((model) => model.id)).toEqual([...RELAYON_VIDEO_MODEL_IDS]);
     expect(definition?.models?.filter((model) => model.category === 'text').every((model) => model.executionProfile?.preset === 'openai-chat')).toBe(true);
@@ -703,7 +706,7 @@ describe('万象 API 内置目录与连接身份', () => {
       'Claudekiro号池', 'GPTpro号池', 'Gemini号池', 'default', 'image', 'video',
     ]);
     expect(getRelayonGroupPresetModels(RELAYON_MODEL_MANIFEST, 'Gemini号池').map(({ id }) => id)).toEqual([
-      'gemini-3.8-flash', 'gemini-4-argon',
+      'gemini-3.8-flash', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro',
     ]);
     expect(getRelayonGroupPresetModels(RELAYON_MODEL_MANIFEST, 'image').map(({ id }) => id)).toEqual([...RELAYON_IMAGE_MODEL_IDS]);
     expect(getRelayonGroupPresetModels(RELAYON_MODEL_MANIFEST, 'video')).toHaveLength(13);
@@ -819,7 +822,7 @@ describe('万象 API 内置目录与连接身份', () => {
       method: 'GET', headers: expect.objectContaining({ Authorization: 'Bearer alias-fixture-key' }),
     }));
     expect(result).toMatchObject({ source: 'remote', resolvedBaseUrl: 'https://relayonapi.com/v1' });
-    expect(result.models).toHaveLength(34);
+    expect(result.models).toHaveLength(52);
     expect(result.models).toEqual(expect.arrayContaining(RELAYON_MODEL_MANIFEST.map((model) => ({
       ...model, provider: 'relayon-alias',
     }))));
@@ -845,7 +848,7 @@ describe('万象 API 内置目录与连接身份', () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     const definition = getProviderDefinition('relayonapi');
-    expect(definition?.models).toHaveLength(34);
+    expect(definition?.models).toHaveLength(52);
     await expect(fetchProviderModelCatalog({ providerId: 'relayonapi',
       config: { name: '万象', catalogId: 'relayonapi', apiKey: '' },
       fallbackModels: [...RELAYON_MODEL_MANIFEST] })).rejects.toThrow();
@@ -861,7 +864,7 @@ describe('万象 API 内置目录与连接身份', () => {
 
   it('认证目录只返回未接入型号时保留真实空结果，不追加预置候选', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
-      data: [{ id: 'gpt-6-astra' }, { id: 'Midjourney v9' }, { id: 'future-video' }],
+      data: [{ id: 'future-text' }, { id: 'Midjourney v9' }, { id: 'future-video' }],
     })));
     const result = await fetchProviderModelCatalog({ providerId: 'relayonapi',
       config: { name: '万象', catalogId: 'relayonapi', apiKey: 'fixture' },
@@ -968,9 +971,9 @@ describe('providerCatalogService 模型分类推断', () => {
       headers: expect.objectContaining({ Authorization: 'Bearer shared-fixture' }),
     }));
     expect(result.models.map(({ id, category }) => [id, category])).toEqual([
-      ['gemini-3.8-flash', 'text'], ['gpt-image-2', 'image'], ['seedance-2-5', 'video'], ['suno', 'audio'],
+      ['gemini-3.8-flash', 'text'], ['gpt-5.6-sol', 'text'], ['gpt-image-2', 'image'], ['seedance-2-5', 'video'], ['suno', 'audio'],
     ]);
-    expect(result.models[2]).toMatchObject({ provider: 'toapis-user', executionProfile: { preset: 'custom' } });
+    expect(result.models.find(({ id }) => id === 'seedance-2-5')).toMatchObject({ provider: 'toapis-user', executionProfile: { preset: 'custom' } });
   });
 
   it('ToAPIs 验证失败不能用预置清单假装 Key 或另一站点验证成功', async () => {
@@ -1109,7 +1112,8 @@ describe('providerCatalogService 模型分类推断', () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(result.models.find((model) => model.id === 'gpt-6-astra')?.executionProfile).toEqual({ preset: 'openai-chat' });
     expect(result.models.find((model) => model.id === 'minimax-h3')?.videoCapability).toMatchObject({ resolutions: ['480p', '768p', '1080p'], maxVideoReferences: 0 });
-    expect(result.models.find((model) => model.id === 'gpt-image-2.5-flare')?.description).toContain('维护中');
+    expect(result.models.find((model) => model.id === 'gpt-image-2.5-flare')?.description).toBe('支持 1K/2K/4K');
+    expect(result.models.find((model) => model.id === 'gpt-image-2.5-sunburst')?.description).toBe('支持 1K/2K/4K');
     expect(result.models.some((model) => model.id === 'gpt-5.4')).toBe(false);
   });
   afterEach(() => {

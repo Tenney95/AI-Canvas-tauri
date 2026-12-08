@@ -208,6 +208,8 @@ describe('内置厂商动态模型目录', () => {
       'apimart/gemini-4-carbon',
       'apimart/gemini-3.6-flash',
       'apimart/gemini-3.5-flash-lite',
+      'apimart/minimax-m3',
+      'apimart/qwen3.8-max',
     ]);
     for (const [id, kind] of [['grok-imagine-image-2.0', 'image'], ['seedream-5-0-flash', 'image'], ['wan3.0-video', 'video'], ['seedance-2.5', 'video'], ['suno-v6-mini', 'audio'], ['flowmusic-lyria-3.5', 'audio']]) {
       expect(models.find((model) => model.value === `apimart/${id}`)?.nodeTypes).toContain(`ai-${kind}`);
@@ -228,6 +230,23 @@ describe('内置厂商动态模型目录', () => {
     expect(mediaRefs).toContain('apimart/gemini-omni-1.1-flash');
     expect(mediaRefs).not.toContain('apimart/gemini-nano-banana-2.1');
     expect(mediaRefs).not.toContain('apimart/gemini-omni-1.2-flash');
+  });
+  it.each([
+    ['MiniMax-H3-Lite', 'video'], ['MiniMax-H3-Max', 'video'], ['magi-2', 'video'], ['seedance-2-5-flash', 'video'],
+    ['happywan', 'video'], ['happywan-prime', 'video'],
+    ['minimax-h3-image', 'image'], ['minimax-h3-image-highspeed', 'image'],
+    ['mai-image-2.7', 'image'], ['mai-image-2.7-flash', 'image'], ['seedream-5-5', 'image'],
+  ] as const)('APIMart %s 已存在于旧连接的候选目录，保存勾选后才加入生成菜单', (id, category) => {
+    const nodeType = category === 'image' ? 'ai-image' : 'ai-video';
+    const value = `apimart/${id}`;
+    const emptySelection = createConfig([]);
+    expect(getConfiguredModelGroups(emptySelection, nodeType, defaultModelGroups, { filterSelectedModels: false })
+      .flatMap((group) => group.models.map((model) => model.value))).toContain(value);
+    expect(getMediaModelOptions([], emptySelection).map((model) => model.value)).not.toContain(value);
+    const withoutSavedSelection: AppConfig = { theme: 'dark', providers: { apimart: { name: 'APIMart', apiKey: 'fixture' } } };
+    expect(getMediaModelOptions([], withoutSavedSelection).map((model) => model.value)).not.toContain(value);
+    const selected = createConfig([{ id, name: id, category, provider: 'apimart' }]);
+    expect(getMediaModelOptions([], selected).find((model) => model.value === value)?.mediaKind).toBe(category);
   });
   it('云工作流进入媒体目录并保留指定连接，旧无参数合同的云 ID 不再作为可运行选项', () => {
     const config: AppConfig = { theme: 'dark', providers: { runninghub: { name: 'RH 工作流', apiKey: 'configured' } } };
@@ -715,7 +734,10 @@ describe('MiniMax 官方语音模型菜单', () => {
 });
 
 describe('RelayOnAPI 模型分组', () => {
-  const textIds = ['gemini-3.8-flash', 'gemini-4-argon', 'gpt-6.1-sol', 'claude-opus-5-5'];
+  const textIds = ['gemini-3.8-flash', 'gemini-4-argon', 'gpt-6.1-sol', 'claude-opus-5-5',
+    'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.6-terra',
+    'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro',
+    'claude-sonnet-5-5', 'claude-fable-5-1', 'claude-haiku-5-5'];
   const selectedModels = (): ProviderModelSelection[] => getProviderDefinition('relayonapi')!.models!
     .filter((model) => model.category === 'text');
   const generalModels = (providerConfigId: string) => selectedModels().map((model, index) => ({
@@ -723,7 +745,7 @@ describe('RelayOnAPI 模型分组', () => {
     category: model.category, providerConfigId,
   }));
 
-  it.each(['', 'fixture'])('预置四个文本候选，未勾选时不自动注入节点模型（Key %s）', (apiKey) => {
+  it.each(['', 'fixture'])('预置十六个文本候选，未勾选时不自动注入节点模型（Key %s）', (apiKey) => {
     expect(selectedModels().map((model) => model.id)).toEqual(textIds);
     const config: AppConfig = { theme: 'dark', providers: {
       relayonapi: { name: '万象连接', catalogId: 'relayonapi', apiKey, selectedModels: [] },
@@ -753,7 +775,8 @@ describe('RelayOnAPI 模型分组', () => {
       expect(getGeneralModelGroups(models, config, category)).toEqual([]);
     }
     expect(getMediaModelOptions(models, config)).toEqual([]);
-    expect(models.map((model) => model.providerConfigId)).toEqual(['left', 'left', 'left', 'left', 'right', 'right', 'right', 'right']);
+    expect(models.map((model) => model.providerConfigId))
+      .toEqual(['left', 'right'].flatMap((connectionId) => textIds.map(() => connectionId)));
   });
 
   it('仅展示同步保留的勾选模型，关闭文本类别后隐藏整个连接', () => {

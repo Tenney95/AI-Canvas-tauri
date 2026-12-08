@@ -272,10 +272,10 @@ describe('厂商目录策略保持已有交互', () => {
     (choice.props.onClick as () => void)();
     render();
     expect(section().models.map((model) => model.id)).toEqual(defaults.map((model) => model.id));
-    expect(section().models.filter((model) => model.category === 'text')).toHaveLength(8);
-    expect(section().models.filter((model) => model.category === 'image')).toHaveLength(22);
-    expect(section().models.filter((model) => model.category === 'video')).toHaveLength(31);
-    expect(section().models.filter((model) => model.category === 'audio')).toHaveLength(6);
+    expect(section().models.filter((model) => model.category === 'text')).toHaveLength(71);
+    expect(section().models.filter((model) => model.category === 'image')).toHaveLength(28);
+    expect(section().models.filter((model) => model.category === 'video')).toHaveLength(33);
+    expect(section().models.filter((model) => model.category === 'audio')).toHaveLength(7);
     expect(section().selectedModels).toEqual([]);
     expect(section().missingCredentials).toBe(true);
     expect(driver.catalog).not.toHaveBeenCalled();

@@ -1,5 +1,5 @@
 /** ToAPIs 目录合同。仅绑定已核对的渠道协议，不按同名官方模型推断能力。
- * 资料入口：https://docs.toapis.com/docs/cn/api-reference/models（2026-10-18）。
+ * 资料入口：https://docs.toapis.com/docs/zh/api-reference/models（2026-12-01）。
  * 远端 /models 决定当前站点与 Key 的可用型号；此处不包含凭据或站点自动回退。
  */
 import type { ProviderModelSelection } from '../../../types';
@@ -13,6 +13,31 @@ import { getImageCapabilityTemplate, getVideoCapabilityTemplate } from '../model
 export const TOAPIS_TEXT_MODEL_IDS = [
   'gemini-3.8-flash', 'gemini-4-argon', 'qwen3.8-flash', 'deepseek-v4.1-flash',
   'gpt-6.1-sol', 'grok-4.7', 'qwen3.8-27b', 'claude-opus-5-5', 'glm-5.3-flash',
+  // 公开目录中明确支持 OpenAI Chat 的普通文本型号，按实际连接目录求交。
+  'claude-fable-5', 'claude-fable-5-1', 'claude-fable-5-1-official', 'claude-fable-5-2',
+  'claude-fable-5-official', 'claude-haiku-4-5', 'claude-haiku-4-5-official', 'claude-haiku-5-5',
+  'claude-opus-4-5-official', 'claude-opus-4-6', 'claude-opus-4-6-official', 'claude-opus-4-7',
+  'claude-opus-4-7-official', 'claude-opus-4-8', 'claude-opus-4-8-official', 'claude-opus-5',
+  'claude-opus-5-5-official', 'claude-opus-5-official', 'claude-sonnet-4-5-official', 'claude-sonnet-4-6',
+  'claude-sonnet-4-6-official', 'claude-sonnet-5', 'claude-sonnet-5-5', 'claude-sonnet-5-5-official',
+  'claude-sonnet-5-official', 'deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-pro',
+  'gemini-2.0-flash-lite-official', 'gemini-2.0-flash-official', 'gemini-2.5-flash-official',
+  'gemini-2.5-pro-official', 'gemini-3-flash-official', 'gemini-3-flash-preview-official',
+  'gemini-3-pro-official', 'gemini-3-pro-preview-official', 'gemini-3.1-flash-lite-official',
+  'gemini-3.1-flash-lite-preview-official', 'gemini-3.1-pro', 'gemini-3.1-pro-preview-official',
+  'gemini-3.5-flash-lite-official', 'gemini-3.5-flash-official', 'gemini-3.6-flash',
+  'gemini-3.6-flash-official', 'gemini-3.7-flash', 'gemini-3.7-flash-official', 'gemini-3.8-flash-official',
+  'gemini-4-argon-official', 'gemini-4-carbon', 'gemini-4-carbon-official', 'gemini-4-hydrogen',
+  'gemini-4-hydrogen-official', 'gemini-4-neon', 'glm-5', 'glm-5.1', 'glm-5.2', 'glm-5.3',
+  'gpt-4.1-mini-official', 'gpt-4.1-nano-official', 'gpt-4.1-official', 'gpt-4o-mini-official',
+  'gpt-4o-official', 'gpt-5-mini-official', 'gpt-5-nano-official', 'gpt-5.2-official',
+  'gpt-5.4-mini-official', 'gpt-5.4-nano-official', 'gpt-5.4-official', 'gpt-5.4-pro-official',
+  'gpt-5.5-official', 'gpt-5.5-pro-official', 'gpt-5.6-luna-official', 'gpt-5.6-sol',
+  'gpt-5.6-sol-official', 'gpt-5.6-terra', 'gpt-5.6-terra-official', 'gpt-6-astra', 'gpt-6-astra-official',
+  'gpt-6-luna-official', 'gpt-6-sol', 'gpt-6-sol-official', 'gpt-6.1-sol-official', 'gpt-6.1-terra',
+  'gpt-6.1-terra-official', 'gpt-6.2-astra', 'gpt-6.2-astra-official', 'gpt-6.2-sol',
+  'gpt-6.2-sol-official', 'grok-4.5', 'grok-4.6', 'kimi-k2.5', 'kimi-k2.6', 'kimi-k3', 'kimi-k3.1-pro',
+  'kimi-k3.1-pro-highspeed', 'MiniMax-M2.5', 'qwen3-max', 'qwen3.5-flash', 'qwen3.5-plus',
 ] as const;
 
 const RATIOS = ['1:1', '4:3', '3:4', '16:9', '9:16', '3:2', '2:3'];
@@ -112,6 +137,11 @@ const IMAGE_MODELS: ProviderModelSelection[] = [
     ratios: BANANA_RATIOS, dimensionPresets: GPT_PIXEL_SIZES,
     qualities: GPT_25_QUALITIES, defaultQuality: 'high', backgrounds: ['transparent'],
   }), { size: '{{size}}', quality: '{{imageQuality}}', background: '{{imageBackground}}' }),
+  ...images(['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'], channelImageCapability('gpt-image-2.6', {
+    ...K_RESOLUTIONS, ratios: ['auto', ...BANANA_RATIOS], qualities: ['high'], defaultQuality: 'high',
+    backgrounds: ['transparent'], maxImageReferences: 10,
+  }), { resolution: '{{imageSize}}', quality: 'high', background: '{{imageBackground}}',
+    reference_images: '{{imageUrls}}', image_urls: undefined }),
   // https://docs.toapis.com/docs/cn/api-reference/images/gpt-image-2.6-official/generation
   // 2.6 单独使用文档列出的比例名和分辨率，不沿用 2.5 的像素表或额外输出模式。
   ...images(['gpt-image-2.6-flare-official', 'gpt-image-2.6-sunburst-official'], channelImageCapability('gpt-image-2.6', {
@@ -153,6 +183,10 @@ const IMAGE_MODELS: ProviderModelSelection[] = [
     resolutions: ['1K', '2K'], defaultResolution: '1K', ratios: WIDE_RATIOS,
     ...SEEDREAM_BATCH_OVERRIDES,
   }), METADATA_RESOLUTION),
+  ...images(['doubao-seedream-5-5'], {
+    resolutions: ['1K', '1.5K', '2K', '3K'], defaultResolution: '2K',
+    ratios: [...RATIOS, '21:9'], maxImageReferences: 10,
+  }, { size: undefined, aspect_ratio: '{{aspectRatio}}', resolution: '{{imageSize}}' }),
   ...images(['flux-kontext-pro', 'flux-kontext-max'], {
     ratios: WIDE_RATIOS, maxImageReferences: 1, hasResolutionField: false,
   }, { n: 1 }),
@@ -226,6 +260,12 @@ const VIDEO_MODELS: ProviderModelSelection[] = [
     ratios: SEEDANCE_RATIOS, ...FRAME_RATIOS,
     defaultDuration: 5, allowFrameAndReferenceMix: false,
   }), SEEDANCE_VIDEO_REFERENCE_FIELDS),
+  ...videos(['seedance-2-5-flash'], channelVideoCapability('seedance-2.5', {
+    resolutions: ['480p', '720p'], defaultResolution: '720p', ratios: SEEDANCE_RATIOS, ...FRAME_RATIOS,
+    minDuration: 4, maxDuration: 30, defaultDuration: 5, automaticDurationValue: -1,
+    supportsStandaloneAudio: true, allowFrameAndReferenceMix: false,
+    maxImageReferences: 10, maxVideoReferences: 5, maxAudioReferences: 5,
+  }), SEEDANCE_VIDEO_REFERENCE_FIELDS),
   ...videos(['seedance-2.5-ext'], channelVideoCapability('seedance-2.5', {
     resolutions: ['720p'], ratios: VIDEO_RATIOS, minDuration: 10, defaultDuration: 10,
     automaticDurationValue: undefined, inputModeCapabilities: undefined,
@@ -240,6 +280,10 @@ const VIDEO_MODELS: ProviderModelSelection[] = [
   ...videos(['MiniMax-H3'], channelVideoCapability('minimax-h3', {
     resolutions: ['768p', '2K'], ratios: SEEDANCE_RATIOS, ...FRAME_RATIOS,
     supportsAudio: undefined, supportsStandaloneAudio: false,
+  }), VIDEO_ROLE_REFERENCE_FIELDS),
+  ...videos(['MiniMax-H3-Highspeed', 'MiniMax-H3-Lite'], channelVideoCapability('minimax-h3', {
+    resolutions: ['480P', '768P'], defaultResolution: '768P', ratios: SEEDANCE_RATIOS, ...FRAME_RATIOS,
+    minDuration: 4, maxDuration: 15, supportsAudio: undefined, supportsStandaloneAudio: false,
   }), VIDEO_ROLE_REFERENCE_FIELDS),
   ...videos(['MiniMax-H3-Max'], channelVideoCapability('minimax-h3-max', {
     ratios: SEEDANCE_RATIOS, ...FRAME_RATIOS,
@@ -302,6 +346,10 @@ const VIDEO_MODELS: ProviderModelSelection[] = [
     resolutions: ['720p'], defaultResolution: '720p', ratios: ['16:9', '9:16'], defaultRatio: '16:9',
     durations: [10], defaultDuration: 10, maxImageReferences: 5,
   }, { image_urls: '{{referenceImageUrls}}' }, '/videos'),
+  ...videos(['gemini-omni-1.2-flash-preview'], {
+    resolutions: ['720p'], defaultResolution: '720p', ratios: ['16:9', '9:16'], defaultRatio: '16:9',
+    minDuration: 4, maxDuration: 15, defaultDuration: 10, maxImageReferences: 5, allowFrameAndReferenceMix: false,
+  }, { image_urls: '{{referenceImageUrls}}', first_image_url: '{{firstImage}}', last_image_url: '{{lastImage}}' }),
   ...videos(['gemini-omni-1.1-flash-preview-vip'], {
     operations: ['text-to-video', 'image-to-video', 'video-to-video'], maxVideoReferences: 1,
     resolutions: ['360p', '720p', '1080p', '4k'], defaultResolution: '720p', ratios: ['16:9', '9:16'], defaultRatio: '16:9',
@@ -448,7 +496,7 @@ export function resolveToapisImageModelContract(
   return { executionProfile, imageCapability };
 }
 
-/** 仅匹配已适配合同及指定的九个文本 ID；绝不把目录中的未知媒体当作通用文本。 */
+/** 仅匹配已核对的对话与媒体合同，未知媒体不会归入文本。 */
 export function matchToapisCatalog(models: readonly ProviderModelSelection[]): ProviderModelSelection[] {
   return models.flatMap((remote) => {
     const known = MODEL_BY_ID.get(remote.id);

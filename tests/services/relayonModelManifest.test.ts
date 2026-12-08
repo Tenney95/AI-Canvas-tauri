@@ -7,6 +7,7 @@ import {
   RELAYON_BASE_URL,
   RELAYON_IMAGE_BASE_URL,
   RELAYON_VIDEO_BASE_URL,
+  RELAYON_COLORFLOW_IMAGE_MODEL_IDS,
   RELAYON_IMAGE_MODEL_IDS,
   RELAYON_IMAGE_26_VARIANT_MODEL_IDS,
   RELAYON_IMAGE_REFERENCE_LIMIT,
@@ -40,11 +41,14 @@ function remote(id: string): ProviderModelSelection {
 }
 
 describe('RelayOnAPI 已核对文本目录', () => {
-  it('只预置四个已确认型号，使用通用对话协议，不推断视觉和上下文能力', () => {
+  it('预置公开分组目录确认的十六个型号，使用通用对话协议', () => {
     expect(RELAYON_BASE_URL).toBe('https://relayonapi.com/v1');
     expect(RELAYON_VIDEO_BASE_URL).toBe('https://api.relayonapi.com/v1');
     expect(RELAYON_TEXT_MODEL_IDS).toEqual([
       'gemini-3.8-flash', 'gemini-4-argon', 'gpt-6.1-sol', 'claude-opus-5-5',
+      'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.6-terra',
+      'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro',
+      'claude-sonnet-5-5', 'claude-fable-5-1', 'claude-haiku-5-5',
     ]);
     const models = RELAYON_MODEL_MANIFEST.filter((model) => model.category === 'text');
     expect(models.map((model) => model.id)).toEqual(RELAYON_TEXT_MODEL_IDS);
@@ -382,10 +386,10 @@ describe('RelayOnAPI 已确认的媒体合同', () => {
     expect(model('Midjourney v7').imageCapability?.maxImageReferences).toBe(1);
   });
 
-  it('声明十七个图片、十三个视频，质量/背景与输出格式按具体型号隔离', () => {
-    expect(RELAYON_IMAGE_MODEL_IDS).toHaveLength(17);
+  it('声明二十三个图片、十三个视频，质量和输出格式按具体型号隔离', () => {
+    expect(RELAYON_IMAGE_MODEL_IDS).toHaveLength(23);
     expect(RELAYON_VIDEO_MODEL_IDS).toHaveLength(13);
-    expect(RELAYON_MODEL_MANIFEST).toHaveLength(34);
+    expect(RELAYON_MODEL_MANIFEST).toHaveLength(52);
     expect(RELAYON_MODEL_MANIFEST.filter((item) => item.category === 'image').map((item) => item.id))
       .toEqual(RELAYON_IMAGE_MODEL_IDS);
     expect(RELAYON_MODEL_MANIFEST.filter((item) => item.category === 'video').map((item) => item.id))
@@ -406,7 +410,9 @@ describe('RelayOnAPI 已确认的媒体合同', () => {
       }
       expect(model(id).imageCapability).not.toHaveProperty('defaultQuality');
       expect(model(id).imageCapability).not.toHaveProperty('defaultBackground');
-      expect(model(id).imageCapability!.maxImageReferences).toBe(RELAYON_MIDJOURNEY_MODEL_IDS.some((mj) => mj === id) ? 1 : RELAYON_IMAGE_REFERENCE_LIMIT);
+      const limit = RELAYON_COLORFLOW_IMAGE_MODEL_IDS.some((colorflow) => colorflow === id) ? 0
+        : RELAYON_MIDJOURNEY_MODEL_IDS.some((mj) => mj === id) ? 1 : RELAYON_IMAGE_REFERENCE_LIMIT;
+      expect(model(id).imageCapability!.maxImageReferences).toBe(limit);
     }
     expect(RELAYON_IMAGE_REFERENCE_LIMIT).toBe(6);
   });
@@ -691,7 +697,8 @@ describe('RelayOnAPI 已确认的媒体合同', () => {
     expect(profile).toEqual(original);
   });
 
-  it.each(RELAYON_IMAGE_MODEL_IDS)('%s 的参考编辑编码为有序文件，文生请求仍为原 JSON 合同', (id) => {
+  it.each(RELAYON_IMAGE_MODEL_IDS.filter((id) => !RELAYON_COLORFLOW_IMAGE_MODEL_IDS.some((colorflow) => colorflow === id)))(
+    '%s 的参考编辑编码为有序文件，文生请求仍为原 JSON 合同', (id) => {
     const item = model(id);
     const saved = structuredClone(item.executionProfile!);
     assert(saved.protocol?.version === 2);
@@ -740,6 +747,29 @@ describe('RelayOnAPI 已确认的媒体合同', () => {
     expect(textBody).not.toHaveProperty('image');
     expect(textBody).toMatchObject({ resolution: textVariables.imageSize, aspect_ratio: textVariables.aspectRatio, size: textVariables.size });
     expect(item.executionProfile).toEqual(saved);
+  });
+
+  it.each([
+    'image-2-02', 'image-2.5-flare-02', 'image-2.5-sunburst-02',
+    'image-2.6-02', 'image-2.6-flare-02', 'image-2.6-sunburst-02',
+  ])('%s 只提交单张 1K 方图文生任务', (id) => {
+    const item = model(id);
+    expect(item.inputModalities).toEqual(['text']);
+    expect(item.imageCapability).toMatchObject({
+      resolutions: ['1K'], ratios: ['1:1'], supportsImageReference: false, maxImageReferences: 0,
+      supportsBatch: false, maxBatchCount: 1,
+    });
+    expect(usesRelayonImageFileUpload(id, item.executionProfile)).toBe(false);
+    expect(() => resolveRelayonImageExecutionProfile(id, item.executionProfile, 1)).toThrow('最多接受 0 张参考图');
+    expect(() => relayonImageVariables(id, { aspectRatio: '16:9' })).toThrow('没有已公布的像素尺寸');
+    expect(() => relayonImageVariables(id, { n: 2 })).toThrow('一个结果');
+
+    const protocol = resolveRelayonImageExecutionProfile(id, item.executionProfile, 0)!.protocol!;
+    const variables = relayonImageVariables(id, { model: id, prompt: 'text generation' });
+    const built = buildModelProtocolRequest({ baseUrl: RELAYON_IMAGE_BASE_URL, apiKey: 'fixture', protocol, variables });
+    expect(built.url).toBe(`${RELAYON_IMAGE_BASE_URL}/images/generations`);
+    expect(built.renderedBody).toEqual({ model: id, prompt: 'text generation',
+      size: '1024x1024', n: 1, response_format: 'url' });
   });
 
   it('文件直传只接受已核实精确型号及完整新旧内置协议，不接管自定义合同', () => {

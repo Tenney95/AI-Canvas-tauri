@@ -1139,6 +1139,79 @@ describe('APIMart 新视频模型', () => {
   });
 });
 
+describe('APIMart updated model contracts', () => {
+  const firstFrame = 'https://assets.example/first.png';
+  const lastFrame = 'https://assets.example/last.png';
+  const image = 'https://assets.example/image.png';
+  const video = 'https://assets.example/video.mp4';
+  const audio = 'https://assets.example/audio.mp3';
+
+  it.each([['MiniMax-H3-Lite', '480P', 4], ['MiniMax-H3-Max', '1080P', 5]] as const)(
+    '%s uses its own resolution and duration with the H3 reference and frame contracts', (model, resolution, duration) => {
+      expect(buildApimartSeedanceRequest(model, 'prompt', { resolution, duration, imageUrls: [image],
+        videoUrls: [video], audioUrls: [audio] })).toEqual({ model, resolution, duration, prompt: 'prompt',
+        aspect_ratio: '16:9', image_urls: [image], video_urls: [video], audio_urls: [audio], watermark: false });
+      const frames = buildApimartSeedanceRequest(model, 'frames', { firstFrameUrl: firstFrame, lastFrameUrl: lastFrame });
+      expect(frames).toMatchObject({ first_frame_image: firstFrame, last_frame_image: lastFrame, resolution: '768P' });
+      expect(frames).not.toHaveProperty('aspect_ratio');
+      expect(() => buildApimartSeedanceRequest(model, 'prompt', { audioUrls: [audio] })).toThrow('参考音频不能单独使用');
+      expect(() => buildApimartSeedanceRequest(model, 'prompt', { lastFrameUrl: lastFrame })).toThrow('尾帧必须同时提供首帧');
+      expect(() => buildApimartSeedanceRequest(model, 'prompt', { resolution: '2K' })).toThrow('分辨率仅支持');
+      expect(() => buildApimartSeedanceRequest(model, 'prompt', { duration: duration - 1 })).toThrow('视频时长超出');
+    },
+  );
+
+  it('MAGI-2 uses fixed 1080p and marks ordinary pictures as references', () => {
+    expect(buildApimartSeedanceRequest('magi-2', 'refs', { imageUrls: [image], videoUrls: [video],
+      audioUrls: [audio], generateAudio: false })).toMatchObject({ model: 'magi-2', resolution: '1080p',
+      omni_reference_task_type: 'reference', generate_audio: false, image_urls: [image], video_urls: [video], audio_urls: [audio] });
+    const frames = buildApimartSeedanceRequest('magi-2', 'frame', { firstFrameUrl: firstFrame });
+    expect(frames).toMatchObject({ image_with_roles: [{ url: firstFrame, role: 'first_frame' }] });
+    expect(frames).not.toHaveProperty('omni_reference_task_type');
+  });
+
+  it('Seedance 2.5 Flash uses the documented ID, adaptive frame size and reference task type', () => {
+    const model = 'seedance-2-5-flash';
+    expect(buildApimartSeedanceRequest(model, 'references', { imageUrls: [image], audioUrls: [audio],
+      duration: -1, generateAudio: false })).toMatchObject({ model, size: 'adaptive', resolution: '720p', duration: -1,
+      omni_reference_task_type: 'reference', image_urls: [image], audio_urls: [audio], generate_audio: false });
+    const frames = buildApimartSeedanceRequest(model, 'frame', { firstFrameUrl: firstFrame, ratio: '16:9' });
+    expect(frames).toMatchObject({ size: 'adaptive', image_with_roles: [{ url: firstFrame, role: 'first_frame' }] });
+    expect(frames).not.toHaveProperty('omni_reference_task_type');
+    expect(() => buildApimartSeedanceRequest(model, 'wrong resolution', { resolution: '1080p' })).toThrow('分辨率仅支持');
+  });
+
+  it.each(['happywan', 'happywan-prime'])('%s explicitly requests reference generation for media inputs', (model) => {
+    expect(buildApimartSeedanceRequest(model, '', { imageUrls: [image], duration: -1, generateAudio: false })).toEqual({
+      model, prompt: '', resolution: '1080P', duration: -1, audio: false, aspect_ratio: 'adaptive',
+      omni_reference_task_type: 'reference', generation_type: 'reference', image_urls: [image],
+    });
+    expect(buildApimartSeedanceRequest(model, 'motion', { videoUrls: [video] }))
+      .toMatchObject({ omni_reference_task_type: 'reference', video_urls: [video] });
+    const tail = buildApimartSeedanceRequest(model, 'tail', { lastFrameUrl: lastFrame });
+    expect(tail).toMatchObject({ image_with_roles: [{ url: lastFrame, role: 'last_frame' }] });
+    expect(tail).not.toHaveProperty('omni_reference_task_type');
+  });
+
+  it.each(['minimax-h3-image', 'minimax-h3-image-highspeed'])('%s sends the documented image request', (model) => {
+    expect(buildImageCapabilityRequest(`apimart/${model}`, 'prompt', { resolution: '2K', ratio: '9:16',
+      count: 10, imageUrls: [image] })?.body).toEqual({ model, prompt: 'prompt', n: 10, resolution: '2K', size: '9:16', image_urls: [image] });
+  });
+
+  it.each(['mai-image-2.7', 'mai-image-2.7-flash'])('%s uses the documented pixel table and caps native outputs at one', (model) => {
+    expect(buildImageCapabilityRequest(`apimart/${model}`, 'prompt', { resolution: '2K', ratio: '16:9', count: 10 }))
+      .toMatchObject({ requestedCount: 1, body: { model, n: 1, resolution: '2K', size: '16:9' },
+        dimensions: { width: 2720, height: 1536 } });
+  });
+
+  it('Seedream 5.5 uses the async image endpoint contract and a transparent PNG', () => {
+    expect(buildImageCapabilityRequest('apimart/seedream-5-5', 'prompt', { resolution: '1.5K', ratio: '16:9',
+      imageBackground: 'transparent', imageUrls: [image], count: 4 })).toMatchObject({ requestedCount: 1,
+        body: { model: 'seedream-5-5', size: '16:9', resolution: '1.5K', n: 1,
+          background: 'transparent', output_format: 'png', image_urls: [image] } });
+  });
+});
+
 describe('APIMart MiniMax-H3 video', () => {
   it('builds a text-to-video request with H3-specific resolution and watermark', () => {
     expect(buildApimartSeedanceRequest(

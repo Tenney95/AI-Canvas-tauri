@@ -13,7 +13,7 @@ import type { AppConfig } from '../../src/types';
 describe('RunningHub 标准模型目录', () => {
   it('公共模板去重保留全部 347 个端点原参数合同', () => {
     // 来自本次去重前的本地 OpenAPI 目录；覆盖字段、枚举顺序、类型、默认值及引用约束。
-    const digest = createHash('sha256').update(JSON.stringify(RUNNINGHUB_MODEL_MANIFEST)).digest('hex');
+    const digest = createHash('sha256').update(JSON.stringify(RUNNINGHUB_MODEL_MANIFEST.slice(0, 347))).digest('hex');
     expect(digest).toBe('4e1743a7cf7a677ef355ca1bf4807458f73b77ab238af59f064829d74428f681');
   });
 
@@ -65,9 +65,9 @@ describe('RunningHub 标准模型目录', () => {
     expect(generation.schema.enum).not.toBe(getImageCapabilityTemplate('nano-banana-pro').resolutions);
   });
 
-  it('347 个媒体操作有唯一合同、官方来源及正确输出菜单', () => {
-    expect(RUNNINGHUB_MODEL_MANIFEST).toHaveLength(347);
-    expect(new Set(RUNNINGHUB_MODEL_MANIFEST.map((model) => model.id)).size).toBe(347);
+  it('354 个媒体操作有唯一合同、官方来源及正确输出菜单', () => {
+    expect(RUNNINGHUB_MODEL_MANIFEST).toHaveLength(354);
+    expect(new Set(RUNNINGHUB_MODEL_MANIFEST.map((model) => model.id)).size).toBe(354);
     const options = defaultModelGroups.find((group) => group.id === 'runninghub')!.models;
     for (const model of RUNNINGHUB_MODEL_MANIFEST) {
       expect(model.source).toMatch(/^https:\/\/www\.runninghub\.(cn|ai)\//);
@@ -97,7 +97,13 @@ describe('RunningHub 标准模型目录', () => {
     expect(getConfiguredModelGroups(config, 'ai-image')[0].models).toHaveLength(7);
     expect(getConfiguredModelGroups(config, 'ai-video')).toEqual([]);
     const catalog = await fetchProviderModelCatalog({ providerId: 'runninghub-model', config: config.providers['runninghub-model'] });
-    expect(catalog.models).toHaveLength(354);
+    expect(catalog.models).toHaveLength(361);
+    expect(catalog.models).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'seedream-v5.5/text-to-image', category: 'image' }),
+      expect.objectContaining({ id: 'dola-Seedream-5.5/image-to-image', category: 'image' }),
+      expect.objectContaining({ id: 'bytedance/doubao-seed-audio-1.5/audio-generation', category: 'audio' }),
+    ]));
+    expect(getConfiguredModelGroups(config, 'ai-audio')).toEqual([]);
     const selection = catalog.models.find((model) => model.id === 'minimax/h3-max-turbo/image-to-video')!;
     expect(selection.category).toBe('video');
     config.providers['runninghub-model'].selectedModels = [selection];

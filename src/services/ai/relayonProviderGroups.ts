@@ -45,9 +45,9 @@ export const RELAYON_PROVIDER_GROUPS = [
 ] as const;
 
 const GROUP_PRESETS: Record<string, readonly string[]> = {
-  [CLAUDE_GROUP]: ['claude-opus-5-5'],
-  'GPTpro号池': ['gpt-6.1-sol'],
-  'Gemini号池': ['gemini-3.8-flash', 'gemini-4-argon'],
+  [CLAUDE_GROUP]: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-1', 'claude-haiku-5-5'],
+  'GPTpro号池': ['gpt-6.1-sol', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.6-terra'],
+  'Gemini号池': ['gemini-3.8-flash', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro'],
   default: [],
   image: RELAYON_IMAGE_MODEL_IDS,
   video: RELAYON_VIDEO_MODEL_IDS,

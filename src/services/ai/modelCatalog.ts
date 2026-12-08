@@ -17,7 +17,7 @@ import { RUNNINGHUB_MODEL_MANIFEST, isLegacyRunningHubModel, getRunningHubModel,
 import { isRunningHubWorkflow, workflowExecution } from '../workflowExecutionService';
 import { DREAMINA_IMAGE_MODELS, DREAMINA_VIDEO_MODELS } from './dreaminaModels';
 import { MUSE_MODEL_MANIFEST } from './museModels';
-import { APIMART_OMNI_12_MODELS, APIMART_OMNI_MODELS, APIMART_UPDATED_VIDEO_MODELS, isLegacyApimartOmni, replaceLegacyApimartOmni } from './apimartVideoModels';
+import { APIMART_OMNI_12_MODELS, APIMART_OMNI_MODELS, APIMART_UPDATED_VIDEO_MODELS, APIMART_VIDEO_CATALOG_ADDITIONS, isLegacyApimartOmni, replaceLegacyApimartOmni } from './apimartVideoModels';
 import { GRSAI_ADDED_MODELS } from './grsaiModels';
 import { resolveAudioParameterCapability } from './mediaModelCapabilities';
 import { getProviderDefinition, isRetiredProviderConnection, VOLCENGINE_ADDED_MODELS } from './providerCatalogService';
@@ -72,12 +72,19 @@ const APIMART_TEXT_UPDATES = [
   ['gemini-4-carbon', 'Gemini 4 Carbon'],
   ['gemini-3.6-flash', 'Gemini 3.6 Flash'],
   ['gemini-3.5-flash-lite', 'Gemini 3.5 Flash-Lite'],
+  ['minimax-m3', 'MiniMax M3'],
+  ['qwen3.8-max', 'Qwen 3.8 Max'],
 ];
 
 const APIMART_IMAGE_UPDATES = [
   ['gpt-image-2.6-ext', 'GPT Image 2.6 Ext (Flare)', '1K/2K/4K，支持质量与最多 16 张参考图'],
   ['gemini-nano-banana-2.1', 'Nano Banana 2.1', '1K/2K/4K，支持参考图与单次最多 4 张'],
   ['gemini-nano-banana-2.1-ext', 'Nano Banana 2.1 Ext', '1K/2K/4K，极端比例仅 1K，单次 1 张'],
+  ['minimax-h3-image', 'MiniMax H3 Image', '1K/2K/4K，最多 16 张参考图和 10 张输出'],
+  ['minimax-h3-image-highspeed', 'MiniMax H3 Image Highspeed', '1K/2K/4K，最多 16 张参考图和 10 张输出'],
+  ['mai-image-2.7', 'MAI Image 2.7', '1K/2K，最多 5 张参考图，单次 1 张'],
+  ['mai-image-2.7-flash', 'MAI Image 2.7 Flash', '1K/2K，最多 5 张参考图，单次 1 张'],
+  ['seedream-5-5', 'Seedream 5.5', '1K/1.5K/2K，最多 10 张参考图，支持透明背景'],
 ];
 
 // 没有勾选记录的旧连接沿用原有默认模型。新增候选需要明确勾选。
@@ -85,6 +92,7 @@ const APIMART_OPT_IN_MODEL_REFS = new Set([
   ...APIMART_TEXT_UPDATES.map(([id]) => `apimart/${id}`),
   ...APIMART_IMAGE_UPDATES.map(([id]) => `apimart/${id}`),
   ...APIMART_OMNI_12_MODELS.map(({ id }) => `apimart/${id}`),
+  ...APIMART_VIDEO_CATALOG_ADDITIONS.map(({ id }) => `apimart/${id}`),
 ]);
 
 export const defaultModelGroups: ModelGroup[] = [
