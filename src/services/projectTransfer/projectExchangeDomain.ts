@@ -30,12 +30,13 @@ function readExchangeStoryGraph(value: unknown): StoryGraph {
 
 export interface ArchiveAssetDigest { path: string; bytes: number; sha256: string }
 const FILE_TOKEN = 'exchange-file:';
-const omitted = new Set(['filePath', 'imageFilePath', 'dataFolder', 'snapshot', 'createdAt', 'updatedAt',
+export const EXCHANGE_OMITTED_LOCAL_FIELDS: ReadonlySet<string> = new Set(['filePath', 'imageFilePath', 'dataFolder', 'snapshot', 'createdAt', 'updatedAt',
   'selected', 'dragging', 'resizing', 'measured', 'internals', 'positionAbsolute', 'assetId', 'imageAssetId', 'assetSource',
   'taskId', 'agentTaskId', 'abortController', 'progress', 'error', 'isGenerating', 'isLoading', 'generationStatus',
   'pollTaskId', 'requestId', 'apiKey', 'apiKeyRef', 'token', 'accessToken', 'refreshToken', 'password', 'authorization',
   'generationStartedAt', 'videoTaskState', 'mediaTaskState', 'mediaTaskStage', 'runninghubStage', 'workflowApiStage',
   'comfyH3MemoryApplied', 'thumbnailUrl', 'sourceUrl', 'artifactId', 'mediaVersion', 'volcengineBinding']);
+const omitted = EXCHANGE_OMITTED_LOCAL_FIELDS;
 const mediaUrls = new Set(['imageUrl', 'videoUrl', 'audioUrl', 'url']);
 const textNodeTypes = new Set(['ai-text', 'source-text', 'ai-markdown']);
 const nodeReferenceFields = new Set(['sourceNodeId', 'imageNodeId', 'nodeId', 'targetNodeId']);

@@ -56,4 +56,57 @@ describe('新项目更新保留本机字段', () => {
     preserveNativeUpdateFields(expected, next, snapshot([project, node, oldScene]), snapshot([project, node, newScene]), exchange);
     expect(next.content).toEqual(after);
   });
+
+  it('画布节点仅更新提示词且已生成图片字节不变时，保留 node 与 node.data 内的本机路径、素材身份与生成元数据', () => {
+    const before = {
+      id: 'node-setup-scene-001',
+      selected: false,
+      measured: { width: 360, height: 240 },
+      data: {
+        prompt: '旧提示词',
+        status: 'success',
+        relativePath: 'imports/scene.png',
+        filePath: '/local/scene.png',
+        assetId: 'asset-scene-1',
+        imageUrl: 'asset://localhost/scene.png',
+        output: 'asset://localhost/scene.png',
+        generationStartedAt: 1796643886000,
+        mediaVersion: 2,
+        artifactId: 'art-1',
+        mediaTaskState: 'completed',
+      },
+    };
+    const after = {
+      id: 'node-setup-scene-001',
+      data: {
+        prompt: '@drama{char-003:座钟} 新提示词',
+        status: 'success',
+        relativePath: 'imports/scene.png',
+      },
+    };
+    const file = entity('file', 'project', 'file-1', { mediaId: 'media-1' });
+    const media = { id: 'media-1', kind: 'image' as const, extension: 'png', bytes: 8, sha256: 'c'.repeat(64) };
+    const oldNode = entity('node', 'logical-canvas', 'node-setup-scene-001', { data: { prompt: '旧提示词', relativePath: 'exchange-file:file-1' } });
+    const newNode = entity('node', 'logical-canvas', 'node-setup-scene-001', { data: { prompt: '@drama{char-003:座钟} 新提示词', relativePath: 'exchange-file:file-1' } });
+    const { expected, next } = fixture(before, after);
+    preserveNativeUpdateFields(expected, next, snapshot([oldNode, file], [media]), snapshot([newNode, file], [media]), exchange);
+    expect(next.canvases[0].nodes[0]).toEqual({
+      id: 'node-setup-scene-001',
+      selected: false,
+      measured: { width: 360, height: 240 },
+      data: {
+        prompt: '@drama{char-003:座钟} 新提示词',
+        status: 'success',
+        relativePath: 'imports/scene.png',
+        filePath: '/local/scene.png',
+        assetId: 'asset-scene-1',
+        imageUrl: 'asset://localhost/scene.png',
+        output: 'asset://localhost/scene.png',
+        generationStartedAt: 1796643886000,
+        mediaVersion: 2,
+        artifactId: 'art-1',
+        mediaTaskState: 'completed',
+      },
+    });
+  });
 });

@@ -2,6 +2,7 @@
 import type { ProjectModelTransferAggregate, ProjectModelTransferCapture, ProjectModelTransferExchange } from '../types/projectModelTransfer';
 import type { ProjectExchangeEntityV2, ProjectExchangeKindV2, ProjectExchangeSnapshotV2 } from '../types/projectArchiveV4';
 import { configValuesEqual } from './configPatch';
+import { EXCHANGE_OMITTED_LOCAL_FIELDS } from './projectTransfer/projectExchangeDomain';
 
 type Data = Record<string, unknown>;
 const object = (value: unknown): value is Data => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -37,7 +38,7 @@ function assertNoDroppedFields(before: unknown, after: unknown, field = ''): voi
   if (!object(before) || !object(after)) return;
   for (const [key, value] of Object.entries(before)) {
     if (value === undefined) continue;
-    if (!Object.hasOwn(after, key)) throw new Error('更新会丢失本机专用字段，请先导出副本并人工处理；原项目未改变');
+    if (!Object.hasOwn(after, key)) throw new Error(`更新会丢失本机专用字段（${key}），请先导出副本并人工处理；原项目未改变`);
     assertNoDroppedFields(value, after[key], key);
   }
 }
@@ -61,7 +62,24 @@ function sameReferencedMedia(value: unknown, local: ProjectExchangeSnapshotV2, s
   });
 }
 
-/** 内容字段可更新；同一已验证素材字节的本机索引/云端绑定继续保留。 */
+const PRESERVED_ASSET_IDENTITY_KEYS = [
+  'assetId', 'imageAssetId', 'assetSource',
+  'relativePath', 'imageRelativePath', 'directorCaptureRelativePaths',
+  'filePath', 'imageFilePath', 'directorCaptureFilePaths',
+  'url', 'imageUrl', 'videoUrl', 'audioUrl', 'output', 'sourceUrl', 'thumbnailUrl', 'directorCaptureUrls',
+  'volcengineBinding',
+] as const;
+
+function copyPreservedLocalFields(from: Data, to: Data): void {
+  for (const key of PRESERVED_ASSET_IDENTITY_KEYS) {
+    if (Object.hasOwn(from, key)) to[key] = structuredClone(from[key]);
+  }
+  for (const key of EXCHANGE_OMITTED_LOCAL_FIELDS) {
+    if (Object.hasOwn(from, key) && !Object.hasOwn(to, key)) to[key] = structuredClone(from[key]);
+  }
+}
+
+/** 内容字段可更新；同一已验证素材字节的本机索引、云端绑定与归档省略的本机元数据继续保留。 */
 function preserveAssetIdentityFields(before: unknown, after: unknown, local: ProjectExchangeSnapshotV2, selected: ProjectExchangeSnapshotV2): void {
   if (Array.isArray(before) && Array.isArray(after)) {
     for (let index = 0; index < before.length; index++) {
@@ -78,8 +96,9 @@ function preserveAssetIdentityFields(before: unknown, after: unknown, local: Pro
     const result = previous ? selected.entities.find((entity) => entity.id === previous.id && entity.kind === previous.kind && entity.scopeId === previous.scopeId) : undefined;
     if (previous && result && sameReferencedMedia(previous.data, local, selected)
       && sameReferencedMedia(result.data, selected, local)) {
-      for (const key of ['assetId', 'imageAssetId', 'assetSource', 'relativePath', 'imageRelativePath', 'filePath', 'imageFilePath', 'imageUrl', 'audioUrl', 'volcengineBinding']) {
-        if (Object.hasOwn(before, key)) after[key] = structuredClone(before[key]);
+      copyPreservedLocalFields(before, after);
+      if (previous.kind === 'node' && object(before.data) && object(after.data)) {
+        copyPreservedLocalFields(before.data, after.data);
       }
     }
   }
