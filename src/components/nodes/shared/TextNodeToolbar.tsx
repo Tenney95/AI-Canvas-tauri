@@ -46,11 +46,11 @@ function StoryboardGridButton({ label, icon, disabled, onChoose }: {
         }
       }}
     >
-      <AnimatedButton ref={trigger} type="button" className="ftb-btn icon-only rounded-[6px]"
+      <AnimatedButton ref={trigger} type="button" className="ftb-btn icon-only"
         aria-label={label} data-tooltip={label} aria-expanded={open} disabled={disabled}
         onClick={(event) => { event.stopPropagation(); setOpen((value) => !value); }}
       >
-        <Icon icon={icon} width={12} height={12} />
+        <Icon icon={icon} width={14} height={14} />
       </AnimatedButton>
       {open && (
         <div ref={menu} role="group" aria-label={label} className="multigrid-menu nodrag"
@@ -148,12 +148,12 @@ function TextNodeToolbar({ nodeId, data, onChangeOutput, onFullscreen }: TextNod
       return (
         <AnimatedButton
           key={key}
-          className="ftb-btn icon-only act-copy rounded-[6px]"
+          className="ftb-btn icon-only act-copy"
           data-tooltip={t('已复制')}
           aria-label={t('复制')}
           onClick={onClick}
         >
-          <Icon icon="mdi:check" width={12} height={12} />
+          <Icon icon="mdi:check" width={14} height={14} />
         </AnimatedButton>
       );
     }
@@ -162,12 +162,12 @@ function TextNodeToolbar({ nodeId, data, onChangeOutput, onFullscreen }: TextNod
     return (
       <AnimatedButton
         key={key}
-        className={`ftb-btn icon-only${isPreset ? ' act-preset' : ''} rounded-[6px]`}
+        className={`ftb-btn icon-only${isPreset ? ' act-preset' : ''}`}
         data-tooltip={tooltip}
         aria-label={tooltip}
         onClick={onClick}
       >
-        <Icon icon={icon} width={12} height={12} />
+        <Icon icon={icon} width={14} height={14} />
       </AnimatedButton>
     );
   };

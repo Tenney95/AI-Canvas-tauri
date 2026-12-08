@@ -30,10 +30,9 @@ interface NodeToolbarLayoutProps {
 export default function NodeToolbarLayout({
   nodeId, nodeType, pluginNodeType, actions, renderButton, uploadOnly, isButtonVisible, onPresetClick,
 }: NodeToolbarLayoutProps) {
-  const text = nodeType === 'ai-text';
   const panorama = nodeType === 'ai-panorama';
   const edit = useToolbarEdit({ nodeType, pluginNodeType });
-  const plugin = useNodePluginToolbar({ nodeId, ...(text ? { iconSize: 12, rounded: true } : {}) });
+  const plugin = useNodePluginToolbar({ nodeId });
   const userPresets = useAppStore((state) => state.userPresets);
   const hiddenButtons = getHiddenDefaultToolbarButtons(edit.registry, edit.activeButtonKeys);
 
@@ -54,7 +53,7 @@ export default function NodeToolbarLayout({
 
   if (!uploadOnly && edit.isEditing) return <ToolbarEditor edit={edit} nodeType={nodeType} />;
 
-  const toolbarClass = text ? 'text-toolbar' : panorama ? 'pano-toolbar' : 'img-toolbar';
+  const toolbarClass = panorama ? 'pano-toolbar' : 'img-toolbar';
   const mainClass = panorama ? 'pano-toolbar-main nodrag' : 'img-toolbar-main nodrag';
   const buttons = uploadOnly
     ? <div className="img-toolbar-zone nodrag">{renderAction('upload')}</div>
@@ -68,7 +67,7 @@ export default function NodeToolbarLayout({
   return (
     <>
       <div className={`node-floating-toolbar ${toolbarClass} nodrag`} {...(!uploadOnly ? edit.longPressHandlers : {})}>
-        {text ? buttons : <div className={mainClass}>{buttons}</div>}
+        <div className={mainClass}>{buttons}</div>
       </div>
       {!uploadOnly && plugin.dialog}
     </>

@@ -1,5 +1,5 @@
 /* ============================================
-   Text Node — compact output, edit, wordcount, toolbar, fullscreen
+   Text Node — compact output, edit, wordcount, fullscreen
    ============================================ */
 
 .text-output-content.compact {
@@ -72,14 +72,4 @@
   pointer-events: none;
   user-select: none;
   z-index: 2;
-}
-
-/* ============================================
-   Text Toolbar — above selected TextNode
-   ============================================ */
-.text-toolbar {
-  top: -40px !important;
-  left: 50%;
-  margin: 0 auto;
-  gap: 4px;
 }
