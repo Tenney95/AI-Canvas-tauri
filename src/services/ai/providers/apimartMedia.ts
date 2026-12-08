@@ -297,7 +297,7 @@ export const apimartMediaProviderAdapter: MediaProviderAdapter = {
     } else {
       imageUrls = await resolveImageUrlsSequentially(referenceInput.imageUrls, 'apimart', signal);
     }
-    // APIMart 的视频/音频参考必须是公网 URL；本地文件经统一入口上传（视频/音频强制走通用图床）
+    // 本地音视频先上传到 APIMart，已有公网地址直接用于生成。
     const videoUrls = await mapSequentially(
       referenceInput.videoUrls,
       (url) => resolveMediaReferenceUrl(url, { provider: 'apimart', kind: 'video', signal }),

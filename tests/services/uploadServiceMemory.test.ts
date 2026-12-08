@@ -217,19 +217,66 @@ describe('uploadService 内存上传治理', () => {
     expect(atob(firstBody)).toContain(String.fromCharCode(...fileBytes));
   });
 
-  it('APIMart publicUrl 音频没有官方上传合同，在图床及 IPC 前明确拒绝', async () => {
-    mocks.invoke.mockResolvedValue({
-      status: 200,
-      body: btoa(JSON.stringify({ success: true, files: [{ url: 'https://cdn.example/audio.mp3' }] })),
-    });
+  it.each([
+    ['audio', 'wav', 'audio/wav', '/uploads/audios?retention_days=3'],
+    ['video', 'mp4', 'video/mp4', '/uploads/videos?retention_days=3'],
+    ['image', 'png', 'image/png', '/uploads/images'],
+  ] as const)('APIMart %s 本地素材经当前连接 multipart 上传', async (kind, extension, mime, endpoint) => {
+    const baseUrl = 'https://api.apib.ai/v1';
+    const source = `asset://localhost/素材.${extension}`;
+    const result = `https://cdn.example/apimart/reference.${extension}`;
+    const bytes = Uint8Array.of(11, 42, 95);
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(responseFor(new Blob([bytes], { type: mime })))
+      .mockResolvedValueOnce(Response.json({ url: result }));
+    mocks.getState.mockReturnValue({ config: { providers: { apimart: { apiKey: 'fixture-current-key', baseUrl: `${baseUrl}/` } } } });
+    vi.stubGlobal('fetch', fetchMock);
 
-    await expect(resolveMediaReferenceUrl('data:audio/mpeg;base64,AQID', {
-      provider: 'apimart',
-      kind: 'audio',
-      mode: 'publicUrl',
-    })).rejects.toThrow('不会改传图床');
+    await expect(resolveMediaReferenceUrl(source, { provider: 'apimart', kind })).resolves.toBe(result);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [target, request] = fetchMock.mock.calls[1];
+    expect(target).toBe(`${baseUrl}${endpoint}`);
+    expect(request?.method).toBe('POST');
+    expect(new Headers(request?.headers).get('Authorization')).toBe('Bearer fixture-current-key');
+    expect(request?.body).toBeInstanceOf(FormData);
+    const file = (request?.body as FormData).get('file');
+    if (!(file instanceof File)) throw new Error('Expected the reference file multipart part');
+    expect(file.name.endsWith(`.${extension}`)).toBe(true);
+    expect(file.type).toBe(mime);
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(bytes);
+  });
+
+  it.each([
+    ['audio', 15 * 1024 * 1024, 'audio/wav'],
+    ['video', 50 * 1024 * 1024, 'video/mp4'],
+  ] as const)('APIMart %s 超过接口文件上限时在上传请求前拒绝', async (kind, limit, mime) => {
+    const source = `asset://localhost/${kind}-large`;
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(responseFor({ size: limit + 1, type: mime } as Blob));
+    mocks.getState.mockReturnValue({ config: { providers: { apimart: { apiKey: 'fixture-current-key' } } } });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(resolveMediaReferenceUrl(source, { provider: 'apimart', kind })).rejects.toThrow(/超过|最大|上限/);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([source]);
     expect(mocks.invoke).not.toHaveBeenCalled();
-    expect(mocks.assertMediaDataUrlWithinLimit).not.toHaveBeenCalled();
+  });
+
+  it('APIMart 音频额度不足时停止并脱敏，已公开的素材直链仍原样交给生成接口', async () => {
+    const source = 'asset://localhost/额度测试.wav';
+    const apiKey = 'fixture-private-audio-key';
+    const publicUrl = 'https://cdn.example/reference.wav?clip=123';
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(responseFor(new Blob([Uint8Array.of(2, 7)], { type: 'audio/wav' })))
+      .mockResolvedValueOnce(Response.json({ error: { message: `quota exhausted ${apiKey}` } }, { status: 429 }));
+    mocks.getState.mockReturnValue({ config: { providers: { apimart: { apiKey } } } });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(resolveMediaReferenceUrl(publicUrl, { provider: 'apimart', kind: 'audio' })).resolves.toBe(publicUrl);
+    expect(fetchMock).not.toHaveBeenCalled();
+    const error = await resolveMediaReferenceUrl(source, { provider: 'apimart', kind: 'audio' }).catch((error: unknown) => error);
+    expect(error).toMatchObject({ message: expect.stringContaining('429') });
+    expect((error as Error).message).not.toContain(apiKey);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([source, 'https://api.apib.ai/v1/uploads/audios?retention_days=3']);
+    expect(mocks.invoke).not.toHaveBeenCalled();
   });
 
   it('剪辑台按首尾顺序内联天河转场帧，同名自定义连接仍使用配置的托管方式', async () => {

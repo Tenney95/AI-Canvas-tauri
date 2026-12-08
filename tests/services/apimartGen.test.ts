@@ -1184,6 +1184,73 @@ describe('APIMart MiniMax-H3 video', () => {
     });
   });
 
+  it('APIMart H3 Adapter uploads local video and audio before a single submission', async () => {
+    const taskId = `h3-reference-${crypto.randomUUID()}`;
+    const localVideo = `data:video/mp4;base64,${btoa(`video-${taskId}`)}`;
+    const localAudio = `data:audio/wav;base64,${btoa(`audio-${taskId}`)}`;
+    const videoUrl = `https://cdn.example/${taskId}/motion.mp4`;
+    const audioUrl = `https://cdn.example/${taskId}/voice.wav`;
+    const resultUrl = `https://cdn.example/${taskId}.mp4`;
+    const { resolveMediaReferenceUrl } = await vi.importActual<typeof import('../../src/services/uploadService')>(
+      '../../src/services/uploadService',
+    );
+    serviceMocks.resolveMediaReferenceUrl.mockReset()
+      .mockImplementationOnce(resolveMediaReferenceUrl).mockImplementationOnce(resolveMediaReferenceUrl);
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ url: videoUrl }))
+      .mockResolvedValueOnce(jsonResponse({ url: audioUrl }))
+      .mockResolvedValueOnce(jsonResponse({ code: 200, data: [{ task_id: taskId, status: 'submitted' }] }))
+      .mockResolvedValueOnce(jsonResponse({ code: 200, data: { status: 'completed', result: { videos: [{ url: [resultUrl] }] } } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(apimartMediaProviderAdapter.generateVideo?.({
+      params: { provider: 'apimart', model: 'apimart/MiniMax-H3', prompt: 'motion and voice' },
+      prompt: 'motion and voice',
+      resolveReferenceInput: async () => ({
+        prompt: 'motion and voice', operation: 'video-to-video', imageUrls: [],
+        videoUrls: [localVideo], audioUrls: [localAudio],
+      }),
+    })).resolves.toMatchObject({ url: resultUrl });
+
+    expect(serviceMocks.resolveMediaReferenceUrl.mock.calls).toEqual([
+      [localVideo, { provider: 'apimart', kind: 'video', signal: undefined }],
+      [localAudio, { provider: 'apimart', kind: 'audio', signal: undefined }],
+    ]);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      'https://api.example.com/uploads/videos?retention_days=3',
+      'https://api.example.com/uploads/audios?retention_days=3',
+      'https://api.example.com/videos/generations', `https://api.example.com/tasks/${taskId}?language=zh`,
+    ]);
+    const videoFile = (fetchMock.mock.calls[0][1]?.body as FormData).get('file') as File;
+    const audioFile = (fetchMock.mock.calls[1][1]?.body as FormData).get('file') as File;
+    expect(await videoFile.text()).toBe(`video-${taskId}`);
+    expect(await audioFile.text()).toBe(`audio-${taskId}`);
+    expect(JSON.parse(fetchMock.mock.calls[2][1]?.body as string)).toMatchObject({
+      model: 'MiniMax-H3', video_urls: [videoUrl], audio_urls: [audioUrl],
+    });
+  });
+
+  it('APIMart H3 Adapter stops before submitting or recording a video task when audio upload fails', async () => {
+    const referenceVideo = 'https://cdn.example/h3/already-public.mp4';
+    serviceMocks.resolveMediaReferenceUrl.mockReset().mockResolvedValueOnce(referenceVideo)
+      .mockRejectedValueOnce(new Error('音频上传失败 429'));
+    const fetchMock = vi.fn();
+    const beforeSubmit = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(apimartMediaProviderAdapter.generateVideo?.({
+      params: { provider: 'apimart', model: 'apimart/MiniMax-H3', prompt: 'motion and voice', nodeId: 'h3-node' },
+      prompt: 'motion and voice', beforeSubmit,
+      resolveReferenceInput: async () => ({
+        prompt: 'motion and voice', operation: 'video-to-video', imageUrls: [],
+        videoUrls: [referenceVideo], audioUrls: ['asset://localhost/h3-unavailable.wav'],
+      }),
+    })).rejects.toThrow('音频上传失败 429');
+    expect(beforeSubmit).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(pollingMocks.savePendingTask).not.toHaveBeenCalled();
+  });
+
   it('rejects mixing first/last frame with reference media for MiniMax-H3', () => {
     expect(() => buildApimartSeedanceRequest(
       'MiniMax-H3',
