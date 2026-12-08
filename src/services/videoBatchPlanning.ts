@@ -19,6 +19,7 @@ import { expandShotlistRowMentions } from './shotlistPromptService';
 import { isShotRowBlank } from '../types/shotlist';
 import { parseDramaMentionId } from '../types/dramaAssets';
 import { collectCharacterReferenceUrls, findDramaAsset, listGlobalDramaAssets, resolveDramaAssetImageRef } from './dramaAssetPrompt';
+import { scriptImageDependencyMaterial } from './ai/scriptImageReferences';
 
 type Workspace = Pick<AppState, 'nodes' | 'edges' | 'workflows' | 'projects' | 'currentProjectId' | 'config'>
   & Partial<Pick<AppState, 'dramaAssets' | 'globalCharacters' | 'globalScenes' | 'globalProps'>>;
@@ -73,6 +74,7 @@ export function videoInputFingerprintMaterial(node: Node<BaseNodeData>, state: W
         r?.storyboardOverrides?.[Number(cell[2])]] : undefined];
   });
   const library = state.dramaAssets;
+  const scriptImages = scriptImageDependencyMaterial(d.prompt || '', state.nodes, library, listGlobalDramaAssets(state));
   const dramaRefs = library ? [...new Set([...input.text.matchAll(/@drama\{([^:}]+):[^}]*\}/g)].map((match) => match[1]))]
     .map((id) => {
       const parsed = parseDramaMentionId(id);
@@ -83,7 +85,8 @@ export function videoInputFingerprintMaterial(node: Node<BaseNodeData>, state: W
   return JSON.stringify([d.prompt, input.text, input.error, d.model, d.provider, d.workflowId, d.workflowInputs,
     d.videoResolution, d.videoFrames, d.videoFps, d.seedanceDuration, d.seedanceRatio, d.seedanceResolution,
     d.generateAudio, d.videoReferences, d.runninghubModelParameters, d.comfyRefmods, d.comfyH3MemoryPreset, d.cameraSettings, refs, dramaRefs,
-    state.projects.find((p) => p.id === state.currentProjectId)?.settings]);
+    state.projects.find((p) => p.id === state.currentProjectId)?.settings,
+    ...(scriptImages.length ? [scriptImages] : [])]);
 }
 
 /** 运行时快速变化检测，持久授权必须另用 SHA-256。 */

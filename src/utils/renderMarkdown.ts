@@ -35,8 +35,8 @@ function isSafeMarkdownUrl(url: string, kind: MarkdownUrlKind): boolean {
 
 export interface MarkdownInlineRange { start: number; end: number }
 
-/** 只生成数字槽位，不允许调用方注入 HTML；代码、链接与原始标签内部保留原文。 */
-function protectInlineSlots(source: string, findRanges: (value: string) => readonly MarkdownInlineRange[]) {
+/** 与正文胶囊预览一致，代码、链接与原始标签内部保留字面内容。 */
+export function filterMarkdownInlineRanges<T extends MarkdownInlineRange>(source: string, ranges: readonly T[]): T[] {
   const excluded: MarkdownInlineRange[] = [];
   let remaining = source;
   for (const pattern of [
@@ -50,13 +50,24 @@ function protectInlineSlots(source: string, findRanges: (value: string) => reado
     // 先屏蔽整段上下文，避免代码围栏的剩余反引号跨正文误匹配成行内代码。
     remaining = remaining.replace(pattern, (match) => ' '.repeat(match.length));
   }
-  const tokens: string[] = [];
-  let protectedSource = '';
+  const accepted: T[] = [];
   let cursor = 0;
-  for (const range of findRanges(source)) {
+  for (const range of ranges) {
     if (!Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end)
       || range.start < cursor || range.end <= range.start || range.end > source.length
       || excluded.some((area) => range.start >= area.start && range.start < area.end)) continue;
+    accepted.push(range);
+    cursor = range.end;
+  }
+  return accepted;
+}
+
+/** 只生成数字槽位，不允许调用方注入 HTML。 */
+function protectInlineSlots(source: string, findRanges: (value: string) => readonly MarkdownInlineRange[]) {
+  const tokens: string[] = [];
+  let protectedSource = '';
+  let cursor = 0;
+  for (const range of filterMarkdownInlineRanges(source, findRanges(source))) {
     protectedSource += source.slice(cursor, range.start) + `\x00INLINE_SLOT${tokens.length}\x00`;
     tokens.push(source.slice(range.start, range.end));
     cursor = range.end;

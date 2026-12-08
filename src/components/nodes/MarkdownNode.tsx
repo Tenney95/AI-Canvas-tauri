@@ -14,13 +14,14 @@ import { useSourceFileUpload } from './shared/useSourceFileUpload';
 import { useAppStore } from '../../store/useAppStore';
 import { saveBinaryToProjectData, readAssetTextFile, saveAssetTextFile, isFileMissing, type AssetTextSnapshot } from '../../services/fileService';
 import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation } from '../../services/canvasDerivationGuard';
-import MarkdownEditor from '../shared/MarkdownEditor';
+import MarkdownEditor, { type MarkdownSourceEditor } from '../shared/MarkdownEditor';
 import AnimatedButton from '../shared/AnimatedButton';
-import { renderMarkdown } from '../../utils/renderMarkdown';
 import { useComfyDomImageSources } from '../../hooks/useComfyDomImageSources';
 import { textNodeHeight } from '../../utils/num';
 import ResizeHandle from './shared/ResizeHandle';
 import { useT } from '../../i18n';
+import type { MentionEditorHandle } from './shared/MentionEditor';
+import NodeBodyMentionEditor, { NodeBodyPreview } from './shared/NodeBodyMentionEditor';
 
 function MarkdownNode({ id, data, selected }: { id: string; data: BaseNodeData; selected?: boolean }) {
   const t = useT();
@@ -40,6 +41,7 @@ function MarkdownNode({ id, data, selected }: { id: string; data: BaseNodeData; 
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [saveStatus, setSaveStatus] = useState('编辑后自动保存');
   const contentEditActiveRef = useRef(false);
+  const fullscreenEditorRef = useRef<MentionEditorHandle>(null);
   const previewRoot = useRef<HTMLDivElement>(null);
   useComfyDomImageSources(previewRoot);
 
@@ -54,6 +56,7 @@ function MarkdownNode({ id, data, selected }: { id: string; data: BaseNodeData; 
   }, []);
 
   const handleCloseFullscreen = useCallback(() => {
+    if (fullscreenEditorRef.current?.dismissMenu?.()) return;
     finishContentEdit();
     setIsFullscreen(false);
   }, [finishContentEdit]);
@@ -254,8 +257,18 @@ function MarkdownNode({ id, data, selected }: { id: string; data: BaseNodeData; 
     finishContentEdit();
   }, [handleContentChange, finishContentEdit]);
 
-  // ── Markdown preview HTML ──（memo：编辑时每次按键都会重渲染，避免全文重复解析）
-  const previewHtml = useMemo(() => renderMarkdown((data.output as string) || ''), [data.output]);
+  const output = data.output || '';
+  const fullscreenSource = useMemo<MarkdownSourceEditor>(() => ({
+    getInput: () => fullscreenEditorRef.current?.textInput ?? null,
+    render: ({ value, onChange, onBlur, readOnly, label }) => (
+      <NodeBodyMentionEditor ref={fullscreenEditorRef} nodeId={id} value={value}
+        onChange={onChange} onBlur={onBlur} disabled={readOnly} ariaLabel={label}
+        className="min-h-full" />
+    ),
+  }), [id]);
+  const renderFullscreenPreview = useCallback((value: string, markdown: boolean) => (
+    value ? <NodeBodyPreview value={value} markdown={markdown} /> : <p>{t('暂无内容')}</p>
+  ), [t]);
 
   const { displayLabel, handleRename } = useNodeRename(id, data, t('Markdown 文档'));
   const handleMarkdownRename = useCallback((newName: string) => {
@@ -352,21 +365,19 @@ function MarkdownNode({ id, data, selected }: { id: string; data: BaseNodeData; 
         {/* Content area */}
         <div ref={previewRoot} className="markdown-node-content">
           {viewMode === 'edit' ? (
-            <textarea
-              className="nodrag nowheel markdown-edit-area text-selection-source"
-              value={(data.output as string) || ''}
-              onChange={(event) => handleContentChange(event.target.value)}
+            <NodeBodyMentionEditor
+              nodeId={id}
+              className="nodrag nowheel markdown-edit-area min-h-0 overflow-y-auto text-selection-source"
+              value={output}
+              onChange={handleContentChange}
               onBlur={finishContentEdit}
-              placeholder={t('# Markdown 文档&#10;&#10;点击上方按钮上传 .md 文件，或直接在此编辑…')}
-              spellCheck={false}
+              ariaLabel={t('Markdown 文档')}
+              placeholder={t('# Markdown 文档&#10;&#10;点击上方按钮上传 .md 文件，或直接在此编辑…').replaceAll('&#10;', '\n')}
             />
           ) : (
             <div className="markdown-preview-area nowheel">
-              {(data.output as string) ? (
-                <div
-                  className="markdown-rendered"
-                  dangerouslySetInnerHTML={{ __html: previewHtml }}
-                />
+              {output ? (
+                <NodeBodyPreview value={output} markdown />
               ) : (
                 <div className="node-preview-placeholder">
                   {t('暂无内容 — 切换到编辑模式开始写作')}
@@ -378,7 +389,7 @@ function MarkdownNode({ id, data, selected }: { id: string; data: BaseNodeData; 
 
         {/* Status bar */}
         <span className="text-node-wordcount">
-          {((data.output as string) || '').length.toLocaleString()} {t('字')}
+          {output.length.toLocaleString()} {t('字')}
         </span>
 
         <Handle type="source" position={Position.Left} id="left" className="node-handle handle-source handle-text">
@@ -411,11 +422,12 @@ function MarkdownNode({ id, data, selected }: { id: string; data: BaseNodeData; 
       unmountOnClose
     >
       <div className="flex h-[78vh] min-h-0 flex-col">
-        <MarkdownEditor value={(data.output as string) || ''} onChange={handleContentChange} onBlur={finishContentEdit}
-          initialMode="split" status={saveStatus} onSave={() => {
+        <MarkdownEditor value={output} onChange={handleContentChange} onBlur={finishContentEdit}
+          initialMode="split" status={saveStatus} sourceEditor={fullscreenSource}
+          renderPreview={renderFullscreenPreview} onSave={() => {
             if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
             autoSaveTimer.current = null;
-            void doSave((data.output as string) || '');
+            void doSave(output);
           }} />
       </div>
     </FullscreenOverlay>

@@ -28,6 +28,7 @@ import { mergeMediaReferences, toLegacyReferenceMedia, getMediaReferenceUrls } f
 import { parseChatImageReferences, readChatImageReference } from '../chat/chatImageReferenceService';
 import { expandShotlistRowMentions } from '../shotlistPromptService';
 import { assertNoComfyRefmodMentions } from '../../utils/comfyRefmodMention';
+import { referencedScripts, scriptImageNodeId } from './scriptImageReferences';
 
 interface PromptImageEntry {
   url: string;
@@ -458,6 +459,7 @@ export interface PromptMediaReferences {
   videoUrls: string[];
   audioUrls: string[];
   segments?: PromptMediaSegment[];
+  scriptImagesExpanded?: true;
 }
 
 const VIDEO_AUDIO_KINDS = ['video', 'audio'] as const;
@@ -520,6 +522,85 @@ export function collectPromptNodeMediaUrls(
 }
 
 /** 解析 prompt 中的 @{nodeId:label} 引用，按需把视频/音频节点提取为独立媒体参数。 */
+async function prepareScriptImages(raw: string, store: ReturnType<typeof useAppStore.getState>, signal?: AbortSignal) {
+  const scripts = referencedScripts(raw, store.nodes)
+    .filter((script) => script.hasGeneratedSupplement || script.mentions.length);
+  const mentions = scripts.flatMap((script) => script.mentions);
+  const globalSource = [raw, ...mentions.filter(({ reference }) => reference?.kind === 'drama').map(({ token }) => token)].join('\n');
+  const globalAssets = await loadGlobalDramaAssetsForPrompt(globalSource, store);
+  signal?.throwIfAborted();
+  if (!scripts.length) return { prompt: raw, globalAssets };
+
+  const directAssetTokens = new Set(raw.match(/@asset\{[^}\r\n]+\}/g) ?? []);
+  const paths = [...new Set(mentions.flatMap(({ token, reference }) =>
+    reference?.kind === 'asset' && !directAssetTokens.has(token) ? [reference.id] : []))];
+  const allowedPaths = new Set<string>();
+  if (paths.length) {
+    const { getAssetIndexesByPaths } = await import('../indexedDbService');
+    const owner = store.projects.find(({ id }) => id === store.currentProjectId)?.parentId;
+    for (let start = 0; start < paths.length; start += 128) {
+      const chunk = paths.slice(start, start + 128);
+      const indexes = await getAssetIndexesByPaths(chunk);
+      signal?.throwIfAborted();
+      indexes.forEach((record, index) => {
+        if (record?.status === 'online' && (record.source !== 'project'
+          || record.projectId === store.currentProjectId || (owner && record.projectId === owner))) allowedPaths.add(chunk[index]);
+      });
+    }
+  }
+
+  // 字面引用延迟还原，避免下游扫描把代码示例和第二层引用误当真实素材。
+  const literalPrefix = `\uE100${crypto.randomUUID()}:`;
+  const literalTokens: string[] = [];
+  const protect = (text: string) => `${literalPrefix}${literalTokens.push(text) - 1}\uE101`;
+  const restore = (text: string) => text.replace(new RegExp(`${literalPrefix}(\\d+)\uE101`, 'g'),
+    (token, index: string) => literalTokens[Number(index)] ?? token);
+  const nestedCells = new Map<string, string>();
+  const nodes = new Map(store.nodes.map((node) => [node.id, node]));
+  const unavailable = (name: string) => new Error(t('参考图引用已失效：{name}', { name }));
+  const render = ({ token, label, literal, reference }: typeof mentions[number]): string => {
+    if (literal) return protect(token);
+    if (!reference) return protect(label);
+    if (reference.kind === 'chat') return token;
+    if (reference.kind === 'asset') {
+      if (!directAssetTokens.has(token) && !allowedPaths.has(reference.id)) throw unavailable(label);
+      return token;
+    }
+    if (reference.kind === 'node') {
+      const nodeId = scriptImageNodeId(reference.id);
+      const node = nodes.get(nodeId);
+      if (nodeId !== reference.id) nestedCells.set(reference.id, label);
+      else if (!node || (!promptNodeImageUrl(node.data) && !node.data.directorCaptureUrls?.some((url) => typeof url === 'string' && url.trim()))) {
+        throw unavailable(label);
+      }
+      return token;
+    }
+    const { assetId, referenceImageId, actionId, actionMediaId, mergeAll } = parseDramaMentionId(reference.id);
+    const asset = findDramaAsset(store.dramaAssets, assetId, globalAssets);
+    if (actionId !== undefined) {
+      const media = resolveDramaActionMediaRef(asset, actionId, actionMediaId);
+      if (!media) throw unavailable(label);
+      return media.kind === 'video' ? protect(label) : token;
+    }
+    if (!asset || (!resolveDramaAssetImageRef(asset, store.nodes, referenceImageId)
+      && !(mergeAll && collectCharacterReferenceUrls(asset, store.nodes).length))) throw unavailable(label);
+    return token;
+  };
+  let cursor = 0;
+  const parts = scripts.map((script) => {
+    const prefix = raw.slice(cursor, script.start);
+    cursor = script.end;
+    let position = 0;
+    const body = script.mentions.map((mention) => {
+      const text = script.body.slice(position, mention.start);
+      position = mention.end;
+      return text + render(mention);
+    }).join('') + script.body.slice(position);
+    return prefix + body;
+  });
+  return { prompt: parts.join('') + raw.slice(cursor), globalAssets, restore, nestedCells };
+}
+
 async function resolvePromptReferences(
   rawPrompt: string,
   extractMediaReferences: boolean,
@@ -527,13 +608,16 @@ async function resolvePromptReferences(
   preferLocalImages = false,
   cameraSettings?: CameraGenerationSettings,
   signal?: AbortSignal,
+  includeScriptImages = false,
 ): Promise<PromptMediaReferences> {
   signal?.throwIfAborted();
   const store = useAppStore.getState();
   const { nodes } = store;
   rawPrompt = expandShotlistRowMentions(rawPrompt, nodes, { cameraSettings });
   assertNoComfyRefmodMentions(rawPrompt);
-  const globalAssets = await loadGlobalDramaAssetsForPrompt(rawPrompt, store);
+  const scriptInput = includeScriptImages ? await prepareScriptImages(rawPrompt, store, signal) : undefined;
+  const globalAssets = scriptInput?.globalAssets ?? await loadGlobalDramaAssetsForPrompt(rawPrompt, store);
+  rawPrompt = scriptInput?.prompt ?? rawPrompt;
   signal?.throwIfAborted();
   const { imageEntries, imageKeyToIndex, appendImage, addImage, addStoryboardCell } = createPromptImageRegistry();
   const mediaReferences: MediaReference[] = [];
@@ -580,6 +664,9 @@ async function resolvePromptReferences(
       }
     }
   }
+  for (const [id, name] of scriptInput?.nestedCells ?? []) {
+    if (!sbCellImageMap.has(id)) throw new Error(t('参考图引用已失效：{name}', { name }));
+  }
 
   // 下面是同步 replace，@drama{id#all} 的拼图得先异步做好
   const dramaMergedMap = new Map<string, string>();
@@ -609,10 +696,11 @@ async function resolvePromptReferences(
   };
 
   // 仅把解析器生成的媒体位置编码为临时占位符，不重写用户正文中的「图片N」。
-  const tokenPrefix = preserveBindings ? `\uE000${crypto.randomUUID()}:` : '';
+  const useMediaTokens = preserveBindings || !!scriptInput?.restore;
+  const tokenPrefix = useMediaTokens ? `\uE000${crypto.randomUUID()}:` : '';
   const tokens: Array<{ kind: MediaReference['kind']; index: number; character?: PromptCharacterBinding; cellId?: string }> = [];
   const mediaLabel = (kind: MediaReference['kind'], index: number, character?: PromptCharacterBinding, cellId?: string): string => {
-    if (!preserveBindings) return `${kind === 'image' ? '图片' : kind === 'video' ? '视频' : '音频'}${index}`;
+    if (!useMediaTokens) return `${kind === 'image' ? '图片' : kind === 'video' ? '视频' : '音频'}${index}`;
     tokens.push({ kind, index, character, cellId });
     return `${tokenPrefix}${tokens.length - 1}\uE001`;
   };
@@ -813,12 +901,13 @@ async function resolvePromptReferences(
   const media = toLegacyReferenceMedia(mergeMediaReferences(imageReferences, mediaReferences));
   const segments: PromptMediaSegment[] = [];
   let resolvedPrompt = prompt;
-  if (preserveBindings) {
+  if (useMediaTokens) {
     const byKind = {
       image: imageReferences,
       video: mediaReferences.filter((reference) => reference.kind === 'video'),
       audio: mediaReferences.filter((reference) => reference.kind === 'audio'),
     };
+    const uniqueUrls = { image: media.imageUrls, video: media.videoUrls, audio: media.audioUrls };
     let position = 0;
     resolvedPrompt = prompt.replace(new RegExp(`${tokenPrefix}(\\d+)\uE001`, 'g'), (token, rawIndex: string, offset: number) => {
       segments.push(prompt.slice(position, offset));
@@ -829,27 +918,30 @@ async function resolvePromptReferences(
       segments.push({ reference: binding.cellId ? { ...reference, sourceNodeId: binding.cellId } : reference,
         character: binding.character });
       position = offset + token.length;
-      return `${binding.kind === 'image' ? '图片' : binding.kind === 'video' ? '视频' : '音频'}${binding.index}`;
+      const index = scriptInput?.restore ? uniqueUrls[binding.kind].indexOf(reference.url) + 1 || binding.index : binding.index;
+      return `${binding.kind === 'image' ? '图片' : binding.kind === 'video' ? '视频' : '音频'}${index}`;
     });
     segments.push(prompt.slice(position));
   }
   assertNoComfyRefmodMentions(resolvedPrompt);
+  const restore = scriptInput?.restore;
   return {
-    prompt: resolvedPrompt,
+    prompt: restore ? restore(resolvedPrompt) : resolvedPrompt,
     references: media.references,
     imageUrls: media.imageUrls,
     videoUrls: media.videoUrls,
     audioUrls: media.audioUrls,
-    ...(preserveBindings ? { segments } : {}),
+    ...(preserveBindings ? { segments: restore ? segments.map((segment) => typeof segment === 'string' ? restore(segment) : segment) : segments } : {}),
+    ...(restore ? { scriptImagesExpanded: true as const } : {}),
   };
 }
 
 /** 图片生成兼容入口：图片 URL 独立提取，视频/音频仍按旧行为内联到 prompt。 */
 export async function resolvePromptWithImageRefs(
   rawPrompt: string,
-  options: { preferLocalImages?: boolean; preserveBindings?: boolean; cameraSettings?: CameraGenerationSettings; signal?: AbortSignal } = {},
+  options: { preferLocalImages?: boolean; preserveBindings?: boolean; cameraSettings?: CameraGenerationSettings; signal?: AbortSignal; includeScriptImages?: boolean } = {},
 ): Promise<{ prompt: string; imageUrls: string[]; segments?: PromptMediaSegment[] }> {
-  const result = await resolvePromptReferences(rawPrompt, false, options.preserveBindings, options.preferLocalImages, options.cameraSettings, options.signal);
+  const result = await resolvePromptReferences(rawPrompt, false, options.preserveBindings, options.preferLocalImages, options.cameraSettings, options.signal, options.includeScriptImages);
   return { prompt: result.prompt, imageUrls: options.preferLocalImages
     ? getMediaReferenceUrls(result.references, 'image', 'local') : result.imageUrls,
     ...(result.segments ? { segments: result.segments } : {}) };
@@ -861,9 +953,10 @@ export async function resolvePromptWithMediaRefs(rawPrompt: string, options: {
   preferLocalMedia?: boolean;
   cameraSettings?: CameraGenerationSettings;
   signal?: AbortSignal;
+  includeScriptImages?: boolean;
 } = {}): Promise<PromptMediaReferences> {
   // 图片仍经过既有蒙版/标注合成；不能用原 filePath 覆盖已生成的本地合成图。
-  const resolved = await resolvePromptReferences(rawPrompt, true, options.preserveBindings, options.preferLocalMedia, options.cameraSettings, options.signal);
+  const resolved = await resolvePromptReferences(rawPrompt, true, options.preserveBindings, options.preferLocalMedia, options.cameraSettings, options.signal, options.includeScriptImages);
   if (!options.preferLocalMedia) return resolved;
   const references = await Promise.all(resolved.references.map(async (reference) =>
     reference.filePath && isRemoteMediaUrl(reference.url)

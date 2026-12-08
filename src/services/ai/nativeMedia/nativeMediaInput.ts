@@ -7,9 +7,11 @@ import { generationInputSnapshot } from '../../chat/canvasNodeVersion';
 import type { NativeMediaTaskRecord } from '../../indexedDb/nativeMediaTaskRepository';
 import { sha256BytesHex } from '../../mediaDataUrl';
 import { videoInputFingerprintMaterial } from '../../videoBatchPlanning';
+import { listGlobalDramaAssets } from '../../dramaAssetPrompt';
+import { scriptImageDependencyMaterial } from '../scriptImageReferences';
 
 type MediaInputState = Pick<AppState, 'projects' | 'currentProjectId' | 'config' | 'customStyles'>
-  & Partial<Pick<AppState, 'nodes' | 'edges' | 'workflows' | 'dramaAssets'>>;
+  & Partial<Pick<AppState, 'nodes' | 'edges' | 'workflows' | 'dramaAssets' | 'globalCharacters' | 'globalScenes' | 'globalProps'>>;
 type FingerprintScheme = NativeMediaTaskRecord['fingerprintScheme'];
 
 export function nativeMediaInputMaterial(node: Node<BaseNodeData>, state: MediaInputState,
@@ -39,8 +41,12 @@ export function nativeMediaInputMaterial(node: Node<BaseNodeData>, state: MediaI
   const providerId = model?.providerConfigId ?? node.data.provider ?? (node.data.model || settings?.defaultModels?.[kind])?.split('/')[0];
   const provider = providerId ? state.config.providers[providerId] : undefined;
   const workflow = state.workflows?.find((item) => item.id === node.data.workflowId);
+  const scriptImages = kind === 'audio' ? [] : scriptImageDependencyMaterial(
+    node.data.prompt || '', state.nodes ?? [], dramaAssets, listGlobalDramaAssets(state),
+  );
   return JSON.stringify(['media-input-v3', original, edges.map((edge) => [edge.id, edge.source, edge.sourceHandle, edge.targetHandle]), sources,
-    workflow, provider && { baseUrl: provider.baseUrl, selectedModels: provider.selectedModels }, dramaAssets]);
+    workflow, provider && { baseUrl: provider.baseUrl, selectedModels: provider.selectedModels }, dramaAssets,
+    ...(scriptImages.length ? [scriptImages] : [])]);
 }
 
 export function nativeCanvasMediaInputMaterial(node: Node<BaseNodeData>,

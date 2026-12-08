@@ -26,6 +26,9 @@ import {
   resolveProjectGenerationPrompt,
 } from './projectSettingsService';
 import { postProcessDramaExtractOutput, prepareDramaExtractPrompt } from './dramaAssetExtract';
+import {
+  attachScriptReferenceReport, loadScriptReferenceGlobalAssets, readScriptReferenceReport, requestsScriptReferenceReport,
+} from './scriptReferenceService';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { resolveVideoSubmissionControls } from './ai/videoRequestResolver';
 import { generateShotlistRows } from './shotlistService';
@@ -43,6 +46,7 @@ import { beginComfyNodeDelivery, cancelNodePolling, cleanupNodePolling, complete
 import { isNativeMediaNodeBusy, trackNativeMediaNodeRun } from './pollManager';
 import { isProjectExpectedContextCurrent } from './projectExecutionContext';
 import { getGenerationNodeType, getMediaGenerationCategory, resolveGenerationNodeData } from '../utils/nodeGeneration';
+import { hasScriptImageReference } from './ai/scriptImageReferences';
 import { applyGenerationCameraPrompt } from './shotlistPromptService';
 import { resolveImageOutputsPerJob, resolveImageParameterCapability } from './ai/mediaModelCapabilities';
 import { resolveConfiguredImageBackground, resolveConfiguredImageQuality } from './ai/modelCapabilityValidation';
@@ -359,7 +363,11 @@ export async function executeGeneration(
   }
   const sourceNode = beforeLoad.nodes.find((node) => node.id === nodeId);
   const inputBeforeLoad = passData ?? sourceNode?.data;
-  if (`${overridePrompt ?? inputBeforeLoad?.prompt ?? ''}\n${JSON.stringify(inputBeforeLoad?.workflowInputs ?? {})}`.includes('@drama{global/')) {
+  const promptBeforeLoad = overridePrompt ?? inputBeforeLoad?.prompt ?? '';
+  const mediaKindBeforeLoad = getMediaGenerationCategory(inputBeforeLoad?.type);
+  if (`${promptBeforeLoad}\n${JSON.stringify(inputBeforeLoad?.workflowInputs ?? {})}`.includes('@drama{global/')
+    || ((mediaKindBeforeLoad === 'image' || mediaKindBeforeLoad === 'video')
+      && hasScriptImageReference(promptBeforeLoad, beforeLoad.nodes, true))) {
     try {
       await beforeLoad.loadGlobalDramaAssets();
       await assertLease();
@@ -546,7 +554,8 @@ export async function executeGeneration(
   const hasShotReference = nodeType === 'ai-video'
     && `${rawPrompt}\n${JSON.stringify(data.workflowInputs ?? {})}`.includes('/shot/');
   const hasProtectedVideoInputs = hasShotReference || (nodeType === 'ai-video'
-    && (Boolean(data.comfyRefmods?.length) || ['@refmod', '@drama{global/'].some((marker) => `${effectivePrompt}\n${JSON.stringify(data.workflowInputs ?? {})}`.includes(marker))));
+    && (hasScriptImageReference(effectivePrompt, store.nodes) || Boolean(data.comfyRefmods?.length)
+      || ['@refmod', '@drama{global/'].some((marker) => `${effectivePrompt}\n${JSON.stringify(data.workflowInputs ?? {})}`.includes(marker))));
   const videoOwner = nodeType === 'ai-video' ? Symbol(nodeId) : undefined;
   if (videoOwner) videoSubmissionOwners.set(submissionKey, videoOwner);
   const promptOverride = overridePrompt === undefined ? {} : { prompt: rawPrompt };
@@ -952,14 +961,22 @@ export async function executeGeneration(
       if (!isStillCurrentSubmission()) return { success: false, message: '任务已取消' };
       const processed = postProcessDramaExtractOutput(effectivePrompt, result.text);
       if (!processed.ok) throw new Error(processed.error);
-      updateResult(nodeId, { output: processed.output, status: 'success' });
+      let output = processed.output;
+      if (requestsScriptReferenceReport(effectivePrompt)) {
+        const report = readScriptReferenceReport(output);
+        const globalAssets = await loadScriptReferenceGlobalAssets(report);
+        if (lease) await assertLease();
+        if (!isStillCurrentSubmission()) return { success: false, message: '任务已取消' };
+        output = attachScriptReferenceReport(report, effectivePrompt, useAppStore.getState(), globalAssets);
+      }
+      updateResult(nodeId, { output, status: 'success' });
       if (comfyTaskId && cloudGuard) {
         completeCanvasDerivation(cloudGuard);
         cloudGuard = registerCanvasDerivation(useAppStore.getState(), nodeId);
       }
       const textHistory = {
         nodeId, nodeLabel: data.label, timestamp: Date.now(), prompt: effectivePrompt,
-        output: processed.output, nodeType: 'ai-text' as const, model: nodeModel, provider: nodeProvider, status: 'success' as const,
+        output, nodeType: 'ai-text' as const, model: nodeModel, provider: nodeProvider, status: 'success' as const,
         ...(textReceipt ? { params: { comfyTextTaskId: textReceipt.taskId, comfyTextAttemptId: textReceipt.attemptId } } : {}),
       };
       if (comfyTaskId) await store.recordOutputHistory(nodeId, textHistory, true, textReceipt);

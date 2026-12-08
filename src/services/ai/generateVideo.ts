@@ -20,6 +20,7 @@ import { getPendingTasksForProject } from '../pollManager';
 import { DEFAULT_BASE_URLS } from '../../constants/api';
 import { resolveNodeReferencesAsync } from '../nodeReferenceService';
 import { expandShotlistRowMentions } from '../shotlistPromptService';
+import { hasScriptImageReference, referencedScripts } from './scriptImageReferences';
 import { generateDreaminaVideo } from '../dreaminaService';
 import { executeComfyUIVideoGenerate } from '../comfyWorkflow/comfyWorkflowService';
 import type { BaseNodeData } from '../../types';
@@ -306,7 +307,7 @@ async function resolveVideoReferenceInput(
   options: { promptFirst?: boolean; preserveDeclaredRoles?: boolean; sortKeyframes?: boolean; klingFrameMode?: 'single' | 'keyframes'; target?: 'remote' | 'local'; apimartModel?: string; frameFields?: boolean; legacyPrompt?: string; provider?: string; suppressWarning?: boolean; preferLocalMedia?: boolean; roleAwareReferences?: boolean; signal?: AbortSignal } = {},
 ): Promise<VideoGenerationReferenceInput> {
   const cameraSettings = useAppStore.getState().nodes.find((node) => node.id === nodeId)?.data.cameraSettings;
-  const promptInput = await resolvePromptWithMediaRefs(rawPrompt, { preserveBindings: true,
+  const promptInput = await resolvePromptWithMediaRefs(rawPrompt, { preserveBindings: true, includeScriptImages: true,
     preferLocalMedia: options.provider === 'volcengine' || options.preferLocalMedia, cameraSettings, signal: options.signal });
   options.signal?.throwIfAborted();
   const connected = collectConnectedReferenceMedia(nodeId);
@@ -373,7 +374,7 @@ async function resolveVideoReferenceInput(
   const hasCharacterBindings = promptInput.segments?.some((segment) => typeof segment !== 'string' && segment.character);
   const imageLabel = options.klingFrameMode === 'single' ? () => '首帧图片'
     : options.klingFrameMode === 'keyframes' ? (index: number) => `@frame_${index}` : undefined;
-  const compiledPrompt = options.legacyPrompt !== undefined && !hasCharacterBindings
+  const compiledPrompt = options.legacyPrompt !== undefined && !hasCharacterBindings && !promptInput.scriptImagesExpanded
     ? options.legacyPrompt
     : compileVideoReferencePrompt(promptInput, references, { target: options.target, imageLayout, imageLabel });
   const isFrame = (reference: MediaReference) => reference.role === 'first_frame' || reference.role === 'last_frame';
@@ -725,7 +726,8 @@ export async function generateVideo(
     ...(expandedInputs ? { workflowInputs: refmodInputs.workflowInputs } : {}),
     ...(refmodInputs.comfyRefmods.length ? { comfyRefmods: refmodInputs.comfyRefmods } : {}),
   };
-  if (`${rawPrompt}\n${JSON.stringify(params.workflowInputs ?? {})}`.includes('@drama{global/')) {
+  if (`${rawPrompt}\n${JSON.stringify(params.workflowInputs ?? {})}`.includes('@drama{global/')
+    || hasScriptImageReference(rawPrompt, cameraState.nodes, true)) {
     const owner = useAppStore.getState();
     await owner.loadGlobalDramaAssets();
     if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
@@ -763,7 +765,9 @@ export async function generateVideo(
     if (isNativeVideoSubmissionGuard(previousBeforeSubmit)) registerNativeVideoSubmissionGuard(beforeSubmit);
   }
   // 解析 @{nodeId:label} 引用为对应节点的实际输出内容
-  const prompt = await resolveNodeReferencesAsync(rawPrompt);
+  const scriptHasMentions = referencedScripts(rawPrompt, cameraState.nodes)
+    .some((script) => script.hasGeneratedSupplement || script.mentions.length);
+  const prompt = scriptHasMentions ? rawPrompt : await resolveNodeReferencesAsync(rawPrompt);
   signal?.throwIfAborted();
 
   // ComfyUI 工作流执行路径：连线音频兜底填充工作流的 audio IO 节点（唇形同步等）

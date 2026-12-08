@@ -58,6 +58,9 @@ import { cancelImageBatchGeneration, isImageBatchGenerating, subscribeImageBatch
 import { isProjectExpectedContextCurrent } from '../../services/projectExecutionContext';
 import { postProcessDramaExtractOutput, prepareDramaExtractPrompt } from '../../services/dramaAssetExtract';
 import {
+  attachScriptReferenceReport, loadScriptReferenceGlobalAssets, readScriptReferenceReport, requestsScriptReferenceReport,
+} from '../../services/scriptReferenceService';
+import {
   readPromptPolishPreferences,
   savePromptPolishPreferences,
   type PromptPolishPreferences,
@@ -561,7 +564,14 @@ function AINodeDialog() {
         if (!isStillCurrentSubmission()) return;
         const processed = postProcessDramaExtractOutput(effectivePrompt, result.text);
         if (!processed.ok) throw new Error(processed.error);
-        updateNodeData(activeNodeId!, { output: processed.output, status: 'success' });
+        let output = processed.output;
+        if (requestsScriptReferenceReport(effectivePrompt)) {
+          const report = readScriptReferenceReport(output);
+          const globalAssets = await loadScriptReferenceGlobalAssets(report);
+          if (!isStillCurrentSubmission()) return;
+          output = attachScriptReferenceReport(report, effectivePrompt, useAppStore.getState(), globalAssets);
+        }
+        updateNodeData(activeNodeId!, { output, status: 'success' });
         if (comfyTaskId && cloudGuard) {
           completeCanvasDerivation(cloudGuard);
           cloudGuard = registerCanvasDerivation(useAppStore.getState(), submittingNodeId);
@@ -571,7 +581,7 @@ function AINodeDialog() {
           nodeLabel: nodeLabel,
           timestamp: Date.now(),
           prompt: effectivePrompt,
-          output: processed.output,
+          output,
           nodeType: 'ai-text' as const,
           model: nodeModel,
           provider: nodeProvider,

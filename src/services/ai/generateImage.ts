@@ -590,8 +590,10 @@ async function runImageBatch(
   const isRunningHub = params.workflowId ? isRunningHubWorkflow(selectedWorkflow) : provider === 'runninghub';
   if (isRunningHubWorkflow(selectedWorkflow)) rawPrompt = splitRunningHubPrompt(rawWorkflowPrompt).prompt;
   const cameraSettings = useAppStore.getState().nodes.find((node) => node.id === params.nodeId)?.data.cameraSettings;
-  const comfyMedia = isComfyWorkflow ? await resolvePromptWithMediaRefs(rawPrompt, { cameraSettings }) : undefined;
-  const runninghubMedia = isRunningHub && !standaloneCandidate ? await resolvePromptWithMediaRefs(rawPrompt, { preserveBindings: true, cameraSettings, signal }) : undefined;
+  const comfyMedia = isComfyWorkflow
+    ? await resolvePromptWithMediaRefs(rawPrompt, { cameraSettings, signal, includeScriptImages: true }) : undefined;
+  const runninghubMedia = isRunningHub && !standaloneCandidate
+    ? await resolvePromptWithMediaRefs(rawPrompt, { preserveBindings: true, cameraSettings, signal, includeScriptImages: true }) : undefined;
   const localMedia = runninghubMedia ?? comfyMedia;
   const { prompt: resolvedPrompt, imageUrls, segments: imageSegments } = characterWorkbench || standaloneCandidate
     ? { prompt: rawPrompt, imageUrls: [], segments: undefined }
@@ -600,7 +602,7 @@ async function runImageBatch(
     : await resolvePromptWithImageRefs(rawPrompt, {
       preferLocalImages: usesCccLocalReferenceImages || usesImageMultipart || usesCustomImageFiles || usesImageDataUrls || usesMetasoImage
         || usesVolcengineTos || referencesUseRequestFiles || providerDefinition?.id === 'toapis' || isLibapi || !!providerConfig?.imageHosting?.enabled,
-      preserveBindings: usesKlingProtocol || usesMetasoImage, cameraSettings, signal,
+      preserveBindings: usesKlingProtocol || usesMetasoImage, cameraSettings, signal, includeScriptImages: true,
     });
   if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
 

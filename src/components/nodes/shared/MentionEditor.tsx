@@ -2,7 +2,7 @@
  * MentionEditor @提及编辑器 — 支持 @引用其他节点输出的富文本输入框，实时渲染为彩色标签芯片
  */
 import { t as translate, useT } from '../../../i18n';
-import { lazy, Suspense, useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, useId, forwardRef, useImperativeHandle } from 'react';
+import { lazy, Suspense, useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, useId, forwardRef, useImperativeHandle, type ClipboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { PromptSubmitShortcut, WorkflowIONodeType } from '../../../types';
 import { useShallow } from 'zustand/react/shallow';
@@ -53,6 +53,7 @@ import {
   syncShotlistReferenceChips,
   syncMentionChipLocale,
   syncImageReferenceLabels,
+  ZWSP,
 } from './mentionEditorDom';
 import {
   matchesMentionQuery,
@@ -73,9 +74,10 @@ import {
   restoreCursor, saveCursor, useMentionInputActions, useMentionInputHistory, useMentionInputState,
   type MentionChipTarget, type RefmodEditSession,
 } from './useMentionEditorInput';
-import { selectMentionText } from './mentionEditorTextSelection';
+import { readMentionTextSelection, selectMentionText } from './mentionEditorTextSelection';
 import { useComfyDomImageSources } from '../../../hooks/useComfyDomImageSources';
 import { useMentionAssetPicker } from './useMentionAssetPicker';
+import { resolvePromptEnterAction } from '../../../utils/promptSubmitShortcut';
 
 const ComfyRefmodMentionSettings = lazy(() => import('./ComfyRefmodMentionSettings'));
 const AssetFolderNavigation = lazy(() => import('../../assets/AssetFolderNavigation'));
@@ -128,6 +130,9 @@ export interface MentionEditorProps {
   onBlur?: () => void;
   onSlashTrigger?: () => void;
   className?: string;
+  /** 节点正文需要保留原文换行，关闭引用菜单后交由宿主处理保存与退出。 */
+  documentBody?: boolean;
+  onDocumentKeyDown?: (event: React.KeyboardEvent<HTMLDivElement>) => void;
 }
 
 // ── 暴露给上层的命令式接口（在当前光标处插入节点引用芯片）──
@@ -156,6 +161,8 @@ const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(functi
   onBlur,
   onSlashTrigger,
   className = '',
+  documentBody = false,
+  onDocumentKeyDown,
 }: MentionEditorProps, ref) {
   const t = useT();
   useEffect(() => {
@@ -171,6 +178,7 @@ const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(functi
     if (!showMention || disabled) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
+      if (documentBody && editorRef.current?.closest('[role="dialog"][aria-modal="true"]')) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       setShowMention(false);
@@ -178,7 +186,7 @@ const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(functi
     };
     document.addEventListener('keydown', closeOnEscape, true);
     return () => document.removeEventListener('keydown', closeOnEscape, true);
-  }, [showMention, disabled]);
+  }, [showMention, disabled, documentBody]);
   const [mentionQuery, setMentionQuery] = useState('');
   // 弹窗搜索独立于提示词中的 @ 查询，不能把搜索内容写进正文。
   const [resourceSearchExpanded, setResourceSearchExpanded] = useState(false);
@@ -355,14 +363,14 @@ const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(functi
     }
     setChipMenu(null);
     el.innerHTML = '';
-    for (const node of renderPromptToNodes(prompt, nodeMetaMap)) {
+    for (const node of renderPromptToNodes(prompt, nodeMetaMap, documentBody)) {
       el.appendChild(node);
     }
     syncImageReferenceLabels(el, nodeMetaMap);
     normalizeChipSlots(el);
     if (cursorOffset !== null) restoreCursor(el, cursorOffset);
     syncHistory();
-  }, [compositionRevision, currentProjectId, nodeId, prompt, nodeMetaMap, globalAssets, dramaAssets, composingRef, syncedPromptRef, cancelChipDragRef, replacementChipRef, setChipMenu, textInputSelectionRef, savedMentionRangeRef, setShowAssetPicker, resetAssetSelection, historyRef]);
+  }, [compositionRevision, currentProjectId, nodeId, prompt, nodeMetaMap, globalAssets, dramaAssets, composingRef, syncedPromptRef, cancelChipDragRef, replacementChipRef, setChipMenu, textInputSelectionRef, savedMentionRangeRef, setShowAssetPicker, resetAssetSelection, historyRef, documentBody]);
 
   useLayoutEffect(() => {
     const root = editorRef.current;
@@ -373,8 +381,8 @@ const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(functi
   const { emitDOM } = history;
 
   const canvasMentionNodes = useMemo(
-    () => (showMention ? resolveCanvasMentionNodes(nodeId, nodes, edges) : []),
-    [edges, nodeId, nodes, showMention],
+    () => (showMention ? resolveCanvasMentionNodes(nodeId, nodes, edges, documentBody ? 'project' : 'connected') : []),
+    [documentBody, edges, nodeId, nodes, showMention],
   );
   const workflowMentionNodes = useMemo(
     () => (showMention ? resolveWorkflowMentionNodes(selectedWorkflowId, workflowIONodes) : []),
@@ -1197,8 +1205,68 @@ const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(functi
     portalDropdown ? createPortal(dropdown, document.body) : dropdown
   );
 
+  const insertDocumentNodes = (root: HTMLDivElement, nodes: Node[]) => {
+    const selection = root.ownerDocument.getSelection();
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    const lastNode = nodes.at(-1);
+    if (!selection || !range || !lastNode || !root.contains(range.startContainer) || !root.contains(range.endContainer)) return;
+    historyRef.current.updateSelection(captureMentionEditorSelection(root));
+    const fragment = root.ownerDocument.createDocumentFragment();
+    fragment.append(...nodes);
+    range.deleteContents();
+    range.insertNode(fragment);
+    if (lastNode instanceof Text) range.setStart(lastNode, lastNode.length);
+    else range.setStartAfter(lastNode);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    normalizeChipSlots(root);
+    if (showMention) setShowMention(false);
+    emitDOM();
+  };
+
+  const handleDocumentKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented) return;
+    if (disabled || composingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+      handleKeyDown(event);
+      return;
+    }
+    if (!showMention && !chipMenu) onDocumentKeyDown?.(event);
+    if (event.defaultPrevented) return;
+    if (resolvePromptEnterAction(event.nativeEvent, 'ctrl-enter', showMention) !== 'newline') {
+      handleKeyDown(event);
+      return;
+    }
+    event.preventDefault();
+    const root = event.currentTarget;
+    insertDocumentNodes(root, [root.ownerDocument.createTextNode(`\n${ZWSP}`)]);
+  };
+
+  const writeDocumentSelectionToClipboard = (event: ClipboardEvent<HTMLDivElement>) => {
+    const root = event.currentTarget;
+    const selection = readMentionTextSelection(root);
+    if (!selection || selection.start === selection.end) return;
+    event.clipboardData.setData('text/plain', serializeDOM(root).slice(selection.start, selection.end));
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.type === 'cut' && !disabled) {
+      historyRef.current.updateSelection(captureMentionEditorSelection(root));
+      selectMentionText(root, selection.start, selection.end);
+      root.ownerDocument.getSelection()?.deleteFromDocument();
+      emitDOM();
+    }
+  };
+
   return (
-    <div ref={mentionEditorWrapRef} className={`mention-editor-wrap relative ${className}`} inert={disabled || undefined}>
+    <div ref={mentionEditorWrapRef} className={`mention-editor-wrap relative ${className}`} inert={disabled || undefined}
+      onBlur={documentBody ? (event) => {
+        const next = event.relatedTarget;
+        if (showAssetPicker || activeRefmodSession || chipMenu || (next && (
+          event.currentTarget.contains(next) || mentionDropdownRef.current?.contains(next)
+        ))) return;
+        onBlur?.();
+      } : undefined}
+    >
       <div
         ref={editorRef}
         contentEditable={!disabled}
@@ -1207,10 +1275,18 @@ const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(functi
         aria-multiline="true"
         aria-label={ariaLabel}
         aria-disabled={disabled || undefined}
-        className={`ui-ai-input__editor prompt-editor${!prompt ? ' is-empty' : ''}`}
+        className={`ui-ai-input__editor prompt-editor${documentBody ? ' text-selection-source' : ''}${!prompt ? ' is-empty' : ''}`}
         data-placeholder={placeholder}
         data-reference-owner-node-id={nodeId}
-        onInput={handleInput}
+        data-node-mention-document={documentBody ? '' : undefined}
+        onInput={documentBody ? (event) => {
+          const root = event.currentTarget;
+          // 删空后 WebView 可能补一个占位换行。正文的真实换行由文本节点保留。
+          if (!composingRef.current && root.childNodes.length === 1 && root.firstElementChild?.tagName === 'BR') {
+            root.replaceChildren();
+          }
+          handleInput(event);
+        } : handleInput}
         onCompositionStart={() => {
           if (editorRef.current) historyRef.current.updateSelection(captureMentionEditorSelection(editorRef.current));
           historyRef.current.endGroup();
@@ -1222,10 +1298,17 @@ const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(functi
           // 合并后提示词可能与 Store 相同，仍需刷新组合输入期间暂缓的 DOM。
           setCompositionRevision((revision) => revision + 1);
         }}
-        onKeyDown={handleKeyDown}
+        onKeyDown={documentBody ? handleDocumentKeyDown : handleKeyDown}
+        onCopy={documentBody ? writeDocumentSelectionToClipboard : undefined}
+        onCut={documentBody ? writeDocumentSelectionToClipboard : undefined}
         onKeyUp={rememberTextInputSelection}
         onMouseUp={rememberTextInputSelection}
-        onPaste={handlePaste}
+        onPaste={documentBody ? (event) => {
+          event.preventDefault();
+          if (!disabled) insertDocumentNodes(event.currentTarget, renderPromptToNodes(
+            event.clipboardData.getData('text/plain'), nodeMetaMap, true,
+          ));
+        } : handlePaste}
         onContextMenu={handleChipContextMenu}
         onPointerDown={handleChipPointerDown}
         onPointerDownCapture={() => {
@@ -1249,9 +1332,9 @@ const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(functi
           rememberTextInputSelection();
           const wasComposing = composingRef.current;
           composingRef.current = false;
-          emitDOM();
+          if (!documentBody || wasComposing) emitDOM();
           if (wasComposing) setCompositionRevision((revision) => revision + 1);
-          onBlur?.();
+          if (!documentBody) onBlur?.();
         }}
         spellCheck={false}
       />
@@ -1359,7 +1442,7 @@ const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>(functi
             activeKey={resourceSearchExpanded ? activeSearchItem?.key : undefined}
             onItemHover={resourceSearchExpanded ? setResourceSearchActiveKey : undefined}
             tabs={[
-              { id: 'nodes', label: isAudioNode ? t('输入音频') : t('输入图'), icon: isAudioNode ? MEDIA_ICONS.audio : 'mdi:image-multiple-outline' },
+              { id: 'nodes', label: documentBody ? t('画布节点') : isAudioNode ? t('输入音频') : t('输入图'), icon: isAudioNode ? MEDIA_ICONS.audio : 'mdi:image-multiple-outline' },
               { id: 'assets', label: t('资产库'), icon: 'mdi:bookshelf' },
               ...(hasWorkflowInputTab ? [{ id: 'workflow', label: 'ComfyUI' }] : []),
             ]}

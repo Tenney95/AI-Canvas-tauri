@@ -6,6 +6,7 @@ import type { ImagePostProcess, NodeType } from '../../../types';
 import { DRAMA_EXTRACT_MARKER } from '../../../types/dramaAssets';
 import { extractPresetTemplateVariables, renderPresetTemplate, CURRENT_PROMPT_VARIABLE, LEGACY_PROMPT_VARIABLE } from '../../../services/presetTemplateService';
 import { MINIMAX_H3_PROMPT_TEMPLATE } from '../../../services/ai/minimaxH3Prompt';
+import { withScriptReferenceReport } from '../../../services/scriptReferenceService';
 
 export interface SlashCommandItem {
   id: string;
@@ -558,32 +559,32 @@ const TEXT_COMMANDS: SlashCommandItem[] = [
         title: '影视级叙事分镜脚本',
         icon: 'mdi:clapperboard',
         description: '将小说一键转化为标准戏剧化脚本，专为AI短剧视频量身定制',
-        promptTemplate: createTextStoryboardPrompt('standard'),
+        promptTemplate: withScriptReferenceReport(createTextStoryboardPrompt('standard')),
       },
       {
         id: 'text-storyboard-seconds',
         title: '影视级叙事分镜脚本-秒级',
         icon: 'mdi:timer-outline',
         description: '精确到秒的光影渲染、运镜与音效控制，专为AI短剧视频量身定制',
-        promptTemplate: createTextStoryboardPrompt('per-second'),
+        promptTemplate: withScriptReferenceReport(createTextStoryboardPrompt('per-second')),
       },
       {
         id: 'text-seedance',
         title: 'Seedance2.0视频格式',
         icon: 'mdi:video-outline',
         description: '按用户秒数或默认15秒输出 Seedance 2.0 秒级视频提示词',
-        promptTemplate: `{{ 文章内容 }}
+        promptTemplate: withScriptReferenceReport(`{{ 文章内容 }}
 如用户指定秒数就按照用户的来，如没指定就按照15秒来写提示词，不要输出多余内容。严格按照下面格式输出提示词
 x-xs：景别，行为
 x-xs：景别，行为
-x-xs：景别，行为`,
+x-xs：景别，行为`),
       },
       {
         id: 'text-minimax-h3',
         title: '提取 MiniMax H3 提示词',
         icon: 'mdi:video-outline',
         description: '使用 MiniMax 官方 Skill，将当前输入改写为 H3 视频提示词',
-        promptTemplate: MINIMAX_H3_PROMPT_TEMPLATE,
+        promptTemplate: withScriptReferenceReport(MINIMAX_H3_PROMPT_TEMPLATE),
       },
     ],
   },

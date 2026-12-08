@@ -19,6 +19,10 @@ import ResizeHandle from './shared/ResizeHandle';
 import { useT } from '../../i18n';
 import MediaTaskStatus from './shared/MediaTaskStatus';
 import NodeGenerationProgress from './shared/NodeGenerationProgress';
+import NodeBodyMentionEditor, { hasNodeBodyMentions, NodeBodyPreview } from './shared/NodeBodyMentionEditor';
+import type { MentionEditorHandle } from './shared/MentionEditor';
+import { findReferencePreviewSource } from '../../utils/referencePreviewEvents';
+import { getActiveTextSelection } from '../../utils/textSelection';
 
 function AITextNode({ id, data, selected }: { id: string; data: BaseNodeData; selected?: boolean }) {
   const t = useT();
@@ -28,57 +32,65 @@ function AITextNode({ id, data, selected }: { id: string; data: BaseNodeData; se
   const commitToHistory = useAppStore((s) => s.commitToHistory);
   const isSingleSelection = useAppStore((s) => s.selectedNodeIds.length <= 1);
   const isSource = data.role === 'source';
+  const output = data.output ?? '';
   const [isUploading, setIsUploading] = useState(false);
 
   // ── Fullscreen ──
   // 首次打开时才挂载全屏编辑器，之后保留关闭动画与焦点恢复。
   const [isFullscreen, setIsFullscreen] = useState<boolean | null>(null);
-  const fullscreenTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const fullscreenEditorRef = useRef<MentionEditorHandle>(null);
   const fullscreenEditActiveRef = useRef(false);
 
   // ── 节点内编辑：双击已有内容或空占位区进入 ──
-  const inlineTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const inlineEditorRef = useRef<MentionEditorHandle>(null);
   const editEndingRef = useRef(false);
   const [isEditing, setIsEditing] = useState(false);
   const [draftOutput, setDraftOutput] = useState('');
+  const draftOutputRef = useRef('');
+
+  const changeInlineDraft = useCallback((value: string) => {
+    draftOutputRef.current = value;
+    setDraftOutput(value);
+  }, []);
 
   const enterInlineEdit = useCallback((e: React.MouseEvent) => {
+    if (findReferencePreviewSource(e.target)) return;
     e.preventDefault();
     e.stopPropagation();
     if (isUploading || data.status === 'loading') return;
 
     editEndingRef.current = false;
-    setDraftOutput((data.output as string) || '');
+    changeInlineDraft(output);
     setIsEditing(true);
     requestAnimationFrame(() => {
-      const textarea = inlineTextareaRef.current;
-      if (!textarea) return;
-      textarea.focus();
-      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+      const editor = inlineEditorRef.current?.textInput;
+      editor?.focus({ preventScroll: true });
+      editor?.setSelectionRange(output.length, output.length);
     });
-  }, [data.output, data.status, isUploading]);
+  }, [changeInlineDraft, data.status, isUploading, output]);
 
   const finishInlineEdit = useCallback((save: boolean) => {
     if (editEndingRef.current) return;
     editEndingRef.current = true;
 
-    const previousOutput = (data.output as string) || '';
+    const next = draftOutputRef.current;
     setIsEditing(false);
-    if (save && draftOutput !== previousOutput) {
+    if (save && next !== output) {
       commitToHistory();
-      updateNodeDataTransient(id, { output: draftOutput });
+      updateNodeDataTransient(id, { output: next });
       commitToHistory();
     }
     requestAnimationFrame(() => {
       editEndingRef.current = false;
     });
-  }, [commitToHistory, data.output, draftOutput, id, updateNodeDataTransient]);
+  }, [commitToHistory, id, output, updateNodeDataTransient]);
 
-  const handleInlineKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+  const handleInlineKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.defaultPrevented || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
-      finishInlineEdit(false);
+      if (!inlineEditorRef.current?.dismissMenu?.()) finishInlineEdit(false);
       return;
     }
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -115,30 +127,30 @@ function AITextNode({ id, data, selected }: { id: string; data: BaseNodeData; se
   }, [commitToHistory]);
 
   const handleCloseFullscreen = useCallback(() => {
+    if (fullscreenEditorRef.current?.dismissMenu?.()) return;
     finishFullscreenEdit();
     setIsFullscreen(false);
   }, [finishFullscreenEdit]);
 
-  // Auto-focus textarea when fullscreen opens
+  // 全屏初次打开时将光标放到正文末尾。
   useEffect(() => {
-    if (isFullscreen) {
-      requestAnimationFrame(() => {
-        const ta = fullscreenTextareaRef.current;
-        if (ta) {
-          ta.focus();
-          ta.setSelectionRange(ta.value.length, ta.value.length);
-        }
-      });
-    }
-  }, [isFullscreen]);
+    if (!isFullscreen) return;
+    const frame = requestAnimationFrame(() => {
+      const editor = fullscreenEditorRef.current?.textInput;
+      const currentOutput = useAppStore.getState().nodes.find((node) => node.id === id)?.data.output ?? '';
+      editor?.focus({ preventScroll: true });
+      editor?.setSelectionRange(currentOutput.length, currentOutput.length);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [id, isFullscreen]);
 
   const handleFullscreenChange = useCallback(
-    (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    (value: string) => {
       if (!fullscreenEditActiveRef.current) {
         commitToHistory();
         fullscreenEditActiveRef.current = true;
       }
-      updateNodeDataTransient(id, { output: e.target.value });
+      updateNodeDataTransient(id, { output: value });
     },
     [commitToHistory, id, updateNodeDataTransient],
   );
@@ -229,25 +241,34 @@ function AITextNode({ id, data, selected }: { id: string; data: BaseNodeData; se
             </button>
           )}
           {isEditing ? (
-            <textarea
-              ref={inlineTextareaRef}
-              className="text-output-edit nodrag nowheel"
-              value={draftOutput}
-              onChange={(e) => setDraftOutput(e.target.value)}
-              onBlur={() => finishInlineEdit(true)}
-              onKeyDown={handleInlineKeyDown}
-              onClick={(e) => e.stopPropagation()}
-              placeholder={isSource ? t('输入或粘贴文本内容…') : t('输入文本内容…')}
-              aria-label={t('编辑文本节点内容')}
-              spellCheck={false}
-            />
-          ) : data.output ? (
+            <div className="text-output-edit nodrag nowheel flex flex-col" onClick={(e) => e.stopPropagation()}>
+              <NodeBodyMentionEditor
+                ref={inlineEditorRef}
+                nodeId={id}
+                className="min-h-0 flex-1"
+                value={draftOutput}
+                onChange={changeInlineDraft}
+                onBlur={() => finishInlineEdit(true)}
+                onDocumentKeyDown={handleInlineKeyDown}
+                placeholder={isSource ? t('输入或粘贴文本内容…') : t('输入文本内容…')}
+                ariaLabel={t('编辑文本节点内容')}
+              />
+            </div>
+          ) : output ? (
             <div
               className="text-output-content compact nowheel"
+              data-node-body-mention-preview={hasNodeBodyMentions(output) ? '' : undefined}
               onDoubleClick={enterInlineEdit}
+              onCopy={(event) => {
+                if (!event.currentTarget.hasAttribute('data-node-body-mention-preview')) return;
+                const selection = getActiveTextSelection(id);
+                if (selection?.source !== event.currentTarget) return;
+                event.clipboardData.setData('text/plain', selection.text);
+                event.preventDefault();
+              }}
               title={t('双击编辑')}
             >
-              {data.output}
+              <NodeBodyPreview value={output} />
             </div>
           ) : isUploading ? (
             <div className="node-preview-loading">
@@ -269,9 +290,9 @@ function AITextNode({ id, data, selected }: { id: string; data: BaseNodeData; se
           )}
         </div>
         {!isSource && data.mediaTaskState && data.status !== 'loading' && <MediaTaskStatus nodeId={id} overlay />}
-        {(isEditing || data.output) && (
+        {(isEditing || output) && (
           <span className="text-node-wordcount">
-            {(isEditing ? draftOutput.length : ((data.output as string) || '').length).toLocaleString()} {t('字')}
+            {(isEditing ? draftOutput.length : output.length).toLocaleString()} {t('字')}
           </span>
         )}
 
@@ -308,13 +329,14 @@ function AITextNode({ id, data, selected }: { id: string; data: BaseNodeData; se
         onClose={handleCloseFullscreen}
         title={(data.label as string) || t('文本内容')}
       >
-      <textarea
-        ref={fullscreenTextareaRef}
-        className="fullscreen-textarea"
-        value={(data.output as string) || ''}
+      <NodeBodyMentionEditor
+        ref={fullscreenEditorRef}
+        nodeId={id}
+        className="h-[72vh] text-sm leading-[1.75]"
+        value={output}
         onChange={handleFullscreenChange}
         onBlur={finishFullscreenEdit}
-        spellCheck={false}
+        ariaLabel={t('编辑文本节点内容')}
       />
       </FullscreenOverlay>}
     </>

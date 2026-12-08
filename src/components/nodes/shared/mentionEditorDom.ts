@@ -264,7 +264,10 @@ export function serializeDOM(root: HTMLElement): string {
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const element = node as HTMLElement;
-    if (element.hasAttribute('data-refmod-raw')) {
+    const originalMention = element.getAttribute('data-node-mention-raw');
+    if (originalMention !== null) {
+      result += originalMention;
+    } else if (element.hasAttribute('data-refmod-raw')) {
       const raw = element.getAttribute('data-refmod-raw') || '';
       try {
         const mention = parseComfyRefmodMentions(raw).mentions[0];
@@ -292,7 +295,9 @@ export function serializeDOM(root: HTMLElement): string {
     }
   };
   for (const child of Array.from(root.childNodes)) walk(child);
-  return result.split(ZWSP).join('').replace(/\n+$/, '');
+  const text = result.split(ZWSP).join('');
+  return root.hasAttribute?.('data-node-mention-document') || root.hasAttribute?.('data-node-body-mention-preview')
+    ? text : text.replace(/\n+$/, '');
 }
 
 function nodeChipPresentation(meta: NodeMeta | undefined): Pick<ReferenceChipOptions, 'kind' | 'iconPath' | 'thumbnailUrl'> {
@@ -645,32 +650,38 @@ function pushTextWithBreaks(nodes: Node[], text: string) {
   });
 }
 
-export function renderPromptToNodes(text: string, metaMap: Map<string, NodeMeta>): Node[] {
+export function renderPromptToNodes(text: string, metaMap: Map<string, NodeMeta>, documentBody = false): Node[] {
   const regex = /@asset\{([^}]+)\}|@drama\{([^:]+):([^}]+)\}|@\{([^:]+):([^}]+)\}|@wf\{([^|]+)\|([^|]+)\|([^|}]+)\}|@skill\{([^|}]+)\|([^}]+)\}|@refmod\{([^}]*)\}/g;
   const nodes: Node[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;
-  const pushChip = (chip: Node) => {
+  const pushText = (value: string) => {
+    if (documentBody) {
+      if (value) nodes.push(document.createTextNode(value));
+    } else pushTextWithBreaks(nodes, value);
+  };
+  const pushChip = (chip: HTMLElement, raw?: string) => {
     const previous = nodes[nodes.length - 1];
     if (!previous || isBrEl(previous) || isChipEl(previous)) nodes.push(document.createTextNode(ZWSP));
+    if (documentBody && raw) chip.setAttribute('data-node-mention-raw', raw);
     nodes.push(chip);
   };
 
   while ((match = regex.exec(text)) !== null) {
-    pushTextWithBreaks(nodes, text.slice(lastIndex, match.index));
+    pushText(text.slice(lastIndex, match.index));
     if (match[1] !== undefined) {
       let path = match[1];
       try { path = decodeURIComponent(match[1]); } catch { /* 保留原值 */ }
-      pushChip(buildAssetChipEl(path));
+      pushChip(buildAssetChipEl(path), match[0]);
       lastIndex = regex.lastIndex;
     } else if (match[2] !== undefined) {
       const dramaId = match[2];
       const dramaName = match[3];
       const { kind, thumb } = resolveDramaChipPresentation(dramaId);
-      pushChip(buildDramaChipEl(dramaId, dramaName, kind, thumb));
+      pushChip(buildDramaChipEl(dramaId, dramaName, kind, thumb), match[0]);
       lastIndex = regex.lastIndex;
     } else if (match[4] !== undefined) {
-      pushChip(buildChipEl(match[4], match[5], metaMap));
+      pushChip(buildChipEl(match[4], match[5], metaMap), match[0]);
       lastIndex = regex.lastIndex;
     } else if (match[6] !== undefined) {
       const chip = buildWorkflowChipEl(match[6], match[7], match[8] as WorkflowIONodeType);
@@ -702,15 +713,17 @@ export function renderPromptToNodes(text: string, metaMap: Map<string, NodeMeta>
     } else if (match[9] !== undefined) {
       let name = match[10];
       try { name = decodeURIComponent(match[10]); } catch { /* 保留原值 */ }
-      pushChip(buildSkillChipEl(match[9], name));
+      pushChip(buildSkillChipEl(match[9], name), match[0]);
       lastIndex = regex.lastIndex;
     } else if (match[11] !== undefined) {
-      try { pushChip(buildComfyRefmodChipEl(match[0], resolveComfyRefmodChipPresentation(match[0])?.thumbnailUrl)); }
-      catch { pushTextWithBreaks(nodes, match[0]); }
+      try { pushChip(buildComfyRefmodChipEl(match[0], resolveComfyRefmodChipPresentation(match[0])?.thumbnailUrl), match[0]); }
+      catch { pushText(match[0]); }
       lastIndex = regex.lastIndex;
     }
   }
-  pushTextWithBreaks(nodes, text.slice(lastIndex));
-  if (isChipEl(nodes[nodes.length - 1])) nodes.push(document.createTextNode(ZWSP));
+  pushText(text.slice(lastIndex));
+  if (isChipEl(nodes[nodes.length - 1]) || (documentBody && text.endsWith('\n'))) {
+    nodes.push(document.createTextNode(ZWSP));
+  }
   return nodes;
 }
