@@ -15,6 +15,7 @@ use crate::uguu_system_proxy;
 static PROXY_FETCH_REQUEST_ID: AtomicU64 = AtomicU64::new(0);
 
 const PROXY_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const VOLCENGINE_ARK_HOST: &str = "ark.cn-beijing.volces.com";
 const PROXY_HTTP_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 const PROXY_HTTP_MAX_IDLE_PER_HOST: usize = 8;
 const PROXY_RESPONSE_MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -420,6 +421,38 @@ pub(super) enum ProxyFetchStreamEvent {
     Done,
 }
 
+fn ark_connection_failure_detail(
+    mut cause: Option<&(dyn std::error::Error + 'static)>,
+) -> &'static str {
+    for _ in 0..16 {
+        let Some(error) = cause else { break };
+        // 仅用上游的固定错误标记归类，底层正文可能包含连接地址或凭据。
+        let message = error.to_string();
+        match message.as_str() {
+            "dns error" => return "DNS 解析失败",
+            "tcp connect error" => return "TCP 建连失败",
+            "tls handshake eof" => return "TLS 握手失败",
+            "tunnel error: proxy authorization required"
+            | "tunnel error: unsuccessful"
+            | "tunnel error: unexpected end of file"
+            | "tunnel error: proxy response headers too long"
+            | "tunnel error: io error establishing tunnel" => return "代理隧道建立失败",
+            _ if message.starts_with("invalid peer certificate:") => return "TLS 证书校验失败",
+            _ if message.starts_with("received fatal alert:")
+                || message.starts_with("received corrupt message of type ")
+                || message.starts_with("peer is incompatible:") => return "TLS 握手失败",
+            _ => {}
+        }
+        // io::Error::source() 可能跳过被包装的错误对象。
+        cause = error
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+            .map(|inner| inner as &(dyn std::error::Error + 'static))
+            .or_else(|| error.source());
+    }
+    "具体建连阶段未知"
+}
+
 fn proxy_transport_error(error: reqwest::Error) -> String {
     if error.is_redirect() {
         return "请求失败：HTTP 重定向被安全策略拒绝，请使用同源地址或最终资源地址。若这是生成提交，请先核对服务商任务记录，不要直接重发。".into();
@@ -433,16 +466,25 @@ fn proxy_transport_error(error: reqwest::Error) -> String {
     } else {
         "发送请求或等待响应时连接失败"
     };
-    // 只提取系统错误类别和错误码，不把 URL、查询参数或凭据写入历史。
-    let mut source = std::error::Error::source(&error);
-    let mut detail = String::new();
-    while let Some(cause) = source {
-        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
-            detail = format!("（{:?}，系统错误码 {:?}）", io.kind(), io.raw_os_error());
-            break;
+    let source = std::error::Error::source(&error);
+    let detail = if error.is_connect()
+        && !error.is_timeout()
+        && error.url().and_then(Url::host_str) == Some(VOLCENGINE_ARK_HOST)
+    {
+        format!("（{}）", ark_connection_failure_detail(source))
+    } else {
+        // 只提取系统错误类别和错误码，不把 URL、查询参数或凭据写入历史。
+        let mut source = source;
+        let mut detail = String::new();
+        while let Some(cause) = source {
+            if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+                detail = format!("（{:?}，系统错误码 {:?}）", io.kind(), io.raw_os_error());
+                break;
+            }
+            source = cause.source();
         }
-        source = cause.source();
-    }
+        detail
+    };
     format!("请求失败：{kind}{detail}。未收到有效 HTTP 响应，提交结果尚未确认，请先检查服务商任务记录。")
 }
 

@@ -123,10 +123,10 @@ fn upload_diagnostics_are_optional_and_use_camel_case_in_both_response_modes() {
     assert!(response.get("upload_diagnostics").is_none());
 }
 
-fn read_test_request(listener: &TcpListener) -> (TcpStream, String) {
+fn accept_test_connection(listener: &TcpListener) -> TcpStream {
     listener.set_nonblocking(true).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let mut stream = loop {
+    let stream = loop {
         match listener.accept() {
             Ok((stream, _)) => break stream,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -138,6 +138,11 @@ fn read_test_request(listener: &TcpListener) -> (TcpStream, String) {
     };
     stream.set_nonblocking(false).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    stream
+}
+
+fn read_test_request(listener: &TcpListener) -> (TcpStream, String) {
+    let mut stream = accept_test_connection(listener);
     let mut bytes = Vec::new();
     while !bytes.ends_with(b"\r\n\r\n") {
         let mut byte = [0];
@@ -341,6 +346,142 @@ async fn transport_errors_do_not_expose_request_url_or_credentials() {
     assert!(!message.contains("secret"));
     assert!(!message.contains("private-key"));
     assert!(!message.contains("127.0.0.1"));
+}
+
+const ARK_DIAGNOSTIC_HOST: &str = "ark.cn-beijing.volces.com";
+const ARK_DIAGNOSTIC_URL: &str = "https://ark.cn-beijing.volces.com/api/v3/models?opaque=ark-test-private-query";
+
+async fn ark_diagnostic_error(
+    builder: reqwest::ClientBuilder,
+    url: &str,
+) -> String {
+    let error = builder.timeout(Duration::from_secs(5)).build().unwrap()
+        .get(url)
+        .bearer_auth("ark-test-private-key")
+        .send().await.unwrap_err();
+    assert!(error.is_connect());
+    assert!(!error.is_timeout());
+    let message = proxy_transport_error(error);
+    assert!(message.starts_with("请求失败：无法建立网络连接"), "{message}");
+    assert!(message.contains("提交结果尚未确认"), "{message}");
+    for private_value in [
+        "ark-test-private-key",
+        "ark-test-private-query",
+        "ark-test-private-resolver",
+        "ark-test-private-proxy",
+        "127.0.0.1",
+        "https://",
+    ] {
+        assert!(!message.contains(private_value), "{message}");
+    }
+    message
+}
+
+struct ArkTestUnavailableDns;
+
+impl reqwest::dns::Resolve for ArkTestUnavailableDns {
+    fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async {
+            Err(std::io::Error::other("ark-test-private-resolver").into())
+        })
+    }
+}
+
+struct ArkTestPendingDns;
+
+impl reqwest::dns::Resolve for ArkTestPendingDns {
+    fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test]
+async fn ark_connection_diagnostic_preserves_the_connect_timeout_prefix() {
+    let error = reqwest::Client::builder()
+        .no_proxy()
+        .dns_resolver(std::sync::Arc::new(ArkTestPendingDns))
+        .connect_timeout(Duration::from_millis(100))
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap()
+        .get(ARK_DIAGNOSTIC_URL)
+        .send()
+        .await
+        .unwrap_err();
+    assert!(error.is_connect() && error.is_timeout(), "{error:?}");
+    let message = proxy_transport_error(error);
+    assert!(message.starts_with("请求失败：网络请求超时"), "{message}");
+    assert!(message.contains("提交结果尚未确认"), "{message}");
+    assert!(!message.contains("具体建连阶段未知"), "{message}");
+}
+
+#[test]
+fn ark_connection_diagnostic_returns_only_a_known_label_or_the_unknown_fallback() {
+    let certificate = std::io::Error::other(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "invalid peer certificate: ark-test-private-certificate",
+    ));
+    assert_eq!(ark_connection_failure_detail(Some(&certificate)), "TLS 证书校验失败");
+
+    let unknown = std::io::Error::other("an upstream description containing dns error");
+    assert_eq!(ark_connection_failure_detail(Some(&unknown)), "具体建连阶段未知");
+    assert_eq!(ark_connection_failure_detail(None), "具体建连阶段未知");
+}
+
+#[tokio::test]
+async fn ark_connection_dns_diagnostic_is_scoped_to_the_official_host() {
+    let client = || reqwest::Client::builder().no_proxy()
+        .dns_resolver(std::sync::Arc::new(ArkTestUnavailableDns));
+    let official = ark_diagnostic_error(client(), ARK_DIAGNOSTIC_URL).await;
+    assert!(official.contains("DNS 解析失败"), "{official}");
+    let lookalike = ark_diagnostic_error(client(),
+        "https://ark.cn-beijing.volces.com.example/api/v3/models?opaque=ark-test-private-query").await;
+    assert!(!lookalike.contains("DNS 解析失败"), "{lookalike}");
+    assert!(!lookalike.contains("具体建连阶段未知"), "{lookalike}");
+}
+
+#[tokio::test]
+async fn ark_connection_tcp_diagnostic_identifies_a_refused_loopback_connection() {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let client = reqwest::Client::builder().no_proxy()
+        .resolve(ARK_DIAGNOSTIC_HOST, socket.local_addr().unwrap());
+    let message = ark_diagnostic_error(client, ARK_DIAGNOSTIC_URL).await;
+    assert!(message.contains("TCP 建连失败"), "{message}");
+}
+
+#[tokio::test]
+async fn ark_connection_tls_diagnostic_identifies_a_closed_handshake() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = reqwest::Client::builder().no_proxy()
+        .resolve(ARK_DIAGNOSTIC_HOST, listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let mut stream = accept_test_connection(&listener);
+        let mut header = [0; 5];
+        stream.read_exact(&mut header).unwrap();
+        assert_eq!(header[0], 22);
+        let length = u16::from_be_bytes([header[3], header[4]]);
+        let mut client_hello = vec![0; usize::from(length)];
+        stream.read_exact(&mut client_hello).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+    });
+    let message = ark_diagnostic_error(client, ARK_DIAGNOSTIC_URL).await;
+    server.join().unwrap();
+    assert!(message.contains("TLS 握手失败"), "{message}");
+}
+
+#[tokio::test]
+async fn ark_connection_proxy_diagnostic_identifies_a_rejected_tunnel_without_exposing_headers() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = reqwest::Proxy::all(format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    let client = reqwest::Client::builder().proxy(proxy);
+    let server = serve_test_responses(listener, vec![
+        "HTTP/1.1 407 Proxy Authentication Required\r\nX-Private: ark-test-private-proxy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+    ]);
+    let message = ark_diagnostic_error(client, ARK_DIAGNOSTIC_URL).await;
+    let requests = server.join().unwrap();
+    assert!(requests[0].starts_with("CONNECT ark.cn-beijing.volces.com:443 HTTP/1.1"));
+    assert!(message.contains("代理隧道建立失败"), "{message}");
 }
 
 #[test]
