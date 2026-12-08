@@ -256,6 +256,8 @@ const nodes = {
   "8方向角色朝向图，行走动作 · 9:16 2K": "Character walking in 8 directions · 9:16 2K",
   "9宫格": "9-panel grid",
   "Seedance2.0视频格式": "Seedance 2.0 video format",
+  "提取 MiniMax H3 提示词": "Extract MiniMax H3 prompt",
+  "使用 MiniMax 官方 Skill，将当前输入改写为 H3 视频提示词": "Rewrite the current input as an H3 video prompt using MiniMax’s official Skill",
   "一键把长篇内容精缩成短篇": "Condense long content into a short version",
   "一键生成人物三视图、双面部特写、人设解析图": "Generate character turnarounds, dual face close-ups and design breakdowns",
   "一键生成剧情连续的多宫格图片": "Generate multi-panel images with continuous storytelling",

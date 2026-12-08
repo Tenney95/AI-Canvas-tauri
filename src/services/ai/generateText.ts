@@ -31,6 +31,7 @@ import {
 import type { ChatApiProtocol } from '../../types';
 import { resolvePluginModelProtocol } from './pluginModelProtocol';
 import { resolveTextModelContextSpec } from './textModelCapabilities';
+import { expandMiniMaxH3Prompt } from './minimaxH3Prompt';
 
 // aiService 内部仍保留 runninghubwf 的默认 URL
 (DEFAULT_BASE_URLS as Record<string, string>).runninghubwf = 'https://api.runninghub.cn';
@@ -42,8 +43,9 @@ export async function generateText(params: AIGenerateParams): Promise<string> {
 /** 节点交付入口保留 ComfyUI 回执；普通文本消费者仍使用 generateText。 */
 export async function generateTextResult(params: AIGenerateParams): Promise<TextGenerationResult> {
   params.signal?.throwIfAborted();
-  const { prompt: rawPrompt, model, provider } = params;
+  const { model, provider } = params;
   const config = useAppStore.getState().config;
+  const rawPrompt = expandMiniMaxH3Prompt(params.prompt);
 
   if (provider === 'muse') {
     const { MUSE_TEXT_MODEL } = await import('./museModels');

@@ -5,6 +5,7 @@
 import type { ImagePostProcess, NodeType } from '../../../types';
 import { DRAMA_EXTRACT_MARKER } from '../../../types/dramaAssets';
 import { extractPresetTemplateVariables, renderPresetTemplate, CURRENT_PROMPT_VARIABLE, LEGACY_PROMPT_VARIABLE } from '../../../services/presetTemplateService';
+import { MINIMAX_H3_PROMPT_TEMPLATE } from '../../../services/ai/minimaxH3Prompt';
 
 export interface SlashCommandItem {
   id: string;
@@ -576,6 +577,13 @@ const TEXT_COMMANDS: SlashCommandItem[] = [
 x-xs：景别，行为
 x-xs：景别，行为
 x-xs：景别，行为`,
+      },
+      {
+        id: 'text-minimax-h3',
+        title: '提取 MiniMax H3 提示词',
+        icon: 'mdi:video-outline',
+        description: '使用 MiniMax 官方 Skill，将当前输入改写为 H3 视频提示词',
+        promptTemplate: MINIMAX_H3_PROMPT_TEMPLATE,
       },
     ],
   },
