@@ -97,12 +97,14 @@ describe('Seedance capability templates', () => {
     });
   });
 
-  it('returns independent clones and exposes all explicit transport choices', () => {
+  it('returns independent clones and exposes only Volcengine and APIMart transport choices', () => {
     const first = createSeedanceQuickAdaptTemplate('2.5', 'volcengine');
     const second = createSeedanceQuickAdaptTemplate('2.5', 'volcengine');
     first.capability.ratios?.push('test-only');
     expect(second.capability.ratios).not.toContain('test-only');
-    expect(SEEDANCE_QUICK_ADAPT_OPTIONS).toHaveLength(12);
+    expect(SEEDANCE_QUICK_ADAPT_OPTIONS).toHaveLength(8);
+    expect(new Set(SEEDANCE_QUICK_ADAPT_OPTIONS.map(({ transport }) => transport)))
+      .toEqual(new Set(['volcengine', 'apimart']));
   });
 
   it.each([
@@ -120,63 +122,16 @@ describe('Seedance capability templates', () => {
     expect(inferSeedanceModelVariant('seedream-5.0-pro')).toBeUndefined();
   });
 
-  it('matches the Lec protocol and exact per-line capability overrides', () => {
-    const official = resolveSeedanceAutoTemplate({
+  it('does not apply the retired Lec template by hostname or explicit template ID', () => {
+    expect(resolveSeedanceAutoTemplate({
       modelId: 'lec-gt-seedance-2-5-720p',
       baseUrl: 'https://api.paipu.net/v1',
-    });
-    expect(official).toMatchObject({
+    })).toBeUndefined();
+    expect(resolveSeedanceAutoTemplate({
+      modelId: 'lec-gt-seedance-2-5-720p',
+      baseUrl: 'https://relay.example.com/v1',
       templateId: '2.5:lec',
-      capability: {
-        resolutions: ['480p', '720p', '1080p'],
-        minDuration: 12,
-        maxDuration: 30,
-        defaultDuration: 12,
-      },
-      executionProfile: {
-        preset: 'custom',
-        protocol: {
-          submit: {
-            path: '/v1/videos',
-            pathMode: 'origin',
-            body: {
-              aspect_ratio: '{{seedanceRatio}}',
-              images: '{{imageUrls}}',
-              videos: '{{videoUrls}}',
-              audios: '{{audioUrls}}',
-            },
-          },
-          poll: {
-            path: '/v1/videos/{{submit.id}}',
-            pathMode: 'origin',
-            response: { result: { urlPath: 'url' } },
-          },
-        },
-      },
-    });
-    expect(official?.capability).not.toHaveProperty('automaticDurationValue');
-
-    expect(resolveSeedanceAutoTemplate({
-      modelId: 'lec-seedance-2-5-30s',
-      baseUrl: 'https://api.paipu.net',
-    })?.capability).toMatchObject({
-      resolutions: ['720p'],
-      durations: [30],
-      maxImageReferences: 30,
-      maxVideoReferences: 0,
-      maxAudioReferences: 0,
-    });
-    expect(resolveSeedanceAutoTemplate({
-      modelId: 'lec-ac-seedance-2-5-all-reference',
-      baseUrl: 'https://api.paipu.net',
-    })?.capability).toMatchObject({
-      resolutions: ['720p'],
-      minDuration: 4,
-      maxDuration: 30,
-      maxImageReferences: 30,
-      maxVideoReferences: 0,
-      maxAudioReferences: 10,
-    });
+    })).toBeUndefined();
   });
 
   it.each([undefined, 'https://ailingg.store/v1', 'invalid-url'])(
@@ -247,7 +202,7 @@ describe('Seedance capability templates', () => {
     })).toBeUndefined();
   });
 
-  it('only fills missing fields and preserves explicit user configuration', () => {
+  it('preserves a saved custom protocol for the former Lec host', () => {
     const existingCapability: VideoModelCapability = { operations: ['text-to-video'], durations: [8] };
     const existingProfile = { preset: 'custom' as const, protocol: {
       version: 2 as const,
@@ -255,16 +210,15 @@ describe('Seedance capability templates', () => {
       submit: { method: 'POST' as const, path: '/custom' },
       response: { type: 'json' as const, result: { urlPath: 'url' } },
     } };
-    const model = applySeedanceTemplateDefaults({
+    const model: ProviderModelSelection = {
       id: 'lec-gt-seedance-2-0-full',
       name: 'Seedance',
       category: 'video',
       provider: 'custom-test',
       videoCapability: existingCapability,
       executionProfile: existingProfile,
-    }, 'https://api.paipu.net');
-    expect(model.videoCapability).toBe(existingCapability);
-    expect(model.executionProfile).toBe(existingProfile);
+    };
+    expect(applySeedanceTemplateDefaults(model, 'https://api.paipu.net')).toBe(model);
   });
 
   it('respects an explicit non-video manual category', () => {

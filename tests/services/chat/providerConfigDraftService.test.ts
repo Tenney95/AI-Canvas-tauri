@@ -1335,32 +1335,51 @@ describe('Seedance built-in provider templates', () => {
     expect(capability).toEqual({ operations: ['text-to-video'] });
   });
 
-  it('keeps the Lec audio toggle undeclared while retaining supported reference audio', () => {
-    const draft = createProviderConfigDraft('lec-audio-parameters', {
-      connectionName: 'Lec', baseUrl: 'https://gateway.example.com/v1',
-      models: [{ modelId: 'private-seedance-2.5', templateId: '2.5:lec' }],
+  it('keeps an explicit custom Lec protocol and its reference audio mapping', () => {
+    const draft = createProviderConfigDraft('custom-lec-audio-parameters', {
+      connectionName: 'Lec', baseUrl: 'https://api.paipu.net/v1',
+      models: [{
+        modelId: 'lec-gt-seedance-2-5-720p',
+        category: 'video',
+        protocolSource: 'declarative',
+        videoCapability: { operations: ['text-to-video'], maxAudioReferences: 1, supportsStandaloneAudio: true },
+        executionProtocol: {
+          version: 2,
+          mode: 'sync',
+          submit: {
+            method: 'POST',
+            path: '/videos',
+            body: { model: '{{model}}', prompt: '{{prompt}}', audios: '{{audioUrls}}' },
+          },
+          response: { type: 'json', result: { urlPath: 'url' } },
+        },
+      }],
     });
     const model = draft.config.selectedModels![0];
     expect(model.videoCapability?.supportsAudio).toBeUndefined();
-    expect(model.videoCapability?.maxAudioReferences).toBeGreaterThan(0);
-    expect(model.executionProfile?.protocol?.submit.body).toMatchObject({ audios: '{{audioUrls}}' });
+    expect(model.videoCapability?.maxAudioReferences).toBe(1);
+    expect(model.executionProfile?.protocol?.submit).toMatchObject({
+      path: '/videos',
+      body: { audios: '{{audioUrls}}' },
+    });
   });
-  it('auto-matches a verified relay from baseUrl and exact model id', () => {
-    const draft = createProviderConfigDraft('task-seedance-lec', {
-      connectionName: 'Lec Seedance',
-      baseUrl: 'https://api.paipu.net',
-      models: [{ modelId: 'lec-gt-seedance-2-5-720p' }],
+  it('auto-matches APIMart from baseUrl and model id', () => {
+    const draft = createProviderConfigDraft('task-seedance-apimart', {
+      connectionName: 'APIMart Seedance',
+      baseUrl: 'https://api.apimart.ai/v1',
+      models: [{ modelId: 'doubao-seedance-2.5' }],
     });
     const [model] = draft.config.selectedModels ?? [];
 
     expect(model).toMatchObject({
-      id: 'lec-gt-seedance-2-5-720p',
+      id: 'doubao-seedance-2.5',
       category: 'video',
       categoryManual: true,
       videoCapability: {
         resolutions: ['480p', '720p', '1080p'],
-        minDuration: 12,
+        minDuration: 4,
         maxDuration: 30,
+        defaultDuration: 5,
         maxImageReferences: 30,
         maxVideoReferences: 10,
         maxAudioReferences: 10,
@@ -1368,8 +1387,8 @@ describe('Seedance built-in provider templates', () => {
       executionProfile: {
         preset: 'custom',
         protocol: {
-          submit: { path: '/v1/videos' },
-          poll: { path: '/v1/videos/{{submit.id}}' },
+          submit: { path: '/videos/generations' },
+          poll: { path: '/tasks/{{submit.data.0.task_id}}' },
         },
       },
     });
@@ -1377,37 +1396,39 @@ describe('Seedance built-in provider templates', () => {
 
   it('lets an explicit template work on a custom gateway while preserving explicit capability', () => {
     const explicitCapability: VideoModelCapability = {
-      operations: ['text-to-video'],
+      operations: ['text-to-video', 'image-to-video', 'video-to-video'],
       resolutions: ['720p'],
       durations: [8],
-      maxImageReferences: 0,
-      maxVideoReferences: 0,
-      maxAudioReferences: 0,
+      maxImageReferences: 1,
+      maxVideoReferences: 1,
+      maxAudioReferences: 1,
     };
     const draft = createProviderConfigDraft('task-seedance-explicit', {
       connectionName: 'Private Seedance Gateway',
       baseUrl: 'https://gateway.example.com/api',
       models: [{
         modelId: 'private-seedance-2.5',
-        templateId: '2.5:lec',
+        templateId: '2.5:apimart',
         videoCapability: explicitCapability,
       }],
     });
     const [model] = draft.config.selectedModels ?? [];
 
     expect(model.videoCapability).toEqual(explicitCapability);
-    expect(model.executionProfile?.protocol?.submit.body).toEqual(expect.not.objectContaining({
-      images: expect.anything(),
-      videos: expect.anything(),
-      audios: expect.anything(),
-    }));
+    expect(model.executionProfile?.protocol?.submit).toMatchObject({
+      path: '/videos/generations',
+      body: { image_with_roles: '{{imageWithRoles}}', video_urls: '{{videoUrls}}', audio_urls: '{{audioUrls}}' },
+    });
   });
 
-  it('does not invent a transport protocol for an unknown relay', () => {
+  it.each([
+    ['https://unknown.example.com', 'doubao-seedance-2-5-pro'],
+    ['https://api.paipu.net', 'lec-gt-seedance-2-5-720p'],
+  ])('requires a custom protocol for an unrecognized relay at %s', (baseUrl, modelId) => {
     expect(() => createProviderConfigDraft('task-seedance-unknown', {
-      connectionName: 'Unknown Relay',
-      baseUrl: 'https://unknown.example.com',
-      models: [{ modelId: 'doubao-seedance-2-5-pro' }],
+      connectionName: 'Custom Relay',
+      baseUrl,
+      models: [{ modelId }],
     })).toThrow('examples 模式必须提供 submitRequest');
   });
 

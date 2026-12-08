@@ -643,19 +643,29 @@ describe('provider config agent tools', () => {
       enum: expect.arrayContaining([
         '2.0-standard:volcengine',
         '2.0-fast:apimart',
-        '2.5:lec',
+        '2.5:apimart',
       ]),
     });
+    expect(templateSchema?.enum).not.toContain('2.5:lec');
     expect(tool.description).toContain('Seedance 2.0/2.5');
     expect(prepareAgentToolCall({
       callId: 'call-seedance-template-preview',
+      toolId: 'provider_config_preview',
+      input: {
+        connectionName: 'APIMart Seedance',
+        baseUrl: 'https://api.apimart.ai/v1',
+        models: [{ modelId: 'doubao-seedance-2.5', templateId: '2.5:apimart' }],
+      },
+    }, context)).toMatchObject({ ok: true });
+    expect(prepareAgentToolCall({
+      callId: 'call-retired-lec-template-preview',
       toolId: 'provider_config_preview',
       input: {
         connectionName: 'Lec Seedance',
         baseUrl: 'https://api.paipu.net',
         models: [{ modelId: 'lec-gt-seedance-2-5-720p', templateId: '2.5:lec' }],
       },
-    }, context)).toMatchObject({ ok: true });
+    }, context)).toMatchObject({ ok: false });
   });
 
   it('exposes verified MiniMax H3 templates to assistant and MCP callers', () => {
