@@ -26,7 +26,7 @@ import {
   parseModelExecutionProtocol,
   type ModelProtocolVariables,
 } from '../../services/ai/modelProtocol';
-import { getProtocolVariableDescription } from '../../services/ai/modelProtocolVariables';
+import { getProtocolVariableDescription, REFERENCE_MEDIA_PROTOCOL_GUIDANCE } from '../../services/ai/modelProtocolVariables';
 import PopupCloseButton from '../shared/PopupCloseButton';
 import {
   defaultVideoTestScenario,
@@ -582,6 +582,7 @@ export default function ModelProtocolEditor({
                   '- 不要编造接口路径、参考素材字段、模型能力或响应结构；信息不足时指出缺少的文档。',
                   '- 保留与需求无关的现有配置；不要把 API Key、令牌或本地文件路径写入 JSON。鉴权由应用注入。',
                   '- 仅使用下列当前类别可用的变量；保留双花括号模板，不要替换成示例值。',
+                  ...REFERENCE_MEDIA_PROTOCOL_GUIDANCE.map((rule) => `- ${rule}`),
                   '- 多参考素材的 $forEach 仅用于 JSON body 数组元素，格式为 {"$forEach":"{{referenceImageUrls}}","$value":{"image_url":{"url":"{{referenceImageUrls}}"}}}；字段形状必须以厂商文档为准。根变量仅允许 referenceImageUrls/referenceVideoUrls/referenceAudioUrls，并且必须属于下列可用变量。',
                   '- 可选数组元素使用 {"$whenPresent":"{{imageUrls.0}}","$value":{...}}；条件必须是完整变量模板，禁止表达式或动态键。',
                   ...(fileFields ? ['- 接口要求随请求上传参考文件时，submit.bodyEncoding 选 multipart。请求体文件字段使用 {"$file":"{{变量}}"}，数组变量按顺序重复同名文件字段，字段名按厂商文档填写。'] : []),

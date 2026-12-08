@@ -491,6 +491,9 @@ describe('model protocol editor interactions', () => {
     const copied = driver.copy.mock.calls[0][0] as string;
     expect(copied).toContain('version 固定为 2');
     expect(copied).toContain('poll.response.result');
+    expect(copied).toContain('优先使用 AI Canvas 已接入的厂商专用上传');
+    expect(copied).toContain('如果接口只接受公网 URL');
+    expect(copied).toContain('{{inlineReferences}} 是已内联的 Data URL 数组');
     expect(copied).not.toContain(props.apiKey);
     expect(copied).toContain('[REDACTED]');
   });

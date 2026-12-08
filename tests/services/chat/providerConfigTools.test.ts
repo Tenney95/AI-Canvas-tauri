@@ -146,8 +146,11 @@ afterEach(() => {
 });
 
 describe('provider config agent tools', () => {
-  it('describes the literal loopback HTTP exception without relaxing document reading', () => {
+  it('describes reference transport and the literal loopback exception without relaxing document reading', () => {
     const description = getAgentTool('provider_config_preview')!.description;
+    expect(description).toContain('优先使用 AI Canvas 已接入的厂商专用上传');
+    expect(description).toContain('如果接口只接受公网 URL');
+    expect(description).toContain('{{inlineReferences}} 是已内联的 Data URL 数组');
     expect(description).toContain('localhost、127.0.0.1 或 [::1]');
     expect(description).toContain('不允许局域网或公网 HTTP');
     expect(getAgentTool('provider_docs_read')!.description).toContain('HTTPS');
