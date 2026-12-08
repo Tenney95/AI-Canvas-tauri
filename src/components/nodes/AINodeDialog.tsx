@@ -7,6 +7,7 @@ import { Icon } from '@iconify/react';
 // 生成中的流光边框：仅在生成时按需加载
 const BorderBeam = lazy(() => import('../../vendor/generation-effects/border-beam/src').then((m) => ({ default: m.BorderBeam })));
 const PromptPolishPanel = lazy(() => import('./shared/PromptPolishPanel'));
+const QuickPromptPolish = lazy(() => import('./shared/PromptPolishPanel').then((module) => ({ default: module.QuickPromptPolish })));
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
 import type { BaseNodeData, ImagePostProcess, ModelOption } from '../../types';
@@ -56,6 +57,11 @@ import { resolveGenerationNodeData } from '../../utils/nodeGeneration';
 import { cancelImageBatchGeneration, isImageBatchGenerating, subscribeImageBatches } from '../../services/generationService';
 import { isProjectExpectedContextCurrent } from '../../services/projectExecutionContext';
 import { postProcessDramaExtractOutput, prepareDramaExtractPrompt } from '../../services/dramaAssetExtract';
+import {
+  readPromptPolishPreferences,
+  savePromptPolishPreferences,
+  type PromptPolishPreferences,
+} from '../../services/promptPolishService';
 
 const DIALOG_VIEWPORT_MARGIN = 16;
 
@@ -97,6 +103,19 @@ function AINodeDialog() {
   const [billingOpen, setBillingOpen] = useState(false);
   const [polishTarget, setPolishTarget] = useState<{ nodeId: string; projectId: string | null } | null>(null);
   const polishOpen = isExpanded && polishTarget?.nodeId === activeNodeId && polishTarget?.projectId === currentProjectId;
+  const polishNodeType = node?.data.type;
+  const polishScope = currentProjectId && polishNodeType ? JSON.stringify([currentProjectId, polishNodeType]) : null;
+  const [savedPolish, setSavedPolish] = useState<{ scope: string; preferences: PromptPolishPreferences } | null>(null);
+  const polishPreferences = useMemo(() => {
+    if (!isExpanded || !currentProjectId || !polishNodeType) return null;
+    return savedPolish?.scope === polishScope ? savedPolish.preferences : readPromptPolishPreferences(currentProjectId, polishNodeType);
+  }, [isExpanded, currentProjectId, polishNodeType, polishScope, savedPolish]);
+  const rememberPolish = (preferences: PromptPolishPreferences) => {
+    if (currentProjectId && polishNodeType && polishScope
+      && savePromptPolishPreferences(currentProjectId, polishNodeType, preferences)) {
+      setSavedPolish({ scope: polishScope, preferences });
+    }
+  };
   const closePolish = useCallback(() => {
     setPolishTarget(null);
     requestAnimationFrame(() => panelRef.current?.querySelector<HTMLButtonElement>('.prompt-polish-button')?.focus());
@@ -1017,6 +1036,12 @@ function AINodeDialog() {
               else setPolishTarget({ nodeId: activeNodeId, projectId: currentProjectId });
             } : undefined}
             polishOpen={polishOpen}
+            quickPolishAction={currentProjectId && polishPreferences && !polishOpen && (
+              <Suspense fallback={null} key={JSON.stringify([polishScope, activeNodeId])}>
+                <QuickPromptPolish projectId={currentProjectId} nodeId={activeNodeId} preferences={polishPreferences}
+                  hasPrompt={Boolean(node?.data.prompt?.trim())} onStart={finishContinuousEdit} />
+              </Suspense>
+            )}
             editorRef={editorApiRef}
             nodeType={isPrevis ? 'ai-text' : nodeType}
             sourceNodeType={nodeType}
@@ -1101,7 +1126,8 @@ function AINodeDialog() {
         </div>
         {polishOpen && (
           <Suspense fallback={<aside className="prompt-polish-panel" role="status">{t('正在打开润色…')}</aside>}>
-            <PromptPolishPanel key={`${currentProjectId}:${activeNodeId}`} nodeId={activeNodeId} onClose={closePolish} />
+            <PromptPolishPanel key={`${currentProjectId}:${activeNodeId}`} nodeId={activeNodeId} onClose={closePolish}
+              preferences={polishPreferences} onRemember={rememberPolish} />
           </Suspense>
         )}
       </div>

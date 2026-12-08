@@ -388,6 +388,7 @@ function subscribeImageSubmissions(listener: () => void) {
 interface PromptPanelProps {
   onPolish?: () => void;
   polishOpen?: boolean;
+  quickPolishAction?: ReactNode;
   nodeType: NodeType;
   /** 菜单筛选类型与实际节点类型不同（如导演台）时，用于说明真实执行行为。 */
   sourceNodeType?: NodeType;
@@ -476,6 +477,7 @@ interface PromptPanelProps {
 export default function PromptPanel({
   onPolish,
   polishOpen = false,
+  quickPolishAction,
   nodeType,
   sourceNodeType = nodeType,
   nodeId,
@@ -1328,6 +1330,7 @@ export default function PromptPanel({
                 )}
               </div>
             )}
+            {quickPolishAction}
             {isGenerating && onCancelGeneration ? (
               <div className="prompt-submit-wrap">
                 <button

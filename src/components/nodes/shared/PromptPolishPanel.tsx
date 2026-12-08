@@ -1,10 +1,11 @@
 /**
  * PromptPolishPanel — 提供提示词润色界面与交互。
  */
-import { useEffect, useId, useRef, useState } from 'react';
-import { LoaderCircle, Sparkles } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { LoaderCircle, Sparkles, Square, Undo2, Zap } from 'lucide-react';
 import { useAppStore } from '../../../store/useAppStore';
 import { createPromptPolishSession, enablePromptPolishPackage, isPromptPolishPackageSupported } from '../../../services/promptPolishService';
+import type { PromptPolishPreferences } from '../../../services/promptPolishService';
 import { isSkillUserInvocable } from '../../../services/skillPromptService';
 import { mergeSubAgentProfiles } from '../../../services/chat/subAgentProfileService';
 import { resolveAssistantModel } from '../../../services/ai/assistantStream';
@@ -14,7 +15,90 @@ import PopupCloseButton from '../../shared/PopupCloseButton';
 import MentionEditor from './MentionEditor';
 import ModelSelector from './ModelSelector';
 
-export default function PromptPolishPanel({ nodeId, onClose }: { nodeId: string; onClose: () => void }) {
+export function QuickPromptPolish({ projectId, nodeId, preferences, hasPrompt, onStart }: {
+  projectId: string;
+  nodeId: string;
+  preferences: PromptPolishPreferences;
+  hasPrompt: boolean;
+  onStart: () => void;
+}) {
+  const t = useT();
+  const [status, setStatus] = useState<'idle' | 'running' | 'applied'>('idle');
+  const active = useRef<{ session: ReturnType<typeof createPromptPolishSession>; running: boolean } | null>(null);
+  useLayoutEffect(() => () => {
+    active.current?.session.cancel();
+    active.current = null;
+  }, []);
+
+  const stop = () => {
+    active.current?.session.cancel();
+    active.current = null;
+    setStatus('idle');
+  };
+
+  const start = async () => {
+    const current = useAppStore.getState();
+    if (active.current?.running || current.currentProjectId !== projectId || current.activeNodeId !== nodeId) return;
+    stop();
+    let request: typeof active.current = null;
+    try {
+      onStart();
+      const session = createPromptPolishSession(nodeId);
+      if (!session.original.trim()) {
+        session.cancel();
+        return;
+      }
+      request = { session, running: true };
+      active.current = request;
+      setStatus('running');
+      await session.run({ ...preferences, onPreview: () => {} });
+      if (active.current !== request) return;
+      session.apply();
+      request.running = false;
+      setStatus('applied');
+      useAppStore.getState().showToast(t('已应用，可撤销'));
+    } catch (error) {
+      if (active.current !== request) return;
+      stop();
+      useAppStore.getState().showToast(t(error instanceof Error ? error.message : '润色失败，请重试'), 'error');
+    }
+  };
+
+  const undo = () => {
+    try {
+      active.current?.session.undo();
+    } catch (error) {
+      useAppStore.getState().showToast(t(error instanceof Error ? error.message : '无法撤销本次润色'), 'error');
+    } finally {
+      stop();
+    }
+  };
+
+  const running = status === 'running';
+  const label = running ? t('停止快速润色') : t('快速润色');
+  return (
+    <>
+      <button type="button" className="ui-icon-btn ui-icon-btn--ghost" aria-label={label}
+        data-tooltip={running ? label : t('使用上次设置并直接替换提示词')}
+        disabled={!running && !hasPrompt} onClick={running ? stop : start}>
+        {running ? <Square size={15} aria-hidden="true" /> : <Zap size={16} aria-hidden="true" />}
+      </button>
+      {status === 'applied' && (
+        <button type="button" className="ui-icon-btn ui-icon-btn--ghost" aria-label={t('撤销本次润色')}
+          data-tooltip={t('撤销本次润色')} onClick={undo}>
+          <Undo2 size={16} aria-hidden="true" />
+        </button>
+      )}
+    </>
+  );
+}
+
+export default function PromptPolishPanel({ nodeId, onClose, preferences, onRemember }: {
+  nodeId: string;
+  onClose: () => void;
+  preferences?: PromptPolishPreferences | null;
+  onRemember?: (preferences: PromptPolishPreferences) => void;
+}) {
   const t = useT();
   const id = useId();
   const userSkills = useAppStore((state) => state.userSkills);
@@ -24,28 +108,36 @@ export default function PromptPolishPanel({ nodeId, onClose }: { nodeId: string;
   const profiles = mergeSubAgentProfiles(customProfiles);
   const selectablePackages = agentPackages.filter(isPromptPolishPackageSupported);
   const skills = [...userSkills, ...packageSkills].filter(isSkillUserInvocable);
-  const [instruction, setInstruction] = useState('');
+  const [instruction, setInstruction] = useState(preferences?.instruction ?? '');
   const [modelId, setModelId] = useState(() => {
+    if (preferences) return preferences.modelId;
     const selected = resolveAssistantModel()?.selectionId ?? '';
     const generalModels = useAppStore.getState().config.generalModels ?? [];
     return generalModels.some((model) => model.id === selected && model.category === 'text')
       ? `general/${selected}` : selected;
   });
-  const [skillId, setSkillId] = useState('');
-  const [agentChoice, setAgentChoice] = useState('');
+  const [skillId, setSkillId] = useState(preferences?.skillId ?? '');
+  const [agentChoice, setAgentChoice] = useState(() => {
+    if (preferences?.profileId) return `profile:${preferences.profileId}`;
+    return preferences?.agentPackageId ? `package:${preferences.agentPackageId}` : '';
+  });
+  const [preset, setPreset] = useState(preferences?.preset);
   const [enablingPackageId, setEnablingPackageId] = useState<string | null>(null);
   const [preview, setPreview] = useState('');
   const [status, setStatus] = useState<'idle' | 'running' | 'ready' | 'applied'>('idle');
   const [error, setError] = useState('');
-  const session = useRef<ReturnType<typeof createPromptPolishSession> | null>(null);
+  const session = useRef<{
+    request: ReturnType<typeof createPromptPolishSession>;
+    preferences: PromptPolishPreferences;
+  } | null>(null);
   const input = useRef<HTMLDivElement>(null);
   useEffect(() => {
     input.current?.querySelector<HTMLElement>('[contenteditable="true"]')?.focus();
-    return () => { session.current?.cancel(); session.current = null; };
+    return () => { session.current?.request.cancel(); session.current = null; };
   }, []);
 
   const stop = () => {
-    session.current?.cancel();
+    session.current?.request.cancel();
     session.current = null;
     setStatus('idle');
   };
@@ -71,14 +163,23 @@ export default function PromptPolishPanel({ nodeId, onClose }: { nodeId: string;
   };
   const start = async () => {
     if (status === 'running' || enablingPackageId || !modelId) return;
-    session.current?.cancel();
+    session.current?.request.cancel();
+    session.current = null;
     setError('');
     setPreview('');
     setStatus('running');
+    const runPreferences: PromptPolishPreferences = {
+      instruction,
+      modelId,
+      skillId: skillId || undefined,
+      profileId: agentChoice.startsWith('profile:') ? agentChoice.slice('profile:'.length) : undefined,
+      agentPackageId: agentChoice.startsWith('package:') ? agentChoice.slice('package:'.length) : undefined,
+      preset,
+    };
     let request: ReturnType<typeof createPromptPolishSession>;
     try {
       request = createPromptPolishSession(nodeId);
-      session.current = request;
+      session.current = { request, preferences: runPreferences };
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t('无法开始润色'));
       setStatus('idle');
@@ -86,34 +187,34 @@ export default function PromptPolishPanel({ nodeId, onClose }: { nodeId: string;
     }
     try {
       await request.run({
-        instruction,
-        modelId,
-        skillId: skillId || undefined,
-        profileId: agentChoice.startsWith('profile:') ? agentChoice.slice('profile:'.length) : undefined,
-        agentPackageId: agentChoice.startsWith('package:') ? agentChoice.slice('package:'.length) : undefined,
-        onPreview: (text) => { if (session.current === request) setPreview(text); },
+        ...runPreferences,
+        onPreview: (text) => { if (session.current?.request === request) setPreview(text); },
       });
-      if (session.current === request) setStatus('ready');
+      if (session.current?.request === request) setStatus('ready');
     } catch (reason) {
-      if (session.current !== request) return;
-      setError(reason instanceof Error ? reason.message : t('润色失败，请重试'));
+      if (session.current?.request !== request) return;
+      setError(reason instanceof Error ? t(reason.message) : t('润色失败，请重试'));
       setStatus('idle');
     }
   };
   const apply = () => {
+    const current = session.current;
+    if (!current) return;
     try {
-      session.current?.apply();
-      setStatus('applied');
-      setError('');
-      useAppStore.getState().showToast(t('已应用，可在润色面板撤销本次修改'));
+      current.request.apply();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t('应用失败，请重新润色'));
       setStatus('idle');
+      return;
     }
+    setStatus('applied');
+    setError('');
+    onRemember?.(current.preferences);
+    useAppStore.getState().showToast(t('已应用，可在润色面板撤销本次修改'));
   };
   const undo = () => {
     try {
-      session.current?.undo();
+      session.current?.request.undo();
       setStatus('idle');
       setError('');
     } catch (reason) {
@@ -128,7 +229,13 @@ export default function PromptPolishPanel({ nodeId, onClose }: { nodeId: string;
         <PopupCloseButton ariaLabel={t('关闭润色')} onClick={onClose} />
       </header>
       <p className="text-xs leading-relaxed text-canvas-text-muted">{t('描述你想怎么改，预览满意后再应用。')}</p>
-      <span id={`${id}-instruction-label`} className="text-xs text-canvas-text-secondary">{t('润色要求')}</span>
+      <div className="flex shrink-0 items-center justify-between gap-2">
+        <span id={`${id}-instruction-label`} className="text-xs text-canvas-text-secondary">{t('润色要求')}</span>
+        <button type="button" className={`ui-btn ui-btn--sm ui-btn--ghost${preset ? ' is-active' : ''}`}
+          aria-pressed={preset === 'minimax-h3'} disabled={running} onClick={() => setPreset(preset ? undefined : 'minimax-h3')}>
+          {t('MiniMax H3 六段式')}
+        </button>
+      </div>
       <div ref={input} className="ui-textarea prompt-polish-instruction shrink-0 focus-within:border-[var(--border-focus)] focus-within:ring-2 focus-within:ring-[var(--brand-alpha-12)]" role="group" aria-labelledby={`${id}-instruction-label`}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey

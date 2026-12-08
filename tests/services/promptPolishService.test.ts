@@ -12,7 +12,10 @@ vi.mock('../../src/services/chat/subAgentService', () => ({ runSubAgent: mocks.s
 vi.mock('../../src/services/chat/tools', () => ({ ensureAgentToolsRegistered: mocks.register }));
 vi.mock('../../src/services/agentPackages/agentPackageImportService', () => ({ readAgentPackageSourceText: mocks.packageRead }));
 import { useAppStore } from '../../src/store/useAppStore';
-import { createPromptPolishSession, enablePromptPolishPackage, isPromptPolishPackageAvailable, isPromptPolishPackageSupported } from '../../src/services/promptPolishService';
+import {
+  createPromptPolishSession, enablePromptPolishPackage, isPromptPolishPackageAvailable, isPromptPolishPackageSupported,
+  readPromptPolishPreferences, savePromptPolishPreferences, type PromptPolishPreferences,
+} from '../../src/services/promptPolishService';
 import { cancelProjectCanvasDerivations } from '../../src/services/canvasDerivationGuard';
 
 const skill: UserSkill = { id: 's1', name: '润色', content: '保留事实，改善节奏。', fileName: 'SKILL.md', description: '', sourceType: 'file', createdAt: 1 };
@@ -30,6 +33,14 @@ const agentPackage: AgentPackageInstallation = {
 };
 const prompt = () => useAppStore.getState().nodes[0].data.prompt;
 const options = () => ({ instruction: '更有画面感', onPreview: vi.fn() });
+const h3Sections = [
+  'subject_definitions: <Subject 1> is a soldier.',
+  'summary: [reference generation] A soldier stands on a rampart and yawns.',
+  'retention_analysis: <Subject 1> keeps the armor and pose of the reference.',
+  'detailed_description: [Shot 1] The soldier covers his mouth and yawns softly.',
+  'overall_soundscape:\nambience: Soft wind and a natural yawn. No speech.',
+  'non_diegetic_music: None.',
+];
 function respond(output: string | ((request: StreamingCallOptions) => string)) {
   mocks.stream.mockImplementation(async (request: StreamingCallOptions) => {
     request.onEvent({ type: 'text.delta', delta: typeof output === 'string' ? output : output(request) });
@@ -44,6 +55,56 @@ beforeEach(() => {
   respond('暮色里，少女站在窗前。');
   useAppStore.setState({ currentProjectId: 'p1', projectLoadStatus: 'ready', activeNodeId: 'n1',
     projects: [{ id: 'p1', name: '测试项目', createdAt: 1, updatedAt: 1 }], nodes: [{ id: 'n1', type: 'ai-image', position: { x: 0, y: 0 }, data: { type: 'ai-image', label: '图像', prompt: '少女在窗前' } }], edges: [], groups: [], history: [], historyIndex: -1, userSkills: [skill], agentPackages: [], agentPackageSkills: [], subAgentProfiles: [], conversations: [], messages: [], agentTasks: [] });
+});
+
+describe('节点提示词润色记忆', () => {
+  const saved: PromptPolishPreferences = { instruction: '只保留非语言音效\n按六段输出', modelId: 'general/polish-text', preset: 'minimax-h3', skillId: 'skill-1' };
+
+  it('项目和节点类型各自记忆最近应用的设置', () => {
+    expect(readPromptPolishPreferences('p1', 'ai-video')).toBeNull();
+    expect(savePromptPolishPreferences('p1', 'ai-video', saved)).toBe(true);
+    expect(readPromptPolishPreferences('p1', 'ai-video')).toEqual(saved);
+    expect(readPromptPolishPreferences('p2', 'ai-video')).toBeNull();
+    expect(readPromptPolishPreferences('p1', 'ai-image')).toBeNull();
+
+    const image = { instruction: '保留画面主体', modelId: 'general/image-caption', profileId: 'built-in:script-analyst' };
+    const video = { instruction: '保留背景声', modelId: 'general/video-caption', agentPackageId: 'package-1' };
+    expect(savePromptPolishPreferences('p1', 'ai-image', image)).toBe(true);
+    expect(savePromptPolishPreferences('p1', 'ai-video', video)).toBe(true);
+    expect(readPromptPolishPreferences('p1', 'ai-image')).toEqual(image);
+    expect(readPromptPolishPreferences('p1', 'ai-video')).toEqual(video);
+  });
+
+  it.each([
+    '用 @{other:素材}', '检查 @drama{local:本项目角色}', '参考 C:/private/photo.png',
+    '参考素材：/Users/example/voice.wav', '见 file:///projects/ref.png', 'api_key: do-not-save-test',
+  ])(
+    '拒绝持久化含本地引用或敏感内容的要求：%s', (instruction) => {
+      expect(savePromptPolishPreferences('p1', 'ai-video', saved)).toBe(true);
+      expect(savePromptPolishPreferences('p1', 'ai-video', { ...saved, instruction })).toBe(false);
+      expect(readPromptPolishPreferences('p1', 'ai-video')).toEqual(saved);
+    },
+  );
+
+  it.each([
+    '{ invalid json',
+    '[]',
+    '{"instruction":true,"modelId":"general/polish-text"}',
+    '{"instruction":"润色","modelId":"","preset":"minimax-h3"}',
+    '{"instruction":"润色","modelId":"general/polish-text","preset":"unknown"}',
+    '{"instruction":"润色","modelId":"general/polish-text","skillId":"s1","profileId":"profile-1"}',
+  ])('无效的本地记录无法恢复：%s', (raw) => {
+    expect(savePromptPolishPreferences('p1', 'ai-video', saved)).toBe(true);
+    localStorage.setItem(localStorage.key(0)!, raw);
+    expect(readPromptPolishPreferences('p1', 'ai-video')).toBeNull();
+  });
+
+  it('存储不可用时读取和保存都可继续手动处理', () => {
+    vi.spyOn(localStorage, 'getItem').mockImplementation(() => { throw new Error('unavailable'); });
+    vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('unavailable'); });
+    expect(readPromptPolishPreferences('p1', 'ai-video')).toBeNull();
+    expect(savePromptPolishPreferences('p1', 'ai-video', saved)).toBe(false);
+  });
 });
 
 describe('节点提示词润色', () => {
@@ -65,6 +126,40 @@ describe('节点提示词润色', () => {
     await createPromptPolishSession('n1').run(options());
     expect(mocks.model).toHaveBeenCalledWith('p1', undefined);
     expect(mocks.stream.mock.calls[0][0]).toMatchObject({ projectId: 'p1', modelId: 'text-model', tools: [], trackAbort: false });
+    expect(mocks.stream.mock.calls[0][0].systemPrompt).not.toContain('subject_definitions');
+  });
+  it('H3 预设按六段要求生成润色内容，保留原文引用并把哈欠作为非语言音效', async () => {
+    const source = '士兵参考 @{soldier:士兵}，手捂着嘴打哈欠。';
+    const reference = '@{soldier:士兵}';
+    useAppStore.getState().updateNodeDataTransient('n1', { prompt: source });
+    respond((request) => {
+      const marker = request.userMessage.match(/⟦REF_[^⟧]+⟧/g)!.find((value) => !value.includes('…'));
+      return [`${h3Sections[0]} ${marker}`, ...h3Sections.slice(1)].join('\n\n');
+    });
+    const session = createPromptPolishSession('n1');
+    const output = await session.run({ ...options(), preset: 'minimax-h3' });
+    const request = mocks.stream.mock.calls[0][0] as StreamingCallOptions;
+    expect(request.systemPrompt).toContain(h3Sections.map((line) => line.split(':')[0]).join('、'));
+    expect(request.systemPrompt).toContain('禁止新增对白');
+    expect(request.systemPrompt).toContain('哈欠、呼吸、咳嗽和脚步等写为非语言音效');
+    expect(request.userMessage).not.toContain(reference);
+    expect(output).toBe([`${h3Sections[0]} ${reference}`, ...h3Sections.slice(1)].join('\n\n'));
+    expect(prompt()).toBe(source);
+    session.apply();
+    expect(prompt()).toBe(output);
+  });
+  it.each([
+    ['缺段', h3Sections.slice(0, -1)],
+    ['空段', [...h3Sections.slice(0, -1), 'non_diegetic_music:   ']],
+    ['乱序', [h3Sections[1], h3Sections[0], ...h3Sections.slice(2)]],
+    ['重复段', [...h3Sections, h3Sections[0]]],
+    ['多余开头', ['Here is a polished version.', ...h3Sections]],
+  ] as const)('H3 结构无效时拒绝覆盖原文：%s', async (_kind, output) => {
+    respond(output.join('\n\n'));
+    const session = createPromptPolishSession('n1');
+    await expect(session.run({ ...options(), preset: 'minimax-h3' })).rejects.toThrow('MiniMax H3 润色结果缺少完整的六段内容');
+    expect(() => session.apply()).toThrow('重新润色');
+    expect(prompt()).toBe('少女在窗前');
   });
   it.each(['default', 'skill', 'package', 'profile'])('所选文本模型用于 %s 润色，不修改助手默认模型', async (kind) => {
     const defaultModel = useAppStore.getState().config.assistantModelId;
@@ -102,6 +197,20 @@ describe('节点提示词润色', () => {
     useAppStore.setState({ userSkills: [{ ...skill, manifest: { userInvocable: false } }] });
     await expect(createPromptPolishSession('n1').run({ ...options(), skillId: 's1' })).rejects.toThrow('Skill 已不可用');
     expect(mocks.stream).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['model', { modelId: 'text-model' }, '文本模型已不可用'],
+    ['skill', { skillId: skill.id }, 'Skill 已不可用'],
+    ['profile', { profileId: 'built-in:script-analyst' }, '智能体已不可用'],
+  ] as const)('应用前所选 %s 已失效时保留原文', async (kind, selection, error) => {
+    mocks.subAgent.mockResolvedValue({ result: '智能体改写后的内容', childTaskId: 'child', truncated: false });
+    const session = createPromptPolishSession('n1');
+    await session.run({ ...options(), ...selection });
+    if (kind === 'model') mocks.model.mockReturnValue(null);
+    if (kind === 'skill') useAppStore.setState({ userSkills: [] });
+    if (kind === 'profile') vi.spyOn(useAppStore.getState(), 'listSubAgentProfiles').mockReturnValue([]);
+    expect(() => session.apply()).toThrow(error);
+    expect(prompt()).toBe('少女在窗前');
   });
   it('素材和正文内的 Skill 引用原样往返，资源路径不发给模型', async () => {
     const source = '参考 @{image:图片} @asset{C:/private/photo.png} @wf{wf|input|图片} @skill{s1|润色}';

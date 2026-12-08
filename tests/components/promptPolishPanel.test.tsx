@@ -3,16 +3,19 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
-import type { PromptPolishOptions } from '../../src/services/promptPolishService';
+import type { PromptPolishOptions, PromptPolishPreferences } from '../../src/services/promptPolishService';
 
 const driver = vi.hoisted(() => ({
   index: 0, slots: [] as unknown[],
+  cleanup: undefined as (() => void) | undefined,
   run: vi.fn(), cancel: vi.fn(), apply: vi.fn(), undo: vi.fn(),
-  updateConfig: vi.fn(), updateNodeData: vi.fn(),
+  updateConfig: vi.fn(), updateNodeData: vi.fn(), showToast: vi.fn(),
   state: {
+    activeNodeId: 'video-a', currentProjectId: 'project-a',
     config: { assistantModelId: 'text-default', generalModels: [{ id: 'text-default', category: 'text' }] },
     nodes: [{ id: 'video-a', data: { model: 'general/video', provider: 'general', prompt: '原始提示词' } }],
-    userSkills: [], agentPackageSkills: [], subAgentProfiles: [], agentPackages: [],
+    userSkills: [{ id: 'video-prompt', name: 'VIDEO PROMPT' }],
+    agentPackageSkills: [], subAgentProfiles: [], agentPackages: [],
   },
 }));
 
@@ -21,6 +24,7 @@ vi.mock('react', async (original) => ({
   ...await original<typeof import('react')>(),
   useId: () => 'prompt-polish',
   useEffect: () => {},
+  useLayoutEffect: (effect: () => void | (() => void)) => { driver.cleanup = effect() || undefined; },
   useRef: <T,>(initial: T) => {
     const index = driver.index++;
     return driver.slots[index] ?? (driver.slots[index] = { current: initial });
@@ -33,11 +37,15 @@ vi.mock('react', async (original) => ({
 }));
 vi.mock('../../src/store/useAppStore', () => ({
   useAppStore: Object.assign((selector: (state: unknown) => unknown) => selector(driver.state), {
-    getState: () => ({ ...driver.state, updateConfig: driver.updateConfig, updateNodeData: driver.updateNodeData }),
+    getState: () => ({
+      ...driver.state, updateConfig: driver.updateConfig, updateNodeData: driver.updateNodeData, showToast: driver.showToast,
+    }),
   }),
 }));
 vi.mock('../../src/services/promptPolishService', () => ({
-  createPromptPolishSession: vi.fn(() => ({ run: driver.run, cancel: driver.cancel, apply: driver.apply, undo: driver.undo })),
+  createPromptPolishSession: vi.fn(() => ({
+    original: '原始提示词', run: driver.run, cancel: driver.cancel, apply: driver.apply, undo: driver.undo,
+  })),
   enablePromptPolishPackage: vi.fn(), isPromptPolishPackageSupported: () => true,
 }));
 vi.mock('../../src/services/skillPromptService', () => ({ isSkillUserInvocable: () => true }));
@@ -49,7 +57,7 @@ vi.mock('../../src/components/shared/PopupCloseButton', () => ({ default: 'close
 vi.mock('../../src/components/nodes/shared/MentionEditor', () => ({ default: 'mention-editor' }));
 vi.mock('../../src/components/nodes/shared/ModelSelector', () => ({ default: 'model-selector' }));
 
-import PromptPolishPanel from '../../src/components/nodes/shared/PromptPolishPanel';
+import PromptPolishPanel, { QuickPromptPolish } from '../../src/components/nodes/shared/PromptPolishPanel';
 import MentionEditor from '../../src/components/nodes/shared/MentionEditor';
 import ModelSelector from '../../src/components/nodes/shared/ModelSelector';
 import { createPromptPolishSession } from '../../src/services/promptPolishService';
@@ -61,9 +69,9 @@ function elements(tree: unknown): Element[] {
   const element = tree as Element;
   return [element, ...elements(element.props.children)];
 }
-function render() {
+function render(props?: Pick<ComponentProps<typeof PromptPolishPanel>, 'preferences' | 'onRemember'>) {
   driver.index = 0;
-  return elements(PromptPolishPanel({ nodeId: 'video-a', onClose: vi.fn() }));
+  return elements(PromptPolishPanel({ nodeId: 'video-a', onClose: vi.fn(), ...props }));
 }
 function editor(tree: Element[]) {
   return tree.find((element) => element.type === MentionEditor)!.props as unknown as ComponentProps<typeof MentionEditor>;
@@ -78,6 +86,9 @@ function button(tree: Element[], label: string) {
 beforeEach(() => {
   driver.index = 0;
   driver.slots = [];
+  driver.cleanup = undefined;
+  driver.state.activeNodeId = 'video-a';
+  driver.state.currentProjectId = 'project-a';
   vi.clearAllMocks();
   driver.run.mockReset().mockResolvedValue('润色结果');
 });
@@ -133,5 +144,93 @@ describe('提示词润色面板', () => {
     expect(editor(tree).canSubmit).toBe(true);
     expect(model(tree).disabled).toBe(false);
     expect(button(tree, '应用到提示词').disabled).toBe(true);
+  });
+
+  it('恢复润色设置，应用后只记住已生成结果使用的设置', async () => {
+    const preferences: PromptPolishPreferences = {
+      instruction: '保留主体，按六段式润色',
+      modelId: 'general/polish-text',
+      skillId: 'video-prompt',
+      preset: 'minimax-h3',
+    };
+    const onRemember = vi.fn();
+    const props = { preferences, onRemember };
+    let tree = render(props);
+    expect(editor(tree).value).toBe(preferences.instruction);
+    expect(model(tree).selectedModel).toBe(preferences.modelId);
+    const skill = tree.find((element) => element.type === 'select' && element.props.value === preferences.skillId)!;
+    expect(skill).toBeDefined();
+    expect(button(tree, 'MiniMax H3 六段式')['aria-pressed']).toBe(true);
+
+    (button(tree, '开始润色').onClick as () => void)();
+    expect(driver.run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(preferences));
+    await Promise.resolve();
+    expect(onRemember).not.toHaveBeenCalled();
+
+    tree = render(props);
+    editor(tree).onChange('下一次润色要求');
+    model(tree).onSelect({ value: 'general/text-default', label: '默认文本', provider: 'general', nodeTypes: ['ai-text'] });
+    (skill.props.onChange as (value: string) => void)('');
+    (button(tree, 'MiniMax H3 六段式').onClick as () => void)();
+    tree = render(props);
+    expect(button(tree, 'MiniMax H3 六段式')['aria-pressed']).toBe(false);
+    (button(tree, '应用到提示词').onClick as () => void)();
+
+    expect(driver.apply).toHaveBeenCalledOnce();
+    expect(onRemember).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(preferences));
+  });
+});
+
+describe('快捷润色', () => {
+  const preferences: PromptPolishPreferences = {
+    instruction: '保留哈欠声', modelId: 'general/polish-text', preset: 'minimax-h3', skillId: 'video-prompt',
+  };
+
+  function renderQuick(onStart = vi.fn()) {
+    driver.index = 0;
+    const tree = elements(QuickPromptPolish({ projectId: 'project-a', nodeId: 'video-a', preferences, hasPrompt: true, onStart }));
+    return (label: string) => tree.find((element) => element.props['aria-label'] === label)!.props.onClick as () => Promise<void>;
+  }
+
+  function holdResult() {
+    let complete!: (text: string) => void;
+    driver.run.mockImplementation(() => new Promise<string>((resolve) => { complete = resolve; }));
+    return (text: string) => complete(text);
+  }
+
+  it('连点只请求一次，直接应用并提供撤销', async () => {
+    const complete = holdResult();
+    const start = renderQuick()('快速润色');
+    const pending = start();
+    const duplicate = start();
+    expect(createPromptPolishSession).toHaveBeenCalledExactlyOnceWith('video-a');
+    expect(driver.run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(preferences));
+    expect(driver.apply).not.toHaveBeenCalled();
+    complete('六段润色结果');
+    await Promise.all([pending, duplicate]);
+    expect(driver.apply).toHaveBeenCalledOnce();
+    await renderQuick()('撤销本次润色')();
+    expect(driver.undo).toHaveBeenCalledOnce();
+  });
+
+  it.each(['停止', '关闭编辑器'])('%s 后忽略迟到的结果', async (action) => {
+    const complete = holdResult();
+    const pending = renderQuick()('快速润色')();
+    if (action === '停止') await renderQuick()('停止快速润色')();
+    else driver.cleanup?.();
+    complete('迟到的结果');
+    await pending;
+    expect(driver.cancel).toHaveBeenCalledOnce();
+    expect(driver.apply).not.toHaveBeenCalled();
+  });
+
+  it.each(['currentProjectId', 'activeNodeId'] as const)('%s 变化时旧入口不执行', async (field) => {
+    const onStart = vi.fn();
+    const start = renderQuick(onStart)('快速润色');
+    driver.state[field] = 'different';
+    await start();
+    expect(onStart).not.toHaveBeenCalled();
+    expect(createPromptPolishSession).not.toHaveBeenCalled();
+    expect(driver.run).not.toHaveBeenCalled();
   });
 });
