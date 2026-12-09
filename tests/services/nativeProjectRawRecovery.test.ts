@@ -91,4 +91,36 @@ describe('原生恢复点原文重映射', () => {
     delete data.customReference;
     expect(() => materializeNativeRawRecovery({ ...input, assets: [{ ...mappings[0], fromPath: 'other.mp4' }] })).toThrow('映射');
   });
+
+  it('重绑遮罩/标注路径、导演截图、styleReference.filePath 与可移植 @asset 引用', () => {
+    const input = fixture();
+    const data = (input.original.canvases[0].nodes as Array<{ data: Record<string, unknown> }>)[0].data;
+    Object.assign(data, {
+      mattingMaskRelativePath: 'media/a.mp4',
+      mattingMask: 'media/a.mp4',
+      annotationRelativePath: 'media/a.mp4',
+      annotation: 'media/a.mp4',
+      directorCaptureUrls: ['media/a.mp4'],
+      directorCaptureRelativePaths: ['media/a.mp4'],
+      prompt: '引用 @asset{project:media%2Fa.mp4}',
+    });
+    input.original.project.defaultSettings = {
+      visualStyle: { styleReference: { filePath: 'media/a.mp4', name: '风格母图' } },
+    } as unknown as ProjectModelTransferAggregate['project']['defaultSettings'];
+
+    const restored = materializeNativeRawRecovery(input);
+    const restoredNode = restored.aggregate.canvases[0].nodes[0] as { data: Record<string, unknown> };
+    expect(restoredNode.data).toMatchObject({
+      mattingMaskRelativePath: 'imports/op/a.mp4',
+      mattingMask: 'imports/op/a.mp4',
+      annotationRelativePath: 'imports/op/a.mp4',
+      annotation: 'imports/op/a.mp4',
+      directorCaptureUrls: ['imports/op/a.mp4'],
+      directorCaptureRelativePaths: ['imports/op/a.mp4'],
+      prompt: '引用 @asset{project:imports%2Fop%2Fa.mp4}',
+    });
+    expect(restored.aggregate.project.defaultSettings).toMatchObject({
+      visualStyle: { styleReference: { filePath: 'imports/op/a.mp4', name: '风格母图' } },
+    });
+  });
 });

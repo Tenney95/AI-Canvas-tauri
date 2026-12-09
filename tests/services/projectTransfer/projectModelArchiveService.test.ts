@@ -619,4 +619,70 @@ describe('项目归档投影', () => {
     const changed = await readProjectModelArchive({ ...texts, 'project.json': JSON.stringify({ ...record, name: '另一个旧包' }) }, assets);
     expect(changed.snapshot.lineageId).not.toBe(first.snapshot.lineageId);
   });
+
+  it('新建导入剥离发件方本机 assetId、同步镜像字段、降级历史未证明 @asset 且确定性去重同画布重复分镜行 ID', async () => {
+    const source = await archive();
+    const { capture, assets } = await seedNativeArchive(source, 'collision-seed');
+    const sharedRoot = capture.aggregate.project.storageRootRef;
+    const canvasRoot = capture.aggregate.canvases[0].storageRootRef;
+    const sharedFile = assets.find((item) => item.rootRef === sharedRoot)!.path;
+    const canvasFile = assets.find((item) => item.rootRef === canvasRoot)!.path;
+    capture.exchange = null;
+    capture.aggregate.canvases[0].nodes = [
+      {
+        id: 'img-1',
+        type: 'ai-image',
+        position: { x: 0, y: 0 },
+        data: {
+          type: 'ai-image',
+          assetId: 'sender-local-asset-1',
+          relativePath: canvasFile,
+          output: canvasFile,
+          directorCaptureRelativePaths: [canvasFile],
+          directorCaptureUrls: [canvasFile],
+          prompt: `保留 @asset{project:${encodeURIComponent(sharedFile)}} 并处理 @asset{C%3A%2FUsers%2Fsender%2Fsecret.png}`,
+          videoReferences: [{ id: 'v1', kind: 'volcengine-asset', provider: 'volcengine', assetId: 'volc-keep-1', url: 'asset://volc-keep-1' }],
+        },
+      },
+      {
+        id: 'sheet-a',
+        type: 'ai-shotlist',
+        position: { x: 100, y: 0 },
+        data: { type: 'ai-shotlist', shotlistRows: [{ id: 'shot-1', description: '甲表第一镜' }] },
+      },
+      {
+        id: 'sheet-b',
+        type: 'ai-shotlist',
+        position: { x: 200, y: 0 },
+        data: { type: 'ai-shotlist', shotlistRows: [{ id: 'shot-1', description: '乙表第一镜' }] },
+      },
+      {
+        id: 'consumer',
+        type: 'ai-text',
+        position: { x: 300, y: 0 },
+        data: { type: 'ai-text', prompt: '引用 @{sheet-a/shot/shot-1:镜头1} 与 @{sheet-b/shot/shot-1:镜头1}' },
+      },
+    ];
+
+    const exported = await asArchive(await prepareProjectModelArchiveCapture(capture, assets));
+    const exportedNodes = exported.payload.canvases[0].nodes as Array<{ id: string; data: { shotlistRows?: Array<{ id: string }> } }>;
+    const sheetAShotId = exportedNodes.find((node) => node.id === 'sheet-a')!.data.shotlistRows![0].id;
+    const sheetBShotId = exportedNodes.find((node) => node.id === 'sheet-b')!.data.shotlistRows![0].id;
+    expect(sheetAShotId).not.toBe(sheetBShotId);
+
+    const imported = await seedNativeArchive(exported, 'fresh-recipient');
+    const importedNodes = imported.capture.aggregate.canvases[0].nodes as Array<{ id: string; data: Record<string, unknown> }>;
+    const imgNode = importedNodes.find((node) => node.id === 'img-1')!;
+    expect(imgNode.data.assetId).toBeUndefined();
+    expect(imgNode.data.output).toBe(imgNode.data.relativePath);
+    expect(imgNode.data.directorCaptureUrls).toEqual(imgNode.data.directorCaptureRelativePaths);
+    expect(imgNode.data.videoReferences).toMatchObject([{ assetId: 'volc-keep-1', url: 'asset://volc-keep-1' }]);
+    expect(imgNode.data.prompt).toContain('@asset{project:');
+    expect(imgNode.data.prompt).toContain('@asset{missing:secret.png}');
+    expect(imgNode.data.prompt).not.toContain('sender');
+
+    const consumerNode = importedNodes.find((node) => node.id === 'consumer')!;
+    expect(consumerNode.data.prompt).toContain(`@{sheet-a/shot/${sheetAShotId}:镜头1}`);
+    expect(consumerNode.data.prompt).toContain(`@{sheet-b/shot/${sheetBShotId}:镜头1}`);
+  });
 });

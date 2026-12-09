@@ -17,6 +17,11 @@ import { sha256BytesHex } from '../mediaDataUrl';
 import { validateArchiveVideoEditorProjects } from '../videoEditorArchive';
 import { validateArchiveAssetMetadata } from './projectArchiveAssetMetadata';
 import { validateArchiveOutputHistory } from './projectOutputHistoryArchive';
+import {
+  formatExchangeFileAssetMentionToken,
+  formatProjectAssetMentionToken,
+  rewriteAssetMentions,
+} from '../../utils/projectAssetMention';
 import { isArchiveChatAudioPurpose, isArchiveChatMediaKind } from './projectArchiveChatMedia';
 
 const encoder = new TextEncoder();
@@ -78,28 +83,56 @@ export function buildProjectExchangeSnapshotV2(business: ProjectArchiveBusinessV
     if (!rootSet.has(file.rootRef) || fileIds.has(file.id) || paths.has(pathKey(file.rootRef, file.relativePath))) return fail('逻辑素材身份或根内路径重复');
     paths.set(pathKey(file.rootRef, file.relativePath), file); fileIds.add(file.id);
   }
-  const clean = (value: unknown, rootRef: string, field = '', depth = 0): ProjectExchangeValue => {
+  const isVolcengineAssetReference = (owner: Record<string, unknown> | undefined, field: string, value: string): boolean => (
+    field === 'url'
+    && owner?.kind === 'volcengine-asset'
+    && owner?.provider === 'volcengine'
+    && /^asset:\/\/(?!localhost(?:[/:]|$))[^/?#\s]+$/i.test(value)
+  );
+  const clean = (value: unknown, rootRef: string, field = '', depth = 0, owner?: Record<string, unknown>): ProjectExchangeValue => {
     if (depth > PROJECT_EXCHANGE_LIMITS.depth) return fail('正文嵌套过深');
     if (typeof value === 'string') {
-      if (['relativePath', 'imageRelativePath', 'directorCaptureRelativePaths'].includes(field)) {
+      if (['relativePath', 'imageRelativePath', 'mattingMaskRelativePath', 'annotationRelativePath', 'directorCaptureRelativePaths'].includes(field)) {
         if (!value) return value;
         const file = paths.get(pathKey(rootRef, value));
         if (!file) return fail('正文引用的素材未包含在所属根的清单中');
         return fileToken + file.id;
       }
       if (field === 'status' && ['loading', 'generating', 'running', 'pending', 'polling'].includes(value)) return fail('包含未脱敏的运行状态');
-      if (['url', 'imageUrl', 'videoUrl', 'audioUrl', 'thumbnailUrl', 'sourceUrl', 'directorCaptureUrls'].includes(field)
+      if (['url', 'imageUrl', 'videoUrl', 'audioUrl', 'thumbnailUrl', 'sourceUrl', 'directorCaptureUrls', 'mattingMask', 'annotation'].includes(field)
+        && !isVolcengineAssetReference(owner, field, value)
         && /^(?:file:|asset:|blob:|data:|https?:\/\/(?:asset\.localhost|tauri\.localhost)|[a-z]:[\\/]|\\\\)/i.test(value)) return fail('正文包含本机或临时媒体地址');
       if (/(?:paths?|directory|folder)$/i.test(field) && /^(?:[a-z]:[\\/]|\\\\|\/)/i.test(value)) return fail('正文包含本机绝对路径');
+      if (value.includes('@asset{')) {
+        return rewriteAssetMentions(value, (parsed, rawToken) => {
+          if (parsed.kind === 'project') {
+            const targetRoot = parsed.rootRef ?? defaultRoot;
+            if (!rootSet.has(targetRoot)) return fail('正文绑定了未声明的素材根');
+            const file = paths.get(pathKey(targetRoot, parsed.relativePath));
+            if (!file) return fail('正文引用的素材未包含在所属根的清单中');
+            return formatExchangeFileAssetMentionToken(file.id);
+          }
+          if (parsed.kind === 'exchange-file') {
+            if (!fileIds.has(parsed.fileId)) return fail('正文引用的素材未包含在所属根的清单中');
+            return rawToken;
+          }
+          return rawToken;
+        });
+      }
       return value;
     }
     if (value === null || typeof value === 'boolean' || typeof value === 'number') return value;
-    if (Array.isArray(value)) return value.map((item) => clean(item, rootRef, field, depth + 1));
+    if (Array.isArray(value)) return value.map((item) => clean(item, rootRef, field, depth + 1, owner));
     const source = object(value);
     const bound = typeof source.storageRootRef === 'string' ? source.storageRootRef : rootRef;
     if (!rootSet.has(bound)) return fail('正文绑定了未声明的素材根');
+    const maskRoot = typeof source.mattingMaskStorageRootRef === 'string' ? source.mattingMaskStorageRootRef : bound;
+    const annotationRoot = typeof source.annotationStorageRootRef === 'string' ? source.annotationStorageRootRef : bound;
+    if (!rootSet.has(maskRoot) || !rootSet.has(annotationRoot)) return fail('正文绑定了未声明的素材根');
     return Object.fromEntries(Object.entries(source).filter(([, item]) => item !== undefined)
-      .map(([key, item]) => [key, clean(item, bound, key, depth + 1)]));
+      .map(([key, item]) => [key, clean(item,
+        key === 'mattingMaskRelativePath' ? maskRoot : key === 'annotationRelativePath' ? annotationRoot : bound,
+        key, depth + 1, source)]));
   };
   const entities: ProjectExchangeEntityV2[] = [];
   const add = (kind: ProjectExchangeKindV2, scopeId: string, source: Record<string, unknown>, rootRef: string): string => {
@@ -179,16 +212,34 @@ export function projectArchivePayloadFromSnapshotV2(input: ProjectExchangeSnapsh
   const snapshot = validateExchangeDomainV2(input), root = snapshot.rootProjectId;
   const byKey = new Map(snapshot.entities.map((entity) => [entityKey(entity.kind, entity.scopeId, entity.id), entity]));
   const files = new Map(readProjectArchiveV4Files(snapshot).map((file) => [file.id, file]));
+  const entity = byKey.get(entityKey('project', root, root));
+  if (!entity) return fail('缺少项目对象');
+  const roots = entity.data.storageRoots as unknown as ProjectArchiveProjectV4['storageRoots'];
+  const defaultRoot = roots.find((entry) => entry.role === 'shared')?.id ?? roots[0]?.id;
+  if (!defaultRoot) return fail('缺少素材根');
   const decode = (value: ProjectExchangeValue, rootRef: string): ProjectExchangeValue => {
     if (typeof value === 'string' && value.startsWith(fileToken)) {
       const file = files.get(value.slice(fileToken.length));
       if (!file || file.rootRef !== rootRef) return fail('素材引用与正文来源根不一致');
       return file.relativePath;
     }
+    if (typeof value === 'string' && value.includes('@asset{')) {
+      return rewriteAssetMentions(value, (parsed, rawToken) => {
+        if (parsed.kind !== 'exchange-file') return rawToken;
+        const file = files.get(parsed.fileId);
+        if (!file) return fail('素材引用与正文来源根不一致');
+        return file.rootRef === defaultRoot
+          ? formatProjectAssetMentionToken(file.relativePath)
+          : formatProjectAssetMentionToken(file.relativePath, file.rootRef);
+      });
+    }
     if (Array.isArray(value)) return value.map((item) => decode(item, rootRef));
     if (value && typeof value === 'object') {
       const nextRoot = typeof value.storageRootRef === 'string' ? value.storageRootRef : rootRef;
-      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, decode(item, nextRoot)]));
+      const maskRoot = typeof value.mattingMaskStorageRootRef === 'string' ? value.mattingMaskStorageRootRef : nextRoot;
+      const annotationRoot = typeof value.annotationStorageRootRef === 'string' ? value.annotationStorageRootRef : nextRoot;
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, decode(item,
+        key === 'mattingMaskRelativePath' ? maskRoot : key === 'annotationRelativePath' ? annotationRoot : nextRoot)]));
     }
     return value;
   };
@@ -208,11 +259,6 @@ export function projectArchivePayloadFromSnapshotV2(input: ProjectExchangeSnapsh
     }
     return { id: entity.id, ...data };
   };
-  const entity = byKey.get(entityKey('project', root, root));
-  if (!entity) return fail('缺少项目对象');
-  const roots = entity.data.storageRoots as unknown as ProjectArchiveProjectV4['storageRoots'];
-  const defaultRoot = roots.find((entry) => entry.role === 'shared')?.id ?? roots[0]?.id;
-  if (!defaultRoot) return fail('缺少素材根');
   const restored = restore(entity, defaultRoot), projectContent = object(restored.content) as ProjectExchangeObject;
   delete restored.content;
   for (const [field, kind] of assetKinds) {

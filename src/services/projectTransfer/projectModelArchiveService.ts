@@ -25,6 +25,14 @@ import { captureArchiveVideoEditorProjects } from '../videoEditorArchive';
 import { captureArchiveAssetMetadata, indexArchiveItemsBy } from './projectArchiveAssetMetadata';
 import { archiveHistoryLocalId, archiveHistoryOriginRoot, captureArchiveOutputHistory, legacyArchiveHistoryOrigin, materializeArchiveOutputHistory } from './projectOutputHistoryArchive';
 import { bindNativeArchiveChatMedia, isArchiveChatAudioPurpose, readNativeArchiveChatMedia } from './projectArchiveChatMedia';
+import { normalizeCanvasArchiveShotRows } from '../../utils/projectArchiveShotRows';
+import {
+  ASSET_MENTION_PATTERN,
+  formatMissingAssetMentionToken,
+  formatProjectAssetMentionToken,
+  parseProjectAssetMention,
+  rewriteAssetMentions,
+} from '../../utils/projectAssetMention';
 
 export interface ProjectModelArchiveAsset extends ArchiveAssetDigest {
   rootRef: string;
@@ -61,10 +69,21 @@ export function projectModelArchiveStorageContext(capture: ProjectModelTransferC
     : capture.aggregate.project.storageRootRef;
   const used = new Set<string>([primary]);
   const walk = (value: unknown): void => {
+    if (typeof value === 'string') {
+      if (value.includes('@asset{')) {
+        for (const match of value.matchAll(ASSET_MENTION_PATTERN)) {
+          const parsed = parseProjectAssetMention(match[1], { encoded: true });
+          if (parsed.kind === 'project' && parsed.rootRef) used.add(parsed.rootRef);
+        }
+      }
+      return;
+    }
     if (Array.isArray(value)) { value.forEach(walk); return; }
     if (!value || typeof value !== 'object') return;
     for (const [field, item] of Object.entries(value)) {
-      if (field === 'storageRootRef' && typeof item === 'string') used.add(item); else walk(item);
+      if ((field === 'storageRootRef' || field === 'mattingMaskStorageRootRef' || field === 'annotationStorageRootRef')
+        && typeof item === 'string') used.add(item);
+      else walk(item);
     }
   };
   walk(capture.aggregate.content); walk(capture.aggregate.project.defaultSettings); walk(capture.aggregate.episodeContents); walk(capture.aggregate.canvases);
@@ -84,12 +103,37 @@ export function projectModelArchiveStorageContext(capture: ProjectModelTransferC
     ?? (rootRef === primary ? 'shared' as const : 'canvas' as const) };
 }
 /** filePath-only 先依受权根内真实扫描证据投影，不能先sanitize后静默丢掉原引用。 */
-function localFileReferences(value: unknown, rootRef: string, assets: ProjectModelArchiveAsset[] = [], depth = 0, budget = { count: 0 }): unknown {
+function localFileReferences(value: unknown, rootRef: string, assets: ProjectModelArchiveAsset[] = [], primaryRoot = rootRef, depth = 0, budget = { count: 0 }): unknown {
   if (++budget.count > 1_000_000 || depth > 32) throw new Error('项目记录嵌套或数量超过上限');
-  if (Array.isArray(value)) return value.map((item) => localFileReferences(item, rootRef, assets, depth + 1, budget));
+  if (typeof value === 'string') {
+    if (!value.includes('@asset{')) return value;
+    return rewriteAssetMentions(value, (parsed, rawToken) => {
+      if (parsed.kind !== 'local') return rawToken;
+      const normalized = parsed.path.replace(/\\/g, '/');
+      const matches = assets.filter((asset) => {
+        const actual = asset.localAbsolutePath?.replace(/\\/g, '/');
+        const original = asset.backupSourceRelativePath && actual?.endsWith('/' + asset.backupSourceRelativePath)
+          ? actual.slice(0, -asset.backupSourceRelativePath.length) + asset.path : undefined;
+        const equal = (candidate: string | undefined) => candidate !== undefined
+          && (/^[a-z]:\//i.test(normalized) ? candidate.toLowerCase() === normalized.toLowerCase() : candidate === normalized);
+        const physicalRelative = safeExchangePath(asset.backupSourceRelativePath ?? asset.path);
+        const directory = actual?.endsWith('/' + physicalRelative) ? actual.slice(0, -physicalRelative.length) : undefined;
+        return equal(actual) || equal(original) || asset.aliases?.some((alias) => {
+          const safe = safeExchangePath(alias);
+          return directory !== undefined && equal(directory + safe);
+        });
+      });
+      if (matches.length !== 1) return rawToken;
+      const safePath = safeExchangePath(matches[0].path);
+      return matches[0].rootRef === primaryRoot
+        ? formatProjectAssetMentionToken(safePath)
+        : formatProjectAssetMentionToken(safePath, matches[0].rootRef);
+    });
+  }
+  if (Array.isArray(value)) return value.map((item) => localFileReferences(item, rootRef, assets, primaryRoot, depth + 1, budget));
   if (!value || typeof value !== 'object') return value;
   const source = value as Record<string, unknown>, bound = typeof source.storageRootRef === 'string' ? source.storageRootRef : rootRef;
-  const result = Object.fromEntries(Object.entries(source).map(([field, item]) => [field, localFileReferences(item, bound, assets, depth + 1, budget)]));
+  const result = Object.fromEntries(Object.entries(source).map(([field, item]) => [field, localFileReferences(item, bound, assets, primaryRoot, depth + 1, budget)]));
   const relative = (path: unknown): string => {
     if (typeof path !== 'string' || !path) throw new Error('素材本机路径缺少可证明的相对映射');
     const normalized = path.replace(/\\/g, '/');
@@ -220,24 +264,56 @@ function styleReferenceFields(value: Record<string, unknown>): Record<string, un
 
 /** 只投影有类型语义的根/文件字段，正文、名称和提示词中的同名字符串保持原值。 */
 function storageReferences(value: unknown, currentRoot: string, root: (id: string) => string,
-  path: (rootRef: string, relativePath: string) => string, field = '', nativeSettings = false): unknown {
-  if (typeof value === 'string' && value && ['relativePath', 'imageRelativePath', 'directorCaptureRelativePaths'].includes(field)) {
+  path: (rootRef: string, relativePath: string) => string, field = '', nativeSettings = false, primaryRoot = currentRoot): unknown {
+  if (typeof value === 'string' && value && ['relativePath', 'imageRelativePath', 'mattingMaskRelativePath', 'annotationRelativePath', 'directorCaptureRelativePaths'].includes(field)) {
     return path(currentRoot, safeExchangePath(value));
   }
-  if (Array.isArray(value)) return value.map((item) => storageReferences(item, currentRoot, root, path, field, nativeSettings));
+  if (typeof value === 'string' && value.includes('@asset{')) {
+    return rewriteAssetMentions(value, (parsed, rawToken) => {
+      if (parsed.kind !== 'project') return rawToken;
+      const sourceRoot = parsed.rootRef ?? primaryRoot;
+      const mappedPath = path(sourceRoot, safeExchangePath(parsed.relativePath));
+      return sourceRoot === primaryRoot
+        ? formatProjectAssetMentionToken(mappedPath)
+        : formatProjectAssetMentionToken(mappedPath, root(sourceRoot));
+    });
+  }
+  if (Array.isArray(value)) return value.map((item) => storageReferences(item, currentRoot, root, path, field, nativeSettings, primaryRoot));
   if (!value || typeof value !== 'object') return value;
   const source = value as Record<string, unknown>;
   const bound = typeof source.storageRootRef === 'string' ? source.storageRootRef : currentRoot;
+  const maskRoot = typeof source.mattingMaskStorageRootRef === 'string' ? source.mattingMaskStorageRootRef : bound;
+  const annotationRoot = typeof source.annotationStorageRootRef === 'string' ? source.annotationStorageRootRef : bound;
   const mapped = Object.fromEntries(Object.entries(source).map(([key, item]) => [key,
-    key === 'storageRootRef' && typeof item === 'string' ? root(item) : storageReferences(item, bound, root, path, key, nativeSettings)]));
+    (key === 'storageRootRef' || key === 'mattingMaskStorageRootRef' || key === 'annotationStorageRootRef') && typeof item === 'string'
+      ? root(item)
+      : storageReferences(item,
+        key === 'mattingMaskRelativePath' ? maskRoot : key === 'annotationRelativePath' ? annotationRoot : bound,
+        root, path, key, nativeSettings, primaryRoot)]));
   // 已和本行相对路径一致的展示字段只是镜像，独立来源地址按原值保留。
   if (typeof mapped.relativePath === 'string' && mapped.relativePath) {
-    for (const key of ['imageUrl', 'videoUrl', 'audioUrl', 'thumbnailUrl', 'sourceUrl', 'url']) {
+    for (const key of ['imageUrl', 'videoUrl', 'audioUrl', 'thumbnailUrl', 'sourceUrl', 'url', 'output']) {
       if (source[key] === source.relativePath) mapped[key] = mapped.relativePath;
     }
   }
   if (typeof mapped.imageRelativePath === 'string' && mapped.imageRelativePath && source.imageUrl === source.imageRelativePath) {
     mapped.imageUrl = mapped.imageRelativePath;
+  }
+  if (typeof mapped.mattingMaskRelativePath === 'string' && mapped.mattingMaskRelativePath
+    && source.mattingMask === source.mattingMaskRelativePath) {
+    mapped.mattingMask = mapped.mattingMaskRelativePath;
+  }
+  if (typeof mapped.annotationRelativePath === 'string' && mapped.annotationRelativePath
+    && source.annotation === source.annotationRelativePath) {
+    mapped.annotation = mapped.annotationRelativePath;
+  }
+  if (Array.isArray(source.directorCaptureRelativePaths) && Array.isArray(mapped.directorCaptureRelativePaths)
+    && Array.isArray(source.directorCaptureUrls) && Array.isArray(mapped.directorCaptureUrls)
+    && source.directorCaptureUrls.length === source.directorCaptureRelativePaths.length) {
+    mapped.directorCaptureUrls = source.directorCaptureUrls.map((url, index) =>
+      url === (source.directorCaptureRelativePaths as unknown[])[index]
+        ? (mapped.directorCaptureRelativePaths as unknown[])[index]
+        : (mapped.directorCaptureUrls as unknown[])[index]);
   }
   if (nativeSettings && field === 'styleReference') {
     const reference = styleReferenceFields(mapped);
@@ -248,6 +324,36 @@ function storageReferences(value: unknown, currentRoot: string, root: (id: strin
     }
   }
   return mapped;
+}
+
+/** 新建导入不继承发件方的本机资产索引 ID，避免跨项目或重导后索引归属冲突；方舟远端身份保留。 */
+function stripForeignLocalAssetIds(value: unknown, field = '', depth = 0): unknown {
+  if (depth > 48 || field === 'volcengineBinding' || !value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item) => stripForeignLocalAssetIds(item, field, depth + 1));
+  const row = value as Record<string, unknown>;
+  const keepVolcengineAssetId = row.kind === 'volcengine-asset' && row.provider === 'volcengine';
+  const result: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(row)) {
+    if (!keepVolcengineAssetId && (key === 'assetId' || key === 'imageAssetId')) continue;
+    result[key] = stripForeignLocalAssetIds(item, key, depth + 1);
+  }
+  return result;
+}
+/** 历史 v4 归档中未证明的发件方绝对路径 @asset{...} 在导入时显式降级，禁止跨机读取任意本机或同名文件。 */
+function degradeUnprovedLocalAssetMentions(value: unknown, depth = 0): unknown {
+  if (depth > 48) return value;
+  if (typeof value === 'string') {
+    if (!value.includes('@asset{')) return value;
+    return rewriteAssetMentions(value, (parsed, rawToken) => (
+      parsed.kind === 'local' ? formatMissingAssetMentionToken(parsed.fileName) : rawToken
+    ));
+  }
+  if (Array.isArray(value)) return value.map((item) => degradeUnprovedLocalAssetMentions(item, depth + 1));
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, item]) => [
+    key,
+    degradeUnprovedLocalAssetMentions(item, depth + 1),
+  ]));
 }
 const rootPathKey = (root: string, path: string) => JSON.stringify([root, path]);
 
@@ -286,9 +392,9 @@ function aggregateBusiness(capture: ProjectModelTransferCapture, mappings: Proje
     return findBinding(root(rootRef), actual, asset?.aliases)?.relativePath ?? actual;
   };
   const storage = projectModelArchiveStorageContext(capture), projectRoot = storage.primary;
-  const portable = (value: unknown, rootRef = projectRoot) => storageReferences(value, rootRef, root, path);
+  const portable = (value: unknown, rootRef = projectRoot) => storageReferences(value, rootRef, root, path, '', false, projectRoot);
   const sanitized = <T>(value: T, rootRef = projectRoot): ProjectExchangeObject => json(sanitizeLegacyArchiveProject(
-    localFileReferences(value, rootRef, assets) as never)) as unknown as ProjectExchangeObject;
+    localFileReferences(value, rootRef, assets, projectRoot) as never)) as unknown as ProjectExchangeObject;
   const { projectId: _project, revisions: _revisions, ...content } = aggregate.content;
   if (content.standaloneCreative) { const { revision: _revision, ...creative } = content.standaloneCreative; content.standaloneCreative = creative as typeof content.standaloneCreative; }
   if (content.storyGraph) content.storyGraph = storyGraphCanonicalSnapshot(mapGraph(content.storyGraph,
@@ -364,8 +470,11 @@ export async function materializeProjectModelArchiveBusiness(business: ProjectAr
     const binding = bindingsByPath.get(rootPathKey(rootRef, relativePath));
     if (!binding) throw new Error('正文引用缺少可落盘的文件绑定'); return binding.localRelativePath;
   };
-  const material = (value: unknown, rootRef = primary) => storageReferences(value, rootRef, root, path);
-  const settings = (value: unknown, rootRef = primary) => storageReferences(value, rootRef, root, path, '', true);
+  const material = (value: unknown, rootRef = primary) => {
+    const mapped = degradeUnprovedLocalAssetMentions(storageReferences(value, rootRef, root, path, '', false, primary));
+    return !expected && !available ? stripForeignLocalAssetIds(mapped) : mapped;
+  };
+  const settings = (value: unknown, rootRef = primary) => degradeUnprovedLocalAssetMentions(storageReferences(value, rootRef, root, path, '', true, primary));
   const contentData = material(business.contents.project.data) as unknown as Omit<ProjectContent, 'projectId' | 'revisions'>;
   contentData.storyGraph = mapGraph(contentData.storyGraph, (id) => business.episodes.some((episode) => episode.id === id)
     ? local('episode', id) : sourceIdentities.get(identityKey('episode', id))?.localId ?? id) as typeof contentData.storyGraph;
@@ -668,7 +777,15 @@ export async function prepareProjectModelArchiveCapture(capture: ProjectModelTra
         ? localId : `${kind === 'storage-root' ? 'root' : kind}_${await digest([lineageId, kind, localId])}`, localId });
   }
   const findBinding = indexCaptureFileBindings(capture.exchange?.fileBindings ?? []);
-  const business = aggregateBusiness(capture, identities, findBinding, assets);
+  const normalizedCanvases = await Promise.all(capture.aggregate.canvases.map(async (canvas) => ({
+    ...canvas,
+    nodes: await normalizeCanvasArchiveShotRows(canvas.nodes),
+  })));
+  const normalizedCapture: ProjectModelTransferCapture = {
+    ...capture,
+    aggregate: { ...capture.aggregate, canvases: normalizedCanvases },
+  };
+  const business = aggregateBusiness(normalizedCapture, identities, findBinding, assets);
   const logicalRoot = (id: string) => identities.find((mapping) => mapping.kind === 'storage-root' && mapping.localId === id)!.sourceId;
   const media = new Map<string, ProjectExchangeMedia>(), files: ProjectArchiveFileV4[] = [];
   const fileBindings: ProjectModelTransferExchange['fileBindings'] = [];

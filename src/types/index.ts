@@ -288,8 +288,12 @@ export interface BaseNodeData {
     vertical?: { deltaY: number; nodeIds: string[]; expandedNodeIds?: string[] };
   };
   mattingMask?: string;       // 遮罩编辑器蒙版数据（data URL，独立于图片存储）
+  mattingMaskRelativePath?: string; // 遮罩文件在项目素材根内的相对路径
+  mattingMaskStorageRootRef?: string; // 遮罩文件所属素材根（缺省跟随节点/画布根）
   outpaintInput?: import('./media').OutpaintInput; // 扩图垫图独立于结果图片保存，重试仍使用原输入
   annotation?: string;        // 旧版标注数据（data URL，透明 PNG；仅用于兼容读取）
+  annotationRelativePath?: string; // 旧版位图标注在项目素材根内的相对路径
+  annotationStorageRootRef?: string; // 旧版位图标注所属素材根（缺省跟随节点/画布根）
   annotationLayer?: ImageAnnotationLayer; // 可编辑矢量标注层，独立于原图存储
   imageWidth?: number;        // 生成图片实际宽度
   imageHeight?: number;       // 生成图片实际高度

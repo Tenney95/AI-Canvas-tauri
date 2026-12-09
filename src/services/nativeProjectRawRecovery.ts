@@ -3,6 +3,7 @@ import type { ProjectModelTransferAggregate } from '../types/projectModelTransfe
 import type { VideoEditorProjectRecord } from '../types/videoEditor';
 import { safeExchangePath } from './projectTransfer/projectExchangeDomain';
 import { validateNativeVideoEditorRecord } from './videoEditorRecordValidation';
+import { formatProjectAssetMentionToken, rewriteAssetMentions } from '../utils/projectAssetMention';
 
 export interface NativeRecoveryIdentityMapping { from: string; to: string }
 export interface NativeRecoveryFileMapping { rootRef: string; from: string; to: string }
@@ -107,11 +108,13 @@ export function materializeNativeRawRecovery(input: NativeRawRecoveryInput): {
   }
   const historicalKeys = new Set(['taskId', 'agentTaskId', 'pollTaskId', 'requestId', 'executionContext', 'projectScope',
     'taskReceipt', 'mediaTaskReceipt', 'agentTask', 'mcpOperation', 'dispatchHistory', 'volcengineBinding']);
-  const pathKeys = new Set(['relativePath', 'imageRelativePath', 'directorCaptureRelativePaths']);
+  const pathKeys = new Set(['relativePath', 'imageRelativePath', 'mattingMaskRelativePath', 'annotationRelativePath', 'directorCaptureRelativePaths']);
   // 这些媒体字段既可能是项目相对路径，也可能是远端 URL 或自由输出；只对完整匹配的已验证路径重写。
-  const projectMediaKeys = new Set(['videoUrl', 'imageUrl', 'audioUrl', 'output']);
+  const projectMediaKeys = new Set(['videoUrl', 'imageUrl', 'audioUrl', 'output', 'url', 'sourceUrl', 'thumbnailUrl',
+    'directorCaptureUrls', 'mattingMask', 'annotation']);
+  const primaryRoot = original.project.storageRootRef;
   let count = 0;
-  const visit = (value: unknown, root: string, field = '', depth = 0): unknown => {
+  const visit = (value: unknown, root: string, field = '', depth = 0, parentField = ''): unknown => {
     if (++count > 1_000_000 || depth > 64) throw new Error('恢复内容过大或嵌套异常');
     if (historicalKeys.has(field)) return structuredClone(value);
     if (typeof value === 'string') {
@@ -120,27 +123,41 @@ export function materializeNativeRawRecovery(input: NativeRawRecoveryInput): {
         if (value && !files.has(key)) throw new Error('原恢复点素材缺少经核验的映射');
         return files.get(key) ?? value;
       }
-      if (projectMediaKeys.has(field)) {
+      if (projectMediaKeys.has(field) || (field === 'filePath' && parentField === 'styleReference')) {
         const mapped = files.get(JSON.stringify([root, value]));
         if (mapped !== undefined) return mapped;
       }
-      if (changedIds.some((id) => value === id || value.includes(id))) throw new Error('未知字段包含待重绑的旧分集或画布身份');
-      if ((input.knownAssets ?? input.assets ?? []).some((asset) => value.includes(asset.from))) throw new Error('未知字段包含待重绑的旧素材身份');
+      let nextValue = value;
+      if (nextValue.includes('@asset{')) {
+        nextValue = rewriteAssetMentions(nextValue, (parsed, rawToken) => {
+          if (parsed.kind !== 'project') return rawToken;
+          const targetRoot = parsed.rootRef ?? primaryRoot;
+          const mapped = files.get(JSON.stringify([targetRoot, parsed.relativePath]));
+          if (!mapped) throw new Error('原恢复点素材缺少经核验的映射');
+          return targetRoot === primaryRoot
+            ? formatProjectAssetMentionToken(mapped)
+            : formatProjectAssetMentionToken(mapped, targetRoot);
+        });
+      }
+      if (changedIds.some((id) => nextValue === id || nextValue.includes(id))) throw new Error('未知字段包含待重绑的旧分集或画布身份');
+      if ((input.knownAssets ?? input.assets ?? []).some((asset) => nextValue.includes(asset.from))) throw new Error('未知字段包含待重绑的旧素材身份');
       // Tauri URL 可把盘符和分隔符百分号编码；查询串不能掩盖需要重绑的绝对路径。
-      let decoded = value;
+      let decoded = nextValue;
       for (let attempt = 0; attempt < 2; attempt++) {
         try { const next = decodeURIComponent(decoded); if (next === decoded) break; decoded = next; } catch { break; }
       }
       const normalized = decoded.replace(/\\/g, '/').toLowerCase().split(/[?#]/, 1)[0];
       if (changedFiles.some((item) => item.rootRef === root && (decoded === item.from
         || normalized.endsWith('/' + item.from.toLowerCase())))) throw new Error('未知或绝对路径需要重新绑定，无法安全恢复');
-      return value;
+      return nextValue;
     }
-    if (Array.isArray(value)) return value.map((item) => visit(item, root, field, depth + 1));
+    if (Array.isArray(value)) return value.map((item) => visit(item, root, field, depth + 1, parentField));
     if (!value || typeof value !== 'object') return value;
     if (![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw new Error('恢复内容包含不支持的对象');
     const record = value as Record<string, unknown>;
     const bound = typeof record.storageRootRef === 'string' ? record.storageRootRef : root;
+    const maskRoot = typeof record.mattingMaskStorageRootRef === 'string' ? record.mattingMaskStorageRootRef : bound;
+    const annotationRoot = typeof record.annotationStorageRootRef === 'string' ? record.annotationStorageRootRef : bound;
     const replacements = new Map<string, string>();
     for (const [idKey, pathKey] of [['assetId', 'relativePath'], ['imageAssetId', 'imageRelativePath']] as const) {
       const id = record[idKey], replacement = typeof id === 'string' ? assets.get(id) : undefined;
@@ -152,15 +169,20 @@ export function materializeNativeRawRecovery(input: NativeRawRecoveryInput): {
       }
     }
     if ((typeof record.assetId === 'string' && record.assetId || typeof record.imageAssetId === 'string' && record.imageAssetId)
-      && ['relativePath', 'imageRelativePath', 'videoUrl', 'imageUrl', 'audioUrl', 'output'].some((key) => typeof record[key] === 'string'
+      && ['relativePath', 'imageRelativePath', 'videoUrl', 'imageUrl', 'audioUrl', 'output', 'url', 'sourceUrl', 'thumbnailUrl'].some((key) => typeof record[key] === 'string'
         && files.has(JSON.stringify([bound, record[key]])) && files.get(JSON.stringify([bound, record[key]])) !== record[key])
       && !replacements.size) {
       throw new Error('恢复素材路径变化但原索引身份仍被引用，无法安全重绑');
     }
     const localizedPrimary = replacements.has('imageAssetId');
+    const nextParent = field === 'value' && parentField === 'styleReference' ? 'styleReference' : field;
     return Object.fromEntries(Object.entries(record).filter(([key]) => !(replacements.size && key === 'assetSource'))
-      .map(([key, entry]) => [localizedPrimary && key === 'imageAssetId' ? 'assetId' : localizedPrimary && key === 'imageRelativePath' ? 'relativePath' : key,
-        replacements.has(key) ? replacements.get(key) : visit(entry, bound, key, depth + 1)]));
+      .map(([key, entry]) => {
+        const entryRoot = key === 'mattingMaskRelativePath' || key === 'mattingMask' ? maskRoot
+          : key === 'annotationRelativePath' || key === 'annotation' ? annotationRoot : bound;
+        return [localizedPrimary && key === 'imageAssetId' ? 'assetId' : localizedPrimary && key === 'imageRelativePath' ? 'relativePath' : key,
+          replacements.has(key) ? replacements.get(key) : visit(entry, entryRoot, key, depth + 1, nextParent)];
+      }));
   };
   const remapStory = (raw: typeof original.content.storyGraph) => {
     if (!raw) return raw;

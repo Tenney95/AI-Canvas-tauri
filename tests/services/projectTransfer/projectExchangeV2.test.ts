@@ -256,4 +256,31 @@ describe('跨规范三方合并', () => {
     const choices = Object.fromEntries(plan.changes.map((change) => [change.id, change.kind === 'canvas' ? 'incoming' : 'local']));
     expect(() => resolveProjectMergeV2(plan, choices as Record<string, 'local' | 'incoming'>)).toThrow();
   });
+
+  it('双方在共同基线上并发新增不同节点时自动按锚点归并画布成员顺序', async () => {
+    const makeNode = (id: string, text: string): ProjectExchangeEntityV2 => ({
+      kind: 'node',
+      scopeId: 'canvas',
+      id,
+      data: { type: 'source-text', data: { type: 'source-text', output: text } },
+      references: [],
+    });
+    const base = standalone();
+    base.entities.push(makeNode('n1', '基线节点'));
+    base.entities.find((entity) => entity.kind === 'canvas')!.data.nodesIds = ['n1'];
+    const baseNormalized = references(base);
+
+    const local = structuredClone(baseNormalized);
+    local.entities.push(makeNode('n-local', '本机新增'));
+    local.entities.find((entity) => entity.kind === 'canvas')!.data.nodesIds = ['n1', 'n-local'];
+
+    const incoming = structuredClone(baseNormalized);
+    incoming.entities.push(makeNode('n-incoming', '对方新增'));
+    incoming.entities.find((entity) => entity.kind === 'canvas')!.data.nodesIds = ['n1', 'n-incoming'];
+
+    const plan = await buildProjectMergePlanV2(baseNormalized, references(local), references(incoming));
+    expect(plan.changes.some((change) => change.conflict)).toBe(false);
+    const merged = resolveProjectMergeV2(plan, {});
+    expect(merged.entities.find((entity) => entity.kind === 'canvas')!.data.nodesIds).toEqual(['n1', 'n-local', 'n-incoming']);
+  });
 });

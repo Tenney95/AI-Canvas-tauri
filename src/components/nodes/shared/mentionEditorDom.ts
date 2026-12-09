@@ -18,6 +18,11 @@ import { buildShotlistRowMentionId, parseShotlistRowMentionId } from '../../../t
 import { buildComfyRefmodMention, parseComfyRefmodMentions } from '../../../utils/comfyRefmodMention';
 import { comfyRefmodKey } from '../../../utils/comfyRefmod';
 import { resolveVideoThumbnailPoster } from '../../shared/videoThumbnailSource';
+import {
+  decodeAssetMentionPayload,
+  displayNameFromAssetMention,
+  encodeAssetMentionPayload,
+} from '../../../utils/projectAssetMention';
 
 const IS_TAURI = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 export const ZWSP = '\u200B';
@@ -278,7 +283,7 @@ export function serializeDOM(root: HTMLElement): string {
     } else if (element.hasAttribute('data-drama-id')) {
       result += `@drama{${element.getAttribute('data-drama-id') || ''}:${element.getAttribute('data-drama-label') || ''}}`;
     } else if (element.hasAttribute('data-asset-path')) {
-      result += `@asset{${encodeURIComponent(element.getAttribute('data-asset-path') || '')}}`;
+      result += `@asset{${encodeAssetMentionPayload(element.getAttribute('data-asset-path') || '')}}`;
     } else if (element.hasAttribute('data-skill-id')) {
       result += `@skill{${element.getAttribute('data-skill-id') || ''}|${encodeURIComponent(element.getAttribute('data-skill-name') || '')}}`;
     } else if (element.hasAttribute('data-wf-id')) {
@@ -369,16 +374,18 @@ export function syncShotlistReferenceChips(root: HTMLElement, metaMap: Map<strin
 }
 
 export function buildAssetChipEl(path: string, assetUrl?: string): HTMLSpanElement {
-  const name = path.split(/[\\/]/).pop() || 'asset';
-  const isImage = getFileCategory(name) === 'image';
+  const { fileName: name, missing } = displayNameFromAssetMention(path, { encoded: false });
+  const isImage = !missing && getFileCategory(name) === 'image';
+  const displayName = missing ? t('{name}（需重新选择）', { name }) : name;
   const span = document.createElement('span');
   span.className = 'prompt-chip chip-asset';
   span.contentEditable = 'false';
   span.setAttribute('data-asset-path', path);
-  span.title = name;
+  if (missing) span.setAttribute('data-asset-missing', 'true');
+  span.title = displayName;
   span.tabIndex = 0;
   span.setAttribute('role', 'button');
-  if (isImage) span.setAttribute('data-image-ref-key', `asset:${encodeURIComponent(path)}`);
+  if (isImage) span.setAttribute('data-image-ref-key', `asset:${encodeAssetMentionPayload(path)}`);
   const icon = document.createElement('span');
   icon.className = 'prompt-chip-icon';
   if (isImage && assetUrl) {
@@ -388,12 +395,12 @@ export function buildAssetChipEl(path: string, assetUrl?: string): HTMLSpanEleme
     image.alt = '';
     icon.appendChild(image);
   } else {
-    icon.textContent = isImage ? '🖼' : '📄';
+    icon.textContent = missing ? '⚠️' : isImage ? '🖼' : '📄';
   }
   span.appendChild(icon);
   const label = document.createElement('span');
   label.className = 'prompt-chip-id';
-  label.textContent = name.length > 18 ? `${name.slice(0, 16)}…` : name;
+  label.textContent = displayName.length > 18 ? `${displayName.slice(0, 16)}…` : displayName;
   span.appendChild(label);
   return span;
 }
@@ -670,8 +677,7 @@ export function renderPromptToNodes(text: string, metaMap: Map<string, NodeMeta>
   while ((match = regex.exec(text)) !== null) {
     pushText(text.slice(lastIndex, match.index));
     if (match[1] !== undefined) {
-      let path = match[1];
-      try { path = decodeURIComponent(match[1]); } catch { /* 保留原值 */ }
+      const path = decodeAssetMentionPayload(match[1]);
       pushChip(buildAssetChipEl(path), match[0]);
       lastIndex = regex.lastIndex;
     } else if (match[2] !== undefined) {

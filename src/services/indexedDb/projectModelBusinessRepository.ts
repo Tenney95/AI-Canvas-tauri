@@ -27,6 +27,12 @@ function portableReference(value: unknown): void {
       || [...part].some((character) => character.charCodeAt(0) < 32))) fail('non-portable-reference');
 }
 const temporaryMedia = /^(?:blob:|file:|asset:|https?:\/\/asset\.localhost(?:[/:]|$))/i;
+const isVolcengineAssetReferenceUrl = (owner: Record<string, unknown>, field: string, value: string): boolean => (
+  field === 'url'
+  && owner.kind === 'volcengine-asset'
+  && owner.provider === 'volcengine'
+  && /^asset:\/\/(?!localhost(?:[/:]|$))[^/?#\s]+$/i.test(value)
+);
 function persistedStyle(settings: ProjectSettings, previous?: ProjectSettings): void {
   assertProjectModelProjectSettings(settings);
   const reference = settings.visualStyle?.styleReference;
@@ -61,8 +67,10 @@ function canvasReferences(next: unknown, previous: unknown): void {
   const existing = new Set<string>();
   const visit = (value: unknown, collect: boolean): void => {
     if (!value || typeof value !== 'object' || ![Object.prototype, null, Array.prototype].includes(Object.getPrototypeOf(value))) return;
+    const record = value as Record<string, unknown>;
     for (const [field, item] of Object.entries(value)) {
       if (typeof item === 'string' && fields.has(field)) {
+        if (isVolcengineAssetReferenceUrl(record, field, item)) continue;
         const absolute = /^(?:[a-z]:[\\/]|[\\/])/i.test(item) || temporaryMedia.test(item);
         if (absolute) {
           if (collect) existing.add(item); else if (!existing.has(item)) fail('non-portable-canvas-reference');

@@ -541,4 +541,42 @@ describe('原生项目归档文件端口', () => {
     expect(calls[1].includeImportPaths).toEqual(['imports/import-op-root-1/same.png', 'imports/file.png', 'imports/image.png', 'imports/frame.png']);
     expect(JSON.stringify(calls.map((args) => args.includeImportPaths))).not.toMatch(/wrong-root|outside|prompt-only/);
   });
+
+  it('currentStoragePaths 纳入遮罩/标注独立根与可移植 @asset 引用，且导出排除未被引用的孤立冻结副本', async () => {
+    const { capture } = await setup();
+    native.existing.add(physicalRoot);
+    native.existing.add(physicalChild);
+    const orphanFrozen = 'imports/global-11111111-1111-4111-8111-111111111111/stale.png';
+    capture.exchange!.fileBindings.push({ id: 'F-orphan', rootRef: 'A', relativePath: 'stale.png', localRelativePath: orphanFrozen });
+    capture.aggregate.canvases.push({
+      id: 'C',
+      projectId,
+      episodeId: null,
+      storageRootRef: rootB,
+      revisionScope: 'project',
+      epoch: 0,
+      revision: 0,
+      nodes: [{
+        id: 'n-portable',
+        data: {
+          mattingMaskStorageRootRef: rootA,
+          mattingMaskRelativePath: 'imports/mask/m.png',
+          annotationRelativePath: 'imports/anno/a.png',
+          prompt: '使用 @asset{project:imports/prompt-ref/p.png} 与 @asset{project-root:' + rootB + ':imports/sub-ref/s.png}',
+        },
+      }],
+      edges: [],
+      groups: [],
+    });
+
+    const directories = new Map([[rootA, physicalRoot], [rootB, physicalChild]]);
+    const scanned = currentStoragePaths(capture, directories);
+    expect([...scanned.get(rootA)!]).toEqual(expect.arrayContaining(['imports/mask/m.png', 'imports/prompt-ref/p.png']));
+    expect([...scanned.get(rootB)!]).toEqual(expect.arrayContaining(['imports/anno/a.png', 'imports/sub-ref/s.png']));
+
+    await createBoundProjectModelArchiveExportPort(projectId, '').inspectAssets(capture);
+    const calls = native.inspect.mock.calls.map(([args]) => args);
+    expect(calls[0].includeImportPaths).not.toContain(orphanFrozen);
+    expect(calls[0].includeImportPaths).toEqual(expect.arrayContaining(['imports/import-op-root-0/same.png', 'imports/mask/m.png', 'imports/prompt-ref/p.png']));
+  });
 });

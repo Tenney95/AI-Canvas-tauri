@@ -317,6 +317,7 @@ const nodes = {
   "ComfyUI 角色（引用无效）": "ComfyUI 캐릭터(잘못된 참조)",
   "{label} · ComfyUI 角色 · 加载节点 #{node} / 槽位 {slot}{strength}": "{label} · ComfyUI 캐릭터 · 로더 #{node} / 슬롯 {slot}{strength}",
   "{label}（镜头已失效）": "{label}(쇼트 사용 불가)",
+  "{name}（需重新选择）": "{name}(다시 선택 필요)",
   "{count} 图": "이미지 {count}개",
   "{count} 素材": "소재 {count}개",
   "{name} · 文件当前不可用": "{name} · 파일 사용 불가",

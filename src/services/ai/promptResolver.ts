@@ -6,7 +6,8 @@ import { t } from '../../i18n';
 import { isRemoteMediaUrl } from '../../utils/mediaUrl';
 import { getGenerationNodeType } from '../../utils/nodeGeneration';
 import { readFileToDataUrl, getFileCategory, getAssetUrlFromPath } from '../fileService';
-import { isTauriEnv } from '../fs/core';
+import { getNativeProjectOwner, getProjectDataDir, isTauriEnv, joinPath } from '../fs/core';
+import { parseProjectAssetMention, type ParsedProjectAssetMention } from '../../utils/projectAssetMention';
 import { imageUrlReachable, resolveNodeImageUrl, mergeImageWithOverlays } from './imageUtils';
 import { cropImageCell, cropImageByRanges } from '../../components/nodes/shared/image/imageUtils';
 import { parseDramaMentionId } from '../../types/dramaAssets';
@@ -73,15 +74,79 @@ function promptNodeImageUrl(data: BaseNodeData): string | undefined {
   return typeof url === 'string' && url.trim() ? url : undefined;
 }
 
-async function readPromptAssetImage(path: string, name: string, signal?: AbortSignal): Promise<string> {
-  let dataUrl = await readFileToDataUrl(path, signal ? { signal } : undefined);
+async function resolveProjectAssetMentionFilePath(
+  parsed: Extract<ParsedProjectAssetMention, { kind: 'project' }>,
+  projectId: string | null | undefined,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  if (!projectId) return null;
+  if (!parsed.rootRef) {
+    const baseDir = await getProjectDataDir(projectId);
+    signal?.throwIfAborted();
+    return baseDir ? joinPath(baseDir, parsed.relativePath) : null;
+  }
+  const owner = getNativeProjectOwner(projectId);
+  if (!owner || !isTauriEnv()) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const dir = await invoke<string>('resolve_native_project_media_subroot', {
+      projectId: owner,
+      rootRef: parsed.rootRef,
+      create: false,
+    });
+    signal?.throwIfAborted();
+    if (dir) return joinPath(dir, parsed.relativePath);
+  } catch {
+    signal?.throwIfAborted();
+    try {
+      const { readNativeProject } = await import('../indexedDb/nativeProjectRepository');
+      const record = await readNativeProject(owner);
+      signal?.throwIfAborted();
+      if (record?.project.storageRootRef === parsed.rootRef) {
+        const baseDir = await getProjectDataDir(projectId);
+        signal?.throwIfAborted();
+        return baseDir ? joinPath(baseDir, parsed.relativePath) : null;
+      }
+    } catch {
+      signal?.throwIfAborted();
+    }
+  }
+  return null;
+}
+
+async function readPromptAssetImage(
+  rawPayload: string,
+  signal?: AbortSignal,
+  projectId?: string | null,
+): Promise<string> {
+  const parsed = parseProjectAssetMention(rawPayload, { encoded: true });
+  if (parsed.kind === 'missing') {
+    throw new Error(t('参考图引用已失效，请重新选择：{name}', { name: parsed.fileName }));
+  }
+  if (parsed.kind === 'project') {
+    const resolvedPath = await resolveProjectAssetMentionFilePath(parsed, projectId, signal);
+    if (!resolvedPath) {
+      throw new Error(t('参考图引用已失效，请重新选择：{name}', { name: parsed.fileName }));
+    }
+    const dataUrl = await readFileToDataUrl(resolvedPath, signal ? { signal } : undefined);
+    signal?.throwIfAborted();
+    if (!dataUrl) {
+      throw new Error(t('参考图引用已失效，请重新选择：{name}', { name: parsed.fileName }));
+    }
+    return dataUrl;
+  }
+  if (parsed.kind !== 'local') {
+    const name = parsed.kind === 'invalid' ? parsed.fileName : parsed.fileId;
+    throw new Error(t('参考图引用已失效，请重新选择：{name}', { name }));
+  }
+  let dataUrl = await readFileToDataUrl(parsed.path, signal ? { signal } : undefined);
   signal?.throwIfAborted();
   if (!dataUrl && isTauriEnv()) {
     const { readRelocatedAssetImage } = await import('../fs/assetFileMove');
-    dataUrl = await readRelocatedAssetImage(path, signal);
+    dataUrl = await readRelocatedAssetImage(parsed.path, signal);
   }
   signal?.throwIfAborted();
-  if (!dataUrl) throw new Error(t('参考图引用已失效：{name}', { name }));
+  if (!dataUrl) throw new Error(t('参考图引用已失效：{name}', { name: parsed.fileName }));
   return dataUrl;
 }
 
@@ -266,14 +331,17 @@ export async function resolvePromptToChatContent(rawPrompt: string, options?: { 
     }
 
     if (match[1] !== undefined) {
-      let assetPath = match[1];
-      try { assetPath = decodeURIComponent(match[1]); } catch { /* keep raw */ }
-      const assetName = assetPath.split(/[\\/]/).pop() || '';
+      const parsed = parseProjectAssetMention(match[1], { encoded: true });
+      if (parsed.kind === 'missing') {
+        throw new Error(t('参考图引用已失效，请重新选择：{name}', { name: parsed.fileName }));
+      }
+      const assetName = parsed.kind === 'exchange-file' ? parsed.fileId : parsed.fileName;
       if (getFileCategory(assetName) === 'image') {
         const key = `asset:${match[1]}`;
         let idx = imageKeyToIndex.get(key);
         if (idx === undefined) {
-          idx = appendImage(key, { url: await readPromptAssetImage(assetPath, assetName, signal) });
+          const projectId = options?.projectId === undefined ? store.currentProjectId : options.projectId;
+          idx = appendImage(key, { url: await readPromptAssetImage(match[1], signal, projectId) });
         }
         parts.push(`图片${idx}`);
       }
@@ -532,9 +600,18 @@ async function prepareScriptImages(raw: string, store: ReturnType<typeof useAppS
   if (!scripts.length) return { prompt: raw, globalAssets };
 
   const directAssetTokens = new Set(raw.match(/@asset\{[^}\r\n]+\}/g) ?? []);
-  const paths = [...new Set(mentions.flatMap(({ token, reference }) =>
-    reference?.kind === 'asset' && !directAssetTokens.has(token) ? [reference.id] : []))];
   const allowedPaths = new Set<string>();
+  const localPaths: string[] = [];
+  for (const { token, reference } of mentions) {
+    if (reference?.kind !== 'asset' || directAssetTokens.has(token)) continue;
+    const parsed = parseProjectAssetMention(reference.id, { encoded: false });
+    if (parsed.kind === 'project') {
+      allowedPaths.add(reference.id);
+    } else if (parsed.kind === 'local') {
+      localPaths.push(reference.id);
+    }
+  }
+  const paths = [...new Set(localPaths)];
   if (paths.length) {
     const { getAssetIndexesByPaths } = await import('../indexedDbService');
     const owner = store.projects.find(({ id }) => id === store.currentProjectId)?.parentId;
@@ -635,16 +712,27 @@ async function resolvePromptReferences(
   const assetImageMap = new Map<string, string>();
   const assetMediaMap = new Map<string, { kind: 'video' | 'audio'; url: string; filePath: string }>();
   for (const m of rawPrompt.matchAll(/@asset\{([^}]+)\}/g)) {
-    let p = m[1];
-    try { p = decodeURIComponent(m[1]); } catch { /* keep raw */ }
-    const name = p.split(/[\\/]/).pop() || '';
+    const parsed = parseProjectAssetMention(m[1], { encoded: true });
+    if (parsed.kind === 'missing') {
+      throw new Error(t('参考图引用已失效，请重新选择：{name}', { name: parsed.fileName }));
+    }
+    const name = parsed.kind === 'exchange-file' ? parsed.fileId : parsed.fileName;
     const category = getFileCategory(name);
     if (extractMediaReferences && (category === 'video' || category === 'audio') && !assetMediaMap.has(m[1])) {
-      assetMediaMap.set(m[1], { kind: category, url: await getAssetUrlFromPath(p), filePath: p });
-      signal?.throwIfAborted();
+      let resolvedPath: string | null = null;
+      if (parsed.kind === 'project') {
+        resolvedPath = await resolveProjectAssetMentionFilePath(parsed, store.currentProjectId, signal);
+        if (!resolvedPath) throw new Error(t('参考图引用已失效，请重新选择：{name}', { name }));
+      } else if (parsed.kind === 'local') {
+        resolvedPath = parsed.path;
+      }
+      if (resolvedPath) {
+        assetMediaMap.set(m[1], { kind: category, url: await getAssetUrlFromPath(resolvedPath), filePath: resolvedPath });
+        signal?.throwIfAborted();
+      }
     }
     if (category === 'image' && !assetImageMap.has(m[1])) {
-      assetImageMap.set(m[1], await readPromptAssetImage(p, name, signal));
+      assetImageMap.set(m[1], await readPromptAssetImage(m[1], signal, store.currentProjectId));
     }
   }
 

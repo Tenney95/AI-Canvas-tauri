@@ -317,6 +317,7 @@ const nodes = {
   "ComfyUI 角色（引用无效）": "ComfyUI キャラクター（無効な参照）",
   "{label} · ComfyUI 角色 · 加载节点 #{node} / 槽位 {slot}{strength}": "{label} · ComfyUI キャラクター · 読み込みノード #{node} / スロット {slot}{strength}",
   "{label}（镜头已失效）": "{label}（ショット無効）",
+  "{name}（需重新选择）": "{name}（再選択が必要）",
   "{count} 图": "画像 {count} 枚",
   "{count} 素材": "素材 {count} 件",
   "{name} · 文件当前不可用": "{name} · ファイルを利用できません",

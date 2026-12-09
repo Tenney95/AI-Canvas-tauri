@@ -78,6 +78,8 @@ export function createCharacterMediaActions(
         kind: input.kind,
         assetId: sourceNode.data.assetId,
         relativePath: sourceNode.data.relativePath,
+        ...(input.scope === 'project' && typeof sourceNode.data.storageRootRef === 'string' && sourceNode.data.storageRootRef
+          ? { storageRootRef: sourceNode.data.storageRootRef } : {}),
         // 与节点共用同一份本地文件，不复制副本
         filePath: sourceNode.data.filePath,
         imageUrl: sourceNode.data.imageUrl ?? sourceNode.data.thumbnailUrl,
@@ -170,6 +172,7 @@ export function createCharacterMediaActions(
           thumbnailUrl: reference.imageUrl,
           assetId: reference.assetId,
           relativePath: reference.relativePath,
+          ...(scope === 'project' && reference.storageRootRef ? { storageRootRef: reference.storageRootRef } : {}),
           filePath: reference.filePath,
           nodeWidth: 280,
           nodeHeight: 280,
@@ -356,6 +359,8 @@ export function createCharacterMediaActions(
         label: input.label?.trim() || existing?.label || sourceNode.data.label || undefined,
         assetId: sourceNode.data.assetId,
         relativePath: sourceNode.data.relativePath,
+        ...(input.scope === 'project' && typeof sourceNode.data.storageRootRef === 'string' && sourceNode.data.storageRootRef
+          ? { storageRootRef: sourceNode.data.storageRootRef } : {}),
         // 与节点共用同一份本地文件，不复制副本
         filePath: sourceNode.data.filePath,
         audioUrl: sourceNode.data.audioUrl,
@@ -409,6 +414,7 @@ export function createCharacterMediaActions(
           audioUrl: clip.audioUrl,
           assetId: clip.assetId,
           relativePath: clip.relativePath,
+          ...(scope === 'project' && clip.storageRootRef ? { storageRootRef: clip.storageRootRef } : {}),
           filePath: clip.filePath,
           nodeWidth: 260,
           nodeHeight: 160,

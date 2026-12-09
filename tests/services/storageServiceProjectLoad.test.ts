@@ -1416,6 +1416,163 @@ describe('project loading tolerates asset recovery failures', () => {
     }
   });
 
+  it('新项目已有可移植 relativePath 即使缺盘或残留本机地址仍可剥离保存，且方舟 asset:// 引用不被误拒', async () => {
+    const factory = new IDBFactory();
+    const initial = await createNativeProject({
+      name: '导入后编辑项目',
+      projectId: 'p2-33333333-3333-4333-8333-333333333333',
+      canvasId: 'c2-44444444-4444-4444-8444-444444444444',
+    }, { factory });
+    const canvas = initial.canvas!;
+    mocks.getNativeProjectOwner.mockReturnValue(initial.project.id);
+    mocks.getProjectDataDir.mockResolvedValue('C:/项目');
+    mocks.exists.mockResolvedValue(false);
+
+    const record: ProjectSaveData = {
+      id: canvas.id,
+      name: '导入后编辑项目',
+      createdAt: 1,
+      updatedAt: 2,
+      nodes: [{
+        id: 'n-imported',
+        type: 'ai-video',
+        position: { x: 0, y: 0 },
+        data: {
+          type: 'ai-video',
+          relativePath: 'imports/op-root-0/clip.mp4',
+          filePath: 'D:/sender/clip.mp4',
+          videoUrl: 'http://asset.localhost/D%3A%2Fsender%2Fclip.mp4',
+          thumbnailUrl: 'file:///D:/sender/thumb.png',
+          videoReferences: [{
+            id: 'vref-1',
+            kind: 'volcengine-asset',
+            provider: 'volcengine',
+            assetId: 'asset-volc-001',
+            url: 'asset://asset-volc-001',
+            name: '方舟角色',
+          }],
+        },
+      }],
+      edges: [],
+      groups: [],
+      dramaAssets: normalizeDramaAssetLibrary({
+        characters: [{
+          id: 'char-1',
+          kind: 'character',
+          name: '导入角色',
+          relativePath: 'imports/op-root-0/char.png',
+          filePath: 'D:/sender/char.png',
+          imageUrl: 'http://asset.localhost/D%3A%2Fsender%2Fchar.png',
+          referenceImages: [{
+            id: 'ref-1',
+            kind: 'primary',
+            relativePath: 'imports/op-root-0/char.png',
+            filePath: 'D:/sender/char.png',
+            imageUrl: 'http://asset.localhost/D%3A%2Fsender%2Fchar.png',
+            createdAt: 1,
+            updatedAt: 1,
+          }],
+          createdAt: 1,
+          updatedAt: 1,
+        }],
+      }),
+    };
+
+    const serialized = await serializeProjectRecord(record);
+    await expect(saveNativeProjectView({
+      projectId: initial.project.id,
+      expectedProjectEpoch: initial.project.epoch,
+      canvasId: canvas.id,
+      episodeId: null,
+      expectedCanvasEpoch: canvas.epoch,
+      expectedCanvasRevision: canvas.revision,
+      document: {
+        nodes: serialized.nodes as unknown[],
+        edges: serialized.edges as unknown[],
+        groups: (serialized.groups ?? []) as unknown[],
+      },
+      shared: { expectedRevisions: { assets: 0 }, patch: { dramaAssets: serialized.dramaAssets } },
+    }, { factory })).resolves.toBeDefined();
+
+    const saved = (await readNativeProjectCapture(initial.project.id, { factory }))!;
+    const savedNode = saved.aggregate.canvases[0].nodes[0] as { data: Record<string, unknown> };
+    expect(savedNode.data.relativePath).toBe('imports/op-root-0/clip.mp4');
+    expect(savedNode.data.filePath).toBeUndefined();
+    expect(savedNode.data.videoUrl).toBe('imports/op-root-0/clip.mp4');
+    expect(savedNode.data.thumbnailUrl).toBeUndefined();
+    expect(savedNode.data.videoReferences).toMatchObject([{ kind: 'volcengine-asset', url: 'asset://asset-volc-001' }]);
+    const savedChar = saved.aggregate.content.dramaAssets?.characters[0];
+    expect(savedChar?.relativePath).toBe('imports/op-root-0/char.png');
+    expect(savedChar?.filePath).toBeUndefined();
+    expect(savedChar?.referenceImages?.[0].filePath).toBeUndefined();
+  });
+
+  it('新项目节点遮罩与标注使用独立可移植相对路径往返，并在清空后不再复活', async () => {
+    mocks.getNativeProjectOwner.mockReturnValue('native-owner');
+    mocks.getProjectDataDir.mockResolvedValue('/project/data');
+    mocks.exists.mockResolvedValue(true);
+
+    const record: ProjectSaveData = {
+      id: 'native-canvas',
+      name: '遮罩标注往返',
+      createdAt: 1,
+      updatedAt: 2,
+      edges: [],
+      nodes: [{
+        id: 'n-overlay',
+        type: 'ai-image',
+        data: {
+          type: 'ai-image',
+          relativePath: 'media/base.png',
+          filePath: '/project/data/media/base.png',
+          imageUrl: 'asset://localhost/project/data/media/base.png',
+          mattingMaskRelativePath: 'media/mask.png',
+          mattingMask: 'asset://localhost/project/data/media/mask.png',
+          annotationRelativePath: 'media/anno.png',
+          annotation: 'asset://localhost/project/data/media/anno.png',
+        },
+      }],
+    };
+
+    const serialized = await serializeProjectRecord(record);
+    const savedData = (serialized.nodes as Array<{ data: Record<string, unknown> }>)[0].data;
+    expect(savedData).toMatchObject({
+      relativePath: 'media/base.png',
+      mattingMaskRelativePath: 'media/mask.png',
+      mattingMask: 'media/mask.png',
+      annotationRelativePath: 'media/anno.png',
+      annotation: 'media/anno.png',
+    });
+
+    const restored = await restoreProjectRecord(serialized);
+    const restoredData = (restored.nodes as Array<{ data: Record<string, unknown> }>)[0].data;
+    expect(restoredData).toMatchObject({
+      mattingMaskRelativePath: 'media/mask.png',
+      mattingMask: 'asset://localhost/project/data/media/mask.png',
+      annotationRelativePath: 'media/anno.png',
+      annotation: 'asset://localhost/project/data/media/anno.png',
+    });
+
+    // 清空遮罩和标注后再次保存，应同步清除独立路径字段，重开后不复活。
+    const clearedRecord: ProjectSaveData = {
+      ...restored,
+      nodes: [{
+        ...(restored.nodes as Array<Record<string, unknown>>)[0],
+        data: {
+          ...restoredData,
+          mattingMask: undefined,
+          annotation: undefined,
+        },
+      }],
+    };
+    const clearedSerialized = await serializeProjectRecord(clearedRecord);
+    const clearedData = (clearedSerialized.nodes as Array<{ data: Record<string, unknown> }>)[0].data;
+    expect(clearedData.mattingMask).toBeUndefined();
+    expect(clearedData.mattingMaskRelativePath).toBeUndefined();
+    expect(clearedData.annotation).toBeUndefined();
+    expect(clearedData.annotationRelativePath).toBeUndefined();
+  });
+
   registerInlineMediaTests(mocks);
 
   it('persists the last successfully opened project in metadata', async () => {

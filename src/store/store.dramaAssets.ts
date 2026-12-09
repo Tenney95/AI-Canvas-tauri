@@ -304,6 +304,7 @@ function applyDramaAssetImageSync(
     assetId: node?.data?.assetId as string | undefined,
     relativePath: node?.data?.relativePath as string | undefined,
     filePath: node?.data?.filePath as string | undefined,
+    ...(typeof node?.data?.storageRootRef === 'string' && node.data.storageRootRef ? { storageRootRef: node.data.storageRootRef } : {}),
   };
   let changed = false;
 

@@ -138,3 +138,20 @@ it('视频批次和原生回执的输入身份能区分一层参考图的变化'
   expect(changed.batch).not.toBe(initial.batch);
   expect(changed.native).not.toBe(initial.native);
 });
+
+it('脚本中的可移植 @asset{project:...} 识别为有效参考图，@asset{missing:...} 降级为需重新选择而不读取本机文件', async () => {
+  const { referencedScripts } = await import('../../src/services/ai/scriptImageReferences');
+  const scriptNode = node('script', 'ai-markdown', {
+    output: '参考 @asset{project:media%2Fhero.png} 与 @asset{missing:old.png}',
+  });
+  const scriptsList = referencedScripts('@{script:剧本}', [scriptNode]);
+  expect(scriptsList).toHaveLength(1);
+  expect(scriptsList[0].mentions[0]).toMatchObject({
+    label: 'hero.png',
+    reference: { kind: 'asset', id: 'project:media/hero.png', label: 'hero.png' },
+  });
+  expect(scriptsList[0].mentions[1]).toMatchObject({
+    label: 'old.png（需重新选择）',
+    reference: undefined,
+  });
+});

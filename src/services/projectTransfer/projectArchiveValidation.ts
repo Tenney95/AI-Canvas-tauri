@@ -15,26 +15,34 @@ export function sanitizeLegacyArchiveProject(record: ProjectSaveData): ProjectSa
   if (record.series !== undefined) record = { ...record, series: normalizeProjectSeriesInfo(record.series) };
   if (record.parentId && record.series?.storyGraph) throw new Error('分集归档不能持有所属剧集的故事图');
   let count = 0;
-  const visit = (value: unknown, key = '', depth = 0): unknown => {
+  const isVolcengineAssetReferenceUrl = (owner: Record<string, unknown> | undefined, field: string, value: string): boolean => (
+    field === 'url'
+    && owner?.kind === 'volcengine-asset'
+    && owner?.provider === 'volcengine'
+    && /^asset:\/\/(?!localhost(?:[/:]|$))[^/?#\s]+$/i.test(value)
+  );
+  const visit = (value: unknown, key = '', depth = 0, owner?: Record<string, unknown>): unknown => {
     if (++count > 1_000_000 || depth > 32) throw new Error('项目记录嵌套或数量超过上限');
     if (typeof value === 'string') {
-      if (['relativePath', 'imageRelativePath', 'directorCaptureRelativePaths'].includes(key)) {
+      if (['relativePath', 'imageRelativePath', 'mattingMaskRelativePath', 'annotationRelativePath', 'directorCaptureRelativePaths'].includes(key)) {
         if (value) safeExchangePath(value);
       } else if (/(?:paths?|directory|folder)$/i.test(key) && /^(?:[a-z]:[\\/]|\\\\|\/)/i.test(value)) {
         throw new Error('旧项目包包含不安全的本机路径');
       }
-      if (['url', 'imageUrl', 'videoUrl', 'audioUrl', 'output', 'directorCaptureUrls'].includes(key)
+      if (['url', 'imageUrl', 'videoUrl', 'audioUrl', 'output', 'thumbnailUrl', 'sourceUrl', 'directorCaptureUrls', 'mattingMask', 'annotation'].includes(key)
+        && !isVolcengineAssetReferenceUrl(owner, key, value)
         && /^(?:file:|asset:|blob:|https?:\/\/(?:asset\.localhost|tauri\.localhost)|[a-z]:[\\/]|\\\\)/i.test(value)) return undefined;
       if (key === 'status' && ['loading', 'generating', 'running', 'pending', 'polling'].includes(value)) return 'idle';
       return value;
     }
-    if (Array.isArray(value)) return value.map((item) => visit(item, key, depth + 1)).filter((item) => item !== undefined);
+    if (Array.isArray(value)) return value.map((item) => visit(item, key, depth + 1, owner)).filter((item) => item !== undefined);
     if (!value || typeof value !== 'object') return value;
-    return Object.fromEntries(Object.entries(value).flatMap(([field, item]) => {
+    const record = value as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(record).flatMap(([field, item]) => {
       const normalized = field.replace(/[_-]/g, '').toLowerCase();
       if (['proto', 'prototype', 'constructor'].includes(normalized)) throw new Error('项目记录包含无效对象字段');
       if (privateFields.has(normalized)) return [];
-      const next = visit(item, field, depth + 1);
+      const next = visit(item, field, depth + 1, record);
       return next === undefined ? [] : [[field, next]];
     }));
   };

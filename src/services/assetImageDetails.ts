@@ -6,8 +6,9 @@ import { findImageHistoryByReferences, getAssetCleanupTime, getNodeHistoryEntrie
 import { getFileCategory, type AssetFileEntry } from './fileService';
 import type { AssetImageLoadedDetails, AssetImageReferenceView } from '../types/assetImage';
 import { findSavedAssetImage, identifyAssetImage, resolveAssetImageReferences } from './fs/assetImageMetadata';
-import { isTauriEnv } from './fs/core';
-import { convertFileSrc } from '@tauri-apps/api/core';
+import { getNativeProjectOwner, getProjectDataDir, isTauriEnv, joinPath } from './fs/core';
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { parseProjectAssetMention } from '../utils/projectAssetMention';
 import { parseDramaMentionId, type DramaAssetLibrary } from '../types/dramaAssets';
 import { resolveDramaActionMediaRef, resolveDramaAssetImageRef } from './dramaAssetPrompt';
 import { bestNodeThumb } from '../components/nodes/shared/mentionEditorDom';
@@ -173,12 +174,38 @@ export async function resolvePromptImageReferences(
   while ((match = regex.exec(prompt)) !== null) {
     if (options?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     if (match[1] !== undefined) {
-      let path = match[1];
-      try { path = decodeURIComponent(match[1]); } catch { /* 保留原值 */ }
-      const name = path.split(/[\\/]/).pop() || '参考图';
-      if (getFileCategory(name) === 'image') {
-        const url = safeLocalAssetUrl(path) || path;
-        appendReference(`prompt-ref-asset:${path}`, name, url);
+      const parsed = parseProjectAssetMention(match[1], { encoded: true });
+      if (parsed.kind === 'project') {
+        const name = parsed.fileName || '参考图';
+        if (getFileCategory(name) === 'image' && projectId) {
+          let resolvedPath: string | undefined;
+          if (!parsed.rootRef) {
+            const baseDir = await getProjectDataDir(projectId);
+            if (baseDir) resolvedPath = joinPath(baseDir, parsed.relativePath);
+          } else if (IS_TAURI) {
+            const owner = getNativeProjectOwner(projectId);
+            if (owner) {
+              try {
+                const subDir = await invoke<string>('resolve_native_project_media_subroot', {
+                  projectId: owner,
+                  rootRef: parsed.rootRef,
+                  create: false,
+                });
+                if (subDir) resolvedPath = joinPath(subDir, parsed.relativePath);
+              } catch { /* ignore unavailable subroot in preview */ }
+            }
+          }
+          if (resolvedPath) {
+            const url = safeLocalAssetUrl(resolvedPath) || resolvedPath;
+            appendReference(`prompt-ref-asset:${parsed.value}`, name, url);
+          }
+        }
+      } else if (parsed.kind === 'local') {
+        const name = parsed.fileName || '参考图';
+        if (getFileCategory(name) === 'image') {
+          const url = safeLocalAssetUrl(parsed.path) || parsed.path;
+          appendReference(`prompt-ref-asset:${parsed.path}`, name, url);
+        }
       }
     } else if (match[2] !== undefined) {
       const dramaId = match[2];

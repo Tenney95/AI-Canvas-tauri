@@ -36,8 +36,77 @@ function label(encoded: string): string {
 }
 const geometry = ['position', 'parentId', 'extent', 'expandParent'];
 const dimensions = ['width', 'height', 'style'];
-const output = ['relativePath', 'imageRelativePath', 'imageUrl', 'videoUrl', 'audioUrl', 'url', 'output', 'outputs',
-  'directorScene', 'directorPrevisScene', 'directorResultManifest', 'directorCaptureUrls', 'storyboardOverrides', 'status'];
+const output = ['relativePath', 'imageRelativePath', 'mattingMaskRelativePath', 'mattingMaskStorageRootRef',
+  'annotationRelativePath', 'annotationStorageRootRef', 'mattingMask', 'annotation', 'imageUrl', 'videoUrl', 'audioUrl', 'url', 'output', 'outputs',
+  'directorScene', 'directorPrevisScene', 'directorResultManifest', 'directorCaptureUrls', 'directorCaptureRelativePaths', 'storyboardOverrides', 'status'];
+const canvasMemberFields = new Map<string, ProjectExchangeEntityV2['kind']>([
+  [slot('field', 'nodesIds'), 'node'],
+  [slot('field', 'edgesIds'), 'edge'],
+  [slot('field', 'groupsIds'), 'group'],
+]);
+
+function stringList(value: ProjectExchangeValue | undefined): string[] | null {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string') ? value as string[] : null;
+}
+
+/** 双方基于共同版本独立新增或删改画布成员且不冲突重排时，按共同锚点合并，同位新增本机排在对方之前。 */
+function mergeCanvasMemberOrder(base: readonly string[], local: readonly string[], incoming: readonly string[],
+  allowed?: ReadonlySet<string>): string[] | null {
+  const baseSet = new Set(base), localSet = new Set(local), incomingSet = new Set(incoming);
+  const survivingBase = base.filter((id) => localSet.has(id) && incomingSet.has(id));
+  const localOrder = local.filter((id) => survivingBase.includes(id));
+  const incomingOrder = incoming.filter((id) => survivingBase.includes(id));
+  const localReordered = !equal(localOrder, survivingBase);
+  const incomingReordered = !equal(incomingOrder, survivingBase);
+  if (localReordered && incomingReordered && !equal(localOrder, incomingOrder)) return null;
+  const anchorOrder = incomingReordered && !localReordered ? incomingOrder : localOrder;
+  const splitBuckets = (list: readonly string[]) => {
+    const before = new Map<string, string[]>();
+    const tail: string[] = [];
+    let pending: string[] = [];
+    for (const id of list) {
+      if (baseSet.has(id)) {
+        if (pending.length) {
+          before.set(id, [...(before.get(id) ?? []), ...pending]);
+          pending = [];
+        }
+      } else {
+        pending.push(id);
+      }
+    }
+    if (pending.length) tail.push(...pending);
+    return { before, tail };
+  };
+  const localBuckets = splitBuckets(local);
+  const incomingBuckets = splitBuckets(incoming);
+  const merged: string[] = [];
+  const seen = new Set<string>();
+  const push = (id: string) => {
+    if (seen.has(id) || (allowed && !allowed.has(id))) return;
+    seen.add(id);
+    merged.push(id);
+  };
+  const anchorIndex = new Map(anchorOrder.map((id, index) => [id, index]));
+  const baseAnchors = base.filter((id) => !anchorIndex.has(id));
+  for (const id of anchorOrder) {
+    for (const item of localBuckets.before.get(id) ?? []) push(item);
+    for (const item of incomingBuckets.before.get(id) ?? []) push(item);
+    push(id);
+  }
+  for (const removedBase of baseAnchors) {
+    for (const item of localBuckets.before.get(removedBase) ?? []) push(item);
+    for (const item of incomingBuckets.before.get(removedBase) ?? []) push(item);
+    if (allowed?.has(removedBase)) push(removedBase);
+  }
+  for (const item of localBuckets.tail) push(item);
+  for (const item of incomingBuckets.tail) push(item);
+  if (allowed) {
+    for (const id of local) push(id);
+    for (const id of incoming) push(id);
+    for (const id of allowed) push(id);
+  }
+  return merged;
+}
 function slots(entity: ProjectExchangeEntityV2): Slots {
   if (entity.kind === 'file' || entity.kind === 'edge') return new Map([[group.whole, entity.data]]);
   const result: Slots = new Map();
@@ -95,7 +164,13 @@ export async function buildProjectMergePlanV2(base: AnyProjectExchangeSnapshot |
   const bi = index(b), li = index(l), ri = index(r), changes: ProjectMergeChangeV2[] = [];
   const add = (entity: ProjectExchangeEntityV2, encoded: string, bv: ProjectExchangeValue | undefined, lv: ProjectExchangeValue | undefined, rv: ProjectExchangeValue | undefined) => {
     if (equal(lv, rv)) return;
-    const automatic = b ? equal(lv, bv) ? 'incoming' : equal(rv, bv) ? 'local' : undefined : undefined;
+    let automatic: ProjectMergeSideV2 | undefined = b ? equal(lv, bv) ? 'incoming' : equal(rv, bv) ? 'local' : undefined : undefined;
+    if (!automatic && b && entity.kind === 'canvas' && canvasMemberFields.has(encoded)) {
+      const baseList = stringList(bv), localList = stringList(lv), incomingList = stringList(rv);
+      if (baseList && localList && incomingList && mergeCanvasMemberOrder(baseList, localList, incomingList)) {
+        automatic = 'local';
+      }
+    }
     const entityKey = key(entity);
     changes.push({ id: JSON.stringify([entityKey, encoded]), entityKey, kind: entity.kind, scopeId: entity.scopeId,
       field: label(encoded), slot: encoded, base: bv, local: lv, incoming: rv, conflict: !automatic, ...(automatic ? { automatic } : {}) });
@@ -131,6 +206,37 @@ export function resolveProjectMergeV2(plan: ProjectMergePlanV2, choices: Readonl
     pending.set(change.entityKey, values);
   }
   for (const [id, values] of pending) { const entity = byKey.get(id); if (!entity) throw new Error('合并结构不完整'); byKey.set(id, assemble(entity, values)); }
+  // 仅对双方相对 base 并发修改且自动合并（未被用户显式覆盖）的画布成员列表应用三方锚点归并；
+  // 显式选择某侧列表时保持该侧原值，由 parseProjectExchangeSnapshotV2 严格校验成员完整性。
+  const autoMergedCanvasMembers = new Set<string>();
+  for (const change of plan.changes) {
+    if (change.kind === 'canvas' && canvasMemberFields.has(change.slot) && change.automatic && choices[change.id] === undefined
+      && plan.base && !equal(change.local, change.base) && !equal(change.incoming, change.base)) {
+      autoMergedCanvasMembers.add(change.id);
+    }
+  }
+  for (const [id, entity] of byKey) {
+    if (entity.kind !== 'canvas') continue;
+    const baseCanvas = plan.base?.entities.find((item) => item.kind === 'canvas' && item.scopeId === entity.scopeId && item.id === entity.id);
+    const localCanvas = local.get(id);
+    const incomingCanvas = incoming.get(id);
+    let data = entity.data;
+    for (const [encoded, memberKind] of canvasMemberFields) {
+      if (!autoMergedCanvasMembers.has(JSON.stringify([id, encoded]))) continue;
+      const [, fieldName] = JSON.parse(encoded) as [string, string];
+      const allowed = new Set([...byKey.values()].filter((item) => item.kind === memberKind && item.scopeId === entity.id).map((item) => item.id));
+      const baseIds = stringList(baseCanvas?.data[fieldName]);
+      const localIds = stringList(localCanvas?.data[fieldName]);
+      const incomingIds = stringList(incomingCanvas?.data[fieldName]);
+      const merged = baseIds && localIds && incomingIds
+        ? mergeCanvasMemberOrder(baseIds, localIds, incomingIds, allowed)
+        : null;
+      if (merged) {
+        data = { ...data, [fieldName]: merged };
+      }
+    }
+    if (data !== entity.data) byKey.set(id, { ...entity, data });
+  }
   const entities = [...byKey.values()], media = new Map([...plan.local.media, ...plan.incoming.media].map((item) => [item.id, item]));
   const used = new Set(entities.filter((item) => item.kind === 'file').map((item) => item.data.mediaId));
   const historicalTargets = [...new Map([...plan.local.historicalTargets, ...plan.incoming.historicalTargets]

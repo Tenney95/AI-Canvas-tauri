@@ -979,7 +979,7 @@ function noteSaveFailure(
   set({ autoSaveFailure: next });
   if (shouldNotify) {
     const prefix = count > 1 ? t('自动保存已连续失败 {count} 次', { count }) : t('自动保存失败');
-    get().showToast(t('{prefix}：{reason}。请手动保存 (Ctrl+S) 或导出项目备份', { prefix, reason: params.reason }), 'error');
+    get().showToast(t('{prefix}：{reason}。请先排查报错原因再按 Ctrl+S 重试保存；保存恢复前请勿直接关闭窗口', { prefix, reason: params.reason }), 'error');
   }
   return next;
 }

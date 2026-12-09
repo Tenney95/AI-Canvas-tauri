@@ -14,6 +14,7 @@ import { assertNativeFileMissing, type NativeMissingAssetProof } from '../native
 import { configValuesEqual } from '../configPatch';
 import { nativeChatImagePaths, parseChatImageReferences } from '../../utils/chatImageReference';
 import { isNativeEpisodeScriptVersionPath } from '../../utils/manuscriptFileReference';
+import { ASSET_MENTION_PATTERN, parseProjectAssetMention } from '../../utils/projectAssetMention';
 import { publishNativeProjectImportAssets, type NativeProjectImportTransfer } from './nativeProjectImportTransfer';
 
 interface SourceRoot { rootRef: string; directory: string }
@@ -76,7 +77,8 @@ function headFiles(exchange: ProjectModelTransferExchange | null) {
   if (head?.canonicalVersion !== 2) throw new Error('本机传输状态缺少完整 canonical2 head');
   return { exchange, snapshot: head.snapshot, files: readProjectArchiveV4Files(head.snapshot) };
 }
-const pathFields = new Set(['relativePath', 'imageRelativePath', 'directorCaptureRelativePaths']);
+const pathFields = new Set(['relativePath', 'imageRelativePath', 'mattingMaskRelativePath', 'annotationRelativePath', 'directorCaptureRelativePaths']);
+const frozenImportCopyPath = /^imports\/(?:global|asset-refs|missing-backup)-[a-f0-9-]{36}\//i;
 interface StoragePathOrigin { location: string; fieldPath: string }
 const storagePathKey = (rootRef: string, path: string) => JSON.stringify([rootRef, path]);
 /** 只读领域文件字段；新生成且尚未登记进 head 的 imports 文件也属于当前作品。 */
@@ -97,6 +99,10 @@ export function currentStoragePaths(capture: ProjectModelTransferCapture, direct
     const key = storagePathKey(rootRef, path);
     if (!origins?.has(key)) origins?.set(key, { location, fieldPath });
   };
+  const primary = projectModelArchiveStorageContext(capture).primary;
+  const sortedDirectories = [...directories.entries()]
+    .map(([rootRef, dir]) => [rootRef, dir.replace(/\\/g, '/').replace(/\/$/, '')] as const)
+    .sort((left, right) => right[1].length - left[1].length);
   const sourceKinds: Record<string, string> = { nodes: '节点', shotlistRows: '镜头', characters: '角色', scenes: '场景', props: '道具',
     referenceImages: '参考图', voiceClips: '音色', actions: '动作', media: '动作素材' };
   const walk = (value: unknown, rootRef: string, field = '', location = projectLocation, fieldPath = ''): void => {
@@ -110,6 +116,26 @@ export function currentStoragePaths(capture: ProjectModelTransferCapture, direct
         }
       }
       if (relative) add(rootRef, relative, location, fieldPath);
+      if (value.includes('@asset{')) {
+        for (const match of value.matchAll(ASSET_MENTION_PATTERN)) {
+          const parsed = parseProjectAssetMention(match[1], { encoded: true });
+          if (parsed.kind === 'project') {
+            const targetRoot = parsed.rootRef ?? primary;
+            if (!directories.has(targetRoot)) throw new Error('当前素材引用的根不属于项目');
+            add(targetRoot, safeExchangePath(parsed.relativePath), location, fieldPath);
+          } else if (parsed.kind === 'local') {
+            const absolute = parsed.path.replace(/\\/g, '/');
+            for (const [dirRoot, directory] of sortedDirectories) {
+              if (directory && (/^[a-z]:\//i.test(directory)
+                ? absolute.toLowerCase().startsWith(directory.toLowerCase() + '/')
+                : absolute.startsWith(directory + '/'))) {
+                add(dirRoot, safeExchangePath(absolute.slice(directory.length + 1)), location, fieldPath);
+                break;
+              }
+            }
+          }
+        }
+      }
       return;
     }
     if (Array.isArray(value)) { value.forEach((item, index) => walk(item, rootRef, field, location, `${fieldPath}[${index}]`)); return; }
@@ -121,9 +147,15 @@ export function currentStoragePaths(capture: ProjectModelTransferCapture, direct
     }
     const bound = typeof row.storageRootRef === 'string' ? row.storageRootRef : rootRef;
     if (!directories.has(bound)) throw new Error('当前素材引用的根不属于项目');
-    for (const [key, item] of Object.entries(row)) walk(item, bound, key, location, fieldPath ? `${fieldPath}.${key}` : key);
+    const maskRoot = typeof row.mattingMaskStorageRootRef === 'string' ? row.mattingMaskStorageRootRef : bound;
+    const annotationRoot = typeof row.annotationStorageRootRef === 'string' ? row.annotationStorageRootRef : bound;
+    if (!directories.has(maskRoot) || !directories.has(annotationRoot)) throw new Error('当前素材引用的根不属于项目');
+    for (const [key, item] of Object.entries(row)) {
+      const targetRoot = key === 'mattingMaskRelativePath' ? maskRoot
+        : key === 'annotationRelativePath' ? annotationRoot : bound;
+      walk(item, targetRoot, key, location, fieldPath ? `${fieldPath}.${key}` : key);
+    }
   };
-  const primary = projectModelArchiveStorageContext(capture).primary;
   walk(capture.aggregate.content, primary); walk(capture.aggregate.project.defaultSettings, primary, '', projectLocation, 'defaultSettings');
   for (const content of capture.aggregate.episodeContents) walk(content, content.storageRootRef, '', ownerLocation(content.episodeId));
   for (const episode of capture.aggregate.episodes) walk(episode.settingsPolicy,
@@ -374,6 +406,9 @@ function createArchiveFilePort(directory: (relative: string, create?: boolean) =
             && !options.frozenPaths?.some((item) => item.rootRef === root.rootRef && item.path === path)) return false;
           // 旧版 head 曾自动收录共享缓存，单独的文件绑定不能证明它仍在使用。
           if (options.currentFilesOnly || sharedSyncPath.test(path)) return false;
+          // 已脱离引用的全局/参考图/缺失备份冻结副本不再进入新包；续办操作仍按原冻结清单核对。
+          if (frozenImportCopyPath.test(path)
+            && !options.frozenPaths?.some((item) => item.rootRef === root.rootRef && item.path === path)) return false;
           const [folder, fileName, nested] = path.split('/');
           // 工作台资料只靠磁盘列表发现，回收后的旧 head 附件无需重新出现。冻结的原操作仍核验原件。
           return !(root.rootRef === primary && folder === OUTLINE_DOCUMENT_DIRECTORY

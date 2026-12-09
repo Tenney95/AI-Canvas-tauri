@@ -3,7 +3,8 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import type { PromptSubmitShortcut, WorkflowIONodeType } from '../../../types';
 import { resolvePromptEnterAction } from '../../../utils/promptSubmitShortcut';
 import { useAppStore, type AppState } from '../../../store/useAppStore';
-import type { AssetFileEntry } from '../../../services/fileService';
+import { getNativeProjectOwner, type AssetFileEntry } from '../../../services/fileService';
+import { formatProjectAssetMentionValue, splitNativeSubrootRelativePath } from '../../../utils/projectAssetMention';
 import { readMentionTextSelection } from './mentionEditorTextSelection';
 import {
   captureMentionEditorSelection,
@@ -618,13 +619,19 @@ export function useMentionInputActions({
       if (!isCurrentEditorOwner()) return;
       restoreMentionCursor();
       if (!deleteAtChar()) return;
-      const { path, assetUrl } = file;
-      insertChipAtSelection(() => buildAssetChipEl(path, assetUrl));
+      let mentionPath = file.path;
+      if (currentProjectId && getNativeProjectOwner(currentProjectId) && file.source === 'project' && file.relativePath) {
+        const portable = splitNativeSubrootRelativePath(file.relativePath);
+        if (portable) {
+          mentionPath = formatProjectAssetMentionValue(portable.relativePath, portable.rootRef);
+        }
+      }
+      insertChipAtSelection(() => buildAssetChipEl(mentionPath, file.assetUrl));
       setShowAssetPicker(false);
       setShowMention(false);
       setMentionQuery('');
     },
-    [isCurrentEditorOwner, restoreMentionCursor, deleteAtChar, insertChipAtSelection, setShowAssetPicker, setShowMention, setMentionQuery],
+    [currentProjectId, isCurrentEditorOwner, restoreMentionCursor, deleteAtChar, insertChipAtSelection, setShowAssetPicker, setShowMention, setMentionQuery],
   );
 
   // ── Input handler: detect @ and / ──

@@ -5,6 +5,7 @@ import type { ProjectExchangeEntity, ProjectExchangeEntityKind, ProjectExchangeI
 import { parseProjectExchangeSnapshot, projectExchangeEntityKey, serializeProjectExchangeValue } from './projectExchangeFormat';
 import { normalizeCharacterWeaponIds, parseDramaMentionId } from '../../types/dramaAssets';
 import { parseShotlistRowMentionId } from '../../types/shotlist';
+import { ASSET_MENTION_PATTERN, parseProjectAssetMention } from '../../utils/projectAssetMention';
 import type { StoryGraph, StoryGraphAssetReference } from '../../types/storyGraph';
 import { normalizeStoryGraph, storyGraphCanonicalSnapshot } from '../storyGraphService';
 
@@ -100,10 +101,16 @@ export function exchangeReferences(entity: ProjectExchangeEntity, all: readonly 
       return;
     }
     if (typeof value === 'string') {
-      if (['relativePath', 'imageRelativePath', 'directorCaptureRelativePaths'].includes(key) && !value.startsWith(FILE_TOKEN)) {
+      if (['relativePath', 'imageRelativePath', 'mattingMaskRelativePath', 'annotationRelativePath', 'directorCaptureRelativePaths'].includes(key) && !value.startsWith(FILE_TOKEN)) {
         throw new Error('规范快照包含未绑定的素材路径');
       }
       if (value.startsWith(FILE_TOKEN)) add('file', root, value.slice(FILE_TOKEN.length));
+      if (value.includes('@asset{')) {
+        for (const match of value.matchAll(ASSET_MENTION_PATTERN)) {
+          const parsed = parseProjectAssetMention(match[1], { encoded: true });
+          if (parsed.kind === 'exchange-file') add('file', root, parsed.fileId);
+        }
+      }
       if (nodeReferenceFields.has(key)) node(value);
       for (const match of value.matchAll(/@\{([^:{}]+):[^}]*\}/g)) {
         // 共享资产保存的出图提示词是历史出处，与 imageNodeId 一样允许来源节点已删除。

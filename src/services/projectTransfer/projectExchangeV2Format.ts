@@ -10,6 +10,7 @@ import { PROJECT_EXCHANGE_LIMITS, parseProjectExchangeSnapshot, projectExchangeI
 import { exchangeReferences, safeExchangePath, validateExchangeDomain } from './projectExchangeDomain';
 import { sha256BytesHex } from '../mediaDataUrl';
 import { normalizeStoryGraph } from '../storyGraphService';
+import { ASSET_MENTION_PATTERN, parseProjectAssetMention } from '../../utils/projectAssetMention';
 import { assertProjectModelProjectSettings, assertProjectModelSettingsPolicy } from '../projectModelSettings';
 import type { ProjectSettings } from '../../types';
 import type { EpisodeSettingsPolicy } from '../../types/project';
@@ -18,7 +19,7 @@ const encoder = new TextEncoder();
 const kinds = new Set<ProjectExchangeKindV2>(['project', 'episode', 'canvas', 'node', 'edge', 'group', 'character', 'scene', 'prop',
   'referenceImage', 'voiceClip', 'action', 'actionMedia', 'shot', 'file', 'imageMetadata']);
 const canvasKinds = new Set<ProjectExchangeKindV2>(['node', 'edge', 'group', 'shot']);
-const mediaUrlFields = new Set(['url', 'imageUrl', 'videoUrl', 'audioUrl', 'sourceUrl', 'thumbnailUrl', 'directorCaptureUrls']);
+const mediaUrlFields = new Set(['url', 'imageUrl', 'videoUrl', 'audioUrl', 'sourceUrl', 'thumbnailUrl', 'directorCaptureUrls', 'mattingMask', 'annotation']);
 const fail = (code: string): never => { throw new Error(`新版项目协作材料无效（${code}），已停止处理`); };
 const sort = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 export const projectExchangeEntityKeyV2 = (ref: ProjectExchangeReferenceV2): string => JSON.stringify([ref.kind, ref.scopeId, ref.id]);
@@ -33,11 +34,18 @@ function object(input: unknown, allowed?: readonly string[]): Record<string, unk
   if (allowed && Object.keys(value).some((field) => !allowed.includes(field))) return fail('unknown_field');
   return value;
 }
+const isVolcengineAssetReference = (owner: Record<string, unknown> | undefined, field: string, value: string): boolean => (
+  field === 'url'
+  && owner?.kind === 'volcengine-asset'
+  && owner?.provider === 'volcengine'
+  && /^asset:\/\/(?!localhost(?:[/:]|$))[^/?#\s]+$/i.test(value)
+);
 /** 不执行输入访问器；随后复用 v1 的 JSON 深度/凭据字段/容量规则。 */
-function plain(input: unknown, depth = 0, budget = { count: 0 }, visiting = new WeakSet<object>(), field = '', portable = false): void {
+function plain(input: unknown, depth = 0, budget = { count: 0 }, visiting = new WeakSet<object>(), field = '', portable = false, owner?: Record<string, unknown>): void {
   if (++budget.count > PROJECT_EXCHANGE_LIMITS.values || depth > PROJECT_EXCHANGE_LIMITS.depth) return fail('limit_exceeded');
-  if (portable && typeof input === 'string' && (mediaUrlFields.has(field) && /^(?:file:|asset:|blob:|data:|https?:\/\/(?:asset\.localhost|tauri\.localhost)|[a-z]:[\\/]|\\\\)/i.test(input)
-    || /(?:paths?|directory|folder)$/i.test(field) && /^(?:[a-z]:[\\/]|\\\\|\/)/i.test(input))) return fail('non_portable_value');
+  if (portable && typeof input === 'string' && !isVolcengineAssetReference(owner, field, input)
+    && (mediaUrlFields.has(field) && /^(?:file:|asset:|blob:|data:|https?:\/\/(?:asset\.localhost|tauri\.localhost)|[a-z]:[\\/]|\\\\)/i.test(input)
+      || /(?:paths?|directory|folder)$/i.test(field) && /^(?:[a-z]:[\\/]|\\\\|\/)/i.test(input))) return fail('non_portable_value');
   if (!input || typeof input !== 'object') return;
   if (visiting.has(input)) return fail('invalid_object');
   visiting.add(input);
@@ -45,8 +53,11 @@ function plain(input: unknown, depth = 0, budget = { count: 0 }, visiting = new 
     if (Object.getPrototypeOf(input) !== Array.prototype || Object.getOwnPropertySymbols(input).length
       || Object.values(Object.getOwnPropertyDescriptors(input)).some((item) => !('value' in item))
       || Object.keys(input).some((field) => !/^(0|[1-9]\d*)$/.test(field))) return fail('invalid_object');
-    for (const value of input) plain(value, depth + 1, budget, visiting, field, portable);
-  } else for (const [name, value] of Object.entries(object(input))) plain(value, depth + 1, budget, visiting, name, portable);
+    for (const value of input) plain(value, depth + 1, budget, visiting, field, portable, owner);
+  } else {
+    const record = object(input);
+    for (const [name, value] of Object.entries(record)) plain(value, depth + 1, budget, visiting, name, portable, record);
+  }
   visiting.delete(input);
 }
 function parseInput(input: unknown, max: number, portable = false): unknown {
@@ -183,11 +194,23 @@ function validateStructure(snapshot: ProjectExchangeSnapshotV2): void {
   const checkFileRoots = (value: ProjectExchangeValue, rootRef: string): void => {
     if (typeof value === 'string' && value.startsWith('exchange-file:')) {
       if (fileById.get(value.slice('exchange-file:'.length))?.data.rootRef !== rootRef) return fail('file_root_mismatch');
+    } else if (typeof value === 'string' && value.includes('@asset{')) {
+      for (const match of value.matchAll(ASSET_MENTION_PATTERN)) {
+        const parsed = parseProjectAssetMention(match[1], { encoded: true });
+        if (parsed.kind === 'exchange-file' && !fileById.has(parsed.fileId)) return fail('file_root_mismatch');
+      }
     } else if (Array.isArray(value)) value.forEach((item) => checkFileRoots(item, rootRef));
     else if (value && typeof value === 'object') {
       const next = value.storageRootRef === undefined ? rootRef : projectExchangeId(value.storageRootRef);
       if (!roots.includes(next)) return fail('invalid_storage_root');
-      Object.values(value).forEach((item) => checkFileRoots(item, next));
+      const maskRoot = value.mattingMaskStorageRootRef === undefined ? next : projectExchangeId(value.mattingMaskStorageRootRef);
+      const annotationRoot = value.annotationStorageRootRef === undefined ? next : projectExchangeId(value.annotationStorageRootRef);
+      if (!roots.includes(maskRoot) || !roots.includes(annotationRoot)) return fail('invalid_storage_root');
+      for (const [field, item] of Object.entries(value)) {
+        const effective = field === 'mattingMaskRelativePath' ? maskRoot
+          : field === 'annotationRelativePath' ? annotationRoot : next;
+        checkFileRoots(item, effective);
+      }
     }
   };
   for (const entity of entities) {

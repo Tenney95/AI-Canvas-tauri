@@ -83,6 +83,7 @@ export interface CharacterReferenceImage {
   kind: CharacterReferenceKind;
   assetId?: string;
   relativePath?: string;
+  storageRootRef?: string;
   /** 运行期本地绝对路径；保存项目时与画布节点一样收敛为 assetId + relativePath */
   filePath?: string;
   imageUrl?: string;
@@ -106,6 +107,7 @@ export interface DramaAssetReferenceImage {
   /** 全局文件身份即使索引暂缺也不能改按项目目录或旧 URL 解析。 */
   assetSource?: 'global';
   relativePath?: string;
+  storageRootRef?: string;
   /** 仅运行期使用，持久化时收敛为受管文件身份。 */
   filePath?: string;
   imageUrl?: string;
@@ -125,6 +127,7 @@ export interface CharacterVoiceClip {
   label?: string;
   assetId?: string;
   relativePath?: string;
+  storageRootRef?: string;
   /** 运行期本地绝对路径；保存项目时与画布节点一样收敛为 assetId + relativePath */
   filePath?: string;
   audioUrl?: string;
@@ -157,6 +160,7 @@ export interface CharacterActionMedia {
   mimeType?: string;
   assetId?: string;
   relativePath?: string;
+  storageRootRef?: string;
   /** 运行期本地绝对路径；全局角色保存时必须剥离。 */
   filePath?: string;
   url?: string;
@@ -192,6 +196,7 @@ export interface DramaAssetBase {
   /** 项目主图的受管文件身份；全局主图沿用 imageAssetId/imageRelativePath。 */
   assetId?: string;
   relativePath?: string;
+  storageRootRef?: string;
   /** 全局场景、道具主图的稳定文件身份，不依赖项目节点。 */
   imageAssetId?: string;
   imageRelativePath?: string;
@@ -382,6 +387,7 @@ function normalizeReferenceImage(
   const imageUrl = typeof reference.imageUrl === 'string' ? reference.imageUrl : undefined;
   const assetId = typeof reference.assetId === 'string' ? reference.assetId : undefined;
   const relativePath = typeof reference.relativePath === 'string' ? reference.relativePath : undefined;
+  const storageRootRef = typeof reference.storageRootRef === 'string' && reference.storageRootRef.trim() ? reference.storageRootRef : undefined;
   const filePath = typeof reference.filePath === 'string' ? reference.filePath : undefined;
   const sourceNodeId = typeof reference.sourceNodeId === 'string' ? reference.sourceNodeId : undefined;
   const sourceUrl = canonicalXiaohongshuReferenceUrl(reference.sourceUrl);
@@ -397,6 +403,7 @@ function normalizeReferenceImage(
     kind,
     assetId,
     relativePath,
+    ...(storageRootRef ? { storageRootRef } : {}),
     filePath,
     imageUrl,
     sourceNodeId,
@@ -418,6 +425,7 @@ function normalizeVoiceClip(
   const audioUrl = typeof clip.audioUrl === 'string' ? clip.audioUrl : undefined;
   const assetId = typeof clip.assetId === 'string' ? clip.assetId : undefined;
   const relativePath = typeof clip.relativePath === 'string' ? clip.relativePath : undefined;
+  const storageRootRef = typeof clip.storageRootRef === 'string' && clip.storageRootRef.trim() ? clip.storageRootRef : undefined;
   const filePath = typeof clip.filePath === 'string' ? clip.filePath : undefined;
   const sourceNodeId = typeof clip.sourceNodeId === 'string' ? clip.sourceNodeId : undefined;
   if (!audioUrl && !assetId && !relativePath && !filePath && !sourceNodeId) return null;
@@ -436,6 +444,7 @@ function normalizeVoiceClip(
     label,
     assetId,
     relativePath,
+    ...(storageRootRef ? { storageRootRef } : {}),
     filePath,
     audioUrl,
     sourceNodeId,
@@ -471,6 +480,7 @@ function normalizeCharacterAction(
       const url = typeof item.url === 'string' ? item.url : undefined;
       const assetId = typeof item.assetId === 'string' ? item.assetId : undefined;
       const relativePath = typeof item.relativePath === 'string' ? item.relativePath : undefined;
+      const storageRootRef = typeof item.storageRootRef === 'string' && item.storageRootRef.trim() ? item.storageRootRef : undefined;
       const filePath = typeof item.filePath === 'string' ? item.filePath : undefined;
       if (!url && !assetId && !relativePath && !filePath) return null;
       const rawKind = item.kind === 'image' || item.kind === 'gif' || item.kind === 'video'
@@ -495,6 +505,7 @@ function normalizeCharacterAction(
         mimeType,
         assetId,
         relativePath,
+        ...(storageRootRef ? { storageRootRef } : {}),
         filePath,
         url,
         createdAt: finiteNumber(item.createdAt, fallbackTime),
@@ -625,10 +636,11 @@ export function normalizeDramaVisualAsset<T extends DramaScene | DramaProp>(asse
       const clearedSource = reference.assetSource === undefined && Object.prototype.hasOwnProperty.call(reference, 'assetSource');
       const globalSource = reference.assetSource === 'global'
         || (!clearedSource && !!asset.imageAssetId && asset.imageAssetId === assetId);
+      const storageRootRef = text('storageRootRef')?.trim() || undefined;
       return [{ id, label: text('label') ?? '', prompt: text('prompt') ?? '',
         assetId, ...(globalSource ? { assetSource: 'global' as const }
           : clearedSource ? { assetSource: undefined } : {}),
-        relativePath: text('relativePath'), filePath: text('filePath'),
+        relativePath: text('relativePath'), ...(storageRootRef ? { storageRootRef } : {}), filePath: text('filePath'),
         imageUrl: text('imageUrl'), sourceNodeId: text('sourceNodeId'),
         createdAt: finiteNumber(reference.createdAt, fallbackTime), updatedAt: finiteNumber(reference.updatedAt, fallbackTime) }];
     });
@@ -658,10 +670,12 @@ export function syncDramaVisualAssetPrimary<T extends DramaScene | DramaProp>(as
     imageUrl: primary?.imageUrl, imageNodeId: globalPrimary ? undefined : primary?.sourceNodeId,
     assetId: globalPrimary ? undefined : primary?.assetId,
     relativePath: globalPrimary ? undefined : primary?.relativePath,
+    ...(globalPrimary || !primary?.storageRootRef ? {} : { storageRootRef: primary.storageRootRef }),
     filePath: globalPrimary ? undefined : primary?.filePath,
     imageAssetId: globalPrimary ? primary?.assetId : undefined,
     imageRelativePath: globalPrimary ? primary?.relativePath : undefined,
   };
+  if (globalPrimary || !primary?.storageRootRef) delete result.storageRootRef;
   if (globalPrimary) {
     delete result.imageNodeId;
     delete result.assetId;

@@ -4,6 +4,7 @@ import { filterMarkdownInlineRanges } from '../../utils/renderMarkdown';
 import { parseDramaMentionId, type DramaAsset, type DramaAssetLibrary } from '../../types/dramaAssets';
 import { collectCharacterReferenceUrls, findDramaAsset, resolveDramaActionMediaRef, resolveDramaAssetImageRef } from '../dramaAssetPrompt';
 import { getFileCategory } from '../fs/core';
+import { parseProjectAssetMention } from '../../utils/projectAssetMention';
 
 type ScriptNode = { id: string; data: BaseNodeData };
 
@@ -46,12 +47,22 @@ function readBodyMention(match: RegExpMatchArray, nodes: ReadonlyMap<string, Scr
   const start = match.index ?? 0;
   const entry: ScriptMention = { token, start, end: start + token.length, label: token };
   if (kind === 'asset') {
-    let path: string;
-    try { path = decodeURIComponent(raw); } catch { return entry; }
-    const label = path.split(/[\\/]/).pop() || '素材';
+    const parsed = parseProjectAssetMention(raw, { encoded: true });
+    if (parsed.kind === 'project') {
+      const label = parsed.fileName || '素材';
+      const image = getFileCategory(label) === 'image';
+      return { ...entry, label, reference: image ? { kind: 'asset' as const, id: parsed.value, label } : undefined };
+    }
+    if (parsed.kind === 'missing') {
+      return { ...entry, label: `${parsed.fileName}（需重新选择）`, reference: undefined };
+    }
+    if (parsed.kind !== 'local') {
+      return entry;
+    }
+    const label = parsed.fileName || '素材';
     const image = getFileCategory(label) === 'image';
-    const reference = image && LOCAL_ASSET_PATH.test(path) && !TRAVERSAL.test(path)
-      ? { kind: 'asset' as const, id: path, label } : undefined;
+    const reference = image && LOCAL_ASSET_PATH.test(parsed.path) && !TRAVERSAL.test(parsed.path)
+      ? { kind: 'asset' as const, id: parsed.path, label } : undefined;
     return { ...entry, label, reference };
   }
   if (kind === 'image' || kind === 'model' || kind === 'skill') {

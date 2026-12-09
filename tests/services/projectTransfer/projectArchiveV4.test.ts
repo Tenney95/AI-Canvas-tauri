@@ -160,4 +160,91 @@ describe('v4 archive receiving and serialization', () => {
     const bad = { ...input.history!, scopes: [{ kind: 'conversation', id: 'conversation', canvasId: 'unknown', retired: true }] };
     await expect(readProjectArchiveV4(await replaceEntry(texts, 'history.json', bad))).rejects.toThrow('归属');
   });
+
+  it('支持独立根遮罩/标注、方舟 asset:// 参考与可移植 @asset 正文引用往返', async () => {
+    const hash = 'a'.repeat(64);
+    const business: ProjectArchiveBusinessV4 = {
+      project: {
+        id: 'P',
+        name: '可移植引用项目',
+        kind: 'standalone',
+        standaloneCanvasId: 'C',
+        storageRoots: [{ id: 'shared', role: 'shared' }, { id: 'canvas-root', role: 'canvas' }],
+      },
+      episodes: [],
+      canvases: [{
+        id: 'C',
+        projectId: 'P',
+        episodeId: null,
+        storageRootRef: 'canvas-root',
+        nodes: [{
+          id: 'n1',
+          type: 'ai-video',
+          position: { x: 0, y: 0 },
+          data: {
+            type: 'ai-video',
+            relativePath: 'base.png',
+            mattingMaskStorageRootRef: 'shared',
+            mattingMaskRelativePath: 'mask.png',
+            mattingMask: 'mask.png',
+            annotationRelativePath: 'anno.png',
+            annotation: 'anno.png',
+            prompt: '参考 @asset{project:ref.png} 和 @asset{project-root:canvas-root:anno.png}',
+            videoReferences: [{
+              id: 'volc-1',
+              kind: 'volcengine-asset',
+              provider: 'volcengine',
+              url: 'asset://volc-asset-999',
+            }],
+          },
+        }],
+        edges: [],
+        groups: [],
+      }],
+      contents: { project: { projectId: 'P', data: {} }, episodes: [] },
+    };
+    const media = [{ id: 'm1', kind: 'image' as const, extension: 'png', bytes: 3, sha256: hash }];
+    const files = [
+      { id: 'F-base', rootRef: 'canvas-root', relativePath: 'base.png', mediaId: 'm1' },
+      { id: 'F-mask', rootRef: 'shared', relativePath: 'mask.png', mediaId: 'm1' },
+      { id: 'F-anno', rootRef: 'canvas-root', relativePath: 'anno.png', mediaId: 'm1' },
+      { id: 'F-ref', rootRef: 'shared', relativePath: 'ref.png', mediaId: 'm1' },
+    ];
+    const snapshot = buildProjectExchangeSnapshotV2(business, 'lineage', media, files);
+    const nodeEntity = snapshot.entities.find((entry) => entry.kind === 'node')!;
+    const nodeData = nodeEntity.data.data as Record<string, unknown>;
+    expect(nodeData.mattingMaskRelativePath).toBe('exchange-file:F-mask');
+    expect(nodeData.annotationRelativePath).toBe('exchange-file:F-anno');
+    expect(nodeData.prompt).toBe('参考 @asset{exchange-file:F-ref} 和 @asset{exchange-file:F-anno}');
+    expect(nodeEntity.references).toEqual(expect.arrayContaining([
+      { kind: 'file', scopeId: 'P', id: 'F-base' },
+      { kind: 'file', scopeId: 'P', id: 'F-mask' },
+      { kind: 'file', scopeId: 'P', id: 'F-anno' },
+      { kind: 'file', scopeId: 'P', id: 'F-ref' },
+    ]));
+
+    const head = await createProjectExchangeRevisionV2(snapshot);
+    const input: ProjectArchivePayloadV4 = {
+      ...business,
+      exchange: {
+        format: 'ai-canvas-project-exchange',
+        version: 2,
+        packageId: 'package',
+        lineageId: 'lineage',
+        head: { canonicalVersion: 2, revisionId: head.revisionId },
+        revisions: [head],
+        ancestors: [],
+        files: [{ mediaId: 'm1', archivePath: 'assets/m1.png' }],
+      },
+    };
+    const assets = [{ path: 'm1.png', bytes: 3, sha256: hash }];
+    const texts = textsOf(await serializeProjectArchiveV4(input, { packageId: 'package', exportedAt: 1 }, assets));
+    const readBack = await readProjectArchiveV4(texts, assets);
+    const decoded = projectArchivePayloadFromSnapshotV2(readBack.snapshot);
+    const decodedNode = (decoded.canvases[0].nodes[0] as { data: Record<string, unknown> }).data;
+    expect(decodedNode.mattingMaskRelativePath).toBe('mask.png');
+    expect(decodedNode.annotationRelativePath).toBe('anno.png');
+    expect(decodedNode.prompt).toBe('参考 @asset{project:ref.png} 和 @asset{project-root:canvas-root:anno.png}');
+    expect(decodedNode.videoReferences).toMatchObject([{ url: 'asset://volc-asset-999' }]);
+  });
 });

@@ -17,6 +17,7 @@ const assetManagement: Record<string, string> = {
   "参考图操作失败，请检查资产是否已变化后重试": "Could not update the reference images. Check whether the asset has changed, then retry.",
   "参考图说明": "Reference image description",
   "参考图引用已失效：{name}": "Reference image is no longer available: {name}",
+  "参考图引用已失效，请重新选择：{name}": "Reference image is no longer available, please reselect: {name}",
   "操作失败，未完成删除，请重试": "The operation failed. Deletion was not completed. Please retry.",
   "操作已取消": "Operation cancelled",
   "查看本次导入": "View latest import",
