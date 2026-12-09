@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { useAppStore } from '../../../src/store/useAppStore';
 import { generateVideo } from '../../../src/services/ai/generateVideo';
+import { pcmS16LeToWav } from '../../../src/services/ai/modelProtocolHttp';
 import { METASO_BASE_URL, METASO_H3_VIDEO, METASO_MODEL_MANIFEST } from '../../../src/services/ai/providers/metasoModelManifest';
 import { setupVideoFixture } from './videoFixture';
 
@@ -14,11 +15,37 @@ const publicFrame = 'https://media.example/reference.png?signature=fixture';
 const outputUrl = 'https://media.example/generated.mp4';
 const taskId = '927460185783629';
 const fileId = '92746018578362901';
+const audioFileId = '92746018578362902';
+const audioDurationSeconds = 3;
+const audioSampleRate = 8000;
+const audioBytes = pcmS16LeToWav(new Uint8Array(audioDurationSeconds * audioSampleRate * 2), audioSampleRate, 1);
+const localAudio = `data:audio/wav;base64,${Buffer.from(audioBytes).toString('base64')}`;
 
-function configure(modelId: string, baseUrl = METASO_BASE_URL) {
+function stubAudioMetadata() {
+  const probeSource = vi.fn();
+  vi.stubGlobal('document', {
+    createElement(kind: string) {
+      expect(kind).toBe('audio');
+      return {
+        src: '',
+        duration: audioDurationSeconds,
+        onloadedmetadata: null as (() => void) | null,
+        removeAttribute: vi.fn(),
+        load() {
+          if (!this.onloadedmetadata) return;
+          probeSource(this.src);
+          this.onloadedmetadata();
+        },
+      };
+    },
+  });
+  return probeSource;
+}
+
+function configure(modelId: string, baseUrl = METASO_BASE_URL, apiKey = 'metaso-video-fixture') {
   const selected = METASO_MODEL_MANIFEST.find((item) => item.id === modelId)!;
   useAppStore.getState().saveProviderConfig(connectionId, {
-    name: '秘塔测试', catalogId: 'metaso', baseUrl, apiKey: 'metaso-video-fixture', selectedModels: [selected],
+    name: '秘塔测试', catalogId: 'metaso', baseUrl, apiKey, selectedModels: [selected],
   });
   const model = useAppStore.getState().config.generalModels!.find((item) => item.providerConfigId === connectionId)!;
   return { provider: 'general', model: `general/${model.id}`, prompt: '夜色下的宽银幕镜头' };
@@ -79,8 +106,67 @@ describe('秘塔视频提交', () => {
     });
   });
 
+  it('Seedance Mini 经同一秘塔连接上传本机参考图和音频，并保留公网图地址', async () => {
+    const params = configure('seedance-2.0-mini');
+    const probeSource = stubAudioMetadata();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ base_resp: { status_code: 0 }, file: { file_id: fileId } }))
+      .mockResolvedValueOnce(Response.json({ base_resp: { status_code: 0 }, file: { file_id: audioFileId } }));
+    for (const response of withOriginalQuery()) fetchMock.mockResolvedValueOnce(response);
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(generateVideo({
+      ...params, seedanceResolution: '720p', seedanceDuration: 6,
+      referenceMedia: [
+        { kind: 'image', role: 'reference', origin: 'connection', url: localFrame },
+        { kind: 'image', role: 'reference', origin: 'connection', url: publicFrame },
+        { kind: 'audio', role: 'reference_audio', origin: 'connection', url: localAudio },
+      ],
+    })).resolves.toMatchObject({ url: outputUrl });
+
+    expect(probeSource).toHaveBeenCalledExactlyOnceWith(localAudio);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `${METASO_BASE_URL}/v1/files/upload`, `${METASO_BASE_URL}/v1/files/upload`,
+      `${METASO_BASE_URL}/v2/video_generation`, `${METASO_BASE_URL}/v2/query/video_generation/${taskId}`,
+    ]);
+    for (const [, init] of fetchMock.mock.calls) expect(new Headers(init.headers).get('Authorization')).toBe('Bearer metaso-video-fixture');
+    const imageForm = fetchMock.mock.calls[0][1].body as FormData;
+    const audioForm = fetchMock.mock.calls[1][1].body as FormData;
+    for (const form of [imageForm, audioForm]) expect(form.get('purpose')).toBe('video_generation_input');
+    expect(await (imageForm.get('file') as File).text()).toBe('a');
+    expect(Buffer.from(await (audioForm.get('file') as File).arrayBuffer())).toEqual(Buffer.from(audioBytes));
+    const body = JSON.parse(String(fetchMock.mock.calls[2][1].body));
+    expect(body).toMatchObject({ model: 'seedance-2.0-mini', resolution: '720p', duration: 6 });
+    expect(body.content.slice(1)).toEqual([
+      { type: 'image_url', role: 'reference_image', image_url: { url: `mm_file://${fileId}` } },
+      { type: 'image_url', role: 'reference_image', image_url: { url: publicFrame } },
+      { type: 'audio_url', role: 'reference_audio', audio_url: { url: `mm_file://${audioFileId}` } },
+    ]);
+  });
+
+  it('Seedance Mini 上传音频后只有公网地址时停止生成', async () => {
+    const params = configure('seedance-2.0-mini', METASO_BASE_URL, 'metaso-video-upload-failure-fixture');
+    stubAudioMetadata();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ base_resp: { status_code: 0 }, file: { file_id: fileId } }))
+      .mockResolvedValueOnce(Response.json({ base_resp: { status_code: 0 }, file: { download_url: 'https://media.example/fallback.wav' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(generateVideo({
+      ...params,
+      referenceMedia: [
+        { kind: 'image', role: 'reference', origin: 'connection', url: localFrame },
+        { kind: 'audio', role: 'reference_audio', origin: 'connection', url: localAudio },
+      ],
+    })).rejects.toThrow(/私有文件|文件 ID/);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `${METASO_BASE_URL}/v1/files/upload`, `${METASO_BASE_URL}/v1/files/upload`,
+    ]);
+  });
+
   it.each([
     ['seedance-2.0-fast', localFrame, /可公开访问的 HTTPS/],
+    ['seedance-2.0-mini', 'mm_file://999', /私有文件引用/],
     [METASO_H3_VIDEO, 'mm_file://999', /私有文件引用/],
     [METASO_H3_VIDEO, 'https://name:password@media.example/unsafe.png', /可公开访问的 HTTPS/],
   ] as const)('%s 拒绝不受支持的参考素材并停止传输', async (modelId, url, error) => {

@@ -4,7 +4,7 @@
 .ai-dialog-float {
   position: fixed;
   z-index: 200;
-  width: 640px;
+  width: 720px;
   max-width: calc(100vw - 32px);
   animation: floatIn var(--dur-normal) var(--ease-out-expo);
   transition: left 0.28s var(--ease-spring), top 0.28s var(--ease-spring);

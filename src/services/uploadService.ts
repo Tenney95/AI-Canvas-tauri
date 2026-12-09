@@ -67,6 +67,7 @@ interface UploadIdentity {
 }
 
 type MinimaxFilePurpose = 'video_generation_input' | 'image_generation_input';
+type MetasoVideoUploadMode = 'h3' | 'seedance-mini';
 
 type UploadConnection = Readonly<Pick<ApiProviderConfig, 'catalogId' | 'baseUrl' | 'apiKey' | 'imageHosting' | 'tosUpload'> & {
   kind: MediaDataUrlKind;
@@ -676,7 +677,8 @@ async function readMinimaxUploadResponse(response: Response, signal?: AbortSigna
 /** 官方素材直传失败不回退公共图床；私有引用只交付给本次连接及上传用途。 */
 async function uploadToMinimax(url: string, connection: UploadConnection, kind: MediaDataUrlKind,
   purpose: MinimaxFilePurpose, signal?: AbortSignal, source?: UploadIdentity['source'],
-  metasoConnectionId?: string): Promise<string> {
+  metaso?: { connectionId: string; mode: MetasoVideoUploadMode }): Promise<string> {
+  const metasoConnectionId = metaso?.connectionId;
   const apiKey = connection.apiKey?.trim();
   const providerName = metasoConnectionId ? '秘塔' : 'MiniMax';
   if (!apiKey) throw new Error(metasoConnectionId ? '秘塔素材上传失败，请填写当前连接的 API Key'
@@ -716,7 +718,7 @@ async function uploadToMinimax(url: string, connection: UploadConnection, kind: 
     return `mm_file://${fileId}`;
   }
   const download = result?.file?.download_url;
-  if (metasoConnectionId && typeof download === 'string' && isRemoteMediaUrl(download)) {
+  if (metaso?.mode === 'h3' && typeof download === 'string' && isRemoteMediaUrl(download)) {
     const url = new URL(download);
     if (url.protocol === 'https:' && !url.username && !url.password) return download;
   }
@@ -848,9 +850,12 @@ export function uploadMinimaxImageReference(url: string, provider: string, signa
   return uploadReference(url, provider, 'image', signal, 'image_generation_input');
 }
 
-/** 秘塔 H3 视频本地素材直传。其他秘塔模型按各自的公开参考素材合同处理。 */
-export function uploadMetasoVideoReference(url: string, provider: string, kind: 'image' | 'video' | 'audio', signal?: AbortSignal): Promise<string> {
-  return uploadReference(url, provider, kind, signal, 'video_generation_input', true);
+/** 使用当前秘塔连接直传视频参考素材。Seedance Mini 要求返回私有文件 ID。 */
+export function uploadMetasoVideoReference(
+  url: string, provider: string, kind: 'image' | 'video' | 'audio', signal?: AbortSignal,
+  mode: MetasoVideoUploadMode = 'h3',
+): Promise<string> {
+  return uploadReference(url, provider, kind, signal, 'video_generation_input', mode);
 }
 
 async function uploadReference(
@@ -859,13 +864,13 @@ async function uploadReference(
   kind: MediaDataUrlKind,
   signal?: AbortSignal,
   minimaxPurpose: MinimaxFilePurpose = 'video_generation_input',
-  metasoVideo = false,
+  metasoVideo?: MetasoVideoUploadMode,
 ): Promise<string> {
   const providerConfig = useAppStore.getState().config.providers[provider];
   const catalogId = resolveProviderCatalogId(provider, providerConfig);
   const policy = getProviderPolicy(catalogId);
   if (metasoVideo) {
-    if (catalogId !== 'metaso' || !providerConfig || !isLocalImageUrl(url)) throw new Error('秘塔 H3 上传仅接收当前连接的本机素材');
+    if (catalogId !== 'metaso' || !providerConfig || !isLocalImageUrl(url)) throw new Error('秘塔上传仅接收当前连接的本机素材');
     assertMetasoBaseUrl(providerConfig.baseUrl?.trim() || METASO_BASE_URL);
   }
   const usesTos = policy.upload === 'volcengine-tos';
@@ -905,7 +910,9 @@ async function uploadReference(
   }
   const identity = await cacheKey(url, provider, kind, connection, signal);
   assertUploadConnection(provider, connection);
-  const key = isMinimaxImage ? `${identity.key}:image_generation_input` : identity.key;
+  const key = isMinimaxImage ? `${identity.key}:image_generation_input`
+    : metasoVideo === 'seedance-mini' ? `${identity.key}:metaso-seedance-mini`
+    : identity.key;
 
   // 查缓存（内存 → localStorage），命中且未过期则直接返回
   const persistCache = !usesTos && !metasoVideo;
@@ -947,7 +954,8 @@ async function uploadReference(
       : upload === 'libapi'
       ? await uploadToLibapi(url, connection, kind, operationSignal, identity.source)
       : upload === 'minimax'
-      ? await uploadToMinimax(url, connection, kind, minimaxPurpose, operationSignal, identity.source, metasoVideo ? provider : undefined)
+      ? await uploadToMinimax(url, connection, kind, minimaxPurpose, operationSignal, identity.source,
+        metasoVideo ? { connectionId: provider, mode: metasoVideo } : undefined)
       : upload === 'apimart'
       ? await uploadToApimart(url, connection, operationSignal, identity.source,
         () => assertUploadConnection(provider, connection))

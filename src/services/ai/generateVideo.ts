@@ -1011,6 +1011,9 @@ export async function generateVideo(
     const usesMetasoProtocol = catalogId === 'metaso'
       && METASO_MODEL_MANIFEST.some((entry) => entry.category === 'video' && entry.id === connection.model.modelId);
     const usesMetasoH3 = usesMetasoProtocol && gm.modelId === METASO_H3_VIDEO;
+    const usesMetasoSeedanceMini = usesMetasoProtocol && gm.modelId === 'seedance-2.0-mini';
+    const supportsMetasoLocalReference = ({ kind, role }: MediaReference) => usesMetasoH3
+      || (usesMetasoSeedanceMini && ((kind === 'image' && role === 'reference') || kind === 'audio'));
     if (usesMinimaxProtocol) resolveMinimaxBaseUrl(connection.baseUrl);
     if (usesMetasoProtocol) {
       assertMetasoBaseUrl(connection.baseUrl);
@@ -1101,7 +1104,7 @@ export async function generateVideo(
           throw new Error('秘塔私有文件引用只用于当前连接的上传结果，请重新导入素材');
         }
         const source = getMediaReferenceUrl(reference);
-        if (usesMetasoH3 && isLocalMediaUrl(source)) continue;
+        if (supportsMetasoLocalReference(reference) && isLocalMediaUrl(source)) continue;
         const url = isRemoteMediaUrl(source) ? new URL(source) : undefined;
         if (url?.protocol !== 'https:' || url.username || url.password) {
           throw new Error(usesMetasoH3 ? '秘塔 H3 参考素材须为本机文件或可公开访问的 HTTPS 地址'
@@ -1145,8 +1148,10 @@ export async function generateVideo(
           remoteReferences = await mapSequentially(originalReferences, async (reference) => {
             assertMetasoConnectionCurrent();
             const source = getMediaReferenceUrl(reference);
-            const url = usesMetasoH3 && isLocalMediaUrl(source)
-              ? await uploadMetasoVideoReference(source, connection.providerConfigId, reference.kind, signal) : source;
+            const url = supportsMetasoLocalReference(reference) && isLocalMediaUrl(source)
+              ? await uploadMetasoVideoReference(source, connection.providerConfigId, reference.kind, signal,
+                usesMetasoSeedanceMini ? 'seedance-mini' : 'h3')
+              : source;
             return { ...reference, url, sourceUrl: url };
           }, signal);
         } else if (relayonUpload) {

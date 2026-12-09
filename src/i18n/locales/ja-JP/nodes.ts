@@ -4,6 +4,14 @@
 import nodeEditorControls from './nodeEditorControls';
 
 const nodes = {
+  '低至 {amount}': '{amount}から',
+  '参考 {amount}': '参考 {amount}',
+  '按秘塔 H3 标准通道估算。人民币按官网零售积分套餐折算，账户启用 Context IR 时另计。': 'Metaso H3標準チャネルの見積もりです。人民元は公式の個人向けクレジットプランで換算します。アカウントでContext IRが有効な場合は別料金となります。',
+  '预计 {credits} 积分': '約 {credits} クレジット',
+  '待估价': '見積もり待ち',
+  '秘塔官网参考价：有参考视频时按参考时长加生成时长计，低至 {withVideo} 元/秒。无参考视频时按生成时长计，低至 {withoutVideo} 元/秒。最终扣费以秘塔为准。': 'Metasoの参考価格。参照動画ありは参照時間と生成時間の合計で毎秒{withVideo}元から、参照動画なしは生成時間のみで毎秒{withoutVideo}元から。最終料金はMetasoで確定します。',
+  '秘塔暂无当前分辨率的参考价': 'この解像度のMetaso参考価格はありません',
+  '{label}，查看秘塔官网定价': '{label}、Metasoの料金を表示',
   '提取深度视频': '深度動画を抽出',
   '深度视频': '深度動画',
   '{name} 深度视频': '{name}の深度動画',

@@ -4,6 +4,14 @@
 import nodeEditorControls from './nodeEditorControls';
 
 const nodes = {
+  '低至 {amount}': 'From {amount}',
+  '参考 {amount}': 'Approx. {amount}',
+  '按秘塔 H3 标准通道估算。人民币按官网零售积分套餐折算，账户启用 Context IR 时另计。': 'Estimate for the standard Metaso H3 channel. CNY is based on the official retail credit package. Context IR is charged separately if enabled on the account.',
+  '预计 {credits} 积分': 'Est. {credits} credits',
+  '待估价': 'Estimate pending',
+  '秘塔官网参考价：有参考视频时按参考时长加生成时长计，低至 {withVideo} 元/秒。无参考视频时按生成时长计，低至 {withoutVideo} 元/秒。最终扣费以秘塔为准。': 'Metaso reference prices: from CNY {withVideo}/s for reference and output duration with reference video, or CNY {withoutVideo}/s for output duration only. Final charges are determined by Metaso.',
+  '秘塔暂无当前分辨率的参考价': 'No Metaso reference price for this resolution',
+  '{label}，查看秘塔官网定价': '{label}, view Metaso pricing',
   '提取深度视频': 'Extract depth video',
   '深度视频': 'Depth video',
   '{name} 深度视频': '{name} depth video',
