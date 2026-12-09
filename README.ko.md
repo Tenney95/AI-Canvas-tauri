@@ -59,6 +59,20 @@ AI Canvas Tauri가 도움이 되었다면 [Afdian (爱发电)](https://ifdian.ne
       <sub>모델, 버전, 가격, 혜택과 이용 권한은 RunningHub 공식 정보 및 계정에 적용되는 조건을 따릅니다.</sub>
     </td>
   </tr>
+  <tr>
+    <td align="center" width="140">
+      <a href="https://metaso.cn/minimax-h3/?s=tauri"><img src="doc/images/sponsors/metasota-logo.png" alt="Meta Sota(秘塔科技)" width="120"></a><br>
+      <a href="https://metaso.cn/minimax-h3/?s=tauri"><strong>Meta Sota</strong></a>
+    </td>
+    <td>
+      <strong>MiniMax H3 동영상 생성 API｜Meta Sota(秘塔科技)</strong>
+      <ul>
+        <li><strong>GPU 8,000개</strong>를 기반으로 제공되는 서비스입니다. 768p는 <strong>초당 0.01위안</strong>부터, 1080p는 <strong>초당 0.016위안</strong>부터 이용할 수 있습니다.</li>
+        <li>최대 <strong>30초</strong> 분량의 동영상을 한 번에 생성할 수 있으며 OpenAI 호환 API와 ComfyUI를 지원합니다. Meta Sota에 따르면 로컬에서 모델을 직접 운영하는 것보다 비용이 저렴합니다.</li>
+      </ul>
+      <a href="https://metaso.cn/minimax-h3/?s=tauri">전용 링크로 가입</a>하면 무료 크레딧과 전용 할인 혜택을 받을 수 있습니다.
+    </td>
+  </tr>
 </table>
 
 ## 주요 기능

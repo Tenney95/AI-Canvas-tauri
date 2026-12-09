@@ -63,6 +63,20 @@ If AI Canvas helps you create, you can [support the project on Afdian](https://i
       <sub>Models, versions, pricing, offers and access are subject to RunningHub's official information and your account permissions.</sub>
     </td>
   </tr>
+  <tr>
+    <td align="center" width="140">
+      <a href="https://metaso.cn/minimax-h3/?s=tauri"><img src="doc/images/sponsors/metasota-logo.png" alt="Meta Sota" width="120"></a><br>
+      <a href="https://metaso.cn/minimax-h3/?s=tauri"><strong>Meta Sota</strong></a>
+    </td>
+    <td>
+      <strong>MiniMax H3 Video Generation API | Meta Sota</strong>
+      <ul>
+        <li>Powered by <strong>8,000 GPUs</strong>, with rates starting at <strong>CNY 0.01/second</strong> for 768p and <strong>CNY 0.016/second</strong> for 1080p.</li>
+        <li>Generate videos up to <strong>30 seconds</strong> in a single request, with an OpenAI-compatible API and ComfyUI support. Meta Sota says the service costs less than running the model locally.</li>
+      </ul>
+      <a href="https://metaso.cn/minimax-h3/?s=tauri">Sign up through this link</a> to get free credits and exclusive discounts.
+    </td>
+  </tr>
 </table>
 
 ## Capabilities
