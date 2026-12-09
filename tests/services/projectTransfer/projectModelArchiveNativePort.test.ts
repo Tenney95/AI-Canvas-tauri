@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBoundProjectModelArchiveExportPort, createBoundProjectModelArchiveImportPort, currentStoragePaths } from '../../../src/services/projectTransfer/projectModelArchiveNativePort';
 import { buildProjectExchangeSnapshotV2 } from '../../../src/services/projectTransfer/projectArchiveV4';
 import { createProjectExchangeRevisionV2 } from '../../../src/services/projectTransfer/projectExchangeV2Format';
+import { rebindNativeAssetReferenceFiles } from '../../../src/services/nativeProjectAssetRecovery';
 import type { ProjectArchiveBusinessV4, ValidatedProjectArchiveV4 } from '../../../src/types/projectArchiveV4';
 import type { ProjectModelTransferCapture, ProjectModelTransferExchange, ProjectModelTransferImportJournal, ProjectModelTransferExportJournal } from '../../../src/types/projectModelTransfer';
 import { NATIVE_EPISODE_SCRIPT_VERSION_DIRECTORY } from '../../../src/utils/manuscriptFileReference';
@@ -21,19 +22,19 @@ const rootA = 'r2-00000000-0000-4000-8000-000000000002', rootB = 'r2-00000000-00
 const logicalFolder = `project-${projectId}`;
 const physicalRoot = '/authorized/archive-project', physicalChild = `${physicalRoot}/roots/${rootB}`;
 const sourceRef = 'native-import-00000000-0000-4000-8000-000000000004';
-async function setup() {
+async function setup(paths: readonly [string, string] = ['same.png', 'same.png']) {
   const business: ProjectArchiveBusinessV4 = { project: { id: 'P', name: '双根', kind: 'series', storageRoots: [
     { id: 'A', role: 'shared' }, { id: 'B', role: 'canvas' },
   ] }, episodes: [], canvases: [], contents: { project: { projectId: 'P', data: {} }, episodes: [] } };
-  const files = [{ id: 'F1', rootRef: 'A', relativePath: 'same.png', mediaId: 'media-original' },
-    { id: 'F2', rootRef: 'B', relativePath: 'same.png', mediaId: 'media-original' }];
+  const files = [{ id: 'F1', rootRef: 'A', relativePath: paths[0], mediaId: 'media-original' },
+    { id: 'F2', rootRef: 'B', relativePath: paths[1], mediaId: 'media-original' }];
   const snapshot = buildProjectExchangeSnapshotV2(business, 'lineage', [{ id: 'media-original', kind: 'image', extension: 'png', bytes: 3, sha256: hash }], files);
   const revision = await createProjectExchangeRevisionV2(snapshot);
   const exchange: ProjectModelTransferExchange = { lineageId: 'lineage', localHead: { canonicalVersion: 2, revisionId: revision.revisionId }, stateVersion: 1,
     identities: [{ kind: 'project', sourceId: 'P', localId: projectId },
       { kind: 'storage-root', sourceId: 'A', localId: rootA }, { kind: 'storage-root', sourceId: 'B', localId: rootB }],
     fileBindings: files.map((file, index) => ({ id: file.id, rootRef: file.rootRef, relativePath: file.relativePath,
-      localRelativePath: `imports/import-op-root-${index}/same.png` })), published: [],
+      localRelativePath: `imports/import-op-root-${index}/${file.relativePath}` })), published: [],
     bundle: { format: 'ai-canvas-project-exchange', version: 2, packageId: 'package', lineageId: 'lineage', head: { canonicalVersion: 2, revisionId: revision.revisionId },
       revisions: [revision], ancestors: [], files: [{ mediaId: 'media-original', archivePath: 'assets/original-payload.png' }] } };
   const source = { payload: { ...business, exchange: exchange.bundle }, snapshot, files,
@@ -68,6 +69,50 @@ beforeEach(() => {
   });
 });
 describe('原生项目归档文件端口', () => {
+  const frozenId = '00000000-0000-4000-8000-000000000004';
+
+  it.each([
+    `imports/global-${frozenId}/global-${hash}.png`,
+    `imports/asset-refs-${frozenId}/ref-${hash}.png`,
+    `imports/prompt-refs-${frozenId}/分镜参考.png`,
+  ])('新包只保留仍有引用的归档投影 %s，并保留旧操作的冻结校验', async (detachedLogical) => {
+    const { capture, exchange } = await setup([detachedLogical, 'same.png']);
+    const previous = exchange.fileBindings[0].localRelativePath;
+    const active = exchange.fileBindings[1].localRelativePath;
+    native.existing.add(physicalRoot);
+    native.existing.add(physicalChild);
+    const port = createBoundProjectModelArchiveExportPort(projectId, '', undefined, false, undefined,
+      { excludeDetachedArchiveFiles: true });
+    const pathsOf = (assets: Awaited<ReturnType<typeof port.inspectAssets>>) => assets.map((asset) => asset.path);
+
+    expect(pathsOf(await port.inspectAssets(capture))).toEqual([active]);
+    expect(pathsOf(await createBoundProjectModelArchiveExportPort(projectId, '').inspectAssets(capture))).toEqual([previous, active]);
+    const frozen = createBoundProjectModelArchiveExportPort(projectId, '', undefined, false, [{ rootRef: rootA, path: previous }],
+      { excludeDetachedArchiveFiles: true });
+    expect(pathsOf(await frozen.inspectAssets(capture))).toEqual([previous, active]);
+
+    capture.aggregate.canvases.push({ id: 'canvas-local', projectId, episodeId: null, storageRootRef: rootA, revisionScope: 'project',
+      epoch: 0, revision: 0, edges: [], groups: [], nodes: [{ id: 'node', data: { relativePath: previous } }] });
+    expect(pathsOf(await port.inspectAssets(capture))).toEqual([previous, active]);
+    capture.aggregate.canvases = [];
+    native.inspect.mockImplementation((args: { includeImportPaths: string[] }) => args.includeImportPaths
+      .filter((path) => path !== previous).map((path) => ({ path, bytes: 3, sha256: hash })));
+    await expect(frozen.inspectAssets(capture)).rejects.toThrow('项目引用的素材缺失');
+    expect(pathsOf(await port.inspectAssets(capture))).toEqual([active]);
+  });
+
+  it('再次导出已导入的同一张专属图时复用原逻辑文件身份，并保持旧冻结计算', async () => {
+    const logical = `imports/asset-refs-${frozenId}/ref-${hash}.png`;
+    const { capture, exchange } = await setup([logical, logical]);
+    const incoming = exchange.fileBindings.map((binding) => ({ ...binding }));
+    const path = `imports/asset-refs-00000000-0000-4000-8000-000000000009/ref-${hash}.png`;
+
+    rebindNativeAssetReferenceFiles(capture, [{ rootRef: rootA, path }]);
+    expect(exchange.fileBindings).toEqual(incoming);
+    rebindNativeAssetReferenceFiles(capture, [{ rootRef: rootA, path }], { includeImportedBindings: true });
+    expect(exchange.fileBindings).toEqual([{ ...incoming[0], localRelativePath: path }, incoming[1]]);
+  });
+
   it('扩图垫图按自身主根进入归档闭包，不沿结果画布子根定位', async () => {
     const { capture } = await setup();
     capture.aggregate.canvases = [{ id: 'canvas-pad', projectId: capture.aggregate.project.id, episodeId: null,

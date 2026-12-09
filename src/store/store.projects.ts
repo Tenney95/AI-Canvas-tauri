@@ -240,6 +240,10 @@ async function activateNativeProject(set: ProjectSliceSet, get: ProjectSliceGet,
     ...(preserveHistory ? {} : { history: [], historyIndex: -1 }), dramaAssets,
   }));
   if (canvas && !nativeProjectWriteBlock) {
+    if (view.nodes.some(({ data }) => Object.values(data.__nativeImageOverlayReferences ?? {})
+      .some((reference) => reference && 'unavailable' in reference))) {
+      get().showToast(t('项目中的部分参考图或遮罩不可用，请重新选择素材。'), 'info');
+    }
     queueMicrotask(() => {
       if (get().currentProjectId === activeId && !get().nativeProjectWriteBlock) {
         get().syncAllDramaAssetImagesFromNodes();
@@ -979,7 +983,7 @@ function noteSaveFailure(
   set({ autoSaveFailure: next });
   if (shouldNotify) {
     const prefix = count > 1 ? t('自动保存已连续失败 {count} 次', { count }) : t('自动保存失败');
-    get().showToast(t('{prefix}：{reason}。请手动保存 (Ctrl+S) 或导出项目备份', { prefix, reason: params.reason }), 'error');
+    get().showToast(t('{prefix}：{reason}。请保留当前窗口，修复后按 Ctrl+S 重试。', { prefix, reason: params.reason }), 'error');
   }
   return next;
 }

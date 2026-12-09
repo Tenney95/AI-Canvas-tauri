@@ -61,6 +61,29 @@ describe('原生恢复点原文重映射', () => {
     expect(() => materializeNativeRawRecovery(input)).toThrow('索引身份');
   });
 
+  it('重绑分镜和导演台的同根镜像路径，并保留其他根和远端地址', () => {
+    const input = fixture(), source = input.original.canvases[0];
+    const other = { rootRef: 'r2-other', folderName: 'other', sourceRecordIds: [], source: 'project-managed' as const };
+    for (const aggregate of [input.original, input.target]) aggregate.project.storageBindings.push(other);
+    const data = (source.nodes as Array<{ data: Record<string, unknown> }>)[0].data;
+    Object.assign(data, {
+      thumbnailUrl: 'media/a.mp4', sourceUrl: 'media/a.mp4', directorCaptureRelativePaths: ['media/a.mp4'], directorCaptureUrls: ['media/a.mp4'],
+      shotlistRows: [{ id: 'shot', video: { relativePath: 'media/a.mp4', url: 'media/a.mp4', assetId: 'old-asset' } }],
+      videoReferences: [{ storageRootRef: other.rootRef, relativePath: 'media/a.mp4', url: 'media/a.mp4' }, { url: 'https://example.invalid/a.mp4' }],
+    });
+    const assetId = 'na2-00000000-0000-4000-8000-000000000001';
+    const assets = [{ from: 'old-asset', to: assetId, rootRef: source.storageRootRef, fromPath: 'media/a.mp4', toPath: 'imports/op/a.mp4' }];
+    const files = [...input.files, { rootRef: other.rootRef, from: 'media/a.mp4', to: 'media/a.mp4' }];
+    const result = materializeNativeRawRecovery({ ...input, files, assets });
+    expect(result.aggregate.canvases[0].nodes[0]).toMatchObject({ data: {
+      thumbnailUrl: 'imports/op/a.mp4', sourceUrl: 'imports/op/a.mp4',
+      directorCaptureRelativePaths: ['imports/op/a.mp4'], directorCaptureUrls: ['imports/op/a.mp4'],
+      shotlistRows: [{ video: { relativePath: 'imports/op/a.mp4', url: 'imports/op/a.mp4', assetId } }],
+      videoReferences: data.videoReferences,
+    } });
+    expect(() => materializeNativeRawRecovery({ ...input, assets })).toThrow('素材缺少');
+  });
+
   it('未知引用、绝对路径、重复目标与素材映射缺失均失败关闭', () => {
     const input = fixture();
     (input.original.canvases[0].nodes as Array<{ data: Record<string, unknown> }>)[0].data.customReference = 'e2-old';

@@ -29,11 +29,11 @@ vi.mock('../../../src/services/projectTransfer/projectArchiveSerialization', () 
 
 const hash = 'a'.repeat(64);
 const textsOf = (entries: Array<{ path: string; content: string }>) => Object.fromEntries(entries.map((entry) => [entry.path, entry.content]));
-async function archive(): Promise<ValidatedProjectArchiveV4> {
+async function archive(prompt = 'same.png'): Promise<ValidatedProjectArchiveV4> {
   const business: ProjectArchiveBusinessV4 = { project: { id: 'P', name: '双根项目', kind: 'standalone', standaloneCanvasId: 'C',
     storageRoots: [{ id: 'shared', role: 'shared' }, { id: 'canvas-root', role: 'canvas' }] }, episodes: [],
     canvases: [{ id: 'C', projectId: 'P', episodeId: null, storageRootRef: 'canvas-root', revisionScope: 'global',
-      nodes: [{ id: 'n', type: 'source-image', position: { x: 0, y: 0 }, data: { type: 'source-image', relativePath: 'same.png', prompt: 'same.png' } }], edges: [], groups: [] }],
+      nodes: [{ id: 'n', type: 'source-image', position: { x: 0, y: 0 }, data: { type: 'source-image', relativePath: 'same.png', prompt } }], edges: [], groups: [] }],
     contents: { project: { projectId: 'P', data: { originalWork: { relativePath: 'same.png', fileName: 'same.png', addedAt: 1 }, script: 'same.png',
       storyGraph: { schemaVersion: 1, id: 'graph', nodes: [], edges: [], positions: {} } } }, episodes: [] } };
   const snapshot = buildProjectExchangeSnapshotV2(business, 'lineage', [{ id: 'original-media-id', kind: 'image', extension: 'png', bytes: 3, sha256: hash }],
@@ -75,6 +75,75 @@ async function asArchive(value: Awaited<ReturnType<typeof prepareProjectModelArc
 beforeEach(() => { vi.clearAllMocks(); vi.stubGlobal('crypto', webcrypto); });
 afterEach(() => { vi.unstubAllGlobals(); });
 describe('项目归档投影', () => {
+  it('复制的分镜表沿用已导出的镜头归属，胶囊和制作来源在导入及重导后正确', async () => {
+    const { capture, assets } = await seedNativeArchive(await archive(), 'shot-row-source');
+    const [canvas] = capture.aggregate.canvases;
+    const sheet = (id: string, content: string) => ({ id, type: 'ai-shotlist', data: { type: 'ai-shotlist',
+      shotlistRows: [{ id: 'shot-shared', shotNo: '1', content }] } });
+    const original = sheet('sheet-z', '原分镜');
+    const copy = sheet('sheet-a', '副本分镜');
+    canvas.nodes.push(original);
+    const base = await prepareProjectModelArchiveCapture(capture, assets);
+    capture.exchange = base.exchange;
+    const consumer = { id: 'consumer', type: 'ai-video', data: { type: 'ai-video',
+      prompt: '@{sheet-z/shot/shot-shared:原镜头} @{sheet-a/shot/shot-shared:副本镜头}',
+      note: 'shot-shared', shotlistProductionSource: { kind: 'video', nodeId: 'sheet-a', rowId: 'shot-shared' } } };
+    canvas.nodes.push(copy, consumer);
+
+    const exported = await asArchive(await prepareProjectModelArchiveCapture(capture, assets));
+    const byId = (id: string) => exported.payload.canvases[0].nodes.find((node) => node.id === id);
+    const copiedRows = (byId(copy.id)?.data as typeof copy.data).shotlistRows;
+    const [copiedId] = copiedRows.map((row) => row.id);
+    expect(copiedId).not.toBe('shot-shared');
+    expect(byId(original.id)).toEqual(original);
+    expect(byId(consumer.id)?.data).toMatchObject({
+      prompt: `@{sheet-z/shot/shot-shared:原镜头} @{sheet-a/shot/${copiedId}:副本镜头}`, note: 'shot-shared',
+      shotlistProductionSource: { nodeId: copy.id, rowId: copiedId },
+    });
+    expect(copy.data.shotlistRows[0].id).toBe('shot-shared');
+    expect(consumer.data.prompt).toBe('@{sheet-z/shot/shot-shared:原镜头} @{sheet-a/shot/shot-shared:副本镜头}');
+
+    const received = await seedNativeArchive(exported, 'shot-row-destination');
+    const reexport = await prepareProjectModelArchiveCapture(received.capture, received.assets);
+    expect(reexport.snapshot).toEqual(exported.snapshot);
+
+    capture.exchange = (await prepareProjectModelArchiveCapture(capture, assets)).exchange;
+    canvas.nodes = canvas.nodes.filter((node) => node !== original && node !== consumer).reverse();
+    const editedOriginalAgain = await prepareProjectModelArchiveCapture(capture, assets);
+    expect(editedOriginalAgain.snapshot.entities.find((item) => item.kind === 'shot' && item.id === copiedId)?.data.content).toBe('副本分镜');
+  });
+
+  it('新版接收旧包时保留可识别的提示词缺图信息，清除发送方的绝对引用', async () => {
+    const originalPath = 'C:/发送方私有目录/人物.png';
+    const original = `拍摄 @asset{${encodeURIComponent(originalPath)}} 特写`;
+    const source = await archive(original);
+    expect(source.payload.canvases[0].nodes[0]).toMatchObject({ data: { prompt: original } });
+
+    const { capture, assets } = await seedNativeArchive(source, 'prompt-source');
+    expect(capture.aggregate.canvases[0].nodes[0]).toMatchObject({ data: {
+      prompt: `拍摄 @asset{${encodeURIComponent('missing-project-asset:/人物.png')}} 特写`,
+    } });
+    const exported = await asArchive(await prepareProjectModelArchiveCapture(capture, assets));
+    expect(exported.payload.canvases[0].nodes[0]).not.toMatchObject({ data: { prompt: original } });
+  });
+
+  it('提示词素材带有独立根和文件绑定，接收后用于重新导出', async () => {
+    const { capture, assets } = await seedNativeArchive(await archive(), 'prompt-source');
+    const image = assets.find((item) => item.rootRef === capture.aggregate.project.storageRootRef)!;
+    const id = 'a3ca0a7d-5092-4f77-b22b-018697309502';
+    const node = capture.aggregate.canvases[0].nodes[0] as { data: Record<string, unknown> };
+    node.data.prompt = `镜头 @asset{${encodeURIComponent('ref:' + id)}}`;
+    node.data.projectAssetReferences = [{ id, storageRootRef: image.rootRef, relativePath: image.path }];
+
+    const exported = await asArchive(await prepareProjectModelArchiveCapture(capture, assets));
+    const received = await seedNativeArchive(exported, 'prompt-destination');
+    const destination = received.assets.find((item) => item.rootRef === received.capture.aggregate.project.storageRootRef)!;
+    expect(received.capture.aggregate.canvases[0].nodes[0]).toMatchObject({ data: {
+      prompt: node.data.prompt, projectAssetReferences: [{ id, storageRootRef: destination.rootRef, relativePath: destination.path }],
+    } });
+    expect((await prepareProjectModelArchiveCapture(received.capture, received.assets)).snapshot).toEqual(exported.snapshot);
+  });
+
   it.each([
     { location: 'default', imageMirror: true },
     { location: 'override', imageMirror: true },

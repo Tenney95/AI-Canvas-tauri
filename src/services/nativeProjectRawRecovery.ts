@@ -109,7 +109,12 @@ export function materializeNativeRawRecovery(input: NativeRawRecoveryInput): {
     'taskReceipt', 'mediaTaskReceipt', 'agentTask', 'mcpOperation', 'dispatchHistory', 'volcengineBinding']);
   const pathKeys = new Set(['relativePath', 'imageRelativePath', 'directorCaptureRelativePaths']);
   // 这些媒体字段既可能是项目相对路径，也可能是远端 URL 或自由输出；只对完整匹配的已验证路径重写。
-  const projectMediaKeys = new Set(['videoUrl', 'imageUrl', 'audioUrl', 'output']);
+  const projectMediaKeys = new Set(['videoUrl', 'imageUrl', 'audioUrl', 'output', 'url', 'sourceUrl', 'thumbnailUrl', 'directorCaptureUrls']);
+  const remapsFile = (value: unknown, root: string) => (Array.isArray(value) ? value : [value]).some((path) => {
+    if (typeof path !== 'string') return false;
+    const mapped = files.get(JSON.stringify([root, path]));
+    return mapped !== undefined && mapped !== path;
+  });
   let count = 0;
   const visit = (value: unknown, root: string, field = '', depth = 0): unknown => {
     if (++count > 1_000_000 || depth > 64) throw new Error('恢复内容过大或嵌套异常');
@@ -152,8 +157,7 @@ export function materializeNativeRawRecovery(input: NativeRawRecoveryInput): {
       }
     }
     if ((typeof record.assetId === 'string' && record.assetId || typeof record.imageAssetId === 'string' && record.imageAssetId)
-      && ['relativePath', 'imageRelativePath', 'videoUrl', 'imageUrl', 'audioUrl', 'output'].some((key) => typeof record[key] === 'string'
-        && files.has(JSON.stringify([bound, record[key]])) && files.get(JSON.stringify([bound, record[key]])) !== record[key])
+      && Object.entries(record).some(([key, value]) => (pathKeys.has(key) || projectMediaKeys.has(key)) && remapsFile(value, bound))
       && !replacements.size) {
       throw new Error('恢复素材路径变化但原索引身份仍被引用，无法安全重绑');
     }

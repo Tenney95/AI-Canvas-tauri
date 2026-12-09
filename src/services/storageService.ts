@@ -3,6 +3,8 @@
  * workflows, app config, user presets, and uploaded skills.
  */
 import { isTauriAssetUrl, localMediaUrlToPath } from '../utils/mediaUrl';
+import { detachLegacyProjectAssetMentions, formatProjectAssetMention, projectAssetMentionLocalPath,
+  projectAssetMentionId, rewriteProjectAssetMentions, unavailableProjectAssetMention } from '../utils/projectAssetMention';
 import type { Node } from '@xyflow/react';
 import {
   saveProjectToDb,
@@ -34,7 +36,7 @@ import {
 } from './indexedDbService';
 import { exists, mkdir, writeFile } from '@tauri-apps/plugin-fs';
 import { invoke } from '@tauri-apps/api/core';
-import type { BaseNodeData, ProjectSettings, ProjectTextFileReference } from '../types';
+import type { BaseNodeData, NodeImageOverlayReference, ProjectAssetMentionReference, ProjectSettings, ProjectTextFileReference } from '../types';
 import { isNativeCanvasId } from '../types/project';
 import { normalizeProjectTextFileReference } from '../utils/manuscriptFileReference';
 import {
@@ -89,16 +91,16 @@ interface AssetReferenceLike {
   fileName?: string;
 }
 
-const NODE_MEDIA_URL_KEYS = [
+const NODE_PRIMARY_AND_DISPLAY_URL_KEYS = [
   'imageUrl',
   'videoUrl',
   'audioUrl',
   'thumbnailUrl',
   'sourceUrl',
   'output',
-  'mattingMask',
-  'annotation',
 ] as const;
+const IMAGE_OVERLAY_FIELDS = ['mattingMask', 'annotation'] as const;
+const NODE_MEDIA_URL_KEYS = [...NODE_PRIMARY_AND_DISPLAY_URL_KEYS, ...IMAGE_OVERLAY_FIELDS] as const;
 
 const ASSET_REFERENCE_URL_KEYS = ['imageUrl', 'videoUrl', 'audioUrl', 'url'] as const;
 type AssetReferenceUrlKey = typeof ASSET_REFERENCE_URL_KEYS[number];
@@ -110,7 +112,9 @@ interface MaterializedInlineMedia {
 }
 
 interface ProjectFileLookup {
+  acceptsLegacyAssetMentions?: Promise<boolean>;
   existsByPath: Map<string, Promise<boolean>>;
+  legacyImageOverlayExchange?: Promise<import('../types/projectModelTransfer').ProjectModelTransferExchange | null>;
   nativeMediaDisplay?: Promise<{
     defaultRootRef: string;
     primaryRootRef: string;
@@ -144,7 +148,8 @@ function nativeMediaDisplayContext(projectId: string, lookup: ProjectFileLookup)
 
 function hasCanvasMedia(data: BaseNodeData): boolean {
   return Boolean(data.storageRootRef || data.relativePath || data.filePath
-    || NODE_MEDIA_URL_KEYS.some((key) => assetUrlToPath(data[key]))
+    || NODE_PRIMARY_AND_DISPLAY_URL_KEYS.some((key) => assetUrlToPath(data[key]))
+    || IMAGE_OVERLAY_FIELDS.some((key) => data[key] !== undefined)
     || data.storyboardOverrides?.length || data.shotlistRows?.length || data.videoReferences?.length
     || data.runninghubOutputs?.length || data.workflowApiOutputs?.length
     || data.directorCaptureUrls?.length || data.directorCaptureRelativePaths?.length);
@@ -166,6 +171,7 @@ async function styleReferenceDirectory(projectId: string, directory: string, loo
 }
 
 interface MediaSerializationContext extends ProjectFileLookup {
+  promptAssetCopies: Map<string, Promise<string | undefined>>;
   projectId: string;
   projectDir: string;
   cache: Map<string, Promise<MaterializedInlineMedia>>;
@@ -454,6 +460,311 @@ function nodeDataContainsInlineMedia(data: BaseNodeData | undefined): boolean {
   return Array.isArray(data.directorCaptureUrls) && data.directorCaptureUrls.some(isTransientMediaValue);
 }
 
+type NativeCanvasMediaDisplay = Awaited<NonNullable<ProjectFileLookup['nativeMediaDisplay']>>;
+
+function imageOverlayUnavailable(fileName: unknown): NodeImageOverlayReference {
+  return typeof fileName === 'string' && !fileName.includes('/') && nativePortablePath(fileName)
+    ? { unavailable: true, fileName } : { unavailable: true };
+}
+
+function readImageOverlayReference(value: unknown, primaryRoot?: string): NodeImageOverlayReference | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { unavailable, fileName, relativePath, storageRootRef } = value as Record<string, unknown>;
+  if (unavailable === true) return imageOverlayUnavailable(fileName);
+  if (typeof storageRootRef === 'string' && typeof relativePath === 'string' && nativePortablePath(relativePath)
+    && !(storageRootRef === primaryRoot && /^roots\//i.test(relativePath))) {
+    return { storageRootRef, relativePath };
+  }
+  return undefined;
+}
+
+function unavailableImageOverlay(value: unknown): NodeImageOverlayReference {
+  const fileName = typeof value === 'string' ? localMediaUrlToPath(value)?.split(/[/\\]/).at(-1) : undefined;
+  return imageOverlayUnavailable(fileName);
+}
+
+async function legacyImageOverlayReference(filePath: string, sourceRoot: string, display: NativeCanvasMediaDisplay,
+  projectDir: string, lookup: ProjectFileLookup): Promise<NodeImageOverlayReference | undefined> {
+  const primary = display.primaryRootRef;
+  for (const storageRootRef of sourceRoot !== primary ? [primary, sourceRoot] : [primary]) {
+    const directory = storageRootRef === primary ? projectDir : await display.resolve.directory(storageRootRef);
+    const relativePath = getRelativeAssetPath(filePath, directory);
+    // 主根包含子根的目录入口，同一个文件只能按已登记的实际素材根落库。
+    if (relativePath && nativePortablePath(relativePath) && !(storageRootRef === primary && /^roots\//i.test(relativePath))
+      && await projectFileExists(filePath, lookup).catch(() => false)) return { storageRootRef, relativePath };
+  }
+  return undefined;
+}
+
+async function recoverArchivedImageOverlay(filePath: string, projectId: string, display: NativeCanvasMediaDisplay,
+  lookup: ProjectFileLookup): Promise<{ reference: NodeImageOverlayReference; url: string } | undefined> {
+  const original = /(?:^|\/)(media\/[a-f0-9]{64}\.[a-z0-9]{1,16})$/.exec(filePath.replace(/\\/g, '/'))?.[1];
+  const sha256 = nativeMediaContentDigest(original);
+  const owner = getNativeProjectOwner(projectId);
+  if (!original || !sha256 || !owner) return undefined;
+  lookup.legacyImageOverlayExchange ??= import('./indexedDb/nativeProjectRepository')
+    .then(async ({ readNativeProjectCapture }) => (await readNativeProjectCapture(owner))?.exchange ?? null);
+  const exchange = await lookup.legacyImageOverlayExchange;
+  if (exchange?.localHead.canonicalVersion !== 2) return undefined;
+  const head = exchange.bundle.revisions.find((row) => row.canonicalVersion === 2 && row.revisionId === exchange.localHead.revisionId);
+  if (head?.canonicalVersion !== 2) return undefined;
+  const primary = exchange.identities.filter((row) => row.kind === 'storage-root' && row.localId === display.primaryRootRef);
+  if (primary.length !== 1) return undefined;
+  const bound = exchange.fileBindings.filter((row) => row.rootRef === primary[0].sourceId && row.relativePath === original);
+  if (bound.length !== 1) return undefined;
+  const [binding] = bound;
+  const prefix = /^imports\/[A-Za-z0-9][A-Za-z0-9-]{0,127}-root-(?:0|[1-9][0-9]*)\//.exec(binding.localRelativePath)?.[0];
+  if (!prefix || binding.localRelativePath.slice(prefix.length) !== original) return undefined;
+  const { readProjectArchiveV4Files } = await import('./projectTransfer/projectArchiveV4');
+  const file = readProjectArchiveV4Files(head.snapshot).find((row) => row.id === binding.id
+    && row.rootRef === binding.rootRef && row.relativePath === original);
+  const media = head.snapshot.media.find((row) => row.id === file?.mediaId && row.kind === 'image' && row.sha256 === sha256);
+  if (!media) return undefined;
+  // 只读收件方项目内已经发布、仍与包内摘要一致的文件，不访问旧 URL 所在文件。
+  const relativePath = binding.localRelativePath;
+  const { url } = await display.resolve.archive(display.primaryRootRef, { relativePath, bytes: media.bytes, sha256 });
+  return { reference: { storageRootRef: display.primaryRootRef, relativePath }, url };
+}
+
+async function serializeImageOverlays(data: BaseNodeData, display: NativeCanvasMediaDisplay | undefined,
+  sourceRoot: string | undefined, context: MediaSerializationContext): Promise<Record<string, unknown>> {
+  if (!data.__nativeImageOverlayReferences && (!display || !IMAGE_OVERLAY_FIELDS.some((field) => data[field] !== undefined))) return data;
+  const serialized: Record<string, unknown> = { ...data };
+  delete serialized.__nativeImageOverlayReferences;
+  if (!display) return serialized;
+  for (const field of IMAGE_OVERLAY_FIELDS) {
+    const value: unknown = data[field];
+    if (value === undefined) continue;
+    const previous = readImageOverlayReference(data.__nativeImageOverlayReferences?.[field], display.primaryRootRef);
+    const stored = readImageOverlayReference(value, display.primaryRootRef);
+    if (stored || value === '') {
+      const retained = stored ?? previous;
+      if (retained && 'storageRootRef' in retained) await display.resolve.directory(retained.storageRootRef);
+      if (retained) serialized[field] = retained;
+      else delete serialized[field];
+      continue;
+    }
+    if (isTransientMediaValue(value)) {
+      const saved = await persistTransientMedia(value, context, 'image');
+      const relativePath = getRelativeAssetPath(saved.filePath, context.projectDir);
+      if (!relativePath || !nativePortablePath(relativePath)) throw new Error('遮罩或标注素材未保存到作品主根');
+      serialized[field] = { storageRootRef: display.primaryRootRef, relativePath } satisfies NodeImageOverlayReference;
+      continue;
+    }
+    const filePath = typeof value === 'string' ? assetUrlToPath(value) : undefined;
+    if (filePath && previous && 'storageRootRef' in previous) {
+      const directory = await display.resolve.directory(previous.storageRootRef);
+      if (projectFileLookupKey(filePath) === projectFileLookupKey(joinPath(directory, previous.relativePath))) {
+        serialized[field] = previous;
+        continue;
+      }
+    }
+    serialized[field] = (filePath ? await legacyImageOverlayReference(filePath, sourceRoot ?? display.defaultRootRef,
+      display, context.projectDir, context) : undefined) ?? unavailableImageOverlay(value);
+  }
+  return serialized;
+}
+
+async function restoreImageOverlays(data: BaseNodeData, source: BaseNodeData, display: NativeCanvasMediaDisplay | null | undefined,
+  projectId: string, projectDir: string, lookup: ProjectFileLookup): Promise<BaseNodeData> {
+  if (display === undefined || !IMAGE_OVERLAY_FIELDS.some((field) => source[field] !== undefined)) return data;
+  const restored = { ...data };
+  const references: NonNullable<BaseNodeData['__nativeImageOverlayReferences']> = {};
+  for (const field of IMAGE_OVERLAY_FIELDS) {
+    const value: unknown = source[field];
+    if (value === undefined || value === '' || typeof value === 'string' && /^data:image\//i.test(value)) continue;
+    let reference = readImageOverlayReference(value, display?.primaryRootRef);
+    let archiveUrl: string | undefined;
+    if (!reference && display && typeof value === 'string') {
+      const filePath = assetUrlToPath(value);
+      const root = typeof source.storageRootRef === 'string' ? source.storageRootRef : display.defaultRootRef;
+      if (filePath) {
+        reference = await legacyImageOverlayReference(filePath, root, display, projectDir, lookup).catch(() => undefined);
+        if (!reference) {
+          const recovered = await recoverArchivedImageOverlay(filePath, projectId, display, lookup).catch(() => undefined);
+          reference = recovered?.reference;
+          archiveUrl = recovered?.url;
+        }
+      }
+    }
+    reference ??= unavailableImageOverlay(value);
+    references[field] = reference;
+    restored[field] = archiveUrl ?? '';
+    if (!archiveUrl && display && 'storageRootRef' in reference) {
+      try {
+        const directory = await display.resolve.directory(reference.storageRootRef);
+        const filePath = joinPath(directory, reference.relativePath);
+        if (await projectFileExists(filePath, lookup)) restored[field] = await getAssetUrlFromPath(filePath);
+      } catch { /* 暂缺的绑定继续保留，禁止在其它根尝试同名文件。 */ }
+    }
+  }
+  if (Object.keys(references).length) restored.__nativeImageOverlayReferences = references;
+  return restored;
+}
+
+async function acceptsLegacyAssetMentions(projectId: string, lookup: ProjectFileLookup): Promise<boolean> {
+  lookup.acceptsLegacyAssetMentions ??= (async () => {
+    const owner = getNativeProjectOwner(projectId);
+    if (!owner) return false;
+    const { readNativeProjectCapture } = await import('./indexedDb/nativeProjectRepository');
+    const capture = await readNativeProjectCapture(owner);
+    if (!capture) return false;
+    const source = capture.exchange?.identities.find((entry) => entry.kind === 'project' && entry.localId === owner);
+    return !capture.exchange || source?.sourceId === owner;
+  })().catch(() => false);
+  return lookup.acceptsLegacyAssetMentions;
+}
+
+function validAssetMentions(data: BaseNodeData): ProjectAssetMentionReference[] {
+  return Array.isArray(data.projectAssetReferences) ? data.projectAssetReferences.filter((ref) => ref
+    && typeof ref.id === 'string' && projectAssetMentionId('ref:' + ref.id)
+    && typeof ref.storageRootRef === 'string' && typeof ref.relativePath === 'string' && nativePortablePath(ref.relativePath)) : [];
+}
+
+async function projectMentionDirectories(display: NativeCanvasMediaDisplay, references: readonly ProjectAssetMentionReference[]) {
+  const roots = [...new Set([display.defaultRootRef, ...references.map((ref) => ref.storageRootRef), display.primaryRootRef])];
+  const directories = await Promise.all(roots.map(async (root) => [root, await display.resolve.directory(root).catch(() => undefined)] as const));
+  return new Map(directories);
+}
+
+async function stablePromptAssetId(parts: string[]): Promise<string> {
+  const digest = await sha256BytesHex(new TextEncoder().encode(JSON.stringify(parts)));
+  return [digest.slice(0, 8), digest.slice(8, 12), digest.slice(12, 16), digest.slice(16, 20), digest.slice(20, 32)].join('-');
+}
+
+/** 由原生端核验来源及摘要后发布到当前作品的独立素材子目录。 */
+export async function copyProjectAssetMention(path: string, sourceRoot: string, projectId: string,
+  assertCurrent?: () => void): Promise<{ filePath: string; assetUrl: string }> {
+  const source = stripVerbatimPrefix(path), root = stripVerbatimPrefix(sourceRoot);
+  const relativePath = getRelativeAssetPath(source, root);
+  if (!isNativeCanvasId(projectId) || !getNativeProjectOwner(projectId) || !relativePath || !nativePortablePath(relativePath)) {
+    throw new Error('参考图来源未登记');
+  }
+  const directory = await getProjectDataDir(projectId);
+  if (!directory) throw new Error('作品素材目录不可用');
+  assertCurrent?.();
+  const rows = await invoke<Array<{ path: string; bytes: number; sha256: string }>>('inspect_project_archive_assets', {
+    assetsDir: root, selectedPaths: [relativePath],
+  });
+  const [image] = rows;
+  if (rows.length !== 1 || image.path !== relativePath || !/^[a-f0-9]{64}$/.test(image.sha256)
+    || !Number.isSafeInteger(image.bytes) || image.bytes <= 0) throw new Error('参考图文件无法核验');
+  assertCurrent?.();
+  const destinationPath = relativePath.split('/').at(-1)!;
+  const operationId = 'prompt-refs-' + await stablePromptAssetId([image.sha256, destinationPath]);
+  const copiedRelativePath = 'imports/' + operationId + '/' + destinationPath;
+  const filePath = joinPath(directory, copiedRelativePath);
+  if (!await exists(filePath)) {
+    try {
+      await invoke('publish_project_import_assets', { stagingDir: root, projectDir: directory,
+        operationId, assets: [{ ...image, destinationPath }] });
+    } catch (error) {
+      if (!await exists(filePath)) throw error;
+    }
+  }
+  const published = await invoke<Array<{ path: string; bytes: number; sha256: string }>>('inspect_project_archive_assets', {
+    assetsDir: directory, selectedPaths: [copiedRelativePath],
+  });
+  if (published.length !== 1 || published[0].path !== copiedRelativePath || published[0].bytes !== image.bytes
+    || published[0].sha256 !== image.sha256) throw new Error('已复制的参考图无法核验');
+  assertCurrent?.();
+  notifyProjectDiskChanged({ source: 'save-materialization', projectId });
+  return { filePath, assetUrl: await getAssetUrlFromPath(filePath) };
+}
+
+async function copyLegacyPromptAsset(path: string, context: MediaSerializationContext): Promise<string | undefined> {
+  if (!await acceptsLegacyAssetMentions(context.projectId, context)) return undefined;
+  const files = await import('./fileService');
+  if (!['image', 'video', 'audio'].includes(files.getFileCategory(path))) return undefined;
+  const { useAppStore } = await import('../store/useAppStore');
+  const global = await files.getGlobalFilesDir();
+  const roots = [...(useAppStore.getState().config.assetFolders ?? []), ...(global ? [global] : [])];
+  const root = roots.find((root) => getRelativeAssetPath(path, root));
+  if (!root || !await projectFileExists(path, context).catch(() => false)) return undefined;
+  return (await copyProjectAssetMention(path, root, context.projectId)).filePath;
+}
+
+async function serializeProjectAssetMentions(data: BaseNodeData, context: MediaSerializationContext): Promise<BaseNodeData> {
+  if (!isNativeCanvasId(context.projectId) || !getNativeProjectOwner(context.projectId)) return data;
+  const values = new Set<string>();
+  rewriteProjectAssetMentions(data, (value, original) => { values.add(value); return original; });
+  if (!values.size && !data.projectAssetReferences) return data;
+  const previous = validAssetMentions(data);
+  const display = await nativeMediaDisplayContext(context.projectId, context).catch(() => null);
+  const directories = display ? await projectMentionDirectories(display, previous) : new Map<string, string | undefined>();
+  const allowed = new Map<string, string>(), kept = new Map<string, ProjectAssetMentionReference>();
+  const lookupPath = (path: string) => {
+    for (const [storageRootRef, directory] of directories) {
+      const relativePath = directory && getRelativeAssetPath(path, directory);
+      if (relativePath && nativePortablePath(relativePath)
+        && (storageRootRef !== display?.primaryRootRef || !relativePath.startsWith('roots/'))) return { storageRootRef, relativePath };
+    }
+  };
+  for (const value of values) {
+    const id = projectAssetMentionId(value);
+    if (id) {
+      const ref = previous.find((item) => item.id === id);
+      if (ref) kept.set(id, ref); else allowed.set(value, unavailableProjectAssetMention('参考图'));
+      continue;
+    }
+    const absolute = projectAssetMentionLocalPath(value);
+    if (!absolute) continue;
+    let path = lookupPath(absolute);
+    if (!path && display) {
+      const key = projectFileLookupKey(absolute);
+      let pending = context.promptAssetCopies.get(key);
+      if (!pending) {
+        pending = copyLegacyPromptAsset(absolute, context).catch(() => undefined);
+        context.promptAssetCopies.set(key, pending);
+      }
+      const copied = await pending;
+      if (copied) path = lookupPath(copied);
+    }
+    if (!path) {
+      allowed.set(value, unavailableProjectAssetMention(absolute));
+      continue;
+    }
+    const existing = [...previous, ...kept.values()].find((item) => item.storageRootRef === path.storageRootRef
+      && projectFileLookupKey(item.relativePath) === projectFileLookupKey(path.relativePath));
+    if (!existing && !await projectFileExists(joinPath(directories.get(path.storageRootRef)!, path.relativePath), context).catch(() => false)) {
+      allowed.set(value, unavailableProjectAssetMention(absolute));
+      continue;
+    }
+    const reference = existing ?? { ...path, id: await stablePromptAssetId([path.storageRootRef, path.relativePath]) };
+    kept.set(reference.id, reference);
+    allowed.set(value, formatProjectAssetMention('ref:' + reference.id));
+  }
+  const result = rewriteProjectAssetMentions(data, (value, original) => allowed.get(value) ?? original);
+  return { ...result, projectAssetReferences: kept.size ? [...kept.values()] : undefined };
+}
+
+async function restoreProjectAssetMentions(data: BaseNodeData, projectId: string, lookup: ProjectFileLookup,
+  refreshIndex: boolean): Promise<BaseNodeData> {
+  if (!isNativeCanvasId(projectId) || !getNativeProjectOwner(projectId)) return data;
+  const references = validAssetMentions(data);
+  const values = new Set<string>();
+  rewriteProjectAssetMentions(data, (value, original) => { values.add(value); return original; });
+  if (!values.size) return data;
+  const absolute = [...values].some((value) => projectAssetMentionLocalPath(value) !== undefined);
+  const local = !absolute || await acceptsLegacyAssetMentions(projectId, lookup);
+  const display = references.length ? await nativeMediaDisplayContext(projectId, lookup).catch(() => null) : null;
+  const directories = display ? await projectMentionDirectories(display, references) : new Map<string, string | undefined>();
+  const restored = new Map<string, string>();
+  await Promise.all(references.map(async ({ id, storageRootRef, relativePath }) => {
+    if (!values.has('ref:' + id)) return;
+    const directory = directories.get(storageRootRef);
+    if (!directory) return;
+    const path = joinPath(directory, relativePath);
+    if (!await projectFileExists(path, lookup).catch(() => false)) return;
+    if (refreshIndex) await identifyAsset(path, { rootPath: directory, projectId, source: 'project' }).catch(() => null);
+    restored.set('ref:' + id, formatProjectAssetMention(path));
+  }));
+  return rewriteProjectAssetMentions(data, (value, original) => {
+    const path = !local ? projectAssetMentionLocalPath(value) : undefined;
+    return restored.get(value) ?? (path ? unavailableProjectAssetMention(path) : original);
+  });
+}
+
 async function serializeProjectNodes(
   nodes: unknown,
   context: MediaSerializationContext,
@@ -487,18 +798,19 @@ async function serializeProjectNodes(
     };
     const serializeNested = async <T extends AssetReferenceLike>(reference: T, parentRoot: string | undefined) =>
       serializeReference(await materializeAssetReference(reference, context), parentRoot);
+    const mediaKeys = canvasDisplay ? NODE_PRIMARY_AND_DISPLAY_URL_KEYS : NODE_MEDIA_URL_KEYS;
     const missingFields = nodeData.__nativeUnavailableMediaFields;
     if (getNativeProjectOwner(context.projectId) && typeof nodeData.relativePath === 'string'
       && Array.isArray(missingFields)) {
       nodeData = { ...nodeData };
-      for (const key of NODE_MEDIA_URL_KEYS) {
+      for (const key of mediaKeys) {
         if (missingFields.includes(key) && !nodeData[key]) nodeData = { ...nodeData, [key]: nodeData.relativePath };
       }
       delete nodeData.__nativeUnavailableMediaFields;
     }
     let data = await materializeMediaFields(
       nodeData as BaseNodeData & Record<string, unknown>,
-      NODE_MEDIA_URL_KEYS,
+      mediaKeys,
       context,
       NODE_PRIMARY_MEDIA_KEYS,
     );
@@ -517,7 +829,7 @@ async function serializeProjectNodes(
     const targetRoot = canvasDisplay ? readAssetRootRef(data.storageRootRef) ?? sourceRoot : undefined;
     if (getNativeProjectOwner(context.projectId) && data.relativePath) {
       const expectedPath = joinPath(nativeResultDirectory ?? await directoryFor(targetRoot), data.relativePath);
-      for (const key of NODE_MEDIA_URL_KEYS) {
+      for (const key of mediaKeys) {
         const value = data[key];
         const path = typeof value === 'string' ? assetUrlToPath(value) : undefined;
         if (path && projectFileLookupKey(path) === projectFileLookupKey(expectedPath)) data = { ...data, [key]: data.relativePath };
@@ -599,7 +911,8 @@ async function serializeProjectNodes(
           directorCaptureUrls: relativePaths };
       }
     }
-    return { ...node, data };
+    data = await serializeProjectAssetMentions(data, context);
+    return { ...node, data: await serializeImageOverlays(data, canvasDisplay, sourceRoot, context) };
   });
 }
 
@@ -901,11 +1214,12 @@ function hasUnresolvedAsset(node: PersistedNodeLike): boolean {
 async function restoreProjectNodes(nodes: unknown, projectId: string, lookup: ProjectFileLookup, refreshIndex = true): Promise<unknown> {
   if (!Array.isArray(nodes)) return nodes;
   const projectDir = await getProjectDataDir(projectId);
-  if (!projectDir) return nodes;
+  if (!projectDir) return isNativeCanvasId(projectId) ? detachLegacyProjectAssetMentions(nodes) : nodes;
 
   const restoreNode = async (node: PersistedNodeLike) => {
     if (!node.data) return node;
     const canvasDisplay = await canvasReferenceDisplay(projectId, node.data, lookup)?.catch(() => null);
+    const mediaKeys = canvasDisplay === undefined ? NODE_MEDIA_URL_KEYS : NODE_PRIMARY_AND_DISPLAY_URL_KEYS;
     const restoreReference = async <T extends AssetReferenceLike>(reference: T, key?: AssetReferenceUrlKey): Promise<T> => {
       try {
         if (canvasDisplay === null) throw new Error('画布素材根不可用');
@@ -944,7 +1258,7 @@ async function restoreProjectNodes(nodes: unknown, projectId: string, lookup: Pr
       }
     } else data = await restoreReference(node.data, projection);
     if (getNativeProjectOwner(projectId) && data.relativePath && !data.filePath) {
-      const missing = NODE_MEDIA_URL_KEYS.filter((key) => data[key] === data.relativePath || node.data?.[key] === data.relativePath);
+      const missing = mediaKeys.filter((key) => data[key] === data.relativePath || node.data?.[key] === data.relativePath);
       if (missing.length) {
         const previous = data.__nativeUnavailableMediaFields;
         const unavailable = Array.isArray(previous) ? [...new Set([...previous, ...missing])] : missing;
@@ -954,7 +1268,7 @@ async function restoreProjectNodes(nodes: unknown, projectId: string, lookup: Pr
     }
     if (getNativeProjectOwner(projectId) && data.filePath && data.relativePath) {
       const url = await getAssetUrlFromPath(data.filePath);
-      for (const key of NODE_MEDIA_URL_KEYS) {
+      for (const key of mediaKeys) {
         if (data[key] === data.relativePath) data = { ...data, [key]: url };
       }
     }
@@ -1025,7 +1339,8 @@ async function restoreProjectNodes(nodes: unknown, projectId: string, lookup: Pr
       );
       data = { ...data, directorCaptureUrls };
     }
-    return { ...node, data };
+    data = await restoreProjectAssetMentions(data, projectId, lookup, refreshIndex);
+    return { ...node, data: await restoreImageOverlays(data, node.data, canvasDisplay, projectId, projectDir, lookup) };
   };
 
   const restored = await mapWithConcurrency(nodes as PersistedNodeLike[], 4, restoreNode);
@@ -1043,7 +1358,7 @@ export async function normalizeProjectMediaNodes(projectId: string, nodes: Node<
   const projectDir = await getProjectDataDir(projectId);
   if (!projectDir || !getNativeProjectOwner(projectId)) throw new Error('当前项目的媒体目录不可用');
   const context: MediaSerializationContext = {
-    projectId, projectDir, cache: new Map(), existsByPath: new Map(),
+    projectId, projectDir, cache: new Map(), existsByPath: new Map(), promptAssetCopies: new Map(),
   };
   const serialized = await serializeProjectNodes(nodes, context);
   return await restoreProjectNodes(serialized, projectId, context, false) as Node<BaseNodeData>[];
@@ -1163,6 +1478,7 @@ export async function serializeProjectRecord(
     projectId: data.id,
     projectDir,
     cache: new Map(),
+    promptAssetCopies: new Map(),
     existsByPath: new Map(),
     allowUnindexedProjectPath: true,
   };
@@ -1286,10 +1602,13 @@ async function collectProjectTrashReferences(record: ProjectSaveData, root: stri
   const inputRoots = new Map<string, string>();
   if (getNativeProjectOwner(record.id) && Array.isArray(record.nodes)) {
     for (const node of record.nodes as PersistedNodeLike[]) {
-      const rootRef = node.data?.outpaintInput?.storageRootRef;
-      if (!rootRef || inputRoots.has(rootRef)) continue;
-      nativeDisplay ??= nativeMediaDisplayContext(record.id, { existsByPath: new Map() });
-      inputRoots.set(rootRef, await (await nativeDisplay).resolve.directory(rootRef));
+      const references = [node.data?.outpaintInput, ...IMAGE_OVERLAY_FIELDS.map((field) => readImageOverlayReference(node.data?.[field]))];
+      for (const reference of references) {
+        const rootRef = reference && 'storageRootRef' in reference ? reference.storageRootRef : undefined;
+        if (!rootRef || inputRoots.has(rootRef)) continue;
+        nativeDisplay ??= nativeMediaDisplayContext(record.id, { existsByPath: new Map() });
+        inputRoots.set(rootRef, await (await nativeDisplay).resolve.directory(rootRef));
+      }
     }
   }
   const collect = (value: unknown, field = '', directory = root): void => {
@@ -1300,7 +1619,8 @@ async function collectProjectTrashReferences(record: ProjectSaveData, root: stri
       for (const item of value) collect(item, field, directory);
     } else if (value && typeof value === 'object') {
       const row = value as Record<string, unknown>;
-      if (field === 'outpaintInput' && typeof row.storageRootRef === 'string' && inputRoots.has(row.storageRootRef)) {
+      if ((field === 'outpaintInput' || field === 'mattingMask' || field === 'annotation')
+        && typeof row.storageRootRef === 'string' && inputRoots.has(row.storageRootRef)) {
         directory = inputRoots.get(row.storageRootRef)!;
       }
       for (const [key, item] of Object.entries(row)) collect(item, key, directory);
@@ -1343,6 +1663,7 @@ export async function restoreProjectRecord(persistedRecord: ProjectSaveData, opt
       nodes = await recoverVideoReferenceIdentities(nodes, persistedRecord.dramaAssets, persistedRecord.parentId);
       nodes = await restoreProjectNodes(nodes, id, lookup);
     } catch {
+      if (isNativeCanvasId(id)) nodes = detachLegacyProjectAssetMentions(nodes);
       console.warn('[项目加载] 资产恢复未完成，已使用原始画布数据', { projectId: id });
     }
     const projectDir = await getProjectDataDir(id);

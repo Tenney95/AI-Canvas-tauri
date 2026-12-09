@@ -221,6 +221,12 @@ export interface VideoFrameAnalysisData {
 }
 
 // 节点数据接口
+export interface ProjectAssetMentionReference {
+  id: string;
+  storageRootRef: string;
+  relativePath: string;
+}
+
 export interface BaseNodeData {
   /** 节点上的取用选择只记录 WSAGENT 素材身份。 */
   wsagentMediaSelection?: WsagentProjectMediaSelections;
@@ -231,6 +237,7 @@ export interface BaseNodeData {
   role?: 'generator' | 'source'; // 节点角色：生成器（有AI对话框） vs 源节点（上传/粘贴内容）
   fileName?: string;           // 上传的文件名（源节点使用）
   prompt?: string;           // 提示词
+  projectAssetReferences?: ProjectAssetMentionReference[];
   output?: string;            // 输出结果（文本/URL等）
   status?: 'idle' | 'loading' | 'success' | 'error';
   /** 本轮图片／视频生成开始时间；视频暂停和续查沿用，不逐秒写入，交付或明确结束时清理。 */
@@ -287,9 +294,11 @@ export interface BaseNodeData {
     deltaX: number; nodeIds: string[]; parentId?: string; expandedNodeIds?: string[];
     vertical?: { deltaY: number; nodeIds: string[]; expandedNodeIds?: string[] };
   };
-  mattingMask?: string;       // 遮罩编辑器蒙版数据（data URL，独立于图片存储）
+  mattingMask?: string;       // 遮罩编辑器蒙版展示地址
   outpaintInput?: import('./media').OutpaintInput; // 扩图垫图独立于结果图片保存，重试仍使用原输入
-  annotation?: string;        // 旧版标注数据（data URL，透明 PNG；仅用于兼容读取）
+  annotation?: string;        // 旧位图标注展示地址
+  /** 仅供加载和保存交接，保留两种独立图片的原始绑定或未能恢复的状态。 */
+  __nativeImageOverlayReferences?: Partial<Record<'mattingMask' | 'annotation', NodeImageOverlayReference>>;
   annotationLayer?: ImageAnnotationLayer; // 可编辑矢量标注层，独立于原图存储
   imageWidth?: number;        // 生成图片实际宽度
   imageHeight?: number;       // 生成图片实际高度
@@ -371,6 +380,9 @@ export interface BaseNodeData {
   note?: CanvasNoteData;
   [key: string]: unknown;
 }
+
+export type NodeImageOverlayReference = { storageRootRef: string; relativePath: string }
+  | { unavailable: true; fileName?: string };
 
 // ── AI 输出历史记录 ──
 /** 输出历史的共享筛选条件；空值表示不限。 */

@@ -248,6 +248,64 @@ describe('跨规范三方合并', () => {
     expect(merged.entities.find((entity) => entity.kind === 'project')?.data.content).toMatchObject({ script: '远端稿' });
   });
 
+  it('同时合并双方在同一画布新增的节点、连线和分组', async () => {
+    const base = standalone();
+    const node = (id: string): ProjectExchangeEntityV2 => ({ kind: 'node', scopeId: 'canvas', id,
+      data: { type: 'source-text', data: { type: 'source-text', output: id } }, references: [] });
+    base.entities.push(node('before'), node('after'));
+    base.entities.find((item) => item.kind === 'canvas')!.data.nodesIds = ['before', 'after'];
+    const withAdditions = (side: string) => {
+      const snapshot = structuredClone(base);
+      const groupId = `group-${side}`;
+      snapshot.entities.push(node(side),
+        { kind: 'node', scopeId: 'canvas', id: groupId, data: { type: 'group' }, references: [] },
+        { kind: 'edge', scopeId: 'canvas', id: `edge-${side}`, data: { source: 'before', target: side }, references: [] },
+        { kind: 'group', scopeId: 'canvas', id: groupId, data: { nodeIds: [side] }, references: [] });
+      Object.assign(snapshot.entities.find((item) => item.kind === 'canvas')!.data, {
+        nodesIds: ['before', side, groupId, 'after'], edgesIds: [`edge-${side}`], groupsIds: [groupId],
+      });
+      return references(snapshot);
+    };
+    const plan = await buildProjectMergePlanV2(references(base), withAdditions('local'), withAdditions('incoming'));
+    expect(plan.changes.filter((change) => change.conflict)).toEqual([]);
+    const result = resolveProjectMergeV2(plan, {});
+    expect(result.entities.find((item) => item.kind === 'canvas')?.data).toMatchObject({
+      nodesIds: ['before', 'local', 'group-local', 'incoming', 'group-incoming', 'after'],
+      edgesIds: ['edge-local', 'edge-incoming'],
+      groupsIds: ['group-local', 'group-incoming'],
+    });
+  });
+
+  it('资产引用表与引用它的提示词和节点正文作为一项选择', async () => {
+    const base = standalone();
+    const asset = (suffix: string) => {
+      const id = `20000000-0000-4000-8000-00000000000${suffix}`;
+      return { tag: `@asset{ref%3A${id}}`, row: { id, storageRootRef: 'shared', relativePath: `exchange-file:file-${suffix}` } };
+    };
+    const first = asset('1'), second = asset('2'), third = asset('3');
+    for (const id of ['1', '2', '3']) {
+      base.entities.push({ kind: 'file', scopeId: 'root', id: `file-${id}`,
+        data: { name: `${id}.png`, relativePath: `${id}.png`, rootRef: 'shared', mediaId: `media-${id}` }, references: [] });
+      base.media.push({ id: `media-${id}`, kind: 'image', extension: 'png', bytes: 1, sha256: id.repeat(64) });
+    }
+    const body = (prompt: string, output: string, rows: Array<typeof first.row>) => ({ type: 'ai-text', prompt, output, projectAssetReferences: rows });
+    const localBody = body(second.tag, '原稿', [second.row]), incomingBody = body(first.tag, third.tag, [first.row, third.row]);
+    base.entities.push({ kind: 'node', scopeId: 'canvas', id: 'node', data: { type: 'ai-text', data: body(first.tag, '原稿', [first.row]) }, references: [] });
+    base.entities.find((item) => item.kind === 'canvas')!.data.nodesIds = ['node'];
+    const edit = (data: ReturnType<typeof body>) => {
+      const snapshot = structuredClone(base);
+      snapshot.entities.find((item) => item.id === 'node')!.data.data = data;
+      return references(snapshot);
+    };
+    const plan = await buildProjectMergePlanV2(references(base), edit(localBody), edit(incomingBody));
+    expect(plan.changes).toHaveLength(1);
+    expect(plan.changes[0]).toMatchObject({ conflict: true });
+    for (const [side, data] of [['local', localBody], ['incoming', incomingBody]] as const) {
+      const selected = resolveProjectMergeV2(plan, { [plan.changes[0].id]: side });
+      expect(selected.entities.find((item) => item.id === 'node')?.data.data).toEqual(data);
+    }
+  });
+
   it('rechecks complete membership after a deletion choice instead of accepting dangling canvas nodes', async () => {
     const base = standalone(), local = standalone(), incoming = standalone();
     const node: ProjectExchangeEntityV2 = { kind: 'node', scopeId: 'canvas', id: 'node', data: { type: 'source-text', data: { type: 'source-text', output: '原稿' } }, references: [] };

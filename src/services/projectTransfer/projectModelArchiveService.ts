@@ -8,6 +8,8 @@ import type { ProjectModelTransferAggregate, ProjectModelTransferCapture, Projec
 import type { ProjectArchiveTextEntry } from './projectArchiveSerialization';
 import type { ArchiveAssetDigest } from './projectExchangeDomain';
 import { safeExchangePath, remapStoryGraphBindings } from './projectExchangeDomain';
+import { detachLegacyProjectAssetMentions } from '../../utils/projectAssetMention';
+import { isTauriAssetUrl, localMediaUrlToPath } from '../../utils/mediaUrl';
 import { captureProjectSnapshot } from './projectMergeWorkerClient';
 import { readProjectArchiveContents } from './projectImportService';
 import { portableArchiveChat, sanitizeLegacyArchiveProject } from './projectArchiveValidation';
@@ -25,6 +27,7 @@ import { captureArchiveVideoEditorProjects } from '../videoEditorArchive';
 import { captureArchiveAssetMetadata, indexArchiveItemsBy } from './projectArchiveAssetMetadata';
 import { archiveHistoryLocalId, archiveHistoryOriginRoot, captureArchiveOutputHistory, legacyArchiveHistoryOrigin, materializeArchiveOutputHistory } from './projectOutputHistoryArchive';
 import { bindNativeArchiveChatMedia, isArchiveChatAudioPurpose, readNativeArchiveChatMedia } from './projectArchiveChatMedia';
+import { prepareProjectArchiveShotRows } from '../../utils/projectArchiveShotRows';
 
 export interface ProjectModelArchiveAsset extends ArchiveAssetDigest {
   rootRef: string;
@@ -117,6 +120,25 @@ function localFileReferences(value: unknown, rootRef: string, assets: ProjectMod
   if (source.directorCaptureFilePaths && !source.directorCaptureRelativePaths) {
     if (!Array.isArray(source.directorCaptureFilePaths)) throw new Error('导演截图路径结构无效');
     result.directorCaptureRelativePaths = source.directorCaptureFilePaths.map(relative);
+  }
+  if (source.type === 'ai-image' || source.type === 'source-image') {
+    for (const field of ['mattingMask', 'annotation'] as const) {
+      const value = source[field];
+      if (typeof value !== 'string' || !value) continue;
+      const path = isTauriAssetUrl(value) ? localMediaUrlToPath(value) : undefined;
+      const normalize = (value: string) => {
+        const candidate = value.replace(/\\/g, '/');
+        return /^[a-z]:\//i.test(candidate) ? candidate.toLowerCase() : candidate;
+      };
+      const candidates = path ? assets.filter((asset) => asset.localAbsolutePath
+        && normalize(asset.localAbsolutePath) === normalize(path)) : [];
+      const asset = candidates.length === 1 ? candidates[0] : undefined;
+      if (asset) result[field] = { storageRootRef: asset.rootRef, relativePath: safeExchangePath(asset.path) };
+      else {
+        const fileName = path?.split(/[\\/]/).at(-1);
+        result[field] = { unavailable: true, ...(fileName ? { fileName } : {}) };
+      }
+    }
   }
   return result;
 }
@@ -303,7 +325,8 @@ function aggregateBusiness(capture: ProjectModelTransferCapture, mappings: Proje
       aggregate.episodeContents.find((item) => item.episodeId === id)?.storageRootRef ?? projectRoot), creationProfile, teamProfileOverride,
   })), canvases: aggregate.canvases.map(({ id, episodeId, storageRootRef, revisionScope, nodes, edges, groups }) => ({
     id: logical('canvas', id), projectId, episodeId: episodeId === null ? null : logical('episode', episodeId), storageRootRef: root(storageRootRef),
-    revisionScope, nodes: portable(sanitized({ nodes }, storageRootRef).nodes, storageRootRef), edges: portable(sanitized({ edges }, storageRootRef).edges, storageRootRef), groups: portable(sanitized({ groups }, storageRootRef).groups, storageRootRef),
+    revisionScope, nodes: portable(sanitized({ nodes: detachLegacyProjectAssetMentions(nodes) }, storageRootRef).nodes, storageRootRef),
+    edges: portable(sanitized({ edges }, storageRootRef).edges, storageRootRef), groups: portable(sanitized({ groups }, storageRootRef).groups, storageRootRef),
   })), contents: { project: { projectId, data: portable(sanitized(content)) },
     episodes: aggregate.episodeContents.map(({ episodeId, revision: _revision, ...fields }) => ({
       episodeId: logical('episode', episodeId), data: portable(sanitized(fields, fields.storageRootRef), fields.storageRootRef),
@@ -389,7 +412,7 @@ export async function materializeProjectModelArchiveBusiness(business: ProjectAr
       teamProfileOverride: episode.teamProfileOverride as unknown as ProjectModelTransferAggregate['episodes'][number]['teamProfileOverride'] })),
     episodeContents: business.contents.episodes.map((content) => ({ ...material(content.data, String(content.data.storageRootRef ?? primary)) as Omit<EpisodeContent, 'episodeId' | 'revision'>,
       episodeId: local('episode', content.episodeId), revision: 0, storageRootRef: root(String(content.data.storageRootRef ?? primary)) })),
-    canvases: business.canvases.map((canvas) => ({ ...canvas, nodes: material(canvas.nodes, canvas.storageRootRef) as unknown[],
+    canvases: business.canvases.map((canvas) => ({ ...canvas, nodes: material(detachLegacyProjectAssetMentions(canvas.nodes), canvas.storageRootRef) as unknown[],
       edges: material(canvas.edges, canvas.storageRootRef) as unknown[], groups: material(canvas.groups, canvas.storageRootRef) as unknown[], id: local('canvas', canvas.id), projectId,
       episodeId: canvas.episodeId === null ? null : local('episode', canvas.episodeId), storageRootRef: root(canvas.storageRootRef),
       revisionScope: canvas.revisionScope ?? 'project', epoch: 0, revision: 0 })), previews: [], bindings: expected?.aggregate.bindings ?? [],
@@ -668,12 +691,13 @@ export async function prepareProjectModelArchiveCapture(capture: ProjectModelTra
         ? localId : `${kind === 'storage-root' ? 'root' : kind}_${await digest([lineageId, kind, localId])}`, localId });
   }
   const findBinding = indexCaptureFileBindings(capture.exchange?.fileBindings ?? []);
-  const business = aggregateBusiness(capture, identities, findBinding, assets);
+  const previous = capture.exchange?.bundle.revisions.find((revision) => refKey(revision) === refKey(capture.exchange!.localHead));
+  const business = await prepareProjectArchiveShotRows(aggregateBusiness(capture, identities, findBinding, assets),
+    previous?.canonicalVersion === 2 ? previous.snapshot : undefined);
   const logicalRoot = (id: string) => identities.find((mapping) => mapping.kind === 'storage-root' && mapping.localId === id)!.sourceId;
   const media = new Map<string, ProjectExchangeMedia>(), files: ProjectArchiveFileV4[] = [];
   const fileBindings: ProjectModelTransferExchange['fileBindings'] = [];
   const backupMediaById = new Map(verifiedBackupMedia.map((item) => [item.id, item]));
-  const previous = capture.exchange?.bundle.revisions.find((revision) => refKey(revision) === refKey(capture.exchange!.localHead));
   const previousFiles = previous?.canonicalVersion === 2
     ? new Map(readProjectArchiveV4Files(previous.snapshot).map((item) => [item.id, item])) : undefined;
   const previousMedia = previous?.canonicalVersion === 2 ? new Map(previous.snapshot.media.map((item) => [item.id, item])) : undefined;

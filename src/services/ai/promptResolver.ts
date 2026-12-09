@@ -28,6 +28,7 @@ import { mergeMediaReferences, toLegacyReferenceMedia, getMediaReferenceUrls } f
 import { parseChatImageReferences, readChatImageReference } from '../chat/chatImageReferenceService';
 import { expandShotlistRowMentions } from '../shotlistPromptService';
 import { assertNoComfyRefmodMentions } from '../../utils/comfyRefmodMention';
+import { projectAssetMentionId, unavailableProjectAssetName } from '../../utils/projectAssetMention';
 import { referencedScripts, scriptImageNodeId } from './scriptImageReferences';
 
 interface PromptImageEntry {
@@ -71,6 +72,13 @@ function promptImageFields(data?: BaseNodeData) {
 function promptNodeImageUrl(data: BaseNodeData): string | undefined {
   const url = data.imageUrl || data.thumbnailUrl;
   return typeof url === 'string' && url.trim() ? url : undefined;
+}
+
+function assertPromptAssetAvailable(path: string, name: string): void {
+  const unavailableName = unavailableProjectAssetName(path);
+  if (unavailableName !== undefined || projectAssetMentionId(path)) {
+    throw new Error(t('参考图引用已失效：{name}', { name: unavailableName || name }));
+  }
 }
 
 async function readPromptAssetImage(path: string, name: string, signal?: AbortSignal): Promise<string> {
@@ -269,6 +277,7 @@ export async function resolvePromptToChatContent(rawPrompt: string, options?: { 
       let assetPath = match[1];
       try { assetPath = decodeURIComponent(match[1]); } catch { /* keep raw */ }
       const assetName = assetPath.split(/[\\/]/).pop() || '';
+      assertPromptAssetAvailable(assetPath, assetName);
       if (getFileCategory(assetName) === 'image') {
         const key = `asset:${match[1]}`;
         let idx = imageKeyToIndex.get(key);
@@ -533,7 +542,8 @@ async function prepareScriptImages(raw: string, store: ReturnType<typeof useAppS
 
   const directAssetTokens = new Set(raw.match(/@asset\{[^}\r\n]+\}/g) ?? []);
   const paths = [...new Set(mentions.flatMap(({ token, reference }) =>
-    reference?.kind === 'asset' && !directAssetTokens.has(token) ? [reference.id] : []))];
+    reference?.kind === 'asset' && !directAssetTokens.has(token) && !projectAssetMentionId(reference.id)
+      && unavailableProjectAssetName(reference.id) === undefined ? [reference.id] : []))];
   const allowedPaths = new Set<string>();
   if (paths.length) {
     const { getAssetIndexesByPaths } = await import('../indexedDbService');
@@ -563,6 +573,7 @@ async function prepareScriptImages(raw: string, store: ReturnType<typeof useAppS
     if (!reference) return protect(label);
     if (reference.kind === 'chat') return token;
     if (reference.kind === 'asset') {
+      assertPromptAssetAvailable(reference.id, label);
       if (!directAssetTokens.has(token) && !allowedPaths.has(reference.id)) throw unavailable(label);
       return token;
     }
@@ -638,6 +649,7 @@ async function resolvePromptReferences(
     let p = m[1];
     try { p = decodeURIComponent(m[1]); } catch { /* keep raw */ }
     const name = p.split(/[\\/]/).pop() || '';
+    assertPromptAssetAvailable(p, name);
     const category = getFileCategory(name);
     if (extractMediaReferences && (category === 'video' || category === 'audio') && !assetMediaMap.has(m[1])) {
       assetMediaMap.set(m[1], { kind: category, url: await getAssetUrlFromPath(p), filePath: p });

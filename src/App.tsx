@@ -431,7 +431,7 @@ export default function App() {
               const detail = failure.count > 1 ? t('已连续失败 {count} 次。', { count: failure.count }) : '';
               const message = latest.projectLoadStatus === 'readonly'
                 ? t('项目有待处理的操作，当前编辑未保存。现在退出会丢失这些编辑。取消退出后，可通过「处理原操作」核对。')
-                : t('{detail}{reason}\n\n现在退出会丢失未保存的改动。建议先取消退出，再用「导出项目」把内容备份出去。', { detail, reason: failure.reason });
+                : t('{detail}{reason}\n\n现在退出会丢失未保存的改动。请先取消退出，把新改的文字复制到其他文件。需要保留的节点输出可用「另存为」。', { detail, reason: failure.reason });
               const quitAnyway = await ask(
                 message,
                 { title: t('保存失败，仍要退出吗？'), kind: 'warning', okLabel: t('仍然退出'), cancelLabel: t('取消退出') },

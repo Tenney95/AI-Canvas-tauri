@@ -13,6 +13,7 @@ import { normalizeStoryGraph } from '../storyGraphService';
 import { assertProjectModelProjectSettings, assertProjectModelSettingsPolicy } from '../projectModelSettings';
 import type { ProjectSettings } from '../../types';
 import type { EpisodeSettingsPolicy } from '../../types/project';
+import { projectAssetMentionId, rewriteProjectAssetMentions } from '../../utils/projectAssetMention';
 
 const encoder = new TextEncoder();
 const kinds = new Set<ProjectExchangeKindV2>(['project', 'episode', 'canvas', 'node', 'edge', 'group', 'character', 'scene', 'prop',
@@ -139,6 +140,34 @@ export function exchangeReferencesV2(entity: ProjectExchangeEntityV2, all: reado
   return [...refs.values()].sort((a, b) => sort(key(a), key(b)));
 }
 
+function validateNodeAssetMentions(entity: ProjectExchangeEntityV2, shots: ReadonlyMap<string, ProjectExchangeEntityV2>): void {
+  if (entity.kind !== 'node' || !entity.data.data) return;
+  const node = object(entity.data.data);
+  const used = new Set<string>();
+  const read = (value: unknown) => rewriteProjectAssetMentions(value, (value, original) => {
+    const id = projectAssetMentionId(value);
+    if (id) used.add(id);
+    return original;
+  });
+  read(node);
+  if (Array.isArray(entity.data.shotlistRowsIds)) {
+    for (const id of entity.data.shotlistRowsIds) {
+      const shot = typeof id === 'string' ? shots.get(key({ kind: 'shot', scopeId: entity.scopeId, id })) : undefined;
+      if (shot) read(shot.data);
+    }
+  }
+  if (!used.size && node.projectAssetReferences === undefined) return;
+  const references = array(node.projectAssetReferences, PROJECT_EXCHANGE_LIMITS.references);
+  if (references.length !== used.size) return fail('invalid_asset_mention_bindings');
+  for (const value of references) {
+    const ref = object(value, ['id', 'storageRootRef', 'relativePath']);
+    if (typeof ref.id !== 'string' || !used.delete(ref.id) || typeof ref.storageRootRef !== 'string'
+      || typeof ref.relativePath !== 'string' || !ref.relativePath.startsWith('exchange-file:')) {
+      return fail('invalid_asset_mention_bindings');
+    }
+  }
+}
+
 function validateStructure(snapshot: ProjectExchangeSnapshotV2): void {
   const { entities, rootProjectId: root } = snapshot;
   const projects = entities.filter((item) => item.kind === 'project');
@@ -179,6 +208,7 @@ function validateStructure(snapshot: ProjectExchangeSnapshotV2): void {
   }
   const fileLocations = new Set<string>();
   const fileById = new Map(entities.filter((entity) => entity.kind === 'file').map((entity) => [entity.id, entity]));
+  const shots = new Map(entities.filter((entity) => entity.kind === 'shot').map((entity) => [key(entity), entity]));
   const defaultRoot = (project.data.storageRoots as ProjectExchangeObject[]).find((entry) => entry.role === 'shared')?.id ?? roots[0];
   const checkFileRoots = (value: ProjectExchangeValue, rootRef: string): void => {
     if (typeof value === 'string' && value.startsWith('exchange-file:')) {
@@ -192,6 +222,7 @@ function validateStructure(snapshot: ProjectExchangeSnapshotV2): void {
   };
   for (const entity of entities) {
     if (canvasKinds.has(entity.kind) ? !canvasIds.has(entity.scopeId) : entity.scopeId !== root) return fail('invalid_scope');
+    validateNodeAssetMentions(entity, shots);
     if (entity.kind === 'file') {
       if (!roots.includes(projectExchangeId(entity.data.rootRef))) return fail('invalid_file_root');
       // 旧 canonical1 不包含路径；比较投影的显式旧证明不可被当作可落盘地址。

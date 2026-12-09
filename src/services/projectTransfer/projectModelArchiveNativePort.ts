@@ -32,8 +32,10 @@ export function matchesAssetInventory(expected: readonly ArchiveAssetDigest[], a
   return true;
 }
 type FrozenArchivePaths = readonly Pick<ProjectModelArchiveAsset, 'rootRef' | 'path'>[];
+type ProjectArchiveExportOptions = { excludeDetachedArchiveFiles?: boolean };
 const sharedSyncPath = /^\.shared-sync(?:\/|$)/i;
 const sharedSyncMediaPath = /^\.shared-sync\/files\/[a-z\d][a-z\d_-]{0,127}\/[a-z\d][a-z\d_-]{0,127}\/[a-z\d][a-z\d_-]{0,127}\.[a-z\d]{1,8}$/i;
+const archiveProjectionPath = /^imports\/(?:global-[a-f0-9-]{36}\/global-[a-f0-9]{64}\.[a-z0-9]{1,16}|asset-refs-[a-f0-9-]{36}\/ref-[a-f0-9]{64}\.[a-z0-9]{1,8}|prompt-refs-[a-f0-9-]{36}\/[^/]+)$/;
 
 /** 只认旧库已提交的当前版本，预览/准备阶段留下的映射与磁盘缓存均不参与。 */
 async function acceptedSharedSyncAssets(projectId: string): Promise<ArchiveAssetDigest[]> {
@@ -157,7 +159,7 @@ export function currentStoragePaths(capture: ProjectModelTransferCapture, direct
  * 这里只提供文件步骤；调用者仍需事务捕获、变更版本 CAS、journal 和原生发布回执。
  */
 export function createBoundProjectModelArchiveExportPort(projectId: string, outputPath: string, missingFiles?: readonly NativeMissingAssetProof[], currentFilesOnly = false,
-  frozenPaths?: FrozenArchivePaths):
+  frozenPaths?: FrozenArchivePaths, exportOptions?: ProjectArchiveExportOptions):
   Pick<ProjectModelArchivePort, 'inspectAssets' | 'pack' | 'verifyExportPublication' | 'recoverExportPublication'> {
   if (!/^p2-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(projectId)) {
     throw new Error('新项目身份无效');
@@ -174,7 +176,8 @@ export function createBoundProjectModelArchiveExportPort(projectId: string, outp
   };
   const port = createArchiveFilePort(directory, { outputPath, nativeRootFolder: rootFolder, nativeProjectId: projectId,
     ...(missingFiles?.length ? { missingFiles: structuredClone(missingFiles) as NativeMissingAssetProof[] } : {}),
-    ...(frozenPaths?.length ? { frozenPaths: structuredClone(frozenPaths) } : {}), currentFilesOnly });
+    ...(frozenPaths?.length ? { frozenPaths: structuredClone(frozenPaths) } : {}), currentFilesOnly,
+    excludeDetachedArchiveFiles: exportOptions?.excludeDetachedArchiveFiles });
   return { inspectAssets: port.inspectAssets, pack: port.pack, verifyExportPublication: port.verifyExportPublication,
     recoverExportPublication: port.recoverExportPublication };
 }
@@ -217,7 +220,8 @@ export function createBoundProjectModelArchiveImportPort(projectId: string, inco
 
 function createArchiveFilePort(directory: (relative: string, create?: boolean) => Promise<string>,
   options: { incomingFolder?: string; outputPath?: string; nativeRootFolder: string; nativeProjectId: string;
-    missingFiles?: readonly NativeMissingAssetProof[]; currentFilesOnly?: boolean; frozenPaths?: FrozenArchivePaths; importTransfer?: NativeProjectImportTransfer }): ProjectModelArchivePort {
+    missingFiles?: readonly NativeMissingAssetProof[]; currentFilesOnly?: boolean; frozenPaths?: FrozenArchivePaths;
+    importTransfer?: NativeProjectImportTransfer } & ProjectArchiveExportOptions): ProjectModelArchivePort {
   function assertBoundCapture(capture: ProjectModelTransferCapture): void {
     const project = capture.aggregate.project;
     if (project.id !== options.nativeProjectId || project.dataFolder !== options.nativeRootFolder
@@ -364,22 +368,25 @@ function createArchiveFilePort(directory: (relative: string, create?: boolean) =
           const path = safeExchangePath(binding.localRelativePath), key = storagePathKey(root.rootRef, path);
           if (!origins.has(key)) origins.set(key, { location: `项目「${projectArchiveDisplayLabel(capture.aggregate.project.name)}」 → 旧版本附件（文件 ID：${projectArchiveDisplayLabel(file.id, '格式无效')}）`,
             fieldPath: 'exchange.fileBindings.localRelativePath' });
-          return path;
-        }).filter((path) => {
+          return { path, logicalPath: file.relativePath };
+        }).filter(({ path, logicalPath }) => {
           if (current.get(root.rootRef)?.has(path)) return true;
+          const frozen = options.frozenPaths?.some((item) => item.rootRef === root.rootRef && item.path === path);
+          const chatAttachment = chatPaths.get(root.rootRef)?.has(path);
+          // 已导入项目的实际路径外包一层发布目录，因此也检查原包的逻辑路径。
+          if (options.excludeDetachedArchiveFiles && !frozen && !chatAttachment
+            && (archiveProjectionPath.test(logicalPath) || archiveProjectionPath.test(path))) return false;
           // 应用生成的旧稿只由当前引用或原操作冻结清单收录，不能逐次继承进新 head。
           if (isNativeEpisodeScriptVersionPath(path)) return false;
           // 已失效的只读聊天附件保留原消息；已有冻结归档继续要求相同文件。
-          if (chatPaths.get(root.rootRef)?.has(path)
-            && !options.frozenPaths?.some((item) => item.rootRef === root.rootRef && item.path === path)) return false;
+          if (chatAttachment && !frozen) return false;
           // 旧版 head 曾自动收录共享缓存，单独的文件绑定不能证明它仍在使用。
           if (options.currentFilesOnly || sharedSyncPath.test(path)) return false;
           const [folder, fileName, nested] = path.split('/');
           // 工作台资料只靠磁盘列表发现，回收后的旧 head 附件无需重新出现。冻结的原操作仍核验原件。
           return !(root.rootRef === primary && folder === OUTLINE_DOCUMENT_DIRECTORY
-            && nested === undefined && isOutlineDocumentFileName(fileName)
-            && !options.frozenPaths?.some((item) => item.rootRef === root.rootRef && item.path === path));
-        });
+            && nested === undefined && isOutlineDocumentFileName(fileName) && !frozen);
+        }).map(({ path }) => path);
         if (!(await exists(assetsDir))) {
           if (required.length || frozenManuscripts.length || current.get(root.rootRef)?.size) throw new Error('项目引用的素材根缺失，无法安全导出');
           continue;

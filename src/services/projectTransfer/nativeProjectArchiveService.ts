@@ -274,7 +274,8 @@ async function prepareNativeArchiveMaterial(capture: ProjectModelTransferCapture
   const captured = await captureNativeArchiveAssetSnapshots(portable, original, globalFiles, { allowImportedFileWithoutIndex: true });
   const { freezeNativeAssetImageReferences } = await import('../nativeAssetReferenceFiles');
   const frozen = await freezeNativeAssetImageReferences(capture.aggregate.project.id, operationId, captured, copySources);
-  portable.assetMetadata = frozen.snapshots; rebindNativeAssetReferenceFiles(portable, frozen.referenceFiles);
+  rebindNativeAssetReferenceFiles(portable, frozen.referenceFiles, { includeImportedBindings: true });
+  portable.assetMetadata = frozen.snapshots;
   const assets = await port.inspectAssets(portable, copySources ? [...globalFiles, ...frozen.referenceFiles] : undefined);
   return { portable, assets };
 }
@@ -297,7 +298,9 @@ export async function exportNativeProjectArchive(projectId: string): Promise<Pro
   if (await exists(outputPath).catch(() => false)) throw new ArchiveOutputOccupiedError();
   const source = await captureNativeProjectArchive(projectId), owners = [...new Set([projectId, ...source.value.aggregate.episodes.map((item) => item.id),
     ...source.value.aggregate.canvases.map((item) => item.id)])].sort();
-  const operationId = crypto.randomUUID(), port = createBoundProjectModelArchiveExportPort(projectId, outputPath);
+  const operationId = crypto.randomUUID();
+  const port = createBoundProjectModelArchiveExportPort(projectId, outputPath, undefined, false, undefined,
+    { excludeDetachedArchiveFiles: true });
   const lock = async (index: number): Promise<ProjectExportResult> => {
     if (index < owners.length) return withEpisodeEditorWrite(owners[index], () => lock(index + 1));
     const { portable, assets } = await prepareNativeArchiveMaterial(source.value, operationId, port);
@@ -368,7 +371,8 @@ export async function duplicateNativeProjectArchive(projectId: string, name: str
     ...source.value.aggregate.canvases.map((item) => item.id)])].sort();
   const run = async (index: number): Promise<ProjectImportResult> => {
     if (index < owners.length) return withEpisodeEditorWrite(owners[index], () => run(index + 1));
-    const port = createBoundProjectModelArchiveExportPort(projectId, '');
+    const port = createBoundProjectModelArchiveExportPort(projectId, '', undefined, false, undefined,
+      { excludeDetachedArchiveFiles: true });
     const copySources: NativeArchiveCopySource[] = [];
     const { portable, assets } = await prepareNativeArchiveMaterial(source.value, operationId, port, copySources);
     const sourcePaths = new Map(copySources.map((item) => [JSON.stringify([item.rootRef, item.path]), item]));

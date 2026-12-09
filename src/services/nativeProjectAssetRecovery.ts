@@ -45,14 +45,27 @@ export function remapNativeAssetImageReferences(images: NonNullable<NativeAssetS
   }) }));
 }
 export function rebindNativeAssetReferenceFiles(capture: ProjectModelTransferCapture,
-  references: readonly { rootRef: string; path: string }[]): void {
+  references: readonly { rootRef: string; path: string }[], options?: { includeImportedBindings: boolean }): void {
   if (!capture.exchange) return;
+  const archived = /^imports\/asset-refs-[a-f0-9-]{36}\//;
+  const imported = /^imports\/[a-z0-9-]+-root-(?:0|[1-9][0-9]*)\//i;
   for (const reference of references) {
     const logical = capture.exchange.identities.find((identity) => identity.kind === 'storage-root' && identity.localId === reference.rootRef)?.sourceId;
     if (!logical) continue;
     const name = reference.path.split('/').at(-1);
-    const matches = capture.exchange.fileBindings.filter((binding) => binding.rootRef === logical
-      && /^imports\/asset-refs-[a-f0-9-]{36}\//.test(binding.localRelativePath) && binding.localRelativePath.split('/').at(-1) === name);
+    let matches = capture.exchange.fileBindings.filter((binding) => binding.rootRef === logical
+      && archived.test(binding.localRelativePath) && binding.localRelativePath.split('/').at(-1) === name);
+    if (!matches.length && options?.includeImportedBindings) {
+      matches = capture.exchange.fileBindings.filter((binding) => binding.rootRef === logical && archived.test(binding.relativePath)
+        && binding.relativePath.split('/').at(-1) === name && imported.test(binding.localRelativePath)
+        && binding.localRelativePath.replace(imported, '') === binding.relativePath);
+      if (matches.length > 1) {
+        const used = new Set(capture.assetMetadata?.filter((snapshot) => snapshot.rootRef === reference.rootRef)
+          .flatMap((snapshot) => snapshot.images?.flatMap((image) => image.references.map((item) => item.relativePath)) ?? []));
+        const active = matches.filter((binding) => used.has(binding.localRelativePath));
+        if (active.length === 1) matches = active;
+      }
+    }
     if (matches.length > 1) throw new Error('图片参考素材的历史文件身份不唯一');
     if (matches[0]) matches[0].localRelativePath = reference.path;
   }

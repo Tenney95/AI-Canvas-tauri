@@ -4,6 +4,7 @@ import type { PromptSubmitShortcut, WorkflowIONodeType } from '../../../types';
 import { resolvePromptEnterAction } from '../../../utils/promptSubmitShortcut';
 import { useAppStore, type AppState } from '../../../store/useAppStore';
 import type { AssetFileEntry } from '../../../services/fileService';
+import { isNativeCanvasId } from '../../../types/project';
 import { readMentionTextSelection } from './mentionEditorTextSelection';
 import {
   captureMentionEditorSelection,
@@ -614,17 +615,57 @@ export function useMentionInputActions({
   );
 
   const handleSelectAsset = useCallback(
-    (file: AssetFileEntry) => {
+    async (file: AssetFileEntry) => {
       if (!isCurrentEditorOwner()) return;
+      let { path, assetUrl } = file;
+      if (nodeId && isNativeCanvasId(currentProjectId) && ['image', 'video', 'audio'].includes(file.category) && file.source !== 'project') {
+        const editor = editorRef.current;
+        const selection = savedMentionRangeRef.current;
+        let cancelled = false;
+        const cancel = () => { cancelled = true; };
+        const cancelOnEscape = (event: globalThis.KeyboardEvent) => {
+          if (event.key === 'Escape') cancel();
+        };
+        const isCurrent = () => !cancelled && isCurrentEditorOwner() && editorRef.current === editor
+          && savedMentionRangeRef.current === selection && useAppStore.getState().currentProjectId === currentProjectId;
+        const assertCurrent = () => {
+          if (!isCurrent()) throw new Error('参考图选择已关闭');
+        };
+        window.addEventListener('pointerdown', cancel, true);
+        window.addEventListener('keydown', cancelOnEscape, true);
+        try {
+          const service = await import('../../../services/fileService');
+          if (service.isTauriEnv() && service.getNativeProjectOwner(currentProjectId)) {
+            const projectDir = await service.getProjectDataDir(currentProjectId);
+            assertCurrent();
+            const relative = projectDir && service.getRelativeAssetPath(path, projectDir);
+            if (!relative || relative.startsWith('roots/')) {
+              const sourceRoot = file.source === 'folder' ? file.folderRoot : await service.getGlobalFilesDir();
+              if (!sourceRoot) throw new Error('参考图来源未登记');
+              const { copyProjectAssetMention } = await import('../../../services/storageService');
+              const copied = await copyProjectAssetMention(path, sourceRoot, currentProjectId, assertCurrent);
+              ({ filePath: path, assetUrl } = copied);
+            }
+            if (projectDir) await service.identifyAsset(path, { rootPath: projectDir, projectId: currentProjectId, source: 'project' }).catch(() => null);
+            if (!isCurrent()) return;
+          }
+        } catch {
+          if (isCurrent()) useAppStore.getState().showToast(translate('参考图引用已失效：{name}', { name: file.name }), 'error');
+          return;
+        } finally {
+          window.removeEventListener('pointerdown', cancel, true);
+          window.removeEventListener('keydown', cancelOnEscape, true);
+        }
+      }
       restoreMentionCursor();
       if (!deleteAtChar()) return;
-      const { path, assetUrl } = file;
       insertChipAtSelection(() => buildAssetChipEl(path, assetUrl));
       setShowAssetPicker(false);
       setShowMention(false);
       setMentionQuery('');
     },
-    [isCurrentEditorOwner, restoreMentionCursor, deleteAtChar, insertChipAtSelection, setShowAssetPicker, setShowMention, setMentionQuery],
+    [nodeId, currentProjectId, editorRef, savedMentionRangeRef, isCurrentEditorOwner, restoreMentionCursor,
+      deleteAtChar, insertChipAtSelection, setShowAssetPicker, setShowMention, setMentionQuery],
   );
 
   // ── Input handler: detect @ and / ──

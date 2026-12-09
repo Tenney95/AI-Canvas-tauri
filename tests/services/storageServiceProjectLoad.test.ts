@@ -142,6 +142,58 @@ describe('project loading tolerates asset recovery failures', () => {
     mocks.copyFileToProjectData.mockReset().mockResolvedValue(null);
   });
 
+  it('提示词图片按所属素材根落库，重开和再次保存均能从该根恢复', async () => {
+    const owner = 'p2-55555555-5555-4555-8555-555555555555';
+    const canvas = 'c2-55555555-5555-4555-8555-555555555555';
+    const primary = 'r2-55555555-5555-4555-8555-555555555555';
+    const child = 'r2-66666666-6666-4666-8666-666666666666';
+    const relativePath = 'images/人物.png';
+    const localPath = '/project/data/roots/' + child + '/' + relativePath;
+    const prompt = `画 @asset{${encodeURIComponent(localPath)}}`;
+    mocks.getNativeProjectOwner.mockReturnValue(owner);
+    mocks.nativeSelection.mockResolvedValue({
+      project: { id: owner, storageRootRef: primary, storageBindings: [{ rootRef: primary }, { rootRef: child }] },
+      canvas: { id: canvas, storageRootRef: child },
+    });
+    mocks.invoke.mockResolvedValue('/project/data/roots/' + child);
+    const source: ProjectSaveData = { id: canvas, name: '素材引用', createdAt: 1, updatedAt: 1,
+      nodes: [{ id: 'input', type: 'ai-image', position: { x: 0, y: 0 }, data: { type: 'ai-image', prompt } }], edges: [], groups: [] };
+    const stored = await serializeProjectRecord(source);
+    await expect(serializeProjectRecord(source)).resolves.toEqual(stored);
+    expect(stored.nodes).toMatchObject([{ data: { projectAssetReferences: [{ storageRootRef: child, relativePath }] } }]);
+    expect(JSON.stringify(stored.nodes)).not.toContain(encodeURIComponent(localPath));
+    const restored = await restoreProjectRecord(stored);
+    expect(restored.nodes).toMatchObject([{ data: { prompt } }]);
+    const saved = await serializeProjectRecord(restored);
+    expect(saved.nodes).toEqual(stored.nodes);
+    expect(mocks.copyFileToProjectData).not.toHaveBeenCalled();
+  });
+
+  it('提示词缺少图片原件时留下可见提示，文本代码中的素材路径保留为字面量', async () => {
+    const owner = 'p2-55555555-5555-4555-8555-555555555555';
+    const canvas = 'c2-55555555-5555-4555-8555-555555555555';
+    const root = 'r2-55555555-5555-4555-8555-555555555555';
+    const token = '@asset{' + encodeURIComponent('/project/data/找不到.png') + '}';
+    const output = String.fromCharCode(96) + token + String.fromCharCode(96);
+    mocks.getNativeProjectOwner.mockReturnValue(owner);
+    mocks.nativeSelection.mockResolvedValue({
+      project: { id: owner, storageRootRef: root, storageBindings: [{ rootRef: root }] },
+      canvas: { id: canvas, storageRootRef: root },
+    });
+    mocks.exists.mockResolvedValue(false);
+    const record: ProjectSaveData = { id: canvas, name: '缺图提示', createdAt: 1, updatedAt: 1, edges: [], groups: [],
+      nodes: [
+        { id: 'image', type: 'ai-image', position: { x: 0, y: 0 }, data: { type: 'ai-image', prompt: token } },
+        { id: 'markdown', type: 'ai-markdown', position: { x: 0, y: 0 }, data: { type: 'ai-markdown', output } },
+      ] };
+    const persisted = await serializeProjectRecord(record);
+    expect(persisted.nodes).toMatchObject([
+      { data: { prompt: '@asset{' + encodeURIComponent('missing-project-asset:/找不到.png') + '}' } },
+      { data: { output } },
+    ]);
+    expect((persisted.nodes as Node<BaseNodeData>[])[0].data.projectAssetReferences).toBeUndefined();
+  });
+
   it.each([
     { label: '未关联参考包', refmods: undefined },
     { label: '已关联参考包', refmods: [{ serverId: 'comfy-server', endpointFingerprint: 'a'.repeat(64),

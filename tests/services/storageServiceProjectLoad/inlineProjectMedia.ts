@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { getProjectById, saveProjectToDb } from '../../../src/services/indexedDbService';
 import {
@@ -9,7 +9,13 @@ import {
   type ProjectSaveData,
 } from '../../../src/services/storageService';
 import type { BaseNodeData } from '../../../src/types';
+import type { ProjectArchiveBusinessV4 } from '../../../src/types/projectArchiveV4';
+import type { ProjectExchangeMedia } from '../../../src/types/projectExchange';
+import * as nativeProjectRepository from '../../../src/services/indexedDb/nativeProjectRepository';
 import { createNativeProject, readNativeProjectCapture, saveNativeProjectView } from '../../../src/services/indexedDb/nativeProjectRepository';
+import { buildProjectExchangeSnapshotV2, projectArchivePayloadFromSnapshotV2 } from '../../../src/services/projectTransfer/projectArchiveV4';
+import { buildProjectExchangeBundleV2, createProjectExchangeRevisionV2 } from '../../../src/services/projectTransfer/projectExchangeV2Format';
+import { materializeProjectModelArchiveBusiness } from '../../../src/services/projectTransfer/projectModelArchiveService';
 import type { ProjectLoadMocks } from '../storageServiceProjectLoad.test';
 
 export function registerInlineMediaTests(mocks: ProjectLoadMocks) {
@@ -72,6 +78,144 @@ export function registerInlineMediaTests(mocks: ProjectLoadMocks) {
       { source: 'save-materialization', projectId: record.id },
     ]));
     expect(record.nodes).toMatchObject([{ data: { mattingMask: 'data:image/png;base64,AQID' } }]);
+  });
+
+  it('原生遮罩往返分别绑定主根和子根，暂缺保留原引用，显式清除不会复活', async () => {
+    const owner = 'p2-11111111-1111-4111-8111-111111111111';
+    const canvasId = 'c2-22222222-2222-4222-8222-222222222222';
+    const primary = 'r2-33333333-3333-4333-8333-333333333333';
+    const child = 'r2-44444444-4444-4444-8444-444444444444';
+    const sha256 = '039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81';
+    const maskPath = `media/${sha256}.png`;
+    const childDir = `/project/data/roots/${child}`;
+    const imageUrl = `asset://localhost${childDir}/image.png`;
+    const annotation = `asset://localhost${childDir}/annotation.png`;
+    const maskUrl = `asset://localhost/project/data/${maskPath}`;
+    mocks.getNativeProjectOwner.mockReturnValue(owner);
+    mocks.nativeSelection.mockResolvedValue({ project: { id: owner, storageRootRef: primary,
+      storageBindings: [primary, child].map((rootRef) => ({ rootRef })) }, canvas: { id: canvasId, storageRootRef: child } });
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'resolve_native_project_media_subroot') return childDir;
+      if (command === 'write_native_project_media') return { relativePath: maskPath, sha256, bytes: 3, mimeType: 'image/png' };
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const record: ProjectSaveData = { id: canvasId, name: '原生遮罩', createdAt: 1, updatedAt: 2, edges: [],
+      nodes: [{ id: 'result', data: { type: 'ai-image', relativePath: 'image.png', imageUrl,
+        mattingMask: 'data:image/png;base64,AQID', annotation } }] };
+    const before = structuredClone(record);
+
+    const saved = await serializeProjectRecord(record);
+    expect(saved.nodes).toMatchObject([{ data: { imageUrl: 'image.png', relativePath: 'image.png',
+      mattingMask: { relativePath: maskPath, storageRootRef: primary },
+      annotation: { relativePath: 'annotation.png', storageRootRef: child } } }]);
+    expect(JSON.stringify(saved.nodes)).not.toMatch(/data:image|asset:|\/project\/data/);
+    expect(record).toEqual(before);
+    const restored = await restoreProjectRecord(saved);
+    expect(restored.nodes).toMatchObject([{ data: { imageUrl, mattingMask: maskUrl, annotation } }]);
+    expect((await serializeProjectRecord(restored)).nodes).toEqual(saved.nodes);
+
+    mocks.exists.mockImplementation(async (path: string) => path !== `/project/data/${maskPath}`);
+    const missing = await restoreProjectRecord(saved);
+    expect(missing.nodes).toMatchObject([{ data: { imageUrl, mattingMask: '', annotation } }]);
+    expect((await serializeProjectRecord(missing)).nodes).toEqual(saved.nodes);
+    expect((await serializeProjectRecord(restored)).nodes).toEqual(saved.nodes);
+
+    const [{ data }] = missing.nodes as Array<{ data: BaseNodeData }>;
+    delete data.mattingMask;
+    const cleared = await serializeProjectRecord(missing);
+    expect(cleared.nodes).toMatchObject([{ data: { annotation: { relativePath: 'annotation.png', storageRootRef: child } } }]);
+    expect((cleared.nodes as Array<{ data: BaseNodeData }>)[0].data).not.toHaveProperty('mattingMask');
+    expect((await restoreProjectRecord(cleared)).nodes).toMatchObject([{ data: { imageUrl, annotation } }]);
+
+    const archive: ProjectArchiveBusinessV4 = {
+      project: { id: owner, name: '原生遮罩', kind: 'standalone', standaloneCanvasId: canvasId,
+        storageRoots: [{ id: primary, role: 'shared' }, { id: child, role: 'canvas' }] },
+      episodes: [], contents: { project: { projectId: owner, data: {} }, episodes: [] },
+      canvases: [{ id: canvasId, projectId: owner, episodeId: null, storageRootRef: child,
+        nodes: saved.nodes as ProjectArchiveBusinessV4['canvases'][number]['nodes'], edges: [], groups: [] }],
+    };
+    const files = [{ id: 'image', rootRef: child, relativePath: 'image.png', mediaId: 'image-bytes' },
+      { id: 'mask', rootRef: primary, relativePath: maskPath, mediaId: 'mask-bytes' },
+      { id: 'annotation', rootRef: child, relativePath: 'annotation.png', mediaId: 'annotation-bytes' }];
+    const media: ProjectExchangeMedia[] = files.map(({ mediaId }, index) => ({
+      id: mediaId, kind: 'image', extension: 'png', bytes: 3,
+      sha256: mediaId === 'mask-bytes' ? sha256 : (index + 1).toString().repeat(64),
+    }));
+    const snapshot = buildProjectExchangeSnapshotV2(archive, 'overlays-lineage', media, files);
+    const target = 'p2-55555555-5555-4555-8555-555555555555';
+    const imported = await materializeProjectModelArchiveBusiness(projectArchivePayloadFromSnapshotV2(snapshot), snapshot,
+      null, target, 'overlays-import', undefined, { folderName: `project-${target}`,
+        allocateId: (kind) => `${kind === 'canvas' ? 'c2' : kind === 'episode' ? 'e2' : 'r2'}-${crypto.randomUUID()}` });
+    const importedCanvas = imported.aggregate.canvases[0];
+    const relativeFile = (id: string) => imported.fileBindings.find((binding) => binding.id === id)!.localRelativePath;
+    const recipient = '/recipient/project';
+    const recipientChildDir = `${recipient}/roots/${importedCanvas.storageRootRef}`;
+    mocks.getNativeProjectOwner.mockReturnValue(target);
+    mocks.getProjectDataDir.mockResolvedValue(recipient);
+    mocks.nativeSelection.mockResolvedValue({ project: imported.aggregate.project, canvas: importedCanvas });
+    mocks.exists.mockResolvedValue(true);
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'resolve_native_project_media_subroot') return recipientChildDir;
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const received = await restoreProjectRecord({ ...record, id: importedCanvas.id, nodes: importedCanvas.nodes });
+    expect(received.nodes).toMatchObject([{ data: {
+      imageUrl: `asset://localhost${recipientChildDir}/${relativeFile('image')}`,
+      mattingMask: `asset://localhost${recipient}/${relativeFile('mask')}`,
+      annotation: `asset://localhost${recipientChildDir}/${relativeFile('annotation')}`,
+    } }]);
+    expect((await serializeProjectRecord(received)).nodes).toEqual(importedCanvas.nodes);
+
+    // 旧客户端曾保存原机地址。只有包内绑定和收件方实物同时核验通过才能恢复。
+    const head = await createProjectExchangeRevisionV2(snapshot);
+    const bundle = await buildProjectExchangeBundleV2({ packageId: 'overlay-package', head });
+    const savedCapture = vi.spyOn(nativeProjectRepository, 'readNativeProjectCapture').mockResolvedValue({
+      aggregate: { ...imported.aggregate, canvas: importedCanvas }, changeRevision: 0, includesHistory: false,
+      exchange: { lineageId: snapshot.lineageId, localHead: bundle.head, stateVersion: 1, bundle,
+        identities: imported.identities, fileBindings: imported.fileBindings, published: [] },
+    });
+    const legacyNodes = structuredClone(importedCanvas.nodes) as Array<{ data: BaseNodeData }>;
+    legacyNodes[0].data.mattingMask = maskUrl;
+    let receivedDigest = sha256;
+    mocks.exists.mockClear();
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'resolve_native_project_media_subroot') return recipientChildDir;
+      if (command === 'inspect_project_archive_assets') return [{ path: relativeFile('mask'), sha256: receivedDigest, bytes: 3 }];
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    try {
+      const legacy = { ...record, id: importedCanvas.id, nodes: legacyNodes };
+      const repaired = await restoreProjectRecord(legacy);
+      expect(repaired.nodes).toMatchObject([{ data: { mattingMask: `asset://localhost${recipient}/${relativeFile('mask')}` } }]);
+      expect((await serializeProjectRecord(repaired)).nodes).toEqual(importedCanvas.nodes);
+      receivedDigest = 'f'.repeat(64);
+      expect((await restoreProjectRecord(legacy)).nodes).toMatchObject([{ data: { mattingMask: '',
+        __nativeImageOverlayReferences: { mattingMask: { unavailable: true, fileName: `${sha256}.png` } } } }]);
+      expect(mocks.invoke).toHaveBeenCalledWith('inspect_project_archive_assets', { assetsDir: recipient, selectedPaths: [relativeFile('mask')] });
+      expect(mocks.exists).not.toHaveBeenCalledWith(`/project/data/${maskPath}`);
+    } finally { savedCapture.mockRestore(); }
+  });
+
+  it('原生遮罩往返不读取未绑定的旧本机地址或当前项目同名文件', async () => {
+    const owner = 'p2-11111111-1111-4111-8111-111111111111';
+    const canvasId = 'c2-22222222-2222-4222-8222-222222222222';
+    const primary = 'r2-33333333-3333-4333-8333-333333333333';
+    mocks.getNativeProjectOwner.mockReturnValue(owner);
+    mocks.nativeSelection.mockResolvedValue({ project: { id: owner, storageRootRef: primary,
+      storageBindings: [{ rootRef: primary }] }, canvas: { id: canvasId, storageRootRef: primary } });
+    mocks.exists.mockClear();
+    const record: ProjectSaveData = { id: canvasId, name: '旧原生遮罩', createdAt: 1, updatedAt: 2, edges: [],
+      nodes: [{ id: 'result', data: { type: 'ai-image', imageUrl: 'https://example.invalid/source.png',
+        mattingMask: 'asset://localhost/another/project/mask.png' } }] };
+
+    const restored = await restoreProjectRecord(record);
+    expect(restored.nodes).toMatchObject([{ data: { mattingMask: '',
+      __nativeImageOverlayReferences: { mattingMask: { unavailable: true, fileName: 'mask.png' } } } }]);
+    expect((await serializeProjectRecord(restored)).nodes).toEqual([{ id: 'result', data: { type: 'ai-image',
+      imageUrl: 'https://example.invalid/source.png', mattingMask: { unavailable: true, fileName: 'mask.png' } } }]);
+    expect(mocks.exists).not.toHaveBeenCalledWith('/another/project/mask.png');
+    expect(mocks.exists).not.toHaveBeenCalledWith('/project/data/mask.png');
+    expect(mocks.copyFileToProjectData).not.toHaveBeenCalled();
   });
 
   it('新项目扩图垫图独立落盘并可保存重开，不替换结果媒体或增加素材节点', async () => {

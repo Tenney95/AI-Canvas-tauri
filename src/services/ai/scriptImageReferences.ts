@@ -1,6 +1,7 @@
 import type { BaseNodeData } from '../../types';
 import { getGenerationNodeType } from '../../utils/nodeGeneration';
 import { filterMarkdownInlineRanges } from '../../utils/renderMarkdown';
+import { projectAssetMentionId, unavailableProjectAssetName } from '../../utils/projectAssetMention';
 import { parseDramaMentionId, type DramaAsset, type DramaAssetLibrary } from '../../types/dramaAssets';
 import { collectCharacterReferenceUrls, findDramaAsset, resolveDramaActionMediaRef, resolveDramaAssetImageRef } from '../dramaAssetPrompt';
 import { getFileCategory } from '../fs/core';
@@ -48,6 +49,11 @@ function readBodyMention(match: RegExpMatchArray, nodes: ReadonlyMap<string, Scr
   if (kind === 'asset') {
     let path: string;
     try { path = decodeURIComponent(raw); } catch { return entry; }
+    const unavailable = unavailableProjectAssetName(path);
+    if (unavailable !== undefined || projectAssetMentionId(path)) {
+      const label = unavailable || '参考图';
+      return { ...entry, label, reference: { kind: 'asset', id: path, label } };
+    }
     const label = path.split(/[\\/]/).pop() || '素材';
     const image = getFileCategory(label) === 'image';
     const reference = image && LOCAL_ASSET_PATH.test(path) && !TRAVERSAL.test(path)
