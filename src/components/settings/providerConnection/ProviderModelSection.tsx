@@ -50,6 +50,7 @@ interface ProviderModelSectionProps {
   setProtocolValid: Dispatch<SetStateAction<boolean>>;
   onProtocolDraftInvalidChange: (invalid: boolean) => void;
   testSessionScope: string;
+  preferMultipartDraft?: boolean;
   onOpenModelSettings: (modelId: string, kind: 'image' | 'video' | 'protocol') => Promise<boolean>;
   protocolModel: ProviderModelSelection | undefined;
   imageCapabilityModel: ProviderModelSelection | undefined;
@@ -196,6 +197,7 @@ export default function ProviderModelSection({
   setProtocolValid,
   onProtocolDraftInvalidChange,
   testSessionScope,
+  preferMultipartDraft,
   onOpenModelSettings,
   protocolModel,
   imageCapabilityModel,
@@ -587,6 +589,7 @@ export default function ProviderModelSection({
                     ? '跟随连接对话协议'
                     : undefined}
                   catalogId={definition.id}
+                  preferMultipartDraft={preferMultipartDraft}
                   apiKey={apiKey.trim()}
                   baseUrl={(isMagpie ? normalizeMagpieBaseUrl(baseUrl) : normalizeBaseUrl(baseUrl)) || definition.defaultBaseUrl || ''}
                   onChange={(profile) => onUpdateModelProtocol(protocolModel.id, profile)}

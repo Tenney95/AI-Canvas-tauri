@@ -284,28 +284,37 @@ export default function ProviderConnectionDialog({
     return { definition: item, connectionId: saved?.[0] ?? item.id, config: saved?.[1] };
   }) : [];
   const hasSandKeys = Object.values(sandKeys).some((key) => key.trim());
+  const isNewCustomConnection = !connectionId && !initialConfig && definition?.id === 'custom-openai';
+  const configuredModels = useMemo(() => {
+    if (!isNewCustomConnection) return models;
+    return models.map((model): ProviderModelSelection => {
+      if (model.category !== 'image' || model.imageReferenceRequestMode
+        || (model.executionProfile && model.executionProfile.preset !== 'openai-image')) return model;
+      return { ...model, imageReferenceRequestMode: 'edits-multipart' };
+    });
+  }, [models, isNewCustomConnection]);
 
   const filteredModels = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
-    return models.filter((model) =>
+    return configuredModels.filter((model) =>
       (category === 'all' || model.category === category)
       && (!normalizedQuery
         || model.name.toLowerCase().includes(normalizedQuery)
         || model.id.toLowerCase().includes(normalizedQuery)),
     );
-  }, [category, models, query]);
+  }, [category, configuredModels, query]);
 
   const selectedModels = useMemo(
-    () => models.filter((model) => selectedIds.has(model.id)),
-    [models, selectedIds],
+    () => configuredModels.filter((model) => selectedIds.has(model.id)),
+    [configuredModels, selectedIds],
   );
 
   const protocolModel = useMemo(
-    () => models.find((model) => model.id === protocolModelId),
-    [models, protocolModelId],
+    () => configuredModels.find((model) => model.id === protocolModelId),
+    [configuredModels, protocolModelId],
   );
   const imageCapabilityModel = useMemo(
-    () => models.find((model) => model.id === imageCapabilityModelId), [models, imageCapabilityModelId],
+    () => configuredModels.find((model) => model.id === imageCapabilityModelId), [configuredModels, imageCapabilityModelId],
   );
   const videoCapabilityModel = useMemo(
     () => models.find((model) => model.id === videoCapabilityModelId),
@@ -890,7 +899,7 @@ export default function ProviderConnectionDialog({
           })),
           catalogModels: definition.id === 'magpie'
             ? magpieSnapshot && capCatalogModels(magpieSnapshot.models, selectedIds).map((model) => ({ ...model, provider: nextConnectionId }))
-            : capCatalogModels(models, selectedIds).map((model) => ({ ...model, provider: nextConnectionId })),
+            : capCatalogModels(configuredModels, selectedIds).map((model) => ({ ...model, provider: nextConnectionId })),
           visibleModelCategories: CATEGORY_ORDER.filter((item) => visibleModelCategories.has(item)),
           catalogUpdatedAt: definition.id === 'magpie' ? magpieSnapshot?.updatedAt : savedAt,
         };
@@ -1090,7 +1099,8 @@ export default function ProviderConnectionDialog({
             {!isWebSearchProvider && !isWorkflowApi && (
               <ProviderModelSection
                 definition={definition}
-                models={models}
+                models={configuredModels}
+                preferMultipartDraft={isNewCustomConnection}
                 filteredModels={filteredModels}
                 selectedModels={selectedModels}
                 selectedIds={selectedIds}

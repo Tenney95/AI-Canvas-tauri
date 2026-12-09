@@ -580,6 +580,66 @@ it('副本沿用源模型协议和 Key，直接添加时为所有模型换用新
     chatApiProtocol: 'openai-responses', selectedModels: [copiedModel], catalogModels: [copiedModel] });
 });
 
+describe('自定义连接参考图默认传输', () => {
+  it.each([
+    ['沿用默认方式', undefined, 'edits-multipart'],
+    ['明确选择 URL', 'generation-json-image-urls', 'generation-json-image-urls'],
+  ] as const)('新建空白连接时%s，模型协议与保存配置一致', async (_label, override, expectedMode) => {
+    props = { ...props, connectionId: undefined, initialConfig: undefined, initialModelId: undefined };
+    driver.scope = { values: [], index: 0 };
+    render();
+    const custom = elements(tree).find((element) => element.key === 'custom-openai')!;
+    (custom.props.onClick as () => void)();
+    await settle();
+    form().setApiKey('fixture-new-custom-key');
+    form().setBaseUrl('https://custom.example/v1');
+    section().setManualModelId('fixture-image');
+    section().setManualCategory('image');
+    render();
+    section().onAddManualModel();
+    await settle();
+
+    expect(await section().onOpenModelSettings('fixture-image', 'protocol')).toBe(true);
+    render();
+    expect(section().protocolModel?.imageReferenceRequestMode).toBe('edits-multipart');
+    if (override) {
+      section().onUpdateImageReferenceRequestMode('fixture-image', override);
+      render();
+    }
+    expect(section().protocolModel?.imageReferenceRequestMode).toBe(expectedMode);
+    click('添加厂商');
+    await settle();
+
+    expect(props.onSave).toHaveBeenCalledOnce();
+    const [, saved] = vi.mocked(props.onSave).mock.calls[0];
+    for (const models of [saved.selectedModels, saved.catalogModels]) {
+      expect(models?.find((model) => model.id === 'fixture-image')?.imageReferenceRequestMode).toBe(expectedMode);
+    }
+  });
+
+  it.each([
+    ['编辑已有连接', 'custom-user', '保存更改'],
+    ['复制已有连接', undefined, '添加厂商'],
+  ] as const)('%s时保留原来未明示的参考图方式', async (_label, connectionId, saveLabel) => {
+    props = { ...props, connectionId, initialModelId: 'image-c' };
+    driver.scope = { values: [], index: 0 };
+    render();
+
+    expect(await section().onOpenModelSettings('image-c', 'protocol')).toBe(true);
+    render();
+    expect(section().protocolModel?.id).toBe('image-c');
+    expect(section().protocolModel?.imageReferenceRequestMode).toBeUndefined();
+    click(saveLabel);
+    await settle();
+
+    expect(props.onSave).toHaveBeenCalledOnce();
+    const [, saved] = vi.mocked(props.onSave).mock.calls[0];
+    const image = saved.selectedModels?.find((model) => model.id === 'image-c');
+    expect(image).toBeDefined();
+    expect(image?.imageReferenceRequestMode).toBeUndefined();
+  });
+});
+
 describe('自定义连接未完成草稿保护', () => {
   it('套用内置上传格式后保存普通配置，沿用 Key 不额外保存密钥', async () => {
     const config = structuredClone(IMAGE_HOSTING_TEMPLATES.find((item) => item.id === 'toapis')!.config);

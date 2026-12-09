@@ -154,6 +154,32 @@ describe('model protocol editor interactions', () => {
     expect(driver.execute).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, true])('only defaults a new blank video draft to multipart (%s)', (preferMultipartDraft) => {
+    props.model.category = 'video';
+    props.model.executionProfile = undefined;
+    props.preferMultipartDraft = preferMultipartDraft;
+    render();
+    const original = getDefaultCustomProtocol('video');
+    const draft = JSON.parse(protocolField().props.value as string);
+    expect(draft).toEqual(preferMultipartDraft
+      ? { ...original, submit: { ...original.submit, bodyEncoding: 'multipart' } }
+      : original);
+    expect(props.onChange).not.toHaveBeenCalled();
+  });
+
+  it('preserves the saved JSON video protocol when new drafts prefer multipart', () => {
+    props.model.category = 'video';
+    props.preferMultipartDraft = true;
+    const protocol = getDefaultCustomProtocol('video');
+    protocol.submit.path = '/custom-videos';
+    protocol.submit.bodyEncoding = 'json';
+    protocol.poll!.path = '/custom-videos/{{submit.task_id}}';
+    props.model.executionProfile = { preset: 'custom', protocol };
+    render();
+    expect(JSON.parse(protocolField().props.value as string).submit).toEqual(protocol.submit);
+    expect(props.onChange).not.toHaveBeenCalled();
+  });
+
   it('maps keyframes and image, video and audio references in the video JSON and form editors', async () => {
     props.model.category = 'video';
     const protocol = getDefaultCustomProtocol('video');

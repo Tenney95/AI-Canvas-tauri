@@ -262,16 +262,17 @@ export const PROTOCOL_VARIABLES: readonly ProtocolVariableSpec[] = [
   { name: 'disableAudio', supplied: VIDEO },
 ];
 
-/**
- * 设置页中变量标签的悬浮说明。说明描述运行时真正注入的值，避免用户按接口字段名猜语义。
- * 新增协议变量时，定向测试会要求同步补充这里的说明。
- */
 export const REFERENCE_MEDIA_PROTOCOL_GUIDANCE = [
-  '参考素材的传法以当前厂商、网关和模型的 API 文档为准。多种传法都有文档依据且应用已支持时，优先使用 AI Canvas 已接入的厂商专用上传、随请求发送的 Multipart 文件字段或协议明确支持的 Data URL，避免使用公共图床。',
+  '参考素材的传法以当前厂商、网关和模型的 API 文档为准。给空白自定义接口新建协议时，若有多种可用传法，优先用文档明确支持的 Multipart 文件直传，设置 submit.bodyEncoding 为 multipart，按文档填写路径和 $file 对应的表单字段。不能随生成请求传文件时，优先使用 AI Canvas 已接入的厂商专用上传或文档明确支持的 Data URL。',
+  '修改已有协议时保留当前素材传法。用户明确要求切换时，按文档确认新传法及对应字段。',
   '如果接口只接受公网 URL，使用文档声明的 URL 字段，并说明本地素材需要配置可达的托管服务。文档未确认的传法不要猜测。',
   '首尾帧的单个 URL 字段分别用 {{firstImage}} 和 {{lastImage}}。{{inlineReferences}} 是已内联的 Data URL 数组，只用于文档明确接收该数组的字段。视频协议引用该变量不会自动把本地参考图转成 Data URL。',
 ] as const;
 
+/**
+ * 设置页中变量标签的悬浮说明。说明描述运行时真正注入的值，避免用户按接口字段名猜语义。
+ * 新增协议变量时，定向测试会要求同步补充这里的说明。
+ */
 const PROTOCOL_VARIABLE_DESCRIPTIONS: Readonly<Record<string, string>> = {
   parameters: '工作流 API 声明的参数，例如 {{parameters.seed}}；普通模型不提供此变量',
   model: '实际请求使用的模型 ID',

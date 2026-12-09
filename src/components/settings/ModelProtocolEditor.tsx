@@ -60,6 +60,7 @@ interface ModelProtocolEditorProps {
   model: ProviderModelSelection;
   inheritanceLabel?: string;
   catalogId?: string;
+  preferMultipartDraft?: boolean;
   /** 试跑用的真实凭据与网关地址；缺任意一个就只能做本地预览。 */
   apiKey: string;
   baseUrl: string;
@@ -226,6 +227,7 @@ export default function ModelProtocolEditor({
   model,
   inheritanceLabel,
   catalogId,
+  preferMultipartDraft,
   apiKey,
   baseUrl,
   onChange,
@@ -240,9 +242,6 @@ export default function ModelProtocolEditor({
   const simpleEditor = !workflowMode && (model.category === 'image' || model.category === 'text');
   const videoJsonEditor = !workflowMode && model.category === 'video';
   const initialPreset: ProtocolChoice = model.executionProfile?.preset ?? (videoJsonEditor ? 'custom' : 'legacy');
-  const initialProtocol = model.executionProfile?.preset === 'custom' && model.executionProfile.protocol
-    ? parseModelExecutionProtocol(model.executionProfile.protocol)
-    : getDefaultCustomProtocol(model.category);
   const [preset, setPreset] = useState<ProtocolChoice>(initialPreset);
   const [pluginReference, setPluginReference] = useState<PluginModelProtocolReference | undefined>(model.executionProfile?.plugin);
   const plugins = useAppStore((state) => state.installedPlugins ?? EMPTY_PLUGINS);
@@ -257,14 +256,21 @@ export default function ModelProtocolEditor({
   let selectedPluginKey = 'plugin:missing/missing';
   try { if (pluginReference) selectedPluginKey = pluginProtocolChoice(pluginReference); } catch { /* 损坏引用保留为不可用，由保存与执行校验拒绝。 */ }
   const pluginUnavailable = preset === 'plugin' && !selectedPlugin?.available;
-  const [protocol, setProtocol] = useState<NormalizedModelExecutionProtocol>(initialProtocol);
+  const [protocol, setProtocol] = useState<NormalizedModelExecutionProtocol>(() => {
+    const profile = model.executionProfile;
+    if (profile?.preset === 'custom' && profile.protocol) return parseModelExecutionProtocol(profile.protocol);
+    const draft = getDefaultCustomProtocol(model.category);
+    return preferMultipartDraft && videoJsonEditor && !profile
+      ? { ...draft, submit: { ...draft.submit, bodyEncoding: 'multipart' } }
+      : draft;
+  });
   const [view, setView] = useState<EditorView>(simpleEditor || videoJsonEditor ? 'json' : 'form');
-  const [protocolJson, setProtocolJson] = useState(() => serializeJson(initialProtocol));
+  const [protocolJson, setProtocolJson] = useState(() => serializeJson(protocol));
   const [unsyncedDraft, setUnsyncedDraft] = useState(false);
   const [navigationError, setNavigationError] = useState('');
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copying' | 'success' | 'error'>('idle');
   const [error, setError] = useState<string | null>(() => initialPreset === 'custom'
-    ? protocolDraftErrors(initialProtocol, model.category)[0] ?? null : null);
+    ? protocolDraftErrors(protocol, model.category)[0] ?? null : null);
   const [formRevision, setFormRevision] = useState(0);
   const trialVariablesId = useId();
   useEffect(() => { onDraftInvalidChange?.(unsyncedDraft); }, [unsyncedDraft, onDraftInvalidChange]);
