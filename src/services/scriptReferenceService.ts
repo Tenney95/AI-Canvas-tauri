@@ -140,7 +140,7 @@ export function attachScriptReferenceReport(
     const entityKey = `${entity.kind}:${key}`;
     if (listed.has(entityKey)) continue;
     listed.add(entityKey);
-    const safeName = entity.name.replace(/[@<>{}\[\]`|]/g, ' ').trim();
+    const safeName = entity.name.replace(/[@<>{}[\]`|]/g, ' ').trim();
     if (!safeName) continue;
     const label = `${KIND_LABEL[entity.kind]}「${safeName}」`;
 

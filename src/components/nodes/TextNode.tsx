@@ -19,7 +19,8 @@ import ResizeHandle from './shared/ResizeHandle';
 import { useT } from '../../i18n';
 import MediaTaskStatus from './shared/MediaTaskStatus';
 import NodeGenerationProgress from './shared/NodeGenerationProgress';
-import NodeBodyMentionEditor, { hasNodeBodyMentions, NodeBodyPreview } from './shared/NodeBodyMentionEditor';
+import NodeBodyMentionEditor, { NodeBodyPreview } from './shared/NodeBodyMentionEditor';
+import { hasPromptChips } from './shared/PromptChipViewer';
 import type { MentionEditorHandle } from './shared/MentionEditor';
 import { findReferencePreviewSource } from '../../utils/referencePreviewEvents';
 import { getActiveTextSelection } from '../../utils/textSelection';
@@ -257,7 +258,7 @@ function AITextNode({ id, data, selected }: { id: string; data: BaseNodeData; se
           ) : output ? (
             <div
               className="text-output-content compact nowheel"
-              data-node-body-mention-preview={hasNodeBodyMentions(output) ? '' : undefined}
+              data-node-body-mention-preview={hasPromptChips(output) ? '' : undefined}
               onDoubleClick={enterInlineEdit}
               onCopy={(event) => {
                 if (!event.currentTarget.hasAttribute('data-node-body-mention-preview')) return;

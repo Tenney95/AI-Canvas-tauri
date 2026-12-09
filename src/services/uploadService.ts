@@ -101,12 +101,19 @@ function captureUploadConnection(provider: string, kind: MediaDataUrlKind = 'ima
 }
 
 function assertUploadConnection(provider: string, expected: UploadConnection): void {
-  const current = captureUploadConnection(provider, expected.kind);
+  const changed = '参考素材上传期间连接配置已变化（含图床设置），请重新发起';
+  let current: UploadConnection;
+  try {
+    current = captureUploadConnection(provider, expected.kind);
+  } catch (cause) {
+    // 上传前已验证配置。现在缺少图床或地址失效，同样属于配置变化。
+    throw new Error(changed, { cause });
+  }
   if (current.catalogId !== expected.catalogId || current.baseUrl !== expected.baseUrl || current.apiKey !== expected.apiKey
     || JSON.stringify(current.imageHosting) !== JSON.stringify(expected.imageHosting)
     || JSON.stringify(current.tosUpload) !== JSON.stringify(expected.tosUpload)
     || JSON.stringify(current.globalImageHosting) !== JSON.stringify(expected.globalImageHosting)) {
-    throw new Error('参考素材上传期间连接配置已变化（含图床设置），请重新发起');
+    throw new Error(changed);
   }
 }
 

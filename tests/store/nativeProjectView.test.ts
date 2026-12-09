@@ -183,6 +183,7 @@ describe('新项目 Store 媒体投递与自动保存串行', () => {
       showToast: vi.fn(), loadConversationsForProject: vi.fn(async () => {}), repairInterruptedForProject: vi.fn(async () => {}),
       repairNativeWorkConversationsOnFirstOpen: vi.fn(async () => {}),
       loadAgentTasksForProject: vi.fn(async () => {}), loadProjectMemoriesForProject: vi.fn(async () => {}),
+      syncAllDramaAssetImagesFromNodes: vi.fn(), syncDramaAssetImageFromNode: vi.fn(),
     } as unknown as AppState));
   }
   async function fixture(source: 'ai-video' | 'comfy-video' | 'ai-image' | 'ai-animation' | 'ai-panorama' | 'ai-audio' = 'ai-video', music = false, lastViewedAt?: number) {

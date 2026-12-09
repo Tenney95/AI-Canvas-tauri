@@ -191,16 +191,14 @@ describe('GPT Image 2.6 的逐厂商目录', () => {
       ['toapis', ['gpt-image-2.6-flare-official', 'gpt-image-2.6-sunburst-official']],
       ['aigc-si', ['image-2.6-flare', 'image-2.6-sunburst']],
       ['relayonapi', ['image-2.6-01', 'image-2.6-flare-01', 'image-2.6-sunburst-01']],
+      ['libapi', ['gt-image-2.6-flare', 'gt-image-2.6-sunburst']],
     ] as const) {
       for (const id of ids) expect(getProviderDefinition(provider)!.models!.find((item) => item.id === id)?.category).toBe('image');
     }
-    const withoutImage26 = [
-      getProviderDefinition('libapi')!,
-      getProviderDefinition('sora2u', { catalogId: 'sora2u' })!,
-    ];
-    for (const provider of withoutImage26) {
-      expect(provider.models?.some((item) => /(?:gpt-)?image[- ]?2\.6/i.test(item.id))).not.toBe(true);
-    }
+    const libapiImage26Ids = getProviderDefinition('libapi')!.models!.filter((item) => /image[- ]?2\.6/i.test(item.id)).map(({ id }) => id);
+    expect(libapiImage26Ids.sort()).toEqual(['gt-image-2.6-flare', 'gt-image-2.6-sunburst']);
+    const sora2u = getProviderDefinition('sora2u', { catalogId: 'sora2u' })!;
+    expect(sora2u.models?.some((item) => /(?:gpt-)?image[- ]?2\.6/i.test(item.id))).not.toBe(true);
   });
 });
 

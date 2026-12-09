@@ -469,7 +469,10 @@ describe('uploadService 内存上传治理', () => {
     });
 
     const failed = uploadToRemote('asset://localhost/failing-source.png');
-    const failedOutcome = expect(failed).rejects.toThrow('模拟上传失败');
+    const failedOutcome = expect(failed).rejects.toMatchObject({
+      message: expect.stringContaining('自定义图床上传失败'),
+      cause: expect.objectContaining({ message: '模拟上传失败' }),
+    });
     // 身份摘要异步完成，不假设调用顺序即入队顺序；先确认失败项实际占用队列。
     await vi.waitFor(() => expect(proxyCalls).toBe(1));
     const recovered = uploadToRemote('asset://localhost/recovered-source.png');

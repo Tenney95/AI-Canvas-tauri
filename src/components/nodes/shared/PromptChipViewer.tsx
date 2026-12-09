@@ -62,6 +62,10 @@ export function findPromptChipRanges(prompt: string): Array<{ start: number; end
   return ranges;
 }
 
+export function hasPromptChips(value: string): boolean {
+  return value.includes('@') && findPromptChipRanges(value).length > 0;
+}
+
 /** 把包含 @提及标记的提示词渲染为与 MentionEditor 一致的彩色标签芯片 */
 export function renderPromptWithChips(
   prompt: string,

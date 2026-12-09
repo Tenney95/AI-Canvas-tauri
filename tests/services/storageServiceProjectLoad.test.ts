@@ -1425,6 +1425,7 @@ describe('project loading tolerates asset recovery failures', () => {
     }, { factory });
     const canvas = initial.canvas!;
     mocks.getNativeProjectOwner.mockReturnValue(initial.project.id);
+    mocks.nativeSelection.mockResolvedValue({ project: initial.project, canvas });
     mocks.getProjectDataDir.mockResolvedValue('C:/项目');
     mocks.exists.mockResolvedValue(false);
 
@@ -1503,7 +1504,7 @@ describe('project loading tolerates asset recovery failures', () => {
     expect(savedNode.data.videoReferences).toMatchObject([{ kind: 'volcengine-asset', url: 'asset://asset-volc-001' }]);
     const savedChar = saved.aggregate.content.dramaAssets?.characters[0];
     expect(savedChar?.relativePath).toBe('imports/op-root-0/char.png');
-    expect(savedChar?.filePath).toBeUndefined();
+    expect(savedChar).not.toHaveProperty('filePath');
     expect(savedChar?.referenceImages?.[0].filePath).toBeUndefined();
   });
 

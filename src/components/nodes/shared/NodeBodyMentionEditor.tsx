@@ -2,7 +2,7 @@ import { forwardRef, memo, useCallback, useMemo, type KeyboardEvent } from 'reac
 import ReferencePreviewBody from '../../shared/ReferencePreviewBody';
 import { renderMarkdown } from '../../../utils/renderMarkdown';
 import MentionEditor, { type MentionEditorHandle } from './MentionEditor';
-import { findPromptChipRanges } from './PromptChipViewer';
+import { hasPromptChips } from './PromptChipViewer';
 
 interface NodeBodyMentionEditorProps {
   nodeId: string;
@@ -39,16 +39,12 @@ const NodeBodyMentionEditor = forwardRef<MentionEditorHandle, NodeBodyMentionEdi
 
 export default NodeBodyMentionEditor;
 
-export function hasNodeBodyMentions(value: string): boolean {
-  return value.includes('@') && findPromptChipRanges(value).length > 0;
-}
-
 export const NodeBodyPreview = memo(function NodeBodyPreview({ value, markdown = false, className = '' }: {
   value: string;
   markdown?: boolean;
   className?: string;
 }) {
-  const hasMentions = useMemo(() => hasNodeBodyMentions(value), [value]);
+  const hasMentions = useMemo(() => hasPromptChips(value), [value]);
   const html = useMemo(() => markdown && !hasMentions ? renderMarkdown(value) : '', [value, markdown, hasMentions]);
   if (hasMentions) return <ReferencePreviewBody value={value} markdown={markdown} className={className} />;
   if (markdown) return <div className={`markdown-rendered ${className}`} dangerouslySetInnerHTML={{ __html: html }} />;

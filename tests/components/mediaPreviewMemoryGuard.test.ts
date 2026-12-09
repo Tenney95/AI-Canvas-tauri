@@ -126,9 +126,11 @@ describe('media preview memory guards', () => {
     expect(videoNodeSource).toMatch(
       /async function captureVideoFrame[\s\S]*?fitVideoFrameDimensions\(video, VIDEO_FRAME_MAX_DIMENSION\)/,
     );
-    expect(videoNodeSource).toMatch(
-      /captureVideoFrame[\s\S]*?canvas\.toBlob\([\s\S]*?'image\/jpeg'[\s\S]*?blobToDataUrl\(blob\)/,
-    );
+    const captureFrame = videoNodeSource.match(/async function captureVideoFrame[\s\S]*?\r?\n\}/)?.[0];
+    const encodeFrame = videoNodeSource.match(/async function encodeFrameCanvas[\s\S]*?\r?\n\}/)?.[0];
+    expect(captureFrame).toContain('return await encodeFrameCanvas(canvas);');
+    expect(encodeFrame).toMatch(/canvas\.toBlob\([\s\S]*?'image\/jpeg'[\s\S]*?blobToDataUrl\(blob\)/);
+    expect(encodeFrame).toContain("canvas.convertToBlob({ type: 'image/jpeg'");
     expect(videoNodeSource).not.toContain("canvas.toDataURL('image/png')");
   });
 

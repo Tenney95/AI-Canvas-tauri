@@ -688,16 +688,29 @@ describe('全局托管覆盖图片、视频和音频', () => {
     expect(localFetch).not.toHaveBeenCalled();
   });
 
-  it.each(['video', 'audio'] as const)('APIMart 的 %s 缺少本地直传合同，不回退全局托管，公网 URL 保留', async (kind) => {
+  it.each([
+    ['video', 'video/mp4', 'mp4', '/uploads/videos?retention_days=3'],
+    ['audio', 'audio/mpeg', 'mp3', '/uploads/audios?retention_days=3'],
+  ] as const)('APIMart 的本地 %s 走官方上传，已有公网 URL 直接使用', async (kind, mime, extension, path) => {
     useAppStore.setState((state) => ({ config: { ...state.config, imageHosting: { provider: 'catbox', configs: {} },
       providers: { apimart: { name: 'APIMart', apiKey: 'apimart-model-key', baseUrl: 'https://apimart.example/v1' } },
     } }));
-    const mime = kind === 'video' ? 'video/mp4' : 'audio/mpeg';
-    const remote = `https://cdn.example/apimart-global-${kind}`;
-    mocks.transport.mockResolvedValueOnce(new Response(remote));
-    await expect(uploadToRemote(await asDataUrl(new Blob([new Uint8Array([45, 46])], { type: mime })), 'apimart', kind)).rejects.toThrow('不会改传图床');
+    const bytes = new Uint8Array([45, 46]);
+    const uploaded = `https://cdn.example/apimart-uploaded-${kind}.${extension}`;
+    const remote = `https://cdn.example/apimart-existing-${kind}.${extension}`;
+    mocks.transport.mockResolvedValueOnce(json({ url: uploaded }));
+    const local = await asDataUrl(new Blob([bytes], { type: mime }));
+    await expect(uploadToRemote(local, 'apimart', kind)).resolves.toBe(uploaded);
     expect(await uploadToRemote(remote, 'apimart', kind)).toBe(remote);
-    expect(mocks.transport).not.toHaveBeenCalled();
+    expect(mocks.transport).toHaveBeenCalledOnce();
+    const [endpoint, request] = mocks.transport.mock.calls[0] as [string, RequestInit];
+    expect(endpoint).toBe(`https://apimart.example/v1${path}`);
+    expect(request.method).toBe('POST');
+    expect(new Headers(request.headers).get('Authorization')).toBe('Bearer apimart-model-key');
+    const file = (request.body as FormData).get('file') as File;
+    expect(file.name).toMatch(new RegExp(`\\.${extension}$`));
+    expect(file.type).toBe(mime);
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(bytes);
     expect(localFetch).not.toHaveBeenCalled();
   });
 
@@ -840,7 +853,13 @@ describe('共享参考图压缩的实际请求边界', () => {
       useAppStore.getState().setProviderConfig(provider, { imageHosting: { ...imageHosting, enabled: false } });
       return json({ data: { url: 'https://cdn.example/stale.png' } });
     });
-    await expect(uploadToRemote(source, provider)).rejects.toThrow('连接配置已变化');
+    await expect(uploadToRemote(source, provider)).rejects.toMatchObject({
+      message: expect.stringContaining('连接配置已变化'),
+      cause: expect.objectContaining({ message: expect.stringContaining('未配置全局图床') }),
+    });
+    expect(mocks.transport.mock.calls.map(([endpoint]) => endpoint)).toEqual([
+      'https://host-one.example/upload', 'https://host-two.example/upload', 'https://host-two.example/upload',
+    ]);
     expect(JSON.stringify([...storage.values()])).not.toContain('stale.png');
   });
 
@@ -1174,11 +1193,11 @@ describe('共享参考图压缩的实际请求边界', () => {
   });
 
   it.each([
-    ['apimart', 'image', 'png'],
-    ['expiry-relay', 'image', 'png'],
-    ['apimart', 'video', 'mp4'],
-    ['apimart', 'audio', 'mp3'],
-  ] as const)('%s 的 %s 只复用允许的上传通道，2.5 小时后仍不改传其他服务', async (provider, kind, ext) => {
+    ['apimart', 'image', 'png', '/uploads/images'],
+    ['expiry-relay', 'image', 'png', null],
+    ['apimart', 'video', 'mp4', '/uploads/videos?retention_days=3'],
+    ['apimart', 'audio', 'mp3', '/uploads/audios?retention_days=3'],
+  ] as const)('%s 的 %s 只复用允许的上传通道，2.5 小时后仍不改传其他服务', async (provider, kind, ext, apimartPath) => {
     let now = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => now);
     const storage = new Map<string, string>();
@@ -1198,20 +1217,10 @@ describe('共享参考图压缩的实际请求边界', () => {
     let uploads = 0;
     const upload = async () => {
       const uploadedUrl = `https://cdn.example/expiry-${++uploads}.${ext}`;
-      return provider === 'apimart' && kind === 'image'
-        ? json({ url: uploadedUrl }) : publicHostingResponse('custom', uploadedUrl);
+      return apimartPath ? json({ url: uploadedUrl }) : publicHostingResponse('custom', uploadedUrl);
     };
     mocks.transport.mockImplementation(upload);
     const resolve = () => resolveMediaReferenceUrl(url, { provider, kind, mode: 'publicUrl' });
-    if (provider === 'apimart' && kind !== 'image') {
-      await expect(resolve()).rejects.toThrow('不会改传图床');
-      now += 150 * 60_000;
-      await expect(resolve()).rejects.toThrow('不会改传图床');
-      expect(await resolveMediaReferenceUrl(generatedUrl, { provider, kind, mode: 'publicUrl' })).toBe(generatedUrl);
-      expect(localFetch).not.toHaveBeenCalled();
-      expect(mocks.transport).not.toHaveBeenCalled();
-      return;
-    }
     expect(await resolve()).toBe(`https://cdn.example/expiry-1.${ext}`);
     now += 150 * 60_000 - 1;
     expect(await resolve()).toBe(`https://cdn.example/expiry-1.${ext}`);
@@ -1220,13 +1229,24 @@ describe('共享参考图压缩的实际请求边界', () => {
     expect(await resolve()).toBe(`https://cdn.example/expiry-2.${ext}`);
     now += 1;
     expect(await resolve()).toBe(`https://cdn.example/expiry-2.${ext}`);
+    if (apimartPath && kind !== 'image') {
+      expect(await resolveMediaReferenceUrl(generatedUrl, { provider, kind, mode: 'publicUrl' })).toBe(generatedUrl);
+      expect(localFetch).not.toHaveBeenCalled();
+    }
     const requests = mocks.transport.mock.calls.filter(([, init]) => init?.method === 'POST');
     expect(requests).toHaveLength(2);
-    const apimartImage = provider === 'apimart' && kind === 'image';
     for (const [endpoint, init] of requests) {
-      expect(endpoint).toBe(apimartImage ? 'https://upload.example/v1/uploads/images' : hosting.uploadUrl);
-      expect((init.body as FormData).has(apimartImage ? 'file' : hosting.fileField)).toBe(true);
-      if (apimartImage) expect(init.headers).toEqual({ Authorization: 'Bearer test-key' });
+      expect(endpoint).toBe(apimartPath ? `https://upload.example/v1${apimartPath}` : hosting.uploadUrl);
+      expect((init.body as FormData).has(apimartPath ? 'file' : hosting.fileField)).toBe(true);
+      if (apimartPath) expect(init.headers).toEqual({ Authorization: 'Bearer test-key' });
+    }
+    if (apimartPath && kind !== 'image') {
+      now += 150 * 60_000;
+      mocks.transport.mockResolvedValueOnce(new Response('暂时不可用', { status: 503 }));
+      await expect(resolve()).rejects.toThrow('上传失败 (503)');
+      expect(mocks.transport.mock.calls.map(([endpoint]) => endpoint)).toEqual(
+        Array.from({ length: 3 }, () => `https://upload.example/v1${apimartPath}`),
+      );
     }
     expect(localFetch.mock.calls.some(([source]) => source === generatedUrl)).toBe(false);
   });

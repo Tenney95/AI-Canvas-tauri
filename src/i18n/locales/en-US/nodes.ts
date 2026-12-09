@@ -1227,7 +1227,6 @@ const nodes = {
   '当前帧': 'Current frame',
   '尾帧': 'Last frame',
   '没有可截取的视频': 'No video to capture a frame from',
-  '视频尚未加载到可截取的帧': 'Video has not loaded a capturable frame yet',
   '视频节点已失效，请重试': 'Video node is no longer valid, please retry',
   '已截取{frame}为图像节点': 'Captured the {frame} as an image node',
   '截取{frame}失败': 'Failed to capture the {frame}',

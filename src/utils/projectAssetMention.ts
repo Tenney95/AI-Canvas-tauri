@@ -17,7 +17,12 @@ const ROOT_REF_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const EXCHANGE_FILE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const NATIVE_SUBROOT_PREFIX = /^roots\/(r2-[a-f0-9-]{36})\/(.+)$/i;
 const WINDOWS_RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
-const FORBIDDEN_PATH_CHARS = /[\x00-\x1f\x7f\\:*?"<>|]/;
+const FORBIDDEN_PATH_CHARS = /[\\:*?"<>|]/;
+
+function isAssetControlCharacter(character: string): boolean {
+  const code = character.charCodeAt(0);
+  return code <= 31 || code === 127;
+}
 
 export type ParsedProjectAssetMention =
   | {
@@ -60,7 +65,7 @@ export function isValidExchangeFileId(fileId: string): boolean {
 export function isPortableProjectAssetPath(relativePath: string, allowSubrootPrefix = false): boolean {
   if (!relativePath || relativePath.length > 1024) return false;
   if (relativePath.startsWith('/') || relativePath.endsWith('/')) return false;
-  if (FORBIDDEN_PATH_CHARS.test(relativePath)) return false;
+  if (FORBIDDEN_PATH_CHARS.test(relativePath) || Array.from(relativePath).some(isAssetControlCharacter)) return false;
   const segments = relativePath.split('/');
   if (!segments.length) return false;
   if (!allowSubrootPrefix && segments[0].toLowerCase() === 'roots') return false;
@@ -88,7 +93,9 @@ export function splitNativeSubrootRelativePath(relativePath: string): { rootRef?
 
 export function sanitizeMissingAssetFileName(name: string): string {
   const base = name.split(/[\\/]/).pop() || '';
-  const cleaned = base.replace(/[\x00-\x1f\x7f{}]/g, '').trim();
+  const cleaned = Array.from(base).filter((character) => (
+    character !== '{' && character !== '}' && !isAssetControlCharacter(character)
+  )).join('').trim();
   return cleaned || 'asset';
 }
 
