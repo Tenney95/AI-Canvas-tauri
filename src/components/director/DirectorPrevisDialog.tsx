@@ -9,6 +9,7 @@ import { createDefaultPrevisScene, normalizeDirectorPrevisScene, PREVIS_MAX_DURA
 import { cancelDirectorPrevisGeneration, generateDirectorPrevis, loadDirectorPrevisScene, saveDirectorPrevisScene, saveDirectorPrevisOutput } from '../../services/director/directorPrevisService';
 import { samplePrevisCamera, type DirectorPrevisRenderer } from '../../services/director/directorPrevisRenderer';
 import { isTauriEnv } from '../../services/fileService';
+import { TextVideoInputError } from '../../services/ai/textVideoInput';
 import { parseProjectModelRef } from '../../services/projectSettingsService';
 import ModalOverlay from '../shared/ModalOverlay';
 import PopupCloseButton from '../shared/PopupCloseButton';
@@ -132,6 +133,7 @@ export default function DirectorPrevisDialog({ nodeId, initialAction = 'editor',
         const suggestion = label === '生成镜头预演…' ? '模型配置或项目存储' :
           label === '导出参考视频…' ? '项目存储或视频编码支持' : '项目存储';
         setError(isAbort(failure) ? '操作已取消或画布发生变化，未写回结果' :
+          failure instanceof TextVideoInputError ? failure.message :
           failure instanceof Error && failure.message.startsWith('预演场景数据无效：') ? failure.message :
             { action: label.replace(/…$/, ''), suggestion });
       }

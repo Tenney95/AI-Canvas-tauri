@@ -3,7 +3,7 @@
  */
 import { useAppStore } from '../../store/useAppStore';
 import { DEFAULT_BASE_URLS } from '../../constants/api';
-import type { AIGenerateParams, ProtocolJsonValue, TextGenerationResult } from '../../types/aiTypes';
+import type { AIGenerateParams, MediaReference, ProtocolJsonValue, TextGenerationResult } from '../../types/aiTypes';
 import {
   assertProviderAvailableForSubmission,
   extractModelName,
@@ -15,7 +15,7 @@ import { parseResponseError } from './httpUtils';
 import { corsSafeFetch } from './httpTransport';
 import { resolvePromptToChatContent, resolvePromptWithMediaRefs } from './promptResolver';
 import { parseWorkflowInputMentions } from './providers/runninghubWorkflowInputs';
-import { resolveChatContentImageDataUrls, resolveContentImageUrls } from './imageUtils';
+import { resolveChatContentImageDataUrls, resolveContentImageUrls, VLM_MAX_IMAGES } from './imageUtils';
 import { getProviderPolicy, resolveProviderCatalogId } from './providerPolicies';
 import { redactVolcengineError } from './providers/volcengineError';
 import { collectConnectedReferenceMedia, getMediaReferenceUrls, mergeMediaReferences } from './connectedReferenceMedia';
@@ -30,18 +30,25 @@ import {
 } from './chatApiProtocol';
 import type { ChatApiProtocol } from '../../types';
 import { resolvePluginModelProtocol } from './pluginModelProtocol';
-import { resolveTextModelContextSpec } from './textModelCapabilities';
+import { hasVisionInputCapability, resolveTextModelContextSpec } from './textModelCapabilities';
 import { expandMiniMaxH3Prompt } from './minimaxH3Prompt';
+import { GEMINI_INLINE_VIDEO_REQUEST_LIMIT, prepareNativeTextVideoInput, resolveNativeTextVideoInput, TextVideoInputError } from './textVideoInput';
 
 // aiService 内部仍保留 runninghubwf 的默认 URL
 (DEFAULT_BASE_URLS as Record<string, string>).runninghubwf = 'https://api.runninghub.cn';
 
-export async function generateText(params: AIGenerateParams): Promise<string> {
-  return (await generateTextResult(params)).text;
+interface TextVideoInput {
+  reference: MediaReference;
+  assertCurrent: () => void;
+  prepareFrameFallback: (signal: AbortSignal) => Promise<{ imageUrl: string; context: string }>;
+}
+
+export async function generateText(params: AIGenerateParams, videoInput?: TextVideoInput): Promise<string> {
+  return (await generateTextResult(params, videoInput)).text;
 }
 
 /** 节点交付入口保留 ComfyUI 回执；普通文本消费者仍使用 generateText。 */
-export async function generateTextResult(params: AIGenerateParams): Promise<TextGenerationResult> {
+export async function generateTextResult(params: AIGenerateParams, videoInput?: TextVideoInput): Promise<TextGenerationResult> {
   params.signal?.throwIfAborted();
   const { model, provider } = params;
   const config = useAppStore.getState().config;
@@ -65,16 +72,22 @@ export async function generateTextResult(params: AIGenerateParams): Promise<Text
     };
     const media = await resolvePromptWithMediaRefs(rawPrompt);
     assertCurrent();
-    const references = mergeMediaReferences(media.references, collectConnectedReferenceMedia(params.nodeId).references);
+    const connected = collectConnectedReferenceMedia(params.nodeId).references;
+    const references = mergeMediaReferences(media.references,
+      videoInput ? connected.filter((reference) => reference.kind === 'image') : connected);
     if (references.some((reference) => reference.kind !== 'image')) throw new Error('Muse 文本问答仅支持文本与图片，不支持视频或音频引用');
-    const images = [...new Set([...getMediaReferenceUrls(references, 'image', 'local'), ...(params.imageUrls ?? [])])];
+    const frames = await videoInput?.prepareFrameFallback(params.signal ?? new AbortController().signal);
+    const images = [...new Set([...getMediaReferenceUrls(references, 'image', 'local'), ...(params.imageUrls ?? []), ...(frames ? [frames.imageUrl] : [])])];
+    videoInput?.assertCurrent();
     const { streamMuseText } = await import('./museTextService');
+    const text = frames ? `${media.prompt}\n\n${frames.context}` : media.prompt;
     return { text: await streamMuseText({ messages: [{ role: 'user', content: [
-      { type: 'text', text: media.prompt }, ...images.map((url) => ({ type: 'image_url', image_url: { url } })),
-    ] }], signal: params.signal, assertCurrent }) };
+      { type: 'text', text }, ...images.map((url) => ({ type: 'image_url', image_url: { url } })),
+    ] }], signal: params.signal, assertCurrent: () => { assertCurrent(); videoInput?.assertCurrent(); } }) };
   }
 
   if (provider === 'comfyui' && (params.workflowId || !config.providers[provider])) {
+    if (videoInput) throw new TextVideoInputError('请选择支持视频或图片输入的模型生成预演');
     const sourceState = useAppStore.getState();
     const sourceRevision = sourceState.getCurrentRevision();
     const workflowId = params.workflowId ?? (model.startsWith('comfyui/') && model !== 'comfyui/workflow'
@@ -164,8 +177,17 @@ export async function generateTextResult(params: AIGenerateParams): Promise<Text
     modelName = extractModelName(model, provider);
   }
 
-  const usesVolcengineTos = getProviderPolicy(resolveProviderCatalogId(providerConfigId,
-    config.providers[providerConfigId])).upload === 'volcengine-tos';
+  const providerCatalogId = resolveProviderCatalogId(providerConfigId, config.providers[providerConfigId]);
+  const usesVolcengineTos = getProviderPolicy(providerCatalogId).upload === 'volcengine-tos';
+  const assertVideoCurrent = () => {
+    if (!videoInput) return;
+    videoInput.assertCurrent();
+    const current = useAppStore.getState().config;
+    if (current.providers[providerConfigId] !== config.providers[providerConfigId]
+      || (generalModel && current.generalModels?.find((item) => item.id === generalModel?.id) !== generalModel)) {
+      throw new DOMException('视频预演连接已变更', 'AbortError');
+    }
+  };
   const controller = new AbortController();
   const cancel = () => controller.abort(params.signal?.reason);
   if (params.signal?.aborted) cancel();
@@ -179,16 +201,46 @@ export async function generateTextResult(params: AIGenerateParams): Promise<Text
     }
     const signal = lease?.signal ?? controller.signal;
     signal.throwIfAborted();
-    const { content, textContent } = await resolvePromptToChatContent(rawPrompt, { signal });
+    const catalogId = config.providers[providerConfigId]?.catalogId;
+    const nativeTextProtocol = resolveNativeTextChatProtocol(generalModel?.executionProfile, catalogId);
+    if (nativeTextProtocol) chatApiProtocol = nativeTextProtocol;
+    const profile = generalModel?.executionProfile;
+    const videoProtocol = profile?.preset === 'openai-chat' ? 'openai-compatible' : chatApiProtocol;
+    const nativeVideo = videoInput && (!profile || !!nativeTextProtocol || profile.preset === 'openai-chat')
+      ? resolveNativeTextVideoInput({ protocol: videoProtocol, providerCatalogId, modelId: modelName, baseUrl })
+      : undefined;
+    if (nativeVideo === 'ark') chatApiProtocol = 'openai-compatible';
+    if (videoInput && !nativeVideo && profile?.preset === 'custom') {
+      throw new TextVideoInputError('请选择支持视频或图片输入的模型生成预演');
+    }
+    if (videoInput && !nativeVideo && !hasVisionInputCapability(generalModel ?? { modelId: modelName })) {
+      throw new TextVideoInputError('请选择支持视频或图片输入的模型生成预演');
+    }
+    assertVideoCurrent();
+    const resolvedPrompt = await resolvePromptToChatContent(rawPrompt, { signal });
     lease?.assertActive();
     signal.throwIfAborted();
-    if (!textContent.trim()) throw new Error('提示词不能为空');
+    if (!resolvedPrompt.textContent.trim()) throw new Error('提示词不能为空');
+
+    if (videoInput && !nativeVideo && !usesVolcengineTos) {
+      const attachedImages = typeof resolvedPrompt.content === 'string' ? 0
+        : resolvedPrompt.content.filter((part) => part.type === 'image_url').length;
+      if (attachedImages + (params.imageUrls?.length ?? 0) >= VLM_MAX_IMAGES) {
+        throw new TextVideoInputError('预演视频拼图需要占用一张参考图，请减少图片引用');
+      }
+    }
+    const frames = videoInput && !nativeVideo ? await videoInput.prepareFrameFallback(signal) : undefined;
+    assertVideoCurrent();
+    const textContent = frames ? `${resolvedPrompt.textContent}\n\n${frames.context}` : resolvedPrompt.textContent;
+    const additionalImages = [...(params.imageUrls ?? []), ...(frames ? [frames.imageUrl] : [])];
+    const content = resolvedPrompt.content;
 
     // 调用方直接给的图片（截帧、节点自身产物等）接在 @ 引用之后。
-    const contentWithImages = params.imageUrls?.length
+    const contentWithImages = additionalImages.length
       ? [
           ...(typeof content === 'string' ? [{ type: 'text', text: content }] : content),
-          ...params.imageUrls.map((url) => ({ type: 'image_url', image_url: { url } })),
+          ...additionalImages.map((url) => ({ type: 'image_url', image_url: { url } })),
+          ...(frames ? [{ type: 'text', text: frames.context }] : []),
         ]
       : content;
     // 方舟使用私有 TOS，其他文本/VLM 连接使用受限 Base64。
@@ -196,12 +248,18 @@ export async function generateTextResult(params: AIGenerateParams): Promise<Text
       ? await resolveContentImageUrls(contentWithImages, providerConfigId, signal)
       : await resolveChatContentImageDataUrls(contentWithImages, signal);
     signal.throwIfAborted();
-    const messages: ChatApiMessage[] = [{ role: 'user', content: resolvedContent }];
+    assertVideoCurrent();
+    const videoUrl = videoInput && nativeVideo
+      ? await prepareNativeTextVideoInput(nativeVideo, videoInput.reference, { providerConfigId, baseUrl, signal })
+      : undefined;
+    assertVideoCurrent();
+    const messageContent = videoUrl ? [
+      ...(typeof resolvedContent === 'string' ? [{ type: 'text', text: resolvedContent }] : resolvedContent),
+      { type: 'video_url', video_url: { url: videoUrl } },
+    ] : resolvedContent;
+    const messages: ChatApiMessage[] = [{ role: 'user', content: messageContent }];
 
-    const catalogId = config.providers[providerConfigId]?.catalogId;
-    const nativeTextProtocol = resolveNativeTextChatProtocol(generalModel?.executionProfile, catalogId);
-    if (nativeTextProtocol) chatApiProtocol = nativeTextProtocol;
-    if (generalModel?.executionProfile && generalModel.executionProfile.preset !== 'plugin' && !nativeTextProtocol) {
+    if (generalModel?.executionProfile && generalModel.executionProfile.preset !== 'plugin' && !nativeTextProtocol && !nativeVideo) {
       const protocol = resolveModelExecutionProfile(generalModel.executionProfile);
       if (!protocol) throw new Error(`通用模型 "${generalModel.name}" 未配置调用协议`);
       const result = await executeModelProtocol({
@@ -209,7 +267,8 @@ export async function generateTextResult(params: AIGenerateParams): Promise<Text
         apiKey,
         baseUrl,
         protocol,
-        ...(usesVolcengineTos ? { sensitive: true } : {}),
+        ...(usesVolcengineTos || videoInput ? { sensitive: true } : {}),
+        ...(videoInput ? { beforeSubmit: assertVideoCurrent } : {}),
         variables: {
           model: modelName,
           prompt: textContent,
@@ -235,13 +294,22 @@ export async function generateTextResult(params: AIGenerateParams): Promise<Text
       ...getMagpieChatBudgetOptions(chatApiProtocol, budget, catalogOutputDeclared),
       signal,
     });
+    if (nativeVideo === 'gemini' && typeof request.init.body === 'string'
+      && new TextEncoder().encode(request.init.body).byteLength > GEMINI_INLINE_VIDEO_REQUEST_LIMIT) {
+      throw new TextVideoInputError('预演视频和图片超过 Gemini 请求大小上限，请减少参考素材');
+    }
     // 不设超时（仅 ComfyUI 才设超时）
     await lease?.assertCurrent();
     signal.throwIfAborted();
-    const response = await (usesVolcengineTos ? corsSafeFetch(request.url, request.init, { sensitive: true })
+    assertVideoCurrent();
+    const response = await (usesVolcengineTos || videoInput ? corsSafeFetch(request.url, request.init, { sensitive: true })
       : corsSafeFetch(request.url, request.init));
 
     if (!response.ok) {
+      if (videoInput) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new TextVideoInputError('模型拒绝了预演视频请求，请检查模型能力和素材限制');
+      }
       await parseResponseError(response, `API 请求失败 (${response.status})`);
     }
 
@@ -260,6 +328,11 @@ export async function generateTextResult(params: AIGenerateParams): Promise<Text
     }
     return { text: replyText };
   } catch (error) {
+    if (videoInput) controller.signal.throwIfAborted();
+    if (videoInput && !(error instanceof TextVideoInputError)
+      && !(error instanceof Error && error.name === 'AbortError')) {
+      throw new TextVideoInputError('视频预演请求失败，请检查模型连接和引用素材');
+    }
     throw usesVolcengineTos ? redactVolcengineError(error, apiKey) : error;
   } finally {
     lease?.release();

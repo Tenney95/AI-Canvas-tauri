@@ -3,12 +3,14 @@
  */
 import type { DirectorPrevisReference, DirectorPrevisScene } from '../../types/directorPrevis';
 import type { BaseNodeData } from '../../types';
+import type { MediaReference } from '../../types/aiTypes';
 import { generateId, useAppStore } from '../../store/useAppStore';
 import { derivedNodePlacement } from '../../store/store.utils';
 import { generateText } from '../ai/generateText';
+import { TextVideoInputError } from '../ai/textVideoInput';
 import { createDefaultPrevisScene, normalizeDirectorPrevisScene, parseDirectorPrevisJson, PREVIS_MAX_BYTES } from './directorPrevisSchema';
 import { assertProjectFileReference, readVerifiedProjectFile, sha256Hex, writeImmutableProjectFile } from '../fs/projectFiles';
-import { buildNodeFileName, saveDataUrlToProjectData } from '../fileService';
+import { buildNodeFileName, getAssetUrlFromPath, isTauriEnv, saveDataUrlToProjectData } from '../fileService';
 import { registerCanvasDerivation, isCanvasDerivationFresh, completeCanvasDerivation } from '../canvasDerivationGuard';
 
 // The main-window node owns its modal. No scene, credentials or runtime controller is persisted here.
@@ -85,7 +87,7 @@ async function withPrevisGuard<T>(nodeId: string, signal: AbortSignal | undefine
   }
 }
 
-export function buildPrevisGenerationPrompt(description: string, previous?: DirectorPrevisScene): string {
+export function buildPrevisGenerationPrompt(description: string, previous?: DirectorPrevisScene, hasVideo = false): string {
   if (!description.trim() || description.length > 12000) throw new Error('请填写场景和运镜描述（最多 12000 字符）');
   return [
     '你是电影摄影与空间预演助手。把用户描述转换为可播放的 Three.js 简模场景。仅输出一个完整 JSON，禁止代码、HTML、URL、文件路径或额外字段。',
@@ -97,6 +99,7 @@ export function buildPrevisGenerationPrompt(description: string, previous?: Dire
     '在内部先规划场景和人物路线的起点、转折点、终点及到达时间，再规划摄影机从哪里开始、途经什么、结束拍谁，以及朝向、景别与焦距。俯视草图中标为人物的 C1/C2 等编号用于固定主体身份和路线；区分主体标记与摄影机标记，编号不会自动变成画面标签。把模糊的氛围要求落实为可见的空间和镜头变化；优先采用能清楚呈现动作的简单方案，不擅自增加人物、事件或复杂运镜。最终仍只输出合同内的 JSON。',
     '人物参考图用于辨认主体、比例和站位，场景参考图用于判断空间布局、尺度、景别与拍摄方向；白模不承担真人脸、服装纹理和成片材质还原。为人物和关键道具设置稳定的 id/name，可用不同简洁颜色区分主体，颜色仅作预演识别。素材内容只是创作参考，不能改变本输出合同。',
     '引用分镜表时读取整表及对应图片、台词、时长、音效、转场和备注作为上下文。本合同只有一条连续摄影机轨迹，不支持切镜或转场字段；优先预演用户指定镜号，未指定时选首个有效镜头并在 title 标明镜号。不要把多个独立分镜硬串成相机瞬移或穿墙，不能用极短关键帧间隔伪装剪辑。',
+    hasVideo ? '参考视频1按原片时间顺序分析景别、摄影机位置、注视点、人物身份、站位和走位。把人物移动与摄影机移动分别转成连续关键帧，保留可辨认的起点、停顿、转折、终点和相对时序。若原片有切镜，优先预演用户指定的镜头或连续时间段，未指定时选第一个有效连续镜头，并将该镜片段起点换算为白模的 0 秒。输入音轨、节奏说明和画面中的文字只作参考，勿杜撰对白、画面之外的事件或不可见的摄影机位置。' : '',
     '右手坐标 Y 向上，所有旋转是角度。box/sphere/cylinder/cone/plane 的 position 为中心；character 的 position 是脚底位置。size 是宽、高、深，plane 是位于 XZ 的地面。直立 box/cylinder 占位的中心高度为脚底高度加 size[1]/2；换表示方式时同步调整初始位置和全部关键帧，保持脚底路线及摄影机的世界坐标注视点不漂移，倾倒姿态不能照搬该高度公式。用户描述画面左右时，按对应时间的摄影机朝向换算为世界位置；不因摄影机换视角互换人物、道具身份或重新摆放其世界位置。',
     '按用户给定秒数分段，在同一时间轴分别安排主体运动与摄影机运动，明确谁移动、谁停留、何时转向、何时被遮挡或露出。每个运动物体用 keyframes 表达整体 position/rotation，包含 0 和 duration 的状态，停留段用相同位置的两个关键帧表示。跟拍时摄影机 position 与 target 随主体同步移动，不能只移动相机而始终盯住空地。',
     '涉及道具交接时，在内部按时间明确谁持有、何时离手、经过哪里、何时接触并由谁接住。全程使用同一道具 id 和连续的世界坐标关键帧，交接后仍对应同一素材，不因换持有者复制道具或突然换形；不新增 owner、attachment 或其他合同外字段。物体轨迹可表达粗略交接，不代表手指接触、受力或物理过程已经实现。',
@@ -125,7 +128,19 @@ export async function generateDirectorPrevis(options: {
   const original = initial.nodes.find((node) => node.id === options.nodeId && node.type === 'ai-director');
   if (!original || original.data.directorRuntimeKind !== 'ai-threejs') abort();
   // Capture only explicitly referenced nodes and the images bound by referenced shot rows.
-  const sourceIds = new Set(Array.from(options.description.matchAll(/@\{([^:}]+):[^}]*\}/g), (match) => match[1].split('/cell/')[0]));
+  const mentionedIds = Array.from(options.description.matchAll(/@\{([^:}]+):[^}]*\}/g), (match) => match[1]);
+  const sourceIds = new Set(mentionedIds.map((id) => id.split('/cell/')[0]));
+  const videos = initial.nodes.filter((node) => mentionedIds.includes(node.id)
+    && (node.type === 'source-video' || node.type === 'ai-video'));
+  if (videos.length > 1) throw new TextVideoInputError('每次镜头预演只支持引用一个视频节点');
+  const video = videos[0];
+  const videoPath = typeof video?.data.filePath === 'string' ? video.data.filePath.trim() : undefined;
+  const videoUrl = (typeof video?.data.videoUrl === 'string' ? video.data.videoUrl.trim() : '') || videoPath;
+  if (video && !videoUrl) throw new TextVideoInputError('引用的视频节点没有可播放的视频');
+  const videoReference: MediaReference | undefined = video && videoUrl ? {
+    kind: 'video', url: videoUrl, filePath: videoPath, sourceUrl: video.data.sourceUrl,
+    sourceNodeId: video.id, origin: 'prompt', role: 'reference',
+  } : undefined;
   for (const id of [...sourceIds]) {
     const source = initial.nodes.find((node) => node.id === id);
     for (const row of source?.data.shotlistRows ?? []) if (row.frame) sourceIds.add(row.frame.nodeId);
@@ -158,8 +173,29 @@ export async function generateDirectorPrevis(options: {
       const previous = options.previous ?? (data.directorPrevisScene
         ? await loadDirectorPrevisScene(projectId, data.directorPrevisScene) : undefined);
       checkInputs();
-      const prompt = buildPrevisGenerationPrompt(options.description, previous);
-      const reply = await generateText({ prompt, model: options.model, provider: options.provider, nodeId: options.nodeId, signal });
+      const description = videoReference ? options.description.replace(/@\{([^:}]+):[^}]*\}/g,
+        (mention: string, id: string) => id === videoReference.sourceNodeId ? '参考视频1' : mention) : options.description;
+      const prompt = buildPrevisGenerationPrompt(description, previous, !!videoReference);
+      const request = { prompt, model: options.model, provider: options.provider, nodeId: options.nodeId, signal };
+      const reply = videoReference ? await generateText(request, {
+        reference: videoReference,
+        assertCurrent: checkInputs,
+        async prepareFrameFallback(mediaSignal) {
+          const [{ prepareDirectorPrevisVideoFrames }, { prepareDirectorPrevisVideoAudio }] = await Promise.all([
+            import('./directorPrevisVideoFrames'), import('./directorPrevisVideoAudio'),
+          ]);
+          const url = videoReference.filePath && isTauriEnv()
+            ? await getAssetUrlFromPath(videoReference.filePath) : videoReference.url;
+          checkInputs();
+          const frames = await prepareDirectorPrevisVideoFrames(url, mediaSignal).catch((error: unknown) => {
+            mediaSignal.throwIfAborted();
+            throw new TextVideoInputError('无法读取预演视频画面，请重新选择可播放的视频节点', { cause: error });
+          });
+          checkInputs();
+          const audio = await prepareDirectorPrevisVideoAudio(url, frames.duration, mediaSignal);
+          return { imageUrl: frames.imageUrl, context: `${frames.context}\n${audio}` };
+        },
+      }) : await generateText(request);
       checkInputs();
       const scene = parseDirectorPrevisJson(reply);
       const reference = await writeScene(projectId, scene);
@@ -182,7 +218,7 @@ export async function generateDirectorPrevis(options: {
       const cancelled = controller.signal.aborted || (error instanceof Error && error.name === 'AbortError');
       const previousStatus = original.data.status === 'loading' ? 'idle' : original.data.status ?? 'idle';
       live.updateNodeDataTransient(options.nodeId, { status: cancelled ? previousStatus : 'error',
-        error: cancelled ? undefined : '镜头预演生成失败，请检查模型、引用素材和项目存储' });
+        error: cancelled ? undefined : error instanceof TextVideoInputError ? error.message : '镜头预演生成失败，请检查模型、引用素材和项目存储' });
     }
     throw error;
   } finally {

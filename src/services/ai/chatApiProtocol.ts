@@ -52,6 +52,7 @@ export type ChatApiContent = string | Array<{
   type: string;
   text?: string;
   image_url?: { url: string };
+  video_url?: { url: string };
 }>;
 
 export interface ChatApiToolCall {
@@ -276,6 +277,11 @@ function toGeminiParts(content: ChatApiContent): Array<Record<string, unknown>> 
       const image = parseDataUrlImage(part.image_url.url);
       if (!image) throw new Error('Gemini 原生协议的图片输入必须是 Base64 data URL');
       return [{ inlineData: { mimeType: image.mimeType, data: image.data } }];
+    }
+    if (part.type === 'video_url') {
+      const video = /^data:(video\/[a-z\d.+-]+);base64,(.+)$/i.exec(part.video_url?.url ?? '');
+      if (!video) throw new Error('Gemini 原生协议的视频输入必须是 Base64 视频 data URL');
+      return [{ inlineData: { mimeType: video[1], data: video[2] } }];
     }
     return [];
   });

@@ -40,6 +40,32 @@ beforeEach(() => {
 });
 
 describe('previs generation and project lifecycle', () => {
+  it('deduplicates an explicit video mention and preserves the persisted prompt and other mentions', async () => {
+    useAppStore.setState((state) => ({ nodes: [...state.nodes, {
+      id: 'video-input', type: 'source-video', position: { x: 0, y: 0 },
+      data: { type: 'source-video', label: '视频', videoUrl: 'asset://source/video.mp4', filePath: 'C:/project/video.mp4' },
+    }] }));
+    const description = '@{video-input:视频} @{reference-image:参考图}，再看一遍 @{video-input:视频}';
+    await generateDirectorPrevis({ ...request, description });
+    const [params, input] = vi.mocked(generateText).mock.calls[0];
+    expect(input?.reference).toEqual(expect.objectContaining({
+      kind: 'video', sourceNodeId: 'video-input', url: 'asset://source/video.mp4',
+    }));
+    expect(params.prompt).toContain('参考视频1 @{reference-image:参考图}，再看一遍 参考视频1');
+    expect(params.prompt).not.toContain('asset://source/video.mp4');
+    expect(getData().directorPrevisPrompt).toBe(description);
+  });
+
+  it('rejects a referenced video without media before calling the model', async () => {
+    useAppStore.setState((state) => ({ nodes: [...state.nodes, {
+      id: 'empty-video', type: 'ai-video', position: { x: 0, y: 0 },
+      data: { type: 'ai-video', label: '视频' },
+    }] }));
+    await expect(generateDirectorPrevis({ ...request, description: '@{empty-video:视频} 生成白模' }))
+      .rejects.toThrow('引用的视频节点没有可播放的视频');
+    expect(generateText).not.toHaveBeenCalled();
+  });
+
   it('writes immutable validated data and stores only a verified file reference, with one history entry', async () => {
     const result = await generateDirectorPrevis(request);
     expect(result.title).toBe('走廊跟拍预演');

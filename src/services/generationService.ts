@@ -13,6 +13,7 @@ import type { AppConfig, BaseNodeData, ImagePostProcess } from '../types';
 import { MAX_IMAGE_BATCH_COUNT, type GenerationRecovery, type MediaTaskReceipt, type TextGenerationResult } from '../types/aiTypes';
 import { generateText, generateTextResult, generateImage, generateImagesBatch, generateVideo, generateAudio, buildPanoramaPrompt } from './aiService';
 import { persistAudioGenerationResult } from './ai/generateAudio';
+import { TextVideoInputError } from './ai/textVideoInput';
 import { MediaPersistenceError, moveToTrash, persistMediaUrlToProjectData, type PersistedProjectMedia } from './fileService';
 import {
   applyImageBatchResults,
@@ -475,8 +476,9 @@ export async function executeGeneration(
       return { success: true };
     } catch (error) {
       const cancelled = error instanceof Error && error.name === 'AbortError';
-      const message = cancelled ? '预演生成已取消或画布发生变化，未写回结果' : '镜头预演生成失败，请检查描述、模型配置和引用素材';
-      notify(message, cancelled ? 'info' : 'error');
+      const message = cancelled ? '预演生成已取消或画布发生变化，未写回结果'
+        : error instanceof TextVideoInputError ? error.message : '镜头预演生成失败，请检查描述、模型配置和引用素材';
+      notify(t(message), cancelled ? 'info' : 'error');
       return { success: false, message };
     }
   }

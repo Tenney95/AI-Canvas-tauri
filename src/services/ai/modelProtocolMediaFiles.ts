@@ -79,7 +79,7 @@ function collectSourceStrings(values: unknown[], sources: Set<string>) {
   }
 }
 
-async function readAudioVideoFile(url: string, kind: 'video' | 'audio', budget: MediaDataUrlBudget, signal?: AbortSignal) {
+export async function readAudioVideoFile(url: string, kind: 'video' | 'audio', budget: MediaDataUrlBudget, signal?: AbortSignal) {
   if (!isRemoteMediaUrl(url)) return readFileToDataUrl(url, { kind, signal, dataUrlBudget: budget });
   // CDN 素材也由桌面传输读取，不附带模型 Key；响应按剩余预算分段读取。
   const response = await corsSafeFetch(url, { signal, credentials: 'omit' }, { sensitive: true });

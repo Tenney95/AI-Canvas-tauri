@@ -7,7 +7,7 @@ import { useAppStore } from '../../src/store/useAppStore';
 import { resolvePromptWithMediaRefs } from '../../src/services/ai/promptResolver';
 import * as imageUtils from '../../src/services/ai/imageUtils';
 import * as promptResolver from '../../src/services/ai/promptResolver';
-import type { ModelExecutionProfile } from '../../src/types/aiTypes';
+import type { MediaReference, ModelExecutionProfile } from '../../src/types/aiTypes';
 import type { WorkflowDefinition } from '../../src/types';
 import { getPendingTasksForProject } from '../../src/services/pollManager';
 import type { InstalledPlugin } from '../../src/types/plugin';
@@ -145,6 +145,81 @@ it('sends all five reference images through the native Responses text-node path'
   expect(fetchMock.mock.calls[0][0]).toBe('https://gateway.example/v1/responses');
   expect(JSON.parse(fetchMock.mock.calls[0][1].body).input[0].content.slice(1))
     .toEqual(images.map((url) => ({ type: 'input_image', image_url: url, detail: 'auto' })));
+});
+
+describe('director previs video input through text generation', () => {
+  const reference: MediaReference = {
+    kind: 'video', origin: 'prompt', role: 'reference', sourceNodeId: 'video-node',
+    url: 'https://assets.example/director-original.mp4',
+  };
+  const frameSheet = {
+    imageUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    context: '按时间顺序阅读画面。音轨音量抽样：0.00–2.00 秒接近静音。',
+  };
+  const params = { provider: 'general', model: 'general/director-model', prompt: '根据视频1还原镜头运动' };
+
+  function configureModel(inputModalities?: Array<'text'>) {
+    useAppStore.setState((state) => ({ config: { ...state.config,
+      providers: { 'director-provider': { name: '通用接口', catalogId: 'custom-openai',
+        apiKey: 'fixture-key', baseUrl: 'https://gateway.example/v1' } },
+      generalModels: [{ id: 'director-model', name: 'GPT-6.2 Sol', modelId: 'gpt-6.2-sol',
+        category: 'text', providerConfigId: 'director-provider', inputModalities }],
+    } }));
+  }
+
+  it('sends the frame sheet with timecoded context to a known vision model without sharing the source URL', async () => {
+    configureModel();
+    const prepareFrameFallback = vi.fn().mockResolvedValue(frameSheet);
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({ choices: [{ message: { content: '预演场景' } }] }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(generateText(params, { reference, assertCurrent: vi.fn(), prepareFrameFallback }))
+      .resolves.toBe('预演场景');
+
+    expect(prepareFrameFallback).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal));
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('https://gateway.example/v1/chat/completions');
+    const requestBody = String(fetchMock.mock.calls[0]?.[1]?.body);
+    expect(requestBody).not.toContain(reference.url);
+    expect(JSON.parse(requestBody).messages).toEqual([{ role: 'user', content: [
+      { type: 'text', text: params.prompt },
+      { type: 'image_url', image_url: { url: frameSheet.imageUrl } },
+      { type: 'text', text: frameSheet.context },
+    ] }]);
+  });
+
+  it('stops before preparing media or sending a request when the connection declares text-only input', async () => {
+    configureModel(['text']);
+    const prepareFrameFallback = vi.fn();
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(generateText(params, { reference, assertCurrent: vi.fn(), prepareFrameFallback }))
+      .rejects.toThrow('请选择支持视频或图片输入的模型生成预演');
+
+    expect(prepareFrameFallback).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not submit after the video source changes during frame preparation', async () => {
+    configureModel();
+    let current = true;
+    const assertCurrent = () => {
+      if (!current) throw new DOMException('视频来源已变更', 'AbortError');
+    };
+    const prepareFrameFallback = vi.fn(async () => {
+      current = false;
+      return frameSheet;
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(generateText(params, { reference, assertCurrent, prepareFrameFallback }))
+      .rejects.toMatchObject({ name: 'AbortError' });
+
+    expect(prepareFrameFallback).toHaveBeenCalledOnce();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
 
 describe('local ComfyUI text execution', () => {

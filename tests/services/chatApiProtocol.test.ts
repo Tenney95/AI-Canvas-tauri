@@ -202,6 +202,46 @@ describe('chat API protocol adapter', () => {
     expect(body.tools[0].functionDeclarations[0].name).toBe('canvas_query');
   });
 
+  it('passes full Gemini video data as a native part alongside text and images', () => {
+    const request = buildChatApiRequest({
+      ...baseRequest,
+      protocol: 'gemini-native',
+      baseUrl: 'https://gateway.example/v1beta',
+      model: 'gemini-2.5-pro',
+      messages: [{ role: 'user', content: [
+        { type: 'text', text: '参考图片和视频生成镜头预演' },
+        { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,QUJDRA==' } },
+        { type: 'video_url', video_url: { url: 'data:video/webm;base64,AQIDBAU=' } },
+      ] }],
+    });
+
+    expect(request.url).toBe('https://gateway.example/v1beta/models/gemini-2.5-pro:generateContent');
+    expect(JSON.parse(String(request.init.body)).contents).toEqual([{
+      role: 'user',
+      parts: [
+        { text: '参考图片和视频生成镜头预演' },
+        { inlineData: { mimeType: 'image/jpeg', data: 'QUJDRA==' } },
+        { inlineData: { mimeType: 'video/webm', data: 'AQIDBAU=' } },
+      ],
+    }]);
+  });
+
+  it('keeps the signed Ark video address in a structured Chat Completions part', () => {
+    const content = [
+      { type: 'text', text: '参考视频中的运镜和人物走位' },
+      { type: 'video_url', video_url: { url: 'https://tos.example/reference.mp4?X-Tos-Signature=fixture%2Bvideo' } },
+    ];
+    const request = buildChatApiRequest({
+      ...baseRequest,
+      protocol: 'openai-compatible',
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+      messages: [{ role: 'user', content }],
+    });
+
+    expect(request.url).toBe('https://ark.cn-beijing.volces.com/api/v3/chat/completions');
+    expect(JSON.parse(String(request.init.body)).messages).toEqual([{ role: 'user', content }]);
+  });
+
   it('normalizes non-stream responses and tool calls', () => {
     expect(parseChatApiResponse({
       content: [

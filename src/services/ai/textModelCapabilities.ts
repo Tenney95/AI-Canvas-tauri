@@ -30,6 +30,7 @@ export const DEFAULT_TEXT_CONTEXT_WINDOW = 32_000;
 /** 已知能读图的文本模型 ID 关键字；顺序无关。 */
 const VISION_TEXT_MODEL_PATTERNS: RegExp[] = [
   /gpt-5|gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-4-vision/i,
+  /(?:^|\/)gpt-6(?:\.\d+)?-(?:astra|sol|terra|luna)(?:$|-)/i,
   /\bo[34]\b/i,
   /claude/i,
   /gemini/i,
