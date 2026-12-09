@@ -37,7 +37,7 @@ export default function DirectorPrevisViewport({ scene, time, view, theme, onRea
   }, [scene, theme]);
   useEffect(() => { renderer.current?.render(time, view); }, [time, view]);
   return (
-    <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-lg border border-canvas-border bg-canvas-bg">
+    <div className="relative flex h-full w-full min-h-0 flex-1 items-center justify-center overflow-hidden bg-canvas-bg">
       <div ref={mount} className="flex h-full w-full items-center justify-center overflow-hidden" />
       {error && <p className="ui-error absolute p-3" role="alert">{t(error)}</p>}
     </div>
