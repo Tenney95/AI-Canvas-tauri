@@ -34,7 +34,6 @@ vi.mock('../../src/services/volcengineTosConfigService', async () => ({
 
 import ProviderConnectionDialog from '../../src/components/settings/ProviderConnectionDialog';
 import ProviderConnectionForm from '../../src/components/settings/providerConnection/ProviderConnectionForm';
-import SandConnectionCards from '../../src/components/settings/providerConnection/SandConnectionCards';
 import ProviderModelSection from '../../src/components/settings/providerConnection/ProviderModelSection';
 import { MetasoMark } from '../../src/components/shared/MetasoMark';
 import ProviderImageHostingSettings from '../../src/components/settings/providerConnection/ProviderImageHostingSettings';
@@ -266,90 +265,28 @@ it('APIMart 刷新旧权限目录后仍可手动勾选内置 Nano Banana 3', asy
   expect(new Set(vi.mocked(props.onSave).mock.calls[0][1].selectedModels?.map(({ id }) => id))).toEqual(new Set([old.id, ids[0]]));
 });
 
-describe('新建 Sand AI 连接', () => {
-  const variants = [
-    ['sand-ai', 'https://api.sand.ai'],
-    ['sand-ai-v2', 'https://api.sand.ai'],
-    ['sand-ai-cn', 'https://api.sandai.cn'],
-    ['sand-ai-cn-v2', 'https://api.sandai.cn'],
-  ] as const;
-  const cards = () => elements(tree).filter((element) => element.props.className === 'provider-picker-item');
-  const sandPage = () => elements(tree).find((element) => element.type === SandConnectionCards)!.props as unknown as
-    ComponentProps<typeof SandConnectionCards>;
-  const clickSaveSand = () => {
-    const button = elements(SandConnectionCards(sandPage())).find((element) => element.props.children === '保存全部分组')!;
-    return (button.props.onClick as () => Promise<void>)();
-  };
-  const choose = (id: string) => {
-    const card = cards().find((element) => element.key === id)!;
-    (card.props.onClick as () => void)();
-    render();
-  };
-  const openNewConnection = (connectedProviderIds: string[]) => {
-    props = { ...props, connectionId: undefined, initialConfig: undefined, initialModelId: undefined, connectedProviderIds };
+describe('已隐藏厂商的新建与已有连接边界', () => {
+  const hiddenIds = ['sand-ai', 'sand-ai-v2', 'sand-ai-cn', 'sand-ai-cn-v2', 'higgsfield', 'beatapi', 'nereo'] as const;
+
+  it('新建连接列表只隐藏指定厂商，仍显示其他连接类型', () => {
+    props = { ...props, connectionId: undefined, initialConfig: undefined, initialModelId: undefined, connectedProviderIds: [] };
     driver.scope = { values: [], index: 0 };
     render();
-  };
-
-  it('点开 Sand AI 直接显示四个密码框，只保存有输入的连接并启用 MAGI-2', async () => {
-    openNewConnection([]);
-    expect(cards().map((element) => element.key)).toContain('sand-ai-group');
-    expect(cards().some((element) => variants.some(([id]) => id === element.key))).toBe(false);
-    choose('sand-ai-group');
-    expect(cards()).toHaveLength(0);
-    expect(sandPage().cards.map(({ definition }) => [definition.id, definition.defaultBaseUrl])).toEqual(variants);
-    expect(elements(SandConnectionCards(sandPage())).filter((element) => element.type === 'input'
-      && element.props.type === 'password')).toHaveLength(4);
-    expect(sandPage().canSave).toBe(false);
-    sandPage().onKeyChange('sand-ai', '  fixture-intl ');
-    sandPage().onKeyChange('sand-ai-cn-v2', 'fixture-cn');
-    render();
-    await clickSaveSand();
-    expect(props.onSaveCccGroups).toHaveBeenCalledExactlyOnceWith({
-      'sand-ai': expect.objectContaining({ catalogId: 'sand-ai', baseUrl: 'https://api.sand.ai', apiKey: 'fixture-intl',
-        selectedModels: [expect.objectContaining({ id: 'magi-2', provider: 'sand-ai' })] }),
-      'sand-ai-cn-v2': expect.objectContaining({ catalogId: 'sand-ai-cn-v2', baseUrl: 'https://api.sandai.cn', apiKey: 'fixture-cn',
-        selectedModels: [expect.objectContaining({ id: 'magi-2', provider: 'sand-ai-cn-v2' })] }),
-    });
-    expect(props.onSave).not.toHaveBeenCalled();
-    expect(props.onClose).toHaveBeenCalledOnce();
+    const cardIds = elements(tree).filter((element) => element.props.className === 'provider-picker-item').map(({ key }) => key);
+    for (const id of [...hiddenIds, 'sand-ai-group']) expect(cardIds).not.toContain(id);
+    expect(cardIds).toEqual(expect.arrayContaining(['metaso', 'apimart', 'custom-openai']));
   });
 
-  it('四张卡始终可用，变更已有 Key 时保留原连接 ID 和模型配置', async () => {
-    const saved = { name: '已有中国站 v2', catalogId: 'sand-ai-cn-v2', apiKey: 'fixture-saved',
-      baseUrl: 'https://api.sandai.cn', selectedModels: [] };
-    props = { ...props, providerConfigs: { 'sand-saved': saved } };
-    openNewConnection(variants.map(([id]) => id));
-    choose('sand-ai-group');
-    expect(sandPage().cards).toHaveLength(4);
-    expect(sandPage().keys).toEqual({});
-    const storedInput = elements(SandConnectionCards(sandPage())).find((element) => element.type === 'input'
-      && element.props['aria-label'] === 'Sand AI 中国站 · 原生 v2 API Key')!;
-    expect(storedInput.props).toMatchObject({ value: '', placeholder: 'API Key 已配置' });
-    sandPage().onKeyChange('sand-ai-cn-v2', 'fixture-updated');
-    render();
-    await clickSaveSand();
-    expect(props.onSaveCccGroups).toHaveBeenCalledExactlyOnceWith({ 'sand-saved': { ...saved, apiKey: 'fixture-updated' } });
-
-    props = { ...props, connectionId: 'sand-saved', initialConfig: saved };
+  it.each(hiddenIds)('已保存的 %s 连接仍打开原厂商的编辑表单', (catalogId) => {
+    const definition = getProviderDefinition(catalogId)!;
+    const saved: ApiProviderConfig = { name: definition.name, catalogId, apiKey: 'fixture-existing-key',
+      baseUrl: definition.defaultBaseUrl, selectedModels: definition.models?.slice(0, 1) };
+    const id = 'fixture-existing-connection';
+    props = { ...props, connectionId: id, initialConfig: saved, initialModelId: undefined, providerConfigs: { [id]: saved } };
     driver.scope = { values: [], index: 0 };
     render();
-    expect(form()).toMatchObject({ editing: true, definition: { id: saved.catalogId }, apiKey: saved.apiKey, baseUrl: saved.baseUrl });
-  });
-
-  it('未保存的 Key 草稿取消返回时保留，确认放弃后回到厂商列表', async () => {
-    openNewConnection([]);
-    choose('sand-ai-group');
-    sandPage().onKeyChange('sand-ai', 'fixture-draft');
-    render();
-    sandPage().onReturnToPicker();
-    await settle();
-    expect(sandPage().keys['sand-ai']).toBe('fixture-draft');
-    driver.confirm.mockResolvedValueOnce(true);
-    sandPage().onReturnToPicker();
-    await settle();
-    choose('sand-ai-group');
-    expect(sandPage().keys).toEqual({});
+    expect(form()).toMatchObject({ editing: true, definition: { id: catalogId }, apiKey: saved.apiKey, baseUrl: saved.baseUrl });
+    expect(section().selectedIds).toEqual(new Set(saved.selectedModels?.map((model) => model.id)));
   });
 });
 

@@ -76,6 +76,7 @@ import {
 } from './providerConnection/providerConnectionShared';
 
 const sandConnectionIds = new Set<string>(SAND_CONNECTIONS.map(({ id }) => id));
+const hiddenNewProviderIds = new Set<string>([...sandConnectionIds, 'higgsfield', 'beatapi', 'nereo']);
 
 function applyKnownVideoTemplateDefaults(
   model: ProviderModelSelection,
@@ -269,7 +270,7 @@ export default function ProviderConnectionDialog({
   const sandDefinitions = definitions.filter((item) => sandConnectionIds.has(item.id));
   const sandGroupItem = sandDefinitions[0];
   const availableDefinitions = definitions.filter((item) => {
-    if (sandConnectionIds.has(item.id)) return item === sandGroupItem;
+    if (hiddenNewProviderIds.has(item.id)) return false;
     if (item.kind === 'web-search') {
       return item.id === 'tavily' && (!hasWebSearchConnection || isWebSearchProvider);
     }
