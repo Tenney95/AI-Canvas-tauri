@@ -430,7 +430,6 @@ const nodes = {
   "Gemini 内联参考视频超过 14 MB，请压缩视频后重试": "Inline Gemini video exceeds 14 MB. Compress it and try again.",
   "火山方舟参考视频处理失败，请检查视频文件及北京私有 TOS 配置": "Could not prepare the Ark reference video. Check the file and Beijing private TOS settings.",
   "参考视频超过 14 MB，请压缩视频后重试": "The reference video exceeds 14 MB. Compress it and try again.",
-  "参考视频超过 50 MB，请压缩视频后重试": "The reference video exceeds 50 MB. Compress it and try again.",
   "切换运行时失败": "Failed to switch runtime",
   "取消任务": "Cancel task",
   "打开 3D 导演台失败": "Failed to open 3D Director Desk",
