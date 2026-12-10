@@ -7,6 +7,8 @@ export type NativeProjectImportProgress = { phase: 'copy'; percent: number }
 export interface NativeProjectImportTransfer {
   signal?: AbortSignal;
   onNativeProgress?: (progress: NativeProjectImportProgress) => void;
+  /** 用户已核对并确认放行的本机可丢失条目 ID 列表。 */
+  confirmedDropIds?: readonly string[];
 }
 
 export class NativeProjectImportPausedError extends Error {

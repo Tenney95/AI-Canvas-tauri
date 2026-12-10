@@ -1,6 +1,9 @@
 /** 只验证本机字段保留的纯函数；不访问真实项目。 */
 import { describe, expect, it } from 'vitest';
-import { preserveNativeUpdateFields } from '../../src/services/nativeProjectUpdatePreservation';
+import {
+  NativeUpdateDataLossConfirmationError,
+  preserveNativeUpdateFields,
+} from '../../src/services/nativeProjectUpdatePreservation';
 import type { ProjectExchangeEntityV2, ProjectExchangeSnapshotV2 } from '../../src/types/projectArchiveV4';
 import type { ProjectModelTransferAggregate, ProjectModelTransferCapture, ProjectModelTransferExchange } from '../../src/types/projectModelTransfer';
 
@@ -192,5 +195,78 @@ describe('新项目更新保留本机字段', () => {
     );
     expect(next.canvases[0].nodes[0]).toEqual(after);
     expect((next.content as unknown as { dramaAssets: { characters: Array<{ referenceImages: unknown[] }> } }).dramaAssets.characters[0].referenceImages).toHaveLength(1);
+  });
+
+  it('存在未授权的列表项或普通字段移除时收集完整明细，用户确认对应条目后放行', () => {
+    const before = {
+      id: 'node-note',
+      data: {
+        label: '分镜卡片',
+        prompt: '旧提示词',
+        customNote: '本机临时批注',
+        tags: [{ id: 't1', name: '保留标签' }, { id: 't2', name: '待移除标签' }],
+      },
+    };
+    const after = {
+      id: 'node-note',
+      data: {
+        label: '分镜卡片',
+        prompt: '新提示词',
+        tags: [{ id: 't1', name: '保留标签' }],
+      },
+    };
+    const oldNode = entity('node', 'logical-canvas', 'node-note', { data: { label: '分镜卡片', prompt: '旧提示词' } });
+    const newNode = entity('node', 'logical-canvas', 'node-note', { data: { label: '分镜卡片', prompt: '新提示词' } });
+    const { expected, next } = fixture(before, after);
+
+    let caught: unknown;
+    try {
+      preserveNativeUpdateFields(expected, next, snapshot([oldNode]), snapshot([newNode]), exchange);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(NativeUpdateDataLossConfirmationError);
+    const warnings = (caught as NativeUpdateDataLossConfirmationError).warnings;
+    expect(warnings).toHaveLength(2);
+    expect(warnings.map((item) => item.kind)).toEqual(['field-removed', 'list-item-removed']);
+    expect(warnings[0]).toMatchObject({ scope: '画布 · 画布节点「分镜卡片 (node-note)」', path: 'data.customNote', detail: '本机临时批注' });
+    expect(warnings[1]).toMatchObject({ path: 'data.tags[t2]', detail: '待移除标签 (t2)' });
+
+    // 仅确认部分条目时仍继续拦截
+    expect(() => preserveNativeUpdateFields(expected, next, snapshot([oldNode]), snapshot([newNode]), exchange, {
+      confirmedDropIds: [warnings[0].id],
+    })).toThrow(NativeUpdateDataLossConfirmationError);
+
+    // 确认全部明细条目后允许继续应用
+    expect(() => preserveNativeUpdateFields(expected, next, snapshot([oldNode]), snapshot([newNode]), exchange, {
+      confirmedDropIds: warnings.map((item) => item.id),
+    })).not.toThrow();
+  });
+
+  it('包含活跃任务或密钥的高危字段丢失不可通过确认列表绕过', () => {
+    const before = {
+      id: 'node-gen',
+      data: {
+        label: '生成节点',
+        prompt: '旧提示词',
+        tags: [{ id: 't1', pollTaskId: 'active-poll-1' }],
+      },
+    };
+    const after = {
+      id: 'node-gen',
+      data: { label: '生成节点', prompt: '新提示词', tags: [] },
+    };
+    const oldNode = entity('node', 'logical-canvas', 'node-gen', { data: { label: '生成节点', prompt: '旧提示词' } });
+    const newNode = entity('node', 'logical-canvas', 'node-gen', { data: { label: '生成节点', prompt: '新提示词' } });
+    const { expected, next } = fixture(before, after);
+    try {
+      preserveNativeUpdateFields(expected, next, snapshot([oldNode]), snapshot([newNode]), exchange, {
+        confirmedDropIds: ['list-item-removed|canvas:logical-canvas:node:node-gen|data.tags[t1]'],
+      });
+      throw new Error('应当阻止');
+    } catch (error) {
+      expect(error).not.toBeInstanceOf(NativeUpdateDataLossConfirmationError);
+      expect(error instanceof Error ? error.message : '').toContain('未修改项目');
+    }
   });
 });
