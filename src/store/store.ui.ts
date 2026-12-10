@@ -10,6 +10,7 @@ import type { AppUpdateProgress } from '../services/updateService';
 import type { ComfyNodeProgress } from '../types/comfyProgress';
 import type { CharacterLibraryOpenRequest } from '../types/dramaAssets';
 import { isWsagentSharedImagesNode } from '../types/wsagentShared';
+import { removeDuplicateShotlistPhotography } from '../services/shotlistPromptService';
 
 export type { ComfyNodeProgress, ComfyNodeProgressStage } from '../types/comfyProgress';
 
@@ -117,7 +118,7 @@ export interface UISlice {
   clearComfyNodeProgress: (nodeId: string, requestId: string) => void;
 }
 
-export const createUISlice: StateCreator<AppState, [], [], UISlice> = (set) => ({
+export const createUISlice: StateCreator<AppState, [], [], UISlice> = (set, get) => ({
   recentAssetsRevision: 0,
   assetsPanelRequest: null,
   markAssetUsed: async (file) => {
@@ -200,14 +201,21 @@ export const createUISlice: StateCreator<AppState, [], [], UISlice> = (set) => (
   clearScriptWorkbenchOpenRequest: () => set({ scriptWorkbenchOpenProjectId: null }),
   setHelpOpen: (open) => set({ helpOpen: open }),
   setCanvasGuideOpen: (open) => set({ canvasGuideOpen: open }),
-  openNodeDialog: (nodeId, position) => set((state) => {
+  openNodeDialog: (nodeId, position) => {
+    const state = get();
     const node = state.nodes.find((item) => item.id === nodeId);
     // 宫格与 WSAGENT 互联节点各自处理节点操作，所有入口共用此边界。
     if (node?.type === 'ai-storyboard' || node?.data.type === 'ai-storyboard' || isWsagentSharedImagesNode(node?.data)) {
-      return { activeNodeId: null, dialogPosition: null, pendingPresetAction: null };
+      set({ activeNodeId: null, dialogPosition: null, pendingPresetAction: null });
+      return;
     }
-    return { activeNodeId: nodeId, dialogPosition: position ?? null };
-  }),
+    if (state.currentProjectId && state.projectLoadStatus === 'ready' && node?.data.shotlistProductionSource?.promptMode === 'snapshot'
+      && typeof node.data.prompt === 'string' && node.data.status !== 'loading') {
+      const prompt = removeDuplicateShotlistPhotography(node.data.prompt, node.data.cameraSettings);
+      if (prompt !== node.data.prompt) state.updateNodeDataTransient(nodeId, { prompt });
+    }
+    set({ activeNodeId: nodeId, dialogPosition: position ?? null });
+  },
   closeNodeDialog: () => set({ activeNodeId: null, dialogPosition: null, pendingPresetAction: null }),
   setAssetsPanelOpen: (open, mode = 'modal', request = null) => set((state) => open
     ? {

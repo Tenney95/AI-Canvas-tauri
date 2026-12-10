@@ -6,7 +6,8 @@ import { resolveShotlistColumns } from '../types/shotlist';
 import { useAppStore } from '../store/useAppStore';
 import { generateId } from '../store/store.utils';
 import { generateText } from './ai/generateText';
-import { buildShotlistGenerationPrompt, carryOverShotFrames, parseShotlistRows } from './shotlistGenerate';
+import { attachShotlistAssetMentions, buildShotlistGenerationPrompt, carryOverShotFrames, parseShotlistRows } from './shotlistGenerate';
+import { listDramaAssetsFlat, listGlobalDramaAssets } from './dramaAssetPrompt';
 import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation } from './canvasDerivationGuard';
 import { normalizeEpisodeAssetRoster } from '../types/episodeAssets';
 import { formatDramaMention } from '../types/dramaAssets';
@@ -101,7 +102,7 @@ export function updateShotlistRows(scope: ShotlistScope, nodeId: string, mode: '
 }
 
 /** 创建正文快照与空分镜表，不在创建操作里调用模型。 */
-export function createEpisodeShotlist(scope: ShotlistScope, episodeId: string) {
+export function createEpisodeShotlist(scope: ShotlistScope, episodeId: string, options?: { fromScriptWorkbench?: boolean }) {
   const state = assertShotlistScope(scope);
   const episode = state.projects.find((item) => item.id === episodeId);
   if (!episode?.parentId || episode.id !== scope.projectId) throw new Error('请在当前分集画布创建本集分镜');
@@ -144,7 +145,10 @@ export function createEpisodeShotlist(scope: ShotlistScope, episodeId: string) {
     { id: shotlistId, type: 'ai-shotlist', position: { x: x + 400, y: 80 }, data: {
       type: 'ai-shotlist', label: `${episode.name} 分镜表`, role: 'generator', prompt, status: 'idle',
       shotlistRows: [], shotlistColumns: resolveShotlistColumns(undefined), nodeWidth: 1920, nodeHeight: 640,
-      shotlistScriptSource: { episodeId, nodeId: sourceNodeId },
+      shotlistScriptSource: {
+        episodeId, nodeId: sourceNodeId,
+        ...(options?.fromScriptWorkbench ? { fromScriptWorkbench: true as const } : {}),
+      },
     } },
   ];
   state.addNodesWithEdges(nodes, [{ id: generateId(), source: sourceNodeId, target: shotlistId, sourceHandle: 'right', targetHandle: 'left' }]);
@@ -154,28 +158,55 @@ export function createEpisodeShotlist(scope: ShotlistScope, episodeId: string) {
 }
 
 /** 通用节点执行与节点弹窗共用；生成期间改表、删节点或切项目均拒绝覆盖。 */
-export async function generateShotlistRows(nodeId: string, prompt: string, model: string, provider: string, signal?: AbortSignal) {
+export async function generateShotlistRows(
+  nodeId: string, prompt: string, model: string, provider: string, signal?: AbortSignal, options?: { fromNodeDialog?: boolean },
+) {
   signal?.throwIfAborted();
   const state = useAppStore.getState();
   const scope = { projectId: state.currentProjectId ?? '' };
   const { node, rows: previous } = getShotlist(scope, nodeId);
   const columns = resolveShotlistColumns(node.data.shotlistColumns);
-  const fingerprint = JSON.stringify([previous, node.data.shotlistColumns, node.data.prompt]);
+  const fromScriptWorkbench = options?.fromNodeDialog === true && node.data.shotlistScriptSource?.fromScriptWorkbench === true;
+  const includeCinematography = fromScriptWorkbench && columns.includes('cinematography')
+    && !Object.keys(node.data.shotlistCinematography ?? {}).length;
+  const fingerprint = (data: BaseNodeData | undefined) => JSON.stringify([
+    data?.shotlistRows ?? [], data?.shotlistColumns, data?.prompt,
+    ...(fromScriptWorkbench ? [data?.shotlistCinematography, data?.shotlistScriptSource] : []),
+  ]);
+  const beforeGeneration = fingerprint(node.data);
   const guard = registerCanvasDerivation(state, nodeId);
   if (!guard) throw new Error('分镜生成上下文已失效');
-  try {
-    const result = await generateText({ prompt: buildShotlistGenerationPrompt(prompt, columns), model, provider, nodeId,
-      ...(signal ? { signal } : {}) });
-    signal?.throwIfAborted();
+  const getFreshState = () => {
     const current = useAppStore.getState();
     const latest = current.nodes.find((item) => item.id === nodeId);
-    if (!isCanvasDerivationFresh(guard, current)
-      || JSON.stringify([latest?.data.shotlistRows ?? [], latest?.data.shotlistColumns, latest?.data.prompt]) !== fingerprint) {
+    if (!isCanvasDerivationFresh(guard, current) || fingerprint(latest?.data) !== beforeGeneration) {
       throw new Error('生成期间分镜或画布已变化，未覆盖当前内容');
     }
-    const generated = parseShotlistRows(result);
+    return current;
+  };
+  try {
+    const request = fromScriptWorkbench
+      ? `${prompt}\n\n台词保持说话人名称和原文。内容与台词保留角色、场景和道具原称，资产引用由应用补入内容。`
+      : prompt;
+    const result = await generateText({ prompt: buildShotlistGenerationPrompt(request, columns, includeCinematography), model, provider, nodeId,
+      ...(signal ? { signal } : {}) });
+    signal?.throwIfAborted();
+    let current = getFreshState();
+    const generated = parseShotlistRows(result, includeCinematography);
     if (generated.length > MAX_SHOTLIST_ROWS) throw new Error(`生成镜头超过 ${MAX_SHOTLIST_ROWS} 镜，请缩小拆分范围`);
-    const rows = carryOverShotFrames(previous, generated);
+    let rows = carryOverShotFrames(previous, generated);
+    if (fromScriptWorkbench) {
+      await current.loadGlobalDramaAssets().catch(() => undefined);
+      signal?.throwIfAborted();
+      current = getFreshState();
+      const episode = current.projects.find((project) => project.id === scope.projectId);
+      const roster = normalizeEpisodeAssetRoster(episode?.episodeAssetRoster);
+      const assets = [
+        ...listDramaAssetsFlat(current.dramaAssets),
+        ...listGlobalDramaAssets(current).map((asset) => ({ ...asset, id: `global/${asset.id}` })),
+      ];
+      rows = attachShotlistAssetMentions(rows, assets, [...roster.characters, ...(roster.scenes ?? []), ...roster.props], prompt);
+    }
     current.updateNodeData(nodeId, { shotlistRows: rows, status: 'success' });
     current.recordOutputHistory(nodeId, {
       nodeId, nodeLabel: node.data.label, timestamp: Date.now(), prompt, output: result,

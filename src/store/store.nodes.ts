@@ -50,6 +50,7 @@ import {
   appendExplicitGroupMembers,
   prepareDuplicateNodeData,
   mergeShotlistReferenceSource,
+  detachDisconnectedShotlistSnapshots,
   isSameShotVideoBinding,
   mergeNodeDataWithShotDurations,
   mergeCanvasNotePatch,
@@ -186,10 +187,12 @@ function appendConnectionMentions(
     const sources = sourcesByTarget.get(node.id);
     if (!sources?.length) return node;
     let prompt = getConnectionMentionPrompt(node.data);
+    const shotSource = node.data.shotlistProductionSource;
+    const snapshotSheetId = shotSource?.kind === 'video' && shotSource.promptMode === 'snapshot' ? shotSource.nodeId : undefined;
     const mentioned = new Set([...prompt.matchAll(/@\{([^:]+):[^}]*\}/g)].map((match) => mentionSourceNodeId(match[1])));
     let changed = false;
     for (const source of sources) {
-      if (mentioned.has(source.id)) continue;
+      if (source.id === snapshotSheetId || mentioned.has(source.id)) continue;
       const label = (source.data.label || '节点').replace(/[{}\r\n]/g, ' ').trim() || '节点';
       const token = `@{${source.id}:${label}}`;
       const separator = prompt && !/\s$/.test(prompt) ? ' ' : '';
@@ -203,6 +206,11 @@ function appendConnectionMentions(
     nodes: nextNodes,
     edges: materializedEdges,
   };
+}
+
+function removedCanvasEdges(previous: readonly Edge[], remaining: readonly Edge[]): Edge[] {
+  const remainingIds = new Set(remaining.map((edge) => edge.id));
+  return previous.filter((edge) => !remainingIds.has(edge.id));
 }
 
 /** 删除最后一条上游连接时，同步移除该素材及其宫格/镜头引用。 */
@@ -1208,27 +1216,33 @@ export const createNodeSlice: StateCreator<AppState, [], [], NodeSlice> = (set, 
         repositioned,
       ) as Node<BaseNodeData>[];
 
-      set((s) => ({
-        nodes: detachGroupLayoutNodes(finalNodes, new Set([
+      set((s) => {
+        const nodes = detachGroupLayoutNodes(finalNodes, new Set([
           ...removedIds,
           ...state.nodes.filter((node) => node.parentId && groupNodeIdSet.has(node.parentId)).map((node) => node.id),
-        ])),
-        edges: s.edges.filter(
+        ]));
+        const edges = s.edges.filter(
           (e) => !removedIds.includes(e.source) && !removedIds.includes(e.target),
-        ),
-        groups: s.groups.filter((g) => !removedGroupDataIds.includes(g.id)),
-      }));
+        );
+        return {
+          nodes: detachDisconnectedShotlistSnapshots(nodes, removedCanvasEdges(s.edges, edges), edges, s.nodes),
+          edges,
+          groups: s.groups.filter((g) => !removedGroupDataIds.includes(g.id)),
+        };
+      });
       return;
     }
 
     state.commitToHistory();
     const removedIdSet = new Set(removedIds);
-    set((s) => pruneDeletedNodesAndEmptyGroups(
-      applyNodeChanges(changes, s.nodes) as Node<BaseNodeData>[],
-      s.edges,
-      s.groups,
-      removedIdSet,
-    ));
+    set((s) => {
+      const pruned = pruneDeletedNodesAndEmptyGroups(
+        applyNodeChanges(changes, s.nodes) as Node<BaseNodeData>[], s.edges, s.groups, removedIdSet,
+      );
+      return { ...pruned, nodes: detachDisconnectedShotlistSnapshots(
+        pruned.nodes, removedCanvasEdges(s.edges, pruned.edges), pruned.edges, s.nodes,
+      ) };
+    });
   },
 
   onEdgesChange: (changes) => {
@@ -1248,10 +1262,11 @@ export const createNodeSlice: StateCreator<AppState, [], [], NodeSlice> = (set, 
       }
       const edges = applyEdgeChanges(changed, s.edges) as Edge[];
       if (!hasRemoval) return { edges };
-      const remainingIds = new Set(edges.map((edge) => edge.id));
+      const removedEdges = removedCanvasEdges(s.edges, edges);
+      const nodes = removeDisconnectedMentions(s.nodes, removedEdges, edges);
       return {
         edges,
-        nodes: removeDisconnectedMentions(s.nodes, s.edges.filter((edge) => !remainingIds.has(edge.id)), edges),
+        nodes: detachDisconnectedShotlistSnapshots(nodes, removedEdges, edges, s.nodes),
       };
     });
   },

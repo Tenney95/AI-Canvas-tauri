@@ -13,7 +13,7 @@ const driver = vi.hoisted(() => ({
   state: {
     activeNodeId: 'video-a', currentProjectId: 'project-a',
     config: { assistantModelId: 'text-default', generalModels: [{ id: 'text-default', category: 'text' }] },
-    nodes: [{ id: 'video-a', data: { model: 'general/video', provider: 'general', prompt: '原始提示词' } }],
+    nodes: [{ id: 'video-a', data: { type: 'ai-video', model: 'general/video', provider: 'general', prompt: '原始提示词' } }],
     userSkills: [{ id: 'video-prompt', name: 'VIDEO PROMPT' }],
     agentPackageSkills: [], subAgentProfiles: [], agentPackages: [],
   },
@@ -160,7 +160,7 @@ describe('提示词润色面板', () => {
     expect(model(tree).selectedModel).toBe(preferences.modelId);
     const skill = tree.find((element) => element.type === 'select' && element.props.value === preferences.skillId)!;
     expect(skill).toBeDefined();
-    expect(button(tree, 'MiniMax H3 六段式')['aria-pressed']).toBe(true);
+    expect(button(tree, 'MiniMax H3')['aria-pressed']).toBe(true);
 
     (button(tree, '开始润色').onClick as () => void)();
     expect(driver.run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(preferences));
@@ -171,9 +171,9 @@ describe('提示词润色面板', () => {
     editor(tree).onChange('下一次润色要求');
     model(tree).onSelect({ value: 'general/text-default', label: '默认文本', provider: 'general', nodeTypes: ['ai-text'] });
     (skill.props.onChange as (value: string) => void)('');
-    (button(tree, 'MiniMax H3 六段式').onClick as () => void)();
+    (button(tree, 'MiniMax H3').onClick as () => void)();
     tree = render(props);
-    expect(button(tree, 'MiniMax H3 六段式')['aria-pressed']).toBe(false);
+    expect(button(tree, 'MiniMax H3')['aria-pressed']).toBe(false);
     (button(tree, '应用到提示词').onClick as () => void)();
 
     expect(driver.apply).toHaveBeenCalledOnce();

@@ -118,6 +118,7 @@ async function readPromptAssetImage(
   rawPayload: string,
   signal?: AbortSignal,
   projectId?: string | null,
+  metadataOnly = false,
 ): Promise<string> {
   const parsed = parseProjectAssetMention(rawPayload, { encoded: true });
   if (parsed.kind === 'missing') {
@@ -128,6 +129,7 @@ async function readPromptAssetImage(
     if (!resolvedPath) {
       throw new Error(t('参考图引用已失效，请重新选择：{name}', { name: parsed.fileName }));
     }
+    if (metadataOnly) return `metadata:image-file:${resolvedPath}`;
     const dataUrl = await readFileToDataUrl(resolvedPath, signal ? { signal } : undefined);
     signal?.throwIfAborted();
     if (!dataUrl) {
@@ -139,6 +141,7 @@ async function readPromptAssetImage(
     const name = parsed.kind === 'invalid' ? parsed.fileName : parsed.fileId;
     throw new Error(t('参考图引用已失效，请重新选择：{name}', { name }));
   }
+  if (metadataOnly) return `metadata:image-file:${parsed.path}`;
   let dataUrl = await readFileToDataUrl(parsed.path, signal ? { signal } : undefined);
   signal?.throwIfAborted();
   if (!dataUrl && isTauriEnv()) {
@@ -206,6 +209,7 @@ function parseStoryboardCellId(nodeId: string): { nodeId: string; cellIdx: numbe
 async function resolveStoryboardCellImage(
   sbData: BaseNodeData,
   cellIdx: number,
+  metadataIdentity?: string,
 ): Promise<string | null> {
   const cols = Math.max(1, (sbData.storyboardCols as number) || 3);
   const rows = Math.max(1, (sbData.storyboardRows as number) || 3);
@@ -220,6 +224,7 @@ async function resolveStoryboardCellImage(
   if (override?.url) return override.url;
 
   if (!imageUrl) return null;
+  if (metadataIdentity) return `metadata:storyboard-cell:${metadataIdentity}`;
 
   const r = Math.floor(cellIdx / cols);
   const c = cellIdx % cols;
@@ -686,6 +691,7 @@ async function resolvePromptReferences(
   cameraSettings?: CameraGenerationSettings,
   signal?: AbortSignal,
   includeScriptImages = false,
+  metadataOnly = false,
 ): Promise<PromptMediaReferences> {
   signal?.throwIfAborted();
   const store = useAppStore.getState();
@@ -705,7 +711,8 @@ async function resolvePromptReferences(
   for (const image of parseChatImageReferences(rawPrompt)) {
     if (chatImages.has(image.fileName)) continue;
     if (!store.currentProjectId) throw new Error('缺少参考图所属项目');
-    chatImages.set(image.fileName, await readChatImageReference(store.currentProjectId, image.fileName, signal));
+    chatImages.set(image.fileName, metadataOnly ? `metadata:chat-image:${image.fileName}`
+      : await readChatImageReference(store.currentProjectId, image.fileName, signal));
     signal?.throwIfAborted();
   }
 
@@ -732,7 +739,7 @@ async function resolvePromptReferences(
       }
     }
     if (category === 'image' && !assetImageMap.has(m[1])) {
-      assetImageMap.set(m[1], await readPromptAssetImage(m[1], signal, store.currentProjectId));
+      assetImageMap.set(m[1], await readPromptAssetImage(m[1], signal, store.currentProjectId, metadataOnly));
     }
   }
 
@@ -745,7 +752,7 @@ async function resolvePromptReferences(
       if (cellIdx !== null) {
         const sbNode = nodes.find((n) => n.id === nodeId);
         if (sbNode && (sbNode.data.type as string) === 'ai-storyboard') {
-          const url = await resolveStoryboardCellImage(sbNode.data as BaseNodeData, cellIdx);
+          const url = await resolveStoryboardCellImage(sbNode.data as BaseNodeData, cellIdx, metadataOnly ? rawNodeId : undefined);
           signal?.throwIfAborted();
           if (url) sbCellImageMap.set(rawNodeId, url);
         }
@@ -763,6 +770,10 @@ async function resolvePromptReferences(
     if (!mergeAll || dramaMergedMap.has(m[1])) continue;
     const asset = findDramaAsset(store.dramaAssets, assetId, globalAssets);
     if (!asset) continue;
+    if (metadataOnly) {
+      if (collectCharacterReferenceUrls(asset, nodes).length >= 2) dramaMergedMap.set(m[1], `metadata:drama-merged:${m[1]}`);
+      continue;
+    }
     const merged = await resolveMergedCharacterImage(
       asset,
       nodes as Array<{ id: string; data?: Record<string, unknown> }>,
@@ -955,21 +966,25 @@ async function resolvePromptReferences(
         ? await getAssetUrlFromPath(entry.filePath)
         : await resolveNodeImageUrl(entry.url, entry.filePath);
       signal?.throwIfAborted();
+      const hasOverlays = Boolean(entry.mattingMask || entry.annotation || entry.annotationLayer);
       let resolvedUrl = url;
-      try {
-        resolvedUrl = await mergePromptImageOverlays(url, entry);
-      } catch (err) {
-        console.error('[aiService] Failed to merge overlays:', err);
+      if (metadataOnly) {
+        if (hasOverlays) resolvedUrl = `metadata:image-overlay:${entry.sourceNodeId ?? url}`;
+      } else {
+        try {
+          resolvedUrl = await mergePromptImageOverlays(url, entry);
+        } catch (err) {
+          console.error('[aiService] Failed to merge overlays:', err);
+        }
       }
       signal?.throwIfAborted();
-      const hasOverlays = Boolean(entry.mattingMask || entry.annotation || entry.annotationLayer);
       const sourceUrl = !preferLocalImages && !hasOverlays && entry.sourceUrl?.trim()
         ? entry.sourceUrl.trim()
         : undefined;
       const reachableSourceUrl = sourceUrl && (
         sourceUrl === entry.url
           ? url === sourceUrl
-          : await imageUrlReachable(sourceUrl, undefined, signal)
+          : metadataOnly || await imageUrlReachable(sourceUrl, undefined, signal)
       )
         ? sourceUrl
         : undefined;
@@ -1042,9 +1057,12 @@ export async function resolvePromptWithMediaRefs(rawPrompt: string, options: {
   cameraSettings?: CameraGenerationSettings;
   signal?: AbortSignal;
   includeScriptImages?: boolean;
+  /** 只收集媒体身份，跳过原图读取、图片探测与派生图像处理。 */
+  metadataOnly?: boolean;
 } = {}): Promise<PromptMediaReferences> {
   // 图片仍经过既有蒙版/标注合成；不能用原 filePath 覆盖已生成的本地合成图。
-  const resolved = await resolvePromptReferences(rawPrompt, true, options.preserveBindings, options.preferLocalMedia, options.cameraSettings, options.signal, options.includeScriptImages);
+  const resolved = await resolvePromptReferences(rawPrompt, true, options.preserveBindings, options.preferLocalMedia,
+    options.cameraSettings, options.signal, options.includeScriptImages, options.metadataOnly);
   if (!options.preferLocalMedia) return resolved;
   const references = await Promise.all(resolved.references.map(async (reference) =>
     reference.filePath && isRemoteMediaUrl(reference.url)

@@ -7,7 +7,8 @@ vi.mock('../../src/services/ai/generateText', () => ({ generateText: mocks.gener
 import { useAppStore } from '../../src/store/useAppStore';
 import { buildShotlistAssistantPrompt, createEpisodeShotlist, generateShotlistRows, updateShotlistRows } from '../../src/services/shotlistService';
 import { applyProjectDefaultsToNodeData } from '../../src/services/projectSettingsService';
-import type { ShotRow } from '../../src/types/shotlist';
+import { prepareShotlistProduction } from '../../src/services/shotlistProductionService';
+import { buildShotlistRowMentionId, type ShotRow } from '../../src/types/shotlist';
 
 const row: ShotRow = { id: 'r1', shotNo: '1', content: '站台等待', dialogue: '列车来了', duration: 4,
   frame: { nodeId: 'image-1', kind: 'image', filePath: 'private-image-path' } };
@@ -17,6 +18,7 @@ beforeEach(() => {
   useAppStore.setState(useAppStore.getInitialState(), true);
   useAppStore.setState({
     currentProjectId: 'ep', projectLoadStatus: 'ready', recordOutputHistory: vi.fn(), showToast: vi.fn(),
+    loadGlobalDramaAssets: vi.fn().mockResolvedValue(undefined),
     projects: [{ id: 'ep', name: '第 1 集', parentId: 'series', createdAt: 1, updatedAt: 1,
       episodeScript: '林夏在站台等列车。', episodeCreative: { targetDurationSec: 90 },
       settings: { defaultModels: { text: 'general/text' } } }, { id: 'series', name: '剧集', createdAt: 1, updatedAt: 1 }],
@@ -160,5 +162,140 @@ describe('共享分镜生成', () => {
     mocks.generateText.mockResolvedValue('模型未返回镜头');
     await expect(generateShotlistRows('sheet', '拆剧本', 'm', 'p')).rejects.toThrow();
     expect(useAppStore.getState().nodes[0].data.shotlistRows?.[0]).toEqual(row);
+  });
+});
+
+describe('工作台生成本集分镜的摄影', () => {
+  const fromDialog = { fromNodeDialog: true };
+
+  function createWorkbenchSheet() {
+    return createEpisodeShotlist({ projectId: 'ep' }, 'ep', { fromScriptWorkbench: true }).shotlistId;
+  }
+
+  it('由资产库匹配内容和台词，在内容列引用已绑定或唯一资产', async () => {
+    const nonce = process.env.SHOTLIST_VERIFY_NONCE;
+    const sceneName = nonce ? `夜间站台${nonce}` : '夜间站台';
+    const base = { key: 'ref', summary: '', visualNotes: '', importance: 'main' as const, confirmed: true,
+      createdAt: 1, updatedAt: 1, source: 'manual' as const };
+    const character = { ...base, id: 'character', kind: 'character' as const, name: '林夏', identity: '', aliases: ['小林'] };
+    const prop = { ...base, id: 'local-prop', kind: 'prop' as const, name: '徽章' };
+    useAppStore.setState((state) => ({
+      dramaAssets: { version: 2, characters: [character], scenes: [], props: [prop, { ...prop, id: 'box', name: '手提箱' }] },
+      globalCharacters: [{ ...character, id: 'same-name-character' }],
+      globalScenes: [{ ...base, id: 'platform', kind: 'scene', name: sceneName }],
+      globalProps: [{ ...prop, id: 'remote-prop' }],
+      projects: state.projects.map((project) => project.id === 'ep' ? { ...project, episodeAssetRoster: {
+        version: 1, revision: 1, props: [], characters: [{ id: 'binding', name: '林夏', kind: 'character', notes: '',
+          summary: '', visualNotes: '', createdAt: 1, updatedAt: 1, boundDramaAssetId: character.id }],
+      } } : project),
+    }));
+    const sheetId = createWorkbenchSheet();
+    const sheetPrompt = useAppStore.getState().nodes.find((node) => node.id === sheetId)?.data.prompt ?? '';
+    const dialogue = '小林：我拿到了徽章。';
+    mocks.generateText.mockResolvedValue(JSON.stringify({ shots: [
+      { content: `列车停在${sceneName}，镜头扫过 @drama{fake:手提箱}。`, dialogue },
+      { content: '夜色中，@drama{character:林夏}走近。', dialogue: '小林：是我。' },
+      { content: '@drama{local-prop:徽章}在桌上。@drama{fabricated:}', dialogue: '@drama{fabricated:无人}：回来吧。' },
+    ] }));
+
+    const rows = await generateShotlistRows(sheetId, sheetPrompt, 'model', 'provider', undefined, fromDialog);
+    expect(rows[0].dialogue).toBe(dialogue);
+    expect(rows[0].content).toBe(`列车停在${sceneName}，镜头扫过 手提箱。\n@drama{global/platform:${sceneName}} @drama{box:手提箱} @drama{character:林夏}`);
+    expect(rows[1].content).toBe('夜色中，@drama{character:林夏}走近。');
+    expect(rows[2].content).toBe('徽章在桌上。');
+    expect(rows[2].dialogue).toBe('无人：回来吧。');
+    if (nonce) console.info('已保存的逐镜资产引用', rows[0].content);
+  });
+
+  it('105 镜保存已知摄影方案，创建视频仍通过手动镜头制作准备', async () => {
+    const sheetId = createWorkbenchSheet();
+    const before = useAppStore.getState();
+    const shots = Array.from({ length: 105 }, (_, index) => ({
+      shotNo: String(index + 1), camera: '缓推', content: `站台镜头 ${index + 1}`, duration: 5,
+      cinematography: ['macro', 'unknown-preset', null][index % 3],
+    }));
+    mocks.generateText.mockResolvedValue(JSON.stringify({ shots }));
+
+    const rows = await generateShotlistRows(sheetId, '拆剧本', 'model', 'provider', undefined, fromDialog);
+    expect(rows).toHaveLength(105);
+    expect(mocks.generateText.mock.calls[0][0].prompt).toContain('cinematography');
+    expect(rows[0]).toMatchObject({ camera: '缓推', cinematography: { effectId: 'macro', focalLengthMm: 24 } });
+    expect(rows[1].cinematography).toBeUndefined();
+    expect(rows[2].cinematography).toBeUndefined();
+    const after = useAppStore.getState();
+    expect(after.nodes.map((node) => node.id)).toEqual(before.nodes.map((node) => node.id));
+    expect(after.edges).toEqual(before.edges);
+    expect(after.nodes.find((node) => node.id === sheetId)?.data.shotlistRows).toEqual(rows);
+
+    const [manual] = prepareShotlistProduction({ projectId: 'ep' }, sheetId, [rows[0].id], 'video');
+    const current = useAppStore.getState();
+    const video = current.nodes.find((node) => node.id === manual.nodeId);
+    expect(video?.data).toMatchObject({ type: 'ai-video', status: 'idle', seedanceDuration: 5 });
+    expect(video?.data.prompt).toContain(buildShotlistRowMentionId(sheetId, rows[0].id));
+    expect(current.edges).toContainEqual(expect.objectContaining({ source: sheetId, target: manual.nodeId }));
+  });
+
+  it('保留人工摄影与引用，新增镜头继承已设定的整表摄影', async () => {
+    const sheetId = createWorkbenchSheet();
+    const previous = { ...row, cinematography: { cameraId: null, focalLengthMm: 50 } };
+    useAppStore.getState().updateNodeDataTransient(sheetId, {
+      shotlistRows: [previous], shotlistCinematography: { cameraId: 'arri-alexa-35' },
+    });
+    mocks.generateText.mockResolvedValue(JSON.stringify({ shots: [
+      { shotNo: '1', content: '站台特写', cinematography: 'macro' },
+      { shotNo: '2', content: '站台全景', cinematography: 'clean' },
+    ] }));
+
+    const rows = await generateShotlistRows(sheetId, '拆剧本', 'model', 'provider', undefined, fromDialog);
+    expect(rows[0]).toMatchObject({ id: previous.id, frame: previous.frame, cinematography: previous.cinematography });
+    expect(rows[1].cinematography).toBeUndefined();
+    expect(mocks.generateText.mock.calls[0][0].prompt).not.toContain('cinematography');
+  });
+
+  it('重生成保留已有镜头身份，并补充尚未设置的摄影', async () => {
+    const sheetId = createWorkbenchSheet();
+    const previous = { ...row, cinematography: { focalLengthMm: null } };
+    useAppStore.getState().updateNodeDataTransient(sheetId, {
+      shotlistRows: [previous, { id: 'r2', shotNo: '2', content: '站台全景', duration: 3 }],
+    });
+    mocks.generateText.mockResolvedValue(JSON.stringify({ shots: [
+      { shotNo: '1', content: '站台微距', cinematography: 'macro' },
+      { shotNo: '2', content: '站台全景', cinematography: 'clean' },
+    ] }));
+
+    const rows = await generateShotlistRows(sheetId, '拆剧本', 'model', 'provider', undefined, fromDialog);
+    expect(rows[0]).toMatchObject({ id: previous.id, frame: previous.frame, cinematography: previous.cinematography });
+    expect(rows[1]).toMatchObject({ id: 'r2', cinematography: { effectId: 'clean' } });
+  });
+
+  it.each(['plain table', 'tool call', 'hidden column'] as const)('%s 沿用原分镜结果', async (entry) => {
+    const sheetId = entry === 'plain table' ? 'sheet' : createWorkbenchSheet();
+    if (entry === 'hidden column') useAppStore.getState().updateNodeDataTransient(sheetId, { shotlistColumns: ['content'] });
+    mocks.generateText.mockResolvedValue('{"shots":[{"content":"站台","cinematography":"macro"}]}');
+    const rows = await generateShotlistRows(
+      sheetId, '拆剧本', 'model', 'provider', undefined, entry === 'tool call' ? undefined : fromDialog,
+    );
+    expect(rows[0].cinematography).toBeUndefined();
+    expect(mocks.generateText.mock.calls[0][0].prompt).not.toContain('cinematography');
+    expect(useAppStore.getState().nodes.some((node) => node.type === 'ai-video')).toBe(false);
+  });
+
+  it.each(['invalid', 'cancel', 'project', 'photography'] as const)('%s 变化不写入本次分镜结果', async (change) => {
+    const sheetId = createWorkbenchSheet();
+    let finish!: (value: string) => void;
+    mocks.generateText.mockReturnValue(new Promise<string>((resolve) => { finish = resolve; }));
+    const controller = new AbortController();
+    const pending = generateShotlistRows(sheetId, '拆剧本', 'model', 'provider', controller.signal, fromDialog);
+    if (change === 'cancel') controller.abort();
+    if (change === 'project') useAppStore.setState({ currentProjectId: 'other' });
+    if (change === 'photography') useAppStore.getState().updateNodeDataTransient(sheetId, {
+      shotlistCinematography: { cameraId: 'arri-alexa-35' },
+    });
+    const beforeResolution = useAppStore.getState();
+    finish(change === 'invalid' ? '模型未返回镜头' : '{"shots":[{"content":"站台","cinematography":"macro"}]}');
+    await expect(pending).rejects.toThrow();
+    const after = useAppStore.getState();
+    expect(after.nodes).toBe(beforeResolution.nodes);
+    expect(after.edges).toBe(beforeResolution.edges);
   });
 });

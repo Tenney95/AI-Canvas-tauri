@@ -24,7 +24,7 @@ import { pendingNodeMediaImports } from '../../services/canvasDerivationGuard';
 import { AI_APP_CREATION_MESSAGE } from '../../services/aiApps/aiAppCreation';
 import { getGenerationNodeType } from '../../utils/nodeGeneration';
 import { collectCanvasDescendantIds } from '../../utils/canvasHierarchy';
-import { normalizeShotlistPromptReferences, resolveSingleShotlistRowReference } from '../../services/shotlistPromptService';
+import { normalizeShotlistPromptReferences, removeDuplicateShotlistPhotography, resolveSingleShotlistRowReference } from '../../services/shotlistPromptService';
 import { pickWorkflowSizeInputs, readNodeModelPreference, saveWorkflowModelPreference } from '../../services/modelPreferenceService';
 import { isProjectExpectedContextCurrent } from '../../services/projectExecutionContext';
 import { parseChatImageReferences } from '../../utils/chatImageReference';
@@ -442,6 +442,10 @@ function mergeNodeData(previous: BaseNodeData, patch: Partial<BaseNodeData>): Ba
     throw new Error(AI_APP_CREATION_MESSAGE);
   }
   const next = withGenerationTiming({ ...previous, ...patch } as BaseNodeData, previous);
+  if (previous.shotlistProductionSource?.promptMode === 'snapshot' && typeof next.prompt === 'string'
+    && 'cameraSettings' in patch && !('prompt' in patch)) {
+    next.prompt = removeDuplicateShotlistPhotography(next.prompt, previous.cameraSettings);
+  }
   // 显式改比例才联动画框；媒体加载、同值水化及用户手动缩放保持原尺寸。
   if (next.type === 'ai-image' && patch.aspectRatio !== undefined && patch.aspectRatio !== previous.aspectRatio
     && patch.nodeWidth === undefined && patch.nodeHeight === undefined) {
@@ -500,6 +504,28 @@ export function mergeShotlistReferenceSource(
       nodeId: reference.nodeId, rowId: reference.rowId, kind: 'video', durationSync: manual ? 'manual' : 'auto',
     },
   };
+}
+
+/** 断开正文快照的最后一条分镜连线时，只解除时长和成片关联。 */
+export function detachDisconnectedShotlistSnapshots(
+  nodes: Node<BaseNodeData>[], removedEdges: readonly Edge[], remainingEdges: readonly Edge[],
+  previousNodes: readonly Node<BaseNodeData>[] = nodes,
+): Node<BaseNodeData>[] {
+  if (!removedEdges.length || !nodes.some((node) => node.data.shotlistProductionSource?.promptMode === 'snapshot')) return nodes;
+  const previousParents = new Map(previousNodes.map((node) => [node.id, node.parentId]));
+  const parents = new Map(nodes.map((node) => [node.id, node.parentId]));
+  const connects = (edge: Edge, sheetId: string, targetId: string, groupById: Map<string, string | undefined>) => {
+    const source = parseShotlistRowMentionId(edge.source)?.nodeId ?? edge.source;
+    return (source === sheetId || source === groupById.get(sheetId))
+      && (edge.target === targetId || edge.target === groupById.get(targetId));
+  };
+  return nodes.map((node) => {
+    const source = node.data.shotlistProductionSource;
+    if (source?.kind !== 'video' || source.promptMode !== 'snapshot'
+      || !removedEdges.some((edge) => connects(edge, source.nodeId, node.id, previousParents))
+      || remainingEdges.some((edge) => connects(edge, source.nodeId, node.id, parents))) return node;
+    return { ...node, data: { ...node.data, shotlistProductionSource: undefined } };
+  });
 }
 
 interface ShotVideoAttempt {
@@ -816,13 +842,17 @@ export function deleteCanvasElements(
     if (!isCurrent()) return state;
     const liveIds = new Set([...idsToDelete].filter((id) => !retiredNodeIds.has(id)));
     const pruned = pruneDeletedNodesAndEmptyGroups(state.nodes, state.edges, state.groups, liveIds);
+    const edges = pruned.edges.filter((edge) => {
+      const original = edgesToDelete.get(edge.id);
+      return !original || retiredEdgeIds.has(edge.id) || edge.source !== original.source || edge.target !== original.target
+        || edge.sourceHandle !== original.sourceHandle || edge.targetHandle !== original.targetHandle;
+    });
+    const remainingEdgeIds = new Set(edges.map((edge) => edge.id));
+    const removedEdges = state.edges.filter((edge) => !remainingEdgeIds.has(edge.id));
     applied = true;
     return { ...pruned,
-      edges: pruned.edges.filter((edge) => {
-        const original = edgesToDelete.get(edge.id);
-        return !original || retiredEdgeIds.has(edge.id) || edge.source !== original.source || edge.target !== original.target
-          || edge.sourceHandle !== original.sourceHandle || edge.targetHandle !== original.targetHandle;
-      }),
+      edges,
+      nodes: detachDisconnectedShotlistSnapshots(pruned.nodes, removedEdges, edges, state.nodes),
       selectedNodeIds: state.selectedNodeIds.filter((id) => pruned.nodes.some((node) => node.id === id)),
     };
   });

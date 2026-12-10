@@ -8,7 +8,8 @@ import { updateShotlistRows } from '../../src/services/shotlistService';
 import { clearAgentToolRegistryForTests, getAgentTool, getAvailableAgentTools, prepareAgentToolCall, type AgentToolContext } from '../../src/services/chat/toolRegistry';
 import { registerShotlistAgentTools } from '../../src/services/chat/tools/shotlistTools';
 import { searchMcpToolCatalog } from '../../src/services/mcp/mcpToolCatalog';
-import { expandShotlistRowMentions } from '../../src/services/shotlistPromptService';
+import { applyGenerationCameraPrompt, expandShotlistRowMentions } from '../../src/services/shotlistPromptService';
+import { buildGenerationCameraPrompt } from '../../src/utils/cinematography';
 
 const scope = () => ({ projectId: 'ep', baseRevision: useAppStore.getState().getCurrentRevision() });
 const context = (): AgentToolContext => ({ ...scope(), conversationId: 'mcp-control-ep', taskId: '', mode: 'autonomous', signal: new AbortController().signal });
@@ -112,6 +113,115 @@ describe('镜头制作准备', () => {
     updateShotlistRows(scope(), 'sheet', 'update', [{ id: 'r1', camera: '固定机位', dialogue: '先等一下。' }]);
     expect(expandShotlistRowMentions(node.data.prompt!, useAppStore.getState().nodes)).toContain('先等一下。');
     expect(useAppStore.getState().nodes.find((item) => item.id === node.id)!.data.prompt).toBe(node.data.prompt);
+  });
+
+  it('桌面新视频保存正文和真实素材，编辑时保留分镜关联及可更新的参数', async () => {
+    const row = useAppStore.getState().nodes[0].data.shotlistRows![0];
+    const asset = '@drama{linxia:林夏}';
+    useAppStore.getState().updateNodeDataTransient('sheet', {
+      shotlistCinematography: { cameraId: 'arri-alexa-35', focalLengthMm: 35 },
+      shotlistRows: [{ ...row, content: asset + '站在月台', note: '保持眼神方向', duration: 4.3,
+        cinematography: { focalLengthMm: 85 } }],
+    });
+    const [{ nodeId }] = prepareShotlistProduction(scope(), 'sheet', ['r1'], 'video', { videoPromptMode: 'snapshot' });
+    const video = () => useAppStore.getState().nodes.find((node) => node.id === nodeId)!;
+    const prompt = video().data.prompt!;
+    expect(prompt).toContain('运镜：推近');
+    expect(prompt).toContain(asset);
+    expect(prompt).toContain('终于等到你了');
+    expect(prompt).toContain('列车进站声');
+    expect(prompt).toContain('保持眼神方向');
+    expect(prompt).toContain('@{frame:参考画面}');
+    expect(prompt).not.toMatch(/@\{sheet[/:]|PRIVATE_|镜头时长|摄影设定/);
+    expect(video().data).toMatchObject({
+      seedanceDuration: 5,
+      cameraSettings: { cinematography: { cameraId: 'arri-alexa-35', focalLengthMm: 85 } },
+      shotlistProductionSource: { nodeId: 'sheet', rowId: 'r1', kind: 'video', promptMode: 'snapshot' },
+    });
+    expect(applyGenerationCameraPrompt(prompt, useAppStore.getState().nodes, video().data.cameraSettings))
+      .toContain('85mm focal length');
+    expect(useAppStore.getState().edges).toContainEqual(expect.objectContaining({ source: 'sheet', target: nodeId }));
+    expect(useAppStore.getState().edges.filter((edge) => edge.target === nodeId)).toHaveLength(1);
+
+    useAppStore.getState().updateNodeData(nodeId, {
+      cameraSettings: { cinematography: { cameraId: 'arri-alexa-35', focalLengthMm: 50 } },
+    });
+    expect(video().data.prompt).toBe(prompt);
+    expect(video().data.cameraSettings?.cinematography?.focalLengthMm).toBe(50);
+    expect(await useAppStore.getState().undo()).toBe(true);
+    expect(video().data.prompt).toBe(prompt);
+    expect(video().data.cameraSettings?.cinematography?.focalLengthMm).toBe(85);
+    expect(await useAppStore.getState().redo()).toBe(true);
+    expect(video().data.prompt).toBe(prompt);
+    expect(video().data.cameraSettings?.cinematography?.focalLengthMm).toBe(50);
+    const editedPrompt = prompt + '\n改为从右侧进入画面';
+    useAppStore.getState().updateNodeData(nodeId, { prompt: editedPrompt });
+    updateShotlistRows(scope(), 'sheet', 'update', [{ id: 'r1', duration: 7.1, content: '列车离站' }]);
+    expect(video().data.prompt).toBe(editedPrompt);
+    expect(video().data.seedanceDuration).toBe(8);
+    useAppStore.getState().updateNodeDataTransient(nodeId, { status: 'loading' });
+    useAppStore.getState().updateNodeDataTransient(nodeId, { status: 'success', videoUrl: 'shot.mp4' });
+    expect(useAppStore.getState().nodes[0].data.shotlistRows![0].video).toMatchObject({ nodeId, url: 'shot.mp4' });
+  });
+
+  it('打开旧正文草稿时清除相同的自动摄影行，保留设置和手写内容', () => {
+    useAppStore.getState().updateNodeDataTransient('sheet', { shotlistCinematography: { focalLengthMm: 85 } });
+    const [{ nodeId }] = prepareShotlistProduction(scope(), 'sheet', ['r1'], 'video', { videoPromptMode: 'snapshot' });
+    const state = useAppStore.getState();
+    const video = () => useAppStore.getState().nodes.find((node) => node.id === nodeId)!.data;
+    const { prompt, cameraSettings } = video();
+    const camera = buildGenerationCameraPrompt(cameraSettings);
+    const oldPrompt = prompt!.replace('运镜：推近\n', '运镜：推近\n摄影设定：' + camera + '\n');
+    state.updateNodeDataTransient(nodeId, { prompt: oldPrompt });
+    expect(applyGenerationCameraPrompt(oldPrompt, state.nodes, cameraSettings))
+      .toBe(applyGenerationCameraPrompt(prompt!, state.nodes, cameraSettings));
+    state.openNodeDialog(nodeId);
+    expect(video().prompt).toBe(prompt);
+    expect(video().cameraSettings).toEqual(cameraSettings);
+
+    const edited = oldPrompt.replace(camera, '手写摄影描述');
+    state.updateNodeDataTransient(nodeId, { prompt: edited });
+    state.openNodeDialog(nodeId);
+    expect(video().prompt).toBe(edited);
+  });
+
+  it.each(['画布断开', '键盘删除选中连线'])('%s 后保留正文素材并解除分镜关联', async (method) => {
+    const [{ nodeId }] = prepareShotlistProduction(scope(), 'sheet', ['r1'], 'video', { videoPromptMode: 'snapshot' });
+    const state = useAppStore.getState();
+    const edge = state.edges.find((item) => item.source === 'sheet' && item.target === nodeId)!;
+    const readVideo = () => useAppStore.getState().nodes.find((item) => item.id === nodeId)!.data;
+    const prompt = readVideo().prompt;
+    if (method === '画布断开') {
+      state.onEdgesChange([{ type: 'remove', id: edge.id }]);
+    } else {
+      state.setSelectedNodeIds([]);
+      state.onEdgesChange([{ type: 'select', id: edge.id, selected: true }]);
+      expect(state.deleteSelectedCanvasElements()).toBe(true);
+    }
+    await vi.waitFor(() => expect(readVideo().shotlistProductionSource).toBeUndefined());
+    expect(readVideo().prompt).toBe(prompt);
+    expect(readVideo().prompt).toContain('@{frame:参考画面}');
+    updateShotlistRows(scope(), 'sheet', 'update', [{ id: 'r1', duration: 9 }]);
+    expect(readVideo().seedanceDuration).toBe(4);
+  });
+
+  it('新模式定位既有视频节点时保留其胶囊和人工补充', () => {
+    const [{ nodeId }] = prepareShotlistProduction(scope(), 'sheet', ['r1'], 'video');
+    const prompt = '@{sheet/shot/r1:镜头 · 镜1} 人工补充';
+    useAppStore.getState().updateNodeData(nodeId, { prompt });
+    expect(prepareShotlistProduction(scope(), 'sheet', ['r1'], 'video', { videoPromptMode: 'snapshot' })[0])
+      .toMatchObject({ status: 'reused', nodeId });
+    expect(useAppStore.getState().nodes.find((node) => node.id === nodeId)?.data.prompt).toBe(prompt);
+  });
+
+  it('正文准备遇到失效参考图时不会留下部分节点或连线', () => {
+    const state = useAppStore.getState();
+    state.setNodes(state.nodes.filter((node) => node.id !== 'frame'));
+    const before = useAppStore.getState();
+    expect(() => prepareShotlistProduction(scope(), 'sheet', ['r2', 'r1'], 'video', { videoPromptMode: 'snapshot' }))
+      .toThrow('镜头参考图片已删除或尚未就绪');
+    expect(useAppStore.getState().nodes).toBe(before.nodes);
+    expect(useAppStore.getState().edges).toBe(before.edges);
   });
 
   it('导演台带独立镜头说明且位置不重叠，不伪造场景或成果', async () => {

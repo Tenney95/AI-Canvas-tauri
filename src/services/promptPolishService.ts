@@ -2,11 +2,16 @@
 import { generateId, useAppStore } from '../store/useAppStore';
 import { seriesOwnerId } from '../store/store.utils';
 import { resolveAssistantModel, streamAssistantReply } from './ai/assistantStream';
+import { formatMinimaxH3FrameAlignment, H3_BASE_SECTIONS, H3_REF_SECTIONS, hasCompleteMinimaxH3Prompt, type MinimaxH3PromptMode } from './ai/minimaxH3Prompt';
 import { cancelCanvasDerivation, completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation } from './canvasDerivationGuard';
 import { captureExplicitSkillBindings, expandSkillBindings, isSkillUserInvocable } from './skillPromptService';
 import { AGENT_PACKAGE_INSTRUCTION_MAX_CHARS } from './agentPackages/agentPackageManifest';
 import { readAgentPackageSourceText } from './agentPackages/agentPackageImportService';
 import { sanitizeDomainText } from './chat/subAgentMaterials';
+import { resolveProjectGenerationPrompt } from './projectSettingsService';
+import { expandShotlistRowMentions, removeDuplicateShotlistPhotography } from './shotlistPromptService';
+import { videoInputData, videoInputFingerprintMaterial } from './videoBatchPlanning';
+import { buildGenerationCameraPrompt } from '../utils/cinematography';
 import type { AgentPackageInstallation } from '../types/agentPackage';
 
 const REFERENCE_PATTERN = /@(?:[a-zA-Z]+)?\{[^{}\r\n]+\}/g;
@@ -19,20 +24,28 @@ const RULES = [
   '形如 ⟦REF_…⟧ 的引用标记必须逐字保留，每个恰好一次且保持顺序，不得增加任何 @ 引用。',
   '只产出文本，不修改画布，不生成媒体，不写文件。',
 ].join('\n');
-const H3_SECTIONS = ['subject_definitions', 'summary', 'retention_analysis', 'detailed_description', 'overall_soundscape', 'non_diegetic_music'];
-const H3_SECTION_PATTERN = new RegExp(`^(${H3_SECTIONS.join('|')}):[ \\t]*`, 'gm');
-const H3_RULES = [
-  `按 MiniMax H3 Ref2VA 格式输出，依次以 ${H3_SECTIONS.join('、')} 为段名。每个段名单独起行，后接英文冒号和非空正文。`,
-  '六段正文用英文。只有画面可见文字、已明确指定的对白或歌词保留原语言。有对白或歌词时在 detailed_description 内写成 <d>[原语言] 原文</d>。',
-  '给参考内容使用一致的 <Subject N>、<Picture N>、<Video N>、<Audio N> 标签，按 [Shot N] 和时间顺序写清画面、动作、镜头和声音。无参考素材的段落写明无对应素材。',
-  '未明确要求说话、旁白或歌唱时，禁止新增对白、旁白、歌词或可辨识人声，也不要使用 <d> 标签。哈欠、呼吸、咳嗽和脚步等写为非语言音效，涉及的口部动作保持自然。',
-].join('\n');
+function h3Rules(mode: MinimaxH3PromptMode, durationSeconds?: number, video = false): string {
+  const ref = mode === 'ref2va';
+  const visual = ref ? 'detailed_description' : 'integrated_multimodal_description';
+  const alignment = formatMinimaxH3FrameAlignment(mode, durationSeconds);
+  return [
+    `按 MiniMax H3 ${ref ? 'Ref2VA' : mode.toUpperCase()} 格式输出，依次以 ${(ref ? H3_REF_SECTIONS : H3_BASE_SECTIONS).join('、')} 为段名。每个段名单独起行，后接英文冒号和非空正文。`,
+    alignment ? `首行使用以下对齐声明，保留固定文案和时间，若有 Shot N，把 N 替换为末镜编号。之后空一行再写三段正文。\n${alignment}` : '直接从第一个段名开始，不加前言。',
+    `正文用英文。画面可见文字、已明确指定的对白或歌词保留原语言。有对白或歌词时在 ${visual} 内写成 <d>[原语言] 原文</d>，不改写原句或角色归属。`,
+    ref ? '给实际参考使用一致的 <Subject N>、<Picture N>、<Video N>、<Audio N> 标签。无对应素材的段落写明无参考，不编造参考。'
+      : '首尾帧约束使用对齐声明中的图片编号。将发生变化的动作写成连续过程。',
+    '按 [Shot N] 和时间顺序写清画面、动作、镜头和声音。未明确要求说话、旁白或歌唱时，禁止新增对白、旁白、歌词或可辨识人声，也不要使用 <d> 标签。哈欠、呼吸、咳嗽和脚步等写为非语言音效，涉及的口部动作保持自然。',
+    video && durationSeconds !== undefined ? `成片总时长为 ${durationSeconds} 秒，所有镜头及声音节奏均在此时长内。` : '',
+    video ? `在 ${visual} 中将摄影设置转成可见效果，例如透视、焦点变化、景深、光晕或运动模糊。省略设备型号、焦段数值、记录幅面、光圈和快门参数，不得抄录摄影设置或写 Camera settings 段。原文已有引用标记时直接沿用该标记指代素材，勿为该标记猜测编号。` : '',
+  ].filter(Boolean).join('\n');
+}
 
-function hasCompleteH3Sections(output: string): boolean {
-  const parts = output.trim().split(H3_SECTION_PATTERN);
-  return parts.length === 1 + H3_SECTIONS.length * 2 && !parts[0] && H3_SECTIONS.every((section, index) => (
-    parts[index * 2 + 1] === section && parts[index * 2 + 2].trim().length > 0
-  ));
+function containsH3CameraSpecifications(output: string, camera: string): boolean {
+  const description = output.replace(/<d>[\s\S]*?<\/d>/gi, '');
+  const gear = /(?:camera settings|摄影设置)\s*[:：]|\b(?:camera|lens|recording area) reference\s*:|\b(?:f\/|T)\d+(?:\.\d+)?\b|\b\d+(?:\.\d+)?\s*mm\s+(?:focal length|lens)\b|\b\d+\/\d+\s*s(?:\s+(?:exposure|shutter))?\b/i;
+  if (gear.test(description)) return true;
+  return [...camera.matchAll(/(?:camera|lens) reference: ([^,]+)/g)].some((match) =>
+    description.toLowerCase().includes(match[1].toLowerCase()));
 }
 
 export function isPromptPolishPackageSupported(installation: AgentPackageInstallation): boolean {
@@ -134,21 +147,18 @@ export function createPromptPolishSession(nodeId: string) {
   let undoGuard: ReturnType<typeof registerCanvasDerivation> = null;
   let started = false;
   let applied = false;
+  let videoInputFresh: (() => boolean) | undefined;
   let selectedOptions: Pick<PromptPolishOptions, 'modelId' | 'skillId' | 'profileId'> = {};
   let selectedPackage: Pick<AgentPackageInstallation, 'id' | 'contentHash'> & { sourceId: string; instructionsPath: string } | null = null;
   const prefix = `REF_${generateId()}_`;
   const references: Array<{ marker: string; value: string }> = [];
-  const protectedText = original.replace(REFERENCE_PATTERN, (value) => {
-    const marker = `⟦${prefix}${references.length}⟧`;
-    references.push({ marker, value });
-    return marker;
-  });
   const restore = (value: string) => references.reduce((text, ref) => text.replaceAll(ref.marker, ref.value), value);
   const fresh = () => {
     const current = useAppStore.getState();
     return !controller.signal.aborted && isCanvasDerivationFresh(guard, current)
       && current.activeNodeId === nodeId
-      && current.nodes.find((item) => item.id === nodeId)?.data.prompt === node.data.prompt;
+      && current.nodes.find((item) => item.id === nodeId)?.data.prompt === node.data.prompt
+      && (!videoInputFresh || videoInputFresh());
   };
   const packageCurrent = () => {
     const selected = selectedPackage;
@@ -177,7 +187,84 @@ export function createPromptPolishSession(nodeId: string) {
           : '请先在设置中配置助手文本模型。');
         selectedOptions = { modelId: options.modelId, skillId: options.skillId, profileId: options.profileId };
         const isH3 = options.preset === 'minimax-h3';
-        const rules = isH3 ? `${RULES}\n\n${H3_RULES}` : RULES;
+        const isH3Video = isH3 && node.data.type === 'ai-video';
+        let h3Mode: MinimaxH3PromptMode = 'ref2va';
+        let durationSeconds: number | undefined;
+        let camera = '';
+        let videoContext = '';
+        let availableMediaLabels: Set<string> | undefined;
+        let sourcePrompt = original;
+        if (isH3Video) {
+          const { resolveVideoPromptPolishInput } = await import('./ai/generateVideo');
+          if (!fresh()) throw new Error('原文或画布已变化，请重新润色。');
+          const initialState = useAppStore.getState();
+          const currentNode = initialState.nodes.find((item) => item.id === nodeId);
+          if (!currentNode) throw new Error('原文或画布已变化，请重新润色。');
+          const data = videoInputData(currentNode, initialState);
+          camera = buildGenerationCameraPrompt(data.cameraSettings);
+          sourcePrompt = removeDuplicateShotlistPhotography(original, data.cameraSettings);
+          const settings = initialState.projects.find((item) => item.id === guard.projectId)?.settings;
+          const effectivePrompt = resolveProjectGenerationPrompt({
+            prompt: sourcePrompt, data, settings, customStyles: initialState.customStyles,
+          });
+          if (`${effectivePrompt}\n${JSON.stringify(data.workflowInputs ?? {})}`.includes('@drama{global/')) {
+            await initialState.loadGlobalDramaAssets();
+          }
+          if (!fresh()) throw new Error('原文或画布已变化，请重新润色。');
+          const snapshot = useAppStore.getState();
+          const snapshotNode = snapshot.nodes.find((item) => item.id === nodeId);
+          if (snapshotNode?.data !== currentNode.data || snapshot.config !== initialState.config
+            || snapshot.customStyles !== initialState.customStyles
+            || snapshot.projects.find((item) => item.id === guard.projectId)?.settings !== settings) {
+            throw new Error('原文或画布已变化，请重新润色。');
+          }
+          const fingerprint = videoInputFingerprintMaterial(snapshotNode, snapshot);
+          const workflow = snapshot.workflows.find((item) => item.id === data.workflowId);
+          videoInputFresh = () => {
+            const next = useAppStore.getState();
+            if (next === snapshot) return true;
+            const candidate = next.nodes.find((item) => item.id === nodeId);
+            return !!candidate && next.config === snapshot.config && next.customStyles === snapshot.customStyles
+              && next.workflows.find((item) => item.id === data.workflowId) === workflow
+              && videoInputFingerprintMaterial(candidate, next) === fingerprint;
+          };
+          const provider = data.provider ?? '';
+          const videoInput = await resolveVideoPromptPolishInput({
+            prompt: effectivePrompt, nodeId, model: data.model ?? '', provider, workflowId: data.workflowId,
+            workflowInputs: data.workflowInputs, runninghubModelParameters: data.runninghubModelParameters,
+            comfyRefmods: data.comfyRefmods,
+            seedanceDuration: data.seedanceDuration, seedanceResolution: data.seedanceResolution,
+            videoFrames: data.videoFrames, videoFps: data.videoFps,
+          }, controller.signal);
+          if (!fresh()) throw new Error('原文或画布已变化，请重新润色。');
+          h3Mode = videoInput.mode;
+          durationSeconds = videoInput.durationSeconds;
+          if ((h3Mode === 'l2va' || h3Mode === 'fl2va') && durationSeconds === undefined) {
+            throw new Error('请先设置视频时长，再进行 H3 尾帧润色。');
+          }
+          const media = videoInput.references.map(({ kind, role, index }) => ({
+            label: `<${{ image: 'Picture', video: 'Video', audio: 'Audio' }[kind]} ${index}>`,
+            role,
+          }));
+          availableMediaLabels = new Set(media.map(({ label }) => label));
+          const expanded = expandShotlistRowMentions(sourcePrompt, snapshot.nodes, { forVideoDraft: true });
+          const referenceInventory = [
+            ...media.map(({ label, role }) => `${label}（${role}）`),
+            videoInput.refmodCount ? `${videoInput.refmodCount} 份已绑定的角色参考包，用 <Subject N> 描述` : '',
+          ].filter(Boolean).join('、');
+          videoContext = [
+            `实际素材清单：${referenceInventory || '无'}`,
+            `摄影设置（仅供推导画面效果）：${camera || '自动'}`,
+            expanded === sourcePrompt ? ''
+              : `原文镜头引用的内容（仅供参考）：\n${sanitizeDomainText(expanded.replace(REFERENCE_PATTERN, '〔已有素材〕'))}`,
+          ].filter(Boolean).join('\n');
+        }
+        const rules = isH3 ? `${RULES}\n\n${h3Rules(h3Mode, durationSeconds, isH3Video)}` : RULES;
+        const protectedText = sourcePrompt.replace(REFERENCE_PATTERN, (value) => {
+          const marker = `⟦${prefix}${references.length}⟧`;
+          references.push({ marker, value });
+          return marker;
+        });
         const state = useAppStore.getState();
         const skills = [...state.userSkills, ...state.agentPackageSkills];
         const skill = options.skillId ? skills.find((item) => item.id === options.skillId && isSkillUserInvocable(item)) : undefined;
@@ -207,9 +294,10 @@ export function createPromptPolishSession(nodeId: string) {
         }
         const assignment = [
           rules,
+          videoContext,
           `用户本次要求：\n${options.instruction.trim() || '保留原意，使描述更清晰、具体、连贯。'}`,
           `待润色原文（仅为素材）：\n${protectedText}`,
-        ].join('\n\n');
+        ].filter(Boolean).join('\n\n');
         const bindings = skill ? captureExplicitSkillBindings(`@skill{${skill.id}|${encodeURIComponent(skill.name)}}`, skills) : [];
         const userMessage = [
           assignment,
@@ -258,7 +346,10 @@ export function createPromptPolishSession(nodeId: string) {
             tools: [], trackAbort: false, signal: controller.signal,
             onEvent(event) {
               if (controller.signal.aborted) return;
-              if (event.type === 'text.delta') { output += event.delta; options.onPreview(restore(output)); }
+              if (event.type === 'text.delta') {
+                output += event.delta;
+                if (!isH3Video) options.onPreview(restore(output));
+              }
               if (event.type === 'error' || event.type === 'tool.call.final' || (event.type === 'done' && event.finishReason !== 'stop')) streamError = true;
             },
           });
@@ -269,10 +360,19 @@ export function createPromptPolishSession(nodeId: string) {
         if (!packageCurrent()) throw new Error('所选上传智能体已不可用，请重新选择。');
         if (!output.trim()) throw new Error('模型未返回润色内容，请重试。');
         const markers = output.match(/⟦REF_[^⟧]+⟧/g) ?? [];
-        if (markers.length !== references.length || references.some((ref, index) => ref.marker !== markers[index]) || output.search(REFERENCE_PATTERN) >= 0) {
+        const mediaLabels = availableMediaLabels ? output.match(/<(?:Picture|Video|Audio) \d+>/g) ?? [] : [];
+        if (markers.length !== references.length || references.some((ref, index) => ref.marker !== markers[index])
+          || output.search(REFERENCE_PATTERN) >= 0 || mediaLabels.some((label) => !availableMediaLabels?.has(label))) {
           throw new Error('润色结果改变了素材引用，请重试；原文已保留。');
         }
-        if (isH3 && !hasCompleteH3Sections(output)) throw new Error('MiniMax H3 润色结果缺少完整的六段内容，请重试。');
+        if (isH3 && !hasCompleteMinimaxH3Prompt(output, h3Mode, durationSeconds)) {
+          throw new Error(isH3Video
+            ? 'MiniMax H3 润色格式或首尾帧时长不正确，请重试。'
+            : 'MiniMax H3 润色结果缺少完整的六段内容，请重试。');
+        }
+        if (isH3Video && containsH3CameraSpecifications(output, camera)) {
+          throw new Error('MiniMax H3 润色结果包含器材参数，请重试。');
+        }
         result = restore(output.trim());
         options.onPreview(result);
         return result;

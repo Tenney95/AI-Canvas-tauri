@@ -77,6 +77,30 @@ it('不同分镜格共用覆盖图时按实际图片编号，并保留每次引�
 });
 
 describe('分镜表精确镜头提示词', () => {
+  it.each([
+    ['文生视频', '', 'integrated_multimodal_description'],
+    ['首帧', 'For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.', 'integrated_multimodal_description'],
+    ['首尾帧', 'How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from Shot 1) aligns with the 8.00-second mark of the target video.', 'integrated_multimodal_description'],
+    ['尾帧', 'How the reference pictures align with the target video — <Picture 1> (from [Shot 1]) aligns with the 6.00-second mark of the target video.', 'integrated_multimodal_description'],
+    ['参考', 'subject_definitions: <Subject 1> is a woman.\n\nsummary: A woman speaks.\n\nretention_analysis: Keep her appearance.', 'detailed_description'],
+  ])('H3 %s 只在画面段合并一次最新摄影参数', (_mode, prefix, visualSection) => {
+    const text = [prefix, `${visualSection}: [Shot 1] She says <d>[Chinese] 回家吧。</d> against soft shadows.`,
+      'overall_soundscape: Light wind.', 'non_diegetic_music: N/A'].filter(Boolean).join('\n\n');
+    const settings = { cinematography: { cameraId: 'arri-alexa-35', depthOfField: 'shallow' as const } };
+    const result = applyGenerationCameraPrompt(text, [], settings);
+    const [visual, sound] = result.split('overall_soundscape:');
+    expect(visual).toContain('camera reference: ARRI ALEXA 35');
+    expect(visual).toContain('<d>[Chinese] 回家吧。</d>');
+    expect(sound).toBe(' Light wind.\n\nnon_diegetic_music: N/A');
+    expect(applyGenerationCameraPrompt(result, [], settings)).toBe(result);
+
+    const edited = applyGenerationCameraPrompt(result, [], { cinematography: { depthOfField: 'deep' } });
+    expect(edited.match(/Camera settings:/g)).toHaveLength(1);
+    expect(edited).not.toContain('ARRI ALEXA 35');
+    expect(edited.split('overall_soundscape:')[0]).toContain('deep depth of field');
+    expect(text).not.toContain('Camera settings:');
+  });
+
   it('普通视频与精确镜头引用都编译视频自己的器材和效果，覆盖只写入本次请求', () => {
     const node = sheet();
     node.data.shotlistCinematography = { cameraId: 'arri-alexa-35', focalLengthMm: 85, apertureT: 2.8 };

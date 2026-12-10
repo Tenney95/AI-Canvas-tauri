@@ -5,12 +5,19 @@ import type { ShotlistProductionKind } from '../types/shotlist';
 import { buildShotFramePrompt, buildShotlistRowMentionId, formatShotRowBrief, resolveShotVideoDuration } from '../types/shotlist';
 import { generateId } from '../store/store.utils';
 import { getShotlist, type ShotlistScope } from './shotlistService';
+import { buildShotlistVideoDraft } from './shotlistPromptService';
 
 export const MAX_SHOTLIST_PRODUCTION_BATCH = 12;
 const NODE_TYPES: Record<ShotlistProductionKind, NodeType> = { voiceover: 'ai-audio', video: 'ai-video', director: 'ai-director' };
 const LABELS: Record<ShotlistProductionKind, string> = { voiceover: '配音', video: '视频', director: '导演台' };
 
-export function prepareShotlistProduction(scope: ShotlistScope, nodeId: string, rowIds: string[], kind: ShotlistProductionKind) {
+export function prepareShotlistProduction(
+  scope: ShotlistScope,
+  nodeId: string,
+  rowIds: string[],
+  kind: ShotlistProductionKind,
+  options?: { videoPromptMode?: 'snapshot' },
+) {
   const { state, node: sheet, rows } = getShotlist(scope, nodeId);
   if (!Object.hasOwn(NODE_TYPES, kind)) throw new Error('不支持的制作节点类型');
   if (!rowIds.length || rowIds.length > MAX_SHOTLIST_PRODUCTION_BATCH || new Set(rowIds).size !== rowIds.length) {
@@ -47,10 +54,18 @@ export function prepareShotlistProduction(scope: ShotlistScope, nodeId: string, 
       data.prompt = row.dialogue!.trim();
       data.audioPurpose = 'speech';
     } else if (kind === 'video') {
-      const label = `${sheet.data.label || '分镜表'} · 镜${row.shotNo}`.replace(/[{}:\r\n]/g, ' ').slice(0, 100);
-      data.prompt = `@{${buildShotlistRowMentionId(nodeId, row.id)}:${label}}`;
+      const snapshot = options?.videoPromptMode === 'snapshot';
+      if (snapshot) {
+        Object.assign(data, buildShotlistVideoDraft(nodeId, row.id, state.nodes));
+      } else {
+        const label = `${sheet.data.label || '分镜表'} · 镜${row.shotNo}`.replace(/[{}:\r\n]/g, ' ').slice(0, 100);
+        data.prompt = `@{${buildShotlistRowMentionId(nodeId, row.id)}:${label}}`;
+      }
       data.seedanceDuration = resolveShotVideoDuration(row.duration);
-      data.shotlistProductionSource = { nodeId, rowId: row.id, kind, durationSync: 'auto' };
+      data.shotlistProductionSource = {
+        nodeId, rowId: row.id, kind, durationSync: 'auto',
+        ...(snapshot ? { promptMode: 'snapshot' as const } : {}),
+      };
       connect(nodeId, targetId);
     } else {
       const briefId = `node-${generateId()}`;
@@ -64,7 +79,7 @@ export function prepareShotlistProduction(scope: ShotlistScope, nodeId: string, 
       data.directorStatus = 'idle';
     }
     nodes.push({ id: targetId, type: data.type, parentId: sheet.parentId, position: { ...position }, data });
-    // 视频消费精确镜头引用，配音通过镜头来源关联成果，均不反接到表输入。
+    // 视频和配音通过稳定镜头来源关联成果，均不反接到表输入。
     if (kind === 'director') connect(nodeId, targetId);
     return { rowId: row.id, nodeId: targetId, status: 'created' as const };
   });

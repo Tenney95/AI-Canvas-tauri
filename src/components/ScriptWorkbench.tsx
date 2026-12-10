@@ -702,7 +702,9 @@ export default function ScriptWorkbench({
         throw new Error(t('请先在剧集栏切换到本集画布，再生成分镜'));
       }
       const state = useAppStore.getState();
-      const { shotlistId } = createEpisodeShotlist({ projectId: episodeId, baseRevision: state.getCurrentRevision() }, episodeId);
+      const { shotlistId } = createEpisodeShotlist(
+        { projectId: episodeId, baseRevision: state.getCurrentRevision() }, episodeId, { fromScriptWorkbench: true },
+      );
       onClose();
       window.dispatchEvent(new CustomEvent('canvas-focus-node', { detail: { nodeId: shotlistId } }));
       useAppStore.getState().openNodeDialog(shotlistId);

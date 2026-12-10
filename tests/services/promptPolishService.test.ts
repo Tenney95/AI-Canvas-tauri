@@ -3,7 +3,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StreamingCallOptions } from '../../src/services/ai/assistantStream';
-import type { UserSkill } from '../../src/types';
+import type { BaseNodeData, UserSkill } from '../../src/types';
 import type { AgentPackageInstallation } from '../../src/types/agentPackage';
 
 const mocks = vi.hoisted(() => ({ stream: vi.fn(), model: vi.fn(), subAgent: vi.fn(), register: vi.fn(), packageRead: vi.fn() }));
@@ -41,6 +41,17 @@ const h3Sections = [
   'overall_soundscape:\nambience: Soft wind and a natural yawn. No speech.',
   'non_diegetic_music: None.',
 ];
+const h3VideoSections = [
+  'integrated_multimodal_description: [Shot 1] The focus drifts from the rim of a glass to her eyes.',
+  'overall_soundscape: Breathing and the low hum of the room.',
+  'non_diegetic_music: N/A',
+];
+function videoNode(data: Partial<BaseNodeData> = {}) {
+  const current = useAppStore.getState().nodes[0];
+  useAppStore.setState({
+    nodes: [{ ...current, type: 'ai-video', data: { ...current.data, type: 'ai-video', seedanceDuration: 8, ...data } }],
+  });
+}
 function respond(output: string | ((request: StreamingCallOptions) => string)) {
   mocks.stream.mockImplementation(async (request: StreamingCallOptions) => {
     request.onEvent({ type: 'text.delta', delta: typeof output === 'string' ? output : output(request) });
@@ -147,6 +158,87 @@ describe('节点提示词润色', () => {
     expect(prompt()).toBe(source);
     session.apply();
     expect(prompt()).toBe(output);
+  });
+  it('视频 H3 按实际时长润色，摄影器材只用于推导可见效果', async () => {
+    const cameraSettings = { cinematography: { cameraId: 'arri-alexa-35', depthOfField: 'shallow' as const } };
+    const nonce = `H3-${crypto.randomUUID()}`;
+    videoNode({ prompt: `人物拿起杯子，说「${nonce}」。`, cameraSettings });
+    respond((request) => {
+      expect(request.systemPrompt).toContain('T2VA');
+      expect(request.systemPrompt).toContain('成片总时长为 8 秒');
+      expect(request.systemPrompt).toContain('省略设备型号、焦段数值');
+      expect(request.userMessage).toContain('camera reference: ARRI ALEXA 35');
+      expect(request.userMessage).toContain('shallow depth of field');
+      expect(request.userMessage).toContain(nonce);
+      return [`${h3VideoSections[0]} She says <d>[Chinese] ${nonce}</d>.`, ...h3VideoSections.slice(1)].join('\n\n');
+    });
+    const session = createPromptPolishSession('n1');
+    const preview = await session.run({ ...options(), preset: 'minimax-h3' });
+    expect(preview).not.toContain('ARRI');
+    session.apply();
+    expect(prompt()).toContain(`<d>[Chinese] ${nonce}</d>`);
+    expect(useAppStore.getState().nodes[0].data.cameraSettings).toEqual(cameraSettings);
+    console.info(`H3 dialogue round trip: ${nonce}`);
+  });
+
+  it('H3 使用实际图片引用和序号，保留原文标记并隔离地址', async () => {
+    const reference = '@{glass:杯子}';
+    const url = 'https://private.example.test/private-prompt-polish-image.png';
+    videoNode({ prompt: `她拿起 ${reference}` });
+    useAppStore.setState((state) => ({
+      nodes: [...state.nodes, { id: 'glass', type: 'source-image', position: { x: 0, y: 0 },
+        data: { type: 'source-image', label: '杯子', imageUrl: url } }],
+    }));
+    respond((request) => {
+      const marker = request.userMessage.match(/⟦REF_[^⟧]+⟧/g)!.find((value) => !value.includes('…'));
+      expect(request.systemPrompt).toContain('Ref2VA');
+      expect(request.userMessage).toContain('<Picture 1>');
+      expect(request.userMessage).not.toContain(reference);
+      expect(request.userMessage).not.toContain(url);
+      return [`${h3Sections[0]} ${marker}`, ...h3Sections.slice(1)].join('\n\n');
+    });
+    const session = createPromptPolishSession('n1');
+    expect(await session.run({ ...options(), preset: 'minimax-h3' })).toContain(reference);
+    session.apply();
+    expect(prompt()).toContain(reference);
+  });
+
+  it.each([
+    { seedanceDuration: 9 },
+    { cameraSettings: { cinematography: { focus: 'eyes' as const } } },
+    { videoReferences: [{ id: 'frame', kind: 'frame' as const, role: 'first_frame' as const, url: 'frame.png' }] },
+  ])('H3 预览后修改生成输入时阻止应用', async (change) => {
+    videoNode();
+    respond(h3VideoSections.join('\n\n'));
+    const session = createPromptPolishSession('n1');
+    await session.run({ ...options(), preset: 'minimax-h3' });
+    useAppStore.getState().updateNodeDataTransient('n1', change);
+    expect(() => session.apply()).toThrow('重新润色');
+    expect(prompt()).toBe('少女在窗前');
+  });
+
+  it('H3 校验拒绝把面板器材直接抄回正文', async () => {
+    videoNode({ cameraSettings: { cinematography: { cameraId: 'arri-alexa-35' } } });
+    respond([`${h3VideoSections[0]} Shot on an ARRI ALEXA 35.`, ...h3VideoSections.slice(1)].join('\n\n'));
+    const session = createPromptPolishSession('n1');
+    const request = { ...options(), preset: 'minimax-h3' as const };
+    await expect(session.run(request)).rejects.toThrow('包含器材参数');
+    expect(request.onPreview).not.toHaveBeenCalled();
+    expect(prompt()).toBe('少女在窗前');
+  });
+
+  it('H3 尾帧对齐使用视频时长，拒绝错误时间', async () => {
+    videoNode({ videoReferences: [{ id: 'end', kind: 'frame', role: 'last_frame', url: 'https://example.test/end.png' }] });
+    respond((request) => {
+      expect(request.systemPrompt).toContain('L2VA');
+      expect(request.systemPrompt).toContain('8.00-second mark');
+      return [
+        'How the reference pictures align with the target video — <Picture 1> (from [Shot 1]) aligns with the 6.00-second mark of the target video.',
+        ...h3VideoSections,
+      ].join('\n\n');
+    });
+    await expect(createPromptPolishSession('n1').run({ ...options(), preset: 'minimax-h3' })).rejects.toThrow('首尾帧时长不正确');
+    expect(prompt()).toBe('少女在窗前');
   });
   it.each([
     ['缺段', h3Sections.slice(0, -1)],

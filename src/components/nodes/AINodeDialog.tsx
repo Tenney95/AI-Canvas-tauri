@@ -545,7 +545,9 @@ function AINodeDialog() {
     updateNodeDataTransient(activeNodeId!, { status: 'loading', error: undefined, videoTaskState: undefined, mediaTaskState: undefined });
     try {
       if (latestData.type === 'ai-shotlist') {
-        const rows = await generateShotlistRows(submittingNodeId, effectivePrompt, nodeModel, nodeProvider);
+        const rows = await generateShotlistRows(
+          submittingNodeId, effectivePrompt, nodeModel, nodeProvider, undefined, { fromNodeDialog: true },
+        );
         showToast(t('已生成 {count} 个镜头', { count: rows.length }));
       } else {
         const textSource = prepareDramaExtractPrompt(rawPrompt, latestData.output);

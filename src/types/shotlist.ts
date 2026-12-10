@@ -15,6 +15,7 @@ import { buildGenerationCameraPrompt, resolveCinematography } from '../utils/cin
 export interface ShotlistScriptSource {
   episodeId: string;
   nodeId: string;
+  fromScriptWorkbench?: true;
 }
 
 /** 制作节点到镜头的稳定来源；不持有原文或媒体路径。 */
@@ -23,6 +24,8 @@ export interface ShotlistProductionSource {
   nodeId: string;
   rowId: string;
   kind: ShotlistProductionKind;
+  /** 正文初稿已写入视频节点；来源关联独立于提示词。 */
+  promptMode?: 'snapshot';
   /** 自动跟随分镜；在视频节点单独修改时长后切换为 manual。 */
   durationSync?: 'auto' | 'manual';
 }

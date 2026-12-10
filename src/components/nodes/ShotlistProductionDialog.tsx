@@ -18,7 +18,10 @@ export default function ShotlistProductionDialog({ nodeId, rowId, onClose }: { n
   const prepare = (kind: ShotlistProductionKind) => {
     const state = useAppStore.getState();
     try {
-      const results = prepareShotlistProduction({ projectId: state.currentProjectId ?? '', baseRevision: state.getCurrentRevision() }, nodeId, selected, kind);
+      const results = prepareShotlistProduction(
+        { projectId: state.currentProjectId ?? '', baseRevision: state.getCurrentRevision() },
+        nodeId, selected, kind, { videoPromptMode: 'snapshot' },
+      );
       window.dispatchEvent(new CustomEvent('canvas-focus-nodes', { detail: { nodeIds: results.map((item) => item.nodeId) } }));
       state.showToast(t('已创建或定位制作节点，请核对内容后生成'));
       onClose();

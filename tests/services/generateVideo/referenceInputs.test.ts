@@ -6,10 +6,12 @@ import {
   buildGeneralVideoProtocolVariables,
   compileVideoReferencePrompt,
   generateVideo,
+  resolveVideoPromptPolishInput,
 } from '../../../src/services/ai/generateVideo';
 import { resolvePromptWithImageRefs, resolvePromptWithMediaRefs } from '../../../src/services/ai/promptResolver';
 import { collectConnectedReferenceMedia, getMediaReferenceUrls, mergeMediaReferences } from '../../../src/services/ai/connectedReferenceMedia';
 import { mediaProviderRegistry } from '../../../src/services/ai/mediaProviderRegistry';
+import { createWorkflowApiDraft } from '../../../src/services/workflowApi/workflowApiDefinition';
 import { useAppStore } from '../../../src/store/useAppStore';
 import type { BaseNodeData } from '../../../src/types';
 import { buildDramaVoiceMentionId, emptyDramaAssetLibrary, type DramaCharacter } from '../../../src/types/dramaAssets';
@@ -30,6 +32,82 @@ vi.mock('../../../src/services/comfyWorkflow/comfyWorkflowService', () => ({
 }));
 
 setupVideoFixture(comfyMocks.executeVideo);
+
+describe('H3 润色素材与实际提交', () => {
+  it('Workflow API H3 时长跟随声明的字段和默认值', async () => {
+    const { manifest } = createWorkflowApiDraft();
+    const workflow = {
+      id: 'h3-workflow', name: 'H3', category: 'ai-video' as const, adapterType: 'workflow-api' as const,
+      fileName: 'h3.json', fileContent: '{}', createdAt: 1, updatedAt: 1,
+      workflowApi: { ...manifest, parameters: { duration: { type: 'integer' as const, default: 7 } } },
+    };
+    useAppStore.setState({ workflows: [workflow] });
+    const params = { prompt: '短片', model: 'workflow-api/h3-workflow', provider: 'workflow-api', workflowId: workflow.id, seedanceDuration: 5 };
+    await expect(resolveVideoPromptPolishInput(params)).resolves.toHaveProperty('durationSeconds', 7);
+    await expect(resolveVideoPromptPolishInput({ ...params, workflowInputs: { 'workflow::duration': '8' } }))
+      .resolves.toHaveProperty('durationSeconds', 8);
+    useAppStore.setState({ workflows: [{ ...workflow, workflowApi: { ...workflow.workflowApi, parameters: {} } }] });
+    await expect(resolveVideoPromptPolishInput(params)).resolves.toHaveProperty('durationSeconds', undefined);
+  });
+
+  it('Comfy 按正文引用顺序编译 H3 图片标签和画面段，润色只读取素材元数据', async () => {
+    const url = 'https://cdn.example/prompt.png';
+    const manual = 'https://cdn.example/manual.png';
+    useAppStore.setState({ nodes: [{
+      id: 'scene', type: 'source-image', position: { x: 0, y: 0 },
+      data: { type: 'source-image', label: '窗边', imageUrl: url, sourceUrl: 'https://cdn.example/private-source.png' },
+    }] });
+    const params: AIVideoGenParams = {
+      provider: 'comfyui', model: 'comfyui/test', workflowId: 'test', seedanceDuration: 8,
+      prompt: [
+        'subject_definitions: The subject is a person by a window.',
+        'summary: A short quiet shot.',
+        'retention_analysis: Match the composition of <Picture 1>.',
+        'detailed_description: [Shot 1] She stands by @{scene:窗边}.',
+        'overall_soundscape: Rain.',
+        'non_diegetic_music: N/A',
+      ].join('\n\n'),
+      referenceMedia: [{ kind: 'image', role: 'reference', url: manual, origin: 'connection' }],
+    };
+    const read = vi.spyOn(fileService, 'readFileToDataUrl');
+    const probe = vi.spyOn(imageUtils, 'imageUrlReachable').mockResolvedValue(false);
+    await expect(resolveVideoPromptPolishInput(params)).resolves.toEqual({
+      mode: 'ref2va', durationSeconds: 8, refmodCount: 0,
+      references: [
+        { kind: 'image', role: 'reference_image', index: 1 },
+        { kind: 'image', role: 'reference_image', index: 2 },
+      ],
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(probe).not.toHaveBeenCalled();
+    expect(comfyMocks.executeVideo).not.toHaveBeenCalled();
+    await generateVideo(params);
+    expect(comfyMocks.executeVideo).toHaveBeenCalledWith(
+      expect.objectContaining({ prompt: expect.stringContaining('She stands by <Picture 1>.') }),
+      undefined, [], { imageUrls: [url, manual], videoUrls: [] },
+    );
+  });
+
+  it('首尾帧按角色编号，混合普通素材时提示调整', async () => {
+    const frames: NonNullable<AIVideoGenParams['referenceMedia']> = [
+      { kind: 'image', role: 'last_frame', url: 'https://cdn.example/last.png', origin: 'connection' },
+      { kind: 'image', role: 'first_frame', url: 'https://cdn.example/first.png', origin: 'connection' },
+    ];
+    const params: AIVideoGenParams = {
+      provider: 'general', model: '', prompt: '短片', seedanceDuration: 8, referenceMedia: frames,
+    };
+    await expect(resolveVideoPromptPolishInput(params)).resolves.toMatchObject({
+      mode: 'fl2va', durationSeconds: 8,
+      references: [
+        { kind: 'image', role: 'first_frame', index: 1 },
+        { kind: 'image', role: 'last_frame', index: 2 },
+      ],
+    });
+    await expect(resolveVideoPromptPolishInput({ ...params, referenceMedia: [
+      ...frames, { kind: 'audio', role: 'reference_audio', url: 'https://cdn.example/nature.wav', origin: 'connection' },
+    ] })).rejects.toThrow('请单独选择首尾帧或普通参考素材');
+  });
+});
 
 describe('GRSAI 视频生成入口', () => {
   it.each([

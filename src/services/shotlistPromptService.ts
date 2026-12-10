@@ -1,10 +1,12 @@
 /** 精确镜头引用在本次生成时展开，普通 @ 素材仍由既有解析器处理。 */
 import type { BaseNodeData, CameraGenerationSettings } from '../types';
-import { formatShotVideoPrompt, isShotRowBlank, parseShotlistRowMentionId, type ShotRow } from '../types/shotlist';
-import { buildGenerationCameraPrompt } from '../utils/cinematography';
+import { buildShotlistRowMentionId, formatShotVideoPrompt, isShotRowBlank, parseShotlistRowMentionId, type ShotRow } from '../types/shotlist';
+import { buildGenerationCameraPrompt, resolveCinematography } from '../utils/cinematography';
+import { detectMinimaxH3PromptMode, insertMinimaxH3Photography } from './ai/minimaxH3Prompt';
 
 type ShotlistNode = { id: string; type?: string; data: BaseNodeData };
 const NODE_MENTION = /@\{([^:}]+):([^}]*)\}/g;
+const SHOT_VIDEO_HEADER = /^((?:(?:镜头|景别|运镜)：[^\r\n]*(?:\r?\n|$))*)(摄影设定：([^\r\n]*)(?:\r?\n|$))?/;
 
 /** 选择某镜后，以精确引用替换该表的整表胶囊，保留附加文字与其他表引用。 */
 export function normalizeShotlistPromptReferences(prompt: string): string {
@@ -34,6 +36,8 @@ export function expandShotlistRowMentions(prompt: string, nodes: readonly Shotli
   durationSeconds?: number;
   cameraSettings?: CameraGenerationSettings;
   onReadNode?: (id: string) => void;
+  forVideoDraft?: boolean;
+  omitPhotography?: boolean;
 } = {}): string {
   if (!prompt.includes('/shot/')) return prompt;
   prompt = normalizeShotlistPromptReferences(prompt);
@@ -54,7 +58,11 @@ export function expandShotlistRowMentions(prompt: string, nodes: readonly Shotli
       if (stack.size >= 8 || ++count > 64) throw new Error('分镜镜头引用层级或数量过多，请减少引用');
       const { nodeId, rowId, row, defaults } = readRow(referenceId, nodes);
       options.onReadNode?.(nodeId);
-      let content = formatShotVideoPrompt(referenceId === durationReference ? { ...row, duration: options.durationSeconds } : row, defaults, options.cameraSettings);
+      const shot = options.forVideoDraft ? { ...row, duration: undefined }
+        : referenceId === durationReference ? { ...row, duration: options.durationSeconds } : row;
+      let content = options.forVideoDraft || options.omitPhotography
+        ? formatShotVideoPrompt({ ...shot, cinematography: undefined })
+        : formatShotVideoPrompt(shot, defaults, options.cameraSettings);
       const frame = row.frame && nodes.find((node) => node.id === row.frame?.nodeId);
       // 画面格也用于回填成片；只有参考图片自动带入，视频参考由正文显式声明。
       if (row.frame?.kind === 'image') {
@@ -79,15 +87,55 @@ export function expandShotlistRowMentions(prompt: string, nodes: readonly Shotli
   return expand(prompt, new Set());
 }
 
-/** 精确镜头内合并摄影参数，普通媒体提示词沿用原有 Camera settings 段。 */
+function removeMatchingPhotographyLine(prompt: string, camera: string): string {
+  const header = camera ? prompt.match(SHOT_VIDEO_HEADER) : null;
+  return header && header[3] === camera ? header[1] + prompt.slice(header[0].length) : prompt;
+}
+
+/** 清理旧草稿中和摄影设置完全相同的自动描述，保留独立编辑过的摄影文字。 */
+export function removeDuplicateShotlistPhotography(prompt: string, cameraSettings?: CameraGenerationSettings): string {
+  return removeMatchingPhotographyLine(prompt, buildGenerationCameraPrompt(cameraSettings));
+}
+
+/** 制作节点保存可编辑的正文，摄影和时长继续由视频参数管理。 */
+export function buildShotlistVideoDraft(nodeId: string, rowId: string, nodes: readonly ShotlistNode[]): Pick<BaseNodeData, 'prompt' | 'cameraSettings'> {
+  const referenceId = buildShotlistRowMentionId(nodeId, rowId);
+  const { row, defaults } = readRow(referenceId, nodes);
+  const cinematography = resolveCinematography(defaults, row.cinematography);
+  const cameraSettings = Object.values(cinematography).some((value) => value !== undefined) ? { cinematography } : undefined;
+  return {
+    prompt: expandShotlistRowMentions(`@{${referenceId}:}`, nodes, { forVideoDraft: true }),
+    ...(cameraSettings ? { cameraSettings } : {}),
+  };
+}
+
+/** 摄影参数随 H3 画面段提交；普通媒体沿用原有摄影描述方式。 */
 export function applyGenerationCameraPrompt(prompt: string, nodes: readonly ShotlistNode[], cameraSettings?: CameraGenerationSettings, durationSeconds?: number,
   onReadNode?: (id: string) => void,
 ): string {
-  if ([...prompt.matchAll(NODE_MENTION)].some((match) => match[1].includes('/shot/'))) {
-    return expandShotlistRowMentions(prompt, nodes, { cameraSettings, durationSeconds, onReadNode });
+  const references = [...new Set([...prompt.matchAll(NODE_MENTION)].map((match) => match[1]))];
+  const liveShots = references.filter((id) => id.includes('/shot/'));
+  if (liveShots.length) {
+    let structuredPrompt: string | undefined;
+    if (detectMinimaxH3PromptMode(prompt)) {
+      const expandedTables = new Set(liveShots.map((id) => parseShotlistRowMentionId(id)?.nodeId));
+      const retainsWholeTable = references.some((id) => !expandedTables.has(id)
+        && nodes.some((node) => node.id === id && node.data.type === 'ai-shotlist'));
+      if (!retainsWholeTable) {
+        const source = liveShots.length === 1 ? readRow(liveShots[0], nodes) : undefined;
+        const camera = buildGenerationCameraPrompt(cameraSettings,
+          source ? resolveCinematography(source.defaults, source.row.cinematography) : undefined);
+        structuredPrompt = insertMinimaxH3Photography(removeMatchingPhotographyLine(prompt, camera), camera);
+      }
+    }
+    return expandShotlistRowMentions(structuredPrompt ?? prompt, nodes, {
+      cameraSettings, durationSeconds, onReadNode, omitPhotography: structuredPrompt !== undefined,
+    });
   }
   // 整表的文字和画面仍由原解析器展开，摄影覆盖随解析上下文逐镜合并。
-  if ([...prompt.matchAll(NODE_MENTION)].some((match) => nodes.some((node) => node.id === match[1] && node.data.type === 'ai-shotlist'))) return prompt;
+  if (references.some((id) => nodes.some((node) => node.id === id && node.data.type === 'ai-shotlist'))) return prompt;
   const camera = buildGenerationCameraPrompt(cameraSettings);
-  return camera ? `${prompt}\n\nCamera settings: ${camera}.` : prompt;
+  if (!camera) return prompt;
+  const body = removeMatchingPhotographyLine(prompt, camera);
+  return insertMinimaxH3Photography(body, camera) ?? `${body}\n\nCamera settings: ${camera}.`;
 }

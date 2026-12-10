@@ -101,6 +101,7 @@ export default function PromptPolishPanel({ nodeId, onClose, preferences, onReme
 }) {
   const t = useT();
   const id = useId();
+  const isVideo = useAppStore((state) => state.nodes.find((node) => node.id === nodeId)?.data.type === 'ai-video');
   const userSkills = useAppStore((state) => state.userSkills);
   const packageSkills = useAppStore((state) => state.agentPackageSkills);
   const customProfiles = useAppStore((state) => state.subAgentProfiles);
@@ -233,7 +234,7 @@ export default function PromptPolishPanel({ nodeId, onClose, preferences, onReme
         <span id={`${id}-instruction-label`} className="text-xs text-canvas-text-secondary">{t('润色要求')}</span>
         <button type="button" className={`ui-btn ui-btn--sm ui-btn--ghost${preset ? ' is-active' : ''}`}
           aria-pressed={preset === 'minimax-h3'} disabled={running} onClick={() => setPreset(preset ? undefined : 'minimax-h3')}>
-          {t('MiniMax H3 六段式')}
+          {isVideo ? 'MiniMax H3' : t('MiniMax H3 六段式')}
         </button>
       </div>
       <div ref={input} className="ui-textarea prompt-polish-instruction shrink-0 focus-within:border-[var(--border-focus)] focus-within:ring-2 focus-within:ring-[var(--brand-alpha-12)]" role="group" aria-labelledby={`${id}-instruction-label`}

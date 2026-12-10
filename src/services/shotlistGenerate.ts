@@ -1,12 +1,14 @@
 /**
  * 分镜表 AI 生成 —— 按表上当前显示的列向模型出题，再把回答解析回表格行。
  *
- * 只问开着的列：模型不该去填用户已经隐藏的栏目，回来的字段也就永远对得上表头。
- * 「画面」列存的是画布节点引用，文本模型给不了，一律排除在外——画面仍由
- * 表里每格的「选择画面 / AI 生成」自己补。
+ * 只问开着的列。画面和视频列保存真实画布节点引用，由表里的媒体操作填写。
+ * 工作台允许模型为摄影列选择目录预设，器材和参数由目录接续。
  */
+import { CINEMA_EFFECTS } from '../data/cinematography';
 import { generateId } from '../store/store.utils';
 import { extractJsonObject } from './dramaAssetExtract';
+import { formatDramaMention, parseDramaMentionId, type DramaAsset } from '../types/dramaAssets';
+import type { EpisodeAssetEntry } from '../types/episodeAssets';
 import type { ShotlistColumnKey, ShotRow } from '../types/shotlist';
 import {
   DEFAULT_SHOT_DURATION,
@@ -33,14 +35,87 @@ const COLUMN_SPECS: Record<ShotTextColumn, string> = {
   note: '拍摄提示或情绪注记，没有就给空字符串',
 };
 
+const CINEMATOGRAPHY_COLUMN_SPEC = [
+  '- cinematography（摄影）：根据剧本风格、镜头内容和景别选择一个预设 ID；没有适用预设时填 null，跟随整表。',
+  `  候选：${CINEMA_EFFECTS.map(({ id, use }) => `${id}（${use}）`).join('；')}。`,
+  '  同场连续镜头尽量保持摄影风格一致，按叙事或画面需要切换。只返回 ID 或 null。',
+].join('\n');
+
+/** 按真实资产名或角色别名匹配，引用只附在内容列，保留台词可直接使用的原文。 */
+export function attachShotlistAssetMentions(
+  rows: ShotRow[], assets: readonly DramaAsset[], bindings: readonly EpisodeAssetEntry[], explicitPrompt: string,
+): ShotRow[] {
+  const normalize = (name: string) => name.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
+  const assetsById = new Map(assets.filter(({ id, name }) => id && !/[:#{}\r\n]/.test(id) && name.trim()).map((asset) => [asset.id, asset]));
+  const idsByName = new Map<string, Set<string>>();
+  const addName = (name: string, id: string) => {
+    const key = normalize(name);
+    if (!key) return;
+    const ids = idsByName.get(key) ?? new Set<string>();
+    ids.add(id);
+    idsByName.set(key, ids);
+  };
+  for (const asset of assetsById.values()) {
+    addName(asset.name, asset.id);
+    if (asset.kind === 'character') for (const alias of asset.aliases ?? []) addName(alias, asset.id);
+  }
+  const boundIds = new Set<string>();
+  for (const binding of bindings) {
+    const asset = assetsById.get(binding.boundDramaAssetId ?? '');
+    if (!asset || asset.kind !== binding.kind) continue;
+    boundIds.add(asset.id);
+    addName(binding.name, asset.id);
+    for (const alias of binding.aliases ?? []) addName(alias, asset.id);
+  }
+  const matches = [...idsByName].sort(([a], [b]) => b.length - a.length).map(([name, ids]) => {
+    const preferred = [...ids].filter((id) => boundIds.has(id));
+    const assetId = preferred.length === 1 ? preferred[0] : ids.size === 1 ? ids.values().next().value : undefined;
+    const literal = name.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+    const guardEdges = [...name].length === 1 || /^[\p{Script=Latin}\p{N}]/u.test(name);
+    const pattern = new RegExp(guardEdges ? '(?<![\\p{L}\\p{N}])' + literal + '(?![\\p{L}\\p{N}])' : literal, 'gu');
+    return { assetId, pattern };
+  });
+  const dramaMention = /@drama\{([^:}]+):([^}]*)\}/g;
+  const explicitMentions = new Set(explicitPrompt.match(dramaMention) ?? []);
+  const plainLabel = (label: string) => label.replace(/@(?=drama\{)/g, '＠');
+
+  return rows.map((row) => {
+    const linked = new Set<string>();
+    const content = (row.content ?? '').replace(dramaMention, (token, id: string, label: string) => {
+      const { assetId } = parseDramaMentionId(id);
+      if (!assetsById.has(assetId) || !explicitMentions.has(token)) return plainLabel(label);
+      linked.add(assetId);
+      return token;
+    });
+    const dialogue = row.dialogue?.replace(dramaMention, (_token, _id: string, label: string) => plainLabel(label));
+    let names = normalize([content, dialogue].join('\n').replace(/@(?:[\w-]+)?\{[^{}\r\n]*\}/g, ' '));
+    const chips: string[] = [];
+    for (const { assetId, pattern } of matches) {
+      const rest = names.replace(pattern, ' ');
+      if (rest === names) continue;
+      names = rest;
+      const asset = assetId ? assetsById.get(assetId) : undefined;
+      if (!asset || linked.has(asset.id)) continue;
+      const label = asset.name.replace(/[{}\r\n]/g, ' ').trim();
+      if (!label) continue;
+      chips.push(formatDramaMention(asset.id, label));
+      linked.add(asset.id);
+    }
+    if (!chips.length && content === (row.content ?? '') && dialogue === row.dialogue) return row;
+    return { ...row, content: [content, chips.join(' ')].filter(Boolean).join('\n'), dialogue };
+  });
+}
+
 /**
  * 把用户的需求包成「按列出题」的指令。
  * 提示词原文整段带进去（其中的 @ 记号仍由 promptResolver 解析成剧本、角色和参考图）。
  */
-export function buildShotlistGenerationPrompt(request: string, columns: ShotlistColumnKey[]): string {
-  const fields = columns
-    .filter((key): key is ShotTextColumn => key !== 'frame' && key !== 'video' && key !== 'cinematography')
-    .map((key) => `- ${key}（${SHOTLIST_COLUMN_LABELS[key]}）：${COLUMN_SPECS[key]}`);
+export function buildShotlistGenerationPrompt(request: string, columns: ShotlistColumnKey[], includeCinematography = false): string {
+  const fields = columns.flatMap((key) => {
+    if (key === 'frame' || key === 'video') return [];
+    if (key === 'cinematography') return includeCinematography ? [CINEMATOGRAPHY_COLUMN_SPEC] : [];
+    return [`- ${key}（${SHOTLIST_COLUMN_LABELS[key]}）：${COLUMN_SPECS[key]}`];
+  });
   return [
     '你是分镜师。按下面的需求拆出一份逐镜清单。',
     '',
@@ -61,12 +136,15 @@ function asText(value: unknown): string {
   return String(value).trim();
 }
 
-function toShotRow(raw: Record<string, unknown>, index: number): ShotRow {
+function toShotRow(raw: Record<string, unknown>, index: number, includeCinematography: boolean): ShotRow {
   const duration = Number(raw.duration);
+  const effectId = includeCinematography && typeof raw.cinematography === 'string' ? raw.cinematography.trim() : '';
+  const preset = effectId ? CINEMA_EFFECTS.find((item) => item.id === effectId) : undefined;
   return {
     ...createShotRow(`shot-${generateId()}`, asText(raw.shotNo) || index + 1),
     shotSize: asText(raw.shotSize),
     camera: asText(raw.camera),
+    ...(preset ? { cinematography: { ...preset.settings, effectId: preset.id } } : {}),
     content: asText(raw.content),
     dialogue: asText(raw.dialogue),
     audio: asText(raw.audio),
@@ -78,7 +156,7 @@ function toShotRow(raw: Record<string, unknown>, index: number): ShotRow {
 }
 
 /** 解析模型回答；拿不到 shots 数组就抛，交给调用方提示重试 */
-export function parseShotlistRows(text: string): ShotRow[] {
+export function parseShotlistRows(text: string, includeCinematography = false): ShotRow[] {
   let parsed: unknown;
   try {
     parsed = extractJsonObject(text);
@@ -89,7 +167,7 @@ export function parseShotlistRows(text: string): ShotRow[] {
   if (!Array.isArray(shots)) throw new Error('模型返回的 JSON 里没有 shots 数组');
   const rows = shots
     .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
-    .map(toShotRow);
+    .map((item, index) => toShotRow(item, index, includeCinematography));
   if (rows.length === 0) throw new Error('模型没有返回任何镜头');
   return rows;
 }
@@ -112,6 +190,7 @@ export function carryOverShotFrames(previous: ShotRow[], generated: ShotRow[]): 
   return generated.map((row) => {
     const existing = unique.get(row.shotNo.trim());
     return existing && generatedCounts.get(row.shotNo.trim()) === 1
-      ? { ...row, id: existing.id, frame: existing.frame, video: existing.video, cinematography: existing.cinematography } : row;
+      ? { ...row, id: existing.id, frame: existing.frame, video: existing.video,
+        cinematography: existing.cinematography ?? row.cinematography } : row;
   });
 }

@@ -12,8 +12,10 @@ import { useAppStore } from '../../store/useAppStore';
 import { captureLegacyCanvasContext, isProjectExpectedContextCurrent } from '../projectExecutionContext';
 import { recordNativeMediaSubmission, type NativeMediaTaskRecord } from '../indexedDb/nativeMediaTaskRepository';
 import { isRunningHubWorkflow } from '../workflowExecutionService';
+import { runningHubParameterKey, workflowInputNodes } from '../runninghubWorkflowService';
 import { executeRunningHubWorkflow } from './providers/runninghubWorkflow';
 import { splitRunningHubPrompt, resolveRunningHubInputRouting } from './providers/runninghubWorkflowInputs';
+import { getRunningHubModel, parseRunningHubModelParameter, runningHubFrameRole } from './providers/runninghubModelManifest';
 import { executeWorkflowApi } from '../workflowApi/workflowApiAdapter';
 import { parseWorkflowApiFields } from '../workflowApi/workflowApiConfig';
 import { getPendingTasksForProject } from '../pollManager';
@@ -28,6 +30,7 @@ import type {
   AIVideoGenParams,
   NormalizedModelExecutionProtocol,
   MediaReference,
+  MediaReferenceKind,
   MediaReferenceRole,
   VideoReferenceItem,
   VideoGenerationOperation,
@@ -40,6 +43,7 @@ import { extractModelName, resolveGeneralModel, resolveGeneralModelConnection } 
 import { getProviderPolicy, resolveProviderCatalogId } from './providerPolicies';
 import { resolvePromptWithMediaRefs } from './promptResolver';
 import { compileVideoReferencePrompt } from './referencePrompt';
+import { appendMinimaxH3VisualText, detectMinimaxH3PromptMode, type MinimaxH3PromptMode } from './minimaxH3Prompt';
 import {
   collectConnectedReferenceMedia,
   getMediaReferenceUrl,
@@ -91,7 +95,10 @@ import { assertVideoInputConstraints } from './videoInputValidation';
 import { resolveKlingModelContract, resolveTianheVideoExecutionProfile, usesTianheVideoProtocol } from './providerCatalogService';
 import { klingKeyframeVariables, orderKlingFrames, resolveKlingInlineReferences } from './providers/klingImageResponse';
 import {
+  resolveCanonicalVideoInputMode,
+  resolveCanonicalVideoOperation,
   resolveCanonicalVideoRequest,
+  resolveVideoSubmissionControls,
   toResolvedVideoCompatibilityValues,
   type CanonicalVideoRequest,
 } from './videoRequestResolver';
@@ -102,7 +109,7 @@ import { createBillingRun, updateBillingRun } from '../billing/volcengineBilling
 import { assertToapisVideoInput, toapisVideoVariables } from './providers/toapisModelManifest';
 import { assertLibapiVideoInput, libapiVideoVariables, usesLibapiModelProtocol } from './providers/libapiModelManifest';
 import { aigcsiVideoVariables, usesAigcsiModelProtocol } from './providers/aigcsiModelManifest';
-import { resolveConfiguredVideoCapability } from './videoModelCapabilityResolver';
+import { resolveConfiguredVideoCapability, resolveVideoModelCapability } from './videoModelCapabilityResolver';
 import { assertSandOrigin, assertSandReferenceLayout, mergeSandReferences, sandProfile, sandVariables, sandSite } from './providers/sandVideoContract';
 import { assertSandReferenceSources, prepareBeatApiReferences, prepareSandAssets } from './providers/sandAssetUpload';
 import { assertMagiGatewayOrigin, compileMagiGatewayRequest, magiVideoGateway } from './providers/magiVideoGateways';
@@ -159,12 +166,13 @@ export function annotateCharacterReferences(
   prompt: string,
   items: readonly VideoReferenceItem[],
   imageUrls: readonly string[],
+  imageLabel: (ordinal: number) => string = (ordinal) => `图${ordinal}`,
 ): string {
   const notes = items.flatMap((item) => {
     if (item.kind !== 'character' || !item.label) return [];
     const name = mentionedCharacterName(prompt, item.label);
     const index = imageUrls.indexOf(item.url);
-    return name && index >= 0 ? [`图${index + 1} 是${name}`] : [];
+    return name && index >= 0 ? [`${imageLabel(index + 1)} 是${name}`] : [];
   });
   return notes.length > 0 ? `${prompt}\n\n（角色参考：${notes.join('，')}）` : prompt;
 }
@@ -182,6 +190,7 @@ function annotateVolcengineCharacterBindings(
   prompt: string,
   nodeItems: readonly VideoReferenceItem[],
   references: readonly MediaReference[],
+  referenceLabel?: (kind: MediaReferenceKind, ordinal: number) => string,
 ): string {
   const notes = nodeItems
     .filter((item) => item.provider === 'volcengine' && item.kind === 'character' && item.mediaKind !== 'audio' && item.assetId)
@@ -193,7 +202,9 @@ function annotateVolcengineCharacterBindings(
       if (!imageReference || !audioReference) return [];
       const imageIndex = references.filter((reference) => reference.kind === 'image').indexOf(imageReference) + 1;
       const audioIndex = references.filter((reference) => reference.kind === 'audio').indexOf(audioReference) + 1;
-      return imageIndex > 0 && audioIndex > 0 ? [`图片${imageIndex}中的角色使用音频${audioIndex}的声音，并保持口型与音频同步`] : [];
+      const imageLabel = referenceLabel?.('image', imageIndex) ?? `图片${imageIndex}`;
+      const audioLabel = referenceLabel?.('audio', audioIndex) ?? `音频${audioIndex}`;
+      return imageIndex > 0 && audioIndex > 0 ? [`${imageLabel}中的角色使用${audioLabel}的声音，并保持口型与音频同步`] : [];
     });
   return notes.length > 0 ? `${prompt}\n\n（角色绑定：${[...new Set(notes)].join('；')}。）` : prompt;
 }
@@ -304,11 +315,14 @@ async function resolveVideoReferenceInput(
   nodeId: string | undefined,
   /** 调用方直接给定的参考媒体；排在最前，保证首/尾帧角色按调用方的顺序分配 */
   explicitReferences: readonly MediaReference[] = [],
-  options: { promptFirst?: boolean; preserveDeclaredRoles?: boolean; sortKeyframes?: boolean; klingFrameMode?: 'single' | 'keyframes'; target?: 'remote' | 'local'; apimartModel?: string; frameFields?: boolean; legacyPrompt?: string; provider?: string; suppressWarning?: boolean; preferLocalMedia?: boolean; roleAwareReferences?: boolean; signal?: AbortSignal } = {},
+  options: { promptFirst?: boolean; preserveDeclaredRoles?: boolean; sortKeyframes?: boolean; klingFrameMode?: 'single' | 'keyframes'; target?: 'remote' | 'local'; apimartModel?: string; frameFields?: boolean; legacyPrompt?: string; provider?: string; suppressWarning?: boolean; preferLocalMedia?: boolean; roleAwareReferences?: boolean; metadataOnly?: boolean; signal?: AbortSignal } = {},
 ): Promise<VideoGenerationReferenceInput> {
   const cameraSettings = useAppStore.getState().nodes.find((node) => node.id === nodeId)?.data.cameraSettings;
-  const promptInput = await resolvePromptWithMediaRefs(rawPrompt, { preserveBindings: true, includeScriptImages: true,
-    preferLocalMedia: options.provider === 'volcengine' || options.preferLocalMedia, cameraSettings, signal: options.signal });
+  const promptInput = await resolvePromptWithMediaRefs(rawPrompt, {
+    preserveBindings: !options.metadataOnly, includeScriptImages: true,
+    preferLocalMedia: options.provider === 'volcengine' || options.preferLocalMedia, cameraSettings,
+    metadataOnly: options.metadataOnly, signal: options.signal,
+  });
   options.signal?.throwIfAborted();
   const connected = collectConnectedReferenceMedia(nodeId);
   const nodeItems = resolveVideoNodeReferences(nodeId);
@@ -374,9 +388,15 @@ async function resolveVideoReferenceInput(
   const hasCharacterBindings = promptInput.segments?.some((segment) => typeof segment !== 'string' && segment.character);
   const imageLabel = options.klingFrameMode === 'single' ? () => '首帧图片'
     : options.klingFrameMode === 'keyframes' ? (index: number) => `@frame_${index}` : undefined;
-  const compiledPrompt = options.legacyPrompt !== undefined && !hasCharacterBindings && !promptInput.scriptImagesExpanded
+  const h3References = !options.metadataOnly && !options.klingFrameMode && detectMinimaxH3PromptMode(rawPrompt) === 'ref2va';
+  const referenceLabel = h3References ? (kind: MediaReferenceKind, index: number) =>
+    `<${kind === 'image' ? 'Picture' : kind === 'video' ? 'Video' : 'Audio'} ${index}>` : undefined;
+  const compiledPrompt = options.legacyPrompt !== undefined && !h3References && !hasCharacterBindings && !promptInput.scriptImagesExpanded
     ? options.legacyPrompt
-    : compileVideoReferencePrompt(promptInput, references, { target: options.target, imageLayout, imageLabel });
+    : compileVideoReferencePrompt(promptInput, references, {
+      target: options.target, imageLayout, imageLabel, referenceLabel,
+      appendCharacterNotes: h3References ? appendMinimaxH3VisualText : undefined,
+    });
   const isFrame = (reference: MediaReference) => reference.role === 'first_frame' || reference.role === 'last_frame';
   const noteReferences = imageLayout === 'frame-fields' ? references.filter((reference) => !isFrame(reference))
     : imageLayout === 'frames-first' ? [...references.filter(isFrame), ...references.filter((reference) => !isFrame(reference))] : references;
@@ -385,12 +405,15 @@ async function resolveVideoReferenceInput(
     video: videoUrls.length,
     audio: audioUrls.length,
   });
+  const annotatedPrompt = annotateVolcengineCharacterBindings(
+    annotateCharacterReferences(compiledPrompt, nodeItems, getMediaReferenceUrls(noteReferences, 'image', options.target),
+      referenceLabel ? (index) => referenceLabel('image', index) : undefined),
+    nodeItems, references, referenceLabel,
+  );
   return {
-    prompt: annotateVolcengineCharacterBindings(
-      annotateCharacterReferences(compiledPrompt, nodeItems, getMediaReferenceUrls(noteReferences, 'image', options.target)),
-      nodeItems,
-      references,
-    ),
+    prompt: h3References && annotatedPrompt !== compiledPrompt
+      ? appendMinimaxH3VisualText(compiledPrompt, annotatedPrompt.slice(compiledPrompt.length)) ?? annotatedPrompt
+      : annotatedPrompt,
     imageUrls,
     videoUrls,
     audioUrls,
@@ -438,6 +461,152 @@ export async function hasVideoReferenceContent(params: AIVideoGenParams): Promis
     if (isLocalMediaUrl(url) || isRemoteMediaUrl(url)) return true;
   }
   return false;
+}
+
+interface VideoPromptPolishReference {
+  kind: MediaReferenceKind;
+  role: 'first_frame' | 'last_frame' | `reference_${MediaReferenceKind}`;
+  index: number;
+}
+
+export interface VideoPromptPolishInput {
+  mode: MinimaxH3PromptMode;
+  durationSeconds?: number;
+  references: VideoPromptPolishReference[];
+  refmodCount: number;
+}
+
+/** 只返回润色所需的时长和媒体顺序。文件、链接、角色 ID 和连接配置都留在本地。 */
+export async function resolveVideoPromptPolishInput(
+  params: AIVideoGenParams,
+  signal?: AbortSignal,
+): Promise<VideoPromptPolishInput> {
+  const state = useAppStore.getState();
+  const controls = resolveVideoSubmissionControls(params);
+  const cameraSettings = state.nodes.find((node) => node.id === params.nodeId)?.data.cameraSettings;
+  const shotOptions = { durationSeconds: controls.seedanceDuration, cameraSettings };
+  const workflow = state.workflows.find((item) => item.id === params.workflowId);
+  const input = resolveComfyRefmodMentionInputs({
+    prompt: expandShotlistRowMentions(params.prompt, state.nodes, shotOptions),
+    workflowInputs: params.workflowInputs && Object.fromEntries(Object.entries(params.workflowInputs)
+      .map(([key, value]) => [key, expandShotlistRowMentions(value, state.nodes, shotOptions)])),
+    manual: params.comfyRefmods,
+  });
+  const runningHub = isRunningHubWorkflow(workflow) ? splitRunningHubPrompt(input.prompt) : undefined;
+  const model = params.provider === 'general' ? state.config.generalModels?.find((item) =>
+    item.id === params.model.replace(/^general\//, '')) : undefined;
+  const catalogId = model ? resolveProviderCatalogId(model.providerConfigId, state.config.providers[model.providerConfigId])
+    : params.provider;
+  const metaso = catalogId === 'metaso' && !!model;
+  const tianheFrames = catalogId === 'tianhe' && model?.modelId === 'MiniMax-H3-FL2VA';
+  const transport = getProviderPolicy(catalogId).referenceTransport;
+  const preferLocalMedia = metaso || transport === 'inline-data' || transport === 'request-files';
+  const target = workflow || preferLocalMedia || params.provider === 'runninghub' ? 'local' : 'remote';
+  const collected = await resolveVideoReferenceInput(runningHub?.prompt ?? input.prompt, params.nodeId, params.referenceMedia, {
+    provider: runningHub ? 'runninghub' : params.provider,
+    promptFirst: !!params.workflowId && (!workflow?.adapterType || workflow.adapterType === 'comfyui'),
+    preserveDeclaredRoles: true, sortKeyframes: catalogId === 'libapi', roleAwareReferences: metaso || tianheFrames,
+    preferLocalMedia, target, metadataOnly: true, suppressWarning: true, signal,
+  });
+
+  // 工作流的显式媒体槽独立于正文和自动参考输入，优先按实际槽位识别。
+  const fieldValues = new Map(Object.entries(input.workflowInputs ?? {}));
+  for (const assignment of runningHub?.assignments ?? []) fieldValues.set(assignment.key, assignment.value);
+  const workflowReferences: MediaReference[] = [];
+  for (const { nodeId, type } of workflowInputNodes(workflow)) {
+    if (type !== 'image' && type !== 'video' && type !== 'audio') continue;
+    const value = fieldValues.get(nodeId)?.trim();
+    if (!value) continue;
+    const ref = runningHub ? (await resolvePromptWithMediaRefs(value, { metadataOnly: true, signal })).references
+      .find((item) => item.kind === type) : undefined;
+    const url = ref?.url ?? (await resolveNodeReferencesAsync(value)).trim();
+    signal?.throwIfAborted();
+    if (ref || isLocalMediaUrl(url) || isRemoteMediaUrl(url)) {
+      workflowReferences.push({ kind: type, url, origin: 'prompt', role: type === 'audio' ? 'reference_audio' : 'reference' });
+    }
+  }
+  const resolved = collected.references ?? [];
+  const runningHubModel = !workflow && params.provider === 'runninghub'
+    ? getRunningHubModel(params.model, resolved.some(({ kind }) => kind === 'image')) : undefined;
+  for (const field of runningHubModel?.parameters ?? []) {
+    const kind = field.mediaKind;
+    const raw = params.runninghubModelParameters?.[field.name]?.trim();
+    if (!kind || !raw) continue;
+    const value = parseRunningHubModelParameter(field, raw);
+    for (const url of Array.isArray(value) ? value : typeof value === 'string' ? [value] : []) {
+      if (isLocalMediaUrl(url) || isRemoteMediaUrl(url)) workflowReferences.push({ kind, url, origin: 'prompt',
+        role: runningHubFrameRole(field) ?? (kind === 'audio' ? 'reference_audio' : 'reference') });
+    }
+  }
+  const references = workflowReferences.length ? mergeSandReferences([...workflowReferences, ...resolved]) : resolved;
+  const media = {
+    images: references.filter(({ kind }) => kind === 'image'),
+    videos: references.filter(({ kind }) => kind === 'video'),
+    audios: references.filter(({ kind }) => kind === 'audio'),
+  };
+  const inputMode = resolveCanonicalVideoInputMode(media);
+  const refmodCount = input.comfyRefmods.length;
+  if (inputMode === 'mixed' || (inputMode === 'keyframe' && refmodCount > 0)) {
+    throw new Error('H3 润色请单独选择首尾帧或普通参考素材');
+  }
+  const firstFrames = media.images.filter(({ role }) => role === 'first_frame');
+  const lastFrames = media.images.filter(({ role }) => role === 'last_frame');
+  if (firstFrames.length > 1 || lastFrames.length > 1) throw new Error('H3 润色最多使用一张首帧和一张尾帧');
+  const mode: MinimaxH3PromptMode = inputMode === 'reference' || refmodCount > 0 ? 'ref2va'
+    : firstFrames.length ? lastFrames.length ? 'fl2va' : 'i2va'
+      : lastFrames.length ? 'l2va' : 't2va';
+
+  const modelRef = params.model.includes('/') ? params.model : `${params.provider}/${params.model}`;
+  const capability = workflow ? undefined : resolveVideoModelCapability(modelRef, state.config, controls.seedanceResolution);
+  const operation = resolveCanonicalVideoOperation(media);
+  const automaticDurationOnly = capability?.inputModeCapabilities?.[inputMode]?.automaticDurationOnly === true
+    || capability?.operationCapabilities?.[operation]?.automaticDurationOnly === true;
+  const apiManifest = workflow?.adapterType === 'workflow-api' ? workflow.workflowApi : undefined;
+  const apiDuration = apiManifest?.version === 2 && apiManifest.parameters.duration
+    ? fieldValues.get('workflow::duration') ?? fieldValues.get('duration')
+      ?? apiManifest.parameters.duration.default : undefined;
+  const hubDurations = workflow?.runninghub?.parameters.filter((field) => field.source === 'value'
+    && field.type === 'number' && field.fieldName === 'duration');
+  const hubDuration = hubDurations?.length === 1
+    ? fieldValues.get(runningHubParameterKey(hubDurations[0])) ?? hubDurations[0].defaultValue : undefined;
+  const hubModelDurationField = runningHubModel?.parameters.find((field) => field.name === 'duration' || field.hint === 'duration');
+  const hubModelDuration = hubModelDurationField
+    ? parseRunningHubModelParameter(hubModelDurationField, params.runninghubModelParameters?.[hubModelDurationField.name]) : undefined;
+  const routedDuration = apiManifest?.version === 2 ? apiDuration : hubDuration ?? hubModelDuration;
+  const hasRoutedDuration = typeof routedDuration === 'number' || (typeof routedDuration === 'string' && routedDuration.trim() !== '');
+  const canResolveDuration = apiManifest?.version !== 2 && (params.seedanceDuration !== undefined || params.videoFrames !== undefined
+    || capability?.defaultDuration !== undefined || capability?.automaticDurationValue !== undefined);
+  const duration = hasRoutedDuration ? Number(routedDuration) : canResolveDuration ? resolveCanonicalVideoRequest({
+    model: params.model, provider: params.provider, prompt: '', seedanceDuration: controls.seedanceDuration,
+    videoFps: controls.videoFps, videoFrames: controls.videoFrames,
+  }, {
+    references,
+    // 润色需要复用时长合同。提示词长度、分辨率等完整提交校验仍由生成入口负责。
+    capability: capability && {
+      minDuration: capability.minDuration, maxDuration: capability.maxDuration, durations: capability.durations,
+      defaultDuration: capability.defaultDuration, automaticDurationValue: capability.automaticDurationValue,
+      defaultFrameRate: capability.defaultFrameRate, frameRates: capability.frameRates,
+      inputModeCapabilities: automaticDurationOnly ? { [inputMode]: { automaticDurationOnly } } : undefined,
+    },
+  }).output.durationSeconds : undefined;
+
+  const seen = new Set<string>();
+  const ordinal = { image: 0, video: 0, audio: 0 };
+  const ordered = mode === 'fl2va' ? [...firstFrames, ...lastFrames] : references;
+  return {
+    mode,
+    durationSeconds: duration !== undefined && Number.isFinite(duration) && duration > 0 ? duration : undefined,
+    refmodCount,
+    references: ordered.flatMap((reference): VideoPromptPolishReference[] => {
+      const { kind, role } = reference;
+      const isFrame = kind === 'image' && (role === 'first_frame' || role === 'last_frame');
+      const url = target === 'local' ? reference.url : getMediaReferenceUrl(reference);
+      const key = `${kind}:${isFrame ? role : ''}:${url.trim()}`;
+      if (seen.has(key)) return [];
+      seen.add(key);
+      return [{ kind, role: isFrame ? role : `reference_${kind}`, index: ++ordinal[kind] }];
+    }),
+  };
 }
 
 function assertVideoOperationSupported(
