@@ -9,6 +9,7 @@ import { BATCH_NODE_GAP, BATCH_COLUMNS_RIGHT_OF_SOURCE } from '../../imageBatchL
 import { configValuesEqual } from '../../configPatch';
 import { getNextDisplayId } from '../../../store/store.utils';
 import { animationResultPatch } from '../../animationService';
+import { GOOGLE_NANO_BANANA_3_LAYER_MODE } from '../providers/googleModelManifest';
 
 type Body = Pick<CanvasDocument, 'nodes' | 'edges' | 'groups'>;
 export const nativeMediaOutputArtifactId = (operationId: string, ordinal: number) => `native-media-${operationId}${ordinal ? `-${ordinal}` : ''}`;
@@ -18,6 +19,8 @@ export const nativeMediaOutputNodeId = (record: Pick<NativeMediaTaskRecord, 'ope
 export function buildNativeMediaCollectionCanvas(canvas: CanvasDocument, record: NativeMediaTaskRecord,
   resultRootRef = record.resultRootRef ?? canvas.storageRootRef, tracks?: (NativeMusicTrackMetadata | undefined)[]): Body {
   const results = nativeMediaLocalOutputs(record);
+  const isLayered = record.category === 'image' && record.recovery?.kind === 'general-protocol'
+    && record.recovery.modelId === GOOGLE_NANO_BANANA_3_LAYER_MODE;
   if (!results.length || results[0].category !== record.category) throw new Error('原媒体完整产物集合缺少主结果');
   if (record.resultRootRef && record.resultRootRef !== resultRootRef) throw new Error('原媒体产物主根已变化');
   const matches = canvas.nodes.filter((node) => node && typeof node === 'object' && (node as { id?: unknown }).id === record.nodeId);
@@ -46,10 +49,15 @@ export function buildNativeMediaCollectionCanvas(canvas: CanvasDocument, record:
       artifactId: nativeMediaOutputArtifactId(record.operationId, ordinal), batchGroupId: `${record.apimartImageBatch ? 'native-image' : 'native-media'}-batch-${record.operationId}`,
       ...(ordinal ? { batchCount: 1, displayId: firstDisplayId + ordinal - 1, label: `${sourceData.label || (file.category === 'image' ? '图片' : '媒体')} ${ordinal + 1}`,
         ...(sameCategory ? {} : { role: 'source' }) } : {}),
+      ...(isLayered ? {
+        imageLayer: { index: ordinal, count: results.length },
+        ...(ordinal ? { label: `${sourceData.label || '图片'} · 图层 ${ordinal + 1}` } : {}),
+      } : {}),
       ...(file.musicTrackFile ? tracks?.[ordinal] : {}),
       ...(type === 'ai-animation' ? animationResultPatch(sourceData as unknown as BaseNodeData) : {}),
       status: 'success', error: undefined, mediaTaskState: undefined, mediaTaskStage: undefined, videoTaskState: undefined };
     for (const key of ['filePath', 'assetId', 'mattingMask', 'annotation', 'annotationLayer', 'imageWidth', 'imageHeight']) delete data[key];
+    if (!isLayered) delete data.imageLayer;
     return { ...(ordinal ? {} : structuredClone(source)), id, type, ...(ordinal ? { selected: false,
       position: { x: sourcePosition.x + ((ordinal - 1) % BATCH_COLUMNS_RIGHT_OF_SOURCE + 1) * (width + BATCH_NODE_GAP),
         y: sourcePosition.y + Math.floor((ordinal - 1) / BATCH_COLUMNS_RIGHT_OF_SOURCE) * (height + BATCH_NODE_GAP) } } : {}), data };

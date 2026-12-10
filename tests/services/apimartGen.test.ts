@@ -444,6 +444,27 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe('APIMart image polling', () => {
+  it('网页长图只映射网页技能与分辨率，普通图片保留比例及批量', () => {
+    expect(buildImageCapabilityRequest('apimart/kling-v4-long-image', 'Layout', { resolution: '2K', ratio: '21:9' })?.body)
+      .toEqual({ model: 'kling-v4-long-image', prompt: 'Layout', skill: 'webpage', resolution: '2K', n: 1 });
+    expect(buildImageCapabilityRequest('apimart/kling-v4-image', 'Layout', { resolution: '8K', ratio: '21:9', count: 9 })?.body)
+      .toMatchObject({ size: '21:9', resolution: '8K', n: 9 });
+  });
+
+  it.each(['gemini-nano-banana-3', 'gemini-nano-banana-3-ext'])('posts %s with its actual aspect ratio and count fields', async (model) => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ code: 200, data: [{ task_id: 'fixture-banana' }] }))
+      .mockResolvedValueOnce(jsonResponse({ code: 200, data: { status: 'completed',
+        result: { images: [{ url: ['https://cdn.example/image.png'] }] } } }));
+    vi.stubGlobal('fetch', fetchMock);
+    await generateApimartImagesBatch('fixture', 'https://api.example/v1', model, 'note', '8K', '4:1',
+      { width: 4096, height: 1024 }, ['https://cdn.example/ref.png']);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://api.example/v1/images/generations');
+    const request = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(request).toEqual({ model, prompt: 'note', resolution: '8K', image_urls: ['https://cdn.example/ref.png'],
+      ...(model.endsWith('-ext') ? { aspect_ratio: '4:1' } : { size: '4:1', n: 1 }) });
+  });
+
   it('Grok 官方 2.0 使用稳定响应版本和独立幂等键，保持多图参考顺序', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(jsonResponse({ code: 200, data: [{ task_id: 'grok-image' }] }))
@@ -1014,6 +1035,32 @@ describe('APIMart Seedance 2.5 video', () => {
 
 describe('APIMart 新视频模型', () => {
   beforeEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); });
+
+  it('Kling 4.0 与 Flash 采用不同的档位与帧限制，不套用 Kling v3 的 mode', () => {
+    const url = 'https://cdn.example/a.png';
+    const result = buildApimartSeedanceRequest('kling-v4', 'scene', { resolution: '1080p',
+      duration: 30, firstFrameUrl: url, lastFrameUrl: 'https://cdn.example/end.png' });
+    expect(result).toMatchObject({ model: 'kling-v4', resolution: '1080p', duration: 30, image_with_roles: [
+      { url, role: 'first_frame' }, { url: 'https://cdn.example/end.png', role: 'last_frame' },
+    ] });
+    expect(result).not.toHaveProperty('aspect_ratio');
+    expect(result).not.toHaveProperty('mode');
+    expect(() => buildApimartSeedanceRequest('kling-v4-flash', 'scene', { resolution: '1080p' })).toThrow('分辨率');
+    expect(() => buildApimartSeedanceRequest('kling-v4-flash', 'scene', { firstFrameUrl: url, lastFrameUrl: url })).toThrow('尾帧');
+  });
+
+  it('Zoe 普通生成发送公开的原生字段，分开首尾帧与参考素材', () => {
+    const url = 'https://cdn.example/photo.png';
+    expect(buildApimartSeedanceRequest('apimart-zoe', 'scene', { resolution: '4k', ratio: '16:9',
+      duration: 30, generateAudio: false, firstFrameUrl: url })).toEqual({
+      model: 'apimart-zoe', prompt: 'scene', resolution: '4k', aspect_ratio: '16:9', duration: 30,
+      audio: false, image_with_roles: [{ url, role: 'first_frame' }],
+    });
+    expect(buildApimartSeedanceRequest('apimart-zoe', 'scene', { imageUrls: [url] }))
+      .toMatchObject({ image_urls: [url], omni_reference_task_type: 'reference' });
+    expect(() => buildApimartSeedanceRequest('apimart-zoe', 'scene', { audioUrls: ['https://cdn.example/a.mp3'] }))
+      .toThrow('参考音频不能单独使用');
+  });
 
   it.each(['kling-v3', ...APIMART_UPDATED_VIDEO_MODELS.map((model) => model.id)])('%s 通过 Adapter 提交视频端点并轮询', async (model) => {
     const fetchMock = vi.fn()

@@ -132,6 +132,77 @@ const GOOGLE_IMAGE_LITE_PROTOCOL = googleInteractionProtocol('image', '1K');
 const GOOGLE_OMNI_VIDEO_PROTOCOL = googleInteractionProtocol('video');
 const GOOGLE_PRO_IMAGE_DIMENSIONS = getImageSizePresets('google-gemini-3-pro');
 
+// https://ai.google.dev/gemini-api/docs/generate-content/image-generation#aspect-ratios-and-image-size
+const GOOGLE_NANO_BANANA_3_SIZES = ['1K', '2K', '4K', '8K'];
+const GOOGLE_NANO_BANANA_3_BASE_PIXELS = {
+  '1:1': [1024, 1024, 2048, 2048], '1:4': [512, 2048, 1024, 4096],
+  '1:8': [352, 2816, 704, 5632], '2:3': [832, 1248, 1664, 2496],
+  '3:2': [1248, 832, 2496, 1664], '3:4': [864, 1152, 1752, 2336],
+  '4:1': [2048, 512, 4096, 1024], '4:3': [1152, 864, 2336, 1752],
+  '4:5': [895, 1120, 1817, 2272], '5:4': [1120, 895, 2272, 1817],
+  '8:1': [2816, 352, 5632, 704], '9:16': [756, 1344, 1530, 2720],
+  '16:9': [1344, 756, 2720, 1530], '21:9': [1493, 640, 3061, 1312],
+} as const;
+const GOOGLE_NANO_BANANA_3_DIMENSIONS = Object.fromEntries(
+  GOOGLE_NANO_BANANA_3_SIZES.map((size, index) => [size, Object.fromEntries(
+    Object.entries(GOOGLE_NANO_BANANA_3_BASE_PIXELS).map(([ratio, [w1, h1, w2, h2]]) => [
+      ratio, (index === 0 ? [w1, h1] : [w2 * 2 ** (index - 1), h2 * 2 ** (index - 1)]) as [number, number],
+    ]),
+  )]),
+);
+
+const GOOGLE_NANO_BANANA_3_PROTOCOL: NormalizedModelExecutionProtocol = {
+  version: 2,
+  mode: 'sync',
+  auth: GOOGLE_API_KEY_AUTH,
+  submit: {
+    method: 'POST',
+    path: '/v1beta/models/{{model}}:generateContent',
+    pathMode: 'origin',
+    bodyEncoding: 'json',
+    body: {
+      contents: [{ role: 'user', parts: '{{googleImageParts}}' }],
+      generationConfig: {
+        responseModalities: ['IMAGE'],
+        imageConfig: { aspectRatio: '{{aspectRatio}}', imageSize: '{{imageSize}}', background: '{{imageBackground}}' },
+        // The provider defaults to JPEG for opaque outputs. Keep the response MIME and bytes aligned.
+        responseFormat: { image: { mimeType: 'IMAGE_PNG' } },
+      },
+    },
+  },
+  response: {
+    type: 'json',
+    result: { base64Path: 'candidates.*.content.parts.*.inlineData.data', mimeType: 'image/png' },
+    errorPath: 'error.message',
+  },
+};
+
+export const GOOGLE_NANO_BANANA_3_LAYER_MODE = 'gemini-nano-banana-3-layers';
+export const GOOGLE_LAYER_INSTRUCTION = 'Decompose the input into 3–6 full-canvas registered PNG layers in back-to-front order. Return the fully inpainted opaque background first, then isolated foreground layers with transparent backgrounds. Keep the original positions, scale, and canvas size; do not crop or recenter any layer.';
+const GOOGLE_NANO_BANANA_3_LAYERS_PROTOCOL: NormalizedModelExecutionProtocol = {
+  ...GOOGLE_NANO_BANANA_3_PROTOCOL,
+  submit: {
+    ...GOOGLE_NANO_BANANA_3_PROTOCOL.submit,
+    // This catalog choice is a local workflow alias; on the wire it is the same official model.
+    path: '/v1beta/models/gemini-nano-banana-3:generateContent',
+    body: {
+      systemInstruction: { parts: [{ text: GOOGLE_LAYER_INSTRUCTION }] },
+      contents: [{ role: 'user', parts: '{{googleImageParts}}' }],
+      generationConfig: {
+        responseModalities: ['TEXT', 'IMAGE'],
+        thinkingConfig: { thinkingLevel: 'HIGH', includeThoughts: false },
+        imageConfig: { aspectRatio: '{{aspectRatio}}', imageSize: '{{imageSize}}', background: 'AUTO' },
+        responseFormat: { image: { mimeType: 'IMAGE_PNG' } },
+      },
+    },
+  },
+  response: {
+    type: 'json',
+    result: { base64Path: 'candidates.0.content.parts.*.inlineData.data', mimeType: 'image/png' },
+    errorPath: 'error.message',
+  },
+};
+
 export const GOOGLE_MODEL_MANIFEST: readonly ProviderModelSelection[] = [
   {
     id: 'gemini-3.6-flash',
@@ -178,6 +249,44 @@ export const GOOGLE_MODEL_MANIFEST: readonly ProviderModelSelection[] = [
       protocol,
     },
   })),
+  {
+    id: 'gemini-nano-banana-3',
+    name: 'Gemini Nano Banana 3',
+    category: 'image',
+    provider: 'google',
+    description: 'Google 官方文生图和参考图编辑模型，支持 8K 与透明背景',
+    imageCapability: {
+      resolutions: GOOGLE_NANO_BANANA_3_SIZES,
+      defaultResolution: '1K',
+      ratios: Object.keys(GOOGLE_NANO_BANANA_3_BASE_PIXELS),
+      defaultRatio: '1:1',
+      dimensionPresets: GOOGLE_NANO_BANANA_3_DIMENSIONS,
+      backgrounds: ['AUTO', 'OPAQUE', 'TRANSPARENT'],
+      defaultBackground: 'AUTO',
+      supportsBatch: false,
+      maxBatchCount: 1,
+      supportsImageReference: true,
+      maxImageReferences: 14,
+      supportsDataUrlReference: true,
+    },
+    executionProfile: { preset: 'custom', protocol: GOOGLE_NANO_BANANA_3_PROTOCOL },
+  },
+  {
+    id: GOOGLE_NANO_BANANA_3_LAYER_MODE,
+    name: 'Gemini Nano Banana 3（分层编辑）',
+    category: 'image',
+    provider: 'google',
+    description: '对一张参考图拆分背景和前景，可在合成编辑器中调整图层',
+    imageCapability: {
+      // Keep 3–6 simultaneous layers within the editor's local source-image budget.
+      resolutions: ['1K', '2K'], defaultResolution: '1K',
+      ratios: Object.keys(GOOGLE_NANO_BANANA_3_BASE_PIXELS), defaultRatio: '1:1',
+      dimensionPresets: GOOGLE_NANO_BANANA_3_DIMENSIONS,
+      supportsBatch: false, maxBatchCount: 1, outputCountRange: { min: 3, max: 6 },
+      supportsImageReference: true, minImageReferences: 1, maxImageReferences: 1, supportsDataUrlReference: true,
+    },
+    executionProfile: { preset: 'custom', protocol: GOOGLE_NANO_BANANA_3_LAYERS_PROTOCOL },
+  },
   {
     id: 'gemini-omni-flash-preview',
     name: 'Gemini Omni Flash Video（文生视频）',

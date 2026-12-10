@@ -9,13 +9,18 @@ import {
   validateModelExecutionProtocol,
 } from '../../src/services/ai/modelProtocol';
 import { getProviderDefinition } from '../../src/services/ai/providerCatalogService';
+import { resolveImageOutputsPerJob } from '../../src/services/ai/mediaModelCapabilities';
 import {
   GOOGLE_GEMINI_BASE_URL,
+  GOOGLE_LAYER_INSTRUCTION,
   GOOGLE_MODEL_MANIFEST,
+  GOOGLE_NANO_BANANA_3_LAYER_MODE,
 } from '../../src/services/ai/providers/googleModelManifest';
 import type { ModelExecutionProtocol } from '../../src/types/aiTypes';
-import { assertModelCapabilityProtocol } from '../../src/services/ai/modelCapabilityValidation';
-import { resolveImageTemplateDimensions } from '../../src/services/ai/imageModelTemplates';
+import { assertConfiguredImageReferences, assertImageOutputCount, assertModelCapabilityProtocol } from '../../src/services/ai/modelCapabilityValidation';
+import { buildGoogleImageParts, resolveImageTemplateDimensions } from '../../src/services/ai/imageModelTemplates';
+import { selectRegisteredImageLayers } from '../../src/components/nodes/shared/image/composer/registeredImageLayers';
+import type { BaseNodeData } from '../../src/types';
 
 function protocolFor(modelId: string): ModelExecutionProtocol {
   const protocol = GOOGLE_MODEL_MANIFEST.find((model) => model.id === modelId)
@@ -46,6 +51,8 @@ describe('Google Gemini 官方模型清单', () => {
     expect(GOOGLE_MODEL_MANIFEST.map((model) => model.category)).toEqual([
       'text',
       'text',
+      'image',
+      'image',
       'image',
       'image',
       'image',
@@ -197,5 +204,110 @@ describe('Google Gemini 官方模型清单', () => {
       },
     })).rejects.toThrow('结果下载地址与厂商连接地址不同源');
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses the official Nano Banana 3 ID with 8K, transparency, and inline references', async () => {
+    const modelId = 'gemini-nano-banana-3';
+    const model = GOOGLE_MODEL_MANIFEST.find((entry) => entry.id === modelId)!;
+    expect(model).toMatchObject({
+      provider: 'google', category: 'image',
+      imageCapability: {
+        resolutions: ['1K', '2K', '4K', '8K'],
+        supportsImageReference: true, supportsDataUrlReference: true, maxImageReferences: 14,
+      },
+    });
+    expect(() => assertModelCapabilityProtocol(model)).not.toThrow();
+    expect(resolveImageTemplateDimensions(model.imageCapability, '8K', '16:9'))
+      .toEqual({ width: 10880, height: 6120 });
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({
+      candidates: [{ content: { parts: [
+        { inlineData: { mimeType: 'image/png', data: 'AAECAw==' } },
+      ] } }],
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const input = {
+      baseUrl: GOOGLE_GEMINI_BASE_URL,
+      protocol: protocolFor(modelId),
+      variables: {
+        model: modelId,
+        imageSize: '8K',
+        aspectRatio: '16:9',
+        imageBackground: 'TRANSPARENT',
+        googleImageParts: buildGoogleImageParts('Edit the reference', ['data:image/png;base64,AAECAw==']),
+      },
+    };
+    expect(previewModelProtocolRequest(input)).toMatchObject({
+      method: 'POST',
+      relativeUrl: '/v1beta/models/gemini-nano-banana-3:generateContent',
+      headers: { 'x-goog-api-key': '********' },
+      body: {
+        contents: [{ role: 'user', parts: [
+          { text: 'Edit the reference' },
+          { inlineData: { mimeType: 'image/png', data: 'AAECAw==' } },
+        ] }],
+        generationConfig: {
+          imageConfig: { aspectRatio: '16:9', imageSize: '8K', background: 'TRANSPARENT' },
+          responseFormat: { image: { mimeType: 'IMAGE_PNG' } },
+        },
+      },
+    });
+    const result = await submitModelProtocol({ ...input, apiKey: 'test-key' });
+    expect(result.urls).toEqual(['data:image/png;base64,AAECAw==']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent',
+    );
+  });
+
+  it('decomposes only via the opt-in alias and delivers the provider z-order intact', async () => {
+    const model = GOOGLE_MODEL_MANIFEST.find((entry) => entry.id === GOOGLE_NANO_BANANA_3_LAYER_MODE)!;
+    expect(() => assertModelCapabilityProtocol(model)).not.toThrow();
+    const capability = model.imageCapability!;
+    expect(resolveImageOutputsPerJob(`google/${model.id}`, 'google', { providers: {} })).toBe(3);
+    expect(resolveImageOutputsPerJob('google/gemini-nano-banana-3', 'google', { providers: {} })).toBe(1);
+    expect(() => assertConfiguredImageReferences(capability, 0)).toThrow();
+    expect(() => assertConfiguredImageReferences(capability, 2)).toThrow();
+    expect(() => assertImageOutputCount(capability.outputCountRange, 2)).toThrow();
+    expect(() => assertImageOutputCount(capability.outputCountRange, 7)).toThrow();
+    // Valid 1×1 JPEG background, plus PNG foregrounds with alpha 128 and 0.
+    const layerData = [
+      ['image/jpeg', '/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD50ooor8MP9Uz/2Q=='],
+      ['image/png', 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOQq7jTAAAEHQHznLKrNgAAAABJRU5ErkJggg=='],
+      ['image/png', 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOQq7jDAAADnQFzajaX4QAAAABJRU5ErkJggg=='],
+    ];
+    const [background, foreground1, foreground2] = layerData.map(([mimeType, data]) => ({ inlineData: { mimeType, data } }));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({
+      candidates: [
+        { content: { parts: [{ ...foreground1, thought: true }, { text: 'background first' },
+          background, foreground1, { text: 'the final foreground' }, foreground2] } },
+        { content: { parts: [{ inlineData: { data: 'BA==', mimeType: 'image/png' } }] } },
+      ],
+    })));
+    const input = {
+      baseUrl: GOOGLE_GEMINI_BASE_URL,
+      protocol: protocolFor(model.id),
+      variables: {
+        model: model.id, imageSize: '1K', aspectRatio: '16:9',
+        googleImageParts: buildGoogleImageParts('Separate the mug and plant', ['data:image/png;base64,AA==']),
+      },
+    };
+    expect(previewModelProtocolRequest(input)).toMatchObject({
+      relativeUrl: '/v1beta/models/gemini-nano-banana-3:generateContent',
+      body: { systemInstruction: { parts: [{ text: GOOGLE_LAYER_INSTRUCTION }] }, generationConfig: {
+        thinkingConfig: { includeThoughts: false },
+        imageConfig: { imageSize: '1K', aspectRatio: '16:9', background: 'AUTO' },
+        responseFormat: { image: { mimeType: 'IMAGE_PNG' } },
+      } },
+    });
+    const result = await submitModelProtocol({ ...input, apiKey: 'test-key' });
+    expect(result.urls).toEqual(layerData.map(([mimeType, data]) => `data:${mimeType};base64,${data}`));
+    expect(() => assertImageOutputCount(capability.outputCountRange, result.urls!.length)).not.toThrow();
+    const group = result.urls!.map((imageUrl, index) => ({ data: {
+      label: 'Layer', type: 'ai-image', status: 'success',
+      batchGroupId: 'image-layers:test', imageUrl, imageLayer: { index, count: 3 },
+    } satisfies BaseNodeData }));
+    expect(selectRegisteredImageLayers(group[1].data, [group[2], group[0], group[1]])).toEqual(result.urls);
+    expect(selectRegisteredImageLayers(group[1].data, group.slice(1))).toEqual([]);
+    expect(selectRegisteredImageLayers(group[1].data, [...group, group[1]])).toEqual([]);
   });
 });

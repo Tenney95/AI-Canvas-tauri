@@ -48,6 +48,8 @@ import { getProviderDefinition, resolveCccGeminiImageExecutionProfile, resolveKl
 import { getProviderPolicy } from './providerPolicies';
 import { resolveBuiltInImageRequestContract, validateBuiltInImageResponse } from './imageRequestContracts';
 import { buildGoogleImageParts, resolveImageTemplateDimensions } from './imageModelTemplates';
+import { GOOGLE_NANO_BANANA_3_LAYER_MODE } from './providers/googleModelManifest';
+import { assertBeatapiBuiltInBaseUrl, assertBeatapiImageReferences } from './providers/beatapiModelManifest';
 import { assertToapisImageInput, resolveToapisImageModelContract, toapisImageReferences } from './providers/toapisModelManifest';
 import { assertLibapiImageInput, libapiImageExecutionProfile, libapiImageVariables, usesLibapiModelProtocol } from './providers/libapiModelManifest';
 import { RELAYON_IMAGE_REFERENCE_LIMIT, relayonImageVariables, resolveRelayonImageExecutionProfile, resolveRelayonImageModelContract, usesRelayonImageFileUpload, usesRelayonModelProtocol } from './providers/relayonModelManifest';
@@ -452,6 +454,10 @@ async function runImageBatch(
   const submissionProjectId = state.currentProjectId;
   const modelName = generalModel?.modelId ?? extractModelName(model, provider);
   const providerDefinition = getProviderDefinition(connectionId, providerConfig);
+  if (!params.workflowId && providerDefinition?.id === 'beatapi') {
+    assertBeatapiBuiltInBaseUrl(modelName, providerConfig?.baseUrl || providerDefinition.defaultBaseUrl);
+  }
+  const usesGoogleLayers = !params.workflowId && providerDefinition?.id === 'google' && modelName === GOOGLE_NANO_BANANA_3_LAYER_MODE;
   const isLibapi = !params.workflowId && providerDefinition?.id === 'libapi';
   const usesVolcengineTos = !params.workflowId && providerDefinition?.id === 'volcengine';
   const referencesUseRequestFiles = !params.workflowId
@@ -508,7 +514,7 @@ async function runImageBatch(
   const imageOutput = resolveConfiguredImageOutput(parameterCapability, params);
   const outputCapability = resolveImageOutputCapability(parameterCapability, imageOutput.imageOutputFormat);
   const klingContract = isKlingImage ? resolveKlingModelContract(modelName, effectiveProfile) : undefined;
-  const styleMasterUrl = characterWorkbench || standaloneCandidate || klingContract?.acceptsProjectStyleImage === false ? null : getProjectStyleMasterUrl();
+  const styleMasterUrl = characterWorkbench || standaloneCandidate || usesGoogleLayers || klingContract?.acceptsProjectStyleImage === false ? null : getProjectStyleMasterUrl();
   // 先拒绝调用参数、连线及风格母图；@图片沿用原解析器，汇总后在上传/POST前再次校验。
   const textOnlyFormat = imageOutput.imageOutputFormat && parameterCapability?.textOnlyOutputFormats?.includes(imageOutput.imageOutputFormat);
   const hasAdditionalImage = textOnlyFormat && (styleMasterUrl
@@ -629,6 +635,7 @@ async function runImageBatch(
     allImageUrls = mergeImageUrls([styleMasterUrl], contentImageUrls);
     styleAsFirst = true;
   }
+  if (!params.workflowId && providerDefinition?.id === 'beatapi') assertBeatapiImageReferences(modelName, allImageUrls);
 
   const referenceMedia = runninghubMedia ? mergeMediaReferences(
     allImageUrls.map((url): MediaReference => ({ kind: 'image', url, origin: 'connection', role: 'reference' })),
@@ -926,6 +933,7 @@ async function runImageBatch(
       if (results.length === 0) throw new Error('图片生成返回结果为空');
       return {
         requestedCount,
+        ...(usesGoogleLayers ? { layeredImageOutput: true } : {}),
         ...(imageOutputCountRange ? { expectedOutputCount: results.length }
           : outputsPerJob > 1 ? { expectedOutputCount: outputsPerJob } : {}),
         results,

@@ -358,7 +358,7 @@ export function useProtocolTrial({
         if (gateway) assertMagiGatewayOrigin(gateway, baseUrl.trim());
         const currentProtocol = sand ? sandProtocolFor(sand.id)
           : gateway ? magiGatewayProtocol(gateway, activeTestScenario === 'keyframe' ? 'image-to-video'
-            : activeTestScenario === 'reference' ? 'reference-to-video' : 'text-to-video')
+            : activeTestScenario === 'reference' ? 'reference-to-video' : 'text-to-video', model.id)
           : resolveProtocolTestRunDraft(
           preset, protocol, protocolJson, invalidFormFieldsRef.current.size > 0,
         );

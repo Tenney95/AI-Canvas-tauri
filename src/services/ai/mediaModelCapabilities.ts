@@ -65,6 +65,10 @@ export interface ImageCapability extends ImageModelCapability {
   /** 厂商公布的实际像素映射；未声明时沿用短边换算。 */
   dimensionPresets?: Record<string, Record<string, readonly [number, number]>>;
   ratioField?: 'size' | 'aspect_ratio';
+  /** 协议不接受 n；由适配器按单张任务执行。 */
+  omitNativeCount?: boolean;
+  /** 长图模式的高度随内容确定，不发送宽高比字段。 */
+  omitNativeRatio?: boolean;
   staticFields?: Record<string, unknown>;
   requestHeaders?: Record<string, string>;
   supportsIdempotency?: boolean;
@@ -310,6 +314,27 @@ const APIMART_MAI_27_DIMENSIONS = {
 
 // APIMart 的同名中转模型合同独立于火山等直连能力，避免覆盖其像素表。
 const APIMART_IMAGE_CAPABILITIES: Record<string, ImageCapability> = {
+  // https://docs.apimart.ai/en/api-reference/images/kling-v4-image/generation
+  'kling-v4-image': {
+    modelId: 'kling-v4-image', resolutionStyle: 'K', resolutions: ['2K', '4K', '8K'], defaultResolution: '2K',
+    ratios: ['auto', ...COMMON_RATIOS, '21:9'], defaultRatio: 'auto',
+    supportsImageReference: true, maxImageReferences: 10, supportsDataUrlReference: false,
+    supportsBatch: true, maxBatchCount: 9,
+  },
+  // https://apimart.ai/model/kling-image-4-0-long-image
+  'kling-v4-long-image': {
+    modelId: 'kling-v4-long-image', resolutionStyle: 'K', resolutions: ['1K', '2K'], defaultResolution: '1K',
+    supportsImageReference: false, supportsBatch: false, maxBatchCount: 1,
+    omitNativeRatio: true, staticFields: { skill: 'webpage' },
+  },
+  // https://docs.apimart.ai/en/api-reference/images/gemini-nano-banana-3/generation
+  ...Object.fromEntries(['gemini-nano-banana-3', 'gemini-nano-banana-3-ext'].map((modelId) => [modelId, {
+    modelId, resolutionStyle: 'K', resolutions: ['1K', '2K', '4K', '8K'], defaultResolution: '1K',
+    ratios: ['auto', ...COMMON_RATIOS, '4:5', '5:4', '21:9', ...APIMART_NANO_BANANA_21_EXTREME_RATIOS], defaultRatio: 'auto',
+    supportsImageReference: true, maxImageReferences: 14, supportsDataUrlReference: true,
+    supportsBatch: false, maxBatchCount: 1, backgrounds: ['auto', 'opaque', 'transparent'],
+    ...(modelId.endsWith('-ext') ? { ratioField: 'aspect_ratio', omitNativeCount: true } : {}),
+  } satisfies ImageCapability])),
   // https://apimart.ai/zh/model/seedream-5-5
   'seedream-5-5': {
     modelId: 'seedream-5-5', resolutionStyle: 'K', resolutions: ['1K', '1.5K', '2K'], defaultResolution: '2K',
@@ -483,7 +508,8 @@ export function resolveImageOutputsPerJob(
     ?? (definition?.id === 'kling' ? definition.models?.find((item) => item.id === modelId)?.executionProfile : undefined);
   const kling = definition?.id === 'kling' ? resolveKlingModelContract(modelId, profile) : undefined;
   if (kling?.category === 'image' && modelId === 'kling-image-4.0-series') return 10;
-  const range = kling?.imageCapability?.outputCountRange ?? generalModel?.imageCapability?.outputCountRange;
+  const range = kling?.imageCapability?.outputCountRange ?? generalModel?.imageCapability?.outputCountRange
+    ?? (definition?.id === 'google' ? definition.models?.find((item) => item.id === modelId)?.imageCapability?.outputCountRange : undefined);
   if (range) return range.min;
   return definition?.id === 'relayonapi' ? getRelayonImageOutputsPerJob(modelId, profile) : 1;
 }
@@ -688,8 +714,8 @@ export function buildImageCapabilityRequest(
     ...capability.staticFields,
     model: capability.modelId,
     prompt,
-    n: requestedCount,
-    [capability.ratioField ?? 'size']: ratio,
+    ...(capability.omitNativeCount ? {} : { n: requestedCount }),
+    ...(capability.omitNativeRatio ? {} : { [capability.ratioField ?? 'size']: ratio }),
   };
   const imageQuality = resolveConfiguredImageQuality(capability, params.imageQuality);
   if (imageQuality !== undefined) body.quality = imageQuality;

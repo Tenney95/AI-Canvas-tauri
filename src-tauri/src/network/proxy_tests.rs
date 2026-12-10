@@ -33,6 +33,9 @@ fn magi_gateway_task_transport_is_scoped_to_model_routes() {
         ("https://api.beatapi.io/v1/videos/tasks", "POST"),
         ("https://api.beatapi.io/v1/tasks/task_7Qm2Xc9LpR4vT8sKa1Nf6YbH3eWdJ0uZ", "GET"),
         ("https://api.nereo.io/api/v1/sand/magi-2/image-to-video", "POST"),
+        ("https://api.nereo.io/api/v1/alibaba/happywan-1.0/text-to-video", "POST"),
+        ("https://api.nereo.io/api/v1/alibaba/happywan-1.0-prime/image-to-video", "POST"),
+        ("https://api.nereo.io/api/v1/alibaba/happywan-1.0-prime/reference-to-video", "POST"),
         ("https://api.nereo.io/api/v1/requests/7c1k2n0q8x4m3v9d5a6b/status", "GET"),
     ] {
         let mut request = test_request(url.into(), method);
@@ -46,6 +49,15 @@ fn magi_gateway_task_transport_is_scoped_to_model_routes() {
     assert!(!is_magi_gateway_task_request(&test_request(
         "https://api.higgsfield.ai.example/requests/71b37e19-ccd8-4e43-b015-3644b596c348/status".into(), "GET"
     )));
+    for url in [
+        "https://api.nereo.io/api/v1/alibaba/happywan-1.0-prime/video-edit",
+        "https://api.nereo.io/api/v1/alibaba/happywan-preview/text-to-video",
+        "https://api.higgsfield.ai/alibaba/happywan-1.0/text-to-video",
+    ] {
+        let mut request = test_request(url.into(), "POST");
+        request.magi_gateway = true;
+        assert!(!is_magi_gateway_task_request(&request));
+    }
 }
 
 #[tokio::test]

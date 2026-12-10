@@ -173,6 +173,23 @@ export async function buildRunningHubModelRequest(
   }
   // 标准模型的流式/内联 Base64 产物不能冒充统一 URL 异步合同。
   if (body.stream === true || body.enable_base64_output === true) throw new Error('当前节点使用异步 URL 结果，请关闭流式和 Base64 输出');
+  if (/^alibaba\/happywan-(?:standard|prime)\//.test(model.id)) {
+    if (model.operation === 'image-to-video' && !body.firstFrameUrl && !body.lastFrameUrl) {
+      throw new Error('HappyWan 图生视频需要至少一张首帧或尾帧图片');
+    }
+    if (model.operation === 'reference-to-video') {
+      const hasVideo = Array.isArray(body.videoUrls) && body.videoUrls.length > 0;
+      const hasMedia = [body.imageUrls, body.videoUrls, body.audioUrls].some((value) => Array.isArray(value) && value.length > 0);
+      if (!hasMedia) throw new Error('HappyWan 参考生视频需要至少一份参考素材');
+      if ((body.referenceTaskType === 'edit' || body.referenceTaskType === 'extend') && !hasVideo) {
+        throw new Error('HappyWan 编辑或续写需要参考视频');
+      }
+    }
+  }
+  if (model.id === 'kling-v4/omni-video') {
+    const count = [body.imageUrls, body.videoUrl].reduce<number>((sum, value) => sum + (Array.isArray(value) ? value.length : 0), 0);
+    if (count > 15) throw new Error('可灵 4.0 全能视频最多接收 15 份参考素材');
+  }
   if (model.id.includes('doubao-seed-audio')
     && (body.image_url || body.imageUrl)
     && (body.audio_url || (Array.isArray(body.audioUrls) && body.audioUrls.length > 0))) {

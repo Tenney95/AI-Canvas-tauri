@@ -47,7 +47,7 @@ export interface ApimartSeedanceCapability {
   omniVariant?: 'flash' | 'ext' | 'preview' | 'flash-1.2' | 'ext-1.2';
   durationMode?: 'automatic' | 'without-video';
   requestVariant?: 'flux3' | 'happyhorse' | 'wan3' | 'kling-v3' | 'kling-turbo' | 'pixverse' | 'grok'
-    | 'h3' | 'magi' | 'happywan' | 'seedance-flash';
+    | 'h3' | 'magi' | 'happywan' | 'seedance-flash' | 'zoe' | 'kling-v4';
   inputConstraints?: VideoModelCapability['inputConstraints'];
   inputModeCapabilities?: VideoModelCapability['inputModeCapabilities'];
   operationCapabilities?: VideoModelCapability['operationCapabilities'];
@@ -215,6 +215,35 @@ const H3_REFERENCE_CONSTRAINTS = {
   referenceAudio: { durationSeconds: { min: 2, max: 15 }, totalDurationSeconds: { max: 15 } },
 };
 const NEW_VIDEO_CAPABILITIES: Record<string, ApimartSeedanceCapability> = {
+  // https://apimart.ai/model/kling-4-0 and https://apimart.ai/model/kling-4-0-flash
+  ...Object.fromEntries(['kling-v4', 'kling-v4-flash'].map((modelId) => {
+    const flash = modelId.endsWith('-flash');
+    return [modelId, {
+      ...NEW_VIDEO_BASE, modelId, requestVariant: 'kling-v4',
+      resolutions: flash ? ['720p'] : ['720p', '1080p'], defaultResolution: '720p',
+      ratios: ['16:9', '9:16', '1:1', '21:9', 'auto'], defaultRatio: '16:9',
+      minDuration: 3, maxDuration: flash ? 20 : 30,
+      operations: ['text-to-video', 'image-to-video', 'video-to-video'], imageWithRoles: true,
+      inputModeCapabilities: { keyframe: { ratioFromFirstFrame: true },
+        text: { ratios: ['16:9', '9:16', '1:1', '21:9'] } },
+      maxImageReferences: 10, maxVideoReferences: 5, maxAudioReferences: 0,
+      inputConstraints: { referenceVideo: { durationSeconds: { min: 3, max: flash ? 20 : 30 },
+        totalDurationSeconds: { max: flash ? 20 : 30 } } },
+    } satisfies ApimartSeedanceCapability];
+  })),
+  // https://apimart.ai/model/apimart-zoe — 仅普通生成；草稿、转正式与编辑不复用此合同。
+  'apimart-zoe': {
+    ...NEW_VIDEO_BASE, modelId: 'apimart-zoe', requestVariant: 'zoe',
+    resolutions: ['480p', '720p', '1080p', '2k', '4k'], defaultResolution: '720p',
+    ratios: COMMON_RATIOS, defaultRatio: '16:9', minDuration: 4, maxDuration: 30, automaticDurationValue: -1,
+    operations: ['text-to-video', 'image-to-video', 'video-to-video'],
+    imageWithRoles: true, audioField: 'audio', allowsAudioOnly: false,
+    maxImageReferences: 30, maxVideoReferences: 10, maxAudioReferences: 10,
+    inputConstraints: { promptMinCharacters: 1,
+      referenceVideo: { width: { min: 300, max: 6000 }, durationSeconds: { min: 1.8, max: 15.2 } },
+      referenceAudio: { durationSeconds: { min: 1.8, max: 15.2 }, totalDurationSeconds: { max: 30.2 } },
+    },
+  },
   'minimax-h3-lite': {
     ...createApimartMiniMaxH3Capability('MiniMax-H3-Lite'), requestVariant: 'h3',
     resolutions: ['480P', '768P'], defaultResolution: '768P',
@@ -324,6 +353,9 @@ export const APIMART_VIDEO_CATALOG_ADDITIONS: readonly ProviderModelSelection[] 
   ['MiniMax-H3-Lite', 'MiniMax H3 Lite', '480P/768P，4–15 秒，支持首尾帧与多模态参考'],
   ['MiniMax-H3-Max', 'MiniMax H3 Max', '480P/768P/1080P，5–15 秒，支持首尾帧与多模态参考'],
   ['magi-2', 'MAGI-2', '1080p，4–30 秒，支持首尾帧与图片、视频和音频参考'],
+  ['apimart-zoe', 'APIMart Zoe', '最高 4K，4–30 秒，支持首尾帧和多模态参考'],
+  ['kling-v4', 'Kling 4.0', '720p/1080p，3–30 秒，支持首尾帧及图片、视频参考'],
+  ['kling-v4-flash', 'Kling 4.0 Flash', '720p，3–20 秒，支持首帧及图片、视频参考'],
   ['seedance-2-5-flash', 'Seedance 2.5 Flash', '480p/720p，4–30 秒或自动时长，支持首尾帧与多模态参考'],
   ['happywan', 'HappyWan Standard', '480P/720P/1080P，2–45 秒，支持首尾帧与多模态参考'],
   ['happywan-prime', 'HappyWan Prime', '480P/720P/1080P，2–45 秒，支持首尾帧与多模态参考'],
@@ -533,10 +565,11 @@ function buildUpdatedVideoRequest(
   const last = params.lastFrameUrl?.trim() || lastRoles[0]?.url.trim();
   const hasFrames = Boolean(first || last);
   if (last && !first && variant !== 'happywan') throw new Error('尾帧必须同时提供首帧');
-  if (hasFrames && !['happyhorse', 'wan3', 'kling-v3', 'kling-turbo', 'pixverse', 'h3', 'magi', 'happywan', 'seedance-flash'].includes(variant ?? '')) {
+  if (hasFrames && !['happyhorse', 'wan3', 'kling-v3', 'kling-turbo', 'pixverse', 'h3', 'magi', 'happywan', 'seedance-flash', 'zoe', 'kling-v4'].includes(variant ?? '')) {
     throw new Error('该模型不支持显式首尾帧');
   }
   if (last && (variant === 'happyhorse' || variant === 'kling-turbo')) throw new Error('该模型仅支持首帧，不支持尾帧');
+  if (last && capability.modelId === 'kling-v4-flash') throw new Error('Kling 4.0 Flash 仅支持首帧，不支持尾帧');
   if (hasFrames && (images.length || videos.length || audios.length)) throw new Error('首尾帧与参考素材不能同时使用');
   if (images.length > capability.maxImageReferences) throw new Error(`最多支持 ${capability.maxImageReferences} 张参考图`);
   if (videos.length > (capability.maxVideoReferences ?? 0)) throw new Error(`最多支持 ${capability.maxVideoReferences ?? 0} 个参考视频`);
@@ -544,7 +577,8 @@ function buildUpdatedVideoRequest(
   if (params.operation && !capability.operations.includes(params.operation)) throw new Error(`该模型不支持 ${params.operation}`);
   const allUrls = [...images, ...videos, ...audios, ...(first ? [first] : []), ...(last ? [last] : [])];
   if (allUrls.some((url) => !isRemoteMediaUrl(url))) throw new Error('参考素材必须是可访问的 HTTP/HTTPS URL');
-  const requiresPrompt = variant === 'kling-v3' || variant === 'pixverse' || variant === 'h3' || variant === 'magi' || variant === 'seedance-flash'
+  const requiresPrompt = variant === 'kling-v3' || variant === 'pixverse' || variant === 'h3' || variant === 'magi' || variant === 'seedance-flash' || variant === 'zoe'
+    || (variant === 'kling-v4' && !hasFrames)
     || (variant === 'happyhorse' && !first) || !allUrls.length;
   if (!prompt.trim() && requiresPrompt) throw new Error('提示词不能为空');
   const resolutionInput = params.resolution?.toLowerCase();
@@ -573,13 +607,16 @@ function buildUpdatedVideoRequest(
     if (videos.length) body.video_urls = videos;
     if (audios.length) body.audio_urls = audios;
     body.watermark = params.watermark ?? false;
-  } else if (variant === 'magi' || variant === 'happywan' || variant === 'seedance-flash') {
+  } else if (variant === 'magi' || variant === 'happywan' || variant === 'seedance-flash' || variant === 'zoe' || variant === 'kling-v4') {
+    if (variant === 'zoe' && audios.length && !images.length && !videos.length) {
+      throw new Error('参考音频不能单独使用，请搭配参考图或参考视频');
+    }
     if (hasFrames) {
       body.image_with_roles = [
         ...(first ? [{ url: first, role: 'first_frame' }] : []),
         ...(last ? [{ url: last, role: 'last_frame' }] : []),
       ];
-      if (variant === 'magi') delete body.aspect_ratio;
+      if (variant === 'magi' || variant === 'kling-v4') delete body.aspect_ratio;
       if (variant === 'seedance-flash') body.size = 'adaptive';
     } else if (images.length || videos.length || audios.length) {
       body.omni_reference_task_type = 'reference';
@@ -589,6 +626,8 @@ function buildUpdatedVideoRequest(
       }
       if (videos.length) body.video_urls = videos;
       if (audios.length) body.audio_urls = audios;
+    } else if (variant === 'kling-v4' && ratio === 'auto') {
+      delete body.aspect_ratio;
     }
   } else if (variant === 'wan3') {
     if (hasFrames) body.image_with_roles = [

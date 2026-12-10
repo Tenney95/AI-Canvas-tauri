@@ -49,6 +49,77 @@ function profile(slug: string, input: Record<string, ProtocolJsonValue>, outputP
 }
 
 export const REPLICATE_MODEL_MANIFEST: readonly ProviderModelSelection[] = [
+  {
+    // https://replicate.com/google/nano-banana-3
+    id: 'google/nano-banana-3', name: 'Nano Banana 3', provider: 'replicate', category: 'image',
+    inputModalities: ['text', 'image'],
+    imageCapability: {
+      ratios: ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'], defaultRatio: '1:1',
+      resolutions: ['1K', '2K', '4K', '8K'], defaultResolution: '1K',
+      supportsBatch: false, supportsImageReference: true, maxImageReferences: 14,
+      outputFormats: ['png'], defaultOutputFormat: 'png',
+    },
+    executionProfile: profile('google/nano-banana-3', {
+      prompt: '{{prompt}}', image_input: '{{imageUrls}}', aspect_ratio: '{{aspectRatio}}',
+      resolution: '{{imageSize}}', output_format: '{{imageOutputFormat}}',
+    }, 'output'),
+  },
+  {
+    // https://replicate.com/black-forest-labs/flux-3.1-image
+    id: 'black-forest-labs/flux-3.1-image', name: 'FLUX 3.1 Image', provider: 'replicate', category: 'image',
+    inputModalities: ['text', 'image'],
+    imageCapability: {
+      ratios: ['auto', '1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9', '9:21', '4:5', '5:4'], defaultRatio: 'auto',
+      resolutions: ['1k', '2k', '4k'], defaultResolution: '1k', qualities: ['quality', 'fast'], defaultQuality: 'quality',
+      supportsBatch: false, supportsImageReference: true, maxImageReferences: 10,
+      outputFormats: ['png'], defaultOutputFormat: 'png',
+    },
+    executionProfile: profile('black-forest-labs/flux-3.1-image', {
+      prompt: '{{prompt}}', images: '{{imageUrls}}', aspect_ratio: '{{aspectRatio}}', resolution: '{{imageSize}}',
+      mode: '{{imageQuality}}', output_format: '{{imageOutputFormat}}', grounding: 'off',
+    }, 'output'),
+  },
+  {
+    // https://replicate.com/ideogram-ai/ideogram-4-6
+    id: 'ideogram-ai/ideogram-4-6', name: 'Ideogram 4.6', provider: 'replicate', category: 'image',
+    inputModalities: ['text', 'image'],
+    imageCapability: {
+      // The documented automatic sizes let Ideogram pick the ratio using the prompt and input images.
+      ratios: ['auto'], defaultRatio: 'auto', resolutions: ['auto_2k', 'auto_4k'], defaultResolution: 'auto_2k',
+      qualities: ['medium', 'high'], defaultQuality: 'medium', supportsBatch: true, maxBatchCount: 8,
+      supportsImageReference: true, maxImageReferences: 5,
+    },
+    executionProfile: profile('ideogram-ai/ideogram-4-6', {
+      prompt: '{{prompt}}', images: '{{imageUrls}}', size: '{{imageSize}}', quality: '{{imageQuality}}', num_images: '{{n}}',
+    }, 'output.*'),
+  },
+  ...['happywan', 'happywan-prime'].map((id): ProviderModelSelection => {
+    // https://replicate.com/alibaba/happywan and https://replicate.com/alibaba/happywan-prime
+    const slug = 'alibaba/' + id;
+    return {
+      id: slug, name: id.endsWith('-prime') ? 'HappyWan Prime' : 'HappyWan',
+      provider: 'replicate', category: 'video', inputModalities: ['text', 'image'],
+      videoCapability: {
+        operations: ['text-to-video', 'image-to-video', 'video-to-video'],
+        ratios: ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16'], defaultRatio: 'adaptive',
+        minDuration: 2, maxDuration: 45, defaultDuration: 5, automaticDurationValue: -1,
+        resolutions: ['480p', '720p', '1080p'], defaultResolution: '720p',
+        promptMaxCharacters: 25_000, supportsAudio: true, supportsStandaloneAudio: true,
+        supportsKeyframes: true, allowFrameAndReferenceMix: false,
+        maxImageReferences: 50, maxVideoReferences: 10, maxAudioReferences: 10,
+        inputConstraints: {
+          referenceVideo: { durationSeconds: { min: 2, max: 45 }, totalDurationSeconds: { max: 45 } },
+          referenceAudio: { durationSeconds: { min: 2, max: 45 }, totalDurationSeconds: { max: 45 } },
+        },
+      },
+      executionProfile: profile(slug, {
+        prompt: '{{prompt}}', first_frame_image: '{{firstImage}}', last_frame_image: '{{lastImage}}',
+        reference_images: '{{referenceImageUrls}}', reference_videos: '{{referenceVideoUrls}}',
+        reference_audios: '{{referenceAudioUrls}}', aspect_ratio: '{{aspectRatio}}',
+        resolution: '{{resolution}}', duration: '{{duration}}', generate_audio: '{{generateAudio}}', task_type: 'auto',
+      }, 'output'),
+    };
+  }),
   ...['flux-schnell', 'flux-dev'].map((id): ProviderModelSelection => {
     const slug = 'black-forest-labs/' + id;
     return {

@@ -224,7 +224,7 @@ export async function generateApimartImagesBatch(
   );
   const submitBodies = supportsNativeBatch
     ? [nativeSubmitBody]
-    : Array.from({ length: requestedCount }, () => ({ ...nativeSubmitBody, n: 1 }));
+    : Array.from({ length: requestedCount }, () => ({ ...nativeSubmitBody, ...(capability?.omitNativeCount ? {} : { n: 1 }) }));
   try {
     if (isNativeVideoSubmissionGuard(beforeSubmit) || isCharacterImageTaskContext(beforeSubmit) || captureLegacyCanvasContext(useAppStore.getState())?.modelGeneration === 1) {
       const { submitNativeApimartImageBatch } = await import('./nativeMedia/nativeApimartImageSubmission');

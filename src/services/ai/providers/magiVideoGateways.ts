@@ -13,6 +13,12 @@ const DURATIONS = Array.from({ length: 27 }, (_, index) => index + 4);
 const RATIOS = ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16'];
 const RANGE = { min: 2, max: 30 };
 const MEDIA_DURATION = { durationSeconds: RANGE, totalDurationSeconds: { max: 30 } };
+export const NEREO_HAPPYWAN_IDS = ['alibaba/happywan-1.0', 'alibaba/happywan-1.0-prime'] as const;
+const NEREO_HAPPYWAN_RATIOS = ['adaptive', ...RATIOS];
+
+function isNereoHappyWan(gateway: Pick<Gateway, 'id'>, modelId: string): boolean {
+  return gateway.id === 'nereo' && NEREO_HAPPYWAN_IDS.some((id) => id === modelId);
+}
 
 export const MAGI_VIDEO_GATEWAYS = [
   {
@@ -44,8 +50,7 @@ export const MAGI_VIDEO_GATEWAYS = [
 type Gateway = typeof MAGI_VIDEO_GATEWAYS[number];
 
 export function magiVideoGateway(catalogId: string | undefined, modelId = MAGI_ID): Gateway | undefined {
-  if (modelId !== MAGI_ID) return undefined;
-  return MAGI_VIDEO_GATEWAYS.find((entry) => entry.id === catalogId);
+  return MAGI_VIDEO_GATEWAYS.find((entry) => entry.id === catalogId && (modelId === MAGI_ID || isNereoHappyWan(entry, modelId)));
 }
 
 export function assertMagiGatewayOrigin(gateway: Gateway, baseUrl: string): string {
@@ -54,6 +59,18 @@ export function assertMagiGatewayOrigin(gateway: Gateway, baseUrl: string): stri
 }
 
 export function magiGatewayCapability(gateway: Gateway, modelId: string): VideoModelCapability | undefined {
+  if (isNereoHappyWan(gateway, modelId)) return {
+    operations: ['text-to-video', 'image-to-video', 'video-to-video'],
+    minDuration: 2, maxDuration: 45, defaultDuration: 5,
+    resolutions: ['480p', '720p', '1080p'], defaultResolution: '1080p',
+    ratios: [...NEREO_HAPPYWAN_RATIOS], defaultRatio: '16:9',
+    inputModeCapabilities: {
+      keyframe: { ratios: [...NEREO_HAPPYWAN_RATIOS], defaultRatio: 'adaptive' },
+      reference: { ratios: [...NEREO_HAPPYWAN_RATIOS], defaultRatio: 'adaptive' },
+    },
+    promptMaxCharacters: 20_000, supportsKeyframes: true, supportsAudio: true, supportsStandaloneAudio: true,
+    allowFrameAndReferenceMix: false, maxImageReferences: 50, maxVideoReferences: 10, maxAudioReferences: 10,
+  };
   if (modelId !== MAGI_ID) return undefined;
   return {
     operations: ['text-to-video', 'image-to-video', 'video-to-video'],
@@ -72,16 +89,18 @@ export function magiGatewayCapability(gateway: Gateway, modelId: string): VideoM
   };
 }
 
-function submitPath(gateway: Gateway, mode: Mode): string {
+function submitPath(gateway: Gateway, mode: Mode, modelId = MAGI_ID): string {
+  if (isNereoHappyWan(gateway, modelId)) return `/api/v1/${modelId}/${mode}`;
+  if (modelId !== MAGI_ID) throw new Error(`${gateway.name} 未发布此型号调用合同`);
   if (gateway.id === 'beatapi') return '/v1/videos/tasks';
   return `${gateway.id === 'nereo' ? '/api/v1' : ''}/sand/magi-2/${mode}`;
 }
 
-export function magiGatewayProtocol(gateway: Gateway, mode: Mode = 'text-to-video'): NormalizedModelExecutionProtocol {
+export function magiGatewayProtocol(gateway: Gateway, mode: Mode = 'text-to-video', modelId = MAGI_ID): NormalizedModelExecutionProtocol {
   return {
     version: 2, mode: 'async',
     auth: { type: 'bearer', ...(gateway.id === 'higgsfield' ? { prefix: 'Key ' } : {}) },
-    submit: { method: 'POST', pathMode: 'origin', path: submitPath(gateway, mode),
+    submit: { method: 'POST', pathMode: 'origin', path: submitPath(gateway, mode, modelId),
       bodyEncoding: 'json', maxBodyBytes: 256 * 1024, body: '{{gatewayVideoBody}}' },
     response: { type: 'json', taskIdPath: gateway.idPath },
     poll: {
@@ -97,39 +116,53 @@ export function magiGatewayProtocol(gateway: Gateway, mode: Mode = 'text-to-vide
 }
 
 export function magiGatewayManifest(gateway: Gateway): ProviderModelSelection[] {
-  return [{
+  const models: ProviderModelSelection[] = [{
     id: MAGI_ID, provider: gateway.id, name: 'MAGI-2', category: 'video',
     description: '支持文生、首帧、首尾帧及图／视频／音频参考，素材使用公开 HTTPS 地址',
     inputModalities: ['text', 'image'],
     videoCapability: magiGatewayCapability(gateway, MAGI_ID),
     executionProfile: { preset: 'custom', protocol: magiGatewayProtocol(gateway) },
   }];
+  if (gateway.id === 'nereo') {
+    for (const id of NEREO_HAPPYWAN_IDS) models.push({
+      id, name: id.endsWith('-prime') ? 'HappyWan 1.0 Prime' : 'HappyWan 1.0', provider: gateway.id, category: 'video',
+      description: '支持文生、首尾帧及图／视频／音频参考，素材使用公开 HTTPS 地址', inputModalities: ['text', 'image'],
+      videoCapability: magiGatewayCapability(gateway, id),
+      executionProfile: { preset: 'custom', protocol: magiGatewayProtocol(gateway, 'text-to-video', id) },
+    });
+  }
+  return models;
 }
 
 export function compileMagiGatewayRequest(gateway: Gateway, request: CanonicalVideoRequest): {
   executionProfile: ModelExecutionProfile; variables: ModelProtocolVariables;
 } {
-  if (request.modelId !== MAGI_ID) throw new Error(`${gateway.name} 当前只提供内置 MAGI-2 合同`);
   const { inputMode, prompt, references, output } = request;
-  assertSandReferenceLayout(prompt, references.all, 'ark');
-  if (!prompt.trim() && (inputMode === 'text' || gateway.id === 'beatapi')) throw new Error('请填写 MAGI-2 提示词');
+  const happyWan = isNereoHappyWan(gateway, request.modelId);
+  if (request.modelId !== MAGI_ID && !happyWan) throw new Error(`${gateway.name} 未发布此型号调用合同`);
+  if (!happyWan) assertSandReferenceLayout(prompt, references.all, 'ark');
+  if (!prompt.trim() && (inputMode === 'text' || gateway.id === 'beatapi' || happyWan && inputMode !== 'keyframe')) {
+    throw new Error(`请填写 ${happyWan ? 'HappyWan' : 'MAGI-2'} 提示词`);
+  }
   if (references.all.some(({ url, provider }) => provider || !sandPublicUrl(url))) {
     throw new Error(`${gateway.name} 参考素材需要公开 HTTPS 地址。请先用该平台上传文件，再粘贴素材链接`);
   }
   const firstFrame = references.images.find(({ role }) => role === 'first_frame')?.url;
   const lastFrame = references.images.find(({ role }) => role === 'last_frame')?.url;
-  if (inputMode === 'keyframe' && !firstFrame) throw new Error('请指定首帧图片');
+  if (inputMode === 'keyframe' && !firstFrame && !(happyWan && lastFrame)) throw new Error('请指定首帧图片');
   const mode = inputMode === 'text' ? 'text-to-video' : inputMode === 'keyframe' ? 'image-to-video' : 'reference-to-video';
   const beat = gateway.id === 'beatapi';
-  const body: Record<string, string | number | boolean | string[]> = { resolution: '1080p', duration: output.durationSeconds };
+  const body: Record<string, string | number | boolean | string[]> = {
+    resolution: happyWan ? output.resolutionPreset ?? '1080p' : '1080p', duration: output.durationSeconds,
+  };
   if (beat) body.model = MAGI_ID;
   if (prompt.trim()) body.prompt = prompt;
   if (output.aspectRatio && !(beat && firstFrame)) body.aspect_ratio = output.aspectRatio;
   if (output.audio.policy !== 'model-default') body.generate_audio = output.audio.policy === 'generate';
-  if (firstFrame) {
-    if (beat) body.images = lastFrame ? [firstFrame, lastFrame] : [firstFrame];
+  if (firstFrame || happyWan && lastFrame) {
+    if (beat && firstFrame) body.images = lastFrame ? [firstFrame, lastFrame] : [firstFrame];
     else {
-      body.image_url = firstFrame;
+      if (firstFrame) body.image_url = firstFrame;
       if (lastFrame) body.end_image_url = lastFrame;
     }
   } else if (mode === 'reference-to-video') {
@@ -141,7 +174,7 @@ export function compileMagiGatewayRequest(gateway: Gateway, request: CanonicalVi
       }
     }
   }
-  return { executionProfile: { preset: 'custom', protocol: magiGatewayProtocol(gateway, mode) },
+  return { executionProfile: { preset: 'custom', protocol: magiGatewayProtocol(gateway, mode, request.modelId) },
     variables: { gatewayVideoBody: body } };
 }
 
@@ -157,7 +190,8 @@ export function magiGatewayTaskRequest(url: string, method: string | undefined):
   const address = new URL(url);
   const gateway = MAGI_VIDEO_GATEWAYS.find((entry) => entry.origin === address.origin);
   if (!gateway) return undefined;
-  const isSubmitPath = MODES.some((mode) => address.pathname === submitPath(gateway, mode));
+  const isSubmitPath = MODES.some((mode) => address.pathname === submitPath(gateway, mode)
+    || gateway.id === 'nereo' && NEREO_HAPPYWAN_IDS.some((id) => address.pathname === submitPath(gateway, mode, id)));
   const isQueryPath = address.pathname.startsWith(gateway.queryPrefix) && address.pathname.endsWith(gateway.querySuffix);
   if (!isSubmitPath && !isQueryPath) return undefined;
   if (method === 'POST' && isSubmitPath && url === gateway.origin + address.pathname) return { gateway };
@@ -176,7 +210,10 @@ export function validateMagiGatewayTask(gateway: Gateway, payload: unknown, expe
   const status = readModelProtocolFirstScalar(payload, gateway.statusPath);
   if (![...gateway.active, gateway.success, ...gateway.failed].some((state) => state === status)
     || gateway.id === 'beatapi' && readModelProtocolFirstScalar(payload, 'data.model') !== MAGI_ID
-    || gateway.id === 'nereo' && !MODES.some((mode) => readModelProtocolFirstScalar(payload, 'endpoint_id') === `sand/magi-2/${mode}`)) {
+    || gateway.id === 'nereo' && !MODES.some((mode) => {
+      const endpoint = readModelProtocolFirstScalar(payload, 'endpoint_id');
+      return endpoint === `sand/magi-2/${mode}` || NEREO_HAPPYWAN_IDS.some((id) => endpoint === `${id}/${mode}`);
+    })) {
     throw new Error(`${gateway.name} 未返回原任务的有效状态`);
   }
   if (status !== gateway.success) return;

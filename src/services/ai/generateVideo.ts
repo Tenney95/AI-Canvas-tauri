@@ -113,8 +113,9 @@ import { resolveConfiguredVideoCapability, resolveVideoModelCapability } from '.
 import { assertSandOrigin, assertSandReferenceLayout, mergeSandReferences, sandProfile, sandVariables, sandSite } from './providers/sandVideoContract';
 import { assertSandReferenceSources, prepareBeatApiReferences, prepareSandAssets } from './providers/sandAssetUpload';
 import { assertMagiGatewayOrigin, compileMagiGatewayRequest, magiVideoGateway } from './providers/magiVideoGateways';
+import { assertBeatapiBuiltInBaseUrl, assertBeatapiHappyWanInput, beatapiVideoVariables } from './providers/beatapiModelManifest';
 import { minimaxVideoVariables, resolveMinimaxBaseUrl, resolveMinimaxExecutionProfile, usesMinimaxModelProtocol } from './providers/minimaxModelManifest';
-import { assertMetasoBaseUrl, assertMetasoVideoInput, METASO_H3_VIDEO, METASO_MODEL_MANIFEST, metasoVideoVariables } from './providers/metasoModelManifest';
+import { assertMetasoBaseUrl, assertMetasoVideoInput, METASO_H3_VIDEO, METASO_HAPPYWAN, METASO_MODEL_MANIFEST, metasoVideoVariables } from './providers/metasoModelManifest';
 
 export { compileVideoReferencePrompt } from './referencePrompt';
 
@@ -1126,6 +1127,7 @@ export async function generateVideo(
     if (!connection) throw new Error(`通用模型 "${gm.name}" 的连接配置不存在`);
     if (!connection.baseUrl) throw new Error(`通用模型 "${gm.name}" 未配置接口地址`);
     const catalogId = connection.definition?.id ?? resolveProviderCatalogId(connection.providerConfigId, connection.provider);
+    if (catalogId === 'beatapi') assertBeatapiBuiltInBaseUrl(gm.modelId, connection.baseUrl);
     const sand = sandSite(catalogId, gm.modelId);
     const gateway = magiVideoGateway(catalogId, gm.modelId);
     if (sand || gateway) {
@@ -1180,6 +1182,7 @@ export async function generateVideo(
     const usesMetasoProtocol = catalogId === 'metaso'
       && METASO_MODEL_MANIFEST.some((entry) => entry.category === 'video' && entry.id === connection.model.modelId);
     const usesMetasoH3 = usesMetasoProtocol && gm.modelId === METASO_H3_VIDEO;
+    const usesMetasoHappyWan = usesMetasoProtocol && gm.modelId === METASO_HAPPYWAN;
     const usesMetasoSeedanceMini = usesMetasoProtocol && gm.modelId === 'seedance-2.0-mini';
     const supportsMetasoLocalReference = ({ kind, role }: MediaReference) => usesMetasoH3
       || (usesMetasoSeedanceMini && ((kind === 'image' && role === 'reference') || kind === 'audio'));
@@ -1266,6 +1269,7 @@ export async function generateVideo(
     if (usesMinimaxProtocol) {
       minimaxVideoVariables(preflight, buildCanonicalVideoProtocolVariables(preflight));
     }
+    if (catalogId === 'beatapi') assertBeatapiHappyWanInput(preflight);
     if (usesMetasoProtocol) {
       assertMetasoVideoInput(preflight);
       for (const reference of originalReferences) {
@@ -1273,11 +1277,13 @@ export async function generateVideo(
           throw new Error('秘塔私有文件引用只用于当前连接的上传结果，请重新导入素材');
         }
         const source = getMediaReferenceUrl(reference);
-        if (supportsMetasoLocalReference(reference) && isLocalMediaUrl(source)) continue;
+        if ((supportsMetasoLocalReference(reference) || usesMetasoHappyWan && reference.kind === 'image')
+          && isLocalMediaUrl(source)) continue;
         const url = isRemoteMediaUrl(source) ? new URL(source) : undefined;
         if (url?.protocol !== 'https:' || url.username || url.password) {
           throw new Error(usesMetasoH3 ? '秘塔 H3 参考素材须为本机文件或可公开访问的 HTTPS 地址'
-            : '秘塔 Seedance 参考素材须为可公开访问的 HTTPS 地址');
+            : usesMetasoHappyWan ? '秘塔 HappyWan 支持本机参考图，参考视频和音频须为可公开访问的 HTTPS 地址'
+              : '秘塔 Seedance 参考素材须为可公开访问的 HTTPS 地址');
         }
       }
       const videoConstraints = videoCapability?.inputConstraints?.referenceVideo;
@@ -1317,6 +1323,11 @@ export async function generateVideo(
           remoteReferences = await mapSequentially(originalReferences, async (reference) => {
             assertMetasoConnectionCurrent();
             const source = getMediaReferenceUrl(reference);
+            if (usesMetasoHappyWan && reference.kind === 'image' && isLocalMediaUrl(source)) {
+              const url = await readFileToDataUrl(source, { kind: 'image', signal, dataUrlBudget });
+              if (!url || !/^data:image\//i.test(url)) throw new Error('无法读取秘塔 HappyWan 的本机参考图，请重新导入');
+              return { ...reference, url, sourceUrl: url };
+            }
             const url = supportsMetasoLocalReference(reference) && isLocalMediaUrl(source)
               ? await uploadMetasoVideoReference(source, connection.providerConfigId, reference.kind, signal,
                 usesMetasoSeedanceMini ? 'seedance-mini' : 'h3')
@@ -1408,6 +1419,7 @@ export async function generateVideo(
             : usesMinimaxProtocol ? minimaxVideoVariables(canonicalRequest, canonicalVariables)
             : usesTianheProtocol ? tianheVideoVariables(canonicalRequest, canonicalVariables)
             : usesMetasoProtocol ? metasoVideoVariables(canonicalRequest, canonicalVariables)
+            : catalogId === 'beatapi' ? beatapiVideoVariables(canonicalRequest, canonicalVariables)
             : multipartVariables ? { ...canonicalVariables, ...multipartVariables } : canonicalVariables,
         });
         const url = urls[0];

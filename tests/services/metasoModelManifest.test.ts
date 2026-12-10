@@ -8,6 +8,7 @@ import {
   METASO_EXTERNAL_URL,
   METASO_H3_IMAGE,
   METASO_H3_VIDEO,
+  METASO_HAPPYWAN,
   METASO_IMAGE_REQUEST_BODY_LIMIT,
   METASO_MODEL_MANIFEST,
 } from '../../src/services/ai/providers/metasoModelManifest';
@@ -29,18 +30,18 @@ function ref(kind: MediaReference['kind'], index: number, role: MediaReference['
 function video(
   modelId: string,
   references: MediaReference[] = [],
-  output: { seedanceResolution?: string; seedanceDuration?: number; seedanceRatio?: string } = {},
+  output: { seedanceResolution?: string; seedanceDuration?: number; seedanceRatio?: string; generateAudio?: boolean } = {},
 ) {
   return resolveCanonicalVideoRequest({ provider: 'general', model: modelId, prompt: '水面掠过一只纸船', ...output },
     { references, capability: metasoModel(modelId).videoCapability });
 }
 
 describe('秘塔内置模型合同', () => {
-  it('只注册官方开发页的五个视频和一个图像模型，每个协议均可校验', () => {
+  it('注册官方开发页的六个视频和一个图像模型，每个协议均可校验', () => {
     expect(METASO_EXTERNAL_URL).toBe('https://metaso.cn/minimax-h3/?s=tauri');
     expect(METASO_MODEL_MANIFEST.map(({ id, category }) => [id, category])).toEqual([
       ['MiniMax-H3', 'video'], ['seedance-2.0-mini', 'video'], ['seedance-2.0-fast', 'video'],
-      ['seedance-2.0', 'video'], ['seedance-2.5', 'video'], ['MiniMax-H3-Image', 'image'],
+      ['seedance-2.0', 'video'], ['seedance-2.5', 'video'], ['happywan', 'video'], ['MiniMax-H3-Image', 'image'],
     ]);
     for (const model of METASO_MODEL_MANIFEST) {
       expect(model.provider).toBe('metaso');
@@ -109,6 +110,27 @@ describe('秘塔内置模型合同', () => {
     expect(() => assertMetasoVideoInput(video(METASO_H3_VIDEO, [...mixed, ref('video', 4)]))).toThrow('不能与参考视频混用');
     expect(() => video('seedance-2.5', mixed)).toThrow('不允许首/尾帧');
     expect(() => assertMetasoVideoInput(video('seedance-2.5', [last]))).toThrow('尾帧须与首帧配对');
+  });
+
+  it('HappyWan 遵循秘塔自己的整秒范围、固定首尾帧比例和嵌套音频控制', () => {
+    const last = ref('image', 2, 'last_frame');
+    const request = video(METASO_HAPPYWAN, [last], { seedanceDuration: 2, seedanceRatio: '4:3',
+      seedanceResolution: '1080p', generateAudio: false });
+    expect(() => assertMetasoVideoInput(request)).not.toThrow();
+    const variables = metasoVideoVariables(request, buildCanonicalVideoProtocolVariables(request));
+    const { protocol, videoCapability } = metasoModel(METASO_HAPPYWAN);
+    expect(videoCapability).toMatchObject({ maxDuration: 45, maxImageReferences: 50, maxVideoReferences: 10, maxAudioReferences: 10 });
+    const { renderedBody, url } = buildModelProtocolRequest({ apiKey: 'fixture', baseUrl: METASO_BASE_URL, protocol, variables });
+    expect(url).toBe('https://metaso.cn/api/minimax/v2/video_generation');
+    expect(renderedBody).toEqual({
+      model: 'happywan', content: [{ type: 'text', text: request.prompt },
+        { type: 'image_url', role: 'last_frame', image_url: { url: last.url } }],
+      resolution: '1080p', duration: 2, ratio: '4:3', model_parameters: { generate_audio: false },
+    });
+    expect(protocol).toMatchObject({ poll: { path: '/v2/query/video_generation/{{submit.task_id}}' } });
+    expect(() => assertMetasoVideoInput(video(METASO_HAPPYWAN, [ref('audio', 1)], { seedanceDuration: 45 }))).not.toThrow();
+    expect(() => assertMetasoVideoInput(video(METASO_HAPPYWAN, [], { seedanceDuration: 2.5 }))).toThrow();
+    expect(() => video(METASO_HAPPYWAN, [last, ref('audio', 1)])).toThrow('不允许首/尾帧');
   });
 
   it('H3 Image 使用文档像素表、PNG、单任务单图和独立图片查询路径', () => {

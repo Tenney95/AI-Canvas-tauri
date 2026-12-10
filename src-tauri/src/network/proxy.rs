@@ -512,7 +512,10 @@ fn is_magi_gateway_task_request(req: &ProxyFetchRequest) -> bool {
     };
     match req.method.as_str() {
         "POST" => matches!(
-            path.strip_prefix("sand/magi-2/"),
+            path.strip_prefix("sand/magi-2/").or_else(|| if is_nereo {
+                path.strip_prefix("alibaba/happywan-1.0/")
+                    .or_else(|| path.strip_prefix("alibaba/happywan-1.0-prime/"))
+            } else { None }),
             Some("text-to-video" | "image-to-video" | "reference-to-video")
         ),
         "GET" => path

@@ -12,7 +12,8 @@ import type {
 } from '../../types/aiTypes';
 import { corsSafeFetch, logAiRequest, logAiResponse, type AiResponseLogContext } from './httpTransport';
 import { redactModelProtocolMultipartPreview } from './modelProtocolBody';
-import { readModelProtocolFirstScalar, readModelProtocolUrls } from './modelProtocolResponse';
+import { readModelProtocolFirstScalar, readModelProtocolPathValues, readModelProtocolUrls } from './modelProtocolResponse';
+import { GOOGLE_NANO_BANANA_3_LAYER_MODE } from './providers/googleModelManifest';
 import {
   ensureSuccessfulRawResponse,
   fetchSameOriginResultUrls,
@@ -250,10 +251,23 @@ async function submitBuiltModelProtocol(options: SubmitModelProtocolOptions, bui
         options.sensitive,
       );
     }
-    const base64Urls = resultConfig.base64Path
-      ? readModelProtocolUrls(payload, resultConfig.base64Path).map((value) =>
-          normalizeBase64Result(value, resultConfig.mimeType!, resultConfig.base64Transform))
-      : [];
+    const isGoogleLayers = options.variables.model === GOOGLE_NANO_BANANA_3_LAYER_MODE
+      && built.url === 'https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent'
+      && resultConfig.base64Path === 'candidates.0.content.parts.*.inlineData.data';
+    const base64Urls = isGoogleLayers
+      ? readModelProtocolPathValues(payload, 'candidates.0.content.parts.*').flatMap((part) => {
+          if (!isRecord(part) || part.thought === true || !isRecord(part.inlineData)) return [];
+          const { data, mimeType } = part.inlineData;
+          if (typeof data !== 'string' || !data.trim() || /^data:/i.test(data)
+            || (mimeType !== 'image/png' && mimeType !== 'image/jpeg')) {
+            throw new Error('Google 分层结果缺少有效的 PNG 或 JPEG 文件');
+          }
+          return [normalizeBase64Result(data, mimeType)];
+        })
+      : resultConfig.base64Path
+        ? readModelProtocolUrls(payload, resultConfig.base64Path).map((value) =>
+            normalizeBase64Result(value, resultConfig.mimeType!, resultConfig.base64Transform))
+        : [];
     const textValue = resultConfig.textPath
       ? readModelProtocolFirstScalar(payload, resultConfig.textPath)
       : undefined;

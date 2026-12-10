@@ -1,14 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildModelProtocolRequest, executeModelProtocol, pollResolvedModelProtocol, submitModelProtocol } from '../../src/services/ai/modelProtocol';
+import { buildModelProtocolRequest, executeModelProtocol, pollResolvedModelProtocol, resolveModelExecutionProfile, submitModelProtocol } from '../../src/services/ai/modelProtocol';
 import { corsSafeFetch } from '../../src/services/ai/httpTransport';
 import {
-  compileMagiGatewayRequest, MAGI_VIDEO_GATEWAYS, magiGatewayCapability, magiGatewayProtocol, validateMagiGatewayTask,
+  compileMagiGatewayRequest, MAGI_VIDEO_GATEWAYS, magiGatewayCapability, magiGatewayManifest, magiGatewayProtocol, magiGatewayTaskRequest,
+  magiVideoGateway, NEREO_HAPPYWAN_IDS, validateMagiGatewayTask,
 } from '../../src/services/ai/providers/magiVideoGateways';
 import { resolveCanonicalVideoRequest } from '../../src/services/ai/videoRequestResolver';
 import { captureNativeQueryContractId, resolveNativeQueryContract } from '../../src/services/ai/nativeMedia/nativeProtocolRecovery';
 import { nativeProtocolQueryDigest, nativeProtocolTaskIdContext } from '../../src/services/ai/nativeMedia/nativeModelProtocolTask';
 import { resolvePoll } from '../../src/services/ai/modelProtocolPoll';
 import type { MediaReference } from '../../src/types/aiTypes';
+import { REPLICATE_MODEL_MANIFEST } from '../../src/services/ai/providers/replicateModelManifest';
 
 vi.mock('../../src/services/ai/httpTransport', () => ({ corsSafeFetch: vi.fn(), logAiResponse: vi.fn() }));
 const [higgsfield, beatapi, nereo] = MAGI_VIDEO_GATEWAYS;
@@ -67,6 +69,52 @@ describe('MAGI-2 gateway contracts', () => {
     expect(JSON.parse(String(built.init.body))).toMatchObject({ reference_audio_urls: [sound.url] });
     expect(new Headers(built.init.headers).get('Authorization')).toBe(`Bearer ${key}`);
     expect(() => makeRequest(nereo, [{ ...sound, url: 'http://127.0.0.1/sound.wav' }])).toThrow('公开 HTTPS');
+  });
+
+  it.each(NEREO_HAPPYWAN_IDS)('%s selects only the published Nereo routes and keeps its recovery identity', async (id) => {
+    expect(magiVideoGateway('higgsfield', id)).toBeUndefined();
+    expect(magiGatewayManifest(nereo).find((model) => model.id === id)?.videoCapability?.maxDuration).toBe(45);
+    const build = (references: MediaReference[], prompt = 'A slow camera pan') => {
+      const request = resolveCanonicalVideoRequest({ model: id, provider: 'general', prompt, generateAudio: false,
+        seedanceDuration: 45, seedanceRatio: 'adaptive', seedanceResolution: '480p' },
+      { references, capability: magiGatewayCapability(nereo, id) });
+      const compiled = compileMagiGatewayRequest(nereo, request);
+      return { baseUrl: nereo.origin, apiKey: key, protocol: compiled.executionProfile.protocol!, variables: compiled.variables };
+    };
+    const text = build([]);
+    const firstFrame = buildModelProtocolRequest(build([first, last]));
+    const tailOnly = buildModelProtocolRequest(build([last], ''));
+    const references = buildModelProtocolRequest(build([sound]));
+    expect(buildModelProtocolRequest(text).url).toBe(`${nereo.origin}/api/v1/${id}/text-to-video`);
+    expect(firstFrame.url).toBe(`${nereo.origin}/api/v1/${id}/image-to-video`);
+    expect(JSON.parse(String(firstFrame.init.body))).toMatchObject({ image_url: first.url, end_image_url: last.url,
+      duration: 45, resolution: '480p', generate_audio: false });
+    expect(JSON.parse(String(tailOnly.init.body))).not.toHaveProperty('image_url');
+    expect(JSON.parse(String(tailOnly.init.body))).toMatchObject({ end_image_url: last.url });
+    expect(references.url).toBe(`${nereo.origin}/api/v1/${id}/reference-to-video`);
+    expect(JSON.parse(String(references.init.body))).toMatchObject({ reference_audio_urls: [sound.url] });
+    expect(magiGatewayTaskRequest(`${nereo.origin}/api/v1/${id}/video-edit`, 'POST')).toBeUndefined();
+    const requestId = 'nereo-happywan-task';
+    vi.mocked(corsSafeFetch).mockResolvedValueOnce(response({ request_id: requestId, status_url: 'https://untrusted.example/status' }))
+      .mockResolvedValueOnce(response({ request_id: requestId, endpoint_id: `${id}/text-to-video`, status: 'completed', outputs: [{ url: download }] }));
+    await expect(executeModelProtocol(text)).resolves.toEqual({ taskId: requestId, urls: [download] });
+    expect(vi.mocked(corsSafeFetch).mock.calls[1][0]).toBe(`${nereo.origin}/api/v1/requests/${requestId}/status`);
+    const digest = await nativeProtocolQueryDigest(id, magiGatewayProtocol(nereo, 'reference-to-video', id));
+    const contractId = id.endsWith('-prime') ? 'nereo-happywan-prime-v1' : 'nereo-happywan-v1';
+    expect(await captureNativeQueryContractId(nereo.id, 'video', id, digest)).toBe(contractId);
+    expect((await resolveNativeQueryContract(contractId, nereo.id, 'video', id, digest))?.poll?.magiGateway).toBe(true);
+    await expect(resolveNativeQueryContract(contractId, nereo.id, 'video', 'wrong-model', digest)).resolves.toBeUndefined();
+  });
+
+  it('recovers Replicate single-image results without replacing the existing array-output revision', async () => {
+    for (const [id, contractId] of [
+      ['google/nano-banana-3', 'replicate-single-image-v1'], ['black-forest-labs/flux-schnell', 'replicate-image-v1'],
+    ]) {
+      const protocol = resolveModelExecutionProfile(REPLICATE_MODEL_MANIFEST.find((model) => model.id === id)!.executionProfile)!;
+      const digest = await nativeProtocolQueryDigest(id, protocol);
+      expect(await captureNativeQueryContractId('replicate', 'image', id, digest)).toBe(contractId);
+      expect((await resolveNativeQueryContract(contractId, 'replicate', 'image', id, digest))?.poll).toEqual(protocol.poll);
+    }
   });
 
   it.each([

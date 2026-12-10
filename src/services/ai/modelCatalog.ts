@@ -77,6 +77,10 @@ const APIMART_TEXT_UPDATES = [
 ];
 
 const APIMART_IMAGE_UPDATES = [
+  ['kling-v4-image', 'Kling Image 4.0', '2K/4K/8K，支持参考图'],
+  ['kling-v4-long-image', 'Kling Image 4.0 网页长图', '1K/2K，当前支持文生网页长图'],
+  ['gemini-nano-banana-3', 'Nano Banana 3', '1K/2K/4K/8K，支持参考图'],
+  ['gemini-nano-banana-3-ext', 'Nano Banana 3 Ext', '1K/2K/4K/8K，支持参考图'],
   ['gpt-image-2.6-ext', 'GPT Image 2.6 Ext (Flare)', '1K/2K/4K，支持质量与最多 16 张参考图'],
   ['gemini-nano-banana-2.1', 'Nano Banana 2.1', '1K/2K/4K，支持参考图与单次最多 4 张'],
   ['gemini-nano-banana-2.1-ext', 'Nano Banana 2.1 Ext', '1K/2K/4K，极端比例仅 1K，单次 1 张'],
@@ -147,8 +151,8 @@ export const defaultModelGroups: ModelGroup[] = [
       {
         value: 'apimart/gemini-3.1-flash-image-preview',
         provider: 'apimart',
-        label: 'Nano Banana 3.1',
-        description: '最新 Nano Banana，最高画质',
+        label: 'Nano Banana 2 (Gemini 3.1 Flash Image)',
+        description: 'Gemini 3.1 Flash Image，支持参考图和最高 4K',
         iconType: 'badge',
         badgeText: 'NB',
         nodeTypes: ['ai-image'],

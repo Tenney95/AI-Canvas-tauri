@@ -25,14 +25,21 @@ describe('Replicate 官方 Prediction 通用执行入口', () => {
     useAppStore.getState().saveProviderConfig('replicate-test', { name: 'Replicate', catalogId: 'replicate',
       apiKey: key, selectedModels: [model] });
     const general = useAppStore.getState().config.generalModels!.find((item) => item.providerConfigId === 'replicate-test')!;
+    const banana3 = model.id === 'google/nano-banana-3';
+    const flux31 = model.id === 'black-forest-labs/flux-3.1-image';
+    const ideogram46 = model.id === 'ideogram-ai/ideogram-4-6';
+    const singleImage = banana3 || flux31;
     const out = model.category === 'image'
-      ? ['https://replicate.delivery/a.png', 'https://replicate.delivery/b.png'] : 'https://replicate.delivery/clip.mp4';
+      ? singleImage ? 'https://replicate.delivery/single.png' : ['https://replicate.delivery/a.png', 'https://replicate.delivery/b.png']
+      : 'https://replicate.delivery/clip.mp4';
     transportMocks.corsSafeFetch.mockResolvedValueOnce(jsonResponse({ id: 'original', status: 'starting' }))
       .mockResolvedValueOnce(jsonResponse({ id: 'original', status: 'succeeded', output: out }));
     const params = { model: 'general/' + general.id, provider: 'general', prompt: 'a landscape' };
     if (model.category === 'image') {
-      const result = await generateImagesBatch({ ...params, aspectRatio: '21:9' }, 2);
-      expect(result.results.map((item) => item.url)).toEqual(out);
+      const result = await generateImagesBatch({ ...params, aspectRatio: ideogram46 ? 'auto' : '21:9',
+        ...(banana3 ? { imageSize: '8K' } : flux31 ? { imageSize: '4k', imageQuality: 'fast' }
+          : ideogram46 ? { imageSize: 'auto_4k', imageQuality: 'high' } : {}) }, singleImage ? 1 : 2);
+      expect(result.results.map((item) => item.url)).toEqual(Array.isArray(out) ? out : [out]);
     } else {
       const result = await generateVideo({ ...params, seedanceDuration: 6, seedanceRatio: '16:9', seedanceResolution: '720p' });
       expect(result.url).toBe(out);
@@ -41,8 +48,33 @@ describe('Replicate 官方 Prediction 通用执行入口', () => {
     expect(submit[0]).toBe(REPLICATE_BASE_URL + '/models/' + model.id + '/predictions');
     expect(poll[0]).toBe(REPLICATE_BASE_URL + '/predictions/original');
     expect(new Headers(submit[1].headers).get('Authorization')).toBe('Bearer ' + key);
-    expect(JSON.parse(String(submit[1].body)).input).toMatchObject(model.category === 'image'
-      ? { num_outputs: 2, aspect_ratio: '21:9' } : { duration: 6, resolution: '720p' });
+    const input = JSON.parse(String(submit[1].body)).input;
+    expect(input).toMatchObject(model.category === 'image' ? banana3 ? { aspect_ratio: '21:9', resolution: '8K', output_format: 'png' }
+      : flux31 ? { aspect_ratio: '21:9', resolution: '4k', mode: 'fast', output_format: 'png', grounding: 'off' }
+      : ideogram46 ? { num_images: 2, size: 'auto_4k', quality: 'high' } : { num_outputs: 2, aspect_ratio: '21:9' }
+      : { duration: 6, resolution: '720p' });
+    if (singleImage || ideogram46) expect(input).not.toHaveProperty('num_outputs');
+  });
+
+  it('HappyWan 只接尾帧时使用 last_frame_image，不把它重复作为普通参考图', async () => {
+    const selected = REPLICATE_MODEL_MANIFEST.find(({ id }) => id === 'alibaba/happywan-prime')!;
+    useAppStore.getState().saveProviderConfig('replicate-test', { name: 'Replicate', catalogId: 'replicate',
+      apiKey: 'replicate-fixture', selectedModels: [selected] });
+    const general = useAppStore.getState().config.generalModels!.find((item) => item.providerConfigId === 'replicate-test')!;
+    const out = 'https://replicate.delivery/clip.mp4';
+    const lastFrame = 'https://reference.example/tail.png';
+    transportMocks.corsSafeFetch.mockResolvedValueOnce(jsonResponse({ id: 'happywan-original', status: 'starting' }))
+      .mockResolvedValueOnce(jsonResponse({ id: 'happywan-original', status: 'succeeded', output: out }));
+    await expect(generateVideo({ model: 'general/' + general.id, provider: 'general', prompt: '末尾停在这张图',
+      seedanceDuration: 45, seedanceRatio: 'adaptive', seedanceResolution: '1080p', generateAudio: false,
+      referenceMedia: [{ kind: 'image', origin: 'connection', role: 'last_frame', url: lastFrame }] })).resolves.toMatchObject({ url: out });
+    const [submit, poll] = transportMocks.corsSafeFetch.mock.calls;
+    expect(submit[0]).toBe(REPLICATE_BASE_URL + '/models/alibaba/happywan-prime/predictions');
+    expect(poll[0]).toBe(REPLICATE_BASE_URL + '/predictions/happywan-original');
+    const input = JSON.parse(String(submit[1].body)).input;
+    expect(input).toMatchObject({ last_frame_image: lastFrame, task_type: 'auto', duration: 45, generate_audio: false });
+    expect(input).not.toHaveProperty('first_frame_image');
+    expect(input).not.toHaveProperty('reference_images');
   });
 });
 

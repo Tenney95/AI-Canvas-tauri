@@ -305,6 +305,7 @@ export function useComposer() {
     src: string,
     label = t('图片'),
     onLoaded?: (image: HTMLImageElement) => void,
+    fitToCanvas = true,
   ) => enqueueImageOperation(async () => {
     const img = await loadImageForLayer(src);
     const w = img.naturalWidth;
@@ -319,7 +320,7 @@ export function useComposer() {
     if (budgetError) throw new RangeError(budgetError);
     onLoaded?.(img);
     const cv = canvasRef.current;
-    const fit = Math.min(1, (cv.width * 0.9) / w, (cv.height * 0.9) / h);
+    const fit = fitToCanvas ? Math.min(1, (cv.width * 0.9) / w, (cv.height * 0.9) / h) : 1;
     const id = newId();
     addLayer({
       ...baseProps(id, label, cv.width / 2, cv.height / 2),

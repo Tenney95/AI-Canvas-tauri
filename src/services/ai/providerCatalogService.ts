@@ -44,9 +44,10 @@ import { MINIMAX_BASE_URL, MINIMAX_MODEL_MANIFEST } from './providers/minimaxMod
 import { METASO_BASE_URL, METASO_EXTERNAL_URL, METASO_MODEL_MANIFEST } from './providers/metasoModelManifest';
 import { createH3QuickAdaptTemplate } from './h3ModelCapabilities';
 import { SAND_CONNECTIONS, sandModelManifest, sandSite } from './providers/sandVideoContract';
-import { MAGI_VIDEO_GATEWAYS, magiGatewayManifest, magiVideoGateway } from './providers/magiVideoGateways';
+import { MAGI_VIDEO_GATEWAYS, magiGatewayManifest, magiGatewayProtocol, magiVideoGateway } from './providers/magiVideoGateways';
+import { BEATAPI_ADDED_MODELS } from './providers/beatapiModelManifest';
 import { assertImageModelCapability, isModelProtocolPresetId } from './modelCapabilityValidation';
-import { validateModelExecutionProtocol } from './modelProtocolValidation';
+import { parseModelExecutionProtocol, validateModelExecutionProtocol } from './modelProtocolValidation';
 import { comparableProtocol } from './modelProtocol';
 import { CCC_BANANA_MODEL_IDS, filterCccGroupModels } from './cccProviderGroups';
 import { filterRelayonGroupPricing } from './relayonProviderGroups';
@@ -726,10 +727,11 @@ const BUILT_IN_PROVIDER_ENTRIES: Omit<ProviderDefinition, 'policy'>[] = [
   ...MAGI_VIDEO_GATEWAYS.map((gateway): Omit<ProviderDefinition, 'policy'> => ({
     id: gateway.id, name: gateway.name, badgeText: gateway.badgeText,
     authType: 'api-key', catalogAdapter: 'local-manifest',
-    description: 'MAGI-2 视频生成，按当前平台的接口与账户计费。',
+    description: gateway.id === 'beatapi' ? 'MAGI-2、HappyWan 视频与 Nano Banana 3 图片生成。'
+      : '视频生成，按当前平台的接口与账户计费。',
     defaultBaseUrl: gateway.origin, allowCustomBaseUrl: false, externalUrl: gateway.docs,
     credentials: [{ ...API_KEY_FIELD, placeholder: gateway.keyHint }],
-    models: magiGatewayManifest(gateway),
+    models: gateway.id === 'beatapi' ? [...magiGatewayManifest(gateway), ...BEATAPI_ADDED_MODELS] : magiGatewayManifest(gateway),
   })),
   {
     id: 'xai',
@@ -1037,6 +1039,15 @@ export function resolveProviderImageModelForValidation(
     }
   }
   if (definition?.id === 'magpie') assertMagpieMediaSelection(model);
+  const gateway = model.category === 'video' ? magiVideoGateway(definition?.id, model.id) : undefined;
+  if (gateway && profile?.preset === 'custom' && profile.protocol) {
+    const protocol = parseModelExecutionProtocol(profile.protocol);
+    const expected = parseModelExecutionProtocol(magiGatewayProtocol(gateway, 'text-to-video', model.id));
+    // The exact built-in profile gets its controllable fields from the typed gateway body builder.
+    if (JSON.stringify(protocol) === JSON.stringify(expected)) {
+      return { ...model, executionProfile: undefined };
+    }
+  }
   if (model.category !== 'image') return model;
   if (model.imageCapability) assertImageModelCapability(model.imageCapability);
   if (definition?.id === 'cccapi' && definition.models?.some((item) => item.id === model.id
@@ -1365,14 +1376,21 @@ const APIMART_MUSIC_VERSION_PARENTS: Readonly<Record<string, string>> = {
   'suno-v6-mini': 'suno',
 };
 
+const APIMART_BANANA_3_IDS = new Set(['gemini-nano-banana-3', 'gemini-nano-banana-3-ext']);
+
 function expandApimartCatalog(
   models: ProviderModelSelection[],
   fallbackModels: ProviderModelSelection[],
   providerId: string,
 ): ProviderModelSelection[] {
   const availableIds = new Set(models.map((model) => model.id));
+  const bananaCandidates = new Map(fallbackModels
+    .filter((model) => model.category === 'image' && APIMART_BANANA_3_IDS.has(model.id))
+    .map((model) => [model.id, model]));
   return [
     ...models.map((remote) => {
+      const banana = bananaCandidates.get(remote.id);
+      if (banana) return { ...remote, category: banana.category, name: banana.name };
       const known = [...APIMART_OMNI_MODELS, ...APIMART_UPDATED_VIDEO_MODELS]
         .find((model) => model.id === remote.id);
       if (known) return { ...remote, ...known, provider: providerId };
@@ -1380,6 +1398,7 @@ function expandApimartCatalog(
     }),
     ...APIMART_OMNI_MODELS.filter((model) => fallbackModels.some((item) => item.id === model.id)
       && !availableIds.has(model.id)).map((model) => ({ ...model, provider: providerId })),
+    ...[...bananaCandidates.values()].filter((model) => !availableIds.has(model.id)),
     ...fallbackModels.filter((model) => {
       const parent = APIMART_MUSIC_VERSION_PARENTS[model.id];
       return parent && availableIds.has(parent) && !availableIds.has(model.id);
@@ -1613,6 +1632,9 @@ export async function fetchProviderModelCatalog(
       models: definition.id === 'cccapi' ? filterCccGroupModels(catalogModels, config.cccGroup) : catalogModels,
       source: 'remote',
       resolvedBaseUrl: baseUrl,
+      ...(definition.id === 'apimart'
+        && catalogModels.some(({ id }) => APIMART_BANANA_3_IDS.has(id) && !models.some((model) => model.id === id))
+        ? { warning: '已拉取目录并保留内置 Nano Banana 3 候选；目录未列出的型号尚未验证当前 Key 的权限。' } : {}),
       ...(matchedToapis && models.some((model) => model.category !== 'text' && !matchedToapis.some((known) => known.id === model.id))
         ? { warning: '已获取当前站点目录，仅展示已适配的媒体型号及指定文本型号；尚无完整调用合同的型号暂不展示。' } : {}),
     };

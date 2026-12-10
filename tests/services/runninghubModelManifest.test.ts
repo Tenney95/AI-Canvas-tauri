@@ -65,9 +65,9 @@ describe('RunningHub 标准模型目录', () => {
     expect(generation.schema.enum).not.toBe(getImageCapabilityTemplate('nano-banana-pro').resolutions);
   });
 
-  it('354 个媒体操作有唯一合同、官方来源及正确输出菜单', () => {
-    expect(RUNNINGHUB_MODEL_MANIFEST).toHaveLength(354);
-    expect(new Set(RUNNINGHUB_MODEL_MANIFEST.map((model) => model.id)).size).toBe(354);
+  it('362 个媒体操作有唯一合同、官方来源及正确输出菜单', () => {
+    expect(RUNNINGHUB_MODEL_MANIFEST).toHaveLength(362);
+    expect(new Set(RUNNINGHUB_MODEL_MANIFEST.map((model) => model.id)).size).toBe(362);
     const options = defaultModelGroups.find((group) => group.id === 'runninghub')!.models;
     for (const model of RUNNINGHUB_MODEL_MANIFEST) {
       expect(model.source).toMatch(/^https:\/\/www\.runninghub\.(cn|ai)\//);
@@ -97,11 +97,13 @@ describe('RunningHub 标准模型目录', () => {
     expect(getConfiguredModelGroups(config, 'ai-image')[0].models).toHaveLength(7);
     expect(getConfiguredModelGroups(config, 'ai-video')).toEqual([]);
     const catalog = await fetchProviderModelCatalog({ providerId: 'runninghub-model', config: config.providers['runninghub-model'] });
-    expect(catalog.models).toHaveLength(361);
+    expect(catalog.models).toHaveLength(369);
     expect(catalog.models).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: 'seedream-v5.5/text-to-image', category: 'image' }),
       expect.objectContaining({ id: 'dola-Seedream-5.5/image-to-image', category: 'image' }),
       expect.objectContaining({ id: 'bytedance/doubao-seed-audio-1.5/audio-generation', category: 'audio' }),
+      expect.objectContaining({ id: 'alibaba/happywan-standard/text-to-video', category: 'video' }),
+      expect.objectContaining({ id: 'alibaba/happywan-prime/reference-to-video', category: 'video' }),
     ]));
     expect(getConfiguredModelGroups(config, 'ai-audio')).toEqual([]);
     const selection = catalog.models.find((model) => model.id === 'minimax/h3-max-turbo/image-to-video')!;

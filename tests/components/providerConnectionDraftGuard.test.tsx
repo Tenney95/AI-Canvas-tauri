@@ -118,6 +118,58 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+it('已有秘塔连接可手动勾选 HappyWan，保存时通过视频协议变量校验', async () => {
+  const definition = getProviderDefinition('metaso')!;
+  const models = structuredClone([...definition.models!]);
+  const h3 = models.find((item) => item.id === 'MiniMax-H3')!;
+  const saved: ApiProviderConfig = { name: '测试秘塔', catalogId: 'metaso', apiKey: 'synthetic-key',
+    baseUrl: definition.defaultBaseUrl, selectedModels: [h3] };
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  driver.scope = { values: [], index: 0 };
+  props = { ...props, connectionId: 'metaso-existing', initialConfig: saved, initialModelId: undefined,
+    providerConfigs: { 'metaso-existing': saved }, fallbackModels: { metaso: models } };
+  render();
+  expect(section().filteredModels.map(({ id }) => id)).toContain('happywan');
+  expect([...section().selectedIds]).toEqual(['MiniMax-H3']);
+  section().onToggleModel('happywan');
+  render();
+  click('保存更改');
+  await settle();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(props.onSave).toHaveBeenCalledOnce();
+  const [, result] = vi.mocked(props.onSave).mock.calls[0];
+  expect(result.selectedModels?.map(({ id }) => id)).toEqual(['MiniMax-H3', 'happywan']);
+  expect(result.selectedModels?.find(({ id }) => id === 'happywan')?.executionProfile?.protocol?.submit.body)
+    .toMatchObject({ model_parameters: { generate_audio: '{{generateAudio}}' } });
+});
+
+it.each([
+  ['beatapi', 'nano-banana-3-beta'],
+  ['nereo', 'alibaba/happywan-1.0'],
+] as const)('%s 旧连接保留 MAGI-2 并保存新增模型 %s', async (catalogId, newModel) => {
+  const definition = getProviderDefinition(catalogId)!;
+  const models = structuredClone([...definition.models!]);
+  const magi = models.find(({ id }) => id === 'magi-2')!;
+  const id = catalogId + '-existing';
+  const saved: ApiProviderConfig = { name: catalogId, catalogId, apiKey: 'synthetic-key',
+    baseUrl: definition.defaultBaseUrl, selectedModels: [magi] };
+  vi.stubGlobal('fetch', vi.fn());
+  driver.scope = { values: [], index: 0 };
+  props = { ...props, connectionId: id, initialConfig: saved, initialModelId: undefined,
+    providerConfigs: { [id]: saved }, fallbackModels: { [catalogId]: models } };
+  render();
+  expect([...section().selectedIds]).toEqual(['magi-2']);
+  section().onToggleModel(newModel);
+  render();
+  click('保存更改');
+  await settle();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(props.onSave).toHaveBeenCalledOnce();
+  const [, result] = vi.mocked(props.onSave).mock.calls[0];
+  expect(result.selectedModels?.map(({ id }) => id)).toEqual(['magi-2', newModel]);
+});
+
 it('APIMart 旧连接直接合并本批候选，保存前保留原勾选且不用拉取模型', async () => {
   const existing: ProviderModelSelection = { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', category: 'text', provider: 'apimart' };
   const cacheId = process.env.APIMART_VERIFY_CACHE_ID ?? 'legacy-cached';
@@ -168,6 +220,40 @@ it('APIMart 旧连接直接合并本批候选，保存前保留原勾选且不�
   expect(text).toEqual(['apimart/gpt-6.1-sol', 'apimart/gpt-6.2-sol']);
   const media = getMediaModelOptions([], updatedConfig).map((model) => model.value);
   expect(media).toEqual(['apimart/gemini-nano-banana-2.1', 'apimart/gemini-omni-1.2-flash']);
+});
+
+it('APIMart 刷新旧权限目录后仍可手动勾选内置 Nano Banana 3', async () => {
+  const old: ProviderModelSelection = { id: 'gemini-3.1-flash-image-preview-official',
+    name: 'Nano Banana 2 官方', category: 'image', provider: 'apimart' };
+  const stale = { ...old, id: 'other-stale-unselected' };
+  const ids = ['gemini-nano-banana-3', 'gemini-nano-banana-3-ext'];
+  const candidates = defaultModelGroups.find(({ id }) => id === 'apimart')!.models
+    .filter(({ value }) => ids.includes(value.split('/')[1]))
+    .map(({ value, label }): ProviderModelSelection => ({
+      id: value.split('/')[1], name: label, category: 'image', provider: 'apimart',
+    }));
+  const saved: ApiProviderConfig = { name: 'APIMart', apiKey: 'fixture-apimart-key',
+    baseUrl: 'https://api.apimart.ai/v1', catalogModels: [stale], selectedModels: [old] };
+  const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: [{ id: old.id }] })));
+  vi.stubGlobal('fetch', fetch);
+  driver.scope = { values: [], index: 0 };
+  props = { ...props, connectionId: 'apimart', initialConfig: saved, initialModelId: undefined,
+    providerConfigs: { apimart: saved }, fallbackModels: { apimart: candidates } };
+  render();
+  await section().onFetchModels();
+  render();
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(section().filteredModels.filter(({ id }) => ids.includes(id)).map(({ name }) => name))
+    .toEqual(['Nano Banana 3', 'Nano Banana 3 Ext']);
+  expect(section().filteredModels.map(({ id }) => id)).toContain(stale.id);
+  expect(form().catalogMessage).toContain('尚未验证当前 Key 的权限');
+  expect([...section().selectedIds]).toEqual([old.id]);
+  section().onToggleModel(ids[0]);
+  render();
+  click('保存更改');
+  await settle();
+  expect(props.onSave).toHaveBeenCalledOnce();
+  expect(new Set(vi.mocked(props.onSave).mock.calls[0][1].selectedModels?.map(({ id }) => id))).toEqual(new Set([old.id, ids[0]]));
 });
 
 describe('新建 Sand AI 连接', () => {

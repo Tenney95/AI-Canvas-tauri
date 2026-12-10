@@ -89,6 +89,7 @@ function emptyImageOutput(): Partial<BaseNodeData> {
     output: undefined,
     imageWidth: undefined,
     imageHeight: undefined,
+    imageLayer: undefined,
   };
 }
 
@@ -238,7 +239,8 @@ export async function applyImageBatchResults({
     const receipt = batch.results[index]?.taskReceipt ?? batch.taskReceipt ?? fixedReceipt;
     return artifacts?.[index]?.id ?? (receipt ? imageBatchArtifactId(receipt, index) : undefined);
   });
-  const outputGroupId = fixedCandidates ? `image-candidates:${artifactIds[0] ?? nodeId}` : undefined;
+  const outputGroupId = batch.layeredImageOutput ? `image-layers:${artifactIds[0] ?? generateId()}`
+    : fixedCandidates ? `image-candidates:${artifactIds[0] ?? nodeId}` : undefined;
   const previousTargetIds = fixedCandidates ? targetNodeIds ?? [] : resolveBatchTargetNodeIds(sourceNode, outputCount, targetNodeIds);
   let resolvedTargetNodeIds = Array.from({ length: outputCount }, (_, index) => {
     const matching = artifactIds[index] ? initialStore.nodes.find((node) => node.data.artifactId === artifactIds[index]) : undefined;
@@ -321,6 +323,8 @@ export async function applyImageBatchResults({
       output: item.persisted.sourceUrl,
       status: 'success',
       error: undefined,
+      ...(batch.layeredImageOutput && item.index > 0 ? { label: `${sourceData.label} · 图层 ${item.index + 1}` } : {}),
+      imageLayer: batch.layeredImageOutput ? { index: item.index, count: outputCount } : undefined,
       imageWidth: item.persisted.width ?? item.result.width,
       imageHeight: item.persisted.height ?? item.result.height,
     });

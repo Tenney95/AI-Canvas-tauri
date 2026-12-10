@@ -80,7 +80,7 @@ function images(ids: string[], capability: ImageModelCapability, overrides: Mode
     size: '{{aspectRatio}}', image_urls: '{{imageUrls}}', ...overrides });
   return ids.map((id) => ({ id, name: id, provider: 'toapis', category: 'image',
     description: 'ToAPIs 异步图片任务；本地参考图先上传至所选站点',
-    inputModalities: ['text', 'image'],
+    inputModalities: capability.supportsImageReference === false ? ['text'] : ['text', 'image'],
     imageCapability: { supportsImageReference: true, supportsDataUrlReference: false,
       supportsBatch: false, maxBatchCount: 1, defaultRatio: '1:1', ...capability },
     executionProfile: { preset: 'custom', protocol: asyncProtocol('/images/generations', body) },
@@ -90,6 +90,10 @@ function images(ids: string[], capability: ImageModelCapability, overrides: Mode
 // VIP / official 的 size 是合法像素，而普通版 size 是比例。尺寸表只用于前者。
 const GPT_PIXEL_SIZES = getImageSizePresets('toapis-gpt-2.5');
 const K_RESOLUTIONS = { resolutions: ['1K', '2K', '4K'], defaultResolution: '1K' };
+const BANANA_3_CAPABILITY: ImageModelCapability = {
+  resolutions: ['1K', '2K', '4K', '8K'], defaultResolution: '1K',
+  ratios: ['auto', ...BANANA_WIDE_RATIOS], maxImageReferences: 14,
+};
 const METADATA_RESOLUTION: Body = { metadata: { resolution: '{{imageSize}}' } };
 const GPT_QUALITIES = ['low', 'medium', 'high'];
 const GPT_25_QUALITIES = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -114,6 +118,26 @@ function channelImageCapability(
 }
 
 const IMAGE_MODELS: ProviderModelSelection[] = [
+  // https://docs.toapis.com/docs/en/api-reference/images/minimax-h3-image/generation
+  ...images(['minimax-h3-image'], {
+    ...K_RESOLUTIONS, defaultResolution: '4K', ratios: ['auto', ...RATIOS, '21:9', '1:3', '3:1'], defaultRatio: 'auto',
+    maxImageReferences: 16, supportsBatch: true, maxBatchCount: 10, promptMaxCharacters: 32000,
+  }, { size: undefined, aspect_ratio: '{{aspectRatio}}', resolution: '{{imageSize}}' }),
+  // https://docs.toapis.cn/docs/zh/api-reference/images/grok-image/generation
+  ...images(['grok-image-2.0'], {
+    resolutions: ['1k'], defaultResolution: '1k', ratios: RATIOS,
+    qualities: ['low', 'medium'], defaultQuality: 'low', maxImageReferences: 5, promptMaxCharacters: 1000,
+  }, { size: undefined, n: 1, aspect_ratio: '{{aspectRatio}}', resolution: '{{imageSize}}', quality: '{{imageQuality}}' }),
+  // https://docs.toapis.com/docs/zh/api-reference/images/kling-image-4.0/generation
+  ...images(['kling-image-4.0'], {
+    resolutions: ['2K', '4K', '8K'], defaultResolution: '2K',
+    ratios: ['auto', ...RATIOS, '21:9'], defaultRatio: 'auto',
+    maxImageReferences: 10, supportsBatch: true, maxBatchCount: 9,
+  }, { size: undefined, aspect_ratio: '{{aspectRatio}}', resolution: '{{imageSize}}' }),
+  // https://docs.toapis.com/docs/zh/api-reference/images/kling-image-4.0-long/generation
+  ...images(['kling-image-4.0-long'], {
+    resolutions: ['1K', '2K'], defaultResolution: '1K', defaultRatio: undefined, supportsImageReference: false,
+  }, { size: undefined, image_urls: undefined, n: 1, skill: 'webpage', resolution: '{{imageSize}}' }),
   ...images(['gpt-image-2'], channelImageCapability('gpt-image-2', GPT_IMAGE_2_OVERRIDES),
     { resolution: '{{imageSize}}', ...GPT_IMAGE_2_REFERENCE_FIELDS }),
   // https://docs.toapis.com/docs/cn/api-reference/images/gpt-image-2-vip/generation
@@ -153,6 +177,10 @@ const IMAGE_MODELS: ProviderModelSelection[] = [
   ...images(['gemini-nano-banana-2.1', 'gemini-nano-banana-2.1-vip', 'gemini-nano-banana-2.1-official'], channelImageCapability('nano-banana-2.1', {
     ratios: BANANA_WIDE_RATIOS, maxImageReferences: 14,
   }), METADATA_RESOLUTION),
+  // https://docs.toapis.cn/docs/zh/api-reference/images/gemini-nano-banana-3/generation
+  ...images(['gemini-nano-banana-3'], BANANA_3_CAPABILITY, { n: 1, ...METADATA_RESOLUTION }),
+  ...images(['gemini-nano-banana-3-official'], { ...BANANA_3_CAPABILITY, defaultResolution: '2K' },
+    { n: 1, quality: '{{imageSize}}' }),
   ...images(['gemini-3.1-flash-image-preview'], channelImageCapability('nano-banana-2', {
     resolutions: ['0.5K', '1K', '2K', '4K'], defaultResolution: '1K', ratios: BANANA_WIDE_RATIOS, maxImageReferences: 6,
   }), METADATA_RESOLUTION),
@@ -250,6 +278,52 @@ function videos(ids: string[], capability: VideoModelCapability, overrides: Mode
 }
 
 const VIDEO_MODELS: ProviderModelSelection[] = [
+  // https://docs.toapis.com/docs/zh/api-reference/videos/kling-4.0/generation
+  // https://docs.toapis.com/docs/zh/api-reference/videos/kling-4.0-flash/generation
+  ...['kling-4.0', 'kling-4.0-flash'].flatMap((id) => {
+    const flash = id.endsWith('-flash');
+    return videos([id], {
+      operations: ['text-to-video', 'image-to-video', 'video-to-video'],
+      resolutions: flash ? ['720p'] : ['720p', '1080p', '4k'], defaultResolution: '720p',
+      ratios: ['auto', '16:9', '9:16', '1:1', '21:9'], defaultRatio: 'auto',
+      minDuration: 3, maxDuration: flash ? 20 : 30, defaultDuration: 5, promptMaxCharacters: 8000,
+      supportsKeyframes: true, allowFrameAndReferenceMix: false,
+      inputModeCapabilities: { keyframe: { ratioFromFirstFrame: true } },
+      maxImageReferences: 10, maxVideoReferences: 5,
+      inputConstraints: { promptMinCharacters: 1, referenceVideo: {
+        durationSeconds: { min: 3, max: flash ? 20 : 30 }, ...(flash ? { totalDurationSeconds: { max: 20 } } : {}),
+      } },
+    }, { image_urls: '{{referenceImageUrls}}', video_urls: '{{referenceVideoUrls}}', image_with_roles: '{{imageWithRoles}}' });
+  }),
+  // https://docs.toapis.com/docs/en/api-reference/videos/magi-2/generation
+  ...videos(['magi-2'], {
+    operations: ['text-to-video', 'image-to-video', 'video-to-video'],
+    resolutions: ['1080p'], defaultResolution: '1080p',
+    ratios: [...VIDEO_RATIOS, '21:9'], defaultRatio: '16:9',
+    minDuration: 4, maxDuration: 30, defaultDuration: 5, promptMaxCharacters: 8000,
+    supportsAudio: true, supportsStandaloneAudio: true, supportsKeyframes: true, allowFrameAndReferenceMix: false,
+    maxImageReferences: 10, maxVideoReferences: 5, maxAudioReferences: 5,
+    inputConstraints: { promptMinCharacters: 1,
+      referenceVideo: { durationSeconds: { min: 2, max: 30 }, totalDurationSeconds: { max: 30 } },
+      referenceAudio: { durationSeconds: { min: 2, max: 30 }, totalDurationSeconds: { max: 30 } },
+    },
+  }, { video_generation_mode: '{{parameters.generationMode}}', image_urls: '{{imageUrls}}', last_frame_url: '{{lastImage}}',
+    video_urls: '{{referenceVideoUrls}}', audio_urls: '{{referenceAudioUrls}}', generate_audio: '{{generateAudio}}' }),
+  // https://docs.toapis.com/docs/en/api-reference/videos/happywan/generation
+  ...videos(['happywan', 'happywan-prime'], {
+    operations: ['text-to-video', 'image-to-video', 'video-to-video'],
+    resolutions: ['480p', '720p', '1080p'], defaultResolution: '720p',
+    ratios: SEEDANCE_RATIOS, defaultRatio: 'adaptive',
+    minDuration: 2, maxDuration: 45, defaultDuration: 5, automaticDurationValue: -1,
+    supportsAudio: true, supportsStandaloneAudio: true, supportsKeyframes: true, allowFrameAndReferenceMix: false,
+    maxImageReferences: 50, maxVideoReferences: 10, maxAudioReferences: 10,
+    inputConstraints: { promptMinCharacters: 1,
+      referenceVideo: { width: { min: 240, max: 4096 }, durationSeconds: { min: 2, max: 45 },
+        totalDurationSeconds: { max: 45 } },
+      referenceAudio: { durationSeconds: { min: 2, max: 45 }, totalDurationSeconds: { max: 45 } },
+    },
+  }, { ...VIDEO_ROLE_REFERENCE_FIELDS, aspect_ratio: undefined, ratio: '{{aspectRatio}}',
+    audio: '{{generateAudio}}', reference_task_type: 'auto' }),
   ...videos(['seedance-2'], channelVideoCapability('seedance-2.0', SEEDANCE_20_STANDARD_FAST_OVERRIDES), SEEDANCE_VIDEO_REFERENCE_FIELDS),
   ...videos(['seedance-2-fast'], channelVideoCapability('seedance-2.0-fast', SEEDANCE_20_STANDARD_FAST_OVERRIDES), SEEDANCE_VIDEO_REFERENCE_FIELDS),
   ...videos(['seedance-2-mini'], channelVideoCapability('seedance-2.0-mini', {
@@ -528,7 +602,11 @@ export function assertToapisVideoInput(request: CanonicalVideoRequest): void {
   const last = refs.images.filter((item) => item.role === 'last_frame');
   const ordinary = refs.images.filter((item) => item.role === 'reference');
   const fail = (reason: string): never => { throw new Error(`ToAPIs 模型“${id}”：${reason}。本次尚未提交生成请求`); };
-  if (last.length && !first.length) fail('尾帧必须与首帧一起设置');
+  const happyWan = id === 'happywan' || id === 'happywan-prime';
+  const kling4 = id === 'kling-4.0' || id === 'kling-4.0-flash';
+  if (!happyWan && id !== 'kling-4.0' && last.length && !first.length) fail('尾帧必须与首帧一起设置');
+  if (id === 'kling-4.0-flash' && last.length) fail('Flash 仅支持首帧');
+  if ((happyWan || kling4 || id === 'magi-2') && !Number.isInteger(output.durationSeconds)) fail('时长须为整秒');
   if (id.startsWith('MiniMax-H3') && refs.counts.total > 12) fail('图片、视频和音频参考素材合计最多 12 个');
   const framesOnly = ['MiniMax-H3-Max-Turbo', 'MiniMax-Hailuo-02', 'MiniMax-Hailuo-2.3',
     'MiniMax-Hailuo-2.3-Fast', 'kling-3.0-turbo', 'sora-2-official', 'viduq3-pro', 'viduq3-turbo', 'viduq3-pro-fast', 'wan2.6', 'wan2.6-flash'];
@@ -567,10 +645,18 @@ export function toapisVideoVariables(request: CanonicalVideoRequest, variables: 
   const hasFirst = refs.images.some((item) => item.role === 'first_frame');
   const result: ModelProtocolVariables = { ...variables, parameters: definedBody({
     generationType: refs.images.length ? hasFirst ? 'frame' : 'reference' : undefined,
-    generationMode: id === 'viduq4-preview' ? hasFirst ? undefined : 'reference_images_to_video'
+    generationMode: id === 'magi-2' ? hasFirst ? 'first_frame_image_to_video' : refs.counts.total ? 'reference_to_video' : 'text_to_video'
+      : id === 'viduq4-preview' ? hasFirst ? undefined : 'reference_images_to_video'
       : id === 'grok-video-1.5' ? hasFirst ? 'first_frame_image_to_video' : refs.images.length ? 'reference_images_to_video' : 'text_to_video' : undefined,
     action: refs.videos.length ? 'video-edit' : hasFirst ? 'image-to-video' : refs.images.length ? 'reference-to-video' : 'text-to-video',
   }) };
+  if (id === 'magi-2' && hasFirst) result.imageUrls = variables.firstImage ? [variables.firstImage] : undefined;
+  if (id === 'kling-4.0' || id === 'kling-4.0-flash') {
+    const frames = refs.images.filter(({ role }) => role === 'first_frame' || role === 'last_frame')
+      .map(({ url, role }) => ({ url, role }));
+    result.imageWithRoles = frames.length ? frames : undefined;
+    if (frames.length) result.aspectRatio = undefined;
+  }
   if (id === 'wan3.0-video') {
     const frames = refs.images.filter((item) => item.role !== 'reference').map(({ url, role }) => ({ url, role }));
     result.imageWithRoles = frames.length ? frames : undefined;

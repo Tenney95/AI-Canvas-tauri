@@ -7,6 +7,7 @@ import { getImageSizePresets } from './modelSizeProfiles';
 export const GRSAI_NANO_RATIOS = ['auto', '1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '5:4', '4:5', '21:9'];
 export const GRSAI_GPT_RATIOS = [...GRSAI_NANO_RATIOS, '9:21', '2:1', '1:2'];
 const NANO_RESOLUTIONS: Record<string, string[]> = {
+  'nano-banana-3': ['1K', '2K', '4K'],
   'nano-banana-2.1': ['1K', '2K', '4K'],
   'nano-banana-2': ['1K', '2K', '4K'], 'nano-banana-pro': ['1K', '2K', '4K'],
   'nano-banana-2-lite': ['1K'], 'nano-banana-fast': ['1K'],
@@ -173,6 +174,7 @@ export const GRSAI_ADDED_MODELS: readonly ProviderModelSelection[] = [
   ].map(([id, name]): ProviderModelSelection => ({ id, name, provider: 'grsai', category: 'text',
     description: 'GRSAI OpenAI 兼容对话模型', executionProfile: { preset: 'openai-chat' } })),
   ...[
+    ['nano-banana-3', 'Nano Banana 3', '图片生成与编辑，支持 1K/2K/4K'],
     ['nano-banana-2.1', 'Nano Banana 2.1', '新一代图片生成与编辑，支持 1K/2K/4K'],
     ['gpt-image-2.5', 'GPT Image 2.5', '图片生成与编辑，仅支持 1K'],
     ['gpt-image-2.6', 'GPT Image 2.6', '1K 基础款；当前仅开放已确认的正方形与 auto 质量'],

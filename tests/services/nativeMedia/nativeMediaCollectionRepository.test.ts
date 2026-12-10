@@ -11,6 +11,7 @@ import { buildNativeMediaCollectionCanvas } from '../../../src/services/ai/nativ
 import { commitNativeMediaDelivery } from '../../../src/services/indexedDb/nativeMediaDelivery';
 import { readNativeOutputHistory } from '../../../src/services/indexedDb/nativeOutputHistory';
 import { nativeMediaLocalOutputs, validateNativeMediaLocalOutputs } from '../../../src/services/ai/nativeMedia/nativeMediaCollection';
+import { GOOGLE_NANO_BANANA_3_LAYER_MODE } from '../../../src/services/ai/providers/googleModelManifest';
 
 const files = vi.hoisted(() => ({ read: vi.fn(async () => {}) }));
 vi.mock('../../../src/services/ai/nativeMedia/nativeMediaLocalResult', () => ({ readNativeMediaLocalResult: files.read }));
@@ -21,6 +22,20 @@ afterEach(() => vi.unstubAllGlobals());
 const output = (letter: string, category: NativeMediaLocalOutput['category']): NativeMediaLocalOutput => ({
   relativePath: `media/${letter.repeat(64)}.${category === 'image' ? 'png' : category === 'audio' ? 'mp3' : 'mp4'}`,
   sha256: letter.repeat(64), bytes: 10, category,
+});
+it('marks the z-order of retained native Google layer files and leaves ordinary media ungrouped as layers', async () => {
+  const { canvas, record } = await fixture(true, 'image');
+  const background = output('a', 'image');
+  const localResults = [{ ...background, relativePath: background.relativePath.replace(/\.png$/, '.jpg') },
+    output('b', 'image'), output('c', 'image')];
+  const ready = { ...record, localResults, resultRelativePath: localResults[0].relativePath };
+  const layered = buildNativeMediaCollectionCanvas(canvas, {
+    ...ready, recovery: { kind: 'general-protocol', modelId: GOOGLE_NANO_BANANA_3_LAYER_MODE, digest: 'a'.repeat(64) },
+  });
+  const nodes = layered.nodes as { data: Record<string, unknown> }[];
+  expect(nodes.map(({ data }) => data.imageLayer)).toEqual([0, 1, 2].map((index) => ({ index, count: 3 })));
+  expect(nodes.map(({ data }) => data.imageUrl)).toEqual(localResults.map((result) => result.relativePath));
+  expect((buildNativeMediaCollectionCanvas(canvas, ready).nodes[0] as typeof nodes[number]).data.imageLayer).toBeUndefined();
 });
 async function fixture(sync: boolean, category: NativeMediaLocalOutput['category'] = 'audio', sourceType = `ai-${category}`) {
   const root = await createNativeProject({ name: '隔离完整媒体作业' }, { factory });

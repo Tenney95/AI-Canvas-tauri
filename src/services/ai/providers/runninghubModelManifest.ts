@@ -21,6 +21,65 @@ export interface RunningHubModelDefinition {
   parameters: RunningHubModelParameter[]; audioPurpose?: 'speech' | 'music';
 }
 
+type HappyWanOperation = 'text-to-video' | 'image-to-video' | 'reference-to-video';
+
+function createHappyWanParameters(operation: HappyWanOperation): RunningHubModelParameter[] {
+  const textOnly = operation === 'text-to-video';
+  const fields: RunningHubModelParameter[] = [
+    { name: 'prompt', label: '提示词', schema: { type: 'string' }, required: textOnly, binding: 'prompt' },
+  ];
+  if (operation === 'image-to-video') {
+    fields.push(
+      { name: 'firstFrameUrl', label: '首帧图片', schema: { type: 'string', format: 'uri' }, binding: 'image', mediaKind: 'image', referenceIndex: 0 },
+      { name: 'lastFrameUrl', label: '尾帧图片', schema: { type: 'string', format: 'uri' }, binding: 'image', mediaKind: 'image', referenceIndex: 1 },
+    );
+  } else if (operation === 'reference-to-video') {
+    fields.push(
+      { name: 'imageUrls', label: '参考图片列表', schema: { type: 'array', maxItems: 50, items: { type: 'string', format: 'uri' } }, binding: 'image', mediaKind: 'image' },
+      { name: 'videoUrls', label: '参考视频列表', schema: { type: 'array', maxItems: 10, items: { type: 'string', format: 'uri' } }, binding: 'video', mediaKind: 'video' },
+      { name: 'audioUrls', label: '参考音频列表', schema: { type: 'array', maxItems: 10, items: { type: 'string', format: 'uri' } }, binding: 'audio', mediaKind: 'audio' },
+      { name: 'referenceTaskType', label: '参考任务类型', schema: { type: 'string', enum: ['reference', 'edit', 'extend'] }, defaultValue: 'reference' },
+    );
+  }
+  const ratios = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'];
+  return [...fields,
+    { name: 'resolution', label: '分辨率', schema: { type: 'string', enum: ['480p', '720p', '1080p'] }, defaultValue: '720p' },
+    { name: 'aspectRatio', label: '画面比例', schema: { type: 'string', enum: textOnly ? ratios : ['adaptive', ...ratios] }, defaultValue: textOnly ? '16:9' : 'adaptive' },
+    { name: 'duration', label: '时长（秒）', schema: { type: 'string', enum: Array.from({ length: 44 }, (_, index) => String(index + 2)) }, defaultValue: '5' },
+    { name: 'audio', label: '生成音频', schema: { type: 'boolean' }, defaultValue: true },
+    { name: 'returnLastFrame', label: '返回尾帧', schema: { type: 'boolean' }, defaultValue: false },
+    { name: 'outputFormat', label: '输出格式', schema: { type: 'string', enum: ['mp4', 'mov'] }, defaultValue: 'mp4' },
+    { name: 'watermark', label: '水印', schema: { type: 'boolean' }, defaultValue: false },
+  ];
+}
+
+function createHappyWanModel(tier: 'standard' | 'prime', operation: HappyWanOperation, documentId: number): RunningHubModelDefinition {
+  const label = { 'text-to-video': '文生视频', 'image-to-video': '图生视频（首帧或尾帧）', 'reference-to-video': '参考生视频' }[operation];
+  return {
+    id: `alibaba/happywan-${tier}/${operation}`,
+    label: `HappyWan ${tier === 'prime' ? 'Prime' : 'Standard'} · ${label}`,
+    kind: 'video', source: `https://www.runninghub.cn/runninghub-api-doc-cn/api-${documentId}`, operation,
+    parameters: createHappyWanParameters(operation),
+  };
+}
+
+function createRunningHubKling4Parameters(omni: boolean): RunningHubModelParameter[] {
+  const fields: RunningHubModelParameter[] = [
+    { name: 'prompt', label: '提示词', schema: { type: 'string', minLength: 1 }, required: true, binding: 'prompt' },
+  ];
+  if (omni) fields.push(
+    { name: 'imageUrls', label: '参考图片列表', schema: { type: 'array', maxItems: 15, items: { type: 'string', format: 'uri' } }, binding: 'image', mediaKind: 'image' },
+    // RunningHub names this list videoUrl (singular), unlike imageUrls.
+    { name: 'videoUrl', label: '参考视频列表', schema: { type: 'array', maxItems: 15, items: { type: 'string', format: 'uri' } }, binding: 'video', mediaKind: 'video' },
+  );
+  return [...fields,
+    { name: 'resolution', label: '分辨率', schema: { type: 'string', enum: ['1080p'] }, defaultValue: '1080p' },
+    { name: 'duration', label: '时长（秒）', schema: { type: 'string', enum: ['5'] }, defaultValue: '5' },
+    { name: 'aspectRatio', label: '画面比例', schema: { type: 'string', enum: omni ? ['adaptive'] : ['16:9'] }, defaultValue: omni ? 'adaptive' : '16:9' },
+    { name: 'watermark', label: '水印', schema: { type: 'boolean' }, defaultValue: false },
+  ];
+}
+
 /** 字段名优先于标签和说明；说明同时提及两端时不推断角色。 */
 export function runningHubFrameRole(field: RunningHubModelParameter): 'first_frame' | 'last_frame' | undefined {
   if (field.binding !== 'image') return undefined;
@@ -564,6 +623,14 @@ export const RUNNINGHUB_MODEL_MANIFEST: readonly RunningHubModelDefinition[] = [
   { id: 'seedream-v5-flash/text-to-image', label: 'Seedream 5.0 Flash 文生图', kind: 'image', source: 'https://www.runninghub.cn/runninghub-api-doc-cn/api-519905082.md', operation: 'text-to-image', parameters: createRunningHubSeedreamParameters('5.0-flash', false) },
   { id: 'seedream-v5-flash/image-to-image', label: 'Seedream 5.0 Flash 图生图', kind: 'image', source: 'https://www.runninghub.cn/runninghub-api-doc-cn/api-519905081.md', operation: 'image-to-image', parameters: createRunningHubSeedreamParameters('5.0-flash', true) },
   { id: 'bytedance/doubao-seed-audio-1.5/audio-generation', label: '豆包 Seed Audio 1.5 音频生成', kind: 'audio', source: 'https://www.runninghub.cn/runninghub-api-doc-cn/api-542971846.md', operation: 'audio-to-audio', parameters: RUNNINGHUB_SEED_AUDIO_15_PARAMETERS, audioPurpose: 'speech' },
+  createHappyWanModel('standard', 'text-to-video', 545792521),
+  createHappyWanModel('prime', 'text-to-video', 545792522),
+  createHappyWanModel('standard', 'image-to-video', 545792523),
+  createHappyWanModel('prime', 'image-to-video', 545792524),
+  createHappyWanModel('standard', 'reference-to-video', 545792519),
+  createHappyWanModel('prime', 'reference-to-video', 545792520),
+  { id: 'kling-v4/text-to-video', label: '可灵 4.0 文生视频', kind: 'video', source: 'https://www.runninghub.cn/runninghub-api-doc-cn/api-528727898', operation: 'text-to-video', parameters: createRunningHubKling4Parameters(false) },
+  { id: 'kling-v4/omni-video', label: '可灵 4.0 全能视频', kind: 'video', source: 'https://www.runninghub.cn/runninghub-api-doc-cn/api-528727900', operation: 'reference-to-video', parameters: createRunningHubKling4Parameters(true) },
 ];
 
 /** 已保存的七个模型选择保持原 ID；图像引用使原组合模型选择其编辑操作。 */

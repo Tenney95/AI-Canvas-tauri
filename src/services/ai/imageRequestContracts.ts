@@ -27,6 +27,7 @@ export type BuiltInImageRequestContract = {
 
 // https://qmy27nhsd9.apifox.cn/452392911e0
 const GRSAI_NANO_MODELS = new Set([
+  'nano-banana-3',
   'nano-banana', 'nano-banana-fast', 'nano-banana-2', 'nano-banana-2.1', 'nano-banana-2-lite', 'nano-banana-2-cl',
   'nano-banana-2-2k-cl', 'nano-banana-2-4k-cl', 'nano-banana-pro',
   'nano-banana-pro-vt', 'nano-banana-pro-cl', 'nano-banana-pro-vip', 'nano-banana-pro-4k-vip',

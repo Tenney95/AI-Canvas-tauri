@@ -522,6 +522,8 @@ export interface ImageGenerationResult {
 }
 
 export interface BatchImageResult {
+  /** Returned images are a back-to-front stack rather than alternative candidates. */
+  layeredImageOutput?: boolean;
   mediaDownloadAccess?: MediaDownloadAccess;
   taskReceipt?: MediaTaskReceipt;
   /** 所有远端任务均已成功或明确失败；不包括提交未知或查询中断。 */

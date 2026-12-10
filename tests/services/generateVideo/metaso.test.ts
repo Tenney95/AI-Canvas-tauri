@@ -57,6 +57,25 @@ function withOriginalQuery() {
 }
 
 describe('秘塔视频提交', () => {
+  it('HappyWan 使用当前已保存连接，对本地单尾帧内联图片，并按提交 ID 查询', async () => {
+    const params = configure('happywan');
+    const fetchMock = vi.fn();
+    for (const response of withOriginalQuery()) fetchMock.mockResolvedValueOnce(response);
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(generateVideo({
+      ...params, seedanceResolution: '720p', seedanceRatio: '4:3', seedanceDuration: 2, generateAudio: false,
+      referenceMedia: [{ kind: 'image', role: 'last_frame', origin: 'connection', url: localFrame }],
+    })).resolves.toMatchObject({ url: outputUrl });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `${METASO_BASE_URL}/v2/video_generation`, `${METASO_BASE_URL}/v2/query/video_generation/${taskId}`,
+    ]);
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1].body))).toEqual({
+      model: 'happywan', resolution: '720p', ratio: '4:3', duration: 2,
+      model_parameters: { generate_audio: false },
+      content: [{ type: 'text', text: params.prompt }, { type: 'image_url', role: 'last_frame', image_url: { url: localFrame } }],
+    });
+  });
+
   it('H3 通过当前连接上传本机图，只上传一次并保留同图的首尾帧角色', async () => {
     const params = configure(METASO_H3_VIDEO);
     // 厂商也可能以 JSON 数字返回超出 JavaScript 安全整数的文件 ID。

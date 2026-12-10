@@ -9,7 +9,7 @@ import { nativeProtocolTaskDigest, nativeProtocolQueryDigest } from './nativeMod
 import { sha256BytesHex } from '../../mediaDataUrl';
 import { projectModelSourceToken } from '../../projectModelComparisonMaterial';
 import { SAND_CONNECTIONS, SAND_VIDEO_MODEL_ID, sandProtocolFor } from '../providers/sandVideoContract';
-import { MAGI_VIDEO_GATEWAYS, magiGatewayProtocol } from '../providers/magiVideoGateways';
+import { MAGI_VIDEO_GATEWAYS, NEREO_HAPPYWAN_IDS, magiGatewayProtocol } from '../providers/magiVideoGateways';
 
 // Published recovery revisions contain only query material. Keep them when the current model catalog changes.
 function queryOnly(auth: NormalizedModelExecutionProtocol['auth'], taskIdPath: string,
@@ -50,9 +50,13 @@ const QUERY_CONTRACTS = ([
     modelId: SAND_VIDEO_MODEL_ID, categories: ['video' as const], protocol: sandProtocolFor(site.id) })),
   ...MAGI_VIDEO_GATEWAYS.map((gateway) => ({ id: gateway.queryId, catalogId: gateway.id,
     modelId: SAND_VIDEO_MODEL_ID, categories: ['video' as const], protocol: magiGatewayProtocol(gateway) })),
+  ...NEREO_HAPPYWAN_IDS.map((modelId) => ({ id: modelId.endsWith('-prime') ? 'nereo-happywan-prime-v1' : 'nereo-happywan-v1',
+    catalogId: 'nereo', modelId, categories: ['video' as const],
+    protocol: magiGatewayProtocol(MAGI_VIDEO_GATEWAYS.find((gateway) => gateway.id === 'nereo')!, 'text-to-video', modelId) })),
   { id: 'kling-tasks-v1', catalogId: 'kling', categories: ['image', 'video'], protocol: klingV1 },
   { id: 'xai-video-v1', catalogId: 'xai', categories: ['video'], protocol: xaiV1 },
   { id: 'replicate-image-v1', catalogId: 'replicate', categories: ['image'], protocol: replicateV1('output.*') },
+  { id: 'replicate-single-image-v1', catalogId: 'replicate', categories: ['image'], protocol: replicateV1('output') },
   { id: 'replicate-video-v1', catalogId: 'replicate', categories: ['video'], protocol: replicateV1('output') },
 ] satisfies NativeQueryContract[])
   .map((contract): NativeQueryContract => ({
@@ -61,9 +65,11 @@ const QUERY_CONTRACTS = ([
   }));
 
 export async function captureNativeQueryContractId(catalogId: string, category: MediaKind, modelId: string, queryDigest: string): Promise<string | undefined> {
-  const contract = QUERY_CONTRACTS.find((item) => item.catalogId === catalogId && item.categories.includes(category)
-    && (!item.modelId || item.modelId === modelId));
-  return contract && await nativeProtocolQueryDigest(modelId, contract.protocol) === queryDigest ? contract.id : undefined;
+  for (const contract of QUERY_CONTRACTS) {
+    if (contract.catalogId === catalogId && contract.categories.includes(category) && (!contract.modelId || contract.modelId === modelId)
+      && await nativeProtocolQueryDigest(modelId, contract.protocol) === queryDigest) return contract.id;
+  }
+  return undefined;
 }
 
 export async function resolveNativeQueryContract(

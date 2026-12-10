@@ -47,6 +47,32 @@ beforeEach(() => {
 afterEach(() => { cancelNodePolling('n1'); cancelNodePolling('runninghub-message-m1'); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('RunningHub 标准媒体执行', () => {
+  it.each(['standard', 'prime'] as const)('HappyWan %s 文生、单尾帧及多模态走各自真实端点', async (tier) => {
+    setup('video');
+    const family = `alibaba/happywan-${tier}`;
+    const text = (operation: string, options: Record<string, string> = {}) => ({
+      provider: 'runninghub', model: `${family}/${operation}`, prompt: '准备一段演示视频', runninghubModelParameters: options,
+    } as const);
+    const prompt = '准备一段演示视频';
+    const tail = 'https://input.test/tail.png';
+    const video = 'https://input.test/shot.mp4';
+    const audio = 'https://input.test/voice.wav';
+    await executeRunningHubModel(text('text-to-video', { duration: '45', audio: 'false' }), 'video', prompt, {});
+    await executeRunningHubModel(text('image-to-video'), 'video', prompt, { image: [tail], imageRoles: ['last_frame'] });
+    await executeRunningHubModel(text('reference-to-video', { referenceTaskType: 'edit' }), 'video', prompt, { video: [video], audio: [audio] });
+    const [t2v, i2v, ref2v] = submitted();
+    expect(t2v[0]).toBe(`${connection.baseUrl}/openapi/v2/${family}/text-to-video`);
+    expect(i2v[0]).toBe(`${connection.baseUrl}/openapi/v2/${family}/image-to-video`);
+    expect(ref2v[0]).toBe(`${connection.baseUrl}/openapi/v2/${family}/reference-to-video`);
+    expect(JSON.parse(t2v[1].body as string)).toMatchObject({ duration: '45', audio: false, resolution: '720p' });
+    expect(JSON.parse(i2v[1].body as string)).toMatchObject({ lastFrameUrl: uploadedUrl(tail), aspectRatio: 'adaptive' });
+    expect(JSON.parse(i2v[1].body as string)).not.toHaveProperty('firstFrameUrl');
+    expect(JSON.parse(ref2v[1].body as string)).toMatchObject({ referenceTaskType: 'edit',
+      videoUrls: [uploadedUrl(video, 'video')], audioUrls: [uploadedUrl(audio, 'audio')] });
+    await expect(executeRunningHubModel(text('reference-to-video', { referenceTaskType: 'extend' }), 'video', prompt, { audio: [audio] }))
+      .rejects.toThrow('需要参考视频');
+    expect(submitted()).toHaveLength(3);
+  });
   it.each([1, 2])('%i 张正常连线图片及重复 @ 引用走参考图接口，保留参数和节点模型', async (count) => {
     setup('video');
     const model = 'runninghub/bytedance/seedance-2.0-global/image-to-video';
@@ -71,6 +97,18 @@ describe('RunningHub 标准媒体执行', () => {
     expect(body).not.toHaveProperty('lastFrameUrl');
     expect(useAppStore.getState().nodes[0].data.model).toBe(model);
     expect(pending()[0].runninghubModelId).toBe(model);
+  });
+  it('可灵 4.0 文生和全能模型使用各自接口，视频参考发送为 videoUrl 数组', async () => {
+    setup('video');
+    const prompt = '生成一段视频';
+    const video = 'https://input.test/reference.mp4';
+    await executeRunningHubModel({ provider: 'runninghub', model: 'kling-v4/text-to-video', prompt }, 'video', prompt, {});
+    await executeRunningHubModel({ provider: 'runninghub', model: 'kling-v4/omni-video', prompt }, 'video', prompt, { video: [video] });
+    const [text, omni] = submitted();
+    expect(text[0]).toBe(`${connection.baseUrl}/openapi/v2/kling-v4/text-to-video`);
+    expect(omni[0]).toBe(`${connection.baseUrl}/openapi/v2/kling-v4/omni-video`);
+    expect(JSON.parse(omni[1].body as string)).toMatchObject({ videoUrl: [uploadedUrl(video, 'video')], aspectRatio: 'adaptive', duration: '5' });
+    expect(JSON.parse(omni[1].body as string)).not.toHaveProperty('videoUrls');
   });
   it.each(['bytedance/seedance-2.0-global-fast', 'bytedance/seedance-2.5-global-token', 'rhart-video/sparkvideo-2.0'])('无角色旧图片数组和空帧参数也走同系列参考接口：%s', async (family) => {
     setup('video');

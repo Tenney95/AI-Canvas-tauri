@@ -46,6 +46,7 @@ interface ImageComposerEditorProps {
   /** 当前图像节点 id — 用于展示连线节点内容 */
   nodeId: string;
   imageUrl: string;
+  registeredLayerUrls?: readonly string[];
   onClose: () => void;
   onStart?: () => void;
   onSave: (dataUrl: string, metadata?: { width: number; height: number }) => void;
@@ -101,7 +102,7 @@ async function saveComposerSourceToProject(source: string, projectId: string) {
   );
 }
 
-export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, onClose, onStart, onSave }: ImageComposerEditorProps) {
+export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, registeredLayerUrls, onClose, onStart, onSave }: ImageComposerEditorProps) {
   const t = useT();
   const cmp = useComposer();
   const modelDownload = useModelDownload();
@@ -248,6 +249,34 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, onClose,
     if (!isOpen || seededRef.current || stageSize.w === 0 || !imageUrl) return;
     seededRef.current = true;
     void enqueueImageImport(async (isCurrent) => {
+      if (registeredLayerUrls?.length) {
+        let width = 0;
+        let height = 0;
+        try {
+          for (const [index, url] of registeredLayerUrls.entries()) {
+            await addImageLayer(url, index === 0 ? translate('背景图层') : translate('图层 {index}', { index: index + 1 }), (img) => {
+              if (!isCurrent()) throw new Error('编辑器已关闭');
+              if (index === 0) {
+                width = img.naturalWidth;
+                height = img.naturalHeight;
+                const budgetError = getEditorCanvasBudgetError(width, height);
+                if (budgetError) throw new RangeError(budgetError);
+                updateCanvas({ width, height, bg: 'transparent' }, null);
+                fitToView(width, height, stageSize.w, stageSize.h);
+              } else if (img.naturalWidth !== width || img.naturalHeight !== height) {
+                throw new Error('图层尺寸不一致，无法按原始像素位置合成');
+              }
+            }, false);
+          }
+          if (isCurrent()) clearHistory();
+        } catch (error) {
+          if (isCurrent()) {
+            reset();
+            useAppStore.getState().showToast(translate(errMessage(error, '无法打开完整图层')), 'error');
+          }
+        }
+        return;
+      }
       await addImageLayer(imageUrl, translate('底图'), (img) => {
         if (!isCurrent()) throw new Error('编辑器已关闭');
         const W = Math.min(img.naturalWidth, MAX_SEED);
@@ -269,6 +298,8 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, onClose,
     fitToView,
     imageUrl,
     isOpen,
+    registeredLayerUrls,
+    reset,
     stageSize.h,
     stageSize.w,
     updateCanvas,

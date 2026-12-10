@@ -10,6 +10,7 @@ import type {
 } from '@tenney95/xiaoluo-image-editor';
 import '@tenney95/xiaoluo-image-editor/style.css';
 import type { BaseNodeData, ImageAnnotationLayer as ImageAnnotationLayerData } from '../../types';
+import { selectRegisteredImageLayers } from './shared/image/composer/registeredImageLayers';
 import NodeLabel from './shared/NodeLabel';
 import GooeyBtn from './shared/GooeyBtn';
 import ImageNodeToolbar from './shared/image/ImageNodeToolbar';
@@ -527,6 +528,7 @@ function AIImageNode({ id, data, selected }: { id: string; data: BaseNodeData; s
      Compose (多图自由编辑) State
      ════════════════════════════════════════════ */
   const [isCompose, setIsCompose] = useState(false);
+  const [composeLayerUrls, setComposeLayerUrls] = useState<string[]>();
   const pendingComposeDerivation = useRef<CanvasDerivationGuard | null>(null);
 
   const handleOpenCompose = useCallback(() => {
@@ -534,8 +536,15 @@ function AIImageNode({ id, data, selected }: { id: string; data: BaseNodeData; s
       useAppStore.getState().showToast(t('已有合成任务正在处理，请稍候'));
       return;
     }
+    const store = useAppStore.getState();
+    const current = store.nodes.find((node) => node.id === id)?.data;
+    const urls = current?.imageLayer ? selectRegisteredImageLayers(current, store.nodes) : [];
+    if (current?.imageLayer && urls.length === 0) {
+      store.showToast(t('图层不完整，已打开当前图片'), 'error');
+    }
+    setComposeLayerUrls(urls.length ? urls : undefined);
     setIsCompose(true);
-  }, [t]);
+  }, [id, t]);
   const handleCloseCompose = useCallback(() => {
     setIsCompose(false);
   }, []);
@@ -1042,6 +1051,7 @@ function AIImageNode({ id, data, selected }: { id: string; data: BaseNodeData; s
             isOpen={isCompose}
             nodeId={id}
             imageUrl={(data.imageUrl || data.thumbnailUrl) as string}
+            registeredLayerUrls={composeLayerUrls}
             onClose={handleCloseCompose}
             onStart={handleComposeStart}
             onSave={handleComposeSave}

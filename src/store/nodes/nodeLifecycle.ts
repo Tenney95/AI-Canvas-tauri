@@ -346,6 +346,11 @@ export function prepareDuplicateNodeData(
   includeContent: boolean,
 ): BaseNodeData {
   const duplicate = clearGroupLayoutData(structuredClone(data));
+  // A copied layer is an ordinary standalone image, not another ordinal in the original stack.
+  if (duplicate.imageLayer) {
+    delete duplicate.imageLayer;
+    delete duplicate.batchGroupId;
+  }
 
   if (!includeContent) {
     // 配置副本不带走上一份结果、文件身份或运行记录。

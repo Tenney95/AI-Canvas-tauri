@@ -86,7 +86,7 @@ describe('built-in image request contracts', () => {
     expect(() => resolveBuiltInImageRequestContract(getProviderDefinition('grsai'),
       'gpt-image-2', '1K', '16:9', 'high')).toThrow('不支持质量');
   });
-  it.each(['nano-banana-2.1', 'nano-banana-2-lite'])('uses the native generation contract for %s', (model) => {
+  it.each(['nano-banana-3', 'nano-banana-2.1', 'nano-banana-2-lite'])('uses the native generation contract for %s', (model) => {
     const { protocol } = contractFor(model);
     expect(protocol.submit.path).toBe('/api/generate');
     expect(protocol.submit.body).toMatchObject({ imageSize: model.endsWith('lite') ? '1K' : '2K', aspectRatio: '16:9', images: '{{imageUrls}}' });

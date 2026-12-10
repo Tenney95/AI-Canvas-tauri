@@ -8,6 +8,7 @@ import type { CanonicalVideoRequest } from '../videoRequestResolver';
 export const METASO_BASE_URL = 'https://metaso.cn/api/minimax';
 export const METASO_EXTERNAL_URL = 'https://metaso.cn/minimax-h3/?s=tauri';
 export const METASO_H3_VIDEO = 'MiniMax-H3';
+export const METASO_HAPPYWAN = 'happywan';
 export const METASO_H3_IMAGE = 'MiniMax-H3-Image';
 export const METASO_IMAGE_PROMPT_LIMIT = 2000;
 export const METASO_IMAGE_REFERENCE_LIMIT = 3;
@@ -31,12 +32,15 @@ export function assertMetasoBaseUrl(baseUrl: string | undefined): string {
   return METASO_BASE_URL;
 }
 
-function asyncProfile(kind: 'video' | 'image', body: Record<string, ProtocolJsonValue>): ModelExecutionProfile {
+function asyncProfile(
+  kind: 'video' | 'image', body: Record<string, ProtocolJsonValue>,
+  maxBodyBytes = kind === 'image' ? METASO_IMAGE_REQUEST_BODY_LIMIT : undefined,
+): ModelExecutionProfile {
   const operation = `${kind}_generation`;
   return { preset: 'custom', protocol: {
     version: 2, mode: 'async', auth: { type: 'bearer' },
     submit: { method: 'POST', path: `/v2/${operation}`, bodyEncoding: 'json', body,
-      ...(kind === 'image' ? { maxBodyBytes: METASO_IMAGE_REQUEST_BODY_LIMIT } : {}) },
+      ...(maxBodyBytes === undefined ? {} : { maxBodyBytes }) },
     response: { type: 'json', taskIdPath: 'task_id', errorPath: 'error.message' },
     poll: {
       method: 'GET', path: `/v2/query/${operation}/{{submit.task_id}}`,
@@ -117,6 +121,31 @@ const METASO_IMAGE_CAPABILITY: ImageModelCapability = {
 export const METASO_MODEL_MANIFEST: readonly ProviderModelSelection[] = [
   ...VIDEO_MODELS.map(videoModel),
   {
+    // https://metaso.cn/minimax-h3/api-docs?model=happywan#happywan-video
+    id: METASO_HAPPYWAN, name: 'HappyWan', provider: 'metaso', category: 'video',
+    inputModalities: ['text', 'image'],
+    description: '秘塔 HappyWan 视频生成，支持单尾帧和多模态参考',
+    videoCapability: {
+      operations: ['text-to-video', 'image-to-video', 'video-to-video'],
+      resolutions: ['480p', '720p', '1080p'], defaultResolution: '720p',
+      ratios: [...VIDEO_RATIOS], defaultRatio: 'adaptive',
+      minDuration: 2, maxDuration: 45, defaultDuration: 5,
+      supportsAudio: true, supportsStandaloneAudio: true,
+      supportsKeyframes: true, allowFrameAndReferenceMix: false,
+      maxImageReferences: 50, maxVideoReferences: 10, maxAudioReferences: 10,
+      inputConstraints: {
+        promptMinCharacters: 1,
+        referenceVideo: { width: { min: 240, max: 4096 }, durationSeconds: { min: 2, max: 45 },
+          totalDurationSeconds: { max: 45 } },
+        referenceAudio: { durationSeconds: { min: 2, max: 45 }, totalDurationSeconds: { max: 45 } },
+      },
+    },
+    executionProfile: asyncProfile('video', {
+      model: '{{model}}', content: '{{seedanceContent}}', resolution: '{{seedanceResolution}}',
+      duration: '{{duration}}', ratio: '{{aspectRatio}}', model_parameters: { generate_audio: '{{generateAudio}}' },
+    }, METASO_IMAGE_REQUEST_BODY_LIMIT),
+  },
+  {
     id: METASO_H3_IMAGE, name: METASO_H3_IMAGE, provider: 'metaso', category: 'image', inputModalities: ['text', 'image'],
     description: '秘塔 H3 文生图及参考图编辑，支持 1K／2K／4K',
     imageCapability: METASO_IMAGE_CAPABILITY,
@@ -162,23 +191,26 @@ export function assertMetasoVideoInput(request: CanonicalVideoRequest): void {
   const { modelId, references, output } = request;
   const capability = videoContract(modelId);
   const h3 = modelId === METASO_H3_VIDEO;
+  const happyWan = modelId === METASO_HAPPYWAN;
   const resolution = output.resolutionPreset ?? capability.defaultResolution;
   if (!resolution || !capability.resolutions?.some((value) => value.toLowerCase() === resolution.toLowerCase())) {
     throw new Error(`秘塔 ${modelId} 不支持所选分辨率`);
   }
   const duration = output.durationSeconds;
   const maxDuration = h3 && resolution.toLowerCase() === '2k' ? 15 : capability.maxDuration!;
-  if (!Number.isInteger(duration) || duration < 4 || duration > maxDuration) {
-    throw new Error(`秘塔 ${modelId} ${resolution} 视频时长须为 4–${maxDuration} 秒的整数`);
+  const minDuration = capability.minDuration!;
+  if (!Number.isInteger(duration) || duration < minDuration || duration > maxDuration) {
+    throw new Error(`秘塔 ${modelId} ${resolution} 视频时长须为 ${minDuration}–${maxDuration} 秒的整数`);
   }
   const first = references.images.filter(({ role }) => role === 'first_frame').length;
   const last = references.images.filter(({ role }) => role === 'last_frame').length;
-  if (first > 1 || last > 1 || (!h3 && last > 0 && first === 0)) {
-    throw new Error(h3 ? '秘塔 H3 首帧和尾帧各最多一张' : '秘塔 Seedance 尾帧须与首帧配对，首帧和尾帧各最多一张');
+  if (first > 1 || last > 1 || (!h3 && !happyWan && last > 0 && first === 0)) {
+    throw new Error(h3 || happyWan ? `秘塔 ${modelId} 首帧和尾帧各最多一张` : '秘塔 Seedance 尾帧须与首帧配对，首帧和尾帧各最多一张');
   }
   if (first + last > 0 && (references.videos.length > 0
     || (!h3 && (references.images.length > first + last || references.audios.length > 0)))) {
-    throw new Error(h3 ? '秘塔 H3 首尾帧不能与参考视频混用' : '秘塔 Seedance 首尾帧不能与普通参考素材混用');
+    throw new Error(h3 ? '秘塔 H3 首尾帧不能与参考视频混用'
+      : `秘塔 ${happyWan ? 'HappyWan' : 'Seedance'} 首尾帧不能与普通参考素材混用`);
   }
 }
 
@@ -188,7 +220,11 @@ export function metasoVideoVariables(request: CanonicalVideoRequest, variables: 
   const capability = videoContract(modelId);
   const selectedResolution = output.resolutionPreset ?? capability.defaultResolution;
   const resolution = capability.resolutions?.find((value) => value.toLowerCase() === selectedResolution?.toLowerCase());
-  const ratio = modelId !== METASO_H3_VIDEO && inputMode === 'keyframe' ? 'adaptive'
+  const happyWan = modelId === METASO_HAPPYWAN;
+  const ratio = happyWan ? output.aspectRatio ?? capability.defaultRatio
+    : modelId !== METASO_H3_VIDEO && inputMode === 'keyframe' ? 'adaptive'
     : inputMode === 'text' && output.aspectRatio === 'adaptive' ? '16:9' : output.aspectRatio ?? capability.defaultRatio;
-  return { ...variables, model: modelId, duration: output.durationSeconds, seedanceResolution: resolution, aspectRatio: ratio };
+  return { ...variables, model: modelId, duration: output.durationSeconds, seedanceResolution: resolution, aspectRatio: ratio,
+    ...(happyWan ? { generateAudio: output.audio.policy !== 'mute' } : {}),
+  };
 }

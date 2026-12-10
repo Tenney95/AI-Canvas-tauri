@@ -118,6 +118,24 @@ describe('imageBatchService', () => {
     expect(completeMediaNodeTask).toHaveBeenCalledWith(receipt);
   });
 
+  it('materializes decomposition layers with stable ordinals, without treating ordinary candidates as layers', async () => {
+    const { applyImageBatchResults } = await import('../../src/services/imageBatchService');
+    const { selectRegisteredImageLayers } = await import('../../src/components/nodes/shared/image/composer/registeredImageLayers');
+    const candidate = fourCandidates();
+    const input = { nodeId: 'source', targetNodeIds: ['source'], projectId: 'project-a',
+      prompt: 'layers', imageSize: '1K', aspectRatio: '1:1' };
+    const layered = { ...candidate, layeredImageOutput: true };
+    expect(await applyImageBatchResults({ ...input, batch: layered })).toBe(true);
+    expect(store.nodes.map((node) => node.data.imageLayer)).toEqual(
+      [0, 1, 2, 3].map((index) => ({ index, count: 4 })),
+    );
+    expect(selectRegisteredImageLayers(store.nodes[0].data, [...store.nodes].reverse()))
+      .toEqual(layered.results.map((item) => item.url));
+    expect(selectRegisteredImageLayers(store.nodes[0].data, store.nodes.slice(0, 3))).toEqual([]);
+    expect(await applyImageBatchResults({ ...input, batch: candidate })).toBe(true);
+    expect(store.nodes.find((node) => node.id === 'source')?.data.imageLayer).toBeUndefined();
+  });
+
   it('reserves separate candidate space for three sequential jobs without overlapping any of the twelve nodes', async () => {
     const { prepareImageBatchNodes } = await import('../../src/services/imageBatchService');
     const jobs = prepareImageBatchNodes({ nodeId: 'source', count: 3, projectId: 'project-a', slotStride: 4 });

@@ -27,6 +27,88 @@ function ref(kind: MediaReference['kind'], number: number, role: MediaReference[
 }
 
 describe('ToAPIs 已核对的渠道合同', () => {
+  it('Kling 4.0 保留尾帧并省略关键帧比例，Flash 不接受尾帧或 1080p', () => {
+    const tail = ref('image', 1, 'last_frame');
+    const request = video('kling-4.0', [tail]);
+    expect(() => assertToapisVideoInput(request)).not.toThrow();
+    const { renderedBody } = buildModelProtocolRequest({ baseUrl: 'https://api.toapis.com/v1', apiKey: 'fixture',
+      variables: toapisVideoVariables(request, buildCanonicalVideoProtocolVariables(request)),
+      protocol: model('kling-4.0').executionProfile!.protocol! });
+    expect(renderedBody).toMatchObject({ image_with_roles: [{ url: tail.url, role: 'last_frame' }] });
+    expect(renderedBody).not.toHaveProperty('aspect_ratio');
+    expect(renderedBody).not.toHaveProperty('image_urls');
+    expect(() => assertToapisVideoInput(video('kling-4.0-flash', [tail]))).toThrow('尾帧');
+    expect(model('kling-4.0-flash').videoCapability?.resolutions).toEqual(['720p']);
+  });
+
+  it('H3 Image 与 Grok Image 2.0 使用 ToAPIs 各自的档位和字段', () => {
+    const variables = { prompt: 'test', model: '', aspectRatio: '16:9', imageSize: '4K', imageQuality: 'medium', n: 3 };
+    const build = (id: string, override = {}) => buildModelProtocolRequest({ baseUrl: 'https://api.toapis.com/v1', apiKey: 'fixture',
+      variables: { ...variables, ...override, model: id }, protocol: model(id).executionProfile!.protocol! }).renderedBody;
+    expect(build('minimax-h3-image')).toEqual({ model: 'minimax-h3-image', prompt: 'test', n: 3, resolution: '4K', aspect_ratio: '16:9' });
+    expect(build('grok-image-2.0', { imageSize: '1k' })).toEqual({
+      model: 'grok-image-2.0', prompt: 'test', n: 1, resolution: '1k', aspect_ratio: '16:9', quality: 'medium',
+    });
+  });
+
+  it('可灵 4.0 标准图支持批量，网页长图只提交文档支持的字段', () => {
+    const options = { baseUrl: 'https://api.toapis.com/v1', apiKey: 'fixture' };
+    const variables = { model: 'kling-image-4.0', prompt: 'Illustration',
+      aspectRatio: '21:9', n: 3, imageSize: '4K', imageUrls: ['https://cdn.example/reference.png'] };
+    const regular = buildModelProtocolRequest({ ...options, variables, protocol: model(variables.model).executionProfile!.protocol! });
+    expect(regular.renderedBody).toEqual({ model: 'kling-image-4.0', prompt: 'Illustration', n: 3,
+      aspect_ratio: '21:9', resolution: '4K', image_urls: variables.imageUrls });
+    const longer = buildModelProtocolRequest({ ...options, variables: { ...variables, model: 'kling-image-4.0-long', imageSize: '1K' },
+      protocol: model('kling-image-4.0-long').executionProfile!.protocol! });
+    expect(longer.renderedBody).toEqual({ model: 'kling-image-4.0-long', prompt: 'Illustration', n: 1, skill: 'webpage', resolution: '1K' });
+  });
+
+  it('MAGI-2 按实际素材明确区分文生、首尾帧和多模态模式', () => {
+    const first = ref('image', 1, 'first_frame');
+    const last = ref('image', 2, 'last_frame');
+    const ordinary = ref('image', 3);
+    const audio = ref('audio', 4);
+    const submit = (references: MediaReference[]) => {
+      const request = video('magi-2', references, 5);
+      assertToapisVideoInput(request);
+      return buildModelProtocolRequest({ baseUrl: 'https://api.toapis.com/v1', apiKey: 'fixture',
+        variables: toapisVideoVariables(request, buildCanonicalVideoProtocolVariables(request)),
+        protocol: model('magi-2').executionProfile!.protocol! }).renderedBody;
+    };
+    expect(submit([])).toMatchObject({ video_generation_mode: 'text_to_video' });
+    expect(submit([first, last])).toMatchObject({ video_generation_mode: 'first_frame_image_to_video',
+      image_urls: [first.url], last_frame_url: last.url });
+    expect(submit([ordinary, audio])).toMatchObject({ video_generation_mode: 'reference_to_video',
+      image_urls: [ordinary.url], audio_urls: [audio.url] });
+  });
+
+  it.each(['happywan', 'happywan-prime'])('%s 保留单尾帧、比例、音频及独立查询端点', (id) => {
+    const tail = ref('image', 1, 'last_frame');
+    const request = video(id, [tail], 45);
+    expect(() => assertToapisVideoInput(request)).not.toThrow();
+    const protocol = model(id).executionProfile!.protocol!;
+    const variables = toapisVideoVariables(request, buildCanonicalVideoProtocolVariables(request));
+    const built = buildModelProtocolRequest({ baseUrl: 'https://api.toapis.com/v1', apiKey: 'fixture', protocol, variables });
+    expect(built.url).toBe('https://api.toapis.com/v1/videos/generations');
+    expect(built.renderedBody).toMatchObject({ model: id, ratio: 'adaptive', duration: 45, reference_task_type: 'auto',
+      resolution: '720p', image_with_roles: [{ url: tail.url, role: 'last_frame' }] });
+    expect(built.renderedBody).not.toHaveProperty('aspect_ratio');
+    expect(protocol.poll?.path).toBe('/videos/generations/{{submit.id}}');
+  });
+
+  it.each(['gemini-nano-banana-3', 'gemini-nano-banana-3-official'])('%s 使用所选渠道独立的清晰度字段', (id) => {
+    const value = model(id);
+    expect(value.imageCapability?.resolutions).toEqual(['1K', '2K', '4K', '8K']);
+    const protocol = value.executionProfile!.protocol!;
+    const imageUrls = toapisImageReferences(id, ['https://cdn.example/reference.png']);
+    const request = buildModelProtocolRequest({ baseUrl: 'https://api.toapis.com/v1', apiKey: 'fixture',
+      protocol, variables: { model: id, prompt: 'photo', imageSize: '8K', aspectRatio: '1:4', imageUrls } });
+    expect(request.url).toBe('https://api.toapis.com/v1/images/generations');
+    expect(request.renderedBody).toEqual({ model: id, prompt: 'photo', size: '1:4', n: 1, image_urls: imageUrls,
+      ...(id.endsWith('-official') ? { quality: '8K' } : { metadata: { resolution: '8K' } }) });
+    expect(protocol.poll?.path).toBe('/images/generations/{{submit.id}}');
+  });
+
   it('保留原有文本顺序并同步官方普通对话候选，以远端实际返回的精确 ID 决定可用性', () => {
     expect(TOAPIS_TEXT_MODEL_IDS.slice(0, 9)).toEqual(['gemini-3.8-flash', 'gemini-4-argon', 'qwen3.8-flash', 'deepseek-v4.1-flash',
       'gpt-6.1-sol', 'grok-4.7', 'qwen3.8-27b', 'claude-opus-5-5', 'glm-5.3-flash']);
