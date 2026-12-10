@@ -38,11 +38,13 @@ describe('原生媒体节点标题', () => {
     ['ai-image', 'imageUrl', `media/${digest}.png`],
     ['ai-video', 'videoUrl', `imports/retained-${digest}/${digest}.mp4`],
     ['ai-audio', 'audioUrl', `media/${digest}.wav`],
+    ['ai-video', 'videoUrl', 'E01-01｜台灯下.mp4'],
   ] as const)('%s 改名只更新标题并保留原文件名与身份', (type, mediaField, relativePath) => {
     const filePath = `/project/${relativePath}`;
     const node: BaseNodeData = {
       type, label: '原产物', fileName: relativePath.split('/').at(-1), filePath,
       relativePath, artifactId: 'native-media-12345678-1234-4123-8123-123456789abc',
+      ...(relativePath.includes('/') ? {} : { nativeRootVideo: { bytes: 12, sha256: digest } }),
       [mediaField]: `asset://${filePath}`,
     };
     mocks.store.nodes = [{ id: 'media', data: node }];

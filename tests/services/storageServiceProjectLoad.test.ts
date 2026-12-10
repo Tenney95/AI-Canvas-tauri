@@ -416,6 +416,29 @@ describe('project loading tolerates asset recovery failures', () => {
     if (failure === 'root') expect(mocks.invoke).not.toHaveBeenCalled();
   });
 
+  it.each(['E01-01｜台灯下.mp4', 'imports/package-root-0/E01-01｜台灯下.mp4'])(
+    '重新打开 %s 时先核验绑定摘要，损坏文件不会按同名索引恢复', async (relativePath) => {
+      const owner = 'p2-11111111-1111-4111-8111-111111111111', canvasId = 'c2-22222222-2222-4222-8222-222222222222';
+      const root = 'r2-11111111-1111-4111-8111-111111111111', bytes = 10, sha256 = 'a'.repeat(64);
+      mocks.getNativeProjectOwner.mockReturnValue(owner);
+      mocks.nativeSelection.mockResolvedValue({ project: { id: owner, storageRootRef: root, storageBindings: [{ rootRef: root }] },
+        canvas: { id: canvasId, storageRootRef: root } });
+      const project: ProjectSaveData = { id: canvasId, name: '原画布', createdAt: 1, updatedAt: 1, edges: [],
+        nodes: [{ id: 'result', type: 'ai-video', data: { label: '镜头', type: 'ai-video', status: 'success',
+          artifactId: 'native-media-44444444-4444-4444-8444-444444444444', relativePath, storageRootRef: root,
+          videoUrl: relativePath, nativeRootVideo: { bytes, sha256 } } }] };
+      mocks.invoke.mockResolvedValue([{ path: relativePath, bytes, sha256 }]);
+      expect((await restoreProjectRecord(project)).nodes).toMatchObject([{ data: {
+        filePath: `/project/data/${relativePath}`, nativeRootVideo: { bytes, sha256 },
+      } }]);
+      mocks.invoke.mockResolvedValue([{ path: relativePath, bytes, sha256: 'b'.repeat(64) }]);
+      expect((await restoreProjectRecord(project)).nodes).toMatchObject([{ data: {
+        relativePath, filePath: undefined, videoUrl: undefined, nativeRootVideo: { bytes, sha256 },
+      } }]);
+      expect(mocks.resolveIndexedAssetPath).not.toHaveBeenCalled();
+    },
+  );
+
   it('新结构风格参考图仅用模型允许的字段持久化，并恢复可用文件', async () => {
     mocks.getNativeProjectOwner.mockReturnValue('native-owner');
     mocks.identifyAsset.mockResolvedValue({ assetId: 'style-asset', relativePath: 'style.png' });

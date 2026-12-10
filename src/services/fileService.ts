@@ -16,7 +16,7 @@ import { identifyAsset, getRelativeAssetPath } from './fs/assetIndex';
 import { readAssetTextFile } from './fs/assetTextFiles';
 import { canReuseProjectFile, type ProjectFileStaging } from './fs/projectFileStaging';
 import { walkDirectoryFiles, type AssetScanOptions } from './fs/assetLibrary';
-import { isNativeProjectMediaContentPath } from './ai/nativeMedia/nativeMediaContentPath';
+import { isNativeNamedVideoPath, isNativeProjectMediaContentPath } from './ai/nativeMedia/nativeMediaContentPath';
 import { completeMediaRelocation, mediaFileAllocationKey, persistMediaRelocation, retiredMediaPaths, type MediaRelocation } from './indexedDb/mediaRelocations';
 import {
   decodeDataUrlBytesAsync,
@@ -103,6 +103,7 @@ export interface FileTransferOptions {
   assertCurrent?: () => void | Promise<void>;
   /** 仅本次生成交付使用；原任务恢复时从当前连接重建鉴权，不保存 Key。 */
   mediaDownloadAccess?: import('../types/aiTypes').MediaDownloadAccess;
+  namedRootVideo?: boolean;
   /** 创作资产集中放到项目的 Library 文件夹。 */
   projectSubdirectory?: 'Library';
   signal?: AbortSignal;
@@ -879,8 +880,10 @@ export async function downloadUrlAndSave(
     throwIfMediaReadAborted(options?.signal);
     // 本地 URL 还原为授权文件路径，保留原生流式复制的取消与进度。
     const sourceName = sourcePath?.replace(/\\/g, '/').split('/').pop();
+    const guessedExtension = guessExtension(sourceName ?? url, undefined, fallbackPrefix);
+    const extension = options?.namedRootVideo && !/^\.(?:mp4|webm|mov|mkv)$/i.test(guessedExtension) ? '.mp4' : guessedExtension;
     const fileName = baseName && baseName.trim()
-      ? buildNodeFileName(baseName, guessExtension(sourceName ?? url, undefined, fallbackPrefix), fallbackPrefix)
+      ? buildNodeFileName(baseName, extension, fallbackPrefix)
       : sourceName ? sanitizeFileName(sourceName) : extractFileNameFromUrl(url, fallbackPrefix);
     const dataDir = await ensureProjectDataDir(projectId, { throwOnError: options?.throwOnError });
     if (!dataDir) return null;
@@ -922,9 +925,17 @@ export async function downloadUrlAndSave(
   }
 }
 
+async function isRetainedNamedVideo(projectId: string, relativePath: unknown): Promise<boolean> {
+  const ownerId = getNativeProjectOwner(projectId);
+  if (!ownerId || !isNativeNamedVideoPath(relativePath)) return false;
+  const { listNativeMediaTasks } = await import('./indexedDb/nativeMediaTaskRepository');
+  const tasks = await listNativeMediaTasks(ownerId);
+  return tasks.some((task) => (task.localResults ?? task.syncDownload?.saved ?? []).some((file) =>
+    file.storage === 'project-root-video-v1' && mediaFileAllocationKey(file.relativePath) === mediaFileAllocationKey(relativePath)));
+}
+
 /**
- * 将项目数据目录内的文件重命名为与节点名一致（保留扩展名，冲突时加序号）。
- * 仅处理当前项目目录内的普通文件。按摘要引用的新项目产物只允许修改节点标题。
+ * 将项目数据目录内的普通文件重命名为与节点名一致；任务回执绑定的产物只修改节点标题。
  * @returns 新的 { filePath, assetUrl, fileName }，或 null
  */
 export async function renameProjectFileToLabel(
@@ -939,7 +950,7 @@ export async function renameProjectFileToLabel(
   const relativePath = getRelativeAssetPath(filePath, projectDir);
   const native = Boolean(getNativeProjectOwner(projectId));
   if (!relativePath || relativePath.split('/').some((part) => !part || part === '.' || part === '..')
-    || native && isNativeProjectMediaContentPath(relativePath)) return null;
+    || native && (isNativeProjectMediaContentPath(relativePath) || await isRetainedNamedVideo(projectId, relativePath))) return null;
 
   const normPath = stripVerbatimPrefix(filePath).replace(/\\/g, '/');
   const oldName = normPath.split('/').pop() || '';
@@ -1018,7 +1029,8 @@ export async function renameAssetFile(
     const oldRelativePath = root ? getRelativeAssetPath(path, root) : undefined;
     if (!root || !relativePath || oldRelativePath === undefined) throw new Error('文件不在已登记的资产目录内');
     if (source === 'project' && ownerId && getNativeProjectOwner(ownerId)
-      && (isNativeProjectMediaContentPath(oldRelativePath) || isNativeProjectMediaContentPath(relativePath))) {
+      && (isNativeProjectMediaContentPath(oldRelativePath) || isNativeProjectMediaContentPath(relativePath)
+        || await isRetainedNamedVideo(ownerId, oldRelativePath))) {
       throw new Error('此文件由应用内部管理，需要保留原名；请先复制为普通素材再改名');
     }
     // 内部 JSON 按固定路径和摘要引用，不能按普通素材的方式改名。

@@ -52,6 +52,7 @@ import { collectNodeFileReferences, recoverUndoTrashReferences, waitForPendingNo
 import { isPathInsideDir } from './fs/undoTrashJournal';
 import { getRelativeAssetPath, identifyAsset, resolveIndexedAssetPath } from './fs/assetIndex';
 import { createNativeMediaDisplayResolver, isNativeMediaResultArtifact, nativeMediaContentDigest, type NativeMediaDisplayResolver } from './ai/nativeMedia/nativeMediaDisplay';
+import { isNativeNamedVideoPath, readNativeRootVideoProof } from './ai/nativeMedia/nativeMediaContentPath';
 import type { DramaAssetLibrary, DramaProp, DramaScene, DramaAssetReferenceImage } from '../types/dramaAssets';
 import { normalizeDramaAssetLibrary, normalizeDramaVisualAsset, syncDramaVisualAssetPrimary } from '../types/dramaAssets';
 import { normalizeEpisodeAssetRoster, type EpisodeAssetRoster } from '../types/episodeAssets';
@@ -568,7 +569,9 @@ async function serializeProjectNodes(
       NODE_PRIMARY_MEDIA_KEYS,
     );
     let nativeResultDirectory: string | undefined;
-    if (getNativeProjectOwner(context.projectId) && isNativeMediaResultArtifact(data.artifactId) && nativeMediaContentDigest(data.relativePath)) {
+    if (getNativeProjectOwner(context.projectId) && isNativeMediaResultArtifact(data.artifactId)
+      && (nativeMediaContentDigest(data.relativePath) || readNativeRootVideoProof(data.nativeRootVideo)
+        && (data.type === 'ai-video' || data.type === 'source-video') && data.relativePath)) {
       const display = await nativeMediaDisplayContext(context.projectId, context);
       const directory = await display.resolve.directory(readAssetRootRef(data.storageRootRef) ?? display.defaultRootRef);
       const expected = joinPath(directory, data.relativePath!);
@@ -1078,12 +1081,20 @@ async function restoreProjectNodes(nodes: unknown, projectId: string, lookup: Pr
       ? 'imageUrl' : ['ai-video', 'source-video'].includes(String(type)) ? 'videoUrl'
         : ['ai-audio', 'source-audio'].includes(String(type)) ? 'audioUrl' : undefined;
     const owner = getNativeProjectOwner(projectId), digest = nativeMediaContentDigest(node.data.relativePath);
+    const hasNamed = projection === 'videoUrl' && node.data.nativeRootVideo !== undefined;
+    const named = hasNamed ? readNativeRootVideoProof(node.data.nativeRootVideo) : undefined;
     let data: BaseNodeData;
-    if (owner && digest && isNativeMediaResultArtifact(node.data.artifactId) && projection) {
+    if (owner && projection && (hasNamed || digest && isNativeMediaResultArtifact(node.data.artifactId))) {
       try {
+        if (hasNamed && (!named || !isNativeMediaResultArtifact(node.data.artifactId))) throw new Error('项目根目录视频缺少有效的摘要证明');
         const display = await nativeMediaDisplayContext(projectId, lookup);
         const rootRef = readAssetRootRef(node.data.storageRootRef) ?? display.defaultRootRef;
-        const resolved = await display.resolve(rootRef, { relativePath: node.data.relativePath!, sha256: digest });
+        const relativePath = node.data.relativePath!;
+        const resolved = named
+          ? isNativeNamedVideoPath(relativePath)
+            ? await display.resolve(rootRef, { relativePath, bytes: named.bytes, sha256: named.sha256, storage: 'project-root-video-v1' })
+            : await display.resolve.archive(rootRef, { relativePath, bytes: named.bytes, sha256: named.sha256 })
+          : await display.resolve(rootRef, { relativePath, sha256: digest! });
         data = { ...node.data, [projection]: resolved.url, output: resolved.url, sourceUrl: resolved.url,
           ...(projection !== 'audioUrl' ? { thumbnailUrl: resolved.url } : {}), filePath: resolved.filePath };
         delete data.__nativeUnavailableMediaFields;

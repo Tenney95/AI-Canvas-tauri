@@ -57,6 +57,8 @@ export function buildNativeMediaCollectionCanvas(canvas: CanvasDocument, record:
       ...(type === 'ai-animation' ? animationResultPatch(sourceData as unknown as BaseNodeData) : {}),
       status: 'success', error: undefined, mediaTaskState: undefined, mediaTaskStage: undefined, videoTaskState: undefined };
     for (const key of ['filePath', 'assetId', 'mattingMask', 'annotation', 'annotationLayer', 'imageWidth', 'imageHeight']) delete data[key];
+    if (file.storage === 'project-root-video-v1') data.nativeRootVideo = { bytes: file.bytes, sha256: file.sha256 };
+    else delete data.nativeRootVideo;
     if (!isLayered) delete data.imageLayer;
     return { ...(ordinal ? {} : structuredClone(source)), id, type, ...(ordinal ? { selected: false,
       position: { x: sourcePosition.x + ((ordinal - 1) % BATCH_COLUMNS_RIGHT_OF_SOURCE + 1) * (width + BATCH_NODE_GAP),

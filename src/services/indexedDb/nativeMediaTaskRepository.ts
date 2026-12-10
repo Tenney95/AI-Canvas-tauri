@@ -56,6 +56,9 @@ export interface NativeMediaTaskRecord {
   targetNodeType?: 'source-image' | 'source-video' | 'source-audio' | 'ai-animation' | 'ai-panorama';
   /** 生成文件始终写入作品主根；不能继承原节点的素材子根。 */
   resultRootRef?: string;
+  /** Frozen at submission. Existing receipts without it keep their original storage contract. */
+  namedRootVideo?: true;
+  namedRootVideoLabel?: string;
   inputFingerprint: string;
   fingerprintScheme?: 'video-input-v1' | 'media-input-v2' | 'media-input-v3';
   requestFingerprint?: string;
@@ -157,6 +160,12 @@ export function validateNativeMediaTaskRecord(value: NativeMediaTaskRecord): Nat
     || value.fingerprintScheme !== undefined && !['video-input-v1', 'media-input-v2', 'media-input-v3'].includes(value.fingerprintScheme)
     || value.requestFingerprint !== undefined && !/^[a-f0-9]{64}$/.test(value.requestFingerprint)
     || value.resultRootRef !== undefined && !/^r2-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value.resultRootRef)
+    || value.namedRootVideo !== undefined && (value.namedRootVideo !== true || value.category !== 'video'
+      || !value.resultRootRef || value.origin && value.origin.deliveryMode !== 'canvas')
+    || value.namedRootVideoLabel !== undefined && (value.namedRootVideo !== true || typeof value.namedRootVideoLabel !== 'string'
+      || !value.namedRootVideoLabel.trim() || value.namedRootVideoLabel.length > 160)
+    || (value.localResults ?? value.syncDownload?.saved)?.some((file) => file.storage === 'project-root-video-v1')
+      && value.namedRootVideo !== true
     || value.targetNodeType !== undefined && !isAlternateMediaTarget(value.targetNodeType, value.category)
     || ['media-input-v2', 'media-input-v3'].includes(value.fingerprintScheme ?? '') && (!value.requestFingerprint || !value.modelRef || !value.protocolDigest)
     || value.submissionKind !== undefined && !['async', 'sync'].includes(value.submissionKind)
@@ -191,7 +200,7 @@ export function validateNativeMediaTaskRecord(value: NativeMediaTaskRecord): Nat
     || !['chat', 'canvas', 'both'].includes(value.origin.deliveryMode)
     || Object.keys(value.origin).some((key) => !['conversationId', 'messageId', 'agentTaskId', 'modelId', 'deliveryMode'].includes(key)))) return fail('媒体原对话身份损坏');
   const fields = ['projectId', 'kind', 'operationId', 'ownerProjectId', 'canvasId', 'episodeId', 'projectEpoch', 'canvasEpoch',
-    'sourceCanvasRevision', 'nodeId', 'targetNodeType', 'resultRootRef', 'inputFingerprint', 'fingerprintScheme', 'requestFingerprint', 'submissionKind', 'syncDownload', 'localResult', 'localResults', 'completion', 'recovery', 'pollContext', 'apimartImageBatch', 'lateImageTaskIds', 'imageReference', 'providerConfigId', 'providerBase', 'protocolDigest', 'modelRef', 'origin', 'category', 'status', 'remoteTaskId', 'deliveryDigest', 'committedCanvasRevision', 'resultRelativePath',
+    'sourceCanvasRevision', 'nodeId', 'targetNodeType', 'resultRootRef', 'namedRootVideo', 'namedRootVideoLabel', 'inputFingerprint', 'fingerprintScheme', 'requestFingerprint', 'submissionKind', 'syncDownload', 'localResult', 'localResults', 'completion', 'recovery', 'pollContext', 'apimartImageBatch', 'lateImageTaskIds', 'imageReference', 'providerConfigId', 'providerBase', 'protocolDigest', 'modelRef', 'origin', 'category', 'status', 'remoteTaskId', 'deliveryDigest', 'committedCanvasRevision', 'resultRelativePath',
     'lease', 'revision', 'createdAt', 'updatedAt'];
   if (Object.keys(value).some((key) => !fields.includes(key))) return fail('媒体任务账本包含未知字段，不能自动恢复');
   return value;
@@ -267,15 +276,20 @@ export async function prepareNativeMediaTask(input: { context: CanvasContext; op
         ...(input.recovery ? { recovery: structuredClone(input.recovery) } : {}),
         ...(input.apimartImageBatch ? { apimartImageBatch: structuredClone(input.apimartImageBatch) } : {}),
         ...(origin ? { origin } : {}),
+        ...(input.category === 'video' && (!origin || origin.deliveryMode === 'canvas') ? { namedRootVideo: true as const } : {}),
         revision: 0, createdAt: now, updatedAt: now });
       if (!await matchingCanvas(tx, record)) return fail('原作品或画布已变化，未提交生成');
       const savedCanvas = await req(tx.objectStore(CANVASES).get(record.canvasId)) as CanvasDocument | undefined;
       if (!savedCanvas || savedCanvas.revision !== record.sourceCanvasRevision) return fail('已保存画布版本已变化，未提交生成');
-      const savedNode = savedCanvas.nodes.find((node) => node && typeof node === 'object' && (node as { id?: unknown }).id === record.nodeId) as { data?: { type?: unknown } } | undefined;
+      const savedNode = savedCanvas.nodes.find((node) => node && typeof node === 'object' && (node as { id?: unknown }).id === record.nodeId) as { data?: { type?: unknown; label?: unknown } } | undefined;
       const savedType = savedNode?.data?.type;
       if (observer && !savedNode) return fail('保存的画布缺少原媒体节点，未提交生成');
       if (savedNode && getMediaGenerationCategory(savedType) !== record.category) return fail('原节点与媒体类型不一致');
       if (isAlternateMediaTarget(savedType, record.category)) record.targetNodeType = savedType;
+      const savedLabel = savedNode?.data?.label;
+      if (record.namedRootVideo && typeof savedLabel === 'string' && savedLabel.trim()) {
+        record.namedRootVideoLabel = savedLabel.trim().slice(0, 160);
+      }
       if (origin && (origin.deliveryMode === 'chat' ? !/^media-message-[0-9a-f-]{36}$/.test(record.nodeId)
         : !savedNode)) return fail('原媒体目的地缺少受信身份');
       if (record.imageReference) {

@@ -4,18 +4,19 @@ import type { NativeMediaLocalResult } from '../../../types/media';
 import { getProjectDataDir, getRelativeAssetPath } from '../../fileService';
 import { exists } from '@tauri-apps/plugin-fs';
 import { safeExchangePath } from '../../projectTransfer/projectExchangeDomain';
-import { isNativeMediaContentPath } from './nativeMediaContentPath';
+import { isNativeMediaContentPath, isNativeMediaLocalResultPath, isNativeNamedVideoPath } from './nativeMediaContentPath';
 
 export async function readNativeMediaLocalResult(canvasId: string, expected: NativeMediaLocalResult): Promise<void> {
   const root = await getProjectDataDir(canvasId);
-  if (!root || !isNativeMediaContentPath(expected.relativePath, expected.sha256)) throw new Error('原同步产物缺少受控内容身份');
+  if (!root || !isNativeMediaLocalResultPath(expected)) throw new Error('原同步产物缺少受控内容身份');
   const rows = await invoke<Array<{ path: string; bytes: number; sha256: string }>>('inspect_project_archive_assets', {
     assetsDir: root, selectedPaths: [expected.relativePath],
   });
   if (rows.length !== 1 || rows[0].path !== expected.relativePath || rows[0].bytes !== expected.bytes
     || rows[0].sha256 !== expected.sha256) throw new Error('原同步产物缺失或已变化，原操作保留，不会重新生成');
 }
-export async function captureNativeMediaLocalResult(canvasId: string, filePath: string): Promise<NativeMediaLocalResult> {
+export async function captureNativeMediaLocalResult(canvasId: string, filePath: string,
+  storage?: 'project-root-video-v1'): Promise<NativeMediaLocalResult> {
   const root = await getProjectDataDir(canvasId), relativePath = root && getRelativeAssetPath(filePath, root);
   if (!root || !relativePath || safeExchangePath(relativePath) !== relativePath) throw new Error('同步结果尚未保存为原项目内容文件');
   const rows = await invoke<Array<{ path: string; bytes: number; sha256: string }>>('inspect_project_archive_assets', {
@@ -25,6 +26,10 @@ export async function captureNativeMediaLocalResult(canvasId: string, filePath: 
     || !Number.isSafeInteger(rows[0].bytes) || rows[0].bytes <= 0) throw new Error('同步结果文件身份无法核验');
   const { bytes, sha256 } = rows[0];
   if (isNativeMediaContentPath(relativePath, sha256)) return { relativePath, bytes, sha256 };
+  if (storage === 'project-root-video-v1') {
+    if (!isNativeNamedVideoPath(relativePath)) throw new Error('原生视频成片缺少有效的根目录文件名');
+    return { relativePath, bytes, sha256, storage };
+  }
   if (/^media\/[a-f0-9]{64}\./.test(relativePath) || /^imports\/retained-[a-f0-9]{64}\//.test(relativePath)) {
     throw new Error('原摘要产物字节已变化，未将替换内容绑定到原任务');
   }

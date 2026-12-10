@@ -264,6 +264,7 @@ export interface BaseNodeData {
   assetId?: string;           // 稳定资产身份；filePath 仅表示当前位置
   relativePath?: string;      // 项目目录内相对路径，保存时优先于绝对路径
   artifactId?: string;        // 对话媒体 Artifact ID（聊天与节点共享同一产物）
+  nativeRootVideo?: { bytes: number; sha256: string }; // 与原生生成节点的根目录视频绑定
   thumbnailUrl?: string;      // 缩略图（应与 imageUrl 同步；全屏/预览统一读 resolveNodeImageDisplaySrc）
   /** 每次生成成功写入的单调版本号，用于绕过 WebView 图片缓存 */
   mediaVersion?: number;

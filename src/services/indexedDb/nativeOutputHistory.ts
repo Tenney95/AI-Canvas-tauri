@@ -12,6 +12,8 @@ import { nativeMediaContentDigest } from '../ai/nativeMedia/nativeMediaDisplay';
 import { nativeMediaOutputNodeId } from '../ai/nativeMedia/nativeMediaCollectionCanvas';
 import { readNativeProjectExchange } from './projectModelTransferRepository';
 import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
+import { isNativeNamedVideoResult } from '../ai/nativeMedia/nativeMediaContentPath';
+import type { NativeMediaLocalResult } from '../../types/media';
 
 export interface NativeOutputHistoryProjection {
   ownerProjectId: string;
@@ -20,6 +22,7 @@ export interface NativeOutputHistoryProjection {
   relativePath: string;
   sha256: string;
   bytes?: number;
+  storage?: NativeMediaLocalResult['storage'];
 }
 interface NativeOutputHistoryRecord extends NativeOutputHistoryProjection {
   projectId: string;
@@ -77,10 +80,11 @@ function validate(row: NativeOutputHistoryRecord): NativeOutputHistoryRecord {
     || typeof entry.nodeLabel !== 'string' || typeof entry.model !== 'string' || typeof entry.provider !== 'string'
     || !Number.isSafeInteger(entry.timestamp) || entry.timestamp < 0 || entry.output !== row.relativePath || entry.mediaUrl !== row.relativePath
     || typeof row.relativePath !== 'string' || typeof row.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(row.sha256)
-    || (nativeMediaContentDigest(row.relativePath) !== row.sha256
-      && !(entry.params?.originalInputUnavailable === true && safeExchangePath(row.relativePath) === row.relativePath))
+    || (row.storage !== undefined ? getMediaGenerationCategory(entry.nodeType) !== 'video' || !isNativeNamedVideoResult(row)
+      : nativeMediaContentDigest(row.relativePath) !== row.sha256
+        && !(entry.params?.originalInputUnavailable === true && safeExchangePath(row.relativePath) === row.relativePath))
     || row.bytes !== undefined && (!Number.isSafeInteger(row.bytes) || row.bytes <= 0)
-    || Object.keys(row).some((key) => !['projectId', 'kind', 'ownerProjectId', 'canvasId', 'entry', 'rootRef', 'relativePath', 'sha256', 'bytes'].includes(key))
+    || Object.keys(row).some((key) => !['projectId', 'kind', 'ownerProjectId', 'canvasId', 'entry', 'rootRef', 'relativePath', 'sha256', 'bytes', 'storage'].includes(key))
     || Object.keys(entry).some((key) => !['id', 'projectId', 'nodeId', 'nodeLabel', 'timestamp', 'prompt', 'output', 'nodeType', 'model', 'provider', 'status', 'mediaUrl', 'params'].includes(key))
     || entry.params !== undefined && (!object(entry.params) || Object.keys(entry.params).some((key) => !parameterKeys.includes(key as typeof parameterKeys[number])
       || !parameterValue(entry.params![key])))) {
@@ -88,7 +92,8 @@ function validate(row: NativeOutputHistoryRecord): NativeOutputHistoryRecord {
   }
   return row;
 }
-function makeRow(record: NativeMediaTaskRecord, rootRef: string, file: { relativePath: string; sha256: string; bytes?: number; category: 'image' | 'video' | 'audio' },
+type HistoryOutput = Omit<NativeMediaLocalResult, 'bytes'> & { bytes?: number; category: 'image' | 'video' | 'audio' };
+function makeRow(record: NativeMediaTaskRecord, rootRef: string, file: HistoryOutput,
   ordinal: number, source?: Record<string, unknown>, originalInputUnavailable = false): NativeOutputHistoryRecord {
   const id = historyId(record.canvasId, record.operationId, ordinal);
   const sourceType = getGenerationNodeType(record.targetNodeType ?? `ai-${record.category}`);
@@ -96,6 +101,7 @@ function makeRow(record: NativeMediaTaskRecord, rootRef: string, file: { relativ
   const params = originalInputUnavailable ? { originalInputUnavailable: true } : snapshotParams(source);
   return validate({ projectId: PREFIX + id, kind: 'native-output-history-v1', ownerProjectId: record.ownerProjectId,
     canvasId: record.canvasId, rootRef, relativePath: file.relativePath, sha256: file.sha256, ...(file.bytes ? { bytes: file.bytes } : {}),
+    ...(file.storage ? { storage: file.storage } : {}),
     entry: { id, projectId: record.canvasId, nodeId: ordinal ? nativeMediaOutputNodeId(record, ordinal) : record.nodeId,
       nodeLabel: originalInputUnavailable ? '已生成媒体' : string(source?.label) || '生成媒体', timestamp: record.createdAt,
       prompt: originalInputUnavailable ? '' : string(source?.prompt), output: file.relativePath, mediaUrl: file.relativePath,
@@ -120,7 +126,8 @@ export async function writeNativeOutputHistory(tx: IDBTransaction, record: Nativ
     if (previous !== undefined) {
       validate(previous);
       if (previous.ownerProjectId !== row.ownerProjectId || previous.canvasId !== row.canvasId || previous.rootRef !== row.rootRef
-        || previous.relativePath !== row.relativePath || previous.sha256 !== row.sha256) throw new Error('新项目输出历史身份冲突');
+        || previous.relativePath !== row.relativePath || previous.sha256 !== row.sha256 || previous.storage !== row.storage
+        || row.storage && previous.bytes !== row.bytes) throw new Error('新项目输出历史身份冲突');
       continue;
     }
     await req(store.add(row));
@@ -152,7 +159,7 @@ export async function readNativeOutputHistory(canvasId: string, options: NativeP
         const rootRef = record.resultRootRef ?? project.storageRootRef;
         if (!project.storageBindings.some((binding) => binding.rootRef === rootRef)) continue;
         // 旧账本没有原稿；即使当前节点仍在，也不能把现在的提示词当成旧任务输入。
-        let files: Array<{ relativePath: string; sha256: string; bytes?: number; category: 'image' | 'video' | 'audio' }> = nativeMediaLocalOutputs(record);
+        let files: HistoryOutput[] = nativeMediaLocalOutputs(record);
         if (!files.length && record.resultRelativePath) {
           const sha256 = nativeMediaContentDigest(record.resultRelativePath);
           if (sha256) files = [{ category: record.category, relativePath: record.resultRelativePath, sha256 }];
@@ -186,10 +193,13 @@ export async function readNativeOutputHistory(canvasId: string, options: NativeP
       }
       return [...rows.values()].filter((row) => row.ownerProjectId === project.id && row.canvasId === canvasId
         && project.storageBindings.some((binding) => binding.rootRef === row.rootRef)
-        && (nativeMediaContentDigest(row.relativePath) === row.sha256
+        && (row.storage === 'project-root-video-v1' && row.rootRef === project.storageRootRef
+          || nativeMediaContentDigest(row.relativePath) === row.sha256
           || (() => { const proof = nativeOutputHistoryImportedFile(exchange, row.rootRef, row.relativePath, getMediaGenerationCategory(row.entry.nodeType)!);
             return proof?.sha256 === row.sha256 && proof?.bytes === row.bytes; })()))
-        .map(({ ownerProjectId, entry, rootRef, relativePath, sha256, bytes }) => ({ ownerProjectId, entry, rootRef, relativePath, sha256, ...(bytes ? { bytes } : {}) }));
+        .map(({ ownerProjectId, entry, rootRef, relativePath, sha256, bytes, storage }) => ({
+          ownerProjectId, entry, rootRef, relativePath, sha256, ...(bytes ? { bytes } : {}), ...(storage ? { storage } : {}),
+        }));
     }, [CANVASES, ROOTS, EXCHANGE]);
   } finally { database.close(); }
 }

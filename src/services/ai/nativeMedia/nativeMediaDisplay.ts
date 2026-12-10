@@ -2,14 +2,15 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { ProjectRecord } from '../../../types/project';
 import { getAssetUrlFromPath, getProjectDataDir, joinPath, stripVerbatimPrefix } from '../../fs/core';
-import { isNativeMediaContentPath } from './nativeMediaContentPath';
+import { isNativeMediaContentPath, isNativeNamedVideoResult } from './nativeMediaContentPath';
+import type { NativeMediaLocalResult } from '../../../types/media';
 import { isArchiveChatMediaPath } from '../../projectTransfer/projectArchiveChatMedia';
 import { isTauriAssetUrl, localMediaUrlToPath } from '../../../utils/mediaUrl';
 
 export { nativeMediaContentDigest } from './nativeMediaContentPath';
 
 type DisplayProject = Pick<ProjectRecord, 'id' | 'storageRootRef' | 'storageBindings'>;
-export interface NativeMediaDisplayFile { relativePath: string; sha256: string; bytes?: number }
+export interface NativeMediaDisplayFile { relativePath: string; sha256: string; bytes?: number; storage?: NativeMediaLocalResult['storage'] }
 export interface NativeMediaDisplay { filePath: string; url: string }
 export type NativeMediaDisplayResolver = ((rootRef: string, file: NativeMediaDisplayFile) => Promise<NativeMediaDisplay>)
   & { directory: (rootRef: string) => Promise<string>; archive: (rootRef: string, file: NativeMediaDisplayFile & { bytes: number }) => Promise<NativeMediaDisplay> };
@@ -64,8 +65,9 @@ export function createNativeMediaDisplayResolver(project: DisplayProject): Nativ
     return pending;
   };
   const invalid = () => Promise.reject<NativeMediaDisplay>(new Error('原媒体展示缺少受控内容身份'));
-  const resolve = (rootRef: string, file: NativeMediaDisplayFile) => isNativeMediaContentPath(file.relativePath, file.sha256)
-    ? verified(rootRef, file) : invalid();
+  const resolve = (rootRef: string, file: NativeMediaDisplayFile) => file.storage === 'project-root-video-v1'
+    ? rootRef === project.storageRootRef && isNativeNamedVideoResult(file) ? verified(rootRef, file) : invalid()
+    : isNativeMediaContentPath(file.relativePath, file.sha256) ? verified(rootRef, file) : invalid();
   return Object.assign(resolve, { directory: root,
     archive: (rootRef: string, file: NativeMediaDisplayFile & { bytes: number }) => /^[a-f0-9]{64}$/.test(file.sha256)
       && isArchiveChatMediaPath(file.relativePath, file.sha256) ? verified(rootRef, file) : invalid() });

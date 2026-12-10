@@ -64,8 +64,8 @@ async function retainUrls(record: NativeMediaTaskRecord, urls: readonly string[]
   const outputs: NativeMediaLocalOutput[] = [], access = createMediaDownloadAccess(record.providerConfigId, baseUrl, { type: 'bearer' });
   for (const [ordinal, url] of urls.entries()) {
     options.assertCurrent?.();
-    outputs.push(await persistNativeMediaResult(url, record.canvasId, { category: record.category,
-      label: `原通用产物 ${ordinal + 1}`, missingFileMessage: '原通用媒体产物尚未完整保存',
+    outputs.push(await persistNativeMediaResult(url, record.canvasId, { category: record.category, namedRootVideo: record.namedRootVideo,
+      label: record.namedRootVideoLabel || `原通用产物 ${ordinal + 1}`, missingFileMessage: '原通用媒体产物尚未完整保存',
       signal: options.signal, assertCurrent: options.assertCurrent, mediaDownloadAccess: access }));
   }
   return retainNativeMediaOutputs(record, outputs, { inlineSubmission: options.inlineSubmission, signal: options.signal, completion: options.completion });

@@ -93,6 +93,7 @@ export async function copyNodeMedia(data: BaseNodeData, projectId: string, shotl
         next.relativePath = undefined;
         delete next.storageRootRef;
         delete next.artifactId;
+        delete next.nativeRootVideo;
         delete next.outputHistory;
         for (const field of ['imageUrl', 'videoUrl', 'audioUrl', 'thumbnailUrl'] as const) {
           if (primaryUrl && data[field] === primaryUrl) next[field] = saved.url;

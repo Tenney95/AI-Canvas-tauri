@@ -113,8 +113,8 @@ async function saveOutputs(record: NativeMediaTaskRecord, outputs: readonly Clou
   // 同步返回的字节须先归入原根；其余查询可取消并按原taskID重查，不向另一集投递。
   for (const output of outputs) {
     signal?.throwIfAborted(); assertCurrent?.();
-    files.push(await persistNativeMediaResult(output.url, record.canvasId, { category: output.kind,
-      label: '原工作流产物', missingFileMessage: '原工作流产物尚未完整保存，可继续查询原任务',
+    files.push(await persistNativeMediaResult(output.url, record.canvasId, { category: output.kind, namedRootVideo: record.namedRootVideo,
+      label: (output.kind === 'video' ? record.namedRootVideoLabel : undefined) || '原工作流产物', missingFileMessage: '原工作流产物尚未完整保存，可继续查询原任务',
       signal, assertCurrent, mediaDownloadAccess }));
   }
   const first = files.findIndex((file) => file.category === record.category);

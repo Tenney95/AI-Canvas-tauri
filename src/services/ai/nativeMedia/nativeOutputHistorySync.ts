@@ -31,7 +31,9 @@ export function syncNativeOutputHistory(canvasId: string): Promise<void> {
       // 个别原文件暂不可读时保留outbox，下次读取重试，不把成功历史永久改成失败。
       try {
         let media: { url: string; filePath: string };
-        if (nativeMediaContentDigest(candidate.relativePath) === candidate.sha256) media = await display(candidate.rootRef, candidate);
+        if (candidate.storage === 'project-root-video-v1' || nativeMediaContentDigest(candidate.relativePath) === candidate.sha256) {
+          media = await display(candidate.rootRef, candidate);
+        }
         else {
           // 旧导入产物由归档映射提供摘要，不能要求其路径仍是生成时的摘要目录。
           if (!candidate.relativePath.startsWith('imports/') || safeExchangePath(candidate.relativePath) !== candidate.relativePath) continue;

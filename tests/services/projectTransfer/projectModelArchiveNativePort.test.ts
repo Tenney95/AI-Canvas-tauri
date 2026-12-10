@@ -68,6 +68,26 @@ beforeEach(() => {
   });
 });
 describe('原生项目归档文件端口', () => {
+  it('exports a named root video only while the exact live bytes match its durable proof', async () => {
+    const { capture } = await setup();
+    capture.exchange = null;
+    const relativePath = 'E01-01｜台灯下.mp4';
+    native.existing.add(physicalRoot); native.existing.add(physicalChild);
+    capture.aggregate.canvases = [{ id: 'canvas-video', projectId, episodeId: null, epoch: 0, revision: 0,
+      revisionScope: 'project', storageRootRef: rootA, edges: [], groups: [],
+      nodes: [{ id: 'video', type: 'ai-video', data: { type: 'ai-video', relativePath, videoUrl: relativePath,
+        storageRootRef: rootA, nativeRootVideo: { bytes: 3, sha256: hash } } }] }];
+    native.inspect.mockImplementation((args: Record<string, unknown>) =>
+      args.assetsDir === physicalRoot ? [{ path: relativePath, bytes: 3, sha256: hash }] : []);
+    const port = createBoundProjectModelArchiveExportPort(projectId, 'fixture-output');
+    await expect(port.inspectAssets(capture)).resolves.toEqual([
+      expect.objectContaining({ rootRef: rootA, path: relativePath, bytes: 3, sha256: hash }),
+    ]);
+    native.inspect.mockImplementation((args: Record<string, unknown>) =>
+      args.assetsDir === physicalRoot ? [{ path: relativePath, bytes: 3, sha256: 'b'.repeat(64) }] : []);
+    await expect(port.inspectAssets(capture)).rejects.toThrow('身份已变化');
+    expect(native.invoke.mock.calls.some(([command]) => command === 'pack_project_archive')).toBe(false);
+  });
   it('扩图垫图按自身主根进入归档闭包，不沿结果画布子根定位', async () => {
     const { capture } = await setup();
     capture.aggregate.canvases = [{ id: 'canvas-pad', projectId: capture.aggregate.project.id, episodeId: null,

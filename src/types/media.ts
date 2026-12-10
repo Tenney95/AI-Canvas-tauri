@@ -45,7 +45,13 @@ export interface NativeMediaOrigin {
   modelId?: string;
   deliveryMode: MediaDeliveryMode;
 }
-export interface NativeMediaLocalResult { relativePath: string; bytes: number; sha256: string }
+export interface NativeMediaLocalResult {
+  relativePath: string;
+  bytes: number;
+  sha256: string;
+  /** New native video downloads may retain their immutable bytes under a project-root display name. */
+  storage?: 'project-root-video-v1';
+}
 /** 完整的原作业产物集合；序号是投递身份，不能用请求数量截断。 */
 export interface NativeMediaLocalOutput extends NativeMediaLocalResult {
   category: MediaKind;

@@ -37,6 +37,25 @@ it('marks the z-order of retained native Google layer files and leaves ordinary 
   expect(nodes.map(({ data }) => data.imageUrl)).toEqual(localResults.map((result) => result.relativePath));
   expect((buildNativeMediaCollectionCanvas(canvas, ready).nodes[0] as typeof nodes[number]).data.imageLayer).toBeUndefined();
 });
+
+it('keeps the named root file proof across a recovered delivery, saved canvas and output history', async () => {
+  const { record, canvas, context } = await fixture(false, 'video');
+  const bytes = 10, sha256 = 'a'.repeat(64), relativePath = 'E01-01｜台灯下.mp4';
+  const file: NativeMediaLocalOutput = { category: 'video', storage: 'project-root-video-v1', relativePath, bytes, sha256 };
+  expect(record.namedRootVideo).toBe(true);
+  await retainNativeMediaOutputs(record, [file], { factory });
+  const resumed = await claimNativeMediaRecovery(record.operationId, { ...context, runtimeEpoch: 'after-restart' }, { factory });
+  const document = buildNativeMediaCollectionCanvas(canvas, resumed);
+  await commitNativeMediaDelivery({ record: resumed, expectedCanvasRevision: canvas.revision, expectedAssetsRevision: 0, document }, { factory });
+  const reopened = await readNativeProjectCapture(context.projectId, { factory });
+  expect(reopened?.aggregate.canvases[0].nodes[0]).toMatchObject({ data: {
+    relativePath, videoUrl: relativePath, nativeRootVideo: { bytes, sha256 },
+  } });
+  expect(await readNativeOutputHistory(context.canvasId, { factory })).toEqual([
+    expect.objectContaining({ relativePath, bytes, sha256, storage: file.storage }),
+  ]);
+  expect(() => validateNativeMediaLocalOutputs([{ ...file, category: 'image' }])).toThrow();
+});
 async function fixture(sync: boolean, category: NativeMediaLocalOutput['category'] = 'audio', sourceType = `ai-${category}`) {
   const root = await createNativeProject({ name: '隔离完整媒体作业' }, { factory });
   const context: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'original', projectId: root.project.id,

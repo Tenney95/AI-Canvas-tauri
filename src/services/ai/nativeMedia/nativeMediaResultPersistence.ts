@@ -4,6 +4,7 @@ import { captureNativeMediaLocalResult } from './nativeMediaLocalResult';
 
 type NativeMediaResultOptions = Pick<FileTransferOptions, 'signal' | 'assertCurrent' | 'mediaDownloadAccess'> & {
   category: MediaKind;
+  namedRootVideo?: boolean;
   label: string;
   missingFileMessage: string;
 };
@@ -15,13 +16,16 @@ type NativeMediaResultOptions = Pick<FileTransferOptions, 'signal' | 'assertCurr
 export async function persistNativeMediaResult(
   url: string,
   canvasId: string,
-  { category, label, missingFileMessage, ...options }: NativeMediaResultOptions,
+  { category, label, missingFileMessage, namedRootVideo, ...options }: NativeMediaResultOptions,
 ): Promise<NativeMediaLocalOutput> {
   options.signal?.throwIfAborted();
-  const saved = await persistMediaUrlToProjectData(url, canvasId, `ai-${category}`, label, options);
+  const named = namedRootVideo && category === 'video';
+  const saved = await persistMediaUrlToProjectData(url, canvasId, `ai-${category}`, label,
+    named ? { ...options, namedRootVideo: true } : options);
   if (!saved.filePath) throw new Error(missingFileMessage);
   options.signal?.throwIfAborted();
-  const file = await captureNativeMediaLocalResult(canvasId, saved.filePath);
+  const file = await captureNativeMediaLocalResult(canvasId, saved.filePath,
+    named ? 'project-root-video-v1' : undefined);
   options.signal?.throwIfAborted();
   return { ...file, category };
 }

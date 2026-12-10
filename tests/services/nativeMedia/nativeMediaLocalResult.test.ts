@@ -1,15 +1,42 @@
 /** 普通生成文件转摘要副本；原生IO均为固定替身。 */
 import { beforeEach, expect, it, vi } from 'vitest';
-const io = vi.hoisted(() => ({ invoke: vi.fn(), persist: vi.fn(), published: [] as Array<{ path: string; bytes: number; sha256: string }>, loseReply: false, failPublish: false }));
+import { createHash } from 'node:crypto';
+import { mkdtemp, readdir, readFile, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+const io = vi.hoisted(() => ({ invoke: vi.fn(), persist: vi.fn(), root: 'C:/fixture', published: [] as Array<{ path: string; bytes: number; sha256: string }>, loseReply: false, failPublish: false }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: io.invoke }));
 vi.mock('@tauri-apps/plugin-fs', () => ({ exists: async () => io.published.length > 0 }));
-vi.mock('../../../src/services/fileService', () => ({ getProjectDataDir: async () => 'C:/fixture', persistMediaUrlToProjectData: io.persist,
+vi.mock('../../../src/services/fileService', () => ({ getProjectDataDir: async () => io.root, persistMediaUrlToProjectData: io.persist,
   getRelativeAssetPath: (path: string, root: string) => path.startsWith(root + '/') ? path.slice(root.length + 1) : null }));
 import { captureNativeMediaLocalResult, readNativeMediaLocalResult } from '../../../src/services/ai/nativeMedia/nativeMediaLocalResult';
 import { persistNativeMediaResult } from '../../../src/services/ai/nativeMedia/nativeMediaResultPersistence';
 const hash = 'a'.repeat(64);
+
+it('retains one human-named video at the authorized root and re-verifies before replay', async () => {
+  const relativePath = 'E01-01｜台灯下.mp4';
+  io.persist.mockResolvedValueOnce({ filePath: `C:/fixture/${relativePath}` });
+  const output = await persistNativeMediaResult('https://fixture.example/result', 'original-canvas', {
+    category: 'video', label: 'E01-01｜台灯下', missingFileMessage: '原视频未保存', namedRootVideo: true,
+  });
+  expect(output).toEqual({ category: 'video', relativePath, bytes: 12, sha256: hash, storage: 'project-root-video-v1' });
+  expect(io.persist).toHaveBeenCalledOnce();
+  await expect(readNativeMediaLocalResult('original-canvas', output)).resolves.toBeUndefined();
+  io.invoke.mockResolvedValueOnce([{ path: relativePath, bytes: 12, sha256: 'b'.repeat(64) }]);
+  await expect(readNativeMediaLocalResult('original-canvas', output)).rejects.toThrow('已变化');
+  expect(io.invoke.mock.calls.every(([command]) => command === 'inspect_project_archive_assets')).toBe(true);
+  expect(io.published).toEqual([]);
+});
+
+it('rejects external or nested candidates in named video mode without falling back to another copy', async () => {
+  await expect(captureNativeMediaLocalResult('original-canvas', 'C:/other/same.mp4', 'project-root-video-v1')).rejects.toThrow('原项目');
+  await expect(captureNativeMediaLocalResult('original-canvas', 'C:/fixture/other/same.mp4', 'project-root-video-v1')).rejects.toThrow('根目录');
+  expect(io.published).toEqual([]);
+  const legacy = await captureNativeMediaLocalResult('original-canvas', 'C:/fixture/old.mp4');
+  expect(legacy.relativePath).toBe(`imports/retained-${hash}/${hash}.mp4`);
+});
 beforeEach(() => {
-  io.published = []; io.loseReply = false; io.failPublish = false; io.invoke.mockReset(); io.persist.mockReset();
+  io.root = 'C:/fixture'; io.published = []; io.loseReply = false; io.failPublish = false; io.invoke.mockReset(); io.persist.mockReset();
   io.invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
     if (command === 'publish_project_import_assets') {
       if (io.failPublish) throw new Error('项目素材超出项目目录');
@@ -22,6 +49,36 @@ beforeEach(() => {
       ? (args.selectedPaths as string[]).map((path) => ({ path, bytes: 12, sha256: hash })) : io.published;
     throw new Error(`unexpected ${command}`);
   });
+});
+
+it('with a disposable real directory and mocked provider/IPC there is exactly one video on disk', async () => {
+  const relativePath = 'E01-03｜挨在一起唱完.mp4';
+  const root = await mkdtemp(join(tmpdir(), 'ai-canvas-video-proof-'));
+  const path = join(root, relativePath);
+  io.root = root.replace(/\\/g, '/');
+  try {
+    io.persist.mockImplementationOnce(async () => {
+      await writeFile(path, 'fixed synthetic video bytes', { flag: 'wx' });
+      return { filePath: `${io.root}/${relativePath}` };
+    });
+    io.invoke.mockImplementation(async (command: string, args: { assetsDir: string; selectedPaths: string[] }) => {
+      expect(command).toBe('inspect_project_archive_assets');
+      expect(args).toEqual({ assetsDir: io.root, selectedPaths: [relativePath] });
+      const bytes = await readFile(path);
+      return [{ path: relativePath, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }];
+    });
+    const output = await persistNativeMediaResult('https://fixture.example/never-requested', 'fixture-canvas', {
+      category: 'video', label: 'E01-03｜挨在一起唱完', missingFileMessage: '原视频未保存', namedRootVideo: true,
+    });
+    expect(await readdir(root)).toEqual([relativePath]);
+    await expect(readNativeMediaLocalResult('fixture-canvas', output)).resolves.toBeUndefined();
+    await writeFile(path, 'replacement of different bytes');
+    await expect(readNativeMediaLocalResult('fixture-canvas', output)).rejects.toThrow('已变化');
+    expect(await readdir(root)).toEqual([relativePath]);
+  } finally {
+    await unlink(path).catch(() => undefined);
+    await rmdir(root);
+  }
 });
 it('Rust发布失败时不返回伪造的摘要产物，修复路径后只重试冻结同一原文件', async () => {
   io.failPublish = true;
