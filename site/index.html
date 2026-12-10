@@ -9,7 +9,7 @@
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
 <meta property="og:type" content="website" />
 <meta property="og:title" content="AI Canvas — 本地优先的 AI 多模态创作画布" />
-<meta property="og:description" content="把文本、图像、视频、音频、分镜、全景与 3D 导演台组织成一张可连接的画布。数据留在本地，Agent 按规划、协作或自主模式执行。" />
+<meta property="og:description" content="从剧本、角色与参考图到分镜、预演与成片，用一张无限画布连接创作步骤。项目本地保存，可按需接入模型和工作流。" />
 <meta property="og:image" content="assets/screenshot.png" />
 <meta name="twitter:card" content="summary_large_image" />
 <link rel="stylesheet" href="styles.css" />
@@ -76,7 +76,7 @@
   <div class="wrap">
     <a class="pill reveal" href="https://github.com/Tenney95/AI-Canvas-tauri/releases/latest" target="_blank" rel="noopener">
       <span class="pill-tag" data-version>正式版</span>
-      <span>查看发布<span class="pill-more">与下载</span></span>
+      <span>GitHub 发布<span class="pill-more">与下载</span></span>
       <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="m6 3.5 4.5 4.5L6 12.5"/></svg>
     </a>
 
@@ -86,9 +86,8 @@
     </h1>
 
     <p class="hero-sub reveal">
-      文本、图像、视频、音频、逐帧动画、分镜、360° 全景与 3D 导演台，
-      在同一张无限画布上连接成可复用的生成链路。
-      素材与密钥留在你自己的电脑上。
+      从剧本、角色参考图到分镜、预演和成片，把素材与步骤连在同一张无限画布上。
+      项目保存在本地，按需选择生成模型和工作流。
     </p>
 
     <div class="hero-cta reveal">
@@ -96,10 +95,10 @@
         <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M8 1.5v9m0 0L4.5 7M8 10.5 11.5 7M2 13.5h12"/></svg>
         <span id="heroDownloadLabel">下载 AI Canvas</span>
       </a>
-      <a class="btn btn-ghost btn-lg" href="https://github.com/Tenney95/AI-Canvas-tauri" target="_blank" rel="noopener">查看源码</a>
+      <a class="btn btn-ghost btn-lg" href="manual.html">看操作说明</a>
     </div>
 
-    <p class="hero-meta reveal"><span>安装包：macOS · Windows</span><i class="meta-sep">|</i><span>免费下载，源码可读</span></p>
+    <p class="hero-meta reveal"><span>正式安装包：Windows x64 · macOS Apple Silicon</span><i class="meta-sep">|</i><a href="#whats-new">查看源码版亮点 ↓</a></p>
   </div>
 
   <div class="shot-wrap reveal" id="shotWrap">
@@ -413,7 +412,7 @@
   <div class="sec-head">
     <p class="eyebrow reveal">角色库与短剧</p>
     <h2 class="reveal">从角色卡到成片，<br class="br-m" />都在同一个项目里</h2>
-    <p class="lede reveal">人物、场景、道具与武器一次建好反复用；剪辑也不必再导出到别的软件。</p>
+    <p class="lede reveal">同一份角色、场景和道具参考可以贯穿剧本、分镜与生成。做好片段后，还能直接在项目里剪辑。</p>
   </div>
 
   <div class="duo">
@@ -453,7 +452,7 @@
   <div class="sec-head">
     <p class="eyebrow reveal">本地优先</p>
     <h2 class="reveal">素材在你的硬盘上，<br class="br-m" />密钥由原生凭据存储管理</h2>
-    <p class="lede reveal">项目数据目录保存媒体文件，IndexedDB 持久化项目、配置、会话、任务、资产索引、角色与项目记忆。没有账号，没有强制云同步。</p>
+    <p class="lede reveal">不用注册 AI Canvas 账号，也没有强制云同步。项目素材保存在本机；选择云端模型生成时，该次请求的提示词和参考素材会发给所选服务。</p>
   </div>
 
   <div class="boundary reveal">
@@ -508,13 +507,36 @@
   </div>
 </section>
 
+<!-- ───────────────────────── SOURCE PREVIEW ───────────────────────── -->
+<section id="whats-new" class="section wrap">
+  <div class="sec-head">
+    <p class="eyebrow reveal">源码与使用说明 · v0.11.22</p>
+    <h2 class="reveal">从剧本推进到镜头</h2>
+    <p class="lede reveal">这里介绍 v0.11.22 的功能。该版 Windows x64 与 macOS Apple Silicon 安装包已在 <a href="https://github.com/Tenney95/AI-Canvas-tauri/releases/tag/v0.11.22">GitHub Releases</a> 发布；最新版本见下方正式下载。</p>
+  </div>
+  <div class="grid-3 grid-3-tight">
+    <article class="mini reveal">
+      <h4>摄影设置跟着分镜走</h4>
+      <p>在剧本工作台生成本集分镜，为镜头补充摄影设置和资产引用，再从「镜头制作准备」创建视频节点。</p>
+    </article>
+    <article class="mini reveal">
+      <h4>用实际素材润色与预演</h4>
+      <p>MiniMax H3 润色会结合视频节点的时长、摄影设置与参考素材。导演台可引用一个视频节点生成单镜预演。</p>
+    </article>
+    <article class="mini reveal">
+      <h4>新增 HappyWan 与 Nano Banana 3</h4>
+      <p>HappyWan 可使用参考素材，具体类型因渠道而异。Google 直连 Nano Banana 3 提供独立分层选项。实际可用模型以服务商和账号权限为准。<a href="manual.html#updates-0-11-22">查看该版操作说明</a>。</p>
+    </article>
+  </div>
+</section>
+
 <!-- ───────────────────────── DOWNLOAD ───────────────────────── -->
 <section id="download" class="section wrap">
   <div class="dl-panel reveal">
     <div class="dl-glow" aria-hidden="true"></div>
     <img class="dl-icon" src="assets/icon.svg" alt="" width="72" height="72" />
     <h2>开始使用 AI Canvas</h2>
-    <p class="lede">v0.11.22 把摄影设置和资产引用带入本集分镜，支持按素材和时长润色 MiniMax H3 提示词，并新增 HappyWan 与 Nano Banana 3 模型选项。<a href="manual.html#updates-0-11-22">查看操作说明</a>。安装包及公开状态以 GitHub Releases 为准。</p>
+    <p class="lede">最新正式安装包：<strong data-version>以 GitHub Releases 为准</strong>。请选择与你的系统和芯片匹配的版本。</p>
 
     <div class="dl-grid">
       <a class="dl-card" data-os="mac" href="https://github.com/Tenney95/AI-Canvas-tauri/releases/latest" target="_blank" rel="noopener">
@@ -535,13 +557,12 @@
       <a class="dl-card" data-os="linux" href="https://github.com/Tenney95/AI-Canvas-tauri/releases" target="_blank" rel="noopener">
         <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor" aria-hidden="true"><path d="M12 2c2.4 0 3.6 1.8 3.6 4.3 0 1.6.3 2.5 1.1 3.7 1 1.6 2.3 3.3 2.3 5.6 0 1.4-.5 2.5-1.4 3.2.2.8-.2 1.6-1 2-1.3.7-3 .3-3.6-.5h-2c-.6.8-2.3 1.2-3.6.5-.8-.4-1.2-1.2-1-2-.9-.7-1.4-1.8-1.4-3.2 0-2.3 1.3-4 2.3-5.6.8-1.2 1.1-2.1 1.1-3.7C8.4 3.8 9.6 2 12 2Zm-1.6 4.5c-.4 0-.7.4-.7 1s.3 1 .7 1 .7-.4.7-1-.3-1-.7-1Zm3.2 0c-.4 0-.7.4-.7 1s.3 1 .7 1 .7-.4.7-1-.3-1-.7-1ZM12 9.4c-.9 0-1.7.4-2.2.9.5.6 1.3 1 2.2 1s1.7-.4 2.2-1c-.5-.5-1.3-.9-2.2-.9Z"/></svg>
         <b>Linux</b>
-        <span>本版暂停打包<br />查看历史安装包</span>
+        <span>新版本暂不打包<br />查看历史安装包</span>
       </a>
     </div>
 
     <p class="dl-note">
-      Linux 安装包暂时停止构建，历史版本保留。当前 macOS 版本仅提供 Apple Silicon 安装包；Intel Mac 请在历史 Releases 中查找旧版，旧版不包含本地 ONNX Runtime。
-      视频剪辑窗口、本机字体读取与本地文件导出仅在桌面版可用。
+      无 AVX／AVX2 的旧款 Windows CPU 请选择名称含 <code>Legacy</code> 的安装包。当前 macOS 安装包仅支持 Apple Silicon；Intel Mac 和 Linux 请查看历史版本。
     </p>
 
     <div class="dl-links">

@@ -115,7 +115,10 @@
   var platform = navigator.platform || '';
   var os = 'unknown';
 
-  if (/Windows|Win64|Win32/i.test(ua) || /Win/i.test(platform)) {
+  if (/Android|iPhone|iPad|iPod/i.test(ua)
+    || (/Mac/i.test(platform) && navigator.maxTouchPoints > 1)) {
+    os = 'mobile';
+  } else if (/Windows|Win64|Win32/i.test(ua) || /Win/i.test(platform)) {
     os = 'win';
   } else if (/Mac/i.test(ua) || /Mac/i.test(platform)) {
     // Apple Silicon 上的 Chromium 会在 WebGL renderer 里暴露 "Apple M…"
@@ -137,16 +140,24 @@
 
   var labels = {
     win: '下载 Windows 版',
-    mac: '下载 macOS 版',
-    'mac-intel': '下载 macOS 版',
-    linux: '查看 Linux 历史版本'
+    mac: '查看 macOS 下载',
+    'mac-intel': '查看 Intel Mac 历史版本',
+    linux: '查看 Linux 历史版本',
+    mobile: '查看桌面版下载'
   };
 
   var label = document.getElementById('heroDownloadLabel');
   if (label && labels[os]) label.textContent = labels[os];
 
   var current = document.querySelector('.dl-card[data-os="' + os + '"]');
-  if (current) current.classList.add('is-current');
+  var heroDownload = document.getElementById('heroDownload');
+  if (current) {
+    current.classList.add('is-current');
+    if (heroDownload) heroDownload.href = current.href;
+  } else if (os === 'mobile' && heroDownload) {
+    heroDownload.setAttribute('href', '#download');
+    heroDownload.removeAttribute('target');
+  }
 
   /* ---- 版本号：从 GitHub Releases 动态获取 ---- */
   var versionEls = document.querySelectorAll('[data-version]');
@@ -157,7 +168,7 @@
         return res.json();
       })
       .then(function (data) {
-        var tag = data && data.tag_name;
+        var tag = data && !data.draft && !data.prerelease && data.tag_name;
         // 只接受形如 v1.2.3（可带 v 前缀）的 tag，避免误写入其他命名
         if (!/^v?\d+\.\d+\.\d+$/.test(tag)) return;
         var label = /^v/.test(tag) ? tag : 'v' + tag;

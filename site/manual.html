@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="AI Canvas 0.11.22 操作说明书，涵盖分镜摄影与素材引用、MiniMax H3 润色和导演台参考视频。">
+<meta name="description" content="AI Canvas 0.11.22 操作说明书，涵盖厂商目录选用、分镜摄影、MiniMax H3 润色、HappyWan 和 Nano Banana 3 分层编辑。">
 <title>AI Canvas 0.11.22 · 操作说明书</title>
 <style>
 /* Standalone document: a small copy of the application's base.css color tokens. */
@@ -42,13 +42,13 @@ dialog .character-actions-shot{width:1912px}
 <div class="links" id="toc-links">
 <div class="group">开始创作</div>
 <a href="#reading">按需求选择阅读路线</a>
-<a href="#map">00 · 界面位置图</a><a href="#project-settings">01 · 创作前先配好项目设置</a><a href="#quick">02 · 先跑通一次生成</a><a href="#projects">03 · 启动页、项目与分集</a><a href="#canvas">04 · 画布、节点与连线</a><a href="#media">05 · 文本、图像、视频与音频</a><a href="#video-recovery">↳ 视频暂停与重试</a>
+<a href="#map">00 · 界面位置图</a><a href="#project-settings">01 · 创作前先配好项目设置</a><a href="#quick">02 · 第一次上手</a><a href="#first-try-no-key">↳ 不配密钥，先完成一张分镜表</a><a href="#first-run-result">↳ 看懂生成与保存状态</a><a href="#projects">03 · 启动页、项目与分集</a><a href="#canvas">04 · 画布、节点与连线</a><a href="#media">05 · 文本、图像、视频与音频</a><a href="#video-recovery">↳ 视频暂停与重试</a>
 <div class="group">自定义接口 · 详细配置</div>
-<a href="#connection">06 · 添加厂商与模型</a><a href="#provider-sites">↳ 国内 / 国际站切换</a><a href="#image-quick-templates">↳ 图片快速模板</a><a href="#connection-transfer">↳ JSON 文件导入导出</a><a href="#import">07 · 接口说明与手动配置</a><a href="#protocol">08 · 调用协议与视频预设</a><a href="#protocol-json-editor">↳ JSON 变量插入与预览</a><a href="#variables">09 · 变量与结果路径</a><a href="#sync">10 · 同步图像接口示例</a><a href="#async">11 · 异步视频接口示例</a><a href="#async-download">↳ 完成后同源下载</a><a href="#api-check">12 · 验证与接口排错</a>
+<a href="#connection">06 · 添加厂商与模型</a><a href="#provider-catalog-select">↳ 从内置目录启用模型</a><a href="#provider-sites">↳ 国内 / 国际站切换</a><a href="#image-quick-templates">↳ 图片快速模板</a><a href="#connection-transfer">↳ JSON 文件导入导出</a><a href="#import">07 · 接口说明与手动配置</a><a href="#protocol">08 · 调用协议与视频预设</a><a href="#protocol-json-editor">↳ JSON 变量插入与预览</a><a href="#variables">09 · 变量与结果路径</a><a href="#sync">10 · 同步图像接口示例</a><a href="#async">11 · 异步视频接口示例</a><a href="#async-download">↳ 完成后同源下载</a><a href="#api-check">12 · 验证与接口排错</a>
 <div class="group">日常制作与维护</div>
 <a href="#comfy">13 · 本地与云端工作流</a><a href="#comfy-install">↳ 安装官方 ComfyUI</a><a href="#assets">14 · 资源库、文件夹与创作资产</a><a href="#asset-image-batch-reverse">↳ 批量反推提示词与标签</a><a href="#assistant">15 · AI 助手与任务</a><a href="#ai-app">↳ AI 应用节点</a><a href="#director">16 · 分镜制作与 3D 导演台</a><a href="#plugins">17 · 插件与 MCP 控制</a><a href="#mcp-ai-app">↳ 调用 AI 应用动作</a><a href="#storage">18 · 保存、备份与迁移</a><a href="#shortcuts">19 · 快捷键速查</a><a href="#faq">20 · 常见问题</a><a href="#checklist">21 · 使用前检查单</a><a href="#appearance">22 · 外观主题与预设</a><a href="#about">说明书范围与版本</a>
 <div class="group">0.11.22 更新入口</div>
-<a href="#updates-0-11-22">↳ 分镜摄影与 H3 润色</a>
+<a href="#updates-0-11-22">↳ 分镜摄影与 H3 润色</a><a href="#metaso-happywan-0-11-22">↳ 秘塔 HappyWan</a><a href="#google-nano-banana-3-0-11-22">↳ Nano Banana 3 与分层编辑</a>
 <div class="group">0.11.21 更新入口</div>
 <a href="#updates-0-11-21">↳ 秘塔视频计费与脚本素材引用</a>
 <div class="group">0.11.20 更新入口</div>
@@ -168,7 +168,7 @@ dialog .character-actions-shot{width:1912px}
 
 <section id="reading" class="reading-routes" aria-label="按需求阅读"><h2>先找到你要做的事</h2>
 <p class="small">第一次使用可走第一条路线。每章保留原有编号，旧链接仍可直接定位。</p>
-<div class="cards"><article><span class="tag">第一次使用</span><h3>先做出一张图</h3><p><a href="#connection">添加厂商与模型</a> → <a href="#quick">首次生成</a> → <a href="#project-settings">项目创作基线</a> → <a href="#media">预览与输出历史</a></p></article><article><span class="tag">分集与短片</span><h3>从剧本到成片</h3><p><a href="#script-workbench">写本集剧本</a> → <a href="#director">分镜与素材</a> → <a href="#video-batch">逐镜视频批次</a> → <a href="#shotlist-timeline">推送时间轴</a></p></article><article><span class="tag">服务接入与自动化</span><h3>让现有工具协同工作</h3><p><a href="#comfy">本地与云端工作流</a> · <a href="#protocol">自定义调用协议</a> · <a href="#assistant">AI 助手</a> · <a href="#mcp-discovery">MCP 控制</a></p></article><article><span class="tag">整理已有素材</span><h3>从资源库找到文件</h3><p><a href="#startup-page">最近使用</a> → <a href="#asset-folders">浏览文件夹</a> → <a href="#asset-file-transfer">复制、导入或移动</a> → <a href="#asset-file-actions">文件操作</a></p></article><article><span class="tag">复用生成结果</span><h3>找回提示词与参考图</h3><p><a href="#asset-image-details">图片生成信息</a> · <a href="#asset-video-preview">视频预览与参数</a> · <a href="#character-library">角色与动作资料</a> · <a href="#pinned-output-history">输出历史</a></p></article><article><span class="tag">日常维护</span><h3>保存、迁移与排错</h3><p><a href="#storage">项目备份</a> · <a href="#settings-save">设置保存</a> · <a href="#asset-library-faq">资源库排错</a> · <a href="#appearance">外观预设</a></p></article></div>
+<div class="cards"><article><span class="tag">第一次使用</span><h3>先不配密钥，也能开始</h3><p><a href="#first-try-no-key">做一张手动分镜表</a>；已有模型则走<a href="#first-try-generate">第一次出图</a>，并核对<a href="#first-run-result">生成与保存状态</a>。</p></article><article><span class="tag">分集与短片</span><h3>从剧本到成片</h3><p><a href="#script-workbench">写本集剧本</a> → <a href="#director">分镜与素材</a> → <a href="#video-batch">逐镜视频批次</a> → <a href="#shotlist-timeline">推送时间轴</a></p></article><article><span class="tag">服务接入与自动化</span><h3>让现有工具协同工作</h3><p><a href="#comfy">本地与云端工作流</a> · <a href="#protocol">自定义调用协议</a> · <a href="#assistant">AI 助手</a> · <a href="#mcp-discovery">MCP 控制</a></p></article><article><span class="tag">整理已有素材</span><h3>从资源库找到文件</h3><p><a href="#startup-page">最近使用</a> → <a href="#asset-folders">浏览文件夹</a> → <a href="#asset-file-transfer">复制、导入或移动</a> → <a href="#asset-file-actions">文件操作</a></p></article><article><span class="tag">复用生成结果</span><h3>找回提示词与参考图</h3><p><a href="#asset-image-details">图片生成信息</a> · <a href="#asset-video-preview">视频预览与参数</a> · <a href="#character-library">角色与动作资料</a> · <a href="#pinned-output-history">输出历史</a></p></article><article><span class="tag">日常维护</span><h3>保存、迁移与排错</h3><p><a href="#storage">项目备份</a> · <a href="#settings-save">设置保存</a> · <a href="#asset-library-faq">资源库排错</a> · <a href="#appearance">外观预设</a></p></article></div>
 <p class="small">遇到失败先查<a href="#faq">常见问题</a>；已有远端任务先<a href="#workflow-recovery">继续查询 / 保存</a>；更换电脑先看<a href="#storage">备份与迁移</a>。</p>
 </section>
 
@@ -224,12 +224,17 @@ dialog .character-actions-shot{width:1912px}
 <p>底部<b>取消</b>、右上角关闭、点击面板外或按 Esc 都不会提交这次项目设置草稿。上传文件和在画风选择器里新建预设是独立操作，取消项目设置不等于撤销这些操作。</p>
 </section>
 
-<section id="quick"><h2>02 · 先跑通一次生成</h2>
-<aside class="tip"><b>新用户推荐顺序：</b>先添加连接并完成本章的一次出图，再补项目画风与参考素材；接着制作短视频，最后进入剪辑和导出。暂时没有配置好模型时，不必先学自定义协议、工作流或 MCP。教程可以用“三张同风格图片 → 三段短视频 → 已有旁白 → 成片”作为第一份练习。</aside>
-<p>初次使用，先在<a href="#startup-page">启动页</a>新建或打开项目，再完成一张图片。已经打开画布并配好厂商和模型的用户，可以从第 3 步开始。</p>
+<section id="quick"><h2>02 · 第一次上手：先做分镜，或生成一张图</h2>
+<h3 id="first-try-no-key">不配密钥，先完成一张分镜表</h3>
+<p><b>还没安装？</b>在<a href="index.html#shotWrap">首页的演示区</a>点<b>在浏览器里试用</b>，先拖动一个节点、连线或加一条画布笔记。网页试用不是桌面版，不提供生成、3D 导演台和本机文件入口。下面的分镜练习在桌面版进行。</p>
+<ol class="steps"><li>在<a href="#startup-page">启动页</a>点<b>新建</b>，命名「雨夜来信」。进入画布后，在空白处右键 → <b>添加节点 → 文本</b>。双击正文，写「雨停前，她要把一封信送到车站。」按 <kbd>Ctrl + Enter</kbd> 确认；退出正文编辑后选中节点，按 <kbd>F2</kbd> 改标题为「一句话故事」。</li><li>通过<b>添加节点 → 图像</b>导入一张你有权使用的本地图片。再添加<b>分镜表</b>，按需点<b>加一镜</b>，把故事拆成三行：到站（4 秒）、交信（5 秒）、列车开走（4 秒）。抓住图像节点的标题，把它拖进第一行<b>画面</b>格。</li><li>检查图像缩略图、三行动作和 <b>4／5／4 秒</b>，再打开项目确认内容还在。看不到节点时先退出输入框，再按 <kbd>F</kbd> 适配内容或 <kbd>M</kbd> 打开小地图，详见<a href="#canvas">画布操作</a>。</li></ol>
+<aside class="tip"><b>练习完成线：</b>分镜表有三行、总计 13 秒，首行有可预览的参考图。没有就绪视频时，停在分镜表即可；<b>画面</b>和<b>生成视频</b>是不同列，不必点 <b>推送时间轴</b>。这条路线不调用模型，也不需要配置 API Key、工作流、插件或 MCP。</aside>
+<h3 id="first-try-generate">已经配置模型：第一次出图</h3>
+<p>先在<a href="#startup-page">启动页</a>新建或打开项目。已经打开画布并配好厂商和模型的用户，可以从第 3 步开始。</p>
 <div class="flow"><div>1 配置服务<small>地址、密钥、模型</small></div><span>→</span><div>2 创建节点<small>选择生成内容的类型</small></div><span>→</span><div>3 填写内容<small>提示词、素材、参数</small></div><span>→</span><div>4 生成与检查<small>预览结果、保存或继续连接</small></div></div>
 <ol class="steps"><li>点击左侧底部<b>齿轮 → 设置 → API Key</b>。添加已开通的厂商，填好 API Key，勾选要使用的模型并保存。使用自己的中转服务或专用接口时，阅读<a href="#connection">第 06 章</a>。</li><li>回到画布，在左上角新建一个画布，或进入项目库选择已有项目。开始制作前，按<a href="#project-settings">第 01 章</a>检查项目画风、后缀与默认模型。</li><li>点击左侧<b>添加节点 → 生成图像</b>；也可以在未输入文字时按 <kbd>2</kbd>。</li><li>选中节点，按 <kbd>Space</kbd> 打开完整编辑面板。填写提示词，例如：<code>一只坐在窗边的小猫，清晨柔和自然光，干净背景，水彩插画</code>。</li><li>选择已配置的图像模型，按模型可用选项设置比例或尺寸。第一次可以不加参考图。</li><li>确认后点击<b>生成</b>。这一步会真实调用模型，可能产生服务商费用。完成后查看节点结果和输出历史，再决定是否重新生成或接到视频节点。</li></ol>
-<aside class="tip"><b>成功标志：</b>节点出现可预览的实际图片，输出历史中能找到本次结果。仅出现一个节点、连接验证通过或返回任务 ID，都还不代表图片已生成。</aside>
+<h3 id="first-run-result">怎么知道结果到手了</h3>
+<ul><li><b>只看见空节点、已启用型号或连接通过：</b>配置或准备已经完成，尚不代表提交了生成。</li><li><b>已有任务 ID、超时或待核对：</b>先查看原节点或厂商任务记录；有续查入口时继续原任务，不直接重投。找不到 ID 也不等于没有提交，先在厂商侧核对。</li><li><b>生成已完成，待下载：</b>支持恢复的记录可在<a href="#pinned-output-history">输出历史</a>点<b>重新下载</b>，取回原结果，不重新生成。没有恢复入口时，按原节点提示处理。</li><li><b>结果可用：</b>实际媒体出现在节点，能预览，并能在输出历史找到对应记录。视频再核对是否回填到正确镜号；预览正常后，才进入<a href="#shotlist-timeline">推送时间轴</a>。</li></ul>
 </section>
 
 <section id="projects"><h2>03 · 启动页、项目、剧本与分集</h2>
@@ -384,7 +389,11 @@ dialog .character-actions-shot{width:1912px}
 <p>账本独立于项目包。需要更换存放位置时，在用量窗口点击<b>更换目录</b>，成功后再核对记录；原账本保留，目标目录已有同名账本时拒绝覆盖。清理本地记录不会删除媒体或云端账单。最终扣费以方舟官方账单为准。</p>
 </section>
 
-<section id="connection"><h2>06 · 自定义接口：先添加厂商与模型</h2>
+<section id="connection"><h2>06 · 添加厂商与模型</h2>
+<h3 id="provider-catalog-select">先从内置厂商目录启用模型</h3>
+<ol class="steps"><li>打开<b>设置 → API Key → 添加 API 厂商</b>，选你实际使用的厂商与站点，填写相应连接的 API Key。已有连接可直接编辑，不必重新添加。</li><li>在<b>启用模型</b>中勾选要使用的具体型号。支持远程目录的连接可点<b>拉取模型</b>刷新列表；拉取只更新候选，不会替你启用刚出现的型号。</li><li>保存连接，再回到对应的文本、图像、视频或音频节点，在模型列表选择它。找不到时先核对连接、站点、勾选和模型分类，再查看密钥与账号权限。</li></ol>
+<aside class="tip"><b>候选、启用和可调用是三件事。</b>内置候选不代表 Key 或该型号权限已经验证；拉取目录或验证连接成功也不等于已生成结果。调用前以厂商支持、账号权限与实际结算为准，不要在截图或共享配置里放真实 Key。</aside>
+<h3>内置厂商不适用时：自定义接口</h3>
 <p><b>先准备四项资料：</b>服务基础地址、API Key、准确模型 ID，以及该模型的请求与响应文档。这些通常由你购买服务或部署网关的平台提供。</p>
 <div class="cards"><article><h3>连接</h3><p>保存“向哪里请求、用什么密钥”。同一厂商连接可以包含多个模型。</p></article><article><h3>模型</h3><p>决定“具体调用哪一个模型”。显示名称方便自己识别，模型 ID 要与平台完全一致。</p></article><article><h3>调用协议</h3><p>决定“怎样提交、怎样查询任务、怎样取结果”。特殊媒体接口需要单独配置。</p></article></div>
 <ol class="steps"><li>打开<b>齿轮 → 设置 → API Key → 添加厂商 → 自定义接口</b>。</li><li>填写<b>连接名称</b>，例如“我的图像服务”。选择下面说明的<b>对话协议</b>。</li><li>在<b>接口地址</b>填写基础地址，例如 <code>https://api.example.com/v1</code>。这是占位域名，使用时换成服务商提供的地址；不要把管理后台网页地址填在这里。</li><li>把密钥填入专门的<b>API Key</b>输入框。密钥值是否带前缀要按配置方式判断，通常输入原始密钥；不要把整行 <code>Authorization: Bearer …</code> 粘成密钥。</li><li>可点击<b>验证连接</b>、<b>拉取模型</b>。成功后勾选要启用的模型；平台没有模型列表接口时，也可手动添加。</li><li>手动添加时，在<b>手动输入模型 ID</b>中填写准确 ID，可再填写显示名称、选择<b>文本 / 图像 / 视频 / 音频</b>分类，然后点加号。</li><li>检查模型是否勾选、分类是否正确，以及是否允许在对应类型节点中显示。需要特殊请求格式时，先勾选模型，再点击该行<b>调用协议</b>。</li><li>检查完成后，点击底部<b>添加厂商</b>或<b>保存更改</b>。返回对应类型节点，确认模型已出现在选择列表里。</li></ol>
@@ -828,6 +837,7 @@ dialog .character-actions-shot{width:1912px}
 <ol class="steps"><li>在普通文件右键菜单选择<b>查看使用位置</b>，或在创作资产卡片点击<b>使用位置</b>。</li><li>等待扫描当前画布与已保存项目、创作资产、生成历史、对话、助手任务和剪辑工程等使用位置。结果按实际文件身份或资产引用匹配，不按同名猜测；带<b>定位节点</b>的结果可打开目标项目并定位。</li><li>删除前核对结果。确认时会重新读取使用位置，发生变化需再次核对；读取失败不会当作“未使用”继续删除，也可取消扫描后稍后重试。</li></ol>
 <p>删除创作资产卡片只移除卡片资料，绑定媒体保留，但已有资产引用可能失效；删除实际文件会影响依赖它的图片、声音或视频。系统回收站恢复文件后仍应重新检查引用；没有扫描到使用位置不代表外部软件没有使用该文件。</p>
 <h4 id="asset-repair">素材失效：重新选择文件或文件夹</h4>
+<p>本入口用于普通素材失效重连。新结构项目若提示从<b>导入恢复点</b>恢复缺失素材，在项目库右键点<b>导入更新恢复点</b>，不要用普通重连替代；原素材或可用备份缺失时不能保证恢复。</p>
 <ol class="steps"><li>先检查磁盘、网络目录与访问权限。权限错误不会被当作文件已丢失；未登记过的文件请重新导入。</li><li>在资源库文件列表使用<b>修复失效素材</b>查看已登记的失效项，或在文件菜单选择<b>重新定位文件</b>。移动了整个外部目录时，使用<b>外部文件夹</b>标题右侧的重新定位按钮；登记了多个根目录时先选择目标目录。</li><li>明确选择原文件或移动后的目录。目录方式先按原相对路径寻找；核对类型、大小和可用的内容摘要。缺少已有摘要时，候选只能显示元数据匹配，需要逐项确认，不按同名自动重连。</li><li>检查候选状态，勾选已确认的项并点击<b>确认重连所选素材</b>。可使用<b>选择内容摘要一致项</b>选择已确认摘要的候选；身份冲突、文件变化或无法读取的项不会直接提交。</li><li>修复成功后重新预览文件，并打开相关项目核对画布、参考图、声音和动作。受管素材需要时会复制到合适目录，用户选择的原件保留；修复不会自动把不相同的内容当作原素材。</li></ol>
 <p>处理时可以取消，已经成功保存的修复以完成提示为准。一次最多处理500项，较大的资源库按目录分批修复。</p>
 <h4 id="asset-cleanup">确认缺失后，清理失效记录</h4>
@@ -1014,7 +1024,7 @@ dialog .character-actions-shot{width:1912px}
 <p>分镜表的<b>画面</b>用于制作参考，常驻的<b>生成视频</b>列独立保存该镜的成片。按稳定镜头来源生成的视频成功后回填对应行，也可在这一列手动选择或拖入已经就绪的视频，播放、更换或解除绑定。手动改绑或解绑后，在途旧任务不会覆盖你的决定。</p>
 <p><b>升级不会把旧“画面”里的图片或视频自动迁成成片。</b>旧表需要逐镜检查，把确认的就绪视频绑定到“生成视频”列；素材名称相同或只有参考画面都不等于已经完成这一镜。</p>
 <h3 id="shotlist-timeline">16.6 · 只用成片推送时间轴</h3>
-<ol class="steps"><li>检查镜头顺序、时长和<b>生成视频</b>列，只将已就绪的真实视频作为成片。缺片镜头会跳过；全部缺片时不创建或覆盖剪辑工程。</li><li>需要对白文字时勾选<b>附带对白字幕</b>；需要声音时先完成配音，再勾选<b>附带已就绪配音</b>。字幕和配音都跟随本次实际采用的成片镜头序列。</li><li>点击<b>推送时间轴</b>。若分镜或素材在等待期间发生变化，回表格核对后重新推送。桌面与 MCP 入口采用同样的成片选择规则。</li><li>进入独立剪辑窗口，播放并检查对白、配音与镜头切换，再调整字幕、音量和片段边界，按<a href="#media">第 05 章</a>导出成片。</li></ol>
+<ol class="steps"><li>检查镜头顺序、时长和<b>生成视频</b>列，只将已就绪的真实视频作为成片。缺片镜头会跳过；如果本来就要交付全部镜头，任何一镜缺片都先补齐。全部缺片时应用会提示先回填，不创建或覆盖剪辑工程。</li><li>需要对白文字时勾选<b>附带对白字幕</b>；需要声音时先完成配音，再勾选<b>附带已就绪配音</b>。字幕和配音都跟随本次实际采用的成片镜头序列。</li><li>点击<b>推送时间轴</b>。若分镜或素材在等待期间发生变化，回表格核对后重新推送。桌面与 MCP 入口采用同样的成片选择规则。</li><li>进入独立剪辑窗口，播放并检查对白、配音与镜头切换，再调整字幕、音量和片段边界，按<a href="#media">第 05 章</a>导出成片。</li></ol>
 <div class="table-scroll"><table><thead><tr><th>内容</th><th>装配规则</th><th>需要手动检查</th></tr></thead><tbody><tr><td>对白字幕</td><td>按镜头起止放到可编辑的底部文字叠加轨，没有对白的镜头保留空档。</td><td>保留对白原文，不自动断句或进行语音逐字对齐；长对白需自行分段和调整。</td></tr><tr><td>已就绪配音</td><td>按明确的镜头来源关联创建独立音轨；未生成的配音跳过，没有配音的镜头保留空档。</td><td>超出镜头时长的部分先裁到镜头末尾，原音频不变；试听是否截断台词，必要时调整时长。</td></tr><tr><td>缺失或重复来源</td><td>全部配音未就绪、同一镜头关联多份配音等情况会阻止对应推送。</td><td>先生成配音、修复缺失媒体或处理重复来源。旧音频不会仅凭“镜 1 配音”等名称自动匹配。</td></tr></tbody></table></div>
 <aside class="hold"><b>再次推送会按当前分镜表重建时间轴。</b>应用会先确认；继续后，剪辑窗口内上次手动调整可能丢失。已经进入精剪时，先确认是否确实需要用分镜表重新装配。</aside>
 
@@ -1065,9 +1075,12 @@ dialog .character-actions-shot{width:1912px}
 </section>
 
 <section id="storage"><h2>18 · 保存、备份与迁移</h2>
-<h3>自动保存与手动保存</h3><p>画布修改会自动保存，也可按 <kbd>Ctrl + S</kbd> 手动保存。剧本创作工作台中的编辑请使用<b>保存本集</b>或在工作台内按 Ctrl + S；全剧剧本编辑弹窗也需单独点击保存。出现保存失败提示时，检查磁盘空间和存储状态，尽快手动保存或导出备份。自动保存不能替代长期备份。</p>
-<h3>导出和导入项目包</h3><ol class="steps"><li>在<b>桌面版项目库</b>打开项目卡片菜单，选择<b>导出项目包</b>，保存为 <code>.aicanvas</code> 文件。取消选择保存位置会直接结束；后台整理失败或繁忙时，按提示稍后重试。</li><li>普通项目包包含项目记录、对话、项目记忆和本地素材目录；剧集或分集入口会导出所属剧集及全部分集、各自对话与记忆，以及共享素材。运行中的 Agent 任务不作为可继续运行的任务一起迁移。</li><li>在目标桌面应用的项目库点击<b>导入</b>，选择项目包。导入会生成独立项目副本，不覆盖原项目。</li><li>打开导入项目，逐集抽查图片、视频、音频和对话；重新配置目标电脑的 API Key、ComfyUI 地址及外部软件路径。</li></ol>
+<h3>自动保存与手动保存</h3><p>画布修改会自动保存，也可手动保存：Windows / Linux 按 <kbd>Ctrl + S</kbd>，macOS 按 <kbd>⌘ + S</kbd>。剧本创作工作台中的编辑可点<b>保存本集</b>或用相应保存快捷键；全剧剧本编辑弹窗也需单独点击保存。出现保存失败提示时，检查磁盘空间和存储状态，尽快手动保存或导出备份。自动保存不能替代长期备份。</p>
+<h3>导出和导入项目包</h3><ol class="steps"><li>在<b>桌面版项目库</b>打开项目卡片菜单，选择<b>导出项目包</b>，保存为 <code>.aicanvas</code> 文件。取消选择保存位置会直接结束；后台整理失败或繁忙时，按提示稍后重试。</li><li>普通项目包包含项目记录、对话、项目记忆和本地素材目录；剧集或分集入口会导出所属剧集及全部分集、各自对话与记忆，以及共享素材。运行中的 Agent 任务不作为可继续运行的任务一起迁移。</li><li>在目标桌面应用的项目库点<b>导入</b>，选择项目包。演练备份时选择<b>导入为新项目</b>，并按需勾选<b>作为独立副本，开始新的协作来源</b>；不要选<b>更新已有项目</b>，那是<a href="#project-import-update">协作合并</a>入口。</li><li>打开导入项目，逐集抽查图片、视频、音频及预计携带的聊天记录；重新配置目标电脑的 API Key、ComfyUI 地址及外部软件路径。</li></ol>
 <aside class="hold"><b>备份验收以重新打开为准：</b>能导出文件不等于素材已全部迁移。剧集需要逐集检查画布与共享素材，见<a href="#projects">第 03 章</a>。浏览器版不支持这套桌面项目包导入导出流程。</aside>
+<h3 id="project-archive-troubleshooting">项目包导出失败时，先保护原项目</h3>
+<p>如果提示缺少被引用的对象或素材（<code>missing_dependency</code>），说明项目包检查未通过；不是成功备份，也不能据此断定哪个文件有问题。不要删除项目、清理存储或手改包。先核对报错、当前分集及共享引用，从<a href="#storage-health">存储健康</a>检查目录可用性；对确认属于普通索引的失效素材，从<a href="#asset-repair">资源库</a>修复或重连，再试导出并用新项目打开验证。</p>
+<p>新结构项目若只是不确定导出或更新是否完成，打开项目右键菜单的<b>导入更新恢复点</b>，在<b>待处理操作</b>查看原操作；有<b>核验原导出</b>或<b>继续原操作</b>时，优先核对该笔操作。记录需发给他人协助时，保留具体错误和发生步骤，遮掉项目私密内容、本地路径及密钥。</p>
 <h3 id="asset-backup-scope">项目包之外还需要备份什么</h3>
 <p><b>全局资产和外部文件夹不等于当前项目素材目录。</b>项目包不要当作整个资源库的备份；“最近使用”也只是一组入口。人物、场景和道具可另存为<a href="#creative-asset-transfer"><code>.aicassets</code> 创作资产包</a>，包含选中卡片及其绑定媒体；普通全局文件、外部目录和应用配置仍需另外备份。更换电脑后重新添加外部文件夹，并检查图片信息、角色参考与实际画布引用。单纯取消文件夹登记不会搬走原文件。</p>
 <h3 id="upgrade-0-10-15">0.10.15 升级：先备份，再升级数据库</h3>
@@ -1081,7 +1094,7 @@ dialog .character-actions-shot{width:1912px}
 <h3 id="interface-language">切换界面语言，保留用户内容</h3>
 <ol class="steps"><li>进入<b>设置 → 常规</b>，选择<b>简体中文、English、日本語或한국어</b>，检查设置、项目栏、素材库与助手中的菜单和筛选标签更新；等待设置保存完成。</li><li>有编辑草稿时切换语言，界面标签随之更新，项目、文件、角色名称，提示词、对白、消息正文和已有草稿保持原内容。重新打开应用后核对保存的语言选择。</li><li>外部插件自行绘制的界面、模型或原生运行时的详细诊断及终端输出可能保留来源语言；切换语言不会重命名已有资料，也不代表这些原始文本已被翻译。</li></ol>
 <h3 id="project-import-update">项目交接后更新与合并</h3>
-<ol class="steps"><li>双方先升级到 0.10.22 或更新的兼容版本。发送方从项目菜单导出 <code>.aicanvas</code>；分集入口会导出整部剧。接收方在项目库点击<b>导入</b>、选择项目包，首次交接选<b>导入为新项目</b>。</li><li>接收方完成修改并重新导出后，原发送方选择<b>更新已有项目</b>及原项目，点击对比。画布、分集、项目设置与资产按共同版本比较；不同字段的修改可自动合并。</li><li>逐项查看共同版本、本机和对方内容，冲突选择保留哪一边。仍有冲突或引用依赖错误时不能应用。预览后继续修改了项目，应重新对比。</li><li>按需勾选追加聊天文本或项目记忆，然后应用。重复导入已处理版本不会覆盖后续修改；工具任务、文件授权和源机器连接配置不随历史恢复。</li><li>需要回退时，右键项目选择<b>导入更新恢复点</b>，选中更新前状态恢复。恢复前也会再留恢复点；恢复点素材受到存储清理保护，损坏或缺失时阻止恢复。</li></ol>
+<ol class="steps"><li>双方先升级到 0.10.22 或更新的兼容版本。发送方从项目菜单导出 <code>.aicanvas</code>；分集入口会导出整部剧。接收方在项目库点击<b>导入</b>、选择项目包，首次交接选<b>导入为新项目</b>。</li><li>接收方完成修改并重新导出后，原发送方选择<b>更新已有项目</b>及原项目，点击对比。画布、分集、项目设置与资产按共同版本比较；不同字段的修改可自动合并。</li><li>逐项查看共同版本、本机和对方内容，冲突选择保留哪一边。仍有冲突或引用依赖错误时不能应用。预览后继续修改了项目，应重新对比。</li><li>复核改动再应用。新结构（v4 项目包）的更新不支持追加聊天或项目记忆；旧结构的更新只有出现<b>可选追加</b>时才可按需勾选。重复导入已处理版本不会覆盖后续修改；工具任务、文件授权和源机器连接配置不随历史恢复。</li><li>需要回退时，右键项目选择<b>导入更新恢复点</b>。新结构项目恢复的是正文、画布、分集与剪辑工程，当前状态另存为独立备份，聊天、任务、预算和项目记忆保留。没有独立备份的早期恢复点只支持无素材、结构不变的恢复，不能当作整库回滚。</li></ol>
 <p>旧 v1/v2 包可新建导入或人工比较；只有确认原始交接包后才把它用作外部基线。来源不同的 v3 项目不能按名称强行关联。独立图片编辑信息和本机资产索引附加元数据暂不参与合并；恢复点需要额外磁盘空间。项目包只导出当前有效素材，不携带恢复点或失败导入残留。</p>
 <h3 id="settings-save">设置未保存、冲突或凭据读取失败</h3>
 <p>正常加载完成、没有未保存内容或错误时，设置页不常驻“已加载 / 已保存”提示条。修改后出现<b>有未保存的设置</b>或<b>正在保存设置…</b>时，等待保存结束；出现错误按下表处理。</p>
@@ -1103,7 +1116,7 @@ dialog .character-actions-shot{width:1912px}
 <p>预览正文中的引用可以继续打开，用返回按钮或 <kbd>Esc</kbd> 回到上一项，点击关闭按钮退出整个预览。失效或已删除的引用会说明原因，不会改为其他素材；切换项目会取消旧读取。悬浮小卡片仍用于快速查看，胶囊拖动和单击定位沿用原有操作。</p>
 <p>在 Win10 上，如果 WebView 无法复制图片，会改用系统文件剪贴板；目标应用需要支持粘贴文件，具体粘贴形式由目标应用决定。</p>
 <p>以下为 Windows 常用快捷键。创建节点的数字键在画布操作状态使用；输入提示词时正常输入文字。分镜表快捷键为 <kbd>Alt + 6</kbd>；其他快捷键也可在<b>设置 → 快捷键</b>查看。</p>
-<div class="table-scroll"><table><thead><tr><th>操作</th><th>快捷键</th></tr></thead><tbody><tr><td>文本 / 图像 / 视频 / 音频生成节点</td><td><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> / <kbd>4</kbd></td></tr><tr><td>全景 / 动画 / 3D 导演台</td><td><kbd>5</kbd> / <kbd>6</kbd> / <kbd>7</kbd></td></tr><tr><td>文本 / 图像 / 视频 / 音频 / Markdown 源节点</td><td><kbd>Alt + 1</kbd> / <kbd>Alt + 2</kbd> / <kbd>Alt + 3</kbd> / <kbd>Alt + 4</kbd> / <kbd>Alt + 5</kbd></td></tr><tr><td>编辑单个内容节点</td><td><kbd>Space</kbd></td></tr><tr><td>保存</td><td><kbd>Ctrl + S</kbd></td></tr><tr><td>撤销 / 重做</td><td><kbd>Ctrl + Z</kbd> / <kbd>Ctrl + Y</kbd> 或 <kbd>Ctrl + Shift + Z</kbd></td></tr><tr><td>复制 / 粘贴节点</td><td><kbd>Ctrl + C</kbd> / <kbd>Ctrl + V</kbd></td></tr><tr><td>删除所选</td><td><kbd>Delete</kbd> / <kbd>Backspace</kbd></td></tr><tr><td>分组 / 取消分组</td><td><kbd>Ctrl + G</kbd></td></tr><tr><td>适配全部 / 小地图</td><td><kbd>F</kbd> / <kbd>M</kbd></td></tr><tr><td>关闭菜单或弹窗</td><td><kbd>Esc</kbd></td></tr><tr><td>打开 / 收起左侧资产库</td><td><kbd>Tab</kbd>（画布操作状态）</td></tr><tr><td>全屏图片上一张 / 下一张</td><td><kbd>↑</kbd> / <kbd>↓</kbd>，也支持 <kbd>←</kbd> / <kbd>→</kbd></td></tr><tr><td>素材搜索</td><td><kbd>Alt + Space</kbd> 或 <kbd>Ctrl + Shift + Space</kbd></td></tr></tbody></table></div>
+<div class="table-scroll"><table><thead><tr><th>操作</th><th>快捷键</th></tr></thead><tbody><tr><td>文本 / 图像 / 视频 / 音频生成节点</td><td><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> / <kbd>4</kbd></td></tr><tr><td>全景 / 动画 / 3D 导演台</td><td><kbd>5</kbd> / <kbd>6</kbd> / <kbd>7</kbd></td></tr><tr><td>文本 / 图像 / 视频 / 音频 / Markdown 源节点</td><td><kbd>Alt + 1</kbd> / <kbd>Alt + 2</kbd> / <kbd>Alt + 3</kbd> / <kbd>Alt + 4</kbd> / <kbd>Alt + 5</kbd></td></tr><tr><td>编辑单个内容节点</td><td><kbd>Space</kbd></td></tr><tr><td>重命名所选单个节点</td><td><kbd>F2</kbd>（先退出正文编辑）</td></tr><tr><td>确认普通文本节点的正文</td><td><kbd>Ctrl + Enter</kbd></td></tr><tr><td>保存</td><td><kbd>Ctrl + S</kbd>（Windows / Linux）或 <kbd>⌘ + S</kbd>（macOS）</td></tr><tr><td>撤销 / 重做</td><td><kbd>Ctrl + Z</kbd> / <kbd>Ctrl + Y</kbd> 或 <kbd>Ctrl + Shift + Z</kbd></td></tr><tr><td>复制 / 粘贴节点</td><td><kbd>Ctrl + C</kbd> / <kbd>Ctrl + V</kbd></td></tr><tr><td>删除所选</td><td><kbd>Delete</kbd> / <kbd>Backspace</kbd></td></tr><tr><td>分组 / 取消分组</td><td><kbd>Ctrl + G</kbd></td></tr><tr><td>适配全部 / 小地图</td><td><kbd>F</kbd> / <kbd>M</kbd></td></tr><tr><td>关闭菜单或弹窗</td><td><kbd>Esc</kbd></td></tr><tr><td>打开 / 收起左侧资产库</td><td><kbd>Tab</kbd>（画布操作状态）</td></tr><tr><td>全屏图片上一张 / 下一张</td><td><kbd>↑</kbd> / <kbd>↓</kbd>，也支持 <kbd>←</kbd> / <kbd>→</kbd></td></tr><tr><td>素材搜索</td><td><kbd>Alt + Space</kbd> 或 <kbd>Ctrl + Shift + Space</kbd></td></tr></tbody></table></div>
 </section>
 
 <section id="faq"><h2>20 · 常见问题</h2>
@@ -1200,15 +1213,19 @@ dialog .character-actions-shot{width:1912px}
 </section>
 
 <section id="updates-0-11-22"><h2>0.11.22 · 分镜摄影与 H3 润色</h2>
-<p>安装包及公开状态见 <a href="https://github.com/Tenney95/AI-Canvas-tauri/releases">GitHub Releases</a>。</p>
+<p>本节对应 <a href="https://github.com/Tenney95/AI-Canvas-tauri/tree/v0.11.22">v0.11.22 源码</a>。该版本已公开发布 <a href="https://github.com/Tenney95/AI-Canvas-tauri/releases/tag/v0.11.22">Windows x64 和 macOS Apple Silicon 安装包</a>；以后请到 <a href="https://github.com/Tenney95/AI-Canvas-tauri/releases/latest">最新正式发布页</a>核对下载。</p>
 <h3>生成本集分镜并准备视频</h3>
-<p>在剧本创作工作台点击<b>生成本集分镜</b>，在画布查看分镜结果。摄影列启用且整表摄影未配置时，可为每镜补充摄影预设。与资产库匹配的素材引用会显示在内容列。在<b>镜头制作准备</b>选镜并创建视频节点，就能编辑该镜头的提示词。</p>
+<ol class="steps"><li>在剧本创作工作台选中分集、保存本集正文，点<b>生成本集分镜</b>。生成需要可用文本模型；不调用模型时，也可在画布手动添加分镜表。</li><li>在画布打开分镜表，逐镜核对内容、对白和时长。根据内容或对白匹配到的资产库素材，引用会显示在<b>内容</b>列，仍需确认是否是同一角色、场景或道具。启用<b>摄影</b>列且未设置整表摄影时，可逐镜补摄影预设。</li><li>点<b>镜头制作准备</b>，最多选 12 镜，再点<b>视频节点</b>。已有同类节点时会定位而不覆盖；新节点沿用参考画面，可单独修改提示词。这里只准备节点，不提交生成，不等于已将视频回填或推送时间轴。</li></ol>
 <h3>按素材与时长润色 MiniMax H3 提示词</h3>
 <p>放大视频节点的生成对话框，打开<b>AI 润色</b>并选择<b>MiniMax H3</b>。应用按实际时长和参考素材选择格式，保留对白与引用。预览满意后点击应用。正文用可见效果描述摄影，器材参数在<b>摄影设置</b>内修改，提交时才合入画面段。</p>
 <h3>在导演台使用参考视频</h3>
-<p>在导演节点或镜头预演弹窗中用 <code>@</code> 选择一个视频节点。应用按所选模型能力使用整段视频或带时间码的抽帧拼图。生成后可在预演播放器中检查镜头。</p>
-<h3>启用 HappyWan 与 Nano Banana 3</h3>
-<p>在<b>设置 → API Key</b>选择所需厂商连接并启用模型。秘塔 HappyWan 支持单尾帧与多模态参考。Google Gemini Nano Banana 3 支持生成和编辑图片，另提供分层编辑选项。模型和素材可用性以所用连接为准。</p>
+<p>在导演节点或镜头预演弹窗中用 <code>@</code> 选择一个视频节点。应用按所选模型能力使用整段视频或带时间码的抽帧拼图。确认素材允许交给所选厂商后再生成；有结果后在预演播放器检查单镜，不是整集成片。</p>
+<h3 id="metaso-happywan-0-11-22">秘塔 HappyWan：单尾帧与多模态参考</h3>
+<ol class="steps"><li>在<b>设置 → API Key</b>编辑<b>秘塔 Metaso</b>连接，勾选 HappyWan 后保存；回到<b>生成视频</b>节点，选择这个连接下的型号。</li><li>只想约束最后一帧时，将一张图指定为<b>尾帧</b>，秘塔 HappyWan 不要求同时指定首帧。首、尾各最多一张。若要用普通参考图、参考视频或音频，走多模态参考，不与首尾帧混用。</li><li>本机参考图可由所选连接处理上传；参考视频与音频须是可公开访问的 HTTPS 地址。请只使用允许分享的素材，不要把本地路径、私有链接或其他服务的规则照搬到这里。换模型后重新核对分辨率、时长和估价。</li></ol>
+<h3 id="google-nano-banana-3-0-11-22">Google Gemini Nano Banana 3：普通生成与分层编辑</h3>
+<p>在 Google 连接的<b>启用模型</b>中按需勾选普通型号或独立的<b>Gemini Nano Banana 3（分层编辑）</b>，保存后在<b>生成图像</b>节点选择。普通型号可文生图或带参考图编辑，支持最高 8K 和透明背景；这些选项不等于分层编辑也支持 8K。</p>
+<ol class="steps"><li>做分层时，选择<b>分层编辑</b>型号，指定一张参考图。在参数区选择 1K 或 2K、3–6 个输出图层。图层数不是一次生成多张独立作品。</li><li>生成前确认所选连接有权限，且允许发送这张图。结果返回后，在同组图层节点打开<b>合成</b>，可独立调整图层；如果提示图层不完整，先找回缺少的同组结果，不把单图当成完整图层组。</li></ol>
+<aside class="tip"><b>画布与开发模式：</b>桌面远景默认用 Canvas 2D，近景 100% Canvas 2D 和 WebGPU 仍为开发版试用选项。分镜表只挂载可见行的编辑控件，拖动画布期间刚进入视口的 Markdown 正文可稍后出现；这不等于内容丢失，也不需要为此打开开发渲染模式。</aside>
 </section>
 
 <section id="updates-0-11-21"><h2>0.11.21 · 秘塔视频计费与脚本素材引用</h2>
@@ -1517,7 +1534,7 @@ dialog .character-actions-shot{width:1912px}
 </section>
 
 <section id="about"><h2>说明书范围与版本</h2>
-<p>本说明书面向 <b>0.11.22 源码</b>，<b>2026-12-10</b> 核对分镜摄影、H3 润色、导演台视频参考和新模型入口。安装包及公开状态见<a href="https://github.com/Tenney95/AI-Canvas-tauri/releases">GitHub Releases</a>。截图可用于辨认功能位置，部分控件请以当前桌面界面为准。</p>
+<p>本说明书面向 <b>0.11.22 源码</b>，<b>2026-12-10</b> 核对厂商目录选用、分镜摄影、H3 润色、导演台视频参考与新模型入口。0.11.22 源码说明不代表公开安装包或跨平台实测；下载以<a href="https://github.com/Tenney95/AI-Canvas-tauri/releases">GitHub Releases</a>所列附件为准。Linux 新包暂停构建，历史包如仍列出可从对应旧版本获取。截图用于辨认入口，控件以实际安装版本为准。</p>
 <p>各版更新范围见<a href="https://github.com/Tenney95/AI-Canvas-tauri/blob/master/doc/发布记录.md">发布记录</a>。原有应用数据库沿用 <b>v27</b>，新项目使用独立项目库。新结构项目包为 <b>v4</b>，旧 <b>v1–v3</b> 包继续兼容。旧项目不会自动迁移。升级前请备份项目与应用数据，回退时从备份恢复。Windows Legacy 不含本地 ONNX 与自动更新。macOS 仅 Apple Silicon 临时签名，下载后可能需要在系统安全设置中允许打开。Linux 安装包暂停。各平台安装升级、触屏、笔、真实模型和项目导入恢复以桌面端实际验收为准。</p>
 <h3 id="source-updates-0-10-19">0.10.19 范围与兼容提示</h3>
 <ul><li>武器仍为道具子类型，数据库维持 v26；旧客户端不支持新武器字段，团队应统一升级。</li><li>本集清单和资产库分别管理；提取不直接入库，角色引用不自动加入武器参考。</li><li>项目云同步仍为手动，不共享全局资产，也未新增自动监听或删除传播。</li></ul>
