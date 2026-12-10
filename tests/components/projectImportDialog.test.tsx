@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { PreparedProjectImport, ProjectImportOptions } from '../../src/services/projectTransfer/projectImportService';
 import type { NovelWriterDeliveryReview } from '../../src/services/projectTransfer/novelWriterDelivery';
 import { NativeProjectImportPausedError, type NativeProjectImportProgress } from '../../src/services/projectTransfer/nativeProjectImportTransfer';
+import { NativeUpdateDataLossConfirmationError } from '../../src/services/nativeProjectUpdatePreservation';
 import { getNovelWriterProjectLineage, getNovelWriterProjectLinkState, linkNovelWriterProject } from '../../src/services/projectTransfer/novelWriterProjectLink';
 import { isExternalDropCaptured } from '../../src/utils/dropCapture';
 
@@ -366,4 +367,30 @@ it('已接收的共同版本只建立关联，不再次应用项目更新', asyn
   expect(driver.compare).toHaveBeenCalledTimes(2);
   expect(driver.apply).not.toHaveBeenCalled();
   expect(getNovelWriterProjectLinkState('native')).toBe('linked');
+});
+
+it('原生更新触发可确认本机数据丢失时展示受影响明细，用户确认后携带条目 ID 继续应用', async () => {
+  useLinkStorage();
+  const warnings = [
+    { id: 'list-item-removed|episode:ep-001:content|assetRoster.scenes[ep01-scene-03]', kind: 'list-item-removed' as const,
+      scope: '分集「第1集」 · 分集内容', path: 'assetRoster.scenes[ep01-scene-03]', detail: '候试区 (ep01-scene-03)' },
+    { id: 'field-removed|episode:ep-001:content|notes', kind: 'field-removed' as const,
+      scope: '分集「第1集」 · 分集内容', path: 'notes', detail: '本机备注' },
+  ];
+  driver.apply
+    .mockRejectedValueOnce(new NativeUpdateDataLossConfirmationError(warnings))
+    .mockResolvedValueOnce('native');
+  await compareNovelWriterUpdate(novelWriterArchive());
+  await click('应用更新');
+
+  expect(text(container)).toContain('以下 {count} 项本机数据在本次更新后将被移除或覆盖');
+  expect(text(container)).toContain('候试区 (ep01-scene-03)');
+  expect(text(container)).toContain('assetRoster.scenes[ep01-scene-03]');
+  expect(text(container)).toContain('本机备注');
+  expect(driver.onImported).not.toHaveBeenCalled();
+
+  await click('已知晓，继续应用更新');
+  expect(driver.apply).toHaveBeenNthCalledWith(2, expect.anything(), expect.anything(), {},
+    expect.objectContaining({ confirmedDropIds: warnings.map((item) => item.id) }));
+  expect(driver.onImported).toHaveBeenCalledOnce();
 });

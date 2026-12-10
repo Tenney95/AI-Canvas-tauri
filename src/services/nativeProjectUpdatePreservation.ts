@@ -29,6 +29,93 @@ const ownedCollectionFieldToIds: Record<string, string> = {
   actions: 'actionsIds', media: 'mediaIds', shotlistRows: 'shotlistRowsIds',
 };
 
+export type NativeUpdateDropKind =
+  | 'list-item-removed'
+  | 'list-replaced'
+  | 'object-replaced'
+  | 'field-removed'
+  | 'settings-removed';
+
+export interface NativeUpdateDropWarning {
+  /** 机器可读稳定标识，用于二次确认时精确核对用户已放行的条目。 */
+  id: string;
+  kind: NativeUpdateDropKind;
+  /** 人类可读的归属范围（分集、画布节点、项目内容等）。 */
+  scope: string;
+  /** 发生丢失的字段或列表路径。 */
+  path: string;
+  /** 脱敏后的被移除条目名称或原值摘要。 */
+  detail: string;
+}
+
+export interface PreserveNativeUpdateOptions {
+  /** 用户已查看明细并确认允许继续的条目 ID 列表；高危本机任务/密钥/未替换媒体身份仍不可绕过。 */
+  confirmedDropIds?: readonly string[];
+}
+
+/** 存在可由用户核对决定是否继续的本机数据丢失风险时抛出，附带完整脱敏明细。 */
+export class NativeUpdateDataLossConfirmationError extends Error {
+  readonly warnings: readonly NativeUpdateDropWarning[];
+
+  constructor(warnings: readonly NativeUpdateDropWarning[]) {
+    const preview = warnings
+      .slice(0, 3)
+      .map((item) => `${item.scope} · ${item.path}${item.detail ? `（${item.detail}）` : ''}`)
+      .join('；');
+    const suffix = warnings.length > 3 ? ` 等 ${warnings.length} 项` : '';
+    super(`更新可能丢失本机数据（${preview}${suffix}），未修改项目`);
+    this.name = 'NativeUpdateDataLossConfirmationError';
+    this.warnings = warnings;
+  }
+}
+
+function summarizeDroppedValue(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'boolean' || typeof value === 'number') return String(value);
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return '（空文本）';
+    if (/^(?:file:|asset:|blob:|https?:\/\/|[a-z]:[\\/]|\/|\\\\)/i.test(trimmed)) return '本地路径或链接';
+    return trimmed.length > 48 ? `${trimmed.slice(0, 48)}…` : trimmed;
+  }
+  if (Array.isArray(value)) return `共 ${value.length} 项`;
+  if (object(value)) {
+    const title = [value.name, value.label, value.title]
+      .find((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)?.trim();
+    const id = typeof value.id === 'string' && value.id.trim().length > 0 ? value.id.trim() : undefined;
+    if (title && id && title !== id) return `${title} (${id})`;
+    if (title) return title;
+    if (id) return id;
+    const keys = Object.keys(value).slice(0, 3);
+    return keys.length ? `含字段：${keys.join(', ')}` : '对象';
+  }
+  return '';
+}
+
+function hasProtectedLocalState(value: unknown, field = '', visited = new Set<unknown>()): boolean {
+  const normalized = field.replace(/[_-]/g, '').toLowerCase();
+  if (normalized && activeTaskOrSecretFields.has(normalized) && value !== undefined) return true;
+  if (field === 'status' && typeof value === 'string' && ['loading', 'generating', 'running', 'pending', 'polling'].includes(value)) {
+    return true;
+  }
+  if (normalized && generationTelemetryFields.has(normalized)
+    && typeof value === 'string' && activeGenerationStates.has(value.toLowerCase())) {
+    return true;
+  }
+  if (!value || typeof value !== 'object') return false;
+  if (visited.has(value)) return false;
+  visited.add(value);
+  if (Array.isArray(value)) return value.some((item) => hasProtectedLocalState(item, '', visited));
+  return Object.entries(value as Data).some(([key, child]) => hasProtectedLocalState(child, key, visited));
+}
+
+function recordDropWarning(ctx: DropCheckContext, kind: NativeUpdateDropKind, path: string, detail: string): void {
+  const normalizedPath = path || '(root)';
+  const id = `${kind}|${ctx.scopeKey}|${normalizedPath}`;
+  if (ctx.warnings.some((item) => item.id === id)) return;
+  ctx.warnings.push({ id, kind, scope: ctx.scope, path: normalizedPath, detail });
+}
+
 function collectMediaBindings(value: unknown, snapshot: ProjectExchangeSnapshotV2, path = ''): Map<string, { file: ProjectExchangeEntityV2 | undefined; media: ProjectExchangeSnapshotV2['media'][number] | undefined }> {
   const result = new Map<string, { file: ProjectExchangeEntityV2 | undefined; media: ProjectExchangeSnapshotV2['media'][number] | undefined }>();
   const walk = (current: unknown, currentPath: string) => {
@@ -91,6 +178,10 @@ function lookupEntityPair(id: string, local: ProjectExchangeSnapshotV2, selected
 interface DropCheckContext {
   local: ProjectExchangeSnapshotV2;
   selected: ProjectExchangeSnapshotV2;
+  scopeKey: string;
+  scope: string;
+  path: string;
+  warnings: NativeUpdateDropWarning[];
   previousEntity?: ProjectExchangeEntityV2;
   selectedEntity?: ProjectExchangeEntityV2;
   localView?: unknown;
@@ -135,23 +226,31 @@ function assertNoDroppedFields(before: unknown, after: unknown, ctx: DropCheckCo
     && before !== after) {
     if (!ctx.mediaReplaced) throw new Error('更新会改变本机媒体引用，未修改项目');
   }
-  if (Array.isArray(before) && !Array.isArray(after)) throw new Error('更新可能丢失本机列表数据，未修改项目');
+  if (Array.isArray(before) && !Array.isArray(after)) {
+    if (hasProtectedLocalState(before)) throw new Error('更新会改变本机任务或素材身份，未修改项目');
+    recordDropWarning(ctx, 'list-replaced', ctx.path || field, summarizeDroppedValue(before));
+    return;
+  }
   if (Array.isArray(before) && Array.isArray(after)) {
     for (let index = 0; index < before.length; index++) {
       const item = before[index];
       const id = object(item) && typeof item.id === 'string' ? item.id : undefined;
+      const itemPath = `${ctx.path || field}[${id ?? index}]`;
       const candidate = id ? after.find((value) => object(value) && value.id === id) : after[index];
       if (candidate === undefined && item !== undefined) {
         if (id && authorizedCollectionRemoval(field, id, ctx)) continue;
-        throw new Error('更新可能丢失本机列表数据，未修改项目');
+        if (hasProtectedLocalState(item)) throw new Error('更新会改变本机任务或素材身份，未修改项目');
+        recordDropWarning(ctx, 'list-item-removed', itemPath, summarizeDroppedValue(item));
+        continue;
       }
       if (candidate !== undefined) {
-        let itemCtx = ctx;
+        let itemCtx: DropCheckContext = { ...ctx, path: itemPath };
         if (id) {
           const pair = lookupEntityPair(id, ctx.local, ctx.selected, ctx.previousEntity?.scopeId);
           if (pair.previous && pair.result) {
             itemCtx = {
-              local: ctx.local, selected: ctx.selected,
+              ...ctx,
+              path: itemPath,
               previousEntity: pair.previous, selectedEntity: pair.result,
               localView: pair.previous.data, selectedView: pair.result.data,
               mediaReplaced: hasProvedMediaChange(pair.previous.data, pair.result.data, ctx.local, ctx.selected),
@@ -159,25 +258,29 @@ function assertNoDroppedFields(before: unknown, after: unknown, ctx: DropCheckCo
           } else if (Array.isArray(ctx.localView) && Array.isArray(ctx.selectedView)) {
             const lv = ctx.localView.find((entry) => object(entry) && entry.id === id);
             const sv = ctx.selectedView.find((entry) => object(entry) && entry.id === id);
-            itemCtx = { ...ctx, localView: lv, selectedView: sv,
+            itemCtx = { ...ctx, path: itemPath, localView: lv, selectedView: sv,
               mediaReplaced: ctx.mediaReplaced || (lv !== undefined && sv !== undefined && hasProvedMediaChange(lv, sv, ctx.local, ctx.selected)) };
           }
         } else if (Array.isArray(ctx.localView) && Array.isArray(ctx.selectedView)) {
-          itemCtx = { ...ctx, localView: ctx.localView[index], selectedView: ctx.selectedView[index] };
+          itemCtx = { ...ctx, path: itemPath, localView: ctx.localView[index], selectedView: ctx.selectedView[index] };
         }
         assertNoDroppedFields(item, candidate, itemCtx, field);
       }
     }
     return;
   }
-  if (object(before) && !object(after)) throw new Error('更新可能丢失本机对象数据，未修改项目');
+  if (object(before) && !object(after)) {
+    if (hasProtectedLocalState(before)) throw new Error('更新会改变本机任务或素材身份，未修改项目');
+    recordDropWarning(ctx, 'object-replaced', ctx.path || field, summarizeDroppedValue(before));
+    return;
+  }
   if (!object(before) || !object(after)) return;
   let currentCtx = ctx;
   if (typeof before.id === 'string' && before.id === after.id && before.id !== ctx.previousEntity?.id) {
     const pair = lookupEntityPair(before.id, ctx.local, ctx.selected, ctx.previousEntity?.scopeId);
     if (pair.previous && pair.result) {
       currentCtx = {
-        local: ctx.local, selected: ctx.selected,
+        ...ctx,
         previousEntity: pair.previous, selectedEntity: pair.result,
         localView: pair.previous.data, selectedView: pair.result.data,
         mediaReplaced: hasProvedMediaChange(pair.previous.data, pair.result.data, ctx.local, ctx.selected),
@@ -189,8 +292,9 @@ function assertNoDroppedFields(before: unknown, after: unknown, ctx: DropCheckCo
   for (const [key, value] of Object.entries(before)) {
     if (value === undefined) continue;
     const normalizedKey = key.replace(/[_-]/g, '').toLowerCase();
+    const childPath = currentCtx.path ? `${currentCtx.path}.${key}` : key;
     if (!Object.hasOwn(after, key)) {
-      if (activeTaskOrSecretFields.has(normalizedKey)) {
+      if (activeTaskOrSecretFields.has(normalizedKey) || hasProtectedLocalState(value, key)) {
         throw new Error(`更新会丢失本机专用字段（${key}），请先导出副本并人工处理；原项目未改变`);
       }
       const isCompletedTelemetry = generationTelemetryFields.has(normalizedKey)
@@ -199,12 +303,14 @@ function assertNoDroppedFields(before: unknown, after: unknown, ctx: DropCheckCo
       const authorizedMediaDrop = Boolean(currentCtx.mediaReplaced
         && (mediaOmittedFields.has(key) || mediaFields.has(key) || key === 'storageRootRef' || isCompletedTelemetry));
       if (authorizedPublicRemoval || authorizedMediaDrop) continue;
-      throw new Error(`更新会丢失本机专用字段（${key}），请先导出副本并人工处理；原项目未改变`);
+      recordDropWarning(currentCtx, 'field-removed', childPath, summarizeDroppedValue(value));
+      continue;
     }
     const childLocal = localObj?.[key];
     const childSelected = selectedObj?.[key];
     const childCtx: DropCheckContext = {
       ...currentCtx,
+      path: childPath,
       localView: childLocal,
       selectedView: childSelected,
       mediaReplaced: currentCtx.mediaReplaced
@@ -293,17 +399,36 @@ function sameOwnedClosure(before: ProjectExchangeEntityV2, after: ProjectExchang
   } finally { visited.delete(parent); }
 }
 
+const canvasElementKindLabel: Record<'node' | 'edge' | 'group', string> = {
+  node: '画布节点',
+  edge: '画布连线',
+  group: '画布分组',
+};
+
+function describeCanvasElement(canvasLabel: string, kind: 'node' | 'edge' | 'group', element: Data): string {
+  const data = object(element.data) ? element.data : undefined;
+  const label = [data?.label, data?.title, element.label, element.name]
+    .find((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)?.trim();
+  const id = typeof element.id === 'string' ? element.id : '';
+  const name = label && label !== id ? `${label} (${id})` : (label || id);
+  return `${canvasLabel} · ${canvasElementKindLabel[kind]}${name ? `「${name}」` : ''}`;
+}
+
 /**
  * 原协作实体和引用素材均未变化的节点可直接保留原生记录；变化时依据所选快照区分授权变更与未授权丢字段。
  * 不把当前画布对象按位置套用到其他分集，ID 与画布映射必须同时匹配。
  */
 export function preserveNativeUpdateFields(expected: ProjectModelTransferCapture, next: ProjectModelTransferAggregate,
-  local: ProjectExchangeSnapshotV2, selected: ProjectExchangeSnapshotV2, exchange: ProjectModelTransferExchange): void {
+  local: ProjectExchangeSnapshotV2, selected: ProjectExchangeSnapshotV2, exchange: ProjectModelTransferExchange,
+  options?: PreserveNativeUpdateOptions): void {
+  const warnings: NativeUpdateDropWarning[] = [];
+  const episodeNames = new Map(expected.aggregate.episodes.map((ep) => [ep.id, ep.name]));
   const oldCanvases = new Map(expected.aggregate.canvases.map((canvas) => [canvas.id, canvas]));
   for (const canvas of next.canvases) {
     const old = oldCanvases.get(canvas.id); if (!old) continue;
     const logicalCanvas = exchange.identities.find((item) => item.kind === 'canvas' && item.localId === canvas.id)?.sourceId;
     if (!logicalCanvas) throw new Error('画布协作身份缺失，不能安全更新');
+    const canvasLabel = (canvas.episodeId && episodeNames.get(canvas.episodeId)) || '画布';
     for (const [field, kind] of [['nodes', 'node'], ['edges', 'edge'], ['groups', 'group']] as const) {
       const source = old[field], target = canvas[field];
       for (let index = 0; index < target.length; index++) {
@@ -318,7 +443,12 @@ export function preserveNativeUpdateFields(expected: ProjectModelTransferCapture
         else {
           preserveAssetIdentityFields(original, candidate, local, selected, logicalCanvas);
           assertNoDroppedFields(original, candidate, {
-            local, selected, previousEntity: previous, selectedEntity: result,
+            local, selected,
+            scopeKey: `canvas:${logicalCanvas}:${kind}:${candidate.id}`,
+            scope: describeCanvasElement(canvasLabel, kind, object(original) ? original : candidate),
+            path: '',
+            warnings,
+            previousEntity: previous, selectedEntity: result,
             localView: previous?.data, selectedView: result?.data,
             mediaReplaced: Boolean(previous && result && hasProvedMediaChange(previous.data, result.data, local, selected)),
           });
@@ -334,7 +464,12 @@ export function preserveNativeUpdateFields(expected: ProjectModelTransferCapture
   else {
     preserveAssetIdentityFields(expected.aggregate.content, next.content, local, selected, local.rootProjectId);
     assertNoDroppedFields(expected.aggregate.content, next.content, {
-      local, selected, previousEntity: oldProject, selectedEntity: newProject,
+      local, selected,
+      scopeKey: 'project:content',
+      scope: '项目内容',
+      path: '',
+      warnings,
+      previousEntity: oldProject, selectedEntity: newProject,
       localView: oldProject?.data.content, selectedView: newProject?.data.content,
       mediaReplaced: Boolean(oldProject && newProject && hasProvedMediaChange(oldProject.data.content, newProject.data.content, local, selected)),
     });
@@ -344,23 +479,41 @@ export function preserveNativeUpdateFields(expected: ProjectModelTransferCapture
     next.project.defaultSettings = structuredClone(expected.aggregate.project.defaultSettings);
   } else if (expected.aggregate.project.defaultSettings && next.project.defaultSettings) {
     assertNoDroppedFields(expected.aggregate.project.defaultSettings, next.project.defaultSettings, {
-      local, selected, previousEntity: oldProject, selectedEntity: newProject,
+      local, selected,
+      scopeKey: 'project:defaultSettings',
+      scope: '项目默认设置',
+      path: '',
+      warnings,
+      previousEntity: oldProject, selectedEntity: newProject,
       localView: oldProject?.data.defaultSettings, selectedView: newProject?.data.defaultSettings,
       mediaReplaced: Boolean(oldProject && newProject && hasProvedMediaChange(oldProject.data.defaultSettings, newProject.data.defaultSettings, local, selected)),
     });
   } else if (expected.aggregate.project.defaultSettings && !next.project.defaultSettings) {
-    throw new Error('更新会移除本机项目设置，未修改项目');
+    warnings.push({
+      id: 'settings-removed|project:defaultSettings|defaultSettings',
+      kind: 'settings-removed',
+      scope: '项目默认设置',
+      path: 'defaultSettings',
+      detail: summarizeDroppedValue(expected.aggregate.project.defaultSettings),
+    });
   }
   for (const episode of next.episodes) {
     const original = expected.aggregate.episodes.find((item) => item.id === episode.id);
     if (!original) continue;
     const logical = exchange.identities.find((item) => item.kind === 'episode' && item.localId === episode.id)?.sourceId;
+    const epKey = logical ?? episode.id;
+    const epLabel = episode.name || original.name || episode.id;
     const previous = local.entities.find((item) => item.kind === 'episode' && item.id === logical);
     const result = selected.entities.find((item) => item.kind === 'episode' && item.id === logical);
     if (previous && result && configValuesEqual(previous.data.settingsPolicy, result.data.settingsPolicy)
       && sameReferencedMedia(previous.data.settingsPolicy, result.data.settingsPolicy, local, selected)) episode.settingsPolicy = structuredClone(original.settingsPolicy);
     else assertNoDroppedFields(original.settingsPolicy, episode.settingsPolicy, {
-      local, selected, previousEntity: previous, selectedEntity: result,
+      local, selected,
+      scopeKey: `episode:${epKey}:settingsPolicy`,
+      scope: `分集「${epLabel}」 · 分集设置`,
+      path: '',
+      warnings,
+      previousEntity: previous, selectedEntity: result,
       localView: previous?.data.settingsPolicy, selectedView: result?.data.settingsPolicy,
       mediaReplaced: Boolean(previous && result && hasProvedMediaChange(previous.data.settingsPolicy, result.data.settingsPolicy, local, selected)),
     });
@@ -370,9 +523,20 @@ export function preserveNativeUpdateFields(expected: ProjectModelTransferCapture
     if (before && after && previous && result && configValuesEqual(previous.data.content, result.data.content)
       && sameReferencedMedia(previous.data.content, result.data.content, local, selected)) next.episodeContents[index] = structuredClone(before);
     else if (before && after) assertNoDroppedFields(before, after, {
-      local, selected, previousEntity: previous, selectedEntity: result,
+      local, selected,
+      scopeKey: `episode:${epKey}:content`,
+      scope: `分集「${epLabel}」 · 分集内容`,
+      path: '',
+      warnings,
+      previousEntity: previous, selectedEntity: result,
       localView: previous?.data.content, selectedView: result?.data.content,
       mediaReplaced: Boolean(previous && result && hasProvedMediaChange(previous.data.content, result.data.content, local, selected)),
     });
+  }
+  if (warnings.length > 0) {
+    const confirmed = new Set(options?.confirmedDropIds ?? []);
+    if (warnings.some((warning) => !confirmed.has(warning.id))) {
+      throw new NativeUpdateDataLossConfirmationError(warnings);
+    }
   }
 }
