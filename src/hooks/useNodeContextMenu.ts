@@ -10,7 +10,6 @@ import {
   ensureGroupFolder,
   openDirectoryInFileManager,
   revealFileInFolder,
-  openInJianying,
   openInPhotoshop,
   openInPremiere,
   saveNodeOutputToFile,
@@ -403,7 +402,7 @@ export function useNodeContextMenu() {
     && openInVideoEditorTypes.includes(nodeType)
     && !!nodeData?.filePath;
 
-  const handleOpenInVideoEditor = useCallback(async (editor: 'jianying' | 'premiere') => {
+  const handleOpenInPremiere = useCallback(async () => {
     if (!menu.nodeId) return;
     const node = nodes.find((candidate) => candidate.id === menu.nodeId);
     const filePath = (node?.data as BaseNodeData | undefined)?.filePath;
@@ -415,13 +414,8 @@ export function useNodeContextMenu() {
 
     const state = useAppStore.getState();
     try {
-      if (editor === 'jianying') {
-        await openInJianying(filePath, state.config.jianyingPath);
-        state.showToast(t('已在剪映中打开'));
-      } else {
-        await openInPremiere(filePath, state.config.premierePath);
-        state.showToast(t('已在 Premiere Pro 中打开'));
-      }
+      await openInPremiere(filePath, state.config.premierePath);
+      state.showToast(t('已在 Premiere Pro 中打开'));
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : t('打开失败');
       state.showToast(message, 'error');
@@ -464,15 +458,6 @@ export function useNodeContextMenu() {
       closeMenu();
     }
   }, [closeMenu, editVideoNodes, t]);
-
-  const handleOpenInJianying = useCallback(
-    () => handleOpenInVideoEditor('jianying'),
-    [handleOpenInVideoEditor],
-  );
-  const handleOpenInPremiere = useCallback(
-    () => handleOpenInVideoEditor('premiere'),
-    [handleOpenInVideoEditor],
-  );
 
   // ── 文件另存为 ──
   const saveAsTypes: NodeType[] = [
@@ -624,7 +609,6 @@ export function useNodeContextMenu() {
     onOpenInPS: showOpenInPS ? handleOpenInPS : undefined,
     onEditVideo: showEditVideo ? handleEditVideo : undefined,
     editVideoLabel,
-    onOpenInJianying: showOpenInVideoEditor ? handleOpenInJianying : undefined,
     onOpenInPremiere: showOpenInVideoEditor ? handleOpenInPremiere : undefined,
     onCopyMedia: showCopyMedia ? handleCopyMedia : undefined,
     copyMediaLabel,

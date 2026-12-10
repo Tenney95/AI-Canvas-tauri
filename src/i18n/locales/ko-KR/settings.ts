@@ -515,8 +515,6 @@ const settings = {
   '用于图片节点的「在 PS 中打开」': '이미지 노드의 「PS에서 열기」에 사용',
   '选择 Photoshop.exe': 'Photoshop.exe 선택',
   '选择 Photoshop.app': 'Photoshop.app 선택',
-  '用于视频节点的「在剪映中打开」': '비디오 노드의 「젠잉에서 열기」에 사용',
-  '选择剪映专业版': '젠잉 프로 선택',
   '用于视频节点的「在 PR 中打开」': '비디오 노드의 「PR에서 열기」에 사용',
   '选择 Adobe Premiere Pro': 'Adobe Premiere Pro 선택',
   '未设置（自动检测）': '설정 안 됨(자동 감지)',

@@ -185,18 +185,6 @@ export default function FileAppSettings({ active }: { active: boolean }) {
       ),
     },
     {
-      id: 'jianying',
-      label: '剪映专业版',
-      path: config.jianyingPath,
-      description: t('用于视频节点的「在剪映中打开」'),
-      onChoose: () => chooseApplication(
-        t('选择剪映专业版'),
-        '剪映专业版',
-        (jianyingPath) => ({ jianyingPath }),
-        config.jianyingPath,
-      ),
-    },
-    {
       id: 'premiere',
       label: 'Adobe Premiere Pro',
       path: config.premierePath,

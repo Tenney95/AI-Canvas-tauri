@@ -515,8 +515,6 @@ const settings = {
   '用于图片节点的「在 PS 中打开」': '画像ノードの「PS で開く」に使用',
   '选择 Photoshop.exe': 'Photoshop.exe を選択',
   '选择 Photoshop.app': 'Photoshop.app を選択',
-  '用于视频节点的「在剪映中打开」': '動画ノードの「剪映で開く」に使用',
-  '选择剪映专业版': '剪映プロを選択',
   '用于视频节点的「在 PR 中打开」': '動画ノードの「PR で開く」に使用',
   '选择 Adobe Premiere Pro': 'Adobe Premiere Pro を選択',
   '未设置（自动检测）': '未設定（自動検出）',

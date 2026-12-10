@@ -23,7 +23,6 @@ const MENU_ITEMS = [
   { label: '打开文件所在位置', shortcut: '', action: 'showInFolder' as const, conditional: true },
   { label: '在 PS 中打开', shortcut: '', action: 'openInPS' as const, conditional: true },
   { label: '编辑视频', shortcut: '', action: 'editVideo' as const, conditional: true, dynamicLabel: true },
-  { label: '在剪映中打开', shortcut: '', action: 'openInJianying' as const, conditional: true },
   { label: '在 PR 中打开', shortcut: '', action: 'openInPremiere' as const, conditional: true },
   { label: '另存为...', shortcut: '', action: 'saveAs' as const, conditional: true },
   { label: '删除', shortcut: 'Del', action: 'delete' as const, danger: true },
@@ -170,7 +169,6 @@ export interface NodeContextMenuProps {
   onOpenInPS?: () => void;
   onEditVideo?: () => void;
   editVideoLabel?: string;
-  onOpenInJianying?: () => void;
   onOpenInPremiere?: () => void;
   onCopyMedia?: () => void;
   copyMediaLabel?: string;
@@ -202,7 +200,6 @@ export function NodeContextMenu({
   onOpenInPS,
   onEditVideo,
   editVideoLabel,
-  onOpenInJianying,
   onOpenInPremiere,
   onCopyMedia,
   copyMediaLabel,
@@ -236,7 +233,6 @@ export function NodeContextMenu({
     saveAs: onSaveAs || (() => {}),
     openInPS: onOpenInPS || (() => {}),
     editVideo: onEditVideo || (() => {}),
-    openInJianying: onOpenInJianying || (() => {}),
     openInPremiere: onOpenInPremiere || (() => {}),
     copyMedia: onCopyMedia || (() => {}),
   };
@@ -250,7 +246,6 @@ export function NodeContextMenu({
     if (item.conditional && item.action === 'saveAs' && !onSaveAs) return false;
     if (item.conditional && item.action === 'openInPS' && !onOpenInPS) return false;
     if (item.conditional && item.action === 'editVideo' && !onEditVideo) return false;
-    if (item.conditional && item.action === 'openInJianying' && !onOpenInJianying) return false;
     if (item.conditional && item.action === 'openInPremiere' && !onOpenInPremiere) return false;
     if (item.conditional && item.action === 'copyMedia' && !onCopyMedia) return false;
     if (item.conditional && item.action === 'addToCharacter' && !onAddToCharacter) return false;
