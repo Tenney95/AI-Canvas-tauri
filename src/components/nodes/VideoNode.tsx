@@ -297,9 +297,12 @@ function AIVideoNode({ id, data, selected }: { id: string; data: BaseNodeData; s
   }, [id, projectId, refmodBinding.requestMapping]);
   const isSource = data.role === 'source';
   const fallbackDimensions = computeVideoNodeDimensions(data.videoWidth ?? 0, data.videoHeight ?? 0);
+  const emptyRatio = data.seedanceRatio ?? (
+    data.shotlistProductionSource?.kind === 'video' ? '16:9' : undefined
+  );
   // 旧项目可能保存了横屏框尺寸；空节点展示跟随当前比例，成片继续使用真实媒体尺寸。
   const emptyDimensions = !isSource && !data.videoUrl && !data.thumbnailUrl
-    ? videoNodeDimensionsForAspectRatio(data.seedanceRatio, data.nodeWidth ?? fallbackDimensions.nodeWidth)
+    ? videoNodeDimensionsForAspectRatio(emptyRatio, data.nodeWidth ?? fallbackDimensions.nodeWidth)
     : null;
   const nodeWidth = emptyDimensions?.nodeWidth ?? data.nodeWidth ?? fallbackDimensions.nodeWidth;
   const nodeHeight = emptyDimensions?.nodeHeight ?? data.nodeHeight ?? fallbackDimensions.nodeHeight;

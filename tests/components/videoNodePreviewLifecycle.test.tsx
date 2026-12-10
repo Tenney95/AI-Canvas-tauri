@@ -369,6 +369,20 @@ describe('video node demand loading', () => {
     expect(driver.acquire).not.toHaveBeenCalled();
   });
 
+  it('分镜空视频节点首次选模型和换模型时保持原尺寸', () => {
+    store.nodes[0].data = {
+      type: 'ai-video', role: 'generator', nodeWidth: 320, nodeHeight: 240,
+      shotlistProductionSource: { nodeId: 'sheet', rowId: 'shot-3', kind: 'video', promptMode: 'snapshot' },
+    };
+    render();
+    expect(named('ResizeHandle').props).toMatchObject({ currentWidth: 320, currentHeight: 180 });
+    for (const model of ['general/metaso-h3', 'general/seedance']) {
+      store.nodes[0].data = { ...store.nodes[0].data, model, provider: 'general' };
+      render();
+      expect(named('ResizeHandle').props).toMatchObject({ currentWidth: 320, currentHeight: 180 });
+    }
+  });
+
   it.each(['source', 'generator'])('保留 %s 已有视频的真实框尺寸，不按下次生成比例拉伸', (role) => {
     store.nodes[0].data = { ...store.nodes[0].data, role, seedanceRatio: '9:16', nodeWidth: 480, nodeHeight: 270 };
     render();
