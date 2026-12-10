@@ -317,6 +317,7 @@ describe('内置厂商动态模型目录', () => {
       'grsai/gemini-3.5-flash-lite',
       'grsai/gemini-3.7-flash',
       'grsai/gemini-3.8-flash',
+      'grsai/nano-banana-3',
       'grsai/nano-banana-2.1',
       'grsai/gpt-image-2.5',
       'grsai/gpt-image-2.6',
@@ -349,7 +350,7 @@ describe('内置厂商动态模型目录', () => {
       'grsai/gemini-2.5-flash',
       'grsai/gemini-2.5-pro',
     ]);
-    expect(models.filter((model) => model.nodeTypes.includes('ai-image'))).toHaveLength(20);
+    expect(models.filter((model) => model.nodeTypes.includes('ai-image'))).toHaveLength(21);
     expect(models.filter((model) => model.nodeTypes.includes('ai-text'))).toHaveLength(18);
     expect(models.filter((model) => model.nodeTypes.includes('ai-video'))).toHaveLength(3);
   });

@@ -142,6 +142,9 @@ const TOAPIS_LEGACY_TEXT_MODELS = new Set(TOAPIS_MODEL_MANIFEST.filter(({ catego
 const TOAPIS_ADDED_MEDIA_MODELS = new Set([
   'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst', 'doubao-seedream-5-5',
   'seedance-2-5-flash', 'MiniMax-H3-Highspeed', 'MiniMax-H3-Lite', 'gemini-omni-1.2-flash-preview',
+  'minimax-h3-image', 'grok-image-2.0', 'kling-image-4.0', 'kling-image-4.0-long',
+  'gemini-nano-banana-3', 'gemini-nano-banana-3-official',
+  'kling-4.0', 'kling-4.0-flash', 'magi-2', 'happywan', 'happywan-prime',
 ]);
 
 const PUBLIC_CONTRACTS = {
