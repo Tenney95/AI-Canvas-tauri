@@ -13,6 +13,7 @@ import { COMFY_IMAGE_SOURCE_ATTRIBUTE } from '../../utils/comfyMediaUrl';
 import ViewportImage from './ViewportImage';
 
 const MARKDOWN_ELEMENTS = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'pre', 'code', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'ul', 'ol', 'li', 'hr', 'br', 'a', 'img', 'strong', 'em', 'del', 'input', 'span']);
+const TABLE_STRUCTURE_ELEMENTS = new Set(['table', 'thead', 'tbody', 'tr']);
 const MARKDOWN_ATTRIBUTES = ['href', 'src', 'alt', 'title', 'rel', 'type', 'aria-label'] as const;
 
 /** 只转换既有安全 Markdown 渲染器的结构；原文不会成为属性或可执行 HTML。 */
@@ -20,7 +21,11 @@ function renderPreviewStructure(html: string, chips: ReactNode[]): ReactNode[] {
   const template = document.createElement('template');
   template.innerHTML = html;
   const render = (node: Node, key: string): ReactNode => {
-    if (node.nodeType === Node.TEXT_NODE) return node.textContent;
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = node.textContent;
+      if (TABLE_STRUCTURE_ELEMENTS.has(node.parentElement?.localName ?? '') && text?.trim() === '') return null;
+      return text;
+    }
     if (node.nodeType !== Node.ELEMENT_NODE) return null;
     const element = node as HTMLElement;
     const slot = element.getAttribute('data-markdown-inline-slot');
