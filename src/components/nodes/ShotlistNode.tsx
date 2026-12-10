@@ -33,7 +33,7 @@ import {
   resolveShotlistColumns,
 } from '../../types';
 import MentionEditor from './shared/MentionEditor';
-import { useShotlistEditorWindow } from './useShotlistEditorWindow';
+import { useShotlistEditorWindow, useShotlistRowWindow } from './useShotlistEditorWindow';
 import { createCanvasNodeDataSelector } from '../../utils/canvasNodeDataSelector';
 import { getCanvasNodeById } from '../../utils/canvasRenderProjection';
 import { isInsideMentionPortal } from './shared/mentionPortals';
@@ -244,6 +244,9 @@ function ShotlistNode({ id, data, selected }: { id: string; data: BaseNodeData; 
   const [customOptionCells, setCustomOptionCells] = useState<string[]>([]);
   const [fieldEditor, setFieldEditor] = useState<{ rowId: string; field: 'content' | 'dialogue'; projectId: string | undefined } | null>(null);
   const [cinematographyEditor, setCinematographyEditor] = useState<{ rowId?: string; projectId: string | undefined } | null>(null);
+  const [draggedRowId, setDraggedRowId] = useState<string>();
+  const [scrubbedRowId, setScrubbedRowId] = useState<string>();
+  const [customOptionFocus, setCustomOptionFocus] = useState<string>();
   if (fieldEditor && fieldEditor.projectId !== currentProjectId) setFieldEditor(null);
   if (cinematographyEditor && cinematographyEditor.projectId !== currentProjectId) setCinematographyEditor(null);
   useCanvasNodeLodProtection(id, isFullscreen || !!fieldEditor || !!cinematographyEditor);
@@ -308,8 +311,9 @@ function ShotlistNode({ id, data, selected }: { id: string; data: BaseNodeData; 
     writeColumnRatios(redistributeColumnRatios(savedColumnRatios, column, nextRatio), recordHistory);
   };
 
-  const onNumberScrubStateChange = (scrubbing: boolean) => {
+  const onNumberScrubStateChange = (scrubbing: boolean, rowId?: string) => {
     numberScrubbingRef.current = scrubbing;
+    setScrubbedRowId(scrubbing ? rowId : undefined);
     commitToHistory();
   };
 
@@ -363,6 +367,7 @@ function ShotlistNode({ id, data, selected }: { id: string; data: BaseNodeData; 
     rowDragRef.current = null;
     drag.events.abort();
     if (drag.grip.hasPointerCapture(drag.pointerId)) drag.grip.releasePointerCapture(drag.pointerId);
+    setDraggedRowId(undefined);
     setRowDragPreview(null);
   }, []);
 
@@ -452,6 +457,7 @@ function ShotlistNode({ id, data, selected }: { id: string; data: BaseNodeData; 
       sourceId, pointerId, startX: event.clientX, startY: event.clientY, moved: false,
       grip, table, projectId: state.currentProjectId, revision: state.getCurrentRevision(), events,
     };
+    setDraggedRowId(sourceId);
     const doc = table.ownerDocument;
     // 被拖行若在手势中删除，浏览器会把丢失捕获事件发给 document。
     doc.addEventListener('lostpointercapture', (captureEvent) => {
@@ -731,8 +737,13 @@ function ShotlistNode({ id, data, selected }: { id: string; data: BaseNodeData; 
     return () => document.removeEventListener('pointerdown', onPointerDown);
   }, [picker]);
 
-  const editorWindow = useShotlistEditorWindow(tableRef, rows.length, nodeHeight, isFullscreen, tableColumns);
+  const editorWindow = useShotlistEditorWindow(tableRef, isFullscreen ? rows.length : 0, nodeHeight, isFullscreen, tableColumns);
+  const rowWindow = useShotlistRowWindow(tableRef, rows, nodeHeight, isFullscreen, tableColumns);
   const activeRowIndex = editorWindow.activeRow ? rows.findIndex((row) => row.id === editorWindow.activeRow) : -1;
+  const mountedRows = rows.map((row, index) => isFullscreen
+    || (index >= rowWindow.range.first && index < rowWindow.range.end)
+    || row.id === rowWindow.focusedRowId || row.id === draggedRowId || row.id === scrubbedRowId
+    || row.id === expandedVideoRowId || row.id === picker?.rowId);
   const renderCell = (row: ShotRow, column: ShotlistColumnKey, rowIndex: number) => {
     if (column === 'cinematography') {
       const settings = resolveCinematography(data.shotlistCinematography, row.cinematography);
@@ -853,7 +864,7 @@ function ShotlistNode({ id, data, selected }: { id: string; data: BaseNodeData; 
               patchRow(row.id, { duration });
               if (!numberScrubbingRef.current) commitToHistory();
             }}
-            onScrubStateChange={onNumberScrubStateChange} />
+            onScrubStateChange={(scrubbing) => onNumberScrubStateChange(scrubbing, row.id)} />
         </div>
       );
     }
@@ -871,12 +882,16 @@ function ShotlistNode({ id, data, selected }: { id: string; data: BaseNodeData; 
             aria-label={t(SHOTLIST_COLUMN_LABELS[column])}
             placeholder={t('未选择')}
             customInput={custom ? {
-              value, placeholder: t('自定义'), autoFocus: customOptionCells.includes(cellId),
+              value, placeholder: t('自定义'), autoFocus: customOptionFocus === cellId,
               onChange: (text) => {
                 setCustomOptionCells((current) => current.includes(cellId) ? current : [...current, cellId]);
                 patchRow(row.id, { [column]: text } as Partial<ShotRow>);
               },
-              onFocus: commitToHistory, onBlur: commitToHistory,
+              onFocus: () => {
+                setCustomOptionFocus((focused) => focused === cellId ? undefined : focused);
+                commitToHistory();
+              },
+              onBlur: commitToHistory,
             } : undefined}
             options={[
               { value: '', label: t('未选择') },
@@ -886,8 +901,10 @@ function ShotlistNode({ id, data, selected }: { id: string; data: BaseNodeData; 
             onChange={(selectedValue) => {
               if (selectedValue === 'custom') {
                 setCustomOptionCells((current) => current.includes(cellId) ? current : [...current, cellId]);
+                setCustomOptionFocus(cellId);
                 return;
               }
+              setCustomOptionFocus((focused) => focused === cellId ? undefined : focused);
               setCustomOptionCells((current) => current.filter((cell) => cell !== cellId));
               commitToHistory();
               patchRow(row.id, { [column]: selectedValue ? options[Number(selectedValue.slice(7))] : '' } as Partial<ShotRow>);
@@ -899,7 +916,7 @@ function ShotlistNode({ id, data, selected }: { id: string; data: BaseNodeData; 
     }
 
     if (column === 'content' || column === 'dialogue') {
-      const showEditor = editorWindow.all || (rowIndex >= editorWindow.range.first && rowIndex < editorWindow.range.end)
+      const showEditor = !isFullscreen || editorWindow.all || (rowIndex >= editorWindow.range.first && rowIndex < editorWindow.range.end)
         || (activeRowIndex >= 0 && Math.abs(rowIndex - activeRowIndex) <= 1);
       const openFieldEditor = () => {
         if ((useAppStore.getState().currentProjectId ?? undefined) !== currentProjectId) return;
@@ -1098,10 +1115,30 @@ function ShotlistNode({ id, data, selected }: { id: string; data: BaseNodeData; 
               </tr>
             </thead>
             <tbody>
-              {rows.map((row, rowIndex) => (
-                <tr
+              {rows.map((row, rowIndex) => {
+                if (!mountedRows[rowIndex]) {
+                  // Either Tab direction can enter the omitted interval at its nearest row.
+                  const startOfGap = rowIndex === 0 || mountedRows[rowIndex - 1];
+                  const endOfGap = rowIndex === rows.length - 1 || mountedRows[rowIndex + 1];
+                  return (
+                    <tr key={row.id} data-shot-row-id={row.id}
+                      aria-hidden={startOfGap || endOfGap ? undefined : true}
+                      style={{ minHeight: rowWindow.heights.get(row.id) ?? rowWindow.estimatedHeight }}>
+                      {(startOfGap || endOfGap) && (
+                        <td className="sr-only">
+                          {startOfGap && <button type="button" aria-label={`${t(SHOTLIST_COLUMN_LABELS.shotNo)} ${row.shotNo}`}
+                            data-shot-row-focus="" onFocus={() => rowWindow.focusRow(row.id, false)} />}
+                          {endOfGap && <button type="button" aria-label={`${t(SHOTLIST_COLUMN_LABELS.shotNo)} ${row.shotNo}`}
+                            data-shot-row-focus="" onFocus={() => rowWindow.focusRow(row.id, true)} />}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                }
+                return <tr
                   key={row.id}
                   data-shot-row-id={row.id}
+                  data-shot-row-mounted=""
                   className={rowDragPreview?.sourceId === row.id ? 'shot-row--dragging'
                     : rowDragPreview?.targetId === row.id ? 'outline outline-1 -outline-offset-1 outline-brand' : ''}
                 >
@@ -1146,8 +1183,8 @@ function ShotlistNode({ id, data, selected }: { id: string; data: BaseNodeData; 
                       </button>
                     </div>
                   </td>
-                </tr>
-              ))}
+                </tr>;
+              })}
             </tbody>
           </table>
 

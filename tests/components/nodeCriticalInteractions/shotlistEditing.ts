@@ -15,11 +15,14 @@ import {
 async function setupShotlistWidths(
   widths?: Record<string, number>, rows: Record<string, unknown>[] = [],
   dataOverrides: Record<string, unknown> = {},
-  options: { nodes?: TestNode[]; picker?: Record<string, unknown> } = {},
+  options: { nodes?: TestNode[]; picker?: Record<string, unknown>; fullscreen?: boolean } = {},
 ) {
   const setters: Array<ReturnType<typeof vi.fn>> = [];
-  await installReactHookDriver((initial, index) => index === 1 ? true : index === 4 ? options.picker ?? initial : initial,
-  undefined, undefined, setters);
+  await installReactHookDriver((initial, index) => {
+    if (index === 0) return options.fullscreen ?? initial;
+    if (index === 1) return true;
+    return index === 4 ? options.picker ?? initial : initial;
+  }, undefined, undefined, setters);
   const shotlist: TestNode = {
     id: 'shotlist', type: 'ai-shotlist', position: { x: 0, y: 0 },
     data: { type: 'ai-shotlist', label: '第一场', shotlistColumnWidths: widths, shotlistRows: rows, ...dataOverrides },
@@ -298,11 +301,37 @@ export function registerShotlistEditingTests() {
     }]);
   });
 
-  it('keeps all long-table row targets and mounts the heavy editors only for the initial window', async () => {
+  it('mounts visible canvas shotlist controls while keeping stable shells for distant rows', async () => {
     const rows = Array.from({ length: 49 }, (_, i) => ({
       id: `row-${i}`, shotNo: String(i + 1), content: `镜头 ${i + 1}`, dialogue: `台词 ${i + 1}`,
     }));
-    const { tree, store } = await setupShotlistWidths(undefined, rows);
+    const { table, store } = await setupShotlistWidths(undefined, rows, { nodeWidth: 1920, nodeHeight: 640 });
+    const body = findElement(table, (element) => element.type === 'tbody');
+    const shells = body.props.children as ElementLike[];
+    expect(shells.map((row) => row.props['data-shot-row-id'])).toEqual(rows.map((row) => row.id));
+    const near = shells[0];
+    expect(findElement(near, (element) => element.props.ariaLabel === '内容').props.value).toBe('镜头 1');
+    expect(findElement(near, (element) => element.props['data-shot-frame-row'] === 'row-0')).toBeTruthy();
+    expect(findElement(near, (element) => element.props['aria-label'] === '删除该镜')).toBeTruthy();
+    const far = shells[shells.length - 1];
+    expect(far.type).toBe('tr');
+    expect(far.props['data-shot-row-mounted']).toBeUndefined();
+    expect(() => findElement(far, (element) => element.props['data-shot-frame-row'] === 'row-48'))
+      .toThrow('Element not found');
+    expect(() => findElement(far, (element) => element.props['aria-label'] === '台词' || element.props.ariaLabel === '内容'))
+      .toThrow('Element not found');
+    expect(() => findElement(far, (element) => element.props['aria-label'] === '删除该镜')).toThrow('Element not found');
+    const mounted = shells.filter((row) => row.props['data-shot-row-mounted'] !== undefined);
+    expect(mounted.length).toBeGreaterThan(0);
+    expect(mounted.length).toBeLessThan(rows.length / 2);
+    expect(store.commitToHistory).not.toHaveBeenCalled();
+  });
+
+  it('keeps all fullscreen long-table row targets and mounts the heavy editors only for the initial window', async () => {
+    const rows = Array.from({ length: 49 }, (_, i) => ({
+      id: `row-${i}`, shotNo: String(i + 1), content: `镜头 ${i + 1}`, dialogue: `台词 ${i + 1}`,
+    }));
+    const { tree, store } = await setupShotlistWidths(undefined, rows, {}, { fullscreen: true });
     const row = (id: string) => findElement(tree, (element) => element.props['data-shot-row-id'] === id);
     const near = row('row-0');
     expect(findElement(near, (element) => element.props.ariaLabel === '内容').props.value).toBe('镜头 1');
