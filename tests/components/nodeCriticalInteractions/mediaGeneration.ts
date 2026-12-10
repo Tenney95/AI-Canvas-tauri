@@ -421,6 +421,54 @@ export function registerMediaGenerationTests() {
     expect(generateVideo).not.toHaveBeenCalled();
   });
 
+  it.each([['2K', '720p'], ['480p', '480p']])('秘塔 H3 的 %s 切换到 Mini 后保存并展示 %s', async (previousResolution, expectedResolution) => {
+    const { METASO_BASE_URL, METASO_H3_VIDEO, METASO_MODEL_MANIFEST } = await import('../../../src/services/ai/providers/metasoModelManifest');
+    const store = createStore([{
+      id: 'metaso-video', type: 'ai-video', position: { x: 0, y: 0 }, data: {
+        type: 'ai-video', label: '秘塔视频', status: 'idle', prompt: '视频', model: 'general/metaso-h3', provider: 'general',
+        seedanceResolution: previousResolution, seedanceDuration: 10, seedanceRatio: '9:16',
+      },
+    }], () => 1);
+    store.activeNodeId = 'metaso-video';
+    store.config = { ...store.config, providers: {
+      'metaso-connection': { name: '秘塔', apiKey: 'fixture', catalogId: 'metaso', baseUrl: METASO_BASE_URL },
+    }, generalModels: [
+      { id: 'metaso-h3', modelId: METASO_H3_VIDEO },
+      { id: 'metaso-mini', modelId: 'seedance-2.0-mini' },
+    ].map(({ id, modelId }) => {
+      const model = METASO_MODEL_MANIFEST.find((entry) => entry.id === modelId)!;
+      return { id, modelId, name: model.name, category: 'video' as const, providerConfigId: 'metaso-connection',
+        videoCapability: model.videoCapability, executionProfile: model.executionProfile };
+    }) };
+    await installReactHookDriver();
+    installStoreMock(store);
+    vi.doMock('zustand/react/shallow', () => ({ useShallow: <T,>(selector: T) => selector }));
+    vi.doMock('../../../src/i18n', () => ({ useT: () => (text: string) => text }));
+    vi.doMock('@tauri-apps/api/core', () => ({ convertFileSrc: (path: string) => path }));
+    vi.doMock('../../../src/components/nodes/shared/PromptPanel', () => ({ default: function PromptPanelMock() { return null; } }));
+    vi.doMock('../../../src/services/ai/modelCatalog', () => ({ findMediaModelOption: vi.fn() }));
+    const generateVideo = vi.fn();
+    vi.doMock('../../../src/services/aiService', () => ({ generateText: vi.fn(), generateTextResult: vi.fn(), generateImage: vi.fn(), generateImagesBatch: vi.fn(),
+      generateVideo, generateAudio: vi.fn(), buildPanoramaPrompt: vi.fn() }));
+    vi.doMock('../../../src/services/pollManager', () => ({ ...mockComfyDeliveries(), getPendingTasksForProject: () => [],
+      prepareMediaNodeGeneration: vi.fn(), registerMediaNodeOperation: () => vi.fn(), completeMediaNodeTask: vi.fn() }));
+
+    const Dialog = (await import('../../../src/components/nodes/AINodeDialog')).default as unknown as () => unknown;
+    const panel = () => findElement(Dialog(), (element) => componentName(element) === 'PromptPanelMock');
+    expect(panel().props.seedanceResolution).toBe(previousResolution);
+    (panel().props.onModelSelect as (model: Record<string, unknown>) => void)({ value: 'general/metaso-mini', provider: 'general' });
+
+    expect(store.updateNodeData).toHaveBeenCalledExactlyOnceWith('metaso-video', expect.objectContaining({
+      model: 'general/metaso-mini', seedanceResolution: expectedResolution,
+    }));
+    expect(store.nodes[0].data).toMatchObject({ model: 'general/metaso-mini', seedanceResolution: expectedResolution,
+      seedanceDuration: 10, seedanceRatio: '9:16' });
+    const props = panel().props;
+    expect(props.seedanceResolution).toBe(expectedResolution);
+    expect(props.costEstimate).toMatchObject({ props: { data: { seedanceResolution: expectedResolution } } });
+    expect(generateVideo).not.toHaveBeenCalled();
+  });
+
   it('AINodeDialog submits the latest video parameters and resolved project prompt', async () => {
     const originalData = {
       type: 'ai-video',

@@ -1,7 +1,8 @@
 /** 秘塔的模型目录与公开图片、视频任务合同。 */
-import type { ProviderModelSelection } from '../../../types';
+import type { AppConfig, ProviderModelSelection } from '../../../types';
 import type { ImageModelCapability, ModelExecutionProfile, ProtocolJsonValue, VideoModelCapability } from '../../../types/aiTypes';
 import type { ModelProtocolVariables } from '../modelProtocolTypes';
+import { resolveProviderCatalogId } from '../providerPolicies';
 import type { CanonicalVideoRequest } from '../videoRequestResolver';
 
 export const METASO_BASE_URL = 'https://metaso.cn/api/minimax';
@@ -124,6 +125,31 @@ export const METASO_MODEL_MANIFEST: readonly ProviderModelSelection[] = [
     }),
   },
 ];
+
+/** 画布可能沿用上一个型号的分辨率。按当前秘塔型号保留兼容档位或取默认档位。 */
+export function resolveMetasoNodeVideoResolution(
+  modelRef: string | undefined,
+  config: Pick<AppConfig, 'generalModels' | 'providers'>,
+  requestedResolution?: string,
+): string | undefined {
+  if (!modelRef?.startsWith('general/')) return undefined;
+  const model = config.generalModels?.find(({ id }) => id === modelRef.slice('general/'.length));
+  if (model?.category !== 'video') return undefined;
+  const connection = config.providers[model.providerConfigId];
+  if (!connection || resolveProviderCatalogId(model.providerConfigId, connection) !== 'metaso') return undefined;
+  const baseUrl = connection.baseUrl?.trim() || METASO_BASE_URL;
+  if (baseUrl !== METASO_BASE_URL && baseUrl !== `${METASO_BASE_URL}/`) return undefined;
+  const capability = METASO_MODEL_MANIFEST.find(({ id, category }) => id === model.modelId && category === 'video')?.videoCapability;
+  const configured = model.videoCapability;
+  const configuredResolutions = configured?.resolutions;
+  const resolutions = configuredResolutions?.length
+    ? capability?.resolutions?.filter((value) => configuredResolutions.some((item) => item.toLowerCase() === value.toLowerCase()))
+    : capability?.resolutions;
+  const requested = typeof requestedResolution === 'string' ? requestedResolution.trim().toLowerCase() : undefined;
+  const preferred = (configured?.defaultResolution ?? capability?.defaultResolution)?.toLowerCase();
+  return resolutions?.find((value) => value.toLowerCase() === requested)
+    ?? resolutions?.find((value) => value.toLowerCase() === preferred) ?? resolutions?.[0];
+}
 
 function videoContract(modelId: string): VideoModelCapability {
   const capability = METASO_MODEL_MANIFEST.find(({ id }) => id === modelId)?.videoCapability;

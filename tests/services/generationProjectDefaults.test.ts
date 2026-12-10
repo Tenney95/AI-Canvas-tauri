@@ -10,6 +10,7 @@ vi.mock('../../src/services/aiService', () => ({
 }));
 import { useAppStore } from '../../src/store/useAppStore';
 import { executeGeneration } from '../../src/services/generationService';
+import { METASO_BASE_URL } from '../../src/services/ai/providers/metasoModelManifest';
 
 beforeEach(() => {
   useAppStore.setState(useAppStore.getInitialState(), true);
@@ -49,5 +50,27 @@ it.each(['image', 'video', 'audio'] as const)('通过 Store 新建 %s 节点后�
   await executeGeneration('node', '生成内容');
   expect(mocks[kind]).toHaveBeenCalledWith(expect.objectContaining({
     model: 'comfyui/workflow', provider: 'comfyui', workflowId: kind,
+  }));
+});
+
+it.each([
+  ['metaso', '2K', '720p'],
+  ['metaso', '480P', '480p'],
+  ['custom-openai', '2K', '2K'],
+] as const)('保存的 %s 视频节点从 %s 生成时提交 %s', async (catalogId, savedResolution, submittedResolution) => {
+  const model = {
+    id: 'mini', modelId: 'seedance-2.0-mini', name: 'Seedance 2.0 Mini', category: 'video' as const, providerConfigId: 'video-fixture',
+  };
+  const data: BaseNodeData = { type: 'ai-video', label: '节点', prompt: '生成镜头', model: 'general/mini',
+    provider: 'general', seedanceResolution: savedResolution, seedanceDuration: 10 };
+  useAppStore.setState(({ config }) => ({
+    nodes: [{ id: 'node', type: data.type, position: { x: 0, y: 0 }, data }],
+    config: { ...config, generalModels: [model], providers: { ...config.providers,
+      'video-fixture': { name: '视频连接', apiKey: 'fixture', baseUrl: METASO_BASE_URL, catalogId },
+    } },
+  }));
+  await executeGeneration('node');
+  expect(mocks.video).toHaveBeenCalledWith(expect.objectContaining({
+    model: 'general/mini', seedanceResolution: submittedResolution, seedanceDuration: 10,
   }));
 });

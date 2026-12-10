@@ -38,6 +38,7 @@ import {
 } from '../../services/projectSettingsService';
 import { resolveAudioParameterCapability, resolveImageParameterCapability } from '../../services/ai/mediaModelCapabilities';
 import { DREAMINA_IMAGE_RATIOS, getDreaminaImageModel } from '../../services/ai/dreaminaModels';
+import { resolveMetasoNodeVideoResolution } from '../../services/ai/providers/metasoModelManifest';
 import { pickImageOutputParameters, resolveImageOutputCapability } from '../../services/ai/imageOutputParameters';
 import { cancelComfyUINodeTask } from '../../services/comfyWorkflow/comfyWorkflowService';
 import { COMFY_OUTPUT_UNAVAILABLE_MESSAGE, getComfyQueryAuthorizationMessage } from '../../services/comfyWorkflow/comfyPolling';
@@ -91,7 +92,14 @@ function AINodeDialog() {
   // 仅订阅当前激活的节点（而非整个 nodes 数组），拖拽其他节点时不会触发本弹窗重渲染
   const node = useAppStore((s) => (s.activeNodeId ? s.nodes.find((n) => n.id === s.activeNodeId) : undefined));
   const performanceMode = useAppStore((s) => s.config.performanceMode === true);
-  const data = useMemo(() => resolveGenerationNodeData(node?.data), [node?.data]);
+  const nodeData = node?.data;
+  const metasoResolution = useAppStore((s) => nodeData?.provider === 'general' && !nodeData.workflowId
+    ? resolveMetasoNodeVideoResolution(nodeData.model, s.config, nodeData.seedanceResolution) : undefined);
+  const data = useMemo(() => {
+    const resolved = resolveGenerationNodeData(nodeData);
+    return resolved?.type === 'ai-video' && metasoResolution && resolved.seedanceResolution !== metasoResolution
+      ? { ...resolved, seedanceResolution: metasoResolution } : resolved;
+  }, [nodeData, metasoResolution]);
   const cloudOutputs = data?.workflowApiOutputs ?? data?.runninghubOutputs;
   const cloudVideoPreview = useResourceVideoPreview(JSON.stringify([currentProjectId, activeNodeId]),
     (cloudOutputs ?? []).flatMap((output, index) => output.kind === 'video' ? [`${output.url}:${index}`] : []));
@@ -767,11 +775,13 @@ function AINodeDialog() {
         ? fallbackRatio === 'auto' ? '自适应' : fallbackRatio : current.aspectRatio;
       const audioCapability = nodeType === 'ai-audio'
         ? resolveAudioParameterCapability(model.value, model.provider, state.config) : undefined;
+      const nextMetasoResolution = nodeType === 'ai-video' && modelChanged && model.provider === 'general'
+        ? resolveMetasoNodeVideoResolution(model.value, state.config, current.seedanceResolution) : undefined;
       const currentSpeed = current.audioSpeed;
       const validSpeed = audioCapability?.speed && typeof currentSpeed === 'number'
         && currentSpeed >= audioCapability.speed.min && currentSpeed <= audioCapability.speed.max
         && (!audioCapability.speed.options || audioCapability.speed.options.includes(currentSpeed));
-      // 图片按项检查兼容性；视频保留用户参数，由参数控件和提交前校验处理。
+      // 秘塔档位随模型一起写入，避免切换后按旧型号的分辨率估价。
       updateNodeData(activeNodeId!, {
         model: model.value,
         provider: model.provider,
@@ -780,6 +790,7 @@ function AINodeDialog() {
         runninghubModelParameters: undefined, runninghubOutputs: undefined, runninghubStage: undefined,
         workflowId: undefined, workflowInputs: undefined, workflowApiOutputs: undefined, workflowApiStage: undefined,
         ...(modelChanged ? { comfyRefmods: undefined } : {}),
+        ...(nextMetasoResolution ? { seedanceResolution: nextMetasoResolution } : {}),
         ...(nodeType === 'ai-image' && modelChanged ? {
           imageOutputFormat: outputFormat,
           imageFrameCount: outputFormat === 'gif' ? current.imageFrameCount : undefined,

@@ -32,6 +32,7 @@ import {
 } from './scriptReferenceService';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { resolveVideoSubmissionControls } from './ai/videoRequestResolver';
+import { resolveMetasoNodeVideoResolution } from './ai/providers/metasoModelManifest';
 import { generateShotlistRows } from './shotlistService';
 import { getCloudWorkflowPersistedOutput } from './workflowExecutionService';
 import { completeWorkflowApiNodeTask } from './workflowApi/workflowApiAdapter';
@@ -784,6 +785,8 @@ export async function executeGeneration(
         }, true);
         if (!isStillCurrentSubmission()) return { success: false, message: lease ? '任务已取消' : '画布已变化，尚未提交' };
       }
+      const metasoResolution = nodeProvider === 'general' && !workflowId
+        ? resolveMetasoNodeVideoResolution(nodeModel, store.config, data.seedanceResolution) : undefined;
       const {
         videoResolution,
         videoFps,
@@ -798,7 +801,7 @@ export async function executeGeneration(
         videoResolution: data.videoResolution as number | undefined,
         videoFps: data.videoFps as number | undefined,
         videoFrames: data.videoFrames as number | undefined,
-        seedanceResolution: data.seedanceResolution as string | undefined,
+        seedanceResolution: metasoResolution ?? data.seedanceResolution,
         seedanceRatio: data.seedanceRatio as string | undefined,
         seedanceDuration: data.seedanceDuration as number | undefined,
       });
