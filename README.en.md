@@ -14,7 +14,7 @@
 
 AI Canvas Tauri organizes text, images, video, audio, frame-by-frame animation, Markdown, shot lists, 360° panoramas and hand-drawn notes into connectable canvas nodes. In a single project you can orchestrate generation pipelines, manage characters, scenes, props and local media assets, run ComfyUI workflows, and use the conversational assistant to query or modify the canvas, generate media, dispatch read-only sub-agents, read authorized files, and accumulate project memory. Projects can also be split into series and episodes — each episode of an AI short drama gets its own canvas, while the character library and assets are shared across the whole series.
 
-![Version](https://img.shields.io/badge/version-0.11.21-6366f1)
+![Version](https://img.shields.io/badge/version-0.11.22-6366f1)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24c8db)
 ![React](https://img.shields.io/badge/React-19-61dafb)
 ![React Flow](https://img.shields.io/badge/React_Flow-12-ff0072)
@@ -93,6 +93,7 @@ If AI Canvas helps you create, you can [support the project on Afdian](https://i
 | Preset workflows & sharing | Reference the original input or the previous step, run advanced steps sequentially or by dependency, and copy, export or import JSON as independent presets. |
 | Video parameter retention | Keep the chosen aspect ratio and compatible resolution, frame rate, duration and audio settings when switching video models. Review them against the selected model before generating. |
 | Metaso video estimates and media | View official credit estimates and reference prices in CNY for MiniMax H3 and Seedance in video nodes. Seedance 2.0 Mini can upload local images and audio used as standard references through the selected Metaso connection. |
+| Shot cinematography and H3 polishing | Add cinematography and asset references to script-generated shot lists. Video nodes choose the H3 format from the duration and references and use the current camera settings at submission. |
 | User plugins | Install plugins from local files, the marketplace or GitHub Releases to extend tools, nodes and interfaces. JavaScript runs with restricted capabilities; trusted Python plugins run with your user permissions. |
 | Scripts & source writing | Write outlines, episode scripts and source material in the main or separate workbench, with tools that follow the active tab. The plain text source editor supports AI openings, continuation and polishing; review candidates and save explicitly. Source material and episode scripts are saved as TXT files in the project's `manuscripts` folder. |
 | Story relationships | Organize characters, events, foreshadowing and relationships in graph, timeline or list views, with source evidence. Preview AI extraction results before adding them to the graph. |
