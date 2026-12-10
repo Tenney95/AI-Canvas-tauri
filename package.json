@@ -24,6 +24,7 @@
         "director:update": "node scripts/update-director-desk-release.mjs"
     },
     "dependencies": {
+        "@chenglou/pretext": "1.0.0",
         "@crabnebula/tauri-plugin-drag": "^2.1.0",
         "@iconify/react": "^6.0.2",
         "@modelcontextprotocol/sdk": "^1.29.0",

@@ -1,14 +1,16 @@
 /**
  * 渲染对话消息的受限 Markdown 子集，并把画布、模型与 Skill 引用交给专用引用组件处理。
  */
-import { memo, useMemo, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createChatMarkdownParser, type ChatMarkdownBlock } from '../../utils/chatMarkdownBlocks';
 import { Icon } from '@iconify/react';
 import ChatReferenceText, { type ChatReferenceHandlers } from './ChatReferenceText';
 import { useT } from '../../i18n';
+import { observeChatHistoryTextLayout } from './chatHistoryTextLayout';
 
 interface ChatMarkdownProps extends ChatReferenceHandlers {
   value: string;
+  optimizeHistoryText?: boolean;
 }
 
 interface InlineContentProps extends ChatReferenceHandlers {
@@ -240,11 +242,28 @@ const MarkdownBlock = memo(function MarkdownBlock({
   }
 });
 
-export default function ChatMarkdown({ value, ...handlers }: ChatMarkdownProps) {
+export default function ChatMarkdown({ value, optimizeHistoryText = false, ...handlers }: ChatMarkdownProps) {
   const [parse] = useState(createChatMarkdownParser);
   const blocks = useMemo(() => parse(value), [parse, value]);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const historyParagraphs = useMemo(() => {
+    if (!optimizeHistoryText || value.length < 240 || value.length > 8_192 || !blocks.length) return undefined;
+    const paragraphs: string[][] = [];
+    for (const block of blocks) {
+      if (block.kind !== 'paragraph'
+        || block.lines.some((line) => /@|(?:^|\s)\//.test(line) || line.search(INLINE_PATTERN) >= 0)) return undefined;
+      paragraphs.push(block.lines);
+    }
+    return paragraphs;
+  }, [blocks, optimizeHistoryText, value.length]);
+
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (body && historyParagraphs) return observeChatHistoryTextLayout(body, historyParagraphs);
+  }, [historyParagraphs]);
+
   // overflow-wrap 会继承：长 URL、行内代码在列表项/表格/引用里也不会再撑破气泡。
-  return <div className="chat-markdown min-w-0 [overflow-wrap:anywhere]">
+  return <div ref={bodyRef} className="chat-markdown min-w-0 [overflow-wrap:anywhere]">
     {blocks.map((block) => <MarkdownBlock key={`${block.kind}-${block.start}`} block={block} {...handlers} />)}
   </div>;
 }

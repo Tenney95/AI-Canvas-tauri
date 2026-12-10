@@ -128,6 +128,10 @@ function MessageBubbleContent({
   const isActive = taskCanWork && ['queued', 'parsing', 'streaming'].includes(message.status);
   const isReasoningActive = isActive && !!message.reasoning && message.status === 'streaming' && message.activity === 'planning';
   const isCompressing = !isUser && isActive && message.activity === 'compressing';
+  const optimizeHistoryText = message.role === 'assistant' && message.status === 'done'
+    && !message.reasoning && !message.sources?.length && !message.responseError
+    && !message.agentTaskId && !agentTask && !displayMedia && !message.archiveMedia
+    && !message.mediaStatus && !recoveryTask && !message.canvasStatus;
   // 助手正在响应但任务时间线尚未建立时，先给出明确的活动状态。
   const isThinking = !isUser
     && !message.content
@@ -206,6 +210,7 @@ function MessageBubbleContent({
           <div className="chat-message-answer min-w-0 text-canvas-text">
             <ChatMarkdown
               value={message.content}
+              optimizeHistoryText={optimizeHistoryText}
               onNodeActivate={onNodeActivate}
               onNodeHover={onNodeHover}
               onModelActivate={onModelActivate}
