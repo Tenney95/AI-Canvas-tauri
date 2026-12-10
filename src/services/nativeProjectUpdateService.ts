@@ -208,7 +208,7 @@ export function resumeNativeProjectUpdate(operationId: string, assertCurrent?: (
 }
 
 async function makeUpdateInput(preview: NativeProjectUpdatePreview, choices: Readonly<Record<string, ProjectMergeSideV2>>,
-  mode: 'update-existing' | 'restore-content', assertCurrent?: () => void): Promise<UnstagedNativeProjectUpdate> {
+  mode: 'update-existing' | 'restore-content', assertCurrent?: () => void, confirmedDropIds?: readonly string[]): Promise<UnstagedNativeProjectUpdate> {
   const expected = preview.expected, projectId = expected.aggregate.project.id;
   const current = await captureNativeProjectArchive(projectId);
   if (current.value.sourceToken !== expected.sourceToken || !expected.exchange) throw new Error('项目或历史已变化，请重新预览');
@@ -227,7 +227,9 @@ async function makeUpdateInput(preview: NativeProjectUpdatePreview, choices: Rea
     expected, projectId, operationId, { exchange: preview.localExchange, snapshot: preview.plan.local },
     { allocateId: (kind) => `${kind === 'episode' ? 'e2' : kind === 'canvas' ? 'c2' : 'r2'}-${crypto.randomUUID()}`,
       folderName: expected.aggregate.project.dataFolder });
-  if (mode === 'update-existing') preserveNativeUpdateFields(expected, material.aggregate, preview.plan.local, snapshot, preview.localExchange);
+  if (mode === 'update-existing') {
+    preserveNativeUpdateFields(expected, material.aggregate, preview.plan.local, snapshot, preview.localExchange, { confirmedDropIds });
+  }
   const choice = mode === 'restore-content' ? 'incoming' : preview.editorChoiceRequired ? choices[NATIVE_EDITOR_CHOICE_KEY] : undefined;
   if (choice === 'incoming' && !editorFilesMatch(preview.source.payload.videoEditor?.records ?? [], preview.source.snapshot, selected)) {
     throw new Error('剪辑工程引用的素材与所选文件版本不一致，请保留对应素材或导入为新项目');
@@ -299,7 +301,7 @@ async function applyNativeProjectUpdateInOperation(preview: NativeProjectUpdateP
   if (!attempt) {
     transfer?.onNativeProgress?.({ phase: 'backup' });
     try {
-      const input = await makeUpdateInput(preview, choices, 'update-existing', assertCurrent);
+      const input = await makeUpdateInput(preview, choices, 'update-existing', assertCurrent, transfer?.confirmedDropIds);
       attempt = { intent, input }; updateAttempts.set(preview, attempt);
     } finally { transfer?.onNativeProgress?.({ phase: 'idle' }); }
   }

@@ -10,6 +10,7 @@ import { resolveProjectMergeV2 } from '../../services/projectTransfer/projectMer
 import { readProjectArchiveV4Files } from '../../services/projectTransfer/projectArchiveV4';
 import { assertSelectedOutputHistoryFiles } from '../../services/projectTransfer/projectOutputHistoryArchive';
 import { NATIVE_EDITOR_CHOICE_KEY } from '../../services/videoEditorArchive';
+import { NativeUpdateDataLossConfirmationError, type NativeUpdateDropKind, type NativeUpdateDropWarning } from '../../services/nativeProjectUpdatePreservation';
 import { NativeProjectImportPausedError } from '../../services/projectTransfer/nativeProjectImportTransfer';
 import type { NovelWriterDeliveryReview } from '../../services/projectTransfer/novelWriterDelivery';
 import { beginNovelWriterProjectSync, getNovelWriterProjectLineage, linkNovelWriterProject } from '../../services/projectTransfer/novelWriterProjectLink';
@@ -24,6 +25,13 @@ import { useT } from '../../i18n';
 const labels: Record<ProjectMergeChange['kind'], string> = { project: '项目与分集', node: '画布节点', edge: '连线', group: '分组',
   character: '人物', scene: '场景', prop: '道具', referenceImage: '参考图', voiceClip: '声音', action: '动作', actionMedia: '动作素材',
   shot: '镜头行', file: '素材文件', imageMetadata: '图片信息' };
+const dropKindLabels: Record<NativeUpdateDropKind, string> = {
+  'list-item-removed': '列表项移除',
+  'list-replaced': '列表结构变更',
+  'object-replaced': '对象结构变更',
+  'field-removed': '字段移除',
+  'settings-removed': '项目设置移除',
+};
 // 更新当前作品会启用全屏加载遮罩，进度和取消入口需要留在遮罩之上。
 const ACTIVE_UPDATE_Z_INDEX = 10_000;
 
@@ -74,6 +82,7 @@ export default function ProjectImportDialog({ onClose, onImported, reviewedDeliv
   const [mode, setMode] = useState<'new' | 'update'>(reviewedDelivery ? 'update' : 'new'), [targetId, setTargetId] = useState(reviewedDelivery?.targetId ?? '');
   const [preview, setPreview] = useState<ProjectImportPreview | null>(reviewedDelivery?.preview ?? null), [choices, setChoices] = useState<Record<string, ProjectMergeSide>>({});
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [appendChat, setAppendChat] = useState(false), [appendMemories, setAppendMemories] = useState(false);
+  const [pendingDropWarnings, setPendingDropWarnings] = useState<readonly NativeUpdateDropWarning[]>([]);
   const [applying, setApplying] = useState(false);
   const transfer = useRef<{ id?: string; controller: AbortController; legacy?: boolean } | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
@@ -126,6 +135,7 @@ export default function ProjectImportDialog({ onClose, onImported, reviewedDeliv
       await retryCleanup();
       if (sessionRef.current) await cleanupSession(sessionRef.current);
       if (baselineRef.current) await cleanupSession(baselineRef.current);
+      setPendingDropWarnings([]);
       sessionRef.current = null; baselineRef.current = null;
       if (reviewedDelivery) reviewedDelivery.finish('cancelled'); else onClose?.();
     }
@@ -134,7 +144,7 @@ export default function ProjectImportDialog({ onClose, onImported, reviewedDeliv
   const chooseFile = async (prepareArchive = prepare) => {
     if (busy || choosingFile.current) return;
     choosingFile.current = true;
-    setBusy(true); setError(''); setCancelNotice('');
+    setBusy(true); setError(''); setCancelNotice(''); setPendingDropWarnings([]);
     let next: PreparedProjectImport | null = null;
     try {
       await retryCleanup();
@@ -194,7 +204,7 @@ export default function ProjectImportDialog({ onClose, onImported, reviewedDeliv
     };
   }, [showDropZone]);
   const runCompare = async () => {
-    if (!session || !targetId) return; setBusy(true); setError(''); setCancelNotice(''); setPreview(null); setChoices({});
+    if (!session || !targetId) return; setBusy(true); setError(''); setCancelNotice(''); setPendingDropWarnings([]); setPreview(null); setChoices({});
     try {
       reviewedDelivery?.assertTarget();
       reviewedDelivery?.assertReady();
@@ -205,7 +215,7 @@ export default function ProjectImportDialog({ onClose, onImported, reviewedDeliv
     catch (cause) { setError(cause instanceof Error ? cause.message : t('对比失败')); } finally { setBusy(false); }
   };
   const chooseBaseline = async () => {
-    setBusy(true); setError(''); setCancelNotice('');
+    setBusy(true); setError(''); setCancelNotice(''); setPendingDropWarnings([]);
     let next: PreparedProjectImport | null = null;
     try {
       await retryCleanup();
@@ -219,8 +229,9 @@ export default function ProjectImportDialog({ onClose, onImported, reviewedDeliv
       setError(pendingCleanup.current.size ? t('清理暂存素材失败，请重试关闭或重新选择项目包') : cause instanceof Error ? cause.message : t('读取原始包失败'));
     } finally { setBusy(false); }
   };
-  const runApply = async () => {
+  const runApply = async (confirmedDropIds?: readonly string[]) => {
     if (!session) return; setBusy(true); setError(''); setCancelNotice('');
+    if (!confirmedDropIds?.length) setPendingDropWarnings([]);
     setApplying(true);
     const controller = new AbortController(); setTransferStatus('idle'); setProgress(null);
     let finishSync: (() => void) | undefined;
@@ -260,6 +271,7 @@ export default function ProjectImportDialog({ onClose, onImported, reviewedDeliv
         id = await apply(session, mode === 'update' ? preview : null, choices, {
           appendChat: !nativeUpdateMode && appendChat, appendMemories: !nativeUpdateMode && appendMemories,
           independent: mode === 'new' && independent,
+          confirmedDropIds,
           signal: controller.signal,
           onTransfer: (id) => {
             if (controller.signal.aborted) return;
@@ -297,14 +309,20 @@ export default function ProjectImportDialog({ onClose, onImported, reviewedDeliv
       // 数据库已提交；暂存清理失败不能误报为项目导入失败。
       await closePreparedProjectImport(session).catch(() => useAppStore.getState().showToast('项目已导入，暂存目录清理失败，可在存储健康中检查', 'info'));
       if (baselineRef.current) await closePreparedProjectImport(baselineRef.current).catch(() => undefined);
+      setPendingDropWarnings([]);
       sessionRef.current = null; baselineRef.current = null;
       if (reviewedDelivery) reviewedDelivery.finish(deliveryAlreadyApplied ? 'noChanges' : 'applied'); else onImported?.();
     } catch (cause) {
-      if (cause instanceof NativeProjectImportPausedError) {
+      if (cause instanceof NativeUpdateDataLossConfirmationError) {
+        setPendingDropWarnings(cause.warnings);
+      } else if (cause instanceof NativeProjectImportPausedError) {
+        setPendingDropWarnings([]);
         setCancelNotice(t('已取消导入，原操作 {id} 已保留，可继续原操作', { id: cause.operationId }));
       } else if (cause instanceof DOMException && cause.name === 'AbortError' && controller.signal.aborted) {
+        setPendingDropWarnings([]);
         setCancelNotice(t('已取消导入'));
       } else {
+        setPendingDropWarnings([]);
         setError(cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : t('导入失败'));
       }
     } finally {
@@ -336,15 +354,15 @@ export default function ProjectImportDialog({ onClose, onImported, reviewedDeliv
           <span className="min-w-0 break-all text-xs text-canvas-text-secondary">{session.manifest.projectName} · {session.manifest.episodeCount ?? Math.max(0, session.records.length - 1)} {t('个分集')} · {session.assets.length} {t('个素材')} · v{session.manifest.formatVersion}</span>
         </div>
         {!reviewedDelivery && <fieldset disabled={busy} className="flex flex-wrap gap-3 text-sm"><legend className="sr-only">{t('导入方式')}</legend>
-          <label className="flex items-center gap-2"><input type="radio" name="project-import-mode" checked={mode === 'new'} onChange={() => { setMode('new'); setPreview(null); }} />{t('导入为新项目')}</label>
-          <label className="flex items-center gap-2"><input type="radio" name="project-import-mode" checked={mode === 'update'} onChange={() => setMode('update')} />{t('更新已有项目')}</label>
+          <label className="flex items-center gap-2"><input type="radio" name="project-import-mode" checked={mode === 'new'} onChange={() => { setMode('new'); setPreview(null); setPendingDropWarnings([]); }} />{t('导入为新项目')}</label>
+          <label className="flex items-center gap-2"><input type="radio" name="project-import-mode" checked={mode === 'update'} onChange={() => { setMode('update'); setPendingDropWarnings([]); }} />{t('更新已有项目')}</label>
         </fieldset>}
         {session.manifest.formatVersion === 4 && mode === 'update' && <p className="text-xs text-canvas-text-secondary">{t('更新前会核对共同来源并保存恢复点；素材、分集和剪辑工程的冲突需要明确选择。')}</p>}
         {session.nativeSourceError && mode === 'new' && <p role="alert" className="ui-alert ui-alert--danger text-xs">{t(session.nativeSourceError)}</p>}
         {mode === 'new' && <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={independent} disabled={busy} onChange={(event) => setIndependent(event.target.checked)} />{t('作为独立副本，开始新的协作来源')}</label>}
         {mode === 'update' && <div className="flex flex-wrap items-center gap-2">{reviewedDelivery ? (
           <p className="min-w-0 flex-1 break-words text-sm">{t('同步目标')} · {reviewedDelivery.projectName}</p>
-        ) : <Select aria-label={t('要更新的项目')} value={targetId} disabled={busy} onChange={(value) => { setTargetId(value); setPreview(null); setChoices({}); }} className="min-w-0 flex-1">
+        ) : <Select aria-label={t('要更新的项目')} value={targetId} disabled={busy} onChange={(value) => { setTargetId(value); setPreview(null); setChoices({}); setPendingDropWarnings([]); }} className="min-w-0 flex-1">
             <option value="">{t('请选择目标项目或整部剧')}</option>{candidates.map((project) => <option key={project.id} value={project.id}>{project.name} · {project.id.slice(0, 8)}</option>)}
           </Select>}<button type="button" className="ui-btn ui-btn--secondary" disabled={busy || !targetId} onClick={() => void runCompare()}>{t(preview ? '重新对比' : '对比改动')}</button></div>}
         {session.manifest.formatVersion !== 4 && !session.bundle && <div className="space-y-2"><p className="ui-alert text-xs">{t('旧项目包没有可靠共同版本。更新时每项差异都需要人工选择；请仔细核对分集与删除项。')}</p>
@@ -357,10 +375,10 @@ export default function ProjectImportDialog({ onClose, onImported, reviewedDeliv
             <legend className="font-medium text-canvas-text">{t('选择剪辑工程版本')}</legend>
             <p className="text-canvas-text-secondary">{t('剪辑工程没有可核验的共同版本。请选择保留本机全部工程，或替换为项目包中的全部工程；更新前的工程会保存到恢复点；被删除画布的本机工程会作为历史保留。')}</p>
             <label className="flex items-center gap-2"><input type="radio" name="native-editor-update-choice"
-              checked={choices[NATIVE_EDITOR_CHOICE_KEY] === 'local'} onChange={() => setChoices((current) => ({ ...current, [NATIVE_EDITOR_CHOICE_KEY]: 'local' }))} />
+              checked={choices[NATIVE_EDITOR_CHOICE_KEY] === 'local'} onChange={() => { setPendingDropWarnings([]); setChoices((current) => ({ ...current, [NATIVE_EDITOR_CHOICE_KEY]: 'local' })); }} />
               {t('保留本机剪辑工程')} · {preview.nativeUpdate?.expected.editorRecords?.length ?? 0}</label>
             <label className="flex items-center gap-2"><input type="radio" name="native-editor-update-choice"
-              checked={choices[NATIVE_EDITOR_CHOICE_KEY] === 'incoming'} onChange={() => setChoices((current) => ({ ...current, [NATIVE_EDITOR_CHOICE_KEY]: 'incoming' }))} />
+              checked={choices[NATIVE_EDITOR_CHOICE_KEY] === 'incoming'} onChange={() => { setPendingDropWarnings([]); setChoices((current) => ({ ...current, [NATIVE_EDITOR_CHOICE_KEY]: 'incoming' })); }} />
               {t('使用项目包剪辑工程')} · {preview.nativeUpdate?.source.payload.videoEditor?.records.length ?? 0}</label>
           </fieldset>}
           <p className="text-xs text-canvas-text-secondary" role="status">{preview.plan.alreadyApplied ? t('该版本已处理；重复导入不会覆盖之后的本机修改。')
@@ -372,14 +390,14 @@ export default function ProjectImportDialog({ onClose, onImported, reviewedDeliv
               <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={conflictsOnly} onChange={(event) => { setConflictsOnly(event.target.checked); setPage(0); }} />{t('只看冲突')}</label>
               <input aria-label={t('筛选改动')} className="ui-input min-w-0 flex-1" placeholder={t('搜索名称、字段或类型')} value={query} onChange={(event) => { setQuery(event.target.value); setPage(0); }} />
               {(['local', 'incoming'] as const).map((side) => <button type="button" key={side} className="ui-btn ui-btn--secondary ui-btn--sm" disabled={busy || !filtered.length}
-                onClick={() => setChoices((current) => ({ ...current, ...Object.fromEntries(filtered.map((change) => [change.id, side])) }))}>{t(side === 'local' ? '筛选内保留我的（{count}）' : '筛选内采用对方（{count}）', { count: filtered.length })}</button>)}
+                onClick={() => { setPendingDropWarnings([]); setChoices((current) => ({ ...current, ...Object.fromEntries(filtered.map((change) => [change.id, side])) })); }}>{t(side === 'local' ? '筛选内保留我的（{count}）' : '筛选内采用对方（{count}）', { count: filtered.length })}</button>)}
             </div>
             <div className="space-y-2">{filtered.slice(page * 30, page * 30 + 30).map((change) => <article key={change.id} className="ui-card p-3">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><h3 className="min-w-0 break-all text-xs font-semibold">{t(labels[change.kind])} · {change.label} · {change.field}</h3>
                 <span className="text-xs text-canvas-text-muted">{change.conflict ? t('冲突') : t('自动合并，可调整')}</span></div>
               <div className="grid gap-2 sm:grid-cols-2">{(['local', 'incoming'] as const).map((side) => <div key={side} className="min-w-0 space-y-2">
                 <Value value={change[side]} media={projectImportMediaPreview(session, preview, side, change[side])} /><button type="button" disabled={busy} className={`ui-btn ui-btn--sm ${(choices[change.id] ?? change.automatic) === side ? 'ui-btn--primary' : 'ui-btn--secondary'}`}
-                  aria-pressed={(choices[change.id] ?? change.automatic) === side} onClick={() => setChoices((current) => ({ ...current, [change.id]: side }))}>{t(side === 'local' ? '保留我的' : '采用对方的')}</button>
+                  aria-pressed={(choices[change.id] ?? change.automatic) === side} onClick={() => { setPendingDropWarnings([]); setChoices((current) => ({ ...current, [change.id]: side })); }}>{t(side === 'local' ? '保留我的' : '采用对方的')}</button>
               </div>)}</div><details className="mt-2 text-xs text-canvas-text-secondary"><summary>{t('查看共同版本')}</summary><Value value={change.base} /></details>
             </article>)}{!filtered.length && <p className="p-3 text-xs text-canvas-text-muted">{t('当前筛选没有改动')}</p>}</div>
             {filtered.length > 30 && <nav className="flex items-center justify-end gap-2" aria-label={t('改动分页')}><button className="ui-btn ui-btn--sm" disabled={page === 0} onClick={() => setPage(page - 1)}>{t('上一页')}</button>
@@ -392,6 +410,24 @@ export default function ProjectImportDialog({ onClose, onImported, reviewedDeliv
         </fieldset>}
         {mode === 'update' && <p className="text-xs text-canvas-text-secondary">{t(nativeUpdateMode ? '应用前保存恢复点；新项目更新暂不支持追加聊天或项目记忆。' : '应用后保留原项目及其目录，保存更新前恢复点。素材发布到新目录，原文件不覆盖。')}</p>}
       </>}
+      {pendingDropWarnings.length > 0 && <section role="alert" className="ui-alert ui-alert--warning flex-col items-stretch gap-2 p-3 text-xs">
+        <div className="space-y-1">
+          <h3 className="ui-alert__title">{t('以下 {count} 项本机数据在本次更新后将被移除或覆盖', { count: pendingDropWarnings.length })}</h3>
+          <p className="text-canvas-text-secondary">{t('当前尚未修改项目。请核对以下受影响内容；如确认继续，应用前会自动保存更新前恢复点，可在项目恢复点中回退。')}</p>
+        </div>
+        <ul className="max-h-56 space-y-1.5 overflow-y-auto rounded border border-canvas-border bg-canvas-bg p-2">
+          {pendingDropWarnings.map((warning) => <li key={warning.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 border-b border-canvas-border/50 pb-1 last:border-b-0 last:pb-0">
+            <span className="font-semibold text-canvas-text">[{t(dropKindLabels[warning.kind])}]</span>
+            <span className="font-medium text-canvas-text">{warning.scope}</span>
+            <code className="break-all text-canvas-text-secondary">{warning.path}</code>
+            {warning.detail && <span className="break-all text-canvas-text-muted">· {warning.detail}</span>}
+          </li>)}
+        </ul>
+        <div className="flex flex-wrap justify-end gap-2">
+          <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" disabled={busy} onClick={() => setPendingDropWarnings([])}>{t('返回调整')}</button>
+          <button type="button" className="ui-btn ui-btn--primary ui-btn--sm" disabled={busy} onClick={() => void runApply(pendingDropWarnings.map((item) => item.id))}>{t('已知晓，继续应用更新')}</button>
+        </div>
+      </section>}
       {(error || dependencyError) && <p role="alert" className="ui-alert ui-alert--danger whitespace-pre-wrap text-xs">{error || `${dependencyError}。${t('请取消“只看冲突”，调整关联节点、分组、连线或素材的选择。')}`}</p>}
     </div>
     <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-canvas-border p-3">

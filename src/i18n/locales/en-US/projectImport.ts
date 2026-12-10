@@ -47,5 +47,9 @@ const projectImport: Record<string, string> = {
   '恢复会替换整部剧的画布、分集、设置与创作资产。当前状态会另存恢复点，聊天和记忆保留。': 'Restore all canvases, episodes, settings and creative assets in the series. Save the current state as another recovery point. Keep chats and memories.',
   '确认将当前项目恢复为所选时间点？': 'Restore this project to the selected point?', '确认恢复': 'Confirm restore',
   '导入更新前': 'Before import update', '恢复操作前': 'Before restore', '项目与分集': 'Project and episodes', '画布节点': 'Canvas node', '镜头行': 'Shot row', '素材文件': 'Asset file',
+  '列表项移除': 'List item removed', '列表结构变更': 'List structure changed', '对象结构变更': 'Object structure changed', '字段移除': 'Field removed', '项目设置移除': 'Project settings removed',
+  '以下 {count} 项本机数据在本次更新后将被移除或覆盖': '{count} local data items will be removed or overwritten by this update',
+  '当前尚未修改项目。请核对以下受影响内容；如确认继续，应用前会自动保存更新前恢复点，可在项目恢复点中回退。': 'The project has not been modified yet. Review the affected items below; if you continue, a recovery point will be saved automatically before applying.',
+  '返回调整': 'Back to review', '已知晓，继续应用更新': 'Continue and apply update',
 };
 export default projectImport;
