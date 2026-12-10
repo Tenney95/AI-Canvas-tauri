@@ -81,6 +81,7 @@ export function MetalText({
   theme,
   preset = 'chromatic',
   paused = false,
+  motionRate,
   reflectionTargets,
   className,
   innerShadow = FIGMA_INNER_SHADOW,
@@ -98,6 +99,7 @@ export function MetalText({
   theme?: MetalFxTheme;
   preset?: import('./types').MetalFxPreset;
   paused?: boolean;
+  motionRate?: number;
   reflectionTargets?: ReadonlyArray<MetalFxReflectionTarget>;
   className?: string;
   /** Top-edge light rim inside the glyphs. Pass null to disable. */
@@ -168,6 +170,7 @@ export function MetalText({
       ref={rootRef}
       preset={preset}
       paused={paused}
+      motionRate={motionRate}
       theme={theme}
       strength={strength * metalOpacity}
       glowGain={glowGain}

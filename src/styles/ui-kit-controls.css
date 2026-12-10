@@ -165,6 +165,19 @@
 .ui-btn--block { width: 100%; }
 
 /* 模型入口内容：身份标识 + 可截省名称 + 操作区；按钮底座复用 prompt-btn。 */
+.ui-metaso-metal-mark.metal-fx-root::before,
+.ui-metaso-metal-mark.metal-fx-root::after,
+.ui-metaso-metal-mark .metal-fx-inner {
+  display: none;
+}
+
+.ui-metaso-metal-mark .metal-fx-canvas {
+  z-index: 6;
+  pointer-events: none;
+}
+
+.ui-metaso-metal-mark svg { display: block; }
+
 .ui-model-pill__avatar {
   display: inline-flex;
   flex: none;

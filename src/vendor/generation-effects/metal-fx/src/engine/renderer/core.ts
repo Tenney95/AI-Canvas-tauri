@@ -70,6 +70,7 @@ export interface MetalFxInstance {
    *  last copied frame; the shared GL loop continues for any other unpaused
    *  instance. */
   paused: boolean;
+  motionRate: number;
   /** Set to true after the first successful copyShaderToInstance — so an
    *  instance that mounts already paused still gets one frame painted before
    *  it freezes (otherwise it would render a blank canvas). */

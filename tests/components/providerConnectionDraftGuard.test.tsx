@@ -36,6 +36,7 @@ import ProviderConnectionDialog from '../../src/components/settings/ProviderConn
 import ProviderConnectionForm from '../../src/components/settings/providerConnection/ProviderConnectionForm';
 import SandConnectionCards from '../../src/components/settings/providerConnection/SandConnectionCards';
 import ProviderModelSection from '../../src/components/settings/providerConnection/ProviderModelSection';
+import { MetasoMark } from '../../src/components/shared/MetasoMark';
 import ProviderImageHostingSettings from '../../src/components/settings/providerConnection/ProviderImageHostingSettings';
 import Select from '../../src/components/shared/Select';
 import VolcengineTosSettings from '../../src/components/settings/VolcengineTosSettings';
@@ -117,6 +118,15 @@ beforeEach(() => {
   render();
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it('新建连接厂商列表用秘塔标识替代 MS', () => {
+  driver.scope = { values: [], index: 0 };
+  props = { ...props, connectionId: undefined, initialConfig: undefined, initialModelId: undefined, connectedProviderIds: [] };
+  render();
+  const card = elements(tree).find((element) => element.key === 'metaso');
+  expect(card).toBeDefined();
+  expect(elements(card).find((element) => element.type === MetasoMark)?.props.size).toBe('large');
+});
 
 it('已有秘塔连接可手动勾选 HappyWan，保存时通过视频协议变量校验', async () => {
   const definition = getProviderDefinition('metaso')!;

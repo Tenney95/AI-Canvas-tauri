@@ -107,6 +107,7 @@ export const MetalFx = forwardRef<HTMLDivElement, MetalFxProps>(function MetalFx
     strength = 1,
     glowGain = 1,
     paused = false,
+    motionRate = 1,
     borderRadius,
     normalizeHostStyles = true,
     reflectionTargets,
@@ -176,6 +177,11 @@ export const MetalFx = forwardRef<HTMLDivElement, MetalFxProps>(function MetalFx
   };
 
   useEffect(() => { if (supported) setSharedPreset(preset, resolvedTheme); }, [preset, resolvedTheme, supported]);
+  const motionRateRef = useRef(motionRate);
+  motionRateRef.current = motionRate;
+  useEffect(() => {
+    if (instanceRef.current) instanceRef.current.motionRate = motionRate;
+  }, [motionRate]);
   useEffect(() => {
     const inst = instanceRef.current;
     if (inst) updateInstance(inst, { mask: mask ?? null });
@@ -237,6 +243,7 @@ export const MetalFx = forwardRef<HTMLDivElement, MetalFxProps>(function MetalFx
       cornerRadius: initial.cornerRadius,
       kind: shape,
       paused,
+      motionRate: motionRateRef.current,
       shaderScale,
       ringCssPx,
       scale,

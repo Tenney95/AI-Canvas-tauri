@@ -1,10 +1,13 @@
 /**
  * ProviderBadge — 提供厂商标识界面与交互。
  */
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, type ReactNode } from 'react';
+import { useReducedMotion } from 'framer-motion';
 import type { ApiProviderConfig } from '../../types';
 import { getProviderDefinition } from '../../services/ai/providerCatalogService';
 import LazyLoadBoundary from './LazyLoadBoundary';
+import { MetasoMark } from './MetasoMark';
+import { PROVIDER_BADGE_MOTION_RATE } from './providerBadgeMetal';
 
 const MetalText = lazy(() => import('../../vendor/generation-effects/metal-fx/src').then((module) => ({ default: module.MetalText })));
 
@@ -48,6 +51,32 @@ function abbreviateName(name: string): string {
   return Array.from(word).slice(0, 2).join('').toUpperCase() || '?';
 }
 
+function ProviderMetalText({ badge, size, theme, fallback }: {
+  badge: string;
+  size: NonNullable<ProviderBadgeProps['size']>;
+  theme: NonNullable<ProviderBadgeProps['theme']>;
+  fallback: ReactNode;
+}) {
+  const reduceMotion = useReducedMotion();
+  if (reduceMotion) return fallback;
+  return (
+    <LazyLoadBoundary label="模型厂商金属文字" errorFallback={fallback}>
+      <Suspense fallback={fallback}>
+        <MetalText
+          font={METAL_FONTS[size]}
+          color="var(--theme-text)"
+          preset={theme === 'light' ? 'silver' : 'chromatic'}
+          theme={theme}
+          shaderScale={2.1}
+          strength={0.96}
+          metalOpacity={1}
+          motionRate={PROVIDER_BADGE_MOTION_RATE}
+        >{badge}</MetalText>
+      </Suspense>
+    </LazyLoadBoundary>
+  );
+}
+
 /** 按实际连接展示厂商身份，自定义连接使用名称缩写。 */
 export default function ProviderBadge({
   providerId,
@@ -70,6 +99,7 @@ export default function ProviderBadge({
     ? 'text-[var(--theme-text)]'
     : `border border-[var(--separator-color)] ${TONES[catalogId] || 'bg-[var(--brand-alpha-15)] text-[var(--brand-light)]'}`;
   const metalFallback = size === 'medium' ? <span className="text-[14px]">{badge}</span> : badge;
+  const metaso = catalogId === 'metaso';
 
   return (
     <span
@@ -78,20 +108,8 @@ export default function ProviderBadge({
       title={name}
       className={`inline-flex shrink-0 select-none items-center justify-center font-semibold leading-none tracking-wide ${SIZES[size]} ${tone}`}
     >
-      {appearance === 'metal' ? (
-        <LazyLoadBoundary label="模型厂商金属文字" errorFallback={metalFallback}>
-          <Suspense fallback={metalFallback}>
-            <MetalText
-              font={METAL_FONTS[size]}
-              color="var(--theme-text)"
-              preset={theme === 'light' ? 'silver' : 'chromatic'}
-              theme={theme}
-              strength={0.85}
-              paused
-            >{badge}</MetalText>
-          </Suspense>
-        </LazyLoadBoundary>
-      ) : badge}
+      {metaso ? <MetasoMark size={size} metal={appearance === 'metal'} theme={theme} /> : appearance === 'metal'
+        ? <ProviderMetalText badge={badge} size={size} theme={theme} fallback={metalFallback} /> : badge}
     </span>
   );
 }

@@ -96,6 +96,8 @@ export interface MetalFxProps extends Omit<HTMLAttributes<HTMLDivElement>, 'chil
    * @default false
    */
   paused?: boolean;
+  /** Shader time multiplier for this decoration. Defaults to the preset's original pace. */
+  motionRate?: number;
 
   /**
    * Optional explicit border radius (CSS px). When omitted, MetalFx reads the

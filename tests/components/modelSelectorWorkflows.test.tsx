@@ -90,6 +90,23 @@ function open(workflows: WorkflowDefinition[]) {
   return render(workflows);
 }
 
+it('uses the Metaso provider badge for the node list and the selected metallic pill', () => {
+  const groups: ModelGroup[] = [{ id: 'metaso', name: 'MetaSo', description: '', models: [
+    { value: 'general/metaso-happywan', label: 'HappyWan', provider: 'general', nodeTypes: ['ai-video'] },
+  ] }];
+  const renderMetaso = () => {
+    driver.stateIndex = 0;
+    driver.effectIndex = 0;
+    return all(ModelSelector({ nodeType: 'ai-video', configuredGroupsOverride: groups, appearance: 'pill',
+      selectedModel: 'general/metaso-happywan', selectedProvider: 'general', theme: 'light', onSelect: vi.fn() }));
+  };
+  const pill = renderMetaso();
+  expect(pill.find(({ type }) => type === 'badge')?.props).toMatchObject({ providerId: 'metaso', appearance: 'metal', theme: 'light' });
+  click(pill.find((element) => String(element.props.className).startsWith('model-selector-trigger'))!);
+  const group = menu(renderMetaso())?.groups.find(({ id }) => id === 'metaso');
+  expect((group?.icon as Element | undefined)?.props).toMatchObject({ providerId: 'metaso', appearance: 'default', size: 'small' });
+});
+
 beforeEach(() => {
   localStorage.clear();
   vi.useFakeTimers();

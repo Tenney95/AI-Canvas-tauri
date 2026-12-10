@@ -50,6 +50,7 @@ interface CreateInstanceOptions {
   opacityMul?: number;
   glowGain?: number;
   paused?: boolean;
+  motionRate?: number;
   scale?: number;
   onAfterFrame?: () => void;
   onComposite?: () => void;
@@ -74,6 +75,7 @@ export function createInstance(opts: CreateInstanceOptions): MetalFxInstance {
     glowGain: opts.glowGain ?? 1,
     visible: true,
     paused: opts.paused ?? false,
+    motionRate: opts.motionRate ?? 1,
     everCopied: false,
     frozen: null,
     dpr: typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
@@ -498,10 +500,10 @@ function uploadPresetUniforms(): void {
   SHARED.presetDirty = false;
 }
 
-function renderSharedFrame(now: number): void {
+function renderSharedFrame(now: number, motionRate: number): void {
   if (!SHARED) return;
   const { gl, uniforms, preset, glCanvas } = SHARED;
-  const t = ((now - SHARED.startMs - SHARED.pausedMs) / 1000) * preset.speed;
+  const t = ((now - SHARED.startMs - SHARED.pausedMs) / 1000) * preset.speed * motionRate;
 
   gl.viewport(0, 0, glCanvas.width, glCanvas.height);
   gl.clearColor(0, 0, 0, 0);
@@ -540,20 +542,25 @@ function tick(now: number): void {
   }
   lastFrameMs = now;
 
-  renderSharedFrame(now);
-
-  // The only readback: after the draw, before the frame is transferred away.
-  ensureGlowPixels();
-  if (SHARED.useOffscreen) {
-    SHARED.frameBitmap?.close();
-    SHARED.frameBitmap = (SHARED.glCanvas as OffscreenCanvas).transferToImageBitmap();
-  }
-
+  // Share one GPU draw per active pace. Render the normal clock last so all
+  // existing glow readback and any subsequent normal redraws keep their source.
+  const activeRates = new Set<number>();
   for (const inst of SHARED.instances) {
-    if (!inst.visible) continue;
-    if (inst.paused && inst.everCopied) continue;
-    copyShaderToInstance(inst);
-    inst.everCopied = true;
+    if (inst.visible && (!inst.paused || !inst.everCopied)) activeRates.add(inst.motionRate);
+  }
+  if (activeRates.delete(1)) activeRates.add(1);
+  for (const rate of activeRates) {
+    renderSharedFrame(now, rate);
+    if (rate === 1 || !activeRates.has(1)) ensureGlowPixels();
+    if (SHARED.useOffscreen) {
+      SHARED.frameBitmap?.close();
+      SHARED.frameBitmap = (SHARED.glCanvas as OffscreenCanvas).transferToImageBitmap();
+    }
+    for (const inst of SHARED.instances) {
+      if (inst.motionRate !== rate || !inst.visible || (inst.paused && inst.everCopied)) continue;
+      copyShaderToInstance(inst);
+      inst.everCopied = true;
+    }
   }
 
   // Every visible glow instance, every Nth tick. Round-robin (one instance

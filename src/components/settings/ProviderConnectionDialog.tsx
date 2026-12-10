@@ -7,6 +7,7 @@
 import { Icon } from '@iconify/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { MetasoMark } from '../shared/MetasoMark';
 import type {
   ApiProviderConfig,
   ChatApiProtocol,
@@ -1010,7 +1011,9 @@ export default function ProviderConnectionDialog({
                     setShowSandConnections(true);
                   } : () => chooseDefinition(item)}
                 >
-                  <span className={`provider-badge provider-badge--${item.id}`}>{item.badgeText}</span>
+                  <span className={`provider-badge provider-badge--${item.id}`}>
+                    {item.id === 'metaso' ? <MetasoMark size="large" /> : item.badgeText}
+                  </span>
                   <span className="provider-picker-copy">
                     <strong>{name}</strong>
                     <small>{description}</small>
