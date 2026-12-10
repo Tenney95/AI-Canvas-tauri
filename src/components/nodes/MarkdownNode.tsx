@@ -17,6 +17,7 @@ import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDeriva
 import MarkdownEditor, { type MarkdownSourceEditor } from '../shared/MarkdownEditor';
 import AnimatedButton from '../shared/AnimatedButton';
 import { useComfyDomImageSources } from '../../hooks/useComfyDomImageSources';
+import { useDeferredCanvasNodeBody } from '../../hooks/useDeferredCanvasNodeBody';
 import { textNodeHeight } from '../../utils/num';
 import ResizeHandle from './shared/ResizeHandle';
 import { useT } from '../../i18n';
@@ -39,6 +40,9 @@ function MarkdownNode({ id, data, selected }: { id: string; data: BaseNodeData; 
 
   // ── Fullscreen ──
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const { pending: previewPending, reveal: revealPreview } = useDeferredCanvasNodeBody(
+    id, Boolean(selected) || isFullscreen || viewMode === 'edit' || !data.output,
+  );
   const [saveStatus, setSaveStatus] = useState('编辑后自动保存');
   const contentEditActiveRef = useRef(false);
   const fullscreenEditorRef = useRef<MentionEditorHandle>(null);
@@ -333,7 +337,7 @@ function MarkdownNode({ id, data, selected }: { id: string; data: BaseNodeData; 
             <AnimatedButton
               type="button"
               className={`markdown-mode-btn${viewMode === 'preview' ? ' active' : ''}`}
-              onClick={(e) => { e.stopPropagation(); setViewMode('preview'); }}
+              onClick={(e) => { e.stopPropagation(); revealPreview(); setViewMode('preview'); }}
             >
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
@@ -375,9 +379,15 @@ function MarkdownNode({ id, data, selected }: { id: string; data: BaseNodeData; 
               placeholder={t('# Markdown 文档&#10;&#10;点击上方按钮上传 .md 文件，或直接在此编辑…').replaceAll('&#10;', '\n')}
             />
           ) : (
-            <div className="markdown-preview-area nowheel">
+            <div
+              className="markdown-preview-area nowheel"
+              aria-busy={previewPending ? true : undefined}
+              onPointerDown={previewPending ? (event) => {
+                if (event.button === 0) revealPreview();
+              } : undefined}
+            >
               {output ? (
-                <NodeBodyPreview value={output} markdown />
+                previewPending ? null : <NodeBodyPreview value={output} markdown />
               ) : (
                 <div className="node-preview-placeholder">
                   {t('暂无内容 — 切换到编辑模式开始写作')}

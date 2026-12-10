@@ -3,9 +3,11 @@ import type { ReactElement } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { BaseNodeData } from '../../src/types';
 import type { AssetTextSnapshot } from '../../src/services/fileService';
+import type { CanvasNodeLodRuntime } from '../../src/services/canvasNodeLodRuntime';
 
 const driver = vi.hoisted(() => ({
   upload: vi.fn(), read: vi.fn(), save: vi.fn(), binary: vi.fn(), missing: vi.fn(),
+  canvasRuntime: null as Pick<CanvasNodeLodRuntime, 'isInteracting' | 'enqueueDisplay'> | null,
   state: {
     currentProjectId: 'p' as string | null, projectLoadStatus: 'ready', switchingProjectName: null as string | null,
     isCreatingProject: false, isReturningToStartPage: false,
@@ -23,6 +25,7 @@ let effectIndex = 0;
 vi.mock('react', async (original) => ({
   ...await original<typeof import('react')>(),
   memo: <T,>(component: T) => component,
+  useContext: () => driver.canvasRuntime,
   useState: <T,>(initial: T | (() => T)) => {
     const index = stateIndex++;
     if (!(index in values)) values[index] = typeof initial === 'function' ? (initial as () => T)() : initial;
@@ -68,6 +71,7 @@ vi.mock('../../src/hooks/useComfyDomImageSources', () => ({ useComfyDomImageSour
 vi.mock('../../src/utils/renderMarkdown', () => ({ renderMarkdown: (content: string) => content }));
 
 import MarkdownNode from '../../src/components/nodes/MarkdownNode';
+import { NodeBodyPreview } from '../../src/components/nodes/shared/NodeBodyMentionEditor';
 import { cancelProjectCanvasDerivations } from '../../src/services/canvasDerivationGuard';
 
 type Element = ReactElement<Record<string, unknown> & { children?: unknown }>;
@@ -115,6 +119,7 @@ function deferred<T>() {
 }
 beforeEach(() => {
   values.length = effects.length = pending.length = 0;
+  driver.canvasRuntime = null;
   driver.state.currentProjectId = 'p'; driver.state.projectLoadStatus = 'ready'; driver.state.switchingProjectName = null;
   driver.state.isCreatingProject = driver.state.isReturningToStartPage = false;
   driver.state.selectedNodeIds = ['md'];
@@ -139,6 +144,73 @@ afterEach(() => {
   effects.forEach((effect) => effect.cleanup?.());
   vi.useRealTimers();
   cancelProjectCanvasDerivations('p'); cancelProjectCanvasDerivations('other');
+});
+
+function renderDuringCanvasGesture() {
+  const cancel = vi.fn();
+  const enqueueDisplay = vi.fn((_key: object, _show: () => void, _nodeId?: string) => cancel);
+  driver.canvasRuntime = { isInteracting: () => true, enqueueDisplay };
+  driver.state.selectedNodeIds = [];
+  render();
+  return { cancel, enqueueDisplay };
+}
+
+function inlinePreview() {
+  return find((element) => element.props.className === 'markdown-preview-area nowheel');
+}
+
+function hasInlinePreviewBody() {
+  return elements(inlinePreview().props.children).some((element) => Object.is(element.type, NodeBodyPreview));
+}
+
+it('Markdown 手势进屏时只保留预览区，显示队列恢复后预览不会再次隐藏', () => {
+  const { enqueueDisplay } = renderDuringCanvasGesture();
+  expect(inlinePreview().props['aria-busy']).toBe(true);
+  expect(hasInlinePreviewBody()).toBe(false);
+  expect(driver.read).toHaveBeenCalledWith(oldPath);
+  expect(enqueueDisplay).toHaveBeenCalledTimes(1);
+  expect(enqueueDisplay.mock.calls[0]?.[2]).toBe('md');
+  enqueueDisplay.mock.calls[0]?.[1]();
+  render();
+  expect(hasInlinePreviewBody()).toBe(true);
+  expect(inlinePreview().props['aria-busy']).toBeUndefined();
+  render();
+  expect(hasInlinePreviewBody()).toBe(true);
+  expect(enqueueDisplay).toHaveBeenCalledTimes(1);
+});
+
+it('Markdown 排队时明确切换预览立即显示正文，取消原队列任务', () => {
+  const { cancel, enqueueDisplay } = renderDuringCanvasGesture();
+  const previewButton = find((element) => element.props.className === 'markdown-mode-btn active');
+  (previewButton.props.onClick as (event: unknown) => void)({ stopPropagation() {} });
+  render();
+  expect(hasInlinePreviewBody()).toBe(true);
+  expect(inlinePreview().props['aria-busy']).toBeUndefined();
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(enqueueDisplay).toHaveBeenCalledTimes(1);
+});
+
+it('Markdown 被选中时立即显示排队中的正文，取消选中后继续显示', () => {
+  const { cancel, enqueueDisplay } = renderDuringCanvasGesture();
+  driver.state.selectedNodeIds = ['md'];
+  render();
+  expect(hasInlinePreviewBody()).toBe(true);
+  driver.state.selectedNodeIds = [];
+  render();
+  expect(hasInlinePreviewBody()).toBe(true);
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(enqueueDisplay).toHaveBeenCalledTimes(1);
+});
+
+it('Markdown 切换画布时释放旧画布排队中的预览任务', () => {
+  const { cancel } = renderDuringCanvasGesture();
+  const enqueueDisplay = vi.fn(() => () => {});
+  driver.state.currentProjectId = 'other';
+  driver.canvasRuntime = { isInteracting: () => false, enqueueDisplay };
+  render();
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(enqueueDisplay).not.toHaveBeenCalled();
+  expect(hasInlinePreviewBody()).toBe(true);
 });
 
 it('单选 Markdown 时显示文本工具栏，多选或选中其他节点时隐藏', () => {

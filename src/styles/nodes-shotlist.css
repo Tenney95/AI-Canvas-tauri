@@ -252,6 +252,11 @@
   font-size: var(--ui-font-input);
 }
 
+.shotlist-node .shot-content-editor {
+  /* Limit repainting when an inline cell restores its editor. */
+  contain: layout paint;
+}
+
 .shot-content-editor .prompt-editor {
   min-height: 52px;
   max-height: 52px;

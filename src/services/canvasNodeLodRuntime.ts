@@ -80,6 +80,7 @@ export function createCanvasNodeLodRuntime(initialZoom = 1, clock?: CanvasDispla
 
   return {
     isFar: () => far,
+    isInteracting: () => interacting,
     isPinned: (id: string) => (entries.get(id)?.pins.size ?? 0) > 0,
     getRepresentationRevision: () => representationRevision,
     subscribeRepresentation(listener: () => void) {
