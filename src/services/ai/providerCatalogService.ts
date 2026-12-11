@@ -50,6 +50,7 @@ import { assertImageModelCapability, isModelProtocolPresetId } from './modelCapa
 import { parseModelExecutionProtocol, validateModelExecutionProtocol } from './modelProtocolValidation';
 import { comparableProtocol } from './modelProtocol';
 import { CCC_BANANA_MODEL_IDS, filterCccGroupModels } from './cccProviderGroups';
+import { CCC_VIDEO_MODEL_MANIFEST } from './providers/cccVideoModelManifest';
 import { filterRelayonGroupPricing } from './relayonProviderGroups';
 import { getImageCapabilityTemplate, type ImageCapabilityTemplateId } from './modelCapabilityTemplates';
 import {
@@ -450,6 +451,7 @@ const CCCAPI_MODEL_MANIFEST: readonly ProviderModelSelection[] = [
     imageReferenceRequestMode: 'edits-multipart',
   },
   { id: 'gpt-image-1', name: 'GPT Image 1', category: 'image', provider: 'cccapi', description: 'OpenAI 兼容图片生成模型（上一代）' },
+  ...CCC_VIDEO_MODEL_MANIFEST,
 ];
 
 const SORA2U_HIDDEN_MODEL_IDS = [
@@ -1342,6 +1344,9 @@ function mergeRemoteCatalogMetadata(
     if (remote.category !== fallback.category) {
       return fallback.executionProfile ? { ...fallback, provider: remote.provider } : remote;
     }
+    // CCC 目录决定当前 Key 可用的模型，视频档位由已核实的通道合同提供。
+    const cccVideoCapability = catalogId === 'cccapi' && remote.category === 'video'
+      ? CCC_VIDEO_MODEL_MANIFEST.find(({ id }) => id === remote.id)?.videoCapability : undefined;
     return {
       ...fallback,
       ...remote,
@@ -1354,9 +1359,9 @@ function mergeRemoteCatalogMetadata(
         ? { ...fallback.imageCapability, ...definedCatalogFields(remote.imageCapability ?? {}),
           ...mergeCatalogPromptLimits(remote.imageCapability ?? {}, fallback.imageCapability ?? {}) }
         : undefined,
-      videoCapability: remote.videoCapability || fallback.videoCapability
+      videoCapability: cccVideoCapability ?? (remote.videoCapability || fallback.videoCapability
         ? mergeCatalogVideoCapability(remote.videoCapability ?? {}, fallback.videoCapability ?? {})
-        : undefined,
+        : undefined),
     };
   });
 }

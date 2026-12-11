@@ -21,6 +21,9 @@ const CANCELLED: &str = "万象视频上传已取消";
 const NETWORK: &str = "万象视频提交连接中断，请先核对平台任务记录";
 const CHUNK: usize = 256 * 1024;
 const IDLE: Duration = Duration::from_secs(600);
+const CCC_ORIGIN: &str = "https://cccapi.cn";
+const CCC_ENDPOINT: &str = "https://cccapi.cn/v1/videos/references/generations";
+const CCC_MAX_BODY: u64 = 64 * 1024 * 1024;
 const MAX_RESPONSE: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
@@ -355,7 +358,13 @@ pub async fn prepare_relayon_video_upload(app: AppHandle, webview: Webview, requ
     if sources.is_empty() { return Err(INVALID.into()); }
     let asset_upload = sand_origin.is_some();
     let beatapi = sand_origin.as_deref() == Some("https://api.beatapi.io");
-    if asset_upload && (!matches!(sand_origin.as_deref(), Some("https://api.sand.ai" | "https://api.sandai.cn" | "https://api.beatapi.io"))
+    let ccc = sand_origin.as_deref() == Some(CCC_ORIGIN);
+    if ccc && (sources.len() > 12 || sources.iter().any(|s| s.path.is_none() || s.remote_url.is_some())
+        || [(Kind::Image, 9), (Kind::Video, 3), (Kind::Audio, 3)].into_iter()
+            .any(|(kind, limit)| sources.iter().filter(|source| source.kind == kind).count() > limit)) {
+        return Err("CCC H3 本地参考素材数量或来源无效".into());
+    }
+    if asset_upload && !ccc && (!matches!(sand_origin.as_deref(), Some("https://api.sand.ai" | "https://api.sandai.cn" | "https://api.beatapi.io"))
         || sources.len() != 1 || sources[0].remote_url.is_some()) {
         return Err("视频素材上传参数无效".into());
     }
@@ -364,7 +373,13 @@ pub async fn prepare_relayon_video_upload(app: AppHandle, webview: Webview, requ
         let mut files = Vec::with_capacity(sources.len());
         for source in sources {
             let mut snapshot = Snapshot::new(&source)?;
-            if beatapi {
+            if ccc {
+                snapshot.byte_limit = match source.kind {
+                    Kind::Image => 30 * 1024 * 1024,
+                    Kind::Video => 50 * 1024 * 1024,
+                    Kind::Audio => 15 * 1024 * 1024,
+                };
+            } else if beatapi {
                 snapshot.byte_limit = match source.kind {
                     Kind::Video => 100_000_000,
                     Kind::Image | Kind::Audio => 50_000_000,
@@ -381,6 +396,9 @@ pub async fn prepare_relayon_video_upload(app: AppHandle, webview: Webview, requ
                 (None, Some(url)) => copy_remote(url, &mut snapshot, &session).await?,
                 (None, None) => {},
                 _ => return Err(INVALID.to_string()),
+            }
+            if ccc && files.iter().map(|file: &Snapshot| file.bytes).sum::<u64>() + snapshot.bytes >= CCC_MAX_BODY {
+                return Err("CCC H3 本地参考素材总量超过 64 MiB".into());
             }
             files.push(snapshot);
         }
@@ -444,7 +462,7 @@ struct Multipart {
 }
 
 impl Multipart {
-    fn build(parts: Vec<Part>, files: &[FileInfo], boundary: &str, sand: bool) -> Result<Self, String> {
+    fn build(parts: Vec<Part>, files: &[FileInfo], boundary: &str, sand: bool, ccc: bool) -> Result<Self, String> {
         let mut form = Self { segments: VecDeque::new(), length: 0 };
         let mut used = vec![false; files.len()];
         for part in parts {
@@ -459,7 +477,7 @@ impl Multipart {
                 Part::File { name, file_index, filename } => {
                     let info = files.get(file_index).ok_or(INVALID)?;
                     let kind = info.mime_type.split('/').next().ok_or(INVALID)?;
-                    if !(if sand { name == "file" } else { name == kind || name == format!("{kind}s") }) || filename.is_empty()
+                    if !(if ccc { name == format!("file_{file_index}") && !used[file_index] } else if sand { name == "file" } else { name == kind || name == format!("{kind}s") }) || filename.is_empty()
                         || !filename.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
                         return Err(INVALID.into());
                     }
@@ -506,11 +524,69 @@ impl UploadBody {
     }
 }
 
+fn valid_ccc_request(parts: &[Part], infos: &[FileInfo]) -> bool {
+    if infos.is_empty() || parts.len() != infos.len() + 2
+        || !matches!(parts.first(), Some(Part::Text { name, value }) if name == "model" && value == "MiniMax-H3")
+        || !parts[2..].iter().enumerate().all(|(index, part)|
+            matches!(part, Part::File { name, file_index, .. } if *file_index == index && name == &format!("file_{index}"))) {
+        return false;
+    }
+    let Some(Part::Text { name, value }) = parts.get(1) else { return false; };
+    if name != "request" || value.len() > 64 * 1024 { return false; }
+    let Ok(serde_json::Value::Object(request)) = serde_json::from_str(value) else { return false; };
+    if request.get("model").and_then(serde_json::Value::as_str) != Some("MiniMax-H3")
+        || request.keys().any(|key| !matches!(key.as_str(), "model" | "prompt" | "duration" | "aspect_ratio" | "resolution"
+            | "image" | "last_frame" | "reference_images" | "metaso_reference_videos" | "metaso_reference_audios")) {
+        return false;
+    }
+    let mut used = vec![false; infos.len()];
+    let mut check = |reference: Option<&str>, kind: &str| {
+        let Some(reference) = reference else { return false; };
+        if let Some(token) = reference.strip_prefix("ccc-ref:") {
+            let Ok(index) = token.parse::<usize>() else { return false; };
+            if token != index.to_string() || index >= infos.len() || used[index]
+                || !infos[index].mime_type.starts_with(&format!("{kind}/")) { return false; }
+            used[index] = true;
+            true
+        } else {
+            reqwest::Url::parse(reference).is_ok_and(|url| url.scheme() == "https" && url.username().is_empty()
+                && url.password().is_none() && url.fragment().is_none())
+        }
+    };
+    for field in ["image", "last_frame"] {
+        if let Some(image) = request.get(field) {
+            if !image.as_object().is_some_and(|object| object.len() == 1)
+                || !check(image.get("url").and_then(serde_json::Value::as_str), "image") { return false; }
+        }
+    }
+    for (field, kind) in [("reference_images", "image"), ("metaso_reference_videos", "video"),
+        ("metaso_reference_audios", "audio")] {
+        if let Some(value) = request.get(field) {
+            let Some(items) = value.as_array() else { return false; };
+            for item in items {
+                let reference = if kind == "image" {
+                    if !item.as_object().is_some_and(|object| object.len() == 1) { return false; }
+                    item.get("url").and_then(serde_json::Value::as_str)
+                } else { item.as_str() };
+                if !check(reference, kind) { return false; }
+            }
+        }
+    }
+    used.into_iter().all(|value| value)
+}
+
 async fn submit(url: String, headers: Vec<(String, String)>, parts: Vec<Part>, files: Vec<Snapshot>,
     infos: &[FileInfo], session: Arc<Session>) -> Result<Response, String> {
     let asset_upload = session.sand_origin.is_some();
     let beatapi = session.sand_origin.as_deref() == Some("https://api.beatapi.io");
-    if let Some(origin) = &session.sand_origin {
+    let ccc = session.sand_origin.as_deref() == Some(CCC_ORIGIN);
+    if ccc {
+        if url != CCC_ENDPOINT || !valid_ccc_request(&parts, infos)
+            || infos.iter().any(|info| !matches!(info.mime_type.as_str(), "image/jpeg" | "image/png" | "image/webp"
+                | "image/heic" | "image/heif" | "video/mp4" | "video/quicktime" | "audio/wav" | "audio/mpeg")) {
+            return Err("CCC H3 文件表单或提交地址无效".into());
+        }
+    } else if let Some(origin) = &session.sand_origin {
         let path = if beatapi { "/v1/files" } else { "/v1/assets" };
         if url != format!("{origin}{path}") || parts.len() != 1 || infos.len() != 1
             || !matches!(&parts[0], Part::File { name, file_index: 0, .. } if name == "file")
@@ -524,15 +600,23 @@ async fn submit(url: String, headers: Vec<(String, String)>, parts: Vec<Part>, f
         }
     } else if !endpoint(&url) { return Err("万象文件上传地址无效".into()); }
     let boundary = format!("ai-canvas-{}", random_token()?);
-    let form = Multipart::build(parts, infos, &boundary, asset_upload)?;
+    let form = Multipart::build(parts, infos, &boundary, asset_upload, ccc)?;
+    if ccc && form.length > CCC_MAX_BODY { return Err("CCC H3 文件表单超过 64 MiB".into()); }
     if asset_upload && form.length > 201_048_576 { return Err("视频素材上传请求超过上限".into()); }
-    let network = if asset_upload { "素材上传连接中断，请核对素材上传状态后再试" } else { NETWORK };
+    let network = if ccc { "CCC H3 提交连接中断，请核对原任务，不要重投。" } else if asset_upload { "素材上传连接中断，请核对素材上传状态后再试" } else { NETWORK };
     // 使用单次不可重放的请求。服务商若要求跳转，由调用方核对这次的任务状态。
     let builder = reqwest::Client::builder().https_only(true).user_agent("AI-Canvas/0.1").redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never()).connect_timeout(Duration::from_secs(20));
     let client = if asset_upload { builder.timeout(Duration::from_secs(600)) } else { builder }
         .build().map_err(|_| network)?;
     let mut request = client.post(url);
+    let ccc_key = if ccc {
+        let mut keys = headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("authorization"));
+        let key = keys.next().and_then(|(_, value)| value.strip_prefix("Bearer "))
+            .filter(|key| !key.is_empty() && !key.chars().any(char::is_whitespace));
+        if keys.next().is_some() || key.is_none() { return Err("CCC H3 当前视频分组凭据无效".into()); }
+        key.map(str::to_owned)
+    } else { None };
     for (name, value) in headers {
         match name.to_ascii_lowercase().as_str() {
             "authorization" | "accept" => { request = request.header(name, value); }
@@ -550,8 +634,10 @@ async fn submit(url: String, headers: Vec<(String, String)>, parts: Vec<Part>, f
         .header(reqwest::header::CONTENT_LENGTH, form.length)
         .body(reqwest::Body::wrap_stream(stream)).send().await.map_err(|_| network)?;
     let status = response.status().as_u16();
-    let headers = ["content-type", "retry-after"].iter().filter_map(|&key| response.headers().get(key)
-        .and_then(|value| value.to_str().ok()).map(|value| (key.to_owned(), value.to_owned()))).collect();
+    let headers = if ccc { vec![("content-type".into(), "application/json".into())] } else {
+        ["content-type", "retry-after"].iter().filter_map(|&key| response.headers().get(key)
+            .and_then(|value| value.to_str().ok()).map(|value| (key.to_owned(), value.to_owned()))).collect()
+    };
     let mut bytes = Vec::new();
     let limit = if asset_upload { 32 * 1024 } else { MAX_RESPONSE };
     while let Some(chunk) = response.chunk().await.map_err(|_| network)? {
@@ -559,7 +645,16 @@ async fn submit(url: String, headers: Vec<(String, String)>, parts: Vec<Part>, f
         bytes.extend_from_slice(&chunk);
         session.touch();
     }
-    let body = if beatapi {
+    let body = if ccc {
+        if (200..300).contains(&status) {
+            let payload: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| "CCC H3 未返回有效原任务回执")?;
+            let id = payload.get("request_id").and_then(serde_json::Value::as_str)
+                .filter(|id| !id.is_empty() && id.len() <= 160 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                    && ccc_key.as_ref().is_none_or(|key| !id.contains(key.as_str())))
+                .ok_or("CCC H3 未返回有效原任务 ID，请核对平台记录")?;
+            serde_json::json!({ "request_id": id }).to_string()
+        } else { String::new() }
+    } else if beatapi {
         if (200..300).contains(&status) {
             let payload: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| "BeatAPI 上传未返回有效 JSON")?;
             let url = payload.pointer("/data/url").and_then(serde_json::Value::as_str)
@@ -619,6 +714,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ccc_accepts_only_bound_dense_file_slots() {
+        let file = FileInfo { sha256: "0".repeat(64), bytes: 100, mime_type: "image/png".into() };
+        let form = |request: &str, name: &str| vec![
+            Part::Text { name: "model".into(), value: "MiniMax-H3".into() },
+            Part::Text { name: "request".into(), value: request.into() },
+            Part::File { name: name.into(), file_index: 0, filename: "reference".into() },
+        ];
+        let correct = r#"{"model":"MiniMax-H3","image":{"url":"ccc-ref:0"}}"#;
+        assert!(valid_ccc_request(&form(correct, "file_0"), std::slice::from_ref(&file)));
+        for invalid in [
+            r#"{"model":"other","image":{"url":"ccc-ref:0"}}"#,
+            r#"{"model":"MiniMax-H3","image":{"url":"ccc-ref:1"}}"#,
+            r#"{"model":"MiniMax-H3","metaso_reference_videos":["ccc-ref:0"]}"#,
+            r#"{"model":"MiniMax-H3","image":{"url":"ccc-ref:0"},"last_frame":{"url":"ccc-ref:0"}}"#,
+        ] {
+            assert!(!valid_ccc_request(&form(invalid, "file_0"), std::slice::from_ref(&file)));
+        }
+        assert!(!valid_ccc_request(&form(correct, "file_1"), &[file]));
+    }
+
+    #[test]
     fn submission_stays_on_official_video_endpoints() {
         assert!(endpoint("https://api.relayonapi.com/v1/videos"));
         assert!(endpoint("https://relayonapi.com/v1/videos"));
@@ -651,7 +767,7 @@ mod tests {
         assert_eq!(info.mime_type, "image/gif");
         let picture = || Part::File { name: "images".into(), file_index: 0, filename: "one.gif".into() };
         let form = Multipart::build(vec![Part::Text { name: "prompt".into(), value: "test".into() },
-            picture(), picture()], &[info], "fixture", false).unwrap();
+            picture(), picture()], &[info], "fixture", false, false).unwrap();
         let mut wire = UploadBody { segments: form.segments, files: vec![file] };
         let mut received = Vec::new();
         while let Some(bytes) = wire.next().await.unwrap() { received.extend(bytes); }
@@ -666,9 +782,9 @@ mod tests {
     fn file_parts_bind_to_media_kinds_and_fit_beyond_old_proxy_budget() {
         let info = FileInfo { mime_type: "video/mp4".into(), bytes: 5_000_000_000, sha256: "a".repeat(64) };
         let part = |name: &str, filename: &str| Part::File { name: name.into(), file_index: 0, filename: filename.into() };
-        assert!(Multipart::build(vec![part("video", "ref.mp4")], std::slice::from_ref(&info), "fixture", false).unwrap().length > info.bytes);
-        assert!(Multipart::build(vec![part("audio", "wrong.mp4")], std::slice::from_ref(&info), "fixture", false).is_err());
-        assert!(Multipart::build(vec![part("video", "bad\r\nx.mp4")], &[info], "fixture", false).is_err());
+        assert!(Multipart::build(vec![part("video", "ref.mp4")], std::slice::from_ref(&info), "fixture", false, false).unwrap().length > info.bytes);
+        assert!(Multipart::build(vec![part("audio", "wrong.mp4")], std::slice::from_ref(&info), "fixture", false, false).is_err());
+        assert!(Multipart::build(vec![part("video", "bad\r\nx.mp4")], &[info], "fixture", false, false).is_err());
         assert!(media_mime(Kind::Image, b"arbitrary contents", Some("image/png")).is_err());
     }
 }

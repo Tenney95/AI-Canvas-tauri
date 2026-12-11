@@ -16,6 +16,7 @@ import { readModelProtocolFirstScalar, readModelProtocolPathValues, readModelPro
 import { GOOGLE_NANO_BANANA_3_LAYER_MODE } from './providers/googleModelManifest';
 import {
   ensureSuccessfulRawResponse,
+  ModelProtocolHttpError,
   fetchSameOriginResultUrls,
   normalizeBase64Result,
   readJsonResponse,
@@ -160,23 +161,46 @@ export function prepareRelayonVideoSubmission(options: SubmitModelProtocolOption
   if (!options.relayonUpload) throw new Error('万象视频上传缺少已准备的文件');
   const protocol = parseModelExecutionProtocol(options.protocol);
   const { submit, auth } = protocol;
-  if (submit.method !== 'POST' || submit.bodyEncoding !== 'multipart') throw new Error('万象视频上传需要文件表单');
+  const ccc = options.relayonUpload.transport === 'ccc-h3';
+  if (submit.method !== 'POST' || (!ccc && submit.bodyEncoding !== 'multipart')) throw new Error('万象视频上传需要文件表单');
   assertModelProtocolApiKey(auth, options.apiKey);
   const renderedBody = renderRequestBody(submit, options.variables);
   if (!isRecord(renderedBody)) throw new Error('万象视频上传缺少表单字段');
-  const url = buildSameOriginUrl(options.baseUrl, submit, options.variables);
+  const originalUrl = buildSameOriginUrl(options.baseUrl, submit, options.variables);
+  if (ccc && (originalUrl !== 'https://cccapi.cn/v1/videos/generations'
+    || protocol.mode !== 'async' || protocol.response.taskIdPath !== 'request_id'
+    || auth?.type !== 'bearer' || (auth.prefix ?? 'Bearer ') !== 'Bearer ')) {
+    throw new Error('CCC H3 本地参考只支持官方视频分组协议');
+  }
+  const url = ccc ? 'https://cccapi.cn/v1/videos/references/generations' : originalUrl;
   const init = buildRequestInit(submit, auth, options.apiKey, options.variables, undefined, options.signal, options.idempotencyKey);
   const built = { protocol, url: applyQueryAuthentication(url, auth, options.apiKey), init, renderedBody };
   return { renderedBody, submit: () => submitBuiltModelProtocol(options, built) };
 }
 
-export async function submitModelProtocol(options: SubmitModelProtocolOptions): Promise<SubmittedModelProtocol> {
+type CccOperationalSubmit = SubmitModelProtocolOptions & { cccOperationId?: string };
+
+export async function submitModelProtocol(options: CccOperationalSubmit): Promise<SubmittedModelProtocol> {
   if (options.relayonUpload) return prepareRelayonVideoSubmission(options).submit();
-  return submitBuiltModelProtocol(options, buildModelProtocolRequest(options));
+  const built = buildModelProtocolRequest(options);
+  if (options.cccOperationId !== undefined) {
+    if (built.url !== 'https://cccapi.cn/v1/metaso/videos/generations' || built.init.method !== 'POST'
+      || !options.sensitive || !/^[A-Za-z0-9_-]{1,160}$/.test(options.cccOperationId)) {
+      throw new Error('CCC 秘塔原生视频请求目标不匹配；本次未提交');
+    }
+    const headers = new Headers(built.init.headers);
+    headers.set('X-CCC-Operation-Key', options.cccOperationId);
+    built.init.headers = headers;
+  }
+  return submitBuiltModelProtocol(options, built);
 }
 
-async function submitBuiltModelProtocol(options: SubmitModelProtocolOptions, built: BuiltModelProtocolRequest): Promise<SubmittedModelProtocol> {
+async function submitBuiltModelProtocol(options: CccOperationalSubmit, built: BuiltModelProtocolRequest): Promise<SubmittedModelProtocol> {
   const protocol = built.protocol;
+  const cccMetasoV2 = built.url === 'https://cccapi.cn/v1/metaso/videos/generations'
+    && built.init.method === 'POST' && options.sensitive
+    && typeof options.cccOperationId === 'string'
+    && new Headers(built.init.headers).get('X-CCC-Operation-Key') === options.cccOperationId;
   const sand = sandTaskRequest(built.url, built.init.method);
   const gateway = protocol.poll?.magiGateway === true ? magiGatewayTaskRequest(built.url, built.init.method)?.gateway : undefined;
   if (protocol.poll?.magiGateway === true && (!gateway || protocol.mode !== 'async'
@@ -205,7 +229,7 @@ async function submitBuiltModelProtocol(options: SubmitModelProtocolOptions, bui
   if (options.relayonUpload && built.renderedBody !== undefined) {
     if (requestDebug) logAiRequest(built.url, built.init, 'Model Protocol', requestDebug);
     response = await options.relayonUpload.submit(built.url, built.init, built.renderedBody, options.signal);
-  } else if (sand || gateway) {
+  } else if (sand || gateway || cccMetasoV2) {
     response = await corsSafeFetch(built.url, { ...built.init, redirect: 'error', credentials: 'omit',
       signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000) },
     { sensitive: true, ...(gateway ? { magiGateway: true } : {}) });
@@ -213,6 +237,14 @@ async function submitBuiltModelProtocol(options: SubmitModelProtocolOptions, bui
     response = await (options.sensitive ? corsSafeFetch(built.url, built.init, { sensitive: true })
       : requestDebug ? corsSafeFetch(built.url, built.init, { debug: requestDebug })
         : corsSafeFetch(built.url, built.init));
+  }
+  if (cccMetasoV2 && !response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    const refused = [400, 401, 403, 404, 413, 422].includes(response.status);
+    throw new ModelProtocolHttpError(response.status, refused
+      ? 'CCC 秘塔原生视频没有受理本次任务（HTTP ' + response.status + '）；请检查通道、报价格位或接口版本。'
+      : 'CCC 秘塔原生视频未返回可确认的任务回执（HTTP ' + response.status + '）；不要重新提交，请先核对原任务。',
+    undefined, refused);
   }
   const responseConfig = protocol.response;
 

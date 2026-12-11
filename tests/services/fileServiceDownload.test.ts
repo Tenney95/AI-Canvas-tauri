@@ -433,8 +433,11 @@ describe('downloadUrlAndSave', () => {
     expect(JSON.stringify(access)).not.toContain('current-fixture');
   });
 
-  it('hands a protected video over 64 MiB to the native writer and uses only the local file as its source', async () => {
-    const access = { providerConfigId: 'relayon-fixture', origin: 'https://api.relayonapi.com', auth: { type: 'bearer' as const } };
+  it.each([
+    ['relayon-fixture', 'https://api.relayonapi.com'],
+    ['ccc-video-fixture', 'https://cccapi.cn'],
+  ])('streams protected video over 64 MiB and keeps a local source for %s', async (providerConfigId, origin) => {
+    const access = { providerConfigId, origin, auth: { type: 'bearer' as const } };
     const url = `${access.origin}/v1/videos/original-task/content`;
     const downloadAccess = { origin: access.origin, headers: { Authorization: 'Bearer native-fixture-only' } };
     const filePath = '/project/data/成片.mp4';

@@ -5,6 +5,49 @@ import { bytePartsToBase64, getMimeType, isTauriEnv } from '../../fs/core';
 import { sha256BytesHex } from '../../mediaDataUrl';
 import { getMediaReferenceUrl } from '../connectedReferenceMedia';
 
+export const CCC_VIDEO_REFERENCE_ORIGIN = 'https://cccapi.cn';
+export const CCC_VIDEO_REFERENCE_ENDPOINT = CCC_VIDEO_REFERENCE_ORIGIN + '/v1/videos/references/generations';
+const CCC_H3 = 'MiniMax-H3';
+
+export async function assertCccVideoReferenceCapability(apiKey: string, signal?: AbortSignal): Promise<void> {
+  if (!isTauriEnv()) throw new Error('CCC H3 本地参考素材仅支持桌面应用');
+  const deadline = AbortSignal.timeout(10_000);
+  const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const unsupported = '当前 CCC 视频连接未启用本地参考上传，请检查视频分组权限或改用公网 HTTPS 素材。';
+  try {
+    const { corsSafeFetch } = await import('../httpTransport');
+    const response = await corsSafeFetch(CCC_VIDEO_REFERENCE_ORIGIN + '/v1/videos/references/capabilities', {
+      method: 'GET', headers: { Authorization: 'Bearer ' + apiKey, Accept: 'application/json', 'Cache-Control': 'no-store' },
+      cache: 'no-store', redirect: 'error', credentials: 'omit', signal: active,
+    }, { sensitive: true });
+    if (response.status !== 200 || !/^application\/json(?:;|$)/i.test(response.headers.get('content-type') ?? '')
+      || !/\bno-store\b/i.test(response.headers.get('cache-control') ?? '') || !response.body) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error(unsupported);
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let text = '', bytes = 0;
+    try {
+      for (;;) {
+        const item = await reader.read();
+        if (item.done) break;
+        bytes += item.value.byteLength;
+        if (bytes > 1024) throw new Error(unsupported);
+        text += decoder.decode(item.value, { stream: true });
+      }
+      const value = JSON.parse(text + decoder.decode()) as { version?: unknown; model?: unknown } | null;
+      if (!value || value.version !== 1 || value.model !== CCC_H3 || Object.keys(value).length !== 2) throw new Error(unsupported);
+    } finally {
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+  } catch {
+    signal?.throwIfAborted();
+    throw new Error(unsupported);
+  }
+}
+
 type UploadPart = { name: string; value: string } | { name: string; fileIndex: number; filename: string };
 interface FileInfo { bytes: number; mimeType: string; sha256: string }
 interface Source {
@@ -18,6 +61,7 @@ interface Source {
 
 export interface PreparedRelayonVideoUpload {
   references: MediaReference[];
+  transport?: 'ccc-h3';
   fingerprint(renderedBody: ProtocolJsonValue): Promise<string>;
   submit(url: string, init: RequestInit, renderedBody: ProtocolJsonValue, signal?: AbortSignal): Promise<Response>;
   release(): Promise<void>;
@@ -130,9 +174,45 @@ function uploadParts(body: ProtocolJsonValue, markerIndexes: Map<string, number>
   return parts;
 }
 
+function cccUploadParts(body: ProtocolJsonValue, indexes: Map<string, number>): UploadPart[] {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || body.model !== CCC_H3) {
+    throw new Error('CCC H3 文件表单缺少有效请求');
+  }
+  const wire = { ...body };
+  const used = new Set<number>();
+  const marker = (value: ProtocolJsonValue): ProtocolJsonValue => {
+    const index = typeof value === 'string' ? indexes.get(value) : undefined;
+    if (index === undefined) return value;
+    if (used.has(index)) throw new Error('CCC H3 暂不支持将同一个本地文件用于多个参考位置');
+    used.add(index);
+    return 'ccc-ref:' + index;
+  };
+  const image = (value: ProtocolJsonValue): ProtocolJsonValue => (
+    value && typeof value === 'object' && !Array.isArray(value) && typeof value.url === 'string'
+      ? { ...value, url: marker(value.url) } : value
+  );
+  for (const field of ['image', 'last_frame'] as const) if (wire[field] !== undefined) wire[field] = image(wire[field]);
+  if (Array.isArray(wire.reference_images)) wire.reference_images = wire.reference_images.map(image);
+  for (const field of ['metaso_reference_videos', 'metaso_reference_audios'] as const) {
+    const list = wire[field];
+    if (Array.isArray(list)) wire[field] = list.map(marker);
+  }
+  if (used.size !== indexes.size || !used.size) throw new Error('CCC H3 本地参考位置与文件不匹配');
+  const request = JSON.stringify(wire);
+  if (new TextEncoder().encode(request).byteLength > 64 * 1024) throw new Error('CCC H3 请求内容超过 64 KiB');
+  return [
+    { name: 'model', value: CCC_H3 }, { name: 'request', value: request },
+    ...Array.from({ length: used.size }, (_, index) => ({ name: 'file_' + index, fileIndex: index, filename: 'reference-' + index })),
+  ];
+}
+
 export async function prepareRelayonVideoUpload(references: readonly MediaReference[], signal?: AbortSignal,
   assetOrigin?: string): Promise<PreparedRelayonVideoUpload | undefined> {
   signal?.throwIfAborted();
+  const ccc = assetOrigin === CCC_VIDEO_REFERENCE_ORIGIN;
+  if (ccc && references.some((ref) => !localMediaUrlToPath(getMediaReferenceUrl(ref)))) {
+    throw new Error('CCC H3 只能暂存明确选中的本机文件');
+  }
   const fileKinds = new Set(references.filter((ref) => !isRemoteMediaUrl(getMediaReferenceUrl(ref))).map((ref) => ref.kind));
   if (!fileKinds.size) return;
   const sources: Source[] = [];
@@ -188,6 +268,12 @@ export async function prepareRelayonVideoUpload(references: readonly MediaRefere
         || !/^[a-f0-9]{64}$/.test(file.sha256) || mediaType(sources[i], file.mimeType) !== file.mimeType)) {
         throw new Error('万象参考文件没有完整的内容摘要');
       }
+      if (ccc && (sealed.some(({ mimeType }) => ![
+        'image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif',
+        'video/mp4', 'video/quicktime', 'audio/wav', 'audio/mpeg',
+      ].includes(mimeType)) || sealed.reduce((sum, file) => sum + file.bytes, 0) >= 64 * 1024 * 1024)) {
+        throw new Error('CCC H3 参考素材格式无效或总量超过 64 MiB');
+      }
       info.push(...sealed);
     } else {
       for (const source of sources) {
@@ -208,11 +294,12 @@ export async function prepareRelayonVideoUpload(references: readonly MediaRefere
           : { ...ref, url: markers[position], sourceUrl: undefined, filePath: undefined };
       }),
       release,
+      ...(ccc ? { transport: 'ccc-h3' as const } : {}),
       async fingerprint(body) {
         active.throwIfAborted();
         if (submitted) throw new Error('万象视频请求已经提交');
         const fields = [];
-        for (const part of uploadParts(body, markerIndexes)) {
+        for (const part of (ccc ? cccUploadParts(body, markerIndexes) : uploadParts(body, markerIndexes))) {
           if ('value' in part) fields.push([part.name, 'text', part.value]);
           else {
             const file = info[part.fileIndex];
@@ -222,13 +309,14 @@ export async function prepareRelayonVideoUpload(references: readonly MediaRefere
           }
           active.throwIfAborted();
         }
-        return sha256BytesHex(new TextEncoder().encode(JSON.stringify(['relayon-video-upload-v1', fields])));
+        return sha256BytesHex(new TextEncoder().encode(JSON.stringify([ccc ? 'ccc-h3-reference-submit-v1' : 'relayon-video-upload-v1', fields])));
       },
       async submit(url, init, body, sendSignal) {
         active.throwIfAborted();
         sendSignal?.throwIfAborted();
         if (submitted) throw new Error('万象视频请求已经提交');
-        const parts = uploadParts(body, markerIndexes);
+        if (ccc && (url !== CCC_VIDEO_REFERENCE_ENDPOINT || init.method !== 'POST')) throw new Error('CCC H3 提交地址无效');
+        const parts = ccc ? cccUploadParts(body, markerIndexes) : uploadParts(body, markerIndexes);
         const headers = new Headers(init.headers);
         headers.delete('Content-Type');
         headers.delete('Content-Length');

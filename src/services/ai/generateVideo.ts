@@ -1,7 +1,7 @@
 /**
  * ai/generateVideo — 视频生成入口
  */
-import { isLocalMediaUrl, isRemoteMediaUrl } from '../../utils/mediaUrl';
+import { isLocalMediaUrl, isRemoteMediaUrl, localMediaUrlToPath } from '../../utils/mediaUrl';
 import { resolveComfyRefmodMentionInputs } from '../../utils/comfyRefmodMention';
 import { videoInputData, videoInputFingerprint } from '../videoBatchPlanning';
 import { assertNativeBuiltinVideoPrepared, assertNativeVideoSubmissionInput, isNativeVideoSubmissionGuard, prepareNativeBuiltinVideoTask, registerNativeVideoSubmissionGuard, retainNativeVideoSubmissionFailure, type NativeMediaSubmissionPreparation } from './nativeMedia/nativeVideoSubmission';
@@ -74,7 +74,7 @@ import { IMAGE_GENERATION_DATA_URL_BUDGET, resolveImageDataUrlArray, resolveImag
 import { mapSequentially, resolveImageUrlsSequentially } from './referenceMediaPreparation';
 import { resolveMediaReferenceUrl, uploadMetasoVideoReference } from '../uploadService';
 import { getRelayonVideoFileKinds, relayonVideoVariables, usesRelayonModelProtocol } from './providers/relayonModelManifest';
-import { prepareRelayonVideoUpload } from './providers/relayonVideoUpload';
+import { assertCccVideoReferenceCapability, CCC_VIDEO_REFERENCE_ORIGIN, prepareRelayonVideoUpload } from './providers/relayonVideoUpload';
 import { isRelayonOfficialBaseUrl } from './relayonProviderGroups';
 import {
   createMediaDataUrlBudget,
@@ -116,6 +116,7 @@ import { assertMagiGatewayOrigin, compileMagiGatewayRequest, magiVideoGateway } 
 import { assertBeatapiBuiltInBaseUrl, assertBeatapiHappyWanInput, beatapiVideoVariables } from './providers/beatapiModelManifest';
 import { minimaxVideoVariables, resolveMinimaxBaseUrl, resolveMinimaxExecutionProfile, usesMinimaxModelProtocol } from './providers/minimaxModelManifest';
 import { assertMetasoBaseUrl, assertMetasoVideoInput, METASO_H3_VIDEO, METASO_HAPPYWAN, METASO_MODEL_MANIFEST, metasoVideoVariables } from './providers/metasoModelManifest';
+import { assertCccVideoReferences, cccH3VideoVariables, usesCccMetasoV2Model, CCC_VIDEO_H3_MODEL_ID, usesCccVideoProtocol } from './providers/cccVideoModelManifest';
 
 export { compileVideoReferencePrompt } from './referencePrompt';
 
@@ -316,7 +317,7 @@ async function resolveVideoReferenceInput(
   nodeId: string | undefined,
   /** 调用方直接给定的参考媒体；排在最前，保证首/尾帧角色按调用方的顺序分配 */
   explicitReferences: readonly MediaReference[] = [],
-  options: { promptFirst?: boolean; preserveDeclaredRoles?: boolean; sortKeyframes?: boolean; klingFrameMode?: 'single' | 'keyframes'; target?: 'remote' | 'local'; apimartModel?: string; frameFields?: boolean; legacyPrompt?: string; provider?: string; suppressWarning?: boolean; preferLocalMedia?: boolean; roleAwareReferences?: boolean; metadataOnly?: boolean; signal?: AbortSignal } = {},
+  options: { promptFirst?: boolean; preserveDeclaredRoles?: boolean; sortKeyframes?: boolean; klingFrameMode?: 'single' | 'keyframes'; target?: 'remote' | 'local'; apimartModel?: string; frameFields?: boolean; legacyPrompt?: string; provider?: string; suppressWarning?: boolean; preferLocalMedia?: boolean; roleAwareReferences?: boolean; cccH3?: boolean; metadataOnly?: boolean; signal?: AbortSignal } = {},
 ): Promise<VideoGenerationReferenceInput> {
   const cameraSettings = useAppStore.getState().nodes.find((node) => node.id === nodeId)?.data.cameraSettings;
   const promptInput = await resolvePromptWithMediaRefs(rawPrompt, {
@@ -378,6 +379,14 @@ async function resolveVideoReferenceInput(
     if (frames.length) references = [...orderKlingFrames(frames).map(({ image }) => image),
       ...references.filter((reference) => reference.kind !== 'image')];
   }
+  if (options.cccH3) {
+    // Grok 兼容接口按首帧、普通参考图、尾帧分配 H3 编号。
+    references = [
+      ...references.filter(({ role }) => role === 'first_frame'),
+      ...references.filter(({ role }) => role !== 'first_frame' && role !== 'last_frame'),
+      ...references.filter(({ role }) => role === 'last_frame'),
+    ];
+  }
   const imageUrls = getMediaReferenceUrls(references, 'image');
   const videoUrls = getMediaReferenceUrls(references, 'video');
   const audioUrls = getMediaReferenceUrls(references, 'audio');
@@ -389,7 +398,8 @@ async function resolveVideoReferenceInput(
   const hasCharacterBindings = promptInput.segments?.some((segment) => typeof segment !== 'string' && segment.character);
   const imageLabel = options.klingFrameMode === 'single' ? () => '首帧图片'
     : options.klingFrameMode === 'keyframes' ? (index: number) => `@frame_${index}` : undefined;
-  const h3References = !options.metadataOnly && !options.klingFrameMode && detectMinimaxH3PromptMode(rawPrompt) === 'ref2va';
+  const h3References = !options.metadataOnly && !options.klingFrameMode
+    && (options.cccH3 || detectMinimaxH3PromptMode(rawPrompt) === 'ref2va');
   const referenceLabel = h3References ? (kind: MediaReferenceKind, index: number) =>
     `<${kind === 'image' ? 'Picture' : kind === 'video' ? 'Video' : 'Audio'} ${index}>` : undefined;
   const compiledPrompt = options.legacyPrompt !== undefined && !h3References && !hasCharacterBindings && !promptInput.scriptImagesExpanded
@@ -499,6 +509,8 @@ export async function resolveVideoPromptPolishInput(
   const catalogId = model ? resolveProviderCatalogId(model.providerConfigId, state.config.providers[model.providerConfigId])
     : params.provider;
   const metaso = catalogId === 'metaso' && !!model;
+  const cccH3 = catalogId === 'cccapi' && model?.modelId === CCC_VIDEO_H3_MODEL_ID
+    && usesCccVideoProtocol(model.modelId, model.executionProfile);
   const tianheFrames = catalogId === 'tianhe' && model?.modelId === 'MiniMax-H3-FL2VA';
   const transport = getProviderPolicy(catalogId).referenceTransport;
   const preferLocalMedia = metaso || transport === 'inline-data' || transport === 'request-files';
@@ -506,7 +518,7 @@ export async function resolveVideoPromptPolishInput(
   const collected = await resolveVideoReferenceInput(runningHub?.prompt ?? input.prompt, params.nodeId, params.referenceMedia, {
     provider: runningHub ? 'runninghub' : params.provider,
     promptFirst: !!params.workflowId && (!workflow?.adapterType || workflow.adapterType === 'comfyui'),
-    preserveDeclaredRoles: true, sortKeyframes: catalogId === 'libapi', roleAwareReferences: metaso || tianheFrames,
+    preserveDeclaredRoles: true, sortKeyframes: catalogId === 'libapi', roleAwareReferences: metaso || tianheFrames || cccH3, cccH3,
     preferLocalMedia, target, metadataOnly: true, suppressWarning: true, signal,
   });
 
@@ -1184,9 +1196,12 @@ export async function generateVideo(
     const usesMetasoH3 = usesMetasoProtocol && gm.modelId === METASO_H3_VIDEO;
     const usesMetasoHappyWan = usesMetasoProtocol && gm.modelId === METASO_HAPPYWAN;
     const usesMetasoSeedanceMini = usesMetasoProtocol && gm.modelId === 'seedance-2.0-mini';
+    const usesCccProtocol = catalogId === 'cccapi' && usesCccVideoProtocol(gm.modelId, gm.executionProfile);
+    const cccH3 = usesCccProtocol && gm.modelId === CCC_VIDEO_H3_MODEL_ID;
     const supportsMetasoLocalReference = ({ kind, role }: MediaReference) => usesMetasoH3
       || (usesMetasoSeedanceMini && ((kind === 'image' && role === 'reference') || kind === 'audio'));
     if (usesMinimaxProtocol) resolveMinimaxBaseUrl(connection.baseUrl);
+    if (usesCccProtocol && !connection.apiKey.trim()) throw new Error('请填写当前 CCC 视频分组的 API Key');
     if (usesMetasoProtocol) {
       assertMetasoBaseUrl(connection.baseUrl);
       if (!connection.apiKey.trim()) throw new Error('请填写当前秘塔连接的 API Key');
@@ -1216,8 +1231,8 @@ export async function generateVideo(
       rawPrompt,
       params.nodeId,
       params.referenceMedia ?? [],
-      { signal, preserveDeclaredRoles: true, sortKeyframes: usesLibapiProtocol, roleAwareReferences: tianheFrameModel || usesMetasoProtocol,
-        klingFrameMode, provider,
+      { signal, preserveDeclaredRoles: true, sortKeyframes: usesLibapiProtocol,
+        roleAwareReferences: tianheFrameModel || usesMetasoProtocol || cccH3, cccH3, klingFrameMode, provider,
         ...(usesMetasoH3 || inlineReferences || policy.referenceTransport === 'request-files' || klingFrameMode || customFiles
           ? { target: 'local', preferLocalMedia: true } : {}) },
     );
@@ -1236,6 +1251,71 @@ export async function generateVideo(
       references: originalReferences,
       capability: videoCapability,
     });
+    if (usesCccProtocol && usesCccMetasoV2Model(gm.modelId)) {
+      const urls = await runConfiguredModelProtocol({
+        model: gm, category: 'video', nodeId: params.nodeId, beforeSubmit, signal,
+        variables: {}, cccMetasoV2: preflight,
+        assertConnectionCurrent: () => {
+          signal?.throwIfAborted();
+          if (useAppStore.getState().config.providers[connection.providerConfigId] !== connection.provider
+            || resolveGeneralModel(model) !== gm) throw new Error('CCC 秘塔原生视频 原模型或连接已变化，未提交请求');
+        },
+      });
+      const url = urls[0];
+      if (!url) throw new Error('原 CCC 秘塔原生视频 任务未交付视频');
+      return { url, ...(urls.taskReceipt ? { taskReceipt: urls.taskReceipt } : {}),
+        ...(urls.mediaDownloadAccess ? { mediaDownloadAccess: urls.mediaDownloadAccess } : {}) };
+    }
+    const cccLocalReferences = cccH3
+      ? preflight.references.all.filter((ref) => !!localMediaUrlToPath(ref.url)) : [];
+    const cccLocalSet = new Set(cccLocalReferences);
+    const cccCanvas = cccLocalReferences.length ? captureLegacyCanvasContext(useAppStore.getState()) : null;
+    const cccState = useAppStore.getState();
+    const cccProject = cccState.currentProjectId;
+    const cccNode = cccLocalReferences.length && params.nodeId ? cccState.nodes.find((node) => node.id === params.nodeId) : undefined;
+    const cccFingerprint = cccNode ? videoInputFingerprint(cccNode, cccState) : undefined;
+    const assertCccConnectionCurrent = () => {
+      signal?.throwIfAborted();
+      const current = useAppStore.getState();
+      if (current.config.providers[connection.providerConfigId] !== connection.provider || resolveGeneralModel(model) !== gm
+        || current.currentProjectId !== cccProject
+        || !cccCanvas || !isProjectExpectedContextCurrent(cccCanvas, current)
+        || !cccNode || !cccProject || !current.nodes.some((node) => node.id === cccNode.id && node.type === 'ai-video'
+          && node.data.role !== 'source' && videoInputFingerprint(node, current) === cccFingerprint)) {
+        throw new Error('CCC H3 原画布、节点或连接已变化，请重新发起生成');
+      }
+    };
+    if (usesCccProtocol) {
+      if (!cccH3 && preflight.references.all.length) throw new Error('该 CCC 视频模型当前仅支持文生视频');
+      if (!cccLocalReferences.length) {
+        assertCccVideoReferences(preflight.references.all);
+      } else {
+        if (cccCanvas?.modelGeneration !== 1 || !isNativeVideoSubmissionGuard(beforeSubmit)) {
+          throw new Error('CCC H3 本地参考需要从新项目的原画布视频节点发起；旧项目可使用公网 HTTPS 素材');
+        }
+        if (connection.provider.cccGroup?.trim() !== '视频'
+          || connection.baseUrl.trim().replace(/\/+$/, '') !== CCC_VIDEO_REFERENCE_ORIGIN + '/v1') {
+          throw new Error('CCC H3 本地参考仅支持官方「视频」分组连接');
+        }
+        const { all, images, videos } = preflight.references;
+        const frames = images.filter((ref) => ref.role === 'first_frame' || ref.role === 'last_frame');
+        if (all.length > 12 || frames.length && videos.length) {
+          throw new Error('CCC H3 本地参考最多 12 项，首帧或尾帧不能与参考视频混用');
+        }
+        if (new Set(frames.map((ref) => ref.role)).size !== frames.length
+          || new Set(cccLocalReferences.map((ref) => ref.kind + ':' + ref.url)).size !== cccLocalReferences.length) {
+          throw new Error('CCC H3 首尾帧各只能设置一个位置，且同一个本地文件只能使用一次');
+        }
+        assertCccVideoReferences(all.filter((ref) => !cccLocalSet.has(ref)));
+        assertCccConnectionCurrent();
+        await assertVideoInputConstraints(referenceInput, videoCapability, gm.name, { signal });
+        assertCccConnectionCurrent();
+        await beforeSubmit?.();
+        assertCccConnectionCurrent();
+        await assertCccVideoReferenceCapability(connection.apiKey, signal);
+        assertCccConnectionCurrent();
+      }
+    }
     if (tianheFrameModel) {
       const frames = preflight.references.all;
       if (frames.some(({ kind, role }) => kind !== 'image' || (role !== 'first_frame' && role !== 'last_frame'))) {
@@ -1310,8 +1390,9 @@ export async function generateVideo(
     }
     const protocol = resolveModelExecutionProfile(gm.executionProfile);
     if (protocol) {
-      const relayonUpload = usesRelayonUpload
-        ? await prepareRelayonVideoUpload(originalReferences, signal) : undefined;
+      const relayonUpload = cccLocalReferences.length
+        ? await prepareRelayonVideoUpload(cccLocalReferences, signal, CCC_VIDEO_REFERENCE_ORIGIN)
+        : usesRelayonUpload ? await prepareRelayonVideoUpload(originalReferences, signal) : undefined;
       try {
         const inlineLimit = inlineReferences ? videoCapability?.inputConstraints?.maxBase64DecodedBytes : undefined;
         const dataUrlBudget = createMediaDataUrlBudget('本次视频模型参考媒体',
@@ -1319,7 +1400,16 @@ export async function generateVideo(
         let remoteReferences: MediaReference[];
         let multipartVariables: ModelProtocolVariables | undefined;
         let fileValidationUrls: Pick<VideoGenerationReferenceInput, 'imageUrls' | 'videoUrls' | 'audioUrls'> | undefined;
-        if (usesMetasoProtocol) {
+        if (usesCccProtocol) {
+          if (cccLocalReferences.length) {
+            if (!relayonUpload || relayonUpload.references.length !== cccLocalReferences.length) {
+              throw new Error('CCC H3 未能完整准备原本地参考文件');
+            }
+            assertCccConnectionCurrent();
+            const prepared = new Map(cccLocalReferences.map((ref, index) => [ref, relayonUpload.references[index]]));
+            remoteReferences = preflight.references.all.map((ref) => prepared.get(ref) ?? ref);
+          } else remoteReferences = preflight.references.all;
+        } else if (usesMetasoProtocol) {
           remoteReferences = await mapSequentially(originalReferences, async (reference) => {
             assertMetasoConnectionCurrent();
             const source = getMediaReferenceUrl(reference);
@@ -1394,7 +1484,7 @@ export async function generateVideo(
           videoUrls: compatibility.videoUrls,
           audioUrls: compatibility.audioUrls,
         };
-        if (policy.upload !== 'minimax' && !usesMetasoProtocol) {
+        if (policy.upload !== 'minimax' && !usesMetasoProtocol && !cccLocalReferences.length) {
           const validationInput = fileValidationUrls ? { ...resolvedReferenceInput, ...fileValidationUrls } : resolvedReferenceInput;
           await assertVideoInputConstraints(validationInput, videoCapability, gm.name, { signal });
         }
@@ -1410,7 +1500,8 @@ export async function generateVideo(
           signal,
           beforeSubmit,
           relayonUpload,
-          ...(usesMetasoProtocol ? { assertConnectionCurrent: assertMetasoConnectionCurrent } : {}),
+          ...(usesMetasoProtocol ? { assertConnectionCurrent: assertMetasoConnectionCurrent }
+            : cccLocalReferences.length ? { assertConnectionCurrent: assertCccConnectionCurrent } : {}),
           variables: klingFrameMode ? klingKeyframeVariables(canonicalVariables, klingFrameMode)
             : isToapis ? toapisVideoVariables(canonicalRequest, canonicalVariables)
             : usesLibapiProtocol ? libapiVideoVariables(canonicalRequest, canonicalVariables)
@@ -1419,6 +1510,7 @@ export async function generateVideo(
             : usesMinimaxProtocol ? minimaxVideoVariables(canonicalRequest, canonicalVariables)
             : usesTianheProtocol ? tianheVideoVariables(canonicalRequest, canonicalVariables)
             : usesMetasoProtocol ? metasoVideoVariables(canonicalRequest, canonicalVariables)
+            : cccH3 ? cccH3VideoVariables(canonicalVariables)
             : catalogId === 'beatapi' ? beatapiVideoVariables(canonicalRequest, canonicalVariables)
             : multipartVariables ? { ...canonicalVariables, ...multipartVariables } : canonicalVariables,
         });
