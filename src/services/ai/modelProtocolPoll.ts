@@ -6,6 +6,7 @@
  */
 import { isPollTimeoutError, pollTask, PollTimeoutError, withPollRequestDeadline } from '../pollTask';
 import { isTauriEnv } from '../fs/core';
+import { CCCAPI_BASE_URL } from '../../constants/api';
 import type {
   MediaDownloadAccess,
   ModelProtocolAuthConfig,
@@ -510,9 +511,15 @@ const NATIVE_VIDEO_DOWNLOAD_ORIGINS: ReadonlyMap<string, readonly string[]> = ne
   ['tianhe', ['https://hcc-chat.shuzhisuanwang.com']],
 ]);
 
+// CCC 的轮询结果已提供下载路径，只需在文件落盘后将其识别为受保护来源。
+const PROTECTED_VIDEO_CONTENT_ORIGINS = new Set([
+  ...[...NATIVE_VIDEO_DOWNLOAD_ORIGINS.values()].flat(),
+  new URL(CCCAPI_BASE_URL).origin,
+]);
+
 /** A credential-free locator for an official protected result, never a public source URL. */
 export function isOfficialNativeVideoContentUrl(url: string, origin?: string): boolean {
-  if (!origin || ![...NATIVE_VIDEO_DOWNLOAD_ORIGINS.values()].some((origins) => origins.includes(origin))
+  if (!origin || !PROTECTED_VIDEO_CONTENT_ORIGINS.has(origin)
     || !url.startsWith(`${origin}/v1/videos/`) || !url.endsWith('/content')) return false;
   return /^[A-Za-z0-9_-]{1,160}\/content$/.test(url.slice(`${origin}/v1/videos/`.length));
 }

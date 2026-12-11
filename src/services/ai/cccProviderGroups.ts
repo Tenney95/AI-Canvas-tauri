@@ -2,6 +2,7 @@
  * cccProviderGroups — 维护 CCC 分组目录与模型筛选。
  */
 import type { ApiProviderConfig, ProviderModelSelection } from '../../types';
+import { CCC_VIDEO_MODEL_IDS } from './providers/cccVideoModelManifest';
 
 /** CCC 控制台公开的分组名称；权限与模型目录始终以该分组的 Key 返回值为准。 */
 export const CCC_PROVIDER_GROUPS = [
@@ -9,6 +10,7 @@ export const CCC_PROVIDER_GROUPS = [
   { name: 'gpt-image-2/2.5（官k）', description: '官方图片参数与透明背景', family: 'gpt-image-2' },
   { name: 'CCC生图白嫖', description: '该渠道无法限制分辨率，请以渠道实际输出为准', family: 'gpt-image' },
   { name: 'CCC生图稳定', description: '自营 Adobe 图片渠道，支持 4K 传参', family: 'gpt-image' },
+  { name: '视频', description: 'Seedance、MiniMax-H3 与 HappyWan 视频生成', family: 'video' },
   { name: '国模-稳定2折', description: 'DeepSeek、GLM、Qwen、Hy3、MiMo 等国产模型', family: 'domestic' },
   { name: 'GPT-Pro分组', description: 'GPT Pro 质量与稳定性分组', family: 'gpt-text' },
   { name: 'GPT-特价Pro', description: 'GPT Pro 特价分组', family: 'gpt-text' },
@@ -36,6 +38,7 @@ export function filterCccGroupModels(models: readonly ProviderModelSelection[], 
       case 'gemini-image': return model.category === 'image' && /^(?:gemini-.*image|nano-banana)/i.test(model.id);
       case 'gpt-image-2': return model.category === 'image' && /^gpt-image-2(?:\.5)?(?:-|$)/i.test(model.id);
       case 'gpt-image': return model.category === 'image' && /^gpt-image-/i.test(model.id);
+      case 'video': return model.category === 'video' && CCC_VIDEO_MODEL_IDS.some((id) => id === model.id);
       case 'domestic': return model.category === 'text' && DOMESTIC_MODEL_IDS.has(model.id);
       case 'gpt-text': return model.category === 'text' && /^(?:gpt-|o\d|codex-)/i.test(model.id);
       case 'claude': return model.category === 'text' && /^claude-/i.test(model.id);
