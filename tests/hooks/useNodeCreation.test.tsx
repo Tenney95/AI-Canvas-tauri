@@ -7,6 +7,8 @@ type DropEvent = { payload: { type: 'enter' | 'leave' | 'drop'; paths: string[];
 const driver = vi.hoisted(() => ({
   state: {} as AppState, effects: [] as Array<() => void | (() => void)>,
   onDrag: undefined as ((event: DropEvent) => void) | undefined,
+  dropEvents: new Map<string, (event: { detail: unknown }) => unknown>(),
+  emit: vi.fn(async () => undefined),
   copy: vi.fn(), read: vi.fn(), mark: vi.fn(), trash: vi.fn(), ids: 0,
 }));
 vi.mock('react', async () => ({ ...await vi.importActual<typeof import('react')>('react'),
@@ -23,7 +25,7 @@ vi.mock('../../src/services/fileService', () => ({ copyFileToProjectData: driver
   moveToUndoTrash: driver.trash,
   arrayBufferToBase64: () => 'AA==' }));
 vi.mock('../../src/utils/dropCapture', () => ({ isExternalDropCaptured: () => false }));
-vi.mock('@tauri-apps/api/event', () => ({ listen: async () => vi.fn() }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: async () => vi.fn(), emit: driver.emit }));
 vi.mock('@tauri-apps/api/webview', () => ({ getCurrentWebview: () => ({
   onDragDropEvent: async (handler: (event: DropEvent) => void) => { driver.onDrag = handler; return vi.fn(); },
 }) }));
@@ -34,7 +36,7 @@ import { COMFY_REFMOD_MIME } from '../../src/utils/comfyRefmod';
 let cleanups: Array<void | (() => void)>;
 beforeEach(async () => {
   localStorage.clear();
-  driver.effects = []; driver.ids = 0; driver.onDrag = undefined;
+  driver.effects = []; driver.ids = 0; driver.onDrag = undefined; driver.dropEvents.clear(); driver.emit.mockClear();
   driver.copy.mockReset().mockResolvedValue({ assetUrl: 'asset://copied', fileName: 'copied', filePath: '/project/copied' });
   driver.read.mockReset().mockResolvedValue(new Uint8Array([0])); driver.mark.mockReset().mockResolvedValue(true);
   driver.trash.mockReset().mockResolvedValue(undefined);
@@ -48,9 +50,12 @@ beforeEach(async () => {
       driver.state.nodes = driver.state.nodes.map((node) => node.id === id ? { ...node, data: { ...node.data, ...patch } } : node);
     }),
   } as unknown as AppState;
-  vi.stubGlobal('window', { __TAURI_INTERNALS__: {}, devicePixelRatio: 1 });
+  vi.stubGlobal('window', { __TAURI_INTERNALS__: {}, devicePixelRatio: 1, setTimeout, clearTimeout,
+    addEventListener: (name: string, handler: (event: { detail: unknown }) => unknown) => driver.dropEvents.set(name, handler),
+    removeEventListener: (name: string) => driver.dropEvents.delete(name),
+  });
   useNodeCreation(); cleanups = driver.effects.map((effect) => effect());
-  await vi.waitFor(() => expect(driver.onDrag).toBeDefined());
+  await vi.waitFor(() => expect(driver.dropEvents.has("canvas-browser-image-offer")).toBe(true));
 });
 afterEach(() => { endDramaAssetImageDrag(); cleanups.forEach((cleanup) => cleanup?.()); vi.unstubAllGlobals(); });
 function drag(type: DropEvent['payload']['type'], path = '/external/source.mp4') {
@@ -253,5 +258,52 @@ describe('成功导入后的最近使用记录', () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(driver.state.addNode).not.toHaveBeenCalled();
     expect(driver.mark).not.toHaveBeenCalled();
+  });
+});
+
+describe('Windows browser-image drop', () => {
+  const offer = () => driver.dropEvents.get('canvas-browser-image-offer')!({ detail: { id: 'O3BDBpJCjkQFSdRlAGTvyw', x: 35, y: 40 } });
+  const result = () => driver.dropEvents.get('canvas-browser-image-result')!({ detail: { id: 'O3BDBpJCjkQFSdRlAGTvyw', image: 'data:image/png;base64,iVBORw0K' } });
+  function targetCanvas() {
+    vi.stubGlobal('document', { elementFromPoint: () => ({
+      closest: (query: string) => query === '.react-flow__pane' ? {} : null,
+    }) });
+    vi.stubGlobal('DataTransfer', class {
+      files: File[] = [];
+      items = { add: (file: File) => this.files.push(file) };
+    });
+    driver.state.pasteExternalFromDataTransfer = vi.fn(async () => undefined);
+  }
+  it('imports one native accepted drop at its original position and ignores duplicate results', async () => {
+    targetCanvas();
+    offer();
+    expect(driver.emit).toHaveBeenCalledExactlyOnceWith('canvas-browser-image-accept', 'O3BDBpJCjkQFSdRlAGTvyw');
+    await result();
+    await result();
+    expect(driver.state.pasteExternalFromDataTransfer).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ files: [expect.objectContaining({ type: 'image/png' })] }), { x: 35, y: 40 }, 1, expect.any(String));
+  });
+  it('reports a safe failure reason without importing or showing the source', async () => {
+    targetCanvas();
+    offer();
+    await driver.dropEvents.get('canvas-browser-image-result')!({
+      detail: { id: 'O3BDBpJCjkQFSdRlAGTvyw', image: null, error: 'unsupported_source', url: 'synthetic-not-for-display' },
+    });
+    const calls = vi.mocked(driver.state.showToast).mock.calls;
+    expect(calls).toHaveLength(1);
+    expect(calls[0][0]).toContain('不支持的来源');
+    expect(calls[0][0]).not.toContain('synthetic-not-for-display');
+    expect(driver.state.pasteExternalFromDataTransfer).not.toHaveBeenCalled();
+  });
+  it('fails closed after project switch or when the drop target is not the canvas', async () => {
+    targetCanvas();
+    offer();
+    driver.state.currentProjectId = 'other';
+    await result();
+    expect(driver.state.pasteExternalFromDataTransfer).not.toHaveBeenCalled();
+    driver.emit.mockClear();
+    vi.stubGlobal('document', { elementFromPoint: () => null });
+    offer();
+    expect(driver.emit).not.toHaveBeenCalled();
   });
 });

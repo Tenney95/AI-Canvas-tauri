@@ -24,6 +24,23 @@ import { classifyFile, MIME_MAP } from '../utils/sourceFileType';
 export { classifyFile, FILE_EXT_IMAGE, FILE_EXT_VIDEO, FILE_EXT_AUDIO, FILE_EXT_TEXT } from '../utils/sourceFileType';
 export type { FileCategory } from '../utils/sourceFileType';
 
+type BrowserImageDropReason = 'busy' | 'no_image' | 'unsupported_source' | 'unsafe_destination' | 'redirect' | 'download' | 'invalid_image' | 'too_large' | 'local_import';
+
+function browserImageDropMessage(reason?: BrowserImageDropReason): string {
+  switch (reason) {
+    case 'busy': return t('另一张网页图片正在导入，请稍后再拖一次');
+    case 'no_image': return t('拖入的是网页链接或未识别到图片，请右键复制图片后粘贴');
+    case 'unsupported_source': return t('此图片来自不支持的来源，请复制图片后粘贴或保存后拖入');
+    case 'unsafe_destination': return t('图片地址无法安全访问，请复制图片后粘贴或保存后拖入');
+    case 'redirect': return t('图片地址需要跳转，未继续下载；请复制图片后粘贴或保存后拖入');
+    case 'download': return t('无法下载网页图片，请复制图片后粘贴或保存后拖入');
+    case 'invalid_image': return t('拖入内容不是可读取的图片，请复制图片后粘贴或保存后拖入');
+    case 'too_large': return t('网页图片超过拖入大小限制，请保存后作为本地文件导入');
+    case 'local_import': return t('已读到网页图片，但未能写入画布，请复制图片后粘贴或保存后拖入');
+    default: return t('网页图片无法导入，请复制图片后粘贴或保存后拖入');
+  }
+}
+
 function getFileName(path: string): string {
   return path.split(/[/\\]/).pop() || path;
 }
@@ -141,7 +158,7 @@ export function useNodeCreation() {
       // Tauri v2 把拖拽拆成 drag-enter/over/drop/leave 四个事件。
       // 用【全局 listen】而非 webview 级 onDragDropEvent：后者收不到同进程 tauri-plugin-drag
       // （资源搜索窗拖拽）投递到本窗口的 drop。全局通道两种来源都能收到。
-      const { listen } = await import('@tauri-apps/api/event');
+      const { listen, emit } = await import('@tauri-apps/api/event');
 
       // Clean up any previous listener before registering a new one
       unlistenRef.current?.();
@@ -298,15 +315,78 @@ export function useNodeCreation() {
         if (e.payload.type !== 'over') console.log('[drag webview]', e.payload.type);
         handleDrag(e.payload as DragPayload);
       });
+
+      type BrowserImageOffer = { id: string; x: number; y: number };
+      let queuedImage: {
+        id: string;
+        pos: { x: number; y: number };
+        guard: NonNullable<ReturnType<typeof registerCanvasImport>>;
+        timer: number;
+      } | undefined;
+      const resetImage = () => {
+        if (!queuedImage) return;
+        window.clearTimeout(queuedImage.timer);
+        completeCanvasDerivation(queuedImage.guard);
+        queuedImage = undefined;
+      };
+      const handleImageResult = async (event: Event) => {
+        const payload = (event as CustomEvent<{ id: string; image: string | null; error?: BrowserImageDropReason }>).detail;
+        if (!payload) return;
+        const queued = queuedImage;
+        if (!queued || payload.id !== queued.id) return;
+        const current = useAppStore.getState();
+        const fresh = !cancelled && !canvasMediaImportsPaused() && !isExternalDropCaptured() &&
+          !current.workflowPanelOpen && current.projectWorkspaceView !== 'script' &&
+          isCanvasDerivationFresh(queued.guard, current);
+        resetImage();
+        if (!fresh) return;
+        const mime = payload.image?.match(/^data:image\/(png|jpeg|webp|gif);base64,/);
+        if (!mime || !payload.image || payload.image.length > (16 << 20) + 64) {
+          useAppStore.getState().showToast(browserImageDropMessage(payload.error), 'error');
+          return;
+        }
+        try {
+          const body = atob(payload.image.slice(mime[0].length));
+          const bytes = Uint8Array.from(body, (value) => value.charCodeAt(0));
+          const file = new File([bytes], 'web-image.' + (mime[1] === 'jpeg' ? 'jpg' : mime[1]), { type: 'image/' + mime[1] });
+          const data = new DataTransfer();
+          data.items.add(file);
+          await useAppStore.getState().pasteExternalFromDataTransfer(data, queued.pos, 1, '已拖入');
+        } catch {
+          if (!cancelled) useAppStore.getState().showToast(browserImageDropMessage('local_import'), 'error');
+        }
+      };
+      const handleImageOffer = (event: Event) => {
+        const payload = (event as CustomEvent<BrowserImageOffer>).detail;
+        if (!payload) return;
+        if (cancelled || cancelForScriptPage() || canvasMediaImportsPaused() ||
+            useAppStore.getState().workflowPanelOpen || isExternalDropCaptured()) return;
+        if (!Number.isFinite(payload.x) || !Number.isFinite(payload.y) || !/^[A-Za-z0-9_-]{22}$/.test(payload.id)) return;
+        const point = nativeDropClientPosition({ x: payload.x, y: payload.y });
+        const target = document.elementFromPoint(point.x, point.y);
+        if (!target?.closest('.react-flow__pane') || target.closest('[role="dialog"],input,textarea,[contenteditable="true"]') || queuedImage) return;
+        const guard = registerCanvasImport(useAppStore.getState());
+        if (!guard) return;
+        queuedImage = {
+          id: payload.id, pos: rf.screenToFlowPosition(point), guard,
+          timer: window.setTimeout(resetImage, 15_000),
+        };
+        void emit('canvas-browser-image-accept', payload.id).catch(resetImage);
+      };
+      window.addEventListener('canvas-browser-image-result', handleImageResult);
+      window.addEventListener('canvas-browser-image-offer', handleImageOffer);
       const un = [
-        unWebview,
+        unWebview, resetImage,
+        () => window.removeEventListener('canvas-browser-image-result', handleImageResult),
+        () => window.removeEventListener('canvas-browser-image-offer', handleImageOffer),
         // 全局 drop：补上 tauri-plugin-drag（资源搜索窗）投递、webview 收不到的 drop（外部 drop 也会来一份 → 去重）
         await listen<RawPaths>('tauri://drag-drop', (e) => {
           console.log('[drag global drop]', e.payload.paths);
           handleDrag({ type: 'drop', paths: e.payload.paths, position: e.payload.position });
         }),
       ];
-      unlistenRef.current = () => un.forEach((u) => u());
+      if (cancelled) un.forEach((u) => u());
+      else unlistenRef.current = () => un.forEach((u) => u());
     })();
 
     return () => {

@@ -261,6 +261,10 @@ pub fn defer_main_window(
 }
 
 #[cfg(windows)]
+#[path = "windows_browser_image_drop.rs"]
+mod windows_browser_image_drop;
+
+#[cfg(windows)]
 pub fn create_main_window(
     app: &tauri::App,
     config: Option<tauri::utils::config::WindowConfig>,
@@ -286,7 +290,9 @@ pub fn create_main_window(
     app.state::<NativeRenderingState>()
         .active
         .store(enabled, Ordering::Release);
-    tauri::WebviewWindowBuilder::from_config(app, &config)?.build()?;
+    windows_browser_image_drop::create(app, || {
+        tauri::WebviewWindowBuilder::from_config(app, &config)?.build()
+    })?;
     Ok(())
 }
 

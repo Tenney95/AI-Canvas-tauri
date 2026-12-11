@@ -95,6 +95,7 @@ gtk = "=0.18.2"
 # Windows: DXGI 适配器枚举（GPU 探测用）+ 剪贴板 CF_HDROP 文件写入
 [target.'cfg(windows)'.dependencies]
 webview2-com = "=0.39.1"
+wry = { version = "=0.57.3", default-features = false }
 windows-core = "=0.62.2"
 windows = { version = "0.58", features = [
   "Foundation_Collections",
@@ -112,6 +113,7 @@ windows = { version = "0.58", features = [
   "Win32_Storage_FileSystem",
   "Win32_Security",
   "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
   "Win32_UI_Shell",
   "Win32_System_Com",
   "Win32_System_WinRT",
@@ -121,3 +123,4 @@ windows = { version = "0.58", features = [
 # 保留锁定版本，以本地小补丁补齐 Channel 的 WebView 归属与 ACL 校验。
 [patch.crates-io]
 tauri = { path = "vendor/tauri" }
+wry = { path = "vendor/wry" }
