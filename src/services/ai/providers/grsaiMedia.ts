@@ -21,6 +21,12 @@ import { isSafeNativeProtocolTaskId } from '../nativeMedia/nativeProtocolContext
 import { mapSequentially } from '../referenceMediaPreparation';
 import { assertVideoInputConstraints } from '../videoInputValidation';
 
+export function assertGrsaiVideoQueryIdentity(payload: unknown, taskId: string): void {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload) || !('id' in payload) || payload.id !== taskId) {
+    throw new Error('GRSAI 查询响应未确认原任务 ID，任务已保留，请继续查询原任务');
+  }
+}
+
 function splitVideoReferences(input: VideoGenerationReferenceInput, capability: VideoModelCapability, model: string) {
   const references = input.references ?? [];
   const firstFrames = references.filter((reference) => reference.role === 'first_frame');
@@ -188,7 +194,8 @@ export const grsaiMediaProviderAdapter: MediaProviderAdapter = {
       }
       if (params.nodeId) receipt = updatePendingTask(params.nodeId, { taskId: submitted.taskId,
         protocolPoll: submitted.poll, submitted: true }, receipt?.taskId, receipt?.attemptId) ?? receipt;
-      const result = await pollResolvedModelProtocol(submitted.poll, provider.apiKey, signal, baseUrl);
+      const result = await pollResolvedModelProtocol(submitted.poll, provider.apiKey, signal, baseUrl,
+        (payload) => assertGrsaiVideoQueryIdentity(payload, submitted.taskId!));
       const url = result.urls?.[0];
       if (!url) throw new Error(`${modelLabel} 完成但没有返回视频`);
       if (receipt) receipt = updatePendingTask(receipt.nodeId, { mediaRecoveryState: 'delivery_pending' }, receipt.taskId, receipt.attemptId) ?? receipt;

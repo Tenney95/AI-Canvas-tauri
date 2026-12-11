@@ -38,6 +38,7 @@ import { getProviderPolicy, resolveProviderCatalogId } from './providerPolicies'
 import { getProviderDefinition } from './providerCatalogService';
 import { RELAYON_VIDEO_RESULT_URL_PATHS, usesRelayonModelProtocol, resolveRelayonVideoExecutionProfile } from './providers/relayonModelManifest';
 import { normalizeRelayonVideoSubmitResponse } from './providers/relayonTaskIdentity';
+import { withVideoDownloadAlternates } from './modelProtocolPoll';
 import type { PreparedRelayonVideoUpload } from './providers/relayonVideoUpload';
 import { isRelayonOfficialBaseUrl, resolveRelayonImageBaseUrl } from './relayonProviderGroups';
 import { createMediaDownloadAccess, sanitizeMediaResultUrls } from './mediaDownloadAccess';
@@ -660,7 +661,10 @@ export async function runConfiguredModelProtocol(
     if (receipt) updatePendingTask(receipt.nodeId, { mediaRecoveryState: 'delivery_pending',
       ...(range ? { expectedImageOutputs: result.urls.length } : {}) }, receipt.taskId, receipt.attemptId);
     // 每类媒体都在本地保存和目标回填后确认，数组携带当次身份而非读取最新节点任务。
-    return Object.assign(result.urls, { mediaDownloadAccess, ...(receipt ? { taskReceipt: receipt } : {}) });
+    return Object.assign(result.urls, {
+      mediaDownloadAccess: ordinaryVideoReceipt ? withVideoDownloadAlternates(mediaDownloadAccess, result.videoDownloadAlternates) : mediaDownloadAccess,
+      ...(receipt ? { taskReceipt: receipt } : {}),
+    });
   } catch (rawError) {
     const receivedId = rawError instanceof Error ? (rawError as Error & { nativeTaskId?: unknown }).nativeTaskId : undefined;
     const error = usesVolcengineTos ? redactVolcengineError(rawError, provider.apiKey) : rawError;

@@ -40,7 +40,10 @@ beforeEach(() => {
   mocks.upload.mockReset().mockImplementation(async (target, source, mediaKind) => ({ filename: 'rh/reference', url: uploadedUrl(source, mediaKind, target.baseUrl) }));
   mocks.persist.mockReset().mockImplementation(async (url: string) => ({ filePath: `project/${url.split('/').pop()}`, mediaUrl: `asset://localhost/${url.split('/').pop()}`, sourceUrl: url }));
   mocks.fetch.mockReset().mockImplementation(async (url: string, init: RequestInit) => {
-    if (url.endsWith('/query')) return json({ taskId, status: state, results: [{ url: `https://cdn.test/${JSON.parse(String(init.body)).taskId}.${{ image: 'png', video: 'mp4', audio: 'wav' }[kind]}` }] });
+    if (url.endsWith('/query')) {
+      const queriedId = JSON.parse(String(init.body)).taskId;
+      return json({ taskId: queriedId, status: state, results: [{ url: `https://cdn.test/${queriedId}.${{ image: 'png', video: 'mp4', audio: 'wav' }[kind]}` }] });
+    }
     return new Response(`{"taskId":${BigInt(taskId) + BigInt(serial++)},"status":"QUEUED"}`);
   });
 });
@@ -377,8 +380,16 @@ describe('RunningHub 标准媒体执行', () => {
     expect(pending()).toEqual([]); expect(submitted()).toHaveLength(1); expect(useAppStore.getState().messages[0].mediaResult?.provider).toBe('runninghub');
   });
   it('查询兼容包装响应，批次失败不阻止其余成功任务保存', async () => {
-    mocks.fetch.mockResolvedValueOnce(json({ data: { status: 'FAILED' }, code: 200 })).mockResolvedValueOnce(json({ code: 0, data: { status: 'SUCCESS', results: [{ url: 'https://cdn.test/ok.png' }] } }));
+    mocks.fetch.mockResolvedValueOnce(json({ data: { taskId, status: 'FAILED' }, code: 200 })).mockResolvedValueOnce(json({ code: 0, data: { taskId: '2', status: 'SUCCESS', results: [{ url: 'https://cdn.test/ok.png' }] } }));
     await expect(queryRunningHubModel(connection, [taskId, '2'], 'image')).resolves.toEqual([{ url: 'https://cdn.test/ok.png', kind: 'image' }]);
     expect(parseRunningHubModelOutputs([{ url: 'https://cdn.test/x.mp4' }, { url: 'https://cdn.test/x.png' }, { url: 'javascript:evil' }], 'image')).toHaveLength(1);
+  });
+  it.each(['SUCCESS', 'FAILED'])('does not deliver or discard original task on wrong echoed %s', async (status) => {
+    mocks.fetch.mockResolvedValueOnce(json({ taskId, status: 'QUEUED' }))
+      .mockResolvedValueOnce(json({ taskId: '123', status, results: [{ url: 'https://cdn.test/wrong.png' }] }));
+    await expect(generate()).rejects.toThrow('未确认原任务 ID');
+    expect(pending()).toEqual([expect.objectContaining({ taskId })]);
+    expect(mocks.persist).not.toHaveBeenCalled();
+    expect(submitted()).toHaveLength(1);
   });
 });

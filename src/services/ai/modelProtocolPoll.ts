@@ -7,6 +7,7 @@
 import { isPollTimeoutError, pollTask, PollTimeoutError, withPollRequestDeadline } from '../pollTask';
 import { isTauriEnv } from '../fs/core';
 import type {
+  MediaDownloadAccess,
   ModelProtocolAuthConfig,
   ModelProtocolPollRetryConfig,
   ModelProtocolPollTemplate,
@@ -50,6 +51,78 @@ import { sandTaskRequest, validateSandTask } from './providers/sandVideoContract
 import { waitForSandRequest } from './providers/sandRateLimit';
 import { magiGatewayTaskRequest, validateMagiGatewayTask } from './providers/magiVideoGateways';
 import { readTianheVideoResultUrl, tianheVideoTaskIdFromPoll } from './providers/tianheVideoResult';
+
+type VideoDownloadAlternate = Readonly<{ primary: string; alternate: string }>;
+type PolledModelResult = ExecuteModelProtocolResult & { videoDownloadAlternates?: VideoDownloadAlternate[] };
+export function singleTaskVideoAlternates(taskCount: number, result?: { videoDownloadAlternates?: VideoDownloadAlternate[] }) {
+  // Multi-task deliveries may have identical primary URLs and different per-task alternates.
+  return taskCount === 1 ? result?.videoDownloadAlternates : undefined;
+}
+const VIDEO_ALTERNATES = Symbol('verified video download alternates');
+type EphemeralDownloadAccess = MediaDownloadAccess & { [VIDEO_ALTERNATES]?: ReadonlyMap<string, string> };
+
+/** Only the access object for this delivery carries alternates; never part of a persisted descriptor. */
+export function withVideoDownloadAlternates(access: MediaDownloadAccess | undefined, pairs: readonly VideoDownloadAlternate[] | undefined): MediaDownloadAccess | undefined {
+  if (!access || !pairs?.length) return access;
+  const unique = new Map<string, string>();
+  const ambiguous = new Set<string>();
+  for (const { primary, alternate } of pairs) {
+    if (!videoHttpsUrl(primary) || !videoHttpsUrl(alternate) || primary === alternate
+      || new URL(alternate).origin !== 'https://files.toapis.com') continue;
+    const previous = unique.get(primary);
+    if (previous && previous !== alternate) ambiguous.add(primary);
+    unique.set(primary, alternate);
+  }
+  for (const primary of ambiguous) unique.delete(primary);
+  return Object.defineProperty({ ...access }, VIDEO_ALTERNATES, { value: unique });
+}
+
+export function getVideoDownloadAlternate(access: EphemeralDownloadAccess | undefined, primary: string): string | undefined {
+  return access?.[VIDEO_ALTERNATES]?.get(primary);
+}
+
+function videoHttpsUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 16384 || value.trim() !== value || /[\s\u0000-\u001f\\]/.test(value)) return;
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:' && !url.username && !url.password && !url.hash) return value;
+  } catch { /* Not an absolute HTTPS URL. */ }
+}
+
+function readToapisAlternates(payload: unknown): VideoDownloadAlternate[] {
+  if (!isRecord(payload) || !isRecord(payload.result) || payload.result.type !== 'video' || !Array.isArray(payload.result.data)) return [];
+  const rows = payload.result.data;
+  if (rows.length > 128) return [];
+  const valid = new Map<string, string | undefined>();
+  for (const row of rows) {
+    if (!isRecord(row)) continue;
+    const primary = videoHttpsUrl(row.url);
+    const candidate = videoHttpsUrl(row.fallback_url);
+    const alternate = candidate && new URL(candidate).origin === 'https://files.toapis.com' && candidate !== primary ? candidate : undefined;
+    if (!primary) continue;
+    valid.set(primary, valid.has(primary) && valid.get(primary) !== alternate ? undefined : alternate);
+  }
+  return [...valid].flatMap(([primary, alternate]) => alternate ? [{ primary, alternate }] : []);
+}
+
+function isExactVideoUrlQuery(poll: ResolvedModelProtocolPoll, base: string | undefined, id: string | undefined,
+  catalog: string | undefined, provider: 'toapis' | 'relayonapi'): boolean {
+  if (catalog !== provider || !id || !/^[A-Za-z0-9_-]{1,160}$/.test(id) || !base
+    || poll.method !== 'GET' || poll.body !== undefined || Object.keys(poll.headers ?? {}).length
+    || poll.auth?.type !== 'bearer' || (poll.auth.prefix ?? 'Bearer ') !== 'Bearer '
+    || poll.resultDownload || poll.resultFetchUrl || poll.resultBase64Path || poll.resultTextPath
+    || poll.statusPath !== 'status' || poll.resultMimeType !== 'video/mp4'
+    || poll.successValues.length !== 1 || poll.successValues[0] !== 'completed') return false;
+  const origins = provider === 'toapis' ? ['https://toapis.cn', 'https://toapis.com']
+    : ['https://api.relayonapi.com', 'https://relayonapi.com'];
+  return origins.some((origin) => base.replace(/\/+$/, '') === `${origin}/v1`
+    && poll.url === `${origin}/v1/videos/${provider === 'toapis' ? 'generations/' : ''}${id}`)
+    && (provider === 'toapis'
+      ? poll.resultUrlPath === 'result.data.*.url' && poll.failureValues.length === 2
+        && poll.failureValues.includes('failed') && poll.failureValues.includes('cancelled') && !poll.resultUrlFallbackPaths?.length
+      : poll.resultUrlPath === 'url' && poll.failureValues.length === 1 && poll.failureValues[0] === 'failed'
+        && !poll.resultUrlFallbackPaths?.some((path) => !['url', 'video_url', 'content.video_url'].includes(path)));
+}
 
 export function resolvePoll(
   baseUrl: string,
@@ -198,7 +271,7 @@ async function pollResolvedModelProtocolRequest(
   sensitive = poll.sensitive === true,
   expectedTaskId?: string,
   nativeVideoDownloadCatalog?: string,
-): Promise<ExecuteModelProtocolResult> {
+): Promise<PolledModelResult> {
   if (poll.resultDownload) {
     if (!allowedBaseUrl) throw new Error('同源结果下载缺少厂商连接地址');
     if (new URL(poll.resultDownload.url).origin !== new URL(allowedBaseUrl).origin) {
@@ -218,6 +291,9 @@ async function pollResolvedModelProtocolRequest(
   }
   const successValues = new Set(poll.successValues.map(normalizeStatus));
   const failureValues = new Set(poll.failureValues.map(normalizeStatus));
+  const toapisVideo = isExactVideoUrlQuery(poll, allowedBaseUrl, expectedTaskId, nativeVideoDownloadCatalog, 'toapis');
+  const relayonVideo = isExactVideoUrlQuery(poll, allowedBaseUrl, expectedTaskId, nativeVideoDownloadCatalog, 'relayonapi');
+  const privateQuery = sensitive || toapisVideo;
   const tianheTaskId = tianheVideoTaskIdFromPoll(poll);
   if (tianheTaskId) {
     if (expectedTaskId !== undefined && tianheTaskId !== expectedTaskId) {
@@ -280,15 +356,15 @@ async function pollResolvedModelProtocolRequest(
         consecutiveErrors = 0;
         return payload as ProtocolJsonValue;
       }
-      const traceId = import.meta.env.DEV && !sensitive
+      const traceId = import.meta.env.DEV && !privateQuery
         ? globalThis.crypto?.randomUUID?.() ?? `ai-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` : undefined;
       const debug = traceId ? { body: poll.method === 'GET' ? undefined : poll.body, bodyEncoding: poll.bodyEncoding ?? 'json',
         traceId, stage: 'poll' as const, apiKey } : undefined;
-      const response = await (sensitive ? corsSafeFetch(requestUrl, requestInit, { sensitive: true })
+      const response = await (privateQuery ? corsSafeFetch(requestUrl, requestInit, { sensitive: true })
         : debug ? corsSafeFetch(requestUrl, requestInit, { debug }) : corsSafeFetch(requestUrl, requestInit));
       let payload = await readJsonResponse(response, '模型任务查询失败',
         klingTaskId ? 'message' : poll.errorPath, apiKey, {
-        url: requestUrl, method: poll.method, source: 'Model Protocol', traceId, apiKey, sensitive,
+        url: requestUrl, method: poll.method, source: 'Model Protocol', traceId, apiKey, sensitive: privateQuery,
       });
       querySignal.throwIfAborted();
       queryMayRetry = false;
@@ -296,6 +372,14 @@ async function pollResolvedModelProtocolRequest(
         if (klingTaskId) payload = selectKlingImageQueryTask(payload, klingTaskId) as ProtocolJsonValue;
         if (predictionId && (!isRecord(payload) || payload.id !== predictionId || !isReplicatePredictionStatus(payload.status))) {
           throw new Error('Replicate 未返回原任务的有效状态，请继续查询原任务');
+        }
+        if (toapisVideo && (!isRecord(payload) || payload.id !== expectedTaskId)) {
+          throw new Error('ToAPIs 查询响应未确认原任务 ID，任务已保留，请继续查询原任务');
+        }
+        if (relayonVideo && isRecord(payload) && [payload.id, payload.task_id].some((echo) =>
+          echo !== undefined && echo !== expectedTaskId
+          && !(typeof echo === 'number' && Number.isSafeInteger(echo) && String(echo) === expectedTaskId))) {
+          throw new Error('万象查询响应与原任务 ID 不一致，任务已保留，请继续查询原任务');
         }
         validateResponse?.(payload);
       } catch (error) {
@@ -308,7 +392,7 @@ async function pollResolvedModelProtocolRequest(
       requestActive = false;
     }
   };
-  const result = await pollTask<ProtocolJsonValue, ExecuteModelProtocolResult>({
+  const result = await pollTask<ProtocolJsonValue, PolledModelResult>({
     fetchState,
     onFetchError: (error, remainingMs) => {
       const retryAfterMs = error instanceof ModelProtocolHttpError ? error.retryAfterMs : undefined;
@@ -343,7 +427,10 @@ async function pollResolvedModelProtocolRequest(
       const resultUrlPaths = [poll.resultUrlPath, ...(poll.resultUrlFallbackPaths ?? [])].filter(
         (path): path is string => typeof path === 'string' && path.length > 0,
       );
-      const urls = poll.resultUrlFallbackPaths?.length
+      const urls = relayonVideo
+        ? ['url', 'video_url', 'content.video_url'].map((path) => readModelProtocolUrls(payload, path))
+          .find((candidates) => candidates.length > 0)?.slice(0, 1) ?? []
+        : poll.resultUrlFallbackPaths?.length
         ? [...new Set([...new Set(resultUrlPaths)].flatMap((path) => readModelProtocolUrls(payload, path)))]
         : poll.resultUrlPath ? readModelProtocolUrls(payload, poll.resultUrlPath) : [];
       const base64Urls = poll.resultBase64Path
@@ -369,6 +456,7 @@ async function pollResolvedModelProtocolRequest(
       return {
         ...(mediaUrls.length > 0 ? { urls: mediaUrls } : {}),
         ...(text ? { text } : {}),
+        ...(toapisVideo ? { videoDownloadAlternates: readToapisAlternates(payload) } : {}),
       };
     },
     isFailed: (payload) => {
@@ -457,7 +545,7 @@ export async function pollResolvedModelProtocol(
   sensitive = poll.sensitive === true,
   expectedTaskId?: string,
   nativeVideoDownloadCatalog?: string,
-): Promise<ExecuteModelProtocolResult> {
+): Promise<PolledModelResult> {
   try {
     return await pollResolvedModelProtocolRequest(poll, apiKey, signal, allowedBaseUrl, validateResponse, sensitive, expectedTaskId, nativeVideoDownloadCatalog);
   } catch (error) {

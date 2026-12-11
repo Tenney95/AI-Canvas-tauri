@@ -809,11 +809,12 @@ export async function persistMediaUrlToProjectData(
   const originalConnection = options?.mediaDownloadAccess?.origin;
   const protectedVideo = fallbackPrefix === 'ai-video' && originalConnection && url.endsWith('/content')
     && (await import('./ai/modelProtocolPoll')).isOfficialNativeVideoContentUrl(url, originalConnection);
-  if (isLocalMediaUrl(url) || protectedVideo) {
-    return { ...saved, ...dimensions, mediaUrl: saved.assetUrl, sourceUrl: saved.assetUrl };
+  const { usedAlternate, ...savedFile } = saved;
+  if (isLocalMediaUrl(url) || protectedVideo || usedAlternate) {
+    return { ...savedFile, ...dimensions, mediaUrl: saved.assetUrl, sourceUrl: saved.assetUrl };
   }
   return {
-    ...saved,
+    ...savedFile,
     ...dimensions,
     mediaUrl: saved.assetUrl,
     sourceUrl: url,
@@ -831,7 +832,7 @@ export async function downloadUrlAndSave(
   fallbackPrefix: string,
   baseName?: string,
   options?: FileTransferOptions,
-): Promise<{ filePath: string; assetUrl: string } | null> {
+): Promise<{ filePath: string; assetUrl: string; usedAlternate?: true } | null> {
   if (!isTauriEnv()) return null;
   try {
     await options?.assertCurrent?.();
@@ -892,6 +893,7 @@ export async function downloadUrlAndSave(
     if (!dataDir) return null;
     const generatedImage = /image|panorama/i.test(fallbackPrefix)
       && downloadAccessService?.requiresImageContainerValidation(options?.mediaDownloadAccess) === true;
+    let usedAlternate = false;
     const result = await withDownloadDestinationLock(
       dataDir,
       // 真实格式可能不同于 URL：同一显示名的各图片后缀共用分配锁。
@@ -901,7 +903,18 @@ export async function downloadUrlAndSave(
         const expectedMediaKind = generatedImage ? 'image' : fallbackPrefix.includes('video') ? 'video' : undefined;
         const downloaded = sourcePath
           ? await runNativeFileTransfer('copy_file_streamed', { sourcePath, destinationPath: destPath }, options)
-          : await downloadRemoteMediaToPath(remoteRequest, destPath, expectedMediaKind, options);
+          : await downloadRemoteMediaToPath(remoteRequest, destPath, expectedMediaKind, options).catch(async (error: unknown) => {
+            const failure = describeMediaPersistenceFailure(error);
+            if (fallbackPrefix !== 'ai-video' || !options?.mediaDownloadAccess || options.signal?.aborted || isAbortError(error)
+              || !['http', 'network', 'timeout'].includes(failure.kind)) throw error;
+            const alternate = (await import('./ai/modelProtocolPoll')).getVideoDownloadAlternate(options.mediaDownloadAccess, url);
+            if (!alternate) throw error;
+            await options.assertCurrent?.();
+            throwIfMediaReadAborted(options.signal);
+            const result = await downloadRemoteMediaToPath({ url: alternate }, destPath, expectedMediaKind, options);
+            usedAlternate = true;
+            return result;
+          });
         const actualExtension = generatedImage && downloaded.contentType ? MIME_TO_EXT[downloaded.contentType] : undefined;
         const currentExtension = /\.[^./\\]+$/.exec(downloaded.path)?.[0].toLowerCase();
         if (!actualExtension || currentExtension === actualExtension
@@ -920,7 +933,7 @@ export async function downloadUrlAndSave(
     );
     notifyProjectDiskChanged();
     const toAssetUrl = await getConvertFileSrc();
-    return { filePath: result.path, assetUrl: toAssetUrl ? toAssetUrl(result.path) : '' };
+    return { filePath: result.path, assetUrl: toAssetUrl ? toAssetUrl(result.path) : '', ...(usedAlternate ? { usedAlternate: true as const } : {}) };
   } catch (err) {
     if (options?.throwOnError) throw err;
     console.warn('[fileService] downloadUrlAndSave failed:', err);

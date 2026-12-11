@@ -3,6 +3,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModelExecutionProtocolV2, ResolvedModelProtocolPoll } from '../../src/types/aiTypes';
+import { singleTaskVideoAlternates } from '../../src/services/ai/modelProtocolPoll';
 import {
   executeModelProtocol,
   parseModelExecutionProtocol,
@@ -44,6 +45,63 @@ vi.mock('../../src/services/fs/core', async (original) => ({
 }));
 
 beforeEach(() => { vi.unstubAllGlobals(); runtime.desktop = false; });
+
+describe('official relay single-result and fallback handling', () => {
+  const taskId = 'original-task';
+  const base = 'https://toapis.com/v1';
+  const toapis = (): ResolvedModelProtocolPoll => ({
+    method: 'GET', url: `${base}/videos/generations/${taskId}`, auth: { type: 'bearer' },
+    statusPath: 'status', successValues: ['completed'], failureValues: ['failed', 'cancelled'],
+    resultUrlPath: 'result.data.*.url', resultMimeType: 'video/mp4', intervalMs: 1, maxAttempts: 1,
+  });
+
+  it('never lends a single queried item alternate to a multi-task delivery', () => {
+    const result = { videoDownloadAlternates: [{ primary: 'https://cdn.example/common.mp4', alternate: 'https://files.toapis.com/first.mp4' }] };
+    expect(singleTaskVideoAlternates(1, result)).toEqual(result.videoDownloadAlternates);
+    expect(singleTaskVideoAlternates(2, result)).toBeUndefined();
+  });
+
+  it('keeps backup and primary paired; ignores poster, foreign and wrong-row backup URLs', async () => {
+    const main = 'https://cdn.example/main.mp4';
+    const secondary = 'https://cdn.example/second.mp4';
+    const backup = 'https://files.toapis.com/backup.mp4?signature=fixture';
+    const network = vi.fn().mockResolvedValueOnce(json({ id: taskId, status: 'completed', result: { type: 'video', data: [
+      { url: main, fallback_url: backup, fallback_last_frame_url: 'https://files.toapis.com/poster.png' },
+      { url: secondary, fallback_url: 'https://files.toapis.com.example/foreign.mp4' },
+      { fallback_url: 'https://files.toapis.com/unpaired.mp4' },
+    ] } }));
+    vi.stubGlobal('fetch', network);
+    await expect(pollResolvedModelProtocol(toapis(), 'fixture-key', undefined, base, undefined, undefined, taskId, 'toapis'))
+      .resolves.toEqual({ urls: [main, secondary], videoDownloadAlternates: [{ primary: main, alternate: backup }] });
+    expect(network).toHaveBeenCalledExactlyOnceWith(toapis().url, expect.objectContaining({ method: 'GET' }));
+  });
+
+  it.each(['completed', 'failed'])('rejects wrong ToAPIs ID before classifying %s', async (status) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json({ id: 'foreign-task', status, result: { data: [{ url: 'https://cdn.example/wrong.mp4' }] } })));
+    await expect(pollResolvedModelProtocol(toapis(), 'fixture-key', undefined, base, undefined, undefined, taskId, 'toapis'))
+      .rejects.toThrow('未确认原任务 ID');
+  });
+
+  it('reuses an old official RelayOn URL-only receipt without flattening aliases into extra results', async () => {
+    const relayon = 'https://relayonapi.com/v1';
+    const main = 'https://cdn.example/primary.mp4';
+    const network = vi.fn().mockResolvedValueOnce(json({ status: 'completed', video_url: main, content: { video_url: 'https://cdn.example/alias.mp4' } }));
+    vi.stubGlobal('fetch', network);
+    const poll = { ...toapis(), url: `${relayon}/videos/${taskId}`, resultUrlPath: 'url', failureValues: ['failed'] };
+    await expect(pollResolvedModelProtocol(poll, 'fixture-key', undefined, relayon, undefined, undefined, taskId, 'relayonapi'))
+      .resolves.toEqual({ urls: [main] });
+    expect(network).toHaveBeenCalledExactlyOnceWith(poll.url, expect.objectContaining({ method: 'GET' }));
+  });
+
+  it('fails closed if old RelayOn explicitly echoes another task ID', async () => {
+    const relayon = 'https://relayonapi.com/v1';
+    const poll = { ...toapis(), url: `${relayon}/videos/${taskId}`, resultUrlPath: 'url', failureValues: ['failed'] };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json({ id: taskId, task_id: 'foreign-task', status: 'completed',
+      video_url: 'https://cdn.example/wrong.mp4' })));
+    await expect(pollResolvedModelProtocol(poll, 'fixture-key', undefined, relayon, undefined, undefined, taskId, 'relayonapi'))
+      .rejects.toThrow('与原任务 ID 不一致');
+  });
+});
 
 describe('desktop protected video streaming handoff', () => {
   const taskId = 'original-task-2';

@@ -6,7 +6,7 @@ import { pollVolcengineVideoTask } from '../providers/volcengineVideoQuery';
 import { persistMediaUrlToProjectData } from '../../fileService';
 import { APIMART_BASE_URL, GRSAI_BASE_URL, VOLCENGINE_BASE_URL } from '../../../constants/api';
 import { PollTaskFailedError } from '../../pollTask';
-import { resolvePoll, pollResolvedModelProtocol } from '../modelProtocolPoll';
+import { resolvePoll, pollResolvedModelProtocol, singleTaskVideoAlternates, withVideoDownloadAlternates } from '../modelProtocolPoll';
 import { assertModelProtocolApiKey } from '../modelProtocolRequest';
 import { queryApimartVideoResult } from '../apimartVideoResult';
 import { createMediaDownloadAccess } from '../mediaDownloadAccess';
@@ -24,6 +24,7 @@ import { assertMinimaxQueryResponse, usesMinimaxModelProtocol } from '../provide
 import { assertSandOrigin, sandSite } from '../providers/sandVideoContract';
 import { assertMagiGatewayOrigin, magiVideoGateway } from '../providers/magiVideoGateways';
 import { RELAYON_VIDEO_RESULT_URL_PATHS, usesRelayonModelProtocol } from '../providers/relayonModelManifest';
+import { assertGrsaiVideoQueryIdentity } from '../providers/grsaiMedia';
 import { isSafeNativeProtocolTaskId } from './nativeProtocolContext';
 import { assertImageOutputCount, assertModelProtocolResult } from '../modelCapabilityValidation';
 
@@ -196,7 +197,7 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
       assertModelProtocolResult(record.category, result);
       if (!result.urls?.length || result.urls.length > 128) throw new Error('原媒体产物集合为空或超过安全上限，原任务保留');
       assertImageOutputCount(binding?.imageOutputCountRange, result.urls.length);
-      return { urls: result.urls };
+      return { urls: result.urls, videoDownloadAlternates: result.videoDownloadAlternates };
     })() : isVolcengine
       ? await pollVolcengineVideoTask({ apiKey, baseUrl, taskId, signal: controller.signal,
         maxDuration: VIDEO_POLL_MAX_DURATION_MS, onFailed: (status) => { remoteFailed = status; } })
@@ -204,7 +205,8 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
         if (!/^[A-Za-z0-9_-]{1,160}$/.test(taskId)) throw new Error('原任务 ID 不能安全用于查询，请到原平台核对');
         const poll = resolvePoll(baseUrl, grsaiProtocol.poll!, grsaiProtocol.auth, { submit: { id: taskId } });
         try {
-          const result = await pollResolvedModelProtocol(poll, apiKey, controller.signal, baseUrl);
+          const result = await pollResolvedModelProtocol(poll, apiKey, controller.signal, baseUrl,
+            (payload) => assertGrsaiVideoQueryIdentity(payload, taskId));
           if (!result.urls?.length || result.urls.length > 128) throw new Error('原视频任务产物集合为空或超过安全上限');
           return { urls: result.urls };
         } catch (error) {
@@ -234,6 +236,8 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
     if (!results.length) { remoteFailed = 'failed'; throw new Error('原媒体任务均已确认失败'); }
     remoteFailed = undefined;
     const urls = results.flatMap((result) => 'urls' in result ? result.urls : [result.url]);
+    const onlyResult = results[0];
+    const downloadAlternates = singleTaskVideoAlternates(taskIds.length, 'videoDownloadAlternates' in onlyResult ? onlyResult : undefined);
     if (urls.length > 128) throw new Error('原媒体完整候选集合超过安全上限，未截断交付');
     const first = results[0];
     const completionTokens = 'completionTokens' in first && typeof first.completionTokens === 'number' ? first.completionTokens : undefined;
@@ -257,8 +261,8 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
     for (const url of urls) {
       const saved = await persistMediaUrlToProjectData(url, record.canvasId, `ai-${record.category}`, label,
       { signal: controller.signal, assertCurrent, ...(record.namedRootVideo && record.category === 'video' ? { namedRootVideo: true } : {}),
-        ...(isVolcengine ? {} : { mediaDownloadAccess: createMediaDownloadAccess(record.providerConfigId,
-        baseUrl, sand || gateway ? { type: 'none' } : generalProtocol?.auth ?? { type: 'bearer' }) }) });
+        ...(isVolcengine ? {} : { mediaDownloadAccess: withVideoDownloadAlternates(createMediaDownloadAccess(record.providerConfigId,
+        baseUrl, sand || gateway ? { type: 'none' } : generalProtocol?.auth ?? { type: 'bearer' }), downloadAlternates) }) });
       assertCurrent();
       if (!saved.filePath || !await isNativeMediaLeaseCurrent(record)) throw new Error('原媒体租约已变化或文件未保存，结果已保留');
       files.push({ ...await captureNativeMediaLocalResult(record.canvasId, saved.filePath,

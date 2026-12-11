@@ -56,6 +56,13 @@ async function modelRequest(connection: RunningHubConnection, endpoint: string, 
       typeof parsed.code === 'number' && Number.isFinite(parsed.code), 'RunningHub 模型请求未成功，请核对账户或任务状态');
   }
   const result = record(parsed.data) ? parsed.data : parsed;
+  if (endpoint === 'query') {
+    const sameTask = (value: unknown) => (typeof value === 'string' && value === body.taskId)
+      || (typeof value === 'number' && Number.isSafeInteger(value) && String(value) === body.taskId);
+    if (!sameTask(result.taskId) || (result !== parsed && parsed.taskId !== undefined && !sameTask(parsed.taskId))) {
+      throw new Error('RunningHub 查询响应未确认原任务 ID，任务已保留，请继续查询原任务');
+    }
+  }
   if (endpoint !== 'query' && !result.taskId) {
     throwIfDefinitiveModelResponseFailure(parsed, response.status, undefined, connection.apiKey);
   }

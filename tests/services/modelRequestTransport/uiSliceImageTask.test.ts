@@ -363,7 +363,7 @@ it('RunningHub 切图用模型站点凭据提交并续查，换 Key 后不发送
   useAppStore.setState({ config });
   mocks.fetch.mockResolvedValueOnce(new Response('query interrupted', { status: 401 }));
   await expect(generateRunningHubSlice()).rejects.toThrow('HTTP 401');
-  mocks.fetch.mockResolvedValueOnce(jsonResponse({ code: 0, data: { status: 'SUCCESS',
+  mocks.fetch.mockResolvedValueOnce(jsonResponse({ code: 0, data: { taskId: '1904152026220003329', status: 'SUCCESS',
     results: [{ url: 'https://cdn.example/original.png' }] } }));
   await expect(generateRunningHubSlice()).resolves.toMatchObject({ url: preview });
   expect(mocks.fetch.mock.calls.map(([url, init]) => [url, new Headers(init.headers).get('Authorization')])).toEqual([

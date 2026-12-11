@@ -720,6 +720,50 @@ describe('persistMediaUrlToProjectData', () => {
     ));
   });
 
+  it.each(['ok', 'HTTP 404', '磁盘空间不足', 'cancel', 'stale'] as const)(
+    'uses ToAPIs same-item alternate only after a real remote failure (%s)', async (outcome) => {
+      const { withVideoDownloadAlternates } = await import('../../src/services/ai/modelProtocolPoll');
+      const url = 'https://toapis.com/generated/primary.mp4';
+      const alternate = 'https://files.toapis.com/alternate.mp4?signature=fixture';
+      const access = { providerConfigId: 'toapis-fixture', origin: 'https://toapis.com', auth: { type: 'bearer' as const } };
+      const authorized = withVideoDownloadAlternates(access, [{ primary: url, alternate }]);
+      const downloadAccess = { origin: access.origin, headers: { Authorization: 'Bearer fixture' } };
+      const filePath = '/project/data/成片.mp4';
+      const result = { path: filePath, totalBytes: 1024, contentType: 'video/mp4' };
+      const controller = new AbortController();
+      let stale = false;
+      mocks.resolveMediaDownloadRequest.mockResolvedValue({ url, downloadAccess });
+      mocks.invoke.mockResolvedValue(undefined);
+      if (outcome === 'ok') mocks.invoke.mockResolvedValueOnce(result);
+      else if (outcome === 'cancel') mocks.invoke.mockImplementationOnce(async () => {
+        controller.abort();
+        throw new Error('HTTP 404');
+      });
+      else if (outcome === 'stale') mocks.invoke.mockImplementationOnce(async () => {
+        stale = true;
+        throw new Error('HTTP 404');
+      });
+      else mocks.invoke.mockRejectedValueOnce(new Error(outcome)).mockResolvedValueOnce(result);
+
+      const persisted = persistMediaUrlToProjectData(url, 'project-1', 'ai-video', '成片',
+        { mediaDownloadAccess: authorized, signal: controller.signal, namedRootVideo: true, assertCurrent: () => {
+          if (stale) throw new Error('stale canvas');
+        } });
+      if (outcome === 'ok') await expect(persisted).resolves.toMatchObject({ sourceUrl: url });
+      else if (outcome === 'HTTP 404') await expect(persisted).resolves.toMatchObject({ sourceUrl: `asset://${filePath}` });
+      else await expect(persisted).rejects.toBeDefined();
+
+      expect(JSON.stringify(authorized)).toBe(JSON.stringify(access));
+      const downloads = mocks.invoke.mock.calls.filter(([command]) => command === 'download_file_streamed');
+      expect(downloads[0]?.[1]).toMatchObject({ url, downloadAccess, expectedMediaKind: 'video' });
+      expect(downloads).toHaveLength(outcome === 'HTTP 404' ? 2 : 1);
+      if (outcome === 'HTTP 404') {
+        expect(downloads[1][1]).toMatchObject({ url: alternate, expectedMediaKind: 'video' });
+        expect(downloads[1][1]).not.toHaveProperty('downloadAccess');
+      }
+    },
+  );
+
   it('keeps the source url when there is no project directory to write into', async () => {
     mocks.isTauriEnv.mockReturnValue(false);
 

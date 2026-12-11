@@ -32,7 +32,8 @@ import { maybeAutoReleaseComfyMemory } from '../../comfyWorkflow/comfyMemory';
 import { COMFY_QUERY_TIMEOUT_MS } from '../../comfyWorkflow/comfyQuery';
 import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation } from '../../canvasDerivationGuard';
 import { pollResolvedModelProtocol } from '../modelProtocol';
-import { resolvePoll } from '../modelProtocolPoll';
+import { getVideoDownloadAlternate, resolvePoll, singleTaskVideoAlternates, withVideoDownloadAlternates } from '../modelProtocolPoll';
+import { assertGrsaiVideoQueryIdentity } from '../providers/grsaiMedia';
 import { assertMinimaxQueryResponse, usesMinimaxResolvedVideoPoll } from '../providers/minimaxModelManifest';
 import { assertImageOutputCount, assertModelProtocolResult } from '../modelCapabilityValidation';
 import {
@@ -150,8 +151,12 @@ async function applyNodeResult(
   const guard = isCurrent ? registerCanvasDerivation(store, nodeId) : null;
   let persisted: PersistedProjectMedia;
   try {
+    const assertCurrent = isCurrent && guard && getVideoDownloadAlternate(mediaDownloadAccess, resultUrl) ? () => {
+      if (!isCurrent() || !isCanvasDerivationFresh(guard, useAppStore.getState())) throw new CanvasResultStaleError();
+    } : undefined;
     persisted = savedOutput ?? (currentProjectId
-      ? await persistMediaUrlToProjectData(resultUrl, currentProjectId, nodeType, nodeLabel, { mediaDownloadAccess, signal })
+      ? await persistMediaUrlToProjectData(resultUrl, currentProjectId, nodeType, nodeLabel,
+        { mediaDownloadAccess, signal, ...(assertCurrent ? { assertCurrent } : {}) })
       : { mediaUrl: resultUrl, sourceUrl: resultUrl });
     signal?.throwIfAborted();
     if (isCurrent && (!isCurrent() || !guard || !isCanvasDerivationFresh(guard, useAppStore.getState()))) {
@@ -798,7 +803,7 @@ async function resumeCustomProtocol(task: PendingTask, parentSignal?: AbortSigna
     const catalogId = resolveProviderCatalogId(providerConfigId!, providerConfig);
     const activeSand = sandSite(catalogId);
     const activeGateway = magiVideoGateway(catalogId);
-    let queryBase = catalogId === 'tianhe'
+    let queryBase = ['tianhe', 'relayonapi', 'toapis', 'grsai'].includes(catalogId)
       ? providerConfig.baseUrl?.trim() || getProviderDefinition(providerConfigId!, providerConfig)?.defaultBaseUrl
       : providerConfig.baseUrl;
     let querySignal = signal;
@@ -840,12 +845,16 @@ async function resumeCustomProtocol(task: PendingTask, parentSignal?: AbortSigna
       task = { ...task, mediaDownloadAccess };
       updatePendingTask(nodeId, { mediaDownloadAccess }, task.taskId, task.attemptId);
     }
+    const isKnownGrsaiQuery = nodeType === 'ai-video' && task.provider === 'grsai' && providerConfigId === 'grsai'
+      && polls.length === 1 && !!queryBase && /^[A-Za-z0-9_-]{1,160}$/.test(task.taskId)
+      && firstPoll?.method === 'GET' && firstPoll.url === `${new URL(queryBase).origin}/v1/api/result?id=${task.taskId}`
+      && firstPoll.resultUrlPath === 'results.*.url';
     const settled = await settleMediaTaskQueries(polls.map((poll, index) => (querySignal: AbortSignal) => pollResolvedModelProtocol(
       { ...poll, maxDurationMs: poll.maxDurationMs ?? MEDIA_POLL_MAX_DURATION_MS },
       providerConfig.apiKey || '', querySignal, queryBase,
       // 原任务只按已保存的查询合同识别，不借用连接现在的模型或自定义协议。
-      usesMinimaxResolvedVideoPoll(poll, task.taskId, task.mediaDownloadAccess?.origin)
-        ? assertMinimaxQueryResponse : undefined,
+      isKnownGrsaiQuery ? (payload) => assertGrsaiVideoQueryIdentity(payload, task.taskId)
+        : usesMinimaxResolvedVideoPoll(poll, task.taskId, task.mediaDownloadAccess?.origin) ? assertMinimaxQueryResponse : undefined,
       undefined,
       polls.length === 1 ? task.taskId : task.taskIds?.[index] ?? '',
       nodeType === 'ai-video' && node?.type === 'ai-video' && !task.mediaContext
@@ -909,7 +918,10 @@ async function resumeCustomProtocol(task: PendingTask, parentSignal?: AbortSigna
     } else {
       const url = urls[0];
       if (!url) throw new Error('任务完成但未返回结果 URL');
-      await applyNodeResult(nodeId, url, nodeData.label || '', query.isCurrent, undefined, task.videoGeneration, mediaDownloadAccess, signal);
+      const onlyResult = settled[0];
+      const alternates = singleTaskVideoAlternates(polls.length, onlyResult?.status === 'fulfilled' ? onlyResult.value : undefined);
+      await applyNodeResult(nodeId, url, nodeData.label || '', query.isCurrent, undefined, task.videoGeneration,
+        withVideoDownloadAlternates(mediaDownloadAccess, alternates), signal);
     }
     signal.throwIfAborted();
     completeMediaNodeTask(receiptForTask(task));
