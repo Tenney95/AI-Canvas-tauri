@@ -1312,6 +1312,53 @@ describe('pending generation task recovery', () => {
     expect(JSON.stringify(fetchMock.mock.calls)).not.toContain('current-b-key');
   });
 
+  it.each(['valid', 'wrong-origin', 'none-auth', 'custom-prefix', 'chat-linked'] as const)(
+    'resumes protected Relay video with only the correct original download descriptor (%s)', async (scenario) => {
+      const baseUrl = 'https://api.relayonapi.com/v1', origin = 'https://api.relayonapi.com';
+      const query = `${baseUrl}/videos/paid-relay`, content = `${query}/content`;
+      useAppStore.setState((state) => ({ config: { ...state.config, providers: {
+        'relay-test': { name: 'Relay fixture', catalogId: 'relayonapi', apiKey: 'relay-fixture', baseUrl },
+      } }, nodes: [{ id: 'paid-video', type: 'ai-video', position: { x: 0, y: 0 },
+        data: { label: '视频', type: 'ai-video', status: 'idle' } }] }));
+      savePendingTask({ nodeId: 'paid-video', projectId: 'project-1', nodeType: 'ai-video', provider: 'general',
+        providerConfigId: 'relay-test', taskId: 'paid-relay', taskType: 'custom-protocol', submitted: true,
+        protocolPoll: { method: 'GET', url: query, auth: { type: 'bearer' }, statusPath: 'status',
+          successValues: ['completed'], failureValues: ['failed'], errorPath: 'error.message', resultMimeType: 'video/mp4',
+          intervalMs: 1, resultDownload: { url: content } },
+        ...(scenario === 'chat-linked' ? { mediaContext: { projectId: 'project-1', messageId: 'fixture-chat',
+          canvasNodeId: 'paid-video', deliveryMode: 'node+message' as const } } : {}),
+        mediaDownloadAccess: { providerConfigId: 'relay-test',
+          origin: scenario === 'wrong-origin' ? 'https://relayonapi.com' : origin,
+          auth: scenario === 'none-auth' ? { type: 'none' } : { type: 'bearer',
+            ...(scenario === 'custom-prefix' ? { prefix: 'Custom ' } : {}) } } });
+      const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ status: 'completed' })))
+        .mockResolvedValueOnce(new Response(new Uint8Array([1]), { headers: { 'Content-Length': String(64 * 1024 * 1024 + 1) } }));
+      vi.stubGlobal('fetch', fetchMock);
+      const fsCore = await import('../../src/services/fs/core');
+      const desktop = vi.spyOn(fsCore, 'isTauriEnv').mockReturnValue(true);
+      const persist = vi.spyOn(fileService, 'persistMediaUrlToProjectData').mockResolvedValue({
+        filePath: '/private-fixture/video.mp4', mediaUrl: 'asset://saved-video', sourceUrl: 'asset://saved-video',
+      });
+      try {
+        await resumeMediaNodeTask('paid-video').catch(() => undefined);
+        expect(fetchMock.mock.calls.map(([url, init]) => [url, init.method]))
+          .toEqual(scenario === 'valid' ? [[query, 'GET']] : [[query, 'GET'], [content, 'GET']]);
+        if (scenario === 'valid') {
+          expect(persist).toHaveBeenCalledExactlyOnceWith(content, 'project-1', 'ai-video', '视频', expect.objectContaining({
+            mediaDownloadAccess: { providerConfigId: 'relay-test', origin, auth: { type: 'bearer' } },
+          }));
+          expect(useAppStore.getState().nodes[0].data).toMatchObject({ output: 'asset://saved-video', sourceUrl: 'asset://saved-video' });
+        } else {
+          expect(persist).not.toHaveBeenCalled();
+          expect(getPendingTasksForProject('project-1')[0]).toMatchObject({ taskId: 'paid-relay', submitted: true });
+        }
+        expect(getPendingTasksForProject('project-1').every((pending) => !pending.resultUrls?.includes(content))).toBe(true);
+      } finally {
+        desktop.mockRestore(); persist.mockRestore(); vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it('resumes declarative protocol tasks with credentials from the provider connection', async () => {
     useAppStore.setState((state) => ({
       config: {

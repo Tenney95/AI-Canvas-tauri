@@ -473,7 +473,7 @@ export async function recoverNativeEditorTransition(operationId: string, anchorN
         if (selected.catalogId === 'relayonapi' && usesRelayonModelProtocol(selected.model.modelId, selected.profile)) poll.resultUrlFallbackPaths = [...RELAYON_VIDEO_RESULT_URL_PATHS];
         return pollResolvedModelProtocol(poll, selected.apiKey, activeSignal, selected.baseUrl,
           selected.catalogId === 'minimax' && usesMinimaxModelProtocol(selected.model.modelId, selected.profile) ? assertMinimaxQueryResponse : undefined,
-          getProviderPolicy(selected.catalogId).upload === 'volcengine-tos', row.remoteTaskId);
+          getProviderPolicy(selected.catalogId).upload === 'volcengine-tos', row.remoteTaskId, selected.catalogId);
       })();
     assertModelProtocolResult('video', result);
     if (!result.urls?.[0]) throw new Error('原任务尚未取得视频结果');

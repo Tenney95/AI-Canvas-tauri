@@ -848,6 +848,11 @@ async function resumeCustomProtocol(task: PendingTask, parentSignal?: AbortSigna
         ? assertMinimaxQueryResponse : undefined,
       undefined,
       polls.length === 1 ? task.taskId : task.taskIds?.[index] ?? '',
+      nodeType === 'ai-video' && node?.type === 'ai-video' && !task.mediaContext
+        && mediaDownloadAccess && mediaDownloadAccess.providerConfigId === providerConfigId && mediaDownloadAccess.auth?.type === 'bearer'
+        && (mediaDownloadAccess.auth.prefix ?? 'Bearer ') === 'Bearer '
+        && mediaDownloadAccess.origin === new URL(poll.url).origin
+        ? catalogId : undefined,
     )), querySignal);
     querySignal.throwIfAborted();
     const uncertain = settled.find((result) => result.status === 'rejected' && !(result.reason instanceof PollTaskFailedError));

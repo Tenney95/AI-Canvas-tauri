@@ -191,7 +191,8 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
           ? { resultUrlFallbackPaths: [...new Set(RELAYON_VIDEO_RESULT_URL_PATHS)] } : {}) };
       const result = await pollResolvedModelProtocol(poll, apiKey, controller.signal, baseUrl,
         catalogId === 'minimax' && general && usesMinimaxModelProtocol(general.model.modelId, general.model.executionProfile) ? assertMinimaxQueryResponse : undefined,
-        getProviderPolicy(catalogId).upload === 'volcengine-tos', taskId);
+        getProviderPolicy(catalogId).upload === 'volcengine-tos', taskId,
+        record.category === 'video' ? catalogId : undefined);
       assertModelProtocolResult(record.category, result);
       if (!result.urls?.length || result.urls.length > 128) throw new Error('原媒体产物集合为空或超过安全上限，原任务保留');
       assertImageOutputCount(binding?.imageOutputCountRange, result.urls.length);

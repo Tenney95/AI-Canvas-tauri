@@ -5,6 +5,7 @@
  * 只对瞬时网络错误与可重试 HTTP 状态码退避重试，避免把业务错误也重放一遍。
  */
 import { isPollTimeoutError, pollTask, PollTimeoutError, withPollRequestDeadline } from '../pollTask';
+import { isTauriEnv } from '../fs/core';
 import type {
   ModelProtocolAuthConfig,
   ModelProtocolPollRetryConfig,
@@ -196,6 +197,7 @@ async function pollResolvedModelProtocolRequest(
   validateResponse?: (payload: unknown) => void,
   sensitive = poll.sensitive === true,
   expectedTaskId?: string,
+  nativeVideoDownloadCatalog?: string,
 ): Promise<ExecuteModelProtocolResult> {
   if (poll.resultDownload) {
     if (!allowedBaseUrl) throw new Error('同源结果下载缺少厂商连接地址');
@@ -384,6 +386,8 @@ async function pollResolvedModelProtocolRequest(
   });
   if (poll.resultDownload && !result.urls?.length) {
     const download = poll.resultDownload;
+    const nativeUrl = nativeVideoContentUrl(poll, allowedBaseUrl, expectedTaskId, nativeVideoDownloadCatalog);
+    if (nativeUrl) return { urls: [nativeUrl] };
     return {
       urls: await withPollRequestDeadline((querySignal) => fetchSameOriginResultUrls(
         [download.url], allowedBaseUrl!, poll.auth, apiKey,
@@ -411,6 +415,38 @@ async function pollResolvedModelProtocolRequest(
   return result;
 }
 
+// Only callers that already save authenticated video to disk opt in. Do not persist this flag.
+const NATIVE_VIDEO_DOWNLOAD_ORIGINS: ReadonlyMap<string, readonly string[]> = new Map([
+  ['relayonapi', ['https://relayonapi.com', 'https://api.relayonapi.com']],
+  ['aigc-si', ['https://aigc-si.com']],
+  ['tianhe', ['https://hcc-chat.shuzhisuanwang.com']],
+]);
+
+/** A credential-free locator for an official protected result, never a public source URL. */
+export function isOfficialNativeVideoContentUrl(url: string, origin?: string): boolean {
+  if (!origin || ![...NATIVE_VIDEO_DOWNLOAD_ORIGINS.values()].some((origins) => origins.includes(origin))
+    || !url.startsWith(`${origin}/v1/videos/`) || !url.endsWith('/content')) return false;
+  return /^[A-Za-z0-9_-]{1,160}\/content$/.test(url.slice(`${origin}/v1/videos/`.length));
+}
+
+function nativeVideoContentUrl(poll: ResolvedModelProtocolPoll, baseUrl?: string,
+  taskId?: string, catalogId?: string): string | undefined {
+  const origins = catalogId && NATIVE_VIDEO_DOWNLOAD_ORIGINS.get(catalogId);
+  const download = poll.resultDownload;
+  if (!origins || !isTauriEnv() || !baseUrl || !download || !taskId || !/^[A-Za-z0-9_-]{1,160}$/.test(taskId)
+    || poll.method !== 'GET' || poll.body !== undefined || Object.keys(poll.headers ?? {}).length
+    || poll.statusPath !== 'status' || poll.resultMimeType !== 'video/mp4'
+    || poll.successValues.length !== 1 || poll.successValues[0] !== 'completed'
+    || (poll.auth?.type ?? 'bearer') !== 'bearer' || (poll.auth?.prefix ?? 'Bearer ') !== 'Bearer '
+    || poll.resultFetchUrl || poll.resultBase64Path || poll.resultTextPath
+    || Object.keys(download.headers ?? {}).length) return;
+  const base = new URL(baseUrl);
+  if (!origins.includes(base.origin) || base.username || base.password || base.search || base.hash) return;
+  const queryUrl = `${base.origin}/v1/videos/${taskId}`;
+  return poll.url === queryUrl && download.url === `${queryUrl}/content`
+    && isOfficialNativeVideoContentUrl(download.url, base.origin) ? download.url : undefined;
+}
+
 /** 按解析后的模型协议查询原任务，供首次取回和续查共用。敏感查询错误在返回前脱敏。 */
 export async function pollResolvedModelProtocol(
   poll: ResolvedModelProtocolPoll,
@@ -420,9 +456,10 @@ export async function pollResolvedModelProtocol(
   validateResponse?: (payload: unknown) => void,
   sensitive = poll.sensitive === true,
   expectedTaskId?: string,
+  nativeVideoDownloadCatalog?: string,
 ): Promise<ExecuteModelProtocolResult> {
   try {
-    return await pollResolvedModelProtocolRequest(poll, apiKey, signal, allowedBaseUrl, validateResponse, sensitive, expectedTaskId);
+    return await pollResolvedModelProtocolRequest(poll, apiKey, signal, allowedBaseUrl, validateResponse, sensitive, expectedTaskId, nativeVideoDownloadCatalog);
   } catch (error) {
     throw sensitive ? redactVolcengineError(error, apiKey) : error;
   }

@@ -2,7 +2,7 @@
  * modelProtocolDownload — 回归测试：declarative task result download。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ModelExecutionProtocolV2 } from '../../src/types/aiTypes';
+import type { ModelExecutionProtocolV2, ResolvedModelProtocolPoll } from '../../src/types/aiTypes';
 import {
   executeModelProtocol,
   parseModelExecutionProtocol,
@@ -37,7 +37,57 @@ const options = () => ({
   variables: { model: 'custom-video', prompt: 'private prompt' },
 });
 
-beforeEach(() => vi.unstubAllGlobals());
+const runtime = vi.hoisted(() => ({ desktop: false }));
+vi.mock('../../src/services/fs/core', async (original) => ({
+  ...await original<typeof import('../../src/services/fs/core')>(),
+  isTauriEnv: () => runtime.desktop,
+}));
+
+beforeEach(() => { vi.unstubAllGlobals(); runtime.desktop = false; });
+
+describe('desktop protected video streaming handoff', () => {
+  const taskId = 'original-task-2';
+  const buildPoll = (base: string): ResolvedModelProtocolPoll => ({
+    method: 'GET', url: `${base}/videos/${taskId}`, auth: { type: 'bearer' },
+    statusPath: 'status', successValues: ['completed'], failureValues: ['failed'], errorPath: 'error.message',
+    resultMimeType: 'video/mp4', resultDownload: { url: `${base}/videos/${taskId}/content` },
+    intervalMs: 1, maxAttempts: 2,
+  });
+
+  it.each([
+    ['relayonapi', 'https://api.relayonapi.com/v1'],
+    ['relayonapi', 'https://relayonapi.com/v1'],
+    ['aigc-si', 'https://aigc-si.com/v1'],
+    ['tianhe', 'https://hcc-chat.shuzhisuanwang.com/v1'],
+  ])('hands the completed %s task at %s to the native writer without buffering bytes', async (catalog, base) => {
+    runtime.desktop = true;
+    const poll = buildPoll(base);
+    const fetchMock = vi.fn().mockResolvedValueOnce(json({ id: taskId, status: 'completed' }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(pollResolvedModelProtocol(poll, 'connection-secret', undefined, base, undefined, undefined, taskId, catalog))
+      .resolves.toEqual({ urls: [poll.resultDownload!.url] });
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(poll.url, expect.objectContaining({
+      method: 'GET', headers: { Authorization: 'Bearer connection-secret' },
+    }));
+  });
+
+  it.each(['web', 'no-opt-in', 'wrong-site', 'wrong-task', 'custom-header', 'signed-download'] as const)(
+    'keeps the bounded route for %s', async (scenario) => {
+      runtime.desktop = scenario !== 'web';
+      const base = scenario === 'wrong-site' ? 'https://gateway.example/v1' : 'https://api.relayonapi.com/v1';
+      const poll = buildPoll(base);
+      if (scenario === 'custom-header') poll.resultDownload!.headers = { Accept: 'video/mp4' };
+      if (scenario === 'signed-download') poll.resultDownload!.url += '?signature=sample';
+      const fetchMock = vi.fn().mockResolvedValueOnce(json({ status: 'completed' }))
+        .mockResolvedValueOnce(new Response(new Uint8Array([1]), { headers: { 'Content-Length': String(64 * 1024 * 1024 + 1) } }));
+      vi.stubGlobal('fetch', fetchMock);
+      await expect(pollResolvedModelProtocol(poll, 'connection-secret', undefined, base, undefined, undefined,
+        scenario === 'wrong-task' ? 'another-task' : taskId, scenario === 'no-opt-in' ? undefined : 'relayonapi'))
+        .rejects.toThrow('64 MiB');
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([poll.url, poll.resultDownload!.url]);
+    },
+  );
+});
 
 describe('declarative task result download', () => {
   it.each(['download', 'fetch-url'] as const)('redacts credentials from a failed %s result without re-submitting generation', async (mode) => {

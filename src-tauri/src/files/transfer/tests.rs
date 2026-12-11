@@ -136,6 +136,33 @@ fn media_download_times_out_stalled_body_and_removes_partial_file() {
 }
 
 #[test]
+fn streamed_generated_video_publishes_above_buffered_proxy_limit() {
+    let directory = test_directory("streamed-video-above-proxy-limit");
+    let destination = directory.join("result.mp4");
+    let task_id = "streamed-video-above-proxy-limit";
+    let header = b"\0\0\0\x18ftypisom\0\0\0\0isommp42";
+    let chunks = 65;
+    let bytes = (header.len() + chunks * 1024 * 1024) as u64;
+    let (url, server) = serve_media_connection(move |mut socket| {
+        socket.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {bytes}\r\nConnection: close\r\n\r\n").unwrap();
+        socket.write_all(header).unwrap();
+        let block = vec![0x5a; 1024 * 1024];
+        for _ in 0..chunks {
+            socket.write_all(&block).unwrap();
+        }
+    });
+    let response = fetch_media_download(&url, None, || Ok(false), MEDIA_DOWNLOAD_IDLE_TIMEOUT).unwrap();
+    let result = download_media_response_to_file(task_id, response, &destination, None, MEDIA_DOWNLOAD_IDLE_TIMEOUT,
+        validate_downloaded_video, |_, _| {}).unwrap();
+    server.join().unwrap();
+    assert_eq!(result.total_bytes, bytes);
+    assert_eq!(fs::metadata(&destination).unwrap().len(), bytes);
+    assert!(!part_path(&destination, task_id).exists());
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn media_download_cancels_while_waiting_for_response_headers() {
     use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
     let cancelled = Arc::new(AtomicBool::new(false));

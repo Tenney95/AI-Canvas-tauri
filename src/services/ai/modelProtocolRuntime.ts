@@ -6,6 +6,7 @@ import type { ImageOutputCountRange, MediaDownloadAccess, MediaProtocolUrls, Med
 import {
   cleanupNodePolling,
   captureVideoTaskGeneration,
+  getPendingTasksForProject,
   pauseMediaTask,
   MEDIA_POLL_MAX_DURATION_MS,
   registerMediaNodeOperation,
@@ -634,6 +635,11 @@ export async function runConfiguredModelProtocol(
     }
     if (receipt) receipt = updatePendingTask(receipt.nodeId, { taskId: submitted.taskId, protocolPoll: poll, submitted: true }, receipt.taskId, receipt.attemptId);
 
+    // Old chat/transition adapters can serialize an unsaved result URL. Opt in only for an ordinary canvas receipt.
+    const ordinaryVideoReceipt = receipt && projectId && options.category === 'video'
+      && useAppStore.getState().nodes.some((node) => node.id === options.nodeId && node.type === 'ai-video')
+      && getPendingTasksForProject(projectId).some((task) => task.nodeId === options.nodeId
+        && task.taskId === submitted.taskId && task.attemptId === receipt?.attemptId && !task.mediaContext);
     const queryController = fixedMagi ? new AbortController() : undefined;
     const unsubscribe = queryController && useAppStore.subscribe(() => {
       try { options.assertConnectionCurrent?.(); }
@@ -644,7 +650,8 @@ export async function runConfiguredModelProtocol(
         options.assertConnectionCurrent?.();
         return await pollResolvedModelProtocol(poll, provider.apiKey || '',
           queryController && signal ? AbortSignal.any([signal, queryController.signal]) : queryController?.signal ?? signal,
-          baseUrl, usesMinimaxProtocol ? assertMinimaxQueryResponse : undefined, usesVolcengineTos, submitted.taskId);
+          baseUrl, usesMinimaxProtocol ? assertMinimaxQueryResponse : undefined, usesVolcengineTos, submitted.taskId,
+          ordinaryVideoReceipt ? catalogId : undefined);
       } finally { unsubscribe?.(); }
     })();
     assertModelProtocolResult(options.category, result);

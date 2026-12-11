@@ -433,6 +433,21 @@ describe('downloadUrlAndSave', () => {
     expect(JSON.stringify(access)).not.toContain('current-fixture');
   });
 
+  it('hands a protected video over 64 MiB to the native writer and uses only the local file as its source', async () => {
+    const access = { providerConfigId: 'relayon-fixture', origin: 'https://api.relayonapi.com', auth: { type: 'bearer' as const } };
+    const url = `${access.origin}/v1/videos/original-task/content`;
+    const downloadAccess = { origin: access.origin, headers: { Authorization: 'Bearer native-fixture-only' } };
+    const filePath = '/project/data/成片.mp4';
+    mocks.resolveMediaDownloadRequest.mockResolvedValue({ url, downloadAccess });
+    mocks.invoke.mockResolvedValue({ path: filePath, totalBytes: 64 * 1024 * 1024 + 1, contentType: 'video/mp4' });
+    await expect(persistMediaUrlToProjectData(url, 'project-1', 'ai-video', '成片', {
+      mediaDownloadAccess: access, namedRootVideo: true,
+    })).resolves.toMatchObject({ filePath, mediaUrl: `asset://${filePath}`, sourceUrl: `asset://${filePath}` });
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith('download_file_streamed', expect.objectContaining({
+      url, downloadAccess, destinationPath: filePath, expectedMediaKind: 'video',
+    }));
+  });
+
   it('retains public CDN downloads without adding access headers and never resolves access for local copies', async () => {
     const url = 'https://cdn.example/result.png';
     const access = { providerConfigId: 'provider-image', origin: 'https://provider.example' };

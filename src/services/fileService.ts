@@ -806,7 +806,10 @@ export async function persistMediaUrlToProjectData(
   if (!saved?.filePath || !saved.assetUrl) {
     throw new MediaPersistenceError('项目目录或本地媒体地址不可用');
   }
-  if (isLocalMediaUrl(url)) {
+  const originalConnection = options?.mediaDownloadAccess?.origin;
+  const protectedVideo = fallbackPrefix === 'ai-video' && originalConnection && url.endsWith('/content')
+    && (await import('./ai/modelProtocolPoll')).isOfficialNativeVideoContentUrl(url, originalConnection);
+  if (isLocalMediaUrl(url) || protectedVideo) {
     return { ...saved, ...dimensions, mediaUrl: saved.assetUrl, sourceUrl: saved.assetUrl };
   }
   return {
