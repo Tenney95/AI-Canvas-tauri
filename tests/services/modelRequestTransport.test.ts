@@ -459,7 +459,7 @@ describe('model request transport boundary', () => {
   it('routes a GRSAI H3 selection from the video entry into its native asynchronous adapter', async () => {
     useAppStore.setState((state) => ({ config: { ...state.config, providers: { grsai: { name: 'GRSAI', apiKey: 'fixture-key' } } } }));
     transportMocks.corsSafeFetch.mockResolvedValueOnce(jsonResponse({ id: 'h3-task', status: 'running' }))
-      .mockResolvedValueOnce(jsonResponse({ status: 'succeeded', results: [{ url: 'https://cdn.example/h3.mp4' }] }));
+      .mockResolvedValueOnce(jsonResponse({ id: 'h3-task', status: 'succeeded', results: [{ url: 'https://cdn.example/h3.mp4' }] }));
     await expect(generateVideo({ provider: 'grsai', model: 'grsai/minimax-h3', prompt: '写实短片', seedanceResolution: '768p', seedanceRatio: '9:16', seedanceDuration: 12 }))
       .resolves.toEqual({ url: 'https://cdn.example/h3.mp4' });
     expect(transportMocks.corsSafeFetch.mock.calls.map(([url]) => url)).toEqual([

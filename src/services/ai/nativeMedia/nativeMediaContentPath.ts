@@ -32,7 +32,7 @@ export const readNativeRootVideoProof = readNativeRootMediaProof;
 
 function isNativeNamedRootPath(path: unknown, extension: RegExp): path is string {
   if (typeof path !== 'string' || /^[. ]/.test(path) || !extension.test(path)
-    || /[\/\\:*?"<>|]/.test(path)) return false;
+    || /[/\\:*?"<>|]/.test(path)) return false;
   try { return safeExchangePath(path) === path; } catch { return false; }
 }
 

@@ -922,7 +922,7 @@ describe('project creation', () => {
       data: { label: '保留内容', type: 'ai-text' } }] });
     expect(await useAppStore.getState().saveCurrentProjectSilent()).toBe(canvasId);
     expect(nativeMocks.save).toHaveBeenCalledWith(expect.objectContaining({ projectId, canvasId,
-      document: expect.objectContaining({ nodes: [expect.objectContaining({ id: 'node' })] }) }));
+      document: expect.objectContaining({ nodes: [expect.objectContaining({ id: 'node' })] }) }), {});
     expect(await useAppStore.getState().switchProject(old.id)).toBe(old.id);
     expect(await useAppStore.getState().switchProject(canvasId!)).toBe(canvasId);
     expect(useAppStore.getState().nodes.map((node) => node.id)).toEqual(['node']);

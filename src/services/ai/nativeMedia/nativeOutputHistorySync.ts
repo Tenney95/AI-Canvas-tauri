@@ -64,7 +64,7 @@ export function syncNativeOutputHistory(canvasId: string): Promise<void> {
     for (const candidate of selected) {
       // 个别原文件暂不可读时保留outbox，下次读取重试，不把成功历史永久改成失败。
       try {
-        let media: { url: string; filePath: string; relativePath?: string };
+        let media: { url: string; filePath: string };
         if (candidate.storage === 'project-root-image-v1') {
           media = await resolveRootImageHistory(display, candidate);
         } else if (candidate.storage !== undefined || nativeMediaContentDigest(candidate.relativePath) === candidate.sha256) {
@@ -83,7 +83,7 @@ export function syncNativeOutputHistory(canvasId: string): Promise<void> {
         }
         // 保留回执里的路径作为持久化身份。每次读取时解析现名，可处理文件连续多次改名。
         records.push({ ...candidate.entry, output: media.url, mediaUrl: media.url, filePath: media.filePath,
-          relativePath: media.relativePath ?? candidate.relativePath, storageRootRef: candidate.rootRef });
+          relativePath: candidate.relativePath, storageRootRef: candidate.rootRef });
       } catch { /* 不消费尚未核验的媒体身份。 */ }
     }
     const latest = await readNativeOutputHistoryTarget(canvasId);

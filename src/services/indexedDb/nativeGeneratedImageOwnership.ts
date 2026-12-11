@@ -2,6 +2,7 @@
 import type { CanvasDocument, ProjectRecord } from '../../types/project';
 import { nativeMediaLocalOutputs } from '../ai/nativeMedia/nativeMediaCollection';
 import { isNativeNamedImagePath, readNativeRootMediaProof } from '../ai/nativeMedia/nativeMediaContentPath';
+import { hasC0ControlCharacters } from '../../utils/controlCharacters';
 import type { NativeMediaTaskRecord } from './nativeMediaTaskRepository';
 
 const uuid = '[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}';
@@ -30,7 +31,7 @@ export function readNativeGeneratedImageOwnership(value: unknown): NativeGenerat
   if (Object.keys(row).sort().join(',') !== 'bytes,canvasId,kind,nodeId,operationId,ownerProjectId,projectId,relativePath,rootRef,sha256'
     || row.kind !== 'native-generated-image-ownership-v1' || !operation.test(row.operationId) || row.projectId !== key(row.operationId)
     || !owner.test(row.ownerProjectId) || !canvas.test(row.canvasId) || !root.test(row.rootRef)
-    || typeof row.nodeId !== 'string' || row.nodeId.length === 0 || row.nodeId.length > 256 || /[\u0000-\u001f]/.test(row.nodeId)
+    || typeof row.nodeId !== 'string' || row.nodeId.length === 0 || row.nodeId.length > 256 || hasC0ControlCharacters(row.nodeId)
     || !isNativeNamedImagePath(row.relativePath) || !readNativeRootMediaProof({ bytes: row.bytes, sha256: row.sha256 })) return;
   return row;
 }

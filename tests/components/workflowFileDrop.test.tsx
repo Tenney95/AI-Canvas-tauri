@@ -70,7 +70,10 @@ async function setup(platform = 'Win32') {
     },
   }) }));
   let globalDrop: ((event: { payload: { paths: string[]; position: { x: number; y: number } } }) => void) | undefined;
-  vi.doMock('@tauri-apps/api/event', () => ({ listen: async (_name: string, callback: typeof globalDrop) => { globalDrop = callback; return vi.fn(); } }));
+  vi.doMock('@tauri-apps/api/event', () => ({
+    listen: async (_name: string, callback: typeof globalDrop) => { globalDrop = callback; return vi.fn(); },
+    emit: vi.fn().mockResolvedValue(undefined),
+  }));
   vi.stubGlobal('navigator', { platform });
   vi.stubGlobal('window', { __TAURI_INTERNALS__: {}, devicePixelRatio: 2, addEventListener: vi.fn(), removeEventListener: vi.fn() });
   const { default: WorkflowPanel } = await import('../../src/components/WorkflowPanel');

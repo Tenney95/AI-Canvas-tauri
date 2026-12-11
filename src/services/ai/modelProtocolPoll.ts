@@ -7,6 +7,7 @@
 import { isPollTimeoutError, pollTask, PollTimeoutError, withPollRequestDeadline } from '../pollTask';
 import { isTauriEnv } from '../fs/core';
 import { CCCAPI_BASE_URL } from '../../constants/api';
+import { hasC0ControlCharacters } from '../../utils/controlCharacters';
 import type {
   MediaDownloadAccess,
   ModelProtocolAuthConfig,
@@ -83,7 +84,8 @@ export function getVideoDownloadAlternate(access: EphemeralDownloadAccess | unde
 }
 
 function videoHttpsUrl(value: unknown): string | undefined {
-  if (typeof value !== 'string' || value.length > 16384 || value.trim() !== value || /[\s\u0000-\u001f\\]/.test(value)) return;
+  if (typeof value !== 'string' || value.length > 16384 || value.trim() !== value
+    || /[\s\\]/.test(value) || hasC0ControlCharacters(value)) return;
   try {
     const url = new URL(value);
     if (url.protocol === 'https:' && !url.username && !url.password && !url.hash) return value;

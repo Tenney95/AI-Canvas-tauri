@@ -30,6 +30,7 @@ import { isProjectExpectedContextCurrent } from '../../services/projectExecution
 import { parseChatImageReferences } from '../../utils/chatImageReference';
 import { isNativePlacedImagePath, readNativeRootMediaProof } from '../../services/ai/nativeMedia/nativeMediaContentPath';
 import { isNativeMediaResultArtifact } from '../../services/ai/nativeMedia/nativeMediaDisplay';
+import { isC0ControlCharacter } from '../../utils/controlCharacters';
 import { t } from '../../i18n';
 import { confirmAction } from '../../services/confirmDialog';
 
@@ -804,8 +805,8 @@ export function deleteCanvasElements(
     if (linked.length && !confirmedReferenceEdges) {
       const labels = [...new Map(linked.map((edge) => {
         const target = initial.nodes.find((node) => node.id === edge.target);
-        return [edge.target, (target?.data.displayLabel || target?.data.label || target?.type || t('未命名节点'))
-          .replace(/[\u0000-\u001f]/g, ' ').slice(0, 80)];
+        const label = target?.data.displayLabel || target?.data.label || target?.type || t('未命名节点');
+        return [edge.target, Array.from(label, (character) => isC0ControlCharacter(character) ? ' ' : character).join('').slice(0, 80)];
       })).values()];
       return confirmAction(t('这张图连到 {names}。确定断开这些连线并删除节点？其他引用和生成历史会保留。', {
         names: labels.length > 6 ? `${labels.slice(0, 6).join('、')} ${t('等 {count} 个节点', { count: labels.length })}` : labels.join('、'),

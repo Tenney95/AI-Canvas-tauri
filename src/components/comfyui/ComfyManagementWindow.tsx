@@ -190,7 +190,7 @@ export default function ComfyManagementWindow() {
       const repositories = [snapshot.core, ...snapshot.extensions].filter((repository): repository is ComfyRepository => !!repository && repository.isGit && repository.enabled && !repository.removed);
       let completed = 0;
       let localAheadMessage: string | undefined;
-      let updateFinished = false;
+      let refreshFailure: { cause: unknown } | undefined;
       try {
         for (const repository of repositories) {
           setBusy(t('正在更新 {name}', { name: repository.name }));
@@ -200,16 +200,20 @@ export default function ComfyManagementWindow() {
           if (result.updateStatus === 'localAhead') localAheadMessage = result.message;
           else if (result.updateStatus !== 'current') completed += 1;
         }
-        updateFinished = true;
       } catch (cause) {
         const diverged = cause instanceof DivergedUpdateError;
         const message = t('已更新 {count} 项，后续更新停止：{reason}', { count: completed, reason: diverged ? t(cause.message) : String(cause) });
         throw diverged ? new DivergedUpdateError(message, { cause }) : new Error(message, { cause });
       } finally {
-        try { await refreshSnapshot(); }
-        catch (cause) { if (updateFinished) throw cause; }
-        finally { setCatalog(null); }
+        try {
+          await refreshSnapshot();
+        } catch (cause) {
+          refreshFailure = { cause };
+        } finally {
+          setCatalog(null);
+        }
       }
+      if (refreshFailure) throw refreshFailure.cause;
       if (completed > 0) return t('已更新 {count} 项，请重新启动 ComfyUI', { count: completed });
       return localAheadMessage ?? (repositories.length > 0
         ? t('已是最新版本')

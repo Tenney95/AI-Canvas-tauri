@@ -60,8 +60,9 @@ describe('CCC 视频分组提交', () => {
     });
   });
 
-  it.each(['happywan', 'seedance-2.0-mini', 'seedance-2.0-fast', 'seedance-2.0', 'seedance-2.5'])
-  ('%s 不从旧项目提交到原 Grok 路径，即使配置仍显示同一模型', async (modelId) => {
+  it.each([
+    'happywan', 'seedance-2.0-mini', 'seedance-2.0-fast', 'seedance-2.0', 'seedance-2.5',
+  ])('%s 不从旧项目提交到原 Grok 路径，即使配置仍显示同一模型', async (modelId) => {
     const fetchMock = stubRequests();
     await expect(generateVideo({ ...configure(modelId), seedanceResolution: '720p' }))
       .rejects.toThrow('可恢复的原生项目');

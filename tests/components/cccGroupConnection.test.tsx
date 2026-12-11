@@ -93,10 +93,13 @@ beforeEach(() => {
 });
 
 describe('CCC simultaneous group settings', () => {
-  it('shows all eight Key fields and their own models at once without a group switch', () => {
+  it('shows every group Key field and its own models at once without a group switch', () => {
     render();
     for (const group of CCC_PROVIDER_GROUPS) expect(field(`${group.name} API Key`)).toBeDefined();
-    expect(elements(tree).filter((element) => element.type === 'section')).toHaveLength(8);
+    expect(elements(tree).filter((element) => element.type === 'section')).toHaveLength(CCC_PROVIDER_GROUPS.length);
+    expect(field('视频 API Key')).toBeDefined();
+    expect(field('启用 视频 MiniMax-H3')).toBeDefined();
+    expect(field('启用 视频 gpt-image-2')).toBeUndefined();
     expect(field(`启用 ${banana} Nano-Banana-pro`)).toBeDefined();
     expect(currentModelIds(banana)).toEqual(['Nano-Banana-pro', 'Nano-Banana-2', 'Nano-Banana-2.1']);
     expect(field(`启用 ${banana} nano-banana-pro`)).toBeUndefined();
@@ -403,7 +406,7 @@ describe('CCC simultaneous group settings', () => {
     expect(props.onRemoveConnection).not.toHaveBeenCalled();
     await (field(`确认删除 ${stable}`).props.onClick as () => Promise<void>)(); render();
     expect(props.onRemoveConnection).toHaveBeenCalledExactlyOnceWith('cccapi-stable');
-    expect(elements(tree).filter((element) => element.type === 'section')).toHaveLength(8);
+    expect(elements(tree).filter((element) => element.type === 'section')).toHaveLength(CCC_PROVIDER_GROUPS.length);
     expect(field(`${stable} API Key`).props.value).toBe('');
     expect(field(`启用 ${stable} gpt-image-2`).props.checked).toBe(false);
     expect(field(`${banana} API Key`).props.value).toBe('banana-draft');

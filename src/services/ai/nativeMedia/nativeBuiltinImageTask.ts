@@ -1,6 +1,6 @@
 /** 固定图片接口与 Dreamina 的原任务回执；真实提交不重试，完整产物先冻结后交付。 */
 import type { MediaDownloadAccess } from '../../../types/aiTypes';
-import type { NativeMediaLocalOutput, MediaKind } from '../../../types/media';
+import type { NativeMediaLocalOutput } from '../../../types/media';
 import { useAppStore } from '../../../store/useAppStore';
 import { isCharacterImageTaskContext } from '../../characterImageTaskContext';
 import { captureLegacyCanvasContext, isProjectExpectedContextCurrent } from '../../projectExecutionContext';

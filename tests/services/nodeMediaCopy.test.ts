@@ -8,7 +8,10 @@ const mock = vi.hoisted(() => ({ copy: vi.fn(), persist: vi.fn(), trash: vi.fn()
 vi.mock('../../src/services/fileService', () => ({
   copyFileToProjectData: mock.copy, persistMediaUrlToProjectData: mock.persist, moveToUndoTrash: mock.trash,
 }));
-vi.mock('../../src/services/fs/core', () => ({ isTauriEnv: () => true }));
+vi.mock(import('../../src/services/fs/core'), async (importOriginal) => ({
+  ...await importOriginal(),
+  isTauriEnv: () => true,
+}));
 import { copyNodeMedia, discardCopiedNodeMedia, isNodeMediaCopySource, needsNodeMediaCopy } from '../../src/services/nodeMediaCopy';
 
 const source: BaseNodeData = { type: 'ai-image', label: 'image', filePath: '/p/source.png',

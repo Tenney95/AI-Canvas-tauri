@@ -16,7 +16,8 @@ const fixture = vi.hoisted(() => {
     current: 'portrait.png', folder: 'Group', directory: 'D:/disposable', paths: [] as string[],
     nativeMove: vi.fn(), writeIntent: vi.fn(), publishProjection: vi.fn(), deleteFiles: vi.fn(async (..._args: unknown[]) => undefined), persisted: [] as Node<BaseNodeData>[],
     taskStatus: 'delivered', clipboard: false, clearedFolders: [] as string[], sentinelFolders: new Set<string>(), hasSentinel: false,
-    registeredIndexId: undefined as string | undefined, clipboardArtifact: '', clipboardOwner: '', clipboardSha: '', clipboardBytes: 0, registration: vi.fn(), fallbackCopy: vi.fn(), denyMove: false, lostMoveReply: false, physical: false };
+    registeredIndexId: undefined as string | undefined, clipboardArtifact: '', clipboardOwner: '', clipboardSha: '', clipboardBytes: 0, registration: vi.fn(), fallbackCopy: vi.fn(), denyMove: false, lostMoveReply: false,
+    physicalDirectory: undefined as string | undefined };
 });
 vi.mock('../../src/services/fs/core', async (original) => ({
   ...await original<typeof import('../../src/services/fs/core')>(),
@@ -30,13 +31,13 @@ vi.mock('../../src/services/fileService', async (original) => ({
   getAssetUrlFromPath: async (filePath: string) => 'http://asset.localhost/' + encodeURIComponent(filePath),
   ensureGroupFolder: async (_project: string, folder: string) => {
     const dir = fixture.directory + '/' + folder;
-    if (fixture.physical) await mkdir(dir, { recursive: true });
+    if (fixture.physicalDirectory) await mkdir(join(fixture.physicalDirectory, folder), { recursive: true });
     return dir;
   },
   moveProjectFileToFolder: fixture.fallbackCopy,
   removeEmptyProjectGroupFolder: vi.fn(async (_dir: string, folder: string) => {
-    if (fixture.physical) {
-      const dir = fixture.directory + '/' + folder;
+    if (fixture.physicalDirectory) {
+      const dir = join(fixture.physicalDirectory, folder);
       const entries = await readdir(dir).catch(() => undefined);
       if (!entries || entries.length) return;
       await rmdir(dir);
@@ -57,8 +58,8 @@ vi.mock('@tauri-apps/api/core', async (original) => ({
   ...await original<typeof import('@tauri-apps/api/core')>(),
   invoke: vi.fn(async (_command, args) => {
     if (_command === 'inspect_project_archive_assets') {
-      if (fixture.physical) {
-        const input = await readFile(fixture.directory + '/' + fixture.current);
+      if (fixture.physicalDirectory) {
+        const input = await readFile(join(fixture.physicalDirectory, fixture.current));
         return [{ path: fixture.current, sha256: createHash('sha256').update(input).digest('hex'), bytes: input.length }];
       }
       return [{ path: fixture.current, sha256: fixture.clipboardSha, bytes: fixture.clipboardBytes }];
@@ -66,13 +67,15 @@ vi.mock('@tauri-apps/api/core', async (original) => ({
     if (args.action !== 'move' || args.source !== fixture.current || !fixture.paths.includes(args.target))
       throw new Error('not authorized by the prepared fixture');
     if (fixture.denyMove) throw new Error('synthetic occupied destination');
-    if (fixture.physical) {
+    if (fixture.physicalDirectory) {
       // The fixture's temporary directory has no competing writers. Native
       // atomic NO_REPLACE is independently tested in the Rust suite.
-      if (await access(fixture.directory + '/' + args.target).then(() => true, () => false)) throw new Error('occupied destination');
-      const input = await readFile(fixture.directory + '/' + args.source);
+      const source = join(fixture.physicalDirectory, args.source);
+      const target = join(fixture.physicalDirectory, args.target);
+      if (await access(target).then(() => true, () => false)) throw new Error('occupied destination');
+      const input = await readFile(source);
       if (args.bytes !== input.length || args.sha256 !== createHash('sha256').update(input).digest('hex')) throw new Error('wrong bytes');
-      await rename(fixture.directory + '/' + args.source, fixture.directory + '/' + args.target);
+      await rename(source, target);
     }
     fixture.nativeMove(args.source, args.target);
     fixture.current = args.target;
@@ -165,7 +168,7 @@ beforeEach(() => {
   fixture.folder = 'Group';
   fixture.paths = []; fixture.registeredIndexId = undefined;
   fixture.taskStatus = 'delivered';
-  fixture.clipboard = false; fixture.physical = false; fixture.directory = 'D:/disposable'; fixture.hasSentinel = false; fixture.clearedFolders = []; fixture.sentinelFolders.clear();
+  fixture.clipboard = false; fixture.physicalDirectory = undefined; fixture.directory = 'D:/disposable'; fixture.hasSentinel = false; fixture.clearedFolders = []; fixture.sentinelFolders.clear();
   fixture.nativeMove.mockReset(); fixture.registration.mockReset(); fixture.fallbackCopy.mockReset(); fixture.denyMove = false; fixture.lostMoveReply = false; fixture.writeIntent.mockReset(); fixture.publishProjection.mockReset(); fixture.deleteFiles.mockClear();
   fixture.persisted = [portrait()];
   useAppStore.setState({ projectLoadStatus: 'ready', currentProjectId: fixture.canvasId, nodes: [portrait()], groups: [],
@@ -439,12 +442,13 @@ it('drops a legacy grouping intent when the canvas has already switched', async 
   expect(fixture.fallbackCopy).not.toHaveBeenCalled();
 });
 
-it('moves one real synthetic PNG into and out of an ordinary group on a fresh Windows temporary filesystem', async () => {
+it('moves one real synthetic PNG into and out of an ordinary group through the Windows path', async () => {
   const temp = tmpdir().replaceAll('\\', '/').replace(/\/+$/, '');
   const directory = (await mkdtemp(join(temp, 'aicanvas-ordinary-source-'))).replaceAll('\\', '/');
   const normal = directory.toLowerCase(), prefix = temp.toLowerCase() + '/aicanvas-ordinary-source-';
   if (!normal.startsWith(prefix) || normal.slice(prefix.length).includes('/')) throw new Error('invalid fixture directory');
-  fixture.directory = directory; fixture.physical = true;
+  // Keep the Windows path at the app boundary and use the runner's real filesystem in the native stub.
+  fixture.physicalDirectory = directory;
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=', 'base64');
   const origin = directory + '/portrait.png';
   try {
@@ -463,7 +467,7 @@ it('moves one real synthetic PNG into and out of an ordinary group on a fresh Wi
     expect(fixture.nativeMove.mock.calls).toEqual([['portrait.png', folder + '/portrait.png'], [folder + '/portrait.png', 'portrait.png']]);
     expect(fixture.fallbackCopy).not.toHaveBeenCalled();
   } finally {
-    fixture.physical = false;
+    fixture.physicalDirectory = undefined;
     await rm(directory, { recursive: true, force: true });
   }
 });

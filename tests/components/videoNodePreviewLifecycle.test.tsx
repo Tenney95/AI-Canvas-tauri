@@ -68,7 +68,10 @@ vi.mock('../../src/services/fileService', () => ({
   isTauriEnv: () => true, saveBinaryToProjectData: driver.saveAudio,
 }));
 vi.mock('../../src/services/clipboardService', () => ({ copyFile: vi.fn() }));
-vi.mock('../../src/services/indexedDbService', () => ({ buildVideoEditorProjectId: () => 'editor' }));
+vi.mock(import('../../src/services/indexedDbService'), async (importOriginal) => ({
+  ...await importOriginal(),
+  buildVideoEditorProjectId: () => 'editor',
+}));
 vi.mock('../../src/services/videoEditorWindowService', async (original) => ({
   // 普通预览默认没有活动剪辑会话，只有交接测试显式启用绑定。
   ...await original<typeof import('../../src/services/videoEditorWindowService')>(),

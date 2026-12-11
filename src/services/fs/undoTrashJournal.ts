@@ -1,6 +1,7 @@
 import { openDB, STORE_METADATA } from '../indexedDb/schema';
 import { joinPath } from './core';
 import { isNativePlacedImagePath, readNativeRootMediaProof } from '../ai/nativeMedia/nativeMediaContentPath';
+import { hasC0ControlCharacters } from '../../utils/controlCharacters';
 
 const normalizePath = (path: string): string => path.replace(/\\/g, '/').replace(/^\/\/\?\/UNC\//i, '//')
   .replace(/^\/\/\?\//, '').replace(/\/+$/, '');
@@ -69,7 +70,7 @@ export interface NativeImageTrashIntent {
 function isNativeImageTrashIntent(value: NativeImageTrashIntent): boolean {
   return !!value && ownerId.test(value.projectId) && storageId.test(value.rootRef) && artifactId.test(value.artifactId)
     && canvasIdPattern.test(value.canvasId) && typeof value.nodeId === 'string' && value.nodeId.length > 0
-    && value.nodeId.length <= 256 && !/[\u0000-\u001f]/.test(value.nodeId)
+    && value.nodeId.length <= 256 && !hasC0ControlCharacters(value.nodeId)
     && isNativePlacedImagePath(value.originalRelativePath) && nativeImageTrashName.test(value.stagedName)
     && value.originalRelativePath.split('.').at(-1)?.toLowerCase() === value.stagedName.split('.').at(-1)
     && !!readNativeRootMediaProof({ bytes: value.bytes, sha256: value.sha256 });
