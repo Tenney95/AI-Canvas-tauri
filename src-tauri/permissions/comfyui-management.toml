@@ -11,6 +11,7 @@ commands.allow = [
   "cancel_comfyui_dependencies",
   "get_comfyui_launch_settings",
   "save_comfyui_launch_settings",
+  "configure_comfyui_shared_models",
   "start_comfyui_managed",
   "stop_comfyui_managed",
   "get_comfyui_runtime_snapshot",

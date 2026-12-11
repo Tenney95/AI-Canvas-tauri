@@ -120,3 +120,9 @@ export function comfyH3MemoryFingerprint(settings: ComfyH3MemorySettings | undef
   for (let index = 0; index < value.length; index++) hash = Math.imul(hash ^ value.charCodeAt(index), 16777619);
   return (hash >>> 0).toString(16);
 }
+export type ComfySharedModelsAction = 'read' | 'choose' | 'clear';
+
+export interface ComfySharedModelsStatus {
+  folderName: string;
+  available: boolean;
+}

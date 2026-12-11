@@ -56,6 +56,7 @@ export interface ComfyRepositoryAction {
 
 export interface ComfyManagementResult {
   message: string;
+  updateStatus?: 'current' | 'localAhead' | 'diverged' | 'updated';
 }
 
 export interface ComfyDownloadProgress {

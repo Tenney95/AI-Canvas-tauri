@@ -1059,6 +1059,7 @@ pub fn run() {
             comfyui::model_dedupe_links::recover_comfyui_model_dedupe,
             comfyui::launch_settings::get_comfyui_launch_settings,
             comfyui::launch_settings::save_comfyui_launch_settings,
+            comfyui::launch_settings::configure_comfyui_shared_models,
             comfyui::runtime_console::start_comfyui_managed,
             comfyui::runtime_console::stop_comfyui_managed,
             comfyui::runtime_console::get_comfyui_runtime_snapshot,

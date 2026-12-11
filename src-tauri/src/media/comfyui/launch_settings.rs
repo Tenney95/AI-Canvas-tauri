@@ -2,16 +2,211 @@
 
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Mutex;
 use tauri::Manager;
+use tauri_plugin_dialog::DialogExt;
 
 const SETTINGS_FILE: &str = "comfyui-launch.json";
 const SETTINGS_TEMP_FILE: &str = "comfyui-launch.json.tmp";
 const SETTINGS_BACKUP_FILE: &str = "comfyui-launch.json.bak";
 const MAX_SETTINGS_BYTES: u64 = 16 * 1024;
 static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
+static SHARED_MODELS_LOCK: Mutex<()> = Mutex::new(());
+const SHARED_MODELS_FILE: &str = "shared-models.v1.yaml";
+const SHARED_MODELS_ERROR: &str = "共享模型目录不可访问或已变化，请在常用设置中重新选择。";
+const MODEL_FOLDERS: &[&str] = &[
+    "checkpoints", "diffusion_models", "unet", "text_encoders", "clip", "clip_vision",
+    "clip_projections", "vae", "vae_approx", "loras", "controlnet", "embeddings",
+    "upscale_models", "audio_encoders", "model_patches",
+];
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SharedModelsAction { Read, Choose, Clear }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedModelsStatus { folder_name: String, available: bool }
+
+fn model_paths_document(root: &str) -> serde_json::Value {
+    let mut folders = serde_json::Map::new();
+    folders.insert("base_path".into(), root.into());
+    for &folder in MODEL_FOLDERS { folders.insert(folder.into(), folder.into()); }
+    serde_json::json!({ "ai_canvas_shared_models": folders })
+}
+
+fn parse_shared_models_document(bytes: &[u8]) -> Result<Option<String>, String> {
+    let document: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|_| "共享模型目录配置损坏，请重新选择。".to_string())?;
+    if document == serde_json::json!({}) { return Ok(None); }
+    let root = document["ai_canvas_shared_models"]["base_path"].as_str()
+        .filter(|root| document == model_paths_document(root))
+        .ok_or_else(|| "共享模型目录配置损坏，请重新选择。".to_string())?;
+    Ok(Some(root.into()))
+}
+
+fn shared_models_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dir = super::installation::private_directory(app)?;
+    super::installation::isolate_private_storage(app)?;
+    for ancestor in dir.ancestors() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) if meta.is_dir() && !crate::path_policy::is_link_or_reparse(&meta) => {},
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            _ => return Err(SHARED_MODELS_ERROR.into()),
+        }
+    }
+    Ok(dir.join(SHARED_MODELS_FILE))
+}
+
+fn read_shared_models(file: &Path) -> Result<Option<String>, String> {
+    let backup = file.with_extension("bak");
+    let source = if ensure_plain_settings_file(file)? { file }
+        else if ensure_plain_settings_file(&backup)? { &backup } else { return Ok(None); };
+    let mut bytes = Vec::new();
+    fs::File::open(source).and_then(|f| f.take(MAX_SETTINGS_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|_| "无法读取共享模型目录设置".to_string())?;
+    if bytes.len() as u64 > MAX_SETTINGS_BYTES { return Err("共享模型目录设置超过大小限制".into()); }
+    parse_shared_models_document(&bytes)
+}
+
+fn validate_model_root(app: &tauri::AppHandle, raw: &str) -> Result<PathBuf, String> {
+    let root = crate::path_policy::validate_comfyui_installation_directory(app, raw)
+        .map_err(|_| SHARED_MODELS_ERROR.to_string())?;
+    // ComfyUI expands environment variables in base_path. Do not authorize a path
+    // which would resolve differently once it reaches its loader.
+    if root.parent().is_none() || root.to_str().is_none_or(|path| path.contains(['$', '%']) || path.chars().any(char::is_control)) {
+        return Err(SHARED_MODELS_ERROR.into());
+    }
+    #[cfg(windows)]
+    if !matches!(root.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_))) {
+        return Err("共享模型目录必须是本机磁盘上的普通文件夹。".into());
+    }
+    validate_model_subfolders(&root)?;
+    Ok(root)
+}
+
+fn validate_model_subfolders(root: &Path) -> Result<(), String> {
+    // 检查固定模型子目录入口，不遍历或读取大型模型文件。
+    let mut found = false;
+    for folder in MODEL_FOLDERS {
+        match fs::symlink_metadata(root.join(folder)) {
+            Ok(metadata) if metadata.is_dir() && !crate::path_policy::is_link_or_reparse(&metadata) => found = true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            _ => return Err(SHARED_MODELS_ERROR.into()),
+        }
+    }
+    if !found { return Err("请选择包含 checkpoints、diffusion_models 等模型子文件夹的目录。".into()); }
+    Ok(())
+}
+
+fn save_shared_models(app: &tauri::AppHandle, file: &Path, root: Option<&str>) -> Result<(), String> {
+    let directory = file.parent().ok_or(SHARED_MODELS_ERROR)?;
+    fs::create_dir_all(directory).map_err(|_| "无法保存共享模型目录")?;
+    super::installation::isolate_private_storage(app)?;
+    for ancestor in directory.ancestors() {
+        let meta = fs::symlink_metadata(ancestor).map_err(|_| SHARED_MODELS_ERROR)?;
+        if !meta.is_dir() || crate::path_policy::is_link_or_reparse(&meta) { return Err(SHARED_MODELS_ERROR.into()); }
+    }
+    let document = root.map_or_else(|| serde_json::json!({}), model_paths_document);
+    let bytes = serde_json::to_vec(&document).map_err(|_| "无法生成共享模型目录设置")?;
+    if bytes.len() as u64 > MAX_SETTINGS_BYTES { return Err("共享模型目录设置超过大小限制".into()); }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "无法准备共享模型目录设置")?.as_nanos();
+    let temp = file.with_extension(format!("{}.{stamp}.tmp", std::process::id()));
+    let backup = file.with_extension("bak");
+    let previous = ensure_plain_settings_file(file)?;
+    let has_backup = ensure_plain_settings_file(&backup)?;
+    let temporary = fs::OpenOptions::new().write(true).create_new(true).open(&temp)
+        .map_err(|_| "无法准备共享模型目录设置")?;
+    let result = (|| -> std::io::Result<()> {
+        let mut output = temporary;
+        output.write_all(&bytes)?;
+        output.sync_all()?;
+        drop(output);
+        if previous {
+            if has_backup { fs::remove_file(&backup)?; }
+            fs::rename(file, &backup)?;
+        }
+        if let Err(error) = fs::rename(&temp, file) {
+            if previous { let _ = fs::rename(&backup, file); }
+            return Err(error);
+        }
+        let _ = fs::remove_file(&backup);
+        Ok(())
+    })();
+    if result.is_err() { let _ = fs::remove_file(&temp); }
+    result.map_err(|_| "无法保存共享模型目录设置，未切换目录。".into())
+}
+
+fn shared_models_status(app: &tauri::AppHandle, file: &Path) -> Result<Option<SharedModelsStatus>, String> {
+    Ok(read_shared_models(file)?.map(|root| SharedModelsStatus {
+        folder_name: Path::new(&root).file_name().and_then(|name| name.to_str()).unwrap_or_default().into(),
+        available: validate_model_root(app, &root).is_ok_and(|path| path == Path::new(&root)),
+    }))
+}
+
+#[tauri::command]
+pub async fn configure_comfyui_shared_models(webview: tauri::Webview, app: tauri::AppHandle, action: SharedModelsAction) -> Result<Option<SharedModelsStatus>, String> {
+    super::management::ensure_management_caller(&webview, &app)?;
+    let _operation = super::management::lock_operations().await;
+    let session = super::management::management_session_id(&app)?;
+    let selected = if matches!(action, SharedModelsAction::Choose) {
+        let window = app.get_webview_window("comfyui-settings").ok_or("ComfyUI 管理窗口已关闭")?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.dialog().file().set_parent(&window).set_title("选择共享模型目录")
+            .pick_folder(move |path| { let _ = tx.send(path); });
+        rx.await.map_err(|_| "共享模型目录选择已中断")?
+    } else { None };
+    super::management::ensure_management_caller(&webview, &app)?;
+    if super::management::management_session_id(&app)? != session {
+        return Err("ComfyUI 管理窗口已变化，请重新选择共享模型目录。".into());
+    }
+    if selected.is_some() || matches!(action, SharedModelsAction::Clear) {
+        // Both start commands hold the same operations lock. Do not replace the
+        // generated file while an already-spawned process may still be opening it.
+        super::management::assert_server_stopped(&app)
+            .map_err(|_| "请先停止 ComfyUI，再更改或清除共享模型目录。")?;
+    }
+    let _guard = SHARED_MODELS_LOCK.lock().map_err(|_| SHARED_MODELS_ERROR)?;
+    let file = shared_models_file(&app)?;
+    if let Some(path) = selected {
+        let raw = path.into_path().map_err(|_| SHARED_MODELS_ERROR)?;
+        let root = validate_model_root(&app, raw.to_str().ok_or(SHARED_MODELS_ERROR)?)?;
+        save_shared_models(&app, &file, root.to_str())?;
+    } else if matches!(action, SharedModelsAction::Clear) {
+        save_shared_models(&app, &file, None)?;
+    }
+    shared_models_status(&app, &file)
+}
+
+pub(super) fn shared_models_launch_config(app: &tauri::AppHandle) -> Result<Option<(PathBuf, PathBuf)>, String> {
+    let _guard = SHARED_MODELS_LOCK.lock().map_err(|_| SHARED_MODELS_ERROR)?;
+    let path = shared_models_file(app)?;
+    let Some(raw) = read_shared_models(&path)? else { return Ok(None); };
+    let root = validate_model_root(app, &raw)?;
+    if root != Path::new(&raw) { return Err(SHARED_MODELS_ERROR.into()); }
+    if !ensure_plain_settings_file(&path)? {
+        save_shared_models(app, &path, Some(&raw))?;
+    }
+    Ok(Some((path, root)))
+}
+
+pub(super) fn append_shared_models_arg(args: &mut Vec<String>, source: &str, config: &Path) -> Result<(), String> {
+    let supports_multiple_files = source.split(".add_argument(").skip(1).any(|declaration| {
+        let fields = cli_declaration_fields(declaration.trim_start());
+        let compact: Vec<_> = fields.iter().map(|field| field.chars().filter(|ch| !ch.is_whitespace()).collect::<String>()).collect();
+        matches!(compact.first().map(String::as_str), Some("\"--extra-model-paths-config\"" | "'--extra-model-paths-config'"))
+            && compact.iter().any(|field| matches!(field.as_str(), "action=\"append\"" | "action='append'"))
+            && compact.iter().any(|field| matches!(field.as_str(), "nargs=\"+\"" | "nargs='+'"))
+    });
+    if !supports_multiple_files { return Err("当前 ComfyUI 版本不支持追加共享模型目录，请清除设置或切换兼容版本。".into()); }
+    args.push("--extra-model-paths-config".into());
+    args.push(config.to_str().ok_or(SHARED_MODELS_ERROR)?.into());
+    Ok(())
+}
 // 运行时观测只保留端口；即使启动后保存了新配置，也不能遗漏仍运行的旧端口。
 static LAST_LAUNCH_PORT: AtomicU16 = AtomicU16::new(0);
 
@@ -472,6 +667,51 @@ pub(super) fn save_settings(app: &tauri::AppHandle, settings: ComfyUILaunchSetti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_models_document_is_only_additive_known_model_folders() {
+        let doc = model_paths_document("E:/新 模型");
+        let brief = &doc["ai_canvas_shared_models"];
+        assert_eq!(brief["unet"], "unet");
+        assert_eq!(brief["clip"], "clip");
+        assert!(brief.get("custom_nodes").is_none());
+        assert!(brief.get("is_default").is_none());
+        assert_eq!(parse_shared_models_document(&serde_json::to_vec(&doc).unwrap()).unwrap().as_deref(), Some("E:/新 模型"));
+        assert_eq!(parse_shared_models_document(b"{}").unwrap(), None);
+        let mut invalid = doc;
+        invalid["ai_canvas_shared_models"]["custom_nodes"] = "plugins".into();
+        assert!(parse_shared_models_document(&serde_json::to_vec(&invalid).unwrap()).is_err());
+    }
+
+    #[test]
+    fn shared_models_arg_is_appended_after_existing_config_and_requires_repeatable_cli() {
+        let cli = "parser.add_argument('--extra-model-paths-config', type=str, nargs='+', action='append')";
+        let mut args = vec!["--extra-model-paths-config".into(), "owner.yaml".into()];
+        append_shared_models_arg(&mut args, cli, Path::new("private/shared-models.v1.yaml")).unwrap();
+        assert_eq!(args, ["--extra-model-paths-config", "owner.yaml", "--extra-model-paths-config", "private/shared-models.v1.yaml"]);
+        for unsupported in [
+            "parser.add_argument('--other', nargs='+', action='append')",
+            "parser.add_argument('--extra-model-paths-config', nargs='+')",
+            "parser.add_argument('--extra-model-paths-config', help=\"action='append', nargs='+'\")",
+        ] {
+            assert!(append_shared_models_arg(&mut args, unsupported, Path::new("ignored.yaml")).is_err());
+            assert_eq!(args.len(), 4);
+        }
+    }
+
+    #[test]
+    fn shared_models_require_a_live_recognized_category() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("ai-canvas-shared-models-{}-{stamp}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        assert!(validate_model_subfolders(&root).is_err());
+        let folder = root.join("unet");
+        fs::create_dir(&folder).unwrap();
+        assert!(validate_model_subfolders(&root).is_ok());
+        fs::remove_dir(folder).unwrap();
+        fs::remove_dir(&root).unwrap();
+        assert!(validate_model_subfolders(&root).is_err());
+    }
 
     #[test]
     fn rejects_zero_port_unknown_enum_and_arbitrary_fields() {

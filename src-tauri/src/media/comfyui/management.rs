@@ -149,6 +149,8 @@ pub struct RepositoryAction {
 #[derive(Serialize)]
 pub struct ManagementResult {
     message: String,
+    #[serde(rename = "updateStatus", skip_serializing_if = "Option::is_none")]
+    update_status: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -663,9 +665,7 @@ fn fetch_origin(app: &tauri::AppHandle, path: &Path, progress: Option<Channel<St
     send_progress(progress.as_ref(), "connecting", 0, None, "objects");
     ensure_repository(app, path)?;
     let url = resolve_repository_url(git(app, path, &["remote", "get-url", "origin"])?.trim())?;
-    fetch_repository(app, path, &url, progress.clone(), false)?;
-    send_progress(progress.as_ref(), "applying", 0, None, "objects");
-    Ok(())
+    fetch_repository(app, path, &url, progress, false)
 }
 
 /// 只重试获取对象；远端身份、checkout、依赖安装和启用操作不进入循环。
@@ -792,6 +792,39 @@ fn valid_branch(branch: &str) -> bool {
         && !branch.chars().any(char::is_control)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum UpdateRelation { Current, Behind, Ahead, Diverged }
+
+fn update_relation(counts: &str) -> Result<UpdateRelation, String> {
+    let mut fields = counts.split_whitespace().map(str::parse::<usize>);
+    match (fields.next(), fields.next(), fields.next()) {
+        (Some(Ok(0)), Some(Ok(0)), None) => Ok(UpdateRelation::Current),
+        (Some(Ok(0)), Some(Ok(_)), None) => Ok(UpdateRelation::Behind),
+        (Some(Ok(_)), Some(Ok(0)), None) => Ok(UpdateRelation::Ahead),
+        (Some(Ok(_)), Some(Ok(_)), None) => Ok(UpdateRelation::Diverged),
+        _ => Err("检查分支失败：无法读取本地与远端的提交差异".into()),
+    }
+}
+
+#[cfg(test)]
+mod update_relation_tests {
+    use super::{update_relation, UpdateRelation};
+
+    #[test]
+    fn distinguishes_current_behind_ahead_and_diverged() {
+        assert_eq!(update_relation("0\t0\r\n"), Ok(UpdateRelation::Current));
+        assert_eq!(update_relation("0\t379\n"), Ok(UpdateRelation::Behind));
+        assert_eq!(update_relation("2\t0\n"), Ok(UpdateRelation::Ahead));
+        assert_eq!(update_relation("2\t379\n"), Ok(UpdateRelation::Diverged));
+    }
+
+    #[test]
+    fn rejects_malformed_output_without_exposing_it() {
+        let err = update_relation("0 2 private-token").unwrap_err();
+        assert!(!err.contains("private-token"));
+    }
+}
+
 #[tauri::command]
 pub async fn apply_comfyui_repository_action(webview: Webview, app: tauri::AppHandle, request: RepositoryAction, on_progress: Channel<String>) -> Result<ManagementResult, String> {
     let _guard = OPERATION_LOCK.lock().await;
@@ -804,6 +837,7 @@ pub async fn apply_comfyui_repository_action(webview: Webview, app: tauri::AppHa
     tauri::async_runtime::spawn_blocking(move || {
         let path = repository_path(&app, &root, &request.repository_id)?;
         assert_server_stopped(&app)?;
+        let mut update_status = None;
         match request.action.as_str() {
             "enable" | "disable" | "uninstall" | "restore" if request.repository_id != "core" => rename_extension(&app, &root, &request.repository_id, &request.action)?,
             "update" => {
@@ -811,11 +845,25 @@ pub async fn apply_comfyui_repository_action(webview: Webview, app: tauri::AppHa
                 let branch = git(&app, &path, &["symbolic-ref", "--quiet", "--short", "HEAD"])
                     .map_err(|_| "当前处于固定版本，请先切换到分支再更新".to_string())?;
                 if !valid_branch(branch.trim()) { return Err("仓库分支名无效".into()); }
-                fetch_origin(&app, &path, on_progress)?;
+                fetch_origin(&app, &path, on_progress.clone()).map_err(|message| format!("拉取远端失败：{message}"))?;
                 let reference = format!("refs/remotes/origin/{}", branch.trim());
-                if !versions(&app, &path)?.iter().any(|v| v.reference == reference) { return Err("远端不存在当前分支".into()); }
-                assert_server_stopped(&app)?;
-                git(&app, &path, &["merge", "--ff-only", "--no-edit", "--no-overwrite-ignore", &reference])?;
+                git(&app, &path, &["show-ref", "--verify", "--quiet", &reference])
+                    .map_err(|_| "检查分支失败：无法确认远端存在当前分支".to_string())?;
+                let range = format!("HEAD...{reference}");
+                let counts = git(&app, &path, &["rev-list", "--left-right", "--count", &range, "--"])
+                    .map_err(|message| format!("检查分支失败：{message}"))?;
+                update_status = Some(match update_relation(&counts)? {
+                    UpdateRelation::Current => "current",
+                    UpdateRelation::Ahead => "localAhead",
+                    UpdateRelation::Diverged => "diverged",
+                    UpdateRelation::Behind => {
+                        assert_server_stopped(&app)?;
+                        send_progress(on_progress.as_ref(), "applying", 0, None, "objects");
+                        git(&app, &path, &["merge", "--ff-only", "--no-edit", "--no-overwrite-ignore", &reference])
+                            .map_err(|message| format!("应用快进更新失败：{message}"))?;
+                        "updated"
+                    }
+                });
             }
             "switch" => {
                 ensure_clean(&app, &path)?;
@@ -846,7 +894,13 @@ pub async fn apply_comfyui_repository_action(webview: Webview, app: tauri::AppHa
         }
         Ok(ManagementResult { message: if request.action == "uninstall" {
             "扩展已移入恢复目录，可在扩展列表恢复为停用状态。".into()
-        } else { "操作完成，请重新启动 ComfyUI 使改动生效；版本变化后可单独安装依赖。".into() } })
+        } else if update_status == Some("current") {
+            "当前分支已与远端一致，无需更新。".into()
+        } else if update_status == Some("localAhead") {
+            "远端没有新增提交，已保留本地领先的提交。".into()
+        } else if update_status == Some("diverged") {
+            "本地分支和远端分支已分叉，当前版本保持不变。".into()
+        } else { "操作完成，请重新启动 ComfyUI 使改动生效；版本变化后可单独安装依赖。".into() }, update_status })
     }).await.map_err(|_| "管理操作失败，请刷新列表确认实际状态".to_string())?
 }
 
@@ -931,7 +985,7 @@ pub async fn install_comfyui_extension(webview: Webview, app: tauri::AppHandle, 
         assert_server_stopped(&app)?;
         send_progress(on_progress.as_ref(), "applying", 0, None, "objects");
         git(&app, &staged, &["checkout", "--detach", "FETCH_HEAD"])?;
-        Ok(ManagementResult { message: "扩展已下载并保持停用。请按需安装依赖，再启用并重启 ComfyUI；不会自动运行 install.py。".into() })
+        Ok(ManagementResult { message: "扩展已下载并保持停用。请按需安装依赖，再启用并重启 ComfyUI；不会自动运行 install.py。".into(), update_status: None })
     }).await.map_err(|_| "安装操作失败，请刷新列表确认目录状态".to_string())?
 }
 
@@ -1007,7 +1061,7 @@ pub async fn install_comfyui_dependencies(webview: Webview, app: tauri::AppHandl
         }).await.map_err(|_| Failure::new(FailureKind::Unknown))?
     }.await;
     control.finish(&result);
-    result.map(|()| ManagementResult { message: "依赖安装完成，请重启 ComfyUI。".into() }).map_err(|error| error.message.to_string())
+    result.map(|()| ManagementResult { message: "依赖安装完成，请重启 ComfyUI。".into(), update_status: None }).map_err(|error| error.message.to_string())
 }
 
 #[tauri::command]

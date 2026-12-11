@@ -320,13 +320,21 @@ impl OutputFramer {
 fn start_reader(
     pipe: impl Read + Send + 'static,
     shared: Arc<RuntimeShared>, id: String, stream: ConsoleStream, installation: PathBuf,
+    shared_models: Option<(PathBuf, PathBuf)>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new().name("comfyui-output".into()).spawn(move || {
         let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
         let mut pipe = pipe;
         let mut framer = OutputFramer::default();
         let mut chunk = [0u8; 4096];
-        let emit = |bytes: &[u8]| shared.append(&id, stream, sanitize_output(bytes, &installation, home.as_deref()));
+        let emit = |bytes: &[u8]| {
+            let text = if let Some((config, root)) = &shared_models {
+                let text = replace_path_prefix(&String::from_utf8_lossy(bytes), config, "<共享模型配置>");
+                let text = replace_path_prefix(&text, root, "<共享模型目录>");
+                sanitize_output(text.as_bytes(), &installation, home.as_deref())
+            } else { sanitize_output(bytes, &installation, home.as_deref()) };
+            shared.append(&id, stream, text);
+        };
         loop {
             match pipe.read(&mut chunk) {
                 Ok(0) => break,
@@ -375,6 +383,7 @@ impl Drop for OwnedProcess {
 }
 
 fn supervise(mut command: Command, shared: Arc<RuntimeShared>, id: String, installation: PathBuf, port: u16,
+    shared_models: Option<(PathBuf, PathBuf)>,
     ready: std::sync::mpsc::SyncSender<Result<(), String>>) {
     if shared.shutting_down.load(Ordering::Acquire) {
         shared.finish(&id, RuntimeStatus::Failed, None, "应用正在退出，未启动 ComfyUI。");
@@ -402,8 +411,8 @@ fn supervise(mut command: Command, shared: Arc<RuntimeShared>, id: String, insta
         }
     };
     let readers = process.child.stdout.take().zip(process.child.stderr.take()).and_then(|(stdout, stderr)| {
-        let stdout = start_reader(stdout, shared.clone(), id.clone(), ConsoleStream::Stdout, installation.clone()).ok()?;
-        let stderr = start_reader(stderr, shared.clone(), id.clone(), ConsoleStream::Stderr, installation).ok()?;
+        let stdout = start_reader(stdout, shared.clone(), id.clone(), ConsoleStream::Stdout, installation.clone(), shared_models.clone()).ok()?;
+        let stderr = start_reader(stderr, shared.clone(), id.clone(), ConsoleStream::Stderr, installation, shared_models).ok()?;
         Some((stdout, stderr))
     });
     let Some((stdout, stderr)) = readers else {
@@ -487,6 +496,7 @@ pub(super) fn launch_authorized(app: &tauri::AppHandle, installation_root: &Path
     let direct = working_dir.as_ref().and_then(|working_dir| super::find_python(working_dir, &installation_root));
     #[cfg(not(windows))]
     let direct = direct.or_else(|| Some("python3".to_string()));
+    let shared_models = launch_settings::shared_models_launch_config(app)?;
     if let (Some(working_dir), Some(python)) = (working_dir, direct) {
         crate::path_policy::validate_comfyui_installation_file(app, &working_dir.join("main.py"), &installation_root)?;
         crate::path_policy::validate_comfyui_installation_file(app, &working_dir.join("comfy/cli_args.py"), &installation_root)?;
@@ -504,7 +514,12 @@ pub(super) fn launch_authorized(app: &tauri::AppHandle, installation_root: &Path
                 }
             }
         }
-        let args = super::build_comfy_args(&installation_root, &working_dir, &settings)?;
+        let mut args = super::build_comfy_args(&installation_root, &working_dir, &settings)?;
+        if let Some((config, _)) = &shared_models {
+            let source = std::fs::read_to_string(working_dir.join("comfy/cli_args.py"))
+                .map_err(|_| "无法确认当前 ComfyUI 版本支持共享模型目录。")?;
+            launch_settings::append_shared_models_arg(&mut args, &source, config)?;
+        }
         let mut command = Command::new(python);
         command.args(args).current_dir(working_dir)
             .env("PYTHONUNBUFFERED", "1").env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8")
@@ -525,7 +540,7 @@ pub(super) fn launch_authorized(app: &tauri::AppHandle, installation_root: &Path
             let monitor_shared = worker_shared.clone();
             let monitor_id = worker_id.clone();
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                supervise(command, worker_shared, worker_id, installation_root, settings.port, sender);
+                supervise(command, worker_shared, worker_id, installation_root, settings.port, shared_models, sender);
             })).is_err() {
                 monitor_shared.finish(&monitor_id, RuntimeStatus::Failed, None, "ComfyUI 运行任务中断，已结束本次进程。");
             }
@@ -540,6 +555,7 @@ pub(super) fn launch_authorized(app: &tauri::AppHandle, installation_root: &Path
     }
     #[cfg(windows)]
     {
+        if shared_models.is_some() { return Err("启用共享模型目录后需要可直接启动的 ComfyUI 与 Python，或请先清除共享目录设置。".into()); }
         let message = super::launch_external_windows(app, &installation_root, &settings)?;
         let message = format!("{message}。此安装使用外部启动器，输出仍在其原窗口显示，无法在此捕获。");
         let mut run = RuntimeRun::new(&installation_root, settings.port, RuntimeStatus::External, &message);

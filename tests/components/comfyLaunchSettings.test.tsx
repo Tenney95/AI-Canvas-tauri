@@ -6,7 +6,8 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { DEFAULT_COMFY_LAUNCH_SETTINGS } from '../../src/types/comfyLaunch';
 
 const hooks = vi.hoisted(() => ({ states: [] as unknown[], cursor: 0, effects: [] as Array<() => void> }));
-const mocks = vi.hoisted(() => ({ get: vi.fn(), save: vi.fn(), run: vi.fn() }));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), save: vi.fn(), run: vi.fn(), invoke: vi.fn() }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
 vi.mock('react', async () => ({
   ...await vi.importActual<typeof import('react')>('react'),
   useState: <T,>(initial: T) => {
@@ -49,7 +50,8 @@ function saveButton() {
 async function load() {
   render();
   hooks.effects[0]();
-  await Promise.resolve();
+  hooks.effects[1]();
+  await Promise.resolve(); await Promise.resolve();
 }
 function h3Fields() { return render().find((element) => element.type === ComfyH3MemoryFields)!; }
 
@@ -57,7 +59,35 @@ beforeEach(() => {
   hooks.states = []; hooks.cursor = 0; hooks.effects = [];
   mocks.get.mockReset().mockResolvedValue({ ...DEFAULT_COMFY_LAUNCH_SETTINGS, h3Memory: { ...DEFAULT_COMFY_LAUNCH_SETTINGS.h3Memory } });
   mocks.save.mockReset().mockImplementation(async (settings: unknown) => settings);
+  mocks.invoke.mockReset().mockResolvedValue(null);
   mocks.run.mockReset().mockImplementation(async (_label: string, operation: () => Promise<string>) => { await operation(); return true; });
+});
+
+it('共享模型目录仅向原生选择器发送动作，取消保留旧值，清除不影响普通启动设置', async () => {
+  const selected = { folderName: '共享样例', available: true };
+  mocks.invoke.mockResolvedValueOnce(null).mockResolvedValueOnce(selected).mockResolvedValueOnce(selected).mockResolvedValueOnce(null);
+  await load();
+  const click = async (label: string) => {
+    const button = render().find((item) => item.type === 'button' && item.props.children === label)!;
+    (button.props.onClick as () => void)();
+    await Promise.resolve(); await Promise.resolve();
+  };
+  await click('选择共享模型目录');
+  expect(render().some((item) => item.type === 'button' && item.props.children === '清除共享目录设置')).toBe(true);
+  await click('选择共享模型目录');
+  expect(render().some((item) => item.type === 'button' && item.props.children === '清除共享目录设置')).toBe(true);
+  await click('清除共享目录设置');
+  expect(render().some((item) => item.type === 'button' && item.props.children === '清除共享目录设置')).toBe(false);
+  expect(mocks.invoke.mock.calls).toEqual(['read', 'choose', 'choose', 'clear'].map((action) => ['configure_comfyui_shared_models', { action }]));
+  expect(mocks.save).not.toHaveBeenCalled();
+});
+
+it('已保存但失效的模型目录提示重新选择或清除，不影响其他启动控件', async () => {
+  mocks.invoke.mockResolvedValueOnce({ folderName: '旧模型', available: false });
+  await load();
+  const warning = render().find((item) => item.props.role === 'alert');
+  expect(JSON.stringify(warning?.props.children)).toContain('目录不可访问，请重新选择或清除设置。');
+  expect(field('comfy-launch-port').props.value).toBe(8188);
 });
 
 it('默认保留安装版本行为和智能显存，不自动启用 H3 修改', async () => {

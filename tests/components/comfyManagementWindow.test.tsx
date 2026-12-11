@@ -23,7 +23,11 @@ vi.mock('react', async () => ({
   useEffect: (callback: () => void | (() => void)) => { hooks.effects.push(callback); },
 }));
 vi.mock('@iconify/react', () => ({ Icon: () => null }));
-vi.mock('../../src/i18n', () => ({ useT: () => (text: string) => text, setLocale: vi.fn() }));
+vi.mock('../../src/i18n', () => ({
+  useT: () => (message: string, values: Record<string, string | number> = {}) =>
+    message.replace(/\{(\w+)\}/g, (placeholder, key: string) => String(values[key] ?? placeholder)),
+  setLocale: vi.fn(),
+}));
 vi.mock('../../src/services/appearance/appearanceRuntime', () => ({
   applyAppearanceTheme: vi.fn(), installSystemAppearanceListener: () => () => {},
 }));
@@ -150,6 +154,51 @@ it.each(['更新当前分支', '安装内核依赖', '一键更新'])('%s 开始
   expect(modelKey(renderWindow())).not.toBe(previousKey);
   await settle();
   expect(modelKey(renderWindow())).not.toBe(previousKey);
+});
+
+it.each([
+  ['current', '已是最新版本'],
+  ['localAhead', '远端没有新增提交，已保留本地领先的提交。'],
+])('一键更新不会把 %s 计为实际更新', async (updateStatus, label) => {
+  mocks.apply.mockResolvedValue({ updateStatus, message: label });
+  clickButton(await openModelsThen('core'), '一键更新');
+  clickButton(renderWindow(), '确认');
+  await settle(); await settle();
+  expect(mocks.apply).toHaveBeenCalledTimes(1);
+  const feedback = renderWindow().find((element) => element.props.role === 'status');
+  expect(text(feedback?.props.children)).toBe(label);
+});
+
+it('一键更新保留原始分叉原因，即使刷新状态失败', async () => {
+  const tree = await openModelsThen('core');
+  mocks.apply.mockResolvedValueOnce({ updateStatus: 'diverged', message: '本地分支和远端分支已分叉，当前版本保持不变。' });
+  mocks.snapshot.mockRejectedValueOnce(new Error('模拟刷新失败'));
+  clickButton(tree, '一键更新');
+  clickButton(renderWindow(), '确认');
+  await settle(); await settle();
+  const feedback = renderWindow().find((element) => element.props.role === 'alert');
+  expect(text(feedback?.props.children)).toContain('已更新 0 项，后续更新停止：');
+  expect(text(feedback?.props.children)).toContain('本地分支和远端分支已分叉');
+  expect(text(feedback?.props.children)).not.toContain('模拟刷新失败');
+  expect(mocks.apply).toHaveBeenCalledTimes(1);
+  const guide = renderWindow().find((element) => element.type === 'details' && text(element.props.children).includes('保留现有安装，另装官方版'));
+  expect(text(guide?.props.children)).toContain('extra_model_paths.yaml');
+  expect(elements(guide?.props.children).filter((element) => element.type === 'li')).toHaveLength(3);
+});
+
+it('单独更新分支遇到分叉时也提供并排安装指引', async () => {
+  mocks.apply.mockResolvedValueOnce({ updateStatus: 'diverged', message: '本地分支和远端分支已分叉，当前版本保持不变。' });
+  clickButton(await openModelsThen('core'), '更新当前分支');
+  await settle();
+  expect(renderWindow().some((element) => element.type === 'summary' && text(element.props.children) === '保留现有安装，另装官方版')).toBe(true);
+});
+
+it('普通更新错误不展示分叉专用指引', async () => {
+  mocks.apply.mockRejectedValueOnce(new Error('无法拉取远端'));
+  clickButton(await openModelsThen('core'), '一键更新');
+  clickButton(renderWindow(), '确认');
+  await settle(); await settle();
+  expect(renderWindow().some((element) => element.type === 'summary' && text(element.props.children) === '保留现有安装，另装官方版')).toBe(false);
 });
 
 it('安装扩展确认后立即撤销旧扫描，即使下载失败也要求重新扫描', async () => {

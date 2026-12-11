@@ -2,10 +2,11 @@
  * ComfyLaunchSettings — 提供ComfyUI 启动设置界面与交互。
  */
 import { useEffect, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { Icon } from '@iconify/react';
 import Select from '../shared/Select';
 import { useT } from '../../i18n';
-import type { ComfyUILaunchSettings } from '../../types/comfyLaunch';
+import type { ComfySharedModelsAction, ComfySharedModelsStatus, ComfyUILaunchSettings } from '../../types/comfyLaunch';
 import { DEFAULT_COMFY_LAUNCH_SETTINGS, isValidComfyLaunchSettings } from '../../types/comfyLaunch';
 import { getComfyLaunchSettings, saveComfyLaunchSettings } from '../../services/comfyLaunchSettingsService';
 import ComfyH3MemoryFields from './ComfyH3MemoryFields';
@@ -15,12 +16,18 @@ interface Props {
   run: (label: string, operation: () => Promise<string>) => Promise<boolean>;
 }
 
+const configureSharedModels = (action: ComfySharedModelsAction) =>
+  invoke<ComfySharedModelsStatus | null>('configure_comfyui_shared_models', { action });
+
 export default function ComfyLaunchSettings({ busy, run }: Props) {
   const t = useT();
   const [settings, setSettings] = useState<ComfyUILaunchSettings | null>(null);
   const [saved, setSaved] = useState<ComfyUILaunchSettings | null>(null);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
+  const [sharedModels, setSharedModels] = useState<ComfySharedModelsStatus | null>(null);
+  const [sharedModelsError, setSharedModelsError] = useState('');
+  const [sharedModelsLoading, setSharedModelsLoading] = useState(true);
   useEffect(() => {
     let disposed = false;
     void getComfyLaunchSettings().then((next) => {
@@ -30,6 +37,23 @@ export default function ComfyLaunchSettings({ busy, run }: Props) {
     });
     return () => { disposed = true; };
   }, [reload]);
+  useEffect(() => {
+    let disposed = false;
+    void configureSharedModels('read').then((next) => {
+      if (!disposed) setSharedModels(next);
+    }, (cause: unknown) => {
+      if (!disposed) setSharedModelsError(String(cause));
+    }).finally(() => { if (!disposed) setSharedModelsLoading(false); });
+    return () => { disposed = true; };
+  }, []);
+  const updateSharedModels = async (action: 'choose' | 'clear') => {
+    const label = action === 'choose' ? t('选择共享模型目录') : t('清除共享目录设置');
+    await run(label, async () => {
+      setSharedModels(await configureSharedModels(action));
+      setSharedModelsError('');
+      return '';
+    });
+  };
 
   if (error) return <div className="ui-alert ui-alert--danger" role="alert">
     <div className="ui-alert__body"><p>{error}</p><div className="ui-row mt-2"><button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" onClick={() => setReload((value) => value + 1)}>{t('重试')}</button><button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" disabled={busy} onClick={() => { setSettings({ ...DEFAULT_COMFY_LAUNCH_SETTINGS, h3Memory: { ...DEFAULT_COMFY_LAUNCH_SETTINGS.h3Memory } }); setSaved(null); setError(''); }}>{t('使用默认设置重新保存')}</button></div></div>
@@ -50,6 +74,23 @@ export default function ComfyLaunchSettings({ busy, run }: Props) {
 
   return <section className="space-y-3">
     <div className="ui-alert ui-alert--info"><Icon icon="lucide:info" width={16} className="ui-alert__icon" /><div className="ui-alert__body">{t('设置在下次通过本应用启动 ComfyUI 时生效。请先在运行控制台停止服务，再重新启动；外部启动的服务需在原启动器中停止。服务只监听本机。')}</div></div>
+    <div className="ui-card">
+      <div className="ui-card__header"><h2 className="ui-card__title">{t('共享模型目录')}</h2></div>
+      <div className="ui-card__body space-y-2">
+        <p className="ui-hint">{t('选择包含 checkpoints、diffusion_models 等子文件夹的模型目录。本应用下次启动 ComfyUI 时会追加此目录，不移动模型，也不替换原目录。')}</p>
+        <p className="ui-hint">{t('请先停止 ComfyUI，再更改或清除共享模型目录。')}</p>
+        {sharedModelsError ? <p className="ui-error" role="alert">{t(sharedModelsError)}</p>
+          : sharedModelsLoading ? <p className="ui-hint" role="status">{t('正在读取启动设置…')}</p>
+          : sharedModels ? <p className="break-all" role={sharedModels.available ? 'status' : 'alert'}>{t('已保存：{name}', { name: sharedModels.folderName })}{!sharedModels.available && <> · {t('目录不可访问，请重新选择或清除设置。')}</>}</p>
+          : <p className="ui-hint">{t('未设置')}</p>}
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" disabled={busy || sharedModelsLoading}
+            onClick={() => void updateSharedModels('choose')}>{t('选择共享模型目录')}</button>
+          {(sharedModels || sharedModelsError) && <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm"
+            disabled={busy || sharedModelsLoading} onClick={() => void updateSharedModels('clear')}>{t('清除共享目录设置')}</button>}
+        </div>
+      </div>
+    </div>
     <div className="ui-card">
       <div className="ui-card__header"><h2 className="ui-card__title">{t('基础启动设置')}</h2></div>
       <div className="ui-card__body grid grid-cols-1 sm:grid-cols-2 gap-3">
