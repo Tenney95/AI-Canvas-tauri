@@ -39,7 +39,9 @@ import { getProviderDefinition } from './providerCatalogService';
 import { RELAYON_VIDEO_RESULT_URL_PATHS, usesRelayonModelProtocol, resolveRelayonVideoExecutionProfile } from './providers/relayonModelManifest';
 import { normalizeRelayonVideoSubmitResponse } from './providers/relayonTaskIdentity';
 import { withVideoDownloadAlternates } from './modelProtocolPoll';
-import type { PreparedRelayonVideoUpload } from './providers/relayonVideoUpload';
+import { CCC_VIDEO_REFERENCE_ORIGIN, type PreparedRelayonVideoUpload } from './providers/relayonVideoUpload';
+import { assertCccMetasoV2Receipt, cccMetasoV2Protocol, usesCccMetasoV2Model, CCC_METASO_V2_SERVER,
+  CCC_VIDEO_H3_MODEL_ID, CCC_VIDEO_MODEL_MANIFEST, prepareCccMetasoV2Text, readCccMetasoV2Capability, readCccMetasoV2OriginalOperation, usesCccVideoProtocol } from './providers/cccVideoModelManifest';
 import { isRelayonOfficialBaseUrl, resolveRelayonImageBaseUrl } from './relayonProviderGroups';
 import { createMediaDownloadAccess, sanitizeMediaResultUrls } from './mediaDownloadAccess';
 import { assertMinimaxQueryResponse, assertMinimaxResponse, getMinimaxErrorCodeMessage, getMinimaxMediaAccessHint,
@@ -65,7 +67,10 @@ import { redactVolcengineError, redactVolcengineErrorText } from './providers/vo
 import { assertSandOrigin, sandSite } from './providers/sandVideoContract';
 import { assertMagiGatewayOrigin, magiVideoGateway } from './providers/magiVideoGateways';
 
+import type { CanonicalVideoRequest } from './videoRequestResolver';
+
 interface RunConfiguredModelProtocolOptions {
+  cccMetasoV2?: CanonicalVideoRequest;
   model: GeneralModelConfig;
   variables: ModelProtocolVariables;
   /** 仅由图片入口完整匹配内置万象协议后启用，新提交不沿旧网页代理。 */
@@ -417,11 +422,26 @@ export async function runConfiguredModelProtocol(
   const usesVolcengineTos = getProviderPolicy(catalogId).upload === 'volcengine-tos';
   const usesRelayonProtocol = catalogId === 'relayonapi' && options.category === 'video'
     && usesRelayonModelProtocol(options.model.modelId, options.model.executionProfile);
-  if (options.relayonUpload && !usesRelayonProtocol) throw new Error('万象视频参考文件与当前模型协议不匹配');
-  const profile = usesRelayonProtocol
+  const cccMetasoV2 = catalogId === 'cccapi' && options.category === 'video'
+    && usesCccMetasoV2Model(options.model.modelId) && usesCccVideoProtocol(options.model.modelId, options.model.executionProfile);
+  if (cccMetasoV2 && (!options.cccMetasoV2 || options.cccMetasoV2.modelId !== options.model.modelId
+    || options.relayonUpload || !options.assertConnectionCurrent || provider.cccGroup?.trim() !== '视频'
+    || !provider.apiKey?.trim() || !isNativeVideoSubmissionGuard(options.beforeSubmit))) {
+    throw new Error('CCC 秘塔原生视频文生视频需要官方视频分组和可恢复的原生项目节点；本次未提交');
+  }
+  const cccReferenceUpload = options.relayonUpload?.transport === 'ccc-h3';
+  if (cccReferenceUpload && (catalogId !== 'cccapi' || options.category !== 'video'
+    || options.model.modelId !== CCC_VIDEO_H3_MODEL_ID || provider.cccGroup?.trim() !== '视频'
+    || !options.assertConnectionCurrent)) throw new Error('CCC H3 本地参考只支持当前官方视频分组连接');
+  if (options.relayonUpload && !cccReferenceUpload && !usesRelayonProtocol) throw new Error('万象视频参考文件与当前模型协议不匹配');
+  const profile = cccMetasoV2 ? { preset: 'custom' as const, protocol: cccMetasoV2Protocol(options.model.modelId) } : usesRelayonProtocol
     ? resolveRelayonVideoExecutionProfile(options.model.modelId, options.model.executionProfile, options.variables, !!options.relayonUpload) : options.model.executionProfile;
   const protocol = resolveModelExecutionProfile(profile);
   if (!protocol) throw new Error(`模型“${options.model.name}”未配置调用协议`);
+  if (cccReferenceUpload && projectModelSourceToken(protocol) !== projectModelSourceToken(resolveModelExecutionProfile(
+    CCC_VIDEO_MODEL_MANIFEST.find((model) => model.id === CCC_VIDEO_H3_MODEL_ID)?.executionProfile))) {
+    throw new Error('CCC H3 本地参考只支持当前内置调用协议');
+  }
   const expansionConflicts = findModelProtocolForEachCapabilityConflicts(
     protocol,
     options.model.videoCapability,
@@ -437,8 +457,12 @@ export async function runConfiguredModelProtocol(
     : usesMinimaxImageProtocol ? resolveMinimaxBaseUrl(configuredBaseUrl)
     : catalogId === 'relayonapi' && options.category === 'image' && options.useRelayonImageApi
       ? resolveRelayonImageBaseUrl(configuredBaseUrl) : configuredBaseUrl;
+  if (cccMetasoV2 && baseUrl !== CCC_VIDEO_REFERENCE_ORIGIN + '/v1') throw new Error('CCC 秘塔原生视频 仅支持官方视频分组地址；本次未提交');
   if (!baseUrl) throw new Error(`模型“${options.model.name}”未配置接口地址`);
-  if (options.relayonUpload && !isRelayonOfficialBaseUrl(baseUrl)) throw new Error('万象文件上传地址与内置视频接口不匹配');
+  if (cccReferenceUpload && baseUrl.replace(/\/+$/, '') !== CCC_VIDEO_REFERENCE_ORIGIN + '/v1') {
+    throw new Error('CCC H3 本地参考只支持官方接口地址');
+  }
+  if (options.relayonUpload && !cccReferenceUpload && !isRelayonOfficialBaseUrl(baseUrl)) throw new Error('万象文件上传地址与内置视频接口不匹配');
   const assertPrivatePoll = (value: unknown) => {
     const serialized = JSON.stringify(value);
     if (serialized && redactVolcengineErrorText(serialized) !== serialized) {
@@ -477,13 +501,30 @@ export async function runConfiguredModelProtocol(
   const projectContext = useAppStore.getState().projectExecutionContext;
   const nativeContext = captureLegacyCanvasContext(useAppStore.getState());
   const nativeOperation = isNativeVideoSubmissionGuard(options.beforeSubmit) || !!projectContext && projectContext.modelGeneration > 0;
+  if (cccReferenceUpload && (!nativeOperation || !isNativeVideoSubmissionGuard(options.beforeSubmit))) {
+    throw new Error('CCC H3 本地参考需要原生任务回执，未提交请求');
+  }
   if (nativeOperation && (!nativeContext || nativeContext.modelGeneration !== 1
     || !options.nodeId || !isNativeVideoSubmissionGuard(options.beforeSubmit))) throw new Error('此原生媒体目的地尚不能安全恢复，未提交请求');
   const validateResponse = usesMinimaxProtocol
     ? (payload: unknown) => assertMinimaxResponse(payload, options.category === 'audio')
-    : usesKlingProtocol ? assertKlingImageResponse : undefined;
+    : usesKlingProtocol ? assertKlingImageResponse : cccMetasoV2 ? assertCccMetasoV2Receipt : undefined;
   const mediaDownloadAccess = createMediaDownloadAccess(options.model.providerConfigId, baseUrl, fixedMagi ? { type: 'none' } : protocol.auth);
-  assertReferenceMediaDeliverable(options.model.name, JSON.stringify(protocol), options.variables);
+  const cccOperationId = cccMetasoV2 ? crypto.randomUUID() : undefined;
+  const variables = cccMetasoV2 ? await (async (): Promise<ModelProtocolVariables> => {
+    const request = options.cccMetasoV2!;
+    if (request.inputMode !== 'text' || request.references.all.length) {
+      throw new Error('CCC 秘塔原生视频入口暂只开放文生视频；本次未提交');
+    }
+    await options.beforeSubmit?.();
+    options.assertConnectionCurrent?.();
+    const capability = await readCccMetasoV2Capability(request.modelId, provider.apiKey || '', options.signal);
+    options.assertConnectionCurrent?.();
+    const { body } = prepareCccMetasoV2Text(request, capability);
+    return { prompt: body.content[0].text, duration: body.duration,
+      aspectRatio: body.ratio, seedanceResolution: body.resolution };
+  })() : options.variables;
+  assertReferenceMediaDeliverable(options.model.name, JSON.stringify(protocol), variables);
 
   const projectId = useAppStore.getState().currentProjectId;
   if (fixedMagi && (!options.nodeId || !projectId)) throw new Error('MAGI-2 需要可以保留原任务的项目，请从项目内生成');
@@ -504,11 +545,12 @@ export async function runConfiguredModelProtocol(
   try {
     signal?.throwIfAborted();
     if (options.nodeId) releaseOperation = registerMediaNodeOperation(options.nodeId);
-    const submitOptions = { apiKey: provider.apiKey || '', baseUrl, protocol, variables: options.variables, signal, validateResponse,
+    const submitOptions = { apiKey: provider.apiKey || '', baseUrl, protocol, variables, signal, validateResponse,
+      ...(cccOperationId ? { cccOperationId } : {}),
       ...(options.relayonUpload ? { relayonUpload: options.relayonUpload } : {}),
-      ...(usesVolcengineTos ? { sensitive: true } : {}),
+      ...(usesVolcengineTos || cccReferenceUpload || cccMetasoV2 ? { sensitive: true } : {}),
       ...(usesRelayonProtocol ? { normalizeSubmitResponse: normalizeRelayonVideoSubmitResponse } : {}),
-      ...(nativeOperation && protocol.mode === 'async' ? { captureRecoveryContext: (payload: unknown) => captureNativeProtocolContext(protocol, payload, options.variables, [provider.apiKey || '']) } : {}),
+      ...(nativeOperation && protocol.mode === 'async' ? { captureRecoveryContext: (payload: unknown) => captureNativeProtocolContext(protocol, payload, variables, [provider.apiKey || '']) } : {}),
       ...(gateway?.id === 'beatapi' || getProviderPolicy(catalogId).submitIdempotency ? { idempotencyKey: crypto.randomUUID() } : {}),
     };
     // 在请求完成构建后保存回执，同一请求体只构建一次。
@@ -523,14 +565,14 @@ export async function runConfiguredModelProtocol(
         signal?.throwIfAborted();
         const baseline = await captureNativeVideoSubmissionBaseline(nativeContext!, options.nodeId!, undefined, scheme, { preparedReferences: true, preparation: nativePreparation });
         const queryDigest = await nativeProtocolQueryDigest(options.model.modelId, protocol);
-        const serverId = protocol.mode === 'async' ? await captureNativeQueryContractId(catalogId, options.category, options.model.modelId, queryDigest) : undefined;
+        const serverId = cccMetasoV2 ? CCC_METASO_V2_SERVER : protocol.mode === 'async' ? await captureNativeQueryContractId(catalogId, options.category, options.model.modelId, queryDigest) : undefined;
         if (fixedMagi && !serverId) throw new Error('MAGI-2 原生查询合同未登记，未提交请求');
-        const operationId = crypto.randomUUID();
+        const operationId = cccOperationId ?? crypto.randomUUID();
         const credentialProof = serverId ? await nativeQueryCredentialProof(operationId, options.model.providerConfigId, provider.apiKey) : undefined;
         const requestFingerprint = options.relayonUpload && uploadRequest
           ? await options.relayonUpload.fingerprint(uploadRequest.renderedBody)
           : options.category === 'image' || (options.category === 'video' && profile?.preset === 'custom')
-            ? await nativeMediaProtocolRequestDigest(options.variables, signal)
+            ? await nativeMediaProtocolRequestDigest(variables, signal)
             : await sha256BytesHex(new TextEncoder().encode(projectModelSourceToken(options.variables)));
         nativeTask = await prepareNativeMediaTask({ context: nativeContext!, operationId, nodeId: options.nodeId!,
           providerConfigId: options.model.providerConfigId, providerBase: baseUrl,
@@ -674,8 +716,32 @@ export async function runConfiguredModelProtocol(
     if (nativeTask) {
       const prepared = nativeTask;
       if (!nativeRemoteId && isSafeNativeProtocolTaskId(receivedId, [provider.apiKey || ''])) nativeRemoteId = receivedId;
+      let recovered = false;
+      if (cccMetasoV2 && nativeSent && !nativeRemoteId && !httpError?.definitiveFailure && !signal?.aborted
+        && prepared.status === 'outcome-unknown' && prepared.operationId === cccOperationId) {
+        try {
+          const current = () => {
+            options.assertConnectionCurrent?.();
+            signal?.throwIfAborted();
+            if (useAppStore.getState().config.providers[options.model.providerConfigId] !== provider
+              || !isProjectExpectedContextCurrent(nativeContext!, useAppStore.getState(), { checkCanvasRevision: false })) {
+              throw new Error('原连接或画布已变化');
+            }
+          };
+          current();
+          const existing = await readCccMetasoV2OriginalOperation(prepared.operationId, provider.apiKey || '', signal);
+          current();
+          if (isSafeNativeProtocolTaskId(existing, [provider.apiKey || ''])) {
+            nativeRemoteId = existing;
+            recovered = true;
+          }
+        } catch { /* The durable unknown receipt stays intact. No re-POST. */ }
+      }
       const retained = await recordNativeMediaSubmission(prepared.operationId, prepared.lease, nativeRemoteId ? { taskId: nativeRemoteId }
         : !nativeSent || httpError?.definitiveFailure ? { notStarted: true } : { unknown: true }).catch(() => prepared);
+      if (recovered && retained.status === 'submitted' && retained.remoteTaskId === nativeRemoteId) {
+        return await continueNativeMediaTask(retained, signal);
+      }
       if (retained.status === 'failed' && (!nativeSent || httpError?.definitiveFailure)) {
         throw usesMinimaxProtocol && httpError?.definitiveFailure ? nativeMinimaxRejection(httpError) : error;
       }

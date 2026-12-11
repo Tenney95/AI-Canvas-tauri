@@ -11,6 +11,8 @@ import { runConfiguredModelProtocol } from '../../../src/services/ai/modelProtoc
 import { nativeMediaProtocolRequestDigest } from '../../../src/services/ai/nativeMedia/nativeModelProtocolTask';
 import { buildGoogleImageParts } from '../../../src/services/ai/imageModelTemplates';
 import { MINIMAX_BASE_URL, resolveMinimaxExecutionProfile } from '../../../src/services/ai/providers/minimaxModelManifest';
+import { resolveCanonicalVideoRequest } from '../../../src/services/ai/videoRequestResolver';
+import { CCC_HAPPYWAN_MODEL, CCC_METASO_V2_SERVER, CCC_VIDEO_H3_MODEL_ID, CCC_VIDEO_MODEL_MANIFEST } from '../../../src/services/ai/providers/cccVideoModelManifest';
 
 const driver = vi.hoisted(() => ({ context: undefined as CanvasContext | undefined, state: {} as Record<string, unknown>, revision: 0,
   secrets: new Map<string, string>(), fetch: vi.fn(), save: vi.fn(), capture: vi.fn(), deliver: vi.fn() }));
@@ -375,4 +377,148 @@ it('声明式同步中转下载中断后重开原画布仅续存剩余签名链�
   expect(project).toHaveBeenCalledOnce();
   expect(driver.save.mock.calls.map(([url]) => url)).toEqual([urls[0], urls[1], urls[1], urls[1]]);
   expect(driver.fetch.mock.calls.map(([, init]) => init.method)).toEqual(['POST']);
+});
+
+it('CCC H3 本地提交仅发生一次，原生回执按同一远端 ID 脱敏续查', async () => {
+  const { context, input } = await fixture('video');
+  const cccBase = 'https://cccapi.cn/v1';
+  const manifest = CCC_VIDEO_MODEL_MANIFEST.find((entry) => entry.id === CCC_VIDEO_H3_MODEL_ID)!;
+  const model: GeneralModelConfig = { id: 'model', modelId: manifest.id, name: manifest.name, category: 'video',
+    providerConfigId: input.providerConfigId, executionProfile: manifest.executionProfile };
+  driver.state.config = { providers: { [input.providerConfigId]: { catalogId: 'cccapi', cccGroup: '视频',
+    baseUrl: cccBase, apiKey: input.apiKey } }, generalModels: [model] };
+  const { resumeNativeVolcengineTask } = await vi.importActual<typeof import('../../../src/services/ai/nativeMedia/nativeVolcengineRecovery')>('../../../src/services/ai/nativeMedia/nativeVolcengineRecovery');
+  driver.deliver.mockImplementationOnce(resumeNativeVolcengineTask);
+  driver.fetch.mockResolvedValueOnce(Response.json({ error: { message: 'no result' } }, { status: 404 }));
+  const staged = { transport: 'ccc-h3' as const, references: [], release: vi.fn(),
+    fingerprint: vi.fn().mockResolvedValue('b'.repeat(64)),
+    submit: vi.fn().mockResolvedValue(Response.json({ request_id: 'ccc-original-id' })) };
+  await expect(runConfiguredModelProtocol({
+    model, category: 'video', nodeId: input.nodeId, beforeSubmit: input.beforeSubmit, assertConnectionCurrent: vi.fn(), relayonUpload: staged,
+    variables: { model: manifest.id, prompt: input.prompt, duration: 6, seedanceResolution: '720p', aspectRatio: '16:9',
+      inlineReferences: { firstFrame: { url: 'relayon-file:0:image/png' } } },
+  })).rejects.toMatchObject({ name: 'NativeMediaTaskPending', remoteTaskKnown: true });
+  expect(staged.submit).toHaveBeenCalledExactlyOnceWith(cccBase + '/videos/references/generations',
+    expect.objectContaining({ method: 'POST' }), expect.anything(), expect.anything());
+  expect(driver.fetch).toHaveBeenCalledExactlyOnceWith(cccBase + '/videos/ccc-original-id',
+    expect.objectContaining({ method: 'GET' }), { sensitive: true });
+  const [receipt] = await listNativeMediaTasks(context.projectId);
+  expect(receipt).toMatchObject({ status: 'submitted', remoteTaskId: 'ccc-original-id' });
+  expect(JSON.stringify(receipt)).not.toContain('relayon-file:');
+  expect(driver.save).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['capability-404', 404, 'receipt', CCC_HAPPYWAN_MODEL, '720p'],
+  ['unquoted-tier', 200, 'not-sent', CCC_HAPPYWAN_MODEL, '720p'],
+  ['receipt', 200, 'receipt', CCC_HAPPYWAN_MODEL, '720p'],
+  ['owned-content', 200, 'done', CCC_HAPPYWAN_MODEL, '720p'],
+  ['mismatched-content', 200, 'mismatched', CCC_HAPPYWAN_MODEL, '720p'],
+  ['redirect-307', 200, 307, CCC_HAPPYWAN_MODEL, '720p'],
+  ['redirect-308', 200, 308, CCC_HAPPYWAN_MODEL, '720p'],
+  ['reply-lost/404', 200, 'lost', CCC_HAPPYWAN_MODEL, '720p'],
+  ['reply-lost/recovered', 200, 'recovered', CCC_HAPPYWAN_MODEL, '720p'],
+  ['reply-lost/unknown', 200, 'unknown', CCC_HAPPYWAN_MODEL, '720p'],
+  ['submit-422', 200, 422, CCC_HAPPYWAN_MODEL, '720p'],
+  ['seedance-2.0-mini', 200, 'receipt', 'seedance-2.0-mini', '480p'],
+  ['seedance-2.0-fast', 200, 'receipt', 'seedance-2.0-fast', '720p'],
+  ['seedance-2.0', 200, 'receipt', 'seedance-2.0', '1080p'],
+  ['seedance-2.5', 200, 'receipt', 'seedance-2.5', '1080p'],
+] as const)('CCC 秘塔原生视频 %s 保留原路径和回执约束', async (_name, status, outcome, modelId, resolution) => {
+  const { context, input } = await fixture('video');
+  vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+  const baseUrl = 'https://cccapi.cn/v1';
+  const manifest = CCC_VIDEO_MODEL_MANIFEST.find((entry) => entry.id === modelId)!;
+  const model: GeneralModelConfig = { id: 'model', modelId: manifest.id, name: manifest.name, category: 'video',
+    providerConfigId: input.providerConfigId, executionProfile: manifest.executionProfile };
+  driver.state.config = { providers: { [input.providerConfigId]: { catalogId: 'cccapi', cccGroup: '视频', baseUrl, apiKey: input.apiKey } },
+    generalModels: [model] };
+  const request = resolveCanonicalVideoRequest({
+    model: model.modelId, prompt: input.prompt, seedanceDuration: 6, seedanceRatio: '16:9', seedanceResolution: resolution,
+  }, { references: [], capability: manifest.videoCapability });
+  const stableId = 'ccc_ms_original_synthetic';
+  let operationId: string | undefined;
+  driver.fetch.mockImplementationOnce(async (url: string, init?: RequestInit) => {
+    expect(url).toBe(baseUrl + '/metaso/videos/capabilities');
+    expect(init?.method).toBe('GET');
+    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer synthetic-key');
+    return Response.json({ version: 2, currency: 'USD', models: [{ id: manifest.id, minDuration: modelId === CCC_HAPPYWAN_MODEL ? 2 : 4,
+      maxDuration: 15, ratios: ['16:9'], tiers: [{ resolution: outcome === 'not-sent' ? '480p' : resolution, pricePerSecond: 0.12 }], modes: ['text'] }] },
+    { status, headers: { 'Cache-Control': 'no-store' } });
+  });
+  if (status === 200 && outcome !== 'not-sent') {
+    driver.fetch.mockImplementationOnce(async (url: string, init?: RequestInit) => {
+      expect(url).toBe(baseUrl + '/metaso/videos/generations');
+      expect(init?.method).toBe('POST');
+      expect(init?.redirect).toBe('error');
+      const [pending] = await listNativeMediaTasks(context.projectId);
+      operationId = pending.operationId;
+      expect(new Headers(init?.headers).get('X-CCC-Operation-Key')).toBe(operationId);
+      expect(pending.status).toBe('outcome-unknown');
+      expect(JSON.parse(String(init?.body))).toEqual({
+        model: modelId, content: [{ type: 'text', text: input.prompt }], duration: 6, ratio: '16:9', resolution,
+      });
+      if (typeof outcome === 'number') return new Response(null, { status: outcome, headers: { location: baseUrl + '/videos/generations' } });
+      if (outcome === 'lost' || outcome === 'recovered' || outcome === 'unknown') throw new Error('mock response was lost');
+      return Response.json({ request_id: stableId });
+    });
+    if (outcome !== 'receipt' && outcome !== 'done' && outcome !== 'mismatched' && outcome !== 422) driver.fetch.mockImplementationOnce(async (url: string, init?: RequestInit) => {
+      expect(url).toBe(baseUrl + '/metaso/videos/operations/' + operationId);
+      expect(init?.method).toBe('GET');
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer synthetic-key');
+      return Response.json({ request_id: stableId, status: outcome === 'recovered' ? 'pending' : 'submit_unknown' }, {
+        status: outcome === 'recovered' || outcome === 'unknown' ? 200 : 404, headers: { 'Cache-Control': 'no-store' },
+      });
+    });
+    const { resumeNativeVolcengineTask } = await vi.importActual<typeof import('../../../src/services/ai/nativeMedia/nativeVolcengineRecovery')>('../../../src/services/ai/nativeMedia/nativeVolcengineRecovery');
+    driver.deliver.mockImplementationOnce(resumeNativeVolcengineTask);
+    // Simulate a transient unavailable original task, now persisted for query only.
+    if (outcome === 'receipt' || outcome === 'recovered') driver.fetch.mockResolvedValueOnce(Response.json({}, { status: 404 }));
+    if (outcome === 'done' || outcome === 'mismatched') {
+      driver.state.messages = [];
+      driver.state.commitNativeMediaResult = vi.fn();
+      driver.fetch.mockResolvedValueOnce(Response.json({ request_id: stableId, status: 'done',
+        video: { url: '/v1/metaso/videos/' + (outcome === 'done' ? stableId : 'other-task') + '/content' } }));
+    }
+  }
+  const generation = runConfiguredModelProtocol({ model, category: 'video', nodeId: input.nodeId,
+    beforeSubmit: input.beforeSubmit, assertConnectionCurrent: vi.fn(), variables: {}, cccMetasoV2: request });
+  if (status === 200 && (outcome === 'receipt' || outcome === 'recovered' || outcome === 'done' || outcome === 'mismatched')) {
+    await expect(generation).rejects.toMatchObject({ name: 'NativeMediaTaskPending', remoteTaskKnown: true });
+    const [receipt] = await listNativeMediaTasks(context.projectId);
+    expect(receipt).toMatchObject({ status: 'submitted', remoteTaskId: stableId, recovery: { serverId: CCC_METASO_V2_SERVER } });
+    expect(driver.fetch.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      [baseUrl + '/metaso/videos/capabilities', 'GET'], [baseUrl + '/metaso/videos/generations', 'POST'],
+      ...(outcome === 'recovered' ? [[baseUrl + '/metaso/videos/operations/' + operationId, 'GET']] : []),
+      [baseUrl + '/metaso/videos/' + stableId, 'GET'],
+    ]);
+    expect(JSON.stringify(receipt)).not.toContain(input.apiKey);
+    if (outcome === 'done') {
+      expect(driver.save).toHaveBeenCalledExactlyOnceWith(baseUrl + '/metaso/videos/' + stableId + '/content',
+        context.canvasId, 'ai-video', expect.any(String), expect.objectContaining({
+          mediaDownloadAccess: expect.objectContaining({ auth: { type: 'bearer' }, origin: 'https://cccapi.cn' }),
+        }));
+      expect(driver.state.commitNativeMediaResult).toHaveBeenCalledOnce();
+    }
+    if (outcome === 'mismatched') expect(driver.save).not.toHaveBeenCalled();
+  } else if (status === 404 || outcome === 'not-sent') {
+    await expect(generation).rejects.toThrow(outcome === 'not-sent' ? '未明确启用' : '本次未提交');
+    expect(driver.fetch).toHaveBeenCalledOnce();
+    expect(await listNativeMediaTasks(context.projectId)).toEqual([]);
+  } else if (outcome === 422) {
+    await expect(generation).rejects.toMatchObject({ status: 422, definitiveFailure: true });
+    expect(driver.fetch.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      [baseUrl + '/metaso/videos/capabilities', 'GET'], [baseUrl + '/metaso/videos/generations', 'POST'],
+    ]);
+    expect((await listNativeMediaTasks(context.projectId))[0]?.status).toBe('failed');
+  } else {
+    await expect(generation).rejects.toMatchObject({ name: 'NativeMediaTaskPending', remoteTaskKnown: false });
+    expect(driver.fetch.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      [baseUrl + '/metaso/videos/capabilities', 'GET'], [baseUrl + '/metaso/videos/generations', 'POST'],
+      [baseUrl + '/metaso/videos/operations/' + operationId, 'GET'],
+    ]);
+    expect(driver.deliver).not.toHaveBeenCalled();
+    const [receipt] = await listNativeMediaTasks(context.projectId);
+    expect(receipt).toMatchObject({ status: 'outcome-unknown', recovery: { serverId: CCC_METASO_V2_SERVER } });
+  }
 });

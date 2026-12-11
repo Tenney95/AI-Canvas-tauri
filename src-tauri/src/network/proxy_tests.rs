@@ -146,6 +146,60 @@ fn upload_diagnostics_are_optional_and_use_camel_case_in_both_response_modes() {
     assert!(response.get("upload_diagnostics").is_none());
 }
 
+#[test]
+fn ccc_metaso_video_task_client_only_matches_canonical_control_plane() {
+    let root = "https://cccapi.cn/v1/metaso/videos";
+    for (method, suffix) in [("POST", "generations"), ("GET", "capabilities"), ("GET", "original_Job-1"), ("GET", "operations/isolated_attempt-1")] {
+        let request = test_request(format!("{root}/{suffix}"), method);
+        assert!(is_ccc_metaso_video_task_request(&request));
+        assert_eq!(proxy_response_limit(&request).0, VIDEO_TASK_RESPONSE_MAX_BYTES);
+    }
+    for (method, url) in [
+        ("POST", format!("{root}/generations?try=1")), ("POST", format!("{root}/%67enerations")),
+        ("POST", format!("{root}/generations/")), ("GET", format!("{root}/job/content")),
+        ("GET", format!("{root}/job#x")), ("GET", format!("{root}/{}", "a".repeat(161))),
+        ("POST", "https://cccapi.cn.evil.invalid/v1/metaso/videos/generations".into()),
+        ("POST", "https://cccapi.cn:444/v1/metaso/videos/generations".into()),
+        ("POST", "https://cccapi.cn/v1/videos/generations".into()),
+    ] {
+        assert!(!is_ccc_metaso_video_task_request(&test_request(url, method)));
+    }
+}
+
+#[tokio::test]
+async fn ccc_metaso_video_task_client_never_follows_307_308_or_resends_after_reply_lost() {
+    let state = ProxyHttpState::new().unwrap();
+    for status in [Some("307 Temporary Redirect"), Some("308 Permanent Redirect"), None] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, request) = read_test_request(&listener);
+            assert!(request.starts_with("POST /initial "));
+            if let Some(status) = status {
+                write!(stream, "HTTP/1.1 {status}\r\nLocation: http://{address}/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            } else {
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 24\r\nConnection: close\r\n\r\n{").unwrap();
+            }
+            drop(stream);
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
+        });
+        let reply = state.video_task_client.post(format!("http://{address}/initial"))
+            .body("synthetic JSON").send().await;
+        match status {
+            Some(value) => assert_eq!(reply.unwrap().status().as_u16().to_string(), &value[..3]),
+            None => {
+                let reply = reply.unwrap();
+                assert_eq!(reply.status().as_u16(), 200);
+                assert!(reply.bytes().await.is_err());
+            }
+        }
+        tx.send(()).unwrap();
+        server.join().unwrap();
+    }
+}
+
 fn accept_test_connection(listener: &TcpListener) -> TcpStream {
     listener.set_nonblocking(true).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);

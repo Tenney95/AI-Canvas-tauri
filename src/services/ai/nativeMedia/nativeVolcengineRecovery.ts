@@ -3,7 +3,7 @@ import { useAppStore } from '../../../store/useAppStore';
 import { captureLegacyCanvasContext, isProjectExpectedContextCurrent } from '../../projectExecutionContext';
 import { claimNativeMediaRecovery, failNativeMediaTask, isNativeMediaLeaseCurrent, listNativeMediaTasks, normalizeNativeMediaProviderBase, type NativeMediaTaskRecord } from '../../indexedDb/nativeMediaTaskRepository';
 import { pollVolcengineVideoTask } from '../providers/volcengineVideoQuery';
-import { APIMART_BASE_URL, GRSAI_BASE_URL, VOLCENGINE_BASE_URL } from '../../../constants/api';
+import { APIMART_BASE_URL, CCCAPI_BASE_URL, GRSAI_BASE_URL, VOLCENGINE_BASE_URL } from '../../../constants/api';
 import { PollTaskFailedError } from '../../pollTask';
 import { resolvePoll, pollResolvedModelProtocol, singleTaskVideoAlternates, withVideoDownloadAlternates } from '../modelProtocolPoll';
 import { assertModelProtocolApiKey } from '../modelProtocolRequest';
@@ -13,7 +13,7 @@ import { VIDEO_POLL_MAX_DURATION_MS } from '../../pollManager';
 import { resolveNativeProtocolConnection } from './nativeProtocolConnection';
 import { nativeQueryCredentialProof, resolveNativeQueryContract, resolveNativeRecoveryProtocol } from './nativeProtocolRecovery';
 import { getProviderDefinition } from '../providerCatalogService';
-import { resolveNativeProtocolContext } from './nativeModelProtocolTask';
+import { nativeProtocolTaskDigest, nativeProtocolQueryDigest, resolveNativeProtocolContext } from './nativeModelProtocolTask';
 import { isSavedComfyVideo, nativeMediaLocalOutputs } from './nativeMediaCollection';
 import { readNativeMediaLocalResult } from './nativeMediaLocalResult';
 import { persistNativeMediaResult } from './nativeMediaResultPersistence';
@@ -25,6 +25,7 @@ import { assertSandOrigin, sandSite } from '../providers/sandVideoContract';
 import { assertMagiGatewayOrigin, magiVideoGateway } from '../providers/magiVideoGateways';
 import { RELAYON_VIDEO_RESULT_URL_PATHS, usesRelayonModelProtocol } from '../providers/relayonModelManifest';
 import { assertGrsaiVideoQueryIdentity } from '../providers/grsaiMedia';
+import { assertCccMetasoV2Receipt, cccMetasoV2Protocol, isCccMetasoV2TaskId, usesCccMetasoV2Model, CCC_METASO_V2_SERVER, CCC_VIDEO_H3_MODEL_ID } from '../providers/cccVideoModelManifest';
 import { isSafeNativeProtocolTaskId } from './nativeProtocolContext';
 import { assertImageOutputCount, assertModelProtocolResult } from '../modelCapabilityValidation';
 
@@ -135,9 +136,19 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
   if (binding?.credentialProof && binding.credentialProof !== await nativeQueryCredentialProof(record.operationId, record.providerConfigId, provider.apiKey)) {
     throw new Error('原账户的 API Key 已变化，请恢复原凭据后继续查询');
   }
-  const frozenProtocol = binding?.modelId ? await resolveNativeQueryContract(
+  const cccMetasoV2 = binding?.serverId === CCC_METASO_V2_SERVER;
+  const cccModel = cccMetasoV2 && binding.modelId && usesCccMetasoV2Model(binding.modelId) ? binding.modelId : undefined;
+  if (cccMetasoV2 && !cccModel) throw new Error('CCC 秘塔原生视频型号无法验证；原任务已保留');
+  const cccProtocol = cccModel ? cccMetasoV2Protocol(cccModel) : undefined;
+  if (cccProtocol && (!cccModel || record.category !== 'video' || catalogId !== 'cccapi' || record.providerBase !== CCCAPI_BASE_URL
+    || provider.cccGroup?.trim() !== '视频' || !binding?.credentialProof || binding.modelId !== cccModel
+    || binding.digest !== await nativeProtocolQueryDigest(cccModel, cccProtocol)
+    || record.protocolDigest !== await nativeProtocolTaskDigest(cccModel, cccProtocol))) {
+    throw new Error('CCC 秘塔原生视频 原任务合同或连接已变化，原任务已保留');
+  }
+  const frozenProtocol = cccProtocol ?? (binding?.modelId ? await resolveNativeQueryContract(
     binding.serverId, catalogId, record.category, binding.modelId, binding.digest,
-  ) : undefined;
+  ) : undefined);
   if (binding?.serverId && !frozenProtocol) throw new Error('原媒体查询合同已变化，原任务已保留');
   const general = generalExpected && !frozenProtocol ? resolveNativeProtocolConnection(record) : undefined;
   const generalProtocol = frozenProtocol ?? (general && await resolveNativeRecoveryProtocol({
@@ -175,7 +186,8 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
   let remoteFailed: 'failed' | 'cancelled' | undefined;
   const isConnectionCurrent = () => {
     const current = useAppStore.getState().config.providers[record.providerConfigId];
-    return current?.apiKey === provider.apiKey && current?.baseUrl === provider.baseUrl && current?.catalogId === provider.catalogId;
+    return current?.apiKey === provider.apiKey && current?.baseUrl === provider.baseUrl && current?.catalogId === provider.catalogId
+      && (!cccMetasoV2 || current?.cccGroup?.trim() === '视频');
   };
   const unsubscribe = useAppStore.subscribe(() => {
     if (!isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false }) || !isConnectionCurrent()) controller.abort();
@@ -184,15 +196,24 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
     controller.signal.throwIfAborted();
     if (!isConnectionCurrent()) throw new Error('查询开始前原连接配置已变化');
     if (options.expectedSubmission && !await isNativeMediaLeaseCurrent(record)) throw new Error('原媒体租约已变化');
+    const privateCccH3 = catalogId === 'cccapi' && record.category === 'video' && record.providerBase === CCCAPI_BASE_URL
+      && (binding?.modelId ?? general?.model.modelId) === CCC_VIDEO_H3_MODEL_ID;
     const query = async (taskId: string) => generalProtocol ? await (async () => {
+      if (cccMetasoV2 && !isCccMetasoV2TaskId(taskId)) throw new Error('CCC 秘塔原生视频 原任务 ID 无法核对');
+
       const resolved = resolvePoll(baseUrl, generalProtocol.poll!, generalProtocol.auth, resolveNativeProtocolContext(generalProtocol, taskId, record.pollContext));
       const poll = { ...resolved,
         ...(options.maxQueryDurationMs === undefined ? {} : { maxDurationMs: Math.min(resolved.maxDurationMs ?? Infinity, options.maxQueryDurationMs) }),
         ...(catalogId === 'relayonapi' && record.category === 'video' && general && usesRelayonModelProtocol(general.model.modelId, general.model.executionProfile)
           ? { resultUrlFallbackPaths: [...new Set(RELAYON_VIDEO_RESULT_URL_PATHS)] } : {}) };
+      // Same original query for public and staged H3 inputs. The server redacts
+      // staging links; opt out of query request/response debug tracing as well.
+      const sensitive = cccMetasoV2 || getProviderPolicy(catalogId).upload === 'volcengine-tos'
+        || privateCccH3 && poll.method === 'GET' && poll.url === CCCAPI_BASE_URL + '/videos/' + taskId;
       const result = await pollResolvedModelProtocol(poll, apiKey, controller.signal, baseUrl,
-        catalogId === 'minimax' && general && usesMinimaxModelProtocol(general.model.modelId, general.model.executionProfile) ? assertMinimaxQueryResponse : undefined,
-        getProviderPolicy(catalogId).upload === 'volcengine-tos', taskId,
+        cccMetasoV2 ? (payload) => assertCccMetasoV2Receipt(payload, taskId)
+          : catalogId === 'minimax' && general && usesMinimaxModelProtocol(general.model.modelId, general.model.executionProfile) ? assertMinimaxQueryResponse : undefined,
+        sensitive, taskId,
         record.category === 'video' ? catalogId : undefined);
       assertModelProtocolResult(record.category, result);
       if (!result.urls?.length || result.urls.length > 128) throw new Error('原媒体产物集合为空或超过安全上限，原任务保留');
