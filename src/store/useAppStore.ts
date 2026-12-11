@@ -97,8 +97,42 @@ export type AppState = NodeSlice
   & AppearanceSlice
   & AssetSyncSlice;
 
+const imageMoveFenceByStore = new WeakMap<() => AppState, string>();
+
+export async function withLiveNamedImageMoveFence<T>(get: () => AppState, projectId: string,
+  work: (publish: (update: () => void) => void) => Promise<T>): Promise<T | undefined> {
+  const context = get().projectExecutionContext;
+  if (imageMoveFenceByStore.has(get) || context?.kind !== 'canvas' || context.projectId !== projectId) return undefined;
+  imageMoveFenceByStore.set(get, projectId);
+  try { return await work((update) => {
+    if (imageMoveFenceByStore.get(get) !== projectId) throw new Error('生成图片移动租约已失效');
+    imageMoveFenceByStore.delete(get);
+    try { update(); }
+    finally { imageMoveFenceByStore.set(get, projectId); }
+  }); }
+  finally { imageMoveFenceByStore.delete(get); }
+}
+
 // ---- Store creation via slice composition ----
-const createAppState: StateCreator<AppState> = (...a) => ({
+const createAppState: StateCreator<AppState> = (set, get, api) => {
+  const guardedSet = ((next: AppState | Partial<AppState> | ((state: AppState) => AppState | Partial<AppState>), replace?: boolean) => {
+    if (!imageMoveFenceByStore.has(get)) {
+      if (replace) return set(next as AppState, true);
+      return set(next);
+    }
+    const before = get();
+    const patch = typeof next === 'function' ? next(before) : next;
+    const graph = ['nodes', 'edges', 'groups', 'history', 'historyIndex', 'currentProjectId', 'projectExecutionContext'] as const;
+    // Do not discard edits silently: a caller attempting a competing graph
+    // write must observe failure and may retry after the short relocation.
+    if (replace || graph.some((key) => Object.hasOwn(patch, key) && patch[key] !== before[key])) {
+      throw new Error('生成图片正在移动，请稍后重试');
+    }
+    return set(patch);
+  }) as typeof set;
+  api.setState = guardedSet;
+  const a = [guardedSet, get, api] as const;
+  return {
   ...createNodeSlice(...a),
   ...createUISlice(...a),
   ...createToastSlice(...a),
@@ -123,7 +157,8 @@ const createAppState: StateCreator<AppState> = (...a) => ({
   ...createVideoBatchSlice(...a),
   ...createAppearanceSlice(...a),
   ...createAssetSyncSlice(...a),
-});
+  };
+};
 
 // 仅开发热更新时恢复内存 Store；生产构建与独立窗口仍各自创建正常实例。
 export const useAppStore = createOrRefreshHotStore(createAppState,

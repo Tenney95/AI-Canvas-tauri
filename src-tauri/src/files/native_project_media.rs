@@ -669,6 +669,142 @@ pub(crate) fn rename_windows_media_file(file: &File, destination: &Path) -> Resu
     }.map_err(|_| ERROR.into())
 }
 
+
+fn safe_named_image_placement(path: &str) -> bool {
+    let parts: Vec<_> = path.split('/').collect();
+    if !(1..=2).contains(&parts.len()) || path.len() > 512 { return false; }
+    let safe = |part: &str| {
+        let lower = part.to_ascii_lowercase();
+        let first = lower.split('.').next().unwrap_or_default();
+        !part.is_empty() && !part.starts_with(['.', ' ']) && !part.ends_with(['.', ' '])
+            && !part.chars().any(|c| c.is_control() || matches!(c,'\\'|':'|'*'|'?'|'"'|'<'|'>'|'|'))
+            && !matches!(first,"con"|"prn"|"aux"|"nul"|"conin$"|"conout$")
+            && !(first.len()==4 && (first.starts_with("com") || first.starts_with("lpt")) && first.as_bytes()[3].is_ascii_digit())
+            && !matches!(lower.as_str(),"archive-assets"|"imports"|"roots"|"media"|"appdata"|"agent-private"|
+                "plugin-private"|"blender-private"|"secrets"|"library"|"manuscripts")
+    };
+    if !parts.iter().all(|part| safe(part)) { return false; }
+    parts.last().and_then(|name| name.rsplit_once('.')).is_some_and(|(_,extension)|
+        matches!(extension.to_ascii_lowercase().as_str(),"png"|"jpg"|"jpeg"|"webp"|"gif"|"svg"|"avif"|"bmp"|"tif"|"tiff"|"heic"|"heif"))
+}
+
+#[cfg(windows)]
+fn move_verified_named_image(root: &Path, source: &str, target: &str, bytes: u64, sha256: &str,
+    verify_owner: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_SHARE_READ};
+    if !safe_named_image_placement(source) || !safe_named_image_placement(target) ||
+        source.eq_ignore_ascii_case(target) || bytes == 0 || bytes > (512 << 20) ||
+        sha256.len() != 64 || !sha256.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+        return Err(ERROR.into());
+    }
+    let join = |path: &str| path.split('/').fold(root.to_owned(), |folder, leaf| folder.join(leaf));
+    let from = join(source);
+    let to = join(target);
+    let from_folder = from.parent().ok_or(ERROR)?;
+    let to_folder = to.parent().ok_or(ERROR)?;
+    let mut leases = Vec::new();
+    for ancestor in root.ancestors().collect::<Vec<_>>().into_iter().rev().filter(|p| !p.as_os_str().is_empty()) {
+        leases.push(lease_directory(ancestor, ancestor == from_folder || ancestor == to_folder)?);
+    }
+    if from_folder != root { leases.push(lease_directory(from_folder, true)?); }
+    if to_folder != root && to_folder != from_folder { leases.push(lease_directory(to_folder, true)?); }
+    verify_owner()?;
+    let mut file = OpenOptions::new().read(true).access_mode(FILE_GENERIC_READ.0 | DELETE.0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).share_mode(FILE_SHARE_READ.0)
+        .open(&from).map_err(|_| ERROR)?;
+    if windows_staging_metadata(&file, bytes)?.len() != bytes { return Err(ERROR.into()); }
+    let mut verifier = Sha256::new();
+    let mut actual = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let n=file.read(&mut buffer).map_err(|_| ERROR)?;
+        if n==0 {break}
+        actual += n as u64;
+        if actual>bytes {return Err(ERROR.into());}
+        verifier.update(&buffer[..n]);
+    }
+    if actual != bytes || format!("{:x}",verifier.finalize()) != sha256 {return Err(ERROR.into());}
+    // The DELETE handle and leased roots identify the exact checked file;
+    // the Windows helper refuses an existing target and never copies.
+    rename_windows_media_file(&file, &to)
+}
+
+#[cfg(windows)]
+type NamedImageMoveClaims = std::collections::HashMap<String, (String, bool)>;
+#[cfg(windows)]
+static NAMED_IMAGE_MOVES: std::sync::LazyLock<Mutex<NamedImageMoveClaims>> =
+    std::sync::LazyLock::new(|| Mutex::new(NamedImageMoveClaims::new()));
+
+#[cfg(windows)]
+fn change_named_image_move_claim(claims: &mut NamedImageMoveClaims, project: &str, nonce: Option<&str>) -> Result<(), String> {
+    if claims.get(project).is_some_and(|(_, running)| *running) { return Err(ERROR.into()); }
+    if let Some(nonce) = nonce { claims.insert(project.to_owned(), (nonce.to_owned(), false)); }
+    else { claims.remove(project); }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn start_named_image_move_claim(claims: &mut NamedImageMoveClaims, project: &str, nonce: &str) -> Result<(), String> {
+    let (claimed, running) = claims.get_mut(project).ok_or(ERROR)?;
+    if *running || claimed != nonce { return Err(ERROR.into()); }
+    *running = true;
+    Ok(())
+}
+
+#[cfg(windows)]
+struct NamedImageMoveWorker { project: String, nonce: String }
+#[cfg(windows)]
+impl Drop for NamedImageMoveWorker {
+    fn drop(&mut self) {
+        if let Ok(mut claims) = NAMED_IMAGE_MOVES.lock() {
+            if let Some((nonce, running)) = claims.get_mut(&self.project) {
+                if nonce == &self.nonce { *running = false; }
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn relocate_native_named_image<R: Runtime>(webview: Webview<R>, project_id: String,
+    action: String, nonce: Option<String>, source: Option<String>, target: Option<String>,
+    bytes: Option<u64>, sha256: Option<String>) -> Result<(), String> {
+    ensure_trusted_caller(&webview)?;
+    if webview.label() != "main" || !valid_id(&project_id, "p2")
+        || nonce.as_ref().is_some_and(|n| !valid_id(&format!("p2-{n}"), "p2")) { return Err(ERROR.into()); }
+    #[cfg(windows)]
+    {
+        if action == "claim" || action == "recover" {
+            if source.is_some() || target.is_some() || bytes.is_some() || sha256.is_some()
+                || (action == "claim") != nonce.is_some() { return Err(ERROR.into()); }
+            media_root(&webview, &project_id, false, false, None)?;
+            let mut claims = NAMED_IMAGE_MOVES.lock().map_err(|_| ERROR)?;
+            return change_named_image_move_claim(&mut claims, &project_id, nonce.as_deref());
+        }
+        if action != "move" { return Err(ERROR.into()); }
+        let (source, target, bytes, sha256, nonce) = (
+            source.ok_or(ERROR)?, target.ok_or(ERROR)?, bytes.ok_or(ERROR)?, sha256.ok_or(ERROR)?, nonce.ok_or(ERROR)?,
+        );
+        if !safe_named_image_placement(&source) || !safe_named_image_placement(&target) { return Err(ERROR.into()); }
+        let worker = {
+            let mut claims = NAMED_IMAGE_MOVES.lock().map_err(|_| ERROR)?;
+            start_named_image_move_claim(&mut claims, &project_id, &nonce)?;
+            NamedImageMoveWorker { project: project_id, nonce }
+        };
+        return tauri::async_runtime::spawn_blocking(move || {
+            // This guard survives a caller disconnect/WebView reload.
+            let worker = worker;
+            let root = media_root(&webview, &worker.project, false, false, None)?;
+            move_verified_named_image(Path::new(&root), &source, &target, bytes, &sha256, || {
+                if media_root(&webview, &worker.project, false, false, None)? != root { return Err(ERROR.into()); }
+                Ok(())
+            })
+        }).await.map_err(|_| ERROR)?;
+    }
+    #[cfg(not(windows))]
+    { let _ = (action, source, target, bytes, sha256); Err(ERROR.into()) }
+}
+
 /// Old builds could leave a short write under the final digest. Preserve only a verified
 /// strict byte prefix as a recoverable side file. Every ambiguous destination stays put.
 #[cfg(windows)]

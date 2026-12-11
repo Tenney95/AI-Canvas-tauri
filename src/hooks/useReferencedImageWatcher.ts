@@ -6,7 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { Node } from '@xyflow/react';
 import { useAppStore } from '../store/useAppStore';
 import { getNativeProjectOwner, getProjectDataDir, watchFilePaths, type FileWatchEvent } from '../services/fileService';
-import { isNativeNamedImagePath } from '../services/ai/nativeMedia/nativeMediaContentPath';
+import { isNativePlacedImagePath } from '../services/ai/nativeMedia/nativeMediaContentPath';
 import { nativeRootImageRenamePatch, resolveRenamedNativeCanvasImages } from '../services/ai/nativeMedia/nativeMediaDisplay';
 import type { BaseNodeData, StoryboardCellOverride } from '../types';
 
@@ -106,7 +106,7 @@ function effectiveOverridePath(override: StoryboardCellOverride | null | undefin
 }
 
 function hasNamedRootImage(data: BaseNodeData): boolean {
-  return Boolean(data.nativeRootImage && isNativeNamedImagePath(data.relativePath));
+  return Boolean(data.nativeRootImage && isNativePlacedImagePath(data.relativePath));
 }
 
 function referencedImageFieldsEqual(current: BaseNodeData, previous: BaseNodeData): boolean {
@@ -262,7 +262,7 @@ export function useReferencedImageWatcher(): void {
               }),
             );
             if (projectId && namedRoot && [...changedPaths].some((path) => path === namedRoot || (
-              normalizeWatchedPath(parentDirectory(path)) === namedRoot && isNativeNamedImagePath(path.split('/').pop())
+              path.startsWith(namedRoot + '/') && isNativePlacedImagePath(path.slice(namedRoot.length + 1))
             ))) {
               rootEventRevision++;
               if (!reconciling && (changedPaths.has(namedRoot) || mayChangeFileNames(event))) void reconcile(projectId);

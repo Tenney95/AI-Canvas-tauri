@@ -400,3 +400,42 @@ it('rejects a stale known-identity batch after the identity moves to another pat
   })).rejects.toThrow('资产身份已变化');
   expect((await db.getAssetIndexById('a'))?.path).toBe('/assets/new.png');
 });
+
+it('projects only the digest-verified indexed image alias without rewriting the ordinary owner or raw index', async () => {
+  const db = await import('../../src/services/indexedDbService');
+  const media = await import('../../src/services/indexedDb/mediaRelocations');
+  const repository = await import('../../src/services/indexedDb/nativeProjectRepository');
+  const display = await import('../../src/services/ai/nativeMedia/nativeMediaDisplay');
+  const projectId = 'p2-11111111-1111-4111-8111-111111111111';
+  const canvasId = 'c2-22222222-2222-4222-8222-222222222222';
+  const rootRef = 'r2-33333333-3333-4333-8333-333333333333';
+  const assetId = '44444444-4444-4444-8444-444444444444';
+  const artifactId = 'native-manual-image-55555555-5555-4555-8555-555555555555';
+  const raw = { ...record(assetId), path: 'D:/test/original.png', rootPath: 'D:/test', relativePath: 'original.png',
+    projectId: canvasId, source: 'project' as const };
+  await db.putAssetIndex(raw);
+  const proof = { projectId, rootRef, ownerNodeId: 'exact-owner', artifactId, indexedAssetId: assetId, bytes: 1, sha256: 'a'.repeat(64) };
+  await expect(media.prepareNamedImagePlacement(proof, raw.relativePath, raw.relativePath, 'manual', { ...raw, fingerprint: 'wrong' })).rejects.toThrow();
+  await media.prepareNamedImagePlacement(proof, raw.relativePath, raw.relativePath, 'manual', raw);
+  await media.prepareNamedImagePlacement(proof, raw.relativePath, 'Group/original.png');
+  vi.spyOn(repository, 'readNativeProject').mockResolvedValue({
+    project: { storageRootRef: rootRef }, canvases: [{ id: canvasId }],
+  } as Awaited<ReturnType<typeof repository.readNativeProject>>);
+  const destination = 'D:/test/Group/original.png';
+  const rootImage = vi.fn().mockResolvedValue({ filePath: destination, relativePath: 'Group/original.png', url: 'asset:test' });
+  vi.spyOn(display, 'createNativeMediaDisplayResolver').mockReturnValue(Object.assign(rootImage, {
+    directory: async () => raw.rootPath, rootImage, archive: rootImage,
+  }));
+  expect(await db.getAssetIndexById(assetId)).toMatchObject({ assetId, projectId: canvasId, path: destination });
+  expect(await db.getAssetIndexByPath(destination, async () => [])).toMatchObject({ assetId, projectId: canvasId });
+  expect(await db.getAssetIndexByPath(raw.path, async () => [])).toBeUndefined();
+  expect(await db.getAssetIndexesByPaths([raw.path, destination], async () => [])).toEqual([
+    undefined, expect.objectContaining({ assetId, path: destination }),
+  ]);
+  await db.putAssetIndex({ ...raw, path: destination, relativePath: 'Group/original.png' });
+  await db.deleteImportedAssetIndexes([{ assetId, path: raw.path }]);
+  expect(await db.readRawAssetIndex(assetId)).toEqual(raw);
+  rootImage.mockRejectedValue(new Error('ambiguous physical placement'));
+  expect(await db.getAssetIndexById(assetId)).toBeUndefined();
+  expect(await db.getAssetIndexByPath(raw.path, async () => [])).toBeUndefined();
+});

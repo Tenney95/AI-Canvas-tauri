@@ -44,6 +44,18 @@ export function isNativeNamedImagePath(path: unknown): path is string {
   return isNativeNamedRootPath(path, /\.(?:png|jpe?g|webp|gif|svg|avif|bmp|tiff?|heic|heif)$/i);
 }
 
+
+/** Old task-receipt validation remains root-only. A displayed placement may
+ * additionally be inside exactly one safe, ordinary group. */
+export function isNativePlacedImagePath(value: unknown): value is string {
+  if (isNativeNamedImagePath(value)) return true;
+  if (typeof value !== 'string') return false;
+  const [folder, name, extra] = value.split('/');
+  if (!folder || extra !== undefined || !isNativeNamedImagePath(name) || /^[. ]/.test(folder)
+    || /^(?:archive-assets|imports|roots|media|appdata|agent-private|plugin-private|blender-private|secrets|library|manuscripts)$/i.test(folder)) return false;
+  try { return safeExchangePath(value) === value; } catch { return false; }
+}
+
 export function isNativeNamedMediaResult(file: Partial<NativeMediaLocalResult> | null | undefined):
   file is NativeMediaLocalResult & { storage: NativeMediaLocalResultStorage } {
   if (!file || typeof file.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(file.sha256)

@@ -8,6 +8,8 @@ import { DEFAULT_COMFY_H3_MEMORY_SETTINGS } from '../../src/types/comfyLaunch';
 
 const fileMocks = vi.hoisted(() => ({
   copyFileToProjectData: vi.fn(),
+  saveDataUrlToProjectData: vi.fn(),
+  buildNodeFileName: vi.fn(() => 'clipboard.mp4'),
   moveToUndoTrash: vi.fn(async () => undefined),
 }));
 
@@ -91,6 +93,7 @@ beforeEach(() => {
   useAppStore.setState(useAppStore.getInitialState(), true);
   useAppStore.setState({ projectLoadStatus: 'ready', projects: ['a', 'b', 'project-a', 'project-b']
     .map((id) => ({ id, name: id, createdAt: 1, updatedAt: 1 })) });
+  fileMocks.saveDataUrlToProjectData.mockReset();
   fileMocks.copyFileToProjectData.mockReset();
   fileMocks.copyFileToProjectData.mockImplementation(async (_source: string, projectId: string) => ({
     filePath: `/data/${projectId}/copied.png`,
@@ -100,6 +103,54 @@ beforeEach(() => {
 });
 
 describe('canvas clipboard', () => {
+  it('系统剪贴板写盘期间切集，不把原分集路径或历史写入新分集', async () => {
+    const keep = node('episode-b-node');
+    useAppStore.setState({ currentProjectId: 'a', projectWorkspaceView: 'canvas', nodes: [] });
+    let beginWrite!: () => void;
+    let finishWrite!: (result: { assetUrl: string; filePath: string }) => void;
+    const writing = new Promise<void>((resolve) => { beginWrite = resolve; });
+    fileMocks.saveDataUrlToProjectData.mockImplementation(() => {
+      beginWrite();
+      return new Promise((resolve) => { finishWrite = resolve; });
+    });
+    vi.stubGlobal('FileReader', class {
+      result = 'data:video/mp4;base64,bG9jYWw=';
+      onload?: () => void;
+      readAsDataURL() { this.onload?.(); }
+    });
+    vi.stubGlobal('navigator', { clipboard: { read: async () => [{
+      types: ['video/mp4'], getType: async () => new Blob(['local video'], { type: 'video/mp4' }),
+    }] } });
+    try {
+      const pending = useAppStore.getState().pasteExternalContent({ x: 20, y: 30 });
+      await writing;
+      useAppStore.setState({ currentProjectId: 'b', nodes: [keep], history: [], historyIndex: -1 });
+      finishWrite({ assetUrl: 'asset:///data/a/clipboard.mp4', filePath: '/data/a/clipboard.mp4' });
+      await pending;
+      expect(useAppStore.getState().nodes).toEqual([keep]);
+      expect(useAppStore.getState().history).toEqual([]);
+      expect(fileMocks.saveDataUrlToProjectData).toHaveBeenCalledTimes(1);
+      expect(fileMocks.saveDataUrlToProjectData).toHaveBeenCalledWith(expect.any(String), 'a', 'clipboard.mp4',
+        expect.objectContaining({ deduplicateByContent: false, assertCurrent: expect.any(Function) }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('系统剪贴板在原画布仍可批量插入源节点', async () => {
+    useAppStore.setState({ currentProjectId: 'a', projectWorkspaceView: 'canvas', nodes: [] });
+    vi.stubGlobal('navigator', { clipboard: { read: async () => [{
+      types: ['text/plain'], getType: async () => ({ text: async () => '原画布正文' }),
+    }] } });
+    try {
+      await useAppStore.getState().pasteExternalContent({ x: 20, y: 30 });
+      const [pasted] = useAppStore.getState().nodes;
+      expect(pasted?.data.output).toBe('原画布正文');
+      expect(pasted?.data.role).toBe('source');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it('外部粘贴解析期间切到剧本页，不向隐藏画布提交；切回后可正常粘贴', async () => {
     useAppStore.setState({ currentProjectId: 'a', projectWorkspaceView: 'canvas', nodes: [] });
     const transfer = { files: [], items: [], types: ['text/plain'], getData: () => '待粘贴的正文' };

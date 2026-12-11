@@ -3,7 +3,8 @@
  */
 import type { BaseNodeData, ShotFrameBinding } from '../types';
 import * as files from './fileService';
-import { isTauriEnv } from './fs/core';
+import { getNativeProjectOwner, isTauriEnv, joinPath } from './fs/core';
+import { isNativePlacedImagePath, readNativeRootMediaProof } from './ai/nativeMedia/nativeMediaContentPath';
 import { isRemoteMediaUrl, localMediaUrlToPath } from '../utils/mediaUrl';
 import { trashPathKey, usesTrashPath } from './fs/undoTrashJournal';
 
@@ -54,6 +55,26 @@ export function needsNodeMediaCopy(data: BaseNodeData, crossProject = false): bo
 }
 
 /** Stage independent files before publishing any copied node. Failure never falls back to sharing. */
+async function tryReuseNamedGeneratedImage(data: BaseNodeData, projectId: string): Promise<BaseNodeData | undefined> {
+  const proof = readNativeRootMediaProof(data.nativeRootImage);
+  const relativePath = data.relativePath, rootRef = data.storageRootRef;
+  const owner = getNativeProjectOwner(projectId);
+  if (!proof || !isNativePlacedImagePath(relativePath) || typeof rootRef !== 'string' || !data.filePath
+    || !owner || data.assetId) return undefined;
+  const [{ readNativeProject }, { createNativeMediaDisplayResolver, isNativeMediaResultArtifact, nativeRootImageRenamePatch }] =
+    await Promise.all([import('./indexedDb/nativeProjectRepository'), import('./ai/nativeMedia/nativeMediaDisplay')]);
+  if (!isNativeMediaResultArtifact(data.artifactId)) return undefined;
+  const existing = await readNativeProject(owner);
+  if (!existing || rootRef !== existing.project.storageRootRef) return undefined;
+  const display = createNativeMediaDisplayResolver(existing.project);
+  const directory = await display.directory(rootRef);
+  // Clipboard data can carry an older basename/placement, but only the same
+  // native project root and exact saved locator may be rebound.
+  if (trashPathKey(data.filePath) !== trashPathKey(joinPath(directory, relativePath))) return undefined;
+  const current = await display.rootImage(rootRef, { ...proof, relativePath });
+  return { ...data, ...nativeRootImageRenamePatch(data, current) };
+}
+
 export async function copyNodeMedia(data: BaseNodeData, projectId: string, shotlist?: ShotlistPaste): Promise<BaseNodeData> {
   const paths = [data.filePath, ...[data.imageUrl, data.videoUrl, data.audioUrl, data.thumbnailUrl, data.outpaintInput?.url].map(localMediaUrlToPath),
     ...(data.storyboardOverrides ?? []).flatMap((cell) => [cell?.filePath, localMediaUrlToPath(cell?.url)]),
@@ -65,6 +86,8 @@ export async function copyNodeMedia(data: BaseNodeData, projectId: string, shotl
     pinnedPaths.set(key, (pinnedPaths.get(key) ?? 0) + 1);
   }
   const task = copyQueue.then(async () => {
+    const resolved = await tryReuseNamedGeneratedImage(data, projectId);
+    if (resolved) return resolved;
     const next = structuredClone(data);
     const created: string[] = [];
     try {

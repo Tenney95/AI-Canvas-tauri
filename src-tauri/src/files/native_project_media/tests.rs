@@ -682,3 +682,61 @@ mod unix_media {
         drop(directory); fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn native_named_image_group_moves_one_physical_file_and_refuses_collisions() {
+    let root = fixture();
+    fs::create_dir(root.join("Group 2")).unwrap();
+    let bytes = b"disposable image movement fixture";
+    let hash = format!("{:x}", Sha256::digest(bytes));
+    let size = bytes.len() as u64;
+    let original = root.join("Example.png");
+    let grouped = root.join("Group 2/Example.png");
+    fs::write(&original, bytes).unwrap();
+    assert!(move_verified_named_image(&root, "Example.png", "Group 2/Example.png", size, &"0".repeat(64), || Ok(())).is_err());
+    assert_eq!(fs::read(&original).unwrap(), bytes);
+    assert!(!grouped.exists());
+    fs::write(&grouped, b"unrelated").unwrap();
+    assert!(move_verified_named_image(&root, "Example.png", "Group 2/Example.png", size, &hash, || Ok(())).is_err());
+    assert_eq!(fs::read(&original).unwrap(), bytes);
+    assert_eq!(fs::read(&grouped).unwrap(), b"unrelated");
+    fs::remove_file(&grouped).unwrap();
+    assert!(move_verified_named_image(&root, "Example.png", "Group 2/Example.png", size, &hash, || Err("root changed".into())).is_err());
+    move_verified_named_image(&root, "Example.png", "Group 2/Example.png", size, &hash, || Ok(())).unwrap();
+    assert!(!original.exists());
+    assert_eq!(fs::read(&grouped).unwrap(), bytes);
+    assert_eq!(fs::read_dir(root.join("Group 2")).unwrap().count(), 1);
+    move_verified_named_image(&root, "Group 2/Example.png", "Example.png", size, &hash, || Ok(())).unwrap();
+    assert!(!grouped.exists());
+    assert_eq!(fs::read(&original).unwrap(), bytes);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn native_named_image_group_path_policy_excludes_reserved_and_nested_paths() {
+    assert!(safe_named_image_placement("Group 2/file.png"));
+    assert!(safe_named_image_placement("image.webp"));
+    for invalid in ["../file.png", "Group/Sub/file.png", "media/file.png", "archive-assets/file.png",
+      "con/file.png", "Group/aux.png", "Group/file.mp4", "Group\\file.png", "Group./file.png"] {
+        assert!(!safe_named_image_placement(invalid), "{invalid}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn native_named_image_process_claim_rejects_renderer_reload_inflight_and_stale_replay() {
+    let mut claims = NamedImageMoveClaims::new();
+    change_named_image_move_claim(&mut claims, "project-a", Some("renderer-old")).unwrap();
+    start_named_image_move_claim(&mut claims, "project-a", "renderer-old").unwrap();
+    assert!(change_named_image_move_claim(&mut claims, "project-a", None).is_err());
+    assert!(change_named_image_move_claim(&mut claims, "project-a", Some("renderer-new")).is_err());
+    assert!(start_named_image_move_claim(&mut claims, "project-a", "renderer-old").is_err());
+    change_named_image_move_claim(&mut claims, "project-b", Some("other-owner")).unwrap();
+    claims.get_mut("project-a").unwrap().1 = false; // equivalent to the worker's Drop
+    change_named_image_move_claim(&mut claims, "project-a", None).unwrap();
+    assert!(start_named_image_move_claim(&mut claims, "project-a", "renderer-old").is_err());
+    change_named_image_move_claim(&mut claims, "project-a", Some("renderer-new")).unwrap();
+    assert!(start_named_image_move_claim(&mut claims, "project-a", "renderer-old").is_err());
+    start_named_image_move_claim(&mut claims, "project-a", "renderer-new").unwrap();
+}

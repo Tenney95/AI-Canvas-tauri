@@ -2,6 +2,7 @@
  * ImageNode 图像节点 — 在画布上渲染图像内容，支持上传/粘贴图片、遮罩编辑、工具栏、全屏预览
  */
 import { memo, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { canEnableSingleFileGrouping } from '../../store/store.groups';
 import { Handle, Position } from '@xyflow/react';
 import type { Node } from '@xyflow/react';
 import type {
@@ -971,6 +972,24 @@ function AIImageNode({ id, data, selected }: { id: string; data: BaseNodeData; s
               isUpscaling={isUpscaling}
               isSubjectMattingRunning={isMattingRunning}
             />
+            {selected && isSingleSelection && canEnableSingleFileGrouping(data)
+              && useAppStore.getState().projectExecutionContext?.modelGeneration === 1 && (
+              <button type="button" className="nodrag nopan ui-btn ui-btn--secondary"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  const path = data.filePath;
+                  if (!path) return;
+                  void (async () => {
+                    const { ask } = await import('@tauri-apps/plugin-dialog');
+                    if (!await ask(t('仅让应用管理这个节点当前链接的文件。不会搜索、合并或删除旧副本。是否继续？')
+                      + '\n\n' + path, { title: t('启用单文件分组'), kind: 'warning' })) return;
+                    const store = useAppStore.getState();
+                    const enabled = await store.enableSingleFileGrouping(id, path);
+                    store.showToast(t(enabled ? '单文件分组已启用，现有文件未移动。'
+                      : '不能确认这张图可独立搬移，未修改文件。'), enabled ? 'success' : 'error');
+                  })().catch(() => useAppStore.getState().showToast(t('无法启用单文件分组，未修改文件。'), 'error'));
+                }}>{t('启用单文件分组')}</button>
+            )}
           </NodeToolbarShell>
         )}
       </div>

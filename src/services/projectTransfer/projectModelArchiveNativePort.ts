@@ -4,7 +4,7 @@ import { exists } from '@tauri-apps/plugin-fs';
 import * as files from '../fileService';
 import { projectModelArchiveMediaPrefix, projectModelArchiveStorageContext, type ProjectModelArchivePort, type ProjectModelArchiveAsset } from './projectModelArchiveService';
 import { readNativeArchiveChatMedia } from './projectArchiveChatMedia';
-import { isNativeNamedImagePath, isNativeNamedVideoPath, readNativeRootMediaProof } from '../ai/nativeMedia/nativeMediaContentPath';
+import { isNativePlacedImagePath, isNativeNamedVideoPath, readNativeRootMediaProof } from '../ai/nativeMedia/nativeMediaContentPath';
 import type { ProjectModelTransferCapture, ProjectModelTransferImportJournal } from '../../types/projectModelTransfer';
 import { isOutlineDocumentFileName, OUTLINE_DOCUMENT_DIRECTORY } from '../../types/outlineDocument';
 import type { ArchiveAssetDigest } from './projectExchangeDomain';
@@ -489,7 +489,7 @@ function createArchiveFilePort(directory: (relative: string, create?: boolean) =
       const byPath = new Map(result.flatMap((asset) => [asset.path, ...(asset.aliases ?? [])]
         .map((path) => [storagePathKey(asset.rootRef, path), asset] as const)));
       for (const file of capture.nativeMediaResults ?? []) {
-        const named = file.category === 'image' ? isNativeNamedImagePath(file.relativePath)
+        const named = file.category === 'image' ? isNativePlacedImagePath(file.relativePath)
           : file.category === 'video' && isNativeNamedVideoPath(file.relativePath);
         if (!named || file.sha256 === undefined) continue;
         const rootRef = file.storageRootRef ?? primary;

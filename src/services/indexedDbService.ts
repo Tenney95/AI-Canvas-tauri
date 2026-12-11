@@ -34,7 +34,8 @@ import {
   type ProjectSummaryRecord,
 } from './indexedDb/projectSummary';
 
-import { withRelocatedMedia } from './indexedDb/mediaRelocations';
+import { indexedNamedImagePlacement, matchesNamedImageAsset, readIndexedNamedImagePlacements, withRelocatedMedia,
+  type NativeNamedImagePlacement } from './indexedDb/mediaRelocations';
 import { projectHistoryRange } from './indexedDb/outputHistoryRetention';
 import { deleteKeyCursorEntries } from './indexedDb/deleteKeyCursorEntries';
 import { cleanupTimestamp, forgottenAssetKey, forgottenHistoryKey, forgottenPathKey,
@@ -730,6 +731,13 @@ export async function getAssetIndexById(assetId: string): Promise<AssetIndexReco
     const record = await native.readNativeAsset(assetId);
     return record ? native.resolveNativeAssetIndex(record) : undefined;
   }
+  const [raw, placements] = await Promise.all([readRawAssetIndex(assetId), readNamedIndexRows(assetId)]);
+  const row = indexedNamedImagePlacement(placements, assetId);
+  return row && raw ? resolveNamedIndex(raw, row) : raw;
+}
+
+/** Raw compare-and-swap input; never use for display or resolving media. */
+export async function readRawAssetIndex(assetId: string): Promise<AssetIndexRecord | undefined> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_ASSET_INDEX, 'readonly');
@@ -737,6 +745,51 @@ export async function getAssetIndexById(assetId: string): Promise<AssetIndexReco
     request.onsuccess = () => resolve(request.result as AssetIndexRecord | undefined);
     request.onerror = () => reject(request.error);
   });
+}
+
+async function readNamedIndexRows(assetId?: string): Promise<unknown[]> {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_METADATA, 'readonly');
+    const request = readIndexedNamedImagePlacements(tx, assetId);
+    tx.oncomplete = () => resolve(request.result as unknown[]);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+async function resolveNamedIndex(raw: AssetIndexRecord, row: NativeNamedImagePlacement): Promise<AssetIndexRecord | undefined> {
+  if (!matchesNamedImageAsset(row, raw)) return undefined;
+  const [{ readNativeProject }, { createNativeMediaDisplayResolver }] = await Promise.all([
+    import('./indexedDb/nativeProjectRepository'), import('./ai/nativeMedia/nativeMediaDisplay'),
+  ]);
+  const project = await readNativeProject(row.projectId);
+  if (!project || project.project.storageRootRef !== row.rootRef
+    || raw.projectId !== row.projectId && !project.canvases.some((canvas) => canvas.id === raw.projectId)) return undefined;
+  try {
+    const display = createNativeMediaDisplayResolver(project.project);
+    const directory = await display.directory(row.rootRef);
+    if (!raw.rootPath || nativeIndexPathKey(raw.rootPath) !== nativeIndexPathKey(directory)) return undefined;
+    const resolved = await display.rootImage(row.rootRef, {
+      artifactId: row.artifactId, relativePath: row.paths[0], bytes: row.bytes, sha256: row.sha256,
+    });
+    return { ...raw, path: resolved.filePath, relativePath: resolved.relativePath, status: 'online' };
+  } catch { return undefined; }
+}
+
+async function projectNamedIndexes(records: Array<AssetIndexRecord | undefined>, paths?: readonly string[]) {
+  const rows = await readNamedIndexRows();
+  const ids = new Set(records.flatMap((row) => row ? [row.assetId] : []));
+  if (paths) for (const value of rows) {
+    const row = (value as { placement: Partial<NativeNamedImagePlacement> }).placement;
+    if (typeof row?.indexedAssetId === 'string' && Array.isArray(row.paths) && row.paths.some((alias) =>
+      typeof alias === 'string' && paths.some((path) => nativeIndexPathKey(path).endsWith('/' + nativeIndexPathKey(alias))))) ids.add(row.indexedAssetId);
+  }
+  const byId = new Map(records.flatMap((row) => row ? [[row.assetId, row] as const] : []));
+  return Promise.all([...ids].map(async (id) => {
+    const raw = byId.get(id) ?? await readRawAssetIndex(id);
+    const row = indexedNamedImagePlacement(rows, id);
+    return row && raw ? resolveNamedIndex(raw, row) : raw;
+  })).then((items) => items.filter((item): item is AssetIndexRecord => !!item));
 }
 
 async function legacy_getAllAssetIndexes(): Promise<AssetIndexRecord[]> {
@@ -827,6 +880,8 @@ export async function putAssetIndexes(
     let identityChanged = false;
     let relocationChanged = false;
     const saved: AssetIndexRecord[] = new Array(records.length);
+    const namedProjections = new Map<number, { before: AssetIndexRecord; placement: NativeNamedImagePlacement; expectedPath: string }>();
+    const named = readIndexedNamedImagePlacements(tx);
     let pendingActive = records.length;
     records.forEach((record) => {
       withActiveAsset(tx, record.assetId, () => {
@@ -844,6 +899,18 @@ export async function putAssetIndexes(
             const request = store.get(next.assetId);
             request.onsuccess = () => {
               const current = request.result as AssetIndexRecord | undefined;
+              try {
+                const placement = indexedNamedImagePlacement(named.result as unknown[], next.assetId);
+                if (placement) {
+                  if (!matchesNamedImageAsset(placement, current) || next.size !== placement.bytes
+                    || !placement.paths.some((path) => next.path.replace(/\\/g, '/').toLowerCase()
+                      === (current.rootPath + '/' + path).replace(/\\/g, '/').toLowerCase())) {
+                    identityChanged = true; tx.abort(); return;
+                  }
+                  namedProjections.set(position, { before: current, placement, expectedPath: next.path });
+                  return; // The raw UUID binding is immutable while its relative journal owns placement.
+                }
+              } catch { identityChanged = true; tx.abort(); return; }
               const expectedFolder = options.expectedFolderProjection;
               if ((options.requireExistingPath && current?.path !== next.path)
                 || (expectedFolder && (!current || current.source !== 'folder' || current.projectId !== undefined
@@ -917,7 +984,14 @@ export async function putAssetIndexes(
         });
       }, () => { forgotten = true; });
     });
-    tx.oncomplete = () => resolve(saved);
+    tx.oncomplete = () => {
+      void Promise.all([...namedProjections].map(async ([position, state]) => {
+        const current = await resolveNamedIndex(state.before, state.placement);
+        if (!current || nativeIndexPathKey(current.path) !== nativeIndexPathKey(state.expectedPath))
+          throw new AssetScanRelocationChanged('Indexed image placement changed; refresh the asset list');
+        saved[position] = current;
+      })).then(() => resolve(saved), reject);
+    };
     tx.onerror = tx.onabort = () => reject(relocationChanged ? new AssetScanRelocationChanged('素材位置已变化，请重新扫描')
       : new Error(forgotten ? '素材已被清理，请重新加载后重试'
         : identityChanged ? '资产身份已变化，请重新扫描' : '文件引用写入事务失败'));
@@ -948,6 +1022,7 @@ export async function forgetMissingAssetRecords(
     const tx = db.transaction([STORE_ASSET_INDEX, STORE_ASSET_META, STORE_ASSET_META_V2, STORE_METADATA, STORE_HISTORY], 'readwrite');
     const indexes = tx.objectStore(STORE_ASSET_INDEX);
     const metadata = tx.objectStore(STORE_METADATA);
+    const named = readIndexedNamedImagePlacements(tx);
     const historyIds: string[] = [];
     const counts = new Map<string, number>();
     let failure: unknown;
@@ -971,6 +1046,10 @@ export async function forgetMissingAssetRecords(
     };
     const remove = () => {
       assertDramaAssetWriteCurrent(options);
+      if (snapshot.some((record) => indexedNamedImagePlacement(named.result as unknown[], record.assetId))) {
+        fail(new Error('Image placement changed; refresh the asset list before forgetting it'));
+        return;
+      }
       const forgottenAt = Date.now();
       for (const record of snapshot) {
         indexes.delete(record.assetId);
@@ -1039,12 +1118,14 @@ export async function deleteImportedAssetIndexes(entries: readonly { assetId: st
   if (entries.some((entry) => entry.assetId.startsWith('na2-'))) throw new Error('旧导入清理不能删除新项目恢复素材索引');
   const db = await openDB();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_ASSET_INDEX, 'readwrite');
+    const tx = db.transaction([STORE_ASSET_INDEX, STORE_METADATA], 'readwrite');
+    const named = readIndexedNamedImagePlacements(tx);
     const store = tx.objectStore(STORE_ASSET_INDEX);
     for (const entry of entries) {
       const request = store.get(entry.assetId);
       request.onsuccess = () => {
-        if (request.result?.assetId === entry.assetId && request.result.path === entry.path) store.delete(entry.assetId);
+        if (request.result?.assetId === entry.assetId && request.result.path === entry.path
+          && !indexedNamedImagePlacement(named.result as unknown[], entry.assetId)) store.delete(entry.assetId);
       };
     }
     tx.oncomplete = () => resolve();
@@ -1375,13 +1456,13 @@ export async function putProjectVisualDescription(
 
 /** 新项目恢复索引优先，旧索引保持原记录与原身份。 */
 export async function getAllAssetIndexes(): Promise<AssetIndexRecord[]> {
-  const [legacy, rows] = await Promise.all([legacy_getAllAssetIndexes(), availableNativeAssetIndexes()]);
+  const [legacy, rows] = await Promise.all([legacy_getAllAssetIndexes().then((records) => projectNamedIndexes(records)), availableNativeAssetIndexes()]);
   return [...legacy, ...rows];
 }
 export type NativeAssetPathLookup = (paths: readonly string[]) => Promise<AssetIndexRecord[]>;
 
 function nativeIndexPathKey(value: string) {
-  const path = value.replace(/\\/g, '/').replace(/\/+$/, '');
+  const path = value.replace(/\\/g, '/').replace(/^\/\/\?\/UNC\//i, '//').replace(/^\/\/\?\//, '').replace(/\/+$/, '');
   return /^[a-z]:\//i.test(path) ? path.toLowerCase() : path;
 }
 
@@ -1401,20 +1482,24 @@ function preferNativeIndexes(paths: readonly string[], indexes: AssetIndexRecord
 
 export async function getAssetIndexByPath(path: string, lookup: NativeAssetPathLookup = availableNativeAssetIndexes): Promise<AssetIndexRecord | undefined> {
   const [legacy, native] = await Promise.all([legacy_getAssetIndexByPath(path), lookup([path])]);
-  return preferNativeIndexes([path], native, [legacy])[0];
+  const projected = await projectNamedIndexes([legacy], [path]);
+  return preferNativeIndexes([path], native,
+    [projected.find((row) => nativeIndexPathKey(row.path) === nativeIndexPathKey(path))])[0];
 }
 
 export async function getAssetIndexesByFingerprint(fingerprint: string, includeNative = true): Promise<AssetIndexRecord[]> {
   // 原生恢复素材归项目所有，也没有磁盘修改时间。
-  if (!includeNative || !fingerprint.endsWith(':0')) return legacy_getAssetIndexesByFingerprint(fingerprint);
+  if (!includeNative || !fingerprint.endsWith(':0')) return legacy_getAssetIndexesByFingerprint(fingerprint).then((records) => projectNamedIndexes(records));
   const [legacy, rows] = await Promise.all([legacy_getAssetIndexesByFingerprint(fingerprint), availableNativeAssetIndexes()]);
-  return [...legacy, ...rows.filter((row) => row.fingerprint === fingerprint)];
+  return [...await projectNamedIndexes(legacy), ...rows.filter((row) => row.fingerprint === fingerprint)];
 }
 
 export async function getAssetIndexesByPaths(paths: readonly string[], lookup: NativeAssetPathLookup = availableNativeAssetIndexes): Promise<Array<AssetIndexRecord | undefined>> {
   if (paths.length > 128) throw new Error('资产索引查询批次过大');
   const [legacy, indexes] = await Promise.all([legacy_getAssetIndexesByPaths(paths), lookup(paths)]);
-  return preferNativeIndexes(paths, indexes, legacy);
+  const projected = await projectNamedIndexes(legacy, paths);
+  const byPath = new Map(projected.map((row) => [nativeIndexPathKey(row.path), row]));
+  return preferNativeIndexes(paths, indexes, paths.map((path) => byPath.get(nativeIndexPathKey(path))));
 }
 
 /** 外部目录的一轮扫描共用原生相对路径索引，只解析确实匹配文件后缀的素材根。 */
@@ -1452,7 +1537,7 @@ export async function loadProjectAssetPathLookup(projectId: string, projectDirec
   const byPath = new Map<string, AssetIndexRecord | null>();
   const unresolved = new Set<string>();
   const pathKey = (value: string) => {
-    const path = value.replace(/\\/g, '/').replace(/\/+$/, '');
+    const path = value.replace(/\\/g, '/').replace(/^\/\/\?\/UNC\//i, '//').replace(/^\/\/\?\//, '').replace(/\/+$/, '');
     return /^(?:[a-z]:\/|\/\/)/i.test(path) ? path.toLowerCase() : path;
   };
   const directory = pathKey(projectDirectory);

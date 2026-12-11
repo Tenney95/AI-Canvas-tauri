@@ -52,6 +52,7 @@ export interface NativeProjectAggregate {
   episodes: EpisodeRecord[]; episodeContents: EpisodeContent[]; canvases: CanvasDocument[];
 }
 export interface NativeProjectOptions { factory?: IDBFactory; signal?: AbortSignal }
+export interface NativeImageMovePermit { readonly projectId: string; readonly nonce: string }
 export interface NativeProjectCreateInput { name: string; kind?: 'standalone' | 'series'; projectId?: string; canvasId?: string; now?: number }
 
 interface NativeCanvasPreviewRow extends CanvasPreview {
@@ -92,6 +93,169 @@ export function stringKeyPrefix(parts: readonly string[]): IDBKeyRange {
   return IDBKeyRange.bound([...parts], [...parts, []], false, true);
 }
 
+const nativeImageProcessFence = async (projectId: string, action: 'claim' | 'recover', nonce?: string) => {
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('relocate_native_named_image', { projectId, action, ...(nonce ? { nonce } : {}) });
+};
+
+const nativeImageMoveKey = (id: string) => 'native-named-image-move:' + id;
+type ImageMoveMarker = { operationId: string; kind: 'native-named-image-move-v1'; nonce: string;
+  canvasId: string; placement?: 'working' | 'settled' | 'uncertain' };
+const settledNativeImageMoves = new Map<string, ImageMoveMarker>();
+
+function isExactImageMoveMarker(value: ImageMoveMarker | undefined, projectId: string, canvasId: string, nonce: string): value is ImageMoveMarker {
+  return value?.operationId === nativeImageMoveKey(projectId) && value.kind === 'native-named-image-move-v1'
+    && value.canvasId === canvasId && value.nonce === nonce;
+}
+
+/** Call with the project's Web Lock held. Removing a positively settled
+ * marker never increments revisions (the current live save already owns them). */
+async function removeSettledNativeImageMove(db: IDBDatabase, projectId: string, marker: ImageMoveMarker,
+  options: NativeProjectOptions): Promise<boolean> {
+  if (marker.placement !== 'settled' || !isNativeCanvasId(marker.canvasId)
+    || !isExactImageMoveMarker(marker, projectId, marker.canvasId, marker.nonce)
+    || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(marker.nonce)) return false;
+  try { await nativeImageProcessFence(projectId, 'recover'); } catch { return false; }
+  return transact(db, 'readwrite', options, async (tx) => {
+    const store = tx.objectStore(TRANSFER);
+    const key = nativeImageMoveKey(projectId);
+    const current = await request(store.get(key)) as ImageMoveMarker | undefined;
+    if (!current) return true;
+    if (!isExactImageMoveMarker(current, projectId, marker.canvasId, marker.nonce) || current.placement !== 'settled') return false;
+    await request(store.delete(key));
+    return true;
+  }, [TRANSFER], true);
+}
+
+async function retrySettledNativeImageMove(projectId: string, options: NativeProjectOptions): Promise<void> {
+  const owned = settledNativeImageMoves.get(projectId);
+  if (!owned || typeof navigator === 'undefined' || !navigator.locks) return;
+  const key = nativeImageMoveKey(projectId);
+  await navigator.locks.request(key, { ifAvailable: true }, async (lock) => {
+    if (!lock) return;
+    const db = await openNativeProjectDatabase(false, options);
+    if (!db) return;
+    try {
+      const marker = await transact(db, 'readonly', options, (tx) => request(tx.objectStore(TRANSFER).get(key)), [TRANSFER]) as ImageMoveMarker | undefined;
+      if (!isExactImageMoveMarker(marker, projectId, owned.canvasId, owned.nonce)
+        || await removeSettledNativeImageMove(db, projectId, owned, options)) {
+        if (settledNativeImageMoves.get(projectId) === owned) settledNativeImageMoves.delete(projectId);
+      }
+    } finally { db.close(); }
+  });
+}
+
+async function invalidateAbandonedNativeImageMove(tx: IDBTransaction, projectId: string): Promise<boolean> {
+  const store = tx.objectStore(TRANSFER), key = nativeImageMoveKey(projectId);
+  const marker = await request(store.get(key)) as ImageMoveMarker | undefined;
+  if (!marker) return false;
+  if (marker.placement !== undefined) return fail('project-named-image-relocation-pending');
+  if (!isNativeCanvasId(marker.canvasId)) return fail('project-named-image-relocation-pending');
+  const canvases = tx.objectStore(CANVASES), revisions = tx.objectStore(REVISIONS);
+  const [canvas, row] = await Promise.all([
+    request(canvases.get(marker.canvasId)) as Promise<CanvasDocument | undefined>,
+    request(revisions.get(projectId)) as Promise<{ projectId?: string; changeRevision?: number } | undefined>,
+  ]);
+  if (!canvas || canvas.projectId !== projectId || row?.projectId !== projectId || row.changeRevision === undefined)
+    return fail('project-named-image-relocation-pending');
+  await Promise.all([request(canvases.put({ ...canvas, revision: increment(canvas.revision) })),
+    request(revisions.put({ projectId, changeRevision: increment(row.changeRevision) })), request(store.delete(key))]);
+  return true;
+}
+
+/** Reopening may clear a marker only after proving no live owner. The
+ * separate write-ahead locations survive process exit and are resolved by
+ * the normal project hydrator regardless of which rename stage completed. */
+export async function recoverAbandonedNativeImageMove(projectId: string, options: NativeProjectOptions = {}): Promise<void> {
+  if (!isNativeProjectId(projectId) || typeof navigator === 'undefined' || !navigator.locks) return;
+  const key = nativeImageMoveKey(projectId);
+  await navigator.locks.request(key, { ifAvailable: true }, async (lock) => {
+    if (!lock) return;
+    const db = await openNativeProjectDatabase(false, options);
+    if (!db) return;
+    try {
+      const marker = await transact(db, 'readonly', options, (tx) => request(tx.objectStore(TRANSFER).get(key)), [TRANSFER]) as ImageMoveMarker | undefined;
+      if (!marker) return;
+      if (marker.placement === 'settled') {
+        if (await removeSettledNativeImageMove(db, projectId, marker, options)) settledNativeImageMoves.delete(projectId);
+        else settledNativeImageMoves.set(projectId, marker);
+        return;
+      }
+      if (marker.placement !== undefined) return;
+      // The Web Lock could have been released by a renderer crash while a
+      // spawned Rust worker is still running. Native revocation is required.
+      try { await nativeImageProcessFence(projectId, 'recover'); }
+      catch { return; }
+      await transact(db, 'readwrite', options, (tx) => invalidateAbandonedNativeImageMove(tx, projectId),
+        [TRANSFER, CANVASES, REVISIONS], true);
+    } finally { db.close(); }
+  });
+}
+
+/** A browser-wide exclusive lock owns the durable write marker. No timeout
+ * releases a live owner; following process restart only a new exclusive
+ * owner can clear the previous marker. The write-ahead placement record must
+ * be committed before invoking an OS move. */
+export async function withNativeImageMoveFence<T>(projectId: string, canvasId: string, expectedRevision: number,
+  work: (permit: NativeImageMovePermit) => Promise<T>, options: NativeProjectOptions = {}): Promise<T | undefined> {
+  if (!isNativeProjectId(projectId) || !isNativeCanvasId(canvasId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0
+    || typeof navigator === 'undefined' || !navigator.locks) return undefined;
+  const key = nativeImageMoveKey(projectId);
+  const permit = Object.freeze({ projectId, nonce: crypto.randomUUID() });
+  await retrySettledNativeImageMove(projectId, options);
+  return navigator.locks.request(key, { ifAvailable: true }, async (lock) => {
+    if (!lock) return undefined;
+    const db = await openNativeProjectDatabase(false, options);
+    if (!db) return undefined;
+    let nativeClaimed = false;
+    try {
+      await nativeImageProcessFence(projectId, 'claim', permit.nonce);
+      nativeClaimed = true;
+      const owner = await transact(db, 'readwrite', options, async (tx) => {
+        const store = tx.objectStore(TRANSFER);
+        // The exclusive lock proves no previous live owner, including when a
+        // runtime exited after committing its placement but before cleanup.
+        if (await invalidateAbandonedNativeImageMove(tx, projectId)) return false;
+        await assertNoPendingNativeSharedSync(tx, projectId);
+        await assertNoPendingNativeMediaTasks(tx, projectId);
+        const revision = await request(tx.objectStore(REVISIONS).get(projectId)) as { changeRevision?: number } | undefined;
+        const canvas = await request(tx.objectStore(CANVASES).get(canvasId)) as CanvasDocument | undefined;
+        if (revision?.changeRevision !== expectedRevision || canvas?.projectId !== projectId) return false;
+        await request(store.add({ operationId: key, kind: 'native-named-image-move-v1', nonce: permit.nonce, canvasId, placement: 'working' } satisfies ImageMoveMarker));
+        return true;
+      }, [TRANSFER, CANVASES, REVISIONS, EXCHANGE], true);
+      if (!owner) return undefined;
+      let outcome: 'settled' | 'uncertain' = 'uncertain';
+      try {
+        const result = await work(permit);
+        outcome = 'settled';
+        return result;
+      } finally {
+        const marker = await transact(db, 'readwrite', {}, async (tx) => {
+          const store = tx.objectStore(TRANSFER);
+          const current = await request(store.get(key)) as ImageMoveMarker | undefined;
+          if (!isExactImageMoveMarker(current, projectId, canvasId, permit.nonce) || current.placement !== 'working')
+            return fail('project-named-image-relocation-pending');
+          const next: ImageMoveMarker = { ...current, placement: outcome };
+          await request(store.put(next));
+          return next;
+        }, [TRANSFER], true);
+        if (outcome === 'settled') {
+          settledNativeImageMoves.set(projectId, marker);
+          if (await removeSettledNativeImageMove(db, projectId, marker, {})
+            || await removeSettledNativeImageMove(db, projectId, marker, {})) {
+            settledNativeImageMoves.delete(projectId);
+            nativeClaimed = false;
+          }
+        }
+      }
+    } finally {
+      if (nativeClaimed) await nativeImageProcessFence(projectId, 'recover').catch(() => undefined);
+      db.close();
+    }
+  });
+}
+
 type TransferGuardRow = { kind?: string; phase?: string; operationId?: string; mode?: string };
 export const isProjectReplacement = (row: TransferGuardRow) => row.mode === 'update-existing' || row.mode === 'restore-content';
 
@@ -106,7 +270,17 @@ function openTransferRanges(projectId: string, kind: string): IDBKeyRange[] {
 
 /** 未完成的跨库同步或更新在事务内冻结作品；只允许对应原操作结算。 */
 export async function assertNoPendingNativeSharedSync(tx: IDBTransaction, projectId: string, exceptOperationId?: string): Promise<void> {
+  return assertNativeProjectTransition(tx, projectId, exceptOperationId);
+}
+
+async function assertNativeProjectTransition(tx: IDBTransaction, projectId: string, exceptOperationId?: string,
+  permit?: NativeImageMovePermit): Promise<void> {
   const transfer = tx.objectStore(TRANSFER);
+  const lock = await request(transfer.get(nativeImageMoveKey(projectId))) as ImageMoveMarker | undefined;
+  if (lock && (!permit || permit.projectId !== projectId || !lock.nonce || permit.nonce !== lock.nonce
+    || lock.placement !== undefined && lock.placement !== 'working'))
+    return fail('project-named-image-relocation-pending');
+  if (permit && !lock) return fail('project-named-image-relocation-pending');
   const byProject = transfer.index('projectId'), byPhase = transfer.index(TRANSFER_BY_PROJECT_PHASE);
   const inProject = IDBKeyRange.bound([projectId], [projectId + '\0'], false, true);
   const [total, indexed] = await Promise.all([request(byProject.count(projectId)), request(byPhase.count(inProject))]);
@@ -739,6 +913,7 @@ export async function saveNativeProjectContent(input: {
     || Object.keys(fixed.expectedRevisions).some((key) => !Object.values(fields).includes(key as keyof ProjectContent['revisions']))) {
     return fail('invalid-project-content');
   }
+  await retrySettledNativeImageMove(fixed.projectId, options);
   const database = await openNativeProjectDatabase(false, options);
   if (!database) return fail('project-not-found');
   try {
@@ -1248,7 +1423,7 @@ export async function saveNativeProjectView(input: {
   episode?: { expectedEpisodeRevision: number; expectedContentRevision: number;
     patch: Partial<Pick<EpisodeContent, 'outline' | 'script' | 'scriptFile' | 'creative' | 'assetRoster'>> };
   now?: number;
-}, options: NativeProjectOptions = {}): Promise<{ canvas: CanvasDocument; content: ProjectContent | null;
+}, options: NativeProjectOptions & { imageMove?: NativeImageMovePermit } = {}): Promise<{ canvas: CanvasDocument; content: ProjectContent | null;
   episodeContent: EpisodeContent | null; changeRevision: number }> {
   const fixed = structuredClone(input), now = timestamp(fixed.now);
   if (!isNativeProjectId(fixed.projectId) || !isNativeCanvasId(fixed.canvasId)
@@ -1270,11 +1445,12 @@ export async function saveNativeProjectView(input: {
     || Object.keys(episodeUpdate.patch).some((key) => !['outline', 'script', 'scriptFile', 'creative', 'assetRoster'].includes(key)))) {
     return fail('invalid-episode-content');
   }
+  if (!options.imageMove) await retrySettledNativeImageMove(fixed.projectId, options);
   const database = await openNativeProjectDatabase(false, options);
   if (!database) return fail('project-not-found');
   try {
     return await transact(database, 'readwrite', options, async (tx) => {
-      await assertNoPendingNativeSharedSync(tx, fixed.projectId);
+      await assertNativeProjectTransition(tx, fixed.projectId, undefined, options.imageMove);
       const { project, canvas, episode } = await readCanvasTarget(tx, fixed.projectId, fixed.canvasId);
       const [revision, currentContent, body, canvasKeys] = await Promise.all([
         request(tx.objectStore(REVISIONS).get(fixed.projectId)) as Promise<{ projectId: string; changeRevision: number } | undefined>,

@@ -1,7 +1,9 @@
 /**
  * mediaRelocations — 重定位持久化媒体引用并协调关联事务。
  */
-import { openDB, STORE_METADATA } from './schema';
+import { openDB, STORE_ASSET_INDEX, STORE_METADATA } from './schema';
+import type { AssetIndexRecord } from '../indexedDbService';
+import { isNativePlacedImagePath } from '../ai/nativeMedia/nativeMediaContentPath';
 import { localMediaUrlToPath } from '../../utils/mediaUrl';
 import { assertDramaAssetWriteCurrent, type DramaAssetWriteOptions } from '../../types/dramaAssets';
 import { withLegacyProjectWrite as withLegacyRelocationWrite } from './legacyProjectWriteGuard';
@@ -513,11 +515,141 @@ export async function completedAssetMoveForPath(path: string) {
 }
 
 /** 旧路径仍用于修复迟到的保存，不能再分配给另一份项目文件。 */
-export async function retiredMediaPaths(): Promise<ReadonlySet<string>> {
+
+export const isNativeClipboardImageArtifact = (value: unknown): value is string => typeof value === 'string'
+  && /^native-(?:clipboard|manual)-image-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
+
+export interface NativeNamedImagePlacement {
+  id: string; projectId: string; rootRef: string; ownerNodeId: string; artifactId: string;
+  sha256: string; bytes: number; paths: string[];
+  /** Only an ordinary, project-private asset may be bound to a manual placement. */
+  indexedAssetId?: string;
+}
+export function isOrdinaryNamedImageAssetId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
+}
+export function matchesNamedImageAsset(row: NativeNamedImagePlacement, record: AssetIndexRecord | undefined): record is AssetIndexRecord {
+  return !!record && row.indexedAssetId === record.assetId && record.source === 'project'
+    && (record.projectId === row.projectId || /^c2-[a-f0-9-]{36}$/.test(record.projectId ?? ''))
+    && record.relativePath === row.paths[0] && record.size === row.bytes
+    && !!record.rootPath && mediaFileAllocationKey(record.path) === mediaFileAllocationKey(record.rootPath + '/' + row.paths[0]);
+}
+const NAMED_IMAGE_PLACEMENTS = 'native-named-image-placement:';
+const INDEXED_IMAGE_PLACEMENTS = 'native-indexed-image-placement:';
+const indexedImageKey = (assetId: string) => INDEXED_IMAGE_PLACEMENTS + assetId;
+const namedPrefix = (projectId = '') => NAMED_IMAGE_PLACEMENTS + (projectId ? projectId + ':' : '');
+const namedRange = (projectId?: string) => IDBKeyRange.bound(namedPrefix(projectId), namedPrefix(projectId) + '\uffff');
+const placementPathKey = (path: string) => path.normalize('NFC').toLowerCase();
+
+function readPlacement(value: unknown): NativeNamedImagePlacement {
+  const item = value as NativeNamedImagePlacement;
+  if (!item || !/^p2-[a-f0-9-]{36}$/.test(item.projectId) || !/^r2-[a-f0-9-]{36}$/.test(item.rootRef)
+    || !item.ownerNodeId || !(isNativeClipboardImageArtifact(item.artifactId) || /^native-media-[a-f0-9-]{36}(?:-[1-9]\d{0,2})?$/.test(item.artifactId))
+    || item.id !== namedPrefix(item.projectId) + item.artifactId
+    || !/^[a-f0-9]{64}$/.test(item.sha256) || !Number.isSafeInteger(item.bytes) || item.bytes < 1
+    || item.indexedAssetId !== undefined && (!isOrdinaryNamedImageAssetId(item.indexedAssetId) || !item.artifactId.startsWith('native-manual-image-'))
+    || !Array.isArray(item.paths) || !item.paths.length || item.paths.length > 128
+    || !item.paths.every(isNativePlacedImagePath)) throw new Error('Invalid generated image placement journal');
+  return item;
+}
+
+/** Strict write-ahead placement. Old locators remain reserved. The generated
+ * result bytes and the original task/output receipts are never rewritten. */
+export async function prepareNamedImagePlacement(input: Omit<NativeNamedImagePlacement, 'id' | 'paths'>,
+  source: string, target: string, registerSource: boolean | 'manual' = false, expectedIndex?: AssetIndexRecord): Promise<void> {
+  const db = await openDB();
+  const id = namedPrefix(input.projectId) + input.artifactId;
+  const manual = input.artifactId.startsWith('native-manual-image-');
+  if (registerSource && (!isNativeClipboardImageArtifact(input.artifactId) || source !== target
+    || (registerSource === 'manual') !== manual || !manual && source.includes('/'))) {
+    throw new Error('Invalid local image provenance');
+  }
+  const proposed = readPlacement({ ...input, id, paths: source === target ? [source] : [source, target] });
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(input.indexedAssetId ? [STORE_METADATA, STORE_ASSET_INDEX] : STORE_METADATA, 'readwrite', { durability: 'strict' });
+    const store = tx.objectStore(STORE_METADATA);
+    const request = store.getAll(namedRange(input.projectId));
+    const binding = input.indexedAssetId && store.get(indexedImageKey(input.indexedAssetId));
+    const index = input.indexedAssetId && tx.objectStore(STORE_ASSET_INDEX).get(input.indexedAssetId);
+    let failure: unknown;
+    const write = () => {
+      if (request.readyState !== 'done' || index && index.readyState !== 'done' || binding && binding.readyState !== 'done') return;
+      try {
+        const rows = (request.result as unknown[]).map(readPlacement);
+        const current = rows.find((row) => row.id === id);
+        if (input.indexedAssetId) {
+          const raw = index && index.result as AssetIndexRecord | undefined;
+          if (!raw || !matchesNamedImageAsset(current ?? proposed, raw)
+            || expectedIndex && (raw.path !== expectedIndex.path || raw.projectId !== expectedIndex.projectId
+              || raw.fingerprint !== expectedIndex.fingerprint || raw.relativePath !== expectedIndex.relativePath)
+            || binding && binding.result && indexedNamedImagePlacement([binding.result], input.indexedAssetId)?.id !== id)
+            throw new Error('Indexed image ownership changed');
+        }
+        if (current && current.indexedAssetId !== input.indexedAssetId) throw new Error('Indexed image identity changed');
+        if (isNativeClipboardImageArtifact(input.artifactId) && (registerSource ? Boolean(current) : !current)) {
+          throw new Error('Missing or repeated clipboard image provenance');
+        }
+        if (current && (current.ownerNodeId !== input.ownerNodeId || current.rootRef !== input.rootRef
+          || current.bytes !== input.bytes || current.sha256 !== input.sha256
+          || !current.paths.some((path) => placementPathKey(path) === placementPathKey(source)))) {
+          throw new Error('Generated image placement changed');
+        }
+        const proposedPaths = new Set([source, target].map(placementPathKey));
+        if (rows.some((row) => row.id !== id && row.rootRef === input.rootRef
+          && row.paths.some((path) => proposedPaths.has(placementPathKey(path))))) {
+          throw new Error('An unrelated generated image already owns this path');
+        }
+        const paths = [...new Map([...(current?.paths ?? []), ...proposed.paths]
+          .map((path) => [placementPathKey(path), path])).values()];
+        const next = readPlacement({ ...proposed, paths });
+        store.put(next);
+        if (next.indexedAssetId) store.put({ id: indexedImageKey(next.indexedAssetId), placement: next });
+      } catch (error) { failure = error; tx.abort(); }
+    };
+    request.onsuccess = write;
+    if (index) index.onsuccess = write;
+    if (binding) binding.onsuccess = write;
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(failure ?? tx.error ?? new Error('Could not record generated image placement'));
+  });
+}
+
+export async function listNamedImagePlacements(projectId: string): Promise<NativeNamedImagePlacement[]> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_METADATA);
-    const request = tx.objectStore(STORE_METADATA).get(JOURNAL_ID);
+    const request = tx.objectStore(STORE_METADATA).getAll(namedRange(projectId));
+    tx.oncomplete = () => {
+      try { resolve((request.result as unknown[]).map(readPlacement)); } catch (error) { reject(error); }
+    };
+    tx.onabort = () => reject(tx.error ?? new Error('Could not read generated image placement'));
+  });
+}
+
+export function readIndexedNamedImagePlacements(tx: IDBTransaction, assetId?: string): IDBRequest {
+  return tx.objectStore(STORE_METADATA).getAll(assetId ? IDBKeyRange.only(indexedImageKey(assetId)) : IDBKeyRange.bound(INDEXED_IMAGE_PLACEMENTS, INDEXED_IMAGE_PLACEMENTS + '\uffff'));
+}
+
+export function indexedNamedImagePlacement(rows: unknown[], assetId: string): NativeNamedImagePlacement | undefined {
+  const key = indexedImageKey(assetId);
+  const matches = rows.flatMap((raw) => {
+    const entry = raw as { id?: string; placement?: unknown };
+    if (entry?.id !== key) return [];
+    const row = readPlacement(entry.placement);
+    if (row.indexedAssetId !== assetId) throw new Error('Indexed image placement identity mismatch');
+    return [row];
+  });
+  if (matches.length > 1) throw new Error('Ambiguous indexed image placement');
+  return matches[0];
+}
+
+export async function retiredMediaPaths(): Promise<ReadonlySet<string>> {
+  const db = await openDB();
+  const snapshot = await new Promise<{ paths: Set<string>; placements: NativeNamedImagePlacement[] }>((resolve, reject) => {
+    const tx = db.transaction(STORE_METADATA);
+    const store = tx.objectStore(STORE_METADATA);
+    const request = store.get(JOURNAL_ID);
+    const placed = store.getAll(namedRange());
     const paths = new Set<string>();
     request.onsuccess = () => {
       const moves: unknown = request.result === undefined ? [] : request.result?.moves;
@@ -528,9 +660,25 @@ export async function retiredMediaPaths(): Promise<ReadonlySet<string>> {
       }
       for (const move of moves) paths.add(mediaFileAllocationKey(move.oldPath));
     };
-    tx.oncomplete = () => resolve(paths);
+    tx.oncomplete = () => {
+      try { resolve({ paths, placements: (placed.result as unknown[]).map(readPlacement) }); }
+      catch (error) { reject(error); }
+    };
     tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('读取文件引用迁移记录失败'));
   });
+  if (snapshot.placements.length) {
+    const { getNativeProjectOwner, getProjectDataDir } = await import('../fs/core');
+    const roots = new Map<string, string>();
+    for (const row of snapshot.placements) {
+      let directory = roots.get(row.projectId);
+      if (!directory && getNativeProjectOwner(row.projectId) === row.projectId) {
+        const registered = await getProjectDataDir(row.projectId);
+        if (registered) { directory = registered; roots.set(row.projectId, directory); }
+      }
+      if (directory) for (const path of row.paths) snapshot.paths.add(mediaFileAllocationKey(directory + '/' + path));
+    }
+  }
+  return snapshot.paths;
 }
 
 export async function completeMediaRelocation(move: MediaRelocation): Promise<void> {

@@ -6,7 +6,7 @@ import type { AssetImageRecord } from '../../types/assetImage';
 import type { AssetIndexRecord, AssetMetaRecord, ProjectRecord } from '../indexedDbService';
 import { imageHistoryReferenceKey, withActiveAsset } from '../indexedDbService';
 import { configValuesEqual } from '../configPatch';
-import { withRelocatedMedia } from './mediaRelocations';
+import { indexedNamedImagePlacement, readIndexedNamedImagePlacements, withRelocatedMedia } from './mediaRelocations';
 import { toProjectSummaryRecord } from './projectSummary';
 import { nativeSharedAssetReceiptKey } from './nativeSharedAssetSyncRepository';
 import {
@@ -238,9 +238,13 @@ export async function applySharedAssetSyncCommit(rawInput: SharedAssetSyncCommit
         const read = tx.objectStore(store).get(key);
         read.onsuccess = () => guarded(() => { verify(read.result); checked(); });
       };
+      const placements = readIndexedNamedImagePlacements(tx);
       const active = (assetId: string, work: () => void) => {
         pending += 1;
-        withActiveAsset(tx, assetId, () => guarded(() => { work(); checked(); }), () => fail(new Error('素材已被清理，请重新预览')));
+        withActiveAsset(tx, assetId, () => guarded(() => {
+          if (indexedNamedImagePlacement(placements.result as unknown[], assetId)) throw failConflict();
+          work(); checked();
+        }), () => fail(new Error('素材已被清理，请重新预览')));
       };
       const relocated = <T>(value: T, work: (next: T) => void) => {
         pending += 1;

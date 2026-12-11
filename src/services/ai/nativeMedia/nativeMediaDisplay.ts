@@ -5,15 +5,16 @@ import type { Node } from '@xyflow/react';
 import type { BaseNodeData } from '../../../types';
 import type { ProjectRecord } from '../../../types/project';
 import { getAssetUrlFromPath, getNativeProjectOwner, getProjectDataDir, joinPath, stripVerbatimPrefix } from '../../fs/core';
-import { isNativeMediaContentPath, isNativeNamedImagePath, isNativeNamedMediaResult, readNativeRootMediaProof } from './nativeMediaContentPath';
+import { isNativeMediaContentPath, isNativeNamedImagePath, isNativeNamedMediaResult, isNativePlacedImagePath, readNativeRootMediaProof } from './nativeMediaContentPath';
 import type { NativeMediaLocalResult } from '../../../types/media';
+import { isNativeClipboardImageArtifact, listNamedImagePlacements } from '../../indexedDb/mediaRelocations';
 import { isArchiveChatMediaPath } from '../../projectTransfer/projectArchiveChatMedia';
 import { isTauriAssetUrl, localMediaUrlToPath } from '../../../utils/mediaUrl';
 
 export { nativeMediaContentDigest } from './nativeMediaContentPath';
 
 type DisplayProject = Pick<ProjectRecord, 'id' | 'storageRootRef' | 'storageBindings'>;
-export interface NativeMediaDisplayFile { relativePath: string; sha256: string; bytes?: number; storage?: NativeMediaLocalResult['storage'] }
+export interface NativeMediaDisplayFile { relativePath: string; sha256: string; artifactId?: string; bytes?: number; storage?: NativeMediaLocalResult['storage'] }
 export interface NativeMediaDisplay { relativePath: string; filePath: string; url: string }
 type SizedMediaFile = NativeMediaDisplayFile & { bytes: number };
 type InspectedMediaFile = Pick<SizedMediaFile, 'bytes' | 'sha256'> & { path: string };
@@ -35,7 +36,11 @@ function samePath(left: string, right: string): boolean {
   return normalize(left) === normalize(right);
 }
 
-function inspectFiles(directory: string, paths: string[]): Promise<InspectedMediaFile[]> {
+export function isNativePlacedImageArtifact(value: unknown): value is string {
+  return isNativeClipboardImageArtifact(value) || isNativeMediaResultArtifact(value);
+}
+
+export function inspectFiles(directory: string, paths: string[]): Promise<InspectedMediaFile[]> {
   return invoke('inspect_project_archive_assets', { assetsDir: directory, selectedPaths: paths });
 }
 
@@ -86,15 +91,18 @@ export function createNativeMediaDisplayResolver(project: DisplayProject): Nativ
     return pending;
   };
   const invalid = () => Promise.reject<NativeMediaDisplay>(new Error('原媒体展示缺少受控内容身份'));
-  const resolve = (rootRef: string, file: NativeMediaDisplayFile) => file.storage !== undefined
-    ? rootRef === project.storageRootRef && isNativeNamedMediaResult(file) ? verified(rootRef, file) : invalid()
-    : isNativeMediaContentPath(file.relativePath, file.sha256) ? verified(rootRef, file) : invalid();
+  const resolve = (rootRef: string, file: NativeMediaDisplayFile) => file.storage === 'project-root-image-v1' && file.bytes !== undefined
+    ? rootImage(rootRef, { ...file, bytes: file.bytes })
+    : file.storage !== undefined
+      ? rootRef === project.storageRootRef && isNativeNamedMediaResult(file) ? verified(rootRef, file) : invalid()
+      : isNativeMediaContentPath(file.relativePath, file.sha256) ? verified(rootRef, file) : invalid();
   let rootImageNames: Promise<Set<string>> | undefined;
   let rootImageSizes: Promise<Array<{ path: string; bytes: number }>> | undefined;
   const renamedImages = new Map<string, Promise<NativeMediaDisplay>>();
   const rootImage = (rootRef: string, file: SizedMediaFile): Promise<NativeMediaDisplay> => {
-    if (rootRef !== project.storageRootRef || !isNativeNamedMediaResult({ ...file, storage: 'project-root-image-v1' })) return invalid();
-    const key = JSON.stringify([file.relativePath, file.bytes, file.sha256]);
+    if (rootRef !== project.storageRootRef || !isNativePlacedImagePath(file.relativePath)
+      || !/^[a-f0-9]{64}$/.test(file.sha256) || !Number.isSafeInteger(file.bytes) || file.bytes <= 0) return invalid();
+    const key = JSON.stringify([file.relativePath, file.bytes, file.sha256, file.artifactId]);
     let pending = renamedImages.get(key);
     if (!pending) {
       pending = resolveRootImage(rootRef, file);
@@ -104,6 +112,26 @@ export function createNativeMediaDisplayResolver(project: DisplayProject): Nativ
   };
   const resolveRootImage = async (rootRef: string, file: SizedMediaFile): Promise<NativeMediaDisplay> => {
     const directory = await root(rootRef);
+    if (/^(?:[a-z]:\/|\/\/)/i.test(stripVerbatimPrefix(directory).replace(/\\/g, '/'))) {
+      const key = (path: string) => path.normalize('NFC').toLowerCase();
+      const entries = (await listNamedImagePlacements(project.id)).filter((row) =>
+        (file.artifactId ? row.artifactId === file.artifactId : !isNativeClipboardImageArtifact(row.artifactId)) && row.rootRef === rootRef
+        && row.sha256 === file.sha256 && row.bytes === file.bytes
+        && row.paths.some((candidate) => key(candidate) === key(file.relativePath)));
+      if (entries.length) {
+        if (entries.length !== 1) throw new Error('Generated image has ambiguous locations');
+        const candidates = entries[0].paths;
+        const placements = await inspectFiles(directory, candidates);
+        const matches = placements.filter((row) => candidates.includes(row.path) && matchesMediaFile(row, file));
+        if (matches.length !== 1) throw new Error('Generated image placement is inconsistent');
+        return displayFile(directory, matches[0].path);
+      }
+    }
+    // An imported archive has no local placement journal. It can display
+    // the exact relocated archive bytes, but cannot move under this ID until
+    // there is actual local clipboard provenance (never adopt from labels).
+    if (isNativeClipboardImageArtifact(file.artifactId)) return verified(rootRef, file);
+    if (!isNativeNamedImagePath(file.relativePath)) return verified(rootRef, file);
     const imageNames = () => rootImageNames ??= readDir(directory).then((entries) => new Set(entries
       .filter((entry) => entry.isFile && !entry.isSymlink && isNativeNamedImagePath(entry.name)).map((entry) => entry.name)));
     const rows = await inspectFiles(directory, [file.relativePath]);
@@ -155,9 +183,11 @@ export function nativeRootImageRenamePatch(data: BaseNodeData, media: NativeMedi
   const oldName = data.relativePath;
   if (!oldName || oldName === relativePath) return patch;
   const withoutExtension = (name: string) => name.replace(/\.[^.]+$/, '');
-  const renamedLabel = (label: string) => label === oldName ? relativePath
-    : label === withoutExtension(oldName) ? withoutExtension(relativePath) : label;
-  return { ...patch, fileName: relativePath, label: renamedLabel(data.label),
+  const basename = (path: string) => path.split('/').at(-1)!;
+  const before = basename(oldName), after = basename(relativePath);
+  const renamedLabel = (label: string) => label === before || label === oldName ? after
+    : label === withoutExtension(before) || label === withoutExtension(oldName) ? withoutExtension(after) : label;
+  return { ...patch, fileName: after, label: renamedLabel(data.label),
     ...(data.displayLabel ? { displayLabel: renamedLabel(data.displayLabel) } : {}) };
 }
 
@@ -174,11 +204,11 @@ export async function resolveRenamedNativeCanvasImages(canvasId: string, nodes: 
   const changes: Array<{ id: string; before: BaseNodeData; media: NativeMediaDisplay }> = [];
   for (const { id, data: before } of nodes) {
     const relativePath = before.relativePath;
-    if (!isNativeNamedImagePath(relativePath) || before.filePath && before.imageUrl && currentNames.has(relativePath)) continue;
+    if (!isNativePlacedImagePath(relativePath) || before.filePath && before.imageUrl && currentNames.has(relativePath)) continue;
     const proof = readNativeRootMediaProof(before.nativeRootImage);
-    if (!proof || !isNativeMediaResultArtifact(before.artifactId)) continue;
-    const rootRef = before.storageRootRef ?? selection.canvas.storageRootRef;
-    const media = await display.rootImage(rootRef, { relativePath, ...proof }).catch(() => undefined);
+    if (!proof || !isNativePlacedImageArtifact(before.artifactId)) continue;
+    const rootRef = typeof before.storageRootRef === 'string' ? before.storageRootRef : selection.canvas.storageRootRef;
+    const media = await display.rootImage(rootRef, { relativePath, artifactId: before.artifactId, ...proof }).catch(() => undefined);
     if (media && (media.relativePath !== relativePath || !before.filePath || !before.imageUrl)) changes.push({ id, before, media });
   }
   return changes;

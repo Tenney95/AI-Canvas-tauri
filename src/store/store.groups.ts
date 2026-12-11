@@ -5,18 +5,33 @@ import { isProjectArchiveAssetsDirectory } from '../utils/projectArchivePaths';
 import { t } from '../i18n';
 
 import type { StateCreator } from 'zustand';
-import type { AppState } from './useAppStore';
-import type { NodeGroup } from '../types';
+import { withLiveNamedImageMoveFence, type AppState } from './useAppStore';
+import { saveNamedImageMoveProjection } from './store.projects';
+import { withNativeImageMoveFence } from '../services/indexedDb/nativeProject/projectRepository';
+import { invoke } from '@tauri-apps/api/core';
+import { exists } from '@tauri-apps/plugin-fs';
+import type { BaseNodeData, NodeGroup } from '../types';
 import { GROUP_COLOR_PALETTE } from '../types';
 import { generateId } from './store.utils';
 import { layoutEpisodeShots } from '../utils/episodeLayout';
 import { getNodeSize } from '../utils/nodeBounds';
 import { detachGroupLayoutNodes, toggleGroupLayout } from '../utils/groupCollapseLayout';
 import { isNodeMediaCopySource } from '../services/nodeMediaCopy';
-import { nativeMediaContentDigest } from '../services/ai/nativeMedia/nativeMediaDisplay';
+import { createNativeMediaDisplayResolver, inspectFiles, isNativePlacedImageArtifact, nativeMediaContentDigest, nativeRootImageRenamePatch } from '../services/ai/nativeMedia/nativeMediaDisplay';
+import { isNativePlacedImagePath, readNativeRootMediaProof } from '../services/ai/nativeMedia/nativeMediaContentPath';
+import { nativeMediaOutputArtifactId } from '../services/ai/nativeMedia/nativeMediaCollectionCanvas';
+import { nativeMediaLocalOutputs } from '../services/ai/nativeMedia/nativeMediaCollection';
+import { listNativeMediaTasks } from '../services/indexedDb/nativeMediaTaskRepository';
+import { readNativeProjectCapture } from '../services/indexedDb/nativeProjectRepository';
+import { readRawAssetIndex } from '../services/indexedDbService';
+import { readNativeAssetsForProject } from '../services/indexedDb/nativeAssetRepository';
+import { listNativeVideoEditorProjectsForProject } from '../services/indexedDb/nativeVideoEditorRepository';
+import { localMediaUrlToPath } from '../utils/mediaUrl';
+import { resolveUniqueDestPath, joinPath, notifyProjectDiskChanged } from '../services/fs/core';
 import { persistMissingNodeTextFiles } from '../services/nodeTextFilePersistence';
-import { registerCanvasImport, isCanvasDerivationFresh, completeCanvasDerivation, type CanvasDerivationGuard } from '../services/canvasDerivationGuard';
+import { registerCanvasImport, isCanvasDerivationFresh, completeCanvasDerivation, registerCanvasDerivation, type CanvasDerivationGuard } from '../services/canvasDerivationGuard';
 import { persistMediaRelocation, pendingMediaRelocations, completeMediaRelocation,
+  isNativeClipboardImageArtifact, isOrdinaryNamedImageAssetId, listNamedImagePlacements, mediaFileAllocationKey, prepareNamedImagePlacement,
   relocateMediaReferences, relocateOwnedMediaReferences, type MediaRelocation } from '../services/indexedDb/mediaRelocations';
 import {
   ensureGroupFolder,
@@ -34,6 +49,7 @@ export interface GroupSlice {
   layoutEpisodeGroups: (selectedOnly?: boolean, columns?: number) => string[];
   groupSelectedNodes: () => void;
   ungroupSelectedNodes: () => void;
+  enableSingleFileGrouping: (nodeId: string, confirmedPath: string, mode?: 'direct-root') => Promise<boolean>;
   renameGroup: (id: string, name: string) => void;
   /** 在画布上直接创建一个空文件夹（折叠态分组），拖节点进去即入组 */
   createEmptyGroup: (position: { x: number; y: number }) => void;
@@ -90,6 +106,166 @@ function groupFilesSignature(state: Pick<AppState, 'nodes' | 'groups'>): string 
     state.nodes.map((node) => [node.id, node.type, node.parentId, node.data.filePath,
       node.data.storyboardOverrides?.map((cell) => cell?.filePath), node.data.directorCaptureFilePaths]),
   ]);
+}
+
+
+/** Ownership check is conservative: other canvas, project/episode and asset
+ * consumers are left alone rather than strand a bare path. History receipts for
+ * exactly this artifact keep using their old path via the durable proof. */
+function hasNamedImagePath(value: unknown, targets: ReadonlySet<string>, root: string): boolean {
+  if (typeof value === 'string') {
+    const raw = localMediaUrlToPath(value) ?? value;
+    const path = mediaFileAllocationKey(raw);
+    return targets.has(path) || targets.has(mediaFileAllocationKey(root + '/' + raw));
+  }
+  if (Array.isArray(value)) return value.some((entry) => hasNamedImagePath(entry, targets, root));
+  return Boolean(value && typeof value === 'object' && Object.values(value).some((entry) => hasNamedImagePath(entry, targets, root)));
+}
+
+function isNativeLocalSourceImage(data: BaseNodeData): boolean {
+  return data.type === 'ai-image' && data.role === 'source' && data.status === 'success'
+    && typeof data.filePath === 'string' && /^(?:[a-z]:\/|\/\/)/i.test(stripVerbatimPrefix(data.filePath).replace(/\\/g, '/'))
+}
+
+export function canEnableSingleFileGrouping(data: BaseNodeData): boolean {
+  return isNativeLocalSourceImage(data) && (!data.assetId || isOrdinaryNamedImageAssetId(data.assetId))
+    && !data.artifactId && !data.nativeRootImage;
+}
+
+const namedMoveBlocked = Symbol('named-move-blocked');
+const namedMovePublished = Symbol('named-move-published');
+const namedMoveNeedsReload = Symbol('named-move-needs-reload');
+const namedMoveActive = Symbol('named-move-active');
+async function moveNamedImage(node: AppState['nodes'][number], folder: string | null, projectDir: string,
+  guard: CanvasDerivationGuard, get: () => AppState, set: Parameters<StateCreator<AppState>>[0], fresh: () => boolean) {
+  const context = guard.expectedContext;
+  const { data } = node;
+  const proof = readNativeRootMediaProof(data.nativeRootImage);
+  const artifactId = data.artifactId, relativePath = data.relativePath;
+  const root = stripVerbatimPrefix(projectDir).replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!context || !/^(?:[a-z]:\/|\/\/)/i.test(root) || !proof || !isNativePlacedImageArtifact(artifactId)
+    || typeof artifactId !== 'string' || !isNativePlacedImagePath(relativePath)
+    || data.status !== 'success' || data.assetId && !isOrdinaryNamedImageAssetId(data.assetId)) return;
+  const owner = context.projectId;
+  const [capture, tasks, journal, assets, editors] = await Promise.all([
+    readNativeProjectCapture(owner), listNativeMediaTasks(owner), listNamedImagePlacements(owner),
+    readNativeAssetsForProject(owner), listNativeVideoEditorProjectsForProject(owner),
+  ]);
+  if (!capture || !fresh()) return;
+  const { aggregate } = capture;
+  const rootRef = aggregate.project.storageRootRef;
+  const canvas = aggregate.canvases.find((item) => item.id === context.canvasId);
+  if (!canvas || ((data.storageRootRef ?? canvas.storageRootRef) !== rootRef)) return;
+  const row = journal.find((item) => item.artifactId === artifactId);
+  const clipboard = isNativeClipboardImageArtifact(artifactId);
+  if (clipboard && (!row || data.role !== 'source')) return namedMoveBlocked;
+  if (row && (row.ownerNodeId !== node.id || row.rootRef !== rootRef || row.sha256 !== proof.sha256 || row.bytes !== proof.bytes
+    || row.indexedAssetId !== data.assetId) || data.assetId && !row) return namedMoveBlocked;
+  const display = createNativeMediaDisplayResolver(aggregate.project);
+  const physical = await display.rootImage(rootRef, { ...proof, relativePath, artifactId });
+  if (!fresh() || isNodeMediaCopySource(physical.filePath)) return;
+  const fromFolder = physical.relativePath.includes('/') ? physical.relativePath.split('/')[0] : null;
+  if (fromFolder === folder) return physical.relativePath === relativePath && physical.filePath === data.filePath ? undefined : physical;
+  const aliases = new Set([relativePath, physical.relativePath, ...(row?.paths ?? [])]);
+  const targetPaths = new Set([...aliases, ...(row?.indexedAssetId ? [row.indexedAssetId] : [])]
+    .map((path) => mediaFileAllocationKey(root + '/' + path)));
+  const hasPath = (object: unknown) => hasNamedImagePath(object, targetPaths, root);
+  const live = get();
+  if (hasPath(live.messages) || live.nodes.some((other) => other.id !== node.id && hasPath(other.data))
+    || live.history.some((entry) => entry.nodes.some((other) => {
+      // Undo can resurrect a deleted bare reference. The actual generated
+      // owner can follow its verified alias; other historic nodes pin it.
+      const oldProof = readNativeRootMediaProof(other.data.nativeRootImage);
+      return !(other.id === node.id && other.data.artifactId === artifactId
+        && oldProof?.sha256 === proof.sha256 && oldProof.bytes === proof.bytes) && hasPath(other.data);
+    }))
+    || aggregate.canvases.some((item) => item.nodes.some((entry) => {
+      const candidate = entry as { id?: string } | null;
+      return (item.id !== context.canvasId || candidate?.id !== node.id) && hasPath(entry);
+    }))
+    || hasPath([aggregate.content, aggregate.episodeContents, capture.exchange, editors,
+      assets.filter((asset) => asset.rootRef === rootRef)])) return namedMoveBlocked;
+  // Observe the exact completed artifact; protect any other task receipt or
+  // live input snapshot. The allocated file is also checked natively by hash.
+  if (tasks.some((task) => hasPath(task.imageReference))) return namedMoveBlocked;
+  const matches = tasks.flatMap((task) => nativeMediaLocalOutputs(task).flatMap((output, ordinal) =>
+    aliases.has(output.relativePath) ? [{ task, output, ordinal }] : []));
+  if (clipboard ? matches.length !== 0
+    : matches.length !== 1 || matches[0].task.status !== 'delivered' || matches[0].task.canvasId !== context.canvasId
+      || nativeMediaOutputArtifactId(matches[0].task.operationId, matches[0].ordinal) !== artifactId
+      || matches[0].output.storage !== 'project-root-image-v1' || matches[0].output.sha256 !== proof.sha256
+      || matches[0].output.bytes !== proof.bytes) return namedMoveBlocked;
+  if (tasks.some((task) => ['prepared', 'submitted', 'outcome-unknown'].includes(task.status))) return namedMoveActive;
+
+  const name = physical.relativePath.split('/').at(-1)!;
+  const preferred = folder ? folder + '/' + name : name;
+  if (!isNativePlacedImagePath(preferred)) return namedMoveBlocked;
+  const folderPath = folder ? await ensureGroupFolder(context.canvasId, folder) : projectDir;
+  if (!folderPath || !fresh()) return namedMoveBlocked;
+  const target = row?.paths.some((path) => mediaFileAllocationKey(path) === mediaFileAllocationKey(preferred))
+    && !await exists(joinPath(projectDir, preferred)) ? preferred
+    : (folder ? folder + '/' : '') + (await resolveUniqueDestPath(folderPath, name, true)).split(/[\\/]/).at(-1);
+  if (!isNativePlacedImagePath(target) || !fresh()) return namedMoveBlocked;
+  const assertCurrent = () => {
+    if (!fresh() || isNodeMediaCopySource(physical.filePath)) throw new Error('生成图片引用已变化');
+  };
+  let osAttempted = false;
+  try {
+    return await withLiveNamedImageMoveFence(get, owner, async (publish) => {
+      assertCurrent();
+      return await withNativeImageMoveFence(owner, context.canvasId, capture.changeRevision, async (permit) => {
+        assertCurrent();
+        await prepareNamedImagePlacement({ projectId: owner, rootRef, ownerNodeId: node.id, artifactId, ...proof,
+          ...(row?.indexedAssetId ? { indexedAssetId: row.indexedAssetId } : {}) },
+          physical.relativePath, target);
+        assertCurrent();
+        const filePath = joinPath(projectDir, target), url = await getAssetUrlFromPath(filePath);
+        assertCurrent();
+        osAttempted = true;
+        try {
+          await invoke('relocate_native_named_image', { projectId: owner, action: 'move', nonce: permit.nonce, source: physical.relativePath, target, ...proof });
+        } catch (error) {
+          const actual = await createNativeMediaDisplayResolver(aggregate.project)
+            .rootImage(rootRef, { ...proof, relativePath, artifactId }).catch(() => undefined);
+          if (actual?.relativePath === physical.relativePath) return namedMoveBlocked;
+          // Native may have carried out the atomic rename before the caller
+          // saw an error. The intent and unique digest-verified destination
+          // permit normal projection of that exact file, without a second move.
+          if (actual?.relativePath !== target) throw error;
+        }
+        const current = get(), liveContext = current.projectExecutionContext;
+        if (liveContext?.kind !== 'canvas' || liveContext.projectId !== owner) throw new Error('生成图片所属画布已变化');
+        const nodes = current.nodes.map((item) => item.id === node.id ? { ...item, data: { ...item.data,
+          ...nativeRootImageRenamePatch(item.data, { relativePath: target, filePath, url }) } } : item);
+        const updateLive = () => publish(() => set({ nodes,
+          projectExecutionContext: { ...liveContext, runtimeEpoch: crypto.randomUUID() } }));
+        try {
+          await saveNamedImageMoveProjection(get, permit, nodes, () => {
+            if (!fresh()) throw new Error('生成图片引用已变化');
+          });
+        } catch {
+          try {
+            await invoke('relocate_native_named_image', { projectId: owner, action: 'move', nonce: permit.nonce, source: target, target: physical.relativePath, ...proof });
+          } catch {
+            // A competing physical file or interrupted move can prevent a
+            // verified rollback. Rebind the matching live owner to the known
+            // new placement; the durable intent still allows safe reopening.
+            const actual = await createNativeMediaDisplayResolver(aggregate.project).rootImage(rootRef, { ...proof, relativePath, artifactId });
+            if (actual.relativePath === target) updateLive();
+            throw new Error('生成图片位置已改变，已保留原有文件与恢复记录');
+          }
+          return namedMoveBlocked;
+        }
+        updateLive();
+        notifyProjectDiskChanged();
+        return namedMovePublished;
+      });
+    }) ?? namedMoveBlocked;
+  } catch {
+    // The committed write-ahead entry is the authority on reopen, even
+    // when native success was followed by a failed owner projection.
+    return osAttempted ? namedMoveNeedsReload : namedMoveBlocked;
+  }
 }
 
 async function relocateGroupedFiles(projectId: string, projectDir: string, guard: CanvasDerivationGuard,
@@ -161,6 +337,7 @@ async function relocateGroupedFiles(projectId: string, projectDir: string, guard
   const nodeIds = [...nodeById.values()].filter((node) => node.type !== 'group').map((node) => node.id);
   const root = stripVerbatimPrefix(projectDir).replace(/\\/g, '/').replace(/\/+$/, '');
   let complete = true;
+  let keptUnverifiedImage = false;
   for (const nodeId of nodeIds) {
     index();
     const initial = nodeById.get(nodeId);
@@ -172,6 +349,33 @@ async function relocateGroupedFiles(projectId: string, projectDir: string, guard
       const node = nodeById.get(nodeId);
       if (!node) break;
       const path = slot === null ? node.data.filePath : node.data.storyboardOverrides?.[slot]?.filePath;
+      if (native && slot === null && node.data.nativeRootImage) {
+        const folder = node.parentId ? folderByGroupId.get(node.parentId) ?? null : null;
+        const placed = await moveNamedImage(node, folder, projectDir, guard, get, set, inputsFresh);
+        if (placed === namedMoveNeedsReload) {
+          get().showToast(t('生成图片已保留。位置尚未确认，请重新打开项目恢复文件引用。'), 'error');
+          return false;
+        }
+        if (placed === namedMovePublished) {
+          queuedGroupSync = get().syncGroupFiles;
+          return false; // exact new runtime epoch needs a new derivation
+        }
+        if (!inputsFresh()) return false;
+        if (placed === namedMoveBlocked || placed === namedMoveActive) {
+          complete = false; // a later explicit sync may find the file no longer pinned
+          get().showToast(t(placed === namedMoveActive
+            ? '画布已分组，但项目仍有生成任务，原图暂留原位。任务结束后可重新分组。'
+            : '画布已分组，但此原图仍被其他内容引用或无法验证归属，文件保留原位。'), 'error');
+          continue;
+        }
+        if (placed && typeof placed === 'object') {
+          set((state) => ({ nodes: state.nodes.map((item) => item.id === nodeId
+            ? { ...item, data: { ...item.data, ...nativeRootImageRenamePatch(item.data, placed) } } : item) }));
+          expectedSignature = groupFilesSignature(get());
+          if (await get().saveCurrentProjectSilent() !== projectId || !inputsFresh()) return false;
+        }
+        continue;
+      }
       if (!path) continue;
       if (isNodeMediaCopySource(path)) { complete = false; continue; }
       // 旧项目的同画布共享引用先拆副本；新项目的素材还可能被其他画布和恢复点引用。
@@ -193,6 +397,12 @@ async function relocateGroupedFiles(projectId: string, projectDir: string, guard
         || /^(?:appdata|agent-private|plugin-private|blender-private|secrets)$/i.test(part))
         || (!folder && segments.length > 2)
         || (currentFolder === folder && !shared)) continue;
+      if (native && slot === null && isNativeLocalSourceImage(node.data)) {
+        // Only a direct action may grant custody of a proved bare source.
+        // Autosave/drag/failed proof cannot turn visual grouping into a copy.
+        keptUnverifiedImage = true;
+        continue;
+      }
       const moved = await moveFile(path, projectDir, folder, shared, inputsFresh);
       if (!inputsFresh()) return false;
       if (!moved) { complete = false; continue; }
@@ -213,11 +423,76 @@ async function relocateGroupedFiles(projectId: string, projectDir: string, guard
       if (!native && !await finish(move)) return false;
     }
   }
+  if (keptUnverifiedImage && inputsFresh()) {
+    get().showToast(t('画布分组已更新。无法确认旧图片可独立搬移，文件保留在原位置，没有创建副本。'));
+  }
   return complete && inputsFresh();
 }
 
 export const createGroupSlice: StateCreator<AppState, [], [], GroupSlice> = (set, get) => {
   let syncedSignature: { projectId: string; signature: string } | undefined;
+  let autoAdopting = false;
+  const idleWork: Array<() => void> = [];
+  const drainIdle = () => {
+    if (autoAdopting || syncingGroupFiles) return;
+    while (idleWork.length && !autoAdopting && !syncingGroupFiles) idleWork.shift()?.();
+  };
+  const deferDirectGroupAction = (action: () => void) => {
+    if (!autoAdopting && !syncingGroupFiles) return false;
+    const { currentProjectId, selectedNodeIds, projectExecutionContext } = get();
+    if (projectExecutionContext?.kind !== 'canvas' || projectExecutionContext.modelGeneration !== 1) return false;
+    const selected = [...selectedNodeIds];
+    idleWork.push(() => {
+      const state = get(), current = state.projectExecutionContext;
+      if (state.currentProjectId === currentProjectId && current?.kind === 'canvas'
+        && current.canvasId === projectExecutionContext.canvasId && current.projectId === projectExecutionContext.projectId
+        && current.canvasEpoch === projectExecutionContext.canvasEpoch
+        && selected.length === state.selectedNodeIds.length && selected.every((id, index) => state.selectedNodeIds[index] === id)) action();
+    });
+    return true;
+  };
+  const runDirectImageIntent = (nodeIds: string[]) => {
+    const state = get(), origin = state.projectExecutionContext;
+    if (origin?.kind !== 'canvas' || origin.modelGeneration !== 1) return;
+    const ids = new Set(nodeIds);
+    const candidates = state.nodes.flatMap((node) => ids.has(node.id) && canEnableSingleFileGrouping(node.data)
+      ? [{ id: node.id, path: node.data.filePath!, parent: node.parentId }] : []);
+    if (!candidates.length) { queueMicrotask(() => void get().syncGroupFiles()); return; }
+    const job = () => {
+      if (autoAdopting || syncingGroupFiles) { idleWork.push(job); return; }
+      autoAdopting = true;
+      void (async () => {
+        let epoch = origin.runtimeEpoch;
+        try {
+          for (const candidate of candidates) {
+            const live = get(), context = live.projectExecutionContext;
+            if (context?.kind !== 'canvas' || context.canvasId !== origin.canvasId || context.projectId !== origin.projectId
+              || context.runtimeEpoch !== epoch) break;
+            const node = live.nodes.find((item) => item.id === candidate.id);
+            if (!node || node.parentId !== candidate.parent || node.data.filePath !== candidate.path) continue;
+            if (await live.enableSingleFileGrouping(candidate.id, candidate.path, 'direct-root')) {
+              epoch = get().projectExecutionContext?.runtimeEpoch;
+            }
+          }
+        } finally {
+          autoAdopting = false;
+          const queued = queuedGroupSync;
+          queuedGroupSync = null;
+          try {
+            const liveContext = get().projectExecutionContext;
+            const stillOriginalCanvas = liveContext?.kind === 'canvas' && liveContext.canvasId === origin.canvasId
+              && liveContext.projectId === origin.projectId;
+            if (queued || stillOriginalCanvas) await (queued ?? get().syncGroupFiles)();
+          } finally { drainIdle(); }
+        }
+      })().catch(() => {
+        if (get().currentProjectId === origin.canvasId) {
+          get().showToast(t('无法确认旧图片可独立搬移，文件保留在原位置，没有创建副本。'), 'error');
+        }
+      });
+    };
+    queueMicrotask(job);
+  };
   return {
   groups: [],
 
@@ -235,6 +510,7 @@ export const createGroupSlice: StateCreator<AppState, [], [], GroupSlice> = (set
   },
 
   groupSelectedNodes: () => {
+    if (deferDirectGroupAction(() => get().groupSelectedNodes())) return;
     const { selectedNodeIds, groups, nodes } = get();
     if (selectedNodeIds.length === 0) {
       get().showToast('请先选中节点', 'error');
@@ -338,11 +614,106 @@ export const createGroupSlice: StateCreator<AppState, [], [], GroupSlice> = (set
     }));
 
     void ensureGroupFolder(get().currentProjectId, newGroup.name);
+    runDirectImageIntent(candidateIds);
 
     get().showToast(t('已创建「{name}」（{count} 个节点）', { name: newGroup.name, count: candidateIds.length }));
   },
 
+  enableSingleFileGrouping: async (nodeId, confirmedPath, mode) => {
+    const initial = get(), target = initial.nodes.find((node) => node.id === nodeId);
+    const context = initial.projectExecutionContext;
+    if (context?.kind !== 'canvas' || context.modelGeneration !== 1 || !target || !canEnableSingleFileGrouping(target.data)
+      || target.data.filePath !== confirmedPath) return false;
+    const guard = registerCanvasDerivation(initial, nodeId);
+    if (!guard) return false;
+    const current = () => isCanvasDerivationFresh(guard, get()) && get().nodes.find((node) => node.id === nodeId) === target
+      && !isNodeMediaCopySource(confirmedPath);
+    const check = () => { if (!current()) throw new Error('原图片引用已变化'); };
+    try {
+      const directory = await getProjectDataDir(context.canvasId);
+      if (!directory || !current()) return false;
+      const root = stripVerbatimPrefix(directory).replace(/\\/g, '/').replace(/\/+$/, '');
+      const fullPath = stripVerbatimPrefix(confirmedPath).replace(/\\/g, '/');
+      if (!/^(?:[a-z]:\/|\/\/)/i.test(root) || !fullPath.toLowerCase().startsWith(root.toLowerCase() + '/')) return false;
+      const relativePath = fullPath.slice(root.length + 1);
+      if (!isNativePlacedImagePath(relativePath) || mode === 'direct-root' && relativePath.includes('/')
+        || target.data.relativePath && target.data.relativePath !== relativePath) return false;
+      const [capture, assets, editors, tasks] = await Promise.all([
+        readNativeProjectCapture(context.projectId),
+        readNativeAssetsForProject(context.projectId), listNativeVideoEditorProjectsForProject(context.projectId),
+        listNativeMediaTasks(context.projectId),
+      ]);
+      if (!capture || !current()) return false;
+      const { aggregate } = capture;
+      const rootRef = aggregate.project.storageRootRef, canvas = aggregate.canvases.find((value) => value.id === context.canvasId);
+      if (!canvas || canvas.storageRootRef !== rootRef || target.data.storageRootRef && target.data.storageRootRef !== rootRef) return false;
+      const expected = new Set([mediaFileAllocationKey(fullPath)]);
+      const holds = (object: unknown) => hasNamedImagePath(object, expected, root);
+      const persisted = canvas.nodes.find((entry) => (entry as { id?: string } | null)?.id === nodeId) as { data?: BaseNodeData } | undefined;
+      if (!persisted?.data || !holds(persisted.data) || persisted.data.artifactId) return false;
+      const assetId = target.data.assetId ?? persisted.data.assetId;
+      if (assetId && (!isOrdinaryNamedImageAssetId(assetId) || persisted.data.assetId !== assetId
+        || target.data.assetId && target.data.assetId !== assetId)) return false;
+      const indexed = assetId ? await readRawAssetIndex(assetId) : undefined;
+      if (!current() || assetId && (!indexed || indexed.source !== 'project' || indexed.status !== 'online'
+        || indexed.projectId !== context.projectId && indexed.projectId !== context.canvasId
+        || indexed.relativePath !== relativePath || !indexed.rootPath
+        || mediaFileAllocationKey(indexed.path) !== mediaFileAllocationKey(fullPath)
+        || mediaFileAllocationKey(indexed.rootPath) !== mediaFileAllocationKey(root))) return false;
+      if (assetId) expected.add(mediaFileAllocationKey(root + '/' + assetId));
+      const ownExact = (data: BaseNodeData) => canEnableSingleFileGrouping(data)
+        && mediaFileAllocationKey(data.filePath!) === mediaFileAllocationKey(fullPath);
+      const linkedOther = (data: BaseNodeData) => {
+        // These fields are display names, not an independent reference to the file.
+        const { filePath, relativePath: _relative, assetId: ownAssetId, imageUrl, thumbnailUrl, output, sourceUrl,
+          fileName: _fileName, label: _label, displayLabel: _displayLabel, ...rest } = data;
+        if (ownAssetId && ownAssetId !== assetId) return true;
+        return holds(rest) || [filePath, imageUrl, thumbnailUrl, output, sourceUrl].some((value) =>
+          typeof value === 'string' && Boolean(localMediaUrlToPath(value)) && !holds(value));
+      };
+      if (linkedOther(target.data)
+        || initial.nodes.some((node) => node.id !== nodeId && holds(node.data))
+        || initial.history.some((entry) => entry.nodes.some((node) => holds(node.data)
+          && (node.id !== nodeId || !ownExact(node.data) || linkedOther(node.data))))
+        || aggregate.canvases.some((item) => item.nodes.some((entry) => {
+          const node = entry as { id?: string } | null;
+          return (item.id !== context.canvasId || node?.id !== nodeId) && holds(entry);
+        }))
+        || holds([initial.messages, aggregate.content, aggregate.episodeContents, capture.exchange, editors,
+          assets.filter((asset) => asset.rootRef === rootRef)])
+        || tasks.some((task) => holds(task.imageReference) || nativeMediaLocalOutputs(task).some((output) => holds(output.relativePath)))) return false;
+      const rows = await inspectFiles(directory, [relativePath]);
+      const [row] = rows;
+      if (!current() || rows.length !== 1 || row.path !== relativePath) return false;
+      const proof = readNativeRootMediaProof({ bytes: row.bytes, sha256: row.sha256 });
+      if (!proof || indexed && indexed.size !== proof.bytes) return false;
+      const artifactId = 'native-manual-image-' + crypto.randomUUID();
+      const patch = { artifactId, ...(assetId ? { assetId } : {}), relativePath, storageRootRef: rootRef,
+        nativeRootImage: { bytes: proof.bytes, sha256: proof.sha256 } };
+      return await withLiveNamedImageMoveFence(get, context.projectId, (publish) =>
+        withNativeImageMoveFence(context.projectId, context.canvasId, capture.changeRevision, async (permit) => {
+          check();
+          await prepareNamedImagePlacement({ projectId: context.projectId, rootRef, ownerNodeId: nodeId,
+            artifactId, bytes: proof.bytes, sha256: proof.sha256, ...(assetId ? { indexedAssetId: assetId } : {}) },
+          relativePath, relativePath, 'manual', indexed);
+          check();
+          const state = get();
+          const nodes = state.nodes.map((node) => node === target ? { ...node, data: { ...node.data, ...patch } } : node);
+          const history = state.history.map((entry) => ({ ...entry, nodes: entry.nodes.map((node) =>
+            node.id === nodeId && ownExact(node.data) ? { ...node, data: { ...node.data, ...patch } } : node) }));
+          await saveNamedImageMoveProjection(get, permit, nodes, check);
+          publish(() => set({ nodes, history, projectExecutionContext: { ...context, runtimeEpoch: crypto.randomUUID() } }));
+          return true;
+        })) ?? false;
+    } catch {
+      return false;
+    } finally {
+      completeCanvasDerivation(guard);
+    }
+  },
+
   ungroupSelectedNodes: () => {
+    if (deferDirectGroupAction(() => get().ungroupSelectedNodes())) return;
     const { selectedNodeIds, groups, nodes } = get();
     if (selectedNodeIds.length === 0) {
       get().showToast('请先选中节点或分组', 'error');
@@ -409,6 +780,7 @@ export const createGroupSlice: StateCreator<AppState, [], [], GroupSlice> = (set
     }));
 
     retireFolders(get().currentProjectId, dissolvedNames);
+    runDirectImageIntent([...dissolvedChildIds]);
     const dissolvedGroupNames = groups.filter((g) => affectedGroupIds.has(g.id)).map((g) => g.name);
     get().showToast(t('已解散分组「{name}」', { name: dissolvedGroupNames.join('、') }));
   },
@@ -496,7 +868,7 @@ export const createGroupSlice: StateCreator<AppState, [], [], GroupSlice> = (set
   },
 
   syncGroupFiles: async () => {
-    if (syncingGroupFiles) {
+    if (syncingGroupFiles || autoAdopting) {
       queuedGroupSync = get().syncGroupFiles;
       return;
     }
@@ -557,6 +929,7 @@ export const createGroupSlice: StateCreator<AppState, [], [], GroupSlice> = (set
       const queued = queuedGroupSync;
       queuedGroupSync = null;
       if (queued) await queued();
+      drainIdle();
     }
   },
   };

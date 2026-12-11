@@ -1,8 +1,9 @@
+import { listNamedImagePlacements } from '../indexedDb/mediaRelocations';
 import { PROJECT_ARCHIVE_ASSETS_DIRECTORY, projectArchiveAssetSuffix } from '../../utils/projectArchivePaths';
 import { nativeGlobalAssetReferenceRows } from '../nativeGlobalAssetReferences';
 import { nativeMediaLocalOutputs } from '../ai/nativeMedia/nativeMediaCollection';
-import { isNativeNamedImagePath, readNativeRootMediaProof } from '../ai/nativeMedia/nativeMediaContentPath';
-import { createNativeMediaDisplayResolver, isNativeMediaResultArtifact, nativeRootImageRenamePatch } from '../ai/nativeMedia/nativeMediaDisplay';
+import { isNativePlacedImagePath, readNativeRootMediaProof } from '../ai/nativeMedia/nativeMediaContentPath';
+import { createNativeMediaDisplayResolver, isNativePlacedImageArtifact, nativeRootImageRenamePatch } from '../ai/nativeMedia/nativeMediaDisplay';
 import type { BaseNodeData } from '../../types';
 import { hasControlCharacters } from '../../utils/controlCharacters';
 import { localMediaUrlToPath } from '../../utils/mediaUrl';
@@ -102,7 +103,7 @@ export function nativeMediaResultsForArchive(records: readonly NativeMediaTaskRe
 }
 
 type ArchiveAggregate = ProjectModelTransferCapture['aggregate'];
-type RootImageReference = { relativePath: unknown; bytes?: number; sha256?: string };
+type RootImageReference = { relativePath: unknown; artifactId?: string; bytes?: number; sha256?: string };
 type VerifiedRootImageRename = { path: string; bytes: number; sha256: string };
 type RootImageRenames = ReadonlyMap<string, VerifiedRootImageRename>;
 const rootImageKey = (relativePath: string, bytes: number, sha256: string) => JSON.stringify([relativePath, bytes, sha256]);
@@ -118,13 +119,18 @@ async function projectArchiveRootImagePaths(project: ArchiveAggregate['project']
     const directory = await display.directory(rootRef);
     return { directory, names: new Set((await readDir(directory)).map((entry) => entry.name)) };
   })().catch(() => undefined);
-  const missingName = async (relativePath: unknown) => isNativeNamedImagePath(relativePath)
+  let placements: ReturnType<typeof listNamedImagePlacements> | undefined;
+  const readPlacements = () => placements ??= listNamedImagePlacements(project.id);
+  const claimed = async (file: RootImageReference, other?: string) => (await readPlacements()).some((entry) =>
+    (!file.artifactId || file.artifactId === entry.artifactId) && entry.rootRef === rootRef && entry.bytes === file.bytes && entry.sha256 === file.sha256
+    && typeof file.relativePath === 'string' && entry.paths.includes(file.relativePath) && (!other || entry.paths.includes(other)));
+  const missingName = async (relativePath: unknown) => isNativePlacedImagePath(relativePath)
     && (await getRoot())?.names.has(relativePath) === false;
   const renamed = async (bound: unknown, file: RootImageReference) => {
     const { relativePath, bytes, sha256 } = file;
-    if (bound !== rootRef || !isNativeNamedImagePath(relativePath) || bytes === undefined || sha256 === undefined
-      || !await missingName(relativePath)) return;
-    const result = await display.rootImage(rootRef, { relativePath, bytes, sha256 }).catch(() => undefined);
+    if (bound !== rootRef || !isNativePlacedImagePath(relativePath) || bytes === undefined || sha256 === undefined
+      || !(await missingName(relativePath) || await claimed(file))) return;
+    const result = await display.rootImage(rootRef, { relativePath, artifactId: file.artifactId, bytes, sha256 }).catch(() => undefined);
     if (!result || result.relativePath === relativePath) return;
     renames.set(rootImageKey(relativePath, bytes, sha256), { path: result.relativePath, bytes, sha256 });
     return result;
@@ -154,12 +160,12 @@ async function projectArchiveRootImagePaths(project: ArchiveAggregate['project']
       const entry = node as { data?: Record<string, unknown> } | null;
       const data = entry?.data, proof = readNativeRootMediaProof(data?.nativeRootImage);
       const relativePath = data?.relativePath;
-      const current = data && proof && isNativeMediaResultArtifact(data.artifactId) && typeof relativePath === 'string'
-        ? await renamed(data.storageRootRef ?? canvas.storageRootRef, { relativePath, ...proof }) : undefined;
+      const current = data && proof && isNativePlacedImageArtifact(data.artifactId) && typeof relativePath === 'string'
+        ? await renamed(data.storageRootRef ?? canvas.storageRootRef, { relativePath, artifactId: data.artifactId, ...proof }) : undefined;
       if (!current || !data || typeof relativePath !== 'string') { nodes.push(node); continue; }
       const next = await rewriteNode(data, relativePath, current.relativePath);
       const { label, displayLabel } = nativeRootImageRenamePatch(data as unknown as BaseNodeData, current);
-      next.fileName = current.relativePath;
+      next.fileName = current.relativePath.split('/').at(-1);
       if (label !== undefined) next.label = label;
       if (displayLabel !== undefined) next.displayLabel = displayLabel;
       nodes.push({ ...entry, data: next });
@@ -174,7 +180,7 @@ async function projectArchiveRootImagePaths(project: ArchiveAggregate['project']
   for (const row of history) {
     const { id, projectId, relativePath, storageRootRef } = row.value;
     if (row.kind !== 'output' || !id.startsWith('hist-native-') || storageRootRef !== rootRef
-      || typeof relativePath !== 'string' || !await missingName(relativePath)) { projectedHistory.push(row); continue; }
+      || typeof relativePath !== 'string') { projectedHistory.push(row); continue; }
     let entries = proofs.get(projectId);
     if (!entries) {
       const outputs = await readNativeOutputHistory(projectId).catch(() => []);
@@ -183,7 +189,8 @@ async function projectArchiveRootImagePaths(project: ArchiveAggregate['project']
       proofs.set(projectId, entries);
     }
     const proof = entries.get(id);
-    const current = proof?.relativePath === relativePath ? await renamed(proof.rootRef, proof) : undefined;
+    const current = proof && (proof.relativePath === relativePath || await claimed(proof, relativePath))
+      ? await renamed(proof.rootRef, { ...proof, relativePath }) : undefined;
     if (!current) { projectedHistory.push(row); continue; }
     const value: ProjectModelTransferHistoryRow['value'] = { ...row.value,
       relativePath: current.relativePath, output: current.relativePath, mediaUrl: current.relativePath };
@@ -404,7 +411,7 @@ async function rebindArchiveRootImages(capture: ProjectModelTransferCapture, ren
   const bindings = exchange.fileBindings.filter((binding) => binding.rootRef === root);
   const occupied = new Map(bindings.map((binding) => [pathKey(binding.localRelativePath), binding.id]));
   for (const binding of bindings) {
-    if (!isNativeNamedImagePath(binding.localRelativePath)) continue;
+    if (!isNativePlacedImagePath(binding.localRelativePath)) continue;
     const file = files.get(binding.id);
     const proof = file && file.relativePath === binding.relativePath && media.get(file.mediaId);
     if (!proof) continue;

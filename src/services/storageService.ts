@@ -51,8 +51,8 @@ import { scanDirectoryFiles } from './fs/assetLibrary';
 import { collectNodeFileReferences, recoverUndoTrashReferences, waitForPendingNodeFileDeletions } from './fs/trash';
 import { isPathInsideDir } from './fs/undoTrashJournal';
 import { getRelativeAssetPath, identifyAsset, resolveIndexedAssetPath } from './fs/assetIndex';
-import { createNativeMediaDisplayResolver, isNativeMediaResultArtifact, nativeMediaContentDigest, nativeRootImageRenamePatch, type NativeMediaDisplayResolver } from './ai/nativeMedia/nativeMediaDisplay';
-import { isNativeNamedImagePath, isNativeNamedVideoPath, readNativeRootMediaProof } from './ai/nativeMedia/nativeMediaContentPath';
+import { createNativeMediaDisplayResolver, isNativeMediaResultArtifact, isNativePlacedImageArtifact, nativeMediaContentDigest, nativeRootImageRenamePatch, type NativeMediaDisplayResolver } from './ai/nativeMedia/nativeMediaDisplay';
+import { isNativePlacedImagePath, isNativeNamedVideoPath, readNativeRootMediaProof } from './ai/nativeMedia/nativeMediaContentPath';
 import { getMediaGenerationCategory } from '../utils/nodeGeneration';
 import type { DramaAssetLibrary, DramaProp, DramaScene, DramaAssetReferenceImage } from '../types/dramaAssets';
 import { normalizeDramaAssetLibrary, normalizeDramaVisualAsset, syncDramaVisualAssetPrimary } from '../types/dramaAssets';
@@ -573,8 +573,9 @@ async function serializeProjectNodes(
     const category = getMediaGenerationCategory(data.type);
     const namedRootFile = category === 'image' ? readNativeRootMediaProof(data.nativeRootImage)
       : category === 'video' ? readNativeRootMediaProof(data.nativeRootVideo) : undefined;
-    if (getNativeProjectOwner(context.projectId) && isNativeMediaResultArtifact(data.artifactId)
-      && (nativeMediaContentDigest(data.relativePath) || namedRootFile && data.relativePath)) {
+    const namedOwner = category === 'image' ? isNativePlacedImageArtifact(data.artifactId) : isNativeMediaResultArtifact(data.artifactId);
+    if (getNativeProjectOwner(context.projectId) && (isNativeMediaResultArtifact(data.artifactId) && nativeMediaContentDigest(data.relativePath)
+      || namedOwner && namedRootFile && data.relativePath)) {
       const display = await nativeMediaDisplayContext(context.projectId, context);
       const directory = await display.resolve.directory(readAssetRootRef(data.storageRootRef) ?? display.defaultRootRef);
       const expected = joinPath(directory, data.relativePath!);
@@ -1051,7 +1052,7 @@ async function recoverVideoReferenceIdentities(
 function hasUnresolvedAsset(node: PersistedNodeLike, native: boolean): boolean {
   return nodeAssetReferences(node).some((reference) => (
     Boolean(reference && !(native && reference === node.data && node.data?.nativeRootImage !== undefined
-      && isNativeNamedImagePath(reference.relativePath)) && !reference.filePath && (reference.assetId || reference.relativePath))
+      && isNativePlacedImagePath(reference.relativePath)) && !reference.filePath && (reference.assetId || reference.relativePath))
   ));
 }
 
@@ -1092,15 +1093,16 @@ async function restoreProjectNodes(nodes: unknown, projectId: string, lookup: Pr
     let data: BaseNodeData;
     if (owner && projection && (hasNamed || digest && isNativeMediaResultArtifact(node.data.artifactId))) {
       try {
-        if (hasNamed && (!named || !isNativeMediaResultArtifact(node.data.artifactId))) throw new Error('项目根目录媒体缺少有效的摘要证明');
+        if (hasNamed && (!named || !(projection === 'imageUrl'
+          ? isNativePlacedImageArtifact(node.data.artifactId) : isNativeMediaResultArtifact(node.data.artifactId)))) throw new Error('项目根目录媒体缺少有效的摘要证明');
         const display = await nativeMediaDisplayContext(projectId, lookup);
         const rootRef = readAssetRootRef(node.data.storageRootRef) ?? display.defaultRootRef;
         const relativePath = node.data.relativePath!;
-        const storage = projection === 'imageUrl' && isNativeNamedImagePath(relativePath) ? 'project-root-image-v1'
+        const storage = projection === 'imageUrl' && isNativePlacedImagePath(relativePath) ? 'project-root-image-v1'
           : projection === 'videoUrl' && isNativeNamedVideoPath(relativePath) ? 'project-root-video-v1' : undefined;
         let resolved;
         if (!named) resolved = await display.resolve(rootRef, { relativePath, sha256: digest! });
-        else if (storage === 'project-root-image-v1') resolved = await display.resolve.rootImage(rootRef, { relativePath, ...named });
+        else if (storage === 'project-root-image-v1') resolved = await display.resolve.rootImage(rootRef, { relativePath, ...(isNativePlacedImageArtifact(node.data.artifactId) ? { artifactId: node.data.artifactId } : {}), ...named });
         else if (storage) resolved = await display.resolve(rootRef, { relativePath, ...named, storage });
         else resolved = await display.resolve.archive(rootRef, { relativePath, ...named });
         data = storage === 'project-root-image-v1'

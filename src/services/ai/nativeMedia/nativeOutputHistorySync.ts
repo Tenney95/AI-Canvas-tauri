@@ -4,7 +4,8 @@ import { getUnprojectedNativeOutputHistory, putNativeOutputHistoryEntries } from
 import { readNativeOutputHistoryTarget, isNativeCanvasId } from '../../indexedDb/nativeProjectRepository';
 import { readNativeOutputHistory, type NativeOutputHistoryProjection } from '../../indexedDb/nativeOutputHistory';
 import { createNativeMediaDisplayResolver, nativeMediaContentDigest, type NativeMediaDisplayResolver } from './nativeMediaDisplay';
-import { isNativeNamedImagePath } from './nativeMediaContentPath';
+import { isNativePlacedImagePath } from './nativeMediaContentPath';
+import { listNamedImagePlacements } from '../../indexedDb/mediaRelocations';
 import { safeExchangePath } from '../../projectTransfer/projectExchangeDomain';
 import { getAssetUrlFromPath, joinPath } from '../../fs/core';
 import { invoke } from '@tauri-apps/api/core';
@@ -38,7 +39,7 @@ export function syncNativeOutputHistory(canvasId: string): Promise<void> {
     for (const candidate of selected) {
       // 个别原文件暂不可读时保留outbox，下次读取重试，不把成功历史永久改成失败。
       try {
-        let media: { url: string; filePath: string };
+        let media: { url: string; filePath: string; relativePath?: string };
         if (candidate.storage === 'project-root-image-v1') {
           media = await resolveRootImageHistory(display, candidate);
         } else if (candidate.storage !== undefined || nativeMediaContentDigest(candidate.relativePath) === candidate.sha256) {
@@ -57,7 +58,7 @@ export function syncNativeOutputHistory(canvasId: string): Promise<void> {
         }
         // 保留回执里的路径作为持久化身份。每次读取时解析现名，可处理文件连续多次改名。
         records.push({ ...candidate.entry, output: media.url, mediaUrl: media.url, filePath: media.filePath,
-          relativePath: candidate.relativePath, storageRootRef: candidate.rootRef });
+          relativePath: media.relativePath ?? candidate.relativePath, storageRootRef: candidate.rootRef });
       } catch { /* 不消费尚未核验的媒体身份。 */ }
     }
     const latest = await readNativeOutputHistoryTarget(canvasId);
@@ -79,15 +80,21 @@ export async function hydrateNativeOutputHistoryRecords(canvasId: string, record
   const proofs = new Map(proofIds.size ? (await readNativeOutputHistory(canvasId)).flatMap((candidate) =>
     candidate.storage === 'project-root-image-v1' && candidate.ownerProjectId === target.project.id && candidate.entry.projectId === canvasId
       && proofIds.has(candidate.entry.id) ? [[candidate.entry.id, candidate] as const] : []) : []);
+  let placements: ReturnType<typeof listNamedImagePlacements> | undefined;
   return Promise.all(records.map(async (record) => {
     if (record.projectId !== canvasId || !record.relativePath || !record.storageRootRef) return record;
     if (safeExchangePath(record.relativePath) !== record.relativePath) throw new Error('输出历史文件身份无效');
     const proof = proofs.get(record.id);
-    if (proof || proofIds.has(record.id) && isNativeNamedImagePath(record.relativePath)) {
+    if (proof || proofIds.has(record.id) && isNativePlacedImagePath(record.relativePath)) {
       try {
         if (!proof || record.storageRootRef !== proof.rootRef) throw new Error('输出历史文件身份已变化');
         const result = await resolveRootImageHistory(display, proof);
-        if (record.relativePath !== proof.relativePath && record.relativePath !== result.relativePath) throw new Error('输出历史文件身份已变化');
+        if (record.relativePath !== proof.relativePath && record.relativePath !== result.relativePath) {
+          const rows = await (placements ??= listNamedImagePlacements(target.project.id));
+          if (!rows.some((row) => row.rootRef === proof.rootRef && row.bytes === proof.bytes && row.sha256 === proof.sha256
+              && row.paths.includes(record.relativePath!) && row.paths.includes(proof.relativePath)
+              && row.paths.includes(result.relativePath))) throw new Error('Output image placement is unverified');
+        }
         return { ...record, relativePath: result.relativePath, filePath: result.filePath, mediaUrl: result.url, output: result.url };
       } catch {
         return { ...record, filePath: undefined, mediaUrl: undefined, output: '' };

@@ -1,6 +1,8 @@
 /**
  * store.projects — 管理项目保存、切换、恢复与项目域数据装配。
  */
+import { recoverAbandonedNativeImageMove, type NativeImageMovePermit } from '../services/indexedDb/nativeProject/projectRepository';
+
 import { t } from '../i18n';
 /**
  * Project slice — multi-project management, save/load/init via IndexedDB
@@ -174,6 +176,7 @@ async function loadProjectCatalog(nativeProjectId?: string) {
 
 async function activateNativeProject(set: ProjectSliceSet, get: ProjectSliceGet, entry: NativeCatalog,
   targetId: string, assertCurrent: () => void, preserveHistory = false, previousView?: NativeRuntime): Promise<string> {
+  await recoverAbandonedNativeImageMove(entry.project.id);
   const binding = projectNativeCatalogEntry(entry).find((item) => item.id === targetId)?.nativeView;
   if (!binding) throw new Error('新项目导航身份已变化');
   await waitForPendingNodeFileDeletions();
@@ -251,7 +254,7 @@ async function activateNativeProject(set: ProjectSliceSet, get: ProjectSliceGet,
 }
 
 async function saveNativeCurrentProject(get: ProjectSliceGet, state: AppState, record: ProjectSaveData, guard?: () => void,
-  reservation?: NativeRuntime, projection?: { signal: AbortSignal; commit: () => void }): Promise<string> {
+  reservation?: NativeRuntime, projection?: { signal: AbortSignal; commit: () => void }, imageMove?: NativeImageMovePermit): Promise<string> {
   const runtime = nativeRuntime.get(get);
   const binding = nativeBinding(state.projects.find((item) => item.id === record.id));
   if (!runtime || !binding || runtime.activeId !== record.id || (binding.canvasId ?? binding.projectId) !== record.id) throw new Error('新项目画布上下文不可用');
@@ -287,22 +290,36 @@ async function saveNativeCurrentProject(get: ProjectSliceGet, state: AppState, r
       runtime.savedView = { nodes: state.nodes, edges: state.edges, groups: state.groups };
       return record.id;
     }
-    const saveOptions: [options?: { signal: AbortSignal }] = projection ? [{ signal: projection.signal }] : [];
+    const saveOptions = { ...(projection ? { signal: projection.signal } : {}), ...(imageMove ? { imageMove } : {}) };
     const saved = await saveNativeProjectView({ projectId: binding.projectId, expectedProjectEpoch: selection.project.epoch,
       canvasId: canvas.id, episodeId: binding.episodeId, expectedCanvasEpoch: canvas.epoch, expectedCanvasRevision: canvas.revision,
       document: { nodes: serialized.nodes, edges: serialized.edges, groups: serialized.groups },
       ...(updateLibrary ? { shared: { expectedRevisions: { assets: content.revisions.assets }, patch: { dramaAssets: serialized.dramaAssets } } } : {}) },
-    ...saveOptions);
+    saveOptions);
     runtime.loaded = { ...runtime.loaded, selection: { ...selection, canvas: saved.canvas, changeRevision: saved.changeRevision,
       context: { ...selection.context, canvasRevision: saved.canvas.revision } }, content: saved.content ?? content };
     if (updateLibrary) runtime.library = state.dramaAssets;
     runtime.savedView = { nodes: state.nodes, edges: state.edges, groups: state.groups };
-    if (projection) {
-      runtime.mediaGeneration = (runtime.mediaGeneration ?? 0) + 1;
-      projection.commit();
-    }
+    if (imageMove || projection) runtime.mediaGeneration = (runtime.mediaGeneration ?? 0) + 1;
+    projection?.commit();
     return record.id;
   } finally { release(); }
+}
+
+/** The fenced draft contains only the new location of a proved owner node.
+ * Serialize using the active native project save queue; return its durable
+ * revision so the caller can publish the same projection before unlock. */
+export async function saveNamedImageMoveProjection(get: ProjectSliceGet, permit: NativeImageMovePermit,
+  nodes: AppState['nodes'], assertCurrent: () => void): Promise<number> {
+  const before = get(), runtime = nativeRuntime.get(get);
+  if (!runtime || runtime.loaded.selection.project.id !== permit.projectId
+    || runtime.activeId !== before.currentProjectId) throw new Error('生成图片所属画布已变化');
+  const draft = { ...before, nodes };
+  const record = createCurrentProjectSaveRecord(draft);
+  if (!record) throw new Error('生成图片所属画布不可保存');
+  const saved = await saveNativeCurrentProject(get, draft, record, assertCurrent, undefined, undefined, permit);
+  if (saved !== runtime.activeId || !runtime.loaded.selection.canvas) throw new Error('生成图片位置未保存');
+  return runtime.loaded.selection.canvas.revision;
 }
 
 /** 把完整设置转换为相对项目默认值的字段覆盖，避免新分集退化为旧式固定快照。 */
