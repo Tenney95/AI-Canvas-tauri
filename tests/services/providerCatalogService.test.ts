@@ -324,7 +324,7 @@ describe('天河文本与视频模型目录', () => {
         operations: ['text-to-video', 'image-to-video'], supportsKeyframes: true, allowFrameAndReferenceMix: false,
         minDuration: 4, maxDuration: 15, defaultDuration: 4, resolutions: ['768P'],
         inputModeCapabilities: { text: { defaultRatio: '16:9', ratios: expect.arrayContaining(['16:9', '9:16']) },
-          keyframe: { defaultRatio: 'adaptive', ratios: ['adaptive'] } },
+          keyframe: { defaultRatio: '16:9', ratios: ['16:9', '9:16', '21:9', '4:3', '1:1', '3:4'] } },
         inputConstraints: { promptMinCharacters: 1, maxBase64DecodedBytes: 48 * 1024 * 1024 },
         maxImageReferences: 2, maxVideoReferences: 0, maxAudioReferences: 0,
       },

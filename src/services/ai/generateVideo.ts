@@ -825,6 +825,10 @@ export function buildCanonicalVideoProtocolVariables(
 
 /** H3 用索引区分首尾帧，普通参考按图片和视频各自的顺序交付。 */
 export function tianheVideoVariables(request: CanonicalVideoRequest, variables: ModelProtocolVariables): ModelProtocolVariables {
+  if (request.modelId === 'MiniMax-H3-FL2VA') {
+    if (variables.lastImage && !variables.firstImage) throw new Error('天河 FL2VA 使用尾帧时必须同时提供首帧');
+    return { ...variables, aspectRatio: variables.aspectRatio && variables.aspectRatio !== 'adaptive' ? variables.aspectRatio : '16:9' };
+  }
   const keyframes = [
     { url: variables.firstImage, index: 0 },
     { url: variables.lastImage, index: -1 },
@@ -1324,6 +1328,9 @@ export async function generateVideo(
       if (new Set(frames.map(({ role }) => role)).size < frames.length) {
         throw new Error('天河 FL2VA 的首帧和尾帧各只能设置一张图片');
       }
+      if (usesTianheProtocol && frames.some(({ role }) => role === 'last_frame') && !frames.some(({ role }) => role === 'first_frame')) {
+        throw new Error('天河 FL2VA 使用尾帧时必须同时提供首帧');
+      }
     }
     if (klingFrameMode === 'single' && preflight.references.images[0]?.role === 'last_frame') {
       throw new Error('Kling 4.0 Flash 仅支持首帧，请将尾帧改为首帧或切换到多关键帧模型');
@@ -1435,7 +1442,7 @@ export async function generateVideo(
           fileValidationUrls = prepared.validation;
         } else if (inlineReferences) {
           // H3 一次请求只用一种参考素材传输。含本地文件时，把同组的公网引用也读成文件。
-          const useTianheFiles = usesTianheProtocol && preflight.references.all.some(({ url }) => !isRemoteMediaUrl(url));
+          const useTianheFiles = usesTianheProtocol && (tianheFrameModel || preflight.references.all.some(({ url }) => !isRemoteMediaUrl(url)));
           remoteReferences = await mapSequentially(preflight.references.all, async (reference) => {
             if (useTianheFiles && isRemoteMediaUrl(reference.url)) {
               const dataUrl = await readFileToDataUrl(reference.url, { kind: reference.kind, signal, dataUrlBudget });

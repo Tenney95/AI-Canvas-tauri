@@ -464,6 +464,7 @@ const SORA2U_HIDDEN_MODEL_ID_SET = new Set<string>(SORA2U_HIDDEN_MODEL_IDS);
 const TIANHE_H3_IDS = ['MiniMax-H3-Ref2VA', 'MiniMax-H3-FL2VA'] as const;
 const TIANHE_H3_ID_SET = new Set<string>(TIANHE_H3_IDS);
 const TIANHE_H3_DURATION_BOUNDS = { minDuration: 4, maxDuration: 15 };
+const TIANHE_H3_FRAME_RATIOS = ['16:9', '9:16', '21:9', '4:3', '1:1', '3:4'];
 const TIANHE_H3_POLL_SCHEDULE = { intervalMs: 10_000, maxDurationMs: 1_200_000 };
 const TIANHE_H3_LEGACY_TEMPLATE = createH3QuickAdaptTemplate('h3-standard', 'minimax');
 const TIANHE_H3_LEGACY_PROFILE = TIANHE_H3_LEGACY_TEMPLATE.executionProfile;
@@ -522,27 +523,44 @@ const TIANHE_H3_PROFILE: ModelExecutionProfile = {
     },
   },
 };
-const TIANHE_H3_KNOWN_PROFILES = [
+const TIANHE_H3_FRAME_PROFILE: ModelExecutionProfile = {
+  ...TIANHE_H3_PROFILE,
+  protocol: {
+    ...TIANHE_H3_PROFILE.protocol!,
+    submit: {
+      ...TIANHE_H3_PROFILE.protocol!.submit,
+      body: {
+        model: '{{model}}', prompt: '{{prompt}}', seconds: '{{durationText}}', resolution: '768p', aspect_ratio: '{{aspectRatio}}',
+        first_frame: { $file: '{{firstImage}}' }, last_frame: { $file: '{{lastImage}}' },
+      },
+    },
+  },
+};
+const tianheCurrentProfile = (modelId: string) => modelId === 'MiniMax-H3-FL2VA' ? TIANHE_H3_FRAME_PROFILE : TIANHE_H3_PROFILE;
+const tianheKnownProfiles = (modelId: string) => [
+  ...(modelId === 'MiniMax-H3-FL2VA' ? [TIANHE_H3_FRAME_PROFILE] : []),
   TIANHE_H3_PROFILE, TIANHE_H3_JSON_PROFILE, createTianheH3JsonProfile('{{duration}}'), TIANHE_H3_LEGACY_PROFILE,
 ].map((profile) => ({ profile, key: comparableProtocol(profile) }));
 
 export function usesTianheVideoProtocol(modelId: string, profile: ModelExecutionProfile | undefined): boolean {
   const key = TIANHE_H3_ID_SET.has(modelId) ? comparableProtocol(profile) : undefined;
-  return key !== undefined && key === TIANHE_H3_KNOWN_PROFILES[0]?.key;
+  return key !== undefined && key === comparableProtocol(tianheCurrentProfile(modelId));
 }
 
 export function resolveTianheVideoExecutionProfile(modelId: string, profile: ModelExecutionProfile | undefined): ModelExecutionProfile | undefined {
   const key = TIANHE_H3_ID_SET.has(modelId) ? comparableProtocol(profile) : undefined;
-  const saved = key ? TIANHE_H3_KNOWN_PROFILES.find((candidate) => candidate.key === key) : undefined;
-  return saved && saved.profile !== TIANHE_H3_PROFILE ? structuredClone(TIANHE_H3_PROFILE) : profile;
+  const current = tianheCurrentProfile(modelId);
+  const saved = key ? tianheKnownProfiles(modelId).find((candidate) => candidate.key === key) : undefined;
+  return saved && saved.profile !== current ? structuredClone(current) : profile;
 }
 
 /** 旧回执按原协议查任务，用户手改的协议只用当前保存的版本匹配。 */
 export function getTianheVideoRecoveryProfiles(modelId: string, profile: ModelExecutionProfile | undefined): ModelExecutionProfile[] {
   if (!profile) return [];
   const key = TIANHE_H3_ID_SET.has(modelId) ? comparableProtocol(profile) : undefined;
-  if (!key || !TIANHE_H3_KNOWN_PROFILES.some((candidate) => candidate.key === key)) return [profile];
-  return [profile, ...TIANHE_H3_KNOWN_PROFILES
+  const known = tianheKnownProfiles(modelId);
+  if (!key || !known.some((candidate) => candidate.key === key)) return [profile];
+  return [profile, ...known
     .filter((candidate) => candidate.key !== key)
     .map((candidate) => structuredClone(candidate.profile))];
 }
@@ -559,7 +577,7 @@ export function resolveTianheVideoCapability(
     || capability.durations?.length !== capability.maxDuration - minDuration + 1
     || !capability.durations.every((seconds, index) => seconds === minDuration + index)) return capability;
   const key = comparableProtocol(profile);
-  if (!key || !TIANHE_H3_KNOWN_PROFILES.some((candidate) => candidate.key === key)) return capability;
+  if (!key || !tianheKnownProfiles(modelId).some((candidate) => candidate.key === key)) return capability;
   return { ...capability, ...TIANHE_H3_DURATION_BOUNDS, durations: undefined };
 }
 
@@ -575,7 +593,8 @@ function tianheH3Model(id: typeof TIANHE_H3_IDS[number]): ProviderModelSelection
   } : {
     operations: ['text-to-video', 'image-to-video'], supportsKeyframes: true, allowFrameAndReferenceMix: false,
     maxImageReferences: 2, maxVideoReferences: 0,
-    inputModeCapabilities: { text: modes.text, keyframe: { ...modes.keyframe, ratioFromFirstFrame: true } },
+    inputModeCapabilities: { text: { ...modes.text, ratios: TIANHE_H3_FRAME_RATIOS },
+      keyframe: { ...modes.keyframe, ratios: TIANHE_H3_FRAME_RATIOS, defaultRatio: '16:9' } },
     defaultRatio: '16:9',
   };
   const { minDuration, maxDuration } = TIANHE_H3_DURATION_BOUNDS;
@@ -587,10 +606,10 @@ function tianheH3Model(id: typeof TIANHE_H3_IDS[number]): ProviderModelSelection
     videoCapability: {
       ...input, supportsStandaloneAudio: false, maxAudioReferences: 0,
       minDuration, maxDuration, defaultDuration: referenceModel ? 5 : 4,
-      resolutions: ['768P'], defaultResolution: '768P', ratios: capability.ratios,
+      resolutions: ['768P'], defaultResolution: '768P', ratios: referenceModel ? capability.ratios : TIANHE_H3_FRAME_RATIOS,
       inputConstraints: { ...input.inputConstraints, promptMinCharacters: 1, maxBase64DecodedBytes: 48 * 1024 * 1024 },
     },
-    executionProfile: structuredClone(TIANHE_H3_PROFILE),
+    executionProfile: structuredClone(tianheCurrentProfile(id)),
   };
 }
 

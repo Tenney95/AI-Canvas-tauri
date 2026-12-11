@@ -324,28 +324,33 @@ describe('天河 MiniMax H3', () => {
   const last: MediaReference = { kind: 'image', role: 'last_frame', origin: 'connection', url: 'https://media.example/end.png' };
 
   it.each([
-    { mode: '旧官方路径下的纯文字', frames: [], savedTemplate: '/v2/video_generation', indices: [] },
-    { mode: '仅首帧', frames: [first], indices: [0] },
-    { mode: '旧字符串秒数模板下的仅尾帧', frames: [last], savedTemplate: '{{durationText}}', indices: [-1] },
-    { mode: '首尾帧', frames: [first, last], indices: [0, -1] },
-  ])('FL2VA 按$mode生成，远程图片按角色传 URL 和帧序号', async ({ frames, savedTemplate, indices }) => {
+    { mode: '旧官方路径下的纯文字', frames: [], savedTemplate: '/v2/video_generation' },
+    { mode: '仅首帧', frames: [first] },
+    { mode: '旧字符串模板下的首尾帧', frames: [last, first], savedTemplate: '{{durationText}}' },
+  ])('FL2VA 按$mode生成，用独立首尾帧文件字段', async ({ frames, savedTemplate }) => {
     const params = configure(frameModel, savedTemplate);
     const { fetchMock, output } = await mockVideoTask();
+    const read = vi.spyOn(fileService, 'readFileToDataUrl').mockImplementation(async (url) =>
+      url === first.url ? 'data:image/png;base64,YQ==' : 'data:image/png;base64,Yg==');
+    const constraints = vi.spyOn(videoInputValidation, 'assertVideoInputConstraints').mockResolvedValue(undefined);
+    try {
     await expect(generateVideo({ ...params, seedanceRatio: '16:9', referenceMedia: frames })).resolves.toMatchObject({ url: output });
     const form = await submittedForm(fetchMock.mock.calls[0][1]);
     expect(fetchMock.mock.calls[0][0]).toBe('https://hcc-chat.shuzhisuanwang.com/v1/videos');
-    const options = frames.length ? { task: 'fl2va', frame_indices: indices } : { task: 't2va' };
-    expect(JSON.parse(String(form.get('extra_params')))).toEqual(options);
     expect(Object.fromEntries(form)).toEqual({
-      model: frameModel, prompt: params.prompt, seconds: '5', short_edge: '768', fps: '24',
-      aspect_ratio: frames.length ? 'adaptive' : '16:9', extra_params: expect.any(String),
-      ...(frames.length ? { image_reference: JSON.stringify(frames.map((frame) => ({ image_url: frame.url }))) } : {}),
+      model: frameModel, prompt: params.prompt, seconds: '5', resolution: '768p', aspect_ratio: '16:9',
+      ...(frames.includes(first) ? { first_frame: expect.any(File) } : {}),
+      ...(frames.includes(last) ? { last_frame: expect.any(File) } : {}),
     });
+    if (frames.includes(first)) expect(await (form.get('first_frame') as File).text()).toBe('a');
+    if (frames.includes(last)) expect(await (form.get('last_frame') as File).text()).toBe('b');
+    } finally { read.mockRestore(); constraints.mockRestore(); }
   });
 
   it.each([
     { mode: '普通参考图', frames: [{ ...first, role: 'reference' as const }] },
     { mode: '两张首帧', frames: [first, { ...last, role: 'first_frame' as const }] },
+    { mode: '仅尾帧', frames: [last] },
   ])('FL2VA 在提交前拒绝$mode', async ({ frames }) => {
     const params = configure(frameModel);
     const fetchMock = vi.fn();

@@ -247,9 +247,13 @@ export async function submitNativeEditorTransition(request: VideoEditorAiTransit
     const conflicts = findModelProtocolForEachCapabilityConflicts(selected.protocol, selected.model.videoCapability);
     if (conflicts.length || findUnusedReferenceVariables(JSON.stringify(selected.protocol), variables).length) throw new Error('模型协议未完整接收首尾帧，未提交任务');
     // 公共上传层执行原厂商 transport/policy；输入仅使用本轮已核验的冻结字节。
-    const uploaded = await resolveImageUrlsSequentially([first.dataUrl, last.dataUrl], selected.providerConfigId, signal);
-    const uploadedReferences = references.map((reference, index) => ({ ...reference, url: uploaded[index] }));
-    variables = generalVariables(selected, resolveCanonicalVideoRequest(params, { references: uploadedReferences, capability: selected.model.videoCapability }));
+    const tianheFrames = selected.catalogId === 'tianhe' && selected.model.modelId === 'MiniMax-H3-FL2VA'
+      && usesTianheVideoProtocol(selected.model.modelId, selected.profile);
+    if (!tianheFrames) {
+      const uploaded = await resolveImageUrlsSequentially([first.dataUrl, last.dataUrl], selected.providerConfigId, signal);
+      const uploadedReferences = references.map((reference, index) => ({ ...reference, url: uploaded[index] }));
+      variables = generalVariables(selected, resolveCanonicalVideoRequest(params, { references: uploadedReferences, capability: selected.model.videoCapability }));
+    }
   } else if (selected.kind === 'runninghub') {
     requestBody = await buildRunningHubModelRequest(selected.rawConnection, selected.definition, request.prompt,
       request.duration !== undefined && selected.definition.parameters.some((field) => field.name === 'duration') ? { duration: String(request.duration) } : {},
