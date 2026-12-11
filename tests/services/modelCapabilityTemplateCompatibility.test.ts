@@ -152,7 +152,8 @@ const PUBLIC_CONTRACTS = {
     ? TOAPIS_LEGACY_TEXT_MODELS.has(entry.id) : !TOAPIS_ADDED_MEDIA_MODELS.has(entry.id)),
   libapi: libapiBeforeLengthUpdate(),
   relayon: relayonBeforeDocumentCorrection(),
-  aigcsi: AIGCSI_MODEL_MANIFEST,
+  // 新增目录候选另有显式请求合同测试，原 21 个条目的摘要不变。
+  aigcsi: AIGCSI_MODEL_MANIFEST.slice(0, 21),
   sora2u: sora2uBeforeInlineImageTransport(),
   runninghub: RUNNINGHUB_MODEL_MANIFEST.slice(0, 347),
   ccc: getProviderDefinition('cccapi')!.models!,

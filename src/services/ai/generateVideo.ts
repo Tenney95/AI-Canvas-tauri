@@ -1330,7 +1330,7 @@ export async function generateVideo(
     }
     if (isToapis) assertToapisVideoInput(preflight);
     if (usesLibapiProtocol) assertLibapiVideoInput(preflight);
-    if (usesAigcsiProtocol) aigcsiVideoVariables(buildCanonicalVideoProtocolVariables(preflight));
+    if (usesAigcsiProtocol) aigcsiVideoVariables(buildCanonicalVideoProtocolVariables(preflight), gm.modelId);
     if (usesRelayonProtocol) {
       // 先检查素材角色与组合，避免上传完成后才发现内置合同接不住首尾帧。
       relayonVideoVariables(gm.modelId, buildCanonicalVideoProtocolVariables(preflight));
@@ -1506,7 +1506,7 @@ export async function generateVideo(
             : isToapis ? toapisVideoVariables(canonicalRequest, canonicalVariables)
             : usesLibapiProtocol ? libapiVideoVariables(canonicalRequest, canonicalVariables)
             : usesRelayonProtocol ? relayonVideoVariables(gm.modelId, canonicalVariables)
-            : usesAigcsiProtocol ? aigcsiVideoVariables(canonicalVariables)
+            : usesAigcsiProtocol ? aigcsiVideoVariables(canonicalVariables, gm.modelId)
             : usesMinimaxProtocol ? minimaxVideoVariables(canonicalRequest, canonicalVariables)
             : usesTianheProtocol ? tianheVideoVariables(canonicalRequest, canonicalVariables)
             : usesMetasoProtocol ? metasoVideoVariables(canonicalRequest, canonicalVariables)

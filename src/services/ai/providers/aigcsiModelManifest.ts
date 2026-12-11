@@ -8,6 +8,8 @@ import type { ModelProtocolVariables } from '../modelProtocolTypes';
 export const AIGCSI_BASE_URL = 'https://aigc-si.com/v1';
 const RATIOS = ['1:1', '16:9', '9:16', '4:3', '3:4'];
 const WIDE_RATIOS = [...RATIOS, '1:4', '1:8', '4:1', '8:1'];
+const BANANA_RATIOS = [...WIDE_RATIOS, '2:3', '3:2', '4:5', '5:4', '21:9'];
+const SEEDANCE_RATIOS = [...RATIOS, '21:9'];
 const MEDIA_POLL_LIMIT_MS = 2 * 60 * 60 * 1000;
 
 const IMAGE_CAPABILITY_TEMPLATES = {
@@ -48,11 +50,11 @@ function imageProtocol(edit: boolean): NormalizedModelExecutionProtocol {
   };
 }
 
-function imageModel(id: string, name: string, ratios = RATIOS, resolutions = ['1K', '2K', '4K']): ProviderModelSelection {
+function imageModel(id: string, name: string, ratios = RATIOS, resolutions = ['1K', '2K', '4K'], maxImageReferences = 6): ProviderModelSelection {
   const templateId = IMAGE_CAPABILITY_TEMPLATES[id as keyof typeof IMAGE_CAPABILITY_TEMPLATES];
   const channelCapability: ImageModelCapability = {
     resolutions: [...resolutions], ratios: [...ratios], supportsBatch: true, maxBatchCount: 4,
-    maxImageReferences: 6,
+    maxImageReferences,
   };
   const imageCapability = templateId ? getImageCapabilityTemplate(templateId, {
     defaultResolution: undefined, defaultRatio: undefined, qualities: undefined, defaultQuality: undefined,
@@ -69,14 +71,16 @@ function imageModel(id: string, name: string, ratios = RATIOS, resolutions = ['1
 function videoModel(
   id: string, name: string, maxImageReferences: number, maxVideoReferences: number, maxAudioReferences: number,
   output: Pick<VideoModelCapability, 'resolutions' | 'defaultResolution' | 'ratios' | 'durations' | 'minDuration' | 'maxDuration' | 'defaultDuration'>,
+  textOnly = false,
 ): ProviderModelSelection {
   const isMuse = id === 'muse-video-1';
   const templateId = VIDEO_CAPABILITY_TEMPLATES[id as keyof typeof VIDEO_CAPABILITY_TEMPLATES];
   const channelCapability: VideoModelCapability = {
-    operations: ['text-to-video', 'image-to-video', ...(maxVideoReferences ? ['video-to-video' as const] : [])],
+    operations: ['text-to-video', ...(textOnly ? [] : ['image-to-video' as const]), ...(maxVideoReferences ? ['video-to-video' as const] : [])],
     ratios: ['16:9', '9:16'], defaultRatio: '16:9', resolutions: ['720p'], defaultResolution: '720p',
     minDuration: 5, defaultDuration: 5, ...output,
     maxImageReferences, maxVideoReferences, maxAudioReferences, allowFrameAndReferenceMix: false,
+    ...(textOnly ? { supportsKeyframes: false } : {}),
   };
   const videoCapability = templateId ? getVideoCapabilityTemplate(templateId, {
     // 平台只确认普通参考模式，不继承官方音轨开关、首尾帧或输入素材约束。
@@ -89,8 +93,7 @@ function videoModel(
     submit: { method: 'POST', path: '/videos', bodyEncoding: 'json', body: {
       model: '{{model}}', prompt: '{{prompt}}', seconds: '{{durationText}}',
       resolution: '{{resolution}}', aspect_ratio: '{{aspectRatio}}',
-      reference_images: '{{referenceImageUrls}}',
-      ...(isMuse ? {} : { reference_mode: 'asset' }),
+      ...(textOnly ? {} : { reference_images: '{{referenceImageUrls}}', ...(isMuse ? {} : { reference_mode: 'asset' }) }),
       ...(maxVideoReferences ? { reference_videos: '{{referenceVideoUrls}}' } : {}),
       ...(maxAudioReferences ? { reference_audios: '{{referenceAudioUrls}}' } : {}),
     } },
@@ -100,9 +103,16 @@ function videoModel(
         result: { download: { method: 'GET', path: '/videos/{{submit.id}}/content' }, mimeType: 'video/mp4' } } },
   };
   return { id, name, provider: 'aigc-si', category: 'video',
-    inputModalities: ['text', 'image'],
+    inputModalities: textOnly ? ['text'] : ['text', 'image'],
     videoCapability,
     executionProfile: { preset: 'custom', protocol } };
+}
+
+/** 兼容目录发布的调用值，固定已确认规格；首尾帧及参考素材暂不开放。 */
+function documentedTextVideo(id: string, name: string, resolutions: string[], ratios: string[], minDuration: number,
+  maxDuration: number, defaultDuration = 5): ProviderModelSelection {
+  return videoModel(id, name, 0, 0, 0, { resolutions, defaultResolution: resolutions[0],
+    ratios, minDuration, maxDuration, defaultDuration }, true);
 }
 
 /** 只取当前文档已明确的普通图片和视频；MJ、多协议图片池及未知型号不按名字推断合同。 */
@@ -132,6 +142,19 @@ export const AIGCSI_MODEL_MANIFEST: readonly ProviderModelSelection[] = [
   imageModel('香蕉2.1', '香蕉 2.1', [...WIDE_RATIOS, '2:3', '3:2', '4:5', '5:4', '21:9'], ['1K']),
   imageModel('香蕉', '香蕉'),
   imageModel('香蕉-v2', '香蕉 V2', WIDE_RATIOS),
+  imageModel('香蕉3', '香蕉 3', BANANA_RATIOS, ['1K', '2K', '4K', '8K'], 14),
+  { id: 'seedream-5-pro', name: 'Seedream 5 Pro', provider: 'aigc-si', category: 'image', inputModalities: ['text'],
+    imageCapability: { resolutions: ['1K', '2K'], ratios: [...RATIOS, '3:2', '2:3', '21:9', '5:4', '4:5'],
+      supportsBatch: false, maxBatchCount: 1, supportsImageReference: false, maxImageReferences: 0, supportsDataUrlReference: false },
+    executionProfile: { preset: 'custom', protocol: imageProtocol(false) } },
+  documentedTextVideo('gemini-omni-1.2-flash-1', 'Gemini Omni 1.2 Flash', ['360p', '720p', '1080p', '4K'], ['16:9', '9:16', '1:1'], 3, 15, 10),
+  documentedTextVideo('gemini-omni-1.1-flash-1', 'Gemini Omni 1.1 Flash', ['360p', '720p', '1080p', '4K'], ['16:9', '9:16', '1:1'], 3, 10, 10),
+  documentedTextVideo('seedance2.5-25', 'Seedance 2.5 · 25', ['720p'], SEEDANCE_RATIOS, 5, 30),
+  documentedTextVideo('seedance2.5-20', 'Seedance 2.5 · 20', ['480p', '720p', '1080p'], SEEDANCE_RATIOS, 4, 30),
+  documentedTextVideo('seedance-2.5-tk', 'Seedance 2.5 TK', ['720p', '480p'], SEEDANCE_RATIOS, 5, 30),
+  documentedTextVideo('seedance-2.0-mini-19', 'Seedance 2.0 Mini · 19', ['720p'], SEEDANCE_RATIOS, 4, 15),
+  documentedTextVideo('seedance2.5-17', 'Seedance 2.5 · 17', ['720p', '1080p', '4K'], SEEDANCE_RATIOS, 4, 30),
+  documentedTextVideo('seedance2.5-16', 'Seedance 2.5 · 16', ['720p'], SEEDANCE_RATIOS, 5, 30),
 ];
 
 const MODEL_BY_ID = new Map(AIGCSI_MODEL_MANIFEST.map((model) => [model.id, model]));
@@ -170,7 +193,13 @@ export function aigcsiImageExecutionProfile(referenceCount: number): ModelExecut
 }
 
 /** 本批只开放普通参考模式，避免将首尾帧角色静默降为普通图片。 */
-export function aigcsiVideoVariables(variables: ModelProtocolVariables): ModelProtocolVariables {
+export function aigcsiVideoVariables(variables: ModelProtocolVariables, modelId?: string): ModelProtocolVariables {
+  const operations = modelId ? MODEL_BY_ID.get(modelId)?.videoCapability?.operations : undefined;
+  if (operations?.length === 1 && operations[0] === 'text-to-video'
+    && [variables.referenceImageUrls, variables.referenceVideoUrls, variables.referenceAudioUrls]
+      .some((references) => Array.isArray(references) && references.length > 0)) {
+    throw new Error('Amam 当前型号仅开放文生视频，请断开参考素材后再提交');
+  }
   if (variables.firstImage || variables.lastImage || variables.videoInputMode === 'keyframe' || variables.videoInputMode === 'mixed') {
     throw new Error('Amam 当前接入仅支持普通参考素材；尚未确认该型号的首尾帧模式，请改用普通参考图');
   }

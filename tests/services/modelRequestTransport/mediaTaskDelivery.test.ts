@@ -362,6 +362,35 @@ describe('Amam 图片／视频的异步交付', () => {
     expect(useAppStore.getState().config.providers['my-amam'].selectedModels).toEqual(saved);
   });
 
+  it('Seedream 5 Pro 以原编号轮询图片，拒绝参考素材后仍可正常提交文生图', async () => {
+    const params = configureAmam('seedream-5-pro');
+    await expect(generateImagesBatch({ ...params, image_urls: ['https://cdn.example/reference.png'] }, 1)).rejects.toThrow(/仅文生图|参考图/);
+    expect(transportMocks.corsSafeFetch).not.toHaveBeenCalled();
+    transportMocks.corsSafeFetch.mockResolvedValueOnce(jsonResponse({ id: 'seedream-fixture' }))
+      .mockResolvedValueOnce(jsonResponse({ status: 'completed', result: { data: [{ url: 'https://cdn.example/seedream.png' }] } }));
+    const result = await generateImagesBatch({ ...params, imageSize: '2K', aspectRatio: '4:5' }, 1);
+    expect(result.taskReceipt).toMatchObject({ taskId: 'seedream-fixture' });
+    const calls = transportMocks.corsSafeFetch.mock.calls;
+    expect(calls.map(([url]) => url)).toEqual(['https://aigc-si.com/v1/images/generations/async', 'https://aigc-si.com/v1/image-jobs/seedream-fixture']);
+    expect(JSON.parse(String(calls[0][1].body))).toMatchObject({ model: 'seedream-5-pro', resolution: '2K', aspect_ratio: '4:5', n: 1 });
+  });
+
+  it('Omni 1.2 不上传参考，文生视频只提交一次并按原编号查询下载', async () => {
+    const params = { ...configureAmam('gemini-omni-1.2-flash-1'), seedanceResolution: '360p', seedanceDuration: 15 };
+    await expect(generateVideo({ ...params, referenceMedia: [{ kind: 'image', url: 'https://cdn.example/ref.png', origin: 'prompt', role: 'reference' }] })).rejects.toThrow();
+    expect(transportMocks.corsSafeFetch).not.toHaveBeenCalled();
+    transportMocks.corsSafeFetch.mockResolvedValueOnce(jsonResponse({ id: 'omni-fixture' }))
+      .mockResolvedValueOnce(jsonResponse({ status: 'completed' }))
+      .mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'video/mp4' } }));
+    const result = await generateVideo(params);
+    expect(result).toMatchObject({ url: 'data:video/mp4;base64,AQID', taskReceipt: { taskId: 'omni-fixture' } });
+    const calls = transportMocks.corsSafeFetch.mock.calls;
+    expect(calls.map(([url, init]) => [url, init.method])).toEqual([['https://aigc-si.com/v1/videos', 'POST'],
+      ['https://aigc-si.com/v1/videos/omni-fixture', 'GET'], ['https://aigc-si.com/v1/videos/omni-fixture/content', 'GET']]);
+    expect(JSON.parse(String(calls[0][1].body))).toEqual({ model: 'gemini-omni-1.2-flash-1', prompt: params.prompt,
+      seconds: '15', resolution: '360p', aspect_ratio: '16:9' });
+  });
+
   it('图片自定义协议路径不被内置文生图路由覆盖', async () => {
     const params = configureAmam('image-2', true);
     transportMocks.corsSafeFetch.mockResolvedValueOnce(jsonResponse({ id: 'am-custom' }))
