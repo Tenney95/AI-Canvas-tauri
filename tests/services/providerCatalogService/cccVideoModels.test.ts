@@ -124,7 +124,8 @@ describe('CCC 秘塔独立接口准备', () => {
   const response = { version: 2, currency: 'USD', models: [model] };
   const capability = getCccMetasoVideoCapability(model.id);
   const request = (seconds = 6, aspect = '16:9') => resolveCanonicalVideoRequest({
-    model: model.id, prompt: '岸边一盏灯', seedanceDuration: seconds, seedanceRatio: aspect, seedanceResolution: '768P',
+    provider: 'general', model: model.id, prompt: '岸边一盏灯',
+    seedanceDuration: seconds, seedanceRatio: aspect, seedanceResolution: '768P',
   }, { capability, references: [] });
 
   it('只准备明确报价的本机生成参数，完全不走旧接口', () => {

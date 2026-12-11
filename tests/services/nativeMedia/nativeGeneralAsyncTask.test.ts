@@ -434,7 +434,8 @@ it.each([
   driver.state.config = { providers: { [input.providerConfigId]: { catalogId: 'cccapi', cccGroup: '视频', baseUrl, apiKey: input.apiKey } },
     generalModels: [model] };
   const request = resolveCanonicalVideoRequest({
-    model: model.modelId, prompt: input.prompt, seedanceDuration: 6, seedanceRatio: '16:9', seedanceResolution: resolution,
+    provider: 'general', model: model.modelId, prompt: input.prompt,
+    seedanceDuration: 6, seedanceRatio: '16:9', seedanceResolution: resolution,
   }, { references: [], capability: manifest.videoCapability });
   const stableId = 'ccc_ms_original_synthetic';
   let operationId: string | undefined;

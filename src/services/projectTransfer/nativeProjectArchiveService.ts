@@ -153,7 +153,8 @@ async function projectArchiveRootImagePaths(project: ArchiveAggregate['project']
   for (const file of rootImages) {
     const directory = (await getRoot())?.directory;
     const artifact = nativeMediaOutputArtifactId(file.operationId, file.ordinal ?? 0);
-    if (directory && file.bytes && isNativeMediaResultArtifact(artifact) && (file.storageRootRef ?? rootRef) === rootRef
+    if (directory && file.bytes && file.sha256 !== undefined && isNativeMediaResultArtifact(artifact)
+      && (file.storageRootRef ?? rootRef) === rootRef
       && await nativeGeneratedImageTrashState(project.id, rootRef, directory,
         artifact, file.relativePath, { bytes: file.bytes, sha256: file.sha256 })) {
       throw new Error('此项目还有已移入项目回收站的生成图片。请在生成历史中恢复原文件后再导出。');
