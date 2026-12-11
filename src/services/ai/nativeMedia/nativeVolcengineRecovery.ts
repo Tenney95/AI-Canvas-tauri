@@ -196,9 +196,13 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
     controller.signal.throwIfAborted();
     if (!isConnectionCurrent()) throw new Error('查询开始前原连接配置已变化');
     if (options.expectedSubmission && !await isNativeMediaLeaseCurrent(record)) throw new Error('原媒体租约已变化');
+    type QueryResult = Awaited<ReturnType<typeof pollVolcengineVideoTask>> | {
+      urls: string[];
+      videoDownloadAlternates?: Awaited<ReturnType<typeof pollResolvedModelProtocol>>['videoDownloadAlternates'];
+    };
     const privateCccH3 = catalogId === 'cccapi' && record.category === 'video' && record.providerBase === CCCAPI_BASE_URL
       && (binding?.modelId ?? general?.model.modelId) === CCC_VIDEO_H3_MODEL_ID;
-    const query = async (taskId: string) => generalProtocol ? await (async () => {
+    const query = async (taskId: string): Promise<QueryResult> => generalProtocol ? await (async () => {
       if (cccMetasoV2 && !isCccMetasoV2TaskId(taskId)) throw new Error('CCC 秘塔原生视频 原任务 ID 无法核对');
 
       const resolved = resolvePoll(baseUrl, generalProtocol.poll!, generalProtocol.auth, resolveNativeProtocolContext(generalProtocol, taskId, record.pollContext));
@@ -258,7 +262,7 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
     remoteFailed = undefined;
     const urls = results.flatMap((result) => 'urls' in result ? result.urls : [result.url]);
     const onlyResult = results[0];
-    const downloadAlternates = singleTaskVideoAlternates(taskIds.length, 'videoDownloadAlternates' in onlyResult ? onlyResult : undefined);
+    const downloadAlternates = singleTaskVideoAlternates(taskIds.length, 'urls' in onlyResult ? onlyResult : undefined);
     if (urls.length > 128) throw new Error('原媒体完整候选集合超过安全上限，未截断交付');
     const first = results[0];
     const completionTokens = 'completionTokens' in first && typeof first.completionTokens === 'number' ? first.completionTokens : undefined;
