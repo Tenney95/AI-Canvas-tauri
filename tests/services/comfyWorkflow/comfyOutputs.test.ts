@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { buildComfyFileUrl, COMFY_AUDIO_OUTPUT_KINDS, findComfyOutputFile, findComfyOutputFiles, getComfyTextOutputNodeIds, MAX_COMFY_TEXT_BYTES, resolveComfyOutputUrl,
   resolveComfyTextOutput, sanitizeComfyOutputFile, type ComfyOutputFile, type ComfyOutputKind } from '../../../src/services/comfyWorkflow/comfyOutputs';
-import { COMFY_TEXT_OUTPUT_UNAVAILABLE_MESSAGE, pollComfyTextHistory, readComfyTextOutput } from '../../../src/services/comfyWorkflow/comfyPolling';
+import { COMFY_TEXT_OUTPUT_UNAVAILABLE_MESSAGE, ComfyOutputUnavailableError, pollComfyHistory, pollComfyTextHistory,
+  readComfyTextOutput } from '../../../src/services/comfyWorkflow/comfyPolling';
 
 const textFetch = vi.hoisted(() => vi.fn());
 vi.mock('../../../src/services/ai/httpTransport', () => ({ corsSafeFetch: textFetch }));
@@ -300,6 +301,28 @@ describe('findComfyOutputFile', () => {
 });
 
 describe('resolveComfyOutputUrl', () => {
+  it.each(['SaveVideo', 'VHS_VideoCombine'] as const)('续查原任务可读取 %s 视频文件，不选中静态图', async (node) => {
+    const base = 'http://comfy.test:8188';
+    const video = { filename: 'result.mp4', subfolder: 'shots', type: node === 'SaveVideo' ? 'output' : 'temp' };
+    const output = node === 'SaveVideo' ? { images: [video], animated: [true] }
+      : { gifs: [{ ...video, format: 'video/h264-mp4', fullpath: '/ignored/result.mp4' }] };
+    textFetch.mockReset().mockResolvedValue(new Response(JSON.stringify({ 'original-task': {
+      status: { completed: true, status_str: 'success' }, outputs: { '1': { images: [file('poster.png')] }, '3': output },
+    } })));
+    await expect(pollComfyHistory(base, 'original-task', 'timeout', (outputs) => resolveComfyOutputUrl(base, outputs, ['video'])))
+      .resolves.toEqual({ url: `${base}/view?filename=result.mp4&subfolder=shots&type=${video.type}`, file: video });
+    expect(textFetch).toHaveBeenCalledExactlyOnceWith(`${base}/history/original-task`, { signal: expect.any(AbortSignal) });
+  });
+
+  it('远端已完成但只有预览图片时保留原任务，不误报可取回视频', async () => {
+    const base = 'http://comfy.test:8188';
+    textFetch.mockReset().mockResolvedValue(new Response(JSON.stringify({ 'original-task': {
+      status: { completed: true, status_str: 'success' }, outputs: { '1': { images: [file('poster.png')] } },
+    } })));
+    await expect(pollComfyHistory(base, 'original-task', 'timeout', (outputs) => resolveComfyOutputUrl(base, outputs, ['video'])))
+      .rejects.toBeInstanceOf(ComfyOutputUnavailableError);
+    expect(textFetch).toHaveBeenCalledExactlyOnceWith(`${base}/history/original-task`, { signal: expect.any(AbortSignal) });
+  });
   it('builds a /view url for the matched file', () => {
     expect(
       resolveComfyOutputUrl(

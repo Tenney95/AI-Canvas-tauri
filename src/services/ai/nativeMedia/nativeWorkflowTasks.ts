@@ -23,7 +23,7 @@ import { isSafeNativeProtocolTaskId, validateNativeProtocolContext } from './nat
 import { COMFY_AUDIO_OUTPUT_KINDS, findComfyOutputFile, findComfyOutputFiles, buildComfyFileUrl, type ComfyOutputFile, type ComfyOutputs } from '../../comfyWorkflow/comfyOutputs';
 import { maybeAutoReleaseComfyMemory } from '../../comfyWorkflow/comfyMemory';
 import { withComfyQueryTimeout } from '../../comfyWorkflow/comfyQuery';
-import { ComfyExecutionFailedError } from '../../comfyWorkflow/comfyPolling';
+import { ComfyExecutionFailedError, getComfyRecoverableQueryMessage } from '../../comfyWorkflow/comfyPolling';
 import type { WorkflowDefinition } from '../../../types';
 import type { MediaDownloadAccess } from '../../../types/aiTypes';
 import type { CanvasContext } from '../../../types/project';
@@ -31,9 +31,10 @@ import type { CanvasContext } from '../../../types/project';
 export { listNativeWorkflowRetainedOutputs } from '../../indexedDb/nativeWorkflowRepository';
 export { nativeWorkflowDigest, isNativeWorkflowExecution } from './nativeWorkflowExecution';
 export const isNativeWorkflowTask = (record: NativeMediaTaskRecord) => record.recovery?.kind === 'workflow';
-function pending(record: NativeMediaTaskRecord): Error {
+function pending(record: NativeMediaTaskRecord, queryError?: unknown): Error {
   const { operationId, localResults, remoteTaskId, status } = record;
-  const error = new Error(`工作流原操作 ${operationId} 已保留，请在原画布继续查询；提交未知不会重新生成。`);
+  const queryMessage = getComfyRecoverableQueryMessage(queryError);
+  const error = new Error(`${queryMessage ? `${queryMessage} ` : ''}工作流原操作 ${operationId} 已保留，请在原画布继续查询；提交未知不会重新生成。`);
   error.name = 'NativeMediaTaskPending';
   return Object.assign(error, { nativeOperationId: operationId, localResultAvailable: !!localResults?.length,
     remoteTaskKnown: status === 'submitted' && !!remoteTaskId });
@@ -215,7 +216,7 @@ export async function submitNativeWorkflowTask(input: {
     if (record.status === 'delivered') return delivered(record.operationId);
     if (record.status === 'failed') throw firstError ?? new Error('原工作流任务均已失败');
   }
-  throw pending(record);
+  throw pending(record, firstError);
   } finally { preparation?.release(); }
 }
 

@@ -12,7 +12,8 @@ import { isTauriEnv } from '../../../services/fs/core';
 import { MediaPersistenceError } from '../../../services/fileService';
 import { getHttpResponseError } from '../../../services/ai/httpUtils';
 import { isPollTimeoutError } from '../../../services/pollTask';
-import { COMFY_OUTPUT_UNAVAILABLE_MESSAGE, COMFY_TEXT_OUTPUT_UNAVAILABLE_MESSAGE, getComfyQueryAuthorizationMessage } from '../../../services/comfyWorkflow/comfyPolling';
+import { COMFY_OUTPUT_UNAVAILABLE_MESSAGE, COMFY_TEXT_OUTPUT_UNAVAILABLE_MESSAGE, getComfyQueryAuthorizationMessage,
+  getComfyRecoverableQueryMessage } from '../../../services/comfyWorkflow/comfyPolling';
 import { useT } from '../../../i18n';
 import { GenerationWaitTime } from './NodeGenerationProgress';
 import Select from '../../shared/Select';
@@ -63,6 +64,8 @@ const resumeFailureMessages = new Map([
 ]);
 
 function formatResumeFailure(t: Translate, error: unknown): string | undefined {
+  const comfyMessage = getComfyRecoverableQueryMessage(error);
+  if (comfyMessage) return t(comfyMessage);
   if (error instanceof MediaPersistenceError) {
     return formatMediaFailure(t, { kind: 'persistence', failureKind: error.failureKind, httpStatus: error.httpStatus });
   }

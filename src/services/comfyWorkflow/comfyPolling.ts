@@ -147,6 +147,13 @@ export class ComfyQueryAuthorizationError extends ComfyPendingError {
   }
 }
 
+/** UI may show fixed query errors, never upstream response text or file paths. */
+export function getComfyRecoverableQueryMessage(error: unknown): string | undefined {
+  if (error instanceof ComfyQueryAuthorizationError) return getComfyQueryAuthorizationMessage(error.status);
+  if (error instanceof ComfyOutputUnavailableError) return error.message === COMFY_TEXT_OUTPUT_UNAVAILABLE_MESSAGE
+    ? COMFY_TEXT_OUTPUT_UNAVAILABLE_MESSAGE : COMFY_OUTPUT_UNAVAILABLE_MESSAGE;
+}
+
 function assertComfyQueryResponse(response: Response): void {
   if (response.ok) return;
   void response.body?.cancel().catch(() => undefined);
