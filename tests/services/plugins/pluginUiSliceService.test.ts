@@ -3,14 +3,17 @@ import type { PluginInvocationResources } from '../../../src/types/plugin';
 import type { PluginResourceReadContext } from '../../../src/services/plugins/pluginResourceService';
 import { bindUiSliceGenerationTarget, UI_SLICE_PLUGIN_ID } from '../../../src/services/plugins/pluginUiSliceService';
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(), owner: vi.fn(), directory: vi.fn(), source: vi.fn(), save: vi.fn(), capture: vi.fn(), trash: vi.fn() }));
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), owner: vi.fn(), directory: vi.fn(), source: vi.fn(), save: vi.fn(), capture: vi.fn(), publish: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke, isTauri: () => true }));
 vi.mock('../../../src/services/fileService', () => ({
   getNativeProjectOwner: mocks.owner, getProjectDataDir: mocks.directory, saveDataUrlToProjectData: mocks.save,
-  stageProjectTrashPath: mocks.trash, joinPath: (...parts: string[]) => parts.join('/'),
+  joinPath: (...parts: string[]) => parts.join('/'),
 }));
 vi.mock('../../../src/services/plugins/pluginResourceService', () => ({ resolvePluginUiSliceSource: mocks.source }));
-vi.mock('../../../src/services/ai/nativeMedia/nativeMediaLocalResult', () => ({ captureNativeMediaLocalResult: mocks.capture }));
+vi.mock('../../../src/services/ai/nativeMedia/nativeMediaLocalResult', () => ({
+  withNativeMediaResultStaging: (projectId: string, work: (stage: { projectId: string; directory: string }) => unknown) => work({ projectId, directory: '/staging' }),
+  inspectStagedNativeMediaResult: mocks.capture, publishStagedNativeMediaResult: mocks.publish,
+}));
 
 const nativeOwner = 'p2-11111111-1111-4111-8111-111111111111';
 const nativeCanvas = 'c2-22222222-2222-4222-8222-222222222222';
@@ -60,24 +63,27 @@ it('原生作品的原位成品写入已登记的作品根，不把画布 ID 交
 });
 
 it('旧分集走自身目录的只新建保存，校验成品摘要且不把完整 PNG 传给插件', async () => {
-  const frozen = { ...placedFile, relativePath: `imports/retained-${placedSha}/${placedSha}.png` };
-  const filePath = `${root}/slice.png`;
+  const filePath = '/staging/slice.png';
   mocks.invoke.mockResolvedValue({ ...prepared, pngBase64: 'AQ==', pngSha256: placedSha });
   mocks.save.mockImplementation(async (_data, _canvas, _name, options) => {
     await options.assertCurrent();
     return { filePath };
   });
-  mocks.capture.mockResolvedValueOnce(frozen).mockResolvedValueOnce({ ...rawFile });
+  const proof = { ...placedFile, relativePath: 'slice.png' };
+  mocks.capture.mockResolvedValueOnce(proof).mockResolvedValueOnce({ ...rawFile });
+  mocks.publish.mockResolvedValueOnce(placedFile);
 
   const target = bind(false);
-  await expect(target.prepare(rawFile, storage, new AbortController().signal, () => {})).resolves.toEqual({ ...prepared, file: frozen });
+  await expect(target.prepare(rawFile, storage, new AbortController().signal, () => {})).resolves.toEqual({ ...prepared, file: placedFile });
   expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith('execute_plugin_host_effect', expect.objectContaining({
     effect: { type: 'image.uiSlice.prepareGeneration', expectedRoot: root, legacyOutput: true, request: expect.objectContaining({ projectId: legacyCanvas }) },
   }));
   expect(mocks.save).toHaveBeenCalledWith('data:image/png;base64,AQ==', legacyCanvas, expect.stringMatching(/\.png$/),
-    expect.objectContaining({ deduplicateByContent: true, throwOnError: true }));
-  expect(mocks.capture).toHaveBeenCalledExactlyOnceWith(legacyCanvas, filePath);
+    expect.objectContaining({ nativeResultStaging: { projectId: legacyCanvas, directory: '/staging' }, throwOnError: true }));
+  expect(mocks.capture).toHaveBeenCalledExactlyOnceWith({ projectId: legacyCanvas, directory: '/staging' }, filePath);
+  expect(mocks.publish).toHaveBeenCalledExactlyOnceWith({ projectId: legacyCanvas, directory: '/staging' }, proof, expect.any(Object));
   await expect(target.prepare(rawFile, storage, new AbortController().signal, () => {})).rejects.toThrow('原位成品保存后内容已变化');
+  expect(mocks.publish).toHaveBeenCalledOnce();
 });
 
 it('原生作品归属缺失或变化时不回退到旧项目存储', async () => {
@@ -140,38 +146,29 @@ it('原生回执不接受异常字节数或非 PNG 内容路径', async () => {
   }
 });
 
-it.each([
-  { created: true, moved: false, recycled: true },
-  { created: false, moved: false, recycled: false },
-  { created: true, moved: true, recycled: false },
-])('旧项目写入后失败只回收归属仍明确的本次暂存：%j', async ({ created, moved, recycled }) => {
-  const filePath = `${root}/placed.png`;
+it.each([false, true])('旧项目暂存校验失败时不发布任何项目文件（目录切换=%s）', async (moved) => {
+  const filePath = '/staging/placed.png';
   mocks.invoke.mockResolvedValueOnce({ ...prepared, pngBase64: 'AQ==', pngSha256: placedSha });
-  mocks.save.mockImplementationOnce(async (_data, _canvas, _name, options) => {
-    if (created) await options.staging.write(filePath, async (markCreated: () => void) => { markCreated(); });
-    return { filePath };
-  });
+  mocks.save.mockResolvedValueOnce({ filePath });
   mocks.capture.mockImplementationOnce(async () => {
     if (moved) mocks.directory.mockResolvedValue('E:/different');
     throw new Error('无法冻结原位成品');
   });
   await expect(bind(false).prepare(rawFile, storage, new AbortController().signal, () => {}))
     .rejects.toThrow(moved ? '目录归属未能确认' : '目录写入失败');
-  if (recycled) expect(mocks.trash).toHaveBeenCalledExactlyOnceWith(filePath, root, expect.any(Function));
-  else expect(mocks.trash).not.toHaveBeenCalled();
+  expect(mocks.publish).not.toHaveBeenCalled();
 });
 
 it('原生任务已完成后取消旧项目写入，不再调用已结束任务的取消命令', async () => {
   const controller = new AbortController();
-  const filePath = `${root}/placed.png`;
+  const filePath = '/staging/placed.png';
   mocks.invoke.mockResolvedValueOnce({ ...prepared, pngBase64: 'AQ==', pngSha256: placedSha });
-  mocks.save.mockImplementationOnce(async (_data, _canvas, _name, options) => {
-    await options.staging.write(filePath, async (markCreated: () => void) => { markCreated(); });
+  mocks.save.mockImplementationOnce(async () => {
     controller.abort(new Error('窗口已关闭'));
     return { filePath };
   });
   await expect(bind(false).prepare(rawFile, storage, controller.signal, () => {})).rejects.toThrow('窗口已关闭');
   expect(mocks.invoke).toHaveBeenCalledTimes(1);
   expect(mocks.capture).not.toHaveBeenCalled();
-  expect(mocks.trash).toHaveBeenCalledExactlyOnceWith(filePath, root, expect.any(Function));
+  expect(mocks.publish).not.toHaveBeenCalled();
 });

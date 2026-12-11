@@ -7,6 +7,7 @@ import { createEmptyStoryGraph } from '../../../src/services/storyGraphService';
 import type { ArchiveAssetDigest } from '../../../src/services/projectTransfer/projectExchangeDomain';
 import type { ProjectArchiveChatPayload } from '../../../src/services/projectTransfer/projectTransferService';
 import type { ProjectExchangeRevision, ProjectExchangeState } from '../../../src/types/projectExchange';
+import { isReferenceOnlyProjectAssetPath, PROJECT_ARCHIVE_ASSETS_DIRECTORY } from '../../../src/utils/projectArchivePaths';
 
 const native = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn(), assets: new Map<string, Array<{ path: string; bytes: number; sha256: string }>>() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: native.invoke, convertFileSrc: (value: string) => value }));
@@ -53,13 +54,13 @@ beforeEach(() => {
     if (command === 'inspect_project_archive_assets') {
       const assets = native.assets.get(input.assetsDir!) ?? [];
       return structuredClone(assets.filter((asset) => input.selectedPaths !== undefined ? input.selectedPaths.includes(asset.path)
-        : !asset.path.startsWith('imports/') || input.includeImportPaths === undefined || input.includeImportPaths.includes(asset.path)));
+        : !isReferenceOnlyProjectAssetPath(asset.path) || input.includeImportPaths === undefined || input.includeImportPaths.includes(asset.path)));
     }
     if (command === 'publish_project_import_assets') {
       const source = native.assets.get(input.stagingDir!) ?? [], target = native.assets.get(input.projectDir!)!;
       for (const asset of input.assets ?? []) {
         expect(source).toContainEqual({ path: asset.path, bytes: asset.bytes, sha256: asset.sha256 });
-        target.push({ path: `imports/${input.operationId}/${asset.destinationPath}`, bytes: asset.bytes, sha256: asset.sha256 });
+        target.push({ path: `${PROJECT_ARCHIVE_ASSETS_DIRECTORY}/${input.operationId}/${asset.destinationPath}`, bytes: asset.bytes, sha256: asset.sha256 });
       }
       return undefined;
     }

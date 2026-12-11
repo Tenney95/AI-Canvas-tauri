@@ -83,7 +83,7 @@ async function updateInput(expected: ProjectModelTransferCapture, operationId: s
   return { operationId, mode: 'update-existing' as const, packageDigest: 'c'.repeat(64), intentDigest: 'd'.repeat(64),
     targetProjectId: expected.aggregate.project.id, expected, next: { ...next, previews: [], bindings: [] }, exchange: prepared.exchange,
     idMap: prepared.exchange.identities, history: [], media: [], editorRecords: [],
-    sourceRef: `imports/native-update-${operationId}`, sourceFiles: [],
+    sourceRef: `archive-assets/native-update-${operationId}`, sourceFiles: [],
     backup: { operationId: `backup-${operationId}`, outputRef: 'fixture-backup', packageDigest: 'e'.repeat(64) }, oldAssets: [] };
 }
 
@@ -208,7 +208,7 @@ describe('新项目更新 journal', () => {
     const update = { operationId: updateId, mode: 'update-existing' as const, packageDigest: 'c'.repeat(64), intentDigest: 'd'.repeat(64),
       targetProjectId: before.aggregate.project.id, expected: before, next, exchange: nextProjection.exchange,
       idMap: nextProjection.exchange.identities, history: [], media: [], editorRecords: [], oldAssets: [file],
-      sourceRef: `imports/native-update-${updateId}`, sourceFiles: [],
+      sourceRef: `archive-assets/native-update-${updateId}`, sourceFiles: [],
       backup: { operationId: `backup-${updateId}`, outputRef: 'asset-update-receipt', packageDigest: 'e'.repeat(64) } };
     const readyUpdate = await ready(update);
     const committed = await commitNativeProjectUpdate(updateId, readyUpdate.sequence, { factory });
@@ -234,7 +234,7 @@ describe('新项目更新 journal', () => {
       bytes: file.bytes, sha256: file.sha256 };
     const input = { operationId: restoreId, mode: 'restore-content' as const, packageDigest: 'c'.repeat(64), intentDigest: 'd'.repeat(64),
       targetProjectId: current.aggregate.project.id, expected: current, next: raw.aggregate, exchange, idMap: material.identities,
-      history: [], media: material.media, editorRecords: [], sourceRef: `imports/native-update-${restoreId}`, sourceFiles: [sourceFile],
+      history: [], media: material.media, editorRecords: [], sourceRef: `archive-assets/native-update-${restoreId}`, sourceFiles: [sourceFile],
       backup: { operationId: `backup-${restoreId}`, outputRef: 'fixture-restore', packageDigest: 'e'.repeat(64) },
       oldAssets: state === 'changed' ? [{ ...file, sha256: 'f'.repeat(64) }] : [], restoreRecoveryId: point.operationId, restoreAssets: [],
       rawRecovery: { recoveryId: point.operationId, episodeIds, canvasIds, files, rebindings: [] } };

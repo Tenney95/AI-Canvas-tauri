@@ -1,4 +1,5 @@
 /** 图片专属参考图转成项目自有副本；原全局目录及素材索引不改写。 */
+import { PROJECT_ARCHIVE_ASSETS_DIRECTORY } from '../utils/projectArchivePaths';
 import { invoke } from '@tauri-apps/api/core';
 import { exists } from '@tauri-apps/plugin-fs';
 import type { NativeAssetSnapshot } from './nativeProjectAssetRecovery';
@@ -63,7 +64,7 @@ export async function freezeNativeAssetImageReferences(projectId: string, operat
       if (scanned.length !== 1 || scanned[0].path !== relative || scanned[0].bytes !== reference.bytes || !/^[a-f0-9]{64}$/.test(scanned[0].sha256)) throw new Error('原参考图摘要无法确认');
       const extension = relative.split('.').at(-1)?.toLowerCase();
       if (!extension || !/^[a-z0-9]{1,8}$/.test(extension)) throw new Error('参考图扩展名无效');
-      const name = `ref-${scanned[0].sha256}.${extension}`, path = `imports/${publicationId}/${name}`;
+      const name = `ref-${scanned[0].sha256}.${extension}`, path = `${PROJECT_ARCHIVE_ASSETS_DIRECTORY}/${publicationId}/${name}`;
       const key = JSON.stringify([snapshot.rootRef, path]);
       const file = { rootRef: snapshot.rootRef, path, bytes: scanned[0].bytes, sha256: scanned[0].sha256 };
       reference.relativePath = path;
@@ -82,14 +83,14 @@ export async function freezeNativeAssetImageReferences(projectId: string, operat
   }
   for (const batch of batches.values()) {
     const assets = [...batch.assets.values()];
-    if (!await exists(joinPath(batch.root, `imports/${publicationId}`))) {
+    if (!await exists(joinPath(batch.root, `${PROJECT_ARCHIVE_ASSETS_DIRECTORY}/${publicationId}`))) {
       try { await invoke('publish_project_import_assets', { stagingDir: batch.sources.values().next().value!, projectDir: batch.root,
         operationId: publicationId, sourceRoots: [...batch.sources].map(([rootRef, directory]) => ({ rootRef, directory })), assets }); }
-      catch (error) { if (!await exists(joinPath(batch.root, `imports/${publicationId}`))) throw error; }
+      catch (error) { if (!await exists(joinPath(batch.root, `${PROJECT_ARCHIVE_ASSETS_DIRECTORY}/${publicationId}`))) throw error; }
     }
     const scanned = await invoke<Digest[]>('inspect_project_archive_assets', { assetsDir: batch.root,
-      selectedPaths: assets.map((asset) => `imports/${publicationId}/${asset.destinationPath}`) });
-    if (scanned.length !== assets.length || assets.some((asset) => !scanned.some((file) => file.path === `imports/${publicationId}/${asset.destinationPath}`
+      selectedPaths: assets.map((asset) => `${PROJECT_ARCHIVE_ASSETS_DIRECTORY}/${publicationId}/${asset.destinationPath}`) });
+    if (scanned.length !== assets.length || assets.some((asset) => !scanned.some((file) => file.path === `${PROJECT_ARCHIVE_ASSETS_DIRECTORY}/${publicationId}/${asset.destinationPath}`
       && file.bytes === asset.bytes && file.sha256 === asset.sha256))) throw new Error('发布后的参考素材摘要不一致，保留原操作');
   }
   for (const item of verify) {

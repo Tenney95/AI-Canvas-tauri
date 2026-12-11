@@ -3,7 +3,6 @@ import { useAppStore } from '../../../store/useAppStore';
 import { captureLegacyCanvasContext, isProjectExpectedContextCurrent } from '../../projectExecutionContext';
 import { claimNativeMediaRecovery, failNativeMediaTask, isNativeMediaLeaseCurrent, listNativeMediaTasks, normalizeNativeMediaProviderBase, type NativeMediaTaskRecord } from '../../indexedDb/nativeMediaTaskRepository';
 import { pollVolcengineVideoTask } from '../providers/volcengineVideoQuery';
-import { persistMediaUrlToProjectData } from '../../fileService';
 import { APIMART_BASE_URL, GRSAI_BASE_URL, VOLCENGINE_BASE_URL } from '../../../constants/api';
 import { PollTaskFailedError } from '../../pollTask';
 import { resolvePoll, pollResolvedModelProtocol, singleTaskVideoAlternates, withVideoDownloadAlternates } from '../modelProtocolPoll';
@@ -16,7 +15,8 @@ import { nativeQueryCredentialProof, resolveNativeQueryContract, resolveNativeRe
 import { getProviderDefinition } from '../providerCatalogService';
 import { resolveNativeProtocolContext } from './nativeModelProtocolTask';
 import { isSavedComfyVideo, nativeMediaLocalOutputs } from './nativeMediaCollection';
-import { captureNativeMediaLocalResult, readNativeMediaLocalResult } from './nativeMediaLocalResult';
+import { readNativeMediaLocalResult } from './nativeMediaLocalResult';
+import { persistNativeMediaResult } from './nativeMediaResultPersistence';
 import { retainNativeMediaOutputs } from '../../indexedDb/nativeMediaCollectionRepository';
 import { nativeBuiltinVideoProtocolDigest, resolveNativeGrsaiVideoRecoveryProtocol } from './nativeBuiltinVideoProtocol';
 import { getProviderPolicy, resolveProviderCatalogId } from '../providerPolicies';
@@ -257,18 +257,18 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
     }
     assertCurrent();
     const label = record.namedRootImageLabel || record.namedRootVideoLabel || useAppStore.getState().nodes.find((node) => node.id === record.nodeId)?.data.label || '媒体';
-    const namedImage = Boolean(record.namedRootImageLabel);
     const files = [];
-    for (const url of urls) {
-      const saved = await persistMediaUrlToProjectData(url, record.canvasId, `ai-${record.category}`, label,
-      { signal: controller.signal, assertCurrent, ...(record.namedRootVideo && record.category === 'video' ? { namedRootVideo: true } : {}),
-        ...(namedImage ? { namedRootImage: true } : {}),
-        ...(isVolcengine ? {} : { mediaDownloadAccess: withVideoDownloadAlternates(createMediaDownloadAccess(record.providerConfigId,
-        baseUrl, sand || gateway ? { type: 'none' } : generalProtocol?.auth ?? { type: 'bearer' }), downloadAlternates) }) });
+    const assertStorageCurrent = async () => {
       assertCurrent();
-      if (!saved.filePath || !await isNativeMediaLeaseCurrent(record)) throw new Error('原媒体租约已变化或文件未保存，结果已保留');
-      files.push({ ...await captureNativeMediaLocalResult(record.canvasId, saved.filePath,
-        namedImage ? 'project-root-image-v1' : record.namedRootVideo && record.category === 'video' ? 'project-root-video-v1' : undefined), category: record.category });
+      if (!await isNativeMediaLeaseCurrent(record)) throw new Error('原媒体租约已变化，结果已保留');
+    };
+    for (const url of urls) {
+      files.push(await persistNativeMediaResult(url, record.canvasId, { category: record.category, label,
+        signal: controller.signal, assertCurrent: assertStorageCurrent, namedRootVideo: record.namedRootVideo,
+        namedRootImage: Boolean(record.namedRootImageLabel), missingFileMessage: '原媒体文件未保存，结果已保留',
+        ...(isVolcengine ? {} : { mediaDownloadAccess: withVideoDownloadAlternates(createMediaDownloadAccess(record.providerConfigId,
+          baseUrl, sand || gateway ? { type: 'none' } : generalProtocol?.auth ?? { type: 'bearer' }), downloadAlternates) }) }));
+      await assertStorageCurrent();
     }
     record = await retainNativeMediaOutputs(record, files, { completion: { taskCount: taskIds.length, failedTasks } });
     const relative = files[0].relativePath;

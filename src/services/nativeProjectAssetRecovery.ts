@@ -1,3 +1,4 @@
+import { projectArchiveAssetSuffix } from '../utils/projectArchivePaths';
 import { nativeGlobalAssetReferenceRows } from './nativeGlobalAssetReferences';
 /** 按冻结的文件摘要创建项目内新身份；原索引及全局素材始终保留。 */
 import type { ProjectModelTransferAggregate, ProjectModelTransferCapture } from '../types/projectModelTransfer';
@@ -52,7 +53,7 @@ export function rebindNativeAssetReferenceFiles(capture: ProjectModelTransferCap
     if (!logical) continue;
     const name = reference.path.split('/').at(-1);
     const matches = capture.exchange.fileBindings.filter((binding) => binding.rootRef === logical
-      && /^imports\/asset-refs-[a-f0-9-]{36}\//.test(binding.localRelativePath) && binding.localRelativePath.split('/').at(-1) === name);
+      && /^asset-refs-[a-f0-9-]{36}\//.test(projectArchiveAssetSuffix(binding.localRelativePath) ?? '') && binding.localRelativePath.split('/').at(-1) === name);
     if (matches.length > 1) throw new Error('图片参考素材的历史文件身份不唯一');
     if (matches[0]) matches[0].localRelativePath = reference.path;
   }
@@ -197,8 +198,9 @@ function importedArchiveFileProof(capture: ArchiveAssetCapture): ImportedFilePro
     const key = location(rootRef, binding.localRelativePath);
     const file = files.get(binding.id);
     // 原地导出的文件绑定不继承这个回退。导入会给包内路径加上独立的发布目录。
-    const prefix = /^imports\/[A-Za-z0-9][A-Za-z0-9-]{0,127}-root-(?:0|[1-9][0-9]*)\//.exec(binding.localRelativePath)?.[0];
-    const descriptor = prefix && binding.localRelativePath.slice(prefix.length) === binding.relativePath
+    const suffix = projectArchiveAssetSuffix(binding.localRelativePath) ?? '';
+    const prefix = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}-root-(?:0|[1-9][0-9]*)\//.exec(suffix)?.[0];
+    const descriptor = prefix && suffix.slice(prefix.length) === binding.relativePath
       && file?.rootRef === binding.rootRef && file.relativePath === binding.relativePath ? media.get(file.mediaId) : undefined;
     expected.set(key, expected.has(key) ? null : descriptor ?? null);
   }
@@ -237,7 +239,7 @@ export function applyNativeGlobalRecoveryFiles(capture: ProjectModelTransferCapt
     const id = row.imageAssetId ?? row.assetId;
     const mapping = files.find((file) => file.assetId === id);
     if (!mapping) continue;
-    if (mapping.rootRef !== result.aggregate.project.storageRootRef || !/^imports\/global-[a-f0-9-]{36}\/global-[a-f0-9]{64}\.[a-z0-9]{1,16}$/.test(mapping.path)) throw new Error('全局素材恢复副本映射无效');
+    if (mapping.rootRef !== result.aggregate.project.storageRootRef || !/^global-[a-f0-9-]{36}\/global-[a-f0-9]{64}\.[a-z0-9]{1,16}$/.test(projectArchiveAssetSuffix(mapping.path) ?? '')) throw new Error('全局素材恢复副本映射无效');
     row.assetSource = 'project'; if (row.imageAssetId) row.imageRelativePath = mapping.path;
     delete row.filePath; delete row.imageUrl; delete row.audioUrl; delete row.videoUrl; delete row.url; delete row.output; delete row.imageNodeId; delete row.sourceNodeId;
     row.storageRootRef = result.aggregate.project.storageRootRef; row.relativePath = mapping.path; used.add(mapping.assetId);
@@ -247,7 +249,7 @@ export function applyNativeGlobalRecoveryFiles(capture: ProjectModelTransferCapt
   if (logical) for (const file of files) {
     const name = file.path.split('/').at(-1)!.replace(/\.[^.]+$/, '');
     const previous = result.exchange!.fileBindings.filter((item) => item.rootRef === logical
-      && /^imports\/global-[a-f0-9-]{36}\//.test(item.localRelativePath)
+      && /^global-[a-f0-9-]{36}\//.test(projectArchiveAssetSuffix(item.localRelativePath) ?? '')
       && item.localRelativePath.split('/').at(-1)?.replace(/\.[^.]+$/, '') === name);
     if (previous.length > 1) throw new Error('全局素材旧映射不唯一');
     if (previous[0]) previous[0].localRelativePath = file.path;

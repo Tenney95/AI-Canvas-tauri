@@ -1,6 +1,7 @@
 import type { MediaKind, NativeMediaLocalOutput } from '../../../types/media';
 import { persistMediaUrlToProjectData, type FileTransferOptions } from '../../fileService';
-import { captureNativeMediaLocalResult } from './nativeMediaLocalResult';
+import { captureNativeMediaLocalResult, inspectStagedNativeMediaResult, publishStagedNativeMediaResult,
+  withNativeMediaResultStaging } from './nativeMediaLocalResult';
 
 type NativeMediaResultOptions = Pick<FileTransferOptions, 'signal' | 'assertCurrent' | 'mediaDownloadAccess'> & {
   category: MediaKind;
@@ -22,12 +23,21 @@ export async function persistNativeMediaResult(
   options.signal?.throwIfAborted();
   const namedImage = namedRootImage && category === 'image';
   const namedVideo = namedRootVideo && category === 'video';
-  const saved = await persistMediaUrlToProjectData(url, canvasId, `ai-${category}`, label,
-    namedImage ? { ...options, namedRootImage: true } : namedVideo ? { ...options, namedRootVideo: true } : options);
-  if (!saved.filePath) throw new Error(missingFileMessage);
-  options.signal?.throwIfAborted();
-  const file = await captureNativeMediaLocalResult(canvasId, saved.filePath,
-    namedImage ? 'project-root-image-v1' : namedVideo ? 'project-root-video-v1' : undefined);
+  const save = async (transfer: FileTransferOptions) => {
+    const saved = await persistMediaUrlToProjectData(url, canvasId, `ai-${category}`, label, transfer);
+    if (!saved.filePath) throw new Error(missingFileMessage);
+    options.signal?.throwIfAborted();
+    return saved.filePath;
+  };
+  const file = namedImage || namedVideo
+    ? await captureNativeMediaLocalResult(canvasId,
+      await save({ ...options, ...(namedImage ? { namedRootImage: true } : { namedRootVideo: true }) }),
+      namedImage ? 'project-root-image-v1' : 'project-root-video-v1')
+    : await withNativeMediaResultStaging(canvasId, async (stage) => {
+      const path = await save({ ...options, nativeResultStaging: stage });
+      const staged = await inspectStagedNativeMediaResult(stage, path);
+      return publishStagedNativeMediaResult(stage, staged, options);
+    });
   options.signal?.throwIfAborted();
   return { ...file, category };
 }

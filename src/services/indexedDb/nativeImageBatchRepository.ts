@@ -93,16 +93,30 @@ export function sealNativeImageBatchSubmissions(record: NativeMediaTaskRecord, o
 }
 /** 每个task完整下载后一次提交候选集合；中断只重查该原task，不发生成POST。 */
 export async function retainNativeImageBatchTask(record: NativeMediaTaskRecord, taskId: string,
-  outcome: { results: NativeMediaLocalResult[] } | { failed: true }, options: NativeProjectOptions = {}) {
+  outcome: { results: NativeMediaLocalResult[]; restoreMissing?: true } | { failed: true }, options: NativeProjectOptions = {}) {
   if ('results' in outcome) {
-    const { readNativeMediaLocalResult } = await import('../ai/nativeMedia/nativeMediaLocalResult');
-    for (const result of outcome.results) await readNativeMediaLocalResult(record.canvasId, result);
+    const mediaFiles = await import('../ai/nativeMedia/nativeMediaLocalResult');
+    for (const result of outcome.results) await mediaFiles.readNativeMediaLocalResult(record.canvasId, result);
+    if (outcome.restoreMissing) {
+      const original = record.apimartImageBatch?.tasks.find((task) => task.taskId === taskId);
+      if (original?.state !== 'completed' || !original.results || original.results.length !== outcome.results.length) return fail();
+      for (const [index, previous] of original.results.entries()) {
+        const next = outcome.results[index];
+        if (previous.bytes !== next.bytes || previous.sha256 !== next.sha256 || previous.storage !== next.storage) return fail();
+        if (previous.relativePath !== next.relativePath && (!previous.relativePath.startsWith('imports/retained-')
+          || !next.relativePath.startsWith('media/') || !await mediaFiles.isMissingNativeMediaLocalResult(record.canvasId, previous))) return fail();
+      }
+    }
   }
   return change(record, (current) => {
     if (current.lease !== record.lease || current.revision !== record.revision || current.status !== 'submitted') return fail();
     const task = current.apimartImageBatch!.tasks.find((item) => item.taskId === taskId);
     if (!task) return fail();
     if (task.state !== 'submitted') {
+      if (task.state === 'completed' && 'results' in outcome && outcome.restoreMissing) {
+        task.results = structuredClone(outcome.results);
+        return;
+      }
       if ('results' in outcome ? task.state !== 'completed' || !configValuesEqual(task.results, outcome.results) : task.state !== 'failed') return fail();
       return;
     }

@@ -30,7 +30,10 @@ vi.mock('../../../src/services/ai/nativeMedia/nativeVideoSubmission', () => ({ i
 }));
 vi.mock('../../../src/services/ai/httpTransport', () => ({ corsSafeFetch: driver.fetch, logAiResponse: vi.fn() }));
 vi.mock('../../../src/services/fileService', async (original) => ({ ...await original<typeof import('../../../src/services/fileService')>(), persistMediaUrlToProjectData: driver.save }));
-vi.mock('../../../src/services/ai/nativeMedia/nativeMediaLocalResult', () => ({ readNativeMediaLocalResult: async () => {}, captureNativeMediaLocalResult: driver.capture }));
+vi.mock('../../../src/services/ai/nativeMedia/nativeMediaLocalResult', () => ({ readNativeMediaLocalResult: async () => {}, captureNativeMediaLocalResult: driver.capture,
+  withNativeMediaResultStaging: (projectId: string, work: (stage: { projectId: string; directory: string }) => unknown) => work({ projectId, directory: '/staging' }),
+  inspectStagedNativeMediaResult: (stage: { projectId: string }, path: string) => driver.capture(stage.projectId, path),
+  publishStagedNativeMediaResult: (_stage: unknown, proof: unknown) => proof }));
 vi.mock('../../../src/services/ai/nativeMedia/nativeVolcengineRecovery', () => ({ resumeNativeVolcengineTask: driver.deliver }));
 
 import { executeNativeGeneralAsyncTask, resumeNativeGeneralAsyncTask, nativeGeneralTaskIds, nativeGeneralTaskUrls } from '../../../src/services/ai/nativeMedia/nativeGeneralAsyncTask';

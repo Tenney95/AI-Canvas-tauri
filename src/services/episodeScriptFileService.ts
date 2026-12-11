@@ -8,6 +8,7 @@ import { createAssetTextFile, getProjectDataDir, joinPath, readAssetTextFile, re
   saveAssetTextFile, type AssetTextSnapshot } from './fileService';
 import { isTauriEnv } from './fs/core';
 import { sha256BytesHex } from './mediaDataUrl';
+import { isProjectArchiveAssetPath } from '../utils/projectArchivePaths';
 
 export { buildEpisodeScriptFileName, needsEpisodeScriptFileSync } from '../utils/manuscriptFileReference';
 
@@ -46,7 +47,7 @@ const normalizeText = (text: string) => text.replace(/\r\n/g, '\n');
 const sourceKey = (reference: ProjectTextFileReference | undefined) => JSON.stringify(reference ?? null);
 class EpisodeScriptFileError extends Error {}
 
-/** 引用可以来自归档的 imports 目录；每层目录都必须是普通目录。 */
+/** 引用可以来自本地归档；每层目录都必须是普通目录。 */
 async function assertPlainParents(directory: string, relativePath: string, check: () => void) {
   let parent = directory;
   for (const segment of ['', ...relativePath.split('/').slice(0, -1)]) {
@@ -124,7 +125,8 @@ export async function prepareEpisodeScriptFileWrite(options: EpisodeScriptFileWr
       check();
       return receipt;
     }
-    if (needsSync) {
+    // 被旧项目采用的归档稿件可以复用，修改时仍应写入自己的稿件文件。
+    if (needsSync || (reference && previous?.content !== text && isProjectArchiveAssetPath(reference.relativePath))) {
       let pending = pendingCreations.get(key);
       let pendingDirectory: string | undefined;
       if (pending && pending.desiredName === desiredName && pending.source === sourceKey(reference)) {

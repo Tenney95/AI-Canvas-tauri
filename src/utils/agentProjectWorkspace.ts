@@ -1,10 +1,12 @@
 /** 项目内 Agent 过程资料的保留目录。旧任务仍引用原目录。 */
+import { PROJECT_ARCHIVE_ASSETS_DIRECTORY, LEGACY_PROJECT_ARCHIVE_ASSETS_DIRECTORY } from './projectArchivePaths';
+
 export const AGENT_PROJECT_WORKSPACE_DIRECTORY = '.agent-workspace';
 export const AGENT_RESULT_DIRECTORY = 'agent-results';
 export const AGENT_TEAM_DIRECTORY = 'agent-teams';
 
 const legacyWorkspaceRoots = new Set([AGENT_RESULT_DIRECTORY, AGENT_TEAM_DIRECTORY]);
-const publishedProjectRoot = /^(?:imports\/[a-z0-9][a-z0-9-]{0,109}-root-\d+|roots\/r2-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})\//i;
+const publishedProjectRoot = new RegExp(String.raw`^(?:(?:${PROJECT_ARCHIVE_ASSETS_DIRECTORY}|${LEGACY_PROJECT_ARCHIVE_ASSETS_DIRECTORY})/[a-z0-9][a-z0-9-]{0,109}-root-\d+|roots/r2-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})/`, 'i');
 const legacyScratchName = /^_(?:patch|verify|sync_docs|rebuild_props|upgrade_selfcheck)_[^/]+\.py$/i;
 
 function agentProjectRelativePath(relativePath: string): string {

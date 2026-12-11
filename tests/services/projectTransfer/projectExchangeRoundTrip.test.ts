@@ -237,7 +237,7 @@ describe('项目正文与内部导入文件的往返边界', () => {
     expect(captureExchangeSnapshot(records, assets, state, captured.snapshot).snapshot).toEqual(captured.snapshot);
   });
 
-  it.each(['imports', 'Imports', 'IMPORTS'])('首次建立来源时保留当前引用的 %s 和普通附件，排除无引用恢复点与失败残留', (directory) => {
+  it.each(['imports', 'Imports', 'IMPORTS', 'archive-assets'])('首次建立来源时保留当前引用的 %s 和普通附件，排除无引用恢复点与失败残留', (directory) => {
     const current = `${directory}/current-op/current.png`;
     const source: ProjectSaveData = { id: 'root', name: '旧包更新后的项目', createdAt: 1, updatedAt: 2, edges: [],
       nodes: [{ id: 'image', type: 'ai-image', data: { relativePath: current } }] };
@@ -251,7 +251,7 @@ describe('项目正文与内部导入文件的往返边界', () => {
     expect(captureExchangeSnapshot(records, assets, state, captured.snapshot).snapshot).toEqual(captured.snapshot);
   });
 
-  it.each(['imports', 'Imports', 'IMPORTS'])('已确认的 %s 文件映射可作为未引用附件保留', (directory) => {
+  it.each(['imports', 'Imports', 'IMPORTS', 'archive-assets'])('已确认的 %s 文件映射可作为未引用附件保留', (directory) => {
     const path = `${directory}/confirmed-op/原稿.txt`;
     const source: ProjectSaveData = { id: 'root', name: '已确认附件', createdAt: 1, updatedAt: 2, edges: [], nodes: [] };
     const assets = [{ path, bytes: 1, sha256: 'a'.repeat(64) }];

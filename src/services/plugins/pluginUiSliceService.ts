@@ -2,11 +2,10 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import type { PluginInvocationResources } from '../../types/plugin';
 import { resolvePluginUiSliceSource, type PluginResourceReadContext } from './pluginResourceService';
 
-import { getNativeProjectOwner, getProjectDataDir, joinPath, saveDataUrlToProjectData, stageProjectTrashPath } from '../fileService';
-import { ProjectFileStaging } from '../fs/projectFileStaging';
+import { getNativeProjectOwner, getProjectDataDir, joinPath, saveDataUrlToProjectData } from '../fileService';
 import type { UiSliceGenerationTarget, UiSliceImageCandidate, UiSlicePreparedImage } from './pluginUiSliceImageTask';
 import { isNativeMediaContentPath } from '../ai/nativeMedia/nativeMediaContentPath';
-import { captureNativeMediaLocalResult } from '../ai/nativeMedia/nativeMediaLocalResult';
+import { inspectStagedNativeMediaResult, publishStagedNativeMediaResult, withNativeMediaResultStaging } from '../ai/nativeMedia/nativeMediaLocalResult';
 
 export const UI_SLICE_PLUGIN_ID = 'ai-canvas.ui-slice';
 export const UI_SLICE_TOOL_ID = 'slice-image';
@@ -194,33 +193,24 @@ export function bindUiSliceGenerationTarget(context: PluginResourceReadContext, 
       || typeof pngSha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(pngSha256)) {
       throw new Error('宿主未返回旧项目的原位 PNG');
     }
-    const rootUnchanged = async () => {
-      try { await assertRoot(); return true; }
-      catch { return false; }
-    };
-    const staging = new ProjectFileStaging(async (path) => {
-      if (await rootUnchanged()) await stageProjectTrashPath(path, projectRoot, rootUnchanged);
-    });
+    let placedFile: UiSlicePreparedImage['file'] | undefined;
     try {
-      let placedFile: UiSlicePreparedImage['file'];
-      try {
+      placedFile = await withNativeMediaResultStaging(canvasId, async (stage) => {
         const saved = await saveDataUrlToProjectData('data:image/png;base64,' + pngBase64, canvasId,
-          'UI切图成品-' + pngSha256.slice(0, 16) + '.png', {
-            assertCurrent: assertDestination, deduplicateByContent: true, throwOnError: true, staging,
-          });
+          'UI切图成品.png', { assertCurrent: assertDestination, throwOnError: true, nativeResultStaging: stage });
         if (!saved?.filePath) throw new Error('未取得成品文件');
         await assertDestination();
-        placedFile = await captureNativeMediaLocalResult(canvasId, saved.filePath);
-      } catch (cause) {
-        await assertDestination();
-        throw new Error('切图素材目录写入失败。请检查原项目的目录权限和剩余空间。', { cause });
-      }
+        const staged = await inspectStagedNativeMediaResult(stage, saved.filePath);
+        if (staged.sha256 !== pngSha256 || staged.bytes > MAX_PLACED_PNG_BYTES) return undefined;
+        return publishStagedNativeMediaResult(stage, staged, { signal, assertCurrent: assertDestination });
+      });
+    } catch (cause) {
       await assertDestination();
-      if (placedFile.sha256 !== pngSha256) throw new Error('原位成品保存后内容已变化，未使用该文件');
-      const validated = checkedResult(placedFile);
-      staging.commit();
-      return validated;
-    } finally { await staging.discard(); }
+      throw new Error('切图素材目录写入失败。请检查原项目的目录权限和剩余空间。', { cause });
+    }
+    await assertDestination();
+    if (!placedFile) throw new Error('原位成品保存后内容已变化，未使用该文件');
+    return checkedResult(placedFile);
   } };
 }
 

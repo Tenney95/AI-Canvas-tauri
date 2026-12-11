@@ -40,7 +40,9 @@ it('只复制当前仍引用且当前head和所选备份完全一致的字节，
   const { expected, point, source } = fixture();
   const proofs = await prepareNativeMissingAssetBackup(expected, point, source, 'C:/isolated-backup', operation);
   expect(proofs).toHaveLength(1); expect(proofs[0]).toMatchObject({ rootRef: root, path: 'media/a.png', fileId: file.id,
-    copyPath: `imports/missing-backup-${operation}/copy-${sha}.png`, sha256: sha, bytes: 3 });
+    copyPath: `archive-assets/missing-backup-${operation}/copy-${sha}.png`, sha256: sha, bytes: 3 });
+  expect(() => validateNativeMissingAssetProof(expected, point, { ...proofs[0],
+    copyPath: `imports/missing-backup-${operation}/copy-${sha}.png` }, operation)).not.toThrow();
   expect(io.lstat).toHaveBeenCalledTimes(1);
   expect(io.invoke).toHaveBeenCalledWith('publish_project_import_assets', expect.objectContaining({ projectDir: 'C:/fixture', operationId: `missing-backup-${operation}` }));
   expect(() => validateNativeMissingAssetProof(expected, point, { ...proofs[0], sha256: 'b'.repeat(64) }, operation)).toThrow();

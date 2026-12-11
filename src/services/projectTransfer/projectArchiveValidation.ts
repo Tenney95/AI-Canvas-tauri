@@ -1,4 +1,5 @@
 /** 外部旧归档与历史记录的可移植边界；不接受运行任务、授权或本机路径。 */
+import { isReferenceOnlyProjectAssetPath } from '../../utils/projectArchivePaths';
 import type { ProjectSaveData } from '../storageService';
 import type { ProjectArchiveChatPayload } from './projectTransferService';
 import type { ProjectExchangeSnapshot, ProjectExchangeState } from '../../types/projectExchange';
@@ -105,7 +106,7 @@ export function selectArchiveImportPaths(records: readonly ProjectSaveData[], st
   const paths = new Set<string>();
   const add = (path: string) => {
     const relative = safeExchangePath(path);
-    if (/^imports\//i.test(relative)) paths.add(relative);
+    if (isReferenceOnlyProjectAssetPath(relative)) paths.add(relative);
   };
   const active = new Set(snapshot?.entities.filter((entity) => entity.kind === 'file').map((entity) => entity.id) ?? []);
   for (const identity of state?.identities ?? []) {

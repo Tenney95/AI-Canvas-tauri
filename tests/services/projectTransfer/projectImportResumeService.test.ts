@@ -95,15 +95,25 @@ describe('旧模型原操作恢复', () => {
   });
   it('首次原目录不存在时才发布；ACK失败后再次恢复不再发布、不生成新operation', async () => {
     operation.phase = 'media_publishing'; let published = false;
-    mocks.exists.mockImplementation(async (path: string) => path.endsWith('/imports/original') ? published : true);
+    const currentAsset = { ...asset, path: 'archive-assets/original/file/a.txt' };
+    operation.prepared!.media.required = [currentAsset];
+    mocks.exists.mockImplementation(async (path: string) => path.endsWith('/archive-assets/original') ? published : true);
     mocks.invoke.mockImplementation(async (command: string) => {
       if (command === 'publish_project_import_assets') { published = true; throw new Error('原发布ACK丢失'); }
-      return [asset];
+      return [currentAsset];
     });
     await expect(resumeProjectImportOperation(operation.operationId)).rejects.toThrow('ACK丢失');
     await resumeProjectImportOperation(operation.operationId);
     expect(mocks.invoke.mock.calls.filter(([command]) => command === 'publish_project_import_assets')).toHaveLength(1);
     expect(mocks.commit).toHaveBeenCalledOnce(); expect(mocks.remove).not.toHaveBeenCalled();
+  });
+  it('历史发布目录尚未写入时保留原材料，继续操作不会创建 imports', async () => {
+    operation.phase = 'media_publishing';
+    mocks.exists.mockImplementation(async (path: string) => !path.endsWith('/imports/original'));
+    await expect(resumeProjectImportOperation(operation.operationId)).rejects.toThrow('请重新预览');
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    expect(mocks.commit).not.toHaveBeenCalled();
+    expect(mocks.remove).not.toHaveBeenCalled();
   });
   it('原marker已提交时只重读当前数据库，不重放旧next或复制媒体', async () => {
     operation.phase = 'db_committed';

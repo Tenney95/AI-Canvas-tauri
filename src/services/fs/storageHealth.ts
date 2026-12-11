@@ -20,6 +20,7 @@ import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import { getRelativeAssetPath } from './assetIndex';
 import { configValuesEqual } from '../configPatch';
 import { isChatImageFileName, parseChatImageReferences, nativeChatImagePaths } from '../../utils/chatImageReference';
+import { REFERENCE_ONLY_PROJECT_ASSET_DIRECTORIES, isReferenceOnlyProjectAssetPath } from '../../utils/projectArchivePaths';
 import { collectLegacyCharacterVisualPaths, isLegacyCharacterVisualCandidatePath } from '../characterVisualHistory';
 import type { ProjectCatalogEntry } from '../projectModelRouter';
 import type { readNativeProjectCapture } from '../indexedDb/nativeProjectRepository';
@@ -83,7 +84,9 @@ function nativeCleanupProtectedPath(filePath: string, root: string): boolean {
   const relative = pathKey(filePath).slice(pathKey(root).replace(/\/+$/, '').length).replace(/^\/+/, '');
   const parts = relative.split('/');
   return !relative || parts.some((part) => part.startsWith('.'))
-    || ['media', 'imports'].includes(parts[0]) || isProjectAgentInternalFile(relative);
+    || parts[0] === 'media' || isReferenceOnlyProjectAssetPath(relative)
+    || REFERENCE_ONLY_PROJECT_ASSET_DIRECTORIES.some((directory) => directory.toLowerCase() === relative.toLowerCase())
+    || isProjectAgentInternalFile(relative);
 }
 
 /** 服务层自行复核原生引用，不相信旧报告或调用方传入的可删标记。 */
@@ -262,7 +265,7 @@ async function collectNativeScopeReferences(scope: NativeStorageScope, snapshot:
   }
   // 没有文件发布租约的内容区和目录身份文件不纳入自动清理。
   for (const root of scope.roots.values()) {
-    for (const name of ['media', 'imports']) paths.add(`${pathKey(joinPath(root, name))}/`);
+    for (const name of ['media', ...REFERENCE_ONLY_PROJECT_ASSET_DIRECTORIES]) paths.add(`${pathKey(joinPath(root, name))}/`);
     paths.add(`${pathKey(joinPath(root, '.trash'))}/`);
     paths.add(pathKey(joinPath(root, '.ai-canvas-native-project.json')));
   }

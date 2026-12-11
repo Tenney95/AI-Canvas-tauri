@@ -24,6 +24,8 @@ use crate::path_policy::{authorize_path, canonicalize_simplified, ensure_trusted
 
 /// 归档内素材统一前缀；解包时只有该前缀下的条目会写入项目数据目录。
 const ASSETS_PREFIX: &str = "assets";
+/// 本机新发布固定使用独立目录；历史 imports 只由归档扫描读取。
+const PROJECT_ARCHIVE_ASSETS_DIRECTORY: &str = "archive-assets";
 /// 项目回收站是本地撤销缓存，不随项目导出。
 const EXCLUDED_DIR_NAMES: [&str; 1] = [".trash"];
 const AGENT_WORKSPACE_DIRECTORY: &str = ".agent-workspace";
@@ -403,7 +405,21 @@ fn require_packable_asset_path(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// 原生发布器的恢复材料不是附件；仅识别 media 直接子项的旧随机名与新内容摘要暂存名。
+fn is_media_digest(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn is_media_transfer_id(value: &str) -> bool {
+    if let Some((timestamp, suffix)) = value.strip_prefix("transfer-").and_then(|value| value.split_once('-')) {
+        return !timestamp.is_empty() && timestamp.bytes().all(|byte| byte.is_ascii_digit())
+            && !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit());
+    }
+    let segments: Vec<_> = value.split('-').collect();
+    segments.iter().map(|part| part.len()).eq([8, 4, 4, 4, 12])
+        && segments.iter().all(|part| part.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// 原生发布器的恢复材料不是附件；仅识别 media 直接子项的内部暂存名。
 fn native_media_staging_path(relative: &Path) -> bool {
     let mut parts = relative.components();
     let (Some(Component::Normal(parent)), Some(Component::Normal(file)), None) = (parts.next(), parts.next(), parts.next()) else { return false; };
@@ -411,6 +427,14 @@ fn native_media_staging_path(relative: &Path) -> bool {
     let case_aliases = cfg!(windows) || cfg!(target_os = "macos");
     if parent != "media" && !(case_aliases && parent.eq_ignore_ascii_case("media")) { return false; }
     let name = if case_aliases { file.to_ascii_lowercase() } else { file.to_string() };
+    if let Some((content, transfer_id)) = name.strip_prefix('.').and_then(|value| value.strip_suffix(".part"))
+        .and_then(|value| value.rsplit_once('.'))
+    {
+        return is_media_transfer_id(transfer_id) && content.split_once('.').is_some_and(|(digest, extension)| {
+            is_media_digest(digest) && (1..=16).contains(&extension.len())
+                && extension.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        });
+    }
     let Some(identity) = name.strip_prefix(".native-media-").and_then(|name| name.strip_suffix(".pending")) else { return false; };
     let id = match identity.split_once('.') {
         Some((id, extension)) if matches!(extension, "png" | "jpg" | "webp" | "gif" | "mp4" | "webm" | "mov"
@@ -418,7 +442,7 @@ fn native_media_staging_path(relative: &Path) -> bool {
         Some(_) => return false,
         None => identity,
     };
-    id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    is_media_digest(id)
 }
 
 /// 根已由宿主授权；逐组件拒绝链接，缺失项留给上层依引用位置报告。
@@ -467,6 +491,20 @@ fn packable_asset_file(root: &Path, relative: &Path) -> Result<Option<PathBuf>, 
     Ok(file)
 }
 
+fn is_reference_only_asset_directory(relative: &Path) -> bool {
+    let mut parts = relative.iter();
+    let first = parts.next().and_then(OsStr::to_str);
+    let second = parts.next().and_then(OsStr::to_str);
+    match (first, second, parts.next()) {
+        (Some(first), None, None) => first.eq_ignore_ascii_case(PROJECT_ARCHIVE_ASSETS_DIRECTORY)
+            || first.eq_ignore_ascii_case("imports"),
+        (Some(first), Some(second), None) => (first.eq_ignore_ascii_case("manuscripts")
+            && second.eq_ignore_ascii_case("episode-script-versions"))
+            || (first.eq_ignore_ascii_case("Library") && second.eq_ignore_ascii_case("character-visual")),
+        _ => false,
+    }
+}
+
 fn selected_asset_paths(paths: &[String], imports_only: bool) -> Result<Vec<PathBuf>, String> {
     if paths.len() > MAX_ARCHIVE_ENTRIES { return Err("项目素材清单超过上限".into()); }
     let mut seen = HashSet::new();
@@ -474,8 +512,8 @@ fn selected_asset_paths(paths: &[String], imports_only: bool) -> Result<Vec<Path
         let relative = normalize_archive_path(Path::new(path))?;
         let name = to_archive_text(&relative);
         if name.is_empty() || !seen.insert(name.to_lowercase()) { return Err("项目素材清单存在重复路径".into()); }
-        if imports_only && !name.split_once('/').is_some_and(|(first, _)| first.eq_ignore_ascii_case("imports")) {
-            return Err("导入素材清单必须属于 imports 目录".into());
+        if imports_only && !relative.ancestors().skip(1).any(is_reference_only_asset_directory) {
+            return Err("受控素材清单必须属于指定的引用目录".into());
         }
         Ok(relative)
     }).collect()
@@ -514,9 +552,8 @@ impl AssetScan {
             let name = entry.file_name();
             if is_agent_workspace_name(&name) { continue; }
             if exclude_shared_sync && name.to_string_lossy().eq_ignore_ascii_case(".shared-sync") { continue; }
-            let imports_directory = name.to_string_lossy().eq_ignore_ascii_case("imports");
-            if relative.as_os_str().is_empty() && exclude_imports && imports_directory { continue; }
             let child = relative.join(&name);
+            if exclude_imports && is_reference_only_asset_directory(&child) { continue; }
             let Some(metadata) = plain_asset_metadata(&entry.path())? else { return Err("项目素材在扫描时发生变化".into()); };
             if storage_cleanup_staging_path(&child) { continue; }
             if metadata.is_dir() {
@@ -724,19 +761,19 @@ fn create_import_destination(
     operation_id: &str,
     authorize: impl Fn(&Path, bool) -> Result<PathBuf, String>,
 ) -> Result<PathBuf, String> {
-    let imports = root.join("imports");
-    if authorize(&imports, false)? != imports {
+    let archive_assets = root.join(PROJECT_ARCHIVE_ASSETS_DIRECTORY);
+    if authorize(&archive_assets, false)? != archive_assets {
         return Err("导入父目录不能指向项目外或其他目录".into());
     }
-    match fs::create_dir(&imports) {
+    match fs::create_dir(&archive_assets) {
         Ok(()) => {},
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {},
         Err(_) => return Err("无法创建导入父目录".into()),
     }
-    if authorize(&imports, true)? != imports {
+    if authorize(&archive_assets, true)? != archive_assets {
         return Err("导入父目录真实路径已变化，请重新预览".into());
     }
-    let destination = imports.join(operation_id);
+    let destination = archive_assets.join(operation_id);
     if authorize(&destination, false)? != destination {
         return Err("导入目录真实路径已变化，请重新预览".into());
     }
@@ -768,7 +805,8 @@ pub async fn publish_project_import_assets<R: Runtime>(webview: Webview<R>, app:
         if assets.len() > MAX_ARCHIVE_ENTRIES || total_bytes > MAX_EXPANDED_BYTES { return Err("导入素材超过上限".into()); }
         crate::file_transfer::ensure_disk_space(&root, Some(total_bytes))?;
         if crate::file_transfer::is_cancelled(&task_id)? { return Err("项目导入已取消".into()); }
-        let final_destination = root.join("imports").join(&operation_id);
+        let archive_assets = root.join(PROJECT_ARCHIVE_ASSETS_DIRECTORY);
+        let final_destination = archive_assets.join(&operation_id);
         if final_destination.exists() { return Err("导入目录已存在，请核对原操作，未重复发布".into()); }
         let destination = create_import_destination(&root, &format!("{operation_id}-publishing"), |path, existing_plain| {
             if existing_plain { reauthorize_existing_plain_directory(&app, path) }
@@ -809,8 +847,7 @@ pub async fn publish_project_import_assets<R: Runtime>(webview: Webview<R>, app:
                 if bytes != asset.bytes || sha256 != asset.sha256 { return Err("素材内容已变化，请重新导入".into()); }
             }
             reauthorize_archive_path(&app, &root, PathAccess::Write)?;
-            let imports = reauthorize_existing_plain_directory(&app, &root.join("imports"))?;
-            if imports != root.join("imports") || final_destination.exists()
+            if reauthorize_existing_plain_directory(&app, &archive_assets)? != archive_assets || final_destination.exists()
                 || authorize_path(&app, &final_destination.to_string_lossy(), PathAccess::Write)? != final_destination {
                 return Err("导入发布位置已变化，未覆盖已有素材".into());
             }

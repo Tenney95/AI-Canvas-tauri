@@ -128,7 +128,7 @@ describe('新项目包全局素材', () => {
     const original = source(), converted = await materializeNativeArchiveGlobalAssets(original, 'op-123');
     const scenes = (converted.aggregate.content.dramaAssets as unknown as { scenes: Array<Record<string, unknown>> }).scenes;
     const scene = scenes[0], reference = (scene.referenceImages as Array<Record<string, unknown>>)[0];
-    expect(scene.relativePath).toMatch(/^imports\/global-op-123\/global-[a-f0-9]{64}\.png$/);
+    expect(scene.relativePath).toMatch(/^archive-assets\/global-op-123\/global-[a-f0-9]{64}\.png$/);
     expect(reference.relativePath).toBe(scene.relativePath);
     expect(scene.imageAssetId).toBeUndefined(); expect(reference.assetSource).toBeUndefined();
     expect((original.aggregate.content.dramaAssets as unknown as { scenes: Array<{ imageAssetId: string }> }).scenes[0].imageAssetId).toBe('global-1');

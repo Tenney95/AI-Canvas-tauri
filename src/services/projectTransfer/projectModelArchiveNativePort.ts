@@ -15,6 +15,8 @@ import { assertNativeFileMissing, type NativeMissingAssetProof } from '../native
 import { configValuesEqual } from '../configPatch';
 import { nativeChatImagePaths, parseChatImageReferences } from '../../utils/chatImageReference';
 import { isNativeEpisodeScriptVersionPath } from '../../utils/manuscriptFileReference';
+import { PROJECT_ARCHIVE_ASSETS_DIRECTORY, isProjectArchiveAssetsDirectory, isReferenceOnlyProjectAssetPath,
+  projectArchiveAssetSuffix } from '../../utils/projectArchivePaths';
 import { ASSET_MENTION_PATTERN, parseProjectAssetMention } from '../../utils/projectAssetMention';
 import { publishNativeProjectImportAssets, type NativeProjectImportTransfer } from './nativeProjectImportTransfer';
 
@@ -79,7 +81,7 @@ function headFiles(exchange: ProjectModelTransferExchange | null) {
   return { exchange, snapshot: head.snapshot, files: readProjectArchiveV4Files(head.snapshot) };
 }
 const pathFields = new Set(['relativePath', 'imageRelativePath', 'mattingMaskRelativePath', 'annotationRelativePath', 'directorCaptureRelativePaths']);
-const frozenImportCopyPath = /^imports\/(?:global|asset-refs|missing-backup)-[a-f0-9-]{36}\//i;
+const frozenImportCopyPath = /^(?:global|asset-refs|missing-backup)-[a-f0-9-]{36}\//i;
 interface StoragePathOrigin { location: string; fieldPath: string }
 const storagePathKey = (rootRef: string, path: string) => JSON.stringify([rootRef, path]);
 /** 只读领域文件字段；新生成且尚未登记进 head 的 imports 文件也属于当前作品。 */
@@ -216,7 +218,8 @@ export function createBoundProjectModelArchiveExportPort(projectId: string, outp
 export function createBoundProjectModelArchiveImportPort(projectId: string, incomingFolder: string, importTransfer?: NativeProjectImportTransfer):
   Pick<ProjectModelArchivePort, 'captureImportSource' | 'publishMedia' | 'verifyMediaPublication'> {
   if (!/^p2-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(projectId)
-    || !/^(?:native-import-[a-f0-9-]{36}|imports\/native-update-[a-f0-9-]{36})$/.test(incomingFolder)) throw new Error('新项目导入身份无效');
+    || !(/^native-import-[a-f0-9-]{36}$/.test(incomingFolder)
+      || /^native-update-[a-f0-9-]{36}$/.test(projectArchiveAssetSuffix(incomingFolder) ?? ''))) throw new Error('新项目导入身份无效');
   const rootFolder = `project-${projectId}`;
   const directory = async (relative: string, create = false): Promise<string> => {
     if (relative === incomingFolder) {
@@ -239,10 +242,10 @@ export function createBoundProjectModelArchiveImportPort(projectId: string, inco
       index = 3;
     }
     if (parts.length === index) return root;
-    if (parts.length !== index + 2 || parts[index] !== 'imports' || !/^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/.test(parts[index + 1])) {
+    if (parts.length !== index + 2 || !isProjectArchiveAssetsDirectory(parts[index]) || !/^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/.test(parts[index + 1])) {
       throw new Error('素材发布目录无效');
     }
-    return files.joinPath(root, 'imports', parts[index + 1]);
+    return files.joinPath(root, parts[index], parts[index + 1]);
   };
   const port = createArchiveFilePort(directory, { incomingFolder, nativeRootFolder: rootFolder, nativeProjectId: projectId, importTransfer });
   return { captureImportSource: port.captureImportSource, publishMedia: port.publishMedia, verifyMediaPublication: port.verifyMediaPublication };
@@ -356,8 +359,9 @@ function createArchiveFilePort(directory: (relative: string, create?: boolean) =
       }
       const projected = new Map<string, Map<string, ProjectModelArchiveAsset>>();
       for (const asset of previewAssets) {
-        const global = asset.rootRef === primary && /^imports\/global-[a-f0-9-]{36}\/global-[a-f0-9]{64}\.[a-z0-9]{1,16}$/.test(asset.path);
-        const reference = /^imports\/asset-refs-[a-f0-9-]{36}\/ref-([a-f0-9]{64})\.[a-z0-9]{1,8}$/.exec(asset.path)?.[1];
+        const suffix = projectArchiveAssetSuffix(asset.path) ?? '';
+        const global = asset.rootRef === primary && /^global-[a-f0-9-]{36}\/global-[a-f0-9]{64}\.[a-z0-9]{1,16}$/.test(suffix);
+        const reference = /^asset-refs-[a-f0-9-]{36}\/ref-([a-f0-9]{64})\.[a-z0-9]{1,8}$/.exec(suffix)?.[1];
         if (!directories.has(asset.rootRef) || !current.get(asset.rootRef)?.has(asset.path)
           || !global && reference !== asset.sha256
           || !Number.isSafeInteger(asset.bytes) || asset.bytes < 0 || !/^[a-f0-9]{64}$/.test(asset.sha256)) {
@@ -408,7 +412,7 @@ function createArchiveFilePort(directory: (relative: string, create?: boolean) =
           // 旧版 head 曾自动收录共享缓存，单独的文件绑定不能证明它仍在使用。
           if (options.currentFilesOnly || sharedSyncPath.test(path)) return false;
           // 已脱离引用的全局/参考图/缺失备份冻结副本不再进入新包；续办操作仍按原冻结清单核对。
-          if (frozenImportCopyPath.test(path)
+          if (frozenImportCopyPath.test(projectArchiveAssetSuffix(path) ?? '')
             && !options.frozenPaths?.some((item) => item.rootRef === root.rootRef && item.path === path)) return false;
           const [folder, fileName, nested] = path.split('/');
           // 工作台资料只靠磁盘列表发现，回收后的旧 head 附件无需重新出现。冻结的原操作仍核验原件。
@@ -427,7 +431,7 @@ function createArchiveFilePort(directory: (relative: string, create?: boolean) =
           && !(options.missingFiles ?? []).some((proof) => proof.rootRef === root.rootRef && proof.path === path));
         // 合成路径无需本机存在，但扫描应发现同名实物，避免遮盖原项目的文件。
         const includeImportPaths = [...new Set([...nativeReferences, ...(virtual?.keys() ?? []), ...(chatPaths.get(root.rootRef) ?? [])]
-          .filter((path) => /^imports\//i.test(path)))];
+          .filter(isReferenceOnlyProjectAssetPath))];
         const sharedReferences = new Set(nativeReferences.filter((path) => sharedSyncMediaPath.test(path)));
         const assets = await invoke<Array<ArchiveAssetDigest & { aliases?: string[] }>>('inspect_project_archive_assets', {
           assetsDir, includeImportPaths, resolveImportAliases: true, referencePaths: nativeReferences,
@@ -451,7 +455,9 @@ function createArchiveFilePort(directory: (relative: string, create?: boolean) =
         for (const proof of options.missingFiles ?? []) if (proof.rootRef === root.rootRef && referencePaths.includes(proof.path)) {
           if (retained.some((asset) => asset.path === proof.path || asset.aliases?.includes(proof.path))) throw new Error('原缺失文件重新出现，请重新核对备份');
           safeExchangePath(proof.path); safeExchangePath(proof.copyPath);
-          if (!/^imports\/missing-backup-[a-f0-9-]{36}\/copy-[a-f0-9]{64}\.[a-z0-9]{1,16}$/.test(proof.copyPath)) throw new Error('缺失备份来源不是受控副本');
+          if (!/^missing-backup-[a-f0-9-]{36}\/copy-[a-f0-9]{64}\.[a-z0-9]{1,16}$/.test(projectArchiveAssetSuffix(proof.copyPath) ?? '')) {
+            throw new Error('缺失备份来源不是受控副本');
+          }
           await assertNativeFileMissing(`${assetsDir.replace(/[\\/]+$/, '')}/${proof.path}`);
           const copied = await invoke<ArchiveAssetDigest[]>('inspect_project_archive_assets', { assetsDir, selectedPaths: [proof.copyPath] });
           if (copied.length !== 1 || copied[0].path !== proof.copyPath || copied[0].bytes !== proof.bytes || copied[0].sha256 !== proof.sha256) throw new Error('缺失文件的备份来源已变化');
@@ -505,7 +511,7 @@ function createArchiveFilePort(directory: (relative: string, create?: boolean) =
     },
     async publishMedia(operation, _source) {
       const publicationPrefix = await projectModelArchiveMediaPrefix(operation.operationId);
-      const prefix = `imports/${publicationPrefix}-root-`;
+      const prefix = `${publicationPrefix}-root-`;
       const sourceRoots: SourceRoot[] = [];
       if (operation.sourceRef) sourceRoots.push({ rootRef: 'incoming', directory: await directory(operation.sourceRef) });
       const previousRoots = new Map<string, string>();
@@ -520,14 +526,14 @@ function createArchiveFilePort(directory: (relative: string, create?: boolean) =
         .map((item) => [storagePathKey(item.rootRef, item.localRelativePath), item] as const));
       const sourceFilesById = new Map(operation.sourceFiles?.map((item) => [item.id, item] as const));
       const previousBindingsById = new Map(operation.expected?.exchange?.fileBindings.map((item) => [item.id, item] as const));
-      const groups = new Map<string, { rootRef: string; assets: NativeAsset[] }>();
+      const groups = new Map<string, { rootRef: string; parent: string; assets: NativeAsset[] }>();
       for (const asset of operation.media) {
         const logicalRoot = logicalRoots.get(asset.rootRef);
         const binding = logicalRoot && bindingsByPath.get(storagePathKey(logicalRoot, asset.relativePath));
         if (!binding) throw new Error('媒体发布清单没有冻结的本机路径绑定');
-        if (!asset.relativePath.startsWith(prefix)) throw new Error('媒体目的路径不属于原导入操作');
-        const [, childOperationId, ...relative] = safeExchangePath(asset.relativePath).split('/');
-        if (!/^\d+$/.test(childOperationId.slice(`${publicationPrefix}-root-`.length)) || !relative.length) throw new Error('媒体子操作身份无效');
+        if (!projectArchiveAssetSuffix(asset.relativePath)?.startsWith(prefix)) throw new Error('媒体目的路径不属于原导入操作');
+        const [parent, childOperationId, ...relative] = safeExchangePath(asset.relativePath).split('/');
+        if (!/^\d+$/.test(childOperationId.slice(prefix.length)) || !relative.length) throw new Error('媒体子操作身份无效');
         const destinationPath = relative.join('/');
         const file = sourceFilesById.get(binding.id);
         let native: NativeAsset;
@@ -541,16 +547,19 @@ function createArchiveFilePort(directory: (relative: string, create?: boolean) =
           native = { bytes: asset.bytes, sha256: asset.sha256, path: safeExchangePath(previousBinding.localRelativePath),
             sourceRootRef: previousRoot, destinationPath };
         }
-        const group = groups.get(childOperationId) ?? { rootRef: asset.rootRef, assets: [] };
-        if (group.rootRef !== asset.rootRef) throw new Error('同一媒体子操作不能跨本机根');
+        const group = groups.get(childOperationId) ?? { rootRef: asset.rootRef, parent, assets: [] };
+        if (group.rootRef !== asset.rootRef || group.parent !== parent) throw new Error('同一媒体子操作不能跨素材目录');
         group.assets.push(native); groups.set(childOperationId, group);
+      }
+      if (new Set([...groups.values()].map((group) => group.parent)).size > 1) {
+        throw new Error('同一媒体操作不能跨归档发布目录');
       }
       for (const [operationId, group] of groups) {
         options.importTransfer?.signal?.throwIfAborted();
         const root = operation.next.project.storageBindings.find((item) => item.rootRef === group.rootRef);
         if (!root) throw new Error('媒体发布根不属于目标项目');
         const projectDir = await directory(root.folderName, true);
-        const finalDir = await directory(`${root.folderName}/imports/${operationId}`);
+        const finalDir = await directory(`${root.folderName}/${group.parent}/${operationId}`);
         if (await exists(finalDir)) {
           // 响应丢失后只核对同一 child 目录，缺项或不同字节均停止，绝不覆盖。
           const expected = group.assets.map((item) => ({ path: item.destinationPath!, bytes: item.bytes, sha256: item.sha256 }));
@@ -559,6 +568,7 @@ function createArchiveFilePort(directory: (relative: string, create?: boolean) =
           });
           if (!matchesAssetInventory(expected, actual)) throw new Error('原媒体子操作已存在但无法核实，未重发');
         } else {
+          if (group.parent !== PROJECT_ARCHIVE_ASSETS_DIRECTORY) throw new Error('旧操作的归档素材尚未发布，请重新预览后继续');
           const needed = new Set(group.assets.map((item) => item.sourceRootRef));
           const selectedRoots = sourceRoots.filter((item) => needed.has(item.rootRef));
           if (selectedRoots.length !== needed.size) throw new Error('原媒体来源根缺失，未重发');

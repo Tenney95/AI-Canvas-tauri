@@ -38,7 +38,10 @@ vi.mock('../../../src/services/pollManager', () => ({ savePendingTask: io.legacy
   resumeNativeMediaLocalDelivery: vi.fn(async () => {}) }));
 vi.mock('../../../src/services/fileService', () => ({ persistMediaUrlToProjectData: io.persist }));
 vi.mock('../../../src/services/ai/nativeMedia/nativeMediaLocalResult', () => ({ readNativeMediaLocalResult: io.readLocal,
-  captureNativeMediaLocalResult: io.captureLocal }));
+  captureNativeMediaLocalResult: io.captureLocal,
+  withNativeMediaResultStaging: (projectId: string, work: (stage: { projectId: string; directory: string }) => unknown) => work({ projectId, directory: '/staging' }),
+  inspectStagedNativeMediaResult: (stage: { projectId: string }, path: string) => io.captureLocal(stage.projectId, path),
+  publishStagedNativeMediaResult: (_stage: unknown, proof: unknown) => proof }));
 vi.mock('../../../src/services/ai/nativeMedia/nativeVolcengineRecovery', () => ({ resumeNativeVolcengineTask: io.dispatcher }));
 import { createNativeProject, saveNativeProjectView, readNativeProjectCapture, EXCHANGE, openNativeProjectDatabase, transact } from '../../../src/services/indexedDb/nativeProjectRepository';
 import { claimNativeMediaRecovery, listNativeMediaTasks, prepareNativeMediaTask, recordNativeMediaSubmission, reviewNativeMediaTask } from '../../../src/services/indexedDb/nativeMediaTaskRepository';

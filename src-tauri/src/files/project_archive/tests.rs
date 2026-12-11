@@ -461,6 +461,27 @@ fn scoped_scan_counts_current_files_without_historical_imports() {
 }
 
 #[test]
+fn scoped_scan_only_includes_selected_archive_assets_versions_and_candidates() {
+    let fixture = Fixture::new();
+    fixture.write("manuscripts/ordinary.txt", b"handwritten");
+    fixture.write("Library/ordinary.png", b"ordinary");
+    let selected = ["imports/previous/keep.txt", "archive-assets/current/keep.txt",
+        "manuscripts/episode-script-versions/keep.txt", "Library/character-visual/keep.png"]
+        .map(str::to_owned);
+    for path in &selected { fixture.write(path, b"selected"); }
+    for path in ["archive-assets/current/stale.txt", "manuscripts/episode-script-versions/stale.txt",
+        "Library/character-visual/stale.png"] {
+        fixture.write(path, b"must not be scanned");
+    }
+    let assets = inspect_assets_scoped(&fixture.0, Some(&selected), None, 6, 100).unwrap();
+    let mut expected = selected.to_vec();
+    expected.extend(["Library/ordinary.png".to_owned(), "manuscripts/ordinary.txt".to_owned()]);
+    expected.sort();
+    assert_eq!(assets.iter().map(|asset| asset.path.clone()).collect::<Vec<_>>(), expected);
+    assert!(inspect_assets_scoped(&fixture.0, Some(&["Library/ordinary.png".to_owned()]), None, 10, 100).is_err());
+}
+
+#[test]
 fn scoped_scan_only_hashes_selected_shared_media() {
     let fixture = Fixture::new();
     fixture.write("project.txt", b"own");
@@ -509,10 +530,15 @@ fn scans_keep_normal_hidden_files_but_skip_native_media_pending_recovery_materia
     fixture.write(&pending, b"unpublished recovery bytes exceeding the ordinary attachment budget");
     let resumable = format!("media/.native-media-{}.png.pending", "b".repeat(64));
     fixture.write(&resumable, b"resumable recovery material is not an attachment either");
+    let copying = format!("media/.{}.mp3.12345678-aaaa-4bbb-8ccc-123456789abc.part", "c".repeat(64));
+    fixture.write(&copying, b"an active streamed copy is not a finished generation");
+    let fallback = format!("media/.{}.png.transfer-1763448000-a2b3.part", "d".repeat(64));
+    fixture.write(&fallback, b"fallback transfer identifiers are also private");
     let ordinary = ["media/finished.png".to_owned(), "media/.ordinary.pending".to_owned(),
         "media/.native-media-short.pending".to_owned(), format!(".native-media-{}.pending", "a".repeat(64)),
         format!("media/sub/.native-media-{}.pending", "a".repeat(64)),
-        format!("media/.native-media-{}.txt.pending", "a".repeat(64))];
+        format!("media/.native-media-{}.txt.pending", "a".repeat(64)),
+        format!("media/.{}.mp3.notes.part", "c".repeat(64))];
     for path in &ordinary { fixture.write(path, b"img"); }
     let rows = inspect_assets_scoped(&fixture.0, None, None, ordinary.len(), ordinary.len() as u64 * 3).unwrap();
     let actual: HashSet<_> = rows.iter().map(|row| row.path.as_str()).collect();
@@ -647,6 +673,8 @@ fn creates_first_import_parent_and_reuses_it_without_overwriting_operations() {
     let fixture = Fixture::new();
     assert!(!fixture.0.join("imports").exists());
     let first = create_import_destination(&fixture.0, "first", filesystem_authorize).unwrap();
+    assert_eq!(first, fixture.0.join(PROJECT_ARCHIVE_ASSETS_DIRECTORY).join("first"));
+    assert!(!fixture.0.join("imports").exists());
     fs::write(first.join("keep.txt"), b"original").unwrap();
     let second = create_import_destination(&fixture.0, "second", filesystem_authorize).unwrap();
     assert!(second.is_dir());
@@ -657,13 +685,13 @@ fn creates_first_import_parent_and_reuses_it_without_overwriting_operations() {
 #[test]
 fn rejects_import_parent_files_and_existing_operation_files() {
     let fixture = Fixture::new();
-    fixture.write("imports", b"keep parent");
+    fixture.write("archive-assets", b"keep parent");
     assert!(create_import_destination(&fixture.0, "first", filesystem_authorize).is_err());
-    assert_eq!(fs::read(fixture.0.join("imports")).unwrap(), b"keep parent");
-    fs::remove_file(fixture.0.join("imports")).unwrap();
-    fixture.write("imports/first", b"keep operation");
+    assert_eq!(fs::read(fixture.0.join("archive-assets")).unwrap(), b"keep parent");
+    fs::remove_file(fixture.0.join("archive-assets")).unwrap();
+    fixture.write("archive-assets/first", b"keep operation");
     assert!(create_import_destination(&fixture.0, "first", filesystem_authorize).is_err());
-    assert_eq!(fs::read(fixture.0.join("imports/first")).unwrap(), b"keep operation");
+    assert_eq!(fs::read(fixture.0.join("archive-assets/first")).unwrap(), b"keep operation");
 }
 
 #[cfg(unix)]
@@ -673,17 +701,24 @@ fn rejects_import_parent_and_operation_links_without_touching_targets() {
     let fixture = Fixture::new();
     let other = Fixture::new();
     other.write("keep.txt", b"outside");
-    symlink(&other.0, fixture.0.join("imports")).unwrap();
-    assert!(create_import_destination(&fixture.0, "first", filesystem_authorize).is_err());
-    let selected = vec!["imports/keep.txt".to_owned()];
-    assert!(inspect_assets_scoped(&fixture.0, None, Some(&selected), 10, 100).is_err());
-    assert!(inspect_assets_scoped(&fixture.0, Some(&[]), None, 10, 100).unwrap().is_empty());
-    fs::remove_file(fixture.0.join("imports")).unwrap();
-    fs::create_dir(fixture.0.join("imports")).unwrap();
-    symlink(&other.0, fixture.0.join("imports/first")).unwrap();
-    assert!(create_import_destination(&fixture.0, "first", filesystem_authorize).is_err());
-    let selected = vec!["imports/first/keep.txt".to_owned()];
-    assert!(inspect_assets_scoped(&fixture.0, None, Some(&selected), 10, 100).is_err());
+    for directory in ["imports", PROJECT_ARCHIVE_ASSETS_DIRECTORY] {
+        let parent = fixture.0.join(directory);
+        symlink(&other.0, &parent).unwrap();
+        if directory == PROJECT_ARCHIVE_ASSETS_DIRECTORY {
+            assert!(create_import_destination(&fixture.0, "first", filesystem_authorize).is_err());
+        }
+        let selected = vec![format!("{directory}/keep.txt")];
+        assert!(inspect_assets_scoped(&fixture.0, None, Some(&selected), 10, 100).is_err());
+        assert!(inspect_assets_scoped(&fixture.0, Some(&[]), None, 10, 100).unwrap().is_empty());
+        fs::remove_file(&parent).unwrap();
+        fs::create_dir(&parent).unwrap();
+        symlink(&other.0, parent.join("first")).unwrap();
+        if directory == PROJECT_ARCHIVE_ASSETS_DIRECTORY {
+            assert!(create_import_destination(&fixture.0, "first", filesystem_authorize).is_err());
+        }
+        let selected = vec![format!("{directory}/first/keep.txt")];
+        assert!(inspect_assets_scoped(&fixture.0, None, Some(&selected), 10, 100).is_err());
+    }
     assert_eq!(fs::read(other.0.join("keep.txt")).unwrap(), b"outside");
 }
 
@@ -716,18 +751,23 @@ fn rejects_windows_import_junctions_without_touching_targets() {
     let fixture = Fixture::new();
     let other = Fixture::new();
     other.write("keep.txt", b"outside");
-    {
-        let _link = Junction::new(fixture.0.join("imports"), &other.0);
-        assert!(create_import_destination(&fixture.0, "first", filesystem_authorize).is_err());
-        let selected = vec!["imports/keep.txt".to_owned()];
-        assert!(inspect_assets_scoped(&fixture.0, None, Some(&selected), 10, 100).is_err());
-        assert!(inspect_assets_scoped(&fixture.0, Some(&[]), None, 10, 100).unwrap().is_empty());
-    }
-    fs::create_dir(fixture.0.join("imports")).unwrap();
-    {
-        let _link = Junction::new(fixture.0.join("imports/first"), &other.0);
-        assert!(create_import_destination(&fixture.0, "first", filesystem_authorize).is_err());
-        let selected = vec!["imports/first/keep.txt".to_owned()];
+    for directory in ["imports", PROJECT_ARCHIVE_ASSETS_DIRECTORY] {
+        let parent = fixture.0.join(directory);
+        {
+            let _link = Junction::new(parent.clone(), &other.0);
+            if directory == PROJECT_ARCHIVE_ASSETS_DIRECTORY {
+                assert!(create_import_destination(&fixture.0, "first", filesystem_authorize).is_err());
+            }
+            let selected = vec![format!("{directory}/keep.txt")];
+            assert!(inspect_assets_scoped(&fixture.0, None, Some(&selected), 10, 100).is_err());
+            assert!(inspect_assets_scoped(&fixture.0, Some(&[]), None, 10, 100).unwrap().is_empty());
+        }
+        fs::create_dir(&parent).unwrap();
+        let _link = Junction::new(parent.join("first"), &other.0);
+        if directory == PROJECT_ARCHIVE_ASSETS_DIRECTORY {
+            assert!(create_import_destination(&fixture.0, "first", filesystem_authorize).is_err());
+        }
+        let selected = vec![format!("{directory}/first/keep.txt")];
         assert!(inspect_assets_scoped(&fixture.0, None, Some(&selected), 10, 100).is_err());
     }
     assert_eq!(fs::read(other.0.join("keep.txt")).unwrap(), b"outside");

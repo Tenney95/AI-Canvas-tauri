@@ -29,6 +29,7 @@ import { throwProjectImportCommitFailure } from './projectImportOutcome';
 import { resumeProjectImportOperation, verifyPreparedProjectImportMedia } from './projectImportResumeService';
 import { assertLegacyProjectArchiveRoots } from './projectArchiveRoots';
 import type { NativeProjectImportTransfer } from './nativeProjectImportTransfer';
+import { PROJECT_ARCHIVE_ASSETS_DIRECTORY } from '../../utils/projectArchivePaths';
 export { resumeProjectImportOperation };
 
 /** 接收端重建本机令牌；可交换语义不含该令牌，旧候选还受 exchangeEpoch 约束。 */
@@ -398,18 +399,19 @@ async function freezeRecovery(capture: ExchangeCapture, records: ProjectSaveData
   preview?: ProjectImportPreview) {
   const previous = preview && recoveryCopyIds.get(preview);
   const operationId = previous ?? crypto.randomUUID(), paths = new Map<string, string>();
+  const publication = `${PROJECT_ARCHIVE_ASSETS_DIRECTORY}/${operationId}`;
   if (preview) recoveryCopyIds.set(preview, operationId);
   const mediaById = indexArchiveItemsBy(capture.snapshot.media, (item) => item.id);
   const assets = capture.snapshot.entities.filter((item) => item.kind === 'file').map((entity) => {
     const descriptor = mediaById.get(entity.data.mediaId as string)!;
     const path = capture.files.get(entity.id)!;
     const destinationPath = `${entity.id}/${safeExchangePath(String(entity.data.name ?? path.split('/').pop()))}`;
-    paths.set(entity.id, `imports/${operationId}/${destinationPath}`);
+    paths.set(entity.id, `${publication}/${destinationPath}`);
     return { path, destinationPath, bytes: descriptor.bytes, sha256: descriptor.sha256 };
   });
-  const frozen = assets.map((asset) => ({ path: `imports/${operationId}/${asset.destinationPath}`, bytes: asset.bytes, sha256: asset.sha256 }));
+  const frozen = assets.map((asset) => ({ path: `${publication}/${asset.destinationPath}`, bytes: asset.bytes, sha256: asset.sha256 }));
   options.signal?.throwIfAborted();
-  if (previous && await exists(files.joinPath(directory, 'imports', previous))) {
+  if (previous && await exists(files.joinPath(directory, publication))) {
     await verifyPreparedProjectImportMedia(directory, frozen);
   } else {
     options.onTransfer?.(operationId);
@@ -490,7 +492,7 @@ async function applyPreparedProjectImport(session: PreparedProjectImport, previe
     const digest = archivePath && assetsByPath.get(archivePath);
     if (!archivePath || !digest) throw new Error('对方素材不完整，不能应用更新');
     const destinationPath = `${entity.id}/${safeExchangePath(typeof entity.data.name === 'string' ? entity.data.name : archivePath.split('/').pop()!)}`;
-    incomingAssets.push({ ...digest, destinationPath }); paths.set(entity.id, `imports/${operationId}/${destinationPath}`);
+    incomingAssets.push({ ...digest, destinationPath }); paths.set(entity.id, `${PROJECT_ARCHIVE_ASSETS_DIRECTORY}/${operationId}/${destinationPath}`);
   }
   if (preview && !configValuesEqual(preview.expectedRecords, await readProjectImportScope(ownerId))) throw new Error('项目在预览后发生变化，请重新对比');
   if (!preview) await beginProjectImportOperation(operationId, ownerId, session.stagingProjectId, session.stagingFolder);

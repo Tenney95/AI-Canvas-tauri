@@ -11,6 +11,7 @@ import { openDB, STORE_PROJECTS, STORE_PROJECT_SUMMARIES, STORE_METADATA, STORE_
 import { withLegacyProjectWrite } from './legacyProjectWriteGuard';
 import { sha256BytesHex } from '../mediaDataUrl';
 import { projectTransferWriteTransaction } from './projectTransferTransaction';
+import { PROJECT_ARCHIVE_ASSETS_DIRECTORY } from '../../utils/projectArchivePaths';
 
 const RECOVERY_PREFIX = 'project-import-recovery:';
 
@@ -258,7 +259,7 @@ export interface LegacyProjectImportPrepared {
   media: {
     mode: 'publish' | 'already-ready';
     targetFolder: string;
-    /** 源路径相对 journal.stagingFolder；目的路径相对 imports/原operation。 */
+    /** 源路径相对 journal.stagingFolder；目的路径相对本次发布目录，完整相对路径保存在 required。 */
     assets: Array<ArchiveAssetDigest & { destinationPath: string }>;
     /** 最终项目目录内全部保留文件及恢复点文件，恢复时不能只验证新增文件。 */
     required: ArchiveAssetDigest[];
@@ -345,7 +346,7 @@ export async function savePreparedProjectImportOperation(operationId: string,
   const matches = (path: string, asset: { bytes: number; sha256: string }) => {
     const value = required.get(path); return !!value && value.bytes === asset.bytes && value.sha256 === asset.sha256;
   };
-  if (media.assets.some((asset) => !matches(`imports/${operationId}/${asset.destinationPath}`, asset))
+  if (media.assets.some((asset) => !matches(`${PROJECT_ARCHIVE_ASSETS_DIRECTORY}/${operationId}/${asset.destinationPath}`, asset))
     || commit.recoveryAssets?.some((asset) => !matches(asset.path, asset))) throw new Error('原导入最终媒体清单不完整');
   if (commit.state) {
     const head = commit.revisions.find((revision) => revision.revisionId === commit.state!.headRevisionId);

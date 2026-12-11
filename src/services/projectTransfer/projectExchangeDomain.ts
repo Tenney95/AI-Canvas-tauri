@@ -1,4 +1,5 @@
 /** 归档业务适配：持久化记录与跨设备快照之间的唯一转换入口。 */
+import { isReferenceOnlyProjectAssetPath } from '../../utils/projectArchivePaths';
 import type { ProjectSaveData } from '../storageService';
 import type { ProjectExchangeEntity, ProjectExchangeEntityKind, ProjectExchangeIdentity, ProjectExchangeMedia,
   ProjectExchangeObject, ProjectExchangeReference, ProjectExchangeSnapshot, ProjectExchangeState, ProjectExchangeValue } from '../../types/projectExchange';
@@ -484,7 +485,7 @@ export function captureExchangeSnapshot(records: readonly ProjectSaveData[], ass
   // 项目文件资产包含未被节点引用的原稿与附件；失败发布的孤儿 imports 目录不纳入新基线。
   for (const path of byPath.keys()) {
     const known = identities.find((item) => item.kind === 'file' && item.localId === path);
-    if (/^imports\//i.test(path) && !known) continue;
+    if (isReferenceOnlyProjectAssetPath(path) && !known) continue;
     if (known && previousSnapshot && !previousSnapshot.entities.some((item) => item.kind === 'file' && item.id === known.id) && !files.has(known.id)) continue;
     fileToken(path);
   }

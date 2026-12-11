@@ -1,5 +1,6 @@
 /** 新项目更新的隔离来源与独立原生归档备份；不读写旧项目。 */
 import { invoke } from '@tauri-apps/api/core';
+import { PROJECT_ARCHIVE_ASSETS_DIRECTORIES, PROJECT_ARCHIVE_ASSETS_DIRECTORY, isNativeProjectUpdateSourceRef } from '../utils/projectArchivePaths';
 import { exists, mkdir, readDir, remove } from '@tauri-apps/plugin-fs';
 import * as files from './fileService';
 import { captureNativeProjectArchive, materializeNativeArchiveGlobalAssets, verifyNativeGlobalRecoverySources, type NativeGlobalRecoveryFile } from './projectTransfer/nativeProjectArchiveService';
@@ -42,7 +43,7 @@ export function cleanupFinalizedNativeProjectUpdateSource(operation: NativeProje
     || operation.sessionId !== 'native-project' || operation.generation !== 1 || operation.phase !== 'finalized'
     || !['update-existing', 'restore-content'].includes(operation.mode) || operation.id !== operationId
     || operation.targetProjectId !== projectId || operation.next?.project?.id !== projectId || operation.committedToken !== operationId
-    || sourceRef !== `imports/native-update-${operationId}` || mediaPublicationRef !== `media_v1_${operationId}`
+    || !isNativeProjectUpdateSourceRef(sourceRef, operationId) || mediaPublicationRef !== `media_v1_${operationId}`
     || !Array.isArray(sourceFiles)) return Promise.resolve();
   const running = updateSourceCleanups.get(operationId);
   if (running) return running;
@@ -52,7 +53,7 @@ export function cleanupFinalizedNativeProjectUpdateSource(operation: NativeProje
     const directory = files.joinPath(base, sourceRef);
     if (!await exists(directory)) return;
     await assertPlainArchiveSource(base, true);
-    await assertPlainArchiveSource(files.joinPath(base, 'imports'), true);
+    await assertPlainArchiveSource(files.joinPath(base, sourceRef.split('/')[0]), true);
     const { readNativeProjectContent } = await import('./indexedDb/nativeProjectRepository');
     if (!await readNativeProjectContent(projectId)) return;
     const root = await invoke<string>('resolve_native_project_media_root', { projectId });
@@ -67,16 +68,18 @@ export function cleanupFinalizedNativeProjectUpdateSource(operation: NativeProje
 }
 
 export async function cleanupFinalizedNativeProjectUpdateSources(base: string): Promise<void> {
-  const parent = files.joinPath(base, 'imports');
-  if (!await exists(parent)) return;
-  await assertPlainArchiveSource(base, true);
-  await assertPlainArchiveSource(parent, true);
   const { readNativeProjectUpdate } = await import('./indexedDb/nativeProjectRepository');
-  for (const entry of await readDir(parent)) {
-    const operationId = entry.isDirectory && !entry.isSymlink ? nativeUpdateSourceName.exec(entry.name)?.[1] : undefined;
-    if (!operationId) continue;
-    const operation = await readNativeProjectUpdate(operationId).catch(() => null);
-    if (operation) await cleanupFinalizedNativeProjectUpdateSource(operation, base);
+  for (const name of PROJECT_ARCHIVE_ASSETS_DIRECTORIES) {
+    const parent = files.joinPath(base, name);
+    if (!await exists(parent)) continue;
+    await assertPlainArchiveSource(base, true);
+    await assertPlainArchiveSource(parent, true);
+    for (const entry of await readDir(parent)) {
+      const operationId = entry.isDirectory && !entry.isSymlink ? nativeUpdateSourceName.exec(entry.name)?.[1] : undefined;
+      if (!operationId) continue;
+      const operation = await readNativeProjectUpdate(operationId).catch(() => null);
+      if (operation?.sourceRef === `${name}/${entry.name}`) await cleanupFinalizedNativeProjectUpdateSource(operation, base);
+    }
   }
 }
 
@@ -177,7 +180,7 @@ export async function withStagedNativeUpdateSource(source: ValidatedProjectArchi
   if (!validId(operationId) || !sourceDirectory) throw new Error('更新来源不可用，请重新预览');
   const base = await files.getBaseDir(); if (!base) throw new Error('更新暂存目录不可用');
   const stagedOperation = `native-update-${operationId}`;
-  const sourceRef = `imports/${stagedOperation}`, directory = files.joinPath(base, sourceRef);
+  const sourceRef = `${PROJECT_ARCHIVE_ASSETS_DIRECTORY}/${stagedOperation}`, directory = files.joinPath(base, sourceRef);
   const assets = source.assets.map(({ path, bytes, sha256 }) => ({ path, bytes, sha256 }));
   const retryCleanup = interruptedUnregisteredCleanups.get(operationId);
   if (retryCleanup) {

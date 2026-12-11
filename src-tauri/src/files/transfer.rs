@@ -730,6 +730,13 @@ fn reusable_project_media(
     })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExpectedCopyContent {
+    bytes: u64,
+    sha256: String,
+}
+
 #[tauri::command]
 pub async fn copy_file_streamed(
     app: AppHandle,
@@ -738,12 +745,22 @@ pub async fn copy_file_streamed(
     source_path: String,
     destination_path: String,
     reuse_root: Option<String>,
+    expected_content: Option<ExpectedCopyContent>,
 ) -> Result<FileTransferResult, String> {
     ensure_trusted_caller(&webview)?;
     // 源文件必须是用户显式给过的（对话框选中、拖入、已登记的素材目录），
     // 否则本命令等于把任意文件搬进项目目录，再经 asset 协议读走。
     let source = authorize_path(&app, &source_path, PathAccess::Read)?;
     let destination = authorize_path(&app, &destination_path, PathAccess::Write)?;
+
+    if expected_content.as_ref().is_some_and(|expected| {
+        reuse_root.is_some()
+            || expected.bytes == 0
+            || expected.sha256.len() != 64
+            || !expected.sha256.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    }) {
+        return Err("复制文件的内容校验信息无效".into());
+    }
 
     if let Some(root) = reuse_root {
         let root = authorize_path(&app, &root, PathAccess::Read)?;
@@ -762,6 +779,14 @@ pub async fn copy_file_streamed(
         let total_bytes = fs::metadata(&source)
             .map_err(|e| format!("读取源文件信息失败: {e}"))?
             .len();
+        if let Some(expected) = &expected_content {
+            if total_bytes != expected.bytes
+                || crate::path_policy::authorize_existing_plain_file(&app, &source_path)? != source
+                || authorize_path(&app, &destination_path, PathAccess::Write)? != destination
+            {
+                return Err("待复制文件的字节数或路径已变化".into());
+            }
+        }
         let mut input = File::open(&source).map_err(|e| format!("打开源文件失败: {e}"))?;
         let transferred = stream_to_file(
             &task_id_for_worker,
@@ -772,7 +797,17 @@ pub async fn copy_file_streamed(
             None,
             || is_cancelled(&task_id_for_worker),
             |bytes| emit_transfer_progress(&app, &task_id_for_worker, bytes, Some(total_bytes)),
-            |_| Ok(()),
+            |temp| {
+                if let Some(expected) = &expected_content {
+                    if crate::path_policy::authorize_existing_plain_file(&app, &temp.to_string_lossy())? != temp
+                        || file_digest(temp, || is_cancelled(&task_id_for_worker))? != expected.sha256
+                        || authorize_path(&app, &destination_path, PathAccess::Write)? != destination
+                    {
+                        return Err("复制文件的内容或目标目录已变化，未发布文件".into());
+                    }
+                }
+                Ok(())
+            },
         )?;
         Ok(FileTransferResult {
             path: destination.to_string_lossy().into_owned(),

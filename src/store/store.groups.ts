@@ -1,6 +1,7 @@
 /**
  * Group slice — visual node grouping on canvas
  */
+import { isProjectArchiveAssetsDirectory } from '../utils/projectArchivePaths';
 import { t } from '../i18n';
 
 import type { StateCreator } from 'zustand';
@@ -176,7 +177,7 @@ async function relocateGroupedFiles(projectId: string, projectDir: string, guard
       // 旧项目的同画布共享引用先拆副本；新项目的素材还可能被其他画布和恢复点引用。
       const shared = !native && (ownersByPath.get(key(path))?.size ?? 0) > 1;
       const folder = node.parentId ? folderByGroupId.get(node.parentId) ?? null : null;
-      if (native && folder && /^(?:roots|imports|media)$/i.test(folder)) continue;
+      if (native && folder && (isProjectArchiveAssetsDirectory(folder) || /^(?:roots|media)$/i.test(folder))) continue;
       const normalized = key(stripVerbatimPrefix(path));
       if (!normalized.startsWith(`${root}/`)) continue;
       const relativePath = normalized.slice(root.length + 1);

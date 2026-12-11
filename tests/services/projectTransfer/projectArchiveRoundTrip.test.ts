@@ -10,6 +10,7 @@ import type { PreparedProjectImport } from '../../../src/services/projectTransfe
 import type { ProjectArchiveChatPayload } from '../../../src/services/projectTransfer/projectTransferService';
 import type { ProjectExchangeBundle } from '../../../src/types/projectExchange';
 import type { AppState } from '../../../src/store/useAppStore';
+import { isReferenceOnlyProjectAssetPath, PROJECT_ARCHIVE_ASSETS_DIRECTORY } from '../../../src/utils/projectArchivePaths';
 
 interface MemoryArchive { entries: ProjectArchiveTextEntry[]; files: Array<{ path: string; bytes: Uint8Array }> }
 const native = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn(), save: vi.fn(),
@@ -66,7 +67,7 @@ beforeEach(async () => {
   native.invoke.mockImplementation(async (command: string, input: NativeInput) => {
     if (command === 'inspect_project_archive_assets') return filesUnder(input.assetsDir!).filter(({ path }) =>
       input.selectedPaths !== undefined ? input.selectedPaths.includes(path)
-        : !/^imports\//i.test(path) || input.includeImportPaths === undefined || input.includeImportPaths.includes(path))
+        : !isReferenceOnlyProjectAssetPath(path) || input.includeImportPaths === undefined || input.includeImportPaths.includes(path))
       .map(({ path, bytes }) => digest(path, bytes));
     if (command === 'pack_project_archive') {
       if (native.archives.has(input.outputPath!)) throw new Error('project-archive-output-occupied');
@@ -90,7 +91,7 @@ beforeEach(async () => {
         assetBytes: archive.files.reduce((sum, file) => sum + file.bytes.length, 0) };
     }
     if (command === 'publish_project_import_assets') {
-      const destination = `${input.projectDir}/imports/${input.operationId}`;
+      const destination = `${input.projectDir}/${PROJECT_ARCHIVE_ASSETS_DIRECTORY}/${input.operationId}`;
       expect(native.directories.has(destination)).toBe(false); native.directories.add(destination);
       for (const asset of input.assets!) {
         const bytes = native.files.get(`${input.stagingDir}/${asset.path}`); expect(bytes).toBeDefined();
@@ -241,12 +242,14 @@ it.each([false, true])('真实导出→预览→入库→保存重开→再次�
   expect(restored.dramaAssets?.characters[0].voiceClips?.[0].audioUrl).toBe('https://example.invalid/global-voice.wav');
 });
 
-it('当前 Imports 素材跨两次真实导出，未引用历史副本不进包', async () => {
+it('旧 Imports 素材读入后发布到新目录，跨两次导出时排除未引用历史副本', async () => {
   const context = await runtime(), owner = project();
   owner.nodes = [{ id: 'image', type: 'source-image', data: { type: 'source-image', relativePath: 'Imports/current.png' } }];
   await seed(context, [owner], [{ path: 'Imports/current.png', text: 'current image' }, { path: 'imports/history/old.png', text: 'private old image' }]);
   const result = await roundTrip(context, [owner]);
   expect(result.archive.files.map((file) => file.path)).toEqual(['Imports/current.png']);
+  expect(result.state.identities.filter((item) => item.kind === 'file').map((item) => item.localId))
+    .toEqual([expect.stringMatching(/^archive-assets\//)]);
   expect(result.returned.files).toHaveLength(1);
 });
 

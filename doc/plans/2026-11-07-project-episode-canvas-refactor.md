@@ -1445,3 +1445,11 @@ v4 导出与独立副本只收录已接受、仍被引用的共享同步文件�
 验收使用隔离项目。从普通图片节点生成单图和多候选，检查节点标题、文件格式、同名避让以及 `imports/` 中没有本轮原图副本。画布打开时在 Windows 资源管理器改名，再关闭画布改名后重开，检查节点引用、文件名、生成历史和导出导入。后缀大小写变化应同步实际拼写。旧名被不同内容占用，或目录里出现多个相同摘要候选时，应停止自动关联。另需核对原任务续查、视频成片与旧摘要文件。仓库根目录可运行 `npx vitest run tests/hooks/useReferencedImageWatcher.test.ts tests/services/nativeMedia/nativeBuiltinImageTask.test.ts tests/services/nativeMedia/nativeMediaLocalResult.test.ts tests/services/nativeMedia/nativeImageBatchRepository.test.ts tests/services/nativeMedia/nativeOutputHistorySync.test.ts tests/services/fileServiceDownload.test.ts tests/services/storageServiceProjectLoad.test.ts tests/services/projectTransfer/projectModelArchiveNativePort.test.ts tests/components/nodeMediaRename.test.ts`。
 
 本次未运行测试、构建或实机生图。批次在个别候选写入后、完整集合登记前中断时，既有流程会保留已写文件。源码回滚不清理或迁移磁盘文件，已有根目录图片回执须用理解该身份的版本读取。
+
+### 22.30 停止向旧导入目录发布新文件
+
+2026-12-11。项目包合并在 `85a04567`（2026-10-31）首次使用 `imports/<操作ID>`，按操作隔离素材，防止覆盖并支持原操作续接。`43c9de97`（2026-11-09）复用该发布器，把下载结果另复制到 `imports/retained-<SHA-256>/`，使中断任务能按摘要复核候选并离线回填。
+
+新生成按既有命名原件合同直接存一份。需要摘要路径的媒体在独立暂存核验后发布到 `media/`。稿件版本写入 `manuscripts/episode-script-versions/`，本地角色候选写入 `Library/character-visual/`。新项目包发布、更新暂存和受控备份副本使用 `archive-assets/`。已保存的相对路径继续读取，归档扫描继续按引用纳入旧目录及受控子目录。
+
+验收覆盖新生成、稿件重复保存、角色候选、项目包导入与更新、已发布操作的恢复，以及旧项目和旧归档的读取。旧操作冻结到 `imports/` 且素材尚未发布时需重新预览。旧格式项目按原始相对路径精确恢复，包内已有路径作为历史内容随包恢复。回退代码前应先保留新格式项目与其归档，新发布的路径须由识别该目录的版本读取。本次未运行测试或桌面验收。

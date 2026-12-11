@@ -1,4 +1,5 @@
 /** 新项目归档的读取、内容转换和导出快照构造。 */
+import { PROJECT_ARCHIVE_ASSETS_DIRECTORY } from '../../utils/projectArchivePaths';
 import type { ProjectExchangeMedia, ProjectExchangeObject, ProjectExchangeState } from '../../types/projectExchange';
 import type { ProjectArchiveBusinessV4, ProjectArchiveChatMediaV4, ProjectArchivePayloadV4, ProjectArchiveHistoryV4, ValidatedProjectArchiveV4,
   ProjectExchangeSnapshotV2, ProjectArchiveFileV4 } from '../../types/projectArchiveV4';
@@ -460,7 +461,7 @@ export async function materializeProjectModelArchiveBusiness(business: ProjectAr
     const descriptor = descriptors.get(file.mediaId)!;
     const key = fileKey(file), before = availableFiles.get(key), previous = previousBindings.get(key);
     const localRelativePath = before?.mediaId === file.mediaId && previous ? previous.localRelativePath
-      : `imports/${publicationPrefix}-root-${rootIndices.get(root(file.rootRef)) ?? -1}/${safeExchangePath(file.relativePath)}`;
+      : `${PROJECT_ARCHIVE_ASSETS_DIRECTORY}/${publicationPrefix}-root-${rootIndices.get(root(file.rootRef)) ?? -1}/${safeExchangePath(file.relativePath)}`;
     fileBindings.push({ id: file.id, rootRef: file.rootRef, relativePath: file.relativePath, localRelativePath });
     if (!previous || localRelativePath !== previous.localRelativePath) media.push({ rootRef: root(file.rootRef), relativePath: localRelativePath,
       bytes: descriptor.bytes, sha256: descriptor.sha256 });

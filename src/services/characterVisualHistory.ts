@@ -4,6 +4,7 @@ import type { CharacterImageTaskRecovery } from '../types/media';
 import { getRelativeAssetPath, resolveIndexedAssetPath } from './fs/assetIndex';
 import { joinPath } from './fs/core';
 import { openDB, STORE_METADATA } from './indexedDb/schema';
+import { LEGACY_PROJECT_ARCHIVE_ASSETS_DIRECTORY, PROJECT_CHARACTER_VISUAL_DIRECTORY } from '../utils/projectArchivePaths';
 
 export interface StoredCharacterVisualCandidate {
   id: string;
@@ -30,6 +31,8 @@ export interface StoredCharacterVisualRun extends Omit<CharacterVisualRun, 'id' 
 const HISTORY_PREFIX = 'character-visual-run-v1:';
 const operationIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const legacyCandidateName = /^Library\/character-visual-[0-9a-f-]{36}-\d+\.(?:png|jpg|webp|gif|svg)$/;
+const nativeCandidateFolder = PROJECT_CHARACTER_VISUAL_DIRECTORY;
+const legacyNativeCandidateFolder = `${LEGACY_PROJECT_ARCHIVE_ASSETS_DIRECTORY}/character-visual`;
 
 export const characterVisualOperations = new Set<CharacterVisualRun['operation']>(['appearance', 'turnaround', 'edit']);
 export const isSafeCharacterVisualId = (id: string | undefined) => Boolean(id && /^[A-Za-z0-9_.-]{1,256}$/.test(id));
@@ -61,15 +64,17 @@ export function readCharacterVisualRows<T>(prefix: string, visit: (row: StoredCh
 }
 
 export function characterVisualCandidateFolder(row: StoredCharacterVisualRun): string {
-  return row.target.scope === 'global' ? row.operationId : row.nativeLocal ? 'imports/character-visual' : 'Library';
+  return row.target.scope === 'global' ? row.operationId : row.nativeLocal ? nativeCandidateFolder : 'Library';
 }
 
 export function matchesOriginalCharacterVisualCandidatePath(row: StoredCharacterVisualRun, candidate: StoredCharacterVisualCandidate): boolean {
   const folder = characterVisualCandidateFolder(row);
   const stem = row.target.scope === 'global' ? candidate.id : `character-visual-${candidate.id}`;
   const extension = candidate.relativePath.split('.').at(-1);
+  const fileName = `${stem}.${extension}`;
   return !!extension && ['png', 'jpg', 'webp', 'gif', 'svg'].includes(extension) && /^\d+$/.test(candidate.id.slice(row.operationId.length + 1))
-    && candidate.id.startsWith(`${row.operationId}-`) && candidate.relativePath === `${folder}/${stem}.${extension}`;
+    && candidate.id.startsWith(`${row.operationId}-`) && (candidate.relativePath === `${folder}/${fileName}`
+      || (row.target.scope === 'project' && row.nativeLocal === true && candidate.relativePath === `${legacyNativeCandidateFolder}/${fileName}`));
 }
 
 export function isLegacyCharacterVisualCandidatePath(path: string): boolean {

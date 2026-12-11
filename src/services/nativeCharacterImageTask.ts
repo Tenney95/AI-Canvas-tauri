@@ -1,5 +1,4 @@
 /** 角色工作台的原生同步生图回执，归作品与角色草稿，不写画布。 */
-import { remove } from '@tauri-apps/plugin-fs';
 import type { BatchImageResult, MediaDownloadAccess } from '../types/aiTypes';
 import type { NativeMediaLocalResult } from '../types/media';
 import type { ProjectRecord } from '../types/project';
@@ -14,7 +13,8 @@ import { EXCHANGE, REVISIONS, ROOTS, TRANSFER, assertNoPendingNativeSharedSync, 
   isNativeProjectId, openNativeProjectDatabase, transact } from './indexedDb/nativeProjectRepository';
 import { sha256BytesHex } from './mediaDataUrl';
 import { isNativeMediaContentPath } from './ai/nativeMedia/nativeMediaContentPath';
-import { captureNativeMediaLocalResult, readNativeMediaLocalResult } from './ai/nativeMedia/nativeMediaLocalResult';
+import { inspectStagedNativeMediaResult, publishStagedNativeMediaResult, readNativeMediaLocalResult,
+  withNativeMediaResultStaging } from './ai/nativeMedia/nativeMediaLocalResult';
 import { projectModelSourceToken } from './projectModelComparisonMaterial';
 
 const PREFIX = 'character-image-task:';
@@ -324,19 +324,21 @@ export async function runNativeCharacterImageTask(input: {
     if (!sent || !urls.length || urls.length > MAX_CHARACTER_OUTPUTS) {
       throw new Error('角色生图未返回可保存的图片结果');
     }
-    const root = await getProjectDataDir(ownerProjectId);
-    if (!root) throw invalid();
     let failedSaves = 0;
     for (const url of urls) {
-      let image: Awaited<ReturnType<typeof saveCharacterVisualResult>>;
-      try { image = await saveCharacterVisualResult(url, root, `character-image-${operationId}-${crypto.randomUUID().slice(0, 8)}`, input.mediaDownloadAccess); }
-      catch { failedSaves++; continue; }
-      const file = await captureNativeMediaLocalResult(ownerProjectId, image.filePath);
+      const candidate = await withNativeMediaResultStaging(ownerProjectId, async (stage) => {
+        const image = await saveCharacterVisualResult(url, stage.directory, 'character-image', input.mediaDownloadAccess).catch(() => undefined);
+        if (!image) return undefined;
+        const staged = await inspectStagedNativeMediaResult(stage, image.filePath);
+        const file = await publishStagedNativeMediaResult(stage, staged);
+        return { file, width: image.width, height: image.height };
+      });
+      if (!candidate) { failedSaves++; continue; }
+      const { file, width, height } = candidate;
       if (!row.outputs.some((output) => output.sha256 === file.sha256)) {
         const ordinal = row.outputs.reduce((next, output) => Math.max(next, output.index + 1), 0);
-        row = await changeReceipt(row, { outputs: [...row.outputs, { ...file, width: image.width, height: image.height, index: ordinal }] });
+        row = await changeReceipt(row, { outputs: [...row.outputs, { ...file, width, height, index: ordinal }] });
       }
-      if (image.filePath !== joinPath(root, file.relativePath)) await remove(image.filePath).catch(() => undefined);
     }
     if (!row.outputs.length) throw new Error('角色生图候选未完整保存');
     if (failedSaves || urls.incomplete) throw new Error('部分角色图片尚未保存，可从原任务继续查询');

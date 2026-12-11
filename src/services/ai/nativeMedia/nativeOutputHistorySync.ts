@@ -1,4 +1,5 @@
 /** 新库耐久输出历史到既有历史视图的可重放投影，不修改媒体任务或生成权限。 */
+import { isProjectArchiveAssetPath } from '../../../utils/projectArchivePaths';
 import { getUnprojectedNativeOutputHistory, putNativeOutputHistoryEntries } from '../../indexedDbService';
 import { readNativeOutputHistoryTarget, isNativeCanvasId } from '../../indexedDb/nativeProjectRepository';
 import { readNativeOutputHistory, type NativeOutputHistoryProjection } from '../../indexedDb/nativeOutputHistory';
@@ -44,7 +45,7 @@ export function syncNativeOutputHistory(canvasId: string): Promise<void> {
           media = await display(candidate.rootRef, candidate);
         } else {
           // 旧导入产物由归档映射提供摘要，不能要求其路径仍是生成时的摘要目录。
-          if (!candidate.relativePath.startsWith('imports/') || safeExchangePath(candidate.relativePath) !== candidate.relativePath) continue;
+          if (!isProjectArchiveAssetPath(candidate.relativePath) || safeExchangePath(candidate.relativePath) !== candidate.relativePath) continue;
           const directory = await display.directory(candidate.rootRef);
           const files = await invoke<Array<{ path: string; bytes: number; sha256: string }>>('inspect_project_archive_assets', {
             assetsDir: directory, selectedPaths: [candidate.relativePath],

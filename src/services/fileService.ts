@@ -97,6 +97,13 @@ export interface NodeOutputDownloadProgress {
   phase: 'downloading' | 'saving';
 }
 
+/** 本轮生成专用的应用内暂存目录，交付后只保留核验过的项目文件。 */
+export interface NativeMediaResultStaging {
+  projectId: string;
+  directory: string;
+  rememberFile: (path: string) => Promise<void>;
+}
+
 export interface FileTransferOptions {
   /** 批量导入的独占新文件在画布提交后交付，复用已有文件时不登记。 */
   staging?: ProjectFileStaging;
@@ -106,6 +113,7 @@ export interface FileTransferOptions {
   mediaDownloadAccess?: import('../types/aiTypes').MediaDownloadAccess;
   namedRootImage?: boolean;
   namedRootVideo?: boolean;
+  nativeResultStaging?: NativeMediaResultStaging;
   /** 创作资产集中放到项目的 Library 文件夹。 */
   projectSubdirectory?: 'Library';
   signal?: AbortSignal;
@@ -192,6 +200,9 @@ async function runNativeFileTransfer<T = NativeFileTransferResult>(
     await options?.assertCurrent?.();
     if (options?.signal?.aborted) throw new DOMException('File transfer aborted', 'AbortError');
     const result = await invoke<T>(command, { taskId, ...args });
+    if (options?.nativeResultStaging && typeof args.destinationPath === 'string') {
+      await options.nativeResultStaging.rememberFile(args.destinationPath);
+    }
     await options?.assertCurrent?.();
     return result;
   } finally {
@@ -204,10 +215,11 @@ async function runNativeFileTransfer<T = NativeFileTransferResult>(
 export async function copyLocalFileStreamed(
   sourcePath: string,
   destinationPath: string,
-  options?: FileTransferOptions,
+  options?: FileTransferOptions & { expectedContent?: { bytes: number; sha256: string } },
 ): Promise<{ path: string; totalBytes: number }> {
   if (!isTauriEnv()) throw new Error('文件复制仅支持桌面应用');
-  const result = await runNativeFileTransfer('copy_file_streamed', { sourcePath, destinationPath }, options);
+  const result = await runNativeFileTransfer('copy_file_streamed', { sourcePath, destinationPath,
+    ...(options?.expectedContent ? { expectedContent: options.expectedContent } : {}) }, options);
   return { path: stripVerbatimPrefix(result.path), totalBytes: result.totalBytes };
 }
 
@@ -359,6 +371,7 @@ async function saveProjectBytes(
   signal?: AbortSignal,
   assertCurrent?: () => void | Promise<void>,
   staging?: ProjectFileStaging,
+  nativeResultStaging?: NativeMediaResultStaging,
 ): Promise<string> {
   const save = async () => {
     throwIfMediaReadAborted(signal);
@@ -427,6 +440,7 @@ async function saveProjectBytes(
         } finally { await file.close(); }
       });
     } else await writeFile(destPath, bytes, { createNew: true });
+    await nativeResultStaging?.rememberFile(destPath);
     await assertCurrent?.();
     notifyProjectDiskChanged();
     return destPath;
@@ -510,12 +524,12 @@ export async function saveDataUrlToProjectData(
   dataUrl: string,
   projectId: string,
   fileName: string,
-  options: Pick<FileTransferOptions, 'deduplicateByContent' | 'throwOnError' | 'assertCurrent' | 'staging'> = {},
+  options: Pick<FileTransferOptions, 'deduplicateByContent' | 'throwOnError' | 'assertCurrent' | 'staging' | 'nativeResultStaging'> = {},
 ): Promise<{ filePath: string; assetUrl: string } | null> {
   if (!isTauriEnv()) return null;
   await options.assertCurrent?.();
 
-  const dataDir = await ensureProjectDataDir(projectId, { throwOnError: options.throwOnError });
+  const dataDir = await mediaWriteDirectory(projectId, options);
   await options.assertCurrent?.();
   if (!dataDir) return null;
 
@@ -528,7 +542,8 @@ export async function saveDataUrlToProjectData(
       label: fileName,
     });
 
-    const destPath = await saveProjectBytes(dataDir, fileName, bytes, options.deduplicateByContent, undefined, options.assertCurrent, options.staging);
+    const destPath = await saveProjectBytes(dataDir, fileName, bytes, options.deduplicateByContent, undefined,
+      options.assertCurrent, options.staging, options.nativeResultStaging);
 
     const convertFileSrc = await getConvertFileSrc();
     const assetUrl = convertFileSrc ? convertFileSrc(destPath) : '';
@@ -549,19 +564,19 @@ export async function saveBinaryToProjectData(
   data: Uint8Array,
   projectId: string,
   fileName: string,
-  options: Pick<FileTransferOptions, 'throwOnError' | 'assertCurrent' | 'staging'> = {},
+  options: Pick<FileTransferOptions, 'throwOnError' | 'assertCurrent' | 'staging' | 'nativeResultStaging'> = {},
 ): Promise<{ filePath: string; assetUrl: string } | null> {
   if (!isTauriEnv()) return null;
   await options.assertCurrent?.();
 
-  const dataDir = await ensureProjectDataDir(projectId, { throwOnError: options.throwOnError });
+  const dataDir = await mediaWriteDirectory(projectId, options);
   await options.assertCurrent?.();
   if (!dataDir) return null;
 
   let destPath: string;
   try {
-    if (options.staging) {
-      destPath = await saveProjectBytes(dataDir, fileName, data, false, undefined, options.assertCurrent, options.staging);
+    if (options.staging || options.nativeResultStaging) {
+      destPath = await saveProjectBytes(dataDir, fileName, data, false, undefined, options.assertCurrent, options.staging, options.nativeResultStaging);
     } else {
       destPath = await resolveUniqueDestPath(dataDir, fileName, true);
       await options.assertCurrent?.();
@@ -880,10 +895,11 @@ export async function downloadUrlAndSave(
       throwIfMediaReadAborted(options?.signal);
       assertMediaDataUrlSize(bytes.byteLength, kind, fileName);
       if (options?.deduplicateByContent) {
-        const dataDir = await ensureProjectDataDir(projectId, { throwOnError: options.throwOnError });
+        const dataDir = await mediaWriteDirectory(projectId, options);
         if (!dataDir) return null;
         throwIfMediaReadAborted(options?.signal);
-        const destPath = await saveProjectBytes(dataDir, fileName, bytes, true, options?.signal, options.assertCurrent);
+        const destPath = await saveProjectBytes(dataDir, fileName, bytes, true, options.signal, options.assertCurrent,
+          options.staging, options.nativeResultStaging);
         const convertFileSrc = await getConvertFileSrc();
         return {
           filePath: destPath,
@@ -910,7 +926,7 @@ export async function downloadUrlAndSave(
     const fileName = options?.namedRootImage ? buildRootImageFileName(baseName, extension, fallbackPrefix)
       : baseName && baseName.trim() ? buildNodeFileName(baseName, extension, fallbackPrefix)
         : sourceName ? sanitizeFileName(sourceName) : extractFileNameFromUrl(url, fallbackPrefix);
-    const dataDir = await ensureProjectDataDir(projectId, { throwOnError: options?.throwOnError });
+    const dataDir = await mediaWriteDirectory(projectId, options);
     if (!dataDir) return null;
     const generatedImage = /image|panorama/i.test(fallbackPrefix)
       && downloadAccessService?.requiresImageContainerValidation(options?.mediaDownloadAccess) === true;
@@ -965,6 +981,13 @@ export async function downloadUrlAndSave(
     console.warn('[fileService] downloadUrlAndSave failed:', err);
     return null;
   }
+}
+
+function mediaWriteDirectory(projectId: string, options?: Pick<FileTransferOptions, 'nativeResultStaging' | 'throwOnError'>) {
+  const staging = options?.nativeResultStaging;
+  if (!staging) return ensureProjectDataDir(projectId, { throwOnError: options?.throwOnError });
+  if (staging.projectId !== projectId) throw new Error('生成产物暂存归属已变化');
+  return staging.directory;
 }
 
 async function isRetainedNamedMedia(projectId: string, relativePath: string): Promise<boolean> {

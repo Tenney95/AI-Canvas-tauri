@@ -10,6 +10,7 @@ import { safeExchangePath, type ArchiveAssetDigest } from './projectExchangeDoma
 import { throwProjectImportCommitFailure } from './projectImportOutcome';
 import { withEpisodeEditorWrite } from '../episodeEditorSessionService';
 import { configValuesEqual } from '../configPatch';
+import { PROJECT_ARCHIVE_ASSETS_DIRECTORIES, PROJECT_ARCHIVE_ASSETS_DIRECTORY } from '../../utils/projectArchivePaths';
 
 const applied = (phase: string) => ['committed', 'db_committed', 'projected', 'finalized'].includes(phase);
 async function original(operationId: string): Promise<LegacyProjectImportOperation> {
@@ -17,13 +18,18 @@ async function original(operationId: string): Promise<LegacyProjectImportOperati
   if (!value) throw new Error('原导入操作记录不可用，已保留材料');
   return value;
 }
-export async function verifyPreparedProjectImportMedia(directory: string, required: ArchiveAssetDigest[]): Promise<void> {
+function expectedImportMedia(required: ArchiveAssetDigest[]): Map<string, ArchiveAssetDigest> {
   const expected = new Map<string, ArchiveAssetDigest>();
   for (const asset of required) {
     const path = safeExchangePath(asset.path), previous = expected.get(path);
     if (previous && (previous.bytes !== asset.bytes || previous.sha256 !== asset.sha256)) throw new Error('原操作媒体清单有歧义，未继续恢复');
     expected.set(path, asset);
   }
+  return expected;
+}
+
+export async function verifyPreparedProjectImportMedia(directory: string, required: ArchiveAssetDigest[]): Promise<void> {
+  const expected = expectedImportMedia(required);
   if (!expected.size) return;
   const actual = await invoke<ArchiveAssetDigest[]>('inspect_project_archive_assets', { assetsDir: directory, selectedPaths: [...expected.keys()] });
   if (actual.length !== expected.size || actual.some((value) => {
@@ -63,8 +69,16 @@ async function continueOriginal(operation: LegacyProjectImportOperation, { signa
     }
     if (operation.phase === 'media_publishing') {
       if (prepared.media.mode === 'publish' && prepared.media.assets.length) {
-        const destination = files.joinPath(directory, 'imports', operation.operationId);
+        const expected = expectedImportMedia(prepared.media.required);
+        const folders = PROJECT_ARCHIVE_ASSETS_DIRECTORIES.filter((folder) => prepared.media.assets.every((asset) => {
+          const final = expected.get(`${folder}/${operation.operationId}/${safeExchangePath(asset.destinationPath)}`);
+          return !!final && final.bytes === asset.bytes && final.sha256 === asset.sha256;
+        }));
+        if (folders.length !== 1) throw new Error('原操作媒体发布目录无法核对，已保留冻结材料');
+        const [folder] = folders;
+        const destination = files.joinPath(directory, folder, operation.operationId);
         if (!(await exists(destination))) {
+          if (folder !== PROJECT_ARCHIVE_ASSETS_DIRECTORY) throw new Error('旧导入操作尚未发布媒体，已保留原材料，请重新预览');
           if (!operation.stagingProjectId || !operation.stagingFolder) throw new Error('原操作未保留暂存引用，不能重新发布');
           await readExpectedRecords();
           files.registerProjectFolder(operation.stagingProjectId, safeExchangePath(operation.stagingFolder));

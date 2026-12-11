@@ -24,7 +24,8 @@ vi.mock('../../src/services/nativeCharacterImageTask', () => ({ createNativeChar
   reviewNativeCharacterImageTask: vi.fn(), runNativeCharacterImageTask: vi.fn(), isNativeCharacterImageSubmissionGuard: () => false }));
 vi.mock('../../src/services/characterImageTaskRecovery', () => ({ characterImageConfigurationDigest: vi.fn(), recoverCharacterImageTask: vi.fn() }));
 import { listCharacterVisualModels, resolveCharacterVisualParameters } from '../../src/services/characterVisualWorkbenchService';
-import { isLegacyCharacterVisualCandidatePath, matchesOriginalCharacterVisualCandidatePath, type StoredCharacterVisualRun } from '../../src/services/characterVisualHistory';
+import { characterVisualCandidateFolder, isLegacyCharacterVisualCandidatePath, matchesOriginalCharacterVisualCandidatePath,
+  type StoredCharacterVisualRun } from '../../src/services/characterVisualHistory';
 
 beforeEach(() => { driver.models = []; driver.capabilities = {}; });
 describe('character workbench image catalog', () => {
@@ -70,7 +71,11 @@ describe('character original format recovery paths', () => {
     const candidate = { id, relativePath: `Library/${name}`, bytes: 10, digest: 'f'.repeat(64) };
     expect(matchesOriginalCharacterVisualCandidatePath(run, candidate)).toBe(true);
     expect(isLegacyCharacterVisualCandidatePath(candidate.relativePath)).toBe(true);
-    expect(matchesOriginalCharacterVisualCandidatePath({ ...run, nativeLocal: true }, { ...candidate, relativePath: `imports/character-visual/${name}` })).toBe(true);
+    const nativeRun = { ...run, nativeLocal: true };
+    expect(characterVisualCandidateFolder(nativeRun)).toBe('Library/character-visual');
+    expect(matchesOriginalCharacterVisualCandidatePath(nativeRun, { ...candidate, relativePath: `Library/character-visual/${name}` })).toBe(true);
+    expect(matchesOriginalCharacterVisualCandidatePath(nativeRun, { ...candidate, relativePath: `imports/character-visual/${name}` })).toBe(true);
+    expect(matchesOriginalCharacterVisualCandidatePath(run, { ...candidate, relativePath: `Library/character-visual/${name}` })).toBe(false);
     expect(matchesOriginalCharacterVisualCandidatePath({ ...run, target: { scope: 'global', characterId: 'character' } },
       { ...candidate, relativePath: `${operationId}/${id}.${extension}` })).toBe(true);
     expect(matchesOriginalCharacterVisualCandidatePath(run, { ...candidate, relativePath: `Library/../${name}` })).toBe(false);

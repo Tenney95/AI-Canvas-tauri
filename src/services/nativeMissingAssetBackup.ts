@@ -1,4 +1,5 @@
 /** 仅为已证明版本的缺失文件创建备份来源；不修补或覆盖当前项目原路径。 */
+import { PROJECT_ARCHIVE_ASSETS_DIRECTORY, projectArchiveAssetSuffix } from '../utils/projectArchivePaths';
 import { invoke } from '@tauri-apps/api/core';
 import { lstat } from '@tauri-apps/plugin-fs';
 import type { ProjectModelTransferCapture } from '../types/projectModelTransfer';
@@ -33,13 +34,13 @@ export function validateNativeMissingAssetProof(expected: ProjectModelTransferCa
     || !Number.isSafeInteger(proof.bytes) || proof.bytes < 0 || !/^[a-f0-9]{64}$/.test(proof.sha256)
     || !/^r2-[a-f0-9-]{36}$/.test(proof.rootRef) || !proof.fileId || proof.fileId.length > 256
     || typeof proof.logicalPath !== 'string' || safeExchangePath(proof.logicalPath) !== proof.logicalPath
-    || !new RegExp(`^imports/missing-backup-${operationId}/copy-${proof.sha256}\\.[a-z0-9]{1,16}$`).test(proof.copyPath)) throw new Error('缺失素材备份字段无效');
+    || !new RegExp(`^missing-backup-${operationId}/copy-${proof.sha256}\\.[a-z0-9]{1,16}$`).test(projectArchiveAssetSuffix(proof.copyPath) ?? '')) throw new Error('缺失素材备份字段无效');
   const exchange = expected.exchange, head = exchange?.bundle.revisions.find((revision) => revision.canonicalVersion === exchange.localHead.canonicalVersion && revision.revisionId === exchange.localHead.revisionId);
   const source = point.exchange?.bundle.revisions.find((revision) => revision.canonicalVersion === point.exchange!.localHead.canonicalVersion && revision.revisionId === point.exchange!.localHead.revisionId);
   if (!head || head.canonicalVersion !== 2 || !source || source.canonicalVersion !== 2 || !point.backup
     || point.projectId !== expected.aggregate.project.id || proof.sourceRecoveryId !== point.operationId || !configValuesEqual(proof.sourceBackup, point.backup)
     || safeExchangePath(proof.path) !== proof.path || safeExchangePath(proof.copyPath) !== proof.copyPath
-    || !proof.copyPath.startsWith(`imports/missing-backup-${operationId}/`) || proof.copyPath === proof.path) throw new Error('缺失素材备份证明无效');
+    || !projectArchiveAssetSuffix(proof.copyPath)?.startsWith(`missing-backup-${operationId}/`) || proof.copyPath === proof.path) throw new Error('缺失素材备份证明无效');
   const identity = exchange!.identities.filter((item) => item.kind === 'storage-root' && item.localId === proof.rootRef && item.sourceId === proof.logicalRoot);
   const binding = exchange!.fileBindings.filter((item) => item.id === proof.fileId && item.rootRef === proof.logicalRoot
     && item.relativePath === proof.logicalPath && item.localRelativePath === proof.path);
@@ -79,7 +80,7 @@ export async function prepareNativeMissingAssetBackup(expected: ProjectModelTran
     const archive = source.payload.exchange.files.find((item) => item.mediaId === sourceFile?.mediaId)?.archivePath;
     if (!media || !sourceMedia || !archive?.startsWith('assets/') || media.sha256 !== sourceMedia.sha256 || media.bytes !== sourceMedia.bytes) throw new Error('当前缺失文件没有相同版本的备份字节');
     const extension = media.extension, destinationPath = `copy-${media.sha256}.${extension}`;
-    const proof: NativeMissingAssetProof = { rootRef: root, path: safeExchangePath(binding.localRelativePath), copyPath: `imports/missing-backup-${operationId}/${destinationPath}`,
+    const proof: NativeMissingAssetProof = { rootRef: root, path: safeExchangePath(binding.localRelativePath), copyPath: `${PROJECT_ARCHIVE_ASSETS_DIRECTORY}/missing-backup-${operationId}/${destinationPath}`,
       fileId: file.id, logicalRoot: file.rootRef, logicalPath: file.relativePath, bytes: media.bytes, sha256: media.sha256,
       sourceRecoveryId: point.operationId, sourceBackup: point.backup };
     validateNativeMissingAssetProof(expected, point, proof, operationId); proofs.push(proof);
@@ -88,7 +89,7 @@ export async function prepareNativeMissingAssetBackup(expected: ProjectModelTran
   for (const batch of batches.values()) if (batch.assets.length) {
     try { await invoke('publish_project_import_assets', { stagingDir: directory, projectDir: batch.root, operationId: `missing-backup-${operationId}`, assets: batch.assets }); }
     catch { /* 仅按冻结清单读回原发布；既有内容不覆盖。 */ }
-    const expectedFiles = batch.assets.map((asset) => ({ ...asset, path: `imports/missing-backup-${operationId}/${asset.destinationPath}` }));
+    const expectedFiles = batch.assets.map((asset) => ({ ...asset, path: `${PROJECT_ARCHIVE_ASSETS_DIRECTORY}/missing-backup-${operationId}/${asset.destinationPath}` }));
     const actual = await invoke<Array<{ path: string; bytes: number; sha256: string }>>('inspect_project_archive_assets', { assetsDir: batch.root, selectedPaths: expectedFiles.map((asset) => asset.path) });
     if (actual.length !== expectedFiles.length || expectedFiles.some((asset) => !actual.some((item) => item.path === asset.path && item.bytes === asset.bytes && item.sha256 === asset.sha256))) throw new Error('缺失状态的备份副本没有完整发布，原路径保留');
   }

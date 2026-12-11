@@ -1,5 +1,6 @@
 import type { ProjectRecord } from '../../../types/project';
 import type { ProjectModelTransferAggregate, ProjectModelTransferCapture, ProjectModelTransferExchange, ProjectModelTransferExportJournal, ProjectModelTransferImportJournal } from '../../../types/projectModelTransfer';
+import { isNativeProjectUpdateSourceRef, projectArchiveAssetSuffix } from '../../../utils/projectArchivePaths';
 import { configValuesEqual } from '../../configPatch';
 import { readNativeProjectExchange, verifiedExchange } from '../projectModelTransferRepository';
 import { replaceNativeVideoEditorInTransaction, validateNativeVideoEditorUpdateMedia } from '../nativeVideoEditorUpdate';
@@ -616,7 +617,7 @@ function validateNativeUpdateInput(input: NativeUpdateInput): void {
     || !Array.isArray(input.oldAssets) || input.oldAssets.length > 200_000
     || !Array.isArray(input.history) || input.history.length > 100_000
     || input.history.some((row) => row.kind !== 'output') || input.mode === 'restore-content' && input.history.length
-    || input.sourceRef !== `imports/native-update-${input.operationId}`
+    || !isNativeProjectUpdateSourceRef(input.sourceRef, input.operationId)
     || input.mode === 'restore-content' && (!/^recovery-[A-Za-z0-9-]{1,111}$/.test(input.restoreRecoveryId ?? '') || !Array.isArray(input.restoreAssets) || input.restoreAssets.length > 200_000)
     || input.mode !== 'restore-content' && (input.restoreRecoveryId !== undefined || input.restoreAssets !== undefined || input.rawRecovery !== undefined)
     || input.rawRecovery !== undefined && (input.rawRecovery.recoveryId !== input.restoreRecoveryId || !Array.isArray(input.rawRecovery.episodeIds)
@@ -652,7 +653,7 @@ function validateNativeUpdateInput(input: NativeUpdateInput): void {
     inventory(input.recoveryState.assets);
     const references = input.recoveryState.referenceFiles ?? [];
     inventory(references);
-    if (references.some((file) => !file.path.startsWith(`imports/asset-refs-${input.operationId}/`)
+    if (references.some((file) => !projectArchiveAssetSuffix(file.path)?.startsWith(`asset-refs-${input.operationId}/`)
       || !input.expected.aggregate.project.storageBindings.some((binding) => binding.rootRef === file.rootRef))) return fail('invalid-recovery-capture');
     if (input.recoveryState.assets.some((asset) => ![...input.oldAssets, ...references, ...input.recoveryState!.globalFiles.map((file) => ({ rootRef: file.rootRef, path: file.path, bytes: file.bytes, sha256: file.sha256 }))]
       .some((item) => configValuesEqual(item, asset)))) return fail('invalid-recovery-capture');

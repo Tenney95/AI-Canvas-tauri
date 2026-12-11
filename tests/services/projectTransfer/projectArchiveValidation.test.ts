@@ -53,7 +53,7 @@ describe('项目归档输入与导出边界', () => {
     expect(selectArchiveImportPaths([project({ relativePath: '附件/普通文件.md' })], null, undefined, '/project')).toEqual([]);
   });
 
-  it.each(['Imports', 'IMPORTS'])('%s 首段按内部目录选择且保留真实相对路径拼写', (directory) => {
+  it.each(['Imports', 'IMPORTS', 'archive-assets', 'Archive-Assets'])('%s 首段按内部目录选择且保留真实相对路径拼写', (directory) => {
     const path = `${directory}/current/当前.png`;
     const current = project({ relativePath: path, nested: { filePath: `C:/Project/${directory}/reference/参考.png` } });
     expect(selectArchiveImportPaths([current], null, undefined, 'C:/Project')).toEqual([

@@ -1,3 +1,4 @@
+import { PROJECT_ARCHIVE_ASSETS_DIRECTORY, projectArchiveAssetSuffix } from '../../utils/projectArchivePaths';
 import { nativeGlobalAssetReferenceRows } from '../nativeGlobalAssetReferences';
 import { nativeMediaLocalOutputs } from '../ai/nativeMedia/nativeMediaCollection';
 import { isNativeNamedImagePath, readNativeRootMediaProof } from '../ai/nativeMedia/nativeMediaContentPath';
@@ -319,7 +320,7 @@ export async function materializeNativeArchiveGlobalAssets(capture: ProjectModel
     const suffix = path.split('.').pop()?.toLowerCase() ?? 'bin', ext = /^[a-z0-9]{1,16}$/.test(suffix) ? suffix : 'bin';
     const sourceId = [...sources.entries()].filter(([, value]) => value === path).map(([id]) => id).sort()[0];
     const name = `global-${await sha256BytesHex(new TextEncoder().encode(sourceId))}.${ext}`;
-    destination.set(path, `imports/${publicationId}/${name}`);
+    destination.set(path, `${PROJECT_ARCHIVE_ASSETS_DIRECTORY}/${publicationId}/${name}`);
     return { path, sourceRootRef: 'global', destinationPath: name, bytes: source.bytes, sha256: source.sha256 };
   }));
   let copied: ArchiveAssetDigest[];
@@ -334,7 +335,7 @@ export async function materializeNativeArchiveGlobalAssets(capture: ProjectModel
     });
   } else {
     const projectDir = await invoke<string>('resolve_native_project_media_root', { projectId: capture.aggregate.project.id });
-    const publicationDirectory = `${projectDir.replace(/[\\/]+$/, '')}/imports/${publicationId}`;
+    const publicationDirectory = `${projectDir.replace(/[\\/]+$/, '')}/${PROJECT_ARCHIVE_ASSETS_DIRECTORY}/${publicationId}`;
     if (!await exists(publicationDirectory)) {
       try { await invoke('publish_project_import_assets', { stagingDir: globalRoot, projectDir, operationId: publicationId,
         sourceRoots: [{ rootRef: 'global', directory: globalRoot }], assets }); }
@@ -354,7 +355,7 @@ export async function materializeNativeArchiveGlobalAssets(capture: ProjectModel
   if (portable.exchange && logicalRoot) for (const asset of assets) {
     const filename = asset.destinationPath.replace(/\.[^.]+$/, '');
     const previous = portable.exchange.fileBindings.filter((item) => item.rootRef === logicalRoot
-      && /^imports\/global-[a-f0-9-]{36}\//.test(item.localRelativePath)
+      && /^global-[a-f0-9-]{36}\//.test(projectArchiveAssetSuffix(item.localRelativePath) ?? '')
       && item.localRelativePath.split('/').at(-1)?.replace(/\.[^.]+$/, '') === filename);
     if (previous.length > 1) throw new Error('全局素材的旧身份映射不唯一');
     if (previous[0]) previous[0].localRelativePath = destination.get(asset.path)!;

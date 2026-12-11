@@ -1,6 +1,7 @@
 /**
  * assetImageMetadata — 计算图片身份并管理图片提示词与参考图元数据。
  */
+import { isProjectArchiveAssetPath } from '../../utils/projectArchivePaths';
 import { exists, lstat, mkdir, open as openFile, stat } from '@tauri-apps/plugin-fs';
 import { open } from '@tauri-apps/plugin-dialog';
 import { copyAssetImageReference, copyLocalFileStreamed, type AssetFileEntry, type FileTransferOptions } from '../fileService';
@@ -96,7 +97,7 @@ function validRecord(record: AssetImageRecord): boolean {
 }
 function validReference(reference: AssetImageReference, native = false): boolean {
   return !!reference && (REFERENCE_PATH.test(reference.relativePath) || native && typeof reference.relativePath === 'string'
-    && /^imports\//.test(reference.relativePath) && safeExchangePath(reference.relativePath) === reference.relativePath) && typeof reference.id === 'string'
+    && isProjectArchiveAssetPath(reference.relativePath) && safeExchangePath(reference.relativePath) === reference.relativePath) && typeof reference.id === 'string'
     && typeof reference.name === 'string' && /^[a-f0-9]{64}$/.test(reference.digest)
     && Number.isSafeInteger(reference.bytes) && reference.bytes > 0;
 }

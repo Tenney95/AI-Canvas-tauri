@@ -488,7 +488,7 @@ describe('项目归档投影', () => {
       { appendChat: true, appendMemories: true }, { identities: copy.identities, ...copy.aggregate, fileBindings: copy.fileBindings });
     const copied = history.find((row) => row.kind === 'message')!.value;
     expect(copied).toMatchObject({ content: '已生成', archiveMedia: { fileId: card.fileId, kind: 'video', bytes: 9, sha256,
-      storageRootRef: copy.aggregate.canvases[0].storageRootRef, relativePath: expect.stringMatching(/^imports\/copy-import-root-1\//) } });
+      storageRootRef: copy.aggregate.canvases[0].storageRootRef, relativePath: expect.stringMatching(/^archive-assets\/copy-import-root-1\//) } });
     expect(copied).not.toHaveProperty('mediaResult');
     expect(copied).not.toHaveProperty('agentTaskId');
     const exchange = { lineageId: portable.snapshot.lineageId, localHead: portable.payload.exchange.head, stateVersion: 1,
@@ -515,7 +515,7 @@ describe('项目归档投影', () => {
     const { project, content } = capture.aggregate;
     expect(project.id).not.toBe('P');
     expect(exchange.fileBindings.map((item) => item.id)).toEqual(['F1', 'F2']);
-    expect(exchange.fileBindings.every((item) => item.localRelativePath.startsWith('imports/first-import-root-'))).toBe(true);
+    expect(exchange.fileBindings.every((item) => item.localRelativePath.startsWith('archive-assets/first-import-root-'))).toBe(true);
     expect(content.script).toBe('same.png');
     expect(content.storyGraph?.revision).toBe(0);
     expect(project.storageBindings[0].folderName).toBe(project.dataFolder);

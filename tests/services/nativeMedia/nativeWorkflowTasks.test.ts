@@ -16,7 +16,10 @@ vi.mock('../../../src/services/ai/nativeMedia/nativeVideoSubmission', () => ({ i
     options?: { preparation?: NativeMediaSubmissionPreparation }) => {
     options?.preparation?.assertCurrent(); return { inputFingerprint: 'a'.repeat(64), canvasRevision: options?.preparation?.canvasRevision ?? 0 };
   }, assertNativeVideoSubmissionInput: async () => {} }));
-vi.mock('../../../src/services/ai/nativeMedia/nativeMediaLocalResult', () => ({ readNativeMediaLocalResult: driver.read, captureNativeMediaLocalResult: driver.capture }));
+vi.mock('../../../src/services/ai/nativeMedia/nativeMediaLocalResult', () => ({ readNativeMediaLocalResult: driver.read, captureNativeMediaLocalResult: driver.capture,
+  withNativeMediaResultStaging: (projectId: string, work: (stage: { projectId: string; directory: string }) => unknown) => work({ projectId, directory: '/staging' }),
+  inspectStagedNativeMediaResult: (stage: { projectId: string }, path: string) => driver.capture(stage.projectId, path),
+  publishStagedNativeMediaResult: (_stage: unknown, proof: unknown) => proof }));
 vi.mock('../../../src/services/ai/nativeMedia/nativeMediaMessages', () => ({ projectNativeMediaMessages: driver.project }));
 vi.mock('../../../src/services/comfyWorkflow/comfyPolling', async (original) => ({
   ...await original<typeof import('../../../src/services/comfyWorkflow/comfyPolling')>(), pollComfyHistory: driver.query, comfyFetch: driver.memoryFetch,

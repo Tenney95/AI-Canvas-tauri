@@ -1,4 +1,5 @@
 /** 逐项核对操作独占的归档输入暂存，保护活动 journal、原备份和未追踪文件。 */
+import { isProjectArchiveAssetsDirectory } from '../../utils/projectArchivePaths';
 import { invoke } from '@tauri-apps/api/core';
 import { exists, lstat, readDir, remove } from '@tauri-apps/plugin-fs';
 import { getBaseDir, joinPath } from '../fileService';
@@ -37,7 +38,7 @@ export function frozenArchiveSourceAssets(sourceFiles: NonNullable<ProjectModelT
 export async function cleanupVerifiedArchiveSource(base: string, sourceRef: string, assets: readonly ArchiveAssetDigest[]): Promise<void> {
   const prefix = sourceRef.split('/');
   if (!(prefix.length === 1 && (nativeImportSourceName.test(prefix[0]) || nativeRecoveryPreviewName.test(prefix[0]))
-      || prefix.length === 2 && prefix[0] === 'imports' && nativeUpdateSourceName.test(prefix[1]))
+      || prefix.length === 2 && isProjectArchiveAssetsDirectory(prefix[0]) && nativeUpdateSourceName.test(prefix[1]))
     || assets.length > PROJECT_EXCHANGE_LIMITS.media) throw new Error('归档暂存清单无效');
   const directory = joinPath(base, ...prefix);
   if (!await exists(directory)) return;

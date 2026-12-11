@@ -119,16 +119,33 @@ describe('分集剧本 TXT 同步', () => {
     expect(mocks.save).not.toHaveBeenCalled();
   });
 
-  it('复制后的已绑定版本可以打开和原样保存，修改后生成自己的版本', async () => {
+  it.each([
+    'imports/episode-script-versions',
+    'imports/prior-copy-root-0/imports/episode-script-versions',
+    'archive-assets/new-copy-root-1/imports/prior-copy-root-0/imports/episode-script-versions',
+    'archive-assets/new-copy-root-1/manuscripts/episode-script-versions',
+  ])('已绑定版本原样保存仍用原文件，修改后生成自己的版本 %s', async (directory) => {
     const fileName = `第一集--v-${'a'.repeat(24)}.txt`;
-    const relativePath = `imports/prior-copy-root-0/${NATIVE_EPISODE_SCRIPT_VERSION_DIRECTORY}/${fileName}`;
+    const relativePath = `${directory}/${fileName}`;
     const bound = { ...reference(), fileName, relativePath };
     mocks.files.set(`/project/${relativePath}`, snapshot('旧剧本'));
     const input = options({ text: '旧剧本', reference: bound, preserveBoundFile: true });
     expect(receipt(await prepareEpisodeScriptFileWrite(input)).reference).toEqual(bound);
     expect(mocks.create).not.toHaveBeenCalled();
     const changed = receipt(await prepareEpisodeScriptFileWrite({ ...input, text: '修改正文' }));
-    expect(changed.reference.relativePath).toMatch(/^imports\/episode-script-versions\//);
+    expect(changed.reference.relativePath).toMatch(/^manuscripts\/episode-script-versions\//);
+    expect(mocks.files.get(`/project/${relativePath}`)?.content).toBe('旧剧本');
+  });
+
+  it('旧项目修改已采用的归档版本时另存手工稿', async () => {
+    const fileName = `第一集--v-${'a'.repeat(24)}.txt`;
+    const relativePath = `imports/episode-script-versions/${fileName}`;
+    const bound = { ...reference(), fileName, relativePath };
+    mocks.files.set(`/project/${relativePath}`, snapshot('旧剧本'));
+
+    const changed = receipt(await prepareEpisodeScriptFileWrite(options({ reference: bound, text: '修改正文' })));
+    expect(changed.reference.relativePath).toBe('manuscripts/第一集_1.txt');
+    expect(mocks.save).not.toHaveBeenCalled();
     expect(mocks.files.get(`/project/${relativePath}`)?.content).toBe('旧剧本');
   });
 

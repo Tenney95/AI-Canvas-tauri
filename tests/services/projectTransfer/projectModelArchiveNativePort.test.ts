@@ -161,8 +161,8 @@ describe('原生项目归档文件端口', () => {
     const primary = 'r2-00000000-0000-4000-8000-000000000002', child = 'r2-00000000-0000-4000-8000-000000000003';
     const operationId = '00000000-0000-4000-8000-000000000004', folder = `project-${projectId}`;
     const physicalRoot = 'authorized/native', physicalChild = `${physicalRoot}/roots/${child}`;
-    const global = `imports/global-${operationId}/global-${hash}.png`;
-    const reference = `imports/asset-refs-${operationId}/ref-${hash}.png`;
+    const global = `archive-assets/global-${operationId}/global-${hash}.png`;
+    const reference = `archive-assets/asset-refs-${operationId}/ref-${hash}.png`;
     capture.aggregate.project = { ...capture.aggregate.project, id: projectId, dataFolder: folder, storageRootRef: primary,
       storageBindings: [{ rootRef: primary, folderName: folder, sourceRecordIds: [], source: 'project-managed' },
         { rootRef: child, folderName: `${folder}/roots/${child}`, sourceRecordIds: [], source: 'project-managed' }] };
@@ -328,7 +328,7 @@ describe('原生项目归档文件端口', () => {
     await expect(port.inspectAssets(capture)).rejects.toThrow(outline);
   });
 
-  it('原生稿件只收录当前版本和冻结原操作的版本，普通手工稿照常收录', async () => {
+  it.each(['imports', 'archive-assets'])('原生稿件只收录当前版本和 %s 中冻结的旧版本', async (publicationFolder) => {
     const { capture } = await setup();
     const projectId = 'p2-00000000-0000-4000-8000-000000000001';
     const root = 'r2-00000000-0000-4000-8000-000000000002', child = 'r2-00000000-0000-4000-8000-000000000003';
@@ -340,7 +340,7 @@ describe('原生项目归档文件端口', () => {
     capture.exchange!.identities.find((item) => item.sourceId === 'A')!.localId = root;
     capture.exchange!.identities.find((item) => item.sourceId === 'B')!.localId = child;
     const versions = NATIVE_EPISODE_SCRIPT_VERSION_DIRECTORY;
-    const previous = `imports/previous-copy-root-1/${versions}/第一集--v-${'a'.repeat(24)}.txt`;
+    const previous = `${publicationFolder}/previous-copy-root-1/imports/episode-script-versions/第一集--v-${'a'.repeat(24)}.txt`;
     const fileName = `第一集--v-${'b'.repeat(24)}.txt`;
     const current = `${versions}/${fileName}`, manual = 'manuscripts/手工稿.txt';
     capture.exchange!.fileBindings[1].localRelativePath = previous;
@@ -359,19 +359,24 @@ describe('原生项目归档文件端口', () => {
     });
     const assets = await createBoundProjectModelArchiveExportPort(projectId, '').inspectAssets(capture);
     expect(assets.filter((asset) => asset.rootRef === child).map((asset) => asset.path).sort()).toEqual([current, manual]);
+    expect(native.invoke).toHaveBeenCalledWith('inspect_project_archive_assets', expect.objectContaining({
+      assetsDir: physicalChild, includeImportPaths: [current],
+    }));
     const frozen = createBoundProjectModelArchiveExportPort(projectId, '', [], true, [{ rootRef: child, path: previous }]);
-    expect((await frozen.inspectAssets(capture)).map((asset) => asset.path).sort()).toEqual([current, previous, manual]);
+    expect((await frozen.inspectAssets(capture)).map((asset) => asset.path).sort()).toEqual([current, previous, manual].sort());
     previousExists = false;
     await expect(frozen.inspectAssets(capture)).rejects.toThrow(previous);
   });
 
   it.each(['readable', 'existing-id'] as const)('bound导入%s物理目录沿原journal续接，逻辑目录不重算且重启不重发已发布子操作', async (binding) => {
-    const { operation, source } = await setup();
+    const { operation, source, exchange } = await setup();
+    for (const binding of exchange.fileBindings) binding.localRelativePath = binding.localRelativePath.replace(/^imports\//, 'archive-assets/');
+    for (const file of operation.media) file.relativePath = file.relativePath.replace(/^imports\//, 'archive-assets/');
     const physicalRoot = `/authorized/${binding === 'readable' ? '导入副本-00000000' : logicalFolder}`;
     const physicalChild = `${physicalRoot}/roots/${rootB}`;
     const incoming = `/authorized/${sourceRef}`;
     const sourcePath = 'original-payload.png', destinationPath = 'same.png';
-    const firstChildDirectory = `${physicalRoot}/imports/import-op-root-0`;
+    const firstChildDirectory = `${physicalRoot}/archive-assets/import-op-root-0`;
     const disk = new Map([
       [incoming, new Set([sourcePath])],
       [physicalRoot, new Set<string>()],
@@ -400,7 +405,7 @@ describe('原生项目归档文件端口', () => {
         expect(args.stagingDir).toBe(incoming);
         expect(args.sourceRoots).toEqual([{ rootRef: 'incoming', directory: incoming }]);
         expect(args.assets).toEqual([{ path: sourcePath, sourceRootRef: 'incoming', destinationPath, bytes: 3, sha256: hash }]);
-        const relativeDir = `imports/${args.operationId}`;
+        const relativeDir = `archive-assets/${args.operationId}`;
         const finalDir = `${root}/${relativeDir}`;
         native.existing.add(finalDir);
         disk.set(finalDir, new Set([destinationPath]));
@@ -435,6 +440,16 @@ describe('原生项目归档文件端口', () => {
     expect(inspectionRoots).toContain(physicalRoot); expect(inspectionRoots).toContain(physicalChild);
     expect(native.invoke.mock.calls.some(([command]) => command === 'claim_native_project_media_root')).toBe(false);
     await expect(restarted.verifyMediaPublication(operation, 'another-op')).rejects.toThrow('回执');
+  });
+
+  it('读取已发布的旧媒体，未发布的旧操作不得补写 imports', async () => {
+    const { operation, source } = await setup();
+    const port = createBoundProjectModelArchiveImportPort(projectId, sourceRef);
+    await expect(port.publishMedia(operation, source)).rejects.toThrow('旧操作的归档素材尚未发布');
+    native.existing.add(`${physicalRoot}/imports/import-op-root-0`);
+    native.existing.add(`${physicalChild}/imports/import-op-root-1`);
+    await expect(port.publishMedia(operation, source)).resolves.toBe('media_v1_import-op');
+    expect(native.invoke.mock.calls.some(([command]) => command === 'publish_project_import_assets')).toBe(false);
   });
 
   it('扫描结果缺少当前正文引用时禁止打包', async () => {
@@ -529,23 +544,28 @@ describe('原生项目归档文件端口', () => {
     expect((failure as Error).message).not.toMatch(/\/Users\/private|不得进入错误的完整正文|chosen-output/);
   });
 
-  it('inspect只包含当前bindings的imports，保普通附件并排除嵌套root重复扫描', async () => {
+  it('原生归档只选择已引用的新旧目录与角色候选，排除嵌套根的重复扫描', async () => {
     const { capture } = await setup();
-    capture.aggregate.content.originalWork = { relativePath: 'imports/new-output/generated.png' } as NonNullable<typeof capture.aggregate.content.originalWork>;
+    const role = 'Library/character-visual/character-visual-00000000-0000-4000-8000-000000000004-0.png';
+    const current = 'archive-assets/new-output/generated.png';
+    capture.aggregate.content.originalWork = { relativePath: current } as NonNullable<typeof capture.aggregate.content.originalWork>;
+    capture.aggregate.canvases = [{ id: 'canvas', projectId, episodeId: null, storageRootRef: rootA, epoch: 0, revision: 0,
+      revisionScope: 'project', edges: [], groups: [], nodes: [{ id: 'role', data: { relativePath: role } }] }];
     capture.exchange!.fileBindings.push({ id: 'stale-file', rootRef: 'A', relativePath: 'orphan.png', localRelativePath: 'imports/failed/orphan.png' });
     native.existing.add(physicalRoot); native.existing.add(physicalChild);
     native.inspect.mockImplementation((args: Record<string, unknown>) => args.assetsDir === physicalRoot
       ? [{ path: 'attachment.txt', bytes: 3, sha256: hash }, { path: `roots/${rootB}/same.png`, bytes: 3, sha256: hash },
-        { path: 'imports/import-op-root-0/same.png', bytes: 3, sha256: hash }, { path: 'imports/new-output/generated.png', bytes: 3, sha256: hash }]
+        { path: 'imports/import-op-root-0/same.png', bytes: 3, sha256: hash }, { path: current, bytes: 3, sha256: hash },
+        { path: role, bytes: 3, sha256: hash }]
       : [{ path: 'imports/import-op-root-1/same.png', bytes: 3, sha256: hash }]);
     const result = await createBoundProjectModelArchiveExportPort(projectId, '').inspectAssets(capture);
     expect(result.map((item) => [item.rootRef, item.path])).toEqual([
       [rootA, 'attachment.txt'], [rootA, 'imports/import-op-root-0/same.png'],
-      [rootA, 'imports/new-output/generated.png'], [rootB, 'imports/import-op-root-1/same.png'],
+      [rootA, current], [rootA, role], [rootB, 'imports/import-op-root-1/same.png'],
     ]);
     const calls = native.inspect.mock.calls.map(([args]) => args);
     expect(calls.map((args) => args.includeImportPaths)).toEqual([
-      ['imports/import-op-root-0/same.png', 'imports/new-output/generated.png'], ['imports/import-op-root-1/same.png'],
+      ['imports/import-op-root-0/same.png', current, role], ['imports/import-op-root-1/same.png'],
     ]);
   });
   it('pack仅在当前IPC传目录和source路径，portable正文与物理包path保持分离且保任意原mediaId', async () => {

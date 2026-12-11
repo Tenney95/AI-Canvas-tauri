@@ -1,3 +1,4 @@
+import { projectArchiveAssetSuffix } from '../../utils/projectArchivePaths';
 import type { NativeArchiveChatMedia } from '../../types/media';
 import type { ProjectArchiveChatMediaV4, ProjectArchiveFileV4 } from '../../types/projectArchiveV4';
 import type { ProjectExchangeMedia } from '../../types/projectExchange';
@@ -8,7 +9,7 @@ import { safeExchangePath } from './projectExchangeDomain';
 
 const digest = /^[a-f0-9]{64}$/;
 const root = /^r2-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-const imported = /^imports\/[A-Za-z0-9][A-Za-z0-9-]{0,127}-root-(?:0|[1-9][0-9]*)\//;
+const imported = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}-root-(?:0|[1-9][0-9]*)\//;
 const bindingKeys = new Set(['fileId', 'storageRootRef', 'relativePath', 'sha256', 'bytes', 'kind', 'audioPurpose']);
 
 export function isArchiveChatMediaKind(kind: unknown): kind is NativeArchiveChatMedia['kind'] {
@@ -21,7 +22,7 @@ export function isArchiveChatAudioPurpose(kind: unknown, purpose: unknown): purp
 
 export function isArchiveChatMediaPath(path: string, sha256: string): boolean {
   if (isNativeMediaContentPath(path, sha256)) return true;
-  if (!imported.test(path)) return false;
+  if (!imported.test(projectArchiveAssetSuffix(path) ?? '')) return false;
   try { return safeExchangePath(path) === path; } catch { return false; }
 }
 

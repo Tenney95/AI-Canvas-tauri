@@ -233,11 +233,11 @@ describe('原新建导入耐久续接', () => {
 
 describe('未登记的更新与恢复来源', () => {
   const updateSource = { assets: [sourceFile] } as ValidatedProjectArchiveV4;
-  const updateSourceRef = `imports/native-update-${operationId}`;
+  const updateSourceRef = `archive-assets/native-update-${operationId}`;
   const updateStage = `${base}/${updateSourceRef}`;
   const backup = `${base}/native-project-backup-${operationId}.aicanvas`;
   const seedStage = () => {
-    stageEntries.set(`${base}/imports`, entry('imports', 'folder'));
+    stageEntries.set(`${base}/archive-assets`, entry('archive-assets', 'folder'));
     stageEntries.set(updateStage, entry(`native-update-${operationId}`, 'folder'));
     stageEntries.set(`${updateStage}/images`, entry('images', 'folder'));
     stageEntries.set(`${updateStage}/${sourceFile.path}`, entry('frame.png', 'file'));
@@ -365,9 +365,14 @@ describe('新项目导入暂存清理', () => {
     expect(io.remove).not.toHaveBeenCalled();
   });
 
-  it.each(['update-existing', 'restore-content'])('启动补清理已最终完成的 %s 归档来源', async (mode) => {
-    const sourceRef = `imports/native-update-${operationId}`, updateStage = `${base}/${sourceRef}`;
-    stageEntries.set(`${base}/imports`, entry('imports', 'folder'));
+  it.each([
+    ['update-existing', 'imports'],
+    ['restore-content', 'imports'],
+    ['update-existing', 'archive-assets'],
+    ['restore-content', 'archive-assets'],
+  ])('启动补清理已最终完成的 %s 归档来源 %s', async (mode, folder) => {
+    const sourceRef = `${folder}/native-update-${operationId}`, updateStage = `${base}/${sourceRef}`;
+    stageEntries.set(`${base}/${folder}`, entry(folder, 'folder'));
     stageEntries.set(updateStage, entry(`native-update-${operationId}`, 'folder'));
     stageEntries.set(`${updateStage}/images`, entry('images', 'folder'));
     stageEntries.set(`${updateStage}/${sourceFile.path}`, entry('frame.png', 'file'));

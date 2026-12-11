@@ -37,7 +37,7 @@ it('旧引用仅从专属目录读取，按raw SHA发布并保留chain摘要；�
     sourceRoots: [{ rootRef: 'source-0', directory: '/base/asset-image-references' }],
     assets: [expect.objectContaining({ path: '44444444-4444-4444-8444-444444444444.png', destinationPath: `ref-${'a'.repeat(64)}.png`, sha256: 'a'.repeat(64) })],
   }));
-  expect(result.referenceFiles).toEqual([{ rootRef: root, path: `imports/asset-refs-${operationId}/ref-${'a'.repeat(64)}.png`, bytes: 4, sha256: 'a'.repeat(64) }]);
+  expect(result.referenceFiles).toEqual([{ rootRef: root, path: `archive-assets/asset-refs-${operationId}/ref-${'a'.repeat(64)}.png`, bytes: 4, sha256: 'a'.repeat(64) }]);
   expect(result.snapshots[0].images?.[0].references[0]).toMatchObject({ digest: 'b'.repeat(64), relativePath: result.referenceFiles[0].path });
   expect(original[0].images?.[0].references[0].relativePath).toMatch(/^asset-image-references\//);
 });

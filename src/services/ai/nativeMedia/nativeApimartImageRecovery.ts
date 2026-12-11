@@ -9,10 +9,39 @@ import { sha256BytesHex } from '../../mediaDataUrl';
 import { PollTaskFailedError } from '../../pollTask';
 import { queryApimartImageResult } from '../apimartImageResult';
 import { createMediaDownloadAccess } from '../mediaDownloadAccess';
-import { persistMediaUrlToProjectData } from '../../fileService';
-import { captureNativeMediaLocalResult, readNativeMediaLocalResult } from './nativeMediaLocalResult';
+import { persistMediaUrlToProjectData, type FileTransferOptions } from '../../fileService';
+import { inspectStagedNativeMediaResult, isMissingNativeMediaLocalResult, publishStagedNativeMediaResult, readNativeMediaLocalResult,
+  withNativeMediaResultStaging } from './nativeMediaLocalResult';
+import { persistNativeMediaResult } from './nativeMediaResultPersistence';
 import { VIDEO_POLL_MAX_DURATION_MS } from '../../pollManager';
 import type { NativeMediaLocalResult } from '../../../types/media';
+
+/** 旧路径缺失时先核对平台返回的完整字节集合，再只补回缺失的原候选。 */
+async function restoreMissingBatchFiles(canvasId: string, urls: string[], originals: readonly NativeMediaLocalResult[],
+  options: Pick<FileTransferOptions, 'signal' | 'assertCurrent' | 'mediaDownloadAccess'>): Promise<NativeMediaLocalResult[]> {
+  return withNativeMediaResultStaging(canvasId, async (stage) => {
+    const candidates: NativeMediaLocalResult[] = [];
+    for (const [ordinal, url] of urls.entries()) {
+      const saved = await persistMediaUrlToProjectData(url, canvasId, 'ai-image', `原批次 ${ordinal + 1}`, { ...options, nativeResultStaging: stage });
+      if (!saved.filePath) throw new Error('候选未完整保存，原task可继续查询');
+      candidates.push(await inspectStagedNativeMediaResult(stage, saved.filePath));
+    }
+    const identity = (file: NativeMediaLocalResult) => `${file.sha256}:${file.bytes}`;
+    const signature = (files: readonly NativeMediaLocalResult[]) => files.map(identity).sort().join('|');
+    if (signature(candidates) !== signature(originals)) throw new Error('平台原候选集合已变化，未替换既有本机结果');
+    const files: NativeMediaLocalResult[] = [];
+    for (const original of originals) {
+      if (await isMissingNativeMediaLocalResult(canvasId, original)) {
+        const recovered = candidates.find((candidate) => identity(candidate) === identity(original))!;
+        files.push(await publishStagedNativeMediaResult(stage, recovered, options));
+      } else {
+        await readNativeMediaLocalResult(canvasId, original);
+        files.push(original);
+      }
+    }
+    return files;
+  });
+}
 
 export async function resumeNativeApimartImageBatch(operationId: string, externalSignal?: AbortSignal): Promise<void> {
   const context = captureLegacyCanvasContext(useAppStore.getState());
@@ -56,21 +85,27 @@ export async function resumeNativeApimartImageBatch(operationId: string, externa
           interval: 2000, maxDuration: VIDEO_POLL_MAX_DURATION_MS, signal: controller.signal,
         });
         if (nativeImageBatchResults(record).length - (task.results?.length ?? 0) + urls.length > MAX_NATIVE_IMAGE_BATCH_RESULTS) throw new Error('原批次候选超过安全上限，全部taskID保留，未截断交付');
-        const files: NativeMediaLocalResult[] = [];
-        for (const [ordinal, url] of urls.entries()) {
-          assertCurrent(); if (!await isNativeMediaLeaseCurrent(record)) throw new Error('图片批次已由另一窗口接管，原回执保留');
-          const saved = await persistMediaUrlToProjectData(url, record.canvasId, 'ai-image', record.namedRootImageLabel || `原批次 ${ordinal + 1}`,
-            { signal: controller.signal, assertCurrent, mediaDownloadAccess: access,
-              ...(record.namedRootImageLabel ? { namedRootImage: true } : {}) });
-          assertCurrent(); if (!saved.filePath) throw new Error('候选未完整保存，原task可继续查询');
-          files.push(await captureNativeMediaLocalResult(record.canvasId, saved.filePath,
-            record.namedRootImageLabel ? 'project-root-image-v1' : undefined));
-        }
+        const assertStorageCurrent = async () => {
+          assertCurrent();
+          if (!await isNativeMediaLeaseCurrent(record)) throw new Error('图片批次已由另一窗口接管，原回执保留');
+        };
+        const transfer = { signal: controller.signal, assertCurrent: assertStorageCurrent, mediaDownloadAccess: access };
         if (task.state === 'completed') {
-          const signature = (values: readonly NativeMediaLocalResult[]) => values.map((file) => `${file.sha256}:${file.bytes}`).sort().join('|');
-          if (signature(files) !== signature(task.results!)) throw new Error('平台原候选集合已变化，未替换既有本机结果');
-          for (const original of task.results!) await readNativeMediaLocalResult(record.canvasId, original);
-        } else record = await retainNativeImageBatchTask(record, taskId, { results: files });
+          const results = await restoreMissingBatchFiles(record.canvasId, urls, task.results!, transfer);
+          await assertStorageCurrent();
+          record = await retainNativeImageBatchTask(record, taskId, { results, restoreMissing: true });
+        } else {
+          const files: NativeMediaLocalResult[] = [];
+          for (const [ordinal, url] of urls.entries()) {
+            await assertStorageCurrent();
+            const { category: _category, ...file } = await persistNativeMediaResult(url, record.canvasId, { ...transfer, category: 'image',
+              label: record.namedRootImageLabel || `原批次 ${ordinal + 1}`, namedRootImage: Boolean(record.namedRootImageLabel),
+              missingFileMessage: '候选未完整保存，原task可继续查询' });
+            files.push(file);
+          }
+          await assertStorageCurrent();
+          record = await retainNativeImageBatchTask(record, taskId, { results: files });
+        }
       } catch (error) {
         if (error instanceof PollTaskFailedError && task.state !== 'completed') {
           record = await retainNativeImageBatchTask(record, taskId, { failed: true }); continue;
