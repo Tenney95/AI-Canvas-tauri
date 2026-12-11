@@ -7,6 +7,7 @@ import { exists, writeFile, readFile as tauriReadFile, open as fsOpen, readDir, 
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { APIMART_BASE_URL, CCCAPI_BASE_URL } from '../constants/api';
 import { isLocalMediaUrl, isRemoteMediaUrl, localMediaUrlToPath } from '../utils/mediaUrl';
 import { isNativeProjectBindingFile } from '../utils/nativeProjectBindingFile';
 import { shouldLoadNativeComfyImage } from './comfyWorkflow/comfyImageSource';
@@ -928,7 +929,12 @@ export async function downloadUrlAndSave(
         : sourceName ? sanitizeFileName(sourceName) : extractFileNameFromUrl(url, fallbackPrefix);
     const dataDir = await mediaWriteDirectory(projectId, options);
     if (!dataDir) return null;
-    const generatedImage = /image|panorama/i.test(fallbackPrefix)
+    // Start with the built-in raster contracts. A signed CDN result still
+    // belongs to its bound provider, while unrelated AVIF imports stay unchanged.
+    const providerOrigin = options?.mediaDownloadAccess?.origin;
+    const builtInNamedImage = !sourcePath && options?.namedRootImage && fallbackPrefix === 'ai-image'
+      && (providerOrigin === new URL(APIMART_BASE_URL).origin || providerOrigin === new URL(CCCAPI_BASE_URL).origin);
+    const generatedImage = builtInNamedImage || /image|panorama/i.test(fallbackPrefix)
       && downloadAccessService?.requiresImageContainerValidation(options?.mediaDownloadAccess) === true;
     const resolveImageExtension = generatedImage || options?.namedRootImage;
     let usedAlternate = false;

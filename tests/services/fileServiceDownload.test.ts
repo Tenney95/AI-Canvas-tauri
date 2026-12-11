@@ -2,6 +2,7 @@
  * fileServiceDownload — 回归测试：fetchImageForCrop。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { APIMART_BASE_URL, CCCAPI_BASE_URL } from '../../src/constants/api';
 
 const mocks = vi.hoisted(() => ({
   appDataDir: vi.fn(async () => '/project/app'),
@@ -397,6 +398,28 @@ describe('downloadUrlAndSave', () => {
     expect(files.get('/project/data/原件.png')).toEqual(bytes);
     expect(mocks.invoke.mock.calls.some(([command]) => command === 'copy_file_streamed')).toBe(false);
     expect(mocks.remove).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['apimart', new URL(APIMART_BASE_URL).origin],
+    ['ccc-photo-fixture', new URL(CCCAPI_BASE_URL).origin],
+  ])('rejects a non-image response for a named generated image on %s', async (providerConfigId, origin) => {
+    const existingPath = '/project/data/原件.png';
+    const files = mockMediaDisk({ [existingPath]: new Uint8Array([7]) });
+    const access = { providerConfigId, origin, auth: { type: 'bearer' as const } };
+    const url = 'https://synthetic-cdn.example/result';
+    mocks.invoke.mockImplementation(async (command: string, args: Record<string, string>) => {
+      expect(command).toBe('download_file_streamed');
+      expect(args).toMatchObject({ url, expectedMediaKind: 'image' });
+      // Native verifier rejects the HTTP 200 error page before publishing.
+      throw new Error('下载结果不是受支持的图片或超出尺寸限制');
+    });
+    await expect(downloadUrlAndSave(url, 'project', 'ai-image', '原件', {
+      mediaDownloadAccess: access, namedRootImage: true, throwOnError: true,
+    })).rejects.toThrow('下载结果不是受支持的图片');
+    expect([...files]).toEqual([[existingPath, new Uint8Array([7])]]);
+    expect(mocks.remove).not.toHaveBeenCalled();
+    expect(mocks.notifyProjectDiskChanged).not.toHaveBeenCalled();
   });
 
   it.each([false, true])('keeps AVIF downloads on the existing path without new image validation (named root: %s)', async (namedRootImage) => {
