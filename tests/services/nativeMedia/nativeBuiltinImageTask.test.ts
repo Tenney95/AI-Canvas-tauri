@@ -579,18 +579,54 @@ it('付费返回后切集只保留原本机集合，重开原集不需要API Key
 it('同步付费返回后调用方取消时仍保存原根，续取缓存不发查询', async () => {
   const controller = new AbortController();
   const url = 'https://fixture.example/synchronous-image';
+  const file = { relativePath: '傻狍子.png', bytes: 10, sha256: 'a'.repeat(64), storage: 'project-root-image-v1' };
+  io.updateTransient('source', { displayLabel: '傻狍子', fileName: '旧文件名', label: 'AI 生图' });
+  io.persist.mockResolvedValueOnce({ filePath: file.relativePath });
+  io.captureLocal.mockResolvedValueOnce(file);
   await expect(runNativeBuiltinImageTask({ nodeId: 'source', mode: 'standard', modelId: 'image-model', connectionId: 'fixture',
     baseUrl: 'https://fixture.example', requestMaterial: ['frozen-input'], beforeSubmit: async () => {}, signal: controller.signal,
     execute: async (beforePost) => { await beforePost(); controller.abort(); return { urls: [url] }; },
   })).rejects.toMatchObject({ name: 'NativeMediaTaskPending', localResultAvailable: true });
-  expect(io.persist).toHaveBeenCalledExactlyOnceWith(url, io.context.canvasId, 'ai-image', '原媒体产物', { mediaDownloadAccess: undefined });
+  expect(io.persist).toHaveBeenCalledExactlyOnceWith(url, io.context.canvasId, 'ai-image', '傻狍子',
+    { mediaDownloadAccess: undefined, namedRootImage: true });
+  expect(io.captureLocal).toHaveBeenCalledExactlyOnceWith(io.context.canvasId, file.relativePath, file.storage);
   const [retained] = await listNativeMediaTasks(io.context.projectId);
-  expect(retained.localResults).toHaveLength(1);
+  expect(retained.localResults).toEqual([{ ...file, category: 'image' }]);
   expect(retained.remoteTaskId).toBeUndefined();
 
   await resumeNativeBuiltinImageTask(retained.operationId);
   expect(io.query).not.toHaveBeenCalled();
   expect((await listNativeMediaTasks(io.context.projectId))[0].status).toBe('delivered');
+  const capture = await readNativeProjectCapture(io.context.projectId);
+  expect(capture?.aggregate.canvases[0].nodes[0]).toMatchObject({ data: {
+    relativePath: file.relativePath, imageUrl: file.relativePath, nativeRootImage: { bytes: file.bytes, sha256: file.sha256 },
+  } });
+});
+
+it('CCC 原任务续查仍使用提交时冻结的节点名称', async () => {
+  const url = 'https://fixture.example/original-image';
+  const file = { relativePath: '原角色.png', bytes: 10, sha256: 'b'.repeat(64), storage: 'project-root-image-v1' };
+  io.updateTransient('source', { label: '原角色' });
+  io.query.mockRejectedValueOnce(new Error('轮询连接中断')).mockResolvedValueOnce({ urls: [url] });
+  const execute = vi.fn(async (beforePost: () => Promise<void>) => {
+    await beforePost();
+    return { taskIds: ['original-ccc-id'] };
+  });
+  await expect(runNativeBuiltinImageTask({ nodeId: 'source', mode: 'ccc', modelId: 'ccc-model', connectionId: 'fixture',
+    baseUrl: 'https://fixture.example', requestMaterial: ['frozen-input'], beforeSubmit: async () => {}, execute,
+  })).rejects.toMatchObject({ name: 'NativeMediaTaskPending' });
+  const [record] = await listNativeMediaTasks(io.context.projectId);
+  expect(record).toMatchObject({ namedRootImageLabel: '原角色', remoteTaskId: 'original-ccc-id' });
+  io.updateTransient('source', { label: '续查时修改的名称' });
+  io.persist.mockResolvedValueOnce({ filePath: file.relativePath });
+  io.captureLocal.mockResolvedValueOnce(file);
+
+  await resumeNativeBuiltinImageTask(record.operationId);
+
+  expect(execute).toHaveBeenCalledOnce();
+  expect(io.persist).toHaveBeenCalledExactlyOnceWith(url, io.context.canvasId, 'ai-image', '原角色',
+    expect.objectContaining({ namedRootImage: true }));
+  expect((await listNativeMediaTasks(io.context.projectId))[0].localResults).toEqual([{ ...file, category: 'image' }]);
 });
 
 it('CCC全部原task结算，已确认失败不掩盖其余任务的多个候选', async () => {

@@ -14,8 +14,11 @@ const mocks = vi.hoisted(() => ({
   effects: [] as Array<() => void | (() => void)>,
   getState: vi.fn(),
   subscribe: vi.fn(),
+  updateNodeDataTransient: vi.fn(),
+  getNativeProjectOwner: vi.fn(),
   getProjectDataDir: vi.fn(),
   watchFilePaths: vi.fn(),
+  resolveRenamedNativeCanvasImages: vi.fn(),
   dispatchEvent: vi.fn(),
 }));
 
@@ -27,8 +30,14 @@ vi.mock('../../src/store/useAppStore', () => ({
   useAppStore: { getState: mocks.getState, subscribe: mocks.subscribe },
 }));
 vi.mock('../../src/services/fileService', () => ({
+  getNativeProjectOwner: mocks.getNativeProjectOwner,
   getProjectDataDir: mocks.getProjectDataDir,
   watchFilePaths: mocks.watchFilePaths,
+}));
+
+vi.mock('../../src/services/ai/nativeMedia/nativeMediaDisplay', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/services/ai/nativeMedia/nativeMediaDisplay')>(),
+  resolveRenamedNativeCanvasImages: mocks.resolveRenamedNativeCanvasImages,
 }));
 
 function node(id: string, data: Partial<BaseNodeData> = {}): Node<BaseNodeData> {
@@ -127,7 +136,7 @@ describe('referenced image watcher projection', () => {
 describe('referenced image watcher ignores project thumbnail writes', () => {
   let cleanup: (() => void) | undefined;
   let frames: FrameRequestCallback[];
-  let state: { currentProjectId: string | null; nodes: Node<BaseNodeData>[] };
+  let state: { currentProjectId: string | null; nodes: Node<BaseNodeData>[]; updateNodeDataTransient: typeof mocks.updateNodeDataTransient };
   const stop = vi.fn();
 
   beforeEach(() => {
@@ -137,11 +146,15 @@ describe('referenced image watcher ignores project thumbnail writes', () => {
     state = {
       currentProjectId: 'episode',
       nodes: [node('image', { filePath: '/series/original.png', imageUrl: 'asset://original' })],
+      updateNodeDataTransient: mocks.updateNodeDataTransient,
     };
     mocks.getState.mockImplementation(() => state);
     mocks.subscribe.mockReturnValue(vi.fn());
+    mocks.getNativeProjectOwner.mockReset();
     mocks.getProjectDataDir.mockResolvedValue('/series');
     mocks.watchFilePaths.mockResolvedValue(stop);
+    mocks.resolveRenamedNativeCanvasImages.mockReset().mockResolvedValue([]);
+    mocks.updateNodeDataTransient.mockClear();
     vi.stubGlobal('window', {
       __TAURI_INTERNALS__: {},
       dispatchEvent: mocks.dispatchEvent,
@@ -214,6 +227,27 @@ describe('referenced image watcher ignores project thumbnail writes', () => {
     expect(mocks.dispatchEvent.mock.lastCall![0].detail.paths).toEqual(['/series/second.png']);
     emit(['/series']);
     expect(mocks.dispatchEvent.mock.lastCall![0].detail.paths).toEqual(['/series/original.png', '/series/second.png']);
+  });
+
+  it('relinks an unavailable native root image when the rename reports only its new path', async () => {
+    const proof = { bytes: 123, sha256: 'a'.repeat(64) };
+    const original = node('image', { label: '原图', relativePath: '原图.png', nativeRootImage: proof });
+    state.nodes = [original];
+    mocks.getNativeProjectOwner.mockReturnValue('native-owner');
+    WatcherHarness();
+    await vi.waitFor(() => expect(mocks.resolveRenamedNativeCanvasImages).toHaveBeenCalledExactlyOnceWith('episode', [original]));
+    expect(mocks.watchFilePaths.mock.calls[0][0]).toEqual(['/series']);
+
+    const media = { relativePath: '新名字.png', filePath: '/series/新名字.png', url: 'asset://renamed' };
+    mocks.resolveRenamedNativeCanvasImages.mockResolvedValueOnce([{ id: original.id, before: original.data, media }]);
+    mocks.watchFilePaths.mock.calls[0][1]({ type: { modify: { kind: 'rename', mode: 'to' } }, paths: [media.filePath] });
+
+    await vi.waitFor(() => expect(mocks.updateNodeDataTransient).toHaveBeenCalledExactlyOnceWith(original.id, expect.objectContaining({
+      relativePath: media.relativePath, filePath: media.filePath, fileName: media.relativePath, label: '新名字',
+      imageUrl: media.url, nativeRootImage: proof,
+    })));
+    expect(mocks.resolveRenamedNativeCanvasImages).toHaveBeenCalledTimes(2);
+    expect(mocks.dispatchEvent).not.toHaveBeenCalled();
   });
 
   it('rebuilds cache scope on project switches even when referenced image paths are identical', async () => {

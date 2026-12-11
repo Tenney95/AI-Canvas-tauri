@@ -588,8 +588,9 @@ export async function runConfiguredModelProtocol(
           const localResults = [];
           for (const url of submitted.urls) {
             localResults.push(await persistNativeMediaResult(url, nativeContext!.canvasId, { category: options.category,
-              namedRootVideo: nativeTask.namedRootVideo,
-              mediaDownloadAccess, label: nativeTask.namedRootVideoLabel || '原同步媒体', missingFileMessage: '同步媒体尚未保存到原项目目录' }));
+              namedRootVideo: nativeTask.namedRootVideo, namedRootImage: Boolean(nativeTask.namedRootImageLabel),
+              mediaDownloadAccess, label: nativeTask.namedRootImageLabel || nativeTask.namedRootVideoLabel || '原同步媒体',
+              missingFileMessage: '同步媒体尚未保存到原项目目录' }));
           }
           await assertNativeMediaResultRetention(nativeTask);
           nativeTask = await retainNativeMediaOutputs(nativeTask, localResults);

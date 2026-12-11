@@ -1,15 +1,22 @@
 /** 新库耐久输出历史到既有历史视图的可重放投影，不修改媒体任务或生成权限。 */
 import { getUnprojectedNativeOutputHistory, putNativeOutputHistoryEntries } from '../../indexedDbService';
 import { readNativeOutputHistoryTarget, isNativeCanvasId } from '../../indexedDb/nativeProjectRepository';
-import { readNativeOutputHistory } from '../../indexedDb/nativeOutputHistory';
-import { createNativeMediaDisplayResolver, nativeMediaContentDigest } from './nativeMediaDisplay';
+import { readNativeOutputHistory, type NativeOutputHistoryProjection } from '../../indexedDb/nativeOutputHistory';
+import { createNativeMediaDisplayResolver, nativeMediaContentDigest, type NativeMediaDisplayResolver } from './nativeMediaDisplay';
+import { isNativeNamedImagePath } from './nativeMediaContentPath';
 import { safeExchangePath } from '../../projectTransfer/projectExchangeDomain';
 import { getAssetUrlFromPath, joinPath } from '../../fs/core';
 import { invoke } from '@tauri-apps/api/core';
 import { configValuesEqual } from '../../configPatch';
+import { getMediaGenerationCategory } from '../../../utils/nodeGeneration';
 import type { HistoryRecord } from '../../indexedDbService';
 
 const syncing = new Map<string, Promise<void>>();
+
+function resolveRootImageHistory(display: NativeMediaDisplayResolver, proof: NativeOutputHistoryProjection) {
+  if (proof.storage !== 'project-root-image-v1' || proof.bytes === undefined) throw new Error('输出历史文件缺少图片摘要证明');
+  return display.rootImage(proof.rootRef, { relativePath: proof.relativePath, bytes: proof.bytes, sha256: proof.sha256 });
+}
 
 export function syncNativeOutputHistory(canvasId: string): Promise<void> {
   if (!isNativeCanvasId(canvasId)) return Promise.resolve();
@@ -31,10 +38,11 @@ export function syncNativeOutputHistory(canvasId: string): Promise<void> {
       // 个别原文件暂不可读时保留outbox，下次读取重试，不把成功历史永久改成失败。
       try {
         let media: { url: string; filePath: string };
-        if (candidate.storage === 'project-root-video-v1' || nativeMediaContentDigest(candidate.relativePath) === candidate.sha256) {
+        if (candidate.storage === 'project-root-image-v1') {
+          media = await resolveRootImageHistory(display, candidate);
+        } else if (candidate.storage !== undefined || nativeMediaContentDigest(candidate.relativePath) === candidate.sha256) {
           media = await display(candidate.rootRef, candidate);
-        }
-        else {
+        } else {
           // 旧导入产物由归档映射提供摘要，不能要求其路径仍是生成时的摘要目录。
           if (!candidate.relativePath.startsWith('imports/') || safeExchangePath(candidate.relativePath) !== candidate.relativePath) continue;
           const directory = await display.directory(candidate.rootRef);
@@ -46,6 +54,7 @@ export function syncNativeOutputHistory(canvasId: string): Promise<void> {
           const filePath = joinPath(directory, candidate.relativePath);
           media = { filePath, url: await getAssetUrlFromPath(filePath) };
         }
+        // 保留回执里的路径作为持久化身份。每次读取时解析现名，可处理文件连续多次改名。
         records.push({ ...candidate.entry, output: media.url, mediaUrl: media.url, filePath: media.filePath,
           relativePath: candidate.relativePath, storageRootRef: candidate.rootRef });
       } catch { /* 不消费尚未核验的媒体身份。 */ }
@@ -64,9 +73,25 @@ export async function hydrateNativeOutputHistoryRecords(canvasId: string, record
   const target = await readNativeOutputHistoryTarget(canvasId);
   if (!target) return records;
   const display = createNativeMediaDisplayResolver(target.project);
+  const proofIds = new Set(records.filter((record) => record.id.startsWith('hist-native-') && record.projectId === canvasId
+    && record.relativePath && record.storageRootRef && getMediaGenerationCategory(record.nodeType) === 'image').map((record) => record.id));
+  const proofs = new Map(proofIds.size ? (await readNativeOutputHistory(canvasId)).flatMap((candidate) =>
+    candidate.storage === 'project-root-image-v1' && candidate.ownerProjectId === target.project.id && candidate.entry.projectId === canvasId
+      && proofIds.has(candidate.entry.id) ? [[candidate.entry.id, candidate] as const] : []) : []);
   return Promise.all(records.map(async (record) => {
     if (record.projectId !== canvasId || !record.relativePath || !record.storageRootRef) return record;
     if (safeExchangePath(record.relativePath) !== record.relativePath) throw new Error('输出历史文件身份无效');
+    const proof = proofs.get(record.id);
+    if (proof || proofIds.has(record.id) && isNativeNamedImagePath(record.relativePath)) {
+      try {
+        if (!proof || record.storageRootRef !== proof.rootRef) throw new Error('输出历史文件身份已变化');
+        const result = await resolveRootImageHistory(display, proof);
+        if (record.relativePath !== proof.relativePath && record.relativePath !== result.relativePath) throw new Error('输出历史文件身份已变化');
+        return { ...record, relativePath: result.relativePath, filePath: result.filePath, mediaUrl: result.url, output: result.url };
+      } catch {
+        return { ...record, filePath: undefined, mediaUrl: undefined, output: '' };
+      }
+    }
     const filePath = joinPath(await display.directory(record.storageRootRef), record.relativePath);
     const mediaUrl = await getAssetUrlFromPath(filePath);
     return { ...record, filePath, mediaUrl, output: record.nodeType === 'ai-text' ? record.output : mediaUrl };

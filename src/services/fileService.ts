@@ -16,7 +16,8 @@ import { identifyAsset, getRelativeAssetPath } from './fs/assetIndex';
 import { readAssetTextFile } from './fs/assetTextFiles';
 import { canReuseProjectFile, type ProjectFileStaging } from './fs/projectFileStaging';
 import { walkDirectoryFiles, type AssetScanOptions } from './fs/assetLibrary';
-import { isNativeNamedVideoPath, isNativeProjectMediaContentPath } from './ai/nativeMedia/nativeMediaContentPath';
+import { isNativeNamedImagePath, isNativeNamedVideoPath, isNativeProjectMediaContentPath } from './ai/nativeMedia/nativeMediaContentPath';
+import type { NativeMediaLocalResult } from '../types/media';
 import { completeMediaRelocation, mediaFileAllocationKey, persistMediaRelocation, retiredMediaPaths, type MediaRelocation } from './indexedDb/mediaRelocations';
 import {
   decodeDataUrlBytesAsync,
@@ -103,6 +104,7 @@ export interface FileTransferOptions {
   assertCurrent?: () => void | Promise<void>;
   /** 仅本次生成交付使用；原任务恢复时从当前连接重建鉴权，不保存 Key。 */
   mediaDownloadAccess?: import('../types/aiTypes').MediaDownloadAccess;
+  namedRootImage?: boolean;
   namedRootVideo?: boolean;
   /** 创作资产集中放到项目的 Library 文件夹。 */
   projectSubdirectory?: 'Library';
@@ -659,6 +661,27 @@ function guessExtension(url: string, mime: string | undefined, fallbackPrefix: s
   return '.png';
 }
 
+function namedRootImageExtension(guessed: string, mime?: string): string {
+  const normalizedMime = mime?.split(';', 1)[0].trim().toLowerCase();
+  const extension = normalizedMime === 'image/heic' ? '.heic'
+    : normalizedMime === 'image/heif' ? '.heif' : (normalizedMime && MIME_TO_EXT[normalizedMime]) || guessed;
+  return isNativeNamedImagePath(`image${extension}`) ? extension : '.png';
+}
+
+function buildRootImageFileName(baseName: string | undefined, extension: string, fallbackPrefix: string): string {
+  const fileName = buildNodeFileName(baseName, extension, fallbackPrefix);
+  // 保留设备名在 Windows 无法使用，也不能作为可移植项目路径。
+  return isNativeNamedImagePath(fileName) ? fileName : `_${fileName}`;
+}
+
+function buildInlineMediaFileName(url: string, mime: string | undefined, fallbackPrefix: string,
+  baseName?: string, namedRootImage?: boolean): string {
+  const extension = guessExtension(url, mime, fallbackPrefix);
+  if (namedRootImage) return buildRootImageFileName(baseName, namedRootImageExtension(extension, mime), fallbackPrefix);
+  return baseName && baseName.trim() ? buildNodeFileName(baseName, extension, fallbackPrefix)
+    : `${sanitizeFileName(fallbackPrefix)}-${Date.now()}${guessExtension('', mime, fallbackPrefix)}`;
+}
+
 /** Data URL / Blob URL 只是内存载体，不能进入项目、历史或对话持久化。 */
 export function isTransientMediaUrl(url: string | undefined): boolean {
   return Boolean(url && (/^data:/i.test(url) || /^blob:/i.test(url)));
@@ -839,9 +862,7 @@ export async function downloadUrlAndSave(
     throwIfMediaReadAborted(options?.signal);
     if (isMediaDataUrl(url)) {
       const mime = /^data:([^;,]+)/i.exec(url)?.[1];
-      const fileName = baseName && baseName.trim()
-        ? buildNodeFileName(baseName, guessExtension(url, mime, fallbackPrefix), fallbackPrefix)
-        : `${sanitizeFileName(fallbackPrefix)}-${Date.now()}${guessExtension('', mime, fallbackPrefix)}`;
+      const fileName = buildInlineMediaFileName(url, mime, fallbackPrefix, baseName, options?.namedRootImage);
       return await saveDataUrlToProjectData(url, projectId, fileName, options);
     }
 
@@ -850,9 +871,7 @@ export async function downloadUrlAndSave(
       if (!response.ok) throw new Error(`读取临时媒体失败：HTTP ${response.status}`);
       const mime = response.headers.get('content-type') || undefined;
       const kind = inferMediaDataUrlKind(mime ?? fallbackPrefix);
-      const fileName = baseName && baseName.trim()
-        ? buildNodeFileName(baseName, guessExtension(url, mime, fallbackPrefix), fallbackPrefix)
-        : `${sanitizeFileName(fallbackPrefix)}-${Date.now()}${guessExtension('', mime, fallbackPrefix)}`;
+      const fileName = buildInlineMediaFileName(url, mime, fallbackPrefix, baseName, options?.namedRootImage);
       const contentLength = Number(response.headers.get('content-length'));
       if (Number.isFinite(contentLength) && contentLength >= 0) {
         assertMediaDataUrlSize(contentLength, kind, fileName);
@@ -885,19 +904,22 @@ export async function downloadUrlAndSave(
     // 本地 URL 还原为授权文件路径，保留原生流式复制的取消与进度。
     const sourceName = sourcePath?.replace(/\\/g, '/').split('/').pop();
     const guessedExtension = guessExtension(sourceName ?? url, undefined, fallbackPrefix);
-    const extension = options?.namedRootVideo && !/^\.(?:mp4|webm|mov|mkv)$/i.test(guessedExtension) ? '.mp4' : guessedExtension;
-    const fileName = baseName && baseName.trim()
-      ? buildNodeFileName(baseName, extension, fallbackPrefix)
-      : sourceName ? sanitizeFileName(sourceName) : extractFileNameFromUrl(url, fallbackPrefix);
+    const localImageExtension = options?.namedRootImage && sourceName ? /\.[^.]+$/.exec(sourceName)?.[0] : undefined;
+    const extension = options?.namedRootImage ? namedRootImageExtension(localImageExtension ?? guessedExtension)
+      : options?.namedRootVideo && !/^\.(?:mp4|webm|mov|mkv)$/i.test(guessedExtension) ? '.mp4' : guessedExtension;
+    const fileName = options?.namedRootImage ? buildRootImageFileName(baseName, extension, fallbackPrefix)
+      : baseName && baseName.trim() ? buildNodeFileName(baseName, extension, fallbackPrefix)
+        : sourceName ? sanitizeFileName(sourceName) : extractFileNameFromUrl(url, fallbackPrefix);
     const dataDir = await ensureProjectDataDir(projectId, { throwOnError: options?.throwOnError });
     if (!dataDir) return null;
     const generatedImage = /image|panorama/i.test(fallbackPrefix)
       && downloadAccessService?.requiresImageContainerValidation(options?.mediaDownloadAccess) === true;
+    const resolveImageExtension = generatedImage || options?.namedRootImage;
     let usedAlternate = false;
     const result = await withDownloadDestinationLock(
       dataDir,
       // 真实格式可能不同于 URL：同一显示名的各图片后缀共用分配锁。
-      generatedImage ? fileName.replace(/\.[^.]+$/, '') : fileName,
+      resolveImageExtension ? fileName.replace(/\.[^.]+$/, '') : fileName,
       async () => {
         const destPath = await resolveUniqueDestPath(dataDir, fileName, true);
         const expectedMediaKind = generatedImage ? 'image' : fallbackPrefix.includes('video') ? 'video' : undefined;
@@ -915,12 +937,16 @@ export async function downloadUrlAndSave(
             usedAlternate = true;
             return result;
           });
-        const actualExtension = generatedImage && downloaded.contentType ? MIME_TO_EXT[downloaded.contentType] : undefined;
+        // 普通保存沿用既有下载合同，使用容器校验结果或服务端 MIME 修正已知图片扩展名。
+        const actualExtension = resolveImageExtension && downloaded.contentType
+          ? options?.namedRootImage ? namedRootImageExtension(extension, downloaded.contentType) : MIME_TO_EXT[downloaded.contentType]
+          : undefined;
         const currentExtension = /\.[^./\\]+$/.exec(downloaded.path)?.[0].toLowerCase();
         if (!actualExtension || currentExtension === actualExtension
           || (actualExtension === '.jpg' && currentExtension === '.jpeg')) return downloaded;
         throwIfMediaReadAborted(options?.signal);
-        const actualFileName = `${fileName.replace(/\.[^.]+$/, '')}${actualExtension}`;
+        const actualFileName = options?.namedRootImage ? buildRootImageFileName(baseName, actualExtension, fallbackPrefix)
+          : `${fileName.replace(/\.[^.]+$/, '')}${actualExtension}`;
         const actualPath = await resolveUniqueDestPath(dataDir, actualFileName, true);
         // 独占复制保留原字节；失败保留下载副本，不能 rename 覆盖另一个调用的文件。
         const published = await runNativeFileTransfer('copy_file_streamed', {
@@ -941,13 +967,17 @@ export async function downloadUrlAndSave(
   }
 }
 
-async function isRetainedNamedVideo(projectId: string, relativePath: unknown): Promise<boolean> {
+async function isRetainedNamedMedia(projectId: string, relativePath: string): Promise<boolean> {
   const ownerId = getNativeProjectOwner(projectId);
-  if (!ownerId || !isNativeNamedVideoPath(relativePath)) return false;
+  const storage = isNativeNamedImagePath(relativePath) ? 'project-root-image-v1'
+    : isNativeNamedVideoPath(relativePath) ? 'project-root-video-v1' : undefined;
+  if (!ownerId || !storage) return false;
   const { listNativeMediaTasks } = await import('./indexedDb/nativeMediaTaskRepository');
   const tasks = await listNativeMediaTasks(ownerId);
-  return tasks.some((task) => (task.localResults ?? task.syncDownload?.saved ?? []).some((file) =>
-    file.storage === 'project-root-video-v1' && mediaFileAllocationKey(file.relativePath) === mediaFileAllocationKey(relativePath)));
+  const key = mediaFileAllocationKey(relativePath);
+  const matches = (file: NativeMediaLocalResult) => file.storage === storage && mediaFileAllocationKey(file.relativePath) === key;
+  return tasks.some((task) => (task.localResults ?? task.syncDownload?.saved ?? []).some(matches)
+    || task.apimartImageBatch?.tasks.some((original) => original.results?.some(matches)));
 }
 
 /**
@@ -966,7 +996,7 @@ export async function renameProjectFileToLabel(
   const relativePath = getRelativeAssetPath(filePath, projectDir);
   const native = Boolean(getNativeProjectOwner(projectId));
   if (!relativePath || relativePath.split('/').some((part) => !part || part === '.' || part === '..')
-    || native && (isNativeProjectMediaContentPath(relativePath) || await isRetainedNamedVideo(projectId, relativePath))) return null;
+    || native && (isNativeProjectMediaContentPath(relativePath) || await isRetainedNamedMedia(projectId, relativePath))) return null;
 
   const normPath = stripVerbatimPrefix(filePath).replace(/\\/g, '/');
   const oldName = normPath.split('/').pop() || '';
@@ -1046,7 +1076,7 @@ export async function renameAssetFile(
     if (!root || !relativePath || oldRelativePath === undefined) throw new Error('文件不在已登记的资产目录内');
     if (source === 'project' && ownerId && getNativeProjectOwner(ownerId)
       && (isNativeProjectMediaContentPath(oldRelativePath) || isNativeProjectMediaContentPath(relativePath)
-        || await isRetainedNamedVideo(ownerId, oldRelativePath))) {
+         || await isRetainedNamedMedia(ownerId, oldRelativePath))) {
       throw new Error('此文件由应用内部管理，需要保留原名；请先复制为普通素材再改名');
     }
     // 内部 JSON 按固定路径和摘要引用，不能按普通素材的方式改名。

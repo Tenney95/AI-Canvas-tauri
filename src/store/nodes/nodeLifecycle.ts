@@ -356,7 +356,7 @@ export function prepareDuplicateNodeData(
     // 配置副本不带走上一份结果、文件身份或运行记录。
     for (const key of [
       'output', 'imageUrl', 'videoUrl', 'audioUrl', 'sourceUrl', 'thumbnailUrl',
-      'fileName', 'filePath', 'assetId', 'relativePath', 'storageRootRef', 'artifactId', 'nativeRootVideo', 'mediaVersion',
+      'fileName', 'filePath', 'assetId', 'relativePath', 'storageRootRef', 'artifactId', 'nativeRootImage', 'nativeRootVideo', 'mediaVersion',
       'imageWidth', 'imageHeight', 'videoWidth', 'videoHeight', 'videoDuration', 'videoBatchFingerprint',
       'mattingMask', 'annotation', 'annotationLayer', 'outpaintInput', 'batchGroupId',
       'runninghubOutputs', 'runninghubStage', 'workflowApiOutputs', 'workflowApiStage', 'pluginOutputs',
@@ -447,10 +447,12 @@ function mergeNodeData(previous: BaseNodeData, patch: Partial<BaseNodeData>): Ba
     throw new Error(AI_APP_CREATION_MESSAGE);
   }
   const next = withGenerationTiming({ ...previous, ...patch } as BaseNodeData, previous);
-  if (previous.nativeRootVideo && !Object.hasOwn(patch, 'nativeRootVideo')
-    && (['artifactId', 'relativePath', 'storageRootRef', 'videoUrl', 'filePath'] as const)
-      .some((key) => Object.hasOwn(patch, key) && patch[key] !== previous[key])) {
-    delete next.nativeRootVideo;
+  for (const [proof, url] of [['nativeRootImage', 'imageUrl'], ['nativeRootVideo', 'videoUrl']] as const) {
+    if (previous[proof] && !Object.hasOwn(patch, proof)
+      && (['artifactId', 'relativePath', 'storageRootRef', 'filePath', url] as const)
+        .some((key) => Object.hasOwn(patch, key) && patch[key] !== previous[key])) {
+      delete next[proof];
+    }
   }
   if (previous.shotlistProductionSource?.promptMode === 'snapshot' && typeof next.prompt === 'string'
     && 'cameraSettings' in patch && !('prompt' in patch)) {

@@ -68,15 +68,17 @@ beforeEach(() => {
   });
 });
 describe('原生项目归档文件端口', () => {
-  it('exports a named root video only while the exact live bytes match its durable proof', async () => {
+  it.each([
+    ['E01-01｜台灯下.mp4', 'ai-video', 'videoUrl', 'nativeRootVideo'],
+    ['傻狍子.png', 'ai-image', 'imageUrl', 'nativeRootImage'],
+  ] as const)('exports named root media %s only while bytes match its canvas proof', async (relativePath, type, mediaKey, proofKey) => {
     const { capture } = await setup();
     capture.exchange = null;
-    const relativePath = 'E01-01｜台灯下.mp4';
     native.existing.add(physicalRoot); native.existing.add(physicalChild);
     capture.aggregate.canvases = [{ id: 'canvas-video', projectId, episodeId: null, epoch: 0, revision: 0,
       revisionScope: 'project', storageRootRef: rootA, edges: [], groups: [],
-      nodes: [{ id: 'video', type: 'ai-video', data: { type: 'ai-video', relativePath, videoUrl: relativePath,
-        storageRootRef: rootA, nativeRootVideo: { bytes: 3, sha256: hash } } }] }];
+      nodes: [{ id: 'media', type, data: { type, relativePath, [mediaKey]: relativePath,
+        storageRootRef: rootA, [proofKey]: { bytes: 3, sha256: hash } } }] }];
     native.inspect.mockImplementation((args: Record<string, unknown>) =>
       args.assetsDir === physicalRoot ? [{ path: relativePath, bytes: 3, sha256: hash }] : []);
     const port = createBoundProjectModelArchiveExportPort(projectId, 'fixture-output');
@@ -87,6 +89,18 @@ describe('原生项目归档文件端口', () => {
       args.assetsDir === physicalRoot ? [{ path: relativePath, bytes: 3, sha256: 'b'.repeat(64) }] : []);
     await expect(port.inspectAssets(capture)).rejects.toThrow('身份已变化');
     expect(native.invoke.mock.calls.some(([command]) => command === 'pack_project_archive')).toBe(false);
+  });
+  it('checks a retained named image before archive even without a delivered canvas node', async () => {
+    const { capture } = await setup();
+    capture.exchange = null;
+    const relativePath = '待回填的傻狍子.png';
+    native.existing.add(physicalRoot); native.existing.add(physicalChild);
+    capture.nativeMediaResults = [{ operationId: 'op-image', canvasId: 'canvas-image', category: 'image', relativePath,
+      storageRootRef: rootA, providerConfigId: 'fixture', createdAt: 1, bytes: 3, sha256: hash }];
+    native.inspect.mockImplementation((args: Record<string, unknown>) =>
+      args.assetsDir === physicalRoot ? [{ path: relativePath, bytes: 4, sha256: hash }] : []);
+    const port = createBoundProjectModelArchiveExportPort(projectId, 'fixture-output');
+    await expect(port.inspectAssets(capture)).rejects.toThrow('字节已变化');
   });
   it('扩图垫图按自身主根进入归档闭包，不沿结果画布子根定位', async () => {
     const { capture } = await setup();

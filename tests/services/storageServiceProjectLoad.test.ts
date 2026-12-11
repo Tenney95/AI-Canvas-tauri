@@ -48,6 +48,7 @@ const mocks = vi.hoisted(() => ({
   writeFile: vi.fn(),
   mkdir: vi.fn(),
   stat: vi.fn(),
+  lstat: vi.fn(),
   readDir: vi.fn(),
   notifyProjectDiskChanged: vi.fn(),
   resolveUniqueDestPath: vi.fn(async (dir: string, name: string) => `${dir}/${name}`),
@@ -62,7 +63,7 @@ vi.mock('../../src/services/indexedDb/nativeProjectRepository', async (original)
 }));
 
 vi.mock('@tauri-apps/plugin-fs', () => ({
-  exists: mocks.exists, mkdir: mocks.mkdir, writeFile: mocks.writeFile, stat: mocks.stat, readDir: mocks.readDir,
+  exists: mocks.exists, mkdir: mocks.mkdir, writeFile: mocks.writeFile, stat: mocks.stat, lstat: mocks.lstat, readDir: mocks.readDir,
 }));
 vi.mock('../../src/services/fs/core', () => ({
   isTauriEnv: () => true,
@@ -137,6 +138,7 @@ describe('project loading tolerates asset recovery failures', () => {
     mocks.writeFile.mockResolvedValue(undefined);
     mocks.mkdir.mockResolvedValue(undefined);
     mocks.stat.mockReset();
+    mocks.lstat.mockReset();
     mocks.readDir.mockReset();
     mocks.nativeSelection.mockReset(); mocks.nativeEpisodeContent.mockReset(); mocks.invoke.mockReset();
     mocks.copyFileToProjectData.mockReset().mockResolvedValue(null);
@@ -416,28 +418,65 @@ describe('project loading tolerates asset recovery failures', () => {
     if (failure === 'root') expect(mocks.invoke).not.toHaveBeenCalled();
   });
 
-  it.each(['E01-01｜台灯下.mp4', 'imports/package-root-0/E01-01｜台灯下.mp4'])(
-    '重新打开 %s 时先核验绑定摘要，损坏文件不会按同名索引恢复', async (relativePath) => {
+  it.each([
+    ['E01-01｜台灯下.mp4', 'ai-video', 'videoUrl', 'nativeRootVideo'],
+    ['imports/package-root-0/E01-01｜台灯下.mp4', 'ai-video', 'videoUrl', 'nativeRootVideo'],
+    ['傻狍子.png', 'ai-image', 'imageUrl', 'nativeRootImage'],
+    ['imports/package-root-0/傻狍子.png', 'ai-image', 'imageUrl', 'nativeRootImage'],
+  ] as const)(
+    '重新打开 %s 时先核验绑定摘要，损坏文件不会按同名索引恢复', async (relativePath, type, mediaKey, proofKey) => {
       const owner = 'p2-11111111-1111-4111-8111-111111111111', canvasId = 'c2-22222222-2222-4222-8222-222222222222';
       const root = 'r2-11111111-1111-4111-8111-111111111111', bytes = 10, sha256 = 'a'.repeat(64);
       mocks.getNativeProjectOwner.mockReturnValue(owner);
       mocks.nativeSelection.mockResolvedValue({ project: { id: owner, storageRootRef: root, storageBindings: [{ rootRef: root }] },
         canvas: { id: canvasId, storageRootRef: root } });
       const project: ProjectSaveData = { id: canvasId, name: '原画布', createdAt: 1, updatedAt: 1, edges: [],
-        nodes: [{ id: 'result', type: 'ai-video', data: { label: '镜头', type: 'ai-video', status: 'success',
+        nodes: [{ id: 'result', type, data: { label: '镜头', type, status: 'success',
           artifactId: 'native-media-44444444-4444-4444-8444-444444444444', relativePath, storageRootRef: root,
-          videoUrl: relativePath, nativeRootVideo: { bytes, sha256 } } }] };
+          [mediaKey]: relativePath, [proofKey]: { bytes, sha256 } } }] };
       mocks.invoke.mockResolvedValue([{ path: relativePath, bytes, sha256 }]);
       expect((await restoreProjectRecord(project)).nodes).toMatchObject([{ data: {
-        filePath: `/project/data/${relativePath}`, nativeRootVideo: { bytes, sha256 },
+        filePath: `/project/data/${relativePath}`, [proofKey]: { bytes, sha256 },
       } }]);
       mocks.invoke.mockResolvedValue([{ path: relativePath, bytes, sha256: 'b'.repeat(64) }]);
       expect((await restoreProjectRecord(project)).nodes).toMatchObject([{ data: {
-        relativePath, filePath: undefined, videoUrl: undefined, nativeRootVideo: { bytes, sha256 },
+        relativePath, filePath: undefined, [mediaKey]: undefined, [proofKey]: { bytes, sha256 },
       } }]);
       expect(mocks.resolveIndexedAssetPath).not.toHaveBeenCalled();
     },
   );
+
+  it.each([false, true])('重新打开外部改名的根目录原图，重复摘要时保留旧引用（%s）', async (ambiguous) => {
+    const owner = 'p2-11111111-1111-4111-8111-111111111111', canvasId = 'c2-22222222-2222-4222-8222-222222222222';
+    const storageRootRef = 'r2-11111111-1111-4111-8111-111111111111';
+    const relativePath = '生成图像.png', renamed = '傻狍子.png', proof = { bytes: 10, sha256: 'a'.repeat(64) };
+    const names = ambiguous ? [renamed, '另一个候选.png'] : [renamed, '同字节数的另一张图.png'];
+    mocks.getNativeProjectOwner.mockReturnValue(owner);
+    mocks.nativeSelection.mockResolvedValue({ project: { id: owner, storageRootRef, storageBindings: [{ rootRef: storageRootRef }] },
+      canvas: { id: canvasId, storageRootRef } });
+    mocks.exists.mockImplementation(async (path) => !path.endsWith(relativePath));
+    mocks.readDir.mockResolvedValue([...names.map((name) => ({ name, isFile: true, isSymlink: false })),
+      { name: 'imports', isFile: false, isDirectory: true, isSymlink: false }]);
+    mocks.lstat.mockResolvedValue({ isFile: true, isSymlink: false, size: proof.bytes });
+    mocks.invoke.mockImplementation(async (_command: string, input: { selectedPaths: string[] }) => input.selectedPaths
+      .filter((path) => names.includes(path))
+      .map((path) => ({ path, bytes: proof.bytes, sha256: path === renamed || ambiguous ? proof.sha256 : 'b'.repeat(64) })));
+    const project: ProjectSaveData = { id: canvasId, name: '原画布', createdAt: 1, updatedAt: 1, edges: [],
+      nodes: [{ id: 'result', type: 'ai-image', data: { label: '生成图像', type: 'ai-image',
+        artifactId: 'native-media-44444444-4444-4444-8444-444444444444', relativePath, storageRootRef,
+        imageUrl: relativePath, output: relativePath, nativeRootImage: proof } }] };
+    const restored = await restoreProjectRecord(project);
+    if (ambiguous) {
+      expect(restored.nodes).toMatchObject([{ data: { relativePath, filePath: undefined, imageUrl: undefined } }]);
+    } else {
+      const url = `asset://localhost/project/data/${renamed}`;
+      expect(restored.nodes).toMatchObject([{ data: { relativePath: renamed, fileName: renamed, label: '傻狍子',
+        filePath: `/project/data/${renamed}`, imageUrl: url, output: url, nativeRootImage: proof } }]);
+      expect((await serializeProjectRecord(restored)).nodes).toMatchObject([{ data: { relativePath: renamed, imageUrl: renamed } }]);
+    }
+    expect(mocks.invoke).toHaveBeenCalledWith('inspect_project_archive_assets', { assetsDir: '/project/data', selectedPaths: names });
+    expect(mocks.scanDirectoryFiles).not.toHaveBeenCalled();
+  });
 
   it('新结构风格参考图仅用模型允许的字段持久化，并恢复可用文件', async () => {
     mocks.getNativeProjectOwner.mockReturnValue('native-owner');

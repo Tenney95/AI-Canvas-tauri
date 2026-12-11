@@ -51,8 +51,9 @@ import { scanDirectoryFiles } from './fs/assetLibrary';
 import { collectNodeFileReferences, recoverUndoTrashReferences, waitForPendingNodeFileDeletions } from './fs/trash';
 import { isPathInsideDir } from './fs/undoTrashJournal';
 import { getRelativeAssetPath, identifyAsset, resolveIndexedAssetPath } from './fs/assetIndex';
-import { createNativeMediaDisplayResolver, isNativeMediaResultArtifact, nativeMediaContentDigest, type NativeMediaDisplayResolver } from './ai/nativeMedia/nativeMediaDisplay';
-import { isNativeNamedVideoPath, readNativeRootVideoProof } from './ai/nativeMedia/nativeMediaContentPath';
+import { createNativeMediaDisplayResolver, isNativeMediaResultArtifact, nativeMediaContentDigest, nativeRootImageRenamePatch, type NativeMediaDisplayResolver } from './ai/nativeMedia/nativeMediaDisplay';
+import { isNativeNamedImagePath, isNativeNamedVideoPath, readNativeRootMediaProof } from './ai/nativeMedia/nativeMediaContentPath';
+import { getMediaGenerationCategory } from '../utils/nodeGeneration';
 import type { DramaAssetLibrary, DramaProp, DramaScene, DramaAssetReferenceImage } from '../types/dramaAssets';
 import { normalizeDramaAssetLibrary, normalizeDramaVisualAsset, syncDramaVisualAssetPrimary } from '../types/dramaAssets';
 import { normalizeEpisodeAssetRoster, type EpisodeAssetRoster } from '../types/episodeAssets';
@@ -569,9 +570,11 @@ async function serializeProjectNodes(
       NODE_PRIMARY_MEDIA_KEYS,
     );
     let nativeResultDirectory: string | undefined;
+    const category = getMediaGenerationCategory(data.type);
+    const namedRootFile = category === 'image' ? readNativeRootMediaProof(data.nativeRootImage)
+      : category === 'video' ? readNativeRootMediaProof(data.nativeRootVideo) : undefined;
     if (getNativeProjectOwner(context.projectId) && isNativeMediaResultArtifact(data.artifactId)
-      && (nativeMediaContentDigest(data.relativePath) || readNativeRootVideoProof(data.nativeRootVideo)
-        && (data.type === 'ai-video' || data.type === 'source-video') && data.relativePath)) {
+      && (nativeMediaContentDigest(data.relativePath) || namedRootFile && data.relativePath)) {
       const display = await nativeMediaDisplayContext(context.projectId, context);
       const directory = await display.resolve.directory(readAssetRootRef(data.storageRootRef) ?? display.defaultRootRef);
       const expected = joinPath(directory, data.relativePath!);
@@ -1045,9 +1048,10 @@ async function recoverVideoReferenceIdentities(
   });
 }
 
-function hasUnresolvedAsset(node: PersistedNodeLike): boolean {
+function hasUnresolvedAsset(node: PersistedNodeLike, native: boolean): boolean {
   return nodeAssetReferences(node).some((reference) => (
-    Boolean(reference && !reference.filePath && (reference.assetId || reference.relativePath))
+    Boolean(reference && !(native && reference === node.data && node.data?.nativeRootImage !== undefined
+      && isNativeNamedImagePath(reference.relativePath)) && !reference.filePath && (reference.assetId || reference.relativePath))
   ));
 }
 
@@ -1081,22 +1085,28 @@ async function restoreProjectNodes(nodes: unknown, projectId: string, lookup: Pr
       ? 'imageUrl' : ['ai-video', 'source-video'].includes(String(type)) ? 'videoUrl'
         : ['ai-audio', 'source-audio'].includes(String(type)) ? 'audioUrl' : undefined;
     const owner = getNativeProjectOwner(projectId), digest = nativeMediaContentDigest(node.data.relativePath);
-    const hasNamed = projection === 'videoUrl' && node.data.nativeRootVideo !== undefined;
-    const named = hasNamed ? readNativeRootVideoProof(node.data.nativeRootVideo) : undefined;
+    const namedValue = projection === 'imageUrl' ? node.data.nativeRootImage
+      : projection === 'videoUrl' ? node.data.nativeRootVideo : undefined;
+    const hasNamed = namedValue !== undefined;
+    const named = readNativeRootMediaProof(namedValue);
     let data: BaseNodeData;
     if (owner && projection && (hasNamed || digest && isNativeMediaResultArtifact(node.data.artifactId))) {
       try {
-        if (hasNamed && (!named || !isNativeMediaResultArtifact(node.data.artifactId))) throw new Error('项目根目录视频缺少有效的摘要证明');
+        if (hasNamed && (!named || !isNativeMediaResultArtifact(node.data.artifactId))) throw new Error('项目根目录媒体缺少有效的摘要证明');
         const display = await nativeMediaDisplayContext(projectId, lookup);
         const rootRef = readAssetRootRef(node.data.storageRootRef) ?? display.defaultRootRef;
         const relativePath = node.data.relativePath!;
-        const resolved = named
-          ? isNativeNamedVideoPath(relativePath)
-            ? await display.resolve(rootRef, { relativePath, bytes: named.bytes, sha256: named.sha256, storage: 'project-root-video-v1' })
-            : await display.resolve.archive(rootRef, { relativePath, bytes: named.bytes, sha256: named.sha256 })
-          : await display.resolve(rootRef, { relativePath, sha256: digest! });
-        data = { ...node.data, [projection]: resolved.url, output: resolved.url, sourceUrl: resolved.url,
-          ...(projection !== 'audioUrl' ? { thumbnailUrl: resolved.url } : {}), filePath: resolved.filePath };
+        const storage = projection === 'imageUrl' && isNativeNamedImagePath(relativePath) ? 'project-root-image-v1'
+          : projection === 'videoUrl' && isNativeNamedVideoPath(relativePath) ? 'project-root-video-v1' : undefined;
+        let resolved;
+        if (!named) resolved = await display.resolve(rootRef, { relativePath, sha256: digest! });
+        else if (storage === 'project-root-image-v1') resolved = await display.resolve.rootImage(rootRef, { relativePath, ...named });
+        else if (storage) resolved = await display.resolve(rootRef, { relativePath, ...named, storage });
+        else resolved = await display.resolve.archive(rootRef, { relativePath, ...named });
+        data = storage === 'project-root-image-v1'
+          ? { ...node.data, ...nativeRootImageRenamePatch(node.data, resolved) }
+          : { ...node.data, [projection]: resolved.url, output: resolved.url, sourceUrl: resolved.url,
+            ...(projection !== 'audioUrl' ? { thumbnailUrl: resolved.url } : {}), filePath: resolved.filePath };
         delete data.__nativeUnavailableMediaFields;
       } catch {
         // 摘要文件缺失/根归属不符时只保留原身份；不能借索引或另一根的同名文件冒充。
@@ -1218,7 +1228,8 @@ async function restoreProjectNodes(nodes: unknown, projectId: string, lookup: Pr
   const restored = await mapWithConcurrency(nodes as PersistedNodeLike[], 4, restoreNode);
   // ponytail: 节点全都就位就不扫目录了 —— 只有解析失败（外部重命名/移动）才刷新索引再试一轮，
   // 省掉每次切画布对整个项目目录的两轮 stat + 索引写。
-  if (!refreshIndex || !restored.some(hasUnresolvedAsset)) return restored;
+  const native = Boolean(getNativeProjectOwner(projectId));
+  if (!refreshIndex || !restored.some((node) => hasUnresolvedAsset(node, native))) return restored;
   await refreshProjectAssetIndex(projectId, projectDir);
   // 恢复阶段可能重新找到文件，重试不能复用第一轮的缺失或权限失败结果。
   lookup.existsByPath.clear();

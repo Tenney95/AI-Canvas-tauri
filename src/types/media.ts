@@ -45,12 +45,15 @@ export interface NativeMediaOrigin {
   modelId?: string;
   deliveryMode: MediaDeliveryMode;
 }
+
+export type NativeMediaLocalResultStorage = 'project-root-video-v1' | 'project-root-image-v1';
+
 export interface NativeMediaLocalResult {
   relativePath: string;
   bytes: number;
   sha256: string;
-  /** New native video downloads may retain their immutable bytes under a project-root display name. */
-  storage?: 'project-root-video-v1';
+  /** 画布生成的图片与视频可在项目主根保留节点命名，回执继续核对其原始字节。 */
+  storage?: NativeMediaLocalResultStorage;
 }
 /** 完整的原作业产物集合；序号是投递身份，不能用请求数量截断。 */
 export interface NativeMediaLocalOutput extends NativeMediaLocalResult {

@@ -69,8 +69,9 @@ export async function saveNativeSyncDownload(record: NativeMediaTaskRecord, opti
       if (!await isNativeMediaLeaseCurrent(current, options)) throw new Error('原同步媒体的下载租约已变化');
     };
     for (const url of urls.slice(pending.saved.length)) {
-      const file = await persistNativeMediaResult(url, record.canvasId, { category: record.category, label: record.namedRootVideoLabel || '原同步媒体',
-        namedRootVideo: record.namedRootVideo,
+      const file = await persistNativeMediaResult(url, record.canvasId, { category: record.category,
+        label: record.namedRootImageLabel || record.namedRootVideoLabel || '原同步媒体',
+        namedRootVideo: record.namedRootVideo, namedRootImage: Boolean(record.namedRootImageLabel),
         missingFileMessage: '同步媒体尚未保存到原项目目录', mediaDownloadAccess, signal: options.signal, assertCurrent });
       current = await recordNativeSyncDownload(current, file, options);
     }

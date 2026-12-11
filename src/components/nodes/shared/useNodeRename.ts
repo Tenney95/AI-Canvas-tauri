@@ -32,7 +32,7 @@ export function useNodeRename(id: string, data: BaseNodeData, fallback: string) 
           .catch((reason) => { useAppStore.getState().showToast(reason instanceof Error ? reason.message : 'Markdown 文件改名失败，原文件名已保留', 'error'); });
       }
 
-      if (projectId && getNativeProjectOwner(projectId) && (current.nativeRootVideo
+      if (projectId && getNativeProjectOwner(projectId) && (current.nativeRootImage || current.nativeRootVideo
         || isNativeProjectMediaContentPath(current.relativePath))) {
         state.updateNodeData(id, { label: newName, displayLabel: newName });
         return;

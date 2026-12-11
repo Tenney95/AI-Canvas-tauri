@@ -12,7 +12,7 @@ import { nativeMediaContentDigest } from '../ai/nativeMedia/nativeMediaDisplay';
 import { nativeMediaOutputNodeId } from '../ai/nativeMedia/nativeMediaCollectionCanvas';
 import { readNativeProjectExchange } from './projectModelTransferRepository';
 import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
-import { isNativeNamedVideoResult } from '../ai/nativeMedia/nativeMediaContentPath';
+import { isNativeNamedMediaResult } from '../ai/nativeMedia/nativeMediaContentPath';
 import type { NativeMediaLocalResult } from '../../types/media';
 
 export interface NativeOutputHistoryProjection {
@@ -73,14 +73,16 @@ function snapshotParams(data: Record<string, unknown> | undefined): Record<strin
 }
 function validate(row: NativeOutputHistoryRecord): NativeOutputHistoryRecord {
   const entry = row?.entry;
+  const category = getMediaGenerationCategory(entry?.nodeType);
+  const storage = category === 'image' ? 'project-root-image-v1' : category === 'video' ? 'project-root-video-v1' : undefined;
   if (!row || row.kind !== 'native-output-history-v1' || !entry || row.projectId !== PREFIX + entry.id
     || !isNativeCanvasId(row.canvasId) || entry.projectId !== row.canvasId || !new RegExp(`^hist-native-${row.canvasId}-${uuid}-(?:0|[1-9][0-9]{0,2})$`).test(entry.id)
     || !isNativeProjectId(row.ownerProjectId) || !new RegExp(`^r2-${uuid}$`).test(row.rootRef) || typeof entry.nodeId !== 'string' || !entry.nodeId
-    || entry.status !== 'success' || !getMediaGenerationCategory(entry.nodeType) || typeof entry.prompt !== 'string'
+    || entry.status !== 'success' || !category || typeof entry.prompt !== 'string'
     || typeof entry.nodeLabel !== 'string' || typeof entry.model !== 'string' || typeof entry.provider !== 'string'
     || !Number.isSafeInteger(entry.timestamp) || entry.timestamp < 0 || entry.output !== row.relativePath || entry.mediaUrl !== row.relativePath
     || typeof row.relativePath !== 'string' || typeof row.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(row.sha256)
-    || (row.storage !== undefined ? getMediaGenerationCategory(entry.nodeType) !== 'video' || !isNativeNamedVideoResult(row)
+    || (row.storage !== undefined ? row.storage !== storage || !isNativeNamedMediaResult(row)
       : nativeMediaContentDigest(row.relativePath) !== row.sha256
         && !(entry.params?.originalInputUnavailable === true && safeExchangePath(row.relativePath) === row.relativePath))
     || row.bytes !== undefined && (!Number.isSafeInteger(row.bytes) || row.bytes <= 0)
@@ -193,7 +195,7 @@ export async function readNativeOutputHistory(canvasId: string, options: NativeP
       }
       return [...rows.values()].filter((row) => row.ownerProjectId === project.id && row.canvasId === canvasId
         && project.storageBindings.some((binding) => binding.rootRef === row.rootRef)
-        && (row.storage === 'project-root-video-v1' && row.rootRef === project.storageRootRef
+        && (row.storage !== undefined && row.rootRef === project.storageRootRef
           || nativeMediaContentDigest(row.relativePath) === row.sha256
           || (() => { const proof = nativeOutputHistoryImportedFile(exchange, row.rootRef, row.relativePath, getMediaGenerationCategory(row.entry.nodeType)!);
             return proof?.sha256 === row.sha256 && proof?.bytes === row.bytes; })()))

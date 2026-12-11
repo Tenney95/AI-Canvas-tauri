@@ -4,7 +4,7 @@ import { exists } from '@tauri-apps/plugin-fs';
 import * as files from '../fileService';
 import { projectModelArchiveMediaPrefix, projectModelArchiveStorageContext, type ProjectModelArchivePort, type ProjectModelArchiveAsset } from './projectModelArchiveService';
 import { readNativeArchiveChatMedia } from './projectArchiveChatMedia';
-import { isNativeNamedVideoPath, readNativeRootVideoProof } from '../ai/nativeMedia/nativeMediaContentPath';
+import { isNativeNamedImagePath, isNativeNamedVideoPath, readNativeRootMediaProof } from '../ai/nativeMedia/nativeMediaContentPath';
 import type { ProjectModelTransferCapture, ProjectModelTransferImportJournal } from '../../types/projectModelTransfer';
 import { isOutlineDocumentFileName, OUTLINE_DOCUMENT_DIRECTORY } from '../../types/outlineDocument';
 import type { ArchiveAssetDigest } from './projectExchangeDomain';
@@ -483,18 +483,23 @@ function createArchiveFilePort(directory: (relative: string, create?: boolean) =
       const byPath = new Map(result.flatMap((asset) => [asset.path, ...(asset.aliases ?? [])]
         .map((path) => [storagePathKey(asset.rootRef, path), asset] as const)));
       for (const file of capture.nativeMediaResults ?? []) {
-        if (file.category !== 'video' || !isNativeNamedVideoPath(file.relativePath) || file.sha256 === undefined) continue;
+        const named = file.category === 'image' ? isNativeNamedImagePath(file.relativePath)
+          : file.category === 'video' && isNativeNamedVideoPath(file.relativePath);
+        if (!named || file.sha256 === undefined) continue;
         const rootRef = file.storageRootRef ?? primary;
         const asset = byPath.get(storagePathKey(rootRef, file.relativePath));
-        if (!asset || asset.sha256 !== file.sha256 || file.bytes !== asset.bytes) throw new Error('原生根目录视频的字节已变化，未归档');
+        if (!asset || asset.sha256 !== file.sha256 || file.bytes !== asset.bytes) throw new Error('原生根目录媒体的字节已变化，未归档');
       }
       for (const canvas of capture.aggregate.canvases) for (const node of canvas.nodes) {
-        const data = (node as { data?: { nativeRootVideo?: unknown; relativePath?: unknown; storageRootRef?: unknown } } | null)?.data;
-        if (data?.nativeRootVideo === undefined) continue;
-        const proof = readNativeRootVideoProof(data.nativeRootVideo);
+        const data = (node as { data?: { nativeRootImage?: unknown; nativeRootVideo?: unknown; relativePath?: unknown; storageRootRef?: unknown } } | null)?.data;
+        if (!data || data.nativeRootVideo === undefined && data.nativeRootImage === undefined) continue;
         const rootRef = typeof data.storageRootRef === 'string' ? data.storageRootRef : canvas.storageRootRef;
         const asset = typeof data.relativePath === 'string' && byPath.get(storagePathKey(rootRef, data.relativePath));
-        if (!proof || !asset || asset.sha256 !== proof.sha256 || asset.bytes !== proof.bytes) throw new Error('画布引用的原生视频身份已变化，未归档');
+        for (const value of [data.nativeRootImage, data.nativeRootVideo]) {
+          if (value === undefined) continue;
+          const proof = readNativeRootMediaProof(value);
+          if (!proof || !asset || asset.sha256 !== proof.sha256 || asset.bytes !== proof.bytes) throw new Error('画布引用的原生媒体身份已变化，未归档');
+        }
       }
       return result;
     },

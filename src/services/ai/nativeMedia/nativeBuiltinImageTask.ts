@@ -25,7 +25,7 @@ import { isSafeNativeProtocolTaskId } from './nativeProtocolContext';
 
 export type NativeBuiltinImageMode = 'standard' | 'protocol' | 'volcengine' | 'ccc' | 'dreamina';
 const PREFIX = 'builtin-image-task:';
-type Binding = Pick<NativeMediaTaskRecord, 'operationId' | 'ownerProjectId' | 'canvasId' | 'episodeId' | 'projectEpoch' | 'canvasEpoch' | 'nodeId' | 'category' | 'targetNodeType' | 'resultRootRef' | 'providerConfigId' | 'providerBase' | 'recovery'>;
+type Binding = Pick<NativeMediaTaskRecord, 'operationId' | 'ownerProjectId' | 'canvasId' | 'episodeId' | 'projectEpoch' | 'canvasEpoch' | 'nodeId' | 'category' | 'targetNodeType' | 'resultRootRef' | 'namedRootImageLabel' | 'providerConfigId' | 'providerBase' | 'recovery'>;
 interface Receipt { projectId: string; kind: 'native-builtin-image-v1'; binding: Binding; mode: NativeBuiltinImageMode;
   state: 'prepared' | 'unknown' | 'submitted' | 'inline' | 'failed'; revision: number;
   tasks: Array<{ taskId: string; state: 'submitted' | 'completed' | 'failed'; outputs?: NativeMediaLocalOutput[] }>;
@@ -35,7 +35,8 @@ const fail = (): never => { throw new Error('原图片任务或回执租约已�
 const taskId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(value);
 const binding = (row: NativeMediaTaskRecord): Binding => ({ operationId: row.operationId, ownerProjectId: row.ownerProjectId, canvasId: row.canvasId,
   episodeId: row.episodeId, projectEpoch: row.projectEpoch, canvasEpoch: row.canvasEpoch, nodeId: row.nodeId,
-  category: row.category, targetNodeType: row.targetNodeType, resultRootRef: row.resultRootRef, providerConfigId: row.providerConfigId, providerBase: row.providerBase, recovery: row.recovery });
+  category: row.category, targetNodeType: row.targetNodeType, resultRootRef: row.resultRootRef, providerConfigId: row.providerConfigId, providerBase: row.providerBase, recovery: row.recovery,
+  ...(row.namedRootImageLabel ? { namedRootImageLabel: row.namedRootImageLabel } : {}) });
 function validate(receipt: Receipt, main: NativeMediaTaskRecord): Receipt {
   if (!receipt || receipt.kind !== 'native-builtin-image-v1' || receipt.projectId !== PREFIX + main.operationId
     || !configValuesEqual(receipt.binding, binding(main)) || !['standard', 'protocol', 'volcengine', 'ccc', 'dreamina'].includes(receipt.mode)
@@ -102,7 +103,8 @@ async function saveOutputs(record: NativeMediaTaskRecord, urls: readonly string[
   const outputs: NativeMediaLocalOutput[] = [];
   for (const url of urls) {
     outputs.push(await persistNativeMediaResult(url, record.canvasId, { category: record.category,
-      label: '原媒体产物', missingFileMessage: '原媒体产物尚未完整保存', ...options }));
+      label: record.namedRootImageLabel || '原媒体产物', namedRootImage: Boolean(record.namedRootImageLabel),
+      missingFileMessage: '原媒体产物尚未完整保存', ...options }));
   }
   return outputs;
 }
@@ -306,12 +308,13 @@ export async function resumeNativeBuiltinImageTask(operationId: string, signal?:
   } finally { unsubscribe(); externalSignal?.removeEventListener('abort', abort); controller.abort(); }
 }
 
-export async function listNativeBuiltinImageRetainedOutputs(projectId: string): Promise<Array<{ operationId: string; canvasId: string; relativePath: string; category: MediaKind; ordinal: number }>> {
-  const records = await listNativeMediaTasks(projectId), result: Array<{ operationId: string; canvasId: string; relativePath: string; category: MediaKind; ordinal: number }> = [];
+export async function listNativeBuiltinImageRetainedOutputs(projectId: string) {
+  const records = await listNativeMediaTasks(projectId);
+  const result: Array<NativeMediaLocalOutput & { operationId: string; canvasId: string; ordinal: number }> = [];
   for (const main of records.filter((row) => !row.apimartImageBatch && (row.recovery?.kind === 'builtin-image' || row.recovery?.serverId === 'dreamina-cli-v1'))) {
     const receipt = await readStoredReceipt(main); if (!receipt) continue;
     const outputs = receipt.inlineOutputs ?? receipt.tasks.flatMap((task) => task.outputs ?? []);
-    outputs.forEach((file, ordinal) => result.push({ operationId: main.operationId, canvasId: main.canvasId, relativePath: file.relativePath, category: file.category, ordinal }));
+    outputs.forEach((file, ordinal) => result.push({ ...file, operationId: main.operationId, canvasId: main.canvasId, ordinal }));
   }
   return result;
 }

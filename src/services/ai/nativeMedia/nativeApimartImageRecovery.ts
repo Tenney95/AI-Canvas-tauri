@@ -43,7 +43,11 @@ export async function resumeNativeApimartImageBatch(operationId: string, externa
       if (task.state === 'failed') continue;
       if (task.state === 'completed') {
         try { for (const file of task.results!) await readNativeMediaLocalResult(record.canvasId, file); continue; }
-        catch { assertCurrent(); /* 本机丢失时只重新查询原task；回取的完整字节集合必须与原本机回执相同。 */ }
+        catch (error) {
+          assertCurrent();
+          if (task.results!.some((file) => file.storage === 'project-root-image-v1')) throw error;
+          // 旧摘要产物丢失时，只重新查询原 task 并核对回取的完整字节集合。
+        }
       }
       try {
         if (!provider?.apiKey || normalizeNativeMediaProviderBase(baseUrl) !== record.providerBase
@@ -55,10 +59,12 @@ export async function resumeNativeApimartImageBatch(operationId: string, externa
         const files: NativeMediaLocalResult[] = [];
         for (const [ordinal, url] of urls.entries()) {
           assertCurrent(); if (!await isNativeMediaLeaseCurrent(record)) throw new Error('图片批次已由另一窗口接管，原回执保留');
-          const saved = await persistMediaUrlToProjectData(url, record.canvasId, 'ai-image', `原批次 ${ordinal + 1}`,
-            { signal: controller.signal, assertCurrent, mediaDownloadAccess: access });
+          const saved = await persistMediaUrlToProjectData(url, record.canvasId, 'ai-image', record.namedRootImageLabel || `原批次 ${ordinal + 1}`,
+            { signal: controller.signal, assertCurrent, mediaDownloadAccess: access,
+              ...(record.namedRootImageLabel ? { namedRootImage: true } : {}) });
           assertCurrent(); if (!saved.filePath) throw new Error('候选未完整保存，原task可继续查询');
-          files.push(await captureNativeMediaLocalResult(record.canvasId, saved.filePath));
+          files.push(await captureNativeMediaLocalResult(record.canvasId, saved.filePath,
+            record.namedRootImageLabel ? 'project-root-image-v1' : undefined));
         }
         if (task.state === 'completed') {
           const signature = (values: readonly NativeMediaLocalResult[]) => values.map((file) => `${file.sha256}:${file.bytes}`).sort().join('|');

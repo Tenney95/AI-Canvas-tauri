@@ -5,11 +5,11 @@ import type { OutputHistoryEntry } from '../../../src/types';
 const canvasId = 'c2-11111111-1111-4111-8111-111111111111';
 const ownerProjectId = 'p2-11111111-1111-4111-8111-111111111111';
 const rootRef = 'r2-11111111-1111-4111-8111-111111111111';
-const io = vi.hoisted(() => ({ read: vi.fn(), target: vi.fn(), display: vi.fn(), directory: vi.fn() }));
+const io = vi.hoisted(() => ({ read: vi.fn(), target: vi.fn(), display: vi.fn(), directory: vi.fn(), rootImage: vi.fn() }));
 vi.mock('../../../src/services/indexedDb/nativeOutputHistory', () => ({ readNativeOutputHistory: io.read }));
 vi.mock('../../../src/services/ai/nativeMedia/nativeMediaDisplay', async (original) => ({
   ...await original<typeof import('../../../src/services/ai/nativeMedia/nativeMediaDisplay')>(),
-  createNativeMediaDisplayResolver: () => Object.assign(io.display, { directory: io.directory }),
+  createNativeMediaDisplayResolver: () => Object.assign(io.display, { directory: io.directory, rootImage: io.rootImage }),
 }));
 vi.mock('../../../src/services/fs/core', async (original) => ({
   ...await original<typeof import('../../../src/services/fs/core')>(),
@@ -39,6 +39,9 @@ beforeEach(() => {
   io.display.mockReset().mockImplementation(async (_root: string, file: { relativePath: string }) => ({
     filePath: `/fixture/${file.relativePath}`, url: `asset:///fixture/${file.relativePath}`,
   }));
+  io.rootImage.mockReset().mockImplementation(async (_root: string, file: { relativePath: string }) => ({
+    relativePath: file.relativePath, filePath: `/fixture/${file.relativePath}`, url: `asset:///fixture/${file.relativePath}`,
+  }));
 });
 
 it('面板与节点历史、筛选和导出共用确定性记录，另一画布不串入', async () => {
@@ -51,6 +54,49 @@ it('面板与节点历史、筛选和导出共用确定性记录，另一画布�
   expect(await service.getHistoryEntriesForExport(canvasId, { search: '原稿' })).toEqual(page.records);
   expect((await service.getHistoryEntriesPage('c2-22222222-2222-4222-8222-222222222222', 16)).records).toEqual([]);
   expect(io.display).toHaveBeenCalledOnce();
+});
+
+it.each(['字节变化', '缺少原回执'] as const)('根目录图片历史已投影后仍拒绝%s', async (failure) => {
+  const original = candidate();
+  const relativePath = '傻狍子.png';
+  io.read.mockResolvedValue([{ ...original, relativePath, storage: 'project-root-image-v1',
+    entry: { ...original.entry, output: relativePath, mediaUrl: relativePath } }]);
+  const service = await import('../../../src/services/indexedDbService');
+  expect((await service.getHistoryEntriesPage(canvasId, 16)).records).toMatchObject([{
+    id: original.entry.id, relativePath, mediaUrl: `asset:///fixture/${relativePath}`, filePath: `/fixture/${relativePath}`,
+  }]);
+
+  if (failure === '字节变化') io.rootImage.mockRejectedValueOnce(new Error('本机图片摘要已变化'));
+  else io.read.mockResolvedValue([]);
+  expect((await service.getHistoryEntriesPage(canvasId, 16)).records).toMatchObject([{
+    id: original.entry.id, relativePath, mediaUrl: undefined, filePath: undefined, output: '',
+  }]);
+});
+
+it('根目录图片连续改名后沿用原历史身份，且只接回已经核验的路径', async () => {
+  const original = candidate();
+  const previousPath = '生成图像.png';
+  let currentPath = '傻狍子.png';
+  io.read.mockResolvedValue([{ ...original, relativePath: previousPath, storage: 'project-root-image-v1',
+    entry: { ...original.entry, output: previousPath, mediaUrl: previousPath } }]);
+  io.rootImage.mockImplementation(async () => ({
+    relativePath: currentPath, filePath: `/fixture/${currentPath}`, url: `asset:///fixture/${currentPath}`,
+  }));
+  const service = await import('../../../src/services/indexedDbService');
+  expect((await service.getHistoryEntriesPage(canvasId, 16)).records).toMatchObject([{
+    id: original.entry.id, relativePath: currentPath, mediaUrl: `asset:///fixture/${currentPath}`,
+  }]);
+
+  currentPath = '傻狍子定妆图.png';
+  const records = await service.getNodeHistoryEntries(canvasId, original.entry.nodeId);
+  expect(records).toMatchObject([{
+    id: original.entry.id, relativePath: currentPath, filePath: `/fixture/${currentPath}`, mediaUrl: `asset:///fixture/${currentPath}`,
+  }]);
+  expect(io.rootImage).toHaveBeenLastCalledWith(rootRef, { relativePath: previousPath, sha256: original.sha256, bytes: original.bytes });
+  const { hydrateNativeOutputHistoryRecords } = await import('../../../src/services/ai/nativeMedia/nativeOutputHistorySync');
+  await expect(hydrateNativeOutputHistoryRecords(canvasId, records)).resolves.toEqual(records);
+  await expect(hydrateNativeOutputHistoryRecords(canvasId, [{ ...records[0], relativePath: 'imports/另一张.png' }]))
+    .resolves.toMatchObject([{ relativePath: 'imports/另一张.png', filePath: undefined, mediaUrl: undefined, output: '' }]);
 });
 
 it('别集缺正文时，当前集仍能投影生成记录和读取本机媒体', async () => {

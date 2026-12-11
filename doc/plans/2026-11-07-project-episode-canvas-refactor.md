@@ -1435,3 +1435,13 @@ v4 导出与独立副本只收录已接受、仍被引用的共享同步文件�
 回归源码改用正式导入、导出、文件端口和历史提交入口，覆盖发布回执丢失后续接、按原来源复核、拒绝脏稿与丢失附件，以及用户历史编辑保护。旧隔离编排中的整链用例由正式仓储、文件端口和归档格式的用例分层承接。本次未运行测试，待用户验收。
 
 桌面端可在隔离测试项目内导入包含多分集、跨素材根文件及历史的归档，再导出并读回；对同源包应用更新后复核编辑与历史、恢复点和素材路径。中断导入再打开项目库继续原操作，已发布素材应只被校验。用已存在的隔离备份复核旧格式读回，遇到未知素材身份应保留原操作。回滚撤销归档端口、隔离仓储和对应回归变更，无需迁移数据库。
+
+<a id="native-named-image-results"></a>
+
+### 22.29 普通图片节点的单份根目录产物
+
+2026-12-11 已实现，待桌面验收。沿用 `189e6060` 的根目录视频机制。新项目普通图片节点在提交时冻结显示标题，按真实文件扩展名在主根依次保存候选，同名用后缀避让。同步结果、异步续查、APIMart 批次和图片工作流的回执都可记录根目录原图的相对路径、大小和 SHA-256。画布、生成历史及归档共用原图，缩略图仍是预览缓存。手动导入及旧回执沿用各自的路径规则。
+
+验收使用隔离项目。从普通图片节点生成单图和多候选，检查节点标题、文件格式、同名避让以及 `imports/` 中没有本轮原图副本。画布打开时在 Windows 资源管理器改名，再关闭画布改名后重开，检查节点引用、文件名、生成历史和导出导入。后缀大小写变化应同步实际拼写。旧名被不同内容占用，或目录里出现多个相同摘要候选时，应停止自动关联。另需核对原任务续查、视频成片与旧摘要文件。仓库根目录可运行 `npx vitest run tests/hooks/useReferencedImageWatcher.test.ts tests/services/nativeMedia/nativeBuiltinImageTask.test.ts tests/services/nativeMedia/nativeMediaLocalResult.test.ts tests/services/nativeMedia/nativeImageBatchRepository.test.ts tests/services/nativeMedia/nativeOutputHistorySync.test.ts tests/services/fileServiceDownload.test.ts tests/services/storageServiceProjectLoad.test.ts tests/services/projectTransfer/projectModelArchiveNativePort.test.ts tests/components/nodeMediaRename.test.ts`。
+
+本次未运行测试、构建或实机生图。批次在个别候选写入后、完整集合登记前中断时，既有流程会保留已写文件。源码回滚不清理或迁移磁盘文件，已有根目录图片回执须用理解该身份的版本读取。

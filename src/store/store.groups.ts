@@ -181,10 +181,10 @@ async function relocateGroupedFiles(projectId: string, projectDir: string, guard
       if (!normalized.startsWith(`${root}/`)) continue;
       const relativePath = normalized.slice(root.length + 1);
       const segments = relativePath.split('/');
-      if (native && (slot === null && node.data.nativeRootVideo
+      if (native && (slot === null && (node.data.nativeRootImage || node.data.nativeRootVideo)
         || [...(ownersByPath.get(key(path)) ?? [])].some((owner) => {
           const data = nodeById.get(owner)?.data;
-          return data?.nativeRootVideo && data.filePath && key(data.filePath) === key(path);
+          return data?.filePath && (data.nativeRootImage || data.nativeRootVideo) && key(data.filePath) === key(path);
         })
         || segments[0].toLowerCase() === 'roots' || nativeMediaContentDigest(relativePath.toLowerCase()))) continue;
       const currentFolder = segments.length > 1 ? segments.slice(0, -1).join('/') : null;

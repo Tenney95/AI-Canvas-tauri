@@ -35,6 +35,34 @@ it('rejects external or nested candidates in named video mode without falling ba
   const legacy = await captureNativeMediaLocalResult('original-canvas', 'C:/fixture/old.mp4');
   expect(legacy.relativePath).toBe(`imports/retained-${hash}/${hash}.mp4`);
 });
+
+it.each(['png', 'jpeg', 'gif', 'svg'])('保留一份按节点命名的根目录图片（%s）并在续查时核对摘要', async (extension) => {
+  const label = '傻狍子';
+  const relativePath = `${label}.${extension}`;
+  const url = 'https://fixture.example/result';
+  io.persist.mockResolvedValueOnce({ filePath: `C:/fixture/${relativePath}` });
+
+  const output = await persistNativeMediaResult(url, 'original-canvas', {
+    category: 'image', label, missingFileMessage: '原图片未保存', namedRootImage: true,
+  });
+
+  expect(io.persist).toHaveBeenCalledExactlyOnceWith(url, 'original-canvas', 'ai-image', label, { namedRootImage: true });
+  expect(output).toEqual({ category: 'image', relativePath, bytes: 12, sha256: hash, storage: 'project-root-image-v1' });
+  await expect(readNativeMediaLocalResult('original-canvas', output)).resolves.toBeUndefined();
+  io.invoke.mockResolvedValueOnce([{ path: relativePath, bytes: 12, sha256: 'b'.repeat(64) }]);
+  await expect(readNativeMediaLocalResult('original-canvas', output)).rejects.toThrow('已变化');
+  expect(io.invoke.mock.calls.every(([command]) => command === 'inspect_project_archive_assets')).toBe(true);
+  expect(io.published).toEqual([]);
+});
+
+it('拒绝项目外、子目录或媒体类型错误的命名图片，不发布副本', async () => {
+  await expect(captureNativeMediaLocalResult('original-canvas', 'C:/other/图片.png', 'project-root-image-v1')).rejects.toThrow('原项目');
+  await expect(captureNativeMediaLocalResult('original-canvas', 'C:/fixture/other/图片.png', 'project-root-image-v1')).rejects.toThrow('根目录');
+  await expect(captureNativeMediaLocalResult('original-canvas', 'C:/fixture/图片.mp4', 'project-root-image-v1')).rejects.toThrow('根目录');
+  expect(io.invoke.mock.calls.some(([command]) => command === 'publish_project_import_assets')).toBe(false);
+  expect(io.published).toEqual([]);
+});
+
 beforeEach(() => {
   io.root = 'C:/fixture'; io.published = []; io.loseReply = false; io.failPublish = false; io.invoke.mockReset(); io.persist.mockReset();
   io.invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {

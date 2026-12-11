@@ -399,13 +399,45 @@ describe('downloadUrlAndSave', () => {
     expect(mocks.remove).not.toHaveBeenCalled();
   });
 
-  it('keeps other providers AVIF downloads on the existing path without new image validation', async () => {
+  it.each([false, true])('keeps AVIF downloads on the existing path without new image validation (named root: %s)', async (namedRootImage) => {
     const url = 'https://provider.example/result.avif', access = { providerConfigId: 'other-image', origin: 'https://provider.example' };
     mocks.invoke.mockResolvedValue({ path: '/project/data/原件.avif', totalBytes: 20, contentType: 'image/avif' });
-    await expect(downloadUrlAndSave(url, 'project', 'ai-image', '原件', { mediaDownloadAccess: access }))
+    await expect(downloadUrlAndSave(url, 'project', 'ai-image', '原件', { mediaDownloadAccess: access, namedRootImage }))
       .resolves.toEqual({ filePath: '/project/data/原件.avif', assetUrl: 'asset:///project/data/原件.avif' });
     expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith('download_file_streamed', expect.not.objectContaining({ expectedMediaKind: expect.anything() }));
     expect(mocks.remove).not.toHaveBeenCalled();
+  });
+
+  it.each(['webp', 'avif'])('keeps only a named root image with the MIME extension (%s)', async (extension) => {
+    const bytes = new Uint8Array([1, 2, 3]);
+    const files = mockMediaDisk();
+    const url = 'https://provider.example/result';
+    mocks.invoke.mockImplementation(async (command: string, args: Record<string, string>) => {
+      if (command === 'download_file_streamed') {
+        expect(args.expectedMediaKind).toBeUndefined();
+        files.set(args.destinationPath, bytes);
+        return { path: args.destinationPath, totalBytes: bytes.length, contentType: `image/${extension}` };
+      }
+      if (command === 'copy_file_streamed') {
+        expect(args.sourcePath).toBe('/project/data/傻狍子.png');
+        files.set(args.destinationPath, files.get(args.sourcePath)!);
+        return { path: args.destinationPath, totalBytes: bytes.length, contentType: null };
+      }
+      throw new Error(`unexpected command ${command}`);
+    });
+    const media = await downloadUrlAndSave(url, 'project', 'ai-image', '傻狍子', { namedRootImage: true, throwOnError: true });
+    expect(media?.filePath).toBe(`/project/data/傻狍子.${extension}`);
+    expect([...files]).toEqual([[`/project/data/傻狍子.${extension}`, bytes]]);
+  });
+
+  it('preserves the local source image extension when saving under the node name', async () => {
+    const path = '/project/data/傻狍子.webp';
+    mocks.invoke.mockResolvedValue({ path, totalBytes: 24, contentType: null });
+    await expect(downloadUrlAndSave('file:///source/result.webp', 'project', 'ai-image', '傻狍子', { namedRootImage: true }))
+      .resolves.toMatchObject({ filePath: path });
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith('copy_file_streamed', expect.objectContaining({
+      sourcePath: '/source/result.webp', destinationPath: path,
+    }));
   });
 
   it('requires native video validation when downloading a Windows ComfyUI result to a Mac project', async () => {

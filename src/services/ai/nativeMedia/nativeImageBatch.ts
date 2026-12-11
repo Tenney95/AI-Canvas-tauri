@@ -2,13 +2,14 @@
 import type { NativeApimartImageBatch, NativeMediaLocalResult } from '../../../types/media';
 import type { NativeMediaTaskRecord } from '../../indexedDb/nativeMediaTaskRepository';
 import { safeExchangePath } from '../../projectTransfer/projectExchangeDomain';
-import { isNativeMediaContentPath } from './nativeMediaContentPath';
+import { isNativeMediaLocalResultPath } from './nativeMediaContentPath';
 export const APIMART_IMAGE_BATCH_PROTOCOL = 'apimart-image-batch-v1';
 export const MAX_NATIVE_IMAGE_BATCH_RESULTS = 128;
 export function validNativeImageBatchFile(file: NativeMediaLocalResult): boolean {
-  return !!file && Object.keys(file).every((key) => ['relativePath', 'bytes', 'sha256'].includes(key))
+  return !!file && Object.keys(file).every((key) => ['relativePath', 'bytes', 'sha256', 'storage'].includes(key))
+    && (file.storage === undefined || file.storage === 'project-root-image-v1')
     && Number.isSafeInteger(file.bytes) && file.bytes > 0 && /^[a-f0-9]{64}$/.test(file.sha256)
-    && safeExchangePath(file.relativePath) === file.relativePath && isNativeMediaContentPath(file.relativePath, file.sha256);
+    && safeExchangePath(file.relativePath) === file.relativePath && isNativeMediaLocalResultPath(file);
 }
 export function validateNativeImageBatch(batch: NativeApimartImageBatch): void {
   const bad = () => { throw new Error('图片批次回执损坏，不能自动继续或重投'); };

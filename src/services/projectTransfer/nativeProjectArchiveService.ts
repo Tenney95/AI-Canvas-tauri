@@ -1,17 +1,21 @@
 import { nativeGlobalAssetReferenceRows } from '../nativeGlobalAssetReferences';
 import { nativeMediaLocalOutputs } from '../ai/nativeMedia/nativeMediaCollection';
+import { isNativeNamedImagePath, readNativeRootMediaProof } from '../ai/nativeMedia/nativeMediaContentPath';
+import { createNativeMediaDisplayResolver, isNativeMediaResultArtifact, nativeRootImageRenamePatch } from '../ai/nativeMedia/nativeMediaDisplay';
+import type { BaseNodeData } from '../../types';
 import { hasControlCharacters } from '../../utils/controlCharacters';
+import { localMediaUrlToPath } from '../../utils/mediaUrl';
 /** 新项目归档入口；旧项目继续使用 projectTransferService 的原路径。 */
 import { save } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
-import { mkdir, remove, exists } from '@tauri-apps/plugin-fs';
+import { mkdir, remove, exists, readDir } from '@tauri-apps/plugin-fs';
 import { configValuesEqual } from '../configPatch';
 import { copyLocalFileStreamed, getBaseDir, isTauriEnv, joinPath, sanitizeFileName } from '../fileService';
 import { sha256BytesHex } from '../mediaDataUrl';
 import { projectModelSourceToken } from '../projectModelComparisonMaterial';
 import { prepareProjectModelArchiveCapture, type ProjectModelArchiveAsset } from './projectModelArchiveService';
 import { createBoundProjectModelArchiveExportPort } from './projectModelArchiveNativePort';
-import { readProjectArchiveV4, serializeProjectArchiveV4 } from './projectArchiveV4';
+import { readProjectArchiveV4, readProjectArchiveV4Files, serializeProjectArchiveV4 } from './projectArchiveV4';
 import { PROJECT_EXCHANGE_LIMITS } from './projectExchangeFormat';
 import { withEpisodeEditorWrite } from '../episodeEditorSessionService';
 import { openDB, STORE_CHAT_CONVERSATIONS, STORE_CHAT_MESSAGES, STORE_PROJECT_MEMORIES, STORE_HISTORY, STORE_METADATA } from '../indexedDb/schema';
@@ -25,6 +29,7 @@ import type { ProjectModelTransferCapture, ProjectModelTransferHistoryRow } from
 import type { ProjectExportResult, ProjectImportResult } from './projectTransferService';
 import type { VideoEditorProjectRecord } from '../../types/videoEditor';
 import type { NativeMediaTaskRecord } from '../indexedDb/nativeMediaTaskRepository';
+import { readNativeOutputHistory } from '../indexedDb/nativeOutputHistory';
 import { syncNativeOutputHistory } from '../ai/nativeMedia/nativeOutputHistorySync';
 
 const req = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
@@ -73,22 +78,122 @@ async function readHistory(projectId: string, canvasIds: string[]): Promise<Proj
   });
 }
 
+type ArchiveMediaResult = NonNullable<ProjectModelTransferCapture['nativeMediaResults']>[number];
+
 /** 仅导出产物文件闭包；未交付/已结束跟踪的同步文件也保留，不导出任务执行权。 */
-export function nativeMediaResultsForArchive(records: readonly NativeMediaTaskRecord[], canvasIds: ReadonlySet<string>): NonNullable<ProjectModelTransferCapture['nativeMediaResults']> {
+export function nativeMediaResultsForArchive(records: readonly NativeMediaTaskRecord[], canvasIds: ReadonlySet<string>,
+  rootImages?: Set<ArchiveMediaResult>): ArchiveMediaResult[] {
   return records.filter((record) => canvasIds.has(record.canvasId)).flatMap((record) => {
     const cached = nativeMediaLocalOutputs(record);
     const outputs = cached.length ? cached : record.status === 'delivered' && record.resultRelativePath
       ? [{ relativePath: record.resultRelativePath, category: record.category }] : [];
-    return outputs.map((file, ordinal) => ({ operationId: record.operationId, ...(record.apimartImageBatch || record.localResults ? { ordinal } : {}),
-      canvasId: record.canvasId, relativePath: file.relativePath, category: file.category, providerConfigId: record.providerConfigId, createdAt: record.createdAt,
-      ...(record.origin ? { origin: record.origin } : {}), ...(record.resultRootRef ? { storageRootRef: record.resultRootRef } : {}),
-      ...(record.status === 'delivered' ? { delivered: true as const } : {}),
-      ...('bytes' in file && typeof file.bytes === 'number' && 'sha256' in file && typeof file.sha256 === 'string'
-        ? { bytes: file.bytes, sha256: file.sha256 } : {}) }));
+    return outputs.map((file, ordinal) => {
+      const result: ArchiveMediaResult = { operationId: record.operationId, ...(record.apimartImageBatch || record.localResults ? { ordinal } : {}),
+        canvasId: record.canvasId, relativePath: file.relativePath, category: file.category, providerConfigId: record.providerConfigId, createdAt: record.createdAt,
+        ...(record.origin ? { origin: record.origin } : {}), ...(record.resultRootRef ? { storageRootRef: record.resultRootRef } : {}),
+        ...(record.status === 'delivered' ? { delivered: true as const } : {}),
+        ...('bytes' in file && typeof file.bytes === 'number' && 'sha256' in file && typeof file.sha256 === 'string'
+          ? { bytes: file.bytes, sha256: file.sha256 } : {}) };
+      if ('storage' in file && file.storage === 'project-root-image-v1') rootImages?.add(result);
+      return result;
+    });
   }).sort((left, right) => left.operationId.localeCompare(right.operationId) || (left.ordinal ?? 0) - (right.ordinal ?? 0));
 }
 
-export async function captureNativeProjectArchive(projectId: string): Promise<{ value: ProjectModelTransferCapture; changeRevision: number; editorRecords: VideoEditorProjectRecord[] }> {
+type ArchiveAggregate = ProjectModelTransferCapture['aggregate'];
+type RootImageReference = { relativePath: unknown; bytes?: number; sha256?: string };
+type VerifiedRootImageRename = { path: string; bytes: number; sha256: string };
+type RootImageRenames = ReadonlyMap<string, VerifiedRootImageRename>;
+const rootImageKey = (relativePath: string, bytes: number, sha256: string) => JSON.stringify([relativePath, bytes, sha256]);
+
+/** 只修正本次归档的文件引用，原始生成回执和已冻结的版本保持原样。 */
+async function projectArchiveRootImagePaths(project: ArchiveAggregate['project'], canvases: ArchiveAggregate['canvases'],
+  rootImages: ReadonlySet<ArchiveMediaResult>, history: ProjectModelTransferHistoryRow[]) {
+  const rootRef = project.storageRootRef;
+  const display = createNativeMediaDisplayResolver(project);
+  const renames = new Map<string, VerifiedRootImageRename>();
+  let root: Promise<{ directory: string; names: Set<string> } | undefined> | undefined;
+  const getRoot = () => root ??= (async () => {
+    const directory = await display.directory(rootRef);
+    return { directory, names: new Set((await readDir(directory)).map((entry) => entry.name)) };
+  })().catch(() => undefined);
+  const missingName = async (relativePath: unknown) => isNativeNamedImagePath(relativePath)
+    && (await getRoot())?.names.has(relativePath) === false;
+  const renamed = async (bound: unknown, file: RootImageReference) => {
+    const { relativePath, bytes, sha256 } = file;
+    if (bound !== rootRef || !isNativeNamedImagePath(relativePath) || bytes === undefined || sha256 === undefined
+      || !await missingName(relativePath)) return;
+    const result = await display.rootImage(rootRef, { relativePath, bytes, sha256 }).catch(() => undefined);
+    if (!result || result.relativePath === relativePath) return;
+    renames.set(rootImageKey(relativePath, bytes, sha256), { path: result.relativePath, bytes, sha256 });
+    return result;
+  };
+  const rewriteNode = async (value: Record<string, unknown>, relativePath: string, currentPath: string) => {
+    const binding = await getRoot();
+    const matches = (field: unknown) => {
+      if (typeof field !== 'string') return false;
+      const localPath = binding && getRelativeAssetPath(localMediaUrlToPath(field) ?? field, binding.directory);
+      return [field, localPath].some((path) => path === relativePath || path === currentPath);
+    };
+    const result: Record<string, unknown> = { ...value, relativePath: currentPath };
+    for (const field of ['imageUrl', 'output', 'sourceUrl', 'thumbnailUrl']) if (matches(value[field])) result[field] = currentPath;
+    if (matches(value.filePath)) delete result.filePath;
+    return result;
+  };
+
+  for (const file of rootImages) {
+    const current = await renamed(file.storageRootRef ?? rootRef, file);
+    if (current) file.relativePath = current.relativePath;
+  }
+  const projectedCanvases = [];
+  for (const canvas of canvases) {
+    let changed = false;
+    const nodes = [];
+    for (const node of canvas.nodes) {
+      const entry = node as { data?: Record<string, unknown> } | null;
+      const data = entry?.data, proof = readNativeRootMediaProof(data?.nativeRootImage);
+      const relativePath = data?.relativePath;
+      const current = data && proof && isNativeMediaResultArtifact(data.artifactId) && typeof relativePath === 'string'
+        ? await renamed(data.storageRootRef ?? canvas.storageRootRef, { relativePath, ...proof }) : undefined;
+      if (!current || !data || typeof relativePath !== 'string') { nodes.push(node); continue; }
+      const next = await rewriteNode(data, relativePath, current.relativePath);
+      const { label, displayLabel } = nativeRootImageRenamePatch(data as unknown as BaseNodeData, current);
+      next.fileName = current.relativePath;
+      if (label !== undefined) next.label = label;
+      if (displayLabel !== undefined) next.displayLabel = displayLabel;
+      nodes.push({ ...entry, data: next });
+      changed = true;
+    }
+    projectedCanvases.push(changed ? { ...canvas, nodes } : canvas);
+  }
+
+  type OutputHistoryProof = Awaited<ReturnType<typeof readNativeOutputHistory>>[number];
+  const proofs = new Map<string, Map<string, OutputHistoryProof>>();
+  const projectedHistory = [];
+  for (const row of history) {
+    const { id, projectId, relativePath, storageRootRef } = row.value;
+    if (row.kind !== 'output' || !id.startsWith('hist-native-') || storageRootRef !== rootRef
+      || typeof relativePath !== 'string' || !await missingName(relativePath)) { projectedHistory.push(row); continue; }
+    let entries = proofs.get(projectId);
+    if (!entries) {
+      const outputs = await readNativeOutputHistory(projectId).catch(() => []);
+      entries = new Map(outputs.filter((entry) => entry.storage === 'project-root-image-v1' && entry.rootRef === rootRef)
+        .map((entry) => [entry.entry.id, entry]));
+      proofs.set(projectId, entries);
+    }
+    const proof = entries.get(id);
+    const current = proof?.relativePath === relativePath ? await renamed(proof.rootRef, proof) : undefined;
+    if (!current) { projectedHistory.push(row); continue; }
+    const value: ProjectModelTransferHistoryRow['value'] = { ...row.value,
+      relativePath: current.relativePath, output: current.relativePath, mediaUrl: current.relativePath };
+    delete value.filePath;
+    projectedHistory.push({ ...row, value });
+  }
+  return { canvases: projectedCanvases, history: projectedHistory, renames };
+}
+
+export async function captureNativeProjectArchive(projectId: string, options: { followRootImageRenames?: boolean } = {}):
+  Promise<{ value: ProjectModelTransferCapture; changeRevision: number; editorRecords: VideoEditorProjectRecord[]; renames?: RootImageRenames }> {
   const before = await readNativeProjectCapture(projectId);
   if (!before) throw new Error('项目不存在');
   // 剪辑写入推进 changeRevision；前后围栏避免检查后漏掉并发写入。
@@ -106,7 +211,8 @@ export async function captureNativeProjectArchive(projectId: string): Promise<{ 
   const retiredEditorRecords = allEditors.filter((record) => retiredCanvasIds.has(record.projectId));
   const { listNativeMediaTasks } = await import('../indexedDb/nativeMediaTaskRepository');
   const mediaRecords = await listNativeMediaTasks(projectId), mediaCanvases = new Set([...activeCanvasIds, ...retiredCanvasIds]);
-  const nativeMediaResults = nativeMediaResultsForArchive(mediaRecords, mediaCanvases);
+  const rootImages = options.followRootImageRenames ? new Set<ArchiveMediaResult>() : undefined;
+  const nativeMediaResults = nativeMediaResultsForArchive(mediaRecords, mediaCanvases, rootImages);
   const { listNativeWorkflowRetainedOutputs } = await import('../ai/nativeMedia/nativeWorkflowTasks');
   const { listNativeBuiltinImageRetainedOutputs } = await import('../ai/nativeMedia/nativeBuiltinImageTask');
   const retainedOutputs = [...await listNativeWorkflowRetainedOutputs(projectId), ...await listNativeBuiltinImageRetainedOutputs(projectId)];
@@ -115,12 +221,13 @@ export async function captureNativeProjectArchive(projectId: string): Promise<{ 
     if (!original || !mediaCanvases.has(output.canvasId)) throw new Error('已保留工作流产物缺少原画布或任务身份');
     // sidecar保留服务商顺序，主结果集合可能按请求类别前置；文件闭包不将同一字节引用重复分配身份。
     if (nativeMediaResults.some((file) => file.operationId === output.operationId && file.relativePath === output.relativePath && file.category === output.category)) continue;
-    nativeMediaResults.push({ operationId: output.operationId, ordinal: output.ordinal, canvasId: output.canvasId,
+    const retained: ArchiveMediaResult = { operationId: output.operationId, ordinal: output.ordinal, canvasId: output.canvasId,
       relativePath: output.relativePath, category: output.category, providerConfigId: original.providerConfigId, createdAt: original.createdAt,
-      ...(original.origin ? { origin: original.origin } : {}), ...(original.resultRootRef ? { storageRootRef: original.resultRootRef } : {}) });
+      ...(output.storage === 'project-root-image-v1' ? { bytes: output.bytes, sha256: output.sha256 } : {}),
+      ...(original.origin ? { origin: original.origin } : {}), ...(original.resultRootRef ? { storageRootRef: original.resultRootRef } : {}) };
+    if (output.storage === 'project-root-image-v1') rootImages?.add(retained);
+    nativeMediaResults.push(retained);
   }
-  nativeMediaResults.sort((left, right) => left.operationId.localeCompare(right.operationId) || (left.ordinal ?? 0) - (right.ordinal ?? 0)
-    || left.relativePath.localeCompare(right.relativePath));
   const { readNativeAssetsForProject } = await import('../indexedDb/nativeAssetRepository');
   const { listNativeEditorMediaArtifactsForProject } = await import('../indexedDb/nativeEditorMediaTaskRepository');
   const nativeEditorMediaArtifacts = await listNativeEditorMediaArtifactsForProject(projectId);
@@ -129,10 +236,15 @@ export async function captureNativeProjectArchive(projectId: string): Promise<{ 
     bytes: record.bytes, sha256: record.sha256, ...(record.tags ? { tags: record.tags } : {}),
     ...(record.images ? { images: record.images } : {}),
   })).sort((left, right) => left.assetId.localeCompare(right.assetId));
-  const history = await readHistory(projectId, [...before.aggregate.canvases.map((item) => item.id), ...retired]);
+  const previousHistory = await readHistory(projectId, [...before.aggregate.canvases.map((item) => item.id), ...retired]);
+  // 更新和恢复的捕获仍按数据库中的原始材料比较，仅新归档及其校验使用已核实的当前文件名。
+  const projection = rootImages && await projectArchiveRootImagePaths(before.aggregate.project, before.aggregate.canvases, rootImages, previousHistory);
+  const canvases = projection?.canvases ?? before.aggregate.canvases, history = projection?.history ?? previousHistory;
+  nativeMediaResults.sort((left, right) => left.operationId.localeCompare(right.operationId) || (left.ordinal ?? 0) - (right.ordinal ?? 0)
+    || left.relativePath.localeCompare(right.relativePath));
   const after = await readNativeProjectCapture(projectId);
   if (!after || before.changeRevision !== after.changeRevision || !configValuesEqual(before.exchange, after.exchange)) throw new Error('项目在捕获期间变化，请重试');
-  const aggregate = { ...before.aggregate, previews: [], bindings: retired.map((id) => ({ namespace: 'legacy-canvas' as const,
+  const aggregate = { ...before.aggregate, canvases, previews: [], bindings: retired.map((id) => ({ namespace: 'legacy-canvas' as const,
     legacyId: id, projectId, canvasId: id, storageRootRef: before.aggregate.project.storageRootRef, sourceEpoch: 0, retired: true as const })) };
   // 已发布导出和待续接更新沿用原快照指纹，卡片展示证据只用于验证本次归档的文件映射。
   const mediaSourceIdentity = nativeMediaResults.map(({ storageRootRef: _root, delivered: _delivered, bytes: _bytes, sha256: _sha256, ...identity }) => identity);
@@ -142,13 +254,14 @@ export async function captureNativeProjectArchive(projectId: string): Promise<{ 
     ...(mediaSourceIdentity.length ? { nativeMediaResults: mediaSourceIdentity } : {}),
     ...(nativeEditorMediaArtifacts.length ? { nativeEditorMediaArtifacts } : {}),
     ...(assetMetadata.length ? { assetMetadata } : {}), exchange: before.exchange })));
-  return { changeRevision: before.changeRevision, editorRecords, value: { schemaVersion: 1, generation: 1, sessionId: 'native-project',
+  return { changeRevision: before.changeRevision, editorRecords, ...(projection?.renames.size ? { renames: projection.renames } : {}),
+    value: { schemaVersion: 1, generation: 1, sessionId: 'native-project',
     sessionRevision: before.changeRevision, aggregate, exchange: before.exchange, historyBindings: [], history, editorRecords,
     retiredEditorRecords, nativeMediaResults, nativeEditorMediaArtifacts, assetMetadata, sourceToken, includesHistory: true } };
 }
 
 async function assertCurrent(expected: ProjectModelTransferCapture): Promise<void> {
-  const latest = await captureNativeProjectArchive(expected.aggregate.project.id);
+  const latest = await captureNativeProjectArchive(expected.aggregate.project.id, { followRootImageRenames: true });
   if (latest.value.sourceToken !== expected.sourceToken || latest.changeRevision !== expected.sessionRevision) throw new Error('项目或历史在导出期间变化，请重试');
 }
 
@@ -264,11 +377,60 @@ export async function materializeNativeArchiveGlobalAssets(capture: ProjectModel
   return portable;
 }
 
+/** 已归档文件保持逻辑身份，只改本次原生端口读取的本机路径。 */
+async function rebindArchiveRootImages(capture: ProjectModelTransferCapture, renames?: RootImageRenames): Promise<void> {
+  const exchange = capture.exchange;
+  if (!exchange || !renames?.size) return;
+  const root = exchange.identities.find((identity) => identity.kind === 'storage-root'
+    && identity.localId === capture.aggregate.project.storageRootRef)?.sourceId;
+  const head = exchange.bundle.revisions.find((revision) => revision.canonicalVersion === exchange.localHead.canonicalVersion
+    && revision.revisionId === exchange.localHead.revisionId);
+  if (!root || head?.canonicalVersion !== 2) return;
+  const files = new Map(readProjectArchiveV4Files(head.snapshot).filter((file) => file.rootRef === root).map((file) => [file.id, file]));
+  const media = new Map(head.snapshot.media.map((item) => [item.id, item]));
+  const digestKey = (proof: { bytes: number; sha256: string }) => JSON.stringify([proof.bytes, proof.sha256]);
+  const digestCounts = new Map<string, number>(), destinations = new Map<string, Set<string>>();
+  for (const file of files.values()) {
+    const proof = media.get(file.mediaId);
+    if (proof) { const key = digestKey(proof); digestCounts.set(key, (digestCounts.get(key) ?? 0) + 1); }
+  }
+  for (const rename of renames.values()) {
+    const key = digestKey(rename), paths = destinations.get(key) ?? new Set<string>();
+    paths.add(rename.path); destinations.set(key, paths);
+  }
+  const display = createNativeMediaDisplayResolver(capture.aggregate.project);
+  const pathKey = (path: string) => path.normalize('NFC').toLowerCase();
+  const bindings = exchange.fileBindings.filter((binding) => binding.rootRef === root);
+  const occupied = new Map(bindings.map((binding) => [pathKey(binding.localRelativePath), binding.id]));
+  for (const binding of bindings) {
+    if (!isNativeNamedImagePath(binding.localRelativePath)) continue;
+    const file = files.get(binding.id);
+    const proof = file && file.relativePath === binding.relativePath && media.get(file.mediaId);
+    if (!proof) continue;
+    let next = renames.get(rootImageKey(binding.localRelativePath, proof.bytes, proof.sha256))?.path;
+    const logicalPath = renames.get(rootImageKey(binding.relativePath, proof.bytes, proof.sha256))?.path;
+    const key = digestKey(proof), paths = destinations.get(key);
+    // 首次归档可能已使用第二个文件名。只有冻结版本和当前改名结果各自唯一时，才能核验这个中间路径。
+    const candidate = logicalPath ?? (paths?.size === 1 && digestCounts.get(key) === 1 ? [...paths][0] : undefined);
+    if (!next && candidate) {
+      const current = await display.rootImage(capture.aggregate.project.storageRootRef,
+        { relativePath: binding.localRelativePath, bytes: proof.bytes, sha256: proof.sha256 }).catch(() => undefined);
+      if (current?.relativePath === candidate) next = candidate;
+    }
+    if (!next) continue;
+    const owner = occupied.get(pathKey(next));
+    if (owner && owner !== binding.id) continue;
+    binding.localRelativePath = next;
+    occupied.set(pathKey(next), binding.id);
+  }
+}
+
 async function prepareNativeArchiveMaterial(capture: ProjectModelTransferCapture, operationId: string,
-  port: ReturnType<typeof createBoundProjectModelArchiveExportPort>, copySources?: NativeArchiveCopySource[]) {
+  port: ReturnType<typeof createBoundProjectModelArchiveExportPort>, renames?: RootImageRenames, copySources?: NativeArchiveCopySource[]) {
   const globalFiles: NativeGlobalRecoveryFile[] = [];
   const portable = await materializeNativeArchiveGlobalAssets(capture, operationId,
     copySources ? { files: globalFiles, preview: true, copySources } : { files: globalFiles });
+  await rebindArchiveRootImages(portable, renames);
   const original = await port.inspectAssets(portable, copySources ? globalFiles : undefined);
   const { captureNativeArchiveAssetSnapshots, rebindNativeAssetReferenceFiles } = await import('../nativeProjectAssetRecovery');
   const captured = await captureNativeArchiveAssetSnapshots(portable, original, globalFiles, { allowImportedFileWithoutIndex: true });
@@ -295,12 +457,13 @@ export async function exportNativeProjectArchive(projectId: string): Promise<Pro
     filters: [{ name: 'AI Canvas 项目包', extensions: ['aicanvas'] }] });
   if (!outputPath) return null;
   if (await exists(outputPath).catch(() => false)) throw new ArchiveOutputOccupiedError();
-  const source = await captureNativeProjectArchive(projectId), owners = [...new Set([projectId, ...source.value.aggregate.episodes.map((item) => item.id),
+  const source = await captureNativeProjectArchive(projectId, { followRootImageRenames: true });
+  const owners = [...new Set([projectId, ...source.value.aggregate.episodes.map((item) => item.id),
     ...source.value.aggregate.canvases.map((item) => item.id)])].sort();
   const operationId = crypto.randomUUID(), port = createBoundProjectModelArchiveExportPort(projectId, outputPath);
   const lock = async (index: number): Promise<ProjectExportResult> => {
     if (index < owners.length) return withEpisodeEditorWrite(owners[index], () => lock(index + 1));
-    const { portable, assets } = await prepareNativeArchiveMaterial(source.value, operationId, port);
+    const { portable, assets } = await prepareNativeArchiveMaterial(source.value, operationId, port, source.renames);
     const prepared = await prepareProjectModelArchiveCapture(portable, assets);
     const entries = await serializeProjectArchiveV4(prepared.payload, { packageId: prepared.exchange.bundle.packageId, exportedAt: Date.now() },
       prepared.exchange.bundle.files.map((file) => { const media = prepared.snapshot.media.find((item) => item.id === file.mediaId)!;
@@ -343,7 +506,7 @@ export async function reconcileNativeProjectArchiveExport(operationId: string): 
   const port = createBoundProjectModelArchiveExportPort(operation.projectId, '');
   const receipt = await port.recoverExportPublication(operation);
   if (operation.phase === 'packing') operation = await advanceNativeProjectExport(operationId, operation.sequence, 'published', receipt);
-  const current = await captureNativeProjectArchive(operation.projectId);
+  const current = await captureNativeProjectArchive(operation.projectId, { followRootImageRenames: true });
   if (current.value.sourceToken !== operation.expectedToken || current.changeRevision !== operation.expectedChangeRevision) {
     throw new Error('原归档已发布，但项目或历史已变化，保留原回执待核对');
   }
@@ -363,14 +526,14 @@ export async function settleNativeProjectArchiveExport(projectId: string, operat
 export async function duplicateNativeProjectArchive(projectId: string, name: string): Promise<ProjectImportResult> {
   if (!isTauriEnv()) throw new Error('项目复制仅在桌面版可用');
   if (typeof name !== 'string' || !name.trim() || name.trim().length > 256 || hasControlCharacters(name)) throw new Error('副本名称无效');
-  const source = await captureNativeProjectArchive(projectId), operationId = crypto.randomUUID();
+  const source = await captureNativeProjectArchive(projectId, { followRootImageRenames: true }), operationId = crypto.randomUUID();
   const owners = [...new Set([projectId, ...source.value.aggregate.episodes.map((item) => item.id),
     ...source.value.aggregate.canvases.map((item) => item.id)])].sort();
   const run = async (index: number): Promise<ProjectImportResult> => {
     if (index < owners.length) return withEpisodeEditorWrite(owners[index], () => run(index + 1));
     const port = createBoundProjectModelArchiveExportPort(projectId, '');
     const copySources: NativeArchiveCopySource[] = [];
-    const { portable, assets } = await prepareNativeArchiveMaterial(source.value, operationId, port, copySources);
+    const { portable, assets } = await prepareNativeArchiveMaterial(source.value, operationId, port, source.renames, copySources);
     const sourcePaths = new Map(copySources.map((item) => [JSON.stringify([item.rootRef, item.path]), item]));
     const referenceDigests = new Map<string, string>();
     for (const item of copySources) if (item.referenceDigest) {

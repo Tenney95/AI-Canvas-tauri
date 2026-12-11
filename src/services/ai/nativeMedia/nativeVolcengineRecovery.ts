@@ -256,17 +256,19 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
         inputJson: JSON.stringify({ ...input, completionTokens: completionTokens ?? null }) });
     }
     assertCurrent();
-    const label = record.namedRootVideoLabel || useAppStore.getState().nodes.find((node) => node.id === record.nodeId)?.data.label || '媒体';
+    const label = record.namedRootImageLabel || record.namedRootVideoLabel || useAppStore.getState().nodes.find((node) => node.id === record.nodeId)?.data.label || '媒体';
+    const namedImage = Boolean(record.namedRootImageLabel);
     const files = [];
     for (const url of urls) {
       const saved = await persistMediaUrlToProjectData(url, record.canvasId, `ai-${record.category}`, label,
       { signal: controller.signal, assertCurrent, ...(record.namedRootVideo && record.category === 'video' ? { namedRootVideo: true } : {}),
+        ...(namedImage ? { namedRootImage: true } : {}),
         ...(isVolcengine ? {} : { mediaDownloadAccess: withVideoDownloadAlternates(createMediaDownloadAccess(record.providerConfigId,
         baseUrl, sand || gateway ? { type: 'none' } : generalProtocol?.auth ?? { type: 'bearer' }), downloadAlternates) }) });
       assertCurrent();
       if (!saved.filePath || !await isNativeMediaLeaseCurrent(record)) throw new Error('原媒体租约已变化或文件未保存，结果已保留');
       files.push({ ...await captureNativeMediaLocalResult(record.canvasId, saved.filePath,
-        record.namedRootVideo && record.category === 'video' ? 'project-root-video-v1' : undefined), category: record.category });
+        namedImage ? 'project-root-image-v1' : record.namedRootVideo && record.category === 'video' ? 'project-root-video-v1' : undefined), category: record.category });
     }
     record = await retainNativeMediaOutputs(record, files, { completion: { taskCount: taskIds.length, failedTasks } });
     const relative = files[0].relativePath;

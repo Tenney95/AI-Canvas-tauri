@@ -26,7 +26,8 @@ export function validateNativeMediaLocalOutputs(value: readonly NativeMediaLocal
       || !['image', 'video', 'audio'].includes(file.category) || !Number.isSafeInteger(file.bytes) || file.bytes <= 0
       || typeof file.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(file.sha256)
       || typeof file.relativePath !== 'string' || safeExchangePath(file.relativePath) !== file.relativePath
-      || file.storage !== undefined && file.category !== 'video'
+      || file.storage === 'project-root-video-v1' && file.category !== 'video'
+      || file.storage === 'project-root-image-v1' && file.category !== 'image'
       || !isNativeMediaLocalResultPath(file)) throw new Error('原媒体产物缺少受控文件身份');
     if (file.musicTrackFile !== undefined) {
       if (file.category !== 'audio') throw new Error('音轨资料只能绑定音频产物');
