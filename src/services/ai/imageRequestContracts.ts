@@ -13,11 +13,8 @@ import { resolveConfiguredImageBackground, resolveConfiguredImageQuality } from 
 export type BuiltInImageRequestContract = {
   kind: 'standard';
   imageReferenceRequestMode: 'edits-multipart';
-  referenceInput?: undefined;
-} | {
-  kind: 'standard';
-  imageReferenceRequestMode?: undefined;
-  referenceInput: 'local-data-url';
+  useConfiguredCapabilities?: true;
+  maxImageReferences?: number;
 } | {
   kind: 'protocol';
   referenceInput: 'data-url';
@@ -59,9 +56,13 @@ export function resolveBuiltInImageRequestContract(
       const profile = configured?.profile;
       const usesDefaultProfile = !profile || (profile.protocol === undefined && profile.plugin === undefined
         && (profile.preset === 'openai-image' || profile.preset === 'openai-gpt-image'));
-      // CCC 2.6 变体在 image_urls 中接收公网地址或 Data URL，沿用标准的任务查询。
       return usesDefaultProfile && configured?.referenceMode === undefined
-        ? { kind: 'standard', referenceInput: 'local-data-url' }
+        ? {
+            kind: 'standard',
+            imageReferenceRequestMode: 'edits-multipart',
+            useConfiguredCapabilities: true,
+            maxImageReferences: 16,
+          }
         : undefined;
     }
     const model = definition.models?.find((item) => item.id === modelId);

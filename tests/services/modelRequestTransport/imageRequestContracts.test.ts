@@ -156,29 +156,58 @@ describe('GPT Image 2.6 的厂商请求合同', () => {
     { modelId: 'gpt-image-2.6-sunburst', preset: undefined, direct: false },
     { modelId: 'gpt-image-2.6-flare', preset: 'openai-image', direct: false },
     { modelId: 'gpt-image-2.6-sunburst', preset: 'openai-gpt-image', direct: false },
-  ] as const)('CCC $modelId 将本地参考原序内联并以原分组查询（预设 $preset，直连 $direct）', async ({ modelId, preset, direct }) => {
+  ] as const)('CCC $modelId 将参考图按原序作为文件提交并以原分组查询（预设 $preset，直连 $direct）', async ({ modelId, preset, direct }) => {
     const { connectionId, params } = configureCcc26Variants(modelId, preset ? { preset } : undefined);
     const local = 'asset://localhost/ccc-local-reference.png';
     const first = 'https://reference.example/first.png';
     const last = 'https://reference.example/last.webp?signature=fixture';
     const localFetch = mockCccReferenceFile();
-    transportMocks.corsSafeFetch.mockResolvedValueOnce(jsonResponse({ data: [{ status: 'submitted', task_id: 'ccc-inline-task' }] }))
-      .mockResolvedValueOnce(jsonResponse({ data: { id: 'ccc-inline-task', status: 'completed',
-        result: { images: [{ url: ['https://cdn.example/ccc-inline.png'] }] } } }));
+    transportMocks.corsSafeFetch
+      .mockResolvedValueOnce(new Response('first image', { headers: { 'Content-Type': 'image/png' } }))
+      .mockResolvedValueOnce(new Response('last image', { headers: { 'Content-Type': 'image/webp' } }))
+      .mockResolvedValueOnce(jsonResponse({ data: [{ status: 'submitted', task_id: 'ccc-edit-task' }] }))
+      .mockResolvedValueOnce(jsonResponse({ data: { id: 'ccc-edit-task', status: 'completed',
+        result: { images: [{ url: ['https://cdn.example/ccc-edit.png'] }] } } }));
     await expect(generateImagesBatch({ ...params,
       ...(direct ? { provider: connectionId, model: `${connectionId}/${modelId}` } : {}), image_urls: [first, local, last],
-    }, 1)).resolves.toMatchObject({ failedCount: 0, results: [{ url: 'https://cdn.example/ccc-inline.png' }] });
+    }, 1)).resolves.toMatchObject({ failedCount: 0, results: [{ url: 'https://cdn.example/ccc-edit.png' }] });
 
     expect(localFetch).toHaveBeenCalledExactlyOnceWith(local, expect.anything());
     const calls = transportMocks.corsSafeFetch.mock.calls;
-    expect(calls.map(([url, init]) => [url, init.method])).toEqual([
-      ['https://cccapi.cn/v1/images/generations', 'POST'], ['https://cccapi.cn/v1/tasks/ccc-inline-task', 'GET'],
+    expect(calls.map(([url, init]) => [url, init.method ?? 'GET'])).toEqual([
+      [first, 'GET'], [last, 'GET'], ['https://cccapi.cn/v1/images/edits', 'POST'], ['https://cccapi.cn/v1/tasks/ccc-edit-task', 'GET'],
     ]);
-    for (const [, init] of calls) expect(new Headers(init.headers).get('Authorization')).toBe('Bearer selected-ccc-key');
-    expect(new Headers(calls[0][1].headers).get('Content-Type')).toBe('application/json');
-    const body = JSON.parse(String(calls[0][1].body));
-    expect(body).toMatchObject({ model: modelId, n: 1, image_urls: [first, `data:image/png;base64,${cccReferencePng}`, last] });
-    expect(body).not.toHaveProperty('image');
+    for (const [, init] of calls.slice(2)) expect(new Headers(init.headers).get('Authorization')).toBe('Bearer selected-ccc-key');
+    expect(calls[2][1].body).toBeInstanceOf(FormData);
+    const body = calls[2][1].body as FormData;
+    const images = body.getAll('image[]') as File[];
+    expect(body.get('model')).toBe(modelId);
+    expect(body.get('n')).toBe('1');
+    expect(body.has('image_urls')).toBe(false);
+    expect(images.map((file) => [file.name, file.type])).toEqual([
+      ['reference-1.png', 'image/png'], ['reference-2.png', 'image/png'], ['reference-3.webp', 'image/webp'],
+    ]);
+    const imageBytes = await Promise.all(images.map(async (file) => new Uint8Array(await file.arrayBuffer())));
+    expect(imageBytes).toEqual([
+      new TextEncoder().encode('first image'), Uint8Array.from(atob(cccReferencePng), (character) => character.charCodeAt(0)),
+      new TextEncoder().encode('last image'),
+    ]);
+  });
+
+  it.each(['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'])('CCC %s 无参考图仍发送原 JSON 生成请求', async (modelId) => {
+    const { params } = configureCcc26Variants(modelId);
+    transportMocks.corsSafeFetch.mockResolvedValueOnce(jsonResponse({ data: [{ url: 'https://cdn.example/ccc-text.png' }] }));
+
+    await expect(generateImagesBatch({ ...params, imageSize: '1K', aspectRatio: '1:1' }, 1))
+      .resolves.toMatchObject({ results: [{ url: 'https://cdn.example/ccc-text.png' }] });
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(transportMocks.corsSafeFetch).toHaveBeenCalledOnce();
+    const [url, init] = transportMocks.corsSafeFetch.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://cccapi.cn/v1/images/generations');
+    expect(init.method).toBe('POST');
+    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer selected-ccc-key');
+    expect(new Headers(init.headers).get('Content-Type')).toBe('application/json');
+    expect(JSON.parse(String(init.body))).toEqual({ model: modelId, prompt: params.prompt, size: '1024x1024', n: 1 });
   });
 
   it('CCC 2.6 在发送前拒绝超过 16 张参考图', async () => {

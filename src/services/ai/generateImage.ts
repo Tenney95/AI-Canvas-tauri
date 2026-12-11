@@ -166,14 +166,6 @@ function mergeImageUrls(primary: string[], extra: string[]): string[] {
   return out;
 }
 
-async function resolveCccReferenceImages(urls: string[], signal?: AbortSignal): Promise<string[]> {
-  if (urls.length > 16) throw new Error('CCC GPT Image 2.6 最多支持 16 张参考图');
-  const localImages = await resolveImageDataUrlArray(urls.filter((url) => !isRemoteMediaUrl(url)),
-    signal, IMAGE_GENERATION_DATA_URL_BUDGET);
-  let localIndex = 0;
-  return urls.map((url) => isRemoteMediaUrl(url) ? url : localImages[localIndex++]);
-}
-
 async function resolveMetasoImageReferences(urls: string[], prompt: string, signal?: AbortSignal): Promise<string[]> {
   if (urls.length > METASO_IMAGE_REFERENCE_LIMIT) {
     throw new Error(`秘塔 MiniMax-H3-Image 最多支持 ${METASO_IMAGE_REFERENCE_LIMIT} 张参考图`);
@@ -534,8 +526,8 @@ async function runImageBatch(
       referenceMode: generalModel?.imageReferenceRequestMode ?? selectedModel?.imageReferenceRequestMode,
       imageOutputFormat: imageOutput.imageOutputFormat,
     });
-  const usesCccLocalReferenceImages = builtInContract?.referenceInput === 'local-data-url';
-  const usesConfiguredCapabilities = !builtInContract || usesCccLocalReferenceImages;
+  const standardContract = builtInContract?.kind === 'standard' ? builtInContract : undefined;
+  const usesConfiguredCapabilities = !builtInContract || standardContract?.useConfiguredCapabilities === true;
   const declaredCapability = !params.workflowId && usesConfiguredCapabilities
     ? usesMetasoImage ? catalogModel?.imageCapability
     : toapisContract?.imageCapability ?? relayonContract?.imageCapability ?? generalModel?.imageCapability
@@ -568,7 +560,7 @@ async function runImageBatch(
   const usesStandardImageRequest = !executionProfile
     || executionProfile.preset === 'openai-image'
     || executionProfile.preset === 'openai-gpt-image';
-  const imageReferenceRequestMode = builtInContract?.kind === 'standard' ? builtInContract.imageReferenceRequestMode
+  const imageReferenceRequestMode = standardContract ? standardContract.imageReferenceRequestMode
     : builtInContract ? undefined
     : characterRoute && usesStandardImageRequest ? characterImageReferenceMode(characterRoute)
     : generalModel?.imageReferenceRequestMode
@@ -606,7 +598,7 @@ async function runImageBatch(
     : localMedia
     ? { prompt: localMedia.prompt, imageUrls: getMediaReferenceUrls(localMedia.references, 'image', 'local'), segments: undefined }
     : await resolvePromptWithImageRefs(rawPrompt, {
-      preferLocalImages: usesCccLocalReferenceImages || usesImageMultipart || usesCustomImageFiles || usesImageDataUrls || usesMetasoImage
+      preferLocalImages: usesImageMultipart || usesCustomImageFiles || usesImageDataUrls || usesMetasoImage
         || usesVolcengineTos || referencesUseRequestFiles || providerDefinition?.id === 'toapis' || isLibapi || !!providerConfig?.imageHosting?.enabled,
       preserveBindings: usesKlingProtocol || usesMetasoImage, cameraSettings, signal, includeScriptImages: true,
     });
@@ -730,6 +722,10 @@ async function runImageBatch(
   assertImageOutputInput(parameterCapability, imageOutput, { aspectRatio, imageCount: allImageUrls.length,
     hasMask: Boolean(params.characterPaintMask) });
   if (configuredCapability) assertConfiguredImageReferences(configuredCapability, allImageUrls.length);
+  const maxImageReferences = standardContract?.maxImageReferences;
+  if (maxImageReferences !== undefined && allImageUrls.length > maxImageReferences) {
+    throw new Error(`CCC GPT Image 2.6 最多支持 ${maxImageReferences} 张参考图`);
+  }
   if (providerDefinition?.id === 'toapis') assertToapisImageInput(modelName, allImageUrls.length, requestedCount);
   if (usesLibapiProtocol) assertLibapiImageInput(modelName, allImageUrls.length, requestedCount);
   const libapiExecutionProfile = usesLibapiProtocol ? libapiImageExecutionProfile(modelName, allImageUrls.length) : undefined;
@@ -765,7 +761,6 @@ async function runImageBatch(
     allImageUrls = await resolveKlingInlineReferences(allImageUrls, signal);
   } else allImageUrls = usesVolcengineTos ? await resolveImageUrlArray(allImageUrls, connectionId, signal)
     : provider === 'runninghub' || usesImageMultipart || (customFileProtocol && !usesImageDataUrls) ? allImageUrls
-    : usesCccLocalReferenceImages ? await resolveCccReferenceImages(allImageUrls, signal)
     : usesImageDataUrls || usesCustomImageFiles
     ? await resolveImageDataUrlArray(allImageUrls, signal, usesRelayonImageFiles ? RELAYON_FILE_IMAGE_BUDGET
       : customFileProtocol || usesGoogleImageParts || usesCustomInlineReferences || characterWorkbench || referencesUseRequestFiles && usesCustomImageFiles ? IMAGE_GENERATION_DATA_URL_BUDGET : undefined)
