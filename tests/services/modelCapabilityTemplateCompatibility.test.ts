@@ -6,6 +6,7 @@ import { LIBAPI_MODEL_MANIFEST } from '../../src/services/ai/providers/libapiMod
 import { RELAYON_MODEL_MANIFEST, getRelayonVideoRecoveryProfiles } from '../../src/services/ai/providers/relayonModelManifest';
 import { SEEDANCE_COMMON_RATIOS } from '../../src/services/ai/seedanceModelCapabilities';
 import { AIGCSI_MODEL_MANIFEST } from '../../src/services/ai/providers/aigcsiModelManifest';
+import { CCC_VIDEO_MODEL_IDS } from '../../src/services/ai/providers/cccVideoModelManifest';
 import { SORA2U_MODEL_MANIFEST } from '../../src/services/ai/providers/sora2uModelManifest';
 import { RUNNINGHUB_MODEL_MANIFEST } from '../../src/services/ai/providers/runninghubModelManifest';
 import { getProviderDefinition } from '../../src/services/ai/providerCatalogService';
@@ -156,7 +157,8 @@ const PUBLIC_CONTRACTS = {
   aigcsi: AIGCSI_MODEL_MANIFEST.slice(0, 21),
   sora2u: sora2uBeforeInlineImageTransport(),
   runninghub: RUNNINGHUB_MODEL_MANIFEST.slice(0, 347),
-  ccc: getProviderDefinition('cccapi')!.models!,
+  // 新增视频分组由 cccVideoModels.test.ts 逐项校验，原目录继续锁定旧合同。
+  ccc: getProviderDefinition('cccapi')!.models!.filter(({ id }) => !CCC_VIDEO_MODEL_IDS.some((videoId) => videoId === id)),
   grsaiVideo: [undefined, '480p', '768p', '1080p'].map((resolution) => ({
     resolution, capability: getGrsaiVideoCapability('minimax-h3', resolution),
   })),

@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="AI Canvas 0.11.22 操作说明书，涵盖厂商目录选用、分镜摄影、MiniMax H3 润色、HappyWan 和 Nano Banana 3 分层编辑。">
-<title>AI Canvas 0.11.22 · 操作说明书</title>
+<meta name="description" content="AI Canvas 0.11.23 操作说明书，涵盖 Windows 网页图片拖入、项目媒体保存与恢复、模型目录和 ComfyUI 共享模型目录。">
+<title>AI Canvas 0.11.23 · 操作说明书</title>
 <style>
 /* Standalone document: a small copy of the application's base.css color tokens. */
 :root{color-scheme:dark;--theme-bg:#0a0a0f;--theme-surface:#14141c;--theme-card:#1a1a26;--theme-border:#2a2a3a;--theme-hover:#252535;--theme-text:#dddde4;--theme-text-secondary:#8888a0;--brand:#6366f1;--brand-light:#818cf8;--brand-pale:#a5b4fc;--node-markdown:#a855f7;--success:#22c55e;--success-bg:rgba(16,185,129,.15);--warning:#f97316;--warning-bg:rgba(249,115,22,.15);--danger:#ef4444;--white:#fff;--black-alpha-30:rgba(0,0,0,.3)}
@@ -34,7 +34,7 @@ dialog .character-actions-shot{width:1912px}
 <body>
 <a class="skip" href="#main">跳到正文</a>
 <nav class="toc" aria-label="说明书目录">
-<div class="toc-head"><strong>AI Canvas</strong><button class="action toc-toggle" id="toc-toggle" type="button" aria-expanded="true" aria-controls="toc-links">收起目录</button></div><small>0.11.22 · 操作说明书<br>从素材整理到逐镜制作</small>
+<div class="toc-head"><strong>AI Canvas</strong><button class="action toc-toggle" id="toc-toggle" type="button" aria-expanded="true" aria-controls="toc-links">收起目录</button></div><small>0.11.23 · 操作说明书<br>从素材整理到逐镜制作</small>
 <a class="back" href="index.html">← 返回软件首页</a>
 <label for="search">查找章节或操作</label><input id="search" type="search" placeholder="如：文件夹、回收站、视频批次" autocomplete="off" aria-describedby="search-status" aria-controls="search-results toc-links">
 <p id="search-status" class="search-status" role="status">支持空格分隔关键词；Ctrl + F 查找全文。</p>
@@ -47,6 +47,8 @@ dialog .character-actions-shot{width:1912px}
 <a href="#connection">06 · 添加厂商与模型</a><a href="#provider-catalog-select">↳ 从内置目录启用模型</a><a href="#provider-sites">↳ 国内 / 国际站切换</a><a href="#image-quick-templates">↳ 图片快速模板</a><a href="#connection-transfer">↳ JSON 文件导入导出</a><a href="#import">07 · 接口说明与手动配置</a><a href="#protocol">08 · 调用协议与视频预设</a><a href="#protocol-json-editor">↳ JSON 变量插入与预览</a><a href="#variables">09 · 变量与结果路径</a><a href="#sync">10 · 同步图像接口示例</a><a href="#async">11 · 异步视频接口示例</a><a href="#async-download">↳ 完成后同源下载</a><a href="#api-check">12 · 验证与接口排错</a>
 <div class="group">日常制作与维护</div>
 <a href="#comfy">13 · 本地与云端工作流</a><a href="#comfy-install">↳ 安装官方 ComfyUI</a><a href="#assets">14 · 资源库、文件夹与创作资产</a><a href="#asset-image-batch-reverse">↳ 批量反推提示词与标签</a><a href="#assistant">15 · AI 助手与任务</a><a href="#ai-app">↳ AI 应用节点</a><a href="#director">16 · 分镜制作与 3D 导演台</a><a href="#plugins">17 · 插件与 MCP 控制</a><a href="#mcp-ai-app">↳ 调用 AI 应用动作</a><a href="#storage">18 · 保存、备份与迁移</a><a href="#shortcuts">19 · 快捷键速查</a><a href="#faq">20 · 常见问题</a><a href="#checklist">21 · 使用前检查单</a><a href="#appearance">22 · 外观主题与预设</a><a href="#about">说明书范围与版本</a>
+<div class="group">0.11.23 更新入口</div>
+<a href="#updates-0-11-23">↳ 网页图片拖入与媒体存储</a><a href="#comfy-shared-models">↳ ComfyUI 共享模型目录</a>
 <div class="group">0.11.22 更新入口</div>
 <a href="#updates-0-11-22">↳ 分镜摄影与 H3 润色</a><a href="#metaso-happywan-0-11-22">↳ 秘塔 HappyWan</a><a href="#google-nano-banana-3-0-11-22">↳ Nano Banana 3 与分层编辑</a>
 <div class="group">0.11.21 更新入口</div>
@@ -136,9 +138,10 @@ dialog .character-actions-shot{width:1912px}
 <div class="eyebrow">AI CANVAS · USER MANUAL</div>
 <h1>AI Canvas 操作说明书<br>从首次生成到完整创作</h1>
 <p>从启动页选择项目，在资源库整理素材，再用无限画布连接文本、图像、视频与音频。按步骤完成首次出图、剧本分集、逐镜生成和剪辑；需要接入自己的服务时，查阅接口与工作流示例。</p>
-<span class="badge">0.11.22 说明书</span><span class="badge">2026-12-10 源码核对</span><span class="badge">截图内嵌 · 可离线阅读</span>
+<span class="badge">0.11.23 说明书</span><span class="badge">2026-12-11 源码核对</span><span class="badge">截图内嵌 · 可离线阅读</span>
 </header>
 <div class="actions"><button class="action" id="print" type="button">打印 / 保存为 PDF</button><button class="action" id="theme" type="button" aria-pressed="false">切换深色阅读</button><a class="action" href="#project-settings">先看项目设置 →</a><a class="action" href="#connection">直接看自定义接口 →</a></div>
+<aside class="tip"><a href="#updates-0-11-23">0.11.23 · 网页图片拖入与媒体存储</a></aside>
 <aside class="tip"><a href="#updates-0-11-22">0.11.22 · 分镜摄影与 H3 润色</a></aside>
 <aside class="tip"><b>0.11.14 · MAGI-2 视频与媒体改进</b>。查看<a href="#magi-video-0-11-14">配置 MAGI-2 和续查原任务</a>及<a href="#media-fixes-0-11-14">大图预览与 Seedream 5.5</a>。</aside>
 <aside class="tip"><b>0.11.13 · 提示词反推与媒体生成改进</b>。查看<a href="#reverse-prompt-0-11-13">从画布素材反推提示词</a>、<a href="#mcp-media-0-11-13">通过 MCP 运行节点和生图</a>、<a href="#comfy-video-0-11-13">调整本地视频参数</a>和<a href="#provider-copy-0-11-13">创建自定义接口副本</a>。</aside>
@@ -672,6 +675,8 @@ dialog .character-actions-shot{width:1912px}
 <h4 id="github-download">GitHub 下载超时与国内加速</h4>
 <p>公开 GitHub 资源先直连；连接 / 读取超时或瞬时网络故障时，最多切换一次国内加速源，并<b>从零重新下载、重置进度</b>。导演台、通用文件、插件市场、ComfyUI 资源及应用更新包共用这一规则；不影响模型 API 请求，也不改道带凭据请求。取消、体积超限、磁盘错误、摘要或签名校验失败会停止，不通过切源跳过检查。</p>
 <p>ComfyUI 安装器遇到 HTTP 200 返回 HTML 拦截页或响应长度异常时，也允许尝试一次加速源。文件仍需通过固定大小和 SHA-256 校验；取消不会触发重试，摘要不符不会解压。</p>
+<h3 id="comfy-shared-models">使用 ComfyUI 共享模型目录</h3>
+<p>先停止 ComfyUI，再打开<b>设置 → ComfyUI → 设置 → 常用设置</b>。在<b>共享模型目录</b>中选择包含 <code>checkpoints</code>、<code>diffusion_models</code> 等子目录的模型根目录。从 AI Canvas 下一次启动 ComfyUI 时会附加该目录，已有模型文件无需移动。若在应用外启动 ComfyUI，请在其自身的 <code>extra_model_paths.yaml</code> 中配置路径。</p>
 <h3 id="comfy-local-management">ComfyUI 本地管理与模型去重</h3>
 <p>在桌面版打开<b>设置 → ComfyUI → 设置</b>，进入独立管理窗口。运行控制台可以启动、停止由应用托管的 ComfyUI，并查看实时输出；关闭管理窗口不会停止服务。安装、插件与版本信息会缓存，外部修改后使用刷新按钮重新读取。</p>
 <p>同一次管理窗口会话内，模型去重扫描结果、搜索与选择在切换页面后保留；更改 ComfyUI 版本、插件或依赖后需要重新扫描。关闭窗口仍会清理临时目录授权，不把旧扫描结果当作文件当前状态。</p>
@@ -1086,7 +1091,7 @@ dialog .character-actions-shot{width:1912px}
 <h3 id="upgrade-0-10-15">0.10.15 升级：先备份，再升级数据库</h3>
 <p>0.10.15 将本地数据库从 <b>v22 升至 v23</b>，新增全局场景 / 道具资料存储，人物继续使用原全局角色记录。升级前导出重要项目包，另外备份全局创作资料、受管素材、外部目录和需要保留的配置；项目包不包含整个全局资源库。</p>
 <p><b>已升级的数据库不能直接交给 schema v22 的旧安装包打开。</b>需要回退时使用升级前备份和兼容的恢复方案，不降低数据库版本、不清库。升级后先检查旧项目、全局人物、新场景 / 道具及素材引用，再继续制作。</p>
-<h3 id="storage-health">文件目录、外部软件与存储健康</h3><p>在<b>设置 → 文件与应用</b>配置文件根目录，以及 Photoshop、剪映专业版、Premiere Pro 等外部应用；配置后，本地媒体节点右键会提供适用入口。移动电脑或更换安装位置后，需要重新核对这些路径。</p>
+<h3 id="storage-health">文件目录、外部软件与存储健康</h3><p>在<b>设置 → 文件与应用</b>配置文件根目录，以及 Photoshop、Premiere Pro 等外部应用；配置后，本地媒体节点右键会提供适用入口。移动电脑或更换安装位置后，需要重新核对这些路径。</p>
 <p>进入<b>设置 → 存储健康</b>，先查看扫描时间及结果。<b>项目文件占用</b>包含素材与回收站；<b>应用数据配额</b>是浏览器内核管理的数据额度，不是磁盘总容量，清理素材文件不会直接释放这部分配额。</p>
 <ol class="steps"><li>点击<b>重新扫描</b>，按概览、回收站、未引用文件、重复文件与不可用目录核对；扫描未完成时，只显示已读取范围，暂不提供清理。</li><li>在<b>未引用文件</b>中先点<b>打开所在位置</b>检查文件。没有应用内引用不代表没有其他用途，不要只凭分类就删除。</li><li>清理前审阅确认窗口中的项目、文件和预计空间；执行前会重新核对引用，仍被引用或无法确认的文件保留，完成后查看实际清理结果与未清理项。</li></ol>
 <p>新结构项目也会扫描未引用的普通原件，并复核当前画布、历史、恢复点和任务等引用。新项目的不可变媒体、导入区、隐藏系统目录，以及未完成导入、生成或更新涉及的范围继续保护；这些文件即使计入占用，也不全部纳入可清理空间。读取失败或扫描期间发生变化时保留相关文件，不能把保护范围当成已确认的废弃文件。</p>
@@ -1212,6 +1217,15 @@ dialog .character-actions-shot{width:1912px}
 <p>ComfyUI H3 低显存优化默认关闭，启用前核对工作流和后端插件。Windows 更新受保护目录时按需请求同账户 UAC，标准用户不能通过另一个管理员账户继续安装。以上能力须在桌面端按实际工作流验收。</p>
 </section>
 
+<section id="updates-0-11-23"><h2>0.11.23 · 网页图片拖入与媒体存储</h2>
+<h3>从浏览器拖入图片</h3>
+<p>在 Windows 打开桌面版，将网页上的图片拖到主画布空白处。应用接收浏览器提供的图片数据，以及受支持来源的图片地址。输入支持 PNG、JPEG、WebP 和 GIF，长宽各不超过 4096 像素，结果以静态 PNG 保存。直接拖入不可用时，可以复制图片后粘贴，或保存到本机再拖入。</p>
+<h3>移动分组图片与恢复生成图</h3>
+<p>新结构项目的普通图片与视频节点共用项目内的原件。图片在普通分组间移动后，可以用素材预览核对。删除生成图后，可撤销恢复本次进入回收站的图片和画布引用。旧项目和归档已有文件继续按原路径读取；尚未发布素材的旧导入或更新需要重新预览。</p>
+<h3>核对项目包更新与新模型</h3>
+<p>应用更新包前，如果页面列出可能覆盖的本机内容，先逐项检查，再选择<b>已知晓，继续应用更新</b>。应用会在更新前保存恢复点。添加或编辑 CCC 与 Amam 连接时，可在该连接的模型页加载并启用本版新增目录；可用档位与输入素材以当前连接为准。</p>
+</section>
+
 <section id="updates-0-11-22"><h2>0.11.22 · 分镜摄影与 H3 润色</h2>
 <p>本节对应 <a href="https://github.com/Tenney95/AI-Canvas-tauri/tree/v0.11.22">v0.11.22 源码</a>。该版本已公开发布 <a href="https://github.com/Tenney95/AI-Canvas-tauri/releases/tag/v0.11.22">Windows x64 和 macOS Apple Silicon 安装包</a>；以后请到 <a href="https://github.com/Tenney95/AI-Canvas-tauri/releases/latest">最新正式发布页</a>核对下载。</p>
 <h3>生成本集分镜并准备视频</h3>
@@ -1292,8 +1306,8 @@ dialog .character-actions-shot{width:1912px}
 <section id="updates-0-11-14"><h2>0.11.14 · MAGI-2 视频与媒体改进</h2>
 <h3 id="magi-video-0-11-14">配置 MAGI-2 和续查原任务</h3>
 <ol class="steps">
-<li>进入<b>设置 → API Key</b>。选择 Sand AI 国际站或中国站的 Ark／原生 v2 连接，或者选择 Higgsfield、BeatAPI、Nereo。填入该连接的 Key，加载并启用 <b>MAGI-2</b>。在调用协议里预览请求，需验证账户权限时用短视频试跑。</li>
-<li>在项目的视频节点选择刚配置的连接和 <b>MAGI-2</b>，填写提示词并按需添加参考素材。Sand 原生 v2 需要提示词，素材使用普通参考。Sand Ark 支持首帧与首尾帧。Higgsfield 和 Nereo 使用公网 HTTPS 素材。桌面上用本地首尾帧制作剪辑 AI 转场时，可选 Sand Ark 或 BeatAPI。</li>
+<li>进入<b>设置 → API Key</b>，检查已保存的 Sand AI、Higgsfield、BeatAPI 或 Nereo 连接，加载并启用 <b>MAGI-2</b>。从 0.11.23 起，这四个厂商不再出现在新建连接列表中。可在调用协议中预览请求，需验证账户权限时用短视频试跑。</li>
+<li>在项目的视频节点选择已保存的连接和 <b>MAGI-2</b>，填写提示词并按需添加参考素材。Sand 原生 v2 需要提示词，素材使用普通参考。Sand Ark 支持首帧与首尾帧。Higgsfield 和 Nereo 使用公网 HTTPS 素材。桌面上用本地首尾帧制作剪辑 AI 转场时，可选 Sand Ark 或 BeatAPI。</li>
 <li>查询中断或切换项目后，回到原项目和生成节点，按<a href="#media-task-recovery">媒体任务恢复步骤</a>查询同一个任务。续查需要原连接和 Key。提交状态未知时，先核对平台任务记录再决定是否重新生成。</li>
 </ol>
 <h3 id="media-fixes-0-11-14">大图预览与 Seedream 5.5</h3>
@@ -1534,7 +1548,7 @@ dialog .character-actions-shot{width:1912px}
 </section>
 
 <section id="about"><h2>说明书范围与版本</h2>
-<p>本说明书面向 <b>0.11.22 源码</b>，<b>2026-12-10</b> 核对厂商目录选用、分镜摄影、H3 润色、导演台视频参考与新模型入口。0.11.22 源码说明不代表公开安装包或跨平台实测；下载以<a href="https://github.com/Tenney95/AI-Canvas-tauri/releases">GitHub Releases</a>所列附件为准。Linux 新包暂停构建，历史包如仍列出可从对应旧版本获取。截图用于辨认入口，控件以实际安装版本为准。</p>
+<p>本说明书面向 <b>0.11.23 源码</b>，<b>2026-12-11</b> 核对网页图片拖入、项目媒体保存与恢复、模型目录和 ComfyUI 共享模型目录。安装包下载以<a href="https://github.com/Tenney95/AI-Canvas-tauri/releases">GitHub Releases</a>所列附件为准。Linux 新包暂停构建，历史包如仍列出可从对应旧版本获取。截图用于辨认入口，控件以实际安装版本为准。</p>
 <p>各版更新范围见<a href="https://github.com/Tenney95/AI-Canvas-tauri/blob/master/doc/发布记录.md">发布记录</a>。原有应用数据库沿用 <b>v27</b>，新项目使用独立项目库。新结构项目包为 <b>v4</b>，旧 <b>v1–v3</b> 包继续兼容。旧项目不会自动迁移。升级前请备份项目与应用数据，回退时从备份恢复。Windows Legacy 不含本地 ONNX 与自动更新。macOS 仅 Apple Silicon 临时签名，下载后可能需要在系统安全设置中允许打开。Linux 安装包暂停。各平台安装升级、触屏、笔、真实模型和项目导入恢复以桌面端实际验收为准。</p>
 <h3 id="source-updates-0-10-19">0.10.19 范围与兼容提示</h3>
 <ul><li>武器仍为道具子类型，数据库维持 v26；旧客户端不支持新武器字段，团队应统一升级。</li><li>本集清单和资产库分别管理；提取不直接入库，角色引用不自动加入武器参考。</li><li>项目云同步仍为手动，不共享全局资产，也未新增自动监听或删除传播。</li></ul>
@@ -1551,7 +1565,7 @@ dialog .character-actions-shot{width:1912px}
 <p>内容依据当前版本的启动页、资源库、设置界面、应用帮助与相关操作实现核对。接口示例用于本地配置校验，<b>未调用真实厂商接口</b>；所有 example.com 地址与示例模型 ID 均为占位内容。按钮准备草稿、创建节点、实际模型生成和媒体保存是不同步骤，请按各章检查实际结果。</p>
 <p class="small">页面所需样式、脚本和十一张截图均在当前 HTML 内，无外部字体或 CDN 依赖。可直接双击离线打开；点击“返回软件首页”需同时保留 site 目录中的首页。打印按钮使用浏览器打印功能，可选择保存为 PDF。</p>
 </section>
-<footer>AI Canvas · 0.11.22 操作说明书 · 2026-12-10 源码核对<br>从一个节点开始，逐步完成你的创作。</footer>
+<footer>AI Canvas · 0.11.23 操作说明书 · 2026-12-11 源码核对<br>从一个节点开始，逐步完成你的创作。</footer>
 </main>
 <dialog id="zoom" aria-label="放大界面截图"><button class="action" id="zoom-close" type="button">关闭放大图（Esc）</button><div class="zoom-box"></div></dialog>
 <!-- 编辑 site/manual.js 后运行 node scripts/sync-site-manual.mjs -->

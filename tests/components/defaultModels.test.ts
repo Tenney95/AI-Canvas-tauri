@@ -18,7 +18,7 @@ import { fetchProviderModelCatalog, getProviderDefinition, isProviderModelVisibl
 describe('Amam 图片与视频模型菜单', () => {
   it('默认目录不自动启用；勾选后使用当前连接的独立分组，并供对话媒体选择使用', () => {
     const candidates = getProviderDefinition('aigc-si')!.models!;
-    expect(candidates).toHaveLength(21);
+    expect(candidates).toHaveLength(31);
     const selected = ['image', 'video'].map((category) => candidates.find((item) => item.category === category)!);
     const config: AppConfig = { theme: 'dark', providers: {
       'my-amam': { name: '自己的 Amam', catalogId: 'aigc-si', apiKey: 'fixture', selectedModels: selected },
