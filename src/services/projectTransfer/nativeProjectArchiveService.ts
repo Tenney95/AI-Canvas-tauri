@@ -2,8 +2,10 @@ import { listNamedImagePlacements } from '../indexedDb/mediaRelocations';
 import { PROJECT_ARCHIVE_ASSETS_DIRECTORY, projectArchiveAssetSuffix } from '../../utils/projectArchivePaths';
 import { nativeGlobalAssetReferenceRows } from '../nativeGlobalAssetReferences';
 import { nativeMediaLocalOutputs } from '../ai/nativeMedia/nativeMediaCollection';
+import { nativeMediaOutputArtifactId } from '../ai/nativeMedia/nativeMediaCollectionCanvas';
+import { nativeGeneratedImageTrashState } from '../fs/trash';
 import { isNativePlacedImagePath, readNativeRootMediaProof } from '../ai/nativeMedia/nativeMediaContentPath';
-import { createNativeMediaDisplayResolver, isNativePlacedImageArtifact, nativeRootImageRenamePatch } from '../ai/nativeMedia/nativeMediaDisplay';
+import { createNativeMediaDisplayResolver, isNativeMediaResultArtifact, isNativePlacedImageArtifact, nativeRootImageRenamePatch } from '../ai/nativeMedia/nativeMediaDisplay';
 import type { BaseNodeData } from '../../types';
 import { hasControlCharacters } from '../../utils/controlCharacters';
 import { localMediaUrlToPath } from '../../utils/mediaUrl';
@@ -149,6 +151,13 @@ async function projectArchiveRootImagePaths(project: ArchiveAggregate['project']
   };
 
   for (const file of rootImages) {
+    const directory = (await getRoot())?.directory;
+    const artifact = nativeMediaOutputArtifactId(file.operationId, file.ordinal ?? 0);
+    if (directory && file.bytes && isNativeMediaResultArtifact(artifact) && (file.storageRootRef ?? rootRef) === rootRef
+      && await nativeGeneratedImageTrashState(project.id, rootRef, directory,
+        artifact, file.relativePath, { bytes: file.bytes, sha256: file.sha256 })) {
+      throw new Error('此项目还有已移入项目回收站的生成图片。请在生成历史中恢复原文件后再导出。');
+    }
     const current = await renamed(file.storageRootRef ?? rootRef, file);
     if (current) file.relativePath = current.relativePath;
   }

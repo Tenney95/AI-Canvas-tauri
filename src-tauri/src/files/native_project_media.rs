@@ -688,12 +688,32 @@ fn safe_named_image_placement(path: &str) -> bool {
         matches!(extension.to_ascii_lowercase().as_str(),"png"|"jpg"|"jpeg"|"webp"|"gif"|"svg"|"avif"|"bmp"|"tif"|"tiff"|"heic"|"heif"))
 }
 
+// The generated-image recycle lane accepts exactly one private, typed child of
+// the project recycle directory. The ordinary move operation cannot target it.
+fn safe_named_image_recycle_path(path: &str) -> bool {
+    path.strip_prefix(".trash/native-image-")
+        .and_then(|tail| tail.split_once('.'))
+        .is_some_and(|(id, extension)| valid_id(&format!("p2-{id}"), "p2")
+            && matches!(extension, "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "avif" | "bmp" | "tif" | "tiff" | "heic" | "heif"))
+}
+
+fn safe_named_image_move_pair(action: &str, source: &str, target: &str) -> bool {
+    let same_extension = source.rsplit_once('.').zip(target.rsplit_once('.'))
+        .is_some_and(|((_, left), (_, right))| left.eq_ignore_ascii_case(right));
+    match action {
+        "move" => safe_named_image_placement(source) && safe_named_image_placement(target),
+        "trash" => same_extension && safe_named_image_placement(source) && safe_named_image_recycle_path(target),
+        "restore" | "verify-trash" => same_extension && safe_named_image_recycle_path(source) && safe_named_image_placement(target),
+        _ => false,
+    }
+}
+
 #[cfg(windows)]
-fn move_verified_named_image(root: &Path, source: &str, target: &str, bytes: u64, sha256: &str,
+fn move_verified_named_image(root: &Path, action: &str, source: &str, target: &str, bytes: u64, sha256: &str,
     verify_owner: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_SHARE_READ};
-    if !safe_named_image_placement(source) || !safe_named_image_placement(target) ||
+    if !safe_named_image_move_pair(action, source, target) ||
         source.eq_ignore_ascii_case(target) || bytes == 0 || bytes > (512 << 20) ||
         sha256.len() != 64 || !sha256.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
         return Err(ERROR.into());
@@ -725,6 +745,7 @@ fn move_verified_named_image(root: &Path, source: &str, target: &str, bytes: u64
         verifier.update(&buffer[..n]);
     }
     if actual != bytes || format!("{:x}",verifier.finalize()) != sha256 {return Err(ERROR.into());}
+    if action == "verify-trash" { return Ok(()); }
     // The DELETE handle and leased roots identify the exact checked file;
     // the Windows helper refuses an existing target and never copies.
     rename_windows_media_file(&file, &to)
@@ -781,11 +802,11 @@ pub async fn relocate_native_named_image<R: Runtime>(webview: Webview<R>, projec
             let mut claims = NAMED_IMAGE_MOVES.lock().map_err(|_| ERROR)?;
             return change_named_image_move_claim(&mut claims, &project_id, nonce.as_deref());
         }
-        if action != "move" { return Err(ERROR.into()); }
+        if !matches!(action.as_str(), "move" | "trash" | "restore" | "verify-trash") { return Err(ERROR.into()); }
         let (source, target, bytes, sha256, nonce) = (
             source.ok_or(ERROR)?, target.ok_or(ERROR)?, bytes.ok_or(ERROR)?, sha256.ok_or(ERROR)?, nonce.ok_or(ERROR)?,
         );
-        if !safe_named_image_placement(&source) || !safe_named_image_placement(&target) { return Err(ERROR.into()); }
+        if !safe_named_image_move_pair(&action, &source, &target) { return Err(ERROR.into()); }
         let worker = {
             let mut claims = NAMED_IMAGE_MOVES.lock().map_err(|_| ERROR)?;
             start_named_image_move_claim(&mut claims, &project_id, &nonce)?;
@@ -795,7 +816,7 @@ pub async fn relocate_native_named_image<R: Runtime>(webview: Webview<R>, projec
             // This guard survives a caller disconnect/WebView reload.
             let worker = worker;
             let root = media_root(&webview, &worker.project, false, false, None)?;
-            move_verified_named_image(Path::new(&root), &source, &target, bytes, &sha256, || {
+            move_verified_named_image(Path::new(&root), &action, &source, &target, bytes, &sha256, || {
                 if media_root(&webview, &worker.project, false, false, None)? != root { return Err(ERROR.into()); }
                 Ok(())
             })

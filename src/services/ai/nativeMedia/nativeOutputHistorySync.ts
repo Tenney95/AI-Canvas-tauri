@@ -12,6 +12,31 @@ import { invoke } from '@tauri-apps/api/core';
 import { configValuesEqual } from '../../configPatch';
 import { getMediaGenerationCategory } from '../../../utils/nodeGeneration';
 import type { HistoryRecord } from '../../indexedDbService';
+import { nativeGeneratedImageTrashState } from '../../fs/trash';
+
+/** View-only: receipts remain intact while recycled images have no active media URL. */
+export async function readRecycledOutputImageArtifacts(canvasId: string, entryIds?: readonly string[]): Promise<Map<string, string>> {
+  const recycled = new Map<string, string>();
+  if (!isNativeCanvasId(canvasId) || entryIds?.length === 0) return recycled;
+  const wanted = entryIds && new Set(entryIds);
+  const target = await readNativeOutputHistoryTarget(canvasId);
+  if (!target) return recycled;
+  const display = createNativeMediaDisplayResolver(target.project);
+  let directory: string | undefined;
+  for (const proof of await readNativeOutputHistory(canvasId)) {
+    const id = proof.entry.id;
+    if (wanted && !wanted.has(id) || proof.ownerProjectId !== target.project.id || proof.entry.projectId !== canvasId
+      || proof.rootRef !== target.project.storageRootRef || proof.storage !== 'project-root-image-v1' || !proof.bytes
+      || !id.startsWith(`hist-native-${canvasId}-`)) continue;
+    const match = /^([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})-0$/.exec(id.slice(`hist-native-${canvasId}-`.length));
+    if (!match) continue;
+    directory ??= await display.directory(proof.rootRef);
+    const artifact = `native-media-${match[1]}`;
+    if (await nativeGeneratedImageTrashState(target.project.id, proof.rootRef, directory, artifact, proof.relativePath,
+      { bytes: proof.bytes, sha256: proof.sha256 })) recycled.set(id, artifact);
+  }
+  return recycled;
+}
 
 const syncing = new Map<string, Promise<void>>();
 

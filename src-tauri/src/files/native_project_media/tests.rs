@@ -694,20 +694,20 @@ fn native_named_image_group_moves_one_physical_file_and_refuses_collisions() {
     let original = root.join("Example.png");
     let grouped = root.join("Group 2/Example.png");
     fs::write(&original, bytes).unwrap();
-    assert!(move_verified_named_image(&root, "Example.png", "Group 2/Example.png", size, &"0".repeat(64), || Ok(())).is_err());
+    assert!(move_verified_named_image(&root, "move", "Example.png", "Group 2/Example.png", size, &"0".repeat(64), || Ok(())).is_err());
     assert_eq!(fs::read(&original).unwrap(), bytes);
     assert!(!grouped.exists());
     fs::write(&grouped, b"unrelated").unwrap();
-    assert!(move_verified_named_image(&root, "Example.png", "Group 2/Example.png", size, &hash, || Ok(())).is_err());
+    assert!(move_verified_named_image(&root, "move", "Example.png", "Group 2/Example.png", size, &hash, || Ok(())).is_err());
     assert_eq!(fs::read(&original).unwrap(), bytes);
     assert_eq!(fs::read(&grouped).unwrap(), b"unrelated");
     fs::remove_file(&grouped).unwrap();
-    assert!(move_verified_named_image(&root, "Example.png", "Group 2/Example.png", size, &hash, || Err("root changed".into())).is_err());
-    move_verified_named_image(&root, "Example.png", "Group 2/Example.png", size, &hash, || Ok(())).unwrap();
+    assert!(move_verified_named_image(&root, "move", "Example.png", "Group 2/Example.png", size, &hash, || Err("root changed".into())).is_err());
+    move_verified_named_image(&root, "move", "Example.png", "Group 2/Example.png", size, &hash, || Ok(())).unwrap();
     assert!(!original.exists());
     assert_eq!(fs::read(&grouped).unwrap(), bytes);
     assert_eq!(fs::read_dir(root.join("Group 2")).unwrap().count(), 1);
-    move_verified_named_image(&root, "Group 2/Example.png", "Example.png", size, &hash, || Ok(())).unwrap();
+    move_verified_named_image(&root, "move", "Group 2/Example.png", "Example.png", size, &hash, || Ok(())).unwrap();
     assert!(!grouped.exists());
     assert_eq!(fs::read(&original).unwrap(), bytes);
     fs::remove_dir_all(root).unwrap();
@@ -721,6 +721,46 @@ fn native_named_image_group_path_policy_excludes_reserved_and_nested_paths() {
       "con/file.png", "Group/aux.png", "Group/file.mp4", "Group\\file.png", "Group./file.png"] {
         assert!(!safe_named_image_placement(invalid), "{invalid}");
     }
+}
+
+#[test]
+fn native_named_image_recycle_paths_are_valid_only_for_matching_direction_and_type() {
+    let staged = ".trash/native-image-12345678-9012-4567-8901-234567890123.png";
+    assert!(safe_named_image_move_pair("trash", "Picture.PNG", staged));
+    assert!(safe_named_image_move_pair("restore", staged, "Group 2/Picture.PNG"));
+    assert!(!safe_named_image_move_pair("move", "Picture.png", staged));
+    assert!(!safe_named_image_move_pair("trash", staged, "Picture.png"));
+    assert!(!safe_named_image_move_pair("restore", staged, "Picture.jpg"));
+    assert!(!safe_named_image_move_pair("trash", "Picture.png", ".trash/Picture.png"));
+    assert!(!safe_named_image_move_pair("restore", staged, "../Picture.png"));
+}
+
+#[cfg(windows)]
+#[test]
+fn native_named_image_recycle_preserves_unique_bytes_and_refuses_occupied_restore() {
+    let root = fixture();
+    fs::create_dir(root.join(".trash")).unwrap();
+    let staged = ".trash/native-image-12345678-9012-4567-8901-234567890123.png";
+    let original = "Picture.png";
+    let bytes = b"disposable generated-image recycle fixture";
+    let hash = format!("{:x}", Sha256::digest(bytes));
+    let size = bytes.len() as u64;
+    fs::write(root.join(original), bytes).unwrap();
+    move_verified_named_image(&root, "trash", original, staged, size, &hash, || Ok(())).unwrap();
+    assert!(!root.join(original).exists());
+    assert_eq!(fs::read(root.join(staged)).unwrap(), bytes);
+    assert!(move_verified_named_image(&root, "verify-trash", staged, original, size, &"0".repeat(64), || Ok(())).is_err());
+    move_verified_named_image(&root, "verify-trash", staged, original, size, &hash, || Ok(())).unwrap();
+    assert!(!root.join(original).exists());
+    fs::write(root.join(original), b"unrelated").unwrap();
+    assert!(move_verified_named_image(&root, "restore", staged, original, size, &hash, || Ok(())).is_err());
+    assert_eq!(fs::read(root.join(original)).unwrap(), b"unrelated");
+    assert_eq!(fs::read(root.join(staged)).unwrap(), bytes);
+    fs::remove_file(root.join(original)).unwrap();
+    move_verified_named_image(&root, "restore", staged, original, size, &hash, || Ok(())).unwrap();
+    assert_eq!(fs::read(root.join(original)).unwrap(), bytes);
+    assert!(!root.join(staged).exists());
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(windows)]

@@ -67,6 +67,13 @@ vi.mock('../../src/services/pollManager', () => ({
   resumePendingTasks: vi.fn(async () => undefined),
 }));
 
+vi.mock('../../src/services/fs/trash', async (original) => ({
+  ...await original<typeof import('../../src/services/fs/trash')>(),
+  stageDeletedNativeGeneratedImage: vi.fn(async () => true),
+  restoreNativeGeneratedImageFromTrash: vi.fn(async () => true),
+}));
+vi.mock('../../src/services/confirmDialog', () => ({ confirmAction: vi.fn(async () => false) }));
+
 vi.mock('../../src/utils/nodeAnimations', () => ({
   playNodeExit: nodeExitMocks.playNodeExit,
   waitForPendingNodeExits: nodeExitMocks.waitForPendingNodeExits,

@@ -13,6 +13,7 @@ import { assertNativeImageBatchCanvas } from '../ai/nativeMedia/nativeImageBatch
 import { assertNativeMediaCollectionCanvas } from '../ai/nativeMedia/nativeMediaCollectionCanvas';
 import { isSavedComfyVideo } from '../ai/nativeMedia/nativeMediaCollection';
 import { writeNativeOutputHistory } from './nativeOutputHistory';
+import { nativeGeneratedImageOwnershipAtDelivery } from './nativeGeneratedImageOwnership';
 import { readMusicTrackMetadata } from '../nativeAudioContent';
 
 const req = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
@@ -188,8 +189,13 @@ export async function commitNativeMediaDelivery(input: { record: NativeMediaTask
         resultRelativePath,
         committedCanvasRevision: updated.revision, revision: increment(current.revision), updatedAt: Date.now() });
       await writeNativeOutputHistory(tx, delivered, canvas, project.storageRootRef, fixed.adoptSaved);
+      // Cached recovery can still be the first delivery to the original, unchanged image input.
+      // A result applied after the original input changed is not eligible for a deletion witness.
+      const sameOriginalInput = !fixed.adoptSaved || fixed.adoptSaved.kind === 'image' && fixed.adoptSaved.originalInputUnavailable === false;
+      const ownership = sameOriginalInput ? nativeGeneratedImageOwnershipAtDelivery(project, updated, delivered) : undefined;
       await Promise.all([req(tx.objectStore(CANVASES).put(updated)), req(tx.objectStore(ROOTS).put({ ...project, updatedAt: Date.now() })),
         req(tx.objectStore(REVISIONS).put({ projectId: project.id, changeRevision: increment(revision.changeRevision) })),
+        ...(ownership ? [req(store.add(ownership))] : []),
         req(store.put(delivered))]);
       return { record: delivered, canvasRevision: updated.revision, changeRevision: increment(revision.changeRevision), alreadyCommitted: false };
     }, [ROOTS, CONTENTS, EPISODES, CANVASES, REVISIONS, TRANSFER, EXCHANGE], true, options.onCommitted);

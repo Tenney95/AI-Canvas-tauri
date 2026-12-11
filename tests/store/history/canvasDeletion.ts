@@ -3,6 +3,7 @@ import type { BaseNodeData } from '../../../src/types';
 import { trackCanvasMediaImport } from '../../../src/services/canvasDerivationGuard';
 import { executeCommand } from '../../../src/services/chat/commandRegistry';
 import { useAppStore } from '../../../src/store/useAppStore';
+import { confirmAction } from '../../../src/services/confirmDialog';
 import type { HistoryFixture } from '../history.test';
 
 export function registerCanvasDeletionTests({ fileMocks, nodeExitMocks, node, groupNode }: HistoryFixture) {
@@ -12,6 +13,84 @@ export function registerCanvasDeletionTests({ fileMocks, nodeExitMocks, node, gr
     nodeExitMocks.playNodeExit.mockReturnValueOnce(pending);
     return async () => { finish(); await pending; await Promise.resolve(); };
   }
+
+  it('撤销删除已生成的图片时使用实际删除前的产物而非同结构空快照', async () => {
+    const pending = { ...node('generated', { type: 'ai-image', status: 'loading' }), type: 'ai-image' };
+    const data = { status: 'success' as const, imageUrl: 'asset://localhost/generated.png', filePath: 'project/generated.png',
+      relativePath: 'generated.png', artifactId: 'native-media-12345678-9012-4567-8901-234567890123',
+      nativeRootImage: { sha256: 'a'.repeat(64), bytes: 12 } };
+    const delivered = { ...pending, data: { ...pending.data, ...data } };
+    useAppStore.setState({ currentProjectId: 'project-1', nodes: [delivered], selectedNodeIds: [delivered.id],
+      history: [{ nodes: [pending], edges: [], groups: [] }], historyIndex: 0 });
+    const finish = holdExit();
+    expect(useAppStore.getState().deleteSelectedCanvasElements()).toBe(true);
+    await finish();
+    expect(useAppStore.getState().nodes).toEqual([]);
+    expect(useAppStore.getState().history).toHaveLength(1);
+    expect(fileMocks.deleteNodeFiles.mock.calls[0]?.[0]).toEqual([]);
+    await expect(useAppStore.getState().undo()).resolves.toBe(true);
+    expect(useAppStore.getState().nodes[0].data).toMatchObject(data);
+    expect(fileMocks.restoreUndoTrashForHistory).toHaveBeenCalledWith(data.filePath, 'project-1');
+    await expect(useAppStore.getState().redo()).resolves.toBe(true);
+    expect(useAppStore.getState().nodes).toEqual([]);
+    await expect(useAppStore.getState().undo()).resolves.toBe(true);
+    expect(useAppStore.getState().nodes[0].data).toMatchObject(data);
+  });
+
+  it('单张已登记生成图片删除后暂存，撤销先恢复文件再显示节点，重做再暂存', async () => {
+    const trash = await import('../../../src/services/fs/trash');
+    const staged = vi.mocked(trash.stageDeletedNativeGeneratedImage);
+    const restored = vi.mocked(trash.restoreNativeGeneratedImageFromTrash);
+    const projectId = 'p2-12345678-9012-4567-8901-234567890123', canvasId = 'c2-22345678-9012-4567-8901-234567890123';
+    const delivered = { ...node('generated', { type: 'ai-image', status: 'success', imageUrl: 'project/ready.png',
+      filePath: 'project/ready.png', relativePath: 'ready.png', artifactId: 'native-media-12345678-9012-4567-8901-234567890123',
+      nativeRootImage: { sha256: 'a'.repeat(64), bytes: 12 } }), type: 'ai-image' };
+    useAppStore.setState({ currentProjectId: canvasId, nodes: [delivered], selectedNodeIds: [delivered.id],
+      projectExecutionContext: { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'fixture', projectId,
+        projectEpoch: 0, canvasId, canvasRevision: 0, canvasEpoch: 0, episodeId: null } });
+    restored.mockImplementationOnce(async () => { expect(useAppStore.getState().nodes).toEqual([]); return true; });
+    const finish = holdExit();
+    expect(useAppStore.getState().deleteSelectedCanvasElements()).toBe(true);
+    await finish();
+    await expect(useAppStore.getState().undo()).resolves.toBe(true);
+    expect(staged).toHaveBeenCalledTimes(1);
+    expect(restored).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().nodes[0].data.artifactId).toBe(delivered.data.artifactId);
+    await expect(useAppStore.getState().redo()).resolves.toBe(true);
+    expect(staged).toHaveBeenCalledTimes(2);
+    expect(useAppStore.getState().nodes).toEqual([]);
+  });
+
+  it('有明确的当前画布图片连线时先显示影响，取消或确认过期不改动，确认只移除选中的图片与连线', async () => {
+    const confirm = vi.mocked(confirmAction);
+    const projectId = 'p2-12345678-9012-4567-8901-234567890123', canvasId = 'c2-22345678-9012-4567-8901-234567890123';
+    const image = { ...node('generated', { type: 'ai-image', status: 'success', relativePath: 'ready.png',
+      artifactId: 'native-media-12345678-9012-4567-8901-234567890123', nativeRootImage: { sha256: 'a'.repeat(64), bytes: 12 } }), type: 'ai-image' };
+    const target = node('target', { label: '首镜图片参考' });
+    const edge = { id: 'image-reference', source: image.id, target: target.id };
+    useAppStore.setState({ currentProjectId: canvasId, nodes: [image, target], edges: [edge], selectedNodeIds: [image.id],
+      projectExecutionContext: { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'fixture', projectId,
+        projectEpoch: 0, canvasId, canvasRevision: 0, canvasEpoch: 0, episodeId: null } });
+    expect(useAppStore.getState().deleteSelectedCanvasElements()).toBe(true);
+    await Promise.resolve();
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('首镜图片参考'), expect.objectContaining({ cancelLabel: '取消' }));
+    expect(useAppStore.getState().edges).toEqual([edge]);
+    let settle!: (confirmed: boolean) => void;
+    confirm.mockReturnValueOnce(new Promise<boolean>((resolve) => { settle = resolve; }));
+    expect(useAppStore.getState().deleteSelectedCanvasElements()).toBe(true);
+    useAppStore.setState({ edges: [edge, { id: 'new-link', source: image.id, target: target.id }] });
+    settle(true);
+    await Promise.resolve();
+    expect(useAppStore.getState().nodes).toHaveLength(2);
+    useAppStore.setState({ edges: [edge] });
+    confirm.mockResolvedValueOnce(true);
+    expect(useAppStore.getState().deleteSelectedCanvasElements()).toBe(true);
+    await vi.waitFor(() => expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual([target.id]));
+    expect(useAppStore.getState().nodes.map((item) => item.id)).toEqual([target.id]);
+    expect(useAppStore.getState().edges).toEqual([]);
+    await expect(useAppStore.getState().undo()).resolves.toBe(true);
+    expect(useAppStore.getState().edges).toMatchObject([edge]);
+  });
 
   it('直接撤销仍在复制的拖入节点，重做得到已落盘的图片', async () => {
     useAppStore.setState({ currentProjectId: 'project-1', nodes: [] });

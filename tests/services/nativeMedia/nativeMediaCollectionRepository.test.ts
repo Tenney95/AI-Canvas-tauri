@@ -4,7 +4,8 @@ import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { CanvasContext } from '../../../src/types/project';
 import type { NativeMediaLocalOutput } from '../../../src/types/media';
-import { createNativeProject, readNativeProjectCapture, saveNativeProjectView } from '../../../src/services/indexedDb/nativeProjectRepository';
+import { createNativeProject, EXCHANGE, openNativeProjectDatabase, readNativeProjectCapture, saveNativeProjectView } from '../../../src/services/indexedDb/nativeProjectRepository';
+import { readNativeGeneratedImageOwnership } from '../../../src/services/indexedDb/nativeGeneratedImageOwnership';
 import { prepareNativeMediaTask, claimNativeMediaRecovery, listNativeMediaTasks, recordNativeMediaSubmission } from '../../../src/services/indexedDb/nativeMediaTaskRepository';
 import { retainNativeMediaOutputs } from '../../../src/services/indexedDb/nativeMediaCollectionRepository';
 import { buildNativeMediaCollectionCanvas } from '../../../src/services/ai/nativeMedia/nativeMediaCollectionCanvas';
@@ -55,6 +56,37 @@ it('keeps the named root file proof across a recovered delivery, saved canvas an
     expect.objectContaining({ relativePath, bytes, sha256, storage: file.storage }),
   ]);
   expect(() => validateNativeMediaLocalOutputs([{ ...file, category: 'image' }])).toThrow();
+});
+
+it('原生单张生成图片在同一交付事务登记归属，失败和重复提交不会留下多笔归属', async () => {
+  const { record, canvas, context } = await fixture(true, 'image');
+  const relativePath = '生成图像.png', bytes = 10, sha256 = 'a'.repeat(64);
+  const retained = await retainNativeMediaOutputs(record, [{ relativePath, bytes, sha256, category: 'image', storage: 'project-root-image-v1' }], { factory });
+  const document = buildNativeMediaCollectionCanvas(canvas, retained);
+  const check = async () => {
+    const db = (await openNativeProjectDatabase(false, { factory }))!;
+    try {
+      return await new Promise<unknown>((resolve, reject) => {
+        const tx = db.transaction(EXCHANGE);
+        const request = tx.objectStore(EXCHANGE).get(`native-generated-image-ownership-v1:${record.operationId}`);
+        tx.oncomplete = () => resolve(request.result);
+        tx.onabort = () => reject(tx.error);
+      });
+    } finally { db.close(); }
+  };
+  const input = { record: retained, expectedCanvasRevision: canvas.revision, expectedAssetsRevision: 0, document };
+  expect(await check()).toBeUndefined();
+  files.read.mockRejectedValueOnce(new Error('changed bytes'));
+  await expect(commitNativeMediaDelivery(input, { factory })).rejects.toThrow('changed bytes');
+  expect(await check()).toBeUndefined();
+  expect(await listNativeMediaTasks(context.projectId, { factory })).toMatchObject([{ status: 'submitted' }]);
+  await commitNativeMediaDelivery(input, { factory });
+  const row = readNativeGeneratedImageOwnership(await check());
+  expect(row).toMatchObject({ ownerProjectId: context.projectId, canvasId: context.canvasId, rootRef: retained.resultRootRef,
+    nodeId: retained.nodeId, operationId: record.operationId, relativePath, bytes, sha256 });
+  await expect(commitNativeMediaDelivery(input, { factory })).resolves.toMatchObject({ alreadyCommitted: true });
+  expect(await check()).toEqual(row);
+  expect(await readNativeOutputHistory(context.canvasId, { factory })).toMatchObject([{ relativePath, bytes, sha256 }]);
 });
 async function fixture(sync: boolean, category: NativeMediaLocalOutput['category'] = 'audio', sourceType = `ai-${category}`) {
   const root = await createNativeProject({ name: '隔离完整媒体作业' }, { factory });

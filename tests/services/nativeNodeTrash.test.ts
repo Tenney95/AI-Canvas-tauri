@@ -80,6 +80,33 @@ beforeEach(() => {
 });
 
 describe('新结构节点文件回收保护', () => {
+  it.each(['inline', 'submitted'] as const)('CCC %s 自己的已完成唯一产物定位符不冒充其他引用', async (state) => {
+    const operationId = id('p2', '7').slice(3), artifactId = `native-media-${operationId}`;
+    const output = { relativePath: '生成图像.png', category: 'image', storage: 'project-root-image-v1', sha256: 'b'.repeat(64), bytes: 81 };
+    const binding = { operationId, ownerProjectId: projectId, canvasId, nodeId: 'removed', category: 'image', resultRootRef: rootRef,
+      canvasEpoch: 0, projectEpoch: 0, episodeId: null, providerConfigId: 'ccc-fixture', providerBase: 'https://fixture.example/v1',
+      recovery: { kind: 'builtin-image', modelId: 'owned-fixture' } };
+    const remoteTaskId = 'test-original-receipt';
+    const ownerTask = { ...binding, projectId: `media-task:${operationId}`, kind: 'native-media-task-v1', status: 'delivered',
+      ...(state === 'submitted' ? { remoteTaskId } : {}), localResults: [output], resultRelativePath: output.relativePath };
+    const other = { projectId: `builtin-image-task:${operationId}`, kind: 'native-builtin-image-v1', mode: 'ccc', binding, state,
+      tasks: state === 'inline' ? [] : [{ taskId: remoteTaskId, state: 'completed', outputs: [output] }],
+      ...(state === 'inline' ? { inlineOutputs: [output] } : {}) };
+    snapshot.exchange.push(ownerTask, other, { projectId: `native-generated-image-ownership-v1:${operationId}`,
+      kind: 'native-generated-image-ownership-v1', ownerProjectId: projectId, operationId, canvasId, nodeId: 'removed',
+      rootRef, relativePath: output.relativePath, sha256: output.sha256, bytes: output.bytes });
+    const intent = { projectId, canvasId, nodeId: 'removed', rootRef, artifactId, originalRelativePath: output.relativePath,
+      stagedName: `${artifactId}.png`, sha256: output.sha256, bytes: output.bytes };
+    const guard = await createNativeNodeTrashGuard(canvasId, ['removed'], intent);
+    expect(guard.references).not.toContain(`${root}/${output.relativePath}`);
+    expect(snapshot.exchange[1]).toEqual(other);
+    await expect(guard.isCurrent()).resolves.toBe(true);
+    snapshot.exchange[1] = { ...other, binding: { ...binding, nodeId: 'other-owner' } };
+    const mismatched = await createNativeNodeTrashGuard(canvasId, ['removed'], intent);
+    expect(mismatched.references).toContain(`${root}/${output.relativePath}`);
+    await expect(guard.isCurrent()).resolves.toBe(false);
+  });
+
   it('排除被删节点及单画布别名的旧引用，保留当前存活节点', async () => {
     const guard = await createNativeNodeTrashGuard(canvasId, ['removed']);
     expect(guard.references).not.toContain(`${root}/images/removed.png`);

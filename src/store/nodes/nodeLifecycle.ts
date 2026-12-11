@@ -28,6 +28,10 @@ import { normalizeShotlistPromptReferences, removeDuplicateShotlistPhotography, 
 import { pickWorkflowSizeInputs, readNodeModelPreference, saveWorkflowModelPreference } from '../../services/modelPreferenceService';
 import { isProjectExpectedContextCurrent } from '../../services/projectExecutionContext';
 import { parseChatImageReferences } from '../../utils/chatImageReference';
+import { isNativePlacedImagePath, readNativeRootMediaProof } from '../../services/ai/nativeMedia/nativeMediaContentPath';
+import { isNativeMediaResultArtifact } from '../../services/ai/nativeMedia/nativeMediaDisplay';
+import { t } from '../../i18n';
+import { confirmAction } from '../../services/confirmDialog';
 
 export interface GroupNodeDataAccess {
   groupId: string;
@@ -785,16 +789,46 @@ export function createNodeDuplicateDrag(getState: () => AppState, sourceId: stri
 export function deleteCanvasElements(
   set: Parameters<StateCreator<AppState>>[0], get: () => AppState, api: StoreApi<AppState>,
   nodeIds: string[], selectedEdges: Edge[] = [], clearSelection = false, expectedRevision?: number,
+  confirmedReferenceEdges?: Edge[],
 ): boolean | Promise<boolean> {
   const initial = get();
   const existingIds = new Set(initial.nodes.map((node) => node.id));
   const roots = nodeIds.filter((id) => existingIds.has(id));
   if (roots.length === 0 && selectedEdges.length === 0) return false;
   const idsToDelete = collectCanvasDescendantIds(initial.nodes, roots);
+  if (initial.projectExecutionContext?.kind === 'canvas' && idsToDelete.size === 1 && !selectedEdges.length) {
+    const source = initial.nodes.find(({ id }) => idsToDelete.has(id));
+    const linked = source?.type === 'ai-image' && isNativeMediaResultArtifact(source.data.artifactId)
+      && source.data.status === 'success' && !!readNativeRootMediaProof(source.data.nativeRootImage)
+      ? initial.edges.filter((edge) => edge.source === source.id && !idsToDelete.has(edge.target)) : [];
+    if (linked.length && !confirmedReferenceEdges) {
+      const labels = [...new Map(linked.map((edge) => {
+        const target = initial.nodes.find((node) => node.id === edge.target);
+        return [edge.target, (target?.data.displayLabel || target?.data.label || target?.type || t('未命名节点'))
+          .replace(/[\u0000-\u001f]/g, ' ').slice(0, 80)];
+      })).values()];
+      return confirmAction(t('这张图连到 {names}。确定断开这些连线并删除节点？其他引用和生成历史会保留。', {
+        names: labels.length > 6 ? `${labels.slice(0, 6).join('、')} ${t('等 {count} 个节点', { count: labels.length })}` : labels.join('、'),
+      }), { title: t('确认断开图片连线'), okLabel: t('断开连线并删除'), cancelLabel: t('取消') }).then((approved) => {
+        const now = get();
+        if (!approved || now.currentProjectId !== initial.currentProjectId || now.projectExecutionContext !== initial.projectExecutionContext
+          || now.nodes !== initial.nodes || now.edges !== initial.edges || now.history !== initial.history) return false;
+        return deleteCanvasElements(set, get, api, nodeIds, selectedEdges, clearSelection, expectedRevision, initial.edges);
+      }).catch(() => false);
+    }
+    if (confirmedReferenceEdges && initial.edges !== confirmedReferenceEdges) return false;
+  }
   const imports = pendingNodeMediaImports(initial.currentProjectId, idsToDelete);
   const edgesToDelete = new Map(selectedEdges.map((edge) => [edge.id, edge]));
   if (clearSelection) set({ selectedNodeIds: [], edges: initial.edges.map((edge) => edge.selected ? { ...edge, selected: false } : edge) });
-  if (!imports) get().commitToHistory();
+  if (!imports) {
+    // 生成回填不改变结构；删除前要用已交付产物替换仍是空节点的同结构历史基线。
+    const hasDeliveredImage = initial.nodes.some(({ id, type, data }) => idsToDelete.has(id)
+      && type === 'ai-image' && data.status === 'success' && isNativeMediaResultArtifact(data.artifactId)
+      && isNativePlacedImagePath(data.relativePath) && !!readNativeRootMediaProof(data.nativeRootImage));
+    if (hasDeliveredImage) get().commitToHistory({ refreshImportedMedia: true });
+    else get().commitToHistory();
+  }
 
   const origin = initial;
   const projectId = origin.currentProjectId;
@@ -878,7 +912,31 @@ export function deleteCanvasElements(
         createNodeFileDeletionContext(get, snapshot.nodes, idsToDelete, projectId, isCurrent),
       ).catch((error) => console.warn('[删除节点] 文件清理失败:', error));
       const exit = playNodeExit([...idsToDelete]).then(applyDeletion, applyDeletion);
-      void Promise.allSettled([files, exit]).then(unsubscribe);
+      const removed = snapshot.nodes.filter(({ id }) => idsToDelete.has(id));
+      const generatedImages = snapshot.projectExecutionContext?.kind === 'canvas' && removed.filter(({ type, data }) =>
+        type === 'ai-image' && isNativeMediaResultArtifact(data.artifactId) && !!readNativeRootMediaProof(data.nativeRootImage));
+      const recycle = generatedImages && generatedImages.length ? exit.then(async () => {
+        if (!applied || !isCurrent()) return;
+        if (removed.length !== 1 || edgesToDelete.size !== 0) {
+          get().showToast(t('已删除节点，生成图片文件仍保留在项目中；可撤销恢复节点'), 'info');
+          return;
+        }
+        try {
+          const { stageDeletedNativeGeneratedImage } = await import('../../services/fs/trash');
+          let retained = t('已删除节点，生成图片文件仍保留在项目中；可撤销恢复节点');
+          const moved = await stageDeletedNativeGeneratedImage(get, generatedImages[0], isCurrent, (reason) => {
+            retained = reason === 'ownership' ? t('已删除节点。没有可验证的生成归属记录，原图片已保留')
+              : reason === 'reference' ? t('已删除节点。图片仍被引用或引用已变化，原图片已保留')
+              : reason === 'indexed' ? t('已删除节点。图片仍由素材索引管理，原图片已保留')
+              : t('已删除节点。回收前的核验或保存未通过，原图片未移动');
+          });
+          if (!moved && isCurrent()) get().showToast(retained, 'info');
+        } catch {
+          if (isCurrent()) get().showToast(t('节点已删除，未能确认图片回收结果；请勿重复删除文件'), 'error');
+        }
+      }) : undefined;
+      if (recycle) trackNodeExitPreparation(recycle);
+      void Promise.allSettled(recycle ? [files, exit, recycle] : [files, exit]).then(unsubscribe);
       return exit;
     } catch (error) {
       invalidated = true;

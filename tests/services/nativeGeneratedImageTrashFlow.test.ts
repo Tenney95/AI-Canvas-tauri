@@ -1,0 +1,130 @@
+import { createHash } from 'node:crypto';
+import { access, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import type { AppState } from '../../src/store/useAppStore';
+import type { BaseNodeData } from '../../src/types';
+import type { NativeGeneratedImageOwnership } from '../../src/services/indexedDb/nativeGeneratedImageOwnership';
+import { nativeGeneratedImageTrashState, restoreNativeGeneratedImageFromTrash, stageDeletedNativeGeneratedImage } from '../../src/services/fs/trash';
+
+const fixture = vi.hoisted(() => ({ project: 'p2-12345678-9012-4567-8901-234567890123',
+  canvas: 'c2-22345678-9012-4567-8901-234567890123', rootRef: 'r2-32345678-9012-4567-8901-234567890123',
+  operation: '42345678-9012-4567-8901-234567890123', root: '', referenced: false, indexed: false, rejectSave: false,
+  witness: undefined as NativeGeneratedImageOwnership | undefined, cas: vi.fn(), save: vi.fn(), moves: vi.fn(), lostReply: false }));
+const exists = (path: string) => access(path).then(() => true, () => false);
+vi.mock('@tauri-apps/plugin-fs', async (original) => ({ ...await original<typeof import('@tauri-apps/plugin-fs')>(),
+  exists: (path: string) => exists(path), mkdir: (path: string, options?: { recursive?: boolean }) => mkdir(path, options),
+  lstat: async (path: string) => { const info = await lstat(path); return { isFile: info.isFile(), isSymlink: info.isSymbolicLink(), size: info.size }; } }));
+vi.mock('../../src/services/fs/core', async (original) => ({ ...await original<typeof import('../../src/services/fs/core')>(),
+  isTauriEnv: () => true, getProjectDataDir: async () => fixture.root, getNativeProjectOwner: () => fixture.project,
+  isSharedProjectDataDir: () => true, notifyProjectDiskChanged: vi.fn() }));
+vi.mock('../../src/services/indexedDb/nativeProjectRepository', async (original) => ({
+  ...await original<typeof import('../../src/services/indexedDb/nativeProjectRepository')>(),
+  readNativeProjectCapture: async () => ({ changeRevision: 7, aggregate: {
+    project: { id: fixture.project, storageRootRef: fixture.rootRef, kind: 'standalone', storageBindings: [fixture.rootRef] },
+    canvases: [{ id: fixture.canvas, storageRootRef: fixture.rootRef }], episodes: [],
+  } }),
+}));
+vi.mock('../../src/services/indexedDb/nativeProject/projectRepository', async (original) => ({
+  ...await original<typeof import('../../src/services/indexedDb/nativeProject/projectRepository')>(),
+  withNativeImageMoveFence: async (_project: string, _canvas: string, revision: number, work: (permit: { nonce: string }) => unknown) => {
+    expect(revision).toBe(7); fixture.cas(); return work({ nonce: 'exact-test-lease' });
+  },
+}));
+vi.mock('../../src/services/fs/nativeNodeTrash', () => ({ createNativeNodeTrashGuard: async () => ({
+  generatedOwnership: fixture.witness, references: new Set(fixture.referenced ? [fixture.root + '/generated.png'] : []),
+  isCurrent: async (nonce: string) => nonce === 'exact-test-lease',
+}) }));
+vi.mock('../../src/services/indexedDb/mediaRelocations', async (original) => ({
+  ...await original<typeof import('../../src/services/indexedDb/mediaRelocations')>(),
+  listNamedImagePlacements: async () => [], prepareNamedImagePlacement: vi.fn(async () => undefined),
+}));
+vi.mock('../../src/services/indexedDbService', async (original) => ({ ...await original<typeof import('../../src/services/indexedDbService')>(),
+  getAllAssetIndexes: async () => fixture.indexed ? [{ path: fixture.root + '/generated.png' }] : [] }));
+vi.mock('../../src/store/store.projects', async (original) => ({ ...await original<typeof import('../../src/store/store.projects')>(),
+  saveNamedImageMoveProjection: async (_get: unknown, _permit: unknown, _nodes: unknown, check: () => void) => {
+    check(); fixture.save(); if (fixture.rejectSave) throw new Error('fixture: save blocked'); return 8;
+  },
+}));
+vi.mock('@tauri-apps/api/core', async (original) => ({ ...await original<typeof import('@tauri-apps/api/core')>(),
+  invoke: async (command: string, args: Record<string, string | number>) => {
+    if (command === 'inspect_project_archive_assets') {
+      const [path] = args.selectedPaths as unknown as [string];
+      const input = await readFile(join(fixture.root, path)).catch(() => undefined);
+      return input ? [{ path, bytes: input.length, sha256: createHash('sha256').update(input).digest('hex') }] : [];
+    }
+    expect(command).toBe('relocate_native_named_image');
+    expect(args.projectId).toBe(fixture.project);
+    expect(args.nonce).toBe('exact-test-lease');
+    const source = join(fixture.root, String(args.source)), target = join(fixture.root, String(args.target));
+    const input = await readFile(source);
+    expect(args.bytes).toBe(input.length);
+    expect(args.sha256).toBe(createHash('sha256').update(input).digest('hex'));
+    if (args.action === 'verify-trash') return;
+    if (await exists(target)) throw new Error('occupied');
+    if (args.action === 'trash') expect(fixture.save).toHaveBeenCalled();
+    await rename(source, target); fixture.moves(args.action);
+    if (fixture.lostReply) throw new Error('lost reply after rename');
+  },
+}));
+
+it.runIf(process.platform === 'win32')('keeps legacy/shared bytes, then moves only the proved image, refuses collision and reconciles lost replies', async () => {
+  fixture.root = (await mkdtemp(join(tmpdir(), 'aicanvas-image-trash-'))).replaceAll('\\', '/');
+  try {
+    const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8Z0AAAAASUVORK5CYII=', 'base64');
+    const proof = { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+    const original = join(fixture.root, 'generated.png');
+    await writeFile(original, bytes);
+    const artifactId = `native-media-${fixture.operation}`;
+    const data: BaseNodeData = { type: 'ai-image', status: 'success', label: '生成图片', relativePath: 'generated.png',
+      filePath: original, storageRootRef: fixture.rootRef, nativeRootImage: proof, artifactId };
+    const context = { kind: 'canvas', projectId: fixture.project, canvasId: fixture.canvas };
+    const snapshot = { projectExecutionContext: context, nodes: [], history: [], messages: [] } as unknown as AppState;
+    const get = () => snapshot, node = { id: 'source', data }, current = () => true;
+    const retained = vi.fn();
+    await expect(stageDeletedNativeGeneratedImage(get, node, current, retained)).resolves.toBe(false);
+    expect(retained).toHaveBeenLastCalledWith('ownership');
+    expect(await readFile(original)).toEqual(bytes);
+    fixture.witness = { kind: 'native-generated-image-ownership-v1', projectId: `native-generated-image-ownership-v1:${fixture.operation}`,
+      ownerProjectId: fixture.project, operationId: fixture.operation, canvasId: fixture.canvas, nodeId: node.id,
+      rootRef: fixture.rootRef, relativePath: 'generated.png', ...proof };
+    fixture.referenced = true;
+    await expect(stageDeletedNativeGeneratedImage(get, node, current)).resolves.toBe(false);
+    expect(fixture.cas).not.toHaveBeenCalled();
+    fixture.referenced = false;
+    fixture.indexed = true;
+    await expect(stageDeletedNativeGeneratedImage(get, node, current, retained)).resolves.toBe(false);
+    expect(retained).toHaveBeenLastCalledWith('indexed');
+    expect(fixture.cas).not.toHaveBeenCalled();
+    expect(await readFile(original)).toEqual(bytes);
+    fixture.indexed = false;
+    fixture.rejectSave = true;
+    await expect(stageDeletedNativeGeneratedImage(get, node, current, retained)).resolves.toBe(false);
+    expect(retained).toHaveBeenLastCalledWith('verification');
+    expect(fixture.moves).not.toHaveBeenCalled();
+    expect(await readFile(original)).toEqual(bytes);
+    fixture.rejectSave = false;
+    fixture.lostReply = true;
+    await expect(stageDeletedNativeGeneratedImage(get, node, current)).resolves.toBe(true);
+    expect(await exists(original)).toBe(false);
+    const names = await readdir(join(fixture.root, '.trash'));
+    expect(names).toHaveLength(1);
+    const staged = join(fixture.root, '.trash', names[0]);
+    expect(await readFile(staged)).toEqual(bytes);
+    const stateAfterReopen = () => nativeGeneratedImageTrashState(fixture.project, fixture.rootRef, fixture.root, artifactId, 'generated.png', proof);
+    await expect(stateAfterReopen()).resolves.toMatchObject({ artifactId, stagedName: names[0] });
+    await writeFile(original, 'unrelated');
+    await expect(restoreNativeGeneratedImageFromTrash(get, artifactId, current)).rejects.toThrow('占用');
+    expect(await readFile(original, 'utf8')).toBe('unrelated');
+    expect(await readFile(staged)).toEqual(bytes);
+    await rm(original);
+    await expect(restoreNativeGeneratedImageFromTrash(get, artifactId, current)).resolves.toBe(true);
+    expect(await readFile(original)).toEqual(bytes);
+    expect(await readdir(join(fixture.root, '.trash'))).toEqual([]);
+    await expect(stateAfterReopen()).resolves.toBeUndefined();
+    await expect(stageDeletedNativeGeneratedImage(get, node, current)).resolves.toBe(true);
+    expect(await readdir(join(fixture.root, '.trash'))).toEqual(names);
+    expect(fixture.moves.mock.calls).toEqual([['trash'], ['restore'], ['trash']]);
+  } finally { await rm(fixture.root, { recursive: true, force: true }); }
+}, 15_000);

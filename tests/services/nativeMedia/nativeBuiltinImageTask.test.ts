@@ -1,5 +1,8 @@
 /** 原图片合同闭环：真实隔离IDB回执/交付，网络、文件和界面守卫替身。 */
-import { webcrypto } from 'node:crypto';
+import { createHash, webcrypto } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { CanvasContext } from '../../../src/types/project';
@@ -16,7 +19,9 @@ type FixtureState = { currentProjectId: string; projectExecutionContext: CanvasC
 const io = vi.hoisted(() => ({ context: null as unknown as CanvasContext, state: null as unknown as FixtureState,
   listeners: new Set<() => void>(), query: vi.fn(), invoke: vi.fn(), dispatcher: vi.fn(), fetch: vi.fn(), persist: vi.fn(), files: new Map<string, string>(),
   polling: new AbortController(), cleanupPolling: vi.fn(), legacySave: vi.fn(), legacyRemove: vi.fn(), assertInput: vi.fn(), readLocal: vi.fn(), captureLocal: vi.fn(),
-  canvasRevision: 1, preparationReleased: vi.fn(), updateTransient: vi.fn() }));
+  canvasRevision: 1, originalInputUnavailable: false, projectDirectory: '', preparationReleased: vi.fn(), updateTransient: vi.fn() }));
+vi.mock('../../../src/services/fs/core', async (original) => ({ ...await original<typeof import('../../../src/services/fs/core')>(),
+  getNativeProjectOwner: () => io.context.projectId, getProjectDataDir: async () => io.projectDirectory }));
 vi.mock('../../../src/store/useAppStore', () => ({ useAppStore: { getState: () => io.state,
   subscribe: (listener: () => void) => { io.listeners.add(listener); return () => { io.listeners.delete(listener); }; } } }));
 vi.mock('../../../src/services/projectExecutionContext', () => ({ captureLegacyCanvasContext: () => io.context,
@@ -55,6 +60,7 @@ import { generateImageStandardBatch } from '../../../src/services/ai/providers/s
 import { runConfiguredModelProtocol } from '../../../src/services/ai/modelProtocolRuntime';
 import { KLING_BASE_URL, KLING_IMAGE_MODEL_MANIFEST } from '../../../src/services/ai/providerCatalogService';
 import { resumeNativeMediaLocalResults } from '../../../src/services/ai/nativeMedia/nativeMediaAutoDelivery';
+import { createNativeNodeTrashGuard } from '../../../src/services/fs/nativeNodeTrash';
 
 beforeEach(async () => {
   vi.stubGlobal('indexedDB', new IDBFactory()); vi.stubGlobal('IDBKeyRange', IDBKeyRange); vi.stubGlobal('crypto', webcrypto);
@@ -66,7 +72,7 @@ beforeEach(async () => {
     return { filePath: io.files.get(url)! };
   });
   io.legacySave.mockClear(); io.legacyRemove.mockClear(); io.cleanupPolling.mockClear(); io.polling = new AbortController();
-  io.canvasRevision = 1; io.preparationReleased.mockClear(); io.updateTransient.mockReset();
+  io.canvasRevision = 1; io.originalInputUnavailable = false; io.preparationReleased.mockClear(); io.updateTransient.mockReset();
   const root = await createNativeProject({ name: '隔离图片合同' });
   io.context = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'fixture-runtime', projectId: root.project.id,
     projectEpoch: root.project.epoch, canvasId: root.canvas!.id, canvasEpoch: root.canvas!.epoch, canvasRevision: 1, episodeId: null };
@@ -92,9 +98,10 @@ beforeEach(async () => {
       return { context, canvasRevision: saved.revision, assertCurrent,
         release: () => { if (!released) { released = true; io.preparationReleased(); } } };
     },
-    commitNativeMediaResult: async (record) => {
+    commitNativeMediaResult: async (record, _path, _context, _signal, mode) => {
       const capture = await readNativeProjectCapture(io.context.projectId), canvas = capture!.aggregate.canvases[0];
       await commitNativeMediaDelivery({ record, expectedCanvasRevision: canvas.revision, expectedAssetsRevision: 0,
+        ...(mode === 'adopt-saved-image' ? { adoptSaved: { kind: 'image' as const, originalInputUnavailable: io.originalInputUnavailable } } : {}),
         document: buildNativeMediaCollectionCanvas(canvas, record) });
     } };
   io.updateTransient.mockImplementation((nodeId: string, data: Partial<BaseNodeData>) => {
@@ -111,6 +118,52 @@ beforeEach(async () => {
   });
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it.each(['direct', 'recovered unchanged', 'recovered after input change'] as const)('enrolls verified CCC first delivery only with known input (%s)', async (delivery) => {
+  const directory = await mkdtemp(join(tmpdir(), 'aicanvas-ccc-first-delivery-'));
+  const relativePath = 'generated.png', generated = join(directory, relativePath);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8Z0AAAAASUVORK5CYII=', 'base64');
+  const bytes = png.length, sha256 = createHash('sha256').update(png).digest('hex');
+  try {
+  io.projectDirectory = directory;
+  io.persist.mockImplementationOnce(async () => { await writeFile(generated, png); return { filePath: relativePath }; });
+  io.captureLocal.mockResolvedValue({ relativePath, sha256, bytes, storage: 'project-root-image-v1', category: 'image' });
+  io.readLocal.mockImplementation(async () => {
+    const file = await readFile(generated);
+    expect([file.length, createHash('sha256').update(file).digest('hex')]).toEqual([bytes, sha256]);
+  });
+  io.query.mockResolvedValue({ urls: ['https://fixture.example/output'] });
+  io.originalInputUnavailable = delivery === 'recovered after input change';
+  if (delivery !== 'direct') io.dispatcher.mockRejectedValueOnce(new Error('transient failure after retaining the original result'));
+  let posts = 0;
+  await expect(runNativeBuiltinImageTask({ nodeId: 'source', mode: 'ccc', modelId: 'ccc-model', connectionId: 'fixture',
+    baseUrl: 'https://fixture.example', requestMaterial: ['frozen-input'], beforeSubmit: async () => {}, execute: async (beforePost) => {
+      await beforePost(); posts++; return { taskIds: ['original-ccc-task'] };
+    } })).rejects.toMatchObject({ name: 'NativeMediaTaskDelivered' });
+  expect(posts).toBe(1);
+  expect(io.query).toHaveBeenCalledOnce();
+  const [receipt] = await listNativeMediaTasks(io.context.projectId);
+  expect(receipt).toMatchObject({ status: 'delivered', remoteTaskId: 'original-ccc-task', resultRelativePath: relativePath });
+  const db = (await openNativeProjectDatabase(false, {}))!;
+  try {
+    const witness = await new Promise<unknown>((resolve, reject) => {
+      const request = db.transaction(EXCHANGE).objectStore(EXCHANGE).get(`native-generated-image-ownership-v1:${receipt.operationId}`);
+      request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+    });
+    if (io.originalInputUnavailable) expect(witness).toBeUndefined();
+    else expect(witness).toMatchObject({ operationId: receipt.operationId, ownerProjectId: io.context.projectId,
+      canvasId: io.context.canvasId, nodeId: 'source', relativePath, sha256, bytes });
+    const reopened = await readNativeProjectCapture(io.context.projectId);
+    expect(reopened?.aggregate.canvases[0].nodes[0]).toMatchObject({ data: { nativeRootImage: { sha256, bytes }, relativePath } });
+    const intent = { projectId: io.context.projectId, canvasId: io.context.canvasId, nodeId: 'source', rootRef: receipt.resultRootRef!,
+      artifactId: `native-media-${receipt.operationId}`, originalRelativePath: relativePath, stagedName: `native-image-${receipt.operationId}.png`,
+      bytes, sha256 };
+    const guard = createNativeNodeTrashGuard(io.context.canvasId, ['source'], intent);
+    if (io.originalInputUnavailable) await expect(guard).rejects.toThrow('未登记生成时归属');
+    else await expect(guard).resolves.toMatchObject({ generatedOwnership: witness, references: new Set() });
+  } finally { db.close(); }
+  } finally { io.projectDirectory = ''; await rm(directory, { recursive: true, force: true }); }
+});
 
 it.each(['rejected', 'response-lost'] as const)('声明式原生任务发送前落盘，提交结果为 %s', async (outcome) => {
   const { id: modelId, name, executionProfile } = KLING_IMAGE_MODEL_MANIFEST[0];

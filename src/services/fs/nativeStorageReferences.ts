@@ -6,6 +6,7 @@ import {
 import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import { localMediaUrlToPath } from '../../utils/mediaUrl';
 import { parseChatImageReferences } from '../../utils/chatImageReference';
+import { readNativeGeneratedImageOwnership } from '../indexedDb/nativeGeneratedImageOwnership';
 
 export interface NativeStorageRetiredIdentity { id: string; projectId: string; kind: string }
 export interface NativeStorageSnapshot {
@@ -65,11 +66,13 @@ export function nativeStorageRowPending(value: unknown): boolean {
   if (row.kind === 'native-apimart-music-v1') return ['lyrics', 'music'].some((key) =>
     !['completed', 'failed', 'not-started', 'not-needed'].includes(String(object(row[key])?.state)));
   if (row.kind === 'video-editor-lease-v1') return true;
+  if (row.kind === 'native-generated-image-ownership-v1') return !readNativeGeneratedImageOwnership(row);
   return !['native-asset-v1', 'native-output-history-v1', 'video-editor-v1'].includes(String(row.kind));
 }
 
 /** 一次事务取得所有命名空间；先 count 后 getAll，超限或身份异常均停止扫描。 */
-export async function readNativeStorageSnapshot(options: { signal?: AbortSignal } = {}): Promise<NativeStorageSnapshot> {
+export async function readNativeStorageSnapshot(options: { signal?: AbortSignal;
+  ownedImageMove?: { projectId: string; canvasId: string; nonce: string } } = {}): Promise<NativeStorageSnapshot> {
   const database = await openNativeProjectDatabase(false, options);
   if (!database) return indexNativeStorageSnapshot({ exchange: [], transfers: [], retired: [] });
   try {
@@ -77,8 +80,19 @@ export async function readNativeStorageSnapshot(options: { signal?: AbortSignal 
       const stores = [EXCHANGE, TRANSFER, RETIRED].map((name) => tx.objectStore(name));
       const counts = await Promise.all(stores.map((store) => request(store.count())));
       if (counts.some((count) => !Number.isSafeInteger(count) || count < 0) || counts.reduce((sum, count) => sum + count, 0) > MAX_ROWS) return unavailable();
-      const [rawExchange, transfers, rawRetired] = await Promise.all(stores.map((store) => request<unknown[]>(store.getAll())));
-      if ([rawExchange, transfers, rawRetired].some((rows, index) => rows.length !== counts[index])) return unavailable();
+      const [rawExchange, rawTransfers, rawRetired] = await Promise.all(stores.map((store) => request<unknown[]>(store.getAll())));
+      if ([rawExchange, rawTransfers, rawRetired].some((rows, index) => rows.length !== counts[index])) return unavailable();
+      const permit = options.ownedImageMove;
+      // Only this operation's exact proved, working fence is not a competing
+      // reference. Every other transfer/unknown row still participates normally.
+      const isOwnedFence = (value: unknown) => {
+        const row = object(value);
+        return !!permit && isNativeProjectId(permit.projectId) && isNativeCanvasId(permit.canvasId) && row
+          && Object.keys(row).length === 5 && row.kind === 'native-named-image-move-v1' && row.placement === 'working'
+          && row.operationId === `native-named-image-move:${permit.projectId}` && row.canvasId === permit.canvasId && row.nonce === permit.nonce;
+      };
+      if (permit && rawTransfers.filter(isOwnedFence).length !== 1) return unavailable();
+      const transfers = permit ? rawTransfers.filter((row) => !isOwnedFence(row)) : rawTransfers;
       // 仅含六个已知字段的内嵌封面没有磁盘引用；保留带扩展字段的记录供保护检查。
       const exchange = rawExchange.filter((row) => !(isNativeCanvasPreviewRow(row) && Object.keys(row).length === 6));
       assertBoundedMaterial([exchange, transfers, rawRetired], true);

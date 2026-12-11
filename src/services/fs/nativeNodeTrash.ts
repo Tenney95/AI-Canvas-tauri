@@ -5,6 +5,10 @@ import { configValuesEqual } from '../configPatch';
 import { readNativeProjectCapture } from '../indexedDb/nativeProjectRepository';
 import { getConversationMessages, getProjectConversations } from '../indexedDbService';
 import { getNativeProjectOwner, getProjectDataDir } from './core';
+import { nativeMediaLocalOutputs } from '../ai/nativeMedia/nativeMediaCollection';
+import type { NativeMediaTaskRecord } from '../indexedDb/nativeMediaTaskRepository';
+import type { NativeImageTrashIntent } from './undoTrashJournal';
+import { readNativeGeneratedImageOwnership, type NativeGeneratedImageOwnership } from '../indexedDb/nativeGeneratedImageOwnership';
 import {
   collectNativeStorageReferences, nativeStorageProjectProtected, nativeStorageProjectRows,
   readNativeStorageSnapshot,
@@ -52,7 +56,8 @@ async function resolveRoots(capture: Capture, canvasId: string): Promise<Map<str
 }
 
 async function collectReferences(capture: Capture, rows: ProjectRows, roots: ReadonlyMap<string, string>,
-  canvasId: string, deleted: ReadonlySet<string>, chatImages: { rootRef: string; paths: ReadonlyMap<string, string> }): Promise<Set<string>> {
+  canvasId: string, deleted: ReadonlySet<string>, chatImages: { rootRef: string; paths: ReadonlyMap<string, string> },
+  exchange: unknown[] = rows.exchange): Promise<Set<string>> {
   const aggregate = { ...capture.aggregate, canvases: capture.aggregate.canvases.map((item) => item.id !== canvasId
     ? item : { ...item, nodes: item.nodes.filter((node) => !node || typeof node !== 'object'
       || !('id' in node) || typeof node.id !== 'string' || !deleted.has(node.id)) }) };
@@ -63,13 +68,93 @@ async function collectReferences(capture: Capture, rows: ProjectRows, roots: Rea
     for (const path of collectNativeStorageReferences(value, roots, rootRef, chatImages)) references.add(path);
   };
   collect(aggregate);
-  collect([rows.exchange, rows.transfers]);
+  collect([exchange, rows.transfers]);
+  if (exchange !== rows.exchange) {
+    // A retired entry or an unclassified project asset mention might still
+    // consume the original. This lane does not clear either reference type.
+    const unknownAssetMentions = [aggregate, exchange, rows.transfers, rows.retired]
+      .some((item) => JSON.stringify(item).includes('@asset{'));
+    if (unknownAssetMentions) throw new Error('有未能确认的素材引用；保留原图片');
+    collect(rows.retired);
+  }
   await collectRelatedReferences(capture, rows, collect);
   return references;
 }
 
-export async function createNativeNodeTrashGuard(canvasId: string, deletedNodeIds: readonly string[]): Promise<{
-  references: ReadonlySet<string>; chatImagePaths: ReadonlyMap<string, string>; isCurrent: () => Promise<boolean>;
+/** Only the exact own delivered single-file receipt and its output-history locator can follow recycle state. */
+function generatedImageReferenceProjection(rows: readonly unknown[], canvasId: string, nodeId: string,
+  intent: NativeImageTrashIntent): { exchange: unknown[]; witness: NativeGeneratedImageOwnership } {
+  const operationId = intent.artifactId.slice('native-media-'.length);
+  const historyId = `hist-native-${canvasId}-${operationId}-0`;
+  const witnesses = rows.map(readNativeGeneratedImageOwnership).filter((row): row is NativeGeneratedImageOwnership =>
+    row?.operationId === operationId);
+  const [witness] = witnesses;
+  if (witnesses.length !== 1 || witness.ownerProjectId !== intent.projectId || witness.canvasId !== canvasId || witness.nodeId !== nodeId
+    || witness.rootRef !== intent.rootRef || witness.relativePath !== intent.originalRelativePath
+    || witness.sha256 !== intent.sha256 || witness.bytes !== intent.bytes) throw new Error('未登记生成时归属；保留原图片');
+  const ownTask = rows.filter((item): item is NativeMediaTaskRecord => {
+    if (!item || typeof item !== 'object') return false;
+    const row = item as NativeMediaTaskRecord;
+    return row.kind === 'native-media-task-v1' && row.operationId === operationId;
+  });
+  if (ownTask.length !== 1) throw new Error('无法确认原生成任务归属');
+  const task = ownTask[0], result = nativeMediaLocalOutputs(task);
+  if (task.status !== 'delivered' || task.ownerProjectId !== intent.projectId || task.canvasId !== canvasId || task.nodeId !== nodeId
+    || task.category !== 'image' || task.resultRootRef !== intent.rootRef || task.origin?.deliveryMode === 'chat'
+    || result.length !== 1 || result[0].storage !== 'project-root-image-v1' || result[0].relativePath !== intent.originalRelativePath
+    || result[0].sha256 !== intent.sha256 || result[0].bytes !== intent.bytes) throw new Error('原生成任务与图片不匹配');
+  const exchange = rows.map((item) => {
+    if (item === witness) return undefined;
+    if (item === task) {
+      // Input/reference metadata and any separate provider records keep participating.
+      const { localResult: _one, localResults: _many, resultRelativePath: _path, apimartImageBatch: batch, ...rest } = task;
+      if (batch) throw new Error('批量生成记录不参与单张图片回收');
+      return rest;
+    }
+    if (!item || typeof item !== 'object') return item;
+    const row = item as Record<string, unknown>;
+    const binding = row.binding as Record<string, unknown> | undefined;
+    if (row.kind === 'native-builtin-image-v1' && row.projectId === `builtin-image-task:${operationId}` && row.mode === 'ccc'
+      && binding?.operationId === operationId && binding.ownerProjectId === intent.projectId && binding.canvasId === canvasId
+      && binding.nodeId === nodeId && binding.category === 'image' && binding.resultRootRef === intent.rootRef
+      && binding.canvasEpoch === task.canvasEpoch && binding.projectEpoch === task.projectEpoch && binding.episodeId === task.episodeId
+      && binding.providerConfigId === task.providerConfigId && binding.providerBase === task.providerBase
+      && configValuesEqual(binding.recovery, task.recovery)) {
+      // CCC stores an additional copy of the OUTPUT LOCATOR in its own receipt.
+      // Keep that receipt untouched and only discount the already-proved sole
+      // locator in this temporary reference projection, never inputs/other rows.
+      const matchingLocator = (value: unknown) => Array.isArray(value) && value.length === 1
+        && configValuesEqual(value[0], result[0]);
+      const withoutLocator = (value: Record<string, unknown>) => {
+        const { relativePath: _relativePath, ...metadata } = value;
+        return metadata;
+      };
+      if (row.state === 'inline' && Array.isArray(row.tasks) && row.tasks.length === 0
+        && matchingLocator(row.inlineOutputs)) {
+        return { ...row, inlineOutputs: [withoutLocator((row.inlineOutputs as Record<string, unknown>[])[0])] };
+      }
+      if (row.state === 'submitted' && row.inlineOutputs === undefined && Array.isArray(row.tasks) && row.tasks.length === 1) {
+        const [nested] = row.tasks as Array<Record<string, unknown>>;
+        if (nested?.state === 'completed' && nested.taskId === task.remoteTaskId && matchingLocator(nested.outputs)) {
+          return { ...row, tasks: [{ ...nested, outputs: [withoutLocator((nested.outputs as Record<string, unknown>[])[0])] }] };
+        }
+      }
+      return item;
+    }
+    const entry = row.entry as Record<string, unknown> | undefined;
+    if (row.kind !== 'native-output-history-v1' || entry?.id !== historyId || entry.nodeId !== nodeId
+      || row.ownerProjectId !== intent.projectId || row.canvasId !== canvasId || row.rootRef !== intent.rootRef
+      || row.relativePath !== intent.originalRelativePath || row.bytes !== intent.bytes || row.sha256 !== intent.sha256) return item;
+    const { relativePath: _relative, ...record } = row;
+    const { output: _output, mediaUrl: _url, ...data } = entry;
+    return { ...record, entry: data };
+  });
+  return { exchange, witness };
+}
+
+export async function createNativeNodeTrashGuard(canvasId: string, deletedNodeIds: readonly string[], intent?: NativeImageTrashIntent): Promise<{
+  references: ReadonlySet<string>; chatImagePaths: ReadonlyMap<string, string>; isCurrent: (nonce?: string) => Promise<boolean>;
+  generatedOwnership?: NativeGeneratedImageOwnership;
 }> {
   const owner = getNativeProjectOwner(canvasId);
   if (!owner) throw new Error('节点回收的作品身份尚未登记');
@@ -85,13 +170,18 @@ export async function createNativeNodeTrashGuard(canvasId: string, deletedNodeId
   const roots = await resolveRoots(capture, canvasId);
   const deleted = new Set(deletedNodeIds);
   const primary = capture.aggregate.project.storageRootRef;
+  if (intent && (deleted.size !== 1 || intent.projectId !== owner || intent.rootRef !== primary
+    || intent.canvasId !== canvasId || !deleted.has(intent.nodeId))) throw new Error('生成图片回收归属已变化');
+  const ownedGeneration = intent
+    ? generatedImageReferenceProjection(rows.exchange, canvasId, deletedNodeIds[0], intent) : undefined;
   const chatImages = { rootRef: primary, paths: nativeChatImagePaths(primary, capture.exchange) };
-  const references = await collectReferences(capture, rows, roots, canvasId, deleted, chatImages);
-  return { references, chatImagePaths: chatImages.paths, isCurrent: async () => {
+  const references = await collectReferences(capture, rows, roots, canvasId, deleted, chatImages, ownedGeneration?.exchange);
+  return { references, chatImagePaths: chatImages.paths, generatedOwnership: ownedGeneration?.witness, isCurrent: async (nonce) => {
     try {
       if (getNativeProjectOwner(canvasId) !== owner) return false;
+      const options = nonce && intent ? { ownedImageMove: { projectId: owner, canvasId, nonce } } : undefined;
       const [latest, currentSnapshot] = await Promise.all([
-        readNativeProjectCapture(owner), readNativeStorageSnapshot(),
+        readNativeProjectCapture(owner), readNativeStorageSnapshot(options),
       ]);
       const latestCanvas = latest?.aggregate.canvases.find((item) => item.id === canvasId);
       if (!latest || latest.aggregate.project.id !== owner || !latestCanvas || latestCanvas.projectId !== owner
@@ -99,11 +189,14 @@ export async function createNativeNodeTrashGuard(canvasId: string, deletedNodeId
         || nativeStorageProjectProtected(currentSnapshot, owner)
         || !configValuesEqual(nativeStorageProjectRows(currentSnapshot, owner), rows)) return false;
       if (!configValuesEqual([...await resolveRoots(latest, canvasId)], [...roots])) return false;
-      const currentReferences = await collectReferences(latest, rows, roots, canvasId, deleted, chatImages);
+      const freshRows = nativeStorageProjectRows(currentSnapshot, owner);
+      const freshOwned = intent ? generatedImageReferenceProjection(freshRows.exchange, canvasId, deletedNodeIds[0], intent) : undefined;
+      if (!configValuesEqual(freshOwned?.witness, ownedGeneration?.witness)) return false;
+      const currentReferences = await collectReferences(latest, freshRows, roots, canvasId, deleted, chatImages, freshOwned?.exchange);
       if ([...currentReferences].some((path) => !references.has(path))) return false;
       // 允许本次删除的自动保存已经提交；扫描期间发生新变更仍保留原文件。
       const [settled, settledSnapshot] = await Promise.all([
-        readNativeProjectCapture(owner), readNativeStorageSnapshot(),
+        readNativeProjectCapture(owner), readNativeStorageSnapshot(options),
       ]);
       return !!settled && getNativeProjectOwner(canvasId) === owner
         && settled.changeRevision === latest.changeRevision

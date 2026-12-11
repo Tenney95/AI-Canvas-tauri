@@ -16,6 +16,7 @@ import { getGroupLayoutComparisonPosition, getGroupLayoutOffsetX, getGroupLayout
 import { COLLAPSED_GROUP_SIZE } from './store.groups';
 import { createNodeFileDeletionContext } from './store.nodes';
 import type { CharacterVisualReferenceChange } from '../services/characterVisualReferencePlan';
+import { isNativeMediaResultArtifact } from '../services/ai/nativeMedia/nativeMediaDisplay';
 
 export interface HistoryEntry {
   nodes: Node<BaseNodeData>[];
@@ -636,6 +637,20 @@ export const createHistorySlice: StateCreator<AppState, [], [], HistorySlice> = 
     };
     // 先还原父目录；发生冲突时保持历史游标，已经还原的条目下次视为原位文件。
     for (const folder of revivedFolders) if (!await restorePath(folder)) return false;
+    if (get().projectExecutionContext?.kind === 'canvas') {
+      for (const node of entry.nodes) {
+        if (currentNodeIds.has(node.id) || node.type !== 'ai-image' || !isNativeMediaResultArtifact(node.data.artifactId)
+          || typeof node.data.artifactId !== 'string') continue;
+        try {
+          const { restoreNativeGeneratedImageFromTrash } = await import('../services/fs/trash');
+          await restoreNativeGeneratedImageFromTrash(get, node.data.artifactId, () => isCurrent() && options?.isCurrent?.() !== false
+            && get().history === history && get().historyIndex === historyIndex);
+        } catch {
+          if (isCurrent()) get().showToast(t('无法恢复回收站中的生成图片，请检查原位置后重试'), 'error');
+          return false;
+        }
+      }
+    }
     const revivedPathGroups = await Promise.all(entry.nodes.map((node) => (
       currentNodeIds.has(node.id)
         ? Promise.resolve([])
@@ -727,6 +742,14 @@ export const createHistorySlice: StateCreator<AppState, [], [], HistorySlice> = 
       groups: restored.groups,
       historyIndex: targetIndex - 1,
     });
+    if (get().projectExecutionContext?.kind === 'canvas' && removedNodes.length === 1 && removedNodes[0].type === 'ai-image'
+      && isNativeMediaResultArtifact(removedNodes[0].data.artifactId)) {
+      try {
+        const { stageDeletedNativeGeneratedImage } = await import('../services/fs/trash');
+        const moved = await stageDeletedNativeGeneratedImage(get, removedNodes[0], isCurrent);
+        if (isCurrent() && !moved) get().showToast(t('已删除节点，生成图片文件仍保留在项目中；可撤销恢复节点'), 'info');
+      } catch { if (isCurrent()) get().showToast(t('节点已删除，未能确认图片回收结果；请勿重复删除文件'), 'error'); }
+    }
     return true;
   }),
 
