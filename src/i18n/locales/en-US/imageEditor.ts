@@ -204,7 +204,6 @@ const imageEditor: Record<string, string> = {
   "画布暂无图片节点": "No image nodes on the canvas",
   "形状": "Shapes",
   "适配画布 (⌘0)": "Fit canvas (⌘0)",
-  "合成为新节点": "Compose into a new node",
   "合成": "Compose",
   "图片读取失败：HTTP {status}": "Image read failed: HTTP {status}",
   "底图": "Base image",
