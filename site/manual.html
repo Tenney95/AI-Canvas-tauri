@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="AI Canvas 0.11.23 操作说明书，涵盖 Windows 网页图片拖入、项目媒体保存与恢复、模型目录和 ComfyUI 共享模型目录。">
-<title>AI Canvas 0.11.23 · 操作说明书</title>
+<meta name="description" content="AI Canvas 0.11.24 操作说明书，涵盖多图编辑 AI 分层、大图工作副本、项目素材复用、视频复刻与玻璃外框设置。">
+<title>AI Canvas 0.11.24 · 操作说明书</title>
 <style>
 /* Standalone document: a small copy of the application's base.css color tokens. */
 :root{color-scheme:dark;--theme-bg:#0a0a0f;--theme-surface:#14141c;--theme-card:#1a1a26;--theme-border:#2a2a3a;--theme-hover:#252535;--theme-text:#dddde4;--theme-text-secondary:#8888a0;--brand:#6366f1;--brand-light:#818cf8;--brand-pale:#a5b4fc;--node-markdown:#a855f7;--success:#22c55e;--success-bg:rgba(16,185,129,.15);--warning:#f97316;--warning-bg:rgba(249,115,22,.15);--danger:#ef4444;--white:#fff;--black-alpha-30:rgba(0,0,0,.3)}
@@ -34,7 +34,7 @@ dialog .character-actions-shot{width:1912px}
 <body>
 <a class="skip" href="#main">跳到正文</a>
 <nav class="toc" aria-label="说明书目录">
-<div class="toc-head"><strong>AI Canvas</strong><button class="action toc-toggle" id="toc-toggle" type="button" aria-expanded="true" aria-controls="toc-links">收起目录</button></div><small>0.11.23 · 操作说明书<br>从素材整理到逐镜制作</small>
+<div class="toc-head"><strong>AI Canvas</strong><button class="action toc-toggle" id="toc-toggle" type="button" aria-expanded="true" aria-controls="toc-links">收起目录</button></div><small>0.11.24 · 操作说明书<br>从素材整理到逐镜制作</small>
 <a class="back" href="index.html">← 返回软件首页</a>
 <label for="search">查找章节或操作</label><input id="search" type="search" placeholder="如：文件夹、回收站、视频批次" autocomplete="off" aria-describedby="search-status" aria-controls="search-results toc-links">
 <p id="search-status" class="search-status" role="status">支持空格分隔关键词；Ctrl + F 查找全文。</p>
@@ -47,6 +47,8 @@ dialog .character-actions-shot{width:1912px}
 <a href="#connection">06 · 添加厂商与模型</a><a href="#provider-catalog-select">↳ 从内置目录启用模型</a><a href="#provider-sites">↳ 国内 / 国际站切换</a><a href="#image-quick-templates">↳ 图片快速模板</a><a href="#connection-transfer">↳ JSON 文件导入导出</a><a href="#import">07 · 接口说明与手动配置</a><a href="#protocol">08 · 调用协议与视频预设</a><a href="#protocol-json-editor">↳ JSON 变量插入与预览</a><a href="#variables">09 · 变量与结果路径</a><a href="#sync">10 · 同步图像接口示例</a><a href="#async">11 · 异步视频接口示例</a><a href="#async-download">↳ 完成后同源下载</a><a href="#api-check">12 · 验证与接口排错</a>
 <div class="group">日常制作与维护</div>
 <a href="#comfy">13 · 本地与云端工作流</a><a href="#comfy-install">↳ 安装官方 ComfyUI</a><a href="#assets">14 · 资源库、文件夹与创作资产</a><a href="#asset-image-batch-reverse">↳ 批量反推提示词与标签</a><a href="#assistant">15 · AI 助手与任务</a><a href="#ai-app">↳ AI 应用节点</a><a href="#director">16 · 分镜制作与 3D 导演台</a><a href="#plugins">17 · 插件与 MCP 控制</a><a href="#mcp-ai-app">↳ 调用 AI 应用动作</a><a href="#storage">18 · 保存、备份与迁移</a><a href="#shortcuts">19 · 快捷键速查</a><a href="#faq">20 · 常见问题</a><a href="#checklist">21 · 使用前检查单</a><a href="#appearance">22 · 外观主题与预设</a><a href="#about">说明书范围与版本</a>
+<div class="group">0.11.24 更新入口</div>
+<a href="#updates-0-11-24">↳ 多图编辑 AI 分层</a><a href="#reuse-0-11-24">↳ 项目素材复用与全局收藏</a><a href="#video-replica">↳ 视频复刻与手动生成</a><a href="#frame-0-11-24">↳ 玻璃外框</a>
 <div class="group">0.11.23 更新入口</div>
 <a href="#updates-0-11-23">↳ 网页图片拖入与媒体存储</a><a href="#comfy-shared-models">↳ ComfyUI 共享模型目录</a>
 <div class="group">0.11.22 更新入口</div>
@@ -138,9 +140,10 @@ dialog .character-actions-shot{width:1912px}
 <div class="eyebrow">AI CANVAS · USER MANUAL</div>
 <h1>AI Canvas 操作说明书<br>从首次生成到完整创作</h1>
 <p>从启动页选择项目，在资源库整理素材，再用无限画布连接文本、图像、视频与音频。按步骤完成首次出图、剧本分集、逐镜生成和剪辑；需要接入自己的服务时，查阅接口与工作流示例。</p>
-<span class="badge">0.11.23 说明书</span><span class="badge">2026-12-11 源码核对</span><span class="badge">截图内嵌 · 可离线阅读</span>
+<span class="badge">0.11.24 说明书</span><span class="badge">2026-12-12 源码核对</span><span class="badge">截图内嵌 · 可离线阅读</span>
 </header>
 <div class="actions"><button class="action" id="print" type="button">打印 / 保存为 PDF</button><button class="action" id="theme" type="button" aria-pressed="false">切换深色阅读</button><a class="action" href="#project-settings">先看项目设置 →</a><a class="action" href="#connection">直接看自定义接口 →</a></div>
+<aside class="tip"><a href="#updates-0-11-24">0.11.24 · 多图编辑 AI 分层与项目素材复用</a></aside>
 <aside class="tip"><a href="#updates-0-11-23">0.11.23 · 网页图片拖入与媒体存储</a></aside>
 <aside class="tip"><a href="#updates-0-11-22">0.11.22 · 分镜摄影与 H3 润色</a></aside>
 <aside class="tip"><b>0.11.14 · MAGI-2 视频与媒体改进</b>。查看<a href="#magi-video-0-11-14">配置 MAGI-2 和续查原任务</a>及<a href="#media-fixes-0-11-14">大图预览与 Seedream 5.5</a>。</aside>
@@ -1056,9 +1059,9 @@ dialog .character-actions-shot{width:1912px}
 <p>Python 插件作为<b>可信本机代码</b>运行，具有当前用户权限。只安装信任的来源，并按原生确认窗口审核。遇到按钮缺失，先确认插件启用状态以及它适用的节点类型。</p>
 <p>已安装插件卡片的地址、权限等信息收在<b>详细信息</b>里，点击展开查看。节点右键菜单的插件操作集中在<b>插件工具 → 具体工具</b>二级菜单中；鼠标移入或点击即可展开。支持多语言的插件可跟随宿主语言切换，具体翻译内容仍由插件提供。</p>
 <p>支持相应能力的插件可以把当前画面或本地线稿作为参考，调用已配置的图像模型并生成画布节点。实际入口与输入要求以该插件说明为准；先核对目标模型、当前画面和返回结果，不是所有插件都会提供此功能。</p>
-<h3 id="video-replica">视频复刻：指定角色与恢复任务</h3>
-<ol class="steps"><li>先将 AI Canvas 升级到 <b>0.10.13 或更高版本</b>，再在插件设置安装或更新<b>视频复刻 0.2.1</b>，核对来源、权限与原生确认，并准备插件所需运行环境。</li><li>从源视频节点的插件工具入口打开视频复刻。把目标角色图导入画布或资产库，在<b>替换角色</b>中用 <b>@</b> 选择该图，再填写角色、场景与风格要求。只写文件名不会建立图片引用；多视图设定图按同一个角色使用。</li><li>选择支持相应参考素材的视频模型、可选视觉分析模型及控制类型，核对时间轴切点、声音选项、比例和分辨率，确认后点击<b>一键复刻</b>。分析会把关键帧拼成带时间标注的联系表，并同时读取替换参考图：目标角色的面容、发型、服装依据用户图，原片提供动作、构图和运镜。</li><li>查看分段与最终成片，确认角色外观、镜头顺序和声音符合要求。新任务只创建控制视频、音频、生成片段与完整成片，按段排列；旧任务已经创建的节点不会自动删除。</li></ol>
-<p>只关闭插件面板或独立窗口时，主应用可在后台继续任务；从同一项目的同一源视频节点重新打开，恢复本轮表单和进度，不会重复提交。已确认失败或停止后可点击<b>重新开始</b>，重新选择引用、检查设置，再明确启动新任务。已提交状态不确定或暂停时先<b>查询任务状态</b>并核对已有片段，不自动重投；退出整个应用后仅恢复任务摘要并暂停或待核对，不自动续跑。真实角色替换效果、模型费用与运行环境仍需用户检查实际结果。</p>
+<h3 id="video-replica">视频复刻与分段手动生成</h3>
+<ol class="steps"><li>更新 AI Canvas 后，在插件设置中安装或更新兼容的<b>视频复刻</b>插件。核对来源、权限和运行环境。新版插件需要支持分段准备的宿主。</li><li>从源视频节点的插件工具入口打开视频复刻。要替换角色，先把目标角色图导入画布或资产库，在<b>替换角色</b>中用 <b>@</b> 选择图片，再填写角色、场景与风格要求。</li><li>选择视频模型和控制类型，检查时间轴切点、声音、比例和分辨率。默认比例跟随原片，若模型不支持，请手动改选。按需启用视觉分析，这一步可能产生费用。</li><li>创建分段节点，等待各段素材与提示词就绪。<b>100% 表示分段已准备好。</b>在画布上逐段检查控制素材、音频和提示词，确认后在对应视频节点手动生成。插件不再自动提交视频或合成成片。</li></ol>
+<p>关闭面板后，主应用可继续准备分段。取消或准备失败时，已创建的节点会保留。重启应用后不会自动续跑。重新开始前，请先核对已有节点和任务状态，避免重复提交。</p>
 <h3>让外部工具通过 MCP 操作 AI Canvas</h3><ol class="steps"><li>打开<b>设置 → MCP 控制</b>，默认显示排在前面的<b>外部控制本应用</b>；<b>助手连接外部服务</b>在另一页签。默认页签不代表自动启动会话，仍需手动开启，或明确配置自动开启。</li><li>同一电脑上的客户端优先使用<b>stdio</b>，复制应用生成的配置到支持 MCP 的客户端。按该客户端要求完成配置。</li><li>保持 AI Canvas 主应用运行。会话重启、端口或令牌变化后，重新复制当前配置，必要时重连客户端。</li><li>先让外部工具读取项目或列出画布内容，确认连接到正确项目，再给出具体的编辑任务。</li></ol>
 <aside class="hold"><b>MCP 会话按自主模式执行。</b>持有令牌的客户端可以自动调用已开放的读写和媒体生成工具；选择题仍由用户回答。令牌相当于控制凭据，不放入说明书、截图或公开仓库。</aside>
 <p>远程 <b>Streamable HTTP</b> 是另一种传输，开启前需要确认。它当前是明文 HTTP，只用于受信网络或隔离环境；令牌鉴权不等于传输加密。同机接入无需为了使用 MCP 而改成远程传输。</p>
@@ -1217,6 +1220,23 @@ dialog .character-actions-shot{width:1912px}
 <p>ComfyUI H3 低显存优化默认关闭，启用前核对工作流和后端插件。Windows 更新受保护目录时按需请求同账户 UAC，标准用户不能通过另一个管理员账户继续安装。以上能力须在桌面端按实际工作流验收。</p>
 </section>
 
+<section id="updates-0-11-24"><h2>0.11.24 · 多图编辑 AI 分层与项目素材复用</h2>
+<h3>从一张图片拆出可调整的图层</h3>
+<ol class="steps">
+<li>在设置中启用 Google 官方的 <b>Gemini Nano Banana 3（分层编辑）</b>，或启用支持分层的 Nano Banana 3 中转型号。可用渠道包括 APIMart 标准版、BeatAPI 标准版与 Beta、ToAPIs 普通版与 Official，以及 GRSAI。</li>
+<li>从图片节点工具栏打开<b>多图编辑</b>。选中一个可见、未锁定的图片图层，点击右侧的<b>AI 分层</b>。选择连接、型号和 1K 或 2K，可写明要分开的对象，例如“背景、人物、手提箱”。</li>
+<li>点击<b>开始分层</b>会把选中图层的图片发给所选服务，可能产生费用。处理期间可以编辑其他图层。若改动或删除了源层，结果不会自动插回原位。ToAPIs Official 和 GRSAI 通过提示词拆层，可能只返回一张图。</li>
+<li>整组插入后原层隐藏。拖动对象调整位置，在列表里切换可见性或层序。按住<b>对比原图</b>可临时查看原图，松开继续编辑。一次撤销即可恢复分层前的图层。重新打开画布上的分层结果会按初始层序加载，无法对比原图。</li>
+</ol>
+<p>底图会贴合画布。按 Ctrl/⌘+0 或点击<b>适配画布</b>恢复自动适配。超过单图预算的 8K 图片使用长边 2048 像素的等比例工作副本。请在侧栏核对当前合成尺寸，再点击<b>合成为新图</b>。结果是一张新平面图，原图保持不变。</p>
+<h3 id="reuse-0-11-24">项目素材复用与全局收藏</h3>
+<p>把同一张图片放进原生项目的第 1 集，再复制节点到第 2 集，两集可以共用一份原件。收藏到全局素材库后，全局目录会独立保存一份。跨项目粘贴分镜表时，目标项目会复用或保存行内的本地画面与成片。需要独立文件时可选择<b>复制到</b>或另存。</p>
+<h3>视频复刻与天河 H3</h3>
+<p><a href="#video-replica">视频复刻</a>默认跟随原片比例，准备分段后由你手动生成。使用天河 MiniMax H3 时，若要指定尾帧，请同时提供首帧。</p>
+<h3 id="frame-0-11-24">预览主窗口玻璃外框</h3>
+<p>打开<b>设置 → 外观 → 界面布局与底色 → 玻璃外框</b>，调整颜色、透明度、模糊、宽度和圆角。若主窗口没有显示外框，请检查<b>设置 → 常规 → 玻璃外框</b>，并退出最大化和性能模式。</p>
+</section>
+
 <section id="updates-0-11-23"><h2>0.11.23 · 网页图片拖入与媒体存储</h2>
 <h3>从浏览器拖入图片</h3>
 <p>在 Windows 打开桌面版，将网页上的图片拖到主画布空白处。应用接收浏览器提供的图片数据，以及受支持来源的图片地址。输入支持 PNG、JPEG、WebP 和 GIF，长宽各不超过 4096 像素，结果以静态 PNG 保存。直接拖入不可用时，可以复制图片后粘贴，或保存到本机再拖入。</p>
@@ -1238,7 +1258,7 @@ dialog .character-actions-shot{width:1912px}
 <ol class="steps"><li>在<b>设置 → API Key</b>编辑<b>秘塔 Metaso</b>连接，勾选 HappyWan 后保存；回到<b>生成视频</b>节点，选择这个连接下的型号。</li><li>只想约束最后一帧时，将一张图指定为<b>尾帧</b>，秘塔 HappyWan 不要求同时指定首帧。首、尾各最多一张。若要用普通参考图、参考视频或音频，走多模态参考，不与首尾帧混用。</li><li>本机参考图可由所选连接处理上传；参考视频与音频须是可公开访问的 HTTPS 地址。请只使用允许分享的素材，不要把本地路径、私有链接或其他服务的规则照搬到这里。换模型后重新核对分辨率、时长和估价。</li></ol>
 <h3 id="google-nano-banana-3-0-11-22">Google Gemini Nano Banana 3：普通生成与分层编辑</h3>
 <p>在 Google 连接的<b>启用模型</b>中按需勾选普通型号或独立的<b>Gemini Nano Banana 3（分层编辑）</b>，保存后在<b>生成图像</b>节点选择。普通型号可文生图或带参考图编辑，支持最高 8K 和透明背景；这些选项不等于分层编辑也支持 8K。</p>
-<ol class="steps"><li>做分层时，选择<b>分层编辑</b>型号，指定一张参考图。在参数区选择 1K 或 2K、3–6 个输出图层。图层数不是一次生成多张独立作品。</li><li>生成前确认所选连接有权限，且允许发送这张图。结果返回后，在同组图层节点打开<b>合成</b>，可独立调整图层；如果提示图层不完整，先找回缺少的同组结果，不把单图当成完整图层组。</li></ol>
+<ol class="steps"><li>做分层时，选择<b>分层编辑</b>型号，指定一张参考图。在参数区选择 1K 或 2K、3–6 个输出图层。图层数不是一次生成多张独立作品。</li><li>生成前确认所选连接有权限，且允许发送这张图。结果返回后，在同组图层节点打开<b>多图编辑</b>，可独立调整图层；如果提示图层不完整，先找回缺少的同组结果，不把单图当成完整图层组。</li></ol>
 <aside class="tip"><b>画布与开发模式：</b>桌面远景默认用 Canvas 2D，近景 100% Canvas 2D 和 WebGPU 仍为开发版试用选项。分镜表只挂载可见行的编辑控件，拖动画布期间刚进入视口的 Markdown 正文可稍后出现；这不等于内容丢失，也不需要为此打开开发渲染模式。</aside>
 </section>
 
@@ -1548,7 +1568,7 @@ dialog .character-actions-shot{width:1912px}
 </section>
 
 <section id="about"><h2>说明书范围与版本</h2>
-<p>本说明书面向 <b>0.11.23 源码</b>，<b>2026-12-11</b> 核对网页图片拖入、项目媒体保存与恢复、模型目录和 ComfyUI 共享模型目录。安装包下载以<a href="https://github.com/Tenney95/AI-Canvas-tauri/releases">GitHub Releases</a>所列附件为准。Linux 新包暂停构建，历史包如仍列出可从对应旧版本获取。截图用于辨认入口，控件以实际安装版本为准。</p>
+<p>本说明书面向 <b>0.11.24 源码</b>，<b>2026-12-12</b> 核对多图编辑 AI 分层、大图工作副本、项目素材复用、视频复刻和玻璃外框设置。安装包下载以<a href="https://github.com/Tenney95/AI-Canvas-tauri/releases">GitHub Releases</a>所列附件为准。Linux 新包暂停构建，历史包如仍列出可从对应旧版本获取。截图用于辨认入口，控件以实际安装版本为准。</p>
 <p>各版更新范围见<a href="https://github.com/Tenney95/AI-Canvas-tauri/blob/master/doc/发布记录.md">发布记录</a>。原有应用数据库沿用 <b>v27</b>，新项目使用独立项目库。新结构项目包为 <b>v4</b>，旧 <b>v1–v3</b> 包继续兼容。旧项目不会自动迁移。升级前请备份项目与应用数据，回退时从备份恢复。Windows Legacy 不含本地 ONNX 与自动更新。macOS 仅 Apple Silicon 临时签名，下载后可能需要在系统安全设置中允许打开。Linux 安装包暂停。各平台安装升级、触屏、笔、真实模型和项目导入恢复以桌面端实际验收为准。</p>
 <h3 id="source-updates-0-10-19">0.10.19 范围与兼容提示</h3>
 <ul><li>武器仍为道具子类型，数据库维持 v26；旧客户端不支持新武器字段，团队应统一升级。</li><li>本集清单和资产库分别管理；提取不直接入库，角色引用不自动加入武器参考。</li><li>项目云同步仍为手动，不共享全局资产，也未新增自动监听或删除传播。</li></ul>
@@ -1559,13 +1579,13 @@ dialog .character-actions-shot{width:1912px}
 <h3 id="source-updates">0.10.16「素材复用与多厂商生成」范围与兼容提示</h3>
 <ul><li>创作资产包与项目包分别管理；资产包只迁移所选条目及关联媒体，不覆盖同名卡片，也不搬迁模型凭据或原项目节点链接。</li><li>场景与道具的旧单主图保持兼容。精确引用按单图身份解析，删除该图后必须重新选择，不能用另一张主图冒充原引用。</li><li>使用位置读取失败不等于未使用；失效重连需明确核对文件或目录。失效记录清理不可撤销，会删除关联信息和对应输出历史，但不删除磁盘文件、画布节点或对话正文。</li><li>LibAPI 预置 67 种已适配型号，不自动启用，不证明账号权限或余额有效；可选拉取以当前真实目录更新。普通 TTS / 音乐不支持即传素材克隆，MiniMax / 豆包需填写已有音色 ID。</li><li>视频切换型号保留已有比例和兼容参数；输入模式及所选渠道的能力仍须核对。快捷指令导入只新增独立配置，不搬迁模型凭据或引用文件，也不会自行运行。</li><li>界面支持简体中文、English、日本語和한국어；用户内容和外部来源原文保留原值。MCP 工具目录分页不改变调用权限与确认策略。</li><li>数据库继续使用 v23，未因本版素材管理功能新增 schema 升级；从更早版本升级仍须遵守<a href="#upgrade-0-10-15">0.10.15 的备份与旧版回退限制</a>。</li></ul>
 <h3 id="source-updates-0-10-15">0.10.15 增量范围与兼容提示</h3>
-<ul><li>数据库新增全局场景 / 道具存储并升级到 v23。升级前备份项目和全局资料；已升级数据库不能直接由 v22 旧版打开，不清库或强降版本。</li><li>图片质量与背景按准确厂商及型号提供，未声明时不发送；透明输出受格式约束，切模型保留比例后仍需核对支持范围。</li><li>有真实任务身份的异步图片、视频和音频可继续查询 / 保存；未知提交先核对平台，恢复不等于重新生成。</li><li>分镜“画面”与“生成视频”分别管理。旧参考画面不会自动迁为成片；时间轴只用成片列的就绪视频，跳过缺片，全部缺片时不覆盖工程。</li><li>即梦新增目录兜底不自动勾选模型，OAuth 登录也不改变已有选择。样片和样片转高清未接入，普通 480p 任务不是样片模式。</li><li>已有 RefMod、文件引用、自定义协议试跑及 ComfyUI 恢复边界继续适用。视频复刻插件 0.2.1 的最低宿主仍为 0.10.13，无需随宿主强制升版；Windows Legacy 不含本地 ONNX 和自动更新，Mac 仅构建 Apple Silicon，历史 Intel 文件保留。</li></ul>
+<ul><li>数据库新增全局场景 / 道具存储并升级到 v23。升级前备份项目和全局资料；已升级数据库不能直接由 v22 旧版打开，不清库或强降版本。</li><li>图片质量与背景按准确厂商及型号提供，未声明时不发送；透明输出受格式约束，切模型保留比例后仍需核对支持范围。</li><li>有真实任务身份的异步图片、视频和音频可继续查询 / 保存；未知提交先核对平台，恢复不等于重新生成。</li><li>分镜“画面”与“生成视频”分别管理。旧参考画面不会自动迁为成片；时间轴只用成片列的就绪视频，跳过缺片，全部缺片时不覆盖工程。</li><li>即梦新增目录兜底不自动勾选模型，OAuth 登录也不改变已有选择。样片和样片转高清未接入，普通 480p 任务不是样片模式。</li><li>已有 RefMod、文件引用、自定义协议试跑及 ComfyUI 恢复边界继续适用。使用新版视频复刻插件前请先升级宿主，分段就绪后需手动生成视频。Windows Legacy 不含本地 ONNX 和自动更新，Mac 仅构建 Apple Silicon，历史 Intel 文件保留。</li></ul>
 <p>AI 应用节点当前为首版，只读绑定材料并保存自身状态；画布写入、结果节点及模型 / 文件编排仍待后续实现。已有 macOS 桌面核心验收记录，Windows / Linux 原生界面和真实外部 MCP 客户端联调仍待补充；本次说明书更新不扩大功能验收范围。</p>
 <p>共十一张内嵌截图，均沿用此前构建，其中包含自定义视频协议 JSON 编辑器和批量反推窗口。相关截图只展示未保存的示例草稿与待执行队列，当时没有启动模型调用。截图用于位置与空状态示意；按钮可用性仍取决于资料、分集和模型配置。</p>
 <p>内容依据当前版本的启动页、资源库、设置界面、应用帮助与相关操作实现核对。接口示例用于本地配置校验，<b>未调用真实厂商接口</b>；所有 example.com 地址与示例模型 ID 均为占位内容。按钮准备草稿、创建节点、实际模型生成和媒体保存是不同步骤，请按各章检查实际结果。</p>
 <p class="small">页面所需样式、脚本和十一张截图均在当前 HTML 内，无外部字体或 CDN 依赖。可直接双击离线打开；点击“返回软件首页”需同时保留 site 目录中的首页。打印按钮使用浏览器打印功能，可选择保存为 PDF。</p>
 </section>
-<footer>AI Canvas · 0.11.23 操作说明书 · 2026-12-11 源码核对<br>从一个节点开始，逐步完成你的创作。</footer>
+<footer>AI Canvas · 0.11.24 操作说明书 · 2026-12-12 源码核对<br>从一个节点开始，逐步完成你的创作。</footer>
 </main>
 <dialog id="zoom" aria-label="放大界面截图"><button class="action" id="zoom-close" type="button">关闭放大图（Esc）</button><div class="zoom-box"></div></dialog>
 <!-- 编辑 site/manual.js 后运行 node scripts/sync-site-manual.mjs -->
