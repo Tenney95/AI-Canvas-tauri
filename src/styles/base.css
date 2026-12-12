@@ -23,8 +23,8 @@
   --window-glass-blur: 12px;
   --window-glass-width: 5px;
   --window-glass-radius: 16px;
-  /* 保留原来 16px 外圆角、5px 玻璃带对应的 12px 内圆角。 */
-  --window-glass-inner-radius: max(0px, var(--window-glass-radius) - var(--window-glass-width) + 1px);
+  /* 玻璃内沿与内容裁切共用同心圆弧，宽度超过外圆角时内沿为直角。 */
+  --window-glass-inner-radius: max(0px, var(--window-glass-radius) - var(--window-glass-width));
 
   --theme-bg: #0a0a0f;
   /* 开屏遮罩在自定义透明背景下仍须遮住未就绪的画布。 */
@@ -873,18 +873,27 @@ body {
   content: '';
   z-index: 0;
   inset: 0;
-  padding: var(--window-glass-width);
   border-radius: var(--window-glass-radius);
   background: var(--window-glass-tint);
-  /* 只露出外框的磨砂层，中间挖空，不给应用内容叠一层玻璃。 */
-  -webkit-mask:
-    linear-gradient(rgb(var(--window-glass-rgb)) 0 0) content-box,
-    linear-gradient(rgb(var(--window-glass-rgb)) 0 0);
-  mask:
-    linear-gradient(rgb(var(--window-glass-rgb)) 0 0) content-box,
-    linear-gradient(rgb(var(--window-glass-rgb)) 0 0);
-  -webkit-mask-composite: xor;
-  mask-composite: exclude;
+  /* 直边保持设定宽度。四角按内容半径挖空，弧线在内容下方多覆盖半像素，避免抗锯齿露底。 */
+  --mask-ink: rgb(var(--window-glass-rgb));
+  --mask-edges:
+    var(--mask-ink) var(--window-glass-width),
+    transparent 0 calc(100% - var(--window-glass-width)),
+    var(--mask-ink) 0;
+  --mask-arc:
+    transparent max(0px, var(--window-glass-inner-radius) - 1px),
+    var(--mask-ink) max(0px, var(--window-glass-inner-radius) - 0.5px);
+  --mask-corner: var(--window-glass-radius) var(--window-glass-radius) no-repeat;
+  --frame-mask:
+    linear-gradient(to right, var(--mask-edges)),
+    linear-gradient(to bottom, var(--mask-edges)),
+    radial-gradient(circle at bottom right, var(--mask-arc)) top left / var(--mask-corner),
+    radial-gradient(circle at bottom left, var(--mask-arc)) top right / var(--mask-corner),
+    radial-gradient(circle at top right, var(--mask-arc)) bottom left / var(--mask-corner),
+    radial-gradient(circle at top left, var(--mask-arc)) bottom right / var(--mask-corner);
+  -webkit-mask: var(--frame-mask);
+  mask: var(--frame-mask);
   -webkit-backdrop-filter: blur(var(--window-glass-blur)) saturate(115%);
   backdrop-filter: blur(var(--window-glass-blur)) saturate(115%);
 }
