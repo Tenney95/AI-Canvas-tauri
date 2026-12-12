@@ -53,13 +53,12 @@ svg { display: block; flex-shrink: 0; }
   font-weight: 650; letter-spacing: -.065em;
   transition: color .2s;
 }
-.brand svg { width: 1.1em; height: 1.1em; color: var(--blue); transition: transform .7s var(--ease); }
+.brand svg { width: 1.1em; height: 1.1em; transition: transform .7s var(--ease); }
 #nav.floating .brand {
   padding: .32em .6em .32em .42em; margin-left: -.42em; border-radius: 100px;
   background: color-mix(in srgb, var(--paper) 86%, transparent); backdrop-filter: blur(14px);
 }
 #nav.on-dark .brand { color: var(--white); background: rgb(12 14 30 / 62%); }
-#nav.on-dark .brand svg { color: var(--white); }
 .controls, .actions { display: flex; align-items: center; gap: clamp(10px, .9vw, 18px); }
 .controls { position: relative; gap: clamp(8px, .72vw, 14px); }
 .pill {
@@ -110,6 +109,7 @@ svg { display: block; flex-shrink: 0; }
 #navToggle[aria-expanded="true"] .pair::after { transform: translateX(-.27em) rotate(-45deg) scale(3.2,.5); }
 #menu {
   position: absolute; top: calc(100% + 12px); right: 0; width: min(360px, 90vw);
+  max-height: calc(100dvh - var(--header) - 20px); overflow-y: auto; overscroll-behavior: contain;
   border-radius: var(--radius); padding: 16px 24px; background: var(--white);
   box-shadow: 0 18px 58px rgb(0 0 25 / 16%); transform-origin: 90% top;
 }
@@ -316,6 +316,99 @@ h1 {
 }
 .feature p, .download p { font-size: clamp(15px, 1.15vw, 24px); color: var(--muted); margin-top: 6px; }
 
+/* NovelWriter 书封、书页和封底共享同一个透视空间。 */
+.novel {
+  display: grid; grid-template-columns: 1.1fr 1fr; gap: 7%; align-items: center;
+  margin-top: clamp(70px, 9vw, 180px);
+}
+.novel-art {
+  position: relative; display: grid; place-items: center; isolation: isolate;
+  container-type: inline-size; aspect-ratio: 1; border-radius: var(--radius); overflow: clip;
+  background: radial-gradient(ellipse at 15% 5%, var(--white), transparent 65%),
+    linear-gradient(140deg, var(--mist), color-mix(in srgb, var(--blue) 26%, var(--white)));
+}
+.novel-art::before, .novel-art::after {
+  content: ""; position: absolute; z-index: -1; width: 145%; height: 42%; border-radius: 50%;
+  border: 1px solid var(--white); transform: rotate(-27deg);
+}
+.novel-art::after { height: 30%; transform: rotate(-20deg); opacity: .65; }
+.novel-book {
+  --depth: 6.5cqw;
+  position: absolute; width: 47%; aspect-ratio: 360 / 490;
+  border-radius: 1.1cqw .4cqw .4cqw 1.1cqw; background: var(--night);
+  transform-style: preserve-3d;
+  transform: perspective(210cqw) rotateX(23deg) rotateY(-30deg) rotateZ(-8deg);
+  box-shadow: 2cqw 4cqw 4cqw rgb(14 18 75 / 24%), 5cqw 9cqw 10cqw rgb(14 18 75 / 25%);
+  transition: transform .85s var(--ease);
+}
+.novel-book::before {
+  content: ""; position: absolute; width: 8%; height: 12%; right: 18%; top: 96%;
+  background: linear-gradient(to bottom, var(--night), var(--blue) 65%);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 75%, 0 100%);
+  transform: translateZ(3cqw);
+}
+.novel-pages {
+  position: absolute; inset: .7% 1%; background: linear-gradient(110deg, var(--cloud), var(--white));
+  transform: translateZ(var(--depth)); transform-style: preserve-3d;
+}
+.novel-pages span {
+  position: absolute; right: 7%; top: 16%; writing-mode: vertical-rl;
+  color: var(--muted); font: 2.1cqw/1.5 "Songti SC", SimSun, serif; letter-spacing: .2em;
+}
+.novel-pages::before, .novel-pages::after {
+  content: ""; position: absolute; transform-origin: 0 0;
+  background: repeating-linear-gradient(var(--grain), var(--cloud), var(--white) .33cqw);
+}
+.novel-pages::before {
+  --grain: to right; left: 100%; width: var(--depth); height: 100%; transform: rotateY(90deg);
+}
+.novel-pages::after {
+  --grain: to bottom; top: 100%; width: 100%; height: var(--depth); transform: rotateX(-90deg);
+  filter: brightness(.84);
+}
+.novel-cover {
+  position: absolute; inset: 0; border-radius: inherit; overflow: hidden;
+  color: var(--white); font-family: Georgia, "Songti SC", SimSun, serif;
+  background: linear-gradient(150deg, var(--blue) 10%, var(--night) 92%);
+  transform-origin: left; transform: translateZ(calc(var(--depth) + .2px)); transition: transform .85s var(--ease);
+}
+.novel-cover::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(90deg, var(--night), transparent 3%, var(--edge) 5%, transparent 6%,
+    rgb(0 0 0 / 36%) 7%, var(--glass) 8%, transparent 11%, transparent 96%, var(--glass)),
+    repeating-linear-gradient(65deg, transparent 0 1px, rgb(255 255 255 / 5%) 1px 2px);
+  box-shadow: inset 0 0 .8cqw var(--edge);
+}
+.novel .section-copy h2 { font-size: clamp(55px, 6vw, 140px); font-weight: 500; line-height: .98; }
+.novel h2 em { display: block; color: var(--blue); font-family: Georgia, "Times New Roman", serif; }
+.novel h3 { font-size: 1.25em; font-weight: 550; margin-top: 1.35em; letter-spacing: -.03em; }
+.novel .section-copy p { font-size: .94em; color: var(--muted); margin: .85em 0 0; max-width: 25em; }
+.novel p span { white-space: nowrap; }
+.novel-links { display: flex; align-items: center; gap: .6em 1.45em; flex-wrap: wrap; margin-top: 1.6em; }
+.novel-links a + a { display: inline-flex; align-items: center; gap: .4em; font-size: .87em; min-height: 44px; }
+.novel-links a + a:hover { color: var(--blue); }
+@supports (animation-timeline: view()) {
+  [data-motion] .novel-book {
+    animation: book-arrival linear backwards; animation-timeline: view();
+    animation-range: entry 0% entry 90%;
+  }
+  @keyframes book-arrival {
+    from { transform: perspective(155cqw) translateY(42%) rotateX(52deg) rotateY(-64deg) rotateZ(14deg); }
+  }
+}
+@media (hover: hover) and (pointer: fine) {
+  [data-motion] .novel-art:hover .novel-book { transform: perspective(210cqw) rotateX(7deg) rotateY(-12deg) rotateZ(5deg); }
+  [data-motion] .novel-art:hover .novel-cover { transform: translateZ(var(--depth)) rotateY(-41deg); }
+}
+@media (max-width: 850px) {
+  .novel { grid-template-columns: 1fr; gap: 32px; max-width: 560px; }
+  .novel-art { aspect-ratio: 1.15; }
+  .novel .section-copy h2 { font-size: clamp(36px, 9.6vw, 60px); }
+  .novel h2 em { display: inline; }
+  .novel h3 { margin-top: 1em; }
+  .novel-links { gap: .4em 1em; margin-top: 1.2em; }
+}
+
 /* 对话助手和导演台是连续的两个大场景。 */
 #agent {
   position: relative; isolation: isolate; display: flex; align-items: center; overflow: hidden;
@@ -483,7 +576,7 @@ footer > span { margin-right: auto; font-weight: 600; }
 @media (max-width: 620px) {
   :root { --gutter: 12px; --header: 70px; }
   #nav { padding: 0 4%; }
-  .brand { font-size: clamp(20px, 5.9vw, 26px); gap: .2em; }
+  .brand { font-size: clamp(18px, 5.9vw, 26px); gap: .2em; }
   .controls { gap: 6px; }
   .controls .pill { --h: 34px; padding: 0 11px; gap: .55em; font-size: 12px; }
   .controls .motion { padding: 0; }

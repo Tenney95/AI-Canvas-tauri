@@ -23,14 +23,23 @@
   <symbol id="arrow" viewBox="0 0 24 24">
     <path d="M5 19 19 5M5 5h14v14" fill="none" stroke="currentColor" stroke-width="2" />
   </symbol>
-  <symbol id="spark" viewBox="0 0 40 40">
-    <path fill="currentColor" fill-rule="evenodd" d="M18 2Q20-2 22 2Q25 15 38 18Q42 20 38 22Q25 25 22 38Q20 42 18 38Q15 25 2 22Q-2 20 2 18Q15 15 18 2M16 20a4 4 0 1 0 8 0a4 4 0 1 0-8 0"/>
-  </symbol>
 </svg>
 <a class="skip-link" href="#main">跳到主要内容</a>
 <header id="nav">
   <a href="#top" class="brand" aria-label="AI Canvas 首页">
-    <svg aria-hidden="true"><use href="#spark"/></svg>AI Canvas
+    <!-- public/favicon.svg 的核心图形，圆孔透出导航底色。 -->
+    <svg viewBox="-260 -260 520 520" aria-hidden="true">
+      <mask id="brand-dots" fill="black">
+        <rect x="-260" y="-260" width="520" height="520" fill="white"/>
+        <circle r="45"/>
+        <g opacity=".8">
+          <circle cy="-120" r="12"/>
+          <circle cx="104" cy="60" r="12"/>
+          <circle cx="-104" cy="60" r="12"/>
+        </g>
+      </mask>
+      <path fill="#4196FF" mask="url(#brand-dots)" d="M0 -260 C15 -120 120 -15 260 0 C120 15 15 120 0 260 C-15 120 -120 15 -260 0 C-120 -15 -15 -120 0 -260Z"/>
+    </svg>AI Canvas
   </a>
   <div class="controls">
     <button class="pill motion" id="motion" aria-label="页面动效" aria-pressed="true" title="暂停动效" hidden>
@@ -46,6 +55,7 @@
       <a href="#shotWrap">试用画布 <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
       <a href="#canvas">创作工具 <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
       <a href="#nodes">画布节点 <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
+      <a href="#novelwriter">NovelWriter Studio <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
       <a href="#agent">对话助手 <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
       <a href="#director">3D 导演台 <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
       <a href="#download">下载桌面版 <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
@@ -222,6 +232,63 @@
           <h3>分组<svg aria-hidden="true" class="arrow"><use href="#arrow"/></svg></h3>
           <p>成组移动节点，双击折叠或展开。</p>
         </a>
+    </div>
+  </section>
+
+  <section class="wrap novel" id="novelwriter" aria-labelledby="novel-title">
+    <div class="novel-art" aria-hidden="true">
+      <div class="novel-book">
+        <div class="novel-pages">
+          <span>月海的灯塔，今晚第一次亮了。</span>
+        </div>
+        <div class="novel-cover">
+          <svg viewBox="0 0 360 490" fill="none">
+            <defs>
+              <linearGradient id="moonlight" x2=".65" y2="1">
+                <stop stop-color="currentColor"/>
+                <stop offset="1" stop-color="currentColor" stop-opacity=".42"/>
+              </linearGradient>
+              <path id="glint" d="M0-10Q1 0 8 0Q1 0 0 10Q-1 0-8 0Q-1 0 0-10" fill="currentColor"/>
+            </defs>
+            <g fill="currentColor" text-anchor="middle">
+              <text x="194" y="79" font-size="34" letter-spacing="9">月海来信</text>
+              <text x="190" y="105" font-size="14" font-style="italic">Letters from the Moon</text>
+            </g>
+            <circle cx="188" cy="266" r="90" fill="url(#moonlight)"/>
+            <g stroke="currentColor" stroke-width=".8">
+              <circle cx="188" cy="266" r="102" opacity=".7"/>
+              <ellipse cx="188" cy="266" rx="182" ry="37" transform="rotate(-29 188 266)"/>
+              <ellipse cx="188" cy="266" rx="206" ry="56" transform="rotate(-33 188 266)" opacity=".5"/>
+            </g>
+            <use href="#glint" x="72" y="177"/><use href="#glint" x="212" y="139"/>
+            <use href="#glint" x="305" y="234"/><use href="#glint" x="120" y="254"/>
+            <path stroke="currentColor" stroke-linecap="round" stroke-width="2.5"
+                  d="M54 214h0m35-77h0m54 20h0m-47 73h0m81-104h0m66 44h0m50-26h0m21 21h0m-14 108h0m-235 9h0"/>
+            <path fill="var(--blue)" d="M0 315 75 282 98 289 131 264 174 301 212 282 238 293 270 268 322 290 360 280V490H0Z"/>
+            <path fill="var(--night)" opacity=".55" d="M0 291 66 307 99 288 172 325 267 289 310 311 360 273V490H0Z"/>
+            <path fill="var(--night)" d="M0 326 70 349 129 305 155 294 171 294 168 260 177 260 181 297 213 313 261 339 360 299V490H0Z"/>
+            <path fill="var(--night)" d="M166 261V247H179V261ZM164 247 172 238 181 247Z"/>
+            <path fill="currentColor" d="M168 250H177V256H168Z"/>
+            <path fill="url(#moonlight)" d="M177 251 360 201V263L177 255Z"/>
+            <g stroke="currentColor" opacity=".7">
+              <path d="M26 365Q128 330 197 367T370 348M26 371Q124 338 197 373T370 354M26 377Q124 346 197 379T370 360"/>
+              <path d="M54 430H157M221 430H324"/>
+            </g>
+            <use href="#glint" x="189" y="430"/>
+            <text x="190" y="461" fill="currentColor" text-anchor="middle" font-size="10" letter-spacing="3">NOVELWRITER STUDIO</text>
+          </svg>
+        </div>
+      </div>
+    </div>
+    <div class="section-copy">
+      <h2 id="novel-title">NovelWriter <em>Studio</em></h2>
+      <h3>从连载小说到有声书和漫剧</h3>
+      <p>写连载时，追踪人物设定和跨章伏笔。给旁白和角色分别选好音色，把章节做成有声书。</p>
+      <p>把角色、场景和分镜导出为 <span>.aicanvas</span> 项目包，<span>导入 AI Canvas 桌面版</span>后即可预演镜头。</p>
+      <div class="novel-links">
+        <a class="pill ink" href="https://github.com/Voinay/NovelWriter" target="_blank" rel="noopener" aria-label="NovelWriter 的 GitHub 项目（在新标签页打开）">GitHub 项目 <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
+        <a href="manual.html#updates-0-11-19">查看导入说明 <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
     </div>
   </section>
 
