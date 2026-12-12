@@ -158,15 +158,15 @@ function TeamExecutionPicker({
         </button>
       )}
       <ModalOverlay isOpen={open} onClose={() => { if (!saving) setOpen(false); }} ariaLabel={t('多模型团队配置')}
-        className="w-full max-w-xl max-h-[85vh] mx-2" zIndex={300}>
-        <header className="flex shrink-0 items-center gap-2 border-b border-canvas-border p-3">
+        className="team-execution-dialog w-full max-w-xl max-h-[85vh] mx-2" zIndex={300}>
+        <header className="ui-card__header shrink-0">
           <Icon icon="mdi:account-group-outline" width="18" />
-          <h2 className="min-w-0 flex-1 text-sm font-semibold">{t('多模型团队配置')}</h2>
+          <h2 className="ui-card__title min-w-0 flex-1">{t('多模型团队配置')}</h2>
           <button type="button" className="ui-btn ui-btn--sm ui-btn--ghost" disabled={saving} onClick={() => setOpen(false)} aria-label={t('关闭')}>
             <Icon icon="mdi:close" width="18" />
           </button>
         </header>
-        <div className="min-h-0 space-y-3 overflow-y-auto p-3 text-xs text-canvas-text">
+        <div className="ui-scroll min-h-0 flex-auto space-y-3 p-3 text-xs text-canvas-text">
           <div className="ui-field">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="ui-label" htmlFor={templateInputId}>{t('团队模板')}</label>
@@ -181,17 +181,18 @@ function TeamExecutionPicker({
           <p className="text-canvas-text-muted">{t('每个角色可选择不同模型；团队执行方式不会改变规划、协作或自主权限。')}</p>
           {onRefreshExternalAgents && <button type="button" className="ui-btn ui-btn--sm ui-btn--ghost" disabled={saving || refreshing}
             onClick={() => void refreshExternalAgents()}><Icon icon="mdi:refresh" width="15" />{refreshing ? t('正在刷新执行器…') : t('刷新外部执行器')}</button>}
-          <div className="space-y-2">
+          <ul className="ui-list">
             {TEAM_ROLES.map((role) => {
               const executor = draft.roleExecutors?.[role];
               const selected = (executor?.kind === 'text-model' ? executor.modelId : draft.roles[role]) ?? '';
               const external = executor?.kind === 'external-agent' ? externalAgents.find((provider) => provider.id === executor.providerId) : undefined;
               const isGeneral = generalModels?.some((model) => model.id === selected && model.category === 'text');
               return (
-                <div key={role} className="ui-card min-w-0 p-2">
-                  <div className="flex min-w-0 items-center gap-2" aria-label={t('{role}的模型', { role: t(TEAM_ROLE_LABELS[role]) })}>
-                    <span className="w-16 shrink-0 truncate text-xs font-medium sm:w-24" title={t(TEAM_ROLE_LABELS[role])}>{t(TEAM_ROLE_LABELS[role])}</span>
-                    <Select size="sm" className="w-24 min-w-0 shrink-0 sm:w-28" aria-label={t('{role}的执行器', { role: t(TEAM_ROLE_LABELS[role]) })} value={executor?.kind === 'external-agent' ? executor.providerId : 'text-model'} disabled={saving}
+                <li key={role} className="ui-list__item min-w-0 flex-col">
+                  <div className="grid w-full min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] items-center gap-2 sm:grid-cols-[6rem_7rem_minmax(0,1fr)]"
+                    role="group" aria-label={t('{role}的模型', { role: t(TEAM_ROLE_LABELS[role]) })}>
+                    <span className="col-span-2 min-w-0 truncate text-xs font-medium sm:col-span-1" title={t(TEAM_ROLE_LABELS[role])}>{t(TEAM_ROLE_LABELS[role])}</span>
+                    <Select size="sm" className="w-full min-w-0" aria-label={t('{role}的执行器', { role: t(TEAM_ROLE_LABELS[role]) })} value={executor?.kind === 'external-agent' ? executor.providerId : 'text-model'} disabled={saving}
                       options={[{ value: 'text-model', label: t('文本模型') }, ...externalAgents.map((provider) => ({ value: provider.id, label: provider.name, disabled: !provider.available })),
                         ...(executor?.kind === 'external-agent' && !external ? [{ value: executor.providerId, label: t('Codex 执行器不可用'), disabled: true }] : [])]}
                       onChange={(selectedExecutor) => setDraft((current) => {
@@ -199,7 +200,7 @@ function TeamExecutionPicker({
                           : { kind: 'external-agent', providerId: 'codex-app-server', modelId: '' };
                         return { ...current, roleExecutors: { ...current.roleExecutors, [role]: target } };
                       })} />
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0">
                       {executor?.kind === 'external-agent' ? <Select size="sm" className="w-full min-w-0" aria-label={t('{role}的外部模型', { role: t(TEAM_ROLE_LABELS[role]) })}
                         value={executor.modelId} disabled={saving || !external?.available} placeholder={t('选择外部模型')}
                         options={[{ value: '', label: t('选择外部模型'), disabled: true }, ...(external?.models ?? []).map((model) => ({ value: model.id, label: model.name })),
@@ -211,11 +212,11 @@ function TeamExecutionPicker({
                         onSelect={(model) => setDraft((current) => ({ ...current, roles: { ...current.roles, [role]: model.value }, roleExecutors: { ...current.roleExecutors, [role]: { kind: 'text-model', modelId: model.value } } }))} />}
                     </div>
                   </div>
-                  <p className="ui-hint mt-1">{t(TEAM_ROLE_DESCRIPTIONS[role])}</p>
-                </div>
+                  <p className="ui-hint w-full">{t(TEAM_ROLE_DESCRIPTIONS[role])}</p>
+                </li>
               );
             })}
-          </div>
+          </ul>
           <section className="space-y-2" aria-label={t('读者')}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="ui-label">{t('读者')}</h3>
@@ -289,9 +290,11 @@ function TeamExecutionPicker({
           <p className="text-canvas-text-muted">{t('预算用于限制任务；实际费用以模型服务商账单为准，未知用量不会记为零。')}</p>
           {error && <p role="alert" className="break-words text-danger-light">{error}</p>}
         </div>
-        <footer className="flex shrink-0 justify-end gap-2 border-t border-canvas-border p-3">
-          <button type="button" className="ui-btn ui-btn--sm ui-btn--ghost" disabled={saving} onClick={() => setOpen(false)}>{t('取消')}</button>
-          <button type="button" className="ui-btn ui-btn--sm ui-btn--primary" disabled={saving} onClick={() => { void save(); }}>{saving ? t('保存中…') : t('保存团队配置')}</button>
+        <footer className="ui-card__footer shrink-0">
+          <div className="ui-card__footer-actions">
+            <button type="button" className="ui-btn ui-btn--sm ui-btn--ghost" disabled={saving} onClick={() => setOpen(false)}>{t('取消')}</button>
+            <button type="button" className="ui-btn ui-btn--sm ui-btn--primary" disabled={saving} onClick={() => { void save(); }}>{saving ? t('保存中…') : t('保存团队配置')}</button>
+          </div>
         </footer>
       </ModalOverlay>
     </div>

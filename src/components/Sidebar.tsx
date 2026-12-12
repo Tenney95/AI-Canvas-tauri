@@ -414,26 +414,29 @@ function AvatarMenu() {
           isOpen={aboutOpen}
           onClose={() => setAboutOpen(false)}
           ariaLabel={t('关于 AI Canvas')}
-          className="w-[420px] max-h-[85vh] overflow-y-auto"
+          className="w-[min(420px,calc(100vw-24px))] max-h-[85vh]"
         >
-        <div className="p-3 space-y-3">
+        <div className="ui-scroll min-h-0 space-y-4 p-4">
           {/* Header */}
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3">
             <button
               type="button"
               onClick={handleLogoClick}
-              className="flex h-12 w-12 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-indigo-500/20 transition-transform active:scale-95"
+              className="flex h-12 w-12 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-xl shadow-sm transition-transform active:scale-95"
               aria-label={t('AI Canvas')}
             >
               <img src={`${import.meta.env.BASE_URL}icons.svg`} alt="" />
             </button>
-            <div>
-              <h2 className="text-lg font-semibold text-canvas-text">AI Canvas</h2>
-              <p className="text-xs text-canvas-text-secondary">v{appVersion} · {t('开发预览版')}</p>
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
+              <div className="mr-auto">
+                <h2 className="text-lg font-semibold text-canvas-text">AI Canvas</h2>
+                <p className="text-xs text-canvas-text-secondary">v{appVersion} · {t('开发预览版')}</p>
+              </div>
               <button
                 onClick={updateStatus === 'available' ? handleDownloadUpdate : handleCheckUpdate}
                 disabled={updateStatus === 'checking' || updateStatus === 'updating' || updating}
-                className="mt-1 inline-flex items-center gap-1 text-[11px] text-indigo-400 hover:text-indigo-300 disabled:text-canvas-text-muted transition-colors"
+                type="button"
+                className="inline-flex max-w-full items-center gap-1 break-words text-left text-xs font-medium text-brand-light transition-colors hover:underline disabled:text-canvas-text-muted"
               >
                 {updateStatus === 'checking' ? (
                   <>
@@ -471,43 +474,38 @@ function AvatarMenu() {
           ) : null}
 
           {/* Description */}
-          <p className="text-sm text-canvas-text-secondary leading-relaxed">
+          <p className="text-[13px] leading-relaxed text-canvas-text-secondary">
             {t('AI Canvas 是一个智能多媒体创意画布，通过可视化节点编排的方式，调用多种 AI 模型来生成文本、图像、视频和音频内容。支持多厂商模型接入、ComfyUI 工作流、本地文件管理与实时协作。')}
           </p>
 
           {/* Feature list */}
           <div className="space-y-2">
-            <h3 className="text-xs font-semibold uppercase text-canvas-text-muted">{t('核心能力')}</h3>
-            <div className="grid grid-cols-2 gap-2">
+            <h3 className="text-xs font-semibold text-canvas-text">{t('核心能力')}</h3>
+            <ul className="grid grid-cols-2 gap-x-3 gap-y-2">
               {[
-                { label: 'AI 文本生成', color: 'bg-indigo-500/20 text-indigo-400' },
-                { label: 'AI 图像生成', color: 'bg-green-500/20 text-green-400' },
-                { label: 'AI 视频生成', color: 'bg-blue-500/20 text-blue-400' },
-                { label: 'AI 音频生成', color: 'bg-orange-500/20 text-orange-400' },
-                { label: 'ComfyUI 工作流', color: 'bg-purple-500/20 text-purple-400' },
-                { label: '节点分组管理', color: 'bg-cyan-500/20 text-cyan-400' },
-                { label: '画布无限缩放', color: 'bg-pink-500/20 text-pink-400' },
-                { label: '本地文件读写', color: 'bg-yellow-500/20 text-yellow-400' },
+                { label: 'AI 文本生成', color: 'bg-indigo-500' },
+                { label: 'AI 图像生成', color: 'bg-green-500' },
+                { label: 'AI 视频生成', color: 'bg-blue-500' },
+                { label: 'AI 音频生成', color: 'bg-orange-500' },
+                { label: 'ComfyUI 工作流', color: 'bg-purple-500' },
+                { label: '节点分组管理', color: 'bg-cyan-500' },
+                { label: '画布无限缩放', color: 'bg-pink-500' },
+                { label: '本地文件读写', color: 'bg-yellow-500' },
               ].map(({ label, color }) => (
-                <span
-                  key={label}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium ${color}`}
-                >
+                <li key={label} className="flex min-w-0 items-center gap-2 text-xs text-canvas-text">
+                  <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${color}`} />
                   {t(label)}
-                </span>
+                </li>
               ))}
-            </div>
+            </ul>
           </div>
-
-          {/* Divider */}
-          <div className="border-t border-canvas-border" />
 
           {/* Tech stack */}
           <div className="space-y-2">
-            <h3 className="text-xs font-semibold uppercase text-canvas-text-muted">{t('技术栈')}</h3>
+            <h3 className="text-xs font-semibold text-canvas-text">{t('技术栈')}</h3>
             <div className="flex flex-wrap gap-1.5">
               {['Tauri 2', 'React 19', 'React Flow 12', 'TypeScript', 'Zustand 5', 'Tailwind CSS 3', 'Vite 8'].map((tech) => (
-                <span key={tech} className="px-2.5 py-1 rounded-md bg-canvas-hover text-xs text-canvas-text-secondary">
+                <span key={tech} className="ui-badge ui-badge--outline">
                   {tech}
                 </span>
               ))}
@@ -516,13 +514,13 @@ function AvatarMenu() {
 
           {/* Community */}
           <div className="space-y-2">
-            <h3 className="text-xs font-semibold uppercase text-canvas-text-muted">{t('社区')}</h3>
-            <div className="flex flex-col gap-2">
+            <h3 className="text-xs font-semibold text-canvas-text">{t('社区')}</h3>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
               <a
                 href="https://github.com/Tenney95/AI-Canvas-tauri"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-canvas-hover hover:bg-canvas-border transition-colors text-xs text-canvas-text-secondary hover:text-canvas-text"
+                className="ui-btn ui-btn--link ui-btn--sm"
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0c-6.626 0-12 5.373-12 12 0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23.957-.266 1.983-.399 3.003-.404 1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576 4.765-1.589 8.199-6.086 8.199-11.386 0-6.627-5.373-12-12-12z"/></svg>
                 GitHub
@@ -534,7 +532,7 @@ function AvatarMenu() {
                   navigator.clipboard?.writeText(qq).catch(() => {});
                   useAppStore.getState().showToast(t('已复制 QQ 群号：873354155'));
                 }}
-                className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-canvas-hover hover:bg-canvas-border transition-colors text-xs text-canvas-text-secondary hover:text-canvas-text text-left cursor-pointer"
+                className="ui-btn ui-btn--link ui-btn--sm"
                 data-tooltip={t('点击复制 QQ 群号')}
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M21.395 15.035a39.548 39.548 0 0 0-.803-2.264l-1.079-2.695c.001-.032.014-.562.014-.836C19.526 4.632 17.351 0 12 0S4.474 4.632 4.474 9.241c0 .274.013.804.014.836l-1.08 2.695a38.97 38.97 0 0 0-.802 2.264c-1.021 3.283-1.045 4.643-1.045 4.643 0 1.706 1.036 2.841 2.439 2.841.808 0 1.258-.387 1.85-.92.228-.206.463-.372.708-.498.449-.23 1.022-.405 1.719-.479 1.087-.116 3.274-.464 5.223-.464h.001c1.949 0 4.136.348 5.223.464.697.074 1.27.249 1.719.479.245.126.48.292.708.498.592.533 1.042.92 1.85.92 1.403 0 2.439-1.135 2.439-2.841 0 0-.025-1.361-1.046-4.643z"/></svg>
@@ -542,19 +540,17 @@ function AvatarMenu() {
               </button>
             </div>
           </div>
-
-          {/* Footer */}
-          <div className="pt-2 flex items-center justify-between border-t border-canvas-border">
-            <span className="text-[11px] text-canvas-text-muted">© 2026 AI Canvas Team</span>
-            <AnimatedButton
-              type="button"
-              className="px-3 py-1.5 text-xs font-medium text-canvas-text bg-canvas-hover hover:bg-canvas-border rounded-lg transition-colors"
-              onClick={() => setAboutOpen(false)}
-            >
-              {t('知道了')}
-            </AnimatedButton>
-          </div>
         </div>
+        <footer className="ui-card__footer shrink-0 justify-between">
+          <span className="text-[11px] text-canvas-text-muted">© 2026 AI Canvas Team</span>
+          <AnimatedButton
+            type="button"
+            className="ui-btn ui-btn--primary ui-btn--sm"
+            onClick={() => setAboutOpen(false)}
+          >
+            {t('知道了')}
+          </AnimatedButton>
+        </footer>
       </ModalOverlay>,
         document.body,
       )}

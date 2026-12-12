@@ -292,23 +292,20 @@
   outline-offset: 1px;
 }
 
-/* 磨砂小弹窗：沿用外观背景，仅调整浅色内容层；实色弹窗显式退出。 */
-.ui-dialog-glass {
+/* 团队配置的模型选择器与同一行的下拉框对齐。 */
+.team-execution-dialog .model-selector.model-selector--sm > .model-selector-trigger:not(.prompt-btn) {
+  border-color: var(--theme-border);
+  border-radius: var(--ui-radius-md);
+  background: var(--theme-input-bg);
   color: var(--theme-text);
+  box-shadow: var(--ui-control-shadow);
 }
-[data-theme='light'] .ui-dialog-glass:not(.ui-dialog-surface) {
-  --theme-card: var(--dialog-glass-content-bg);
-  --theme-input-bg: var(--dialog-glass-content-bg);
-  --theme-hover: var(--dialog-glass-hover-bg);
-  --theme-text-secondary: var(--dialog-glass-text-secondary);
-  --theme-text-muted: var(--dialog-glass-text-muted);
-  --separator-color: color-mix(in srgb, var(--theme-border) 72%, transparent);
-  --border-subtle: color-mix(in srgb, var(--theme-border) 58%, transparent);
-  --border-secondary: color-mix(in srgb, var(--theme-border) 80%, var(--theme-text-muted));
+.team-execution-dialog .model-selector--sm > .model-selector-trigger:not(.prompt-btn):hover:not(:disabled) {
+  border-color: var(--border-secondary);
 }
-/* 箭头盒复用数字输入底色，避免重复叠加半透明层。 */
-[data-theme='light'] .ui-dialog-glass:not(.ui-dialog-surface) .ui-stepper__actions {
-  background: transparent;
+.team-execution-dialog .model-selector--sm > .model-selector-trigger:not(.prompt-btn):is(:focus-visible, [aria-expanded='true']) {
+  border-color: var(--border-focus);
+  box-shadow: var(--ui-focus-ring-soft);
 }
 
 /* 弹窗面板：配合 glass-panel 的独立背景层，设置与业务弹窗共用同一底色。 */
