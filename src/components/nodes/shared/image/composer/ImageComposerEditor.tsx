@@ -15,10 +15,8 @@ import FullscreenOverlay from '../../../../shared/FullscreenOverlay';
 import { isExternalDropCaptured, setExternalDropCaptured } from '../../../../../utils/dropCapture';
 import { useAppStore } from '../../../../../store/useAppStore';
 import {
-  fetchImageForCrop,
-  saveBinaryToProjectData,
-  saveDataUrlToProjectData,
-} from '../../../../../services/fileService';
+  generateComposerLayers, getComposerLayerConnections, saveComposerSourceToProject, type ComposerLayerOptions,
+} from './composerLayerGeneration';
 import { subjectMatting, checkModelExists } from '../../../../../services/onnxService';
 import { useModelDownload } from '../../../../../hooks/useModelDownload';
 import DownloadProgress from '../../../../shared/DownloadProgress';
@@ -63,44 +61,6 @@ const errMessage = (err: unknown, fallback: string): string =>
   : err instanceof Error ? err.message
   : err && typeof err === 'object' && 'message' in err ? String((err as Record<string, unknown>).message)
   : fallback;
-
-const IMAGE_EXTENSION_BY_MIME: Record<string, string> = {
-  'image/png': 'png',
-  'image/jpeg': 'jpg',
-  'image/webp': 'webp',
-  'image/gif': 'gif',
-  'image/bmp': 'bmp',
-  'image/svg+xml': 'svg',
-  'image/avif': 'avif',
-};
-
-function extensionForImageSource(source: string, mimeType: string): string {
-  const byMime = IMAGE_EXTENSION_BY_MIME[mimeType.toLowerCase()];
-  if (byMime) return byMime;
-  const match = source.match(/\.([a-z0-9]{2,5})(?:[?#]|$)/i);
-  return match?.[1]?.toLowerCase() || 'png';
-}
-
-async function saveComposerSourceToProject(source: string, projectId: string) {
-  const stamp = Date.now();
-  const resolvedSource = await fetchImageForCrop(source);
-  if (resolvedSource.startsWith('data:')) {
-    const mime = resolvedSource.match(/^data:([^;,]+)/i)?.[1] ?? 'image/png';
-    return saveDataUrlToProjectData(
-      resolvedSource,
-      projectId,
-      `composer_subject_${stamp}.${extensionForImageSource(source, mime)}`,
-    );
-  }
-  const response = await fetch(resolvedSource);
-  if (!response.ok) throw new Error(translate('图片读取失败：HTTP {status}', { status: response.status }));
-  const blob = await response.blob();
-  return saveBinaryToProjectData(
-    new Uint8Array(await blob.arrayBuffer()),
-    projectId,
-    `composer_subject_${stamp}.${extensionForImageSource(source, blob.type)}`,
-  );
-}
 
 export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, registeredLayerUrls, onClose, onStart, onSave }: ImageComposerEditorProps) {
   const t = useT();
@@ -277,7 +237,7 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
         }
         return;
       }
-      await addImageLayer(imageUrl, translate('底图'), (img) => {
+      const workingCopy = await addImageLayer(imageUrl, translate('底图'), (img) => {
         if (!isCurrent()) throw new Error('编辑器已关闭');
         const W = Math.min(img.naturalWidth, MAX_SEED);
         const H = Math.round((img.naturalHeight / img.naturalWidth) * W);
@@ -285,10 +245,13 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
         fitToView(W, H, stageSize.w, stageSize.h);
       });
       if (isCurrent()) {
+        if (workingCopy) {
+          useAppStore.getState().showToast(translate('原图保留，正在编辑 {width}×{height} 工作副本', workingCopy));
+        }
         // 底图属于初始状态，不该被撤销掉
         clearHistory();
       }
-    }, false).catch(() => {
+    }).catch(() => {
       /* 加载失败时仍可手动加图 */
     });
   }, [
@@ -632,9 +595,37 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
     };
   }, [isOpen, addImageLayer, enqueueImageImport]);
 
+  const config = useAppStore((s) => s.config);
+  const [mattingLayerId, setMattingLayerId] = useState<string | null>(null);
+  const connections = useMemo(() => getComposerLayerConnections(config), [config]);
+  const [splittingLayerId, setSplittingLayerId] = useState<string | null>(null);
+  const splitting = useRef(false);
+  const handleDecompose = async (options: ComposerLayerOptions) => {
+    const layer = selectedLayer;
+    if (!layer || layer.type !== 'image' || layer.locked || !layer.visible || splitting.current || mattingLayerId === layer.id) return;
+    const { currentProjectId, showToast } = useAppStore.getState();
+    const epoch = editorEpochRef.current;
+    const isCurrent = () => editorEpochRef.current === epoch && useAppStore.getState().currentProjectId === currentProjectId;
+    splitting.current = true;
+    setSplittingLayerId(layer.id);
+    try {
+      const urls = await generateComposerLayers({
+        ...options, nodeId, source: layer.src, width: layer.width, height: layer.height,
+        isCurrent: () => isCurrent() && cmp.layersRef.current.includes(layer),
+      });
+      if (!isCurrent()) return;
+      const inserted = await cmp.insertRegisteredLayers(layer, urls, isCurrent);
+      if (!inserted && isCurrent()) showToast(translate('分层结果已保留在画布，当前图层已更改'));
+    } catch (error) {
+      if (isCurrent()) showToast(translate(errMessage(error, 'AI 分层失败')), 'error');
+    } finally {
+      splitting.current = false;
+      if (editorEpochRef.current === epoch) setSplittingLayerId(null);
+    }
+  };
+
   /* ── 识别主体：对选中图片图层抠出主体（透明背景）并原位替换 ──
    * 复用节点端的 ONNX RMBG-1.4。需桌面端 + 已保存项目（要落地本地文件）。 */
-  const [mattingLayerId, setMattingLayerId] = useState<string | null>(null);
   const handleMatteSubject = useCallback(async () => {
     const layer = selectedLayer;
     if (!layer || layer.type !== 'image') return;
@@ -963,6 +954,9 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
             onToggleCollapsed={() => { setSideToggled(true); setSideCollapsed((v) => !v); }}
             onMatteSubject={handleMatteSubject}
             mattingLayerId={mattingLayerId}
+            connections={connections}
+            splittingLayerId={splittingLayerId}
+            onDecompose={handleDecompose}
             onAlign={alignSelected}
             onFitLayer={fitSelectedToCanvas}
           />

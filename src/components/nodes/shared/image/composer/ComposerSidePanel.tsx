@@ -15,6 +15,7 @@ import { NumField, RangeField } from './composerUi';
 import type { BaseNodeData } from '../../../../../types';
 import type { AlignDir, BlendMode, ImageAdjustments, ImageLayer, Layer, ShapeLayer } from '../../../../../types/composerTypes';
 import type { ComposerApi } from './useComposer';
+import type { ComposerLayerOptions } from './composerLayerGeneration';
 
 /** 有自然宽高、可按像素设定尺寸的图层 */
 const isBoxedLayer = (l: Layer): l is ImageLayer | ShapeLayer =>
@@ -34,6 +35,9 @@ interface Props {
   onMatteSubject: () => void;
   /** 正在识别主体的图层 id（用于按钮 loading 态） */
   mattingLayerId: string | null;
+  connections: readonly { id: string; name: string }[];
+  splittingLayerId: string | null;
+  onDecompose: (options: ComposerLayerOptions) => void;
   /** 相对画布对齐选中图层 */
   onAlign: (dir: AlignDir) => void;
   /** 选中图层适配 / 铺满画布 */
@@ -66,8 +70,56 @@ const ADJUST_SLIDERS: { key: keyof ImageAdjustments; label: string; min: number;
   { key: 'blur', label: '模糊', min: 0, max: 40, step: 1 },
 ];
 
+function LayerDecomposition({
+  connections, onDecompose, busy, disabled,
+}: Pick<Props, 'connections' | 'onDecompose'> & { busy: boolean; disabled: boolean }) {
+  const t = useT();
+  const [chosenId, setChosenId] = useState('');
+  const [imageSize, setImageSize] = useState<'1K' | '2K'>('1K');
+  const [instruction, setInstruction] = useState('');
+  const connectionId = connections.find((c) => c.id === chosenId)?.id ?? connections[0]?.id;
+  return (
+    <details className="composer-split">
+      <summary className="crop-aspect-btn">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
+          <path d="M12 3 2 8l10 5 10-5-10-5Zm-10 9 10 5 10-5M2 16l10 5 10-5" />
+        </svg>
+        {t(busy ? '正在分层…' : 'AI 分层')}
+      </summary>
+      {!connectionId ? (
+        <p className="composer-split-note">{t('请先启用 Google 官方分层编辑模型')}</p>
+      ) : (
+        <div className="composer-split-options">
+          <Select fixedMenu className="min-w-0" value={connectionId} disabled={disabled}
+            aria-label={t('Google 连接')} onChange={setChosenId}>
+            {connections.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </Select>
+          <div className="composer-field">
+            {t('分层分辨率')}
+            <div className="composer-seg">
+              {(['1K', '2K'] as const).map((size) => (
+                <button type="button" key={size} disabled={disabled} aria-pressed={size === imageSize}
+                  className={size === imageSize ? 'active' : ''} onClick={() => setImageSize(size)}>{size}</button>
+              ))}
+            </div>
+          </div>
+          <textarea className="ui-textarea" rows={2} aria-label={t('分层说明（选填）')}
+            placeholder={t('如：人物、道具、背景')} value={instruction} disabled={disabled}
+            onChange={(event) => setInstruction(event.target.value)} />
+          <p className="composer-split-note">{t('仅发送当前图片图层，Google 可能收取费用。')}</p>
+          <AnimatedButton type="button" className="ui-btn ui-btn--primary ui-btn--sm" disabled={disabled}
+            onClick={() => onDecompose({ connectionId, imageSize, instruction: instruction.trim() })}>
+            {t(busy ? '正在分层…' : '开始分层')}
+          </AnimatedButton>
+        </div>
+      )}
+    </details>
+  );
+}
+
 export default function ComposerSidePanel({
   composer, nodeId, collapsed, onToggleCollapsed, animateIn, onMatteSubject, mattingLayerId, onAlign, onFitLayer,
+  connections, splittingLayerId, onDecompose,
 }: Props) {
   const t = useT();
   const {
@@ -218,6 +270,21 @@ export default function ComposerSidePanel({
 
       {selectedLayer && (
         <>
+          {selectedLayer.type === 'image' && (
+            <div className="composer-side-section">
+              <AnimatedButton
+                className="crop-aspect-btn composer-matte-btn"
+                disabled={mattingLayerId === selectedLayer.id || splittingLayerId === selectedLayer.id}
+                onClick={onMatteSubject}
+              >
+                {t(mattingLayerId === selectedLayer.id ? '识别主体中…' : '识别主体（抠图）')}
+              </AnimatedButton>
+              <LayerDecomposition key={selectedLayer.id} connections={connections} onDecompose={onDecompose}
+                busy={splittingLayerId === selectedLayer.id}
+                disabled={!!splittingLayerId || mattingLayerId === selectedLayer.id || selectedLayer.locked || !selectedLayer.visible} />
+            </div>
+          )}
+
           {/* 变换 */}
           <div className="composer-side-section">
             <div className="composer-side-title">{t('变换')}</div>
@@ -409,13 +476,6 @@ export default function ComposerSidePanel({
                 </div>
               </div>
 
-              <AnimatedButton
-                className="crop-aspect-btn composer-matte-btn"
-                disabled={mattingLayerId === selectedLayer.id}
-                onClick={onMatteSubject}
-              >
-                {t(mattingLayerId === selectedLayer.id ? '识别主体中…' : '识别主体（抠图）')}
-              </AnimatedButton>
             </div>
           )}
         </>

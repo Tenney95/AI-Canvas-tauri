@@ -14,11 +14,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { generateId } from '../../../../../store/useAppStore';
 import { loadSafeImage } from '../imageUtils';
+import { loadComposerImageSource } from './composerImageSource';
 import { t } from '../../../../../i18n';
 import {
   estimateRgbaBytes,
   getComposerRetainedSourceBudgetError,
-  getComposerSourceBudgetError,
   MAX_COMPOSER_SOURCE_RGBA_BYTES,
 } from '../imageResourceBudget';
 import {
@@ -32,6 +32,7 @@ import type {
   CanvasSettings,
   ComposerTool,
   ImageAdjustments,
+  ImageLayer,
   Layer,
   LayerType,
 } from '../../../../../types/composerTypes';
@@ -84,6 +85,7 @@ export function useComposer() {
   const futureRef = useRef<Snapshot[]>([]);
   const lastTagRef = useRef<{ tag: string; at: number } | null>(null);
   const imageLoadQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const imageSession = useRef(0);
   const ownedObjectUrlsRef = useRef<Set<string>>(new Set());
   const pendingOwnedObjectUrlsRef = useRef<Set<string>>(new Set());
 
@@ -100,6 +102,7 @@ export function useComposer() {
   }, []);
 
   const releaseOwnedObjectUrls = useCallback(() => {
+    imageSession.current += 1;
     pendingOwnedObjectUrlsRef.current.clear();
     releaseUnreachableComposerObjectUrls(
       ownedObjectUrlsRef.current,
@@ -269,36 +272,34 @@ export function useComposer() {
   }, [commitLayers, pushHistory, setSelectedId]);
 
   const enqueueImageOperation = useCallback(<T,>(operation: () => Promise<T>): Promise<T> => {
+    const session = imageSession.current;
     const task = imageLoadQueueRef.current
       .catch(() => undefined)
-      .then(operation);
+      .then(() => {
+        if (session !== imageSession.current) throw new Error(t('编辑器已关闭'));
+        return operation();
+      });
     imageLoadQueueRef.current = task.then(() => undefined, () => undefined);
     return task;
   }, []);
 
-  const loadImageForLayer = useCallback((src: string): Promise<HTMLImageElement> => loadSafeImage(src, {
-    label: '合成器源图',
-    beforeDecode: ({ width, height }) => {
-      const additional = estimateRgbaBytes(width, height);
-      if (!additional) throw new RangeError('图片图层尺寸无效，请重新添加图片');
-      const trimmedHistory = trimComposerHistoryToImageBudget(
-        layersRef.current,
-        pastRef.current,
-        futureRef.current,
-        MAX_COMPOSER_SOURCE_RGBA_BYTES,
-        additional.bytes,
-      );
-      if (trimmedHistory.past !== pastRef.current || trimmedHistory.future !== futureRef.current) {
-        pastRef.current = trimmedHistory.past;
-        futureRef.current = trimmedHistory.future;
-        syncHistoryDepth();
-      }
-      releaseUnreachableOwnedObjectUrls();
-      setRetainedImageBytes(trimmedHistory.totalBytes - additional.bytes);
-      const budgetError = getComposerRetainedSourceBudgetError(trimmedHistory.totalBytes);
-      if (budgetError) throw new RangeError(budgetError);
-    },
-  }), [releaseUnreachableOwnedObjectUrls, syncHistoryDepth]);
+  const reserveImageBytes = useCallback(({ width, height }: { width: number; height: number }, count = 1) => {
+    const additional = estimateRgbaBytes(width, height);
+    if (!additional) throw new RangeError('图片图层尺寸无效，请重新添加图片');
+    const bytes = additional.bytes * count;
+    const trimmed = trimComposerHistoryToImageBudget(
+      layersRef.current, pastRef.current, futureRef.current, MAX_COMPOSER_SOURCE_RGBA_BYTES, bytes,
+    );
+    const budgetError = getComposerRetainedSourceBudgetError(trimmed.totalBytes);
+    if (budgetError) throw new RangeError(budgetError);
+    if (trimmed.past !== pastRef.current || trimmed.future !== futureRef.current) {
+      pastRef.current = trimmed.past;
+      futureRef.current = trimmed.future;
+      syncHistoryDepth();
+    }
+    releaseUnreachableOwnedObjectUrls();
+    setRetainedImageBytes(trimmed.totalBytes - bytes);
+  }, [releaseUnreachableOwnedObjectUrls, syncHistoryDepth]);
 
   /** 居中放入一张图片图层（若超出画布按比例缩小适配） */
   const addImageLayer = useCallback(async (
@@ -307,36 +308,43 @@ export function useComposer() {
     onLoaded?: (image: HTMLImageElement) => void,
     fitToCanvas = true,
   ) => enqueueImageOperation(async () => {
-    const img = await loadImageForLayer(src);
-    const w = img.naturalWidth;
-    const h = img.naturalHeight;
-    const seenImages = new Set<HTMLImageElement>();
-    const existingBytes = layersRef.current.reduce((total, layer) => {
-      if (layer.type !== 'image' || !layer.image || seenImages.has(layer.image)) return total;
-      seenImages.add(layer.image);
-      return total + (estimateRgbaBytes(layer.width, layer.height)?.bytes ?? 0);
-    }, 0);
-    const budgetError = getComposerSourceBudgetError(existingBytes, w, h);
-    if (budgetError) throw new RangeError(budgetError);
-    onLoaded?.(img);
-    const cv = canvasRef.current;
-    const fit = fitToCanvas ? Math.min(1, (cv.width * 0.9) / w, (cv.height * 0.9) / h) : 1;
-    const id = newId();
-    addLayer({
-      ...baseProps(id, label, cv.width / 2, cv.height / 2),
-      type: 'image',
-      src,
-      image: img,
-      width: w,
-      height: h,
-      scaleX: fit,
-      scaleY: fit,
-      adjustments: { ...DEFAULT_ADJUSTMENTS },
-    });
-  }), [addLayer, enqueueImageOperation, loadImageForLayer]);
+    const session = imageSession.current;
+    const checkSession = () => {
+      if (session !== imageSession.current) throw new Error(t('编辑器已关闭'));
+    };
+    const beforeDecode = (size: { width: number; height: number }) => {
+      checkSession();
+      reserveImageBytes(size);
+    };
+    // 完整分层组须逐像素对齐。仅普通导入允许生成等比例工作副本。
+    const loaded = fitToCanvas ? await loadComposerImageSource(src, beforeDecode)
+      : { src, image: await loadSafeImage(src, { label: '合成器源图', beforeDecode }) };
+    const workingCopy = loaded.src !== src;
+    try {
+      checkSession();
+      const { naturalWidth: width, naturalHeight: height } = loaded.image;
+      reserveImageBytes({ width, height });
+      onLoaded?.(loaded.image);
+      const cv = canvasRef.current;
+      const padding = workingCopy ? 1 : 0.9;
+      const fit = fitToCanvas ? Math.min(1, (cv.width * padding) / width, (cv.height * padding) / height) : 1;
+      addLayer({
+        ...baseProps(newId(), workingCopy ? t('{name}（工作副本）', { name: label }) : label, cv.width / 2, cv.height / 2),
+        type: 'image', src: loaded.src, image: loaded.image, width, height,
+        scaleX: fit, scaleY: fit, adjustments: { ...DEFAULT_ADJUSTMENTS },
+      });
+      if (workingCopy) ownedObjectUrlsRef.current.add(loaded.src);
+      return workingCopy ? { width, height } : undefined;
+    } catch (error) {
+      if (workingCopy) URL.revokeObjectURL(loaded.src);
+      throw error;
+    }
+  }), [addLayer, enqueueImageOperation, reserveImageBytes]);
 
   const replaceImageLayer = useCallback((id: string, src: string) => enqueueImageOperation(async () => {
-    const img = await loadImageForLayer(src);
+    const session = imageSession.current;
+    const img = await loadSafeImage(src, { label: '合成器源图', beforeDecode: reserveImageBytes });
+    if (session !== imageSession.current) throw new Error(t('编辑器已关闭'));
     updateLayer(id, {
       image: img,
       src,
@@ -344,7 +352,47 @@ export function useComposer() {
       height: img.naturalHeight,
     } as Partial<Layer>);
     return img;
-  }), [enqueueImageOperation, loadImageForLayer, updateLayer]);
+  }), [enqueueImageOperation, reserveImageBytes, updateLayer]);
+
+  /** 先验证和解码整组。最后一次性隐藏原图、插入新层，撤销时还原原来的选择和变换。 */
+  const insertRegisteredLayers = useCallback((
+    source: ImageLayer, urls: readonly string[], isCurrent: () => boolean,
+  ) => enqueueImageOperation(async () => {
+    const fresh = () => isCurrent() && layersRef.current.includes(source);
+    if (!fresh()) return false;
+    if (urls.length < 3 || urls.length > 6 || !urls.every(Boolean)) {
+      throw new Error(t('分层结果不完整，请在画布中查看原任务'));
+    }
+    const parts: ImageLayer[] = [];
+    for (const [index, src] of urls.entries()) {
+      const image = await loadSafeImage(src, {
+        label: '合成器源图',
+        beforeDecode: (size) => {
+          if (!fresh()) throw new Error(t('分层结果已保留在画布，当前图层已更改'));
+          if (index === 0) reserveImageBytes(size, urls.length);
+          else if (size.width !== parts[0].width || size.height !== parts[0].height) {
+            throw new Error(t('图层尺寸不一致，无法按原始像素位置合成'));
+          }
+        },
+      });
+      if (!fresh()) return false;
+      const { naturalWidth: width, naturalHeight: height } = image;
+      if (index > 0 && (width !== parts[0].width || height !== parts[0].height)) {
+        throw new Error(t('图层尺寸不一致，无法按原始像素位置合成'));
+      }
+      parts.push({
+        ...source, id: newId(), name: index === 0 ? t('背景图层') : t('图层 {index}', { index: index + 1 }),
+        src, image, width, height, adjustments: { ...source.adjustments },
+        scaleX: source.scaleX * source.width / width, scaleY: source.scaleY * source.height / height,
+      });
+    }
+    const next = layersRef.current.slice();
+    next.splice(next.indexOf(source), 1, { ...source, visible: false }, ...parts);
+    pushHistory();
+    commitLayers(next);
+    setSelectedId(parts[parts.length - 1].id);
+    return true;
+  }), [commitLayers, enqueueImageOperation, pushHistory, reserveImageBytes, setSelectedId]);
 
   /** 浏览器 File/剪贴板用 object URL，避免把整张图片再膨胀成 Base64 字符串。 */
   const addImageFileLayer = useCallback(async (file: File, label = file.name || t('图片')) => {
@@ -491,6 +539,7 @@ export function useComposer() {
     addImageLayer,
     addImageFileLayer,
     replaceImageLayer,
+    insertRegisteredLayers,
     addText,
     addShape,
     addBrushStroke,
