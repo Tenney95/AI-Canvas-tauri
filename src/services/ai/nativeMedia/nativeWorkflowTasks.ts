@@ -108,7 +108,7 @@ export async function cancelNativeWorkflowNodeTask(context: CanvasContext, nodeI
   return record.status === 'failed' ? undefined : record;
 }
 async function saveOutputs(record: NativeMediaTaskRecord, outputs: readonly CloudWorkflowOutput[], signal?: AbortSignal,
-  assertCurrent?: () => void, mediaDownloadAccess?: MediaDownloadAccess): Promise<NativeMediaLocalOutput[]> {
+  assertCurrent?: () => void, mediaDownloadAccess?: MediaDownloadAccess, taskId?: string): Promise<NativeMediaLocalOutput[]> {
   if (!outputs.length || outputs.length > 128) throw new Error('原工作流产物集合为空或超过上限，未截断交付');
   const files: NativeMediaLocalOutput[] = [];
   // 同步返回的字节须先归入原根；其余查询可取消并按原taskID重查，不向另一集投递。
@@ -116,6 +116,7 @@ async function saveOutputs(record: NativeMediaTaskRecord, outputs: readonly Clou
     signal?.throwIfAborted(); assertCurrent?.();
     const label = output.kind === 'image' ? record.namedRootImageLabel : output.kind === 'video' ? record.namedRootVideoLabel : undefined;
     files.push(await persistNativeMediaResult(output.url, record.canvasId, { category: output.kind, namedRootVideo: record.namedRootVideo,
+      candidate: { record, taskId, ordinal: files.length },
       namedRootImage: Boolean(record.namedRootImageLabel), label: label || '原工作流产物', missingFileMessage: '原工作流产物尚未完整保存，可继续查询原任务',
       signal, assertCurrent, mediaDownloadAccess }));
   }
@@ -429,7 +430,7 @@ export async function resumeNativeWorkflowTask(operationId: string, externalSign
           });
           assertCurrent();
           await markComfyVideoSaving();
-          const files = await saveOutputs(record, outputs, controller.signal, assertCurrent, await workflowDownloadAccess(receipt.descriptor));
+          const files = await saveOutputs(record, outputs, controller.signal, assertCurrent, await workflowDownloadAccess(receipt.descriptor), taskId);
           if (task.outputs) {
             const signature = (values: NativeMediaLocalOutput[]) => values.map((file) => `${file.category}:${file.sha256}:${file.bytes}`).sort().join('|');
             if (signature(task.outputs) !== signature(files)) throw new Error('原平台返回了另一份候选集合，未替换已有本机产物');

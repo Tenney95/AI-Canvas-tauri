@@ -644,7 +644,7 @@ export const createHistorySlice: StateCreator<AppState, [], [], HistorySlice> = 
         try {
           const { restoreNativeGeneratedImageFromTrash } = await import('../services/fs/trash');
           await restoreNativeGeneratedImageFromTrash(get, node.data.artifactId, () => isCurrent() && options?.isCurrent?.() !== false
-            && get().history === history && get().historyIndex === historyIndex);
+            && get().history === history && get().historyIndex === historyIndex, node.data.relativePath);
         } catch {
           if (isCurrent()) get().showToast(t('无法恢复回收站中的生成图片，请检查原位置后重试'), 'error');
           return false;

@@ -139,19 +139,27 @@ export async function readAssetTextFile(path: string, signal?: AbortSignal): Pro
 
 const pendingSaves = new Map<string, Promise<unknown>>();
 
+/** 原地写和共享文档分离使用相同的编码、换行和大小限制。 */
+export function encodeAssetTextFile(baseline: Pick<AssetTextSnapshot, 'bom' | 'newline'>, content: string) {
+  const normalized = content.replace(/\r\n/g, '\n');
+  const encoded = new TextEncoder().encode((baseline.bom ? '\uFEFF' : '') + (baseline.newline === 'CRLF' ? normalized.replace(/\n/g, '\r\n') : normalized));
+  if (encoded.length > MAX_TEXT_BYTES) throw new Error('内容超过 2 MB，无法保存');
+  if (normalized.includes('\0')) throw new Error('文本不能包含二进制空字符');
+  return { normalized, encoded };
+}
+
 /** 同窗口串行写入；保存前比较正文摘要，外部改动拒绝覆盖。 */
-export async function saveAssetTextFile(path: string, baseline: AssetTextSnapshot, content: string, signal?: AbortSignal): Promise<AssetTextSnapshot> {
+export async function saveAssetTextFile(path: string, baseline: AssetTextSnapshot, content: string, signal?: AbortSignal,
+  assertCurrent?: () => void): Promise<AssetTextSnapshot> {
   const normalizedPath = stripVerbatimPrefix(path).replace(/\\/g, '/');
   const key = /^[a-z]:\//i.test(normalizedPath) || normalizedPath.startsWith('//') ? normalizedPath.toLowerCase() : normalizedPath;
   const save = async () => {
     checkAbort(signal);
     const current = await readAssetTextFile(path, signal);
     if (current.digest !== baseline.digest) throw new Error('磁盘文件已被修改，请保留草稿并重新载入后再保存');
-    const normalized = content.replace(/\r\n/g, '\n');
-    const encoded = new TextEncoder().encode((baseline.bom ? '\uFEFF' : '') + (baseline.newline === 'CRLF' ? normalized.replace(/\n/g, '\r\n') : normalized));
-    if (encoded.length > MAX_TEXT_BYTES) throw new Error('内容超过 2 MB，无法保存');
-    if (normalized.includes('\0')) throw new Error('文本不能包含二进制空字符');
+    const { normalized, encoded } = encodeAssetTextFile(baseline, content);
     checkAbort(signal);
+    assertCurrent?.();
     // 写入开始后不提前报告取消；等待真实结果，避免误认为磁盘未修改。
     try { await writeFile(path, encoded); }
     catch (reason) {

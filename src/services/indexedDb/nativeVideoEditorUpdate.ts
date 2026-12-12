@@ -1,7 +1,7 @@
 /** 新项目更新中，剪辑记录与作品正文必须在同一事务比较并提交。 */
 import type { VideoEditorProjectRecord } from '../../types/videoEditor';
 import { configValuesEqual } from '../configPatch';
-import { validateNativeVideoEditorRecord } from '../videoEditorRecordValidation';
+import { editorStorageRoots, validateNativeVideoEditorRecord } from '../videoEditorRecordValidation';
 import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import type { ProjectModelTransferExchange, ProjectModelTransferMedia } from '../../types/projectModelTransfer';
 
@@ -33,17 +33,19 @@ export function validateNativeVideoEditorUpdateMedia(input: {
 }): void {
   const records = validateRecords(input.records, input.canvasIds);
   if (!input.exchange || !Array.isArray(input.media) || !Array.isArray(input.oldAssets)) throw new Error('剪辑素材清单无效');
-  const roots = input.exchange.identities.filter((item) => item.kind === 'storage-root' && item.localId === input.primaryRoot);
-  if (roots.length !== 1) throw new Error('剪辑素材根身份不唯一');
+  const roots = editorStorageRoots(input.exchange.identities, input.primaryRoot);
   for (const record of records) for (const track of record.tracks) for (const clip of track.clips) {
     if (clip.kind !== 'text' && !clip.relativePath) throw new Error('剪辑素材尚未物化');
     if (!clip.relativePath) continue;
     const path = safeExchangePath(clip.relativePath);
     if (path !== clip.relativePath) throw new Error('剪辑素材路径无效');
-    const bindings = input.exchange.fileBindings.filter((item) => item.rootRef === roots[0].sourceId && item.localRelativePath === path);
+    const root = clip.storageRootRef ?? input.primaryRoot;
+    const logical = roots.get(root);
+    if (!logical) throw new Error('剪辑素材根身份无效');
+    const bindings = input.exchange.fileBindings.filter((item) => item.rootRef === logical && item.localRelativePath === path);
     if (bindings.length !== 1) throw new Error('剪辑素材缺少唯一的协作文件映射');
-    const published = input.media.filter((item) => item.rootRef === input.primaryRoot && item.relativePath === path);
-    const retained = input.oldAssets.filter((item) => item.rootRef === input.primaryRoot && item.path === path);
+    const published = input.media.filter((item) => item.rootRef === root && item.relativePath === path);
+    const retained = input.oldAssets.filter((item) => item.rootRef === root && item.path === path);
     const candidates = [...published, ...retained];
     if (candidates.length !== 1 || !Number.isSafeInteger(candidates[0].bytes) || candidates[0].bytes < 0
       || !/^[a-f0-9]{64}$/.test(candidates[0].sha256)) throw new Error('剪辑素材缺少唯一核验的发布或原有文件');

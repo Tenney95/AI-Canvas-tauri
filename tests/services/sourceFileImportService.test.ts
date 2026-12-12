@@ -26,6 +26,20 @@ it.each(['desktop', 'browser'])('%s 文本使用 UTF-8 正文，不把资产地�
     data: expect.objectContaining({ role: 'source', output: content, prompt: '' }) }));
 });
 
+it('不支持的类型在复制之前拒绝，重试也不留下项目文件', async () => {
+  const copied = vi.fn();
+  driver.upload.mockImplementation(async (_accept, _project, _dir, options) => {
+    options?.validateFileName?.('unsupported.pdf');
+    copied();
+    return { fileName: 'unsupported.pdf', filePath: '/project/unsupported.pdf' };
+  });
+  for (let i = 0; i < 2; i++) {
+    await expect(importSourceFileToCanvas({ x: 0, y: 0 })).rejects.toThrow('不支持的文件类型');
+  }
+  expect(copied).not.toHaveBeenCalled();
+  expect(driver.state.addNode).not.toHaveBeenCalled();
+});
+
 it('取消选择时不创建节点', async () => {
   driver.upload.mockResolvedValue(null);
   await importSourceFileToCanvas({ x: 0, y: 0 });

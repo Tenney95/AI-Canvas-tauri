@@ -13,6 +13,8 @@ import { emptyDramaAssetLibrary, type DramaAsset } from '../../../src/types/dram
 import type { AssetTextSnapshot } from '../../../src/services/fileService';
 import type { ArchiveAssetDigest } from '../../../src/services/projectTransfer/projectExchangeDomain';
 import { registerNodeCreationTests } from './canvasTools/nodeCreation';
+import * as core from '../../../src/services/fs/core';
+import * as nativeProject from '../../../src/services/indexedDb/nativeProjectRepository';
 
 const executeGeneration = vi.hoisted(() => vi.fn<typeof import('../../../src/services/generationService').executeGeneration>().mockResolvedValue({ success: true }));
 const loadGlobalAssets = vi.hoisted(() => vi.fn<() => Promise<DramaAsset[]>>());
@@ -388,6 +390,27 @@ describe('canvas agent tools', () => {
     expect(JSON.parse(result.modelContent).textFilePersistence).toMatchObject({ savedCount: 1, failedCount: 0 });
     expect(result.modelContent).not.toContain(filePath);
     expect(result.modelContent).not.toContain('新正文');
+  });
+
+  it('原生作品跨集共享文档自动更新只保留新草稿并返回 conflict，不改写原件', async () => {
+    const rootRef = 'r2-22222222-2222-4222-8222-222222222222';
+    const owner = vi.spyOn(core, 'getNativeProjectOwner').mockReturnValue('owner');
+    const root = vi.spyOn(core, 'getProjectDataDir').mockResolvedValue('/project');
+    const project = vi.spyOn(nativeProject, 'readNativeProject').mockResolvedValue({
+      project: { id: 'owner', storageRootRef: rootRef, storageBindings: [{ rootRef }] },
+      canvases: [{ id: 'p1', projectId: 'owner', storageRootRef: rootRef, nodes: [] },
+        { id: 'p2', projectId: 'owner', storageRootRef: rootRef, nodes: [{ id: 'text', data: { relativePath: 'shared.md' } }] }],
+    } as unknown as nativeProject.NativeProjectAggregate);
+    try {
+      textFiles.desktop = true;
+      textFiles.read.mockResolvedValue(textSnapshot('原文'));
+      useAppStore.setState({ nodes: [node('text', { type: 'ai-markdown', output: '原文', filePath: '/project/shared.md' })] });
+      const result = await getAgentTool('canvas_update_nodes')!.execute(context(), { nodeIds: ['text'], content: '新草稿' });
+      expect(result).toMatchObject({ status: 'error', retryable: false, errorCode: 'TEXT_FILE_SAVE_INCOMPLETE' });
+      expect(JSON.parse(result.modelContent).textFilePersistence.results).toEqual([{ nodeId: 'text', status: 'conflict' }]);
+      expect(textFiles.save).not.toHaveBeenCalled();
+      expect(useAppStore.getState().nodes[0].data.output).toBe('新草稿');
+    } finally { owner.mockRestore(); root.mockRestore(); project.mockRestore(); }
   });
 
   it('磁盘已是新正文时不重复写入，CRLF 旧正文按规范化内容比较', async () => {

@@ -3,6 +3,7 @@ import type { ProjectExchangeSnapshotV2 } from '../types/projectArchiveV4';
 import type { ProjectModelTransferCapture, ProjectModelTransferExchange } from '../types/projectModelTransfer';
 import type { VideoEditorProjectRecord } from '../types/videoEditor';
 import { configValuesEqual } from './configPatch';
+import { editorStorageRoots } from './videoEditorRecordValidation';
 import { exchangeReferencesV2, parseProjectExchangeSnapshotV2 } from './projectTransfer/projectExchangeV2Format';
 
 /**
@@ -23,9 +24,8 @@ export function pinNativeHistoricalEditorMedia(input: {
     if (matches.length !== 1) throw new Error('历史剪辑画布缺少唯一来源身份');
     return matches[0].sourceId;
   };
-  const roots = input.localExchange.identities.filter((item) => item.kind === 'storage-root'
-    && item.localId === input.expected.aggregate.project.storageRootRef);
-  if (roots.length !== 1) throw new Error('历史剪辑素材根无效');
+  const primary = input.expected.aggregate.project.storageRootRef;
+  const roots = editorStorageRoots(input.localExchange.identities, primary);
   const active = new Set(selected.entities.filter((item) => item.kind === 'canvas').map((item) => item.id));
   const historical: VideoEditorProjectRecord[] = [...(input.expected.retiredEditorRecords ?? []),
     ...(input.expected.editorRecords ?? []).filter((record) => !active.has(canvasId(record.projectId)))];
@@ -40,7 +40,9 @@ export function pinNativeHistoricalEditorMedia(input: {
     for (const track of editor.tracks) for (const clip of track.clips) {
       if (clip.kind !== 'text' && !clip.relativePath) throw new Error('历史剪辑素材未物化');
       if (!clip.relativePath) continue;
-      const bindings = input.localExchange.fileBindings.filter((item) => item.rootRef === roots[0].sourceId
+      const logical = roots.get(clip.storageRootRef ?? primary);
+      if (!logical) throw new Error('历史剪辑素材根无效');
+      const bindings = input.localExchange.fileBindings.filter((item) => item.rootRef === logical
         && item.localRelativePath === clip.relativePath);
       if (bindings.length !== 1) throw new Error('历史剪辑素材缺少唯一原绑定');
       const binding = bindings[0];

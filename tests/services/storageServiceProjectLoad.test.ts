@@ -279,7 +279,9 @@ describe('project loading tolerates asset recovery failures', () => {
 
     const persisted = await serializeProjectRecord(record);
 
-    expect(mocks.copyFileToProjectData).toHaveBeenCalledWith(source, record.id, { throwOnError: true, redactErrors: true });
+    expect(mocks.copyFileToProjectData).toHaveBeenCalledWith(source, record.id, {
+      throwOnError: true, redactErrors: true, reuseExistingProjectFile: true, deduplicateByContent: true,
+    });
     expect(persisted.nodes).toMatchObject([{ data: { assetId: 'asset-copied', relativePath: 'imports/copied.png', imageUrl: 'imports/copied.png' } }]);
     expect((persisted.nodes as Array<{ data: object }>)[0].data).not.toHaveProperty('filePath');
     expect(record.nodes).toMatchObject([{ data: { filePath: source } }]);
@@ -615,6 +617,26 @@ describe('project loading tolerates asset recovery failures', () => {
 
     await expect(serializeProjectRecord(record)).rejects.toThrow('导演台素材不属于当前项目');
     expect(record).toEqual(before);
+  });
+
+  it('主画布接收已绑定子根内的本地媒体时保存原子根，无须再复制到主根', async () => {
+    const owner = 'p2-11111111-1111-4111-8111-111111111111';
+    const canvasId = 'c2-22222222-2222-4222-8222-222222222222';
+    const primary = 'r2-11111111-1111-4111-8111-111111111111';
+    const child = 'r2-33333333-3333-4333-8333-333333333333';
+    const relativePath = 'imports/package-root/shared-name.png';
+    const directory = '/project/data/roots/' + child;
+    const filePath = directory + '/' + relativePath;
+    mocks.getNativeProjectOwner.mockReturnValue(owner);
+    mocks.nativeSelection.mockResolvedValue({ project: { id: owner, storageRootRef: primary,
+      storageBindings: [primary, child].map((rootRef) => ({ rootRef })) }, canvas: { id: canvasId, storageRootRef: primary } });
+    mocks.invoke.mockResolvedValue(directory);
+    mocks.exists.mockImplementation(async (path) => path === filePath);
+    mocks.identifyAsset.mockResolvedValue({ assetId: 'asset-child', relativePath });
+    const saved = await serializeProjectRecord({ id: canvasId, name: '主画布', createdAt: 1, updatedAt: 2, edges: [],
+      nodes: [{ id: 'node', data: { type: 'ai-image', filePath, imageUrl: 'asset://localhost' + filePath } }] });
+    expect(mocks.copyFileToProjectData).not.toHaveBeenCalled();
+    expect(saved.nodes).toMatchObject([{ data: { relativePath, storageRootRef: child, imageUrl: relativePath } }]);
   });
 
   it.each([true, false])('导入的普通媒体按原生画布子根重开和保存（子根文件存在：%s）', async (available) => {

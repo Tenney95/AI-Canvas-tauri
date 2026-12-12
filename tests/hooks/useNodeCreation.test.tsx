@@ -30,6 +30,8 @@ vi.mock('@tauri-apps/api/webview', () => ({ getCurrentWebview: () => ({
   onDragDropEvent: async (handler: (event: DropEvent) => void) => { driver.onDrag = handler; return vi.fn(); },
 }) }));
 import { useNodeCreation } from '../../src/hooks/useNodeCreation';
+import * as core from '../../src/services/fs/core';
+import { canReuseProjectFile } from '../../src/services/fs/projectFileStaging';
 import { hasPendingCanvasMediaImport, pauseCanvasMediaImports } from '../../src/services/canvasDerivationGuard';
 import { DRAMA_ASSET_IMAGE_DRAG_TYPE, endDramaAssetImageDrag, startDramaAssetImageDrag } from '../../src/services/dramaAssetImageDrag';
 import { COMFY_REFMOD_MIME } from '../../src/utils/comfyRefmod';
@@ -85,6 +87,24 @@ function beginCreativeImageDrag() {
 }
 
 describe('创作资产参考图拖入画布', () => {
+  it('原生项目复用角色参考图，切换画布后不回收原文件', async () => {
+    const owner = vi.spyOn(core, 'getNativeProjectOwner').mockReturnValue('owner');
+    try {
+      const event = beginCreativeImageDrag();
+      let finish!: (result: unknown) => void;
+      driver.copy.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+      const pending = useNodeCreation().onDrop(event);
+      await vi.waitFor(() => expect(driver.copy).toHaveBeenCalledOnce());
+      driver.state = { ...driver.state, currentProjectId: 'other' };
+      finish({ assetUrl: 'file:///library/side.png', fileName: 'side.png', filePath: '/library/side.png', reused: true });
+      await pending;
+      expect(driver.copy).toHaveBeenCalledWith('/library/side.png', 'project',
+        expect.objectContaining({ reuseExistingProjectFile: true, deduplicateByContent: true }));
+      expect(driver.state.addNode).not.toHaveBeenCalled();
+      expect(driver.trash).not.toHaveBeenCalled();
+    } finally { owner.mockRestore(); }
+  });
+
   it('复制指定图片到项目，在落点只创建一次独立源节点', async () => {
     const event = beginCreativeImageDrag();
     const { onDrop } = useNodeCreation();
@@ -214,6 +234,57 @@ describe('成功导入后的最近使用记录', () => {
     expect(driver.state.nodes[0].position).toEqual({ x: 20, y: 30 });
     await vi.waitFor(() => expect(driver.mark).toHaveBeenCalledOnce());
   });
+  it.each(['png', 'mp4', 'mp3'])('原生项目拖回已有 %s 时请求原地复用，发布后解除暂存', async (extension) => {
+    const owner = vi.spyOn(core, 'getNativeProjectOwner').mockReturnValue('owner');
+    const path = '/project/source.' + extension;
+    try {
+      driver.copy.mockResolvedValueOnce({ assetUrl: 'asset://' + path, fileName: 'source.' + extension, filePath: path, reused: true });
+      drag('drop', path);
+      await vi.waitFor(() => expect(driver.mark).toHaveBeenCalledOnce());
+      expect(driver.copy).toHaveBeenCalledWith(path, 'project',
+        expect.objectContaining({ reuseExistingProjectFile: true, deduplicateByContent: true, staging: expect.anything() }));
+      expect(driver.state.nodes[0].data.filePath).toBe(path);
+      expect(driver.trash).not.toHaveBeenCalled();
+    } finally { owner.mockRestore(); }
+  });
+
+  it.each(['txt', 'md'])('原生拖入已有 %s 文档保留路径与 BOM，读取实际绑定文件', async (ext) => {
+    const owner = vi.spyOn(core, 'getNativeProjectOwner').mockReturnValue('owner');
+    const filePath = '/project/roots/r2-22222222-2222-4222-8222-222222222222/原文.' + ext;
+    const output = (process.env.IMP_NONCE ?? '正文') + '\r\n第二行';
+    try {
+      driver.copy.mockResolvedValueOnce({ filePath, fileName: '原文.' + ext, reused: true });
+      driver.read.mockResolvedValueOnce(new TextEncoder().encode('\uFEFF' + output));
+      drag('drop', filePath);
+      await vi.waitFor(() => expect(driver.mark).toHaveBeenCalledOnce());
+      expect(driver.state.nodes[0].data).toMatchObject({ filePath, output, type: ext === 'md' ? 'ai-markdown' : 'ai-text' });
+      expect(driver.copy).toHaveBeenCalledWith(filePath, 'project',
+        expect.objectContaining({ reuseExistingProjectFile: true, deduplicateByContent: true, staging: expect.anything() }));
+      expect(driver.read).toHaveBeenCalledWith(filePath);
+      expect(driver.trash).not.toHaveBeenCalled();
+    } finally { owner.mockRestore(); }
+  });
+
+  it('原生同批拖入两张相同内容不同名图片，等首个节点发布后再复用', async () => {
+    const owner = vi.spyOn(core, 'getNativeProjectOwner').mockReturnValue('owner');
+    const path = '/project/first.png';
+    const written = vi.fn();
+    try {
+      driver.copy.mockImplementation(async (_source, _project, options) => {
+        if (!canReuseProjectFile(path, options.staging)) throw new Error('素材正在导入');
+        const reused = written.mock.calls.length > 0;
+        if (!reused) await options.staging.write(path, async () => { written(); });
+        return { filePath: path, assetUrl: 'asset://' + path, fileName: 'first.png', reused };
+      });
+      driver.onDrag!({ payload: { type: 'drop', paths: ['/external/first.png', '/external/other.png'], position: { x: 12, y: 14 } } });
+      await vi.waitFor(() => expect(driver.copy).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(hasPendingCanvasMediaImport(driver.state)).toBe(false));
+      expect(driver.state.nodes.map((n) => n.data.filePath)).toEqual([path, path]);
+      expect(written).toHaveBeenCalledOnce();
+      expect(driver.trash).not.toHaveBeenCalled();
+    } finally { owner.mockRestore(); }
+  });
+
   it('进入后离开、未实际放下文件时不记录', () => {
     drag('enter'); drag('leave'); expect(driver.mark).not.toHaveBeenCalled(); expect(driver.copy).not.toHaveBeenCalled();
   });

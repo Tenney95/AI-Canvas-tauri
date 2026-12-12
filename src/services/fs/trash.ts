@@ -151,7 +151,7 @@ export async function nativeGeneratedImageTrashState(projectId: string, rootRef:
 }
 
 export async function restoreNativeGeneratedImageFromTrash(get: () => AppState, artifact: string,
-  isCurrent: () => boolean): Promise<boolean> {
+  isCurrent: () => boolean, expectedRelativePath?: string): Promise<boolean> {
   if (!isTauriEnv()) return false;
   const context = get().projectExecutionContext;
   if (context?.kind !== 'canvas') return false;
@@ -169,6 +169,20 @@ export async function restoreNativeGeneratedImageFromTrash(get: () => AppState, 
     const files = await inspectFiles(root, [intent.originalRelativePath]);
     return files.length === 1 && files[0].path === intent.originalRelativePath && files[0].bytes === intent.bytes && files[0].sha256 === intent.sha256;
   };
+  // 上次还原的回收记录会留给重做。此后原件可能已搬入分组，
+  // 再次撤销只能接受本次历史节点对应的、经搬移记录证明的唯一文件。
+  if (expectedRelativePath !== undefined && expectedRelativePath !== intent.originalRelativePath) {
+    const { listNamedImagePlacements } = await import('../indexedDb/mediaRelocations');
+    const placement = (await listNamedImagePlacements(context.projectId)).find((row) => row.artifactId === artifact);
+    if (!staged && placement && placement.rootRef === intent.rootRef && placement.ownerNodeId === intent.nodeId
+      && placement.bytes === intent.bytes && placement.sha256 === intent.sha256
+      && placement.paths.includes(intent.originalRelativePath) && placement.paths.includes(expectedRelativePath)) {
+      const matches = (await inspectFiles(root, placement.paths)).filter((row) =>
+        placement.paths.includes(row.path) && row.bytes === intent.bytes && row.sha256 === intent.sha256);
+      if (matches.length === 1 && matches[0].path === expectedRelativePath) return false;
+    }
+    throw new Error('无法确认生成图片的原始文件');
+  }
   if (!staged) {
     if (await originalVerified()) return false;
     throw new Error('无法确认生成图片的原始文件');

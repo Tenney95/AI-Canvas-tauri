@@ -3,6 +3,19 @@ import { VIDEO_EDITOR_SCHEMA_VERSION } from '../types/videoEditor';
 import { isTauriAssetUrl } from '../utils/mediaUrl';
 import { safeExchangePath } from './projectTransfer/projectExchangeDomain';
 import { hasControlCharacters } from '../utils/controlCharacters';
+import type { ProjectModelTransferIdMapEntry } from '../types/projectModelTransfer';
+
+/** 剪辑映射按根身份核验，避免来自不同根的同名素材交叉引用。 */
+export function editorStorageRoots(identities: readonly ProjectModelTransferIdMapEntry[], primary: string): Map<string, string> {
+  const roots = new Map<string, string>(), logical = new Set<string>();
+  for (const entry of identities) if (entry.kind === 'storage-root') {
+    if (!entry.localId || !entry.sourceId || roots.has(entry.localId) || logical.has(entry.sourceId)) throw new Error('剪辑素材根身份不唯一');
+    roots.set(entry.localId, entry.sourceId);
+    logical.add(entry.sourceId);
+  }
+  if (!roots.has(primary)) throw new Error('剪辑素材缺少归档根映射');
+  return roots;
+}
 
 export function validateNativeVideoEditorRecord(record: VideoEditorProjectRecord, canvasId: string): void {
   if (!record || record.projectId !== canvasId || typeof record.nodeId !== 'string' || !record.nodeId
@@ -19,7 +32,10 @@ export function validateNativeVideoEditorRecord(record: VideoEditorProjectRecord
         || !['video', 'image', 'text'].includes(clip.kind) || !Number.isFinite(clip.timelineStart)
         || !Number.isFinite(clip.sourceIn) || !Number.isFinite(clip.sourceOut)) throw new Error('剪辑工程片段无效');
       const relative = clip.relativePath;
-      if (clip.filePath !== undefined || relative !== undefined && (typeof relative !== 'string' || safeExchangePath(relative) !== relative)
+      if (clip.filePath !== undefined || relative !== undefined && (typeof relative !== 'string'
+        || safeExchangePath(relative) !== relative || /^roots(?:\/|$)/i.test(relative))
+        || clip.storageRootRef !== undefined && (!relative || typeof clip.storageRootRef !== 'string'
+          || !/^r2-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(clip.storageRootRef))
         || typeof clip.sourceUrl === 'string' && (isTauriAssetUrl(clip.sourceUrl)
           || /^(?:\s*(?:data:|blob:|asset:|file:)|[a-z]:[\\/]|[\\/])/i.test(clip.sourceUrl))) {
         throw new Error('剪辑素材尚未转换为可持久化引用');

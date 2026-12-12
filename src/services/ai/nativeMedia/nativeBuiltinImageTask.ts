@@ -98,11 +98,12 @@ const pending = (operationId: string, cause?: unknown, retained = false): Error 
 };
 function delivered(operationId: string): never { const error = new Error('原媒体完整产物已保存并交付'); error.name = 'NativeMediaTaskDelivered'; Object.assign(error, { nativeOperationId: operationId }); throw error; }
 async function saveOutputs(record: NativeMediaTaskRecord, urls: readonly string[],
-  options: Pick<FileTransferOptions, 'signal' | 'assertCurrent' | 'mediaDownloadAccess'>): Promise<NativeMediaLocalOutput[]> {
+  options: Pick<FileTransferOptions, 'signal' | 'assertCurrent' | 'mediaDownloadAccess'>, taskId?: string): Promise<NativeMediaLocalOutput[]> {
   if (!urls.length || urls.length > 128 || urls.some((url) => typeof url !== 'string' || !url)) throw new Error('原作业未返回完整的有界产物集合');
   const outputs: NativeMediaLocalOutput[] = [];
   for (const url of urls) {
     outputs.push(await persistNativeMediaResult(url, record.canvasId, { category: record.category,
+      candidate: { record, taskId, ordinal: outputs.length },
       label: record.namedRootImageLabel || '原媒体产物', namedRootImage: Boolean(record.namedRootImageLabel),
       missingFileMessage: '原媒体产物尚未完整保存', ...options }));
   }
@@ -293,7 +294,7 @@ export async function resumeNativeBuiltinImageTask(operationId: string, signal?:
       }
       assertCurrent();
       const access = receipt.mode === 'ccc' ? createMediaDownloadAccess(record.providerConfigId, record.providerBase, { type: 'bearer' }) : undefined;
-      const outputs = await saveOutputs(record, urls, { signal, assertCurrent, mediaDownloadAccess: access });
+      const outputs = await saveOutputs(record, urls, { signal, assertCurrent, mediaDownloadAccess: access }, original.taskId);
       assertCurrent();
       ({ record, receipt } = await mutate(record, (_main, row) => { const task = row.tasks.find((item) => item.taskId === original.taskId); if (!task || task.state !== 'submitted') return fail(); task.state = 'completed'; task.outputs = outputs; }));
     }

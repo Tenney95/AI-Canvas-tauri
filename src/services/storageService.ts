@@ -403,7 +403,9 @@ async function serializeAssetReference<T extends AssetReferenceLike>(
       return retained;
     }
     // 外部选中的文件先复制入作品根，不能把原路径写进新模型或改变原资产索引。
-    const copied = await (await import('./fileService')).copyFileToProjectData(filePath, projectId, { throwOnError: true, redactErrors: true });
+    const copied = await (await import('./fileService')).copyFileToProjectData(filePath, projectId, {
+      throwOnError: true, redactErrors: true, reuseExistingProjectFile: true, deduplicateByContent: true,
+    });
     if (!copied) throw new Error('无法将外部素材复制到新项目');
     const updated = { ...data, filePath: copied.filePath, assetId: undefined, relativePath: undefined };
     for (const key of ASSET_REFERENCE_URL_KEYS) {
@@ -538,6 +540,14 @@ async function serializeProjectNodes(
       let rootRef = canvasDisplay ? readAssetRootRef(reference.storageRootRef) ?? sourceRoot : undefined;
       let directory = await directoryFor(rootRef);
       const filePath = reference.filePath ?? assetUrlToPath(reference.imageUrl || reference.videoUrl || reference.audioUrl || reference.url);
+      if (canvasDisplay && filePath && !reference.storageRootRef) {
+        const child = extractNativeSubrootPath(getRelativeAssetPath(filePath, context.projectDir));
+        if (child) {
+          directory = await canvasDisplay.resolve.directory(child.rootRef);
+          if (getRelativeAssetPath(filePath, directory) !== child.relativePath) throw new Error('素材路径与已登记子根不一致');
+          rootRef = child.rootRef;
+        }
+      }
       if (canvasDisplay && directory !== context.projectDir && filePath && getRelativeAssetPath(filePath, directory) === undefined) {
         // 新上传写入作品主根；已有根内相对引用不得改绑到主根中的同名文件。
         const primaryRelative = getRelativeAssetPath(filePath, context.projectDir);
@@ -663,7 +673,9 @@ async function serializeProjectNodes(
             data = { ...data, [field]: existingRelative, [relativeField]: existingRelative };
             continue;
           }
-          const copied = await (await import('./fileService')).copyFileToProjectData(overlayPath, context.projectId, { throwOnError: true, redactErrors: true });
+          const copied = await (await import('./fileService')).copyFileToProjectData(overlayPath, context.projectId, {
+            throwOnError: true, redactErrors: true, reuseExistingProjectFile: true, deduplicateByContent: true,
+          });
           if (!copied) throw new Error('无法将遮罩或标注素材复制到新项目');
           const copiedRel = getRelativeAssetPath(stripVerbatimPrefix(copied.filePath).replace(/\\/g, '/'), context.projectDir);
           if (!copiedRel || !nativePortablePath(copiedRel) || /^roots(?:\/|$)/i.test(copiedRel)) {

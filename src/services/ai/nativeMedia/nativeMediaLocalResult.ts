@@ -6,6 +6,9 @@ import { copyLocalFileStreamed, ensureProjectDataDir, getProjectDataDir, getRela
   type FileTransferOptions, type NativeMediaResultStaging } from '../../fileService';
 import { exists, lstat, mkdir, readDir, remove } from '@tauri-apps/plugin-fs';
 import { safeExchangePath } from '../../projectTransfer/projectExchangeDomain';
+import { resolveUniqueDestPath } from '../../fs/core';
+import { withOriginalRootLock } from '../../fs/managedOriginal';
+import { mediaFileAllocationKey, retiredMediaPaths } from '../../indexedDb/mediaRelocations';
 import { isNativeMediaContentPath, isNativeMediaLocalResultPath, isNativeNamedMediaResult } from './nativeMediaContentPath';
 
 type InspectRow = { path: string; bytes: number; sha256: string };
@@ -46,12 +49,17 @@ export async function isMissingNativeMediaLocalResult(canvasId: string, expected
 }
 
 export async function captureNativeMediaLocalResult(canvasId: string, filePath: string,
-  storage?: NativeMediaLocalResultStorage): Promise<NativeMediaLocalResult> {
+  storage?: NativeMediaLocalResultStorage, publicationKey?: string): Promise<NativeMediaLocalResult> {
   const root = await getProjectDataDir(canvasId), relativePath = root && getRelativeAssetPath(filePath, root);
   if (!root || !relativePath || safeExchangePath(relativePath) !== relativePath) throw new Error('同步结果尚未保存为原项目内容文件');
   const rows = await inspect(root, relativePath);
   if (!validInspection(rows, relativePath)) throw new Error('同步结果文件身份无法核验');
   const { bytes, sha256 } = rows[0];
+  if (publicationKey !== undefined) {
+    const expected = await namedCheckpoint(publicationKey);
+    if (!expected || expected.storage !== storage || expected.relativePath !== relativePath
+      || expected.bytes !== bytes || expected.sha256 !== sha256) throw new Error('原候选文件已变化，未绑定到原任务');
+  }
   if (isNativeMediaContentPath(relativePath, sha256)) return { relativePath, bytes, sha256 };
   if (storage !== undefined) {
     const file = { relativePath, bytes, sha256, storage };
@@ -112,6 +120,89 @@ export async function inspectStagedNativeMediaResult(stage: NativeMediaResultSta
 }
 
 const publications = new Map<string, Promise<NativeMediaLocalResult>>();
+
+// A crash between exclusive publication and the task receipt must not
+// allocate a second name. Reserve only relative paths and content proofs.
+async function namedCheckpoint(key: string, proposed?: NativeMediaLocalResult): Promise<NativeMediaLocalResult | undefined> {
+  const { openDB, STORE_METADATA } = await import('../../indexedDb/schema');
+  const db = await openDB();
+  const id = 'native-named-result-v1:' + key;
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_METADATA, proposed ? 'readwrite' : 'readonly', { durability: 'strict' });
+    const store = tx.objectStore(STORE_METADATA);
+    const read = store.get(id);
+    let value: NativeMediaLocalResult | undefined;
+    read.onsuccess = () => {
+      if (read.result === undefined) {
+        if (proposed) store.add({ id, file: proposed });
+        value = proposed;
+      } else if (!isNativeNamedMediaResult(read.result?.file)) {
+        tx.abort();
+      } else value = read.result.file;
+    };
+    tx.oncomplete = () => resolve(value);
+    tx.onabort = () => reject(new Error('原任务候选记录不可用', { cause: tx.error }));
+  });
+}
+
+/** Named results retain their display names and independent task identities. */
+export async function publishNamedNativeMediaOnce(
+  canvasId: string, key: string, options: FileTransferOptions,
+  download: (stage: NativeMediaResultStaging) => Promise<string>,
+): Promise<string> {
+  if (!/^[a-f0-9]{64}$/.test(key) || !!options.namedRootImage === !!options.namedRootVideo) {
+    throw new Error('原任务候选标识无效');
+  }
+  const storage = options.namedRootImage ? 'project-root-image-v1' : 'project-root-video-v1';
+  const root = await ensureProjectDataDir(canvasId, { throwOnError: true });
+  if (!root) throw new Error('原项目媒体目录不可用');
+  const check = async () => {
+    options.signal?.throwIfAborted();
+    await options.assertCurrent?.();
+    if (await getProjectDataDir(canvasId) !== root) throw new Error('生成产物项目目录已变化');
+  };
+  const verified = async (file: NativeMediaLocalResult): Promise<string | undefined> => {
+    if (file.storage !== storage || !isNativeNamedMediaResult(file)) throw new Error('候选存储位置已变化');
+    const path = joinPath(root, file.relativePath);
+    if ((await retiredMediaPaths()).has(mediaFileAllocationKey(path))) throw new Error('候选文件已迁移');
+    const rows = await inspect(root, file.relativePath);
+    await check();
+    if (rows.length === 0) return;
+    if (!validInspection(rows, file.relativePath) || rows[0].bytes !== file.bytes || rows[0].sha256 !== file.sha256) {
+      throw new Error('原候选文件已变化，未覆盖或重新下载');
+    }
+    return path;
+  };
+  await check();
+  const existing = await namedCheckpoint(key);
+  if (existing) {
+    const path = await verified(existing);
+    if (path) return path;
+  }
+  return withNativeMediaResultStaging(canvasId, async (stage) => {
+    const { relativePath, bytes, sha256 } = await inspectStagedNativeMediaResult(stage, await download(stage));
+    await check();
+    return withOriginalRootLock(root, async () => {
+      await check();
+      let file = existing ?? await namedCheckpoint(key);
+      if (!file) {
+        const path = await resolveUniqueDestPath(root, relativePath, true);
+        const proposed = { relativePath: stagedFileName(path, root), bytes, sha256, storage } as const;
+        if (!isNativeNamedMediaResult(proposed)) throw new Error('原任务候选文件名无效');
+        file = await namedCheckpoint(key, proposed);
+      }
+      if (!file || file.bytes !== bytes || file.sha256 !== sha256) throw new Error('重试的候选内容与原任务不一致');
+      const prior = await verified(file);
+      if (prior) return prior;
+      const destination = joinPath(root, file.relativePath);
+      await copyLocalFileStreamed(joinPath(stage.directory, relativePath), destination, {
+        signal: options.signal, assertCurrent: check, expectedContent: { bytes, sha256 },
+      });
+      notifyProjectDiskChanged();
+      return destination;
+    });
+  });
+}
 
 /** 流式独占保存摘要文件，同一内容的并发下载只复用已核验的产物。 */
 export async function publishStagedNativeMediaResult(stage: NativeMediaResultStaging, file: NativeMediaLocalResult,

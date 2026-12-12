@@ -251,20 +251,20 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
     const taskIds = Array.isArray(savedIds) ? savedIds : [record.remoteTaskId!];
     if (!taskIds.length || taskIds.length > 128 || taskIds[0] !== record.remoteTaskId
       || taskIds.some((id) => !isSafeNativeProtocolTaskId(id, [apiKey]))) throw new Error('原任务集合无效，未发起查询');
-    const results: Awaited<ReturnType<typeof query>>[] = [];
+    const results: { taskId: string; result: QueryResult }[] = [];
     let failedTasks = 0;
     for (const taskId of taskIds as string[]) {
       controller.signal.throwIfAborted(); assertCurrent(); remoteFailed = undefined;
-      try { results.push(await query(taskId)); }
+      try { results.push({ taskId, result: await query(taskId) }); }
       catch (error) { if (remoteFailed || error instanceof PollTaskFailedError) { failedTasks++; continue; } throw error; }
     }
     if (!results.length) { remoteFailed = 'failed'; throw new Error('原媒体任务均已确认失败'); }
     remoteFailed = undefined;
-    const urls = results.flatMap((result) => 'urls' in result ? result.urls : [result.url]);
-    const onlyResult = results[0];
-    const downloadAlternates = singleTaskVideoAlternates(taskIds.length, 'urls' in onlyResult ? onlyResult : undefined);
-    if (urls.length > 128) throw new Error('原媒体完整候选集合超过安全上限，未截断交付');
-    const first = results[0];
+    const candidates = results.flatMap(({ taskId, result }) => ('urls' in result ? result.urls : [result.url])
+      .map((url, ordinal) => ({ url, taskId, ordinal })));
+    if (candidates.length > 128) throw new Error('原媒体完整候选集合超过安全上限，未截断交付');
+    const first = results[0].result;
+    const downloadAlternates = singleTaskVideoAlternates(taskIds.length, 'urls' in first ? first : undefined);
     const completionTokens = 'completionTokens' in first && typeof first.completionTokens === 'number' ? first.completionTokens : undefined;
     assertCurrent();
     if (!await isNativeMediaLeaseCurrent(record)) throw new Error('原媒体租约已变化，结果已保留');
@@ -287,8 +287,9 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
       assertCurrent();
       if (!await isNativeMediaLeaseCurrent(record)) throw new Error('原媒体租约已变化，结果已保留');
     };
-    for (const url of urls) {
+    for (const { url, taskId, ordinal } of candidates) {
       files.push(await persistNativeMediaResult(url, record.canvasId, { category: record.category, label,
+        candidate: { record, taskId, ordinal },
         signal: controller.signal, assertCurrent: assertStorageCurrent, namedRootVideo: record.namedRootVideo,
         namedRootImage: Boolean(record.namedRootImageLabel), missingFileMessage: '原媒体文件未保存，结果已保留',
         ...(isVolcengine ? {} : { mediaDownloadAccess: withVideoDownloadAlternates(createMediaDownloadAccess(record.providerConfigId,

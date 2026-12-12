@@ -397,10 +397,10 @@ async function relocateGroupedFiles(projectId: string, projectDir: string, guard
         || /^(?:appdata|agent-private|plugin-private|blender-private|secrets)$/i.test(part))
         || (!folder && segments.length > 2)
         || (currentFolder === folder && !shared)) continue;
-      if (native && slot === null && isNativeLocalSourceImage(node.data)) {
-        // Only a direct action may grant custody of a proved bare source.
-        // Autosave/drag/failed proof cannot turn visual grouping into a copy.
-        keptUnverifiedImage = true;
+      if (native) {
+        // 只有上方核验了归属和跨画布引用的原图可以落盘搬移。
+        // 其他文件只改画布分组，保留路径和素材身份，不能退回旧项目的复制流程。
+        if (slot === null && isNativeLocalSourceImage(node.data)) keptUnverifiedImage = true;
         continue;
       }
       const moved = await moveFile(path, projectDir, folder, shared, inputsFresh);
@@ -409,18 +409,13 @@ async function relocateGroupedFiles(projectId: string, projectDir: string, guard
       const oldAssetUrl = await getAssetUrlFromPath(path);
       if (!inputsFresh()) return false;
       const move: MediaRelocation = { oldPath: path, newPath: moved.filePath, assetUrl: moved.assetUrl,
-        relativePath: moved.relativePath, projectId, ownerId: native || shared ? nodeId : undefined, oldAssetUrl };
-      if (native) {
-        // 副本只改当前画布的目标节点。旧库引用、历史和指向原件的素材身份继续有效。
-        set((state) => ({ nodes: state.nodes.map((item) => item.id === nodeId ? relocateMediaReferences(item, [move]) : item) }));
-      } else {
-        await persistMediaRelocation(move, shared ? nodeId : undefined);
-        if (!inputsFresh()) return false; // 已落盘的迁移留待下次打开项目恢复。
-        set((state) => shared ? relocateOwnedMediaReferences(state, move, nodeId) : relocateMediaReferences(state, [move]));
-      }
+        relativePath: moved.relativePath, projectId, ownerId: shared ? nodeId : undefined, oldAssetUrl };
+      await persistMediaRelocation(move, shared ? nodeId : undefined);
+      if (!inputsFresh()) return false; // 已落盘的迁移留待下次打开项目恢复。
+      set((state) => shared ? relocateOwnedMediaReferences(state, move, nodeId) : relocateMediaReferences(state, [move]));
       expectedSignature = groupFilesSignature(get());
       if (await get().saveCurrentProjectSilent() !== projectId || !inputsFresh()) return false;
-      if (!native && !await finish(move)) return false;
+      if (!await finish(move)) return false;
     }
   }
   if (keptUnverifiedImage && inputsFresh()) {

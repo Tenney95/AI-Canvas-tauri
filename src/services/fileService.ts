@@ -16,6 +16,7 @@ import { downloadGithubBytes, githubMirrorUrl } from './githubDownloadService';
 import { identifyAsset, getRelativeAssetPath } from './fs/assetIndex';
 import { readAssetTextFile } from './fs/assetTextFiles';
 import { canReuseProjectFile, type ProjectFileStaging } from './fs/projectFileStaging';
+import { originalDirectory, withManagedOriginal } from './fs/managedOriginal';
 import { walkDirectoryFiles, type AssetScanOptions } from './fs/assetLibrary';
 import { isNativeNamedImagePath, isNativeNamedVideoPath, isNativeProjectMediaContentPath } from './ai/nativeMedia/nativeMediaContentPath';
 import type { NativeMediaLocalResult } from '../types/media';
@@ -114,6 +115,8 @@ export interface FileTransferOptions {
   mediaDownloadAccess?: import('../types/aiTypes').MediaDownloadAccess;
   namedRootImage?: boolean;
   namedRootVideo?: boolean;
+  /** 由任务、画布、受管根与候选序号导出的摘要，不含媒体 URL。 */
+  nativePublicationKey?: string;
   nativeResultStaging?: NativeMediaResultStaging;
   /** 创作资产集中放到项目的 Library 文件夹。 */
   projectSubdirectory?: 'Library';
@@ -121,7 +124,7 @@ export interface FileTransferOptions {
   /** Agent/MCP 导入不把调用方的本地路径或原生错误写入控制台。 */
   redactErrors?: boolean;
   onProgress?: (progress: FileTransferProgress) => void;
-  /** 内嵌媒体按名称和内容摘要复用已有文件，供持久化迁移重试使用。 */
+  /** 原生作品的普通导入按受管根和内容复用。显式另存、导出和版本备份不传。 */
   deduplicateByContent?: boolean;
   /** MCP 创建分集素材节点时复用共享项目目录中的原文件，普通节点复制不启用。 */
   reuseExistingProjectFile?: boolean;
@@ -458,49 +461,60 @@ export async function copyFileToProjectData(
   sourcePath: string,
   projectId: string,
   options?: FileTransferOptions,
-): Promise<{ filePath: string; assetUrl: string; fileName: string } | null> {
+): Promise<{ filePath: string; assetUrl: string; fileName: string; reused?: true } | null> {
   if (!isTauriEnv()) return null;
   await options?.assertCurrent?.();
 
-  let dataDir = await ensureProjectDataDir(projectId);
+  const root = await ensureProjectDataDir(projectId);
   await options?.assertCurrent?.();
-  if (!dataDir) return null;
-  if (options?.projectSubdirectory) {
-    dataDir = joinPath(dataDir, options.projectSubdirectory);
-    await options.assertCurrent?.();
-    await mkdir(dataDir, { recursive: true });
-  }
-
+  if (!root) return null;
+  const managed = (options?.reuseExistingProjectFile || options?.deduplicateByContent) && getNativeProjectOwner(projectId);
   const fileName = sourcePath.split(/[/\\]/).pop() || 'file';
   let destPath: string;
+  let reused = false;
   try {
-    const relative = options?.reuseExistingProjectFile ? getRelativeAssetPath(sourcePath, dataDir) : undefined;
+    const relative = options?.reuseExistingProjectFile ? getRelativeAssetPath(sourcePath, root) : undefined;
+    const reuseRoot = relative && managed ? await originalDirectory(root, relative, managed) : root;
     const reuse = !!relative && relative.split('/').every((part) => !!part && !part.startsWith('.'));
+    const publish = async (expectedContent?: { bytes: number; sha256: string }) => {
+      const directory = options?.projectSubdirectory ? joinPath(root, options.projectSubdirectory) : root;
+      await options?.assertCurrent?.();
+      if (directory !== root) await mkdir(directory, { recursive: true });
+      const path = await resolveUniqueDestPath(directory, fileName, true);
+      const staging = options?.staging;
+      const writeNew = () => runNativeFileTransfer('copy_file_streamed', {
+        sourcePath, destinationPath: path, ...(expectedContent ? { expectedContent } : {}),
+      }, staging ? { ...options, assertCurrent: undefined } : options);
+      if (staging) {
+        await options?.assertCurrent?.();
+        await staging.write(path, writeNew);
+        await options?.assertCurrent?.();
+      } else await writeNew();
+      notifyProjectDiskChanged();
+      return path;
+    };
     if (reuse) {
       throwIfMediaReadAborted(options?.signal);
       if (!canReuseProjectFile(sourcePath, options?.staging)) throw new Error('素材正在导入，请稍后重试');
       if ((await retiredMediaPaths()).has(mediaFileAllocationKey(sourcePath))) {
-        throw new Error('素材路径已迁移，请刷新后重试');
+        if (!managed || reuseRoot !== root) throw new Error('素材路径已迁移，请刷新后重试');
+        const result = await withManagedOriginal({ ...options, root, projectId, source: sourcePath, fileName, scope: 'project' },
+          async () => { throw new Error('素材路径已迁移，请刷新后重试'); });
+        destPath = result.path;
+      } else {
+        const existing = await runNativeFileTransfer('copy_file_streamed', {
+          sourcePath, destinationPath: sourcePath, reuseRoot,
+        }, options);
+        destPath = stripVerbatimPrefix(existing.path);
       }
-      // 原生端以真实路径再次核对归属，不能仅凭字符串前缀绕过目录授权。
-      const existing = await runNativeFileTransfer('copy_file_streamed', {
-        sourcePath, destinationPath: sourcePath, reuseRoot: dataDir,
-      }, options);
-      destPath = stripVerbatimPrefix(existing.path);
-    } else {
-      destPath = await resolveUniqueDestPath(dataDir, fileName, true);
-      const staging = options?.staging;
-      const writeNew = () => runNativeFileTransfer('copy_file_streamed', { sourcePath, destinationPath: destPath },
-        staging ? { ...options, assertCurrent: undefined } : options);
-      if (staging) {
-        await options.assertCurrent?.();
-        await staging.write(destPath, writeNew);
-        await options.assertCurrent?.();
-      } else await writeNew();
-      notifyProjectDiskChanged();
-    }
+      reused = Boolean(managed);
+    } else if (managed) {
+      const result = await withManagedOriginal({ ...options, root, projectId, source: sourcePath, fileName, scope: 'project' }, publish);
+      destPath = result.path;
+      reused = result.reused;
+    } else destPath = await publish();
   } catch (err) {
-    if (options?.assertCurrent) throw err;
+    if (options?.assertCurrent || options?.throwOnError || managed) throw err;
     if (!options?.redactErrors) console.error('Failed to copy file to project data:', sourcePath, err);
     // Don't fallback to convertFileSrc on external paths — asset protocol won't serve them
     // Return null so caller can fallback to readFile → base64 in-memory loading
@@ -509,12 +523,21 @@ export async function copyFileToProjectData(
 
   const convertFileSrc = await getConvertFileSrc();
   const savedFileName = destPath.split(/[/\\]/).pop() || fileName;
-  if (!convertFileSrc) {
-    // If convertFileSrc unavailable, still return the path
-    return { filePath: destPath, assetUrl: '', fileName: savedFileName };
-  }
+  return { filePath: destPath, assetUrl: convertFileSrc?.(destPath) ?? '', fileName: savedFileName, ...(reused ? { reused: true } : {}) };
+}
 
-  return { filePath: destPath, assetUrl: convertFileSrc(destPath), fileName: savedFileName };
+type BytesOptions = Pick<FileTransferOptions, 'deduplicateByContent' | 'throwOnError' | 'assertCurrent' | 'staging'
+  | 'nativeResultStaging' | 'signal' | 'reuseExistingProjectFile'>;
+type StoredMedia = { filePath: string; assetUrl: string; reused?: true };
+
+async function storeBytes(projectId: string, root: string, name: string, data: Uint8Array, options: BytesOptions): Promise<StoredMedia> {
+  const managed = options.deduplicateByContent && !options.nativeResultStaging && getNativeProjectOwner(projectId);
+  const write = () => saveProjectBytes(root, name, data, !managed && options.deduplicateByContent, options.signal,
+    options.assertCurrent, options.staging, options.nativeResultStaging);
+  const { path, reused } = managed
+    ? await withManagedOriginal({ ...options, root, projectId, fileName: name, source: data, scope: 'project' }, write)
+    : { path: await write(), reused: false };
+  return { filePath: path, assetUrl: (await getConvertFileSrc())?.(path) ?? '', ...(reused ? { reused: true } : {}) };
 }
 
 /**
@@ -525,8 +548,8 @@ export async function saveDataUrlToProjectData(
   dataUrl: string,
   projectId: string,
   fileName: string,
-  options: Pick<FileTransferOptions, 'deduplicateByContent' | 'throwOnError' | 'assertCurrent' | 'staging' | 'nativeResultStaging'> = {},
-): Promise<{ filePath: string; assetUrl: string } | null> {
+  options: BytesOptions = {},
+): Promise<StoredMedia | null> {
   if (!isTauriEnv()) return null;
   await options.assertCurrent?.();
 
@@ -543,13 +566,7 @@ export async function saveDataUrlToProjectData(
       label: fileName,
     });
 
-    const destPath = await saveProjectBytes(dataDir, fileName, bytes, options.deduplicateByContent, undefined,
-      options.assertCurrent, options.staging, options.nativeResultStaging);
-
-    const convertFileSrc = await getConvertFileSrc();
-    const assetUrl = convertFileSrc ? convertFileSrc(destPath) : '';
-
-    return { filePath: destPath, assetUrl };
+    return await storeBytes(projectId, dataDir, fileName, bytes, options);
   } catch (err) {
     if (options.throwOnError) throw err;
     console.error('Failed to save data URL to project data:', fileName, err);
@@ -565,8 +582,8 @@ export async function saveBinaryToProjectData(
   data: Uint8Array,
   projectId: string,
   fileName: string,
-  options: Pick<FileTransferOptions, 'throwOnError' | 'assertCurrent' | 'staging' | 'nativeResultStaging'> = {},
-): Promise<{ filePath: string; assetUrl: string } | null> {
+  options: BytesOptions = {},
+): Promise<StoredMedia | null> {
   if (!isTauriEnv()) return null;
   await options.assertCurrent?.();
 
@@ -574,27 +591,13 @@ export async function saveBinaryToProjectData(
   await options.assertCurrent?.();
   if (!dataDir) return null;
 
-  let destPath: string;
   try {
-    if (options.staging || options.nativeResultStaging) {
-      destPath = await saveProjectBytes(dataDir, fileName, data, false, undefined, options.assertCurrent, options.staging, options.nativeResultStaging);
-    } else {
-      destPath = await resolveUniqueDestPath(dataDir, fileName, true);
-      await options.assertCurrent?.();
-      await writeFile(destPath, data, { createNew: true });
-      await options.assertCurrent?.();
-      notifyProjectDiskChanged();
-    }
+    return await storeBytes(projectId, dataDir, fileName, data, options);
   } catch (err) {
     if (options.throwOnError || options.assertCurrent) throw err;
     console.error('Failed to save binary to project data:', fileName, err);
     return null;
   }
-
-  const convertFileSrc = await getConvertFileSrc();
-  const assetUrl = convertFileSrc ? convertFileSrc(destPath) : '';
-
-  return { filePath: destPath, assetUrl };
 }
 
 /**
@@ -704,6 +707,7 @@ export function isTransientMediaUrl(url: string | undefined): boolean {
 }
 
 export interface PersistedProjectMedia {
+  reused?: true;
   filePath?: string;
   assetUrl?: string;
   /** GIF/SVG 原件的实际逻辑画布尺寸，不以请求尺寸覆盖。 */
@@ -871,11 +875,21 @@ export async function downloadUrlAndSave(
   fallbackPrefix: string,
   baseName?: string,
   options?: FileTransferOptions,
-): Promise<{ filePath: string; assetUrl: string; usedAlternate?: true } | null> {
+): Promise<(StoredMedia & { usedAlternate?: true }) | null> {
   if (!isTauriEnv()) return null;
   try {
     await options?.assertCurrent?.();
     throwIfMediaReadAborted(options?.signal);
+    if (options?.nativePublicationKey && !options.nativeResultStaging) {
+      const { publishNamedNativeMediaOnce } = await import('./ai/nativeMedia/nativeMediaLocalResult');
+      const filePath = await publishNamedNativeMediaOnce(projectId, options.nativePublicationKey, options, async (stage) => {
+        const staged = await downloadUrlAndSave(url, projectId, fallbackPrefix, baseName,
+          { ...options, throwOnError: true, nativeResultStaging: stage });
+        if (!staged?.filePath) throw new Error('本轮生成结果暂存失败');
+        return staged.filePath;
+      });
+      return { filePath, assetUrl: (await getConvertFileSrc())?.(filePath) ?? '', usedAlternate: true };
+    }
     if (isMediaDataUrl(url)) {
       const mime = /^data:([^;,]+)/i.exec(url)?.[1];
       const fileName = buildInlineMediaFileName(url, mime, fallbackPrefix, baseName, options?.namedRootImage);
@@ -899,18 +913,15 @@ export async function downloadUrlAndSave(
         const dataDir = await mediaWriteDirectory(projectId, options);
         if (!dataDir) return null;
         throwIfMediaReadAborted(options?.signal);
-        const destPath = await saveProjectBytes(dataDir, fileName, bytes, true, options.signal, options.assertCurrent,
-          options.staging, options.nativeResultStaging);
-        const convertFileSrc = await getConvertFileSrc();
-        return {
-          filePath: destPath,
-          assetUrl: convertFileSrc ? convertFileSrc(destPath) : '',
-        };
+        return await storeBytes(projectId, dataDir, fileName, bytes, options);
       }
       return await saveBinaryToProjectData(bytes, projectId, fileName, options);
     }
 
     const sourcePath = localMediaUrlToPath(url);
+    if (sourcePath && options?.reuseExistingProjectFile && !options.nativeResultStaging && getNativeProjectOwner(projectId)) {
+      return await copyFileToProjectData(sourcePath, projectId, options);
+    }
     if (!sourcePath && !isRemoteMediaUrl(url)) throw new Error('不支持的媒体地址');
     const downloadAccessService = !sourcePath && options?.mediaDownloadAccess
       ? await import('./ai/mediaDownloadAccess') : undefined;
@@ -1184,8 +1195,8 @@ export async function uploadSourceFileToProject(
   accept?: string,
   projectId?: string | null,
   projectSubdirectory?: 'Library',
-  options: Pick<FileTransferOptions, 'assertCurrent'> = {},
-): Promise<UploadResult & { filePath?: string } | null> {
+  options: Pick<FileTransferOptions, 'assertCurrent' | 'staging'> & { validateFileName?: (name: string) => void } = {},
+): Promise<UploadResult & { filePath?: string; reused?: true } | null> {
   try {
     await options.assertCurrent?.();
     if (isTauriEnv()) {
@@ -1207,6 +1218,7 @@ export async function uploadSourceFileToProject(
       await options.assertCurrent?.();
 
       const fileName = filePath.split(/[\\/]/).pop() || 'file';
+      options.validateFileName?.(fileName);
       if (projectSubdirectory && !/\.(png|jpe?g|webp|gif|bmp)$/i.test(fileName)) {
         throw new Error('请选择支持的图片文件');
       }
@@ -1222,10 +1234,13 @@ export async function uploadSourceFileToProject(
 
       // If projectId is provided, copy to project data dir
       if (projectId && projectId !== 'default') {
-        const result = await copyFileToProjectData(filePath, projectId, { projectSubdirectory, redactErrors: Boolean(projectSubdirectory), assertCurrent: options.assertCurrent });
+        const result = await copyFileToProjectData(filePath, projectId, { projectSubdirectory,
+          redactErrors: Boolean(projectSubdirectory), assertCurrent: options.assertCurrent, staging: options.staging,
+          ...(getNativeProjectOwner(projectId) ? { reuseExistingProjectFile: true, deduplicateByContent: true } : {}) });
         await options.assertCurrent?.();
         if (result && (!projectSubdirectory || result.assetUrl)) {
-          return { dataUrl: result.assetUrl, fileName: result.fileName, fileSize, filePath: result.filePath };
+          return { dataUrl: result.assetUrl, fileName: result.fileName, fileSize, filePath: result.filePath,
+            ...(result.reused ? { reused: true } : {}) };
         }
       }
 
@@ -1249,6 +1264,7 @@ export async function uploadSourceFileToProject(
     // Browser fallback
     const file = await browserOpenFile(accept || '*/*');
     if (!file) return null;
+    options.validateFileName?.(file.name);
 
     const mimeKind = inferMediaDataUrlKind(file.type);
     const kind = mimeKind === 'other' ? inferMediaDataUrlKind(file.name) : mimeKind;

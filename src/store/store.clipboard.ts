@@ -11,7 +11,7 @@ import { generateId, computeImageNodeDimensions, blobToDataUrl } from './store.u
 import { textNodeHeight } from '../utils/num';
 import * as fileService from '../services/fileService';
 import { copyNodeMedia, needsNodeMediaCopy, discardCopiedNodeMedia, snapshotShotlistBinding } from '../services/nodeMediaCopy';
-import { registerCanvasImport, isCanvasDerivationFresh, completeCanvasDerivation, canvasMediaImportsPaused,
+import { registerCanvasImport, registerCanvasDerivation, isCanvasDerivationFresh, completeCanvasDerivation, canvasMediaImportsPaused,
   trackCanvasMediaImport } from '../services/canvasDerivationGuard';
 import { AI_APP_COPY_MESSAGE, assertAiAppNodeInsertion, isAiAppNode } from '../services/aiApps/aiAppCreation';
 import { collectCanvasDescendantIds } from '../utils/canvasHierarchy';
@@ -20,7 +20,9 @@ import { FILE_EXT_IMAGE, FILE_EXT_VIDEO, FILE_EXT_AUDIO } from '../utils/sourceF
 import { appendExplicitGroupMembers, appendPreparedNodes, prepareDuplicateNodeData } from './nodes/nodeLifecycle';
 
 import type { CanvasContext } from '../types/project';
-import { getProjectDataDir, stripVerbatimPrefix } from '../services/fs/core';
+import { getNativeProjectOwner, getProjectDataDir, stripVerbatimPrefix } from '../services/fs/core';
+import { stageNativeTextSource } from '../services/nodeTextFilePersistence';
+import { nativeProjectImportOptions, type ProjectFileStaging } from '../services/fs/projectFileStaging';
 import { getRelativeAssetPath } from '../services/fs/assetIndex';
 import { readNativeProjectSelection } from '../services/indexedDb/nativeProjectRepository';
 import { mediaFileAllocationKey, prepareNamedImagePlacement } from '../services/indexedDb/mediaRelocations';
@@ -108,25 +110,31 @@ async function persistPastedMedia(
   fallbackExt: string,
   assertCurrent?: () => void,
   nativeClipboardContext?: CanvasContext,
+  staging?: ProjectFileStaging,
 ): Promise<PastedMedia> {
   assertCurrent?.();
   if (projectId) {
     try {
       const fileName = fileService.buildNodeFileName(label, extFromDataUrl(dataUrl, fallbackExt), 'paste');
       const imageContext = /^data:image\/(?:png|jpe?g|webp);/i.test(dataUrl) ? nativeClipboardContext : undefined;
-      const saved = assertCurrent || imageContext
+      const saved = assertCurrent || imageContext || staging
         ? await fileService.saveDataUrlToProjectData(dataUrl, projectId, fileName,
-          { assertCurrent, deduplicateByContent: false, throwOnError: true })
+          { assertCurrent, staging, deduplicateByContent: !!staging, reuseExistingProjectFile: !!staging, throwOnError: true })
         : await fileService.saveDataUrlToProjectData(dataUrl, projectId, fileName);
       assertCurrent?.();
       if (saved?.assetUrl) {
         const savedName = saved.filePath.replace(/\\/g, '/').split('/').pop() || fileName;
-        const clipboardProof = imageContext && await proveNativeClipboardImage(imageContext, saved.filePath, dataUrl, assertCurrent)
-          .catch(() => undefined);
+        // 复用原件不产生第二份所有权证明。旧归属和移动日志必须保留。
+        const clipboardProof = imageContext && !saved.reused ? await proveNativeClipboardImage(imageContext, saved.filePath, dataUrl, assertCurrent)
+          .catch(() => undefined) : undefined;
         assertCurrent?.();
         return { url: saved.assetUrl, filePath: saved.filePath, fileName: savedName, clipboardProof };
       }
-    } catch { /* 落盘失败 → 回退内存态 */ }
+      if (staging) throw new Error('无法读取文件');
+    } catch (error) {
+      // 原生导入失败时避免将同一内容再作为内嵌媒体发布，旧项目继续回退内存态。
+      if (staging) throw error;
+    }
   }
   assertCurrent?.();
   return { url: dataUrl };
@@ -138,6 +146,16 @@ const PASTED_MEDIA_URL_FIELD = {
   'ai-audio': 'audioUrl',
 } as const;
 const PASTED_AUDIO_DIMENSIONS = { nodeWidth: 260, nodeHeight: 140 };
+
+function createPastedTextNode(position: Node<BaseNodeData>['position'], text: string, fileName?: string,
+  filePath?: string): Node<BaseNodeData> {
+  const type = fileName?.toLowerCase().endsWith('.md') ? 'ai-markdown' : 'ai-text';
+  const lines = text.split('\n').length;
+  return { id: `node-${generateId()}`, type, position,
+    data: { label: fileName || '粘贴文本', type, role: 'source', output: text, status: 'success',
+      ...(fileName ? { fileName } : {}), ...(filePath ? { filePath } : {}), nodeWidth: 280,
+      nodeHeight: type === 'ai-markdown' ? textNodeHeight(lines, 160) : textNodeHeight(lines) } };
+}
 
 function createPastedMediaNode(
   id: string,
@@ -216,6 +234,8 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
     }
     const idMap = new Map(clipboard.nodes.map((node) => [node.id, `node-${generateId()}`]));
     const crossProject = clipboard.projectId !== get().currentProjectId;
+    // 画布之间要重映射节点和连线；文件由目标作品的原生根独立判定。
+    let staging: ProjectFileStaging | undefined;
     let copiedNodes = clipboard.nodes;
     if (mode === 'duplicate') {
       copiedNodes = copiedNodes.map((node) => {
@@ -233,6 +253,7 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
       const staged: { data: BaseNodeData; source: BaseNodeData }[] = [];
       let ready = false;
       try {
+        staging = nativeProjectImportOptions(guard.projectId)?.staging;
         const copiedSources = new Map<string, BaseNodeData>();
         const bindingIds = new Map(idMap);
         const shotlist = crossProject ? { copiedSources, targetId: (id: string) => {
@@ -244,7 +265,7 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
           ? [...copiedNodes].sort((a, b) => Number(!!a.data.shotlistRows?.length) - Number(!!b.data.shotlistRows?.length))
           : copiedNodes;
         for (const node of order) {
-          const data = needsNodeMediaCopy(node.data, crossProject) ? await copyNodeMedia(node.data, guard.projectId, shotlist) : node.data;
+          const data = needsNodeMediaCopy(node.data, crossProject) ? await copyNodeMedia(node.data, guard.projectId, shotlist, staging) : node.data;
           if (data !== node.data) staged.push({ data, source: node.data });
           if (!isCanvasDerivationFresh(guard, get())) { get().showToast('画布已变化，请重新粘贴'); return; }
           copiedSources.set(node.id, data);
@@ -256,7 +277,10 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
         return;
       } finally {
         completeCanvasDerivation(guard);
-        if (!ready) for (const item of staged) await discardCopiedNodeMedia(item.data, item.source);
+        if (!ready) {
+          await staging?.discard();
+          for (const item of staged) await discardCopiedNodeMedia(item.data, item.source);
+        }
       }
     }
     get().commitToHistory();
@@ -333,6 +357,7 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
       const groups = appendExplicitGroupMembers({ nodes, groups: [...state.groups, ...newGroups] }, newNodes);
       return { nodes, groups, edges: newEdges.length ? [...state.edges, ...newEdges] : state.edges };
     });
+    staging?.commit();
 
     get().commitToHistory();
     get().showToast(mode === 'duplicate' ? t('节点已创建副本') : t('已粘贴 {count} 个节点', { count: clipboard.nodes.length }));
@@ -349,6 +374,7 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
     const guard = registerCanvasImport(state);
     if (!guard) return;
     const projectId = guard.projectId !== 'default' ? guard.projectId : null;
+    const staging = nativeProjectImportOptions(projectId)?.staging;
     const isCurrent = () => get().projectWorkspaceView !== 'script' && !canvasMediaImportsPaused()
       && isCanvasDerivationFresh(guard, get());
     const assertCurrent = () => {
@@ -356,7 +382,7 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
     };
     const persist = (dataUrl: string, label: string, ext: string) =>
       persistPastedMedia(projectId, dataUrl, label, ext, assertCurrent,
-        guard.expectedContext?.modelGeneration === 1 ? guard.expectedContext : undefined);
+        guard.expectedContext?.modelGeneration === 1 ? guard.expectedContext : undefined, staging);
 
     const offsets = [
       { x: 0, y: 0 },
@@ -454,12 +480,24 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
             else if (FILE_EXT_VIDEO.includes(ext)) mediaType = 'video';
             else if (FILE_EXT_AUDIO.includes(ext)) mediaType = 'audio';
 
-            if (mediaType) {
+            const uriOffset = offsets[pastedCount] || { x: pastedCount * 40, y: pastedCount * 40 };
+            const uriNodePos = { x: position.x + uriOffset.x, y: position.y + uriOffset.y };
+            if (projectId && staging && (ext === 'md' || ext === 'txt')) {
+              const text = await stageNativeTextSource(projectId, filePath, staging, assertCurrent);
+              addPastedNode(createPastedTextNode(uriNodePos, text.output, text.fileName, text.filePath));
+              pastedCount++;
+            } else if (projectId && staging && mediaType) {
+              const saved = await fileService.copyFileToProjectData(filePath, projectId, {
+                staging, assertCurrent, deduplicateByContent: true, reuseExistingProjectFile: true, throwOnError: true,
+              });
+              if (!saved?.assetUrl) throw new Error('无法读取文件');
+              const dims = mediaType === 'image' ? await computeImageNodeDimensions(saved.assetUrl) : undefined;
+              addPastedNode(createPastedMediaNode(`node-${generateId()}`, `ai-${mediaType}`, uriNodePos,
+                saved.fileName, { url: saved.assetUrl, fileName: saved.fileName, filePath: saved.filePath }, dims));
+              pastedCount++;
+            } else if (mediaType) {
               const dataUrl = await fileService.readFileToDataUrl(filePath);
               if (dataUrl) {
-                const uriOffset = offsets[pastedCount] || { x: pastedCount * 40, y: pastedCount * 40 };
-                const uriNodePos = { x: position.x + uriOffset.x, y: position.y + uriOffset.y };
-
                 const srcName = filePath.split(/[\\/]/).pop() || '粘贴文件';
                 const baseLabel = srcName.replace(/\.[^.]+$/, '');
                 if (mediaType === 'image') {
@@ -483,16 +521,7 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
 
           if (!text.trim()) continue;
 
-          const lineCount = text.split('\n').length;
-          const estimatedHeight = textNodeHeight(lineCount);
-
-          const newNode: Node<BaseNodeData> = {
-            id: `node-${generateId()}`,
-            type: 'ai-text',
-            position: nodePos,
-            data: { label: '粘贴文本', type: 'ai-text', role: 'source', output: text, status: 'success', nodeWidth: 280, nodeHeight: estimatedHeight },
-          };
-          addPastedNode(newNode);
+          addPastedNode(createPastedTextNode(nodePos, text));
           pastedCount++;
         }
       }
@@ -501,13 +530,15 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
       if (staged.length > 0) {
         get().commitToHistory();
         get().addNodesTransient(staged);
+        staging?.commit();
         get().commitToHistory();
         get().showToast(t('已粘贴 {count} 个源节点', { count: pastedCount }));
       } else {
         get().showToast('剪贴板无可识别内容', 'error');
       }
     } catch (err: unknown) {
-      // 保存可能刚完成；不按绝对路径删除，遗留文件交给存储体检。
+      // 仅回收暂存中登记的新文件，复用路径在任何失败分支均保留。
+      await staging?.discard();
       if (!isCurrent()) return;
       const e = err as { name?: string };
       if (e?.name === 'NotAllowedError') {
@@ -543,58 +574,48 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
       get().addNodeTransient(node);
     };
 
-    // 粘贴媒体统一先落盘到项目目录（与上传一致），失败/浏览器环境回退 dataUrl
-    const addImageNode = async (dataUrl: string, idx: number) => {
+    const addMediaNode = async (kind: 'image' | 'video' | 'audio', dataUrl: string, idx: number) => {
+      const type = kind === 'image' ? 'ai-image' : kind === 'video' ? 'ai-video' : 'ai-audio';
+      const label = kind === 'image' ? '粘贴图像' : kind === 'video' ? '粘贴视频' : '粘贴音频';
+      const ext = kind === 'image' ? 'png' : kind === 'video' ? 'mp4' : 'mp3';
       const context = get().projectExecutionContext;
-      const clipboardContext = actionName === undefined && context?.kind === 'canvas' && context.modelGeneration === 1
-        && context.canvasId === currentProjectId ? context : undefined;
-      const verifyContext = clipboardContext ? () => {
-        if (!canAdd() || get().projectExecutionContext !== clipboardContext) throw new Error('原画布已变化');
+      const clipboardContext = kind === 'image' && actionName === undefined && context?.kind === 'canvas'
+        && context.modelGeneration === 1 && context.canvasId === currentProjectId ? context : undefined;
+      const staging = nativeProjectImportOptions(projectId)?.staging;
+      const guard = staging ? registerCanvasImport(get()) : undefined;
+      if (staging && !guard) return false;
+      const isCurrent = () => canAdd() && (!guard || isCanvasDerivationFresh(guard, get()))
+        && (!clipboardContext || get().projectExecutionContext === clipboardContext);
+      const verifyContext = guard || clipboardContext ? () => {
+        if (!isCurrent()) throw new Error('原画布已变化');
       } : undefined;
-      const media = await persistPastedMedia(projectId, dataUrl, '粘贴图像', 'png', verifyContext, clipboardContext);
-      const dims = await computeImageNodeDimensions(media.url);
-      addPastedNode(createPastedMediaNode(
-        `node-${generateId()}`, 'ai-image', { x: position.x + offsets[idx].x, y: position.y + offsets[idx].y },
-        '粘贴图像', media, dims,
-      ));
+      try {
+        const media = await persistPastedMedia(projectId, dataUrl, label, ext, verifyContext, clipboardContext, staging);
+        const dims = kind === 'image' ? await computeImageNodeDimensions(media.url) : undefined;
+        if (!isCurrent()) return false;
+        addPastedNode(createPastedMediaNode(
+          `node-${generateId()}`, type, { x: position.x + offsets[idx].x, y: position.y + offsets[idx].y },
+          label, media, dims,
+        ));
+        staging?.commit();
+        return true;
+      } catch (error) {
+        if (isCurrent() && actionName) throw error;
+        if (isCurrent()) get().showToast('无法读取文件', 'error');
+        return false;
+      } finally {
+        if (guard) completeCanvasDerivation(guard);
+        await staging?.discard();
+      }
     };
 
-    const addVideoNode = async (dataUrl: string, idx: number) => {
-      const media = await persistPastedMedia(projectId, dataUrl, '粘贴视频', 'mp4');
-      addPastedNode(createPastedMediaNode(
-        `node-${generateId()}`, 'ai-video', { x: position.x + offsets[idx].x, y: position.y + offsets[idx].y },
-        '粘贴视频', media,
-      ));
-    };
-
-    const addAudioNode = async (dataUrl: string, idx: number) => {
-      const media = await persistPastedMedia(projectId, dataUrl, '粘贴音频', 'mp3');
-      addPastedNode(createPastedMediaNode(
-        `node-${generateId()}`, 'ai-audio', { x: position.x + offsets[idx].x, y: position.y + offsets[idx].y },
-        '粘贴音频', media,
-      ));
-    };
-
-    const addTextNode = (text: string, idx: number, fileName?: string) => {
-      const lineCount = text.split('\n').length;
-      const estimatedHeight = fileName ? textNodeHeight(lineCount, 160) : textNodeHeight(lineCount);
-      const nodeType = fileName ? 'ai-markdown' : 'ai-text';
-      const newNode: Node<BaseNodeData> = {
-        id: `node-${generateId()}`,
-        type: nodeType,
-        position: { x: position.x + offsets[idx].x, y: position.y + offsets[idx].y },
-        data: { label: fileName || '粘贴文本', type: nodeType, role: 'source', output: text, status: 'success',
-          ...(fileName ? { fileName } : {}), nodeWidth: 280, nodeHeight: estimatedHeight },
-      };
-      addPastedNode(newNode);
-    };
-
-    const hasMarkdownFile = Array.from(dt.files || []).some((file) => (file as File).name.toLowerCase().endsWith('.md'));
-    const parseGuard = hasMarkdownFile ? registerCanvasImport(get()) : null;
-    if (hasMarkdownFile && !parseGuard) return;
+    const nativeProject = !!(projectId && getNativeProjectOwner(projectId));
+    const guardParsing = nativeProject || Array.from(dt.files || []).some((file) => (file as File).name.toLowerCase().endsWith('.md'));
+    const parseGuard = guardParsing ? registerCanvasImport(get()) : null;
+    if (guardParsing && !parseGuard) return;
     let parsedItems: ParsedDTItem[];
     try {
-      parsedItems = await trackCanvasMediaImport(currentProjectId, parseDataTransferItems(dt));
+      parsedItems = await trackCanvasMediaImport(currentProjectId, parseDataTransferItems(dt, nativeProject));
       if (parseGuard && !isCanvasDerivationFresh(parseGuard, get())) return;
     } finally {
       if (parseGuard) completeCanvasDerivation(parseGuard);
@@ -605,114 +626,92 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
       if (canvasMediaImportsPaused() || !canAdd() || pastedCount >= maxItems) break;
       const off = offsets[pastedCount] || { x: pastedCount * 40, y: pastedCount * 40 };
 
-      if (p.kind === 'file' && p.filePath && projectId) {
+      const nodePos = { x: position.x + off.x, y: position.y + off.y };
+      if (p.kind === 'document' && (p.filePath || p.file)) {
+        const guard = registerCanvasImport(get());
+        if (!guard) continue;
+        const staging = nativeProjectImportOptions(projectId)?.staging;
+        const fresh = () => canAdd() && isCanvasDerivationFresh(guard, get());
+        try {
+          if (projectId && staging) {
+            const source = await trackCanvasMediaImport(projectId, stageNativeTextSource(projectId, p.filePath ?? p.file!,
+              staging, () => { if (!fresh()) throw new Error('原画布已变化'); }));
+            if (!fresh()) continue;
+            addPastedNode(createPastedTextNode(nodePos, source.output, source.fileName, source.filePath));
+            staging.commit();
+          } else if (p.file && !nativeProject) {
+            const content = await p.file.text();
+            if (!fresh()) continue;
+            addPastedNode(createPastedTextNode(nodePos, content, p.file.name));
+          } else continue;
+          pastedCount++;
+        } catch {
+          if (staging && fresh()) get().showToast('无法读取文件', 'error');
+        } finally {
+          completeCanvasDerivation(guard);
+          if (staging) await staging.discard();
+        }
+      } else if (p.kind === 'file' && p.filePath && projectId) {
         // Try to copy file to project data dir via file path
         const filePath = p.filePath;
         const fileName = filePath.split(/[\\/]/).pop() || 'file';
         const extLower = fileName.split('.').pop()?.toLowerCase() || '';
 
-        if (FILE_EXT_IMAGE.includes(extLower)) {
-          const nodeId = `node-${generateId()}`;
-          const newNode: Node<BaseNodeData> = {
-            id: nodeId,
-            type: 'ai-image',
-            position: { x: position.x + off.x, y: position.y + off.y },
-            data: { label: fileName, type: 'ai-image', role: 'source', status: 'loading', nodeWidth: 280, nodeHeight: 160 },
-          };
-          addPastedNode(newNode);
-          pastedCount++;
-
-          // Copy file to project data dir asynchronously
-          void trackCanvasMediaImport(projectId, fileService.copyFileToProjectData(filePath, projectId).then(async (result) => {
-            if (result?.assetUrl) {
-              const dims = await computeImageNodeDimensions(result.assetUrl);
-              get().updateNodeDataTransient(nodeId, {
-                label: result.fileName, imageUrl: result.assetUrl, filePath: result.filePath,
-                fileName: result.fileName, status: 'success', ...dims,
-              });
-            } else {
-              // Fallback to in-memory data URL if copy fails
-              const dataUrl = await fileService.readFileToDataUrl(filePath);
-              if (dataUrl) {
-                const dims = await computeImageNodeDimensions(dataUrl);
-                const fileName = filePath.split(/[\\/]/).pop() || 'file';
-                get().updateNodeDataTransient(nodeId, {
-                  imageUrl: dataUrl, fileName, label: fileName, status: 'success', ...dims,
-                });
-              } else {
-                get().updateNodeDataTransient(nodeId, { status: 'error', error: '无法读取文件' });
-              }
-            }
-          }).catch((err) => {
-            get().updateNodeDataTransient(nodeId, { status: 'error', error: err instanceof Error ? err.message : '复制失败' });
-          }), nodeId);
-        } else {
-          const isVideo = FILE_EXT_VIDEO.includes(extLower);
-          if (!isVideo && !FILE_EXT_AUDIO.includes(extLower)) continue;
-          const type = isVideo ? 'ai-video' : 'ai-audio';
-          const nodeId = `node-${generateId()}`;
-          const newNode: Node<BaseNodeData> = {
-            id: nodeId, type,
-            position: { x: position.x + off.x, y: position.y + off.y },
-            data: {
-              label: fileName, type, role: 'source', status: 'loading',
-              ...(isVideo ? { nodeWidth: 280, nodeHeight: 160 } : PASTED_AUDIO_DIMENSIONS),
-            },
-          };
-          addPastedNode(newNode);
-          pastedCount++;
-
-          void trackCanvasMediaImport(projectId, fileService.copyFileToProjectData(filePath, projectId).then((result) => {
-            if (result?.assetUrl) {
-              get().updateNodeDataTransient(nodeId, {
-                label: result.fileName, [PASTED_MEDIA_URL_FIELD[type]]: result.assetUrl, filePath: result.filePath,
-                fileName: result.fileName, status: 'success',
-              });
-            } else {
-              get().updateNodeDataTransient(nodeId, { status: 'error', error: '无法读取文件' });
-            }
-          }).catch((err) => {
-            get().updateNodeDataTransient(nodeId, { status: 'error', error: err instanceof Error ? err.message : '复制失败' });
-          }), nodeId);
-        }
+        const type = FILE_EXT_IMAGE.includes(extLower) ? 'ai-image' : FILE_EXT_VIDEO.includes(extLower)
+          ? 'ai-video' : FILE_EXT_AUDIO.includes(extLower) ? 'ai-audio' : undefined;
+        if (!type) continue;
+        const nodeId = `node-${generateId()}`;
+        addPastedNode({
+          id: nodeId, type,
+          position: { x: position.x + off.x, y: position.y + off.y },
+          data: {
+            label: fileName, type, role: 'source', status: 'loading',
+            ...(type === 'ai-audio' ? PASTED_AUDIO_DIMENSIONS : { nodeWidth: 280, nodeHeight: 160 }),
+          },
+        });
+        pastedCount++;
+        const native = nativeProjectImportOptions(projectId);
+        const guard = native ? registerCanvasDerivation(get(), nodeId) : undefined;
+        if (native && !guard) continue;
+        const canWrite = () => isSameProject() && (!guard || isCanvasDerivationFresh(guard, get()));
+        const pending = trackCanvasMediaImport(projectId, (async () => {
+          try {
+            const saved = native
+              ? await fileService.copyFileToProjectData(filePath, projectId, { ...native, redactErrors: true, throwOnError: true })
+              : await fileService.copyFileToProjectData(filePath, projectId);
+            if (!canWrite()) return;
+            const url = saved?.assetUrl || (!native && type === 'ai-image' && await fileService.readFileToDataUrl(filePath));
+            if (!url) throw new Error('无法读取文件');
+            const dims = type === 'ai-image' ? await computeImageNodeDimensions(url) : undefined;
+            if (!canWrite()) return;
+            get().updateNodeDataTransient(nodeId, {
+              label: saved?.fileName ?? fileName, [PASTED_MEDIA_URL_FIELD[type]]: url, filePath: saved?.filePath,
+              fileName: saved?.fileName ?? fileName, status: 'success', ...dims,
+            });
+            native?.staging.commit();
+          } catch (err) {
+            if (canWrite()) get().updateNodeDataTransient(nodeId, {
+              status: 'error', error: err instanceof Error ? err.message : '复制失败',
+            });
+          } finally {
+            if (guard) completeCanvasDerivation(guard);
+            await native?.staging.discard();
+          }
+        })(), nodeId);
+        if (native) await pending;
       } else if (p.kind === 'file' && p.filePath) {
         // No projectId available — read into memory
         const dataUrl = await trackCanvasMediaImport(currentProjectId, fileService.readFileToDataUrl(p.filePath));
         if (dataUrl) {
           const ext = (p.filePath || '').split('.').pop()?.toLowerCase() || '';
-          if (FILE_EXT_IMAGE.includes(ext)) {
-            await trackCanvasMediaImport(currentProjectId, addImageNode(dataUrl, pastedCount));
-            pastedCount++;
-          } else if (FILE_EXT_VIDEO.includes(ext)) {
-            await trackCanvasMediaImport(currentProjectId, addVideoNode(dataUrl, pastedCount));
-            pastedCount++;
-          } else if (FILE_EXT_AUDIO.includes(ext)) {
-            await trackCanvasMediaImport(currentProjectId, addAudioNode(dataUrl, pastedCount));
-            pastedCount++;
-          }
+          const kind = FILE_EXT_IMAGE.includes(ext) ? 'image' : FILE_EXT_VIDEO.includes(ext) ? 'video'
+            : FILE_EXT_AUDIO.includes(ext) ? 'audio' : undefined;
+          if (kind && await trackCanvasMediaImport(currentProjectId, addMediaNode(kind, dataUrl, pastedCount))) pastedCount++;
         }
-      } else if (p.kind === 'markdown' && p.file) {
-        if (get().currentProjectId !== currentProjectId) break;
-        const guard = registerCanvasImport(get());
-        if (!guard) continue;
-        let content: string;
-        try {
-          content = await p.file.text();
-          if (!isCanvasDerivationFresh(guard, get())) continue;
-        } catch {
-          // 文件读取失败时不创建空节点。
-          continue;
-        } finally {
-          completeCanvasDerivation(guard);
-        }
-        addTextNode(content, pastedCount, p.file.name);
-        pastedCount++;
-      } else if (p.kind === 'image') {
-        // 浏览器复制的图像走此分支：先落盘再建节点，避免 base64 常驻节点数据
-        await trackCanvasMediaImport(currentProjectId, addImageNode(p.dataUrl!, pastedCount));
-        pastedCount++;
+      } else if (p.kind === 'image' || p.kind === 'video' || p.kind === 'audio') {
+        if (await trackCanvasMediaImport(currentProjectId, addMediaNode(p.kind, p.dataUrl!, pastedCount))) pastedCount++;
       } else if (p.kind === 'text') {
-        addTextNode(p.text!, pastedCount);
+        addPastedNode(createPastedTextNode(nodePos, p.text!));
         pastedCount++;
       }
     }
@@ -730,14 +729,14 @@ export const createClipboardSlice: StateCreator<AppState, [], [], ClipboardSlice
 // ---- helper: parse dataTransfer into structured items ----
 
 interface ParsedDTItem {
-  kind: 'text' | 'image' | 'file' | 'markdown';
+  kind: 'text' | 'image' | 'video' | 'audio' | 'file' | 'document';
   text?: string;
   dataUrl?: string;
   filePath?: string;
   file?: File;
 }
 
-async function parseDataTransferItems(dt: DataTransfer): Promise<ParsedDTItem[]> {
+async function parseDataTransferItems(dt: DataTransfer, native: boolean): Promise<ParsedDTItem[]> {
   const items: ParsedDTItem[] = [];
   const files = Array.from(dt.files || []);
   const rawItems = Array.from(dt.items || []);
@@ -745,8 +744,16 @@ async function parseDataTransferItems(dt: DataTransfer): Promise<ParsedDTItem[]>
   // Process files first
   for (const file of files) {
     const ext = file.name.split('.').pop()?.toLowerCase() || '';
-    if (ext === 'md') {
-      items.push({ kind: 'markdown', file });
+    const isDocument = ext === 'md' || native && ext === 'txt';
+    if (native && (file as PathBearingFile).path && rawItems.some((item) => item.kind === 'file')) {
+      const filePath = await getAsFileSystemHandle(dt, file);
+      if (filePath) {
+        items.push({ kind: isDocument ? 'document' : 'file', filePath });
+        continue;
+      }
+    }
+    if (isDocument) {
+      items.push({ kind: 'document', file });
       continue;
     }
     if (FILE_EXT_IMAGE.includes(ext)) {
@@ -758,25 +765,20 @@ async function parseDataTransferItems(dt: DataTransfer): Promise<ParsedDTItem[]>
         // 读取失败时继续走下面的路径探测与兜底
       }
     }
-    // Try to detect file path for Tauri drag-drop
-    try {
-      const dtItem = rawItems.find((ri) => ri.kind === 'file');
-      if (dtItem) {
-        const fileEntry = await getAsFileSystemHandle(dt);
-        if (fileEntry) {
-          items.push({ kind: 'file', filePath: fileEntry });
-          continue;
-        }
+    // 旧项目仍优先使用剪贴板图片字节，原生作品已在解码前检查过宿主路径。
+    if (!native && rawItems.some((item) => item.kind === 'file')) {
+      const filePath = await getAsFileSystemHandle(dt, file);
+      if (filePath) {
+        items.push({ kind: 'file', filePath });
+        continue;
       }
-    } catch {
-      // 非 Tauri 环境或无路径权限时忽略，改用 dataUrl 兜底
     }
     // Fallback: try reading as dataUrl
     try {
       const dataUrl = await blobToDataUrl(file);
-      if (FILE_EXT_IMAGE.includes(ext)) {
-        items.push({ kind: 'image', dataUrl });
-      }
+      const kind = FILE_EXT_IMAGE.includes(ext) ? 'image' : FILE_EXT_VIDEO.includes(ext) ? 'video'
+        : FILE_EXT_AUDIO.includes(ext) ? 'audio' : undefined;
+      if (kind) items.push({ kind, dataUrl });
     } catch {
       // 兜底也失败则跳过该文件
     }
@@ -788,7 +790,7 @@ async function parseDataTransferItems(dt: DataTransfer): Promise<ParsedDTItem[]>
     const uris = uriText.split('\n').filter((u) => u.trim().startsWith('file://'));
     for (const uri of uris) {
       const filePath = fileService.fileUriToPath(uri.trim());
-      items.push({ kind: 'file', filePath });
+      items.push({ kind: native && /\.(?:txt|md)$/i.test(filePath) ? 'document' : 'file', filePath });
     }
   }
 
@@ -803,7 +805,7 @@ async function parseDataTransferItems(dt: DataTransfer): Promise<ParsedDTItem[]>
     }
   }
 
-  if (dt.types.includes('text/plain')) {
+  if (dt.types.includes('text/plain') && !(native && items.some((item) => item.kind === 'document'))) {
     const text = dt.getData('text/plain');
     if (text.trim()) {
       items.push({ kind: 'text', text });
@@ -819,18 +821,12 @@ type FileSystemHandleCapableTransfer = DataTransfer & {
 };
 type PathBearingFile = File & { path?: string };
 
-async function getAsFileSystemHandle(dt: DataTransfer): Promise<string | null> {
+async function getAsFileSystemHandle(dt: DataTransfer, file: PathBearingFile): Promise<string | null> {
   try {
     const entries = await (dt as FileSystemHandleCapableTransfer).getAsFileSystemHandle?.();
     if (!entries) return null;
-    // For multiple items, just return the first path
-    const files = dt.files;
-    if (files.length > 0) {
-      // On Tauri/Windows, files may have a path property
-      const file = files[0] as PathBearingFile;
-      if (file.path) return file.path;
-    }
-    return null;
+    // 多文件必须读取当前项，不能把同批的所有节点都指向第一份文件。
+    return file.path || null;
   } catch {
     return null;
   }

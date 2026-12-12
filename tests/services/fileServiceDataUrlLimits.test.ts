@@ -40,6 +40,7 @@ vi.mock('../../src/services/fs/core', () => ({
   bytePartsToBase64Async: mocks.bytePartsToBase64Async,
   buildNodeFileName: vi.fn(),
   ensureProjectDataDir: mocks.ensureProjectDataDir,
+  getNativeProjectOwner: () => undefined,
   getConvertFileSrc: mocks.getConvertFileSrc,
   getFileCategory: vi.fn(),
   getMimeType: (ext: string) => ({

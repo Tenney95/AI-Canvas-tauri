@@ -9,7 +9,7 @@ vi.mock('../../src/services/fileService', () => ({
   saveBinaryToProjectData: mock.save,
   buildNodeFileName: (label: string | undefined, extension: string, fallback: string) => `${label || fallback}${extension}`,
 }));
-vi.mock('../../src/services/fs/core', () => ({ isTauriEnv: mock.desktop }));
+vi.mock('../../src/services/fs/core', () => ({ isTauriEnv: mock.desktop, getNativeProjectOwner: () => 'owner' }));
 
 import { persistMissingNodeTextFiles } from '../../src/services/nodeTextFilePersistence';
 
@@ -35,6 +35,17 @@ beforeEach(() => {
 });
 
 describe('missing node text files', () => {
+  it('相同正文交由项目原件保存服务按内容复用，节点各自绑定同一路径', async () => {
+    state.nodes = [node('甲', 'ai-markdown', '同一正文'), node('乙', 'ai-markdown', '同一正文')];
+    mock.save.mockResolvedValue({ filePath: 'D:/data/project/甲.md' });
+    expect(await sync()).toBe(true);
+    expect(mock.save.mock.calls.map((call) => call[3])).toEqual([
+      expect.objectContaining({ throwOnError: true, deduplicateByContent: true }),
+      expect.objectContaining({ throwOnError: true, deduplicateByContent: true }),
+    ]);
+    expect(state.nodes.map((item) => item.data.filePath)).toEqual(['D:/data/project/甲.md', 'D:/data/project/甲.md']);
+  });
+
   it('为已存在的 MCP 正文补 UTF-8 md/txt 文件和真实文件身份，不改内容或节点类型', async () => {
     state.nodes = [node('剧本', 'ai-markdown', '# 序章\n借过，有人回家。'),
       node('对白', 'ai-text', '保留中文和表情🙂'), node('原文', 'source-text', '源文本')];

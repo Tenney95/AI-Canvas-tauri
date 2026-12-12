@@ -354,7 +354,7 @@ export interface OrphanFileInfo {
 }
 
 export interface DuplicateFileGroup {
-  /** 同名同大小初筛后，用固定块 SHA-256 链确认内容相同。 */
+  /** 按大小初筛后，用固定块 SHA-256 链确认内容。异名组的键仅供展示。 */
   key: string;
   /** 重复文件列表 */
   files: Array<OrphanFileInfo & { referenced: boolean; canDelete: boolean }>;
@@ -524,7 +524,7 @@ function getFileCategoryName(fileName: string): string {
   return '其他';
 }
 
-/** 同名同大小只是候选；流式核对内容后，才显示为重复文件。 */
+/** 同大小只是候选。流式核对内容后显示重复文件，异名副本仅报告。 */
 async function scanDuplicateFiles(
   files: OrphanFileInfo[],
   references: Set<string>,
@@ -532,29 +532,28 @@ async function scanDuplicateFiles(
   signal?: AbortSignal,
 ): Promise<DuplicateFileGroup[]> {
   checkAbort(signal);
-  const candidates = new Map<string, OrphanFileInfo[]>();
+  const candidates = new Map<number, OrphanFileInfo[]>();
   for (const file of files) {
     checkAbort(signal);
     // 空文件不占空间，也不用为它读取内容摘要。
     if (!file.size) continue;
-    const key = `${file.size}|${file.name}`;
-    const group = candidates.get(key) ?? [];
+    const group = candidates.get(file.size) ?? [];
     group.push(file);
-    candidates.set(key, group);
+    candidates.set(file.size, group);
   }
 
   const duplicates: DuplicateFileGroup[] = [];
-  for (const [candidateKey, candidatesByName] of candidates) {
+  for (const [size, candidatesBySize] of candidates) {
     checkAbort(signal);
-    if (candidatesByName.length < 2) continue;
+    if (candidatesBySize.length < 2) continue;
     const byDigest = new Map<string, OrphanFileInfo[]>();
-    for (const file of candidatesByName) {
+    for (const file of candidatesBySize) {
       checkAbort(signal);
       try {
         // 复用固定块摘要，视频再大也不会整份装进内存。
         const content = await fingerprintAssetImage(file.path, signal);
         checkAbort(signal);
-        if (content.bytes !== file.size) { onIssue(file, 'changed'); continue; }
+        if (content.bytes !== file.size || !/^[a-f0-9]{64}$/.test(content.digest)) { onIssue(file, 'changed'); continue; }
         file.digest = content.digest;
         const group = byDigest.get(content.digest) ?? [];
         group.push(file);
@@ -568,10 +567,15 @@ async function scanDuplicateFiles(
       if (matching.length < 2) continue;
       const ordered = matching.map((file) => ({ ...file, referenced: isReferenced(file.path, references) }))
         .sort((left, right) => Number(right.referenced) - Number(left.referenced) || left.path.localeCompare(right.path));
+      const name = ordered[0].name;
+      const sameName = ordered.every((file) => file.name === name);
       const hasReferencedCopy = ordered.some((file) => file.referenced);
-      const groupFiles = ordered.map((file, index) => ({ ...file, canDelete: !file.referenced && (hasReferencedCopy || index > 0) }));
+      const groupFiles = ordered.map((file, index) => ({
+        ...file, canDelete: sameName && !file.referenced && (hasReferencedCopy || index > 0),
+      }));
       duplicates.push({
-        key: `${candidateKey}|${digest}`,
+        // 保留原有同名清理凭据格式，异名组无法通过删除前的凭据核验。
+        key: sameName ? `${size}|${name}|${digest}` : `report-only|${size}|${digest}`,
         files: groupFiles,
         reclaimableSize: groupFiles.reduce((sum, file) => sum + (file.canDelete ? file.size : 0), 0),
       });

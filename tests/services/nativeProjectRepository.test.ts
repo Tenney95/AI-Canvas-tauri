@@ -313,6 +313,41 @@ describe('独立新项目仓储', () => {
       .toThrow('invalid-head-reference');
   });
 
+  it('带子根原件的剪辑经归档、复制、提交后仅保留目标子根的引用', async () => {
+    const original = await createNativeProject({ name: '剪辑子根', projectId: id('p2', '1'), canvasId: id('c2', '2') }, { factory });
+    const child = 'r2-' + id('p2', '3').slice(3), target = id('p2', '4'), canvasId = id('c2', '5');
+    original.project.storageBindings.push({ rootRef: child, folderName: original.project.dataFolder + '/roots/' + child,
+      source: 'project-managed', sourceRecordIds: [] });
+    const nonce = process.env.CANVAS_VERIFY_NONCE ?? 'clip';
+    const source = id('c2', '2'), relativePath = 'assets/' + nonce + '.mp4';
+    const capture: ProjectModelTransferCapture = { schemaVersion: 1, generation: 1, sessionId: 'native-project', sessionRevision: 0,
+      sourceToken: 'a'.repeat(64), includesHistory: false, aggregate: { ...original, previews: [], bindings: [] }, exchange: null,
+      history: [], historyBindings: [], editorRecords: [{ id: source + '::node', projectId: source, nodeId: 'node', name: '剪辑',
+        schemaVersion: 1, createdAt: 1, updatedAt: 1, tracks: [{ id: 'track', name: '视频', kind: 'video', clips: [{
+          id: 'clip', kind: 'video', fileName: 'clip.mp4', relativePath, storageRootRef: child, timelineStart: 0, sourceIn: 0, sourceOut: 1,
+        }] }] }] };
+    const prepared = await prepareProjectModelArchiveCapture(capture, [{ rootRef: child, path: relativePath, bytes: 7, sha256: 'b'.repeat(64) }]);
+    let rootIndex = 5;
+    const material = await materializeProjectModelArchiveBusiness(prepared.payload, prepared.snapshot, null, target, 'import-child', undefined,
+      { folderName: 'project-' + target, allocateId: (kind) => kind === 'canvas' ? canvasId : 'r2-' + id('p2', String(++rootIndex)).slice(3) });
+    const exchange: ProjectModelTransferExchange = { ...prepared.exchange, identities: material.identities, fileBindings: material.fileBindings };
+    const { materializeArchiveVideoEditorProjects } = await import('../../src/services/videoEditorArchive');
+    const editors = materializeArchiveVideoEditorProjects(prepared.payload.videoEditor, material.identities, material.fileBindings);
+    expect(material.media).toHaveLength(1);
+    expect(material.media[0].rootRef).not.toBe(material.aggregate.project.storageRootRef);
+    expect(editors[0].tracks[0].clips[0]).toMatchObject({ storageRootRef: material.media[0].rootRef, relativePath: material.media[0].relativePath });
+    let journal = await prepareNativeProjectImport({ operationId: 'import-child', mode: 'import-new', packageDigest: 'a'.repeat(64),
+      intentDigest: 'b'.repeat(64), targetProjectId: target, expected: null, next: material.aggregate, exchange, idMap: material.identities,
+      history: [], media: material.media, editorRecords: editors }, { factory });
+    journal = await advanceNativeProjectImport(journal.operationId, journal.sequence, 'media_publishing', undefined, { factory });
+    journal = await advanceNativeProjectImport(journal.operationId, journal.sequence, 'media_ready', 'media_v1_import-child', { factory });
+    await commitNativeProjectImport(journal.operationId, journal.sequence, { factory });
+    const saved = await listNativeVideoEditorProjectsForProject(target, { factory });
+    expect(saved).toEqual(editors);
+    expect(saved[0].tracks[0].clips[0].relativePath).toContain(nonce + '.mp4');
+    if (process.env.CANVAS_VERIFY_NONCE) console.info('EDITOR_JOURNAL', saved[0].tracks[0].clips[0].relativePath);
+  });
+
   it('新副本的操作先落 journal，再原子提交聚合和交换状态', async () => {
     const original = await createNativeProject({ name: '源作品', projectId: id('p2', '1'), canvasId: id('c2', '2') }, { factory });
     const capture: ProjectModelTransferCapture = { schemaVersion: 1, generation: 1, sessionId: 'native-project', sessionRevision: 0,

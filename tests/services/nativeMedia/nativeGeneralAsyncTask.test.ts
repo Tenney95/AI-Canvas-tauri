@@ -6,7 +6,8 @@ import type { CanvasContext } from '../../../src/types/project';
 import type { NativeMediaSubmissionPreparation } from '../../../src/types/media';
 import type { GeneralModelConfig } from '../../../src/types';
 import { createNativeProject, readNativeProjectCapture, saveNativeProjectView } from '../../../src/services/indexedDb/nativeProjectRepository';
-import { listNativeMediaTasks } from '../../../src/services/indexedDb/nativeMediaTaskRepository';
+import { listNativeMediaTasks, prepareNativeMediaTask, recordNativeMediaSubmission } from '../../../src/services/indexedDb/nativeMediaTaskRepository';
+import { PollTaskFailedError } from '../../../src/services/pollTask';
 import { runConfiguredModelProtocol } from '../../../src/services/ai/modelProtocolRuntime';
 import { nativeMediaProtocolRequestDigest } from '../../../src/services/ai/nativeMedia/nativeModelProtocolTask';
 import { buildGoogleImageParts } from '../../../src/services/ai/imageModelTemplates';
@@ -254,6 +255,40 @@ it('正常提交在POST前已有未知意图，所有原task和候选保存后�
   expect(record.pollContext).toEqual({ taskIds: ['task-a', 'task-b'] }); expect(record.localResults).toHaveLength(2);
   expect(record.completion).toEqual({ taskCount: 2, failedTasks: 0 }); expect(driver.deliver).toHaveBeenCalledWith(record.operationId, expect.any(AbortSignal));
   expect(driver.fetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+});
+it.each(['general', 'apimart'])('%s 续查前一个任务失败时，后一个任务的各候选继续使用原回执', async (provider) => {
+  const { context, input } = await fixture('video');
+  const urls = ['https://cdn.example/a.mp4', 'https://cdn.example/b.mp4', 'https://cdn.example/c.mp4'];
+  const taskIds = ['task-a', 'task-b'];
+  const query = provider === 'general'
+    ? vi.spyOn(await import('../../../src/services/ai/asyncMediaResult'), 'queryCompatibleMediaTask')
+    : vi.spyOn(await import('../../../src/services/ai/apimartVideoResult'), 'queryApimartVideoResult');
+  query.mockResolvedValueOnce(urls.slice(0, 1)).mockResolvedValueOnce(urls.slice(1))
+    .mockRejectedValueOnce(new PollTaskFailedError()).mockResolvedValueOnce(urls.slice(1));
+  driver.save.mockImplementation(async (url: string) => {
+    if (driver.save.mock.calls.length === 3) throw new Error('本机写入中断');
+    return { filePath: `/isolated/${createHash('sha256').update(url).digest('hex')}.mp4` };
+  });
+  if (provider === 'general') {
+    driver.fetch.mockResolvedValueOnce(Response.json({ data: taskIds.map((task_id) => ({ task_id })) }));
+    await expect(executeNativeGeneralAsyncTask(input)).rejects.toMatchObject({ name: 'NativeMediaTaskPending' });
+    const [record] = await listNativeMediaTasks(context.projectId);
+    await resumeNativeGeneralAsyncTask(record.operationId);
+  } else {
+    driver.state.config = { providers: { apimart: { apiKey: input.apiKey, baseUrl: input.baseUrl } } };
+    driver.state.commitNativeMediaResult = vi.fn();
+    const { resumeNativeVolcengineTask } = await vi.importActual<typeof import('../../../src/services/ai/nativeMedia/nativeVolcengineRecovery')>('../../../src/services/ai/nativeMedia/nativeVolcengineRecovery');
+    const record = await prepareNativeMediaTask({ context, operationId: crypto.randomUUID(), nodeId: input.nodeId,
+      providerConfigId: 'apimart', providerBase: input.baseUrl, inputFingerprint: 'a'.repeat(64), sourceCanvasRevision: context.canvasRevision, category: 'video' });
+    await recordNativeMediaSubmission(record.operationId, record.lease, { taskId: taskIds[0], pollContext: { taskIds } });
+    await expect(resumeNativeVolcengineTask(record.operationId)).rejects.toThrow('本机写入中断');
+    await resumeNativeVolcengineTask(record.operationId);
+  }
+  expect(driver.save.mock.calls.map(([url]) => url)).toEqual([...urls, ...urls.slice(1)]);
+  const keys = driver.save.mock.calls.map(([, , , , options]) => options.nativePublicationKey);
+  expect(keys.every((key) => /^[a-f0-9]{64}$/.test(key))).toBe(true);
+  expect(new Set(keys).size).toBe(3);
+  expect(keys.slice(3)).toEqual(keys.slice(1, 3));
 });
 it('原生视频查询超时后只用原连接和原 ID 续查，无第二次 POST', async () => {
   const { context, input } = await fixture('video');

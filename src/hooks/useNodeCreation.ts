@@ -9,6 +9,8 @@ import { useReactFlow } from '@xyflow/react';
 import type { Node as RFNode } from '@xyflow/react';
 import { useAppStore, generateId, computeImageNodeDimensions } from '../store/useAppStore';
 import { arrayBufferToBase64, copyFileToProjectData, readBinaryFile } from '../services/fileService';
+import { nativeProjectImportOptions } from '../services/fs/projectFileStaging';
+import { stageNativeTextSource } from '../services/nodeTextFilePersistence';
 import type { BaseNodeData } from '../types';
 import { isExternalDropCaptured } from '../utils/dropCapture';
 import { nativeDropClientPosition } from '../utils/nativeDropPosition';
@@ -228,8 +230,9 @@ export function useNodeCreation() {
           const importGuard = registerCanvasImport(useAppStore.getState());
           if (!importGuard) break;
           const isFresh = () => canAdd() && isCanvasDerivationFresh(importGuard, useAppStore.getState());
+          const projectId = store.currentProjectId;
+          const textStaging = cat === 'text' ? nativeProjectImportOptions(projectId)?.staging : undefined;
           try {
-            const projectId = store.currentProjectId;
             if (cat !== 'text' && projectId && projectId !== 'default') {
               // 立即显示占位节点；后台复制只允许回写原项目、原节点与原 revision。
               const nodeId = `node-${generateId()}`;
@@ -244,13 +247,17 @@ export function useNodeCreation() {
               count++;
               const guard = registerCanvasDerivation(useAppStore.getState(), nodeId);
               if (!guard) continue;
-              void trackCanvasMediaImport(projectId, (async () => {
+              const native = nativeProjectImportOptions(projectId);
+              const pending = trackCanvasMediaImport(projectId, (async () => {
                 const canWrite = () => isCanvasDerivationFresh(guard, useAppStore.getState());
                 try {
-                  const result = await copyFileToProjectData(fp, projectId);
+                  const result = native
+                    ? await copyFileToProjectData(fp, projectId, { ...native, redactErrors: true, throwOnError: true })
+                    : await copyFileToProjectData(fp, projectId);
                   if (!canWrite()) return;
                   let url = result?.assetUrl;
                   if (!url) {
+                    if (native) throw new Error('无法读取文件');
                     const content = await readBinaryFile(fp);
                     if (!canWrite()) return;
                     url = `data:${MIME_MAP[ext] || 'application/octet-stream'};base64,${arrayBufferToBase64(content.buffer)}`;
@@ -261,31 +268,41 @@ export function useNodeCreation() {
                     [field]: url, status: 'success', ...dims,
                     ...(result?.assetUrl ? { label: result.fileName, filePath: result.filePath, fileName: result.fileName } : {}),
                   });
+                  native?.staging.commit();
                   recordSuccessfulDrop(fp, nodeId, projectId);
                 } catch (err) {
                   if (canWrite()) useAppStore.getState().updateNodeDataTransient(nodeId, {
                     status: 'error', error: err instanceof Error ? err.message : '拷贝失败',
                   });
-                } finally { completeCanvasDerivation(guard); }
+                } finally {
+                  completeCanvasDerivation(guard);
+                  await native?.staging.discard();
+                }
               })(), nodeId);
+              // 第一项可能已落盘但仍在测量尺寸。同批后续项待节点发布后再查重。
+              if (native) await pending;
               continue;
             }
 
-            const content = await readBinaryFile(fp);
-            if (!isFresh()) break;
             if (cat === 'text') {
               const isMarkdown = ext === 'md';
-              const text = new TextDecoder('utf-8').decode(content);
+              const source = projectId && textStaging ? await stageNativeTextSource(projectId, fp, textStaging,
+                () => { if (!isFresh()) throw new Error('原画布已变化'); }) : undefined;
+              const text = source?.output ?? new TextDecoder().decode(await readBinaryFile(fp));
+              if (!isFresh()) break;
               if (!isMarkdown && !text.trim()) continue;
               const lines = text.split('\n').length;
               const nodeType = isMarkdown ? 'ai-markdown' : 'ai-text';
               store.addNode({
                 id: `node-${generateId()}`, type: nodeType,
                 position: { x: flowPos.x + offX, y: flowPos.y + offY },
-                data: { label: fileName, type: nodeType, role: 'source', output: text, status: 'success', fileName,
+                data: { label: fileName, type: nodeType, role: 'source', output: text, status: 'success', fileName, ...source,
                   nodeWidth: 280, nodeHeight: isMarkdown ? textNodeHeight(lines, 160) : textNodeHeight(lines) },
               });
+              textStaging?.commit();
             } else {
+              const content = await readBinaryFile(fp);
+              if (!isFresh()) break;
               const dataUrl = `data:${MIME_MAP[ext] || 'application/octet-stream'};base64,${arrayBufferToBase64(content.buffer)}`;
               const dims = cat === 'image' ? await computeImageNodeDimensions(dataUrl)
                 : { nodeWidth: cat === 'audio' ? 260 : 280, nodeHeight: cat === 'audio' ? 140 : 160 };
@@ -302,7 +319,10 @@ export function useNodeCreation() {
             count++;
           } catch {
             if (isFresh()) store.showToast(t('文件读取失败'), 'error');
-          } finally { completeCanvasDerivation(importGuard); }
+          } finally {
+            completeCanvasDerivation(importGuard);
+            if (textStaging) await textStaging.discard();
+          }
         }
 
         if (count > 0 && canAdd()) store.showToast(t('已拖入 {count} 个源节点', { count }));

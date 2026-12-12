@@ -55,6 +55,7 @@ export function registerCanvasDeletionTests({ fileMocks, nodeExitMocks, node, gr
     await expect(useAppStore.getState().undo()).resolves.toBe(true);
     expect(staged).toHaveBeenCalledTimes(1);
     expect(restored).toHaveBeenCalledTimes(1);
+    expect(restored).toHaveBeenCalledWith(expect.any(Function), delivered.data.artifactId, expect.any(Function), 'ready.png');
     expect(useAppStore.getState().nodes[0].data.artifactId).toBe(delivered.data.artifactId);
     await expect(useAppStore.getState().redo()).resolves.toBe(true);
     expect(staged).toHaveBeenCalledTimes(2);

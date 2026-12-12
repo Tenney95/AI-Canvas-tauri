@@ -100,6 +100,8 @@ export interface VideoEditorClip {
   filePath?: string;
   /** 新项目持久化时以作品素材根为基准，避免把本机路径写入工程。 */
   relativePath?: string;
+  /** 已登记子根的身份，无此字段的旧片段与主根片段沿用作品主根。 */
+  storageRootRef?: string;
   /** 稳定资产身份，filePath 仅表示当前位置 */
   assetId?: string;
   /** 无本地文件时的回退播放地址（例如尚未落盘的远端结果） */

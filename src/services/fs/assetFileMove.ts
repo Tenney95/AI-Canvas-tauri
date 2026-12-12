@@ -11,6 +11,7 @@ import { decodeDataUrlBytesAsync, MEDIA_DATA_URL_BYTE_LIMITS, sha256BytesHex } f
 import { assetMoveSourceStamp, getGlobalFilesDir, resolveAssetFolderDirectory, type AssetFolderSelection } from './assetLibrary';
 import { getRelativeAssetPath, identifyAsset } from './assetIndex';
 import { getAssetUrlFromPath, notifyProjectDiskChanged, stripVerbatimPrefix, type AssetFileEntry } from './core';
+import { withManagedOriginal } from './managedOriginal';
 
 const activeMoves = new Set<string>();
 const normalize = (path: string) => stripVerbatimPrefix(path).replace(/\\/g, '/').replace(/\/+$/, '');
@@ -121,10 +122,14 @@ async function moveAssetFileToFolder(
   return { path: move.newPath, moved: true };
 }
 
-async function publishMoveCopy(assetId: string, source: string, directory: string, options?: FileTransferOptions) {
+async function reservedMoveNames(directory: string) {
   const targets = await pendingAssetMoveTargets();
   const directoryKey = mediaFileAllocationKey(directory).replace(/\/+$/, '');
-  const reservedNames = [...targets].filter((path) => parent(path) === directoryKey).map((path) => path.split('/').at(-1)!);
+  return [...targets].filter((path) => parent(path) === directoryKey).map((path) => path.split('/').at(-1)!);
+}
+
+async function publishMoveCopy(assetId: string, source: string, directory: string, options?: FileTransferOptions) {
+  const reservedNames = await reservedMoveNames(directory);
   const plan = async (replace?: AssetFileCopyResult) => {
     const proposed = await copyAssetFileToFolder(source, directory, options, { kind: 'plan', reservedNames });
     checkCancelled(options?.signal);
@@ -160,7 +165,16 @@ export async function importAssetFilesToFolder(paths: readonly string[], selecti
   let completed = 0;
   for (const path of [...new Set(paths)]) {
     checkCancelled(options?.signal);
-    const copy = await copyAssetFileToFolder(path, destination.directory, options);
+    const copy = destination.source === 'global'
+      ? await withManagedOriginal({ root: destination.rootPath, source: path, fileName: normalize(path).split('/').pop() || 'file',
+        scope: 'global', signal: options?.signal, assertCurrent: options?.assertCurrent },
+      async ({ bytes, sha256 }) => {
+        const reservedNames = await reservedMoveNames(destination.directory);
+        const plan = await copyAssetFileToFolder(path, destination.directory, options, { kind: 'plan', reservedNames });
+        if (plan.totalBytes !== bytes || plan.digest !== sha256) throw new Error('源文件已变化，请重新导入');
+        return (await copyAssetFileToFolder(path, destination.directory, options, { kind: 'publish', copy: plan, resume: false })).path;
+      })
+      : await copyAssetFileToFolder(path, destination.directory, options);
     await identifyAsset(copy.path, { rootPath: destination.rootPath, source: destination.source });
     completed++;
     notifyProjectDiskChanged();

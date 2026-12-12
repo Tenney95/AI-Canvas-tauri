@@ -99,6 +99,7 @@ export async function resumeNativeApimartImageBatch(operationId: string, externa
           for (const [ordinal, url] of urls.entries()) {
             await assertStorageCurrent();
             const { category: _category, ...file } = await persistNativeMediaResult(url, record.canvasId, { ...transfer, category: 'image',
+              candidate: { record, taskId, ordinal },
               label: record.namedRootImageLabel || `原批次 ${ordinal + 1}`, namedRootImage: Boolean(record.namedRootImageLabel),
               missingFileMessage: '候选未完整保存，原task可继续查询' });
             files.push(file);

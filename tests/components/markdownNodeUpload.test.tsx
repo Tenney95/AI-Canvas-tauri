@@ -12,6 +12,8 @@ const driver = vi.hoisted(() => ({
     currentProjectId: 'p' as string | null, projectLoadStatus: 'ready', switchingProjectName: null as string | null,
     isCreatingProject: false, isReturningToStartPage: false,
     selectedNodeIds: ['md'],
+    history: [] as { nodes: { id: string; data: BaseNodeData }[] }[],
+    clipboard: undefined as { nodes: { id: string; data: BaseNodeData }[]; projectId: string } | undefined,
     nodes: [] as Array<{ id: string; data: BaseNodeData }>,
     getCurrentRevision: vi.fn(() => 0), updateNodeData: vi.fn(), updateNodeDataTransient: vi.fn(),
     commitToHistory: vi.fn(), showToast: vi.fn(),
@@ -51,6 +53,9 @@ vi.mock('../../src/store/useAppStore', () => ({ useAppStore: Object.assign(
   (select: (state: typeof driver.state) => unknown) => select(driver.state),
   { getState: () => driver.state },
 ) }));
+vi.mock('@tauri-apps/api/core', async (original) => ({
+  ...await original<typeof import('@tauri-apps/api/core')>(), invoke: vi.fn(),
+}));
 vi.mock('../../src/services/fileService', () => ({
   uploadSourceFileToProject: driver.upload, readAssetTextFile: driver.read, saveAssetTextFile: driver.save,
   saveBinaryToProjectData: driver.binary, isFileMissing: driver.missing,
@@ -73,6 +78,8 @@ vi.mock('../../src/utils/renderMarkdown', () => ({ renderMarkdown: (content: str
 import MarkdownNode from '../../src/components/nodes/MarkdownNode';
 import { NodeBodyPreview } from '../../src/components/nodes/shared/NodeBodyMentionEditor';
 import { cancelProjectCanvasDerivations } from '../../src/services/canvasDerivationGuard';
+import * as core from '../../src/services/fs/core';
+import * as nativeProject from '../../src/services/indexedDb/nativeProjectRepository';
 
 type Element = ReactElement<Record<string, unknown> & { children?: unknown }>;
 const oldPath = '/project/data/原文.md';
@@ -123,6 +130,8 @@ beforeEach(() => {
   driver.state.currentProjectId = 'p'; driver.state.projectLoadStatus = 'ready'; driver.state.switchingProjectName = null;
   driver.state.isCreatingProject = driver.state.isReturningToStartPage = false;
   driver.state.selectedNodeIds = ['md'];
+  driver.state.history = [];
+  driver.state.clipboard = undefined;
   driver.state.nodes = [{ id: 'md', data: {
     type: 'ai-markdown', label: '原文', output: '节点原有草稿', fileName: '原文.md', filePath: oldPath,
     relativePath: 'data/原文.md', assetId: 'old-asset', assetSource: 'project',
@@ -228,6 +237,57 @@ it('单选 Markdown 时显示文本工具栏，多选或选中其他节点时隐
     expect(shell().props.visible).toBe(false);
   }
 });
+
+it.each(['live', 'episode', 'subroot', 'history', 'clipboard', 'exclusive', 'conflict', 'unavailable'] as const)(
+  '原生 Markdown 保存按同作品实际引用处理并保留 BOM 和换行（%s）', async (mode) => {
+    const rootRef = 'r2-22222222-2222-4222-8222-222222222222';
+    const owner = vi.spyOn(core, 'getNativeProjectOwner').mockReturnValue('owner');
+    const root = vi.spyOn(core, 'getProjectDataDir').mockResolvedValue('/project');
+    const subroot = 'r2-33333333-3333-4333-8333-333333333333';
+    const directory = '/project/roots/' + subroot;
+    const path = mode === 'subroot' ? directory + '/data/原文.md' : oldPath;
+    const invoke = vi.mocked((await import('@tauri-apps/api/core')).invoke).mockResolvedValue(directory);
+    const other = { id: 'other', data: { type: 'ai-markdown' as const, label: '引用', relativePath: 'data/原文.md',
+      storageRootRef: mode === 'subroot' ? subroot : rootRef } };
+    const project = vi.spyOn(nativeProject, 'readNativeProject').mockResolvedValue(mode === 'unavailable' ? null : {
+      project: { id: 'owner', storageRootRef: rootRef, storageBindings: [{ rootRef }, { rootRef: subroot }] },
+      canvases: [{ id: 'p', projectId: 'owner', storageRootRef: rootRef, nodes: [] },
+        { id: 'episode-2', projectId: 'owner', storageRootRef: rootRef, nodes: mode === 'episode' || mode === 'subroot' ? [other] : [] }],
+    } as unknown as nativeProject.NativeProjectAggregate);
+    try {
+      if (mode === 'live' || mode === 'conflict') driver.state.nodes.push({ ...other, data: { ...other.data, filePath: oldPath } });
+      if (mode === 'subroot') Object.assign(currentData(), { filePath: path, relativePath: undefined, assetId: undefined });
+      if (mode === 'history') driver.state.history = [{ nodes: [other] }];
+      if (mode === 'clipboard') driver.state.clipboard = { projectId: 'p', nodes: [{ ...other, id: 'md' }] };
+      const baseline = { ...oldSnapshot, bom: true, newline: 'CRLF' as const };
+      const content = (process.env.IMP_NONCE ?? '修改后的正文') + '\n第二行';
+      driver.read.mockImplementation(async (file: string) => file === path ? baseline : { ...baseline, content, digest: 'new' });
+      render();
+      await settle();
+      if (mode === 'conflict') driver.read.mockResolvedValue({ ...baseline, digest: 'external-edit' });
+      editAndSave(content);
+      await vi.waitFor(() => {
+        render();
+        if (mode === 'unavailable' || mode === 'conflict') expect(editor().props.status).toContain('失败');
+        else if (mode === 'exclusive') expect(driver.save).toHaveBeenCalledOnce();
+        else expect(currentData().filePath).toBe(copiedPath);
+      });
+      if (mode === 'episode' || mode === 'subroot' || mode === 'live' || mode === 'history' || mode === 'clipboard') {
+        expect(driver.save).not.toHaveBeenCalled();
+        expect(driver.binary).toHaveBeenCalledWith(new TextEncoder().encode('\uFEFF' + content.replace('\n', '\r\n')), 'p', '原文.md',
+          expect.objectContaining({ throwOnError: true, deduplicateByContent: true }));
+        expect(currentData().assetId).toBeUndefined();
+        expect(currentData().relativePath).toBeUndefined();
+        if (mode === 'live') expect(driver.state.nodes[1].data.filePath).toBe(oldPath);
+      } else {
+        expect(currentData().filePath).toBe(oldPath);
+        expect(driver.binary).not.toHaveBeenCalled();
+        if (mode !== 'exclusive') expect(driver.save).not.toHaveBeenCalled();
+      }
+      expect(currentData().output).toBe(content);
+    } finally { owner.mockRestore(); root.mockRestore(); project.mockRestore(); invoke.mockRestore(); }
+  },
+);
 
 it('工具栏修改正文后保留 Markdown 编辑历史，并自动保存到原文件', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });

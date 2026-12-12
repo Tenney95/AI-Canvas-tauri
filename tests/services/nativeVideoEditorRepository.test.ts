@@ -28,6 +28,22 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('新画布剪辑仓储', () => {
+  it('剪辑更新只认片段所绑定子根里的已验证素材，不能用主根同名文件替代', () => {
+    const primaryRoot = 'r2-44444444-4444-4444-8444-444444444444';
+    const child = 'r2-55555555-5555-4555-8555-555555555555';
+    const media = { rootRef: child, relativePath: 'media/clip.mp4', bytes: 7, sha256: 'b'.repeat(64) };
+    const withClip: VideoEditorProjectRecord = { ...record(), tracks: [{ id: 'track', name: '主轨', kind: 'video', clips: [{ id: 'clip',
+      kind: 'video', fileName: '素材', storageRootRef: child, relativePath: media.relativePath, timelineStart: 0, sourceIn: 0, sourceOut: 1 }] }] };
+    const exchange = { identities: [{ kind: 'storage-root', sourceId: 'primary', localId: primaryRoot },
+      { kind: 'storage-root', sourceId: 'child', localId: child }], fileBindings: [
+      { id: 'file', rootRef: 'child', relativePath: 'clip.mp4', localRelativePath: media.relativePath },
+    ] } as unknown as ProjectModelTransferExchange;
+    const input = { records: [withClip], canvasIds: [canvasId], primaryRoot, exchange, media: [media], oldAssets: [] };
+    expect(() => validateNativeVideoEditorUpdateMedia(input)).not.toThrow();
+    expect(() => validateNativeVideoEditorUpdateMedia({ ...input, media: [{ ...media, rootRef: primaryRoot }] })).toThrow();
+    expect(() => validateNativeVideoEditorUpdateMedia({ ...input, exchange: { ...exchange, identities: exchange.identities.slice(0, 1) } })).toThrow();
+  });
+
   it('一次游标扫描按作品和画布取回工程', async () => {
     const otherProject = 'p2-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const otherCanvas = 'c2-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';

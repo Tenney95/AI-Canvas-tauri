@@ -24,6 +24,7 @@ import { AssetScanRelocationChanged, createScanNativeAssetPathLookup, getAllAsse
 import { GLOBAL_ASSET_MOVE_DOMAIN, globalAssetMoveRevision, mediaFileAllocationKey, pendingAssetMoveTargets, readPendingMediaRelocations, retiredMediaPaths,
   type MediaRelocation } from '../indexedDb/mediaRelocations';
 import { decodeDataUrlBytesAsync } from '../mediaDataUrl';
+import { withManagedOriginal } from './managedOriginal';
 import { isProjectAgentInternalFile, isProjectAgentWorkspaceDirectory } from '../../utils/agentProjectWorkspace';
 import { isNativeMediaPendingFile } from '../../utils/nativeMediaPendingFile';
 import { isNativeProjectBindingFile } from '../../utils/nativeProjectBindingFile';
@@ -579,6 +580,22 @@ export async function listExternalFolderFiles(
   return results.flat();
 }
 
+/** 全局库以整个 file 根为复用范围。用户登记的外部文件夹仍然按指定目录复制。 */
+async function saveLibraryOriginal(source: string | Uint8Array, name: string, directory: string, globalRoot?: string): Promise<string> {
+  const publish = async (proof?: { bytes: number; sha256: string }) => {
+    const path = await resolveUniqueDestPath(directory, name);
+    if (typeof source !== 'string') {
+      await writeFile(path, source, { createNew: true });
+      return path;
+    }
+    const { copyLocalFileStreamed } = await import('../fileService');
+    return (proof ? await copyLocalFileStreamed(source, path, { expectedContent: proof })
+      : await copyLocalFileStreamed(source, path)).path;
+  };
+  if (!globalRoot) return publish();
+  return (await withManagedOriginal({ root: globalRoot, scope: 'global', source, fileName: name }, publish)).path;
+}
+
 /** 选择本地文件（可多选）拷贝到指定资产目录；未指定时沿用全局 file 根目录。 */
 export async function addAssetFilesToGlobal(
   selection: AssetFolderSelection = { kind: 'global' }, roots: readonly string[] = [],
@@ -588,14 +605,15 @@ export async function addAssetFilesToGlobal(
   if (!selected) return 0;
   const paths = Array.isArray(selected) ? selected : [selected];
   const destDir = await resolveAssetFolderDirectory(selection, roots);
+  const global = await getGlobalFilesDir();
+  const managed = global && (selection.kind === 'global' || selection.kind === 'folder'
+    && comparablePath(selection.rootPath) === comparablePath(global)) ? global : undefined;
 
   let count = 0;
   for (const src of paths) {
     try {
       const fileName = src.split(/[\\/]/).pop() || 'file';
-      const destPath = await resolveUniqueDestPath(destDir, fileName);
-      const { copyLocalFileStreamed } = await import('../fileService');
-      await copyLocalFileStreamed(src, destPath);
+      await saveLibraryOriginal(src, fileName, destDir, managed);
       count++;
     } catch (err) {
       console.error('Failed to add file to global:', src, err);
@@ -623,9 +641,7 @@ export async function saveToPermanent(filePath: string): Promise<string | null> 
 
   try {
     const fileName = filePath.split(/[\\/]/).pop() || 'file';
-    const destPath = await resolveUniqueDestPath(destDir, fileName);
-    const { copyLocalFileStreamed } = await import('../fileService');
-    return (await copyLocalFileStreamed(filePath, destPath)).path;
+    return await saveLibraryOriginal(filePath, fileName, destDir, destDir);
   } catch (err) {
     console.error('Failed to save file to permanent:', filePath, err);
     return null;
@@ -651,9 +667,7 @@ export async function saveAssetToPermanent(
       const name = entry.name.split(/[\\/]/).pop();
       if (!name || name === '.' || name === '..') return null;
       const bytes = await decodeDataUrlBytesAsync(entry.assetUrl);
-      const destPath = await resolveUniqueDestPath(destDir, name);
-      await writeFile(destPath, bytes, { createNew: true });
-      return destPath;
+      return await saveLibraryOriginal(bytes, name, destDir, destDir);
     } catch (err) {
       console.error('Failed to save virtual asset to permanent:', entry.name, err);
       return null;

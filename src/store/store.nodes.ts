@@ -34,6 +34,7 @@ import { videoNodeDimensionsForAspectRatio } from '../utils/nodeBounds';
 import { clearGroupLayoutData, detachGroupLayoutNodes } from '../utils/groupCollapseLayout';
 import { getCanvasNodeById } from '../utils/canvasRenderProjection';
 import { copyNodeMedia, needsNodeMediaCopy, discardCopiedNodeMedia } from '../services/nodeMediaCopy';
+import { nativeProjectImportOptions, type ProjectFileStaging } from '../services/fs/projectFileStaging';
 import { registerCanvasDerivation, isCanvasDerivationFresh, completeCanvasDerivation } from '../services/canvasDerivationGuard';
 import { AI_APP_COPY_MESSAGE, assertAiAppNodeInsertion, isAiAppNode } from '../services/aiApps/aiAppCreation';
 import { pickImageOutputParameters } from '../services/ai/imageOutputParameters';
@@ -745,19 +746,23 @@ export const createNodeSlice: StateCreator<AppState, [], [], NodeSlice> = (set, 
     // 笔记承载手写内容，继续沿用完整复制。
     const includeContent = options?.includeContent !== false || src.type === 'canvas-note';
     let duplicateData = src.data;
+    let staging: ProjectFileStaging | undefined;
     if (includeContent && needsNodeMediaCopy(src.data)) {
       const guard = registerCanvasDerivation(state, nodeId);
       if (!guard) { state.showToast('请先创建项目再复制媒体', 'error'); return; }
       state.showToast('正在复制素材…');
       try {
-        duplicateData = await copyNodeMedia(src.data, guard.projectId);
+        staging = nativeProjectImportOptions(guard.projectId)?.staging;
+        duplicateData = await copyNodeMedia(src.data, guard.projectId, undefined, staging);
         if (!isCanvasDerivationFresh(guard, get())
           || get().nodes.find((node) => node.id === nodeId)?.data !== src.data) {
           await discardCopiedNodeMedia(duplicateData, src.data);
+          await staging?.discard();
           get().showToast('画布已变化，请重新复制');
           return;
         }
       } catch {
+        await staging?.discard();
         if (get().currentProjectId === guard.projectId) get().showToast('素材复制失败，请重试', 'error');
         return;
       } finally { completeCanvasDerivation(guard); }
@@ -769,11 +774,19 @@ export const createNodeSlice: StateCreator<AppState, [], [], NodeSlice> = (set, 
     const newDisplayId = getNextDisplayId(get().nodes);
 
     set((s) => {
+      const copiedData = prepareDuplicateNodeData(duplicateData, src.type, cloneId, includeContent);
+      // 旧项目的 Markdown 副本继续脱离源文档，原生作品已核验的绑定由编辑入口在内容分叉时保护。
+      if (staging && src.type === 'ai-markdown' && duplicateData.filePath) {
+        copiedData.fileName = duplicateData.fileName;
+        copiedData.filePath = duplicateData.filePath;
+        copiedData.assetId = duplicateData.assetId;
+        copiedData.relativePath = duplicateData.relativePath;
+      }
       const clone = {
         ...src,
         id: cloneId,
         position: { ...src.position },
-        data: { ...prepareDuplicateNodeData(duplicateData, src.type, cloneId, includeContent), displayId: newDisplayId },
+        data: { ...copiedData, displayId: newDisplayId },
         selected: false,
         dragging: false,
       } as Node<BaseNodeData>;
@@ -790,6 +803,7 @@ export const createNodeSlice: StateCreator<AppState, [], [], NodeSlice> = (set, 
           : group),
       };
     });
+    staging?.commit();
     return cloneId;
   },
 
@@ -801,8 +815,9 @@ export const createNodeSlice: StateCreator<AppState, [], [], NodeSlice> = (set, 
       const guard = registerCanvasDerivation(state, nodeId);
       if (!guard) return null;
       return (async () => {
+        const staging = nativeProjectImportOptions(guard.projectId)?.staging;
         try {
-          const data = await copyNodeMedia(source.data, guard.projectId);
+          const data = await copyNodeMedia(source.data, guard.projectId, undefined, staging);
           if (!isCanvasDerivationFresh(guard, get())
             || get().nodes.find((node) => node.id === nodeId)?.data !== source.data) {
             await discardCopiedNodeMedia(data, source.data);
@@ -813,11 +828,15 @@ export const createNodeSlice: StateCreator<AppState, [], [], NodeSlice> = (set, 
           get().addNodeTransient({ ...source, id: cloneId,
             position: { x: source.position.x + 24, y: source.position.y + 24 },
             data: clearGroupLayoutData(data), selected: false, dragging: false });
+          staging?.commit();
           return cloneId;
         } catch {
           if (get().currentProjectId === guard.projectId) get().showToast('素材复制失败，请重试', 'error');
           return null;
-        } finally { completeCanvasDerivation(guard); }
+        } finally {
+          completeCanvasDerivation(guard);
+          await staging?.discard();
+        }
       })();
     }
     state.commitToHistory();

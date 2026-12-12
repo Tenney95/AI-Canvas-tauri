@@ -21,6 +21,8 @@ import { normalizeAiAppReference } from '../../../aiApps/aiAppSchema';
 import { findDramaAsset, listGlobalDramaAssets, preferDramaLibraryReferences, preferredDramaMentionForNode } from '../../../dramaAssetPrompt';
 import { AGENT_NODE_LAYOUT } from '../../agentCanvasLayout';
 import { getProjectDataDir, isTauriEnv, readAssetTextFile, saveAssetTextFile, stripVerbatimPrefix, type AssetTextSnapshot } from '../../../fileService';
+import { getNativeProjectOwner } from '../../../fs/core';
+import { nativeTextFileShared } from '../../../nodeTextFilePersistence';
 import { findMissingSingleCloudOutputFields, type ArchiveAssetDigest } from '../../../projectTransfer/projectExchangeDomain';
 import { registerCanvasImport, isCanvasDerivationFresh, completeCanvasDerivation } from '../../../canvasDerivationGuard';
 import {
@@ -271,9 +273,19 @@ export async function persistTextFileUpdates(context: AgentToolContext, updates:
         if (!fresh() || controller.signal.aborted) status = 'stale';
         else {
           try {
-            await saveAssetTextFile(update.filePath, update.baseline!, update.content, controller.signal);
-            savedPaths.add(textFileSaveKey(update.filePath));
-            status = 'saved';
+            const native = getNativeProjectOwner(context.projectId);
+            if (native && await nativeTextFileShared(context.projectId, update.nodeId, update.filePath, useAppStore.getState, controller.signal)) {
+              status = 'conflict';
+            } else if (!fresh() || controller.signal.aborted) status = 'stale';
+            else {
+              if (native) {
+                await saveAssetTextFile(update.filePath, update.baseline!, update.content, controller.signal, () => {
+                  if (!fresh()) throw new Error('原画布已变化');
+                });
+              } else await saveAssetTextFile(update.filePath, update.baseline!, update.content, controller.signal);
+              savedPaths.add(textFileSaveKey(update.filePath));
+              status = 'saved';
+            }
           } catch { status = fresh() && !controller.signal.aborted ? 'save_failed' : 'stale'; }
         }
       }

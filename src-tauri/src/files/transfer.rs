@@ -737,33 +737,186 @@ pub struct ExpectedCopyContent {
     sha256: String,
 }
 
+impl ExpectedCopyContent {
+    fn is_valid(&self) -> bool {
+        const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        self.sha256.len() == 64
+            && self.sha256.bytes().all(|ch| ch.is_ascii_digit() || (b'a'..=b'f').contains(&ch))
+            && (self.bytes != 0 || self.sha256 == EMPTY)
+    }
+}
+
+/// A structured source requests a read-only lookup. An older runtime expecting
+/// a path string will reject it before it can start a transfer.
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum CopySource {
+    File(String),
+    Lookup {
+        lookup: OriginalInput,
+        extension: String,
+        #[serde(default)]
+        global: bool,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum OriginalInput {
+    File(String),
+    Content(ExpectedCopyContent),
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum CopyReply {
+    File(FileTransferResult),
+    Lookup { relative: Option<String>, bytes: u64, sha256: String },
+}
+
+fn ordinary_media_part(name: &str, global: bool) -> bool {
+    !name.starts_with('.') && !name.contains(['/', '\\', ':']) && !name.chars().any(char::is_control)
+        && (global || !matches!(name.to_ascii_lowercase().as_str(), "roots" | "imports" | "archive-assets" | "manuscripts"))
+        && !matches!(name.to_ascii_lowercase().as_str(),
+            "appdata" | "agent-private"
+            | "plugin-private" | "secrets" | "blender-private" | "asset-image-references")
+}
+
+fn original_extension(extension: &str) -> String {
+    match extension.to_ascii_lowercase().as_str() {
+        "jpeg" => "jpg".into(),
+        "tiff" => "tif".into(),
+        other => other.to_owned(),
+    }
+}
+
+// Scan ordinary files in this root only. Size filters candidates without
+// reading whole videos. Neither names nor stat data alone establish identity.
+fn find_original(
+    root: &Path,
+    global: bool,
+    extension: &str,
+    proof: &ExpectedCopyContent,
+    authorize: impl Fn(&Path, bool) -> Result<(), String>,
+    cancelled: impl Fn() -> Result<bool, String>,
+) -> Result<Option<String>, String> {
+    let extension = original_extension(extension);
+    let mut pending = vec![root.to_path_buf()];
+    let mut visited = 0usize;
+    while let Some(directory) = pending.pop() {
+        authorize(&directory, true)?;
+        if directory != root && directory.join(".ai-canvas-native-project.json").try_exists().map_err(|_| "无法核对素材目录归属")? {
+            continue;
+        }
+        let entries = fs::read_dir(&directory).map_err(|_| "无法读取素材目录")?;
+        let mut candidates = Vec::new();
+        let mut children = Vec::new();
+        for entry in entries {
+            if cancelled()? { return Err("文件操作已取消".into()); }
+            visited += 1;
+            if visited > 100_000 { return Err("素材目录超过核对上限".into()); }
+            let entry = entry.map_err(|_| "无法核对素材目录条目")?;
+            if !entry.file_name().to_str().is_some_and(|name| ordinary_media_part(name, global)) { continue; }
+            let path = entry.path();
+            let info = match fs::symlink_metadata(&path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                other => other.map_err(|_| "无法检查素材条目")?,
+            };
+            if is_link_or_reparse(&info) { continue; }
+            if info.is_dir() {
+                children.push(path);
+            } else if info.is_file() && info.len() == proof.bytes
+                && original_extension(path.extension().and_then(|x| x.to_str()).unwrap_or("")) == extension {
+                candidates.push(path);
+            }
+        }
+        candidates.sort();
+        for path in candidates {
+            authorize(&path, false)?;
+            if file_digest(&path, &cancelled)? != proof.sha256 { continue; }
+            authorize(&path, false)?;
+            let relative = path.strip_prefix(root).map_err(|_| "素材不在目标目录")?;
+            return Ok(Some(relative.to_str().ok_or("素材路径无效")?.replace('\\', "/")));
+        }
+        children.sort_unstable_by(|a, b| b.cmp(a));
+        pending.extend(children);
+    }
+    Ok(None)
+}
+
+fn lookup_original(
+    app: &AppHandle, task_id: &str, input: OriginalInput, directory: &str, extension: &str, global: bool,
+) -> Result<CopyReply, String> {
+    use crate::path_policy::{authorize_existing_plain_directory, authorize_existing_plain_file};
+    let root = authorize_existing_plain_directory(app, directory)?;
+    let cancelled = || is_cancelled(task_id);
+    let proof = match input {
+        OriginalInput::File(raw) => {
+            let source = authorize_existing_plain_file(app, &raw)?;
+            let before = plain_copy_metadata(&source)?;
+            let sha256 = file_digest(&source, cancelled)?;
+            let after = plain_copy_metadata(&source)?;
+            if before.len() != after.len() || before.modified().ok() != after.modified().ok()
+                || authorize_existing_plain_file(app, &raw)? != source {
+                return Err("源文件已变化，请重新导入".into());
+            }
+            ExpectedCopyContent { bytes: before.len(), sha256 }
+        }
+        OriginalInput::Content(proof) => proof,
+    };
+    if !proof.is_valid() {
+        return Err("原件核验信息无效".into());
+    }
+    let global = global && !root.join(".ai-canvas-native-project.json").try_exists().map_err(|_| "无法核对素材目录归属")?;
+    let relative = find_original(&root, global, extension, &proof, |path, is_dir| {
+        let raw = path.to_str().ok_or("素材路径无效")?;
+        let verified = if is_dir { authorize_existing_plain_directory(app, raw)? }
+            else { authorize_existing_plain_file(app, raw)? };
+        if verified != path || !verified.starts_with(&root) { return Err("素材目录已变化".into()); }
+        Ok(())
+    }, cancelled)?;
+    Ok(CopyReply::Lookup { relative, bytes: proof.bytes, sha256: proof.sha256 })
+}
+
 #[tauri::command]
 pub async fn copy_file_streamed(
     app: AppHandle,
     webview: Webview,
     task_id: String,
-    source_path: String,
+    source_path: CopySource,
     destination_path: String,
     reuse_root: Option<String>,
     expected_content: Option<ExpectedCopyContent>,
-) -> Result<FileTransferResult, String> {
+) -> Result<CopyReply, String> {
     ensure_trusted_caller(&webview)?;
+    let source_path = match source_path {
+        CopySource::File(path) => path,
+        CopySource::Lookup { lookup, extension, global } => {
+            validate_asset_transfer_id(&task_id)?;
+            if reuse_root.is_some() || expected_content.is_some() {
+                return Err("不能同时查找和写入素材".into());
+            }
+            let worker_id = task_id.clone();
+            let result = tauri::async_runtime::spawn_blocking(move ||
+                lookup_original(&app, &worker_id, lookup, &destination_path, &extension, global)).await;
+            clear_cancelled(&task_id);
+            return result.map_err(|_| "核验素材任务执行失败")?;
+        }
+    };
     // 源文件必须是用户显式给过的（对话框选中、拖入、已登记的素材目录），
     // 否则本命令等于把任意文件搬进项目目录，再经 asset 协议读走。
     let source = authorize_path(&app, &source_path, PathAccess::Read)?;
     let destination = authorize_path(&app, &destination_path, PathAccess::Write)?;
 
-    if expected_content.as_ref().is_some_and(|expected| {
-        reuse_root.is_some()
-            || expected.bytes == 0
-            || expected.sha256.len() != 64
-            || !expected.sha256.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    }) {
+    if expected_content.as_ref().is_some_and(|expected| reuse_root.is_some() || !expected.is_valid()) {
         return Err("复制文件的内容校验信息无效".into());
     }
 
     if let Some(root) = reuse_root {
-        let root = authorize_path(&app, &root, PathAccess::Read)?;
+        let root = crate::path_policy::authorize_existing_plain_directory(&app, &root)?;
+        if crate::path_policy::authorize_existing_plain_file(&app, &source_path)? != source {
+            return Err("待复用文件的路径已变化".into());
+        }
         let result = is_cancelled(&task_id).and_then(|cancelled| {
             if cancelled {
                 return Err("素材引用已取消".to_string());
@@ -771,7 +924,7 @@ pub async fn copy_file_streamed(
             reusable_project_media(&source, &destination, &root)
         });
         clear_cancelled(&task_id);
-        return result;
+        return result.map(CopyReply::File);
     }
 
     let task_id_for_worker = task_id.clone();
@@ -818,7 +971,7 @@ pub async fn copy_file_streamed(
     .await
     .map_err(|e| format!("文件复制任务执行失败: {e}"))?;
     clear_cancelled(&task_id);
-    result
+    result.map(CopyReply::File)
 }
 
 /// 只读取容器头；完整性仍由传输长度校验负责，不以本机解码器支持与否判断下载成败。

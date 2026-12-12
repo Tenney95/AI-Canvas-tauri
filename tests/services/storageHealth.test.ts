@@ -910,6 +910,45 @@ describe('storage health accounting and cleanup', () => {
     expect(report.reclaimableSize).toBe(bothReferenced ? 0 : 10);
   });
 
+  const renamed = `renamed-${crypto.randomUUID()}.mp4`;
+  it.each([false, true])(`改名副本 ${renamed} 只报告不建议清理，同时有同名副本为 %s`, async (sameName) => {
+    addFiles('/a', { 'source.mp4': 10, 'other.mp4': 10, 'unique.wav': 20 });
+    addFiles('/b', { [renamed]: 10, ...(sameName ? { 'source.mp4': 10 } : {}) });
+    mocks.digests.set('/a/other.mp4', 'a'.repeat(64));
+    const projects = [project('a'), project('b')];
+    const refs = new Set(['/a/source.mp4']);
+    const report = await scanStorageHealth(projects, refs);
+
+    expect(report.complete).toBe(true);
+    expect(report.duplicates).toHaveLength(1);
+    const [group] = report.duplicates;
+    expect(group.files.map((file) => file.path).sort()).toEqual([
+      '/a/source.mp4', '/b/' + renamed, ...(sameName ? ['/b/source.mp4'] : []),
+    ]);
+    expect(group.files.every((file) => !file.canDelete)).toBe(true);
+    expect(group.reclaimableSize).toBe(0);
+    expect(mocks.fingerprintAssetImage).toHaveBeenCalledTimes(sameName ? 4 : 3);
+    const keeper = group.files.find((file) => file.referenced)!;
+    // 即使尝试将只读组的键用于两份同名文件，复核也必须拒绝。
+    for (const file of group.files.filter((entry) => !entry.referenced)) {
+      expect(await verifyStorageCleanupFile(projects, refs, file, { duplicate: { key: group.key, keeper } })).toBe(false);
+    }
+    expect(mocks.remove).not.toHaveBeenCalled();
+  });
+
+  it('同大小异名且内容不同的文件不干扰原有同名重复清理', async () => {
+    addFiles('/a', { 'source.png': 15, 'other.png': 15 });
+    addFiles('/b', { 'source.png': 15 });
+    mocks.digests.set('/a/other.png', 'a'.repeat(64));
+    const report = await scanStorageHealth([project('a'), project('b')], new Set());
+    expect(mocks.fingerprintAssetImage).toHaveBeenCalledTimes(3);
+    expect(report.duplicates).toHaveLength(1);
+    expect(report.duplicates[0]).toMatchObject({
+      key: '15|source.png|' + 'f'.repeat(64), reclaimableSize: 15,
+      files: [{ path: '/a/source.png', canDelete: false }, { path: '/b/source.png', canDelete: true }],
+    });
+  });
+
   it('does not identify same-name and same-size files with different content as duplicates', async () => {
     addFiles('/a', { 'same.png': 10 });
     addFiles('/b', { 'same.png': 10 });

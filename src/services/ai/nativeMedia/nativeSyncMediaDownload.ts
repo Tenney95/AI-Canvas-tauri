@@ -70,6 +70,7 @@ export async function saveNativeSyncDownload(record: NativeMediaTaskRecord, opti
     };
     for (const url of urls.slice(pending.saved.length)) {
       const file = await persistNativeMediaResult(url, record.canvasId, { category: record.category,
+        candidate: { record, ordinal: current.syncDownload!.saved.length },
         label: record.namedRootImageLabel || record.namedRootVideoLabel || '原同步媒体',
         namedRootVideo: record.namedRootVideo, namedRootImage: Boolean(record.namedRootImageLabel),
         missingFileMessage: '同步媒体尚未保存到原项目目录', mediaDownloadAccess, signal: options.signal, assertCurrent });

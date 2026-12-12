@@ -426,10 +426,12 @@ async function validateImportEditors(journal: Pick<NativeProjectImportJournal, '
     for (const track of record.tracks) for (const clip of track.clips) {
       if (clip.assetId || clip.sourceUrl !== undefined || clip.kind !== 'text' && !clip.relativePath) return fail('invalid-import-editor-media');
       if (!clip.relativePath) continue;
+      const root = clip.storageRootRef ?? journal.next.project.storageRootRef;
+      if (!journal.next.project.storageBindings.some((binding) => binding.rootRef === root)) return fail('invalid-import-editor-media');
       const bindings = journal.exchange.fileBindings.filter((item) => item.localRelativePath === clip.relativePath
         && journal.exchange!.identities.some((identity) => identity.kind === 'storage-root' && identity.sourceId === item.rootRef
-          && identity.localId === journal.next.project.storageRootRef));
-      const media = journal.media.filter((item) => item.rootRef === journal.next.project.storageRootRef && item.relativePath === clip.relativePath);
+          && identity.localId === root));
+      const media = journal.media.filter((item) => item.rootRef === root && item.relativePath === clip.relativePath);
       if (bindings.length !== 1 || media.length !== 1) return fail('invalid-import-editor-media');
     }
   }

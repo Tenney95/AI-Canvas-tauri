@@ -79,6 +79,15 @@ it('正常提交后自动查询全部候选并交付原对话，不要求再点�
   expect(record).toMatchObject({ status: 'delivered', remoteTaskId: 'original-prompt', origin: { messageId: 'original-message' } });
   expect(record.localResults).toEqual([output('a'), output('b')]);
 });
+it('同批工作流按各自任务 ID 从零编号候选，第二个任务不占用第一组回执', async () => {
+  const { nodeId, descriptor } = await fixture();
+  const save = vi.spyOn(await import('../../../src/services/ai/nativeMedia/nativeMediaResultPersistence'), 'persistNativeMediaResult');
+  await expect(submitNativeWorkflowTask({ nodeId, descriptor, count: 2, requestMaterial: {}, beforeSubmit: () => {},
+    submit: async (index) => ({ taskId: `prompt-${index}` }) })).rejects.toMatchObject({ name: 'NativeMediaTaskDelivered' });
+  expect(save.mock.calls.map(([, , { candidate }]) => [candidate?.taskId, candidate?.ordinal])).toEqual([
+    ['prompt-0', 0], ['prompt-0', 1], ['prompt-1', 0], ['prompt-1', 1],
+  ]);
+});
 it.each([undefined, 'default'])('动态 ComfyUI 续查绑定原服务器 %s，恢复时只取首个同类产物', async (serverId) => {
   const { context, nodeId } = await fixture();
   const otherBase = 'http://127.0.0.1:8189';

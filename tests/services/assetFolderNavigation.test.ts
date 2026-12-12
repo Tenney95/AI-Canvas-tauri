@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   exists: vi.fn(), mkdir: vi.fn(),
   open: vi.fn(), readFile: vi.fn(), writeFile: vi.fn(), uniquePath: vi.fn(),
   copyStream: vi.fn(),
+  managed: vi.fn<typeof import('../../src/services/fs/managedOriginal').withManagedOriginal>(),
   pendingTargets: vi.fn<() => Promise<ReadonlySet<string>>>(),
   pendingMoves: vi.fn<() => Promise<MediaRelocation[]>>(),
   pendingRevision: 0,
@@ -23,6 +24,7 @@ vi.mock('@tauri-apps/plugin-fs', () => ({
 }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: mocks.open }));
 vi.mock('../../src/services/fileService', () => ({ copyLocalFileStreamed: mocks.copyStream }));
+vi.mock('../../src/services/fs/managedOriginal', () => ({ withManagedOriginal: mocks.managed }));
 vi.mock('../../src/services/fs/core', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/services/fs/core')>(),
   isTauriEnv: () => mocks.tauri,
@@ -55,12 +57,17 @@ import type { AssetFileEntry } from '../../src/services/fs/core';
 import { isNativeMediaPendingFile } from '../../src/utils/nativeMediaPendingFile';
 import { NATIVE_PROJECT_BINDING_FILE } from '../../src/utils/nativeProjectBindingFile';
 
+// 跟其余模块一起加载真实文件提取逻辑，避免把整个画布依赖图的首次加载计入单次提取。
+const { extractFilesFromNodeData } = await vi.importActual<typeof import('../../src/services/fileService')>('../../src/services/fileService');
+
 function directory(path: string, names: string[]) {
   mocks.directories.set(path, names.map((name) => ({
     name: name.replace(/\/$/, ''), isDirectory: name.endsWith('/'), isFile: !name.endsWith('/'),
   })));
 }
+const proof = { bytes: 3, sha256: 'a'.repeat(64) };
 beforeEach(() => {
+  mocks.managed.mockReset().mockImplementation(async (_input, publish) => ({ path: await publish(proof), reused: false }));
   mocks.tauri = true;
   mocks.remove.mockClear();
   mocks.exists.mockReset().mockImplementation(async (path: string) => !path.endsWith(`/${NATIVE_PROJECT_BINDING_FILE}`)
@@ -239,7 +246,12 @@ describe('global asset folder browsing', () => {
     directory('/global/file', ['人设/']);
     directory('/global/file/人设', []);
     await expect(addAssetFilesToGlobal(selection, roots)).resolves.toBe(1);
-    expect(mocks.copyStream).toHaveBeenCalledExactlyOnceWith('/source/角色.png', destination);
+    if (destination.startsWith('/global/file/')) {
+      expect(mocks.copyStream).toHaveBeenCalledExactlyOnceWith('/source/角色.png', destination, { expectedContent: proof });
+    } else {
+      expect(mocks.managed).not.toHaveBeenCalled();
+      expect(mocks.copyStream).toHaveBeenCalledExactlyOnceWith('/source/角色.png', destination);
+    }
     expect(mocks.readFile).not.toHaveBeenCalled();
     expect(mocks.writeFile).not.toHaveBeenCalled();
   });
@@ -251,9 +263,9 @@ describe('global asset folder browsing', () => {
     mocks.copyStream.mockRejectedValueOnce(new Error('目标文件已存在，已拒绝覆盖'));
     await expect(addAssetFilesToGlobal()).resolves.toBe(2);
     expect(mocks.copyStream.mock.calls).toEqual([
-      ['/source/角色.png', '/global/file/角色.png'],
-      ['/other/角色.png', '/global/file/角色_1.png'],
-      ['/third/角色.png', '/global/file/角色_2.png'],
+      ['/source/角色.png', '/global/file/角色.png', { expectedContent: proof }],
+      ['/other/角色.png', '/global/file/角色_1.png', { expectedContent: proof }],
+      ['/third/角色.png', '/global/file/角色_2.png', { expectedContent: proof }],
     ]);
     expect(mocks.readFile).not.toHaveBeenCalled();
     expect(mocks.writeFile).not.toHaveBeenCalled();
@@ -264,10 +276,28 @@ describe('global asset folder browsing', () => {
     await expect(saveAssetToPermanent({ path: '/source/角色.png', name: '角色.png' } as AssetFileEntry))
       .resolves.toBe('/global/file/角色.png');
     expect(mocks.copyStream.mock.calls).toEqual([
-      ['/source/视频.mp4', '/global/file/视频.mp4'], ['/source/角色.png', '/global/file/角色.png'],
+      ['/source/视频.mp4', '/global/file/视频.mp4', { expectedContent: proof }],
+      ['/source/角色.png', '/global/file/角色.png', { expectedContent: proof }],
     ]);
     expect(mocks.readFile).not.toHaveBeenCalled();
     expect(mocks.writeFile).not.toHaveBeenCalled();
+  });
+
+  it('重复收藏、添加和虚拟素材共用已核验的全局文件，不再分配路径或搬动项目原件', async () => {
+    const path = '/global/file/人物/旧图.png';
+    mocks.managed.mockResolvedValue({ path, reused: true });
+    await expect(saveToPermanent('/project/角色.png')).resolves.toBe(path);
+    await expect(addAssetFilesToGlobal()).resolves.toBe(1);
+    await expect(saveAssetToPermanent({ path: 'node://n', name: '新图.png',
+      assetUrl: 'data:image/png;base64,AQID' } as AssetFileEntry)).resolves.toBe(path);
+    expect(mocks.managed.mock.calls.map(([input]) => input)).toMatchObject([
+      { scope: 'global', root: '/global/file', source: '/project/角色.png' },
+      { scope: 'global', root: '/global/file', source: '/source/角色.png' },
+      { scope: 'global', root: '/global/file', source: new Uint8Array([1, 2, 3]) },
+    ]);
+    expect(mocks.uniquePath).not.toHaveBeenCalled();
+    expect(mocks.writeFile).not.toHaveBeenCalled();
+    expect(mocks.copyStream).not.toHaveBeenCalled();
   });
 
   it('keeps a failed permanent copy from falling back to an overwriting write', async () => {
@@ -287,8 +317,7 @@ describe('global asset folder browsing', () => {
     expect(mocks.readFile).not.toHaveBeenCalled();
   });
 
-  it('keeps same-name embedded images distinct by project and node until they have a disk path', async () => {
-    const { extractFilesFromNodeData } = await vi.importActual<typeof import('../../src/services/fileService')>('../../src/services/fileService');
+  it('keeps same-name embedded images distinct by project and node until they have a disk path', () => {
     const image = { fileName: '角色.png', imageUrl: 'data:image/png;base64,AQID' };
     const owner = { projectId: 'project-a', nodeId: 'image-a' };
     const first = extractFilesFromNodeData(image, owner);

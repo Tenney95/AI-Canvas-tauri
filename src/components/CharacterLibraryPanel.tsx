@@ -120,8 +120,6 @@ export default function CharacterLibraryPanel() {
     globalCharactersLoading,
     loadGlobalCharacters,
     reorderCharacters,
-    copyCharacterToGlobal,
-    copyGlobalCharacterToProject,
     deleteDramaAsset,
     deleteGlobalCharacter,
     nodes,
@@ -151,8 +149,6 @@ export default function CharacterLibraryPanel() {
       globalCharactersLoading: state.globalCharactersLoading,
       loadGlobalCharacters: state.loadGlobalCharacters,
       reorderCharacters: state.reorderCharacters,
-      copyCharacterToGlobal: state.copyCharacterToGlobal,
-      copyGlobalCharacterToProject: state.copyGlobalCharacterToProject,
       deleteDramaAsset: state.deleteDramaAsset,
       deleteGlobalCharacter: state.deleteGlobalCharacter,
       nodes: state.characterLibraryOpen || state.characterActionLibraryOpen ? state.nodes : EMPTY_CANVAS_NODES,
@@ -194,8 +190,8 @@ export default function CharacterLibraryPanel() {
   const [captureNodeId, setCaptureNodeId] = useState<string | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [weaponTarget, setWeaponTarget] = useState<{ scope: CharacterLibraryScope; id: string; projectId: string | null } | null>(null);
-  const [weaponCopyBusy, setWeaponCopyBusy] = useState(false);
-  const weaponCopyPending = useRef(false);
+  const [copyBusy, setCopyBusy] = useState(false);
+  const copyPending = useRef(false);
   const copyViewVersion = useRef(0);
   const [actionCategory, setActionCategory] = useState<CharacterActionCategory>('standing');
   const [actionFilter, setActionFilter] = useState<CharacterActionCategory | 'all'>('all');
@@ -448,6 +444,7 @@ export default function CharacterLibraryPanel() {
         new Uint8Array(await file.arrayBuffer()),
         currentProjectId,
         file.name,
+        { deduplicateByContent: true },
       );
       url = stored?.assetUrl || undefined;
       filePath = stored?.filePath;
@@ -557,52 +554,35 @@ export default function CharacterLibraryPanel() {
 
   const handleCopy = async () => {
     if (!selectedCharacter) return;
-    if (selectedCharacter.weaponIds?.length) {
-      if (weaponCopyPending.current) return;
-      weaponCopyPending.current = true;
-      setWeaponCopyBusy(true);
-      const version = copyViewVersion.current;
-      const state = useAppStore.getState();
-      const before = new Set((scope === 'project' ? state.globalCharacters : state.dramaAssets.characters).map((character) => character.id));
-      const assertCurrent = () => {
-        const latest = useAppStore.getState();
-        const source = (scope === 'project' ? latest.dramaAssets.characters : latest.globalCharacters).find((character) => character.id === selectedCharacter.id);
-        if (latest.currentProjectId !== currentProjectId || !latest.characterLibraryOpen || copyViewVersion.current !== version
-          || !configValuesEqual(source, selectedCharacter)) throw new Error(t('角色或项目已变化，请重新选择武器'));
-      };
-      try {
-        if (scope === 'global') await state.loadGlobalDramaAssets();
-        assertCurrent();
-        await copyDramaAssetSelection(scope, [{ kind: 'character', id: selectedCharacter.id }], { assertCurrent });
-        assertCurrent();
-        const latest = useAppStore.getState();
-        if (latest.currentProjectId !== currentProjectId) return;
-        const copied = (scope === 'project' ? latest.globalCharacters : latest.dramaAssets.characters).filter((character) => !before.has(character.id));
-        if (copied.length !== 1) throw new Error(t('复制失败，请重试'));
-        setWeaponTarget(null);
-        setScope(scope === 'project' ? 'global' : 'project');
-        setSelectedCharacterId(copied[0].id);
-        setSelectedReferenceId(null);
-        showToast(t(scope === 'project' ? '已复制到全局资产' : '已复制到本项目'));
-      } catch (error) { showToast(error instanceof Error ? error.message : t('复制失败，请重试'), 'error'); }
-      finally { weaponCopyPending.current = false; setWeaponCopyBusy(false); }
-      return;
-    }
-    if (scope === 'project') {
-      const copiedId = await copyCharacterToGlobal(selectedCharacter.id);
-      if (!copiedId) return;
-      showToast(t('已复制到全局资产'));
-      setScope('global');
-      setSelectedCharacterId(copiedId);
+    if (copyPending.current) return;
+    copyPending.current = true;
+    setCopyBusy(true);
+    const version = copyViewVersion.current;
+    const state = useAppStore.getState();
+    const before = new Set((scope === 'project' ? state.globalCharacters : state.dramaAssets.characters).map((character) => character.id));
+    const assertCurrent = () => {
+      const latest = useAppStore.getState();
+      const source = (scope === 'project' ? latest.dramaAssets.characters : latest.globalCharacters).find((character) => character.id === selectedCharacter.id);
+      if (latest.currentProjectId !== currentProjectId || !latest.characterLibraryOpen || copyViewVersion.current !== version
+        || !configValuesEqual(source, selectedCharacter)) throw new Error(t(selectedCharacter.weaponIds?.length
+        ? '角色或项目已变化，请重新选择武器' : '复制失败，请重试'));
+    };
+    try {
+      if (scope === 'global' && selectedCharacter.weaponIds?.length) await state.loadGlobalDramaAssets();
+      assertCurrent();
+      await copyDramaAssetSelection(scope, [{ kind: 'character', id: selectedCharacter.id }], { assertCurrent });
+      assertCurrent();
+      const latest = useAppStore.getState();
+      if (latest.currentProjectId !== currentProjectId) return;
+      const copied = (scope === 'project' ? latest.globalCharacters : latest.dramaAssets.characters).filter((character) => !before.has(character.id));
+      if (copied.length !== 1) throw new Error(t('复制失败，请重试'));
+      setWeaponTarget(null);
+      setScope(scope === 'project' ? 'global' : 'project');
+      setSelectedCharacterId(copied[0].id);
       setSelectedReferenceId(null);
-      return;
-    }
-    const copiedId = copyGlobalCharacterToProject(selectedCharacter.id);
-    if (!copiedId) return;
-    showToast(t('已复制到本项目'));
-    setScope('project');
-    setSelectedCharacterId(copiedId);
-    setSelectedReferenceId(null);
+      showToast(t(scope === 'project' ? '已复制到全局资产' : '已复制到本项目'));
+    } catch (error) { showToast(error instanceof Error ? error.message : t('复制失败，请重试'), 'error'); }
+    finally { copyPending.current = false; setCopyBusy(false); }
   };
 
   const handleDelete = async () => {
@@ -962,7 +942,7 @@ export default function CharacterLibraryPanel() {
                       type="button"
                       data-tooltip={scope === 'project' ? t('复制到全局资产') : t('复制到本项目')}
                       aria-label={scope === 'project' ? t('复制到全局资产') : t('复制到本项目')}
-                      disabled={weaponCopyBusy}
+                      disabled={copyBusy}
                       onClick={() => void handleCopy()}
                     >
                       <Icon icon="lucide:copy-plus" width="16" height="16" aria-hidden="true" />

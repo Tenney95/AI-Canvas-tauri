@@ -1420,6 +1420,32 @@ describe('retained panel work', () => {
     filter.mockRestore(); nextFilter.mockRestore();
   });
 
+  it.each(['project', 'global'] as const)('角色库 %s 普通角色也等待跨库事务，失败不提示成功', async (scope) => {
+    const character: DramaCharacter = { kind: 'character', id: 'hero', key: 'hero', name: 'Hero', identity: '',
+      summary: '', visualNotes: '', importance: 'main', confirmed: true, createdAt: 1, updatedAt: 1, source: 'manual' };
+    const showToast = vi.fn();
+    driver.store!.setState({ dramaAssets: { version: 2, characters: scope === 'project' ? [character] : [], scenes: [], props: [] },
+      globalCharacters: scope === 'global' ? [character] : [], loadGlobalCharacters: vi.fn().mockResolvedValue(undefined),
+      copyGlobalCharacterToProject: vi.fn(() => 'old'), copyCharacterToGlobal: vi.fn(async () => 'old'), showToast });
+    const transfer = vi.spyOn(await import('../../src/services/dramaAssetBatchCopy'), 'copyDramaAssetSelection')
+      .mockRejectedValue(new Error('跨库媒体未发布'));
+    try {
+      driver.store!.getState().setCharacterLibraryOpen(true, { scope, characterId: 'hero' });
+      for (let pass = 0; pass < 5; pass++) {
+        driver.stateIndex = 0; driver.refIndex = 0; driver.effectIndex = 1; driver.memoIndex = 0; driver.dirty = false;
+        tree = CharacterLibraryPanel();
+        const pending = driver.pending; driver.pending = []; pending.forEach((effect) => effect());
+        if (!driver.dirty) break;
+      }
+      const action = button(scope === 'project' ? '复制到全局资产' : '复制到本项目');
+      click(action); click(action);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(transfer).toHaveBeenCalledExactlyOnceWith(scope, [{ kind: 'character', id: 'hero' }],
+        expect.objectContaining({ assertCurrent: expect.any(Function) }));
+      expect(showToast).toHaveBeenCalledExactlyOnceWith('跨库媒体未发布', 'error');
+    } finally { transfer.mockRestore(); }
+  });
+
   it('prepares character candidates on demand, retains the draft and binds current canvas data', async () => {
     const character: DramaCharacter = { kind: 'character', id: 'hero', key: 'hero', name: 'Hero', identity: '',
       summary: '', visualNotes: '', importance: 'main', confirmed: true, createdAt: 1, updatedAt: 1, source: 'manual',

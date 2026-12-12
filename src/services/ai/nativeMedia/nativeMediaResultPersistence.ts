@@ -1,4 +1,6 @@
 import type { MediaKind, NativeMediaLocalOutput } from '../../../types/media';
+import type { NativeMediaTaskRecord } from '../../indexedDb/nativeMediaTaskRepository';
+import { sha256BytesHex } from '../../mediaDataUrl';
 import { persistMediaUrlToProjectData, type FileTransferOptions } from '../../fileService';
 import { captureNativeMediaLocalResult, inspectStagedNativeMediaResult, publishStagedNativeMediaResult,
   withNativeMediaResultStaging } from './nativeMediaLocalResult';
@@ -7,6 +9,11 @@ type NativeMediaResultOptions = Pick<FileTransferOptions, 'signal' | 'assertCurr
   category: MediaKind;
   namedRootImage?: boolean;
   namedRootVideo?: boolean;
+  candidate?: {
+    record: Pick<NativeMediaTaskRecord, 'ownerProjectId' | 'operationId' | 'resultRootRef'>;
+    taskId?: string;
+    ordinal: number;
+  };
   label: string;
   missingFileMessage: string;
 };
@@ -18,11 +25,21 @@ type NativeMediaResultOptions = Pick<FileTransferOptions, 'signal' | 'assertCurr
 export async function persistNativeMediaResult(
   url: string,
   canvasId: string,
-  { category, label, missingFileMessage, namedRootImage, namedRootVideo, ...options }: NativeMediaResultOptions,
+  { category, label, missingFileMessage, namedRootImage, namedRootVideo, candidate, ...options }: NativeMediaResultOptions,
 ): Promise<NativeMediaLocalOutput> {
   options.signal?.throwIfAborted();
   const namedImage = namedRootImage && category === 'image';
   const namedVideo = namedRootVideo && category === 'video';
+  const publication: Pick<FileTransferOptions, 'nativePublicationKey'> = {};
+  if ((namedImage || namedVideo) && candidate) {
+    const { record, taskId, ordinal } = candidate;
+    if (!record.resultRootRef || !record.operationId || !Number.isSafeInteger(ordinal) || ordinal < 0) {
+      throw new Error('原任务候选身份缺失');
+    }
+    publication.nativePublicationKey = await sha256BytesHex(new TextEncoder().encode(JSON.stringify([
+      record.ownerProjectId, record.resultRootRef, canvasId, category, record.operationId, taskId ?? null, ordinal,
+    ])));
+  }
   const save = async (transfer: FileTransferOptions) => {
     const saved = await persistMediaUrlToProjectData(url, canvasId, `ai-${category}`, label, transfer);
     if (!saved.filePath) throw new Error(missingFileMessage);
@@ -31,8 +48,8 @@ export async function persistNativeMediaResult(
   };
   const file = namedImage || namedVideo
     ? await captureNativeMediaLocalResult(canvasId,
-      await save({ ...options, ...(namedImage ? { namedRootImage: true } : { namedRootVideo: true }) }),
-      namedImage ? 'project-root-image-v1' : 'project-root-video-v1')
+      await save({ ...options, ...publication, ...(namedImage ? { namedRootImage: true } : { namedRootVideo: true }) }),
+      namedImage ? 'project-root-image-v1' : 'project-root-video-v1', publication.nativePublicationKey)
     : await withNativeMediaResultStaging(canvasId, async (stage) => {
       const path = await save({ ...options, nativeResultStaging: stage });
       const staged = await inspectStagedNativeMediaResult(stage, path);

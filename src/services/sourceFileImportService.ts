@@ -3,6 +3,7 @@ import { useAppStore, computeImageNodeDimensions, generateId } from '../store/us
 import type { BaseNodeData } from '../types';
 import { classifyFile } from '../utils/sourceFileType';
 import { readBinaryFile, uploadSourceFileToProject } from './fileService';
+import { nativeProjectImportOptions } from './fs/projectFileStaging';
 import { registerCanvasImport, isCanvasDerivationFresh, completeCanvasDerivation } from './canvasDerivationGuard';
 
 export async function importSourceFileToCanvas(position: { x: number; y: number }): Promise<void> {
@@ -10,11 +11,19 @@ export async function importSourceFileToCanvas(position: { x: number; y: number 
   const guard = registerCanvasImport(state);
   if (!guard) return;
   const isFresh = () => isCanvasDerivationFresh(guard, useAppStore.getState());
-  try {
-    const result = await uploadSourceFileToProject('*/*', guard.projectId);
-    if (!result || !isFresh()) return;
-    const category = classifyFile(result.fileName.split('.').pop() ?? '');
+  const staging = nativeProjectImportOptions(guard.projectId)?.staging;
+  const categoryOf = (name: string) => {
+    const category = classifyFile(name.split('.').pop() ?? '');
     if (!category) throw new Error('不支持的文件类型');
+    return category;
+  };
+  try {
+    const result = await uploadSourceFileToProject('*/*', guard.projectId, undefined, {
+      staging, validateFileName: categoryOf,
+      assertCurrent: () => { if (!isFresh()) throw new Error('原画布已变化'); },
+    });
+    if (!result || !isFresh()) return;
+    const category = categoryOf(result.fileName);
     const type = `ai-${category}` as BaseNodeData['type'];
     const data: BaseNodeData = {
       label: result.fileName, type, role: 'source', status: 'success',
@@ -33,9 +42,11 @@ export async function importSourceFileToCanvas(position: { x: number; y: number 
     }
     if (!isFresh()) return;
     useAppStore.getState().addNode({ id: `node-${generateId()}`, type, position, data });
+    staging?.commit();
   } catch (error) {
     if (isFresh()) throw error;
   } finally {
     completeCanvasDerivation(guard);
+    await staging?.discard();
   }
 }

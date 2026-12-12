@@ -406,7 +406,9 @@ function CharacterAssetEditorDialog({
     if (scope === 'project' && editorProjectId && editorProjectId !== 'default') {
       const bytes = new Uint8Array(await file.arrayBuffer());
       assertEditorCurrent();
-      const stored = await saveBinaryToProjectData(bytes, editorProjectId, file.name);
+      const stored = await saveBinaryToProjectData(bytes, editorProjectId, file.name, {
+        deduplicateByContent: true, assertCurrent: assertEditorCurrent,
+      });
       if (stored?.assetUrl) return { url: stored.assetUrl, filePath: stored.filePath };
     }
     const dataUrl = await read(file);

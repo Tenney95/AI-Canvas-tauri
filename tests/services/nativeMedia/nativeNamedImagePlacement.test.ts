@@ -76,9 +76,23 @@ it('reuses the original artifact on same-project paste even if the clipboard pre
   expect(io.copy).not.toHaveBeenCalled();
   io.copy.mockResolvedValue({ filePath: 'D:/other/a.png', assetUrl: 'http://asset.localhost/D%3A%2Fother%2Fa.png' });
   const independent = await copyNodeMedia(live, targetCanvasId);
-  expect(io.copy).toHaveBeenCalledExactlyOnceWith('C:/disposable/' + grouped, targetCanvasId, { redactErrors: true });
+  expect(io.copy).toHaveBeenCalledExactlyOnceWith('C:/disposable/' + grouped, targetCanvasId,
+    expect.objectContaining({ redactErrors: true, reuseExistingProjectFile: true, deduplicateByContent: true }));
   expect(independent.nativeRootImage).toBeUndefined();
   expect(independent.artifactId).toBeUndefined();
+});
+
+it('reuses a registered screenshot on node paste after its original was grouped', async () => {
+  const artifactId = 'native-clipboard-image-77777777-7777-4777-8777-777777777777';
+  await prepareNamedImagePlacement({ ...fixture, artifactId }, origin, origin, true);
+  await prepareNamedImagePlacement({ ...fixture, artifactId }, origin, grouped);
+  io.inspect.mockResolvedValue([{ ...proof, path: grouped }]);
+  const { copyNodeMedia } = await import('../../../src/services/nodeMediaCopy');
+  const pasted = await copyNodeMedia({ type: 'ai-image', label: '截图', nativeRootImage: proof, artifactId,
+    storageRootRef: rootRef, relativePath: origin, filePath: 'C:/disposable/a.png',
+    imageUrl: 'http://asset.localhost/' + encodeURIComponent('C:/disposable/a.png') }, canvasId);
+  expect(pasted).toMatchObject({ artifactId, relativePath: grouped, nativeRootImage: proof });
+  expect(io.copy).not.toHaveBeenCalled();
 });
 
 it('requires clipboard registration before paths can move and never adopts archived content by a name guess', async () => {

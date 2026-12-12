@@ -6,11 +6,13 @@ import type { AssetFileEntry } from '../../src/services/fs/core';
 import type { MediaRelocation } from '../../src/services/indexedDb/mediaRelocations';
 
 const mocks = vi.hoisted(() => ({
+  managed: vi.fn<typeof import('../../src/services/fs/managedOriginal').withManagedOriginal>(),
   copy: vi.fn(), plan: vi.fn(), finish: vi.fn(), persist: vi.fn(), complete: vi.fn(), pending: vi.fn(), identify: vi.fn(),
   resolve: vi.fn(), stat: vi.fn(), exists: vi.fn(), index: vi.fn(), targetIndex: vi.fn(), imageRead: vi.fn(), receipt: vi.fn(), order: [] as string[],
 }));
 vi.mock('../../src/services/fileService', () => ({ copyAssetFileToFolder: mocks.copy, finishAssetFileMove: mocks.finish, readFileToDataUrl: mocks.imageRead }));
 vi.mock('@tauri-apps/plugin-fs', () => ({ stat: mocks.stat, exists: mocks.exists }));
+vi.mock('../../src/services/fs/managedOriginal', () => ({ withManagedOriginal: mocks.managed }));
 vi.mock('../../src/services/indexedDbService', () => ({ getAssetIndexById: mocks.index, getAssetIndexByPath: mocks.targetIndex }));
 vi.mock('../../src/services/indexedDb/mediaRelocations', () => ({
   GLOBAL_ASSET_MOVE_DOMAIN: 'global-assets', globalAssetMoveRevision: 0, completedAssetMoveForPath: mocks.receipt,
@@ -55,6 +57,39 @@ beforeEach(() => {
 });
 
 describe('资产文件夹拖放服务', () => {
+  it('拖入全局子文件夹时复用已验证的全局原件并沿用其实际位置', async () => {
+    mocks.resolve.mockResolvedValue('D:/data/file/人物');
+    mocks.managed.mockResolvedValue({ path: 'D:/data/file/旧图.png', reused: true });
+    await expect(importAssetFilesToFolder(['D:/project/新图.png'],
+      { kind: 'folder', rootPath: 'D:/data/file', relativePath: '人物' }, [])).resolves.toBe(1);
+    expect(mocks.copy).not.toHaveBeenCalled();
+    expect(mocks.managed).toHaveBeenCalledWith(expect.objectContaining({
+      scope: 'global', root: 'D:/data/file', source: 'D:/project/新图.png', fileName: '新图.png',
+    }), expect.any(Function));
+    expect(mocks.identify).toHaveBeenCalledWith('D:/data/file/旧图.png', { rootPath: 'D:/data/file', source: 'global' });
+  });
+  it.each([true, false])('首次拖入全局目录仅发布与查重回执一致的副本，查重后源被替换=%s', async (replaced) => {
+    const planned = { ...copied, path: 'D:/data/file/人物/图.png' };
+    const directory = 'D:/data/file/人物';
+    mocks.resolve.mockResolvedValue(directory);
+    mocks.managed.mockImplementation(async (_, publish) => ({
+      path: await publish({ bytes: planned.totalBytes, sha256: planned.digest }), reused: false,
+    }));
+    mocks.copy.mockResolvedValue(replaced ? { ...planned, digest: 'b'.repeat(64) } : planned);
+    const importing = importAssetFilesToFolder([file.path],
+      { kind: 'folder', rootPath: 'D:/data/file', relativePath: '人物' }, []);
+    if (replaced) {
+      await expect(importing).rejects.toThrow('源文件已变化');
+      expect(mocks.copy).toHaveBeenCalledTimes(1);
+      expect(mocks.identify).not.toHaveBeenCalled();
+    } else {
+      await expect(importing).resolves.toBe(1);
+      expect(mocks.copy).toHaveBeenLastCalledWith(file.path, directory, undefined, { kind: 'publish', copy: planned, resume: false });
+      expect(mocks.identify).toHaveBeenCalledWith(planned.path, { rootPath: 'D:/data/file', source: 'global' });
+    }
+    expect(mocks.copy).toHaveBeenNthCalledWith(1, file.path, directory, undefined, { kind: 'plan', reservedNames: [] });
+    expect(mocks.finish).not.toHaveBeenCalled();
+  });
   it('关闭画布里的旧引用只读取原身份且字节完全符合回执的图片', async () => {
     const dataUrl = 'data:image/png;base64,YWJj';
     const digest = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';

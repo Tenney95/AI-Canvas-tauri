@@ -644,8 +644,9 @@ it('同步付费返回后调用方取消时仍保存原根，续取缓存不发�
     execute: async (beforePost) => { await beforePost(); controller.abort(); return { urls: [url] }; },
   })).rejects.toMatchObject({ name: 'NativeMediaTaskPending', localResultAvailable: true });
   expect(io.persist).toHaveBeenCalledExactlyOnceWith(url, io.context.canvasId, 'ai-image', '傻狍子',
-    { mediaDownloadAccess: undefined, namedRootImage: true });
-  expect(io.captureLocal).toHaveBeenCalledExactlyOnceWith(io.context.canvasId, file.relativePath, file.storage);
+    { mediaDownloadAccess: undefined, namedRootImage: true, nativePublicationKey: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  expect(io.captureLocal).toHaveBeenCalledExactlyOnceWith(io.context.canvasId, file.relativePath, file.storage,
+    io.persist.mock.calls[0][4].nativePublicationKey);
   const [retained] = await listNativeMediaTasks(io.context.projectId);
   expect(retained.localResults).toEqual([{ ...file, category: 'image' }]);
   expect(retained.remoteTaskId).toBeUndefined();

@@ -728,7 +728,7 @@ describe('分组与本地文件夹同步', () => {
       episodeId: 'native-episode', canvasEpoch: 0, canvasRevision: useAppStore.getState().getCurrentRevision() } });
   }
 
-  it('新项目归档仅改当前节点的副本，保留原件、同路径节点和历史', async () => {
+  it('新项目共享文件入组只改变画布关系，保留同路径节点、素材身份和历史', async () => {
     const path = `${PROJECT_DIR}/shared.png`;
     const source = (id: string) => ({ ...node(id), data: { ...node(id).data, filePath: path,
       imageUrl: `asset://${path}`, relativePath: 'shared.png', assetId: 'original-asset' } });
@@ -740,14 +740,45 @@ describe('分组与本地文件夹同步', () => {
     await useAppStore.getState().syncGroupFiles();
 
     const state = useAppStore.getState();
-    expect(moveProjectFileToFolder).toHaveBeenCalledExactlyOnceWith(path, PROJECT_DIR, '分组', { preserveSource: true, forceCopy: false });
-    expect(state.nodes.find((item) => item.id === 'grouped')?.data).toMatchObject({
-      filePath: `${PROJECT_DIR}/分组/shared.png`, relativePath: '分组/shared.png',
+    expect(moveProjectFileToFolder).not.toHaveBeenCalled();
+    expect(state.nodes.find((item) => item.id === 'grouped')).toMatchObject({
+      parentId: state.groups[0].id, data: { filePath: path, relativePath: 'shared.png', assetId: 'original-asset' },
     });
-    expect(state.nodes.find((item) => item.id === 'grouped')?.data.assetId).toBeUndefined();
     expect(state.nodes.find((item) => item.id === 'outside')?.data).toMatchObject({ filePath: path, assetId: 'original-asset' });
     expect(state.history).toBe(history);
-    expect(state.saveCurrentProjectSilent).toHaveBeenCalledOnce();
+    expect(state.saveCurrentProjectSilent).not.toHaveBeenCalled();
+    expect(persistMediaRelocation).not.toHaveBeenCalled();
+    expect(finishProjectFileRelocation).not.toHaveBeenCalled();
+  });
+
+  it.each([PROJECT_DIR, '/Users/editor/project-' + crypto.randomUUID()])('原生分组、改名和移出不为未证实可搬移的文件写副本 · %s', async (root) => {
+    vi.mocked(getProjectDataDir).mockResolvedValue(root);
+    const file = (name: string) => ({ relativePath: name, filePath: root + '/' + name, assetId: 'asset-' + name });
+    const media = (type: BaseNodeData['type'], name: string): Node<BaseNodeData> => ({
+      ...node(name), type, data: { type, label: name, role: 'source', status: 'success', ...file(name) },
+    });
+    const cell = { ...file('frame.png'), url: 'asset://' + root + '/frame.png' };
+    const items: Node<BaseNodeData>[] = [
+      media('ai-audio', 'voice.wav'), media('ai-video', 'movie.mp4'), media('ai-text', 'dialogue.txt'),
+      media('ai-image', 'picture.png'), media('source-image', 'input.png'),
+      { ...node('board'), type: 'ai-storyboard', data: { type: 'ai-storyboard', label: '分镜', storyboardOverrides: [cell] } },
+    ];
+    const previous = media('ai-audio', '旧组/voice.wav');
+    useAppStore.setState({ nodes: [...items, previous] });
+    createGroup(items.map((item) => item.id));
+    markNativeCanvasActive();
+    const group = useAppStore.getState().groups[0];
+    for (const name of [group.name, '改名后', null]) {
+      useAppStore.setState((state) => name
+        ? { groups: [{ ...group, name }] }
+        : { groups: [], nodes: state.nodes.filter((item) => item.type !== 'group').map((item) => ({ ...item, parentId: undefined })) });
+      await useAppStore.getState().syncGroupFiles();
+      expect(moveProjectFileToFolder).not.toHaveBeenCalled();
+      const current = useAppStore.getState().nodes;
+      for (const item of [...items, previous]) {
+        expect(current.find((entry) => entry.id === item.id)?.data).toMatchObject(item.data);
+      }
+    }
     expect(persistMediaRelocation).not.toHaveBeenCalled();
     expect(finishProjectFileRelocation).not.toHaveBeenCalled();
   });

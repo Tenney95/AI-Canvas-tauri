@@ -2,16 +2,12 @@
 import type { Edge, Node } from '@xyflow/react';
 import type { BaseNodeData } from '../types';
 import { useAppStore } from '../store/useAppStore';
-import { collectKeepPaths } from '../store/store.nodes';
 import { blobToDataUrl, computeImageNodeDimensions, generateId } from '../store/store.utils';
 import { getNodeBounds } from '../utils/nodeBounds';
-import { isChatImageFileName } from '../utils/chatImageReference';
 import { getCanvasPointerPosition } from './canvasPointerService';
-import { copyFileToProjectData, moveToUndoTrash, saveDataUrlToProjectData } from './fileService';
-import { getNativeProjectOwner, sanitizeFileName } from './fs/core';
-import { ProjectFileStaging } from './fs/projectFileStaging';
-import { usesTrashPath } from './fs/undoTrashJournal';
-import { isNodeMediaCopySource } from './nodeMediaCopy';
+import { copyFileToProjectData, saveDataUrlToProjectData } from './fileService';
+import { sanitizeFileName } from './fs/core';
+import { nativeProjectImportOptions, stageImportFiles } from './fs/projectFileStaging';
 import { readNativeClipboard } from './clipboardService';
 import { MediaUploadError, reserveUploadedMedia, settleUploadedMedia } from './mediaUploadService';
 import type { MediaResourceInput } from '../types/mediaUpload';
@@ -146,24 +142,6 @@ function cancellable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-function stageImportFiles(projectId: string): ProjectFileStaging {
-  const owner = getNativeProjectOwner(projectId);
-  let guard: ReturnType<typeof import('./fs/nativeNodeTrash').createNativeNodeTrashGuard> | undefined;
-  return new ProjectFileStaging(async (path) => {
-    if (getNativeProjectOwner(projectId) !== owner) return;
-    // 聊天附件名也可由其他会话或未持久化的草稿持有，留给存储体检。
-    if (isChatImageFileName(path.split(/[\\/]/).at(-1) ?? '')) return;
-    if (owner) guard ??= import('./fs/nativeNodeTrash').then((fs) => fs.createNativeNodeTrashGuard(projectId, []));
-    const references = await guard;
-    if (references && usesTrashPath(path, references.references)) return;
-    await moveToUndoTrash(path, projectId, async () => {
-      if (getNativeProjectOwner(projectId) !== owner || references && !await references.isCurrent()) return false;
-      const live = useAppStore.getState();
-      return !isNodeMediaCopySource(path) && !usesTrashPath(path, collectKeepPaths(live.nodes, new Set(), live.messages));
-    });
-  });
-}
-
 async function importResources(
   context: ResourceImportContext,
   load: (signal: AbortSignal) => Promise<Resource[]>,
@@ -199,7 +177,8 @@ async function importResources(
   const x = position.x ?? linkedPosition?.x ?? origin.x;
   const y = position.y ?? linkedPosition?.y ?? origin.y;
   const nodes: Node<BaseNodeData>[] = [];
-  const staging = stageImportFiles(context.projectId);
+  const native = nativeProjectImportOptions(context.projectId);
+  const staging = native?.staging ?? stageImportFiles(context.projectId);
   try {
     check();
     const resources = await cancellable(load(controller.signal), controller.signal);
@@ -218,16 +197,16 @@ async function importResources(
           saved = resource.saved;
         } else if ('dataUrl' in resource) {
           saved = await cancellable(saveDataUrlToProjectData(resource.dataUrl, context.projectId, resource.fileName,
-            { deduplicateByContent: true, throwOnError: true, assertCurrent: check, staging }), controller.signal);
+            { ...native, deduplicateByContent: true, throwOnError: true, assertCurrent: check, staging }), controller.signal);
         } else if ('path' in resource) {
           saved = await cancellable(copyFileToProjectData(resource.path, context.projectId, {
-            signal: controller.signal, redactErrors: true, reuseExistingProjectFile: true, staging,
+            ...native, signal: controller.signal, redactErrors: true, reuseExistingProjectFile: true, staging,
           }), controller.signal);
         } else {
           const dataUrl = await cancellable(blobToDataUrl(resource.blob), controller.signal);
           check();
           saved = await cancellable(saveDataUrlToProjectData(dataUrl, context.projectId,
-            `clipboard-${generateId()}.${resource.extension}`, { assertCurrent: check, throwOnError: true, staging }), controller.signal);
+            `clipboard-${generateId()}.${resource.extension}`, { ...native, assertCurrent: check, throwOnError: true, staging }), controller.signal);
         }
         check();
         if (!saved?.assetUrl) reject('IMPORT_COPY_FAILED', `第 ${index + 1} 项导入失败，请检查文件及目录授权；本批未添加节点`);

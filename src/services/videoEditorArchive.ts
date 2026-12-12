@@ -3,7 +3,7 @@ import type { VideoEditorProjectRecord } from '../types/videoEditor';
 import type { ProjectArchiveFileV4, ProjectArchiveVideoEditorV4 } from '../types/projectArchiveV4';
 import type { ProjectModelTransferExchange, ProjectModelTransferIdMapEntry } from '../types/projectModelTransfer';
 import { serializeProjectExchangeValue } from './projectTransfer/projectExchangeFormat';
-import { validateNativeVideoEditorRecord } from './videoEditorRecordValidation';
+import { editorStorageRoots, validateNativeVideoEditorRecord } from './videoEditorRecordValidation';
 
 const prefix = 'exchange-file:';
 
@@ -12,8 +12,7 @@ export function captureArchiveVideoEditorProjects(records: VideoEditorProjectRec
   assets: Array<{ rootRef: string; path: string; aliases?: string[] }>,
   retiredRecords: VideoEditorProjectRecord[] = [], retiredCanvasIds: string[] = []): ProjectArchiveVideoEditorV4 | undefined {
   if (!records.length && !retiredRecords.length) return undefined;
-  const logicalRoot = identities.find((entry) => entry.kind === 'storage-root' && entry.localId === primaryRoot)?.sourceId;
-  if (!logicalRoot) throw new Error('剪辑素材缺少归档根映射');
+  const roots = editorStorageRoots(identities, primaryRoot);
   const capture = (input: VideoEditorProjectRecord, allowed: readonly string[]) => {
     validateNativeVideoEditorRecord(input, input.projectId);
     if (!allowed.includes(input.projectId)) throw new Error('已删除或未知画布的剪辑工程缺少墓碑身份');
@@ -23,12 +22,17 @@ export function captureArchiveVideoEditorProjects(records: VideoEditorProjectRec
     record.projectId = canvas; record.id = `${canvas}::${record.nodeId}`;
     for (const track of record.tracks) for (const clip of track.clips) {
       if (clip.relativePath) {
-        const asset = assets.find((entry) => entry.rootRef === primaryRoot && (entry.path === clip.relativePath || entry.aliases?.includes(clip.relativePath!)));
+        const root = clip.storageRootRef ?? primaryRoot;
+        const logicalRoot = roots.get(root);
+        if (!logicalRoot) throw new Error('剪辑素材缺少归档根映射');
+        const asset = assets.find((entry) => entry.rootRef === root && (entry.path === clip.relativePath || entry.aliases?.includes(clip.relativePath!)));
         const matches = bindings.filter((entry) => entry.rootRef === logicalRoot && asset
           && (entry.localRelativePath === asset.path || asset.aliases?.includes(entry.localRelativePath)));
         if (matches.length !== 1) throw new Error('剪辑素材缺少唯一的归档文件映射');
         clip.relativePath = `${prefix}${matches[0].id}`;
         delete clip.assetId; delete clip.sourceUrl;
+        if (root === primaryRoot) delete clip.storageRootRef;
+        else clip.storageRootRef = logicalRoot;
       } else if (clip.assetId || clip.sourceUrl || clip.kind !== 'text') {
         throw new Error('剪辑素材未物化，无法完整导出');
       }
@@ -61,9 +65,12 @@ export function validateArchiveVideoEditorProjects(value: ProjectArchiveVideoEdi
       if (clip.assetId || clip.sourceUrl) throw new Error('项目包剪辑工程包含本机素材身份或临时地址');
       if (clip.kind !== 'text' && !clip.relativePath) throw new Error('项目包剪辑素材缺少文件引用');
       if (clip.relativePath !== undefined) {
+        const root = clip.storageRootRef ?? primaryRoot;
         if (typeof clip.relativePath !== 'string' || !clip.relativePath.startsWith(prefix)
+          || clip.storageRootRef !== undefined && (typeof clip.storageRootRef !== 'string' || !clip.storageRootRef)
           || files.filter((file) => file.id === clip.relativePath!.slice(prefix.length)
-            && (primaryRoot === undefined || file.rootRef === primaryRoot)).length !== 1) throw new Error('项目包剪辑素材引用无效');
+            && (root === undefined || file.rootRef === root)).length !== 1) throw new Error('项目包剪辑素材引用无效');
+        delete clip.storageRootRef;
         clip.relativePath = 'archive-reference';
       }
     }
@@ -80,6 +87,11 @@ function materializeRecords(records: readonly VideoEditorProjectRecord[],
     for (const track of record.tracks) for (const clip of track.clips) if (clip.relativePath) {
       const id = clip.relativePath.slice(prefix.length), matches = bindings.filter((entry) => entry.id === id);
       if (!clip.relativePath.startsWith(prefix) || matches.length !== 1) throw new Error('项目包剪辑素材缺少目标映射');
+      if (clip.storageRootRef !== undefined) {
+        const roots = identities.filter((entry) => entry.kind === 'storage-root' && entry.sourceId === clip.storageRootRef);
+        if (roots.length !== 1 || matches[0].rootRef !== clip.storageRootRef) throw new Error('项目包剪辑素材目标根映射无效');
+        clip.storageRootRef = roots[0].localId;
+      }
       clip.relativePath = matches[0].localRelativePath;
     }
     validateNativeVideoEditorRecord(record, canvas);

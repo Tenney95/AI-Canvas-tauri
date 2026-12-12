@@ -403,6 +403,45 @@ fn invalid_video_download_never_publishes_an_empty_file_error_page_or_preview() 
 }
 
 #[test]
+fn original_lookup_keeps_one_ordinary_file_and_excludes_unrelated_roots() {
+    let root = test_directory("original-lookup");
+    let nonce = std::env::var("ORIGINAL_PROBE").unwrap_or_else(|_| "local".to_string());
+    for folder in [".trash", "roots", "archive-assets", "secrets", "foreign", "片头"] {
+        fs::create_dir(root.join(folder)).unwrap();
+        fs::write(root.join(folder).join("原图.JPEG"), &nonce).unwrap();
+    }
+    fs::write(root.join("foreign/.ai-canvas-native-project.json"), "{}").unwrap();
+    fs::write(root.join("其他.jpg"), vec![0; nonce.len()]).unwrap();
+    let path = root.join("片头/原图.JPEG");
+    let proof = ExpectedCopyContent {
+        sha256: file_digest(&path, || Ok(false)).unwrap(),
+        bytes: nonce.len() as u64,
+    };
+    let found = find_original(&root, false, "jpg", &proof, |_, _| Ok(()), || Ok(false)).unwrap();
+    assert_eq!(found.as_deref(), Some("片头/原图.JPEG"));
+    let content = fs::read_to_string(root.join(found.unwrap())).unwrap();
+    assert_eq!(content, nonce);
+    println!("original round trip {content}");
+    let empty_path = root.join("空白.md");
+    fs::write(&empty_path, b"").unwrap();
+    let empty = ExpectedCopyContent { bytes: 0, sha256: file_digest(&empty_path, || Ok(false)).unwrap() };
+    assert!(empty.is_valid());
+    assert!(!ExpectedCopyContent { bytes: 0, sha256: proof.sha256.clone() }.is_valid());
+    let text = find_original(&root, false, "md", &empty, |_, _| Ok(()), || Ok(false)).unwrap();
+    assert_eq!(text.as_deref(), Some("空白.md"));
+    let library = find_original(&root, true, "jpg", &proof, |_, _| Ok(()), || Ok(false)).unwrap();
+    assert_eq!(library.as_deref(), Some("archive-assets/原图.JPEG"));
+    assert!(find_original(&root, false, "mp4", &proof, |_, _| Ok(()), || Ok(false)).unwrap().is_none());
+    assert!(find_original(&root, false, "jpg", &proof, |_, _| Ok(()), || Ok(true)).is_err());
+    assert!(find_original(&root, false, "jpg", &proof, |_, _| Err("denied".into()), || Ok(false)).is_err());
+    assert!(matches!(serde_json::from_str::<CopySource>(r#""old.png""#).unwrap(), CopySource::File(_)));
+    assert!(matches!(serde_json::from_str::<CopySource>(r#"{"lookup":"x.jpg","extension":"jpg"}"#).unwrap(),
+        CopySource::Lookup { .. }));
+    assert!(serde_json::from_str::<CopySource>(r#"{"lookup":"x","extension":"a","write":true}"#).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn project_media_reuse_keeps_the_existing_file_without_creating_a_copy() {
     let root = test_directory("project-media-reuse");
     let folder = root.join("Library");

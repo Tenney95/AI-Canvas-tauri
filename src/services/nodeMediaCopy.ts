@@ -3,6 +3,7 @@
  */
 import type { BaseNodeData, ShotFrameBinding } from '../types';
 import * as files from './fileService';
+import type { ProjectFileStaging } from './fs/projectFileStaging';
 import { getNativeProjectOwner, isTauriEnv, joinPath } from './fs/core';
 import { isNativePlacedImagePath, readNativeRootMediaProof } from './ai/nativeMedia/nativeMediaContentPath';
 import { isRemoteMediaUrl, localMediaUrlToPath } from '../utils/mediaUrl';
@@ -54,28 +55,34 @@ export function needsNodeMediaCopy(data: BaseNodeData, crossProject = false): bo
       || data.storyboardOverrides?.some((cell) => cell?.url))));
 }
 
-/** Stage independent files before publishing any copied node. Failure never falls back to sharing. */
-async function tryReuseNamedGeneratedImage(data: BaseNodeData, projectId: string): Promise<BaseNodeData | undefined> {
+/** 已登记的生成图和剪贴板原图可随分组搬移，粘贴先按证明解析当前位置。 */
+async function tryReuseNamedImage(data: BaseNodeData, projectId: string): Promise<BaseNodeData | undefined> {
   const proof = readNativeRootMediaProof(data.nativeRootImage);
   const relativePath = data.relativePath, rootRef = data.storageRootRef;
   const owner = getNativeProjectOwner(projectId);
   if (!proof || !isNativePlacedImagePath(relativePath) || typeof rootRef !== 'string' || !data.filePath
-    || !owner || data.assetId) return undefined;
-  const [{ readNativeProject }, { createNativeMediaDisplayResolver, isNativeMediaResultArtifact, nativeRootImageRenamePatch }] =
+    || !owner) return undefined;
+  const [{ readNativeProject }, { createNativeMediaDisplayResolver, isNativePlacedImageArtifact, nativeRootImageRenamePatch }] =
     await Promise.all([import('./indexedDb/nativeProjectRepository'), import('./ai/nativeMedia/nativeMediaDisplay')]);
-  if (!isNativeMediaResultArtifact(data.artifactId)) return undefined;
+  if (!isNativePlacedImageArtifact(data.artifactId)) return undefined;
   const existing = await readNativeProject(owner);
   if (!existing || rootRef !== existing.project.storageRootRef) return undefined;
+  if (data.assetId) {
+    const { listNamedImagePlacements } = await import('./indexedDb/mediaRelocations');
+    const entry = (await listNamedImagePlacements(owner)).find((row) => row.artifactId === data.artifactId);
+    if (!entry || entry.indexedAssetId !== data.assetId || entry.rootRef !== rootRef) throw new Error('素材归属已变化');
+  }
   const display = createNativeMediaDisplayResolver(existing.project);
   const directory = await display.directory(rootRef);
   // Clipboard data can carry an older basename/placement, but only the same
   // native project root and exact saved locator may be rebound.
   if (trashPathKey(data.filePath) !== trashPathKey(joinPath(directory, relativePath))) return undefined;
-  const current = await display.rootImage(rootRef, { ...proof, relativePath });
+  const current = await display.rootImage(rootRef, { ...proof, relativePath, artifactId: data.artifactId });
   return { ...data, ...nativeRootImageRenamePatch(data, current) };
 }
 
-export async function copyNodeMedia(data: BaseNodeData, projectId: string, shotlist?: ShotlistPaste): Promise<BaseNodeData> {
+export async function copyNodeMedia(data: BaseNodeData, projectId: string, shotlist?: ShotlistPaste,
+  staging?: ProjectFileStaging): Promise<BaseNodeData> {
   const paths = [data.filePath, ...[data.imageUrl, data.videoUrl, data.audioUrl, data.thumbnailUrl, data.outpaintInput?.url].map(localMediaUrlToPath),
     ...(data.storyboardOverrides ?? []).flatMap((cell) => [cell?.filePath, localMediaUrlToPath(cell?.url)]),
     ...(shotlist ? (data.shotlistRows ?? []).flatMap((row) => [row.frame, row.video])
@@ -86,38 +93,45 @@ export async function copyNodeMedia(data: BaseNodeData, projectId: string, shotl
     pinnedPaths.set(key, (pinnedPaths.get(key) ?? 0) + 1);
   }
   const task = copyQueue.then(async () => {
-    const resolved = await tryReuseNamedGeneratedImage(data, projectId);
+    const resolved = await tryReuseNamedImage(data, projectId);
     if (resolved) return resolved;
+    const native = getNativeProjectOwner(projectId)
+      ? { reuseExistingProjectFile: true, deduplicateByContent: true, staging } : undefined;
     const next = structuredClone(data);
     const created: string[] = [];
     try {
       const copy = async (path: string | undefined, url: string | undefined) => {
+        if (!path && native) path = localMediaUrlToPath(url);
         if (path) {
-          const saved = await files.copyFileToProjectData(path, projectId, { redactErrors: true });
-          if (!saved?.filePath || trashPathKey(saved.filePath) === trashPathKey(path)) {
-            throw new Error('素材复制失败，请重试');
-          }
-          created.push(saved.filePath);
+          const saved = await files.copyFileToProjectData(path, projectId, { ...native, redactErrors: true });
+          if (!saved?.filePath) throw new Error('素材复制失败，请重试');
+          const sameFile = trashPathKey(saved.filePath) === trashPathKey(path);
+          if (sameFile && !(native && saved.reused)) throw new Error('素材复制失败，请重试');
+          if (!staging && !saved.reused) created.push(saved.filePath);
           if (!saved.assetUrl) throw new Error('素材复制失败，请重试');
-          return { filePath: saved.filePath, url: saved.assetUrl };
+          return { filePath: saved.filePath, url: saved.assetUrl, sameFile };
         }
         if (!url) return null;
-        const saved = await files.persistMediaUrlToProjectData(url, projectId, 'copy', undefined, { deduplicateByContent: false, redactErrors: true });
+        const saved = await files.persistMediaUrlToProjectData(url, projectId, 'copy', undefined,
+          { deduplicateByContent: false, ...native, redactErrors: true });
         if (!saved.filePath) throw new Error('素材复制失败，请重试');
-        created.push(saved.filePath);
-        return { filePath: saved.filePath, url: saved.mediaUrl };
+        if (!staging && !saved.reused) created.push(saved.filePath);
+        return { filePath: saved.filePath, url: saved.mediaUrl, sameFile: false };
       };
       const primaryUrl = data.videoUrl || data.audioUrl || data.imageUrl || data.thumbnailUrl;
       const saved = await copy(data.filePath, primaryUrl);
       if (saved) {
         next.filePath = saved.filePath;
         next.fileName = saved.filePath.replace(/\\/g, '/').split('/').pop();
-        next.assetId = undefined;
-        next.relativePath = undefined;
-        delete next.storageRootRef;
-        delete next.artifactId;
-        delete next.nativeRootImage;
-        delete next.nativeRootVideo;
+        // 仅原路径经原生核验仍为同一文件时保留旧身份。目标项目内按摘要复用仍需重新绑定。
+        if (!saved.sameFile) {
+          next.assetId = undefined;
+          next.relativePath = undefined;
+          delete next.storageRootRef;
+          delete next.artifactId;
+          delete next.nativeRootImage;
+          delete next.nativeRootVideo;
+        }
         delete next.outputHistory;
         for (const field of ['imageUrl', 'videoUrl', 'audioUrl', 'thumbnailUrl'] as const) {
           if (primaryUrl && data[field] === primaryUrl) next[field] = saved.url;
@@ -141,7 +155,11 @@ export async function copyNodeMedia(data: BaseNodeData, projectId: string, shotl
         for (const cell of next.storyboardOverrides) {
           if (!cell) continue;
           const result = await copy(cell.filePath, cell.url);
-          if (result) Object.assign(cell, { filePath: result.filePath, relativePath: undefined, url: result.url });
+          if (result) {
+            cell.filePath = result.filePath;
+            cell.url = result.url;
+            if (!result.sameFile) { delete cell.relativePath; delete cell.assetId; }
+          }
         }
       }
       if (shotlist && next.shotlistRows) {
@@ -164,7 +182,7 @@ export async function copyNodeMedia(data: BaseNodeData, projectId: string, shotl
           if (!result) {
             const saved = await copy(path, binding.url);
             if (!saved) throw new Error('分镜素材复制失败，请重试');
-            result = saved;
+            result = { filePath: saved.filePath, url: saved.url };
             snapshots.set(key, result);
           }
           return { ...snapshot, ...result };
@@ -177,7 +195,8 @@ export async function copyNodeMedia(data: BaseNodeData, projectId: string, shotl
       if (next.outpaintInput) {
         const result = await copy(localMediaUrlToPath(next.outpaintInput.url), next.outpaintInput.url);
         if (!result) throw new Error('素材复制失败，请重试');
-        next.outpaintInput = { url: result.url, width: next.outpaintInput.width, height: next.outpaintInput.height };
+        next.outpaintInput = result.sameFile ? { ...next.outpaintInput, url: result.url }
+          : { url: result.url, width: next.outpaintInput.width, height: next.outpaintInput.height };
       }
       if (next.status === 'loading') next.status = saved ? 'success' : 'idle';
       stagedPaths.set(next, created);

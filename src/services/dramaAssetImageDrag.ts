@@ -8,6 +8,7 @@ import { canvasMediaImportsPaused, completeCanvasDerivation, isCanvasDerivationF
   registerCanvasImport, trackCanvasMediaImport } from './canvasDerivationGuard';
 import { findDramaAssetByKind, listGlobalDramaAssets, resolveDramaAssetImageRef } from './dramaAssetPrompt';
 import { copyNodeMedia, discardCopiedNodeMedia, needsNodeMediaCopy } from './nodeMediaCopy';
+import { nativeProjectImportOptions } from './fs/projectFileStaging';
 import { captureLegacyCanvasContext, isProjectExpectedContextCurrent } from './projectExecutionContext';
 
 export const DRAMA_ASSET_IMAGE_DRAG_TYPE = 'application/x-ai-canvas-drama-asset-image';
@@ -88,8 +89,9 @@ export async function dropDramaAssetImage(token: string, position: { x: number; 
   await trackCanvasMediaImport(guard.projectId, (async () => {
     let prepared = source;
     let inserted = false;
+    const staging = nativeProjectImportOptions(guard.projectId)?.staging;
     try {
-      if (needsNodeMediaCopy(source)) prepared = await copyNodeMedia(source, guard.projectId);
+      if (needsNodeMediaCopy(source)) prepared = await copyNodeMedia(source, guard.projectId, undefined, staging);
       if (!canInsert(useAppStore.getState())) return;
       const dimensions = await computeImageNodeDimensions(prepared.imageUrl ?? drag.src);
       const current = useAppStore.getState();
@@ -100,11 +102,13 @@ export async function dropDramaAssetImage(token: string, position: { x: number; 
       }
       current.addNode({ id: `node-${generateId()}`, type: 'source-image', position, data: { ...prepared, ...dimensions } });
       inserted = true;
+      staging?.commit();
     } catch {
       const current = useAppStore.getState();
       if (canInsert(current)) current.showToast(t('素材复制失败，请重试'), 'error');
     } finally {
       if (!inserted && prepared !== source) await discardCopiedNodeMedia(prepared, source);
+      if (!inserted) await staging?.discard();
       completeCanvasDerivation(guard);
     }
   })());

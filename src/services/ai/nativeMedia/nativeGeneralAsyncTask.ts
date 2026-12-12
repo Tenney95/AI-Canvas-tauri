@@ -59,13 +59,15 @@ function receiptError(record: NativeMediaTaskRecord, delivered = false): Error {
 async function deliver(record: NativeMediaTaskRecord, signal?: AbortSignal): Promise<void> {
   const { resumeNativeVolcengineTask } = await import('./nativeVolcengineRecovery'); await resumeNativeVolcengineTask(record.operationId, signal);
 }
-async function retainUrls(record: NativeMediaTaskRecord, urls: readonly string[], baseUrl: string,
+type GeneralCandidate = { url: string; taskId?: string; ordinal: number };
+async function retainUrls(record: NativeMediaTaskRecord, candidates: readonly GeneralCandidate[], baseUrl: string,
   options: { signal?: AbortSignal; assertCurrent?: () => void; inlineSubmission?: boolean; completion?: { taskCount: number; failedTasks: number } } = {}): Promise<NativeMediaTaskRecord> {
   const outputs: NativeMediaLocalOutput[] = [], access = createMediaDownloadAccess(record.providerConfigId, baseUrl, { type: 'bearer' });
-  for (const [ordinal, url] of urls.entries()) {
+  for (const { url, taskId, ordinal } of candidates) {
     options.assertCurrent?.();
     outputs.push(await persistNativeMediaResult(url, record.canvasId, { category: record.category, namedRootVideo: record.namedRootVideo,
-      namedRootImage: Boolean(record.namedRootImageLabel), label: record.namedRootImageLabel || record.namedRootVideoLabel || `原通用产物 ${ordinal + 1}`,
+      candidate: { record, taskId, ordinal },
+      namedRootImage: Boolean(record.namedRootImageLabel), label: record.namedRootImageLabel || record.namedRootVideoLabel || `原通用产物 ${outputs.length + 1}`,
       missingFileMessage: '原通用媒体产物尚未完整保存',
       signal: options.signal, assertCurrent: options.assertCurrent, mediaDownloadAccess: access }));
   }
@@ -142,7 +144,7 @@ export async function executeNativeGeneralAsyncTask(input: { apiKey: string; bas
       const urls = nativeGeneralTaskUrls(payload, input.resultField);
       if (!urls.length) { throwIfDefinitiveModelResponseFailure(payload, response.status, undefined, input.apiKey); throw new Error('原通用响应没有任务或完整产物'); }
       // 无远端ID的已返回产物先保留原根，切集／取消只暂停后续视图投递。
-      record = await retainUrls(record, urls, input.baseUrl, { inlineSubmission: true }); retained = true;
+      record = await retainUrls(record, urls.map((url, ordinal) => ({ url, ordinal })), input.baseUrl, { inlineSubmission: true }); retained = true;
       input.signal?.throwIfAborted();
       if (!isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })) throw receiptError(record);
       await deliver(record, input.signal);
@@ -176,7 +178,7 @@ export async function resumeNativeGeneralAsyncTask(operationId: string, signal?:
   const unsubscribe = useAppStore.subscribe(() => { if (!isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })) controller.abort(); });
   const current = () => { controller.signal.throwIfAborted(); if (!isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })) throw new Error('原通用任务画布已切换'); };
   try {
-    const urls: string[] = []; let failedTasks = 0;
+    const candidates: GeneralCandidate[] = []; let failedTasks = 0;
     for (const taskId of taskIds as string[]) {
       current();
       let values: string[];
@@ -188,11 +190,12 @@ export async function resumeNativeGeneralAsyncTask(operationId: string, signal?:
         if (error instanceof PollTaskFailedError) { failedTasks++; continue; }
         throw error;
       }
-      urls.push(...values); if (urls.length > MAX_NATIVE_MEDIA_OUTPUTS) throw new Error('原任务完整候选超过上限，未截断交付');
+      if (candidates.length + values.length > MAX_NATIVE_MEDIA_OUTPUTS) throw new Error('原任务完整候选超过上限，未截断交付');
+      candidates.push(...values.map((url, ordinal) => ({ url, taskId, ordinal })));
     }
     current(); if (!await isNativeMediaLeaseCurrent(record)) throw new Error('原通用任务已由另一窗口续查');
-    if (!urls.length && failedTasks === taskIds.length) { await failNativeMediaTask(record); throw new Error('原通用任务均已确认失败，完整原ID回执保留'); }
-    record = await retainUrls(record, urls, selected.baseUrl, { signal: controller.signal, assertCurrent: current, completion: { taskCount: taskIds.length, failedTasks } });
+    if (!candidates.length && failedTasks === taskIds.length) { await failNativeMediaTask(record); throw new Error('原通用任务均已确认失败，完整原ID回执保留'); }
+    record = await retainUrls(record, candidates, selected.baseUrl, { signal: controller.signal, assertCurrent: current, completion: { taskCount: taskIds.length, failedTasks } });
     current(); await deliver(record, controller.signal);
   } catch (error) {
     if (error instanceof PollTaskFailedError && taskIds.length === 1) await failNativeMediaTask(record).catch(() => undefined);
