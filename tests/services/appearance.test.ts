@@ -4,7 +4,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { APPEARANCE_CANVAS_PANEL_IDS, createBuiltinAppearanceThemes, normalizeAppearanceTheme } from '../../src/services/appearance/appearanceDefaults';
 import { migrateLegacyAppearance } from '../../src/services/appearance/appearanceMigration';
-import { applyAppearanceTheme, resolveAppearancePanelBackground, resolveAppearanceTheme, setAppearancePanelLinked, updateAppearancePanelBackground } from '../../src/services/appearance/appearanceRuntime';
+import { applyAppearanceTheme, resolveAppearancePanelBackground, resolveAppearanceTheme, resolveWindowFrame, setAppearancePanelLinked, updateAppearancePanelBackground } from '../../src/services/appearance/appearanceRuntime';
 import type { AppConfig } from '../../src/types';
 
 const BACKGROUND_IMAGE = {
@@ -19,6 +19,70 @@ const SVG_BACKGROUND_IMAGE = {
 };
 
 describe('appearance themes', () => {
+  it('keeps only valid window frame overrides, independently of panel glass settings', () => {
+    const normalize = (windowFrame: unknown) => normalizeAppearanceTheme({ ui: { windowFrame } }).ui.windowFrame;
+    for (const value of [null, false, [], {}, { blur: NaN, width: Infinity, radius: null, opacity: '0.5' }]) {
+      expect(normalize(value)).toBeUndefined();
+    }
+    for (const color of ['#123', '123456', '#123456ff', 'rgb(1,2,3)', '#AB12CD; color: red', 'url(https://example.com)']) {
+      expect(normalize({ color, radius: 0 })).toStrictEqual({ radius: 0 });
+    }
+    const source = { color: '#4A8bcD', opacity: 2, blur: -3, width: 0, radius: 99, unknown: true };
+    const frame = normalize(source);
+    expect(frame).toStrictEqual({ color: '#4A8bcD', opacity: 1, blur: 0, width: 1, radius: 32 });
+    expect(normalize({ opacity: -1, blur: 100, width: 22, radius: -1 }))
+      .toStrictEqual({ opacity: 0, blur: 48, width: 16, radius: 0 });
+    expect(source.width).toBe(0);
+  });
+
+  it.each(['standard-dark', 'standard-light'])('inherits the system frame opacity with partial %s edits', (id) => {
+    let light = false;
+    vi.stubGlobal('window', { matchMedia: () => ({ matches: light }) });
+    try {
+      const theme = normalizeAppearanceTheme({ id, mode: 'system', ui: { windowFrame: { width: 9 } } });
+      for (const systemLight of [false, true]) {
+        light = systemLight;
+        const resolved = resolveAppearanceTheme(theme);
+        expect(resolved.ui.windowFrame).toStrictEqual({ width: 9 });
+        expect(resolveWindowFrame(resolved)).toStrictEqual({
+          color: '#FFFFFF', opacity: light ? 0.26 : 0.2, blur: 12, width: 9, radius: 16,
+        });
+      }
+      expect(theme.ui.windowFrame).toStrictEqual({ width: 9 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('applies the frame separately from panel glass and resets every property on a preset change', () => {
+    const values = new Map<string, string>();
+    const root = {
+      dataset: {}, setAttribute: vi.fn(),
+      style: {
+        setProperty: (key: string, value: string) => values.set(key, value),
+        removeProperty: (key: string) => values.delete(key),
+      },
+    };
+    vi.stubGlobal('document', { documentElement: root });
+    try {
+      const frameValues = () => ['rgb', 'opacity', 'blur', 'width', 'radius'].map((key) => values.get(`--window-glass-${key}`));
+      const custom = normalizeAppearanceTheme({ ui: {
+        glassOpacity: 0.7, glassBlur: 18,
+        windowFrame: { color: '#1267AF', opacity: 0, blur: 0, width: 16, radius: 0 },
+      } });
+      applyAppearanceTheme(custom);
+      expect(frameValues()).toEqual(['18 103 175', '0', '0px', '16px', '0px']);
+      expect(values.get('--appearance-glass-opacity')).toBe('0.7');
+      expect(values.get('--appearance-glass-blur')).toBe('18px');
+      applyAppearanceTheme(normalizeAppearanceTheme({ mode: 'light' }));
+      expect(frameValues()).toEqual(['255 255 255', '0.26', '12px', '5px', '16px']);
+      applyAppearanceTheme(normalizeAppearanceTheme({ mode: 'dark' }));
+      expect(frameValues()).toEqual(['255 255 255', '0.2', '12px', '5px', '16px']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('fills old input backgrounds with auto while preserving editable colors and transparent values', () => {
     for (const inputBackground of [undefined, null, 0, {}, '', 'url(https://example.com/image.png)']) {
       expect(normalizeAppearanceTheme({ ui: { inputBackground } }).ui.inputBackground).toBe('auto');

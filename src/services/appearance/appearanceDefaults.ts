@@ -1,7 +1,7 @@
 /**
  * appearanceDefaults — 创建、复制并规范化内置与用户外观预设。
  */
-import type { AppearanceTheme, AppearanceMode, AppearanceButtonColors, AppearanceBackgroundImage, AppearanceCanvasPanels, AppearancePanelBackground } from '../../types';
+import type { AppearanceTheme, AppearanceMode, AppearanceButtonColors, AppearanceBackgroundImage, AppearanceCanvasPanels, AppearancePanelBackground, AppearanceWindowFrame } from '../../types';
 import { isEmbeddedThemeImage, isThemeImageReference } from '../fs/themeAssets';
 
 export const APPEARANCE_CANVAS_PANEL_IDS = ['projectBar', 'sidebar', 'drawingToolbar', 'viewportToolbar'] as const;
@@ -195,6 +195,17 @@ function normalizeButtonColors(input: unknown): AppearanceButtonColors {
   };
 }
 
+export function normalizeWindowFrame(input: unknown): Partial<AppearanceWindowFrame> | undefined {
+  if (!isRecord(input)) return undefined;
+  const frame: Partial<AppearanceWindowFrame> = {};
+  if (typeof input.color === 'string' && /^#[\da-f]{6}$/i.test(input.color)) frame.color = input.color;
+  for (const [key, min, max] of [['opacity', 0, 1], ['blur', 0, 48], ['width', 1, 16], ['radius', 0, 32]] as const) {
+    const value = input[key];
+    if (typeof value === 'number' && Number.isFinite(value)) frame[key] = Math.max(min, Math.min(max, value));
+  }
+  return Object.keys(frame).length ? frame : undefined;
+}
+
 function normalizeCanvasPanels(input: unknown, fallback: string): AppearanceCanvasPanels {
   const source = isRecord(input) ? input : {};
   const normalizeBackground = (value: unknown): AppearancePanelBackground | undefined => {
@@ -261,6 +272,7 @@ export function normalizeAppearanceTheme(input: unknown): AppearanceTheme {
         ? Math.max(0, Math.min(1, ui.glassOpacity)) : base.ui.glassOpacity,
       glassBlur: typeof ui.glassBlur === 'number' && Number.isFinite(ui.glassBlur)
         ? Math.max(0, Math.min(48, ui.glassBlur)) : base.ui.glassBlur,
+      windowFrame: normalizeWindowFrame(ui.windowFrame),
       canvasPanels: normalizeCanvasPanels(ui.canvasPanels, base.ui.surface),
       button: {
         radius: typeof button.radius === 'number' && Number.isFinite(button.radius)

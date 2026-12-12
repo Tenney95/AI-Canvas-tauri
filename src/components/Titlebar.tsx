@@ -71,7 +71,7 @@ function TitlebarInner({
     return (
       <div
         data-tauri-drag-region
-        className={`fixed top-3 z-[200] flex h-6 items-center select-none ${
+        className={`titlebar-macos fixed top-3 z-[200] flex h-6 items-center select-none ${
           offsetForSidebar ? 'left-10' : 'left-3'
         }`}
       >
@@ -146,7 +146,7 @@ function TitlebarInner({
       <AnimatedButton
         onClick={() => appWindow.close()}
         className="w-10 h-9 flex items-center justify-center text-canvas-text-muted
-                   hover:bg-red-500/70 hover:text-white transition-colors rounded-tr-[16px]"
+                   hover:bg-red-500/70 hover:text-white transition-colors rounded-tr-[var(--app-shell-content-radius)]"
         aria-label={t('关闭')}
       >
         <svg width="10" height="10" viewBox="0 0 10 10">

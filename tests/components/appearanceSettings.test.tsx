@@ -17,6 +17,7 @@ vi.mock('../../src/i18n', () => ({
 vi.mock('../../src/services/fileService', () => ({ saveBinaryToLocalFile: vi.fn() }));
 vi.mock('../../src/components/shared/ModalOverlay', () => ({ default: () => null }));
 
+import { WindowFrameControls } from '../../src/components/settings/appearance/AppearanceSurfaceControls';
 import AppearanceSettings from '../../src/components/settings/AppearanceSettings';
 
 describe('appearance settings rendering', () => {
@@ -38,6 +39,27 @@ describe('appearance settings rendering', () => {
     expect(markup).toContain('aria-label="主按钮 · 背景恢复跟随主题" aria-pressed="true"');
     for (const preset of createBuiltinAppearanceThemes()) {
       expect(markup).toContain(`aria-label="外观预设：${preset.name}" aria-pressed="${preset.id === theme.id}"`);
+    }
+  });
+
+  it('places the glass frame editor after the border swatch and bounds all four sliders', () => {
+    const theme = createBuiltinAppearanceThemes()[0];
+    driver.state = {
+      config: { providers: {}, theme: theme.mode, appearance: theme },
+      appearanceThemes: createBuiltinAppearanceThemes(),
+    } as AppState;
+    const layout = renderToStaticMarkup(<AppearanceSettings />);
+    expect(layout.indexOf('玻璃外框')).toBeGreaterThan(layout.indexOf('组件边框'));
+    const custom = { ...theme, ui: { ...theme.ui, windowFrame: {
+      color: '#3a70be', opacity: 0.43, blur: 11, width: 12, radius: 0,
+    } } };
+    const markup = renderToStaticMarkup(<WindowFrameControls theme={custom} onChange={vi.fn()} />);
+    expect(markup).toContain('恢复外框默认');
+    expect(markup).toContain('value="#3a70be"');
+    const ranges = markup.match(/<input[^>]*type="range"[^>]*>/g) ?? [];
+    expect(ranges).toHaveLength(4);
+    for (const [index, [min, max, value]] of [[0, 100, 57], [0, 48, 11], [1, 16, 12], [0, 32, 0]].entries()) {
+      expect(ranges[index]).toContain(`min="${min}" max="${max}" step="1" value="${value}"`);
     }
   });
 

@@ -54,6 +54,17 @@ describe('appearance theme image persistence and transfer', () => {
     driver.validate.mockReset().mockResolvedValue(undefined);
   });
 
+  it('round-trips only explicit frame choices and omits untrusted material fields', async () => {
+    const original = normalizeAppearanceTheme({ id: 'custom', mode: 'system', ui: {
+      windowFrame: { color: '#389ADE', blur: 0, width: 10, radius: 30, extra: 'invalid' },
+    } });
+    const exported = await exportAppearanceTheme(original);
+    const imported = await importAppearanceTheme(new File([exported], '外观.aicanvas-theme'));
+    expect(imported.ui.windowFrame).toStrictEqual({ color: '#389ADE', blur: 0, width: 10, radius: 30 });
+    expect(imported.mode).toBe('system');
+    expect(driver.store).not.toHaveBeenCalled();
+  });
+
   it('migrates shared embedded images once without modifying the old snapshot', async () => {
     const original = makeTheme(dataUrl);
     const migrated = await persistAppearanceImages(original);

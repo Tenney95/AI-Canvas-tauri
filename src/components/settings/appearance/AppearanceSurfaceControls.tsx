@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Icon } from '@iconify/react';
 import { useT } from '../../../i18n';
 import { getBuiltinAppearanceTheme } from '../../../services/appearance/appearanceDefaults';
-import { contrastColor, isTransparentColor, resolveAppearanceMode } from '../../../services/appearance/appearanceRuntime';
+import { contrastColor, isTransparentColor, resolveAppearanceMode, resolveWindowFrame } from '../../../services/appearance/appearanceRuntime';
 import { useAppStore } from '../../../store/useAppStore';
-import type { AppearanceBackgroundImage, AppearanceTheme } from '../../../types';
+import type { AppearanceBackgroundImage, AppearanceTheme, AppearanceWindowFrame } from '../../../types';
 import NumberStepper from '../../shared/NumberStepper';
 import Select from '../../shared/Select';
 import { imagePreviewStyle, uploadThemeImage } from './appearanceThemeImages';
@@ -67,9 +68,10 @@ export function BackgroundImageControls({ label, image, onChange, preview }: {
   );
 }
 
-function ImageAdjustmentSlider({ label, value, max = 100, unit = '%', onChange }: {
+function AppearanceSlider({ label, value, min = 0, max = 100, unit = '%', onChange }: {
   label: string;
   value: number;
+  min?: number;
   max?: number;
   unit?: string;
   onChange: (value: number) => void;
@@ -79,9 +81,9 @@ function ImageAdjustmentSlider({ label, value, max = 100, unit = '%', onChange }
     <div className="ui-field">
       <div className="ui-row ui-row--between">
         <label className="ui-label" htmlFor={id}>{label}</label>
-        <NumberStepper value={value} min={0} max={max} step={1} unit={unit} size="sm" aria-label={label} onChange={onChange} />
+        <NumberStepper value={value} min={min} max={max} step={1} unit={unit} size="sm" aria-label={label} onChange={onChange} />
       </div>
-      <input id={id} type="range" className="ui-slider" min={0} max={max} step={1} value={value}
+      <input id={id} type="range" className="ui-slider" min={min} max={max} step={1} value={value}
         onChange={(event) => onChange(Number(event.target.value))} />
     </div>
   );
@@ -113,19 +115,69 @@ export function CanvasImageAdjustments({ canvas, mode, onChange }: {
           <option value="left bottom">{t('左下')}</option><option value="center bottom">{t('底部居中')}</option><option value="right bottom">{t('右下')}</option>
         </Select>
       </div>
-      <ImageAdjustmentSlider label={t('图片透明度')} value={Math.round((1 - canvas.imageOpacity) * 100)} onChange={(value) => onChange({ imageOpacity: (100 - value) / 100 })} />
-      <ImageAdjustmentSlider label={t('图片模糊度')} value={canvas.imageBlur} max={40} unit="px" onChange={(imageBlur) => onChange({ imageBlur })} />
-      <ImageAdjustmentSlider label={t('亮度')} value={Math.round(canvas.imageBrightness * 100)} max={200} onChange={(value) => onChange({ imageBrightness: value / 100 })} />
-      <ImageAdjustmentSlider label={t('对比度')} value={Math.round(canvas.imageContrast * 100)} max={200} onChange={(value) => onChange({ imageContrast: value / 100 })} />
-      <ImageAdjustmentSlider label={t('饱和度')} value={Math.round(canvas.imageSaturation * 100)} max={200} onChange={(value) => onChange({ imageSaturation: value / 100 })} />
+      <AppearanceSlider label={t('图片透明度')} value={Math.round((1 - canvas.imageOpacity) * 100)} onChange={(value) => onChange({ imageOpacity: (100 - value) / 100 })} />
+      <AppearanceSlider label={t('图片模糊度')} value={canvas.imageBlur} max={40} unit="px" onChange={(imageBlur) => onChange({ imageBlur })} />
+      <AppearanceSlider label={t('亮度')} value={Math.round(canvas.imageBrightness * 100)} max={200} onChange={(value) => onChange({ imageBrightness: value / 100 })} />
+      <AppearanceSlider label={t('对比度')} value={Math.round(canvas.imageContrast * 100)} max={200} onChange={(value) => onChange({ imageContrast: value / 100 })} />
+      <AppearanceSlider label={t('饱和度')} value={Math.round(canvas.imageSaturation * 100)} max={200} onChange={(value) => onChange({ imageSaturation: value / 100 })} />
       <ColorCardInput label={t('图片底色')} value={canvas.color} fallbackColor={defaults.color} onChange={(color) => onChange({ color })} />
       <div className="ui-stack border-t border-canvas-border pt-3">
         <span className="ui-label">{t('蒙版')}</span>
         <ColorCardInput label={t('蒙版颜色')} value={canvas.imageOverlayColor} allowNone={false} fallbackColor={defaults.imageOverlayColor}
           onChange={(imageOverlayColor) => onChange({ imageOverlayColor })} />
-        <ImageAdjustmentSlider label={t('蒙版强度')} value={Math.round(canvas.imageOverlayOpacity * 100)} onChange={(value) => onChange({ imageOverlayOpacity: value / 100 })} />
+        <AppearanceSlider label={t('蒙版强度')} value={Math.round(canvas.imageOverlayOpacity * 100)} onChange={(value) => onChange({ imageOverlayOpacity: value / 100 })} />
         <p className="ui-hint">{t('图片透明度 100% 时隐藏图片；蒙版强度 0% 时关闭蒙版。')}</p>
       </div>
+    </div>
+  );
+}
+
+export function WindowFrameControls({ theme, onChange }: {
+  theme: AppearanceTheme;
+  onChange: (patch: Partial<AppearanceWindowFrame> | undefined) => void;
+}) {
+  const t = useT();
+  const frame = resolveWindowFrame(theme);
+  // 输入未满六位时只保留本地草稿，失焦回到上一次有效的颜色。
+  const [draftColor, setDraftColor] = useState<string | null>(null);
+
+  return (
+    <div className="ui-stack">
+      <div className="ui-row ui-row--between">
+        <span className="ui-label">{t('实时预览')}</span>
+        <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" disabled={!theme.ui.windowFrame}
+          onClick={() => { setDraftColor(null); onChange(undefined); }}>
+          <Icon icon="lucide:rotate-ccw" width="13" aria-hidden="true" />{t('恢复外框默认')}
+        </button>
+      </div>
+      <div className="appearance-frame-preview" aria-hidden="true">
+        <div className="appearance-frame-preview__shell">
+          <div className="appearance-frame-preview__content">
+            <Icon icon="mingcute:ai-fill" width="17" className="text-brand" />
+            <span className="text-xs font-semibold">AI Canvas</span>
+            <Icon icon="lucide:minus" width="13" className="ml-auto" />
+            <Icon icon="lucide:square" width="11" />
+            <Icon icon="lucide:x" width="13" />
+          </div>
+        </div>
+      </div>
+      <div onBlur={() => setDraftColor(null)}>
+        <ColorCardInput label={t('外框颜色')} value={draftColor ?? frame.color} allowNone={false}
+          fallbackColor={frame.color} onChange={(color) => {
+            if (/^#[0-9a-f]{6}$/i.test(color)) {
+              setDraftColor(null);
+              onChange({ color });
+            } else {
+              setDraftColor(isTransparentColor(color) ? '' : color);
+            }
+          }} />
+      </div>
+      <AppearanceSlider label={t('外框透明度')} value={Math.round((1 - frame.opacity) * 100)}
+        onChange={(value) => onChange({ opacity: (100 - value) / 100 })} />
+      <AppearanceSlider label={t('毛玻璃模糊')} value={frame.blur} max={48} unit="px" onChange={(blur) => onChange({ blur })} />
+      <AppearanceSlider label={t('外框宽度')} value={frame.width} min={1} max={16} unit="px" onChange={(width) => onChange({ width })} />
+      <AppearanceSlider label={t('外框圆角')} value={frame.radius} max={32} unit="px" onChange={(radius) => onChange({ radius })} />
+      <p className="ui-hint">{t('在「常规」中开启外框。最大化时隐藏外框，性能模式下同时关闭模糊。')}</p>
     </div>
   );
 }

@@ -1,8 +1,8 @@
 /**
  * appearanceRuntime — 解析外观配置并将主题变量应用到窗口。
  */
-import type { AppearanceBackgroundImage, AppearanceCanvasPanelId, AppearanceMode, AppearancePanelBackground, AppearanceTheme } from '../../types';
-import { APPEARANCE_CANVAS_PANEL_IDS, getBuiltinAppearanceTheme, normalizeAppearanceBackgroundImage, normalizeAppearanceTheme } from './appearanceDefaults';
+import type { AppearanceBackgroundImage, AppearanceCanvasPanelId, AppearanceMode, AppearancePanelBackground, AppearanceTheme, AppearanceWindowFrame } from '../../types';
+import { APPEARANCE_CANVAS_PANEL_IDS, getBuiltinAppearanceTheme, normalizeAppearanceBackgroundImage, normalizeAppearanceTheme, normalizeWindowFrame } from './appearanceDefaults';
 import { resolveThemeImageSource } from '../fs/themeAssets';
 
 export function resolveAppearanceMode(mode: AppearanceMode | undefined): 'dark' | 'light' {
@@ -29,12 +29,24 @@ export function resolveAppearanceTheme(theme: AppearanceTheme): AppearanceTheme 
       edge,
       ui: { ...systemTheme.ui, ...customUi, button: normalized.ui.button, surfaceImage: normalized.ui.surfaceImage, canvasPanels: normalized.ui.canvasPanels,
         inputBackground: normalized.ui.inputBackground,
+        windowFrame: normalized.ui.windowFrame,
         glassOpacity: normalized.ui.glassOpacity, glassBlur: normalized.ui.glassBlur },
       node: { ...systemTheme.node, backgroundImage: normalized.node.backgroundImage },
       canvas: normalized.canvas.kind === 'image' ? normalized.canvas : systemTheme.canvas,
     };
   }
   return normalized;
+}
+
+export function resolveWindowFrame(theme: AppearanceTheme): AppearanceWindowFrame {
+  return {
+    color: '#FFFFFF',
+    opacity: resolveAppearanceMode(theme.mode) === 'light' ? 0.26 : 0.2,
+    blur: 12,
+    width: 5,
+    radius: 16,
+    ...normalizeWindowFrame(theme.ui.windowFrame),
+  };
 }
 
 export function resolveAppearancePanelBackground(theme: AppearanceTheme, id: AppearanceCanvasPanelId): AppearancePanelBackground & { opacity: number; blur: number } {
@@ -292,6 +304,7 @@ export function applyAppearanceTheme(theme: AppearanceTheme | null | undefined):
   const resolvedTheme = resolveAppearanceTheme(theme);
   const { ui, node, edge, handle } = resolvedTheme;
   const { button } = ui;
+  const frame = resolveWindowFrame(resolvedTheme);
   // URL 仅属于当前窗口的显示运行时；原始数据仍随主题持久化及跨窗口同步。
   const imageUrls = createRuntimeImageResolver(root);
   const background = (color: string, image?: AppearanceBackgroundImage) => resolveAppearanceBackground(color, image, imageUrls.resolve);
@@ -415,6 +428,11 @@ export function applyAppearanceTheme(theme: AppearanceTheme | null | undefined):
     '--appearance-radius': `${ui.radius}px`,
     '--appearance-glass-opacity': ui.glassOpacity,
     '--appearance-glass-blur': `${ui.glassBlur}px`,
+    '--window-glass-rgb': hexToRgb(frame.color)?.join(' ') ?? '255 255 255',
+    '--window-glass-opacity': frame.opacity,
+    '--window-glass-blur': `${frame.blur}px`,
+    '--window-glass-width': `${frame.width}px`,
+    '--window-glass-radius': `${frame.radius}px`,
     '--glass-bg': glassSurface,
     '--glass-panel-bg': glassSurface,
     '--appearance-surface-image': appearanceImageLayer(ui.surfaceImage, imageUrls.resolve),

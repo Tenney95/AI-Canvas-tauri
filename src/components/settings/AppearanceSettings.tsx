@@ -1,12 +1,12 @@
 /**
  * AppearanceSettings — 提供外观设置界面与交互。
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Icon } from '@iconify/react';
 import { useAppStore } from '../../store/useAppStore';
 import type { AppearanceCanvasPanelId, AppearanceTheme } from '../../types';
 import { getBuiltinAppearanceTheme, normalizeAppearanceTheme } from '../../services/appearance/appearanceDefaults';
-import { resolveAppearanceMode, resolveAppearancePanelBackground, resolveAppearanceTheme, setAppearancePanelLinked, updateAppearancePanelBackground } from '../../services/appearance/appearanceRuntime';
+import { installSystemAppearanceListener, resolveAppearanceMode, resolveAppearancePanelBackground, resolveAppearanceTheme, setAppearancePanelLinked, updateAppearancePanelBackground } from '../../services/appearance/appearanceRuntime';
 import { exportAppearanceTheme, importAppearanceTheme } from '../../services/appearance/appearanceThemeService';
 import { saveBinaryToLocalFile } from '../../services/fileService';
 import { isTauriEnv, sanitizeFileName } from '../../services/fs/core';
@@ -19,7 +19,7 @@ import CanvasImageBackground from '../backgrounds/CanvasImageBackground';
 import AppearanceLayoutPreview, { type AppearanceLayoutTarget } from './AppearanceLayoutPreview';
 import AppearanceComponentPreview from './AppearanceComponentPreview';
 import {
-  BackgroundImageControls, ButtonAppearanceControls, CanvasImageAdjustments, ColorCardInput, GlassMaterialControls,
+  BackgroundImageControls, ButtonAppearanceControls, CanvasImageAdjustments, ColorCardInput, GlassMaterialControls, WindowFrameControls,
 } from './appearance/AppearanceSurfaceControls';
 import { imagePreviewStyle, uploadThemeImage } from './appearance/appearanceThemeImages';
 import PresetSingleNodePreview from './AppearancePresetNodePreview';
@@ -128,7 +128,11 @@ function TrashIcon() {
   );
 }
 
+const getSystemMode = () => resolveAppearanceMode('system');
+const getServerMode = () => 'dark' as const;
+
 export default function AppearanceSettings() {
+  useSyncExternalStore(installSystemAppearanceListener, getSystemMode, getServerMode);
   const t = useT();
   const config = useAppStore((state) => state.config);
   const themes = useAppStore((state) => state.appearanceThemes);
@@ -539,6 +543,12 @@ export default function AppearanceSettings() {
         fallbackColor={active.mode === 'light' ? '#E4E8F2' : '#2a2a3a'}
         onChange={(value) => update((theme) => ({ ...theme, ui: { ...theme.ui, border: value } }))}
       />
+    ),
+    windowFrame: (
+      <WindowFrameControls theme={active} onChange={(patch) => update((theme) => ({
+        ...theme,
+        ui: { ...theme.ui, windowFrame: patch ? { ...theme.ui.windowFrame, ...patch } : undefined },
+      }))} />
     ),
     node: (
       <ColorCardInput

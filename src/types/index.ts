@@ -719,6 +719,15 @@ export interface AppearanceCanvasPanels {
   overrides: Partial<Record<AppearanceCanvasPanelId, AppearancePanelBackground>>;
 }
 
+/** 主窗口玻璃外框。opacity 为 0–1 的不透明度，模糊、宽度与圆角以 px 为单位。 */
+export interface AppearanceWindowFrame {
+  color: string;
+  opacity: number;
+  blur: number;
+  width: number;
+  radius: number;
+}
+
 export interface AppearanceUiTokens {
   background: string;
   surface: string;
@@ -744,6 +753,8 @@ export interface AppearanceUiTokens {
   shadowOpacity: number;
   glassOpacity: number;
   glassBlur: number;
+  /** 只存手动设置的字段，其余沿用当前明暗模式的外框默认值。 */
+  windowFrame?: Partial<AppearanceWindowFrame>;
   scrollbar: string;
   scrollbarHover: string;
   button: AppearanceButtonTokens;

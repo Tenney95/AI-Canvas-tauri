@@ -18,7 +18,13 @@
   /* Theme Layer / 主题层 ── */
   /* 外框用独立的玻璃色，避免跟着面板底色变成实心边条。 */
   --window-glass-rgb: 255 255 255;
-  --window-glass-tint: rgb(var(--window-glass-rgb) / 0.20);
+  --window-glass-opacity: 0.20;
+  --window-glass-tint: rgb(var(--window-glass-rgb) / var(--window-glass-opacity));
+  --window-glass-blur: 12px;
+  --window-glass-width: 5px;
+  --window-glass-radius: 16px;
+  /* 保留原来 16px 外圆角、5px 玻璃带对应的 12px 内圆角。 */
+  --window-glass-inner-radius: max(0px, var(--window-glass-radius) - var(--window-glass-width) + 1px);
 
   --theme-bg: #0a0a0f;
   /* 开屏遮罩在自定义透明背景下仍须遮住未就绪的画布。 */
@@ -740,12 +746,16 @@
   padding: 0;
 }
 
+html:has(.app-shell--glass-frame) {
+  --main-window-radius: var(--window-glass-radius);
+}
+
 html, body, #root {
   width: 100%;
   height: 100%;
   overflow: hidden;
   overscroll-behavior: none;
-  border-radius: 16px;
+  border-radius: var(--main-window-radius, 16px);
   background: transparent;
   font-family:
     -apple-system,
@@ -841,7 +851,7 @@ body {
   -webkit-overflow-scrolling: auto;
 }
 
-/* 主窗口玻璃外框：留出 5px 透明磨砂带，不加内外轮廓高光。 */
+/* 主窗口玻璃外框与设置预览共用同一层磨砂带。 */
 .app-shell {
   --app-shell-inset: 0px;
   /* 内置聊天助手面板尺寸；操作记录浮层按此让位 */
@@ -852,20 +862,21 @@ body {
 }
 
 .app-shell::before {
-  position: absolute;
-  pointer-events: none;
-  content: '';
   opacity: 0;
   transition: opacity var(--transition-smooth);
 }
 
-.app-shell::before {
+.app-shell::before,
+.appearance-frame-preview__shell::before {
+  position: absolute;
+  pointer-events: none;
+  content: '';
   z-index: 0;
   inset: 0;
-  padding: 5px;
-  border-radius: 16px;
+  padding: var(--window-glass-width);
+  border-radius: var(--window-glass-radius);
   background: var(--window-glass-tint);
-  /* 只露出 5px 外框的磨砂层，中间挖空，不给应用内容叠一层玻璃。 */
+  /* 只露出外框的磨砂层，中间挖空，不给应用内容叠一层玻璃。 */
   -webkit-mask:
     linear-gradient(rgb(var(--window-glass-rgb)) 0 0) content-box,
     linear-gradient(rgb(var(--window-glass-rgb)) 0 0);
@@ -874,22 +885,27 @@ body {
     linear-gradient(rgb(var(--window-glass-rgb)) 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;
-  -webkit-backdrop-filter: blur(12px) saturate(115%);
-  backdrop-filter: blur(12px) saturate(115%);
+  -webkit-backdrop-filter: blur(var(--window-glass-blur)) saturate(115%);
+  backdrop-filter: blur(var(--window-glass-blur)) saturate(115%);
 }
 
 .app-shell--glass-frame {
-  --app-shell-inset: 5px;
-  --app-shell-content-radius: 12px;
+  --app-shell-inset: var(--window-glass-width);
+  --app-shell-content-radius: var(--window-glass-inner-radius);
 }
 
 .app-shell--glass-frame::before {
   opacity: 1;
 }
 
+/* macOS 交通灯已有默认间距，玻璃带加宽时只补上增量。 */
+.app-shell--glass-frame .titlebar-macos {
+  margin: max(0px, var(--app-shell-inset) - 5px);
+}
+
 /* 浅色下稍微加强玻璃底色，仍然透出窗口后面的颜色。 */
-[data-theme='light'] .app-shell {
-  --window-glass-tint: rgb(var(--window-glass-rgb) / 0.26);
+:root[data-theme='light'] {
+  --window-glass-opacity: 0.26;
 }
 
 .app-shell__content {
@@ -901,6 +917,11 @@ body {
     inset var(--transition-smooth),
     border-radius var(--transition-smooth),
     clip-path var(--transition-smooth);
+}
+
+/* 拖动宽度或圆角时，内容区、外框、标题栏与遮罩必须同帧对齐。 */
+body:has(.appearance-frame-preview) .app-shell__content {
+  transition: none;
 }
 
 /* React Flow 使用独立 GPU 合成层，直接裁切其绘制容器以防节点越过窗口圆角。 */
@@ -921,11 +942,11 @@ body[data-tauri-window] {
 }
 
 body[data-tauri-window][data-window-glass-frame] {
-  --window-overlay-top: 5px;
-  --window-overlay-right: 5px;
-  --window-overlay-bottom: 5px;
-  --window-overlay-left: 5px;
-  --window-overlay-radius: 12px;
+  --window-overlay-top: var(--window-glass-width);
+  --window-overlay-right: var(--window-glass-width);
+  --window-overlay-bottom: var(--window-glass-width);
+  --window-overlay-left: var(--window-glass-width);
+  --window-overlay-radius: var(--window-glass-inner-radius);
 }
 
 body[data-tauri-window][data-sidebar-floating] {
@@ -933,7 +954,7 @@ body[data-tauri-window][data-sidebar-floating] {
 }
 
 body[data-tauri-window][data-sidebar-floating][data-window-glass-frame] {
-  --window-overlay-left: 35px;
+  --window-overlay-left: calc(30px + var(--window-glass-width));
 }
 
 /* 性能模式使用系统矩形窗口边界，不保留自定义圆角、透明带和玻璃外框。 */

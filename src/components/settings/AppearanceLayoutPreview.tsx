@@ -1,20 +1,16 @@
 /**
  * AppearanceLayoutPreview — 提供外观布局预览界面与交互。
  */
-import { useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
+import { useState, type CSSProperties, type ReactNode } from 'react';
 import { Icon } from '@iconify/react';
 import type { AppearanceCanvasPanelId, AppearanceTheme } from '../../types';
-import { installSystemAppearanceListener, resolveAppearanceMode, resolveAppearanceTheme } from '../../services/appearance/appearanceRuntime';
+import { resolveAppearanceTheme } from '../../services/appearance/appearanceRuntime';
 import CanvasImageBackground from '../backgrounds/CanvasImageBackground';
 import { useT } from '../../i18n';
 import ModalOverlay from '../shared/ModalOverlay';
 import PopupCloseButton from '../shared/PopupCloseButton';
 
-export type AppearanceLayoutTarget = AppearanceCanvasPanelId | 'canvas' | 'surface' | 'node' | 'background' | 'card' | 'hover' | 'border';
-
-const subscribeSystemMode = (onChange: () => void) => installSystemAppearanceListener(onChange);
-const getSystemMode = () => resolveAppearanceMode('system');
-const getServerMode = () => 'dark' as const;
+export type AppearanceLayoutTarget = AppearanceCanvasPanelId | 'canvas' | 'surface' | 'node' | 'background' | 'card' | 'hover' | 'border' | 'windowFrame';
 
 function PreviewRegion({ label, className = '', onClick, children }: {
   label: string;
@@ -41,7 +37,6 @@ export default function AppearanceLayoutPreview({ theme, disabled, renderControl
   renderControls: (target: AppearanceLayoutTarget) => ReactNode;
 }) {
   const t = useT();
-  useSyncExternalStore(subscribeSystemMode, getSystemMode, getServerMode);
   const [selection, setSelection] = useState<{ target: AppearanceLayoutTarget; label: string } | null>(null);
   const resolved = resolveAppearanceTheme(theme);
   const { canvas } = resolved;
@@ -108,6 +103,7 @@ export default function AppearanceLayoutPreview({ theme, disabled, renderControl
           ['card', '组件底色', 'bg-canvas-card'],
           ['hover', '组件悬浮底色', 'bg-canvas-hover'],
           ['border', '组件边框', 'bg-canvas-border'],
+          ['windowFrame', '玻璃外框', 'appearance-frame-swatch'],
         ] as const).map(([target, label, colorClass]) => (
           <button key={target} type="button" className="ui-btn ui-btn--sm" aria-haspopup="dialog"
             onClick={() => select(target, t(label))}>
@@ -118,7 +114,8 @@ export default function AppearanceLayoutPreview({ theme, disabled, renderControl
       <p className="ui-hint">{t('预览跟随当前明暗主题，修改后自动保存。')}</p>
       <ModalOverlay isOpen={selection !== null} onClose={() => setSelection(null)}
         ariaLabel={selection ? t('设置{region}外观', { region: selection.label }) : t('区域外观')}
-        className="w-[min(360px,calc(100vw-24px))] max-h-[80vh]" zIndex={320} motionPreset="quick" backdropBlur={false}>
+        className={selection?.target === 'windowFrame' ? 'w-[min(400px,calc(100vw-24px))] max-h-[90vh]' : 'w-[min(360px,calc(100vw-24px))] max-h-[80vh]'}
+        zIndex={320} motionPreset="quick" backdropBlur={false}>
         <div className="ui-card__header shrink-0">
           <h3 className="ui-card__title flex-1">{selection?.label}</h3>
           <PopupCloseButton ariaLabel={t('关闭区域外观设置')} onClick={() => setSelection(null)} />
