@@ -48,6 +48,10 @@ mod dreamina;
 mod muse;
 #[path = "media/xiaohongshu_reference.rs"]
 mod xiaohongshu_reference;
+#[path = "files/io_queue.rs"]
+mod io_queue;
+mod file_job;
+pub mod storage_probe;
 #[path = "files/transfer.rs"]
 mod file_transfer;
 #[path = "files/registry_write.rs"]
@@ -364,47 +368,49 @@ fn set_main_window_native_corners(app: tauri::AppHandle, rounded: bool) -> Resul
 /// `base_data_dir` 另外会被记为原生侧的用户存储根：需要落到用户目录的派生数据
 /// （例如智能体压缩包解压目录）由它定位，从而不必占用系统盘。
 #[tauri::command]
-fn sync_authorized_directories(
+async fn sync_authorized_directories(
     app: tauri::AppHandle,
     directories: Vec<String>,
     base_data_dir: Option<String>,
 ) -> Result<Vec<String>, String> {
-    native_project_media::sync_project_recycle_roots(&app, &directories, base_data_dir.as_deref());
+    io_queue::NATIVE_WRITE.run("同步授权目录任务失败", move || {
+        native_project_media::sync_project_recycle_roots(&app, &directories, base_data_dir.as_deref());
 
-    let fs_scope = app.fs_scope();
-    let asset_scope = app.state::<tauri::scope::Scopes>();
-    let mut rejected = Vec::new();
+        let fs_scope = app.fs_scope();
+        let asset_scope = app.state::<tauri::scope::Scopes>();
+        let mut rejected = Vec::new();
 
-    for directory in directories {
-        let trimmed = directory.trim();
-        if trimmed.is_empty() {
-            continue;
+        for directory in directories {
+            let trimmed = directory.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+
+            let path = std::path::PathBuf::from(trimmed);
+            if !path.is_absolute() {
+                rejected.push(trimmed.to_string());
+                continue;
+            }
+
+            let Ok(canonical) = path.canonicalize() else {
+                rejected.push(trimmed.to_string());
+                continue;
+            };
+            if !canonical.is_dir() {
+                rejected.push(trimmed.to_string());
+                continue;
+            }
+
+            fs_scope
+                .allow_directory(&canonical, true)
+                .map_err(|e| format!("文件权限授权失败 {}: {e}", canonical.display()))?;
+            asset_scope
+                .allow_directory(&canonical, true)
+                .map_err(|e| format!("asset 协议授权失败 {}: {e}", canonical.display()))?;
         }
 
-        let path = std::path::PathBuf::from(trimmed);
-        if !path.is_absolute() {
-            rejected.push(trimmed.to_string());
-            continue;
-        }
-
-        let Ok(canonical) = path.canonicalize() else {
-            rejected.push(trimmed.to_string());
-            continue;
-        };
-        if !canonical.is_dir() {
-            rejected.push(trimmed.to_string());
-            continue;
-        }
-
-        fs_scope
-            .allow_directory(&canonical, true)
-            .map_err(|e| format!("文件权限授权失败 {}: {e}", canonical.display()))?;
-        asset_scope
-            .allow_directory(&canonical, true)
-            .map_err(|e| format!("asset 协议授权失败 {}: {e}", canonical.display()))?;
-    }
-
-    Ok(rejected)
+        Ok(rejected)
+    }).await
 }
 
 #[tauri::command]
@@ -449,15 +455,25 @@ async fn move_to_trash(
     path: String,
     native_project_id: Option<String>,
 ) -> Result<(), String> {
-    if let Some(project_id) = native_project_id {
-        return native_project_media::recycle_native_project_media_root(&webview, &project_id, &path);
-    }
     path_policy::ensure_trusted_caller(&webview)?;
-    let target = path_policy::authorize_path(&app, &path, path_policy::PathAccess::Read)?;
-    if target.is_dir() && std::fs::symlink_metadata(target.join(path_policy::NATIVE_PROJECT_BINDING_FILE)).is_ok() {
-        return Err("请从项目库回收原生项目目录".into());
-    }
-    trash::delete(&target).map_err(|e| format!("移动文件到回收站失败: {}", e))
+    io_queue::NATIVE_WRITE.tracked(app.clone(), "trash", None, "回收任务未确认，请检查目标文件", move || {
+        if let Some(project_id) = native_project_id {
+            return native_project_media::recycle_native_project_media_root(&webview, &project_id, &path);
+        }
+        path_policy::ensure_trusted_caller(&webview)?;
+        let target = path_policy::authorize_path(&app, &path, path_policy::PathAccess::Read)?;
+        file_job::commit_after(|| {
+            path_policy::ensure_trusted_caller(&webview)?;
+            if path_policy::authorize_path(&app, &path, path_policy::PathAccess::Read)? != target {
+                return Err("回收路径已变化，请重新核对".into());
+            }
+            if target.is_dir() && std::fs::symlink_metadata(target.join(path_policy::NATIVE_PROJECT_BINDING_FILE)).is_ok() {
+                return Err("请从项目库回收原生项目目录".into());
+            }
+            Ok(())
+        })?;
+        trash::delete(&target).map_err(|e| format!("移动文件到回收站失败: {}", e))
+    }).await
 }
 
 /// 使用指定应用打开文件（直接调用系统进程 API，绕过 shell 插件权限限制）。
@@ -470,21 +486,21 @@ async fn open_with_app(
     file_path: String,
 ) -> Result<(), String> {
     path_policy::ensure_trusted_caller(&webview)?;
-    let target = path_policy::authorize_path(&app, &file_path, path_policy::PathAccess::Read)?;
-    let launch_target = path_policy::authorize_launch_target(&app, &app_path)?;
+    io_queue::READ.run("打开文件任务失败，请重试", move || {
+        let target = path_policy::authorize_path(&app, &file_path, path_policy::PathAccess::Read)?;
+        let launch_target = path_policy::authorize_launch_target(&app, &app_path)?;
 
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new(&launch_target)
-            .arg(&target)
-            .spawn()
-            .map_err(|e| format!("启动应用失败: {e}"))?;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        // open 能启动不代表找到了应用；等它确认后，前端才停止尝试下一个候选。
-        let status = tauri::async_runtime::spawn_blocking(move || {
-            std::process::Command::new("/usr/bin/open")
+        #[cfg(target_os = "windows")]
+        {
+            std::process::Command::new(&launch_target)
+                .arg(&target)
+                .spawn()
+                .map_err(|e| format!("启动应用失败: {e}"))?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // open 能启动不代表找到了应用；等它确认后，前端才停止尝试下一个候选。
+            let status = std::process::Command::new("/usr/bin/open")
                 .arg("-a")
                 .arg(launch_target)
                 .arg(target)
@@ -492,20 +508,18 @@ async fn open_with_app(
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .status()
-        })
-        .await
-        .map_err(|_| "启动应用任务失败，请重试".to_string())?
-        .map_err(|_| "无法启动应用，请检查应用安装状态".to_string())?;
-        if !status.success() {
-            return Err("应用未能打开文件，请检查应用安装状态与文件类型".to_string());
+                .map_err(|_| "无法启动应用，请检查应用安装状态".to_string())?;
+            if !status.success() {
+                return Err("应用未能打开文件，请检查应用安装状态与文件类型".to_string());
+            }
         }
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        let _ = (launch_target, target);
-        return Err("不支持的操作系统".to_string());
-    }
-    Ok(())
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            let _ = (launch_target, target);
+            return Err("不支持的操作系统".to_string());
+        }
+        Ok(())
+    }).await
 }
 
 /// 在系统文件管理器中打开目录，或定位并选中文件。
@@ -518,68 +532,70 @@ async fn reveal_in_file_manager(
     select: bool,
 ) -> Result<(), String> {
     path_policy::ensure_trusted_caller(&webview)?;
-    // 设置面板里可以定位应用安装目录，因此这里额外允许自身安装/资源目录。
-    let canonical_path = path_policy::authorize_path_with_roots(
-        &app,
-        &path,
-        path_policy::PathAccess::Read,
-        &path_policy::app_install_roots(&app),
-    )?;
+    io_queue::READ.run("打开文件任务失败，请重试", move || {
+        // 设置面板里可以定位应用安装目录，因此这里额外允许自身安装/资源目录。
+        let canonical_path = path_policy::authorize_path_with_roots(
+            &app,
+            &path,
+            path_policy::PathAccess::Read,
+            &path_policy::app_install_roots(&app),
+        )?;
 
-    if !select && !canonical_path.is_dir() {
-        return Err(format!(
-            "要打开的路径不是文件夹: {}",
-            canonical_path.display()
-        ));
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        // `canonicalize` 在 Windows 上通常返回 `\\?\` 扩展路径；Explorer 对该前缀支持不稳定。
-        let canonical_text = canonical_path.to_string_lossy();
-        let explorer_path = if let Some(path) = canonical_text.strip_prefix(r"\\?\UNC\") {
-            format!(r"\\{path}")
-        } else if let Some(path) = canonical_text.strip_prefix(r"\\?\") {
-            path.to_string()
-        } else {
-            canonical_text.into_owned()
-        };
-        let mut command = std::process::Command::new("explorer.exe");
-        if select {
-            command.arg("/select,");
+        if !select && !canonical_path.is_dir() {
+            return Err(format!(
+                "要打开的路径不是文件夹: {}",
+                canonical_path.display()
+            ));
         }
-        command
-            .arg(explorer_path)
-            .spawn()
-            .map_err(|e| format!("启动 Windows 资源管理器失败: {e}"))?;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let mut command = std::process::Command::new("open");
-        if select {
-            command.arg("-R");
-        }
-        command
-            .arg(&canonical_path)
-            .spawn()
-            .map_err(|e| format!("启动 Finder 失败: {e}"))?;
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        let target_path = if select && canonical_path.is_file() {
-            canonical_path
-                .parent()
-                .ok_or_else(|| format!("无法确定文件所在目录: {}", canonical_path.display()))?
-        } else {
-            canonical_path.as_path()
-        };
-        std::process::Command::new("xdg-open")
-            .arg(target_path)
-            .spawn()
-            .map_err(|e| format!("启动文件管理器失败: {e}"))?;
-    }
 
-    Ok(())
+        #[cfg(target_os = "windows")]
+        {
+            // `canonicalize` 在 Windows 上通常返回 `\\?\` 扩展路径；Explorer 对该前缀支持不稳定。
+            let canonical_text = canonical_path.to_string_lossy();
+            let explorer_path = if let Some(path) = canonical_text.strip_prefix(r"\\?\UNC\") {
+                format!(r"\\{path}")
+            } else if let Some(path) = canonical_text.strip_prefix(r"\\?\") {
+                path.to_string()
+            } else {
+                canonical_text.into_owned()
+            };
+            let mut command = std::process::Command::new("explorer.exe");
+            if select {
+                command.arg("/select,");
+            }
+            command
+                .arg(explorer_path)
+                .spawn()
+                .map_err(|e| format!("启动 Windows 资源管理器失败: {e}"))?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut command = std::process::Command::new("open");
+            if select {
+                command.arg("-R");
+            }
+            command
+                .arg(&canonical_path)
+                .spawn()
+                .map_err(|e| format!("启动 Finder 失败: {e}"))?;
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            let target_path = if select && canonical_path.is_file() {
+                canonical_path
+                    .parent()
+                    .ok_or_else(|| format!("无法确定文件所在目录: {}", canonical_path.display()))?
+            } else {
+                canonical_path.as_path()
+            };
+            std::process::Command::new("xdg-open")
+                .arg(target_path)
+                .spawn()
+                .map_err(|e| format!("启动文件管理器失败: {e}"))?;
+        }
+
+        Ok(())
+    }).await
 }
 
 /// 切换当前 WebView 的开发者工具（先关闭再打开实现 toggle 效果）
@@ -889,7 +905,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             native_project_media::claim_native_project_media_root,
             native_project_media::verify_native_project_storage_root,
-            native_project_media::resolve_native_project_media_root,
+            native_project_media::ipc::resolve_native_project_media_root,
             native_project_media::relocate_native_named_image,
             native_project_media::sync_native_asset_search_roots,
             native_project_media::resolve_asset_search_native_project_root,
@@ -897,7 +913,7 @@ pub fn run() {
             native_project_media::revoke_video_editor_native_root,
             native_project_media::resolve_video_editor_native_root,
             native_project_media::resolve_native_project_media_subroot,
-            native_project_media::write_native_project_media,
+            native_project_media::ipc::write_native_project_media,
             native_project_media::read_native_project_media,
             project_model_safety::project_model_get_maintenance_lease,
             project_model_safety::project_model_verify_maintenance_lease,
@@ -994,6 +1010,7 @@ pub fn run() {
             director_desk_runtime::install_director_desk_runtime,
             director_desk_runtime::cancel_director_desk_install,
             director_desk_runtime::remove_director_desk_runtime,
+            file_job::control::control_file_job,
             move_to_trash,
             clipboard::copy_files_to_clipboard,
             clipboard_read::read_canvas_clipboard,

@@ -10,7 +10,7 @@ const io = vi.hoisted(() => ({
   open: vi.fn(), save: vi.fn(), index: vi.fn(), putIndex: vi.fn(), deleteIndexes: vi.fn(),
   projectDir: vi.fn(), globalDir: vi.fn(), createWorkspace: vi.fn(), createFolder: vi.fn(), createGlobalFolder: vi.fn(),
   cleanup: vi.fn(), retain: vi.fn(), stage: vi.fn(), copy: vi.fn(),
-  stat: vi.fn(), pack: vi.fn(), unpack: vi.fn(),
+  stat: vi.fn(), inspect: vi.fn(), pack: vi.fn(), unpack: vi.fn(),
 }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: io.open, save: io.save }));
 vi.mock('../../src/services/indexedDbService', () => ({
@@ -28,7 +28,7 @@ vi.mock('../../src/services/fs/dramaAssetArchive', () => ({
   createGlobalDramaAssetImportFolder: io.createGlobalFolder,
   cleanupDramaAssetTransferDirectory: io.cleanup, retainDramaAssetTransferDirectory: io.retain, stageDramaAssetArchiveMedia: io.stage,
   copyImportedDramaAssetMedia: io.copy, readImportedDramaAssetStat: io.stat,
-  packDramaAssetArchive: io.pack, unpackDramaAssetArchive: io.unpack,
+  inspectDramaAssetMedia: io.inspect, packDramaAssetArchive: io.pack, unpackDramaAssetArchive: io.unpack,
   guardedDramaAssetTransfer: async <T>(work: () => Promise<T>, options: { signal?: AbortSignal; assertCurrent?: () => void }) => {
     const check = () => { if (options.signal?.aborted) throw new Error('已取消'); options.assertCurrent?.(); };
     check(); const result = await work(); check(); return result;
@@ -246,15 +246,17 @@ describe('project creative asset packages', () => {
     expect(io.cleanup.mock.calls).toEqual([['/staging']]);
   });
 
-  it('verifies the full package before choosing, then only copies and returns selected asset identities', async () => {
+  it.each([true, false])('verifies everything before selection with native proofs %s', async (native) => {
     const bundle = buildDramaAssetTransferDocument({ exportedAt: 1, name: '混合包',
       assets: [scene, { ...base, id: 'prop-old', kind: 'prop', name: '桌子', imageUrl: 'aicasset-media:image-two' }],
       media: [{ id: 'image-one', kind: 'image', path: 'media/item.png', bytes: 3, sha256 },
         { id: 'image-two', kind: 'image', path: 'media/other.png', bytes: 3, sha256 }] });
-    io.unpack.mockResolvedValue({ texts: { 'manifest.json': JSON.stringify(bundle) }, assetPaths: ['media/item.png', 'media/other.png'], assetBytes: 6 });
+    io.unpack.mockResolvedValue({ texts: { 'manifest.json': JSON.stringify(bundle) }, assetPaths: ['media/item.png', 'media/other.png'], assetBytes: 6,
+      assets: native ? [...bundle.media].reverse() : undefined });
     io.copy.mockImplementation(async (source: string, directory: string) => ({ path: `${directory}/${source.split('/').pop()}`, totalBytes: 3, digest: sha256 }));
+    io.inspect.mockResolvedValue([bundle.media.find((media) => media.id === 'image-two')]);
     const chooseAssets = vi.fn(async (preview: DramaAssetImportPreview) => {
-      expect(io.copy).toHaveBeenCalledTimes(2);
+      expect(io.copy).toHaveBeenCalledTimes(native ? 0 : 2);
       expect(io.createFolder).not.toHaveBeenCalled();
       expect(io.putIndex).not.toHaveBeenCalled();
       expect(preview.items[0]).toMatchObject({ id: scene.id, sameName: true, mediaIds: ['image-one'] });
@@ -263,13 +265,48 @@ describe('project creative asset packages', () => {
     });
     const commit = vi.fn(async (_assets: DramaAsset[]) => undefined);
     const result = await importProjectDramaAssets({ ...importInput(commit), existingAssets: [scene] }, { chooseAssets });
-    expect(io.copy.mock.calls.map((call) => call[1])).toEqual([workspace.incomingDirectory, workspace.incomingDirectory, folder.directory]);
-    expect(io.copy.mock.calls[2][0]).toBe('/staging/incoming/item.png');
+    if (native) expect(io.inspect).toHaveBeenCalledWith(workspace, ['media/other.png']);
+    else expect(io.inspect).not.toHaveBeenCalled();
+    expect(io.copy.mock.calls.map((call) => call[1])).toEqual(native ? [folder.directory]
+      : [workspace.incomingDirectory, workspace.incomingDirectory, folder.directory]);
+    expect(io.copy.mock.calls.at(-1)![0]).toBe(native ? '/staging/assets/media/item.png' : '/staging/incoming/item.png');
     expect(io.putIndex).toHaveBeenCalledTimes(1);
     expect(commit.mock.calls[0][0]).toHaveLength(1);
     expect(result).toEqual({ assetCount: 1, mediaCount: 1,
       assets: commit.mock.calls[0][0].map(({ kind, id }) => ({ kind, id })) });
     expect(result!.assets[0].id).not.toBe(scene.id);
+  });
+
+  it.each(['missing', 'null', 'duplicate', 'unknown', 'size', 'hash', 'after-preview'])('rejects %s proofs even for an unselected card', async (mode) => {
+    const media = [document().media[0], { id: 'image-two', kind: 'image' as const, path: 'media/other.png', bytes: 3, sha256 }];
+    const bundle = buildDramaAssetTransferDocument({ exportedAt: 1, name: '混合包', media,
+      assets: [scene, { ...base, id: 'prop-old', kind: 'prop', name: '桌子', imageUrl: 'aicasset-media:image-two' }] });
+    const second = { ...media[1] };
+    if (mode === 'size') second.bytes++;
+    if (mode === 'hash') second.sha256 = 'f'.repeat(64);
+    if (mode === 'duplicate') second.path = media[0].path;
+    if (mode === 'unknown') second.path = 'media/unknown.png';
+    io.unpack.mockResolvedValue({ texts: { 'manifest.json': JSON.stringify(bundle) }, assetPaths: media.map((m) => m.path), assetBytes: 6,
+      assets: mode === 'null' ? null : mode === 'missing' ? [media[0]] : [media[0], second] });
+    io.inspect.mockResolvedValue([{ ...second, sha256: 'b'.repeat(64) }]);
+    const chooseAssets = vi.fn(async () => [{ kind: 'scene' as const, id: scene.id }]);
+    await expect(importProjectDramaAssets(importInput(), { chooseAssets })).rejects.toThrow();
+    expect(chooseAssets).toHaveBeenCalledTimes(mode === 'after-preview' ? 1 : 0);
+    expect(io.copy).not.toHaveBeenCalled();
+    expect(io.createFolder).not.toHaveBeenCalled();
+  });
+
+  it('skips copies on cancellation and rechecks selected bytes after preview', async () => {
+    io.unpack.mockResolvedValue({ texts: { 'manifest.json': JSON.stringify(document()) },
+      assetPaths: ['media/item.png'], assetBytes: 3, assets: document().media });
+    const input = importInput();
+    await expect(importProjectDramaAssets(input, { chooseAssets: async () => [] })).resolves.toBeNull();
+    expect(io.copy).not.toHaveBeenCalled();
+    io.copy.mockResolvedValueOnce({ path: '/project/Library/import-one/item.png', totalBytes: 3, digest: 'b'.repeat(64) });
+    await expect(importProjectDramaAssets(input, { chooseAssets: async () => [{ kind: 'scene', id: scene.id }] }))
+      .rejects.toThrow('资产包中「资产」的主图校验失败');
+    expect(input.commit).not.toHaveBeenCalled();
+    expect(io.putIndex).not.toHaveBeenCalled();
   });
 
   it.each(['cancel', 'abort', 'unknown'])('does not allocate final files or save when asset selection is %s', async (mode) => {

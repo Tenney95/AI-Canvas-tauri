@@ -16,6 +16,12 @@ use tauri::{AppHandle, Emitter, Webview};
 
 use crate::path_policy::{authorize_path, ensure_trusted_caller, is_link_or_reparse, PathAccess};
 
+#[path = "transfer/publication.rs"]
+pub(crate) mod publication;
+#[path = "transfer/move_guard.rs"]
+mod move_guard;
+use move_guard::{verify_move_copy, Version};
+
 const BUFFER_SIZE: usize = 1024 * 1024;
 const MIN_FREE_SPACE_RESERVE: u64 = 64 * 1024 * 1024;
 const PROGRESS_EVENT: &str = "file-transfer-progress";
@@ -155,8 +161,13 @@ where
         .ok_or_else(|| "目标文件没有父目录".to_string())?;
     ensure_disk_space(parent, disk_space_bytes)?;
 
-    let temp_path = temporary_path(destination, task_id)?;
-    let mut temporary_created = false;
+    let parent_id = file_id::get_file_id(parent).map_err(|_| "无法核验目标目录")?;
+    let stage_id = crate::file_job::stage("copy")?;
+    let temp_path = temporary_path(destination, stage_id.as_deref().unwrap_or(task_id))?;
+    let mut owned = None;
+    let still_owned = |id| file_id::get_file_id(parent).ok() == Some(parent_id)
+        && fs::symlink_metadata(&temp_path).is_ok_and(|m| m.is_file() && !is_link_or_reparse(&m))
+        && file_id::get_file_id(&temp_path).ok() == Some(id);
     let transfer_result = (|| {
         if cancelled()? {
             return Err("文件传输已取消".to_string());
@@ -166,7 +177,14 @@ where
             .create_new(true)
             .open(&temp_path)
             .map_err(|e| format!("创建临时文件失败（禁止覆盖）: {e}"))?;
-        temporary_created = true;
+        let temp_id = file_id::get_file_id(&temp_path).map_err(|_| "无法核验暂存文件")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let m = output.metadata().map_err(|_| "无法核验暂存句柄")?;
+            if temp_id != file_id::FileId::new_inode(m.dev(), m.ino()) { return Err("暂存路径已变化".into()); }
+        }
+        owned = Some(temp_id);
         let buffer_size = expected_bytes.map_or(BUFFER_SIZE, |bytes| bytes.clamp(1, BUFFER_SIZE as u64) as usize);
         let mut output = BufWriter::with_capacity(buffer_size, output);
         let mut buffer = vec![0_u8; buffer_size];
@@ -195,6 +213,7 @@ where
                 output
                     .write_all(&buffer[..read])
                     .map_err(|e| format!("写入目标文件失败: {e}"))?;
+                crate::file_job::checkpoint(read, 0)?;
                 transferred_bytes = next_total;
                 if last_progress.is_none_or(|(_, reported_at)| reported_at.elapsed() >= PROGRESS_INTERVAL) {
                     on_progress(transferred_bytes);
@@ -216,44 +235,36 @@ where
         let (output, _) = output.into_parts();
         drop(output);
         write_result?;
+        if !still_owned(temp_id) { return Err("暂存位置已变化，未发布文件".into()); }
+        let written = Version::read(&temp_path)?;
         validate_temp(&temp_path)?;
+        written.check(&temp_path)?;
+        if !still_owned(temp_id) { return Err("目标目录已变化，未发布文件".into()); }
         if cancelled()? {
             return Err("文件传输已取消".to_string());
         }
-        // Never replace another generation/grouping result that won this destination.
-        // Hard-link publication is atomic; filesystems without links use exclusive creation.
-        match fs::hard_link(&temp_path, destination) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                return Err("目标文件已存在，已拒绝覆盖".to_string());
+        // 验证完毕后仅发布完整文件。重命名成功时临时名已释放，不能再删除同名新文件。
+        let published = publication::publish_file(&temp_path, destination).map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                "目标文件已存在，已拒绝覆盖".to_string()
+            } else {
+                format!("无法安全发布目标文件，请检查存储位置和权限: {error}")
             }
-            Err(_) => {
-                let mut target = fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(destination)
-                    .map_err(|e| format!("创建目标文件失败（禁止覆盖）: {e}"))?;
-                let write_result = (|| {
-                    let mut source = File::open(&temp_path)?;
-                    std::io::copy(&mut source, &mut target)?;
-                    target.sync_all()
-                })();
-                drop(target);
-                if let Err(error) = write_result {
-                    let _ = fs::remove_file(destination);
-                    return Err(format!("完成目标文件写入失败: {error}"));
-                }
-            }
+        })?;
+        if published == publication::Publication::Linked && still_owned(temp_id) {
+            let _ = fs::remove_file(&temp_path);
         }
-        let _ = fs::remove_file(&temp_path);
         if last_progress.is_none_or(|(bytes, _)| bytes != transferred_bytes) {
             on_progress(transferred_bytes);
         }
         Ok(transferred_bytes)
     })();
 
-    if transfer_result.is_err() && temporary_created {
-        let _ = fs::remove_file(&temp_path);
+    if transfer_result.is_err() {
+        let removed = owned.is_some_and(still_owned) && fs::remove_file(&temp_path).is_ok();
+        if stage_id.is_some() && (removed || matches!(temp_path.try_exists(), Ok(false))) {
+            crate::file_job::discard_stage();
+        }
     }
     transfer_result
 }
@@ -752,6 +763,7 @@ impl ExpectedCopyContent {
 #[serde(untagged, deny_unknown_fields)]
 pub enum CopySource {
     File(String),
+    Inspect { inspect: String },
     Lookup {
         lookup: OriginalInput,
         extension: String,
@@ -790,59 +802,9 @@ fn original_extension(extension: &str) -> String {
     }
 }
 
-// Scan ordinary files in this root only. Size filters candidates without
-// reading whole videos. Neither names nor stat data alone establish identity.
-fn find_original(
-    root: &Path,
-    global: bool,
-    extension: &str,
-    proof: &ExpectedCopyContent,
-    authorize: impl Fn(&Path, bool) -> Result<(), String>,
-    cancelled: impl Fn() -> Result<bool, String>,
-) -> Result<Option<String>, String> {
-    let extension = original_extension(extension);
-    let mut pending = vec![root.to_path_buf()];
-    let mut visited = 0usize;
-    while let Some(directory) = pending.pop() {
-        authorize(&directory, true)?;
-        if directory != root && directory.join(".ai-canvas-native-project.json").try_exists().map_err(|_| "无法核对素材目录归属")? {
-            continue;
-        }
-        let entries = fs::read_dir(&directory).map_err(|_| "无法读取素材目录")?;
-        let mut candidates = Vec::new();
-        let mut children = Vec::new();
-        for entry in entries {
-            if cancelled()? { return Err("文件操作已取消".into()); }
-            visited += 1;
-            if visited > 100_000 { return Err("素材目录超过核对上限".into()); }
-            let entry = entry.map_err(|_| "无法核对素材目录条目")?;
-            if !entry.file_name().to_str().is_some_and(|name| ordinary_media_part(name, global)) { continue; }
-            let path = entry.path();
-            let info = match fs::symlink_metadata(&path) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                other => other.map_err(|_| "无法检查素材条目")?,
-            };
-            if is_link_or_reparse(&info) { continue; }
-            if info.is_dir() {
-                children.push(path);
-            } else if info.is_file() && info.len() == proof.bytes
-                && original_extension(path.extension().and_then(|x| x.to_str()).unwrap_or("")) == extension {
-                candidates.push(path);
-            }
-        }
-        candidates.sort();
-        for path in candidates {
-            authorize(&path, false)?;
-            if file_digest(&path, &cancelled)? != proof.sha256 { continue; }
-            authorize(&path, false)?;
-            let relative = path.strip_prefix(root).map_err(|_| "素材不在目标目录")?;
-            return Ok(Some(relative.to_str().ok_or("素材路径无效")?.replace('\\', "/")));
-        }
-        children.sort_unstable_by(|a, b| b.cmp(a));
-        pending.extend(children);
-    }
-    Ok(None)
-}
+#[path = "transfer/original_index.rs"]
+mod original_index;
+use original_index::find_original;
 
 fn lookup_original(
     app: &AppHandle, task_id: &str, input: OriginalInput, directory: &str, extension: &str, global: bool,
@@ -889,46 +851,62 @@ pub async fn copy_file_streamed(
     expected_content: Option<ExpectedCopyContent>,
 ) -> Result<CopyReply, String> {
     ensure_trusted_caller(&webview)?;
-    let source_path = match source_path {
-        CopySource::File(path) => path,
-        CopySource::Lookup { lookup, extension, global } => {
-            validate_asset_transfer_id(&task_id)?;
+    let worker_id = task_id.clone();
+    if let CopySource::Inspect { inspect } = source_path {
+        if webview.label() != "main" || inspect != destination_path || reuse_root.is_some() || expected_content.is_some() {
+            return Err("只能核验当前文件".into());
+        }
+        let result = crate::io_queue::TRANSFER.tracked(app.clone(), "scan", Some(&task_id), "无法核验文件", move || {
+            use crate::path_policy::authorize_existing_plain_file;
+            validate_asset_transfer_id(&worker_id)?;
+            let source = authorize_existing_plain_file(&app, &inspect)?;
+            let version = Version::read(&source)?;
+            let sha256 = file_digest(&source, || is_cancelled(&worker_id))?;
+            if authorize_existing_plain_file(&app, &inspect)? != source { return Err("文件位置已变化".into()); }
+            version.check(&source)?;
+            Ok(CopyReply::Lookup { relative: None, bytes: version.len(), sha256 })
+        }).await;
+        clear_cancelled(&task_id);
+        return result;
+    }
+    if let CopySource::Lookup { lookup, extension, global } = source_path {
+        let result = crate::io_queue::TRANSFER.tracked(app.clone(), "lookup", Some(&task_id), "原件查重任务失败", move || {
+            validate_asset_transfer_id(&worker_id)?;
             if reuse_root.is_some() || expected_content.is_some() {
                 return Err("不能同时查找和写入素材".into());
             }
-            let worker_id = task_id.clone();
-            let result = tauri::async_runtime::spawn_blocking(move ||
-                lookup_original(&app, &worker_id, lookup, &destination_path, &extension, global)).await;
-            clear_cancelled(&task_id);
-            return result.map_err(|_| "核验素材任务执行失败")?;
-        }
-    };
-    // 源文件必须是用户显式给过的（对话框选中、拖入、已登记的素材目录），
-    // 否则本命令等于把任意文件搬进项目目录，再经 asset 协议读走。
-    let source = authorize_path(&app, &source_path, PathAccess::Read)?;
-    let destination = authorize_path(&app, &destination_path, PathAccess::Write)?;
-
-    if expected_content.as_ref().is_some_and(|expected| reuse_root.is_some() || !expected.is_valid()) {
-        return Err("复制文件的内容校验信息无效".into());
-    }
-
-    if let Some(root) = reuse_root {
-        let root = crate::path_policy::authorize_existing_plain_directory(&app, &root)?;
-        if crate::path_policy::authorize_existing_plain_file(&app, &source_path)? != source {
-            return Err("待复用文件的路径已变化".into());
-        }
-        let result = is_cancelled(&task_id).and_then(|cancelled| {
-            if cancelled {
-                return Err("素材引用已取消".to_string());
-            }
-            reusable_project_media(&source, &destination, &root)
-        });
+            lookup_original(&app, &worker_id, lookup, &destination_path, &extension, global)
+        }).await;
         clear_cancelled(&task_id);
-        return result.map(CopyReply::File);
+        return result;
     }
+    let tracked = (webview.label() == "main" && expected_content.is_some()).then(|| app.clone());
+    let copy = move || {
+        let task_id = worker_id;
+        let CopySource::File(source_path) = source_path else { return Err("无效的文件来源".into()); };
+        // 源文件必须是用户显式给过的（对话框选中、拖入、已登记的素材目录），
+        // 否则本命令等于把任意文件搬进项目目录，再经 asset 协议读走。
+        let source = authorize_path(&app, &source_path, PathAccess::Read)?;
+        let destination = authorize_path(&app, &destination_path, PathAccess::Write)?;
 
-    let task_id_for_worker = task_id.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
+        if expected_content.as_ref().is_some_and(|expected| reuse_root.is_some() || !expected.is_valid()) {
+            return Err("复制文件的内容校验信息无效".into());
+        }
+
+        if let Some(root) = reuse_root {
+            let root = crate::path_policy::authorize_existing_plain_directory(&app, &root)?;
+            if crate::path_policy::authorize_existing_plain_file(&app, &source_path)? != source {
+                return Err("待复用文件的路径已变化".into());
+            }
+            let result = is_cancelled(&task_id).and_then(|cancelled| {
+                if cancelled {
+                    return Err("素材引用已取消".to_string());
+                }
+                reusable_project_media(&source, &destination, &root)
+            });
+            return result.map(CopyReply::File);
+        }
+
         let total_bytes = fs::metadata(&source)
             .map_err(|e| format!("读取源文件信息失败: {e}"))?
             .len();
@@ -940,38 +918,48 @@ pub async fn copy_file_streamed(
                 return Err("待复制文件的字节数或路径已变化".into());
             }
         }
+        let version = expected_content.as_ref().map(|_| Version::read(&source)).transpose()?;
         let mut input = File::open(&source).map_err(|e| format!("打开源文件失败: {e}"))?;
         let transferred = stream_to_file(
-            &task_id_for_worker,
+            &task_id,
             &mut input,
             &destination,
             Some(total_bytes),
             Some(total_bytes),
             None,
-            || is_cancelled(&task_id_for_worker),
-            |bytes| emit_transfer_progress(&app, &task_id_for_worker, bytes, Some(total_bytes)),
+            || is_cancelled(&task_id),
+            |bytes| emit_transfer_progress(&app, &task_id, bytes, Some(total_bytes)),
             |temp| {
                 if let Some(expected) = &expected_content {
                     if crate::path_policy::authorize_existing_plain_file(&app, &temp.to_string_lossy())? != temp
-                        || file_digest(temp, || is_cancelled(&task_id_for_worker))? != expected.sha256
+                        || file_digest(temp, || is_cancelled(&task_id))? != expected.sha256
                         || authorize_path(&app, &destination_path, PathAccess::Write)? != destination
                     {
                         return Err("复制文件的内容或目标目录已变化，未发布文件".into());
                     }
+                    crate::file_job::commit_after(|| {
+                        if authorize_path(&app, &destination_path, PathAccess::Write)? != destination
+                            || crate::path_policy::authorize_existing_plain_file(&app, &source_path)? != source {
+                            return Err("复制路径已变化".into());
+                        }
+                        version.as_ref().ok_or("文件版本无效")?.check(&source)
+                    })?;
                 }
                 Ok(())
             },
         )?;
-        Ok(FileTransferResult {
+        Ok(CopyReply::File(FileTransferResult {
             path: destination.to_string_lossy().into_owned(),
             total_bytes: transferred,
             content_type: None,
-        })
-    })
-    .await
-    .map_err(|e| format!("文件复制任务执行失败: {e}"))?;
+        }))
+    };
+    let result = match tracked {
+        Some(app) => crate::io_queue::TRANSFER.tracked(app, "copy", Some(&task_id), "文件复制任务执行失败", copy).await,
+        None => crate::io_queue::TRANSFER.schedule(Some(&task_id), "文件复制任务执行失败", copy).await,
+    };
     clear_cancelled(&task_id);
-    result.map(CopyReply::File)
+    result
 }
 
 /// 只读取容器头；完整性仍由传输长度校验负责，不以本机解码器支持与否判断下载成败。
@@ -1114,15 +1102,15 @@ pub async fn download_file_streamed(
     download_access: Option<MediaDownloadAccess>,
 ) -> Result<FileTransferResult, String> {
     ensure_trusted_caller(&webview)?;
-    let destination = authorize_path(&app, &destination_path, PathAccess::Write)?;
-    if expected_media_kind.as_deref().is_some_and(|kind| !matches!(kind, "video" | "image")) {
-        return Err("不支持的下载媒体校验类型".into());
-    }
-
     let task_id_for_worker = task_id.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    let result = crate::io_queue::TRANSFER.schedule(Some(&task_id), "文件下载任务执行失败", move || {
+        let destination = authorize_path(&app, &destination_path, PathAccess::Write)?;
+        if expected_media_kind.as_deref().is_some_and(|kind| !matches!(kind, "video" | "image")) {
+            return Err("不支持的下载媒体校验类型".into());
+        }
+
         let mut detected_image_type = None;
-        let mut result = download_to_file_with_access(
+        let mut result = download_to_file_attempt(
             &app,
             &task_id_for_worker,
             &url,
@@ -1140,9 +1128,8 @@ pub async fn download_file_streamed(
         // 生成图片的类型来自临时文件真实容器，而不是响应头或 URL 后缀。
         if let Some(mime) = detected_image_type { result.content_type = Some(mime.to_string()); }
         Ok(result)
-    })
-    .await
-    .map_err(|e| format!("文件下载任务执行失败: {e}"))?;
+    }).await;
+    clear_cancelled(&task_id);
     result
 }
 
@@ -1258,14 +1245,14 @@ pub async fn copy_asset_folder(
         return Err("文件夹粘贴仅允许主窗口调用".into());
     }
     validate_asset_transfer_id(&task_id)?;
-    let source = crate::path_policy::authorize_existing_plain_directory(&app, &source_path)?;
-    let parent =
-        crate::path_policy::authorize_existing_plain_directory(&app, &destination_directory)?;
-    if parent.starts_with(&source) {
-        return Err("不能将文件夹粘贴到自身或其子目录".into());
-    }
     let worker_id = task_id.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    let result = crate::io_queue::TRANSFER.schedule(Some(&task_id), "文件夹复制任务失败", move || {
+        let source = crate::path_policy::authorize_existing_plain_directory(&app, &source_path)?;
+        let parent =
+            crate::path_policy::authorize_existing_plain_directory(&app, &destination_directory)?;
+        if parent.starts_with(&source) {
+            return Err("不能将文件夹粘贴到自身或其子目录".into());
+        }
         let validate_source = |path: &Path, directory: bool| -> Result<(), String> {
             let raw = path.to_string_lossy();
             let authorized = if directory {
@@ -1337,11 +1324,9 @@ pub async fn copy_asset_folder(
             })
         })();
         copy_result.map_err(|error: String| format!("{error}；已复制内容保留在目标目录"))
-    })
-    .await
-    .map_err(|_| "文件夹复制任务失败".to_string());
+    }).await;
     clear_cancelled(&task_id);
-    result?
+    result
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1381,6 +1366,7 @@ pub(crate) fn file_digest(
         if read == 0 {
             break;
         }
+        crate::file_job::checkpoint(read, 0)?;
         hasher.update(&buffer[..read]);
     }
     Ok(format!("{:x}", hasher.finalize()))
@@ -1456,12 +1442,15 @@ pub async fn copy_asset_file_to_folder(
         AssetCopyDestination::Folder(directory) => (directory, None),
         AssetCopyDestination::Move { directory, plan } => (directory, Some(plan)),
     };
-    let source = crate::path_policy::authorize_existing_plain_file(&app, &source_path)?;
-    let parent = crate::path_policy::authorize_existing_plain_directory(&app, &directory)?;
     let worker_id = task_id.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let bytes = plain_copy_metadata(&source)?.len();
+    let kind = if matches!(move_plan, Some(AssetMoveCopy::Plan { .. })) { "scan" } else { "copy" };
+    let result = crate::io_queue::TRANSFER.tracked(app.clone(), kind, Some(&task_id), "文件复制任务失败", move || {
+        let source = crate::path_policy::authorize_existing_plain_file(&app, &source_path)?;
+        let parent = crate::path_policy::authorize_existing_plain_directory(&app, &directory)?;
+        let version = Version::read(&source)?;
+        let bytes = version.len();
         let digest = file_digest(&source, || is_cancelled(&worker_id))?;
+        version.check(&source)?;
         let (destination, plan_only, resume) = match move_plan {
             Some(AssetMoveCopy::Publish { copy: plan, resume }) => {
                 if bytes != plan.total_bytes || digest != plan.digest {
@@ -1523,44 +1512,19 @@ pub async fn copy_asset_file_to_folder(
                 {
                     return Err("源文件已变化，原文件已保留".into());
                 }
-                Ok(())
+                crate::file_job::commit_after(|| {
+                    crate::path_policy::reauthorize_existing_plain_directory(&app, &parent)?;
+                    if crate::path_policy::authorize_existing_plain_file(&app, &source_path)? != source {
+                        return Err("源文件位置已变化".into());
+                    }
+                    version.check(&source)
+                })
             },
         )?;
         Ok(receipt)
-    })
-    .await
-    .map_err(|_| "文件复制任务失败".to_string());
+    }).await;
     clear_cancelled(&task_id);
-    result?
-}
-
-fn verify_move_copy(
-    source: &Path,
-    destination: &Path,
-    expected_digest: &str,
-    expected_bytes: u64,
-) -> Result<(), String> {
-    if source == destination {
-        return Err("源文件与目标文件相同".into());
-    }
-    if expected_digest.len() != 64 || !expected_digest.bytes().all(|ch| ch.is_ascii_hexdigit()) {
-        return Err("文件校验信息无效".into());
-    }
-    for path in [destination, source] {
-        if path == source
-            && fs::symlink_metadata(path)
-                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-        {
-            // 原件已被回收而日志提交失败：目标仍通过校验时允许完成清理日志。
-            continue;
-        }
-        if plain_copy_metadata(path)?.len() != expected_bytes
-            || file_digest(path, || Ok(false))? != expected_digest
-        {
-            return Err("文件内容已变化，原文件已保留".into());
-        }
-    }
-    Ok(())
+    result
 }
 
 /** 仅在数据库引用迁移后调用；验证成功的副本存在才回收源文件。 */
@@ -1577,27 +1541,22 @@ pub async fn finish_asset_file_move(
     if webview.label() != "main" {
         return Err("资产移动仅允许主窗口调用".into());
     }
-    let source = authorize_path(&app, &source_path, PathAccess::Write)?;
-    let destination = crate::path_policy::authorize_existing_plain_file(&app, &destination_path)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        verify_move_copy(&source, &destination, &expected_digest, expected_bytes)?;
-        if fs::symlink_metadata(&source)
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-        {
-            return Ok(());
-        }
-        if crate::path_policy::authorize_existing_plain_file(&app, &source_path)? != source
-            || crate::path_policy::authorize_existing_plain_file(&app, &destination_path)?
-                != destination
-        {
-            return Err("文件位置已变化，原文件已保留".into());
-        }
-        authorize_path(&app, &source_path, PathAccess::Write)?;
+    crate::io_queue::NATIVE_WRITE.tracked(app.clone(), "trash", None, "资产移动任务中断，请核对原件及副本", move || {
+        let source = authorize_path(&app, &source_path, PathAccess::Write)?;
+        let destination = crate::path_policy::authorize_existing_plain_file(&app, &destination_path)?;
+        let pair = verify_move_copy(&source, &destination, &expected_digest, expected_bytes)?;
+        if pair.recovered() { return Ok(()); }
+        crate::file_job::commit_after(|| {
+            if crate::path_policy::authorize_existing_plain_file(&app, &source_path)? != source
+                || crate::path_policy::authorize_existing_plain_file(&app, &destination_path)? != destination
+                || authorize_path(&app, &source_path, PathAccess::Write)? != source {
+                return Err("文件位置已变化，原文件已保留".into());
+            }
+            pair.check(&source, &destination)
+        })?;
         trash::delete(&source)
-            .map_err(|_| "源文件无法放入回收站，目标副本和原文件均已保留".to_string())
-    })
-    .await
-    .map_err(|_| "资产移动任务失败，原文件已保留".to_string())?
+            .map_err(|_| "回收结果未确认，请核对目标副本、原件及系统回收站".to_string())
+    }).await
 }
 
 #[tauri::command]

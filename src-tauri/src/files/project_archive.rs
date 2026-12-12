@@ -5,6 +5,7 @@
 //! 解包只把 `assets/` 下的内容落到调用方指定的目标目录，其余条目按文本返回，
 //! 由前端决定如何写入 IndexedDB。
 
+use crate::file_transfer::publication::{publish_file, rename_exclusive, Publication};
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
@@ -90,7 +91,7 @@ fn sync_publication_directory(directory: &Path) -> Result<(), String> {
     #[cfg(unix)]
     File::open(directory).and_then(|file| file.sync_all()).map_err(|_| PUBLICATION_ERROR)?;
     #[cfg(not(unix))]
-    let _ = directory; // Windows uses MOVEFILE_WRITE_THROUGH at publication, below.
+    let _ = directory; // Windows uses MOVEFILE_WRITE_THROUGH at publication.
     Ok(())
 }
 fn sync_asset_parents(root: &Path, parent: &Path) -> Result<(), String> {
@@ -124,59 +125,21 @@ enum ExclusiveArchivePublishError {
 fn publish_archive_exclusive(temporary: &Path, output: &Path) -> Result<(), ExclusiveArchivePublishError> {
     use ExclusiveArchivePublishError::{DestinationOccupied, Unconfirmed};
     let parent = output.parent().ok_or(Unconfirmed)?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        use windows::{core::{HRESULT, PCWSTR}, Win32::{Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS}, Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH}}};
-        let from: Vec<u16> = temporary.as_os_str().encode_wide().chain(Some(0)).collect();
-        let to: Vec<u16> = output.as_os_str().encode_wide().chain(Some(0)).collect();
-        unsafe { MoveFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), MOVEFILE_WRITE_THROUGH) }.map_err(|error| {
-            let code = error.code();
-            if code == HRESULT::from_win32(ERROR_ALREADY_EXISTS.0) || code == HRESULT::from_win32(ERROR_FILE_EXISTS.0) {
-                DestinationOccupied
-            } else {
-                Unconfirmed
-            }
-        })?;
-    }
-    #[cfg(not(windows))]
-    {
-        fs::hard_link(temporary, output).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::AlreadyExists { DestinationOccupied } else { Unconfirmed }
-        })?;
+    let published = publish_file(temporary, output).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists { DestinationOccupied } else { Unconfirmed }
+    })?;
+    if published == Publication::Linked {
         sync_publication_directory(parent).map_err(|_| Unconfirmed)?;
         fs::remove_file(temporary).map_err(|_| Unconfirmed)?;
     }
     sync_publication_directory(parent).map_err(|_| Unconfirmed)
 }
 
-/// std::fs::rename 在 Unix 可替换已有空目录；导入发布必须使用平台的 no-replace 合同。
+/// 文件夹只能做平台独占重命名，绝不能替换已有空目录。
 fn publish_import_directory_exclusive(temporary: &Path, output: &Path) -> Result<(), String> {
-    #[cfg(windows)]
-    { return publish_archive_exclusive(temporary, output).map_err(|_| PUBLICATION_ERROR.into()); }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        use std::{ffi::CString, os::unix::ffi::OsStrExt, os::raw::{c_char, c_int, c_uint}};
-        let from = CString::new(temporary.as_os_str().as_bytes()).map_err(|_| PUBLICATION_ERROR)?;
-        let to = CString::new(output.as_os_str().as_bytes()).map_err(|_| PUBLICATION_ERROR)?;
-        #[cfg(target_os = "linux")]
-        let status = {
-            extern "C" { fn renameat2(old_dir: c_int, old: *const c_char, new_dir: c_int, new: *const c_char, flags: c_uint) -> c_int; }
-            // Linux uapi/linux/fs.h: RENAME_NOREPLACE=1; uapi/linux/fcntl.h: AT_FDCWD=-100.
-            unsafe { renameat2(-100, from.as_ptr(), -100, to.as_ptr(), 1) }
-        };
-        #[cfg(target_os = "macos")]
-        let status = {
-            extern "C" { fn renamex_np(old: *const c_char, new: *const c_char, flags: c_uint) -> c_int; }
-            // Apple xnu/bsd/sys/stdio.h: RENAME_EXCL=0x00000004 (macOS 10.12+).
-            unsafe { renamex_np(from.as_ptr(), to.as_ptr(), 4) }
-        };
-        if status != 0 { return Err("导入目录已存在或文件系统不能安全发布，原素材未被覆盖".into()); }
-        sync_publication_directory(output.parent().ok_or(PUBLICATION_ERROR)?)?;
-        Ok(())
-    }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    { let _ = (temporary, output); Err("当前系统不支持安全发布导入目录".into()) }
+    rename_exclusive(temporary, output)
+        .map_err(|_| "导入目录已存在或文件系统不能安全发布，原素材未被覆盖")?;
+    sync_publication_directory(output.parent().ok_or(PUBLICATION_ERROR)?)
 }
 fn validate_v4_entry_names<'a>(entries: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<(), String> {
     let entries: HashMap<&str, &str> = entries.into_iter().collect();
@@ -255,12 +218,12 @@ pub async fn verify_project_archive_publication<R: Runtime>(webview: Webview<R>,
     operation_id: String, publication_ref: Option<String>) -> Result<ArchivePublicationStatus, String> {
     ensure_trusted_caller(&webview)?;
     if webview.label() != "main" || !publication_id(&operation_id) { return Err(PUBLICATION_ERROR.into()); }
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::io_queue::ARCHIVE.run(PUBLICATION_ERROR, move || {
         let _guard = ARCHIVE_PUBLICATION_LOCK.lock().map_err(|_| PUBLICATION_ERROR)?;
         let directory = match publication_directory(&app, false) { Ok(value) => value, Err(_) => return Ok(ArchivePublicationStatus {
             status: "unknown", operation_id, publication_ref: None, archive_sha256: None, archive_bytes: None }) };
         reconcile_publication(&directory, &operation_id, publication_ref.as_deref(), |path| authorize_path(&app, path, PathAccess::Read))
-    }).await.map_err(|_| PUBLICATION_ERROR.to_string())?
+    }).await
 }
 
 #[derive(Serialize)]
@@ -356,7 +319,7 @@ fn hash_file_with_limit(path: &Path, buffer: &mut Vec<u8>, limit: u64) -> Result
     let mut file = File::open(path).map_err(|_| "无法读取项目素材")?;
     let mut digest = Sha256::new(); let mut bytes = 0_u64;
     buffer.resize(IO_BUFFER_BYTES, 0);
-    loop { let count = file.read(buffer).map_err(|_| "读取素材失败")?; if count == 0 { break; }
+    loop { let count = file.read(buffer).map_err(|_| "读取素材失败")?; crate::file_job::checkpoint(count, 0)?; if count == 0 { break; }
         digest.update(&buffer[..count]); bytes += count as u64;
         if bytes > limit { return Err("素材超过体积限制".into()); }
     }
@@ -548,6 +511,7 @@ impl AssetScan {
     fn walk(&mut self, relative: &Path, exclude_imports: bool, exclude_shared_sync: bool) -> Result<(), String> {
         if relative.components().count() > 64 { return Err("项目素材目录过深".into()); }
         for item in fs::read_dir(self.root.join(relative)).map_err(|_| "无法读取项目目录")? {
+            crate::file_job::checkpoint(0, 1)?;
             let entry = item.map_err(|_| "无法读取素材目录项")?;
             let name = entry.file_name();
             if is_agent_workspace_name(&name) { continue; }
@@ -722,8 +686,8 @@ pub async fn inspect_project_archive_assets<R: Runtime>(webview: Webview<R>, app
     exclude_unreferenced_shared_sync: Option<bool>) -> Result<Vec<ArchiveAssetInspection>, String> {
     ensure_trusted_caller(&webview)?;
     if webview.label() != "main" { return Err("仅主窗口可以准备项目归档".into()); }
-    let root = authorize_path(&app, &assets_dir, PathAccess::Read)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::io_queue::ARCHIVE.tracked(app.clone(), "scan", None, "项目素材扫描任务失败", move || {
+        let root = authorize_path(&app, &assets_dir, PathAccess::Read)?;
         reauthorize_archive_path(&app, &root, PathAccess::Read)?;
         let mut aliases = HashMap::new();
         let imports = if resolve_import_aliases.unwrap_or(false) {
@@ -752,7 +716,7 @@ pub async fn inspect_project_archive_assets<R: Runtime>(webview: Webview<R>, app
             resolve_reference_path_aliases(&canonical_root, &rows, &references, &mut aliases)?;
         }
         Ok(rows.into_iter().map(|asset| ArchiveAssetInspection { aliases: aliases.remove(&asset.path).unwrap_or_default(), asset }).collect())
-    }).await.map_err(|_| "项目素材扫描任务失败".to_string())?
+    }).await
 }
 
 /// 授权回调仍使用宿主路径策略；目录按层创建，不能依赖尚不存在的直接父目录。
@@ -789,14 +753,14 @@ pub async fn publish_project_import_assets<R: Runtime>(webview: Webview<R>, app:
     ensure_trusted_caller(&webview)?;
     if webview.label() != "main" || operation_id.len() > 128 || operation_id.is_empty()
         || !operation_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { return Err("导入操作身份无效".into()); }
-    let staging = authorize_path(&app, &staging_dir, PathAccess::Read)?;
-    let root = authorize_path(&app, &project_dir, PathAccess::Write)?;
-    let sources = authorize_source_roots(&app, source_roots.unwrap_or_default())?;
     // 重试复用发布目录身份，取消标记只归当前传输。
     let task_id = transfer_id.unwrap_or_else(|| operation_id.clone());
     if !publication_id(&task_id) { return Err("导入传输身份无效".into()); }
     let cancellation_id = task_id.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+    let result = crate::io_queue::ARCHIVE.schedule(Some(&cancellation_id), "项目素材发布任务失败", move || {
+        let staging = authorize_path(&app, &staging_dir, PathAccess::Read)?;
+        let root = authorize_path(&app, &project_dir, PathAccess::Write)?;
+        let sources = authorize_source_roots(&app, source_roots.unwrap_or_default())?;
         let _guard = ARCHIVE_PUBLICATION_LOCK.lock().map_err(|_| PUBLICATION_ERROR)?;
         reauthorize_archive_path(&app, &staging, PathAccess::Read)?;
         reauthorize_archive_path(&app, &root, PathAccess::Write)?;
@@ -857,9 +821,9 @@ pub async fn publish_project_import_assets<R: Runtime>(webview: Webview<R>, app:
         })();
         if result.is_err() { let _ = fs::remove_dir_all(&destination); }
         result
-    }).await.map_err(|_| "项目素材发布任务失败".to_string());
+    }).await;
     crate::file_transfer::clear_cancelled(&cancellation_id);
-    result?
+    result
 }
 
 /// 校验归档内相对路径：拒绝绝对路径、`..`、盘符和反斜杠，避免解包写到目标目录之外。
@@ -913,6 +877,7 @@ struct AssetStats {
 
 fn append_asset_file<W: Write>(builder: &mut Builder<W>, source: &Path, archive_path: &Path,
     stats: &mut AssetStats) -> Result<(), String> {
+    crate::file_job::checkpoint(0, 1)?;
     stats.count += 1;
     if stats.count > MAX_ARCHIVE_ENTRIES { return Err("项目素材文件数量超过导出上限".into()); }
     let mut file = File::open(source).map_err(|error| format!("打开项目素材失败: {error}"))?;
@@ -1013,21 +978,21 @@ pub async fn pack_project_archive<R: Runtime>(
 ) -> Result<ProjectArchivePackResult, String> {
     ensure_trusted_caller(&webview)?;
     if (operation_id.is_some() || source_roots.is_some()) && webview.label() != "main" { return Err(PUBLICATION_ERROR.into()); }
-    let output = authorize_path(&app, &output_path, PathAccess::Write)?;
-    let assets_root = match assets_dir
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        Some(raw) => Some(authorize_path(&app, raw, PathAccess::Read)?),
-        None => None,
-    };
-    let sources = authorize_source_roots(&app, source_roots.unwrap_or_default())?;
-    let checks = alias_checks.unwrap_or_default();
-    if !checks.is_empty() && operation_id.is_none() { return Err(PUBLICATION_ERROR.into()); }
-    if assets_root.as_ref().is_some_and(|root| output.starts_with(root)) { return Err("项目包不能导出到被打包的素材目录内".into()); }
-    if sources.values().any(|root| output.starts_with(root)) { return Err("项目包不能导出到被打包的素材目录内".into()); }
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::io_queue::ARCHIVE.tracked(app.clone(), "pack", None, "项目归档打包任务失败", move || {
+        let output = authorize_path(&app, &output_path, PathAccess::Write)?;
+        let assets_root = match assets_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(raw) => Some(authorize_path(&app, raw, PathAccess::Read)?),
+            None => None,
+        };
+        let sources = authorize_source_roots(&app, source_roots.unwrap_or_default())?;
+        let checks = alias_checks.unwrap_or_default();
+        if !checks.is_empty() && operation_id.is_none() { return Err(PUBLICATION_ERROR.into()); }
+        if assets_root.as_ref().is_some_and(|root| output.starts_with(root)) { return Err("项目包不能导出到被打包的素材目录内".into()); }
+        if sources.values().any(|root| output.starts_with(root)) { return Err("项目包不能导出到被打包的素材目录内".into()); }
         let _guard = ARCHIVE_PUBLICATION_LOCK.lock().map_err(|_| PUBLICATION_ERROR)?;
         reauthorize_archive_path(&app, &output, PathAccess::Write)?;
         if let Some(root) = &assets_root { reauthorize_archive_path(&app, root, PathAccess::Read)?; }
@@ -1045,7 +1010,7 @@ pub async fn pack_project_archive<R: Runtime>(
             }));
         }
         pack_archive_with_publication(entries, assets_root, output, expected_assets, MAX_ARCHIVE_ENTRIES, publication, &sources)
-    }).await.map_err(|_| "项目归档打包任务失败".to_string())?
+    }).await
 }
 
 #[cfg(test)]
@@ -1078,7 +1043,7 @@ fn pack_archive_with_publication(entries: Vec<ProjectArchiveTextEntry>, assets_r
     let file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary).map_err(|error| format!("创建导出文件失败: {error}"))?;
     let result = (|| {
     let encoder = GzEncoder::new(BufWriter::new(file), Compression::default());
-    let mut builder = Builder::new(encoder);
+    let mut builder = Builder::new(crate::file_job::Meter(encoder));
     let mtime = unix_now();
 
     let mut text_bytes = 0_u64; let mut paths = HashSet::new();
@@ -1114,7 +1079,7 @@ fn pack_archive_with_publication(entries: Vec<ProjectArchiveTextEntry>, assets_r
     let encoder = builder
         .into_inner()
         .map_err(|error| format!("完成项目归档失败: {error}"))?;
-    let mut writer = encoder
+    let mut writer = encoder.0
         .finish()
         .map_err(|error| format!("压缩项目归档失败: {error}"))?;
     writer
@@ -1128,7 +1093,7 @@ fn pack_archive_with_publication(entries: Vec<ProjectArchiveTextEntry>, assets_r
         let mut file = File::open(&temporary).map_err(|_| "无法复核归档")?;
         validate_archive_stream_with_limit(GzDecoder::new(BufReader::new(&mut file)), entry_limit)?;
         file.seek(SeekFrom::Start(0)).map_err(|_| "无法重新读取待发布归档")?;
-        let mut archive = Archive::new(GzDecoder::new(BufReader::new(file)));
+        let mut archive = Archive::new(crate::file_job::Meter(GzDecoder::new(BufReader::new(file))));
         let mut actual = Vec::new();
         let mut seen = HashSet::new();
         let mut expanded_bytes = 0_u64;
@@ -1164,13 +1129,14 @@ fn pack_archive_with_publication(entries: Vec<ProjectArchiveTextEntry>, assets_r
         let mut receipt = plan.receipt.clone(); receipt.result = Some(result.clone());
         // 发布之前先耐久保留最终字节摘要；发布后响应丢失时只核同一文件。
         write_publication_receipt(&publication_path(&plan.directory, &receipt.operation_id, "ready"), &receipt)?;
-        if let Some(recheck) = &plan.recheck { recheck()?; }
+        crate::file_job::commit_after(|| plan.recheck.as_ref().map_or(Ok(()), |check| check()))?;
         publish_archive_exclusive(&temporary, &output).map_err(|error| match error {
             ExclusiveArchivePublishError::DestinationOccupied => ARCHIVE_OUTPUT_OCCUPIED,
             ExclusiveArchivePublishError::Unconfirmed => PUBLICATION_ERROR,
         })?;
         write_publication_receipt(&publication_path(&plan.directory, &receipt.operation_id, "published"), &receipt)?;
     } else {
+        crate::file_job::commit()?;
         fs::rename(&temporary, &output).map_err(|_| "无法发布归档，目标可能正被占用")?;
     }
     Ok(result)
@@ -1186,7 +1152,7 @@ fn validate_archive_stream<R: Read>(reader: R) -> Result<(), String> {
 }
 
 fn validate_archive_stream_with_limit<R: Read>(reader: R, entry_limit: usize) -> Result<(), String> {
-    let mut archive = Archive::new(reader);
+    let mut archive = Archive::new(crate::file_job::Meter(reader));
     let mut total = 0_u64;
     for (index, item) in archive.entries().map_err(|_| "归档头无效")?.raw(true).enumerate() {
         if index >= entry_limit { return Err("项目归档条目超过上限".into()); }
@@ -1231,13 +1197,13 @@ pub async fn unpack_project_archive<R: Runtime>(
     assets_dir: String,
 ) -> Result<ProjectArchiveUnpackResult, String> {
     ensure_trusted_caller(&webview)?;
-    let archive_file = authorize_path(&app, &archive_path, PathAccess::Read)?;
-    let target_dir = authorize_path(&app, &assets_dir, PathAccess::Write)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::io_queue::ARCHIVE.tracked(app.clone(), "unpack", None, "项目归档解包任务失败", move || {
+        let archive_file = authorize_path(&app, &archive_path, PathAccess::Read)?;
+        let target_dir = authorize_path(&app, &assets_dir, PathAccess::Write)?;
         reauthorize_archive_path(&app, &archive_file, PathAccess::Read)?;
         reauthorize_archive_path(&app, &target_dir, PathAccess::Write)?;
         unpack_archive(&archive_file, &target_dir)
-    }).await.map_err(|_| "项目归档解包任务失败".to_string())?
+    }).await
 }
 
 fn unpack_archive(archive_file: &Path, target_dir: &Path) -> Result<ProjectArchiveUnpackResult, String> {
@@ -1247,6 +1213,23 @@ fn unpack_archive(archive_file: &Path, target_dir: &Path) -> Result<ProjectArchi
 
 pub(crate) fn unpack_archive_file(file: File, target_dir: &Path) -> Result<ProjectArchiveUnpackResult, String> {
     unpack_archive_from(target_dir, || Ok(file))
+}
+
+// 调用方已用 Meter 统计解压流。这里逐块检查取消，并把流的摘要与落盘回读结果交叉核对。
+fn stream_archive_asset(mut input: impl Read, mut target: impl Write, size: u64, buffer: &mut Vec<u8>) -> Result<String, String> {
+    buffer.resize(IO_BUFFER_BYTES, 0);
+    let mut hash = Sha256::new();
+    let mut left = size;
+    loop {
+        crate::file_job::checkpoint(0, 0)?;
+        let n = input.read(&mut buffer[..256 * 1024]).map_err(|_| "解压素材失败")?;
+        if n == 0 { break; }
+        left = left.checked_sub(n as u64).ok_or("解压素材长度超出声明")?;
+        target.write_all(&buffer[..n]).map_err(|_| "暂存素材写入失败")?;
+        hash.update(&buffer[..n]);
+    }
+    if left != 0 { return Err("归档素材被截断".into()); }
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 fn unpack_archive_from(target_dir: &Path, open: impl FnOnce() -> Result<File, String>) -> Result<ProjectArchiveUnpackResult, String> {
@@ -1259,7 +1242,7 @@ fn unpack_archive_from(target_dir: &Path, open: impl FnOnce() -> Result<File, St
     validate_archive_stream(GzDecoder::new(BufReader::new(&mut file)))?;
     file.seek(SeekFrom::Start(0)).map_err(|_| "无法重新读取已校验的归档")?;
     let decoder = GzDecoder::new(BufReader::new(file));
-    let mut archive = Archive::new(decoder);
+    let mut archive = Archive::new(crate::file_job::Meter(decoder));
     let entries = archive
         .entries()
         .map_err(|error| format!("读取项目归档失败: {error}"))?;
@@ -1274,6 +1257,7 @@ fn unpack_archive_from(target_dir: &Path, open: impl FnOnce() -> Result<File, St
     let mut buffer = Vec::new();
 
     for item in entries {
+        crate::file_job::checkpoint(0, 1)?;
         entry_count += 1;
         if entry_count > MAX_ARCHIVE_ENTRIES {
             return Err("项目归档文件数量超过限制".to_string());
@@ -1323,9 +1307,12 @@ fn unpack_archive_from(target_dir: &Path, open: impl FnOnce() -> Result<File, St
             fs::create_dir_all(parent).map_err(|error| format!("创建素材目录失败: {error}"))?;
         }
         let mut target = fs::OpenOptions::new().write(true).create_new(true).open(&destination).map_err(|_| "无法创建暂存素材")?;
-        std::io::copy(&mut entry, &mut target).map_err(|_| "解压素材失败")?; target.sync_all().map_err(|_| "暂存素材写入失败")?; drop(target);
+        let size = entry.size();
+        let digest = stream_archive_asset(&mut entry, &mut target, size, &mut buffer)?;
+        target.sync_all().map_err(|_| "暂存素材写入失败")?; drop(target);
         sync_asset_parents(target_dir, destination.parent().ok_or(PUBLICATION_ERROR)?)?;
-        let path = to_archive_text(&inner); let (bytes, sha256) = hash_file(&destination, &mut buffer)?;
+        let path = to_archive_text(&inner); let (bytes, sha256) = hash_file_with_limit(&destination, &mut buffer, size)?;
+        if bytes != size || digest != sha256 { return Err("暂存素材与归档不一致".into()); }
         asset_paths.push(path.clone()); assets.push(ArchiveAssetDigest { path, bytes, sha256, source_root_ref: None, source_relative_path: None });
     }
 

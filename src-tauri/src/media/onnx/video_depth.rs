@@ -438,7 +438,9 @@ pub(super) async fn extract(
         return Err("视频深度任务标识无效".into());
     }
     spec.validate()?;
-    validate_project_source(&webview, &project_id, &project_root, &source_path)?;
+    crate::io_queue::READ.run("视频来源核验任务失败", move || {
+        validate_project_source(&webview, &project_id, &project_root, &source_path)
+    }).await?;
     tauri::async_runtime::spawn_blocking(move || run_job(&app, &task_id, spec))
         .await
         .map_err(|_| "视频深度推理任务中断".to_string())?

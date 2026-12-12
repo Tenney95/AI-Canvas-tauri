@@ -1,4 +1,5 @@
 /** 新作品更新与恢复：冻结来源、独立备份、文件发布和事务 journal。 */
+import { readArchiveInBackground } from './projectTransfer/archiveReadClient';
 import type { ProjectArchiveOutputHistoryV4, ProjectArchiveVideoEditorV4, ProjectExchangeSnapshotV2, ValidatedProjectArchiveV4 } from '../types/projectArchiveV4';
 import type { ProjectModelTransferCapture, ProjectModelTransferExchange, ProjectModelTransferImportJournal } from '../types/projectModelTransfer';
 import type { ProjectMergePlanV2, ProjectMergeSideV2 } from './projectTransfer/projectMergeV2Service';
@@ -8,7 +9,7 @@ import { createBoundProjectModelArchiveExportPort } from './projectTransfer/proj
 import { importProjectModelArchiveHistory, materializeProjectModelArchiveBusiness, prepareProjectModelArchiveCapture } from './projectTransfer/projectModelArchiveService';
 import { commitNativeArchiveHistory, pendingNativeArchiveOutputs } from './indexedDb/nativeArchiveHistoryCommit';
 import { assertSelectedOutputHistoryFiles } from './projectTransfer/projectOutputHistoryArchive';
-import { projectArchivePayloadFromSnapshotV2, readProjectArchiveV4, readProjectArchiveV4Files, serializeProjectArchiveV4 } from './projectTransfer/projectArchiveV4';
+import { projectArchivePayloadFromSnapshotV2, readProjectArchiveV4Files, serializeProjectArchiveV4 } from './projectTransfer/projectArchiveV4';
 import { buildProjectExchangeBundleV2, createProjectExchangeRevisionV2, findProjectExchangeBaseV2 } from './projectTransfer/projectExchangeV2Format';
 import { deriveLegacyProjectionProofFromRevisions } from './projectTransfer/projectExchangeV2Domain';
 import { listNativeContentRecoveryPoints, replaceNativeContentWithRecovery } from './indexedDb/nativeProjectRepository';
@@ -76,7 +77,7 @@ function assertRetiredEditorKnown(incoming: ProjectArchiveVideoEditorV4 | undefi
 /** 预览只接受有明确共同来源的包；已提交的协作头不因预览改变。 */
 export async function previewNativeProjectUpdate(source: ValidatedProjectArchiveV4, projectId: string, sourceDirectory?: string): Promise<NativeProjectUpdatePreview> {
   const entries = await serializeProjectArchiveV4(source.payload, source.manifest, source.assets);
-  source = await readProjectArchiveV4(Object.fromEntries(entries.map((entry) => [entry.path, entry.content])), source.assets);
+  source = await readArchiveInBackground(Object.fromEntries(entries.map((entry) => [entry.path, entry.content])), source.assets);
   const { value: expected } = await captureNativeProjectArchive(projectId);
   if (!expected.exchange || expected.exchange.lineageId !== source.snapshot.lineageId) throw new Error('项目缺少可证明的共同来源，请导入为新项目');
   const operationId = crypto.randomUUID(), globalFiles: NativeGlobalRecoveryFile[] = [];

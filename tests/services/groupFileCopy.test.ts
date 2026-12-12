@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 const disk = vi.hoisted(() => new Set<string>());
-const native = vi.hoisted(() => ({ copy: vi.fn(), rename: vi.fn(), exists: vi.fn(), lstat: vi.fn(), remove: vi.fn(), readDir: vi.fn(), retired: vi.fn() }));
+const native = vi.hoisted(() => ({ inspect: vi.fn(), finish: vi.fn(), copy: vi.fn(), rename: vi.fn(), exists: vi.fn(), lstat: vi.fn(), remove: vi.fn(), readDir: vi.fn(), retired: vi.fn() }));
 vi.mock('@tauri-apps/plugin-fs', () => ({
   exists: native.exists,
   mkdir: vi.fn(async (path: string) => { disk.add(path); }),
@@ -13,7 +13,11 @@ vi.mock('@tauri-apps/plugin-fs', () => ({
   readFile: vi.fn(), stat: vi.fn(), watch: vi.fn(), writeFile: vi.fn(),
 }));
 vi.mock('@tauri-apps/api/core', () => ({ convertFileSrc: (path: string) => path,
-  invoke: (_command: string, args: { sourcePath: string; destinationPath: string }) => native.copy(args.sourcePath, args.destinationPath) }));
+  invoke: (command: string, args: { sourcePath: string | { inspect: string }; destinationPath: string }) => {
+    if (command === 'finish_asset_file_move') return native.finish(args);
+    if (typeof args.sourcePath !== 'string') return native.inspect(args.sourcePath.inspect);
+    return native.copy(args.sourcePath, args.destinationPath);
+  } }));
 vi.mock('../../src/services/indexedDb/mediaRelocations', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/services/indexedDb/mediaRelocations')>(),
   retiredMediaPaths: native.retired,
@@ -30,6 +34,8 @@ beforeEach(async () => {
   disk.clear();
   disk.add('/p/original.png');
   vi.stubGlobal('window', { __TAURI_INTERNALS__: {}, dispatchEvent: vi.fn() });
+  native.inspect.mockReset().mockResolvedValue({ bytes: 42, sha256: 'a'.repeat(64) });
+  native.finish.mockReset().mockImplementation(async ({ sourcePath }) => { disk.delete(sourcePath); });
   native.copy.mockReset();
   native.rename.mockReset();
   native.retired.mockReset().mockResolvedValue(new Set());
@@ -110,6 +116,25 @@ describe('group file allocation', () => {
     expect(disk.has('/p/group/old.png')).toBe(false);
     expect(disk.has('/p/group')).toBe(false);
     expect(disk.has('/p/new.png')).toBe(true);
+  });
+
+  it('retains both paths on a same-size content conflict during recovery', async () => {
+    disk.add('/p/new.png');
+    native.finish.mockRejectedValueOnce(new Error('changed'));
+    await expect(finishProjectFileRelocation('/p/original.png', '/p/new.png', '/p')).rejects.toThrow('changed');
+    expect(native.finish).toHaveBeenCalledWith({ sourcePath: '/p/original.png', destinationPath: '/p/new.png',
+      expectedBytes: 42, expectedDigest: 'a'.repeat(64) });
+    expect(native.remove).not.toHaveBeenCalled();
+    expect([...disk]).toEqual(['/p/original.png', '/p/new.png']);
+  });
+
+  it('stops before copying on bad proof and never renames across volumes', async () => {
+    native.inspect.mockResolvedValueOnce({ bytes: 42, sha256: 'bad' });
+    expect(await moveProjectFileToFolder('/p/original.png', '/p', 'new')).toBeNull();
+    expect(native.copy).not.toHaveBeenCalled();
+    expect(native.finish).not.toHaveBeenCalled();
+    expect(native.rename).not.toHaveBeenCalled();
+    expect(disk.has('/p/original.png')).toBe(true);
   });
 
   it('keeps nonempty folders and never removes the project root', async () => {

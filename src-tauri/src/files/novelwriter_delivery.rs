@@ -17,6 +17,9 @@ use crate::{
     },
 };
 
+#[path = "delivery_index.rs"]
+mod delivery_index;
+
 pub(crate) const DIRECTORY: &str = "AI Canvas NovelWriter";
 const BINDINGS_LIMIT: usize = 128 * 1024;
 const SIDECAR_LIMIT: usize = 4 * 1024;
@@ -361,7 +364,6 @@ pub(crate) async fn novelwriter_sync_publish_bindings<R: Runtime>(
     bindings: Vec<NovelWriterBinding>,
 ) -> Result<(), String> {
     main_caller(&webview)?;
-    let base = mailbox_base(&app)?;
     if bindings.len() > 512
         || bindings.iter().any(|binding| {
             !valid_identity(&binding.lineage_id)
@@ -371,7 +373,8 @@ pub(crate) async fn novelwriter_sync_publish_bindings<R: Runtime>(
     {
         return Err("NovelWriter 关联清单无效".into());
     }
-    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+    crate::io_queue::MAILBOX.run(IO_ERROR, move || -> Result<(), String> {
+        let base = mailbox_base(&app)?;
         let _write = SIDECAR_WRITE.lock().map_err(|_| IO_ERROR)?;
         let mailbox = Mailbox::open(&base).map_err(|_| IO_ERROR)?;
         write_json(
@@ -382,7 +385,6 @@ pub(crate) async fn novelwriter_sync_publish_bindings<R: Runtime>(
         .map_err(|_| IO_ERROR.into())
     })
     .await
-    .map_err(|_| IO_ERROR.to_string())?
 }
 
 #[tauri::command]
@@ -391,35 +393,12 @@ pub(crate) async fn novelwriter_sync_list<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<Vec<PendingRequest>, String> {
     main_caller(&webview)?;
-    let base = mailbox_base(&app)?;
-    tauri::async_runtime::spawn_blocking(move || -> Result<Vec<PendingRequest>, String> {
+    crate::io_queue::MAILBOX.run(IO_ERROR, move || -> Result<Vec<PendingRequest>, String> {
+        let base = mailbox_base(&app)?;
         let mailbox = Mailbox::open(&base).map_err(|_| IO_ERROR)?;
-        let directories = fs::read_dir(mailbox.root.join("deliveries")).map_err(|_| IO_ERROR)?;
-        let mut pending = Vec::new();
-        for entry in directories.flatten() {
-            let name = entry.file_name();
-            let Some(id) = name.to_str() else { continue };
-            let Ok((path, _pin)) = mailbox.request_directory(id) else {
-                continue;
-            };
-            let Ok(receipt) = read_receipt(&path, id) else {
-                continue;
-            };
-            let status = receipt.map(|receipt| receipt.status);
-            if status.is_none() || status == Some(ReceiptStatus::NeedsReview) {
-                let Ok(request) = read_request(&path, id) else {
-                    continue;
-                };
-                pending.push(PendingRequest { request, status });
-                if pending.len() == MAX_PENDING {
-                    break;
-                }
-            }
-        }
-        Ok(pending)
+        delivery_index::pending(&mailbox).map_err(|_| IO_ERROR.into())
     })
     .await
-    .map_err(|_| IO_ERROR.to_string())?
 }
 
 #[tauri::command]
@@ -430,9 +409,9 @@ pub(crate) async fn novelwriter_sync_unpack<R: Runtime>(
     assets_dir: String,
 ) -> Result<ProjectArchiveUnpackResult, String> {
     main_caller(&webview)?;
-    let base = mailbox_base(&app)?;
-    let target = authorize_path(&app, &assets_dir, PathAccess::Write)?;
-    tauri::async_runtime::spawn_blocking(move || -> Result<ProjectArchiveUnpackResult, String> {
+    crate::io_queue::ARCHIVE.tracked(app.clone(), "unpack", None, IO_ERROR, move || -> Result<ProjectArchiveUnpackResult, String> {
+        let base = mailbox_base(&app)?;
+        let target = authorize_path(&app, &assets_dir, PathAccess::Write)?;
         let mailbox = Mailbox::open(&base).map_err(|_| IO_ERROR)?;
         let (path, _pin) = mailbox
             .request_directory(&request_id)
@@ -455,7 +434,6 @@ pub(crate) async fn novelwriter_sync_unpack<R: Runtime>(
         unpack_archive_file(file, &target)
     })
     .await
-    .map_err(|_| IO_ERROR.to_string())?
 }
 
 #[tauri::command]
@@ -467,7 +445,6 @@ pub(crate) async fn novelwriter_sync_respond<R: Runtime>(
     message: Option<String>,
 ) -> Result<(), String> {
     main_caller(&webview)?;
-    let base = mailbox_base(&app)?;
     let message = message.map(|text| {
         text.chars()
             .scan(0, |bytes, ch| {
@@ -476,7 +453,8 @@ pub(crate) async fn novelwriter_sync_respond<R: Runtime>(
             })
             .collect()
     });
-    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+    crate::io_queue::MAILBOX.run(IO_ERROR, move || -> Result<(), String> {
+        let base = mailbox_base(&app)?;
         let _write = SIDECAR_WRITE.lock().map_err(|_| IO_ERROR)?;
         let mailbox = Mailbox::open(&base).map_err(|_| IO_ERROR)?;
         let (path, _pin) = mailbox
@@ -504,17 +482,16 @@ pub(crate) async fn novelwriter_sync_respond<R: Runtime>(
         Ok(())
     })
     .await
-    .map_err(|_| IO_ERROR.to_string())?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    struct TestDirectory(PathBuf);
+    pub(super) struct TestDirectory(pub(super) PathBuf);
 
     impl TestDirectory {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let nonce = crate::secure_random::random_bytes::<8>().unwrap();
             #[cfg(windows)]
             let base = PathBuf::from(std::env::var_os("APPDATA").unwrap());
@@ -536,7 +513,7 @@ mod tests {
         }
     }
 
-    fn request() -> Request {
+    pub(super) fn request() -> Request {
         Request {
             request_id: "b".repeat(64),
             lineage_id: "novelwriter-book1".into(),

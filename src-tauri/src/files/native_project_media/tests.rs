@@ -780,3 +780,21 @@ fn native_named_image_process_claim_rejects_renderer_reload_inflight_and_stale_r
     assert!(start_named_image_move_claim(&mut claims, "project-a", "renderer-old").is_err());
     start_named_image_move_claim(&mut claims, "project-a", "renderer-new").unwrap();
 }
+
+#[test]
+fn revoked_or_superseded_editor_bind_cannot_restore_an_old_session() {
+    let request = |id: &str| std::sync::Arc::new(VideoEditorLease {
+        project_id: "project".into(), canvas_id: "canvas".into(), session_id: id.into(),
+    });
+    let mut state = EditorBindings::default();
+    let first = request("first");
+    state.pending = Some(first.clone());
+    state.revoke("first");
+    assert!(state.finish(&first, Ok("old".into())).is_err());
+    let current = request("current");
+    state.pending = Some(current.clone());
+    assert!(state.finish(&first, Ok("old".into())).is_err());
+    state.finish(&current, Ok("current".into())).unwrap();
+    state.revoke("first");
+    assert_eq!(state.active.unwrap().session_id, "current");
+}

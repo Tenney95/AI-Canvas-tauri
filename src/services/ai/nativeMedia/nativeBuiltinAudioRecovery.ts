@@ -1,5 +1,5 @@
 /** APIMart 内置音频使用原项目任务和阶段回执恢复；未知 POST 永不重放。 */
-import { invoke } from '@tauri-apps/api/core';
+import { writeNativeMedia } from '../../nativeMediaTransport';
 import type { AIAudioGenParams, AudioOutputFormat } from '../../../types/aiTypes';
 import type { CanvasContext } from '../../../types/project';
 import type { NativeMediaLocalOutput } from '../../../types/media';
@@ -151,9 +151,7 @@ export async function generateNativeBuiltinAudio(input: { params: AIAudioGenPara
     try {
       await assertNativeMediaResultRetention(record);
       if (!generated.bytes?.length) throw new Error('原同步音频没有完整字节');
-      const output = await invoke<{ relativePath: string; bytes: number; sha256: string }>('write_native_project_media', {
-        projectId: record.ownerProjectId, mimeType: AUDIO_MIME[settings.audioFormat ?? 'wav'], data: Array.from(generated.bytes),
-      });
+      const output = await writeNativeMedia(record.ownerProjectId, AUDIO_MIME[settings.audioFormat ?? 'wav'], generated.bytes);
       record = await retainNativeMediaOutputs(record, [{ relativePath: output.relativePath, bytes: output.bytes, sha256: output.sha256, category: 'audio' }]);
       retained = true; input.signal?.throwIfAborted(); assertScope(context, record); await deliverCached(record, input.signal);
     } finally { if (generated.url.startsWith('blob:')) URL.revokeObjectURL(generated.url); }

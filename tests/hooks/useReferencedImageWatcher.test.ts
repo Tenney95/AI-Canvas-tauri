@@ -181,6 +181,19 @@ describe('referenced image watcher ignores project thumbnail writes', () => {
     frames.splice(0).forEach((callback) => callback(0));
   }
 
+  it('deduplicates overlapping file and parent events in stable order across a large group', async () => {
+    for (let i = 0; i < 1000; i++) {
+      state.nodes.push(node(String(i), { filePath: '/series/g' + (i % 100) + '/' + i + '.jpg', imageUrl: 'asset://test' }));
+    }
+    WatcherHarness();
+    await vi.waitFor(() => expect(mocks.watchFilePaths).toHaveBeenCalledOnce());
+    emit(['/series/original.png', '/series/g8/108.jpg', '/series/g8', '/series/g8/108.jpg']);
+    const expected = collectReferencedImagePaths(state.nodes).filter((path) =>
+      path.startsWith('/series/g8/') || path === '/series/original.png');
+    expect(expected).toHaveLength(11);
+    expect(mocks.dispatchEvent.mock.calls[0][0].detail.paths).toEqual(expected);
+  });
+
   it('ignores root cache creation and nested writes using the shared project directory once', async () => {
     WatcherHarness();
     await vi.waitFor(() => expect(mocks.watchFilePaths).toHaveBeenCalledOnce());

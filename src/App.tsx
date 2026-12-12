@@ -13,6 +13,7 @@ import SeriesRail from './components/SeriesRail';
 import Sidebar from './components/Sidebar';
 import Canvas from './components/Canvas';
 import Toast from './components/Toast';
+import FileJobNotice from "./components/FileJobNotice";
 import ProjectLibraryModal from './components/ProjectLibraryModal';
 import ProjectTransferNotice from './components/projectImport/ProjectTransferNotice';
 import SplashScreen from './components/SplashScreen';
@@ -789,6 +790,7 @@ export default function App() {
         </LazyLoadBoundary>
         <Suspense fallback={null}><ImagePromptOverflowDialog /></Suspense>
         <Toast />
+        <FileJobNotice />
       </div>
       {/* Sidebar — outside the overflow-hidden container so it's not clipped */}
       {canvasVisible && <Sidebar />}

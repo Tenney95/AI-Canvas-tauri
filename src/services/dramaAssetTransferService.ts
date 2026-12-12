@@ -20,7 +20,7 @@ import {
 } from './dramaAssetTransferFormat';
 import {
   cleanupDramaAssetTransferDirectory, copyImportedDramaAssetMedia, createDramaAssetArchiveWorkspace,
-  createDramaAssetImportFolder, createGlobalDramaAssetImportFolder, guardedDramaAssetTransfer, packDramaAssetArchive, readImportedDramaAssetStat,
+  createDramaAssetImportFolder, createGlobalDramaAssetImportFolder, guardedDramaAssetTransfer, inspectDramaAssetMedia, packDramaAssetArchive, readImportedDramaAssetStat,
   retainDramaAssetTransferDirectory, stageDramaAssetArchiveMedia, unpackDramaAssetArchive,
   type DramaAssetArchiveWorkspace, type DramaAssetImportFolder,
 } from './fs/dramaAssetArchive';
@@ -327,7 +327,7 @@ async function exportDramaAssets(input: ExportInput, options: DramaAssetTransfer
     const document = await prepareExportAssets(input, workspace, options);
     assertDramaAssetWriteCurrent(options);
     options.onProgress?.(t('正在打包创作资产'));
-    const result = await guardedDramaAssetTransfer(() => packDramaAssetArchive(workspace!, outputPath, JSON.stringify(document)), options);
+    const result = await guardedDramaAssetTransfer(() => packDramaAssetArchive(workspace!, outputPath, JSON.stringify(document), document.media), options);
     if (result.assetCount !== document.media.length) throw new Error(t('资产包媒体集合不完整'));
     return { assetCount: document.assets.length, mediaCount: document.media.length,
       assets: input.assets.map(({ kind, id }) => ({ kind, id })) };
@@ -408,6 +408,17 @@ async function commitImportedDocument(
   }
 }
 
+function verifyDramaMedia(document: DramaAssetTransferDocument, expected: DramaAssetTransferMedia[],
+  actual: Awaited<ReturnType<typeof inspectDramaAssetMedia>>) {
+  if (!Array.isArray(actual) || actual.length !== expected.length) throw new Error(t('资产包媒体集合不完整'));
+  const proofs = new Map(actual.map((proof) => [proof?.path, proof]));
+  if (proofs.size !== expected.length) throw new Error(t('资产包媒体集合不完整'));
+  for (const media of expected) {
+    const proof = proofs.get(media.path);
+    if (!proof || proof.bytes !== media.bytes || proof.sha256 !== media.sha256) throw importMediaError(document, media);
+  }
+}
+
 async function importDramaAssets(input: ImportInput, options: DramaAssetTransferOptions): Promise<DramaAssetTransferResult | null> {
   assertDramaAssetWriteCurrent(options);
   if (!isTauriEnv()) throw new Error(t('创作资产包导入仅支持桌面应用'));
@@ -430,9 +441,11 @@ async function importDramaAssets(input: ImportInput, options: DramaAssetTransfer
       || [...actual].some((path) => !declared.has(path))
       || unpacked.assetBytes !== document.media.reduce((total, entry) => total + entry.bytes, 0)) throw new Error(t('资产包媒体集合不完整'));
     const verifiedSources = new Map<string, string>();
-    if (options.chooseAssets) {
-      // The whole package remains checked, including media belonging to unchecked cards.
-      // Existing bounded native copies avoid loading large videos into JavaScript memory.
+    if (unpacked.assets !== undefined) {
+      // 新宿主已对解压流和落盘副本做摘要核对。校验全部声明，包含稍后未勾选的卡片。
+      verifyDramaMedia(document, document.media, unpacked.assets);
+    } else if (options.chooseAssets) {
+      // 仅旧宿主缺少摘要字段时保留逐份复制校验。选择完成后仍核对最终副本。
       for (const [index, media] of document.media.entries()) {
         options.onProgress?.(t('正在校验资产包媒体 {current}/{total}', { current: index + 1, total: document.media.length }));
         try {
@@ -445,11 +458,20 @@ async function importDramaAssets(input: ImportInput, options: DramaAssetTransfer
           throw importMediaError(document, media);
         }
       }
+    }
+    if (options.chooseAssets) {
       options.onProgress?.(t('请选择要导入的创作资产'));
       const selection = await options.chooseAssets(buildDramaAssetImportPreview(document, input.existingAssets), options.signal);
       assertDramaAssetWriteCurrent(options);
       if (!selection?.length) return null;
-      document = selectDramaAssetTransferDocument(document, selection);
+      const selected = selectDramaAssetTransferDocument(document, selection);
+      if (unpacked.assets !== undefined && selected.media.length < document.media.length) {
+        const paths = new Set(selected.media.map((media) => media.path));
+        const omitted = document.media.filter((media) => !paths.has(media.path));
+        const checked = await guardedDramaAssetTransfer(() => inspectDramaAssetMedia(workspace!, omitted.map((m) => m.path)), options);
+        verifyDramaMedia(document, omitted, checked);
+      }
+      document = selected;
     }
     return await commitImportedDocument(document, workspace, input, options, verifiedSources);
   } catch (error) {

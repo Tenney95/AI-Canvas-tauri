@@ -1,4 +1,5 @@
 /** 新项目归档的文件端口，素材根按原生项目绑定定位。 */
+import { archiveSourceIndex, byArchivePath } from './archiveSourceIndex';
 import { invoke } from '@tauri-apps/api/core';
 import { exists } from '@tauri-apps/plugin-fs';
 import * as files from '../fileService';
@@ -463,13 +464,14 @@ function createArchiveFilePort(directory: (relative: string, create?: boolean) =
           if (copied.length !== 1 || copied[0].path !== proof.copyPath || copied[0].bytes !== proof.bytes || copied[0].sha256 !== proof.sha256) throw new Error('缺失文件的备份来源已变化');
           retained.push({ path: proof.path, bytes: proof.bytes, sha256: proof.sha256, backupSourceRelativePath: proof.copyPath });
         }
-        for (const path of referencePaths) if (!virtual?.has(path) && !retained.some((asset) => asset.path === path || asset.aliases?.includes(path))) {
+        const retainedPaths = byArchivePath(retained);
+        for (const path of referencePaths) if (!virtual?.has(path) && !retainedPaths.has(path)) {
           const origin = origins.get(storagePathKey(root.rootRef, path));
           const location = `${origin?.location ?? `项目「${projectArchiveDisplayLabel(capture.aggregate.project.name)}」`}（素材根：${projectArchiveDisplayLabel(root.rootRef, '已绑定根')}）`;
           throw new Error(missingProjectAssetMessage(path, location, origin?.fieldPath, '项目引用的素材缺失，无法安全导出'));
         }
         if (root.rootRef === primary) for (const expected of accepted) {
-          const found = retained.find((asset) => asset.path === expected.path || asset.aliases?.includes(expected.path));
+          const found = retainedPaths.get(expected.path);
           if (!found || !sameAsset(expected, found)) throw new Error('当前已接受的共享素材内容已变化，未归档');
         }
         result.push(...retained
@@ -590,24 +592,24 @@ function createArchiveFilePort(directory: (relative: string, create?: boolean) =
         const logical = operation.exchange.identities.find((mapping) => mapping.kind === 'storage-root' && mapping.localId === root.rootRef)?.sourceId;
         if (logicalFiles.some((file) => file.rootRef === logical)) sourceRoots.push({ rootRef: `root-${index}`, directory: await directory(root.folderName, true) });
       }
+      const resolveSource = archiveSourceIndex(operation.exchange, assets);
+      const archivePaths = new Map([...operation.exchange.bundle.files].reverse().map((file) => [file.mediaId, file.archivePath]));
+      const rootIndexes = new Map(capture.aggregate.project.storageBindings.map((root, i) => [root.rootRef, i] as const).reverse());
       const expectedAssets: NativeAsset[] = [];
       const media = new Set<string>();
       for (const file of logicalFiles) {
         if (media.has(file.mediaId)) continue; media.add(file.mediaId);
-        const localRoot = operation.exchange.identities.find((mapping) => mapping.kind === 'storage-root' && mapping.sourceId === file.rootRef)?.localId;
-        const binding = operation.exchange.fileBindings.find((item) => item.id === file.id && item.rootRef === file.rootRef && item.relativePath === file.relativePath);
-        const rootIndex = capture.aggregate.project.storageBindings.findIndex((item) => item.rootRef === localRoot);
-        const asset = assets.find((item) => item.rootRef === localRoot && (item.path === binding?.localRelativePath
-          || !!binding && item.aliases?.includes(binding.localRelativePath)));
+        const asset = resolveSource(file);
         if (!asset) throw new Error('导出素材捕获不完整');
-        const archivePath = operation.exchange.bundle.files.find((item) => item.mediaId === file.mediaId)?.archivePath;
+        const rootIndex = rootIndexes.get(asset.rootRef) ?? -1;
+        const archivePath = archivePaths.get(file.mediaId);
         if (rootIndex < 0 || !archivePath?.startsWith('assets/')) throw new Error('导出素材缺少原包路径或本机来源根');
         expectedAssets.push({ path: archivePath.slice(7), bytes: asset.bytes, sha256: asset.sha256,
           sourceRootRef: `root-${rootIndex}`, sourceRelativePath: asset.backupSourceRelativePath ?? asset.path });
       }
       const assetsDir = sourceRoots[0]?.directory ?? await directory(capture.aggregate.project.dataFolder, true);
       const aliasChecks = assets.filter((asset) => asset.aliases?.length).map((asset) => {
-        const index = capture.aggregate.project.storageBindings.findIndex((root) => root.rootRef === asset.rootRef);
+        const index = rootIndexes.get(asset.rootRef) ?? -1;
         if (index < 0) throw new Error('素材别名来源根缺失');
         return { rootRef: `root-${index}`, path: asset.path, aliases: asset.aliases, bytes: asset.bytes, sha256: asset.sha256 };
       });

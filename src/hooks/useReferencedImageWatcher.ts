@@ -246,10 +246,20 @@ export function useReferencedImageWatcher(): void {
             reconciling = false;
           }
         };
+        // 每代监听只建一次文件和父目录的反向索引。原子替换与目录事件可以同时到达。
+        const references = new Map<string, number[]>();
+        const normalizedPaths = paths.map(normalizeWatchedPath);
+        paths.forEach((path, i) => {
+          for (const key of [normalizedPaths[i], normalizeWatchedPath(parentDirectory(path))]) {
+            const matches = references.get(key);
+            if (matches) matches.push(i);
+            else references.set(key, [i]);
+          }
+        });
         const stop = await watchFilePaths(
           directories,
           (event) => {
-            if (disposed || currentGeneration !== generation || isAccessEvent(event)) return;
+            if (disposed || currentGeneration !== generation || useAppStore.getState().currentProjectId !== projectId || isAccessEvent(event)) return;
 
             const changedPaths = new Set(
               event.paths.flatMap((eventPath) => {
@@ -267,16 +277,16 @@ export function useReferencedImageWatcher(): void {
               rootEventRevision++;
               if (!reconciling && (changedPaths.has(namedRoot) || mayChangeFileNames(event))) void reconcile(projectId);
             }
-            const affected = paths.filter((path) => {
-              const normalized = normalizeWatchedPath(path);
-              const directory = normalizeWatchedPath(parentDirectory(path));
-              return changedPaths.has(normalized) || changedPaths.has(directory);
-            });
-            if (affected.length === 0) return;
+            const affected = new Set<number>();
+            for (const path of changedPaths) {
+              for (const index of references.get(path) ?? []) affected.add(index);
+            }
+            if (!affected.size) return;
+            const ordered = [...affected].sort((a, b) => a - b).map((index) => normalizedPaths[index]);
 
             window.dispatchEvent(new CustomEvent<ReferencedImageChangedDetail>(
               REFERENCED_IMAGE_CHANGED_EVENT,
-              { detail: { paths: affected.map(normalizeWatchedPath), revision: Date.now() } },
+              { detail: { paths: ordered, revision: Date.now() } },
             ));
           },
           { recursive: false, delayMs: 350 },
@@ -289,6 +299,8 @@ export function useReferencedImageWatcher(): void {
           if (projectId && namedRoot && !reconciling) void reconcile(projectId);
         }
       } catch (error) {
+        if (disposed || currentGeneration !== generation) return;
+        signature = '';
         console.warn('[imageWatcher] 无法监听节点引用的图像文件:', error);
       }
     };

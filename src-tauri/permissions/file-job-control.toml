@@ -1,0 +1,9 @@
+[[permission]]
+identifier = "allow-file-job-control"
+description = "Control a file job by opaque ID and review local completion markers."
+commands.allow = ["control_file_job"]
+
+[[permission]]
+identifier = "deny-file-job-control"
+description = "Deny file job controls."
+commands.deny = ["control_file_job"]

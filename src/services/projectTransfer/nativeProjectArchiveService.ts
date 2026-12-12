@@ -1,3 +1,4 @@
+import { readArchiveInBackground } from './archiveReadClient';
 import { listNamedImagePlacements } from '../indexedDb/mediaRelocations';
 import { PROJECT_ARCHIVE_ASSETS_DIRECTORY, projectArchiveAssetSuffix } from '../../utils/projectArchivePaths';
 import { nativeGlobalAssetReferenceRows } from '../nativeGlobalAssetReferences';
@@ -17,9 +18,10 @@ import { configValuesEqual } from '../configPatch';
 import { copyLocalFileStreamed, getBaseDir, isTauriEnv, joinPath, sanitizeFileName } from '../fileService';
 import { sha256BytesHex } from '../mediaDataUrl';
 import { projectModelSourceToken } from '../projectModelComparisonMaterial';
+import { archiveSourceIndex } from './archiveSourceIndex';
 import { prepareProjectModelArchiveCapture, type ProjectModelArchiveAsset } from './projectModelArchiveService';
 import { createBoundProjectModelArchiveExportPort } from './projectModelArchiveNativePort';
-import { readProjectArchiveV4, readProjectArchiveV4Files, serializeProjectArchiveV4 } from './projectArchiveV4';
+import { readProjectArchiveV4Files, serializeProjectArchiveV4 } from './projectArchiveV4';
 import { PROJECT_EXCHANGE_LIMITS } from './projectExchangeFormat';
 import { withEpisodeEditorWrite } from '../episodeEditorSessionService';
 import { openDB, STORE_CHAT_CONVERSATIONS, STORE_CHAT_MESSAGES, STORE_PROJECT_MEMORIES, STORE_HISTORY, STORE_METADATA } from '../indexedDb/schema';
@@ -330,12 +332,18 @@ export async function materializeNativeArchiveGlobalAssets(capture: ProjectModel
   }
   const paths = [...new Set(sources.values())];
   const scanned = await invoke<ArchiveAssetDigest[]>('inspect_project_archive_assets', { assetsDir: globalRoot, selectedPaths: paths });
-  if (scanned.length !== paths.length || paths.some((path) => !scanned.some((item) => item.path === path))) throw new Error('全局素材缺失，无法完整导出');
+  const scannedByPath = new Map(scanned.map((item) => [item.path, item]));
+  const firstId = new Map<string, string>();
+  for (const [id, path] of sources) {
+    const previous = firstId.get(path);
+    if (previous === undefined || id < previous) firstId.set(path, id);
+  }
+  if (scanned.length !== paths.length || paths.some((path) => !scannedByPath.has(path))) throw new Error('全局素材缺失，无法完整导出');
   const publicationId = `global-${operationId}`, destination = new Map<string, string>();
   const assets = await Promise.all(paths.map(async (path) => {
-    const source = scanned.find((item) => item.path === path)!;
+    const source = scannedByPath.get(path)!;
     const suffix = path.split('.').pop()?.toLowerCase() ?? 'bin', ext = /^[a-z0-9]{1,16}$/.test(suffix) ? suffix : 'bin';
-    const sourceId = [...sources.entries()].filter(([, value]) => value === path).map(([id]) => id).sort()[0];
+    const sourceId = firstId.get(path)!;
     const name = `global-${await sha256BytesHex(new TextEncoder().encode(sourceId))}.${ext}`;
     destination.set(path, `${PROJECT_ARCHIVE_ASSETS_DIRECTORY}/${publicationId}/${name}`);
     return { path, sourceRootRef: 'global', destinationPath: name, bytes: source.bytes, sha256: source.sha256 };
@@ -377,11 +385,12 @@ export async function materializeNativeArchiveGlobalAssets(capture: ProjectModel
     if (previous.length > 1) throw new Error('全局素材的旧身份映射不唯一');
     if (previous[0]) previous[0].localRelativePath = destination.get(asset.path)!;
   }
+  const copiedByPath = new Map(copied.map((item) => [item.path, item]));
   for (const { row, id } of references) {
     const path = destination.get(sources.get(id)!);
     if (!path) throw new Error('全局素材映射缺失');
     if (recovery) {
-      const source = copied.find((item) => item.path === path)!;
+      const source = copiedByPath.get(path)!;
       if (!recovery.files.some((item) => item.assetId === id)) recovery.files.push({ assetId: id,
         rootRef: portable.aggregate.project.storageRootRef, path, bytes: source.bytes, sha256: source.sha256 });
       row.assetSource = 'project';
@@ -483,8 +492,9 @@ export async function exportNativeProjectArchive(projectId: string): Promise<Pro
     if (index < owners.length) return withEpisodeEditorWrite(owners[index], () => lock(index + 1));
     const { portable, assets } = await prepareNativeArchiveMaterial(source.value, operationId, port, source.renames);
     const prepared = await prepareProjectModelArchiveCapture(portable, assets);
+    const mediaById = new Map(prepared.snapshot.media.map((m) => [m.id, m]));
     const entries = await serializeProjectArchiveV4(prepared.payload, { packageId: prepared.exchange.bundle.packageId, exportedAt: Date.now() },
-      prepared.exchange.bundle.files.map((file) => { const media = prepared.snapshot.media.find((item) => item.id === file.mediaId)!;
+      prepared.exchange.bundle.files.map((file) => { const media = mediaById.get(file.mediaId)!;
         return { path: file.archivePath.slice(7), bytes: media.bytes, sha256: media.sha256 }; }));
     await assertCurrent(source.value);
     let operation = await prepareNativeProjectExport({ operationId, projectId, expectedChangeRevision: source.changeRevision,
@@ -561,25 +571,24 @@ export async function duplicateNativeProjectArchive(projectId: string, name: str
     }
     portable.aggregate.project.name = name.trim();
     const prepared = await prepareProjectModelArchiveCapture(portable, assets, [], 'snapshot');
+    const mediaById = new Map(prepared.snapshot.media.map((m) => [m.id, m]));
     const descriptors = prepared.exchange.bundle.files.map((file) => {
-      const media = prepared.snapshot.media.find((item) => item.id === file.mediaId);
+      const media = mediaById.get(file.mediaId);
       if (!media) throw new Error('项目副本缺少媒体描述');
       return { path: safeExchangePath(file.archivePath.slice(7)), bytes: media.bytes, sha256: media.sha256 };
     });
     const entries = await serializeProjectArchiveV4(prepared.payload, { packageId: prepared.exchange.bundle.packageId, exportedAt: Date.now() }, descriptors);
-    const validated = await readProjectArchiveV4(Object.fromEntries(entries.map((entry) => [entry.path, entry.content])), descriptors);
+    const validated = await readArchiveInBackground(Object.fromEntries(entries.map((entry) => [entry.path, entry.content])), descriptors);
     await assertCurrent(source.value);
     const base = await getBaseDir(); if (!base) throw new Error('无法准备项目副本暂存目录');
     const directory = joinPath(base, `native-copy-${operationId}`);
     await mkdir(directory);
     try {
+      const resolveSource = archiveSourceIndex(prepared.exchange, assets);
+      const byMedia = new Map([...prepared.files].reverse().map((file) => [file.mediaId, file]));
       for (const file of prepared.exchange.bundle.files) {
-        const logical = prepared.files.find((item) => item.mediaId === file.mediaId);
-        const binding = logical && prepared.exchange.fileBindings.find((item) => item.id === logical.id && item.rootRef === logical.rootRef
-          && item.relativePath === logical.relativePath);
-        const root = logical && prepared.exchange.identities.find((item) => item.kind === 'storage-root' && item.sourceId === logical.rootRef)?.localId;
-        const asset = assets.find((item) => item.rootRef === root && (item.path === binding?.localRelativePath
-          || !!binding && item.aliases?.includes(binding.localRelativePath)));
+        const logical = byMedia.get(file.mediaId);
+        const asset = logical && resolveSource(logical);
         if (!asset) throw new Error('项目副本缺少可确认的素材来源');
         const projected = sourcePaths.get(JSON.stringify([asset.rootRef, asset.path]));
         if (projected && (projected.bytes !== asset.bytes || projected.sha256 !== asset.sha256)) throw new Error('项目副本素材与核验清单不一致');
