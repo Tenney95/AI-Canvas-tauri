@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import ComposerSidePanel from '../../src/components/nodes/shared/image/composer/ComposerSidePanel';
-import { type ComposerApi, useComposer } from '../../src/components/nodes/shared/image/composer/useComposer';
+import { type ComposerApi, previewSplitSource, useComposer } from '../../src/components/nodes/shared/image/composer/useComposer';
 import { DEFAULT_ADJUSTMENTS, type ImageLayer } from '../../src/types/composerTypes';
 import { loadSafeImage } from '../../src/components/nodes/shared/image/imageUtils';
 import { loadComposerImageSource } from '../../src/components/nodes/shared/image/composer/composerImageSource';
@@ -14,7 +14,8 @@ vi.mock('../../src/store/useAppStore', () => ({
   useAppStore: (selector: (value: object) => unknown) => selector({ nodes: [], edges: [] }),
 }));
 vi.mock('../../src/i18n', () => ({
-  useT: () => (key: string) => key,
+  useT: () => (key: string, values?: Record<string, unknown>) =>
+    key.replace(/\{(\w+)\}/g, (token, name) => String(values?.[name] ?? token)),
   t: (key: string, values?: Record<string, unknown>) => key.replace('{index}', String(values?.index)).replace('{name}', String(values?.name)),
 }));
 
@@ -60,6 +61,16 @@ describe('多图编辑分层入口', () => {
     expect(html).not.toContain('开始分层');
     expect(html).toContain('识别主体（抠图）');
   });
+
+  it('选图即可看到两个入口、原图及工作副本尺寸，锁定或隐藏时解释原因', () => {
+    const html = panel(true, { ...source, originalSize: { width: 8192, height: 4096 } });
+    expect(html).toContain('composer-split-toggle');
+    expect(html).toContain('原图 8192×4096');
+    expect(html).toContain('工作副本 2048×1024');
+    expect(html).toContain('合成尺寸 1024×1024');
+    expect(panel(true, { ...source, locked: true })).toContain('解锁图层后再分层');
+    expect(panel(true, { ...source, visible: false })).toContain('显示图层后再分层');
+  });
 });
 
 // The editor exposes synchronous refs for its drag handlers and snapshot history.
@@ -90,6 +101,53 @@ function mockParts(badUrl?: string) {
 
 describe('分层写入和撤销', () => {
   const urls = [nonce + '-background', nonce + '-subject', nonce + '-title'];
+  it('自动关联本次的原图，复制图层不继承分组，撤销重做保留组标识', async () => {
+    mockParts();
+    const api = makeComposer();
+    await api.insertRegisteredLayers(source, urls, () => true);
+    const parts = api.layersRef.current.slice(1, 4) as ImageLayer[];
+    const group = parts[0].splitGroup;
+    expect(group?.sourceId).toBe(source.id);
+    expect(group?.id).toBeTruthy();
+    expect(parts.every((layer) => layer.splitGroup?.id === group?.id)).toBe(true);
+    api.duplicateLayer(parts[0].id);
+    expect((api.layersRef.current[2] as ImageLayer).splitGroup).toBeUndefined();
+    api.undo();
+    api.undo();
+    expect(api.layersRef.current[0]).toBe(source);
+    api.redo();
+    expect((api.layersRef.current[2] as ImageLayer).splitGroup).toEqual(group);
+  });
+
+  it('完整重开的图层可以归组，但不能把背景当成原图', async () => {
+    mockParts();
+    const api = makeComposer();
+    const group = { id: 'reopened' };
+    for (const url of urls) await api.addImageLayer(url, url, undefined, false, group);
+    const parts = api.layersRef.current.slice(-3) as ImageLayer[];
+    expect(parts.map((part) => part.splitGroup)).toEqual([group, group, group]);
+    expect(parts[0].splitGroup?.sourceId).toBeUndefined();
+  });
+
+  it('预览时只隐藏同组及再次拆出的子层，保留其他层与历史，原图删除后不预览', async () => {
+    mockParts();
+    const api = makeComposer();
+    await api.insertRegisteredLayers(source, urls, () => true);
+    const part = api.layersRef.current[2] as ImageLayer;
+    await api.insertRegisteredLayers(part, urls, () => true);
+    api.reorderLayer(part.id, 'top');
+    const current = api.layersRef.current;
+    const preview = previewSplitSource(current, part.splitGroup);
+    expect(preview.filter((layer) => layer.visible).map((layer) => layer.id)).toEqual(['source', 'sibling']);
+    expect(api.layersRef.current).toBe(current);
+    expect(current[0].visible).toBe(false);
+    expect(current.filter((layer) => layer.visible)).toHaveLength(6);
+    api.removeLayer(source.id);
+    expect(previewSplitSource(api.layersRef.current, part.splitGroup)).toBe(api.layersRef.current);
+    api.undo();
+    expect(api.layersRef.current).toBe(current);
+  });
+
   it.each([3, 6])('原位插入 %i 层，保持上下邻居、翻转和旋转，撤销只需一次', async (count) => {
     mockParts();
     const api = makeComposer();
@@ -148,6 +206,25 @@ describe('分层写入和撤销', () => {
     expect(api.layersRef.current).toEqual([]);
   });
 
+  it.each([[480, 320], [320, 480], [4096, 2304], [2304, 4096]])(
+    '节点底图 %i×%i 贴齐画布，后加同尺寸图才留出操作空间',
+    async (width, height) => {
+      const api = makeComposer();
+      api.reset();
+      const input = { image: decoded(width, height), src: nonce };
+      vi.mocked(loadComposerImageSource).mockResolvedValueOnce(input);
+      await api.addImageLayer(nonce, '底图', (img) => {
+        api.updateCanvas({ width: img.naturalWidth, height: img.naturalHeight }, null);
+      }, 'seed');
+      const entry = api.layersRef.current[0] as ImageLayer;
+      expect(entry).toMatchObject({ x: width / 2, y: height / 2, scaleX: 1, scaleY: 1, src: nonce });
+      vi.mocked(loadComposerImageSource).mockResolvedValueOnce(input);
+      await api.addImageLayer(nonce, '素材');
+      expect(api.layersRef.current[1]).toMatchObject({ scaleX: 0.9, scaleY: 0.9 });
+      if (process.env.CANVAS_TEST_NONCE) console.info('AC-5 seed', entry.src, width, height);
+    },
+  );
+
   it('普通导入仍居中缩放，抠图原位替换可撤销，重开完整图层保持像素比例', async () => {
     const api = makeComposer();
     mockParts();
@@ -187,6 +264,7 @@ describe('分层写入和撤销', () => {
       api.updateCanvas({ width: image.naturalWidth, height: image.naturalHeight }, null);
     });
     expect(copy).toEqual({ width: 2048, height: 1152 });
+    expect((api.layersRef.current.at(-1) as ImageLayer).originalSize).toEqual({ width: 10880, height: 6120 });
     expect(api.layersRef.current.at(-1)).toMatchObject({ src: 'blob:copy', name: '底图（工作副本）', scaleX: 1, scaleY: 1 });
     expect(revoke).not.toHaveBeenCalled();
     api.reset();

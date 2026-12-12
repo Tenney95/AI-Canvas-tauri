@@ -22,13 +22,14 @@ import { useModelDownload } from '../../../../../hooks/useModelDownload';
 import DownloadProgress from '../../../../shared/DownloadProgress';
 import { clamp } from '../../../../../utils/num';
 import ImageEditorZoomControls from '../ImageEditorZoomControls';
-import { useComposer } from './useComposer';
+import { previewSplitSource, useComposer } from './useComposer';
 import ComposerToolbar from './ComposerToolbar';
 import ComposerSidePanel from './ComposerSidePanel';
 import ComposerLayerNode from './ComposerLayerNode';
-import { NO_GUIDES, alignOffset, fitScaleFactor, snapDuringDrag } from './composerGeometry';
+import { NO_GUIDES, alignOffset, fitScaleFactor, pageRect, snapDuringDrag } from './composerGeometry';
+import { getComposerAlpha } from './composerAlpha';
 import type { SnapGuides } from './composerGeometry';
-import { isDefaultAdjustments, type AlignDir, type Layer } from '../../../../../types/composerTypes';
+import { isDefaultAdjustments, type AlignDir, type ImageLayer, type Layer } from '../../../../../types/composerTypes';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import {
   assertEditorCanvasBudget,
@@ -50,7 +51,27 @@ interface ImageComposerEditorProps {
   onSave: (dataUrl: string, metadata?: { width: number; height: number }) => void;
 }
 
-const MAX_SEED = 2048;
+const FALLBACK_LONG_EDGE = 2048;
+const MAX_ZOOM = 8;
+const ROTATE_HANDLE = 28;
+
+interface Camera {
+  scale: number;
+  pos: { x: number; y: number };
+}
+
+/** 工作台留白只影响视图，不进入导出。底栏可能换行，顶部留出旋转手柄。 */
+function fitCamera(width: number, height: number, viewWidth: number, viewHeight: number): Camera {
+  const side = clamp(viewWidth * 0.03, 12, 36);
+  const top = ROTATE_HANDLE + 16;
+  const bottom = 16;
+  const scale = Math.min(MAX_ZOOM, Math.max(1, viewWidth - side * 2) / width,
+    Math.max(1, viewHeight - top - bottom) / height);
+  return {
+    scale,
+    pos: { x: (viewWidth - width * scale) / 2, y: (viewHeight + top - bottom - height * scale) / 2 },
+  };
+}
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i;
 const MATTING_MODEL = 'rmbg-1.4.onnx';
 /** 吸附触发距离（屏幕像素，换算到页面坐标时再除以相机缩放） */
@@ -74,17 +95,28 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
   } = cmp;
 
   const stageWrapRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<Konva.Stage>(null);
   const trRef = useRef<Konva.Transformer>(null);
   const nodeRefs = useRef<Map<string, Konva.Node>>(new Map());
 
-  const [stageSize, setStageSize] = useState({ w: 0, h: 0 });
-  const [camScale, setCamScale] = useState(1);
-  const [camPos, setCamPos] = useState({ x: 0, y: 0 });
+  const [stageSize, setStageSize] = useState({ w: 0, h: 0, viewHeight: 0 });
+  const [manualCamera, setManualCamera] = useState<Camera | null>(null);
+  const autoCamera = useMemo(() => fitCamera(canvas.width, canvas.height, stageSize.w, stageSize.viewHeight),
+    [canvas.width, canvas.height, stageSize.w, stageSize.viewHeight]);
+  const { scale: camScale, pos: camPos } = manualCamera ?? autoCamera;
+  const minZoom = Math.min(0.05, autoCamera.scale);
   const [editingText, setEditingText] = useState<{ id: string; left: number; top: number; width: number; fontPx: number } | null>(null);
   const [guides, setGuides] = useState<SnapGuides>(NO_GUIDES);
   const [sideCollapsed, setSideCollapsed] = useState(false);
   const [sideToggled, setSideToggled] = useState(false);
+  const [comparison, setComparison] = useState<ImageLayer['splitGroup']>();
+  const displayLayers = useMemo(() => previewSplitSource(layers, comparison), [layers, comparison]);
+  const comparing = displayLayers !== layers;
+  const [hoverId, setHoverId] = useState<string | null>(null);
+  const pointedId = !comparing && tool === 'select' && hoverId && layers.some((layer) =>
+    layer.id === hoverId && layer.type === 'image' && layer.splitGroup && layer.visible && !layer.locked)
+    ? hoverId : null;
   const [draft, setDraft] = useState<number[] | null>(null);
   const draftRef = useRef<number[] | null>(null);
   const drawingRef = useRef(false);
@@ -119,7 +151,7 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
   const filterCacheBudget = useMemo(() => {
     const errors = new Map<string, string>();
     let retainedWorkingBytes = 0;
-    for (const layer of layers) {
+    for (const layer of displayLayers) {
       if (layer.type !== 'image' || !layer.visible || isDefaultAdjustments(layer.adjustments)) continue;
       const offset = Math.ceil(layer.adjustments.blur) * 2 + 1;
       const error = getComposerFilterCacheAggregateBudgetError(
@@ -140,7 +172,7 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
       ) ?? 0;
     }
     return { errors, workingBytes: retainedWorkingBytes };
-  }, [layers, retainedImageBytes]);
+  }, [displayLayers, retainedImageBytes]);
   const filterCacheErrors = filterCacheBudget.errors;
 
   /** 所有图片解码串行执行；关闭编辑器后，队列中尚未开始/完成的结果全部失效。 */
@@ -165,29 +197,20 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
   }, []);
 
   /* ── 居中适配相机 ── */
-  const fitToView = useCallback((pageW: number, pageH: number, sw: number, sh: number) => {
-    const scale = clamp(Math.min((sw - 96) / pageW, (sh - 120) / pageH), 0.05, 2);
-    setCamScale(scale);
-    setCamPos({ x: (sw - pageW * scale) / 2, y: (sh - pageH * scale) / 2 });
-  }, []);
-
-  const handleFit = useCallback(() => {
-    fitToView(canvas.width, canvas.height, stageSize.w, stageSize.h);
-  }, [canvas.width, canvas.height, fitToView, stageSize.w, stageSize.h]);
+  const handleFit = useCallback(() => setManualCamera(null), []);
 
   const handleZoomChange = useCallback((nextScale: number) => {
-    const next = clamp(nextScale, 0.05, 8);
-    const center = { x: stageSize.w / 2, y: stageSize.h / 2 };
+    const next = clamp(nextScale, minZoom, MAX_ZOOM);
+    const center = { x: stageSize.w / 2, y: stageSize.viewHeight / 2 };
     const worldCenter = {
       x: (center.x - camPos.x) / camScale,
       y: (center.y - camPos.y) / camScale,
     };
-    setCamScale(next);
-    setCamPos({
-      x: center.x - worldCenter.x * next,
-      y: center.y - worldCenter.y * next,
+    setManualCamera({
+      scale: next,
+      pos: { x: center.x - worldCenter.x * next, y: center.y - worldCenter.y * next },
     });
-  }, [camPos.x, camPos.y, camScale, stageSize.h, stageSize.w]);
+  }, [camPos.x, camPos.y, camScale, minZoom, stageSize.viewHeight, stageSize.w]);
 
   const resetZoom = useCallback(() => handleZoomChange(1), [handleZoomChange]);
 
@@ -195,12 +218,17 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
   useEffect(() => {
     if (!isOpen) return;
     const el = stageWrapRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => {
-      setStageSize({ w: el.clientWidth, h: el.clientHeight });
-    });
+    const dock = toolbarRef.current;
+    if (!el || !dock) return;
+    const measure = () => {
+      const bottom = parseFloat(getComputedStyle(dock).bottom) || 0;
+      const viewHeight = Math.max(1, el.clientHeight - dock.offsetHeight - bottom);
+      setStageSize({ w: el.clientWidth, h: el.clientHeight, viewHeight });
+    };
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
-    setStageSize({ w: el.clientWidth, h: el.clientHeight });
+    ro.observe(dock);
+    measure();
     return () => ro.disconnect();
   }, [isOpen]);
 
@@ -222,11 +250,10 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
                 const budgetError = getEditorCanvasBudgetError(width, height);
                 if (budgetError) throw new RangeError(budgetError);
                 updateCanvas({ width, height, bg: 'transparent' }, null);
-                fitToView(width, height, stageSize.w, stageSize.h);
               } else if (img.naturalWidth !== width || img.naturalHeight !== height) {
                 throw new Error('图层尺寸不一致，无法按原始像素位置合成');
               }
-            }, false);
+            }, false, { id: nodeId });
           }
           if (isCurrent()) clearHistory();
         } catch (error) {
@@ -239,11 +266,16 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
       }
       const workingCopy = await addImageLayer(imageUrl, translate('底图'), (img) => {
         if (!isCurrent()) throw new Error('编辑器已关闭');
-        const W = Math.min(img.naturalWidth, MAX_SEED);
-        const H = Math.round((img.naturalHeight / img.naturalWidth) * W);
-        updateCanvas({ width: W, height: H, bg: 'transparent' }, null);
-        fitToView(W, H, stageSize.w, stageSize.h);
-      });
+        const { naturalWidth: width, naturalHeight: height } = img;
+        // 部分图片能安全解码，但以原尺寸导出会超出合成预算。
+        const ratio = getEditorCanvasBudgetError(width, height)
+          ? Math.min(1, FALLBACK_LONG_EDGE / Math.max(width, height)) : 1;
+        updateCanvas({
+          width: Math.max(1, Math.round(width * ratio)),
+          height: Math.max(1, Math.round(height * ratio)),
+          bg: 'transparent',
+        }, null);
+      }, 'seed');
       if (isCurrent()) {
         if (workingCopy) {
           useAppStore.getState().showToast(translate('原图保留，正在编辑 {width}×{height} 工作副本', workingCopy));
@@ -258,12 +290,11 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
     addImageLayer,
     clearHistory,
     enqueueImageImport,
-    fitToView,
     imageUrl,
     isOpen,
+    nodeId,
     registeredLayerUrls,
     reset,
-    stageSize.h,
     stageSize.w,
     updateCanvas,
   ]);
@@ -278,6 +309,7 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
     }
     reset();
     seededRef.current = false;
+    setManualCamera(null);
     setEditingText(null);
     setDraftPoints(null);
     exportingRef.current = false;
@@ -303,15 +335,29 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
     exportFrameRef.current = null;
   }, []);
 
+  // 指针移出窗口、失去焦点或按下 Escape 都要结束临时对比，避免将预览留在舞台上。
+  useEffect(() => {
+    if (!comparison) return;
+    const release = () => setComparison(undefined);
+    window.addEventListener('blur', release);
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
+    return () => {
+      window.removeEventListener('blur', release);
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('pointercancel', release);
+    };
+  }, [comparison]);
+
   /* ── Transformer 跟随选中（锁定图层与绘制模式下不挂控制点）── */
   useEffect(() => {
     const tr = trRef.current;
     if (!tr) return;
     const layer = selectedId ? layers.find((l) => l.id === selectedId) : null;
-    const node = layer && !layer.locked && tool === 'select' ? nodeRefs.current.get(layer.id) : null;
+    const node = !comparing && layer && !layer.locked && tool === 'select' ? nodeRefs.current.get(layer.id) : null;
     tr.nodes(node ? [node] : []);
     tr.getLayer()?.batchDraw();
-  }, [selectedId, layers, tool]);
+  }, [selectedId, layers, tool, comparing]);
 
   /* ── 滚轮：ctrl 缩放（trackpad 捏合）/ 否则平移（双指滑动）── */
   const onWheel = useCallback((e: Konva.KonvaEventObject<WheelEvent>) => {
@@ -323,13 +369,16 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
       if (!pointer) return;
       const mp = { x: (pointer.x - camPos.x) / camScale, y: (pointer.y - camPos.y) / camScale };
       const factor = Math.exp(clamp(-e.evt.deltaY, -40, 40) * 0.01);
-      const next = clamp(camScale * factor, 0.05, 8);
-      setCamScale(next);
-      setCamPos({ x: pointer.x - mp.x * next, y: pointer.y - mp.y * next });
+      const next = clamp(camScale * factor, minZoom, MAX_ZOOM);
+      setManualCamera({ scale: next, pos: { x: pointer.x - mp.x * next, y: pointer.y - mp.y * next } });
     } else {
-      setCamPos((p) => ({ x: p.x - e.evt.deltaX, y: p.y - e.evt.deltaY }));
+      const { deltaX, deltaY } = e.evt;
+      setManualCamera((current) => {
+        const { pos, scale } = current ?? autoCamera;
+        return { scale, pos: { x: pos.x - deltaX, y: pos.y - deltaY } };
+      });
     }
-  }, [camScale, camPos]);
+  }, [autoCamera, camScale, camPos, minZoom]);
 
   /* ── 画笔 / 橡皮 ── */
   const pagePointer = useCallback(() => {
@@ -338,6 +387,7 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
   }, []);
 
   const onStagePointerDown = useCallback((e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) => {
+    if (comparing) return;
     if (tool !== 'select') {
       const p = pagePointer();
       if (!p) return;
@@ -347,7 +397,7 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
     }
     const t = e.target;
     if (t === t.getStage() || t.name() === 'page-bg') setSelectedId(null);
-  }, [pagePointer, setDraftPoints, setSelectedId, tool]);
+  }, [pagePointer, setDraftPoints, setSelectedId, tool, comparing]);
 
   const onStagePointerMove = useCallback(() => {
     if (!drawingRef.current) return;
@@ -432,11 +482,13 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
     const node = nodeRefs.current.get(selectedLayer.id);
     if (!node) return;
     const k = fitScaleFactor(node, canvas, mode);
+    // 分层图以完整画幅为原点，偏心主体适配后应让有效区域居中。
+    const bounds = selectedLayer.type === 'image' && getComposerAlpha(selectedLayer.image) ? pageRect(node) : null;
     updateLayer(selectedLayer.id, {
       scaleX: selectedLayer.scaleX * k,
       scaleY: selectedLayer.scaleY * k,
-      x: canvas.width / 2,
-      y: canvas.height / 2,
+      x: canvas.width / 2 - (bounds ? k * (bounds.x + bounds.width / 2 - selectedLayer.x) : 0),
+      y: canvas.height / 2 - (bounds ? k * (bounds.y + bounds.height / 2 - selectedLayer.y) : 0),
     });
   }, [canvas, selectedLayer, updateLayer]);
 
@@ -453,6 +505,11 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
       const mod = e.metaKey || e.ctrlKey;
       const stop = () => { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); };
 
+      if (comparing) {
+        if (e.key === 'Escape') setComparison(undefined);
+        stop();
+        return;
+      }
       if (mod && e.key.toLowerCase() === 'z') {
         stop();
         if (e.shiftKey) redo(); else undo();
@@ -497,7 +554,7 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [isOpen, selectedId, editingText, tool, cmp.layersRef, removeLayer, setSelectedId,
+  }, [isOpen, selectedId, editingText, comparing, tool, cmp.layersRef, removeLayer, setSelectedId,
     setTool, undo, redo, duplicateLayer, reorderLayer, updateLayer, handleFit]);
 
   /* ── 剪贴板粘贴图片 ── */
@@ -598,29 +655,35 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
   const config = useAppStore((s) => s.config);
   const [mattingLayerId, setMattingLayerId] = useState<string | null>(null);
   const connections = useMemo(() => getComposerLayerConnections(config), [config]);
-  const [splittingLayerId, setSplittingLayerId] = useState<string | null>(null);
+  const [splitJob, setSplitJob] = useState<{ id: string; size: string; loading: boolean } | null>(null);
+  const splittingLayerId = splitJob?.id ?? null;
+  const splitSource = splitJob && layers.find((item) => item.id === splitJob.id);
   const splitting = useRef(false);
   const handleDecompose = async (options: ComposerLayerOptions) => {
     const layer = selectedLayer;
-    if (!layer || layer.type !== 'image' || layer.locked || !layer.visible || splitting.current || mattingLayerId === layer.id) return;
+    if (!layer || layer.type !== 'image' || layer.locked || !layer.visible || splitting.current
+      || mattingLayerId === layer.id || exportingRef.current || comparing) return;
     const { currentProjectId, showToast } = useAppStore.getState();
     const epoch = editorEpochRef.current;
     const isCurrent = () => editorEpochRef.current === epoch && useAppStore.getState().currentProjectId === currentProjectId;
     splitting.current = true;
-    setSplittingLayerId(layer.id);
+    setSplitJob({ id: layer.id, size: options.imageSize, loading: false });
     try {
       const urls = await generateComposerLayers({
         ...options, nodeId, source: layer.src, width: layer.width, height: layer.height,
         isCurrent: () => isCurrent() && cmp.layersRef.current.includes(layer),
       });
       if (!isCurrent()) return;
+      setSplitJob({ id: layer.id, size: options.imageSize, loading: true });
       const inserted = await cmp.insertRegisteredLayers(layer, urls, isCurrent);
-      if (!inserted && isCurrent()) showToast(translate('分层结果已保留在画布，当前图层已更改'));
+      if (!isCurrent()) return;
+      if (inserted) showToast(translate('已插入 {count} 个图层，原图已保留', { count: urls.length }));
+      else showToast(translate('分层结果已保留在画布，当前图层已更改'));
     } catch (error) {
       if (isCurrent()) showToast(translate(errMessage(error, 'AI 分层失败')), 'error');
     } finally {
       splitting.current = false;
-      if (editorEpochRef.current === epoch) setSplittingLayerId(null);
+      if (editorEpochRef.current === epoch) setSplitJob(null);
     }
   };
 
@@ -628,7 +691,8 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
    * 复用节点端的 ONNX RMBG-1.4。需桌面端 + 已保存项目（要落地本地文件）。 */
   const handleMatteSubject = useCallback(async () => {
     const layer = selectedLayer;
-    if (!layer || layer.type !== 'image') return;
+    if (!layer || layer.type !== 'image' || layer.locked || !layer.visible
+      || mattingLayerId || splittingLayerId === layer.id || comparing || exportingRef.current) return;
     const editorEpoch = editorEpochRef.current;
     const isCurrent = () => editorEpochRef.current === editorEpoch;
     const store = useAppStore.getState();
@@ -667,12 +731,12 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
     } finally {
       setMattingLayerId(null);
     }
-  }, [downloadMattingModel, replaceImageLayer, selectedLayer]);
+  }, [downloadMattingModel, replaceImageLayer, selectedLayer, mattingLayerId, splittingLayerId, comparing]);
 
   /* ── 导出：临时复位相机 + 舞台尺寸=画布，导出原生分辨率透明 PNG ── */
   const handleExport = useCallback(() => {
     const stage = stageRef.current;
-    if (!stage || layers.length === 0 || exportingRef.current) return;
+    if (!stage || layers.length === 0 || exportingRef.current || splitting.current || comparing) return;
     const resourceIssue = resourceIssuesRef.current.values().next().value;
     if (resourceIssue) {
       useAppStore.getState().showToast(translate('{error}；请处理后再导出', { error: translate(resourceIssue) }), 'error');
@@ -767,7 +831,7 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
         exportingRef.current = false;
       });
     });
-  }, [layers.length, camScale, camPos, stageSize, canvas, filterCacheBudget.workingBytes,
+  }, [layers.length, comparing, camScale, camPos, stageSize, canvas, filterCacheBudget.workingBytes,
     onStart, onSave, reset, retainedImageBytes, setSelectedId]);
 
   /** 画布外沿一圈的参考线长度，超出画布也能看到 */
@@ -778,18 +842,19 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
   return (
     <FullscreenOverlay isOpen={isOpen} onClose={handleClose} title={t('多图编辑')} hidePanel className="composer-overlay">
       <div data-tauri-drag-region className={`composer-root${sideCollapsed ? ' side-collapsed' : ''}`} onClick={(e) => e.stopPropagation()}>
-        <div className="composer-toolbar-dock">
+        <div className="composer-toolbar-dock" ref={toolbarRef}>
           <ComposerToolbar
             composer={cmp}
-            canExport={layers.length > 0}
+            canExport={layers.length > 0 && !comparing && !splitJob}
+            splitting={!!splitJob}
             onFit={handleFit}
             onExport={handleExport}
             onClose={handleClose}
           />
           <ImageEditorZoomControls
             scale={camScale}
-            minScale={0.05}
-            maxScale={8}
+            minScale={minZoom}
+            maxScale={MAX_ZOOM}
             onZoomChange={handleZoomChange}
             onReset={resetZoom}
           />
@@ -814,11 +879,24 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
         <div data-tauri-drag-region className="composer-body">
           <div
             className={`composer-stage-wrap${isDragOver ? ' drag-over' : ''}${tool !== 'select' ? ' drawing' : ''}`}
+            data-pointed={pointedId || undefined}
             ref={stageWrapRef}
             onDragOver={onDomDragOver}
             onDragLeave={onDomDragLeave}
             onDrop={onDomDrop}
           >
+            {/* 画板底纹放在 Konva 下方，仅透过透明像素可见，不参与命中或导出。 */}
+            <div
+              aria-hidden="true"
+              className="composer-page-frame"
+              data-transparent={canvas.bg === 'transparent'}
+              style={{
+                left: camPos.x,
+                top: camPos.y,
+                width: canvas.width * camScale,
+                height: canvas.height * camScale,
+              }}
+            />
             {stageSize.w > 0 && (
               <Stage
                 ref={stageRef}
@@ -829,6 +907,8 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
                 x={camPos.x}
                 y={camPos.y}
                 onWheel={onWheel}
+                onMouseOver={(event) => setHoverId(event.target.id() || null)}
+                onMouseOut={() => setHoverId(null)}
                 onMouseDown={onStagePointerDown}
                 onTouchStart={onStagePointerDown}
                 onMouseMove={onStagePointerMove}
@@ -843,11 +923,11 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
                   {canvas.bg !== 'transparent' && (
                     <Rect name="page-bg" x={0} y={0} width={canvas.width} height={canvas.height} fill={canvas.bg} listening={tool === 'select'} />
                   )}
-                  {layers.map((layer) => (
+                  {displayLayers.map((layer) => (
                     <ComposerLayerNode
                       key={layer.id}
                       layer={layer}
-                      interactive={tool === 'select'}
+                      interactive={tool === 'select' && !comparing}
                       hidden={editingText?.id === layer.id}
                       onSelect={setSelectedId}
                       onDragMove={handleDragMove}
@@ -877,6 +957,7 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
                   <Transformer
                     ref={trRef}
                     rotateEnabled
+                    rotateAnchorOffset={ROTATE_HANDLE}
                     keepRatio={false}
                     anchorSize={9}
                     borderStroke="#6366f1"
@@ -908,16 +989,20 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
               </Stage>
             )}
 
-            {/* 画布边框示意 */}
-            <div
-              className="composer-page-frame"
-              style={{
-                left: camPos.x,
-                top: camPos.y,
-                width: canvas.width * camScale,
-                height: canvas.height * camScale,
-              }}
-            />
+            {comparing ? (
+              <div className="composer-split-status" role="status">{t('正在对比原图')}</div>
+            ) : splitJob && (
+              <div className="composer-split-status" role="status">
+                <span className="composer-busy-icon" aria-hidden="true" />
+                {splitSource ? (
+                  <>
+                    <span className="composer-status-name">{t('分层中 · {name}', { name: splitSource.name })}</span>
+                    <span>{splitJob.size}</span>
+                    <span className="composer-status-hint">{t(splitJob.loading ? '正在载入图层…' : '切换图层可继续编辑')}</span>
+                  </>
+                ) : t('原图已移除，分层结果请在画布查看')}
+              </div>
+            )}
 
             {/* 行内文字编辑 */}
             {editingText && (
@@ -956,7 +1041,9 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
             mattingLayerId={mattingLayerId}
             connections={connections}
             splittingLayerId={splittingLayerId}
+            pointedId={pointedId}
             onDecompose={handleDecompose}
+            onCompare={(group) => { if (!exportingRef.current) setComparison(group); }}
             onAlign={alignSelected}
             onFitLayer={fitSelectedToCanvas}
           />

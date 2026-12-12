@@ -7,7 +7,7 @@
  */
 import { t as translate, useT } from '../../../../../i18n';
 import Select from '../../../../shared/Select';
-import { useMemo, useState } from 'react';
+import { Fragment, useId, useMemo, useState } from 'react';
 import AnimatedButton from '../../../../shared/AnimatedButton';
 import { useAppStore } from '../../../../../store/useAppStore';
 import { BLEND_MODES, isDefaultAdjustments } from '../../../../../types/composerTypes';
@@ -16,6 +16,7 @@ import type { BaseNodeData } from '../../../../../types';
 import type { AlignDir, BlendMode, ImageAdjustments, ImageLayer, Layer, ShapeLayer } from '../../../../../types/composerTypes';
 import type { ComposerApi } from './useComposer';
 import type { ComposerLayerOptions } from './composerLayerGeneration';
+import { getComposerAlpha } from './composerAlpha';
 
 /** 有自然宽高、可按像素设定尺寸的图层 */
 const isBoxedLayer = (l: Layer): l is ImageLayer | ShapeLayer =>
@@ -37,7 +38,9 @@ interface Props {
   mattingLayerId: string | null;
   connections: readonly { id: string; name: string }[];
   splittingLayerId: string | null;
+  pointedId?: string | null;
   onDecompose: (options: ComposerLayerOptions) => void;
+  onCompare?: (group?: ImageLayer['splitGroup']) => void;
   /** 相对画布对齐选中图层 */
   onAlign: (dir: AlignDir) => void;
   /** 选中图层适配 / 铺满画布 */
@@ -70,56 +73,112 @@ const ADJUST_SLIDERS: { key: keyof ImageAdjustments; label: string; min: number;
   { key: 'blur', label: '模糊', min: 0, max: 40, step: 1 },
 ];
 
-function LayerDecomposition({
-  connections, onDecompose, busy, disabled,
-}: Pick<Props, 'connections' | 'onDecompose'> & { busy: boolean; disabled: boolean }) {
+/** 一直挂在侧栏里。切换到文字、画笔或另一张图时不丢失分层草稿。 */
+function ImageActions({
+  layer, connections, onDecompose, onMatteSubject, mattingLayerId, splittingLayerId,
+}: Pick<Props, 'connections' | 'onDecompose' | 'onMatteSubject' | 'mattingLayerId' | 'splittingLayerId'>
+  & { layer: ImageLayer | null }) {
   const t = useT();
+  const panelId = useId();
+  const [expanded, setExpanded] = useState(false);
   const [chosenId, setChosenId] = useState('');
   const [imageSize, setImageSize] = useState<'1K' | '2K'>('1K');
-  const [instruction, setInstruction] = useState('');
+  const [instructions, setInstructions] = useState<Record<string, string>>({});
+  if (!layer) return null;
+  const instruction = instructions[layer.id] ?? '';
   const connectionId = connections.find((c) => c.id === chosenId)?.id ?? connections[0]?.id;
+  const reason = !layer.visible ? t('显示图层后再分层') : layer.locked ? t('解锁图层后再分层') : '';
+  const splitting = splittingLayerId === layer.id;
+  const matting = mattingLayerId === layer.id;
+  const disabled = !!reason || splitting || matting;
+  const original = layer.originalSize;
   return (
-    <details className="composer-split">
-      <summary className="crop-aspect-btn">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
-          <path d="M12 3 2 8l10 5 10-5-10-5Zm-10 9 10 5 10-5M2 16l10 5 10-5" />
-        </svg>
-        {t(busy ? '正在分层…' : 'AI 分层')}
-      </summary>
-      {!connectionId ? (
-        <p className="composer-split-note">{t('请先启用 Google 官方分层编辑模型')}</p>
-      ) : (
-        <div className="composer-split-options">
-          <Select fixedMenu className="min-w-0" value={connectionId} disabled={disabled}
-            aria-label={t('Google 连接')} onChange={setChosenId}>
-            {connections.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </Select>
-          <div className="composer-field">
-            {t('分层分辨率')}
-            <div className="composer-seg">
-              {(['1K', '2K'] as const).map((size) => (
-                <button type="button" key={size} disabled={disabled} aria-pressed={size === imageSize}
-                  className={size === imageSize ? 'active' : ''} onClick={() => setImageSize(size)}>{size}</button>
-              ))}
+    <div className="composer-side-section composer-split">
+      <div className="composer-image-actions">
+        <button type="button" className="ui-btn ui-btn--sm composer-split-toggle" aria-controls={panelId}
+          aria-expanded={expanded} data-tooltip={t(expanded ? '收起 AI 分层设置' : '展开 AI 分层设置')}
+          onClick={() => setExpanded((value) => !value)}>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 3 2 8l10 5 10-5-10-5Zm-10 9 10 5 10-5M2 16l10 5 10-5" />
+          </svg>
+          {t(splitting ? '正在分层…' : 'AI 分层')}
+        </button>
+        <AnimatedButton type="button" className="ui-btn ui-btn--sm composer-matte-btn"
+          disabled={disabled || !!mattingLayerId} onClick={onMatteSubject}
+          data-tooltip={t('识别主体（抠图）')} aria-label={t('识别主体（抠图）')}>
+          {t(matting ? '识别主体中…' : '抠图')}
+        </AnimatedButton>
+      </div>
+      <div className="composer-image-sizes">
+        <span>{t('原图 {width}×{height}', original ?? { width: layer.width, height: layer.height })}</span>
+        {original && <span>{t('工作副本 {width}×{height}', { width: layer.width, height: layer.height })}</span>}
+      </div>
+      {reason && <p className="composer-split-note">{reason}</p>}
+      <div id={panelId} hidden={!expanded}>
+        {!connectionId ? (
+          <p className="composer-split-note">{t('请先启用 Google 官方分层编辑模型')}</p>
+        ) : (
+          <div className="composer-split-options">
+            <Select fixedMenu className="min-w-0" value={connectionId} disabled={disabled}
+              aria-label={t('Google 连接')} onChange={setChosenId}>
+              {connections.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </Select>
+            <div className="composer-field">
+              {t('分层分辨率')}
+              <div className="composer-seg">
+                {(['1K', '2K'] as const).map((size) => (
+                  <button type="button" key={size} disabled={disabled} aria-pressed={size === imageSize}
+                    className={size === imageSize ? 'active' : ''} onClick={() => setImageSize(size)}>{size}</button>
+                ))}
+              </div>
             </div>
+            <textarea className="ui-textarea" rows={2} aria-label={t('分层说明（选填）')}
+              placeholder={t('如：人物、道具、背景')} value={instruction} disabled={disabled}
+              onChange={(event) => setInstructions({ ...instructions, [layer.id]: event.target.value })} />
+            <p className="composer-split-note">{t('仅发送当前图片图层，Google 可能收取费用。')}</p>
+            <AnimatedButton type="button" className="ui-btn ui-btn--primary ui-btn--sm" disabled={disabled || !!splittingLayerId}
+              onClick={() => {
+                onDecompose({ connectionId, imageSize, instruction: instruction.trim() });
+                setExpanded(false);
+              }}>
+              {t(splittingLayerId ? '正在分层…' : '开始分层')}
+            </AnimatedButton>
           </div>
-          <textarea className="ui-textarea" rows={2} aria-label={t('分层说明（选填）')}
-            placeholder={t('如：人物、道具、背景')} value={instruction} disabled={disabled}
-            onChange={(event) => setInstruction(event.target.value)} />
-          <p className="composer-split-note">{t('仅发送当前图片图层，Google 可能收取费用。')}</p>
-          <AnimatedButton type="button" className="ui-btn ui-btn--primary ui-btn--sm" disabled={disabled}
-            onClick={() => onDecompose({ connectionId, imageSize, instruction: instruction.trim() })}>
-            {t(busy ? '正在分层…' : '开始分层')}
-          </AnimatedButton>
-        </div>
-      )}
-    </details>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CompareButton({ group, onCompare }: {
+  group: NonNullable<ImageLayer['splitGroup']>;
+  onCompare: NonNullable<Props['onCompare']>;
+}) {
+  const t = useT();
+  return (
+    <button type="button" className="composer-title-action composer-compare"
+      onPointerDown={(event) => {
+        if (event.button !== 0 || !event.isPrimary) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        onCompare(group);
+      }}
+      onPointerUp={() => onCompare()} onPointerCancel={() => onCompare()}
+      onLostPointerCapture={() => onCompare()} onBlur={() => onCompare()}
+      onKeyDown={(event) => {
+        if (event.key === ' ' || event.key === 'Enter') {
+          event.preventDefault();
+          if (!event.repeat) onCompare(group);
+        }
+      }}
+      onKeyUp={(event) => { if (event.key === ' ' || event.key === 'Enter') onCompare(); }}>
+      {t('按住对比原图')}
+    </button>
   );
 }
 
 export default function ComposerSidePanel({
   composer, nodeId, collapsed, onToggleCollapsed, animateIn, onMatteSubject, mattingLayerId, onAlign, onFitLayer,
-  connections, splittingLayerId, onDecompose,
+  connections, splittingLayerId, onDecompose, onCompare, pointedId,
 }: Props) {
   const t = useT();
   const {
@@ -129,7 +188,7 @@ export default function ComposerSidePanel({
   } = composer;
 
   const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dragId, setDragId] = useState<string | null>(null);
 
   /* ── 连线节点内容 ── */
   const nodes = useAppStore((s) => s.nodes);
@@ -155,23 +214,33 @@ export default function ComposerSidePanel({
   const shapeLayer = selectedLayer && (selectedLayer.type === 'rect' || selectedLayer.type === 'ellipse') ? selectedLayer : null;
   const strokedLayer = selectedLayer && isStrokedLayer(selectedLayer) ? selectedLayer : null;
   const boxedLayer = selectedLayer && isBoxedLayer(selectedLayer) ? selectedLayer : null;
+  const box = boxedLayer?.type === 'image' ? getComposerAlpha(boxedLayer.image)?.bounds ?? boxedLayer : boxedLayer;
+  const groups = useMemo(() => {
+    const result = new Map<string, { topId: string; count: number }>();
+    for (const layer of layers) {
+      if (layer.type !== 'image' || !layer.splitGroup) continue;
+      const key = layer.splitGroup.id;
+      result.set(key, { topId: layer.id, count: (result.get(key)?.count ?? 0) + 1 });
+    }
+    return result;
+  }, [layers]);
 
   /** 按显示宽度反推缩放（保留翻转符号） */
   const setBoxSize = (axis: 'w' | 'h', px: number) => {
-    if (!boxedLayer || px <= 0) return;
-    const natural = axis === 'w' ? boxedLayer.width : boxedLayer.height;
+    if (!boxedLayer || !box || px <= 0) return;
+    const natural = axis === 'w' ? box.width : box.height;
     if (!natural) return;
     const current = axis === 'w' ? boxedLayer.scaleX : boxedLayer.scaleY;
     const next = (px / natural) * (current < 0 ? -1 : 1);
     patch(axis === 'w' ? { scaleX: next } : { scaleY: next });
   };
 
-  const handleDrop = (displayIndex: number) => {
-    if (dragIndex === null) return;
-    // 列表倒序展示（顶层在上），换算回 layers 数组下标
-    const from = layers.length - 1 - dragIndex;
-    const to = layers.length - 1 - displayIndex;
-    setDragIndex(null);
+  const handleDrop = (targetId: string) => {
+    if (!dragId) return;
+    // 分层结果可能在拖拽期间插入，按实际 ID 找到两个端点。
+    const from = layers.findIndex((layer) => layer.id === dragId);
+    const to = layers.findIndex((layer) => layer.id === targetId);
+    setDragId(null);
     moveLayerToIndex(from, to);
   };
 
@@ -206,6 +275,7 @@ export default function ComposerSidePanel({
       <div className={`composer-side${collapsed ? ' collapsed' : ''}${animateIn ? '' : ' no-enter'}`}>
       <div className="composer-side-head">
         <span className="composer-side-heading">{t('属性')}</span>
+        <span className="composer-export-size">{t('合成尺寸 {width}×{height}', { width: canvas.width, height: canvas.height })}</span>
         <button type="button" className="composer-icon-btn" data-tooltip={t('收起面板')} aria-label={t('收起面板')} onClick={onToggleCollapsed}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="14" height="14">
             <path d="M9 18l6-6-6-6" />
@@ -213,88 +283,100 @@ export default function ComposerSidePanel({
         </button>
       </div>
 
+      <ImageActions layer={selectedLayer?.type === 'image' ? selectedLayer : null}
+        connections={connections} onDecompose={onDecompose} splittingLayerId={splittingLayerId}
+        onMatteSubject={onMatteSubject} mattingLayerId={mattingLayerId} />
+
       {/* 图层列表（顶层在上，可拖拽换序） */}
       <div className="composer-side-section">
         <div className="composer-side-title">{t('图层')}</div>
         <div className="composer-layer-list">
           {layers.length === 0 && <div className="composer-menu-empty">{t('还没有图层')}</div>}
-          {layers.slice().reverse().map((l, i) => (
-            <div
-              key={l.id}
-              draggable
-              onDragStart={() => setDragIndex(i)}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={() => handleDrop(i)}
-              onDragEnd={() => setDragIndex(null)}
-              className={`composer-layer-item${l.id === selectedId ? ' active' : ''}${dragIndex === i ? ' dragging' : ''}`}
-              onClick={() => setSelectedId(l.id)}
-              onDoubleClick={() => setRenamingId(l.id)}
-            >
-              <button
-                type="button"
-                className="composer-icon-btn"
-                data-tooltip={t(l.visible ? '隐藏' : '显示')}
-                onClick={(e) => { e.stopPropagation(); updateLayer(l.id, { visible: !l.visible }); }}
-              >
-                {l.visible ? '👁' : '🚫'}
-              </button>
-              {l.type === 'image' && <img className="composer-layer-thumb" src={l.src} alt="" />}
-              {renamingId === l.id ? (
-                <input
-                  className="composer-layer-rename"
-                  autoFocus
-                  defaultValue={l.name}
-                  onClick={(e) => e.stopPropagation()}
-                  onBlur={(e) => { updateLayer(l.id, { name: e.target.value.trim() || l.name }); setRenamingId(null); }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-                    else if (e.key === 'Escape') setRenamingId(null);
-                  }}
-                />
-              ) : (
-                <span className="composer-layer-name">{l.name}</span>
-              )}
-              <button
-                type="button"
-                className={`composer-icon-btn${l.locked ? ' on' : ''}`}
-                data-tooltip={t(l.locked ? '解锁' : '锁定')}
-                onClick={(e) => { e.stopPropagation(); updateLayer(l.id, { locked: !l.locked }); }}
-              >
-                {l.locked ? '🔒' : '🔓'}
-              </button>
-              <button type="button" className="composer-icon-btn danger" data-tooltip={t('删除')} onClick={(e) => { e.stopPropagation(); removeLayer(l.id); }}>✕</button>
-            </div>
-          ))}
+          {layers.slice().reverse().map((l) => {
+            const group = l.type === 'image' ? l.splitGroup : undefined;
+            const info = group && groups.get(group.id);
+            return (
+              <Fragment key={l.id}>
+                {group && info?.topId === l.id && (
+                  <div className="composer-split-group">
+                    <span>{t('分层结果 · {count} 层', { count: info.count })}</span>
+                    {onCompare && group.sourceId && layers.some((item) => item.id === group.sourceId) && (
+                      <CompareButton group={group} onCompare={onCompare} />
+                    )}
+                  </div>
+                )}
+                <div
+                  data-split-group={group?.id}
+                  data-pointed={l.id === pointedId || undefined}
+                  aria-busy={l.id === splittingLayerId}
+                  draggable
+                  onDragStart={() => setDragId(l.id)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => handleDrop(l.id)}
+                  onDragEnd={() => setDragId(null)}
+                  className={`composer-layer-item${l.id === selectedId ? ' active' : ''}${dragId === l.id ? ' dragging' : ''}`}
+                  onClick={() => setSelectedId(l.id)}
+                  onDoubleClick={() => setRenamingId(l.id)}
+                >
+                  <button
+                    type="button"
+                    className="composer-icon-btn"
+                    aria-label={t(l.visible ? '隐藏' : '显示')} data-tooltip={t(l.visible ? '隐藏' : '显示')}
+                    onClick={(e) => { e.stopPropagation(); updateLayer(l.id, { visible: !l.visible }); }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+                      <circle cx="12" cy="12" r="3" />
+                      {!l.visible && <path d="M3 3 21 21" strokeWidth="2.5" />}
+                    </svg>
+                  </button>
+                  {l.type === 'image' && <img className="composer-layer-thumb" src={l.src} alt="" />}
+                  {renamingId === l.id ? (
+                    <input
+                      className="composer-layer-rename"
+                      autoFocus
+                      defaultValue={l.name}
+                      onClick={(e) => e.stopPropagation()}
+                      onBlur={(e) => { updateLayer(l.id, { name: e.target.value.trim() || l.name }); setRenamingId(null); }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                        else if (e.key === 'Escape') setRenamingId(null);
+                      }}
+                    />
+                  ) : (
+                    <span className="composer-layer-name">{l.name}</span>
+                  )}
+                  <button
+                    type="button"
+                    className={`composer-icon-btn${l.locked ? ' on' : ''}`}
+                    aria-label={t(l.locked ? '解锁' : '锁定')} data-tooltip={t(l.locked ? '解锁' : '锁定')}
+                    onClick={(e) => { e.stopPropagation(); updateLayer(l.id, { locked: !l.locked }); }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                      <rect x="4" y="10" width="16" height="11" rx="2" />
+                      <path d={l.locked ? 'M7 10V7a5 5 0 0 1 10 0v3' : 'M7 10V7a5 5 0 0 1 10 0'} />
+                    </svg>
+                  </button>
+                  <button type="button" className="composer-icon-btn danger" aria-label={t('删除')} data-tooltip={t('删除')} onClick={(e) => { e.stopPropagation(); removeLayer(l.id); }}>✕</button>
+                </div>
+              </Fragment>
+            );
+          })}
         </div>
       </div>
 
       {selectedLayer && (
         <>
-          {selectedLayer.type === 'image' && (
-            <div className="composer-side-section">
-              <AnimatedButton
-                className="crop-aspect-btn composer-matte-btn"
-                disabled={mattingLayerId === selectedLayer.id || splittingLayerId === selectedLayer.id}
-                onClick={onMatteSubject}
-              >
-                {t(mattingLayerId === selectedLayer.id ? '识别主体中…' : '识别主体（抠图）')}
-              </AnimatedButton>
-              <LayerDecomposition key={selectedLayer.id} connections={connections} onDecompose={onDecompose}
-                busy={splittingLayerId === selectedLayer.id}
-                disabled={!!splittingLayerId || mattingLayerId === selectedLayer.id || selectedLayer.locked || !selectedLayer.visible} />
-            </div>
-          )}
-
           {/* 变换 */}
           <div className="composer-side-section">
             <div className="composer-side-title">{t('变换')}</div>
             <div className="composer-num-grid">
               <NumField label="X" value={selectedLayer.x} onCommit={(v) => patch({ x: v })} />
               <NumField label="Y" value={selectedLayer.y} onCommit={(v) => patch({ y: v })} />
-              {boxedLayer && (
+              {boxedLayer && box && (
                 <>
-                  <NumField label={t('宽')} value={boxedLayer.width * Math.abs(boxedLayer.scaleX)} min={1} onCommit={(v) => setBoxSize('w', v)} />
-                  <NumField label={t('高')} value={boxedLayer.height * Math.abs(boxedLayer.scaleY)} min={1} onCommit={(v) => setBoxSize('h', v)} />
+                  <NumField label={t('宽')} value={box.width * Math.abs(boxedLayer.scaleX)} min={1} onCommit={(v) => setBoxSize('w', v)} />
+                  <NumField label={t('高')} value={box.height * Math.abs(boxedLayer.scaleY)} min={1} onCommit={(v) => setBoxSize('h', v)} />
                 </>
               )}
               <NumField label={t('旋转')} value={selectedLayer.rotation} min={-360} max={360} onCommit={(v) => patch({ rotation: v })} />

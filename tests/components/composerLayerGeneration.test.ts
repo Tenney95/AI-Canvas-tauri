@@ -1,3 +1,4 @@
+import * as fs from '@tauri-apps/plugin-fs';
 import type { Node } from '@xyflow/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -6,9 +7,13 @@ import {
 import { GOOGLE_MODEL_MANIFEST, GOOGLE_NANO_BANANA_3_LAYER_MODE } from '../../src/services/ai/providers/googleModelManifest';
 import { cancelProjectCanvasDerivations } from '../../src/services/canvasDerivationGuard';
 import * as files from '../../src/services/fileService';
+import * as core from '../../src/services/fs/core';
 import * as generation from '../../src/services/generationService';
+import { normalizeProjectMediaNodes } from '../../src/services/storageService';
 import { useAppStore } from '../../src/store/useAppStore';
 import type { AppConfig, BaseNodeData } from '../../src/types';
+
+vi.mock('@tauri-apps/plugin-fs', { spy: true });
 
 const manifest = GOOGLE_MODEL_MANIFEST.find((model) => model.id === GOOGLE_NANO_BANANA_3_LAYER_MODE)!;
 const config = (): AppConfig => ({
@@ -162,6 +167,60 @@ describe('多图编辑中的 Google 分层', () => {
     expect(edges[0].source).not.toBe(original.id);
     expect(nodes.find((item) => item.id === edges[0].source)?.data.imageUrl).toBe('asset://image.png');
     expect(nodes[0].data.imageUrl).toBe(inline);
+  });
+
+  function openNativeCanvas(nodes: Node<BaseNodeData>[], root: string) {
+    vi.spyOn(files, 'getProjectDataDir').mockResolvedValue(root);
+    useAppStore.setState({ nodes, projectExecutionContext: {
+      kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'test', projectId: 'owner',
+      canvasId: 'project', episodeId: null, projectEpoch: 1, canvasEpoch: 1, canvasRevision: 0,
+    } });
+  }
+
+  it('原生项目内的同一张图从 file URL 规范化为 Tauri 素材 URL 后仍可回填', async () => {
+    const base = source('base');
+    const root = 'C:/Project';
+    const name = '原图 ' + tag + '.png';
+    const input = 'file:///c:/project/' + encodeURIComponent(name);
+    Object.assign(base.data, { imageUrl: input, relativePath: name, assetId: 'original', mediaVersion: 1 });
+    openNativeCanvas([base], root);
+    vi.spyOn(core, 'getProjectDataDir').mockResolvedValue(root);
+    vi.spyOn(core, 'getNativeProjectOwner').mockReturnValue('owner');
+    vi.mocked(fs.exists).mockResolvedValueOnce(true);
+    vi.spyOn(core, 'getAssetUrlFromPath').mockImplementation(async (path) => 'https://asset.localhost/' + encodeURIComponent(path));
+    vi.mocked(generation.executeGeneration).mockImplementation(async (id) => {
+      const [normalized] = await normalizeProjectMediaNodes('project', [base]);
+      expect(normalized.data.imageUrl).toBe('https://asset.localhost/' + encodeURIComponent(root + '/' + name));
+      useAppStore.getState().updateNodeDataTransient(base.id, normalized.data);
+      return deliver(id, undefined, tag);
+    });
+    await expect(generateComposerLayers({ ...request, source: input })).resolves.toEqual(
+      [0, 1, 2].map((index) => `${tag}-${index}.png`),
+    );
+    expect(useAppStore.getState().edges).toMatchObject([{ source: base.id }]);
+    expect(files.saveBinaryToProjectData).not.toHaveBeenCalled();
+    expect(generation.executeGeneration).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['同名不同文件', 'other', 'file:///project/a/image.png', { imageUrl: 'asset://localhost/project/b/image.png' }],
+    ['POSIX 路径大小写不同', 'other', 'file:///project/image.png', { imageUrl: 'asset://localhost/project/Image.png' }],
+    ['远程链接参数改变', 'other', 'https://example.invalid/image.png?a=1', { imageUrl: 'https://example.invalid/image.png?a=2' }],
+    ['输入图原址换版', 'other', 'file:///project/image.png', { mediaVersion: 2 }],
+    ['宿主图原址换版', 'base', 'file:///project/image.png', { mediaVersion: 2 }],
+  ] as const)('原生项目发现%s时仅保留画布回执', async (_scenario, changedId, input, patch) => {
+    const base = source('base'), other = source('other');
+    base.data.mediaVersion = 1;
+    other.data.mediaVersion = 1;
+    other.data.imageUrl = input;
+    openNativeCanvas([base, other], '/project');
+    vi.mocked(generation.executeGeneration).mockImplementation(async (id) => {
+      useAppStore.getState().updateNodeDataTransient(changedId, patch);
+      return deliver(id);
+    });
+    await expect(generateComposerLayers({ ...request, source: input })).rejects.toThrow('当前图层已更改');
+    expect(useAppStore.getState().nodes.filter((node) => node.data.imageLayer)).toHaveLength(3);
+    expect(generation.executeGeneration).toHaveBeenCalledOnce();
   });
 
   it('保留抠图的文件名前缀和 MIME 扩展名', async () => {

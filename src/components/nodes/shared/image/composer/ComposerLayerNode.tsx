@@ -11,6 +11,7 @@ import { isDefaultAdjustments } from '../../../../../types/composerTypes';
 import type { Filter } from 'konva/lib/Node';
 import type { ImageAdjustments, ImageLayer, Layer } from '../../../../../types/composerTypes';
 import { getComposerFilterCacheBudgetError } from '../imageResourceBudget';
+import { getComposerAlpha } from './composerAlpha';
 
 interface Props {
   layer: Layer;
@@ -76,6 +77,8 @@ function ComposerImage({
 }) {
   const ref = useRef<Konva.Image | null>(null);
   const a = layer.adjustments;
+  const alpha = getComposerAlpha(layer.image);
+  const crop = alpha?.bounds;
 
   useEffect(() => {
     const node = ref.current;
@@ -116,10 +119,13 @@ function ComposerImage({
         register(node);
       }}
       image={layer.image}
-      width={layer.width}
-      height={layer.height}
-      offsetX={layer.width / 2}
-      offsetY={layer.height / 2}
+      crop={crop}
+      hitFunc={alpha?.hitFunc}
+      width={crop?.width ?? layer.width}
+      height={crop?.height ?? layer.height}
+      // 选框随主体缩小，局部原点仍对应整张原图的中心。
+      offsetX={layer.width / 2 - (crop?.x ?? 0)}
+      offsetY={layer.height / 2 - (crop?.y ?? 0)}
       brightness={a.brightness}
       contrast={a.contrast}
       hue={a.hue}

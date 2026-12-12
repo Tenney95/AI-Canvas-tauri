@@ -15,6 +15,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { generateId } from '../../../../../store/useAppStore';
 import { loadSafeImage } from '../imageUtils';
 import { loadComposerImageSource } from './composerImageSource';
+import { prepareComposerAlpha } from './composerAlpha';
 import { t } from '../../../../../i18n';
 import {
   estimateRgbaBytes,
@@ -67,6 +68,32 @@ interface Snapshot extends ComposerLayerSnapshot {
 }
 
 export type ComposerApi = ReturnType<typeof useComposer>;
+
+/** 预览只改变本帧的显示集合。若子层又被分层，也要隐藏它的后代。 */
+export function previewSplitSource(layers: Layer[], group?: ImageLayer['splitGroup']): Layer[] {
+  if (!group?.sourceId || !layers.some((layer) => layer.id === group.sourceId)) return layers;
+  const hidden = new Set<string>();
+  const children = new Map<string, string[]>();
+  for (const layer of layers) {
+    if (layer.type !== 'image' || !layer.splitGroup) continue;
+    const { id, sourceId } = layer.splitGroup;
+    if (id === group.id) hidden.add(layer.id);
+    if (sourceId) {
+      const ids = children.get(sourceId) ?? [];
+      ids.push(layer.id);
+      children.set(sourceId, ids);
+    }
+  }
+  if (!hidden.size) return layers;
+  for (const id of hidden) {
+    for (const child of children.get(id) ?? []) hidden.add(child);
+  }
+  return layers.map((layer) => {
+    if (layer.id === group.sourceId) return { ...layer, visible: true };
+    if (hidden.has(layer.id)) return { ...layer, visible: false };
+    return layer;
+  });
+}
 
 export function useComposer() {
   const [layers, setLayersState] = useState<Layer[]>([]);
@@ -234,6 +261,7 @@ export function useComposer() {
     const copyId = newId();
     const src = layersRef.current[idx];
     const copy = { ...src, id: copyId, name: t('{name} 副本', { name: src.name }), x: src.x + 24, y: src.y + 24 } as Layer;
+    if (copy.type === 'image') delete copy.splitGroup;
     const next = layersRef.current.slice();
     next.splice(idx + 1, 0, copy);
     commitLayers(next);
@@ -301,12 +329,13 @@ export function useComposer() {
     setRetainedImageBytes(trimmed.totalBytes - bytes);
   }, [releaseUnreachableOwnedObjectUrls, syncHistoryDepth]);
 
-  /** 居中放入一张图片图层（若超出画布按比例缩小适配） */
+  /** 节点底图按画板边界对位，后加素材居中留边，完整分层组保留像素坐标。 */
   const addImageLayer = useCallback(async (
     src: string,
     label = t('图片'),
     onLoaded?: (image: HTMLImageElement) => void,
-    fitToCanvas = true,
+    fitToCanvas: boolean | 'seed' = true,
+    splitGroup?: ImageLayer['splitGroup'],
   ) => enqueueImageOperation(async () => {
     const session = imageSession.current;
     const checkSession = () => {
@@ -316,7 +345,7 @@ export function useComposer() {
       checkSession();
       reserveImageBytes(size);
     };
-    // 完整分层组须逐像素对齐。仅普通导入允许生成等比例工作副本。
+    // 底图与普通导入均允许生成大图工作副本，完整分层组须逐像素对齐。
     const loaded = fitToCanvas ? await loadComposerImageSource(src, beforeDecode)
       : { src, image: await loadSafeImage(src, { label: '合成器源图', beforeDecode }) };
     const workingCopy = loaded.src !== src;
@@ -325,13 +354,17 @@ export function useComposer() {
       const { naturalWidth: width, naturalHeight: height } = loaded.image;
       reserveImageBytes({ width, height });
       onLoaded?.(loaded.image);
+      if (splitGroup) prepareComposerAlpha(loaded.image);
       const cv = canvasRef.current;
       const padding = workingCopy ? 1 : 0.9;
-      const fit = fitToCanvas ? Math.min(1, (cv.width * padding) / width, (cv.height * padding) / height) : 1;
+      const fit = fitToCanvas === true ? Math.min(1, Math.min(cv.width / width, cv.height / height) * padding) : 1;
       addLayer({
         ...baseProps(newId(), workingCopy ? t('{name}（工作副本）', { name: label }) : label, cv.width / 2, cv.height / 2),
         type: 'image', src: loaded.src, image: loaded.image, width, height,
-        scaleX: fit, scaleY: fit, adjustments: { ...DEFAULT_ADJUSTMENTS },
+        originalSize: loaded.originalSize, splitGroup,
+        scaleX: fitToCanvas === 'seed' ? cv.width / width : fit,
+        scaleY: fitToCanvas === 'seed' ? cv.height / height : fit,
+        adjustments: { ...DEFAULT_ADJUSTMENTS },
       });
       if (workingCopy) ownedObjectUrlsRef.current.add(loaded.src);
       return workingCopy ? { width, height } : undefined;
@@ -345,9 +378,11 @@ export function useComposer() {
     const session = imageSession.current;
     const img = await loadSafeImage(src, { label: '合成器源图', beforeDecode: reserveImageBytes });
     if (session !== imageSession.current) throw new Error(t('编辑器已关闭'));
+    prepareComposerAlpha(img);
     updateLayer(id, {
       image: img,
       src,
+      originalSize: undefined,
       width: img.naturalWidth,
       height: img.naturalHeight,
     } as Partial<Layer>);
@@ -364,6 +399,7 @@ export function useComposer() {
       throw new Error(t('分层结果不完整，请在画布中查看原任务'));
     }
     const parts: ImageLayer[] = [];
+    const splitGroup = { id: newId(), sourceId: source.id };
     for (const [index, src] of urls.entries()) {
       const image = await loadSafeImage(src, {
         label: '合成器源图',
@@ -380,9 +416,10 @@ export function useComposer() {
       if (index > 0 && (width !== parts[0].width || height !== parts[0].height)) {
         throw new Error(t('图层尺寸不一致，无法按原始像素位置合成'));
       }
+      prepareComposerAlpha(image);
       parts.push({
         ...source, id: newId(), name: index === 0 ? t('背景图层') : t('图层 {index}', { index: index + 1 }),
-        src, image, width, height, adjustments: { ...source.adjustments },
+        src, image, width, height, splitGroup, originalSize: undefined, adjustments: { ...source.adjustments },
         scaleX: source.scaleX * source.width / width, scaleY: source.scaleY * source.height / height,
       });
     }
@@ -390,7 +427,8 @@ export function useComposer() {
     next.splice(next.indexOf(source), 1, { ...source, visible: false }, ...parts);
     pushHistory();
     commitLayers(next);
-    setSelectedId(parts[parts.length - 1].id);
+    // 等待期间用户可能已经开始操作其他图层或切换到画笔。
+    if (selectedIdRef.current === source.id) setSelectedId(parts[parts.length - 1].id);
     return true;
   }), [commitLayers, enqueueImageOperation, pushHistory, reserveImageBytes, setSelectedId]);
 

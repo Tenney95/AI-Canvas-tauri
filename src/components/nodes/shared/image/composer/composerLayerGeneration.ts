@@ -11,6 +11,7 @@ import {
 import { configValuesEqual } from '../../../../../services/configPatch';
 import { fetchImageForCrop, getProjectDataDir, saveBinaryToProjectData, saveDataUrlToProjectData } from '../../../../../services/fileService';
 import { getRelativeAssetPath } from '../../../../../services/fs/assetIndex';
+import { trashPathKey } from '../../../../../services/fs/undoTrashJournal';
 import { localMediaUrlToPath } from '../../../../../utils/mediaUrl';
 import { executeGeneration } from '../../../../../services/generationService';
 import { resolveProjectGenerationPrompt } from '../../../../../services/projectSettingsService';
@@ -98,11 +99,24 @@ function closestLayerRatio(width: number, height: number) {
   return layerModel.imageCapability!.ratios!.reduce((best, ratio) => distance(ratio) < distance(best) ? ratio : best);
 }
 
-function matchesImage(node: Node<BaseNodeData>, source: string) {
+function canReferenceImage(node: Node<BaseNodeData>) {
   const { data } = node;
   // 节点引用会合并标注和蒙版。只有引用解析后仍是所选原图，才能直接复用该节点。
-  return (data.type === 'ai-image' || data.type === 'source-image') && (data.imageUrl || data.thumbnailUrl) === source
+  return (data.type === 'ai-image' || data.type === 'source-image')
     && !data.annotation && !data.annotationLayer && !data.mattingMask && !/[{}:\r\n]/.test(node.id);
+}
+
+function sameNodeImage(before: Node<BaseNodeData>, after: Node<BaseNodeData>, native: boolean) {
+  if (before.id !== after.id || before.data.type !== after.data.type
+    || before.data.mediaVersion !== after.data.mediaVersion) return false;
+  const source = before.data.imageUrl || before.data.thumbnailUrl;
+  const current = after.data.imageUrl || after.data.thumbnailUrl;
+  if (source === current) return true;
+  if (!native) return false;
+  // 原生生成准备会将项目内的 file URL 还原为 Tauri 素材 URL。只接受同一本地文件。
+  const previousPath = localMediaUrlToPath(source);
+  const currentPath = localMediaUrlToPath(current);
+  return !!previousPath && !!currentPath && trashPathKey(previousPath) === trashPathKey(currentPath);
 }
 
 /** 生成节点是回执的唯一落点。编辑器只读取已交付的整组结果，不持有任务或覆盖源图。 */
@@ -120,8 +134,8 @@ export async function generateComposerLayers(request: ComposerLayerRequest): Pro
   let cancelled = false;
   const guard = registerCanvasDerivation(store, nodeId, { onCancel: () => { cancelled = true; } });
   if (!guard) throw new Error(t('图片节点已失效，请重试'));
-  const sameAnchor = (state: AppState) => state.nodes.some((item) => item.id === nodeId
-    && (item.data.imageUrl || item.data.thumbnailUrl) === (anchor.data.imageUrl || anchor.data.thumbnailUrl));
+  const native = store.projectExecutionContext?.modelGeneration === 1;
+  const sameAnchor = (state: AppState) => state.nodes.some((item) => sameNodeImage(anchor, item, native));
   const assertCurrent = () => {
     const current = useAppStore.getState();
     if (!isCurrent() || !isCanvasDerivationFresh(guard, current) || !sameAnchor(current)
@@ -137,13 +151,12 @@ export async function generateComposerLayers(request: ComposerLayerRequest): Pro
     if (/@[\w-]*\{/.test(text)) throw new Error(t('分层描述不能包含其他素材引用'));
 
     // 原生生成会把内联图片和外部文件迁入项目。先派生稳定的输入，避免改写原节点。
-    const native = store.projectExecutionContext?.modelGeneration === 1;
     const path = native ? localMediaUrlToPath(source) : undefined;
     const root = path ? await getProjectDataDir(guard.projectId) : undefined;
     const needsCopy = /^blob:/i.test(source) || (native && /^data:/i.test(source))
       || (path && (!root || !getRelativeAssetPath(path, root)));
-    const existing = needsCopy ? undefined
-      : matchesImage(anchor, source) ? anchor : store.nodes.find((item) => matchesImage(item, source));
+    const matchesImage = (item: Node<BaseNodeData>) => (item.data.imageUrl || item.data.thumbnailUrl) === source && canReferenceImage(item);
+    const existing = needsCopy ? undefined : matchesImage(anchor) ? anchor : store.nodes.find(matchesImage);
     assertCurrent();
     let input: Node<BaseNodeData>;
     if (existing) {
@@ -171,9 +184,8 @@ export async function generateComposerLayers(request: ComposerLayerRequest): Pro
 
     // 新节点和媒体回填会正常推进 revision。此时核对项目代际、来源和本次派生节点。
     const current = useAppStore.getState();
-    const inputUrl = input.data.imageUrl || input.data.thumbnailUrl;
     if (cancelled || !isCurrent() || !isCanvasDerivationTargetCurrent(guard, current) || !sameAnchor(current)
-      || !inputUrl || !current.nodes.some((item) => item.id === input.id && matchesImage(item, inputUrl))) {
+      || !current.nodes.some((item) => sameNodeImage(input, item, native) && canReferenceImage(item))) {
       throw new Error(t('分层结果已保留在画布，当前图层已更改'));
     }
     const output = current.nodes.find((item) => item.id === node.id)?.data;

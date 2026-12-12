@@ -103,6 +103,10 @@ export interface ImageLayer extends BaseLayer {
   width: number; // 自然像素尺寸
   height: number;
   adjustments: ImageAdjustments;
+  /** 仅工作副本记录原图大小，不保留第二份像素或文件地址。 */
+  originalSize?: { width: number; height: number };
+  /** 本次编辑的来源关系。由画布回执重开的组没有可供对比的原图。 */
+  splitGroup?: { id: string; sourceId?: string };
 }
 
 export interface TextLayer extends BaseLayer {

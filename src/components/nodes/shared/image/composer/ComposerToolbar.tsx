@@ -17,6 +17,7 @@ import type { ComposerApi } from './useComposer';
 interface Props {
   composer: ComposerApi;
   canExport: boolean;
+  splitting: boolean;
   onFit: () => void;
   onExport: () => void;
   onClose: () => void;
@@ -32,9 +33,8 @@ const QUALITY_LONG_EDGE: Record<string, number> = {
   '4K': 4096,
 };
 
-/** 由「比例 + 画质」算出画布像素尺寸（长边对齐画质档位）*/
-function dimsFromRatioQuality(ratio: string, quality: string): { w: number; h: number } {
-  const long = QUALITY_LONG_EDGE[quality] ?? 1024;
+/** 只改比例时保留当前画布的长边，包括工作副本、自定义尺寸和重开的分层组。 */
+function dimsFromRatio(ratio: string, long: number): { w: number; h: number } {
   const [a, b] = ratio.split(':').map(Number);
   if (!a || !b) return { w: long, h: long };
   return a >= b
@@ -69,7 +69,7 @@ const SHAPES: { type: Extract<LayerType, 'rect' | 'ellipse' | 'line' | 'arrow'>;
   { type: 'arrow', label: '箭头' },
 ];
 
-export default function ComposerToolbar({ composer, canExport, onFit, onExport, onClose }: Props) {
+export default function ComposerToolbar({ composer, canExport, splitting, onFit, onExport, onClose }: Props) {
   const t = useT();
   const {
     canvas, updateCanvas, addImageLayer, addImageFileLayer, addText, addShape,
@@ -79,16 +79,15 @@ export default function ComposerToolbar({ composer, canExport, onFit, onExport, 
   const [menu, setMenu] = useState<MenuKey | null>(null);
   const toggleMenu = (key: MenuKey) => setMenu((cur) => (cur === key ? null : key));
 
-  // 画布尺寸：比例由实时画布反推（随打开的图片/缩放同步回显），画质档位本地维护
-  const [sizeQuality, setSizeQuality] = useState('1K');
+  const longEdge = Math.max(canvas.width, canvas.height);
+  const sizeQuality = Object.keys(QUALITY_LONG_EDGE).find((key) => QUALITY_LONG_EDGE[key] === longEdge) ?? `${longEdge}px`;
   const sizeRatio = detectRatio(canvas.width, canvas.height);
   const handleRatioChange = (ratio: string) => {
-    const { w, h } = dimsFromRatioQuality(ratio, sizeQuality);
+    const { w, h } = dimsFromRatio(ratio, longEdge);
     updateCanvas({ width: w, height: h });
   };
   const handleQualityChange = (quality: string) => {
-    setSizeQuality(quality);
-    const { w, h } = dimsFromRatioQuality(sizeRatio, quality);
+    const { w, h } = dimsFromRatio(sizeRatio, QUALITY_LONG_EDGE[quality] ?? longEdge);
     updateCanvas({ width: w, height: h });
   };
 
@@ -288,11 +287,13 @@ export default function ComposerToolbar({ composer, canExport, onFit, onExport, 
             <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
           </svg>
         </AnimatedButton>
-        <AnimatedButton className="crop-action-btn confirm" data-tooltip={t('合成为新节点')} aria-label={t('导出')} disabled={!canExport} onClick={onExport}>
+        <AnimatedButton className="crop-action-btn confirm"
+          data-tooltip={splitting ? t('分层完成后即可合成') : t('合成尺寸 {width}×{height}', { width: canvas.width, height: canvas.height })}
+          aria-label={t('合成为新图')} disabled={!canExport} onClick={onExport}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="16" height="16">
             <path d="M3 17l5-5 3 3 8-8" />
           </svg>
-          <span>{t('合成')}</span>
+          <span>{t('合成为新图')}</span>
         </AnimatedButton>
       </div>
 
