@@ -1,10 +1,9 @@
-/** 主窗口持有全片任务，协调原生深度、插件控制素材和宿主生成与合成。 */
+/** 主窗口逐段准备控制素材和可编辑的视频节点。用户在画布手动提交视频。 */
 import type { Edge, Node } from '@xyflow/react';
 import type { BaseNodeData } from '../../types';
 import type { CanvasContext } from '../../types/project';
 import { isProjectExpectedContextCurrent } from '../projectExecutionContext';
 import type { PluginVideoReplicaJobSummary, PluginVideoReplicaStart, AvailableNodePluginTool, PluginInvocationResources, PluginJsonValue } from '../../types/plugin';
-import type { VideoEditorTrackInput } from '../../types/videoEditorControl';
 import type { VideoModelCapability } from '../../types/aiTypes';
 import { useAppStore } from '../../store/useAppStore';
 import { resolvePluginDependencies } from './pluginDependencyService';
@@ -22,19 +21,15 @@ import { resolveCanonicalVideoRequest, VideoRequestResolutionError } from '../ai
 import { fingerprintAssetImage } from '../fs/assetImageMetadata';
 import { localMediaUrlToPath } from '../../utils/mediaUrl';
 import { extractComfyUIIONodes } from '../comfyUIWindowService';
-import { inspectVideoNode, videoInputFingerprint } from '../videoBatchPlanning';
-import { createControlledEditor, updateControlledEditor } from '../videoEditorControlService';
-import { probeControlledNode } from '../videoEditorInspectionService';
 import { createVideoInput, probeVideoSource } from '../videoEditorMediaService';
 import { extractVideoDepth, hasNativeVideoDepthModel, isNativeVideoDepthSupported } from '../videoDepthService';
-import { startControlledExport, getControlledExport, cancelControlledExport } from '../videoEditorExportService';
 import { buildPluginModelCatalog, getPluginVideoReplicaSupport } from './pluginModelCatalog';
 import { executeNodePluginTool, executePluginUiHostEffect } from './pluginRuntime';
 import { mintPluginInvocationResources, clearPluginInvocationResources, resolvePluginResourceHostUrl, resolvePluginMediaWorkspaceInputs, type PluginResourceReadContext } from './pluginResourceService';
 import { PLUGIN_HOST } from './pluginHost';
 import { rewritePluginPromptReferences, resolvePluginPromptReferencesForModel } from './pluginPromptReferenceService';
 import { extractReplicaSegmentAudio, inspectReplicaSpeechModels, prepareReplicaSpeechModels, transcribeReplicaSegmentAudio } from './pluginVideoReplicaAudioService';
-import { planPluginVideoReplica, ReplicaPlanningError, type PluginVideoReplicaPlan, type PluginVideoReplicaSegmentPlan } from './pluginVideoReplicaPlanning';
+import { planPluginVideoReplica, replicaSourceRatio, ReplicaPlanningError, type PluginVideoReplicaPlan, type PluginVideoReplicaSegmentPlan } from './pluginVideoReplicaPlanning';
 import { readPluginVideoReplicaJobs, recoverPluginVideoReplicaJob, savePluginVideoReplicaJob } from './pluginVideoReplicaJobRepository';
 
 interface JobIdentity {
@@ -53,7 +48,6 @@ interface StartContext extends JobIdentity {
 interface ReplicaJob {
   summary: PluginVideoReplicaJobSummary;
   controller: AbortController;
-  exportJobId?: string;
   unsubscribe?: () => void;
   uiParameters?: Record<string, PluginJsonValue>;
 }
@@ -61,7 +55,6 @@ const jobs = new Map<string, ReplicaJob>();
 const activeStatuses = new Set(['queued', 'preparing', 'generating', 'composing']);
 let starting = false;
 class ReplicaFailure extends Error {}
-export class ReplicaGenerationUnknown extends Error {}
 
 // 不把模型 ID、参数原值、文件路径或底层异常正文传给隔离窗口。
 const videoPreflightMessages: Record<VideoRequestResolutionError['code'], string> = {
@@ -72,8 +65,8 @@ const videoPreflightMessages: Record<VideoRequestResolutionError['code'], string
   REFERENCE_LIMIT_EXCEEDED: '替换引用与控制素材的总数超过模型参考额度，请减少引用或控制类型',
   REFERENCE_COMBINATION_UNSUPPORTED: '模型不支持当前参考素材组合，请检查首尾帧与普通参考是否混用',
   STANDALONE_AUDIO_UNSUPPORTED: '模型不支持仅用音频参考生成视频，请增加画面参考或更换模型',
-  AUDIO_GENERATION_UNSUPPORTED: '模型不支持生成音频，请选择保留原片声音或静音',
-  UNSUPPORTED_ASPECT_RATIO: '所选比例不受模型支持，请调整视频比例',
+  AUDIO_GENERATION_UNSUPPORTED: '模型不支持生成音频，请关闭模型声音',
+  UNSUPPORTED_ASPECT_RATIO: '所选比例不受模型支持，请手动选择其他视频比例',
   UNSUPPORTED_RESOLUTION: '所选分辨率不受模型支持，请调整视频分辨率',
   UNSUPPORTED_FRAME_RATE: '所选帧率不受模型支持，请检查模型帧率配置',
   UNSUPPORTED_DURATION: '分段时长不符合模型要求，请检查固定或自动时长配置',
@@ -98,30 +91,7 @@ function analysisFailure(raw: unknown): string {
   else if (status === '504' || /timeout|timed out|超时/iu.test(message)) reason = '视觉模型接口响应超时，未自动重投';
   else if (/failed to fetch|network|网络|连接失败/iu.test(message)) reason = '视觉模型网络请求失败，请检查连接';
   else if (status && Number(status) >= 500) reason = '视觉模型服务或上游返回错误';
-  return `视觉分析失败：${reason}${status ? `（HTTP ${status}）` : ''}；未提交本段视频生成`;
-}
-
-/** 真正的生产任务也走此串行入口；任何不确定提交都停止后续段，不进行重投。 */
-export async function executeReplicaPlan(plan: PluginVideoReplicaPlan, adapter: {
-  assertFresh: () => void;
-  prepare: (segment: PluginVideoReplicaSegmentPlan, index: number) => Promise<string>;
-  generate: (nodeId: string) => Promise<'success' | 'error' | 'unknown' | 'cancelled'>;
-  compose: (nodeIds: string[]) => Promise<string>;
-  completed: (nodeId: string, count: number) => Promise<void>;
-}): Promise<string> {
-  const nodeIds: string[] = [];
-  for (const [index, segment] of plan.segments.entries()) {
-    adapter.assertFresh();
-    const nodeId = await adapter.prepare(segment, index);
-    adapter.assertFresh();
-    const status = await adapter.generate(nodeId);
-    if (status === 'unknown') throw new ReplicaGenerationUnknown('已提交分段的状态待核对；未自动重新提交');
-    if (status !== 'success') throw new ReplicaFailure('分段生成未完成；已停止后续分段');
-    adapter.assertFresh();
-    nodeIds.push(nodeId); await adapter.completed(nodeId, nodeIds.length);
-  }
-  adapter.assertFresh();
-  return adapter.compose(nodeIds);
+  return `视觉分析失败：${reason}${status ? `（HTTP ${status}）` : ''}；已停止准备本段`;
 }
 
 function requireIdentity(identity: JobIdentity): void {
@@ -145,7 +115,7 @@ function normalizeReplicaPath(path: string): string {
 }
 function mediaCarrierSignature(node: Node<BaseNodeData> | undefined): string {
   const data = node?.data;
-  return JSON.stringify([node?.type, data?.type, data?.filePath, data?.relativePath, data?.assetId,
+  return JSON.stringify([node?.type, data?.type, data?.filePath, data?.relativePath, data?.assetId, data?.storageRootRef,
     data?.imageUrl, data?.videoUrl, data?.audioUrl, data?.thumbnailUrl, data?.sourceUrl, data?.output,
     data?.videoDuration, data?.audioDuration, data?.mediaVersion]);
 }
@@ -222,10 +192,10 @@ async function captureRequirements(context: StartContext, request: PluginVideoRe
   return { canonical, plain: plainText(resolved.prompt), analysisImageUrls, references: media.references, async check() {
     for (const file of files) {
       if ((await fingerprintAssetImage(file.path)).digest !== file.digest) {
-        throw new ReplicaFailure('替换引用文件已变更；未提交下一段');
+        throw new ReplicaFailure('替换引用文件已变更；已停止准备下一段');
       }
     }
-    if (await fingerprint() !== initial) throw new ReplicaFailure('替换引用已变更或删除；未提交下一段');
+    if (await fingerprint() !== initial) throw new ReplicaFailure('替换引用已变更或删除；已停止准备下一段');
   } };
 }
 
@@ -261,8 +231,7 @@ export async function cancelPluginVideoReplicaJob(identity: JobIdentity, jobId: 
   await getPluginVideoReplicaJob(identity, jobId);
   const job = jobs.get(jobId);
   if (job && activeStatuses.has(job.summary.status)) {
-    job.controller.abort(); job.summary.stage = '已停止后续提交；当前已提交步骤正在收尾';
-    if (job.exportJobId) cancelControlledExport({ projectId: identity.projectId, signal: new AbortController().signal }, job.exportJobId);
+    job.controller.abort(); job.summary.stage = '正在停止准备分段节点';
   }
   return getPluginVideoReplicaJob(identity, jobId);
 }
@@ -315,23 +284,27 @@ export async function startPluginVideoReplicaJob(context: StartContext, request:
     const capability = resolveVideoModelCapability(request.modelId, state.config, request.resolution) ?? (model.provider === 'comfyui' && request.maxSegmentSeconds
       ? comfyCapability(workflow, request.maxSegmentSeconds) : undefined);
     if (!capability) throw new ReplicaFailure('模型未声明视频能力；请配置能力，或为 ComfyUI 设置分段时长');
+    const ratios = request.controls.length
+      ? capability.inputModeCapabilities?.reference?.ratios ?? capability.operationCapabilities?.['video-to-video']?.ratios ?? capability.ratios
+      : capability.ratios;
+    const aspectRatio = request.aspectRatio?.trim() || replicaSourceRatio(probe.width, probe.height, ratios);
     const plan = planPluginVideoReplica({ duration: probe.duration, capability: { ...capability, operations: capability.operations ? [...capability.operations] : undefined },
-      cuts: request.cuts, maxSegmentSeconds: request.maxSegmentSeconds, resolution: request.resolution, controls: request.controls, hasAudio });
+      cuts: request.cuts, maxSegmentSeconds: request.maxSegmentSeconds, aspectRatio, resolution: request.resolution, controls: request.controls, hasAudio });
     const nodeBudget = PLUGIN_HOST.limits.replica?.nodes ?? 512;
     if (plan.segments.reduce((count, segment) => count + 1 + (hasAudio ? 1 : 0)
-      + segment.references.length * request.controls.length + segment.audioReferences.filter((reference) => !matchesSegmentAudio(segment, reference)).length, 1) > nodeBudget) {
+      + segment.references.length * request.controls.length + segment.audioReferences.filter((reference) => !matchesSegmentAudio(segment, reference)).length, 0) > nodeBudget) {
       throw new ReplicaFailure(`完整任务预计超过 ${nodeBudget} 个派生节点，请减少控制类型或使用更长生成段`);
     }
     startupFailure = '替换引用解析失败，请重新选择角色或场景引用，并确认素材仍可读取';
     const requirements = await captureRequirements(context, request);
     const replacementReferences = requirements.references;
-    // 此处只预检素材组合；最终生成提示词在实际提交前校验，不能拿占位文字校验长度。
+    // 此处只预检素材组合，实际提示词在创建节点前校验。
     const preflightCapability = { ...capability, inputConstraints: { ...capability.inputConstraints, promptMinCharacters: undefined } };
     startupFailure = '模型参考素材预检失败，请检查替换引用与控制素材配置';
     for (const segment of plan.segments) {
       // 开始任何付费视觉分析前，连同用户的替换引用验证总参考额度。
       resolveCanonicalVideoRequest({ provider: model.provider, model: model.requestModel, prompt: '视频复刻任务的完整素材预检',
-        seedanceDuration: segment.generationDuration, seedanceResolution: request.resolution, seedanceRatio: request.aspectRatio,
+        seedanceDuration: segment.generationDuration, seedanceResolution: request.resolution, seedanceRatio: aspectRatio,
         generateAudio: request.audioMode === 'model' }, { capability: preflightCapability, references: [
         ...replacementReferences,
         ...segment.references.flatMap((part) => request.controls.map((control) => ({ kind: 'video' as const,
@@ -359,9 +332,9 @@ export async function startPluginVideoReplicaJob(context: StartContext, request:
     if (ui !== undefined && JSON.stringify(ui).length > 750_000) throw new ReplicaFailure('复刻界面显示快照过大，请减少引用后重试');
     const job: ReplicaJob = { controller: new AbortController(), uiParameters: ui === undefined ? undefined : { replicaUi: structuredClone(ui) }, summary: {
       projectId: context.projectId, pluginId: context.pluginId, nodeId: context.nodeId, sourceDigest: context.sourceDigest, revisionDigest: context.revisionDigest,
-      jobId: `video-replica-${generateId()}`, modelId: request.modelId, status: 'queued', stage: '等待全片复刻',
+      jobId: `video-replica-${generateId()}`, modelId: request.modelId, status: 'queued', stage: '等待准备分段节点',
       totalSegments: plan.segments.length, completedSegments: 0, progress: 0, createdAt: now, updatedAt: now, segmentNodeIds: [], warnings: [
-        ...plan.warnings, ...(!hasAudio ? ['源视频没有音轨，将仅生成画面。'] : []),
+        ...plan.warnings, ...(!hasAudio ? ['源视频没有音轨，将跳过音频提取和对白转写。'] : []),
       ] } };
     const dependencyFingerprint = resolvePluginDependencies(useAppStore.getState().installedPlugins, context.pluginId).fingerprint;
     const check = () => {
@@ -371,12 +344,12 @@ export async function startPluginVideoReplicaJob(context: StartContext, request:
       }
       if (job.controller.signal.aborted) throw new ReplicaFailure('任务已停止后续分段');
       if (sourceSignature(context.nodeId) !== original || modelSignature(request.modelId) !== selectedModel
-        || (request.analysisModelId && modelSignature(request.analysisModelId) !== analysisSignature)) throw new ReplicaFailure('源视频或模型配置已变更，未提交下一段');
+        || (request.analysisModelId && modelSignature(request.analysisModelId) !== analysisSignature)) throw new ReplicaFailure('源视频或模型配置已变更，已停止准备下一段');
     };
     const checkInputs = async () => {
       check();
       if ((await fingerprintAssetImage(sourceInput.path, job.controller.signal)).digest !== fileFingerprint) {
-        throw new ReplicaFailure('源视频文件已变更，未提交下一段');
+        throw new ReplicaFailure('源视频文件已变更，已停止准备下一段');
       }
       await requirements.check(); check();
     };
@@ -384,24 +357,27 @@ export async function startPluginVideoReplicaJob(context: StartContext, request:
     await checkInputs();
     if (useAppStore.getState().getCurrentRevision() !== context.resourceReadContext.baseRevision) throw new ReplicaFailure('画布在任务启动时发生变化');
     // 首次持久化由任务准备阶段负责；此处完成最后一次异步检查后原子绑定观察身份。
-    // 在持久化准备状态成功前不会准备素材或提交媒体模型。
+    // 在持久化准备状态成功前不会准备素材或调用视觉分析。
     check();
     jobs.set(job.summary.jobId, job);
     job.unsubscribe = useAppStore.subscribe(() => { try { check(); } catch { job.controller.abort(); } });
     // 让 UI Broker 先切换成绑定任务的观察会话，再开始写素材节点。
-    setTimeout(() => { void runJob(job, context, request, plan, model, capability, requirements, hasAudio, probe, sourceInput.path, check, checkInputs); }, 0);
+    setTimeout(() => { void runJob(job, context, { ...request, aspectRatio }, plan, model, capability, requirements, hasAudio, probe, sourceInput.path, check, checkInputs); }, 0);
     return { ...job.summary, segmentNodeIds: [] };
   } catch (error) {
     if (error instanceof ReplicaFailure) throw error;
     if (context.signal?.aborted) throw new ReplicaFailure('复刻启动已取消', { cause: error });
     if (error instanceof LocalSpeechModelError) throw new ReplicaFailure(error.message, { cause: error });
     if (error instanceof ReplicaPlanningError) throw new ReplicaFailure(error.message, { cause: error });
+    if (error instanceof VideoRequestResolutionError && error.code === 'UNSUPPORTED_ASPECT_RATIO' && !request.aspectRatio?.trim()) {
+      throw new ReplicaFailure('当前视频模型不支持原片比例，请手动选择视频比例后再创建节点', { cause: error });
+    }
     if (error instanceof VideoRequestResolutionError) throw new ReplicaFailure(`模型预检未通过：${videoPreflightMessages[error.code]}`, { cause: error });
     throw new ReplicaFailure(startupFailure, { cause: error });
   } finally { starting = false; }
 }
 
-async function runJob(job: ReplicaJob, context: StartContext, request: PluginVideoReplicaStart, plan: PluginVideoReplicaPlan,
+async function runJob(job: ReplicaJob, context: StartContext, request: PluginVideoReplicaStart & { aspectRatio: string }, plan: PluginVideoReplicaPlan,
   model: ReturnType<typeof resolveMediaModel>, capability: VideoModelCapability, requirements: Awaited<ReturnType<typeof captureRequirements>>, hasAudio: boolean,
   probe: Awaited<ReturnType<typeof probeVideoSource>>, sourcePath: string, check: () => void, checkOriginalInputs: () => Promise<void>): Promise<void> {
   const nodeWidth = 300; const gap = 80; const columnStep = nodeWidth + gap;
@@ -410,7 +386,7 @@ async function runJob(job: ReplicaJob, context: StartContext, request: PluginVid
     ?? { nodeWidth, nodeHeight: mediaHeight };
   let layoutOrigin: { x: number; parentId?: string } | undefined;
   const layoutNodeIds = new Set<string>();
-  // 文件身份与摘要只活在主窗口任务内；节点 URL 不足以识别原地替换的控制素材或生成结果。
+  // 文件身份与摘要只活在主窗口任务内；节点 URL 不足以识别原地替换的控制素材或音频。
   const mediaLeases = new Map<string, () => Promise<void>>();
   const captureMediaLease = async (nodeIds: string[]) => {
     for (const nodeId of new Set(nodeIds)) {
@@ -426,7 +402,8 @@ async function runJob(job: ReplicaJob, context: StartContext, request: PluginVid
       }
       const assertCarrier = () => {
         check();
-        if (mediaCarrierSignature(useAppStore.getState().nodes.find((item) => item.id === nodeId)) !== carrier) {
+        const live = useAppStore.getState().nodes.find((item) => item.id === nodeId);
+        if (mediaCarrierSignature(live) !== carrier) {
           throw new ReplicaFailure('分段素材节点已变化；旧结果未写回');
         }
       };
@@ -435,16 +412,24 @@ async function runJob(job: ReplicaJob, context: StartContext, request: PluginVid
       mediaLeases.set(nodeId, async () => {
         assertCarrier();
         if ((await fingerprintAssetImage(path, job.controller.signal)).digest !== digest) {
-          throw new ReplicaFailure('分段素材文件已变更；未提交后续生成或写回旧结果');
+          throw new ReplicaFailure('分段素材文件已变更；已停止准备，旧结果未写回');
         }
         assertCarrier();
       });
+    }
+  };
+  // 用户可编辑已建节点的提示词，也可以手动生成。节点被移除时不能再报告整组就绪。
+  const checkSegmentNodes = (ids: string[]) => {
+    const nodes = useAppStore.getState().nodes;
+    if (ids.some((id) => !nodes.some((node) => node.id === id && node.data.type === 'ai-video'))) {
+      throw new ReplicaFailure('已创建的分段视频节点被移除或替换，请检查画布');
     }
   };
   const checkInputs = async () => {
     await checkOriginalInputs();
     for (const assertMediaFresh of mediaLeases.values()) await assertMediaFresh();
     check();
+    checkSegmentNodes(job.summary.segmentNodeIds);
   };
   const supportsNativeDepth = context.pluginId === 'com.aicanvas.video-replica' && context.tool.tool.id === 'replicate'
     && request.controls.includes('depth') && isNativeVideoDepthSupported();
@@ -457,7 +442,7 @@ async function runJob(job: ReplicaJob, context: StartContext, request: PluginVid
     Object.assign(job.summary, patch, { updatedAt: Date.now() }); await savePluginVideoReplicaJob(job.summary);
   };
   const prepare = async (segment: PluginVideoReplicaSegmentPlan, index: number) => {
-    await update({ status: 'preparing', stage: `准备第 ${index + 1}/${plan.segments.length} 段：控制素材、音频与对白` });
+    await update({ status: 'preparing', stage: `正在准备第 ${index + 1}/${plan.segments.length} 段的素材和提示词` });
     await checkInputs();
     const anchor = useAppStore.getState().nodes.find((node) => node.id === context.nodeId)!;
     const layoutState = useAppStore.getState();
@@ -467,7 +452,7 @@ async function runJob(job: ReplicaJob, context: StartContext, request: PluginVid
         .reduce((right, node) => Math.max(right, node.position.x + getNodeBounds(node, []).width), anchor.position.x);
       layoutOrigin = { x: rightEdge + gap, ...(anchor.parentId ? { parentId: anchor.parentId } : {}) };
     }
-    if (layoutOrigin.parentId !== anchor.parentId) throw new ReplicaFailure('源节点所属分组已变化，未提交后续分段');
+    if (layoutOrigin.parentId !== anchor.parentId) throw new ReplicaFailure('源节点所属分组已变化，已停止准备后续分段');
     const originX = layoutOrigin.x;
     const parent = layoutOrigin.parentId ? { parentId: layoutOrigin.parentId } : {};
     const previousNodes = layoutState.nodes.filter((node) => layoutNodeIds.has(node.id));
@@ -499,7 +484,7 @@ async function runJob(job: ReplicaJob, context: StartContext, request: PluginVid
           }
           const audio = await extractReplicaSegmentAudio({ projectId: context.projectId, nodeId: context.nodeId, start: reference.inPoint, end: reference.outPoint,
             referenceDuration: reference.referenceDuration, signal: job.controller.signal, assertFresh: audioCheck });
-          if (!audio) throw new ReplicaFailure('模型音频参考未能准备，未提交生成');
+          if (!audio) throw new ReplicaFailure('模型音频参考未能准备，已停止准备');
           const audioNode: Node<BaseNodeData> = { id: `node-${generateId()}`, type: 'source-audio',
             position: { x: originX + columnStep, y: rowY + audioNodes.length * (140 + gap) }, ...parent,
             data: { type: 'source-audio', nodeWidth, nodeHeight: 140, label: `复刻第 ${index + 1} 段 · 音频参考`, status: 'success', filePath: audio.filePath, fileName: audio.fileName, audioUrl: audio.assetUrl, audioDuration: audio.duration } };
@@ -528,7 +513,7 @@ async function runJob(job: ReplicaJob, context: StartContext, request: PluginVid
         const readContext: PluginResourceReadContext = { ...context, invocationId, baseRevision: batchGuard.baseRevision,
           expectedContext: batchGuard.expectedContext, getState: useAppStore.getState, permissions: context.tool.permissions, state: useAppStore.getState() };
         const inputPath = (await resolvePluginMediaWorkspaceInputs(readContext, resources))[0].path;
-        if (normalizeReplicaPath(inputPath) !== normalizeReplicaPath(sourcePath)) throw new ReplicaFailure('分段授权源视频已变化，未提交生成');
+        if (normalizeReplicaPath(inputPath) !== normalizeReplicaPath(sourcePath)) throw new ReplicaFailure('分段授权源视频已变化，已停止准备');
         const effect = (payload: Parameters<typeof executePluginUiHostEffect>[0]['effect']) => executePluginUiHostEffect({ ...context, toolId: context.tool.tool.id,
           title: context.tool.tool.title, permissions: context.tool.permissions, models: buildPluginModelCatalog(useAppStore.getState().config, ['video', 'text']),
           resources, resourceReadContext: readContext, trustedMediaReferences: new Set(requirements.analysisImageUrls), effect: payload, signal: job.controller.signal });
@@ -545,7 +530,7 @@ async function runJob(job: ReplicaJob, context: StartContext, request: PluginVid
           const result = await effect({ type: 'video.extractFrames', resourceId: source.resourceId, mode: 'analysis', samples });
           const frameBatch = result.value as { frames?: Array<{ resourceId?: string; error?: string }>; contactSheetResourceId?: string } | undefined;
           const frames = frameBatch?.frames;
-          if (!result.ok || !frames?.length || frames.length !== samples.length || frames.some((frame) => !frame.resourceId || frame.error)) throw new ReplicaFailure('分段关键帧未能准备，未提交生成');
+          if (!result.ok || !frames?.length || frames.length !== samples.length || frames.some((frame) => !frame.resourceId || frame.error)) throw new ReplicaFailure('分段关键帧未能准备，已停止准备');
           if (request.analysisModelId) {
             await checkInputs();
             // 全部采样复用已有带时间标注的联系表，以一张图片表达多帧，避免超过共用 VLM 图片数量预算。
@@ -565,7 +550,7 @@ async function runJob(job: ReplicaJob, context: StartContext, request: PluginVid
             await checkInputs();
             if (!analysis.ok) throw new ReplicaFailure(analysisFailure(analysis.error));
             const analysisValue = analysis.value as { text?: string } | undefined;
-            if (typeof analysisValue?.text !== 'string' || !analysisValue.text.trim()) throw new ReplicaFailure('视觉分析未返回文字；已停止本段提交');
+            if (typeof analysisValue?.text !== 'string' || !analysisValue.text.trim()) throw new ReplicaFailure('视觉分析未返回文字；已停止准备本段');
             description = plainText(analysisValue.text, 6000);
           }
         }
@@ -624,7 +609,7 @@ async function runJob(job: ReplicaJob, context: StartContext, request: PluginVid
       ...generatedDimensions,
       ...(model.workflowId ? { workflowId: model.workflowId } : {}),
       ...(segment.generationDuration > 0 ? { seedanceDuration: segment.generationDuration } : {}),
-      ...(request.resolution ? { seedanceResolution: request.resolution } : {}), ...(request.aspectRatio ? { seedanceRatio: request.aspectRatio } : {}),
+      ...(request.resolution ? { seedanceResolution: request.resolution } : {}), seedanceRatio: request.aspectRatio,
       generateAudio: request.audioMode === 'model',
     } };
     for (const node of connected) audioEdges.push({ id: generateId(), source: node.id, target: id, sourceHandle: 'right', targetHandle: 'left' });
@@ -639,85 +624,29 @@ async function runJob(job: ReplicaJob, context: StartContext, request: PluginVid
     await checkInputs();
     return id;
   };
+  let currentSegment = 0;
   try {
-    const outputNodeId = await executeReplicaPlan(plan, {
-      assertFresh: check, prepare,
-      generate: async (nodeId) => {
-        await checkInputs();
-        let workspace = useAppStore.getState();
-        let node = workspace.nodes.find((item) => item.id === nodeId);
-        if (!node) throw new ReplicaFailure('分段生成节点已不存在');
-        if (`${node.data.prompt || ''}\n${JSON.stringify(node.data.workflowInputs ?? {})}`.includes('@drama{global/')) {
-          await workspace.loadGlobalDramaAssets();
-          await checkInputs();
-          workspace = useAppStore.getState();
-          node = workspace.nodes.find((item) => item.id === nodeId);
-          if (!node) throw new ReplicaFailure('分段生成节点已不存在');
-        }
-        const preflight = inspectVideoNode(node, workspace);
-        if (preflight.issues.length) throw new ReplicaFailure('分段生成预检未通过，请检查已创建的节点');
-        await update({ status: 'generating', stage: `正在生成第 ${job.summary.completedSegments + 1}/${plan.segments.length} 段`,
-          segmentNodeIds: [...job.summary.segmentNodeIds, nodeId] });
-        const assertSubmission = async () => {
-          await checkInputs();
-          const current = useAppStore.getState();
-          const target = current.nodes.find((item) => item.id === nodeId);
-          if (!target || videoInputFingerprint(target, current) !== preflight.fingerprint) throw new ReplicaFailure('生成节点的输入已变更；旧任务结果未写回');
-        };
-        let result;
-        try { result = await useAppStore.getState().startVideoBatch(context.projectId, [preflight], { signal: job.controller.signal, assertFresh: assertSubmission }); }
-        catch { throw new ReplicaGenerationUnknown('分段提交状态未确认；请核对视频批次，未自动重新提交'); }
-        const status = result.items[0]?.status;
-        if (status === 'success') {
-          await captureMediaLease([nodeId]);
-          await checkInputs();
-        }
-        return status === 'success' || status === 'error' || status === 'cancelled' ? status : 'unknown';
-      },
-      completed: async (_nodeId, count) => update({ completedSegments: count, progress: count / plan.segments.length * 0.85 }),
-      compose: async (nodeIds) => {
-        await update({ status: 'composing', stage: '按原时间轴裁切分段并合成完整视频', progress: 0.87 });
-        const editContext = { projectId: context.projectId, signal: job.controller.signal };
-        for (const [index, nodeId] of nodeIds.entries()) {
-          await checkInputs();
-          const actual = await probeControlledNode(editContext, nodeId);
-          if (!actual.decodable || actual.duration + 0.04 < plan.segments[index].outPoint - plan.segments[index].inPoint) throw new ReplicaFailure('生成片段短于原分段；未输出不完整成片');
-        }
-        // 先建最小工程，避免模型补齐后的总长度在裁切前撞上工程 300 秒上限。
-        const editor = await createControlledEditor(editContext, { nodeIds: nodeIds.slice(0, 1), name: '视频复刻 · 完整成片' });
-        check();
-        const tracks: VideoEditorTrackInput[] = [{ id: 'replica-video', kind: 'video', name: '复刻画面', muted: request.audioMode !== 'model', clips: nodeIds.map((nodeId, index) => ({
-          id: `clip-${index + 1}`, kind: 'video', nodeId, timelineStart: plan.segments[index].inPoint, sourceIn: 0,
-          sourceOut: plan.segments[index].outPoint - plan.segments[index].inPoint,
-        })) }];
-        if (request.audioMode === 'original' && hasAudio) tracks.push({ id: 'replica-audio', kind: 'audio', name: '原片声音', clips: [{
-          id: 'original-audio', kind: 'video', nodeId: context.nodeId, timelineStart: 0, sourceIn: 0, sourceOut: plan.duration,
-        }] });
-        const scale = Math.min(1920 / probe.width, 1080 / probe.height, 1);
-        const updated = await updateControlledEditor(editContext, { editorId: editor.editorId, expectedVersion: editor.version, tracks,
-          output: { width: Math.max(2, Math.floor(probe.width * scale / 2) * 2), height: Math.max(2, Math.floor(probe.height * scale / 2) * 2), frameRate: 24 } });
-        check();
-        const exported = await startControlledExport(editContext, { editorId: updated.editorId, expectedVersion: updated.version, requestKey: job.summary.jobId },
-          { signal: job.controller.signal, assertFresh: checkInputs });
-        job.exportJobId = exported.jobId;
-        for (;;) {
-          check();
-          const current = getControlledExport(editContext, exported.jobId);
-          if (current.status === 'succeeded' && current.nodeId) return current.nodeId;
-          if (current.status === 'failed' || current.status === 'cancelled') throw new ReplicaFailure('完整视频合成未通过验片，请检查剪辑工程');
-          job.summary.progress = 0.87 + current.progress * 0.12;
-          await new Promise<void>((resolve) => setTimeout(resolve, 500));
-        }
-      },
-    });
-    await update({ status: 'succeeded', stage: '完整视频已生成并添加到画布', progress: 1, outputNodeId });
-    useAppStore.getState().showToast('全片复刻完成，完整视频已添加到画布');
+    for (const [index, segment] of plan.segments.entries()) {
+      check();
+      currentSegment = index + 1;
+      const id = await prepare(segment, index);
+      check();
+      checkSegmentNodes([id]);
+      const last = currentSegment === plan.segments.length;
+      await update({ status: last ? 'succeeded' : 'preparing',
+        stage: last ? '分段节点和提示词已准备，请在画布上手动生成视频' : `已准备第 ${currentSegment}/${plan.segments.length} 段`,
+        completedSegments: currentSegment, progress: currentSegment / plan.segments.length,
+        segmentNodeIds: [...job.summary.segmentNodeIds, id] });
+    }
+    useAppStore.getState().showToast(job.summary.stage);
   } catch (error) {
-    await update({ status: error instanceof ReplicaGenerationUnknown ? 'unknown' : job.controller.signal.aborted ? 'cancelled' : 'failed',
-      stage: error instanceof ReplicaGenerationUnknown ? '生成状态待核对，未自动重投' : job.controller.signal.aborted ? '已停止，已有素材与提交结果保留' : '全片复刻未完成',
-      error: error instanceof ReplicaFailure || error instanceof ReplicaGenerationUnknown ? error.message
-        : error instanceof VideoRequestResolutionError ? `模型预检未通过：${videoPreflightMessages[error.code]}`
-          : '当前步骤未完成；请检查环境、模型配置和已创建的素材。未自动重新提交。' }).catch(() => undefined);
+    const cancelled = job.controller.signal.aborted;
+    const reason = error instanceof ReplicaFailure ? error.message
+      : error instanceof VideoRequestResolutionError ? `模型预检未通过：${videoPreflightMessages[error.code]}`
+        : '请检查环境、模型配置和已有素材。';
+    await update({ status: cancelled ? 'cancelled' : 'failed',
+      stage: cancelled ? '已停止，保留已建节点' : '分段节点准备失败',
+      error: cancelled ? '已停止准备后续分段' : `第 ${currentSegment} 段准备失败，${reason}` }).catch(() => undefined);
   } finally {
     job.unsubscribe?.();
     const retained = PLUGIN_HOST.limits.replica?.summaries ?? 30;

@@ -1,14 +1,12 @@
-/**
- * pluginVideoReplicaJobService — 回归测试：covers more than six segments, submits once per segment and composes a trimmed full timeline with…。
- */
-import { beforeEach, expect, it, vi } from 'vitest';
+/** 插件按段准备素材和待生成节点，视频只能由用户在画布上手动提交。 */
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { PluginInvocationResources, PluginModelSummary, PluginNodeHostEffect, PluginVideoReplicaJobSummary, PluginVideoReplicaStart } from '../../../src/types/plugin';
 import type { Edge, Node } from '@xyflow/react';
 import type { BaseNodeData, WorkflowDefinition, WorkflowIONode } from '../../../src/types';
 import type { MediaReference, VideoModelCapability } from '../../../src/types/aiTypes';
 import type { ResolvedMediaModel } from '../../../src/types/media';
-import type { GenerationLease } from '../../../src/services/generationService';
 import { VLM_MAX_IMAGES } from '../../../src/services/ai/imageUtils';
+import { createH3QuickAdaptTemplate } from '../../../src/services/ai/h3ModelCapabilities';
 
 const mocks = vi.hoisted(() => ({
   state: {} as Record<string, unknown>, revision: 1, duration: 60, hasAudio: true,
@@ -17,7 +15,7 @@ const mocks = vi.hoisted(() => ({
   sourcePath: 'G:/project/source.mp4', catalog: [] as PluginModelSummary[],
   capability: undefined as VideoModelCapability | undefined, model: {} as ResolvedMediaModel,
   subscribers: new Set<() => void>(), saved: [] as PluginVideoReplicaJobSummary[],
-  generate: vi.fn(), materials: vi.fn(), effect: vi.fn(), paidVideo: vi.fn(), videoWrite: vi.fn(), compositeSave: vi.fn(),
+  generate: vi.fn(), normalize: vi.fn(), materials: vi.fn(), effect: vi.fn(),
   extract: vi.fn(), transcribe: vi.fn(), speech: vi.fn(), download: vi.fn(),
   createEditor: vi.fn(), updateEditor: vi.fn(), export: vi.fn(), exportStatus: vi.fn(), cancelExport: vi.fn(),
   probeGenerated: vi.fn(), fingerprint: vi.fn(), probeSource: vi.fn(),
@@ -64,12 +62,13 @@ vi.mock('../../../src/services/videoEditorControlService', () => ({ createContro
 vi.mock('../../../src/services/videoEditorExportService', () => ({
   startControlledExport: mocks.export, getControlledExport: mocks.exportStatus, cancelControlledExport: mocks.cancelExport,
 }));
-vi.mock('../../../src/services/plugins/pluginVideoReplicaJobRepository', () => ({
-  readPluginVideoReplicaJobs: async () => mocks.saved,
-  recoverPluginVideoReplicaJob: (job: PluginVideoReplicaJobSummary) => ({ ...job, status: job.status === 'generating' ? 'unknown' : 'paused' }),
+vi.mock('../../../src/services/plugins/pluginVideoReplicaJobRepository', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../src/services/plugins/pluginVideoReplicaJobRepository')>(),
+  readPluginVideoReplicaJobs: async () => structuredClone(mocks.saved),
   savePluginVideoReplicaJob: async (job: PluginVideoReplicaJobSummary) => {
-    await mocks.save(job);
-    const copy = structuredClone(job); const index = mocks.saved.findIndex((item) => item.jobId === job.jobId);
+    const copy = structuredClone(job);
+    await mocks.save(copy);
+    const index = mocks.saved.findIndex((item) => item.jobId === job.jobId);
     if (index < 0) mocks.saved.push(copy); else mocks.saved[index] = copy;
   },
 }));
@@ -119,12 +118,17 @@ function append(nodes: Node<BaseNodeData>[], edges: Edge[] = []) {
   for (const listener of mocks.subscribers) listener();
 }
 
-function writeMockGenerationOutput(nodeId: string) {
-  const node = (mocks.state.nodes as Node<BaseNodeData>[]).find((candidate) => candidate.id === nodeId)!;
-  const filePath = `G:/project/${nodeId}-generated.mp4`;
-  Object.assign(node.data, { filePath, videoUrl: `asset://${nodeId}-generated.mp4`, status: 'success' });
-  mocks.videoWrite(nodeId);
-  return filePath;
+function segmentNodes() {
+  return (mocks.state.nodes as Node<BaseNodeData>[]).filter((node) => node.data.type === 'ai-video');
+}
+
+function afterFirstSegment(action: (summary: PluginVideoReplicaJobSummary) => void | Promise<void>) {
+  let fired = false;
+  mocks.save.mockImplementation(async (summary: PluginVideoReplicaJobSummary) => {
+    if (fired || summary.status !== 'preparing' || summary.completedSegments !== 1) return;
+    fired = true;
+    await action(summary);
+  });
 }
 
 function context() {
@@ -155,11 +159,8 @@ beforeEach(() => {
     nodes: [{ id: 'source', type: 'source-video', position: { x: 100, y: 200 }, data: { type: 'source-video', videoUrl: 'asset://source.mp4', filePath: 'G:/project/source.mp4' } },
       { id: 'character', type: 'ai-text', position: { x: 0, y: 0 }, data: { type: 'ai-text', output: '角色设定' } }],
     addNodesWithEdges: append, showToast: vi.fn(), startVideoBatch: mocks.generate,
+    normalizeNativeMediaGenerationInputs: mocks.normalize,
   };
-  mocks.generate.mockImplementation(async (_projectId, preflight: Array<{ nodeId: string }>, lease?: GenerationLease) => {
-    await lease?.assertFresh(); mocks.paidVideo();
-    writeMockGenerationOutput(preflight[0].nodeId); return { items: [{ status: 'success' }] };
-  });
   mocks.fingerprint.mockImplementation(async (path: string) => ({ digest: path === mocks.sourcePath ? mocks.sourceDigest
     : path.startsWith('G:/project/replacement.') ? mocks.referenceDigest : mocks.fileDigests.get(path) ?? `original-content:${path}`, bytes: 100 }));
   mocks.promptMedia.mockResolvedValue({ references: [], prompt: '', imageUrls: [], videoUrls: [], audioUrls: [] });
@@ -189,12 +190,23 @@ beforeEach(() => {
         imageUrl: 'asset://analysis-frame.jpg', status: 'success' } });
     append(nodes); return { nodes, edges: [], nodeIdsByKey: {} };
   });
-  mocks.probeGenerated.mockResolvedValue({ decodable: true, duration: 30 });
-  mocks.createEditor.mockResolvedValue({ editorId: 'editor', version: 'v1' }); mocks.updateEditor.mockResolvedValue({ editorId: 'editor', version: 'v2' });
-  mocks.export.mockImplementation(async (_context, _input, lease?: GenerationLease) => {
-    await lease?.assertFresh(); return { jobId: 'export' };
-  });
-  mocks.exportStatus.mockReturnValue({ status: 'succeeded', nodeId: 'full-video', progress: 1 });
+});
+
+// 所有分支都禁止自动提交，包含启动失败、取消、部分准备及旧任务恢复。
+afterEach(() => {
+  expect(mocks.generate).not.toHaveBeenCalled();
+  expect(mocks.normalize).not.toHaveBeenCalled();
+  expect(mocks.probeGenerated).not.toHaveBeenCalled();
+  expect(mocks.createEditor).not.toHaveBeenCalled();
+  expect(mocks.updateEditor).not.toHaveBeenCalled();
+  expect(mocks.export).not.toHaveBeenCalled();
+  expect(mocks.exportStatus).not.toHaveBeenCalled();
+  expect(mocks.cancelExport).not.toHaveBeenCalled();
+  for (const [input] of paidAnalysisCalls()) expect(input.effect.modelId).toBe(request.analysisModelId);
+  for (const [summary] of mocks.save.mock.calls) {
+    expect(['generating', 'composing']).not.toContain(summary.status);
+    expect(summary.outputNodeId).toBeUndefined();
+  }
 });
 
 async function start(overrides: Partial<PluginVideoReplicaStart> = {}) {
@@ -205,63 +217,276 @@ async function start(overrides: Partial<PluginVideoReplicaStart> = {}) {
   return { service, result, final: await service.getPluginVideoReplicaJob(identity, result.jobId) };
 }
 
-it('covers more than six segments, submits once per segment and composes a trimmed full timeline with original sound', async () => {
+it('prepares all fourteen manual segments in order, with original sound references and no finished video', async () => {
   const { final } = await start({ cuts: Array.from({ length: 13 }, (_, i) => (i + 1) * 4) });
-  expect(final).toMatchObject({ status: 'succeeded', totalSegments: 14, completedSegments: 14, outputNodeId: 'full-video' });
-  expect(mocks.generate).toHaveBeenCalledTimes(14); expect(mocks.materials).toHaveBeenCalledTimes(14);
-  const tracks = mocks.updateEditor.mock.calls[0][1].tracks;
-  expect(tracks[0].muted).toBe(true); expect(tracks[0].clips.at(-1)).toMatchObject({ timelineStart: 52, sourceIn: 0, sourceOut: 8 });
-  expect(tracks[1]).toMatchObject({ kind: 'audio', clips: [{ kind: 'video', nodeId: 'source', sourceOut: 60 }] });
-  expect(mocks.createEditor.mock.calls[0][1].nodeIds).toHaveLength(1);
+  const videos = segmentNodes();
+  expect(final).toMatchObject({ status: 'succeeded', totalSegments: 14, completedSegments: 14, progress: 1 });
+  expect(final?.outputNodeId).toBeUndefined();
+  expect(final?.segmentNodeIds).toEqual(videos.map((node) => node.id));
+  expect(new Set(final?.segmentNodeIds).size).toBe(14);
+  expect(videos.map((node) => node.data.seedanceDuration)).toEqual([...Array(13).fill(4), 8]);
+  expect(videos.at(-1)?.data.prompt).toContain('52.000–60.000');
+  for (const [index, node] of videos.entries()) {
+    expect(node.data).toMatchObject({ status: 'idle', generateAudio: false, label: `复刻第 ${index + 1}/14 段` });
+    expect(node.data.videoUrl).toBeUndefined();
+    expect(node.data.output).toBeUndefined();
+    expect(node.data.prompt).toContain('保留这段对白');
+  }
+  expect(mocks.materials).toHaveBeenCalledTimes(14);
   expect(mocks.materials.mock.calls.every((call) => call[4].materialsOnly === true)).toBe(true);
   expect(JSON.stringify(mocks.materials.mock.calls)).not.toContain('plugin-ref-opaque');
   expect((mocks.state.nodes as Node<BaseNodeData>[]).filter((node) => node.data.type === 'ai-video')[0].data.prompt).toContain('@{character:角色}');
   expect(JSON.stringify(final)).not.toContain('G:/');
 });
 
-it.each(['unknown', 'error'] as const)('stops after a %s submission, without retrying or composing partial output', async (status) => {
-  mocks.generate.mockResolvedValueOnce({ items: [{ status }] });
-  const { final } = await start();
-  expect(final?.status).toBe(status === 'unknown' ? 'unknown' : 'failed');
-  expect(mocks.generate).toHaveBeenCalledTimes(1); expect(mocks.materials).toHaveBeenCalledTimes(1); expect(mocks.export).not.toHaveBeenCalled();
+it.each(['queued', 'preparing', 'generating', 'composing', 'unknown', 'paused'] as const)(
+  'retains an interrupted %s legacy job for review without automatically preparing new segments', async (status) => {
+    mocks.saved.push({ ...identity, jobId: 'legacy-job', modelId: request.modelId, status, stage: '旧版复刻任务',
+      totalSegments: 2, completedSegments: 1, segmentNodeIds: ['existing-segment'], progress: 0.5, createdAt: 1, updatedAt: 1 });
+    const service = await import('../../../src/services/plugins/pluginVideoReplicaJobService');
+    expect(await service.findPluginVideoReplicaJob(identity)).toMatchObject({
+      status: status === 'generating' || status === 'unknown' ? 'unknown' : 'paused', segmentNodeIds: ['existing-segment'],
+    });
+    await expect(service.startPluginVideoReplicaJob(context(), request)).rejects.toThrow('核对');
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(mocks.effect).not.toHaveBeenCalled();
+    expect(mocks.materials).not.toHaveBeenCalled();
+    expect(segmentNodes()).toHaveLength(0);
+  },
+);
+
+it('prepares a 27.367s portrait clip as two idle H3 nodes with independent analysis, audio and controls', async () => {
+  mocks.duration = 27.367;
+  mocks.probeSource.mockResolvedValue({ duration: mocks.duration, width: 720, height: 1280, decodable: true });
+  mocks.capability = createH3QuickAdaptTemplate('h3-standard', 'minimax').capability;
+  const marker = '第二段独立镜头描述';
+  mocks.effect.mockImplementation(async ({ effect }: { effect: PluginNodeHostEffect }) =>
+    effect.type === 'model.generate' && paidAnalysisCalls().length === 2
+      ? { ok: true, value: { text: marker } } : hostEffectResult(effect));
+  const { final } = await start({ resolution: '768P' });
+  expect(final).toMatchObject({ status: 'succeeded', completedSegments: 2, totalSegments: 2, progress: 1 });
+  expect(final?.outputNodeId).toBeUndefined();
+  const fullProgress = mocks.save.mock.calls.filter(([summary]) => summary.progress === 1);
+  expect(fullProgress.map(([summary]) => summary.status)).toEqual(['succeeded']);
+  expect(mocks.save.mock.calls.map(([summary]) => summary)).toContainEqual(expect.objectContaining({
+    status: 'preparing', completedSegments: 1, segmentNodeIds: [final!.segmentNodeIds[0]], progress: 0.5,
+  }));
+  expect(mocks.materials).toHaveBeenCalledTimes(2);
+  expect(paidAnalysisCalls()).toHaveLength(2);
+  const nodes = mocks.state.nodes as Node<BaseNodeData>[];
+  const videos = nodes.filter((node) => node.type === 'ai-video');
+  expect(final?.segmentNodeIds).toEqual(videos.map((node) => node.id));
+  expect(videos).toHaveLength(2);
+  expect(videos.map((node) => node.data.seedanceDuration)).toEqual([15, 13]);
+  for (const [index, video] of videos.entries()) {
+    expect(video.data).toMatchObject({ status: 'idle', label: `复刻第 ${index + 1}/2 段`, seedanceRatio: '9:16',
+      nodeWidth: 300, nodeHeight: 533, seedanceResolution: '768P', provider: 'general', model: request.modelId });
+    expect(video.data.videoUrl).toBeUndefined();
+  }
+  expect(videos[0].data.prompt).toContain('0.000–15.000');
+  expect(videos[0].data.prompt).not.toContain(marker);
+  const second = videos[1];
+  for (const text of ['15.000–27.367', '@{character:角色}', '保留这段对白', marker]) expect(second.data.prompt).toContain(text);
+  const inputs = (mocks.state.edges as Edge[]).filter((edge) => edge.target === second.id)
+    .map((edge) => nodes.find((node) => node.id === edge.source)?.data);
+  expect(inputs.map((data) => data?.type)).toEqual(['source-video', 'source-audio']);
+  expect(inputs[0]?.label).toContain('segment-2');
+  expect(inputs[1]?.label).toContain('第 2 段');
 });
 
-it('keeps a background job bound to its starting epoch before every paid segment', async () => {
+it.each([
+  { width: 1920, height: 1080, aspectRatio: undefined, expected: '16:9', nodeHeight: 169 },
+  { width: 1024, height: 1024, aspectRatio: undefined, expected: '1:1', nodeHeight: 300 },
+  { width: 720, height: 1280, aspectRatio: '16:9', expected: '16:9', nodeHeight: 169 },
+  { width: 1280, height: 720, aspectRatio: '9:16', expected: '9:16', nodeHeight: 533 },
+])('matches source $width×$height or manual $aspectRatio when preparing each node', async ({ width, height, aspectRatio, expected, nodeHeight }) => {
+  mocks.probeSource.mockResolvedValue({ duration: 27.367, width, height, decodable: true });
+  mocks.capability = { ...mocks.capability, ratios: ['16:9', '9:16', '1:1'], defaultRatio: '1:1' };
+  const { final } = await start({ aspectRatio, maxSegmentSeconds: 15 });
+  expect(final).toMatchObject({ status: 'succeeded', completedSegments: 2 });
+  expect(segmentNodes()).toHaveLength(2);
+  for (const node of segmentNodes()) {
+    expect(node.data).toMatchObject({ seedanceRatio: expected, nodeWidth: 300, nodeHeight, status: 'idle' });
+  }
+});
+
+it('matches a non-reduced ratio declared only for reference videos', async () => {
+  mocks.probeSource.mockResolvedValue({ duration: 10, width: 2520, height: 1080, decodable: true });
+  mocks.capability = { ...mocks.capability, inputModeCapabilities: { reference: { ratios: ['21:9'] } } };
+  const { final } = await start();
+  expect(final?.status).toBe('succeeded');
+  expect(segmentNodes()[0].data.seedanceRatio).toBe('21:9');
+});
+
+it('respects manual adaptive mode instead of replacing it with a fixed ratio', async () => {
+  mocks.capability = { ...mocks.capability, ratios: ['16:9', 'adaptive'] };
+  const { final } = await start({ aspectRatio: 'adaptive' });
+  expect(final?.status).toBe('succeeded');
+  expect(segmentNodes().map((node) => node.data.seedanceRatio)).toEqual(['adaptive', 'adaptive']);
+});
+
+it('rejects an unsupported source ratio before analysis and accepts a supported manual choice', async () => {
+  mocks.probeSource.mockResolvedValue({ duration: 27.367, width: 720, height: 1280, decodable: true });
+  mocks.capability = { ...mocks.capability, ratios: ['16:9'], defaultRatio: '16:9' };
+  await expect(start()).rejects.toThrow(/比例.*手动选择/);
+  expect(mocks.effect).not.toHaveBeenCalled();
+  expect(mocks.speech).not.toHaveBeenCalled();
+  expect(mocks.materials).not.toHaveBeenCalled();
+  expect(mocks.saved).toEqual([]);
+  const { final } = await start({ aspectRatio: '16:9', maxSegmentSeconds: 15 });
+  expect(final?.status).toBe('succeeded');
+  expect(segmentNodes().map((node) => node.data.seedanceRatio)).toEqual(['16:9', '16:9']);
+});
+
+it('does not silently replace an unsupported manual ratio with the compatible source ratio', async () => {
+  mocks.capability = { ...mocks.capability, ratios: ['16:9'] };
+  await expect(start({ aspectRatio: '9:16' })).rejects.toThrow('所选比例不受模型支持');
+  expect(mocks.effect).not.toHaveBeenCalled();
+  expect(mocks.materials).not.toHaveBeenCalled();
+  expect(mocks.saved).toEqual([]);
+});
+
+it('keeps the first prepared segment when cancelled before the second analysis', async () => {
+  mocks.duration = 27.367;
+  const service = await import('../../../src/services/plugins/pluginVideoReplicaJobService');
+  afterFirstSegment(async (summary) => { await service.cancelPluginVideoReplicaJob(identity, summary.jobId); });
+  const { final } = await start({ maxSegmentSeconds: 15 });
+  expect(final).toMatchObject({ status: 'cancelled', completedSegments: 1, totalSegments: 2 });
+  expect(segmentNodes()).toHaveLength(1);
+  expect(final?.segmentNodeIds).toEqual([segmentNodes()[0].id]);
+  expect(segmentNodes()[0].data.status).toBe('idle');
+  expect(paidAnalysisCalls()).toHaveLength(1);
+  expect(mocks.materials).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the first node after a second-segment analysis failure and redacts the provider response', async () => {
+  mocks.duration = 27.367;
+  mocks.effect.mockImplementation(async ({ effect }: { effect: PluginNodeHostEffect }) =>
+    effect.type === 'model.generate' && paidAnalysisCalls().length === 2
+      ? { ok: false, error: 'HTTP 429 private provider response' } : hostEffectResult(effect));
+  const { final } = await start({ maxSegmentSeconds: 15 });
+  expect(final).toMatchObject({ status: 'failed', totalSegments: 2, completedSegments: 1, progress: 0.5 });
+  expect(final?.error).toContain('第 2 段');
+  expect(final?.error).toContain('限流');
+  expect(final?.error).not.toContain('private');
+  expect(segmentNodes()).toHaveLength(1);
+  expect(final?.segmentNodeIds).toEqual([segmentNodes()[0].id]);
+  expect(segmentNodes()[0].data.status).toBe('idle');
+  expect(paidAnalysisCalls()).toHaveLength(2);
+  expect(mocks.materials).toHaveBeenCalledOnce();
+});
+
+it('prepares all prompts and controls without model calls when visual analysis is disabled', async () => {
+  const { final } = await start({ maxSegmentSeconds: 15, analysisModelId: undefined });
+  expect(final).toMatchObject({ status: 'succeeded', completedSegments: 4, totalSegments: 4 });
+  expect(final?.segmentNodeIds).toHaveLength(4);
+  expect(mocks.materials).toHaveBeenCalledTimes(4);
+  expect(paidAnalysisCalls()).toHaveLength(0);
+  for (const node of segmentNodes()) {
+    expect(node.data.prompt).toContain('@{character:角色}');
+    expect(node.data.prompt).toContain('保留这段对白');
+  }
+});
+
+it('does not report all segments ready after the user removed the first video node', async () => {
+  afterFirstSegment(() => {
+    const nodes = mocks.state.nodes as Node<BaseNodeData>[];
+    nodes.splice(nodes.indexOf(segmentNodes()[0]), 1);
+  });
+  const { final } = await start();
+  expect(final).toMatchObject({ status: 'failed', completedSegments: 1 });
+  expect(final?.error).toContain('视频节点');
+  expect(paidAnalysisCalls()).toHaveLength(1);
+});
+
+it('does not overwrite a user-edited first prompt while preparing the remaining segments', async () => {
+  afterFirstSegment(() => { segmentNodes()[0].data.prompt = '用户修改'; });
+  const { final } = await start();
+  expect(final).toMatchObject({ status: 'succeeded', completedSegments: 2 });
+  expect(segmentNodes()[0].data.prompt).toBe('用户修改');
+  expect(segmentNodes()[1].data.prompt).toContain('复刻参考片第 2 段');
+  expect(paidAnalysisCalls()).toHaveLength(2);
+});
+
+function useNativeReplicaInputs() {
+  mocks.state.projectExecutionContext = { modelGeneration: 1 };
+  const character = (mocks.state.nodes as Node<BaseNodeData>[])[1];
+  character.type = 'source-image';
+  character.data = { type: 'source-image', label: '角色', filePath: 'G:/project/replacement.png', imageUrl: 'asset://replacement.png' };
+  replacement();
+}
+
+it('leaves native asset normalization to manual generation while preparing both audio references', async () => {
+  mocks.duration = 27.367;
+  useNativeReplicaInputs();
+  const { final } = await start({ maxSegmentSeconds: 15 });
+  expect(final).toMatchObject({ status: 'succeeded', completedSegments: 2, totalSegments: 2 });
+  const audio = (mocks.state.nodes as Node<BaseNodeData>[]).filter((node) => node.type === 'source-audio');
+  expect(audio).toHaveLength(2);
+  for (const node of audio) {
+    expect(node.data.assetId).toBeUndefined();
+    expect(node.data.relativePath).toBeUndefined();
+    expect(node.data.audioUrl).toBeTruthy();
+  }
+});
+
+it.each(['character', 'assetId', 'storageRootRef', 'path', 'relativePath', 'root rebind', 'deleted'] as const)(
+  'stops further work on a real %s change to native references', async (kind) => {
+    useNativeReplicaInputs();
+    const nodes = mocks.state.nodes as Node<BaseNodeData>[];
+    if (kind === 'root rebind') nodes[1].data.storageRootRef = 'original-root';
+    afterFirstSegment(() => {
+      const audio = nodes.find((node) => node.type === 'source-audio')!;
+      if (kind === 'assetId' || kind === 'storageRootRef' || kind === 'relativePath') audio.data[kind] = 'replaced';
+      if (kind === 'path') audio.data.filePath = 'G:/project/other.wav';
+      if (kind === 'character') nodes[1].data.imageUrl = 'asset://other.png';
+      if (kind === 'root rebind') nodes[1].data.storageRootRef = 'other-root';
+      if (kind === 'deleted') nodes.splice(nodes.indexOf(audio), 1);
+    });
+    const { final } = await start();
+    expect(final).toMatchObject({ status: 'failed', completedSegments: 1 });
+    expect(paidAnalysisCalls()).toHaveLength(1);
+    expect(mocks.materials).toHaveBeenCalledTimes(1);
+  },
+);
+
+it('keeps a background job bound to its starting epoch before each subsequent analysis', async () => {
   const expectedContext = { kind: 'canvas' as const, schemaVersion: 2 as const, modelGeneration: 0,
     runtimeEpoch: 'fixture-process', projectId: 'project', projectEpoch: 0, canvasId: 'project', episodeId: null,
     canvasEpoch: 0, canvasRevision: 1 };
   mocks.state.projectExecutionContext = expectedContext;
-  mocks.generate.mockImplementationOnce(async (_projectId, _preflight, lease?: GenerationLease) => {
+  afterFirstSegment(() => {
     mocks.state.projectExecutionContext = { ...expectedContext, canvasEpoch: 1 };
     for (const subscriber of mocks.subscribers) subscriber();
-    await lease?.assertFresh();
-    mocks.paidVideo();
-    return { items: [{ status: 'success' }] };
   });
   const service = await import('../../../src/services/plugins/pluginVideoReplicaJobService');
   const summary = await service.startPluginVideoReplicaJob(Object.assign(context(), { expectedContext }), request);
   expect(summary).toHaveProperty('jobId');
-  await vi.waitFor(() => expect(mocks.saved.at(-1)?.status).toMatch(/failed|cancelled|unknown/));
-  expect(mocks.generate).toHaveBeenCalledOnce();
-  expect(mocks.paidVideo).not.toHaveBeenCalled();
-  expect(mocks.videoWrite).not.toHaveBeenCalled();
-  expect(mocks.export).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(mocks.saved.at(-1)?.status).toBe('cancelled'));
+  expect(mocks.saved.at(-1)?.completedSegments).toBe(1);
+  expect(paidAnalysisCalls()).toHaveLength(1);
+  expect(segmentNodes()).toHaveLength(1);
   expect(JSON.stringify(mocks.saved)).not.toContain('runtimeEpoch');
 });
 
-it('keeps transport exceptions uncertain and blocks a second paid start', async () => {
-  mocks.generate.mockRejectedValueOnce(new Error('private transport details'));
-  const { service, final } = await start();
-  expect(final?.status).toBe('unknown'); expect(final?.error).not.toContain('private');
-  await expect(service.startPluginVideoReplicaJob(context(), request)).rejects.toThrow('核对');
-  expect(mocks.generate).toHaveBeenCalledTimes(1);
+it('does not resume a previously completed legacy export or lose the original output id', async () => {
+  mocks.saved.push({ ...identity, jobId: 'legacy-job', modelId: request.modelId, status: 'succeeded', stage: '旧版成片',
+    totalSegments: 2, completedSegments: 2, segmentNodeIds: ['one', 'two'], outputNodeId: 'full-video',
+    progress: 1, createdAt: 1, updatedAt: 1 });
+  const service = await import('../../../src/services/plugins/pluginVideoReplicaJobService');
+  expect(await service.findPluginVideoReplicaJob(identity)).toMatchObject({ status: 'succeeded', outputNodeId: 'full-video' });
+  expect(mocks.effect).not.toHaveBeenCalled();
+  expect(mocks.save).not.toHaveBeenCalled();
 });
 
 it('requests explicit speech model preparation before any media submission', async () => {
   mocks.speech.mockResolvedValue({ ready: false });
   const { result } = await start();
   expect(result).toEqual({ speechModelsRequired: true }); expect(mocks.download).not.toHaveBeenCalled(); expect(mocks.generate).not.toHaveBeenCalled();
-  await start({ downloadSpeech: true }); expect(mocks.download).toHaveBeenCalledTimes(1); expect(mocks.generate).toHaveBeenCalledTimes(2);
+  const { final } = await start({ downloadSpeech: true });
+  expect(mocks.download).toHaveBeenCalledTimes(1);
+  expect(final).toMatchObject({ status: 'succeeded', completedSegments: 2 });
+  expect(mocks.transcribe).toHaveBeenCalledTimes(2);
 });
 
 it.each(['speech', 'download'] as const)('preserves the safe %s failure before creating a job or submitting media', async (source) => {
@@ -337,28 +562,29 @@ it.each(['registered', 'apimart'] as const)('rejects the %s provider before prep
   expect(mocks.materials).not.toHaveBeenCalled();
   expect(mocks.extract).not.toHaveBeenCalled();
   expect(mocks.generate).not.toHaveBeenCalled();
-  expect(mocks.paidVideo).not.toHaveBeenCalled();
   expect(mocks.save).not.toHaveBeenCalled();
   expect(mocks.saved).toEqual([]);
 });
 
-it('stops if the source file content changes between preparation and submission', async () => {
+it('stops if the source file content changes while controls are being prepared', async () => {
   mocks.materials.mockImplementationOnce(async () => { mocks.sourceDigest = 'replacement-content'; return { nodes: [], edges: [], nodeIdsByKey: {} }; });
   const { final } = await start();
   expect(final).toMatchObject({ status: 'failed', completedSegments: 0 }); expect(mocks.generate).not.toHaveBeenCalled();
   expect(final?.error).toContain('文件已变更');
 });
 
-it('refuses a complete output when a generated segment is shorter than its source interval', async () => {
-  mocks.probeGenerated.mockResolvedValue({ decodable: true, duration: 1 });
-  const { final } = await start();
-  expect(final?.status).toBe('failed'); expect(mocks.generate).toHaveBeenCalledTimes(2); expect(mocks.export).not.toHaveBeenCalled();
+it('keeps an exact short last interval in the prompt while honoring the minimum manual video duration', async () => {
+  mocks.duration = 15.367;
+  const { final } = await start({ maxSegmentSeconds: 15 });
+  expect(final).toMatchObject({ status: 'succeeded', completedSegments: 2 });
+  expect(segmentNodes().map((node) => node.data.seedanceDuration)).toEqual([15, 2]);
+  expect(segmentNodes()[1].data.prompt).toContain('15.000–15.367');
 });
 
-it.each(['model', 'mute'] as const)('uses the %s audio strategy without adding the original track', async (audioMode) => {
-  await start({ audioMode }); const tracks = mocks.updateEditor.mock.calls[0][1].tracks;
-  expect(tracks).toHaveLength(1); expect(tracks[0].muted).toBe(audioMode !== 'model');
-  expect((mocks.state.nodes as Node<BaseNodeData>[]).filter((node) => node.data.type === 'ai-video').every((node) => node.data.generateAudio === (audioMode === 'model'))).toBe(true);
+it.each(['model', 'mute'] as const)('preserves the legacy %s audio strategy on every manual node', async (audioMode) => {
+  const { final } = await start({ audioMode });
+  expect(final?.status).toBe('succeeded');
+  expect(segmentNodes().map((node) => node.data.generateAudio)).toEqual([audioMode === 'model', audioMode === 'model']);
 });
 
 it('reports a silent source and avoids audio extraction or model download', async () => {
@@ -367,30 +593,36 @@ it('reports a silent source and avoids audio extraction or model download', asyn
   expect(mocks.extract).not.toHaveBeenCalled(); expect(mocks.download).not.toHaveBeenCalled();
 });
 
-it('cancel stops subsequent segments while an already submitted request finishes', async () => {
+it('cancels a pending analysis without writing a late node or starting another segment', async () => {
   let release!: () => void;
-  mocks.generate.mockImplementationOnce(async () => { await new Promise<void>((resolve) => { release = resolve; }); return { items: [{ status: 'success' }] }; });
+  mocks.effect.mockImplementation(async ({ effect }: { effect: PluginNodeHostEffect }) => {
+    if (effect.type === 'model.generate') await new Promise<void>((resolve) => { release = resolve; });
+    return hostEffectResult(effect);
+  });
   const service = await import('../../../src/services/plugins/pluginVideoReplicaJobService');
   const summary = await service.startPluginVideoReplicaJob(context(), request);
   if (!('jobId' in summary)) throw new Error('missing job');
-  await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(paidAnalysisCalls()).toHaveLength(1));
   await expect(service.getPluginVideoReplicaJob({ ...identity, nodeId: 'character' }, summary.jobId)).rejects.toThrow('不属于');
   await service.cancelPluginVideoReplicaJob(identity, summary.jobId); release();
   await vi.waitFor(() => expect(mocks.saved.at(-1)?.status).toBe('cancelled'));
-  expect(mocks.generate).toHaveBeenCalledTimes(1); expect(mocks.export).not.toHaveBeenCalled();
+  expect(mocks.saved.at(-1)).toMatchObject({ completedSegments: 0, segmentNodeIds: [] });
+  expect(segmentNodes()).toHaveLength(0);
+  expect(paidAnalysisCalls()).toHaveLength(1);
+  expect(mocks.materials).not.toHaveBeenCalled();
 });
 
 it('changing the plugin revision stops the next segment and rejects the old observer identity', async () => {
-  mocks.generate.mockImplementationOnce(async () => {
+  afterFirstSegment(() => {
     const plugins = mocks.state.installedPlugins as Array<{ revisionDigest: string }>;
     plugins[0].revisionDigest = 'c'.repeat(64); for (const listener of mocks.subscribers) listener();
-    return { items: [{ status: 'success' }] };
   });
   const service = await import('../../../src/services/plugins/pluginVideoReplicaJobService');
   const summary = await service.startPluginVideoReplicaJob(context(), request);
   if (!('jobId' in summary)) throw new Error('missing job');
   await vi.waitFor(() => expect(mocks.saved.at(-1)?.status).toBe('cancelled'));
-  expect(mocks.generate).toHaveBeenCalledTimes(1);
+  expect(segmentNodes()).toHaveLength(1);
+  expect(paidAnalysisCalls()).toHaveLength(1);
   await expect(service.getPluginVideoReplicaJob(identity, summary.jobId)).rejects.toThrow('版本已变化');
 });
 
@@ -399,12 +631,12 @@ it.each([30, 7])('uses one ComfyUI video upload slot and no image slots with a %
   const { final } = await start({ modelId: 'comfyui/workflow', maxSegmentSeconds });
   const limit = Math.min(15, maxSegmentSeconds);
   expect(final).toMatchObject({ status: 'succeeded', totalSegments: Math.ceil(60 / limit) });
-  expect(mocks.generate).toHaveBeenCalledTimes(Math.ceil(60 / limit));
+  expect(segmentNodes()).toHaveLength(Math.ceil(60 / limit));
   const nodes = mocks.state.nodes as Node<BaseNodeData>[];
   const generated = nodes.filter((node) => node.data.type === 'ai-video');
   expect(nodes.some((node) => node.data.type === 'source-image')).toBe(false);
   for (const node of generated) {
-    expect(node.data).toMatchObject({ provider: 'comfyui', workflowId: 'workflow' });
+    expect(node.data).toMatchObject({ provider: 'comfyui', workflowId: 'workflow', status: 'idle' });
     expect(node.data.seedanceDuration).toBeGreaterThan(0);
     expect(node.data.seedanceDuration).toBeLessThanOrEqual(limit);
     const sources = (mocks.state.edges as Edge[]).filter((edge) => edge.target === node.id)
@@ -424,7 +656,7 @@ it('extracts ComfyUI input declarations when the workflow has no stored IO nodes
   const { final } = await start({ modelId: 'comfyui/workflow', maxSegmentSeconds: 30 });
   expect(final).toMatchObject({ status: 'succeeded', totalSegments: 4 });
   expect(mocks.extractIO).toHaveBeenCalledWith(workflow.fileContent);
-  expect(mocks.generate).toHaveBeenCalledTimes(4);
+  expect(segmentNodes()).toHaveLength(4);
 });
 
 it('rejects a ComfyUI path loader before any analysis, materials or generation submission', async () => {
@@ -450,7 +682,7 @@ it('starts with one control interval per segment when video reference support is
   replacement();
   const { final } = await start();
   expect(final?.status).toBe('succeeded');
-  expect(mocks.generate).toHaveBeenCalledTimes(2);
+  expect(segmentNodes()).toHaveLength(2);
   expect(mocks.materials.mock.calls.map((call) => call[2].shots.map((shot: { inPoint: number; outPoint: number }) => [shot.inPoint, shot.outPoint])))
     .toEqual([[[0, 15]], [[15, 29.188]]]);
   expect(mocks.capability!.maxVideoReferences).toBeUndefined();
@@ -505,11 +737,12 @@ it('does not reject preliminary reference checks because the generated prompt do
   expect(final?.status).toBe('succeeded');
 });
 
-it('still enforces final prompt constraints and explains a rejection before submitting video', async () => {
+it('enforces final prompt constraints before writing a manual node', async () => {
   mocks.capability!.inputConstraints = { promptMinCharacters: 1000 };
   const { final } = await start();
   expect(final).toMatchObject({ status: 'failed', completedSegments: 0 });
   expect(final?.error).toContain('模型预检未通过：生成参数不符合模型要求');
+  expect(segmentNodes()).toHaveLength(0);
   expect(paidAnalysisCalls()).toHaveLength(1); expect(mocks.generate).not.toHaveBeenCalled();
 });
 
@@ -634,7 +867,8 @@ it('does not execute the plugin material tool when no controls were requested', 
   mocks.duration = 12; mocks.hasAudio = false; replacement();
   const { final } = await start({ controls: [] });
   expect(final?.status).toBe('succeeded'); expect(mocks.materials).not.toHaveBeenCalled();
-  expect(paidAnalysisCalls()).toHaveLength(1); expect(mocks.generate).toHaveBeenCalledTimes(1);
+  expect(paidAnalysisCalls()).toHaveLength(1);
+  expect(segmentNodes()[0].data.status).toBe('idle');
   const created = (mocks.state.nodes as Node<BaseNodeData>[]).filter((node) => !['source', 'character'].includes(node.id));
   expect(created.map((node) => node.data.type)).toEqual(['ai-video']);
 });
@@ -697,10 +931,11 @@ it.each([1, 2, 8])('fits %i shots within the shared VLM image budget without dro
   if (extraction?.type !== 'video.extractFrames' || analysis?.type !== 'model.generate') throw new Error('missing effects');
   expect(extraction.samples).toHaveLength(shotCount * 3);
   expect(analysis.resourceIds).toEqual(['frame-contact-sheet']);
-  expect(paidAnalysisCalls()).toHaveLength(1); expect(mocks.generate).toHaveBeenCalledTimes(1);
+  expect(paidAnalysisCalls()).toHaveLength(1);
+  expect(segmentNodes()).toHaveLength(1);
 });
 
-it.each(['missing-sheet', 'partial-frames'] as const)('stops before either paid model when contact sheet input is incomplete (%s)', async (failure) => {
+it.each(['missing-sheet', 'partial-frames'] as const)('stops before paid analysis when contact sheet input is incomplete (%s)', async (failure) => {
   mocks.duration = 12; mocks.hasAudio = false;
   mocks.effect.mockImplementation(async ({ effect }: { effect: PluginNodeHostEffect }) => {
     if (effect.type === 'video.detectShots') return { ok: true, value: {
@@ -769,21 +1004,22 @@ it.each([
   release();
   await vi.waitFor(() => expect(mocks.saved.at(-1)?.status).toBe('failed'));
   expect(paidAnalysisCalls()).toHaveLength(paid); expect(mocks.materials).not.toHaveBeenCalled();
-  expect(mocks.generate).not.toHaveBeenCalled(); expect(mocks.paidVideo).not.toHaveBeenCalled();
+  expect(segmentNodes()).toHaveLength(0);
 });
 
-it.each(['source', 'replacement', 'generated-node'] as const)('rejects a changed %s at the final generation lease check', async (kind) => {
+it.each(['source', 'replacement', 'parent'] as const)('rechecks %s before beginning the next segment', async (kind) => {
   if (kind === 'replacement') replacement();
-  mocks.save.mockImplementation(async (summary: PluginVideoReplicaJobSummary) => {
-    if (summary.status !== 'generating') return;
+  afterFirstSegment(() => {
     if (kind === 'source') mocks.sourceDigest = 'new-source-content';
     else if (kind === 'replacement') mocks.referenceDigest = 'new-reference-content';
-    else (mocks.state.nodes as Node<BaseNodeData>[]).find((node) => node.id === summary.segmentNodeIds[0])!.data.prompt = '用户改变的生成内容';
+    else (mocks.state.nodes as Node<BaseNodeData>[])[0].parentId = 'new-group';
   });
   const { final } = await start();
-  expect(final).toMatchObject({ status: 'unknown', completedSegments: 0 });
-  expect(mocks.generate).toHaveBeenCalledTimes(1); expect(mocks.paidVideo).not.toHaveBeenCalled();
-  expect(mocks.export).not.toHaveBeenCalled();
+  expect(final).toMatchObject({ status: 'failed', completedSegments: 1 });
+  expect(final?.segmentNodeIds).toEqual([segmentNodes()[0].id]);
+  expect(segmentNodes()).toHaveLength(1);
+  expect(paidAnalysisCalls()).toHaveLength(1);
+  expect(mocks.materials).toHaveBeenCalledOnce();
 });
 
 it('rejects a model configuration changed while the initial video probe is pending', async () => {
@@ -819,10 +1055,9 @@ it('rejects a source node changed while initial replacement references are being
   expect(mocks.generate).not.toHaveBeenCalled(); expect(mocks.saved).toEqual([]);
 });
 
-it.each(['source-video', 'source-audio'] as const)('checks captured %s content before submitting a paid video', async (type) => {
+it.each(['source-video', 'source-audio'] as const)('checks captured %s contents before the next paid analysis', async (type) => {
   let changedPath: string | undefined;
-  mocks.save.mockImplementation(async (summary: PluginVideoReplicaJobSummary) => {
-    if (summary.status !== 'generating') return;
+  afterFirstSegment(() => {
     const media = (mocks.state.nodes as Node<BaseNodeData>[]).find((node) => node.id !== 'source' && node.data.type === type)!;
     changedPath = media.data.filePath;
     if (!changedPath) throw new Error('missing prepared media file');
@@ -831,64 +1066,47 @@ it.each(['source-video', 'source-audio'] as const)('checks captured %s content b
   const { final } = await start();
   expect(changedPath).toBeDefined();
   expect(mocks.fingerprint.mock.calls.filter(([path]) => path === changedPath).length).toBeGreaterThan(1);
-  expect(final).toMatchObject({ status: 'unknown', completedSegments: 0 });
-  expect(mocks.generate).toHaveBeenCalledTimes(1); expect(mocks.paidVideo).not.toHaveBeenCalled();
-  expect(mocks.videoWrite).not.toHaveBeenCalled(); expect(mocks.export).not.toHaveBeenCalled();
+  expect(final).toMatchObject({ status: 'failed', completedSegments: 1 });
+  expect(final?.error).toContain('素材文件已变更');
+  expect(paidAnalysisCalls()).toHaveLength(1);
+  expect(segmentNodes()).toHaveLength(1);
 });
 
-it('keeps a paid result unwritten if a control video is overwritten while the provider is pending', async () => {
-  let reached = false; let release!: () => void;
-  mocks.generate.mockImplementationOnce(async (_projectId, preflight: Array<{ nodeId: string }>, lease: GenerationLease) => {
-    await lease.assertFresh(); mocks.paidVideo(); reached = true;
-    await new Promise<void>((resolve) => { release = resolve; });
-    await lease.assertFresh();
-    writeMockGenerationOutput(preflight[0].nodeId);
-    return { items: [{ status: 'success' }] };
+it('discards a late second analysis if the first control video was overwritten while waiting', async () => {
+  let release!: () => void;
+  mocks.effect.mockImplementation(async ({ effect }: { effect: PluginNodeHostEffect }) => {
+    if (effect.type === 'model.generate' && paidAnalysisCalls().length === 2) {
+      await new Promise<void>((resolve) => { release = resolve; });
+    }
+    return hostEffectResult(effect);
   });
   const service = await import('../../../src/services/plugins/pluginVideoReplicaJobService');
   const summary = await service.startPluginVideoReplicaJob(context(), request);
   if (!('jobId' in summary)) throw new Error('missing job');
-  await vi.waitFor(() => expect(reached).toBe(true));
+  await vi.waitFor(() => expect(paidAnalysisCalls()).toHaveLength(2));
   const control = (mocks.state.nodes as Node<BaseNodeData>[]).find((node) => node.id !== 'source' && node.data.type === 'source-video')!;
   const originalPath = control.data.filePath!;
   mocks.fileDigests.set(originalPath, 'overwritten-during-provider-wait');
   release();
-  await vi.waitFor(() => expect(mocks.saved.at(-1)?.status).toBe('unknown'));
+  await vi.waitFor(() => expect(mocks.saved.at(-1)?.status).toBe('failed'));
+  expect(mocks.saved.at(-1)).toMatchObject({ completedSegments: 1, segmentNodeIds: [segmentNodes()[0].id] });
   expect(control.data.filePath).toBe(originalPath);
-  expect(mocks.paidVideo).toHaveBeenCalledTimes(1); expect(mocks.videoWrite).not.toHaveBeenCalled();
-  expect(mocks.generate).toHaveBeenCalledTimes(1); expect(mocks.export).not.toHaveBeenCalled();
-  const generated = (mocks.state.nodes as Node<BaseNodeData>[]).find((node) => node.id === mocks.saved.at(-1)?.segmentNodeIds[0]);
-  expect(generated?.data.videoUrl).toBeUndefined();
+  expect(mocks.materials).toHaveBeenCalledOnce();
+  expect(segmentNodes()).toHaveLength(1);
+  expect(segmentNodes()[0].data.status).toBe('idle');
 });
 
-it('binds generated video content into the export lease and prevents saving an overwritten composite source', async () => {
-  let reached = false; let release!: () => void;
-  mocks.export.mockImplementationOnce(async (_context, _input, lease: GenerationLease) => {
-    await lease.assertFresh();
-    mocks.exportStatus.mockReturnValue({ status: 'running', progress: 0.5 });
-    void (async () => {
-      reached = true; await new Promise<void>((resolve) => { release = resolve; });
-      try {
-        await lease.assertFresh(); mocks.compositeSave();
-        mocks.exportStatus.mockReturnValue({ status: 'succeeded', nodeId: 'full-video', progress: 1 });
-      } catch {
-        mocks.exportStatus.mockReturnValue({ status: 'failed', progress: 0.5 });
-      }
-    })();
-    return { jobId: 'export' };
+it('does not replace a manually generated first output or consume it as input for another segment', async () => {
+  const filePath = 'G:/project/manual-output.mp4';
+  afterFirstSegment(() => {
+    Object.assign(segmentNodes()[0].data, { filePath, videoUrl: 'asset://manual-output.mp4', status: 'success' });
   });
-  const service = await import('../../../src/services/plugins/pluginVideoReplicaJobService');
-  const summary = await service.startPluginVideoReplicaJob(context(), request);
-  if (!('jobId' in summary)) throw new Error('missing job');
-  await vi.waitFor(() => expect(reached).toBe(true));
-  const generated = (mocks.state.nodes as Node<BaseNodeData>[]).find((node) => node.id === mocks.saved.at(-1)?.segmentNodeIds[0])!;
-  const originalPath = generated.data.filePath!;
-  mocks.fileDigests.set(originalPath, 'externally-overwritten-generated-video');
-  release();
-  await vi.waitFor(() => expect(mocks.saved.at(-1)?.status).toBe('failed'), { timeout: 3000 });
-  const final = await service.getPluginVideoReplicaJob(identity, summary.jobId);
-  expect(generated.data.filePath).toBe(originalPath);
-  expect(mocks.fingerprint.mock.calls.filter(([path]) => path === originalPath).length).toBeGreaterThan(1);
-  expect(mocks.videoWrite).toHaveBeenCalledTimes(2); expect(mocks.compositeSave).not.toHaveBeenCalled();
-  expect(mocks.export).toHaveBeenCalledTimes(1); expect(final.outputNodeId).toBeUndefined();
+  const { final } = await start();
+  expect(final).toMatchObject({ status: 'succeeded', completedSegments: 2 });
+  const [first, second] = segmentNodes();
+  expect(first.data).toMatchObject({ filePath, videoUrl: 'asset://manual-output.mp4', status: 'success' });
+  expect(second.data.status).toBe('idle');
+  expect(second.data.videoUrl).toBeUndefined();
+  expect((mocks.state.edges as Edge[]).some((edge) => edge.source === first.id)).toBe(false);
+  expect(mocks.fingerprint.mock.calls.some(([path]) => path === filePath)).toBe(false);
 });

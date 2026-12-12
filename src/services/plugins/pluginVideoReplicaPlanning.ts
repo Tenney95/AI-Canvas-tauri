@@ -24,7 +24,7 @@ export interface PluginVideoReplicaSegmentPlan {
   key: string;
   inPoint: number;
   outPoint: number;
-  /** -1 等哨兵值保留模型自动时长语义，最终结果仍需验片并裁到目标区间。 */
+  /** -1 等哨兵值沿用模型自动时长。创建节点不会提交视频。 */
   generationDuration: number;
   references: PluginVideoReplicaReferencePlan[];
   audioReferences: PluginVideoReplicaReferencePlan[];
@@ -43,10 +43,26 @@ export interface PluginVideoReplicaPlanInput {
   cuts?: number[];
   capability: VideoModelCapability;
   resolution?: string;
+  aspectRatio?: string;
   maxSegmentSeconds?: number;
   controls?: string[];
   /** 存在原声时尝试规划音频参考；不支持时明确返回警告供宿主展示。 */
   hasAudio?: boolean;
+}
+
+/** 使用解码器报告的显示尺寸。模型可能用 21:9 等非最简形式声明同一比例。 */
+export function replicaSourceRatio(width: number, height: number, ratios?: readonly string[]): string {
+  if (![width, height].every((value) => Number.isSafeInteger(value) && value > 0)) {
+    throw new ReplicaPlanningError('无法读取原片尺寸，请检查参考视频');
+  }
+  for (const ratio of ratios ?? []) {
+    if (!/^\d+:\d+$/u.test(ratio)) continue;
+    const [w, h] = ratio.split(':').map(Number);
+    if (w > 0 && h > 0 && width * h === height * w) return ratio;
+  }
+  let a = width, b = height;
+  while (b) [a, b] = [b, a % b];
+  return `${width / a}:${height / a}`;
 }
 
 function effectiveMinimum(range?: NumericInputConstraint): number {
@@ -143,7 +159,7 @@ export function planPluginVideoReplica(input: PluginVideoReplicaPlanInput): Plug
   const warnings: string[] = [];
   const hasAudioReference = input.hasAudio === true && (capability.maxAudioReferences ?? 0) > 0;
   if (hasAudioReference) segmentMaximum = Math.min(segmentMaximum, referenceCapacity('audio', capability, 1));
-  else if (input.hasAudio) warnings.push('当前模型未声明音频参考能力；对白通过转写文本描述，原声在最终合成时保留。');
+  else if (input.hasAudio) warnings.push('当前模型未声明音频参考能力，提取的原声仅作为独立音频节点保留。');
   if (segmentMaximum <= 0 || !Number.isFinite(segmentMaximum)) throw new ReplicaPlanningError('当前模型无法规划有效分段');
 
   const inputMode = operation !== 'text-to-video' || hasAudioReference ? 'reference' : 'text';
@@ -152,7 +168,7 @@ export function planPluginVideoReplica(input: PluginVideoReplicaPlanInput): Plug
   if (automaticOnly && capability.automaticDurationValue === undefined) throw new ReplicaPlanningError('当前操作只支持自动时长，但模型未声明自动时长值');
   const boundaries = [0, ...cuts, duration];
   const segments: PluginVideoReplicaSegmentPlan[] = [];
-  // 这里只验证计划参数；真正提示词及其最少字符数由宿主提交前统一校验。
+  // 这里只验证计划参数，实际提示词及其最少字符数由宿主创建节点前统一校验。
   const planningCapability: VideoModelCapability = {
     ...capability, inputConstraints: { ...capability.inputConstraints, promptMinCharacters: undefined },
   };
@@ -188,7 +204,7 @@ export function planPluginVideoReplica(input: PluginVideoReplicaPlanInput): Plug
       const resolved = resolveCanonicalVideoRequest({
         provider: 'planning', model: 'selected-video-model',
         prompt: '复刻视频规划',
-        seedanceResolution: input.resolution, seedanceDuration: requestedDuration,
+        seedanceRatio: input.aspectRatio, seedanceResolution: input.resolution, seedanceDuration: requestedDuration,
       }, { capability: planningCapability, references: mockReferences });
       segments.push({ key, inPoint, outPoint, generationDuration: resolved.output.durationSeconds, references, audioReferences });
       inPoint = outPoint;

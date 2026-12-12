@@ -2,7 +2,7 @@
  * pluginVideoReplicaPlanning — 回归测试：pluginVideoReplicaPlanning。
  */
 import { describe, expect, it } from 'vitest';
-import { planPluginVideoReplica, type PluginVideoReplicaPlan } from '../../../src/services/plugins/pluginVideoReplicaPlanning';
+import { planPluginVideoReplica, replicaSourceRatio, type PluginVideoReplicaPlan } from '../../../src/services/plugins/pluginVideoReplicaPlanning';
 import type { VideoModelCapability } from '../../../src/types/aiTypes';
 import { resolveVideoModelCapability } from '../../../src/services/ai/videoModelCapabilityResolver';
 import { useAppStore } from '../../../src/store/useAppStore';
@@ -32,6 +32,22 @@ function expectFullCoverage(plan: PluginVideoReplicaPlan): void {
 }
 
 describe('pluginVideoReplicaPlanning', () => {
+  it('uses display dimensions without rounding unsupported sources to a different shape', () => {
+    expect(replicaSourceRatio(720, 1280)).toBe('9:16');
+    expect(replicaSourceRatio(2520, 1080, ['adaptive', '16:9', '21:9'])).toBe('21:9');
+    expect(replicaSourceRatio(2522, 1080, ['21:9'])).toBe('1261:540');
+    expect(() => replicaSourceRatio(0, 1080)).toThrow('原片尺寸');
+  });
+
+  it('validates the selected ratio against the reference mode before any materials are prepared', () => {
+    const options = { duration: 27.367, capability: capability({
+      ratios: ['16:9', '9:16'], defaultRatio: '16:9',
+      inputModeCapabilities: { reference: { ratios: ['9:16'], defaultRatio: '9:16', requiresRatio: true } },
+    }) };
+    expect(() => planPluginVideoReplica({ ...options, aspectRatio: '9:16' })).not.toThrow();
+    expect(() => planPluginVideoReplica({ ...options, aspectRatio: '16:9' })).toThrow(/宽高比/);
+  });
+
   it('plans the complete minute as two 30-second or four 15-second generations', () => {
     const sd = planPluginVideoReplica({ duration: 60, capability: capability(), hasAudio: true });
     expect(sd.generationCount).toBe(2);
@@ -138,6 +154,7 @@ describe('pluginVideoReplicaPlanning', () => {
     const plan = planPluginVideoReplica({ duration: 10, capability: capability({ maxAudioReferences: 0 }), hasAudio: true });
     expect(plan.warnings).toHaveLength(1);
     expect(plan.warnings[0]).toContain('原声');
+    expect(plan.warnings[0]).not.toMatch(/合成|转写/u);
     expect(plan.segments[0].audioReferences).toEqual([]);
   });
 
