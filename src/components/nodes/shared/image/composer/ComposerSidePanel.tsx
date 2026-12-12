@@ -15,7 +15,7 @@ import { NumField, RangeField } from './composerUi';
 import type { BaseNodeData } from '../../../../../types';
 import type { AlignDir, BlendMode, ImageAdjustments, ImageLayer, Layer, ShapeLayer } from '../../../../../types/composerTypes';
 import type { ComposerApi } from './useComposer';
-import type { ComposerLayerOptions } from './composerLayerGeneration';
+import type { ComposerLayerConnection, ComposerLayerOptions } from './composerLayerGeneration';
 import { getComposerAlpha } from './composerAlpha';
 
 /** 有自然宽高、可按像素设定尺寸的图层 */
@@ -36,7 +36,7 @@ interface Props {
   onMatteSubject: () => void;
   /** 正在识别主体的图层 id（用于按钮 loading 态） */
   mattingLayerId: string | null;
-  connections: readonly { id: string; name: string }[];
+  connections: readonly ComposerLayerConnection[];
   splittingLayerId: string | null;
   pointedId?: string | null;
   onDecompose: (options: ComposerLayerOptions) => void;
@@ -86,7 +86,8 @@ function ImageActions({
   const [instructions, setInstructions] = useState<Record<string, string>>({});
   if (!layer) return null;
   const instruction = instructions[layer.id] ?? '';
-  const connectionId = connections.find((c) => c.id === chosenId)?.id ?? connections[0]?.id;
+  const connection = chosenId ? connections.find((c) => c.id === chosenId) : connections[0];
+  const connectionId = connection?.id ?? '';
   const reason = !layer.visible ? t('显示图层后再分层') : layer.locked ? t('解锁图层后再分层') : '';
   const splitting = splittingLayerId === layer.id;
   const matting = mattingLayerId === layer.id;
@@ -115,12 +116,13 @@ function ImageActions({
       </div>
       {reason && <p className="composer-split-note">{reason}</p>}
       <div id={panelId} hidden={!expanded}>
-        {!connectionId ? (
-          <p className="composer-split-note">{t('请先启用 Google 官方分层编辑模型')}</p>
+        {!connections.length ? (
+          <p className="composer-split-note">{t('请先启用 Google 官方分层编辑模型或支持分层的中转型号')}</p>
         ) : (
           <div className="composer-split-options">
             <Select fixedMenu className="min-w-0" value={connectionId} disabled={disabled}
-              aria-label={t('Google 连接')} onChange={setChosenId}>
+              aria-label={t('分层连接与型号')} onChange={setChosenId}>
+              {!connection && <option value="" disabled>{t('分层连接或型号不可用，请重新选择')}</option>}
               {connections.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </Select>
             <div className="composer-field">
@@ -135,8 +137,9 @@ function ImageActions({
             <textarea className="ui-textarea" rows={2} aria-label={t('分层说明（选填）')}
               placeholder={t('如：人物、道具、背景')} value={instruction} disabled={disabled}
               onChange={(event) => setInstructions({ ...instructions, [layer.id]: event.target.value })} />
-            <p className="composer-split-note">{t('仅发送当前图片图层，Google 可能收取费用。')}</p>
-            <AnimatedButton type="button" className="ui-btn ui-btn--primary ui-btn--sm" disabled={disabled || !!splittingLayerId}
+            <p className="composer-split-note">{t(connection ? connection.notice ?? '仅发送当前图片图层，Google 可能收取费用。'
+              : '分层连接或型号不可用，请重新选择')}</p>
+            <AnimatedButton type="button" className="ui-btn ui-btn--primary ui-btn--sm" disabled={disabled || !connectionId || !!splittingLayerId}
               onClick={() => {
                 onDecompose({ connectionId, imageSize, instruction: instruction.trim() });
                 setExpanded(false);

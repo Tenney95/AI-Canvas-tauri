@@ -47,6 +47,8 @@ import { createMediaDownloadAccess, sanitizeMediaResultUrls } from './mediaDownl
 import { assertMinimaxQueryResponse, assertMinimaxResponse, getMinimaxErrorCodeMessage, getMinimaxMediaAccessHint,
   resolveMinimaxBaseUrl, usesMinimaxImageModelProtocol, usesMinimaxModelProtocol } from './providers/minimaxModelManifest';
 import { ModelProtocolHttpError } from './modelProtocolHttp';
+import { relayLayerMode } from './imageLayerModels';
+import { validateBuiltInImageResponse } from './imageRequestContracts';
 import { resolveKlingModelContract } from './providerCatalogService';
 import { assertKlingImageResponse } from './providers/klingImageResponse';
 import { captureLegacyCanvasContext, isProjectExpectedContextCurrent } from '../projectExecutionContext';
@@ -409,6 +411,23 @@ function nativeMinimaxRejection(error: HttpResponseError): ModelProtocolHttpErro
     error instanceof ModelProtocolHttpError ? error.retryAfterMs : undefined, true);
 }
 
+// 通用 URL 解析会跳过空值。拆层要求每一项都可用，否则后续图层的序号会错位。
+function assertLayerEntries(payload: unknown, path: string) {
+  const entries = readModelProtocolPathValues(payload, path);
+  const urls = new Set<string>();
+  for (const entry of entries) {
+    const [raw] = readModelProtocolPathValues(entry, 'url');
+    const values = Array.isArray(raw) ? raw : [raw];
+    if (!values.length) throw new Error('分层结果不完整，请在画布中查看原任务');
+    for (const value of values) {
+      if (typeof value !== 'string' || !value.trim() || urls.has(value.trim())) {
+        throw new Error('分层结果不完整，请在画布中查看原任务');
+      }
+      urls.add(value.trim());
+    }
+  }
+}
+
 export async function runConfiguredModelProtocol(
   options: RunConfiguredModelProtocolOptions,
 ): Promise<MediaProtocolUrls> {
@@ -506,7 +525,12 @@ export async function runConfiguredModelProtocol(
   }
   if (nativeOperation && (!nativeContext || nativeContext.modelGeneration !== 1
     || !options.nodeId || !isNativeVideoSubmissionGuard(options.beforeSubmit))) throw new Error('此原生媒体目的地尚不能安全恢复，未提交请求');
-  const validateResponse = usesMinimaxProtocol
+  const layer = options.category === 'image' && range ? relayLayerMode(options.model.modelId) : undefined;
+  const validateResponse = layer?.channel === 'grsai' && catalogId === 'grsai'
+    ? (payload: unknown) => {
+      validateBuiltInImageResponse(payload);
+      assertLayerEntries(payload, 'results.*');
+    } : usesMinimaxProtocol
     ? (payload: unknown) => assertMinimaxResponse(payload, options.category === 'audio')
     : usesKlingProtocol ? assertKlingImageResponse : cccMetasoV2 ? assertCccMetasoV2Receipt : undefined;
   const mediaDownloadAccess = createMediaDownloadAccess(options.model.providerConfigId, baseUrl, fixedMagi ? { type: 'none' } : protocol.auth);
@@ -689,12 +713,18 @@ export async function runConfiguredModelProtocol(
       try { options.assertConnectionCurrent?.(); }
       catch (error) { queryController.abort(error); }
     });
+    const validatePoll = layer && layer.channel === catalogId ? (payload: unknown) => {
+      const [status] = readModelProtocolPathValues(payload, poll.statusPath);
+      if (poll.successValues.includes(String(status).trim().toLowerCase()) && poll.resultUrlPath?.endsWith('.url')) {
+        assertLayerEntries(payload, poll.resultUrlPath.slice(0, -4));
+      }
+    } : usesMinimaxProtocol ? assertMinimaxQueryResponse : undefined;
     const result = await (async () => {
       try {
         options.assertConnectionCurrent?.();
         return await pollResolvedModelProtocol(poll, provider.apiKey || '',
           queryController && signal ? AbortSignal.any([signal, queryController.signal]) : queryController?.signal ?? signal,
-          baseUrl, usesMinimaxProtocol ? assertMinimaxQueryResponse : undefined, usesVolcengineTos, submitted.taskId,
+          baseUrl, validatePoll, usesVolcengineTos, submitted.taskId,
           ordinaryVideoReceipt ? catalogId : undefined);
       } finally { unsubscribe?.(); }
     })();

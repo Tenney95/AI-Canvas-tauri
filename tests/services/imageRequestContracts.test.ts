@@ -86,6 +86,13 @@ describe('built-in image request contracts', () => {
     expect(() => resolveBuiltInImageRequestContract(getProviderDefinition('grsai'),
       'gpt-image-2', '1K', '16:9', 'high')).toThrow('不支持质量');
   });
+  it('GRSAI 香蕉 3 普通请求最高 4K，不附加分层参数', () => {
+    expect(contractFor('nano-banana-3', '4K').protocol.submit.body).toEqual({
+      model: '{{model}}', prompt: '{{prompt}}', images: '{{imageUrls}}', aspectRatio: '16:9', imageSize: '4K', replyType: 'json',
+    });
+    expect(() => contractFor('nano-banana-3', '8K')).toThrow('不支持图片档位');
+  });
+
   it.each(['nano-banana-3', 'nano-banana-2.1', 'nano-banana-2-lite'])('uses the native generation contract for %s', (model) => {
     const { protocol } = contractFor(model);
     expect(protocol.submit.path).toBe('/api/generate');

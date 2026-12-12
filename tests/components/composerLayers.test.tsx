@@ -101,6 +101,28 @@ function mockParts(badUrl?: string) {
 
 describe('分层写入和撤销', () => {
   const urls = [nonce + '-background', nonce + '-subject', nonce + '-title'];
+  it('中转站可插入 2 层或 30 层，整组撤销，预算不足不插入半组', async () => {
+    const range = { min: 2, max: 30 };
+    for (const count of [2, 30]) {
+      mockParts();
+      const api = makeComposer();
+      const stack = Array.from({ length: count }, (_, i) => nonce + i);
+      const before = api.layersRef.current;
+      expect(await api.insertRegisteredLayers(source, stack, () => true, range)).toBe(true);
+      expect(api.layersRef.current).toHaveLength(count + before.length);
+      api.undo();
+      expect(api.layersRef.current).toEqual(before);
+    }
+    const api = makeComposer();
+    const original = api.layersRef.current;
+    vi.mocked(loadSafeImage).mockImplementation(async (_, options) => {
+      options?.beforeDecode?.({ width: 2048, height: 2048 });
+      return decoded(2048, 2048);
+    });
+    await expect(api.insertRegisteredLayers(source, Array.from({ length: 30 }, (_, i) => nonce + i), () => true, range))
+      .rejects.toThrow('完整结果已保留在画布');
+    expect(api.layersRef.current).toBe(original);
+  });
   it('自动关联本次的原图，复制图层不继承分组，撤销重做保留组标识', async () => {
     mockParts();
     const api = makeComposer();

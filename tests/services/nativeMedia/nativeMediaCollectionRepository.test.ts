@@ -39,6 +39,21 @@ it('marks the z-order of retained native Google layer files and leaves ordinary 
   expect((buildNativeMediaCollectionCanvas(canvas, ready).nodes[0] as typeof nodes[number]).data.imageLayer).toBeUndefined();
 });
 
+it('原生中转分层保留每层序号，普通中转结果不冒充图层', async () => {
+  const { canvas, record } = await fixture(true, 'image');
+  const localResults = ['a', 'b', 'c'].map((letter) => output(letter, 'image'));
+  for (const modelId of ['canvas-layers-beatapi-nano-banana-3', 'nano-banana-3']) {
+    const body = buildNativeMediaCollectionCanvas(canvas, {
+      ...record, localResults, resultRelativePath: localResults[0].relativePath,
+      providerConfigId: 'my-beat', modelRef: 'my-beat/' + modelId,
+      recovery: { kind: 'general-protocol', modelId, digest: 'a'.repeat(64) },
+    });
+    const nodes = body.nodes as { data: Record<string, unknown> }[];
+    expect(nodes.map(({ data }) => data.imageLayer)).toEqual([0, 1, 2].map((index) =>
+      modelId.startsWith('canvas-') ? { index, count: 3 } : undefined));
+  }
+});
+
 it('keeps the named root file proof across a recovered delivery, saved canvas and output history', async () => {
   const { record, canvas, context } = await fixture(false, 'video');
   const bytes = 10, sha256 = 'a'.repeat(64), relativePath = 'E01-01｜台灯下.mp4';

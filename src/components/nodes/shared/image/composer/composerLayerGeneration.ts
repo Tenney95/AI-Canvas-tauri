@@ -1,6 +1,7 @@
 import type { Node } from '@xyflow/react';
 import { t } from '../../../../../i18n';
 import { isProviderCategoryVisible } from '../../../../../services/ai/modelCatalog';
+import { enabledRelayLayer, RELAY_LAYER_MODES, relayLayerRatios } from '../../../../../services/ai/imageLayerModels';
 import { resolveProviderCatalogId } from '../../../../../services/ai/providerPolicies';
 import {
   GOOGLE_GEMINI_BASE_URL, GOOGLE_MODEL_MANIFEST, GOOGLE_NANO_BANANA_3_LAYER_MODE,
@@ -73,8 +74,32 @@ function enabledLayerModels(config: AppState['config']) {
   });
 }
 
-export function getComposerLayerConnections(config: AppState['config']): { id: string; name: string }[] {
-  return enabledLayerModels(config).map(({ providerConfigId: id }) => ({ id, name: config.providers[id].name || id }));
+export interface ComposerLayerConnection {
+  id: string;
+  name: string;
+  notice?: string;
+  range?: { min: number; max: number };
+}
+
+function relayConnections(config: AppState['config']) {
+  return Object.entries(config.providers).flatMap(([providerId, provider]) => {
+    const catalog = resolveProviderCatalogId(providerId, provider);
+    return RELAY_LAYER_MODES.filter((mode) => enabledRelayLayer(mode, catalog, provider)).map((mode) => ({
+      providerId, mode, id: JSON.stringify([providerId, mode.id]),
+      name: `${provider.name || providerId} · Banana 3${mode.base.endsWith('-official') ? ' Official' : mode.base.endsWith('-beta') ? ' Beta' : ''}`,
+    }));
+  });
+}
+
+export function getComposerLayerConnections(config: AppState['config']): ComposerLayerConnection[] {
+  const direct = enabledLayerModels(config).map(({ providerConfigId: id }) => ({ id, name: config.providers[id].name || id }));
+  return [...direct, ...relayConnections(config).map(({ id, name, mode }) => ({
+    id, name, range: mode.range, notice: mode.promptOnly ? '当前图层将发送至所选站点。按提示词拆层，可能只返回一张图，费用按平台规则结算。'
+      : mode.channel === 'toapis' ? '当前图层将上传至所选站点。按实际输出图层数计费，最多 30 层。'
+      : mode.channel === 'apimart' ? '仅发送当前图层。预扣 7 张图的费用，按实际用量结算。'
+      : mode.base.endsWith('-beta') ? '当前图层将上传至 BeatAPI。按所选分辨率的一张图计费。'
+      : '当前图层将上传至 BeatAPI。按全部图层的用量计费。',
+  }))];
 }
 
 export interface ComposerLayerOptions {
@@ -91,12 +116,13 @@ interface ComposerLayerRequest extends ComposerLayerOptions {
   isCurrent: () => boolean;
 }
 
-function closestLayerRatio(width: number, height: number) {
+function closestLayerRatio(width: number, height: number, ratios = layerModel.imageCapability!.ratios!) {
+  if (ratios.includes('auto')) return 'auto';
   const distance = (ratio: string) => {
     const [w, h] = ratio.split(':').map(Number);
     return Math.abs(Math.log(width * h / (height * w)));
   };
-  return layerModel.imageCapability!.ratios!.reduce((best, ratio) => distance(ratio) < distance(best) ? ratio : best);
+  return ratios.reduce((best, ratio) => distance(ratio) < distance(best) ? ratio : best);
 }
 
 function canReferenceImage(node: Node<BaseNodeData>) {
@@ -125,7 +151,9 @@ export async function generateComposerLayers(request: ComposerLayerRequest): Pro
   const store = useAppStore.getState();
   const anchor = store.nodes.find((item) => item.id === nodeId);
   const model = enabledLayerModels(store.config).find((item) => item.providerConfigId === connectionId);
-  if (!model) throw new Error(t('请先启用 Google 官方分层编辑模型'));
+  const relay = relayConnections(store.config).find((item) => item.id === connectionId);
+  if ((!model && !relay) || (model && relay)) throw new Error(t('请先启用 Google 官方分层编辑模型或支持分层的中转型号'));
+  const providerId = relay?.providerId ?? connectionId;
   if (!source || !Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0
     || !layerModel.imageCapability!.resolutions!.includes(imageSize)) {
     throw new Error(t('图片图层尺寸无效，请重新添加图片'));
@@ -139,8 +167,8 @@ export async function generateComposerLayers(request: ComposerLayerRequest): Pro
   const assertCurrent = () => {
     const current = useAppStore.getState();
     if (!isCurrent() || !isCanvasDerivationFresh(guard, current) || !sameAnchor(current)
-      || current.config.providers[connectionId] !== store.config.providers[connectionId]
-      || !current.config.generalModels?.includes(model)) throw new Error(t('画布或生成输入已变化，请重新生成'));
+      || current.config.providers[providerId] !== store.config.providers[providerId]
+      || model && !current.config.generalModels?.includes(model)) throw new Error(t('画布或生成输入已变化，请重新生成'));
   };
   try {
     const prompt = request.instruction.trim() || 'Separate the main subjects and the background into editable layers.';
@@ -175,7 +203,9 @@ export async function generateComposerLayers(request: ComposerLayerRequest): Pro
     const label = input.data.label?.replace(/[{}\r\n]/g, ' ').trim() || t('原图');
     const { node, edge } = createPresetNode({ ...input, data: { ...input.data, label } }, {
       label: name, icon: 'mdi:layers-triple-outline', filledPrompt: prompt, shouldTrigger: true,
-      override: { provider: 'general', model: `general/${model.id}`, imageSize, aspectRatio: closestLayerRatio(width, height) },
+      override: { provider: relay ? providerId : 'general',
+        model: relay ? `${providerId}/${relay.mode.id}` : `general/${model!.id}`,
+        imageSize, aspectRatio: closestLayerRatio(width, height, relay && relayLayerRatios(relay.mode)) },
     });
     node.data.batchCount = 1;
     store.addNodesWithEdges(existing ? [node] : [input, node], [edge]);

@@ -459,6 +459,8 @@ export interface ResolvedModelProtocolPoll {
 
 /** 应用批次数预算；单次请求仍由具体模型能力约束，组图产物也需完整容纳。 */
 export const MAX_IMAGE_BATCH_COUNT = 16;
+/** 单次拆层可交付的图层数，与普通批量生成次数分开计算。 */
+export const MAX_IMAGE_LAYER_COUNT = 30;
 
 /** 已提交任务的交付身份；不包含凭据、请求正文或素材路径。 */
 export interface MediaTaskReceipt {

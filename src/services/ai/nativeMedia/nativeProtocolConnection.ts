@@ -6,8 +6,11 @@ import { resolveGeneralModelConnection } from '../helpers';
 import { getProviderDefinition, resolveCccGeminiImageExecutionProfile } from '../providerCatalogService';
 import { resolveProviderCatalogId } from '../providerPolicies';
 import { resolveMinimaxExecutionProfile } from '../providers/minimaxModelManifest';
+import { relayLayerMode, relayLayerModel } from '../imageLayerModels';
 
 export function resolveNativeProtocolConnection(record: NativeMediaTaskRecord) {
+  const layer = record.recovery?.kind === 'general-protocol' ? relayLayerMode(record.recovery.modelId) : undefined;
+  if (layer && (record.category !== 'image' || record.modelRef !== `${record.providerConfigId}/${layer.id}`)) return undefined;
   if (record.modelRef?.startsWith('general/')) {
     const general = resolveGeneralModelConnection(record.modelRef, { forRecovery: true });
     if (!general || general.providerConfigId !== record.providerConfigId) return undefined;
@@ -22,11 +25,12 @@ export function resolveNativeProtocolConnection(record: NativeMediaTaskRecord) {
   if (!provider) return undefined;
   const modelId = record.recovery.modelId;
   const definition = getProviderDefinition(record.providerConfigId, provider);
+  if (layer && definition?.id !== layer.channel) return undefined;
   const selected = provider.selectedModels?.find((model) => model.id === modelId && model.category === record.category);
   const catalog = definition?.models?.find((model) => model.id === modelId && model.category === record.category);
   const profile = record.category === 'image' && definition?.id === 'cccapi'
     ? resolveCccGeminiImageExecutionProfile(modelId, selected?.executionProfile ?? catalog?.executionProfile)
-    : selected?.executionProfile ?? catalog?.executionProfile;
+    : layer ? relayLayerModel(layer).executionProfile : selected?.executionProfile ?? catalog?.executionProfile;
   if (!profile) return undefined;
   const model: GeneralModelConfig = { id: modelId, modelId, name: selected?.name ?? catalog?.name ?? modelId,
     category: record.category, providerConfigId: record.providerConfigId, executionProfile: profile };

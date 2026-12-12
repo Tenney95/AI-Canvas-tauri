@@ -675,7 +675,8 @@ export default function ImageComposerEditor({ isOpen, nodeId, imageUrl, register
       });
       if (!isCurrent()) return;
       setSplitJob({ id: layer.id, size: options.imageSize, loading: true });
-      const inserted = await cmp.insertRegisteredLayers(layer, urls, isCurrent);
+      const range = connections.find((item) => item.id === options.connectionId)?.range;
+      const inserted = await cmp.insertRegisteredLayers(layer, urls, isCurrent, range);
       if (!isCurrent()) return;
       if (inserted) showToast(translate('已插入 {count} 个图层，原图已保留', { count: urls.length }));
       else showToast(translate('分层结果已保留在画布，当前图层已更改'));

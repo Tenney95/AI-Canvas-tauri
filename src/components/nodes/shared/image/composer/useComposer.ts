@@ -392,10 +392,11 @@ export function useComposer() {
   /** 先验证和解码整组。最后一次性隐藏原图、插入新层，撤销时还原原来的选择和变换。 */
   const insertRegisteredLayers = useCallback((
     source: ImageLayer, urls: readonly string[], isCurrent: () => boolean,
+    range = { min: 3, max: 6 },
   ) => enqueueImageOperation(async () => {
     const fresh = () => isCurrent() && layersRef.current.includes(source);
     if (!fresh()) return false;
-    if (urls.length < 3 || urls.length > 6 || !urls.every(Boolean)) {
+    if (urls.length < range.min || urls.length > range.max || !urls.every(Boolean)) {
       throw new Error(t('分层结果不完整，请在画布中查看原任务'));
     }
     const parts: ImageLayer[] = [];
@@ -405,8 +406,12 @@ export function useComposer() {
         label: '合成器源图',
         beforeDecode: (size) => {
           if (!fresh()) throw new Error(t('分层结果已保留在画布，当前图层已更改'));
-          if (index === 0) reserveImageBytes(size, urls.length);
-          else if (size.width !== parts[0].width || size.height !== parts[0].height) {
+          if (index === 0) {
+            try { reserveImageBytes(size, urls.length); }
+            catch (cause) {
+              throw new RangeError(t('图层超出编辑内存上限，完整结果已保留在画布'), { cause });
+            }
+          } else if (size.width !== parts[0].width || size.height !== parts[0].height) {
             throw new Error(t('图层尺寸不一致，无法按原始像素位置合成'));
           }
         },

@@ -10,6 +10,7 @@ import type { AudioModelCapability, ImageModelCapability, ModelExecutionProfile 
 import type { AppConfig } from '../../types';
 import { getRunningHubModel } from './providers/runninghubModelManifest';
 import { getGrsaiImageCapability } from './grsaiModels';
+import { relayLayerMode, relayLayerModel } from './imageLayerModels';
 import { MUSE_IMAGE_CAPABILITY, MUSE_IMAGE_MODEL } from './museModels';
 import { getProviderDefinition, resolveKlingModelContract } from './providerCatalogService';
 import { isCccBananaModelId } from './cccProviderGroups';
@@ -503,6 +504,8 @@ export function resolveImageOutputsPerJob(
   if (!connectionId) return 1;
   const definition = getProviderDefinition(connectionId, config.providers[connectionId]);
   const modelId = generalModel?.modelId ?? (model.startsWith(`${connectionId}/`) ? model.slice(connectionId.length + 1) : model);
+  const layer = !generalModel && relayLayerMode(modelId);
+  if (layer && definition?.id === layer.channel) return layer.range.min;
   const profile = generalModel?.executionProfile
     ?? config.providers[connectionId]?.selectedModels?.find((item) => item.id === modelId)?.executionProfile
     ?? (definition?.id === 'kling' ? definition.models?.find((item) => item.id === modelId)?.executionProfile : undefined);
@@ -529,6 +532,10 @@ export function resolveImageParameterCapability(
   const modelId = generalModel?.modelId
     ?? (connectionId && model.startsWith(`${connectionId}/`) ? model.slice(connectionId.length + 1) : model);
   const selection = connectionId ? config.providers[connectionId]?.selectedModels?.find((item) => item.id === modelId) : undefined;
+  const layer = !generalModel && relayLayerMode(modelId);
+  if (layer && definition?.id === layer.channel) {
+    return { modelId, resolutionStyle: 'K', ...relayLayerModel(layer).imageCapability };
+  }
   const declared = generalModel?.imageCapability ?? selection?.imageCapability;
   const catalogModel = definition?.models?.find((item) => item.id === modelId && item.category === 'image');
   // CCC 已确认的原生 Images 合同在生成入口优先于旧连接协议，参数面板必须使用相同边界。

@@ -49,6 +49,8 @@ import { getProviderPolicy } from './providerPolicies';
 import { resolveBuiltInImageRequestContract, validateBuiltInImageResponse } from './imageRequestContracts';
 import { buildGoogleImageParts, resolveImageTemplateDimensions } from './imageModelTemplates';
 import { GOOGLE_NANO_BANANA_3_LAYER_MODE } from './providers/googleModelManifest';
+import { enabledRelayLayer, relayLayerMode, relayLayerModel } from './imageLayerModels';
+import { prepareBeatApiReferences } from './providers/sandAssetUpload';
 import { assertBeatapiBuiltInBaseUrl, assertBeatapiImageReferences } from './providers/beatapiModelManifest';
 import { assertToapisImageInput, resolveToapisImageModelContract, toapisImageReferences } from './providers/toapisModelManifest';
 import { assertLibapiImageInput, libapiImageExecutionProfile, libapiImageVariables, usesLibapiModelProtocol } from './providers/libapiModelManifest';
@@ -446,6 +448,15 @@ async function runImageBatch(
   const submissionProjectId = state.currentProjectId;
   const modelName = generalModel?.modelId ?? extractModelName(model, provider);
   const providerDefinition = getProviderDefinition(connectionId, providerConfig);
+  const relay = !params.workflowId && !generalModel ? relayLayerMode(modelName) : undefined;
+  if (relay && (!enabledRelayLayer(relay, providerDefinition?.id, providerConfig)
+    || !params.nodeId || requestedCount !== 1 || characterContext || characterWorkbench)) {
+    throw new Error(t('分层连接或型号不可用，请重新选择'));
+  }
+  const relayModel = relay && relayLayerModel(relay);
+  const assertRelayCurrent = () => {
+    if (useAppStore.getState().config.providers[connectionId] !== providerConfig) throw new Error(t('分层连接或型号不可用，请重新选择'));
+  };
   if (!params.workflowId && providerDefinition?.id === 'beatapi') {
     assertBeatapiBuiltInBaseUrl(modelName, providerConfig?.baseUrl || providerDefinition.defaultBaseUrl);
   }
@@ -486,7 +497,7 @@ async function runImageBatch(
   const cccExecutionProfile = isCccImage ? resolveCccGeminiImageExecutionProfile(
     modelName, generalModel?.executionProfile ?? selectedModel?.executionProfile,
   ) : undefined;
-  const effectiveProfile = (usesMetasoImage ? catalogModel?.executionProfile : undefined)
+  const effectiveProfile = relayModel?.executionProfile ?? (usesMetasoImage ? catalogModel?.executionProfile : undefined)
     ?? cccExecutionProfile ?? minimaxProfile ?? toapisContract?.executionProfile
     ?? relayonContract?.executionProfile ?? characterRoute?.profile ?? generalModel?.executionProfile
     ?? (isKlingImage ? selectedModel?.executionProfile ?? catalogModel?.executionProfile : undefined);
@@ -495,7 +506,7 @@ async function runImageBatch(
     throw new Error('此 CCC Gemini／香蕉图片型号尚未适配原生调用协议，请配置该模型的调用协议后再试');
   }
   // 直连节点仍绑定原连接；只为已配置协议构造本轮执行描述，不写入或迁移用户配置。
-  const declarativeModel: GeneralModelConfig | undefined = generalModel ?? (isCccImage || isKlingImage && effectiveProfile
+  const declarativeModel: GeneralModelConfig | undefined = generalModel ?? (relayModel || isCccImage || isKlingImage && effectiveProfile
     || !params.workflowId && providerDefinition?.id === 'relayonapi' && effectiveProfile
     || (isMinimaxImage || usesMetasoImage) && effectiveProfile ? {
     id: modelName, modelId: modelName, name: selectedModel?.name ?? catalogModel?.name ?? modelName,
@@ -506,7 +517,7 @@ async function runImageBatch(
   const imageOutput = resolveConfiguredImageOutput(parameterCapability, params);
   const outputCapability = resolveImageOutputCapability(parameterCapability, imageOutput.imageOutputFormat);
   const klingContract = isKlingImage ? resolveKlingModelContract(modelName, effectiveProfile) : undefined;
-  const styleMasterUrl = characterWorkbench || standaloneCandidate || usesGoogleLayers || klingContract?.acceptsProjectStyleImage === false ? null : getProjectStyleMasterUrl();
+  const styleMasterUrl = characterWorkbench || standaloneCandidate || usesGoogleLayers || relay || klingContract?.acceptsProjectStyleImage === false ? null : getProjectStyleMasterUrl();
   // 先拒绝调用参数、连线及风格母图；@图片沿用原解析器，汇总后在上传/POST前再次校验。
   const textOnlyFormat = imageOutput.imageOutputFormat && parameterCapability?.textOnlyOutputFormats?.includes(imageOutput.imageOutputFormat);
   const hasAdditionalImage = textOnlyFormat && (styleMasterUrl
@@ -539,7 +550,7 @@ async function runImageBatch(
       provider: connectionId, executionProfile: effectiveProfile,
       imageReferenceRequestMode: generalModel.imageReferenceRequestMode, imageCapability: declaredCapability });
   }
-  if (configuredCapability && (generalModel || isMinimaxImage || isKlingImage || usesMetasoImage)) {
+  if (configuredCapability && (relay || generalModel || isMinimaxImage || isKlingImage || usesMetasoImage)) {
     ({ imageSize, aspectRatio } = resolveConfiguredImageParameters(configuredCapability,
       { imageSize: params.imageSize, aspectRatio: params.aspectRatio, imageQuality, imageBackground, count: inspectOnly ? configuredCapability.minBatchCount ?? 1 : requestedCount }));
   }
@@ -573,7 +584,7 @@ async function runImageBatch(
   const usesGoogleImageParts = !!customProtocol && modelProtocolUsesVariable(JSON.stringify(customProtocol.submit), 'googleImageParts');
   const usesCustomInlineReferences = !!customProtocol && modelProtocolUsesVariable(JSON.stringify(customProtocol.submit), 'inlineReferences');
   const usesImageDataUrls = !params.workflowId
-    && (provider === 'muse' || characterMidjourney || usesKlingProtocol || usesGoogleImageParts || usesCustomInlineReferences || usesAigcsiProtocol || usesRelayonProtocol || builtInContract?.kind === 'protocol' && builtInContract.referenceInput === 'data-url'
+    && (relay?.channel === 'grsai' || provider === 'muse' || characterMidjourney || usesKlingProtocol || usesGoogleImageParts || usesCustomInlineReferences || usesAigcsiProtocol || usesRelayonProtocol || builtInContract?.kind === 'protocol' && builtInContract.referenceInput === 'data-url'
       || imageReferenceRequestMode === 'generation-json-image-data-urls');
   const usesImageMultipart = !params.workflowId
     && usesStandardImageRequest
@@ -598,7 +609,7 @@ async function runImageBatch(
     : localMedia
     ? { prompt: localMedia.prompt, imageUrls: getMediaReferenceUrls(localMedia.references, 'image', 'local'), segments: undefined }
     : await resolvePromptWithImageRefs(rawPrompt, {
-      preferLocalImages: usesImageMultipart || usesCustomImageFiles || usesImageDataUrls || usesMetasoImage
+      preferLocalImages: !!relay || usesImageMultipart || usesCustomImageFiles || usesImageDataUrls || usesMetasoImage
         || usesVolcengineTos || referencesUseRequestFiles || providerDefinition?.id === 'toapis' || isLibapi || !!providerConfig?.imageHosting?.enabled,
       preserveBindings: usesKlingProtocol || usesMetasoImage, cameraSettings, signal, includeScriptImages: true,
     });
@@ -646,6 +657,10 @@ async function runImageBatch(
     imageLabel,
   );
   if (!params.workflowId) prompt = resolveDualFaceSheetPrompt(prompt, hasContentImages);
+  if (relay) {
+    prompt = 'Decompose the input into separate full-size PNG layers, background first, then transparent foregrounds in stacking order. '
+      + 'Preserve the original positions. Return individual images, not a collage.\n' + boundPrompt;
+  }
   if (usesMinimaxImageProtocol || usesMetasoImage) prompt = prompt.trim();
   let limit = usesMinimaxImageProtocol ? MINIMAX_IMAGE_PROMPT_LIMIT
     : usesMetasoImage ? METASO_IMAGE_PROMPT_LIMIT
@@ -736,7 +751,13 @@ async function runImageBatch(
   const aigcsiExecutionProfile = usesAigcsiProtocol ? aigcsiImageExecutionProfile(allImageUrls.length) : undefined;
   // 方舟固定接收 URL；历史模型的 Base64/multipart 偏好不能绕过专用 TOS 上传。
   // multipart 直接读取原始参考图，避免本地图片先上传图床再下载回来的额外网络依赖。
-  if (usesMetasoImage) {
+  if (relay?.channel === 'beatapi') {
+    const prepared = await prepareBeatApiReferences(allImageUrls.map((url) => ({
+      kind: 'image', url, origin: 'connection', role: 'reference',
+    })), providerConfig.apiKey, assertRelayCurrent, signal);
+    allImageUrls = prepared.map(({ url }) => url);
+    assertBeatapiImageReferences(relay.base, allImageUrls);
+  } else if (usesMetasoImage) {
     if (!prompt) throw new Error('提示词不能为空');
     assertMetasoConnection();
     allImageUrls = await resolveMetasoImageReferences(allImageUrls, prompt, signal);
@@ -763,7 +784,7 @@ async function runImageBatch(
     : provider === 'runninghub' || usesImageMultipart || (customFileProtocol && !usesImageDataUrls) ? allImageUrls
     : usesImageDataUrls || usesCustomImageFiles
     ? await resolveImageDataUrlArray(allImageUrls, signal, usesRelayonImageFiles ? RELAYON_FILE_IMAGE_BUDGET
-      : customFileProtocol || usesGoogleImageParts || usesCustomInlineReferences || characterWorkbench || referencesUseRequestFiles && usesCustomImageFiles ? IMAGE_GENERATION_DATA_URL_BUDGET : undefined)
+      : relay || customFileProtocol || usesGoogleImageParts || usesCustomInlineReferences || characterWorkbench || referencesUseRequestFiles && usesCustomImageFiles ? IMAGE_GENERATION_DATA_URL_BUDGET : undefined)
     : await resolveImageUrlArray(allImageUrls, connectionId, signal);
   if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
 
@@ -860,7 +881,7 @@ async function runImageBatch(
       ...(mediaDownloadAccess ? { mediaDownloadAccess } : {}) };
   }
 
-  const registeredAdapter = mediaProviderRegistry.getImageAdapter(provider);
+  const registeredAdapter = relay ? undefined : mediaProviderRegistry.getImageAdapter(provider);
   if (registeredAdapter) {
     return registeredAdapter.generateImage({
       params: { ...params, ...imageOutput, imageSize, aspectRatio, imageQuality, imageBackground },
@@ -913,6 +934,7 @@ async function runImageBatch(
         signal,
         beforeSubmit,
         ...(usesMetasoImage ? { assertConnectionCurrent: assertMetasoConnection } : {}),
+        ...(relay ? { assertConnectionCurrent: assertRelayCurrent } : {}),
         ...(outputsPerJob > 1 && !imageOutputCountRange ? { expectedImageOutputs: outputsPerJob } : {}),
         imageOutputCountRange,
         ...(usesRelayonProtocol ? { useRelayonImageApi: true } : {}),
@@ -928,7 +950,7 @@ async function runImageBatch(
       if (results.length === 0) throw new Error('图片生成返回结果为空');
       return {
         requestedCount,
-        ...(usesGoogleLayers ? { layeredImageOutput: true } : {}),
+        ...(usesGoogleLayers || relay ? { layeredImageOutput: true } : {}),
         ...(imageOutputCountRange ? { expectedOutputCount: results.length }
           : outputsPerJob > 1 ? { expectedOutputCount: outputsPerJob } : {}),
         results,

@@ -6,7 +6,7 @@ import type { BaseNodeData } from '../types';
 import type { BatchImageResult, ImageGenerationResult, ImageOutputParameters, MediaTaskReceipt } from '../types/aiTypes';
 import { pickImageOutputParameters } from './ai/imageOutputParameters';
 import type { MediaGenerationResult } from '../types/media';
-import { MAX_IMAGE_BATCH_COUNT } from '../types/aiTypes';
+import { MAX_IMAGE_BATCH_COUNT, MAX_IMAGE_LAYER_COUNT } from '../types/aiTypes';
 import { generateId } from '../store/store.utils';
 import { useAppStore } from '../store/useAppStore';
 import { persistMediaUrlToProjectData, type PersistedProjectMedia } from './fileService';
@@ -96,7 +96,11 @@ function emptyImageOutput(): Partial<BaseNodeData> {
 /**
  * 数量包含源节点：选择 4 时保留源节点，并在其右侧立即创建 3 个加载节点。
  */
-export function prepareImageBatchNodes({
+export function prepareImageBatchNodes(params: PrepareImageBatchParams): PreparedImageBatchNodes {
+  return prepareOutputNodes(params, MAX_IMAGE_BATCH_COUNT);
+}
+
+function prepareOutputNodes({
   commitHistory = true,
   nodeId,
   count,
@@ -104,13 +108,13 @@ export function prepareImageBatchNodes({
   existingNodeIds,
   batchGroupId: requestedGroupId,
   slotStride = 1,
-}: PrepareImageBatchParams): PreparedImageBatchNodes {
+}: PrepareImageBatchParams, limit: number): PreparedImageBatchNodes {
   const store = useAppStore.getState();
   const sourceNode = store.nodes.find((node) => node.id === nodeId) as Node<BaseNodeData> | undefined;
   if (!sourceNode) throw new Error('生成节点不存在');
   if (store.currentProjectId !== projectId) throw new Error('任务已被取消');
 
-  const requestedCount = Math.min(MAX_IMAGE_BATCH_COUNT, Math.max(1, Math.floor(count)));
+  const requestedCount = Math.min(limit, Math.max(1, Math.floor(count)));
   const batchGroupId = requestedGroupId || (existingNodeIds && sourceNode.data.batchGroupId) || `image-batch-${generateId()}`;
   const liveIds = new Set(store.nodes.map((node) => node.id));
   const nodeIds = Array.from({ length: requestedCount }, (_, index) => index === 0 ? nodeId
@@ -252,8 +256,9 @@ export async function applyImageBatchResults({
   });
   resolvedTargetNodeIds[0] = nodeId;
   if (resolvedTargetNodeIds.some((id) => !id)) {
-    resolvedTargetNodeIds = prepareImageBatchNodes({ nodeId, count: outputCount, projectId,
-      commitHistory, existingNodeIds: resolvedTargetNodeIds, ...(outputGroupId ? { batchGroupId: outputGroupId } : {}) }).nodeIds;
+    const limit = batch.layeredImageOutput ? MAX_IMAGE_LAYER_COUNT : MAX_IMAGE_BATCH_COUNT;
+    resolvedTargetNodeIds = prepareOutputNodes({ nodeId, count: outputCount, projectId,
+      commitHistory, existingNodeIds: resolvedTargetNodeIds, ...(outputGroupId ? { batchGroupId: outputGroupId } : {}) }, limit).nodeIds;
   }
   const reusable = new Map<number, PersistedProjectMedia>();
   const beforeSaving = useAppStore.getState();

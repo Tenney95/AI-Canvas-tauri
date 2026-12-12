@@ -5,6 +5,10 @@ import {
   generateComposerLayers, getComposerLayerConnections, saveComposerSourceToProject,
 } from '../../src/components/nodes/shared/image/composer/composerLayerGeneration';
 import { GOOGLE_MODEL_MANIFEST, GOOGLE_NANO_BANANA_3_LAYER_MODE } from '../../src/services/ai/providers/googleModelManifest';
+import { getProviderDefinition } from '../../src/services/ai/providerCatalogService';
+import { selectRegisteredImageLayers } from '../../src/components/nodes/shared/image/composer/registeredImageLayers';
+import { resolveNativeProtocolConnection } from '../../src/services/ai/nativeMedia/nativeProtocolConnection';
+import { relayLayerMode, relayLayerModel } from '../../src/services/ai/imageLayerModels';
 import { cancelProjectCanvasDerivations } from '../../src/services/canvasDerivationGuard';
 import * as files from '../../src/services/fileService';
 import * as core from '../../src/services/fs/core';
@@ -55,6 +59,134 @@ beforeEach(() => {
 });
 
 afterEach(() => useAppStore.setState(useAppStore.getInitialState(), true));
+
+const relays = [
+  ['apimart', 'gemini-nano-banana-3'],
+  ['beatapi', 'nano-banana-3'], ['beatapi', 'nano-banana-3-beta'],
+  ['toapis', 'gemini-nano-banana-3'], ['toapis', 'gemini-nano-banana-3-official'],
+  ['grsai', 'nano-banana-3'],
+] as const;
+
+function enableRelay(catalogId: string, ...ids: string[]) {
+  const def = getProviderDefinition(catalogId)!;
+  useAppStore.getState().saveProviderConfig(catalogId, {
+    name: def.name, catalogId, apiKey: 'local-fixture-key', baseUrl: def.defaultBaseUrl,
+    selectedModels: ids.map((id) => def.models?.find((item) => item.id === id)
+      ?? { id, name: id, category: 'image' as const, provider: catalogId }),
+  });
+}
+
+describe('中转站分层', () => {
+  it.each(relays)('%s %s 单图分层只提交一次，保留全部层序和来源', async (catalog, id) => {
+    vi.mocked(generation.executeGeneration).mockRestore();
+    enableRelay(catalog, id);
+    const base = source('base');
+    const input = catalog === 'grsai'
+      ? 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOQq7jDAAADnQFzajaX4QAAAABJRU5ErkJggg=='
+      : 'https://cdn.example.com/source.png';
+    base.data.imageUrl = input;
+    useAppStore.setState({ nodes: [base] });
+    const nonce = process.env.CANVAS_TEST_NONCE ?? crypto.randomUUID();
+    const filesOut = Array.from({ length: catalog === 'toapis' ? id.endsWith('official') ? 2 : 30 : 3 },
+      (_, index) => ({ url: 'https://cdn.example.com/' + nonce + '-' + index + '.png' }));
+    const sent: Record<string, unknown>[] = [];
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      if (init.method === 'POST') {
+        sent.push(JSON.parse(String(init.body)));
+        if (catalog === 'grsai') return Response.json({ status: 'succeeded', results: filesOut });
+        if (catalog === 'beatapi') return Response.json({ data: { id: nonce } });
+        if (catalog === 'apimart') return Response.json({ data: [{ task_id: nonce }] });
+        return Response.json({ id: nonce });
+      }
+      if (catalog === 'beatapi') return Response.json({ data: { status: 'succeeded', output: { media: filesOut } } });
+      if (catalog === 'apimart') return Response.json({ data: { status: 'completed', result: {
+        images: [{ url: filesOut.map(({ url }) => url) }],
+      } } });
+      return Response.json({ status: 'completed', result: { data: filesOut } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(files, 'persistMediaUrlToProjectData').mockImplementation(async (url) => ({
+      mediaUrl: url.replace('https://cdn.example.com/', 'asset://'), sourceUrl: url,
+    }));
+    const selected = getComposerLayerConnections(useAppStore.getState().config)[1];
+    const result = await generateComposerLayers({ ...request, source: input, connectionId: selected.id, instruction: nonce });
+    expect(sent).toHaveLength(1);
+    const reference = catalog === 'beatapi' || catalog === 'grsai' ? 'images' : 'image_urls';
+    expect(sent[0]).toMatchObject({ model: id, [reference]: [input], prompt: expect.stringContaining(nonce) });
+    if (catalog === 'beatapi') {
+      expect(sent[0]).toMatchObject({ layers: true, resolution: '2K' });
+      expect(sent[0]).not.toHaveProperty('aspect_ratio');
+    }
+    if (catalog === 'apimart') expect(sent[0]).toMatchObject({ layer_decomposition: true, resolution: '2K', n: 1 });
+    if (catalog === 'toapis') expect(sent[0]).toMatchObject(id.endsWith('official') ? { quality: '2K' }
+      : { task: 'layer', n: 1, metadata: { resolution: '2K' } });
+    if (catalog === 'grsai') expect(sent[0]).toMatchObject({ imageSize: '2K', replyType: 'json' });
+    expect(result).toEqual(filesOut.map(({ url }) => url.replace('https://cdn.example.com/', 'asset://')));
+    const nodes = useAppStore.getState().nodes;
+    expect(nodes[0].data.imageUrl).toBe(input);
+    const last = nodes.find(({ data }) => data.imageLayer?.index === filesOut.length - 1)!.data;
+    expect(selectRegisteredImageLayers(last, [...nodes].reverse())).toEqual(result);
+    const repeated = nodes.map(({ data }) => ({ data: data.imageLayer ? { ...data, imageUrl: result[0] } : data }));
+    expect(selectRegisteredImageLayers(last, repeated)).toEqual([]);
+    const modelId = last.model!.slice(catalog.length + 1);
+    const record = { category: 'image', providerConfigId: catalog, modelRef: last.model,
+      recovery: { kind: 'general-protocol', modelId } } as Parameters<typeof resolveNativeProtocolConnection>[0];
+    expect(resolveNativeProtocolConnection(record)?.model.executionProfile)
+      .toEqual(relayLayerModel(relayLayerMode(modelId)!).executionProfile);
+    expect(resolveNativeProtocolConnection({ ...record, providerConfigId: 'direct' })).toBeUndefined();
+    expect(resolveNativeProtocolConnection({ ...record, modelRef: catalog + '/' + id })).toBeUndefined();
+    if (process.env.CANVAS_TEST_NONCE) console.info('AC-2 relay', catalog, id, sent.length, result.length, result.at(-1));
+  }, 25000);
+
+  it.each([
+    ['单图', [{ url: 'https://cdn.example.com/flat.png' }]],
+    ['缺层', [{ url: 'https://cdn.example.com/a.png' }, {}, { url: 'https://cdn.example.com/b.png' }]],
+    ['重复地址', [{ url: 'https://cdn.example.com/a.png' }, { url: 'https://cdn.example.com/a.png' }]],
+  ] as const)('提示词分层返回%s时不伪造图层、不重发', async (_, data) => {
+    vi.mocked(generation.executeGeneration).mockRestore();
+    enableRelay('toapis', 'gemini-nano-banana-3-official');
+    const input = 'https://cdn.example.com/source.png';
+    const node = source('base');
+    node.data.imageUrl = input;
+    useAppStore.setState({ nodes: [node] });
+    const submit = vi.fn(async (_url: string, init: RequestInit) => init.method === 'POST'
+      ? Response.json({ id: 'single' })
+      : Response.json({ status: 'completed', result: { data } }));
+    vi.stubGlobal('fetch', submit);
+    const selected = getComposerLayerConnections(useAppStore.getState().config)[1];
+    await expect(generateComposerLayers({ ...request, source: input, connectionId: selected.id })).rejects.toThrow();
+    expect(submit.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
+    expect(useAppStore.getState().nodes.some(({ data }) => data.imageLayer)).toBe(false);
+    expect(useAppStore.getState().nodes[0].data.imageUrl).toBe(input);
+  });
+
+  it('按连接和精确型号列出六项，过滤未确认、停用、自定义和改址的型号', () => {
+    enableRelay('apimart', 'gemini-nano-banana-3', 'gemini-nano-banana-3-ext');
+    enableRelay('toapis', 'gemini-nano-banana-3', 'gemini-nano-banana-3-official');
+    enableRelay('beatapi', 'nano-banana-3', 'nano-banana-3-beta');
+    enableRelay('grsai', 'nano-banana-3');
+    enableRelay('replicate', 'google/nano-banana-3');
+    enableRelay('aigc-si', '香蕉3');
+    const settings = structuredClone(useAppStore.getState().config);
+    const options = getComposerLayerConnections(settings);
+    expect(options).toHaveLength(7);
+    expect(new Set(options.map(({ id }) => id)).size).toBe(7);
+    expect(JSON.stringify(options)).not.toContain('local-fixture-key');
+    settings.providers.toapis.catalogId = 'custom-openai';
+    settings.providers.apimart.baseUrl = 'https://other.invalid/v1';
+    settings.providers.grsai.selectedModels = [];
+    settings.providers.beatapi.visibleModelCategories = ['video'];
+    expect(getComposerLayerConnections(settings)).toEqual([{ id: 'direct', name: 'Studio' }]);
+  });
+
+  it.each(relays)('%s %s 限制分层分辨率，不能冒用 8K', async (catalog, id) => {
+    enableRelay(catalog, id);
+    const options = getComposerLayerConnections(useAppStore.getState().config);
+    expect(options).toHaveLength(2);
+    await expect(generateComposerLayers({ ...request, connectionId: options[1].id, imageSize: '8K' as '2K' })).rejects.toThrow();
+    expect(generation.executeGeneration).not.toHaveBeenCalled();
+  });
+});
 
 describe('多图编辑中的 Google 分层', () => {
   it('按连接列出可见的 Google 官方分层模型，不公开凭据或混入同名中转模型', () => {
