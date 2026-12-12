@@ -5,119 +5,106 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>AI Canvas — 本地优先的 AI 多模态创作画布</title>
 <meta name="description" content="AI Canvas 是基于 Tauri 2 + React 19 的本地优先桌面应用，把文本、图像、视频、音频、分镜、全景与 3D 导演台组织成可连接的画布节点，并配备可选择执行模式的对话式 Agent 与隔离 AI 应用。" />
-<meta name="theme-color" content="#05060f" />
+<meta name="theme-color" content="#f0f1f7" />
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
 <meta property="og:type" content="website" />
 <meta property="og:title" content="AI Canvas — 本地优先的 AI 多模态创作画布" />
 <meta property="og:description" content="从剧本、角色与参考图到分镜、预演与成片，用一张无限画布连接创作步骤。项目本地保存，可按需接入模型和工作流。" />
 <meta property="og:image" content="assets/screenshot.png" />
 <meta name="twitter:card" content="summary_large_image" />
+<link rel="preload" href="assets/mascots.webp" as="image" />
 <link rel="stylesheet" href="styles.css" />
+<script type="importmap">
+  { "imports": { "three": "./vendor/three/three.module.min.js" } }
+</script>
 </head>
-<body>
-
-<div class="bg-layer" aria-hidden="true">
-  <div class="bg-grid"></div>
-  <div class="bg-stars"></div>
-  <div class="glow glow-1"></div>
-  <div class="glow glow-2"></div>
-  <div class="glow glow-3"></div>
-  <div class="bg-noise"></div>
-</div>
-
+<body id="top">
+<svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+  <symbol id="arrow" viewBox="0 0 24 24">
+    <path d="M5 19 19 5M5 5h14v14" fill="none" stroke="currentColor" stroke-width="2" />
+  </symbol>
+  <symbol id="spark" viewBox="0 0 40 40">
+    <path fill="currentColor" fill-rule="evenodd" d="M18 2Q20-2 22 2Q25 15 38 18Q42 20 38 22Q25 25 22 38Q20 42 18 38Q15 25 2 22Q-2 20 2 18Q15 15 18 2M16 20a4 4 0 1 0 8 0a4 4 0 1 0-8 0"/>
+  </symbol>
+</svg>
 <a class="skip-link" href="#main">跳到主要内容</a>
-
-<header class="nav" id="nav">
-  <div class="nav-inner">
-    <a class="brand" href="#top" aria-label="AI Canvas 首页">
-      <img src="assets/icon.svg" alt="" width="30" height="30" />
-      <span>AI Canvas</span>
-    </a>
-
-    <nav class="nav-links" aria-label="主导航">
-      <a href="#canvas">画布</a>
-      <a href="#agent">对话 Agent</a>
-      <a href="#nodes">节点</a>
-      <a href="#local">本地优先</a>
-      <a href="manual.html">操作说明书</a>
-      <a href="#download">下载</a>
-    </nav>
-
-    <div class="nav-actions">
-      <a class="btn btn-ghost nav-gh" href="https://github.com/Tenney95/AI-Canvas-tauri" target="_blank" rel="noopener">
-        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8a8 8 0 0 0 5.47 7.59c.4.07.55-.17.55-.38l-.01-1.34c-2.23.48-2.7-1.07-2.7-1.07-.36-.93-.89-1.18-.89-1.18-.73-.5.05-.49.05-.49.81.06 1.23.83 1.23.83.72 1.23 1.89.87 2.35.67.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.03 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48l-.01 2.2c0 .21.15.46.55.38A8 8 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
-        <span>GitHub</span>
-      </a>
-      <a class="btn btn-primary" href="#download">下载</a>
-    </div>
-
-    <button class="nav-toggle" id="navToggle" aria-label="打开菜单" aria-expanded="false" aria-controls="mobileMenu">
-      <span></span><span></span>
+<header id="nav">
+  <a href="#top" class="brand" aria-label="AI Canvas 首页">
+    <svg aria-hidden="true"><use href="#spark"/></svg>AI Canvas
+  </a>
+  <div class="controls">
+    <button class="pill motion" id="motion" aria-label="页面动效" aria-pressed="true" title="暂停动效" hidden>
+      <svg width="26" height="18" viewBox="0 0 26 18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true">
+        <path d="M2 11C6 11 5 3 9 3s4 12 8 12 3-7 7-7"/>
+      </svg>
     </button>
-  </div>
-
-  <div class="mobile-menu" id="mobileMenu" hidden>
-    <a href="#canvas">画布</a>
-    <a href="#agent">对话 Agent</a>
-    <a href="#nodes">节点</a>
-    <a href="#local">本地优先</a>
-    <a href="manual.html">操作说明书</a>
-    <a href="#download">下载</a>
-    <a href="https://github.com/Tenney95/AI-Canvas-tauri" target="_blank" rel="noopener">GitHub ↗</a>
+    <a class="pill ink trial-link" href="#shotWrap"><svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg><span>在线试用</span><span class="dot"></span></a>
+    <button class="pill" id="navToggle" aria-controls="menu" aria-expanded="false">
+      <span>菜单</span><span class="pair" aria-hidden="true"></span>
+    </button>
+    <nav id="menu" aria-label="主导航" hidden>
+      <a href="#shotWrap">试用画布 <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
+      <a href="#canvas">创作工具 <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
+      <a href="#nodes">画布节点 <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
+      <a href="#agent">对话助手 <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
+      <a href="#director">3D 导演台 <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
+      <a href="#download">下载桌面版 <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
+      <a href="manual.html">操作说明书 <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
+      <a href="https://github.com/Tenney95/AI-Canvas-tauri" target="_blank" rel="noopener">GitHub <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
+    </nav>
   </div>
 </header>
 
 <main id="main">
-<span id="top"></span>
-
-<!-- ───────────────────────── HERO ───────────────────────── -->
-<section class="hero">
-  <div class="orbits" aria-hidden="true"><i></i><i></i><i></i></div>
-  <div class="wrap">
-    <a class="pill reveal" href="https://github.com/Tenney95/AI-Canvas-tauri/releases/latest" target="_blank" rel="noopener">
-      <span class="pill-tag" data-version>正式版</span>
-      <span>GitHub 发布<span class="pill-more">与下载</span></span>
-      <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="m6 3.5 4.5 4.5L6 12.5"/></svg>
-    </a>
-
-    <h1 class="hero-title reveal">
-      把整条创作链路<br />
-      <span class="grad">画在一张画布上</span>
-    </h1>
-
-    <p class="hero-sub reveal">
-      从剧本、角色参考图到分镜、预演和成片，把素材与步骤连在同一张无限画布上。
-      项目保存在本地，按需选择生成模型和工作流。
-    </p>
-
-    <div class="hero-cta reveal">
-      <a class="btn btn-primary btn-lg" href="https://github.com/Tenney95/AI-Canvas-tauri/releases/latest" target="_blank" rel="noopener" id="heroDownload">
-        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M8 1.5v9m0 0L4.5 7M8 10.5 11.5 7M2 13.5h12"/></svg>
-        <span id="heroDownloadLabel">下载 AI Canvas</span>
-      </a>
-      <a class="btn btn-ghost btn-lg" href="manual.html">看操作说明</a>
+  <section class="hero" aria-labelledby="headline">
+    <div class="crew" aria-hidden="true">
+      <i class="orb blue"></i><i class="orb dark"></i><i class="orb white"></i>
+      <i class="orb dark"></i><i class="orb blue"></i><i class="orb white"></i>
+      <i class="orb white"></i><i class="orb blue"></i><i class="orb dark"></i>
+      <i class="orb silver"></i><i class="orb silver"></i><i class="orb silver"></i>
     </div>
+    <div class="hero-copy">
+      <a class="release" href="https://github.com/Tenney95/AI-Canvas-tauri/releases/latest" target="_blank" rel="noopener">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8a8 8 0 0 0 5.47 7.59c.4.07.55-.17.55-.38l-.01-1.34c-2.23.48-2.7-1.07-2.7-1.07-.36-.93-.89-1.18-.89-1.18-.73-.5.05-.49.05-.49.81.06 1.23.83 1.23.83.72 1.23 1.89.87 2.35.67.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.03 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48l-.01 2.2c0 .21.15.46.55.38A8 8 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+        <span data-version>正式版</span><span class="divider"></span>GitHub 发布与下载 <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg>
+      </a>
+      <h1 id="headline">把整条创作链路<br />画在一张画布上</h1>
+      <p>从剧本、角色参考图到分镜、预演和成片，把素材与步骤连在同一张无限画布上。项目保存在本地，按需选择生成模型和工作流。</p>
+      <div class="actions">
+        <a class="pill primary" href="https://github.com/Tenney95/AI-Canvas-tauri/releases/latest" target="_blank" rel="noopener" id="heroDownload">
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M8 1.5v9m0 0L4.5 7M8 10.5 11.5 7M2 13.5h12"/></svg>
+          <span id="heroDownloadLabel">下载 AI Canvas</span>
+        </a>
+        <a class="pill glass" href="manual.html">看操作说明 <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+    </div>
+  </section>
 
-    <p class="hero-meta reveal"><span>正式安装包：Windows x64 · macOS Apple Silicon</span><i class="meta-sep">|</i><a href="#whats-new">查看源码版亮点 ↓</a></p>
-  </div>
-
-  <div class="shot-wrap reveal" id="shotWrap">
-    <div class="shot-glow" aria-hidden="true"></div>
+  <section class="trial reel-track" id="shotWrap" aria-labelledby="trial-title">
+    <div class="reel-pin">
+      <svg class="ribbon" viewBox="0 0 1440 850" preserveAspectRatio="none" aria-hidden="true">
+        <defs><linearGradient id="trail"><stop stop-color="#404ee9"/><stop offset="1" stop-color="#688bfd"/></linearGradient></defs>
+        <path pathLength="1" d="M-50 164C278 60 616 688 210 705C-32 716-45 106 409 89S794 560 1112 426S1444 508 1478 760"/>
+      </svg>
+      <div class="reel-copy">
+        <h2 id="trial-title">从一句对白，<br />到一组镜头。</h2>
+        <p>打开这张短剧画布，拖动角色卡，顺着连线看看剧本如何变成分镜。</p>
+      </div>
     <figure class="shot" id="shot">
       <div class="shot-bar">
         <button class="shot-exit" id="demoExit" hidden>返回截图</button>
       </div>
 
       <div class="shot-stage">
-        <img src="assets/screenshot.png" alt="AI Canvas 应用界面：深色无限画布上排布着文本、角色图像、视频与 Markdown 节点，并以连线组成生成链路" width="2130" height="1350" />
+        <img loading="lazy" src="assets/screenshot.png" alt="AI Canvas 应用界面：深色无限画布上排布着文本、角色图像、视频与 Markdown 节点，并以连线组成生成链路" width="2130" height="1350" />
 
-        <button class="try-btn" id="tryBtn">
+        <button class="try-btn" id="tryBtn" aria-label="在浏览器里试用，加载真实应用，含一份演示画布">
+          <span class="try-type" aria-hidden="true"><b>在线</b><b>试用</b></span>
           <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 4 13 8-13 8V4Z"/></svg>
-          <span>在浏览器里试用</span>
-          <em>加载真实应用，含一份演示画布</em>
+          <span class="try-hint">在浏览器里试用</span>
         </button>
 
-        <div class="try-loading" hidden>
+        <div class="try-loading" role="status" hidden>
           <span class="spinner" aria-hidden="true"></span>
           <span class="try-loading-text">正在加载应用…</span>
         </div>
@@ -128,495 +115,169 @@
         本机文件、凭据存储和 3D 导演台在浏览器里不可用。演示数据存在你自己的浏览器里。
       </p>
     </figure>
-  </div>
+    </div>
+  </section>
 
-  <div class="stack-strip reveal" aria-label="技术栈">
-    <span>Tauri 2</span><i></i>
-    <span>React 19</span><i></i>
-    <span>React Flow 12</span><i></i>
-    <span>TypeScript 6</span><i></i>
-    <span>Rust</span><i></i>
-    <span>Three.js</span><i></i>
-    <span>MCP</span>
-  </div>
-</section>
-
-<!-- ───────────────────────── STATS ───────────────────────── -->
-<section class="stats wrap">
-  <div class="stat reveal"><b data-count="13">13</b><span>类画布节点</span></div>
-  <div class="stat reveal"><b data-count="3">3</b><span>档 Agent 执行模式</span></div>
-  <div class="stat reveal"><b data-count="5">5</b><span>种生成后端</span></div>
-  <div class="stat reveal"><b>0</b><span>条 API Key 落库</span></div>
-</section>
-
-<!-- ───────────────────────── CANVAS ───────────────────────── -->
-<section id="canvas" class="section wrap">
-  <div class="sec-head">
-    <p class="eyebrow reveal">画布</p>
-    <h2 class="reveal">节点之间有连线，<br class="br-m" />创作才有上下文</h2>
-    <p class="lede reveal">
-      基于 React Flow 12 的无限画布：多选、吸附、对齐、分布、分组、复制粘贴与完整撤销重做。双击分组头部收起，同排右侧内容自动让位，展开恢复间距。
-      有依赖的节点按拓扑顺序执行，无依赖的并发跑完。
-    </p>
-  </div>
-
-  <div class="bento">
-    <article class="card card-wide card-showcase reveal">
-      <div class="card-body">
-        <span class="card-kicker">一张画布 · 整条链路</span>
-        <h3>选中即批量生成</h3>
-        <p>框选一批节点直接执行。存在连线依赖时按拓扑顺序推进，互不相干的节点并发跑，结果原地回填。</p>
-      </div>
-      <div class="card-visual" aria-hidden="true">
-        <img class="card-preview" src="assets/screenshot.png" alt="" width="2130" height="1350" loading="lazy" />
-        <div class="flowmap">
-          <svg viewBox="0 0 420 190" preserveAspectRatio="xMidYMid meet">
-            <defs>
-              <linearGradient id="wire" x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" class="wire-start"/><stop offset="100%" class="wire-end"/>
-              </linearGradient>
-            </defs>
-            <path class="wire" d="M96 52 C150 52 150 40 196 40" />
-            <path class="wire" d="M96 62 C150 62 150 95 196 95" />
-            <path class="wire" d="M96 72 C150 72 150 150 196 150" />
-            <path class="wire" d="M292 40 C330 40 330 95 344 95" />
-            <path class="wire" d="M292 95 C320 95 320 95 344 95" />
-            <path class="wire" d="M292 150 C330 150 330 100 344 100" />
-            <g class="nd"><rect x="20" y="44" width="76" height="36" rx="9"/><text x="58" y="67">提示词</text></g>
-            <g class="nd n-img"><rect x="196" y="22" width="96" height="36" rx="9"/><text x="244" y="45">图像</text></g>
-            <g class="nd n-vid"><rect x="196" y="77" width="96" height="36" rx="9"/><text x="244" y="100">视频</text></g>
-            <g class="nd n-aud"><rect x="196" y="132" width="96" height="36" rx="9"/><text x="244" y="155">音频</text></g>
-            <g class="nd n-out"><rect x="344" y="77" width="60" height="36" rx="9"/><text x="374" y="100">分镜</text></g>
-          </svg>
+  <section class="wrap tools" id="canvas" aria-labelledby="tools-title">
+    <div class="intro">
+      <h2 id="tools-title">创作工具</h2>
+      <p>让同一个角色，走进不同的镜头。</p>
+    </div>
+    <div class="gallery">
+      <a class="feature" href="manual.html#assets">
+        <div class="cover cast" aria-hidden="true">
+          <div class="photo"><i class="orb blue"></i></div>
+          <div class="photo"><i class="orb dark"></i></div>
+          <div class="photo"><i class="orb white"></i></div>
         </div>
-      </div>
-    </article>
-
-    <article class="card reveal">
-      <div class="card-body">
-        <div class="ico ico-a">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17V7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M3 13.5 8 9l4.5 4.5L16 11l5 4.5"/></svg>
-        </div>
-        <h3>画布笔记与绘图</h3>
-        <p>矩形、菱形、椭圆、箭头、直线、自由绘制、文本与图片笔记，可调线条、填充、粗糙度与层级——和普通节点共用同一套选择、吸附、分组与历史语义。</p>
-      </div>
-    </article>
-
-    <article class="card reveal">
-      <div class="card-body">
-        <h3>可回看的操作记录</h3>
-        <p>结构变更进入历史快照，多节点写入按批次提交。右上角浮层可回看整条时间线，随时撤销重做。</p>
-      </div>
-      <div class="card-visual">
-        <div class="scrub" aria-hidden="true">
-          <span class="sn done"></span><span class="sl"></span>
-          <span class="sn done"></span><span class="sl"></span>
-          <span class="sn now"></span><span class="sl dim"></span>
-          <span class="sn"></span><span class="sl dim"></span>
-          <span class="sn"></span>
-        </div>
-        <div class="scrub-legend" aria-hidden="true"><span>批次 12 · 新增 6 个节点</span><span class="undo">⌘Z</span></div>
-      </div>
-    </article>
-
-    <article class="card reveal">
-      <div class="card-body">
-        <h3>高级预设编排</h3>
-        <p>把生成步骤存成快捷指令，选择参考原图或上一步结果，按顺序或依赖并发执行；通过 JSON 复制、导出与导入，复用配好的流程。</p>
-      </div>
-      <div class="card-visual">
-        <ol class="steps" aria-hidden="true">
-          <li><span>1</span>写分镜提示词</li>
-          <li><span>2</span>逐格生成图像</li>
-          <li><span>3</span>图生视频并连线</li>
-        </ol>
-      </div>
-    </article>
-
-    <article class="card reveal">
-      <div class="card-body">
-        <div class="ico ico-a">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m0 0 4-4m-4 4-4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-        </div>
-        <h3>拖进来就能用</h3>
-        <p>系统剪贴板、文件拖放与资产面板都能把素材带进画布。资产库支持项目索引、外部文件夹、独立搜索与图片批量反推；创作资产可多选、打包迁移、查询使用位置，并为失效素材重新选择位置；确认缺失的记录可单独清理，保留磁盘文件。</p>
-      </div>
-      <div class="card-visual">
-        <div class="chips" aria-hidden="true">
-          <span class="chip">粘贴</span>
-          <span class="chip">拖放</span>
-          <span class="chip">资产库</span>
-          <span class="chip">搜索窗口</span>
-          <span class="chip">文件夹同步</span>
-        </div>
-      </div>
-    </article>
-  </div>
-</section>
-
-<!-- ───────────────────────── AGENT ───────────────────────── -->
-<section id="agent" class="section wrap">
-  <div class="sec-head">
-    <p class="eyebrow reveal">对话 Agent</p>
-    <h2 class="reveal">一个会用你画布的助手，<br class="br-m" />而不是一个会乱动的助手</h2>
-    <p class="lede reveal">
-      助手可以查询和修改画布、生成媒体、派出只读子智能体、读取你授权的文件并沉淀项目记忆。
-      每一类操作的权限边界，由本地 Policy Engine 固定，提示词改不动。
-    </p>
-  </div>
-
-  <div class="matrix reveal" role="table" aria-label="Agent 权限矩阵">
-    <div class="mx-row mx-head" role="row">
-      <div class="mx-cell mx-corner" role="columnheader">工具 effect</div>
-      <div class="mx-cell mx-mode" role="columnheader"><b>Plan</b><span>规划</span></div>
-      <div class="mx-cell mx-mode is-hl" role="columnheader"><b>B</b><span>协作</span></div>
-      <div class="mx-cell mx-mode" role="columnheader"><b>C</b><span>自主</span></div>
-    </div>
-
-    <div class="mx-row" role="row">
-      <div class="mx-cell mx-label" role="rowheader"><b>只读查询</b><code>read</code></div>
-      <div class="mx-cell" role="cell"><span class="v v-auto">自动</span></div>
-      <div class="mx-cell" role="cell"><span class="v v-auto">自动</span></div>
-      <div class="mx-cell" role="cell"><span class="v v-auto">自动</span></div>
-    </div>
-
-    <div class="mx-row mx-pivot" role="row">
-      <div class="mx-cell mx-label" role="rowheader"><b>画布写入</b><code>canvas_write</code></div>
-      <div class="mx-cell" role="cell"><span class="v v-deny">禁止</span></div>
-      <div class="mx-cell" role="cell"><span class="v v-ask">需确认</span></div>
-      <div class="mx-cell" role="cell"><span class="v v-auto">自动</span></div>
-    </div>
-
-    <div class="mx-row" role="row">
-      <div class="mx-cell mx-label" role="rowheader"><b>媒体生成</b><code>media_generation</code></div>
-      <div class="mx-cell" role="cell"><span class="v v-deny">禁止</span></div>
-      <div class="mx-cell" role="cell"><span class="v v-ask">需确认</span></div>
-      <div class="mx-cell" role="cell"><span class="v v-auto">自动</span></div>
-    </div>
-
-    <div class="mx-row" role="row">
-      <div class="mx-cell mx-label" role="rowheader"><b>文件写入</b><code>file_write</code></div>
-      <div class="mx-cell" role="cell"><span class="v v-deny">禁止</span></div>
-      <div class="mx-cell" role="cell"><span class="v v-ask">需确认</span></div>
-      <div class="mx-cell" role="cell"><span class="v v-auto">自动</span></div>
-    </div>
-
-    <div class="mx-row" role="row">
-      <div class="mx-cell mx-label" role="rowheader"><b>永久删除</b><code>permanent_delete</code></div>
-      <div class="mx-cell" role="cell"><span class="v v-deny">禁止</span></div>
-      <div class="mx-cell" role="cell"><span class="v v-ask">需确认</span></div>
-      <div class="mx-cell" role="cell"><span class="v v-auto">自动</span></div>
-    </div>
-
-    <div class="mx-row" role="row">
-      <div class="mx-cell mx-label" role="rowheader"><b>项目记忆</b><code>memory_write</code></div>
-      <div class="mx-cell" role="cell"><span class="v v-deny">禁止</span></div>
-      <div class="mx-cell" role="cell"><span class="v v-ask">需确认</span></div>
-      <div class="mx-cell" role="cell"><span class="v v-auto">自动</span></div>
-    </div>
-
-    <div class="mx-row" role="row">
-      <div class="mx-cell mx-label" role="rowheader"><b>厂商配置</b><code>config_write</code></div>
-      <div class="mx-cell" role="cell"><span class="v v-deny">禁止</span></div>
-      <div class="mx-cell" role="cell"><span class="v v-ask">需确认</span></div>
-      <div class="mx-cell" role="cell"><span class="v v-auto">自动</span></div>
-    </div>
-
-    <div class="mx-row" role="row">
-      <div class="mx-cell mx-label" role="rowheader"><b>资产写入</b><code>asset_write</code></div>
-      <div class="mx-cell" role="cell"><span class="v v-deny">禁止</span></div>
-      <div class="mx-cell" role="cell"><span class="v v-ask">需确认</span></div>
-      <div class="mx-cell" role="cell"><span class="v v-auto">自动</span></div>
-    </div>
-  </div>
-
-  <div class="mx-foot reveal">
-    <p><b>按任务选择执行模式。</b>Plan 只读；B 协作模式的写入与付费生成逐次确认；C 自主模式与 MCP 会话自动执行上表八类操作。需要你从选项中作答时，B / C / MCP 都会等待。画布写入仍须校验项目与版本，并进入撤销历史。</p>
-  </div>
-
-  <div class="split">
-    <div class="split-text reveal">
-      <h3>只读子智能体</h3>
-      <p>在助手里自定义领域角色，说明书可以来自 Skill，也可以直接写提示词。主任务按需并行派出子智能体，材料范围由你勾选，产出脱敏后回传主线程。</p>
-      <ul class="dots">
-        <li>隔离上下文与工具子集</li>
-        <li>任务组预算约束</li>
-        <li>内置只读「专家复核」角色</li>
-      </ul>
-    </div>
-    <div class="split-visual reveal">
-      <div class="timeline" aria-hidden="true">
-        <div class="tl-row"><span class="tl-dot"></span><span class="tl-tag tl-plan">规划</span><span class="tl-txt">拆解 3 个子任务</span></div>
-        <div class="tl-row"><span class="tl-dot"></span><span class="tl-tag tl-tool">工具</span><span class="tl-txt">query_canvas · 读取 24 个节点</span></div>
-        <div class="tl-row"><span class="tl-dot"></span><span class="tl-tag tl-sub">子智能体</span><span class="tl-txt">分镜复核 · 素材复用检查</span></div>
-        <div class="tl-row tl-wait"><span class="tl-dot"></span><span class="tl-tag tl-ask">审批</span><span class="tl-txt">生成 6 张图 · 等待确认</span></div>
-        <div class="tl-row"><span class="tl-dot"></span><span class="tl-tag tl-done">回答</span><span class="tl-txt">已交付到画布与对话</span></div>
-      </div>
-    </div>
-  </div>
-
-  <div class="split split-rev">
-    <div class="split-text reveal">
-      <h3>任务不会因为你切走就断</h3>
-      <p>切换会话后任务继续运行，任务中心汇总跨会话进度；时间线支持暂停、继续、停止、插话与重新规划。应用重启后，未完成任务恢复为暂停状态，绝不静默续跑。</p>
-      <ul class="dots">
-        <li>上下文占用可视，超预算自动压缩</li>
-        <li>项目记忆由 Agent 提议，按当前模式保存</li>
-        <li>B 模式的付费媒体请求逐次确认</li>
-      </ul>
-    </div>
-    <div class="split-visual reveal">
-      <div class="mcp-card">
-        <div class="mcp-head"><span class="live"></span> MCP 控制桥</div>
-        <p>让 Codex 等 MCP 客户端使用应用工具。默认关闭，可手动开启或显式配置自动开启；远程 HTTP 传输需先确认风险。</p>
-        <ul class="mono-list">
-          <li><span>传输</span> 本机 stdio / 明文 HTTP</li>
-          <li><span>端口</span> 可固定或由系统分配</li>
-          <li><span>令牌</span> 256 位随机值，可固定与轮换</li>
-          <li><span>执行</span> C 自主模式 · 用户选择仍等待</li>
-        </ul>
-      </div>
-    </div>
-  </div>
-</section>
-
-<!-- ───────────────────────── NODES ───────────────────────── -->
-<section id="nodes" class="section wrap">
-  <div class="sec-head">
-    <p class="eyebrow reveal">节点</p>
-    <h2 class="reveal">十三类节点，一套连线语义</h2>
-    <p class="lede reveal">图片、视频、音频三类参考媒体共用同一套连线与提示词引用规则，由统一的媒体 Provider 注册表分发到各家厂商适配器。</p>
-  </div>
-
-  <div class="node-canvas">
-    <div class="grid-nodes">
-      <article class="ncard reveal" data-c="1"><header class="nbar"><span class="nbar-dot"></span>文本<code>ai-text</code></header><p>流式生成、多轮内容、提示词预设、Skill、风格与 <code class="inl">@</code> 节点引用。</p></article>
-      <article class="ncard reveal" data-c="2"><header class="nbar"><span class="nbar-dot"></span>图像<code>ai-image</code></header><p>文生图、图生图、批量结果与生成历史；裁剪、扩图、标注、抠图、多图合成、机位工作台与宫格编辑；PNG / JPEG 无损压缩仅在变小时另建副本。</p></article>
-      <article class="ncard reveal" data-c="3"><header class="nbar"><span class="nbar-dot"></span>视频<code>ai-video</code></header><p>文生视频、图生视频、视频到视频，可配分辨率、帧率、时长、比例、参考音频与有声视频。</p></article>
-      <article class="ncard reveal" data-c="4"><header class="nbar"><span class="nbar-dot"></span>音频<code>ai-audio</code></header><p>音乐与语音生成、参考音色、上传、播放与结果管理。</p></article>
-      <article class="ncard reveal" data-c="1"><header class="nbar"><span class="nbar-dot"></span>逐帧动画<code>ai-animation</code></header><p>动作与帧数配置、Sprite Sheet 生成与预览。</p></article>
-      <article class="ncard reveal" data-c="2"><header class="nbar"><span class="nbar-dot"></span>分镜<code>ai-storyboard</code></header><p>自定义宫格、单格覆盖、素材拖入与画格提取。</p></article>
-      <article class="ncard reveal" data-c="3"><header class="nbar"><span class="nbar-dot"></span>360° 全景<code>ai-panorama</code></header><p>预览全景图像，并把当前视角截图生成新的图片节点。</p></article>
-      <article class="ncard reveal" data-c="4"><header class="nbar"><span class="nbar-dot"></span>3D 导演台<code>ai-director</code></header><p>独立窗口内完成场景摆位、机位预演与画面捕获，结果回写节点后可继续图生视频。</p></article>
-      <article class="ncard reveal" data-c="1"><header class="nbar"><span class="nbar-dot"></span>Markdown<code>ai-markdown</code></header><p>长文本、设定集与工作笔记直接留在画布上。</p></article>
-      <article class="ncard reveal" data-c="1"><header class="nbar"><span class="nbar-dot"></span>AI 应用<code>ai-app</code></header><p>由 Agent / MCP 创建，在隔离界面中只读绑定素材、运行动作，并显式保存自身状态与结果。</p></article>
-      <article class="ncard reveal" data-c="2"><header class="nbar"><span class="nbar-dot"></span>源文件<code>source-*</code></header><p>把本地素材登记进画布，作为生成链路的输入。</p></article>
-      <article class="ncard reveal" data-c="3"><header class="nbar"><span class="nbar-dot"></span>画布笔记<code>canvas-note</code></header><p>形状、箭头、自由绘制、文本与图片笔记。</p></article>
-      <article class="ncard reveal" data-c="4"><header class="nbar"><span class="nbar-dot"></span>分组<code>group</code></header><p>把节点收进分组一起移动；双击头部收起、双击文件夹展开，同排右侧内容随之让位。</p></article>
-    </div>
-  </div>
-</section>
-
-<!-- ───────────────────────── STUDIO ───────────────────────── -->
-<section class="section wrap">
-  <div class="sec-head">
-    <p class="eyebrow reveal">角色库与短剧</p>
-    <h2 class="reveal">从角色卡到成片，<br class="br-m" />都在同一个项目里</h2>
-    <p class="lede reveal">同一份角色、场景和道具参考可以贯穿剧本、分镜与生成。做好片段后，还能直接在项目里剪辑。</p>
-  </div>
-
-  <div class="duo">
-    <article class="dcard reveal">
-      <div class="ico ico-b" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/></svg></div>
-      <h3>跨项目角色库</h3>
-      <p>全局角色库保存角色卡、多张参考图与头像裁切；项目角色可以直接从画布节点捕获。角色可绑定声音、动作与多把同库武器，并通过创作资产包连同依赖资产和媒体迁移；项目与全局副本保持各自独立。</p>
-      <div class="avatars" aria-hidden="true">
-        <span class="av a1"></span><span class="av a2"></span><span class="av a3"></span><span class="av a4"></span><span class="av more">+12</span>
-      </div>
-    </article>
-    <article class="dcard reveal">
-      <div class="ico ico-a" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg></div>
-      <h3>短剧资产面板</h3>
-      <p>人物、场景、道具与武器集中管理，按名称或设定查找、排序和批量复制。本集角色／道具可先经 AI 提取为清单，再选择入库或绑定。场景与道具可保存不同角度或时段的参考图，写提示词时用 <code>@</code> 精确选择单图；资产包导入前可预览并选择条目。</p>
-      <div class="tagcloud" aria-hidden="true">
-        <span>@主角</span><span>@雪山</span><span>@客栈夜</span><span>@长刀</span><span>@旁白音色</span><span>@开场分镜</span>
-      </div>
-    </article>
-    <article class="dcard reveal">
-      <div class="ico ico-b" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m10 8 5 4-5 4V8ZM3 8h3m-3 8h3m12-8h3m-3 8h3"/></svg></div>
-      <h3>视频剪辑工作流</h3>
-      <p>时间轴支持滚轮缩放、横向平移、框选、吸附指示与三档轨道高度。文字与贴图可读取本机字体并按真实字体预览，主视频与叠加层在预览画布中直接移动、缩放和旋转。</p>
-      <div class="track" aria-hidden="true">
-        <div class="tr"><span class="tr-lb">V1</span><span class="clip c-v" style="width:52%"></span><span class="clip c-v" style="width:30%"></span></div>
-        <div class="tr"><span class="tr-lb">T1</span><span class="clip c-t" style="width:22%;margin-left:12%"></span><span class="clip c-t" style="width:18%"></span></div>
-        <div class="tr"><span class="tr-lb">A1</span><span class="clip c-a" style="width:78%"></span></div>
-        <div class="playhead"></div>
-      </div>
-      <p class="dcard-foot">导出到本地 MP4，或作为新节点回到画布。</p>
-    </article>
-  </div>
-</section>
-
-<!-- ───────────────────────── LOCAL FIRST ───────────────────────── -->
-<section id="local" class="section wrap">
-  <div class="sec-head">
-    <p class="eyebrow reveal">本地优先</p>
-    <h2 class="reveal">素材在你的硬盘上，<br class="br-m" />密钥由原生凭据存储管理</h2>
-    <p class="lede reveal">不用注册 AI Canvas 账号，也没有强制云同步。项目素材保存在本机；选择云端模型生成时，该次请求的提示词和参考素材会发给所选服务。</p>
-  </div>
-
-  <div class="boundary reveal">
-    <div class="bd-layer">
-      <div class="bd-head"><span class="bd-tag bd-tag-r">Renderer</span><h3>React 前端</h3></div>
-      <p>画布、节点、对话与所有界面。它是最容易被提示词、模型输出、网页和文件内容影响的一层，因此拿到的东西最少。</p>
-      <div class="bd-has">
-        <span class="has">画布数据</span><span class="has">grantId</span><span class="has">显示名</span><span class="has">受限内容片段</span>
-      </div>
-    </div>
-
-    <div class="bd-gate">
-      <div class="bd-gate-line"><span>Tauri command · <code>path_policy.rs</code> 校验调用方窗口与真实路径</span></div>
-      <div class="bd-blocked">
-        <span class="blk">✕ 凭据目录直读</span>
-        <span class="blk">✕ 文件授权路径</span>
-        <span class="blk">✕ 任意路径读写</span>
-      </div>
-    </div>
-
-    <div class="bd-layer bd-rust">
-      <div class="bd-head"><span class="bd-tag bd-tag-u">Rust</span><h3>本地进程</h3></div>
-      <p>凭据文件由 Rust 独占，文件系统、媒体访问与通用路径命令都拒绝直读凭据目录。模型调用所需密钥经专用桥接读取，不写入普通配置、IndexedDB、消息或日志。</p>
-      <div class="bd-has">
-        <span class="has">凭据存储</span><span class="has">路径策略</span><span class="has">下载校验</span><span class="has">MCP 令牌</span>
-      </div>
-    </div>
-
-    <div class="bd-gate">
-      <div class="bd-gate-line"><span>项目数据目录 · IndexedDB</span></div>
-    </div>
-
-    <div class="bd-layer bd-disk">
-      <div class="bd-head"><span class="bd-tag bd-tag-d">你的磁盘</span><h3>没有账号，没有强制云同步</h3></div>
-      <p>媒体文件落在项目数据目录；项目、配置、会话、Agent 任务、资产索引、角色与项目记忆存在 IndexedDB。整个项目可打包成单个 <code>.aicanvas</code> 归档换台机器继续做。</p>
-    </div>
-  </div>
-
-  <div class="grid-3 grid-3-tight">
-    <article class="mini reveal">
-      <h4>多种生成后端</h4>
-      <p>连接 MiniMax 官方 H3 与语音、多厂商 GPT Image 2.6、万象 MJ 四候选，以及其他云端、自定义接口、ComfyUI 工作流和 Dreamina；模型参数按真实渠道提供，兼容的用户选择继续保留。本地 ONNX 可用于超分、抠图和角色方向图。</p>
-    </article>
-    <article class="mini reveal">
-      <h4>可校验的按需运行时</h4>
-      <p>3D 导演台首次使用时下载固定版本资源，经 SHA-256、版本、协议、路径、文件数与体积校验后才安装，之后可离线打开。</p>
-    </article>
-    <article class="mini reveal">
-      <h4>桌面原生体验</h4>
-      <p>自定义标题栏、深色与低饱和马卡龙浅色主题、多种画布背景、全局快捷键、文件定位、指定应用打开与桌面自动更新；存储健康提供占用核对、清理确认与未引用文件定位。</p>
-    </article>
-  </div>
-</section>
-
-<!-- ───────────────────────── SOURCE PREVIEW ───────────────────────── -->
-<section id="whats-new" class="section wrap">
-  <div class="sec-head">
-    <p class="eyebrow reveal">源码与使用说明 · v0.11.23</p>
-    <h2 class="reveal">网页图片拖进画布</h2>
-    <p class="lede reveal">这里介绍 v0.11.23 源码中的功能。可下载的 Windows x64 与 macOS Apple Silicon 安装包以 <a href="https://github.com/Tenney95/AI-Canvas-tauri/releases/latest">GitHub Releases</a> 为准。</p>
-  </div>
-  <div class="grid-3 grid-3-tight">
-    <article class="mini reveal">
-      <h4>从浏览器拖入图片</h4>
-      <p>将支持的网页图片拖到 Windows 桌面版主画布空白处，即可创建图片节点。</p>
-    </article>
-    <article class="mini reveal">
-      <h4>移动和恢复项目媒体</h4>
-      <p>新结构项目的图片可在分组间移动。删除后撤销可恢复进入回收站的生成图。</p>
-    </article>
-    <article class="mini reveal">
-      <h4>新增模型和共享目录</h4>
-      <p>CCC 与 Amam 扩充了媒体模型目录。ComfyUI 可复用外部模型目录。<a href="manual.html#updates-0-11-23">查看该版操作说明</a>。</p>
-    </article>
-  </div>
-</section>
-
-<!-- ───────────────────────── DOWNLOAD ───────────────────────── -->
-<section id="download" class="section wrap">
-  <div class="dl-panel reveal">
-    <div class="dl-glow" aria-hidden="true"></div>
-    <img class="dl-icon" src="assets/icon.svg" alt="" width="72" height="72" />
-    <h2>开始使用 AI Canvas</h2>
-    <p class="lede">最新正式安装包：<strong data-version>以 GitHub Releases 为准</strong>。请选择与你的系统和芯片匹配的版本。</p>
-
-    <div class="dl-grid">
-      <a class="dl-card" data-os="mac" href="https://github.com/Tenney95/AI-Canvas-tauri/releases/latest" target="_blank" rel="noopener">
-        <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor" aria-hidden="true"><path d="M16.4 12.8c0-2.4 2-3.6 2.1-3.6-1.1-1.7-2.9-1.9-3.5-1.9-1.5-.2-2.9.9-3.6.9-.8 0-1.9-.9-3.1-.8-1.6 0-3 .9-3.8 2.4-1.7 2.8-.4 7 1.2 9.3.8 1.1 1.7 2.4 3 2.3 1.2 0 1.7-.8 3.1-.8s1.9.8 3.1.7c1.3 0 2.1-1.1 2.9-2.3.9-1.3 1.3-2.6 1.3-2.7-.1 0-2.6-1-2.7-3.5ZM14 5.6c.7-.8 1.1-1.9 1-3-1 0-2.2.6-2.9 1.5-.6.7-1.2 1.9-1 3 1.1.1 2.2-.6 2.9-1.5Z"/></svg>
-        <b>macOS</b>
-        <span>Apple Silicon<br /><code>.dmg</code></span>
+        <div class="caption">角色设定 · 参考图</div>
+        <h3>角色与素材库 <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></h3>
+        <p>把角色设定和参考图存进角色库，下一集继续用。</p>
       </a>
-      <a class="dl-card" data-os="mac-intel" href="https://github.com/Tenney95/AI-Canvas-tauri/releases" target="_blank" rel="noopener">
-        <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor" aria-hidden="true"><path d="M16.4 12.8c0-2.4 2-3.6 2.1-3.6-1.1-1.7-2.9-1.9-3.5-1.9-1.5-.2-2.9.9-3.6.9-.8 0-1.9-.9-3.1-.8-1.6 0-3 .9-3.8 2.4-1.7 2.8-.4 7 1.2 9.3.8 1.1 1.7 2.4 3 2.3 1.2 0 1.7-.8 3.1-.8s1.9.8 3.1.7c1.3 0 2.1-1.1 2.9-2.3.9-1.3 1.3-2.6 1.3-2.7-.1 0-2.6-1-2.7-3.5ZM14 5.6c.7-.8 1.1-1.9 1-3-1 0-2.2.6-2.9 1.5-.6.7-1.2 1.9-1 3 1.1.1 2.2-.6 2.9-1.5Z"/></svg>
-        <b>macOS</b>
-        <span>Intel · 历史版本<br /><code>x64.dmg</code></span>
-      </a>
-      <a class="dl-card" data-os="win" href="https://github.com/Tenney95/AI-Canvas-tauri/releases/latest" target="_blank" rel="noopener">
-        <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor" aria-hidden="true"><path d="M3 5.8 10.2 4.8v6.7H3V5.8Zm0 12.4 7.2 1v-6.6H3v5.6Zm8.3 1.2L21 20.6v-9.1h-9.7v7.9Zm0-15.1v7.9H21V3.4l-9.7 1Z"/></svg>
-        <b>Windows</b>
-        <span>x64<br /><code>.exe</code> / <code>.msi</code></span>
-      </a>
-      <a class="dl-card" data-os="linux" href="https://github.com/Tenney95/AI-Canvas-tauri/releases" target="_blank" rel="noopener">
-        <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor" aria-hidden="true"><path d="M12 2c2.4 0 3.6 1.8 3.6 4.3 0 1.6.3 2.5 1.1 3.7 1 1.6 2.3 3.3 2.3 5.6 0 1.4-.5 2.5-1.4 3.2.2.8-.2 1.6-1 2-1.3.7-3 .3-3.6-.5h-2c-.6.8-2.3 1.2-3.6.5-.8-.4-1.2-1.2-1-2-.9-.7-1.4-1.8-1.4-3.2 0-2.3 1.3-4 2.3-5.6.8-1.2 1.1-2.1 1.1-3.7C8.4 3.8 9.6 2 12 2Zm-1.6 4.5c-.4 0-.7.4-.7 1s.3 1 .7 1 .7-.4.7-1-.3-1-.7-1Zm3.2 0c-.4 0-.7.4-.7 1s.3 1 .7 1 .7-.4.7-1-.3-1-.7-1ZM12 9.4c-.9 0-1.7.4-2.2.9.5.6 1.3 1 2.2 1s1.7-.4 2.2-1c-.5-.5-1.3-.9-2.2-.9Z"/></svg>
-        <b>Linux</b>
-        <span>新版本暂不打包<br />查看历史安装包</span>
+      <a class="feature" href="manual.html#video-parameters">
+        <div class="cover film" aria-hidden="true">
+          <div class="frames">
+            <div></div><div></div><div></div>
+          </div>
+          <span class="timecode">00:00:01:24</span>
+        </div>
+        <div class="caption">首尾帧 · 运镜</div>
+        <h3>视频生成 <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></h3>
+        <p>指定首尾帧，写下运镜方式，试拍两个画面之间的动作。</p>
       </a>
     </div>
+  </section>
 
-    <p class="dl-note">
-      无 AVX／AVX2 的旧款 Windows CPU 请选择名称含 <code>Legacy</code> 的安装包。当前 macOS 安装包仅支持 Apple Silicon；Intel Mac 和 Linux 请查看历史版本。
-    </p>
-
-    <div class="dl-links">
-      <a href="https://github.com/Tenney95/AI-Canvas-tauri/releases" target="_blank" rel="noopener">全部版本 ↗</a>
-      <a href="https://github.com/Tenney95/AI-Canvas-tauri#快速开始" target="_blank" rel="noopener">从源码构建 ↗</a>
-      <a href="https://github.com/Tenney95/AI-Canvas-tauri/issues" target="_blank" rel="noopener">反馈问题 ↗</a>
+  <section class="nodes" id="nodes" aria-labelledby="nodes-title">
+    <div class="wrap nodes-head">
+      <h2 id="nodes-title">画布节点<span>13</span></h2>
+      <div class="node-controls">
+        <button type="button" aria-controls="node-list" aria-label="上一组节点" disabled><svg viewBox="0 0 24 24"><path d="M4 12h16m-8-8 8 8-8 8"/></svg></button>
+        <button type="button" aria-controls="node-list" aria-label="下一组节点"><svg viewBox="0 0 24 24"><path d="M4 12h16m-8-8 8 8-8 8"/></svg></button>
+      </div>
     </div>
-  </div>
-</section>
+    <div id="node-list" class="node-list">
+        <a class="node-card" href="manual.html#media">
+          <div class="node-art" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M8 16v-5h48v5M32 11v43m-10 0h20"/></svg></div>
+          <h3>文本<svg aria-hidden="true" class="arrow"><use href="#arrow"/></svg></h3>
+          <p>引用画布素材，续写剧本与对白。</p>
+        </a>
+        <a class="node-card" href="manual.html#image-quality-background">
+          <div class="node-art" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M8 12h48v40H8ZM8 44l14-15 14 13 9-9 11 10M43 21a4 4 0 1 0 .1 0"/></svg></div>
+          <h3>图像<svg aria-hidden="true" class="arrow"><use href="#arrow"/></svg></h3>
+          <p>从提示词或参考图生成画面。</p>
+        </a>
+        <a class="node-card" href="manual.html#video-parameters">
+          <div class="node-art" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M6 15h36v34H6ZM42 25l16-8v30l-16-8ZM19 25l11 7-11 7Z"/></svg></div>
+          <h3>视频<svg aria-hidden="true" class="arrow"><use href="#arrow"/></svg></h3>
+          <p>指定首尾帧，让镜头动起来。</p>
+        </a>
+        <a class="node-card" href="manual.html#audio-fullscreen">
+          <div class="node-art" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M6 27v10m9-18v26m9-35v44m9-31v18m9-27v36m9-29v22m8-15v8"/></svg></div>
+          <h3>音频<svg aria-hidden="true" class="arrow"><use href="#arrow"/></svg></h3>
+          <p>选好音色，生成配音或音乐。</p>
+        </a>
+        <a class="node-card" href="manual.html#media">
+          <div class="node-art" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M31 7h26v30H31ZM22 16v30h26M13 25v30h26M7 32v29h25"/></svg></div>
+          <h3>逐帧动画<svg aria-hidden="true" class="arrow"><use href="#arrow"/></svg></h3>
+          <p>设定动作和帧数，预览连续动作。</p>
+        </a>
+        <a class="node-card" href="manual.html#shotlist-grid">
+          <div class="node-art" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M7 11h20v17H7ZM35 11h22v17H35ZM7 36h20v17H7ZM35 36h22v17H35Z"/></svg></div>
+          <h3>分镜<svg aria-hidden="true" class="arrow"><use href="#arrow"/></svg></h3>
+          <p>把素材排进宫格，提取单个镜头。</p>
+        </a>
+        <a class="node-card" href="manual.html#media">
+          <div class="node-art" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M32 6a26 26 0 1 0 .1 0M32 6c-19 0-19 52 0 52s19-52 0-52ZM8 22q24 9 48 0M8 42q24-9 48 0"/></svg></div>
+          <h3>360° 全景<svg aria-hidden="true" class="arrow"><use href="#arrow"/></svg></h3>
+          <p>转动视角，把取景画面存成图片。</p>
+        </a>
+        <a class="node-card" href="manual.html#director-runtime">
+          <div class="node-art" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M32 5 56 18v28L32 59 8 46V18ZM8 18l24 14 24-14M32 32v27M20 12l24 13"/></svg></div>
+          <h3>3D 导演台<svg aria-hidden="true" class="arrow"><use href="#arrow"/></svg></h3>
+          <p>摆好角色和机位，拍下参考画面。</p>
+        </a>
+        <a class="node-card" href="manual.html#updates-0-11-17">
+          <div class="node-art" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M5 14h54v36H5Zm9 25V25l8 9 8-9v14m14-14v14m-6-6 6 6 6-6"/></svg></div>
+          <h3>Markdown<svg aria-hidden="true" class="arrow"><use href="#arrow"/></svg></h3>
+          <p>在画布上整理角色设定和长文。</p>
+        </a>
+        <a class="node-card" href="manual.html#ai-app">
+          <div class="node-art" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M30 5q2 25 25 26-23 2-25 26Q28 33 5 31 28 30 30 5ZM51 4v12m-6-6h12m-7 34v14m-7-7h14"/></svg></div>
+          <h3>AI 应用<svg aria-hidden="true" class="arrow"><use href="#arrow"/></svg></h3>
+          <p>让助手为画布制作专用小工具。</p>
+        </a>
+        <a class="node-card" href="manual.html#media">
+          <div class="node-art" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M12 6h25l15 15v37H12ZM37 6v15h15M22 33h20M22 44h14"/></svg></div>
+          <h3>源文件<svg aria-hidden="true" class="arrow"><use href="#arrow"/></svg></h3>
+          <p>拖入本地文件，连到多个节点复用。</p>
+        </a>
+        <a class="node-card" href="manual.html#canvas">
+          <div class="node-art" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M9 55l4-15L46 7l11 11-33 33ZM13 40l11 11M39 14l11 11M34 55h23"/></svg></div>
+          <h3>画布笔记<svg aria-hidden="true" class="arrow"><use href="#arrow"/></svg></h3>
+          <p>用箭头、手绘和文字标注画面。</p>
+        </a>
+        <a class="node-card" href="manual.html#canvas-storage-0-11-2">
+          <div class="node-art" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M6 13h20l6 7h26v32H6ZM6 28h52"/></svg></div>
+          <h3>分组<svg aria-hidden="true" class="arrow"><use href="#arrow"/></svg></h3>
+          <p>成组移动节点，双击折叠或展开。</p>
+        </a>
+    </div>
+  </section>
 
+  <section id="agent" aria-labelledby="agent-title">
+    <canvas aria-hidden="true"></canvas>
+    <div class="section-copy">
+      <h2 id="agent-title">对话助手</h2>
+      <p>选中剧本，让助手按场景拆分镜头、整理角色清单。先看计划，再决定哪些步骤交给它执行。</p>
+      <a class="pill glass" href="manual.html#assistant">了解助手 <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
+    </div>
+  </section>
+
+  <div class="flight-intro wrap" aria-hidden="true">把镜头推进画布，<br />走进故事里。</div>
+  <section id="director" aria-labelledby="director-title">
+    <div class="stage">
+      <div class="monitor" aria-hidden="true">
+        <div class="screen"></div>
+        <img class="astronaut" loading="lazy" src="assets/astronaut.webp" width="1254" height="1254" alt="" />
+      </div>
+      <canvas class="shards" aria-hidden="true"></canvas>
+      <div class="flight-type" aria-hidden="true">
+        <span>翻过剧本的第一页</span><span>让想象</span><span>飞出画布</span>
+      </div>
+      <div class="flight-end">
+        <h2>下一幕，<br />你来导演。</h2>
+        <a class="pill primary" href="#download">下载 AI Canvas <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+      <div class="section-copy">
+        <h2 id="director-title">3D 导演台</h2>
+        <p>摆好角色，移动摄影机。把取景框里的画面送回画布，用作下一镜的参考图。</p>
+        <a class="pill ink" href="manual.html#director">查看操作说明 <svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap download" id="download" aria-labelledby="download-title">
+    <div>
+      <h2 id="download-title">下载 AI Canvas</h2>
+      <p>桌面版 <span data-version>以 GitHub Releases 为准</span></p>
+    </div>
+    <div class="platforms">
+      <a data-os="win" href="https://github.com/Tenney95/AI-Canvas-tauri/releases/latest" target="_blank" rel="noopener">Windows <span>x64</span><svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
+      <a data-os="mac" href="https://github.com/Tenney95/AI-Canvas-tauri/releases/latest" target="_blank" rel="noopener">macOS <span>Apple Silicon</span><svg class="arrow" aria-hidden="true"><use href="#arrow"/></svg></a>
+      <p>旧款 Windows 处理器请选择 Legacy 安装包。<a data-os="mac-intel" href="https://github.com/Tenney95/AI-Canvas-tauri/releases" target="_blank" rel="noopener">Intel Mac</a> 和 <a data-os="linux" href="https://github.com/Tenney95/AI-Canvas-tauri/releases" target="_blank" rel="noopener">Linux</a> 可查看历史版本。</p>
+    </div>
+  </section>
 </main>
-
-<footer class="footer">
-  <div class="wrap footer-inner">
-    <div class="foot-brand">
-      <img src="assets/icon.svg" alt="" width="28" height="28" />
-      <div>
-        <b>AI Canvas</b>
-        <p>本地优先的 AI 多模态创作画布</p>
-      </div>
-    </div>
-
-    <div class="foot-cols">
-      <div>
-        <h5>产品</h5>
-        <a href="#canvas">画布</a>
-        <a href="#agent">对话 Agent</a>
-        <a href="#nodes">节点</a>
-        <a href="#download">下载</a>
-      </div>
-      <div>
-        <h5>文档</h5>
-        <a href="https://github.com/Tenney95/AI-Canvas-tauri#readme" target="_blank" rel="noopener">README</a>
-        <a href="manual.html">操作说明书</a>
-        <a href="https://github.com/Tenney95/AI-Canvas-tauri/tree/master/doc" target="_blank" rel="noopener">架构与开发</a>
-        <a href="https://github.com/Tenney95/AI-Canvas-tauri/tree/master/doc/adr" target="_blank" rel="noopener">ADR</a>
-      </div>
-      <div>
-        <h5>社区</h5>
-        <a href="https://github.com/Tenney95/AI-Canvas-tauri" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://github.com/Tenney95/AI-Canvas-tauri/issues" target="_blank" rel="noopener">Issues</a>
-        <a href="https://github.com/Tenney95/AI-Canvas-tauri/releases" target="_blank" rel="noopener">Releases</a>
-        <span class="foot-plain">QQ 群 873354155</span>
-      </div>
-    </div>
-  </div>
-
-  <div class="wrap foot-bottom">
-    <p>© <span id="year">2026</span> AI Canvas · 采用 Source-Available License，非 OSI 开源许可</p>
-    <p class="foot-credit">Built with Tauri 2 · React 19 · Rust</p>
-  </div>
+<footer class="wrap">
+  <span>© <span id="year"></span> AI Canvas</span>
+  <a href="manual.html">操作说明</a>
+  <a href="https://github.com/Tenney95/AI-Canvas-tauri" target="_blank" rel="noopener">GitHub</a>
+  <a href="https://github.com/Tenney95/AI-Canvas-tauri/issues" target="_blank" rel="noopener">反馈问题</a>
+  <a href="#top">回到顶部 ↑</a>
 </footer>
-
 <script src="script.js"></script>
+<script src="motion.js"></script>
 <script src="demo/demo.js"></script>
 </body>
 </html>
