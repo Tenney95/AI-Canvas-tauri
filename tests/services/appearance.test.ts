@@ -54,6 +54,29 @@ describe('appearance themes', () => {
     }
   });
 
+  it('updates the edge animation switch independently of the static highlight and system palette', () => {
+    const root = { dataset: {}, setAttribute: vi.fn(), style: { setProperty: vi.fn(), removeProperty: vi.fn() } } as unknown as HTMLElement;
+    vi.stubGlobal('document', { documentElement: root });
+    vi.stubGlobal('window', { matchMedia: () => ({ matches: true }) });
+    try {
+      const theme = normalizeAppearanceTheme({ id: 'standard-dark', mode: 'system',
+        edge: { flowColor: '#2678ab', selectedColor: '#3654a6', animationEnabled: false } });
+      applyAppearanceTheme(theme);
+      expect(root.dataset.edgeAnimation).toBe('off');
+      expect(root.style.setProperty).toHaveBeenCalledWith('--appearance-edge-selected', '#3654a6');
+      expect(root.style.setProperty).toHaveBeenCalledWith('--appearance-edge-flow', '#2678ab');
+      applyAppearanceTheme({ ...theme, edge: { ...theme.edge, animationEnabled: true } });
+      expect(root.dataset.edgeAnimation).toBe('on');
+      applyAppearanceTheme({ ...theme, motion: { ...theme.motion, enabled: false },
+        edge: { ...theme.edge, animationEnabled: true } });
+      expect(root.dataset.edgeAnimation).toBe('off');
+      applyAppearanceTheme({ ...theme, edge: { ...theme.edge, flowColor: 'transparent', animationEnabled: true } });
+      expect(root.dataset.edgeAnimation).toBe('off');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps custom input backgrounds when the system palette changes', () => {
     let light = false;
     vi.stubGlobal('window', { matchMedia: () => ({ matches: light }) });

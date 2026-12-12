@@ -116,6 +116,8 @@ export function useCanvasViewportInteraction({
     if (!canvasRoot || !Number.isFinite(zoom) || zoom <= 0) return;
     const previousZoom = latestCanvasZoomRef.current;
     latestCanvasZoomRef.current = zoom;
+    // Forced toggle is idempotent, including when a zoomed canvas is already mounted.
+    canvasRoot.toggleAttribute('data-canvas-zoomed-in', zoom > 1);
     const gooeyCompensation = Math.min(1, 1 / zoom);
     const clampedScreenScale = Math.min(
       NODE_TOOLBAR_MAX_SCREEN_SCALE,

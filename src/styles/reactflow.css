@@ -58,6 +58,13 @@
   transition: stroke var(--transition-base), stroke-width var(--transition-base);
 }
 
+/* Match CanvasEdgeStrokeLayer without shrinking the transparent interaction path. */
+[data-canvas-zoomed-in] .react-flow__edge-path {
+  vector-effect: non-scaling-stroke;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 /* Selected Edge Highlight */
 .react-flow__edge.selected .react-flow__edge-path {
   stroke: var(--appearance-edge-selected, var(--brand)) !important;
@@ -67,33 +74,47 @@
   fill: var(--appearance-edge-selected, var(--brand)) !important;
 }
 
-/* 归一化描边保留流动反馈，避免每条高亮边创建巨幅离屏 mask。 */
-.selected-node-edge-flow {
-  fill: none;
-  pointer-events: none;
-  stroke: var(--appearance-edge-flow, var(--brand-pale));
-  stroke-width: 2.25;
-  vector-effect: non-scaling-stroke;
-  stroke-dasharray: 8 92;
-  stroke-linecap: round;
-  animation: canvas-edge-flow 1600ms linear infinite;
+/* 节点关联线始终着色，直接选中连线时仍由上方规则加粗。 */
+.react-flow__edge-selected-node-flow {
+  --appearance-edge-color: var(--appearance-edge-selected, var(--brand));
 }
 
-[data-theme='light'] .selected-node-edge-flow {
-  stroke: color-mix(in srgb, var(--brand) 82%, black);
+/* 一组只驱动一次 dashoffset；各色带共享相位和路径，无需离屏遮罩。 */
+.selected-node-edge-flow-group {
+  --flow-color: var(--appearance-edge-flow, var(--brand-pale));
+  --flow-accent: rgb(var(--tw-cyan-400));
+  --flow-head: color-mix(in oklab, var(--flow-color) 14%, var(--flow-accent));
+  fill: none;
+  stroke: var(--flow-head);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+  animation: canvas-edge-flow 1900ms linear infinite;
+}
+
+/* 浅色主题的 cyan-400 用于深色文字，cyan-500 才是浅水青。 */
+[data-theme='light'] .selected-node-edge-flow-group {
+  --flow-accent: rgb(var(--tw-cyan-500));
+}
+
+.selected-node-edge-flow {
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.selected-node-edge-flow:nth-child(-n + 3) {
+  stroke: var(--flow-color);
 }
 
 @keyframes canvas-edge-flow {
   to { stroke-dashoffset: -100; }
 }
 
-/* 交互期间暂停装饰；基础线和连接关系始终保留。 */
-.canvas-interacting .selected-node-edge-flow-group {
+/* 关闭装饰时保留关联底线和命中路径。 */
+.canvas-interacting .selected-node-edge-flow-group,
+[data-edge-animation='off'] .selected-node-edge-flow-group,
+[data-appearance-motion='reduced'] .selected-node-edge-flow-group {
   display: none;
-}
-
-.canvas-interacting .selected-node-edge-flow {
-  animation-play-state: paused;
 }
 
 /* 平移/缩放经过长曲线时无需命中透明宽描边，也不应触发悬停剪刀。
@@ -114,7 +135,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .selected-node-edge-flow {
+  .selected-node-edge-flow-group {
     display: none;
   }
 }

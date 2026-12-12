@@ -15,13 +15,18 @@ export function resolveAppearanceTheme(theme: AppearanceTheme): AppearanceTheme 
   const normalized = normalizeAppearanceTheme(theme);
   if (normalized.mode === 'system' && (normalized.id === 'standard-dark' || normalized.id === 'standard-light')) {
     const systemTheme = getBuiltinAppearanceTheme(`standard-${resolveAppearanceMode('system')}`);
-    const originalUi = getBuiltinAppearanceTheme(normalized.id).ui;
+    const { ui: originalUi, edge: originalEdge } = getBuiltinAppearanceTheme(normalized.id);
+    const edge = { ...systemTheme.edge, animationEnabled: normalized.edge.animationEnabled };
+    for (const key of ['selectedColor', 'flowColor'] as const) {
+      if (normalized.edge[key] !== originalEdge[key]) edge[key] = normalized.edge[key];
+    }
     const customUi: Partial<Pick<AppearanceTheme['ui'], 'card' | 'hover' | 'border'>> = {};
     for (const key of ['card', 'hover', 'border'] as const) {
       if (normalized.ui[key] !== originalUi[key]) customUi[key] = normalized.ui[key];
     }
     return {
       ...systemTheme,
+      edge,
       ui: { ...systemTheme.ui, ...customUi, button: normalized.ui.button, surfaceImage: normalized.ui.surfaceImage, canvasPanels: normalized.ui.canvasPanels,
         inputBackground: normalized.ui.inputBackground,
         glassOpacity: normalized.ui.glassOpacity, glassBlur: normalized.ui.glassBlur },
@@ -312,6 +317,9 @@ export function applyAppearanceTheme(theme: AppearanceTheme | null | undefined):
   root.setAttribute('data-appearance-id', theme.id);
   root.dataset.appearanceCanvas = resolvedTheme.canvas.kind;
   root.dataset.appearanceMotion = resolvedTheme.motion.enabled ? 'enabled' : 'reduced';
+  // 系统模式可能替换整套配色，仍遵从当前预设的减少动效偏好。
+  root.dataset.edgeAnimation = theme.motion.enabled && edge.animationEnabled !== false && !isTransparentColor(edge.flowColor)
+    ? 'on' : 'off';
 
   // 内置悬停底色是常用表面中与辅助文字对比度最低的一档。
   const stock = getBuiltinAppearanceTheme(`standard-${mode}`).ui;

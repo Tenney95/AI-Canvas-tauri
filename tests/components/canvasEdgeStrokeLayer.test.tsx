@@ -259,6 +259,61 @@ describe('viewport Canvas edge strokes', () => {
     expect(layer.canvas.dataset.edgeRasterCount).toBe('2');
   });
 
+  it('caps ordinary and selected screen widths only above 100% and restores the original scale', () => {
+    const f = fixture([edge(), edge('selected', undefined, true)]);
+    f.render(); flushFrames();
+    for (const [zoom, normalWidth, selectedWidth] of [
+      [0.5, 0.75, 1], [1, 1.5, 2], [1.01, 1.5, 2], [2.14, 1.5, 2], [5, 1.5, 2], [1, 1.5, 2], [0.5, 0.75, 1],
+    ]) {
+      f.strokes.length = 0;
+      f.move(0, 0, zoom);
+      expect(f.strokes).toHaveLength(2);
+      expect(f.strokes[0].width * zoom).toBeCloseTo(normalWidth);
+      expect(f.strokes[1].width * zoom).toBeCloseTo(selectedWidth);
+      expect(f.strokes[1].color).toBe('rgb(200, 100, 255)');
+    }
+    expect(f.view.getComputedStyle).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses the committed zoom with custom translucent strokes and fractional DPR', () => {
+    const f = fixture();
+    f.view.devicePixelRatio = 1.5;
+    f.view.getComputedStyle.mockReturnValue({ stroke: 'rgba(60, 70, 80, 0.5)', strokeWidth: '3.5', opacity: '0.4' });
+    f.viewport.style.transform = 'matrix(2.14,0,0,2.14,0,0)';
+    f.render(); flushFrames();
+    expect(f.ctx.lineWidth * 2.14).toBeCloseTo(3.5);
+    expect(f.ctx.globalAlpha).toBe(0.4);
+    expect(f.ctx.strokeStyle).toBe('rgba(60, 70, 80, 0.5)');
+    expect(f.ctx.lineCap).toBe('round');
+    expect(f.ctx.lineJoin).toBe('round');
+    f.move(0, 0, 1);
+    expect(f.ctx.lineCap).toBe('butt');
+    expect(f.ctx.lineJoin).toBe('miter');
+    expect(f.ctx.lineWidth).toBe(3.5);
+  });
+
+  it('repaints the full incident edge even without animation, without making it selected', () => {
+    const original = edge();
+    const other = edge('other');
+    const related = { ...original, edge: { ...original.edge, type: 'selected-node-flow',
+      data: { selectedNodeFlowAnimated: false } } };
+    const f = fixture([original, other]);
+    f.render(); flushFrames();
+    f.move(0, 0, 2.14);
+    const path = f.strokes.at(-2)!.path;
+    f.render([related, other]); flushFrames();
+    expect(f.strokes.at(-2)).toMatchObject({ color: 'rgb(200, 100, 255)', path });
+    expect(f.strokes.at(-2)!.width * 2.14).toBeCloseTo(1.5);
+    expect(f.strokes.at(-1)!.color).toBe('rgb(60, 70, 80)');
+    f.render([{ ...related, edge: { ...related.edge, selected: true } }, other]); flushFrames();
+    expect(f.strokes.at(-2)!.width * 2.14).toBeCloseTo(2);
+    f.render([related, other]); flushFrames();
+    f.render([original, other]); flushFrames();
+    expect(f.strokes.at(-2)!.color).toBe('rgb(60, 70, 80)');
+    expect(f.strokes.at(-2)!.path).toBe(path);
+    expect(f.view.getComputedStyle).toHaveBeenCalledTimes(2);
+  });
+
   it('sets paint state only on style changes without reordering strokes', () => {
     const layer = fixture([edge('one'), edge('two'), edge('selected', undefined, true), edge('three')]);
     layer.render(); flushFrames();

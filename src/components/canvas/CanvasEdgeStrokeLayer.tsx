@@ -46,7 +46,7 @@ function containsClip(outer: CanvasEdgeClipRect, inner: CanvasEdgeClipRect): boo
 
 function sameStroke(a: CanvasSharedEdgeModel, b: CanvasSharedEdgeModel): boolean {
   return a === b || (a.path === b.path && a.edge.id === b.edge.id
-    && a.edge.selected === b.edge.selected && a.edge.style === b.edge.style);
+    && a.edge.type === b.edge.type && a.edge.selected === b.edge.selected && a.edge.style === b.edge.style);
 }
 
 /**
@@ -82,7 +82,7 @@ export default memo(function CanvasEdgeStrokeLayer({ models, store, zIndex, onUn
     let frame: number | null = null;
     let disposed = false;
     let failed = false;
-    let styles: [StrokeStyle, StrokeStyle] | null = null;
+    let styles: { normal: StrokeStyle; selected: StrokeStyle; related: StrokeStyle; miterMargin: number } | null = null;
     let media: MediaQueryList | undefined;
     let { width: observedWidth, height: observedHeight } = store.getState();
     let clipBounds: CanvasEdgeClipRect | undefined;
@@ -130,8 +130,14 @@ export default memo(function CanvasEdgeStrokeLayer({ models, store, zIndex, onUn
         canvas.style.width = `${cssWidth}px`;
         canvas.style.height = `${cssHeight}px`;
         canvas.style.transform = `matrix(${1 / zoom},0,0,${1 / zoom},${-(x + gutter) / zoom},${-(y + gutter) / zoom})`;
-        styles ??= [readStyle(normal), readStyle(selected)];
-        const miterMargin = Math.max(...styles.map((style) => Number.isFinite(style.width) ? style.width * 2 : 0));
+        if (!styles) {
+          const base = readStyle(normal);
+          const active = readStyle(selected);
+          // Node selection changes only the color. Reserve the wider stroke for a directly selected edge.
+          const miterMargin = Math.max(...[base, active].map((style) => Number.isFinite(style.width) ? style.width * 2 : 0));
+          styles = { normal: base, selected: active, related: { ...base, color: active.color }, miterMargin };
+        }
+        const { miterMargin } = styles;
         const visible = { left: -x / zoom, top: -y / zoom,
           right: (width - x) / zoom, bottom: (height - y) / zoom };
         const guard = (gutter + 16) / zoom + miterMargin;
@@ -154,8 +160,10 @@ export default memo(function CanvasEdgeStrokeLayer({ models, store, zIndex, onUn
         const scaleX = pixelWidth / cssWidth;
         const scaleY = pixelHeight / cssHeight;
         ctx.setTransform(zoom * scaleX, 0, 0, zoom * scaleY, (x + gutter) * scaleX, (y + gutter) * scaleY);
-        ctx.lineCap = 'butt';
-        ctx.lineJoin = 'miter';
+        // Keep world geometry and hit paths intact. Above 100%, match SVG's non-scaling stroke.
+        const strokeScale = 1 / Math.max(1, zoom);
+        ctx.lineCap = zoom > 1 ? 'round' : 'butt';
+        ctx.lineJoin = zoom > 1 ? 'round' : 'miter';
         ctx.miterLimit = 4;
         let drawn = 0;
         let culled = 0;
@@ -168,7 +176,8 @@ export default memo(function CanvasEdgeStrokeLayer({ models, store, zIndex, onUn
             cached = { source, clipper: createCanvasEdgeClipper(source), clipVersion: -1, path: null, fallback: false };
             paths.set(model.edge.id, cached);
           }
-          const style = styles[model.edge.selected ? 1 : 0];
+          const style = model.edge.selected ? styles.selected
+            : model.edge.type === 'selected-node-flow' ? styles.related : styles.normal;
           if (!style.color || style.color === 'none' || !(style.width > 0) || style.opacity === 0) continue;
           if (cached.clipVersion !== clipVersion) {
             const clipped = cached.clipper?.clip(clipBounds, 0.5 / clipScale) ?? null;
@@ -184,7 +193,7 @@ export default memo(function CanvasEdgeStrokeLayer({ models, store, zIndex, onUn
           if (cached.fallback) fallbacks++;
           if (style !== appliedStyle) {
             ctx.strokeStyle = style.color;
-            ctx.lineWidth = style.width;
+            ctx.lineWidth = style.width * strokeScale;
             ctx.globalAlpha = Number.isFinite(style.opacity) ? style.opacity : 1;
             appliedStyle = style;
           }

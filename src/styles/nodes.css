@@ -151,6 +151,12 @@
   padding: 0 4px;
 }
 
+/* Separate floating titles and IDs from crossing edges without changing the node bounds. */
+[data-canvas-zoomed-in] .node-label {
+  background-color: color-mix(in srgb, var(--appearance-node-header, var(--theme-card)) 94%, transparent);
+  border-radius: min(6px, var(--appearance-node-radius, 12px));
+}
+
 .node-label-icon {
   flex-shrink: 0;
   color: var(--appearance-node-text, var(--theme-text));

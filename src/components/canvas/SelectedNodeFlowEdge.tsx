@@ -19,6 +19,14 @@ import { t } from '../../i18n';
 const SMOOTHSTEP_TYPE = 'smoothstep';
 const FLOW_EFFECT_MARGIN = 256;
 
+// 嵌套短描边共用一个波头，沿实际弧长渐变；折返或直角处也不会按屏幕坐标切断。
+// 每层依次为归一化长度、屏幕线宽、叠加透明度。
+const FLOW_BANDS = [
+  [22, 1.9, 0.16], [19, 2.05, 0.22], [16, 2.2, 0.3],
+  [13, 2.35, 0.12], [10.5, 2.5, 0.16], [8, 2.65, 0.2],
+  [6, 2.8, 0.26], [4, 3, 0.34], [2, 3.25, 0.5], [0.6, 3.6, 0.85],
+] as const;
+
 /** Only mounted edges with visible endpoints retain hover state and timers. */
 export const CanvasEdgeHover = memo(function CanvasEdgeHover({
   id,
@@ -184,7 +192,10 @@ export const CanvasEdgeVisual = memo(function CanvasEdgeVisual({
       {interactive && type === 'selected-node-flow' && !performanceMode
         && data?.selectedNodeFlowAnimated !== false && canAnimateCanvasEdgeFlow(effectWidth, effectHeight) && (
         <g className="selected-node-edge-flow-group" aria-hidden="true">
-          <path className="selected-node-edge-flow" d={edgePath} pathLength={100} />
+          {FLOW_BANDS.map(([length, width, opacity]) => (
+            <path key={length} className="selected-node-edge-flow" d={edgePath} pathLength={100}
+              strokeDasharray={`0 ${100 - length} ${length} 0`} strokeWidth={width} strokeOpacity={opacity} />
+          ))}
         </g>
       )}
     </>

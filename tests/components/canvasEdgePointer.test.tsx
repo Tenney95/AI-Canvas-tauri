@@ -140,6 +140,28 @@ describe('canvas edge pointer scheduling', () => {
     expect(resolve).toHaveBeenCalledTimes(2);
   });
 
+  it('follows the actual edge path with a tapered, non-interactive flow and a single hit target', () => {
+    const d = 'M10 20L10 90Q10 100 20 100L150 100';
+    const tree = CanvasEdgeVisual({ ...edgeProps, type: 'selected-node-flow', baseStroke: false,
+      path: [d, 20, 30, 10, 10], performanceMode: false, onDelete });
+    const flow = elements(tree, 'g').find((g) => g.props.className === 'selected-node-edge-flow-group');
+    expect(flow?.props['aria-hidden']).toBe('true');
+    const bands = elements(flow, 'path');
+    expect(bands.length).toBeGreaterThan(2);
+    expect(bands.every(({ props }) => props.d === d && props.pathLength === 100)).toBe(true);
+    expect(Number(bands[0].props.strokeOpacity)).toBeLessThan(Number(bands.at(-1)!.props.strokeOpacity));
+    expect(elements(tree, 'path').filter(({ props }) => props.className === 'react-flow__edge-interaction')).toHaveLength(1);
+    expect(elements(tree, 'mask')).toHaveLength(0);
+  });
+
+  it.each([
+    { performanceMode: true }, { data: { selectedNodeFlowAnimated: false } }, { targetY: 36_000 },
+  ])('keeps the base edge when flow is suppressed by %o', (overrides) => {
+    const tree = CanvasEdgeVisual({ ...edgeProps, type: 'selected-node-flow', performanceMode: false, onDelete, ...overrides });
+    expect(elements(tree, 'base-edge')).toHaveLength(1);
+    expect(elements(tree, 'g')).toHaveLength(0);
+  });
+
   it('keeps only the transparent hit path when Canvas owns the shared geometry', () => {
     const tree = CanvasEdgeVisual({ ...edgeProps, baseStroke: false, interactive: true,
       path: ['M10 20L30 40', 20, 30, 10, 10], performanceMode: false, onDelete });
