@@ -31,7 +31,7 @@ export function validateNativeVideoImageReference(reference: NativeVideoImageRef
 /** 原生端以不跟随链接的只读句柄检查大小与 SHA-256，结果仅保留本轮内存。 */
 export async function readNativeVideoImageReference(projectId: string, reference: NativeVideoImageReference): Promise<Uint8Array> {
   validateNativeVideoImageReference(reference);
-  const raw = await invoke<number[]>('read_native_project_media', { projectId, reference: {
+  const raw = await invoke<ArrayBuffer | number[]>('read_native_project_media', { projectId, binary: true, reference: {
     relativePath: reference.relativePath, sha256: reference.sha256, bytes: reference.bytes, mimeType: reference.mimeType,
   } });
   const bytes = new Uint8Array(raw);

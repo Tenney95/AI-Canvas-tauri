@@ -1,4 +1,5 @@
 /** 新项目归档的读取、内容转换和导出快照构造。 */
+import { readArchiveInBackground } from './archiveReadClient';
 import { PROJECT_ARCHIVE_ASSETS_DIRECTORY } from '../../utils/projectArchivePaths';
 import type { ProjectExchangeMedia, ProjectExchangeObject, ProjectExchangeState } from '../../types/projectExchange';
 import type { ProjectArchiveBusinessV4, ProjectArchiveChatMediaV4, ProjectArchivePayloadV4, ProjectArchiveHistoryV4, ValidatedProjectArchiveV4,
@@ -14,7 +15,7 @@ import { readProjectArchiveContents } from './projectImportService';
 import { portableArchiveChat, sanitizeLegacyArchiveProject } from './projectArchiveValidation';
 import { buildProjectExchangeBundleV2, createProjectExchangeRevisionV2, parseProjectExchangeBundleV2 } from './projectExchangeV2Format';
 import { adaptSnapshotV1ToV2, deriveLegacyExchangeIdentity } from './projectExchangeV2Domain';
-import { buildProjectExchangeSnapshotV2, projectArchivePayloadFromSnapshotV2, readProjectArchiveV4,
+import { buildProjectExchangeSnapshotV2, projectArchivePayloadFromSnapshotV2,
   readProjectArchiveV4Files, serializeProjectArchiveV4 } from './projectArchiveV4';
 import { sha256BytesHex } from '../mediaDataUrl';
 import { buildProjectFolderName } from '../fileService';
@@ -168,7 +169,7 @@ function localFileReferences(value: unknown, rootRef: string, assets: ProjectMod
 /** 旧包先由原接收器验证，原 canonical1 修订不改字节，只追加确定性迁移修订。 */
 export async function readProjectModelArchive(texts: Record<string, string>, assets: ArchiveAssetDigest[]): Promise<ValidatedProjectArchiveV4> {
   const version = (JSON.parse(texts['manifest.json'] ?? 'null') as { formatVersion?: unknown } | null)?.formatVersion;
-  if (version === 4) return readProjectArchiveV4(texts, assets);
+  if (version === 4) return readArchiveInBackground(texts, assets);
   const legacy = await readProjectArchiveContents({ texts, assets });
   const records = legacy.records.map((record) => sanitizeLegacyArchiveProject(localFileReferences(record, '',
     assets.map((asset) => ({ ...asset, rootRef: '' }))) as typeof record));
@@ -250,7 +251,7 @@ export async function readProjectModelArchive(texts: Record<string, string>, ass
     ...(conversations.length || memories.length ? { history: { payload: { conversations, messages, memories }, workbenchTargets: targets,
       ...(scopes.length ? { scopes } : {}) } } : {}) };
   const entries = await serializeProjectArchiveV4(payload, { packageId: exchange.packageId, exportedAt: legacy.manifest.exportedAt }, assets);
-  return readProjectArchiveV4(Object.fromEntries(entries.map((entry) => [entry.path, entry.content])), assets);
+  return readArchiveInBackground(Object.fromEntries(entries.map((entry) => [entry.path, entry.content])), assets);
 }
 
 function mapGraph(value: unknown, project: (id: string) => string): unknown {

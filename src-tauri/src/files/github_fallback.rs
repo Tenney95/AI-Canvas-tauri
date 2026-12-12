@@ -125,6 +125,8 @@ mod tests {
             let deadline = std::time::Instant::now() + Duration::from_secs(3);
             loop {
                 if let Ok((mut stream, _)) = listener.accept() {
+                    // macOS 可能继承监听端的非阻塞模式。仅轮询 accept，读取请求沿用原超时。
+                    stream.set_nonblocking(false).unwrap();
                     stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
                     let mut request = [0_u8; 4096];
                     let _ = stream.read(&mut request).unwrap();

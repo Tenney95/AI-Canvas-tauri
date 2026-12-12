@@ -1,0 +1,7 @@
+{
+  "identifier": "file-job-control",
+  "description": "File task control for the local main window only.",
+  "local": true,
+  "windows": ["main"],
+  "permissions": ["allow-file-job-control"]
+}

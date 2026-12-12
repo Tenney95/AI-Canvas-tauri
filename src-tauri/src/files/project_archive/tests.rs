@@ -1071,3 +1071,50 @@ fn omits_root_thumbnail_cache_but_preserves_nested_user_directory() {
     assert_eq!(stats.count, 2);
     assert_eq!(stats.bytes, 12);
 }
+
+#[test]
+fn cancelled_after_archive_verification_does_not_replace_previous_export() {
+    let fixture = Fixture::new();
+    let root = fixture.0.clone();
+    let output = root.join("existing.aicanvas");
+    fs::write(&output, b"previous").unwrap();
+    // 模拟最后一次授权核验完成后，准备落盘前收到取消。
+    let job = crate::file_job::Job::new("pack", Box::new(move || {
+        crate::file_job::checkpoint(0, 0)?;
+        Ok(root.clone())
+    }));
+    job.start().unwrap();
+    let pending = job.clone();
+    let receipt = ArchivePublicationReceipt {
+        operation_id: "cancel-verified".into(), publication_ref: "a".repeat(64),
+        output_path: output.to_str().unwrap().into(), result: None,
+    };
+    let result = job.execute(|| pack_archive_with_publication(
+        vec![ProjectArchiveTextEntry { path: "manifest.json".into(), content: "{}".into() }],
+        None, output.clone(), Some(vec![]), MAX_ARCHIVE_ENTRIES,
+        Some(ArchivePublicationPlan {
+            directory: fixture.0.clone(), receipt,
+            recheck: Some(Box::new(move || pending.change("cancel"))),
+        }), &HashMap::new(),
+    ));
+    assert!(matches!(result, Err(ref message) if message.contains("已取消")));
+    assert_eq!(fs::read(output).unwrap(), b"previous");
+    assert!(!publication_path(&fixture.0, "cancel-verified", "published").exists());
+    assert!(fs::read_dir(&fixture.0).unwrap().all(|item| {
+        !item.unwrap().path().extension().is_some_and(|ext| ext == "part")
+    }));
+}
+
+#[test]
+fn stream_archive_asset_rejects_short_long_and_failed_writes() {
+    let data = vec![42u8; 1024 * 1024 + 17];
+    let mut buf = Vec::new();
+    let mut out = Vec::new();
+    let len = data.len() as u64;
+    let digest = stream_archive_asset(&data[..], &mut out, len, &mut buf).unwrap();
+    assert_eq!(digest, format!("{:x}", Sha256::digest(&data)));
+    assert_eq!(out, data);
+    assert!(stream_archive_asset(&data[..], std::io::sink(), len - 1, &mut buf).is_err());
+    assert!(stream_archive_asset(&data[..], std::io::sink(), len + 1, &mut buf).is_err());
+    assert!(stream_archive_asset(&data[..], &mut [0u8; 3][..], len, &mut buf).is_err());
+}

@@ -1,3 +1,4 @@
+import { readArchiveInBackground } from './archiveReadClient';
 import { materializeNativeArchiveAssetMetadata } from './nativeArchiveAssetMetadata';
 /** 新项目包新副本导入；未完成的操作保留原暂存与 journal。 */
 import { invoke } from '@tauri-apps/api/core';
@@ -8,7 +9,7 @@ import { sha256BytesHex } from '../mediaDataUrl';
 import { projectModelSourceToken } from '../projectModelComparisonMaterial';
 import { importProjectModelArchiveHistory, materializeProjectModelArchiveBusiness, readProjectModelArchive } from './projectModelArchiveService';
 import { createBoundProjectModelArchiveImportPort } from './projectModelArchiveNativePort';
-import { readProjectArchiveV4, serializeProjectArchiveV4 } from './projectArchiveV4';
+import { serializeProjectArchiveV4 } from './projectArchiveV4';
 import { buildProjectExchangeBundleV2, createProjectExchangeRevisionV2 } from './projectExchangeV2Format';
 import { assertNativeArchiveHistoryCommitted, commitNativeArchiveHistory } from '../indexedDb/nativeArchiveHistoryCommit';
 import { advanceNativeProjectImport, commitNativeProjectImport, isNativeProjectId, NATIVE_PENDING_IMPORT_PHASES, openNativeProjectDatabase,
@@ -181,7 +182,7 @@ async function importSource(sourceValue: ValidatedProjectArchiveV4, originalDire
   onOperation?: (id: string) => void): Promise<ProjectImportResult> {
   options.signal?.throwIfAborted();
   const entries = await serializeProjectArchiveV4(sourceValue.payload, sourceValue.manifest, sourceValue.assets);
-  let source = await readProjectArchiveV4(Object.fromEntries(entries.map((entry) => [entry.path, entry.content])), sourceValue.assets);
+  let source = await readArchiveInBackground(Object.fromEntries(entries.map((entry) => [entry.path, entry.content])), sourceValue.assets);
   // 旧包只有全局本机索引而未携带文件时不能跨机器恢复；避免无提示丢失。
   const shared = source.payload.contents.project.data.dramaAssets as { scenes?: Array<{ imageAssetId?: unknown; referenceImages?: Array<{ assetSource?: unknown }> }>;
     props?: Array<{ imageAssetId?: unknown; referenceImages?: Array<{ assetSource?: unknown }> }> } | undefined;
@@ -196,7 +197,7 @@ async function importSource(sourceValue: ValidatedProjectArchiveV4, originalDire
     const exchange = await buildProjectExchangeBundleV2({ packageId: crypto.randomUUID(), head });
     const payload = { ...source.payload, exchange: { ...exchange, files: source.payload.exchange.files } };
     const converted = await serializeProjectArchiveV4(payload, { packageId: exchange.packageId, exportedAt: source.manifest.exportedAt }, source.assets);
-    source = await readProjectArchiveV4(Object.fromEntries(converted.map((entry) => [entry.path, entry.content])), source.assets);
+    source = await readArchiveInBackground(Object.fromEntries(converted.map((entry) => [entry.path, entry.content])), source.assets);
   }
   const operationId = crypto.randomUUID(), projectId = `p2-${crypto.randomUUID()}`, sourceRef = `native-import-${operationId}`;
   const base = await files.getBaseDir(); if (!base) throw new Error('无法准备隔离导入目录');

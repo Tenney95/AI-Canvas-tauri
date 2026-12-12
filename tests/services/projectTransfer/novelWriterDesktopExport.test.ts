@@ -3,12 +3,14 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { parseDramaAssetTransferDocument } from '../../../src/services/dramaAssetTransferFormat';
 import { PROJECT_ARCHIVE_V4_ENTRIES } from '../../../src/types/projectArchiveV4';
 import { findProjectExchangeBaseV2 } from '../../../src/services/projectTransfer/projectExchangeV2Format';
 import { projectArchivePayloadFromSnapshotV2, readProjectArchiveV4 } from '../../../src/services/projectTransfer/projectArchiveV4';
 import { buildProjectMergePlanV2, resolveProjectMergeV2 } from '../../../src/services/projectTransfer/projectMergeV2Service';
 
 const outputDirectory = process.env.NOVELWRITER_INTEROP_OUT;
+const voiceDirectory = process.env.NOVELWRITER_VOICE_INTEROP_OUT;
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const jsonEntries = ['manifest.json', ...PROJECT_ARCHIVE_V4_ENTRIES];
 
@@ -25,13 +27,17 @@ with tarfile.open(sys.argv[1], "r:gz") as archive:
 print(json.dumps(entries))
 `;
 
-async function readDesktopArchive(name: string) {
-  const archive = join(outputDirectory!, name);
-  const encoded: Array<[string, string]> = JSON.parse(execFileSync('python', ['-X', 'utf8', '-c', listArchiveEntries, archive], {
+function readFixtureMembers(archive: string) {
+  const encoded: Array<[string, string]> = JSON.parse(execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-X', 'utf8', '-c', listArchiveEntries, archive], {
     encoding: 'utf8',
   }));
   const members = new Map(encoded.map(([path, bytes]) => [path, Buffer.from(bytes, 'base64')]));
   expect(members.size).toBe(encoded.length);
+  return members;
+}
+
+async function readDesktopArchive(name: string) {
+  const members = readFixtureMembers(join(outputDirectory!, name));
   expect([...members.keys()].filter((entry) => !entry.startsWith('assets/')).sort()).toEqual([...jsonEntries].sort());
   const assets = [...members].filter(([path]) => path.startsWith('assets/')).map(([path, bytes]) => {
     return { path: path.slice('assets/'.length), bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
@@ -64,8 +70,25 @@ it.runIf(Boolean(outputDirectory))('在原生项目中合并 NovelWriter 连续�
   const merged = projectArchivePayloadFromSnapshotV2(resolveProjectMergeV2(plan, {}));
   const nonce = process.env.NOVELWRITER_INTEROP_NONCE;
   const suffix = nonce === undefined ? '' : ` ${nonce}`;
-  expect(before.payload.contents.episodes[0].data.script).toBe(`第一版剧本${suffix}`);
-  expect(merged.contents.episodes[0].data.script).toBe(`第二版剧本${suffix}`);
+  expect(before.payload.contents.episodes.find((row) => row.episodeId === 'ep-001')?.data.script).toBe(`第一版剧本${suffix}`);
+  expect(merged.contents.episodes.find((row) => row.episodeId === 'ep-001')?.data.script).toBe(`第二版剧本${suffix}`);
+  const setup = before.payload.contents.episodes.find((row) => row.episodeId === 'ep-setup-000');
+  if (setup) expect(merged.contents.episodes.find((row) => row.episodeId === setup.episodeId)).toEqual(setup);
   expect(merged.project.id).toBe(before.payload.project.id);
   expect(merged.project.name).toBe('画布本机重新命名');
+});
+
+it.runIf(Boolean(voiceDirectory))('读取 NovelWriter 桌面声纹素材包，逐项校验相同内容的独立媒体引用', () => {
+  const members = readFixtureMembers(join(voiceDirectory!, 'rust-voice.aicassets'));
+  const document = parseDramaAssetTransferDocument(decoder.decode(members.get('manifest.json')!));
+  expect(document.media).toHaveLength(2);
+  expect(new Set(document.media.map((item) => item.id)).size).toBe(2);
+  expect(new Set(document.media.map((item) => item.sha256)).size).toBe(1);
+  expect(members.size).toBe(1 + document.media.length);
+  for (const item of document.media) {
+    const bytes = members.get(`assets/${item.path}`)!;
+    expect(item.kind).toBe('audio');
+    expect(bytes.byteLength).toBe(item.bytes);
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(item.sha256);
+  }
 });

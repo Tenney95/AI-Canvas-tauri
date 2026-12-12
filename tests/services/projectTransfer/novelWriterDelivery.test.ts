@@ -149,3 +149,27 @@ it('reports an already applied version without overwriting local edits again', a
   await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith(...responses('noChanges')));
   expect(mocks.apply).not.toHaveBeenCalled();
 });
+
+it('coalesces focus changes during a read into one follow-up and drops pending work on stop', async () => {
+  const lists = vi.fn();
+  let release!: () => void;
+  mocks.invoke.mockImplementation(async (command) => {
+    if (command !== 'novelwriter_sync_list') return;
+    lists();
+    await new Promise<void>((resolve) => { release = resolve; });
+    return [];
+  });
+  stop = observeNovelWriterDelivery(vi.fn());
+  await vi.waitFor(() => expect(lists).toHaveBeenCalledOnce());
+  const focus = vi.mocked(window.addEventListener).mock.calls.find(([name]) => name === 'focus')![1] as () => void;
+  for (let i = 0; i < 100; i++) focus();
+  expect(lists).toHaveBeenCalledOnce();
+  release();
+  await vi.waitFor(() => expect(lists).toHaveBeenCalledTimes(2));
+  focus();
+  stop();
+  stop = undefined;
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(lists).toHaveBeenCalledTimes(2);
+});

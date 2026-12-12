@@ -206,10 +206,12 @@ describe('creative asset archive filesystem boundary', () => {
 
   it('uses the existing archive commands with only its own media subtree and manifest', async () => {
     const workspace = await createDramaAssetArchiveWorkspace();
-    await packDramaAssetArchive(workspace, '/chosen.aicassets', '{"version":1}');
+    const digest = { path: 'media/voice.mp3', bytes: 17, sha256: 'c'.repeat(64) };
+    const media = [{ ...digest, kind: 'audio', id: 'voice' }];
+    await packDramaAssetArchive(workspace, '/chosen.aicassets', '{"version":1}', media);
     await unpackDramaAssetArchive(workspace, '/chosen.aicassets');
     expect(io.invoke.mock.calls).toEqual([
-      ['pack_project_archive', { assetsDir: workspace.assetsDirectory, outputPath: '/chosen.aicassets', entries: [{ path: 'manifest.json', content: '{"version":1}' }] }],
+      ['pack_project_archive', { expectedAssets: [digest], assetsDir: workspace.assetsDirectory, outputPath: '/chosen.aicassets', entries: [{ path: 'manifest.json', content: '{"version":1}' }] }],
       ['unpack_project_archive', { archivePath: '/chosen.aicassets', assetsDir: workspace.assetsDirectory }],
     ]);
   });

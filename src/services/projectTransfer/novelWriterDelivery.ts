@@ -143,7 +143,7 @@ export function observeNovelWriterDelivery(presentReview: (review: NovelWriterDe
   canReceive: () => boolean = () => true): () => void {
   const get = useAppStore.getState;
   const receipts = new Map<string, DeliveryStatus>();
-  let stopped = false, polling = false, reviewId: string | undefined, published = '';
+  let stopped = false, polling = false, refreshPending = false, reviewId: string | undefined, published = '';
 
   async function flushReceipts() {
     for (const [requestId, status] of receipts) {
@@ -239,7 +239,11 @@ export function observeNovelWriterDelivery(presentReview: (review: NovelWriterDe
   }
 
   async function poll() {
-    if (stopped || polling) return;
+    if (stopped) return;
+    if (polling) {
+      refreshPending = true;
+      return;
+    }
     polling = true;
     try {
       await flushReceipts();
@@ -262,13 +266,19 @@ export function observeNovelWriterDelivery(presentReview: (review: NovelWriterDe
         if (opened) break;
       }
     } catch { /* 下一次轮询重试 IPC；本机同步目录不可用时，常规项目包入口仍可使用。 */ }
-    finally { polling = false; }
+    finally {
+      polling = false;
+      if (refreshPending) {
+        refreshPending = false;
+        void poll();
+      }
+    }
   }
 
   const unsubscribe = subscribeNovelWriterProjectLink(() => void poll());
   const refresh = () => void poll();
   window.addEventListener('focus', refresh);
-  const interval = window.setInterval(refresh, 2000);
+  const interval = window.setInterval(() => { if (!polling) refresh(); }, 2000);
   void poll();
   return () => {
     stopped = true;

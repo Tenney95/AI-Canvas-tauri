@@ -19,7 +19,30 @@ const MAX_RECYCLE_ASSET_ROOTS: usize = 4096;
 pub struct AssetSearchNativeRoots(Mutex<HashSet<String>>);
 
 #[derive(Default)]
-pub struct VideoEditorNativeRoot(Mutex<Option<VideoEditorLease>>);
+pub struct VideoEditorNativeRoot(Mutex<EditorBindings>);
+
+#[derive(Default)]
+struct EditorBindings {
+    active: Option<VideoEditorLease>,
+    pending: Option<std::sync::Arc<VideoEditorLease>>,
+}
+
+impl EditorBindings {
+    fn revoke(&mut self, session: &str) {
+        if self.active.as_ref().is_some_and(|lease| lease.session_id == session) { self.active = None; }
+        if self.pending.as_ref().is_some_and(|lease| lease.session_id == session) { self.pending = None; }
+    }
+
+    fn finish(&mut self, request: &std::sync::Arc<VideoEditorLease>, checked: Result<String, String>) -> Result<(), String> {
+        if !self.pending.as_ref().is_some_and(|pending| std::sync::Arc::ptr_eq(request, pending)) {
+            return Err(ERROR.into());
+        }
+        self.pending = None;
+        checked?;
+        self.active = Some((**request).clone());
+        Ok(())
+    }
+}
 
 /// 来自既有目录设置同步。仅用于保护显式登记的素材引用，不授予文件权限。
 #[derive(Default)]
@@ -36,6 +59,7 @@ pub(crate) fn sync_project_recycle_roots<R: Runtime>(app: &tauri::AppHandle<R>, 
     }
 }
 
+#[derive(Clone)]
 struct VideoEditorLease { project_id: String, canvas_id: String, session_id: String }
 
 fn editor_root_allowed(label: &str, project_id: &str, canvas_id: &str, session_id: &str, lease: Option<&VideoEditorLease>) -> bool {
@@ -379,31 +403,39 @@ fn media_root<R: Runtime>(webview: &Webview<R>, project_id: &str, create: bool, 
 }
 
 #[tauri::command]
-pub fn claim_native_project_media_root<R: Runtime>(webview: Webview<R>, project_id: String, project_name: Option<String>) -> Result<String, String> {
-    media_root(&webview, &project_id, true, false, project_name.as_deref())
+pub async fn claim_native_project_media_root<R: Runtime>(webview: Webview<R>, project_id: String, project_name: Option<String>) -> Result<String, String> {
+    ensure_trusted_caller(&webview).map_err(|_| ERROR)?;
+    crate::io_queue::NATIVE_WRITE.run(ERROR, move || {
+        media_root(&webview, &project_id, true, false, project_name.as_deref())
+    }).await
 }
 
 /// 可重新选择已有绑定的物理根。预检只读原生登记与原目录标记。
 #[tauri::command]
-pub fn verify_native_project_storage_root<R: Runtime>(webview: Webview<R>, base_data_dir: Option<String>, project_ids: Vec<String>) -> Result<(), String> {
-    if webview.label() != "main" || project_ids.len() > 200_000 { return Err(ERROR.into()); }
+pub async fn verify_native_project_storage_root<R: Runtime>(webview: Webview<R>, base_data_dir: Option<String>, project_ids: Vec<String>) -> Result<(), String> {
     ensure_trusted_caller(&webview).map_err(|_| ERROR)?;
-    if project_ids.is_empty() { return Ok(()); }
-    let app = webview.app_handle();
-    let base = match base_data_dir.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
-        Some(path) => crate::path_policy::resolve_user_storage_root(app, path).ok_or(ERROR)?,
-        None => app.path().app_data_dir().map_err(|_| ERROR)?.join("data"),
-    };
-    plain_chain(&base)?;
-    let base = canonicalize_simplified(&base).map_err(|_| ERROR)?;
-    let registry = crate::project_model_safety::private_root(app)?.join(REGISTRY_DIR);
-    plain_chain(&registry)?;
-    for id in project_ids { bind_root(&base, &registry, &id, false, None)?; }
-    Ok(())
+    if webview.label() != "main" || project_ids.len() > 200_000 { return Err(ERROR.into()); }
+    crate::io_queue::READ.tracked(webview.app_handle().clone(), "scan", None, ERROR, move || {
+        ensure_trusted_caller(&webview).map_err(|_| ERROR)?;
+        if project_ids.is_empty() { return Ok(()); }
+        let app = webview.app_handle();
+        let base = match base_data_dir.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+            Some(path) => crate::path_policy::resolve_user_storage_root(app, path).ok_or(ERROR)?,
+            None => app.path().app_data_dir().map_err(|_| ERROR)?.join("data"),
+        };
+        plain_chain(&base)?;
+        let base = canonicalize_simplified(&base).map_err(|_| ERROR)?;
+        let registry = crate::project_model_safety::private_root(app)?.join(REGISTRY_DIR);
+        plain_chain(&registry)?;
+        for id in project_ids {
+            crate::file_job::checkpoint(0, 1)?;
+            bind_root(&base, &registry, &id, false, None)?;
+        }
+        Ok(())
+    }).await
 }
 
-#[tauri::command]
-pub fn resolve_native_project_media_root<R: Runtime>(webview: Webview<R>, project_id: String) -> Result<String, String> {
+pub(crate) fn resolve_native_project_media_root<R: Runtime>(webview: Webview<R>, project_id: String) -> Result<String, String> {
     media_root(&webview, &project_id, false, false, None)
 }
 
@@ -455,10 +487,14 @@ pub(crate) fn recycle_native_project_media_root<R: Runtime>(webview: &Webview<R>
     with_bound_root(&base, &registry, project_id, false, None, |target| {
         let roots = app.try_state::<NativeProjectRecycleRoots>().ok_or(ERROR)?;
         let protected = roots.0.lock().map_err(|_| ERROR)?;
-        check_protected_recycle_roots(&target, protected.as_deref().ok_or(ERROR)?)?;
-        if media_base(app, false)? != base || target.parent() != Some(base.as_path()) { return Err(ERROR.into()); }
-        let authorized = authorize_path(app, expected_path, PathAccess::Write).map_err(|_| ERROR)?;
-        check_recycle_root(&target, &authorized, expected_path)?;
+        crate::file_job::commit_after(|| {
+            ensure_trusted_caller(webview).map_err(|_| ERROR)?;
+            check_protected_recycle_roots(&target, protected.as_deref().ok_or(ERROR)?)?;
+            if media_base(app, false)? != base || target.parent() != Some(base.as_path()) { return Err(ERROR.into()); }
+            let authorized = authorize_path(app, expected_path, PathAccess::Write).map_err(|_| ERROR)?;
+            check_recycle_root(&target, &authorized, expected_path)?;
+            Ok(())
+        })?;
         move_owned_root_to_recycle_bin(&target)?;
         match fs::symlink_metadata(&target) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -515,27 +551,52 @@ pub fn sync_native_asset_search_roots<R: Runtime>(webview: Webview<R>, project_i
     Ok(())
 }
 
+// 只在只读查询的后台通道执行。配置变更不能让过期查询返回旧根。
+fn query_storage<R: Runtime, T>(
+    webview: &Webview<R>,
+    query: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let app = webview.app_handle();
+    let before = verified_user_storage_root(app)?;
+    if let Some(root) = &before {
+        crate::storage_probe::check(root)?;
+    }
+    if verified_user_storage_root(app)? != before { return Err(ERROR.into()); }
+    let value = query()?;
+    if verified_user_storage_root(app)? != before { return Err(ERROR.into()); }
+    Ok(value)
+}
+
 #[tauri::command]
-pub fn resolve_asset_search_native_project_root<R: Runtime>(webview: Webview<R>, project_id: String) -> Result<String, String> {
+pub async fn resolve_asset_search_native_project_root<R: Runtime>(webview: Webview<R>, project_id: String) -> Result<String, String> {
     ensure_trusted_caller(&webview).map_err(|_| ERROR)?;
-    let state = webview.app_handle().state::<AssetSearchNativeRoots>();
-    let allowed = state.0.lock().map_err(|_| ERROR)?;
-    if !search_root_allowed(webview.label(), &project_id, &allowed) { return Err(ERROR.into()); }
-    let result = media_root(&webview, &project_id, false, true, None);
-    drop(allowed);
-    result
+    crate::io_queue::ROOT_PROBE.probe(ERROR, move || {
+        ensure_trusted_caller(&webview).map_err(|_| ERROR)?;
+        let state = webview.app_handle().state::<AssetSearchNativeRoots>();
+        let check = || {
+            let allowed = state.0.lock().map_err(|_| ERROR)?;
+            search_root_allowed(webview.label(), &project_id, &allowed).then_some(()).ok_or(ERROR)
+        };
+        check()?;
+        let root = query_storage(&webview, || media_root(&webview, &project_id, false, true, None))?;
+        check()?;
+        Ok(root)
+    }).await
 }
 
 /// 只接受主窗口为已核验画布创建的会话；替换会撤销旧会话。
 #[tauri::command]
-pub fn bind_video_editor_native_root<R: Runtime>(webview: Webview<R>, project_id: String, canvas_id: String, session_id: String) -> Result<(), String> {
+pub async fn bind_video_editor_native_root<R: Runtime>(webview: Webview<R>, project_id: String, canvas_id: String, session_id: String) -> Result<(), String> {
     if webview.label() != "main" || !valid_id(&project_id, "p2") || !valid_id(&canvas_id, "c2")
         || session_id.len() != 36 || !session_id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') { return Err(ERROR.into()); }
     ensure_trusted_caller(&webview).map_err(|_| ERROR)?;
-    media_root(&webview, &project_id, false, false, None)?;
     let state = webview.app_handle().state::<VideoEditorNativeRoot>();
-    *state.0.lock().map_err(|_| ERROR)? = Some(VideoEditorLease { project_id, canvas_id, session_id });
-    Ok(())
+    let pending = std::sync::Arc::new(VideoEditorLease { project_id: project_id.clone(), canvas_id, session_id });
+    state.0.lock().map_err(|_| ERROR)?.pending = Some(pending.clone());
+    let caller = webview.clone();
+    let checked = crate::io_queue::ROOT_PROBE.probe(ERROR, move || query_storage(&caller, || media_root(&caller, &project_id, false, false, None))).await;
+    let mut bindings = state.0.lock().map_err(|_| ERROR)?;
+    bindings.finish(&pending, checked)
 }
 
 #[tauri::command]
@@ -543,38 +604,50 @@ pub fn revoke_video_editor_native_root<R: Runtime>(webview: Webview<R>, session_
     if webview.label() != "main" { return Err(ERROR.into()); }
     ensure_trusted_caller(&webview).map_err(|_| ERROR)?;
     let state = webview.app_handle().state::<VideoEditorNativeRoot>();
-    let mut lease = state.0.lock().map_err(|_| ERROR)?;
-    if lease.as_ref().is_some_and(|entry| entry.session_id == session_id) { *lease = None; }
+    state.0.lock().map_err(|_| ERROR)?.revoke(&session_id);
     Ok(())
 }
 
 #[tauri::command]
-pub fn resolve_video_editor_native_root<R: Runtime>(webview: Webview<R>, project_id: String, canvas_id: String, session_id: String) -> Result<String, String> {
-    if webview.label() != "video-editor" { return Err(ERROR.into()); }
+pub async fn resolve_video_editor_native_root<R: Runtime>(webview: Webview<R>, project_id: String, canvas_id: String, session_id: String) -> Result<String, String> {
     ensure_local_frontend_caller(&webview).map_err(|_| ERROR)?;
-    let state = webview.app_handle().state::<VideoEditorNativeRoot>();
-    let lease = state.0.lock().map_err(|_| ERROR)?;
-    if !editor_root_allowed(webview.label(), &project_id, &canvas_id, &session_id, lease.as_ref()) {
-        return Err(ERROR.into());
-    }
-    media_root(&webview, &project_id, false, true, None)
+    crate::io_queue::ROOT_PROBE.probe(ERROR, move || {
+        if webview.label() != "video-editor" { return Err(ERROR.into()); }
+        ensure_local_frontend_caller(&webview).map_err(|_| ERROR)?;
+        let state = webview.app_handle().state::<VideoEditorNativeRoot>();
+        let check = || {
+            let bindings = state.0.lock().map_err(|_| ERROR)?;
+            editor_root_allowed(webview.label(), &project_id, &canvas_id, &session_id, bindings.active.as_ref())
+                .then_some(()).ok_or(ERROR)
+        };
+        check()?;
+        let root = query_storage(&webview, || media_root(&webview, &project_id, false, true, None))?;
+        check()?;
+        Ok(root)
+    }).await
 }
 
 #[tauri::command]
-pub fn resolve_native_project_media_subroot<R: Runtime>(webview: Webview<R>, project_id: String, root_ref: String, create: bool) -> Result<String, String> {
-    if !valid_id(&root_ref, "r2") { return Err(ERROR.into()); }
-    let root = PathBuf::from(media_root(&webview, &project_id, false, false, None)?);
-    let parent = root.join("roots");
-    if create { directory(&parent)?; }
-    plain_dir(&parent)?;
-    let child = parent.join(root_ref);
-    if create { fs::create_dir(&child).map_err(|_| ERROR)?; }
-    plain_chain(&child)?;
-    let authorized = authorize_path(webview.app_handle(), child.to_str().ok_or(ERROR)?, PathAccess::Write).map_err(|_| ERROR)?;
-    let actual_parent = authorize_path(webview.app_handle(), parent.to_str().ok_or(ERROR)?, PathAccess::Write).map_err(|_| ERROR)?;
-    if authorized.parent() != Some(actual_parent.as_path()) || actual_parent.parent() != Some(root.as_path()) { return Err(ERROR.into()); }
-    if media_root(&webview, &project_id, false, false, None)? != root.to_str().ok_or(ERROR)? { return Err(ERROR.into()); }
-    authorized.to_str().map(str::to_owned).ok_or_else(|| ERROR.into())
+pub async fn resolve_native_project_media_subroot<R: Runtime>(webview: Webview<R>, project_id: String, root_ref: String, create: bool) -> Result<String, String> {
+    ensure_trusted_caller(&webview).map_err(|_| ERROR)?;
+    let resolve = move || {
+        if !valid_id(&root_ref, "r2") { return Err(ERROR.into()); }
+        let lookup = || media_root(&webview, &project_id, false, false, None);
+        let root = PathBuf::from(if create { lookup()? } else { query_storage(&webview, lookup)? });
+        let parent = root.join("roots");
+        if create { directory(&parent)?; }
+        plain_dir(&parent)?;
+        let child = parent.join(root_ref);
+        if create { fs::create_dir(&child).map_err(|_| ERROR)?; }
+        plain_chain(&child)?;
+        let authorized = authorize_path(webview.app_handle(), child.to_str().ok_or(ERROR)?, PathAccess::Write).map_err(|_| ERROR)?;
+        let actual_parent = authorize_path(webview.app_handle(), parent.to_str().ok_or(ERROR)?, PathAccess::Write).map_err(|_| ERROR)?;
+        if authorized.parent() != Some(actual_parent.as_path()) || actual_parent.parent() != Some(root.as_path()) { return Err(ERROR.into()); }
+        if media_root(&webview, &project_id, false, false, None)? != root.to_str().ok_or(ERROR)? { return Err(ERROR.into()); }
+        authorized.to_str().map(str::to_owned).ok_or_else(|| ERROR.into())
+    };
+    if create { crate::io_queue::NATIVE_WRITE.run(ERROR, resolve).await }
+    else { crate::io_queue::ROOT_PROBE.probe(ERROR, resolve).await }
 }
 
 // Windows: keep every ancestor open without FILE_SHARE_WRITE or FILE_SHARE_DELETE.
@@ -798,9 +871,11 @@ pub async fn relocate_native_named_image<R: Runtime>(webview: Webview<R>, projec
         if action == "claim" || action == "recover" {
             if source.is_some() || target.is_some() || bytes.is_some() || sha256.is_some()
                 || (action == "claim") != nonce.is_some() { return Err(ERROR.into()); }
-            media_root(&webview, &project_id, false, false, None)?;
-            let mut claims = NAMED_IMAGE_MOVES.lock().map_err(|_| ERROR)?;
-            return change_named_image_move_claim(&mut claims, &project_id, nonce.as_deref());
+            return crate::io_queue::NATIVE_WRITE.run(ERROR, move || {
+                media_root(&webview, &project_id, false, false, None)?;
+                let mut claims = NAMED_IMAGE_MOVES.lock().map_err(|_| ERROR)?;
+                change_named_image_move_claim(&mut claims, &project_id, nonce.as_deref())
+            }).await;
         }
         if !matches!(action.as_str(), "move" | "trash" | "restore" | "verify-trash") { return Err(ERROR.into()); }
         let (source, target, bytes, sha256, nonce) = (
@@ -812,7 +887,7 @@ pub async fn relocate_native_named_image<R: Runtime>(webview: Webview<R>, projec
             start_named_image_move_claim(&mut claims, &project_id, &nonce)?;
             NamedImageMoveWorker { project: project_id, nonce }
         };
-        return tauri::async_runtime::spawn_blocking(move || {
+        return crate::io_queue::NATIVE_WRITE.run(ERROR, move || {
             // This guard survives a caller disconnect/WebView reload.
             let worker = worker;
             let root = media_root(&webview, &worker.project, false, false, None)?;
@@ -820,7 +895,7 @@ pub async fn relocate_native_named_image<R: Runtime>(webview: Webview<R>, projec
                 if media_root(&webview, &worker.project, false, false, None)? != root { return Err(ERROR.into()); }
                 Ok(())
             })
-        }).await.map_err(|_| ERROR)?;
+        }).await;
     }
     #[cfg(not(windows))]
     { let _ = (action, source, target, bytes, sha256); Err(ERROR.into()) }
@@ -1259,8 +1334,7 @@ mod unix_io {
     }
 }
 
-#[tauri::command]
-pub fn write_native_project_media<R: Runtime>(webview: Webview<R>, project_id: String, mime_type: String, data: Vec<u8>) -> Result<NativeMediaReference, String> {
+pub(crate) fn write_native_project_media<R: Runtime>(webview: Webview<R>, project_id: String, mime_type: String, data: Vec<u8>) -> Result<NativeMediaReference, String> {
     let (extension, limit) = media_format(&mime_type).ok_or(ERROR)?;
     if data.is_empty() || data.len() as u64 > limit { return Err(ERROR.into()); }
     if mime_type == "application/json" { serde_json::from_slice::<serde_json::Value>(&data).map_err(|_| ERROR)?; }
@@ -1286,20 +1360,45 @@ pub fn write_native_project_media<R: Runtime>(webview: Webview<R>, project_id: S
     { let _ = (webview, project_id, name, reference); Err(ERROR.into()) }
 }
 
+#[path = "native_project_media/transport.rs"]
+mod transport;
+
 #[tauri::command]
-pub fn read_native_project_media<R: Runtime>(webview: Webview<R>, project_id: String, reference: NativeMediaReference) -> Result<Vec<u8>, String> {
-    let name = validate_media_reference(&reference)?;
-    #[cfg(windows)]
-    {
-        let (media, _leases) = lease_media_directory(&webview, &project_id, false)?;
-        let bytes = read_media_file(&media.join(name), &reference)?;
-        media_root(&webview, &project_id, false, false, None)?;
-        Ok(bytes)
+pub async fn read_native_project_media<R: Runtime>(webview: Webview<R>, project_id: String, reference: NativeMediaReference, binary: Option<bool>) -> Result<tauri::ipc::Response, String> {
+    ensure_trusted_caller(&webview).map_err(|_| ERROR)?;
+    let bytes = crate::io_queue::READ.run(ERROR, move || {
+        let name = validate_media_reference(&reference)?;
+        #[cfg(windows)]
+        {
+            let (media, _leases) = lease_media_directory(&webview, &project_id, false)?;
+            let bytes = read_media_file(&media.join(name), &reference)?;
+            media_root(&webview, &project_id, false, false, None)?;
+            Ok(bytes)
+        }
+        #[cfg(any(target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+        { unix_io::with_directory(&webview, &project_id, false, |directory| directory.read(&name, &reference)) }
+        #[cfg(not(any(windows, target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))))]
+        { let _ = (webview, project_id, name, reference); Err(ERROR.into()) }
+    }).await?;
+    transport::output(bytes, binary.unwrap_or(false))
+}
+
+// 缩略图、视频和插件已在各自的阻塞任务中调用同步核心。只有 IPC 入口在此排队。
+pub(crate) mod ipc {
+    use super::*;
+
+    #[tauri::command]
+    pub async fn resolve_native_project_media_root<R: Runtime>(webview: Webview<R>, project_id: String) -> Result<String, String> {
+        ensure_trusted_caller(&webview).map_err(|_| ERROR)?;
+        crate::io_queue::ROOT_PROBE.probe(ERROR, move || query_storage(&webview, || super::resolve_native_project_media_root(webview.clone(), project_id))).await
     }
-    #[cfg(any(target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
-    { unix_io::with_directory(&webview, &project_id, false, |directory| directory.read(&name, &reference)) }
-    #[cfg(not(any(windows, target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))))]
-    { let _ = (webview, project_id, name, reference); Err(ERROR.into()) }
+
+    #[tauri::command]
+    pub async fn write_native_project_media<R: Runtime>(webview: Webview<R>, request: tauri::ipc::Request<'_>) -> Result<NativeMediaReference, String> {
+        ensure_trusted_caller(&webview).map_err(|_| ERROR)?;
+        let (project_id, mime_type, data) = transport::input(request.body(), request.headers())?;
+        crate::io_queue::NATIVE_WRITE.run(ERROR, move || super::write_native_project_media(webview, project_id, mime_type, data)).await
+    }
 }
 
 #[cfg(test)]

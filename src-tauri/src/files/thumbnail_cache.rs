@@ -265,7 +265,8 @@ fn decode_native_preview(
     }
     limits.check_dimensions(width, height).ok()?;
     let padded_pixels = u64::from(width.next_multiple_of(32)) * u64::from(height.next_multiple_of(32));
-    limits.reserve(decoder.total_bytes() + padded_pixels * scratch_bytes_per_pixel).ok()?;
+    let scratch = padded_pixels.checked_mul(scratch_bytes_per_pixel)?;
+    limits.reserve(decoder.total_bytes().checked_add(scratch)?).ok()?;
     decoder.set_limits(limits).ok()?;
     let orientation = decoder.orientation().ok();
     let mut preview = {
@@ -348,7 +349,11 @@ fn native_preview(root: &Path, source: &Path, max_edge: u32) -> Option<(Vec<u8>,
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_NATIVE_SOURCE_EDGE);
     limits.max_image_height = Some(MAX_NATIVE_SOURCE_EDGE);
-    limits.max_alloc = Some(NATIVE_PREVIEW_WORKING_BYTES - size);
+    // 预留缩放与旋转两份高位深像素、编码输出，以及 PNG 解码器的独立工作区。
+    let preview = u64::from(max_edge).pow(2).checked_mul(32)?;
+    let decoder = if format == ImageFormat::Png { PNG_DECODER_WORKING_BYTES } else { 0 };
+    limits.max_alloc = Some(NATIVE_PREVIEW_WORKING_BYTES.checked_sub(size)?.checked_sub(preview)?
+        .checked_sub(MAX_PREVIEW_BYTES as u64)?.checked_sub(decoder)?);
     match format {
         ImageFormat::Png => {
             let mut png_limits = limits.clone();
@@ -709,7 +714,7 @@ fn ensure_agent_workspace_directory(root: &Path) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn prepare_project_agent_workspace<R: Runtime>(
+pub async fn prepare_project_agent_workspace<R: Runtime>(
     webview: Webview<R>,
     project_dir: String,
     native_project_id: Option<String>,
@@ -720,8 +725,10 @@ pub fn prepare_project_agent_workspace<R: Runtime>(
     }
     #[cfg(windows)]
     {
-        let root = agent_workspace_project_root(&webview, &project_dir, native_project_id)?;
-        ensure_agent_workspace_directory(&root)
+        crate::io_queue::NATIVE_WRITE.run("项目工作目录准备失败", move || {
+            let root = agent_workspace_project_root(&webview, &project_dir, native_project_id)?;
+            ensure_agent_workspace_directory(&root)
+        }).await
     }
     #[cfg(not(windows))]
     {
@@ -766,12 +773,10 @@ pub async fn prepare_project_thumbnail<R: Runtime>(
     generate_on_miss: Option<bool>,
 ) -> Result<PreparedThumbnail, String> {
     ensure_main(&webview)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::io_queue::THUMBNAIL.run("缩略图缓存读取任务失败", move || {
         let (root, source) = authorized_source(&app, &project_dir, &source_path)?;
         prepare_thumbnail(&root, &source, max_edge, generate_on_miss.unwrap_or(false))
-    })
-    .await
-    .map_err(|_| "缩略图缓存读取任务失败")?
+    }).await
 }
 
 #[tauri::command]
@@ -783,12 +788,10 @@ pub async fn write_project_thumbnail<R: Runtime>(
     ensure_main(&webview)?;
     let (metadata, bytes) = thumbnail_write_input(request.body(), request.headers())?;
     let bytes = bytes.to_vec();
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::io_queue::THUMBNAIL.run("缩略图缓存写入任务失败", move || {
         let (root, source) = authorized_source(&app, &metadata.project_dir, &metadata.source_path)?;
         write_cache(&root, &source, metadata.max_edge, &metadata.source_version, &bytes)
-    })
-    .await
-    .map_err(|_| "缩略图缓存写入任务失败")?
+    }).await
 }
 
 #[cfg(test)]

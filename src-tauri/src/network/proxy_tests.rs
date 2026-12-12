@@ -523,6 +523,9 @@ async fn ark_connection_tcp_diagnostic_identifies_a_refused_loopback_connection(
     socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let client = reqwest::Client::builder().no_proxy()
         .resolve(ARK_DIAGNOSTIC_HOST, socket.local_addr().unwrap());
+    // macOS 上保留已绑定但未监听的套接字可能导致超时，释放端口后再验证拒连。
+    #[cfg(target_os = "macos")]
+    drop(socket);
     let message = ark_diagnostic_error(client, ARK_DIAGNOSTIC_URL).await;
     assert!(message.contains("TCP 建连失败"), "{message}");
 }

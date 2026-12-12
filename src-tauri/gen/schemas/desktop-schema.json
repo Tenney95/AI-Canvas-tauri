@@ -2229,6 +2229,12 @@
           "markdownDescription": "Allows the fixed user-trusted Codex adviser through the local main window only."
         },
         {
+          "description": "Control a file job by opaque ID and review local completion markers.",
+          "type": "string",
+          "const": "allow-file-job-control",
+          "markdownDescription": "Control a file job by opaque ID and review local completion markers."
+        },
+        {
           "description": "Allows registered AI Canvas application commands for trusted first-party windows.",
           "type": "string",
           "const": "allow-first-party-app-commands",
@@ -2317,6 +2323,12 @@
           "type": "string",
           "const": "deny-external-agent-commands",
           "markdownDescription": "Denies the fixed Codex runtime commands."
+        },
+        {
+          "description": "Deny file job controls.",
+          "type": "string",
+          "const": "deny-file-job-control",
+          "markdownDescription": "Deny file job controls."
         },
         {
           "description": "Denies all project-scoped object storage commands.",

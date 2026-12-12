@@ -16,7 +16,13 @@ export interface DramaAssetArchiveWorkspace {
 }
 
 export interface DramaAssetImportFolder { directory: string; rootDirectory: string; relativeDirectory: string }
-export interface DramaAssetArchiveUnpacked { texts: Record<string, string>; assetPaths: string[]; assetBytes: number }
+interface ArchiveDigest { path: string; bytes: number; sha256: string }
+export interface DramaAssetArchiveUnpacked {
+  texts: Record<string, string>;
+  assetPaths: string[];
+  assetBytes: number;
+  assets?: ArchiveDigest[];
+}
 const ownedDirectories = new Set<string>();
 
 export async function guardedDramaAssetTransfer<T>(work: () => Promise<T>, options: DramaAssetWriteOptions = {}): Promise<T> {
@@ -126,10 +132,16 @@ export async function readImportedDramaAssetStat(path: string, options: DramaAss
   return { size: info.size, mtimeMs: info.mtime?.getTime() ?? 0 };
 }
 
-export async function packDramaAssetArchive(workspace: DramaAssetArchiveWorkspace, outputPath: string, content: string): Promise<{ assetCount: number }> {
-  return invoke('pack_project_archive', { assetsDir: workspace.assetsDirectory, outputPath, entries: [{ path: 'manifest.json', content }] });
+export async function packDramaAssetArchive(workspace: DramaAssetArchiveWorkspace, outputPath: string, content: string, media: readonly ArchiveDigest[]): Promise<{ assetCount: number }> {
+  const expectedAssets = media.map(({ path, bytes, sha256 }) => ({ path, bytes, sha256 }));
+  return invoke('pack_project_archive', { expectedAssets, assetsDir: workspace.assetsDirectory, outputPath, entries: [{ path: 'manifest.json', content }] });
 }
 
 export async function unpackDramaAssetArchive(workspace: DramaAssetArchiveWorkspace, archivePath: string): Promise<DramaAssetArchiveUnpacked> {
   return invoke('unpack_project_archive', { archivePath, assetsDir: workspace.assetsDirectory });
+}
+
+/** 预览期间未选项不会经过最终复制，按原清单复核它们，不创建第二份暂存文件。 */
+export async function inspectDramaAssetMedia(workspace: DramaAssetArchiveWorkspace, selectedPaths: string[]): Promise<ArchiveDigest[]> {
+  return invoke('inspect_project_archive_assets', { assetsDir: workspace.assetsDirectory, selectedPaths });
 }

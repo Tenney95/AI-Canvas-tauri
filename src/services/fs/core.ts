@@ -626,6 +626,17 @@ function isRelocatableProjectPart(part: string): boolean {
     && !/^(?:appdata|agent-private|plugin-private|blender-private|secrets)$/i.test(part);
 }
 
+/** 独立证明用于跨卷复制和崩溃重启后的清理，不能靠文件名、长度或 mtime 判定副本完整。 */
+async function relocationProof(path: string, size: number) {
+  const proof = await invoke<{ bytes: number; sha256: string }>('copy_file_streamed', {
+    taskId: crypto.randomUUID(), sourcePath: { inspect: path }, destinationPath: path,
+  });
+  if (!Number.isSafeInteger(size) || size < 0 || proof?.bytes !== size || !/^[0-9a-f]{64}$/.test(proof.sha256)) {
+    throw new Error('无法核验文件内容，已保留原件');
+  }
+  return { bytes: size, sha256: proof.sha256 };
+}
+
 /**
  * 把项目目录内的文件移动到分组文件夹（groupFolder 为 null 表示移回项目根目录）。
  * 入组支持普通嵌套目录；未分组的深层文件保持原目录。外部引用、隐藏/私有目录、
@@ -669,10 +680,13 @@ export async function moveProjectFileToFolder(
       if (!info.isDirectory || info.isSymlink) return null;
     }
     const destPath = await resolveUniqueDestPath(targetDir, fileName, true);
-    if (options.preserveSource || options.forceCopy) await invoke('copy_file_streamed', {
-      taskId: crypto.randomUUID(), sourcePath: normalized, destinationPath: destPath,
+    const expectedContent = await relocationProof(normalized, sourceInfo.size);
+    await invoke('copy_file_streamed', {
+      taskId: crypto.randomUUID(), sourcePath: normalized, destinationPath: destPath, expectedContent,
     });
-    else await rename(normalized, destPath);
+    if (!options.preserveSource && !options.forceCopy) {
+      await finishProjectFileRelocation(normalized, destPath, root);
+    }
     return destPath;
   } catch (err) {
     console.warn('[fileService] moveProjectFileToFolder failed:', normalized, '→', targetDir, err);
@@ -705,8 +719,11 @@ export async function finishProjectFileRelocation(oldPath: string, newPath: stri
     const original = await lstat(source);
     if (!original.isFile || original.isSymlink || original.size !== destination.size
       || (original.mtime && destination.mtime && original.mtime > destination.mtime)) throw new Error('原文件已变化，停止清理');
-    await remove(source);
   }
+  const proof = await relocationProof(target, destination.size);
+  await invoke('finish_asset_file_move', {
+    sourcePath: source, destinationPath: target, expectedDigest: proof.sha256, expectedBytes: proof.bytes,
+  });
   const parent = source.slice(0, source.lastIndexOf('/'));
   if (parent !== root && await exists(parent)) {
     const info = await lstat(parent);

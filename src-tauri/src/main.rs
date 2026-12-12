@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    ai_canvas_tauri_lib::storage_probe::desktop_entry();
     // 提升分支仅准备插件固定目录，不加载 Tauri、ONNX 或任何插件代码。
     let native_args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if let Some(exit_code) = ai_canvas_tauri_lib::plugin_install_permissions::dispatch_helper(&native_args) {

@@ -33,7 +33,7 @@ import {
   type CustomStyleRecord,
 } from './indexedDbService';
 import { exists, mkdir, writeFile } from '@tauri-apps/plugin-fs';
-import { invoke } from '@tauri-apps/api/core';
+import { writeNativeMedia } from './nativeMediaTransport';
 import type { BaseNodeData, ProjectSettings, ProjectTextFileReference } from '../types';
 import { isNativeCanvasId } from '../types/project';
 import { normalizeProjectTextFileReference } from '../utils/manuscriptFileReference';
@@ -298,9 +298,7 @@ async function persistTransientMedia(
     const owner = getNativeProjectOwner(context.projectId);
     if (owner) {
       const mimeType = getMimeType(inlineMediaExtension(source, kind).slice(1));
-      const reference = await invoke<{ relativePath: string; sha256: string; bytes: number; mimeType: string }>(
-        'write_native_project_media', { projectId: owner, mimeType, data: Array.from(bytes) },
-      );
+      const reference = await writeNativeMedia(owner, mimeType, bytes);
       if (reference.sha256 !== digest || reference.bytes !== bytes.byteLength || reference.mimeType !== mimeType
         || reference.relativePath !== `media/${digest}${inlineMediaExtension(source, kind)}`) {
         throw new Error('新项目素材写入回执不匹配');

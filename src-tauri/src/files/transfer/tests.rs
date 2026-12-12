@@ -616,7 +616,7 @@ impl Read for RecordingReader {
     }
 }
 
-fn test_directory(name: &str) -> PathBuf {
+pub(super) fn test_directory(name: &str) -> PathBuf {
     let unique = format!(
         "ai-canvas-file-transfer-{name}-{}-{}",
         std::process::id(),
@@ -662,6 +662,44 @@ fn never_overwrites_a_destination_created_during_transfer() {
     assert_eq!(fs::read(&destination).unwrap(), b"existing result");
     assert!(!part_path(&destination, "race").exists());
     fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn concurrent_complete_transfers_have_one_winner_and_no_visible_partial_file() {
+    let root = test_directory("publish-race");
+    let destination = root.join("result.bin");
+    use std::sync::mpsc::{channel, Receiver, Sender};
+    let (first_ready, wait_first) = channel();
+    let (second_ready, wait_second) = channel();
+    let send = |task, data: &[u8], ready: Sender<()>, peer: Receiver<()>| {
+        stream_to_file(
+            task, &mut Cursor::new(data), &destination, Some(data.len() as u64), None, None,
+            || Ok(false), |_| {},
+            |temporary| {
+                let staged = fs::read(temporary);
+                let visible = destination.exists();
+                ready.send(()).unwrap();
+                peer.recv_timeout(Duration::from_secs(10)).unwrap();
+                assert_eq!(staged.unwrap(), data);
+                assert!(!visible);
+                Ok(())
+            },
+        )
+    };
+    // 两个写入方都在校验完成、最终名称尚不可见时等待。
+    let results = std::thread::scope(|scope| {
+        let first = scope.spawn(|| send("first", b"first-data", first_ready, wait_second));
+        let second = scope.spawn(|| send("second", b"second-data", second_ready, wait_first));
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    let winner = match &results {
+        [Ok(_), Err(_)] => b"first-data".as_slice(),
+        [Err(_), Ok(_)] => b"second-data".as_slice(),
+        _ => panic!("expected exactly one publication: {results:?}"),
+    };
+    assert_eq!(fs::read(&destination).unwrap(), winner);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -984,4 +1022,76 @@ fn streams_176_mib_without_allocating_the_model_in_memory() {
     }
     drop(output);
     fs::remove_dir_all(directory).expect("应清理测试目录");
+}
+
+#[test]
+fn late_target_or_source_replacement_never_authorizes_recycling() {
+    let dir = test_directory("move-rebind");
+    let src = dir.join("source");
+    let dst = dir.join("target");
+    for path in [&src, &dst] { fs::write(path, b"same").unwrap(); }
+    let digest = file_digest(&src, || Ok(false)).unwrap();
+    for path in [&src, &dst] {
+        let pair = verify_move_copy(&src, &dst, &digest, 4).unwrap();
+        let time = path.metadata().unwrap().modified().unwrap();
+        fs::rename(path, path.with_extension("old")).unwrap();
+        fs::write(path, b"same").unwrap();
+        File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
+        assert!(pair.check(&src, &dst).is_err());
+    }
+    fs::remove_file(&src).unwrap();
+    assert!(verify_move_copy(&src, &dst, &digest, 4).unwrap().recovered());
+    assert!(verify_move_copy(&dir.join("offline/source"), &dst, &digest, 4).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn replaced_mount_during_validation_preserves_both_temporary_names() {
+    let dir = test_directory("mount-rebind");
+    let mount = dir.join("mount");
+    fs::create_dir(&mount).unwrap();
+    let dest = mount.join("published");
+    let task = "switch";
+    let tmp = temporary_path(&dest, task).unwrap();
+    let result = stream_to_file(task, &mut Cursor::new(b"data"), &dest, Some(4), Some(4),
+        Some(4), || Ok(false), |_| {}, |part| {
+            fs::rename(&mount, dir.join("detached")).unwrap();
+            fs::create_dir(&mount).unwrap();
+            fs::write(part, b"mine").unwrap();
+            Ok(())
+        });
+    assert!(result.is_err());
+    assert!(!dest.exists());
+    assert_eq!(fs::read(&tmp).unwrap(), b"mine");
+    assert_eq!(fs::read(dir.join("detached").join(tmp.file_name().unwrap())).unwrap(), b"data");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn verified_copy_across_volumes_keeps_source_until_references_commit() {
+    let dir = test_directory("cross-device");
+    let target_root = std::env::var_os("AI_CANVAS_TEST_VOLUME").map(PathBuf::from)
+        .unwrap_or_else(|| dir.clone());
+    let target = target_root.join(dir.file_name().unwrap());
+    fs::create_dir(&target).unwrap();
+    let src = dir.join("source.bin");
+    let dst = target.join("target.bin");
+    fs::write(&src, vec![0x61; 2_000_000]).unwrap();
+    if target_root != dir {
+        assert_eq!(fs::rename(&src, &dst).unwrap_err().kind(), io::ErrorKind::CrossesDevices);
+    }
+    let digest = file_digest(&src, || Ok(false)).unwrap();
+    let mut input = File::open(&src).unwrap();
+    stream_to_file("cross", &mut input, &dst, Some(2_000_000), Some(2_000_000),
+        Some(2_000_000), || Ok(false), |_| {}, |part| {
+            assert_eq!(file_digest(part, || Ok(false))?, digest);
+            Ok(())
+        }).unwrap();
+    let pair = verify_move_copy(&src, &dst, &digest, 2_000_000).unwrap();
+    pair.check(&src, &dst).unwrap();
+    assert_eq!(fs::read(&src).unwrap(), fs::read(&dst).unwrap());
+    drop(input);
+    fs::remove_file(dst).unwrap();
+    fs::remove_dir(target).unwrap();
+    fs::remove_dir_all(dir).unwrap();
 }
