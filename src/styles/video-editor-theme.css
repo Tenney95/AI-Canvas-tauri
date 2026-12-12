@@ -8,10 +8,12 @@
 }
 
 [data-theme='light'] .video-editor-clip {
-  border-color: rgba(0, 0, 0, 0.08);
   background: rgba(0, 0, 0, 0.03);
 }
-[data-theme='light'] .video-editor-clip:hover {
+[data-theme='light'] .video-editor-clip:where(:not(.selected)) {
+  border-color: rgba(0, 0, 0, 0.08);
+}
+[data-theme='light'] .video-editor-clip:where(:not(.selected)):hover {
   border-color: rgba(0, 0, 0, 0.15);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.04);
 }

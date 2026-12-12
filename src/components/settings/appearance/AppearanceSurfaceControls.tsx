@@ -264,7 +264,7 @@ export function ColorCardInput({
           <button
             type="button"
             onClick={() => onChange(isNone ? safeHex : 'transparent')}
-            className={`shrink-0 whitespace-nowrap text-[11px] px-1.5 py-0.5 rounded transition-all select-none ${
+            className={`shrink-0 whitespace-nowrap text-[11px] px-1.5 py-0.5 rounded transition-colors duration-[var(--dur-fast)] select-none ${
               isNone
                 ? 'bg-brand/15 text-brand-light font-bold ring-1 ring-brand/30'
                 : 'text-canvas-text-muted hover:text-canvas-text hover:bg-canvas-hover'

@@ -5,6 +5,10 @@
   gap: 8px;
 }
 
+.chat-welcome-suggestions > :last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
 .chat-panel-messages > .chat-message-bubble {
   width: 100%;
   max-width: 72ch;

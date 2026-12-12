@@ -312,6 +312,7 @@ export default function StyleGuideAIInput({ theme, modelGroups }: { theme: 'dark
     {shortcutMenuAnchor && <SendShortcutMenu anchor={shortcutMenuAnchor} value={submitShortcut} disabled={running}
       onChange={setSubmitShortcut} onClose={closeShortcutMenu} />}
     {request.phase !== 'idle' && <p className="ui-hint break-words" role="status" aria-live="polite">{request.message}</p>}
-    <p className="ui-hint">演示数据 · 点击模型名称切换，输入 @ 或 /、点击对应按钮选择素材或 Skill。发送后展示节点同款思考球与边框流光，2.4 秒后完成并保留提示词；右键可切换发送快捷键。</p>
+    <p className="ui-hint">节点输入演示 · 按 <kbd className="ui-kbd">{shortcutLabel}</kbd> 发送，右键点击发送按钮可更换快捷键。</p>
+    <p className="ui-hint">点击模型名称切换模型，输入 @ 或 / 选择素材或 Skill。发送后演示 2.4 秒的思考动效，保留提示词。</p>
   </div>;
 }

@@ -7,7 +7,6 @@
   display: flex;
   flex-direction: column;
   position: relative;
-  transition: width 0.24s var(--ease-spring);
 }
 
 .react-flow__nodesselection-rect {
@@ -56,7 +55,7 @@
   border-radius: var(--appearance-node-radius, 12px);
   border: var(--appearance-node-border-width, 0px) solid var(--appearance-node-border, transparent);
   transition: border-color var(--transition-smooth), box-shadow var(--transition-smooth),
-    transform var(--dur-fast) var(--ease-out-quart), height 0.24s var(--ease-spring);
+    transform var(--dur-fast) var(--ease-out-quart);
   /* 可见区重挂载立即显示；不能把平移中新进入视口的已有节点重新淡入。 */
 }
 
@@ -207,22 +206,15 @@
 /* Floating Toolbar */
 .node-floating-toolbar {
   --toolbar-offset-x: 0px;
-  --toolbar-reveal-delay: 190ms;
   --toolbar-zoom-compensation: var(--node-toolbar-zoom-compensation, 1);
   position: absolute;
   z-index: 10;
   display: flex;
   gap: 2px;
-  opacity: 0;
   visibility: hidden;
   translate: var(--toolbar-offset-x) 0;
   scale: var(--toolbar-zoom-compensation);
-  transform: translateY(8px) scale(0.94);
   transform-origin: center bottom;
-  transition:
-    opacity 850ms var(--ease-out-expo),
-    transform 850ms var(--ease-out-expo),
-    visibility 0s linear 850ms;
   pointer-events: none;
   background: var(--glass-bg-light);
   backdrop-filter: blur(var(--glass-blur-md));
@@ -245,66 +237,28 @@
   );
   opacity: 0;
   pointer-events: none;
-  transition: opacity 120ms ease;
+  transition: opacity var(--transition-base);
 }
 
 .node-floating-toolbar:hover::before {
   opacity: 1;
 }
 
+/* 显隐和命中同时切换，保留工具栏子树内的编辑状态。 */
 .node-toolbar-shell.is-visible .node-floating-toolbar,
 .node:hover .node-floating-toolbar,
 .node.selected .node-floating-toolbar {
   opacity: 1;
   visibility: visible;
-  transform: translateY(0) scale(1);
+  transform: none;
   pointer-events: auto;
-  transition-delay: var(--toolbar-reveal-delay), var(--toolbar-reveal-delay), 0s;
 }
 
-.node-floating-toolbar .ftb-btn,
-.node-floating-toolbar .img-toolbar-zone,
-.node-floating-toolbar .ftb-divider {
-  opacity: 0;
-  transform: translateY(4px) scale(0.96);
-  transition:
-    opacity 850ms var(--ease-out-expo) var(--toolbar-stagger-delay, 0ms),
-    transform 850ms var(--ease-out-expo) var(--toolbar-stagger-delay, 0ms),
-    scale var(--dur-fast, 0.15s) var(--ease-out-quart, ease-out);
-}
-
-.node-toolbar-shell.is-visible .node-floating-toolbar .ftb-btn,
-.node-toolbar-shell.is-visible .node-floating-toolbar .img-toolbar-zone,
-.node-toolbar-shell.is-visible .node-floating-toolbar .ftb-divider,
-.node:hover .node-floating-toolbar .ftb-btn,
-.node:hover .node-floating-toolbar .img-toolbar-zone,
-.node:hover .node-floating-toolbar .ftb-divider,
-.node.selected .node-floating-toolbar .ftb-btn,
-.node.selected .node-floating-toolbar .img-toolbar-zone,
-.node.selected .node-floating-toolbar .ftb-divider {
-  opacity: 1;
-  transform: translateY(0) scale(1);
-}
-
-.node-floating-toolbar .ftb-btn:nth-child(1),
-.node-floating-toolbar .img-toolbar-zone:nth-child(1) { --toolbar-stagger-delay: 230ms; }
-.node-floating-toolbar .ftb-btn:nth-child(2),
-.node-floating-toolbar .img-toolbar-zone:nth-child(2) { --toolbar-stagger-delay: 265ms; }
-.node-floating-toolbar .ftb-btn:nth-child(3),
-.node-floating-toolbar .ftb-divider:nth-child(3) { --toolbar-stagger-delay: 300ms; }
-.node-floating-toolbar .ftb-btn:nth-child(4) { --toolbar-stagger-delay: 335ms; }
-.node-floating-toolbar .ftb-btn:nth-child(5) { --toolbar-stagger-delay: 370ms; }
-.node-floating-toolbar .ftb-btn:nth-child(6) { --toolbar-stagger-delay: 405ms; }
-.node-floating-toolbar .ftb-btn:nth-child(7) { --toolbar-stagger-delay: 440ms; }
-.node-floating-toolbar .ftb-btn:nth-child(8) { --toolbar-stagger-delay: 475ms; }
-
-@media (prefers-reduced-motion: reduce) {
-  .node-floating-toolbar,
-  .node-floating-toolbar .ftb-btn,
-  .node-floating-toolbar .img-toolbar-zone,
-  .node-floating-toolbar .ftb-divider {
-    transition-duration: 1ms;
-    transition-delay: 0s;
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'])) .node-floating-toolbar {
+    transition: opacity var(--transition-base), transform var(--transition-base);
+    opacity: 0.85;
+    transform: translateY(2px);
   }
 }
 
@@ -317,7 +271,7 @@
   border: none;
   color: var(--theme-text-secondary);
   cursor: var(--cursor-pointer, pointer);
-  transition: color var(--transition-base), background var(--transition-base);
+  transition: var(--transition-colors);
   padding: 0;
 }
 
@@ -326,14 +280,12 @@
   background: var(--theme-hover);
 }
 
-@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-  .node-floating-toolbar .ftb-btn:hover:not(:disabled) {
-    scale: var(--anim-hover-scale, 1.04);
-  }
+.node-floating-toolbar .ftb-btn {
+  --anim-tap-scale: 1;
+}
 
-  .node-floating-toolbar .ftb-btn:active:not(:disabled) {
-    scale: var(--anim-tap-scale, 0.96);
-  }
+.node-floating-toolbar .ftb-btn:active:not(:disabled) {
+  background: var(--brand-alpha-15);
 }
 
 [data-node-toolbar-mode='icons-and-text'] .node-floating-toolbar .ftb-btn[data-tooltip] {

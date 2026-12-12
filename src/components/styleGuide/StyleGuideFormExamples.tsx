@@ -2,6 +2,101 @@ import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } f
 import Select from '../shared/Select';
 import NumberStepper from '../shared/NumberStepper';
 
+const CONTROL_SIZES = [
+  { size: 'sm', label: '紧凑', height: 26, input: 'ui-input--sm', button: 'ui-btn--sm' },
+  { size: 'md', label: '常规', height: 32, input: '', button: '' },
+  { size: 'lg', label: '大号', height: 40, input: 'ui-input--lg', button: 'ui-btn--lg' },
+] as const;
+
+export function ControlComparisonDemo() {
+  const [state, setState] = useState('默认');
+  const [narrow, setNarrow] = useState(false);
+  const [keyword, setKeyword] = useState('');
+  const [category, setCategory] = useState('all');
+  const [count, setCount] = useState(12);
+  const disabled = state === '禁用';
+  const invalid = state === '输入错误';
+  const options = [
+    { value: 'all', label: state === '长名称' ? '全部项目与近期使用的图片、视频和音频资源' : '全部类型' },
+    { value: 'image', label: '图片' },
+    { value: 'video', label: '视频' },
+  ];
+
+  return (
+    <div className="ui-stack">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="ui-segmented" role="group" aria-label="控件状态">
+          {['默认', '输入错误', '长名称', '禁用'].map(item => (
+            <button key={item} type="button" className={`ui-segmented__item ${state === item ? 'is-active' : ''}`}
+              aria-pressed={state === item} onClick={() => { setState(item); if (item === '长名称') setCategory('all'); }}>
+              {item}
+            </button>
+          ))}
+        </div>
+        <button className="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed={narrow}
+          onClick={() => setNarrow(!narrow)}>{narrow ? '恢复宽度' : '窄容器'}</button>
+      </div>
+      <div className={`ui-stack ${narrow ? 'max-w-xs' : ''}`}>
+        {CONTROL_SIZES.map(({ size, label, height, input, button }) => (
+          <div key={size} role="group" aria-label={label} className="flex flex-wrap items-center gap-2">
+            <span className="w-[68px] shrink-0 text-xs tabular-nums text-canvas-text-secondary">{label} · {height} px</span>
+            <div className="ui-input-group min-w-0 flex-[1_1_132px]">
+              <span className="ui-input-affix ui-input-affix--leading" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <circle cx="10" cy="10" r="7" /><path d="m15 15 6 6" />
+                </svg>
+              </span>
+              <input className={`ui-input ${input}`} placeholder="搜索项目" aria-label={`${label}搜索项目`}
+                value={keyword} onChange={event => setKeyword(event.target.value)} disabled={disabled}
+                aria-invalid={invalid} aria-describedby={invalid ? 'sg-comparison-error' : undefined} />
+            </div>
+            <Select size={size} className="min-w-0 flex-[1_1_120px]" aria-label={`${label}类型`}
+              value={category} onChange={setCategory} options={options} disabled={disabled} />
+            <div className="w-24 shrink-0">
+              <NumberStepper size={size} min={1} max={99} value={count} onChange={setCount}
+                className="w-full" aria-label={`${label}数量`} disabled={disabled} />
+            </div>
+            <button type="button" disabled={disabled} className={`ui-btn ui-btn--primary min-w-[72px] ${button}`}
+              onClick={() => { setKeyword(''); setCategory('all'); setCount(12); setState('默认'); }}>重置</button>
+          </div>
+        ))}
+      </div>
+      {invalid && <p id="sg-comparison-error" className="ui-error">错误示例 · 搜索词格式有误，悬停或聚焦时仍保留错误描边。</p>}
+      <p className="ui-hint">三行共用输入值。按 Tab 比较键盘焦点，按 Esc 收起下拉菜单。</p>
+    </div>
+  );
+}
+
+const MOTION_SAMPLES = [
+  ['即时反馈', '100 ms', 'duration-[var(--dur-instant)]'],
+  ['按钮与工具', '135 ms', 'duration-[var(--dur-fast)]'],
+  ['菜单与浮层', '180 ms', 'duration-[var(--dur-normal)]'],
+  ['面板展开', '260 ms', 'duration-[var(--dur-slow)]'],
+] as const;
+
+export function MotionComparisonDemo() {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className="ui-stack">
+      {MOTION_SAMPLES.map(([label, duration, speed]) => (
+        <div key={label} className="flex items-center gap-3 text-xs">
+          <span className="w-16 shrink-0">{label}</span>
+          <div className="flex-1 overflow-hidden rounded-full bg-canvas-hover" aria-hidden="true">
+            <div className={`h-1.5 origin-left rounded-full bg-brand transition-transform ease-[var(--ease-out-expo)] motion-reduce:transition-none ${speed} ${expanded ? 'scale-x-100' : 'scale-x-[0.12]'}`} />
+          </div>
+          <span className="w-14 text-right tabular-nums text-canvas-text-secondary">{duration}</span>
+        </div>
+      ))}
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" onClick={() => setExpanded(!expanded)}>
+          {expanded ? '收起对比' : '播放对比'}
+        </button>
+        <span className="ui-hint">标注为常规时长。开启减少动态效果后直接切换。</span>
+      </div>
+    </div>
+  );
+}
+
 /** 数字微调步进输入框展示：包含实时试验台、尺寸与状态矩阵、单位与联动场景 */
 export function NumberStepperDemo() {
   const [val, setVal] = useState(40);
@@ -33,7 +128,7 @@ export function NumberStepperDemo() {
         {/* 视口预览节点 */}
         <div className="mb-3 flex flex-col items-center justify-center rounded-lg border border-dashed border-canvas-border bg-canvas-card/80 p-5">
           <div
-            className="flex items-center justify-center bg-gradient-to-tr from-brand to-indigo-500 font-mono text-xs font-bold text-white shadow-md transition-all duration-150"
+            className="flex items-center justify-center bg-gradient-to-tr from-brand to-indigo-500 font-mono text-xs font-bold text-white shadow-md"
             style={{ width: clampedSize, height: clampedSize, borderRadius: dynamicRadius }}
           >
             {val}

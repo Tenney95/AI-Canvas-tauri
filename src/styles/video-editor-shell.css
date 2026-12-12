@@ -73,7 +73,7 @@
   color: var(--theme-text);
   font-size: 12px;
   cursor: var(--cursor-pointer, pointer);
-  transition: background 140ms ease, border-color 140ms ease, transform 120ms var(--video-editor-ease-out);
+  transition: background-color var(--transition-base), border-color var(--transition-base), transform var(--transition-base);
   font-weight: 500;
   white-space: nowrap;
 }
@@ -81,17 +81,20 @@
   background: var(--white-alpha-08);
   border-color: rgba(255, 255, 255, 0.15);
 }
-.video-editor-btn:active:not(:disabled) { transform: scale(0.97); }
+@media (prefers-reduced-motion: no-preference) {
+  .video-editor-btn:active:not(:disabled) { transform: scale(0.97); }
+}
 .video-editor-btn:disabled { opacity: 0.45; cursor: var(--cursor-not-allowed, not-allowed); }
 .video-editor-btn.primary {
   border-color: transparent;
-  background: var(--video-editor-accent);
-  color: #fff;
-  box-shadow: 0 4px 12px var(--brand-alpha-20, rgba(99, 102, 241, 0.2));
+  background: var(--ui-primary-bg);
+  color: var(--button-primary-text);
+  box-shadow: 0 4px 12px var(--brand-alpha-20);
 }
 .video-editor-btn.primary:hover:not(:disabled) {
-  filter: brightness(1.08);
-  background: var(--video-editor-accent);
+  background: var(--ui-primary-hover-bg);
+  color: var(--button-primary-hover-text);
+  border-color: transparent;
 }
 .video-editor-winbtn {
   width: 30px;

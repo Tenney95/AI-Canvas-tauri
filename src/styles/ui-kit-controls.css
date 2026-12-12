@@ -78,7 +78,11 @@
   border-color: var(--button-hover-border);
   color: var(--button-text);
 }
-.ui-btn:active:not(:disabled) { transform: scale(0.97); }
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'])) :is(.ui-btn, .ui-icon-btn, .ui-close-btn):active:not(:disabled) {
+    transform: scale(var(--anim-tap-scale, 0.97));
+  }
+}
 .ui-btn:focus-visible {
   outline: none;
   border-color: var(--border-focus);
@@ -88,14 +92,14 @@
 .ui-btn:empty { padding: 0; width: var(--ui-control-h); }
 
 .ui-btn--primary {
-  background: var(--button-primary-bg);
+  background: var(--ui-primary-bg);
   border-color: var(--button-primary-border);
   color: var(--button-primary-text);
 }
 .ui-btn--primary:hover:not(:disabled):not(.is-active) {
-  background: var(--button-primary-hover-bg);
+  background: var(--ui-primary-hover-bg);
   border-color: var(--button-primary-hover-border);
-  color: var(--button-primary-text);
+  color: var(--button-primary-hover-text);
 }
 
 .ui-btn--secondary {
@@ -123,12 +127,12 @@
 .ui-btn--danger {
   background: var(--danger-bg);
   border-color: color-mix(in srgb, var(--danger) 30%, transparent);
-  color: var(--danger-light);
+  color: var(--ui-danger-foreground);
 }
 .ui-btn--danger:hover:not(:disabled):not(.is-active) {
   background: color-mix(in srgb, var(--danger) 20%, transparent);
   border-color: var(--danger);
-  color: var(--danger-light);
+  color: var(--ui-danger-foreground);
 }
 
 /* 无边框的文字按钮，用于行内次要操作 */
@@ -214,7 +218,7 @@
 .ui-btn.is-active {
   background: var(--brand-alpha-15);
   border-color: color-mix(in srgb, var(--brand) 40%, transparent);
-  color: var(--brand-light);
+  color: var(--ui-selected-foreground);
 }
 
 /* 节点主题色按钮 / 分类胶囊：用于「文本 / 图像 / 视频 / 音频 / 全景」分类切换 */
@@ -264,7 +268,6 @@
   background: var(--white-alpha-08);
   color: var(--theme-text);
 }
-.ui-icon-btn:active:not(:disabled) { transform: scale(0.94); }
 .ui-icon-btn:focus-visible {
   outline: none;
   border-color: var(--border-focus);
@@ -277,7 +280,7 @@
 /* 危险图标按钮 hover 时变红（删除类操作） */
 .ui-icon-btn--danger:hover:not(:disabled) {
   background: var(--danger-bg);
-  color: var(--danger-light);
+  color: var(--ui-danger-foreground);
 }
 .ui-icon-btn--sm {
   width: var(--ui-control-h-sm);
@@ -312,12 +315,8 @@
     transform var(--dur-fast, 0.15s) var(--ease-out-quart, cubic-bezier(0.25, 1, 0.5, 1));
 }
 .ui-close-btn:hover:not(:disabled) {
-  color: var(--danger);
+  color: var(--ui-danger-foreground);
   background: var(--danger-bg);
-  transform: scale(var(--anim-hover-scale, 1.04));
-}
-.ui-close-btn:active:not(:disabled) {
-  transform: scale(var(--anim-tap-scale, 0.96));
 }
 .ui-close-btn:focus-visible {
   outline: none;
@@ -390,7 +389,7 @@
 .ui-error {
   margin: 0;
   font-size: var(--ui-font-sm);
-  color: var(--danger-light);
+  color: var(--ui-danger-foreground);
 }
 
 /* 输入框基类：select / textarea 共用这套视觉
@@ -419,8 +418,8 @@
 .ui-textarea::placeholder {
   color: var(--theme-text-muted);
 }
-.ui-input:hover:not(:disabled):not(:focus),
-.ui-textarea:hover:not(:disabled):not(:focus) {
+.ui-input:where(:hover:not(:disabled):not(:focus)),
+.ui-textarea:where(:hover:not(:disabled):not(:focus)) {
   border-color: var(--border-secondary);
   background: var(--theme-input-bg);
 }
@@ -438,12 +437,10 @@
   cursor: var(--cursor-not-allowed, not-allowed);
 }
 /* 校验失败态 */
-.ui-input.is-invalid,
-.ui-textarea.is-invalid {
+:is(.ui-input, .ui-textarea):is(.is-invalid, [aria-invalid='true']) {
   border-color: color-mix(in srgb, var(--danger) 45%, transparent);
 }
-.ui-input.is-invalid:focus,
-.ui-textarea.is-invalid:focus {
+:is(.ui-input, .ui-textarea):is(.is-invalid, [aria-invalid='true']):focus {
   box-shadow: 0 0 0 3px var(--danger-bg);
 }
 
@@ -470,27 +467,28 @@
   box-shadow: var(--ui-control-shadow);
   transition: border-color var(--transition-base), box-shadow var(--transition-base);
 }
-.ui-input-group:hover:not(:focus-within):not(:has(:disabled)) {
+/* 外壳包含上下边框。只约束单行输入，保留富文本编辑区的自适应高度。 */
+.ui-input-group:has(> .ui-input) { height: var(--ui-control-h); }
+.ui-input-group:has(> .ui-input--sm) { height: var(--ui-control-h-sm); }
+.ui-input-group:has(> .ui-input--lg) { height: var(--ui-control-h-lg); }
+.ui-input-group:where(:hover:not(:focus-within):not(:has(:disabled))) {
   border-color: var(--border-secondary);
 }
 .ui-input-group:focus-within {
   border-color: var(--border-focus);
   box-shadow: var(--ui-focus-ring-soft);
 }
-.ui-input-group.is-invalid,
-.ui-input-group:has(.ui-input.is-invalid),
-.ui-input-group:has([aria-invalid='true']) {
+.ui-input-group:is(.is-invalid, [aria-invalid='true'], :has(.is-invalid, [aria-invalid='true'])) {
   border-color: color-mix(in srgb, var(--danger) 45%, transparent);
 }
-.ui-input-group.is-invalid:focus-within,
-.ui-input-group:has(.ui-input.is-invalid):focus-within,
-.ui-input-group:has([aria-invalid='true']):focus-within {
+.ui-input-group:is(.is-invalid, [aria-invalid='true'], :has(.is-invalid, [aria-invalid='true'])):focus-within {
   box-shadow: 0 0 0 3px var(--danger-bg);
 }
 .ui-input-group:has(.ui-input:disabled) {
   opacity: 0.45;
   cursor: var(--cursor-not-allowed, not-allowed);
 }
+.ui-input-group > .ui-input { height: 100%; }
 .ui-input-group .ui-input {
   border: none;
   background: transparent;
@@ -843,7 +841,7 @@
   color-scheme: light;
 }
 /* hover / focus 时让触发框和输入框保持同一套反馈 */
-.ui-select:hover .ui-select__control:not(:disabled):not(:focus) {
+:where(.ui-select:hover) .ui-select__control:where(:not(:disabled):not(:focus)) {
   border-color: var(--border-secondary);
   background: var(--theme-input-bg);
 }
@@ -856,10 +854,10 @@
   opacity: 0.45;
   cursor: var(--cursor-not-allowed, not-allowed);
 }
-.ui-select__control.is-invalid {
+.ui-select__control:is(.is-invalid, [aria-invalid='true']) {
   border-color: color-mix(in srgb, var(--danger) 45%, transparent);
 }
-.ui-select__control.is-invalid:focus {
+.ui-select__control:is(.is-invalid, [aria-invalid='true']):focus {
   box-shadow: 0 0 0 3px var(--danger-bg);
 }
 .ui-select__control option,
@@ -891,11 +889,11 @@
     background var(--transition-base),
     box-shadow var(--transition-base);
 }
-.ui-select--custom .ui-select__trigger:hover:not(:disabled) {
+.ui-select--custom .ui-select__trigger:where(:hover:not(:disabled)) {
   border-color: var(--border-secondary);
   background: var(--theme-input-bg);
 }
-.ui-select--custom .ui-select__trigger[aria-expanded='true']:not(:disabled),
+.ui-select--custom .ui-select__trigger[aria-expanded='true']:where(:not(:disabled)),
 .ui-select--custom .ui-select__trigger:focus-visible {
   outline: none;
   border-color: var(--border-focus);
@@ -906,8 +904,7 @@
 .ui-select--custom .ui-select__trigger[aria-invalid='true'] {
   border-color: color-mix(in srgb, var(--danger) 45%, transparent);
 }
-.ui-select--custom .ui-select__trigger.is-invalid:focus-visible,
-.ui-select--custom .ui-select__trigger[aria-invalid='true']:focus-visible {
+.ui-select--custom .ui-select__trigger:is(.is-invalid, [aria-invalid='true']):is(:focus-visible, [aria-expanded='true']) {
   box-shadow: 0 0 0 3px var(--danger-bg);
 }
 .ui-select--custom .ui-select__trigger-text {
@@ -1064,10 +1061,10 @@ select:not(.ui-select__control):not(.ui-select__native):disabled {
 }
 .ui-menu__item.is-active {
   background: var(--brand-alpha-12);
-  color: var(--brand-light);
+  color: var(--ui-selected-foreground);
 }
 .ui-menu__item.is-danger {
-  color: var(--danger-light);
+  color: var(--ui-danger-foreground);
 }
 .ui-menu__item.is-danger:hover:not(:disabled) {
   background: var(--danger-bg);

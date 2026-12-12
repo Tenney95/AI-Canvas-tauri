@@ -25,20 +25,17 @@
   text-align: left;
   font-family: inherit;
   cursor: var(--cursor-pointer, pointer);
-  transition:
-    border-color var(--transition-base),
-    background var(--transition-base),
-    transform var(--transition-base);
+  transition: border-color var(--transition-base), background-color var(--transition-base);
 }
-.ui-card--interactive:hover {
-  border-color: var(--border-secondary);
-  background: var(--theme-hover);
-  transform: translateY(-1px);
+@media (hover: hover) and (pointer: fine) {
+  .ui-card--interactive:hover:where(:not(:disabled, .is-disabled, .is-selected)) {
+    border-color: color-mix(in srgb, var(--brand) 52%, var(--theme-border));
+    background-color: var(--theme-hover);
+  }
 }
 .ui-card--interactive:focus-visible {
-  outline: none;
-  border-color: var(--border-focus);
-  box-shadow: var(--ui-focus-ring);
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
 }
 /* 选中态用品牌描边，不要改背景，避免和 hover 打架 */
 .ui-card.is-selected {
@@ -129,11 +126,11 @@
   background: var(--white-alpha-08);
   color: var(--theme-text-secondary);
 }
-.ui-badge--primary { background: var(--brand-alpha-15); color: var(--brand-light); }
-.ui-badge--success { background: var(--success-bg); color: var(--success-light); }
-.ui-badge--info    { background: var(--info-bg); color: var(--info-light); }
-.ui-badge--warning { background: var(--warning-bg); color: var(--warning-light); }
-.ui-badge--danger  { background: var(--danger-bg); color: var(--danger-light); }
+.ui-badge--primary { background: var(--brand-alpha-15); color: var(--ui-selected-foreground); }
+.ui-badge--success { background: var(--success-bg); color: var(--ui-success-foreground); }
+.ui-badge--info    { background: var(--info-bg); color: var(--ui-info-foreground); }
+.ui-badge--warning { background: var(--warning-bg); color: var(--ui-warning-foreground); }
+.ui-badge--danger  { background: var(--danger-bg); color: var(--ui-danger-foreground); }
 /* 描边款：底更淡，适合密集列表 */
 .ui-badge--outline {
   background: transparent;
@@ -179,7 +176,7 @@
 .ui-chip.is-active {
   background: var(--brand-alpha-12);
   border-color: color-mix(in srgb, var(--brand) 40%, transparent);
-  color: var(--brand-light);
+  color: var(--ui-selected-foreground);
 }
 .ui-chip--node-text     { --ui-node-accent: var(--node-text);     --ui-node-accent-light: var(--node-text-light);     --ui-node-accent-bg: var(--node-text-bg); }
 .ui-chip--node-image    { --ui-node-accent: var(--node-image);    --ui-node-accent-light: var(--node-image-light);    --ui-node-accent-bg: var(--node-image-bg); }
@@ -233,7 +230,7 @@
 }
 .ui-tag__remove:hover {
   background: var(--danger-bg);
-  color: var(--danger-light);
+  color: var(--ui-danger-foreground);
 }
 .ui-tag__remove:focus-visible {
   outline: none;
@@ -325,7 +322,7 @@
 }
 .ui-list__item.is-active {
   background: var(--brand-alpha-12);
-  color: var(--brand-light);
+  color: var(--ui-selected-foreground);
 }
 .ui-list__trailing {
   margin-left: auto;
@@ -353,10 +350,10 @@
   margin-top: 1px;
   color: var(--theme-text-muted);
 }
-.ui-alert--info    { --ui-tone: var(--info);    --ui-tone-bg: var(--info-bg);    --ui-tone-fg: var(--info-light); }
-.ui-alert--success { --ui-tone: var(--success); --ui-tone-bg: var(--success-bg); --ui-tone-fg: var(--success-light); }
-.ui-alert--warning { --ui-tone: var(--warning); --ui-tone-bg: var(--warning-bg); --ui-tone-fg: var(--warning-light); }
-.ui-alert--danger  { --ui-tone: var(--danger);  --ui-tone-bg: var(--danger-bg);  --ui-tone-fg: var(--danger-light); }
+.ui-alert--info    { --ui-tone: var(--info);    --ui-tone-bg: var(--info-bg);    --ui-tone-fg: var(--ui-info-foreground); }
+.ui-alert--success { --ui-tone: var(--success); --ui-tone-bg: var(--success-bg); --ui-tone-fg: var(--ui-success-foreground); }
+.ui-alert--warning { --ui-tone: var(--warning); --ui-tone-bg: var(--warning-bg); --ui-tone-fg: var(--ui-warning-foreground); }
+.ui-alert--danger  { --ui-tone: var(--danger);  --ui-tone-bg: var(--danger-bg);  --ui-tone-fg: var(--ui-danger-foreground); }
 :is(.ui-alert--info, .ui-alert--success, .ui-alert--warning, .ui-alert--danger) {
   border-color: color-mix(in srgb, var(--ui-tone) 28%, transparent);
   background: var(--ui-tone-bg);
@@ -620,8 +617,8 @@
 }
 .ui-text-muted { color: var(--theme-text-muted); }
 .ui-text-secondary { color: var(--theme-text-secondary); }
-.ui-text-danger { color: var(--danger-light); }
-.ui-text-success { color: var(--success-light); }
+.ui-text-danger { color: var(--ui-danger-foreground); }
+.ui-text-success { color: var(--ui-success-foreground); }
 
 /* ==========================================================================
    Dropzone / 拖放上传区
@@ -747,10 +744,8 @@
   .ui-icon-btn:active:not(:disabled),
   .ui-close-btn:hover:not(:disabled),
   .ui-close-btn:active:not(:disabled) { transform: none; }
-  .ui-card--interactive:hover,
   .ui-dropzone:hover .ui-dropzone__icon,
   .ui-dropzone.is-dragover .ui-dropzone__icon { transform: none; }
-  .ui-segmented--brand > .ui-segmented__item:active:not(:disabled) { transform: none; }
   .ui-expandable-search__field { clip-path: none; transform: none; }
   .ui-skeleton,
   .ui-progress--indeterminate .ui-progress__bar {

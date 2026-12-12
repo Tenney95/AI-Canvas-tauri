@@ -29,6 +29,10 @@ describe('appearance settings rendering', () => {
     expect(markup).toContain('appearance-settings-view');
     expect(markup).toContain('connection-handles-settings');
     expect(markup).toContain('button-appearance-settings');
+    const modes = markup.match(/<div role="group" aria-label="主题模式"[^>]*>([\s\S]*?)<\/div>/)?.[1];
+    expect(modes?.match(/aria-pressed="true"/g)).toHaveLength(1);
+    expect(modes?.match(/aria-pressed="false"/g)).toHaveLength(2);
+    expect(modes).not.toMatch(/<svg[^>]*text-(?:brand|canvas-text-muted)/);
     expect(markup).toContain('恢复按钮默认');
     expect(markup).toContain('aria-label="普通按钮 · 背景恢复跟随主题" aria-pressed="true"');
     expect(markup).toContain('aria-label="主按钮 · 背景恢复跟随主题" aria-pressed="true"');

@@ -1,3 +1,51 @@
+/* 启动页两区共用轨道，项目区出现纵向滚动条时保持列线一致。 */
+.startup-card-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  align-content: start;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.startup-card {
+  transition: border-color var(--transition-base), background-color var(--transition-base);
+}
+.startup-card:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
+}
+.startup-card:focus-within:not(.is-selected) {
+  border-color: var(--border-focus);
+}
+.startup-create-card {
+  border-style: dashed;
+  color: var(--theme-text-secondary);
+  background: var(--theme-surface);
+}
+.startup-create-card:disabled {
+  opacity: 0.5;
+}
+.startup-project-snapshot {
+  background: var(--media-well-soft);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .startup-card:hover:not(.is-selected):not(:disabled):not(:focus-within) {
+    border-color: color-mix(in srgb, var(--brand) 52%, var(--theme-border));
+    background-color: var(--theme-hover);
+  }
+  .startup-create-card:hover:not(:disabled) {
+    color: var(--brand-light);
+  }
+  .startup-card-grid [data-recent-asset]:not(:hover):not(:focus-within) .assets-card-size {
+    opacity: 0;
+  }
+}
+@media (any-pointer: coarse) {
+  .startup-card-grid [data-recent-asset]:not(:hover):not(:focus-within) .assets-card-size {
+    opacity: 1;
+  }
+}
+
 /* ============================================
    Assets Panel — centered frosted modal
    ============================================ */

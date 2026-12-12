@@ -179,17 +179,32 @@ function hexToRgb(value: string): [number, number, number] | null {
   ];
 }
 
-export function contrastColor(value: string): string {
+function relativeLuminance(value: string): number | null {
   const rgb = hexToRgb(value);
-  if (!rgb) return '#ffffff';
+  if (!rgb) return null;
   const channels = rgb.map((channel) => {
     const normalized = channel / 255;
-    return normalized <= 0.03928
+    return normalized <= 0.04045
       ? normalized / 12.92
       : ((normalized + 0.055) / 1.055) ** 2.4;
   });
-  const luminance = channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
-  return luminance > 0.58 ? '#111827' : '#ffffff';
+  return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+}
+
+export function contrastColor(value: string): string {
+  return (relativeLuminance(value) ?? 0) > 0.58 ? '#111827' : '#ffffff';
+}
+
+function contrastRatio(a: number, b: number): number {
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+/** 自定义纯色保持原样。两种背景允许时沿用同一个自动前景。 */
+function readableButtonText(fill: string, preferred: string): string {
+  const bg = relativeLuminance(fill);
+  if (bg === null || contrastRatio(bg, relativeLuminance(preferred) ?? 1) >= 4.5) return preferred;
+  if (contrastRatio(bg, 1) >= 4.5) return '#ffffff';
+  return contrastRatio(bg, relativeLuminance('#111827')!) >= 4.5 ? '#111827' : '#000000';
 }
 
 function mixHex(value: string, target: string, targetWeight: number): string {
@@ -198,6 +213,44 @@ function mixHex(value: string, target: string, targetWeight: number): string {
   if (!sourceRgb || !targetRgb) return value;
   const weight = Math.max(0, Math.min(1, targetWeight));
   return `#${sourceRgb.map((channel, index) => Math.round(channel + (targetRgb[index] - channel) * weight).toString(16).padStart(2, '0')).join('')}`;
+}
+
+/** 只调整自动颜色，不改主题存储值、用户指定的颜色或图片。 */
+function readableColor(color: string, against: string, minimum: number): string {
+  const ink = relativeLuminance(against);
+  const base = relativeLuminance(color);
+  if (ink === null || base === null || contrastRatio(ink, base) >= minimum) return color;
+  const target = ink > 0.18 ? '#000000' : '#ffffff';
+  let low = 0;
+  let high = 1;
+  // 在 sRGB 中混入尽量少的黑或白，8 次二分足以分辨 8 位通道。
+  for (let step = 0; step < 8; step++) {
+    const weight = (low + high) / 2;
+    if (contrastRatio(ink, relativeLuminance(mixHex(color, target, weight))!) >= minimum) high = weight;
+    else low = weight;
+  }
+  return mixHex(color, target, high);
+}
+
+function primaryButtonVars(ui: AppearanceTheme['ui']): Record<string, string> {
+  const { primary } = ui.button;
+  const normal = resolveButtonColor(primary.background, ui.accent);
+  const hover = resolveButtonColor(primary.hoverBackground, ui.accentStrong);
+  const autoText = primary.text === 'auto';
+  const image = primary.backgroundImage?.kind === 'image';
+  const hoverImage = (primary.hoverBackgroundImage ?? primary.backgroundImage)?.kind === 'image';
+  const autoNormal = primary.background === 'auto' && !image;
+  const autoHover = primary.hoverBackground === 'auto' && !hoverImage;
+  const preferred = contrastColor(normal);
+  const text = resolveButtonColor(primary.text, autoNormal ? preferred : readableButtonText(normal, preferred));
+  return {
+    '--button-primary-text': text,
+    '--button-primary-hover-text': autoText && !autoHover ? readableButtonText(hover, text) : text,
+    '--ui-primary-bg': image ? 'var(--button-primary-bg)'
+      : autoText && autoNormal ? readableColor(normal, text, 4.55) : normal,
+    '--ui-primary-hover-bg': hoverImage ? 'var(--button-primary-hover-bg)'
+      : autoText && autoHover ? readableColor(hover, text, 5.25) : hover,
+  };
 }
 
 function applyAccentScale(root: HTMLElement, accent: string, mode: 'dark' | 'light'): void {
@@ -260,6 +313,10 @@ export function applyAppearanceTheme(theme: AppearanceTheme | null | undefined):
   root.dataset.appearanceCanvas = resolvedTheme.canvas.kind;
   root.dataset.appearanceMotion = resolvedTheme.motion.enabled ? 'enabled' : 'reduced';
 
+  // 内置悬停底色是常用表面中与辅助文字对比度最低的一档。
+  const stock = getBuiltinAppearanceTheme(`standard-${mode}`).ui;
+  const stockSurfaces = ui.background === stock.background && ui.surface === stock.surface
+    && ui.card === stock.card && ui.hover === stock.hover;
   const vars: Record<string, string | number> = {
     '--theme-bg': themeBackground,
     '--theme-surface': themeSurface,
@@ -267,8 +324,10 @@ export function applyAppearanceTheme(theme: AppearanceTheme | null | undefined):
     '--theme-hover': themeHover,
     '--theme-border': themeBorder,
     '--theme-text': ui.text,
-    '--theme-text-secondary': ui.textSecondary,
-    '--theme-text-muted': ui.textMuted,
+    '--theme-text-secondary': stockSurfaces && ui.textSecondary === stock.textSecondary
+      ? readableColor(ui.textSecondary, ui.hover, 5.25) : ui.textSecondary,
+    '--theme-text-muted': stockSurfaces && ui.textMuted === stock.textMuted
+      ? readableColor(ui.textMuted, ui.hover, 4.55) : ui.textMuted,
     '--theme-input-bg': ui.inputBackground === 'auto'
       ? mode === 'light' ? '#FFFFFF' : 'rgba(0, 0, 0, 0.25)'
       : isTransparentColor(ui.inputBackground) ? 'transparent' : ui.inputBackground,
@@ -281,6 +340,7 @@ export function applyAppearanceTheme(theme: AppearanceTheme | null | undefined):
     '--brand-hover': ui.accentStrong,
     '--brand-pale': ui.accentSoft,
     '--brand-contrast': contrastColor(ui.accent),
+    '--ui-brand-fill': readableColor(ui.accent, contrastColor(ui.accent), 4.55),
     '--button-radius': `${button.radius}px`,
     '--button-radius-sm': `${Math.round(button.radius * 6 / 7)}px`,
     '--button-radius-lg': `${Math.round(button.radius * 12 / 7)}px`,
@@ -296,12 +356,18 @@ export function applyAppearanceTheme(theme: AppearanceTheme | null | undefined):
     '--button-secondary-hover-border': resolveButtonColor(button.normal.border, 'var(--border-secondary)'),
     '--button-primary-bg': background(resolveButtonColor(button.primary.background, 'var(--brand)'), button.primary.backgroundImage),
     '--button-primary-hover-bg': background(resolveButtonColor(button.primary.hoverBackground, 'var(--brand-hover)'), button.primary.hoverBackgroundImage ?? button.primary.backgroundImage),
-    '--button-primary-text': resolveButtonColor(button.primary.text, contrastColor(button.primary.background === 'auto' ? ui.accent : button.primary.background)),
+    ...primaryButtonVars(ui),
     '--button-primary-border': resolveButtonColor(button.primary.border, 'color-mix(in srgb, var(--brand) 80%, var(--theme-text))'),
     '--button-primary-hover-border': resolveButtonColor(button.primary.border, 'var(--brand-hover)'),
     ...brandAlphaVars(ui.accent),
     ...themeAlphaVars(ui.text, mode),
     '--border-focus': `color-mix(in srgb, ${ui.focus} 55%, transparent)`,
+    // 细字优先跟随当前明暗底色。保留原语义色给图标、描边及半透明底色。
+    '--ui-selected-foreground': ui.text,
+    '--ui-success-foreground': mixHex(ui.success, ui.text, 0.6),
+    '--ui-info-foreground': mixHex(ui.info, ui.text, 0.6),
+    '--ui-warning-foreground': mixHex(ui.warning, ui.text, 0.6),
+    '--ui-danger-foreground': mixHex(ui.danger, ui.text, 0.6),
     '--success': ui.success,
     '--success-light': ui.success,
     '--success-text': ui.success,

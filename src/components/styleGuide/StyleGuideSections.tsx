@@ -8,7 +8,7 @@
  * 与 AssetSearchWindow 一样不做逐条 i18n。
  */
 import type { ModelPickerGroup } from '../shared/ModelPicker';
-import { CustomSelectDemo, DropdownMenuDemo, NumberStepperDemo } from './StyleGuideFormExamples';
+import { ControlComparisonDemo, CustomSelectDemo, DropdownMenuDemo, MotionComparisonDemo, NumberStepperDemo } from './StyleGuideFormExamples';
 import { ExpandableSearchDemo, ModelPickerDemo, ReferenceChipsDemo } from './StyleGuidePickerExamples';
 import Tabs from '../shared/Tabs';
 import PopupCloseButton from '../shared/PopupCloseButton';
@@ -127,10 +127,11 @@ function ColorsSection() {
       id="sg-colors"
       desc="外观设置提供主题颜色，统一运行时派生 CSS 令牌，base.css 提供默认值。选择“跟随外观”可实时查看自定义配色；写样式时只引用变量（或 Tailwind 的 canvas-* token）。"
     >
-      <Demo label="主题背景与描边" code="--theme-bg / --theme-surface / --theme-card / --theme-border / --theme-hover">
+      <Demo label="主题背景与描边" code="--theme-bg / --theme-surface / --theme-input-bg / --theme-card / --theme-border / --theme-hover">
         <SwatchGrid items={[
           { cssVar: '--theme-bg', usage: '窗口最底层背景' },
-          { cssVar: '--theme-surface', usage: '面板、输入框底' },
+          { cssVar: '--theme-surface', usage: '面板底色' },
+          { cssVar: '--theme-input-bg', usage: '输入框底色' },
           { cssVar: '--theme-card', usage: '卡片、列表块' },
           { cssVar: '--theme-border', usage: '常规描边' },
           { cssVar: '--theme-hover', usage: '悬浮态底色' },
@@ -191,15 +192,17 @@ function TypographySection() {
   return (
     <Section
       id="sg-typography"
-      desc="字号只有 11 / 12 / 14 / 15 / 17 五档，字重只有 400 / 500 / 600。需要更大的数字用 .ui-stat__value。"
+      desc="表单与正文用 13 px，紧凑操作用 12 px，辅助说明用 11 px。10 px 只用于简短元数据。"
     >
       <Demo label="字号与字重" code="text-[17px] font-semibold / text-[15px] font-semibold / text-[14px] font-medium">
         <div className="ui-stack ui-stack--tight">
           <p className="m-0 text-[17px] font-semibold text-canvas-text">窗口标题 17 / 600</p>
           <p className="m-0 text-[15px] font-semibold text-canvas-text">面板标题 15 / 600（.ui-title）</p>
           <p className="m-0 text-[14px] font-medium text-canvas-text">分区标题 14 / 500</p>
-          <p className="m-0 text-xs text-canvas-text-secondary">正文与控件文字 12 / 400</p>
+          <p className="m-0 text-[13px] text-canvas-text">正文与常规表单 13 / 400</p>
+          <p className="m-0 text-xs text-canvas-text-secondary">紧凑操作 12 / 400</p>
           <p className="m-0 text-[11px] text-canvas-text-muted">辅助说明与标签 11 / 400</p>
+          <p className="m-0 text-[10px] text-canvas-text-muted">今天 15:22 · 10 / 400</p>
         </div>
       </Demo>
 
@@ -1146,6 +1149,12 @@ function LayoutSection() {
       id="sg-layout"
       desc="只把跨模块反复出现的排布收进类里；业务自己的布局仍然优先用 Tailwind。"
     >
+      <Demo label="控件尺寸与状态" code="ui-input-group / Select / NumberStepper / ui-btn · sm / md / lg">
+        <ControlComparisonDemo />
+      </Demo>
+      <Demo label="交互动效" code="--dur-instant / --dur-fast / --dur-normal / --dur-slow · --ease-out-expo">
+        <MotionComparisonDemo />
+      </Demo>
       <Demo label="行与栈" code=".ui-row（--tight / --loose / --between / --baseline）/ .ui-stack（--tight / --loose / --pad-sm / --pad）">
         <div className="ui-stack">
           <div className="ui-row">
@@ -1393,7 +1402,7 @@ export const STYLE_GUIDE_GROUPS = [
     sections: [
       { id: 'sg-colors', title: '颜色令牌', keywords: ['token', 'canvas', 'brand', '主题', '语义色', 'CSS 变量'], component: ColorsSection },
       { id: 'sg-typography', title: '排版', keywords: ['字体', '字号', '标题', '正文', 'ui-code', 'ui-kbd', 'ui-subtitle'], component: TypographySection },
-      { id: 'sg-layout', title: '尺寸与布局', keywords: ['间距', '内边距', '圆角', '高度', 'p-2', 'p-3', 'ui-row', 'ui-stack', 'ui-divider', '布局辅助'], component: LayoutSection },
+      { id: 'sg-layout', title: '尺寸与布局', keywords: ['间距', '内边距', '圆角', '高度', 'p-2', 'p-3', 'ui-row', 'ui-stack', 'ui-divider', '布局辅助', '动效', '时长', '控件状态', '输入错误', '窄容器', '禁用', '长名称'], component: LayoutSection },
     ],
   },
   {
@@ -1458,7 +1467,7 @@ export const StyleGuideContent = memo(function StyleGuideContent({ theme }: Guid
         <p className="m-0 mt-1 text-xs leading-relaxed text-canvas-text-secondary">
           按职责查找控件，先看使用边界，再体验交互并复制用法。左侧支持搜索名称、组件名和类名。
           公用样式在 <code className="ui-code">src/styles/ui-kit.css</code>，
-          令牌默认值在 <code className="ui-code">src/styles/base.css</code>，配色跟随外观设置。
+          令牌默认值在 <code className="ui-code">src/styles/base.css</code>。标准深浅色预览只影响本窗口，沿用自定义颜色或图片时请检查文字对比度。
         </p>
       </header>
       {STYLE_GUIDE_GROUPS.map((group, index) => (

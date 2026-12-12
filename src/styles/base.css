@@ -68,6 +68,15 @@
   --button-primary-bg: var(--brand);
   --button-primary-hover-bg: var(--brand-hover);
   --button-primary-text: var(--brand-contrast);
+  --button-primary-hover-text: var(--button-primary-text);
+  --ui-brand-fill: var(--brand);
+  --ui-primary-bg: var(--button-primary-bg);
+  --ui-primary-hover-bg: var(--button-primary-hover-bg);
+  --ui-selected-foreground: var(--theme-text);
+  --ui-success-foreground: var(--success-light);
+  --ui-info-foreground: var(--info-light);
+  --ui-warning-foreground: var(--warning-light);
+  --ui-danger-foreground: var(--danger-light);
   --button-primary-border: color-mix(in srgb, var(--brand) 80%, var(--theme-text));
   --button-primary-hover-border: var(--brand-hover);
 
@@ -1184,13 +1193,18 @@ select option:disabled {
 /* ── AnimatedButton — 纯 CSS 触感缩放（替代 framer-motion 弹簧，无逐帧 JS）──
    合成器处理 transform 过渡，按钮再多也几乎零成本；减少动效由下方全局规则禁用。 */
 .anim-btn {
-  transition: transform var(--dur-fast, 0.15s) var(--ease-out-quart, ease-out);
+  transition: var(--transition-colors), transform var(--transition-base);
 }
-.anim-btn:hover:not(:disabled) {
-  transform: scale(var(--anim-hover-scale, 1.04));
+/* 普通按钮保持原位。仅显式指定比例的独立操作在鼠标悬停时放大。 */
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'])) .anim-btn:where(:not(.menu-row, .ui-menu__item, [role^='menuitem'])):hover:not(:disabled) {
+    transform: scale(var(--anim-hover-scale, 1));
+  }
 }
-.anim-btn:active:not(:disabled) {
-  transform: scale(var(--anim-tap-scale, 0.96));
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'])) .anim-btn:where(:not(.menu-row, .ui-menu__item, [role^='menuitem'])):active:not(:disabled) {
+    transform: scale(var(--anim-tap-scale, 0.97));
+  }
 }
 
 /* ════════════════════════════════════════════════════════════════════════

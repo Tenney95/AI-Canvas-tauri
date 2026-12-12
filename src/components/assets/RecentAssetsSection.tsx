@@ -127,11 +127,11 @@ export default function RecentAssetsSection() {
       </div>
 
       {entries.length > 0 ? (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
+        <div className="grid gap-3 startup-card-grid">
           {entries.map((entry) => {
             const { file, projectId } = entry;
             return (
-            <article key={file.assetId} className="group ui-card ui-card--interactive min-w-0" data-recent-asset={file.assetId}
+            <article key={file.assetId} className="group ui-card startup-card min-w-0" data-recent-asset={file.assetId}
               tabIndex={0} aria-label={file.name} aria-haspopup="menu"
               onContextMenu={(event) => {
                 event.preventDefault(); event.stopPropagation(); event.currentTarget.focus();

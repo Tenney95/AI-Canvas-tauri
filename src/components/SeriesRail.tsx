@@ -364,8 +364,8 @@ function SeriesRailPanel({ onOpenWorkbench }: { onOpenWorkbench: (mode: 'editor'
           onClick={() => setPinned(true)}
           onDoubleClick={() => setAssetsOpen(true)}
           className={`pointer-events-auto absolute right-2.5 z-10 h-20 w-[3px] rounded-full
-                     bg-canvas-text-muted transition-all duration-150
-                     ${pinned ? 'opacity-0 scale-100' : 'opacity-40 hover:opacity-70 hover:scale-[1.2]'}`}
+                     bg-canvas-text-muted transition-[opacity,transform] duration-[var(--dur-fast)] motion-reduce:transition-none
+                     ${pinned ? 'opacity-0 scale-100' : 'opacity-40 hover:opacity-70 motion-safe:hover:scale-[1.2]'}`}
         />
         <aside
           aria-label={t('剧集')}

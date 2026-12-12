@@ -33,6 +33,7 @@ export default function StyleGuideWindow() {
   const systemMode = useSyncExternalStore(installSystemAppearanceListener, getSystemMode, getServerMode);
   const [appearance, setAppearance] = useState<AppearanceUiSnapshot>(() => createAppearanceUiSnapshot(getBuiltinAppearanceTheme('standard-dark')));
   const [previewMode, setPreviewMode] = useState<GuidePreviewMode>('follow');
+  const [keepColors, setKeepColors] = useState(false);
   const [activeId, setActiveId] = useState<string>(SECTION_IDS[0] ?? '');
   const [search, setSearch] = useState('');
   const mainRef = useRef<HTMLElement>(null);
@@ -98,7 +99,8 @@ export default function StyleGuideWindow() {
     const resolved = resolveAppearanceTheme(current);
     if (previewMode === 'follow') return { ...resolved, mode: current.mode === 'system' ? systemMode : current.mode };
     const base = getBuiltinAppearanceTheme(`standard-${previewMode}`);
-    // 明暗预览只调整本窗口的基础层次，继续展示当前自定义主题色和状态色。
+    if (!keepColors) return base;
+    // 仅在显式开启混合预览时复用当前配色，不写入主窗口配置。
     return {
       ...base,
       ui: {
@@ -119,7 +121,7 @@ export default function StyleGuideWindow() {
         glassBlur: resolved.ui.glassBlur,
       },
     };
-  }, [appearance, previewMode, systemMode]);
+  }, [appearance, keepColors, previewMode, systemMode]);
   const theme: GuideTheme = preview.mode === 'system' ? systemMode : preview.mode;
 
   useEffect(() => applyAppearanceTheme(preview), [preview]);
@@ -179,24 +181,37 @@ export default function StyleGuideWindow() {
         className="flex min-h-11 shrink-0 items-center gap-2 border-b border-canvas-border px-3 py-1.5 select-none"
       >
         <h1 className="m-0 min-w-0 truncate text-sm font-semibold text-canvas-text sm:text-[15px]">样式预览 · UI Kit</h1>
-        <span className="hidden text-[11px] text-canvas-text-muted lg:inline">
+        <span className="hidden text-[11px] text-canvas-text-muted xl:inline">
           公用控件与类名模板 · 点击代码块可复制
         </span>
 
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={keepColors}
+            disabled={previewMode === 'follow'}
+            onClick={() => setKeepColors(value => !value)}
+            className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-canvas-text-secondary hover:enabled:text-canvas-text disabled:opacity-60"
+          >
+            {t('沿用当前配色')}
+            <span className={`ui-switch ${keepColors ? 'is-on' : ''}`} aria-hidden="true" />
+          </button>
           <div className="ui-segmented" role="group" aria-label={t('预览主题')}>
             {([
-              { mode: 'follow', label: '跟随外观', hint: '实时同步外观设置的全部界面颜色' },
-              { mode: 'dark', label: '暗色', hint: '暗色预览，仅在本窗口生效，保留自定义主题色' },
-              { mode: 'light', label: '浅色', hint: '浅色预览，仅在本窗口生效，保留自定义主题色' },
-            ] as const).map(({ mode, label, hint }) => (
+              { mode: 'follow', label: '跟随外观' },
+              { mode: 'dark', label: '标准深色' },
+              { mode: 'light', label: '标准浅色' },
+            ] as const).map(({ mode, label }) => (
               <button
                 key={mode}
                 type="button"
                 className={`ui-segmented__item ${previewMode === mode ? 'is-active' : ''}`}
-                onClick={() => setPreviewMode(mode)}
+                onClick={() => {
+                  setPreviewMode(mode);
+                  if (mode === 'follow') setKeepColors(false);
+                }}
                 aria-pressed={previewMode === mode}
-                data-tooltip={t(hint)}
               >
                 {t(label)}
               </button>
@@ -272,7 +287,7 @@ export default function StyleGuideWindow() {
             <p className="m-0 mt-2 text-[11px] text-canvas-text-secondary" role="status" aria-live="polite">
               {query ? `${resultCount} / ${SECTION_IDS.length} 个分区` : `${STYLE_GUIDE_GROUPS.length} 类 · ${SECTION_IDS.length} 个分区`}
             </p>
-            <p id="sg-directory-hint" className="m-0 mt-1 text-[10px] leading-relaxed text-canvas-text-muted">
+            <p id="sg-directory-hint" className="m-0 mt-1 text-[11px] leading-relaxed text-canvas-text-muted">
               仅筛选目录，全部样例保持展示。Enter 跳转首项，Esc 清空。
             </p>
           </div>

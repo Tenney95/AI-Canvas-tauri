@@ -204,7 +204,7 @@ export default function CanvasImagePreview({ nodeId, openingProjectId, src, onCl
       >
         <button
           type="button"
-          className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full border-0 bg-transparent text-white/75 drop-shadow-[0_1px_3px_rgba(0,0,0,0.6)] transition-all hover:bg-white/10 hover:text-white active:scale-95 active:bg-white/20 disabled:pointer-events-none disabled:opacity-20"
+          className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full border-0 bg-transparent text-white/75 drop-shadow-[0_1px_3px_rgba(0,0,0,0.6)] transition-[background-color,color,opacity,transform] duration-[var(--dur-fast)] motion-reduce:transition-none hover:bg-white/10 hover:text-white motion-safe:active:scale-[0.97] active:bg-white/20 disabled:pointer-events-none disabled:opacity-20"
           aria-label={t('上一张')}
           title={`${t('上一张')} (↑ / ←)`}
           disabled={!previous}
@@ -214,7 +214,7 @@ export default function CanvasImagePreview({ nodeId, openingProjectId, src, onCl
         </button>
         <button
           type="button"
-          className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full border-0 bg-transparent text-white/75 drop-shadow-[0_1px_3px_rgba(0,0,0,0.6)] transition-all hover:bg-white/10 hover:text-white active:scale-95 active:bg-white/20 disabled:pointer-events-none disabled:opacity-20"
+          className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full border-0 bg-transparent text-white/75 drop-shadow-[0_1px_3px_rgba(0,0,0,0.6)] transition-[background-color,color,opacity,transform] duration-[var(--dur-fast)] motion-reduce:transition-none hover:bg-white/10 hover:text-white motion-safe:active:scale-[0.97] active:bg-white/20 disabled:pointer-events-none disabled:opacity-20"
           aria-label={t('下一张')}
           title={`${t('下一张')} (↓ / →)`}
           disabled={!next}

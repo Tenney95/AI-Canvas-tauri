@@ -18,7 +18,7 @@ import type { MascotPosition } from '../types';
 const MASCOT_SIZE = 100;
 const VIEWPORT_INSET = 8;
 const DEFAULT_RIGHT = 20;
-const DEFAULT_BOTTOM = 160;
+const CANVAS_BOTTOM = 160;
 const DRAG_THRESHOLD = 5;
 const DRAG_FORCE_VELOCITY = 700;
 
@@ -36,10 +36,12 @@ function getMovementBounds() {
   };
 }
 
-function getDefaultPosition(): MascotPosition {
+function getDefaultPosition(onStartPage: boolean): MascotPosition {
   const { maxX, maxY } = getMovementBounds();
   const x = clamp(maxX - (DEFAULT_RIGHT - VIEWPORT_INSET), 0, maxX);
-  const y = clamp(maxY - (DEFAULT_BOTTOM - VIEWPORT_INSET), 0, maxY);
+  // 启动页靠下停放，画布仍为底部工具和小地图留出空间。
+  const bottom = onStartPage ? DEFAULT_RIGHT : CANVAS_BOTTOM;
+  const y = clamp(maxY - (bottom - VIEWPORT_INSET), 0, maxY);
   return {
     x: maxX > 0 ? x / maxX : 0,
     y: maxY > 0 ? y / maxY : 0,
@@ -56,9 +58,10 @@ function normalizePosition(position: MascotPosition | undefined): MascotPosition
 
 export function useMascotDrag() {
   const constraintsRef = useRef<HTMLDivElement>(null);
+  const onStartPage = useAppStore((state) => state.currentProjectId === null);
   const storedPosition = useAppStore((state) => state.config.mascotPosition);
   const configHydrated = useAppStore((state) => state.configHydrated);
-  const initialPosition = normalizePosition(storedPosition) ?? getDefaultPosition();
+  const initialPosition = normalizePosition(storedPosition) ?? getDefaultPosition(onStartPage);
   const relativePositionRef = useRef(initialPosition);
   const hasCustomPositionRef = useRef(Boolean(normalizePosition(storedPosition)));
   const dragStartRef = useRef({ x: 0, y: 0 });
@@ -89,25 +92,25 @@ export function useMascotDrag() {
     }
 
     if (configHydrated) {
-      const defaultPosition = getDefaultPosition();
+      const defaultPosition = getDefaultPosition(onStartPage);
       hasCustomPositionRef.current = false;
       relativePositionRef.current = defaultPosition;
       applyRelativePosition(defaultPosition);
     }
-  }, [applyRelativePosition, configHydrated, storedPosition]);
+  }, [applyRelativePosition, configHydrated, onStartPage, storedPosition]);
 
   useEffect(() => {
     const handleResize = () => {
       const nextPosition = hasCustomPositionRef.current
         ? relativePositionRef.current
-        : getDefaultPosition();
+        : getDefaultPosition(onStartPage);
       relativePositionRef.current = nextPosition;
       applyRelativePosition(nextPosition);
     };
 
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
-  }, [applyRelativePosition]);
+  }, [applyRelativePosition, onStartPage]);
 
   useEffect(() => {
     const markDraggedPointer = (event: PointerEvent) => {

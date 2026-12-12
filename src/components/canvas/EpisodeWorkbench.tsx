@@ -106,17 +106,17 @@ function EpisodeWorkbench() {
   if (!groupCount && !hasVideoNodes && !batches.length) return null;
 
   return <>
-    <div className="pointer-events-none absolute inset-x-3 bottom-2 z-40 flex justify-center">
-      <div className="episode-workbench pointer-events-auto flex w-fit max-w-full flex-wrap items-center justify-center gap-1 rounded-[14px] border border-canvas-border bg-canvas-surface/60 backdrop-blur-xl shadow-lg shadow-black/30 select-none" aria-label={t('逐镜工作台')}>
-        <span className="max-w-32 truncate px-2 text-[11px] font-semibold text-canvas-text/90" title={projectName}>{projectName}</span>
-        <span className="mx-0.5 h-4 w-px bg-[var(--separator-color)]" aria-hidden="true" />
-        <div className="flex items-center gap-1 whitespace-nowrap text-[11px] text-canvas-text-secondary/80">
-          {t('生成范围')}
+    <div className="episode-workbench-slot">
+      <div className="episode-workbench flex w-fit max-w-full flex-wrap items-center justify-center gap-1 rounded-xl border border-canvas-border select-none" aria-label={t('逐镜工作台')}>
+        <span className="episode-workbench-title max-w-32 truncate px-2 text-[11px] font-semibold text-canvas-text" title={projectName}>{projectName}</span>
+        <span className="episode-workbench-divider mx-0.5 h-4 w-px bg-[var(--separator-color)]" aria-hidden="true" />
+        <div className="flex items-center gap-1 whitespace-nowrap text-[11px] text-canvas-text-secondary">
+          <span className="episode-workbench-label">{t('生成范围')}</span>
           <Select fixedMenu size="sm" className="w-28" aria-label={t('生成范围')} value={scope} onChange={(value) => setScope(value as VideoBatchScope)}>
             <option value="episode">{t('本集镜头')}</option><option value="selected">{t('选中镜头组')}</option><option value="pending">{t('待生成或失败')}</option>
           </Select>
         </div>
-        <span className="whitespace-nowrap px-1 text-[11px] text-canvas-text-secondary/70">{videoCount} {t('视频')}</span>
+        <span className="whitespace-nowrap px-1 text-[11px] text-canvas-text-secondary">{videoCount} {t('视频')}</span>
         <Select fixedMenu size="sm" className="w-[56px] shrink-0" aria-label={t('布局列数')} value={columns} onChange={(value) => setColumns(Number(value))}>
           {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n} {t('列')}</option>)}
         </Select>

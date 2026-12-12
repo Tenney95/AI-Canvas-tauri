@@ -451,7 +451,7 @@ export const PanoramaViewer: React.FC<PanoramaViewerProps> = ({
         <div className="flex items-center gap-1.5 border-r border-[var(--theme-border)]  pr-2 sm:pr-4">
           <button
             onClick={toggleWalking}
-            className={`xiaoluo-panorama-toolbar-button flex items-center gap-2 px-2 sm:px-4 py-2 rounded-full transition-all text-xs font-black active:scale-95 ${
+            className={`xiaoluo-panorama-toolbar-button flex items-center gap-2 px-2 sm:px-4 py-2 rounded-full transition-[background-color,color,opacity,transform] duration-[var(--dur-fast)] motion-reduce:transition-none text-xs font-black motion-safe:active:scale-[0.97] ${
               isWalking
                 ? "bg-[var(--brand)] text-white"
                 : "text-[var(--theme-text-secondary)]  hover:bg-[var(--theme-surface)] "
@@ -468,7 +468,7 @@ export const PanoramaViewer: React.FC<PanoramaViewerProps> = ({
               setShowCaptureTools(false);
               setShowProTools(!showProTools);
             }}
-            className={`xiaoluo-panorama-toolbar-button flex items-center gap-2 px-2 sm:px-4 py-2 rounded-full transition-all text-xs font-black active:scale-95 ${
+            className={`xiaoluo-panorama-toolbar-button flex items-center gap-2 px-2 sm:px-4 py-2 rounded-full transition-[background-color,color,opacity,transform] duration-[var(--dur-fast)] motion-reduce:transition-none text-xs font-black motion-safe:active:scale-[0.97] ${
               showProTools
                 ? "bg-[var(--brand)] text-white"
                 : "text-[var(--theme-text-secondary)]  hover:bg-[var(--theme-surface)] "
@@ -485,7 +485,7 @@ export const PanoramaViewer: React.FC<PanoramaViewerProps> = ({
           <button
             onClick={toggleCaptureTools}
             disabled={snapshotting || loading}
-            className={`xiaoluo-panorama-toolbar-icon-button p-2.5 hover:bg-[var(--theme-surface)]  text-[var(--theme-text-secondary)]  rounded-full transition-all active:scale-95 ${
+            className={`xiaoluo-panorama-toolbar-icon-button p-2.5 hover:bg-[var(--theme-surface)]  text-[var(--theme-text-secondary)]  rounded-full transition-[background-color,color,opacity,transform] duration-[var(--dur-fast)] motion-reduce:transition-none motion-safe:active:scale-[0.97] ${
               showCaptureTools ? 'bg-[var(--brand)] text-white ' : ''
             } ${
               snapshotting || loading ? 'opacity-50 cursor-not-allowed' : ''
@@ -498,7 +498,7 @@ export const PanoramaViewer: React.FC<PanoramaViewerProps> = ({
 
           <button
             onClick={downloadOriginal}
-            className="xiaoluo-panorama-toolbar-icon-button p-2.5 hover:bg-[var(--theme-surface)]  text-[var(--theme-text-secondary)]  rounded-full transition-all active:scale-95 md:block hidden"
+            className="xiaoluo-panorama-toolbar-icon-button p-2.5 hover:bg-[var(--theme-surface)]  text-[var(--theme-text-secondary)]  rounded-full transition-[background-color,color,opacity,transform] duration-[var(--dur-fast)] motion-reduce:transition-none motion-safe:active:scale-[0.97] md:block hidden"
             title={t('下载原始等距柱状全景大图')}
           >
             <Download className="w-4 h-4" />
@@ -506,7 +506,7 @@ export const PanoramaViewer: React.FC<PanoramaViewerProps> = ({
 
           <button
             onClick={toggleFullscreen}
-            className="xiaoluo-panorama-toolbar-icon-button p-2.5 hover:bg-[var(--theme-surface)]  text-[var(--theme-text-secondary)]  rounded-full transition-all active:scale-95 md:block hidden"
+            className="xiaoluo-panorama-toolbar-icon-button p-2.5 hover:bg-[var(--theme-surface)]  text-[var(--theme-text-secondary)]  rounded-full transition-[background-color,color,opacity,transform] duration-[var(--dur-fast)] motion-reduce:transition-none motion-safe:active:scale-[0.97] md:block hidden"
             title={t(isFullscreen ? '退出全屏' : '全屏模式')}
           >
             {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
@@ -515,7 +515,7 @@ export const PanoramaViewer: React.FC<PanoramaViewerProps> = ({
 
         <button
           onClick={onClose}
-          className="xiaoluo-panorama-exit flex items-center gap-1.5 px-2.5 sm:px-4 py-2 bg-[var(--theme-surface)]  hover:bg-[var(--theme-surface)]  text-white  rounded-full transition-all active:scale-95 font-bold text-xs"
+          className="xiaoluo-panorama-exit flex items-center gap-1.5 px-2.5 sm:px-4 py-2 bg-[var(--theme-surface)]  hover:bg-[var(--theme-surface)]  text-white  rounded-full transition-[background-color,color,opacity,transform] duration-[var(--dur-fast)] motion-reduce:transition-none motion-safe:active:scale-[0.97] font-bold text-xs"
         >
           <X className="w-3.5 h-3.5" />
           <span className="hidden sm:inline">{closeText || t('关闭')}</span>
@@ -652,7 +652,7 @@ export const PanoramaViewer: React.FC<PanoramaViewerProps> = ({
               </div>
               <button
                 onClick={resetProTools}
-                className="xiaoluo-panorama-pro-reset p-1.5 hover:bg-[var(--theme-surface)]  rounded-full text-[var(--theme-text-secondary)]  hover:text-[var(--theme-text-secondary)]  transition-all"
+                className="xiaoluo-panorama-pro-reset p-1.5 hover:bg-[var(--theme-surface)]  rounded-full text-[var(--theme-text-secondary)]  hover:text-[var(--theme-text-secondary)]  transition-colors duration-[var(--dur-fast)]"
                 title={t('重置全部微调')}
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -668,12 +668,15 @@ export const PanoramaViewer: React.FC<PanoramaViewerProps> = ({
                 </div>
                 <button
                   onClick={toggleShiftMode}
+                  role="switch"
+                  aria-label={t('移轴模式 (Shift Lens)')}
+                  aria-checked={isShiftMode}
                   data-checked={isShiftMode}
-                  className={`xiaoluo-panorama-shift-toggle w-9 h-5 rounded-full transition-all relative ${
+                  className={`xiaoluo-panorama-shift-toggle w-9 h-5 rounded-full transition-colors duration-[var(--dur-fast)] relative ${
                     isShiftMode ? "bg-[var(--brand)]" : "bg-[var(--theme-surface)] "
                   }`}
                 >
-                  <div className={`xiaoluo-panorama-shift-knob absolute top-0.5 w-4 h-4 bg-[var(--theme-surface)] rounded-full shadow transition-all ${
+                  <div className={`xiaoluo-panorama-shift-knob absolute top-0.5 w-4 h-4 bg-[var(--theme-surface)] rounded-full shadow motion-safe:transition-[left] duration-[var(--dur-fast)] ${
                     isShiftMode ? "left-[1.125rem]" : "left-0.5"
                   }`} />
                 </button>
@@ -743,7 +746,7 @@ export const PanoramaViewer: React.FC<PanoramaViewerProps> = ({
             <div className="xiaoluo-panorama-pro-footer mt-5 pt-4 border-t border-[var(--theme-border)]  space-y-2">
               <button
                 onClick={takeArchitecturalCapture}
-                className="xiaoluo-panorama-arch-capture w-full py-2.5 bg-[var(--brand)] hover:bg-[var(--brand)] text-white shadow-lg shadow-none  rounded-2xl text-xs font-black transition-all active:scale-95 flex items-center justify-center gap-2"
+                className="xiaoluo-panorama-arch-capture w-full py-2.5 bg-[var(--brand)] hover:bg-[var(--brand)] text-white shadow-lg shadow-none  rounded-2xl text-xs font-black transition-[background-color,color,opacity,transform] duration-[var(--dur-fast)] motion-reduce:transition-none motion-safe:active:scale-[0.97] flex items-center justify-center gap-2"
               >
                 <Camera className="w-3.5 h-3.5" />
                 <span>{t('移轴平面截图 (Arch-Capture)')}</span>
@@ -822,7 +825,7 @@ export const PanoramaViewer: React.FC<PanoramaViewerProps> = ({
             </p>
             <button
               onClick={onClose}
-              className="w-full py-3.5 bg-[var(--theme-surface)] text-white rounded-2xl text-xs font-black hover:bg-[var(--theme-surface)] transition-all active:scale-95"
+              className="w-full py-3.5 bg-[var(--theme-surface)] text-white rounded-2xl text-xs font-black hover:bg-[var(--theme-surface)] transition-[background-color,color,opacity,transform] duration-[var(--dur-fast)] motion-reduce:transition-none motion-safe:active:scale-[0.97]"
             >
               {t('返回控制台')}
             </button>

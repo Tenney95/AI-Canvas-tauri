@@ -248,6 +248,7 @@ function CanvasInner({ onReady }: CanvasProps) {
   const settleNodeGroupingOnDragStop = useAppStore((s) => s.settleNodeGroupingOnDragStop);
   const commitToHistory = useAppStore((s) => s.commitToHistory);
   const minimapVisible = useAppStore((s) => s.minimapVisible);
+  const chatDocked = useAppStore((s) => s.chatOpen && !s.chatPanelDetached);
   const closeNodeDialog = useAppStore((s) => s.closeNodeDialog);
   const interactionMode = useAppStore((s) => s.config.interactionMode ?? 'default');
   const canvasBackground = useAppStore((s) => s.config.canvasBackground ?? 'default');
@@ -1152,30 +1153,10 @@ function CanvasInner({ onReady }: CanvasProps) {
         {/* Grid background */}
         {showGrid && appearanceGridVisible && <CanvasGrid color={gridDotColor} />}
 
-
-        {/* Mini Map — interactive navigator, toggle with M key */}
-        {minimapVisible && (
-          <>
-            <MiniMapNodeStats onClick={handleMiniMapClick} />
-            <RoundedMiniMapMask />
-          </>
-        )}
-
         {/* 操作记录 — 撤销 / 还原 + 可回溯的操作列表 */}
         <Panel position="top-right" className="canvas-history-slot">
           <HistoryTimelinePanel nodesDragging={nodesDragging} />
         </Panel>
-
-        {canvasNoteToolbarVisible && (
-          <Panel position="bottom-left" className="canvas-drawing-toolbar-slot canvas-drawing-ui">
-            <CanvasDrawingToolbar
-              activeTool={activeDrawingTool}
-              interactionMode={interactionMode}
-              imageReady={Boolean(pendingImage)}
-              onSelectTool={chooseDrawingTool}
-            />
-          </Panel>
-        )}
 
         {panelNote && (
           <Panel position="top-left" className="canvas-note-style-panel-slot canvas-drawing-ui">
@@ -1195,23 +1176,39 @@ function CanvasInner({ onReady }: CanvasProps) {
           </Panel>
         )}
 
-        {/* Toolbar */}
-        <Panel position="bottom-right" className="flex items-center gap-2">
-          <CanvasToolbar
-            showGrid={showGrid}
-            edgeDisplayMode={edgeDisplayMode}
-            onToggleGrid={toggleGrid}
-            onToggleLine={toggleLine}
-            mode={viewportPreferences.mode}
-            disabled={!viewportPreferences.hydrated}
-            minZoom={viewportPreferences.minZoom}
-            maxZoom={viewportPreferences.maxZoom}
-            onAutoFit={autoFitCanvas}
-            onZoomChange={viewportPreferences.setZoom}
-            onStepZoom={viewportPreferences.stepZoom}
-            onToggleLock={viewportPreferences.toggleLock}
-          />
-        </Panel>
+        <div className="canvas-bottom-controls canvas-drawing-ui nowheel nopan" data-chat-open={chatDocked}>
+          {minimapVisible && (
+            <>
+              <MiniMapNodeStats onClick={handleMiniMapClick} />
+              <RoundedMiniMapMask />
+            </>
+          )}
+          <div className="canvas-bottom-row">
+            {canvasNoteToolbarVisible && (
+              <CanvasDrawingToolbar
+                activeTool={activeDrawingTool}
+                interactionMode={interactionMode}
+                imageReady={Boolean(pendingImage)}
+                onSelectTool={chooseDrawingTool}
+              />
+            )}
+            <EpisodeWorkbench key={currentProjectId} />
+            <CanvasToolbar
+              showGrid={showGrid}
+              edgeDisplayMode={edgeDisplayMode}
+              onToggleGrid={toggleGrid}
+              onToggleLine={toggleLine}
+              mode={viewportPreferences.mode}
+              disabled={!viewportPreferences.hydrated}
+              minZoom={viewportPreferences.minZoom}
+              maxZoom={viewportPreferences.maxZoom}
+              onAutoFit={autoFitCanvas}
+              onZoomChange={viewportPreferences.setZoom}
+              onStepZoom={viewportPreferences.stepZoom}
+              onToggleLock={viewportPreferences.toggleLock}
+            />
+          </div>
+        </div>
 
         {/* Empty state */}
         {nodes.length === 0 && <CanvasEmptyState />}
@@ -1225,7 +1222,6 @@ function CanvasInner({ onReady }: CanvasProps) {
         )}
 
       </ReactFlow>
-      <EpisodeWorkbench key={currentProjectId} />
 
       <SelectionConnectionHandle rootRef={canvasRootRef} onBlankDrop={openSelectionMenu} />
 

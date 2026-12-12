@@ -101,6 +101,12 @@ describe('启动页最近使用资源区', () => {
     expect(driver.open).toHaveBeenLastCalledWith(true, 'page', { tab: 'permanent', folder: { kind: 'folder', rootPath: '/external/素材', relativePath: '' } });
     expect(driver.mark).not.toHaveBeenCalled();
   });
+  it('最近资源与项目使用同一网格，图片保留源大小和键盘焦点入口', async () => {
+    driver.load.mockResolvedValue([entry()]); render(); await settle();
+    const grid = find((element) => String(element.props.className).includes('startup-card-grid'));
+    expect(all(grid, (element) => element.type === 'article' && element.props.tabIndex === 0)).toHaveLength(1);
+    expect(find((element) => element.type === 'asset-thumb').props.size).toBe(entry().file.size);
+  });
   it('图片保留项目查询范围并复用全屏预览，关闭后保留资源列表', async () => {
     driver.load.mockResolvedValue([entry()]); render(); await settle();
     (find((element) => element.type === 'asset-thumb').props.onImagePreview as () => void)(); render();

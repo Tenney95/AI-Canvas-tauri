@@ -1,5 +1,5 @@
 /**
- * AnimatedButton — 通用按钮封装（Apple 触感：悬浮微放大 + 按下回弹）
+ * AnimatedButton — 通用按钮封装，默认反馈与 UI Kit 一致
  *
  * 改用纯 CSS 过渡实现缩放（之前是 framer-motion 的 whileHover/whileTap 弹簧）：
  * - 之前每个按钮都是 motion.button，悬浮/按下会跑 JS 弹簧（逐帧计算 + 合成），
@@ -11,14 +11,14 @@ import { forwardRef, type ButtonHTMLAttributes, type CSSProperties, type ReactNo
 
 interface AnimatedButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   children: ReactNode;
-  /** 悬浮时放大比例，默认 1.04 */
+  /** 悬浮缩放比例，默认不放大 */
   scale?: number;
-  /** 按下时缩小比例，默认 0.96 */
+  /** 按下缩放比例，默认由共享样式决定 */
   tapScale?: number;
 }
 
 const AnimatedButton = forwardRef<HTMLButtonElement, AnimatedButtonProps>(function AnimatedButton(
-  { children, scale = 1.04, tapScale = 0.96, className, style, ...rest },
+  { children, scale, tapScale, className, style, ...rest },
   ref,
 ) {
   return (

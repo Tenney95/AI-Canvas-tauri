@@ -94,7 +94,9 @@ export default function SettingsNavigation({
             <AnimatedButton
               key={id}
               onClick={() => onSelect(id)}
-              className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl text-[14px] font-medium transition-all group ${
+              aria-current={isActive ? 'page' : undefined}
+              tapScale={1}
+              className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl text-[14px] font-medium transition-colors duration-[var(--dur-fast)] group ${
                 isActive ? 'settings-sidebar-btn--active' : 'settings-sidebar-btn'
               }`}
             >

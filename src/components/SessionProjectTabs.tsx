@@ -38,11 +38,13 @@ function saveSessionProjectIds(ids: string[]): void {
 
 export default function SessionProjectTabs() {
   const t = useT();
-  const { projects, currentProjectId, switchProject } = useAppStore(
+  const { projects, currentProjectId, switchProject, reduceMotion } = useAppStore(
     useShallow((state) => ({
       projects: state.projects,
       currentProjectId: state.currentProjectId,
       switchProject: state.switchProject,
+      reduceMotion: state.config.performanceMode === true
+        || (state.appearancePreview ?? state.config.appearance)?.motion?.enabled === false,
     })),
   );
   // 标签按顶层项目算：打开的是某一集时，高亮的仍然是它所属的剧集。
@@ -56,10 +58,10 @@ export default function SessionProjectTabs() {
   const [settingsProjectId, setSettingsProjectId] = useState<string | null>(null);
   const tabListRef = useRef<HTMLDivElement>(null);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
-  const prefersReducedMotion = useReducedMotion();
+  const prefersReducedMotion = useReducedMotion() || reduceMotion;
   const layoutTransition = prefersReducedMotion
     ? { duration: 0 }
-    : { type: 'spring' as const, bounce: 0, duration: 0.35 };
+    : { type: 'spring' as const, bounce: 0, duration: 0.24 };
 
   // 从启动页打开项目会重新挂载标签栏，首次显示的项目也要记进会话。
   useEffect(() => {
@@ -102,8 +104,8 @@ export default function SessionProjectTabs() {
   useEffect(() => {
     tabListRef.current
       ?.querySelector<HTMLElement>('[aria-selected="true"]')
-      ?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-  }, [activeProjectId]);
+      ?.scrollIntoView({ behavior: prefersReducedMotion ? 'instant' : 'smooth', block: 'nearest', inline: 'nearest' });
+  }, [activeProjectId, prefersReducedMotion]);
 
   const handleSwitch = async (projectId: string) => {
     if (projectId === activeProjectId || switchingProjectId) return;
@@ -163,7 +165,7 @@ export default function SessionProjectTabs() {
                   />
                 ) : null}
                 <motion.button
-                  whileTap={switchingProjectId === null ? { scale: 0.97 } : undefined}
+                  whileTap={!prefersReducedMotion && switchingProjectId === null ? { scale: 0.97 } : undefined}
                   transition={{ scale: { duration: 0.1, ease: 'easeOut' } }}
                   type="button"
                   role="tab"
@@ -185,16 +187,16 @@ export default function SessionProjectTabs() {
                     {isSwitching ? (
                       <span
                         aria-hidden="true"
-                        className="h-2.5 w-2.5 animate-spin rounded-full border border-canvas-text-muted/30
-                                   border-t-indigo-400 motion-reduce:animate-none"
+                        className="h-2.5 w-2.5 animate-spin rounded-full border border-canvas-border
+                                   border-t-brand-light motion-reduce:animate-none"
                       />
                     ) : (
                       <span
                         aria-hidden="true"
-                        className={`h-1.5 w-1.5 rounded-full transition-[background-color,box-shadow] duration-150 ${
+                        className={`h-1.5 w-1.5 rounded-full transition-[background-color,opacity] duration-150 ${
                           isActive
-                            ? 'bg-indigo-400 shadow-sm shadow-indigo-500/50'
-                            : 'bg-canvas-text-muted/30 group-hover:bg-canvas-text-muted/60'
+                            ? 'bg-brand-light'
+                            : 'bg-canvas-text-muted opacity-30 group-hover:opacity-60'
                         }`}
                       />
                     )}
@@ -210,9 +212,9 @@ export default function SessionProjectTabs() {
                     aria-controls="project-settings-popover"
                   data-tooltip={t('项目设置')}
                     disabled={switchingProjectId !== null}
-                    initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, scale: 0.8 }}
+                    initial={prefersReducedMotion ? false : { opacity: 0, scale: 0.96 }}
                     animate={{ opacity: 1, scale: 1 }}
-                    whileTap={{ scale: 0.94 }}
+                    whileTap={prefersReducedMotion ? undefined : { scale: 0.97 }}
                     transition={layoutTransition}
                     onClick={() => setSettingsProjectId((openProjectId) => (
                       openProjectId === activeProjectId ? null : activeProjectId
@@ -220,7 +222,7 @@ export default function SessionProjectTabs() {
                     className={`relative z-10 grid h-8 w-8 shrink-0 place-items-center rounded-r-xl border-l
                                 border-[var(--separator-color)] transition-colors disabled:cursor-wait ${
                                   settingsOpen
-                                    ? 'bg-indigo-500/15 text-indigo-400'
+                                    ? 'bg-brand/15 text-brand-light'
                                     : 'text-canvas-text-muted hover:bg-canvas-hover hover:text-canvas-text-secondary'
                                 }`}
                   >

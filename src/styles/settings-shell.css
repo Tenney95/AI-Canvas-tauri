@@ -154,16 +154,20 @@
 .settings-mode-btn {
   border: 1px solid var(--theme-border);
   color: var(--theme-text-secondary);
+  transition: color var(--transition-base), background-color var(--transition-base), border-color var(--transition-base);
 }
-.settings-mode-btn:hover {
-  border-color: var(--theme-hover);
+.settings-mode-btn:hover:not([aria-pressed='true']) {
   background-color: var(--theme-hover);
+  color: var(--theme-text);
 }
-.settings-mode-btn--active {
+.settings-mode-btn[aria-pressed='true'] {
   border-color: var(--brand);
-  background-color: var(--brand-alpha-15);
-  color: var(--brand-light);
-  outline: 1px solid var(--brand-alpha-30);
+  background-color: var(--brand-alpha-10);
+  color: var(--ui-selected-foreground);
+}
+.settings-mode-btn:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
 }
 
 /* 13. Preset Cards */
@@ -175,7 +179,7 @@
   border-color: color-mix(in srgb, var(--theme-border) 80%, var(--brand));
 }
 .settings-preset-card--active {
-  border: 2px solid var(--brand);
+  border: 1px solid var(--brand);
   background-color: var(--brand-alpha-05);
 }
 

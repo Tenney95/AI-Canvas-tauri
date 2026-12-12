@@ -7,6 +7,8 @@
  * 否则节点会跳回原点。
  */
 
+import { getPerformanceModeEnabled } from '../services/performanceModeRuntime';
+
 /** 节点退场动画时长（ms），需与 CSS .node-exiting 过渡一致。偏短以保持删除手感跟手 */
 const NODE_EXIT_MS = 130;
 /** 定位到节点后的聚焦脉冲时长（ms） */
@@ -35,7 +37,8 @@ function prefersReducedMotion(): boolean {
  */
 export function playNodeExit(ids: string[]): Promise<void> {
   if (typeof document === 'undefined' || ids.length === 0) return Promise.resolve();
-  if (prefersReducedMotion()) return Promise.resolve();
+  // 性能模式已移除 CSS 过渡，只省去视觉等待。导入准备仍由原队列处理。
+  if (getPerformanceModeEnabled() || prefersReducedMotion()) return Promise.resolve();
 
   const inners: HTMLElement[] = [];
   for (const id of ids) {

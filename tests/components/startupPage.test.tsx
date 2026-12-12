@@ -105,6 +105,14 @@ function button(tree: Element, label: string) {
 async function click(element: Element) {
   await (element.props.onClick as () => unknown)();
 }
+function openMore(name: string) {
+  const trigger = button(render(), `更多操作 ${name}`);
+  expect(trigger.props['aria-haspopup']).toBe('menu');
+  (trigger.props.onClick as (event: unknown) => void)({
+    currentTarget: { getBoundingClientRect: () => ({ right: 982, top: 605, bottom: 634 }), focus: vi.fn() },
+  });
+  return find(render(), (element) => element.props.role === 'menu');
+}
 beforeEach(() => {
   vi.clearAllMocks();
   driver.values = [];
@@ -248,14 +256,14 @@ describe('project startup page', () => {
   it.each([
     ['p1', 'ready'],
     ['default', 'error'],
-  ] as const)('只有一张默认画布卡片时，按钮和菜单都能确认删除（%s）', async (id, status) => {
+  ] as const)('只有一张默认画布卡片时，更多按钮和右键菜单都能确认删除（%s）', async (id, status) => {
     driver.state.projects = [{ id, name: '默认画布', createdAt: 1, updatedAt: 2 }];
     driver.state.projectLoadStatus = status;
     driver.state.deleteProject = vi.fn(async () => undefined);
     vi.stubGlobal('window', { innerWidth: 1000, innerHeight: 700 });
     vi.stubGlobal('document', { body: {} });
     try {
-      const trash = button(render(), '删除项目 默认画布');
+      const trash = find(openMore('默认画布'), (element) => element.props.label === '删除项目');
       expect(trash.props.disabled).toBeFalsy();
       await click(trash);
       const dialog = find(render(), (element) => element.props.role === 'alertdialog');
@@ -282,17 +290,18 @@ describe('project startup page', () => {
   });
 
   it('桌面整项目取消时不变更，单次确认后只删除选中项目并请求回收目录和清理恢复点', async () => {
-    vi.stubGlobal('window', { __TAURI__: {} });
+    vi.stubGlobal('window', { __TAURI__: {}, innerWidth: 1000, innerHeight: 700 });
+    vi.stubGlobal('document', { body: {} });
     try {
       const project: NativeProjectViewItem = { ...driver.state.projects[0], nativeView: { projectId: 'p1', episodeId: null, canvasId: null } };
       const other: NativeProjectViewItem = { ...project, id: 'p2', name: '另一个项目', nativeView: { projectId: 'p2', episodeId: null, canvasId: null } };
       driver.state.projects = [project, other];
       driver.state.deleteProject = vi.fn(async () => undefined);
-      await click(button(render(), '删除项目 另一个项目'));
+      await click(find(openMore('另一个项目'), (element) => element.props.label === '删除项目'));
       expect(driver.state.deleteProject).not.toHaveBeenCalled();
       await click(button(render(), '取消'));
       expect(driver.state.deleteProject).not.toHaveBeenCalled();
-      await click(button(render(), '删除项目 示例项目'));
+      await click(find(openMore('示例项目'), (element) => element.props.label === '删除项目'));
       expect(driver.state.deleteProject).not.toHaveBeenCalled();
       await click(button(render(), '删除'));
       expect(driver.state.deleteProject).toHaveBeenCalledExactlyOnceWith('p1', { recycleMedia: true, includeRecoveryPoints: true });
@@ -410,12 +419,71 @@ describe('启动页资源区', () => {
     expect(children.at(-1)?.type).toBe(Symbol.for('react.suspense'));
     expect(findAll(render(false), (element) => element.type === Symbol.for('react.suspense'))).toHaveLength(0);
   });
+  it('多个项目默认先展示最近更新的项目，顶部新建打开同一表单', async () => {
+    driver.state.projects = [...driver.state.projects, { id: 'later', name: '昨天', createdAt: 2, updatedAt: 3 }];
+    const page = render();
+    expect(findAll(page, buttonWithLabel('新建项目'))).toHaveLength(0);
+    expect(find(page, (element) => !!element.props['data-project-library-card']).props['aria-label']).toBe('打开项目 昨天');
+    await click(button(page, '新建'));
+    const form = find(render(), (element) => element.type === 'form');
+    expect(find(form, (element) => element.type === 'input').props.className).toContain('ui-input');
+    expect(button(form, '创建').props.className).toContain('ui-btn--primary');
+    await click(button(form, '取消'));
+    expect(findAll(render(), (element) => element.type === 'form')).toHaveLength(0);
+  });
+
+  it('更多菜单保留长标题和原操作，封面仅预览，不打开项目', async () => {
+    vi.stubGlobal('window', { innerWidth: 1000, innerHeight: 700 });
+    vi.stubGlobal('document', { body: {} });
+    try {
+      const name = '项目长标题_' + '封面'.repeat(20);
+      const snapshot = 'data:image/png;base64,AAAA';
+      driver.state.projects = [{ ...driver.state.projects[0], name, snapshot }];
+      const page = render();
+      expect(find(page, (element) => element.props['data-tooltip'] === name).type).toBe('button');
+      const menu = openMore(name);
+      expect(menu.props.style).toMatchObject({ top: 'auto', bottom: 700 - 605 + 8 });
+      expect(findAll(menu, (item) => !!item.props.label).map((item) => item.props.label))
+        .toEqual(expect.arrayContaining(['打开项目', '打开剧本创作工作台', '打开项目文件夹', '重命名', '创建副本', '导出项目包', '导入更新恢复点', '删除项目']));
+      await click(find(menu, (item) => item.props.label === '查看项目封面'));
+      const preview = find(render(), (element) => element.type === 'modal-overlay');
+      expect(find(preview, (element) => element.type === 'img').props.src).toBe(snapshot);
+      (preview.props.onClose as () => void)();
+      expect(findAll(render(), (element) => element.type === 'modal-overlay')).toHaveLength(0);
+      expect(driver.state.switchProject).not.toHaveBeenCalled();
+      expect(driver.state.projects[0].snapshot).toBe(snapshot);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('Shift+F10 打开同一个项目菜单，无快照不显示放大，Esc 返回触发项', () => {
+    vi.stubGlobal('window', { innerWidth: 1000, innerHeight: 700 });
+    vi.stubGlobal('document', { body: {} });
+    try {
+      const card = find(render(), (element) => typeof element.props.onContextMenu === 'function' && typeof element.props.onKeyDown === 'function');
+      const target = { getBoundingClientRect: () => ({ right: 630, top: 101, bottom: 128 }), focus: vi.fn() };
+      (card.props.onKeyDown as (event: unknown) => void)({ key: 'F10', shiftKey: true, target, preventDefault: vi.fn(), stopPropagation: vi.fn() });
+      const page = render();
+      const menu = find(page, (element) => element.props.role === 'menu');
+      expect(findAll(menu, (element) => element.props.label === '查看项目封面')).toHaveLength(0);
+      const items = [{ focus: vi.fn() }, { focus: vi.fn() }];
+      const currentTarget = { querySelectorAll: vi.fn(() => items) };
+      (menu.props.onKeyDown as (event: unknown) => void)({ key: 'End', currentTarget, preventDefault: vi.fn(), stopPropagation: vi.fn() });
+      expect(currentTarget.querySelectorAll).toHaveBeenCalledWith('button:not(:disabled)');
+      expect(items[1].focus).toHaveBeenCalledOnce();
+      (page.props.onKeyDown as (event: unknown) => void)({ key: 'Escape' });
+      expect(findAll(render(), (element) => element.props.role === 'menu')).toHaveLength(0);
+      expect(target.focus).toHaveBeenCalledOnce();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('新建项目仍是首张卡片，资源区不改变项目排序和搜索', () => {
     const grid = find(render(), (element) => typeof element.props.className === 'string'
       && element.props.className.includes('grid gap-3'));
     const first = (grid.props.children as Element[])[0];
     expect(first.type).toBe('button');
     expect(button(first, '新建项目')).toBe(first);
+    expect(findAll(render(), buttonWithLabel('新建'))).toHaveLength(0);
+    expect(grid.props.className).toContain('startup-card-grid');
   });
 });
 

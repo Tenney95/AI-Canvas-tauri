@@ -2,13 +2,11 @@
  * ConnectionMenu 连线目标选择菜单 — 从节点输出 Handle 拖出连线时弹出，选择要创建的目标节点类型
  * 自动检测屏幕边界，避免溢出
  */
-import { memo, useMemo } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { memo } from 'react';
 import type { NodeType } from '../../types';
 import type { BaseNodeData } from '../../types';
 import type { Node as RFNode } from '@xyflow/react';
 import { calcFixedPosition } from '../../utils/popupPosition';
-import AnimatedButton from '../shared/AnimatedButton';
 import { useT } from '../../i18n';
 import type { ConnectionMenuDirection } from '../../hooks/useConnectionDropMenu';
 
@@ -30,12 +28,12 @@ interface ConnectionMenuProps {
 }
 
 const iconColors: Record<string, string> = {
-  'ai-text': 'text-indigo-400 bg-indigo-500/10',
-  'ai-image': 'text-green-400 bg-green-500/10',
-  'ai-video': 'text-blue-400 bg-blue-500/10',
-  'ai-audio': 'text-orange-400 bg-orange-500/10',
-  'ai-animation': 'text-fuchsia-400 bg-fuchsia-500/10',
-  'ai-panorama': 'text-cyan-400 bg-cyan-500/10',
+  'ai-text': 'text-[var(--node-text-light)] bg-[var(--node-text-bg)]',
+  'ai-image': 'text-[var(--node-image-light)] bg-[var(--node-image-bg)]',
+  'ai-video': 'text-[var(--node-video-light)] bg-[var(--node-video-bg)]',
+  'ai-audio': 'text-[var(--node-audio-light)] bg-[var(--node-audio-bg)]',
+  'ai-animation': 'text-brand-light bg-brand/10',
+  'ai-panorama': 'text-[var(--node-panorama-light)] bg-[var(--node-panorama-bg)]',
 };
 
 const MENU_W = 260;
@@ -53,29 +51,19 @@ function ConnectionMenu({
   connectionMenuMap,
 }: ConnectionMenuProps) {
   const t = useT();
-  // Hook 必须在任何提前 return 之前调用，否则显示/隐藏切换会错位 Hook 顺序
-  const safePos = useMemo(
-    () => calcFixedPosition(position.x, position.y, MENU_W, MENU_H),
-    [position.x, position.y],
-  );
-
-  if (!visible) return null;
-
   const items = connectionMenuMap[sourceNodeType];
-  if (!items?.length) return null;
+  if (!visible || !items?.length) return null;
+
+  const { left, top } = calcFixedPosition(position.x, position.y, MENU_W, MENU_H);
+  // 避让后仍从实际松手点展开。短菜单可能小于估算高度，将原点限制在表面内。
+  const transformOrigin = `clamp(0px, ${position.x - left}px, 100%) clamp(0px, ${position.y - top}px, 100%)`;
 
   return (
-    <AnimatePresence>
-      {visible && (
-        <motion.div
-          ref={menuRef}
-          className="fixed z-50 w-[260px] bg-canvas-card border border-canvas-border rounded-xl shadow-2xl shadow-black/50 overflow-hidden"
-          style={{ left: safePos.left, top: safePos.top }}
-          initial={{ opacity: 0, scale: 0.95, y: -4 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.95, y: -4 }}
-          transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-        >
+    <div
+      ref={menuRef}
+      className="ui-menu ui-scroll canvas-connection-menu nowheel"
+      style={{ left, top, width: MENU_W, maxHeight: `min(${MENU_H}px, 100vh - 16px)`, transformOrigin }}
+    >
       {/* Header */}
       <div className="px-3 py-2.5 border-b border-canvas-border">
         <div className="text-[11px] font-medium text-canvas-text-muted uppercase mb-1">
@@ -92,10 +80,11 @@ function ConnectionMenu({
           const color = iconColors[opt.type] ?? 'text-canvas-text-secondary bg-canvas-hover';
 
           return (
-            <AnimatedButton
+            <button
+              type="button"
               key={`${opt.type}-${opt.label}`}
               onClick={() => onSelect(opt)}
-              className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-canvas-hover transition-colors text-left group"
+              className="ui-menu__item"
             >
               <div className={`w-8 h-8 rounded-md ${color} flex items-center justify-center shrink-0`}>
                 {opt.type === 'ai-panorama' ? (
@@ -136,21 +125,17 @@ function ConnectionMenu({
                   </svg>
                 )}
               </div>
-              <span className="text-sm text-canvas-text group-hover:text-white transition-colors">
-                {t(opt.label)}
-              </span>
+              <span>{t(opt.label)}</span>
               {opt.type === 'ai-panorama' && (
-                <span className="ml-auto text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-400">
+                <span className={`ml-auto rounded px-1.5 py-0.5 text-[10px] ${color}`}>
                   {t('全景')}
                 </span>
               )}
-            </AnimatedButton>
+            </button>
           );
         })}
       </div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+    </div>
   );
 }
 

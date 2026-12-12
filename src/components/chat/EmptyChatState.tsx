@@ -46,7 +46,7 @@ export default function EmptyChatState({
         <div className="chat-welcome-suggestions w-full">
           {suggestions.map((suggestion) => (
             <button key={suggestion.title} type="button" onClick={() => onExample(t(suggestion.prompt))}
-              className="ui-card flex min-w-0 items-start gap-2 p-3 text-left transition-colors hover:bg-canvas-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand">
+              className="ui-card ui-card--interactive flex min-w-0 items-start gap-2 p-3 text-left">
               <Icon icon={suggestion.icon} width="16" height="16" aria-hidden="true" className="mt-0.5 shrink-0 text-canvas-text-secondary" />
               <span className="min-w-0 space-y-1">
                 <span className="block text-xs font-medium text-canvas-text">{t(suggestion.title)}</span>

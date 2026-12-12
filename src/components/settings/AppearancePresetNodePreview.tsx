@@ -207,7 +207,7 @@ export default function PresetSingleNodePreview({
 
       {/* Node Card Shell */}
       <div
-        className="relative p-2 shadow-xs transition-all flex flex-col justify-between"
+        className="relative p-2 shadow-xs transition-[background-color,border-color,box-shadow] duration-[var(--dur-fast)] flex flex-col justify-between"
         style={{
           background: resolveAppearanceBackground(isTransparentColor(themeResolved.node.background)
             ? 'transparent'

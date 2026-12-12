@@ -9,10 +9,60 @@
   font-display: swap;
 }
 
-.react-flow__panel.canvas-drawing-toolbar-slot.bottom.left {
-  bottom: 0;
-  left: 0;
+/* 保留工具之间的画布命中区；容器宽度扣除停靠助手，分组随可用空间换行。 */
+.canvas-bottom-controls {
+  position: absolute;
+  inset: auto 8px 8px;
   z-index: 40;
+  pointer-events: none;
+  container: canvas-controls / inline-size;
+}
+
+.canvas-bottom-controls[data-chat-open='true'] {
+  right: calc(var(--chat-panel-width) + var(--chat-panel-inset) + 8px);
+}
+
+.canvas-bottom-controls .minimap-stats-zone {
+  right: -8px;
+  bottom: 100%;
+  pointer-events: auto;
+}
+
+.canvas-bottom-row {
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, max-content) minmax(max-content, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.canvas-bottom-controls .canvas-bottom-row > * {
+  min-width: 0;
+  max-width: 100%;
+  pointer-events: auto;
+}
+
+.canvas-bottom-row .canvas-drawing-toolbar { grid-column: 1; justify-self: start; }
+.canvas-bottom-row .episode-workbench-slot { grid-column: 2; justify-self: center; }
+.canvas-bottom-row .canvas-viewport-toolbar { grid-column: 3; justify-self: end; }
+
+@container canvas-controls (max-width: 1199px) {
+  .canvas-bottom-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .canvas-bottom-row .episode-workbench-slot { order: -1; grid-column: 1 / -1; }
+  .canvas-bottom-row .canvas-viewport-toolbar { grid-column: 2; }
+}
+
+@container canvas-controls (max-width: 619px) {
+  .canvas-bottom-row { grid-template-columns: minmax(0, 1fr); }
+  .canvas-bottom-row .canvas-viewport-toolbar { grid-column: 1; }
+  .canvas-bottom-row .canvas-drawing-toolbar { flex-wrap: wrap; }
+  .episode-workbench .episode-workbench-title { max-width: 88px; }
+  .episode-workbench-label { display: none; }
+}
+
+/* 极窄时保留有独立可访问名称的范围选择器和操作，项目名仍显示在顶部。 */
+@container canvas-controls (max-width: 469px) {
+  .episode-workbench-title,
+  .episode-workbench-divider { display: none; }
 }
 
 .canvas-drawing-toolbar {
@@ -23,7 +73,7 @@
   max-width: calc(100vw - 32px);
   overflow-x: auto;
   border: 1px solid transparent;
-  border-radius: 14px;
+  border-radius: var(--ui-radius-lg);
   background:
     var(--appearance-panel-drawingToolbar-image, var(--appearance-surface-image, none)) padding-box,
     linear-gradient(var(--appearance-panel-drawingToolbar-bg, var(--floating-surface-bg)), var(--appearance-panel-drawingToolbar-bg, var(--floating-surface-bg))) padding-box,
@@ -44,7 +94,7 @@
   background: transparent;
   color: var(--theme-text);
   cursor: var(--cursor-pointer, pointer);
-  transition: background-color 140ms ease, color 140ms ease, transform 140ms ease;
+  transition: var(--transition-colors);
 }
 
 .canvas-drawing-tool:hover {
@@ -52,12 +102,13 @@
 }
 
 .canvas-drawing-tool:active {
-  transform: scale(0.96);
+  background: var(--brand-alpha-15);
 }
 
+.canvas-bottom-row .canvas-viewport-toolbar .ui-icon-btn.is-active,
 .canvas-drawing-tool.is-active {
-  background: var(--brand-alpha-20);
-  color: var(--brand-pale);
+  background: var(--brand-alpha-12);
+  color: var(--brand-light);
 }
 
 .canvas-drawing-tool:focus-visible,
@@ -417,12 +468,19 @@
   to { opacity: 1; transform: scale(1); }
 }
 
-@media (max-width: 900px) {
-  .react-flow__panel.canvas-drawing-toolbar-slot.bottom.left {
-    bottom: 52px;
-    max-width: calc(100vw - 32px);
+/* 连线菜单沿用 UI Kit 表面，避免边缘落点裁剪。 */
+.ui-menu.canvas-connection-menu {
+  position: fixed;
+  max-width: calc(100vw - 16px);
+  padding: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'])) .canvas-connection-menu {
+    animation: zoomIn95 var(--dur-normal) var(--ease-out-expo);
   }
+}
 
+@media (max-width: 900px) {
   .react-flow__panel.canvas-note-style-panel-slot.top.left {
     top: auto;
     left: 54px;

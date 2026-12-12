@@ -224,8 +224,8 @@
   background: var(--theme-hover);
 }
 .ui-segmented__item:focus-visible {
-  outline: none;
-  box-shadow: inset 0 0 0 1.5px var(--border-focus);
+  outline: 2px solid var(--brand);
+  outline-offset: -2px;
 }
 .ui-segmented__item:disabled {
   opacity: 0.4;
@@ -281,19 +281,15 @@
   font-weight: 500;
   line-height: 1.3;
   overflow-wrap: anywhere;
-  transition: var(--transition-colors), transform var(--transition-base), box-shadow var(--transition-base);
+  transition: var(--transition-colors), box-shadow var(--transition-base);
 }
 .ui-segmented--brand > .ui-segmented__item.is-active {
   color: var(--brand-contrast);
-  background: var(--brand);
+  background: var(--ui-brand-fill);
   box-shadow: 0 2px 8px var(--brand-alpha-30);
 }
-.ui-segmented--brand > .ui-segmented__item:active:not(:disabled) {
-  transform: scale(0.95);
-}
 .ui-segmented--brand > .ui-segmented__item:focus-visible {
-  outline: 2px solid var(--brand);
-  outline-offset: 2px;
+  outline-offset: 1px;
 }
 
 /* 磨砂小弹窗：沿用外观背景，仅调整浅色内容层；实色弹窗显式退出。 */
