@@ -423,17 +423,18 @@ export function createPilot(rounded) {
     cuff.add(box, orange, 0, -.451, .19, .063, .032, .013);
     cuff.finish();
 
+    // Palm faces +Z, fingers point down along -Y: the thumb is on the arm's outer side.
     const glove = part(wrist);
     glove.add(palm, white, 0, -.086, .002);
     glove.add(ball, cloth, 0, -.008, 0, .135, .082, .102);
-    glove.add(ball, seam, -.033 * s, -.113, .062, .088, .071, .024, -.37 * s);
-    glove.add(ball, seam, .083 * s, -.12, .054, .045, .066, .026);
-    glove.add(ball, white, -.095 * s, -.104, .051, .065, .074, .046);
+    glove.add(ball, seam, .033 * s, -.113, .062, .088, .071, .024, .37 * s);
+    glove.add(ball, seam, -.083 * s, -.12, .054, .045, .066, .026);
+    glove.add(ball, white, .095 * s, -.104, .051, .065, .074, .046);
     glove.finish();
 
     // Keep the padded fingertips and their grip panels attached during each curl.
     const fingers = [.96, 1.05, .96, .78].map((length, i) => {
-      const u = (i - 1.5) * s;
+      const u = (1.5 - i) * s;
       const root = joint(wrist, .066 * u, -.18 + .01 * u * u, .003);
       root.rotation.z = .093 * u;
       root.scale.y = length;
@@ -445,8 +446,8 @@ export function createPilot(rounded) {
       digit.finish();
       return root;
     });
-    const thumb = joint(wrist, -.111 * s, -.089, .046);
-    thumb.rotation.z = -.88 * s;
+    const thumb = joint(wrist, .111 * s, -.089, .046);
+    thumb.rotation.z = .88 * s;
     const digit = part(thumb);
     digit.add(knuckle, cloth, 0, -.027, 0, 1.33, 1.1, 1.23);
     digit.add(knuckle, white, 0, -.097, .019, 1.11, .94, 1.1, 0, -.38);
@@ -589,7 +590,7 @@ export function createPilot(rounded) {
       // Palms face the glass during the impact, roll down in flight, then relax at the hips.
       const relax = (1-follow) * landed;
       wrist.rotation.set(.65 * bend * reachOut + .42 * block + .063 * sway - .08 * relax,
-        s * (.12 * sway - .35 * reachOut + .14 * follow - .95 * relax - .69 * jump + .21 * spin),
+        s * (.12 * sway - .35 * reachOut + .14 * follow - .34 * relax - .69 * jump + .21 * spin),
         s * (.29 * reachOut + .17 * block + .12 * drift + follow * (.26 + .35 * Math.sin(phase - .58))));
       const curl = sample(beat - .091, 7) * (1 - follow) + .18 * relax;
       fingers.forEach((digit, j) => {
