@@ -80,9 +80,10 @@ async function profileModelExists(modelName: string): Promise<boolean> {
   return invoke<boolean>('check_model_exists', { modelName });
 }
 
-export async function hasNativeVideoDepthModel(width: number, height: number): Promise<boolean> {
-  if (!isNativeVideoDepthSupported() || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return false;
-  return profileModelExists(profileModelName(depthProfile({ width, height }))).catch(() => false);
+/** 准备与实际推理使用同一份方向映射。检查失败不能视为用户缺少模型。 */
+export async function inspectNativeVideoDepthModel(width: number, height: number) {
+  const modelName = profileModelName(frameGeometry({ width, height }).profile);
+  return { modelName, ready: await profileModelExists(modelName) };
 }
 
 function createCanvas(size: VideoSize): { canvas: HTMLCanvasElement; context: CanvasRenderingContext2D } {

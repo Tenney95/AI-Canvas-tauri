@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   subscribers: new Set<() => void>(), saved: [] as PluginVideoReplicaJobSummary[],
   generate: vi.fn(), normalize: vi.fn(), materials: vi.fn(), effect: vi.fn(),
   extract: vi.fn(), transcribe: vi.fn(), speech: vi.fn(), download: vi.fn(),
+  depthSupported: vi.fn(), inspectDepth: vi.fn(), promptDepth: vi.fn(), extractDepth: vi.fn(),
   createEditor: vi.fn(), updateEditor: vi.fn(), export: vi.fn(), exportStatus: vi.fn(), cancelExport: vi.fn(),
   probeGenerated: vi.fn(), fingerprint: vi.fn(), probeSource: vi.fn(),
   promptMedia: vi.fn(), promptReferences: vi.fn(), extractIO: vi.fn(), mediaInputs: vi.fn(), save: vi.fn(),
@@ -53,6 +54,11 @@ vi.mock('../../../src/services/plugins/pluginVideoReplicaAudioService', () => ({
   extractReplicaSegmentAudio: mocks.extract, transcribeReplicaSegmentAudio: mocks.transcribe,
   inspectReplicaSpeechModels: mocks.speech, prepareReplicaSpeechModels: mocks.download,
 }));
+vi.mock('../../../src/services/videoDepthService', () => ({
+  isNativeVideoDepthSupported: mocks.depthSupported, inspectNativeVideoDepthModel: mocks.inspectDepth,
+  extractVideoDepth: mocks.extractDepth,
+}));
+vi.mock('../../../src/services/plugins/pluginVideoReplicaDepthPrompt', () => ({ requestReplicaDepthModel: mocks.promptDepth }));
 vi.mock('../../../src/services/videoEditorMediaService', () => ({
   createVideoInput: async () => ({ getPrimaryAudioTrack: async () => mocks.hasAudio ? {} : null, dispose: vi.fn() }),
   probeVideoSource: mocks.probeSource,
@@ -131,11 +137,11 @@ function afterFirstSegment(action: (summary: PluginVideoReplicaJobSummary) => vo
   });
 }
 
-function context() {
+function context(jobIdentity = identity) {
   const permissions = ['node.read', 'node.write', 'models.read', 'models.invoke', 'files.connected.read', 'files.output.create', 'prompt.references.read'] as const;
-  return { ...identity, resources: resources(), tool: { pluginId: 'replica', runtime: 'python', permissions,
+  return { ...jobIdentity, resources: resources(), tool: { pluginId: jobIdentity.pluginId, runtime: 'python', permissions,
     tool: { id: 'replicate', title: '复刻', resourceAccess: { self: true }, pythonExecution: { mediaWorkspace: true } } },
-  resourceReadContext: { ...identity, invocationId: 'ui-invocation', baseRevision: mocks.revision, permissions, state: mocks.state } } as never;
+  resourceReadContext: { ...jobIdentity, invocationId: 'ui-invocation', baseRevision: mocks.revision, permissions, state: mocks.state } } as never;
 }
 
 beforeEach(() => {
@@ -175,10 +181,11 @@ beforeEach(() => {
   })); mocks.transcribe.mockResolvedValue('保留这段对白');
   mocks.effect.mockImplementation(async ({ effect }: { effect: PluginNodeHostEffect }) => hostEffectResult(effect));
   mocks.materials.mockImplementation(async (_tool, _source, parameters: { controls: string[]; shots: Array<{ key: string; frameResourceId?: string }> }, _lease,
-    hostTask: { materialLayout?: { position: { x: number; y: number }; nodeWidth: number; nodeHeight: number; gap: number } }) => {
+    hostTask: { nativeDepth?: { keys: string[] }; materialLayout?: { position: { x: number; y: number }; nodeWidth: number; nodeHeight: number; gap: number } }) => {
     const layout = hostTask.materialLayout;
     const parentId = (mocks.state.nodes as Node<BaseNodeData>[]).find((node) => node.id === 'source')?.parentId;
-    const nodes: Node<BaseNodeData>[] = parameters.shots.flatMap((shot) => parameters.controls.map((control) => ({
+    const controls = hostTask.nativeDepth ? ['depth', ...parameters.controls] : parameters.controls;
+    const nodes: Node<BaseNodeData>[] = parameters.shots.flatMap((shot) => controls.map((control) => ({
       id: `${shot.key}-${control}`, type: 'source-video', position: { x: 0, y: 0 }, ...(parentId ? { parentId } : {}),
       data: { type: 'source-video', label: shot.key, filePath: `G:/project/${shot.key}-${control}.mp4`, videoUrl: `asset://${shot.key}-${control}.mp4` } } as Node<BaseNodeData>)));
     for (const [index, node] of nodes.entries()) if (layout) {
@@ -209,12 +216,12 @@ afterEach(() => {
   }
 });
 
-async function start(overrides: Partial<PluginVideoReplicaStart> = {}) {
+async function start(overrides: Partial<PluginVideoReplicaStart> = {}, jobIdentity = identity) {
   const service = await import('../../../src/services/plugins/pluginVideoReplicaJobService');
-  const result = await service.startPluginVideoReplicaJob(context(), { ...request, ...overrides });
+  const result = await service.startPluginVideoReplicaJob(context(jobIdentity), { ...request, ...overrides });
   if (!('jobId' in result)) return { service, result };
   await vi.waitFor(() => expect(mocks.saved.at(-1)?.status).toMatch(/succeeded|failed|cancelled|unknown/));
-  return { service, result, final: await service.getPluginVideoReplicaJob(identity, result.jobId) };
+  return { service, result, final: await service.getPluginVideoReplicaJob(jobIdentity, result.jobId) };
 }
 
 it('prepares all fourteen manual segments in order, with original sound references and no finished video', async () => {
@@ -477,6 +484,115 @@ it('does not resume a previously completed legacy export or lose the original ou
   expect(await service.findPluginVideoReplicaJob(identity)).toMatchObject({ status: 'succeeded', outputNodeId: 'full-video' });
   expect(mocks.effect).not.toHaveBeenCalled();
   expect(mocks.save).not.toHaveBeenCalled();
+});
+
+const portraitDepthModel = 'video-depth-anything-small-644x364.onnx';
+function officialReplica(ready = false) {
+  const pluginId = 'com.aicanvas.video-replica';
+  Object.assign((mocks.state.installedPlugins as object[])[0], { id: pluginId, pluginId });
+  mocks.duration = 27.367;
+  mocks.probeSource.mockResolvedValue({ duration: mocks.duration, width: 720, height: 1280, decodable: true });
+  mocks.depthSupported.mockReturnValue(true);
+  mocks.inspectDepth.mockResolvedValue({ modelName: portraitDepthModel, ready });
+  return { ...identity, pluginId };
+}
+
+it.each(['download', 'cancel', 'busy', 'inspection failure'] as const)(
+  'stops before speech download, paid analysis, job storage or canvas writes on depth %s', async (decision) => {
+    const official = officialReplica();
+    mocks.speech.mockResolvedValue({ ready: false });
+    if (decision === 'inspection failure') mocks.inspectDepth.mockRejectedValue(new Error('private inspection detail'));
+    else mocks.promptDepth.mockResolvedValue(decision);
+    await expect(start({ downloadSpeech: true }, official)).rejects.toThrow(/深度|取消/);
+    expect(mocks.inspectDepth).toHaveBeenCalledWith(720, 1280);
+    if (decision === 'inspection failure') expect(mocks.promptDepth).not.toHaveBeenCalled();
+    else expect(mocks.promptDepth.mock.calls.map(([name]) => name)).toEqual([portraitDepthModel]);
+    expect(mocks.download).not.toHaveBeenCalled();
+    expect(mocks.extract).not.toHaveBeenCalled();
+    expect(mocks.materials).not.toHaveBeenCalled();
+    expect(paidAnalysisCalls()).toHaveLength(0);
+    expect(mocks.state.nodes).toHaveLength(2);
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(mocks.subscribers.size).toBe(0);
+  },
+);
+
+it('passes a ready portrait depth model to native rendering without prompting or sending depth to Python', async () => {
+  const { final } = await start({}, officialReplica(true));
+  expect(final).toMatchObject({ status: 'succeeded', completedSegments: 1 });
+  expect(mocks.inspectDepth).toHaveBeenCalledWith(720, 1280);
+  expect(mocks.promptDepth).not.toHaveBeenCalled();
+  const [, , parameters, , task] = mocks.materials.mock.calls[0];
+  expect(parameters.controls).toEqual([]);
+  const keys = parameters.shots.map(({ key }: { key: string }) => `control_${key}_depth`);
+  expect(keys).toHaveLength(2);
+  expect(task.nativeDepth).toMatchObject({ keys, order: keys, render: expect.any(Function) });
+});
+
+it.each(['reshot', 'unsupported', 'canny'] as const)('preserves Python controls for %s', async (route) => {
+  const official = officialReplica();
+  mocks.depthSupported.mockReturnValue(route !== 'unsupported');
+  mocks.promptDepth.mockResolvedValue('reshot');
+  const controls: PluginVideoReplicaStart['controls'] = route === 'canny' ? ['canny'] : ['depth'];
+  const { final } = await start({ controls }, official);
+  expect(final).toMatchObject({ status: 'succeeded', completedSegments: 1 });
+  expect(mocks.inspectDepth).toHaveBeenCalledTimes(route === 'reshot' ? 1 : 0);
+  expect(mocks.promptDepth).toHaveBeenCalledTimes(route === 'reshot' ? 1 : 0);
+  expect(mocks.materials.mock.calls[0][2].controls).toEqual(controls);
+  expect(mocks.materials.mock.calls[0][4].nativeDepth).toBeUndefined();
+});
+
+it('ignores a late ReShot choice after the plugin session closes', async () => {
+  const official = officialReplica();
+  const controller = new AbortController();
+  mocks.promptDepth.mockImplementationOnce(async (_name: string, signal: AbortSignal) => {
+    expect(signal).toBe(controller.signal);
+    controller.abort();
+    return 'reshot';
+  });
+  const service = await import('../../../src/services/plugins/pluginVideoReplicaJobService');
+  await expect(service.startPluginVideoReplicaJob(Object.assign(context(official), { signal: controller.signal }), request))
+    .rejects.toThrow('复刻启动已取消');
+  expect(mocks.saved).toEqual([]);
+  expect(mocks.effect).not.toHaveBeenCalled();
+  expect(mocks.state.nodes).toHaveLength(2);
+});
+
+it('collects the speech choice first but never starts that transfer if the depth prompt is cancelled', async () => {
+  const official = officialReplica();
+  mocks.speech.mockResolvedValue({ ready: false });
+  const { result } = await start({}, official);
+  expect(result).toEqual({ speechModelsRequired: true });
+  expect(mocks.promptDepth).not.toHaveBeenCalled();
+  mocks.promptDepth.mockResolvedValueOnce('cancel');
+  await expect(start({ downloadSpeech: true }, official)).rejects.toThrow('取消');
+  expect(mocks.download).not.toHaveBeenCalled();
+  expect(mocks.saved).toEqual([]);
+  expect(paidAnalysisCalls()).toHaveLength(0);
+});
+
+it('leaves line art with the plugin when native depth is ready', async () => {
+  const { final } = await start({ controls: ['canny', 'depth'] }, officialReplica(true));
+  expect(final?.status).toBe('succeeded');
+  expect(mocks.promptDepth).not.toHaveBeenCalled();
+  const [, , parameters, , task] = mocks.materials.mock.calls[0];
+  expect(parameters.controls).toEqual(['canny']);
+  expect(task.nativeDepth.order).toEqual(parameters.shots.flatMap(({ key }: { key: string }) =>
+    [`control_${key}_canny`, `control_${key}_depth`]));
+});
+
+it('rechecks the model on a fresh click without resuming the download request', async () => {
+  const official = officialReplica();
+  mocks.promptDepth.mockResolvedValueOnce('download');
+  await expect(start({}, official)).rejects.toThrow('创建分段节点');
+  expect(mocks.saved).toEqual([]);
+  expect(paidAnalysisCalls()).toHaveLength(0);
+  mocks.inspectDepth.mockResolvedValue({ modelName: portraitDepthModel, ready: true });
+  const { final } = await start({}, official);
+  expect(final?.status).toBe('succeeded');
+  expect(mocks.inspectDepth).toHaveBeenCalledTimes(2);
+  expect(mocks.promptDepth).toHaveBeenCalledOnce();
+  expect(segmentNodes()).toHaveLength(1);
 });
 
 it('requests explicit speech model preparation before any media submission', async () => {

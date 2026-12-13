@@ -2,7 +2,8 @@
  * ModelDownloadDialog — 模型下载确认弹窗 + 下载中遮罩
  * 通过 createPortal 渲染到 document.body，避免被节点裁剪
  */
-import { lazy, Suspense, useEffect } from 'react';
+import { lazy, Suspense, useEffect, useRef } from 'react';
+import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { useT } from '../../i18n';
 import { motion } from 'framer-motion';
 import { createPortal } from 'react-dom';
@@ -44,6 +45,11 @@ const MODEL_MAP = {
       '首次提取需要下载适合当前视频方向的模型（约 116 MB）。下载并校验后，再点击「提取深度视频」。',
     loadingText: '正在下载视频深度模型...',
   },
+  replicaDepth: {
+    title: '视频复刻需要深度模型',
+    description: '下载适合原视频方向的模型（约 116 MB），校验通过后再点击「创建分段节点」。如果已配置 ReShot 和深度权重，也可以直接继续复刻。',
+    loadingText: '正在下载视频深度模型...',
+  },
 } satisfies Record<string, ModelInfo>;
 
 export interface ModelDownloadDialogProps {
@@ -54,6 +60,7 @@ export interface ModelDownloadDialogProps {
   downloadLabel?: string;
   onConfirm: () => void;
   onCancel: () => void;
+  onUseReShot?: () => void;
   /** 嵌套在设置等模态窗口中时，下载遮罩需要高于父窗口。 */
   zIndex?: number;
 }
@@ -66,11 +73,16 @@ export default function ModelDownloadDialog({
   downloadLabel,
   onConfirm,
   onCancel,
+  onUseReShot,
   zIndex = 15,
 }: ModelDownloadDialogProps) {
   const t = useT();
   const info = MODEL_MAP[type];
   const mascotVisible = useAppStore((s) => s.config.mascotVisible);
+  const promptRef = useRef<HTMLDivElement>(null);
+  const progressRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(type === 'replicaDepth' && showPrompt, promptRef, onCancel, { zIndex });
+  useDialogFocus(type === 'replicaDepth' && showDownloading, progressRef, onCancel, { zIndex });
 
   useEffect(() => {
     window.dispatchEvent(
@@ -89,6 +101,10 @@ export default function ModelDownloadDialog({
       {showPrompt && (
         <div data-tauri-drag-region className="fullscreen-overlay fixed inset-0 flex items-center justify-center bg-black/60" style={{ zIndex }} onClick={onCancel}>
           <div
+            ref={promptRef}
+            role="dialog"
+            aria-label={t(info.title)}
+            aria-modal="true"
             className="bg-canvas-card border border-canvas-border rounded-xl p-3 max-w-sm mx-4 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
@@ -105,13 +121,21 @@ export default function ModelDownloadDialog({
                 <p className="text-xs text-canvas-text-secondary leading-relaxed">{t(info.description)}</p>
               </div>
             </div>
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
               <button
                 className="px-3 py-2 text-xs rounded-lg bg-canvas-hover text-canvas-text-secondary hover:bg-canvas-border transition-colors"
                 onClick={onCancel}
               >
                 {t('取消')}
               </button>
+              {type === 'replicaDepth' && onUseReShot && (
+                <button
+                  className="px-3 py-2 text-xs rounded-lg bg-canvas-hover text-canvas-text-secondary hover:bg-canvas-border transition-colors"
+                  onClick={onUseReShot}
+                >
+                  {t('使用已配置的 ReShot')}
+                </button>
+              )}
               <button
                 className="px-3 py-2 text-xs rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white transition-colors font-medium"
                 onClick={onConfirm}
@@ -133,7 +157,8 @@ export default function ModelDownloadDialog({
           transition={{ duration: 0.25, ease: 'easeOut' }}
           style={{ zIndex }}
         >
-          <div className="bg-canvas-card border border-canvas-border rounded-xl px-4 py-3 w-80 max-w-sm mx-4 shadow-2xl text-center">
+          <div ref={progressRef} role="dialog" aria-modal="true" aria-label={t(info.loadingText)}
+            className="bg-canvas-card border border-canvas-border rounded-xl px-4 py-3 w-80 max-w-sm mx-4 shadow-2xl text-center">
             {/* Pacman 吃豆人 — 延迟入场，与右下角吉祥物收放衔接 */}
             <motion.div
               initial={{ opacity: 0, scale: 0.3 }}

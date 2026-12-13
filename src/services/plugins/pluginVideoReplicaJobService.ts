@@ -6,6 +6,7 @@ import { isProjectExpectedContextCurrent } from '../projectExecutionContext';
 import type { PluginVideoReplicaJobSummary, PluginVideoReplicaStart, AvailableNodePluginTool, PluginInvocationResources, PluginJsonValue } from '../../types/plugin';
 import type { VideoModelCapability } from '../../types/aiTypes';
 import { useAppStore } from '../../store/useAppStore';
+import { t } from '../../i18n';
 import { resolvePluginDependencies } from './pluginDependencyService';
 import { LocalSpeechModelError } from '../onnxService';
 import { generateId } from '../../store/store.utils';
@@ -22,7 +23,8 @@ import { fingerprintAssetImage } from '../fs/assetImageMetadata';
 import { localMediaUrlToPath } from '../../utils/mediaUrl';
 import { extractComfyUIIONodes } from '../comfyUIWindowService';
 import { createVideoInput, probeVideoSource } from '../videoEditorMediaService';
-import { extractVideoDepth, hasNativeVideoDepthModel, isNativeVideoDepthSupported } from '../videoDepthService';
+import { extractVideoDepth, inspectNativeVideoDepthModel, isNativeVideoDepthSupported } from '../videoDepthService';
+import { requestReplicaDepthModel } from './pluginVideoReplicaDepthPrompt';
 import { buildPluginModelCatalog, getPluginVideoReplicaSupport } from './pluginModelCatalog';
 import { executeNodePluginTool, executePluginUiHostEffect } from './pluginRuntime';
 import { mintPluginInvocationResources, clearPluginInvocationResources, resolvePluginResourceHostUrl, resolvePluginMediaWorkspaceInputs, type PluginResourceReadContext } from './pluginResourceService';
@@ -236,6 +238,24 @@ export async function cancelPluginVideoReplicaJob(identity: JobIdentity, jobId: 
   return getPluginVideoReplicaJob(identity, jobId);
 }
 
+async function selectDepthRoute(context: StartContext, request: PluginVideoReplicaStart, probe: { width: number; height: number }) {
+  if (context.pluginId !== 'com.aicanvas.video-replica' || context.tool.tool.id !== 'replicate'
+    || !request.controls.includes('depth') || !isNativeVideoDepthSupported()) return 'plugin';
+  const { modelName, ready } = await inspectNativeVideoDepthModel(probe.width, probe.height);
+  context.signal?.throwIfAborted();
+  requireIdentity(context);
+  if (ready) return 'native';
+
+  const choice = await requestReplicaDepthModel(modelName, context.signal);
+  context.signal?.throwIfAborted();
+  requireIdentity(context);
+  if (choice === 'reshot') return 'reshot';
+  if (choice === 'download' || choice === 'busy') {
+    throw new ReplicaFailure(t('请在主窗口查看深度模型下载进度，模型就绪后再点击「创建分段节点」'));
+  }
+  throw new ReplicaFailure(t('已取消准备视频深度模型，复刻任务未启动'));
+}
+
 export async function startPluginVideoReplicaJob(context: StartContext, request: PluginVideoReplicaStart): Promise<PluginVideoReplicaJobSummary | { speechModelsRequired: true }> {
   requireIdentity(context);
   const state = useAppStore.getState();
@@ -313,8 +333,13 @@ export async function startPluginVideoReplicaJob(context: StartContext, request:
       ] });
     }
     startupFailure = '本地语音模型检查或准备失败，请检查语音模型文件与下载连接';
-    if (request.transcribe && hasAudio && !(await inspectReplicaSpeechModels()).ready) {
-      if (!request.downloadSpeech) return { speechModelsRequired: true };
+    const needsSpeech = request.transcribe && hasAudio && !(await inspectReplicaSpeechModels()).ready;
+    if (needsSpeech && !request.downloadSpeech) return { speechModelsRequired: true };
+    // 先取得语音下载选择，再询问深度模型。两项都确认前不下载语音、不启动任务。
+    startupFailure = t('无法检查视频深度模型，请检查桌面版本和模型目录权限');
+    const depthRoute = await selectDepthRoute(context, request, probe);
+    if (needsSpeech) {
+      startupFailure = '本地语音模型检查或准备失败，请检查语音模型文件与下载连接';
       await prepareReplicaSpeechModels(context.signal);
     }
     startupFailure = '复核源视频授权失败，请重新打开插件后重试';
@@ -335,6 +360,7 @@ export async function startPluginVideoReplicaJob(context: StartContext, request:
       jobId: `video-replica-${generateId()}`, modelId: request.modelId, status: 'queued', stage: '等待准备分段节点',
       totalSegments: plan.segments.length, completedSegments: 0, progress: 0, createdAt: now, updatedAt: now, segmentNodeIds: [], warnings: [
         ...plan.warnings, ...(!hasAudio ? ['源视频没有音轨，将跳过音频提取和对白转写。'] : []),
+        ...(depthRoute === 'reshot' ? [t('本次使用已配置的 ReShot 处理深度')] : []),
       ] } };
     const dependencyFingerprint = resolvePluginDependencies(useAppStore.getState().installedPlugins, context.pluginId).fingerprint;
     const check = () => {
@@ -355,6 +381,7 @@ export async function startPluginVideoReplicaJob(context: StartContext, request:
     };
     startupFailure = '复核任务输入失败，请检查源视频和替换素材是否仍可读取，再重新选择引用';
     await checkInputs();
+    context.signal?.throwIfAborted();
     if (useAppStore.getState().getCurrentRevision() !== context.resourceReadContext.baseRevision) throw new ReplicaFailure('画布在任务启动时发生变化');
     // 首次持久化由任务准备阶段负责；此处完成最后一次异步检查后原子绑定观察身份。
     // 在持久化准备状态成功前不会准备素材或调用视觉分析。
@@ -362,7 +389,7 @@ export async function startPluginVideoReplicaJob(context: StartContext, request:
     jobs.set(job.summary.jobId, job);
     job.unsubscribe = useAppStore.subscribe(() => { try { check(); } catch { job.controller.abort(); } });
     // 让 UI Broker 先切换成绑定任务的观察会话，再开始写素材节点。
-    setTimeout(() => { void runJob(job, context, { ...request, aspectRatio }, plan, model, capability, requirements, hasAudio, probe, sourceInput.path, check, checkInputs); }, 0);
+    setTimeout(() => { void runJob(job, context, { ...request, aspectRatio }, plan, model, capability, requirements, hasAudio, depthRoute === 'native', probe, sourceInput.path, check, checkInputs); }, 0);
     return { ...job.summary, segmentNodeIds: [] };
   } catch (error) {
     if (error instanceof ReplicaFailure) throw error;
@@ -379,7 +406,7 @@ export async function startPluginVideoReplicaJob(context: StartContext, request:
 
 async function runJob(job: ReplicaJob, context: StartContext, request: PluginVideoReplicaStart & { aspectRatio: string }, plan: PluginVideoReplicaPlan,
   model: ReturnType<typeof resolveMediaModel>, capability: VideoModelCapability, requirements: Awaited<ReturnType<typeof captureRequirements>>, hasAudio: boolean,
-  probe: Awaited<ReturnType<typeof probeVideoSource>>, sourcePath: string, check: () => void, checkOriginalInputs: () => Promise<void>): Promise<void> {
+  useNativeDepth: boolean, probe: Awaited<ReturnType<typeof probeVideoSource>>, sourcePath: string, check: () => void, checkOriginalInputs: () => Promise<void>): Promise<void> {
   const nodeWidth = 300; const gap = 80; const columnStep = nodeWidth + gap;
   const mediaHeight = Math.max(160, Math.ceil(nodeWidth * probe.height / probe.width));
   const generatedDimensions = videoNodeDimensionsForAspectRatio(request.aspectRatio, nodeWidth)
@@ -431,12 +458,6 @@ async function runJob(job: ReplicaJob, context: StartContext, request: PluginVid
     check();
     checkSegmentNodes(job.summary.segmentNodeIds);
   };
-  const supportsNativeDepth = context.pluginId === 'com.aicanvas.video-replica' && context.tool.tool.id === 'replicate'
-    && request.controls.includes('depth') && isNativeVideoDepthSupported();
-  const useNativeDepth = supportsNativeDepth && await hasNativeVideoDepthModel(probe.width, probe.height);
-  if (supportsNativeDepth && !useNativeDepth) {
-    job.summary.warnings = [...(job.summary.warnings ?? []), '原生深度模型未准备，使用原有 ReShot 深度处理'];
-  }
   const pluginControls = useNativeDepth ? request.controls.filter((control) => control !== 'depth') : request.controls;
   const update = async (patch: Partial<PluginVideoReplicaJobSummary>) => {
     Object.assign(job.summary, patch, { updatedAt: Date.now() }); await savePluginVideoReplicaJob(job.summary);

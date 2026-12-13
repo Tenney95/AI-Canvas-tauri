@@ -28,6 +28,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useAppStore, type AppState } from './store/useAppStore';
 import { checkForUpdate, downloadAndInstallUpdate, isAppUpdateRunning, type UpdateInfo } from './services/updateService';
 import { DOWNLOAD_MASCOT_EVENT } from './components/shared/ModelDownloadDialog';
+import VideoReplicaDepthDialog from './components/shared/VideoReplicaDepthDialog';
 import UpdateBubble from './components/shared/mascot/UpdateBubble';
 import HiddenFilmSet from './components/shared/mascot/HiddenFilmSet';
 import { openDetachedChatWindow } from './services/chat/chatWindowLifecycle';
@@ -967,6 +968,7 @@ export default function App() {
           />
         )}
         {appContent}
+        <VideoReplicaDepthDialog />
         <ModalOverlay
           isOpen={closePhase !== null}
           onClose={() => {}}
