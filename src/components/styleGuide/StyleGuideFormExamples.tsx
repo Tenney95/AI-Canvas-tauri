@@ -285,7 +285,7 @@ export function NumberStepperDemo() {
   );
 }
 
-/** 自定义 select：触发器和展开面板与 .ui-menu 完全一致，同时保留隐藏原生 <select> */
+/** GlassSelect 宽度与原生表单示例 */
 export function CustomSelectDemo() {
   const [value, setValue] = useState('flux');
   const [runtime, setRuntime] = useState('blender');
@@ -310,7 +310,7 @@ export function CustomSelectDemo() {
           { value: 'blender', label: 'Blender' },
           { value: 'extended', label: '带摄影机与灯光配置的导演台' },
         ]} />
-      <p className="ui-hint">菜单按内容宽度展开，宽于或窄于按钮均可，最长不超过屏幕。</p>
+      <p className="ui-hint">菜单与按钮等宽。窄按钮的长选项可展开，菜单保持在屏幕内。</p>
     </div>
   );
 }

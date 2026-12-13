@@ -225,9 +225,9 @@ function ButtonsSection() {
   return (
     <Section
       id="sg-buttons"
-      desc="普通和主按钮的纯色或上传图片背景、圆角、边框可在设置 → 外观 → 按钮外观中调整。悬停可单独配图，未设置时沿用普通状态图片；ghost 用于工具栏，danger 保留危险操作语义。"
+      desc="Liquid Glass 按钮沿用原有尺寸和内边距。普通按钮使用透明玻璃，主按钮和危险操作保留各自的提示色。"
     >
-      <Demo label="按钮外观 · 实时同步设置" code="--button-bg / --button-hover-bg / --button-text / --button-border / --button-primary-bg / --button-primary-hover-bg / --button-primary-text / --button-primary-border / --button-radius / --button-border-width">
+      <Demo label="Liquid Glass Button · 主题色" code="--button-bg / --button-hover-bg / --button-text / --button-border / --button-primary-bg / --button-primary-hover-bg / --button-primary-text / --button-primary-border / --button-radius / --button-border-width">
         <div className="ui-row mb-3">
           <button type="button" className="ui-btn">普通按钮</button>
           <button type="button" className="ui-btn ui-btn--secondary">次级按钮</button>
@@ -478,9 +478,9 @@ function SelectsSection() {
   return (
     <Section
       id="sg-selects"
-      desc="选择字段统一复用 Select 组件；支持键盘、分组及禁用项，默认将菜单挂到页面顶层以避免父容器裁剪，无须额外配置。"
+      desc="Liquid Glass 下拉框支持键盘、分组及禁用项。打开时玻璃从按钮延伸到列表，降低动态效果后直接显示菜单。"
     >
-      <Demo label="自定义下拉（视觉与 .ui-menu 一致）" code={'<Select value={value} onChange={setValue} options={options} /> // 菜单默认使用 Portal'}>
+      <Demo label="Liquid Glass Select" code={'<Select value={value} onChange={setValue} options={options} /> // 菜单默认使用 Portal'}>
         <CustomSelectDemo />
       </Demo>
     </Section>
@@ -645,7 +645,7 @@ function SelectionSection() {
       </Demo>
 
       <Demo label="分段控件" code=".ui-segmented > .ui-segmented__item（.is-active 表示选中）">
-        <p className="ui-hint mb-2">容器跟随组件底色，悬浮项跟随组件悬浮底色，选中项跟随窗口底色。切换“跟随外观”查看自定义配色。</p>
+        <p className="ui-hint mb-2">单击或拖动可切换选项。降低动态效果后，选中项直接切换。</p>
         <div className="ui-segmented" role="group" aria-label="视图筛选">
           {[
             { key: 'grid', label: '网格' },
@@ -665,7 +665,7 @@ function SelectionSection() {
         </div>
       </Demo>
 
-      <Demo label="品牌色填充分段 · 图片参数" code=".ui-segmented.ui-segmented--brand > .ui-segmented__item（.is-active 表示选中）">
+      <Demo label="玻璃分段控件 · 图片参数" code=".ui-segmented.ui-segmented--brand > .ui-segmented__item（.is-active 表示选中）">
         <div className="ui-stack w-full max-w-sm">
           {[
             { label: '分辨率', values: ['1K', '2K', '4K'], value: imageResolution, onChange: setImageResolution },
@@ -683,7 +683,7 @@ function SelectionSection() {
               </div>
             </div>
           ))}
-          <p className="ui-hint">三组共用品牌色填充、圆角和阴影；选项自动换行，跟随外观与明暗主题。</p>
+          <p className="ui-hint">三组使用相同的玻璃选中态。选项自动换行，适配深浅主题。</p>
         </div>
       </Demo>
 
@@ -724,7 +724,7 @@ function TabsSection() {
   ];
   return (
     <Section id="sg-tabs"
-      desc="下划线与计数徽标复用真实 Tabs 组件。选中项尽量居中，末项靠右；略微越过目标后回弹，滚动边界也保留弹性。支持方向键、Home/End 和系统减少动态效果。">
+      desc="Liquid Glass 页签通过滑动透镜切换，计数徽标随标签显示。选中项尽量居中，末项靠右；略微越过目标后回弹，滚动边界也保留弹性。支持方向键、Home/End 和系统减少动态效果。">
       <Demo label="带计数 · 横向滚动与弹簧回弹"
         code={'<Tabs items={items} value={value} onChange={setValue} aria-label="资产类型" /> · .ui-tabs / .ui-tabs__item / .ui-tabs__count'}>
         <div className="w-full max-w-sm">
@@ -766,7 +766,7 @@ function CardsSection() {
       desc="卡片只负责「一块内容」的容器语义：header 放标题与操作，body 放内容，footer 放行动按钮。选中态用 .is-selected，不要改背景以免和 hover 冲突。"
     >
       <Demo label="基础卡片" code=".ui-card > .ui-card__header / __title / __body / __footer">
-        <p className="ui-hint mb-2">卡片与设置页子卡片共用组件底色和组件边框；修改外观后，两种明暗主题都使用当前配色。</p>
+        <p className="ui-hint mb-2">Liquid Glass 卡片与设置页子卡片共用玻璃材质，并随主题调整明暗。</p>
         <div className="ui-card" style={{ maxWidth: 360 }}>
           <div className="ui-card__header">
             <div className="min-w-0">
@@ -1411,7 +1411,7 @@ export const STYLE_GUIDE_GROUPS = [
       { id: 'sg-buttons', title: '按钮', keywords: ['ui-btn', 'ui-icon-btn', 'PopupCloseButton', '关闭', '加载', '危险操作'], component: ButtonsSection },
       { id: 'sg-inputs', title: '文本输入', keywords: ['ui-input', 'ui-textarea', 'ui-field', 'ui-hint', 'ui-error', '输入框', '校验', '禁用'], component: InputsSection },
       { id: 'sg-number-inputs', title: '数字输入', keywords: ['NumberStepper', 'ui-stepper', '步进', '微调', '拖动', '单位', '精度'], component: NumberInputsSection },
-      { id: 'sg-selects', title: '下拉选择', keywords: ['Select', 'ui-select', '分组', '选项', '字段'], component: SelectsSection },
+      { id: 'sg-selects', title: '下拉选择', keywords: ['Liquid Glass', '液态玻璃', 'Select', 'ui-select', '分组', '选项', '字段'], component: SelectsSection },
       { id: 'sg-selection', title: '选择控件', keywords: ['ui-switch', 'ui-checkbox', 'ui-radio', 'ui-slider', 'ui-segmented', 'ui-segmented--brand', '开关', '复选', '单选', '滑块', '分段', '品牌色', '分辨率', '生成质量', '生成背景'], component: SelectionSection },
       { id: 'sg-dropzones', title: '文件上传', keywords: ['FileUploadButton', 'ui-file-upload', 'ui-dropzone', '上传区', '拖放', '文件选择'], component: DropzoneSection },
     ],

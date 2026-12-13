@@ -1,0 +1,362 @@
+/* Liquid Glass UI. Use the kit's clear surfaces or their CSS fallback, never both.
+   Layout, spacing and hit areas come from the host controls. */
+:root {
+  --lg-pill: 9999px;
+  --lg-card-radius: 28px;
+  --lg-menu-radius: 24px;
+  --lg-menu-inset: 6px;
+  --lg-focus: rgb(var(--tw-blue-500));
+  --lg-ink: var(--brand-contrast);
+  --lg-edge: var(--white-alpha-15);
+  --lg-clear: var(--white-alpha-10);
+  --lg-track: var(--white-alpha-08);
+  --lg-highlight: var(--white-alpha-12);
+  --lg-field: color-mix(in srgb, var(--theme-surface) 70%, transparent);
+  --lg-pane: color-mix(in srgb, var(--theme-surface) 85%, transparent);
+  --lg-card: color-mix(in srgb, var(--theme-card) 62%, transparent);
+  --lg-card-edge: color-mix(in srgb, var(--brand-contrast) 45%, transparent);
+  --lg-shadow: 0 1px 3px rgb(from var(--black-alpha-30) r g b / 0.1);
+  --lg-card-shadow: 0 16.5px 36px rgb(from var(--black-alpha-30) r g b / 0.08),
+                    0 26.4px 55.9px rgb(from var(--black-alpha-30) r g b / 0.08);
+  --lg-blur: blur(12px);
+}
+:root[data-theme='light'] {
+  --lg-focus: color-mix(in srgb, rgb(var(--tw-blue-500)) 45%, var(--brand));
+  --lg-ink: var(--theme-text);
+  --lg-edge: rgb(from var(--black-alpha-30) r g b / 0.1);
+  --lg-clear: color-mix(in srgb, var(--theme-surface) 60%, transparent);
+  --lg-highlight: rgb(from var(--black-alpha-30) r g b / 0.08);
+  --lg-track: rgb(from var(--black-alpha-30) r g b / 0.05);
+  --lg-card: var(--lg-pane);
+  --lg-card-edge: transparent;
+}
+
+/* Match the outer glass to the border-box. A nested layer has no layout or pointer cost. */
+@layer components {
+  :where([data-liquid-surface]) { position: relative; }
+}
+[data-liquid-surface] { isolation: isolate; }
+[data-liquid-surface] > .ui-liquid-layer {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  /* Sampling a translucent white control before the first frame would invert its tone. */
+  --glass-tint: var(--theme-bg);
+  display: block;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.ui-liquid-layer > canvas { max-height: none; }
+
+/* GlassSelect. The content is a fixed portal by default, absolute for inline menus. */
+html .ui-select--custom,
+html .ui-select--custom .ui-select__trigger {
+  border-radius: var(--lg-pill);
+}
+html .ui-select--custom .ui-select__trigger {
+  position: relative;
+  isolation: isolate;
+  color: var(--lg-ink);
+  font-weight: 500;
+  user-select: none;
+}
+html .ui-select--custom .ui-select__trigger:not([data-glass-ready]) {
+  border-color: var(--lg-edge);
+  background: var(--lg-clear);
+  box-shadow: var(--lg-shadow);
+  backdrop-filter: var(--lg-blur);
+}
+html body .ui-select--custom .ui-select__trigger[data-glass-ready] {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+html .ui-select--custom .ui-select__trigger[aria-expanded='true'] { outline: none; }
+html .ui-select--custom .ui-select__trigger:focus-visible:not([aria-expanded='true']) {
+  outline: 2px solid var(--lg-focus);
+  outline-offset: 2px;
+}
+html .ui-select--custom .ui-select__trigger[aria-invalid='true'] {
+  outline: 2px solid var(--danger);
+  outline-offset: 2px;
+}
+.ui-select__trigger .ui-select__chevron { color: inherit; opacity: 0.6; }
+.glass-select__content {
+  position: absolute;
+  top: calc(100% + 12px);
+  left: 0;
+  z-index: 60;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  min-width: 100%;
+  max-width: calc(100vw - 16px);
+  max-height: 320px;
+  padding: var(--lg-menu-inset);
+  border-radius: var(--lg-menu-radius);
+  color: var(--lg-ink);
+  outline: none;
+}
+.glass-select__content:not([data-glass-popup]),
+.glass-select__content[data-glass-off] {
+  background: var(--lg-pane);
+  box-shadow: inset 0 0 0 1px var(--lg-edge), var(--glass-shadow-menu);
+  backdrop-filter: var(--lg-blur) saturate(1.5);
+}
+.glass-select__content[data-ending-style] { pointer-events: none; }
+.glass-select__list {
+  position: relative;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: calc(var(--lg-menu-radius) - var(--lg-menu-inset));
+  overflow-wrap: anywhere;
+}
+.glass-select__item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 14px;
+  border: none;
+  border-radius: 16px;
+  background: transparent;
+  color: inherit;
+  font-size: var(--ui-font-input);
+  font-weight: 500;
+  text-align: left;
+  outline: none;
+  cursor: var(--cursor-pointer, pointer);
+  user-select: none;
+}
+.glass-select__item[data-selected] { font-weight: 600; }
+.glass-select__item:is(:focus, :hover):not(:disabled) { background: var(--lg-highlight); }
+.glass-select__list:has(.glass-select__item:hover:not(:disabled)) .glass-select__item:focus:not(:hover) {
+  background: transparent;
+}
+.glass-select__item:disabled {
+  opacity: 0.4;
+  cursor: var(--cursor-not-allowed, not-allowed);
+}
+.glass-select__label {
+  display: block;
+  padding: 6px 14px 2px;
+  font-size: var(--ui-font-sm);
+  font-weight: 500;
+  opacity: 0.7;
+}
+
+/* GlassButton, GlassButtonGroup and GlassBadge. A group has a single glass body. */
+html body :is(
+  .ui-btn:not(.ui-btn--link), .ui-icon-btn, .ui-close-btn, .ui-btn-group, .ui-dropdown > button,
+  .ui-ai-input__icon-btn, .ui-ai-input__submit, .ui-model-pill, .prompt-btn, .ftb-btn, .sidebar-btn-v3,
+  .settings-save-btn, .settings-mode-btn, .settings-theme-pill, .settings-sidebar-btn,
+  .composer-icon-btn, .video-editor-btn, .img-pill-btn, .toolbar-edit-btn,
+  .provider-secondary-btn, .provider-icon-btn, .shotlist-btn, .image-editor-zoom-btn,
+  .assets-add-btn, .crop-action-btn, .style-selector-btn, .director-node-btn,
+  .ui-chip, .ui-badge, .ui-tag, .ui-reference-chip, [data-liquid-metal]
+) {
+  border-radius: var(--lg-pill);
+  -webkit-tap-highlight-color: transparent;
+}
+html body :is(.ui-btn, .ui-btn-group, .ui-chip, .ui-dropdown > button, .ui-model-pill, .settings-mode-btn, .settings-theme-pill,
+  .ui-ai-input__submit, .provider-secondary-btn, .img-pill-btn, .ftb-btn, .toolbar-edit-btn):not(.ui-btn--link, .ui-btn--primary, .ui-btn--danger, .ui-btn--ghost, .is-active, .is-selected, .ui-btn-group > .ui-btn) {
+  background: var(--lg-clear);
+  color: var(--lg-ink);
+  border-color: var(--lg-edge);
+  box-shadow: var(--lg-shadow);
+  backdrop-filter: var(--lg-blur);
+}
+html body .ui-btn-group > .ui-btn:not(.is-active, .ui-btn--primary, .ui-btn--danger) {
+  border-color: transparent;
+  box-shadow: none;
+  background: transparent;
+}
+html body .ui-btn-group > .ui-btn:is(:hover, :focus-visible):not(:disabled) { background-color: var(--lg-highlight); }
+.ui-btn--primary > .ui-liquid-layer { --glass-tint: var(--brand); }
+.ui-btn--danger > .ui-liquid-layer { --glass-tint: var(--danger); }
+:is(.ui-badge, .ui-tag, .ui-chip, .is-active, .is-selected, .ui-btn--primary, .ui-btn--danger) > .ui-liquid-layer {
+  opacity: 0.5;
+}
+
+/* GlassInput uses a shared shell for a field with buttons. Native inputs use its CSS fallback. */
+html body :is(.ui-input, .ui-input-group, .ui-stepper, .ui-select__control, .asset-search-input, .shot-picker-input,
+  .ui-textarea, .ui-file-upload, .ui-dropzone):not(.ui-input-group .ui-input, .ui-stepper .ui-input) {
+  background: var(--lg-field);
+  color: var(--lg-ink);
+  border-radius: var(--lg-pill);
+  border-color: var(--lg-edge);
+  box-shadow: var(--lg-shadow);
+  backdrop-filter: var(--lg-blur);
+}
+html body :is(.ui-textarea, .ui-dropzone, .ui-file-upload, .ui-input-group:has(textarea)):not(.ui-input-group .ui-input, .ui-stepper .ui-input) {
+  border-radius: var(--lg-menu-radius);
+}
+html body :is(.ui-input-group, .ui-stepper) :is(.ui-input, .ui-input-affix) {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+html body :is(.ui-input-group, .ui-stepper) .ui-input-affix { border-radius: var(--lg-pill); }
+html body :is(.ui-input-group, .ui-stepper) .ui-input-affix:hover { background: var(--lg-highlight); }
+
+/* GlassCard and GlassDialog. The shadow stays outside the glass. */
+html body :is(.ui-card, .ui-stat, .ui-ai-input, .ui-dialog-surface, .startup-card, .startup-create-card,
+  .settings-section-card, .settings-sub-card, .settings-preset-card, .sidebar-pref-card, .composer-file-card,
+  .character-action-card, .assets-node-card, .provider-connection-card, .canvas-interaction-mode-card,
+  .canvas-entry-guide__card, .ui-list, .ui-alert) {
+  border-radius: var(--lg-card-radius);
+  background: var(--lg-card);
+  border-color: var(--lg-card-edge);
+  box-shadow: var(--lg-card-shadow);
+  backdrop-filter: blur(3px) saturate(1.5);
+}
+:is(.ui-card, .ui-stat, .ui-ai-input, .startup-card, .startup-create-card, .settings-section-card, .settings-sub-card) > .ui-liquid-layer {
+  --glass-tint: var(--theme-card);
+}
+html body :is(.ui-card, .ui-stat, .ui-ai-input, .ui-dialog-surface, .startup-card, .startup-create-card,
+  .settings-section-card, .settings-sub-card, .app-toast)[data-liquid-surface]:has(> [data-glass-ready]) {
+  background: transparent;
+  border-color: transparent;
+  backdrop-filter: none;
+}
+/* Clear the fallback after the renderer's first frame. A tinted control keeps its semantic fill. */
+html body [data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]):not(.ui-btn--primary, .ui-btn--danger, .ui-badge, .ui-tag, .ui-chip, .is-active, .is-selected,
+  .ui-card, .ui-stat, .ui-ai-input, .ui-dialog-surface, .startup-card, .startup-create-card,
+  .settings-section-card, .settings-sub-card, .app-toast) {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+/* GlassTabs and GlassButtonGroup use a pill track with a single highlighted lens. */
+html body :is(.ui-tabs, .ui-segmented) {
+  border-radius: var(--lg-pill);
+  border-color: transparent;
+  background: var(--lg-track);
+  box-shadow: none;
+}
+html body :is(.ui-tabs__item, .ui-segmented__item) {
+  border-radius: var(--lg-pill);
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+html body :is(.ui-tabs__item, .ui-segmented__item).is-active {
+  color: var(--lg-ink);
+  background: var(--lg-highlight);
+  border-color: transparent;
+  box-shadow: var(--lg-shadow);
+}
+html body :is(.ui-tabs__item, .ui-segmented__item).is-active:has(> [data-glass-ready]) {
+  background: transparent;
+  box-shadow: none;
+}
+:is(.ui-tabs__item, .ui-segmented__item).is-active > .ui-liquid-layer { opacity: 1; --glass-tint: var(--theme-surface); }
+
+.ui-segmented { position: relative; }
+.ui-tabs__content, .ui-segmented { isolation: isolate; }
+[data-glass-moving] [data-glass-highlight] { opacity: 0; }
+[data-glass-traveling] :is(.ui-tabs__item, .ui-segmented__item).is-active { color: var(--theme-text-secondary); }
+html body .ui-card.is-selected {
+  outline: 2px solid var(--lg-focus);
+  outline-offset: -2px;
+}
+html body :is(.ui-btn--primary, .ui-btn--danger, .ui-chip, .ui-tag, .ui-badge):has(> [data-glass-ready]) {
+  border-color: transparent;
+  box-shadow: none;
+}
+html body .ui-btn--danger > .ui-liquid-layer { opacity: 0.25; }
+
+/* GlassMenu, GlassDropdownMenu and GlassToast. */
+html body :is(.ui-menu, .ui-model-menu__surface, .app-toast, .assets-toast, .avatar-menu, .canvas-ctx-menu,
+  .assets-add-menu, .composer-menu, .toolbar-more-menu, .slash-command-menu, .slash-command-submenu,
+  .image-batch-menu, .model-dropdown, .shotlist-column-menu, .mention-picker-card) {
+  border-radius: var(--lg-menu-radius);
+  border-color: var(--lg-edge);
+  background: var(--lg-pane);
+  box-shadow: var(--glass-shadow-menu);
+  backdrop-filter: blur(10.25px) saturate(1.5);
+}
+html body :is(.ui-menu__item, .menu-row, .ui-model-menu__item) {
+  border-radius: 16px;
+  border-color: transparent;
+  box-shadow: none;
+}
+html body :is(.ui-menu__item, .menu-row, .ui-model-menu__item):is(:hover, :focus-visible, .is-active):not(:disabled, .is-danger) {
+  background: var(--lg-highlight);
+  color: var(--lg-ink);
+}
+
+/* The two metal masks remain above the same clear glass as the other controls. */
+.ui-ai-input__send-metal .ui-ai-input__submit:disabled { opacity: 0.4; }
+[data-liquid-metal="provider"] > .ui-liquid-layer,
+.ui-ai-input__send-metal .ui-ai-input__submit > .ui-liquid-layer {
+  --glass-tint: var(--theme-card);
+}
+
+/* GlassSwitch, GlassCheckbox and GlassSlider use the native control's existing hit target. */
+html body .ui-switch {
+  background: var(--lg-track);
+  border-color: var(--lg-edge);
+  box-shadow: inset 0 1px 2px var(--lg-edge);
+}
+html body .ui-switch:is([aria-checked='true'], .is-on) {
+  background: var(--success);
+  border-color: transparent;
+}
+html body .ui-switch:is([aria-checked], .is-on)::after,
+html body input[type='range']:not([data-native-range])::-webkit-slider-thumb {
+  background: var(--brand-contrast);
+  border-color: var(--lg-edge);
+  box-shadow: var(--lg-shadow);
+}
+html body input[type='range']:not([data-native-range]) {
+  --range-fill-color: var(--lg-focus);
+  --range-rest-color: var(--lg-track);
+}
+html body :is(.ui-checkbox, .ui-radio):not(:checked) + label::before {
+  border-color: var(--lg-edge);
+  background: var(--lg-clear);
+  box-shadow: var(--lg-shadow);
+}
+html body :is(.ui-checkbox, .ui-radio):checked + label::before {
+  background-color: var(--lg-focus);
+  border-color: transparent;
+}
+html body .ui-checkbox + label::before { border-radius: 35%; }
+
+/* Keyboard focus follows the control's actual curve, including the CSS fallback. */
+html body :is(.ui-btn, .ui-icon-btn, .ui-close-btn, .ui-chip, .ui-switch, .ui-card--interactive,
+  .ui-input, .ui-textarea, .ui-select__control, .ui-dropzone, .ui-ai-input__submit):focus-visible:not(.ui-input-group .ui-input, .ui-stepper .ui-input),
+html body :is(.ui-input-group, .ui-stepper):focus-within {
+  outline: 2px solid var(--lg-focus);
+  outline-offset: 2px;
+}
+html body :is(.ui-tabs__item, .ui-segmented__item):focus-visible {
+  outline: 2px solid var(--lg-focus);
+  outline-offset: -2px;
+}
+html body :is(.ui-input, .ui-textarea, .ui-input-group, .ui-select__control):is(.is-invalid, [aria-invalid='true']) {
+  outline: 2px solid var(--danger);
+  outline-offset: 1px;
+}
+html[data-performance-mode] { --lg-blur: none; }
+html[data-performance-mode] :is(.ui-card, .ui-stat, .ui-ai-input, .ui-dialog-surface, .ui-menu, .ui-model-menu__surface, .app-toast) {
+  backdrop-filter: none;
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --lg-blur: none;
+    --lg-card: var(--theme-card);
+    --lg-pane: var(--theme-surface);
+    --lg-clear: var(--theme-surface);
+    --lg-field: var(--theme-surface);
+  }
+}
+@media (forced-colors: active) {
+  .glass-select__item:is(:hover, :focus, [data-selected]) { outline: 1px solid currentColor; outline-offset: -2px; }
+}

@@ -5,6 +5,7 @@ import { lazy, Suspense } from 'react';
 import LazyLoadBoundary, { LazyLoadFallback } from './components/shared/LazyLoadBoundary';
 import OverlayScrollbarLayer from './components/shared/OverlayScrollbarLayer';
 
+const LiquidGlass = lazy(() => import('./components/shared/LiquidGlass'));
 const App = lazy(() => import('./App'));
 const AssetSearchWindow = lazy(() => import('./components/AssetSearchWindow'));
 const ChatWindow = lazy(() => import('./components/chat/ChatWindow'));
@@ -52,6 +53,9 @@ export default function RootView({ view }: RootViewProps) {
         </Suspense>
       </LazyLoadBoundary>
       <OverlayScrollbarLayer />
+      <LazyLoadBoundary label="Liquid Glass" errorFallback={null}>
+        <Suspense fallback={null}><LiquidGlass /></Suspense>
+      </LazyLoadBoundary>
       {view !== 'script-workbench' && (
         <LazyLoadBoundary label="引用内容预览">
           <Suspense fallback={null}>

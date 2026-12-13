@@ -45,7 +45,8 @@ export default function Tabs<T extends string>({
       if (!tab) return;
       // 内容层是按钮的 offsetParent，计算不受面板进场缩放影响。
       const maxScrollLeft = Math.max(0, content.offsetWidth - list.clientWidth);
-      const targetLeft = tab === content.lastElementChild
+      // GlassLens 的画布挂在轨道末尾，不参与末项判定。
+      const targetLeft = tab === content.lastElementChild || tab.nextElementSibling?.hasAttribute('data-glass-lens')
         ? maxScrollLeft
         : tab.offsetLeft + tab.offsetWidth / 2 - list.clientWidth / 2;
       const left = Math.min(maxScrollLeft, Math.max(0, targetLeft));

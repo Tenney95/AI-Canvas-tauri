@@ -134,7 +134,7 @@ describe('共享 Select 迁移语义', () => {
       style: {} as Record<string, string>, scrollTop: 0,
       get offsetWidth() {
         const naturalWidth = this.style.width === 'max-content' ? rect.contentWidth : Number.parseFloat(this.style.width);
-        return Math.min(naturalWidth, Number.parseFloat(this.style.maxWidth) || Infinity);
+        return Math.min(Math.max(naturalWidth, Number.parseFloat(this.style.minWidth) || 0), Number.parseFloat(this.style.maxWidth) || Infinity);
       },
       get offsetHeight() { return Math.min(320, Number.parseFloat(this.style.maxHeight) || 320); },
       get clientHeight() { return this.offsetHeight; },
@@ -146,8 +146,9 @@ describe('共享 Select 迁移语义', () => {
     const cleanups = hooks.layouts.map((layout) => layout());
     expect(menu.style.position).toBe('fixed');
     expect(menu.style.zIndex).toBe('10001');
-    expect(menu.offsetWidth).toBe(Math.min(rect.contentWidth, 624));
-    expect(menu.style.minWidth).toBe('0');
+    // GlassSelect 对齐触发器。紧凑按钮允许长标签撑开列表，仍需避开视口两侧。
+    expect(menu.offsetWidth).toBe(Math.min(Math.max(rect.width, rect.contentWidth), 624));
+    expect(menu.style.minWidth).toBe(`${rect.width}px`);
     expect(Number.parseFloat(menu.style.left)).toBeGreaterThanOrEqual(8);
     expect(Number.parseFloat(menu.style.left) + menu.offsetWidth).toBeLessThanOrEqual(632);
     expect(Number.parseFloat(menu.style.top) + menu.offsetHeight).toBeLessThanOrEqual(712);

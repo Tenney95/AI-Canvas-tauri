@@ -1,7 +1,7 @@
 /**
- * Select — 统一风格的自定义下拉选择组件
+ * GlassSelect — Liquid Glass UI，来源及 MIT 许可见 vendor/liquid-glass/SOURCE.md
  *
- * 视觉与 ui-kit 的 .ui-menu 保持一致：圆角卡片、暗色底、分组/悬停/选中态。
+ * 沿用 GlassSelect 的触发器、列表和选项。应用提供表单和画布键盘行为，玻璃由窗口统一调度。
  * 底层保留隐藏的原生 <select>，用于表单提交和无 JS 回退。
  *
  * 支持普通选项与 optgroup 分组两种数据形式。
@@ -126,6 +126,7 @@ export default function Select<T extends string = string>({
   const placeholder = customPlaceholder ?? t('请选择');
   const [open, setOpen] = useState(false);
   const [invalid, setInvalid] = useState(false);
+  const [closing, setClosing] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const restoreFocusRef = useRef(false);
@@ -135,9 +136,17 @@ export default function Select<T extends string = string>({
   const menuId = useId();
   const wrapRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const resolvedOptions = options ?? readOptions(children) as SelectOptions<T>;
   const expanded = open && !disabled;
   if (disabled && open) setOpen(false);
+  if (closing && (expanded || disabled)) setClosing(false);
+  const visible = expanded || (closing && !disabled);
+  const closeMenu = () => {
+    // Keep only the visual exit. Keyboard ownership and focus return immediately.
+    setClosing(menuRef.current?.dataset?.glassPopup !== undefined);
+    setOpen(false);
+  };
   const stringValue = String(value);
 
   const flatOptions = resolvedOptions.flatMap((item) => (isOptionGroup(item) ? item.options : [item]));
@@ -187,7 +196,7 @@ export default function Select<T extends string = string>({
         return;
       }
       if (event.key === 'Escape' || event.key === 'Tab') {
-        setOpen(false);
+        closeMenu();
         (customEditing ? inputRef.current : triggerRef.current)?.focus({ preventScroll: true });
         if (event.key === 'Escape') {
           cancelledEscapeRef.current = true;
@@ -201,7 +210,7 @@ export default function Select<T extends string = string>({
         event.stopImmediatePropagation();
         const active = document.activeElement as HTMLButtonElement | null;
         if (active && menuRef.current?.contains(active)) active.click();
-        else { setOpen(false); triggerRef.current?.focus({ preventScroll: true }); }
+        else { closeMenu(); triggerRef.current?.focus({ preventScroll: true }); }
         return;
       }
       if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
@@ -242,7 +251,7 @@ export default function Select<T extends string = string>({
       const target = e.target as Node;
       const insideTrigger = wrapRef.current?.contains(target) ?? false;
       const insideMenu = menuRef.current?.contains(target) ?? false;
-      if (!insideTrigger && !insideMenu) setOpen(false);
+      if (!insideTrigger && !insideMenu) closeMenu();
     };
     document.addEventListener('mousedown', onPointerDown);
     return () => document.removeEventListener('mousedown', onPointerDown);
@@ -250,19 +259,22 @@ export default function Select<T extends string = string>({
 
   useLayoutEffect(() => {
     const menu = menuRef.current;
-    if (!expanded || !fixedMenu || !menu) {
+    if (!visible || !fixedMenu || !menu) {
       menu?.removeAttribute('style');
       return;
     }
     const updatePosition = () => {
       const rect = wrapRef.current?.getBoundingClientRect();
       if (!rect || !menu) return;
-      const availableHeight = Math.max(rect.top - 12, window.innerHeight - rect.bottom - 12, 0);
+      const gap = 12;
+      const availableHeight = Math.max(0, Math.max(rect.top, window.innerHeight - rect.bottom) - gap - 8);
+      const availableWidth = Math.max(0, window.innerWidth - 16);
+      const anchorWidth = Math.min(rect.width, availableWidth);
       menu.style.position = 'fixed';
-      // Portal 不再继承触发器容器的样式；按菜单内容测量，再限制到视口内。
-      menu.style.width = 'max-content';
-      menu.style.minWidth = '0';
-      menu.style.maxWidth = `${Math.max(0, window.innerWidth - 16)}px`;
+      // Portal 先按锚点定宽再定位，避免首帧跳动。仅紧凑按钮允许长选项撑宽。
+      menu.style.minWidth = `${anchorWidth}px`;
+      menu.style.width = anchorWidth < 168 ? 'max-content' : menu.style.minWidth;
+      menu.style.maxWidth = `${availableWidth}px`;
       menu.style.maxHeight = `${Math.min(320, availableHeight)}px`;
       let layer = 300;
       for (let parent = wrapRef.current; parent; parent = parent.parentElement as HTMLDivElement | null) {
@@ -270,7 +282,7 @@ export default function Select<T extends string = string>({
         if (Number.isFinite(zIndex)) layer = Math.max(layer, zIndex + 1);
       }
       menu.style.zIndex = String(layer);
-      const position = calcAnchoredPosition(rect, menu.offsetWidth, menu.offsetHeight, 4);
+      const position = calcAnchoredPosition(rect, menu.offsetWidth, menu.offsetHeight, gap);
       menu.style.top = `${position.top}px`;
       menu.style.left = `${position.left}px`;
     };
@@ -286,7 +298,7 @@ export default function Select<T extends string = string>({
       document.removeEventListener('scroll', updatePosition, true);
       menu.removeAttribute('style');
     };
-  }, [expanded, fixedMenu]);
+  }, [visible, fixedMenu]);
 
   useLayoutEffect(() => {
     const menu = menuRef.current;
@@ -295,13 +307,15 @@ export default function Select<T extends string = string>({
       ?? menu.querySelector<HTMLButtonElement>('[role="option"]:not(:disabled)');
     (option ?? menu).focus({ preventScroll: true });
     // 只滚动菜单自身，避免 Portal 菜单聚焦时带动父弹窗或页面。
-    if (option) menu.scrollTop = Math.max(0, option.offsetTop - (menu.clientHeight - option.offsetHeight) / 2);
+    const scroll = scrollRef.current ?? menu;
+    if (option) scroll.scrollTop = Math.max(0, option.offsetTop - (scroll.clientHeight - option.offsetHeight) / 2);
   }, [expanded]);
 
   const sizeClass = size === 'sm' ? 'ui-select--sm' : size === 'lg' ? 'ui-select--lg' : '';
   const rootClass = `ui-select ui-select--custom nodrag nopan ${sizeClass} ${className}`.trim();
   const triggerClass = `ui-select__trigger ${triggerClassName}`.trim();
 
+  let optionIndex = 0;
   const renderOption = (option: SelectOption<T>, key: string | number) => (
     <button
       key={key}
@@ -309,14 +323,17 @@ export default function Select<T extends string = string>({
       role="option"
       aria-selected={stringValue === option.value}
       disabled={option.disabled}
-      className={`ui-menu__item break-words${stringValue === option.value ? ' is-active' : ''}${option.disabled ? ' is-disabled' : ''}`}
+      data-disabled={option.disabled ? '' : undefined}
+      style={{ '--glass-i': Math.min(optionIndex++, 6) } as CSSProperties}
+      className="glass-select__item"
+      data-selected={stringValue === option.value ? '' : undefined}
       tabIndex={-1}
       onClick={(event) => {
         event.stopPropagation();
         restoreFocusRef.current = true;
         onChange(option.value);
         setInvalid(false);
-        setOpen(false);
+        closeMenu();
         triggerRef.current?.focus({ preventScroll: true });
       }}
     >
@@ -324,36 +341,54 @@ export default function Select<T extends string = string>({
     </button>
   );
 
-  const menu = expanded ? (
+  useEffect(() => {
+    if (!closing || expanded) return;
+    // A context loss or a change of motion preference can interrupt the renderer's animationend.
+    const timeout = window.setTimeout(() => setClosing(false), 360);
+    return () => window.clearTimeout(timeout);
+  }, [closing, expanded]);
+
+  const menu = visible ? (
     <div
-      className="ui-menu overscroll-contain"
+      className="glass-select__content"
       role="listbox"
       tabIndex={-1}
       id={menuId}
       aria-label={ariaLabel}
       ref={menuRef}
+      data-liquid-menu=""
+      data-glass-skip=""
+      data-open={expanded ? '' : undefined}
+      data-ending-style={!expanded ? '' : undefined}
+      inert={!expanded}
+      onAnimationEnd={event => {
+        if (!expanded && event.animationName === 'glass-hold') setClosing(false);
+      }}
       data-ui-select-portal={fixedMenu ? '' : undefined}
       onPointerDown={(event) => event.stopPropagation()}
       onMouseDown={(event) => event.stopPropagation()}
       onWheel={(event) => event.stopPropagation()}
     >
-      {resolvedOptions.map((item, index) => {
-        if (isOptionGroup(item)) {
-          return (
-            <div key={`group-${index}`}>
-              <span className="ui-menu__label">{item.label}</span>
-              {item.options.map((option, optIndex) => renderOption(option, `${index}-${optIndex}`))}
-            </div>
-          );
-        }
-        return renderOption(item, index);
-      })}
+      <div className="glass-select__list" data-glass-list="" ref={scrollRef}>
+        {resolvedOptions.map((item, index) => {
+          if (isOptionGroup(item)) {
+            return (
+              <div key={`group-${index}`}>
+                <span className="glass-select__label">{item.label}</span>
+                {item.options.map((option, optIndex) => renderOption(option, `${index}-${optIndex}`))}
+              </div>
+            );
+          }
+          return renderOption(item, index);
+        })}
+      </div>
     </div>
   ) : null;
 
   const trigger = (
       <button
         ref={triggerRef}
+        data-liquid-select={customEditing ? undefined : menuId}
         id={customEditing ? undefined : id}
         type="button"
         className={customEditing ? 'ui-input-affix rounded-r-[var(--ui-radius-md)] hover:text-canvas-text' : triggerClass}
@@ -380,7 +415,11 @@ export default function Select<T extends string = string>({
         }}
         onKeyUp={onKeyUp}
         disabled={disabled}
-        onClick={(event) => { event.stopPropagation(); setOpen((v) => !v); }}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (expanded) closeMenu();
+          else setOpen(true);
+        }}
       >
         {!customEditing && <span className="ui-select__trigger-text">{selected?.label ?? placeholder}</span>}
         <svg
@@ -390,10 +429,12 @@ export default function Select<T extends string = string>({
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
-          strokeWidth="2.5"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
           aria-hidden="true"
         >
-          <polyline points="6 9 12 15 18 9" />
+          <path d="m6 9 6 6 6-6" />
         </svg>
       </button>
   );
