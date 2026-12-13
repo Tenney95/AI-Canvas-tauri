@@ -116,7 +116,7 @@ import { assertMagiGatewayOrigin, compileMagiGatewayRequest, magiVideoGateway } 
 import { assertBeatapiBuiltInBaseUrl, assertBeatapiHappyWanInput, beatapiVideoVariables } from './providers/beatapiModelManifest';
 import { minimaxVideoVariables, resolveMinimaxBaseUrl, resolveMinimaxExecutionProfile, usesMinimaxModelProtocol } from './providers/minimaxModelManifest';
 import { assertMetasoBaseUrl, assertMetasoVideoInput, METASO_H3_VIDEO, METASO_HAPPYWAN, METASO_MODEL_MANIFEST, metasoVideoVariables } from './providers/metasoModelManifest';
-import { assertCccVideoReferences, cccH3VideoVariables, usesCccMetasoV2Model, CCC_VIDEO_H3_MODEL_ID, usesCccVideoProtocol } from './providers/cccVideoModelManifest';
+import { assertCccLocalVideoReferences, assertCccVideoReferences, cccH3VideoVariables, usesCccMetasoV2Model, CCC_VIDEO_H3_MODEL_ID, usesCccVideoProtocol } from './providers/cccVideoModelManifest';
 
 export { compileVideoReferencePrompt } from './referencePrompt';
 
@@ -513,7 +513,8 @@ export async function resolveVideoPromptPolishInput(
     && usesCccVideoProtocol(model.modelId, model.executionProfile);
   const tianheFrames = catalogId === 'tianhe' && model?.modelId === 'MiniMax-H3-FL2VA';
   const transport = getProviderPolicy(catalogId).referenceTransport;
-  const preferLocalMedia = metaso || transport === 'inline-data' || transport === 'request-files';
+  const cccNative = catalogId === 'cccapi' && model && usesCccMetasoV2Model(model.modelId) && usesCccVideoProtocol(model.modelId, model.executionProfile);
+  const preferLocalMedia = metaso || !!cccNative || transport === 'inline-data' || transport === 'request-files';
   const target = workflow || preferLocalMedia || params.provider === 'runninghub' ? 'local' : 'remote';
   const collected = await resolveVideoReferenceInput(runningHub?.prompt ?? input.prompt, params.nodeId, params.referenceMedia, {
     provider: runningHub ? 'runninghub' : params.provider,
@@ -1202,6 +1203,7 @@ export async function generateVideo(
     const usesMetasoSeedanceMini = usesMetasoProtocol && gm.modelId === 'seedance-2.0-mini';
     const usesCccProtocol = catalogId === 'cccapi' && usesCccVideoProtocol(gm.modelId, gm.executionProfile);
     const cccH3 = usesCccProtocol && gm.modelId === CCC_VIDEO_H3_MODEL_ID;
+    const cccNative = usesCccProtocol && usesCccMetasoV2Model(gm.modelId);
     const supportsMetasoLocalReference = ({ kind, role }: MediaReference) => usesMetasoH3
       || (usesMetasoSeedanceMini && ((kind === 'image' && role === 'reference') || kind === 'audio'));
     if (usesMinimaxProtocol) resolveMinimaxBaseUrl(connection.baseUrl);
@@ -1237,7 +1239,7 @@ export async function generateVideo(
       params.referenceMedia ?? [],
       { signal, preserveDeclaredRoles: true, sortKeyframes: usesLibapiProtocol,
         roleAwareReferences: tianheFrameModel || usesMetasoProtocol || cccH3, cccH3, klingFrameMode, provider,
-        ...(usesMetasoH3 || inlineReferences || policy.referenceTransport === 'request-files' || klingFrameMode || customFiles
+        ...(usesMetasoH3 || cccNative || inlineReferences || policy.referenceTransport === 'request-files' || klingFrameMode || customFiles
           ? { target: 'local', preferLocalMedia: true } : {}) },
     );
     const canonicalParams = {
@@ -1255,7 +1257,9 @@ export async function generateVideo(
       references: originalReferences,
       capability: videoCapability,
     });
-    if (usesCccProtocol && usesCccMetasoV2Model(gm.modelId)) {
+    if (cccNative) {
+      assertCccLocalVideoReferences(preflight.references.all);
+      await assertVideoInputConstraints(referenceInput, videoCapability, gm.name, { signal });
       const urls = await runConfiguredModelProtocol({
         model: gm, category: 'video', nodeId: params.nodeId, beforeSubmit, signal,
         variables: {}, cccMetasoV2: preflight,

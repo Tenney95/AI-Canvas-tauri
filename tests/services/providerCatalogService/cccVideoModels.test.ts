@@ -9,15 +9,19 @@ import {
   assertCccMetasoVideoInput,
   readCccMetasoV2Capabilities,
   prepareCccMetasoV2Text,
+  prepareCccMetasoV2Request,
+  cccReferenceContent,
 } from '../../../src/services/ai/providers/cccVideoModelManifest';
 import { jsonResponse } from './catalogResponse';
 import { resolveCanonicalVideoRequest } from '../../../src/services/ai/videoRequestResolver';
+import { resolveConfiguredVideoCapability } from '../../../src/services/ai/videoModelCapabilityResolver';
+import { assertVideoInputConstraints } from '../../../src/services/ai/videoInputValidation';
 
 const videoModels = [
   ['seedance-2.5', ['480p', '720p', '1080p']],
   ['seedance-2.0-mini', ['480p', '720p']],
   ['seedance-2.0-fast', ['480p', '720p']],
-  ['seedance-2.0', ['480p', '720p', '1080p']],
+  ['seedance-2.0', ['480p', '720p', '1080p', '4k']],
   ['MiniMax-H3', ['480p', '720p', '1080p']],
   ['happywan', ['480p', '720p', '1080p']],
 ] as const;
@@ -45,8 +49,9 @@ describe('CCC 视频分组目录', () => {
         executionProfile: { preset: 'custom' },
         videoCapability: { resolutions, ratios: ['16:9', '9:16'], minDuration: 4, maxDuration: 15 },
       });
-      if (id === 'MiniMax-H3') expect(model?.videoCapability?.operations).toContain('image-to-video');
-      else expect(model?.videoCapability?.operations).toEqual(['text-to-video']);
+      expect(model?.videoCapability?.operations).toContain('image-to-video');
+      if (id === 'happywan') expect(model?.videoCapability?.maxVideoReferences).toBe(0);
+      else expect(model?.videoCapability?.operations).toContain('video-to-video');
     }
     expect(getCccGroupPresetModels(catalog, 'CCC生图稳定').map(({ id }) => id)).toContain('gpt-image-2');
     expect(getCccGroupPresetModels(catalog, 'CCC生图稳定').some(({ category }) => category === 'video')).toBe(false);
@@ -68,8 +73,28 @@ describe('CCC 视频分组目录', () => {
     });
     expect(getCccMetasoVideoRules('future-video')).toBeUndefined();
     expect(CCC_VIDEO_MODEL_MANIFEST.find(({ id }) => id === 'happywan')?.videoCapability).toMatchObject({
-      maxDuration: 15, operations: ['text-to-video'],
+      maxDuration: 15, operations: ['text-to-video', 'image-to-video'], maxImageReferences: 50, maxVideoReferences: 0,
     });
+  });
+
+  it.each([
+    ['seedance-2.0-mini', 9, 3, 15], ['seedance-2.0-fast', 9, 3, 15],
+    ['seedance-2.0', 9, 3, 15], ['seedance-2.5', 30, 10, 30],
+  ] as const)('%s 旧连接采用核实的本机图视频上限且不改变旧配置', async (id, images, videos, total) => {
+    const profile = CCC_VIDEO_MODEL_MANIFEST.find((row) => row.id === id)!.executionProfile;
+    const previous = { maxImageReferences: 0, maxVideoReferences: 0 };
+    const current = resolveConfiguredVideoCapability('cccapi', id, profile, previous);
+    expect(current).toMatchObject({ maxImageReferences: images, maxVideoReferences: videos, maxAudioReferences: 0,
+      supportsKeyframes: false, inputConstraints: { referenceVideo: { durationSeconds: { min: 2, max: 15 },
+        totalDurationSeconds: { max: total } } } });
+    expect(previous.maxImageReferences).toBe(0);
+    const check = (...durations: number[]) => assertVideoInputConstraints({
+      prompt: '舟行江上', operation: 'video-to-video', imageUrls: [], audioUrls: [], videoUrls: durations.map((_, i) => String(i)),
+    }, current, id, { probeMediaMetadata: async (_kind, url) => ({ durationSeconds: durations[Number(url)] }) });
+    await expect(check(total / 2, total / 2)).resolves.toBeUndefined();
+    await expect(check(1)).rejects.toThrow();
+    await expect(check(16)).rejects.toThrow();
+    await expect(check(total / 2, total / 2, 2)).rejects.toThrow(/合计/);
   });
 
   it('按当前视频分组 Key 的远端目录筛选，并附上 HappyWan 执行协议', async () => {
@@ -137,6 +162,39 @@ describe('CCC 秘塔独立接口准备', () => {
     });
     expect(() => prepareCccMetasoV2Text(request(16), bound!)).toThrow(/未明确启用/);
     expect(() => prepareCccMetasoV2Text(request(6, '9:16'), bound!)).toThrow(/未明确启用/);
+  });
+
+  it('仅 Seedance 2.0 标准版开放 4k，视频参考须有正数报价', () => {
+    const tier = { resolution: '4k', pricePerSecond: 0.25, referenceVideoPricePerSecond: 0.125 };
+    const seedance = { ...model, id: 'seedance-2.0', tiers: [tier], modes: ['text', 'image', 'video'] };
+    const read = (row: unknown) => readCccMetasoV2Capabilities({ ...response, models: [row] });
+    expect(read(seedance)?.models[0]).toEqual(seedance);
+    for (const kind of ['image', 'video'] as const) {
+      const current = resolveCanonicalVideoRequest({
+        provider: 'general', model: seedance.id, prompt: '岸边一盏灯',
+        seedanceDuration: 4, seedanceRatio: '16:9', seedanceResolution: '4k',
+      }, { references: [{ kind, role: 'reference', origin: 'connection', url: 'asset://localhost/ref' }] });
+      expect(prepareCccMetasoV2Request(current, read(seedance)!).pricePerSecond)
+        .toBe(kind === 'video' ? tier.referenceVideoPricePerSecond : tier.pricePerSecond);
+    }
+    for (const id of ['seedance-2.5', 'seedance-2.0-mini', 'seedance-2.0-fast', 'happywan']) {
+      expect(read({ ...seedance, id })).toBeUndefined();
+    }
+    expect(read({ ...seedance, tiers: [{ ...tier, referenceVideoPricePerSecond: 0 }] })).toBeUndefined();
+    expect(read({ ...seedance, modes: ['text', 'image'] })).toBeUndefined();
+    expect(read({ ...seedance, tiers: [{ resolution: '4k', pricePerSecond: 0.25 }] })).toBeUndefined();
+  });
+
+  it('拒绝非本机输入、未经允许的媒体类型和首尾帧，不能回退成纯文本', async () => {
+    for (const [url, role] of [
+      ['https://example.invalid/ref.png', 'reference'], ['D:/raw/image.png', 'reference'],
+      ['data:image/gif;base64,R0lGODlhAQABAIAAAAUEBA==', 'reference'], ['asset://localhost/file.png', 'first_frame'],
+    ] as const) {
+      const current = request();
+      const image = { url, role, kind: 'image', origin: 'connection' } as const;
+      await expect(cccReferenceContent({ ...current, modelId: 'happywan',
+        references: { ...current.references, all: [image], images: [image] } })).rejects.toThrow();
+    }
   });
 
   it('按原生官方规则区分 H3 首尾帧加参考图与首尾帧加音频', () => {

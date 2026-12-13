@@ -10,6 +10,7 @@ import { getModelProtocolPresetVideoCapability } from './modelProtocolPresets';
 import { SORA2U_MODEL_MANIFEST, withSora2uReferenceLimits } from './providers/sora2uModelManifest';
 import { resolveProviderCatalogId } from './providerPolicies';
 import { resolveRelayonVideoCapability } from './providers/relayonModelManifest';
+import { CCC_VIDEO_MODEL_MANIFEST, usesCccMetasoV2Model, usesCccVideoProtocol } from './providers/cccVideoModelManifest';
 import { resolveKlingModelContract, resolveTianheVideoCapability } from './providerCatalogService';
 import { resolveEffectivePromptLimits } from './imagePromptLimits';
 import { sandVideoCapability, SAND_VIDEO_MODEL_ID, sandSite } from './providers/sandVideoContract';
@@ -43,6 +44,11 @@ export function resolveConfiguredVideoCapability(
   capability?: VideoModelCapability,
 ): VideoModelCapability | undefined {
   const configured = capability ?? getModelProtocolPresetVideoCapability(profile);
+  // Saved CCC video connections may still declare zero references from the text-only release.
+  if (catalogId === 'cccapi' && usesCccMetasoV2Model(modelId) && usesCccVideoProtocol(modelId, profile)) {
+    const verified = CCC_VIDEO_MODEL_MANIFEST.find(({ id }) => id === modelId)?.videoCapability;
+    if (verified) return withVerifiedVideoLimits(verified, configured);
+  }
   const sand = sandSite(catalogId);
   if (sand && modelId === SAND_VIDEO_MODEL_ID) return withVerifiedVideoLimits(sandVideoCapability(sand.variant), configured);
   const gateway = magiVideoGateway(catalogId);

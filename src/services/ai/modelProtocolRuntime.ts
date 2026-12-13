@@ -41,7 +41,8 @@ import { normalizeRelayonVideoSubmitResponse } from './providers/relayonTaskIden
 import { withVideoDownloadAlternates } from './modelProtocolPoll';
 import { CCC_VIDEO_REFERENCE_ORIGIN, type PreparedRelayonVideoUpload } from './providers/relayonVideoUpload';
 import { assertCccMetasoV2Receipt, cccMetasoV2Protocol, usesCccMetasoV2Model, CCC_METASO_V2_SERVER,
-  CCC_VIDEO_H3_MODEL_ID, CCC_VIDEO_MODEL_MANIFEST, prepareCccMetasoV2Text, readCccMetasoV2Capability, readCccMetasoV2OriginalOperation, usesCccVideoProtocol } from './providers/cccVideoModelManifest';
+  CCC_VIDEO_H3_MODEL_ID, CCC_VIDEO_MODEL_MANIFEST, CCC_METASO_REFERENCES_SERVER, cccReferenceContent, prepareCccMetasoV2Request,
+  readCccMetasoV2Capability, readCccMetasoV2OriginalOperation, usesCccVideoProtocol } from './providers/cccVideoModelManifest';
 import { isRelayonOfficialBaseUrl, resolveRelayonImageBaseUrl } from './relayonProviderGroups';
 import { createMediaDownloadAccess, sanitizeMediaResultUrls } from './mediaDownloadAccess';
 import { assertMinimaxQueryResponse, assertMinimaxResponse, getMinimaxErrorCodeMessage, getMinimaxMediaAccessHint,
@@ -446,14 +447,17 @@ export async function runConfiguredModelProtocol(
   if (cccMetasoV2 && (!options.cccMetasoV2 || options.cccMetasoV2.modelId !== options.model.modelId
     || options.relayonUpload || !options.assertConnectionCurrent || provider.cccGroup?.trim() !== '视频'
     || !provider.apiKey?.trim() || !isNativeVideoSubmissionGuard(options.beforeSubmit))) {
-    throw new Error('CCC 秘塔原生视频文生视频需要官方视频分组和可恢复的原生项目节点；本次未提交');
+    throw new Error('CCC 秘塔原生视频需要官方视频分组和可恢复的原生项目节点；本次未提交');
   }
   const cccReferenceUpload = options.relayonUpload?.transport === 'ccc-h3';
   if (cccReferenceUpload && (catalogId !== 'cccapi' || options.category !== 'video'
     || options.model.modelId !== CCC_VIDEO_H3_MODEL_ID || provider.cccGroup?.trim() !== '视频'
     || !options.assertConnectionCurrent)) throw new Error('CCC H3 本地参考只支持当前官方视频分组连接');
   if (options.relayonUpload && !cccReferenceUpload && !usesRelayonProtocol) throw new Error('万象视频参考文件与当前模型协议不匹配');
-  const profile = cccMetasoV2 ? { preset: 'custom' as const, protocol: cccMetasoV2Protocol(options.model.modelId) } : usesRelayonProtocol
+  // 4k and reference requests use the negotiated contract. Older text-only tasks keep their original digest.
+  const cccExtended = cccMetasoV2 && (!!options.cccMetasoV2?.references.all.length
+    || options.cccMetasoV2?.output.resolutionPreset === '4k');
+  const profile = cccMetasoV2 ? { preset: 'custom' as const, protocol: cccMetasoV2Protocol(options.model.modelId, cccExtended) } : usesRelayonProtocol
     ? resolveRelayonVideoExecutionProfile(options.model.modelId, options.model.executionProfile, options.variables, !!options.relayonUpload) : options.model.executionProfile;
   const protocol = resolveModelExecutionProfile(profile);
   if (!protocol) throw new Error(`模型“${options.model.name}”未配置调用协议`);
@@ -537,15 +541,15 @@ export async function runConfiguredModelProtocol(
   const cccOperationId = cccMetasoV2 ? crypto.randomUUID() : undefined;
   const variables = cccMetasoV2 ? await (async (): Promise<ModelProtocolVariables> => {
     const request = options.cccMetasoV2!;
-    if (request.inputMode !== 'text' || request.references.all.length) {
-      throw new Error('CCC 秘塔原生视频入口暂只开放文生视频；本次未提交');
-    }
     await options.beforeSubmit?.();
     options.assertConnectionCurrent?.();
     const capability = await readCccMetasoV2Capability(request.modelId, provider.apiKey || '', options.signal);
     options.assertConnectionCurrent?.();
-    const { body } = prepareCccMetasoV2Text(request, capability);
+    const { body } = prepareCccMetasoV2Request(request, capability);
+    const seedanceContent = request.references.all.length ? await cccReferenceContent(request, options.signal) : body.content;
+    options.assertConnectionCurrent?.();
     return { prompt: body.content[0].text, duration: body.duration,
+      ...(cccExtended ? { seedanceContent } : {}),
       aspectRatio: body.ratio, seedanceResolution: body.resolution };
   })() : options.variables;
   assertReferenceMediaDeliverable(options.model.name, JSON.stringify(protocol), variables);
@@ -589,7 +593,8 @@ export async function runConfiguredModelProtocol(
         signal?.throwIfAborted();
         const baseline = await captureNativeVideoSubmissionBaseline(nativeContext!, options.nodeId!, undefined, scheme, { preparedReferences: true, preparation: nativePreparation });
         const queryDigest = await nativeProtocolQueryDigest(options.model.modelId, protocol);
-        const serverId = cccMetasoV2 ? CCC_METASO_V2_SERVER : protocol.mode === 'async' ? await captureNativeQueryContractId(catalogId, options.category, options.model.modelId, queryDigest) : undefined;
+        const serverId = cccExtended ? CCC_METASO_REFERENCES_SERVER : cccMetasoV2 ? CCC_METASO_V2_SERVER
+          : protocol.mode === 'async' ? await captureNativeQueryContractId(catalogId, options.category, options.model.modelId, queryDigest) : undefined;
         if (fixedMagi && !serverId) throw new Error('MAGI-2 原生查询合同未登记，未提交请求');
         const operationId = cccOperationId ?? crypto.randomUUID();
         const credentialProof = serverId ? await nativeQueryCredentialProof(operationId, options.model.providerConfigId, provider.apiKey) : undefined;

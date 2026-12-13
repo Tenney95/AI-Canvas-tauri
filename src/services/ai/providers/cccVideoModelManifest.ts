@@ -1,8 +1,8 @@
 import type { ProviderModelSelection } from '../../../types';
-import type { MediaReference, ModelExecutionProfile, NormalizedModelExecutionProtocol, VideoModelCapability } from '../../../types/aiTypes';
+import type { MediaReference, ModelExecutionProfile, NormalizedModelExecutionProtocol, ProtocolJsonValue, VideoModelCapability } from '../../../types/aiTypes';
 import { CCCAPI_BASE_URL } from '../../../constants/api';
 import { isTauriEnv } from '../../fs/core';
-import { isRemoteMediaUrl } from '../../../utils/mediaUrl';
+import { isRemoteMediaUrl, localMediaUrlToPath } from '../../../utils/mediaUrl';
 import type { ModelProtocolVariables } from '../modelProtocolTypes';
 import type { CanonicalVideoRequest } from '../videoRequestResolver';
 
@@ -112,7 +112,7 @@ export function assertCccMetasoVideoInput(request: CanonicalVideoRequest): void 
   }
 }
 
-/** Separate, initially text-only CCC v2 contract. Never used as a fallback for old tasks. */
+/** Keep the text-only contract for old tasks. Negotiate reference support with the same video key. */
 export const CCC_METASO_V2_PATHS = {
   capability: '/v1/metaso/videos/capabilities',
   generation: '/v1/metaso/videos/generations',
@@ -125,8 +125,8 @@ export interface CccMetasoV2Model {
   minDuration: number;
   maxDuration: number;
   ratios: string[];
-  tiers: { resolution: string; pricePerSecond: number }[];
-  modes: ['text'];
+  tiers: { resolution: string; pricePerSecond: number; referenceVideoPricePerSecond?: number }[];
+  modes: ('text' | 'image' | 'video')[];
 }
 
 export interface CccMetasoV2Capabilities {
@@ -135,7 +135,10 @@ export interface CccMetasoV2Capabilities {
   models: CccMetasoV2Model[];
 }
 
-const V2_INITIAL_TIERS = ['480p', '720p', '768P', '1080p'];
+const V2_TIERS = ['480p', '720p', '768P', '1080p', '4k'];
+const REFERENCE_HEADERS = { 'X-CCC-Video-References': '1' };
+const MAX_BODY_BYTES = 64 * 1024 * 1024;
+const CCC_REFERENCE_DECODED_BYTES = MAX_BODY_BYTES * 3 / 4;
 
 /** Only the explicit initial quoted subset is eligible. Models that merely appear in /models cannot opt in. */
 export function readCccMetasoV2Capabilities(value: unknown): CccMetasoV2Capabilities | undefined {
@@ -156,9 +159,11 @@ export function readCccMetasoV2Capabilities(value: unknown): CccMetasoV2Capabili
     if (!rules || typeof minDuration !== 'number' || typeof maxDuration !== 'number'
       || !Number.isSafeInteger(minDuration) || !Number.isSafeInteger(maxDuration)
       || minDuration < rules.seconds[0] || minDuration > maxDuration || maxDuration > Math.min(rules.seconds[1], 15)
-      || !Array.isArray(row.modes) || row.modes.length !== 1 || row.modes[0] !== 'text'
+      || !Array.isArray(row.modes) || row.modes.length < 1 || row.modes.length > 3
+      || row.modes.some((mode, index) => mode !== ['text', 'image', 'video'][index])
+      || row.modes.length === 3 && !row.id.startsWith('seedance-')
       || !Array.isArray(row.ratios) || !row.ratios.length || row.ratios.length > CCC_METASO_RATIOS.length
-      || !Array.isArray(row.tiers) || !row.tiers.length || row.tiers.length > V2_INITIAL_TIERS.length) return;
+      || !Array.isArray(row.tiers) || !row.tiers.length || row.tiers.length > V2_TIERS.length) return;
     const ratios: string[] = [];
     for (const ratio of row.ratios) {
       if (typeof ratio !== 'string' || ratio === 'adaptive' || !CCC_METASO_RATIOS.includes(ratio) || ratios.includes(ratio)) return;
@@ -166,38 +171,85 @@ export function readCccMetasoV2Capabilities(value: unknown): CccMetasoV2Capabili
     }
     const tiers: CccMetasoV2Model['tiers'] = [];
     for (const raw of row.tiers) {
-      const tier = fields(raw, ['resolution', 'pricePerSecond']);
+      const tier = fields(raw, ['resolution', 'pricePerSecond'])
+        ?? fields(raw, ['resolution', 'pricePerSecond', 'referenceVideoPricePerSecond']);
       if (!tier || typeof tier.resolution !== 'string' || !rules.resolutions.includes(tier.resolution)
-        || !V2_INITIAL_TIERS.includes(tier.resolution) || tiers.some(({ resolution }) => resolution === tier.resolution)
+        || !V2_TIERS.includes(tier.resolution) || tiers.some(({ resolution }) => resolution === tier.resolution)
         || typeof tier.pricePerSecond !== 'number' || !Number.isFinite(tier.pricePerSecond) || tier.pricePerSecond <= 0) return;
-      tiers.push({ resolution: tier.resolution, pricePerSecond: tier.pricePerSecond });
+      const videoRate = tier.referenceVideoPricePerSecond;
+      if (videoRate !== undefined && (typeof videoRate !== 'number' || !Number.isFinite(videoRate) || videoRate <= 0)) return;
+      tiers.push({ resolution: tier.resolution, pricePerSecond: tier.pricePerSecond,
+        ...(typeof videoRate === 'number' ? { referenceVideoPricePerSecond: videoRate } : {}) });
     }
-    models.push({ id: row.id, minDuration, maxDuration, ratios, tiers, modes: ['text'] });
+    if (row.modes.includes('video') !== tiers.some((tier) => tier.referenceVideoPricePerSecond !== undefined)) return;
+    models.push({ id: row.id, minDuration, maxDuration, ratios, tiers, modes: [...row.modes] });
   }
   return { version: 2, currency: 'USD', models };
 }
 
 /** Pure request preparation only. No request/retry or change to stored legacy protocols is performed here. */
 export function prepareCccMetasoV2Text(request: CanonicalVideoRequest, capability: CccMetasoV2Capabilities) {
+  if (request.inputMode !== 'text' || request.references.all.length) throw new Error('文生视频不接受参考素材');
+  return prepareCccMetasoV2Request(request, capability);
+}
+
+export function prepareCccMetasoV2Request(request: CanonicalVideoRequest, capability: CccMetasoV2Capabilities) {
   assertCccMetasoVideoInput(request);
   const allowed = capability.models.find(({ id }) => id === request.modelId);
   const { resolutionPreset, aspectRatio, durationSeconds, audio } = request.output;
   const tier = allowed?.tiers.find(({ resolution }) => resolution === resolutionPreset);
-  if (!allowed || !tier || request.inputMode !== 'text' || !!request.references.all.length || !aspectRatio
+  const refs = request.references.all;
+  const hasVideo = refs.some(({ kind }) => kind === 'video');
+  if (allowed && hasVideo && !allowed.modes.includes('video')) throw new Error('CCC 服务暂未开放参考视频，本次未提交');
+  if (allowed && refs.length && !allowed.modes.includes('image')) throw new Error('CCC 服务暂未开放参考图，本次未提交');
+  const pricePerSecond = hasVideo ? tier?.referenceVideoPricePerSecond : tier?.pricePerSecond;
+  if (!allowed || !tier || !pricePerSecond || !aspectRatio || request.inputMode !== (refs.length ? 'reference' : 'text')
+    || refs.some(({ kind, role }) => role !== 'reference' || kind === 'audio' || !allowed.modes.includes(kind))
     || !allowed.ratios.includes(aspectRatio) || durationSeconds < allowed.minDuration || durationSeconds > allowed.maxDuration
     || audio.policy !== 'model-default' || !request.prompt.trim()) {
-    throw new Error('当前 CCC 分组未明确启用该秘塔文生视频选项');
+    throw new Error('当前 CCC 分组未明确启用该秘塔视频选项或未提供对应的参考素材报价');
   }
   return {
     body: { model: request.modelId, content: [{ type: 'text' as const, text: request.prompt }],
       duration: durationSeconds, ratio: aspectRatio, resolution: tier.resolution },
-    pricePerSecond: tier.pricePerSecond,
+    pricePerSecond,
     currency: capability.currency,
   };
 }
 
 export const CCC_HAPPYWAN_MODEL = 'happywan';
 export const CCC_METASO_V2_SERVER = 'ccc-metaso-video-v2';
+export const CCC_METASO_REFERENCES_SERVER = 'ccc-metaso-references-v2';
+
+export function assertCccLocalVideoReferences(references: readonly MediaReference[]): void {
+  for (const { kind, role, url } of references) {
+    const path = localMediaUrlToPath(url);
+    if (role !== 'reference' || kind === 'audio'
+      || !(path && !/^[\\/]{2}/.test(path) || url.startsWith('data:') || url.startsWith('blob:'))) {
+      throw new Error('CCC 秘塔仅接受本机普通参考图或 MP4 参考视频，请先导入素材');
+    }
+  }
+}
+
+/** Only read local bytes after the selected tier and reference modes have been confirmed. */
+export async function cccReferenceContent(request: CanonicalVideoRequest, signal?: AbortSignal) {
+  // Loading the file layer while the provider catalog is initialized would create a cycle.
+  const { createMediaDataUrlBudget, readFileToDataUrl } = await import('../../fs/mediaDataUrlRead');
+  const dataUrlBudget = createMediaDataUrlBudget('CCC 秘塔参考素材', CCC_REFERENCE_DECODED_BYTES);
+  const content: ProtocolJsonValue[] = [{ type: 'text', text: request.prompt }];
+  assertCccLocalVideoReferences(request.references.all);
+  for (const { kind, url: source } of request.references.all) {
+    signal?.throwIfAborted();
+    const url = await readFileToDataUrl(source, { kind, dataUrlBudget, signal });
+    const prefix = kind === 'video' ? /^data:video\/mp4;base64,/ : /^data:image\/(?:png|jpeg|webp);base64,/;
+    if (!url || !prefix.test(url)) throw new Error('CCC 秘塔参考素材仅支持 PNG、JPEG、WebP 图片和 MP4 视频');
+    content.push(kind === 'video'
+      ? { type: 'video_url', role: 'reference_video', video_url: { url } }
+      : { type: 'image_url', role: 'reference_image', image_url: { url } });
+  }
+  return content;
+}
+
 export function usesCccMetasoV2Model(modelId: string): boolean {
   return modelId !== CCC_VIDEO_H3_MODEL_ID && CCC_VIDEO_MODEL_IDS.some((id) => id === modelId);
 }
@@ -207,13 +259,14 @@ export function isCccMetasoV2TaskId(value: unknown): value is string {
     && value !== 'capabilities' && value !== 'generations';
 }
 
-export function cccMetasoV2Protocol(modelId: string): NormalizedModelExecutionProtocol {
+export function cccMetasoV2Protocol(modelId: string, withReferences = false): NormalizedModelExecutionProtocol {
   const generation = CCC_METASO_V2_PATHS.generation.slice('/v1'.length);
   const task = CCC_METASO_V2_PATHS.task.slice('/v1'.length);
   return {
     version: 2, mode: 'async', auth: { type: 'bearer' },
     submit: { method: 'POST', path: generation,
-      body: { model: modelId, content: [{ type: 'text', text: '{{prompt}}' }], duration: '{{duration}}',
+      ...(withReferences ? { headers: { ...REFERENCE_HEADERS }, maxBodyBytes: MAX_BODY_BYTES } : {}),
+      body: { model: modelId, content: withReferences ? '{{seedanceContent}}' : [{ type: 'text', text: '{{prompt}}' }], duration: '{{duration}}',
         ratio: '{{aspectRatio}}', resolution: '{{seedanceResolution}}' } },
     response: { type: 'json', taskIdPath: 'request_id' },
     poll: { method: 'GET', path: task + '{{submit.request_id}}',
@@ -247,7 +300,8 @@ async function readCccMetasoV2Json(path: string, apiKey: string, signal?: AbortS
     const { corsSafeFetch } = await import('../httpTransport');
     const url = new URL(path, CCCAPI_BASE_URL).href;
     const res = await corsSafeFetch(url, { method: 'GET',
-      headers: { Authorization: 'Bearer ' + apiKey, Accept: 'application/json', 'Cache-Control': 'no-store' },
+      headers: { Authorization: 'Bearer ' + apiKey, Accept: 'application/json', 'Cache-Control': 'no-store',
+        ...(path === CCC_METASO_V2_PATHS.capability ? REFERENCE_HEADERS : {}) },
       credentials: 'omit', redirect: 'error', cache: 'no-store',
       signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     }, { sensitive: true });
@@ -281,7 +335,7 @@ export async function readCccMetasoV2Capability(modelId: string, apiKey: string,
   if (!isTauriEnv()) throw new Error('CCC 秘塔原生视频需要桌面应用；本次未提交。');
   const capability = readCccMetasoV2Capabilities(await readCccMetasoV2Json(CCC_METASO_V2_PATHS.capability, apiKey, signal));
   if (!capability?.models.some(({ id }) => id === modelId)) {
-    throw new Error('当前 CCC 视频连接未明确启用所选秘塔原生文生视频或没有已报价档位；本次未提交。请检查视频分组或服务版本。');
+    throw new Error('当前 CCC 视频连接未明确启用所选秘塔原生视频或没有已报价档位；本次未提交。请检查视频分组或服务版本。');
   }
   return capability;
 }
@@ -333,25 +387,29 @@ function cccVideoProtocol(withReferences: boolean): NormalizedModelExecutionProt
 
 export const CCC_VIDEO_MODEL_MANIFEST: readonly ProviderModelSelection[] = CCC_VIDEO_MODEL_IDS.map((id): ProviderModelSelection => {
   const h3 = id === CCC_VIDEO_H3_MODEL_ID;
-  const hd = id !== 'seedance-2.0-mini' && id !== 'seedance-2.0-fast';
+  const rules = CCC_METASO_VIDEO_RULES[id];
+  const seedance = id.startsWith('seedance-');
   return {
-    id, name: id, provider: 'cccapi', category: 'video', inputModalities: h3 ? ['text', 'image'] : ['text'],
-    description: h3 ? 'CCC 视频分组，支持公网参考素材，720p 档输出 768P' : 'CCC 视频分组，文生视频',
+    id, name: id, provider: 'cccapi', category: 'video', inputModalities: ['text', 'image'],
+    description: h3 ? 'CCC 视频分组，支持公网参考素材，720p 档输出 768P'
+      : seedance ? 'CCC 视频分组，支持本机参考图及已报价档位的 MP4 参考视频' : 'CCC 视频分组，支持本机参考图',
     videoCapability: {
-      operations: h3 ? ['text-to-video', 'image-to-video', 'video-to-video'] : ['text-to-video'],
-      resolutions: hd ? ['480p', '720p', '1080p'] : ['480p', '720p'], defaultResolution: '720p',
+      operations: h3 || seedance ? ['text-to-video', 'image-to-video', 'video-to-video'] : ['text-to-video', 'image-to-video'],
+      resolutions: h3 ? ['480p', '720p', '1080p'] : [...rules.resolutions], defaultResolution: '720p',
       ratios: ['16:9', '9:16'], defaultRatio: '16:9',
       minDuration: 4, maxDuration: 15, defaultDuration: 4,
       durations: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
       supportsKeyframes: h3, allowFrameAndReferenceMix: h3,
-      maxImageReferences: h3 ? 9 : 0, maxVideoReferences: h3 ? 3 : 0, maxAudioReferences: h3 ? 3 : 0,
+      maxImageReferences: rules.references[0], maxVideoReferences: h3 || seedance ? rules.references[1] : 0, maxAudioReferences: h3 ? 3 : 0,
       ...(h3 ? { supportsStandaloneAudio: false } : {}),
       inputConstraints: {
         promptMinCharacters: 1,
         ...(h3 ? {
           referenceVideo: { totalDurationSeconds: { max: 15 } },
           referenceAudio: { totalDurationSeconds: { max: 15 } },
-        } : {}),
+        } : { maxBase64DecodedBytes: CCC_REFERENCE_DECODED_BYTES,
+          ...(seedance ? { referenceVideo: { durationSeconds: { min: 2, max: 15 },
+            totalDurationSeconds: { max: rules.maxReferenceSeconds } } } : {}) }),
       },
     },
     executionProfile: { preset: 'custom', protocol: cccVideoProtocol(h3) },

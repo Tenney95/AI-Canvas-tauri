@@ -13,7 +13,7 @@ import { nativeMediaProtocolRequestDigest } from '../../../src/services/ai/nativ
 import { buildGoogleImageParts } from '../../../src/services/ai/imageModelTemplates';
 import { MINIMAX_BASE_URL, resolveMinimaxExecutionProfile } from '../../../src/services/ai/providers/minimaxModelManifest';
 import { resolveCanonicalVideoRequest } from '../../../src/services/ai/videoRequestResolver';
-import { CCC_HAPPYWAN_MODEL, CCC_METASO_V2_SERVER, CCC_VIDEO_H3_MODEL_ID, CCC_VIDEO_MODEL_MANIFEST } from '../../../src/services/ai/providers/cccVideoModelManifest';
+import { CCC_HAPPYWAN_MODEL, CCC_METASO_REFERENCES_SERVER, CCC_METASO_V2_SERVER, CCC_VIDEO_H3_MODEL_ID, CCC_VIDEO_MODEL_MANIFEST } from '../../../src/services/ai/providers/cccVideoModelManifest';
 
 const driver = vi.hoisted(() => ({ context: undefined as CanvasContext | undefined, state: {} as Record<string, unknown>, revision: 0,
   secrets: new Map<string, string>(), fetch: vi.fn(), save: vi.fn(), capture: vi.fn(), deliver: vi.fn() }));
@@ -458,7 +458,17 @@ it.each([
   ['seedance-2.0-mini', 200, 'receipt', 'seedance-2.0-mini', '480p'],
   ['seedance-2.0-fast', 200, 'receipt', 'seedance-2.0-fast', '720p'],
   ['seedance-2.0', 200, 'receipt', 'seedance-2.0', '1080p'],
+  ['seedance-2.0-4k', 200, 'done', 'seedance-2.0', '4k'],
   ['seedance-2.5', 200, 'receipt', 'seedance-2.5', '1080p'],
+  ['image-happywan', 200, 'done', CCC_HAPPYWAN_MODEL, '480p'],
+  ['image-seedance-2.0-mini', 200, 'receipt', 'seedance-2.0-mini', '480p'],
+  ['image-seedance-2.0-fast', 200, 'receipt', 'seedance-2.0-fast', '720p'],
+  ['image-seedance-2.5', 200, 'receipt', 'seedance-2.5', '1080p'],
+  ['image-seedance-2.0', 200, 'done', 'seedance-2.0', '4k'],
+  ['image-unavailable', 200, 'not-sent', 'happywan', '720p'],
+  ['video-seedance-2.0', 200, 'done', 'seedance-2.0', '4k'],
+  ['video-seedance-2.5', 200, 'recovered', 'seedance-2.5', '720p'],
+  ['video-unquoted', 200, 'not-sent', 'seedance-2.0', '720p'],
 ] as const)('CCC 秘塔原生视频 %s 保留原路径和回执约束', async (_name, status, outcome, modelId, resolution) => {
   const { context, input } = await fixture('video');
   vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
@@ -468,18 +478,28 @@ it.each([
     providerConfigId: input.providerConfigId, executionProfile: manifest.executionProfile };
   driver.state.config = { providers: { [input.providerConfigId]: { catalogId: 'cccapi', cccGroup: '视频', baseUrl, apiKey: input.apiKey } },
     generalModels: [model] };
+  const video = _name.startsWith('video-');
+  const media = _name.startsWith('image-') || video;
+  const extended = media || resolution === '4k';
+  const imageUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8Z0AAAAASUVORK5CYII=';
+  const videoUrl = 'data:video/mp4;base64,AAAAGGZ0eXBpc29tAAAAAGlzb21pc28y';
   const request = resolveCanonicalVideoRequest({
     provider: 'general', model: model.modelId, prompt: input.prompt,
     seedanceDuration: 6, seedanceRatio: '16:9', seedanceResolution: resolution,
-  }, { references: [], capability: manifest.videoCapability });
+  }, { references: media ? [{ kind: 'image', role: 'reference', origin: 'connection', url: imageUrl },
+    ...(video ? [{ kind: 'video', role: 'reference', origin: 'connection', url: videoUrl } as const] : [])] : [], capability: manifest.videoCapability });
   const stableId = 'ccc_ms_original_synthetic';
   let operationId: string | undefined;
   driver.fetch.mockImplementationOnce(async (url: string, init?: RequestInit) => {
     expect(url).toBe(baseUrl + '/metaso/videos/capabilities');
+    expect(new Headers(init?.headers).get('X-CCC-Video-References')).toBe('1');
     expect(init?.method).toBe('GET');
     expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer synthetic-key');
     return Response.json({ version: 2, currency: 'USD', models: [{ id: manifest.id, minDuration: modelId === CCC_HAPPYWAN_MODEL ? 2 : 4,
-      maxDuration: 15, ratios: ['16:9'], tiers: [{ resolution: outcome === 'not-sent' ? '480p' : resolution, pricePerSecond: 0.12 }], modes: ['text'] }] },
+      maxDuration: 15, ratios: ['16:9'], tiers: [{ resolution: _name === 'unquoted-tier' ? '480p' : resolution, pricePerSecond: 0.12,
+        ...(video && outcome !== 'not-sent' ? { referenceVideoPricePerSecond: 0.04 } : {}) },
+        ...(video && outcome === 'not-sent' ? [{ resolution: '480p', pricePerSecond: 0.11, referenceVideoPricePerSecond: 0.03 }] : [])],
+      modes: video ? ['text', 'image', 'video'] : media && outcome !== 'not-sent' ? ['text', 'image'] : ['text'] }] },
     { status, headers: { 'Cache-Control': 'no-store' } });
   });
   if (status === 200 && outcome !== 'not-sent') {
@@ -490,9 +510,13 @@ it.each([
       const [pending] = await listNativeMediaTasks(context.projectId);
       operationId = pending.operationId;
       expect(new Headers(init?.headers).get('X-CCC-Operation-Key')).toBe(operationId);
+      expect(new Headers(init?.headers).get('X-CCC-Video-References')).toBe(extended ? '1' : null);
       expect(pending.status).toBe('outcome-unknown');
       expect(JSON.parse(String(init?.body))).toEqual({
-        model: modelId, content: [{ type: 'text', text: input.prompt }], duration: 6, ratio: '16:9', resolution,
+        model: modelId, content: [{ type: 'text', text: input.prompt },
+          ...(media ? [{ type: 'image_url', role: 'reference_image', image_url: { url: imageUrl } }] : []),
+          ...(video ? [{ type: 'video_url', role: 'reference_video', video_url: { url: videoUrl } }] : [])],
+        duration: 6, ratio: '16:9', resolution,
       });
       if (typeof outcome === 'number') return new Response(null, { status: outcome, headers: { location: baseUrl + '/videos/generations' } });
       if (outcome === 'lost' || outcome === 'recovered' || outcome === 'unknown') throw new Error('mock response was lost');
@@ -522,7 +546,9 @@ it.each([
   if (status === 200 && (outcome === 'receipt' || outcome === 'recovered' || outcome === 'done' || outcome === 'mismatched')) {
     await expect(generation).rejects.toMatchObject({ name: 'NativeMediaTaskPending', remoteTaskKnown: true });
     const [receipt] = await listNativeMediaTasks(context.projectId);
-    expect(receipt).toMatchObject({ status: 'submitted', remoteTaskId: stableId, recovery: { serverId: CCC_METASO_V2_SERVER } });
+    expect(receipt).toMatchObject({ status: 'submitted', remoteTaskId: stableId,
+      recovery: { serverId: extended ? CCC_METASO_REFERENCES_SERVER : CCC_METASO_V2_SERVER } });
+    expect(JSON.stringify(receipt)).not.toContain('base64,');
     expect(driver.fetch.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
       [baseUrl + '/metaso/videos/capabilities', 'GET'], [baseUrl + '/metaso/videos/generations', 'POST'],
       ...(outcome === 'recovered' ? [[baseUrl + '/metaso/videos/operations/' + operationId, 'GET']] : []),
@@ -538,7 +564,8 @@ it.each([
     }
     if (outcome === 'mismatched') expect(driver.save).not.toHaveBeenCalled();
   } else if (status === 404 || outcome === 'not-sent') {
-    await expect(generation).rejects.toThrow(outcome === 'not-sent' ? '未明确启用' : '本次未提交');
+    await expect(generation).rejects.toThrow(_name === 'image-unavailable' ? 'CCC 服务暂未开放参考图'
+      : outcome === 'not-sent' ? '未明确启用' : '本次未提交');
     expect(driver.fetch).toHaveBeenCalledOnce();
     expect(await listNativeMediaTasks(context.projectId)).toEqual([]);
   } else if (outcome === 422) {

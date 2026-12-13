@@ -25,7 +25,7 @@ import { assertSandOrigin, sandSite } from '../providers/sandVideoContract';
 import { assertMagiGatewayOrigin, magiVideoGateway } from '../providers/magiVideoGateways';
 import { RELAYON_VIDEO_RESULT_URL_PATHS, usesRelayonModelProtocol } from '../providers/relayonModelManifest';
 import { assertGrsaiVideoQueryIdentity } from '../providers/grsaiMedia';
-import { assertCccMetasoV2Receipt, cccMetasoV2Protocol, isCccMetasoV2TaskId, usesCccMetasoV2Model, CCC_METASO_V2_SERVER, CCC_VIDEO_H3_MODEL_ID } from '../providers/cccVideoModelManifest';
+import { assertCccMetasoV2Receipt, cccMetasoV2Protocol, isCccMetasoV2TaskId, usesCccMetasoV2Model, CCC_METASO_V2_SERVER, CCC_METASO_REFERENCES_SERVER, CCC_VIDEO_H3_MODEL_ID } from '../providers/cccVideoModelManifest';
 import { isSafeNativeProtocolTaskId } from './nativeProtocolContext';
 import { assertImageOutputCount, assertModelProtocolResult } from '../modelCapabilityValidation';
 
@@ -136,10 +136,11 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
   if (binding?.credentialProof && binding.credentialProof !== await nativeQueryCredentialProof(record.operationId, record.providerConfigId, provider.apiKey)) {
     throw new Error('原账户的 API Key 已变化，请恢复原凭据后继续查询');
   }
-  const cccMetasoV2 = binding?.serverId === CCC_METASO_V2_SERVER;
+  const cccReferences = binding?.serverId === CCC_METASO_REFERENCES_SERVER;
+  const cccMetasoV2 = binding?.serverId === CCC_METASO_V2_SERVER || cccReferences;
   const cccModel = cccMetasoV2 && binding.modelId && usesCccMetasoV2Model(binding.modelId) ? binding.modelId : undefined;
   if (cccMetasoV2 && !cccModel) throw new Error('CCC 秘塔原生视频型号无法验证；原任务已保留');
-  const cccProtocol = cccModel ? cccMetasoV2Protocol(cccModel) : undefined;
+  const cccProtocol = cccModel ? cccMetasoV2Protocol(cccModel, cccReferences) : undefined;
   if (cccProtocol && (!cccModel || record.category !== 'video' || catalogId !== 'cccapi' || record.providerBase !== CCCAPI_BASE_URL
     || provider.cccGroup?.trim() !== '视频' || !binding?.credentialProof || binding.modelId !== cccModel
     || binding.digest !== await nativeProtocolQueryDigest(cccModel, cccProtocol)
