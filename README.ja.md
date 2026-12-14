@@ -69,6 +69,7 @@ AI Canvas Tauri の継続的な開発を応援していただける方は、[Afd
       <ul>
         <li><strong>8,000 基の GPU</strong> を使用。768p は <strong>0.01 元／秒</strong>から、1080p は <strong>0.016 元／秒</strong>から利用できます（いずれも人民元）。</li>
         <li>最長 <strong>30 秒</strong>の動画を一度に生成でき、OpenAI 互換 API と ComfyUI に対応します。Meta Sota によると、ローカル環境でモデルを運用するよりも低コストです。</li>
+        <li>【HappyWan】期間限定で42%オフ！</li>
       </ul>
       <a href="https://metaso.cn/minimax-h3/?s=tauri">専用リンクから登録</a>すると、無料クレジットと限定割引を受けられます。
     </td>

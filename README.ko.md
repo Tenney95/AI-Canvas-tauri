@@ -69,6 +69,7 @@ AI Canvas Tauri가 도움이 되었다면 [Afdian (爱发电)](https://ifdian.ne
       <ul>
         <li><strong>GPU 8,000개</strong>를 기반으로 제공되는 서비스입니다. 768p는 <strong>초당 0.01위안</strong>부터, 1080p는 <strong>초당 0.016위안</strong>부터 이용할 수 있습니다.</li>
         <li>최대 <strong>30초</strong> 분량의 동영상을 한 번에 생성할 수 있으며 OpenAI 호환 API와 ComfyUI를 지원합니다. Meta Sota에 따르면 로컬에서 모델을 직접 운영하는 것보다 비용이 저렴합니다.</li>
+        <li>【HappyWan】기간 한정 42% 할인!</li>
       </ul>
       <a href="https://metaso.cn/minimax-h3/?s=tauri">전용 링크로 가입</a>하면 무료 크레딧과 전용 할인 혜택을 받을 수 있습니다.
     </td>

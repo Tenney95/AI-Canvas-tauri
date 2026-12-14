@@ -93,6 +93,7 @@ AI Canvas Tauri 将文本、图像、视频、音频、逐帧动画、Markdown�
       <ul>
         <li>由 <strong>8,000 张 GPU</strong> 提供算力，768p 低至 <strong>0.01 元/秒</strong>，1080p 低至 <strong>0.016 元/秒</strong>。</li>
         <li>支持直接生成最长 <strong>30 秒</strong>的视频，API 兼容 OpenAI 协议、ComfyUI，比本地部署还便宜。</li>
+        <li>【HappyWan】限时折扣：5.8折！</li>
       </ul>
       通过 <a href="https://metaso.cn/minimax-h3/?s=tauri">专属链接注册</a>，即可享受赠送额度及专属优惠。
     </td>

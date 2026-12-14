@@ -73,6 +73,7 @@ If AI Canvas helps you create, you can [support the project on Afdian](https://i
       <ul>
         <li>Powered by <strong>8,000 GPUs</strong>, with rates starting at <strong>CNY 0.01/second</strong> for 768p and <strong>CNY 0.016/second</strong> for 1080p.</li>
         <li>Generate videos up to <strong>30 seconds</strong> in a single request, with an OpenAI-compatible API and ComfyUI support. Meta Sota says the service costs less than running the model locally.</li>
+        <li>【HappyWan】Limited-time offer: 42% off!</li>
       </ul>
       <a href="https://metaso.cn/minimax-h3/?s=tauri">Sign up through this link</a> to get free credits and exclusive discounts.
     </td>
