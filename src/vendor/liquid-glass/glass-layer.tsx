@@ -547,7 +547,7 @@ export function GlassLayer({
           budSide = lone !== 'beside' ? 0 : buds[0].x < 0 ? -Math.max(0, -w / 2 - (buds[0].x - buds[0].r)) : Math.max(0, buds[0].x + buds[0].r - w / 2)
           // Springs step before shapes are read: one more frame lets the droplet start moving.
           if (hasDroplet !== had) engine.wake()
-          const s = engine.resolveColor(surfaceColorOf(host.parentElement))
+          const s = engine.resolveColor(surfaceColorOf(clear ? host.parentElement : target.parentElement))
           surface = [s[0], s[1], s[2]]
           if (clear) {
             const o = tuneRef.current.optics
@@ -571,12 +571,14 @@ export function GlassLayer({
             colorT = 1
             sampled = true
           } else {
-            // Read the host's own fill and border with the glass briefly lifted.
-            const had = 'glassReady' in host.dataset
+            // A nested decoration can read its trigger without lifting the glass or
+            // forcing a style flush on every button during a theme change.
+            const nested = target !== host
+            const had = !nested && 'glassReady' in host.dataset
             const transition = host.style.transition
-            host.style.transition = 'none'
+            if (!nested) host.style.transition = 'none'
             if (had) delete host.dataset.glassReady
-            const st = getComputedStyle(host)
+            const st = getComputedStyle(target)
             const fill = engine.resolveColor(st.backgroundColor)
             const bw = st.borderTopStyle === 'solid' ? parseFloat(st.borderTopWidth) || 0 : 0
             const bc = engine.resolveColor(st.borderTopColor)
@@ -585,13 +587,13 @@ export function GlassLayer({
               host.dataset.glassReady = ''
               void getComputedStyle(host).backgroundColor
             }
-            host.style.transition = transition
+            if (!nested) host.style.transition = transition
             const next = mixRgb(surface, [fill[0], fill[1], fill[2]], fill[3])
             const nextBorder: Rgb | null = bw > 0 && bc[3] > 0.02 ? mixRgb(next, [bc[0], bc[1], bc[2]], bc[3]) : null
             unpaintable = cannot || (fill[3] < 0.02 && !nextBorder)
             const now = sampled ? mixRgb(color[0], color[1], colorT) : next
             const nowBorder = sampled && border ? mixRgb(border[0], border[1], colorT) : (nextBorder ?? next)
-            const changed = sampled && (now.some((v, i) => Math.abs(v - next[i]) > 0.004) || !!border !== !!nextBorder)
+            const changed = !nested && sampled && (now.some((v, i) => Math.abs(v - next[i]) > 0.004) || !!border !== !!nextBorder)
             color = [now, next]
             border = nextBorder ? [nowBorder, nextBorder] : null
             colorT = changed ? 0 : 1
@@ -1008,6 +1010,11 @@ export function GlassLayer({
     }
     const target: HTMLElement = (trigger ? host.closest<HTMLElement>(trigger) : null) ?? host
     if (target !== host) view.pressArea = target
+    // A hover or theme change can finish its CSS tint after the first engine frame.
+    const onTintEnd = (event: TransitionEvent) => {
+      if (event.target === target && (event.propertyName === 'background-color' || event.propertyName === 'border-top-color')) dirty()
+    }
+    if (!clear && target !== host) target.addEventListener('transitionend', onTintEnd)
     target.addEventListener('pointerdown', onDown)
     target.addEventListener('pointerup', onUp)
     target.addEventListener('pointercancel', onUp)
@@ -1024,7 +1031,7 @@ export function GlassLayer({
     host.addEventListener('glass-measure', dirty)
     // Content changes (label, selected state) re-check the droplet and colours.
     const mo = new MutationObserver(dirty)
-    mo.observe(host, {
+    mo.observe(clear ? host : target, {
       childList: true,
       attributes: true,
       attributeFilter: ['class', 'disabled', 'aria-pressed', 'aria-checked', 'aria-selected', 'aria-expanded', 'data-state'],
@@ -1061,6 +1068,7 @@ export function GlassLayer({
       host.removeEventListener('glass-measure', dirty)
       mo.disconnect()
       removeEventListener('scroll', onScroll, { capture: true })
+      target.removeEventListener('transitionend', onTintEnd)
       target.removeEventListener('pointerdown', onDown)
       target.removeEventListener('pointerup', onUp)
       target.removeEventListener('pointercancel', onUp)

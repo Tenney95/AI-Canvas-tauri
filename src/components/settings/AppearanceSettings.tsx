@@ -14,6 +14,7 @@ import { registerSettingsProducer } from '../../services/configPersistenceQueue'
 import AnimatedButton from '../shared/AnimatedButton';
 import ModalOverlay from '../shared/ModalOverlay';
 import Select from '../shared/Select';
+import GlassCounter from '../shared/GlassCounter';
 import NumberStepper from '../shared/NumberStepper';
 import CanvasImageBackground from '../backgrounds/CanvasImageBackground';
 import AppearanceLayoutPreview, { type AppearanceLayoutTarget } from './AppearanceLayoutPreview';
@@ -277,7 +278,7 @@ export default function AppearanceSettings() {
   const updateMode = async (mode: AppearanceTheme['mode']) => {
     const resolvedMode = resolveAppearanceMode(mode);
     const base = getBuiltinAppearanceTheme(`standard-${resolvedMode}`);
-    await selectPreset({ ...base, mode });
+    await selectPreset({ ...base, mode, ui: { ...base.ui, liquidGlassEnabled: active.ui.liquidGlassEnabled } });
   };
 
   const importTheme = async (file: File) => {
@@ -951,6 +952,23 @@ export default function AppearanceSettings() {
             <span>{t('跟随系统')}</span>
           </button>
         </div>
+        <div className="ui-row ui-row--between mt-3">
+          <div>
+            <div className="text-xs font-semibold text-canvas-text">{t('液体玻璃效果')}</div>
+            <p className="ui-hint">{t('为按钮、卡片和下拉菜单等控件启用 Liquid Glass 样式。')}</p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            className="ui-switch"
+            aria-label={t('液体玻璃效果')}
+            aria-checked={active.ui.liquidGlassEnabled}
+            onClick={() => update(theme => ({
+              ...theme,
+              ui: { ...theme.ui, liquidGlassEnabled: !theme.ui.liquidGlassEnabled },
+            }))}
+          />
+        </div>
       </SectionCard>
       {/* END: ThemeModeSegmentedControl */}
 
@@ -1316,7 +1334,7 @@ export default function AppearanceSettings() {
                       className="w-24 accent-brand cursor-pointer"
                     />
                     <span className="text-xs text-canvas-text font-mono w-9 text-right">
-                      {Math.round(active.handle.opacity * 100)}%
+                      <GlassCounter value={Math.round(active.handle.opacity * 100)} />%
                     </span>
                   </div>
                 </div>

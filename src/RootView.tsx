@@ -3,7 +3,9 @@
  */
 import { lazy, Suspense } from 'react';
 import LazyLoadBoundary, { LazyLoadFallback } from './components/shared/LazyLoadBoundary';
+import { useLiquidGlassEnabled } from './services/appearance/liquidGlassMode';
 import OverlayScrollbarLayer from './components/shared/OverlayScrollbarLayer';
+import glassStyles from './styles/liquid-glass.css?inline';
 
 const LiquidGlass = lazy(() => import('./components/shared/LiquidGlass'));
 const App = lazy(() => import('./App'));
@@ -31,6 +33,7 @@ const VIEW_LABELS: Record<string, string> = {
 };
 
 export default function RootView({ view }: RootViewProps) {
+  const liquidGlassEnabled = useLiquidGlassEnabled();
   const viewLabel = (view && VIEW_LABELS[view]) || 'AI Canvas';
 
   return (
@@ -53,9 +56,15 @@ export default function RootView({ view }: RootViewProps) {
         </Suspense>
       </LazyLoadBoundary>
       <OverlayScrollbarLayer />
-      <LazyLoadBoundary label="Liquid Glass" errorFallback={null}>
-        <Suspense fallback={null}><LiquidGlass /></Suspense>
-      </LazyLoadBoundary>
+      {liquidGlassEnabled && (
+        <>
+          {/* 菜单样式与开关同步。渲染器加载中或不可用时，静态控件仍可操作。 */}
+          <style>{glassStyles}</style>
+          <LazyLoadBoundary label="Liquid Glass" errorFallback={null}>
+            <Suspense fallback={null}><LiquidGlass /></Suspense>
+          </LazyLoadBoundary>
+        </>
+      )}
       {view !== 'script-workbench' && (
         <LazyLoadBoundary label="引用内容预览">
           <Suspense fallback={null}>

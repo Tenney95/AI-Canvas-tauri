@@ -1,13 +1,13 @@
 /**
  * StyleGuideAIInput — 提供AI 输入框样式示例界面与交互。
  */
-import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from '@iconify/react';
 import { useReducedMotion } from 'framer-motion';
 import ChatComposerEditor, { type ChatComposerEditorHandle, type ChatComposerReference } from '../chat/ChatComposerEditor';
 import MentionPicker from '../shared/MentionPicker';
-import { ModelMenu, type ModelPickerGroup } from '../shared/ModelPicker';
+import { ModelMenu, ModelMenuPortal, type ModelPickerGroup } from '../shared/ModelPicker';
 import ProviderBadge from '../shared/ProviderBadge';
 import SendShortcutMenu from '../shared/SendShortcutMenu';
 import LazyLoadBoundary from '../shared/LazyLoadBoundary';
@@ -62,17 +62,17 @@ const NODE_REFERENCE_PRESENTATION = {
 const REFERENCE_TABS = [{ id: 'nodes', label: '示例节点', icon: 'lucide:shapes' }, { id: 'assets', label: '示例资产', icon: 'lucide:library' }];
 
 /** 只处理演示浮层的锚定与收起；选择内容仍复用真实公共组件。 */
-function DemoPickerPopover({ anchor, onClose, className = '', onKeyDown, children }: {
-  anchor: HTMLElement;
+function DemoPickerPopover({ anchor, onClose, modelMenuId, onKeyDown, children }: {
+  anchor: HTMLElement | null;
   onClose: () => void;
-  className?: string;
+  modelMenuId?: string;
   onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void;
   children: ReactNode;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const root = rootRef.current;
-    if (!root) return;
+    if (!root || !anchor) return;
     const update = () => {
       const rect = anchor.getBoundingClientRect();
       root.style.width = `${Math.min(380, Math.max(0, window.innerWidth - 16))}px`;
@@ -96,6 +96,7 @@ function DemoPickerPopover({ anchor, onClose, className = '', onKeyDown, childre
   }, [anchor]);
 
   useEffect(() => {
+    if (!anchor) return;
     const outside = (event: PointerEvent) => {
       const target = event.target as Node;
       if (!rootRef.current?.contains(target) && !anchor.contains(target)) onClose();
@@ -116,11 +117,16 @@ function DemoPickerPopover({ anchor, onClose, className = '', onKeyDown, childre
     };
   }, [anchor, onClose]);
 
-  return createPortal(<div ref={rootRef} className={`ui-scroll fixed z-[10000] ${className}`} onKeyDown={onKeyDown}
-    onBlur={(event) => {
-      const next = event.relatedTarget as Node | null;
-      if (next && !event.currentTarget.contains(next) && !anchor.contains(next)) onClose();
-    }}>
+  const onBlur = (event: FocusEvent<HTMLDivElement>) => {
+    const next = event.relatedTarget as Node | null;
+    if (next && !event.currentTarget.contains(next) && !anchor?.contains(next)) onClose();
+  };
+  if (modelMenuId) {
+    return <ModelMenuPortal id={modelMenuId} open={!!anchor} panelRef={rootRef} onBlur={onBlur}>
+      {children}
+    </ModelMenuPortal>;
+  }
+  return createPortal(<div ref={rootRef} className="ui-scroll fixed z-[10000]" onKeyDown={onKeyDown} onBlur={onBlur}>
     {children}
   </div>, document.body);
 }
@@ -143,6 +149,7 @@ export default function StyleGuideAIInput({ theme, modelGroups }: { theme: 'dark
   const editorWrapRef = useRef<HTMLDivElement>(null);
   const requestTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const listId = useId();
+  const modelMenuId = useId();
   const reduceMotion = useReducedMotion();
   const running = request.phase === 'loading';
   const currentGroup = modelGroups.find((group) => group.items.some((item) => item.value === model));
@@ -266,6 +273,7 @@ export default function StyleGuideAIInput({ theme, modelGroups }: { theme: 'dark
       <div className="ui-ai-input__footer ui-ai-input__footer--single-row">
         <div className="model-selector model-selector--pill">
           <button type="button" className="model-selector-trigger prompt-btn text-xs" disabled={running} aria-label="选择演示模型"
+            data-liquid-select={modelMenuId} data-glass-fill="" aria-controls={picker?.kind === 'models' ? modelMenuId : undefined}
             title={currentModel?.label} aria-haspopup="menu" aria-expanded={picker?.kind === 'models'}
             onClick={(event) => { closeShortcutMenu(); setPicker(picker?.kind === 'models' ? null : { kind: 'models', anchor: event.currentTarget }); }}>
             <span className="ui-model-pill__avatar"><ProviderBadge providerId={currentGroup?.id ?? 'apimart'} appearance="metal" theme={theme} /></span>
@@ -293,13 +301,13 @@ export default function StyleGuideAIInput({ theme, modelGroups }: { theme: 'dark
         </div>
       </div>
     </div>
-    {picker && <DemoPickerPopover anchor={picker.anchor} onClose={closePicker}
-      className={picker.kind === 'models' ? 'ui-model-menu__surface' : ''}
-      onKeyDown={picker.kind === 'models' ? undefined : handleSuggestionKeyDown}>
-      {picker.kind === 'models' ? <ModelMenu groups={modelGroups} value={model} expandedGroupIds={expandedGroups}
+    <DemoPickerPopover modelMenuId={modelMenuId} anchor={picker?.kind === 'models' ? picker.anchor : null} onClose={closePicker}>
+      <ModelMenu groups={modelGroups} value={model} expandedGroupIds={expandedGroups}
         onGroupToggle={(id) => setExpandedGroups((current) => current.includes(id) ? current.filter((key) => key !== id) : [...current, id])}
         onClose={closePicker} onChange={(next) => { setModel(next); closePicker(); editorRef.current?.focus(); }} />
-        : <MentionPicker tabs={picker.kind === 'skills' ? [{ id: 'skills', label: '示例 Skill', icon: 'lucide:sparkles' }]
+    </DemoPickerPopover>
+    {picker && picker.kind !== 'models' && <DemoPickerPopover anchor={picker.anchor} onClose={closePicker} onKeyDown={handleSuggestionKeyDown}>
+      <MentionPicker tabs={picker.kind === 'skills' ? [{ id: 'skills', label: '示例 Skill', icon: 'lucide:sparkles' }]
           : REFERENCE_TABS}
           activeTab={picker.kind === 'skills' ? 'skills' : tab} onTabChange={(next) => { setTab(next); setActiveKey(null); }}
           items={candidates.map((item) => ({ ...item, domId: `${listId}-${item.key}`, onSelect: () => selectReference(item) }))}
@@ -307,7 +315,7 @@ export default function StyleGuideAIInput({ theme, modelGroups }: { theme: 'dark
           emptyText="没有匹配的示例，试试“角色”或清空搜索。"
           search={{ expanded: searchExpanded, onExpandedChange: setSearchExpanded, value: search, onChange: (next) => { setSearch(next); setActiveKey(null); },
             placeholder: '搜索示例名称或编号', onKeyDown: handleSuggestionKeyDown, onCollapse: () => editorRef.current?.focus() }}
-          footer={<span className="ui-hint">{picker.kind === 'references' ? '← → 切换分类 · ' : ''}↑ ↓ 选择 · Enter 插入 · Esc 关闭</span>} />}
+          footer={<span className="ui-hint">{picker.kind === 'references' ? '← → 切换分类 · ' : ''}↑ ↓ 选择 · Enter 插入 · Esc 关闭</span>} />
     </DemoPickerPopover>}
     {shortcutMenuAnchor && <SendShortcutMenu anchor={shortcutMenuAnchor} value={submitShortcut} disabled={running}
       onChange={setSubmitShortcut} onClose={closeShortcutMenu} />}

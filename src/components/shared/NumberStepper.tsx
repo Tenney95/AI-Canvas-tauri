@@ -12,6 +12,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type WheelEvent } from 'react';
 import { useT } from '../../i18n';
+import { GlassInputCounter } from './GlassCounter';
 
 export interface NumberStepperProps {
   value: number;
@@ -345,6 +346,7 @@ export default function NumberStepper({
           onChange={(e) => updateDraftText(e.target.value)}
           onKeyDown={handleKeyDown}
         />
+        {!disabled && <GlassInputCounter text={formattedValue} editing={draftText !== null} />}
       </div>
 
       {/* 步进微调双向按钮盒 */}

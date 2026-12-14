@@ -21,6 +21,20 @@ import { WindowFrameControls } from '../../src/components/settings/appearance/Ap
 import AppearanceSettings from '../../src/components/settings/AppearanceSettings';
 
 describe('appearance settings rendering', () => {
+  it.each([false, true])('shows the liquid glass switch for the current preset (%s)', (enabled) => {
+    const theme = createBuiltinAppearanceThemes()[0];
+    theme.ui.liquidGlassEnabled = enabled;
+    driver.state = {
+      config: { providers: {}, appearance: theme },
+      appearanceThemes: createBuiltinAppearanceThemes(),
+    } as AppState;
+    const markup = renderToStaticMarkup(<AppearanceSettings />);
+    const toggle = markup.match(/<button[^>]*aria-label="液体玻璃效果"[^>]*>/g);
+    expect(toggle).toHaveLength(1);
+    expect(toggle?.[0]).toContain('role="switch"');
+    expect(toggle?.[0]).toContain('aria-checked="' + enabled + '"');
+  });
+
   it.each(createBuiltinAppearanceThemes())('opens the $name preset without a render error', (theme) => {
     driver.state = {
       config: { providers: {}, theme: theme.mode, appearance: theme },

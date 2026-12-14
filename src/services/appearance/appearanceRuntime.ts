@@ -3,6 +3,7 @@
  */
 import type { AppearanceBackgroundImage, AppearanceCanvasPanelId, AppearanceMode, AppearancePanelBackground, AppearanceTheme, AppearanceWindowFrame } from '../../types';
 import { APPEARANCE_CANVAS_PANEL_IDS, getBuiltinAppearanceTheme, normalizeAppearanceBackgroundImage, normalizeAppearanceTheme, normalizeWindowFrame } from './appearanceDefaults';
+import { applyLiquidGlassMode } from './liquidGlassMode';
 import { resolveThemeImageSource } from '../fs/themeAssets';
 
 export function resolveAppearanceMode(mode: AppearanceMode | undefined): 'dark' | 'light' {
@@ -30,6 +31,7 @@ export function resolveAppearanceTheme(theme: AppearanceTheme): AppearanceTheme 
       ui: { ...systemTheme.ui, ...customUi, button: normalized.ui.button, surfaceImage: normalized.ui.surfaceImage, canvasPanels: normalized.ui.canvasPanels,
         inputBackground: normalized.ui.inputBackground,
         windowFrame: normalized.ui.windowFrame,
+        liquidGlassEnabled: normalized.ui.liquidGlassEnabled,
         glassOpacity: normalized.ui.glassOpacity, glassBlur: normalized.ui.glassBlur },
       node: { ...systemTheme.node, backgroundImage: normalized.node.backgroundImage },
       canvas: normalized.canvas.kind === 'image' ? normalized.canvas : systemTheme.canvas,
@@ -88,7 +90,43 @@ export function isTransparentColor(val: string | undefined | null): boolean {
 }
 
 function setVar(root: HTMLElement, name: string, value: string | number): void {
-  root.style.setProperty(name, String(value));
+  // 只比较当前窗口的内联令牌，避免强制计算样式，也能恢复外部清除的自定义值。
+  const next = String(value);
+  if (root.style.getPropertyValue?.(name) !== next) root.style.setProperty(name, next);
+}
+
+const pendingThemeFrames = new WeakMap<HTMLElement, ResizeObserver>();
+const THEME_COLORS = /^(?:color|.+-color|fill|stroke|box-shadow|text-shadow)$/;
+
+function settleThemeColors(root: HTMLElement, changed: boolean, enabled: boolean): void {
+  const pending = pendingThemeFrames.get(root);
+  if (!enabled) {
+    pending?.disconnect();
+    pendingThemeFrames.delete(root);
+    return;
+  }
+  if (!changed || pending || typeof ResizeObserver !== 'function'
+    || typeof CSSTransition !== 'function' || typeof document.getAnimations !== 'function') return;
+
+  // 沿用 Liquid Glass 文档页的首帧处理：布局后、绘制前再取动画，避免同步布局和第二次全页样式重算。
+  const startedAt = document.timeline?.currentTime;
+  const observer = new ResizeObserver(() => {
+    if (pendingThemeFrames.get(root) !== observer) return;
+    observer.disconnect();
+    pendingThemeFrames.delete(root);
+    // 读写分开。finish() 之后再读取下一条过渡的时间会逐项触发样式重算。
+    const transitions: CSSTransition[] = [];
+    for (const animation of document.getAnimations()) {
+      if (!(animation instanceof CSSTransition) || !THEME_COLORS.test(animation.transitionProperty)) continue;
+      // 切换前已在播放的过渡、暂停的动画和位移动画保持原状。
+      if (typeof startedAt === 'number' && typeof animation.startTime === 'number' && animation.startTime < startedAt) continue;
+      if (animation.playState === 'paused' || animation.playbackRate === 0) continue;
+      transitions.push(animation);
+    }
+    for (const transition of transitions) transition.finish();
+  });
+  pendingThemeFrames.set(root, observer);
+  observer.observe(root);
 }
 
 function resolveButtonColor(color: string, fallback: string): string {
@@ -300,6 +338,8 @@ export function applyAppearanceTheme(theme: AppearanceTheme | null | undefined):
   if (typeof document === 'undefined' || !theme) return;
   theme = normalizeAppearanceTheme(theme);
   const root = document.documentElement;
+  if (!root) return;
+  const previousMode = root.dataset.theme;
   const mode = resolveAppearanceMode(theme.mode);
   const resolvedTheme = resolveAppearanceTheme(theme);
   const { ui, node, edge, handle } = resolvedTheme;
@@ -326,13 +366,16 @@ export function applyAppearanceTheme(theme: AppearanceTheme | null | undefined):
   // 悬浮工具栏沿用 base.css 的玻璃厚度，自定义颜色只替换色调。
   const floatingOpacity = mode === 'light' ? 70 : 60;
 
-  root.setAttribute('data-theme', mode);
-  root.setAttribute('data-appearance-id', theme.id);
-  root.dataset.appearanceCanvas = resolvedTheme.canvas.kind;
-  root.dataset.appearanceMotion = resolvedTheme.motion.enabled ? 'enabled' : 'reduced';
+  if (previousMode !== mode) root.setAttribute('data-theme', mode);
+  if (root.dataset.appearanceId !== theme.id) root.setAttribute('data-appearance-id', theme.id);
+  if (root.dataset.appearanceCanvas !== resolvedTheme.canvas.kind) root.dataset.appearanceCanvas = resolvedTheme.canvas.kind;
+  applyLiquidGlassMode(root, ui.liquidGlassEnabled);
+  const motion = resolvedTheme.motion.enabled ? 'enabled' : 'reduced';
+  if (root.dataset.appearanceMotion !== motion) root.dataset.appearanceMotion = motion;
   // 系统模式可能替换整套配色，仍遵从当前预设的减少动效偏好。
-  root.dataset.edgeAnimation = theme.motion.enabled && edge.animationEnabled !== false && !isTransparentColor(edge.flowColor)
+  const edgeAnimation = theme.motion.enabled && edge.animationEnabled !== false && !isTransparentColor(edge.flowColor)
     ? 'on' : 'off';
+  if (root.dataset.edgeAnimation !== edgeAnimation) root.dataset.edgeAnimation = edgeAnimation;
 
   // 内置悬停底色是常用表面中与辅助文字对比度最低的一档。
   const stock = getBuiltinAppearanceTheme(`standard-${mode}`).ui;
@@ -481,6 +524,8 @@ export function applyAppearanceTheme(theme: AppearanceTheme | null | undefined):
   }
   // 所有变量更新后再撤销旧 URL，切换纯色或预设时释放不再使用的图片。
   imageUrls.releaseUnused();
+  const modeChanged = (previousMode === 'dark' || previousMode === 'light') && previousMode !== mode;
+  settleThemeColors(root, modeChanged, ui.liquidGlassEnabled);
 }
 
 export function installSystemAppearanceListener(onChange: () => void): () => void {

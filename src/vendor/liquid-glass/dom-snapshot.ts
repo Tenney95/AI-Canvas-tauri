@@ -792,7 +792,7 @@ export function drawDom(ctx: CanvasRenderingContext2D, root: Element, options: D
   const range = document.createRange()
 
   const walk = (element: Element, parentOpacity: number, isDeferred = false, style = getComputedStyle(element), measured?: DOMRect) => {
-    if (skip?.(element)) return
+    if (element.hasAttribute('data-liquid-counter') || skip?.(element)) return
     // (Each of these is read once: a computed value is worked out again on every read.)
     const display = style.display
     if (display === 'none' || style.visibility === 'hidden') return

@@ -1,9 +1,9 @@
-﻿/**
+/**
  * ModelSelector 模型选择器 — 下拉面板选择 AI 模型或工作流，支持按供应商分组折叠、搜索过滤、当前选中高亮
  * 未配置 API Key 的供应商分组自动禁用（锁图标 + tooltip + 不可展开）
  * 自动检测上下空间，向上或向下弹出
  */
-import { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
+import { useId, useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { trackModelMenuPosition } from '../../shared/modelMenuPosition';
 import type {
@@ -23,7 +23,7 @@ import {
 import { useAppStore } from '../../../store/useAppStore';
 import { useT } from '../../../i18n';
 import ProviderBadge from '../../shared/ProviderBadge';
-import { ModelMenu, type ModelMenuProps, type ModelPickerGroup } from '../../shared/ModelPicker';
+import { ModelMenu, ModelMenuPortal, type ModelMenuProps, type ModelPickerGroup } from '../../shared/ModelPicker';
 import { resolveAppearanceMode } from '../../../services/appearance/appearanceRuntime';
 import { comfyBaseUrlFor, DEFAULT_COMFY_URL, probeComfyServer } from '../../../services/comfyWorkflow/comfyServers';
 import { getGenerationNodeType } from '../../../utils/nodeGeneration';
@@ -165,6 +165,7 @@ export default function ModelSelector({
     [configProviders, configuredGroupsOverride, dreaminaLoggedIn, groupAvailability],
   );
   const ref = useRef<HTMLDivElement>(null);
+  const menuId = useId();
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   // 菜单挂到视口，避免被弹窗、滚动面板或画布节点裁切。
@@ -435,6 +436,8 @@ export default function ModelSelector({
       <button
         type="button"
         className={`model-selector-trigger${appearance === 'pill' ? ' prompt-btn text-xs' : ''}${selectedWorkflowId ? ' has-workflow' : ''}${currentModel ? ' has-model' : ''}${canEditWorkflow && workflowEditorTarget === undefined ? ' has-workflow-editor' : ''}`}
+        data-liquid-select={menuId} data-glass-fill=""
+        aria-haspopup="menu" aria-controls={menuOpen ? menuId : undefined}
         aria-expanded={open && !disabled}
         disabled={disabled}
         title={displayLabel}
@@ -494,33 +497,27 @@ export default function ModelSelector({
       {workflowEditorTarget === undefined ? workflowEditButton
         : workflowEditorTarget && workflowEditButton && createPortal(workflowEditButton, workflowEditorTarget)}
 
-      {menuOpen && createPortal(
-        <div
-          ref={dropdownRef}
-          className="ui-model-menu__surface nowheel nodrag nopan"
-          data-ui-select-portal=""
-        >
-          <ModelMenu
-            groups={menuGroups}
-            emptyText={emptyText}
-            emptyAction={emptyAction}
-            value={selectedWorkflowId ? `workflow:${selectedWorkflowId}` : effectiveModel}
-            onChange={selectMenuItem}
-            onClose={() => {
-              setMenuHost(null);
-              ref.current?.querySelector<HTMLButtonElement>('.model-selector-trigger')?.focus({ preventScroll: true });
-            }}
-            expandedGroupIds={[
-              ...filteredGroups.filter((group) => !collapsedGroups.has(group.id)).map((group) => group.id),
-              ...(!workflowsCollapsed ? [workflowGroupId] : []),
-            ]}
-            onGroupToggle={(groupId) => {
-              if (groupId === workflowGroupId) setWorkflowsCollapsed((collapsed) => !collapsed);
-              else toggleGroup(groupId);
-            }}
-          />
-        </div>, document.body
-      )}
+      <ModelMenuPortal id={menuId} open={menuOpen} panelRef={dropdownRef}>
+        {menuOpen && <ModelMenu
+          groups={menuGroups}
+          emptyText={emptyText}
+          emptyAction={emptyAction}
+          value={selectedWorkflowId ? `workflow:${selectedWorkflowId}` : effectiveModel}
+          onChange={selectMenuItem}
+          onClose={() => {
+            setMenuHost(null);
+            ref.current?.querySelector<HTMLButtonElement>('.model-selector-trigger')?.focus({ preventScroll: true });
+          }}
+          expandedGroupIds={[
+            ...filteredGroups.filter((group) => !collapsedGroups.has(group.id)).map((group) => group.id),
+            ...(!workflowsCollapsed ? [workflowGroupId] : []),
+          ]}
+          onGroupToggle={(groupId) => {
+            if (groupId === workflowGroupId) setWorkflowsCollapsed((collapsed) => !collapsed);
+            else toggleGroup(groupId);
+          }}
+        />}
+      </ModelMenuPortal>
     </div>
   );
 }

@@ -8,6 +8,7 @@
  * 通过只读 UI 快照跟随主窗口外观，不接收完整配置或凭据。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import GlassCounter from '../shared/GlassCounter';
 import type { AppConfig, AppearanceUiSnapshot } from '../../types';
 import { loadConfigWithoutSecrets } from '../../services/fileService';
 import { setLocale, useT } from '../../i18n';
@@ -33,6 +34,8 @@ export default function StyleGuideWindow() {
   const systemMode = useSyncExternalStore(installSystemAppearanceListener, getSystemMode, getServerMode);
   const [appearance, setAppearance] = useState<AppearanceUiSnapshot>(() => createAppearanceUiSnapshot(getBuiltinAppearanceTheme('standard-dark')));
   const [previewMode, setPreviewMode] = useState<GuidePreviewMode>('follow');
+  const [glassPreview, setGlassPreview] = useState<boolean | null>(null);
+  const liquidGlassEnabled = glassPreview ?? appearance.ui.liquidGlassEnabled;
   const [keepColors, setKeepColors] = useState(false);
   const [activeId, setActiveId] = useState<string>(SECTION_IDS[0] ?? '');
   const [search, setSearch] = useState('');
@@ -124,7 +127,11 @@ export default function StyleGuideWindow() {
   }, [appearance, keepColors, previewMode, systemMode]);
   const theme: GuideTheme = preview.mode === 'system' ? systemMode : preview.mode;
 
-  useEffect(() => applyAppearanceTheme(preview), [preview]);
+  // 仅在本窗口覆盖材质，切换明暗预览时保留，重开窗口重新跟随主应用。
+  useEffect(() => applyAppearanceTheme({
+    ...preview,
+    ui: { ...preview.ui, liquidGlassEnabled },
+  }), [preview, liquidGlassEnabled]);
 
   const scrollToSection = useCallback((id: string) => {
     const container = mainRef.current;
@@ -174,7 +181,7 @@ export default function StyleGuideWindow() {
   }, []);
 
   return (
-    <div className="fixed inset-0 flex flex-col overflow-hidden rounded-[10px] border border-canvas-border bg-canvas-bg text-canvas-text">
+    <div className="sg-window fixed inset-0 flex flex-col overflow-hidden rounded-[10px] border border-canvas-border bg-canvas-bg text-canvas-text">
       {/* 自绘标题栏（无系统边框窗口） */}
       <header
         data-tauri-drag-region
@@ -186,6 +193,18 @@ export default function StyleGuideWindow() {
         </span>
 
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            role="switch"
+            aria-label={t('液体玻璃效果')}
+            aria-checked={liquidGlassEnabled}
+            data-tooltip={t('仅在当前窗口预览，重新打开后跟随应用外观。')}
+            onClick={() => setGlassPreview(!liquidGlassEnabled)}
+            className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-canvas-text-secondary hover:text-canvas-text"
+          >
+            {t('液体玻璃效果')}
+            <span className={liquidGlassEnabled ? 'ui-switch is-on' : 'ui-switch'} aria-hidden="true" />
+          </button>
           <button
             type="button"
             role="switch"
@@ -285,7 +304,7 @@ export default function StyleGuideWindow() {
               </button> : null}
             </div>
             <p className="m-0 mt-2 text-[11px] text-canvas-text-secondary" role="status" aria-live="polite">
-              {query ? `${resultCount} / ${SECTION_IDS.length} 个分区` : `${STYLE_GUIDE_GROUPS.length} 类 · ${SECTION_IDS.length} 个分区`}
+              {query ? <><GlassCounter value={resultCount} /> / {SECTION_IDS.length} 个分区</> : `${STYLE_GUIDE_GROUPS.length} 类 · ${SECTION_IDS.length} 个分区`}
             </p>
             <p id="sg-directory-hint" className="m-0 mt-1 text-[11px] leading-relaxed text-canvas-text-muted">
               仅筛选目录，全部样例保持展示。Enter 跳转首项，Esc 清空。
@@ -296,7 +315,7 @@ export default function StyleGuideWindow() {
               <div key={group.id} className="mb-3 last:mb-0">
                 <h2 className="m-0 mb-1 flex items-center justify-between gap-2 px-2 py-1 text-[11px] font-medium text-canvas-text-muted" title={group.description}>
                   <span>{group.title}</span>
-                  <span className="tabular-nums">{group.sections.length}</span>
+                  <span className="tabular-nums"><GlassCounter value={group.sections.length} /></span>
                 </h2>
                 {group.sections.map((section) => (
                   <button

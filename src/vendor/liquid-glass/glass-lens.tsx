@@ -48,7 +48,28 @@ const HOLD = 100
 const GRACE = 80
 
 /** An option's centre and size; `r` = its corner radius in px, null for a pill. */
-type Box = { x: number; y: number; w: number; h: number; r: number | null }
+type Box = { x: number; y: number; w: number; h: number; r: number | null; count?: { width: number; end: number } }
+
+// The count folds into the label before departure. The same smooth union
+// opens back up at the destination, leaving a narrow neck between the drops.
+function tabShape(hx: number, hy: number, scale: number, split: number, count: Box['count']) {
+  const single = { hx, bodyX: 0 }
+  if (!count || split === 0) return single
+  const radius = clamp((count.width / 2 - 1) * scale, hy * 0.59, hy * 0.79)
+  const half = Math.max(radius, (count.width / 2 - 3) * scale)
+  const x = hx - (count.end + count.width / 2) * scale
+  const progress = split * split * (3 - 2 * split)
+  const right = lerp(hx, x - half - hy * 0.19, progress)
+  if (right + hx < hy) return single
+  // Long counts get a capsule with the same rounded ends as the small drop.
+  const drop = { x, r: radius, k: hy * 0.62 * progress }
+  return {
+    hx: (hx + right) / 2,
+    bodyX: (right - hx) / 2,
+    droplet: half === radius ? drop : undefined,
+    blob: half > radius ? { ...drop, y: 0, hx: half, hy: radius } : undefined,
+  }
+}
 
 /** The corner radius of `el` in px (`rounded-lg`, `50%`) on a w × h box. */
 function cornerOf(el: Element, w: number, h: number) {
@@ -99,7 +120,7 @@ function paintOptions(
     // Not a language tag: the default locale's rules apply.
   }
   const walk = (el: Element) => {
-    if (el instanceof HTMLCanvasElement || el.hasAttribute('data-glass-highlight')) return
+    if (el instanceof HTMLCanvasElement || el.hasAttribute('data-glass-highlight') || el.hasAttribute('data-liquid-counter')) return
     const st = getComputedStyle(el)
     if (st.display === 'none' || st.visibility === 'hidden') return
     const r = el.getBoundingClientRect()
@@ -162,9 +183,11 @@ export type GlassLensProps = {
   /** Drag axis. Omit to follow `aria-orientation` / `data-orientation` on the container, or the options' layout. */
   orientation?: 'horizontal' | 'vertical'
   disabled?: boolean
+  /** Keep the canvas and the travelling pill inside a scrolling tab rail. */
+  contained?: boolean
 }
 
-export function GlassLens({ value, orientation, disabled = false }: GlassLensProps) {
+export function GlassLens({ value, orientation, disabled = false, contained = false }: GlassLensProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const syncRef = useRef<((slide: boolean) => void) | null>(null)
 
@@ -223,6 +246,10 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
     const press: Spring = { x: 0, v: 0 }
     /** The size of glass that appears apart from the selection: it grows out of the press, 0 to 1. */
     const bud: Spring = { x: 1, v: 0 }
+    // 0 is a single drop, 1 is a resting pair. Keep the old badge size
+    // while merging, even if a different tab is picked before arrival.
+    let split = 1
+    let merging: Box['count']
     const place = (b: Box) => {
       mx.x = b.x
       my.x = b.y
@@ -274,6 +301,8 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
     }
     const stop = () => {
       active = false
+      merging = undefined
+      split = 1
       press.x = press.v = 0
       apart = leaving = false
       bud.x = 1
@@ -284,6 +313,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
       delete root.dataset.glassMoving
       delete root.dataset.glassTraveling
       view.dirty = true
+      if (contained) return
       setTimeout(() => {
         const el = root.querySelector('[data-glass-highlight]')?.parentElement
         if (!active && el) selectedColor = getComputedStyle(el).color
@@ -291,6 +321,10 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
     }
     let wasTraveling = false
     const start = () => {
+      if (contained && split > 0) {
+        merging ??= target?.count
+        if (!merging) split = 0
+      }
       if (active || !target) return
       place(target)
       active = true
@@ -307,6 +341,11 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
           stop()
           return false
         }
+        if (merging) {
+          split = Math.max(0, split - dt / 0.085)
+          if (split === 0) merging = undefined
+          return true
+        }
         let goal: Box = target
         const dragging = dragX !== null || dragY !== null
         if (dragging) {
@@ -316,7 +355,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
           const near = nearest(px, py, all)
           if (near && all.length) goal = clampGoal(px, py, all, near, target.r)
         } else if (apart) goal = { x: mx.x, y: my.x, w: mw.x, h: mh.x, r: target.r } // Let go, it stays where it appeared.
-        const spring = dragging ? SPRINGS.drag : SPRINGS.slide
+        const spring = dragging ? SPRINGS.drag : contained ? { omega: 23, zeta: 0.85 } : SPRINGS.slide
         const a = stepSpring(mx, goal.x, spring, dt)
         const b = stepSpring(my, goal.y, spring, dt)
         const c = stepSpring(mw, goal.w, spring, dt)
@@ -325,7 +364,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
         // The lens stays clear until it is within 6 % of an option's size along its axis from its target.
         const traveling = !dragging && Math.hypot(mx.x - goal.x, my.x - goal.y) > (vertical ? target.h : target.w) * 0.06
         // A lens that arrives by itself is lit softly as it lands (the engine's rule, above GLOW).
-        if (wasTraveling && !traveling && !pressed && !apart && !leaving) engine.light(view, { brief: true })
+        if (!contained && wasTraveling && !traveling && !pressed && !apart && !leaving) engine.light(view, { brief: true })
         wasTraveling = traveling
         // Glass apart from the selection stays clear, on its way out too.
         const open = pressed || traveling || apart
@@ -337,20 +376,48 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
           stop()
           return false
         }
-        const moving = a || b || c || d || e || f || g
+        // Wait for both position and speed: crossing the target during a
+        // retarget or overshoot must not start the split.
+        const splitting = contained && target.count && split < 1 && !pressed && !dragging &&
+          Math.abs(mx.x - target.x) < 0.5 && Math.abs(mx.v) < 10 && Math.abs(mw.x - target.w) < 0.5
+        if (splitting) split = Math.min(1, split + dt / 0.18)
+        const moving = a || b || c || d || e || f || g || !!splitting
         // The lens has landed, and stays for as long as its light does: handed back to the flat
         // highlight sooner, the rest of the light would go out in one frame.
         if (!moving && !pressed && !apart && !engine.lit(view)) stop()
         return moving
       },
-      lens: () => {
-        if (!active || !target) return null
+      lens: (refresh) => {
+        if ((!active && !contained) || !target) return null
         // Glass that appears apart from the selection grows out of the press, whole and already
         // clear: the open lens, scaled about its centre.
         const s = clamp(bud.x, 0, 1.15)
         if (s < 0.02) return null
         const p = clamp(press.x, -0.12, 1.15)
         const pc = clamp(press.x)
+        if (contained) {
+          // One tinted lens under the live text, both at rest and in motion.
+          // The engine reuses the frame when the geometry and colours are unchanged.
+          if (refresh) measure()
+          const width = root.offsetWidth
+          const height = root.offsetHeight
+          if (width <= 4 || height <= 4) return null
+          const hx = Math.min((mw.x / 2) * (1 + TRAVEL_W * p) * s, width / 2 - 2)
+          const hy = Math.min((mh.x / 2) * (1 + 0.06 * p) * s, height / 2 - 2)
+          const cx = clamp(mx.x, hx + 2, width - hx - 2)
+          const box = root.getBoundingClientRect()
+          return {
+            left: 0, top: 0, width, height,
+            cx, cy: height / 2, hy, radius: 999,
+            ...tabShape(hx, hy, s, split, merging ?? target.count),
+            unit: (hy * 2) / OPTION_UNITS, bevel: OPTION_UNITS * 0.45,
+            shadow: 0, shadowSoftness: 0, shadowOffset: 0,
+            color, surface, edgeClear: 0.14 + 0.42 * pc, strength: 0.4 + 0.28 * pc,
+            tune: { rim: 0.85, reflection: 0.62, caustic: 0.15 },
+            cursorLight: false, pointerLight: false,
+            screenX: box.left + cx, screenY: box.top + height / 2,
+          }
+        }
         const frost = 1 - pc
         const padX = 16
         // Room for the larger of the lens and its target: it may travel between sizes.
@@ -427,11 +494,13 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
       },
       // The flat highlight hides only once the lens has drawn its first frame.
       drawn: () => {
+        if (contained && !canvas.hasAttribute('data-glass-ready')) canvas.dataset.glassReady = ''
         if (!active || 'glassMoving' in root.dataset) return
         root.dataset.glassMoving = ''
         root.dataset.glassTraveling = ''
       },
       lost: () => {
+        delete canvas.dataset.glassReady
         clearTimeout(holdTimer)
         clearTimeout(graceTimer)
         pressed = false
@@ -445,13 +514,31 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
       const hl = root.querySelector<HTMLElement>('[data-glass-highlight]')
       const el = hl?.parentElement
       if (!hl || !el) return null
-      const a = root.getBoundingClientRect()
-      const b = el.getBoundingClientRect()
-      if (b.width < 2 || b.height < 2) return null
       const c = engine.resolveColor(getComputedStyle(hl).getPropertyValue('--glass-tint').trim() || getComputedStyle(hl).backgroundColor)
       color = [c[0], c[1], c[2]]
       const s = engine.resolveColor(surfaceColorOf(root.parentElement))
       surface = [s[0], s[1], s[2]]
+      if (contained) {
+        // Custom presets may use a translucent track. Composite it before
+        // sending RGB to the shader, including any alpha in the thumb.
+        if (s[3] < 1) {
+          const base = engine.resolveColor(getComputedStyle(root).getPropertyValue('--theme-bg').trim())
+          surface = [lerp(base[0], s[0], s[3]), lerp(base[1], s[1], s[3]), lerp(base[2], s[2], s[3])]
+        }
+        color = [lerp(surface[0], c[0], c[3]), lerp(surface[1], c[1], c[3]), lerp(surface[2], c[2], c[3])]
+        // Offset coordinates ignore hover/tap scaling and follow the scrolling content.
+        const w = hl.offsetWidth
+        const h = hl.offsetHeight
+        if (w < 2 || h < 2) return null
+        const badge = el.querySelector<HTMLElement>('.ui-tabs__count')
+        const count = badge && badge.offsetWidth > 0
+          ? { width: badge.offsetWidth, end: hl.offsetLeft + w - badge.offsetLeft - badge.offsetWidth }
+          : undefined
+        return { x: el.offsetLeft + hl.offsetLeft + w / 2, y: root.offsetHeight / 2, w, h, r: null, count }
+      }
+      const a = root.getBoundingClientRect()
+      const b = el.getBoundingClientRect()
+      if (b.width < 2 || b.height < 2) return null
       const t = engine.resolveColor(getComputedStyle(root).backgroundColor)
       track = [lerp(s[0], t[0], t[3]), lerp(s[1], t[1], t[3]), lerp(s[2], t[2], t[3])]
       const st = getComputedStyle(el)
@@ -474,6 +561,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
         Math.abs(next.y - old.y) < 0.5 &&
         Math.abs(next.w - old.w) < 0.5 &&
         Math.abs(next.h - old.h) < 0.5 &&
+        next.count?.width === old.count?.width && next.count?.end === old.count?.end &&
         next.r === old.r
       if (same) return
       // Glass that appeared under the press is the selection's lens from here on: it settles.
@@ -483,8 +571,13 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
         fade?.cancel()
         fade = null
       }
-      if (!slide || byKey || !next || !old || !view.visible || reduced.matches) {
+      if (!slide || (byKey && !contained) || !next || !old || !view.visible || reduced.matches) {
         target = next
+        if (contained) {
+          if (next) place(next)
+          view.dirty = true
+          engine.wake()
+        }
         if (active && !pressed) stop()
         return
       }
@@ -577,7 +670,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
       byKey = false
       if (e.button !== 0 || finger !== -1 || reduced.matches || !target || !view.visible) return
       const option = e.target instanceof Element ? e.target.closest('[role="radio"], [role="tab"], .ui-segmented__item') : null
-      if (!option) return
+      if (!option || (contained && option.matches(':disabled, [aria-disabled="true"], [data-disabled]'))) return
       clearTimeout(holdTimer)
       clearTimeout(graceTimer)
       // A new press ends glass that was on its way out.
@@ -592,7 +685,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
       // at once. On another, a quick click sends the lens travelling as ever; held (HOLD) or
       // dragged, the press has glass appear under it.
       const other = !active && !option.querySelector('[data-glass-highlight]') && !option.matches(':disabled, [aria-disabled="true"], [data-disabled]')
-      if (other) holdTimer = window.setTimeout(appear, HOLD)
+      if (other && !contained) holdTimer = window.setTimeout(appear, HOLD)
       else start()
       addEventListener('pointermove', onMove)
       addEventListener('pointerup', onUp)
@@ -614,6 +707,10 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
     mo.observe(root, { attributes: true, attributeFilter: ['aria-orientation', 'data-orientation'] })
     const io = new IntersectionObserver(([entry]) => {
       view.visible = entry.isIntersecting
+      if (contained && view.visible) {
+        view.dirty = true
+        engine.wake()
+      }
     })
     io.observe(root)
     const ro = new ResizeObserver(() => {
@@ -621,10 +718,12 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
       if (!active) sync(false)
     })
     ro.observe(root)
+    if (contained) root.querySelectorAll('[role="tab"]').forEach(el => ro.observe(el))
     engine.add(view)
 
     return () => {
       engine.remove(view)
+      delete canvas.dataset.glassReady
       ctx.clearRect(0, 0, canvas.width, canvas.height)
       io.disconnect()
       ro.disconnect()
@@ -643,7 +742,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
       delete root.dataset.glassMoving
       delete root.dataset.glassTraveling
     }
-  }, [disabled, orientation])
+  }, [contained, disabled, orientation])
 
   useEffect(() => {
     syncRef.current?.(true)
@@ -656,7 +755,7 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
         ref={canvasRef}
         data-glass-lens=""
         aria-hidden
-        style={{ position: 'absolute', zIndex: 30, maxWidth: 'none', pointerEvents: 'none', width: 0, height: 0 }}
+        style={{ position: 'absolute', zIndex: contained ? -1 : 30, maxWidth: 'none', pointerEvents: 'none', width: 0, height: 0 }}
       />
     </>
   )

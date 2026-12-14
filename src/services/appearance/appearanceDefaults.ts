@@ -90,7 +90,7 @@ function completeTheme(
     name,
     builtin: true,
     mode,
-    ui: { ...ui, canvasPanels: { overrides: {} }, button: { ...ui.button, normal: { ...ui.button.normal }, primary: { ...ui.button.primary } } },
+    ui: { ...ui, liquidGlassEnabled: false, canvasPanels: { overrides: {} }, button: { ...ui.button, normal: { ...ui.button.normal }, primary: { ...ui.button.primary } } },
     canvas,
     // These values intentionally match the pre-appearance baseline node defaults.
     node: {
@@ -268,6 +268,7 @@ export function normalizeAppearanceTheme(input: unknown): AppearanceTheme {
       inputBackground: /^(?:auto|#|#?[\da-f]{1,8}|transparent|(?:rgb|hsl)a?\([\d\s.,%/+-]+\))$/i.test(inputBackground)
         ? inputBackground.toLowerCase() === 'auto' ? 'auto' : inputBackground : 'auto',
       surfaceImage: normalizeAppearanceBackgroundImage(ui.surfaceImage),
+      liquidGlassEnabled: ui.liquidGlassEnabled === true,
       glassOpacity: typeof ui.glassOpacity === 'number' && Number.isFinite(ui.glassOpacity)
         ? Math.max(0, Math.min(1, ui.glassOpacity)) : base.ui.glassOpacity,
       glassBlur: typeof ui.glassBlur === 'number' && Number.isFinite(ui.glassBlur)

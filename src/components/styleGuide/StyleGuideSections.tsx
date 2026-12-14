@@ -20,7 +20,7 @@ import ProviderBadge from '../shared/ProviderBadge';
 import CloudWorkflowParameterField from '../nodes/shared/CloudWorkflowParameterField';
 import Toast from '../Toast';
 import { useAppStore } from '../../store/useAppStore';
-import { memo, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
+import { createContext, memo, useContext, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { MotionConfig } from 'framer-motion';
 import StyleGuideMascot from './StyleGuideMascot';
 import StyleGuideGenerationEffects from './StyleGuideGenerationEffects';
@@ -70,7 +70,7 @@ function Demo({ label, code, children }: { label: string; code: string; children
 
   return (
     // 不裁剪内容：下拉菜单一类的浮层需要溢出到卡片外，圆角交给首尾两块自己补
-    <div className="rounded-lg border border-canvas-border bg-canvas-card">
+    <div className="sg-demo rounded-lg border border-canvas-border bg-canvas-card">
       <div className="rounded-t-lg border-b border-canvas-border px-3 py-2">
         <span className="text-xs font-medium text-canvas-text-secondary">{label}</span>
       </div>
@@ -225,9 +225,9 @@ function ButtonsSection() {
   return (
     <Section
       id="sg-buttons"
-      desc="Liquid Glass 按钮沿用原有尺寸和内边距。普通按钮使用透明玻璃，主按钮和危险操作保留各自的提示色。"
+      desc="开启液体玻璃后，主操作和危险操作保留各自的提示色。按钮尺寸与内边距保持不变。"
     >
-      <Demo label="Liquid Glass Button · 主题色" code="--button-bg / --button-hover-bg / --button-text / --button-border / --button-primary-bg / --button-primary-hover-bg / --button-primary-text / --button-primary-border / --button-radius / --button-border-width">
+      <Demo label="按钮 · 主题色" code="--button-bg / --button-hover-bg / --button-text / --button-border / --button-primary-bg / --button-primary-hover-bg / --button-primary-text / --button-primary-border / --button-radius / --button-border-width">
         <div className="ui-row mb-3">
           <button type="button" className="ui-btn">普通按钮</button>
           <button type="button" className="ui-btn ui-btn--secondary">次级按钮</button>
@@ -478,9 +478,9 @@ function SelectsSection() {
   return (
     <Section
       id="sg-selects"
-      desc="Liquid Glass 下拉框支持键盘、分组及禁用项。打开时玻璃从按钮延伸到列表，降低动态效果后直接显示菜单。"
+      desc="下拉框支持键盘、分组及禁用项。开启液体玻璃后，玻璃从按钮延伸到列表。减少动态效果时直接显示菜单。"
     >
-      <Demo label="Liquid Glass Select" code={'<Select value={value} onChange={setValue} options={options} /> // 菜单默认使用 Portal'}>
+      <Demo label="下拉选择 · Select" code={'<Select value={value} onChange={setValue} options={options} /> // 菜单默认使用 Portal'}>
         <CustomSelectDemo />
       </Demo>
     </Section>
@@ -665,7 +665,7 @@ function SelectionSection() {
         </div>
       </Demo>
 
-      <Demo label="玻璃分段控件 · 图片参数" code=".ui-segmented.ui-segmented--brand > .ui-segmented__item（.is-active 表示选中）">
+      <Demo label="分段控件 · 图片参数" code=".ui-segmented.ui-segmented--brand > .ui-segmented__item（.is-active 表示选中）">
         <div className="ui-stack w-full max-w-sm">
           {[
             { label: '分辨率', values: ['1K', '2K', '4K'], value: imageResolution, onChange: setImageResolution },
@@ -683,7 +683,7 @@ function SelectionSection() {
               </div>
             </div>
           ))}
-          <p className="ui-hint">三组使用相同的玻璃选中态。选项自动换行，适配深浅主题。</p>
+          <p className="ui-hint">开启液体玻璃后，透镜只覆盖选中项。选项自动换行，适配深浅主题。</p>
         </div>
       </Demo>
 
@@ -724,7 +724,7 @@ function TabsSection() {
   ];
   return (
     <Section id="sg-tabs"
-      desc="Liquid Glass 页签通过滑动透镜切换，计数徽标随标签显示。选中项尽量居中，末项靠右；略微越过目标后回弹，滚动边界也保留弹性。支持方向键、Home/End 和系统减少动态效果。">
+      desc="计数徽标随标签显示。开启液体玻璃后，切换页签时透镜随选中项移动。选中项尽量居中，末项靠右；略微越过目标后回弹，滚动边界也保留弹性。支持方向键、Home/End 和系统减少动态效果。">
       <Demo label="带计数 · 横向滚动与弹簧回弹"
         code={'<Tabs items={items} value={value} onChange={setValue} aria-label="资产类型" /> · .ui-tabs / .ui-tabs__item / .ui-tabs__count'}>
         <div className="w-full max-w-sm">
@@ -766,7 +766,7 @@ function CardsSection() {
       desc="卡片只负责「一块内容」的容器语义：header 放标题与操作，body 放内容，footer 放行动按钮。选中态用 .is-selected，不要改背景以免和 hover 冲突。"
     >
       <Demo label="基础卡片" code=".ui-card > .ui-card__header / __title / __body / __footer">
-        <p className="ui-hint mb-2">Liquid Glass 卡片与设置页子卡片共用玻璃材质，并随主题调整明暗。</p>
+        <p className="ui-hint mb-2">内容卡片与设置分区随主题调整底色，避免在嵌套卡片上重复叠加高光。</p>
         <div className="ui-card" style={{ maxWidth: 360 }}>
           <div className="ui-card__header">
             <div className="min-w-0">
@@ -1287,7 +1287,8 @@ function MarkdownEditorSection() {
   </Section>;
 }
 
-function AIInputSection({ theme }: GuideSectionProps) {
+function AIInputSection() {
+  const theme = useContext(GuideThemeContext);
   return (
     <Section id="sg-ai-input" desc="节点与助手共用的输入组合：编辑区、模型入口、引用工具与发送按钮。使用固定示例数据，体验引用、模型切换与模拟请求。">
       <Demo label="AI 输入框 · 节点与助手共用" code="ChatComposerEditor(referencePresentation) / MentionPicker / ModelMenu / ui-ai-input / ui-ai-input__footer--single-row / ui-ai-input__shortcut-hint / ui-ai-input__submit / ui-ai-input__send-metal / ThinkingOrb / BorderBeam / SendShortcutMenu(anchor, value, onChange, onClose)">
@@ -1297,7 +1298,8 @@ function AIInputSection({ theme }: GuideSectionProps) {
   );
 }
 
-function ModelsSection({ theme }: GuideSectionProps) {
+function ModelsSection() {
+  const theme = useContext(GuideThemeContext);
   return (
     <Section id="sg-models" desc="厂商与模型的分层选择复用 ModelPicker；提示词栏模型胶囊在同一分区查看尺寸、徽标和长名称截断。">
       <Demo label="厂商分层模型菜单 · 节点与插件共用" code="ModelPicker(groups, value, onChange) / ModelMenu(groups, expandedGroupIds, onGroupToggle) / ui-model-menu__surface">
@@ -1364,7 +1366,8 @@ function TimelineSection() {
   );
 }
 
-function GenerationEffectsSection({ theme }: GuideSectionProps) {
+function GenerationEffectsSection() {
+  const theme = useContext(GuideThemeContext);
   return (
     <Section id="sg-generation-effects" desc="生成思考球、对话框边框流光与金属按钮，复用画布中的真实组件。">
       <StyleGuideGenerationEffects theme={theme} />
@@ -1372,7 +1375,8 @@ function GenerationEffectsSection({ theme }: GuideSectionProps) {
   );
 }
 
-function MascotSection({ theme }: GuideSectionProps) {
+function MascotSection() {
+  const theme = useContext(GuideThemeContext);
   return (
     <Section id="sg-mascot" desc="预览真实吉祥物的状态、表情与身体动作，支持循环演示和不同尺寸查看。">
       <StyleGuideMascot theme={theme} />
@@ -1380,7 +1384,8 @@ function MascotSection({ theme }: GuideSectionProps) {
   );
 }
 
-type GuideSectionProps = { theme: 'dark' | 'light' };
+type GuideTheme = 'dark' | 'light';
+const GuideThemeContext = createContext<GuideTheme>('dark');
 
 interface GuideGroup {
   id: string;
@@ -1390,7 +1395,7 @@ interface GuideGroup {
     id: string;
     title: string;
     keywords: readonly string[];
-    component: ComponentType<GuideSectionProps>;
+    component: ComponentType;
   }[];
 }
 
@@ -1459,7 +1464,12 @@ export const STYLE_GUIDE_GROUPS = [
 type GuideSectionId = typeof STYLE_GUIDE_GROUPS[number]['sections'][number]['id'];
 const GUIDE_SECTION_TITLES = new Map<string, string>(STYLE_GUIDE_GROUPS.flatMap((group) => group.sections.map(({ id, title }) => [id, title] as const)));
 
-export const StyleGuideContent = memo(function StyleGuideContent({ theme }: GuideSectionProps) {
+export function StyleGuideContent({ theme }: { theme: GuideTheme }) {
+  return <GuideThemeContext.Provider value={theme}><GuideSections /></GuideThemeContext.Provider>;
+}
+
+// 普通样例随 CSS 变量换色；只有需要显式主题的演示订阅上下文，切换时保留各分区的输入状态。
+const GuideSections = memo(function GuideSections() {
   return (
     <>
       <header className="mb-6 rounded-lg border border-canvas-border bg-canvas-surface p-3">
@@ -1481,7 +1491,7 @@ export const StyleGuideContent = memo(function StyleGuideContent({ theme }: Guid
             <p className="m-0 mt-1 text-xs leading-relaxed text-canvas-text-secondary">{group.description}</p>
           </header>
           <div className="space-y-6">
-            {group.sections.map(({ id, component: Component }) => <Component key={id} theme={theme} />)}
+            {group.sections.map(({ id, component: Component }) => <Component key={id} />)}
           </div>
         </section>
       ))}

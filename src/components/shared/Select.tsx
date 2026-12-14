@@ -1,7 +1,7 @@
 /**
- * GlassSelect — Liquid Glass UI，来源及 MIT 许可见 vendor/liquid-glass/SOURCE.md
+ * Select — 默认使用 UI Kit 菜单，可切换到 GlassSelect（来源见 vendor/liquid-glass/SOURCE.md）。
  *
- * 沿用 GlassSelect 的触发器、列表和选项。应用提供表单和画布键盘行为，玻璃由窗口统一调度。
+ * 两种外观共用表单、焦点及画布键盘行为，玻璃由窗口统一调度。
  * 底层保留隐藏的原生 <select>，用于表单提交和无 JS 回退。
  *
  * 支持普通选项与 optgroup 分组两种数据形式。
@@ -11,6 +11,7 @@ import { Children, Fragment, isValidElement, useEffect, useId, useLayoutEffect, 
 import { createPortal } from 'react-dom';
 import { calcAnchoredPosition } from '../../utils/popupPosition';
 import { useT } from '../../i18n';
+import { useLiquidGlassEnabled } from '../../services/appearance/liquidGlassMode';
 
 export interface SelectOption<T extends string = string> {
   value: T;
@@ -123,6 +124,7 @@ export default function Select<T extends string = string>({
   'data-tooltip': tooltip,
 }: SelectProps<T>) {
   const t = useT();
+  const glass = useLiquidGlassEnabled();
   const placeholder = customPlaceholder ?? t('请选择');
   const [open, setOpen] = useState(false);
   const [invalid, setInvalid] = useState(false);
@@ -140,8 +142,8 @@ export default function Select<T extends string = string>({
   const resolvedOptions = options ?? readOptions(children) as SelectOptions<T>;
   const expanded = open && !disabled;
   if (disabled && open) setOpen(false);
-  if (closing && (expanded || disabled)) setClosing(false);
-  const visible = expanded || (closing && !disabled);
+  if (closing && (expanded || disabled || !glass)) setClosing(false);
+  const visible = expanded || (glass && closing && !disabled);
   const closeMenu = () => {
     // Keep only the visual exit. Keyboard ownership and focus return immediately.
     setClosing(menuRef.current?.dataset?.glassPopup !== undefined);
@@ -266,14 +268,14 @@ export default function Select<T extends string = string>({
     const updatePosition = () => {
       const rect = wrapRef.current?.getBoundingClientRect();
       if (!rect || !menu) return;
-      const gap = 12;
+      const gap = glass ? 12 : 4;
       const availableHeight = Math.max(0, Math.max(rect.top, window.innerHeight - rect.bottom) - gap - 8);
       const availableWidth = Math.max(0, window.innerWidth - 16);
       const anchorWidth = Math.min(rect.width, availableWidth);
       menu.style.position = 'fixed';
-      // Portal 先按锚点定宽再定位，避免首帧跳动。仅紧凑按钮允许长选项撑宽。
-      menu.style.minWidth = `${anchorWidth}px`;
-      menu.style.width = anchorWidth < 168 ? 'max-content' : menu.style.minWidth;
+      // 普通菜单按内容测量。玻璃菜单对齐锚点，仅紧凑按钮允许长选项撑宽。
+      menu.style.minWidth = glass ? `${anchorWidth}px` : '0';
+      menu.style.width = glass && anchorWidth >= 168 ? menu.style.minWidth : 'max-content';
       menu.style.maxWidth = `${availableWidth}px`;
       menu.style.maxHeight = `${Math.min(320, availableHeight)}px`;
       let layer = 300;
@@ -290,15 +292,20 @@ export default function Select<T extends string = string>({
     const observer = new ResizeObserver(updatePosition);
     observer.observe(menu);
     if (wrapRef.current) observer.observe(wrapRef.current);
+    const onScroll = (event: Event) => {
+      // A scrolling list does not move its anchor. Avoid synchronous menu measurement.
+      if (event.target instanceof Node && menu.contains(event.target)) return;
+      updatePosition();
+    };
     window.addEventListener('resize', updatePosition);
-    document.addEventListener('scroll', updatePosition, true);
+    document.addEventListener('scroll', onScroll, true);
     return () => {
       observer.disconnect();
       window.removeEventListener('resize', updatePosition);
-      document.removeEventListener('scroll', updatePosition, true);
+      document.removeEventListener('scroll', onScroll, true);
       menu.removeAttribute('style');
     };
-  }, [visible, fixedMenu]);
+  }, [visible, fixedMenu, glass]);
 
   useLayoutEffect(() => {
     const menu = menuRef.current;
@@ -309,7 +316,7 @@ export default function Select<T extends string = string>({
     // 只滚动菜单自身，避免 Portal 菜单聚焦时带动父弹窗或页面。
     const scroll = scrollRef.current ?? menu;
     if (option) scroll.scrollTop = Math.max(0, option.offsetTop - (scroll.clientHeight - option.offsetHeight) / 2);
-  }, [expanded]);
+  }, [expanded, glass]);
 
   const sizeClass = size === 'sm' ? 'ui-select--sm' : size === 'lg' ? 'ui-select--lg' : '';
   const rootClass = `ui-select ui-select--custom nodrag nopan ${sizeClass} ${className}`.trim();
@@ -323,10 +330,11 @@ export default function Select<T extends string = string>({
       role="option"
       aria-selected={stringValue === option.value}
       disabled={option.disabled}
-      data-disabled={option.disabled ? '' : undefined}
-      style={{ '--glass-i': Math.min(optionIndex++, 6) } as CSSProperties}
-      className="glass-select__item"
-      data-selected={stringValue === option.value ? '' : undefined}
+      data-disabled={glass && option.disabled ? '' : undefined}
+      style={glass ? { '--glass-i': Math.min(optionIndex++, 6) } as CSSProperties : undefined}
+      className={glass ? 'glass-select__item'
+        : `ui-menu__item break-words${stringValue === option.value ? ' is-active' : ''}${option.disabled ? ' is-disabled' : ''}`}
+      data-selected={glass && stringValue === option.value ? '' : undefined}
       tabIndex={-1}
       onClick={(event) => {
         event.stopPropagation();
@@ -348,18 +356,28 @@ export default function Select<T extends string = string>({
     return () => window.clearTimeout(timeout);
   }, [closing, expanded]);
 
+  const items = visible && resolvedOptions.map((item, index) => {
+    if (!isOptionGroup(item)) return renderOption(item, index);
+    return (
+      <div key={`group-${index}`}>
+        <span className={glass ? 'glass-select__label' : 'ui-menu__label'}>{item.label}</span>
+        {item.options.map((option, optIndex) => renderOption(option, `${index}-${optIndex}`))}
+      </div>
+    );
+  });
+
   const menu = visible ? (
     <div
-      className="glass-select__content"
+      className={glass ? 'glass-select__content' : 'ui-menu overscroll-contain'}
       role="listbox"
       tabIndex={-1}
       id={menuId}
       aria-label={ariaLabel}
       ref={menuRef}
-      data-liquid-menu=""
-      data-glass-skip=""
-      data-open={expanded ? '' : undefined}
-      data-ending-style={!expanded ? '' : undefined}
+      data-liquid-menu={glass ? '' : undefined}
+      data-glass-skip={glass ? '' : undefined}
+      data-open={glass && expanded ? '' : undefined}
+      data-ending-style={glass && !expanded ? '' : undefined}
       inert={!expanded}
       onAnimationEnd={event => {
         if (!expanded && event.animationName === 'glass-hold') setClosing(false);
@@ -369,19 +387,7 @@ export default function Select<T extends string = string>({
       onMouseDown={(event) => event.stopPropagation()}
       onWheel={(event) => event.stopPropagation()}
     >
-      <div className="glass-select__list" data-glass-list="" ref={scrollRef}>
-        {resolvedOptions.map((item, index) => {
-          if (isOptionGroup(item)) {
-            return (
-              <div key={`group-${index}`}>
-                <span className="glass-select__label">{item.label}</span>
-                {item.options.map((option, optIndex) => renderOption(option, `${index}-${optIndex}`))}
-              </div>
-            );
-          }
-          return renderOption(item, index);
-        })}
-      </div>
+      {glass ? <div className="glass-select__list" data-glass-list="" ref={scrollRef}>{items}</div> : items}
     </div>
   ) : null;
 
@@ -389,6 +395,7 @@ export default function Select<T extends string = string>({
       <button
         ref={triggerRef}
         data-liquid-select={customEditing ? undefined : menuId}
+        data-glass-fill={glass && !customEditing ? '' : undefined}
         id={customEditing ? undefined : id}
         type="button"
         className={customEditing ? 'ui-input-affix rounded-r-[var(--ui-radius-md)] hover:text-canvas-text' : triggerClass}
@@ -429,12 +436,12 @@ export default function Select<T extends string = string>({
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
-          strokeWidth="2"
+          strokeWidth={glass ? 2 : 2.5}
           strokeLinecap="round"
           strokeLinejoin="round"
           aria-hidden="true"
         >
-          <path d="m6 9 6 6 6-6" />
+          {glass ? <path d="m6 9 6 6 6-6" /> : <polyline points="6 9 12 15 18 9" />}
         </svg>
       </button>
   );

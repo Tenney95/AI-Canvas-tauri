@@ -2284,6 +2284,8 @@ function createEngine(): GlassEngine | null {
     driftY: number
     /** The host's own CSS `translate` (a centring class), which the pull adds to. */
     own: string[] | null
+    /** React can detach the portal canvas before the effect disposes this view. */
+    host: HTMLElement | null
     /** What the engine last wrote on the host. */
     moved: string
     scaled: string
@@ -2291,7 +2293,7 @@ function createEngine(): GlassEngine | null {
   const pulls = new Map<GlassView, Pulled>()
   const pulledOf = (v: GlassView) => {
     let p = pulls.get(v)
-    if (!p) pulls.set(v, (p = { x: { x: 0, v: 0 }, y: { x: 0, v: 0 }, by: null, driftX: 0, driftY: 0, own: null, moved: '', scaled: '' }))
+    if (!p) pulls.set(v, (p = { x: { x: 0, v: 0 }, y: { x: 0, v: 0 }, by: null, driftX: 0, driftY: 0, own: null, host: hostOf(v), moved: '', scaled: '' }))
     return p
   }
   /** The centre of the glass on screen where it rests, without the pull. */
@@ -3219,7 +3221,7 @@ function createEngine(): GlassEngine | null {
     if (turning.size || waiting) wake()
   }
   const wake = () => {
-    if (!raf && !dead) raf = requestAnimationFrame(frame)
+    if (!raf && !dead && (views.size || drivers.size)) raf = requestAnimationFrame(frame)
   }
   const invalidateAll = () => {
     for (const v of views) v.dirty = true
@@ -3507,7 +3509,7 @@ function createEngine(): GlassEngine | null {
     }
     // No frame comes after this: the hosts get back what the engine wrote on them.
     for (const [v, p] of pulls) {
-      const host = hostOf(v)
+      const host = p.host
       v.held = false
       if (host && p.moved) host.style.translate = ''
       if (host && p.scaled) host.style.scale = ''
@@ -3539,7 +3541,7 @@ function createEngine(): GlassEngine | null {
       if (pulled) {
         pulls.delete(v)
         v.held = false
-        const host = hostOf(v)
+        const host = pulled.host
         if (host && pulled.moved) host.style.translate = ''
         if (host && pulled.scaled) host.style.scale = ''
       }

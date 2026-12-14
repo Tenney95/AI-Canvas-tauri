@@ -5,11 +5,13 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const hooks = vi.hoisted(() => ({
+  glass: false,
   states: [] as unknown[],
   cursor: 0,
   effects: [] as Array<() => void | (() => void)>,
 }));
 
+vi.mock('../../src/services/appearance/liquidGlassMode', () => ({ useLiquidGlassEnabled: () => hooks.glass }));
 vi.mock('../../src/i18n', async (original) => {
   const actual = await original<typeof import('../../src/i18n')>();
   return { ...actual, useT: () => actual.t };
@@ -51,6 +53,7 @@ function invoke(element: ElementLike, handler: string, event?: unknown) {
 
 describe('NumberStepper component', () => {
   beforeEach(() => {
+    hooks.glass = false;
     hooks.states = [];
     hooks.cursor = 0;
     hooks.effects = [];
@@ -78,6 +81,21 @@ describe('NumberStepper component', () => {
     expect(html).toContain('px');
     expect(html).toContain('ui-stepper__btn--up');
     expect(html).toContain('ui-stepper__btn--down');
+  });
+
+  it('玻璃动效仅作装饰层，初始没有滚轮，保留输入精度及读屏语义', () => {
+    const markup = (disabled = false) => {
+      hooks.cursor = 0;
+      return renderToStaticMarkup(<NumberStepper value={-0.012345} step={0.000001} onChange={vi.fn()} disabled={disabled} />);
+    };
+    expect(markup()).not.toContain('data-liquid-counter');
+    hooks.glass = true;
+    const html = markup();
+    expect(html).toMatch(/<span(?=[^>]*data-liquid-counter)(?=[^>]*aria-hidden="true")[^>]*><\/span>/);
+    expect(html).toContain('value="-0.012345"');
+    expect(html).toContain('aria-valuenow="-0.012345"');
+    expect(html.match(/role="spinbutton"/g)).toHaveLength(1);
+    expect(markup(true)).not.toContain('data-liquid-counter');
   });
 
   it('renders small and large size variants', () => {
