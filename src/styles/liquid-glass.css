@@ -121,10 +121,15 @@ html body .sidebar-floating[data-liquid-surface]:has(> .ui-liquid-layer[data-gla
   }
 }
 
-/* Modals and toasts: upstream GlassDialog / GlassToast frosted surface (60% tint, 10.25 px blur,
-   radial rim bend and 0.3 px hairline), with a deep outer shadow lifting the pane off the page. */
+/* Modals and toasts: upstream GlassDialog / GlassToast frosted surface (10.25 px blur, radial
+   rim bend, 30% page dim skipped by the glass snapshot, and concentric inner cards/capsules). */
+html body .modal-overlay-backdrop {
+  background: var(--black-alpha-30);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 html body [role='dialog'].ui-dialog-surface {
-  border-radius: 24px;
+  border-radius: 28px;
 }
 :is([role='dialog'].ui-dialog-surface, .app-toast, .assets-toast)[data-liquid-surface] > .ui-liquid-layer {
   overflow: hidden;
@@ -134,13 +139,152 @@ html body [role='dialog'].ui-dialog-surface[data-liquid-surface]:has(> .ui-liqui
   border-color: transparent;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
-  box-shadow: 0 28px 70px color-mix(in srgb, var(--black-alpha-60) 48%, transparent);
+  box-shadow:
+    0 28px 70px color-mix(in srgb, var(--black-alpha-60) 60%, transparent),
+    0 4px 16px color-mix(in srgb, var(--black-alpha-30) 40%, transparent);
   &::before, &::after { opacity: 0; }
+}
+html[data-theme='light'] body [role='dialog'].ui-dialog-surface[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) {
+  box-shadow:
+    0 28px 70px color-mix(in srgb, var(--black-alpha-30) 56%, transparent),
+    0 4px 16px color-mix(in srgb, var(--black-alpha-30) 24%, transparent);
+}
+/* Harmonized translucent dialog chrome: hairline dividers, concentric 16 px inner cards, and
+   Apple GlassDialog quiet / solid / destructive capsule controls (no double WebGL glass). */
+html body [role='dialog'].ui-dialog-surface {
+  > .ui-card__header,
+  > .ui-card__footer {
+    padding-inline: 20px;
+    padding-block: 14px;
+    border-color: color-mix(in srgb, var(--theme-text) 8%, transparent);
+  }
+  :is(.ui-card, .settings-section-card, .settings-sub-card, .settings-content .bg-canvas-card) {
+    border-radius: 16px;
+    background-color: color-mix(in srgb, var(--theme-text) 5%, transparent);
+    border-color: color-mix(in srgb, var(--theme-text) 9%, transparent);
+  }
+  .settings-content .border-canvas-border {
+    border-color: color-mix(in srgb, var(--theme-text) 8%, transparent);
+  }
+  :is(.ui-btn, .ui-dropdown > button, .provider-secondary-btn):not(
+    [class*='bg-'], .ui-btn--link, .ui-btn--primary, .ui-btn--danger, .ui-btn--ghost,
+    .is-active, .is-selected, [aria-pressed='true'], .ui-btn-group > .ui-btn) {
+    background-color: color-mix(in srgb, var(--theme-text) 8%, transparent);
+    border-color: transparent;
+    color: var(--lg-ink);
+    box-shadow: none;
+  }
+  :is(.ui-btn, .ui-dropdown > button, .provider-secondary-btn):hover:not(
+    :disabled, [class*='bg-'], .ui-btn--link, .ui-btn--primary, .ui-btn--danger, .ui-btn--ghost,
+    .is-active, .is-selected, [aria-pressed='true'], .ui-btn-group > .ui-btn) {
+    background-color: color-mix(in srgb, var(--theme-text) 14%, transparent);
+    border-color: transparent;
+    color: var(--lg-ink);
+  }
+  .ui-btn--primary {
+    background-color: var(--button-primary-bg);
+    border-color: transparent;
+    color: var(--button-primary-text);
+    box-shadow: none;
+  }
+  .ui-btn--primary:hover:not(:disabled) {
+    background-color: var(--button-primary-hover-bg);
+  }
+  .settings-save-btn {
+    background-color: color-mix(in srgb, var(--brand) 14%, transparent);
+    border-color: transparent;
+    color: var(--brand-light);
+    box-shadow: none;
+  }
+  .settings-save-btn:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--brand) 22%, transparent);
+    border-color: transparent;
+    color: var(--brand-light);
+  }
+  .ui-btn--danger {
+    background-color: color-mix(in srgb, var(--danger) 12%, transparent);
+    border-color: transparent;
+    color: var(--ui-danger-foreground);
+    box-shadow: none;
+  }
+  .ui-btn--danger:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--danger) 19%, transparent);
+    border-color: transparent;
+    color: var(--ui-danger-foreground);
+  }
+  .ui-select--custom .ui-select__trigger {
+    background-color: color-mix(in srgb, var(--theme-text) 7%, transparent);
+    border-color: color-mix(in srgb, var(--theme-text) 12%, transparent);
+    box-shadow: none;
+  }
+  .ui-select--custom .ui-select__trigger:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--theme-text) 11%, transparent);
+    border-color: color-mix(in srgb, var(--theme-text) 18%, transparent);
+  }
+}
+html[data-theme='light'] body [role='dialog'].ui-dialog-surface {
+  :is(.ui-card, .settings-section-card, .settings-sub-card, .settings-content .bg-canvas-card) {
+    background-color: color-mix(in srgb, var(--theme-surface) 78%, transparent);
+    border-color: color-mix(in srgb, var(--theme-text) 7%, transparent);
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--black-alpha-30) 14%, transparent);
+  }
+  .ui-select--custom .ui-select__trigger {
+    background-color: color-mix(in srgb, var(--theme-surface) 84%, transparent);
+    border-color: color-mix(in srgb, var(--theme-text) 10%, transparent);
+  }
+  .ui-select--custom .ui-select__trigger:hover:not(:disabled) {
+    background-color: var(--theme-surface);
+    border-color: color-mix(in srgb, var(--theme-text) 18%, transparent);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'])) [role='dialog'].ui-dialog-surface :is(.ui-btn, .settings-save-btn, .provider-secondary-btn):active:not(:disabled) {
+    transform: scale(0.97);
+  }
+}
+html body .settings-modal-shell {
+  .settings-modal-header {
+    padding: 14px 18px 14px 22px;
+    border-bottom-color: color-mix(in srgb, var(--theme-text) 8%, transparent);
+  }
+  .settings-sidebar {
+    padding: 10px 10px 0;
+    background-color: color-mix(in srgb, var(--theme-text) 3.5%, transparent);
+    border-right-color: color-mix(in srgb, var(--theme-text) 8%, transparent);
+  }
+  .settings-sidebar-btn,
+  .settings-sidebar-btn--active {
+    border-radius: 12px;
+  }
+  .settings-sidebar-btn:hover {
+    background-color: color-mix(in srgb, var(--theme-text) 7%, transparent);
+    color: var(--theme-text);
+  }
+  .settings-sidebar-btn--active {
+    background-color: color-mix(in srgb, var(--theme-text) 12%, transparent);
+    color: var(--theme-text);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--theme-text) 10%, transparent);
+    outline: none;
+  }
+  .settings-sidebar-footer {
+    padding: 10px 14px 14px;
+    border-top-color: color-mix(in srgb, var(--theme-text) 8%, transparent);
+  }
+  .settings-appearance-view {
+    background-color: transparent;
+  }
 }
 html body .settings-modal-shell[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) .settings-modal-header {
   background: transparent;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
+}
+html[data-theme='light'] body .settings-modal-shell .settings-sidebar-btn--active {
+  background-color: color-mix(in srgb, var(--theme-surface) 86%, transparent);
+  color: var(--brand-light);
+  box-shadow:
+    0 1px 3px color-mix(in srgb, var(--black-alpha-30) 20%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--theme-text) 6%, transparent);
 }
 html body :is(.app-toast, .assets-toast)[data-liquid-surface] {
   border-radius: 22px;
@@ -298,7 +442,7 @@ html body :is(.ui-btn:not(.ui-btn--link), .ui-btn-group, .ui-dropdown > button, 
   box-shadow: none;
 }
 html body :is(.ui-btn, .ui-dropdown > button, .settings-mode-btn, .ui-chip, .provider-secondary-btn):not(
-  .ui-btn--link, .ui-btn--primary, .ui-btn--danger, .ui-btn--ghost, .is-active, .is-selected, [aria-pressed='true'], .ui-btn-group > .ui-btn) {
+  [class*='bg-'], .ui-btn--link, .ui-btn--primary, .ui-btn--danger, .ui-btn--ghost, .is-active, .is-selected, [aria-pressed='true'], .ui-btn-group > .ui-btn) {
   background-color: var(--lg-clear);
   border-color: var(--lg-edge);
   color: var(--lg-ink);
@@ -313,7 +457,7 @@ html body :is(.ui-btn--ghost, .ui-icon-btn, .ui-ai-input__icon-btn):hover:not(:d
   border-color: transparent;
   color: var(--lg-ink);
 }
-html body :is(.ui-btn, .ui-chip, .settings-mode-btn):hover:not(:disabled, .ui-btn--ghost, .ui-btn--link,
+html body :is(.ui-btn, .ui-chip, .settings-mode-btn):hover:not(:disabled, [class*='bg-'], .ui-btn--ghost, .ui-btn--link,
   .ui-btn--primary, .ui-btn--danger, .is-active, .is-selected, [aria-pressed='true'], .ui-btn-group > .ui-btn) {
   background-color: color-mix(in srgb, var(--lg-clear) 91%, var(--lg-ink));
 }

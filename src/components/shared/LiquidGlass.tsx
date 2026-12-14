@@ -22,7 +22,8 @@ const NODE_BAR = '.node-floating-toolbar';
 const MAX_NODE_BARS = 3;
 const PANELS = `${BARS}, ${CTX_MENUS}, ${NODE_BAR}`;
 // Modals and toasts wear the kit's GlassDialog / GlassToast frosted surface.
-// Dialogs keep glass on their inner buttons and selects; toasts keep their icon buttons plain.
+// Following upstream GlassDialog, controls inside modals stay crisp CSS capsules instead of
+// stacking WebGL glass on top of WebGL glass (only segmented/tab track lenses stay active).
 const DIALOGS = '[role="dialog"].ui-dialog-surface';
 const TOASTS = '.app-toast, .assets-toast';
 const SHEETS = `${DIALOGS}, ${TOASTS}`;
@@ -66,16 +67,19 @@ const MENU_OPTICS: GlassOptics = {
   refraction: 1, frostMix: 0.92, frostEdge: 1.15,
   dark: { tint: 0.62, borderColor: '#ffffff', borderAlpha: 0.48, outlineColor: '#000000', outlineAlpha: 0.17 },
 };
-// Upstream GlassDialog & GlassToast optics (glass-dialog.tsx / glass-toast.tsx): 60% tint, 10.25 px
-// frost with 11% sharp bend showing through, 1.5x saturation, radial rim bend and a 0.3 px hairline.
+// Upstream GlassDialog & GlassToast optics (glass-dialog.tsx / glass-toast.tsx):
+// 10.25 px Gaussian frost with 11% sharp radial rim bend, 1.5x saturation, no dispersion/bevel
+// shading (`light: 0`), plus crisp double-hairline rim so the frosted pane reads cleanly over
+// both bright canvases and dark backdrops once modal scrims are excluded (`data-glass-skip`).
 const SHEET_OPTICS: GlassOptics = {
   bendMode: 'radial', bendDepth: 0.7, bendCurve: 12, refraction: 1, saturation: 1.5,
   frostMix: 0.89, frostEdge: 1.15, dispersion: 0, magnify: 0, light: 0, cursorLight: false, shadow: 0,
-  borderColor: '#000000', borderAlpha: 0.08, borderWidth: 0.3,
-  dark: { tintColor: '#000000', borderColor: '#ffffff', borderAlpha: 0.79 },
+  borderColor: '#ffffff', borderAlpha: 0.78, borderWidth: 0.95,
+  outlineColor: '#000000', outlineAlpha: 0.08, outlineWidth: 0.4,
+  dark: { tintColor: '#0c0c12', tint: 0.62, borderColor: '#ffffff', borderAlpha: 0.52, outlineColor: '#000000', outlineAlpha: 0.2 },
 };
 const TOAST_SLACK = { x: 96, y: 240, fixedWidth: true };
-const PANEL_EXCEPT = '[data-liquid-surface], [data-glass-popup], [data-glass-skip], [contenteditable], input, textarea';
+const PANEL_EXCEPT = '[data-liquid-surface], [data-glass-popup], [data-glass-skip], .modal-overlay-backdrop, .appearance-modal-backdrop, .preset-modal-overlay, [contenteditable], input, textarea';
 const CONTROL_EXCEPT = '[data-liquid-surface], [contenteditable], input, textarea, canvas, video';
 type Kind = 'dialog' | 'toast' | 'panel' | 'menu' | 'metal' | 'segment' | 'group' | 'tinted' | 'clear';
 function kindOf(host: HTMLElement): Kind {
@@ -89,8 +93,8 @@ function kindOf(host: HTMLElement): Kind {
   return host.matches(TINTED) ? 'tinted' : 'clear';
 }
 const MATERIALS = {
-  dialog: { tint: 0.6, blur: 10.25, optics: SHEET_OPTICS, swell: false, pull: false, except: PANEL_EXCEPT },
-  toast: { tint: 0.6, blur: 10.25, optics: SHEET_OPTICS, swell: false, pull: false, slack: TOAST_SLACK, except: PANEL_EXCEPT },
+  dialog: { tint: 0.68, blur: 10.25, optics: SHEET_OPTICS, swell: false, pull: false, except: PANEL_EXCEPT },
+  toast: { tint: 0.64, blur: 10.25, optics: SHEET_OPTICS, swell: false, pull: false, slack: TOAST_SLACK, except: PANEL_EXCEPT },
   panel: { tint: 0.64, blur: 8.5, optics: PANEL_OPTICS, swell: false, pull: false, except: PANEL_EXCEPT },
   menu: { tint: 0.68, blur: 10.25, optics: MENU_OPTICS, swell: false, pull: false, except: PANEL_EXCEPT },
   metal: { tint: 0.38, optics: LENS_OPTICS, backdrop: '.ui-ai-input, .react-flow__node', pull: false },
@@ -355,6 +359,7 @@ function observeControls(update: (next: Surface[]) => void) {
       if (host.matches(SHEETS)) return canHoldSheet(host);
       if (host.matches(PANELS)) return canHoldPanel(host);
       if (host.parentElement?.closest(NO_INNER_GLASS)) return false;
+      if (!host.matches(TRACK_ITEM) && host.parentElement?.closest(DIALOGS)) return false;
       if (host.matches(TRACK_ITEM)) {
         // Some segmented controls express selection only through their class.
         // Watch just the visible items, never every class mutation on the canvas.
@@ -433,16 +438,18 @@ function observeControls(update: (next: Surface[]) => void) {
   const selectionWatcher = new MutationObserver(schedule);
   let dialogFrame = 0;
   let dialogRest = 0;
-  const pokeDialogs = () => {
-    dialogFrame = 0;
+  const pokeDialogs = (stale = false) => {
+    if (!stale) dialogFrame = 0;
+    const targets: HTMLElement[] = [];
     for (const surface of active.values()) {
-      if (surface.kind === 'dialog' && surface.layer) surface.layer.dispatchEvent(new Event('glass-measure'));
+      if (surface.kind === 'dialog' && surface.layer) targets.push(surface.layer);
     }
+    dispatchMeasure(targets, stale);
   };
   const dialogWatcher = new MutationObserver(() => {
-    dialogFrame ||= requestAnimationFrame(pokeDialogs);
+    dialogFrame ||= requestAnimationFrame(() => pokeDialogs(false));
     clearTimeout(dialogRest);
-    dialogRest = window.setTimeout(pokeDialogs, 160);
+    dialogRest = window.setTimeout(() => pokeDialogs(true), 160);
   });
   const viewport = new IntersectionObserver(entries => {
     for (const entry of entries) {
