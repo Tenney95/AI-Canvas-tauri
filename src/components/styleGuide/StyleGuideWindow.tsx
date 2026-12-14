@@ -8,6 +8,8 @@
  * 通过只读 UI 快照跟随主窗口外观，不接收完整配置或凭据。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
+import { sweepTheme } from '../../services/appearance/themeSweep';
 import GlassCounter from '../shared/GlassCounter';
 import type { AppConfig, AppearanceUiSnapshot } from '../../types';
 import { loadConfigWithoutSecrets } from '../../services/fileService';
@@ -226,9 +228,19 @@ export default function StyleGuideWindow() {
                 key={mode}
                 type="button"
                 className={`ui-segmented__item ${previewMode === mode ? 'is-active' : ''}`}
-                onClick={() => {
-                  setPreviewMode(mode);
-                  if (mode === 'follow') setKeepColors(false);
+                onClick={(event) => {
+                  const select = () => {
+                    setPreviewMode(mode);
+                    if (mode === 'follow') setKeepColors(false);
+                  };
+                  const current = normalizeAppearanceTheme(appearance).mode;
+                  const nextTheme: GuideTheme = mode !== 'follow' ? mode : current === 'system' ? systemMode : current;
+                  // 扫光在视图过渡内同步提交预览，等一个任务让外观 effect 写入新主题。
+                  const swept = sweepTheme(event.currentTarget, nextTheme, () => {
+                    flushSync(select);
+                    return new Promise((resolve) => setTimeout(resolve, 0));
+                  });
+                  if (!swept) select();
                 }}
                 aria-pressed={previewMode === mode}
               >

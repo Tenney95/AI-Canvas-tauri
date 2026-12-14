@@ -313,7 +313,12 @@ export function GlassLens({ value, orientation, disabled = false, contained = fa
       delete root.dataset.glassMoving
       delete root.dataset.glassTraveling
       view.dirty = true
-      if (contained) return
+      if (contained) {
+        // (Local adaptation) At rest the rail shows its flat CSS pill, as the kit's Tabs do:
+        // glass appears only while the selection travels.
+        delete canvas.dataset.glassReady
+        return
+      }
       setTimeout(() => {
         const el = root.querySelector('[data-glass-highlight]')?.parentElement
         if (!active && el) selectedColor = getComputedStyle(el).color
@@ -388,7 +393,7 @@ export function GlassLens({ value, orientation, disabled = false, contained = fa
         return moving
       },
       lens: (refresh) => {
-        if ((!active && !contained) || !target) return null
+        if (!active || !target) return null
         // Glass that appears apart from the selection grows out of the press, whole and already
         // clear: the open lens, scaled about its centre.
         const s = clamp(bud.x, 0, 1.15)
@@ -396,7 +401,7 @@ export function GlassLens({ value, orientation, disabled = false, contained = fa
         const p = clamp(press.x, -0.12, 1.15)
         const pc = clamp(press.x)
         if (contained) {
-          // One tinted lens under the live text, both at rest and in motion.
+          // One tinted lens under the live text while it travels; at rest the flat pill shows.
           // The engine reuses the frame when the geometry and colours are unchanged.
           if (refresh) measure()
           const width = root.offsetWidth
@@ -530,11 +535,8 @@ export function GlassLens({ value, orientation, disabled = false, contained = fa
         const w = hl.offsetWidth
         const h = hl.offsetHeight
         if (w < 2 || h < 2) return null
-        const badge = el.querySelector<HTMLElement>('.ui-tabs__count')
-        const count = badge && badge.offsetWidth > 0
-          ? { width: badge.offsetWidth, end: hl.offsetLeft + w - badge.offsetLeft - badge.offsetWidth }
-          : undefined
-        return { x: el.offsetLeft + hl.offsetLeft + w / 2, y: root.offsetHeight / 2, w, h, r: null, count }
+        // (Local adaptation) The resting pill holds its count, so the lens travels as one drop too.
+        return { x: el.offsetLeft + hl.offsetLeft + w / 2, y: root.offsetHeight / 2, w, h, r: null }
       }
       const a = root.getBoundingClientRect()
       const b = el.getBoundingClientRect()

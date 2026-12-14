@@ -26,11 +26,24 @@
 
 /* A flat stage, quiet navigation, and a separate code footer, as in the component gallery. */
 .sg-window .sg-demo {
-  background: color-mix(in srgb, var(--theme-bg) 50%, var(--theme-card));
+  --lg-stage: color-mix(in srgb, var(--theme-bg) 50%, var(--theme-card));
+  --lg-grid: color-mix(in srgb, var(--theme-text) 10%, transparent);
+  background: var(--lg-stage);
   border-color: transparent;
   border-radius: var(--ui-radius-xl);
 }
-[data-theme='light'] .sg-window .sg-demo { background: var(--theme-surface); }
+[data-theme='light'] .sg-window .sg-demo {
+  --lg-stage: var(--theme-surface);
+  --lg-grid: color-mix(in srgb, var(--theme-text) 12%, transparent);
+}
+/* The kit's preview stage: a 32 px grid that fades out from the middle. Clear glass bends its lines,
+   so the rim and refraction read even on a flat theme. Gradients only: the glass sees them. */
+.sg-window .sg-demo > .rounded-t-lg + div {
+  background:
+    radial-gradient(farthest-side, transparent 20%, var(--lg-stage) 100%),
+    linear-gradient(var(--lg-grid) 1px, transparent 1px) center / 32px 32px,
+    linear-gradient(90deg, var(--lg-grid) 1px, transparent 1px) center / 32px 32px;
+}
 .sg-window .sg-demo > :is(.rounded-t-lg, .rounded-b-lg) { border-color: var(--white-alpha-06); }
 .sg-window .sg-demo > .rounded-b-lg {
   background-color: var(--white-alpha-03);
@@ -54,9 +67,62 @@
   display: block;
   border-radius: inherit;
   pointer-events: none;
-  opacity: 0.54;
 }
 .ui-liquid-layer > canvas { max-height: none; }
+/* Clear glass draws the whole body: the host's own fill and edge would only show at its corners. */
+html body [data-liquid-surface]:not(.app-header, .footer-toolbar, .sidebar-floating, .canvas-drawing-toolbar, .canvas-ctx-menu, .node-floating-toolbar, .ui-dialog-surface, .app-toast, .assets-toast):has(> .ui-liquid-layer[data-glass-ready][data-glass-tone]) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* Floating bars, node toolbars and context menus over the canvas: GlassCard's frosted glass in the
+   panel's own colour. The CSS veil, edge highlight and backdrop blur step aside once it draws;
+   the floating shadow stays. */
+:is(.app-header, .footer-toolbar, .sidebar-floating, .canvas-drawing-toolbar, .canvas-ctx-menu, .node-floating-toolbar)[data-liquid-surface] > .ui-liquid-layer {
+  --glass-tint: var(--canvas-panel-bg, var(--theme-surface));
+  /* The glass lies inside the bar. A scrolling toolbar must not scroll to its canvas margin. */
+  overflow: hidden;
+}
+html body :is(.app-header, .footer-toolbar, .sidebar-floating, .canvas-drawing-toolbar, .canvas-ctx-menu, .node-floating-toolbar)[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) {
+  background: transparent;
+  border-color: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  &::before, &::after { opacity: 0; }
+}
+
+/* Modals and toasts: upstream GlassDialog / GlassToast frosted surface (60% tint, 10.25 px blur,
+   radial rim bend and 0.3 px hairline), with a deep outer shadow lifting the pane off the page. */
+html body [role='dialog'].ui-dialog-surface {
+  border-radius: 24px;
+}
+:is([role='dialog'].ui-dialog-surface, .app-toast, .assets-toast)[data-liquid-surface] > .ui-liquid-layer {
+  overflow: hidden;
+}
+html body [role='dialog'].ui-dialog-surface[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) {
+  background: transparent;
+  border-color: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: 0 28px 70px color-mix(in srgb, var(--black-alpha-60) 48%, transparent);
+  &::before, &::after { opacity: 0; }
+}
+html body .settings-modal-shell[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) .settings-modal-header {
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+html body :is(.app-toast, .assets-toast)[data-liquid-surface] {
+  border-radius: 22px;
+}
+html body :is(.app-toast, .assets-toast)[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) {
+  background: transparent;
+  border-color: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--black-alpha-50) 36%, transparent);
+}
 
 /* GlassSelect. The content is a fixed portal by default, absolute for inline menus. */
 html .ui-select--custom,
@@ -71,6 +137,19 @@ html .ui-select--custom .ui-select__trigger {
   user-select: none;
   transition: color var(--transition-base);
 }
+/* Give pill-shaped triggers symmetrical breathing room away from the curved ends. */
+html body .ui-select--custom .ui-select__trigger:not(.ui-model-picker__trigger) {
+  padding-inline-start: 14px;
+}
+html body .ui-select--custom.ui-select--sm .ui-select__trigger:not(.ui-model-picker__trigger) {
+  padding-inline-start: 11px;
+}
+html body .ui-select--custom .ui-select__trigger.ui-model-picker__trigger {
+  padding-inline: 12px 10px;
+}
+html body .model-selector--pill > .model-selector-trigger.prompt-btn {
+  padding-inline: 12px 10px;
+}
 html .ui-select--custom .ui-select__trigger:not([data-glass-ready]) {
   border-color: var(--lg-edge);
   background: var(--lg-clear);
@@ -82,7 +161,6 @@ html body .ui-select--custom .ui-select__trigger[data-glass-ready] {
   box-shadow: none;
   backdrop-filter: none;
 }
-html .ui-select--custom .ui-select__trigger[data-glass-ready] > canvas { opacity: 0.68; }
 html .ui-select--custom .ui-select__trigger[aria-expanded='true'] { outline: none; }
 html .ui-select--custom .ui-select__trigger:focus-visible:not([aria-expanded='true']) {
   outline: 2px solid var(--lg-focus);
@@ -114,9 +192,6 @@ html .ui-select--custom .ui-select__trigger[aria-invalid='true'] {
   background: var(--lg-pane);
   box-shadow: inset 0 0 0 1px var(--lg-edge), var(--lg-float);
   backdrop-filter: var(--lg-blur);
-}
-html body .glass-select__content[data-glass-popup]:not([data-glass-off], [data-glass-arriving], [data-ending-style]) {
-  background-color: color-mix(in srgb, var(--theme-surface) 65%, transparent);
 }
 .glass-select__content[data-ending-style] { pointer-events: none; }
 .glass-select__list {
@@ -316,64 +391,88 @@ html body :is(.ui-tabs__item, .ui-segmented__item) {
   background: transparent;
   box-shadow: none;
 }
-/* A scrolling tab rail needs an opaque sample for the lens. A translucent white
-   overlay read as RGB alone would turn the clear part of the lens pure white. */
+/* Tabs: one quiet capsule that hugs its tabs, and one resting pill that holds the label and its
+   count together. The rail is opaque (the lens reads RGB alone) and fades its scrolled edges.
+   The 2px underline border becomes padding, so the height stays and the label sits centred. */
 html body .ui-tabs {
-  background: color-mix(in srgb, var(--theme-text) 6%, var(--theme-surface));
+  --lg-tab-fill: linear-gradient(180deg, color-mix(in srgb, var(--brand-light) 55%, var(--brand)), var(--brand));
+  width: fit-content;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: color-mix(in srgb, var(--brand) 8%, var(--theme-bg));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-light) 16%, transparent);
 }
 [data-theme='light'] body .ui-tabs {
-  background: color-mix(in srgb, var(--theme-text) 9%, var(--theme-surface));
+  background: color-mix(in srgb, var(--brand) 6%, var(--theme-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 12%, transparent);
 }
+html body .ui-tabs__content { min-width: 0; }
 html body .ui-tabs__item {
   position: relative;
   isolation: isolate;
+  gap: 7px;
+  padding: 11px 14px;
+  border-bottom-width: 0;
+  color: var(--theme-text-secondary);
+  transition: color var(--transition-base);
 }
+html body .ui-tabs--sm .ui-tabs__item { padding: 9px 12px; }
 html body .ui-tabs__item.is-active {
-  color: var(--lg-ink);
-  border-color: transparent;
+  color: var(--brand-contrast);
+  font-weight: 600;
 }
 html body .ui-tabs__item:hover:not(.is-active, :disabled) { color: var(--lg-ink); }
-/* The measured highlight and static fallback use the same inset. The button
-   keeps its 2px bottom border, original padding and full hit target. */
+/* The measured highlight and the resting pill share one inset: a brand pill with a lit top
+   edge and a soft glow of its own colour. The travelling lens takes the same brand tint. */
 .ui-tabs__item > [data-glass-highlight],
 .ui-tabs__content:not(:has(> [data-glass-lens][data-glass-ready])) .ui-tabs__item.is-active::after {
   content: '';
   position: absolute;
   z-index: -1;
-  inset: 3px 3px 1px;
+  inset: 3px;
   border-radius: inherit;
-  background: var(--lg-thumb);
-  box-shadow: inset 0 1px var(--lg-highlight), var(--lg-shadow);
+  background: var(--lg-tab-fill);
+  box-shadow: inset 0 1px var(--white-alpha-15), 0 2px 10px var(--brand-alpha-30);
   pointer-events: none;
 }
-.ui-tabs__item > [data-glass-highlight] { opacity: 0; }
+.ui-tabs__item > [data-glass-highlight] { --glass-tint: var(--brand); opacity: 0; }
+/* While the lens travels, the labels read as the rail's. */
+[data-glass-traveling] .ui-tabs__item.is-active { color: var(--lg-ink); }
+/* The count is a small figure beside its label, tinted to the rail, never a second bubble. */
 html body .ui-tabs__item .ui-tabs__count {
   position: relative;
-  inset-inline-start: 3px;
-  background: transparent;
+  min-width: 1.6em;
+  padding: 1px 5px;
+  border-radius: var(--lg-pill);
+  background: color-mix(in srgb, var(--brand-light) 12%, transparent);
   color: inherit;
-  opacity: 0.82;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: center;
+  opacity: 0.75;
 }
 html body .ui-tabs__item.is-active .ui-tabs__count {
-  background: transparent;
+  background: var(--white-alpha-15);
   color: inherit;
-  opacity: 1;
+  opacity: 0.95;
 }
-/* A static pair when motion or WebGL is off. Older webviews keep one pill. */
-@supports (anchor-scope: --count) and (right: anchor(--count left)) {
-  .ui-tabs__content:not(:has(> [data-glass-lens][data-glass-ready])) .ui-tabs__item.is-active:has(> .ui-tabs__count) {
-    anchor-scope: --count;
-    &::after { right: calc(anchor(--count left) - 2px); }
-    & .ui-tabs__count { anchor-name: --count; }
-    & .ui-tabs__count::before {
-      content: '';
-      position: absolute;
-      z-index: -1;
-      inset: -3px 0 -5px;
-      border-radius: var(--lg-pill);
-      background: var(--lg-thumb);
-      pointer-events: none;
-    }
+[data-theme='light'] body .ui-tabs__item:not(.is-active) .ui-tabs__count { background: color-mix(in srgb, var(--brand) 10%, transparent); }
+/* A scrolled rail fades the tabs it cuts, on the side that has more. */
+@property --lg-fade-start { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --lg-fade-end { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@keyframes lg-tabs-fade {
+  0% { --lg-fade-start: 0px; --lg-fade-end: 28px; }
+  8% { --lg-fade-start: 28px; }
+  92% { --lg-fade-end: 28px; }
+  100% { --lg-fade-start: 28px; --lg-fade-end: 0px; }
+}
+@supports (animation-timeline: scroll()) {
+  html body .ui-tabs {
+    mask-image: linear-gradient(to right, transparent, #000 var(--lg-fade-start), #000 calc(100% - var(--lg-fade-end)), transparent);
+    animation: lg-tabs-fade linear both;
+    animation-timeline: scroll(self inline);
   }
 }
 html body .ui-segmented__item:hover:not(.is-active, :disabled) {
@@ -381,12 +480,34 @@ html body .ui-segmented__item:hover:not(.is-active, :disabled) {
   background: var(--lg-track);
 }
 html body .ui-segmented__item.is-active {
-  color: var(--ui-node-accent-light, var(--lg-ink));
-  background: var(--ui-node-accent-bg, var(--lg-thumb));
+  color: var(--ui-node-accent-light, var(--brand-light));
+  background: var(--ui-node-accent-bg, var(--lg-seg-pill));
   border-color: transparent;
-  box-shadow: var(--lg-shadow);
+  box-shadow: inset 0 1px var(--white-alpha-10), 0 1px 6px var(--brand-alpha-30);
 }
-.ui-segmented__item.is-active > .ui-liquid-layer { --glass-tint: var(--lg-thumb); }
+/* Neutral segments sit on the same brand-tinted rail as Tabs, with a tinted pill, not grey. */
+html body .ui-segmented {
+  --lg-seg-pill: color-mix(in srgb, var(--brand) 30%, var(--theme-card));
+}
+html body .ui-segmented:not(.ui-segmented--brand) {
+  background: color-mix(in srgb, var(--brand) 8%, var(--theme-bg));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-light) 14%, transparent);
+}
+[data-theme='light'] body .ui-segmented {
+  --lg-seg-pill: color-mix(in srgb, var(--brand) 14%, var(--theme-surface));
+}
+[data-theme='light'] body .ui-segmented:not(.ui-segmented--brand) {
+  background: color-mix(in srgb, var(--brand) 6%, var(--theme-surface));
+}
+[data-theme='light'] body .ui-segmented:not(.ui-segmented--brand) > .ui-segmented__item.is-active { color: var(--ui-node-accent-light, var(--brand)); }
+/* The rail lens takes the resting pill's colour while it travels: opaque, since the shader reads
+   RGB alone. Node themes mix their light accent into the card, the brand rail keeps its fill. */
+.ui-segmented__item.is-active > [data-glass-highlight] { --glass-tint: var(--lg-seg-pill); }
+:is(.ui-segmented--node-text, .ui-segmented--node-image, .ui-segmented--node-video, .ui-segmented--node-audio,
+  .ui-segmented--node-panorama) .ui-segmented__item.is-active > [data-glass-highlight] {
+  --glass-tint: color-mix(in srgb, var(--ui-node-accent-light) 22%, var(--theme-card));
+}
+.ui-segmented--brand > .ui-segmented__item.is-active > [data-glass-highlight] { --glass-tint: var(--ui-brand-fill); }
 .ui-segmented { position: relative; }
 .ui-tabs__content, .ui-segmented { isolation: isolate; }
 html body [data-glass-moving] .ui-segmented__item.is-active {
@@ -413,6 +534,12 @@ html body :is(.model-selector-trigger, .ui-model-picker__trigger)[data-glass-rea
   border-color: transparent;
   box-shadow: none;
 }
+/* With the engine running, the trigger offers no fill to `data-glass-fill`: the control and its
+   list are then the kit's clear glass (a 60% tint and a 10 px frost) instead of a solid copy of
+   the trigger colour. Without WebGL2 there is no glass host and the CSS fill above stays. */
+html body [data-liquid-select][data-glass-host]:not([data-glass-ready]) {
+  background-color: transparent;
+}
 html body .ui-model-picker__trigger[data-liquid-select][data-glass-ready] > canvas { opacity: 1; }
 
 /* Let the popup canvas reach its anchor. Only the menu scrolls so the
@@ -430,9 +557,6 @@ html body .ui-model-menu__surface[data-glass-popup]:not([data-glass-off]) {
   backdrop-filter: none;
   box-shadow: none;
 }
-html body .ui-model-menu__surface[data-glass-popup]:not([data-glass-off], [data-glass-arriving], [data-ending-style]) {
-  background-color: color-mix(in srgb, var(--theme-surface) 65%, transparent);
-}
 .ui-model-menu__surface[data-liquid-menu] > .ui-model-menu {
   min-height: 0;
   overflow-y: auto;
@@ -442,11 +566,13 @@ html body .ui-model-menu__surface[data-glass-popup]:not([data-glass-off], [data-
 /* Dividers must never appear ahead of the glass. Keep their layout space. */
 .ui-model-menu__surface[data-liquid-menu] .ui-model-menu__group { border-color: transparent; }
 .ui-model-menu__surface[data-liquid-menu] .ui-model-menu__header { background: transparent; }
-/* Keep headings clear of the moving glass. Once open, an expanded
-   group's sticky header needs an opaque backing over the scrolling rows. */
+/* Keep headings clear of the moving glass. Once open, an expanded group's sticky header
+   frosts the rows that scroll under it and leaves the glass showing at its sides. */
 .ui-model-menu__surface[data-liquid-menu]:not([data-glass-arriving], [data-ending-style])
   .ui-model-menu__header[aria-expanded='true'] {
-  background: var(--lg-clear);
+  background: color-mix(in srgb, var(--lg-clear) 72%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
 }
 .ui-model-menu__surface[data-liquid-menu] .ui-model-menu__header:focus-visible { outline: none; }
 .ui-model-menu__surface[data-liquid-menu] .ui-model-menu__header:focus-visible::before {
@@ -511,8 +637,10 @@ html body :is(.ui-menu__item, .menu-row, .ui-model-menu__item):is(:hover, :focus
   color: var(--lg-ink);
 }
 
-/* GlassSwitch, Checkbox, Radio and Slider share the accent, with a single moving thumb. */
+/* GlassSwitch, Checkbox, Radio and Slider: official WebGL physics controls, with CSS fallback. */
 html body .ui-switch {
+  width: 38px;
+  height: 22px;
   background: var(--white-alpha-15);
   border-color: transparent;
   box-shadow: none;
@@ -520,11 +648,76 @@ html body .ui-switch {
 html body .ui-switch:is([aria-checked='true'], .is-on) { background: var(--lg-focus); }
 html body .ui-switch:is([aria-checked], .is-on)::after,
 html body .ui-switch::after {
+  left: 3px;
+  width: 16px;
+  height: 16px;
   background: var(--brand-contrast);
   box-shadow: var(--lg-shadow);
   transform-origin: left center;
 }
-html body .ui-switch:is([aria-checked='true'], .is-on)::after { transform-origin: right center; }
+html body .ui-switch:is([aria-checked='true'], .is-on)::after {
+  transform: translateX(16px);
+  transform-origin: right center;
+}
+.ui-glass-switch-slot,
+.ui-glass-cap-slot,
+.ui-glass-slider-slot {
+  position: absolute;
+  pointer-events: none;
+}
+.ui-glass-switch-slot { inset: 0; }
+.ui-glass-cap-slot {
+  left: 0;
+  top: 50%;
+  width: 15px;
+  height: 15px;
+  transform: translateY(-50%);
+}
+.ui-glass-slider-slot { z-index: 2; }
+.ui-glass-slider-slot[data-disabled=''] { opacity: 0.42; }
+.ui-glass-control-canvas {
+  position: absolute;
+  pointer-events: none;
+  max-width: none;
+  max-height: none;
+}
+html body .ui-switch[data-glass-control-host]:has(> .ui-glass-switch-slot > canvas[data-glass-control-ready]) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  &::after { opacity: 0; }
+}
+html body [data-glass-cap-host]:has(> .ui-glass-cap-slot > canvas[data-glass-control-ready]) {
+  &::before {
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+  }
+  &::after { opacity: 0; }
+}
+:where([data-glass-slider-wrap]) { position: relative; }
+html body [data-glass-slider-wrap]:has(> .ui-glass-slider-slot > canvas[data-glass-control-ready]) > input[data-glass-slider-host] {
+  position: relative;
+  z-index: 1;
+}
+html body [data-glass-slider-wrap]:has(> .ui-glass-slider-slot > canvas[data-glass-control-ready]) > input[data-glass-slider-host]::-webkit-slider-runnable-track {
+  background: transparent;
+  box-shadow: none;
+}
+html body [data-glass-slider-wrap]:has(> .ui-glass-slider-slot > canvas[data-glass-control-ready]) > input[data-glass-slider-host]::-webkit-slider-thumb {
+  opacity: 0;
+}
+html body [data-glass-slider-wrap]:has(> .ui-glass-slider-slot > canvas[data-glass-control-ready]) > input[data-glass-slider-host]::-moz-range-track {
+  background: transparent;
+}
+html body [data-glass-slider-wrap]:has(> .ui-glass-slider-slot > canvas[data-glass-control-ready]) > input[data-glass-slider-host]::-moz-range-thumb {
+  opacity: 0;
+}
+html body input[data-glass-slider-host]:focus-visible {
+  outline: 2px solid var(--lg-focus);
+  outline-offset: 4px;
+  border-radius: var(--lg-pill);
+}
 html body input[type='range']:not([data-native-range]) {
   --range-fill-color: var(--lg-focus);
   --range-rest-color: var(--white-alpha-12);
@@ -572,7 +765,7 @@ html body :is(.ui-checkbox, .ui-radio):focus-visible + label::before {
     & .ui-switch:active:not(:disabled)::after,
     & button[role='switch']:active:not(:disabled) .ui-switch::after { transform: scaleX(1.24); }
     & .ui-switch:is([aria-checked='true'], .is-on):active:not(:disabled)::after,
-    & button[role='switch']:active:not(:disabled) .ui-switch.is-on::after { transform: translateX(14px) scaleX(1.24); }
+    & button[role='switch']:active:not(:disabled) .ui-switch.is-on::after { transform: translateX(16px) scaleX(1.24); }
     & input[type='range']:not([data-native-range], :disabled):active::-webkit-slider-thumb { transform: scale(1.65, 1.12); }
     & :is(.ui-checkbox, .ui-radio):checked + label::after { animation: lg-check-in var(--transition-smooth); }
   }
@@ -607,6 +800,34 @@ html[data-performance-mode] .ui-ai-input { backdrop-filter: none; }
 }
 @media (forced-colors: active) {
   .glass-select__item:is(:hover, :focus, [data-selected]) { outline: 1px solid currentColor; outline-offset: -2px; }
+}
+
+/* Button & trigger text swap: letter-by-letter blur fade-in (upstream GlassSwap). */
+@keyframes glass-letter {
+  from { opacity: 0; filter: blur(10px) brightness(0); }
+}
+@keyframes glass-fade {
+  from { opacity: 0; }
+}
+:where([data-glass-swapping]) { position: relative; }
+html body [data-glass-swapping] { color: transparent; }
+html body [data-glass-swapping] > svg { color: var(--lg-swap-ink); }
+.ui-glass-swap {
+  position: absolute;
+  display: inline-block;
+  white-space: nowrap;
+  pointer-events: none;
+  color: var(--lg-swap-ink);
+}
+.ui-glass-swap > [data-glass-letter] {
+  display: inline-block;
+  animation: glass-letter var(--glass-letter-time, 0.4s) var(--glass-letter-ease, ease-out) both;
+  animation-delay: calc(var(--glass-c, 0) * 0.01s);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-glass-swap > [data-glass-letter] {
+    animation: glass-fade 0.15s ease-out both;
+  }
 }
 
 /* GlassCounter 的数位只在变化期间存在。原输入和文本持续决定尺寸及读屏值。 */

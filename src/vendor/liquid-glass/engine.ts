@@ -928,13 +928,28 @@ export const rgbCss = (c: Rgb) => `rgb(${Math.round(c[0] * 255)} ${Math.round(c[
 
 const isVisibleColor = (c: string) => !!c && c !== 'transparent' && !/rgba\(.*,\s*0\)$/.test(c) && !/\/\s*0\)$/.test(c)
 
-/** The colour an element sits on: the first ancestor with a painted background. */
+function colorAlpha(c: string): number {
+  const m = /rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)|\/\s*([\d.]+)(%?)\s*\)/.exec(c)
+  if (!m) return 1
+  if (m[1] !== undefined) return Number(m[1])
+  const n = Number(m[2])
+  return m[3] ? n / 100 : n
+}
+
+/**
+ * The colour an element sits on: the first substantially opaque ancestor background.
+ * (Local adaptation) Low-alpha washes like rgba(255,255,255,0.03) on dark sub-cards are skipped
+ * so callers reading RGB alone never mistake a dark glass pane for white.
+ */
 export function surfaceColorOf(el: Element | null): string {
   for (let a = el; a; a = a.parentElement) {
     const c = getComputedStyle(a).backgroundColor
-    if (isVisibleColor(c)) return c
+    if (isVisibleColor(c) && colorAlpha(c) >= 0.5) return c
   }
-  return getComputedStyle(document.documentElement).colorScheme.includes('dark') ? 'black' : 'white'
+  const root = document.documentElement
+  const dark = root.dataset.theme === 'dark'
+    || (root.dataset.theme !== 'light' && getComputedStyle(root).colorScheme.includes('dark'))
+  return dark ? 'black' : 'white'
 }
 
 /** The lens is designed 120 units tall; every optic below is in those units. */

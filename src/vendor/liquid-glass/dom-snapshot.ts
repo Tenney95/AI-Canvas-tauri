@@ -93,6 +93,17 @@ function placeOf(position: string, freeX: number, freeY: number): [number, numbe
 const verdicts = new WeakMap<Drawable, { key: string; ok: boolean }>()
 
 /**
+ * (Local adaptation) A readable copy of an image the page shows but the canvas may not read, or
+ * null. The host decides which sources qualify (its own local files, never another site), loads
+ * the copy, and calls `onStale` once it is ready. Unset: such images are left out, as upstream.
+ */
+export type GlassStandIn = (src: string, onStale?: () => void) => HTMLCanvasElement | null
+let standIn: GlassStandIn | null = null
+export function setGlassStandIn(next: GlassStandIn | null) {
+  standIn = next
+}
+
+/**
  * Is this source safe to draw? One image without CORS (or an SVG, in some browsers)
  * taints the whole canvas and WebGL can then no longer read it, so each source is
  * tried once on a 1×1 canvas first. `key` is whatever makes it a different picture.
@@ -198,7 +209,11 @@ let svgTaints = false
  */
 function drawSvg(ctx: CanvasRenderingContext2D, svg: SVGSVGElement, color: string, box: Box, onStale: (() => void) | undefined, cacheKey: string) {
   if (svgTaints) return
-  const key = `${color}|${cacheKey}|${Math.round(box.w)}x${Math.round(box.h)}`
+  // (Local adaptation) A canvas's dot grid is one SVG pattern moved by its attributes as the canvas
+  // pans: they are part of the key, so the cached picture follows the pan.
+  let tiles = ''
+  for (const p of svg.querySelectorAll('pattern')) tiles += `${p.getAttribute('x')},${p.getAttribute('y')},${p.getAttribute('width')},${p.getAttribute('height')},${p.getAttribute('patternTransform')};`
+  const key = `${color}|${cacheKey}|${Math.round(box.w)}x${Math.round(box.h)}|${tiles}`
   let entry = svgCache.get(svg)
   if (!entry || entry.key !== key) {
     const clone = svg.cloneNode(true) as SVGSVGElement
@@ -811,11 +826,19 @@ export function drawDom(ctx: CanvasRenderingContext2D, root: Element, options: D
       // none of it is painted (of a closed <details>, only its summary shows).
       if (style.contentVisibility === 'hidden') return
       const summary = element instanceof HTMLDetailsElement && !element.open ? element.querySelector(':scope > summary') : undefined
+      // (Local adaptation) A container marked `data-glass-cull` holds only boxed children, positioned
+      // by script (a canvas's nodes): each is measured before its style is read, and one outside the
+      // region costs one rect instead of a computed style. A thousand nodes stay cheap.
+      const cull = element.hasAttribute('data-glass-cull')
       for (const node of element.childNodes) {
         if (summary !== undefined && node !== summary) continue
         if (!(node instanceof Element)) {
           children.push({ node, childStyle: null, layer: 1, z: 0 })
           continue
+        }
+        if (cull) {
+          const seen = node.getBoundingClientRect()
+          if (isEmpty(seen) || !intersects(seen)) continue
         }
         const childStyle = getComputedStyle(node)
         // Most siblings on the way down to the region lie outside it, and nothing of such a box is
@@ -967,7 +990,13 @@ export function drawDom(ctx: CanvasRenderingContext2D, root: Element, options: D
       const src = element.currentSrc || element.src
       if (!src) return
       // Use only the existing texture. Never fetch an external image for a reflection.
-      if (element.complete && element.naturalWidth && isClean(element, src)) drawFitted(ctx, element, element.naturalWidth, element.naturalHeight, box, rounded(), style)
+      if (!element.complete || !element.naturalWidth) return
+      if (isClean(element, src)) drawFitted(ctx, element, element.naturalWidth, element.naturalHeight, box, rounded(), style)
+      else {
+        // (Local adaptation) The host may offer a readable copy of its own local file.
+        const copy = standIn?.(src, onStale)
+        if (copy) drawFitted(ctx, copy, element.naturalWidth, element.naturalHeight, box, rounded(), style)
+      }
       return
     }
     if (element instanceof HTMLVideoElement) {
