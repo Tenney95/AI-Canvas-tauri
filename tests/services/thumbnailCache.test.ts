@@ -82,7 +82,7 @@ describe('prepareProjectThumbnail platform and project routing', () => {
     expect(session).not.toBeNull();
     expect(mocks.getProjectDataDir).toHaveBeenCalledExactlyOnceWith('episode-id');
     expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith('prepare_project_thumbnail', {
-      projectDir: PROJECT_DIR, sourcePath, maxEdge: 256,
+      projectDir: PROJECT_DIR, sourcePath, maxEdge: 256, binary: true,
     });
   });
 
@@ -90,7 +90,7 @@ describe('prepareProjectThumbnail platform and project routing', () => {
     await prepareProjectThumbnail('episode-id', SOURCE, 512, new AbortController().signal, true);
 
     expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith('prepare_project_thumbnail', {
-      projectDir: PROJECT_DIR, sourcePath: 'G:\\media\\source.png', maxEdge: 512, generateOnMiss: true,
+      projectDir: PROJECT_DIR, sourcePath: 'G:\\media\\source.png', maxEdge: 512, generateOnMiss: true, binary: true,
     });
   });
 
@@ -177,6 +177,35 @@ describe('prepareProjectThumbnail cache transport and budgets', () => {
     expect(session?.cached?.blob.type).toBe(mime);
     expect(Array.from(new Uint8Array(await session!.cached!.blob.arrayBuffer()))).toEqual(bytes);
     expect(writeCalls()).toHaveLength(0);
+  });
+
+  it.each(['buffer', 'postMessage'])('reads a binary thumbnail and preserves its source version via %s', async (transport) => {
+    const payload = new Uint8Array(72 + WEBP_BYTES.length);
+    payload.set(new TextEncoder().encode(SOURCE_VERSION));
+    const view = new DataView(payload.buffer);
+    view.setUint32(64, 256, true);
+    view.setUint32(68, 128, true);
+    payload.set(WEBP_BYTES, 72);
+    mocks.invoke.mockResolvedValue(transport === 'buffer' ? payload.buffer : Array.from(payload));
+    const session = await prepareProjectThumbnail('project-id', SOURCE, 256, new AbortController().signal);
+    expect(session?.cached).toMatchObject({ width: 256, height: 128 });
+    expect(session?.cached?.blob.type).toBe('image/webp');
+    expect(Array.from(new Uint8Array(await session!.cached!.blob.arrayBuffer()))).toEqual(WEBP_BYTES);
+    await session!.persist(session!.cached!.blob);
+    expect(writtenPreviews()[0].metadata.sourceVersion).toBe(SOURCE_VERSION);
+  });
+
+  it.each(['short', 'oversize', 'version', 'dimensions', 'format'])('rejects a bad binary response (%s)', async (kind) => {
+    const bytes = new Uint8Array(72 + WEBP_BYTES.length);
+    bytes.set(new TextEncoder().encode(SOURCE_VERSION));
+    new DataView(bytes.buffer).setUint32(64, kind === 'dimensions' ? 257 : 256, true);
+    new DataView(bytes.buffer).setUint32(68, 128, true);
+    bytes.set(WEBP_BYTES, 72);
+    if (kind === 'version') bytes[3] = 0;
+    if (kind === 'format') bytes[8 + 72] = 0;
+    mocks.invoke.mockResolvedValue(kind === 'short' ? bytes.buffer.slice(0, 72)
+      : kind === 'oversize' ? new ArrayBuffer(72 + MAX_BYTES + 1) : bytes.buffer);
+    expect(await prepareProjectThumbnail('project-id', SOURCE, 256, new AbortController().signal)).toBeNull();
   });
 
   it('retains a persistence session on a cache miss', async () => {

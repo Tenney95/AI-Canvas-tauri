@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Runtime, Webview};
-use tauri::ipc::{InvokeBody, Request};
+use tauri::ipc::{InvokeBody, InvokeResponseBody, Request, Response};
 
 use crate::path_policy::{
     authorize_existing_plain_directory, authorize_existing_plain_file, ensure_trusted_caller,
@@ -24,9 +24,12 @@ const CACHE_MAGIC: &[u8; 8] = b"ACTHMB01";
 const CACHE_HEADER_BYTES: usize = 8 + 32 + 4 + 4 + 32;
 const MAX_PREVIEW_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SOURCE_BYTES: u64 = 128 * 1024 * 1024;
+// 与 canvasImagePreviewCache.ts 的 MAX_ENCODED_BYTES 配套，超过它的小图也不能直显。
+const WEBVIEW_SOURCE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_NATIVE_SOURCE_EDGE: u32 = 16_384;
 const MAX_NATIVE_SOURCE_PIXELS: u64 = 160_000_000;
-const NATIVE_PREVIEW_WORKING_BYTES: u64 = 512 * 1024 * 1024;
+// 9984 × 6144 的 JPEG/WebP 含解码工作区会超过 512 MiB；这是单任务上限，按需分配。
+const NATIVE_PREVIEW_WORKING_BYTES: u64 = 1024 * 1024 * 1024;
 const PNG_DECODER_WORKING_BYTES: u64 = 16 * 1024 * 1024;
 // JPEG 的渐进系数和 WebP 的解码临时表面可能随原图像素数增长。
 const JPEG_WEBP_SCRATCH_BYTES_PER_PIXEL: u64 = 8;
@@ -252,13 +255,13 @@ fn read_cache(
     Some((bytes, width, height))
 }
 
-fn decode_native_preview(
-    mut decoder: impl ImageDecoder,
-    mut limits: Limits,
-    max_edge: u32,
+fn reserve_native_decode(
+    limits: &mut Limits,
+    width: u32,
+    height: u32,
+    decoded_bytes: u64,
     scratch_bytes_per_pixel: u64,
-) -> Option<(Vec<u8>, u32, u32)> {
-    let (width, height) = decoder.dimensions();
+) -> Option<()> {
     let pixels = u64::from(width) * u64::from(height);
     if pixels == 0 || pixels > MAX_NATIVE_SOURCE_PIXELS {
         return None;
@@ -266,12 +269,28 @@ fn decode_native_preview(
     limits.check_dimensions(width, height).ok()?;
     let padded_pixels = u64::from(width.next_multiple_of(32)) * u64::from(height.next_multiple_of(32));
     let scratch = padded_pixels.checked_mul(scratch_bytes_per_pixel)?;
-    limits.reserve(decoder.total_bytes().checked_add(scratch)?).ok()?;
+    limits.reserve(decoded_bytes.checked_add(scratch)?).ok()
+}
+
+fn decode_native_preview(
+    mut decoder: impl ImageDecoder,
+    mut limits: Limits,
+    max_edge: u32,
+    source_bytes: u64,
+    scratch_bytes_per_pixel: u64,
+) -> Option<(Vec<u8>, u32, u32)> {
+    let (width, height) = decoder.dimensions();
+    // 小图沿用前端受限直显。文件体积超出 WebView 预算时仍须原生转码，不能放大。
+    let fits = width.max(height) <= max_edge;
+    if fits && source_bytes <= WEBVIEW_SOURCE_BYTES {
+        return None;
+    }
+    reserve_native_decode(&mut limits, width, height, decoder.total_bytes(), scratch_bytes_per_pixel)?;
     decoder.set_limits(limits).ok()?;
     let orientation = decoder.orientation().ok();
     let mut preview = {
         let original = DynamicImage::from_decoder(decoder).ok()?;
-        original.thumbnail(max_edge, max_edge)
+        if fits { original } else { original.thumbnail(max_edge, max_edge) }
     };
     // 旋转小图，避免为原图再分配一份解码缓冲。
     if let Some(orientation) = orientation {
@@ -340,7 +359,7 @@ fn read_native_preview_input(root: &Path, source: &Path) -> Option<Vec<u8>> {
 }
 
 fn native_preview(root: &Path, source: &Path, max_edge: u32) -> Option<(Vec<u8>, u32, u32)> {
-    // WebView 已判定原图超限；原生侧同一时刻最多派生一张，且只返回小图。
+    // 低内存模式的首次预览与超限原图共用同一个解码槽，且只返回小图。
     let _permit = NATIVE_PREVIEW_SLOT.try_lock().ok()?;
     let bytes = read_native_preview_input(root, source)?;
     let size = bytes.len() as u64;
@@ -363,17 +382,17 @@ fn native_preview(root: &Path, source: &Path, max_edge: u32) -> Option<(Vec<u8>,
                 return None;
             }
             limits.reserve(PNG_DECODER_WORKING_BYTES).ok()?;
-            decode_native_preview(decoder, limits, max_edge, 0)
+            decode_native_preview(decoder, limits, max_edge, size, 0)
         }
         ImageFormat::Jpeg => decode_native_preview(
-            JpegDecoder::new(input).ok()?, limits, max_edge, JPEG_WEBP_SCRATCH_BYTES_PER_PIXEL,
+            JpegDecoder::new(input).ok()?, limits, max_edge, size, JPEG_WEBP_SCRATCH_BYTES_PER_PIXEL,
         ),
         ImageFormat::WebP => {
             let decoder = WebPDecoder::new(input).ok()?;
             if decoder.has_animation() {
                 return None;
             }
-            decode_native_preview(decoder, limits, max_edge, JPEG_WEBP_SCRATCH_BYTES_PER_PIXEL)
+            decode_native_preview(decoder, limits, max_edge, size, JPEG_WEBP_SCRATCH_BYTES_PER_PIXEL)
         }
         _ => None,
     }
@@ -763,6 +782,23 @@ fn prepare_thumbnail(
     })
 }
 
+fn thumbnail_response(thumbnail: PreparedThumbnail, binary: bool) -> Result<Response, String> {
+    // 命中时直接返回 64 字节十六进制版本、两个小端 u32 和图片，避免大 JSON 数组。
+    // 未命中时仍返回源版本，供前端写入时复核。磁盘缓存头与此传输格式互相独立。
+    if let (true, Some(bytes), Some(width), Some(height)) =
+        (binary, &thumbnail.cached_bytes, thumbnail.width, thumbnail.height)
+    {
+        let mut output = Vec::with_capacity(64 + 4 + 4 + bytes.len());
+        output.extend_from_slice(thumbnail.source_version.as_bytes());
+        output.extend_from_slice(&width.to_le_bytes());
+        output.extend_from_slice(&height.to_le_bytes());
+        output.extend_from_slice(bytes);
+        return Ok(Response::new(InvokeResponseBody::Raw(output)));
+    }
+    let json = serde_json::to_string(&thumbnail).map_err(|_| "缩略图响应编码失败")?;
+    Ok(Response::new(InvokeResponseBody::Json(json)))
+}
+
 #[tauri::command]
 pub async fn prepare_project_thumbnail<R: Runtime>(
     webview: Webview<R>,
@@ -771,11 +807,13 @@ pub async fn prepare_project_thumbnail<R: Runtime>(
     source_path: String,
     max_edge: u32,
     generate_on_miss: Option<bool>,
-) -> Result<PreparedThumbnail, String> {
+    binary: Option<bool>,
+) -> Result<Response, String> {
     ensure_main(&webview)?;
     crate::io_queue::THUMBNAIL.run("缩略图缓存读取任务失败", move || {
         let (root, source) = authorized_source(&app, &project_dir, &source_path)?;
-        prepare_thumbnail(&root, &source, max_edge, generate_on_miss.unwrap_or(false))
+        let thumbnail = prepare_thumbnail(&root, &source, max_edge, generate_on_miss.unwrap_or(false))?;
+        thumbnail_response(thumbnail, binary.unwrap_or(false))
     }).await
 }
 
@@ -963,7 +1001,91 @@ mod tests {
     }
 
     #[test]
+    fn native_preview_rejects_excessive_dimensions_pixels_and_working_sets() {
+        let mut limits = Limits::default();
+        limits.max_image_width = Some(MAX_NATIVE_SOURCE_EDGE);
+        limits.max_image_height = Some(MAX_NATIVE_SOURCE_EDGE);
+        limits.max_alloc = Some(NATIVE_PREVIEW_WORKING_BYTES);
+        assert!(reserve_native_decode(&mut limits, 16_385, 1, 16_385, 0).is_none());
+        assert!(reserve_native_decode(&mut limits, 1, 16_385, 16_385, 0).is_none());
+        assert!(reserve_native_decode(&mut limits, 16_000, 10_001, 160_016_000, 0).is_none());
+        assert!(reserve_native_decode(&mut limits, 12_000, 8_000, 384_000_000, 8).is_none());
+        assert!(reserve_native_decode(&mut limits, 9984, 6144, 9984 * 6144 * 4, 8).is_some());
+    }
+
+    #[test]
+    fn small_dimensions_over_the_webview_file_budget_still_get_a_native_preview() {
+        let decoder = || PngDecoder::new(Cursor::new(png(48, 24))).unwrap();
+        assert!(decode_native_preview(decoder(), Limits::default(), 512, WEBVIEW_SOURCE_BYTES, 0).is_none());
+        let (_, width, height) =
+            decode_native_preview(decoder(), Limits::default(), 512, WEBVIEW_SOURCE_BYTES + 1, 0).unwrap();
+        assert_eq!((width, height), (48, 24));
+    }
+
+    #[test]
+    fn binary_response_preserves_dimensions_version_and_payload_with_json_fallback() {
+        use tauri::ipc::IpcResponse;
+        let bytes = png(256, 128);
+        let hit = || PreparedThumbnail {
+            source_version: "a".repeat(64),
+            cached_bytes: Some(bytes.clone()),
+            width: Some(256),
+            height: Some(128),
+        };
+        let response = thumbnail_response(hit(), true).unwrap().body().unwrap();
+        let InvokeResponseBody::Raw(raw) = response else { panic!("expected binary preview") };
+        assert_eq!(&raw[..64], "a".repeat(64).as_bytes());
+        assert_eq!(&raw[64..68], &256_u32.to_le_bytes());
+        assert_eq!(&raw[68..72], &128_u32.to_le_bytes());
+        assert_eq!(&raw[72..], bytes);
+        let miss = PreparedThumbnail { cached_bytes: None, width: None, height: None, ..hit() };
+        for (preview, binary) in [(hit(), false), (miss, true)] {
+            let expected = serde_json::to_string(&preview).unwrap();
+            let response = thumbnail_response(preview, binary).unwrap().body().unwrap();
+            assert!(matches!(response, InvokeResponseBody::Json(json) if json == expected));
+        }
+    }
+
+    // 端到端夹具共用生产代码的 try_lock，不能让并行测试互相抢占。
+    static PREVIEW_TEST: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn previews_a_wide_jpeg_above_the_old_working_budget_and_reuses_it() {
+        let project = Fixture::new();
+        let root = crate::path_policy::canonicalize_simplified(&project.0).unwrap();
+        let source = root.join("wide.jpg");
+        // 灰度图也需要预留 9984 × 6144 × (1 + 8) 字节，超过旧的 512 MiB。
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode(&vec![127; 9984 * 6144], 9984, 6144, image::ExtendedColorType::L8)
+            .unwrap();
+        fs::write(&source, &jpeg).unwrap();
+        let _guard = PREVIEW_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let first = prepare_thumbnail(&root, &source, 512, true).unwrap();
+        assert_eq!((first.width, first.height), (Some(512), Some(315)));
+        let cached = prepare_thumbnail(&root, &source, 512, false).unwrap();
+        assert!(first.cached_bytes.is_some());
+        assert_eq!(cached.cached_bytes, first.cached_bytes);
+        assert_eq!(fs::read(&source).unwrap(), jpeg);
+    }
+
+    #[test]
+    fn generated_grid_uses_a_preview_but_a_small_source_is_not_enlarged() {
+        let project = Fixture::new();
+        let root = crate::path_policy::canonicalize_simplified(&project.0).unwrap();
+        let source = root.join("source.png");
+        let _guard = PREVIEW_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        fs::write(&source, png(1920, 1088)).unwrap();
+        let grid = prepare_thumbnail(&root, &source, 512, true).unwrap();
+        assert_eq!((grid.width, grid.height), (Some(512), Some(290)));
+        fs::write(&source, png(128, 64)).unwrap();
+        let small = prepare_thumbnail(&root, &source, 512, true).unwrap();
+        assert!(small.cached_bytes.is_none());
+    }
+
+    #[test]
     fn generates_and_reuses_a_preview_for_an_existing_large_png() {
+        let _guard = PREVIEW_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let project = Fixture::new();
         let root = crate::path_policy::canonicalize_simplified(&project.0).unwrap();
         let source = root.join("source.png");

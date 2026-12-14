@@ -209,8 +209,13 @@ async function derive(entry: Entry): Promise<Preview | null> {
     // 解码/编码无法中止：先结束等待，串行槽仍等 finally 回收资源，不能另开原图解码。
     for (const client of [...entry.clients]) client.release();
   }, DERIVATION_TIMEOUT_MS);
+  const localProjectImage = !!entry.projectId && isTauriAssetUrl(entry.source);
+  // Mac 桌面和性能模式已有预览档位上限。冷缓存也只接收原生小图，避免 WebView 再读整张生成图。
+  const nativeFirst = localProjectImage && getPerformanceModeBudget().imagePreviewMaxEdge > 0;
   try {
-    const disk = await prepareProjectThumbnail(entry.projectId, entry.source, entry.maxEdge, signal);
+    const disk = nativeFirst
+      ? await prepareProjectThumbnail(entry.projectId, entry.source, entry.maxEdge, signal, true)
+      : await prepareProjectThumbnail(entry.projectId, entry.source, entry.maxEdge, signal);
     signal.throwIfAborted();
     if (disk?.cached) {
       const { blob, width, height } = disk.cached;
@@ -256,7 +261,7 @@ async function derive(entry: Entry): Promise<Preview | null> {
     void disk?.persist(previewBlob);
     return previewFromBlob(previewBlob, width, height);
   } catch (error) {
-    if (!signal.aborted && entry.projectId && isTauriAssetUrl(entry.source) && error instanceof RangeError
+    if (!signal.aborted && localProjectImage && !nativeFirst && error instanceof RangeError
       && (stage === 'read-source' || stage === 'dimensions')) {
       const native = await prepareProjectThumbnail(entry.projectId, entry.source, entry.maxEdge, signal, true).catch(() => null);
       if (!signal.aborted && native?.cached) {

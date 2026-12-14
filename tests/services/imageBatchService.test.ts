@@ -103,6 +103,34 @@ describe('imageBatchService', () => {
         width: 1024, height: 1024, taskReceipt: receipt })) };
   }
 
+  it.each(['mac', 'performance', 'normal'])('limits concurrent saves without reordering candidates on %s', async (platform) => {
+    const { applyImageBatchResults } = await import('../../src/services/imageBatchService');
+    const { syncPerformanceModeRuntime } = await import('../../src/services/performanceModeRuntime');
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    vi.stubGlobal('navigator', { platform: platform === 'mac' ? 'MacIntel' : 'Win32' });
+    syncPerformanceModeRuntime(platform === 'performance');
+    let active = 0;
+    let peak = 0;
+    persistMediaUrlToProjectData.mockImplementation(async (url: string) => {
+      active++;
+      peak = Math.max(peak, active);
+      await Promise.resolve();
+      active--;
+      return { mediaUrl: url, sourceUrl: url };
+    });
+    try {
+      const batch = fourCandidates();
+      expect(await applyImageBatchResults({ nodeId: 'source', targetNodeIds: ['source'], batch,
+        projectId: 'project-a', prompt: 'grid', imageSize: '2k', aspectRatio: '1:1' })).toBe(true);
+      expect(peak).toBe(platform === 'normal' ? 3 : 1);
+      expect(store.nodes.map((node) => node.data.imageUrl)).toEqual(batch.results.map((item) => item.url));
+      expect(store.recordOutputHistory).toHaveBeenCalledTimes(4);
+      expect(completeMediaNodeTask).toHaveBeenCalledOnce();
+    } finally {
+      syncPerformanceModeRuntime(false);
+    }
+  });
+
   it('delivers all ten fixed series outputs and acknowledges the original task once', async () => {
     const { applyImageBatchResults } = await import('../../src/services/imageBatchService');
     const batch: BatchImageResult = { requestedCount: 1, expectedOutputCount: 10, failedCount: 0,

@@ -11,6 +11,7 @@ import { generateId } from '../store/store.utils';
 import { useAppStore } from '../store/useAppStore';
 import { persistMediaUrlToProjectData, type PersistedProjectMedia } from './fileService';
 import { runBatchTasks } from './ai/batchUtils';
+import { getPerformanceModeBudget } from './performanceModeRuntime';
 import { completeRunningHubNodeTask, getRunningHubPersistedOutput } from './ai/providers/runninghubWorkflow';
 import { completeComfyNodeTask, completeMediaNodeTask, pauseMediaTask } from './pollManager';
 import { getNodeHistoryEntries } from './indexedDbService';
@@ -278,7 +279,9 @@ export async function applyImageBatchResults({
   if (batch.results.some((result) => result.taskReceipt)) initialStore.updateNodeDataTransient(nodeId, { mediaTaskStage: 'saving' });
 
   let firstSaveError: unknown;
-  const savedBatch = await runBatchTasks(batch.results.length, 3, async (index): Promise<SavedBatchItem> => {
+  // 与画布准备图片共用并发预算，降低多张生成图同时下载、落盘时的峰值。模型提交不受影响。
+  const saveConcurrency = getPerformanceModeBudget().display.maxPreparing;
+  const savedBatch = await runBatchTasks(batch.results.length, saveConcurrency, async (index): Promise<SavedBatchItem> => {
     signal?.throwIfAborted();
     const result = batch.results[index];
     try {

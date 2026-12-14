@@ -59,9 +59,29 @@ function enqueueWrite(job: Omit<PendingWrite, 'resolve'>): Promise<void> {
 
 interface NativeThumbnail {
   sourceVersion: string;
-  cachedBytes: number[] | null;
+  cachedBytes: number[] | Uint8Array<ArrayBuffer> | null;
   width: number | null;
   height: number | null;
+}
+
+// 与 Rust thumbnail_response 对齐。只在命中时接收固定头，缓存未命中仍返回 JSON 源版本。
+const BINARY_HEADER_BYTES = 64 + 4 + 4;
+
+function readBinaryThumbnail(raw: ArrayBuffer | number[], maxEdge: number): NativeThumbnail | null {
+  // Tauri 的 postMessage 回退可将 Raw 作为数组送达，先限长再转换。
+  const size = Array.isArray(raw) ? raw.length : raw.byteLength;
+  if (size <= BINARY_HEADER_BYTES || size > BINARY_HEADER_BYTES + MAX_THUMBNAIL_BYTES) return null;
+  const buffer = Array.isArray(raw) ? Uint8Array.from(raw).buffer : raw;
+  const header = new DataView(buffer);
+  const sourceVersion = new TextDecoder().decode(new Uint8Array(buffer, 0, 64));
+  const width = header.getUint32(64, true);
+  const height = header.getUint32(68, true);
+  if (!/^[a-f0-9]{64}$/.test(sourceVersion) || !width || !height || width > maxEdge || height > maxEdge) return null;
+  const cachedBytes = new Uint8Array(buffer, BINARY_HEADER_BYTES);
+  const signature = new DataView(buffer, BINARY_HEADER_BYTES);
+  const png = cachedBytes.length >= 8 && signature.getUint32(0) === 0x89504e47 && signature.getUint32(4) === 0x0d0a1a0a;
+  const webp = cachedBytes.length >= 12 && signature.getUint32(0) === 0x52494646 && signature.getUint32(8) === 0x57454250;
+  return png || webp ? { sourceVersion, width, height, cachedBytes } : null;
 }
 
 export interface ProjectThumbnailSession {
@@ -83,15 +103,18 @@ export async function prepareProjectThumbnail(
   try {
     const projectDir = await getProjectDataDir(projectId);
     if (!projectDir || signal.aborted) return null;
-    const result = await invoke<NativeThumbnail>('prepare_project_thumbnail', {
-      projectDir, sourcePath, maxEdge, ...(generateOnMiss ? { generateOnMiss } : {}),
+    const response = await invoke<NativeThumbnail | ArrayBuffer | number[]>('prepare_project_thumbnail', {
+      projectDir, sourcePath, maxEdge, binary: true, ...(generateOnMiss ? { generateOnMiss } : {}),
     });
     if (signal.aborted) return null;
+    const result = response instanceof ArrayBuffer || Array.isArray(response)
+      ? readBinaryThumbnail(response, maxEdge) : response;
+    if (!result) return null;
     let cached: ProjectThumbnailSession['cached'] = null;
     if (result.cachedBytes && result.cachedBytes.length > 0 && result.cachedBytes.length <= MAX_THUMBNAIL_BYTES
       && Number.isInteger(result.width) && Number.isInteger(result.height)
       && result.width! > 0 && result.height! > 0 && result.width! <= maxEdge && result.height! <= maxEdge) {
-      const bytes = Uint8Array.from(result.cachedBytes);
+      const bytes = Array.isArray(result.cachedBytes) ? Uint8Array.from(result.cachedBytes) : result.cachedBytes;
       cached = {
         blob: new Blob([bytes], { type: bytes[0] === 0x89 ? 'image/png' : 'image/webp' }),
         width: result.width!, height: result.height!,
