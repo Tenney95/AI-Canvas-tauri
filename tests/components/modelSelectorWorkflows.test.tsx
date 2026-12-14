@@ -18,6 +18,7 @@ const driver = vi.hoisted(() => ({
 }));
 vi.mock('react', async () => ({
   ...await vi.importActual<typeof import('react')>('react'),
+  useId: () => 'test-model-menu',
   useMemo: <T,>(fn: () => T) => fn(),
   useCallback: <T,>(fn: T) => fn,
   useRef: <T,>(initial: T) => ({ current: initial }),
@@ -89,6 +90,17 @@ function open(workflows: WorkflowDefinition[]) {
   click(render(workflows).find((element) => String(element.props.className).startsWith('model-selector-trigger'))!);
   return render(workflows);
 }
+
+it('ties the open model menu to its glass trigger and releases the link on close', () => {
+  const trigger = (nodes: Element[]) => nodes.find(node => node.props['aria-haspopup'] === 'menu')!;
+  const opened = open([]);
+  const button = trigger(opened);
+  expect(button.props['aria-controls']).toBe('test-model-menu');
+  expect(button.props['data-liquid-select']).toBe(button.props['aria-controls']);
+  expect(opened.some(node => node.props.open && node.props.id === button.props['aria-controls'])).toBe(true);
+  click(button);
+  expect(trigger(render([])).props['aria-controls']).toBeUndefined();
+});
 
 it('uses the Metaso provider badge for the node list and the selected metallic pill', () => {
   const groups: ModelGroup[] = [{ id: 'metaso', name: 'MetaSo', description: '', models: [

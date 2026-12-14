@@ -4,6 +4,8 @@
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { animate, motion, useReducedMotion } from 'framer-motion';
 import { springGentle } from '../../utils/motion';
+import { useLiquidGlassEnabled } from '../../services/appearance/liquidGlassMode';
+import { GlassCounterValue } from './GlassCounter';
 
 export interface TabItem<T extends string = string> {
   value: T;
@@ -26,6 +28,7 @@ export default function Tabs<T extends string>({
   items, value, onChange, size = 'md', className = '', 'aria-label': ariaLabel,
 }: TabsProps<T>) {
   const reduceMotion = useReducedMotion();
+  const glass = useLiquidGlassEnabled();
   const listRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const revealRef = useRef<(() => void) | null>(null);
@@ -45,7 +48,8 @@ export default function Tabs<T extends string>({
       if (!tab) return;
       // 内容层是按钮的 offsetParent，计算不受面板进场缩放影响。
       const maxScrollLeft = Math.max(0, content.offsetWidth - list.clientWidth);
-      const targetLeft = tab === content.lastElementChild
+      // GlassLens 的画布挂在轨道末尾，不参与末项判定。
+      const targetLeft = tab === content.lastElementChild || tab.nextElementSibling?.hasAttribute('data-glass-lens')
         ? maxScrollLeft
         : tab.offsetLeft + tab.offsetWidth / 2 - list.clientWidth / 2;
       const left = Math.min(maxScrollLeft, Math.max(0, targetLeft));
@@ -139,10 +143,13 @@ export default function Tabs<T extends string>({
               else revealRef.current?.();
             }}
             onKeyDown={(event) => handleKeyDown(event, item.value)}
-            whileHover={reduceMotion || item.disabled ? undefined : { scale: value === item.value ? 1 : 1.03 }}
             whileTap={reduceMotion || item.disabled ? undefined : { scale: 0.97 }}>
             {item.label}
-            {item.count !== undefined && <span className="ui-tabs__count">{item.count}</span>}
+            {item.count !== undefined && (
+              <span className="ui-tabs__count">
+                {glass && !reduceMotion && !item.disabled ? <GlassCounterValue value={item.count} /> : item.count}
+              </span>
+            )}
           </motion.button>
         ))}
       </div>

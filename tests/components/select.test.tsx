@@ -15,6 +15,7 @@ vi.mock('../../src/i18n', async (original) => {
 vi.mock('react', async () => ({
   ...await vi.importActual<typeof import('react')>('react'),
   useId: () => 'select-test',
+  useSyncExternalStore: (_subscribe: unknown, snapshot: () => boolean) => snapshot(),
   useRef: <T,>(value: T) => hooks.refs[hooks.refCursor++] ??= { current: value },
   useEffect: (callback: () => void | (() => void)) => hooks.effects.push(callback),
   useLayoutEffect: (callback: () => void | (() => void)) => hooks.layouts.push(callback),
@@ -54,7 +55,7 @@ beforeEach(() => {
   hooks.refCursor = 0;
   hooks.effects = [];
   hooks.layouts = [];
-  vi.stubGlobal('document', { body: {}, addEventListener: vi.fn(), removeEventListener: vi.fn(), activeElement: null });
+  vi.stubGlobal('document', { documentElement: { dataset: {} }, body: {}, addEventListener: vi.fn(), removeEventListener: vi.fn(), activeElement: null });
   vi.stubGlobal('window', {
     innerWidth: 640, innerHeight: 720,
     addEventListener: vi.fn(), removeEventListener: vi.fn(),
@@ -64,6 +65,27 @@ beforeEach(() => {
 });
 
 describe('共享 Select 迁移语义', () => {
+  it('默认沿用 UI Kit 的选中、分组和禁用样式，按内容定宽并保留原间距', () => {
+    hooks.states = [true, false];
+    const tree = Select({ value: 'a', onChange: vi.fn(), options: [
+      { label: '分组', options: [{ value: 'a', label: '甲' }, { value: 'b', label: '乙', disabled: true }] },
+    ] });
+    const nodes = elements(tree);
+    const list = nodes.find((node) => node.props.role === 'listbox')!;
+    expect(list.props.className).toBe('ui-menu overscroll-contain');
+    expect(list.props['data-liquid-menu']).toBeUndefined();
+    expect(nodes.some(node => node.props.className === 'ui-menu__label')).toBe(true);
+    expect(nodes.filter(node => node.props.role === 'option').map(node => node.props.className))
+      .toEqual(['ui-menu__item break-words is-active', 'ui-menu__item break-words is-disabled']);
+    const menu = { style: {} as Record<string, string>, offsetWidth: 125, offsetHeight: 72, querySelector: () => null,
+      focus: vi.fn(), removeAttribute: vi.fn() };
+    tree.props.ref.current = { getBoundingClientRect: () => ({ top: 40, bottom: 72, left: 16, width: 240 }) };
+    list.props.ref!.current = menu;
+    const cleanups = hooks.layouts.map(layout => layout());
+    expect(menu.style).toMatchObject({ width: 'max-content', minWidth: '0', top: '76px' });
+    cleanups.forEach(cleanup => cleanup?.());
+  });
+
   it('保留片段、空值、数值、默认文字及分组禁用', () => {
     const markup = renderToStaticMarkup(<Select value={0} onChange={vi.fn()} required autoFocus aria-describedby="hint" name="fps">
       <option value="">模型默认</option>
@@ -125,6 +147,7 @@ describe('共享 Select 迁移语义', () => {
     { left: 40, top: 8, bottom: 40, width: 500, contentWidth: 120 },
     { left: 550, top: 300, bottom: 332, width: 80, contentWidth: 900 },
   ])('默认菜单越过父容器并高于层级 10000，位置适配视口 $top', (rect) => {
+    document.documentElement.dataset.liquidGlass = 'on';
     hooks.states = [true, false];
     const tree = Select({ value: 'chosen', onChange: vi.fn(), options: [{ value: 'chosen', label: '选中' }] });
     const nodes = elements(tree);
@@ -134,7 +157,7 @@ describe('共享 Select 迁移语义', () => {
       style: {} as Record<string, string>, scrollTop: 0,
       get offsetWidth() {
         const naturalWidth = this.style.width === 'max-content' ? rect.contentWidth : Number.parseFloat(this.style.width);
-        return Math.min(naturalWidth, Number.parseFloat(this.style.maxWidth) || Infinity);
+        return Math.min(Math.max(naturalWidth, Number.parseFloat(this.style.minWidth) || 0), Number.parseFloat(this.style.maxWidth) || Infinity);
       },
       get offsetHeight() { return Math.min(320, Number.parseFloat(this.style.maxHeight) || 320); },
       get clientHeight() { return this.offsetHeight; },
@@ -146,8 +169,9 @@ describe('共享 Select 迁移语义', () => {
     const cleanups = hooks.layouts.map((layout) => layout());
     expect(menu.style.position).toBe('fixed');
     expect(menu.style.zIndex).toBe('10001');
-    expect(menu.offsetWidth).toBe(Math.min(rect.contentWidth, 624));
-    expect(menu.style.minWidth).toBe('0');
+    // GlassSelect 对齐触发器。紧凑按钮允许长标签撑开列表，仍需避开视口两侧。
+    expect(menu.offsetWidth).toBe(Math.min(Math.max(rect.width, rect.contentWidth), 624));
+    expect(menu.style.minWidth).toBe(`${rect.width}px`);
     expect(Number.parseFloat(menu.style.left)).toBeGreaterThanOrEqual(8);
     expect(Number.parseFloat(menu.style.left) + menu.offsetWidth).toBeLessThanOrEqual(632);
     expect(Number.parseFloat(menu.style.top) + menu.offsetHeight).toBeLessThanOrEqual(712);

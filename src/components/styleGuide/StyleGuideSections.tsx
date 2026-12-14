@@ -20,7 +20,7 @@ import ProviderBadge from '../shared/ProviderBadge';
 import CloudWorkflowParameterField from '../nodes/shared/CloudWorkflowParameterField';
 import Toast from '../Toast';
 import { useAppStore } from '../../store/useAppStore';
-import { memo, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
+import { createContext, memo, useContext, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { MotionConfig } from 'framer-motion';
 import StyleGuideMascot from './StyleGuideMascot';
 import StyleGuideGenerationEffects from './StyleGuideGenerationEffects';
@@ -70,7 +70,7 @@ function Demo({ label, code, children }: { label: string; code: string; children
 
   return (
     // 不裁剪内容：下拉菜单一类的浮层需要溢出到卡片外，圆角交给首尾两块自己补
-    <div className="rounded-lg border border-canvas-border bg-canvas-card">
+    <div className="sg-demo rounded-lg border border-canvas-border bg-canvas-card">
       <div className="rounded-t-lg border-b border-canvas-border px-3 py-2">
         <span className="text-xs font-medium text-canvas-text-secondary">{label}</span>
       </div>
@@ -225,9 +225,9 @@ function ButtonsSection() {
   return (
     <Section
       id="sg-buttons"
-      desc="普通和主按钮的纯色或上传图片背景、圆角、边框可在设置 → 外观 → 按钮外观中调整。悬停可单独配图，未设置时沿用普通状态图片；ghost 用于工具栏，danger 保留危险操作语义。"
+      desc="开启液体玻璃后，主操作和危险操作保留各自的提示色。按钮尺寸与内边距保持不变。"
     >
-      <Demo label="按钮外观 · 实时同步设置" code="--button-bg / --button-hover-bg / --button-text / --button-border / --button-primary-bg / --button-primary-hover-bg / --button-primary-text / --button-primary-border / --button-radius / --button-border-width">
+      <Demo label="按钮 · 主题色" code="--button-bg / --button-hover-bg / --button-text / --button-border / --button-primary-bg / --button-primary-hover-bg / --button-primary-text / --button-primary-border / --button-radius / --button-border-width">
         <div className="ui-row mb-3">
           <button type="button" className="ui-btn">普通按钮</button>
           <button type="button" className="ui-btn ui-btn--secondary">次级按钮</button>
@@ -478,9 +478,9 @@ function SelectsSection() {
   return (
     <Section
       id="sg-selects"
-      desc="选择字段统一复用 Select 组件；支持键盘、分组及禁用项，默认将菜单挂到页面顶层以避免父容器裁剪，无须额外配置。"
+      desc="下拉框支持键盘、分组及禁用项。开启液体玻璃后，玻璃从按钮延伸到列表。减少动态效果时直接显示菜单。"
     >
-      <Demo label="自定义下拉（视觉与 .ui-menu 一致）" code={'<Select value={value} onChange={setValue} options={options} /> // 菜单默认使用 Portal'}>
+      <Demo label="下拉选择 · Select" code={'<Select value={value} onChange={setValue} options={options} /> // 菜单默认使用 Portal'}>
         <CustomSelectDemo />
       </Demo>
     </Section>
@@ -645,7 +645,7 @@ function SelectionSection() {
       </Demo>
 
       <Demo label="分段控件" code=".ui-segmented > .ui-segmented__item（.is-active 表示选中）">
-        <p className="ui-hint mb-2">容器跟随组件底色，悬浮项跟随组件悬浮底色，选中项跟随窗口底色。切换“跟随外观”查看自定义配色。</p>
+        <p className="ui-hint mb-2">单击或拖动可切换选项。降低动态效果后，选中项直接切换。</p>
         <div className="ui-segmented" role="group" aria-label="视图筛选">
           {[
             { key: 'grid', label: '网格' },
@@ -665,7 +665,7 @@ function SelectionSection() {
         </div>
       </Demo>
 
-      <Demo label="品牌色填充分段 · 图片参数" code=".ui-segmented.ui-segmented--brand > .ui-segmented__item（.is-active 表示选中）">
+      <Demo label="分段控件 · 图片参数" code=".ui-segmented.ui-segmented--brand > .ui-segmented__item（.is-active 表示选中）">
         <div className="ui-stack w-full max-w-sm">
           {[
             { label: '分辨率', values: ['1K', '2K', '4K'], value: imageResolution, onChange: setImageResolution },
@@ -683,7 +683,7 @@ function SelectionSection() {
               </div>
             </div>
           ))}
-          <p className="ui-hint">三组共用品牌色填充、圆角和阴影；选项自动换行，跟随外观与明暗主题。</p>
+          <p className="ui-hint">开启液体玻璃后，透镜只覆盖选中项。选项自动换行，适配深浅主题。</p>
         </div>
       </Demo>
 
@@ -724,7 +724,7 @@ function TabsSection() {
   ];
   return (
     <Section id="sg-tabs"
-      desc="下划线与计数徽标复用真实 Tabs 组件。选中项尽量居中，末项靠右；略微越过目标后回弹，滚动边界也保留弹性。支持方向键、Home/End 和系统减少动态效果。">
+      desc="计数徽标随标签显示。开启液体玻璃后，切换页签时透镜随选中项移动。选中项尽量居中，末项靠右；略微越过目标后回弹，滚动边界也保留弹性。支持方向键、Home/End 和系统减少动态效果。">
       <Demo label="带计数 · 横向滚动与弹簧回弹"
         code={'<Tabs items={items} value={value} onChange={setValue} aria-label="资产类型" /> · .ui-tabs / .ui-tabs__item / .ui-tabs__count'}>
         <div className="w-full max-w-sm">
@@ -766,7 +766,7 @@ function CardsSection() {
       desc="卡片只负责「一块内容」的容器语义：header 放标题与操作，body 放内容，footer 放行动按钮。选中态用 .is-selected，不要改背景以免和 hover 冲突。"
     >
       <Demo label="基础卡片" code=".ui-card > .ui-card__header / __title / __body / __footer">
-        <p className="ui-hint mb-2">卡片与设置页子卡片共用组件底色和组件边框；修改外观后，两种明暗主题都使用当前配色。</p>
+        <p className="ui-hint mb-2">内容卡片与设置分区随主题调整底色，避免在嵌套卡片上重复叠加高光。</p>
         <div className="ui-card" style={{ maxWidth: 360 }}>
           <div className="ui-card__header">
             <div className="min-w-0">
@@ -1287,7 +1287,8 @@ function MarkdownEditorSection() {
   </Section>;
 }
 
-function AIInputSection({ theme }: GuideSectionProps) {
+function AIInputSection() {
+  const theme = useContext(GuideThemeContext);
   return (
     <Section id="sg-ai-input" desc="节点与助手共用的输入组合：编辑区、模型入口、引用工具与发送按钮。使用固定示例数据，体验引用、模型切换与模拟请求。">
       <Demo label="AI 输入框 · 节点与助手共用" code="ChatComposerEditor(referencePresentation) / MentionPicker / ModelMenu / ui-ai-input / ui-ai-input__footer--single-row / ui-ai-input__shortcut-hint / ui-ai-input__submit / ui-ai-input__send-metal / ThinkingOrb / BorderBeam / SendShortcutMenu(anchor, value, onChange, onClose)">
@@ -1297,7 +1298,8 @@ function AIInputSection({ theme }: GuideSectionProps) {
   );
 }
 
-function ModelsSection({ theme }: GuideSectionProps) {
+function ModelsSection() {
+  const theme = useContext(GuideThemeContext);
   return (
     <Section id="sg-models" desc="厂商与模型的分层选择复用 ModelPicker；提示词栏模型胶囊在同一分区查看尺寸、徽标和长名称截断。">
       <Demo label="厂商分层模型菜单 · 节点与插件共用" code="ModelPicker(groups, value, onChange) / ModelMenu(groups, expandedGroupIds, onGroupToggle) / ui-model-menu__surface">
@@ -1364,7 +1366,8 @@ function TimelineSection() {
   );
 }
 
-function GenerationEffectsSection({ theme }: GuideSectionProps) {
+function GenerationEffectsSection() {
+  const theme = useContext(GuideThemeContext);
   return (
     <Section id="sg-generation-effects" desc="生成思考球、对话框边框流光与金属按钮，复用画布中的真实组件。">
       <StyleGuideGenerationEffects theme={theme} />
@@ -1372,7 +1375,8 @@ function GenerationEffectsSection({ theme }: GuideSectionProps) {
   );
 }
 
-function MascotSection({ theme }: GuideSectionProps) {
+function MascotSection() {
+  const theme = useContext(GuideThemeContext);
   return (
     <Section id="sg-mascot" desc="预览真实吉祥物的状态、表情与身体动作，支持循环演示和不同尺寸查看。">
       <StyleGuideMascot theme={theme} />
@@ -1380,7 +1384,8 @@ function MascotSection({ theme }: GuideSectionProps) {
   );
 }
 
-type GuideSectionProps = { theme: 'dark' | 'light' };
+type GuideTheme = 'dark' | 'light';
+const GuideThemeContext = createContext<GuideTheme>('dark');
 
 interface GuideGroup {
   id: string;
@@ -1390,7 +1395,7 @@ interface GuideGroup {
     id: string;
     title: string;
     keywords: readonly string[];
-    component: ComponentType<GuideSectionProps>;
+    component: ComponentType;
   }[];
 }
 
@@ -1411,7 +1416,7 @@ export const STYLE_GUIDE_GROUPS = [
       { id: 'sg-buttons', title: '按钮', keywords: ['ui-btn', 'ui-icon-btn', 'PopupCloseButton', '关闭', '加载', '危险操作'], component: ButtonsSection },
       { id: 'sg-inputs', title: '文本输入', keywords: ['ui-input', 'ui-textarea', 'ui-field', 'ui-hint', 'ui-error', '输入框', '校验', '禁用'], component: InputsSection },
       { id: 'sg-number-inputs', title: '数字输入', keywords: ['NumberStepper', 'ui-stepper', '步进', '微调', '拖动', '单位', '精度'], component: NumberInputsSection },
-      { id: 'sg-selects', title: '下拉选择', keywords: ['Select', 'ui-select', '分组', '选项', '字段'], component: SelectsSection },
+      { id: 'sg-selects', title: '下拉选择', keywords: ['Liquid Glass', '液态玻璃', 'Select', 'ui-select', '分组', '选项', '字段'], component: SelectsSection },
       { id: 'sg-selection', title: '选择控件', keywords: ['ui-switch', 'ui-checkbox', 'ui-radio', 'ui-slider', 'ui-segmented', 'ui-segmented--brand', '开关', '复选', '单选', '滑块', '分段', '品牌色', '分辨率', '生成质量', '生成背景'], component: SelectionSection },
       { id: 'sg-dropzones', title: '文件上传', keywords: ['FileUploadButton', 'ui-file-upload', 'ui-dropzone', '上传区', '拖放', '文件选择'], component: DropzoneSection },
     ],
@@ -1459,7 +1464,12 @@ export const STYLE_GUIDE_GROUPS = [
 type GuideSectionId = typeof STYLE_GUIDE_GROUPS[number]['sections'][number]['id'];
 const GUIDE_SECTION_TITLES = new Map<string, string>(STYLE_GUIDE_GROUPS.flatMap((group) => group.sections.map(({ id, title }) => [id, title] as const)));
 
-export const StyleGuideContent = memo(function StyleGuideContent({ theme }: GuideSectionProps) {
+export function StyleGuideContent({ theme }: { theme: GuideTheme }) {
+  return <GuideThemeContext.Provider value={theme}><GuideSections /></GuideThemeContext.Provider>;
+}
+
+// 普通样例随 CSS 变量换色；只有需要显式主题的演示订阅上下文，切换时保留各分区的输入状态。
+const GuideSections = memo(function GuideSections() {
   return (
     <>
       <header className="mb-6 rounded-lg border border-canvas-border bg-canvas-surface p-3">
@@ -1481,7 +1491,7 @@ export const StyleGuideContent = memo(function StyleGuideContent({ theme }: Guid
             <p className="m-0 mt-1 text-xs leading-relaxed text-canvas-text-secondary">{group.description}</p>
           </header>
           <div className="space-y-6">
-            {group.sections.map(({ id, component: Component }) => <Component key={id} theme={theme} />)}
+            {group.sections.map(({ id, component: Component }) => <Component key={id} />)}
           </div>
         </section>
       ))}

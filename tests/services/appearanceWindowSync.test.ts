@@ -25,6 +25,16 @@ import {
 } from '../../src/services/appearance/appearanceWindowSync';
 
 describe('UI Kit appearance synchronization', () => {
+  it('projects liquid glass without sharing a mutable preview preference with the main theme', () => {
+    const base = getBuiltinAppearanceTheme('standard-dark');
+    expect(createAppearanceUiSnapshot(base).ui.liquidGlassEnabled).toBe(false);
+    base.ui.liquidGlassEnabled = true;
+    const preview = createAppearanceUiSnapshot(base);
+    expect(preview.ui.liquidGlassEnabled).toBe(true);
+    preview.ui.liquidGlassEnabled = false;
+    expect(base.ui.liquidGlassEnabled).toBe(true);
+  });
+
   beforeEach(() => {
     driver.listeners.clear();
     driver.emitTo.mockReset();

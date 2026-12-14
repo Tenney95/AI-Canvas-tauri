@@ -1,8 +1,10 @@
 /**
  * ModelPicker — 提供模型分组与选择界面与交互。
  */
-import { useId, useLayoutEffect, useEffect, useRef, useState, useCallback, type KeyboardEvent, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useEffect, useRef, useState, useCallback, type CSSProperties, type FocusEventHandler, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
+import { AnimatePresence, usePresence } from 'framer-motion';
+import { useLiquidGlassEnabled } from '../../services/appearance/liquidGlassMode';
 import { useT } from '../../i18n';
 import { trackModelMenuPosition } from './modelMenuPosition';
 
@@ -29,6 +31,7 @@ export interface ModelPickerGroup {
 }
 
 export interface ModelMenuProps {
+  children?: ReactNode;
   groups: ModelPickerGroup[];
   value?: string;
   onChange: (value: string) => void;
@@ -55,18 +58,76 @@ function ModelBadge({ group }: { group: ModelPickerGroup }) {
 function focusModelMenuControl(menu: HTMLElement | null, control?: HTMLButtonElement) {
   if (!control) return;
   control.focus({ preventScroll: true });
-  const surface = menu?.closest<HTMLElement>('.ui-model-menu__surface, .model-dropdown');
+  const panel = menu?.closest<HTMLElement>('.ui-model-menu__surface, .model-dropdown');
+  const surface = panel?.hasAttribute('data-liquid-menu') ? panel.querySelector<HTMLElement>('.ui-model-menu') : panel;
   if (!surface) return;
   const viewport = surface.getBoundingClientRect();
   const rect = control.getBoundingClientRect();
   const scale = surface.offsetHeight > 0 ? viewport.height / surface.offsetHeight : 1;
   if (scale <= 0) return;
-  if (rect.top < viewport.top) surface.scrollTop += (rect.top - viewport.top) / scale;
+  // A pinned group header covers the first row when navigating upwards.
+  const header = control.closest('.ui-model-menu__items')?.previousElementSibling;
+  const top = viewport.top + (header?.getBoundingClientRect().height ?? 0);
+  if (rect.top < top) surface.scrollTop += (rect.top - top) / scale;
   else if (rect.bottom > viewport.bottom) surface.scrollTop += (rect.bottom - viewport.bottom) / scale;
 }
 
+interface ModelMenuPortalProps {
+  id: string;
+  open: boolean;
+  panelRef: RefObject<HTMLDivElement | null>;
+  children: ReactNode;
+  onBlur?: FocusEventHandler<HTMLDivElement>;
+}
+
+/** Only the last rendered menu stays for the glass exit. The caller closes
+ * immediately, releasing focus, outside listeners and workflow probes. */
+function ModelMenuSurface({ id, panelRef, children, onBlur }: Omit<ModelMenuPortalProps, 'open'>) {
+  const [present, remove] = usePresence();
+  const glass = useLiquidGlassEnabled();
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    // A rapid reopen can reuse the exiting tree without remounting ModelMenu.
+    if (!present || !panel || panel.contains(document.activeElement)) return;
+    const selected = panel.querySelector<HTMLButtonElement>('[aria-checked="true"]:not(:disabled)')
+      ?? panel.querySelector<HTMLButtonElement>('[data-model-menu-control]:not(:disabled)');
+    focusModelMenuControl(panel, selected ?? undefined);
+  }, [panelRef, present]);
+
+  useEffect(() => {
+    if (present) return;
+    const panel = panelRef.current;
+    if (!glass || !panel?.matches('[data-glass-popup]:not([data-glass-off])')) {
+      remove?.();
+      return;
+    }
+    // Same fallback as Select if the renderer disappears during the exit.
+    const timeout = window.setTimeout(() => remove?.(), 360);
+    return () => window.clearTimeout(timeout);
+  }, [glass, panelRef, present, remove]);
+
+  return createPortal(
+    <div id={id} ref={panelRef} className="ui-model-menu__surface nowheel nodrag nopan"
+      data-ui-select-portal={present ? '' : undefined}
+      data-liquid-menu={glass ? '' : undefined}
+      data-glass-skip={glass ? '' : undefined}
+      data-open={glass && present ? '' : undefined}
+      data-ending-style={glass && !present ? '' : undefined}
+      inert={!present} onBlur={present ? onBlur : undefined}
+      onAnimationEnd={event => {
+        if (!present && event.animationName === 'glass-hold') remove?.();
+      }}>
+      {children}
+    </div>, document.body,
+  );
+}
+
+export function ModelMenuPortal({ open, ...props }: ModelMenuPortalProps) {
+  return <AnimatePresence>{open && <ModelMenuSurface key={props.id} {...props} />}</AnimatePresence>;
+}
+
 /** 公共菜单不读取配置、凭据或默认偏好；折叠与选择均由调用方控制。 */
-export function ModelMenu({ groups, value, onChange, expandedGroupIds, onGroupToggle,
+export function ModelMenu({ children, groups, value, onChange, expandedGroupIds, onGroupToggle,
   emptyText, emptyAction, onClose }: ModelMenuProps) {
   const t = useT();
   const menuRef = useRef<HTMLDivElement>(null);
@@ -139,8 +200,13 @@ export function ModelMenu({ groups, value, onChange, expandedGroupIds, onGroupTo
     }
   };
 
+  // Queue each group and its list once. The popup times its exit from
+  // the number of animated units, which must not grow with every model.
+  let itemIndex = children ? 1 : 0;
+  const itemStyle = () => ({ '--glass-i': Math.min(itemIndex++, 6) } as CSSProperties);
   return <div ref={menuRef} className="ui-model-menu" role="menu" aria-label={t('模型与工作流')} tabIndex={-1}
-    data-ui-select-portal="" onKeyDown={handleKeyDown}>
+    onKeyDown={handleKeyDown}>
+    {children}
     {visibleGroups.length === 0 ? <>
       <p className="ui-model-menu__empty" role="status">{emptyText ?? t('暂无可用模型')}</p>
       {emptyAction && <button type="button" role="menuitem" tabIndex={-1} data-model-menu-control=""
@@ -154,7 +220,8 @@ export function ModelMenu({ groups, value, onChange, expandedGroupIds, onGroupTo
         const itemsId = `${headerId}-items`;
         return <section key={group.id} className={`ui-model-menu__group model-group${group.items.some((item) => item.value === value) ? ' has-active' : ''} ${group.className ?? ''}`}>
           <button type="button" id={headerId} className={`ui-model-menu__header model-group-header${group.disabled ? ' disabled' : ''}`}
-            role="menuitem" tabIndex={-1} disabled={group.disabled} aria-expanded={expanded} aria-controls={expanded ? itemsId : undefined}
+            role="menuitem" tabIndex={-1} disabled={group.disabled} data-disabled={group.disabled ? '' : undefined}
+            style={itemStyle()} aria-expanded={expanded} aria-controls={expanded ? itemsId : undefined}
             title={group.disabledReason || group.label} data-model-menu-control="" data-model-menu-group={group.id}
             onClick={(event) => { event.stopPropagation(); if (!group.disabled) onGroupToggle(group.id); }}>
             <ModelBadge group={group} />
@@ -166,10 +233,11 @@ export function ModelMenu({ groups, value, onChange, expandedGroupIds, onGroupTo
               <rect x="3" y="11" width="18" height="11" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" />
             </svg> : <Chevron collapsed={!expanded} />}
           </button>
-          {expanded && <div id={itemsId} role="group" aria-labelledby={headerId} className="ui-model-menu__items model-group-items model-group-items-models">
+          {expanded && <div id={itemsId} role="group" data-glass-item="" style={itemStyle()} aria-labelledby={headerId} className="ui-model-menu__items model-group-items model-group-items-models">
             {group.items.map((item) => <button key={item.value} type="button"
               className={`ui-model-menu__item model-item model-item-model${item.value === value ? ' active' : ''}${item.disabled ? ' disabled' : ''}`}
-              role="menuitemradio" aria-checked={item.value === value} tabIndex={-1} disabled={item.disabled}
+              role="menuitemradio" data-glass-pick="" data-disabled={item.disabled ? '' : undefined}
+              aria-checked={item.value === value} tabIndex={-1} disabled={item.disabled}
               title={item.title || item.description || item.label} data-model-menu-control="" data-model-menu-owner={group.id}
               onClick={(event) => { event.stopPropagation(); if (!item.disabled && !group.disabled) onChange(item.value); }}>
               {item.icon}
@@ -262,7 +330,7 @@ export default function ModelPicker({ groups, value, onChange, placeholder: cust
     {name && <input type="hidden" name={name} value={value ?? ''} disabled={disabled} />}
     <button ref={triggerRef} type="button" className="ui-select__control ui-select__trigger ui-model-picker__trigger"
       disabled={disabled} title={current?.label || placeholder} aria-label={ariaLabel || placeholder}
-      aria-haspopup="menu" aria-expanded={expanded} aria-controls={expanded ? menuId : undefined}
+      data-liquid-select={menuId} data-glass-fill="" aria-haspopup="menu" aria-expanded={expanded} aria-controls={expanded ? menuId : undefined}
       onClick={(event) => { event.stopPropagation(); setOpen((state) => !state); }}
       onKeyDown={(event) => {
         if (event.key === 'Escape' && !expanded) return;
@@ -274,25 +342,17 @@ export default function ModelPicker({ groups, value, onChange, placeholder: cust
       <span className={`ui-model-picker__label${current ? '' : ' is-placeholder'}`}>{current?.label || placeholder}</span>
       <Chevron collapsed={!expanded} />
     </button>
-    {expanded && createPortal(<div id={menuId} ref={portalRef} className="ui-model-menu__surface nowheel nodrag nopan" data-ui-select-portal="">
-      {clearLabel && <button type="button" className="ui-model-picker__clear ui-menu__item" tabIndex={-1} data-model-menu-control=""
-        onKeyDown={(event) => {
-          event.stopPropagation();
-          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-          if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-            event.preventDefault();
-            const controls = Array.from(portalRef.current?.querySelectorAll<HTMLButtonElement>('[data-model-menu-control]:not(:disabled)') ?? []);
-            const next = event.key === 'Home' ? controls[0] : event.key === 'ArrowDown' ? controls[1] : controls[controls.length - 1];
-            focusModelMenuControl(portalRef.current, next);
-          }
-        }} onClick={(event) => { event.stopPropagation(); close(true); onChange(''); }}>{clearLabel}</button>}
+    <ModelMenuPortal id={menuId} open={expanded} panelRef={portalRef}>
       <ModelMenu groups={groups} value={value} expandedGroupIds={[...expandedGroupIds]} emptyText={emptyText}
         onChange={(next) => { close(true); onChange(next); }} onClose={() => close(true)}
         onGroupToggle={(id) => setExpandedGroupIds((current) => {
           const next = new Set(current);
           if (next.has(id)) next.delete(id); else next.add(id);
           return next;
-        })} />
-    </div>, document.body)}
+        })}>
+        {clearLabel && <button type="button" className="ui-model-picker__clear ui-menu__item" role="menuitem" tabIndex={-1} data-model-menu-control=""
+          onClick={(event) => { event.stopPropagation(); close(true); onChange(''); }}>{clearLabel}</button>}
+      </ModelMenu>
+    </ModelMenuPortal>
   </div>;
 }

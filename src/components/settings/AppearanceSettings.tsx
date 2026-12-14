@@ -6,7 +6,8 @@ import { Icon } from '@iconify/react';
 import { useAppStore } from '../../store/useAppStore';
 import type { AppearanceCanvasPanelId, AppearanceTheme } from '../../types';
 import { getBuiltinAppearanceTheme, normalizeAppearanceTheme } from '../../services/appearance/appearanceDefaults';
-import { installSystemAppearanceListener, resolveAppearanceMode, resolveAppearancePanelBackground, resolveAppearanceTheme, setAppearancePanelLinked, updateAppearancePanelBackground } from '../../services/appearance/appearanceRuntime';
+import { applyAppearanceTheme, installSystemAppearanceListener, resolveAppearanceMode, resolveAppearancePanelBackground, resolveAppearanceTheme, setAppearancePanelLinked, updateAppearancePanelBackground } from '../../services/appearance/appearanceRuntime';
+import { sweepTheme } from '../../services/appearance/themeSweep';
 import { exportAppearanceTheme, importAppearanceTheme } from '../../services/appearance/appearanceThemeService';
 import { saveBinaryToLocalFile } from '../../services/fileService';
 import { isTauriEnv, sanitizeFileName } from '../../services/fs/core';
@@ -14,6 +15,7 @@ import { registerSettingsProducer } from '../../services/configPersistenceQueue'
 import AnimatedButton from '../shared/AnimatedButton';
 import ModalOverlay from '../shared/ModalOverlay';
 import Select from '../shared/Select';
+import GlassCounter from '../shared/GlassCounter';
 import NumberStepper from '../shared/NumberStepper';
 import CanvasImageBackground from '../backgrounds/CanvasImageBackground';
 import AppearanceLayoutPreview, { type AppearanceLayoutTarget } from './AppearanceLayoutPreview';
@@ -259,25 +261,36 @@ export default function AppearanceSettings() {
 
   const resolved = resolveAppearanceTheme(active);
 
-  const selectPreset = async (theme: AppearanceTheme) => {
-    if (!beginPresetOperation('activate')) return;
+  const selectPreset = async (theme: AppearanceTheme): Promise<boolean> => {
+    if (!beginPresetOperation('activate')) return false;
     try {
       await flushDraft();
       await activate(theme);
       draftRef.current = null;
       setDraft(null);
       setAutoSaveStatus('saved');
+      return true;
     } catch (error) {
       showToast(error instanceof Error ? error.message : t('外观切换失败'), 'error');
+      return false;
     } finally {
       endPresetOperation();
     }
   };
 
-  const updateMode = async (mode: AppearanceTheme['mode']) => {
+  const updateMode = async (mode: AppearanceTheme['mode'], control?: Element | null) => {
     const resolvedMode = resolveAppearanceMode(mode);
     const base = getBuiltinAppearanceTheme(`standard-${resolvedMode}`);
-    await selectPreset({ ...base, mode });
+    const next = { ...base, mode, ui: { ...base.ui, liquidGlassEnabled: active.ui.liquidGlassEnabled } };
+    const previous = active;
+    // 扫光在视图过渡内先换本窗口外观供新画面截取，持久化随后完成；失败时退回原外观。
+    const swept = sweepTheme(control, resolvedMode, () => {
+      applyAppearanceTheme(next);
+      void selectPreset(next).then((ok) => {
+        if (!ok) applyAppearanceTheme(previous);
+      });
+    });
+    if (!swept) await selectPreset(next);
   };
 
   const importTheme = async (file: File) => {
@@ -915,7 +928,7 @@ export default function AppearanceSettings() {
           {/* 1. 深色 */}
           <button
             type="button"
-            onClick={() => void updateMode('dark')}
+            onClick={(event) => void updateMode('dark', event.currentTarget)}
             aria-pressed={active.mode === 'dark'}
             className="settings-mode-btn flex items-center justify-center gap-2 rounded-xl px-2 py-2.5 text-xs font-semibold"
           >
@@ -928,7 +941,7 @@ export default function AppearanceSettings() {
           {/* 2. 浅色 */}
           <button
             type="button"
-            onClick={() => void updateMode('light')}
+            onClick={(event) => void updateMode('light', event.currentTarget)}
             aria-pressed={active.mode === 'light'}
             className="settings-mode-btn flex items-center justify-center gap-2 rounded-xl px-2 py-2.5 text-xs font-semibold"
           >
@@ -941,7 +954,7 @@ export default function AppearanceSettings() {
           {/* 3. 跟随系统 */}
           <button
             type="button"
-            onClick={() => void updateMode('system')}
+            onClick={(event) => void updateMode('system', event.currentTarget)}
             aria-pressed={active.mode === 'system'}
             className="settings-mode-btn flex items-center justify-center gap-2 rounded-xl px-2 py-2.5 text-xs font-semibold"
           >
@@ -950,6 +963,23 @@ export default function AppearanceSettings() {
             </svg>
             <span>{t('跟随系统')}</span>
           </button>
+        </div>
+        <div className="ui-row ui-row--between mt-3">
+          <div>
+            <div className="text-xs font-semibold text-canvas-text">{t('液体玻璃效果')}</div>
+            <p className="ui-hint">{t('为按钮、卡片和下拉菜单等控件启用 Liquid Glass 样式。')}</p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            className="ui-switch"
+            aria-label={t('液体玻璃效果')}
+            aria-checked={active.ui.liquidGlassEnabled}
+            onClick={() => update(theme => ({
+              ...theme,
+              ui: { ...theme.ui, liquidGlassEnabled: !theme.ui.liquidGlassEnabled },
+            }))}
+          />
         </div>
       </SectionCard>
       {/* END: ThemeModeSegmentedControl */}
@@ -1316,7 +1346,7 @@ export default function AppearanceSettings() {
                       className="w-24 accent-brand cursor-pointer"
                     />
                     <span className="text-xs text-canvas-text font-mono w-9 text-right">
-                      {Math.round(active.handle.opacity * 100)}%
+                      <GlassCounter value={Math.round(active.handle.opacity * 100)} />%
                     </span>
                   </div>
                 </div>

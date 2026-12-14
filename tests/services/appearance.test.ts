@@ -18,7 +18,135 @@ const SVG_BACKGROUND_IMAGE = {
   imageDataUrl: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPSIxIiBoZWlnaHQ9IjEiIGZpbGw9InJlZCIvPjwvc3ZnPg==',
 };
 
+function mountThemeRoot() {
+  const values = new Map<string, string>();
+  const dataset: Record<string, string> = {};
+  const root = {
+    dataset,
+    setAttribute: vi.fn((name: string, value: string) => {
+      if (name === 'data-theme') dataset.theme = value;
+      if (name === 'data-appearance-id') dataset.appearanceId = value;
+    }),
+    style: {
+      getPropertyValue: (name: string) => values.get(name) ?? '',
+      setProperty: vi.fn((name: string, value: string) => values.set(name, value)),
+      removeProperty: (name: string) => values.delete(name),
+    },
+  };
+  const getAnimations = vi.fn<() => unknown[]>(() => []);
+  vi.stubGlobal('document', { documentElement: root, timeline: { currentTime: 20 }, getAnimations });
+  return { root, values, getAnimations };
+}
+
+const glassPreset = (mode: 'dark' | 'light', enabled = true) => normalizeAppearanceTheme({
+  id: `standard-${mode}`, mode, ui: { liquidGlassEnabled: enabled },
+});
+
+describe('appearance theme changes', () => {
+  it('only writes changed inline tokens, including custom edits and externally reset values', () => {
+    const { root, values } = mountThemeRoot();
+    const theme = glassPreset('dark');
+    applyAppearanceTheme(theme);
+    const opacity = values.get('--appearance-glass-opacity');
+    expect(opacity).toBe(String(theme.ui.glassOpacity));
+    root.style.setProperty.mockClear();
+    root.setAttribute.mockClear();
+    Object.freeze(root.dataset); // 再次应用同一主题不应触发监听根属性的玻璃引擎。
+    applyAppearanceTheme(theme);
+    expect(root.style.setProperty).not.toHaveBeenCalled();
+    expect(root.setAttribute).not.toHaveBeenCalled();
+
+    values.delete('--appearance-glass-opacity');
+    applyAppearanceTheme({ ...theme, ui: { ...theme.ui, background: '#125724' } });
+    expect(values.get('--theme-bg')).toBe('#125724');
+    expect(values.get('--appearance-glass-opacity')).toBe(opacity);
+    expect(root.style.setProperty).not.toHaveBeenCalledWith('--brand', expect.anything());
+  });
+
+  it('settles only new color transitions once after layout, coalesces quick switches and cancels when disabled', () => {
+    const { root, getAnimations } = mountThemeRoot();
+    const frames: (() => void)[] = [];
+    const disconnect = vi.fn();
+    const observe = vi.fn();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { frames.push(callback); }
+      observe = observe;
+      disconnect = disconnect;
+    });
+    class Transition {
+      transitionProperty: string;
+      startTime = 20;
+      finish = vi.fn();
+      constructor(property: string) { this.transitionProperty = property; }
+    }
+    vi.stubGlobal('CSSTransition', Transition);
+    const colors = ['color', 'background-color', 'border-top-color', 'box-shadow', 'fill', 'stroke'].map(name => new Transition(name));
+    // Reading timing after finish() can flush styles once per transition.
+    Object.defineProperty(colors.at(-1), 'startTime', { get: () => {
+      expect(colors[0].finish).not.toHaveBeenCalled();
+      return 20;
+    } });
+    const others = [
+      new Transition('transform'), new Transition('opacity'),
+      Object.assign(new Transition('color'), { startTime: 10 }),
+      Object.assign(new Transition('color'), { playState: 'paused' }),
+      { transitionProperty: 'color', finish: vi.fn() },
+    ];
+    getAnimations.mockReturnValue([...colors, ...others]);
+
+    applyAppearanceTheme(glassPreset('dark'));
+    applyAppearanceTheme(glassPreset('dark'));
+    expect(observe).not.toHaveBeenCalled();
+    applyAppearanceTheme(glassPreset('light'));
+    applyAppearanceTheme(glassPreset('dark'));
+    expect(observe).toHaveBeenCalledExactlyOnceWith(root);
+    expect(getAnimations).not.toHaveBeenCalled();
+    frames[0]();
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    for (const item of colors) expect(item.finish).toHaveBeenCalledTimes(1);
+    for (const item of others) expect(item.finish).not.toHaveBeenCalled();
+
+    applyAppearanceTheme(glassPreset('light'));
+    applyAppearanceTheme(glassPreset('light', false));
+    expect(disconnect).toHaveBeenCalledTimes(2);
+    frames[1]();
+    applyAppearanceTheme(glassPreset('dark', false));
+    expect(observe).toHaveBeenCalledTimes(2);
+    expect(getAnimations).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies themes without animation APIs and safely skips server rendering', () => {
+    vi.stubGlobal('document', undefined);
+    applyAppearanceTheme(glassPreset('light'));
+    vi.stubGlobal('document', { documentElement: null });
+    applyAppearanceTheme(glassPreset('dark'));
+    const { root, getAnimations } = mountThemeRoot();
+    vi.stubGlobal('ResizeObserver', undefined);
+    applyAppearanceTheme(glassPreset('dark'));
+    applyAppearanceTheme(glassPreset('light'));
+    expect(root.dataset.theme).toBe('light');
+    expect(getAnimations).not.toHaveBeenCalled();
+  });
+});
+
 describe('appearance themes', () => {
+  it('only opts into liquid glass with an explicit boolean and keeps it through system theme changes', () => {
+    for (const preset of createBuiltinAppearanceThemes()) expect(preset.ui.liquidGlassEnabled).toBe(false);
+    for (const value of [undefined, null, false, 1, 'true', 'false', {}, []]) {
+      expect(normalizeAppearanceTheme({ ui: { liquidGlassEnabled: value } }).ui.liquidGlassEnabled).toBe(false);
+    }
+    const root = { dataset: {}, setAttribute: vi.fn(), style: { setProperty: vi.fn(), removeProperty: vi.fn() } } as unknown as HTMLElement;
+    vi.stubGlobal('document', { documentElement: root });
+    vi.stubGlobal('window', { matchMedia: () => ({ matches: true }) });
+    const theme = normalizeAppearanceTheme({ id: 'standard-dark', mode: 'system', ui: { liquidGlassEnabled: true } });
+    const restored = normalizeAppearanceTheme(JSON.parse(JSON.stringify(theme)));
+    expect(resolveAppearanceTheme(restored).ui.liquidGlassEnabled).toBe(true);
+    applyAppearanceTheme(restored);
+    expect(root.dataset.liquidGlass).toBe('on');
+    applyAppearanceTheme(normalizeAppearanceTheme({ mode: 'light' }));
+    expect(root.dataset.liquidGlass).toBe('off');
+  });
+
   it('keeps only valid window frame overrides, independently of panel glass settings', () => {
     const normalize = (windowFrame: unknown) => normalizeAppearanceTheme({ ui: { windowFrame } }).ui.windowFrame;
     for (const value of [null, false, [], {}, { blur: NaN, width: Infinity, radius: null, opacity: '0.5' }]) {

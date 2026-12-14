@@ -14,11 +14,11 @@
   width: max-content;
   max-width: min(360px, calc(100vw - 16px));
   padding: 4px 10px;
-  border: 1px solid var(--theme-border, #2a2a3a);
+  border: 1px solid var(--theme-border);
   border-radius: 6px;
-  background: var(--theme-surface, #14141c);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-  color: var(--theme-text, #e8e8ed);
+  background: var(--theme-surface);
+  box-shadow: var(--glass-shadow-floating);
+  color: var(--theme-text);
   font-size: 12px;
   line-height: 1.5;
   white-space: pre-line;
@@ -26,13 +26,39 @@
   pointer-events: none;
   opacity: 0;
   visibility: hidden;
-  transition: opacity 0.15s ease, visibility 0s linear 0.15s;
+  translate: 0 3px;
+  transition:
+    opacity var(--dur-instant) var(--ease-out-quart),
+    translate var(--dur-instant) var(--ease-out-quart),
+    visibility 0s linear var(--dur-instant);
 }
+
+.app-tooltip[data-position='bottom'] { translate: 0 -3px; }
+.app-tooltip[data-position='left'] { translate: 3px 0; }
+.app-tooltip[data-position='right'] { translate: -3px 0; }
 
 .app-tooltip[data-open="true"] {
   opacity: 1;
   visibility: visible;
-  transition-delay: 0s;
+  translate: 0 0;
+  transition:
+    opacity var(--dur-fast) var(--ease-out-expo),
+    translate var(--dur-fast) var(--ease-out-expo),
+    visibility 0s linear 0s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-tooltip,
+  .app-tooltip[data-open="true"] {
+    translate: 0 0;
+    transition: none;
+  }
+}
+
+html[data-appearance-motion='reduced'] .app-tooltip,
+html[data-appearance-motion='reduced'] .app-tooltip[data-open="true"] {
+  translate: 0 0;
+  transition: none;
 }
 
 .app-tooltip[data-structured="true"] {

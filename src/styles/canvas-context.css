@@ -15,12 +15,17 @@
   border-radius: 10px;
   box-shadow: var(--glass-shadow-menu);
   transform-origin: top left;
-  animation: ctxFadeIn var(--dur-normal) var(--ease-spring);
 }
 
 @keyframes ctxFadeIn {
-  from { opacity: 0; transform: scale(0.9) translateY(-4px); }
+  from { opacity: 0; transform: scale(0.96) translateY(-4px); }
   to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'])) .canvas-ctx-menu {
+    animation: ctxFadeIn var(--dur-fast) var(--ease-out-expo);
+  }
 }
 
 /* Scoped under canvas-ctx-menu to avoid collision with sidebar.css .menu-row */
@@ -49,8 +54,13 @@
 
 .canvas-ctx-menu .menu-row:active {
   background: var(--brand-alpha-15);
-  transform: scale(0.98);
-  transition: transform 60ms var(--ease-out-quart);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'])) .canvas-ctx-menu .menu-row:active:not(.disabled) {
+    transform: scale(0.985);
+    transition: transform var(--dur-instant) var(--ease-out-quart);
+  }
 }
 
 .canvas-ctx-menu .menu-row.disabled {
@@ -100,8 +110,10 @@
 }
 
 /* Submenu positioning */
-.canvas-ctx-menu .submenu {
-  animation: ctxFadeIn var(--dur-fast) var(--ease-out-expo);
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'])) .canvas-ctx-menu .submenu {
+    animation: ctxFadeIn var(--dur-fast) var(--ease-out-expo);
+  }
 }
 
 /* Submenu hover highlight on parent */

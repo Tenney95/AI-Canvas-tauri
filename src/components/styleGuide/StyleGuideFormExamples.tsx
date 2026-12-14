@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import Select from '../shared/Select';
 import NumberStepper from '../shared/NumberStepper';
+import GlassCounter from '../shared/GlassCounter';
 
 const CONTROL_SIZES = [
   { size: 'sm', label: '紧凑', height: 26, input: 'ui-input--sm', button: 'ui-btn--sm' },
@@ -131,7 +132,7 @@ export function NumberStepperDemo() {
             className="flex items-center justify-center bg-gradient-to-tr from-brand to-indigo-500 font-mono text-xs font-bold text-white shadow-md"
             style={{ width: clampedSize, height: clampedSize, borderRadius: dynamicRadius }}
           >
-            {val}
+            <GlassCounter value={val} />
           </div>
           <span className="mt-2.5 font-mono text-[11px] text-canvas-text-muted">
             实时尺寸渲染: <strong className="text-canvas-text">{val} × {val} px</strong>
@@ -227,7 +228,7 @@ export function NumberStepperDemo() {
         <div className="ui-row mt-2">
           <NumberStepper id="sg-number-draft" value={draftValue} onChange={setDraftValue}
             min={-10} max={10} step={0.5} precision={1} />
-          <output className="text-xs tabular-nums text-canvas-text-secondary">已提交值：{draftValue.toFixed(1)}</output>
+          <output className="text-xs tabular-nums text-canvas-text-secondary">已提交值：<GlassCounter value={draftValue} text={draftValue.toFixed(1)} /></output>
         </div>
         <p className="ui-hint mt-2">支持负数与小数；编辑时可暂留空值或负号，Enter 或失焦提交并限制在 −10～10，Esc 放弃草稿。可键入 −2.5、99 或无效文本比较结果。</p>
       </div>
@@ -285,7 +286,7 @@ export function NumberStepperDemo() {
   );
 }
 
-/** 自定义 select：触发器和展开面板与 .ui-menu 完全一致，同时保留隐藏原生 <select> */
+/** 两种外观的下拉菜单宽度与原生表单示例 */
 export function CustomSelectDemo() {
   const [value, setValue] = useState('flux');
   const [runtime, setRuntime] = useState('blender');
@@ -310,7 +311,7 @@ export function CustomSelectDemo() {
           { value: 'blender', label: 'Blender' },
           { value: 'extended', label: '带摄影机与灯光配置的导演台' },
         ]} />
-      <p className="ui-hint">菜单按内容宽度展开，宽于或窄于按钮均可，最长不超过屏幕。</p>
+      <p className="ui-hint">菜单默认按内容展开。开启液体玻璃后对齐按钮宽度，窄按钮仍可展开长选项。</p>
     </div>
   );
 }

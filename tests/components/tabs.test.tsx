@@ -17,7 +17,7 @@ interface Animation {
 const driver = vi.hoisted(() => ({
   refs: [] as Array<{ current: unknown }>, refIndex: 0,
   effects: [] as Array<{ deps: readonly unknown[]; cleanup?: () => void }>, effectIndex: 0,
-  pending: [] as Array<() => void>, reduceMotion: false,
+  pending: [] as Array<() => void>, reduceMotion: false, glass: false,
   animate: vi.fn(), animations: [] as Animation[],
 }));
 vi.mock('react', async () => ({
@@ -37,6 +37,7 @@ vi.mock('react', async () => ({
     });
   },
 }));
+vi.mock('../../src/services/appearance/liquidGlassMode', () => ({ useLiquidGlassEnabled: () => driver.glass }));
 vi.mock('framer-motion', () => ({
   animate: driver.animate, motion: { button: 'button' }, useReducedMotion: () => driver.reduceMotion,
 }));
@@ -88,6 +89,7 @@ function unmount() { driver.effects.splice(0).forEach((effect) => effect.cleanup
 
 beforeEach(() => {
   driver.refs = []; driver.effects = []; driver.pending = []; driver.animations = [];
+  driver.glass = false;
   driver.reduceMotion = false;
   onChange.mockReset();
   driver.animate.mockReset().mockImplementation((from: number, to: number, options: Animation['options']) => {
@@ -129,6 +131,20 @@ describe('公用 Tabs', () => {
     expect(onChange).not.toHaveBeenCalled();
     (tabs()[4].props.onClick as () => void)();
     expect(onChange).toHaveBeenCalledExactlyOnceWith('nodes');
+  });
+
+  it('玻璃模式下计数跟随数据更新，禁用项和减少动态效果时沿用纯文本', () => {
+    driver.glass = true;
+    const count = (index: number) => all(tabs()[index]).find((element) => element.props.className === 'ui-tabs__count')?.props.children;
+    const updated = items.map((item, index) => index < 2 ? { ...item, count: index + 1 } : item);
+    render();
+    expect(count(0)).toMatchObject({ props: { value: 0 } });
+    render({ items: updated });
+    expect(count(0)).toMatchObject({ props: { value: 1 } });
+    expect(count(1)).toBe(2);
+    driver.reduceMotion = true;
+    render({ items: updated });
+    expect(count(0)).toBe(1);
   });
 
   it('方向键跳过禁用项、循环导航，Home/End 定位两端并阻止祖先处理', () => {

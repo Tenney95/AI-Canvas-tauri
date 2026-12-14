@@ -104,6 +104,7 @@ export default function ProviderBadge({
   return (
     <span
       role="img"
+      data-liquid-metal={appearance === 'metal' ? 'provider' : undefined}
       aria-label={name}
       title={name}
       className={`inline-flex shrink-0 select-none items-center justify-center font-semibold leading-none tracking-wide ${SIZES[size]} ${tone}`}

@@ -751,6 +751,8 @@ export interface AppearanceUiTokens {
   info: string;
   radius: number;
   shadowOpacity: number;
+  /** 仅显式开启时使用 Liquid Glass 控件，不影响面板和窗口外框。 */
+  liquidGlassEnabled: boolean;
   glassOpacity: number;
   glassBlur: number;
   /** 只存手动设置的字段，其余沿用当前明暗模式的外框默认值。 */

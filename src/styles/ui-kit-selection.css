@@ -9,13 +9,18 @@
   height: 20px;
   flex: none;
   padding: 0;
-  border: 1px solid var(--white-alpha-08);
+  border: 1px solid color-mix(in srgb, var(--theme-text) 14%, var(--theme-border));
   border-radius: 999px;
-  background: var(--white-alpha-08);
+  background: color-mix(in srgb, var(--theme-text) 14%, var(--theme-card));
   cursor: var(--cursor-pointer, pointer);
   transition:
-    background var(--transition-base),
-    border-color var(--transition-base);
+    background-color var(--transition-base),
+    border-color var(--transition-base),
+    box-shadow var(--transition-base);
+}
+:where(html:not([data-liquid-glass='on'])) .ui-switch:where(:hover:not(:disabled):not([aria-checked='true']):not(.is-on)) {
+  background: color-mix(in srgb, var(--theme-text) 20%, var(--theme-card));
+  border-color: color-mix(in srgb, var(--theme-text) 20%, var(--theme-border));
 }
 .ui-switch::after {
   content: '';
@@ -23,19 +28,31 @@
   left: 2px;
   width: 14px;
   height: 14px;
-  border-radius: 50%;
-  background: var(--theme-text-secondary);
-  transition: transform var(--transition-smooth), background var(--transition-base);
+  border-radius: 999px;
+  background: var(--theme-text);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--black-alpha-40) 45%, transparent);
+  transition:
+    transform var(--transition-smooth),
+    width var(--dur-fast) var(--ease-out-expo),
+    background-color var(--transition-base),
+    box-shadow var(--transition-base);
+}
+:where([data-theme='light']) .ui-switch::after {
+  background: var(--theme-surface);
 }
 .ui-switch[aria-checked='true'],
 .ui-switch.is-on {
-  background: var(--brand-alpha-25);
-  border-color: color-mix(in srgb, var(--brand) 45%, transparent);
+  background: var(--ui-brand-fill);
+  border-color: color-mix(in srgb, var(--ui-brand-fill) 82%, var(--theme-text));
+}
+:where(html:not([data-liquid-glass='on'])) .ui-switch:is([aria-checked='true'], .is-on):where(:hover:not(:disabled)) {
+  background: var(--brand-hover);
+  border-color: var(--brand-hover);
 }
 .ui-switch[aria-checked='true']::after,
 .ui-switch.is-on::after {
   transform: translateX(14px);
-  background: var(--brand-light);
+  background: var(--brand-contrast);
 }
 .ui-switch:focus-visible {
   outline: none;
@@ -73,9 +90,13 @@
   width: 15px;
   height: 15px;
   flex: none;
-  border: 1px solid var(--border-secondary);
-  background: var(--white-alpha-04);
-  transition: background var(--transition-base), border-color var(--transition-base), box-shadow var(--transition-base);
+  border: 1px solid color-mix(in srgb, var(--theme-text) 24%, var(--border-secondary));
+  background: var(--theme-input-bg);
+  transition:
+    background-color var(--transition-base),
+    border-color var(--transition-base),
+    box-shadow var(--transition-smooth),
+    transform var(--dur-instant) var(--ease-out-expo);
 }
 .ui-checkbox + label::before { border-radius: 4px; }
 .ui-radio + label::before { border-radius: 50%; }
@@ -120,6 +141,36 @@
   opacity: 0.45;
   cursor: var(--cursor-not-allowed, not-allowed);
 }
+@keyframes ui-check-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-60%) rotate(45deg) scale(0.55);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(-60%) rotate(45deg) scale(1);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced'])) {
+    & .ui-switch:active:not(:disabled)::after,
+    & button[role='switch']:active:not(:disabled) .ui-switch::after {
+      width: 17px;
+    }
+    & .ui-switch:is([aria-checked='true'], .is-on):active:not(:disabled)::after,
+    & button[role='switch']:active:not(:disabled) .ui-switch.is-on::after {
+      width: 17px;
+      transform: translateX(11px);
+    }
+    & .ui-checkbox:not(:disabled) + label:active::before,
+    & .ui-radio:not(:disabled) + label:active::before {
+      transform: scale(0.92);
+    }
+    & .ui-checkbox:checked + label::after {
+      animation: ui-check-pop var(--dur-fast) var(--ease-out-expo);
+    }
+  }
+}
 
 /* 滑块视觉由 range-controls.css 统一维护，此处仅保留容器宽度基线。 */
 .ui-slider {
@@ -144,6 +195,7 @@
   min-width: 100%;
 }
 .ui-tabs__item {
+  position: relative;
   display: flex;
   flex-shrink: 0;
   align-items: center;
@@ -160,10 +212,47 @@
   cursor: var(--cursor-pointer, pointer);
   transition: color var(--transition-base), border-color var(--transition-base);
 }
+:where(html:not([data-liquid-glass='on'])) .ui-tabs__item::before {
+  content: '';
+  position: absolute;
+  inset-inline: 10px;
+  bottom: -2px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--brand-light);
+  opacity: 0;
+  transform: scaleX(0.4);
+  transition: transform var(--transition-smooth), opacity var(--transition-base);
+  pointer-events: none;
+}
 .ui-tabs__item:hover:not(:disabled) { color: var(--theme-text); }
 .ui-tabs__item.is-active {
   color: var(--theme-text);
-  border-bottom-color: var(--brand-light);
+}
+:where(html:not([data-liquid-glass='on'])) .ui-tabs__item.is-active::before {
+  opacity: 1;
+  transform: scaleX(1);
+}
+@property --ui-tabs-fade-start { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --ui-tabs-fade-end { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@keyframes ui-tabs-edge-fade {
+  0% { --ui-tabs-fade-start: 0px; --ui-tabs-fade-end: 24px; }
+  8% { --ui-tabs-fade-start: 24px; }
+  92% { --ui-tabs-fade-end: 24px; }
+  100% { --ui-tabs-fade-start: 24px; --ui-tabs-fade-end: 0px; }
+}
+@supports (animation-timeline: scroll()) {
+  .ui-tabs {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      var(--theme-text) var(--ui-tabs-fade-start),
+      var(--theme-text) calc(100% - var(--ui-tabs-fade-end)),
+      transparent
+    );
+    animation: ui-tabs-edge-fade linear both;
+    animation-timeline: scroll(self inline);
+  }
 }
 .ui-tabs__item:focus-visible {
   outline: 2px solid var(--border-focus);
@@ -217,7 +306,16 @@
   font-weight: 500;
   line-height: 1;
   cursor: var(--cursor-pointer, pointer);
-  transition: background var(--transition-base), color var(--transition-base);
+  transition:
+    background-color var(--transition-base),
+    color var(--transition-base),
+    box-shadow var(--transition-base),
+    transform var(--transition-base);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced'])) .ui-segmented__item:active:not(:disabled) {
+    transform: scale(0.97);
+  }
 }
 .ui-segmented__item:hover:not(.is-active):not(:disabled) {
   color: var(--theme-text);
