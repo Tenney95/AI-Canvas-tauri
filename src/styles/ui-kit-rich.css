@@ -88,7 +88,15 @@
   background: transparent;
   color: var(--theme-text-secondary);
   cursor: var(--cursor-pointer, pointer);
-  transition: color var(--transition-base), background var(--transition-base);
+  transition:
+    color var(--transition-base),
+    background var(--transition-base),
+    transform var(--transition-base);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'])) .ui-ai-input__icon-btn:active:not(:disabled) {
+    transform: scale(0.94);
+  }
 }
 .ui-ai-input__icon-btn:hover:not(:disabled),
 .prompt-btn:hover { color: var(--theme-text); background: var(--theme-hover); }
@@ -116,9 +124,9 @@
 }
 /* 助手等固定单排入口：模型名称让出空间，操作按钮保持完整命中区。 */
 .ui-ai-input__footer.ui-ai-input__footer--single-row { flex-wrap: nowrap; }
-.ui-ai-input__footer--single-row > .model-selector--pill { flex: 0 1 200px; min-width: 0; flex-wrap: nowrap; }
-.ui-ai-input__footer--single-row > .model-selector--pill > .model-selector-trigger.prompt-btn { width: 100%; }
-.ui-ai-input__footer--single-row .ui-model-pill__label { flex: 1; }
+.ui-ai-input__footer--single-row > .model-selector--pill { flex: 0 1 auto; min-width: 0; max-width: 200px; flex-wrap: nowrap; }
+.ui-ai-input__footer--single-row > .model-selector--pill > .model-selector-trigger.prompt-btn { width: auto; max-width: 100%; }
+.ui-ai-input__footer--single-row .ui-model-pill__label { flex: 0 1 auto; }
 .ui-ai-input__footer--single-row > .ui-ai-input__tools { flex: 0 0 auto; flex-wrap: nowrap; }
 .ui-ai-input__shortcut-hint { flex-shrink: 0; white-space: nowrap; }
 @container ui-ai-input (max-width: 400px) {
@@ -395,11 +403,12 @@
 /* 公共厂商分层模型菜单；保留 model-* 别名兼容现有节点入口。 */
 .ui-model-picker { width: 100%; min-width: 0; }
 .ui-model-picker__trigger { display: flex; align-items: center; gap: 8px; text-align: left; }
+.ui-select--custom .ui-select__trigger.ui-model-picker__trigger { padding: 0 10px; }
 .ui-model-picker__label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ui-model-picker__label.is-placeholder { color: var(--theme-text-muted); }
 .ui-model-menu__surface { position: fixed; }
-.ui-model-menu__surface[data-placement='above'] { transform-origin: bottom left; }
-.ui-model-menu__surface[data-placement='below'] { transform-origin: top left; }
+.ui-model-menu__surface[data-placement='above'] { --ui-model-enter-y: 4px; transform-origin: bottom left; }
+.ui-model-menu__surface[data-placement='below'] { --ui-model-enter-y: -4px; transform-origin: top left; }
 .ui-model-menu { min-width: 0; }
 .ui-model-menu__empty { margin: 0; padding: var(--ui-pad); font-size: var(--ui-font); color: var(--theme-text-muted); }
 .ui-model-menu__badge {
@@ -425,6 +434,18 @@
   outline-offset: -2px;
 }
 /* Model Dropdown */
+@keyframes ui-model-menu-in {
+  from {
+    opacity: 0;
+    translate: 0 var(--ui-model-enter-y, 4px);
+    scale: 0.96;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+    scale: 1;
+  }
+}
 :is(.ui-model-menu__surface, .model-dropdown) {
   width: 380px;
   max-width: calc(100vw - 16px);
@@ -440,7 +461,11 @@
   z-index: 100;
   /* 顶部不留滚动内边距，避免模型内容从吸顶标题上方露出。 */
   padding: 0 4px 4px;
-  animation: popoverIn var(--dur-normal) var(--ease-spring);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'])) :is(.ui-model-menu__surface:not([data-liquid-menu]), .model-dropdown) {
+    animation: ui-model-menu-in var(--dur-fast) var(--ease-out-expo);
+  }
 }
 
 /* Group */
@@ -653,3 +678,14 @@
   :is(.ui-model-menu__chevron, .model-group-chevron),
   :is(.ui-model-menu__item, .model-item) { transition: none; }
 }
+html[data-appearance-motion='reduced'] :is(.ui-model-menu__surface, .model-dropdown) { animation: none; }
+html[data-appearance-motion='reduced'] :is(
+  .ui-model-menu__header::before,
+  .model-group-header::before,
+  .ui-model-menu__chevron,
+  .model-group-chevron,
+  .ui-model-menu__item,
+  .model-item,
+  .ui-reference-chip,
+  .prompt-chip
+) { transition: none; }

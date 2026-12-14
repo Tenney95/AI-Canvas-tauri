@@ -25,12 +25,21 @@
   text-align: left;
   font-family: inherit;
   cursor: var(--cursor-pointer, pointer);
-  transition: border-color var(--transition-base), background-color var(--transition-base);
+  transition:
+    border-color var(--transition-base),
+    background-color var(--transition-base),
+    box-shadow var(--transition-base),
+    transform var(--transition-base);
 }
 @media (hover: hover) and (pointer: fine) {
   .ui-card--interactive:hover:where(:not(:disabled, .is-disabled, .is-selected)) {
     border-color: color-mix(in srgb, var(--brand) 52%, var(--theme-border));
     background-color: var(--theme-hover);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'])) .ui-card--interactive:active:where(:not(:disabled, .is-disabled)) {
+    transform: scale(0.985);
   }
 }
 .ui-card--interactive:focus-visible {
@@ -166,7 +175,13 @@
   transition:
     background var(--transition-base),
     border-color var(--transition-base),
-    color var(--transition-base);
+    color var(--transition-base),
+    transform var(--transition-base);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'])) .ui-chip:active:not(:disabled) {
+    transform: scale(0.97);
+  }
 }
 .ui-chip:hover:not(:disabled):not(.is-active) {
   color: var(--theme-text);
@@ -226,7 +241,15 @@
   background: transparent;
   color: var(--theme-text-muted);
   cursor: var(--cursor-pointer, pointer);
-  transition: background var(--transition-base), color var(--transition-base);
+  transition:
+    background var(--transition-base),
+    color var(--transition-base),
+    transform var(--transition-base);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'])) .ui-tag__remove:active:not(:disabled) {
+    transform: scale(0.92);
+  }
 }
 .ui-tag__remove:hover {
   background: var(--danger-bg);
@@ -723,27 +746,38 @@
   .ui-input,
   .ui-textarea,
   .ui-select__control,
+  .ui-select__trigger,
   .ui-select__chevron,
   .ui-input-group,
   .ui-stepper,
   .ui-stepper__btn,
+  .ui-stepper__btn > svg,
   .ui-expandable-search,
   .ui-expandable-search__field,
   .ui-menu__item,
   .ui-switch,
   .ui-switch::after,
+  .ui-checkbox + label::before,
+  .ui-radio + label::before,
   .ui-card--interactive,
   .ui-segmented__item,
   .ui-tabs__item,
+  .ui-tabs__item::before,
   .ui-progress__bar,
   .ui-scrollbar__thumb,
   .ui-scrollbar__thumb::before {
     transition: none;
   }
+  .ui-menu { animation: none; }
   .ui-btn:active:not(:disabled),
   .ui-icon-btn:active:not(:disabled),
   .ui-close-btn:hover:not(:disabled),
-  .ui-close-btn:active:not(:disabled) { transform: none; }
+  .ui-close-btn:active:not(:disabled),
+  .ui-chip:active:not(:disabled),
+  .ui-tag__remove:active:not(:disabled),
+  .ui-card--interactive:active:not(:disabled),
+  .ui-segmented__item:active:not(:disabled),
+  .ui-select__trigger:active:not(:disabled) { transform: none; }
   .ui-dropzone:hover .ui-dropzone__icon,
   .ui-dropzone.is-dragover .ui-dropzone__icon { transform: none; }
   .ui-expandable-search__field { clip-path: none; transform: none; }
@@ -753,3 +787,44 @@
     animation-iteration-count: 1;
   }
 }
+html[data-appearance-motion='reduced'] :is(
+  .ui-ai-input,
+  .ui-ai-input__icon-btn,
+  .prompt-btn,
+  .ui-btn,
+  .ui-icon-btn,
+  .ui-close-btn,
+  .ui-chip,
+  .ui-tag__remove,
+  .ui-list__item--interactive,
+  .ui-dropzone,
+  .ui-dropzone__icon,
+  .ui-input,
+  .ui-textarea,
+  .ui-select__control,
+  .ui-select__trigger,
+  .ui-select__chevron,
+  .ui-input-group,
+  .ui-stepper,
+  .ui-stepper__btn,
+  .ui-stepper__btn > svg,
+  .ui-expandable-search,
+  .ui-expandable-search__field,
+  .ui-menu__item,
+  .ui-switch,
+  .ui-switch::after,
+  .ui-checkbox + label::before,
+  .ui-radio + label::before,
+  .ui-card--interactive,
+  .ui-segmented__item,
+  .ui-tabs__item,
+  .ui-tabs__item::before,
+  .ui-progress__bar,
+  .ui-scrollbar__thumb,
+  .ui-scrollbar__thumb::before
+) {
+  transition: none;
+}
+html[data-appearance-motion='reduced'] .ui-dropzone:hover .ui-dropzone__icon,
+html[data-appearance-motion='reduced'] .ui-dropzone.is-dragover .ui-dropzone__icon { transform: none; }
+html[data-appearance-motion='reduced'] .ui-expandable-search__field { clip-path: none; transform: none; }

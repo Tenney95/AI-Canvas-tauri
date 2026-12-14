@@ -148,7 +148,8 @@ html body .ui-select--custom .ui-select__trigger.ui-model-picker__trigger {
   padding-inline: 12px 10px;
 }
 html body .model-selector--pill > .model-selector-trigger.prompt-btn {
-  padding-inline: 12px 10px;
+  justify-content: flex-start;
+  padding-inline: 10px 4px;
 }
 html .ui-select--custom .ui-select__trigger:not([data-glass-ready]) {
   border-color: var(--lg-edge);
@@ -312,14 +313,14 @@ html body .ui-btn-group > .ui-btn:hover:not(:disabled, .is-active, [aria-pressed
 
 /* A single field edge around text, affixes and steppers, even while editing. */
 html body :is(.ui-input, .ui-input-group, .ui-stepper, .ui-select__control, .asset-search-input, .shot-picker-input,
-  .ui-textarea, .ui-file-upload, .ui-dropzone):not(.ui-input-group .ui-input, .ui-stepper .ui-input) {
+  .ui-textarea, .ui-dropzone):not(.ui-input-group .ui-input, .ui-stepper .ui-input) {
   background: var(--lg-field);
   color: var(--lg-ink);
   border-radius: var(--lg-pill);
   border-color: var(--lg-edge);
   box-shadow: none;
 }
-html body :is(.ui-textarea, .ui-dropzone, .ui-file-upload, .ui-input-group:has(textarea)):not(.ui-input-group .ui-input, .ui-stepper .ui-input) {
+html body :is(.ui-textarea, .ui-dropzone, .ui-input-group:has(textarea)):not(.ui-input-group .ui-input, .ui-stepper .ui-input) {
   border-radius: var(--ui-radius-xl);
 }
 html body :is(.ui-input-group, .ui-stepper) :is(.ui-input, .ui-input-affix, .ui-stepper__actions) {
@@ -328,9 +329,18 @@ html body :is(.ui-input-group, .ui-stepper) :is(.ui-input, .ui-input-affix, .ui-
   box-shadow: none;
 }
 html body .ui-input-group .ui-input-affix { border-radius: var(--lg-pill); }
+html body .ui-stepper { padding-inline: 10px 9px; }
+html body .ui-stepper--sm { padding-inline: 8px 7px; }
+html body .ui-stepper--lg { padding-inline: 12px 11px; }
+html body .ui-stepper:not(:has(> .ui-stepper__unit)) { padding-inline-end: 5px; }
+html body .ui-stepper--sm:not(:has(> .ui-stepper__unit)) { padding-inline-end: 4px; }
+html body .ui-stepper--lg:not(:has(> .ui-stepper__unit)) { padding-inline-end: 6px; }
 html body .ui-stepper .ui-stepper__actions {
   background: var(--lg-track);
   border-radius: var(--ui-radius-md);
+}
+html body .ui-stepper:not(:has(> .ui-stepper__unit)) .ui-stepper__actions {
+  border-radius: var(--lg-pill);
 }
 html body .ui-stepper .ui-stepper__divider { background: var(--lg-edge); }
 html body :is(.ui-input-affix, .ui-stepper__btn):hover:not(:disabled) {
@@ -338,7 +348,7 @@ html body :is(.ui-input-affix, .ui-stepper__btn):hover:not(:disabled) {
   background: var(--lg-highlight);
 }
 html body .ui-stepper.is-scrubbing { background-color: var(--brand-alpha-10); }
-html body :is(.ui-input-group, .ui-stepper, .ui-input, .ui-textarea, .ui-file-upload, .ui-dropzone):hover:not(
+html body :is(.ui-input-group, .ui-stepper, .ui-input, .ui-textarea, .ui-dropzone):hover:not(
   :disabled, .is-disabled, .ui-input-group .ui-input, .ui-stepper .ui-input) {
   border-color: var(--white-alpha-15);
 }
@@ -785,8 +795,13 @@ html body :is(.ui-tabs__item, .ui-segmented__item):focus-visible {
 }
 html body :is(.ui-input, .ui-textarea, .ui-input-group, .ui-select__control):is(.is-invalid, [aria-invalid='true']):not(.ui-input-group .ui-input),
 html body .ui-input-group:has(.is-invalid, [aria-invalid='true']) {
+  border-color: color-mix(in srgb, var(--danger) 68%, transparent);
+  outline: none;
+}
+html body :is(.ui-input, .ui-textarea, .ui-select__control):is(.is-invalid, [aria-invalid='true']):focus-visible:not(.ui-input-group .ui-input),
+html body .ui-input-group:is(.is-invalid, [aria-invalid='true'], :has(.is-invalid, [aria-invalid='true'])):focus-within {
   outline: 2px solid var(--danger);
-  outline-offset: 1px;
+  outline-offset: 2px;
 }
 html[data-performance-mode] { --lg-blur: none; }
 html[data-performance-mode] .ui-ai-input { backdrop-filter: none; }

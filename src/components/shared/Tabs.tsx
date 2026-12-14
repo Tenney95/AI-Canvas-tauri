@@ -143,7 +143,6 @@ export default function Tabs<T extends string>({
               else revealRef.current?.();
             }}
             onKeyDown={(event) => handleKeyDown(event, item.value)}
-            whileHover={reduceMotion || item.disabled ? undefined : { scale: value === item.value ? 1 : 1.03 }}
             whileTap={reduceMotion || item.disabled ? undefined : { scale: 0.97 }}>
             {item.label}
             {item.count !== undefined && (

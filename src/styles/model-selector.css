@@ -24,7 +24,16 @@
   color: var(--theme-text-secondary);
   font-size: 12px;
   cursor: var(--cursor-pointer, pointer);
-  transition: color var(--transition-base), background var(--transition-base), border-color var(--transition-base);
+  transition:
+    color var(--transition-base),
+    background var(--transition-base),
+    border-color var(--transition-base),
+    transform var(--transition-base);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced'])) .model-selector-trigger:not(.prompt-btn):active:not(:disabled):not([data-glass-ready]) {
+    transform: scale(0.99);
+  }
 }
 .model-selector-trigger:not(.prompt-btn):hover {
   color: var(--theme-text);
@@ -87,11 +96,17 @@
   max-width: 100%;
 }
 .model-selector--pill > .model-selector-trigger.prompt-btn {
+  justify-content: flex-start;
   width: auto;
   min-width: 0;
   max-width: 100%;
   gap: 6px;
-  padding: 0 4px;
+  padding: 0 4px 0 6px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced'])) .model-selector--pill > .model-selector-trigger.prompt-btn:active:not(:disabled):not([data-glass-ready]) {
+    transform: scale(0.97);
+  }
 }
 .model-selector--pill:has(> .model-selector-clear:hover) > .model-selector-trigger {
   color: var(--theme-text);

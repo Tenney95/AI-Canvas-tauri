@@ -287,6 +287,7 @@ export default function Select<T extends string = string>({
       const position = calcAnchoredPosition(rect, menu.offsetWidth, menu.offsetHeight, gap);
       menu.style.top = `${position.top}px`;
       menu.style.left = `${position.left}px`;
+      menu.dataset.placement = position.placement;
     };
     updatePosition();
     const observer = new ResizeObserver(updatePosition);
@@ -304,6 +305,7 @@ export default function Select<T extends string = string>({
       window.removeEventListener('resize', updatePosition);
       document.removeEventListener('scroll', onScroll, true);
       menu.removeAttribute('style');
+      delete menu.dataset.placement;
     };
   }, [visible, fixedMenu, glass]);
 

@@ -398,7 +398,7 @@ export function applyAppearanceTheme(theme: AppearanceTheme | null | undefined):
     '--theme-border-subtle': themeBorder === 'transparent' ? 'transparent' : `color-mix(in srgb, ${themeBorder} 58%, transparent)`,
     '--separator-color': themeBorder === 'transparent' ? 'transparent' : `color-mix(in srgb, ${themeBorder} 72%, transparent)`,
     '--border-subtle': themeBorder === 'transparent' ? 'transparent' : `color-mix(in srgb, ${themeBorder} 58%, transparent)`,
-    '--border-secondary': themeBorder,
+    '--border-secondary': themeBorder === 'transparent' ? 'transparent' : mixHex(themeBorder, ui.text, mode === 'light' ? 0.2 : 0.14),
     '--brand': ui.accent,
     '--brand-light': ui.accentStrong,
     '--brand-hover': ui.accentStrong,
