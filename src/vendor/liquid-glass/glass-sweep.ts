@@ -599,7 +599,9 @@ function waveOf(): Wave | null {
       sheet.insertRule('html[data-sweep]::view-transition-new(sweep-lean) {}', 1)
       made.cut = [sheet.cssRules[0] as CSSStyleRule, sheet.cssRules[1] as CSSStyleRule]
     }
-  } catch {}
+  } catch {
+    // CSSOM may reject view-transition selectors. Keep the wave without the clip rules.
+  }
   wave = made
   return made
 }
@@ -878,7 +880,10 @@ function turnBehindWave({ point, keep, under, span, above, work, change, S, from
           try {
             keptFade = root.animate({ opacity: [1, 0] }, { duration: 1000, fill: 'both', easing: 'linear', pseudoElement: '::view-transition-old(sweep-keep)' })
             keptFade.pause()
-          } catch {}
+          } catch {
+            keptFade?.cancel()
+            keptFade = null
+          }
         }
         for (const type of INPUT) addEventListener(type, release_, { capture: true, passive: true })
         run()
@@ -1390,7 +1395,9 @@ export function sweepPage({ at: point, keep, under = keep, span, above, tune, wo
             const animation = root.animate({ clipPath: [ahead(0, dx, dy), ahead(1, dx, dy)] }, { duration: 1000, fill: 'both', easing: 'linear', pseudoElement })
             animation.pause()
             clips.push(animation)
-          } catch {}
+          } catch {
+            // A WebView may support the transition but not clip-path on this pseudo-element.
+          }
         }
         /** The same, as a dissolve: the veil lies over the layer and travels with the band. */
         const fade = (pseudoElement: string, dx = 0, dy = 0) => {
@@ -1427,7 +1434,9 @@ export function sweepPage({ at: point, keep, under = keep, span, above, tune, wo
             const fade = root.animate({ opacity: [1, 1, 0, 0], offset: [0, passed[0], passed[1], 1] }, { duration: 1000, fill: 'both', easing: 'linear', pseudoElement: '::view-transition-old(sweep-keep)' })
             fade.pause()
             clips.push(fade)
-          } catch {}
+          } catch {
+            // The keep layer is optional. Continue with the other transition layers.
+          }
         }
         for (const type of INPUT) addEventListener(type, release, { capture: true, passive: true })
         run()
@@ -1590,7 +1599,9 @@ export function warmSweep(control?: Element, from: SweepFrom = SWEEP.from): () =
     if (!step) return
     try {
       step()
-    } catch {}
+    } catch {
+      // Idle preparation is optional. The next sweep can initialize resources on demand.
+    }
     if (steps.length) later()
   }
   const later = () => {

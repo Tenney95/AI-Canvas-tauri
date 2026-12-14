@@ -736,7 +736,7 @@ function stackingChain(el: Element, root: Element): StackFrame[] {
   let cur: Element | null = el
   while (cur && cur !== root) {
     const style = getComputedStyle(cur)
-    const parent = cur.parentElement
+    const parent: HTMLElement | null = cur.parentElement
     const inFlexOrGrid = !!parent && /flex|grid/.test(getComputedStyle(parent).display)
     if (createsStackingContext(style, inFlexOrGrid)) {
       const [layer, z] = layerOf(style, inFlexOrGrid)

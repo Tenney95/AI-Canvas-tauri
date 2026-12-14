@@ -462,10 +462,10 @@ function GlassSliderOverlay({ input, slot }: { input: HTMLInputElement; slot: HT
   }));
 
   useLayoutEffect(() => {
-    slot.style.left = `${rect.left}px`;
-    slot.style.top = `${rect.top}px`;
-    slot.style.width = `${rect.w}px`;
-    slot.style.height = `${rect.h}px`;
+    slot.style.setProperty('left', `${rect.left}px`);
+    slot.style.setProperty('top', `${rect.top}px`);
+    slot.style.setProperty('width', `${rect.w}px`);
+    slot.style.setProperty('height', `${rect.h}px`);
   }, [slot, rect]);
 
   const unit = SL_TRACK_PX / SL_TRACK;
@@ -542,7 +542,7 @@ function GlassSliderOverlay({ input, slot }: { input: HTMLInputElement; slot: HT
       }
     };
     const syncRect = () => {
-      slot.dataset.disabled = input.disabled ? '' : 'false';
+      slot.setAttribute('data-disabled', input.disabled ? '' : 'false');
       const left = input.offsetLeft;
       const top = input.offsetTop;
       const w = input.offsetWidth;
@@ -593,7 +593,7 @@ function GlassSliderOverlay({ input, slot }: { input: HTMLInputElement; slot: HT
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
-  }, [input, invalidate]);
+  }, [input, slot, invalidate]);
 
   return (
     <canvas

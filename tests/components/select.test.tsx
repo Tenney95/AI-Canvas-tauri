@@ -77,12 +77,13 @@ describe('共享 Select 迁移语义', () => {
     expect(nodes.some(node => node.props.className === 'ui-menu__label')).toBe(true);
     expect(nodes.filter(node => node.props.role === 'option').map(node => node.props.className))
       .toEqual(['ui-menu__item break-words is-active', 'ui-menu__item break-words is-disabled']);
-    const menu = { style: {} as Record<string, string>, offsetWidth: 125, offsetHeight: 72, querySelector: () => null,
+    const menu = { style: {} as Record<string, string>, dataset: {} as DOMStringMap, offsetWidth: 125, offsetHeight: 72, querySelector: () => null,
       focus: vi.fn(), removeAttribute: vi.fn() };
     tree.props.ref.current = { getBoundingClientRect: () => ({ top: 40, bottom: 72, left: 16, width: 240 }) };
     list.props.ref!.current = menu;
     const cleanups = hooks.layouts.map(layout => layout());
     expect(menu.style).toMatchObject({ width: 'max-content', minWidth: '0', top: '76px' });
+    expect(menu.dataset.placement).toBe('below');
     cleanups.forEach(cleanup => cleanup?.());
   });
 
@@ -154,7 +155,7 @@ describe('共享 Select 迁移语义', () => {
     const menuNode = nodes.find((node) => node.props.role === 'listbox')!;
     expect(menuNode.props['data-ui-select-portal']).toBe('');
     const menu = {
-      style: {} as Record<string, string>, scrollTop: 0,
+      style: {} as Record<string, string>, dataset: {} as DOMStringMap, scrollTop: 0,
       get offsetWidth() {
         const naturalWidth = this.style.width === 'max-content' ? rect.contentWidth : Number.parseFloat(this.style.width);
         return Math.min(Math.max(naturalWidth, Number.parseFloat(this.style.minWidth) || 0), Number.parseFloat(this.style.maxWidth) || Infinity);
@@ -168,6 +169,7 @@ describe('共享 Select 迁移语义', () => {
     menuNode.props.ref!.current = menu;
     const cleanups = hooks.layouts.map((layout) => layout());
     expect(menu.style.position).toBe('fixed');
+    expect(menu.dataset.placement).toBe(rect.top > 600 ? 'above' : 'below');
     expect(menu.style.zIndex).toBe('10001');
     // GlassSelect 对齐触发器。紧凑按钮允许长标签撑开列表，仍需避开视口两侧。
     expect(menu.offsetWidth).toBe(Math.min(Math.max(rect.width, rect.contentWidth), 624));
