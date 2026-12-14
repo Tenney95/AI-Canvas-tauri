@@ -14,12 +14,13 @@ const TRACK_ITEM = '.ui-tabs__item, .ui-segmented__item';
 const METAL = '[data-liquid-metal]:not(.ui-model-pill__avatar > *), .ui-ai-input__submit';
 // Bars and menus that float over the canvas have nodes, images and edges to bend: they are clear
 // glass. Their own controls stay CSS-only, so glass never stacks on glass.
-const BARS = '.app-header, .footer-toolbar, .sidebar-floating, .canvas-drawing-toolbar, .canvas-ctx-menu';
+const BARS = '.app-header, .footer-toolbar, .sidebar-floating, .canvas-drawing-toolbar';
+const CTX_MENUS = '.canvas-ctx-menu';
 // A node's toolbar shows on hover or selection. Only the first few get glass: a box selection
 // of fifty nodes keeps the rest of its toolbars in CSS.
 const NODE_BAR = '.node-floating-toolbar';
 const MAX_NODE_BARS = 3;
-const PANELS = `${BARS}, ${NODE_BAR}`;
+const PANELS = `${BARS}, ${CTX_MENUS}, ${NODE_BAR}`;
 // Modals and toasts wear the kit's GlassDialog / GlassToast frosted surface.
 // Dialogs keep glass on their inner buttons and selects; toasts keep their icon buttons plain.
 const DIALOGS = '[role="dialog"].ui-dialog-surface';
@@ -45,16 +46,25 @@ const CONTROL_OPTICS: GlassOptics = {
 const LENS_OPTICS: GlassOptics = {
   ...CONTROL_OPTICS, saturation: 1.1, dispersion: 0,
 };
-// GlassCard's frosted glass (glass-card.tsx upstream): 1.5x saturation, with a lighter tint and
-// frost so the canvas reads through, and a soft rim light for the liquid edge. The rim bends along
-// the edge as on a button, shaded for the bar's shorter side (`restHeight`): a tall sidebar keeps
-// the thin rim of a short bar. The CSS floating shadow stays. Dark glass draws a white hairline.
+// Upstream GlassCard + GlassMenu frosted optics (glass-card.tsx / glass-popup.tsx):
+// radial rim bend pulls backdrop colours inward along the very edge (`bendCurve: 12`,
+// `bendDepth: 0.7`), zero dispersion and zero 3D bevel shading (`light: 0`) keep the face
+// calm and readable, while Gaussian frost + 1.5x saturation melt detailed canvas images into
+// smooth luminous colour clouds behind floating bars and icons.
 const PANEL_OPTICS: GlassOptics = {
-  refraction: 1, saturation: 1.5,
-  frostMix: 1, frostEdge: 1.2, dispersion: 0.2, light: 0.7, rim: 0.9, inner: 0.4, reflection: 0.5, caustic: 0.2,
-  cursorLight: false, shadow: 0,
-  borderColor: '#000000', borderAlpha: 0, borderWidth: 0.95, outlineColor: '#000000', outlineAlpha: 0, outlineWidth: 0.1,
-  dark: { tint: 0.48, borderColor: '#ffffff', borderAlpha: 0.28, outlineAlpha: 0.17 },
+  bendMode: 'radial', bendDepth: 0.7, bendCurve: 12, refraction: 0.9, saturation: 1.5,
+  frostMix: 0.91, frostEdge: 1.1, dispersion: 0, magnify: 0, light: 0, cursorLight: false, shadow: 0,
+  borderColor: '#ffffff', borderAlpha: 0.72, borderWidth: 0.95,
+  outlineColor: '#000000', outlineAlpha: 0.08, outlineWidth: 0.35,
+  dark: { tint: 0.6, borderColor: '#ffffff', borderAlpha: 0.45, outlineColor: '#000000', outlineAlpha: 0.17 },
+};
+// Canvas context menus carry dense text rows over arbitrary images: match upstream
+// GlassMenu / GlassDialog frost (`blur: 10.25`) with slightly higher tint so every label
+// stays crisp while keeping the luminous radial glass rim.
+const MENU_OPTICS: GlassOptics = {
+  ...PANEL_OPTICS,
+  refraction: 1, frostMix: 0.92, frostEdge: 1.15,
+  dark: { tint: 0.62, borderColor: '#ffffff', borderAlpha: 0.48, outlineColor: '#000000', outlineAlpha: 0.17 },
 };
 // Upstream GlassDialog & GlassToast optics (glass-dialog.tsx / glass-toast.tsx): 60% tint, 10.25 px
 // frost with 11% sharp bend showing through, 1.5x saturation, radial rim bend and a 0.3 px hairline.
@@ -67,10 +77,11 @@ const SHEET_OPTICS: GlassOptics = {
 const TOAST_SLACK = { x: 96, y: 240, fixedWidth: true };
 const PANEL_EXCEPT = '[data-liquid-surface], [data-glass-popup], [data-glass-skip], [contenteditable], input, textarea';
 const CONTROL_EXCEPT = '[data-liquid-surface], [contenteditable], input, textarea, canvas, video';
-type Kind = 'dialog' | 'toast' | 'panel' | 'metal' | 'segment' | 'group' | 'tinted' | 'clear';
+type Kind = 'dialog' | 'toast' | 'panel' | 'menu' | 'metal' | 'segment' | 'group' | 'tinted' | 'clear';
 function kindOf(host: HTMLElement): Kind {
   if (host.matches(DIALOGS)) return 'dialog';
   if (host.matches(TOASTS)) return 'toast';
+  if (host.matches(CTX_MENUS)) return 'menu';
   if (host.matches(PANELS)) return 'panel';
   if (host.matches(METAL)) return 'metal';
   if (host.matches('.ui-segmented__item')) return 'segment';
@@ -80,7 +91,8 @@ function kindOf(host: HTMLElement): Kind {
 const MATERIALS = {
   dialog: { tint: 0.6, blur: 10.25, optics: SHEET_OPTICS, swell: false, pull: false, except: PANEL_EXCEPT },
   toast: { tint: 0.6, blur: 10.25, optics: SHEET_OPTICS, swell: false, pull: false, slack: TOAST_SLACK, except: PANEL_EXCEPT },
-  panel: { tint: 0.62, blur: 2, optics: PANEL_OPTICS, swell: false, pull: false, except: PANEL_EXCEPT },
+  panel: { tint: 0.64, blur: 8.5, optics: PANEL_OPTICS, swell: false, pull: false, except: PANEL_EXCEPT },
+  menu: { tint: 0.68, blur: 10.25, optics: MENU_OPTICS, swell: false, pull: false, except: PANEL_EXCEPT },
   metal: { tint: 0.38, optics: LENS_OPTICS, backdrop: '.ui-ai-input, .react-flow__node', pull: false },
   segment: { tint: 0.7, optics: LENS_OPTICS, swell: false, backdrop: '.ui-segmented' },
   group: { optics: CLEAR_OPTICS, swell: false, pull: false },
@@ -99,14 +111,64 @@ const canHoldSheet = (host: HTMLElement) => host.offsetWidth > 0 && host.offsetH
 /**
  * Generated images on the canvas are local files served by Tauri's asset protocol, another origin
  * to the page: the snapshot may not read them and the glass would show only the canvas colour.
- * The protocol answers with CORS for the window, so a second, CORS-mode load of the same local
- * file is readable. It is shrunk to 512 px (the glass frosts it anyway) and the full image is
- * dropped. Remote images are never fetched again.
+ * Loading the same URL with `new Image() + crossOrigin` collides with WebView2/Chromium's no-CORS
+ * image cache from the page's own `<img>`, failing CORS. Read via `fetch` into a same-origin Blob
+ * and decode into a 512 px offscreen canvas instead. Remote images are never fetched again.
  */
 const COPY_EDGE = 512;
 const COPY_LIMIT = 32;
 type LocalCopy = { canvas: HTMLCanvasElement | null; failed: boolean; waiting: Set<() => void> };
 const copies = new Map<string, LocalCopy>();
+function drawScaledCopy(source: CanvasImageSource, width: number, height: number): HTMLCanvasElement | null {
+  if (!(width > 0 && height > 0)) return null;
+  const k = Math.min(1, COPY_EDGE / Math.max(width, height, 1));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(width * k));
+  canvas.height = Math.max(1, Math.round(height * k));
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+    ctx.getImageData(0, 0, 1, 1);
+    return canvas;
+  } catch {
+    return null;
+  }
+}
+async function loadLocalCopy(src: string): Promise<HTMLCanvasElement | null> {
+  try {
+    let response: Response;
+    try {
+      response = await fetch(src, { mode: 'cors', cache: 'no-store' });
+    } catch {
+      response = await fetch(src);
+    }
+    if (!response.ok) return null;
+    const blob = await response.blob();
+    if (typeof createImageBitmap === 'function') {
+      const bitmap = await createImageBitmap(blob);
+      try {
+        return drawScaledCopy(bitmap, bitmap.width, bitmap.height);
+      } finally {
+        bitmap.close();
+      }
+    }
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      return await new Promise<HTMLCanvasElement | null>((resolve) => {
+        const image = new Image();
+        image.decoding = 'async';
+        image.onload = () => resolve(drawScaledCopy(image, image.naturalWidth, image.naturalHeight));
+        image.onerror = () => resolve(null);
+        image.src = objectUrl;
+      });
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  } catch {
+    return null;
+  }
+}
 function localCopy(src: string, onStale?: () => void): HTMLCanvasElement | null {
   if (!isTauriAssetUrl(src)) return null;
   const known = copies.get(src);
@@ -122,9 +184,6 @@ function localCopy(src: string, onStale?: () => void): HTMLCanvasElement | null 
     if (copies.size <= COPY_LIMIT) break;
     copies.delete(key);
   }
-  const image = new Image();
-  image.crossOrigin = 'anonymous';
-  image.decoding = 'async';
   const settle = (canvas: HTMLCanvasElement | null) => {
     copy.canvas = canvas;
     copy.failed = !canvas;
@@ -132,22 +191,7 @@ function localCopy(src: string, onStale?: () => void): HTMLCanvasElement | null 
     copy.waiting.clear();
     if (canvas) waiting.forEach(notify => notify());
   };
-  image.onload = () => {
-    const k = Math.min(1, COPY_EDGE / Math.max(image.naturalWidth, image.naturalHeight, 1));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(image.naturalWidth * k));
-    canvas.height = Math.max(1, Math.round(image.naturalHeight * k));
-    try {
-      const ctx = canvas.getContext('2d');
-      ctx?.drawImage(image, 0, 0, canvas.width, canvas.height);
-      ctx?.getImageData(0, 0, 1, 1);
-      settle(ctx ? canvas : null);
-    } catch {
-      settle(null);
-    }
-  };
-  image.onerror = () => settle(null);
-  image.src = src;
+  void loadLocalCopy(src).then(settle);
   return null;
 }
 type Track = { host: HTMLElement; key: string };
@@ -156,62 +200,98 @@ type Surface = {
   /** A panel is shaded as tall as its shorter side. */
   rest?: number;
 };
-const restOf = (host: HTMLElement, kind: Kind) => (kind === 'panel' ? Math.min(host.offsetWidth, host.offsetHeight) : undefined);
+const restOf = (host: HTMLElement, kind: Kind) => (kind === 'panel' || kind === 'menu' ? Math.min(host.offsetWidth, host.offsetHeight) : undefined);
+
+const PASS_LAYERS = '.react-flow__nodes, .react-flow__edges, .react-flow__viewport-portal, .canvas-shared-edge-layer, .canvas-edge-stroke-layer';
+
+function dispatchMeasure(targets: HTMLElement[], stale = false) {
+  for (const el of targets) {
+    el.dispatchEvent(stale ? new CustomEvent('glass-measure', { detail: { stale: true } }) : new Event('glass-measure'));
+  }
+}
 
 /**
  * Still glass over a moving canvas: a pan, a zoom or a dragged node changes what lies behind the
- * floating bars without telling the glass. Ask each bar to measure again (`glass-measure`); the
- * glass repaints its picture at most every 120 ms while the canvas moves (less often on a large
- * canvas), and once after it rests. A node selected or its toolbar shown calls `onNodeState`.
+ * floating bars and shifts the CSS zoom of controls inside nodes. Ask each affected surface to
+ * measure again (`glass-measure`); the glass repaints its picture at most every 120 ms while the
+ * canvas moves (less often on a large canvas), and forces a crisp refresh once it rests.
+ * A node selected or its toolbar shown calls `onNodeState`.
  */
-function watchCanvas(layers: () => HTMLElement[], onNodeState: () => void) {
+function watchCanvas(targets: () => HTMLElement[], onNodeState: () => void) {
   let viewport: Element | null = null;
   let nodes: Element | null = null;
+  let passed: Element[] = [];
   let culled: Element[] = [];
   let frame = 0;
   let rest = 0;
   let last = 0;
-  const poke = () => {
-    frame = 0;
+  const poke = (stale = false) => {
+    if (!stale) frame = 0;
     last = performance.now();
-    for (const layer of layers()) layer.dispatchEvent(new Event('glass-measure'));
+    dispatchMeasure(targets(), stale);
+  };
+  const syncMarkers = () => {
+    if (!viewport) return;
+    const nextPassed: Element[] = [viewport, ...viewport.querySelectorAll(PASS_LAYERS)];
+    for (const el of passed) if (!nextPassed.includes(el)) el.removeAttribute('data-glass-pass');
+    for (const el of nextPassed) el.setAttribute('data-glass-pass', '');
+    passed = nextPassed;
+    const nextCulled = [...viewport.querySelectorAll('.react-flow__nodes')];
+    for (const el of culled) if (!nextCulled.includes(el)) el.removeAttribute('data-glass-cull');
+    for (const el of nextCulled) el.setAttribute('data-glass-cull', '');
+    culled = nextCulled;
   };
   const moved = (records: MutationRecord[]) => {
     let move = false;
     let state = false;
-    for (const { target, attributeName } of records) {
-      if (attributeName === 'class') {
-        // A node's own box (selected) or its toolbar shell (shown). Not a hover inside a node.
+    for (const { type, target, attributeName } of records) {
+      if (type === 'childList') {
+        if (target === viewport) syncMarkers();
+        if (target === nodes || target.parentNode === nodes) move = true;
+      } else if (attributeName === 'class') {
+        // A node's own box (selected) or its toolbar shell (shown), or a preview image revealing once decoded.
         if (target.parentNode === nodes || (target as Element).classList?.contains('node-toolbar-shell')) state = true;
+        if (target instanceof HTMLImageElement) move = true;
       } else if (target === viewport || target === nodes || target.parentNode === nodes) move = true;
     }
     if (state) onNodeState();
     if (!move) return;
     const count = nodes?.childElementCount ?? 0;
     const gap = count > 300 ? 280 : count > 120 ? 180 : 0;
-    if (performance.now() - last >= gap) frame ||= requestAnimationFrame(poke);
+    if (performance.now() - last >= gap) frame ||= requestAnimationFrame(() => poke(false));
     clearTimeout(rest);
-    rest = window.setTimeout(poke, 160);
+    rest = window.setTimeout(() => poke(true), 160);
   };
   const observer = new MutationObserver(moved);
   const uncull = () => {
+    passed.forEach(el => el.removeAttribute('data-glass-pass'));
     culled.forEach(el => el.removeAttribute('data-glass-cull'));
+    passed = [];
     culled = [];
   };
   return {
     attach() {
       const next = document.querySelector('.react-flow__viewport');
-      if (next === viewport) return;
+      if (next === viewport) {
+        if (viewport && (!nodes || !nodes.isConnected)) {
+          nodes = viewport.querySelector('.react-flow__nodes');
+          if (nodes) observer.observe(nodes, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] });
+          syncMarkers();
+        }
+        return;
+      }
       observer.disconnect();
       uncull();
       viewport = next;
       if (!next) return;
-      observer.observe(next, { attributes: true, attributeFilter: ['style'] });
+      observer.observe(next, { childList: true, attributes: true, attributeFilter: ['style'] });
       nodes = next.querySelector('.react-flow__nodes');
       if (nodes) observer.observe(nodes, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] });
-      // Nodes and edges are measured before their style is read (see dom-snapshot).
-      culled = [...next.querySelectorAll('.react-flow__nodes, .react-flow__edges')];
-      culled.forEach(el => el.setAttribute('data-glass-cull', ''));
+      // Canvas containers have 0×0 or transformed boxes with overflow:visible children (data-glass-pass),
+      // while .react-flow__nodes still culls off-screen nodes before reading computed styles (data-glass-cull).
+      syncMarkers();
+      clearTimeout(rest);
+      rest = window.setTimeout(() => poke(true), 0);
     },
     detach() {
       observer.disconnect();
@@ -242,8 +322,20 @@ function observeControls(update: (next: Surface[]) => void) {
   const active = new Map<HTMLElement, Surface>();
   let nextId = 0;
   let frame = 0;
-  const panelLayers = () => [...active.values()].flatMap(({ layer, kind }) => (layer && kind === 'panel' ? [layer] : []));
-  const canvas = watchCanvas(panelLayers, () => schedule());
+  let refreshFrame = 0;
+  const allMeasureTargets = () => [...active.values()].flatMap(({ host, layer, track }) => (track ? [] : [layer ?? host]));
+  const canvasTargets = () => [...active.values()].flatMap(({ host, layer, kind, track }) => {
+    if (track) return [];
+    if (layer && (kind === 'panel' || kind === 'menu' || kind === 'dialog' || kind === 'toast')) return [layer];
+    return host.closest('.react-flow__viewport') ? [layer ?? host] : [];
+  });
+  const refreshAll = () => {
+    refreshFrame ||= requestAnimationFrame(() => {
+      refreshFrame = 0;
+      dispatchMeasure(allMeasureTargets(), true);
+    });
+  };
+  const canvas = watchCanvas(canvasTargets, () => schedule());
   // Node toolbars show under CSS :hover: a pointer that enters another node re-checks them.
   let hoveredNode: Element | null = null;
   const onPointerOver = (event: PointerEvent) => {
@@ -272,15 +364,17 @@ function observeControls(update: (next: Surface[]) => void) {
       return !host.matches(':empty') && host.offsetWidth > 0 && host.offsetHeight > 0;
     });
     // Dialogs, toasts and floating bars always win slots; open Selects follow right behind.
-    const rank = (host: HTMLElement) => host.matches(SHEETS) ? 5 : host.matches(BARS) ? 4 : host.matches(NODE_BAR) ? 3
+    const rank = (host: HTMLElement) => host.matches(SHEETS) ? 5 : host.matches(`${BARS}, ${CTX_MENUS}`) ? 4 : host.matches(NODE_BAR) ? 3
       : host.matches('[data-liquid-select][aria-expanded="true"]') ? 2 : Number(host.matches(PRIORITY));
     candidates.sort((a, b) => rank(b) - rank(a));
     let nodeBars = 0;
     const picked = candidates.filter(host => !host.matches(NODE_BAR) || ++nodeBars <= MAX_NODE_BARS);
     const selected = new Set(picked.slice(0, MAX_SURFACES));
     let changed = false;
+    let overlayClosed = false;
     for (const [host, surface] of active) {
       if (!selected.has(host)) {
+        if (surface.kind === 'dialog' || surface.kind === 'toast' || surface.kind === 'panel' || surface.kind === 'menu') overlayClosed = true;
         release(surface);
         active.delete(host);
         changed = true;
@@ -330,8 +424,9 @@ function observeControls(update: (next: Surface[]) => void) {
         dialogWatcher.observe(host, { attributes: true, attributeFilter: ['style'] });
       }
     }
-    if (panelLayers().length) canvas.attach();
+    if (canvasTargets().length) canvas.attach();
     else canvas.detach();
+    if (overlayClosed) refreshAll();
     if (changed) update([...active.values()]);
   }
   const schedule = () => { frame ||= requestAnimationFrame(sync); };
@@ -391,6 +486,7 @@ function observeControls(update: (next: Surface[]) => void) {
         if (node.matches('.ui-glass-swap, .ui-glass-switch-slot, .ui-glass-cap-slot, .ui-glass-slider-slot')) continue;
         // Do not rescan all controls on unrelated text, canvas or media updates.
         if (node.matches('.ui-liquid-layer, [data-liquid-menu]')) schedule();
+        if (node.matches('[role="dialog"], .fixed, [data-liquid-menu]') || node.querySelector('[role="dialog"]')) refreshAll();
         untrack(node);
         if (node.childElementCount) node.querySelectorAll<HTMLElement>(CONTROLS).forEach(untrack);
       }
@@ -405,6 +501,7 @@ function observeControls(update: (next: Surface[]) => void) {
     canvas.detach();
     document.removeEventListener('pointerover', onPointerOver, { capture: true });
     cancelAnimationFrame(frame);
+    cancelAnimationFrame(refreshFrame);
     cancelAnimationFrame(dialogFrame);
     clearTimeout(dialogRest);
     active.forEach(release);
@@ -444,17 +541,21 @@ function observeTextSwaps() {
     const tr = range.getBoundingClientRect();
     const br = box.getBoundingClientRect();
     if (tr.width < 1 || tr.height < 1) return;
+    const sx = box.offsetWidth > 1 && Math.abs(br.width - box.offsetWidth) > 1 ? br.width / box.offsetWidth : 1;
+    const sy = box.offsetHeight > 1 && Math.abs(br.height - box.offsetHeight) > 1 ? br.height / box.offsetHeight : 1;
+    const localW = tr.width / sx;
+    const localH = tr.height / sy;
 
     const overlay = document.createElement('span');
     overlay.className = 'ui-glass-swap';
     overlay.setAttribute('aria-hidden', 'true');
     overlay.dataset.glassSwap = '';
-    const clipped = tr.width > br.width + 1;
-    overlay.style.left = clipped ? '0px' : `${tr.left - br.left}px`;
-    overlay.style.top = `${tr.top - br.top}px`;
-    overlay.style.width = clipped ? '100%' : `${Math.ceil(tr.width) + 2}px`;
-    overlay.style.height = `${Math.ceil(tr.height)}px`;
-    overlay.style.lineHeight = `${Math.ceil(tr.height)}px`;
+    const clipped = localW > box.offsetWidth + 1;
+    overlay.style.left = clipped ? '0px' : `${(tr.left - br.left) / sx}px`;
+    overlay.style.top = `${(tr.top - br.top) / sy}px`;
+    overlay.style.width = clipped ? '100%' : `${Math.ceil(localW) + 2}px`;
+    overlay.style.height = `${Math.ceil(localH)}px`;
+    overlay.style.lineHeight = `${Math.ceil(localH)}px`;
     if (clipped) {
       overlay.style.overflow = 'hidden';
       overlay.style.textOverflow = 'ellipsis';

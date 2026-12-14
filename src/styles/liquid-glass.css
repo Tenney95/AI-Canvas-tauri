@@ -3,6 +3,7 @@
   --lg-pill: 9999px;
   --lg-menu-radius: 20px;
   --lg-menu-inset: 6px;
+  --lg-menu-item-radius: calc(var(--lg-menu-radius) - var(--lg-menu-inset));
   --lg-ink: var(--theme-text);
   --lg-focus: var(--brand);
   --lg-edge: var(--white-alpha-10);
@@ -45,16 +46,20 @@
     linear-gradient(90deg, var(--lg-grid) 1px, transparent 1px) center / 32px 32px;
 }
 .sg-window .sg-demo > :is(.rounded-t-lg, .rounded-b-lg) { border-color: var(--white-alpha-06); }
+.sg-window .sg-demo > .rounded-t-lg {
+  border-start-start-radius: inherit;
+  border-start-end-radius: inherit;
+}
 .sg-window .sg-demo > .rounded-b-lg {
   background-color: var(--white-alpha-03);
   border-end-start-radius: inherit;
   border-end-end-radius: inherit;
 }
 .sg-window .sg-demo > .rounded-b-lg:hover { background-color: var(--lg-highlight); }
+.sg-window #sg-directory button { border-radius: var(--ui-radius); }
 .sg-window #sg-directory [aria-current] {
   color: var(--lg-ink);
   background: var(--lg-highlight);
-  border-radius: var(--ui-radius);
 }
 
 /* The layer is decorative. Never cover the host's label, focus ring or semantic fill. */
@@ -90,6 +95,30 @@ html body :is(.app-header, .footer-toolbar, .sidebar-floating, .canvas-drawing-t
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   &::before, &::after { opacity: 0; }
+}
+/* Frosted glass carries colour and imagery behind it: lift muted ink/icons to crisp glass legibility. */
+html body .canvas-ctx-menu[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) {
+  .menu-row:not(.menu-row-danger, :hover, .highlight) {
+    color: color-mix(in srgb, var(--theme-text) 92%, transparent);
+  }
+  .menu-kbd, .menu-arrow {
+    color: color-mix(in srgb, var(--theme-text) 62%, transparent);
+  }
+  .menu-sep {
+    background: color-mix(in srgb, var(--theme-text) 12%, transparent);
+  }
+}
+html body .sidebar-floating[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) {
+  .sidebar-btn-v3:not(.add-btn-v3, :hover, .active),
+  .user-gear-plain:not(:hover) {
+    color: color-mix(in srgb, var(--theme-text) 80%, transparent);
+  }
+  .add-btn-v3:not(:hover, .active) {
+    color: var(--brand);
+  }
+  .sidebar-sep-v3 {
+    background: color-mix(in srgb, var(--theme-text) 12%, transparent);
+  }
 }
 
 /* Modals and toasts: upstream GlassDialog / GlassToast frosted surface (60% tint, 10.25 px blur,
@@ -244,13 +273,24 @@ html .ui-select--custom .ui-select__trigger[aria-invalid='true'] {
 
 /* GlassButton: a tinted body for actions, quiet icon/ghost actions until hover. */
 html body :is(.ui-btn, .ui-icon-btn, .ui-close-btn, .ui-btn-group, .ui-dropdown > button,
-  .ui-ai-input__icon-btn, .ui-ai-input__submit, .ui-model-pill, .prompt-btn, .ftb-btn, .sidebar-btn-v3,
+  .ui-ai-input__icon-btn, .ui-ai-input__submit, .ui-model-pill, .prompt-btn, .ftb-btn,
+  .image-batch-menu-item,
   .settings-save-btn, .settings-mode-btn, .settings-theme-pill, .composer-icon-btn, .video-editor-btn,
   .img-pill-btn, .toolbar-edit-btn, .provider-secondary-btn, .provider-icon-btn, .shotlist-btn,
   .image-editor-zoom-btn, .assets-add-btn, .crop-action-btn, .style-selector-btn, .director-node-btn,
   .ui-chip, .ui-badge, .ui-tag, .ui-reference-chip, [data-liquid-metal]) {
   border-radius: var(--lg-pill);
   -webkit-tap-highlight-color: transparent;
+}
+/* Floating canvas bars keep their original rounded-rect frames, so their inner buttons keep matching radii. */
+html body :is(.app-header, .footer-toolbar) :is(.ui-btn, .ui-icon-btn) {
+  border-radius: var(--button-radius);
+}
+html body :is(.app-header, .footer-toolbar) :is(.ui-btn--sm, .ui-icon-btn--sm) {
+  border-radius: var(--button-radius-sm);
+}
+html body :is(.app-header, .footer-toolbar) :is(.ui-select--custom, .ui-select--custom .ui-select__trigger) {
+  border-radius: var(--ui-radius-md);
 }
 html body :is(.ui-btn:not(.ui-btn--link), .ui-btn-group, .ui-dropdown > button, .settings-mode-btn,
   .ui-chip, .ui-model-pill, .provider-secondary-btn, .img-pill-btn, .toolbar-edit-btn) {
@@ -359,7 +399,12 @@ html body :is(.settings-section-card, .settings-sub-card, .ui-stat, .ui-card, .u
   box-shadow: none;
   backdrop-filter: none;
 }
-html body :is(.settings-section-card, .ui-stat, .ui-card) { border-radius: var(--ui-radius-xl); }
+html body :is(.settings-section-card, .ui-stat, .ui-card, .ui-list) { border-radius: var(--ui-radius-xl); }
+html body :is(.settings-sidebar-btn, .settings-sidebar-btn--active) { border-radius: var(--ui-radius-xl); }
+html body .settings-sidebar-btn:hover {
+  color: var(--lg-ink);
+  background-color: var(--lg-highlight);
+}
 html body .settings-sidebar-btn--active {
   color: var(--lg-ink);
   background-color: var(--lg-highlight);
@@ -580,13 +625,20 @@ html body .ui-model-menu__surface[data-glass-popup]:not([data-glass-off]) {
    frosts the rows that scroll under it and leaves the glass showing at its sides. */
 .ui-model-menu__surface[data-liquid-menu]:not([data-glass-arriving], [data-ending-style])
   .ui-model-menu__header[aria-expanded='true'] {
+  border-radius: var(--lg-menu-item-radius);
   background: color-mix(in srgb, var(--lg-clear) 72%, transparent);
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
 }
+html body :is(.ui-model-menu__header, .model-group-header)::before {
+  border-radius: var(--lg-menu-item-radius);
+}
+html body :is(.ui-model-menu__header, .model-group-header):not(.disabled):hover::before {
+  background: var(--lg-highlight);
+}
 .ui-model-menu__surface[data-liquid-menu] .ui-model-menu__header:focus-visible { outline: none; }
 .ui-model-menu__surface[data-liquid-menu] .ui-model-menu__header:focus-visible::before {
-  border-radius: calc(var(--lg-menu-radius) - var(--lg-menu-inset));
+  border-radius: var(--lg-menu-item-radius);
   outline: 2px solid var(--lg-focus);
   outline-offset: -2px;
 }
@@ -628,21 +680,42 @@ html body .app-tooltip {
   border-color: var(--lg-edge);
   box-shadow: var(--lg-float);
 }
-html body :is(.ui-menu, .ui-model-menu__surface, .app-toast, .assets-toast, .avatar-menu, .canvas-ctx-menu,
-  .assets-add-menu, .composer-menu, .toolbar-more-menu, .slash-command-menu, .slash-command-submenu,
-  .image-batch-menu, .model-dropdown, .shotlist-column-menu, .mention-picker-card) {
+html body :is(.ui-menu, .ui-model-menu__surface, .app-toast, .assets-toast, .avatar-menu, .node-picker,
+  .canvas-ctx-menu, .assets-add-menu, .composer-menu, .toolbar-more-menu, .slash-command-menu,
+  .slash-command-submenu, .image-batch-menu, .model-dropdown, .shotlist-column-menu, .mention-picker) {
   border-radius: var(--lg-menu-radius);
   border-color: var(--lg-edge);
   background: var(--lg-pane);
   box-shadow: var(--lg-float);
   backdrop-filter: var(--lg-blur);
 }
-html body :is(.ui-menu__item, .menu-row, .ui-model-menu__item) {
-  border-radius: calc(var(--lg-menu-radius) - var(--lg-menu-inset));
+html body :is(.ui-menu:not(.shotlist-column-menu, .ui-video-player__speed-popover), .avatar-menu,
+  .node-picker, .canvas-ctx-menu, .assets-add-menu, .composer-menu, .slash-command-menu,
+  .slash-command-submenu) {
+  padding: var(--lg-menu-inset);
+}
+html body :is(.ui-model-menu__surface, .model-dropdown) {
+  padding: 0 var(--lg-menu-inset) var(--lg-menu-inset);
+}
+html body :is(.ui-model-menu__surface, .model-dropdown) > :is(.ui-model-menu__group, .model-group):first-child,
+html body .ui-model-menu__surface > .ui-model-menu > :first-child {
+  margin-top: var(--lg-menu-inset);
+}
+html body :is(.ui-menu__item, .canvas-ctx-menu .menu-row, .menu-row, .avatar-menu-item, .assets-add-menu button, .composer-menu-item,
+  .slash-command-item, .slash-command-manage, .ui-model-menu__item, .model-item) {
+  border-radius: var(--lg-menu-item-radius);
   border-color: transparent;
   box-shadow: none;
 }
-html body :is(.ui-menu__item, .menu-row, .ui-model-menu__item):is(:hover, :focus-visible, .is-active):not(:disabled, .is-danger) {
+html body .shotlist-column-menu .ui-menu__item {
+  border-radius: calc(var(--lg-menu-radius) - 8px);
+}
+html body .node-picker .menu-ico {
+  border-radius: calc(var(--lg-menu-item-radius) - 4px);
+}
+html body :is(.ui-menu__item, .canvas-ctx-menu .menu-row, .menu-row, .avatar-menu-item, .assets-add-menu button, .composer-menu-item,
+  .slash-command-item, .slash-command-manage, .ui-model-menu__item, .model-item):is(
+  :hover, :focus-visible, .is-active, .active, .highlight):not(:disabled, .disabled, .is-danger, .menu-row-danger) {
   background: var(--lg-highlight);
   color: var(--lg-ink);
 }

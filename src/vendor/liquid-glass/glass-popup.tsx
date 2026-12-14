@@ -531,9 +531,33 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
     borderShade: lightTone ? 0 : 1,
   })
 
+  /** Ancestor CSS transform scale (e.g. React Flow viewport zoom): 1 outside transformed containers. */
+  const ancestorScale = (el: HTMLElement, ow: number, oh: number, ownX: number, ownY: number, r: DOMRect) => {
+    if (ow < 2 || oh < 2) return { x: 1, y: 1 }
+    const expW = ow * ownX
+    const expH = oh * ownY
+    if (Math.abs(r.width - expW) <= 1 && Math.abs(r.height - expH) <= 1) return { x: 1, y: 1 }
+    const rawX = Math.max(0.05, r.width / expW)
+    const rawY = Math.max(0.05, r.height / expH)
+    const vp = el.closest('.react-flow__viewport')
+    if (vp) {
+      const tf = getComputedStyle(vp).transform
+      if (tf && tf !== 'none') {
+        const m = new DOMMatrixReadOnly(tf)
+        if (m.a > 0.05 && m.d > 0.05 && Math.abs(rawX - m.a) < 0.05 * m.a && Math.abs(rawY - m.d) < 0.05 * m.d) {
+          return { x: m.a, y: m.d }
+        }
+      }
+    }
+    return { x: rawX, y: rawY }
+  }
+
   /** Everything both canvases need, in viewport px. */
   const measure = () => {
     if (!host) return null
+    const ow = host.offsetWidth
+    const oh = host.offsetHeight
+    if (ow < 2 || oh < 2) return null
     // The control itself is scaled while it swells: measure it unscaled. Its canvas undoes that
     // scale (see the trigger's lens), so both canvases draw in the page's own space.
     // A pull moves the control (its box comes with it) and stretches it: the stretch is undone on
@@ -542,7 +566,10 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
     const r = host.getBoundingClientRect()
     const sc = Math.max(0.5, Number(swScale.x.toFixed(4)))
     const stretch = { x: triggerView?.pulled?.sx ?? 1, y: triggerView?.pulled?.sy ?? 1 }
-    const a = sc === 1 && stretch.x === 1 && stretch.y === 1 ? r : new DOMRect(r.left + (r.width - host.offsetWidth) / 2, r.top + (r.height - host.offsetHeight) / 2, host.offsetWidth, host.offsetHeight)
+    const anc = ancestorScale(host, ow, oh, sc * stretch.x, sc * stretch.y, r)
+    const aw = r.width / (sc * stretch.x)
+    const ah = r.height / (sc * stretch.y)
+    const a = sc === 1 && stretch.x === 1 && stretch.y === 1 ? r : new DOMRect(r.left + (r.width - aw) / 2, r.top + (r.height - ah) / 2, aw, ah)
     if (a.width < 2 || a.height < 2) return null
     glowSmall = smallness(a.width, a.height)
     const sk = lerp(1, Math.min(PRESS_SCALE, maxScale()), clamp(swPress.x, -0.12, 1.15))
@@ -735,7 +762,7 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
     // label is still there to lie on the glass. Once the label has gone and the glass is the card's,
     // the surface's canvas draws it whole and the control's rests.
     const whole = !!grown && card >= 0.999 && t >= MENU.labelTo
-    return { a, c, sc, stretch, seam, body, blob, t, card, out, sway, ride, lit, edge, morph, grow: grown, onPanel, parted: grows ? whole : morphs ? !!blob && card >= 0.999 : card > 0 && !joined }
+    return { a, c, anc, sc, stretch, seam, body, blob, t, card, out, sway, ride, lit, edge, morph, grow: grown, onPanel, parted: grows ? whole : morphs ? !!blob && card >= 0.999 : card > 0 && !joined }
   }
   // One measurement per frame. Both canvases draw the same shape, and each writes styles as
   // it draws: a second measurement after those writes would lay the page out again.
@@ -758,7 +785,7 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
       else if (el.style.getPropertyValue(name) !== value) el.style.setProperty(name, value)
     }
     const list = listOf()
-    set(host, '--glass-sway-y', `${s.sway.y.toFixed(2)}px`, '0.00px')
+    set(host, '--glass-sway-y', `${(s.sway.y / s.anc.y).toFixed(2)}px`, '0.00px')
     set(host, '--glass-sway-sx', s.sway.sx.toFixed(4), '1.0000')
     set(host, '--glass-sway-sy', s.sway.sy.toFixed(4), '1.0000')
     if (grows) {
@@ -840,7 +867,7 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
   }
 
   /** `card`: 0 draws the control's glass (the surface melted into it wears its own), 1 the surface alone. */
-  const lensFor = (box: Box, s: NonNullable<ReturnType<typeof shape>>, page: Page, repaint: () => void, card = 0): Omit<GlassLens, 'left' | 'top'> => {
+  const lensFor = (box: Box, s: NonNullable<ReturnType<typeof shape>>, page: Page, repaint: () => void, card = 0, subject?: Element): Omit<GlassLens, 'left' | 'top'> => {
     // A swollen control's bevel and shadow swell with it, on both canvases alike.
     const unit = (s.a.height * s.sc) / DESIGN_HEIGHT
     return {
@@ -937,6 +964,7 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
             drawDom(page.ctx, document.body, {
               origin: { left: box.L, top: box.T },
               region,
+              subject: subject ?? host ?? undefined,
               skip: (el) => el === host || el === content || el.hasAttribute('data-glass-skip'),
               onStale: () => {
                 page.stale = true
@@ -970,10 +998,11 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
   }
 
   /** What a rim mirrors of the page around its canvas (`height`: the control's own). */
-  const mirrorOf = (box: Box, height: number): NonNullable<GlassLens['reflection']> => ({
+  const mirrorOf = (box: Box, height: number, subject?: Element): NonNullable<GlassLens['reflection']> => ({
     height,
     paint: (around, reach) => {
       drawAround(around, document.body, { left: box.L, top: box.T, width: box.W, height: box.H }, reach, {
+        subject: subject ?? host ?? undefined,
         skip: (el) => el === host || el === content || el.hasAttribute('data-glass-skip'),
         onStale: dirty,
       })
@@ -1300,13 +1329,15 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
           W: Math.ceil(a.width + 2 * (TRIGGER_PAD + longX)) + 1,
           H: Math.ceil(a.height * 1.8 + 2 * (TRIGGER_PAD + longY) + thrownUp) + 1,
         }
-        // The control scales under a hover and a press, and stretches under a pull, and this canvas
-        // with it: undo that here, around the control's centre, so it lies on the page exactly as
-        // the popup's canvas does.
-        const kx = s.sc * s.stretch.x
-        const ky = s.sc * s.stretch.y
-        write(canvas, 'transform-origin', `${a.left + a.width / 2 - box.L}px ${a.top + a.height / 2 - box.T}px`)
-        write(canvas, 'scale', kx === 1 && ky === 1 ? '' : kx === ky ? (1 / kx).toFixed(6) : `${(1 / kx).toFixed(6)} ${(1 / ky).toFixed(6)}`)
+        // The control scales under a hover and a press, stretches under a pull, and may sit inside a
+        // zoomed canvas viewport: undo all of those here, around the control's centre, so the canvas
+        // lies on the page in viewport px exactly as the popup's canvas does.
+        const kx = s.anc.x * s.sc * s.stretch.x
+        const ky = s.anc.y * s.sc * s.stretch.y
+        const ox = a.left + a.width / 2 - box.L
+        const oy = a.top + a.height / 2 - box.T
+        write(canvas, 'transform-origin', `${ox}px ${oy}px`)
+        write(canvas, 'scale', Math.abs(kx - 1) < 1e-4 && Math.abs(ky - 1) < 1e-4 ? '' : Math.abs(kx - ky) < 1e-4 ? (1 / kx).toFixed(6) : `${(1 / kx).toFixed(6)} ${(1 / ky).toFixed(6)}`)
         // While the popup's canvas draws the rest, this one keeps to the trigger's own box, and a
         // hair past it (SEAM_OVERLAP), under the popup's canvas: two edges cut at the same line are
         // each half drawn where they meet (this canvas is scaled with its swollen control, so its
@@ -1320,13 +1351,13 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
             : '',
         )
         return {
-          ...lensFor(box, s, page, dirty, s.grow ? s.card : 0),
+          ...lensFor(box, s, page, dirty, s.grow ? s.card : 0, el),
           // What the control's rim mirrors while it is clear glass: the page around it. (Painted in its own fill it mirrors nothing, and neither does the surface: it is unlit.)
-          reflection: mirrorOf(box, a.height),
+          reflection: mirrorOf(box, a.height, el),
           blob: s.parted ? undefined : s.blob,
           ...single(s, box),
-          left: box.L - a.left - s.edge.hostLeft,
-          top: box.T - a.top - s.edge.hostTop,
+          left: a.width / (2 * s.anc.x) - ox - s.edge.hostLeft,
+          top: a.height / (2 * s.anc.y) - oy - s.edge.hostTop,
         }
       },
       drawn: () => {
@@ -1441,6 +1472,14 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
     io.observe(el)
     const ro = new ResizeObserver(dirty)
     ro.observe(el)
+    const onMeasure = (ev: Event) => {
+      if ((ev as CustomEvent<{ stale?: boolean }>).detail?.stale) {
+        page.stale = true
+        if (panelPage) panelPage.stale = true
+      }
+      dirty()
+    }
+    el.addEventListener('glass-measure', onMeasure)
     // A scroll changes what lies behind, never the glass: colours and sizes are not read again.
     // (When it is the page that scrolls, the glass and what is behind it go by together.)
     const onScroll = (ev: Event) => {
@@ -1471,6 +1510,7 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
       ctx.clearRect(0, 0, canvas.width, canvas.height)
       io.disconnect()
       ro.disconnect()
+      el.removeEventListener('glass-measure', onMeasure)
       removeEventListener('scroll', onScroll, { capture: true })
       for (const p of pages) clearTimeout(p.timer)
       delete el.dataset.glassReady
@@ -1561,8 +1601,16 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
         // While the two canvases draw one shape, this one takes the control's light of a press
         // (LIGHT) rather than none of its own: lit on one side of the seam only, the control's box showed as a lighter square.
         const lightOf = !s.parted && !s.morph && triggerView ? triggerView : undefined
-        if (s.grow) return { ...lensFor(box, s, page, dirty, s.card), ...single(s, box), reflection: s.parted ? undefined : mirrorOf(box, a.height), lightOf, left: L - c.left - s.edge.left, top: T - c.top - s.edge.top }
-        return { ...lensFor(box, s, page, dirty, s.parted ? 1 : s.morph ? s.card : 0), ...alone, lightOf, left: L - c.left - s.edge.left, top: T - c.top - s.edge.top }
+        const pAnc = ancestorScale(el, el.offsetWidth, el.offsetHeight, 1, 1, c)
+        const pOx = c.left + c.width / 2 - L
+        const pOy = c.top + c.height / 2 - T
+        const pScaled = Math.abs(pAnc.x - 1) >= 1e-4 || Math.abs(pAnc.y - 1) >= 1e-4
+        write(canvas, 'transform-origin', pScaled ? `${pOx}px ${pOy}px` : '')
+        write(canvas, 'scale', !pScaled ? '' : Math.abs(pAnc.x - pAnc.y) < 1e-4 ? (1 / pAnc.x).toFixed(6) : `${(1 / pAnc.x).toFixed(6)} ${(1 / pAnc.y).toFixed(6)}`)
+        const pLeft = pScaled ? c.width / (2 * pAnc.x) - pOx - s.edge.left : L - c.left - s.edge.left
+        const pTop = pScaled ? c.height / (2 * pAnc.y) - pOy - s.edge.top : T - c.top - s.edge.top
+        if (s.grow) return { ...lensFor(box, s, page, dirty, s.card, el), ...single(s, box), reflection: s.parted ? undefined : mirrorOf(box, a.height, el), lightOf, left: pLeft, top: pTop }
+        return { ...lensFor(box, s, page, dirty, s.parted ? 1 : s.morph ? s.card : 0, el), ...alone, lightOf, left: pLeft, top: pTop }
       },
       drawn: () => {
         if (panelDrawn) return

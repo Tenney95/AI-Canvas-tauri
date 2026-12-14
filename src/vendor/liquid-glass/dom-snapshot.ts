@@ -716,6 +716,59 @@ function layerOf(style: CSSStyleDeclaration, inFlexOrGrid: boolean): [layer: num
   return [stacks ? 2 : 1, 0]
 }
 
+type StackFrame = { el: Element; layer: number; z: number }
+
+function createsStackingContext(style: CSSStyleDeclaration, inFlexOrGrid: boolean): boolean {
+  const positioned = style.position !== 'static'
+  if (style.position === 'fixed' || style.position === 'sticky') return true
+  if ((positioned || inFlexOrGrid) && style.zIndex !== 'auto') return true
+  if (style.opacity !== '1') return true
+  if (style.transform !== 'none' || style.translate !== 'none' || style.scale !== 'none' || style.rotate !== 'none') return true
+  if (style.filter !== 'none' || (style.backdropFilter || 'none') !== 'none') return true
+  if (style.isolation === 'isolate') return true
+  const mask = style.maskImage || style.webkitMaskImage
+  if (style.clipPath !== 'none' || (!!mask && mask !== 'none')) return true
+  return style.contain === 'layout' || style.contain === 'paint' || style.contain === 'strict' || style.contain === 'content'
+}
+
+function stackingChain(el: Element, root: Element): StackFrame[] {
+  const frames: StackFrame[] = []
+  let cur: Element | null = el
+  while (cur && cur !== root) {
+    const style = getComputedStyle(cur)
+    const parent = cur.parentElement
+    const inFlexOrGrid = !!parent && /flex|grid/.test(getComputedStyle(parent).display)
+    if (createsStackingContext(style, inFlexOrGrid)) {
+      const [layer, z] = layerOf(style, inFlexOrGrid)
+      frames.push({ el: cur, layer, z })
+    }
+    cur = parent
+  }
+  frames.reverse()
+  return frames
+}
+
+function compareChains(a: StackFrame[], b: StackFrame[]): number {
+  const len = Math.min(a.length, b.length)
+  for (let i = 0; i < len; i++) {
+    if (a[i].el === b[i].el) continue
+    if (a[i].layer !== b[i].layer) return a[i].layer - b[i].layer
+    if (a[i].z !== b[i].z) return a[i].z - b[i].z
+    const pos = a[i].el.compareDocumentPosition(b[i].el)
+    if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1
+    if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1
+    return 0
+  }
+  if (a.length !== b.length) {
+    if (a.length > b.length) return a[len].layer - 1
+    return 1 - b[len].layer
+  }
+  return 0
+}
+
+/** Pass-through container (e.g. React Flow viewport/nodes) whose children overflow a 0×0 or shifted box. */
+const isPassThrough = (el: Element) => el.hasAttribute('data-glass-pass') || el.hasAttribute('data-glass-cull')
+
 export type DomSnapshotOptions = {
   /**
    * The viewport point that lands on the context's origin, in CSS px.
@@ -730,6 +783,8 @@ export type DomSnapshotOptions = {
    * is pinned to the viewport is no part of the page around, and would be left behind by a scroll.
    */
   pinnedIn?: { left: number; top: number; right: number; bottom: number }
+  /** Glass host element: deferred fixed/sticky layers stacked above it are never painted into it. */
+  subject?: Element
   /** Return true to leave an element and everything inside it out. */
   skip?: (element: Element) => boolean
   /** Called when an image or an SVG that was not ready has loaded: draw again. */
@@ -797,10 +852,11 @@ function localeOf(lang: string) {
 }
 
 export function drawDom(ctx: CanvasRenderingContext2D, root: Element, options: DomSnapshotOptions) {
-  const { origin, region, pinnedIn, skip, onStale, cacheKey = document.documentElement.className, found } = options
+  const { origin, region, pinnedIn, subject, skip, onStale, cacheKey = document.documentElement.className, found } = options
   const originX = origin.left
   const originY = origin.top
-  const deferred: { element: Element; opacity: number }[] = []
+  const subjectChain = subject && root.contains(subject) ? stackingChain(subject, root) : null
+  const deferred: { element: Element; opacity: number; chain: StackFrame[] }[] = []
   const intersects = (rect: DOMRect) =>
     !region || (rect.right > region.left && rect.left < region.right && rect.bottom > region.top && rect.top < region.bottom)
   const lang = localeOf(document.documentElement.lang)
@@ -815,7 +871,10 @@ export function drawDom(ctx: CanvasRenderingContext2D, root: Element, options: D
     if (opacity < 0.01) return
     const position = isDeferred || element === root ? '' : style.position
     if (position === 'fixed' || position === 'sticky') {
-      deferred.push({ element, opacity: parentOpacity })
+      if (subject && (element === subject || subject.contains(element))) return
+      const chain = stackingChain(element, root)
+      if (subject && subjectChain && !element.contains(subject) && compareChains(chain, subjectChain) > 0) return
+      deferred.push({ element, opacity: parentOpacity, chain })
       found?.pinned.push(element)
       return
     }
@@ -836,7 +895,8 @@ export function drawDom(ctx: CanvasRenderingContext2D, root: Element, options: D
           children.push({ node, childStyle: null, layer: 1, z: 0 })
           continue
         }
-        if (cull) {
+        const pass = isPassThrough(node)
+        if (cull && !pass) {
           const seen = node.getBoundingClientRect()
           if (isEmpty(seen) || !intersects(seen)) continue
         }
@@ -844,11 +904,12 @@ export function drawDom(ctx: CanvasRenderingContext2D, root: Element, options: D
         // Most siblings on the way down to the region lie outside it, and nothing of such a box is
         // painted (see `walk`): it is left out here, before its place among its siblings is worked
         // out, which takes most of what is read of an element. Kept whatever its box: an element
-        // pinned to the viewport (it is met again at the end, and reported in `found`) and one
-        // without a box of its own (`display: contents`).
+        // pinned to the viewport (it is met again at the end, and reported in `found`), one
+        // without a box of its own (`display: contents`), and pass-through canvas layers whose
+        // positioned children overflow a 0×0 or transformed box.
         let rect: DOMRect | undefined
         const position = childStyle.position
-        if (position !== 'fixed' && position !== 'sticky' && childStyle.display !== 'contents') {
+        if (!pass && position !== 'fixed' && position !== 'sticky' && childStyle.display !== 'contents') {
           rect = node.getBoundingClientRect()
           if (isEmpty(rect) || !intersects(rect)) continue
         }
@@ -869,11 +930,15 @@ export function drawDom(ctx: CanvasRenderingContext2D, root: Element, options: D
       drawChildren()
       return
     }
+    const pass = isPassThrough(element)
     // (Nothing on the page moves during a walk: a box measured among its siblings is still right.)
     const rect = measured ?? element.getBoundingClientRect()
     // Screen-reader-only text (a 1 px square) and empty boxes are not painted, a hairline is;
-    // nothing outside the region is visited.
-    if (isEmpty(rect) || !intersects(rect)) return
+    // nothing outside the region is visited (except pass-through containers whose children overflow).
+    if (isEmpty(rect) || !intersects(rect)) {
+      if (pass) drawChildren()
+      return
+    }
     if (found) {
       if (isDeferred) found.touched = true
       else if (!found.loose) {
@@ -1000,8 +1065,17 @@ export function drawDom(ctx: CanvasRenderingContext2D, root: Element, options: D
       return
     }
     if (element instanceof HTMLVideoElement) {
-      // The current frame; `live` glass follows the playback.
+      // The current frame; `live` glass follows the playback. Fall back to poster before decode.
       if (element.readyState >= 2 && element.videoWidth && isClean(element, element.currentSrc)) drawFitted(ctx, element, element.videoWidth, element.videoHeight, box, rounded(), style)
+      else if (element.poster) {
+        if (isSameOrigin(element.poster)) {
+          const poster = imageCopy(element.poster)
+          if (isLoaded(poster, onStale) && isClean(poster, element.poster)) drawFitted(ctx, poster, poster.naturalWidth, poster.naturalHeight, box, rounded(), style)
+        } else {
+          const copy = standIn?.(element.poster, onStale)
+          if (copy) drawFitted(ctx, copy, copy.width, copy.height, box, rounded(), style)
+        }
+      }
       return
     }
     const clips = element !== root && style.overflow !== 'visible' && element !== document.body && element !== document.documentElement
@@ -1015,6 +1089,7 @@ export function drawDom(ctx: CanvasRenderingContext2D, root: Element, options: D
     if (clips) ctx.restore()
   }
   walk(root, 1)
+  deferred.sort((a, b) => compareChains(a.chain, b.chain))
   for (let i = 0; i < deferred.length; i++) {
     if (pinnedIn) {
       const rect = deferred[i].element.getBoundingClientRect()
@@ -1034,7 +1109,7 @@ export function drawAround(
   root: Element,
   box: { left: number; top: number; width: number; height: number },
   reach: number,
-  options: Pick<DomSnapshotOptions, 'skip' | 'onStale'>,
+  options: Pick<DomSnapshotOptions, 'subject' | 'skip' | 'onStale'>,
 ) {
   drawDom(ctx, root, {
     ...options,
