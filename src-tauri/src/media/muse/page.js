@@ -6,19 +6,39 @@
   const bubbles = () => [...document.querySelectorAll('div[class*="hatch-chat-groupable-bubble"]')];
   const assistants = () => bubbles().filter(el => /hatch-agent-bubble-bg/.test(el.className || ''));
   const users = () => bubbles().filter(el => /chat-user-bubble/.test(el.className || ''));
-  const visible = el => !!el && el.getClientRects().length > 0;
-  const composer = () => document.querySelector('textarea');
-  const scope = () => {
-    const ta = composer();
-    if (!ta) return null;
-    return ta.closest('form') || ta.parentElement?.parentElement?.parentElement?.parentElement;
+  // Send itself can have the bg-chat-user-bubble color class. Exclude message containers only.
+  const outsideComposer = 'aside,nav,[role="navigation"],div[class*="chat-user-bubble"],div[class*="group/msg"],'
+    + 'div[class*="hatch-agent-bubble-bg"],div[class*="hatch-chat-groupable-bubble"]';
+  const visible = el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+  const composer = () => {
+    const fields = [...document.querySelectorAll('textarea')].filter(el => visible(el) && !el.closest(outsideComposer));
+    return fields.find(el => el === document.activeElement) || (fields.length === 1 ? fields[0] : null);
   };
-  const sendButton = () => [...document.querySelectorAll('button,[role="button"]')]
-    .find(el => visible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true' && (
-      /^(?:send(?: message)?|发送(?:消息)?)(?:\s*[（(](?:enter|回车)[）)])?$/i.test((el.getAttribute('aria-label') || '').trim())
-      || /^(?:(?:hatch-)?composer-)?send(?:-message)?(?:-button)?$/i.test(el.getAttribute('data-testid') || '')
-      || (!el.getAttribute('aria-label') && /^(?:send|发送)$/i.test((el.innerText || '').trim()))
-    ));
+  // The file input, attachment badges and Send can sit at different depths, even without a form.
+  const localControls = (ta, selector, matches) => {
+    const form = ta?.closest('form');
+    for (let root = ta?.parentElement; root && root !== document.body; root = root.parentElement) {
+      if ([...root.querySelectorAll('textarea')].some(el => el !== ta && visible(el) && !el.closest(outsideComposer))) break;
+      const controls = [...root.querySelectorAll(selector)].filter(el =>
+        el.closest('form') === form && !el.closest(outsideComposer) && matches(el));
+      if (controls.length) return controls;
+      if (root.matches('form,main,[role="main"]')) break;
+    }
+    return [];
+  };
+  const sendLabel = /^(?:send(?:\s+message)?|发送(?:消息)?|發送(?:訊息)?|傳送(?:訊息)?|送出)(?:\s*[（(](?:enter|回车|回車)[）)])?$/i;
+  const sendButton = ta => {
+    const buttons = localControls(ta, 'button,[role="button"]', el => {
+      if (!visible(el)) return false;
+      const label = (el.getAttribute('aria-label') || '').trim();
+      return sendLabel.test(label || (el.innerText || '').trim())
+        || /^(?:(?:hatch-)?composer-)?send(?:-message)?(?:-button)?$/i.test((el.getAttribute('data-testid') || '').trim());
+    });
+    const [button] = buttons;
+    if (buttons.length !== 1 || button.disabled || button.matches(':disabled') || button.getAttribute('aria-disabled') === 'true'
+      || button.closest('[inert]')) return null;
+    return button;
+  };
   const attachments = () => {
     const results = [];
     const seen = new Set();
@@ -36,13 +56,13 @@
     }
     return results;
   };
-  const uploaded = () => [...(scope()?.querySelectorAll('button[aria-label]') || [])]
-    .filter(el => !el.closest('[class*="chat-user-bubble"],[class*="hatch-agent-bubble-bg"]')
-      && /remove\s*attachment|移除附件|删除附件/i.test(el.getAttribute('aria-label') || '')).length;
+  const attachedCount = ta => localControls(ta, 'button[aria-label]', el =>
+    /remove\s*attachment|移除附件|删除附件|刪除附件/i.test(el.getAttribute('aria-label') || '')).length;
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const editable = ta => !!ta && !ta.disabled && !ta.readOnly && !ta.closest('[inert]');
   const ready = () => {
     const hydration = document.querySelector('[data-hatch-shell-hydration-state]');
-    return document.readyState === 'complete' && composer() && !composer().disabled
+    return document.readyState === 'complete' && editable(composer())
       && (!hydration || hydration.getAttribute('data-hatch-shell-hydration-state') === 'hydrated')
       && !/Connecting\.\.\./.test(document.body?.innerText || '');
   };
@@ -55,7 +75,7 @@
     // Status belongs to this user message; page chrome or an old assistant is not delivery evidence.
     const deliveryPending = !!user && (user.innerText || '').split(/\r?\n/).some(line =>
       /^(?:still sending|delivery not confirmed|正在发送|未确认送达)(?:\.{3}|…)?[.!。]?$/i.test(line.trim()));
-    const deliveryConfirmed = !!user && !!composer() && composer().value === '' && validThread() && !deliveryPending;
+    const deliveryConfirmed = !!user && composer()?.value === '' && validThread() && !deliveryPending;
     const reply = user ? all.slice(indexes[0] + 1).filter(el => /hatch-agent-bubble-bg/.test(el.className || '')) : [];
     return { userCount: indexes.length, textConflict: indexes.length > 1, deliveryPending, deliveryConfirmed,
       text: reply.map(el => (el.innerText || '').trim()).filter(Boolean).join('\n\n') };
@@ -133,6 +153,68 @@
     const complete = (metadata.deliveryConfirmed || boundThread) && !!text && !metadata.stop && next.stable >= 3 && now - next.changedAt >= 3000;
     return { ...metadata, textSize: bytes.length, textRevision: next.revision, textComplete: complete };
   };
+  const newThread = () => location.pathname === '/thread/new' && !users().length && !assistants().length;
+  const referenceFile = (dataUrl, index) => {
+    try {
+      // Muse's connect-src does not allow data:. Decode native-validated bytes
+      // locally instead of asking fetch() to load a reference data URL.
+      const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([a-z\d+/]+={0,2})$/i.exec(dataUrl);
+      if (!match || match[2].length > Math.ceil(8 * 1024 * 1024 / 3) * 4) throw new Error();
+      const binary = atob(match[2]);
+      if (!binary.length || binary.length > 8 * 1024 * 1024) throw new Error();
+      const bytes = new Uint8Array(binary.length);
+      for (let offset = 0; offset < binary.length; offset++) bytes[offset] = binary.charCodeAt(offset);
+      const mime = match[1].toLowerCase();
+      const extension = mime === 'image/jpeg' ? 'jpg' : mime.split('/')[1];
+      return new File([bytes], `reference-${index + 1}.${extension}`, { type: mime });
+    } catch (_) { throw new Error('upload-data'); }
+  };
+  const attachReferences = async (images, deadline) => {
+    const files = images.map(referenceFile);
+    const uploadLimit = Math.min(deadline, Date.now() + Math.max(30000, 15000 * files.length));
+    for (const [index, file] of files.entries()) {
+      // React may replace the input after every selection. Never overwrite an in-flight batch.
+      const ta = composer();
+      const inputs = localControls(ta, 'input[type="file"]', el => !el.disabled);
+      if (!newThread()) throw new Error('not-new-thread');
+      if (Date.now() >= uploadLimit) throw new Error('upload-unconfirmed');
+      if (inputs.length !== 1 || attachedCount(ta) !== index) throw new Error('upload-unavailable');
+      const [input] = inputs;
+      try {
+        const transfer = new DataTransfer();
+        transfer.items.add(file);
+        input.files = transfer.files;
+        const selected = input.files?.[0];
+        if (input.files?.length !== 1 || selected.name !== file.name || selected.type !== file.type
+          || selected.size !== file.size) throw new Error();
+      } catch (_) { throw new Error('upload-selection'); }
+      try {
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      } catch (_) { throw new Error('upload-dispatch'); }
+      while (attachedCount(composer()) < index + 1) {
+        if (!newThread()) throw new Error('not-new-thread');
+        if (Date.now() >= uploadLimit) throw new Error('upload-unconfirmed');
+        await sleep(300);
+      }
+      // A visible remove button confirms mounting only. Allow the composer to re-render.
+      await sleep(index + 1 === files.length ? 500 : 250);
+    }
+  };
+  const fillPrompt = (ta, prompt) => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+    if (!setter || (ta.value && ta.value !== prompt)) throw new Error('composer-unavailable');
+    ta.scrollIntoView({ block: 'center', inline: 'nearest' });
+    ta.focus();
+    setter.call(ta, prompt);
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    ta.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  const preparedButton = (state, ta) => {
+    if (!editable(ta) || ta.value !== state.prompt || !newThread()
+      || attachedCount(ta) !== state.imageCount) return null;
+    return sendButton(ta);
+  };
   window.__aiCanvasMuseAdapter = {
     snapshot,
     textSnapshot,
@@ -143,70 +225,50 @@
       return { chunk: btoa(String.fromCharCode(...state.bytes.subarray(offset, offset + length))) };
     },
     async prepare(prompt, images, kind) {
-      const limit = Date.now() + 45000;
+      // Keep all phases within the native evaluate() timeout of 85 seconds.
+      const started = Date.now(), deadline = started + 80000;
       while (!ready()) {
-        if (Date.now() > limit) throw new Error('not-ready');
+        if (Date.now() - started >= 45000) throw new Error('not-ready');
         await sleep(300);
       }
-      if (location.pathname !== '/thread/new' || users().length || assistants().length) throw new Error('not-new-thread');
-      if (images.length) {
-        const input = scope()?.querySelector('input[type="file"]');
-        if (!input || uploaded()) throw new Error('upload-unavailable');
-        let transfer;
-        try { transfer = new DataTransfer(); } catch (_) { throw new Error('upload-selection'); }
-        for (let index = 0; index < images.length; index++) {
-          let file;
-          try {
-            // Muse's connect-src does not allow data:. Decode native-validated bytes
-            // locally instead of asking fetch() to load a reference data URL.
-            const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([a-z\d+/]+={0,2})$/i.exec(images[index]);
-            if (!match || match[2].length > Math.ceil(8 * 1024 * 1024 / 3) * 4) throw new Error();
-            const binary = atob(match[2]);
-            if (!binary.length || binary.length > 8 * 1024 * 1024) throw new Error();
-            const bytes = new Uint8Array(binary.length);
-            for (let offset = 0; offset < binary.length; offset++) bytes[offset] = binary.charCodeAt(offset);
-            const mime = match[1].toLowerCase();
-            const extension = mime === 'image/jpeg' ? 'jpg' : mime.split('/')[1];
-            file = new File([bytes], `reference-${index + 1}.${extension}`, { type: mime });
-          } catch (_) { throw new Error('upload-data'); }
-          try { transfer.items.add(file); } catch (_) { throw new Error('upload-selection'); }
-        }
-        try {
-          input.files = transfer.files;
-          if (input.files?.length !== images.length) throw new Error();
-        } catch (_) { throw new Error('upload-selection'); }
-        try {
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-          input.dispatchEvent(new Event('change', { bubbles: true }));
-        } catch (_) { throw new Error('upload-dispatch'); }
-        const uploadLimit = Date.now() + 30000;
-        while (uploaded() < images.length) {
-          if (Date.now() > uploadLimit) throw new Error('upload-unconfirmed');
-          await sleep(300);
-        }
+      if (!newThread()) throw new Error('not-new-thread');
+      if (images.length) await attachReferences(images, deadline);
+      const sendLimit = Math.min(deadline, Date.now() + (images.length ? 15000 : 3000));
+      let ta = composer();
+      while (!editable(ta)) {
+        if (!newThread()) throw new Error('not-new-thread');
+        if (Date.now() >= sendLimit) throw new Error('composer-unavailable');
+        await sleep(80);
+        ta = composer();
       }
-      const ta = composer();
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
-      if (!ta || !setter) throw new Error('composer-unavailable');
-      ta.scrollIntoView({ block: 'center', inline: 'nearest' });
-      ta.focus();
-      setter.call(ta, prompt);
-      ta.dispatchEvent(new Event('input', { bubbles: true }));
-      ta.dispatchEvent(new Event('change', { bubbles: true }));
-      const sendLimit = Date.now() + 3000;
-      while (!sendButton()) {
-        if (Date.now() >= sendLimit) throw new Error('send-unavailable');
+      if (!newThread()) throw new Error('not-new-thread');
+      if (attachedCount(ta) !== images.length) throw new Error('upload-unconfirmed');
+      // The textarea value API normalizes CRLF and CR, including pasted Windows prompts.
+      const state = { kind, sent: false, prompt: prompt.replace(/\r\n?/g, '\n'), imageCount: images.length };
+      const owner = ta.closest('form') || ta.parentElement;
+      fillPrompt(ta, state.prompt);
+      let restored = false;
+      for (;;) {
+        const current = composer();
+        if (preparedButton(state, current)) break;
+        if (Date.now() >= sendLimit || !newThread()) throw new Error('send-unavailable');
+        // Only restore a blank replacement in the same composer, never a user edit or a sent message.
+        if (images.length && !restored && !ta.isConnected && editable(current) && current.value === ''
+          && (current.closest('form') || current.parentElement) === owner
+          && attachedCount(current) === images.length) {
+          restored = true;
+          fillPrompt(current, state.prompt);
+        }
         await sleep(80);
       }
-      if (ta.value !== prompt) throw new Error('send-unavailable');
-      window.__aiCanvasMuse = { baseline: attachments().map(item => item.src), kind, sent: false, prompt };
+      window.__aiCanvasMuse = { ...state, baseline: attachments().map(item => item.src) };
       return { ready: true };
     },
     async send() {
       const state = window.__aiCanvasMuse;
-      const button = sendButton();
-      if (!state || state.sent || !button || button.disabled || composer()?.value !== state.prompt
-        || location.pathname !== '/thread/new' || users().length || assistants().length) throw new Error('send-unavailable');
+      if (!state || state.sent) throw new Error('send-unavailable');
+      const button = preparedButton(state, composer());
+      if (!button) throw new Error('send-unavailable');
       state.sent = true;
       // sent records the attempt only. A click never proves gateway delivery.
       const deadline = Date.now() + 15000;

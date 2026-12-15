@@ -22,15 +22,21 @@ const bubble = (role: 'user' | 'assistant', text: string) => ({
 });
 const button = (label = 'Send message', text = '', testId = '', onClick?: () => void) => {
   const attributes: Record<string, string> = { 'aria-label': label, 'data-testid': testId };
-  return { disabled: false, innerText: text, getClientRects: () => [{}],
+  return { disabled: false, inert: false, otherForm: false, innerText: text, getClientRects: () => [{}],
+    matches: () => false,
+    closest(selector: string) {
+      if (selector === 'form' && this.otherForm) return {};
+      return selector.includes('[inert]') && this.inert ? {} : null;
+    },
     getAttribute: (name: string) => attributes[name] ?? null, click: vi.fn(() => onClick?.()) };
 };
 
 function page(options: { uploadAvailable?: boolean; readOnlyFiles?: boolean; ignoreFileSelection?: boolean; failUploadDispatch?: boolean } = {}) {
   const messages: ReturnType<typeof bubble>[] = [];
   const buttons: ReturnType<typeof button>[] = [];
+  const outside: ReturnType<typeof button>[] = [];
   const media: Array<{ tagName: string; currentSrc: string; src: string; closest: () => null; querySelector: () => null }> = [];
-  const state = { stop: false, bodyText: '', onInput: (_type: string) => {} };
+  const state = { stop: false, bodyText: '', mountDelay: 0, onInput: (_type: string) => {} };
   class ReferenceFile {
     readonly bytes: Uint8Array;
     readonly type: string;
@@ -46,39 +52,59 @@ function page(options: { uploadAvailable?: boolean; readOnlyFiles?: boolean; ign
     readonly files: ReferenceFile[] = [];
     readonly items = { add: (file: ReferenceFile) => { this.files.push(file); } };
   }
-  let selectedFiles: ReferenceFile[] = [];
+  const batches: ReferenceFile[][] = [];
   const uploadButtons: Array<{ closest: () => null; getAttribute: (name: string) => string | null }> = [];
-  const inputFile = {
+  const createInput = (wrap = false, selectedFiles: ReferenceFile[] = []) => ({
+    closest: () => null,
     get files() { return selectedFiles; },
     set files(files: ReferenceFile[]) {
       if (options.readOnlyFiles) throw new TypeError('fixture-private-file-selection-error');
-      if (!options.ignoreFileSelection) selectedFiles = [...files];
+      if (!options.ignoreFileSelection) selectedFiles = wrap ? files.map(f => new ReferenceFile([f.bytes], f.name, f)) : [...files];
     },
     dispatchEvent: vi.fn((event: { type: string }) => {
       if (options.failUploadDispatch) throw new Error('fixture-private-file-dispatch-error');
       if (event.type === 'change') {
-        uploadButtons.splice(0, uploadButtons.length, ...selectedFiles.map(() => ({
+        const batch = [...selectedFiles];
+        batches.push(batch);
+        const mount = () => uploadButtons.push(...batch.map(() => ({
           closest: () => null, getAttribute: (name: string) => name === 'aria-label' ? 'Remove attachment' : null,
         })));
+        if (state.mountDelay) setTimeout(mount, state.mountDelay);
+        else mount();
       }
       return true;
     }),
+  });
+  const inputFile = createInput();
+  const fileInputs = options.uploadAvailable === false ? [] : [inputFile];
+  const area = {
+    matches: (selector: string) => selector.includes('main'),
+    querySelectorAll: (selector: string): unknown[] => {
+      if (selector === 'input[type="file"]') return fileInputs;
+      if (selector === 'textarea') return [textarea];
+      return selector.includes('[aria-label]') ? uploadButtons : buttons;
+    },
+    querySelector: (selector: string) => selector === 'input[type="file"]' ? fileInputs[0] : null,
   };
-  const form = { querySelectorAll: () => uploadButtons,
-    querySelector: (selector: string) => selector === 'input[type="file"]' && options.uploadAvailable !== false ? inputFile : null };
+  const wrapper = (parentElement: object) => ({ parentElement, matches: () => false, querySelectorAll: () => [], querySelector: () => null });
+  const fieldWrapper = wrapper(wrapper(wrapper(area)));
   const fetch = vi.fn(async (_url: unknown) => { throw new TypeError('fixture CSP blocks data URL fetch'); });
   const decodeBase64 = vi.fn((value: string) => globalThis.atob(value));
   class Textarea {
     private text = '';
     disabled = false;
+    isConnected = true;
+    parentElement = fieldWrapper;
+    getClientRects = () => [{}];
     get value() { return this.text; }
-    set value(value: string) { this.text = value; }
-    closest = () => form;
+    set value(value: string) { this.text = value.replace(/\r\n?/g, '\n'); }
+    closest = () => null;
     focus = vi.fn();
     scrollIntoView = vi.fn();
     dispatchEvent = vi.fn((event: { type: string }) => { state.onInput(event.type); });
   }
-  const textarea = new Textarea();
+  let textarea = new Textarea();
+  const remount = () => { textarea.isConnected = false; textarea = new Textarea(); };
   const location = { pathname: '/thread/new', href: 'https://muse.ai/thread/new', origin: 'https://muse.ai' };
   const window: { __aiCanvasMuseAdapter?: Adapter; __aiCanvasMuse?: { sent: boolean };
     __aiCanvasMuseText?: { text: string; revision: number } } = {};
@@ -92,7 +118,8 @@ function page(options: { uploadAvailable?: boolean; readOnlyFiles?: boolean; ign
     },
     querySelectorAll: (selector: string) => {
       if (selector === 'div[class*="hatch-chat-groupable-bubble"]') return messages;
-      if (selector === 'button,[role="button"]') return buttons;
+      if (selector === 'textarea') return [textarea];
+      if (selector === 'button,[role="button"]') return [...outside, ...buttons];
       if (selector === '[data-testid^="hatch-chat-attachment-presentation-"]') return media;
       return [];
     },
@@ -108,8 +135,8 @@ function page(options: { uploadAvailable?: boolean; readOnlyFiles?: boolean; ign
     messages.push(bubble('user', `${prompt}${text ? `\n${text}` : ''}`));
     if (reply) messages.push(bubble('assistant', reply));
   };
-  return { adapter: window.__aiCanvasMuseAdapter!, window, messages, buttons, media, state, textarea, location, accept,
-    inputFile, fetch, decodeBase64 };
+  return { adapter: window.__aiCanvasMuseAdapter!, window, messages, buttons, media, state, location, accept,
+    get textarea() { return textarea; }, remount, outside, uploadButtons, batches, inputFile, fileInputs, createInput, fetch, decodeBase64 };
 }
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(0); });
@@ -124,12 +151,18 @@ describe('Muse page adapter reference preparation', () => {
       { type: 'image/jpeg', bytes: [255, 216, 255, 0, 128, 1] },
     ];
     const dataUrls = references.map((item) => `data:${item.type};base64,${Buffer.from(item.bytes).toString('base64')}`);
-    await expect(h.adapter.prepare(prompt, dataUrls, 'video')).resolves.toEqual({ ready: true });
+    h.state.mountDelay = 700;
+    const preparing = h.adapter.prepare(prompt, dataUrls, 'video');
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.batches.map(batch => batch.length)).toEqual([1]);
+    await vi.advanceTimersByTimeAsync(3000);
+    await expect(preparing).resolves.toEqual({ ready: true });
     expect(h.fetch).not.toHaveBeenCalled();
     expect(h.decodeBase64).toHaveBeenCalledTimes(2);
-    expect(h.inputFile.files.map((file) => ({ name: file.name, type: file.type, bytes: Array.from(file.bytes) })))
+    expect(h.batches.map(batch => batch.length)).toEqual([1, 1]);
+    expect(h.batches.flat().map((file) => ({ name: file.name, type: file.type, bytes: Array.from(file.bytes) })))
       .toEqual(references.map((item, index) => ({ name: `reference-${index + 1}.${index ? 'jpg' : 'png'}`, ...item })));
-    expect(h.inputFile.dispatchEvent.mock.calls.map(([event]) => event.type)).toEqual(['input', 'change']);
+    expect(h.inputFile.dispatchEvent.mock.calls.map(([event]) => event.type)).toEqual(['input', 'change', 'input', 'change']);
     expect(h.textarea.value).toBe(prompt);
     expect(send.click).not.toHaveBeenCalled();
     expect(h.window.__aiCanvasMuse?.sent).toBe(false);
@@ -167,6 +200,157 @@ describe('Muse page adapter reference preparation', () => {
 });
 
 describe('Muse page adapter delivery', () => {
+  const png = 'data:image/png;base64,iVBORw0KGgo=';
+  const runId = process.env.MUSE_CHECK_ID?.match(/^MUSE_\d+$/)?.[0] ?? 'fixture';
+
+  it('AC-2 waits for the field to be editable after the reference badge appears', async () => {
+    const h = page(), send = button();
+    h.buttons.push(send);
+    const preparing = h.adapter.prepare(prompt, [png], 'video').catch((error: Error) => error.message);
+    h.textarea.disabled = true;
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(h.textarea.dispatchEvent).not.toHaveBeenCalled();
+    h.textarea.disabled = false;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await preparing).toEqual({ ready: true });
+    expect(h.textarea.value).toBe(prompt);
+    expect(send.click).not.toHaveBeenCalled();
+  });
+
+  it('AC-3 stops at a missing first attachment instead of submitting the next one', async () => {
+    const h = page(), send = button();
+    h.buttons.push(send);
+    h.state.mountDelay = 35_000;
+    const preparing = h.adapter.prepare(prompt, [png, png], 'video').catch((error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(36_000);
+    expect(await preparing).toBe('upload-unconfirmed');
+    expect(h.batches).toHaveLength(1);
+    expect(h.textarea.value).toBe('');
+    expect(send.click).not.toHaveBeenCalled();
+  });
+
+  it('AC-1 reselects the new file input for each reference', async () => {
+    const h = page(), replacement = h.createInput(true);
+    h.buttons.push(button());
+    setTimeout(() => { h.fileInputs[0] = replacement; }, 100);
+    const preparing = h.adapter.prepare(prompt, [png, png], 'video').catch((error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await preparing).toEqual({ ready: true });
+    for (const input of [h.inputFile, replacement]) {
+      expect(input.dispatchEvent.mock.calls.map(([event]) => event.type)).toEqual(['input', 'change']);
+    }
+  });
+
+  it('AC-2 restores only the detached field’s empty replacement before sending', async () => {
+    const h = page(), send = button('Send', '', '', () => h.accept());
+    send.disabled = true;
+    h.buttons.push(send);
+    const first = h.textarea;
+    h.state.onInput = type => {
+      if (type === 'input' && first === h.textarea) {
+        h.remount();
+        send.disabled = false;
+      }
+    };
+    const preparing = h.adapter.prepare(prompt, [png], 'video').catch((error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(17_000);
+    expect(await preparing).toEqual({ ready: true });
+    expect(h.textarea.value).toBe(prompt);
+    expect(h.textarea.dispatchEvent).toHaveBeenCalledTimes(2);
+    await expect(h.adapter.send()).resolves.toMatchObject({ sent: true });
+    expect(send.click).toHaveBeenCalledOnce();
+  });
+
+  it('AC-3 preserves a replacement field containing other text', async () => {
+    const h = page(), send = button();
+    h.buttons.push(send);
+    h.state.onInput = type => {
+      if (type === 'input') { h.remount(); h.textarea.value = 'edited'; }
+    };
+    const preparing = h.adapter.prepare(prompt, [png], 'video').catch((error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(17_000);
+    expect(await preparing).toBe('send-unavailable');
+    expect(h.textarea.value).toBe('edited');
+    expect(h.textarea.dispatchEvent).not.toHaveBeenCalled();
+    expect(send.click).not.toHaveBeenCalled();
+  });
+
+  it('AC-2 sends once from a rebuilt composer after a slow reference upload ' + runId, async () => {
+    const h = page(), other = button('Send');
+    h.outside.push(other);
+    const send = button('傳送訊息', '', '', () => {
+      const value = h.textarea.value;
+      h.accept();
+      h.location.pathname = '/thread/' + value;
+    });
+    send.disabled = true;
+    h.buttons.push(send);
+    setTimeout(h.remount, 200);
+    setTimeout(() => { send.disabled = false; }, 5500);
+    const preparing = h.adapter.prepare(runId, [png], 'video').catch((error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(h.window.__aiCanvasMuse).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await preparing).toEqual({ ready: true });
+    expect(send.click).not.toHaveBeenCalled();
+    const receipt = await h.adapter.send();
+    expect(receipt).toEqual({ sent: true, thread: '/thread/' + runId });
+    if (runId !== 'fixture') console.info('Muse simulated receipt', receipt.thread);
+    expect(other.click).not.toHaveBeenCalled();
+    expect(send.click).toHaveBeenCalledOnce();
+    await expect(h.adapter.send()).rejects.toThrow('send-unavailable');
+    expect(send.click).toHaveBeenCalledOnce();
+  });
+
+  it('AC-2 keeps waiting when a mounted reference disables Send past three seconds', async () => {
+    const h = page(), send = button('Send', '', '', () => h.accept());
+    send.disabled = true;
+    h.buttons.push(send);
+    setTimeout(() => { send.disabled = false; }, 4800);
+    const preparing = h.adapter.prepare(prompt, [png], 'video').catch((error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(5200);
+    expect(await preparing).toEqual({ ready: true });
+    await expect(h.adapter.send()).resolves.toMatchObject({ sent: true });
+    expect(send.click).toHaveBeenCalledOnce();
+  });
+
+  it.each(['disabled', 'inert', 'missing', 'other form'])('AC-3 ignores unrelated buttons when local Send is %s', async condition => {
+    const h = page(), send = button(), other = button('Send'), feedback = button('Send feedback', 'Send');
+    h.outside.push(other);
+    send.disabled = condition === 'disabled';
+    send.inert = condition === 'inert';
+    send.otherForm = condition === 'other form';
+    h.buttons.push(feedback);
+    if (condition !== 'missing') h.buttons.push(send);
+    const preparing = h.adapter.prepare(prompt, [png], 'video').catch((error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(81_000);
+    expect(await preparing).toBe('send-unavailable');
+    for (const item of [other, send, feedback]) expect(item.click).not.toHaveBeenCalled();
+  });
+
+  it.each(['attachment', 'input', 'thread', 'disabled'])('AC-3 refuses a changed %s before clicking', async change => {
+    const h = page(), send = button('Send', '', '', () => h.accept());
+    h.buttons.push(send);
+    const preparing = h.adapter.prepare(prompt, [png], 'video');
+    await vi.advanceTimersByTimeAsync(1500);
+    await preparing;
+    if (change === 'attachment') h.uploadButtons.pop();
+    if (change === 'input') h.textarea.value += ' ';
+    if (change === 'thread') h.location.pathname = '/thread/other';
+    if (change === 'disabled') send.disabled = true;
+    await expect(h.adapter.send()).rejects.toThrow('send-unavailable');
+    expect(send.click).not.toHaveBeenCalled();
+  });
+
+  it.each(['text', 'image'])('AC-4 sends %s with native textarea line endings and no references', async kind => {
+    const h = page(), send = button('Send (Enter)', '', '', () => h.accept());
+    h.buttons.push(send);
+    await h.adapter.prepare('first\r\nsecond', [], kind);
+    expect(h.textarea.value).toBe('first\nsecond');
+    await expect(h.adapter.send()).resolves.toMatchObject({ sent: true });
+    expect(send.click).toHaveBeenCalledOnce();
+  });
+
   it('waits for a Send button rendered after 150ms, focuses the composer, and never sends during prepare', async () => {
     const h = page();
     const feedback = button('Send feedback', 'Send');
