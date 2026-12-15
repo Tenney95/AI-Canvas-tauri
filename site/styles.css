@@ -483,9 +483,61 @@ h1 {
   isolation: isolate; overflow: hidden; min-height: max(600px, 100svh); padding-right: 6vw;
 }
 .stage::before {
-  content: ""; width: 38vw; height: 38vw; position: absolute; z-index: -1; top: 3%; right: -28vw;
-  border-radius: 50%; border: 3vw solid #abfaf8;
+  content: ""; width: 44vw; height: 44vw; position: absolute; z-index: -1; top: 3%; right: -28vw;
+  pointer-events: none;
+  /* 原圆环外径 44vw、带宽 3vw。每圈 36 格，每格 4 对齿孔，只在彩蛋附近显影。
+     从左侧顺时针：月球旅行记、地心引力、楚门的世界、黑客帝国、飞屋环游记、
+     银河系漫游指南、第三类接触、火星救援、2001 太空漫游。 */
+  background: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='-220 -220 440 440'>\
+    <defs>\
+      <linearGradient id='sky' x1='0' y1='0' x2='.35' y2='1'>\
+        <stop stop-color='%2355a1ff'/><stop offset='1' stop-color='%237978f8'/>\
+      </linearGradient>\
+      <radialGradient id='fade' gradientUnits='userSpaceOnUse' cx='0' cy='-205' r='68'>\
+        <stop offset='.27' stop-color='white'/><stop offset='1' stop-color='white' stop-opacity='0'/>\
+      </radialGradient>\
+      <g id='film' fill='none' stroke='url(%23fade)' stroke-width='3' stroke-dasharray='.42 .58' stroke-dashoffset='-.29'>\
+        <circle r='193.5' pathLength='144'/><circle r='216.5' pathLength='144'/>\
+        <circle r='205' pathLength='36' stroke-width='18' stroke-dasharray='.94 .06' stroke-dashoffset='.47' opacity='.25'/>\
+      </g>\
+      <g id='sequence'>\
+        <use href='%23film' transform='rotate(-40)'/><use href='%23film'/><use href='%23film' transform='rotate(40)'/>\
+      </g>\
+    </defs>\
+    <circle r='205' fill='none' stroke='url(%23sky)' stroke-width='30' opacity='.46'/>\
+    <use href='%23sequence' transform='rotate(-90)'/><use href='%23sequence' transform='rotate(30)'/><use href='%23sequence' transform='rotate(150)'/>\
+    <g color='%23213288' fill='currentColor' opacity='.48'>\
+      <g transform='rotate(-90) translate(0 -205)'>\
+        <path d='M-7 -7A7 7 0 1 0 -4 5A7 7 0 0 1 -7 -7'/>\
+        <path transform='translate(7 -1) rotate(-34)' fill-rule='evenodd' d='M9 0Q4 -4 -2 -3L-6 -5L-5 -1.5V1.5L-6 5L-2 3Q4 4 9 0ZM1 0a1.4 1.4 0 1 1 2.8 0a1.4 1.4 0 1 1 -2.8 0ZM-6 -1L-12 0L-6 1Z'/>\
+        <path d='M1 -7V-3M-1 -5H3M13 2V6M11 4H15' stroke='currentColor'/>\
+      </g>\
+      <g transform='rotate(-50) translate(0 -205) rotate(-15)'>\
+        <path d='M-14 -3H-6V3H-14ZM6 -3H14V3H6ZM-3 -4H3V4H-3ZM-7 -1H7V1H-7ZM-4 -5Q0 -9 4 -5Z'/>\
+        <path d='M-10 -3V3M10 -3V3M-14 0H-6M6 0H14' stroke='white' opacity='.8'/>\
+      </g>\
+      <path transform='rotate(-10) translate(0 -205)' d='M-14 7V5H-10V2H-6V-1H-2V-4H2V-7H10V7H8V-5H4V-2H0V1H-4V4H-8V7Z'/>\
+      <g transform='rotate(30) translate(0 -205) rotate(-28)'>\
+        <rect x='-12' y='-6' width='13' height='6' rx='3'/><rect x='-1' y='1' width='13' height='6' rx='3' fill='none' stroke='currentColor' stroke-width='1.6'/>\
+      </g>\
+      <g transform='rotate(70) translate(0 -205) rotate(90)'>\
+        <circle cx='-4' cy='-6' r='3.7'/><circle cy='-10' r='4'/><circle cx='4' cy='-6' r='3.7'/>\
+        <path d='M-5 -6L0 6L5 -6M-6 9L0 4L6 9H4V14H1V10H-1V14H-4V9Z'/>\
+      </g>\
+      <g transform='rotate(110) translate(0 -205)'>\
+        <text text-anchor='middle' y='5' font-family='sans-serif' font-weight='bold' font-size='15'>42</text>\
+        <path d='M-13 -6V-2M-15 -4H-11M13 1V5M11 3H15' stroke='currentColor'/>\
+      </g>\
+      <path transform='rotate(150) translate(0 -205)' d='M-14 0H-9V5H-14ZM-8 -3H-3V2H-8ZM-2 -6H3V-1H-2ZM4 2H9V7H4ZM10 -1H15V4H10Z'/>\
+      <path transform='rotate(190) translate(0 -205)' d='M-15 7Q0 1 15 7ZM-1 6V1Q-8 2 -10 -5Q-3 -5 0 0Q1 -7 10 -7Q8 0 1 1V6Z'/>\
+      <g transform='rotate(-130) translate(0 -205)'>\
+        <circle cx='-10' cy='-2' r='4.5'/><circle cx='-1' cy='-4.5' r='1.7'/>\
+        <path d='M5 -6L10 -7V6H5ZM-16 8Q-3 1 16 6V8Z'/>\
+      </g>\
+    </g>\
+  </svg>") center / contain no-repeat;
 }
+[data-motion] .stage::before { animation: spin 72s linear infinite; }
 .stage::after {
   content: ""; position: absolute; z-index: -1; inset: 0;
   background: color-mix(in srgb, #070b31, black calc(var(--landing,0) * 100%));
@@ -493,6 +545,7 @@ h1 {
 }
 .stage .section-copy { width: 32vw; }
 .stage .section-copy h2 { font-size: clamp(36px, 4.4vw, 100px); }
+.stage .section-copy p { text-shadow: 0 0 .1em var(--paper), 0 0 .24em var(--paper); }
 .monitor {
   position: relative; flex: none; width: 60vw; aspect-ratio: 1.5; margin-left: -3vw;
   transform: perspective(120vw) rotateY(9deg) rotateZ(5deg);
