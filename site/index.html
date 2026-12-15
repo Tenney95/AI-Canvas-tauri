@@ -23,6 +23,62 @@
   <symbol id="arrow" viewBox="0 0 24 24">
     <path d="M5 19 19 5M5 5h14v14" fill="none" stroke="currentColor" stroke-width="2" />
   </symbol>
+  <defs>
+    <!-- 每格 36，四对齿孔。前段对齐 26 格，保证接缝两侧的画格完整。 -->
+    <g id="film-track">
+      <path pathLength="936" d="M-50 164C278 60 616 688 210 705"/>
+      <path d="M210 705C-32 716-45 106 409 89S794 560 1112 426S1444 508 1478 760"/>
+    </g>
+    <g id="film-count" fill="none" stroke="black" stroke-width=".75">
+      <circle r="6.4"/>
+      <path d="M-15 0H-6.4M6.4 0H15" opacity=".6"/>
+    </g>
+    <!-- 齿孔和画格只在彩蛋附近渐显，交叉处和长弧保留连续的蓝色线条。 -->
+    <radialGradient id="film-fade">
+      <stop offset=".28" stop-color="white"/>
+      <stop offset="1" stop-color="white" stop-opacity="0"/>
+    </radialGradient>
+    <mask id="film-areas" maskUnits="userSpaceOnUse" x="0" y="0" width="1440" height="850" fill="url(#film-fade)">
+      <ellipse cx="75" cy="155" rx="87" ry="66"/>
+      <circle cx="235" cy="238" r="72"/>
+      <ellipse cx="48" cy="414" rx="48" ry="94"/>
+      <ellipse cx="503" cy="105" rx="285" ry="130"/>
+      <ellipse cx="1135" cy="415" rx="290" ry="130"/>
+    </mask>
+    <mask id="film-strip" maskUnits="userSpaceOnUse" x="-70" y="0" width="1580" height="850" fill="none">
+      <rect x="-70" width="1580" height="850" fill="white"/>
+      <g mask="url(#film-areas)" stroke="black">
+        <use href="#film-track" stroke-width="22.5" stroke-dasharray="3 6" stroke-dashoffset="-3" opacity=".32"/>
+        <use href="#film-track" stroke="white" stroke-width="18"/>
+        <use href="#film-track" stroke-width="15" stroke-dasharray="34 2" stroke-dashoffset="-1" opacity=".07"/>
+      </g>
+      <!-- 片头倒数、道具和片尾都在遮罩里，跟随原描边显露。坐标取画格中心，旋转沿曲线切线。 -->
+      <g fill="black" opacity=".46" text-anchor="middle" font-size="10" font-weight="bold">
+        <g transform="translate(39.2 152.8) rotate(3)"><use href="#film-count"/><text y="3.5">3</text></g>
+        <g transform="translate(75 157.3) rotate(11)"><use href="#film-count"/><text y="3.5">2</text></g>
+        <g transform="translate(110 166.3) rotate(18)"><use href="#film-count"/><text y="3.5">1</text></g>
+        <!-- 盗梦空间 · 阿甘正传 -->
+        <path transform="translate(234.7 237.7) rotate(25)" d="M-1-6H1L1.4-3Q4-2.6 8-.6H-8Q-4-2.6-1.4-3ZM-7.8.5H7.8Q1.4 3.3 0 6.7Q-1.4 3.3-7.8.5"/>
+        <path transform="translate(47.5 414.3) rotate(-82)" d="M-13 5Q-8 3-6 1Q-5-2-1-3L-2-1L2-4Q7-6 12-4Q10 0 5 2L6 .4L2 3Q-1 4-5 3L5-2Q-4 1-12 6Z"/>
+        <!-- 泰坦尼克号 · 星际穿越 · 回到未来 -->
+        <g transform="translate(380.6 90.9) rotate(-5.5)">
+          <path d="M-11-.5V-2H-8L-9-6H-6.4L-5.4-2H-3L-4-6H-1.4L-.4-2H2L1-6H3.6L4.6-2H7L6-6H8.6L9.6-2H11V-.5Z"/>
+          <path fill-rule="evenodd" d="M-15 .5H10L15-.6L11 4H-10ZM-9 1.5V2.6H-7V1.5ZM-5 1.5V2.6H-3V1.5ZM-1 1.5V2.6H1V1.5ZM3 1.5V2.6H5V1.5ZM7 1.5V2.6H9V1.5Z"/>
+          <path d="M-16 5.5H-5M-3 5.5H13" stroke="black" opacity=".6"/>
+        </g>
+        <g transform="translate(626.2 130.5) rotate(20)">
+          <path d="M-16 1C-5 0-8-6.5 0-6.5S5 0 16 1C2 1 7-4.5 0-4.5S-2 1-16 1M-16 1Q0-1.5 16 1Q0 3.5-16 1"/>
+          <path d="M-9 1Q0 10 9 1C4 9-4 9-9 1" opacity=".8"/>
+          <path d="M-12-5V-2M-13.5-3.5H-10.5M11 4V6M10 5H12" stroke="black"/>
+        </g>
+        <g transform="translate(1002.1 449) rotate(3.3)" font-style="italic">
+          <text x="-7" y="4" font-size="12">88</text>
+          <text x="8" y="4" font-size="6">MPH</text>
+        </g>
+        <text transform="translate(1280.6 385)" y="3.5" letter-spacing="1.5">FIN</text>
+      </g>
+    </mask>
+  </defs>
 </svg>
 <a class="skip-link" href="#main">跳到主要内容</a>
 <header id="nav">
@@ -94,7 +150,7 @@
     <div class="reel-pin">
       <svg class="ribbon" viewBox="0 0 1440 850" preserveAspectRatio="none" aria-hidden="true">
         <defs><linearGradient id="trail"><stop stop-color="#404ee9"/><stop offset="1" stop-color="#688bfd"/></linearGradient></defs>
-        <path pathLength="1" d="M-50 164C278 60 616 688 210 705C-32 716-45 106 409 89S794 560 1112 426S1444 508 1478 760"/>
+        <path mask="url(#film-strip)" pathLength="1" d="M-50 164C278 60 616 688 210 705C-32 716-45 106 409 89S794 560 1112 426S1444 508 1478 760"/>
       </svg>
       <div class="reel-copy">
         <h2 id="trial-title">从一句对白，<br />到一组镜头。</h2>
