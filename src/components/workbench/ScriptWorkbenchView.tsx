@@ -157,6 +157,7 @@ export default function ScriptWorkbenchView({ snapshot, dispatch: dispatchAction
   const novelWriterSyncing = snapshot.novelWriterLinkState === 'syncing';
   const showNovelWriterLink = novelWriterSyncing || snapshot.novelWriterLinkState === 'linked';
   const pageHeader = !standalone && presentation === 'page';
+  const backLabel = onBackToStartPage ? t('返回启动页') : t('返回画布');
   const nativeWindowControls = isTauriEnv();
   const macWindowControls = nativeWindowControls && typeof navigator !== 'undefined'
     && /Macintosh|Mac OS X/.test(navigator.userAgent);
@@ -303,9 +304,9 @@ export default function ScriptWorkbenchView({ snapshot, dispatch: dispatchAction
             : 'flex shrink-0 items-center gap-3 border-b border-border-subtle px-2.5 py-2'}>
           {pageHeader ? <div className={`flex min-w-0 shrink-0 items-center ${episodesVisible ? 'w-[calc(190px-0.75rem)] xl:w-[calc(210px-0.75rem)]' : ''} ${macWindowControls ? 'pl-20' : 'pl-3'}`}>
             <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm min-w-0 max-w-full"
-              aria-label={t('返回启动页')} title={t('返回启动页')} onClick={onBackToStartPage}>
+              aria-label={backLabel} title={backLabel} onClick={onBackToStartPage ?? onSwitchToCanvas}>
               <Icon icon="mdi:arrow-left" width="16" className="shrink-0" aria-hidden="true" />
-              <span className="truncate">{t('返回启动页')}</span>
+              <span className="truncate">{backLabel}</span>
             </button>
           </div> : <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-indigo-500/15 text-indigo-400">
             <Icon icon="lucide:notebook-pen" className="h-4 w-4" />
@@ -487,22 +488,24 @@ export default function ScriptWorkbenchView({ snapshot, dispatch: dispatchAction
           <section className="flex min-h-0 min-w-0 flex-1 flex-col">
             {currentEpisode ? (
               <>
-                <Tabs value={activeTab} onChange={setActiveTab} size="sm" aria-label={t('剧本创作工作台')}
-                  className="min-h-11 shrink-0" items={([
-                    ['outline', '本集大纲', 'lucide:list-tree'],
-                    ['original', '原文', 'lucide:book-open'],
-                    ['script', '本集剧本', 'lucide:scroll-text'],
-                    ['creative', '创作要点', 'lucide:lightbulb'],
-                    ['characters', '本集角色', 'lucide:users-round'],
-                    ['scenes', '本集场景', 'lucide:map-pin'],
-                    ['props', '本集道具', 'lucide:package'],
-                    ['story-graph', '故事关系图', 'lucide:network'],
-                  ] as const).map(([id, label, icon]) => ({ value: id,
-                    label: <><Icon icon={icon} className="h-3.5 w-3.5" aria-hidden="true" />{t(label)}</>,
-                    count: id === 'characters' ? episodeAssetRoster.characters.length
-                      : id === 'scenes' ? (episodeAssetRoster.scenes ?? []).length
-                        : id === 'props' ? episodeAssetRoster.props.length : undefined,
-                  }))} />
+                <div className="flex min-h-11 min-w-0 shrink-0 flex-col justify-center [html[data-liquid-glass=on]_&]:px-2">
+                  <Tabs value={activeTab} onChange={setActiveTab} size="sm" aria-label={t('剧本创作工作台')}
+                    className="grow [html[data-liquid-glass=on]_&]:grow-0" items={([
+                      ['outline', '本集大纲', 'lucide:list-tree'],
+                      ['original', '原文', 'lucide:book-open'],
+                      ['script', '本集剧本', 'lucide:scroll-text'],
+                      ['creative', '创作要点', 'lucide:lightbulb'],
+                      ['characters', '本集角色', 'lucide:users-round'],
+                      ['scenes', '本集场景', 'lucide:map-pin'],
+                      ['props', '本集道具', 'lucide:package'],
+                      ['story-graph', '故事关系图', 'lucide:network'],
+                    ] as const).map(([id, label, icon]) => ({ value: id,
+                      label: <><Icon icon={icon} className="h-3.5 w-3.5" aria-hidden="true" />{t(label)}</>,
+                      count: id === 'characters' ? episodeAssetRoster.characters.length
+                        : id === 'scenes' ? (episodeAssetRoster.scenes ?? []).length
+                          : id === 'props' ? episodeAssetRoster.props.length : undefined,
+                    }))} />
+                </div>
 
                 <div ref={setPlainArticleContainer} className="relative min-h-0 flex-1">
                 <div className={`h-full ${activeTab !== 'outline' && activeTab !== 'original' && activeTab !== 'script' ? 'overflow-auto script-workbench-article-text' : 'script-workbench-article-viewport overflow-hidden'}`}>

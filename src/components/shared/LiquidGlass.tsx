@@ -28,8 +28,12 @@ const DIALOGS = '[role="dialog"].ui-dialog-surface';
 const TOASTS = '.app-toast, .assets-toast';
 const SHEETS = `${DIALOGS}, ${TOASTS}`;
 const NO_INNER_GLASS = `${PANELS}, ${TOASTS}`;
+// Keep the workbench's top actions together, including its four pressed-state panel toggles.
+const WORKBENCH_HEADER = '#script-workbench-page header[data-tauri-drag-region]';
+const WORKBENCH_TOGGLES = `${WORKBENCH_HEADER} > [role="group"] > .ui-icon-btn`;
+const WORKBENCH_ACTIONS = `${WORKBENCH_HEADER} > .ui-btn, ${WORKBENCH_TOGGLES}`;
 const PRIORITY = `${METAL}, [data-liquid-select], ${TRACK_ITEM}, .ui-btn-group, .settings-mode-btn`;
-const CONTROLS = `${SHEETS}, ${PANELS}, ${PRIORITY}, .ui-btn, .settings-save-btn`;
+const CONTROLS = `${SHEETS}, ${PANELS}, ${PRIORITY}, ${WORKBENCH_ACTIONS}, .ui-btn, .settings-save-btn`;
 const STATIC = [
   '.ui-btn-group > .ui-btn', '.ui-btn--link', '.ui-btn--ghost', '.ui-menu__item',
   '[role="option"]', '[role="menuitem"]', '[aria-disabled="true"]', ':disabled',
@@ -41,6 +45,11 @@ const STATIC = [
 // (primary, danger, a selected state) keeps that colour as tinted glass with the same light.
 const TINTED = '.ui-btn--primary, .ui-btn--danger, .is-active, .is-selected, [aria-pressed="true"], .settings-save-btn';
 const CLEAR_OPTICS: GlassOptics = { shadow: 0.6, mirror: 0.6 };
+// Keep the clear button's refraction in both states. Colour the glass itself when the panel is open.
+const ACTIVE_TOGGLE_GLASS = {
+  material: 'clear',
+  optics: { ...CLEAR_OPTICS, tintColor: 'color-mix(in srgb, var(--brand) 24%, var(--theme-surface))' },
+} satisfies GlassLayerProps;
 const CONTROL_OPTICS: GlassOptics = {
   shadow: 0.45, shadowSoftness: 0.8, light: 1, rim: 1, inner: 0.85, reflection: 0.9, caustic: 0.5, mirror: 0,
 };
@@ -355,7 +364,9 @@ function observeControls(update: (next: Surface[]) => void) {
     selectionWatcher.disconnect();
     dialogWatcher.disconnect();
     const candidates = [...visible].filter(host => {
-      if (!host.isConnected || host.matches(STATIC) || host.closest('[contenteditable="true"], [data-glass-skip]')) return false;
+      // The canvas stays mounted behind the workbench. IntersectionObserver still reports its boxes.
+      if (!host.isConnected || host.matches(STATIC)
+        || host.closest('[contenteditable="true"], [data-glass-skip], .app-canvas-viewport[aria-hidden="true"]')) return false;
       if (host.matches(SHEETS)) return canHoldSheet(host);
       if (host.matches(PANELS)) return canHoldPanel(host);
       if (host.parentElement?.closest(NO_INNER_GLASS)) return false;
@@ -368,9 +379,10 @@ function observeControls(update: (next: Surface[]) => void) {
       }
       return !host.matches(':empty') && host.offsetWidth > 0 && host.offsetHeight > 0;
     });
-    // Dialogs, toasts and floating bars always win slots; open Selects follow right behind.
+    // Keep the workbench header together ahead of individual controls, below open menus and overlays.
     const rank = (host: HTMLElement) => host.matches(SHEETS) ? 5 : host.matches(`${BARS}, ${CTX_MENUS}`) ? 4 : host.matches(NODE_BAR) ? 3
-      : host.matches('[data-liquid-select][aria-expanded="true"]') ? 2 : Number(host.matches(PRIORITY));
+      : host.matches('[data-liquid-select][aria-expanded="true"]') ? 2
+      : host.matches(WORKBENCH_ACTIONS) ? 1.5 : Number(host.matches(PRIORITY));
     candidates.sort((a, b) => rank(b) - rank(a));
     let nodeBars = 0;
     const picked = candidates.filter(host => !host.matches(NODE_BAR) || ++nodeBars <= MAX_NODE_BARS);
@@ -671,8 +683,9 @@ function GlassSurfaces() {
         if (track) {
           return createPortal(<GlassLens value={id} contained={track.host.matches('.ui-tabs__content')} />, track.host, track.key);
         }
+        const material = kind === 'tinted' && host.matches(WORKBENCH_TOGGLES) ? ACTIVE_TOGGLE_GLASS : MATERIALS[kind];
         return createPortal(
-          <GlassLayer trigger="[data-liquid-surface]" except={CONTROL_EXCEPT} restHeight={rest} {...MATERIALS[kind]} />,
+          <GlassLayer trigger="[data-liquid-surface]" except={CONTROL_EXCEPT} restHeight={rest} {...material} />,
           layer, id,
         );
       })}
@@ -699,5 +712,6 @@ export default function LiquidGlass() {
       reduce.removeEventListener('change', sync);
     };
   }, []);
-  return enabled ? <GlassSurfaces /> : null;
+  // A hot update can keep the old observer and its control selectors alive. Rebuild only the glass layers.
+  return enabled ? <GlassSurfaces key={import.meta.env.DEV ? import.meta.url : undefined} /> : null;
 }

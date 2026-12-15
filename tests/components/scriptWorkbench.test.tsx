@@ -109,6 +109,29 @@ describe('剧本工作台共享视图', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it('画布入口的左上角只切回画布，右侧切换入口仍可用', () => {
+    const state = { ...snapshot(), isDirty: true };
+    const dispatch = vi.fn(async () => undefined);
+    const onSwitchToCanvas = vi.fn();
+    vi.stubGlobal('document', { getElementById: () => ({}) });
+    try {
+      renderToStaticMarkup(<ScriptWorkbenchView presentation="page" snapshot={state}
+        dispatch={dispatch} onSwitchToCanvas={onSwitchToCanvas} />);
+      const buttons = pageElements(pageDriver.tree).filter((element) => element.type === 'button');
+      const back = buttons.find((element) => element.props['aria-label'] === '返回画布');
+      expect(back).toBeDefined();
+      expect(back!.props.title).toBe('返回画布');
+      expect(elementText(back!.props.children)).toBe('返回画布');
+      expect(buttons.some((button) => button.props['aria-label'] === '返回启动页')).toBe(false);
+      (back!.props.onClick as () => void)();
+      expect(onSwitchToCanvas).toHaveBeenCalledOnce();
+      const toggle = buttons.find((button) => elementText(button.props.children) === '切换到画布');
+      (toggle!.props.onClick as () => void)();
+      expect(onSwitchToCanvas).toHaveBeenCalledTimes(2);
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('隐藏整页仍保留正文，后代分集改名弹窗不会在画布上显示', () => {
     const state = { ...snapshot(), isDirty: true, renamingEpisodeId: 'episode-b',
       draft: { ...snapshot().draft, outline: '切换画布后仍保留的正文' } };

@@ -129,6 +129,7 @@ const series = {
   '转为剧集并新增分集': 'Convert to series and add episode',
   '生成 AI 拆分草案': 'Generate AI split draft',
   '打开剧本创作工作台': 'Open script workspace',
+  '返回画布': 'Back to canvas',
   '切换到画布': 'Switch to canvas',
   '返回原剧集': 'Return to original series',
   '工作台仍属于「{name}」，请先返回原剧集保存或关闭，再打开其他剧集': 'This workspace belongs to “{name}”. Return to that series to save or close it before opening another series.',

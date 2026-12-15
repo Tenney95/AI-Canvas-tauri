@@ -157,6 +157,7 @@ export default function ScriptWorkbench({
   requestSplit = false,
   presentation = 'modal',
   visible = true,
+  fromStartPage = false,
   onSwitchToCanvas,
   onPageVisibilityChange,
   onDetachedChange,
@@ -170,6 +171,7 @@ export default function ScriptWorkbench({
   requestSplit?: boolean;
   presentation?: WorkbenchPresentation;
   visible?: boolean;
+  fromStartPage?: boolean;
   onSwitchToCanvas?: () => void;
   onPageVisibilityChange?: (visible: boolean) => void;
   onDetachedChange?: (detached: boolean) => void;
@@ -1376,6 +1378,6 @@ export default function ScriptWorkbench({
   }, [presentation, visible, isOpen, detached, closingWorkbench, showToast, t]);
   return !isOpen || detached || closingWorkbench ? null : <ScriptWorkbenchView snapshot={snapshot} dispatch={dispatchView}
     presentation={presentation} visible={visible} onSwitchToCanvas={onSwitchToCanvas}
-    onBackToStartPage={() => { void useAppStore.getState().returnToStartPage(); }}
+    onBackToStartPage={fromStartPage ? () => { void useAppStore.getState().returnToStartPage(); } : undefined}
     onReturnToProject={onReturnToProject} returningToProject={returningToProject} />;
 }

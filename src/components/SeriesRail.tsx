@@ -109,7 +109,7 @@ export default function SeriesRail() {
     setProjectWorkspaceView: state.setProjectWorkspaceView,
   })));
   const [workbenchMode, setWorkbenchMode] = useState<'editor' | 'split' | null>(null);
-  const [workbenchRequest, setWorkbenchRequest] = useState({ revision: 0, split: false });
+  const [workbenchRequest, setWorkbenchRequest] = useState({ revision: 0, split: false, fromStartPage: false });
   const workbenchDetached = useRef(false);
   const workbenchOwner = useRef<{ seriesId: string; projectId: string; name: string } | null>(null);
   const returningToWorkbenchRef = useRef(false);
@@ -154,7 +154,7 @@ export default function SeriesRail() {
       setReturningToWorkbench(false);
     }
   }, [t]);
-  const openWorkbench = useCallback(async (mode: 'editor' | 'split') => {
+  const openWorkbench = useCallback(async (mode: 'editor' | 'split', source: 'canvas' | 'start' = 'canvas') => {
     const state = useAppStore.getState();
     if (!state.currentProjectId || state.projectLoadStatus !== 'ready') return;
     const ownerId = seriesOwnerId(state.projects, state.currentProjectId);
@@ -172,7 +172,10 @@ export default function SeriesRail() {
     if (!owner) workbenchOwner.current = { seriesId: ownerId, projectId: state.currentProjectId,
       name: state.projects.find((project) => project.id === ownerId)?.name ?? t('当前剧集') };
     setWorkbenchMode((current) => current ?? mode);
-    setWorkbenchRequest((current) => ({ revision: current.revision + 1, split: mode === 'split' }));
+    // 同一工作台可切回画布后再打开，返回目标跟随本次入口。
+    setWorkbenchRequest((current) => ({
+      revision: current.revision + 1, split: mode === 'split', fromStartPage: source === 'start',
+    }));
     setProjectWorkspaceView(workbenchDetached.current ? 'canvas' : 'script');
     void focusScriptWorkbenchWindow().catch(() => {});
   }, [setProjectWorkspaceView, returnToWorkbenchProject, t]);
@@ -191,7 +194,7 @@ export default function SeriesRail() {
         return;
       }
       if (projectLoadStatus !== 'ready' || state.projectLoadStatus !== 'ready') return;
-      openWorkbench('editor');
+      openWorkbench('editor', 'start');
       clearScriptWorkbenchOpenRequest();
     });
     return () => { cancelled = true; };
@@ -205,6 +208,7 @@ export default function SeriesRail() {
     {workbenchMode && <ScriptWorkbench isOpen startWithSplit={workbenchMode === 'split'}
       openRequestRevision={workbenchRequest.revision} requestSplit={workbenchRequest.split} onClose={closeWorkbench}
       presentation="page" visible={projectWorkspaceView === 'script'} onSwitchToCanvas={switchToCanvas}
+      fromStartPage={workbenchRequest.fromStartPage}
       onPageVisibilityChange={changeWorkbenchPageVisibility} onDetachedChange={trackWorkbenchDetached}
       onReturnToProject={returnToWorkbenchProject} returningToProject={returningToWorkbench} />}
   </>;
