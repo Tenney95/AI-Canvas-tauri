@@ -100,10 +100,14 @@ wry = { version = "=0.57.3", default-features = false }
 windows-core = "=0.62.2"
 windows = { version = "0.58", features = [
   "Foundation_Collections",
+  "Foundation_Numerics",
   "Globalization",
   "Graphics_Imaging",
   "Media_Ocr",
   "Storage_Streams",
+  "System",
+  "UI_Composition_Desktop",
+  "UI_ViewManagement",
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dwm",
   "Win32_System_DataExchange",
@@ -118,6 +122,7 @@ windows = { version = "0.58", features = [
   "Win32_UI_Shell",
   "Win32_System_Com",
   "Win32_System_WinRT",
+  "Win32_System_WinRT_Composition",
   "Win32_Foundation",
 ] }
 

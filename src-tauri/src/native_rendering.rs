@@ -6,6 +6,20 @@ use std::sync::{
 };
 use tauri::{Manager, Webview};
 
+#[cfg(windows)]
+pub(crate) mod window_frame;
+
+/// 外框位置和尺寸以 CSS 像素传入，缩放包括 WebView 缩放和显示器 DPI。
+#[derive(serde::Deserialize)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct WindowFrame {
+    left: f32,
+    width: f32,
+    radius: f32,
+    blur: f32,
+    scale: f32,
+}
+
 #[cfg(any(target_os = "macos", test))]
 const LIFECYCLE_LOG_FILE: &str = "webview-lifecycle.jsonl";
 #[cfg(any(target_os = "macos", test))]
