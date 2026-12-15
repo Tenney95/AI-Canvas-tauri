@@ -12,18 +12,27 @@ import {
 import { createPortal } from 'react-dom';
 import {
   getScrollClipBounds,
+  getScrollEdgeAxes,
   getScrollThumbGeometry,
   getScrollViewportBounds,
+  hasScrollRange,
+  type ScrollAxes,
+  type ScrollViewportBounds,
 } from './overlayScrollbarGeometry';
 
-const INITIAL_VISIBILITY_MS = 2000;
-const ACTIVE_VISIBILITY_MS = 1000;
-const EDGE_INSET = 3;
+const ACTIVE_VISIBILITY_MS = 750;
+const EDGE_INSET = 2;
 const HIT_SIZE = 8;
 const SCROLL_INTENT_WINDOW_MS = 300;
 const DISCOVERY_RECHECK_MS = 500;
 const DISCONNECTED_TARGET_SWEEP_MS = 5000;
 const DISCOVERY_EXCLUSION_SELECTOR = '[data-overlay-scrollbar="off"], .react-flow__node';
+// 普通菜单由外层滚动，玻璃菜单由内层滚动。只跳过对应容器，保留独立的嵌套编辑区。
+const COMPACT_SCROLL_TARGETS = [
+  '.ui-model-menu__surface', '.ui-model-menu', '.model-dropdown', '.glass-select__list', '.glass-select__content',
+  '.ui-menu:not([role="dialog"])', '[role="menu"]', '.slash-command-menu',
+  '[role="tablist"]:not([aria-orientation="vertical"])', '.crop-aspect-bar', '.matting-toolbar',
+].join(', ');
 const SCROLL_KEYS = new Set([
   'ArrowDown',
   'ArrowLeft',
@@ -38,11 +47,6 @@ const SCROLL_KEYS = new Set([
 
 type ScrollAxis = 'vertical' | 'horizontal';
 
-interface ScrollAxes {
-  vertical: boolean;
-  horizontal: boolean;
-}
-
 interface DragState {
   axis: ScrollAxis;
   pointerId: number;
@@ -55,11 +59,14 @@ interface DragState {
 
 interface ScrollbarOverlayProps {
   target: HTMLElement;
+  getScrollIntent: (target: HTMLElement) => ScrollAxes;
+  firstScroll: ScrollAxes;
 }
 
 interface ScrollTargetEntry {
   id: number;
   target: HTMLElement;
+  firstScroll: ScrollAxes;
 }
 
 interface OverlayHost {
@@ -68,6 +75,8 @@ interface OverlayHost {
 }
 
 const NO_AXES: ScrollAxes = { vertical: false, horizontal: false };
+const VERTICAL: ScrollAxes = { vertical: true, horizontal: false };
+const HORIZONTAL: ScrollAxes = { vertical: false, horizontal: true };
 
 function createsOverlayContainingBlock(element: HTMLElement): boolean {
   const style = window.getComputedStyle(element);
@@ -121,13 +130,16 @@ function isVisiblyActive(target: HTMLElement): boolean {
 function getPotentialScrollAxes(target: HTMLElement): ScrollAxes {
   if (!target.isConnected || target.clientWidth <= 0 || target.clientHeight <= 0) return NO_AXES;
 
+  const vertical = hasScrollRange(target.clientHeight, target.scrollHeight);
+  const horizontal = hasScrollRange(target.clientWidth, target.scrollWidth);
+  if ((!vertical && !horizontal) || target.matches(COMPACT_SCROLL_TARGETS)) return NO_AXES;
   const style = window.getComputedStyle(target);
   const allowsVerticalScroll = /^(auto|scroll|overlay)$/.test(style.overflowY);
   const allowsHorizontalScroll = /^(auto|scroll|overlay)$/.test(style.overflowX);
 
   return {
-    vertical: allowsVerticalScroll && target.scrollHeight > target.clientHeight + 1,
-    horizontal: allowsHorizontalScroll && target.scrollWidth > target.clientWidth + 1,
+    vertical: allowsVerticalScroll && vertical,
+    horizontal: allowsHorizontalScroll && horizontal,
   };
 }
 
@@ -143,7 +155,7 @@ function isSameAxes(left: ScrollAxes, right: ScrollAxes): boolean {
   return left.vertical === right.vertical && left.horizontal === right.horizontal;
 }
 
-function ScrollbarOverlay({ target }: ScrollbarOverlayProps) {
+function ScrollbarOverlay({ target, getScrollIntent, firstScroll }: ScrollbarOverlayProps) {
   const targetRef = useRef(target);
   const layerRef = useRef<HTMLDivElement>(null);
   const verticalThumbRef = useRef<HTMLDivElement>(null);
@@ -151,14 +163,25 @@ function ScrollbarOverlay({ target }: ScrollbarOverlayProps) {
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const hoveredThumbRef = useRef<HTMLDivElement | null>(null);
-  const hasShownInitialRef = useRef(false);
-  const initialVisibilityUntilRef = useRef(0);
-  const lastScrollIntentAtRef = useRef(-Infinity);
+  const firstScrollRef = useRef(firstScroll);
+  const viewportRef = useRef<{ bounds: ScrollViewportBounds; axes: ScrollAxes } | null>(null);
   const lastScrollPositionRef = useRef({ left: target.scrollLeft, top: target.scrollTop });
   const [axes, setAxes] = useState<ScrollAxes>(NO_AXES);
-  const [isVisible, setIsVisible] = useState(false);
+  const [visible, setVisible] = useState<ScrollAxes>(NO_AXES);
   const [dragAxis, setDragAxis] = useState<ScrollAxis | null>(null);
   const overlayHost = getOverlayHost(target);
+
+  // 透镜由按需加载的 LiquidGlassControls 接管。所有结束路径都通过 dragAxis 归位。
+  useLayoutEffect(() => {
+    if (!dragAxis || document.documentElement.dataset.liquidGlass !== 'on') return;
+    const thumb = dragAxis === 'vertical' ? verticalThumbRef.current : horizontalThumbRef.current;
+    if (!thumb) return;
+    const notify = (pressed: boolean) => {
+      document.dispatchEvent(new CustomEvent('ui-scrollbar-drag', { detail: { thumb, pressed } }));
+    };
+    notify(true);
+    return () => notify(false);
+  }, [dragAxis, overlayHost.element]);
 
   const clearHideTimer = useCallback(() => {
     if (!hideTimerRef.current) return;
@@ -166,14 +189,14 @@ function ScrollbarOverlay({ target }: ScrollbarOverlayProps) {
     hideTimerRef.current = null;
   }, []);
 
-  const reveal = useCallback((duration: number) => {
+  const reveal = useCallback((next: ScrollAxes) => {
+    if (!hasScrollableAxis(next) || dragRef.current || hoveredThumbRef.current) return;
     clearHideTimer();
-    setIsVisible(true);
-    if (dragRef.current || hoveredThumbRef.current) return;
+    setVisible(current => isSameAxes(current, next) ? current : next);
     hideTimerRef.current = setTimeout(() => {
       hideTimerRef.current = null;
-      setIsVisible(false);
-    }, duration);
+      setVisible(NO_AXES);
+    }, ACTIVE_VISIBILITY_MS);
   }, [clearHideTimer]);
 
   const stopDrag = useCallback(() => {
@@ -186,80 +209,78 @@ function ScrollbarOverlay({ target }: ScrollbarOverlayProps) {
     }
   }, []);
 
-  const applyGeometry = useCallback((): ScrollAxes => {
+  const applyGeometry = useCallback(() => {
     const potentialAxes = getScrollAxes(target);
     const viewport = getScrollViewportBounds(target);
     const clip = getScrollClipBounds(target, viewport);
     const nextAxes = clip.width > 0 && clip.height > 0 ? potentialAxes : NO_AXES;
+    viewportRef.current = hasScrollableAxis(nextAxes) ? { bounds: viewport, axes: nextAxes } : null;
     setAxes((current) => (isSameAxes(current, nextAxes) ? current : nextAxes));
 
     if (!hasScrollableAxis(nextAxes)) {
       clearHideTimer();
       stopDrag();
       hoveredThumbRef.current = null;
-      if (!hasScrollableAxis(potentialAxes)) {
-        hasShownInitialRef.current = false;
-        initialVisibilityUntilRef.current = 0;
-      }
-      setIsVisible(false);
-      return nextAxes;
+      setVisible(NO_AXES);
+      return;
     }
 
     const layer = layerRef.current;
-    if (!layer) return nextAxes;
+    if (!layer) return;
     const layerRect = layer.getBoundingClientRect();
     const layerScaleX = layer.offsetWidth > 0 ? layerRect.width / layer.offsetWidth : 1;
     const layerScaleY = layer.offsetHeight > 0 ? layerRect.height / layer.offsetHeight : 1;
     const toLayerX = (viewportX: number) => (viewportX - layerRect.left) / layerScaleX;
     const toLayerY = (viewportY: number) => (viewportY - layerRect.top) / layerScaleY;
+    const style = window.getComputedStyle(target);
+    const endGap = style.resize !== 'none' ? 14 : nextAxes.vertical && nextAxes.horizontal ? HIT_SIZE : 0;
+    const bottomRight = parseFloat(style.borderBottomRightRadius);
+    const vertical = nextAxes.vertical ? getScrollThumbGeometry(
+      viewport.height, target.clientHeight, target.scrollHeight, target.scrollTop, endGap,
+      Math.max(parseFloat(style.borderTopRightRadius), bottomRight) * viewport.height / target.clientHeight,
+    ) : undefined;
+    const horizontal = nextAxes.horizontal ? getScrollThumbGeometry(
+      viewport.width, target.clientWidth, target.scrollWidth, target.scrollLeft, endGap,
+      Math.max(parseFloat(style.borderBottomLeftRadius), bottomRight) * viewport.width / target.clientWidth,
+    ) : undefined;
+
     layer.style.setProperty('--overlay-scrollbar-clip-top', `${Math.max(0, toLayerY(clip.top))}px`);
     layer.style.setProperty('--overlay-scrollbar-clip-right', `${Math.max(0, (layerRect.right - clip.right) / layerScaleX)}px`);
     layer.style.setProperty('--overlay-scrollbar-clip-bottom', `${Math.max(0, (layerRect.bottom - clip.bottom) / layerScaleY)}px`);
     layer.style.setProperty('--overlay-scrollbar-clip-left', `${Math.max(0, toLayerX(clip.left))}px`);
-    const crossAxisGap = nextAxes.vertical && nextAxes.horizontal ? HIT_SIZE : 0;
 
-    if (nextAxes.vertical && verticalThumbRef.current) {
-      const geometry = getScrollThumbGeometry(
-        viewport.height, target.clientHeight, target.scrollHeight, target.scrollTop, crossAxisGap,
-      );
+    if (vertical && verticalThumbRef.current) {
       const thumb = verticalThumbRef.current;
       thumb.style.setProperty('--overlay-scrollbar-hit-size', `${HIT_SIZE / layerScaleX}px`);
       thumb.style.setProperty('--overlay-scrollbar-x', `${toLayerX(viewport.right - EDGE_INSET - HIT_SIZE)}px`);
-      thumb.style.setProperty('--overlay-scrollbar-y', `${toLayerY(viewport.top + geometry.offset)}px`);
-      thumb.style.setProperty('--overlay-scrollbar-size', `${geometry.length / layerScaleY}px`);
+      thumb.style.setProperty('--overlay-scrollbar-y', `${toLayerY(viewport.top + vertical.offset)}px`);
+      thumb.style.setProperty('--overlay-scrollbar-size', `${vertical.length / layerScaleY}px`);
     }
 
-    if (nextAxes.horizontal && horizontalThumbRef.current) {
-      const geometry = getScrollThumbGeometry(
-        viewport.width, target.clientWidth, target.scrollWidth, target.scrollLeft, crossAxisGap,
-      );
+    if (horizontal && horizontalThumbRef.current) {
       const thumb = horizontalThumbRef.current;
       thumb.style.setProperty('--overlay-scrollbar-hit-size', `${HIT_SIZE / layerScaleY}px`);
-      thumb.style.setProperty('--overlay-scrollbar-x', `${toLayerX(viewport.left + geometry.offset)}px`);
+      thumb.style.setProperty('--overlay-scrollbar-x', `${toLayerX(viewport.left + horizontal.offset)}px`);
       thumb.style.setProperty('--overlay-scrollbar-y', `${toLayerY(viewport.bottom - EDGE_INSET - HIT_SIZE)}px`);
-      thumb.style.setProperty('--overlay-scrollbar-size', `${geometry.length / layerScaleX}px`);
+      thumb.style.setProperty('--overlay-scrollbar-size', `${horizontal.length / layerScaleX}px`);
     }
 
     const drag = dragRef.current;
     if (drag && !(drag.axis === 'vertical' ? nextAxes.vertical : nextAxes.horizontal)) {
       stopDrag();
       hoveredThumbRef.current = null;
-      reveal(ACTIVE_VISIBILITY_MS);
+      setVisible(NO_AXES);
     }
 
-    if (!hasShownInitialRef.current) {
-      hasShownInitialRef.current = true;
-      initialVisibilityUntilRef.current = performance.now() + INITIAL_VISIBILITY_MS;
-      reveal(INITIAL_VISIBILITY_MS);
-    }
-
-    return nextAxes;
-  }, [clearHideTimer, reveal, stopDrag, target]);
+    return { vertical, horizontal };
+  }, [clearHideTimer, stopDrag, target]);
 
   useLayoutEffect(() => {
     let geometryFrame = requestAnimationFrame(() => {
       geometryFrame = 0;
-      applyGeometry();
+      // 新容器可能在用户第一次滚动时才被发现，初次测量后只补显该轴。
+      if (applyGeometry()) reveal(firstScrollRef.current);
+      firstScrollRef.current = NO_AXES;
     });
 
     const scheduleGeometry = () => {
@@ -270,36 +291,33 @@ function ScrollbarOverlay({ target }: ScrollbarOverlayProps) {
       });
     };
 
-    const markScrollIntent = () => {
-      lastScrollIntentAtRef.current = performance.now();
-    };
-    const handleScrollKey = (event: KeyboardEvent) => {
-      if (SCROLL_KEYS.has(event.key)) markScrollIntent();
-    };
-
     const handleScroll = () => {
       const nextScrollPosition = { left: target.scrollLeft, top: target.scrollTop };
-      const didScroll = nextScrollPosition.left !== lastScrollPositionRef.current.left
-        || nextScrollPosition.top !== lastScrollPositionRef.current.top;
+      const previous = lastScrollPositionRef.current;
       lastScrollPositionRef.current = nextScrollPosition;
       scheduleGeometry();
-      const now = performance.now();
-      const isInitializing = now < initialVisibilityUntilRef.current;
-      const hasRecentScrollIntent = now - lastScrollIntentAtRef.current <= SCROLL_INTENT_WINDOW_MS;
-      if (didScroll && hasShownInitialRef.current && !isInitializing && hasRecentScrollIntent) {
-        reveal(ACTIVE_VISIBILITY_MS);
+      const available = viewportRef.current?.axes;
+      if (hasScrollableAxis(getScrollIntent(target))) {
+        reveal({
+          vertical: available?.vertical !== false && nextScrollPosition.top !== previous.top,
+          horizontal: available?.horizontal !== false && nextScrollPosition.left !== previous.left,
+        });
       }
     };
-    const handleTargetPointerEnter = (event: PointerEvent) => {
-      if (event.pointerType === 'touch') return;
-      scheduleGeometry();
-      reveal(ACTIVE_VISIBILITY_MS);
+    const handleEdgeApproach = (event: PointerEvent) => {
+      const viewport = viewportRef.current;
+      if (!viewport || event.pointerType === 'touch' || event.buttons || dragRef.current) return;
+      const near = getScrollEdgeAxes(viewport.bounds, viewport.axes, event.clientX, event.clientY);
+      if (!hasScrollableAxis(near)) return;
+      // 子滚动区靠近父容器边缘时，只唤起当前层的滑块。
+      if (event.target instanceof Element && event.target.closest('[data-overlay-scrollbar]') !== target) return;
+      reveal(near);
     };
     const handleWindowBlur = () => {
       stopDrag();
       hoveredThumbRef.current = null;
       clearHideTimer();
-      setIsVisible(false);
+      setVisible(NO_AXES);
     };
     const resizeObserver = new ResizeObserver(scheduleGeometry);
     const observedChildren = new Set<Element>();
@@ -328,10 +346,8 @@ function ScrollbarOverlay({ target }: ScrollbarOverlayProps) {
     const positionAncestors: HTMLElement[] = [];
 
     target.addEventListener('scroll', handleScroll, { passive: true });
-    target.addEventListener('wheel', markScrollIntent, { passive: true });
-    target.addEventListener('touchmove', markScrollIntent, { passive: true });
-    target.addEventListener('keydown', handleScrollKey);
-    target.addEventListener('pointerenter', handleTargetPointerEnter);
+    target.addEventListener('pointerenter', scheduleGeometry);
+    target.addEventListener('pointermove', handleEdgeApproach, { passive: true });
     target.addEventListener('input', scheduleGeometry, true);
     target.addEventListener('load', scheduleGeometry, true);
     window.addEventListener('resize', scheduleGeometry, { passive: true });
@@ -360,10 +376,8 @@ function ScrollbarOverlay({ target }: ScrollbarOverlayProps) {
 
     return () => {
       target.removeEventListener('scroll', handleScroll);
-      target.removeEventListener('wheel', markScrollIntent);
-      target.removeEventListener('touchmove', markScrollIntent);
-      target.removeEventListener('keydown', handleScrollKey);
-      target.removeEventListener('pointerenter', handleTargetPointerEnter);
+      target.removeEventListener('pointerenter', scheduleGeometry);
+      target.removeEventListener('pointermove', handleEdgeApproach);
       target.removeEventListener('input', scheduleGeometry, true);
       target.removeEventListener('load', scheduleGeometry, true);
       window.removeEventListener('resize', scheduleGeometry);
@@ -377,23 +391,13 @@ function ScrollbarOverlay({ target }: ScrollbarOverlayProps) {
       stopDrag();
       hoveredThumbRef.current = null;
     };
-  }, [applyGeometry, clearHideTimer, overlayHost.element, reveal, stopDrag, target]);
+  }, [applyGeometry, clearHideTimer, getScrollIntent, overlayHost.element, reveal, stopDrag, target]);
 
   const startDrag = useCallback((axis: ScrollAxis, event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || !event.isPrimary || dragRef.current) return;
     const thumb = event.currentTarget;
-    const nextAxes = applyGeometry();
-    if ((axis === 'vertical' && !nextAxes.vertical) || (axis === 'horizontal' && !nextAxes.horizontal)) return;
-
-    const viewport = getScrollViewportBounds(target);
-    const geometry = getScrollThumbGeometry(
-      axis === 'vertical' ? viewport.height : viewport.width,
-      axis === 'vertical' ? target.clientHeight : target.clientWidth,
-      axis === 'vertical' ? target.scrollHeight : target.scrollWidth,
-      axis === 'vertical' ? target.scrollTop : target.scrollLeft,
-      nextAxes.vertical && nextAxes.horizontal ? HIT_SIZE : 0,
-    );
-    if (geometry.maxTravel <= 0 || geometry.maxScroll <= 0) return;
+    const geometry = applyGeometry()?.[axis];
+    if (!geometry || geometry.maxTravel <= 0 || geometry.maxScroll <= 0) return;
 
     event.preventDefault();
     event.stopPropagation();
@@ -409,7 +413,7 @@ function ScrollbarOverlay({ target }: ScrollbarOverlayProps) {
     };
     setDragAxis(axis);
     clearHideTimer();
-    setIsVisible(true);
+    setVisible(axis === 'vertical' ? VERTICAL : HORIZONTAL);
   }, [applyGeometry, clearHideTimer, target]);
 
   const handlePointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
@@ -427,22 +431,23 @@ function ScrollbarOverlay({ target }: ScrollbarOverlayProps) {
   }, []);
 
   const finishDrag = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (dragRef.current?.pointerId !== event.pointerId) return;
+    const drag = dragRef.current;
+    if (drag?.pointerId !== event.pointerId) return;
     stopDrag();
-    reveal(ACTIVE_VISIBILITY_MS);
+    reveal(drag.axis === 'vertical' ? VERTICAL : HORIZONTAL);
   }, [reveal, stopDrag]);
 
   const handleThumbPointerEnter = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.pointerType === 'touch') return;
     hoveredThumbRef.current = event.currentTarget;
     clearHideTimer();
-    setIsVisible(true);
+    setVisible(event.currentTarget === verticalThumbRef.current ? VERTICAL : HORIZONTAL);
   }, [clearHideTimer]);
 
   const handleThumbPointerLeave = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     if (hoveredThumbRef.current !== event.currentTarget) return;
     hoveredThumbRef.current = null;
-    reveal(ACTIVE_VISIBILITY_MS);
+    reveal(event.currentTarget === verticalThumbRef.current ? VERTICAL : HORIZONTAL);
   }, [reveal]);
 
   return createPortal(
@@ -454,7 +459,7 @@ function ScrollbarOverlay({ target }: ScrollbarOverlayProps) {
     >
       <div
         ref={verticalThumbRef}
-        className={`ui-scrollbar__thumb ui-scrollbar__thumb--vertical${axes.vertical ? '' : ' is-unavailable'}${axes.vertical && isVisible ? ' is-visible' : ''}${dragAxis === 'vertical' ? ' is-dragging' : ''}`}
+        className={`ui-scrollbar__thumb ui-scrollbar__thumb--vertical${axes.vertical ? '' : ' is-unavailable'}${axes.vertical && visible.vertical ? ' is-visible' : ''}${dragAxis === 'vertical' ? ' is-dragging' : ''}`}
         onPointerDown={(event) => startDrag('vertical', event)}
         onPointerMove={handlePointerMove}
         onPointerUp={finishDrag}
@@ -465,7 +470,7 @@ function ScrollbarOverlay({ target }: ScrollbarOverlayProps) {
       />
       <div
         ref={horizontalThumbRef}
-        className={`ui-scrollbar__thumb ui-scrollbar__thumb--horizontal${axes.horizontal ? '' : ' is-unavailable'}${axes.horizontal && isVisible ? ' is-visible' : ''}${dragAxis === 'horizontal' ? ' is-dragging' : ''}`}
+        className={`ui-scrollbar__thumb ui-scrollbar__thumb--horizontal${axes.horizontal ? '' : ' is-unavailable'}${axes.horizontal && visible.horizontal ? ' is-visible' : ''}${dragAxis === 'horizontal' ? ' is-dragging' : ''}`}
         onPointerDown={(event) => startDrag('horizontal', event)}
         onPointerMove={handlePointerMove}
         onPointerUp={finishDrag}
@@ -480,20 +485,21 @@ function ScrollbarOverlay({ target }: ScrollbarOverlayProps) {
 }
 
 export default function OverlayScrollbarLayer() {
-  const knownTargetsRef = useRef(new Map<HTMLElement, number>());
+  const knownTargetsRef = useRef(new Map<HTMLElement, ScrollTargetEntry>());
   const nextTargetIdRef = useRef(1);
   const [targets, setTargets] = useState<ScrollTargetEntry[]>([]);
+  const inputRef = useRef<{ path: WeakSet<EventTarget>; time: number; axes: ScrollAxes } | null>(null);
+  const getScrollIntent = useCallback((target: HTMLElement) => {
+    const input = inputRef.current;
+    return input && performance.now() - input.time <= SCROLL_INTENT_WINDOW_MS && input.path.has(target)
+      ? input.axes : NO_AXES;
+  }, []);
 
   useEffect(() => {
     const knownTargets = knownTargetsRef.current;
     const inspectedTargets = new WeakMap<HTMLElement, number>();
     let initialScanFrame = 0;
     let initialScanIdle: number | null = null;
-
-    const getTargetEntries = () => Array.from(
-      knownTargets,
-      ([target, id]) => ({ id, target }),
-    );
 
     const publishTargets = (targetsChanged = false, sweep = false) => {
       if (!targetsChanged && !sweep) return;
@@ -505,18 +511,24 @@ export default function OverlayScrollbarLayer() {
         knownTargets.delete(target);
         targetsChanged = true;
       }
-      if (targetsChanged) setTargets(getTargetEntries());
+      if (targetsChanged) setTargets(Array.from(knownTargets.values()));
     };
 
-    const registerTarget = (element: HTMLElement, forceRecheck = false): boolean => {
+    const registerTarget = (element: HTMLElement, forceRecheck = false, firstScroll = NO_AXES): boolean => {
       if (knownTargets.has(element)) return false;
       const now = performance.now();
       const inspectedAt = inspectedTargets.get(element);
       if (!forceRecheck && inspectedAt !== undefined && now - inspectedAt < DISCOVERY_RECHECK_MS) return false;
       inspectedTargets.set(element, now);
-      if (!hasScrollableAxis(getPotentialScrollAxes(element))) return false;
+      const available = getPotentialScrollAxes(element);
+      if (!hasScrollableAxis(available)) return false;
 
-      knownTargets.set(element, nextTargetIdRef.current++);
+      knownTargets.set(element, {
+        id: nextTargetIdRef.current++,
+        target: element,
+        firstScroll: hasScrollableAxis(firstScroll) && !(available.vertical && available.horizontal)
+          ? available : firstScroll,
+      });
       element.setAttribute('data-overlay-scrollbar', 'managed');
       return true;
     };
@@ -569,15 +581,45 @@ export default function OverlayScrollbarLayer() {
       const target = getClosestHtmlElement(event.target);
       publishTargets(target ? registerTargetAndAncestors(target, true) : false);
     };
+    // 记录触点坐标，不持有可能已移除的触摸目标。
+    let lastTouch: { x: number; y: number } | undefined;
+    const trackTouch = (event: TouchEvent) => {
+      const touch = event.touches[0];
+      lastTouch = event.touches.length === 1 ? { x: touch.clientX, y: touch.clientY } : undefined;
+    };
+    // 只有首次发现的容器需要从输入方向推断滚动轴，已注册的容器用实际位移。
+    const handleScrollInput = (event: WheelEvent | KeyboardEvent | TouchEvent) => {
+      let horizontal: boolean;
+      if ('key' in event) {
+        if (!SCROLL_KEYS.has(event.key)) return;
+        horizontal = event.key === 'ArrowLeft' || event.key === 'ArrowRight';
+      } else if ('deltaX' in event) {
+        horizontal = event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY);
+      } else {
+        const previous = lastTouch;
+        trackTouch(event);
+        if (!previous || !lastTouch) return;
+        horizontal = Math.abs(lastTouch.x - previous.x) > Math.abs(lastTouch.y - previous.y);
+      }
+      inputRef.current = {
+        time: performance.now(),
+        path: new WeakSet(event.composedPath()),
+        axes: horizontal ? HORIZONTAL : VERTICAL,
+      };
+    };
     const handleScrollCapture = (event: Event) => {
       const target = event.target instanceof Document ? document.scrollingElement : event.target;
       const changed = target instanceof HTMLElement
         && !target.closest(DISCOVERY_EXCLUSION_SELECTOR)
-        && registerTarget(target, true);
+        && registerTarget(target, true, getScrollIntent(target));
       publishTargets(changed);
     };
 
     const captureOptions = { capture: true, passive: true } as const;
+    document.addEventListener('wheel', handleScrollInput, captureOptions);
+    document.addEventListener('touchstart', trackTouch, captureOptions);
+    document.addEventListener('touchmove', handleScrollInput, captureOptions);
+    document.addEventListener('keydown', handleScrollInput, captureOptions);
     document.addEventListener('scroll', handleScrollCapture, captureOptions);
     document.addEventListener('pointerover', handlePotentialScrollArea, true);
     document.addEventListener('focusin', handleFocusedScrollArea, true);
@@ -593,6 +635,10 @@ export default function OverlayScrollbarLayer() {
     }
 
     return () => {
+      document.removeEventListener('wheel', handleScrollInput, true);
+      document.removeEventListener('touchstart', trackTouch, true);
+      document.removeEventListener('touchmove', handleScrollInput, true);
+      document.removeEventListener('keydown', handleScrollInput, true);
       document.removeEventListener('scroll', handleScrollCapture, true);
       document.removeEventListener('pointerover', handlePotentialScrollArea, true);
       document.removeEventListener('focusin', handleFocusedScrollArea, true);
@@ -607,12 +653,12 @@ export default function OverlayScrollbarLayer() {
       });
       knownTargets.clear();
     };
-  }, []);
+  }, [getScrollIntent]);
 
   return (
     <>
-      {targets.map(({ id, target }) => (
-        <ScrollbarOverlay key={id} target={target} />
+      {targets.map(({ id, target, firstScroll }) => (
+        <ScrollbarOverlay key={id} target={target} getScrollIntent={getScrollIntent} firstScroll={firstScroll} />
       ))}
     </>
   );

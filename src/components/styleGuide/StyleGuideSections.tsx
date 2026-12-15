@@ -11,6 +11,7 @@ import type { ModelPickerGroup } from '../shared/ModelPicker';
 import { ControlComparisonDemo, CustomSelectDemo, DropdownMenuDemo, MotionComparisonDemo, NumberStepperDemo } from './StyleGuideFormExamples';
 import { ExpandableSearchDemo, ModelPickerDemo, ReferenceChipsDemo } from './StyleGuidePickerExamples';
 import Tabs from '../shared/Tabs';
+import Select from '../shared/Select';
 import PopupCloseButton from '../shared/PopupCloseButton';
 import VideoPlayer from '../shared/VideoPlayer';
 import Timeline from '../shared/Timeline';
@@ -1088,13 +1089,21 @@ function ToastSection() {
 }
 
 function ScrollbarsSection() {
+  const [episode, setEpisode] = useState('1');
   return (
     <Section
       id="sg-scrollbars"
-      desc={'公用样式位于 ui-kit.css；纵向容器使用 ui-scroll，双轴加 ui-scroll--both。应用根视图自动挂载浮层，无须手动插入浮层或单独引入样式；data-overlay-scrollbar="off" 可显式退出接管。'}
+      desc={'滚动内容或将指针移到右侧、底部边缘时显示对应的滑块。紧凑菜单、横向页签和轻微溢出的区域不显示滑块。普通模式和液体玻璃模式共用此规则。'}
     >
+      <Demo label="紧凑下拉 · 隐藏滚动条" code={'<Select size="sm" value={episode} onChange={setEpisode} options={episodes} />'}>
+        <div className="ui-row">
+          <Select size="sm" className="w-40" aria-label="选择分集" value={episode} onChange={setEpisode}
+            options={Array.from({ length: 30 }, (_, index) => ({ value: String(index + 1), label: `第 ${index + 1} 集` }))} />
+          <span className="ui-hint">展开后用滚轮或方向键浏览 30 集，列表右侧不显示滑块。</span>
+        </div>
+      </Demo>
       <Demo label="嵌套滚动、双轴与可变尺寸" code={'<div className="ui-scroll h-80">内容</div>\n<div className="ui-scroll ui-scroll--both h-40">内容</div>'}>
-        <p className="ui-hint mb-2">先滚动子容器，在滚动条仍可见时滚动父容器，观察位置同步与边缘裁剪；悬停或拖拽应保持可见。编辑右侧文本、拖动右下角改变高度，再切换明暗主题检查。</p>
+        <p className="ui-hint mb-2">分别向下和向右滚动子容器，再滚动父容器，观察滑块是否跟随并在边缘裁剪。开启液体玻璃后，按住横向或纵向滑块，观察它向内鼓起、松手回弹。拖动文本框右下角可调整高度。</p>
         <div
           role="region"
           aria-label="滚动条父容器"

@@ -442,6 +442,7 @@ function GlassCapOverlay({ input, label, radio }: { input: HTMLInputElement; lab
 const SL_TRACK = 14;
 const SL_REST = { w: 72, h: 42 };
 const SL_LENS = { w: 124, h: 82 };
+const SL_OPTICS = { ...scaleOptics(sliderOptics, SL_LENS.h / 120), refraction: 28 };
 const SL_MARGIN = { x: 100, top: 80, bottom: 130 };
 const SL_TRACK_PX = 5;
 
@@ -517,8 +518,7 @@ function GlassSliderOverlay({ input, slot }: { input: HTMLInputElement; slot: HT
         track: tokens.track,
         accent,
       });
-      const o = { ...scaleOptics(sliderOptics, SL_LENS.h / 120), refraction: 28 };
-      const lens = pressedLens(s.press.x, SL_REST, SL_LENS, 1, o);
+      const lens = pressedLens(s.press.x, SL_REST, SL_LENS, 1, SL_OPTICS);
       return {
         ...lens,
         shadowOpacity: Math.max(lens.shadowOpacity, theme === 'light' ? 0.16 : 0.08),
@@ -608,6 +608,89 @@ function GlassSliderOverlay({ input, slot }: { input: HTMLInputElement; slot: HT
       }}
     />
   );
+}
+
+// ── Scrollbar · reuse the range slider's press spring on the captured thumb only ──────────────────
+
+type ScrollbarDrag = { thumb: HTMLElement; pressed: boolean };
+
+function GlassScrollbarLens({ thumb, pressed }: ScrollbarDrag) {
+  const vertical = thumb.classList.contains('ui-scrollbar__thumb--vertical');
+  const press = useRef<Spring>({ x: 0, v: 0 });
+  const [size, setSize] = useState(() => ({ width: thumb.offsetWidth, height: thumb.offsetHeight }));
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      if (width > 0 && height > 0) setSize({ width, height });
+    });
+    observer.observe(thumb);
+    return () => observer.disconnect();
+  }, [thumb]);
+
+  // The hit strip stays fixed. Anchor the outside rim and expand into the scrollport.
+  const length = vertical ? size.height : size.width;
+  const hit = (vertical ? size.width : size.height) || 8;
+  const margin = hit;
+  const thickness = hit * 1.5;
+  const unit = thickness / SL_LENS.h;
+  const width = (vertical ? thickness : length) + margin * 2;
+  const height = (vertical ? length : thickness) + margin * 2;
+  const { canvasRef } = useGlassCanvas({
+    width, height, unit, cursorLight: true,
+    step(dt, reduced) {
+      if (reduced) {
+        press.current = { x: pressed ? 1 : 0, v: 0 };
+        return false;
+      }
+      return stepSpring(press.current, pressed ? 1 : 0, PRESS.omega, PRESS.zeta, dt);
+    },
+    draw(_bg, _fg, tokens) {
+      const lens = pressedLens(
+        press.current.x,
+        { w: length / unit, h: hit * 0.625 / unit },
+        { w: (length + hit / 2) / unit, h: SL_LENS.h },
+        1, SL_OPTICS,
+      );
+      const hx = vertical ? lens.hy : lens.hx;
+      const hy = vertical ? lens.hx : lens.hy;
+      const x = vertical ? (width - margin) / unit - hx : width / (2 * unit);
+      const y = vertical ? height / (2 * unit) : (height - margin) / unit - hy;
+      return {
+        ...lens, x, y, hx, hy, stretchX: 1, stretchY: 1, shiftX: 0,
+        frostCenter: tokens.textMuted, frostEdge: tokens.textMuted,
+      };
+    },
+  });
+
+  return <canvas ref={canvasRef} aria-hidden="true" className="ui-glass-control-canvas ui-scrollbar-lens"
+    style={{ width, height, right: -margin, bottom: -margin }} />;
+}
+
+function GlassScrollbar() {
+  const [drag, setDrag] = useState<ScrollbarDrag | null>(null);
+  useEffect(() => {
+    let captured: HTMLElement | null = null;
+    let release = 0;
+    const onDrag = (event: Event) => {
+      const next = (event as CustomEvent<ScrollbarDrag>).detail;
+      if (!next.pressed && captured !== next.thumb) return;
+      window.clearTimeout(release);
+      captured = next.pressed ? next.thumb : null;
+      if (next.thumb.isConnected) {
+        setDrag(next);
+        // Bound the lifetime even if the renderer never produces a frame.
+        if (!next.pressed) release = window.setTimeout(() => setDrag(null), 420);
+      } else {
+        setDrag(null);
+      }
+    };
+    document.addEventListener('ui-scrollbar-drag', onDrag);
+    return () => {
+      document.removeEventListener('ui-scrollbar-drag', onDrag);
+      window.clearTimeout(release);
+    };
+  }, []);
+  return drag && createPortal(<GlassScrollbarLens {...drag} />, drag.thumb);
 }
 
 // ── Control Observer ──────────────────────────────────────────────────────────────────────────────
@@ -781,7 +864,7 @@ function observePhysicsControls(update: (next: MountedControl[]) => void) {
 }
 
 /** Mounts official WebGL physics glass overlays onto visible Switch, Checkbox, Radio and Slider controls. */
-export default function LiquidGlassControls() {
+function PhysicsControls() {
   const [controls, setControls] = useState<MountedControl[]>([]);
   useEffect(() => observePhysicsControls(setControls), []);
   return controls.map(({ id, kind, host, target, slot }) => {
@@ -797,4 +880,8 @@ export default function LiquidGlassControls() {
       id,
     );
   });
+}
+
+export default function LiquidGlassControls() {
+  return <><PhysicsControls /><GlassScrollbar /></>;
 }

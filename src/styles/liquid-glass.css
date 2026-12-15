@@ -908,6 +908,22 @@ html body .ui-switch:is([aria-checked='true'], .is-on)::after {
   max-width: none;
   max-height: none;
 }
+/* Keep the native-sized indicator until the first glass frame. Crossfade on the spring's return. */
+.ui-scrollbar-lens {
+  opacity: 0;
+  transition: opacity 100ms linear 110ms;
+}
+.ui-scrollbar__thumb:has(> .ui-scrollbar-lens[data-glass-control-ready])::before {
+  transition: opacity 100ms linear 110ms;
+}
+.ui-scrollbar__thumb.is-dragging:has(> .ui-scrollbar-lens[data-glass-control-ready])::before {
+  opacity: 0;
+  transition: none;
+}
+.ui-scrollbar__thumb.is-dragging > .ui-scrollbar-lens[data-glass-control-ready] {
+  opacity: 0.9;
+  transition: none;
+}
 html body .ui-switch[data-glass-control-host]:has(> .ui-glass-switch-slot > canvas[data-glass-control-ready]) {
   background: transparent;
   border-color: transparent;

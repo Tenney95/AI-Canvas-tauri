@@ -2,7 +2,9 @@
  * 覆盖式滚动条的屏幕坐标计算。
  * 完整轨道与可视裁剪分别计算，祖先滚动不能改变子容器的轨道比例。
  */
-export const TRACK_INSET = 4;
+export const TRACK_INSET = 6;
+const EDGE_REVEAL_DISTANCE = 14;
+const OVERFLOW_TOLERANCE = 4;
 const MIN_THUMB_SIZE = 36;
 const CLIPPING_OVERFLOW = /^(auto|scroll|overlay|hidden|clip)$/;
 const PAINT_CONTAINMENT = /\b(paint|strict|content)\b/;
@@ -22,6 +24,24 @@ export interface ScrollThumbGeometry {
   offset: number;
   maxScroll: number;
   maxTravel: number;
+}
+
+export interface ScrollAxes {
+  vertical: boolean;
+  horizontal: boolean;
+}
+
+export function hasScrollRange(clientLength: number, scrollLength: number): boolean {
+  return clientLength > 0 && scrollLength - clientLength > OVERFLOW_TOLERANCE;
+}
+
+/** 只在完整容器的真实边沿唤起，不能把祖先裁剪出的临时边界当成轨道。 */
+export function getScrollEdgeAxes(viewport: ScrollViewportBounds, axes: ScrollAxes, x: number, y: number): ScrollAxes {
+  const inside = x >= viewport.left && x <= viewport.right && y >= viewport.top && y <= viewport.bottom;
+  return {
+    vertical: axes.vertical && inside && viewport.right - x <= Math.min(EDGE_REVEAL_DISTANCE, viewport.width / 3),
+    horizontal: axes.horizontal && inside && viewport.bottom - y <= Math.min(EDGE_REVEAL_DISTANCE, viewport.height / 3),
+  };
 }
 
 function createBounds(left: number, top: number, right: number, bottom: number): ScrollViewportBounds {
@@ -88,20 +108,22 @@ function nonNegativeFinite(value: number): number {
 
 /**
  * 轨道、拇指和移动距离均使用屏幕像素，滚动量沿用 DOM 的内容坐标。
- * offset 已包含 TRACK_INSET；短轨道缩小最小拇指，保留可拖动的行程。
+ * offset 包含圆角留白。短轨道限制留白，保留可拖动的行程。
  */
 export function getScrollThumbGeometry(
   viewportLength: number,
   clientLength: number,
   scrollLength: number,
   scrollPosition: number,
-  crossAxisGap: number,
+  endGap: number,
+  cornerRadius = 0,
 ): ScrollThumbGeometry {
   const viewportSize = nonNegativeFinite(viewportLength);
   const clientSize = nonNegativeFinite(clientLength);
   const scrollSize = Math.max(clientSize, nonNegativeFinite(scrollLength));
-  const inset = Math.min(TRACK_INSET, viewportSize / 2);
-  const trackLength = Math.max(0, viewportSize - inset * 2 - nonNegativeFinite(crossAxisGap));
+  const inset = Math.min(Math.max(TRACK_INSET, nonNegativeFinite(cornerRadius)), viewportSize / 4);
+  const gap = Math.min(nonNegativeFinite(endGap), viewportSize / 4);
+  const trackLength = Math.max(0, viewportSize - inset * 2 - gap);
   const visibleRatio = scrollSize > 0 ? clientSize / scrollSize : 1;
   const minimumLength = Math.min(MIN_THUMB_SIZE, trackLength / 2);
   const length = Math.min(trackLength, Math.max(minimumLength, trackLength * visibleRatio));

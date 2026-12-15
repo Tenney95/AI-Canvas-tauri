@@ -121,9 +121,8 @@ export default function Header() {
           title={projectName}
           size="sm"
           className="w-[140px] shrink-0"
-          triggerClassName="[&&&]:border-0 [&&&]:bg-transparent [&&&]:shadow-none
-                            [&&&]:hover:bg-transparent [&&&]:focus-visible:bg-transparent
-                            [&&&]:focus-visible:ring-2 [&&&]:focus-visible:ring-indigo-400/50"
+          triggerClassName="[--ui-control-shadow:none]"
+          triggerStyle={{ background: 'transparent', borderColor: 'transparent' }}
           disabled={!canSwitchEpisode || episodeNameOpen}
         />
       ) : (
