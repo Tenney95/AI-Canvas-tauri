@@ -10,6 +10,8 @@ import * as videoInputValidation from '../../../src/services/ai/videoInputValida
 import * as volcengineBilling from '../../../src/services/billing/volcengineBillingService';
 import * as httpTransport from '../../../src/services/ai/httpTransport';
 import { resolveVideoSubmissionControls } from '../../../src/services/ai/videoRequestResolver';
+import { createH3QuickAdaptTemplate, GRSAI_H3_PROTOCOL } from '../../../src/services/ai/h3ModelCapabilities';
+import { pollResolvedModelProtocol, resolvePoll } from '../../../src/services/ai/modelProtocolPoll';
 import { getProviderDefinition, getTianheVideoRecoveryProfiles } from '../../../src/services/ai/providerCatalogService';
 import { RELAYON_MODEL_MANIFEST } from '../../../src/services/ai/providers/relayonModelManifest';
 import { MINIMAX_BASE_URL, MINIMAX_MODEL_MANIFEST } from '../../../src/services/ai/providers/minimaxModelManifest';
@@ -1084,5 +1086,90 @@ describe('Volcengine Seedance content', () => {
     );
     expect(body).toMatchObject({ ratio: '9:16', duration: 10 });
     expect(body).not.toHaveProperty('omni_reference_task_type');
+  });
+});
+
+describe('#63 自定义连接 GRSAI H3', () => {
+  const baseUrl = 'https://grsai.dakka.com.cn/v1';
+  const id = process.env.ISSUE63_NONCE || 'grsai-custom-task';
+  const url = `https://cdn.example/${id}.mp4`;
+
+  function configure() {
+    const { capability, executionProfile } = createH3QuickAdaptTemplate('h3-standard', 'grsai');
+    useAppStore.getState().saveProviderConfig('custom-grsai', {
+      name: 'Grsai', catalogId: 'custom-openai', baseUrl, apiKey: 'grsai-custom-fixture',
+      selectedModels: [{
+        id: 'minimax-h3', name: 'MiniMax H3', category: 'video', provider: 'custom-openai',
+        videoCapability: capability, executionProfile,
+      }],
+    });
+    const model = useAppStore.getState().config.generalModels!.find((item) => item.providerConfigId === 'custom-grsai')!;
+    return { provider: 'general', model: `general/${model.id}`, prompt: '日出', seedanceResolution: '768P', seedanceDuration: 5 };
+  }
+
+  function stubTask(status: 'succeeded' | 'failed' | 'violation') {
+    const result = status === 'succeeded' ? { results: [{ url }] } : { error: '视频生成被拒绝' };
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ id, status: 'running' }))
+      .mockResolvedValueOnce(Response.json({ id, status, ...result }));
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  const requests = [['POST', `${baseUrl}/api/generate`], ['GET', `${baseUrl}/api/result?id=${id}`]];
+
+  it.each([['16:9', 'landscape'], ['9:16', 'portrait']])('将 %s 映射为 %s，按提交 ID 取回视频', async (seedanceRatio, aspectRatio) => {
+    const fetchMock = stubTask('succeeded');
+    const result = await generateVideo({ ...configure(), seedanceRatio });
+    expect(fetchMock.mock.calls.map(([endpoint, init]) => [init.method, endpoint])).toEqual(requests);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      model: 'minimax-h3', prompt: '日出', duration: 5, resolution: '768p', aspectRatio, replyType: 'async',
+    });
+    expect(result.url).toBe(url);
+    if (process.env.ISSUE63_NONCE) console.info(fetchMock.mock.calls[1][0], result.url);
+  });
+
+  it.each(['failed', 'violation'] as const)('轮询收到 %s 时不重提', async (status) => {
+    const fetchMock = stubTask(status);
+    await expect(generateVideo(configure())).rejects.toThrow(/视频生成被拒绝/);
+    expect(fetchMock.mock.calls.map(([endpoint, init]) => [init.method, endpoint])).toEqual(requests);
+  });
+
+  it.each(['failed', 'violation'])('提交同时返回 ID 和 %s 时不轮询也不重提', async (status) => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ id, status, error: '视频生成被拒绝' }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(generateVideo(configure())).rejects.toThrow(/视频生成被拒绝/);
+    expect(fetchMock.mock.calls.map(([endpoint, init]) => [init.method, endpoint])).toEqual([requests[0]]);
+  });
+
+  it.each([undefined, 'other-task'])('拒绝接收未匹配原任务的成功结果（id=%s）', async (resultId) => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ id, status: 'running' }))
+      .mockResolvedValueOnce(Response.json({ id: resultId, status: 'succeeded', results: [{ url }] }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(generateVideo(configure())).rejects.toThrow(/原任务 ID/);
+    expect(fetchMock.mock.calls.map(([endpoint, init]) => [init.method, endpoint])).toEqual(requests);
+  });
+
+  it('续查时核对保存的 ID、查询地址和服务端回显，不重新提交', async () => {
+    const poll = resolvePoll(baseUrl, GRSAI_H3_PROTOCOL.poll!, GRSAI_H3_PROTOCOL.auth, { submit: { id } });
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ id: 'other', status: 'succeeded', results: [{ url }] }))
+      .mockResolvedValueOnce(Response.json({ id, status: 'succeeded', results: [{ url }] }));
+    vi.stubGlobal('fetch', fetchMock);
+    const resume = (expected: string) => pollResolvedModelProtocol(poll, 'fixture', undefined, baseUrl, undefined, false, expected);
+    await expect(resume('other')).rejects.toThrow(/查询地址与原任务 ID 不一致/);
+    expect(fetchMock).not.toHaveBeenCalled();
+    await expect(resume(id)).rejects.toThrow(/原任务 ID/);
+    await expect(resume(id)).resolves.toMatchObject({ urls: [url] });
+    expect(fetchMock.mock.calls.map(([endpoint, init]) => [init.method, endpoint])).toEqual([requests[1], requests[1]]);
+  });
+
+  it.each([
+    ['1080p 超过 10 秒', { seedanceResolution: '1080p', seedanceDuration: 11 }, /时长|10 秒/],
+    ['首帧', { referenceMedia: [{ kind: 'image', role: 'first_frame', origin: 'connection', url: 'https://cdn.example/frame.png' }] }, /首帧|首尾帧/],
+    ['参考视频', { referenceMedia: [{ kind: 'video', role: 'reference', origin: 'connection', url: 'https://cdn.example/clip.mp4' }] }, /参考视频|video-to-video/],
+  ] satisfies [string, Partial<Parameters<typeof generateVideo>[0]>, RegExp][])('提交前拒绝%s', async (_, input, error) => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(generateVideo({ ...configure(), ...input })).rejects.toThrow(error);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

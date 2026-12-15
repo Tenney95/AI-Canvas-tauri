@@ -202,7 +202,36 @@ describe('MiniMax H3 capability templates', () => {
     expect(inferH3ModelVariant('MiniMax-H3-Image-Highspeed')).toBeUndefined();
   });
 
-  it('preserves explicit configuration and exposes all six templates', () => {
+  it.each(['https://grsai.dakka.com.cn/v1', 'https://grsaiapi.com/v1/'])(
+    'matches the standard GRSAI model and isolates each template on %s', (baseUrl) => {
+      const match = resolveH3AutoTemplate({ modelId: 'minimax-h3', baseUrl });
+      expect(match?.templateId).toBe('h3-standard:grsai');
+      expect(match?.capability).toMatchObject({
+        resolutions: ['480p', '768p', '1080p'], defaultResolution: '768p',
+        ratios: ['16:9', '9:16'], maxImageReferences: 9, maxAudioReferences: 3, maxVideoReferences: 0,
+      });
+      match!.capability.ratios!.push('1:1');
+      match!.executionProfile!.protocol!.submit.path = '/changed';
+      const next = createH3QuickAdaptTemplate('h3-standard', 'grsai');
+      expect(next.capability.ratios).toEqual(['16:9', '9:16']);
+      expect(next.executionProfile.protocol?.submit.path).toBe('/v1/api/generate');
+      expect(resolveH3AutoTemplate({ modelId: 'minimax-h3', baseUrl, templateId: 'h3-standard:minimax' })
+        ?.executionProfile?.protocol?.submit.path).toBe('/v2/video_generation');
+    },
+  );
+
+  it('does not infer GRSAI for other models, misleading names or lookalike hosts', () => {
+    const baseUrl = 'https://grsai.dakka.com.cn/v1';
+    for (const modelId of ['minimax-h3-max', 'minimax-h3-image', 'minimax-h3-lite', 'other']) {
+      expect(resolveH3AutoTemplate({ modelId, name: 'MiniMax H3', baseUrl })).toBeUndefined();
+    }
+    expect(resolveH3AutoTemplate({
+      modelId: 'minimax-h3', baseUrl: 'https://grsai.dakka.com.cn.example/v1',
+    })).toBeUndefined();
+    expect(() => createH3QuickAdaptTemplate('h3-max', 'grsai')).toThrow(/GRSAI/);
+  });
+
+  it('preserves explicit configuration and exposes the six original templates plus standard GRSAI', () => {
     const capability: VideoModelCapability = {
       operations: ['text-to-video'],
       durations: [8],
@@ -216,6 +245,9 @@ describe('MiniMax H3 capability templates', () => {
     }, 'https://api.minimax.io');
     expect(model.videoCapability).toBe(capability);
     expect(model.executionProfile?.protocol?.submit.path).toBe('/v2/video_generation');
-    expect(H3_QUICK_ADAPT_OPTIONS).toHaveLength(6);
+    expect(H3_QUICK_ADAPT_OPTIONS.map(({ id }) => id).sort()).toEqual([
+      'h3-max:apimart', 'h3-max:aiping', 'h3-max:minimax',
+      'h3-standard:apimart', 'h3-standard:aiping', 'h3-standard:minimax', 'h3-standard:grsai',
+    ].sort());
   });
 });

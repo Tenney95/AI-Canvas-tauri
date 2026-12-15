@@ -11,21 +11,18 @@ import { getHttpResponseError } from '../httpUtils';
 import type { MediaReferenceKind, MediaTaskReceipt, VideoGenerationReferenceInput, VideoModelCapability } from '../../../types/aiTypes';
 import { resolveMediaReferenceUrl } from '../../uploadService';
 import { getMediaReferenceUrl, getMediaReferenceUrls } from '../connectedReferenceMedia';
-import { getGrsaiVideoCapability, getGrsaiVideoProtocol, GRSAI_H3_PROTOCOL } from '../grsaiModels';
+import { assertGrsaiH3References, getGrsaiVideoCapability, getGrsaiVideoProtocol, GRSAI_H3_PROTOCOL, resolveGrsaiVideoOutput } from '../grsaiModels';
 import { extractModelName } from '../helpers';
 import { resolveImageUrlArray } from '../imageUtils';
 import { pollResolvedModelProtocol, submitModelProtocol } from '../modelProtocol';
+import { assertGrsaiVideoQueryIdentity } from '../modelProtocolPoll';
 import type { MediaProviderAdapter } from '../mediaProviderRegistry';
 import { continueNativeMediaTask, createNativeMediaPendingError } from '../nativeMedia/nativeMediaTaskContinuation';
 import { isSafeNativeProtocolTaskId } from '../nativeMedia/nativeProtocolContext';
 import { mapSequentially } from '../referenceMediaPreparation';
 import { assertVideoInputConstraints } from '../videoInputValidation';
 
-export function assertGrsaiVideoQueryIdentity(payload: unknown, taskId: string): void {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload) || !('id' in payload) || payload.id !== taskId) {
-    throw new Error('GRSAI 查询响应未确认原任务 ID，任务已保留，请继续查询原任务');
-  }
-}
+export { assertGrsaiVideoQueryIdentity };
 
 function splitVideoReferences(input: VideoGenerationReferenceInput, capability: VideoModelCapability, model: string) {
   const references = input.references ?? [];
@@ -115,22 +112,11 @@ export const grsaiMediaProviderAdapter: MediaProviderAdapter = {
     const modelLabel = isH3 ? 'GRSAI H3' : `GRSAI ${model}`;
     const input = await resolveReferenceInput();
     if (!input.prompt.trim()) throw new Error('提示词不能为空');
-    if (isH3) {
-      if (input.videoUrls.length || input.operation === 'video-to-video') throw new Error('GRSAI H3 不支持参考视频');
-      if (input.references?.some((ref) => ref.role === 'first_frame' || ref.role === 'last_frame')) {
-        throw new Error('GRSAI H3 不支持专用首尾帧，请将图片设为普通参考图');
-      }
-      if (input.imageUrls.length > 9 || input.audioUrls.length > 3) throw new Error('GRSAI H3 最多支持 9 张参考图和 3 段参考音频');
-    }
+    if (isH3) assertGrsaiH3References(input);
     const references = isH3 ? undefined : splitVideoReferences(input, capability, model);
-    const resolution = params.seedanceResolution?.toLowerCase() ?? capability.defaultResolution!;
-    if (!capability.resolutions!.includes(resolution)) throw new Error(`${modelLabel} 分辨率仅支持 ${capability.resolutions!.join(' / ')}`);
-    const ratio = params.seedanceRatio ?? capability.defaultRatio!;
-    if (!capability.ratios!.includes(ratio)) throw new Error(`${modelLabel} 比例仅支持 ${capability.ratios!.join(' / ')}`);
-    const duration = params.seedanceDuration ?? capability.defaultDuration!;
-    if (!Number.isInteger(duration) || duration < capability.minDuration! || duration > capability.maxDuration!) {
-      throw new Error(`${modelLabel} ${resolution} 时长仅支持 ${capability.minDuration}–${capability.maxDuration} 秒`);
-    }
+    const output = resolveGrsaiVideoOutput(model, capability, {
+      resolution: params.seedanceResolution, ratio: params.seedanceRatio, duration: params.seedanceDuration,
+    });
     const nodeSignal = params.nodeId ? registerNodePolling(params.nodeId, externalSignal) : undefined;
     const projectId = useAppStore.getState().currentProjectId;
     const videoGeneration = captureVideoTaskGeneration(params.nodeId);
@@ -152,8 +138,7 @@ export const grsaiMediaProviderAdapter: MediaProviderAdapter = {
       }
       const mediaVariables = references ? await prepareVideoReferences(input, references, capability, model, signal)
         : await prepareH3References(input, signal);
-      const variables = { model, prompt: input.prompt, resolution, duration,
-        aspectRatio: isH3 ? ratio === '9:16' ? 'portrait' : 'landscape' : ratio, ...mediaVariables };
+      const variables = { model, prompt: input.prompt, ...output, ...mediaVariables };
       if (nativeContext?.modelGeneration === 1 || isNativeVideoSubmissionGuard(beforeSubmit)) {
         await beforeSubmit?.();
         if (nativeContext?.modelGeneration !== 1) throw new Error('原生视频画布已切换，未提交请求');

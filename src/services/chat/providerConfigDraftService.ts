@@ -135,6 +135,8 @@ export interface ProviderConfigDraftInput {
 
 export type ProviderConfigDraftConfig = Omit<ApiProviderConfig, 'apiKey'>;
 
+type ModelUpdateField = keyof ProviderModelSelection | 'replaceVideoCapability';
+
 export interface ProviderConfigDraft {
   id: string;
   taskId: string;
@@ -145,7 +147,7 @@ export interface ProviderConfigDraft {
   baseUrl: string;
   config: ProviderConfigDraftConfig;
   /** 更新已有模型时允许覆盖的字段；新模型使用完整校验后的配置。 */
-  modelUpdateFields: Record<string, Array<keyof ProviderModelSelection>>;
+  modelUpdateFields: Record<string, ModelUpdateField[]>;
   summary: string;
   createdAt: number;
   expiresAt: number;
@@ -815,7 +817,7 @@ function createModelSelection(
   examples: ProviderConfigModelExamples,
   declaredBaseUrl?: string,
   chatApiProtocol: ChatApiProtocol = 'openai-compatible',
-): { selection: ProviderModelSelection; baseUrl: string; updateFields: Array<keyof ProviderModelSelection> } {
+): { selection: ProviderModelSelection; baseUrl: string; updateFields: ModelUpdateField[] } {
   assertSafeDraftCapability(examples.imageCapability);
   assertSafeDraftCapability(examples.videoCapability);
   assertDraftDimensions(examples.imageCapability?.dimensionPresets);
@@ -929,7 +931,7 @@ function createModelSelection(
   }
   assertModelCapabilityProtocol({ id: result.modelId, name: displayName, category, provider: connectionId,
     executionProfile, imageReferenceRequestMode, videoCapability, imageCapability: examples.imageCapability });
-  const updateFields: Array<keyof ProviderModelSelection> = ['provider', 'executionProfile'];
+  const updateFields: ModelUpdateField[] = ['provider', 'executionProfile'];
   if (examples.name?.trim()) updateFields.push('name');
   if (examples.category || templateMatch) updateFields.push('category', 'categoryManual');
   if (examples.description !== undefined) updateFields.push('description', 'descriptionManual');
@@ -937,6 +939,10 @@ function createModelSelection(
   if (contextWindow) updateFields.push('contextWindow');
   if (examples.imageReferenceRequestMode) updateFields.push('imageReferenceRequestMode');
   if (videoCapability) updateFields.push('videoCapability');
+  // 整套切换 GRSAI 时移除原 H3 模板的输入模式和参考约束，手填能力仍按字段合并。
+  if (useTemplateProtocol && templateMatch?.templateId === 'h3-standard:grsai' && !examples.videoCapability) {
+    updateFields.push('replaceVideoCapability');
+  }
   if (examples.imageCapability) updateFields.push('imageCapability');
   return {
     baseUrl: normalizeBaseUrl(result.baseUrl, chatApiProtocol),
@@ -1062,6 +1068,7 @@ export function mergeProviderModels(
       }
       if (key === 'videoCapability' && value !== undefined) {
         assertSafeDraftCapability(value);
+        if (fields?.includes('replaceVideoCapability')) return [key, structuredClone(value)];
         return [key, mergeCapabilityRecords(model.videoCapability, value as VideoModelCapability)];
       }
       return [key, value];

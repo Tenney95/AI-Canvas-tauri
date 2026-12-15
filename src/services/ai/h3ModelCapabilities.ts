@@ -2,8 +2,9 @@
  * MiniMax H3 官方能力与自定义接口快速适配模板。
  *
  * H3 / H3-Max 的能力约束与网关传输分离：同一模型族可以共享参数语义，
- * 但 MiniMax、APIMart、AI Ping 的路径、请求体与任务响应必须分别声明。
+ * 但各网关的路径、请求体与任务响应必须分别声明。
  */
+import { GRSAI_BASE_URL, GRSAI_GLOBAL_BASE_URL } from '../../constants/api';
 import type { ProviderModelSelection } from '../../types';
 import type {
   ModelExecutionProfile,
@@ -12,8 +13,8 @@ import type {
 } from '../../types/aiTypes';
 
 export type H3ModelVariant = 'h3-standard' | 'h3-max';
-export type H3QuickAdaptTransport = 'minimax' | 'apimart' | 'aiping';
-export type H3TemplateId = `${H3ModelVariant}:${H3QuickAdaptTransport}`;
+export type H3QuickAdaptTransport = 'minimax' | 'apimart' | 'aiping' | 'grsai';
+export type H3TemplateId = Exclude<`${H3ModelVariant}:${H3QuickAdaptTransport}`, 'h3-max:grsai'>;
 
 export interface H3QuickAdaptOption {
   id: H3TemplateId;
@@ -237,31 +238,60 @@ const APIMART_PROTOCOL: NormalizedModelExecutionProtocol = {
   },
 };
 
+// 内置连接和自定义模板共用同一份合同。旧原生任务的查询摘要也依赖此协议。
+// https://qmy27nhsd9.apifox.cn/514679297e0
+export const GRSAI_H3_PROTOCOL: NormalizedModelExecutionProtocol = {
+  version: 2, mode: 'async', auth: { type: 'bearer' },
+  submit: {
+    method: 'POST', path: '/v1/api/generate', pathMode: 'origin',
+    body: { model: '{{model}}', prompt: '{{prompt}}', aspectRatio: '{{aspectRatio}}',
+      resolution: '{{resolution}}', duration: '{{duration}}', images: '{{imageUrls}}',
+      audios: '{{audioUrls}}', replyType: 'async' },
+  },
+  response: { type: 'json', taskIdPath: 'id', errorPath: 'error' },
+  poll: {
+    method: 'GET', path: '/v1/api/result?id={{submit.id}}', pathMode: 'origin',
+    intervalMs: 5000, maxAttempts: 360, maxDurationMs: 30 * 60 * 1000,
+    response: { statusPath: 'status', successValues: ['succeeded'], failureValues: ['failed', 'violation'],
+      result: { urlPath: 'results.*.url' }, errorPath: 'error', progressPath: 'progress' },
+  },
+};
+
+export function getGrsaiH3Capability(resolution?: string): VideoModelCapability {
+  return {
+    operations: ['text-to-video', 'image-to-video'],
+    resolutions: ['480p', '768p', '1080p'], defaultResolution: '768p',
+    ratios: ['16:9', '9:16'], defaultRatio: '16:9',
+    minDuration: 1, maxDuration: resolution?.toLowerCase() === '1080p' ? 10 : 15, defaultDuration: 5,
+    supportsAudio: false, supportsStandaloneAudio: true,
+    maxImageReferences: 9, maxVideoReferences: 0, maxAudioReferences: 3,
+  };
+}
+
 const MODEL_LABELS: Record<H3ModelVariant, string> = {
   'h3-standard': 'MiniMax H3',
   'h3-max': 'MiniMax H3-Max',
 };
 
-const TRANSPORT_LABELS: Record<H3QuickAdaptTransport, string> = {
-  minimax: 'MiniMax 官方',
-  apimart: 'APIMart 兼容',
-  aiping: 'AI Ping 兼容',
+const TRANSPORTS = {
+  minimax: { label: 'MiniMax 官方', description: 'MiniMax /v2/video_generation 原生 content 协议', protocol: MINIMAX_PROTOCOL },
+  apimart: { label: 'APIMart 兼容', description: 'APIMart 扁平参数与 /v1/tasks 查询协议', protocol: APIMART_PROTOCOL },
+  aiping: { label: 'AI Ping 兼容', description: 'AI Ping MiniMax 多模态 content 兼容协议', protocol: AIPING_PROTOCOL },
+  grsai: { label: 'GRSAI', description: 'GRSAI /v1/api/generate · /v1/api/result', protocol: GRSAI_H3_PROTOCOL },
 };
 
 export const H3_QUICK_ADAPT_OPTIONS: readonly H3QuickAdaptOption[] = (
   Object.keys(MODEL_LABELS) as H3ModelVariant[]
 ).flatMap((model) => (
-  (Object.keys(TRANSPORT_LABELS) as H3QuickAdaptTransport[]).map((transport) => ({
-    id: `${model}:${transport}` as H3TemplateId,
-    model,
-    transport,
-    label: `${MODEL_LABELS[model]} · ${TRANSPORT_LABELS[transport]}`,
-    description: transport === 'minimax'
-      ? 'MiniMax /v2/video_generation 原生 content 协议'
-      : transport === 'apimart'
-        ? 'APIMart 扁平参数与 /v1/tasks 查询协议'
-        : 'AI Ping MiniMax 多模态 content 兼容协议',
-  }))
+  (Object.keys(TRANSPORTS) as H3QuickAdaptTransport[])
+    .filter((transport) => transport !== 'grsai' || model === 'h3-standard')
+    .map((transport) => ({
+      id: `${model}:${transport}` as H3TemplateId,
+      model,
+      transport,
+      label: `${MODEL_LABELS[model]} · ${TRANSPORTS[transport].label}`,
+      description: TRANSPORTS[transport].description,
+    }))
 ));
 
 export function getOfficialH3Capability(model: H3ModelVariant): VideoModelCapability {
@@ -272,6 +302,10 @@ function getTransportCapability(
   model: H3ModelVariant,
   transport: H3QuickAdaptTransport,
 ): VideoModelCapability {
+  if (transport === 'grsai') {
+    if (model !== 'h3-standard') throw new Error('GRSAI 仅支持标准版 MiniMax H3');
+    return { ...getGrsaiH3Capability(), supportsKeyframes: false };
+  }
   const capability = getOfficialH3Capability(model);
   // 快速模板未映射音频开关；能力表保留原生能力，模板只声明实际可提交的参数。
   capability.supportsAudio = undefined;
@@ -290,14 +324,9 @@ export function createH3QuickAdaptTemplate(
   model: H3ModelVariant,
   transport: H3QuickAdaptTransport,
 ): H3QuickAdaptTemplate {
-  const protocol = transport === 'minimax'
-    ? MINIMAX_PROTOCOL
-    : transport === 'apimart'
-      ? APIMART_PROTOCOL
-      : AIPING_PROTOCOL;
   return {
     capability: getTransportCapability(model, transport),
-    executionProfile: { preset: 'custom', protocol: structuredClone(protocol) },
+    executionProfile: { preset: 'custom', protocol: structuredClone(TRANSPORTS[transport].protocol) },
   };
 }
 
@@ -313,10 +342,14 @@ export function inferH3ModelVariant(modelId: string, name = ''): H3ModelVariant 
   return /(?:^|[-/])h3[-/]*max(?:-|\/|$)/.test(value) ? 'h3-max' : 'h3-standard';
 }
 
+const GRSAI_ORIGINS = new Set([GRSAI_BASE_URL, GRSAI_GLOBAL_BASE_URL].map((url) => new URL(url).origin));
+
 function inferH3Transport(baseUrl?: string): H3QuickAdaptTransport | undefined {
   if (!baseUrl?.trim()) return undefined;
   try {
-    const host = new URL(baseUrl).hostname.toLowerCase();
+    const url = new URL(baseUrl);
+    if (GRSAI_ORIGINS.has(url.origin)) return 'grsai';
+    const host = url.hostname.toLowerCase();
     if (host === 'api.apimart.ai' || host.endsWith('.apimart.ai')) return 'apimart';
     if (host === 'aiping.cn' || host.endsWith('.aiping.cn')) return 'aiping';
     if (
@@ -331,15 +364,6 @@ function inferH3Transport(baseUrl?: string): H3QuickAdaptTransport | undefined {
   return undefined;
 }
 
-function parseTemplateId(value?: string): {
-  model: H3ModelVariant;
-  transport: H3QuickAdaptTransport;
-} | undefined {
-  if (!value) return undefined;
-  const option = H3_QUICK_ADAPT_OPTIONS.find((item) => item.id === value);
-  return option ? { model: option.model, transport: option.transport } : undefined;
-}
-
 export function resolveH3AutoTemplate(options: {
   modelId: string;
   name?: string;
@@ -347,16 +371,18 @@ export function resolveH3AutoTemplate(options: {
   templateId?: string;
   capability?: VideoModelCapability;
 }): H3AutoTemplateMatch | undefined {
-  const explicit = parseTemplateId(options.templateId);
+  const explicit = H3_QUICK_ADAPT_OPTIONS.find((item) => item.id === options.templateId);
   const model = explicit?.model ?? inferH3ModelVariant(options.modelId, options.name);
   if (!model) return undefined;
   const transport = explicit?.transport ?? inferH3Transport(options.baseUrl);
   // 同名中转模型不代表继承官方能力；只有已确认协议或显式模板才成套补齐。
-  if (!transport) return undefined;
-  const template = createH3QuickAdaptTemplate(model, transport);
+  if (transport === 'grsai' && !explicit && options.modelId.trim() !== 'minimax-h3') return undefined;
+  const option = explicit ?? H3_QUICK_ADAPT_OPTIONS.find((item) => item.model === model && item.transport === transport);
+  if (!option) return undefined;
+  const template = createH3QuickAdaptTemplate(model, option.transport);
   return {
     model,
-    templateId: `${model}:${transport}`,
+    templateId: option.id,
     capability: structuredClone(options.capability ?? template.capability),
     executionProfile: template.executionProfile,
   };

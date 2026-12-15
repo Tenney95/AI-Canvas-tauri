@@ -1,8 +1,11 @@
 /** GRSAI 已核验的目录与厂商合同，不沿用同名模型的其它网关协议。 */
 import type { ProviderModelSelection } from '../../types';
-import type { ImageModelCapability, NormalizedModelExecutionProtocol, VideoModelCapability } from '../../types/aiTypes';
-import { getImageCapabilityTemplate, getVideoCapabilityTemplate, type ImageCapabilityTemplateId } from './modelCapabilityTemplates';
+import type { ImageModelCapability, NormalizedModelExecutionProtocol, VideoGenerationReferenceInput, VideoModelCapability } from '../../types/aiTypes';
+import { getImageCapabilityTemplate, type ImageCapabilityTemplateId } from './modelCapabilityTemplates';
+import { getGrsaiH3Capability, GRSAI_H3_PROTOCOL } from './h3ModelCapabilities';
 import { getImageSizePresets } from './modelSizeProfiles';
+
+export { GRSAI_H3_PROTOCOL };
 
 export const GRSAI_NANO_RATIOS = ['auto', '1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '5:4', '4:5', '21:9'];
 export const GRSAI_GPT_RATIOS = [...GRSAI_NANO_RATIOS, '9:21', '2:1', '1:2'];
@@ -115,36 +118,34 @@ function isGrsaiReferenceVideoModel(id?: string): id is keyof typeof GRSAI_REFER
 export function getGrsaiVideoCapability(model?: string, resolution?: string): VideoModelCapability | undefined {
   const id = model?.replace(/^grsai\//, '');
   if (isGrsaiReferenceVideoModel(id)) return structuredClone(GRSAI_REFERENCE_VIDEO_CAPABILITIES[id]);
-  if (id !== 'minimax-h3') return undefined;
-  return getVideoCapabilityTemplate('minimax-h3', {
-    operations: ['text-to-video', 'image-to-video'],
-    resolutions: ['480p', '768p', '1080p'], defaultResolution: '768p',
-    ratios: ['16:9', '9:16'], defaultRatio: '16:9',
-    minDuration: 1, maxDuration: resolution?.toLowerCase() === '1080p' ? 10 : 15, defaultDuration: 5,
-    supportsAudio: false, supportsStandaloneAudio: true,
-    maxImageReferences: 9, maxVideoReferences: 0, maxAudioReferences: 3,
-    allowFrameAndReferenceMix: undefined, inputConstraints: undefined,
-    inputModeCapabilities: undefined, operationCapabilities: undefined,
-  });
+  return id === 'minimax-h3' ? getGrsaiH3Capability(resolution) : undefined;
 }
 
-// https://qmy27nhsd9.apifox.cn/514679297e0
-export const GRSAI_H3_PROTOCOL: NormalizedModelExecutionProtocol = {
-  version: 2, mode: 'async', auth: { type: 'bearer' },
-  submit: {
-    method: 'POST', path: '/v1/api/generate', pathMode: 'origin',
-    body: { model: '{{model}}', prompt: '{{prompt}}', aspectRatio: '{{aspectRatio}}',
-      resolution: '{{resolution}}', duration: '{{duration}}', images: '{{imageUrls}}',
-      audios: '{{audioUrls}}', replyType: 'async' },
-  },
-  response: { type: 'json', taskIdPath: 'id', errorPath: 'error' },
-  poll: {
-    method: 'GET', path: '/v1/api/result?id={{submit.id}}', pathMode: 'origin',
-    intervalMs: 5000, maxAttempts: 360, maxDurationMs: 30 * 60 * 1000,
-    response: { statusPath: 'status', successValues: ['succeeded'], failureValues: ['failed', 'violation'],
-      result: { urlPath: 'results.*.url' }, errorPath: 'error', progressPath: 'progress' },
-  },
-};
+export function assertGrsaiH3References(input: VideoGenerationReferenceInput): void {
+  if (input.videoUrls.length || input.operation === 'video-to-video') throw new Error('GRSAI H3 不支持参考视频');
+  if (input.references?.some((ref) => ref.role === 'first_frame' || ref.role === 'last_frame')) {
+    throw new Error('GRSAI H3 不支持专用首尾帧，请将图片设为普通参考图');
+  }
+  if (input.imageUrls.length > 9 || input.audioUrls.length > 3) throw new Error('GRSAI H3 最多支持 9 张参考图和 3 段参考音频');
+}
+
+export function resolveGrsaiVideoOutput(
+  model: string,
+  capability: VideoModelCapability,
+  output: { resolution?: string | null; ratio?: string | null; duration?: number },
+) {
+  const isH3 = model === 'minimax-h3';
+  const label = isH3 ? 'GRSAI H3' : `GRSAI ${model}`;
+  const resolution = output.resolution?.toLowerCase() ?? capability.defaultResolution!;
+  if (!capability.resolutions!.includes(resolution)) throw new Error(`${label} 分辨率仅支持 ${capability.resolutions!.join(' / ')}`);
+  const ratio = output.ratio ?? capability.defaultRatio!;
+  if (!capability.ratios!.includes(ratio)) throw new Error(`${label} 比例仅支持 ${capability.ratios!.join(' / ')}`);
+  const duration = output.duration ?? capability.defaultDuration!;
+  if (!Number.isInteger(duration) || duration < capability.minDuration! || duration > capability.maxDuration!) {
+    throw new Error(`${label} ${resolution} 时长仅支持 ${capability.minDuration}–${capability.maxDuration} 秒`);
+  }
+  return { resolution, duration, aspectRatio: isH3 ? ratio === '9:16' ? 'portrait' : 'landscape' : ratio };
+}
 
 const GRSAI_REFERENCE_VIDEO_PROTOCOL: NormalizedModelExecutionProtocol = {
   ...GRSAI_H3_PROTOCOL,

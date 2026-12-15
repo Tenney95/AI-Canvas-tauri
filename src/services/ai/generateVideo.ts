@@ -58,6 +58,7 @@ import { runConfiguredModelProtocol } from './modelProtocolRuntime';
 import { hasProtocolMediaFileFields, prepareProtocolMediaFileRequest } from './modelProtocolMediaFiles';
 import { PREPARED_MULTIPART_FILES } from './modelProtocolTemplate';
 import {
+  usesGrsaiH3Protocol,
   normalizeFrames8n1,
   resolveModelExecutionProfile,
   type ModelProtocolVariables,
@@ -90,7 +91,8 @@ import {
   isVolcengineSeedance25Model,
 } from './volcengineVideoModels';
 import { getDreaminaVideoCapability } from './dreaminaModels';
-import { getGrsaiVideoCapability } from './grsaiModels';
+import { assertGrsaiH3References, getGrsaiVideoCapability, resolveGrsaiVideoOutput } from './grsaiModels';
+import { getGrsaiH3Capability } from './h3ModelCapabilities';
 import { assertVideoInputConstraints } from './videoInputValidation';
 import { resolveKlingModelContract, resolveTianheVideoExecutionProfile, usesTianheVideoProtocol } from './providerCatalogService';
 import { klingKeyframeVariables, orderKlingFrames, resolveKlingInlineReferences } from './providers/klingImageResponse';
@@ -1232,6 +1234,7 @@ export async function generateVideo(
     const videoCapability = resolveConfiguredVideoCapability(catalogId, gm.modelId, gm.executionProfile, gm.videoCapability ?? klingContract?.videoCapability);
     const fileCandidate = gm.executionProfile?.preset === 'custom' && (!connection.definition || catalogId === 'custom-openai')
       ? gm.executionProfile.protocol : undefined;
+    const usesGrsaiH3 = usesGrsaiH3Protocol(fileCandidate);
     const customFiles = fileCandidate?.submit?.bodyEncoding === 'multipart' && hasProtocolMediaFileFields(fileCandidate);
     const referenceInput = await resolveVideoReferenceInput(
       rawPrompt,
@@ -1242,11 +1245,12 @@ export async function generateVideo(
         ...(usesMetasoH3 || cccNative || inlineReferences || policy.referenceTransport === 'request-files' || klingFrameMode || customFiles
           ? { target: 'local', preferLocalMedia: true } : {}) },
     );
+    if (usesGrsaiH3) assertGrsaiH3References(referenceInput);
     const canonicalParams = {
       ...params,
       model: gm.modelId,
       prompt: referenceInput.prompt,
-      ...(usesMetasoProtocol && params.seedanceResolution ? {
+      ...((usesMetasoProtocol || usesGrsaiH3) && params.seedanceResolution ? {
         seedanceResolution: videoCapability?.resolutions?.find((resolution) =>
           resolution.toLowerCase() === params.seedanceResolution?.toLowerCase()) ?? params.seedanceResolution,
       } : {}),
@@ -1257,6 +1261,10 @@ export async function generateVideo(
       references: originalReferences,
       capability: videoCapability,
     });
+    const grsaiOutput = usesGrsaiH3 ? resolveGrsaiVideoOutput('minimax-h3',
+      getGrsaiH3Capability(preflight.output.resolutionPreset ?? undefined), {
+        resolution: preflight.output.resolutionPreset, ratio: preflight.output.aspectRatio, duration: preflight.output.durationSeconds,
+      }) : undefined;
     if (cccNative) {
       assertCccLocalVideoReferences(preflight.references.all);
       await assertVideoInputConstraints(referenceInput, videoCapability, gm.name, { signal });
@@ -1521,6 +1529,7 @@ export async function generateVideo(
             : usesMinimaxProtocol ? minimaxVideoVariables(canonicalRequest, canonicalVariables)
             : usesTianheProtocol ? tianheVideoVariables(canonicalRequest, canonicalVariables)
             : usesMetasoProtocol ? metasoVideoVariables(canonicalRequest, canonicalVariables)
+            : grsaiOutput ? { ...canonicalVariables, ...grsaiOutput }
             : cccH3 ? cccH3VideoVariables(canonicalVariables)
             : catalogId === 'beatapi' ? beatapiVideoVariables(canonicalRequest, canonicalVariables)
             : multipartVariables ? { ...canonicalVariables, ...multipartVariables } : canonicalVariables,

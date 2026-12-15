@@ -1313,6 +1313,7 @@ describe('Seedance built-in provider templates', () => {
     ['dreamina-seedance-2-0-260128-max', 'https://relay.example.com/v1'],
     ['doubao-seedance-2-0-260128', 'https://ark.cn-beijing.volces.com/api/v3'],
     ['MiniMax-H3', 'https://api.minimax.io'],
+    ['minimax-h3', 'https://grsai.dakka.com.cn/v1'],
   ])('keeps custom %s protocols separate from inferred template capabilities', (modelId, baseUrl) => {
     const executionProtocol: ModelExecutionProtocol = {
       version: 2, mode: 'sync',
@@ -1440,6 +1441,23 @@ describe('Seedance built-in provider templates', () => {
       });
       expect(draft.config.selectedModels?.[0].videoCapability?.supportsAudio).toBeUndefined();
     }
+  });
+
+  it('infers the GRSAI H3 asynchronous protocol from the gateway and model ID alone', () => {
+    const draft = createProviderConfigDraft('task-h3-grsai', {
+      connectionName: 'Custom relay', baseUrl: 'https://grsai.dakka.com.cn/v1',
+      models: [{ modelId: 'minimax-h3' }],
+    });
+    expect(draft.config.selectedModels?.[0]).toMatchObject({
+      category: 'video', categoryManual: true,
+      videoCapability: { operations: ['text-to-video', 'image-to-video'], maxImageReferences: 9, maxAudioReferences: 3 },
+      executionProfile: { preset: 'custom', protocol: {
+        mode: 'async',
+        submit: { method: 'POST', path: '/v1/api/generate' },
+        response: { taskIdPath: 'id' },
+        poll: { method: 'GET', response: { statusPath: 'status', successValues: ['succeeded'] } },
+      } },
+    });
   });
 
   it('creates an H3 draft from a verified AI Ping template', () => {

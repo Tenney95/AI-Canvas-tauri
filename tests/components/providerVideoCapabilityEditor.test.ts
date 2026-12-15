@@ -154,6 +154,9 @@ describe('provider video capability editor normalization', () => {
     expect(html).toContain('MiniMax H3 快速适配');
     expect(html).toContain('value="h3-standard:minimax" selected=""');
     expect(html).toContain('MiniMax H3-Max · AI Ping 兼容');
+    expect(html).toContain('value="h3-standard:grsai"');
+    expect(html).toContain('MiniMax H3 · GRSAI');
+    expect(html).not.toContain('h3-max:grsai');
     expect(html).toContain('Context-IR 与 Regeneration 不属于普通视频生成模板');
   });
 

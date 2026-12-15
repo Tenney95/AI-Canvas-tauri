@@ -8,8 +8,10 @@
  */
 import type {
   ModelExecutionProfile,
+  ModelExecutionProtocol,
   NormalizedModelExecutionProtocol,
 } from '../../types/aiTypes';
+import { GRSAI_H3_PROTOCOL } from './h3ModelCapabilities';
 import { corsSafeFetch, logAiRequest, logAiResponse, type AiResponseLogContext } from './httpTransport';
 import { redactModelProtocolMultipartPreview } from './modelProtocolBody';
 import { readModelProtocolFirstScalar, readModelProtocolPathValues, readModelProtocolUrls } from './modelProtocolResponse';
@@ -154,6 +156,13 @@ export function comparableProtocol(profile: ModelExecutionProfile | undefined, o
   } catch {
     return undefined;
   }
+}
+
+/** 允许调整轮询节奏，手写的同路径协议不继承 GRSAI 参数或状态语义。 */
+export function usesGrsaiH3Protocol(protocol?: ModelExecutionProtocol): boolean {
+  if (protocol?.submit?.path !== GRSAI_H3_PROTOCOL.submit.path) return false;
+  const key = comparableProtocol({ preset: 'custom', protocol }, { ignorePollSchedule: true });
+  return !!key && key === comparableProtocol({ preset: 'custom', protocol: GRSAI_H3_PROTOCOL }, { ignorePollSchedule: true });
 }
 
 /** 文件已经准备好时，只渲染表单字段；上传时再把对应的文件流放进去。 */
@@ -322,6 +331,13 @@ async function submitBuiltModelProtocol(options: CccOperationalSubmit, built: Bu
     if (sand) validateSandTask(payload, undefined, options.apiKey);
     if (gateway) validateMagiGatewayTask(gateway, payload, undefined, options.apiKey);
     options.validateResponse?.(payload);
+    if (usesGrsaiH3Protocol(protocol)) {
+      const status = readModelProtocolFirstScalar(payload, 'status');
+      if (status === 'failed' || status === 'violation') {
+        const message = readModelProtocolFirstScalar(payload, 'error');
+        throw new ModelProtocolHttpError(response.status, typeof message === 'string' && message || 'GRSAI H3 提交失败', undefined, true);
+      }
+    }
     if (options.normalizeSubmitResponse) payload = options.normalizeSubmitResponse(payload);
   } catch (error) {
     throw redactModelProtocolError(error, options.apiKey);

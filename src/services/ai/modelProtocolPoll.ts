@@ -265,6 +265,24 @@ function buildResolvedRequestInit(
   };
 }
 
+export function assertGrsaiVideoQueryIdentity(payload: unknown, taskId: string): void {
+  if (!isRecord(payload) || payload.id !== taskId) {
+    throw new Error('GRSAI 查询响应未确认原任务 ID，任务已保留，请继续查询原任务');
+  }
+}
+
+/** 续查只有原轮询描述，不能按当前模型名或当前连接猜测任务归属。 */
+function isGrsaiVideoQuery(poll: ResolvedModelProtocolPoll, taskId: string): boolean {
+  if (poll.method !== 'GET' || poll.auth?.type !== 'bearer' || poll.resultUrlPath !== 'results.*.url'
+    || poll.statusPath !== 'status' || poll.successValues.length !== 1 || poll.successValues[0] !== 'succeeded'
+    || poll.failureValues.length !== 2 || !poll.failureValues.includes('failed') || !poll.failureValues.includes('violation')
+    || poll.errorPath !== 'error' || poll.progressPath !== 'progress') return false;
+  const url = new URL(poll.url);
+  if (url.pathname !== '/v1/api/result' || url.searchParams.size !== 1 || !url.searchParams.has('id')) return false;
+  if (!taskId || url.searchParams.get('id') !== taskId) throw new Error('GRSAI 查询地址与原任务 ID 不一致');
+  return true;
+}
+
 async function pollResolvedModelProtocolRequest(
   poll: ResolvedModelProtocolPoll,
   apiKey: string,
@@ -294,6 +312,7 @@ async function pollResolvedModelProtocolRequest(
   }
   const successValues = new Set(poll.successValues.map(normalizeStatus));
   const failureValues = new Set(poll.failureValues.map(normalizeStatus));
+  const grsaiVideo = expectedTaskId !== undefined && isGrsaiVideoQuery(poll, expectedTaskId);
   const toapisVideo = isExactVideoUrlQuery(poll, allowedBaseUrl, expectedTaskId, nativeVideoDownloadCatalog, 'toapis');
   const relayonVideo = isExactVideoUrlQuery(poll, allowedBaseUrl, expectedTaskId, nativeVideoDownloadCatalog, 'relayonapi');
   const privateQuery = sensitive || toapisVideo;
@@ -373,6 +392,7 @@ async function pollResolvedModelProtocolRequest(
       queryMayRetry = false;
       try {
         if (klingTaskId) payload = selectKlingImageQueryTask(payload, klingTaskId) as ProtocolJsonValue;
+        if (grsaiVideo) assertGrsaiVideoQueryIdentity(payload, expectedTaskId);
         if (predictionId && (!isRecord(payload) || payload.id !== predictionId || !isReplicatePredictionStatus(payload.status))) {
           throw new Error('Replicate 未返回原任务的有效状态，请继续查询原任务');
         }

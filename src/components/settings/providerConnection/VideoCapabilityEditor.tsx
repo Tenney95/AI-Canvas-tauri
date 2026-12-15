@@ -264,7 +264,7 @@ export default function VideoCapabilityEditor({
           />
           <VideoTemplatePicker
             title={t("MiniMax H3 快速适配")}
-            description={t("支持 MiniMax 官方、APIMart 和 AI Ping。Context-IR 与 Regeneration 不属于普通视频生成模板。")}
+            description={t("支持 MiniMax 官方、APIMart 和 AI Ping。GRSAI 仅支持标准版 H3。Context-IR 与 Regeneration 不属于普通视频生成模板。")}
             options={H3_QUICK_ADAPT_OPTIONS}
             initialId="h3-standard:minimax"
             onApply={({ model, transport }) => onApplyTemplate(createH3QuickAdaptTemplate(model, transport))}

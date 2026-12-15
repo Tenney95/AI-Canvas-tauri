@@ -221,7 +221,7 @@ const pluginAndUsageSettings = {
   "Seedance 快速适配": "Seedance quick setup",
   "会同时覆盖当前模型的视频能力与提交/轮询协议。不会根据模型名称自动猜测；应用后仍可继续手动调整。": "Overwrites this model's video capabilities and submit/polling protocol. Nothing is inferred from its name. You can adjust the settings after applying.",
   "MiniMax H3 快速适配": "MiniMax H3 quick setup",
-  "支持 MiniMax 官方、APIMart 和 AI Ping。Context-IR 与 Regeneration 不属于普通视频生成模板。": "Supports MiniMax official, APIMart and AI Ping. Context-IR and Regeneration are separate from standard video generation templates.",
+  "支持 MiniMax 官方、APIMart 和 AI Ping。GRSAI 仅支持标准版 H3。Context-IR 与 Regeneration 不属于普通视频生成模板。": "Supports the official MiniMax API, APIMart and AI Ping. GRSAI supports standard H3 only. Context-IR and Regeneration are separate from standard video generation templates.",
   "画面比例（可多选）": "Aspect ratios (multiple selections)",
   "添加自定义比例": "Add custom aspect ratio",
   "分辨率（可多选）": "Resolutions (multiple selections)",
