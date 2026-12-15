@@ -7,20 +7,24 @@ import type { CanvasEdgeDisplayMode } from '../../types/canvasEdges';
 import CanvasZoomControl, { type CanvasZoomControlProps } from './CanvasZoomControl';
 
 interface CanvasToolbarProps extends CanvasZoomControlProps {
-  showGrid: boolean;
+  gridState: 'visible' | 'hidden' | 'disabled';
   edgeDisplayMode: CanvasEdgeDisplayMode;
   onToggleGrid: () => void;
   onToggleLine: () => void;
 }
 
 function CanvasToolbar({
-  showGrid,
+  gridState,
   edgeDisplayMode,
   onToggleGrid,
   onToggleLine,
   ...zoomProps
 }: CanvasToolbarProps) {
   const t = useT();
+  const showGrid = gridState === 'visible';
+  const gridLabel = gridState === 'disabled'
+    ? `${t('外观设置')} → ${t('画布背景')} → ${t('显示网格')}`
+    : showGrid ? t('隐藏背景网格') : t('显示背景网格');
   const lineActionLabel = edgeDisplayMode === 'orthogonal' ? t('切换为曲线连线')
     : edgeDisplayMode === 'curved' ? t('隐藏连线') : t('切换为直角连线');
   const lineTooltip = edgeDisplayMode === 'orthogonal' ? t('连线类型：直角 → 切换为曲线')
@@ -29,11 +33,12 @@ function CanvasToolbar({
     <div className="footer-toolbar canvas-viewport-toolbar relative flex items-center gap-1 rounded-xl border border-canvas-border">
       <button
         type="button"
-        aria-label={showGrid ? t('隐藏背景网格') : t('显示背景网格')}
+        disabled={gridState === 'disabled'}
+        aria-label={gridLabel}
         aria-pressed={showGrid}
         className={`ui-icon-btn ui-icon-btn--sm ui-icon-btn--ghost${showGrid ? ' is-active' : ''}`}
         onClick={onToggleGrid}
-        data-tooltip={showGrid ? t('隐藏背景网格') : t('显示背景网格')}
+        data-tooltip={gridLabel}
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
           <circle cx="5" cy="5" r="1.5" /><circle cx="12" cy="5" r="1.5" /><circle cx="19" cy="5" r="1.5" />

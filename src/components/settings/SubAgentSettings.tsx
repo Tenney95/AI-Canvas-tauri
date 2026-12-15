@@ -308,7 +308,7 @@ export default function SubAgentSettings({ hideHeading }: SubAgentSettingsProps 
                   onClick={() => toggleMaterial(material)}
                   className={`rounded-md px-2.5 py-1.5 text-[11px] transition-colors ${
                     draft.materials.includes(material)
-                      ? 'bg-brand text-white'
+                      ? 'bg-[var(--ui-brand-fill)] text-[var(--brand-contrast)]'
                       : 'bg-canvas-hover text-canvas-text-muted'
                   }`}
                 >

@@ -10,7 +10,7 @@
  * - 无论是否固定，都可以用标题栏的折叠按钮手动收起 / 展开面板主体。
  */
 import { useState, useMemo, useCallback, useRef, useEffect, useSyncExternalStore } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { Icon } from '@iconify/react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore';
@@ -262,6 +262,7 @@ export default function OutputHistoryPanel() {
     clearAllHistory,
     showToast,
     historyPinned,
+    motionDisabled,
     updateConfig,
     saveConfig,
     historyDownloadBusyIds,
@@ -284,6 +285,8 @@ export default function OutputHistoryPanel() {
       clearAllHistory: s.clearAllHistory,
       showToast: s.showToast,
       historyPinned: !!s.config.outputHistoryPinned,
+      motionDisabled: s.config.performanceMode === true
+        || (s.appearancePreview ?? s.config.appearance)?.motion?.enabled === false,
       updateConfig: s.updateConfig,
       saveConfig: s.saveConfig,
       historyDownloadBusyIds: s.historyDownloadBusyIds,
@@ -292,6 +295,9 @@ export default function OutputHistoryPanel() {
     })),
   );
 
+  const reduceMotion = useReducedMotion() || motionDisabled;
+  // 固定小窗离底边有一段距离，短距离淡出能避免最后露出一截标题栏。
+  const hiddenPanel = historyPinned ? { y: 8, opacity: 0 } : { y: '100%', opacity: 1 };
   const [filter, setFilter] = useState<FilterType>('all');
   const recoverySnapshot = useSyncExternalStore(subscribeMediaTasks,
     useCallback(() => historyPanelOpen && currentProjectId ? getMediaTaskSnapshot() : EMPTY_RECOVERY_TASKS,
@@ -305,6 +311,8 @@ export default function OutputHistoryPanel() {
   const [clearing, setClearing] = useState(false);
   /** 手动收起：只保留标题栏，方便固定时连续跳节点又不挡画布 */
   const [collapsed, setCollapsed] = useState(false);
+  const collapseButtonRef = useRef<HTMLButtonElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
@@ -314,26 +322,33 @@ export default function OutputHistoryPanel() {
     void saveConfig({ silent: true });
   }, [historyPinned, saveConfig, updateConfig]);
 
+  const collapse = useCallback(() => {
+    if (bodyRef.current?.contains(document.activeElement)) {
+      collapseButtonRef.current?.focus({ preventScroll: true });
+    }
+    setCollapsed(true);
+  }, []);
+
   // Escape：固定时只收起面板主体，未固定时直接关闭
   useEffect(() => {
     if (!historyPanelOpen) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (historyPinned) {
-        setCollapsed(true);
+        collapse();
         return;
       }
       setHistoryPanelOpen(false);
     };
     window.addEventListener('keydown', handler, true);
     return () => window.removeEventListener('keydown', handler, true);
-  }, [historyPanelOpen, historyPinned, setHistoryPanelOpen]);
+  }, [historyPanelOpen, historyPinned, setHistoryPanelOpen, collapse]);
 
-  // Focus search on open
+  // 抽屉打开后再聚焦，提前收起或关闭时不要把焦点抢回来。
   useEffect(() => {
-    if (historyPanelOpen && !collapsed) {
-      setTimeout(() => searchRef.current?.focus(), 100);
-    }
+    if (!historyPanelOpen || collapsed || !searchRef.current) return;
+    const timer = window.setTimeout(() => searchRef.current?.focus(), 100);
+    return () => window.clearTimeout(timer);
   }, [collapsed, historyPanelOpen]);
 
   const historyQuery = useMemo(() => ({
@@ -546,7 +561,7 @@ export default function OutputHistoryPanel() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
+              transition={{ duration: reduceMotion ? 0 : 0.2 }}
               onClick={() => setHistoryPanelOpen(false)}
             />
           )}
@@ -559,10 +574,10 @@ export default function OutputHistoryPanel() {
                 ? 'fixed bottom-14 right-3 w-[360px] max-h-[min(60vh,520px)] border rounded-2xl'
                 : 'fixed inset-x-0 bottom-0 mx-auto w-full max-w-[720px] max-h-[75vh] border border-b-0 rounded-t-2xl'
             }`}
-            initial={{ y: '100%' }}
-            animate={{ y: 0 }}
-            exit={{ y: '100%' }}
-            transition={{ duration: 0.3, ease: EASE }}
+            initial={reduceMotion ? false : hiddenPanel}
+            animate={{ y: 0, opacity: 1 }}
+            exit={reduceMotion ? undefined : hiddenPanel}
+            transition={{ duration: reduceMotion ? 0 : historyPinned ? 0.18 : 0.3, ease: EASE }}
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
@@ -595,13 +610,14 @@ export default function OutputHistoryPanel() {
                 </label>
                 {/* 手动收起 / 展开 */}
                 <AnimatedButton
+                  ref={collapseButtonRef}
                   type="button"
                   className="flex h-8 w-8 items-center justify-center rounded-lg text-canvas-text-muted
                              hover:bg-canvas-hover hover:text-canvas-text transition-colors"
                   aria-label={collapsed ? t('展开面板') : t('收起面板')}
                   aria-expanded={!collapsed}
                   data-tooltip={collapsed ? t('展开') : t('收起')}
-                  onClick={() => setCollapsed((value) => !value)}
+                  onClick={() => collapsed ? setCollapsed(false) : collapse()}
                 >
                   <Icon icon={collapsed ? 'mdi:chevron-up' : 'mdi:chevron-down'} width="18" aria-hidden="true" />
                 </AnimatedButton>
@@ -611,11 +627,13 @@ export default function OutputHistoryPanel() {
 
             {/* 主体：可手动收起，收起后只保留标题栏 */}
             <motion.div
+              ref={bodyRef}
               className={`flex min-h-0 flex-col overflow-hidden ${collapsed ? 'pointer-events-none' : ''}`}
               initial={false}
               animate={{ height: collapsed ? 0 : 'auto' }}
-              transition={{ duration: 0.24, ease: EASE }}
+              transition={{ duration: reduceMotion ? 0 : 0.24, ease: EASE }}
               aria-hidden={collapsed}
+              inert={collapsed}
             >
             {/* Filter tabs + Search */}
             <div className="flex items-center gap-2 px-3 pt-3 pb-3 shrink-0">
@@ -730,7 +748,7 @@ export default function OutputHistoryPanel() {
                     return (
                       <motion.div
                         key={entry.id}
-                        initial={{ opacity: 0, y: 8 }}
+                        initial={reduceMotion ? false : { opacity: 0, y: 8 }}
                         animate={{ opacity: 1, y: 0 }}
                         transition={{ duration: 0.2 }}
                         className={`rounded-lg border bg-canvas-surface/60 transition-colors ${

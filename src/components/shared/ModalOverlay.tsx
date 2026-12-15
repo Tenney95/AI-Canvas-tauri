@@ -1,7 +1,7 @@
 /**
  * ModalOverlay — 可复用的模态框外层容器（AnimatePresence + backdrop + 弹簧落位）
  */
-import { useCallback, useContext, useEffect, useRef, type PointerEvent, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, type PointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AnimatePresence,
@@ -17,6 +17,7 @@ import { ModalPresentationContext } from './modalPresentationContext';
 export default function ModalOverlay({
   isOpen: requestedOpen,
   onClose,
+  onExitComplete,
   children,
   ariaLabel,
   className = '',
@@ -28,6 +29,7 @@ export default function ModalOverlay({
 }: {
   isOpen: boolean;
   onClose: () => void;
+  onExitComplete?: () => void;
   children: ReactNode;
   ariaLabel: string;
   className?: string;
@@ -42,6 +44,7 @@ export default function ModalOverlay({
   const isOpen = requestedOpen && parentVisible;
   const reduceMotion = useReducedMotion();
   const quickMotion = motionPreset === 'quick';
+  const { exit, ...entrance } = panelMotion(Boolean(reduceMotion), quickMotion, draggable);
   const overlayRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const dragControls = useDragControls();
@@ -84,8 +87,14 @@ export default function ModalOverlay({
 
   useDialogFocus(isOpen, panelRef, onClose, { zIndex });
 
+  useLayoutEffect(() => {
+    // 退场期间 Framer 还保留着上一次的内容，不能再点到旧按钮。
+    if (overlayRef.current) overlayRef.current.inert = !isOpen;
+  }, [isOpen]);
+
   useEffect(() => {
-    if (!isOpen || !draggable) {
+    if (!isOpen) return;
+    if (!draggable) {
       dragX.set(0);
       dragY.set(0);
       return;
@@ -97,15 +106,21 @@ export default function ModalOverlay({
   }, [clampPanelToViewport, dragX, dragY, draggable, isOpen]);
 
   return createPortal(
-    <AnimatePresence>
+    <AnimatePresence onExitComplete={() => {
+      // 先在用户拖到的位置淡出，下次打开再从中间出现。
+      dragX.set(0);
+      dragY.set(0);
+      onExitComplete?.();
+    }}>
       {isOpen && (
         <motion.div
+          key="modal"
           ref={overlayRef}
           className="fixed inset-0 z-[250] flex items-center justify-center overflow-hidden rounded-2xl"
           style={{ zIndex }}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
+          exit={{ opacity: 0, transition: fadeFast }}
           transition={quickMotion ? fadeFast : fadeNormal}
         >
           <motion.div
@@ -115,7 +130,7 @@ export default function ModalOverlay({
             className={`modal-overlay-backdrop absolute inset-0 bg-black/50 ${backdropBlur ? 'appearance-modal-backdrop' : ''}`}
             initial={quickMotion ? false : { opacity: 0 }}
             animate={quickMotion ? undefined : { opacity: 1 }}
-            exit={quickMotion ? undefined : { opacity: 0 }}
+            exit={quickMotion ? undefined : { opacity: 0, transition: fadeFast }}
             onClick={closeOnBackdrop ? onClose : undefined}
           />
           <motion.div
@@ -126,7 +141,8 @@ export default function ModalOverlay({
             tabIndex={-1}
             className={`relative glass-panel ui-dialog-surface border rounded-2xl shadow-2xl overflow-hidden overscroll-contain flex flex-col ${className}`}
             style={draggable ? { x: dragX, y: dragY } : undefined}
-            {...panelMotion(Boolean(reduceMotion), quickMotion, draggable)}
+            {...entrance}
+            exit={{ ...exit, transition: fadeFast }}
             transition={reduceMotion || quickMotion ? fadeFast : springSmooth}
             drag={draggable}
             dragControls={dragControls}

@@ -80,6 +80,47 @@ afterEach(() => {
 });
 
 describe('鼠标位置的资产悬浮提示', () => {
+  it('首个按钮停留后显示，跨过小间隙时相邻提示立即切换且不重播入场', () => {
+    delete target.dataset.tooltipAnchor;
+    const next = new DomElement();
+    next.dataset.tooltip = '放大';
+    next.rect = { left: 304, right: 332, top: 100, bottom: 128, width: 28, height: 28 };
+    event('pointerover', target); vi.advanceTimersByTime(799);
+    expect(tip().dataset.open).toBeUndefined();
+    vi.advanceTimersByTime(1);
+    event('pointerout', target); vi.advanceTimersByTime(90);
+    event('pointerover', next);
+    expect(tip().dataset).toMatchObject({ open: 'true', instant: '' });
+    expect(tip().textContent).toBe('放大');
+    event('pointerout', next, 300, 100, target);
+    expect(tip().textContent).toBe(target.dataset.tooltip);
+    event('pointerout', target); vi.advanceTimersByTime(400);
+    event('pointerover', next);
+    expect(tip().dataset.open).toBeUndefined();
+    vi.advanceTimersByTime(800);
+    expect(tip().dataset.open).toBe('true');
+    expect(tip().dataset.instant).toBeUndefined();
+  });
+
+  it('未显示过提示、切到远处或鼠标跟随卡片时仍需等待', () => {
+    delete target.dataset.tooltipAnchor;
+    const other = new DomElement();
+    other.dataset.tooltip = '另一项';
+    event('pointerover', target); vi.advanceTimersByTime(500);
+    event('pointerout', target, 0, 0, other);
+    vi.advanceTimersByTime(500);
+    expect(tip().dataset.open).toBeUndefined();
+    vi.advanceTimersByTime(300);
+    target.rect = { ...target.rect, left: 500, right: 700 };
+    event('pointerout', other, 0, 0, target);
+    expect(tip().dataset.open).toBeUndefined();
+    vi.advanceTimersByTime(800);
+    other.rect = target.rect;
+    other.dataset.tooltipAnchor = 'pointer';
+    event('pointerout', target, 0, 0, other);
+    expect(tip().dataset.open).toBeUndefined();
+  });
+
   it('延迟显示在指针旁，等待期间使用最新鼠标位置', () => {
     event('pointerover', target, 150, 180); vi.advanceTimersByTime(799);
     expect(tip().dataset.open).toBeUndefined();

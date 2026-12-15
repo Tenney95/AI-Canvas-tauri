@@ -113,6 +113,13 @@ function find(predicate: (element: Element) => boolean): Element {
 function button(label: string) { return find((element) => element.props['aria-label'] === label || element.type === 'button'
   && (element.props.children === label || Array.isArray(element.props.children) && element.props.children.includes(label))); }
 function click(element: Element) { (element.props.onClick as () => void)(); }
+function finishPreviewExit() {
+  render();
+  const overlay = find((element) => element.type === 'preview-modal' && element.props.ariaLabel === '图片与生成信息');
+  expect(overlay.props.isOpen).toBe(false);
+  expect(input.onClose).not.toHaveBeenCalled();
+  (overlay.props.onExitComplete as () => void)();
+}
 function render() {
   driver.current = scope; scope.stateIndex = scope.memoIndex = scope.effectIndex = 0;
   tree = AssetImagePreview(input);
@@ -221,6 +228,7 @@ describe('asset image fullscreen preview', () => {
     expect(elements(tree).some((element) => element.type === 'textarea')).toBe(false);
     expect(button('编辑提示词与参考图').props.disabled).toBe(false);
     click(button('关闭图片预览'));
+    finishPreviewExit();
     expect(input.onClose).toHaveBeenCalledOnce();
     expect(elements(tree).some((element) => element.props.role === 'alertdialog')).toBe(false);
   });
@@ -334,6 +342,8 @@ describe('asset image fullscreen preview', () => {
     key('ArrowRight'); await settle();
     expect(find((element) => element.type === 'zoomable-image').props.src).toBe(files[1].assetUrl);
     expect(key('Escape').defaultPrevented).toBe(true);
+    expect(key('ArrowLeft').defaultPrevented).toBe(false);
+    finishPreviewExit();
     expect(input.onClose).toHaveBeenCalledTimes(1);
   });
 
@@ -346,6 +356,7 @@ describe('asset image fullscreen preview', () => {
     expect(input.onClose).not.toHaveBeenCalled();
     (document.querySelector as ReturnType<typeof vi.fn>).mockReturnValue(null);
     expect(key('Escape').defaultPrevented).toBe(true);
+    finishPreviewExit();
     expect(input.onClose).toHaveBeenCalledOnce();
   });
 
@@ -362,6 +373,24 @@ describe('asset image fullscreen preview', () => {
     render(); input = { ...input, files: [] }; render();
     expect(input.onClose).toHaveBeenCalledTimes(1);
     expect(tree).toBeNull();
+  });
+
+  it('反推弹窗和放弃编辑确认都保留退场容器，确认后才关闭预览', async () => {
+    render(); await settle();
+    const open = (label: string) => find((element) => element.type === 'preview-modal'
+      && element.props.ariaLabel === label).props.isOpen;
+    click(button('反推提示词和标签')); render();
+    expect(open('反推提示词和标签')).toBe(true);
+    key('Escape');
+    expect(open('反推提示词和标签')).toBe(false);
+    click(button('编辑提示词与参考图')); render();
+    key('Escape');
+    expect(open('未保存的图片信息')).toBe(true);
+    expect(open('图片与生成信息')).toBe(true);
+    click(button('放弃编辑')); render();
+    expect(open('未保存的图片信息')).toBe(false);
+    finishPreviewExit();
+    expect(input.onClose).toHaveBeenCalledOnce();
   });
 
   it('edits and saves a separate prompt, preserving the original generation parameters', async () => {

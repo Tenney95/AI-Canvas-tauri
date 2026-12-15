@@ -322,13 +322,15 @@
 
 .toolbar-more-menu {
   position: absolute;
-  left: 50%;
+  left: calc(50% + var(--menu-shift, 0px));
   bottom: calc(100% + 10px);
   z-index: 10010;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   width: max-content;
+  max-width: var(--menu-width, none);
   padding: 4px 6px;
   color: var(--theme-text-secondary);
   background: var(--glass-bg-light);
@@ -339,6 +341,17 @@
   transform: translateX(-50%);
   white-space: nowrap;
   pointer-events: auto;
+}
+
+.toolbar-more-menu.multigrid-menu--below {
+  bottom: auto;
+  top: calc(100% + 10px);
+}
+
+.toolbar-more-menu[data-scroll]:not(:has(.multigrid-menu)) {
+  max-height: var(--menu-height);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 [data-theme='dark'] .toolbar-more-menu {

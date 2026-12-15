@@ -10,6 +10,13 @@ const TOOLTIP_GAP = 6;
 const POINTER_GAP = 12;
 const VIEWPORT_MARGIN = 8;
 const SHOW_DELAY = 800;
+const NEIGHBOR_DELAY_WINDOW = 320;
+const NEIGHBOR_GAP = 16;
+
+function isNeighbor(previous: DOMRect, next: DOMRect) {
+  return Math.max(previous.left - next.right, next.left - previous.right,
+    previous.top - next.bottom, next.top - previous.bottom) <= NEIGHBOR_GAP;
+}
 
 function findTooltipTarget(target: EventTarget | null): HTMLElement | null {
   return target instanceof Element
@@ -160,6 +167,7 @@ export function useTooltipAutoPlacement() {
     let focusedTarget: HTMLElement | null = null;
     let activeTarget: HTMLElement | null = null;
     let showTimer: number | null = null;
+    let lastHover: { rect: DOMRect; until: number } | null = null;
     let pointer: { x: number; y: number } | null = null;
     let positionFrame: number | null = null;
     const positionActiveTooltip = () => {
@@ -191,6 +199,7 @@ export function useTooltipAutoPlacement() {
       clearShowTimer();
       if (positionFrame !== null) { cancelAnimationFrame(positionFrame); positionFrame = null; }
       tooltip.removeAttribute('data-open');
+      tooltip.removeAttribute('data-instant');
       tooltip.setAttribute('aria-hidden', 'true');
     }
 
@@ -223,6 +232,16 @@ export function useTooltipAutoPlacement() {
         attributes: true,
         attributeFilter: ['data-tooltip', 'data-tooltip-hint', 'data-tooltip-label', 'data-tooltip-action', 'data-tooltip-pos', 'data-tooltip-anchor'],
       });
+      // 鼠标扫过相邻按钮时可以接着看提示。大卡片的跟随提示仍要停留后再显示。
+      if (lastHover && Date.now() < lastHover.until && activeTarget === hoveredTarget
+        && activeTarget.dataset.tooltipAnchor !== 'pointer'
+        && isNeighbor(lastHover.rect, activeTarget.getBoundingClientRect())) {
+        lastHover = null;
+        tooltip.setAttribute('data-instant', '');
+        showTooltip();
+        return;
+      }
+      lastHover = null;
       showTimer = window.setTimeout(showTooltip, SHOW_DELAY);
     };
 
@@ -240,6 +259,10 @@ export function useTooltipAutoPlacement() {
     const handlePointerOut = (event: PointerEvent) => {
       const nextTarget = findTooltipTarget(event.relatedTarget);
       if (nextTarget === hoveredTarget) return;
+      if (hoveredTarget && hoveredTarget === activeTarget && tooltip.dataset.open === 'true'
+        && hoveredTarget.dataset.tooltipAnchor !== 'pointer') {
+        lastHover = { rect: hoveredTarget.getBoundingClientRect(), until: Date.now() + NEIGHBOR_DELAY_WINDOW };
+      }
       hoveredTarget = nextTarget;
       pointer = nextTarget ? { x: event.clientX, y: event.clientY } : null;
       syncActiveTarget();
@@ -262,6 +285,7 @@ export function useTooltipAutoPlacement() {
     };
 
     const handleClick = () => {
+      lastHover = null;
       hideTooltip();
     };
 
@@ -281,7 +305,7 @@ export function useTooltipAutoPlacement() {
     document.addEventListener('focusin', handleFocusIn);
     document.addEventListener('focusout', handleFocusOut);
     document.addEventListener('click', handleClick, true);
-    document.addEventListener('contextmenu', hideTooltip, true);
+    document.addEventListener('contextmenu', handleClick, true);
     window.addEventListener('resize', refreshActiveTooltip);
     window.addEventListener('scroll', refreshActiveTooltip, true);
 
@@ -295,7 +319,7 @@ export function useTooltipAutoPlacement() {
       document.removeEventListener('focusin', handleFocusIn);
       document.removeEventListener('focusout', handleFocusOut);
       document.removeEventListener('click', handleClick, true);
-      document.removeEventListener('contextmenu', hideTooltip, true);
+      document.removeEventListener('contextmenu', handleClick, true);
       window.removeEventListener('resize', refreshActiveTooltip);
       window.removeEventListener('scroll', refreshActiveTooltip, true);
       tooltip.remove();

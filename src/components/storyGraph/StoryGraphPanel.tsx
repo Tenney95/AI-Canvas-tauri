@@ -95,7 +95,7 @@ function CandidateReview({ candidate, nodes, disabled, onAdopt, onDiscard, onClo
     }
   };
 
-  return <ModalOverlay isOpen onClose={onClose} ariaLabel={t('审阅关系图候选')} className="w-full max-w-2xl max-h-[85vh] mx-2" zIndex={500}>
+  return <>
     <header className="flex items-center justify-between gap-2 border-b border-canvas-border p-3"><h3 className="text-sm font-semibold">{t('审阅关系图候选')}</h3>
       <button type="button" className="ui-btn ui-btn--sm ui-btn--ghost" disabled={busy} onClick={onClose} aria-label={t('关闭')}><Icon icon="lucide:x" width="16" /></button></header>
     <div className="min-h-0 space-y-3 overflow-y-auto p-3">
@@ -151,7 +151,7 @@ function CandidateReview({ candidate, nodes, disabled, onAdopt, onDiscard, onClo
           <button type="button" className="ui-btn ui-btn--sm ui-btn--primary" disabled={disabled || busy || (!nodeIds.length && !edgeIds.length)}
             onClick={() => void run(() => onAdopt({ nodeIds, edgeIds, nodeMappings: Object.fromEntries(Object.entries(mappings).filter(([key]) => nodeIds.includes(key))) }))}>{t('采纳所选候选')}</button></>}
     </footer>
-  </ModalOverlay>;
+  </>;
 }
 
 function StoryGraphPanelContent({ view, filter = EMPTY_FILTER, episodes, currentEpisodeId, assets, modelGroups, theme, extraction, disabled = false,
@@ -429,7 +429,8 @@ function StoryGraphPanelContent({ view, filter = EMPTY_FILTER, episodes, current
 
   return <>
     {content}
-    {pendingNavigation && <ModalOverlay isOpen onClose={() => setPendingNavigation(null)} ariaLabel={t('保留未保存的图谱编辑')} className="w-full max-w-sm mx-2" zIndex={550}>
+    <ModalOverlay isOpen={!!pendingNavigation} onClose={() => setPendingNavigation(null)} ariaLabel={t('保留未保存的图谱编辑')} className="w-full max-w-sm mx-2" zIndex={550}>
+      {pendingNavigation &&
       <div className="space-y-3 p-3"><h3 className="text-sm font-semibold">{t('保留未保存的图谱编辑')}</h3><p className="ui-hint">{t('当前图谱编辑尚未保存。继续会丢弃这些编辑，正式图和原稿不变。')}</p>
         <div className="flex justify-end gap-2"><button type="button" className="ui-btn ui-btn--sm ui-btn--ghost" onClick={() => setPendingNavigation(null)}>{t('返回编辑')}</button>
           <button type="button" className="ui-btn ui-btn--sm ui-btn--danger" disabled={busy} onClick={() => void run(async () => {
@@ -438,15 +439,19 @@ function StoryGraphPanelContent({ view, filter = EMPTY_FILTER, episodes, current
             dragPositionsRef.current = { graphId: view.id, positions: {} }; setDragPositions({ graphId: view.id, positions: {} }); notifyDirty();
             setPendingNavigation(null); await action();
           })}>{t('丢弃编辑并继续')}</button></div></div>
-    </ModalOverlay>}
-    {episodePicker && <ModalOverlay isOpen onClose={() => setEpisodePicker(false)} ariaLabel={t('选择图谱分集范围')} className="w-full max-w-sm max-h-[75vh] mx-2" zIndex={500}>
+      }
+    </ModalOverlay>
+    <ModalOverlay isOpen={episodePicker} onClose={() => setEpisodePicker(false)} ariaLabel={t('选择图谱分集范围')} className="w-full max-w-sm max-h-[75vh] mx-2" zIndex={500}>
+      {episodePicker && <>
       <h3 className="border-b border-canvas-border p-3 text-sm font-semibold">{t('选择图谱分集范围')}</h3><div className="min-h-0 space-y-3 overflow-y-auto p-3">
         {episodes.map((episode) => <div key={episode.id} className="relative"><input type="checkbox" id={`${id}-filter-${episode.id}`} className="ui-checkbox" checked={pickedEpisodes.includes(episode.id)}
           onChange={(event) => setPickedEpisodes((current) => event.target.checked ? [...current, episode.id] : current.filter((entry) => entry !== episode.id))} /><label htmlFor={`${id}-filter-${episode.id}`}>{episode.name}</label></div>)}</div>
       <footer className="flex justify-end gap-2 border-t border-canvas-border p-3"><button type="button" className="ui-btn ui-btn--sm ui-btn--ghost" onClick={() => setEpisodePicker(false)}>{t('取消')}</button>
         <button type="button" className="ui-btn ui-btn--sm ui-btn--primary" disabled={!pickedEpisodes.length || busy} onClick={() => { updateFilter({ episodeIds: pickedEpisodes }); setEpisodePicker(false); }}>{t('应用范围')}</button></footer>
-    </ModalOverlay>}
-    {extractOpen && <ModalOverlay isOpen onClose={() => setExtractOpen(false)} ariaLabel={t('从稿件提取关系图候选')} className="w-full max-w-md max-h-[80vh] mx-2" zIndex={500}>
+      </>}
+    </ModalOverlay>
+    <ModalOverlay isOpen={extractOpen} onClose={() => setExtractOpen(false)} ariaLabel={t('从稿件提取关系图候选')} className="w-full max-w-md max-h-[80vh] mx-2" zIndex={500}>
+      {extractOpen && <>
       <h3 className="border-b border-canvas-border p-3 text-sm font-semibold">{t('从稿件提取关系图候选')}</h3><div className="min-h-0 space-y-3 overflow-y-auto p-3">
         <p className="ui-hint">{t('仅读取勾选的已保存稿件；最多 8 次顺序调用，每次最多 12,000 字，不自动重试。')}</p>
         <fieldset className="space-y-2"><legend className="ui-label mb-2">{t('选择材料分集')}</legend>{episodes.map((episode) => <div key={episode.id} className="relative">
@@ -461,11 +466,14 @@ function StoryGraphPanelContent({ view, filter = EMPTY_FILTER, episodes, current
       </div><footer className="flex justify-end gap-2 border-t border-canvas-border p-3"><button type="button" className="ui-btn ui-btn--sm ui-btn--ghost" onClick={() => setExtractOpen(false)}>{t('取消')}</button>
         <button type="button" className="ui-btn ui-btn--sm ui-btn--primary" disabled={writeLocked || !extractEpisodes.length || !extractParts.length || !extractModel}
           onClick={() => { setExtractOpen(false); void run(() => onExtract({ episodeIds: extractEpisodes, parts: extractParts, modelId: extractModel })); }}>{t('开始提取候选')}</button></footer>
-    </ModalOverlay>}
-    {reviewOpen && extraction?.candidate && <CandidateReview key={extraction.candidate.id} candidate={extraction.candidate} nodes={view.nodes} disabled={writeLocked || !!currentEditor}
-      onClose={() => setReviewOpen(false)} onLocate={locateEvidence}
-      onAdopt={async (candidateSelection) => { await onAdoptCandidates(extraction.candidate!.id, candidateSelection); setReviewOpen(false); }}
-      onDiscard={async () => { await onDiscardCandidates(); setReviewOpen(false); }} />}
+      </>}
+    </ModalOverlay>
+    <ModalOverlay isOpen={reviewOpen && !!extraction?.candidate} onClose={() => setReviewOpen(false)} ariaLabel={t('审阅关系图候选')} className="w-full max-w-2xl max-h-[85vh] mx-2" zIndex={500}>
+      {reviewOpen && extraction?.candidate && <CandidateReview key={extraction.candidate.id} candidate={extraction.candidate} nodes={view.nodes} disabled={writeLocked || !!currentEditor}
+        onClose={() => setReviewOpen(false)} onLocate={locateEvidence}
+        onAdopt={async (candidateSelection) => { await onAdoptCandidates(extraction.candidate!.id, candidateSelection); setReviewOpen(false); }}
+        onDiscard={async () => { await onDiscardCandidates(); setReviewOpen(false); }} />}
+    </ModalOverlay>
   </>;
 }
 

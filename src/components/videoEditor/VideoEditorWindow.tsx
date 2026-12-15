@@ -7,6 +7,7 @@
  * 时间轴支持多片段（多选打开、分割），导出走关键帧对齐的无损直通。
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useTooltipAutoPlacement } from '../../hooks/useTooltipAutoPlacement';
 import { FailureReport, VideoEditorExportControls } from './VideoEditorExportControls';
 import {
   assertWindowProjectCurrent, deliverExportedFrame, deliverExportedVideo, describeFailure, encodeLosslessSegments,
@@ -197,6 +198,7 @@ function readSessionParams(): SessionParams | null {
 
 export default function VideoEditorWindow() {
   const t = useT();
+  useTooltipAutoPlacement();
   const session = useMemo(() => readSessionParams(), []);
 
   // 会话参数缺失是渲染前就能判定的，直接作为初始状态，不必绕一圈 effect

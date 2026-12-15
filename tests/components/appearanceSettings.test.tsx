@@ -56,6 +56,21 @@ describe('appearance settings rendering', () => {
     }
   });
 
+  it.each([true, false])('previews the preset grid state (%s) and uses contrast-aware label colors', (gridVisible) => {
+    const theme = createBuiltinAppearanceThemes()[1];
+    theme.mode = 'system';
+    theme.canvas.gridVisible = gridVisible;
+    driver.state = {
+      config: { providers: {}, appearance: theme },
+      appearanceThemes: [theme],
+    } as AppState;
+    const markup = renderToStaticMarkup(<AppearanceSettings />);
+    expect(markup.includes('bg-dot-pattern-')).toBe(gridVisible);
+    const badge = markup.match(/<span[^>]*>当前使用<\/span>/)?.[0];
+    expect(badge).toContain('bg-[var(--ui-brand-fill)]');
+    expect(badge).toContain('text-[var(--brand-contrast)]');
+  });
+
   it('places the glass frame editor after the border swatch and bounds all four sliders', () => {
     const theme = createBuiltinAppearanceThemes()[0];
     driver.state = {

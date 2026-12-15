@@ -835,8 +835,9 @@ export default function AppearanceSettings() {
                   </>
                 )}
 
-                {/* Dot Grid Backdrop across full card */}
-                <div className={`absolute inset-0 ${isDark ? 'bg-dot-pattern-dark' : 'bg-dot-pattern-dense'} ${isSolarSystem ? 'opacity-20' : 'opacity-40'} pointer-events-none`} />
+                {theme.canvas.gridVisible !== false && (
+                  <div className={`absolute inset-0 ${isDark ? 'bg-dot-pattern-dark' : 'bg-dot-pattern-dense'} ${isSolarSystem ? 'opacity-20' : 'opacity-40'} pointer-events-none`} />
+                )}
 
                 {/* Node Preview Area */}
                 <div className="w-full h-full flex items-center justify-center pt-2 pb-6 relative z-10">
@@ -889,7 +890,7 @@ export default function AppearanceSettings() {
 
                   <div className="flex items-center space-x-1.5 shrink-0">
                     {isCurrent && (
-                      <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-brand text-white shadow-xs">
+                      <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-[var(--ui-brand-fill)] text-[var(--brand-contrast)] shadow-xs">
                         {t('当前使用')}
                       </span>
                     )}

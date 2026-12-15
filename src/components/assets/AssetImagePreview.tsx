@@ -35,6 +35,7 @@ export default function AssetImagePreview({ files: sourceFiles, initialPath, pro
   onClose: () => void;
 }) {
   useT();
+  const [closing, setClosing] = useState(false);
   const [activePath, setActivePath] = useState(initialPath);
   const [renamedFiles, setRenamedFiles] = useState<Record<string, AssetFileEntry>>({});
   const files = useMemo(() => sourceFiles.map((entry) => renamedFiles[entry.path] ?? entry), [sourceFiles, renamedFiles]);
@@ -110,8 +111,8 @@ export default function AssetImagePreview({ files: sourceFiles, initialPath, pro
   const close = useCallback(() => {
     if (renameBusyRef.current) return;
     if (draftRef.current) { setLeaveRequest({}); return; }
-    onClose();
-  }, [onClose]);
+    setClosing(true);
+  }, []);
   const navigate = useCallback((direction: -1 | 1) => {
     if (renameBusyRef.current) return;
     if (draftRef.current) { setLeaveRequest({ direction }); return; }
@@ -123,6 +124,7 @@ export default function AssetImagePreview({ files: sourceFiles, initialPath, pro
 
   useEffect(() => {
     if (!file) { if (!renameBusyRef.current) onClose(); return; }
+    if (closing) return;
     const controller = new AbortController();
     void Promise.all([loadAssetImageDetails(file, projectId, controller.signal), getAssetMetaById(file.assetId ?? file.path)]).then(([result, meta]) => {
       if (!controller.signal.aborted) {
@@ -133,9 +135,10 @@ export default function AssetImagePreview({ files: sourceFiles, initialPath, pro
       if (!controller.signal.aborted) setMetadata({ key: queryKey, history: null, saved: null, error: true });
     });
     return () => controller.abort();
-  }, [file, queryKey, projectId, onClose]);
+  }, [file, queryKey, projectId, onClose, closing]);
 
   useEffect(() => {
+    if (closing) return;
     const controller = new AbortController();
     const effectiveProjectId = projectId || history?.projectId;
     void resolvePromptImageReferences(prompt, {
@@ -149,14 +152,14 @@ export default function AssetImagePreview({ files: sourceFiles, initialPath, pro
       if (!controller.signal.aborted) setPromptReferences([]);
     });
     return () => controller.abort();
-  }, [prompt, nodes, dramaAssets, projectId, history?.projectId]);
+  }, [prompt, nodes, dramaAssets, projectId, history?.projectId, closing]);
 
   useEffect(() => () => {
     operationRef.current?.abort();
     reverseControllerRef.current?.abort();
     activeKeyRef.current = '';
-  }, [queryKey]);
-  useEffect(() => { draftRef.current = editing; activeKeyRef.current = queryKey; }, [editing, queryKey]);
+  }, [queryKey, closing]);
+  useEffect(() => { draftRef.current = editing; activeKeyRef.current = closing ? '' : queryKey; }, [editing, queryKey, closing]);
   useEffect(() => {
     if (operation?.key === queryKey && operation.message === '已保存') {
       promptHeadingRef.current?.focus({ preventScroll: true });
@@ -165,6 +168,7 @@ export default function AssetImagePreview({ files: sourceFiles, initialPath, pro
   }, [operation, queryKey]);
 
   useEffect(() => {
+    if (closing) return;
     const handleKey = (event: KeyboardEvent) => {
       if (document.querySelector('.reference-content-preview')) return;
       if (event.key === 'Tab' && leaveRequest) {
@@ -193,7 +197,7 @@ export default function AssetImagePreview({ files: sourceFiles, initialPath, pro
     // 在背景画布与资产库的键盘监听器之前消费按键。
     window.addEventListener('keydown', handleKey, true);
     return () => window.removeEventListener('keydown', handleKey, true);
-  }, [close, navigate, referencePreview, leaveRequest, reversePanelOpen, renameDraft, file?.path]);
+  }, [close, navigate, referencePreview, leaveRequest, reversePanelOpen, renameDraft, file?.path, closing]);
 
   if (!file || !file.assetUrl) return null;
   const shownImageKey = referencePreview ? `${referencePreview.url}:${imageRetry}` : imageKey;
@@ -308,7 +312,9 @@ export default function AssetImagePreview({ files: sourceFiles, initialPath, pro
   };
   const pixelSize = dimensions?.key === imageKey ? `${dimensions.width} × ${dimensions.height}` : null;
 
-  return <ModalOverlay isOpen onClose={close} ariaLabel={t("图片与生成信息")} className="asset-image-preview"
+  // 三个弹窗各自退场，放弃草稿并关闭预览时，两层能一起淡出。
+  const preview = <ModalOverlay isOpen={!closing} onClose={close} onExitComplete={closing ? onClose : undefined}
+    ariaLabel={t("图片与生成信息")} className="asset-image-preview"
     zIndex={360} motionPreset="quick" backdropBlur={false} closeOnBackdrop={false}>
     <div data-tauri-drag-region className="asset-image-preview-layout">
       <div className="asset-image-preview-stage" onLoadCapture={(event) => {
@@ -427,9 +433,13 @@ export default function AssetImagePreview({ files: sourceFiles, initialPath, pro
         </footer>
       </aside>
     </div>
-    {reversePanelOpen && <ModalOverlay isOpen onClose={closeReversePanel} ariaLabel={t("反推提示词和标签")} zIndex={370} closeOnBackdrop={false}
+  </ModalOverlay>;
+
+  return <>
+    {preview}
+    <ModalOverlay isOpen={reversePanelOpen && !closing} onClose={closeReversePanel} ariaLabel={t("反推提示词和标签")} zIndex={370} closeOnBackdrop={false}
       className="w-full max-w-lg [&.glass-panel]:overflow-visible">
-      <div className="ui-card w-full space-y-3 p-3 [&.ui-card]:overflow-visible">
+      {reversePanelOpen && <div className="ui-card w-full space-y-3 p-3 [&.ui-card]:overflow-visible">
         <div className="flex items-center justify-between gap-2"><h2 className="flex items-center gap-2 text-sm font-semibold text-canvas-text"><Icon icon="lucide:sparkles" aria-hidden="true" />{t("反推提示词和标签")}</h2>
           <button type="button" className="ui-close-btn" aria-label={t("关闭反推")} onClick={closeReversePanel}><Icon icon="lucide:x" aria-hidden="true" /></button></div>
         <p className="text-xs text-canvas-text-secondary">{t("选择能读图的文本模型。反推成功后自动保存提示词和标签，之后仍可手动编辑。")}</p>
@@ -441,16 +451,16 @@ export default function AssetImagePreview({ files: sourceFiles, initialPath, pro
         <div className="flex justify-end gap-2"><button type="button" className="ui-btn ui-btn--sm" onClick={closeReversePanel}>{reversing ? t('取消反推') : t('取消')}</button>
           <button type="button" className="ui-btn ui-btn--primary ui-btn--sm" disabled={reversing || !reverseModel?.model || !reverseModel.provider} onClick={() => void runReverse()}>
             <Icon icon={reversing ? 'lucide:loader-circle' : 'lucide:sparkles'} className={reversing ? 'animate-spin' : undefined} aria-hidden="true" />{reversing ? t('正在反推…') : t('开始反推')}</button></div>
-      </div>
-    </ModalOverlay>}
-    {leaveRequest && <ModalOverlay isOpen onClose={() => setLeaveRequest(null)} ariaLabel={t("未保存的图片信息")} zIndex={370} closeOnBackdrop={false}>
-      <div ref={leavePanelRef} role="alertdialog" className="ui-card p-3 space-y-3"><p className="text-sm text-canvas-text">{t("图片信息尚未保存，要放弃这次编辑吗？")}</p>
+      </div>}
+    </ModalOverlay>
+    <ModalOverlay isOpen={!!leaveRequest && !closing} onClose={() => setLeaveRequest(null)} ariaLabel={t("未保存的图片信息")} zIndex={370} closeOnBackdrop={false}>
+      {leaveRequest && <div ref={leavePanelRef} role="alertdialog" className="ui-card p-3 space-y-3"><p className="text-sm text-canvas-text">{t("图片信息尚未保存，要放弃这次编辑吗？")}</p>
         <div className="flex justify-end gap-2"><button type="button" className="ui-btn" onClick={() => setLeaveRequest(null)}>{t("继续编辑")}</button>
           <button type="button" className="ui-btn ui-btn--danger" disabled={busy} onClick={() => {
             const direction = leaveRequest.direction; setDraft(null); draftRef.current = false; setLeaveRequest(null);
-            if (direction) navigate(direction); else onClose();
+            if (direction) navigate(direction); else setClosing(true);
           }}>{t("放弃编辑")}</button></div>
-      </div>
-    </ModalOverlay>}
-  </ModalOverlay>;
+      </div>}
+    </ModalOverlay>
+  </>;
 }

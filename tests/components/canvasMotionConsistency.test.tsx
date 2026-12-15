@@ -14,16 +14,19 @@ afterEach(() => {
 });
 
 describe('canvas controls and motion', () => {
-  it.each([true, false])('reflects the grid state on its UI Kit button (%s)', (showGrid) => {
+  it.each(['visible', 'hidden', 'disabled'] as const)('reflects the grid state on its UI Kit button (%s)', (gridState) => {
     const noop = vi.fn();
     const html = renderToStaticMarkup(
-      <CanvasToolbar showGrid={showGrid} edgeDisplayMode="curved" onToggleGrid={noop} onToggleLine={noop}
+      <CanvasToolbar gridState={gridState} edgeDisplayMode="curved" onToggleGrid={noop} onToggleLine={noop}
         mode="auto" disabled={false} minZoom={0.1} maxZoom={2} onAutoFit={noop}
         onZoomChange={noop} onStepZoom={noop} onToggleLock={noop} />,
     );
-    expect(html).toContain(`aria-pressed="${showGrid}"`);
+    const gridButton = html.match(/<button[^>]*aria-pressed="(?:true|false)"[^>]*>/)?.[0] ?? '';
+    expect(gridButton).toContain(`aria-pressed="${gridState === 'visible'}"`);
     expect(html.match(/class="ui-icon-btn /g)).toHaveLength(2);
-    expect(html.includes('is-active')).toBe(showGrid);
+    expect(gridButton.includes('is-active')).toBe(gridState === 'visible');
+    expect(gridButton.includes('disabled=')).toBe(gridState === 'disabled');
+    if (gridState === 'disabled') expect(gridButton).toContain('data-tooltip="外观设置 → 画布背景 → 显示网格"');
   });
 
   it('keeps the drop point as the origin when the menu shifts at a viewport edge', () => {

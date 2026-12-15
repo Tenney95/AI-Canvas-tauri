@@ -65,6 +65,7 @@ interface ProjectMenu {
   left: number;
   top: number | 'auto';
   bottom?: number;
+  placement?: 'above' | 'below';
 }
 
 function navigateMenu(event: KeyboardEvent<HTMLDivElement>) {
@@ -269,7 +270,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
     const vertical = placement === 'above'
       ? { top: 'auto' as const, bottom: Math.max(8, window.innerHeight - top - PROJECT_MENU_HEIGHT) }
       : { top };
-    setContextMenu({ project, snapshot, trigger, left, ...vertical });
+    setContextMenu({ project, snapshot, trigger, left, placement, ...vertical });
   };
 
   const closeProjectMenu = () => {
@@ -813,7 +814,8 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                 if (event.key === 'Tab') { closeProjectMenu(); return; }
                 navigateMenu(event);
               }}
-              className="ui-menu select-none overscroll-contain"
+              data-placement={contextMenu.placement}
+              className={`ui-menu select-none overscroll-contain${contextMenu.placement ? ' ui-menu--right' : ''}`}
             >
               <ProjectMenuItem
                 icon="mdi:folder-open-outline"

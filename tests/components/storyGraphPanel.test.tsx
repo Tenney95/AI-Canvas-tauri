@@ -62,7 +62,10 @@ vi.mock('../../src/i18n', () => ({ useT: () => (key: string, parameters?: Record
 vi.mock('framer-motion', () => ({ useReducedMotion: () => true }));
 vi.mock('@iconify/react', () => ({ Icon: () => null }));
 vi.mock('../../src/hooks/useDialogFocus', () => ({ useDialogFocus: () => undefined }));
-vi.mock('../../src/components/shared/ModalOverlay', () => ({ default: ({ isOpen, children }: { isOpen: boolean; children: ReactNode }) => isOpen ? <div>{children}</div> : null }));
+vi.mock('../../src/components/shared/ModalOverlay', () => ({
+  default: ({ isOpen, ariaLabel, children }: { isOpen: boolean; ariaLabel: string; children: ReactNode }) =>
+    <div data-modal={ariaLabel} data-open={isOpen}>{isOpen && children}</div>,
+}));
 vi.mock('../../src/components/shared/Tabs', () => ({ default: ({ items, onChange }: { items: Array<{ value: string; label: ReactNode; disabled?: boolean }>; onChange: (value: string) => void }) => <div>{items.map((item) => <button key={item.value} disabled={item.disabled} onClick={() => onChange(item.value)}>{item.label}</button>)}</div> }));
 vi.mock('../../src/components/shared/Select', () => ({ default: ({ options = [], value, onChange, id, disabled, ...rest }: {
   options?: Array<{ value: string; label: ReactNode; disabled?: boolean }>; value: string; onChange: (value: string) => void;
@@ -213,6 +216,17 @@ beforeEach(() => {
 afterEach(() => { unmount(); vi.unstubAllGlobals(); });
 
 describe('故事关系图 UI 边界', () => {
+  it('取消提取时保留退场容器，关闭后不呈现表单也不触发提取', async () => {
+    state = props(); render();
+    const overlay = () => entries(view).find(({ element }) => element.props['data-modal'] === '从稿件提取关系图候选')?.element;
+    await click('提取候选');
+    expect(overlay()?.props['data-open']).toBe(true);
+    await click('取消');
+    expect(overlay()?.props['data-open']).toBe(false);
+    expect(text(view)).not.toContain('开始提取候选');
+    expect(state.onExtract).not.toHaveBeenCalled();
+  });
+
   it('opening a bounded view never extracts, writes, reads hidden detail, or changes the parent episode', () => {
     state = props(); render();
     expect(text(view)).toContain('1 / 1 条记录');

@@ -31,6 +31,7 @@ vi.mock('react', async () => ({
   useMemo: <T,>(factory: () => T) => factory(),
   useCallback: <T,>(callback: T) => callback,
   useEffect: () => undefined,
+  useLayoutEffect: () => undefined,
 }));
 vi.mock('../../src/i18n', () => ({
   useT: () => (text: string, parameters?: Record<string, unknown>) => text.replace(/\{(\w+)\}/g,

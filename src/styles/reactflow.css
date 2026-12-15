@@ -420,6 +420,11 @@
   transition: transform var(--transition-smooth);
 }
 
+/* 拖动助手边缘时，操作记录跟着当前宽度走，松手后恢复开关面板的过渡。 */
+body.chat-panel-resizing .canvas-history-wrap[data-chat-open='true'] {
+  transition: none;
+}
+
 .canvas-history-hint {
   transform-origin: right center;
   transition: opacity var(--transition-base), transform var(--transition-smooth);

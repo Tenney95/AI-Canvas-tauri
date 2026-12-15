@@ -571,8 +571,9 @@ export default function StorageHealthCenter() {
     </details>}
 
     {repairTarget && <AssetRepairDialog target={repairTarget} onClose={() => setRepairTarget(null)} onRepaired={() => { void handleScan(); }} />}
-    {pendingCleanup && <ModalOverlay isOpen onClose={() => { if (!cleaning) setPendingCleanup(null); }} closeOnBackdrop={!cleaning}
+    <ModalOverlay isOpen={!!pendingCleanup} onClose={() => { if (!cleaning) setPendingCleanup(null); }} closeOnBackdrop={!cleaning}
       ariaLabel={t('确认永久清理')} zIndex={400} className="ui-dialog-surface w-[min(560px,calc(100vw-24px))] max-h-[80vh]">
+      {pendingCleanup && <>
       <header className="ui-card__header shrink-0">
         <div>
           <h3 className="ui-card__title">{t('确认永久清理')}</h3>
@@ -600,6 +601,7 @@ export default function StorageHealthCenter() {
           </button>
         </div>
       </footer>
-    </ModalOverlay>}
+      </>}
+    </ModalOverlay>
   </div>;
 }

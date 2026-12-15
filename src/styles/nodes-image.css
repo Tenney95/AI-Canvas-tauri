@@ -25,6 +25,27 @@
   gap: 2px;
 }
 
+.img-toolbar--adaptive {
+  width: max-content;
+  translate: calc(-50% + var(--toolbar-shift-x, 0px)) var(--toolbar-shift-y, 0px);
+}
+
+/* 收起的按钮仍能测出自然宽度，切语言和切换图文模式时不用先展开一帧。 */
+.img-toolbar--adaptive [data-toolbar-key] {
+  display: inline-flex;
+  width: max-content;
+}
+
+.img-toolbar--adaptive :is(.img-toolbar-zone, [data-toolbar-key])[inert] {
+  position: absolute;
+}
+
+.node-toolbar-shell.is-visible .img-toolbar--adaptive[data-offscreen],
+.img-toolbar--adaptive :is(.img-toolbar-zone, [data-toolbar-key])[inert] {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .img-toolbar-zone {
   display: flex;
   align-items: center;
@@ -52,12 +73,14 @@
 }
 
 .multigrid-menu {
+  --menu-shift: 0px;
   position: absolute;
   bottom: calc(100% + 12px);
-  left: 50%;
+  left: calc(50% + var(--menu-shift, 0px));
   transform: translateX(-50%);
   z-index: 10002;
   min-width: 150px;
+  max-width: var(--menu-width, none);
   padding: 6px;
   background: var(--theme-surface);
   border: 1px solid var(--theme-border);
@@ -66,12 +89,22 @@
   animation: fadeIn var(--dur-fast, 0.14s) var(--ease-out-expo, ease-out);
 }
 
+.multigrid-menu[data-scroll] {
+  max-height: var(--menu-height);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.multigrid-menu[data-scroll]::after {
+  display: none;
+}
+
 /* 指向按钮的小三角 */
 .multigrid-menu::after {
   content: '';
   position: absolute;
   top: 100%;
-  left: 50%;
+  left: clamp(12px, 50% - var(--menu-shift, 0px), 100% - 12px);
   transform: translateX(-50%);
   border: 6px solid transparent;
   border-top-color: var(--theme-surface);

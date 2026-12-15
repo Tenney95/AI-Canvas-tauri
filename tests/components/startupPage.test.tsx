@@ -279,7 +279,10 @@ describe('project startup page', () => {
       const card = find(render(), (element) => typeof element.props.onContextMenu === 'function'
         && typeof element.props.className === 'string' && element.props.className.startsWith('group '));
       (card.props.onContextMenu as (event: unknown) => void)({ preventDefault: vi.fn(), clientX: 10, clientY: 20 });
-      const menuDelete = find(render(), (element) => element.props.label === '删除项目');
+      const menu = find(render(), (element) => element.props.role === 'menu');
+      expect(menu.props['data-placement']).toBeUndefined();
+      expect(menu.props.className).not.toContain('ui-menu--right');
+      const menuDelete = find(menu, (element) => element.props.label === '删除项目');
       expect(menuDelete.props.disabled).toBeFalsy();
       await click(menuDelete);
       expect(driver.state.deleteProject).not.toHaveBeenCalled();
@@ -443,6 +446,8 @@ describe('启动页资源区', () => {
       expect(find(page, (element) => element.props['data-tooltip'] === name).type).toBe('button');
       const menu = openMore(name);
       expect(menu.props.style).toMatchObject({ top: 'auto', bottom: 700 - 605 + 8 });
+      expect(menu.props['data-placement']).toBe('above');
+      expect(menu.props.className).toContain('ui-menu--right');
       expect(findAll(menu, (item) => !!item.props.label).map((item) => item.props.label))
         .toEqual(expect.arrayContaining(['打开项目', '打开剧本创作工作台', '打开项目文件夹', '重命名', '创建副本', '导出项目包', '导入更新恢复点', '删除项目']));
       await click(find(menu, (item) => item.props.label === '查看项目封面'));
@@ -464,6 +469,8 @@ describe('启动页资源区', () => {
       (card.props.onKeyDown as (event: unknown) => void)({ key: 'F10', shiftKey: true, target, preventDefault: vi.fn(), stopPropagation: vi.fn() });
       const page = render();
       const menu = find(page, (element) => element.props.role === 'menu');
+      expect(menu.props['data-placement']).toBe('below');
+      expect(menu.props.className).toContain('ui-menu--right');
       expect(findAll(menu, (element) => element.props.label === '查看项目封面')).toHaveLength(0);
       const items = [{ focus: vi.fn() }, { focus: vi.fn() }];
       const currentTarget = { querySelectorAll: vi.fn(() => items) };

@@ -2,44 +2,30 @@
  * ToolbarMoreMenu — 收纳用户从节点工具栏隐藏的内置按钮。
  */
 import { useT } from '../../../../i18n';
-import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, type ReactNode } from 'react';
 import { Icon } from '@iconify/react';
 import type { ToolbarButtonDef } from '../../../../types';
 import AnimatedButton from '../../../shared/AnimatedButton';
+import { useToolbarMenu } from './useToolbarViewport';
 
 interface ToolbarMoreMenuProps {
   items: ToolbarButtonDef[];
+  overflow?: string[];
   renderItem: (key: string) => ReactNode;
 }
 
-function ToolbarMoreMenu({ items, renderItem }: ToolbarMoreMenuProps) {
+function ToolbarMoreMenu({ items, overflow = [], renderItem }: ToolbarMoreMenuProps) {
   const t = useT();
-  const [open, setOpen] = useState(false);
-  const wrapperRef = useRef<HTMLDivElement>(null);
+  const { open, setOpen, wrapper, menu } = useToolbarMenu(10);
+  const keys = [...overflow, ...items.map((item) => item.key)];
 
   const toggleMenu = useCallback((event: React.MouseEvent) => {
     event.stopPropagation();
     setOpen((current) => !current);
-  }, []);
-
-  useEffect(() => {
-    if (!open) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      if (!wrapperRef.current?.contains(event.target as globalThis.Node)) setOpen(false);
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('mousedown', handlePointerDown, true);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown, true);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [open]);
+  }, [setOpen]);
 
   return (
-    <div ref={wrapperRef} className="toolbar-more-wrap nodrag">
+    <div ref={wrapper} className="toolbar-more-wrap nodrag">
       <AnimatedButton
         type="button"
         className={`ftb-btn icon-only act-more${open ? ' is-active' : ''}`}
@@ -54,19 +40,20 @@ function ToolbarMoreMenu({ items, renderItem }: ToolbarMoreMenuProps) {
 
       {open && (
         <div
+          ref={menu}
           className="toolbar-more-menu nodrag"
           role="menu"
           aria-label={t('已隐藏的工具栏按钮')}
-          onClick={(event) => {
-            event.stopPropagation();
-            const target = event.target as HTMLElement;
-            if (!target.closest('.act-multigrid')) setOpen(false);
+          onClickCapture={(event) => {
+            const button = (event.target as Element).closest('button');
+            if (button && !button.matches('.multigrid-wrap > button')) setOpen(false);
           }}
+          onClick={(event) => event.stopPropagation()}
         >
-          {items.length > 0 ? (
-            items.map((item) => (
-              <div key={item.key} className="toolbar-more-menu-item">
-                {renderItem(item.key)}
+          {keys.length > 0 ? (
+            keys.map((key) => (
+              <div key={key} className="toolbar-more-menu-item">
+                {renderItem(key)}
               </div>
             ))
           ) : (

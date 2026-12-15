@@ -2,12 +2,13 @@
  * VideoNodeToolbar 视频节点浮动工具栏 + 编辑态支持
  */
 import { useT } from '../../../i18n';
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback } from 'react';
 import { Icon } from '@iconify/react';
 import AnimatedButton from '../../shared/AnimatedButton';
 import { isTauriEnv } from '../../../services/fileService';
 import NodeToolbarLayout, { type RenderedToolbarButton } from './toolbar/NodeToolbarLayout';
 import { VIDEO_DEPTH_TOOLBAR_KEY } from './toolbar/toolbarRegistry';
+import { useToolbarMenu } from './toolbar/useToolbarViewport';
 
 /** 截帧位置：首帧 / 播放头当前帧 / 尾帧 */
 export type CaptureFramePosition = 'first' | 'current' | 'last';
@@ -38,44 +39,18 @@ function VideoNodeToolbar({
 }: VideoNodeToolbarProps) {
   const t = useT();
   // ── 截帧子菜单：与图像节点的宫格菜单同一套结构与样式 ──
-  const [frameMenuOpen, setFrameMenuOpen] = useState(false);
-  const [frameMenuBelow, setFrameMenuBelow] = useState(false);
-  const frameWrapRef = useRef<HTMLDivElement>(null);
-  const frameMenuRef = useRef<HTMLDivElement>(null);
+  const { open: frameMenuOpen, setOpen: setFrameMenuOpen, wrapper: frameWrapRef, menu: frameMenuRef } = useToolbarMenu();
 
   const toggleFrameMenu = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
     setFrameMenuOpen((open) => !open);
-  }, []);
-
-  // 工具栏贴在节点顶部，上方放不下时翻到按钮下面
-  useEffect(() => {
-    if (!frameMenuOpen) return;
-    const raf = requestAnimationFrame(() => {
-      const anchor = frameWrapRef.current;
-      const menu = frameMenuRef.current;
-      if (!anchor || !menu) return;
-      setFrameMenuBelow(anchor.getBoundingClientRect().top - menu.offsetHeight - 12 < 0);
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [frameMenuOpen]);
-
-  useEffect(() => {
-    if (!frameMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (frameWrapRef.current && !frameWrapRef.current.contains(e.target as unknown as globalThis.Node)) {
-        setFrameMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onDown, true);
-    return () => document.removeEventListener('mousedown', onDown, true);
-  }, [frameMenuOpen]);
+  }, [setFrameMenuOpen]);
 
   const pickFrame = useCallback((position: CaptureFramePosition) => (e: React.MouseEvent) => {
     e.stopPropagation();
     setFrameMenuOpen(false);
     onCaptureFrame(position);
-  }, [onCaptureFrame]);
+  }, [onCaptureFrame, setFrameMenuOpen]);
 
   const actionMap: Record<string, (e: React.MouseEvent) => void> = {
     copyFile: (e) => { e.stopPropagation(); onCopyFile(); },
@@ -94,6 +69,7 @@ function VideoNodeToolbar({
             className="ftb-btn icon-only act-captureFrame"
             data-tooltip={label}
             aria-label={label}
+            aria-expanded={frameMenuOpen}
             onClick={onClick}
           >
             <Icon icon={icon} width={14} height={14} />
@@ -101,7 +77,7 @@ function VideoNodeToolbar({
           {frameMenuOpen && (
             <div
               ref={frameMenuRef}
-              className={`multigrid-menu nodrag${frameMenuBelow ? ' multigrid-menu--below' : ''}`}
+              className="multigrid-menu nodrag"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="multigrid-menu-title">{t('截取哪一帧')}</div>

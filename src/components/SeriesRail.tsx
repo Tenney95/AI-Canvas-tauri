@@ -240,6 +240,7 @@ function SeriesRailPanel({ onOpenWorkbench }: { onOpenWorkbench: (mode: 'editor'
   const [busy, setBusy] = useState<string | null>(null);
   // 浮起即勾上 pinned：触条常驻、点 X 才收；未浮起时是隐藏态
   const [pinned, setPinned] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   // 资产浮层：双击竖线打开，关闭按钮收起
   const [assetsOpen, setAssetsOpen] = useState(false);
   const [sourceOpen, setSourceOpen] = useState(false);
@@ -354,23 +355,25 @@ function SeriesRailPanel({ onOpenWorkbench }: { onOpenWorkbench: (mode: 'editor'
       >
         {/* 面板让出竖线所在的右缘区域，保留双击入口且不遮挡面板滚动条。 */}
         <button
+          ref={triggerRef}
           type="button"
           aria-label={t('展开剧集栏（双击打开项目资产）')}
           aria-expanded={pinned}
           data-onboarding-target="series"
           data-tooltip={t('悬浮：展开剧集栏｜双击：打开项目资产')}
           onPointerEnter={() => setPinned(true)}
-          onFocus={() => setPinned(true)}
+          onFocus={() => { if (!pinned) setPinned(true); }}
           onClick={() => setPinned(true)}
           onDoubleClick={() => setAssetsOpen(true)}
           className={`pointer-events-auto absolute right-2.5 z-10 h-20 w-[3px] rounded-full
-                     bg-canvas-text-muted transition-[opacity,transform] duration-[var(--dur-fast)] motion-reduce:transition-none
+                     bg-canvas-text-muted focus-visible:opacity-100 transition-[opacity,transform] duration-[var(--dur-fast)] motion-reduce:transition-none
                      ${pinned ? 'opacity-0 scale-100' : 'opacity-40 hover:opacity-70 motion-safe:hover:scale-[1.2]'}`}
         />
         <aside
           aria-label={t('剧集')}
           data-onboarding-target="series-panel"
           aria-hidden={!pinned}
+          inert={!pinned}
           className={`glass-bevel glass-bevel--panel absolute right-6 top-1/2 flex max-h-full
                      w-[min(360px,calc(100vw-32px))] -translate-y-1/2 flex-col overflow-hidden
                      rounded-[14px] border border-[var(--glass-ring)] bg-[var(--glass-bg)]
@@ -402,7 +405,11 @@ function SeriesRailPanel({ onOpenWorkbench }: { onOpenWorkbench: (mode: 'editor'
             >
               <Icon icon="lucide:panel-top-open" className="h-3.5 w-3.5" />
             </button>
-            <PopupCloseButton ariaLabel={t('收起剧集栏')} onClick={() => setPinned(false)} />
+            <PopupCloseButton ariaLabel={t('收起剧集栏')} onClick={() => {
+              // 先在展开状态下交还焦点，避免触条的聚焦事件把面板重新打开。
+              triggerRef.current?.focus({ preventScroll: true });
+              setPinned(false);
+            }} />
           </header>
 
           <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:thin]">

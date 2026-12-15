@@ -370,7 +370,8 @@ function CanvasInner({ onReady }: CanvasProps) {
   const gridDotColor = appearanceCanvas?.gridColor ?? (canvasBackground === 'default'
     ? `rgb(${darkShade + 68} ${darkShade + 68} ${darkShade + 84})`
     : canvasBackground === 'off-white' ? lightDotColor : 'var(--theme-hover)');
-  const appearanceGridVisible = appearanceCanvas?.gridVisible ?? true;
+  // 预设关闭网格时，保留工具栏上次的选择，换回其他预设后继续沿用。
+  const gridState = appearanceCanvas?.gridVisible === false ? 'disabled' : showGrid ? 'visible' : 'hidden';
   const [edgeDisplayMode, setEdgeDisplayMode] = useState<CanvasEdgeDisplayMode>(() => {
     const saved = localStorage.getItem('canvas-edgeDisplayMode');
     if (saved === 'orthogonal' || saved === 'curved' || saved === 'hidden') return saved;
@@ -1151,7 +1152,7 @@ function CanvasInner({ onReady }: CanvasProps) {
         {snapLines.length > 0 && <SnapLinesOverlay lines={snapLines} />}
 
         {/* Grid background */}
-        {showGrid && appearanceGridVisible && <CanvasGrid color={gridDotColor} />}
+        {gridState === 'visible' && <CanvasGrid color={gridDotColor} />}
 
         {/* 操作记录 — 撤销 / 还原 + 可回溯的操作列表 */}
         <Panel position="top-right" className="canvas-history-slot">
@@ -1194,7 +1195,7 @@ function CanvasInner({ onReady }: CanvasProps) {
             )}
             <EpisodeWorkbench key={currentProjectId} />
             <CanvasToolbar
-              showGrid={showGrid}
+              gridState={gridState}
               edgeDisplayMode={edgeDisplayMode}
               onToggleGrid={toggleGrid}
               onToggleLine={toggleLine}

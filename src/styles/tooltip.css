@@ -4,7 +4,8 @@
    可选位置：data-tooltip-pos="top" | "bottom" | "left" | "right"，默认 top
    ============================================ */
 
-[data-tooltip] {
+/* 提示只提供默认定位，按钮自己指定的 absolute / fixed 要优先。 */
+:where([data-tooltip]) {
   position: relative;
 }
 
@@ -45,6 +46,10 @@
     opacity var(--dur-fast) var(--ease-out-expo),
     translate var(--dur-fast) var(--ease-out-expo),
     visibility 0s linear 0s;
+}
+
+.app-tooltip[data-open="true"][data-instant] {
+  transition: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
