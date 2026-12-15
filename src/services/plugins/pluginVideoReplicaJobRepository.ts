@@ -65,9 +65,25 @@ export async function readPluginVideoReplicaJobs(projectId: string): Promise<Plu
   });
 }
 
+// 旧版自动生成也使用 queued / preparing，历史摘要没有流程版本。
+// 仅识别手动生成流程写入的完整阶段与进度，无法确认的记录继续只读。
+function isInterruptedNodePreparation(job: PluginVideoReplicaJobSummary): boolean {
+  const { completedSegments: done, totalSegments: total } = job;
+  if (job.outputNodeId || job.segmentNodeIds.length !== done || done >= total || job.progress !== done / total) return false;
+  if (job.status === 'queued') return done === 0 && job.stage === '等待准备分段节点';
+  return job.status === 'preparing' && (
+    job.stage === `正在准备第 ${done + 1}/${total} 段的素材和提示词`
+    || (done > 0 && job.stage === `已准备第 ${done}/${total} 段`)
+  );
+}
+
 export function recoverPluginVideoReplicaJob(summary: PluginVideoReplicaJobSummary): PluginVideoReplicaJobSummary {
   const sanitized = sanitizeReplicaJobSummary(summary);
   if (!sanitized) throw new Error('复刻任务摘要无效');
+  // 只有内存中没有执行实例的历史任务才经过此处。返回已停止的视图，不改写磁盘记录。
+  if (isInterruptedNodePreparation(sanitized)) {
+    return { ...sanitized, status: 'cancelled', stage: '分段节点准备已中断；未自动继续' };
+  }
   return ['queued', 'preparing', 'generating', 'composing'].includes(sanitized.status)
     ? { ...sanitized, status: sanitized.status === 'generating' ? 'unknown' : 'paused',
       stage: sanitized.status === 'generating' ? '生成状态待核对；未自动重新提交' : '任务已暂停；未自动继续' }

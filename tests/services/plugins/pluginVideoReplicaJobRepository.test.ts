@@ -153,6 +153,32 @@ describe('视频复刻项目任务存储', () => {
 });
 
 describe('视频复刻崩溃后的观察状态', () => {
+  it.each([
+    ['queued', '等待准备分段节点', 0],
+    ['preparing', '正在准备第 1/2 段的素材和提示词', 0],
+    ['preparing', '已准备第 1/2 段', 1],
+    ['preparing', '正在准备第 2/2 段的素材和提示词', 1],
+  ] as const)('exposes interrupted node preparation as stopped without rewriting history: %s %s', async (status, stage, completedSegments) => {
+    const { recoverPluginVideoReplicaJob, savePluginVideoReplicaJob, readPluginVideoReplicaJobs } = await repository();
+    const previous = { ...summary(), status, stage, totalSegments: 2, completedSegments,
+      segmentNodeIds: completedSegments ? ['node-1'] : [], progress: completedSegments / 2 };
+    await savePluginVideoReplicaJob(previous);
+    const restored = recoverPluginVideoReplicaJob((await readPluginVideoReplicaJobs('project-a'))[0]);
+    expect(restored).toMatchObject({ status: 'cancelled', completedSegments, progress: previous.progress, segmentNodeIds: previous.segmentNodeIds });
+    expect(recoverPluginVideoReplicaJob(restored)).toEqual(restored);
+    expect(await readPluginVideoReplicaJobs('project-a')).toEqual([previous]);
+  });
+
+  it.each([
+    { stage: '准备第 1/2 段：控制素材、音频与对白' },
+    { stage: '正在准备第 2/2 段的素材和提示词' },
+    { stage: '正在准备第 1/2 段的素材和提示词', segmentNodeIds: ['pending-video'] },
+    { stage: '正在准备第 1/2 段的素材和提示词', outputNodeId: 'output' },
+  ])('keeps legacy or inconsistent preparation read-only: %o', async (patch) => {
+    const { recoverPluginVideoReplicaJob } = await repository();
+    expect(recoverPluginVideoReplicaJob({ ...summary(), status: 'preparing', totalSegments: 2, ...patch }).status).toBe('paused');
+  });
+
   it.each(['queued', 'preparing', 'composing'] as const)('recovers %s as paused without modifying durable progress or starting work', async (status) => {
     const { recoverPluginVideoReplicaJob, savePluginVideoReplicaJob, readPluginVideoReplicaJobs } = await repository();
     const previous = { ...summary(), status, completedSegments: 1, progress: 0.25, segmentNodeIds: ['node-1'], warnings: ['需要检查'] };

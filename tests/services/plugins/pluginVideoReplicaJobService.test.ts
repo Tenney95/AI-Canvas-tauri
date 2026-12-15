@@ -246,6 +246,31 @@ it('prepares all fourteen manual segments in order, with original sound referenc
   expect(JSON.stringify(final)).not.toContain('G:/');
 });
 
+it('opens interrupted prepare-only checkpoints without resubmitting and permits an explicit new task', async () => {
+  const { final } = await start();
+  expect(final?.status).toBe('succeeded');
+  const checkpoints = mocks.save.mock.calls.map(([item]) => item as PluginVideoReplicaJobSummary)
+    .filter((item) => item.status === 'preparing');
+  expect(checkpoints.map((item) => item.completedSegments)).toEqual([0, 1, 1]);
+  const priorNodes = segmentNodes().map((node) => node.id);
+  const observedCalls = () => [mocks.save, mocks.effect, mocks.materials].map((mock) => mock.mock.calls.length);
+  const before = observedCalls();
+  vi.resetModules();
+  const service = await import('../../../src/services/plugins/pluginVideoReplicaJobService');
+  for (const checkpoint of checkpoints) {
+    mocks.saved = [checkpoint];
+    const restored = await service.findPluginVideoReplicaJob(identity);
+    expect(restored).toMatchObject({ status: 'cancelled', segmentNodeIds: checkpoint.segmentNodeIds });
+    expect(await service.getPluginVideoReplicaJob(identity, checkpoint.jobId)).toEqual(restored);
+  }
+  expect(observedCalls()).toEqual(before);
+  expect(segmentNodes().map((node) => node.id)).toEqual(priorNodes);
+  const fresh = await start();
+  expect(fresh.final?.status).toBe('succeeded');
+  expect(fresh.final?.jobId).not.toBe(final?.jobId);
+  expect(segmentNodes().map((node) => node.id)).toEqual(expect.arrayContaining(priorNodes));
+});
+
 it.each(['queued', 'preparing', 'generating', 'composing', 'unknown', 'paused'] as const)(
   'retains an interrupted %s legacy job for review without automatically preparing new segments', async (status) => {
     mocks.saved.push({ ...identity, jobId: 'legacy-job', modelId: request.modelId, status, stage: '旧版复刻任务',

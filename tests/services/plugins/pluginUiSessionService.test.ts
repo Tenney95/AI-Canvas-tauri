@@ -719,6 +719,26 @@ describe('pluginUiSessionService', () => {
     expect(mocks.startReplicaJob).not.toHaveBeenCalled(); restarted.dispose();
   });
 
+  it('reopens a 0/2 interrupted preparation with fresh source access and no automatic start', async () => {
+    const { recoverPluginVideoReplicaJob } = await import('../../../src/services/plugins/pluginVideoReplicaJobRepository');
+    const interrupted = recoverPluginVideoReplicaJob({ ...replicaSummary, status: 'preparing', stage: '正在准备第 1/2 段的素材和提示词' });
+    mocks.findReplicaJob.mockResolvedValue(interrupted);
+    const self = [{ resourceId: 'fresh-video', origin: 'node-self', source: { nodeId: 'target' }, mediaType: 'video/mp4', displayName: 'source.mp4', size: 100 }];
+    mocks.mintResources.mockResolvedValueOnce({ ...resources, self });
+    const session = await replicaNative();
+    try {
+      const context = await session.request('context', null);
+      expect(context).toMatchObject({ ok: true, value: {
+        parameters: { replicaLastJob: { status: 'cancelled', completedSegments: 0, totalSegments: 2 } }, resources: { self },
+      } });
+      expect(context).not.toHaveProperty('value.parameters.replicaJob');
+      expect(context).not.toHaveProperty('value.parameters.replicaRestart');
+      expect(mocks.mintResources).toHaveBeenCalledTimes(1);
+      expect(mocks.startReplicaJob).not.toHaveBeenCalled();
+      expect(mocks.executeEffect).not.toHaveBeenCalled();
+    } finally { session.dispose(); }
+  });
+
   it('recovers the same task when reopened without minting new media grants', async () => {
     mocks.findReplicaJob.mockResolvedValue({ ...replicaSummary, status: 'paused', stage: '待核对' });
     const session = await replicaNative();
