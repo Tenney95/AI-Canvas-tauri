@@ -902,6 +902,66 @@ body {
   opacity: 1;
 }
 
+/* Windows 无边框主窗。处于内容上方、悬浮侧栏下方，只让边带和圆角响应鼠标。 */
+.app-shell__resize {
+  --resize-edge: max(5px, var(--app-shell-inset));
+  --resize-corner: max(16px, var(--app-shell-inset) + max(8px, var(--app-shell-content-radius)));
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  user-select: none;
+}
+
+html:has(:fullscreen) .app-shell__resize { display: none; }
+.app-shell__resize > span { position: absolute; pointer-events: auto; }
+.app-shell__resize > [data-resize-direction^="North"] { top: 0; }
+.app-shell__resize > [data-resize-direction^="South"] { bottom: 0; --resize-y: -1; }
+.app-shell__resize > [data-resize-direction$="West"] { left: 0; }
+.app-shell__resize > [data-resize-direction$="East"] { right: 0; --resize-x: -1; }
+.app-shell__resize > :is([data-resize-direction="North"], [data-resize-direction="South"]) {
+  position: fixed;
+  left: 0;
+  right: 0;
+  height: var(--resize-edge);
+  cursor: ns-resize;
+}
+.app-shell__resize > :is([data-resize-direction="West"], [data-resize-direction="East"]) {
+  top: 0;
+  bottom: 0;
+  width: var(--resize-edge);
+  cursor: ew-resize;
+}
+
+/* 圆角只向内扩展斜切的一角，避开标题栏按钮。 */
+.app-shell__resize > :is([data-resize-direction^="North"], [data-resize-direction^="South"]):where([data-resize-direction$="East"], [data-resize-direction$="West"]) {
+  --resize-cut: polygon(0 0, 100% 0, 100% var(--resize-edge), var(--resize-edge) 100%, 0 100%);
+  width: var(--resize-corner);
+  height: var(--resize-corner);
+  pointer-events: none;
+  cursor: nwse-resize;
+}
+.app-shell__resize > :is([data-resize-direction="NorthEast"], [data-resize-direction="SouthWest"]) { cursor: nesw-resize; }
+.app-shell__resize > span::before,
+.app-shell__resize > [data-resize-direction$="West"]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+  clip-path: var(--resize-cut, none);
+  scale: var(--resize-x, 1) var(--resize-y, 1);
+}
+
+/* 侧栏悬浮时玻璃左边随壳层移动，保留真实窗口左沿的三个缩放入口。 */
+.app-shell__resize > [data-resize-direction$="West"]::after {
+  position: fixed;
+  top: inherit;
+  bottom: inherit;
+  right: auto;
+  width: inherit;
+  height: inherit;
+}
+
 /* macOS 交通灯已有默认间距，玻璃带加宽时只补上增量。 */
 .app-shell--glass-frame .titlebar-macos {
   margin: max(0px, var(--app-shell-inset) - 5px);

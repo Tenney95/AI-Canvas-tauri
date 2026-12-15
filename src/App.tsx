@@ -2,7 +2,7 @@
  * App 根组件 — 装配 Header / Sidebar / Canvas / SettingsPanel / Titlebar / Toast / AINodeDialog / WorkflowPanel
  * Tauri 环境下启用自定义窗口装饰和透明圆角窗口
  */
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import { MotionConfig, motion, useReducedMotion } from 'framer-motion';
 import { Bot, Check, Download, Ellipsis, TriangleAlert } from 'lucide-react';
@@ -47,8 +47,8 @@ import { applyNativePerformanceMode, registerPerformanceRestartHost } from './se
 import { prepareScriptWorkbenchAppClose } from './services/scriptWorkbenchAppClose';
 import { hasPendingCanvasMediaImport, pauseCanvasMediaImports } from './services/canvasDerivationGuard';
 import { t, useT } from './i18n';
-import { applyAppearanceTheme, installSystemAppearanceListener, resolveAppearanceMode, resolveWindowFrame } from './services/appearance/appearanceRuntime';
-import { getBuiltinAppearanceTheme, normalizeAppearanceTheme } from './services/appearance/appearanceDefaults';
+import { applyAppearanceTheme, installSystemAppearanceListener, resolveAppearanceMode, resolveWindowFrame, windowFrameSampling } from './services/appearance/appearanceRuntime';
+import { DEFAULT_FRAME_REFRACTION, getBuiltinAppearanceTheme, normalizeAppearanceTheme } from './services/appearance/appearanceDefaults';
 import { getAppearanceForConfig } from './services/appearance/appearanceMigration';
 import { installStyleGuideAppearanceSource } from './services/appearance/appearanceWindowSync';
 import { restoreAfterWebviewTermination } from './services/webviewRecoveryService';
@@ -100,6 +100,57 @@ function useFeatureMount(active: boolean) {
   const [hasMounted, setHasMounted] = useState(active);
   if (active && !hasMounted) setHasMounted(true);
   return active || hasMounted;
+}
+
+const resizeDirections = [
+  'North', 'South', 'West', 'East', 'NorthWest', 'NorthEast', 'SouthWest', 'SouthEast',
+] as const;
+
+function MainWindowResizeHandles() {
+  const [handle, setHandle] = useState<import('@tauri-apps/api/window').Window | null>(null);
+  useEffect(() => {
+    let disposed = false;
+    let timer: number;
+    let revision = 0;
+    const check = async () => {
+      const current = ++revision;
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      if (disposed) return;
+      const win = getCurrentWindow();
+      if (win.label !== 'main') return;
+      const fullscreen = await win.isFullscreen().catch(() => true);
+      if (!disposed && revision === current) setHandle(fullscreen ? null : win);
+    };
+    // 原生全屏与 DOM 全屏相互独立。拖动时只在尺寸稳定后查询一次原生状态。
+    const schedule = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(check, 120);
+    };
+    void check();
+    window.addEventListener('resize', schedule);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      window.removeEventListener('resize', schedule);
+    };
+  }, []);
+
+  if (!handle) return null;
+  return (
+    <div className="app-shell__resize" aria-hidden="true">
+      {resizeDirections.map(direction => (
+        <span key={direction} data-resize-direction={direction}
+          onPointerDown={event => {
+            if (!event.isPrimary || event.pointerType !== 'mouse' || event.button !== 0 || document.fullscreenElement) return;
+            event.preventDefault();
+            event.stopPropagation();
+            // A cancelled OS drag must not remove the handles for the next attempt.
+            void handle.startResizeDragging(direction).catch(() => {});
+          }}
+        />
+      ))}
+    </div>
+  );
 }
 
 export default function App() {
@@ -583,6 +634,7 @@ export default function App() {
   // 同步完整外观快照到 document.documentElement，所有 CSS 组件从这里读取变量。
   const configTheme = useAppStore((s) => s.config.theme);
   const appearance = useAppStore((s) => s.config.appearance);
+  const appearanceHydrated = useAppStore((s) => s.appearanceHydrated);
   const appearancePreview = useAppStore((s) => s.appearancePreview);
   const windowGlassFrame = useAppStore((s) => s.config.windowGlassFrame);
   const performanceMode = useAppStore((s) => s.config.performanceMode === true);
@@ -677,44 +729,92 @@ export default function App() {
   const frame = showWindowGlassFrame && frameTheme?.ui?.liquidGlassEnabled
     ? resolveWindowFrame(frameTheme) : undefined;
   const { width, radius, blur } = frame ?? {};
+  const sampling = useSyncExternalStore(windowFrameSampling.subscribe, windowFrameSampling.getSnapshot, windowFrameSampling.getSnapshot);
+  const samplingListener = useRef<Promise<(() => void) | void> | null>(null);
+  const liveStrength = configHydrated && appearanceHydrated && sampling === 'on' && frame && frame.refractionMode !== 'direct'
+    ? frame.refractionStrength ?? DEFAULT_FRAME_REFRACTION : 0;
+  const liveEnabled = liveStrength > 0;
+
+  useEffect(() => {
+    // 关闭外框、切换主题或最大化只暂停采样，保留用户在当前会话的开关选择。
+    if (!isTauri || !liveEnabled || document.documentElement.dataset.os !== 'windows') return;
+    let disposed = false;
+    const failed = () => {
+      if (!disposed && windowFrameSampling.getSnapshot() === 'on') windowFrameSampling.set('unavailable');
+    };
+    const off = import('@tauri-apps/api/event')
+      .then(({ listen }) => listen('window-frame-unavailable', failed)).catch(failed);
+    samplingListener.current = off;
+    return () => {
+      disposed = true;
+      samplingListener.current = null;
+      void off.then(unlisten => unlisten?.());
+    };
+  }, [liveEnabled]);
 
   // 透明 WebView 负责色调和反光。系统只在外框下合成窗后背景，性能模式仍用 DWM 圆角。
   useEffect(() => {
     const shell = shellRef.current;
     if (!isTauri || !shell || document.documentElement.dataset.os !== 'windows') return;
     const command = 'set_main_window_native_corners';
-    if (!width || radius == null || !blur) {
+    const detach = () => {
       shell.removeAttribute('data-native-backdrop');
+      shell.removeAttribute('data-live-refraction');
       void invoke(command, { rounded: performanceMode, frame: null }).catch(() => {});
+    };
+    if (!width || radius == null || (!blur && !liveStrength)) {
+      detach();
       return;
     }
 
     // 侧栏悬浮时壳层宽度在 420ms 内变化，按实际边界同步。空闲及移动整个窗口时无需轮询。
     let initial = true;
     let revision = 0;
-    const observer = new ResizeObserver(() => {
+    const syncFrame = () => {
       const current = ++revision;
+      if (document.hidden) { detach(); return; }
       const left = shell.getBoundingClientRect().left;
       void invoke<boolean>(command, {
         rounded: initial ? performanceMode : null,
-        frame: { left, width, radius, blur, scale: window.devicePixelRatio },
+        frame: { left, width, radius, blur, scale: window.devicePixelRatio, live_strength: liveStrength },
       }).then(active => {
-        if (current === revision) shell.toggleAttribute('data-native-backdrop', active);
+        if (current !== revision) return;
+        shell.toggleAttribute('data-native-backdrop', active);
+        shell.toggleAttribute('data-live-refraction', active && liveStrength > 0);
+        if (!active && liveStrength) windowFrameSampling.set('unavailable');
       }).catch(() => {
         // 老系统可能拒绝创建合成目标。避免在拖动窗口的每帧重复尝试。
         if (current !== revision) return;
         observer.disconnect();
         shell.removeAttribute('data-native-backdrop');
+        shell.removeAttribute('data-live-refraction');
+        if (liveStrength) windowFrameSampling.set('unavailable');
       });
       initial = false;
-    });
-    observer.observe(shell, { box: 'device-pixel-content-box' });
+    };
+    const observer = new ResizeObserver(syncFrame);
+    const start = () => {
+      document.addEventListener('visibilitychange', syncFrame);
+      window.addEventListener('pagehide', detach);
+      syncFrame();
+      observer.observe(shell, { box: 'device-pixel-content-box' });
+    };
+    if (liveStrength) {
+      // 先监听再启动，避免错过原生线程在第一帧就失败的通知。
+      void samplingListener.current?.then(unlisten => {
+        if (unlisten && revision === 0 && windowFrameSampling.getSnapshot() === 'on') start();
+      });
+    } else {
+      start();
+    }
     return () => {
       revision++;
       observer.disconnect();
-      if (!shell.isConnected) void invoke(command, { frame: null }).catch(() => {});
+      document.removeEventListener('visibilitychange', syncFrame);
+      window.removeEventListener('pagehide', detach);
+      if (!shell.isConnected) detach();
     };
-  }, [width, radius, blur, performanceMode]);
+  }, [width, radius, blur, liveStrength, performanceMode]);
 
   useEffect(() => {
     if (!isTauri) return;
@@ -742,6 +842,7 @@ export default function App() {
           'margin-left 0.42s var(--ease-out-expo), width 0.42s var(--ease-out-expo)',
       }}
     >
+      {isTauri && !isMaximized && document.documentElement.dataset.os === 'windows' && <MainWindowResizeHandles />}
       {/* Content area — clip-path clips ALL descendants including fixed-position backdrops */}
       <div className={`app-box app-shell__content absolute ${managedCanvasBackground ? 'bg-transparent' : 'bg-canvas-bg/[0.988]'} shadow-2xl overflow-hidden`}>
         {showCanvas ? (

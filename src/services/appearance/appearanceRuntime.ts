@@ -2,9 +2,27 @@
  * appearanceRuntime — 解析外观配置并将主题变量应用到窗口。
  */
 import type { AppearanceBackgroundImage, AppearanceCanvasPanelId, AppearanceMode, AppearancePanelBackground, AppearanceTheme, AppearanceWindowFrame } from '../../types';
-import { APPEARANCE_CANVAS_PANEL_IDS, getBuiltinAppearanceTheme, normalizeAppearanceBackgroundImage, normalizeAppearanceTheme, normalizeWindowFrame } from './appearanceDefaults';
+import { APPEARANCE_CANVAS_PANEL_IDS, DEFAULT_FRAME_REFRACTION, getBuiltinAppearanceTheme, normalizeAppearanceBackgroundImage, normalizeAppearanceTheme, normalizeWindowFrame } from './appearanceDefaults';
 import { applyLiquidGlassMode } from './liquidGlassMode';
 import { resolveThemeImageSource } from '../fs/themeAssets';
+
+// 每次启动默认开启，手动关闭在本次会话内有效。只有主窗满足折射条件时才启动采样。
+type FrameSamplingStatus = 'off' | 'on' | 'unavailable';
+let samplingStatus: FrameSamplingStatus = 'on';
+const samplingListeners = new Set<() => void>();
+
+export const windowFrameSampling = {
+  getSnapshot: (): FrameSamplingStatus => samplingStatus,
+  subscribe(listener: () => void) {
+    samplingListeners.add(listener);
+    return () => { samplingListeners.delete(listener); };
+  },
+  set(status: FrameSamplingStatus) {
+    if (samplingStatus === status) return;
+    samplingStatus = status;
+    samplingListeners.forEach(listener => listener());
+  },
+};
 
 export function resolveAppearanceMode(mode: AppearanceMode | undefined): 'dark' | 'light' {
   if (mode === 'dark' || mode === 'light') return mode;
@@ -476,6 +494,8 @@ export function applyAppearanceTheme(theme: AppearanceTheme | null | undefined):
     '--window-glass-blur': `${frame.blur}px`,
     '--window-glass-width': `${frame.width}px`,
     '--window-glass-radius': `${frame.radius}px`,
+    '--window-glass-reflection': frame.refractionMode === 'direct'
+      ? 0 : (frame.refractionStrength ?? DEFAULT_FRAME_REFRACTION) / DEFAULT_FRAME_REFRACTION,
     '--glass-bg': glassSurface,
     '--glass-panel-bg': glassSurface,
     '--appearance-surface-image': appearanceImageLayer(ui.surfaceImage, imageUrls.resolve),

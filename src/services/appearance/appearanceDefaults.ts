@@ -195,11 +195,20 @@ function normalizeButtonColors(input: unknown): AppearanceButtonColors {
   };
 }
 
+export const DEFAULT_FRAME_REFRACTION = 85;
+export const MAX_FRAME_REFRACTION = 140;
+
 export function normalizeWindowFrame(input: unknown): Partial<AppearanceWindowFrame> | undefined {
   if (!isRecord(input)) return undefined;
   const frame: Partial<AppearanceWindowFrame> = {};
   if (typeof input.color === 'string' && /^#[\da-f]{6}$/i.test(input.color)) frame.color = input.color;
-  for (const [key, min, max] of [['opacity', 0, 1], ['blur', 0, 48], ['width', 1, 16], ['radius', 0, 32]] as const) {
+  if (input.refractionMode === 'direct' || input.refractionMode === 'refract') {
+    frame.refractionMode = input.refractionMode;
+  }
+  for (const [key, min, max] of [
+    ['opacity', 0, 1], ['blur', 0, 48], ['width', 1, 16], ['radius', 0, 32],
+    ['refractionStrength', 0, MAX_FRAME_REFRACTION],
+  ] as const) {
     const value = input[key];
     if (typeof value === 'number' && Number.isFinite(value)) frame[key] = Math.max(min, Math.min(max, value));
   }

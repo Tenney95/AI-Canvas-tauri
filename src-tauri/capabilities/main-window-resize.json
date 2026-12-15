@@ -1,0 +1,7 @@
+{
+  "identifier": "main-window-resize",
+  "description": "Allow native edge and corner resizing of the undecorated Windows main window.",
+  "platforms": ["windows"],
+  "windows": ["main"],
+  "permissions": ["core:window:allow-start-resize-dragging"]
+}

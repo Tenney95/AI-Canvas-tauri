@@ -1,13 +1,16 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Icon } from '@iconify/react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useT } from '../../../i18n';
-import { getBuiltinAppearanceTheme } from '../../../services/appearance/appearanceDefaults';
-import { contrastColor, isTransparentColor, resolveAppearanceMode, resolveWindowFrame } from '../../../services/appearance/appearanceRuntime';
+import { DEFAULT_FRAME_REFRACTION, getBuiltinAppearanceTheme, MAX_FRAME_REFRACTION } from '../../../services/appearance/appearanceDefaults';
+import { contrastColor, isTransparentColor, resolveAppearanceMode, resolveWindowFrame, windowFrameSampling } from '../../../services/appearance/appearanceRuntime';
+import { isTauriEnv } from '../../../services/fs/core';
 import { useAppStore } from '../../../store/useAppStore';
 import type { AppearanceBackgroundImage, AppearanceTheme, AppearanceWindowFrame } from '../../../types';
 import NumberStepper from '../../shared/NumberStepper';
 import Select from '../../shared/Select';
 import { imagePreviewStyle, uploadThemeImage } from './appearanceThemeImages';
+import WindowFramePreview from './WindowFramePreview';
 
 export function BackgroundImageControls({ label, image, onChange, preview }: {
   label: string;
@@ -132,12 +135,49 @@ export function CanvasImageAdjustments({ canvas, mode, onChange }: {
   );
 }
 
+function WindowFrameSamplingSwitch() {
+  const t = useT();
+  const hint = useId();
+  const status = useSyncExternalStore(windowFrameSampling.subscribe, windowFrameSampling.getSnapshot, windowFrameSampling.getSnapshot);
+  const enabled = status === 'on';
+  const label = t('桌面实时折射（启动时默认开启）');
+  return (
+    <div className="ui-stack ui-stack--tight">
+      <div className="ui-row ui-row--between flex-nowrap">
+        <span className="ui-label">{label}</span>
+        <button type="button" role="switch" className="ui-switch shrink-0" data-frame-live-toggle
+          aria-label={label} aria-checked={enabled} aria-describedby={hint}
+          onClick={() => windowFrameSampling.set(enabled ? 'off' : 'on')} />
+      </div>
+      <p id={hint} className="ui-hint">{t('仅读取主窗口边缘附近的桌面画面，在本机处理，不保存、不上传。模糊为 0 时仍有效，直透或折射强度为 0 时暂停。')}</p>
+      {status === 'unavailable' && <p role="status" className="ui-hint">{t('实时采样暂不可用，可重新开启以重试。')}</p>}
+    </div>
+  );
+}
+
 export function WindowFrameControls({ theme, onChange }: {
   theme: AppearanceTheme;
   onChange: (patch: Partial<AppearanceWindowFrame> | undefined) => void;
 }) {
   const t = useT();
   const frame = resolveWindowFrame(theme);
+  const liquid = theme.ui.liquidGlassEnabled;
+  const canSample = liquid && isTauriEnv() && typeof document !== 'undefined'
+    && document.documentElement.dataset.os === 'windows' && getCurrentWindow().label === 'main';
+  const [revision, setRevision] = useState(0);
+  const classicPreview = (
+    <div className="appearance-frame-preview" aria-hidden="true">
+      <div className="appearance-frame-preview__shell">
+        <div className="appearance-frame-preview__content">
+          <Icon icon="mingcute:ai-fill" width="17" className="text-brand" />
+          <span className="text-xs font-semibold">AI Canvas</span>
+          <Icon icon="lucide:minus" width="13" className="ml-auto" />
+          <Icon icon="lucide:square" width="11" />
+          <Icon icon="lucide:x" width="13" />
+        </div>
+      </div>
+    </div>
+  );
   // 输入未满六位时只保留本地草稿，失焦回到上一次有效的颜色。
   const [draftColor, setDraftColor] = useState<string | null>(null);
 
@@ -145,22 +185,25 @@ export function WindowFrameControls({ theme, onChange }: {
     <div className="ui-stack">
       <div className="ui-row ui-row--between">
         <span className="ui-label">{t('实时预览')}</span>
-        <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" disabled={!theme.ui.windowFrame}
-          onClick={() => { setDraftColor(null); onChange(undefined); }}>
+        <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" disabled={!liquid && !theme.ui.windowFrame}
+          onClick={() => {
+            if (canSample) windowFrameSampling.set('off');
+            setDraftColor(null);
+            setRevision(value => value + 1);
+            if (theme.ui.windowFrame) onChange(undefined);
+          }}>
           <Icon icon="lucide:rotate-ccw" width="13" aria-hidden="true" />{t('恢复外框默认')}
         </button>
       </div>
-      <div className="appearance-frame-preview" aria-hidden="true">
-        <div className="appearance-frame-preview__shell">
-          <div className="appearance-frame-preview__content">
-            <Icon icon="mingcute:ai-fill" width="17" className="text-brand" />
-            <span className="text-xs font-semibold">AI Canvas</span>
-            <Icon icon="lucide:minus" width="13" className="ml-auto" />
-            <Icon icon="lucide:square" width="11" />
-            <Icon icon="lucide:x" width="13" />
-          </div>
-        </div>
-      </div>
+      {liquid ? (
+        <>
+          <WindowFramePreview key={`${theme.id}-${revision}`} frame={frame} fallback={classicPreview}
+            onModeChange={refractionMode => onChange({ refractionMode })} />
+          <AppearanceSlider label={t('折射强度')} value={frame.refractionStrength ?? DEFAULT_FRAME_REFRACTION}
+            max={MAX_FRAME_REFRACTION} onChange={refractionStrength => onChange({ refractionStrength, refractionMode: 'refract' })} />
+          {canSample && <WindowFrameSamplingSwitch />}
+        </>
+      ) : classicPreview}
       <div onBlur={() => setDraftColor(null)}>
         <ColorCardInput label={t('外框颜色')} value={draftColor ?? frame.color} allowNone={false}
           fallbackColor={frame.color} onChange={(color) => {
@@ -172,11 +215,13 @@ export function WindowFrameControls({ theme, onChange }: {
             }
           }} />
       </div>
-      <AppearanceSlider label={t('外框透明度')} value={Math.round((1 - frame.opacity) * 100)}
-        onChange={(value) => onChange({ opacity: (100 - value) / 100 })} />
-      <AppearanceSlider label={t('毛玻璃模糊')} value={frame.blur} max={48} unit="px" onChange={(blur) => onChange({ blur })} />
-      <AppearanceSlider label={t('外框宽度')} value={frame.width} min={1} max={16} unit="px" onChange={(width) => onChange({ width })} />
-      <AppearanceSlider label={t('外框圆角')} value={frame.radius} max={32} unit="px" onChange={(radius) => onChange({ radius })} />
+      <div className={liquid ? 'appearance-frame-lens__sliders' : 'contents'}>
+        <AppearanceSlider label={t('外框透明度')} value={Math.round((1 - frame.opacity) * 100)}
+          onChange={(value) => onChange({ opacity: (100 - value) / 100 })} />
+        <AppearanceSlider label={t('毛玻璃模糊')} value={frame.blur} max={48} unit="px" onChange={(blur) => onChange({ blur })} />
+        <AppearanceSlider label={t('外框宽度')} value={frame.width} min={1} max={16} unit="px" onChange={(width) => onChange({ width })} />
+        <AppearanceSlider label={t('外框圆角')} value={frame.radius} max={32} unit="px" onChange={(radius) => onChange({ radius })} />
+      </div>
       <p className="ui-hint">{t('在「常规」中开启外框。最大化时隐藏外框，性能模式下同时关闭模糊。')}</p>
     </div>
   );

@@ -92,6 +92,25 @@ describe('appearance settings rendering', () => {
     }
   });
 
+  it('adds one refraction control and a local comparison only for Liquid Glass', () => {
+    const theme = createBuiltinAppearanceThemes()[0];
+    const render = () => renderToStaticMarkup(<WindowFrameControls theme={theme} onChange={vi.fn()} />);
+    theme.ui.liquidGlassEnabled = true;
+    const markup = render();
+    expect(markup.match(/type="range"/g)).toHaveLength(5);
+    expect(markup.match(/>外框宽度<\/label>/g)).toHaveLength(1);
+    expect(markup).toContain('min="0" max="140" step="1" value="85"');
+    expect(markup).toContain('左上角 4×');
+    for (const text of ['光带', '图标', '线条', '直透', '折射']) expect(markup).toContain(`>${text}</button>`);
+    theme.ui.windowFrame = { refractionMode: 'direct', refractionStrength: 39 };
+    const direct = render();
+    expect(direct).toMatch(/<button[^>]+aria-pressed="true"[^>]*>直透<\/button>/);
+    expect(direct).toContain('min="0" max="140" step="1" value="39"');
+    theme.ui.liquidGlassEnabled = false;
+    expect(render()).not.toContain('折射强度');
+    expect(render()).not.toContain('appearance-frame-lens');
+  });
+
   it('keeps custom preset selection separate from rename and delete buttons', () => {
     const custom = { ...createBuiltinAppearanceThemes()[0], id: 'custom', name: '我的预设', builtin: false };
     driver.state = {

@@ -22,23 +22,36 @@ use windows::{
     },
 };
 
+mod live;
+
+#[derive(Clone, Copy)]
 struct Ring {
     left: f32,
     size: Vector2,
     radius: f32,
     stroke: f32,
     opacity: f32,
+    strength: f32,
 }
 
 impl WindowFrame {
     fn ring(self, width: u32, height: u32, opaque: bool) -> Option<Ring> {
         if opaque
-            || ![self.scale, self.width, self.left, self.radius, self.blur]
-                .into_iter()
-                .all(f32::is_finite)
+            || ![
+                self.scale,
+                self.width,
+                self.left,
+                self.radius,
+                self.blur,
+                self.live_strength,
+            ]
+            .into_iter()
+            .all(f32::is_finite)
             || self.scale <= 0.0
             || self.width <= 0.0
-            || self.blur <= 0.0
+            || self.blur < 0.0
+            || !(0.0..=140.0).contains(&self.live_strength)
+            || (self.blur == 0.0 && self.live_strength == 0.0)
         {
             return None;
         }
@@ -59,6 +72,7 @@ impl WindowFrame {
             stroke,
             // Windows chooses the blur kernel. Mix it with the clear window.
             opacity: (self.blur / 48.0).min(1.0).sqrt(),
+            strength: self.live_strength / 100.0,
         })
     }
 }
@@ -71,6 +85,7 @@ thread_local! {
 }
 
 struct FrameLayer {
+    live: Option<live::Lens>,
     hwnd: HWND,
     target: DesktopWindowTarget,
     visual: ContainerVisual,
@@ -91,7 +106,7 @@ fn set_host_backdrop(hwnd: HWND, enabled: bool) -> WinResult<()> {
 }
 
 impl FrameLayer {
-    fn create(hwnd: HWND) -> WinResult<Option<Self>> {
+    fn create(hwnd: HWND, sampling: bool, window: &WebviewWindow) -> WinResult<Option<Self>> {
         if DispatcherQueue::GetForCurrentThread().is_err() {
             let controller = unsafe {
                 CreateDispatcherQueueController(DispatcherQueueOptions {
@@ -113,6 +128,7 @@ impl FrameLayer {
         let interop: ICompositorDesktopInterop = compositor.cast()?;
         let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, false)? };
         let visual = compositor.CreateContainerVisual()?;
+        visual.SetIsHitTestVisible(false)?;
         let geometry = compositor.CreateRoundedRectangleGeometry()?;
         visual.SetClip(&compositor.CreateGeometricClipWithGeometry(&geometry)?)?;
         let edges = [
@@ -121,19 +137,31 @@ impl FrameLayer {
             compositor.CreateSpriteVisual()?,
             compositor.CreateSpriteVisual()?,
         ];
-        let layer = Self {
+        let mut layer = Self {
+            live: None,
             hwnd,
             target,
             visual,
             edges,
             geometry,
         };
-        set_host_backdrop(hwnd, true)?;
-        // HostBackdropBrush is valid on a SpriteVisual, but not as a shape stroke.
-        let brush = compositor.CreateHostBackdropBrush()?;
+        if sampling {
+            layer.live = Some(live::Lens::new(
+                &compositor,
+                &layer.edges,
+                hwnd,
+                window.clone(),
+            )?);
+        } else {
+            set_host_backdrop(hwnd, true)?;
+            let brush = compositor.CreateHostBackdropBrush()?;
+            for edge in &layer.edges {
+                edge.SetBrush(&brush)?;
+            }
+        }
         let children = layer.visual.Children()?;
         for edge in &layer.edges {
-            edge.SetBrush(&brush)?;
+            edge.SetIsHitTestVisible(false)?;
             children.InsertAtTop(edge)?;
         }
         layer.target.SetRoot(&layer.visual)?;
@@ -155,7 +183,14 @@ impl FrameLayer {
         for (edge, (x, y, w, h)) in self.edges.iter().zip(ring.edges()) {
             edge.SetOffset(Vector3 { X: x, Y: y, Z: 0.0 })?;
             edge.SetSize(Vector2 { X: w, Y: h })?;
-            edge.SetOpacity(ring.opacity)?;
+            edge.SetOpacity(if self.live.is_some() {
+                1.0
+            } else {
+                ring.opacity
+            })?;
+        }
+        if let Some(lens) = &self.live {
+            lens.update(ring)?;
         }
         Ok(())
     }
@@ -164,17 +199,24 @@ impl FrameLayer {
 impl Ring {
     fn edges(&self) -> [(f32, f32, f32, f32); 4] {
         let (w, h, t) = (self.size.X, self.size.Y, self.stroke);
+        // The shader masks the inner curve, including the corner pixels past the stroke.
+        let cap = if self.strength > 0.0 {
+            self.radius.max(t).min(h / 2.0)
+        } else {
+            t
+        };
         [
-            (0.0, 0.0, w, t),
-            (0.0, h - t, w, t),
-            (0.0, t, t, h - 2.0 * t),
-            (w - t, t, t, h - 2.0 * t),
+            (0.0, 0.0, w, cap),
+            (0.0, h - cap, w, cap),
+            (0.0, cap, t, h - 2.0 * cap),
+            (w - t, cap, t, h - 2.0 * cap),
         ]
     }
 }
 
 impl Drop for FrameLayer {
     fn drop(&mut self) {
+        self.live.take();
         let _ = self.target.SetRoot(None::<&Visual>);
         let _ = self.target.Close();
         let _ = set_host_backdrop(self.hwnd, false);
@@ -216,8 +258,15 @@ pub fn sync(window: &WebviewWindow, frame: Option<WindowFrame>) -> Result<bool, 
     );
     LAYER
         .with_borrow_mut(|slot| -> WinResult<bool> {
+            let sampling = ring.strength > 0.0;
+            if slot
+                .as_ref()
+                .is_some_and(|layer| layer.live.is_some() != sampling)
+            {
+                slot.take();
+            }
             if slot.is_none() {
-                *slot = FrameLayer::create(hwnd)?;
+                *slot = FrameLayer::create(hwnd, sampling, window)?;
             }
             let Some(layer) = slot else { return Ok(false) };
             layer.update(ring)?;
@@ -240,7 +289,30 @@ mod tests {
             left: 30.0,
             blur: 12.0,
             scale: 1.5,
+            live_strength: 0.0,
         }
+    }
+
+    #[test]
+    fn only_explicit_valid_live_strength_enables_zero_blur() {
+        for strength in [0.0, -1.0, f32::NAN, 141.0] {
+            let frame = WindowFrame {
+                blur: 0.0,
+                live_strength: strength,
+                ..request()
+            };
+            assert!(frame.ring(1600, 1000, false).is_none());
+        }
+        let frame = || WindowFrame {
+            blur: 0.0,
+            live_strength: 19.0,
+            ..request()
+        };
+        let ring = frame().ring(1600, 1000, false).unwrap();
+        assert_eq!(ring.strength, 0.19);
+        assert_eq!(ring.edges()[0].3, 24.0);
+        assert!(frame().ring(1600, 1000, true).is_none());
+        assert!(frame().ring(0, 0, false).is_none());
     }
 
     #[test]

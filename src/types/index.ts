@@ -726,6 +726,10 @@ export interface AppearanceWindowFrame {
   blur: number;
   width: number;
   radius: number;
+  /** 自绘预览与 Windows 主窗共用折射模式，桌面实时采样开关独立于预设。 */
+  refractionMode?: 'direct' | 'refract';
+  /** 百分比。直透时保留上次的强度。 */
+  refractionStrength?: number;
 }
 
 export interface AppearanceUiTokens {
@@ -751,7 +755,7 @@ export interface AppearanceUiTokens {
   info: string;
   radius: number;
   shadowOpacity: number;
-  /** 仅显式开启时使用 Liquid Glass 控件，不影响面板和窗口外框。 */
+  /** 仅显式开启时使用 Liquid Glass 控件与液体玻璃外框效果。 */
   liquidGlassEnabled: boolean;
   glassOpacity: number;
   glassBlur: number;

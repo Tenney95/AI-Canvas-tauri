@@ -18,6 +18,9 @@ pub(crate) struct WindowFrame {
     radius: f32,
     blur: f32,
     scale: f32,
+    /// Session-only, zero unless the main window explicitly requests live optics.
+    #[serde(default)]
+    live_strength: f32,
 }
 
 #[cfg(any(target_os = "macos", test))]

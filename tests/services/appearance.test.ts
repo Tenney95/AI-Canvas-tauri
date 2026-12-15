@@ -182,6 +182,39 @@ describe('appearance themes', () => {
     }
   });
 
+  it('only persists valid frame optics and keeps the chosen strength in direct mode', () => {
+    const read = (windowFrame: unknown) => normalizeAppearanceTheme({ ui: { windowFrame } }).ui.windowFrame;
+    const input = { refractionMode: 'direct', refractionStrength: 73, scene: 'icons', position: { x: 7, y: 12 } };
+    expect(read(JSON.parse(JSON.stringify(input)))).toStrictEqual({ refractionMode: 'direct', refractionStrength: 73 });
+    expect(read({ refractionMode: 'other', refractionStrength: Infinity })).toBeUndefined();
+    expect(read({ width: 7, refractionStrength: '85' })).toStrictEqual({ width: 7 });
+    expect(read({ refractionStrength: -1 })).toStrictEqual({ refractionStrength: 0 });
+    expect(read({ refractionMode: 'refract', refractionStrength: 160 })).toStrictEqual({
+      refractionMode: 'refract', refractionStrength: 140,
+    });
+  });
+
+  it('syncs frame highlights without changing the selected frame tint or blur', () => {
+    const { values } = mountThemeRoot();
+    try {
+      const apply = (refractionMode: 'direct' | 'refract', refractionStrength: number) => {
+        const theme = glassPreset('dark');
+        theme.ui.windowFrame = { refractionMode, refractionStrength, opacity: 0.4, blur: 18 };
+        applyAppearanceTheme(theme);
+        expect(values.get('--window-glass-opacity')).toBe('0.4');
+        expect(values.get('--window-glass-blur')).toBe('18px');
+        return Number(values.get('--window-glass-reflection'));
+      };
+      expect(apply('direct', 73)).toBe(0);
+      expect(apply('refract', 0)).toBe(0);
+      expect(apply('refract', 140)).toBeCloseTo(140 / 85);
+      applyAppearanceTheme(glassPreset('light'));
+      expect(values.get('--window-glass-reflection')).toBe('1');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('applies the frame separately from panel glass and resets every property on a preset change', () => {
     const values = new Map<string, string>();
     const root = {
