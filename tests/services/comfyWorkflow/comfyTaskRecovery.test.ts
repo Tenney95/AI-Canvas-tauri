@@ -109,6 +109,129 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('删除画布上的 ComfyUI 节点', () => {
+  it.each(['单删', '批量', '整组', 'React Flow'])('%s 只移除原服务器上的对应排队项', async (mode) => {
+    const node = useAppStore.getState().nodes[0];
+    const group = { id: 'group', type: 'group', position: node.position, data: { type: 'comment' as const, label: '组' } };
+    useAppStore.setState({
+      config: { ...useAppStore.getState().config, comfyUIUrl: 'http://other.test:8188' },
+      ...(mode === '整组' ? { nodes: [group, { ...node, parentId: group.id }], selectedNodeIds: [group.id] } : {}),
+    });
+    savePendingTask(task);
+    const signal = registerNodePolling(node.id);
+    mocks.cancel.mockResolvedValueOnce(json({}, 404));
+    mocks.queue.mockResolvedValueOnce(json({ queue_pending: [[0, task.taskId], [1, 'other']], queue_running: [] }))
+      .mockResolvedValueOnce(json({})).mockResolvedValueOnce(json({ queue_pending: [[1, 'other']], queue_running: [] }));
+    mocks.history.mockResolvedValueOnce(json({}));
+    const store = useAppStore.getState();
+    if (mode === '整组') store.deleteSelectedCanvasElements();
+    else if (mode === '批量') await store.deleteNodesBatch([node.id, node.id]);
+    else if (mode === 'React Flow') store.onNodesChange([{ type: 'remove', id: node.id }]);
+    else store.deleteNode(node.id);
+    expect(signal.aborted).toBe(true);
+    await vi.waitFor(() => {
+      expect(mocks.queue).toHaveBeenCalledTimes(3);
+      expect(pending()).toEqual([]);
+    });
+    expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith(`${task.baseUrl}/api/jobs/${task.taskId}/cancel`, expect.objectContaining({ method: 'POST' }));
+    expect(mocks.queue).toHaveBeenNthCalledWith(2, `${task.baseUrl}/queue`, expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ delete: [task.taskId] }),
+    }));
+    expect(useAppStore.getState().nodes).toEqual([]);
+    if (mode === '单删') {
+      await expect(useAppStore.getState().undo()).resolves.toBe(true);
+      expect(useAppStore.getState().nodes[0].id).toBe(node.id);
+      expect(promptCalls()).toHaveLength(0);
+    }
+  });
+
+  it('旧版仍在运行时提示未确认并保留原任务，禁止全局中断', async () => {
+    const receipt = savePendingTask(task);
+    const signal = registerNodePolling(task.nodeId);
+    mocks.cancel.mockResolvedValueOnce(json({}, 404));
+    mocks.queue.mockResolvedValueOnce(json({ queue_running: [[0, task.taskId]], queue_pending: [] }));
+    useAppStore.getState().deleteNode(task.nodeId);
+    expect(signal.aborted).toBe(true);
+    await vi.waitFor(() => expect(useAppStore.getState().toast.message).toContain('ComfyUI 取消尚未确认'));
+    expect(pending()).toMatchObject([receipt]);
+    expect(mocks.fetch.mock.calls.some(([url]) => String(url).endsWith('/interrupt'))).toBe(false);
+  });
+
+  it.each(['空历史', '已成功'])('旧版队列为空且%s时不能判为已取消', async (mode) => {
+    const receipt = savePendingTask(task);
+    mocks.cancel.mockResolvedValueOnce(json({}, 404));
+    mocks.history.mockResolvedValueOnce(mode === '空历史' ? json({}) : completed());
+    useAppStore.getState().deleteNode(task.nodeId);
+    await vi.waitFor(() => expect(mocks.history).toHaveBeenCalledOnce());
+    expect(pending()).toMatchObject([{ ...receipt, mediaRecoveryState: 'query_paused' }]);
+    expect(useAppStore.getState().toast.message).toContain('ComfyUI 取消尚未确认');
+  });
+
+  it('删除后重开原项目，定向取消的结果尚未返回时仍保留原回执', async () => {
+    const receipt = savePendingTask(task);
+    let finish!: (response: Response) => void;
+    mocks.cancel.mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+    mocks.history.mockResolvedValueOnce(json({}));
+    useAppStore.getState().deleteNode(task.nodeId);
+    await vi.waitFor(() => expect(mocks.cancel).toHaveBeenCalledOnce());
+    await resumePendingTasks('p1');
+    const retained = pending();
+    finish(json({ cancelled: true }));
+    await vi.waitFor(() => expect(pending()).toEqual([]));
+    expect(retained).toMatchObject([receipt]);
+    expect(mocks.cancel).toHaveBeenCalledOnce();
+  });
+
+  it('删除其他项目的同 ID 节点不会停止原项目的轮询或远端任务', async () => {
+    const receipt = savePendingTask(task);
+    const signal = registerNodePolling(task.nodeId);
+    useAppStore.setState({ currentProjectId: 'p2' });
+    useAppStore.getState().deleteNode(task.nodeId);
+    await vi.waitFor(() => expect(useAppStore.getState().nodes).toEqual([]));
+    expect(signal.aborted).toBe(false);
+    expect(pending()).toMatchObject([receipt]);
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it('删除后收到的取消回执不能清理同 ID 的新尝试', async () => {
+    savePendingTask(task);
+    let finish!: (response: Response) => void;
+    mocks.cancel.mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }));
+    useAppStore.getState().deleteNode(task.nodeId);
+    await vi.waitFor(() => expect(mocks.cancel).toHaveBeenCalledOnce());
+    const replacement = savePendingTask(task);
+    const signal = registerNodePolling(task.nodeId);
+    finish(json({ cancelled: true }));
+    await vi.waitFor(() => expect(mocks.queue).toHaveBeenCalled());
+    expect(pending()).toMatchObject([replacement]);
+    expect(signal.aborted).toBe(false);
+  });
+
+  it('已有输出待保存时不向服务器取消已生成的任务', async () => {
+    savePendingTask({ ...task, comfyRecoveryState: 'save_pending', comfyOutputFile: { filename: 'out.png', type: 'output' } });
+    useAppStore.getState().deleteNode(task.nodeId);
+    await vi.waitFor(() => expect(useAppStore.getState().nodes).toEqual([]));
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it('提交中删除，迟到的 prompt_id 仍按原任务取消，不重新提交', async () => {
+    let respond!: (response: Response) => void;
+    const fetch = mocks.fetch.getMockImplementation()!;
+    mocks.fetch.mockImplementation((url: string, init?: RequestInit) => url.endsWith('/prompt')
+      ? new Promise<Response>((resolve) => { respond = resolve; }) : fetch(url, init));
+    const running = expect(executeComfyUIGenerate(params)).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.waitFor(() => expect(promptCalls()).toHaveLength(1));
+    useAppStore.getState().deleteNode(task.nodeId);
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    respond(json({ prompt_id: 'late-id' }));
+    await running;
+    await vi.waitFor(() => expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith(
+      `${task.baseUrl}/api/jobs/late-id/cancel`, expect.objectContaining({ method: 'POST' }),
+    ));
+    expect(promptCalls()).toHaveLength(1);
+  });
+});
+
 describe('ComfyUI 任务恢复合同', () => {
   it('ID 已落盘后进度绑定抛错仍保留原回执，不由 finally 清掉', async () => {
     mocks.bindPrompt.mockImplementationOnce(() => { throw new Error('progress binding failed'); });

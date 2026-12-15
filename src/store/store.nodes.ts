@@ -1189,11 +1189,6 @@ export const createNodeSlice: StateCreator<AppState, [], [], NodeSlice> = (set, 
       .filter((c) => c.type === 'remove')
       .map((c) => c.id);
 
-    // Cancel any active polling for removed nodes
-    for (const id of removedIds) {
-      cancelNodePolling(id);
-    }
-
     if (removedIds.length === 0) {
       set((state) => {
         const changed = changedNodeInteractions(changes, state.nodes);
@@ -1203,6 +1198,10 @@ export const createNodeSlice: StateCreator<AppState, [], [], NodeSlice> = (set, 
     }
 
     const state = get();
+    const removed = new Set(removedIds);
+    for (const node of state.nodes) {
+      if (removed.has(node.id)) cancelNodePolling(node.id, { deletedFrom: state.currentProjectId });
+    }
     const removedGroupNodes = state.nodes.filter(
       (n) => removedIds.includes(n.id) && n.type === 'group',
     );

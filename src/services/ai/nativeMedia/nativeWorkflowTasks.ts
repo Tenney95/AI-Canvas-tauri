@@ -55,9 +55,11 @@ async function currentRecord(projectId: string, operationId: string): Promise<Na
 }
 
 /** 用户停止等待后，以原回执和确证的远端终态释放节点，保留未知提交和已经完成的产物。 */
-export async function cancelNativeWorkflowNodeTask(context: CanvasContext, nodeId: string, operationId?: string) {
+export async function cancelNativeWorkflowNodeTask(context: CanvasContext, nodeId: string, operationId?: string, reason?: 'node-deleted') {
+  // 删除时调用方持有原画布的节点运行槽。切换项目后只处理这份回执，不操作新画布。
+  const deleting = reason === 'node-deleted';
   const assertCurrent = () => {
-    if (!isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })) {
+    if (!deleting && !isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })) {
       throw new DOMException('原画布已切换', 'AbortError');
     }
   };
@@ -66,6 +68,7 @@ export async function cancelNativeWorkflowNodeTask(context: CanvasContext, nodeI
   assertCurrent();
   const original = records.find((row) => row.projectEpoch === context.projectEpoch && row.canvasEpoch === context.canvasEpoch
     && row.episodeId === context.episodeId && row.origin?.deliveryMode !== 'chat');
+  if (deleting && (original?.providerConfigId !== 'comfyui' || original.recovery?.kind !== 'workflow')) return;
   if (!original || original.recovery?.kind !== 'workflow') return original;
   let record = original;
   let receipt = await readNativeWorkflowReceipt(record.operationId);
@@ -75,12 +78,16 @@ export async function cancelNativeWorkflowNodeTask(context: CanvasContext, nodeI
     await recordNativeMediaSubmission(record.operationId, record.lease, { notStarted: true });
     return;
   }
-  if (!isNativeWorkflowReceiptFor(receipt, record) || record.localResult || record.localResults?.length || receipt.syncOutputs) return record;
+  if (deleting && receipt.descriptor.adapter !== 'comfyui') return;
+  if (!isNativeWorkflowReceiptFor(receipt, record)) return record;
+  if (record.localResult || record.localResults?.length || receipt.syncOutputs) return deleting ? undefined : record;
   if (receipt.submissions.some((slot) => slot.state === 'prepared')) {
     ({ record, receipt } = await sealNativeWorkflowSubmissions(record, context));
     if (record.status === 'failed') return;
   }
 
+  if (deleting && record.status === 'submitted'
+    && !receipt.tasks.some((task) => task.state === 'submitted' && !task.comfyOutputFiles)) return;
   const { descriptor } = receipt;
   try { await assertWorkflowContract(descriptor); } catch { return record; }
   let cancelTask: (taskId: string) => Promise<boolean>;
@@ -97,14 +104,17 @@ export async function cancelNativeWorkflowNodeTask(context: CanvasContext, nodeI
     cancelTask = async (taskId) => /^\d{1,30}$/.test(taskId) && await cancelRunningHubWorkflowTask(connection, taskId) === 'ended';
   } else return record;
 
+  let unconfirmed = record.status === 'outcome-unknown';
   for (const task of receipt.tasks) {
     if (task.state === 'completed' || task.comfyOutputFiles) continue;
     assertCurrent();
+    if (deleting && !await isNativeMediaLeaseCurrent(record)) return record;
     if (task.state === 'failed' || await cancelTask(task.taskId).catch(() => false)) {
       assertCurrent();
       ({ record } = await retainNativeWorkflowTaskOutputs(record, task.taskId, { failed: true }));
-    }
+    } else unconfirmed = true;
   }
+  if (deleting) return unconfirmed ? record : undefined;
   return record.status === 'failed' ? undefined : record;
 }
 async function saveOutputs(record: NativeMediaTaskRecord, outputs: readonly CloudWorkflowOutput[], signal?: AbortSignal,

@@ -8,6 +8,7 @@ import { extractComfyUIIONodes } from '../comfyUIWindowService';
 import { isRemoteMediaUrl } from '../../utils/mediaUrl';
 import { useAppStore } from '../../store/useAppStore';
 import { comfyBaseUrlFor } from './comfyServers';
+import { cancelLateDeletedComfyTask } from '../ai/polling/pendingTaskLedger';
 import type { WorkflowDefinition, WorkflowIONode, WorkflowIONodeType } from '../../types';
 import type { AIAudioGenParams, AIGenerateParams, AIImageGenParams, AIVideoGenParams, AudioSpeechSettings, MediaTaskReceipt } from '../../types/aiTypes';
 import { resolveVideoDurationSeconds } from '../aiDimensions';
@@ -887,7 +888,10 @@ export async function promptComfyUIWorkflow(
       mediaRecoveryReason: signal?.aborted ? 'query_interrupted' : undefined,
     }, '', receipt.attemptId);
     if (!accepted) throw new Error('ComfyUI 回执所属记录已变化，请在服务端核对原任务');
-    if (accepted && signal?.aborted) pauseMediaTask(accepted, undefined, 'query_interrupted');
+    if (signal?.aborted) {
+      cancelLateDeletedComfyTask(signal, accepted);
+      pauseMediaTask(accepted, undefined, 'query_interrupted');
+    }
   }
   progressSession?.bindPrompt(promptResult.prompt_id);
   return promptResult.prompt_id;

@@ -30,7 +30,7 @@ import { claimNativeMediaRecovery, prepareNativeMediaTask, listNativeMediaTasks 
 import { bindNativeMediaOrigin } from '../../../src/services/ai/nativeMedia/nativeMediaOrigin';
 import { createNativeWorkflowReceipt, readNativeWorkflowReceipt, beginNativeWorkflowSubmission, retainNativeWorkflowSubmission,
   retainNativeWorkflowTaskOutputs, DYNAMIC_COMFY_WORKFLOW_MODEL_REF, isNativeWorkflowReceiptFor, validateNativeWorkflowReceipt } from '../../../src/services/indexedDb/nativeWorkflowRepository';
-import { nativeWorkflowDigest, nativeComfyOutputFiles, submitNativeWorkflowTask, resumeNativeWorkflowTask, isNativeWorkflowExecution } from '../../../src/services/ai/nativeMedia/nativeWorkflowTasks';
+import { cancelNativeWorkflowNodeTask, nativeWorkflowDigest, nativeComfyOutputFiles, submitNativeWorkflowTask, resumeNativeWorkflowTask, isNativeWorkflowExecution } from '../../../src/services/ai/nativeMedia/nativeWorkflowTasks';
 import { registerNativeVideoSubmissionGuard } from '../../../src/services/ai/nativeMedia/nativeVideoSubmissionGuard';
 import { resumeNativeMediaLocalResults } from '../../../src/services/ai/nativeMedia/nativeMediaAutoDelivery';
 
@@ -376,4 +376,89 @@ it('准备后的guard或sidecar失败均释放短窗口，未发送的主回执�
   await expect(submitNativeWorkflowTask({ nodeId, descriptor, count: 0, requestMaterial: {}, beforeSubmit: () => {}, submit })).rejects.toThrow();
   expect(driver.preparations[1].release).toHaveBeenCalledOnce();
   expect((await listNativeMediaTasks(context.projectId)).every((row) => row.status === 'failed')).toBe(true);
+});
+
+async function submittedNodeTask(
+  context: CanvasContext, nodeId: string, descriptor: Parameters<typeof createNativeWorkflowReceipt>[1], taskId: string,
+) {
+  const prepared = await prepareNativeMediaTask({ context, operationId: crypto.randomUUID(), nodeId,
+    providerConfigId: descriptor.connectionId, providerBase: descriptor.providerBase, submissionKind: 'async',
+    category: descriptor.category, fingerprintScheme: 'media-input-v3', requestFingerprint: 'b'.repeat(64), protocolDigest: descriptor.digest,
+    inputFingerprint: 'a'.repeat(64), modelRef: `workflow/${descriptor.workflowId}`, sourceCanvasRevision: 0,
+    recovery: { kind: 'workflow', workflowId: descriptor.workflowId, digest: descriptor.digest, expectedCount: 1 } });
+  const receipt = await createNativeWorkflowReceipt(prepared, descriptor, 1);
+  const slotId = receipt.submissions[0].id;
+  const { record } = await beginNativeWorkflowSubmission(prepared, slotId);
+  return (await retainNativeWorkflowSubmission(record, slotId, { taskId })).record;
+}
+
+it.each(['运行中', '重开后'])('删除%s的原生 ComfyUI 节点，按原回执撤销并释放该轮占用', async (mode) => {
+  const { cancelNodePolling, getNativeMediaNodeRecovery, isNativeMediaNodeBusy, refreshNativeMediaNodeRecovery,
+    trackNativeMediaNodeRun } = await import('../../../src/services/pollManager');
+  const { context, descriptor } = await fixture();
+  const nodeId = 'canvas-workflow';
+  const record = await submittedNodeTask(context, nodeId, descriptor, 'owned-prompt');
+  driver.state.nodes = [{ id: nodeId, data: { type: 'ai-image', workflowId: descriptor.workflowId } }];
+  driver.state.updateNodeDataTransient = vi.fn();
+  driver.state.showToast = vi.fn();
+  const controller = new AbortController();
+  const finish = mode === '运行中' ? trackNativeMediaNodeRun(context.canvasId, nodeId, controller, true) : undefined;
+  if (!finish) {
+    await refreshNativeMediaNodeRecovery(context, nodeId, record.operationId);
+    expect(getNativeMediaNodeRecovery(nodeId)).toBe(record.operationId);
+  }
+  driver.memoryFetch.mockResolvedValueOnce(Response.json({ ok: true }))
+    .mockResolvedValueOnce(Response.json({ queue_running: [], queue_pending: [] }))
+    .mockResolvedValueOnce(Response.json({}));
+  cancelNodePolling(nodeId, { deletedFrom: context.canvasId });
+  finish?.();
+  expect(controller.signal.aborted).toBe(!!finish);
+  await vi.waitFor(() => expect(isNativeMediaNodeBusy(context.canvasId, nodeId)).toBe(false));
+  expect(driver.memoryFetch.mock.calls[0]?.[0]).toBe(`${base}/api/jobs/owned-prompt/cancel`);
+  expect((await readNativeWorkflowReceipt(record.operationId))?.tasks[0].state).toBe('failed');
+  expect(getNativeMediaNodeRecovery(nodeId)).toBeUndefined();
+  expect(driver.state.showToast).not.toHaveBeenCalled();
+});
+
+it('删除 ComfyUI 节点后切项目，只取消原画布的任务，不影响同名节点', async () => {
+  const original = await fixture();
+  const nodeId = 'same-node';
+  const taskId = process.env.COMFY_DELETE_NONCE || 'original-prompt';
+  const first = await submittedNodeTask(original.context, nodeId, original.descriptor, taskId);
+  const next = await fixture();
+  const second = await submittedNodeTask(next.context, nodeId, next.descriptor, 'other-prompt');
+  driver.memoryFetch.mockResolvedValueOnce(Response.json({ ok: true }))
+    .mockResolvedValueOnce(Response.json({ queue_running: [[0, 'other-prompt']], queue_pending: [] }))
+    .mockResolvedValueOnce(Response.json({}));
+  await expect(cancelNativeWorkflowNodeTask(original.context, nodeId, first.operationId, 'node-deleted')).resolves.toBeUndefined();
+  expect(driver.memoryFetch.mock.calls.map(([url, init]) => [init.method ?? 'GET', url])).toEqual([
+    ['POST', `${base}/api/jobs/${taskId}/cancel`], ['GET', `${base}/queue`], ['GET', `${base}/history/${taskId}`],
+  ]);
+  expect((await readNativeWorkflowReceipt(first.operationId))?.tasks).toEqual([{ taskId, state: 'failed' }]);
+  expect((await readNativeWorkflowReceipt(second.operationId))?.tasks).toEqual([{ taskId: 'other-prompt', state: 'submitted' }]);
+  if (process.env.COMFY_DELETE_NONCE) console.info(driver.memoryFetch.mock.calls[0][0]);
+});
+
+it.each(['chat', 'completed', 'saved-file', 'runninghub-workflow'] as const)('删除节点跳过 %s，不取消、不修改回执', async (mode) => {
+  const { context, descriptor, nodeId: chatId } = await fixture();
+  const nodeId = mode === 'chat' ? chatId : 'original-node';
+  const record = await submittedNodeTask(context, nodeId, mode === 'runninghub-workflow'
+    ? { ...descriptor, adapter: mode, connectionId: 'runninghub', providerBase: 'https://www.runninghub.cn' } : descriptor, 'keep-task');
+  if (mode === 'completed') await retainNativeWorkflowTaskOutputs(record, 'keep-task', { outputs: [output('a')] });
+  if (mode === 'saved-file') await retainNativeWorkflowTaskOutputs(record, 'keep-task', {
+    comfyOutputFiles: [{ filename: 'result.png', type: 'output' }],
+  });
+  const before = await readNativeWorkflowReceipt(record.operationId);
+  await expect(cancelNativeWorkflowNodeTask(context, nodeId, record.operationId, 'node-deleted')).resolves.toBeUndefined();
+  expect(await readNativeWorkflowReceipt(record.operationId)).toEqual(before);
+  expect(driver.memoryFetch).not.toHaveBeenCalled();
+});
+
+it('删除时不替换失效的 operationId，原服务变化保留待核对回执', async () => {
+  const { context, descriptor } = await fixture();
+  const record = await submittedNodeTask(context, 'reused-node', descriptor, 'new-prompt');
+  await expect(cancelNativeWorkflowNodeTask(context, record.nodeId, crypto.randomUUID(), 'node-deleted')).resolves.toBeUndefined();
+  driver.state.config = { comfyUIUrl: 'http://127.0.0.1:8190', providers: {} };
+  await expect(cancelNativeWorkflowNodeTask(context, record.nodeId, record.operationId, 'node-deleted')).resolves.toEqual(record);
+  expect(driver.memoryFetch).not.toHaveBeenCalled();
 });

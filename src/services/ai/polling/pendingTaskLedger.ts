@@ -1,5 +1,6 @@
 /** 待续任务的原始回执、运行资格、原生画布恢复和本地存储。 */
 import { isPollTimeoutError } from '../../pollTask';
+import { t } from '../../../i18n';
 import { derivedNodePlacement, generateId, getNextDisplayId } from '../../../store/store.utils';
 import { useAppStore } from '../../../store/useAppStore';
 import { pickImageOutputParameters } from '../imageOutputParameters';
@@ -52,7 +53,7 @@ function createPollManagerRuntime() {
     mediaTaskObservers: new Map<string, (receipt: MediaTaskReceipt) => void>(),
     activeMediaOperations: new Map<string, Set<symbol>>(),
     latestMediaOperationOwners: new Map<string, symbol>(),
-    nativeWorkflowNodeRuns: new Map<string, { controller?: AbortController; settled?: Promise<void>; cancelling?: boolean }>(),
+    nativeWorkflowNodeRuns: new Map<string, { controller?: AbortController; settled?: Promise<void>; cancelling?: boolean; comfy?: boolean }>(),
     mediaMessageRecoveryHandler: undefined as MediaMessageRecoveryHandler | undefined,
     editorTransitionResultSinks: new Map<string, { receipt: MediaTaskReceipt; receive: (task: PendingTask, urls: string[]) => void }>(),
     mediaTaskListeners: new Set<() => void>(),
@@ -216,8 +217,94 @@ export function isNodePollingCurrent(nodeId: string, expectedSignal: AbortSignal
   return runtime.abortControllers.get(nodeId)?.signal === expectedSignal;
 }
 
-/** 取消节点的轮询（节点被删除时调用，同时清理 pending task） */
-export function cancelNodePolling(nodeId: string, preservePending = false): void {
+// 只有明确删除节点才联动远端。切换项目、重试或单纯停止本地轮询均不登记。
+const deletedComfySubmissions = new WeakSet<AbortSignal>();
+
+function warnComfyCancellation(projectId: string) {
+  const store = useAppStore.getState();
+  if (store.currentProjectId === projectId) store.showToast(t('ComfyUI 取消尚未确认，任务已保留'), 'error');
+}
+
+async function cancelDeletedComfyTask(task: PendingTask): Promise<void> {
+  const { taskId, projectId, baseUrl } = task;
+  // 节点已消失，恢复扫描会清理普通孤立回执。先持久化为待核对，直到确认该 ID 已取消。
+  const original = loadAll();
+  const pending = original.find((item) => matchesReceipt(item, task) && item.taskType === 'comfyui');
+  if (!pending) return;
+  pending.comfyRecoveryState = 'disconnected';
+  pending.mediaRecoveryState = 'query_paused';
+  pending.mediaRecoveryReason = 'query_interrupted';
+  saveAll(original);
+  if (!baseUrl || !/^https?:\/\/[^?#]+$/i.test(baseUrl) || !/^[A-Za-z0-9_-]{1,160}$/.test(taskId)) {
+    warnComfyCancellation(projectId);
+    return;
+  }
+  const ended = await import('../../comfyWorkflow/comfyWorkflowService')
+    .then(({ cancelComfyPrompt }) => cancelComfyPrompt(baseUrl.replace(/\/+$/, ''), taskId, true))
+    .catch(() => false);
+  // 网络返回时可能已切换项目或撤销后再次生成。仅结算原回执，不清理新控制器。
+  const tasks = loadAll();
+  const current = tasks.find((item) => matchesReceipt(item, task));
+  if (current?.taskType !== 'comfyui' || current.baseUrl !== baseUrl || current.comfyRecoveryState !== 'disconnected'
+    || current.mediaRecoveryState !== 'query_paused' || current.comfyOutputFile || current.resultUrls?.length) return;
+  if (ended) {
+    saveAll(tasks.filter((item) => item !== current));
+    return;
+  }
+  warnComfyCancellation(projectId);
+}
+
+/** /prompt 已发出时，本地中止并不代表服务端未接收。只认本轮信号和刚落盘的回执。 */
+export function cancelLateDeletedComfyTask(signal: AbortSignal, receipt: MediaTaskReceipt): void {
+  if (!deletedComfySubmissions.delete(signal)) return;
+  const task = loadAll().find((item) => matchesReceipt(item, receipt) && item.taskType === 'comfyui');
+  if (task) void cancelDeletedComfyTask(task).catch(() => warnComfyCancellation(task.projectId));
+}
+
+function stopDeletedNode(nodeId: string, projectId: string | null): void {
+  const store = useAppStore.getState();
+  if (projectId !== store.currentProjectId) return;
+  const owner = runtime.pollingProjects.get(nodeId) ?? runtime.mediaTaskContexts.get(nodeId)?.projectId;
+  const local = !owner || owner === projectId;
+  const task = projectId && loadAll().find((item) => item.nodeId === nodeId && item.projectId === projectId);
+  if (task && task.taskType === 'comfyui') {
+    if (task.mediaContext?.messageId || task.mediaContext?.editorTransition) return;
+    const signal = local && runtime.abortControllers.get(nodeId)?.signal;
+    if (signal && task.mediaSubmissionUncertain) deletedComfySubmissions.add(signal);
+    if (local) abortNodePolling(nodeId);
+    if (task.comfyRecoveryState === 'cancel_pending') return;
+    if (task.mediaSubmissionUncertain || task.mediaRecoveryState === 'submit_unknown') {
+      warnComfyCancellation(task.projectId);
+      return;
+    }
+    if (task.submitted && !task.terminalFailure && !task.comfyOutputFile && !task.resultUrls?.length
+      && task.comfyRecoveryState !== 'save_pending' && task.comfyRecoveryState !== 'output_unavailable'
+      && task.mediaRecoveryState !== 'delivery_pending') {
+      void cancelDeletedComfyTask(task).catch(() => warnComfyCancellation(task.projectId));
+      return;
+    }
+    removePendingTask(nodeId, task.taskId, task.attemptId);
+    return;
+  }
+  const context = store.projectExecutionContext;
+  if (!task && context?.kind === 'canvas' && context.modelGeneration === 1 && context.canvasId === projectId) {
+    const run = runtime.nativeWorkflowNodeRuns.get(JSON.stringify([projectId, nodeId]));
+    const recovery = nativeNodeRecovery(nodeId, store);
+    const comfy = run?.comfy ?? recovery?.comfy ?? (run && store.nodes.find((node) => node.id === nodeId)?.data.provider === 'comfyui');
+    if (comfy) {
+      if (!run?.cancelling) void cancelNativeWorkflowOnNode(context, nodeId, 'node-deleted')
+        .then((pending) => { if (pending) warnComfyCancellation(context.canvasId); })
+        .catch(() => warnComfyCancellation(context.canvasId));
+      return;
+    }
+  }
+  if (local) abortNodePolling(nodeId);
+  if (task) removePendingTask(nodeId, task.taskId, task.attemptId);
+}
+
+/** 普通取消只处理本地轮询，删除入口显式提供原画布身份。 */
+export function cancelNodePolling(nodeId: string, preservePending: boolean | { deletedFrom: string | null } = false): void {
+  if (typeof preservePending === 'object') return stopDeletedNode(nodeId, preservePending.deletedFrom);
   abortNodePolling(nodeId);
   // 同时清理 localStorage 中的待续任务记录
   if (!preservePending) removePendingTask(nodeId);
@@ -516,7 +603,7 @@ export async function resumeNativeMediaLocalDelivery(canvasId: string, nodeId?: 
     isNodeBusy: isNativeMediaDeliveryBusy, queryProtocol: nodeId ? undefined : queryNativeProtocolReceipt,
     onDelivered: clearNativeMediaNodeRecovery,
     showPausedProtocol: (record, expected, saving) =>
-      showNativeMediaNodeRecovery(expected, record.nodeId, record.operationId, saving ? 'delivery_pending' : 'paused') });
+      showNativeMediaNodeRecovery(expected, record.nodeId, record.operationId, saving ? 'delivery_pending' : 'paused', record) });
 }
 
 function isNativeMediaDeliveryBusy(canvasId: string, nodeId: string): boolean {
@@ -548,17 +635,17 @@ async function queryNativeProtocolReceipt(record: NativeMediaTaskRecord, context
 }
 
 // 只投影当前画布的提示；恢复时仍以原生账本和原任务租约为准。
-let nativeMediaNodeRecovery: { context: CanvasContext; operations: Map<string, string> } | undefined;
+let nativeMediaNodeRecovery: { context: CanvasContext; operations: Map<string, { operationId: string; comfy: boolean }> } | undefined;
 
 export function isNativeMediaNodeBusy(canvasId: string, nodeId: string): boolean {
   return runtime.nativeWorkflowNodeRuns.has(JSON.stringify([canvasId, nodeId]));
 }
 
-export function trackNativeMediaNodeRun(canvasId: string, nodeId: string, controller?: AbortController): () => void {
+export function trackNativeMediaNodeRun(canvasId: string, nodeId: string, controller?: AbortController, comfy?: boolean): () => void {
   const key = JSON.stringify([canvasId, nodeId]);
   if (runtime.nativeWorkflowNodeRuns.has(key)) throw new Error('原媒体任务正在处理');
   let finish!: () => void;
-  const run = { controller, settled: new Promise<void>((resolve) => { finish = resolve; }), cancelling: false };
+  const run = { controller, comfy, settled: new Promise<void>((resolve) => { finish = resolve; }), cancelling: false };
   runtime.nativeWorkflowNodeRuns.set(key, run);
   return () => {
     if (!run.cancelling && runtime.nativeWorkflowNodeRuns.get(key) === run) runtime.nativeWorkflowNodeRuns.delete(key);
@@ -566,7 +653,7 @@ export function trackNativeMediaNodeRun(canvasId: string, nodeId: string, contro
   };
 }
 
-export async function cancelNativeWorkflowOnNode(context: CanvasContext, nodeId: string) {
+export async function cancelNativeWorkflowOnNode(context: CanvasContext, nodeId: string, reason?: 'node-deleted') {
   if (!isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })) return;
   const operationId = getNativeMediaNodeRecovery(nodeId);
   const key = JSON.stringify([context.canvasId, nodeId]);
@@ -576,34 +663,43 @@ export async function cancelNativeWorkflowOnNode(context: CanvasContext, nodeId:
   runtime.nativeWorkflowNodeRuns.set(key, run);
   try {
     run.controller?.abort();
-    cancelNodePolling(nodeId, true);
+    if (!reason || runtime.pollingProjects.get(nodeId) === context.canvasId) cancelNodePolling(nodeId, true);
     // 等本轮生成或续查写完回执，再核对远端终态。
     await run.settled;
-    if (!isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })) return;
+    if (!reason && !isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })) return;
     const { cancelNativeWorkflowNodeTask } = await import('../nativeMedia/nativeWorkflowTasks');
-    return await cancelNativeWorkflowNodeTask(context, nodeId, operationId);
+    const pending = await cancelNativeWorkflowNodeTask(context, nodeId, operationId, reason);
+    if (reason && operationId && !pending && !await inspectNativeMediaNodeRecovery(context, nodeId, operationId)) {
+      clearNativeMediaNodeRecovery(context, nodeId, operationId);
+    }
+    return pending;
   } finally {
     runtime.nativeWorkflowNodeRuns.delete(key);
   }
 }
 
-export function getNativeMediaNodeRecovery(nodeId: string, state = useAppStore.getState()): string | undefined {
+function nativeNodeRecovery(nodeId: string, state = useAppStore.getState()) {
   const recovery = nativeMediaNodeRecovery;
   if (recovery && isProjectExpectedContextCurrent(recovery.context, state, { checkCanvasRevision: false })) {
     return recovery.operations.get(nodeId);
   }
 }
 
+export function getNativeMediaNodeRecovery(nodeId: string, state = useAppStore.getState()): string | undefined {
+  return nativeNodeRecovery(nodeId, state)?.operationId;
+}
+
 export function clearNativeMediaNodeRecovery(context: CanvasContext, nodeId: string, operationId?: string): void {
   if (nativeMediaNodeRecovery && isProjectExpectedContextCurrent(context, nativeMediaNodeRecovery.context, { checkCanvasRevision: false })
-    && (operationId === undefined || nativeMediaNodeRecovery.operations.get(nodeId) === operationId)) {
+    && (operationId === undefined || nativeMediaNodeRecovery.operations.get(nodeId)?.operationId === operationId)) {
     nativeMediaNodeRecovery.operations.delete(nodeId);
   }
 }
 
 type NativeMediaNodeState = NonNullable<BaseNodeData['mediaTaskState']>;
 
-function showNativeMediaNodeRecovery(context: CanvasContext, nodeId: string, operationId: string, state: NativeMediaNodeState): void {
+function showNativeMediaNodeRecovery(context: CanvasContext, nodeId: string, operationId: string, state: NativeMediaNodeState,
+  record: NativeMediaTaskRecord | undefined): void {
   const store = useAppStore.getState();
   if (!isProjectExpectedContextCurrent(context, store, { checkCanvasRevision: false })) return;
   const node = store.nodes.find((item) => item.id === nodeId);
@@ -611,7 +707,9 @@ function showNativeMediaNodeRecovery(context: CanvasContext, nodeId: string, ope
   if (!nativeMediaNodeRecovery || !isProjectExpectedContextCurrent(nativeMediaNodeRecovery.context, context, { checkCanvasRevision: false })) {
     nativeMediaNodeRecovery = { context, operations: new Map() };
   }
-  nativeMediaNodeRecovery.operations.set(nodeId, operationId);
+  const comfy = record ? record.providerConfigId === 'comfyui' && record.recovery?.kind === 'workflow'
+    : nativeMediaNodeRecovery.operations.get(nodeId)?.comfy ?? false;
+  nativeMediaNodeRecovery.operations.set(nodeId, { operationId, comfy });
   store.updateNodeDataTransient(nodeId, { status: node.data.status === 'success' ? 'success' : 'idle', error: undefined,
     mediaTaskState: state, mediaTaskStage: undefined });
 }
@@ -637,7 +735,7 @@ export async function refreshNativeMediaNodeRecovery(context: CanvasContext, nod
   isCurrent: () => boolean = () => true): Promise<NativeMediaNodeState | undefined> {
   const current = await inspectNativeMediaNodeRecovery(context, nodeId, operationId);
   if (!current || !isCurrent() || !isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })) return;
-  showNativeMediaNodeRecovery(context, nodeId, operationId, current.state);
+  showNativeMediaNodeRecovery(context, nodeId, operationId, current.state, current.record);
   return current.state;
 }
 
@@ -736,7 +834,7 @@ export async function reviewNativeMediaFromNode(nodeId: string, operationId: str
     const current = await inspectNativeMediaNodeRecovery(context, nodeId, operationId, controller.signal);
     if (!current || !isCurrent()) throw new Error('原媒体任务已变化，请重新核对');
     if (current.state !== 'submit_unknown') {
-      showNativeMediaNodeRecovery(context, nodeId, operationId, current.state);
+      showNativeMediaNodeRecovery(context, nodeId, operationId, current.state, current.record);
       throw new Error('原媒体任务已变化，请重新核对');
     }
     const { reviewNativeMediaTask } = await import('../../indexedDb/nativeMediaTaskRepository');
@@ -845,7 +943,7 @@ export async function resumeNativeMediaFromNode(nodeId: string, operationId: str
         });
       } else {
         const state = record ? await describeNativeMediaNodeRecovery(record) : wasSaving ? 'delivery_pending' : 'paused';
-        if (!signal.aborted && release.isCurrent() && isCurrent()) showNativeMediaNodeRecovery(context, nodeId, operationId, state);
+        if (!signal.aborted && release.isCurrent() && isCurrent()) showNativeMediaNodeRecovery(context, nodeId, operationId, state, record);
       }
     }
     throw error;

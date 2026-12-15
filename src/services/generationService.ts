@@ -596,7 +596,7 @@ export async function executeGeneration(
     mediaDelivered = true;
   };
 
-  const generationFinished = nativeWorkflow && trackNativeMediaNodeRun(nativeWorkflow.canvasId, nodeId, cancellation);
+  const generationFinished = nativeWorkflow && trackNativeMediaNodeRun(nativeWorkflow.canvasId, nodeId, cancellation, localComfyTask);
   let releaseObserver: (() => void) | undefined;
   try {
     if (nativeCanvas && onPrepared) {

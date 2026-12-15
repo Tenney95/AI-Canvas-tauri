@@ -905,7 +905,7 @@ export function deleteCanvasElements(
   });
   const startDeletion = (snapshot: AppState) => {
     try {
-      for (const id of idsToDelete) cancelNodePolling(id);
+      for (const id of idsToDelete) cancelNodePolling(id, { deletedFrom: projectId });
       const files = fileService.deleteNodeFiles(
         snapshot.nodes.filter((node) => idsToDelete.has(node.id) && !node.data.artifactId).map((node) => node.data),
         collectKeepPaths(snapshot.nodes, idsToDelete, snapshot.messages), projectId,
