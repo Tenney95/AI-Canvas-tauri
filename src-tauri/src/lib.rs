@@ -354,12 +354,32 @@ fn apply_native_window_corners(window: &WebviewWindow, rounded: bool) {
 fn apply_native_window_corners(_window: &WebviewWindow, _rounded: bool) {}
 
 #[tauri::command]
-fn set_main_window_native_corners(app: tauri::AppHandle, rounded: bool) -> Result<(), String> {
+fn set_main_window_native_corners(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    rounded: Option<bool>,
+    frame: Option<native_rendering::WindowFrame>,
+) -> Result<bool, String> {
+    path_policy::ensure_trusted_caller(&webview)?;
+    if webview.label() != "main" {
+        return Err("仅主窗口可修改原生外框".into());
+    }
     let window = app
         .get_webview_window("main")
         .ok_or_else(|| "未找到主窗口".to_string())?;
-    apply_native_window_corners(&window, rounded);
-    Ok(())
+    if let Some(rounded) = rounded {
+        apply_native_window_corners(&window, rounded);
+    }
+    // 同步命令在 WebView2 的 UI 线程执行。合成对象不能跨线程使用。
+    #[cfg(windows)]
+    {
+        native_rendering::window_frame::sync(&window, frame)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = frame;
+        Ok(false)
+    }
 }
 
 /// 将用户明确选择的保存目录和素材目录加入本次进程的文件与 asset 协议 scope。
@@ -853,6 +873,12 @@ pub fn run() {
     let proxy_http_state = ProxyHttpState::new().expect("初始化代理 HTTP 客户端失败");
 
     let builder = tauri::Builder::default().on_page_load(|webview, payload| {
+        #[cfg(windows)]
+        if webview.label() == "main"
+            && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+        {
+            native_rendering::window_frame::clear();
+        }
         #[cfg(target_os = "macos")]
         native_rendering::record_main_page_load(webview, payload);
         comfyui::media_source::on_page_load(webview, payload);
@@ -1179,6 +1205,10 @@ pub fn run() {
                 }
                 return;
             }
+            #[cfg(windows)]
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                native_rendering::window_frame::shutdown();
+            }
             if window.label() != "main" || !CHAT_WINDOW_LOCKED.load(Ordering::Acquire) {
                 return;
             }
@@ -1235,6 +1265,8 @@ pub fn run() {
                 }
             }
             if matches!(event, tauri::RunEvent::Exit) {
+                #[cfg(windows)]
+                native_rendering::window_frame::shutdown();
                 #[cfg(windows)]
                 plugin_delivery::stop_windows_wake(app_handle);
                 codex_runtime::shutdown(app_handle);

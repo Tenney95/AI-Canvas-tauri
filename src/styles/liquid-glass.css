@@ -24,6 +24,26 @@
   --lg-float: 0 6px 24px color-mix(in srgb, var(--black-alpha-30) 40%, transparent);
 }
 
+/* 保留外框原来的着色和蒙版。入射光集中在左上，右下只有少量反光。 */
+:is(.app-shell--glass-frame, .appearance-frame-preview__shell)::before {
+  --rim-span: max(56px, calc(var(--window-glass-radius) * 5));
+  --rim-depth: calc(var(--window-glass-width) * 0.55);
+  --rim-light: rgb(var(--tw-indigo-50) / 0.32);
+  background:
+    radial-gradient(ellipse var(--rim-span) var(--window-glass-radius) at 6% 0%, var(--rim-light), transparent),
+    radial-gradient(ellipse var(--rim-span) var(--window-glass-radius) at 94% 100%, rgb(var(--tw-indigo-50) / 0.14), transparent),
+    linear-gradient(125deg, rgb(var(--tw-indigo-50) / 0.08), transparent 30% 75%, rgb(var(--tw-indigo-50) / 0.04)),
+    var(--window-glass-tint);
+  box-shadow:
+    inset 0.5px 1px 0 var(--rim-light),
+    inset 0 0 var(--rim-depth) rgb(var(--tw-indigo-50) / 0.12);
+}
+
+.app-shell--glass-frame[data-native-backdrop]::before {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
 /* A flat stage, quiet navigation, and a separate code footer, as in the component gallery. */
 .sg-window .sg-demo {
   --lg-stage: color-mix(in srgb, var(--theme-bg) 50%, var(--theme-card));

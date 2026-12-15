@@ -46,7 +46,7 @@ import { applyNativePerformanceMode, registerPerformanceRestartHost } from './se
 import { prepareScriptWorkbenchAppClose } from './services/scriptWorkbenchAppClose';
 import { hasPendingCanvasMediaImport, pauseCanvasMediaImports } from './services/canvasDerivationGuard';
 import { t, useT } from './i18n';
-import { applyAppearanceTheme, installSystemAppearanceListener, resolveAppearanceMode } from './services/appearance/appearanceRuntime';
+import { applyAppearanceTheme, installSystemAppearanceListener, resolveAppearanceMode, resolveWindowFrame } from './services/appearance/appearanceRuntime';
 import { getBuiltinAppearanceTheme, normalizeAppearanceTheme } from './services/appearance/appearanceDefaults';
 import { getAppearanceForConfig } from './services/appearance/appearanceMigration';
 import { installStyleGuideAppearanceSource } from './services/appearance/appearanceWindowSync';
@@ -641,12 +641,6 @@ export default function App() {
     return () => document.documentElement.removeAttribute('data-native-cursor');
   }, [nativeCursor]);
 
-  // 性能模式取消 CSS 自绘圆角后，由 Windows DWM 提供系统原生圆角。
-  useEffect(() => {
-    if (!isTauri) return;
-    invoke('set_main_window_native_corners', { rounded: performanceMode }).catch(() => {});
-  }, [performanceMode]);
-
   // Tauri 模式下给 body 加属性，Portal 渲染的弹窗元素也在 body 下，CSS 选择器才能匹配
   useEffect(() => {
     if (isTauri) {
@@ -677,6 +671,50 @@ export default function App() {
   const sidebarFloatingCfg = useAppStore((s) => s.config.sidebarFloating);
   const effectiveFloating = canvasVisible && sidebarFloatingCfg === true && !isMaximized;
   const showWindowGlassFrame = windowGlassFrame !== false && !isMaximized && !performanceMode;
+  const shellRef = useRef<HTMLDivElement>(null);
+  const frameTheme = appearancePreview ?? appearance;
+  const frame = showWindowGlassFrame && frameTheme?.ui?.liquidGlassEnabled
+    ? resolveWindowFrame(frameTheme) : undefined;
+  const { width, radius, blur } = frame ?? {};
+
+  // 透明 WebView 负责色调和反光。系统只在外框下合成窗后背景，性能模式仍用 DWM 圆角。
+  useEffect(() => {
+    const shell = shellRef.current;
+    if (!isTauri || !shell || document.documentElement.dataset.os !== 'windows') return;
+    const command = 'set_main_window_native_corners';
+    if (!width || radius == null || !blur) {
+      shell.removeAttribute('data-native-backdrop');
+      void invoke(command, { rounded: performanceMode, frame: null }).catch(() => {});
+      return;
+    }
+
+    // 侧栏悬浮时壳层宽度在 420ms 内变化，按实际边界同步。空闲及移动整个窗口时无需轮询。
+    let initial = true;
+    let revision = 0;
+    const observer = new ResizeObserver(() => {
+      const current = ++revision;
+      const left = shell.getBoundingClientRect().left;
+      void invoke<boolean>(command, {
+        rounded: initial ? performanceMode : null,
+        frame: { left, width, radius, blur, scale: window.devicePixelRatio },
+      }).then(active => {
+        if (current === revision) shell.toggleAttribute('data-native-backdrop', active);
+      }).catch(() => {
+        // 老系统可能拒绝创建合成目标。避免在拖动窗口的每帧重复尝试。
+        if (current !== revision) return;
+        observer.disconnect();
+        shell.removeAttribute('data-native-backdrop');
+      });
+      initial = false;
+    });
+    observer.observe(shell, { box: 'device-pixel-content-box' });
+    return () => {
+      revision++;
+      observer.disconnect();
+      if (!shell.isConnected) void invoke(command, { frame: null }).catch(() => {});
+    };
+  }, [width, radius, blur, performanceMode]);
+
   useEffect(() => {
     if (!isTauri) return;
     document.body.toggleAttribute('data-window-glass-frame', showWindowGlassFrame);
@@ -692,6 +730,7 @@ export default function App() {
 
   const appContent = (
     <div
+      ref={shellRef}
       className={`app-shell h-screen relative text-canvas-text font-sans ${
         showWindowGlassFrame ? 'app-shell--glass-frame ' : ''
       }${
