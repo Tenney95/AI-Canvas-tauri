@@ -47,7 +47,7 @@ import { applyNativePerformanceMode, registerPerformanceRestartHost } from './se
 import { prepareScriptWorkbenchAppClose } from './services/scriptWorkbenchAppClose';
 import { hasPendingCanvasMediaImport, pauseCanvasMediaImports } from './services/canvasDerivationGuard';
 import { t, useT } from './i18n';
-import { applyAppearanceTheme, installSystemAppearanceListener, resolveAppearanceMode, resolveWindowFrame, windowFrameSampling } from './services/appearance/appearanceRuntime';
+import { applyAppearanceTheme, installSystemAppearanceListener, resolveAppearanceMode, resolveWindowFrame, resolveWindowFrameMaterial, windowFrameSampling } from './services/appearance/appearanceRuntime';
 import { DEFAULT_FRAME_REFRACTION, getBuiltinAppearanceTheme, normalizeAppearanceTheme } from './services/appearance/appearanceDefaults';
 import { getAppearanceForConfig } from './services/appearance/appearanceMigration';
 import { installStyleGuideAppearanceSource } from './services/appearance/appearanceWindowSync';
@@ -726,7 +726,7 @@ export default function App() {
   const showWindowGlassFrame = windowGlassFrame !== false && !isMaximized && !performanceMode;
   const shellRef = useRef<HTMLDivElement>(null);
   const frameTheme = appearancePreview ?? appearance;
-  const frame = showWindowGlassFrame && frameTheme?.ui?.liquidGlassEnabled
+  const frame = showWindowGlassFrame && frameTheme?.ui && resolveWindowFrameMaterial(frameTheme) === 'liquid'
     ? resolveWindowFrame(frameTheme) : undefined;
   const { width, radius, blur } = frame ?? {};
   const sampling = useSyncExternalStore(windowFrameSampling.subscribe, windowFrameSampling.getSnapshot, windowFrameSampling.getSnapshot);

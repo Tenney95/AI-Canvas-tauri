@@ -3,7 +3,7 @@ import { Icon } from '@iconify/react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useT } from '../../../i18n';
 import { DEFAULT_FRAME_REFRACTION, getBuiltinAppearanceTheme, MAX_FRAME_REFRACTION } from '../../../services/appearance/appearanceDefaults';
-import { contrastColor, isTransparentColor, resolveAppearanceMode, resolveWindowFrame, windowFrameSampling } from '../../../services/appearance/appearanceRuntime';
+import { contrastColor, isTransparentColor, resolveAppearanceMode, resolveWindowFrame, resolveWindowFrameMaterial, windowFrameSampling } from '../../../services/appearance/appearanceRuntime';
 import { isTauriEnv } from '../../../services/fs/core';
 import { useAppStore } from '../../../store/useAppStore';
 import type { AppearanceBackgroundImage, AppearanceTheme, AppearanceWindowFrame } from '../../../types';
@@ -155,13 +155,19 @@ function WindowFrameSamplingSwitch() {
   );
 }
 
+const frameMaterials = [
+  [undefined, '跟随界面'],
+  ['frosted', '普通磨砂'],
+  ['liquid', '液体玻璃'],
+] as const;
+
 export function WindowFrameControls({ theme, onChange }: {
   theme: AppearanceTheme;
   onChange: (patch: Partial<AppearanceWindowFrame> | undefined) => void;
 }) {
   const t = useT();
   const frame = resolveWindowFrame(theme);
-  const liquid = theme.ui.liquidGlassEnabled;
+  const liquid = resolveWindowFrameMaterial(theme) === 'liquid';
   const canSample = liquid && isTauriEnv() && typeof document !== 'undefined'
     && document.documentElement.dataset.os === 'windows' && getCurrentWindow().label === 'main';
   const [revision, setRevision] = useState(0);
@@ -183,6 +189,16 @@ export function WindowFrameControls({ theme, onChange }: {
 
   return (
     <div className="ui-stack">
+      <div className="ui-row ui-row--between">
+        <span className="ui-label">{t('外框材质')}</span>
+        <div className="ui-segmented ui-segmented--sm" role="group" aria-label={t('外框材质')}>
+          {frameMaterials.map(([material, label]) => (
+            <button key={label} type="button" aria-pressed={frame.material === material}
+              className={`ui-segmented__item ${frame.material === material ? 'is-active' : ''}`}
+              onClick={() => onChange({ material })}>{t(label)}</button>
+          ))}
+        </div>
+      </div>
       <div className="ui-row ui-row--between">
         <span className="ui-label">{t('实时预览')}</span>
         <button type="button" className="ui-btn ui-btn--ghost ui-btn--sm" disabled={!liquid && !theme.ui.windowFrame}

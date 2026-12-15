@@ -147,6 +147,46 @@ describe('appearance themes', () => {
     expect(root.dataset.liquidGlass).toBe('off');
   });
 
+  it.each([
+    { liquidGlassEnabled: false, material: undefined, expected: 'frosted' },
+    { liquidGlassEnabled: true, material: undefined, expected: 'liquid' },
+    { liquidGlassEnabled: false, material: 'liquid', expected: 'liquid' },
+    { liquidGlassEnabled: true, material: 'frosted', expected: 'frosted' },
+  ])('resolves frame material $material with UI glass $liquidGlassEnabled', ({ liquidGlassEnabled, material, expected }) => {
+    const { root } = mountThemeRoot();
+    let light = false;
+    vi.stubGlobal('window', { matchMedia: () => ({ matches: light }) });
+    try {
+      const frame = { ...(material ? { material } : {}), width: 9, refractionStrength: 42 };
+      const theme = normalizeAppearanceTheme({
+        id: 'standard-dark', mode: 'system', ui: { liquidGlassEnabled, windowFrame: frame },
+      });
+      const restored = normalizeAppearanceTheme(JSON.parse(JSON.stringify(theme)));
+      for (const systemLight of [false, true]) {
+        light = systemLight;
+        applyAppearanceTheme(restored);
+        expect(root.dataset.liquidGlass).toBe(liquidGlassEnabled ? 'on' : 'off');
+        expect(root.dataset.windowFrameMaterial).toBe(expected);
+        expect(resolveAppearanceTheme(restored).ui.windowFrame).toStrictEqual(frame);
+      }
+      const follow = normalizeAppearanceTheme({
+        ...restored, ui: { ...restored.ui, windowFrame: { ...restored.ui.windowFrame, material: undefined } },
+      });
+      expect(follow.ui.windowFrame).toStrictEqual({ width: 9, refractionStrength: 42 });
+      applyAppearanceTheme(follow);
+      expect(root.dataset.windowFrameMaterial).toBe(liquidGlassEnabled ? 'liquid' : 'frosted');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('ignores invalid frame materials without enabling refraction or losing valid settings', () => {
+    for (const material of [true, 1, 'LIQUID', 'default', null]) {
+      const theme = normalizeAppearanceTheme({ ui: { windowFrame: { material, width: 8 } } });
+      expect(theme.ui.windowFrame).toStrictEqual({ width: 8 });
+    }
+  });
+
   it('keeps only valid window frame overrides, independently of panel glass settings', () => {
     const normalize = (windowFrame: unknown) => normalizeAppearanceTheme({ ui: { windowFrame } }).ui.windowFrame;
     for (const value of [null, false, [], {}, { blur: NaN, width: Infinity, radius: null, opacity: '0.5' }]) {

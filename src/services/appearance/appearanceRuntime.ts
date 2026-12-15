@@ -58,6 +58,13 @@ export function resolveAppearanceTheme(theme: AppearanceTheme): AppearanceTheme 
   return normalized;
 }
 
+/** 跟随界面时只在显示时解析材质，避免将当前界面开关固化到外框预设。 */
+export function resolveWindowFrameMaterial(theme: AppearanceTheme): NonNullable<AppearanceWindowFrame['material']> {
+  const material = theme.ui.windowFrame?.material;
+  if (material === 'frosted' || material === 'liquid') return material;
+  return theme.ui.liquidGlassEnabled ? 'liquid' : 'frosted';
+}
+
 export function resolveWindowFrame(theme: AppearanceTheme): AppearanceWindowFrame {
   return {
     color: '#FFFFFF',
@@ -387,6 +394,8 @@ export function applyAppearanceTheme(theme: AppearanceTheme | null | undefined):
   if (previousMode !== mode) root.setAttribute('data-theme', mode);
   if (root.dataset.appearanceId !== theme.id) root.setAttribute('data-appearance-id', theme.id);
   if (root.dataset.appearanceCanvas !== resolvedTheme.canvas.kind) root.dataset.appearanceCanvas = resolvedTheme.canvas.kind;
+  const frameMaterial = resolveWindowFrameMaterial(resolvedTheme);
+  if (root.dataset.windowFrameMaterial !== frameMaterial) root.dataset.windowFrameMaterial = frameMaterial;
   applyLiquidGlassMode(root, ui.liquidGlassEnabled);
   const motion = resolvedTheme.motion.enabled ? 'enabled' : 'reduced';
   if (root.dataset.appearanceMotion !== motion) root.dataset.appearanceMotion = motion;

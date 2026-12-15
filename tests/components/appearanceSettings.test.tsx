@@ -116,6 +116,26 @@ describe('appearance settings rendering', () => {
     }
   });
 
+  it('offers a separate frame material even when the rest of the interface uses ordinary controls', () => {
+    const theme = createBuiltinAppearanceThemes()[0];
+    const render = () => renderToStaticMarkup(<WindowFrameControls theme={theme} onChange={vi.fn()} />);
+    theme.ui.liquidGlassEnabled = false;
+    expect(render()).toMatch(/<button[^>]+aria-pressed="true"[^>]*>跟随界面<\/button>/);
+    theme.ui.windowFrame = { material: 'liquid', refractionStrength: 37 };
+    const liquid = render();
+    expect(liquid).toContain('aria-label="外框材质"');
+    expect(liquid).toMatch(/<button[^>]+aria-pressed="true"[^>]*>液体玻璃<\/button>/);
+    expect(liquid).toContain('左上角 4×');
+    expect(liquid).toContain('min="0" max="140" step="1" value="37"');
+    theme.ui.liquidGlassEnabled = true;
+    theme.ui.windowFrame.material = 'frosted';
+    const frosted = render();
+    expect(frosted).toMatch(/<button[^>]+aria-pressed="true"[^>]*>普通磨砂<\/button>/);
+    expect(frosted).toContain('appearance-frame-preview__shell');
+    expect(frosted).not.toContain('折射强度');
+    expect(frosted).not.toContain('appearance-frame-lens');
+  });
+
   it('adds one refraction control and a local comparison only for Liquid Glass', () => {
     const theme = createBuiltinAppearanceThemes()[0];
     const render = () => renderToStaticMarkup(<WindowFrameControls theme={theme} onChange={vi.fn()} />);

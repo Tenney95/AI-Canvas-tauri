@@ -201,6 +201,7 @@ export const MAX_FRAME_REFRACTION = 140;
 export function normalizeWindowFrame(input: unknown): Partial<AppearanceWindowFrame> | undefined {
   if (!isRecord(input)) return undefined;
   const frame: Partial<AppearanceWindowFrame> = {};
+  if (input.material === 'frosted' || input.material === 'liquid') frame.material = input.material;
   if (typeof input.color === 'string' && /^#[\da-f]{6}$/i.test(input.color)) frame.color = input.color;
   if (input.refractionMode === 'direct' || input.refractionMode === 'refract') {
     frame.refractionMode = input.refractionMode;

@@ -281,7 +281,15 @@ export default function AppearanceSettings() {
   const updateMode = async (mode: AppearanceTheme['mode'], control?: Element | null) => {
     const resolvedMode = resolveAppearanceMode(mode);
     const base = getBuiltinAppearanceTheme(`standard-${resolvedMode}`);
-    const next = { ...base, mode, ui: { ...base.ui, liquidGlassEnabled: active.ui.liquidGlassEnabled } };
+    const next = {
+      ...base,
+      mode,
+      ui: {
+        ...base.ui,
+        liquidGlassEnabled: active.ui.liquidGlassEnabled,
+        windowFrame: active.ui.windowFrame ? { ...active.ui.windowFrame } : undefined,
+      },
+    };
     const previous = active;
     // 扫光在视图过渡内先换本窗口外观供新画面截取，持久化随后完成；失败时退回原外观。
     const swept = sweepTheme(control, resolvedMode, () => {

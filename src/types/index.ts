@@ -721,6 +721,8 @@ export interface AppearanceCanvasPanels {
 
 /** 主窗口玻璃外框。opacity 为 0–1 的不透明度，模糊、宽度与圆角以 px 为单位。 */
 export interface AppearanceWindowFrame {
+  /** 未指定时跟随界面的液体玻璃开关。 */
+  material?: 'frosted' | 'liquid';
   color: string;
   opacity: number;
   blur: number;
@@ -755,7 +757,7 @@ export interface AppearanceUiTokens {
   info: string;
   radius: number;
   shadowOpacity: number;
-  /** 仅显式开启时使用 Liquid Glass 控件与液体玻璃外框效果。 */
+  /** 控制界面组件，并作为外框未单独设置材质时的默认值。 */
   liquidGlassEnabled: boolean;
   glassOpacity: number;
   glassBlur: number;
