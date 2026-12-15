@@ -222,7 +222,7 @@ export function WindowFrameControls({ theme, onChange }: {
         <AppearanceSlider label={t('外框宽度')} value={frame.width} min={1} max={16} unit="px" onChange={(width) => onChange({ width })} />
         <AppearanceSlider label={t('外框圆角')} value={frame.radius} max={32} unit="px" onChange={(radius) => onChange({ radius })} />
       </div>
-      <p className="ui-hint">{t('在「常规」中开启外框。最大化时隐藏外框，性能模式下同时关闭模糊。')}</p>
+      <p className="ui-hint">{t('在布局预览下方开关玻璃外框。窗口最大化时隐藏外框，性能模式下同时关闭模糊。')}</p>
     </div>
   );
 }

@@ -177,7 +177,6 @@ export default function SettingsPanel() {
     await useAppStore.getState().loadConfig().catch(() => {});
   };
   const sidebarFloating = config.sidebarFloating === true; // 默认关闭
-  const configuredWindowGlassFrame = config.windowGlassFrame !== false; // 默认开启
   const performanceMode = config.performanceMode === true;
   const [performanceApplying, setPerformanceApplying] = useState(false);
   const applyPerformanceMode = async (enabled: boolean) => {
@@ -213,7 +212,6 @@ export default function SettingsPanel() {
     })();
     return () => { disposed = true; unlisten?.(); };
   }, [settingsOpen]);
-  const windowGlassFrame = configuredWindowGlassFrame && !performanceMode;
   const interactionMode = config.interactionMode ?? 'default';
   const nodeToolbarMode = config.nodeToolbarMode ?? 'icons';
   const nodeLabelVisible = config.nodeLabelVisible !== false; // 默认开启
@@ -685,50 +683,6 @@ export default function SettingsPanel() {
                         {nodeLabelVisible
                           ? t('节点上方显示类型图标与名称，双击可重命名')
                           : t('隐藏节点上方的标题栏，画布更简洁')}
-                      </div>
-                    </div>
-
-                    <div className="sidebar-pref-switch" aria-hidden="true">
-                      <span />
-                    </div>
-                  </button>
-                </div>
-
-                {/* 主窗口玻璃外框 */}
-                <div>
-                  <h3 className="text-sm font-medium text-canvas-text mb-2">{t('窗口外观')}</h3>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      updateConfig({ windowGlassFrame: !configuredWindowGlassFrame });
-                      void persist();
-                    }}
-                    disabled={performanceMode}
-                    aria-pressed={windowGlassFrame}
-                    className={`sidebar-pref-card${windowGlassFrame ? ' is-floating' : ''}`}
-                  >
-                    <div
-                      className={`sidebar-pref-window overflow-hidden${windowGlassFrame ? ' appearance-frame-mini' : ''}`}
-                      aria-hidden="true"
-                    >
-                      <div
-                        className={`absolute flex items-center gap-2 overflow-hidden border border-canvas-border bg-canvas-bg px-2 transition-[inset,border-radius] duration-200 ${
-                          windowGlassFrame ? 'appearance-frame-mini__content' : 'inset-0 rounded-[8px]'
-                        }`}
-                      >
-                        <span className="h-6 w-1.5 shrink-0 rounded-sm bg-brand/35" />
-                        <span className="h-1 flex-1 rounded-full bg-canvas-border" />
-                      </div>
-                    </div>
-
-                    <div className="sidebar-pref-text">
-                      <div className="sidebar-pref-title">{t('玻璃外框')}</div>
-                      <div className="sidebar-pref-desc">
-                        {performanceMode
-                          ? t('性能模式下已关闭玻璃外框')
-                          : windowGlassFrame
-                            ? t('在「外观」中调整玻璃外框样式')
-                            : t('内容贴合窗口边缘，不显示外框')}
                       </div>
                     </div>
 

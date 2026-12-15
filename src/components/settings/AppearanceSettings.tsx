@@ -1028,6 +1028,13 @@ export default function AppearanceSettings() {
           key={`${active.id}:${active.mode}`}
           theme={active}
           disabled={presetOperation !== null}
+          frameEnabled={config.windowGlassFrame !== false}
+          performanceMode={config.performanceMode === true}
+          onFrameChange={(windowGlassFrame) => {
+            updateConfig({ windowGlassFrame });
+            // 与其他常规配置共用保存队列，保存失败由 Store 提示。
+            void saveConfig({ silent: true }).catch(() => {});
+          }}
           renderControls={renderLayoutControls}
         />
         <details className="pt-3">

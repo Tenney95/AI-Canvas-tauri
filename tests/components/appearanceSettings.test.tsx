@@ -71,6 +71,30 @@ describe('appearance settings rendering', () => {
     expect(badge).toContain('text-[var(--brand-contrast)]');
   });
 
+  it.each([
+    { windowGlassFrame: undefined, performanceMode: false, visible: true },
+    { windowGlassFrame: true, performanceMode: false, visible: true },
+    { windowGlassFrame: false, performanceMode: false, visible: false },
+    { windowGlassFrame: true, performanceMode: true, visible: false },
+  ])('shows the frame in the layout preview with preference $windowGlassFrame and performance mode $performanceMode',
+    ({ windowGlassFrame, performanceMode, visible }) => {
+      const theme = createBuiltinAppearanceThemes()[0];
+      driver.state = {
+        config: { providers: {}, appearance: theme, windowGlassFrame, performanceMode },
+        appearanceThemes: createBuiltinAppearanceThemes(),
+      } as AppState;
+      const markup = renderToStaticMarkup(<AppearanceSettings />);
+      const toggle = markup.match(/<button[^>]*aria-label="玻璃外框"[^>]*>/g);
+      expect(toggle).toHaveLength(1);
+      expect(toggle?.[0]).toContain('role="switch"');
+      expect(toggle?.[0]).toContain(`aria-checked="${visible}"`);
+      expect(toggle?.[0].includes('disabled=')).toBe(performanceMode);
+      expect(markup.includes('appearance-layout__frame')).toBe(visible);
+      expect(markup.includes('性能模式下已关闭玻璃外框')).toBe(performanceMode);
+      expect(markup).toContain('appearance-frame-swatch');
+      expect(markup).toContain('appearance-layout__canvas');
+    });
+
   it('places the glass frame editor after the border swatch and bounds all four sliders', () => {
     const theme = createBuiltinAppearanceThemes()[0];
     driver.state = {

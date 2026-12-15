@@ -9,24 +9,51 @@
   border-radius: var(--ui-radius-lg);
   background: var(--theme-bg);
   color: var(--theme-text-secondary);
+}
+
+.appearance-layout__content {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
   container-type: inline-size;
 }
 
-/* 带纹理的底图让透明度和模糊在纯色桌面上也能分辨。 */
-.appearance-frame-swatch,
-.sidebar-pref-window.appearance-frame-mini {
+/* 外框只露出内容区之外的部分。复用主窗的材质和尺寸，底图仅由主题色绘制。 */
+.appearance-layout:has(> .appearance-layout__frame) {
+  border: 0;
+  border-radius: var(--window-glass-radius);
+  background:
+    radial-gradient(ellipse at 90% 0%, rgb(var(--tw-cyan-400) / 0.32), transparent 50%),
+    linear-gradient(125deg, var(--brand-pale), var(--theme-bg) 50%, var(--theme-border));
+}
+
+.appearance-layout > .appearance-layout__frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  cursor: var(--cursor-pointer, pointer);
+}
+
+.appearance-layout__frame + .appearance-layout__content {
+  inset: var(--window-glass-width);
+  border-radius: var(--window-glass-inner-radius);
+}
+
+.appearance-layout__frame:is(:hover, :focus-visible) + .appearance-layout__content {
+  outline: 2px solid var(--brand);
+  outline-offset: -1px;
+}
+
+.appearance-frame-swatch {
   background:
     linear-gradient(var(--window-glass-tint), var(--window-glass-tint)),
     linear-gradient(135deg, var(--brand), rgb(var(--tw-cyan-400)));
-}
-
-.sidebar-pref-window.appearance-frame-mini {
-  border-radius: calc(var(--window-glass-radius) / 2);
-}
-
-.appearance-frame-mini__content {
-  inset: calc(var(--window-glass-width) / 2);
-  border-radius: calc(var(--window-glass-inner-radius) / 2);
 }
 
 .appearance-frame-preview {

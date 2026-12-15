@@ -115,7 +115,7 @@ const help: Record<string, string> = {
   "设置与维护": "Settings and maintenance",
   "配置操作环境、桌面集成与本地存储": "Set up your workspace, desktop integrations, and local storage",
   "调整外观与操作习惯": "Customize appearance and controls",
-  "在“设置 > 常规”中切换画布背景、交互方式、玻璃外框和侧边栏显示方式；完整按键说明可在“设置 > 快捷键”中查看。": "In Settings > General, change the canvas background, interaction mode, glass frame, and sidebar display. Find the full key reference in Settings > Shortcuts.",
+  "在“设置 > 外观 > 界面布局与底色”中调整画布背景和玻璃外框。交互方式和侧边栏显示方式在“常规”中设置，完整按键说明见“快捷键”。": "Adjust the canvas background and glass frame in Settings > Appearance > Interface layout and backgrounds. Choose interaction and sidebar options in General. See Shortcuts for the full key reference.",
   "配置文件与外部应用": "Configure files and external apps",
   "“设置 > 文件与应用”可选择文件保存根目录，并配置 Photoshop、剪映专业版和 Premiere Pro。配置后，本地媒体节点的右键菜单会显示相应入口。": "In Settings > Files & apps, choose the file storage root and configure Photoshop, Jianying Pro, and Premiere Pro. Their actions then appear in local media nodes’ context menus.",
   "检查存储健康": "Check storage health",
