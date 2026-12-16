@@ -1,1 +1,1 @@
-AI Canvas v0.11.25 - 视频复刻深度模型与液体玻璃效果
+AI Canvas v0.11.26 - Windows 玻璃外框与工作流交互

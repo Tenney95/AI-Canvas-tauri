@@ -16,7 +16,7 @@
 
 AI Canvas Tauri 将文本、图像、视频、音频、逐帧动画、Markdown、分镜、360° 全景和手绘笔记组织成可连接的画布节点。你可以在同一个项目中编排生成链路、统一管理角色库、人物/场景/道具与本地素材、执行 ComfyUI 工作流、安装 JavaScript 或可信 Python 用户插件，也可以通过对话助手查询或修改画布、生成媒体、派出只读子智能体、读取授权文件并沉淀项目记忆。项目还能拆成剧集与分集，一部 AI短剧的每一集各占一张画布，角色库与素材整部剧共用。
 
-![Version](https://img.shields.io/badge/version-0.11.25-6366f1)
+![Version](https://img.shields.io/badge/version-0.11.26-6366f1)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24c8db)
 ![React](https://img.shields.io/badge/React-19-61dafb)
 ![React Flow](https://img.shields.io/badge/React_Flow-12-ff0072)
@@ -136,6 +136,7 @@ AI Canvas Tauri 将文本、图像、视频、音频、逐帧动画、Markdown�
 | 多语言界面 | 提供简体中文、English、日本語和한국어，切换界面语言时保留用户内容与编辑草稿。 |
 | 3D 导演台 | 提供轻量导演台、Blender 高级编辑与 AI 镜头预演，用于构建场景、预演镜头和输出视频。 |
 | 外观自定义 | 通过外观预设统一页面、画布、节点与连线，支持自定义主题及预设导入导出。 |
+| Windows 玻璃外框 | 在「设置 → 外观」中单独选择外框材质。桌面实时折射仅在本机处理窗口边缘附近的画面，不保存、不上传。选择「普通磨砂」可持续停用实时折射。 |
 | 视频批次与用量统计 | 批量管理视频生成任务，记录火山方舟图片/视频节点的本地用量并导出报表；用量估算不等于官方账单。 |
 
 功能以对应版本的桌面安装包为准。详细操作见[操作说明书](site/manual.html)，开发与集成资料见[文档导航](doc/文档导航.md)。
