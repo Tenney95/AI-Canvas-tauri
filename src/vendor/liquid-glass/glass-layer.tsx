@@ -177,6 +177,8 @@ export type GlassLayerProps = {
   except?: string
   /** Listen on an ancestor selector, or the actual trigger across a shadow boundary. */
   trigger?: string | HTMLElement
+  /** A pointer-transparent drag preview already positioned by its owner with left/top. */
+  dragPreview?: HTMLElement
   /** Turn the glass off and keep the host's CSS look. */
   disabled?: boolean
   /** Swell on hover and grow when pressed (default). `false` keeps the glass still under the pointer. */
@@ -277,6 +279,7 @@ export function GlassLayer({
   slack = 0,
   except,
   trigger,
+  dragPreview,
   disabled = false,
   swell = true,
   pulse,
@@ -348,8 +351,15 @@ export function GlassLayer({
     let colorT = 1
     let unpaintable = false
     let sampled = false
-    let pressed = false
-    let hovered = false
+    // A drag copy mounts after pointerdown and disappears on release. Its owner
+    // controls the drop point; the two springs measure velocity, never position it.
+    let pressed = !!dragPreview
+    let hovered = !!dragPreview
+    const travel = dragPreview && {
+      style: dragPreview.style,
+      x: { x: parseFloat(dragPreview.style.left) || 0, v: 0 },
+      y: { x: parseFloat(dragPreview.style.top) || 0, v: 0 },
+    }
     let ready = false
     const page = {
       canvas: document.createElement('canvas'),
@@ -490,6 +500,8 @@ export function GlassLayer({
         const b = stepSpring(growX, hov, SPRINGS.hoverX, dt)
         const c = stepSpring(growY, hov, SPRINGS.hoverY, dt)
         const d = stepSpring(scale, target, SPRINGS.press, dt)
+        const movingX = travel && stepSpring(travel.x, parseFloat(travel.style.left) || 0, SPRINGS.drag, dt)
+        const movingY = travel && stepSpring(travel.y, parseFloat(travel.style.top) || 0, SPRINGS.drag, dt)
         const apart = dropletRef.current === 'apart' && view.visible && !pressed
         const row = buds.length > 0
         let e = hasDroplet ? stepSpring(drop, apart ? 1 : 0, row ? (apart ? SPRINGS.budBody : SPRINGS.budIn) : apart ? SPRINGS.dropletOut : SPRINGS.dropletIn, dt) : false
@@ -511,7 +523,7 @@ export function GlassLayer({
         view.grow = scale.x
         const fading = 1 - colorT > 0.004
         colorT = fading ? colorT + (1 - colorT) * Math.min(1, dt * 14) : 1
-        return a || b || c || d || e || greeting || nodding || nodDue || bend > 0 || fading || (clear && live && view.visible)
+        return a || b || c || d || e || movingX || movingY || greeting || nodding || nodDue || bend > 0 || fading || (clear && live && view.visible)
       },
       lens: (refresh) => {
         if (refresh) {
@@ -639,6 +651,12 @@ export function GlassLayer({
         // bends what really lies behind it (not a picture of it, pulled out of shape with the host).
         const px = view.pulled?.sx ?? 1
         const py = view.pulled?.sy ?? 1
+        // Reuse the button's drift response, capped to keep the rim clear of a
+        // copy badge. Only the lens changes shape; its label stays readable.
+        const dx = travel ? Math.min(PULL.stretchMax, 8 / w, Math.abs(travel.x.v) * PULL.stretchPerDrift) : 0
+        const dy = travel ? Math.min(PULL.stretchMax, Math.abs(travel.y.v) * PULL.stretchPerDrift) : 0
+        const stretchX = travel ? (1 + dx) / Math.sqrt(1 + dy) : 1
+        const stretchY = travel ? (1 + dy) / Math.sqrt(1 + dx) : 1
         // Room for the longest a pull can make it, taken once: a canvas that changed size on
         // every frame of a pull would be painted from scratch each time.
         const most = px === 1 && py === 1 ? 0 : Math.max(w, h) <= PULL.smallUntil ? PULL.smallStretchMax : PULL.stretchMax
@@ -717,8 +735,8 @@ export function GlassLayer({
           unit,
           cx: padX + w / 2,
           cy: padTop + h / 2 - rise / 2,
-          hx: ((w / 2 - pull / 2) * k + grow * growX.x) * px + aside / 2,
-          hy: hy * py + rise / 2,
+          hx: ((w / 2 - pull / 2) * k + grow * growX.x) * px * stretchX + aside / 2,
+          hy: hy * py * stretchY + rise / 2,
           radius,
           corners: each,
           bodyX: (-pull / 2) * k * px + (sideways * aside) / 2,
@@ -1054,6 +1072,9 @@ export function GlassLayer({
     io.observe(host)
     const ro = new ResizeObserver(dirty)
     ro.observe(host)
+    // Wake only on a position change. The engine sleeps again once the springs settle.
+    const movement = dragPreview && new MutationObserver(() => engine.wake())
+    if (dragPreview) movement?.observe(dragPreview, { attributeFilter: ['style'] })
     // The host's owner resized it by hand and says so (see the top of this file).
     const onMeasure = (e: Event) => {
       if ((e as CustomEvent<{ stale?: boolean }>).detail?.stale) page.stale = true
@@ -1096,6 +1117,7 @@ export function GlassLayer({
       ctx.clearRect(0, 0, canvas.width, canvas.height)
       io.disconnect()
       ro.disconnect()
+      movement?.disconnect()
       host.removeEventListener('glass-measure', onMeasure)
       release?.abort()
       mo.disconnect()
@@ -1115,7 +1137,7 @@ export function GlassLayer({
       pulseRef.current = null
       nodRef.current = null
     }
-  }, [material, backdrop, live, roomX, roomY, fixedWidth, except, trigger, disabled, swell, pull])
+  }, [material, backdrop, live, roomX, roomY, fixedWidth, except, trigger, dragPreview, disabled, swell, pull])
 
   return (
     <>

@@ -475,6 +475,26 @@ html body :is(.ui-reference-chip, .prompt-chip):not(.prompt-chip-wf:focus-within
   &:focus-visible { outline: 2px solid var(--lg-focus); outline-offset: 1px; }
 }
 
+/* Keep the copy indicator outside the moving rim, even on long references. */
+.prompt-chip-drag-preview:has(> .prompt-chip:not(.prompt-chip-wf)) {
+  display: flex;
+  align-items: center;
+  width: max-content;
+  opacity: 1;
+  /* Hand the whole rim to the clear lens on its first frame, without fading the old fill. */
+  & > .prompt-chip { transition: none; }
+  & > .prompt-chip > .ui-liquid-layer { inset: -1px; }
+  & > .prompt-chip:has(> .ui-liquid-layer[data-glass-ready])::before { content: none; }
+  &.is-copy::after {
+    margin-inline-start: 13px;
+    border-radius: var(--lg-pill);
+    border-color: var(--lg-edge);
+    background: var(--lg-clear);
+    box-shadow: var(--glass-bevel-inset), var(--lg-shadow);
+    line-height: 18px;
+  }
+}
+
 /* GlassButton: a tinted body for actions, quiet icon/ghost actions until hover. */
 html body :is(.ui-btn, .ui-icon-btn, .ui-close-btn, .ui-btn-group, .ui-dropdown > button,
   .ui-ai-input__icon-btn, .ui-ai-input__submit, .ui-model-pill, .prompt-btn, .ftb-btn,

@@ -33,6 +33,7 @@ const WORKBENCH_HEADER = '#script-workbench-page header[data-tauri-drag-region]'
 const WORKBENCH_TOGGLES = `${WORKBENCH_HEADER} > [role="group"] > .ui-icon-btn`;
 const WORKBENCH_ACTIONS = `${WORKBENCH_HEADER} > .ui-btn, ${WORKBENCH_TOGGLES}`;
 const REFERENCE = 'span:is(.ui-reference-chip, .prompt-chip):not(.prompt-chip-wf)';
+const DRAG_REFERENCE = `.prompt-chip-drag-preview > ${REFERENCE}`;
 const PRIORITY = `${METAL}, [data-liquid-select], ${TRACK_ITEM}, .ui-btn-group, .settings-mode-btn`;
 const CONTROLS = `${SHEETS}, ${PANELS}, ${PRIORITY}, ${WORKBENCH_ACTIONS}, .ui-btn, .settings-save-btn, ${REFERENCE}`;
 const STATIC = [
@@ -91,9 +92,9 @@ const SHEET_OPTICS: GlassOptics = {
 const TOAST_SLACK = { x: 96, y: 240, fixedWidth: true };
 const PANEL_EXCEPT = '[data-liquid-surface], [data-glass-popup], [data-glass-skip], .modal-overlay-backdrop, .appearance-modal-backdrop, .preset-modal-overlay, [contenteditable], input, textarea';
 const CONTROL_EXCEPT = '[data-liquid-surface], [contenteditable], input, textarea, canvas, video';
-type Kind = 'dialog' | 'toast' | 'panel' | 'menu' | 'metal' | 'segment' | 'group' | 'tinted' | 'reference' | 'clear';
+type Kind = 'dialog' | 'toast' | 'panel' | 'menu' | 'metal' | 'segment' | 'group' | 'tinted' | 'reference' | 'dragReference' | 'clear';
 function kindOf(host: HTMLElement): Kind {
-  if (host.matches(REFERENCE)) return 'reference';
+  if (host.matches(REFERENCE)) return host.matches(DRAG_REFERENCE) ? 'dragReference' : 'reference';
   if (host.matches(DIALOGS)) return 'dialog';
   if (host.matches(TOASTS)) return 'toast';
   if (host.matches(CTX_MENUS)) return 'menu';
@@ -113,6 +114,11 @@ const MATERIALS = {
   group: { optics: CLEAR_OPTICS, swell: false, pull: false },
   tinted: { material: 'tinted' as const, optics: CONTROL_OPTICS },
   reference: { material: 'tinted', optics: CONTROL_OPTICS, pull: false },
+  // Like a pressed slider, let the backdrop through. Never refract the floating copy or its caret.
+  dragReference: {
+    material: 'clear', tint: 0, optics: LENS_OPTICS, pull: false,
+    except: `${CONTROL_EXCEPT}, .prompt-chip-drag-preview, .prompt-chip-drop-caret`,
+  },
   clear: { optics: CLEAR_OPTICS },
 } satisfies Record<Kind, GlassLayerProps>;
 /** A panel with the user's own picture keeps it: clear glass cannot show its own background. */
@@ -383,7 +389,9 @@ function observeControls(update: (next: Surface[]) => void) {
     const candidates = [...visible].filter(host => {
       // The canvas stays mounted behind the workbench. IntersectionObserver still reports its boxes.
       if (!host.isConnected || host.matches(STATIC)
-        || host.closest('[data-glass-skip], .app-canvas-viewport[aria-hidden="true"], .prompt-chip-drag-preview')) return false;
+        || host.closest('[data-glass-skip], .app-canvas-viewport[aria-hidden="true"]')) return false;
+      // Only the dragged chip itself, never references inside a cloned workflow field.
+      if (host.closest('.prompt-chip-drag-preview')) return host.matches(DRAG_REFERENCE);
       if (host.closest('[contenteditable="true"]')) {
         if (!host.matches(REFERENCE) || host.contentEditable !== 'false') return false;
         editing.add(host);
@@ -401,7 +409,8 @@ function observeControls(update: (next: Surface[]) => void) {
       return !host.matches(':empty') && host.offsetWidth > 0 && host.offsetHeight > 0;
     });
     // Keep the workbench header together ahead of individual controls, below open menus and overlays.
-    const rank = (host: HTMLElement) => host.matches(SHEETS) ? 5 : host.matches(`${BARS}, ${CTX_MENUS}`) ? 4 : host.matches(NODE_BAR) ? 3
+    const rank = (host: HTMLElement) => host.matches(DRAG_REFERENCE) ? 6 : host.matches(SHEETS) ? 5
+      : host.matches(`${BARS}, ${CTX_MENUS}`) ? 4 : host.matches(NODE_BAR) ? 3
       : host.matches('[data-liquid-select][aria-expanded="true"]') ? 2
       : host === hoveredChip || host.matches(WORKBENCH_ACTIONS) ? 1.5
       : host.matches(PRIORITY) ? 1 : editing.has(host) ? 0.5 : host.matches(REFERENCE) ? -1 : 0;
@@ -432,6 +441,7 @@ function observeControls(update: (next: Surface[]) => void) {
       } else {
         // React may replace a text-only button's children when its label changes.
         const kind = kindOf(host);
+        // The disposable drag copy is outside the editor. Its layer can expose readiness to CSS.
         const container = kind === 'reference' ? referenceRoot(host) : host;
         if (current?.layer) {
           if (current.layer.parentNode !== container) container.append(current.layer);
@@ -498,6 +508,11 @@ function observeControls(update: (next: Surface[]) => void) {
   function track(host: HTMLElement) {
     if (tracked.has(host)) return;
     tracked.add(host);
+    // The fixed preview is already under the pointer. Don't wait for an intersection round trip.
+    if (host.matches(DRAG_REFERENCE)) {
+      visible.add(host);
+      schedule();
+    }
     viewport.observe(host);
   }
   function untrack(host: HTMLElement) {
@@ -709,7 +724,11 @@ function GlassSurfaces() {
         }
         const material = kind === 'tinted' && host.matches(WORKBENCH_TOGGLES) ? ACTIVE_TOGGLE_GLASS : MATERIALS[kind];
         return createPortal(
-          <GlassLayer trigger={kind === 'reference' ? host : '[data-liquid-surface]'} except={CONTROL_EXCEPT} restHeight={rest} {...material} />,
+          <GlassLayer
+            trigger={kind === 'reference' ? host : '[data-liquid-surface]'}
+            dragPreview={kind === 'dragReference' ? host.parentElement ?? undefined : undefined}
+            except={CONTROL_EXCEPT} restHeight={rest} {...material}
+          />,
           layer, id,
         );
       })}
