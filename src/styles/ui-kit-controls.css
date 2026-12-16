@@ -902,7 +902,7 @@
   :where(html:not([data-appearance-motion='reduced'])) .ui-stepper__btn--down:active:not(:disabled) > svg {
     transform: translateY(0.75px);
   }
-  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced'])) .ui-select--custom .ui-select__trigger:active:not(:disabled):not([data-glass-ready]) {
+  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced']), html:not([data-appearance-motion='reduced']) .canvas-drawing-root .react-flow__node) .ui-select--custom .ui-select__trigger:active:not(:disabled):not([data-glass-ready]) {
     transform: scale(0.99);
   }
 }

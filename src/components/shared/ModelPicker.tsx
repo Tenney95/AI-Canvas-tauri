@@ -86,7 +86,7 @@ interface ModelMenuPortalProps {
  * immediately, releasing focus, outside listeners and workflow probes. */
 function ModelMenuSurface({ id, anchor, position, panelRef, children, onBlur }: Omit<ModelMenuPortalProps, 'open'>) {
   const [present, remove] = usePresence();
-  const glass = useLiquidGlassEnabled();
+  const glass = useLiquidGlassEnabled(anchor);
   // Keep the same anchor for the return trip, even after the caller has closed the menu.
   useLayoutEffect(() => {
     const panel = panelRef.current;
@@ -136,6 +136,7 @@ function ModelMenuSurface({ id, anchor, position, panelRef, children, onBlur }: 
   return createPortal(
     <div id={id} ref={panelRef} className="ui-model-menu__surface nowheel nodrag nopan"
       data-ui-select-portal={present ? '' : undefined}
+      data-plain-menu={glass ? undefined : ''}
       data-liquid-menu={glass ? '' : undefined}
       data-glass-grouped={glass ? '' : undefined}
       data-glass-skip={glass ? '' : undefined}

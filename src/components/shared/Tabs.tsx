@@ -28,8 +28,8 @@ export default function Tabs<T extends string>({
   items, value, onChange, size = 'md', className = '', 'aria-label': ariaLabel,
 }: TabsProps<T>) {
   const reduceMotion = useReducedMotion();
-  const glass = useLiquidGlassEnabled();
   const listRef = useRef<HTMLDivElement | null>(null);
+  const glass = useLiquidGlassEnabled(listRef);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const revealRef = useRef<(() => void) | null>(null);
   const itemKeys = JSON.stringify(items.map((item) => item.value));

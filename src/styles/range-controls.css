@@ -50,19 +50,19 @@ html body input[type='range']:not([data-native-range])::-webkit-slider-thumb {
 }
 
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced'])) body input[type='range']:not([data-native-range]):hover:not(:disabled)::-webkit-slider-thumb {
+  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced']), html:not([data-appearance-motion='reduced']) .canvas-drawing-root .react-flow__node) input[type='range']:not([data-native-range]):hover:not(:disabled)::-webkit-slider-thumb {
     transform: scale(1.08);
   }
-  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced'])) body input[type='range']:not([data-native-range]):hover:not(:disabled)::-moz-range-thumb {
+  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced']), html:not([data-appearance-motion='reduced']) .canvas-drawing-root .react-flow__node) input[type='range']:not([data-native-range]):hover:not(:disabled)::-moz-range-thumb {
     transform: scale(1.08);
   }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced'])) body input[type='range']:not([data-native-range]):active:not(:disabled)::-webkit-slider-thumb {
+  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced']), html:not([data-appearance-motion='reduced']) .canvas-drawing-root .react-flow__node) input[type='range']:not([data-native-range]):active:not(:disabled)::-webkit-slider-thumb {
     transform: scale(1.16);
   }
-  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced'])) body input[type='range']:not([data-native-range]):active:not(:disabled)::-moz-range-thumb {
+  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced']), html:not([data-appearance-motion='reduced']) .canvas-drawing-root .react-flow__node) input[type='range']:not([data-native-range]):active:not(:disabled)::-moz-range-thumb {
     transform: scale(1.16);
   }
 }

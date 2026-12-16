@@ -31,7 +31,7 @@
     transform var(--transition-base);
 }
 @media (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced'])) .model-selector-trigger:not(.prompt-btn):active:not(:disabled):not([data-glass-ready]) {
+  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced']), html:not([data-appearance-motion='reduced']) .canvas-drawing-root .react-flow__node) .model-selector-trigger:not(.prompt-btn):active:not(:disabled):not([data-glass-ready]) {
     transform: scale(0.99);
   }
 }
@@ -104,7 +104,7 @@
   padding: 0 4px 0 6px;
 }
 @media (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced'])) .model-selector--pill > .model-selector-trigger.prompt-btn:active:not(:disabled):not([data-glass-ready]) {
+  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced']), html:not([data-appearance-motion='reduced']) .canvas-drawing-root .react-flow__node) .model-selector--pill > .model-selector-trigger.prompt-btn:active:not(:disabled):not([data-glass-ready]) {
     transform: scale(0.97);
   }
 }

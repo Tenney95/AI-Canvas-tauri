@@ -346,7 +346,7 @@ export default function NumberStepper({
           onChange={(e) => updateDraftText(e.target.value)}
           onKeyDown={handleKeyDown}
         />
-        {!disabled && <GlassInputCounter text={formattedValue} editing={draftText !== null} />}
+        {!disabled && <GlassInputCounter inputRef={inputRef} text={formattedValue} editing={draftText !== null} />}
       </div>
 
       {/* 步进微调双向按钮盒 */}

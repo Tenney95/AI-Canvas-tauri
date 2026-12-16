@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { PLAIN_GLASS_SCOPE } from '../../services/appearance/liquidGlassMode';
 import { getGlassEngine } from '../../vendor/liquid-glass/engine';
 import { drawTrack, roundRect, scaleOptics } from '../../vendor/liquid-glass/controls/draw';
 import { PRESS, pressedLens, saturate, sliderOptics, stepSpring, type Spring } from '../../vendor/liquid-glass/controls/physics';
@@ -815,7 +816,7 @@ function observePhysicsControls(update: (next: MountedControl[]) => void) {
   });
 
   function observeTarget(host: HTMLElement) {
-    if (tracked.has(host)) return;
+    if (tracked.has(host) || host.closest(PLAIN_GLASS_SCOPE)) return;
     tracked.add(host);
     const visual = host instanceof HTMLInputElement
       && (host.classList.contains('ui-checkbox') || host.classList.contains('ui-radio'))

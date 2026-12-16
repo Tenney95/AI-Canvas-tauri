@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { PLAIN_GLASS_SCOPE } from '../../services/appearance/liquidGlassMode';
 import { isTauriAssetUrl } from '../../utils/mediaUrl';
 import { setGlassStandIn } from '../../vendor/liquid-glass/dom-snapshot';
 import { getGlassEngine } from '../../vendor/liquid-glass/engine';
@@ -16,11 +17,7 @@ const METAL = '[data-liquid-metal]:not(.ui-model-pill__avatar > *), .ui-ai-input
 // glass. Their own controls stay CSS-only, so glass never stacks on glass.
 const BARS = '.app-header, .footer-toolbar, .sidebar-floating, .canvas-drawing-toolbar';
 const CTX_MENUS = '.canvas-ctx-menu';
-// A node's toolbar shows on hover or selection. Only the first few get glass: a box selection
-// of fifty nodes keeps the rest of its toolbars in CSS.
-const NODE_BAR = '.node-floating-toolbar';
-const MAX_NODE_BARS = 3;
-const PANELS = `${BARS}, ${CTX_MENUS}, ${NODE_BAR}`;
+const PANELS = `${BARS}, ${CTX_MENUS}`;
 // Modals and toasts wear the kit's GlassDialog / GlassToast frosted surface.
 // Following upstream GlassDialog, controls inside modals stay crisp CSS capsules instead of
 // stacking WebGL glass on top of WebGL glass (only segmented/tab track lenses stay active).
@@ -126,8 +123,7 @@ const MATERIALS = {
 const hasPicture = (host: HTMLElement) => getComputedStyle(host).getPropertyValue('--canvas-panel-image').includes('url(');
 /** A scrolling menu or toolbar would carry the glass away with its content. */
 const scrolls = (host: HTMLElement) => host.scrollHeight > host.clientHeight + 1 || host.scrollWidth > host.clientWidth + 1;
-const canHoldPanel = (host: HTMLElement) => host.offsetWidth > 0 && host.offsetHeight > 0 && !hasPicture(host) && !scrolls(host)
-  && (!host.matches(NODE_BAR) || getComputedStyle(host).visibility === 'visible');
+const canHoldPanel = (host: HTMLElement) => host.offsetWidth > 0 && host.offsetHeight > 0 && !hasPicture(host) && !scrolls(host);
 const canHoldSheet = (host: HTMLElement) => host.offsetWidth > 0 && host.offsetHeight > 0
   && (!host.matches(DIALOGS) || !hasPicture(host));
 
@@ -370,15 +366,11 @@ function observeControls(update: (next: Surface[]) => void) {
     });
   };
   const canvas = watchCanvas(canvasTargets, () => schedule());
-  // Node toolbars show under CSS :hover: a pointer that enters another node re-checks them.
-  let hoveredNode: Element | null = null;
   let hoveredControl: HTMLElement | null = null;
   const onPointerOver = (event: PointerEvent) => {
     const target = event.target instanceof Element ? event.target : null;
     const control = target?.closest<HTMLElement>(`${REFERENCE}, ${WORKFLOW_SELECT}`) ?? null;
-    const node = target?.closest('.react-flow__node') ?? null;
-    if (node === hoveredNode && control === hoveredControl) return;
-    hoveredNode = node;
+    if (control === hoveredControl) return;
     hoveredControl = control;
     schedule();
   };
@@ -428,17 +420,15 @@ function observeControls(update: (next: Surface[]) => void) {
         if (host.getAttribute('aria-expanded') === 'true' || active.get(host)?.panel?.isConnected) return 7;
         return host === hoveredControl || host === document.activeElement ? 6 : 5;
       }
-      return host.matches(`${BARS}, ${CTX_MENUS}`) ? 4 : host.matches(NODE_BAR) ? 3
+      return host.matches(PANELS) ? 4
         : host.matches('[data-liquid-select][aria-expanded="true"]') ? 2
         : host === hoveredControl || host.matches(WORKBENCH_ACTIONS) ? 1.5
         : host.matches(PRIORITY) ? 1 : editing.has(host) ? 0.5 : host.matches(REFERENCE) ? -1 : 0;
     };
     const ranked = candidates.map(host => ({ host, priority: rank(host) }));
     ranked.sort((a, b) => b.priority - a.priority);
-    let nodeBars = 0;
     const selected = new Set<HTMLElement>();
     for (const { host } of ranked) {
-      if (host.matches(NODE_BAR) && ++nodeBars > MAX_NODE_BARS) continue;
       selected.add(host);
       if (selected.size === MAX_SURFACES) break;
     }
@@ -530,7 +520,7 @@ function observeControls(update: (next: Surface[]) => void) {
     schedule();
   });
   function track(host: HTMLElement) {
-    if (tracked.has(host)) return;
+    if (tracked.has(host) || host.closest(PLAIN_GLASS_SCOPE)) return;
     tracked.add(host);
     // The fixed preview is already under the pointer. Don't wait for an intersection round trip.
     if (host.matches(DRAG_REFERENCE)) {
@@ -598,7 +588,7 @@ function observeControls(update: (next: Surface[]) => void) {
  * blur and darkness without mutating React's own Text nodes.
  */
 const SWAP_HOST = 'button.ui-btn, button[data-liquid-select], .sg-demo > button.rounded-b-lg';
-const SWAP_IGNORE = '[data-liquid-counter], [data-glass-swap], [data-glass-skip], input, textarea, code, pre, svg';
+const SWAP_IGNORE = `${PLAIN_GLASS_SCOPE}, [data-liquid-counter], [data-glass-swap], [data-glass-skip], input, textarea, code, pre, svg`;
 
 function observeTextSwaps() {
   const seen = new WeakMap<HTMLElement, string>();
@@ -664,6 +654,7 @@ function observeTextSwaps() {
   const seed = (root: Element) => {
     const hosts = root.matches(SWAP_HOST) ? [root] : [...root.querySelectorAll(SWAP_HOST)];
     for (const host of hosts) {
+      if (host.closest(PLAIN_GLASS_SCOPE)) continue;
       const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
       let node = walker.nextNode();
       while (node) {

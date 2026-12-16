@@ -124,7 +124,6 @@ export default function Select<T extends string = string>({
   'data-tooltip': tooltip,
 }: SelectProps<T>) {
   const t = useT();
-  const glass = useLiquidGlassEnabled();
   const placeholder = customPlaceholder ?? t('请选择');
   const [open, setOpen] = useState(false);
   const [invalid, setInvalid] = useState(false);
@@ -137,6 +136,7 @@ export default function Select<T extends string = string>({
   const customEditing = !!customInput;
   const menuId = useId();
   const wrapRef = useRef<HTMLDivElement>(null);
+  const glass = useLiquidGlassEnabled(wrapRef);
   const menuRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const resolvedOptions = options ?? readOptions(children) as SelectOptions<T>;
@@ -376,6 +376,7 @@ export default function Select<T extends string = string>({
       id={menuId}
       aria-label={ariaLabel}
       ref={menuRef}
+      data-plain-menu={glass ? undefined : ''}
       data-liquid-menu={glass ? '' : undefined}
       data-glass-skip={glass ? '' : undefined}
       data-open={glass && expanded ? '' : undefined}

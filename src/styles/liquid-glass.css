@@ -1,5 +1,8 @@
 /* Mounted by RootView only while Liquid Glass is on. Keep all host metrics intact. */
-:root {
+/* 与 PLAIN_GLASS_SCOPE 同步。节点菜单跟随触发器，独立浮层按自身位置匹配。
+   作用域内显式引用根元素，html:where(:scope) 保留原 html 选择器的权重。 */
+@scope (:root) to (.canvas-drawing-root .react-flow__node, [data-plain-menu]) {
+:scope {
   --lg-pill: 9999px;
   --lg-menu-radius: 20px;
   --lg-menu-inset: 6px;
@@ -18,7 +21,7 @@
   --lg-float: 0 8px 24px color-mix(in srgb, var(--black-alpha-30) 50%, transparent);
   --lg-blur: blur(14px) saturate(1.2);
 }
-:root[data-theme='light'] {
+:scope[data-theme='light'] {
   --lg-clear: var(--theme-surface);
   --lg-chip-glint: color-mix(in srgb, var(--theme-surface) 82%, transparent);
   --lg-track: var(--white-alpha-08);
@@ -35,7 +38,7 @@
   border-color: transparent;
   border-radius: var(--ui-radius-xl);
 }
-[data-theme='light'] .sg-window .sg-demo {
+:where(:scope)[data-theme='light'] .sg-window .sg-demo {
   --lg-stage: var(--theme-surface);
   --lg-grid: color-mix(in srgb, var(--theme-text) 12%, transparent);
 }
@@ -77,21 +80,21 @@
 }
 .ui-liquid-layer > canvas { max-height: none; }
 /* Clear glass draws the whole body: the host's own fill and edge would only show at its corners. */
-html body [data-liquid-surface]:not(.app-header, .footer-toolbar, .sidebar-floating, .canvas-drawing-toolbar, .canvas-ctx-menu, .node-floating-toolbar, .ui-dialog-surface, .app-toast, .assets-toast):has(> .ui-liquid-layer[data-glass-ready][data-glass-tone]) {
+html:where(:scope) body [data-liquid-surface]:not(.app-header, .footer-toolbar, .sidebar-floating, .canvas-drawing-toolbar, .canvas-ctx-menu, .ui-dialog-surface, .app-toast, .assets-toast):has(> .ui-liquid-layer[data-glass-ready][data-glass-tone]) {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
 }
 
-/* Floating bars, node toolbars and context menus over the canvas: GlassCard's frosted glass in the
+/* Floating bars and context menus over the canvas: GlassCard's frosted glass in the
    panel's own colour. The CSS veil, edge highlight and backdrop blur step aside once it draws;
    the floating shadow stays. */
-:is(.app-header, .footer-toolbar, .sidebar-floating, .canvas-drawing-toolbar, .canvas-ctx-menu, .node-floating-toolbar)[data-liquid-surface] > .ui-liquid-layer {
+:is(.app-header, .footer-toolbar, .sidebar-floating, .canvas-drawing-toolbar, .canvas-ctx-menu)[data-liquid-surface] > .ui-liquid-layer {
   --glass-tint: var(--canvas-panel-bg, var(--theme-surface));
   /* The glass lies inside the bar. A scrolling toolbar must not scroll to its canvas margin. */
   overflow: hidden;
 }
-html body :is(.app-header, .footer-toolbar, .sidebar-floating, .canvas-drawing-toolbar, .canvas-ctx-menu, .node-floating-toolbar)[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) {
+html:where(:scope) body :is(.app-header, .footer-toolbar, .sidebar-floating, .canvas-drawing-toolbar, .canvas-ctx-menu)[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) {
   background: transparent;
   border-color: transparent;
   -webkit-backdrop-filter: none;
@@ -99,7 +102,7 @@ html body :is(.app-header, .footer-toolbar, .sidebar-floating, .canvas-drawing-t
   &::before, &::after { opacity: 0; }
 }
 /* Frosted glass carries colour and imagery behind it: lift muted ink/icons to crisp glass legibility. */
-html body .canvas-ctx-menu[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) {
+html:where(:scope) body .canvas-ctx-menu[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) {
   .menu-row:not(.menu-row-danger, :hover, .highlight) {
     color: color-mix(in srgb, var(--theme-text) 92%, transparent);
   }
@@ -110,7 +113,7 @@ html body .canvas-ctx-menu[data-liquid-surface]:has(> .ui-liquid-layer[data-glas
     background: color-mix(in srgb, var(--theme-text) 12%, transparent);
   }
 }
-html body .sidebar-floating[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) {
+html:where(:scope) body .sidebar-floating[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) {
   .sidebar-btn-v3:not(.add-btn-v3, :hover, .active),
   .user-gear-plain:not(:hover) {
     color: color-mix(in srgb, var(--theme-text) 80%, transparent);
@@ -125,18 +128,18 @@ html body .sidebar-floating[data-liquid-surface]:has(> .ui-liquid-layer[data-gla
 
 /* Modals and toasts: upstream GlassDialog / GlassToast frosted surface (10.25 px blur, radial
    rim bend, 30% page dim skipped by the glass snapshot, and concentric inner cards/capsules). */
-html body .modal-overlay-backdrop {
+html:where(:scope) body .modal-overlay-backdrop {
   background: var(--black-alpha-30);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-html body [role='dialog'].ui-dialog-surface {
+html:where(:scope) body [role='dialog'].ui-dialog-surface {
   border-radius: 28px;
 }
 :is([role='dialog'].ui-dialog-surface, .app-toast, .assets-toast)[data-liquid-surface] > .ui-liquid-layer {
   overflow: hidden;
 }
-html body [role='dialog'].ui-dialog-surface[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) {
+html:where(:scope) body [role='dialog'].ui-dialog-surface[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) {
   background: transparent;
   border-color: transparent;
   -webkit-backdrop-filter: none;
@@ -146,14 +149,14 @@ html body [role='dialog'].ui-dialog-surface[data-liquid-surface]:has(> .ui-liqui
     0 4px 16px color-mix(in srgb, var(--black-alpha-30) 40%, transparent);
   &::before, &::after { opacity: 0; }
 }
-html[data-theme='light'] body [role='dialog'].ui-dialog-surface[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) {
+html:where(:scope)[data-theme='light'] body [role='dialog'].ui-dialog-surface[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) {
   box-shadow:
     0 28px 70px color-mix(in srgb, var(--black-alpha-30) 56%, transparent),
     0 4px 16px color-mix(in srgb, var(--black-alpha-30) 24%, transparent);
 }
 /* Harmonized translucent dialog chrome: hairline dividers, concentric 16 px inner cards, and
    Apple GlassDialog quiet / solid / destructive capsule controls (no double WebGL glass). */
-html body [role='dialog'].ui-dialog-surface {
+html:where(:scope) body [role='dialog'].ui-dialog-surface {
   > .ui-card__header,
   > .ui-card__footer {
     padding-inline: 20px;
@@ -224,7 +227,7 @@ html body [role='dialog'].ui-dialog-surface {
     border-color: color-mix(in srgb, var(--theme-text) 18%, transparent);
   }
 }
-html[data-theme='light'] body [role='dialog'].ui-dialog-surface {
+html:where(:scope)[data-theme='light'] body [role='dialog'].ui-dialog-surface {
   :is(.ui-card, .settings-section-card, .settings-sub-card, .settings-content .bg-canvas-card) {
     background-color: color-mix(in srgb, var(--theme-surface) 78%, transparent);
     border-color: color-mix(in srgb, var(--theme-text) 7%, transparent);
@@ -240,11 +243,11 @@ html[data-theme='light'] body [role='dialog'].ui-dialog-surface {
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-appearance-motion='reduced'])) [role='dialog'].ui-dialog-surface :is(.ui-btn, .settings-save-btn, .provider-secondary-btn):active:not(:disabled) {
+  :where(:scope:not([data-appearance-motion='reduced'])) [role='dialog'].ui-dialog-surface :is(.ui-btn, .settings-save-btn, .provider-secondary-btn):active:not(:disabled) {
     transform: scale(0.97);
   }
 }
-html body .settings-modal-shell {
+html:where(:scope) body .settings-modal-shell {
   .settings-modal-header {
     padding: 14px 18px 14px 22px;
     border-bottom-color: color-mix(in srgb, var(--theme-text) 8%, transparent);
@@ -276,22 +279,22 @@ html body .settings-modal-shell {
     background-color: transparent;
   }
 }
-html body .settings-modal-shell[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) .settings-modal-header {
+html:where(:scope) body .settings-modal-shell[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) .settings-modal-header {
   background: transparent;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-html[data-theme='light'] body .settings-modal-shell .settings-sidebar-btn--active {
+html:where(:scope)[data-theme='light'] body .settings-modal-shell .settings-sidebar-btn--active {
   background-color: color-mix(in srgb, var(--theme-surface) 86%, transparent);
   color: var(--brand-light);
   box-shadow:
     0 1px 3px color-mix(in srgb, var(--black-alpha-30) 20%, transparent),
     inset 0 0 0 1px color-mix(in srgb, var(--theme-text) 6%, transparent);
 }
-html body :is(.app-toast, .assets-toast)[data-liquid-surface] {
+html:where(:scope) body :is(.app-toast, .assets-toast)[data-liquid-surface] {
   border-radius: 22px;
 }
-html body :is(.app-toast, .assets-toast)[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) {
+html:where(:scope) body :is(.app-toast, .assets-toast)[data-liquid-surface]:has(> .ui-liquid-layer[data-glass-ready]) {
   background: transparent;
   border-color: transparent;
   -webkit-backdrop-filter: none;
@@ -300,11 +303,11 @@ html body :is(.app-toast, .assets-toast)[data-liquid-surface]:has(> .ui-liquid-l
 }
 
 /* GlassSelect. The content is a fixed portal by default, absolute for inline menus. */
-html .ui-select--custom,
-html .ui-select--custom .ui-select__trigger {
+html:where(:scope) .ui-select--custom,
+html:where(:scope) .ui-select--custom .ui-select__trigger {
   border-radius: var(--lg-pill);
 }
-html .ui-select--custom .ui-select__trigger {
+html:where(:scope) .ui-select--custom .ui-select__trigger {
   position: relative;
   isolation: isolate;
   color: var(--lg-ink);
@@ -313,42 +316,42 @@ html .ui-select--custom .ui-select__trigger {
   transition: color var(--transition-base);
 }
 /* Give pill-shaped triggers symmetrical breathing room away from the curved ends. */
-html body .ui-select--custom .ui-select__trigger:not(.ui-model-picker__trigger) {
+html:where(:scope) body .ui-select--custom .ui-select__trigger:not(.ui-model-picker__trigger) {
   padding-inline-start: 14px;
 }
-html body .ui-select--custom.ui-select--sm .ui-select__trigger:not(.ui-model-picker__trigger) {
+html:where(:scope) body .ui-select--custom.ui-select--sm .ui-select__trigger:not(.ui-model-picker__trigger) {
   padding-inline-start: 11px;
 }
-html body .ui-select--custom .ui-select__trigger.ui-model-picker__trigger {
+html:where(:scope) body .ui-select--custom .ui-select__trigger.ui-model-picker__trigger {
   padding-inline: 12px 10px;
 }
-html body .model-selector--pill > .model-selector-trigger.prompt-btn {
+html:where(:scope) body .model-selector--pill > .model-selector-trigger.prompt-btn {
   justify-content: flex-start;
   padding-inline: 10px 4px;
 }
-html .ui-select--custom .ui-select__trigger:not([data-glass-ready]) {
+html:where(:scope) .ui-select--custom .ui-select__trigger:not([data-glass-ready]) {
   border-color: var(--lg-edge);
   background: var(--lg-clear);
   box-shadow: none;
 }
 /* Match the rim while a workflow select waits for a lens or exceeds the surface budget.
    Leave background-color to the popup engine's fill probe. */
-html .wf-panel .ui-select__trigger[data-liquid-select]:not([data-glass-ready]) {
+html:where(:scope) .wf-panel .ui-select__trigger[data-liquid-select]:not([data-glass-ready]) {
   background-image: linear-gradient(to bottom, var(--lg-edge), transparent 55%, var(--lg-chip-glint));
   box-shadow: var(--glass-bevel-inset), inset 0 0 4px var(--white-alpha-15), var(--lg-shadow);
 }
-html body .ui-select--custom .ui-select__trigger[data-glass-ready] {
+html:where(:scope) body .ui-select--custom .ui-select__trigger[data-glass-ready] {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
   backdrop-filter: none;
 }
-html .ui-select--custom .ui-select__trigger[aria-expanded='true'] { outline: none; }
-html .ui-select--custom .ui-select__trigger:focus-visible:not([aria-expanded='true']) {
+html:where(:scope) .ui-select--custom .ui-select__trigger[aria-expanded='true'] { outline: none; }
+html:where(:scope) .ui-select--custom .ui-select__trigger:focus-visible:not([aria-expanded='true']) {
   outline: 2px solid var(--lg-focus);
   outline-offset: 2px;
 }
-html .ui-select--custom .ui-select__trigger[aria-invalid='true'] {
+html:where(:scope) .ui-select--custom .ui-select__trigger[aria-invalid='true'] {
   outline: 2px solid var(--danger);
   outline-offset: 2px;
 }
@@ -433,7 +436,7 @@ html .ui-select--custom .ui-select__trigger[aria-invalid='true'] {
 
 /* The tinted button shader reads a solid CSS fill. Keep static highlights beneath
    the canvas, so the fallback also works when no lens has been allocated. */
-html body :is(.ui-reference-chip, .prompt-chip):not(.prompt-chip-wf:focus-within) {
+html:where(:scope) body :is(.ui-reference-chip, .prompt-chip):not(.prompt-chip-wf:focus-within) {
   --lg-chip-tint: var(--prompt-chip-accent, currentColor);
   --lg-chip-fill: color-mix(in srgb, var(--lg-chip-tint) 15%, transparent);
   isolation: isolate;
@@ -502,7 +505,7 @@ html body :is(.ui-reference-chip, .prompt-chip):not(.prompt-chip-wf:focus-within
 }
 
 /* GlassButton: a tinted body for actions, quiet icon/ghost actions until hover. */
-html body :is(.ui-btn, .ui-icon-btn, .ui-close-btn, .ui-btn-group, .ui-dropdown > button,
+html:where(:scope) body :is(.ui-btn, .ui-icon-btn, .ui-close-btn, .ui-btn-group, .ui-dropdown > button,
   .ui-ai-input__icon-btn, .ui-ai-input__submit, .ui-model-pill, .prompt-btn, .ftb-btn,
   .image-batch-menu-item,
   .settings-save-btn, .settings-mode-btn, .settings-theme-pill, .composer-icon-btn, .video-editor-btn,
@@ -513,41 +516,41 @@ html body :is(.ui-btn, .ui-icon-btn, .ui-close-btn, .ui-btn-group, .ui-dropdown 
   -webkit-tap-highlight-color: transparent;
 }
 /* Floating canvas bars keep their original rounded-rect frames, so their inner buttons keep matching radii. */
-html body :is(.app-header, .footer-toolbar) :is(.ui-btn, .ui-icon-btn) {
+html:where(:scope) body :is(.app-header, .footer-toolbar) :is(.ui-btn, .ui-icon-btn) {
   border-radius: var(--button-radius);
 }
-html body :is(.app-header, .footer-toolbar) :is(.ui-btn--sm, .ui-icon-btn--sm) {
+html:where(:scope) body :is(.app-header, .footer-toolbar) :is(.ui-btn--sm, .ui-icon-btn--sm) {
   border-radius: var(--button-radius-sm);
 }
-html body :is(.app-header, .footer-toolbar) :is(.ui-select--custom, .ui-select--custom .ui-select__trigger) {
+html:where(:scope) body :is(.app-header, .footer-toolbar) :is(.ui-select--custom, .ui-select--custom .ui-select__trigger) {
   border-radius: var(--ui-radius-md);
 }
-html body :is(.ui-btn:not(.ui-btn--link), .ui-btn-group, .ui-dropdown > button, .settings-mode-btn,
+html:where(:scope) body :is(.ui-btn:not(.ui-btn--link), .ui-btn-group, .ui-dropdown > button, .settings-mode-btn,
   .ui-chip, .ui-model-pill, .provider-secondary-btn, .img-pill-btn, .toolbar-edit-btn) {
   border-color: transparent;
   box-shadow: none;
 }
-html body :is(.ui-btn, .ui-dropdown > button, .settings-mode-btn, .ui-chip, .provider-secondary-btn):not(
+html:where(:scope) body :is(.ui-btn, .ui-dropdown > button, .settings-mode-btn, .ui-chip, .provider-secondary-btn):not(
   [class*='bg-'], .ui-btn--link, .ui-btn--primary, .ui-btn--danger, .ui-btn--ghost, .is-active, .is-selected, [aria-pressed='true'], .ui-btn-group > .ui-btn) {
   background-color: var(--lg-clear);
   border-color: var(--lg-edge);
   color: var(--lg-ink);
 }
-html body :is(.ui-icon-btn, .ui-btn--ghost, .ui-ai-input__icon-btn):not(:hover, .is-active, .is-selected, [aria-pressed='true']) {
+html:where(:scope) body :is(.ui-icon-btn, .ui-btn--ghost, .ui-ai-input__icon-btn):not(:hover, .is-active, .is-selected, [aria-pressed='true']) {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
 }
-html body :is(.ui-btn--ghost, .ui-icon-btn, .ui-ai-input__icon-btn):hover:not(:disabled, .ui-icon-btn--danger, .is-active) {
+html:where(:scope) body :is(.ui-btn--ghost, .ui-icon-btn, .ui-ai-input__icon-btn):hover:not(:disabled, .ui-icon-btn--danger, .is-active) {
   background: var(--lg-highlight);
   border-color: transparent;
   color: var(--lg-ink);
 }
-html body :is(.ui-btn, .ui-chip, .settings-mode-btn):hover:not(:disabled, [class*='bg-'], .ui-btn--ghost, .ui-btn--link,
+html:where(:scope) body :is(.ui-btn, .ui-chip, .settings-mode-btn):hover:not(:disabled, [class*='bg-'], .ui-btn--ghost, .ui-btn--link,
   .ui-btn--primary, .ui-btn--danger, .is-active, .is-selected, [aria-pressed='true'], .ui-btn-group > .ui-btn) {
   background-color: color-mix(in srgb, var(--lg-clear) 91%, var(--lg-ink));
 }
-html body :is(.ui-btn, .ui-chip, .ui-icon-btn):is(.is-active,
+html:where(:scope) body :is(.ui-btn, .ui-chip, .ui-icon-btn):is(.is-active,
   .is-selected, [aria-pressed='true']):not(.ui-btn--primary, .ui-btn--danger) {
   color: var(--ui-node-accent-light, var(--ui-selected-foreground));
   background: var(--ui-node-accent-bg, var(--brand-alpha-15));
@@ -556,33 +559,33 @@ html body :is(.ui-btn, .ui-chip, .ui-icon-btn):is(.is-active,
 }
 
 /* One body and separators. The appended canvas is also a child of the group. */
-html body .ui-btn-group {
+html:where(:scope) body .ui-btn-group {
   background: var(--lg-clear);
   box-shadow: inset 0 0 0 1px var(--lg-edge);
 }
-html body .ui-btn-group > .ui-btn {
+html:where(:scope) body .ui-btn-group > .ui-btn {
   border-radius: 0;
   border-color: transparent;
   box-shadow: none;
 }
-html body .ui-btn-group > .ui-btn:nth-child(1 of .ui-btn) {
+html:where(:scope) body .ui-btn-group > .ui-btn:nth-child(1 of .ui-btn) {
   border-start-start-radius: var(--lg-pill);
   border-end-start-radius: var(--lg-pill);
 }
-html body .ui-btn-group > .ui-btn:nth-last-child(1 of .ui-btn) {
+html:where(:scope) body .ui-btn-group > .ui-btn:nth-last-child(1 of .ui-btn) {
   border-start-end-radius: var(--lg-pill);
   border-end-end-radius: var(--lg-pill);
 }
-html body .ui-btn-group > .ui-btn + .ui-btn { border-inline-start-color: var(--lg-edge); }
-html body .ui-btn-group > .ui-btn:not(.is-active, [aria-pressed='true'], .ui-btn--primary, .ui-btn--danger) {
+html:where(:scope) body .ui-btn-group > .ui-btn + .ui-btn { border-inline-start-color: var(--lg-edge); }
+html:where(:scope) body .ui-btn-group > .ui-btn:not(.is-active, [aria-pressed='true'], .ui-btn--primary, .ui-btn--danger) {
   background: transparent;
 }
-html body .ui-btn-group > .ui-btn:hover:not(:disabled, .is-active, [aria-pressed='true'], .ui-btn--primary, .ui-btn--danger) {
+html:where(:scope) body .ui-btn-group > .ui-btn:hover:not(:disabled, .is-active, [aria-pressed='true'], .ui-btn--primary, .ui-btn--danger) {
   background: var(--lg-highlight);
 }
 
 /* A single field edge around text, affixes and steppers, even while editing. */
-html body :is(.ui-input, .ui-input-group, .ui-stepper, .ui-select__control, .asset-search-input, .shot-picker-input,
+html:where(:scope) body :is(.ui-input, .ui-input-group, .ui-stepper, .ui-select__control, .asset-search-input, .shot-picker-input,
   .ui-textarea, .ui-dropzone):not(.ui-input-group .ui-input, .ui-stepper .ui-input) {
   background: var(--lg-field);
   color: var(--lg-ink);
@@ -590,68 +593,68 @@ html body :is(.ui-input, .ui-input-group, .ui-stepper, .ui-select__control, .ass
   border-color: var(--lg-edge);
   box-shadow: none;
 }
-html body :is(.ui-textarea, .ui-dropzone, .ui-input-group:has(textarea)):not(.ui-input-group .ui-input, .ui-stepper .ui-input) {
+html:where(:scope) body :is(.ui-textarea, .ui-dropzone, .ui-input-group:has(textarea)):not(.ui-input-group .ui-input, .ui-stepper .ui-input) {
   border-radius: var(--ui-radius-xl);
 }
-html body :is(.ui-input-group, .ui-stepper) :is(.ui-input, .ui-input-affix, .ui-stepper__actions) {
+html:where(:scope) body :is(.ui-input-group, .ui-stepper) :is(.ui-input, .ui-input-affix, .ui-stepper__actions) {
   border-color: transparent;
   background: transparent;
   box-shadow: none;
 }
-html body .ui-input-group .ui-input-affix { border-radius: var(--lg-pill); }
-html body .ui-stepper { padding-inline: 10px 9px; }
-html body .ui-stepper--sm { padding-inline: 8px 7px; }
-html body .ui-stepper--lg { padding-inline: 12px 11px; }
-html body .ui-stepper:not(:has(> .ui-stepper__unit)) { padding-inline-end: 5px; }
-html body .ui-stepper--sm:not(:has(> .ui-stepper__unit)) { padding-inline-end: 4px; }
-html body .ui-stepper--lg:not(:has(> .ui-stepper__unit)) { padding-inline-end: 6px; }
-html body .ui-stepper .ui-stepper__actions {
+html:where(:scope) body .ui-input-group .ui-input-affix { border-radius: var(--lg-pill); }
+html:where(:scope) body .ui-stepper { padding-inline: 10px 9px; }
+html:where(:scope) body .ui-stepper--sm { padding-inline: 8px 7px; }
+html:where(:scope) body .ui-stepper--lg { padding-inline: 12px 11px; }
+html:where(:scope) body .ui-stepper:not(:has(> .ui-stepper__unit)) { padding-inline-end: 5px; }
+html:where(:scope) body .ui-stepper--sm:not(:has(> .ui-stepper__unit)) { padding-inline-end: 4px; }
+html:where(:scope) body .ui-stepper--lg:not(:has(> .ui-stepper__unit)) { padding-inline-end: 6px; }
+html:where(:scope) body .ui-stepper .ui-stepper__actions {
   background: var(--lg-track);
   border-radius: var(--ui-radius-md);
 }
-html body .ui-stepper:not(:has(> .ui-stepper__unit)) .ui-stepper__actions {
+html:where(:scope) body .ui-stepper:not(:has(> .ui-stepper__unit)) .ui-stepper__actions {
   border-radius: var(--lg-pill);
 }
-html body .ui-stepper .ui-stepper__divider { background: var(--lg-edge); }
-html body :is(.ui-input-affix, .ui-stepper__btn):hover:not(:disabled) {
+html:where(:scope) body .ui-stepper .ui-stepper__divider { background: var(--lg-edge); }
+html:where(:scope) body :is(.ui-input-affix, .ui-stepper__btn):hover:not(:disabled) {
   color: var(--lg-ink);
   background: var(--lg-highlight);
 }
-html body .ui-stepper.is-scrubbing { background-color: var(--brand-alpha-10); }
-html body :is(.ui-input-group, .ui-stepper, .ui-input, .ui-textarea, .ui-dropzone):hover:not(
+html:where(:scope) body .ui-stepper.is-scrubbing { background-color: var(--brand-alpha-10); }
+html:where(:scope) body :is(.ui-input-group, .ui-stepper, .ui-input, .ui-textarea, .ui-dropzone):hover:not(
   :disabled, .is-disabled, .ui-input-group .ui-input, .ui-stepper .ui-input) {
   border-color: var(--white-alpha-15);
 }
 
 /* Structural containers keep their own fill. Only floating content casts a shadow. */
-html body :is(.settings-section-card, .settings-sub-card, .ui-stat, .ui-card, .ui-list) {
+html:where(:scope) body :is(.settings-section-card, .settings-sub-card, .ui-stat, .ui-card, .ui-list) {
   border-color: var(--white-alpha-06);
   box-shadow: none;
   backdrop-filter: none;
 }
-html body :is(.settings-section-card, .ui-stat, .ui-card, .ui-list) { border-radius: var(--ui-radius-xl); }
-html body :is(.settings-sidebar-btn, .settings-sidebar-btn--active) { border-radius: var(--ui-radius-xl); }
-html body .settings-sidebar-btn:hover {
+html:where(:scope) body :is(.settings-section-card, .ui-stat, .ui-card, .ui-list) { border-radius: var(--ui-radius-xl); }
+html:where(:scope) body :is(.settings-sidebar-btn, .settings-sidebar-btn--active) { border-radius: var(--ui-radius-xl); }
+html:where(:scope) body .settings-sidebar-btn:hover {
   color: var(--lg-ink);
   background-color: var(--lg-highlight);
 }
-html body .settings-sidebar-btn--active {
+html:where(:scope) body .settings-sidebar-btn--active {
   color: var(--lg-ink);
   background-color: var(--lg-highlight);
   box-shadow: none;
 }
-html body .settings-mode-btn[aria-pressed='true'] {
+html:where(:scope) body .settings-mode-btn[aria-pressed='true'] {
   background: var(--lg-focus);
   color: var(--brand-contrast);
 }
-html body .settings-sub-card { background-color: var(--white-alpha-03); }
-html body .settings-preset-card--active,
-html body .ui-card.is-selected {
+html:where(:scope) body .settings-sub-card { background-color: var(--white-alpha-03); }
+html:where(:scope) body .settings-preset-card--active,
+html:where(:scope) body .ui-card.is-selected {
   border-color: var(--lg-focus);
   box-shadow: inset 0 0 0 1px var(--lg-focus);
 }
-html body .ui-card--interactive:hover:not(:disabled, .is-disabled, .is-selected) { border-color: var(--white-alpha-15); }
-html body .ui-ai-input {
+html:where(:scope) body .ui-card--interactive:hover:not(:disabled, .is-disabled, .is-selected) { border-color: var(--white-alpha-15); }
+html:where(:scope) body .ui-ai-input {
   border-radius: var(--lg-menu-radius);
   border-color: var(--lg-edge);
   box-shadow: var(--lg-float);
@@ -664,13 +667,13 @@ html body .ui-ai-input {
 }
 
 /* The selected lens travels on a quiet rail. Leave the text and counts in the DOM. */
-html body :is(.ui-tabs, .ui-segmented) {
+html:where(:scope) body :is(.ui-tabs, .ui-segmented) {
   border-radius: var(--lg-pill);
   border-color: transparent;
   background: var(--lg-track);
   box-shadow: none;
 }
-html body :is(.ui-tabs__item, .ui-segmented__item) {
+html:where(:scope) body :is(.ui-tabs__item, .ui-segmented__item) {
   border-radius: var(--lg-pill);
   border-color: transparent;
   background: transparent;
@@ -679,7 +682,7 @@ html body :is(.ui-tabs__item, .ui-segmented__item) {
 /* Tabs: one quiet capsule that hugs its tabs, and one resting pill that holds the label and its
    count together. The rail is opaque (the lens reads RGB alone) and fades its scrolled edges.
    The 2px underline border becomes padding, so the height stays and the label sits centred. */
-html body .ui-tabs {
+html:where(:scope) body .ui-tabs {
   --lg-tab-fill: linear-gradient(180deg, color-mix(in srgb, var(--brand-light) 55%, var(--brand)), var(--brand));
   width: fit-content;
   max-width: 100%;
@@ -688,12 +691,12 @@ html body .ui-tabs {
   background: color-mix(in srgb, var(--brand) 8%, var(--theme-bg));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-light) 16%, transparent);
 }
-[data-theme='light'] body .ui-tabs {
+:where(:scope)[data-theme='light'] body .ui-tabs {
   background: color-mix(in srgb, var(--brand) 6%, var(--theme-surface));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 12%, transparent);
 }
-html body .ui-tabs__content { min-width: 0; }
-html body .ui-tabs__item {
+html:where(:scope) body .ui-tabs__content { min-width: 0; }
+html:where(:scope) body .ui-tabs__item {
   position: relative;
   isolation: isolate;
   gap: 7px;
@@ -702,12 +705,12 @@ html body .ui-tabs__item {
   color: var(--theme-text-secondary);
   transition: color var(--transition-base);
 }
-html body .ui-tabs--sm .ui-tabs__item { padding: 9px 12px; }
-html body .ui-tabs__item.is-active {
+html:where(:scope) body .ui-tabs--sm .ui-tabs__item { padding: 9px 12px; }
+html:where(:scope) body .ui-tabs__item.is-active {
   color: var(--brand-contrast);
   font-weight: 600;
 }
-html body .ui-tabs__item:hover:not(.is-active, :disabled) { color: var(--lg-ink); }
+html:where(:scope) body .ui-tabs__item:hover:not(.is-active, :disabled) { color: var(--lg-ink); }
 /* The measured highlight and the resting pill share one inset: a brand pill with a lit top
    edge and a soft glow of its own colour. The travelling lens takes the same brand tint. */
 .ui-tabs__item > [data-glass-highlight],
@@ -725,7 +728,7 @@ html body .ui-tabs__item:hover:not(.is-active, :disabled) { color: var(--lg-ink)
 /* While the lens travels, the labels read as the rail's. */
 [data-glass-traveling] .ui-tabs__item.is-active { color: var(--lg-ink); }
 /* The count is a small figure beside its label, tinted to the rail, never a second bubble. */
-html body .ui-tabs__item .ui-tabs__count {
+html:where(:scope) body .ui-tabs__item .ui-tabs__count {
   position: relative;
   min-width: 1.6em;
   padding: 1px 5px;
@@ -738,12 +741,12 @@ html body .ui-tabs__item .ui-tabs__count {
   text-align: center;
   opacity: 0.75;
 }
-html body .ui-tabs__item.is-active .ui-tabs__count {
+html:where(:scope) body .ui-tabs__item.is-active .ui-tabs__count {
   background: var(--white-alpha-15);
   color: inherit;
   opacity: 0.95;
 }
-[data-theme='light'] body .ui-tabs__item:not(.is-active) .ui-tabs__count { background: color-mix(in srgb, var(--brand) 10%, transparent); }
+:where(:scope)[data-theme='light'] body .ui-tabs__item:not(.is-active) .ui-tabs__count { background: color-mix(in srgb, var(--brand) 10%, transparent); }
 /* A scrolled rail fades the tabs it cuts, on the side that has more. */
 @property --lg-fade-start { syntax: '<length>'; inherits: false; initial-value: 0px; }
 @property --lg-fade-end { syntax: '<length>'; inherits: false; initial-value: 0px; }
@@ -754,37 +757,37 @@ html body .ui-tabs__item.is-active .ui-tabs__count {
   100% { --lg-fade-start: 28px; --lg-fade-end: 0px; }
 }
 @supports (animation-timeline: scroll()) {
-  html body .ui-tabs {
+  html:where(:scope) body .ui-tabs {
     mask-image: linear-gradient(to right, transparent, #000 var(--lg-fade-start), #000 calc(100% - var(--lg-fade-end)), transparent);
     animation: lg-tabs-fade linear both;
     animation-timeline: scroll(self inline);
   }
 }
-html body .ui-segmented__item:hover:not(.is-active, :disabled) {
+html:where(:scope) body .ui-segmented__item:hover:not(.is-active, :disabled) {
   color: var(--lg-ink);
   background: var(--lg-track);
 }
-html body .ui-segmented__item.is-active {
+html:where(:scope) body .ui-segmented__item.is-active {
   color: var(--ui-node-accent-light, var(--brand-light));
   background: var(--ui-node-accent-bg, var(--lg-seg-pill));
   border-color: transparent;
   box-shadow: inset 0 1px var(--white-alpha-10), 0 1px 6px var(--brand-alpha-30);
 }
 /* Neutral segments sit on the same brand-tinted rail as Tabs, with a tinted pill, not grey. */
-html body .ui-segmented {
+html:where(:scope) body .ui-segmented {
   --lg-seg-pill: color-mix(in srgb, var(--brand) 30%, var(--theme-card));
 }
-html body .ui-segmented:not(.ui-segmented--brand) {
+html:where(:scope) body .ui-segmented:not(.ui-segmented--brand) {
   background: color-mix(in srgb, var(--brand) 8%, var(--theme-bg));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-light) 14%, transparent);
 }
-[data-theme='light'] body .ui-segmented {
+:where(:scope)[data-theme='light'] body .ui-segmented {
   --lg-seg-pill: color-mix(in srgb, var(--brand) 14%, var(--theme-surface));
 }
-[data-theme='light'] body .ui-segmented:not(.ui-segmented--brand) {
+:where(:scope)[data-theme='light'] body .ui-segmented:not(.ui-segmented--brand) {
   background: color-mix(in srgb, var(--brand) 6%, var(--theme-surface));
 }
-[data-theme='light'] body .ui-segmented:not(.ui-segmented--brand) > .ui-segmented__item.is-active { color: var(--ui-node-accent-light, var(--brand)); }
+:where(:scope)[data-theme='light'] body .ui-segmented:not(.ui-segmented--brand) > .ui-segmented__item.is-active { color: var(--ui-node-accent-light, var(--brand)); }
 /* The rail lens takes the resting pill's colour while it travels: opaque, since the shader reads
    RGB alone. Node themes mix their light accent into the card, the brand rail keeps its fill. */
 .ui-segmented__item.is-active > [data-glass-highlight] { --glass-tint: var(--lg-seg-pill); }
@@ -795,26 +798,26 @@ html body .ui-segmented:not(.ui-segmented--brand) {
 .ui-segmented--brand > .ui-segmented__item.is-active > [data-glass-highlight] { --glass-tint: var(--ui-brand-fill); }
 .ui-segmented { position: relative; }
 .ui-tabs__content, .ui-segmented { isolation: isolate; }
-html body [data-glass-moving] .ui-segmented__item.is-active {
+html:where(:scope) body [data-glass-moving] .ui-segmented__item.is-active {
   background: transparent;
   box-shadow: none;
 }
-html body [data-glass-moving] [data-glass-highlight] { opacity: 0; }
+html:where(:scope) body [data-glass-moving] [data-glass-highlight] { opacity: 0; }
 [data-glass-traveling] .ui-segmented__item.is-active { color: var(--theme-text-secondary); }
 
 /* Model triggers share Select's anchor. Sample opaque theme colours, never
    the transparent icon or a second glass layer under the provider mark. */
-html body :is(.model-selector-trigger, .ui-model-picker__trigger)[data-liquid-select] {
+html:where(:scope) body :is(.model-selector-trigger, .ui-model-picker__trigger)[data-liquid-select] {
   position: relative;
   isolation: isolate;
   overflow: visible;
   border-radius: var(--lg-pill);
   transition: color var(--transition-base);
 }
-html body :is(.model-selector-trigger, .ui-model-picker__trigger)[data-liquid-select]:not([data-glass-ready]) {
+html:where(:scope) body :is(.model-selector-trigger, .ui-model-picker__trigger)[data-liquid-select]:not([data-glass-ready]) {
   background: var(--lg-clear);
 }
-html body :is(.model-selector-trigger, .ui-model-picker__trigger)[data-glass-ready] {
+html:where(:scope) body :is(.model-selector-trigger, .ui-model-picker__trigger)[data-glass-ready] {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
@@ -822,14 +825,14 @@ html body :is(.model-selector-trigger, .ui-model-picker__trigger)[data-glass-rea
 /* With the engine running, the trigger offers no fill to `data-glass-fill`: the control and its
    list are then the kit's clear glass (a 60% tint and a 10 px frost) instead of a solid copy of
    the trigger colour. Without WebGL2 there is no glass host and the CSS fill above stays. */
-html body [data-liquid-select][data-glass-host]:not([data-glass-ready]) {
+html:where(:scope) body [data-liquid-select][data-glass-host]:not([data-glass-ready]) {
   background-color: transparent;
 }
-html body .ui-model-picker__trigger[data-liquid-select][data-glass-ready] > canvas { opacity: 1; }
+html:where(:scope) body .ui-model-picker__trigger[data-liquid-select][data-glass-ready] > canvas { opacity: 1; }
 
 /* Let the popup canvas reach its anchor. Only the menu scrolls so the
    group headers remain sticky and the clear row moves with the choices. */
-html body .ui-model-menu__surface[data-liquid-menu] {
+html:where(:scope) body .ui-model-menu__surface[data-liquid-menu] {
   display: flex;
   flex-direction: column;
   isolation: isolate;
@@ -837,7 +840,7 @@ html body .ui-model-menu__surface[data-liquid-menu] {
   animation: none;
 }
 .ui-model-menu__surface[data-glass-pending]:not([data-glass-popup]) { opacity: 0; }
-html body .ui-model-menu__surface[data-glass-popup]:not([data-glass-off]) {
+html:where(:scope) body .ui-model-menu__surface[data-glass-popup]:not([data-glass-off]) {
   background: transparent;
   border-color: transparent;
   backdrop-filter: none;
@@ -861,10 +864,10 @@ html body .ui-model-menu__surface[data-glass-popup]:not([data-glass-off]) {
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
 }
-html body :is(.ui-model-menu__header, .model-group-header)::before {
+html:where(:scope) body :is(.ui-model-menu__header, .model-group-header)::before {
   border-radius: var(--lg-menu-item-radius);
 }
-html body :is(.ui-model-menu__header, .model-group-header):not(.disabled):hover::before {
+html:where(:scope) body :is(.ui-model-menu__header, .model-group-header):not(.disabled):hover::before {
   background: var(--lg-highlight);
 }
 .ui-model-menu__surface[data-liquid-menu] .ui-model-menu__header:focus-visible { outline: none; }
@@ -877,15 +880,15 @@ html body :is(.ui-model-menu__header, .model-group-header):not(.disabled):hover:
 .ui-model-menu__surface[data-ending-style]:not([data-glass-popup]) { visibility: hidden; }
 /* Until separation, a card shadow overlays just the trigger canvas and
    exposes the straight seam between the two halves of the same drop. */
-html body :is(.ui-model-menu__surface, .glass-select__content)[data-glass-popup] [data-glass-card-shadow] { box-shadow: none; }
-html body :is(.ui-model-menu__surface, .glass-select__content):not([data-glass-arriving], [data-ending-style]) [data-glass-card-shadow] {
+html:where(:scope) body :is(.ui-model-menu__surface, .glass-select__content)[data-glass-popup] [data-glass-card-shadow] { box-shadow: none; }
+html:where(:scope) body :is(.ui-model-menu__surface, .glass-select__content):not([data-glass-arriving], [data-ending-style]) [data-glass-card-shadow] {
   box-shadow: var(--lg-float);
 }
 
 /* Dark GlassSelect uses a neutral surface and a white 12% highlight.
    Keep this local to the trigger and its portal, including the CSS fallback. */
 @supports (color: rgb(from currentColor r g b / 1)) {
-  :root[data-theme='dark'] :is([data-liquid-select], .glass-select__content, .ui-model-menu__surface[data-liquid-menu]) {
+  :scope[data-theme='dark'] :is([data-liquid-select], .glass-select__content, .ui-model-menu__surface[data-liquid-menu]) {
     --lg-ink: rgb(from var(--white-alpha-12) r g b / 1);
     --lg-clear: color-mix(in srgb, var(--lg-ink) 3%, rgb(from var(--black-alpha-60) r g b / 1));
     --lg-pane: color-mix(in srgb, var(--lg-clear) 95%, transparent);
@@ -893,25 +896,25 @@ html body :is(.ui-model-menu__surface, .glass-select__content):not([data-glass-a
     --lg-edge: var(--white-alpha-15);
     --ui-selected-foreground: var(--lg-ink);
   }
-  html[data-theme='dark'] body [data-liquid-select] { color: var(--lg-ink); }
-  html[data-theme='dark'] .ui-select--custom .ui-select__trigger[data-glass-ready] > canvas { opacity: 1; }
-  html[data-theme='dark'] .ui-model-menu__surface[data-liquid-menu] {
+  html:where(:scope)[data-theme='dark'] body [data-liquid-select] { color: var(--lg-ink); }
+  html:where(:scope)[data-theme='dark'] .ui-select--custom .ui-select__trigger[data-glass-ready] > canvas { opacity: 1; }
+  html:where(:scope)[data-theme='dark'] .ui-model-menu__surface[data-liquid-menu] {
     --theme-text: var(--lg-ink);
     --theme-text-secondary: var(--lg-ink);
     --theme-text-muted: color-mix(in srgb, var(--lg-ink) 65%, transparent);
     --theme-hover: var(--lg-highlight);
     --brand-alpha-10: var(--lg-highlight);
   }
-  html[data-theme='dark'] .ui-model-menu__surface[data-liquid-menu] .model-item-check { color: var(--lg-ink); }
+  html:where(:scope)[data-theme='dark'] .ui-model-menu__surface[data-liquid-menu] .model-item-check { color: var(--lg-ink); }
 }
 
 /* GlassMenu, GlassDropdownMenu and GlassToast. */
-html body .app-tooltip {
+html:where(:scope) body .app-tooltip {
   border-radius: var(--ui-radius-md);
   border-color: var(--lg-edge);
   box-shadow: var(--lg-float);
 }
-html body :is(.ui-menu, .ui-model-menu__surface, .app-toast, .assets-toast, .avatar-menu, .node-picker,
+html:where(:scope) body :is(.ui-menu, .ui-model-menu__surface, .app-toast, .assets-toast, .avatar-menu, .node-picker,
   .canvas-ctx-menu, .assets-add-menu, .composer-menu, .toolbar-more-menu, .slash-command-menu,
   .slash-command-submenu, .image-batch-menu, .model-dropdown, .shotlist-column-menu, .mention-picker) {
   border-radius: var(--lg-menu-radius);
@@ -920,31 +923,31 @@ html body :is(.ui-menu, .ui-model-menu__surface, .app-toast, .assets-toast, .ava
   box-shadow: var(--lg-float);
   backdrop-filter: var(--lg-blur);
 }
-html body :is(.ui-menu:not(.shotlist-column-menu, .ui-video-player__speed-popover), .avatar-menu,
+html:where(:scope) body :is(.ui-menu:not(.shotlist-column-menu, .ui-video-player__speed-popover), .avatar-menu,
   .node-picker, .canvas-ctx-menu, .assets-add-menu, .composer-menu, .slash-command-menu,
   .slash-command-submenu) {
   padding: var(--lg-menu-inset);
 }
-html body :is(.ui-model-menu__surface, .model-dropdown) {
+html:where(:scope) body :is(.ui-model-menu__surface, .model-dropdown) {
   padding: 0 var(--lg-menu-inset) var(--lg-menu-inset);
 }
-html body :is(.ui-model-menu__surface, .model-dropdown) > :is(.ui-model-menu__group, .model-group):first-child,
-html body .ui-model-menu__surface > .ui-model-menu > :first-child {
+html:where(:scope) body :is(.ui-model-menu__surface, .model-dropdown) > :is(.ui-model-menu__group, .model-group):first-child,
+html:where(:scope) body .ui-model-menu__surface > .ui-model-menu > :first-child {
   margin-top: var(--lg-menu-inset);
 }
-html body :is(.ui-menu__item, .canvas-ctx-menu .menu-row, .menu-row, .avatar-menu-item, .assets-add-menu button, .composer-menu-item,
+html:where(:scope) body :is(.ui-menu__item, .canvas-ctx-menu .menu-row, .menu-row, .avatar-menu-item, .assets-add-menu button, .composer-menu-item,
   .slash-command-item, .slash-command-manage, .ui-model-menu__item, .model-item) {
   border-radius: var(--lg-menu-item-radius);
   border-color: transparent;
   box-shadow: none;
 }
-html body .shotlist-column-menu .ui-menu__item {
+html:where(:scope) body .shotlist-column-menu .ui-menu__item {
   border-radius: calc(var(--lg-menu-radius) - 8px);
 }
-html body .node-picker .menu-ico {
+html:where(:scope) body .node-picker .menu-ico {
   border-radius: calc(var(--lg-menu-item-radius) - 4px);
 }
-html body :is(.ui-menu__item, .canvas-ctx-menu .menu-row, .menu-row, .avatar-menu-item, .assets-add-menu button, .composer-menu-item,
+html:where(:scope) body :is(.ui-menu__item, .canvas-ctx-menu .menu-row, .menu-row, .avatar-menu-item, .assets-add-menu button, .composer-menu-item,
   .slash-command-item, .slash-command-manage, .ui-model-menu__item, .model-item):is(
   :hover, :focus-visible, .is-active, .active, .highlight):not(:disabled, .disabled, .is-danger, .menu-row-danger) {
   background: var(--lg-highlight);
@@ -952,16 +955,16 @@ html body :is(.ui-menu__item, .canvas-ctx-menu .menu-row, .menu-row, .avatar-men
 }
 
 /* GlassSwitch, Checkbox, Radio and Slider: official WebGL physics controls, with CSS fallback. */
-html body .ui-switch {
+html:where(:scope) body .ui-switch {
   width: 38px;
   height: 22px;
   background: var(--white-alpha-15);
   border-color: transparent;
   box-shadow: none;
 }
-html body .ui-switch:is([aria-checked='true'], .is-on) { background: var(--lg-focus); }
-html body .ui-switch:is([aria-checked], .is-on)::after,
-html body .ui-switch::after {
+html:where(:scope) body .ui-switch:is([aria-checked='true'], .is-on) { background: var(--lg-focus); }
+html:where(:scope) body .ui-switch:is([aria-checked], .is-on)::after,
+html:where(:scope) body .ui-switch::after {
   left: 3px;
   width: 16px;
   height: 16px;
@@ -969,7 +972,7 @@ html body .ui-switch::after {
   box-shadow: var(--lg-shadow);
   transform-origin: left center;
 }
-html body .ui-switch:is([aria-checked='true'], .is-on)::after {
+html:where(:scope) body .ui-switch:is([aria-checked='true'], .is-on)::after {
   transform: translateX(16px);
   transform-origin: right center;
 }
@@ -1011,13 +1014,13 @@ html body .ui-switch:is([aria-checked='true'], .is-on)::after {
   opacity: 0.9;
   transition: none;
 }
-html body .ui-switch[data-glass-control-host]:has(> .ui-glass-switch-slot > canvas[data-glass-control-ready]) {
+html:where(:scope) body .ui-switch[data-glass-control-host]:has(> .ui-glass-switch-slot > canvas[data-glass-control-ready]) {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
   &::after { opacity: 0; }
 }
-html body [data-glass-cap-host]:has(> .ui-glass-cap-slot > canvas[data-glass-control-ready]) {
+html:where(:scope) body [data-glass-cap-host]:has(> .ui-glass-cap-slot > canvas[data-glass-control-ready]) {
   &::before {
     background: transparent;
     border-color: transparent;
@@ -1026,54 +1029,54 @@ html body [data-glass-cap-host]:has(> .ui-glass-cap-slot > canvas[data-glass-con
   &::after { opacity: 0; }
 }
 :where([data-glass-slider-wrap]) { position: relative; }
-html body [data-glass-slider-wrap]:has(> .ui-glass-slider-slot > canvas[data-glass-control-ready]) > input[data-glass-slider-host] {
+html:where(:scope) body [data-glass-slider-wrap]:has(> .ui-glass-slider-slot > canvas[data-glass-control-ready]) > input[data-glass-slider-host] {
   position: relative;
   z-index: 1;
 }
-html body [data-glass-slider-wrap]:has(> .ui-glass-slider-slot > canvas[data-glass-control-ready]) > input[data-glass-slider-host]::-webkit-slider-runnable-track {
+html:where(:scope) body [data-glass-slider-wrap]:has(> .ui-glass-slider-slot > canvas[data-glass-control-ready]) > input[data-glass-slider-host]::-webkit-slider-runnable-track {
   background: transparent;
   box-shadow: none;
 }
-html body [data-glass-slider-wrap]:has(> .ui-glass-slider-slot > canvas[data-glass-control-ready]) > input[data-glass-slider-host]::-webkit-slider-thumb {
+html:where(:scope) body [data-glass-slider-wrap]:has(> .ui-glass-slider-slot > canvas[data-glass-control-ready]) > input[data-glass-slider-host]::-webkit-slider-thumb {
   opacity: 0;
 }
-html body [data-glass-slider-wrap]:has(> .ui-glass-slider-slot > canvas[data-glass-control-ready]) > input[data-glass-slider-host]::-moz-range-track {
+html:where(:scope) body [data-glass-slider-wrap]:has(> .ui-glass-slider-slot > canvas[data-glass-control-ready]) > input[data-glass-slider-host]::-moz-range-track {
   background: transparent;
 }
-html body [data-glass-slider-wrap]:has(> .ui-glass-slider-slot > canvas[data-glass-control-ready]) > input[data-glass-slider-host]::-moz-range-thumb {
+html:where(:scope) body [data-glass-slider-wrap]:has(> .ui-glass-slider-slot > canvas[data-glass-control-ready]) > input[data-glass-slider-host]::-moz-range-thumb {
   opacity: 0;
 }
-html body input[data-glass-slider-host]:focus-visible {
+html:where(:scope) body input[data-glass-slider-host]:focus-visible {
   outline: 2px solid var(--lg-focus);
   outline-offset: 4px;
   border-radius: var(--lg-pill);
 }
-html body input[type='range']:not([data-native-range]) {
+html:where(:scope) body input[type='range']:not([data-native-range]) {
   --range-fill-color: var(--lg-focus);
   --range-rest-color: var(--white-alpha-12);
   --range-thumb-border: var(--lg-edge);
   --range-thumb-color: var(--brand-contrast);
 }
-html body input[type='range']:not([data-native-range])::-webkit-slider-thumb {
+html:where(:scope) body input[type='range']:not([data-native-range])::-webkit-slider-thumb {
   border-width: 1px;
   box-shadow: var(--lg-shadow);
 }
-html body input[type='range']:not([data-native-range]):hover::-webkit-slider-thumb { box-shadow: var(--lg-shadow); }
-html body input[type='range']:not([data-native-range]):focus-visible::-webkit-slider-thumb {
+html:where(:scope) body input[type='range']:not([data-native-range]):hover::-webkit-slider-thumb { box-shadow: var(--lg-shadow); }
+html:where(:scope) body input[type='range']:not([data-native-range]):focus-visible::-webkit-slider-thumb {
   box-shadow: 0 0 0 3px var(--brand-alpha-25), var(--lg-shadow);
 }
-html body :is(.ui-checkbox, .ui-radio) + label::before {
+html:where(:scope) body :is(.ui-checkbox, .ui-radio) + label::before {
   background: var(--lg-field);
   border-color: color-mix(in srgb, var(--lg-ink) 32%, transparent);
   box-shadow: none;
 }
-html body :is(.ui-checkbox, .ui-radio):checked + label::before {
+html:where(:scope) body :is(.ui-checkbox, .ui-radio):checked + label::before {
   box-shadow: none;
   background: var(--lg-focus);
   border-color: transparent;
 }
-html body .ui-checkbox + label::before { border-radius: 35%; }
-html body .ui-radio:checked + label::after {
+html:where(:scope) body .ui-checkbox + label::before { border-radius: 35%; }
+html:where(:scope) body .ui-radio:checked + label::after {
   content: '';
   position: absolute;
   left: 4px;
@@ -1082,7 +1085,7 @@ html body .ui-radio:checked + label::after {
   border-radius: 50%;
   background-color: var(--brand-contrast);
 }
-html body :is(.ui-checkbox, .ui-radio):focus-visible + label::before {
+html:where(:scope) body :is(.ui-checkbox, .ui-radio):focus-visible + label::before {
   outline: 2px solid var(--lg-focus);
   outline-offset: 2px;
 }
@@ -1091,7 +1094,7 @@ html body :is(.ui-checkbox, .ui-radio):focus-visible + label::before {
   to { opacity: 1; scale: 1; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  html:not([data-appearance-motion='reduced'], [data-performance-mode]) {
+  html:where(:scope):not([data-appearance-motion='reduced'], [data-performance-mode]) {
     & .ui-switch:active:not(:disabled)::after,
     & button[role='switch']:active:not(:disabled) .ui-switch::after { transform: scaleX(1.24); }
     & .ui-switch:is([aria-checked='true'], .is-on):active:not(:disabled)::after,
@@ -1102,31 +1105,31 @@ html body :is(.ui-checkbox, .ui-radio):focus-visible + label::before {
 }
 
 /* Keyboard focus follows the control's actual curve, including the CSS fallback. */
-html body :is(.ui-btn, .ui-icon-btn, .ui-close-btn, .ui-chip, .ui-switch, .ui-card--interactive,
+html:where(:scope) body :is(.ui-btn, .ui-icon-btn, .ui-close-btn, .ui-chip, .ui-switch, .ui-card--interactive,
   .ui-input, .ui-textarea, .ui-select__control, .ui-dropzone, .ui-ai-input__submit):focus-visible:not(.ui-input-group .ui-input, .ui-stepper .ui-input),
-html body :is(.ui-input-group, .ui-stepper):focus-within {
+html:where(:scope) body :is(.ui-input-group, .ui-stepper):focus-within {
   outline: 2px solid var(--lg-focus);
   outline-offset: 2px;
 }
-html body .ui-tabs__item:focus-visible { border-radius: var(--lg-pill); }
-html body :is(.ui-tabs__item, .ui-segmented__item):focus-visible {
+html:where(:scope) body .ui-tabs__item:focus-visible { border-radius: var(--lg-pill); }
+html:where(:scope) body :is(.ui-tabs__item, .ui-segmented__item):focus-visible {
   outline: 2px solid var(--lg-focus);
   outline-offset: -2px;
 }
-html body :is(.ui-input, .ui-textarea, .ui-input-group, .ui-select__control):is(.is-invalid, [aria-invalid='true']):not(.ui-input-group .ui-input),
-html body .ui-input-group:has(.is-invalid, [aria-invalid='true']) {
+html:where(:scope) body :is(.ui-input, .ui-textarea, .ui-input-group, .ui-select__control):is(.is-invalid, [aria-invalid='true']):not(.ui-input-group .ui-input),
+html:where(:scope) body .ui-input-group:has(.is-invalid, [aria-invalid='true']) {
   border-color: color-mix(in srgb, var(--danger) 68%, transparent);
   outline: none;
 }
-html body :is(.ui-input, .ui-textarea, .ui-select__control):is(.is-invalid, [aria-invalid='true']):focus-visible:not(.ui-input-group .ui-input),
-html body .ui-input-group:is(.is-invalid, [aria-invalid='true'], :has(.is-invalid, [aria-invalid='true'])):focus-within {
+html:where(:scope) body :is(.ui-input, .ui-textarea, .ui-select__control):is(.is-invalid, [aria-invalid='true']):focus-visible:not(.ui-input-group .ui-input),
+html:where(:scope) body .ui-input-group:is(.is-invalid, [aria-invalid='true'], :has(.is-invalid, [aria-invalid='true'])):focus-within {
   outline: 2px solid var(--danger);
   outline-offset: 2px;
 }
-html[data-performance-mode] { --lg-blur: none; }
-html[data-performance-mode] .ui-ai-input { backdrop-filter: none; }
+html:where(:scope)[data-performance-mode] { --lg-blur: none; }
+html:where(:scope)[data-performance-mode] .ui-ai-input { backdrop-filter: none; }
 @media (prefers-reduced-transparency: reduce) {
-  :root {
+  :scope {
     --lg-blur: none;
     --lg-pane: var(--theme-surface);
     --lg-clear: var(--theme-surface);
@@ -1145,8 +1148,8 @@ html[data-performance-mode] .ui-ai-input { backdrop-filter: none; }
   from { opacity: 0; }
 }
 :where([data-glass-swapping]) { position: relative; }
-html body [data-glass-swapping] { color: transparent; }
-html body [data-glass-swapping] > svg { color: var(--lg-swap-ink); }
+html:where(:scope) body [data-glass-swapping] { color: transparent; }
+html:where(:scope) body [data-glass-swapping] > svg { color: var(--lg-swap-ink); }
 .ui-glass-swap {
   position: absolute;
   display: inline-block;
@@ -1207,4 +1210,5 @@ html body [data-glass-swapping] > svg { color: var(--lg-swap-ink); }
   display: flex;
   align-items: center;
   justify-content: center;
+}
 }

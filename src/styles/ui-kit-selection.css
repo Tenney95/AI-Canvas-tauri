@@ -18,7 +18,7 @@
     border-color var(--transition-base),
     box-shadow var(--transition-base);
 }
-:where(html:not([data-liquid-glass='on'])) .ui-switch:where(:hover:not(:disabled):not([aria-checked='true']):not(.is-on)) {
+:where(html:not([data-liquid-glass='on']), .canvas-drawing-root .react-flow__node) .ui-switch:where(:hover:not(:disabled):not([aria-checked='true']):not(.is-on)) {
   background: color-mix(in srgb, var(--theme-text) 20%, var(--theme-card));
   border-color: color-mix(in srgb, var(--theme-text) 20%, var(--theme-border));
 }
@@ -45,7 +45,7 @@
   background: var(--ui-brand-fill);
   border-color: color-mix(in srgb, var(--ui-brand-fill) 82%, var(--theme-text));
 }
-:where(html:not([data-liquid-glass='on'])) .ui-switch:is([aria-checked='true'], .is-on):where(:hover:not(:disabled)) {
+:where(html:not([data-liquid-glass='on']), .canvas-drawing-root .react-flow__node) .ui-switch:is([aria-checked='true'], .is-on):where(:hover:not(:disabled)) {
   background: var(--brand-hover);
   border-color: var(--brand-hover);
 }
@@ -152,7 +152,7 @@
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced'])) {
+  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced']), html:not([data-appearance-motion='reduced']) .canvas-drawing-root .react-flow__node) {
     & .ui-switch:active:not(:disabled)::after,
     & button[role='switch']:active:not(:disabled) .ui-switch::after {
       width: 17px;
@@ -212,7 +212,7 @@
   cursor: var(--cursor-pointer, pointer);
   transition: color var(--transition-base), border-color var(--transition-base);
 }
-:where(html:not([data-liquid-glass='on'])) .ui-tabs__item::before {
+:where(html:not([data-liquid-glass='on']), .canvas-drawing-root .react-flow__node) .ui-tabs__item::before {
   content: '';
   position: absolute;
   inset-inline: 10px;
@@ -229,7 +229,7 @@
 .ui-tabs__item.is-active {
   color: var(--theme-text);
 }
-:where(html:not([data-liquid-glass='on'])) .ui-tabs__item.is-active::before {
+:where(html:not([data-liquid-glass='on']), .canvas-drawing-root .react-flow__node) .ui-tabs__item.is-active::before {
   opacity: 1;
   transform: scaleX(1);
 }
@@ -313,7 +313,7 @@
     transform var(--transition-base);
 }
 @media (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced'])) .ui-segmented__item:active:not(:disabled) {
+  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced']), html:not([data-appearance-motion='reduced']) .canvas-drawing-root .react-flow__node) .ui-segmented__item:active:not(:disabled) {
     transform: scale(0.97);
   }
 }

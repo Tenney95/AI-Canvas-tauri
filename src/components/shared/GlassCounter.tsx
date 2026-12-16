@@ -1,3 +1,4 @@
+import type { RefObject } from 'react';
 import { useLiquidGlassEnabled } from '../../services/appearance/liquidGlassMode';
 import GlassCounterReel from '../../vendor/liquid-glass/glass-counter';
 
@@ -25,7 +26,11 @@ export default function GlassCounter({ value, text = String(value), className }:
 }
 
 /** 数字输入框仍负责排版、焦点和读屏，编辑草稿时立即停止动效。 */
-export function GlassInputCounter({ text, editing }: { text: string; editing: boolean }) {
-  const enabled = useLiquidGlassEnabled();
+export function GlassInputCounter({ text, editing, inputRef }: {
+  text: string;
+  editing: boolean;
+  inputRef: RefObject<HTMLInputElement | null>;
+}) {
+  const enabled = useLiquidGlassEnabled(inputRef);
   return enabled ? <GlassCounterReel value={Number(text)} text={text} paused={editing} /> : null;
 }
