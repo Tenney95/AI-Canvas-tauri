@@ -32,8 +32,9 @@ const NO_INNER_GLASS = `${PANELS}, ${TOASTS}`;
 const WORKBENCH_HEADER = '#script-workbench-page header[data-tauri-drag-region]';
 const WORKBENCH_TOGGLES = `${WORKBENCH_HEADER} > [role="group"] > .ui-icon-btn`;
 const WORKBENCH_ACTIONS = `${WORKBENCH_HEADER} > .ui-btn, ${WORKBENCH_TOGGLES}`;
+const REFERENCE = 'span:is(.ui-reference-chip, .prompt-chip):not(.prompt-chip-wf)';
 const PRIORITY = `${METAL}, [data-liquid-select], ${TRACK_ITEM}, .ui-btn-group, .settings-mode-btn`;
-const CONTROLS = `${SHEETS}, ${PANELS}, ${PRIORITY}, ${WORKBENCH_ACTIONS}, .ui-btn, .settings-save-btn`;
+const CONTROLS = `${SHEETS}, ${PANELS}, ${PRIORITY}, ${WORKBENCH_ACTIONS}, .ui-btn, .settings-save-btn, ${REFERENCE}`;
 const STATIC = [
   '.ui-btn-group > .ui-btn', '.ui-btn--link', '.ui-btn--ghost', '.ui-menu__item',
   '[role="option"]', '[role="menuitem"]', '[aria-disabled="true"]', ':disabled',
@@ -90,8 +91,9 @@ const SHEET_OPTICS: GlassOptics = {
 const TOAST_SLACK = { x: 96, y: 240, fixedWidth: true };
 const PANEL_EXCEPT = '[data-liquid-surface], [data-glass-popup], [data-glass-skip], .modal-overlay-backdrop, .appearance-modal-backdrop, .preset-modal-overlay, [contenteditable], input, textarea';
 const CONTROL_EXCEPT = '[data-liquid-surface], [contenteditable], input, textarea, canvas, video';
-type Kind = 'dialog' | 'toast' | 'panel' | 'menu' | 'metal' | 'segment' | 'group' | 'tinted' | 'clear';
+type Kind = 'dialog' | 'toast' | 'panel' | 'menu' | 'metal' | 'segment' | 'group' | 'tinted' | 'reference' | 'clear';
 function kindOf(host: HTMLElement): Kind {
+  if (host.matches(REFERENCE)) return 'reference';
   if (host.matches(DIALOGS)) return 'dialog';
   if (host.matches(TOASTS)) return 'toast';
   if (host.matches(CTX_MENUS)) return 'menu';
@@ -110,6 +112,7 @@ const MATERIALS = {
   segment: { tint: 0.7, optics: LENS_OPTICS, swell: false, backdrop: '.ui-segmented' },
   group: { optics: CLEAR_OPTICS, swell: false, pull: false },
   tinted: { material: 'tinted' as const, optics: CONTROL_OPTICS },
+  reference: { material: 'tinted', optics: CONTROL_OPTICS, pull: false },
   clear: { optics: CLEAR_OPTICS },
 } satisfies Record<Kind, GlassLayerProps>;
 /** A panel with the user's own picture keeps it: clear glass cannot show its own background. */
@@ -317,10 +320,19 @@ function watchCanvas(targets: () => HTMLElement[], onNodeState: () => void) {
   };
 }
 
-function release({ host, layer, panel }: Surface) {
+// Undo snapshots and drag copies clone the editor's light DOM. Keep all renderer
+// state in a non-clonable shadow tree and leave the original text and images slotted.
+function referenceRoot(host: HTMLElement) {
+  if (host.shadowRoot) return host.shadowRoot;
+  const root = host.attachShadow({ mode: 'open' });
+  root.append(document.createElement('slot'));
+  return root;
+}
+
+function release({ host, layer, panel, kind }: Surface) {
   if (layer) {
     layer.remove();
-    delete host.dataset.liquidSurface;
+    if (kind !== 'reference') delete host.dataset.liquidSurface;
   } else {
     delete host.dataset.glassHost;
     panel?.removeAttribute('data-glass-popup');
@@ -351,10 +363,14 @@ function observeControls(update: (next: Surface[]) => void) {
   const canvas = watchCanvas(canvasTargets, () => schedule());
   // Node toolbars show under CSS :hover: a pointer that enters another node re-checks them.
   let hoveredNode: Element | null = null;
+  let hoveredChip: HTMLElement | null = null;
   const onPointerOver = (event: PointerEvent) => {
+    // A long prompt can exceed the surface budget. Promote the chip under the pointer.
+    const chip = event.target instanceof Element ? event.target.closest<HTMLElement>(REFERENCE) : null;
     const node = event.target instanceof Element ? event.target.closest('.react-flow__node') : null;
-    if (node === hoveredNode) return;
+    if (node === hoveredNode && chip === hoveredChip) return;
     hoveredNode = node;
+    hoveredChip = chip;
     schedule();
   };
   document.addEventListener('pointerover', onPointerOver, { capture: true, passive: true });
@@ -363,10 +379,15 @@ function observeControls(update: (next: Surface[]) => void) {
     frame = 0;
     selectionWatcher.disconnect();
     dialogWatcher.disconnect();
+    const editing = new Set<HTMLElement>();
     const candidates = [...visible].filter(host => {
       // The canvas stays mounted behind the workbench. IntersectionObserver still reports its boxes.
       if (!host.isConnected || host.matches(STATIC)
-        || host.closest('[contenteditable="true"], [data-glass-skip], .app-canvas-viewport[aria-hidden="true"]')) return false;
+        || host.closest('[data-glass-skip], .app-canvas-viewport[aria-hidden="true"], .prompt-chip-drag-preview')) return false;
+      if (host.closest('[contenteditable="true"]')) {
+        if (!host.matches(REFERENCE) || host.contentEditable !== 'false') return false;
+        editing.add(host);
+      }
       if (host.matches(SHEETS)) return canHoldSheet(host);
       if (host.matches(PANELS)) return canHoldPanel(host);
       if (host.parentElement?.closest(NO_INNER_GLASS)) return false;
@@ -382,7 +403,8 @@ function observeControls(update: (next: Surface[]) => void) {
     // Keep the workbench header together ahead of individual controls, below open menus and overlays.
     const rank = (host: HTMLElement) => host.matches(SHEETS) ? 5 : host.matches(`${BARS}, ${CTX_MENUS}`) ? 4 : host.matches(NODE_BAR) ? 3
       : host.matches('[data-liquid-select][aria-expanded="true"]') ? 2
-      : host.matches(WORKBENCH_ACTIONS) ? 1.5 : Number(host.matches(PRIORITY));
+      : host === hoveredChip || host.matches(WORKBENCH_ACTIONS) ? 1.5
+      : host.matches(PRIORITY) ? 1 : editing.has(host) ? 0.5 : host.matches(REFERENCE) ? -1 : 0;
     candidates.sort((a, b) => rank(b) - rank(a));
     let nodeBars = 0;
     const picked = candidates.filter(host => !host.matches(NODE_BAR) || ++nodeBars <= MAX_NODE_BARS);
@@ -410,8 +432,9 @@ function observeControls(update: (next: Surface[]) => void) {
       } else {
         // React may replace a text-only button's children when its label changes.
         const kind = kindOf(host);
+        const container = kind === 'reference' ? referenceRoot(host) : host;
         if (current?.layer) {
-          if (current.layer.parentElement !== host) host.append(current.layer);
+          if (current.layer.parentNode !== container) container.append(current.layer);
           if (current.kind === kind) continue;
           // Primary <-> neutral: the same layer takes the other material.
           active.set(host, { ...current, kind, rest: restOf(host, kind) });
@@ -422,8 +445,9 @@ function observeControls(update: (next: Surface[]) => void) {
         layer.setAttribute('aria-hidden', 'true');
         layer.dataset.glassHost = '';
         layer.className = 'ui-liquid-layer';
-        host.dataset.liquidSurface = '';
-        host.append(layer);
+        if (kind === 'reference') layer.part.add('liquid-reference');
+        else host.dataset.liquidSurface = '';
+        container.append(layer);
         // Keep the lens mounted on the rail as the selected button changes.
         const rail = host.matches(TRACK_ITEM) ? host.parentElement : null;
         let track: Track | undefined;
@@ -685,7 +709,7 @@ function GlassSurfaces() {
         }
         const material = kind === 'tinted' && host.matches(WORKBENCH_TOGGLES) ? ACTIVE_TOGGLE_GLASS : MATERIALS[kind];
         return createPortal(
-          <GlassLayer trigger="[data-liquid-surface]" except={CONTROL_EXCEPT} restHeight={rest} {...material} />,
+          <GlassLayer trigger={kind === 'reference' ? host : '[data-liquid-surface]'} except={CONTROL_EXCEPT} restHeight={rest} {...material} />,
           layer, id,
         );
       })}

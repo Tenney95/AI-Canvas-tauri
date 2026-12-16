@@ -9,6 +9,7 @@
   --lg-edge: var(--white-alpha-10);
   --lg-clear: color-mix(in srgb, var(--theme-text) 8%, var(--theme-card));
   --lg-highlight: var(--white-alpha-10);
+  --lg-chip-glint: var(--white-alpha-15);
   --lg-track: var(--white-alpha-06);
   --lg-thumb: color-mix(in srgb, var(--theme-text) 16%, var(--theme-card));
   --lg-field: color-mix(in srgb, var(--theme-text) 5%, transparent);
@@ -19,6 +20,7 @@
 }
 :root[data-theme='light'] {
   --lg-clear: var(--theme-surface);
+  --lg-chip-glint: color-mix(in srgb, var(--theme-surface) 82%, transparent);
   --lg-track: var(--white-alpha-08);
   --lg-thumb: var(--theme-surface);
   --lg-field: color-mix(in srgb, var(--theme-text) 4%, transparent);
@@ -415,6 +417,64 @@ html .ui-select--custom .ui-select__trigger[aria-invalid='true'] {
   opacity: 0.7;
 }
 
+/* Allow the 6px press swell at either scroll edge without moving text or changing wrapping. */
+.ui-ai-input .ui-ai-input__editor[contenteditable='true']:has(.prompt-chip) {
+  width: auto;
+  margin-inline: -6px;
+  padding-inline: 6px;
+  & .prompt-chip { top: 0; }
+}
+
+/* The tinted button shader reads a solid CSS fill. Keep static highlights beneath
+   the canvas, so the fallback also works when no lens has been allocated. */
+html body :is(.ui-reference-chip, .prompt-chip):not(.prompt-chip-wf:focus-within) {
+  --lg-chip-tint: var(--prompt-chip-accent, currentColor);
+  --lg-chip-fill: color-mix(in srgb, var(--lg-chip-tint) 15%, transparent);
+  isolation: isolate;
+  -webkit-tap-highlight-color: transparent;
+  border-color: transparent;
+  background: var(--lg-chip-fill);
+  box-shadow: none;
+  filter: none;
+
+  &.chip-text { --lg-chip-fill: var(--node-text-bg); }
+  &.chip-image { --lg-chip-fill: var(--node-image-bg); }
+  &.chip-video { --lg-chip-fill: var(--node-video-bg); }
+  &.chip-audio { --lg-chip-fill: var(--node-audio-bg); }
+  &.chip-markdown { --lg-chip-fill: var(--node-markdown-bg); }
+  &:not(.prompt-chip-wf) {
+    box-sizing: border-box;
+    height: 20px;
+    min-height: 20px;
+    padding: 0 6px 0 3px;
+    gap: 4px;
+    line-height: 1;
+    border-radius: var(--lg-pill);
+    & :is(.prompt-chip-icon, .prompt-chip-thumb) {
+      width: 14px;
+      height: 14px;
+    }
+    & .prompt-chip-icon.has-thumbnail .prompt-chip-thumb { width: 100%; height: 100%; }
+  }
+  &::before, &::part(liquid-reference) {
+    position: absolute;
+    inset: -1px;
+    z-index: -1;
+    border-radius: inherit;
+    pointer-events: none;
+  }
+  &::before {
+    content: '';
+    background:
+      radial-gradient(ellipse 76% 80% at 25% 0%, var(--lg-chip-glint), transparent),
+      radial-gradient(ellipse 55% 60% at 82% 110%, var(--lg-chip-glint), transparent),
+      var(--glass-bevel-border);
+    box-shadow: var(--glass-bevel-inset), var(--lg-shadow);
+  }
+  &:hover { background-color: color-mix(in srgb, var(--lg-chip-fill) 94%, var(--lg-chip-tint)); }
+  &:focus-visible { outline: 2px solid var(--lg-focus); outline-offset: 1px; }
+}
+
 /* GlassButton: a tinted body for actions, quiet icon/ghost actions until hover. */
 html body :is(.ui-btn, .ui-icon-btn, .ui-close-btn, .ui-btn-group, .ui-dropdown > button,
   .ui-ai-input__icon-btn, .ui-ai-input__submit, .ui-model-pill, .prompt-btn, .ftb-btn,
@@ -422,7 +482,7 @@ html body :is(.ui-btn, .ui-icon-btn, .ui-close-btn, .ui-btn-group, .ui-dropdown 
   .settings-save-btn, .settings-mode-btn, .settings-theme-pill, .composer-icon-btn, .video-editor-btn,
   .img-pill-btn, .toolbar-edit-btn, .provider-secondary-btn, .provider-icon-btn, .shotlist-btn,
   .image-editor-zoom-btn, .assets-add-btn, .crop-action-btn, .style-selector-btn, .director-node-btn,
-  .ui-chip, .ui-badge, .ui-tag, .ui-reference-chip, [data-liquid-metal]) {
+  .ui-chip, .ui-badge, .ui-tag, [data-liquid-metal]) {
   border-radius: var(--lg-pill);
   -webkit-tap-highlight-color: transparent;
 }

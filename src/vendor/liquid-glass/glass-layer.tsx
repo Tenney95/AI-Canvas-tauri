@@ -175,8 +175,8 @@ export type GlassLayerProps = {
   slack?: number | { x?: number; y?: number; fixedWidth?: boolean }
   /** Clear glass: CSS selector of elements left out of what it bends (glass that moves alongside it). */
   except?: string
-  /** Listen for hover/press on this ancestor instead of the host (e.g. a whole card link). */
-  trigger?: string
+  /** Listen on an ancestor selector, or the actual trigger across a shadow boundary. */
+  trigger?: string | HTMLElement
   /** Turn the glass off and keep the host's CSS look. */
   disabled?: boolean
   /** Swell on hover and grow when pressed (default). `false` keeps the glass still under the pointer. */
@@ -1000,13 +1000,30 @@ export function GlassLayer({
       engine.light(view)
       dirty()
     }
-    const onDown = () => {
-      if (!swell || isDisabled()) return
-      pressed = true
+    const direct = trigger instanceof HTMLElement
+    const target = direct ? trigger : (trigger ? host.closest<HTMLElement>(trigger) : null) ?? host
+    // A virtualized lens can mount after the pointer has entered its trigger.
+    if (direct && swell && target.matches(':hover')) hovered = true
+    let release: AbortController | undefined
+    const onUp = () => {
+      release?.abort()
+      release = undefined
+      pressed = false
       engine.wake()
     }
-    const onUp = () => {
-      pressed = false
+    const onDown = (event: PointerEvent) => {
+      if (!swell || isDisabled()) return
+      pressed = true
+      // The editor owns dragging and may consume pointerup in the capture phase.
+      if (direct) {
+        release?.abort()
+        release = new AbortController()
+        const options = { capture: true, signal: release.signal }
+        const lift = (e: PointerEvent) => { if (e.pointerId === event.pointerId) onUp() }
+        window.addEventListener('pointerup', lift, options)
+        window.addEventListener('pointercancel', lift, options)
+        window.addEventListener('blur', onLeave, options)
+      }
       engine.wake()
     }
     const onEnter = (e: PointerEvent) => {
@@ -1015,11 +1032,10 @@ export function GlassLayer({
       dirty()
     }
     const onLeave = () => {
-      pressed = false
+      onUp()
       hovered = false
       dirty()
     }
-    const target: HTMLElement = (trigger ? host.closest<HTMLElement>(trigger) : null) ?? host
     if (target !== host) view.pressArea = target
     // A hover or theme change can finish its CSS tint after the first engine frame.
     const onTintEnd = (event: TransitionEvent) => {
@@ -1081,6 +1097,7 @@ export function GlassLayer({
       io.disconnect()
       ro.disconnect()
       host.removeEventListener('glass-measure', onMeasure)
+      release?.abort()
       mo.disconnect()
       removeEventListener('scroll', onScroll, { capture: true })
       target.removeEventListener('transitionend', onTintEnd)
