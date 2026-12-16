@@ -75,6 +75,8 @@ function focusModelMenuControl(menu: HTMLElement | null, control?: HTMLButtonEle
 interface ModelMenuPortalProps {
   id: string;
   open: boolean;
+  anchor: RefObject<HTMLElement | null> | HTMLElement | null;
+  position?: Parameters<typeof trackModelMenuPosition>[2];
   panelRef: RefObject<HTMLDivElement | null>;
   children: ReactNode;
   onBlur?: FocusEventHandler<HTMLDivElement>;
@@ -82,14 +84,39 @@ interface ModelMenuPortalProps {
 
 /** Only the last rendered menu stays for the glass exit. The caller closes
  * immediately, releasing focus, outside listeners and workflow probes. */
-function ModelMenuSurface({ id, panelRef, children, onBlur }: Omit<ModelMenuPortalProps, 'open'>) {
+function ModelMenuSurface({ id, anchor, position, panelRef, children, onBlur }: Omit<ModelMenuPortalProps, 'open'>) {
   const [present, remove] = usePresence();
   const glass = useLiquidGlassEnabled();
+  // Keep the same anchor for the return trip, even after the caller has closed the menu.
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    const trigger = anchor && 'current' in anchor ? anchor.current : anchor;
+    if (!panel || !trigger) return;
+    const stop = trackModelMenuPosition(trigger, panel, position);
+    // The observer pairs the two canvases on the next frame. Avoid flashing an entire
+    // static menu first, but release the fallback if no surface can be allocated.
+    let frame = 0;
+    if (glass) {
+      panel.dataset.glassPending = '';
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => { delete panel.dataset.glassPending; });
+      });
+    }
+    return () => {
+      stop();
+      cancelAnimationFrame(frame);
+      delete panel.dataset.glassPending;
+    };
+  }, [anchor, glass, panelRef, position]);
+
   useLayoutEffect(() => {
     const panel = panelRef.current;
     // A rapid reopen can reuse the exiting tree without remounting ModelMenu.
-    if (!present || !panel || panel.contains(document.activeElement)) return;
-    const selected = panel.querySelector<HTMLButtonElement>('[aria-checked="true"]:not(:disabled)')
+    if (!present || !panel) return;
+    // The child chose its group before the viewport height was applied. Scroll it
+    // into view again if positioning made the list shorter.
+    const selected = panel.querySelector<HTMLButtonElement>('[data-model-menu-control]:focus')
+      ?? panel.querySelector<HTMLButtonElement>('[aria-checked="true"]:not(:disabled)')
       ?? panel.querySelector<HTMLButtonElement>('[data-model-menu-control]:not(:disabled)');
     focusModelMenuControl(panel, selected ?? undefined);
   }, [panelRef, present]);
@@ -101,8 +128,8 @@ function ModelMenuSurface({ id, panelRef, children, onBlur }: Omit<ModelMenuPort
       remove?.();
       return;
     }
-    // Same fallback as Select if the renderer disappears during the exit.
-    const timeout = window.setTimeout(() => remove?.(), 360);
+    // glass-hold finishes when the lens lands. Only guard against a lost renderer here.
+    const timeout = window.setTimeout(() => remove?.(), 1000);
     return () => window.clearTimeout(timeout);
   }, [glass, panelRef, present, remove]);
 
@@ -110,6 +137,7 @@ function ModelMenuSurface({ id, panelRef, children, onBlur }: Omit<ModelMenuPort
     <div id={id} ref={panelRef} className="ui-model-menu__surface nowheel nodrag nopan"
       data-ui-select-portal={present ? '' : undefined}
       data-liquid-menu={glass ? '' : undefined}
+      data-glass-grouped={glass ? '' : undefined}
       data-glass-skip={glass ? '' : undefined}
       data-open={glass && present ? '' : undefined}
       data-ending-style={glass && !present ? '' : undefined}
@@ -200,10 +228,9 @@ export function ModelMenu({ children, groups, value, onChange, expandedGroupIds,
     }
   };
 
-  // Queue each group and its list once. The popup times its exit from
-  // the number of animated units, which must not grow with every model.
+  // Share three reveal beats across all groups, like a short Select.
   let itemIndex = children ? 1 : 0;
-  const itemStyle = () => ({ '--glass-i': Math.min(itemIndex++, 6) } as CSSProperties);
+  const itemStyle = () => ({ '--glass-i': Math.min(itemIndex++, 2) } as CSSProperties);
   return <div ref={menuRef} className="ui-model-menu" role="menu" aria-label={t('模型与工作流')} tabIndex={-1}
     onKeyDown={handleKeyDown}>
     {children}
@@ -315,17 +342,6 @@ export default function ModelPicker({ groups, value, onChange, placeholder: cust
     };
   }, [expanded]);
 
-  useLayoutEffect(() => {
-    const portal = portalRef.current;
-    const trigger = triggerRef.current;
-    if (!expanded || !portal || !trigger) return;
-    const stopPositioning = trackModelMenuPosition(trigger, portal);
-    const target = portal.querySelector<HTMLButtonElement>('[aria-checked="true"]:not(:disabled)')
-      ?? portal.querySelector<HTMLButtonElement>('[data-model-menu-control]:not(:disabled)');
-    focusModelMenuControl(portal, target ?? undefined);
-    return stopPositioning;
-  }, [expanded]);
-
   return <div ref={wrapRef} className={`ui-select ui-select--custom ui-model-picker nodrag nopan ${className}`}>
     {name && <input type="hidden" name={name} value={value ?? ''} disabled={disabled} />}
     <button ref={triggerRef} type="button" className="ui-select__control ui-select__trigger ui-model-picker__trigger"
@@ -342,7 +358,7 @@ export default function ModelPicker({ groups, value, onChange, placeholder: cust
       <span className={`ui-model-picker__label${current ? '' : ' is-placeholder'}`}>{current?.label || placeholder}</span>
       <Chevron collapsed={!expanded} />
     </button>
-    <ModelMenuPortal id={menuId} open={expanded} panelRef={portalRef}>
+    <ModelMenuPortal id={menuId} open={expanded} anchor={triggerRef} panelRef={portalRef}>
       <ModelMenu groups={groups} value={value} expandedGroupIds={[...expandedGroupIds]} emptyText={emptyText}
         onChange={(next) => { close(true); onChange(next); }} onClose={() => close(true)}
         onGroupToggle={(id) => setExpandedGroupIds((current) => {

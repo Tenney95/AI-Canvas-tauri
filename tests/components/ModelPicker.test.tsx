@@ -34,6 +34,37 @@ vi.mock('react', async () => ({
 vi.mock('react-dom', () => ({ createPortal: (child: unknown) => child }));
 
 import ModelPicker, { ModelMenu } from '../../src/components/shared/ModelPicker';
+import { trackModelMenuPosition } from '../../src/components/shared/modelMenuPosition';
+
+describe('模型菜单与触发按钮的间距', () => {
+  it.each([false, true])('上下翻转、靠右避让与卸载（玻璃 %s）', (glass) => {
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { innerWidth: 800, innerHeight: 700 }));
+    vi.stubGlobal('document', new EventTarget());
+    let top = 500;
+    const trigger = { getBoundingClientRect: () => ({ top, bottom: top + 32, left: 620 }) } as HTMLElement;
+    const panel = {
+      style: {}, dataset: glass ? { liquidMenu: '' } : {}, offsetWidth: 380, offsetHeight: 360,
+    } as HTMLElement;
+    const stop = trackModelMenuPosition(trigger, panel);
+    const gap = glass ? 12 : 4;
+    expect(panel.style.width).toBe('380px');
+    expect(panel.style.maxHeight).toBe('360px');
+    expect(panel.style.left).toBe('412px');
+    expect(panel.style.top).toBe(`${top - gap - 360}px`);
+    expect(panel.dataset.placement).toBe('above');
+    top = 80;
+    document.dispatchEvent(new Event('scroll'));
+    expect(panel.style.top).toBe(`${top + 32 + gap}px`);
+    expect(panel.dataset.placement).toBe('below');
+    top = 334;
+    window.dispatchEvent(new Event('resize'));
+    expect(panel.style.maxHeight).toBe(`${334 - gap - 8}px`);
+    stop();
+    top = 500;
+    window.dispatchEvent(new Event('resize'));
+    expect(panel.style.maxHeight).toBe(`${334 - gap - 8}px`);
+  });
+});
 
 interface ElementLike { type: unknown; props: Record<string, unknown> & { children?: unknown } }
 function elements(node: unknown): ElementLike[] {

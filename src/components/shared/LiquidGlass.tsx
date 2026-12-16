@@ -419,6 +419,9 @@ function observeControls(update: (next: Surface[]) => void) {
     const rank = (host: HTMLElement) => {
       if (host.matches(DRAG_REFERENCE)) return 9;
       if (host.matches(SHEETS)) return 8;
+      // A model list stays connected during the reverse stretch, after aria-expanded resets.
+      if (host.matches('[data-liquid-select][aria-haspopup="menu"]')
+        && (host.getAttribute('aria-expanded') === 'true' || active.get(host)?.panel?.isConnected)) return 7;
       // Canvas bars still intersect behind the workflow panel. Keep its visible selects
       // ahead of them and retain the popup lens through the closing animation.
       if (host.matches(WORKFLOW_SELECT)) {

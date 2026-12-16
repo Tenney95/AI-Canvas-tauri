@@ -61,6 +61,8 @@ const NODE_REFERENCE_PRESENTATION = {
 };
 const REFERENCE_TABS = [{ id: 'nodes', label: '示例节点', icon: 'lucide:shapes' }, { id: 'assets', label: '示例资产', icon: 'lucide:library' }];
 
+const demoMenuPosition = { gap: 8, minLayer: 10000 };
+
 /** 只处理演示浮层的锚定与收起；选择内容仍复用真实公共组件。 */
 function DemoPickerPopover({ anchor, onClose, modelMenuId, onKeyDown, children }: {
   anchor: HTMLElement | null;
@@ -72,7 +74,7 @@ function DemoPickerPopover({ anchor, onClose, modelMenuId, onKeyDown, children }
   const rootRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const root = rootRef.current;
-    if (!root || !anchor) return;
+    if (!root || !anchor || modelMenuId) return;
     const update = () => {
       const rect = anchor.getBoundingClientRect();
       root.style.width = `${Math.min(380, Math.max(0, window.innerWidth - 16))}px`;
@@ -93,7 +95,7 @@ function DemoPickerPopover({ anchor, onClose, modelMenuId, onKeyDown, children }
       window.removeEventListener('resize', update);
       document.removeEventListener('scroll', update, true);
     };
-  }, [anchor]);
+  }, [anchor, modelMenuId]);
 
   useEffect(() => {
     if (!anchor) return;
@@ -122,7 +124,7 @@ function DemoPickerPopover({ anchor, onClose, modelMenuId, onKeyDown, children }
     if (next && !event.currentTarget.contains(next) && !anchor?.contains(next)) onClose();
   };
   if (modelMenuId) {
-    return <ModelMenuPortal id={modelMenuId} open={!!anchor} panelRef={rootRef} onBlur={onBlur}>
+    return <ModelMenuPortal id={modelMenuId} open={!!anchor} anchor={anchor} position={demoMenuPosition} panelRef={rootRef} onBlur={onBlur}>
       {children}
     </ModelMenuPortal>;
   }

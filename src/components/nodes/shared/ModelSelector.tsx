@@ -3,9 +3,8 @@
  * 未配置 API Key 的供应商分组自动禁用（锁图标 + tooltip + 不可展开）
  * 自动检测上下空间，向上或向下弹出
  */
-import { useId, useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
+import { useId, useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { trackModelMenuPosition } from '../../shared/modelMenuPosition';
 import type {
   GeneralModelConfig,
   NodeType,
@@ -166,16 +165,8 @@ export default function ModelSelector({
   );
   const ref = useRef<HTMLDivElement>(null);
   const menuId = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
-
-  // 菜单挂到视口，避免被弹窗、滚动面板或画布节点裁切。
-  useLayoutEffect(() => {
-    if (!open) return;
-    const trigger = ref.current?.querySelector<HTMLButtonElement>('.model-selector-trigger');
-    const dropdown = dropdownRef.current;
-    if (!trigger || !dropdown) return;
-    return trackModelMenuPosition(trigger, dropdown);
-  }, [open]);
 
   // 点击外部关闭（捕获阶段避免 React Flow 拦截）
   useEffect(() => {
@@ -434,6 +425,7 @@ export default function ModelSelector({
   return (
     <div className={`model-selector${appearance === 'pill' ? ' model-selector--pill' : ''}${size === 'sm' ? ' model-selector--sm' : ''}`} ref={ref}>
       <button
+        ref={triggerRef}
         type="button"
         className={`model-selector-trigger${appearance === 'pill' ? ' prompt-btn text-xs' : ''}${selectedWorkflowId ? ' has-workflow' : ''}${currentModel ? ' has-model' : ''}${canEditWorkflow && workflowEditorTarget === undefined ? ' has-workflow-editor' : ''}`}
         data-liquid-select={menuId} data-glass-fill=""
@@ -497,7 +489,7 @@ export default function ModelSelector({
       {workflowEditorTarget === undefined ? workflowEditButton
         : workflowEditorTarget && workflowEditButton && createPortal(workflowEditButton, workflowEditorTarget)}
 
-      <ModelMenuPortal id={menuId} open={menuOpen} panelRef={dropdownRef}>
+      <ModelMenuPortal id={menuId} open={menuOpen} anchor={triggerRef} panelRef={dropdownRef}>
         {menuOpen && <ModelMenu
           groups={menuGroups}
           emptyText={emptyText}

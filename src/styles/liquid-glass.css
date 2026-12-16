@@ -836,6 +836,7 @@ html body .ui-model-menu__surface[data-liquid-menu] {
   overflow: visible;
   animation: none;
 }
+.ui-model-menu__surface[data-glass-pending]:not([data-glass-popup]) { opacity: 0; }
 html body .ui-model-menu__surface[data-glass-popup]:not([data-glass-off]) {
   background: transparent;
   border-color: transparent;

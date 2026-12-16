@@ -105,6 +105,8 @@ const ATTACH = { omega: 28, zeta: 1 }
 const LET_GO = { omega: 16, zeta: 1 }
 /** How far through the opening the near edge has crossed the gap, and the list shows. */
 const NEAR_EDGE = 0.3
+/** A grouped menu holds on a little longer while the shoulders round out. */
+const GROUP_NEAR_EDGE = 0.45
 /** Closed, the control answers the pointer as GlassButton does (GlassLayer's own values). */
 const PRESS_SCALE = 1.08
 const HOVER_SCALE = 1.04
@@ -336,6 +338,9 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
   let out = 0
   let lastPlace = -1
   let placed = -1
+  // Grouped lists reuse a small set of --glass-i positions. Their length must not
+  // add empty frames to the recording that plays back when the popup closes.
+  const slots = (count: number) => content?.hasAttribute('data-glass-grouped') && lastPlace >= 0 ? lastPlace + 1 : count
   const stepItems = (goal: number, dt: number, still: boolean, fixed?: number) => {
     if (!content) return false
     if (grows) {
@@ -380,11 +385,12 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
       for (const el of items) lastPlace = Math.max(lastPlace, parseFloat(el.style.getPropertyValue('--glass-i') || getComputedStyle(el).getPropertyValue('--glass-i')) || 0)
     }
     const fade = Math.max(TUNE.itemsFade, 0.01)
-    put('--glass-items', (lastPlace < 0 ? reveal : Math.min(reveal, Math.max(lastPlace, count) * TUNE.itemsGap + fade)).toFixed(3))
+    const steps = slots(count)
+    put('--glass-items', (lastPlace < 0 ? reveal : Math.min(reveal, Math.max(lastPlace, steps) * TUNE.itemsGap + fade)).toFixed(3))
     put('--glass-out', out.toFixed(3))
     put('--glass-gap', String(TUNE.itemsGap))
     put('--glass-fade', String(fade))
-    const arriving = !morphs && !grows && (!!goal || fixed !== undefined) && reveal < count * TUNE.itemsGap + TUNE.itemsFade
+    const arriving = !morphs && !grows && (!!goal || fixed !== undefined) && reveal < steps * TUNE.itemsGap + TUNE.itemsFade
     // Options rise into place: until they have, their offset must not count as scrollable overflow.
     if (arriving !== 'glassArriving' in content.dataset) {
       if (arriving) content.dataset.glassArriving = ''
@@ -519,13 +525,13 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
   }
 
   /** The surface's glass, whichever way it comes out: Card's tint, frost, colour and bend, and the hairline at its edge. */
-  const surfaceGlass = () => ({
+  const surfaceGlass = (rim = 0) => ({
     frost: cardCover,
     blur: CARD.blur,
     bendCurve: CARD.bendCurve,
     bendDepth: CARD.bendDepth,
-    borderAlpha: lightTone ? LINE.alpha : LINE.darkAlpha,
-    borderWidth: LINE.width,
+    borderAlpha: lightTone ? LINE.alpha * (1 + 0.5 * rim) : LINE.darkAlpha,
+    borderWidth: lerp(LINE.width, 0.8, rim),
     color: cardTint,
     saturation: CARD.saturation,
     borderShade: lightTone ? 0 : 1,
@@ -603,13 +609,18 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
       const edge = dir < 0 ? a.top : a.bottom
       const panelNear = dir < 0 ? c.bottom : c.top
       const panelFar = dir < 0 ? c.top : c.bottom
+      const grouped = content?.hasAttribute('data-glass-grouped')
       // The panel starts inside the trigger. Its near edge crosses the gap first and leans back
       // towards the trigger while the bridge holds; a jolt throws it the other way.
       // (A panel still inside the trigger has nowhere to be thrown.)
       const jolt = dir * TUNE.panelJolt * rc * smooth(0, 0.35, t)
-      const near = lerp(edge - dir * 6, panelNear - dir * TUNE.neckPull * b, smooth(0, NEAR_EDGE, t)) + jolt
+      const near = lerp(edge - dir * 6, panelNear - dir * TUNE.neckPull * b, smooth(0, grouped ? GROUP_NEAR_EDGE : NEAR_EDGE, t)) + jolt
       const far = lerp(edge - dir, panelFar, y) + jolt * 0.5
-      const hx = lerp(a.width * 0.3, c.width / 2, y) * (1 - 0.012 * rc)
+      // Grow straight out of the trigger first. Only the extra width and offset
+      // of a grouped menu lag behind, on the same spring in both directions.
+      const spread = grouped ? y * smooth(NEAR_EDGE, 1 - NEAR_EDGE, t) : y
+      const seed = grouped ? a.width * lerp(0.3, 0.5, smooth(0, 1 - NEAR_EDGE, t)) : a.width * 0.3
+      const hx = lerp(seed, c.width / 2, spread) * (1 - 0.012 * rc)
       const hy = Math.max(Math.abs(far - near) / 2, 0.5)
       out = smooth(0, 48, dir * (far - edge))
       // The softness follows how far the panel sticks out: at full strength a panel still inside
@@ -621,7 +632,7 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
       // Two facing edges stay bridged while the softness is over twice the gap between them.
       joined = k > 2 * Math.max(dir * (near - (body.cy + dir * body.hy)), 0)
       blob = {
-        x: lerp(body.cx, c.left + c.width / 2, t) - body.cx,
+        x: lerp(body.cx, c.left + c.width / 2, clamp(spread)) - body.cx,
         y: (near + far) / 2 - body.cy,
         hx,
         hy,
@@ -634,7 +645,9 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
         neck: { x: 0, w: Math.max(a.width * lerp(0.2, 0.6, clamp(b)), small * a.height * lerp(TUNE.smallNeck, TUNE.smallNeckWide, clamp(b))) },
         fade: { amount: clamp(TUNE.smallEdgeFade) * small, reach: TUNE.smallEdgeReach },
         // One surface from start to finish: the card's glass, melted into the control's at the neck.
-        material: surfaceGlass(),
+        // A light prompt can be the same white as the menu. Trace the fused
+        // silhouette until it parts, without casting a box shadow across the neck.
+        material: surfaceGlass(grouped && lightTone ? smooth(0, 0.5, b) : 0),
       }
     }
     // `opening: 'morph'`: the same two glasses, the surface coming out over the control itself. It
@@ -757,7 +770,8 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
     // it and the other outside, with nothing drawn twice: a shadow drawn twice shows as a square.
     const dpr = window.devicePixelRatio || 1
     const snap = (v: number) => Math.round(v * dpr) / dpr
-    const seam = { left: snap(a.left), top: snap(a.top), right: snap(a.right), bottom: snap(a.bottom) }
+    const left = snap(a.left), top = snap(a.top), right = snap(a.right), bottom = snap(a.bottom)
+    const seam = { left, top, right, bottom, radius: Math.min(right - left, bottom - top) / 2 }
     // A growing shape is drawn by both canvases, each on its side of the control's box, while the
     // label is still there to lie on the glass. Once the label has gone and the glass is the card's,
     // the surface's canvas draws it whole and the control's rests.
@@ -1076,7 +1090,8 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
     const pages = [page]
     const advance = (dt: number, still: boolean): boolean => {
       const goal = isOpen() ? 1 : 0
-      const live = !!panelRect()
+      const bounds = panelRect()
+      const live = !!bounds
       if (still) {
         open.x = cross.x = calm.x = drop.x = goal
         open.v = cross.v = calm.v = drop.v = bridge.x = bridge.v = recoil.x = recoil.v = 0
@@ -1135,6 +1150,16 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
         const pace = morphs ? QUICK.morph : QUICK.stretch
         dt *= goal ? pace.open : pace.close
       }
+      if (content?.hasAttribute('data-glass-grouped')) {
+        if (goal && !bounds) return (moving = true)
+        // Give a tall menu time to emerge over the same physical distance as
+        // a short Select. Ease back to the normal tempo before the items arrive.
+        const pace = Math.min(1, Math.sqrt(DESIGN_HEIGHT / (bounds?.height || DESIGN_HEIGHT)))
+        dt *= lerp(pace, 1, smooth(GROUP_NEAR_EDGE, TUNE.itemsAt, open.x))
+        // A single 30 Hz frame at quick tempo can skip detachAt altogether.
+        // Bound the spring step while forming the neck, including on a short list.
+        if (goal && open.x < TUNE.detachAt) dt = Math.min(dt, 1 / 30)
+      }
       // A morphing surface may stay as it is for a moment before it goes back in (MORPH.closeDelay).
       if (goal) {
         lingered = 0
@@ -1149,7 +1174,7 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
       const soft = morphs && MORPH.closeSoft > 0.5
       if (!goal && rewind === null && rec.length > 1 && open.x > 0.004 && !soft) {
         // Skip the settled tail, where nothing visible is left to undo.
-        const shown = (content?.querySelectorAll(ITEMS).length ?? 0) * TUNE.itemsGap + TUNE.itemsFade
+        const shown = slots(content?.querySelectorAll(ITEMS).length ?? 0) * TUNE.itemsGap + TUNE.itemsFade
         let i = rec.length - 1
         // (A morph landed past the surface and came back: that swell is undone too, only its rest is skipped.)
         const rested = (f: (typeof rec)[number]) =>
@@ -1347,7 +1372,7 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
           canvas,
           'clip-path',
           s.c && panelDrawn && !s.parted
-            ? `inset(${s.seam.top - box.T - o}px ${box.L + box.W - s.seam.right - o}px ${box.T + box.H - s.seam.bottom - o}px ${s.seam.left - box.L - o}px)`
+            ? `inset(${s.seam.top - box.T - o}px ${box.L + box.W - s.seam.right - o}px ${box.T + box.H - s.seam.bottom - o}px ${s.seam.left - box.L - o}px round ${s.seam.radius + o}px)`
             : '',
         )
         return {
@@ -1557,11 +1582,19 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
         const carried = morphs ? way * MORPH.drop : 0
         const T = Math.floor(Math.min(a.top, c.top) - PAD - Math.max(carried, 0))
         const box = { L, T, W: Math.ceil(Math.max(a.right, c.right) + PAD - L), H: Math.ceil(Math.max(a.bottom, c.bottom) + PAD_BOTTOM + Math.max(-carried, 0) - T) }
-        // Everything but the trigger's box, which its own canvas draws beneath the label.
-        const x0 = s.seam.left - L
-        const y0 = s.seam.top - T
-        // (A morphing surface lies over the control and draws it too: nothing is cut out.)
-        write(canvas, 'clip-path', s.parted || s.morph ? '' : `path(evenodd,"M0 0H${box.W}V${box.H}H0Z M${x0} ${y0}H${s.seam.right - L}V${s.seam.bottom - T}H${x0}Z")`)
+        // Cut the same pill that the trigger draws beneath its label. A rectangular
+        // hole exposes the overlap of the two shadows at all four corners.
+        let clip = ''
+        if (!s.parted && !s.morph) {
+          const x0 = s.seam.left - L, x1 = s.seam.right - L
+          const y0 = s.seam.top - T, y1 = s.seam.bottom - T
+          const r = s.seam.radius
+          const arc = `A${r} ${r} 0 0 1`
+          const hole = `M${x0 + r} ${y0}H${x1 - r}${arc} ${x1} ${y0 + r}V${y1 - r}${arc} ${x1 - r} ${y1}`
+            + `H${x0 + r}${arc} ${x0} ${y1 - r}V${y0 + r}${arc} ${x0 + r} ${y0}Z`
+          clip = `path(evenodd,"M0 0H${box.W}V${box.H}H0Z ${hole}")`
+        }
+        write(canvas, 'clip-path', clip)
         // The surface's drop shadow is CSS, the card's own from the start: it follows the surface
         // as it swells out of the control.
         if (cardShadow && s.blob) {
