@@ -837,27 +837,73 @@
   font-size: 11px;
   white-space: nowrap;
 }
-/* 列表里的徽章是按钮：点一下把该节点设为对应类型的默认注入目标 */
-button.wf-ionode-badge {
-  border: 1px solid transparent;
-  font: inherit;
-  font-size: 11px;
+/* 仅展开列表可切换默认节点，导入预览保留按媒体类型着色的静态徽章。 */
+.wf-item-ionodes button.wf-ionode-badge {
+  min-width: 0;
+  max-width: 100%;
+  padding-inline: 6px;
+  gap: 5px;
+  border: 1px solid var(--theme-border);
+  border-radius: var(--ui-radius);
+  background: var(--theme-surface);
+  color: var(--theme-text);
+  font-family: inherit;
+  font-weight: 500;
   cursor: var(--cursor-pointer, pointer);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: border-color var(--transition-base), background-color var(--transition-base);
 }
-button.wf-ionode-badge:hover {
-  border-color: currentColor;
+button.wf-ionode-badge .ui-badge {
+  flex: none;
+  padding-inline: 0;
+  border-color: transparent;
+  background: transparent;
 }
-button.wf-ionode-badge.is-default {
-  border-color: currentColor;
-  box-shadow: 0 0 0 1px currentColor inset;
-  font-weight: 600;
+button.wf-ionode-badge .ui-badge > span {
+  color: var(--theme-text-secondary);
+}
+button.wf-ionode-badge .ui-badge::after {
+  content: '';
+  width: 1px;
+  height: 1em;
+  background: var(--separator-color);
+}
+.wf-ionode-icon {
+  flex: none;
+  color: var(--theme-text-secondary);
+}
+.wf-ionode-title,
+button.wf-ionode-badge code {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .wf-ionode-badge code {
   font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
   font-size: 10px;
   opacity: 0.7;
 }
+button.wf-ionode-badge code {
+  flex: 0 0 auto;
+  max-width: min(12ch, 30%);
+  color: var(--theme-text-secondary);
+  opacity: 1;
+}
+.wf-ionode-star {
+  flex: none;
+  color: var(--theme-text-muted);
+}
+.wf-item-ionodes button.wf-ionode-badge.is-default {
+  background: var(--brand-alpha-08);
+  border-color: color-mix(in srgb, var(--brand) 42%, var(--theme-border));
+}
+.wf-item-ionodes button.wf-ionode-badge:hover {
+  background: var(--brand-alpha-12);
+  border-color: color-mix(in srgb, var(--brand) 60%, var(--theme-border));
+}
+.wf-ionode-badge:is(.is-default, :hover, :focus-visible) .wf-ionode-star {
+  color: rgb(var(--tw-yellow-500));
+}
+button.wf-ionode-badge:focus-visible { outline-offset: -2px; }
 .wf-ionode-prompt {
   background: var(--node-text-bg);
   color: var(--brand-pale);
