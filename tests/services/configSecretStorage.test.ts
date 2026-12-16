@@ -544,6 +544,142 @@ describe('config persistence keeps secrets out of IndexedDB', () => {
     expect(await loadConfigFromDb()).toEqual(baseline);
   });
 
+  it.each([
+    ['windowSize', { width: 1200, height: 800 }, { width: 1300, height: 800 }, { width: 1200, height: 900 }],
+    ['mascotPosition', { x: 0.1, y: 0.2 }, { x: 0.4, y: 0.2 }, { x: 0.1, y: 0.6 }],
+  ] as const)('keeps the first complete %s when stale windows change different coordinates', async (key, initial, saved, stale) => {
+    await saveConfigToDb({ [key]: initial, providers: {} });
+    const first = configStore(), second = configStore();
+    await first.getState().loadConfig();
+    await second.getState().loadConfig();
+    first.getState().updateConfig({ [key]: saved });
+    await first.getState().saveConfig({ silent: true });
+    second.getState().updateConfig({ [key]: stale, theme: 'light' });
+    await second.getState().saveConfig({ silent: true });
+    const expected = { [key]: saved, theme: 'light' };
+    expect(await loadConfigFromDb()).toMatchObject(expected);
+    expect(second.getState()).toMatchObject({ config: expected, configDirty: false, configSaveStatus: 'saved' });
+    second.getState().updateConfig({ [key]: stale });
+    await second.getState().saveConfig();
+    expect(await loadConfigFromDb()).toHaveProperty(key, stale);
+  });
+
+  it.each(['manual', 'locked'] as const)('keeps a newer %s viewport without blocking a stale zoom and an unrelated edit', async (mode) => {
+    await saveConfigToDb({ providers: {}, canvasViewportMode: 'auto', canvasViewportZoom: 1 });
+    const first = configStore(), second = configStore();
+    await first.getState().loadConfig();
+    await second.getState().loadConfig();
+    first.getState().updateConfig({ canvasViewportMode: mode, canvasViewportZoom: 1.5 });
+    await first.getState().saveConfig({ silent: true });
+    second.getState().updateConfig({ canvasViewportMode: 'manual', canvasViewportZoom: 0.8, theme: 'light' });
+    await second.getState().saveConfig({ silent: true });
+    const expected = { canvasViewportMode: mode, canvasViewportZoom: 1.5, theme: 'light' };
+    expect(await loadConfigFromDb()).toMatchObject(expected);
+    expect(second.getState()).toMatchObject({ config: expected, configSaveStatus: 'saved', configDirty: false });
+    expect(second.getState().showToast).not.toHaveBeenCalledWith(new ConfigConflictError().message, 'error');
+  });
+
+  it('keeps saved preferences together through two queued gestures', async () => {
+    await saveConfigToDb({ providers: {}, canvasViewportMode: 'manual', canvasViewportZoom: 1 });
+    const first = configStore(), second = configStore();
+    await first.getState().loadConfig();
+    await second.getState().loadConfig();
+    const saved = { canvasViewportMode: 'locked' as const, canvasViewportZoom: 1.5, windowSize: { width: 1000, height: 700 } };
+    first.getState().updateConfig(saved);
+    await first.getState().saveConfig();
+    second.getState().updateConfig({ canvasViewportZoom: 0.8, windowSize: { width: 900, height: 700 } });
+    const earlier = second.getState().saveConfig({ silent: true });
+    second.getState().updateConfig({ canvasViewportZoom: 0.9, windowSize: { width: 900, height: 800 } });
+    const later = second.getState().saveConfig({ silent: true });
+    await Promise.all([earlier, later]);
+    expect(await loadConfigFromDb()).toMatchObject(saved);
+    expect(second.getState()).toMatchObject({ config: saved, configDirty: false });
+  });
+
+  it('replays a queued theme conflict as a draft until the user reloads', async () => {
+    await saveConfigToDb({ providers: {}, theme: 'dark' });
+    const first = configStore(), second = configStore();
+    await first.getState().loadConfig();
+    await second.getState().loadConfig();
+    first.getState().updateConfig({ theme: 'light' });
+    await first.getState().saveConfig();
+    second.getState().updateConfig({ windowSize: { width: 1100, height: 800 } });
+    const earlier = second.getState().saveConfig({ silent: true });
+    second.getState().updateConfig({ theme: 'system' });
+    const later = second.getState().saveConfig();
+    await earlier;
+    await expect(later).rejects.toBeInstanceOf(ConfigConflictError);
+    await expect(second.getState().saveConfig()).rejects.toBeInstanceOf(ConfigConflictError);
+    expect(second.getState()).toMatchObject({ configSaveStatus: 'conflict', configDirty: true, config: { theme: 'system' } });
+    expect(await loadConfigFromDb()).toMatchObject({ theme: 'light', windowSize: { width: 1100, height: 800 } });
+    await second.getState().loadConfig();
+    second.getState().updateConfig({ theme: 'dark' });
+    await second.getState().saveConfig();
+    expect(await loadConfigFromDb()).toHaveProperty('theme', 'dark');
+  });
+
+  it.each(['replace', 'remove'])('replays a queued credential change without undoing an external %s', async (action) => {
+    await saveConfigToDb({ providers: { a: { name: 'A', apiKeyRef: 'secret:provider/a', apiKeyRevision: 'old' } } });
+    secretStore.entries.set('provider/a', 'old-fixture');
+    const first = configStore(), second = configStore();
+    await first.getState().loadConfig();
+    await second.getState().loadConfig();
+    if (action === 'remove') await first.getState().removeProviderConfig('a');
+    else first.getState().setProviderKey('a', 'external-fixture');
+    await first.getState().saveConfig();
+    second.getState().updateConfig({ mascotVisible: true });
+    const earlier = second.getState().saveConfig({ silent: true });
+    second.getState().setProviderKey('a', 'local-fixture');
+    const later = second.getState().saveConfig();
+    await earlier;
+    await expect(later).rejects.toBeInstanceOf(ConfigConflictError);
+    expect(second.getState().config.providers.a.apiKey).toBe('local-fixture');
+    expect(secretStore.entries.get('provider/a')).toBe(action === 'remove' ? undefined : 'external-fixture');
+    if (action === 'remove') expect(await loadConfigFromDb()).not.toHaveProperty('providers.a');
+    expect(await loadConfigFromDb()).not.toHaveProperty('providers.a.apiKey');
+  });
+
+  it('does not restore stale values on a queued save or persist edits made after it', async () => {
+    const nonce = process.env.CONFIG_TEST_NONCE ?? crypto.randomUUID();
+    const external = { theme: 'light' as const, comfyUIUrl: `http://localhost/${nonce}` };
+    await saveConfigToDb({ providers: {}, theme: 'dark', windowSize: { width: 900, height: 700 } });
+    const first = configStore(), second = configStore();
+    await first.getState().loadConfig();
+    await second.getState().loadConfig();
+    first.getState().updateConfig(external);
+    await first.getState().saveConfig();
+    second.getState().updateConfig({ windowSize: { width: 1100, height: 800 } });
+    const earlier = second.getState().saveConfig({ silent: true });
+    second.getState().updateConfig({ windowSize: { width: 1200, height: 850 } });
+    const later = second.getState().saveConfig({ silent: true });
+    second.getState().updateConfig({ mascotVisible: true });
+    await Promise.all([earlier, later]);
+    const persisted = await loadConfigFromDb();
+    const expected = { ...external, windowSize: { width: 1200, height: 850 } };
+    expect(persisted).toMatchObject(expected);
+    expect(persisted).not.toHaveProperty('mascotVisible', true);
+    expect(second.getState()).toMatchObject({ config: { ...expected, mascotVisible: true }, configDirty: true });
+    if (process.env.CONFIG_TEST_NONCE) console.info('IndexedDB fixture', (persisted as { comfyUIUrl: string }).comfyUIUrl.split('/').at(-1));
+  });
+
+  it.each([
+    [{ theme: 'light' }, { theme: 'system' }],
+    [{ canvasViewportZoom: 1.5 }, { canvasViewportMode: 'locked' }],
+    [{ canvasViewportZoom: 1.5 }, { canvasViewportMode: 'locked', canvasViewportZoom: 0.8 }],
+    [{ canvasViewportMaxZoom: 3 }, { canvasViewportMaxZoom: 2 }],
+  ] as const)('still rejects a conflicting explicit change after %j and keeps the draft', async (saved, draft) => {
+    await saveConfigToDb({ theme: 'dark', providers: {}, canvasViewportMode: 'manual', canvasViewportZoom: 1 });
+    const first = configStore(), second = configStore();
+    await first.getState().loadConfig();
+    await second.getState().loadConfig();
+    first.getState().updateConfig(saved);
+    await first.getState().saveConfig();
+    second.getState().updateConfig(draft);
+    await expect(second.getState().saveConfig({ silent: true })).rejects.toBeInstanceOf(ConfigConflictError);
+    expect(second.getState()).toMatchObject({ config: draft, configDirty: true, configSaveStatus: 'conflict' });
+    expect(await loadConfigFromDb()).toMatchObject(saved);
+  });
+
   it('merges two stale snapshots for different fields and rejects a same-field conflict', async () => {
     const baseline = { theme: 'dark', language: 'zh-CN', providers: {} };
     await saveConfigToDb(baseline);

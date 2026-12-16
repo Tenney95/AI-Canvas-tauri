@@ -4,6 +4,12 @@ export interface ConfigChange {
   path: string[];
   before: unknown;
   after: unknown;
+  /** 仅用于有联动关系的偏好。事务内必须按写入前的整组状态判断。 */
+  preferenceGroup?: {
+    before: Record<string, unknown>;
+    after: Record<string, unknown>;
+    onConflict: 'keep-current' | 'reject';
+  };
 }
 
 export class ConfigConflictError extends Error {
@@ -60,11 +66,21 @@ export function createConfigPatch(before: unknown, after: unknown): ConfigChange
 
 /** strict=false 仅用于把保存期间的新编辑重放到已保存基线上，不能用于数据库提交。 */
 export function applyConfigPatch(current: unknown, changes: ConfigChange[], strict = true): Record<string, unknown> {
-  const next = structuredClone(record(current) ? current : {});
+  const original = record(current) ? current : {};
+  const next = structuredClone(original);
   const detached = new WeakSet<Record<string, unknown>>();
   for (const change of changes) {
     if (!change.path.length || change.path.some((key) => ['__proto__', 'constructor', 'prototype'].includes(key))) {
       throw new Error('配置字段无效');
+    }
+    const group = change.preferenceGroup;
+    if (group && (strict || group.onConflict === 'keep-current')) {
+      const matches = (values: Record<string, unknown>) =>
+        Object.keys(values).every((key) => configValuesEqual(original[key], values[key]));
+      if (!matches(group.before)) {
+        if (group.onConflict === 'keep-current' || matches(group.after)) continue;
+        throw new ConfigConflictError();
+      }
     }
     let parent = next;
     for (const key of change.path.slice(0, -1)) {

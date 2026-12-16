@@ -9,17 +9,13 @@
   font-display: swap;
 }
 
-/* 保留工具之间的画布命中区；容器宽度扣除停靠助手，分组随可用空间换行。 */
+/* 底部工具按画布宽度换行，AI 助手悬浮在上方。工具之间的空白仍可操作画布。 */
 .canvas-bottom-controls {
   position: absolute;
   inset: auto 8px 8px;
   z-index: 40;
   pointer-events: none;
   container: canvas-controls / inline-size;
-}
-
-.canvas-bottom-controls[data-chat-open='true'] {
-  right: calc(var(--chat-panel-width) + var(--chat-panel-inset) + 8px);
 }
 
 .canvas-bottom-controls .minimap-stats-zone {

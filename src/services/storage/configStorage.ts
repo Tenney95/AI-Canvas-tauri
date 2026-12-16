@@ -167,6 +167,47 @@ function hasProviderSecretOwner(config: unknown, id: string): boolean {
     providerSecretRef(otherId) === ref || provider?.apiKeyRef === ref);
 }
 
+const viewportFields = ['canvasViewportMode', 'canvasViewportZoom', 'canvasViewportMinZoom', 'canvasViewportMaxZoom'];
+
+/** 预检和最终事务使用相同的分组条件，避免拼出混合尺寸或用旧倍率覆盖新锁定。 */
+function createSettingsPatch(before: Record<string, unknown>, after: Record<string, unknown>): ConfigChange[] {
+  const changes = createConfigPatch(before, after);
+  const rememberZoom = after.canvasViewportMode === 'manual' && before.canvasViewportMode !== 'locked'
+    && before.canvasViewportMinZoom === after.canvasViewportMinZoom
+    && before.canvasViewportMaxZoom === after.canvasViewportMaxZoom;
+  for (const change of changes) {
+    const key = change.path[0];
+    const viewport = viewportFields.includes(key);
+    if (!viewport && key !== 'windowSize' && key !== 'mascotPosition') continue;
+    const fields = viewport ? viewportFields : [key];
+    change.preferenceGroup = {
+      before: Object.fromEntries(fields.map((field) => [field, before[field]])),
+      after: Object.fromEntries(fields.map((field) => [field, after[field]])),
+      onConflict: viewport && !rememberZoom ? 'reject' : 'keep-current',
+    };
+  }
+  return changes;
+}
+
+/** 保存中产生的草稿也基于提交前的视图。只合并独立修改，冲突草稿仍可在面板中查看。 */
+export function replaySettingsDraft(
+  submitted: Record<string, unknown>,
+  current: Record<string, unknown>,
+  draft: Record<string, unknown>,
+) {
+  const changes = createConfigPatch(submitted, draft);
+  if (!changes.length) return { config: structuredClone(current), conflict: false };
+  if (configValuesEqual(submitted, current)) return { config: draft, conflict: false };
+  const { baseline, next } = rebaseIdentifiedArrayRemovals(submitted, current, draft, changes);
+  const patch = createSettingsPatch(rebaseDeletedProviderRevisions(baseline, current, next), next);
+  try {
+    return { config: applyConfigPatch(current, patch), conflict: false };
+  } catch (error) {
+    if (!(error instanceof ConfigConflictError)) throw error;
+    return { config: applyConfigPatch(current, patch, false), conflict: true };
+  }
+}
+
 export async function saveConfig(data: unknown, options?: ConfigSaveOptions): Promise<string[]> {
   try {
     // 入队前捕获快照，异步凭据操作期间调用方修改对象不能改变本次保存内容。
@@ -200,7 +241,7 @@ export async function saveConfig(data: unknown, options?: ConfigSaveOptions): Pr
         ));
         baseline = rebaseDeletedProviderRevisions(baseline, current, next);
         // 先检查普通字段与凭据版本冲突，拒绝后不触碰原生凭据。
-        const merged = applyConfigPatch(current, createConfigPatch(baseline, next));
+        const merged = applyConfigPatch(current, createSettingsPatch(baseline, next));
         const deleted = Object.keys((baseline.providers ?? {}) as Record<string, unknown>).filter((id) => !providers[id]);
         const cleanup: Record<string, string> = {};
         for (const id of deleted) {
@@ -246,7 +287,7 @@ export async function saveConfig(data: unknown, options?: ConfigSaveOptions): Pr
             }
             next = configWithoutSecrets(next);
           }
-          committed = await patchConfigToDb(createConfigPatch(baseline, next));
+          committed = await patchConfigToDb(createSettingsPatch(baseline, next));
         } catch (error) {
           if (copyId && copyFingerprint) {
             try {

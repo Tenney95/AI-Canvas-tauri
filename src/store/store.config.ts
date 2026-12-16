@@ -26,6 +26,7 @@ import {
 } from '../services/fileService';
 import { setLocale, t } from '../i18n';
 import { applyConfigPatch, ConfigConflictError, configValuesEqual, configWithoutSecrets, createConfigPatch } from '../services/configPatch';
+import { replaySettingsDraft } from '../services/storage/configStorage';
 import { areSettingsMutationsFrozen, registerSettingsPersistence } from '../services/configPersistenceQueue';
 import { getCanvasZoomRange, MAX_CANVAS_ZOOM, MIN_CANVAS_ZOOM, normalizeCanvasZoom } from '../utils/canvasViewportPreferences';
 import { getBuiltinAppearanceTheme, normalizeAppearanceTheme } from '../services/appearance/appearanceDefaults';
@@ -433,6 +434,9 @@ function removeNewProvider(config: AppConfig, id: string): void {
 export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (rawSet, get) => {
   let tail: Promise<unknown> = Promise.resolve();
   const pendingProviderCreations = new Map<string, { failed: boolean }>();
+  type ConfigDraft = { config: AppConfig; secretChanges: Record<string, string>; conflict: boolean };
+  const queuedSaves = new Set<ConfigDraft>();
+  let draftConflict = false;
   const enqueue = <T>(operation: () => Promise<T>): Promise<T> => {
     const result = tail.then(operation);
     tail = result.catch(() => {});
@@ -468,6 +472,7 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
     for (const id of Object.keys(secretChanges)) if (!providers[id]) delete secretChanges[id];
     const config = { ...next.config, providers };
     const dirty = Object.keys(secretChanges).length > 0 || !configValuesEqual(configWithoutSecrets(config), state.configEditBaseline);
+    if (!dirty) draftConflict = false;
     return { ...next, config, configSecretChanges: secretChanges, configDirty: dirty,
       configRevision: state.configRevision + 1,
       configSaveStatus: state.configSaveStatus === 'saving' ? 'saving' : dirty ? 'dirty' : 'idle',
@@ -679,14 +684,16 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
       void rejected.catch(() => {});
       return rejected;
     }
-    const snapshot = structuredClone(get().config);
-    const secretChanges = { ...get().configSecretChanges };
+    const queued = { config: structuredClone(get().config), secretChanges: { ...get().configSecretChanges }, conflict: draftConflict };
+    queuedSaves.add(queued);
     const revision = get().configRevision;
     const hydrated = get().configHydrated;
     const earlierCreations = [...pendingProviderCreations];
     const creation = newProviderId ? { failed: false } : undefined;
     if (newProviderId && creation) pendingProviderCreations.set(newProviderId, creation);
     return enqueue(async () => {
+      queuedSaves.delete(queued);
+      const { config: snapshot, secretChanges } = queued;
       let committed: unknown;
       let committedFailure: unknown;
       let unstored: string[] = [];
@@ -698,6 +705,7 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
           delete secretChanges[id];
         }
         if (!hydrated) throw new Error('配置尚未完成加载，不能保存设置');
+        if (queued.conflict) throw new ConfigConflictError();
         rawSet({ configSaveStatus: 'saving', configSaveError: null });
         const normalized = migrateLegacyGeneralModels(snapshot);
         const changes = createConfigPatch(get().configEditBaseline, configWithoutSecrets(normalized));
@@ -718,23 +726,44 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
         committed ??= applyConfigPatch(configWithoutSecrets(baseline), changes, false);
         const ordinary = configWithoutSecrets(migrateLegacyGeneralModels({ ...defaultConfig, ...committed as AppConfig }));
         const latest = get();
-        const pending = createConfigPatch(configWithoutSecrets(normalized), configWithoutSecrets(latest.config));
-        const merged = applyConfigPatch(ordinary, pending, false) as unknown as AppConfig;
-        const unread = new Set(latest.configSecretReadErrors.filter((id) => merged.providers?.[id]));
-        const nextSecrets = { ...latest.configSecretChanges };
+        const submitted = configWithoutSecrets(normalized);
         const oldProviders = (configWithoutSecrets(baseline).providers ?? {}) as Record<string, Record<string, unknown>>;
         const savedProviders = (ordinary.providers ?? {}) as Record<string, Record<string, unknown>>;
-        for (const [id, provider] of Object.entries(merged.providers ?? {})) {
-          const changedHere = secretChanges[id] && !unstored.includes(id);
-          const hasLaterEdit = nextSecrets[id] && nextSecrets[id] !== secretChanges[id];
-          const sameCredential = oldProviders[id]?.apiKeyRevision === savedProviders[id]?.apiKeyRevision
-            && oldProviders[id]?.apiKeyRef === savedProviders[id]?.apiKeyRef;
-          provider.apiKey = hasLaterEdit || changedHere || sameCredential ? latest.config.providers[id]?.apiKey ?? '' : '';
-          if (changedHere) unread.delete(id);
-          else if (!sameCredential && provider.apiKeyRef && !hasLaterEdit) unread.add(id);
-          if (changedHere && nextSecrets[id] === secretChanges[id]) delete nextSecrets[id];
+        const replay = (entry: ConfigDraft, unread?: Set<string>) => {
+          const { config: draft, secretChanges: secrets } = entry;
+          const result = replaySettingsDraft(submitted, ordinary, configWithoutSecrets(draft));
+          const merged = result.config as unknown as AppConfig;
+          entry.conflict ||= result.conflict;
+          for (const id of Object.keys(secrets)) {
+            if (secrets[id] === secretChanges[id] || !oldProviders[id] || savedProviders[id]) continue;
+            // 外窗删除了正在改 Key 的连接。保留本地草稿，禁止在下次保存时重建连接。
+            merged.providers[id] = { ...draft.providers[id] };
+            entry.conflict = true;
+          }
+          for (const [id, provider] of Object.entries(merged.providers ?? {})) {
+            const changedHere = secretChanges[id] && !unstored.includes(id);
+            const hasLaterEdit = secrets[id] && secrets[id] !== secretChanges[id];
+            const sameCredential = oldProviders[id]?.apiKeyRevision === savedProviders[id]?.apiKeyRevision
+              && oldProviders[id]?.apiKeyRef === savedProviders[id]?.apiKeyRef;
+            if (hasLaterEdit && !changedHere && !sameCredential) entry.conflict = true;
+            provider.apiKey = hasLaterEdit || changedHere || sameCredential ? draft.providers[id]?.apiKey ?? '' : '';
+            if (changedHere) unread?.delete(id);
+            else if (!sameCredential && provider.apiKeyRef && !hasLaterEdit) unread?.add(id);
+            if (changedHere && secrets[id] === secretChanges[id]) delete secrets[id];
+          }
+          merged.providers = hydrateRunningHubAliases(merged.providers);
+          entry.config = merged;
+        };
+        const unread = new Set(latest.configSecretReadErrors);
+        const live = { config: latest.config, secretChanges: { ...latest.configSecretChanges }, conflict: draftConflict };
+        replay(live, unread);
+        const { config: merged, secretChanges: nextSecrets } = live;
+        draftConflict = live.conflict;
+        for (const id of unread) if (!merged.providers[id]) unread.delete(id);
+        // 每个排队快照只重放它在本次提交之后的改动，不能把刚合入的外部字段当成用户撤销。
+        if (queuedSaves.size && !configValuesEqual(submitted, ordinary)) {
+          for (const waiting of queuedSaves) replay(waiting);
         }
-        merged.providers = hydrateRunningHubAliases(merged.providers);
         const dirty = Object.keys(nextSecrets).length > 0 || !configValuesEqual(configWithoutSecrets(merged), ordinary);
         rawSet({ config: merged, configPersistedBaseline: configWithoutSecrets(committed), configEditBaseline: ordinary,
           configSecretChanges: nextSecrets, configSecretReadErrors: [...unread], configDirty: dirty });
@@ -753,8 +782,10 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
         }
         if (committedFailure !== undefined) throw committedFailure;
         if (unstored.length) throw new Error('配置已保存，但凭据存储不可用，API Key 仅本次会话有效');
-        rawSet({ configSaveStatus: get().configDirty ? 'dirty' : 'saved', configSaveError: null });
-        if (!options?.silent && get().configRevision === revision) get().showToast('设置已保存');
+        rawSet(draftConflict
+          ? { configSaveStatus: 'conflict', configSaveError: new ConfigConflictError().message }
+          : { configSaveStatus: get().configDirty ? 'dirty' : 'saved', configSaveError: null });
+        if (!draftConflict && !options?.silent && get().configRevision === revision) get().showToast('设置已保存');
       } catch (error) {
         if (newProviderId && creation && committed === undefined) {
           // 在下一个排队的保存开始前撤销副本，并使已捕获的快照丢弃这次创建。
@@ -837,6 +868,7 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
     }
     merged.providers = hydrateRunningHubAliases(merged.providers);
     const dirty = pending.length > 0 || Object.keys(nextSecrets).length > 0;
+    draftConflict = false;
     rawSet({ config: merged, configHydrated: true, configEditBaseline: ordinary,
       configPersistedBaseline: configWithoutSecrets(loaded.persistedConfig ?? saved),
       configSecretChanges: nextSecrets, configSecretReadErrors: unread, configDirty: dirty,
