@@ -331,6 +331,12 @@ html .ui-select--custom .ui-select__trigger:not([data-glass-ready]) {
   background: var(--lg-clear);
   box-shadow: none;
 }
+/* Match the rim while a workflow select waits for a lens or exceeds the surface budget.
+   Leave background-color to the popup engine's fill probe. */
+html .wf-panel .ui-select__trigger[data-liquid-select]:not([data-glass-ready]) {
+  background-image: linear-gradient(to bottom, var(--lg-edge), transparent 55%, var(--lg-chip-glint));
+  box-shadow: var(--glass-bevel-inset), inset 0 0 4px var(--white-alpha-15), var(--lg-shadow);
+}
 html body .ui-select--custom .ui-select__trigger[data-glass-ready] {
   background: transparent;
   border-color: transparent;

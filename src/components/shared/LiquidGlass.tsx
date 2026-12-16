@@ -32,6 +32,7 @@ const NO_INNER_GLASS = `${PANELS}, ${TOASTS}`;
 const WORKBENCH_HEADER = '#script-workbench-page header[data-tauri-drag-region]';
 const WORKBENCH_TOGGLES = `${WORKBENCH_HEADER} > [role="group"] > .ui-icon-btn`;
 const WORKBENCH_ACTIONS = `${WORKBENCH_HEADER} > .ui-btn, ${WORKBENCH_TOGGLES}`;
+const WORKFLOW_SELECT = '.wf-panel [data-liquid-select]';
 const REFERENCE = 'span:is(.ui-reference-chip, .prompt-chip):not(.prompt-chip-wf)';
 const DRAG_REFERENCE = `.prompt-chip-drag-preview > ${REFERENCE}`;
 const PRIORITY = `${METAL}, [data-liquid-select], ${TRACK_ITEM}, .ui-btn-group, .settings-mode-btn`;
@@ -341,6 +342,8 @@ function release({ host, layer, panel, kind }: Surface) {
     if (kind !== 'reference') delete host.dataset.liquidSurface;
   } else {
     delete host.dataset.glassHost;
+    // The popup's effect cleanup can run a frame after React removes its canvas.
+    if (host.matches(WORKFLOW_SELECT)) delete host.dataset.glassReady;
     panel?.removeAttribute('data-glass-popup');
   }
 }
@@ -369,17 +372,22 @@ function observeControls(update: (next: Surface[]) => void) {
   const canvas = watchCanvas(canvasTargets, () => schedule());
   // Node toolbars show under CSS :hover: a pointer that enters another node re-checks them.
   let hoveredNode: Element | null = null;
-  let hoveredChip: HTMLElement | null = null;
+  let hoveredControl: HTMLElement | null = null;
   const onPointerOver = (event: PointerEvent) => {
-    // A long prompt can exceed the surface budget. Promote the chip under the pointer.
-    const chip = event.target instanceof Element ? event.target.closest<HTMLElement>(REFERENCE) : null;
-    const node = event.target instanceof Element ? event.target.closest('.react-flow__node') : null;
-    if (node === hoveredNode && chip === hoveredChip) return;
+    const target = event.target instanceof Element ? event.target : null;
+    const control = target?.closest<HTMLElement>(`${REFERENCE}, ${WORKFLOW_SELECT}`) ?? null;
+    const node = target?.closest('.react-flow__node') ?? null;
+    if (node === hoveredNode && control === hoveredControl) return;
     hoveredNode = node;
-    hoveredChip = chip;
+    hoveredControl = control;
     schedule();
   };
+  const onFocusChange = (event: FocusEvent) => {
+    if (event.target instanceof Element && event.target.matches(WORKFLOW_SELECT)) schedule();
+  };
   document.addEventListener('pointerover', onPointerOver, { capture: true, passive: true });
+  document.addEventListener('focusin', onFocusChange, true);
+  document.addEventListener('focusout', onFocusChange, true);
 
   function sync() {
     frame = 0;
@@ -408,16 +416,29 @@ function observeControls(update: (next: Surface[]) => void) {
       }
       return !host.matches(':empty') && host.offsetWidth > 0 && host.offsetHeight > 0;
     });
-    // Keep the workbench header together ahead of individual controls, below open menus and overlays.
-    const rank = (host: HTMLElement) => host.matches(DRAG_REFERENCE) ? 6 : host.matches(SHEETS) ? 5
-      : host.matches(`${BARS}, ${CTX_MENUS}`) ? 4 : host.matches(NODE_BAR) ? 3
-      : host.matches('[data-liquid-select][aria-expanded="true"]') ? 2
-      : host === hoveredChip || host.matches(WORKBENCH_ACTIONS) ? 1.5
-      : host.matches(PRIORITY) ? 1 : editing.has(host) ? 0.5 : host.matches(REFERENCE) ? -1 : 0;
-    candidates.sort((a, b) => rank(b) - rank(a));
+    const rank = (host: HTMLElement) => {
+      if (host.matches(DRAG_REFERENCE)) return 9;
+      if (host.matches(SHEETS)) return 8;
+      // Canvas bars still intersect behind the workflow panel. Keep its visible selects
+      // ahead of them and retain the popup lens through the closing animation.
+      if (host.matches(WORKFLOW_SELECT)) {
+        if (host.getAttribute('aria-expanded') === 'true' || active.get(host)?.panel?.isConnected) return 7;
+        return host === hoveredControl || host === document.activeElement ? 6 : 5;
+      }
+      return host.matches(`${BARS}, ${CTX_MENUS}`) ? 4 : host.matches(NODE_BAR) ? 3
+        : host.matches('[data-liquid-select][aria-expanded="true"]') ? 2
+        : host === hoveredControl || host.matches(WORKBENCH_ACTIONS) ? 1.5
+        : host.matches(PRIORITY) ? 1 : editing.has(host) ? 0.5 : host.matches(REFERENCE) ? -1 : 0;
+    };
+    const ranked = candidates.map(host => ({ host, priority: rank(host) }));
+    ranked.sort((a, b) => b.priority - a.priority);
     let nodeBars = 0;
-    const picked = candidates.filter(host => !host.matches(NODE_BAR) || ++nodeBars <= MAX_NODE_BARS);
-    const selected = new Set(picked.slice(0, MAX_SURFACES));
+    const selected = new Set<HTMLElement>();
+    for (const { host } of ranked) {
+      if (host.matches(NODE_BAR) && ++nodeBars > MAX_NODE_BARS) continue;
+      selected.add(host);
+      if (selected.size === MAX_SURFACES) break;
+    }
     let changed = false;
     let overlayClosed = false;
     for (const [host, surface] of active) {
@@ -558,6 +579,8 @@ function observeControls(update: (next: Surface[]) => void) {
     dialogWatcher.disconnect();
     canvas.detach();
     document.removeEventListener('pointerover', onPointerOver, { capture: true });
+    document.removeEventListener('focusin', onFocusChange, true);
+    document.removeEventListener('focusout', onFocusChange, true);
     cancelAnimationFrame(frame);
     cancelAnimationFrame(refreshFrame);
     cancelAnimationFrame(dialogFrame);
