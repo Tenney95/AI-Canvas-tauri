@@ -89,8 +89,9 @@ function ImageNodeToolbar({
     }
   }, [_nodeId, showToast, t]);
 
+  const { ref: toolbarRef, overflow } = useImageToolbarViewport(!edit.isEditing);
+
   // ── 宫格子菜单 ──
-  const toolbar = useImageToolbarViewport(!edit.isEditing);
   const { open: gridMenuOpen, setOpen: setGridMenuOpen, wrapper: gridWrapRef, menu: gridMenuRef } = useToolbarMenu();
 
   const toggleGridMenu = useCallback((e: React.MouseEvent) => {
@@ -314,7 +315,7 @@ function ImageNodeToolbar({
   return (
     <>
       <div
-        ref={toolbar.ref}
+        ref={toolbarRef}
         className="node-floating-toolbar img-toolbar img-toolbar--adaptive nodrag"
         {...edit.longPressHandlers}
       >
@@ -322,7 +323,7 @@ function ImageNodeToolbar({
           <ToolbarZones
             zones={edit.layout.zones}
             hiddenButtons={hiddenDefaultButtons}
-            overflow={toolbar.overflow}
+            overflow={overflow}
             renderButton={renderButton}
           />
         </div>

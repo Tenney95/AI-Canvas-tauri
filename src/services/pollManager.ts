@@ -61,6 +61,7 @@ export {
   beginComfyNodeDelivery,
   registerNodePolling,
   isNodePollingCurrent,
+  cancelLateDeletedComfyTask,
   cancelNodePolling,
   cleanupNodePolling,
   type PendingTask,

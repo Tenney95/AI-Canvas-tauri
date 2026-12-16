@@ -8,12 +8,12 @@ import { extractComfyUIIONodes } from '../comfyUIWindowService';
 import { isRemoteMediaUrl } from '../../utils/mediaUrl';
 import { useAppStore } from '../../store/useAppStore';
 import { comfyBaseUrlFor } from './comfyServers';
-import { cancelLateDeletedComfyTask } from '../ai/polling/pendingTaskLedger';
 import type { WorkflowDefinition, WorkflowIONode, WorkflowIONodeType } from '../../types';
 import type { AIAudioGenParams, AIGenerateParams, AIImageGenParams, AIVideoGenParams, AudioSpeechSettings, MediaTaskReceipt } from '../../types/aiTypes';
 import { resolveVideoDurationSeconds } from '../aiDimensions';
 import { resolveNodeReferencesAsync } from '../nodeReferenceService';
 import {
+  cancelLateDeletedComfyTask,
   cancelNodePolling,
   cleanupNodePolling,
   getPendingTasksForProject,

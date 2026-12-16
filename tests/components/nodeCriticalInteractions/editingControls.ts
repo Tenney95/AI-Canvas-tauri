@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NumberStepperProps } from '../../../src/components/shared/NumberStepper';
 import type { WorkflowDefinition } from '../../../src/types';
 import type { ComfyWorkflowParameter } from '../../../src/types/comfyWorkflow';
@@ -143,61 +143,70 @@ export function registerEditingControlTests() {
     expect(onChange).toHaveBeenLastCalledWith({});
   });
 
-  it.each(['comfyui', 'runninghub', 'workflow-api'] as const)('%s 比例选择与恢复默认传出归一化比例，保留提交原值且不被其他参数触发', async (adapterType) => {
-    const fields: ComfyWorkflowParameter[] = [
-      { nodeId: '515', fieldName: 'aspect_ratio', classType: 'ResolutionSelector', label: '分辨率选择器 · ASPECT_RATIO',
-        type: 'string', defaultValue: '16:9 (Widescreen)', options: ['16:9 (Widescreen)', '9:16 (Portrait Widescreen)'] },
-      { nodeId: '202', fieldName: 'steps', classType: 'KSampler', label: 'K采样器 · STEPS', type: 'number', defaultValue: 8 },
-    ];
-    const workflow: WorkflowDefinition = { id: 'workflow-ratio', name: '比例联动', category: 'ai-image', adapterType,
-      fileName: 'ratio.json', fileContent: '{}', createdAt: 0 };
-    if (adapterType === 'runninghub') workflow.runninghub = { version: 1, kind: 'workflow', remoteId: '123', connectionId: 'runninghub',
-      parameters: fields.map((field) => ({ nodeId: field.nodeId, fieldName: field.fieldName, label: field.label,
-        type: field.type === 'integer' ? 'number' : field.type, defaultValue: field.defaultValue, source: 'value' })) };
-    if (adapterType === 'workflow-api') {
-      const { manifest } = (await import('../../../src/services/workflowApi/workflowApiDefinition')).createWorkflowApiDraft();
-      manifest.parameters = { aspect_ratio: { type: 'string', label: '画面比例', default: '16:9 (Widescreen)' },
-        steps: { type: 'integer', default: 8 } };
-      workflow.workflowApi = manifest;
-    }
-    await installReactHookDriver((initial) => initial === false ? true
-      : initial && typeof initial === 'object' && 'fields' in initial ? { workflow, address: '', reload: 0, fields } : initial);
-    installStoreMock(createStore([], () => 1));
-    const Selector = (await import('../../../src/components/nodes/shared/CloudWorkflowParamSelector')).default;
-    const onChange = vi.fn();
-    const snapshot = structuredClone(workflow);
-    const key = adapterType === 'comfyui' ? 'comfy-param::515::aspect_ratio'
-      : adapterType === 'runninghub' ? '515::aspect_ratio' : 'workflow::aspect_ratio';
-    const change = (values: Record<string, string>, disabled = false) => {
-      const tree = Selector({ workflow, values, onChange, disabled });
-      return findElement(tree, (element) => typeof element.props.onChange === 'function'
-        && ('parameters' in element.props || 'manifest' in element.props)).props.onChange as (next: Record<string, string>) => void;
-    };
-    const original = { 'reference-input': '保留参考' };
-    const selected = { ...original, [key]: '9:16 (Portrait Widescreen)' };
-    change(original)(selected);
-    expect(onChange).toHaveBeenLastCalledWith(selected, '9:16');
-    change(selected)(original);
-    expect(onChange).toHaveBeenLastCalledWith(original, '16:9');
-    change(selected)({ ...selected });
-    expect(onChange).toHaveBeenLastCalledWith(selected, '9:16');
-    const stepKey = adapterType === 'comfyui' ? 'comfy-param::202::steps' : adapterType === 'runninghub' ? '202::steps' : 'workflow::steps';
-    const stepped = { ...selected, [stepKey]: '25' };
-    change(selected)(stepped);
-    expect(onChange).toHaveBeenLastCalledWith(stepped, undefined);
-    for (const value of ['auto', '0:1', 'bad ratio']) {
-      const next = { ...selected, [key]: value };
-      change(selected)(next);
-      expect(onChange).toHaveBeenLastCalledWith(next, undefined);
-    }
-    if (adapterType === 'workflow-api') {
-      change({ aspect_ratio: '9:16 (Portrait Widescreen)' })({});
-      expect(onChange).toHaveBeenLastCalledWith({}, '16:9');
-    }
-    onChange.mockClear();
-    change(original, true)(selected);
-    expect(onChange).not.toHaveBeenCalled();
-    expect(workflow).toEqual(snapshot);
+  describe.each(['comfyui', 'runninghub', 'workflow-api'] as const)('%s', (adapterType) => {
+    let workflow: WorkflowDefinition;
+    let Selector: typeof import('../../../src/components/nodes/shared/CloudWorkflowParamSelector').default;
+
+    // 先装配真实选择器及其依赖，交互用例只计渲染和参数回调的耗时。
+    beforeEach(async () => {
+      const fields: ComfyWorkflowParameter[] = [
+        { nodeId: '515', fieldName: 'aspect_ratio', classType: 'ResolutionSelector', label: '分辨率选择器 · ASPECT_RATIO',
+          type: 'string', defaultValue: '16:9 (Widescreen)', options: ['16:9 (Widescreen)', '9:16 (Portrait Widescreen)'] },
+        { nodeId: '202', fieldName: 'steps', classType: 'KSampler', label: 'K采样器 · STEPS', type: 'number', defaultValue: 8 },
+      ];
+      workflow = { id: 'workflow-ratio', name: '比例联动', category: 'ai-image', adapterType,
+        fileName: 'ratio.json', fileContent: '{}', createdAt: 0 };
+      if (adapterType === 'runninghub') workflow.runninghub = { version: 1, kind: 'workflow', remoteId: '123', connectionId: 'runninghub',
+        parameters: fields.map((field) => ({ nodeId: field.nodeId, fieldName: field.fieldName, label: field.label,
+          type: field.type === 'integer' ? 'number' : field.type, defaultValue: field.defaultValue, source: 'value' })) };
+      if (adapterType === 'workflow-api') {
+        const { manifest } = (await import('../../../src/services/workflowApi/workflowApiDefinition')).createWorkflowApiDraft();
+        manifest.parameters = { aspect_ratio: { type: 'string', label: '画面比例', default: '16:9 (Widescreen)' },
+          steps: { type: 'integer', default: 8 } };
+        workflow.workflowApi = manifest;
+      }
+      await installReactHookDriver((initial) => initial === false ? true
+        : initial && typeof initial === 'object' && 'fields' in initial ? { workflow, address: '', reload: 0, fields } : initial);
+      installStoreMock(createStore([], () => 1));
+      Selector = (await import('../../../src/components/nodes/shared/CloudWorkflowParamSelector')).default;
+    });
+
+    it('比例选择与恢复默认传出归一化比例，保留提交原值且不被其他参数触发', () => {
+      const onChange = vi.fn();
+      const snapshot = structuredClone(workflow);
+      const key = adapterType === 'comfyui' ? 'comfy-param::515::aspect_ratio'
+        : adapterType === 'runninghub' ? '515::aspect_ratio' : 'workflow::aspect_ratio';
+      const change = (values: Record<string, string>, disabled = false) => {
+        const tree = Selector({ workflow, values, onChange, disabled });
+        return findElement(tree, (element) => typeof element.props.onChange === 'function'
+          && ('parameters' in element.props || 'manifest' in element.props)).props.onChange as (next: Record<string, string>) => void;
+      };
+      const original = { 'reference-input': '保留参考' };
+      const selected = { ...original, [key]: '9:16 (Portrait Widescreen)' };
+      change(original)(selected);
+      expect(onChange).toHaveBeenLastCalledWith(selected, '9:16');
+      change(selected)(original);
+      expect(onChange).toHaveBeenLastCalledWith(original, '16:9');
+      change(selected)({ ...selected });
+      expect(onChange).toHaveBeenLastCalledWith(selected, '9:16');
+      const stepKey = adapterType === 'comfyui' ? 'comfy-param::202::steps' : adapterType === 'runninghub' ? '202::steps' : 'workflow::steps';
+      const stepped = { ...selected, [stepKey]: '25' };
+      change(selected)(stepped);
+      expect(onChange).toHaveBeenLastCalledWith(stepped, undefined);
+      for (const value of ['auto', '0:1', 'bad ratio']) {
+        const next = { ...selected, [key]: value };
+        change(selected)(next);
+        expect(onChange).toHaveBeenLastCalledWith(next, undefined);
+      }
+      if (adapterType === 'workflow-api') {
+        change({ aspect_ratio: '9:16 (Portrait Widescreen)' })({});
+        expect(onChange).toHaveBeenLastCalledWith({}, '16:9');
+      }
+      onChange.mockClear();
+      change(original, true)(selected);
+      expect(onChange).not.toHaveBeenCalled();
+      expect(workflow).toEqual(snapshot);
+    });
   });
 
   it.each(['ai-image', 'ai-video'] as const)('%s 在一次连续编辑中同步工作流参数与比例，沿用节点尺寸规则并保留素材', async (type) => {

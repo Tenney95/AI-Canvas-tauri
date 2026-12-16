@@ -32,6 +32,9 @@ vi.mock('../../src/components/Toast', () => ({ default: demo }));
 
 it('keeps the UI Kit inputs mounted and only re-renders previews that consume the theme', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  // 滚动条示例使用真实 Select，需要外观快照和键盘事件目标。
+  vi.stubGlobal('document', { documentElement: { dataset: { liquidGlass: 'off' } } });
+  vi.stubGlobal('window', new EventTarget());
   const renderer = createHostRenderer();
   const container = node('root');
   const root = renderer.createRoot(container);
@@ -49,8 +52,12 @@ it('keeps the UI Kit inputs mounted and only re-renders previews that consume th
     const dark = await render('dark');
     const input = nodes(container).find(item => item.props.id === 'sg-input-md');
     expect(input).toBeDefined();
+    const episodeSelect = () => nodes(container).find(item => item.type === 'button' && item.props['aria-label'] === '选择分集');
+    const trigger = episodeSelect();
+    expect(trigger).toBeDefined();
     const light = await render('light');
     expect(nodes(container).find(item => item.props.id === 'sg-input-md')).toBe(input);
+    expect(episodeSelect()).toBe(trigger);
     const updated = [...light.keys()].filter(id => light.get(id) !== dark.get(id));
     expect(updated.sort()).toEqual(['sg-ai-input', 'sg-generation-effects', 'sg-mascot', 'sg-models']);
   } finally {
