@@ -6,6 +6,12 @@
 
 pub(crate) mod plugin;
 
+#[cfg(windows)]
+mod windows_drag;
+#[cfg(all(windows, feature = "test"))]
+#[doc(hidden)]
+pub use windows_drag::drag_message;
+
 use tauri_runtime::{
   dpi::{PhysicalPosition, PhysicalRect, PhysicalSize},
   webview::PendingWebview,
@@ -2364,6 +2370,10 @@ tauri::Builder::default()
 
   /// Starts dragging the window.
   pub fn start_dragging(&self) -> crate::Result<()> {
+    #[cfg(windows)]
+    if self.label() == "main" {
+      return windows_drag::start(self, None);
+    }
     self.window.dispatcher.start_dragging().map_err(Into::into)
   }
 
@@ -2372,6 +2382,10 @@ tauri::Builder::default()
     &self,
     direction: tauri_runtime::ResizeDirection,
   ) -> crate::Result<()> {
+    #[cfg(windows)]
+    if self.label() == "main" {
+      return windows_drag::start(self, Some(direction));
+    }
     self
       .window
       .dispatcher

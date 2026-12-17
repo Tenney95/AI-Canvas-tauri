@@ -22,6 +22,7 @@
 | `src/manager/webview.rs` | 带 `xiaohongshu-reference-` 或 `xiaohongshu-reference-toolbar-` 和 32 位十六进制会话 ID 的小红书子 WebView 跳过应用、素材与 IPC 协议、主应用初始化及插件注入。仅标题栏子 WebView 注册固定 `xhs-reference-toolbar` 资源协议。宿主继续负责导航和单图导入 |
 | `src/app.rs`、`src/lib.rs` | 使用实例内队列，保留 Windows debug 冷维护所需的受管窗口与 WebView 计数 |
 | `src/webview/exclusive_environment.rs` | 保留 Windows debug 冷维护的独占 WebView2 环境和 profile，依赖与宿主对齐 |
+| `src/window/mod.rs`、`src/window/windows_drag.rs`、`Cargo.toml` | Windows 主窗沿用原有移动与缩放命令和权限，在 UI 线程核对前台窗口与鼠标主键，释放捕获后投递带屏幕坐标的 `WM_NCLBUTTONDOWN`。每次按下独立处理，避免上次未进入移动循环、收不到 `WM_EXITSIZEMOVE` 时阻塞后续操作。其他窗口与平台沿用原分派。显式启用现有 Windows 依赖的键鼠接口。 |
 | `build.rs` | 启用 `core:channel` 权限生成，`core:default` 包含其默认取数权限 |
 | `src/test/mod.rs`、`src/test/channel_security.rs`、`tests/channel-security.rs` | 仅 Tauri 既有 test feature 编译的 MockRuntime 回归与宿主测试 target |
 
@@ -35,12 +36,15 @@
 
 ```text
 cargo check --lib --locked
+cargo test --test window_drag --features tauri-channel-tests --no-default-features --locked
 cargo test --test tauri-channel-security --features tauri-channel-tests --no-default-features --locked
 cargo test --lib --no-default-features --locked path_policy::tests
 cargo test --lib --no-default-features --locked plugin_
 ```
 
-测试 target 只在显式启用 `tauri-channel-tests` 时参与构建，不引入其他第三方库。Windows/MSVC 测试通过宿主 build.rs 的 `rustc-link-arg-tests` 获得 Common Controls v6 manifest；否则 MockRuntime 链接到的控件函数可能在执行测试前触发 `STATUS_ENTRYPOINT_NOT_FOUND`。这与主程序既有 manifest 相同，不安装系统组件，也不改变正式二进制的链接参数。依据 [Cargo build scripts](https://doc.rust-lang.org/cargo/reference/build-scripts.html#rustc-link-arg-tests) 与 [Microsoft MANIFESTDEPENDENCY](https://learn.microsoft.com/en-us/cpp/build/reference/manifestdependency-specify-manifest-dependencies?view=msvc-170)。
+Windows 的 `window_drag` 用例复用 `tauri-channel-tests` 暴露的测试入口，只验证连续请求、松键、方向与多屏坐标。桌面验收在普通窗口中拖动顶部空白和八个边缘方向，途中按 Esc 或切换前台，再试移动与缩放。连接 MCP 或结束电脑控制后重复，复核顶部双击和窗口按钮。升级时复查 [Tao 的拖动入口](https://github.com/tauri-apps/tao/blob/tao-v0.37.3/src/platform_impl/windows/window.rs#L446-L492) 与 [结束消息处理](https://github.com/tauri-apps/tao/blob/tao-v0.37.3/src/platform_impl/windows/event_loop.rs#L912-L920)。
+
+Channel 测试 target 只在显式启用 `tauri-channel-tests` 时参与构建，不引入其他第三方库。Windows/MSVC 测试通过宿主 build.rs 的 `rustc-link-arg-tests` 获得 Common Controls v6 manifest；否则 MockRuntime 链接到的控件函数可能在执行测试前触发 `STATUS_ENTRYPOINT_NOT_FOUND`。这与主程序既有 manifest 相同，不安装系统组件，也不改变正式二进制的链接参数。依据 [Cargo build scripts](https://doc.rust-lang.org/cargo/reference/build-scripts.html#rustc-link-arg-tests) 与 [Microsoft MANIFESTDEPENDENCY](https://learn.microsoft.com/en-us/cpp/build/reference/manifestdependency-specify-manifest-dependencies?view=msvc-170)。
 
 MockRuntime 覆盖实际命令分派和生成的 ACL，但不执行 JavaScript、WebView2 来源注入、系统窗口事件或真实 UI。普通 invoke 的回退回归直接调用其 Channel 构造路径，不应宣称整个浏览器协议端到端通过。默认特性 Rust test 在本机另受既有 ONNX/VS2019 链接问题影响，因此测试使用 `--no-default-features`，默认特性仅运行 cargo check。
 

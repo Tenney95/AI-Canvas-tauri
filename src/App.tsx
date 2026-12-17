@@ -19,6 +19,7 @@ import ProjectTransferNotice from './components/projectImport/ProjectTransferNot
 import SplashScreen from './components/SplashScreen';
 import CanvasBackground from './components/backgrounds/CanvasBackground';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
+import { useWorkspaceFocus } from './hooks/useWorkspaceFocus';
 import { useAutoSave } from './hooks/useAutoSave';
 import { getCanvasViewportController } from './services/canvasViewportService';
 import { useReferencedImageWatcher } from './hooks/useReferencedImageWatcher';
@@ -266,6 +267,7 @@ export default function App() {
   const projectWorkspaceView = useAppStore((state) => state.projectWorkspaceView);
   const scriptWorkbenchPageVisible = showCanvas && projectWorkspaceView === 'script';
   const canvasVisible = showCanvas && !scriptWorkbenchPageVisible;
+  const { canvasRef, workbenchRef } = useWorkspaceFocus(canvasVisible, currentProjectId);
   const projectLoading = projectLoadStatus === 'loading' || switchingProjectName !== null || isCreatingProject || isReturningToStartPage;
   // 启动页没有挂载画布；再次打开同一项目也必须重新等待本次首帧。
   if (!showCanvas && (canvasReadyProjectId !== null || revealedProjectId !== null)) {
@@ -847,6 +849,8 @@ export default function App() {
       <div className={`app-box app-shell__content absolute ${managedCanvasBackground ? 'bg-transparent' : 'bg-canvas-bg/[0.988]'} shadow-2xl overflow-hidden`}>
         {showCanvas ? (
           <div
+            ref={canvasRef}
+            tabIndex={-1}
             inert={!canvasVisible || projectLoadStatus === 'readonly' ? true : undefined}
             aria-hidden={!canvasVisible ? true : undefined}
             className={`app-canvas-viewport absolute inset-0${canvasVisible ? '' : ' invisible pointer-events-none'}`}>
@@ -861,7 +865,7 @@ export default function App() {
           />
         ) : <LazyLoadFallback label="项目列表" />}
         {showCanvas && (
-          <div id="script-workbench-page"
+          <div id="script-workbench-page" ref={workbenchRef}
             hidden={!scriptWorkbenchPageVisible}
             inert={!scriptWorkbenchPageVisible ? true : undefined}
             aria-hidden={!scriptWorkbenchPageVisible ? true : undefined}
