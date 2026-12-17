@@ -1,5 +1,5 @@
 //! 新项目素材根的原生绑定。根目录来自已同步的用户设置，不接收 Renderer 路径。
-use std::{collections::HashSet, fs::{self, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, sync::Mutex};
+use std::{collections::{HashMap, HashSet}, fs::{self, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, sync::{Arc, Mutex, OnceLock, Weak}};
 #[cfg(windows)]
 use std::fs::File;
 use fs2::FileExt;
@@ -273,8 +273,26 @@ fn read_creation_intent(lock: &fs::File) -> Result<Option<Binding>, String> {
     serde_json::from_slice(&bytes).map(Some).map_err(|_| ERROR.into())
 }
 
+/// 自动保存和分组同步会并行查询同一作品。常规请求先在进程内排队，
+/// 避免争抢非阻塞的归属锁。只共享锁，不缓存路径或校验结果。
+fn binding_gate(registry: &Path, project_id: &str) -> Result<Arc<Mutex<()>>, String> {
+    type Gates = HashMap<(PathBuf, String), Weak<Mutex<()>>>;
+    static GATES: OnceLock<Mutex<Gates>> = OnceLock::new();
+    let mut gates = GATES.get_or_init(Mutex::default).lock().map_err(|_| ERROR)?;
+    let key = (registry.to_owned(), project_id.to_owned());
+    if let Some(gate) = gates.get(&key).and_then(Weak::upgrade) {
+        return Ok(gate);
+    }
+    gates.retain(|_, gate| gate.strong_count() > 0);
+    let gate = Arc::new(Mutex::new(()));
+    gates.insert(key, Arc::downgrade(&gate));
+    Ok(gate)
+}
+
 /// 根来自原生配置；已有绑定的目录不可随显示名改变，未知目录不会被接管。
 fn bind_root(base: &Path, registry: &Path, project_id: &str, create: bool, project_name: Option<&str>) -> Result<PathBuf, String> {
+    let gate = binding_gate(registry, project_id)?;
+    let _guard = gate.lock().map_err(|_| ERROR)?;
     with_bound_root(base, registry, project_id, create, project_name, Ok)
 }
 

@@ -47,6 +47,54 @@ fn fixture() -> PathBuf {
 }
 
 #[test]
+fn windows_media_concurrent_autosave_and_group_lookups_share_the_same_root() {
+    let root = fixture();
+    let base = root.join("base");
+    let registry = root.join("registry");
+    fs::create_dir(&base).unwrap();
+    fs::create_dir(&registry).unwrap();
+    let expected = bind_root(&base, &registry, PROJECT, true, Some("自动保存")).unwrap();
+
+    // 自动保存与分组同步会同时查询作品根。先收齐结果，再断言，避免一方失败后另一方卡在屏障。
+    let start = std::sync::Barrier::new(2);
+    let lookup = || (0..16).map(|_| {
+        start.wait();
+        bind_root(&base, &registry, PROJECT, false, None)
+    }).collect::<Vec<_>>();
+    let results = std::thread::scope(|scope| {
+        let group = scope.spawn(lookup);
+        let mut saves = lookup();
+        saves.extend(group.join().unwrap());
+        saves
+    });
+    let manual = bind_root(&base, &registry, PROJECT, false, None);
+    fs::remove_dir_all(root).unwrap();
+
+    assert_eq!(manual.as_ref(), Ok(&expected));
+    for result in results {
+        assert_eq!(result.as_ref(), Ok(&expected));
+    }
+}
+
+#[test]
+fn windows_media_unrelated_projects_can_resolve_roots_independently() {
+    const OTHER: &str = "p2-87654321-1234-4123-8123-123456789abc";
+    let root = fixture();
+    let base = root.join("base");
+    let registry = root.join("registry");
+    fs::create_dir(&base).unwrap();
+    fs::create_dir(&registry).unwrap();
+    let expected = bind_root(&base, &registry, OTHER, true, Some("另一项目")).unwrap();
+
+    let gate = binding_gate(&registry, PROJECT).unwrap();
+    let _held = gate.lock().unwrap();
+    assert!(Arc::ptr_eq(&gate, &binding_gate(&registry, PROJECT).unwrap()));
+    assert!(binding_gate(&registry, OTHER).unwrap().try_lock().is_ok());
+    assert_eq!(bind_root(&base, &registry, OTHER, false, None).unwrap(), expected);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn windows_media_project_recycle_requires_exact_root_and_rejects_protected_aliases() {
     let root = canonicalize_simplified(&fixture()).unwrap();
     let base = root.join("base");
