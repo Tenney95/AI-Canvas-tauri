@@ -84,6 +84,7 @@ export interface DirectorBlenderRunInput {
   previousManifestReference?: DirectorResultManifestReference;
   targetFrame?: number;
   sceneSource?: DirectorSceneSource;
+  scultaPreviewId?: string;
 }
 
 export interface DirectorBlenderArtifactProjection {
@@ -314,6 +315,11 @@ function normalizeRunInput(input: DirectorBlenderRunInput): {
   sceneSource: DirectorSceneSource;
 } {
   const sceneSource = input.sceneSource ?? 'director-scene';
+  if (input.scultaPreviewId !== undefined && (input.operation !== 'open-editor'
+    || !/^[a-f0-9]{64}$/.test(input.scultaPreviewId)
+    || (input.previousManifestReference && sceneSource !== 'saved-blender'))) {
+    throw new Error('Sculta 预览只能导入当前 Blender 工程');
+  }
   if (!['director-scene', 'saved-blender'].includes(sceneSource)) throw new Error('Blender 场景来源无效');
   const sceneReference = normalizeDirectorSceneReference(input.sceneReference);
   const previousManifestReference = input.previousManifestReference === undefined
@@ -483,6 +489,7 @@ export async function runDirectorBlenderOperation(
         operation: input.operation,
         // 旧桌面后端拒绝未知字段；默认模式沿用原有 IPC 形状。
         ...(sceneSource === 'saved-blender' ? { sceneSource } : {}),
+        ...(input.scultaPreviewId ? { scultaPreviewId: input.scultaPreviewId } : {}),
         projectGrantId,
         projectId: input.projectId,
         ...(expectedContext ? { expectedContext } : {}),

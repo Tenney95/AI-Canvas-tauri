@@ -379,6 +379,28 @@ describe('directorBlenderRuntimeService', () => {
     });
   });
 
+  it('passes an opaque Sculta preview only to open-editor and rejects it on renders', async () => {
+    mocks.invoke.mockImplementation(async (command: string) => {
+      switch (command) {
+        case 'discover_blender_installations': return { candidates: [installation], supportsSavedScene: true };
+        case 'create_blender_project_grant': return { projectGrantId: 'grant-1' };
+        case 'start_blender_job': throw new Error('stop after IPC');
+        case 'revoke_blender_project_grant': return undefined;
+        default: throw new Error(`unexpected command: ${command}`);
+      }
+    });
+    const service = await loadService();
+    const scultaPreviewId = '8e'.repeat(32);
+    await expect(service.runDirectorBlenderOperation({ ...renderFrameInput(), scultaPreviewId })).rejects.toThrow('Sculta');
+    expect(commandNames()).not.toContain('start_blender_job');
+    await expect(service.runDirectorBlenderOperation({
+      ...renderFrameInput(), operation: 'open-editor', targetFrame: undefined, scultaPreviewId,
+    })).rejects.toThrow();
+    expect(mocks.invoke.mock.calls.find(([command]) => command === 'start_blender_job')?.[1]).toMatchObject({
+      request: { operation: 'open-editor', directorInstanceId: 'director-node-a', scultaPreviewId },
+    });
+  });
+
   it('单帧任务只提交固定字段和 targetFrame，不向 Rust 暴露自由路径或执行参数', async () => {
     mocks.invoke.mockImplementation(async (command: string) => {
       switch (command) {

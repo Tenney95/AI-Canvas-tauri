@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-director-sculta"
+description = "Check the pinned Sculta CLI and manage temporary, constrained white-model previews."
+commands.allow = ["director_sculta"]

@@ -2223,6 +2223,12 @@
           "markdownDescription": "Allows only scoped local ComfyUI management commands."
         },
         {
+          "description": "Check the pinned Sculta CLI and manage temporary, constrained white-model previews.",
+          "type": "string",
+          "const": "allow-director-sculta",
+          "markdownDescription": "Check the pinned Sculta CLI and manage temporary, constrained white-model previews."
+        },
+        {
           "description": "Allows the fixed user-trusted Codex adviser through the local main window only.",
           "type": "string",
           "const": "allow-external-agent-commands",

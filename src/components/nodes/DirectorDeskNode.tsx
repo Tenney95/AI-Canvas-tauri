@@ -53,6 +53,7 @@ import { loadDirectorPrevisScene, saveDirectorPrevisOutput, subscribeDirectorPre
 import LazyLoadBoundary, { LazyLoadFallback } from '../shared/LazyLoadBoundary';
 import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation, type CanvasDerivationGuard } from '../../services/canvasDerivationGuard';
 
+const DirectorScultaDialog = lazy(() => import('../director/DirectorScultaDialog'));
 const DirectorPrevisDialog = lazy(() => import('../director/DirectorPrevisDialog'));
 
 const DEFAULT_W = 320;
@@ -106,6 +107,7 @@ function DirectorDeskNode({
 
   const [ready, setReady] = useState(false);
   const [localBusy, setBusy] = useState<string | null>(null);
+  const [scultaOpen, setScultaOpen] = useState(false);
   const [previsOpen, setPrevisOpen] = useState(false);
   const [previsAction, setPrevisAction] = useState<'editor' | 'frame' | 'video'>('editor');
   const activeBlenderOperation = useSyncExternalStore(
@@ -508,6 +510,7 @@ function DirectorDeskNode({
     if (!projectId || nextKind === runtimeKind) return;
     try {
       setDirectorNodeRuntime(id, nextKind, { source: 'ui', projectId });
+      setScultaOpen(false);
       setPrevisOpen(false);
       setReady(false);
     } catch (error) {
@@ -564,6 +567,17 @@ function DirectorDeskNode({
                 ))}
               </Select>
             </div>
+            {runtimeKind === 'blender' && (
+              <button
+                type="button"
+                className="ui-btn ui-btn--secondary ui-btn--sm nodrag nopan absolute right-2 top-2 z-10"
+                disabled={!!busy || !projectId}
+                onDoubleClick={(event) => event.stopPropagation()}
+                onClick={() => setScultaOpen(true)}
+              >
+                <Icon icon="lucide:shapes" width={14} />{t('AI 搭景')}
+              </button>
+            )}
             {captureUrls.length > 0 ? (
               <div
                 className="director-capture-grid"
@@ -662,6 +676,13 @@ function DirectorDeskNode({
         />
       </div>
 
+      {scultaOpen && runtimeKind === 'blender' && (
+        <LazyLoadBoundary label={t('AI 搭景')} resetKey={instanceId}>
+          <Suspense fallback={<LazyLoadFallback label={t('AI 搭景')} />}>
+            <DirectorScultaDialog nodeId={id} onClose={() => setScultaOpen(false)} />
+          </Suspense>
+        </LazyLoadBoundary>
+      )}
       {previsOpen && runtimeKind === 'ai-threejs' && (
         <LazyLoadBoundary label={t('AI 镜头预演')} resetKey={instanceId}>
           <Suspense fallback={<LazyLoadFallback label={t('AI 镜头预演')} />}>

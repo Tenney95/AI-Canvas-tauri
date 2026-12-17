@@ -39,6 +39,7 @@ use macos_process::ManagedProcess;
 const JOB_PROTOCOL: &str = "ai-canvas-blender-job-v1";
 const ADAPTER_VERSION: &str = "1.0.0";
 const MAX_SCENE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SCULTA_GLB_BYTES: usize = 8 * 1024 * 1024;
 const MAX_STAGING_RESULT_BYTES: usize = 64 * 1024;
 const MAX_FRAME: u64 = 10_000_000;
 const MAX_FRAME_IMAGE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -321,6 +322,66 @@ fn build_blender_arguments(
     arguments
 }
 
+/// 固定命令只读工作目录里的宿主建模文件。输出由调用方校验后才能交给 Blender。
+pub(super) fn run_sculta_cli(
+    executable: &Path,
+    directory: &Path,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<(), &'static str> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err("SCULTA_CANCELLED");
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (executable, directory);
+        Err("SCULTA_FAILED")
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let started = Instant::now();
+        let mut arguments = vec![executable.as_os_str().to_owned()];
+        arguments.extend(
+            [
+                "eval", "--strict", "--no-fs", "--scene", "--view", "iso", "--size", "768",
+                "--out", "scene.glb", "--render", "preview.png", "scene.sculta",
+            ]
+            .into_iter()
+            .map(OsString::from),
+        );
+        #[cfg(windows)]
+        let process = {
+            let environment = build_windows_environment().map_err(|_| "SCULTA_FAILED")?;
+            spawn_managed_process(executable, &arguments, Some(&environment), directory, true)
+        };
+        #[cfg(target_os = "macos")]
+        let process = macos_process::spawn_managed_process(executable, &arguments, directory, true);
+        let process = process.map_err(|_| "SCULTA_FAILED")?;
+        let stop = |reason: &'static str| {
+            process.terminate();
+            let _ = process.wait_for_exit(TERMINATION_WAIT);
+            Err(reason)
+        };
+        if process.resume().is_err() {
+            return stop("SCULTA_FAILED");
+        }
+        loop {
+            if cancelled.load(Ordering::Acquire) {
+                return stop("SCULTA_CANCELLED");
+            }
+            if started.elapsed() >= Duration::from_secs(20) {
+                return stop("SCULTA_TIMEOUT");
+            }
+            match process.poll_exit(PROCESS_POLL) {
+                Ok(None) => continue,
+                Ok(Some(_)) if cancelled.load(Ordering::Acquire) => return Err("SCULTA_CANCELLED"),
+                Ok(Some(0)) => return Ok(()),
+                Ok(Some(_)) => return Err("SCULTA_FAILED"),
+                Err(_) => return stop("SCULTA_FAILED"),
+            }
+        }
+    }
+}
+
 fn cancelled_failure() -> BlenderJobRunnerFailure {
     BlenderJobRunnerFailure::new(BlenderJobRunnerFailureKind::Cancelled)
 }
@@ -358,12 +419,14 @@ struct FixedJobRequest<'a> {
     scene_sha256: &'a str,
     manifest_revision: u64,
     target_frame: Option<u64>,
-    base_blend: Option<BaseBlendRequest>,
+    base_blend: Option<StagedInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sculta_glb: Option<StagedInput>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct BaseBlendRequest {
+struct StagedInput {
     staged_file_name: &'static str,
     sha256: String,
     bytes: u64,
@@ -386,6 +449,23 @@ fn prepare_job_layout(job: &PreparedBlenderJob) -> Result<JobLayout, String> {
         return Err("保存工程模式缺少已验证的 Blender 工程".to_string());
     }
     let job_directory = create_private_job_directory(&job.trusted.private_root, &job.job_id)?;
+    if let Err(error) = stage_job_inputs(job, &job_directory, &scene_bytes, base_artifact) {
+        cleanup_job_directory(&job.trusted.private_root, &job_directory);
+        return Err(error);
+    }
+    Ok(JobLayout {
+        output_directory: job_directory.join("output"),
+        job_directory,
+        previous_artifacts,
+    })
+}
+
+fn stage_job_inputs(
+    job: &PreparedBlenderJob,
+    job_directory: &Path,
+    scene_bytes: &[u8],
+    base_artifact: Option<BlenderResultArtifact>,
+) -> Result<(), String> {
     let input_directory = job_directory.join("input");
     let output_directory = job_directory.join("output");
     for directory in [&input_directory, &output_directory] {
@@ -393,13 +473,13 @@ fn prepare_job_layout(job: &PreparedBlenderJob) -> Result<JobLayout, String> {
         ensure_plain_directory(directory)?;
     }
 
-    write_new_synced(&input_directory.join("scene.json"), &scene_bytes)?;
+    write_new_synced(&input_directory.join("scene.json"), scene_bytes)?;
     let base_blend = if let Some(artifact) = base_artifact {
         let source = join_project_relative(&job.trusted.project_root, &artifact.relative_path)?;
         verify_artifact_file(&job.trusted.project_root, &source, &artifact)?;
         let staged = input_directory.join("base.blend");
         copy_new_synced(&source, &staged, artifact.bytes, &artifact.sha256)?;
-        Some(BaseBlendRequest {
+        Some(StagedInput {
             staged_file_name: "base.blend",
             sha256: artifact.sha256,
             bytes: artifact.bytes,
@@ -408,6 +488,19 @@ fn prepare_job_layout(job: &PreparedBlenderJob) -> Result<JobLayout, String> {
         None
     };
 
+    let sculta_glb = if let Some(glb) = job.trusted.sculta_glb.as_deref() {
+        if glb.is_empty() || glb.len() > MAX_SCULTA_GLB_BYTES {
+            return Err("Sculta 布景大小无效".to_string());
+        }
+        write_new_synced(&input_directory.join("sculta.glb"), glb)?;
+        Some(StagedInput {
+            staged_file_name: "sculta.glb",
+            sha256: format!("{:x}", Sha256::digest(glb)),
+            bytes: glb.len() as u64,
+        })
+    } else {
+        None
+    };
     let manifest_revision = job
         .request
         .previous_manifest_revision
@@ -424,17 +517,12 @@ fn prepare_job_layout(job: &PreparedBlenderJob) -> Result<JobLayout, String> {
         manifest_revision,
         target_frame: job.request.target_frame,
         base_blend,
+        sculta_glb,
     };
     let mut request_bytes = serde_json::to_vec_pretty(&fixed_request)
         .map_err(|_| "无法构造 Blender Job 请求".to_string())?;
     request_bytes.push(b'\n');
-    write_new_synced(&job_directory.join("request.json"), &request_bytes)?;
-
-    Ok(JobLayout {
-        job_directory,
-        output_directory,
-        previous_artifacts,
-    })
+    write_new_synced(&job_directory.join("request.json"), &request_bytes)
 }
 
 fn load_previous_manifest(
@@ -869,7 +957,11 @@ fn hash_plain_file(root: &Path, path: &Path, maximum: u64) -> Result<(u64, Strin
     Ok((total, format!("{:x}", hasher.finalize()), metadata.len()))
 }
 
-fn read_bounded_plain_file(root: &Path, path: &Path, maximum: usize) -> Result<Vec<u8>, String> {
+pub(super) fn read_bounded_plain_file(
+    root: &Path,
+    path: &Path,
+    maximum: usize,
+) -> Result<Vec<u8>, String> {
     ensure_contained_plain_file(root, path)?;
     let metadata = fs::symlink_metadata(path).map_err(|_| "文件不可用".to_string())?;
     if metadata.len() == 0 || metadata.len() > maximum as u64 {
@@ -975,7 +1067,7 @@ fn commit_create_new(temporary: &Path, target: &Path) -> io::Result<()> {
     fs::remove_file(temporary)
 }
 
-fn write_new_synced(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn write_new_synced(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1026,7 +1118,10 @@ fn copy_new_synced(
     Ok(())
 }
 
-fn create_private_job_directory(private_root: &Path, job_id: &str) -> Result<PathBuf, String> {
+pub(super) fn create_private_job_directory(
+    private_root: &Path,
+    job_id: &str,
+) -> Result<PathBuf, String> {
     ensure_plain_directory(private_root)?;
     let jobs_root = private_root.join("jobs");
     fs::create_dir_all(&jobs_root).map_err(|_| "无法创建 Blender Job 根目录".to_string())?;
@@ -1054,7 +1149,7 @@ fn create_private_job_directory(private_root: &Path, job_id: &str) -> Result<Pat
     Err("无法分配 Blender Job 私有目录".to_string())
 }
 
-fn cleanup_job_directory(private_root: &Path, job_directory: &Path) {
+pub(super) fn cleanup_job_directory(private_root: &Path, job_directory: &Path) {
     let jobs_root = private_root.join("jobs");
     let safe_name = job_directory
         .file_name()

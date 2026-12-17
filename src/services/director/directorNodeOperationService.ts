@@ -45,7 +45,7 @@ const MESSAGES = {
   DIRECTOR_INVALID_RESULT: 'Blender 未返回与当前任务匹配的完整成果',
   DIRECTOR_CANCELLED: '已取消 Blender 任务',
   DIRECTOR_OPERATION_FAILED: 'Blender 操作失败，请检查本机 Blender 运行环境',
-  DIRECTOR_BLENDER_VERSION_UNSUPPORTED: '不支持此 Blender 版本，请选择 4.5、5.0、5.1 或 5.2 稳定版（补丁号不限）',
+  DIRECTOR_BLENDER_VERSION_UNSUPPORTED: '不支持此 Blender 版本，请选择 4.5、5.0、5.1、5.2 或 5.3 稳定版（补丁号不限）',
   DIRECTOR_BLENDER_CAPABILITY_MISSING: '此 Blender 缺少所需渲染能力，请检查 EEVEE、PNG 和 H.264 视频输出支持',
   DIRECTOR_BLENDER_STARTUP_FAILED: 'Blender 启动失败，请确认所选安装可以正常打开',
   DIRECTOR_BLENDER_CRASHED: 'Blender 异常退出，请检查其运行环境及当前工程',
@@ -299,7 +299,7 @@ async function projectCapture(record: OperationRecord, capture: DirectorRuntimeC
   };
 }
 
-async function runOperation(record: OperationRecord, request: DirectorNodeOperationRequest, allowSetup: boolean) {
+async function runOperation(record: OperationRecord, request: DirectorNodeOperationRequest, allowSetup: boolean, scultaPreviewId?: string) {
   try {
     let availability = await getDirectorRuntimeAvailability('blender');
     assertFresh(record);
@@ -326,6 +326,7 @@ async function runOperation(record: OperationRecord, request: DirectorNodeOperat
       sceneReference: record.sceneReference!,
       previousManifestReference: record.previousManifestReference,
       sceneSource: record.snapshot.sceneSource,
+      ...(scultaPreviewId ? { scultaPreviewId } : {}),
       signal: record.controller.signal,
       onStatus: (status: DirectorBlenderJobStatus) => receiveStatus(record, status),
     };
@@ -491,7 +492,7 @@ export async function getDirectorNodeState(nodeId: string, owner: DirectorOperat
 export async function startDirectorNodeOperation(
   request: DirectorNodeOperationRequest,
   owner: DirectorOperationOwner,
-  options: { allowSetup?: boolean; baseRevision?: number; signal?: AbortSignal } = {},
+  options: { allowSetup?: boolean; baseRevision?: number; signal?: AbortSignal; scultaPreviewId?: string } = {},
 ): Promise<DirectorOperationSnapshot> {
   requireProject(owner, options.baseRevision);
   if (options.signal?.aborted) throw new DirectorOperationError('DIRECTOR_CANCELLED');
@@ -513,6 +514,16 @@ export async function startDirectorNodeOperation(
   const sceneReference = node.data.directorScene === undefined ? undefined : normalizeDirectorSceneReference(node.data.directorScene);
   const previousManifestReference = node.data.directorResultManifest === undefined
     ? undefined : normalizeDirectorResultManifestReference(node.data.directorResultManifest);
+  // 预览令牌只随本次 UI 打开操作传递，不进入 MCP 请求、操作快照或节点数据。
+  const { scultaPreviewId } = options;
+  if (scultaPreviewId !== undefined) {
+    if (owner.source !== 'ui' || request.operation !== 'open-editor' || !/^[a-f0-9]{64}$/.test(scultaPreviewId)
+      || (previousManifestReference && request.sceneSource === 'director-scene')) {
+      throw new DirectorOperationError('DIRECTOR_INVALID_INPUT');
+    }
+    // 有已存工程时强制追加，旧运行包、失效工程都不能回落到初始场景。
+    if (previousManifestReference) request = { ...request, sceneSource: 'saved-blender' };
+  }
   const sceneSource = request.sceneSource ?? 'director-scene';
   if (sceneSource === 'saved-blender' && !previousManifestReference) {
     throw new DirectorOperationError('DIRECTOR_SAVED_SCENE_REQUIRED');
@@ -549,7 +560,7 @@ export async function startDirectorNodeOperation(
     error: undefined, ...(request.operation === 'open-editor' ? { directorStatus: 'open' as const } : {}),
   });
   emit(record, {});
-  void runOperation(record, { ...request }, owner.source === 'ui' && options.allowSetup === true);
+  void runOperation(record, { ...request }, owner.source === 'ui' && options.allowSetup === true, scultaPreviewId);
   return started;
 }
 

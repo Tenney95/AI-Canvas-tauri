@@ -1,8 +1,8 @@
 """Fixed AI Canvas Blender job protocol v1.
 
 The host owns executable selection, arguments, working directory, and output
-collection. This script only reads ``request.json`` and ``input/scene.json``
-from the current job directory and writes a bounded result into ``output``.
+collection. The fixed request and its private staged scene, optional base
+project and optional Sculta GLB are the only inputs to the job.
 Project data is never evaluated as Python.
 """
 
@@ -22,13 +22,14 @@ from mathutils import Vector
 
 PROTOCOL = "ai-canvas-blender-job-v1"
 ADAPTER_VERSION = "1.0.0"
-SUPPORTED_BLENDER_SERIES = ((4, 5), (5, 0), (5, 1), (5, 2))
+SUPPORTED_BLENDER_SERIES = ((4, 5), (5, 0), (5, 1), (5, 2), (5, 3))
 EXPECTED_TEMPLATE_ID = "ai_canvas_director"
 EXPECTED_TEMPLATE_VERSION = 1
 EDITOR_SESSION_KEY = "ai_canvas_director_editor_session_v1"
 MAX_REQUEST_BYTES = 64 * 1024
 MAX_SCENE_BYTES = 2 * 1024 * 1024
 MAX_BLEND_BYTES = 4 * 1024 * 1024 * 1024
+MAX_SCULTA_GLB_BYTES = 8 * 1024 * 1024
 MAX_ENTITIES = 256
 MAX_CAMERAS = 64
 MAX_SHOTS = 256
@@ -60,6 +61,7 @@ REQUEST_KEYS = {
     "manifestRevision",
     "targetFrame",
     "baseBlend",
+    "scultaGlb",
 }
 SCENE_KEYS = {
     "schemaVersion",
@@ -76,7 +78,7 @@ SCENE_KEYS = {
 TRANSFORM_KEYS = {"position", "rotationEuler", "scale"}
 VECTOR_KEYS = {"x", "y", "z"}
 PROJECT_FILE_REFERENCE_KEYS = {"kind", "relativePath", "sha256", "bytes"}
-BASE_BLEND_KEYS = {"stagedFileName", "sha256", "bytes"}
+STAGED_FILE_KEYS = {"stagedFileName", "sha256", "bytes"}
 ENTITY_KEYS = {"entityId", "kind", "name", "asset", "transform", "visible"}
 CAMERA_KEYS = {
     "cameraId",
@@ -286,6 +288,7 @@ def _validate_request(value):
         "manifestRevision": _integer(value.get("manifestRevision"), "request.manifestRevision"),
         "targetFrame": None,
         "baseBlend": None,
+        "scultaGlb": None,
     }
     if value.get("targetFrame") is not None:
         request["targetFrame"] = _integer(
@@ -293,7 +296,7 @@ def _validate_request(value):
         )
     if value.get("baseBlend") is not None:
         base_blend = _object(value.get("baseBlend"), "request.baseBlend")
-        _known_keys(base_blend, BASE_BLEND_KEYS, "request.baseBlend")
+        _known_keys(base_blend, STAGED_FILE_KEYS, "request.baseBlend")
         if base_blend.get("stagedFileName") != "base.blend":
             raise ProtocolError("request.baseBlend.stagedFileName is invalid")
         request["baseBlend"] = {
@@ -310,6 +313,24 @@ def _validate_request(value):
         }
     if scene_source == "saved-blender" and request["baseBlend"] is None:
         raise ProtocolError("saved Blender scene requires a verified base project")
+    if value.get("scultaGlb") is not None:
+        if operation != "open-editor":
+            raise ProtocolError("Sculta import requires an editor job")
+        if scene_source != "saved-blender" and (
+            request["baseBlend"] is not None or request["manifestRevision"] != 1
+        ):
+            raise ProtocolError("Sculta import requires the saved Blender scene")
+        glb = _object(value["scultaGlb"], "request.scultaGlb")
+        _known_keys(glb, STAGED_FILE_KEYS, "request.scultaGlb")
+        if glb.get("stagedFileName") != "sculta.glb":
+            raise ProtocolError("request.scultaGlb.stagedFileName is invalid")
+        request["scultaGlb"] = {
+            "stagedFileName": "sculta.glb",
+            "sha256": _sha256(glb.get("sha256"), "request.scultaGlb.sha256"),
+            "bytes": _integer(
+                glb.get("bytes"), "request.scultaGlb.bytes", minimum=20, maximum=MAX_SCULTA_GLB_BYTES
+            ),
+        }
     if operation == "render-frame":
         if scene_source == "director-scene" and request["targetFrame"] is None:
             raise ProtocolError("Director Scene frame render requires a target frame")
@@ -915,6 +936,51 @@ def _load_base_scene(job_dir, request, scene_value):
     return scene, cameras, shots
 
 
+def _import_sculta_glb(job_dir, descriptor, scene):
+    """Append the native-validated preview to this isolated editor copy."""
+    path = job_dir / "input" / "sculta.glb"
+    try:
+        if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+            raise ProtocolError("Sculta model is unavailable")
+        if path.stat().st_size != descriptor["bytes"]:
+            raise ProtocolError("Sculta model size does not match request")
+        with path.open("rb") as source:
+            content = source.read(MAX_SCULTA_GLB_BYTES + 1)
+    except OSError as error:
+        raise ProtocolError("Sculta model is unavailable") from error
+    if (
+        len(content) != descriptor["bytes"]
+        or not content.startswith(b"glTF\x02\x00\x00\x00")
+        or int.from_bytes(content[8:12], "little") != len(content)
+        or hashlib.sha256(content).hexdigest() != descriptor["sha256"]
+    ):
+        raise ProtocolError("Sculta model does not match request")
+
+    before = {obj.as_pointer() for obj in scene.objects}
+    camera = scene.camera
+    timeline = (
+        scene.frame_start, scene.frame_end, scene.frame_step, scene.frame_current,
+        scene.render.fps, scene.render.fps_base,
+    )
+    try:
+        _require_finished(
+            bpy.ops.import_scene.gltf(filepath=str(path), import_pack_images=True),
+            "Sculta model import",
+        )
+    finally:
+        (
+            scene.frame_start, scene.frame_end, scene.frame_step, frame,
+            scene.render.fps, scene.render.fps_base,
+        ) = timeline
+        scene.frame_set(frame)
+        scene.camera = camera
+    imported = [obj for obj in scene.objects if obj.as_pointer() not in before]
+    if not any(obj.type == "MESH" for obj in imported):
+        raise ProtocolError("Sculta model contains no imported mesh")
+    for obj in imported:
+        obj["ai_canvas_console_imported"] = True
+
+
 def _reset_camera_markers(scene, cameras, shots):
     for marker in list(scene.timeline_markers):
         if marker.camera is not None:
@@ -1077,6 +1143,8 @@ def _run_job(job_dir):
     blend_path = output_dir / "project.blend"
 
     if operation == "open-editor":
+        if request["scultaGlb"] is not None:
+            _import_sculta_glb(job_dir, request["scultaGlb"], scene)
         # Open-editor saves the same managed file again when the user chooses
         # "Save and Return". Prevent an undeclared ``project.blend1`` side
         # artifact in the isolated Blender profile.

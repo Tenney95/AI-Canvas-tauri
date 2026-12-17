@@ -980,6 +980,7 @@ pub fn run() {
             provider_docs::provider_docs_read,
             blender_runtime::discover_blender_installations,
             blender_runtime::register_blender_installation,
+            blender_runtime::sculta::director_sculta,
             blender_runtime::project_grant::create_blender_project_grant,
             blender_runtime::project_grant::revoke_blender_project_grant,
             blender_runtime::start_blender_job,

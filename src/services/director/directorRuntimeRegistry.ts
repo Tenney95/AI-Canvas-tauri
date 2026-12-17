@@ -76,6 +76,7 @@ export interface DirectorRuntimeBlenderContext {
   sceneReference: DirectorSceneReference;
   previousManifestReference?: DirectorResultManifestReference;
   sceneSource?: DirectorSceneSource;
+  scultaPreviewId?: string;
   signal?: AbortSignal;
   onStatus?: (status: DirectorBlenderJobStatus) => void;
 }
@@ -239,6 +240,7 @@ export async function openDirectorRuntime(
   const result = await runDirectorBlenderOperation({
     operation: 'open-editor',
     sceneSource: context.sceneSource,
+    ...(context.scultaPreviewId ? { scultaPreviewId: context.scultaPreviewId } : {}),
     projectId: context.projectId,
     expectedContext: context.expectedContext,
     directorInstanceId: request.instanceId,

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "packageId": "ai-canvas-blender-runtime",
-  "packageVersion": "1.5.1",
+  "packageVersion": "1.6.0",
   "templateId": "ai_canvas_director",
   "templateVersion": 1,
   "jobProtocol": "ai-canvas-blender-job-v1",
@@ -18,7 +18,8 @@
       "4.5",
       "5.0",
       "5.1",
-      "5.2"
+      "5.2",
+      "5.3"
     ]
   },
   "resources": [
@@ -67,8 +68,8 @@
     {
       "id": "job-script",
       "relativePath": "jobs/ai_canvas_director_job_v1.py",
-      "bytes": 45780,
-      "sha256": "a62fbf9a553ce2615ea7be0415eb86a9907afec68b45e4a367ba1e0e969f9e3c"
+      "bytes": 48817,
+      "sha256": "0ad131a26821b3c8a220609bbc309c4c15d22975ede341562649bd2937bd2a31"
     }
   ]
 }

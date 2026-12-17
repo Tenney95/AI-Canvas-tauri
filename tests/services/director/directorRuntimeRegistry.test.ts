@@ -274,6 +274,19 @@ describe('directorRuntimeRegistry', () => {
     });
   });
 
+  it('carries only the ephemeral Sculta ID into the Blender editor operation', async () => {
+    const scultaPreviewId = '83'.repeat(32);
+    mocks.runDirectorBlenderOperation.mockResolvedValueOnce({
+      manifestReference, frame: { artifact: { frame: 1 } }, blend: { filePath: 'project.blend' },
+    });
+    await openDirectorRuntime('blender', {
+      instanceId: 'director-1', theme: 'dark', blender: { projectId: 'project-1', sceneReference, scultaPreviewId },
+    });
+    expect(mocks.runDirectorBlenderOperation.mock.lastCall?.[0]).toMatchObject({
+      operation: 'open-editor', directorInstanceId: 'director-1', scultaPreviewId,
+    });
+  });
+
   it('routes Blender prepare, open, frame and video operations only to the native service', async () => {
     const controller = new AbortController();
     const onStatus = vi.fn();

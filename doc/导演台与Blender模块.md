@@ -32,13 +32,33 @@
 - MCP 可用 `director_get_previs_schema` 读取合同和完整示例，由外部大模型生成白名单场景 JSON；通过已有 `canvas_create_nodes` 创建 `ai-director`（或查询已有节点），`director_set_runtime` 选择 `ai-threejs`，再以 `director_set_previs_scene` 写入完整 `sceneJson` 字符串。`director_get_previs_scene` 返回已保存场景，未保存时为 `null`；修改前可读回场景。场景响应走 MCP 瞬时完整内容，避开模型结果截断，不把原始 JSON 放进消息或任务摘要。用户双击节点即可播放、调整和输出。
 - 这三项预演工具只在当前项目的 MCP 控制会话开放；两项读取为 `read`，写入为 `canvas_write`，复用 Registry/Policy 与预演写回守卫。MCP 自主执行，无需逐次审批；不额外调用应用内模型，不执行外部 JS，不自动重试写入。场景写入后的截图由节点自动同步，不额外发起付费媒体生成。
 - 网页模式可查看、播放和调整示例，场景与输出的项目文件保存需要 Tauri 桌面端；真实模型/原生存储/编码验收与前端浏览器验证分开记录。
-- Blender 固定包 1.5.1 声明 Windows x86_64、macOS x86_64/aarch64 目标，版本策略接受 4.5.x、5.0.x、5.1.x、5.2.x 稳定系列，不锁补丁号；预发行版和未纳入的系列不自动放行。安装还须与应用架构匹配；版本策略不代表 Blender 官方为每个架构提供所有版本。跨平台/版本的真实桌面验收状态见专项计划。
+- Blender 固定包 1.6.0 声明 Windows x86_64、macOS x86_64/aarch64 目标，版本策略接受 4.5.x、5.0.x、5.1.x、5.2.x、5.3.x 稳定系列，不锁补丁号；预发行版和未纳入的系列不自动放行。安装还须与应用架构匹配；版本策略不代表 Blender 官方为每个架构提供所有版本。跨平台/版本的真实桌面验收状态见专项计划。
 - 唯一安装自动使用；多个安装或未发现时由系统选择器手选。Windows 选择 `blender.exe`，macOS 选择 `.app`，原生仅解析其固定 `Contents/MacOS/Blender`。手选结果只保存在本机原生私有目录；旧安装失效不阻断其他安装发现。macOS 有界扫描系统/用户 Applications、固定 Steam 路径和 PATH，不扫描整盘。
 - Windows 使用 Job Object，macOS 使用专属进程组管理正常关闭、取消和超时；均复用固定参数、成果收集与结果校验。macOS 原生窗口、权限与打包验收尚未在真机执行，不能以 Windows 上的应用包/Mach-O 模拟测试替代。
 - EEVEE 标识、材质/世界节点初始化和图像/视频设置按 API 差异适配；保存工程保留时间线和 Cycles 选择。前端只映射已绑定 Job 的固定失败码，区分版本、渲染能力、启动、崩溃、超时和成果错误，不展示原生诊断正文。
 - Renderer 只提交固定 operation 和已验证场景引用，不提交任意可执行文件、脚本、argv、环境变量或输出路径。
 - Blender 进程退出不等于结果成功；先验证文件集合、摘要和 Result Manifest，再检查项目、节点实例、Scene revision 与派生结果守卫后回填。
 - 真实 Blender 预览、保存返回、故障注入和界面验收分别记录；历史“预览已接通”不能替代阶段完成标准。
+
+## Blender 中的 AI 搭景
+
+在桌面版打开「3D 导演台」，切换到 Blender，点击节点右上角「AI 搭景」。先选择已配置的文本模型，填写房间尺寸、门窗和家具位置，也可点「填入搭景示例」。点击「生成白模」后查看等轴测预览和物件数量。确认后点「将预览导入 Blender」，调整镜头，再点「保存并返回 AI Canvas」。此时才同步摄影机截图和工程。重复导入会追加物件。
+
+### 手动安装
+
+应用不捆绑 Sculta。下载 [Sculta 0.4.7 官方发行包](https://github.com/wrong-nebula/sculta/releases/tag/v0.4.7)，解压出命令行程序，放到下表位置后点击「重新检测」。只使用匹配当前系统架构、通过 SHA-256 校验的原版程序。macOS 需保留可执行权限。普通 Blender 功能无需安装 Sculta。
+
+| 平台 | 压缩包 | 程序位置 |
+|---|---|---|
+| Windows x64 | `sculta-windows-x86_64.zip` | `%LOCALAPPDATA%\sculta\bin\sculta.exe` |
+| macOS Apple Silicon | `sculta-macos-aarch64.tar.gz` | `~/.local/bin/sculta` |
+| macOS Intel | `sculta-macos-x86_64.tar.gz` | `~/.local/bin/sculta` |
+
+### 输入与工程保护
+
+- [搭景面板](../src/components/director/DirectorScultaDialog.tsx) 和 [生成服务](../src/services/director/directorScultaService.ts) 在请求文本模型前核对安装。只使用文字描述，不附带连线媒体。生成可能产生文本模型费用。预览仅在当前弹窗中保留，最长 30 分钟。修改描述或模型后请重新生成。
+- [原生搭景服务](../src-tauri/src/director/blender_runtime/sculta.rs) 只接受本地主窗口的固定命令。前端和 Rust 均校验参数，按米制、Z 向上规划 1–96 个独立物件。支持长方体、圆柱体、球体、三轴缩放和绕 Z 轴旋转，长方体可有最多 4 个局部矩形开孔。模型不能指定文件、脚本和命令。宿主生成固定建模指令，在私有工作目录运行独立 CLI，20 秒超时。
+- 预览 PNG 不充当摄影机截图。GLB 暂存于原生内存，按项目、导演台实例和一次性标识移交。仅 `open-editor` 接收，已有工程必须基于通过校验的 `saved-blender` 副本追加，保留机位和时间线。缺文件、校验失败或上下文变化时不覆盖旧工程。此入口不向 MCP 开放。
 
 ## 白模工作流与提示策略
 

@@ -66,6 +66,7 @@ pub struct BlenderJobStartRequest {
     pub previous_manifest_revision: Option<u64>,
     pub previous_manifest_sha256: Option<String>,
     pub target_frame: Option<u64>,
+    pub sculta_preview_id: Option<String>,
 }
 
 impl BlenderJobStartRequest {
@@ -79,6 +80,16 @@ impl BlenderJobStartRequest {
             || !is_valid_sha256(&self.scene_sha256)
             || self.expected_context.as_ref().is_some_and(|context| !context.matches_canvas(&self.project_id, None))
         {
+            return Err(BlenderJobCoreError::new(
+                BlenderJobCoreErrorCode::InvalidRequest,
+            ));
+        }
+        if self.sculta_preview_id.as_deref().is_some_and(|id| {
+            !is_valid_sha256(id)
+                || self.operation != BlenderJobOperation::OpenEditor
+                || (self.previous_manifest_revision.is_some()
+                    && self.scene_source != BlenderSceneSource::SavedBlender)
+        }) {
             return Err(BlenderJobCoreError::new(
                 BlenderJobCoreErrorCode::InvalidRequest,
             ));
@@ -142,6 +153,7 @@ impl BlenderJobStartRequest {
             && self.operation == other.operation
             && self.scene_source == other.scene_source
             && self.target_frame == other.target_frame
+            && self.sculta_preview_id == other.sculta_preview_id
             && self.project_grant_id == other.project_grant_id
             && self.project_id == other.project_id
             && self.expected_context == other.expected_context
@@ -161,6 +173,7 @@ pub(crate) struct BlenderJobTrustedContext {
     pub project_root: PathBuf,
     pub private_root: PathBuf,
     pub resources: super::resources::TrustedBlenderResourcePaths,
+    pub sculta_glb: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug)]
@@ -233,7 +246,7 @@ impl BlenderJobFailure {
             BlenderJobFailureCode::RunnerUnavailable => "Blender Job 运行器尚未启用",
             BlenderJobFailureCode::StartupFailed => "Blender Job 启动失败",
             BlenderJobFailureCode::UnsupportedVersion => {
-                "不支持此 Blender 版本，请选择 4.5、5.0、5.1 或 5.2 稳定版（补丁号不限）"
+                "不支持此 Blender 版本，请选择 4.5、5.0、5.1、5.2 或 5.3 稳定版（补丁号不限）"
             }
             BlenderJobFailureCode::MissingCapability => {
                 "此 Blender 缺少所需渲染能力，请检查 EEVEE、PNG 和 H.264 视频输出支持"
@@ -678,6 +691,9 @@ impl BlenderJobCore {
         trusted: BlenderJobTrustedContext,
     ) -> Result<BlenderJobStatus, BlenderJobCoreError> {
         request.validate()?;
+        if request.sculta_preview_id.is_some() != trusted.sculta_glb.is_some() {
+            return Err(BlenderJobCoreError::new(BlenderJobCoreErrorCode::InvalidRequest));
+        }
         if self.shared.shutting_down.load(Ordering::Acquire) {
             return Err(BlenderJobCoreError::new(
                 BlenderJobCoreErrorCode::RuntimeShuttingDown,
@@ -1338,7 +1354,37 @@ mod tests {
             previous_manifest_revision: None,
             previous_manifest_sha256: None,
             target_frame: Some(1),
+            sculta_preview_id: None,
         }
+    }
+
+    #[test]
+    fn sculta_is_bound_to_editor_and_requires_saved_mode_for_existing_results() {
+        let mut input = request();
+        input.sculta_preview_id = Some("b".repeat(64));
+        assert!(input.validate().is_err());
+        input.operation = BlenderJobOperation::RenderVideo;
+        input.target_frame = None;
+        assert!(input.validate().is_err());
+        input.operation = BlenderJobOperation::OpenEditor;
+        assert!(input.validate().is_ok());
+        let mut other = input.clone();
+        other.sculta_preview_id = Some("c".repeat(64));
+        assert!(!input.has_same_binding(&other));
+        for id in ["a".repeat(63), "A".repeat(64), "g".repeat(64), "../scene.glb".to_owned()] {
+            other.sculta_preview_id = Some(id);
+            assert!(other.validate().is_err());
+        }
+        input.previous_manifest_revision = Some(1);
+        input.previous_manifest_sha256 = Some("d".repeat(64));
+        assert!(input.validate().is_err());
+        input.scene_source = BlenderSceneSource::SavedBlender;
+        assert!(input.validate().is_ok());
+        let core = BlenderJobCore::default();
+        assert_eq!(core.start(input, trusted()).unwrap_err().code, BlenderJobCoreErrorCode::InvalidRequest);
+        let mut extra = trusted();
+        extra.sculta_glb = Some(vec![1]);
+        assert_eq!(core.start(request(), extra).unwrap_err().code, BlenderJobCoreErrorCode::InvalidRequest);
     }
 
     #[test]
@@ -1399,6 +1445,7 @@ mod tests {
             executable: root.join("blender.exe"),
             project_root: root.join("project"),
             private_root: root.join("private"),
+            sculta_glb: None,
             resources: super::super::resources::TrustedBlenderResourcePaths {
                 runtime_root: root.join("runtime"),
                 runtime_manifest: root.join("runtime/runtime-manifest.json"),

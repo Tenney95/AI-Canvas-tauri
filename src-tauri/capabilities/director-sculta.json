@@ -1,0 +1,7 @@
+{
+  "identifier": "director-sculta",
+  "description": "Sculta previews for the local main window only.",
+  "local": true,
+  "windows": ["main"],
+  "permissions": ["allow-director-sculta"]
+}

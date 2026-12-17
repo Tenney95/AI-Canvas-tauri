@@ -11,6 +11,7 @@ pub mod project_grant;
 mod resources;
 mod result;
 mod runner;
+pub(crate) mod sculta;
 
 pub use job::{BlenderJobCore, BlenderJobStartRequest, BlenderJobStatus};
 pub use project_grant::ProjectGrantState;
@@ -1111,6 +1112,11 @@ pub fn start_blender_job(
         &project_grant_id,
         expected_context.as_ref(),
         |project_root| {
+            // Transfer ownership before reporting Starting. A cancelled worker or
+            // a bad saved project then drops the GLB without retaining a preview.
+            let sculta_glb = request.sculta_preview_id.as_deref()
+                .map(|id| sculta::take_preview(id, &request.project_id, &request.director_instance_id))
+                .transpose()?;
             jobs.start(
                 request,
                 job::BlenderJobTrustedContext {
@@ -1118,6 +1124,7 @@ pub fn start_blender_job(
                     project_root: project_root.to_path_buf(),
                     private_root,
                     resources,
+                    sculta_glb,
                 },
             )
             .map_err(|error| error.public_message().to_string())

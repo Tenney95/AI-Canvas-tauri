@@ -1,13 +1,15 @@
 """Fixed-job contract tests. Uses in-memory bpy doubles; never starts Blender."""
 
 import ast
+import hashlib
 import importlib.util
 import json
 import sys
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import ModuleType, SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / "src-tauri/resources/blender-runtime/v1/jobs/ai_canvas_director_job_v1.py"
@@ -140,14 +142,15 @@ class SavedBlenderSceneTests(unittest.TestCase):
             request(operation, frame=frame))
 
     def test_supported_stable_series_accept_different_patch_releases(self):
-        for version in [(4, 5, 0), (4, 5, 13), (5, 0, 0), (5, 1, 2), (5, 2, 0), (5, 2, 99)]:
+        for version in [(4, 5, 0), (4, 5, 13), (5, 0, 0), (5, 1, 2), (5, 2, 0), (5, 2, 99),
+                        (5, 3, 0), (5, 3, 1), (5, 3, 99)]:
             with self.subTest(version=version):
                 bpy.app.version = version
                 job._assert_runtime()
 
     def test_unsupported_or_prerelease_versions_are_rejected(self):
         for version, cycle in [((4, 4, 3), "release"), ((3, 6, 0), "release"),
-                               ((5, 3, 0), "release"), ((6, 0, 0), "release"),
+                               ((5, 4, 0), "release"), ((6, 0, 0), "release"), ((5, 3, 1), "rc"),
                                ((5, 2, 1), "alpha"), ((5, 2, 1), "beta"),
                                ((5, 2, 1), "rc")]:
             with self.subTest(version=version, cycle=cycle):
@@ -337,6 +340,81 @@ class SavedBlenderSceneTests(unittest.TestCase):
         self.markers[:] = [self.markers[0]] * (job.MAX_SHOTS + 1)
         with self.assertRaisesRegex(job.ProtocolError, "count exceeds"):
             self.configure()
+
+    def test_sculta_requires_a_fixed_bounded_input_and_saved_mode_for_append(self):
+        descriptor = {"stagedFileName": "sculta.glb", "sha256": "f" * 64, "bytes": 1024}
+        first = {**request("open-editor", "director-scene"), "manifestRevision": 1,
+                 "baseBlend": None, "scultaGlb": descriptor}
+        try:
+            parsed = job._validate_request(first)
+        except job.ProtocolError as error:
+            self.fail(f"first editor job rejected a valid Sculta preview: {error}")
+        self.assertEqual(parsed["scultaGlb"], descriptor)
+        for invalid in [
+            {"operation": "render-video"}, {"operation": "render-frame", "targetFrame": 1},
+            {"baseBlend": request()["baseBlend"]}, {"manifestRevision": 2},
+            {"scultaGlb": {**descriptor, "stagedFileName": "../sculta.glb"}},
+            {"scultaGlb": {**descriptor, "bytes": 8 * 1024 * 1024 + 1}},
+            {"scultaGlb": {**descriptor, "sha256": "A" * 64}},
+            {"scultaGlb": {**descriptor, "argv": []}},
+        ]:
+            with self.subTest(invalid=invalid), self.assertRaises(job.ProtocolError):
+                job._validate_request({**first, **invalid})
+
+    def test_sculta_editor_appends_before_save_and_preserves_artist_timeline(self):
+        # Stand-in GLB header for the imported bytes. The native preview owns mesh validation.
+        content = b"glTF\x02\0\0\0\x18\0\0\0\x04\0\0\0JSON{}  "
+        descriptor = {"stagedFileName": "sculta.glb", "sha256": hashlib.sha256(content).hexdigest(),
+                      "bytes": len(content)}
+        value = {**request("open-editor"), "scultaGlb": descriptor}
+        mesh = MagicMock(type="MESH")
+        mesh.as_pointer.return_value = 3
+        self.camera.as_pointer = lambda: 1
+        self.second.as_pointer = lambda: 2
+
+        def import_mesh(**kwargs):
+            self.scene.camera = None
+            self.scene.frame_start, self.scene.frame_end = 0, 12
+            self.scene.frame_current, self.scene.frame_step = 11, 2
+            self.scene.render.fps, self.scene.render.fps_base = 24, 1
+            self.scene.objects.append(mesh)
+            return {"FINISHED"}
+
+        bpy.ops.import_scene = SimpleNamespace(gltf=Mock(side_effect=import_mesh))
+        with TemporaryDirectory() as directory, \
+             patch.object(job, "_read_json", side_effect=[(value, b""), ({}, b"")]), \
+             patch.object(job, "_validate_scene", return_value=self.portable), \
+             patch.object(job, "_load_base_scene", return_value=(self.scene, {}, [])):
+            root = Path(directory)
+            path = root / "input" / "sculta.glb"
+            path.parent.mkdir()
+            path.write_bytes(content)
+            job._run_job(root)
+            bpy.ops.import_scene.gltf.assert_called_once_with(filepath=str(path), import_pack_images=True)
+            bpy.ops.wm.save_as_mainfile.assert_called_once_with(
+                filepath=str(root / "output" / "project.blend"), compress=False)
+        self.assertEqual(self.scene.objects, [self.camera, self.second, mesh])
+        self.assertIs(self.scene.camera, self.camera)
+        self.assertEqual((self.scene.frame_start, self.scene.frame_end, self.scene.frame_current,
+                          self.scene.frame_step), (100, 399, 185, 1))
+        self.assertEqual((self.scene.render.fps, self.scene.render.fps_base), (30, 1.001))
+        self.assertEqual([marker.name for marker in self.markers], ["Artist cut", "Note"])
+
+    def test_sculta_rejects_a_modified_file_before_import_or_save(self):
+        descriptor = {"stagedFileName": "sculta.glb", "sha256": "c" * 64, "bytes": 24}
+        value = {**request("open-editor"), "scultaGlb": descriptor}
+        bpy.ops.import_scene = SimpleNamespace(gltf=Mock())
+        with TemporaryDirectory() as directory, \
+             patch.object(job, "_read_json", side_effect=[(value, b""), ({}, b"")]), \
+             patch.object(job, "_validate_scene", return_value=self.portable), \
+             patch.object(job, "_load_base_scene", return_value=(self.scene, {}, [])):
+            root = Path(directory)
+            (root / "input").mkdir()
+            (root / "input" / "sculta.glb").write_bytes(b"glTF\x02\0\0\0\x18\0\0\0\x04\0\0\0JSON{}  ")
+            with self.assertRaisesRegex(job.ProtocolError, "Sculta model does not match"):
+                job._run_job(root)
+        bpy.ops.import_scene.gltf.assert_not_called()
+        bpy.ops.wm.save_as_mainfile.assert_not_called()
 
     def test_saved_source_requires_a_base_project(self):
         value = request()

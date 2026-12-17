@@ -113,6 +113,40 @@ beforeEach(() => {
 afterEach(() => { resetDirectorNodeOperationsForTests(); });
 
 describe('shared director operation lifecycle', () => {
+  it('hands off only the UI preview to the existing Blender project and keeps it out of snapshots', async () => {
+    useAppStore.getState().updateNodeDataTransient('director-1', { directorResultManifest: manifest() });
+    const scultaPreviewId = 'ab'.repeat(32);
+    const operation = await startDirectorNodeOperation(
+      { nodeId: 'director-1', operation: 'open-editor' }, uiOwner, { scultaPreviewId },
+    );
+    expect(vi.mocked(openDirectorRuntime).mock.lastCall?.[1].blender).toMatchObject({
+      scultaPreviewId, sceneSource: 'saved-blender', previousManifestReference: manifest(),
+    });
+    await vi.waitFor(() => expect(getDirectorOperation(operation.operationId, uiOwner).state).toBe('succeeded'));
+    expect(JSON.stringify(getDirectorOperation(operation.operationId, uiOwner))).not.toContain(scultaPreviewId);
+    expect(JSON.stringify(useAppStore.getState().nodes)).not.toContain(scultaPreviewId);
+  });
+
+  it('rejects MCP, render and malformed Sculta imports before opening Blender', async () => {
+    const options = { scultaPreviewId: 'ab'.repeat(32) };
+    const request = { nodeId: 'director-1', operation: 'open-editor' as const };
+    const invalid = { code: 'DIRECTOR_INVALID_INPUT' };
+    await expect(startDirectorNodeOperation(request, owner, options)).rejects.toMatchObject(invalid);
+    await expect(startDirectorNodeOperation({ ...request, operation: 'render-frame' }, uiOwner, options)).rejects.toMatchObject(invalid);
+    await expect(startDirectorNodeOperation(request, uiOwner, { scultaPreviewId: '../scene.glb' })).rejects.toMatchObject(invalid);
+    expect(openDirectorRuntime).not.toHaveBeenCalled();
+  });
+
+  it('does not rebuild a saved project from JSON when Sculta handoff requires newer Blender support', async () => {
+    useAppStore.getState().updateNodeDataTransient('director-1', { directorResultManifest: manifest() });
+    vi.mocked(getDirectorRuntimeAvailability).mockResolvedValue({ state: 'ready', supportsSavedScene: false });
+    await expect(startDirectorNodeOperation(
+      { nodeId: 'director-1', operation: 'open-editor' }, uiOwner, { scultaPreviewId: 'ab'.repeat(32) },
+    )).rejects.toMatchObject({ code: 'DIRECTOR_DESKTOP_UPDATE_REQUIRED' });
+    expect(openDirectorRuntime).not.toHaveBeenCalled();
+    expect(useAppStore.getState().nodes[0].data.directorResultManifest).toEqual(manifest());
+  });
+
   it('defaults existing results to the saved scene and keeps its current frame unresolved by old JSON', async () => {
     useAppStore.getState().updateNodeDataTransient('director-1', { directorResultManifest: manifest() });
     expect((await getDirectorNodeState('director-1', owner)).renderContract).toBe('saved-blender');

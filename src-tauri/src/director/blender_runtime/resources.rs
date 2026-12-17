@@ -42,14 +42,14 @@ const JOB_SCRIPT_BYTES: &[u8] =
 
 const SCHEMA_VERSION: u32 = 1;
 const PACKAGE_ID: &str = "ai-canvas-blender-runtime";
-const PACKAGE_VERSION: &str = "1.5.1";
+const PACKAGE_VERSION: &str = "1.6.0";
 const TEMPLATE_ID: &str = "ai_canvas_director";
 const TEMPLATE_VERSION: u32 = 1;
 const JOB_PROTOCOL: &str = "ai-canvas-blender-job-v1";
 const REQUEST_SCHEMA_VERSION: u32 = 1;
 const RESULT_MANIFEST_SCHEMA_VERSION: u32 = 1;
 const CREATED_WITH_BLENDER_VERSION: &str = "5.2.1 LTS";
-const SUPPORTED_BLENDER_SERIES: [&str; 4] = ["4.5", "5.0", "5.1", "5.2"];
+const SUPPORTED_BLENDER_SERIES: [&str; 5] = ["4.5", "5.0", "5.1", "5.2", "5.3"];
 
 /// Accept stable releases in the supported API families, never a prefix or prerelease.
 pub(super) fn is_supported_blender_version(version: &str) -> bool {
@@ -99,7 +99,7 @@ const CHARACTER_MALE_BLEND_SHA256: &str =
     "767911283f1e09295057dc4bdbe5e79e4e80eddd525ad74af1041b35e7425df9";
 const CHARACTER_LICENSE_SHA256: &str =
     "c232257c8a2545520aa120cda96acb23d00a355d2e3339cba20b7ebf56f28a09";
-const JOB_SCRIPT_SHA256: &str = "a62fbf9a553ce2615ea7be0415eb86a9907afec68b45e4a367ba1e0e969f9e3c";
+const JOB_SCRIPT_SHA256: &str = "0ad131a26821b3c8a220609bbc309c4c15d22975ede341562649bd2937bd2a31";
 
 const TEMPLATE_INIT_SIZE: u64 = 55_195;
 const TEMPLATE_CAMERA_PREVIEW_SIZE: u64 = 23_463;
@@ -108,7 +108,7 @@ const TEMPLATE_STARTUP_BLEND_SIZE: u64 = 91_348;
 const CHARACTER_FEMALE_BLEND_SIZE: u64 = 560_000;
 const CHARACTER_MALE_BLEND_SIZE: u64 = 543_063;
 const CHARACTER_LICENSE_SIZE: u64 = 782;
-const JOB_SCRIPT_SIZE: u64 = 45_780;
+const JOB_SCRIPT_SIZE: u64 = 48_817;
 
 static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -703,14 +703,15 @@ mod tests {
 
     #[test]
     fn version_policy_accepts_patches_but_rejects_prefixes_and_prereleases() {
-        for version in ["4.5.0", "4.5.13 LTS", "5.0.0", "5.1.2", "5.2.0", "5.2.99"] {
+        for version in ["4.5.0", "4.5.13 LTS", "5.0.0", "5.1.2", "5.2.0", "5.2.99", "5.3.0", "5.3.1", "5.3.99"] {
             assert!(is_supported_blender_version(version), "{version}");
         }
         for version in [
             "",
             "4.4.9",
             "4.6.0",
-            "5.3.0",
+            "5.4.0",
+            "5.3.1 Beta",
             "6.0.0",
             "5.2",
             "5.2.1.0",
