@@ -157,7 +157,7 @@ pub(crate) fn check(root: &Path) -> ResultCode {
     health.check(|| {
         let mut command = Command::new(std::env::current_exe().map_err(|_| BUSY)?);
         command.arg(SWITCH).env(ROOT, root);
-        supervise(command, Duration::from_secs(3))
+        supervise(command, Duration::from_secs(8))
     })
 }
 

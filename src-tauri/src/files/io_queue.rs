@@ -37,7 +37,7 @@ impl Lane {
         &'static self, failed: &'static str,
         work: impl FnOnce() -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
-        self.probe_for(std::time::Duration::from_secs(10), failed, work).await
+        self.probe_for(std::time::Duration::from_secs(15), failed, work).await
     }
 
     async fn probe_for<T: Send + 'static>(
