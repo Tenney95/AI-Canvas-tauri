@@ -987,6 +987,7 @@ describe('persistMediaUrlToProjectData', () => {
   });
 
   it.each([
+    ['directory', '自定义存储目录响应超时，请检查连接', '保存目录响应超时，请检查硬盘连接后重试'],
     ['directory', 'forbidden path: C:/private/user/project', '应用拒绝访问项目文件，请在设置中重新选择文件保存目录'],
     ['write', new Error('Access is denied. (os error 5): C:/private/user/image.png'), '系统拒绝写入项目目录，请检查目录的写入权限'],
     ['scan', 'forbidden path: C:/private/user/image.png', '应用拒绝访问项目文件，请在设置中重新选择文件保存目录'],
@@ -1021,6 +1022,19 @@ describe('persistMediaUrlToProjectData', () => {
 
   it.each([
     { failure: '下载请求失败: HTTP 401 Unauthorized https://private.example/media?key=private-token', kind: 'http', status: 401 },
+    { failure: '自定义存储目录响应超时，请检查连接', kind: 'storage_timeout' },
+    { failure: new Error('存储目录响应超时，请检查连接或挂载状态'), kind: 'storage_timeout' },
+    { failure: '自定义存储目录不可用，请检查挂载状态或访问权限', kind: 'storage_unavailable' },
+    { failure: '目录连续无响应，已暂停探测，请在 30 秒后重试', kind: 'storage_paused' },
+    { failure: '存储探测繁忙，请稍后重试', kind: 'storage_busy' },
+    { failure: '原项目媒体目录不可用', kind: 'storage_unavailable' },
+    { failure: '创建临时文件失败（禁止覆盖）: No such file or directory', kind: 'missing_file' },
+    { failure: '读取传输数据失败: 媒体下载等待超时，请继续取回原结果', kind: 'timeout' },
+    { failure: '写入目标文件失败: operation timed out', kind: 'storage_timeout' },
+    { failure: '写入目标文件失败: C:/private/image.png', kind: 'storage_write' },
+    { failure: '同步目标文件失败: private-token', kind: 'storage_write' },
+    { failure: '写入目标文件失败: Access is denied (os error 5)', kind: 'permission' },
+    { failure: '写入目标文件失败: no space left on device', kind: 'disk_space' },
     { failure: '媒体下载响应超时，请继续取回原结果', kind: 'timeout' },
     { failure: new Error('connection timed out https://private.example/private-token'), kind: 'timeout' },
     { failure: '媒体下载连接失败，请检查网络后继续取回原结果', kind: 'network' },

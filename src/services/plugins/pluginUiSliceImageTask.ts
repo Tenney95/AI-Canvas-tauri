@@ -318,7 +318,8 @@ export async function generateUiSliceImage(params: AIImageGenParams, sourceNodeI
       } catch (cause) {
         await assertStorageCurrent();
         if (cause instanceof MediaPersistenceError) {
-          if (['path_access', 'permission', 'disk_space', 'missing_file', 'unknown'].includes(cause.failureKind)) {
+          if (MediaPersistenceError.isStorageFailureKind(cause.failureKind)
+            || ['path_access', 'permission', 'disk_space', 'missing_file', 'unknown'].includes(cause.failureKind)) {
             throw new Error('切图素材目录写入失败。' + cause.message, { cause });
           }
           throw cause;

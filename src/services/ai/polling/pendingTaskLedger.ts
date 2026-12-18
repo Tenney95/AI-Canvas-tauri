@@ -1017,15 +1017,17 @@ export function pauseMediaTask(receipt: MediaTaskReceipt, error?: unknown,
   const resolvedReason = unknown ? 'submit_unknown' : reason === 'submit_unknown' ? 'query_interrupted' : reason;
   const deliveryPending = !unknown && (reason === 'delivery_pending'
     || reason === 'canvas_changed' && task.mediaRecoveryState === 'delivery_pending');
+  const mediaFailureDiagnostic = error === undefined
+    ? reason === 'canvas_changed' ? { kind: 'canvas_changed' as const } : task.mediaFailureDiagnostic
+    : describeMediaFailure(error);
   const comfyQueryHttpStatus = !unknown && task.taskType === 'comfyui'
     ? error instanceof ComfyQueryAuthorizationError ? error.status : task.comfyQueryHttpStatus : undefined;
   updatePendingTask(task.nodeId, {
     mediaRecoveryState: unknown ? 'submit_unknown' : deliveryPending ? 'delivery_pending' : 'query_paused',
     mediaRecoveryReason: resolvedReason,
     comfyQueryHttpStatus,
-    mediaFailureDiagnostic: error === undefined
-      ? reason === 'canvas_changed' ? { kind: 'canvas_changed' } : task.mediaFailureDiagnostic
-      : describeMediaFailure(error),
+    mediaFailureDiagnostic,
+    ...(task.nodeType === 'ai-video' && mediaFailureDiagnostic?.kind === 'persistence' ? { videoRecoveryMessage: undefined } : {}),
     ...(task.nodeType === 'ai-video' && !unknown ? { videoRecoveryState: 'paused' as const } : {}),
   }, task.taskId, task.attemptId);
   const store = useAppStore.getState();
@@ -1052,7 +1054,7 @@ function sanitizeMediaFailureDiagnostic(value: unknown): PendingTask['mediaFailu
   if (record.kind === 'persistence') {
     const kinds: MediaPersistenceFailureKind[] = ['http', 'timeout', 'network', 'path_access', 'permission', 'disk_space',
       'missing_file', 'invalid_media', 'connection_changed', 'missing_key', 'unknown'];
-    if (!kinds.some((kind) => kind === record.failureKind)) return;
+    if (!kinds.some((kind) => kind === record.failureKind) && !MediaPersistenceError.isStorageFailureKind(record.failureKind)) return;
     const httpStatus = typeof record.httpStatus === 'number' && Number.isInteger(record.httpStatus)
       && record.httpStatus >= 400 && record.httpStatus <= 599 ? record.httpStatus : undefined;
     return { kind: 'persistence', failureKind: record.failureKind as MediaPersistenceFailureKind,
@@ -1064,10 +1066,11 @@ function sanitizeMediaFailureDiagnostic(value: unknown): PendingTask['mediaFailu
 }
 
 function describeMediaFailure(error: unknown): PendingTask['mediaFailureDiagnostic'] {
-  if (error instanceof MediaPersistenceError) {
-    return sanitizeMediaFailureDiagnostic({ kind: 'persistence', failureKind: error.failureKind, httpStatus: error.httpStatus });
-  }
   if (error instanceof CanvasResultStaleError) return { kind: 'canvas_changed' };
+  const failure = MediaPersistenceError.fromError(error);
+  if (failure) {
+    return sanitizeMediaFailureDiagnostic({ kind: 'persistence', failureKind: failure.failureKind, httpStatus: failure.httpStatus });
+  }
   const http = getHttpResponseError(error);
   if (http) return sanitizeMediaFailureDiagnostic({ kind: 'http', httpStatus: http.status });
   const seen = new Set<Error>();
@@ -1289,9 +1292,15 @@ export function pauseVideoNodeTask(nodeId: string, expectedTaskId?: string, erro
     ? error instanceof ComfyQueryAuthorizationError ? error.status : task.comfyQueryHttpStatus : undefined;
   const deliveryPending = reason === 'delivery_pending' || (reason === 'canvas_changed'
     && task.taskType === 'comfyui' && task.comfyRecoveryState === 'save_pending' && !!task.comfyOutputFile);
+  // 视频续存也用结构化原因，让节点按当前语言显示，避免同时展示两条保存错误。
+  const failure = MediaPersistenceError.fromError(error);
+  const failureKind = failure?.failureKind;
+  const saveFailure = failureKind === 'network' || failureKind === 'timeout' || MediaPersistenceError.isStorageFailureKind(failureKind);
+  const previousDiagnostic = error === undefined && !reason ? task.mediaFailureDiagnostic : undefined;
   updatePendingTask(nodeId, {
     videoRecoveryState: 'paused',
-    videoRecoveryMessage: error instanceof MediaPersistenceError ? error.message : reason ? VIDEO_PAUSE_MESSAGES[reason] : undefined,
+    mediaFailureDiagnostic: saveFailure ? { kind: 'persistence', failureKind } : previousDiagnostic,
+    videoRecoveryMessage: saveFailure ? undefined : failure?.message ?? (reason ? VIDEO_PAUSE_MESSAGES[reason] : undefined),
     mediaRecoveryState: deliveryPending ? 'delivery_pending' : 'query_paused',
     mediaRecoveryReason: reason ?? 'query_interrupted',
     comfyQueryHttpStatus,

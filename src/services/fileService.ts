@@ -748,13 +748,36 @@ async function readPersistedImageDimensions(path: string, options?: FileTransfer
   } finally { await file.close(); }
 }
 
-export type MediaPersistenceFailureKind = 'http' | 'timeout' | 'network' | 'path_access' | 'permission'
+const STORAGE_FAILURE_MESSAGES = {
+  storage_timeout: '保存目录响应超时，请检查硬盘连接后重试',
+  storage_unavailable: '保存目录不可用，请检查硬盘连接和目录权限',
+  storage_paused: '保存目录连续无响应，请在 30 秒后重试',
+  storage_busy: '保存目录检查繁忙，请稍后重试',
+  storage_write: '写入硬盘失败，请检查磁盘状态和保存目录',
+} as const;
+type StorageFailureKind = keyof typeof STORAGE_FAILURE_MESSAGES;
+const MEDIA_TIMEOUT = /timed?\s*out|timeout|超时/i;
+
+export type MediaPersistenceFailureKind = StorageFailureKind | 'http' | 'timeout' | 'network' | 'path_access' | 'permission'
   | 'disk_space' | 'missing_file' | 'invalid_media' | 'connection_changed' | 'missing_key' | 'unknown';
 
 interface MediaPersistenceFailure {
   kind: MediaPersistenceFailureKind;
   message: string;
   httpStatus?: number;
+}
+
+/** 只匹配存储探测、目录查询和本地写入的明确错误，避免把下载超时归到硬盘。 */
+function storageFailureKind(message: string): StorageFailureKind | undefined {
+  if (/^(?:自定义)?存储目录响应超时/.test(message)) return 'storage_timeout';
+  if (message.startsWith('目录连续无响应，已暂停探测')) return 'storage_paused';
+  if (message.startsWith('存储探测繁忙')) return 'storage_busy';
+  if (/^(?:自定义存储目录不可用|新项目素材目录不可用|原项目媒体目录不可用|项目存储目录尚未同步或不可用|无法核验目标目录|无法读取目标磁盘可用空间)/.test(message)) {
+    return 'storage_unavailable';
+  }
+  if (/^(?:写入目标文件失败|同步目标文件失败|创建临时文件失败|无法安全发布目标文件|写入素材失败)/.test(message)) {
+    return MEDIA_TIMEOUT.test(message) ? 'storage_timeout' : 'storage_write';
+  }
 }
 
 /** 原始异常只用于本次分类，不把路径、签名 URL 或响应正文传入节点和历史。 */
@@ -786,13 +809,17 @@ function describeMediaPersistenceFailure(error: unknown): MediaPersistenceFailur
   if (httpStatus && Number(httpStatus) >= 400 && Number(httpStatus) <= 599) {
     return { kind: 'http', httpStatus: Number(httpStatus), message: `图片或媒体下载失败（HTTP ${httpStatus}）` };
   }
-  if (/timed?\s*out|timeout|超时/i.test(message)) {
+  // 目录探测和写盘也可能超时，不能触发下载切源或网络重试。
+  const storageKind = storageFailureKind(message);
+  const missingFile = /目录.*不存在|no such file|path not found|找不到指定|ENOENT|os error [23]\b/i.test(message);
+  if (storageKind && !missingFile) return { kind: storageKind, message: STORAGE_FAILURE_MESSAGES[storageKind] };
+  if (MEDIA_TIMEOUT.test(message)) {
     return { kind: 'timeout', message: '下载媒体失败，请检查网络或媒体链接是否已失效' };
   }
   if (/下载请求失败|媒体下载连接失败|读取下载数据失败|failed to fetch|network|connection (?:reset|closed|refused)|连接.*(?:失败|中断)|读取.*中断/i.test(message)) {
     return { kind: 'network', message: '下载媒体失败，请检查网络或媒体链接是否已失效' };
   }
-  if (/目录.*不存在|no such file|path not found|找不到指定|ENOENT|os error [23]\b/i.test(message)) {
+  if (missingFile) {
     return { kind: 'missing_file', message: '项目目录或源文件不存在，请检查文件保存位置' };
   }
   if (error instanceof MediaDataUrlTooLargeError || error instanceof MediaDataUrlTotalTooLargeError) {
@@ -803,6 +830,25 @@ function describeMediaPersistenceFailure(error: unknown): MediaPersistenceFailur
 
 /** 只携带固定分类后的原因，供待恢复任务展示；不保留原生异常或 cause。 */
 export class MediaPersistenceError extends Error {
+  static readonly storageMessages = STORAGE_FAILURE_MESSAGES;
+
+  static isStorageFailureKind(value: unknown): value is StorageFailureKind {
+    return typeof value === 'string' && Object.hasOwn(STORAGE_FAILURE_MESSAGES, value);
+  }
+
+  /** 续取时只接收已分类错误或明确的原生存储、下载报错，避免混淆模型查询超时。 */
+  static fromError(error: unknown): MediaPersistenceError | undefined {
+    for (let depth = 0; depth < 8; depth++) {
+      if (error instanceof MediaPersistenceError) return error;
+      const message = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
+      if (storageFailureKind(message) || /^(?:读取传输数据失败:\s*)?媒体下载(?:等待超时|连接失败)/.test(message)) {
+        return new MediaPersistenceError(message);
+      }
+      if (!(error instanceof Error)) return;
+      error = error.cause;
+    }
+  }
+
   readonly failureKind: MediaPersistenceFailureKind;
   readonly httpStatus?: number;
 
@@ -844,6 +890,7 @@ export async function persistMediaUrlToProjectData(
       throw new DOMException('媒体保存已取消', 'AbortError');
     }
     // 仅保留固定分类后的原因，不携带原始路径、链接或凭据。
+    if (error instanceof MediaPersistenceError) throw error;
     throw new MediaPersistenceError(error);
   }
   if (!saved?.filePath || !saved.assetUrl) {

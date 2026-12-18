@@ -30,8 +30,9 @@ function formatMediaFailure(t: Translate, diagnostic: MediaFailureDiagnostic, ca
       : status === 404 || status === 410 ? '下载地址已失效或资源不存在（HTTP {status}），可继续查询原任务'
         : '媒体下载失败（HTTP {status}），原任务已保留', { status });
     return t({
-      timeout: '下载等待超时，原任务已保留，可继续取回',
-      network: '下载连接中断，原任务已保留，可继续取回',
+      ...MediaPersistenceError.storageMessages,
+      timeout: '媒体下载等待超时，请检查网络后重试',
+      network: '媒体下载连接中断，请检查网络后重试',
       path_access: '保存目录未获应用授权，请在设置中重新选择目录',
       permission: '保存目录无法写入，请检查目录权限',
       disk_space: '目标磁盘空间不足，清理后可继续保存',
@@ -66,8 +67,9 @@ const resumeFailureMessages = new Map([
 function formatResumeFailure(t: Translate, error: unknown): string | undefined {
   const comfyMessage = getComfyRecoverableQueryMessage(error);
   if (comfyMessage) return t(comfyMessage);
-  if (error instanceof MediaPersistenceError) {
-    return formatMediaFailure(t, { kind: 'persistence', failureKind: error.failureKind, httpStatus: error.httpStatus });
+  const failure = MediaPersistenceError.fromError(error);
+  if (failure) {
+    return formatMediaFailure(t, { kind: 'persistence', failureKind: failure.failureKind, httpStatus: failure.httpStatus });
   }
   const http = getHttpResponseError(error);
   if (http) {
@@ -147,7 +149,8 @@ function MediaTaskStatus({ nodeId, overlay = false, children }: { nodeId: string
       const fallbackMessage = deliveryPending
         ? '媒体已生成，保存或回填尚未完成；可继续取回原结果。'
         : task ? '暂时无法继续查询，请检查连接配置' : '查询已暂停，任务已保留';
-      showToast(imageKey ? imageMessage : formatResumeFailure(t, error) ?? t(fallbackMessage), 'error');
+      const failure = selected ? imageMessage : formatResumeFailure(t, error);
+      showToast(failure ?? (imageKey ? imageMessage : t(fallbackMessage)), 'error');
     }).finally(() => setBusy(false));
   };
 

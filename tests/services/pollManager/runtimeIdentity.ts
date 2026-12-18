@@ -7,6 +7,7 @@ import {
   discardMediaTask,
   getMediaTaskReceipt,
   pauseMediaTask,
+  pauseVideoNodeTask,
   isMediaTaskPausedError,
   MediaTaskPausedError,
   prepareMediaNodeGeneration,
@@ -111,10 +112,18 @@ export function registerRuntimeIdentityTests() {
     expect(localStorage.getItem('ai_canvas_pending_tasks')).not.toContain('secret-key');
   });
 
-  it.each(['timeout', 'network', 'disk_space', 'permission', 'missing_key', 'connection_changed'] as const)(
+  it.each([
+    'timeout', 'network', 'disk_space', 'permission', 'missing_key', 'connection_changed',
+    'storage_timeout', 'storage_unavailable', 'storage_paused', 'storage_busy', 'storage_write',
+  ] as const)(
     'retains only the safe %s delivery failure category', (failureKind) => {
       const messages = {
         timeout: '媒体下载读取超时 private-url', network: '媒体下载连接失败 private-url',
+        storage_timeout: '存储目录响应超时，请检查连接或挂载状态',
+        storage_unavailable: '自定义存储目录不可用，请检查挂载状态或访问权限',
+        storage_paused: '目录连续无响应，已暂停探测，请在 30 秒后重试',
+        storage_busy: '存储探测繁忙，请稍后重试',
+        storage_write: '写入目标文件失败: private-path',
         disk_space: '目标磁盘空间不足 private-path', permission: 'permission denied private-path',
         missing_key: '原媒体连接尚未填写 API Key，请补填后继续保存',
         connection_changed: '原媒体连接或接口地址已变化，请检查原连接配置',
@@ -127,6 +136,23 @@ export function registerRuntimeIdentityTests() {
       expect(localStorage.getItem('ai_canvas_pending_tasks')).not.toContain('private');
     },
   );
+
+  it('keeps the video save diagnosis until a later attempt identifies a different cause', () => {
+    const receipt = savePendingTask({ nodeId: 'video-save', projectId: 'project-1', nodeType: 'ai-video',
+      provider: 'general', taskId: 'original-task', taskType: 'custom-protocol', submitted: true });
+    const current = () => getPendingTasksForProject('project-1')[0];
+    pauseVideoNodeTask(receipt.nodeId, receipt.taskId, '存储目录响应超时，请检查连接或挂载状态', 'delivery_pending');
+    expect(current().mediaFailureDiagnostic).toEqual({ kind: 'persistence', failureKind: 'storage_timeout' });
+    pauseVideoNodeTask(receipt.nodeId, receipt.taskId);
+    expect(current().mediaFailureDiagnostic?.failureKind).toBe('storage_timeout');
+    pauseVideoNodeTask(receipt.nodeId, receipt.taskId, undefined, 'query_timeout');
+    expect(current().mediaFailureDiagnostic).toBeUndefined();
+    expect(current().videoRecoveryMessage).toContain('查询超时');
+    pauseMediaTask(receipt, new fileService.MediaPersistenceError('媒体下载连接失败 private-url'), 'delivery_pending');
+    expect(current().videoRecoveryMessage).toBeUndefined();
+    expect(current().mediaFailureDiagnostic).toEqual({ kind: 'persistence', failureKind: 'network' });
+    expect(localStorage.getItem('ai_canvas_pending_tasks')).not.toContain('private-url');
+  });
 
   it('uses a newly queried URL instead of a cached expired URL and keeps download cancellation', async () => {
     const mediaDownloadAccess = { providerConfigId: 'refresh-origin', origin: 'https://gateway.example', auth: { type: 'bearer' as const } };

@@ -4,6 +4,7 @@
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BaseNodeData } from '../../src/types';
+import { MediaPersistenceError } from '../../src/services/fileService';
 import { HttpResponseError } from '../../src/services/ai/httpUtils';
 import { COMFY_OUTPUT_UNAVAILABLE_MESSAGE, ComfyOutputUnavailableError, ComfyQueryAuthorizationError,
   getComfyQueryAuthorizationMessage } from '../../src/services/comfyWorkflow/comfyPolling';
@@ -125,6 +126,16 @@ describe('跨媒体原任务续取入口', () => {
     expect(mocks.images).toHaveBeenCalledTimes(1);
   });
 
+  it('原生图片继续保存遇到目录超时时提示检查硬盘并沿用原操作', async () => {
+    mocks.nativeOperationId = 'original-operation';
+    mocks.state.nodes[0].data.mediaTaskState = 'delivery_pending';
+    mocks.resumeNative.mockRejectedValue(new MediaPersistenceError('自定义存储目录响应超时，请检查连接'));
+    const resume = elements(render()).find((element) => element.props['aria-label'] === '继续保存')!;
+    (resume.props.onClick as () => void)();
+    await vi.waitFor(() => expect(mocks.state.showToast).toHaveBeenCalledExactlyOnceWith('保存目录响应超时，请检查硬盘连接后重试', 'error'));
+    expect(mocks.resumeNative).toHaveBeenCalledExactlyOnceWith('media', 'original-operation');
+  });
+
   it.each([
     ['NativeMediaInputChanged', '画布已变化，结果未回填；请在原节点继续取回'],
     ['Error', '原图已保存到本机，尚未回填到节点。'],
@@ -143,6 +154,11 @@ describe('跨媒体原任务续取入口', () => {
   it.each([
     { error: new ComfyOutputUnavailableError('上游私有路径或响应'), message: COMFY_OUTPUT_UNAVAILABLE_MESSAGE },
     { error: new ComfyQueryAuthorizationError(403), message: getComfyQueryAuthorizationMessage(403) },
+    { error: '同步目标文件失败: private-path', message: '写入硬盘失败，请检查磁盘状态和保存目录' },
+    { error: '读取传输数据失败: 媒体下载连接失败，请检查网络后继续取回原结果', message: '媒体下载连接中断，请检查网络后重试' },
+    { error: new Error('原生保存中断', { cause: '写入目标文件失败: operation timed out' }), message: '保存目录响应超时，请检查硬盘连接后重试' },
+    { error: new MediaPersistenceError('媒体下载等待超时，请继续取回原结果'), message: '媒体下载等待超时，请检查网络后重试' },
+    { error: new MediaPersistenceError('媒体下载连接失败，请检查网络后继续取回原结果'), message: '媒体下载连接中断，请检查网络后重试' },
     { error: new HttpResponseError(502, '模型结果下载失败 (502): 上游敏感响应'), message: '媒体下载失败（HTTP 502），原任务已保留' },
     { error: new HttpResponseError(401, '模型任务查询失败 (401): 上游敏感响应'), message: '接口请求被拒绝（HTTP 401）' },
     { error: new Error('视频连接地址已变化，请恢复原连接后继续查询'), message: '原连接或接口地址已变化，请检查原连接配置' },
@@ -341,6 +357,12 @@ describe('跨媒体原任务续取入口', () => {
 
   it.each([
     ['timeout', '下载等待超时'], ['network', '下载连接中断'], ['permission', '保存目录无法写入'],
+    ['storage_timeout', '保存目录响应超时，请检查硬盘连接后重试'],
+    ['storage_unavailable', '保存目录不可用，请检查硬盘连接和目录权限'],
+    ['storage_paused', '保存目录连续无响应，请在 30 秒后重试'],
+    ['storage_busy', '保存目录检查繁忙，请稍后重试'],
+    ['storage_write', '写入硬盘失败，请检查磁盘状态和保存目录'],
+    ['unknown', '媒体保存失败，请检查保存目录和媒体来源'],
     ['disk_space', '目标磁盘空间不足'], ['connection_changed', '原连接或接口地址已变化'],
     ['missing_key', '原连接尚未填写 Key'],
   ])('显示 %s 保存诊断并保留原任务续取按钮', (failureKind, expected) => {
