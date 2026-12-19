@@ -1,1 +1,1 @@
-AI Canvas v0.11.26 - Windows 玻璃外框与工作流交互
+AI Canvas v0.11.27 - 3D 导演台 AI 白模搭景与媒体保存诊断

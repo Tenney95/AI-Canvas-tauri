@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="AI Canvas 0.11.26 操作说明书，涵盖 Windows 玻璃外框、桌面实时折射、工作流管理与剧本创作。">
-<title>AI Canvas 0.11.26 · 操作说明书</title>
+<meta name="description" content="AI Canvas 0.11.27 操作说明书，涵盖 3D 导演台 AI 白模搭景、Blender 导入、媒体保存诊断与原任务续取。">
+<title>AI Canvas 0.11.27 · 操作说明书</title>
 <style>
 /* Standalone document: a small copy of the application's base.css color tokens. */
 :root{color-scheme:dark;--theme-bg:#0a0a0f;--theme-surface:#14141c;--theme-card:#1a1a26;--theme-border:#2a2a3a;--theme-hover:#252535;--theme-text:#dddde4;--theme-text-secondary:#8888a0;--brand:#6366f1;--brand-light:#818cf8;--brand-pale:#a5b4fc;--node-markdown:#a855f7;--success:#22c55e;--success-bg:rgba(16,185,129,.15);--warning:#f97316;--warning-bg:rgba(249,115,22,.15);--danger:#ef4444;--white:#fff;--black-alpha-30:rgba(0,0,0,.3)}
@@ -34,7 +34,7 @@ dialog .character-actions-shot{width:1912px}
 <body>
 <a class="skip" href="#main">跳到正文</a>
 <nav class="toc" aria-label="说明书目录">
-<div class="toc-head"><strong>AI Canvas</strong><button class="action toc-toggle" id="toc-toggle" type="button" aria-expanded="true" aria-controls="toc-links">收起目录</button></div><small>0.11.26 · 操作说明书<br>从素材整理到逐镜制作</small>
+<div class="toc-head"><strong>AI Canvas</strong><button class="action toc-toggle" id="toc-toggle" type="button" aria-expanded="true" aria-controls="toc-links">收起目录</button></div><small>0.11.27 · 操作说明书<br>从素材整理到逐镜制作</small>
 <a class="back" href="index.html">← 返回软件首页</a>
 <label for="search">查找章节或操作</label><input id="search" type="search" placeholder="如：文件夹、回收站、视频批次" autocomplete="off" aria-describedby="search-status" aria-controls="search-results toc-links">
 <p id="search-status" class="search-status" role="status">支持空格分隔关键词；Ctrl + F 查找全文。</p>
@@ -47,6 +47,8 @@ dialog .character-actions-shot{width:1912px}
 <a href="#connection">06 · 添加厂商与模型</a><a href="#provider-catalog-select">↳ 从内置目录启用模型</a><a href="#provider-sites">↳ 国内 / 国际站切换</a><a href="#image-quick-templates">↳ 图片快速模板</a><a href="#connection-transfer">↳ JSON 文件导入导出</a><a href="#import">07 · 接口说明与手动配置</a><a href="#protocol">08 · 调用协议与视频预设</a><a href="#protocol-json-editor">↳ JSON 变量插入与预览</a><a href="#variables">09 · 变量与结果路径</a><a href="#sync">10 · 同步图像接口示例</a><a href="#async">11 · 异步视频接口示例</a><a href="#async-download">↳ 完成后同源下载</a><a href="#api-check">12 · 验证与接口排错</a>
 <div class="group">日常制作与维护</div>
 <a href="#comfy">13 · 本地与云端工作流</a><a href="#comfy-install">↳ 安装官方 ComfyUI</a><a href="#assets">14 · 资源库、文件夹与创作资产</a><a href="#asset-image-batch-reverse">↳ 批量反推提示词与标签</a><a href="#assistant">15 · AI 助手与任务</a><a href="#ai-app">↳ AI 应用节点</a><a href="#director">16 · 分镜制作与 3D 导演台</a><a href="#plugins">17 · 插件与 MCP 控制</a><a href="#mcp-ai-app">↳ 调用 AI 应用动作</a><a href="#storage">18 · 保存、备份与迁移</a><a href="#shortcuts">19 · 快捷键速查</a><a href="#faq">20 · 常见问题</a><a href="#checklist">21 · 使用前检查单</a><a href="#appearance">22 · 外观主题与预设</a><a href="#about">说明书范围与版本</a>
+<div class="group">0.11.27 更新入口</div>
+<a href="#updates-0-11-27">↳ 本版操作指南</a><a href="#sculta-0-11-27">↳ AI 白模搭景与 Sculta 安装</a><a href="#media-save-0-11-27">↳ 媒体保存诊断与续取</a>
 <div class="group">0.11.26 更新入口</div>
 <a href="#live-frame-0-11-26">↳ Windows 玻璃外框</a><a href="#workflow-0-11-26">↳ 默认节点与取消任务</a>
 <div class="group">0.11.25 更新入口</div>
@@ -144,9 +146,10 @@ dialog .character-actions-shot{width:1912px}
 <div class="eyebrow">AI CANVAS · USER MANUAL</div>
 <h1>AI Canvas 操作说明书<br>从首次生成到完整创作</h1>
 <p>从启动页选择项目，在资源库整理素材，再用无限画布连接文本、图像、视频与音频。按步骤完成首次出图、剧本分集、逐镜生成和剪辑；需要接入自己的服务时，查阅接口与工作流示例。</p>
-<span class="badge">0.11.26 说明书</span><span class="badge">2026-12-16 源码核对</span><span class="badge">截图内嵌 · 可离线阅读</span>
+<span class="badge">0.11.27 说明书</span><span class="badge">2026-12-19 源码核对</span><span class="badge">截图内嵌 · 可离线阅读</span>
 </header>
 <div class="actions"><button class="action" id="print" type="button">打印 / 保存为 PDF</button><button class="action" id="theme" type="button" aria-pressed="false">切换深色阅读</button><a class="action" href="#project-settings">先看项目设置 →</a><a class="action" href="#connection">直接看自定义接口 →</a></div>
+<aside class="tip"><a href="#updates-0-11-27">0.11.27 · 3D 导演台 AI 白模搭景与媒体保存诊断</a></aside>
 <aside class="tip"><a href="#updates-0-11-26">0.11.26 · Windows 玻璃外框与工作流交互</a></aside>
 <aside class="tip"><a href="#updates-0-11-23">0.11.23 · 网页图片拖入与媒体存储</a></aside>
 <aside class="tip"><a href="#updates-0-11-22">0.11.22 · 分镜摄影与 H3 润色</a></aside>
@@ -793,7 +796,7 @@ dialog .character-actions-shot{width:1912px}
 <p>选择本地 ComfyUI、RunningHub 云工作流或通用工作流 API 后，在节点输入框底部点击参数入口，打开浮层。本地服务需在线，软件读取目标节点的真实参数声明；ComfyUI 与 RunningHub 的参数旁显示 <b>C#节点编号</b>，与画布自身的 # 编号区分。比例按真实枚举多列选择，分辨率与时长按声明范围或离散选项使用滑块；调度器使用下拉，其他字段按实际类型编辑。主提示词和参考素材仍在节点输入框中填写，浮层不重复提供正文。</p>
 <p>常用分辨率、比例、时长与步数等优先显示。修改后关闭重开并核对当前值；需要清除覆盖时使用<b>恢复默认</b>。本地修改只作用于本次提交副本，优先于旧通用尺寸设置，不修改原工作流或连线。节点声明变化后按提示重新读取或<b>清除失效参数</b>；与 H3 专用设置冲突时先恢复该参数或关闭对应专用设置。完整参数原值会保留，显示缩写不改变请求值。工作流没有提供的比例或能力不能从界面补造；生成期间参数只读，遇到缺少必填素材应先修复再提交。</p>
 <h3 id="workflow-recovery">13.9 · 断线、停止等待与结果保存失败</h3>
-<div class="table-scroll"><table><thead><tr><th>当前状态</th><th>下一步</th></tr></thead><tbody><tr><td>已有任务 ID，查询中断</td><td>恢复网络或凭据后，在原节点点击<b>继续查询</b>或<b>继续查询 / 保存</b>。继续处理原任务，不重新生成。</td></tr><tr><td>提交状态未知，没有收到 ID</td><td>到对应平台核对是否创建了任务；找到后把 ID 填入节点恢复区，再继续查询。先核对再操作，避免重复计费。</td></tr><tr><td>生成完成，但保存失败</td><td>检查磁盘空间与下载网络，再继续查询 / 保存。平台已有结果时优先取回原产物。</td></tr><tr><td>点击停止后仍显示平台运行</td><td>停止本地等待不代表服务端任务停止。RunningHub 云工作流可尝试远端取消；标准模型与通用工作流 API 需按平台实际状态处理。</td></tr><tr><td>需要解除旧任务限制</td><td>先在平台确认任务未提交或已结束，再展开节点恢复区，勾选对应确认项后<b>清除本地恢复记录</b>。清理记录本身不会取消平台任务。</td></tr><tr><td>配置或站点已经更换</td><td>旧任务按提交时的服务和协议恢复；连接被删除、改到其他站点或原工作流不再匹配时，先到平台找回旧任务，不能靠更换新接口继续查询。</td></tr></tbody></table></div>
+<div class="table-scroll"><table><thead><tr><th>当前状态</th><th>下一步</th></tr></thead><tbody><tr><td>已有任务 ID，查询中断</td><td>恢复网络或凭据后，在原节点点击<b>继续查询</b>或<b>继续查询 / 保存</b>。继续处理原任务，不重新生成。</td></tr><tr><td>提交状态未知，没有收到 ID</td><td>到对应平台核对是否创建了任务；找到后把 ID 填入节点恢复区，再继续查询。先核对再操作，避免重复计费。</td></tr><tr><td>生成完成，但保存失败</td><td>根据<a href="#media-save-0-11-27">媒体保存提示</a>检查硬盘、目录或网络。恢复后在原节点点击<b>继续查询 / 保存</b>，优先取回原产物。</td></tr><tr><td>点击停止后仍显示平台运行</td><td>停止本地等待不代表服务端任务停止。RunningHub 云工作流可尝试远端取消；标准模型与通用工作流 API 需按平台实际状态处理。</td></tr><tr><td>需要解除旧任务限制</td><td>先在平台确认任务未提交或已结束，再展开节点恢复区，勾选对应确认项后<b>清除本地恢复记录</b>。清理记录本身不会取消平台任务。</td></tr><tr><td>配置或站点已经更换</td><td>旧任务按提交时的服务和协议恢复；连接被删除、改到其他站点或原工作流不再匹配时，先到平台找回旧任务，不能靠更换新接口继续查询。</td></tr></tbody></table></div>
 <p>关闭 AI Canvas 会停止本地等待，平台已提交的任务可能继续运行。重新打开后回到原项目核对恢复记录和结果。ComfyUI 图片、视频和音频任务在取得任务 ID 后，只有文件保存并成功回填对应节点才清理恢复记录；取回或保存失败时，按节点显示的暂停原因处理，再点<b>重试</b>或<b>继续查询 / 保存</b>。正在保存同一结果时不重复续取；切项目或节点已变化时，旧结果不会写回错误目标。任务按原服务续查，没有收到提交 ID 时不应把重新生成当作恢复。</p>
 <h3 id="comfy-progress">13.10 · 可选参考、时长与实时进度</h3>
 <p>ComfyUI 工作流中的图片、视频或音频输入如果确实是<b>可选项</b>，未提供素材时可以留空；提交前会绕过能够确认的空可选分支。必填连接、无法识别的结构和独立输出仍保留，不能靠留空来跳过必填条件。遇到校验错误时，检查节点是否缺失、文件输入是否有效，以及实际必填关系。</p>
@@ -1042,8 +1045,8 @@ dialog .character-actions-shot{width:1912px}
 
 <h3 id="director-runtime">16.7 · 从 3D 构图得到参考画面</h3>
 <div class="table-scroll"><table><thead><tr><th>运行时</th><th>适合的任务</th><th>开始前准备</th></tr></thead><tbody><tr><td>轻量导演台</td><td>手动摆放场景、构图与摄影机，取得参考画面。</td><td>按应用提示准备运行资源，打开后等待场景就绪。</td></tr><tr><td>Blender</td><td>使用本机 Blender 编辑场景、保存工程并渲染参考成果。</td><td>检测并选择兼容安装；保存返回后检查应用收到的真实画面。</td></tr><tr><td>AI 镜头预演</td><td>用文字描述生成简模、人物走位与摄影机运动，再手动微调。</td><td>桌面版及可用文本模型；图片参考需要支持视觉输入的文本模型，见 <a href="#director-previs">16.9</a>。</td></tr></tbody></table></div>
-<ol class="steps"><li>创建<b>3D 导演台</b>节点，也可在画布操作状态按 <kbd>7</kbd>，或从“镜头制作准备”建立。</li><li>选择可用运行时。使用 Blender 时，在<b>设置 → 文件与应用 → Blender</b>检测安装；存在多个版本时手动选择应用。Windows 选择 <code>blender.exe</code>；包含 macOS 安装检测更新的版本可选择 <code>Blender.app</code>。</li><li>双击节点或点击<b>打开导演台 / 打开 Blender</b>，等待实际场景与摄影机就绪，再摆放场景和调整镜头。</li><li>回到节点点击<b>同步当前帧</b>，确认有效参考画面已经回填且可预览。</li><li>把参考画面交给图像或视频生成节点，继续设置风格、动作与镜头变化。</li></ol>
-<p>当前 Blender 兼容范围包含 4.5、5.0、5.1、5.2 系列的稳定版本；是否可用以应用检测结果为准。检测到安装路径不等于启动校验已通过，预览版或不支持的版本需按提示处理。安装选择可在本机保留，启动前仍会重新检查。</p>
+<ol class="steps"><li>创建<b>3D 导演台</b>节点，也可在画布操作状态按 <kbd>7</kbd>，或从“镜头制作准备”建立。</li><li>选择可用运行时。使用 Blender 时，在<b>设置 → 文件与应用 → 外部编辑器</b>查看 Blender 检测结果。存在多个版本时，点击<b>选择 Blender</b>或<b>重新选择</b>。Windows 选择 <code>blender.exe</code>，macOS 选择 <code>Blender.app</code>。</li><li>双击节点或点击<b>打开导演台 / 打开 Blender</b>，等待实际场景与摄影机就绪，再摆放场景和调整镜头。</li><li>使用 Blender 时，在编辑器中点击<b>保存并返回 AI Canvas</b>。其他运行时按需点击<b>同步当前帧</b>。回到节点核对参考画面。</li><li>把参考画面交给图像或视频生成节点，继续设置风格、动作与镜头变化。</li></ol>
+<p>支持与应用架构匹配的 Blender 4.5、5.0、5.1、5.2、5.3 系列稳定版。应用会记住本机选择，每次启动前重新校验。需要用文字规划房间和道具时，参阅<a href="#sculta-0-11-27">AI 白模搭景与 Sculta 安装</a>。</p>
 <p><b>导出参考视频</b>取决于运行时能力与状态。Blender 窗口关闭或进程退出不表示结果已经成功保存；仍需检查 AI Canvas 是否收到当前摄影机画面。没有活动摄影机、渲染失败或结果不完整时，根据具体错误修正后再同步。首次缺少运行时则按应用提示安装或下载。</p>
 
 <h3 id="video-batch">16.8 · 逐镜工作台：检查物料与批量生成视频</h3>
@@ -1110,6 +1113,7 @@ dialog .character-actions-shot{width:1912px}
 <ol class="steps"><li>双方先升级到 0.10.22 或更新的兼容版本。发送方从项目菜单导出 <code>.aicanvas</code>；分集入口会导出整部剧。接收方在项目库点击<b>导入</b>、选择项目包，首次交接选<b>导入为新项目</b>。</li><li>接收方完成修改并重新导出后，原发送方选择<b>更新已有项目</b>及原项目，点击对比。画布、分集、项目设置与资产按共同版本比较；不同字段的修改可自动合并。</li><li>逐项查看共同版本、本机和对方内容，冲突选择保留哪一边。仍有冲突或引用依赖错误时不能应用。预览后继续修改了项目，应重新对比。</li><li>复核改动再应用。新结构（v4 项目包）的更新不支持追加聊天或项目记忆；旧结构的更新只有出现<b>可选追加</b>时才可按需勾选。重复导入已处理版本不会覆盖后续修改；工具任务、文件授权和源机器连接配置不随历史恢复。</li><li>需要回退时，右键项目选择<b>导入更新恢复点</b>。新结构项目恢复的是正文、画布、分集与剪辑工程，当前状态另存为独立备份，聊天、任务、预算和项目记忆保留。没有独立备份的早期恢复点只支持无素材、结构不变的恢复，不能当作整库回滚。</li></ol>
 <p>旧 v1/v2 包可新建导入或人工比较；只有确认原始交接包后才把它用作外部基线。来源不同的 v3 项目不能按名称强行关联。独立图片编辑信息和本机资产索引附加元数据暂不参与合并；恢复点需要额外磁盘空间。项目包只导出当前有效素材，不携带恢复点或失败导入残留。</p>
 <h3 id="settings-save">设置未保存、冲突或凭据读取失败</h3>
+<p>主窗口与独立素材窗口可分别保存不同设置。窗口尺寸、吉祥物位置等偏好按组保存。两个窗口同时调整同一组时，以先保存的值为准，其他独立修改仍可保存。保存过程中继续编辑的内容会保留在草稿中。</p>
 <p>正常加载完成、没有未保存内容或错误时，设置页不常驻“已加载 / 已保存”提示条。修改后出现<b>有未保存的设置</b>或<b>正在保存设置…</b>时，等待保存结束；出现错误按下表处理。</p>
 <div class="table-scroll"><table><thead><tr><th>情况</th><th>处理方法</th></tr></thead><tbody><tr><td>保存失败 / 仍有未保存设置</td><td>保留当前草稿，检查空间、权限和存储状态，再点击<b>重试保存</b>。不要把关闭设置面板当作保存成功。</td></tr><tr><td>设置冲突</td><td>其他窗口可能修改了同一项；先记下本次需要保留的值，再点击<b>重新加载</b>读取最新设置，重新应用修改。重新加载会提示是否放弃未保存内容。</td></tr><tr><td>某个渠道 Key 暂时读不到</td><td>先使用<b>重新加载</b>重读；不要因为输入框暂时为空就删除并重建渠道。普通设置仍可使用，真实凭据读取或保存失败会单独报告。</td></tr><tr><td>首次加载失败</td><td>先解决读取问题并重新加载；软件会阻止用默认空配置覆盖原有数据。不能据此认定项目或 Key 已丢失。</td></tr><tr><td>关闭应用时保存未完成</td><td>退出流程会等待设置和工具栏草稿保存。失败时选择重试、取消退出继续处理，或明确放弃未保存修改；按提示核对后再决定。</td></tr></tbody></table></div>
 <p>自定义工具栏也有独立的加载和保存保护：加载失败时先重试读取，保存冲突时按提示重新加载该类型。<b>项目备份和凭据存储分开</b>，项目包不能代替 API Key 迁移。项目中的 <code>.thumbnail</code> 是可重建的显示缓存，不作为媒体源文件或项目归档内容。</p>
@@ -1176,6 +1180,7 @@ dialog .character-actions-shot{width:1912px}
 <p>打开<b>设置 → 外观</b>，统一调整软件配色、画布、节点、连接线、连接手柄和动效。旧的“常规 → 画布背景”入口已由外观页接管；本说明书的明暗切换只改变阅读页面，不修改软件设置。</p>
 <ol class="steps"><li>先选<b>深色、浅色或跟随系统</b>，也可选太阳系、磨砂暖光等内置完整预设。跟随系统会随系统明暗偏好调整。</li><li>按需修改主题色、页面 / 窗口 / 卡片 / 悬浮层配色，或选择纯色、图片等画布背景。节点圆角、边框、连线及手柄各有独立控件。</li><li>等待设置保存完成，实际打开画布和常用窗口检查文字、连线与控件是否清晰。遇到保存失败或冲突，按<a href="#settings-save">设置保存说明</a>处理。</li><li>需要反复使用时，填写名称并点击<b>保存预设</b>。已保存的自定义预设名称可双击，或聚焦后按 Enter / F2 改名。</li><li>需要把当前调整写回原自定义预设时，点击<b>覆盖当前预设</b>并核对确认提示；内置预设不可覆盖。普通调整不会自动改写已保存预设。</li></ol>
 <h3 id="appearance-layout">调整界面布局、底色与毛玻璃</h3>
+<p>在<b>设置 → 外观</b>开启「液体玻璃效果」后，独立弹窗可以使用玻璃效果。画布节点、节点内的控件和由这些控件打开的菜单保持普通样式。Windows 主窗口的<a href="#live-frame-0-11-26">玻璃外框</a>可单独设置。</p>
 <ol class="steps"><li>进入<b>设置 → 外观 → 界面布局与底色</b>，在预览中选择项目栏、左侧工具栏、绘图工具栏或画布控制区域。</li><li>按需调整区域布局与背景关联；关联时沿用所属层的底色，取消关联后可单独调整。返回画布核对常用入口的位置。</li><li>调整<b>背景透明度</b>和<b>毛玻璃模糊</b>，模糊设为 0 可关闭毛玻璃。透明度只影响背景，文字和图标保持清晰。</li><li>分别检查深色、浅色背景下的可读性及独立窗口。需要复用时保存外观预设；要恢复原样，可重新选择内置预设或导入此前导出的主题。</li></ol>
 <h3 id="appearance-image-adjustments">背景图片调整与内部组件配色</h3>
 <p>在<b>设置 → 外观 → 画布背景 → 图片</b>上传图片后，可调整透明度、模糊、亮度、对比度、饱和度、九种定位、底色及蒙版颜色 / 强度。<b>恢复图片调整</b>恢复这些效果，保留原图与铺放方式；图片层的效果不会模糊节点、网格与连线。</p>
@@ -1223,6 +1228,24 @@ dialog .character-actions-shot{width:1912px}
 <h3 id="video-no-references">无参考视频生成确认</h3>
 <p>手动点击视频生成时，若没有有效图片、视频、音频、首尾帧或角色参考，将提示仅根据提示词生成。可继续生成或返回添加参考；取消不提交任务，也不清空已有视频。批量任务、Agent／MCP 与恢复任务沿用原有流程。</p>
 <p>ComfyUI H3 低显存优化默认关闭，启用前核对工作流和后端插件。Windows 更新受保护目录时按需请求同账户 UAC，标准用户不能通过另一个管理员账户继续安装。以上能力须在桌面端按实际工作流验收。</p>
+</section>
+
+<section id="updates-0-11-27"><h2>0.11.27 · 3D 导演台 AI 白模搭景与媒体保存诊断</h2>
+<h3 id="sculta-0-11-27">用文字搭建白模，再到 Blender 调整机位</h3>
+<p>在 Windows x64 或 macOS 桌面版中，先<a href="#director-runtime">配置 Blender</a>。普通 Blender 编辑无需 Sculta。使用「AI 搭景」还需安装 <a href="https://github.com/wrong-nebula/sculta/releases/tag/v0.4.7">Sculta 0.4.7 官方命令行程序</a>，并<a href="#connection">配置可用的文本模型</a>。</p>
+<ol class="steps"><li>打开<b>3D 导演台</b>节点，切换到 <b>Blender</b>，点击右上角的<b>AI 搭景</b>。</li><li>若提示缺少 Sculta 或版本不匹配，点击<b>打开 Sculta 下载页</b>。下载与系统架构匹配的官方压缩包，将解压出的原版程序放到下面的位置，再点<b>重新检测</b>。</li><li>选择<b>文本模型</b>，在<b>布景描述</b>中填写房间尺寸、门窗和家具的位置，或点击<b>填入搭景示例</b>。点击<b>生成白模</b>会调用文本模型，可能产生费用。只发送文字描述，不附带连线图片或视频。</li><li>在<b>白模预览</b>中检查布局和物件数量。预览只在当前弹窗保留，最长 30 分钟。更换模型或修改描述后，需要重新生成白模。</li><li>点击<b>将预览导入 Blender</b>，在 Blender 调整物件和摄影机，再点<b>保存并返回 AI Canvas</b>，回到节点核对摄影机截图和工程。重复导入会追加物件。</li></ol>
+<div class="table-scroll"><table><thead><tr><th>系统</th><th>官方压缩包</th><th>解压后的程序位置</th></tr></thead><tbody><tr><td>Windows x64</td><td><code>sculta-windows-x86_64.zip</code></td><td><code>%LOCALAPPDATA%\sculta\bin\sculta.exe</code></td></tr><tr><td>macOS Apple Silicon</td><td><code>sculta-macos-aarch64.tar.gz</code></td><td><code>~/.local/bin/sculta</code>，保留可执行权限</td></tr></tbody></table></div>
+<h3 id="media-save-0-11-27">媒体已生成，如何取回原结果</h3>
+<p>查看原节点或提示词窗口中的具体原因，按下表处理后，点击<b>继续查询 / 保存</b>或<b>继续保存</b>。若原图已保存在本机，点击<b>继续回填</b>。恢复原任务不会再次提交生成，直接重新生成可能再次计费。</p>
+<div class="table-scroll"><table><thead><tr><th>节点提示</th><th>处理方法</th></tr></thead><tbody>
+<tr><td>保存目录响应超时或不可用</td><td>检查外置硬盘连接，等硬盘唤醒。确认能访问项目保存目录，且有写入权限。</td></tr>
+<tr><td>保存目录连续无响应或检查繁忙</td><td>连续无响应时按提示等 30 秒再试。提示检查繁忙时稍后再试。</td></tr>
+<tr><td>写入硬盘失败、空间不足或无权写入</td><td>检查磁盘状态和目标目录。按提示释放空间或恢复写入权限。</td></tr>
+<tr><td>媒体下载等待超时或连接中断</td><td>恢复网络后重试。若显示 HTTP 状态码，按提示核对原连接的访问权限或下载地址。</td></tr>
+</tbody></table></div>
+<p>旧记录只有通用报错时，无法据此断定硬盘或网络故障。先检查保存目录和媒体来源，再<a href="#workflow-recovery">续取原任务</a>，查看本次提示。</p>
+<h3>窗口、画布与设置</h3>
+<p>Windows 主窗口退出最大化后，可拖动顶部空白处移动窗口，拖动边缘调整大小。画布节点和节点菜单使用普通样式，独立弹窗仍可开启<a href="#appearance-layout">液体玻璃效果</a>。多窗口编辑时若遇到冲突，请先保留草稿，再按<a href="#settings-save">设置保存说明</a>处理。</p>
 </section>
 
 <section id="updates-0-11-26"><h2>0.11.26 · Windows 玻璃外框与工作流交互</h2>
@@ -1590,7 +1613,7 @@ dialog .character-actions-shot{width:1912px}
 </section>
 
 <section id="about"><h2>说明书范围与版本</h2>
-<p>本说明书面向 <b>0.11.26 源码</b>，<b>2026-12-16</b> 核对 Windows 主窗外框、工作流管理和工作台返回路径。安装包下载以<a href="https://github.com/Tenney95/AI-Canvas-tauri/releases">GitHub Releases</a>所列附件为准。Linux 新包暂停构建，历史包如仍列出可从对应旧版本获取。截图用于辨认入口，控件以实际安装版本为准。</p>
+<p>本说明书面向 <b>0.11.27 源码</b>，<b>2026-12-19</b> 核对 3D 导演台 AI 白模搭景、Blender 导入、媒体保存诊断与原任务续取。安装包下载以<a href="https://github.com/Tenney95/AI-Canvas-tauri/releases">GitHub Releases</a>所列附件为准。Linux 新包暂停构建，历史包如仍列出可从对应旧版本获取。截图用于辨认入口，控件以实际安装版本为准。</p>
 <p>各版更新范围见<a href="https://github.com/Tenney95/AI-Canvas-tauri/blob/master/doc/发布记录.md">发布记录</a>。原有应用数据库沿用 <b>v27</b>，新项目使用独立项目库。新结构项目包为 <b>v4</b>，旧 <b>v1–v3</b> 包继续兼容。旧项目不会自动迁移。升级前请备份项目与应用数据，回退时从备份恢复。Windows Legacy 不含本地 ONNX 与自动更新。macOS 仅 Apple Silicon 临时签名，下载后可能需要在系统安全设置中允许打开。Linux 安装包暂停。各平台安装升级、触屏、笔、真实模型和项目导入恢复以桌面端实际验收为准。</p>
 <h3 id="source-updates-0-10-19">0.10.19 范围与兼容提示</h3>
 <ul><li>武器仍为道具子类型，数据库维持 v26；旧客户端不支持新武器字段，团队应统一升级。</li><li>本集清单和资产库分别管理；提取不直接入库，角色引用不自动加入武器参考。</li><li>项目云同步仍为手动，不共享全局资产，也未新增自动监听或删除传播。</li></ul>
@@ -1607,7 +1630,7 @@ dialog .character-actions-shot{width:1912px}
 <p>内容依据当前版本的启动页、资源库、设置界面、应用帮助与相关操作实现核对。接口示例用于本地配置校验，<b>未调用真实厂商接口</b>；所有 example.com 地址与示例模型 ID 均为占位内容。按钮准备草稿、创建节点、实际模型生成和媒体保存是不同步骤，请按各章检查实际结果。</p>
 <p class="small">页面所需样式、脚本和十一张截图均在当前 HTML 内，无外部字体或 CDN 依赖。可直接双击离线打开；点击“返回软件首页”需同时保留 site 目录中的首页。打印按钮使用浏览器打印功能，可选择保存为 PDF。</p>
 </section>
-<footer>AI Canvas · 0.11.26 操作说明书 · 2026-12-16 源码核对<br>从一个节点开始，逐步完成你的创作。</footer>
+<footer>AI Canvas · 0.11.27 操作说明书 · 2026-12-19 源码核对<br>从一个节点开始，逐步完成你的创作。</footer>
 </main>
 <dialog id="zoom" aria-label="放大界面截图"><button class="action" id="zoom-close" type="button">关闭放大图（Esc）</button><div class="zoom-box"></div></dialog>
 <!-- 编辑 site/manual.js 后运行 node scripts/sync-site-manual.mjs -->
