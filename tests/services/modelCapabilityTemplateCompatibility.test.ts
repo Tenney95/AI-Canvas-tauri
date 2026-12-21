@@ -54,7 +54,7 @@ function withoutDimensionPresets(value: ReturnType<typeof getGrsaiImageCapabilit
 // 新合同另由逐字段用例验证，不用重新生成摘要掩盖未声明的变化。
 function relayonBeforeDocumentCorrection() {
   // 后续新增型号没有历史合同，不进入原三十款摘要。
-  return RELAYON_MODEL_MANIFEST.filter((entry) => !['sd-2.5-c2', 'sd-2.5-c3',
+  return RELAYON_MODEL_MANIFEST.filter((entry) => !['sd-2.5-c2', 'sd-2.5-c3', 'sd-2.6-c3', 'gemini-4-hydrogen-c1',
     'image-2.6-flare-01', 'image-2.6-sunburst-01',
     'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.6-terra',
     'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro',
@@ -146,6 +146,8 @@ const TOAPIS_ADDED_MEDIA_MODELS = new Set([
   'minimax-h3-image', 'grok-image-2.0', 'kling-image-4.0', 'kling-image-4.0-long',
   'gemini-nano-banana-3', 'gemini-nano-banana-3-official',
   'kling-4.0', 'kling-4.0-flash', 'magi-2', 'happywan', 'happywan-prime',
+  'grok-image', 'muse-image-2', 'seedance-2-6', 'seedance-2-ext', 'wan3.0-video-prime', 'kling-4.5-preview',
+  'grok-imagine-video-1.5-official', 'grok-imagine-video-official', 'muse-video-2', 'pixverse-v7',
 ]);
 
 const PUBLIC_CONTRACTS = {
@@ -157,8 +159,13 @@ const PUBLIC_CONTRACTS = {
   aigcsi: AIGCSI_MODEL_MANIFEST.slice(0, 21),
   sora2u: sora2uBeforeInlineImageTransport(),
   runninghub: RUNNINGHUB_MODEL_MANIFEST.slice(0, 347),
-  // 新增视频分组由 cccVideoModels.test.ts 逐项校验，原目录继续锁定旧合同。
-  ccc: getProviderDefinition('cccapi')!.models!.filter(({ id }) => !CCC_VIDEO_MODEL_IDS.some((videoId) => videoId === id)),
+  // 新增项由 cccVideoModels 与 imageModelContracts 校验。还原 2.6 的旧分组提示以锁定 85 份既有合同。
+  ccc: getProviderDefinition('cccapi')!.models!
+    .filter(({ id }) => !CCC_VIDEO_MODEL_IDS.some((videoId) => videoId === id)
+      && !['Nano-Banana-3', 'gpt-6', 'claude-sonnet-5-5'].includes(id))
+    .map((item) => item.id === 'gpt-image-2.6'
+      ? { ...item, description: '当前在 CCC生图白嫖渠道开放；实际分辨率由渠道决定，质量与背景能力待公布' }
+      : item),
   grsaiVideo: [undefined, '480p', '768p', '1080p'].map((resolution) => ({
     resolution, capability: getGrsaiVideoCapability('minimax-h3', resolution),
   })),

@@ -444,6 +444,24 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe('APIMart image polling', () => {
+  it('FLUX 3.1 Image 通过图片端点按 MP 分辨率提交参考图', async () => {
+    const model = 'flux-3.1-image';
+    const image = 'https://cdn.example/ref.png';
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ code: 200, data: [{ task_id: 'flux-img' }] }))
+      .mockResolvedValueOnce(jsonResponse({ code: 200, data: { status: 'completed',
+        result: { images: [{ url: ['https://cdn.example/image.png'] }] } } }));
+    vi.stubGlobal('fetch', fetchMock);
+    await generateApimartImagesBatch('fixture', 'https://api.example/v1', model, 'poster', '16MP', '7:5',
+      { width: 4096, height: 2944 }, [image]);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://api.example/v1/images/generations');
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1].body))).toEqual({
+      model, prompt: 'poster', resolution: '16MP', aspect_ratio: '7:5', n: 1, image_urls: [image],
+    });
+    expect(() => buildImageCapabilityRequest(model, 'poster', { imageUrls: Array(11).fill(image) })).toThrow('10 张参考图');
+    expect(() => buildImageCapabilityRequest(model, 'poster', { resolution: '3MP' })).toThrow('分辨率');
+  });
+
   it('网页长图只映射网页技能与分辨率，普通图片保留比例及批量', () => {
     expect(buildImageCapabilityRequest('apimart/kling-v4-long-image', 'Layout', { resolution: '2K', ratio: '21:9' })?.body)
       .toEqual({ model: 'kling-v4-long-image', prompt: 'Layout', skill: 'webpage', resolution: '2K', n: 1 });
@@ -1036,6 +1054,17 @@ describe('APIMart Seedance 2.5 video', () => {
 describe('APIMart 新视频模型', () => {
   beforeEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
+  it.each([
+    ['kling-v4.5-preview', { resolution: '720p' }, '分辨率'],
+    ['seedance-2-6', { firstFrameUrl: 'https://assets.example/first.png', lastFrameUrl: 'https://assets.example/last.png', duration: 31 }, '时长'],
+    ['flux-3.1-video', { duration: 21 }, '时长'],
+  ] as const)('%s 拒绝非法输入且不发送请求', async (model, params, message) => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(generateApimartVideo('fixture', 'https://api.example/v1', model, 'motion', undefined, params)).rejects.toThrow(message);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('Kling 4.0 与 Flash 采用不同的档位与帧限制，不套用 Kling v3 的 mode', () => {
     const url = 'https://cdn.example/a.png';
     const result = buildApimartSeedanceRequest('kling-v4', 'scene', { resolution: '1080p',
@@ -1192,6 +1221,41 @@ describe('APIMart updated model contracts', () => {
   const image = 'https://assets.example/image.png';
   const video = 'https://assets.example/video.mp4';
   const audio = 'https://assets.example/audio.mp3';
+
+  it('Seedance 2.6 使用独立分辨率和参考上限，首尾帧强制自适应', () => {
+    const model = 'seedance-2-6';
+    expect(buildApimartSeedanceRequest(model, 'motion', { resolution: '4K', duration: -1, audioUrls: [audio] }))
+      .toEqual({ model, prompt: 'motion', resolution: '4k', size: 'adaptive', duration: -1,
+        generate_audio: true, omni_reference_task_type: 'reference', audio_urls: [audio] });
+    expect(buildApimartSeedanceRequest(model, 'motion', { firstFrameUrl: firstFrame, ratio: '16:9' }))
+      .toMatchObject({ size: 'adaptive', image_with_roles: [{ url: firstFrame, role: 'first_frame' }] });
+    expect(() => buildApimartSeedanceRequest(model, 'motion', { imageUrls: Array(31).fill(image) })).toThrow('30 张');
+    expect(() => buildApimartSeedanceRequest(model, 'motion', { resolution: '480p' })).toThrow('分辨率');
+  });
+
+  it('Kling 4.5 Preview 图生视频不携带比例和音频开关，最多两帧', () => {
+    const model = 'kling-v4.5-preview';
+    expect(buildApimartSeedanceRequest(model, 'motion', { resolution: '480p', duration: 45, generateAudio: false,
+      imageUrls: [firstFrame, lastFrame] })).toEqual({ model, prompt: 'motion', resolution: '480p', duration: 45,
+      image_urls: [firstFrame, lastFrame] });
+    expect(buildApimartSeedanceRequest(model, 'motion', { firstFrameUrl: firstFrame }))
+      .toEqual({ model, prompt: 'motion', resolution: '1080p', duration: 5, image_with_roles: [{ url: firstFrame, role: 'first_frame' }] });
+    expect(() => buildApimartSeedanceRequest(model, 'motion', { resolution: '720p' })).toThrow('分辨率');
+    expect(() => buildApimartSeedanceRequest(model, '', { firstFrameUrl: firstFrame })).toThrow('提示词');
+    expect(() => buildApimartSeedanceRequest(model, 'motion', { imageUrls: [firstFrame, image, lastFrame] })).toThrow('2 张');
+  });
+
+  it('FLUX 3.1 Video 多模态参考合计不超过 8 项，首帧不能混用', () => {
+    const model = 'flux-3.1-video';
+    expect(buildApimartSeedanceRequest(model, 'edit', { resolution: '4K', duration: 20, imageUrls: [image],
+      videoUrls: [video], audioUrls: [audio] })).toEqual({ model, prompt: 'edit', resolution: 'uhd', duration: 20,
+      aspect_ratio: 'auto', image_urls: [image], video_urls: [video], audio_urls: [audio] });
+    expect(buildApimartSeedanceRequest(model, 'move', { firstFrameUrl: firstFrame })).toMatchObject({ first_frame_image: firstFrame });
+    expect(() => buildApimartSeedanceRequest(model, 'edit', { imageUrls: Array(7).fill(image), videoUrls: [video],
+      audioUrls: [audio] })).toThrow('合计');
+    expect(() => buildApimartSeedanceRequest(model, 'edit', { firstFrameUrl: firstFrame, videoUrls: [video] })).toThrow('不能同时使用');
+    expect(() => buildApimartSeedanceRequest(model, 'edit', { firstFrameUrl: firstFrame, lastFrameUrl: lastFrame })).toThrow('尾帧');
+  });
 
   it.each([['MiniMax-H3-Lite', '480P', 4], ['MiniMax-H3-Max', '1080P', 5]] as const)(
     '%s uses its own resolution and duration with the H3 reference and frame contracts', (model, resolution, duration) => {

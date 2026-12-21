@@ -315,6 +315,13 @@ const APIMART_MAI_27_DIMENSIONS = {
 
 // APIMart 的同名中转模型合同独立于火山等直连能力，避免覆盖其像素表。
 const APIMART_IMAGE_CAPABILITIES: Record<string, ImageCapability> = {
+  // https://docs.apimart.ai/en/api-reference/images/flux-3.1-image/generation
+  'flux-3.1-image': {
+    modelId: 'flux-3.1-image', resolutionStyle: 'MP', resolutions: ['1MP', '2MP', '4MP', '8MP', '12MP', '16MP'],
+    defaultResolution: '1MP', ratioField: 'aspect_ratio', defaultRatio: 'auto',
+    ratios: ['auto', ...COMMON_RATIOS, '21:9', '2:1', '7:5', '5:4', '4:5', '5:7', '1:2', '9:21'],
+    supportsBatch: false, supportsImageReference: true, maxImageReferences: 10, supportsDataUrlReference: true,
+  },
   // https://docs.apimart.ai/en/api-reference/images/kling-v4-image/generation
   'kling-v4-image': {
     modelId: 'kling-v4-image', resolutionStyle: 'K', resolutions: ['2K', '4K', '8K'], defaultResolution: '2K',
@@ -698,8 +705,15 @@ export function buildImageCapabilityRequest(
 
   // 分辨率未声明该档位时回退默认值；显式选择的比例不能被模型默认值覆盖。
   // 分辨率档位做大小写不敏感匹配（'2K' 与 '2k' 视为同一档），避免用户默认值被误判为不支持。
-  const normalizedResolution = params.resolution?.toLowerCase();
+  let normalizedResolution = params.resolution?.toLowerCase();
+  if (capability.modelId === 'flux-3.1-image' && normalizedResolution) {
+    const aliases: Record<string, string> = { '1k': '1mp', hd: '1mp', fhd: '2mp', '2k': '4mp', qhd: '4mp', uhd: '8mp', '4k': '16mp' };
+    normalizedResolution = aliases[normalizedResolution] ?? normalizedResolution;
+  }
   const matchedResolution = (capability.resolutions ?? []).find((item) => item.toLowerCase() === normalizedResolution);
+  if (capability.modelId === 'flux-3.1-image' && normalizedResolution && !matchedResolution) {
+    throw new Error('FLUX 3.1 Image 分辨率仅支持 1/2/4/8/12/16 MP');
+  }
   const resolution = matchedResolution ?? capability.defaultResolution;
   const requestedRatio = params.ratio === '自适应' ? 'auto' : params.ratio;
   if (requestedRatio !== undefined && capability.ratios?.length && !capability.ratios.includes(requestedRatio)) {

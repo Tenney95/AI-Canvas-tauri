@@ -26,6 +26,76 @@ function video(id: string, references: MediaReference[] = []) {
 }
 
 describe('LIBAPI 已审计的内置合同', () => {
+
+  it('按当前公开别名去重，保留旧 ID 和当前连接实际请求名', () => {
+    const ids = ['gt-6.3-astra', 'deepseek-v4.1-flash-1214', 'gm-4-helium', 'glm-5.4', 'hy4-flash',
+      'gm-nb-2.1-image', 'gm-nano-banana-2.1-image', 'sn-music', 'music', 'unlisted'];
+    const matched = matchLibapiCatalog(ids.map((id) => ({ id, name: id, provider: 'personal', category: 'text' as const })));
+    expect(matched.map(({ id }) => id)).toEqual([...ids.slice(0, 6), 'sn-music']);
+    expect(matched.slice(0, 5).map(({ contextWindow }) => contextWindow))
+      .toEqual([1_050_000, 1_048_576, 1_048_576, 1_000_000, 1_048_576]);
+    expect(matched[5]).toMatchObject({ category: 'image', provider: 'personal' });
+    expect(matched[6].category).toBe('audio');
+    expect(resolveLibapiModelId('gm-nb-2.1-image')).toBe(resolveLibapiModelId('gm-nano-banana-2.1-image'));
+    expect(resolveLibapiModelId('sn-music')).toBe('music');
+  });
+
+  it.each([
+    ['gm-nb-3-image', '8K', 14, { size: '8K', aspect_ratio: '1:1', background: 'transparent', output_format: 'png' }],
+    ['mu-image', '2K', 9, { size: '1:1', resolution: '2K' }],
+    ['mu-image-2.0', '2K', 10, { size: '1:1', resolution: '2K' }],
+  ] as const)('%s 参考图模式保留渠道字段和上限', (id, imageSize, limit, fields) => {
+    const imageUrls = Array.from({ length: limit }, (_, index) => reference('image', 'reference', index).url);
+    const variables = libapiImageVariables(id, { model: id, imageSize, aspectRatio: '1:1', prompt: '合成', imageUrls,
+      ...(id === 'gm-nb-3-image' ? { imageBackground: 'transparent' } : {}) });
+    const built = buildModelProtocolRequest({ baseUrl: 'https://libapi.cc/v1', apiKey: 'fixture', variables,
+      protocol: libapiImageExecutionProfile(id, limit).protocol! });
+    expect(built.url).toBe('https://libapi.cc/api/v1/model-runtime/invoke');
+    expect(built.renderedBody).toEqual({ model_id: id, modality: 'image', operation: 'generate',
+      params: { mode: 'multi-reference', count: 1, prompt: '合成', images: imageUrls, ...fields } });
+    expect(() => assertLibapiImageInput(id, limit + 1, 1)).toThrow('最多接受');
+  });
+
+  it.each([
+    ['seedance-2-6', 5, '720p', 30, 10, 10], ['seedance-2-6-promo', 5, '720p', 30, 10, 10],
+    ['seedance-2-6-special', 30, '720p', 10, 5, 5], ['kling-v4-5-preview', 5, '1080p', 2, 0, 0],
+    ['happywan-special', 5, '480p', 50, 10, 10], ['magi-2', 5, '1080p', 10, 3, 5],
+    ['magi-2-special', 12, '1080p', 3, 0, 0], ['pixverse-v7', 5, '480p', 30, 5, 5],
+    ['mu-video-2.0', 4, '720p', 20, 5, 5], ['gm-omni-flash-1-2', 3, '720p', 10, 3, 0],
+    ['fx-3-video', 5, '720p', 10, 0, 0],
+  ] as const)('%s 按普通生成模式发出公开型号、默认时长和档位', (id, seconds, resolution, images, videos, audios) => {
+    const request = video(id);
+    const item = model(id);
+    expect(item.videoCapability).toMatchObject({ maxImageReferences: images, maxVideoReferences: videos, maxAudioReferences: audios });
+    const built = buildModelProtocolRequest({ baseUrl: 'https://libapi.cc/v1', apiKey: 'fixture',
+      protocol: item.executionProfile!.protocol!, variables: libapiVideoVariables(request, buildCanonicalVideoProtocolVariables(request)) });
+    expect(built.url).toBe('https://libapi.cc/api/v1/model-runtime/invoke');
+    expect(built.renderedBody).toMatchObject({ model_id: id, modality: 'video',
+      params: { mode: 'text-to-video', duration: String(seconds), resolution, count: 1,
+        ...(id.startsWith('seedance-2-6') ? { quality: id.endsWith('-special') ? 'flash' : '标准' } : {}) } });
+  });
+
+  it('区分首尾帧和普通参考，拒绝对应渠道不支持的模式与组合', () => {
+    const frames = [reference('image', 'first_frame'), reference('image', 'last_frame', 2)];
+    for (const id of ['happywan', 'kling-v4-5-preview', 'seedance-2-6']) {
+      const request = video(id, frames);
+      expect(libapiVideoVariables(request, buildCanonicalVideoProtocolVariables(request)))
+        .toMatchObject({ videoInputMode: 'first-last', aspectRatio: undefined, imageUrls: frames.map(({ url }) => url) });
+    }
+    expect(() => assertLibapiVideoInput(resolveCanonicalVideoRequest({
+      model: 'mu-video-2.0', provider: 'general', prompt: '移动', seedanceRatio: '3:2',
+    }, { capability: model('mu-video-2.0').videoCapability,
+      references: Array.from({ length: 11 }, (_, index) => reference('image', 'reference', index)) }))).toThrow();
+    expect(() => assertLibapiVideoInput(video('happywan-special', frames))).toThrow();
+    expect(() => assertLibapiVideoInput(video('magi-2-special', frames))).toThrow();
+    expect(() => assertLibapiVideoInput(video('kling-v4-5-preview', [reference('image')]))).toThrow();
+    expect(() => assertLibapiVideoInput(video('seedance-2-6-special', Array.from({ length: 11 }, (_, index) =>
+      reference('image', 'reference', index))))).toThrow();
+    expect(() => assertLibapiVideoInput(resolveCanonicalVideoRequest({
+      model: 'mu-video-2.0', provider: 'general', prompt: '移动', seedanceDuration: 31,
+    }, { capability: model('mu-video-2.0').videoCapability, references: frames }))).toThrow();
+  });
+
   it('保留渠道提示词最大值和已公开的连续时长，不修改其调用协议', () => {
     expect(model('gt-image-2').imageCapability?.promptMaxCharacters).toBe(50_000);
     expect(model('doubao-seedream-5-0-pro').imageCapability?.promptMaxCharacters).toBe(100_000);
@@ -43,14 +113,14 @@ describe('LIBAPI 已审计的内置合同', () => {
   });
   it('仅注册普通生成型号，不将退役、超分、声纹、转写或数字人列入生成目录', () => {
     const textIds = LIBAPI_MODEL_MANIFEST.filter((item) => item.category === 'text').map((item) => item.id);
-    expect(new Set(textIds).size).toBe(71);
+    expect(new Set(textIds).size).toBe(76);
     expect(textIds).toEqual(expect.arrayContaining([
       'cl-opus-5-5', 'deepseek-v4.1-flash', 'gk-4.7', 'glm-5.3-flash',
       'gm-3.8-flash', 'gm-4-argon', 'gt-6.1-sol', 'qwen3.8-flash',
       'gt-6.2-astra', 'gt-6.2-sol', 'gm-4-neon', 'gm-4-carbon', 'gm-4-hydrogen', 'cl-fable-5-2', 'cl-sonnet-5-5',
     ]));
-    expect(LIBAPI_MODEL_MANIFEST.filter((item) => item.category === 'image')).toHaveLength(28);
-    expect(LIBAPI_MODEL_MANIFEST.filter((item) => item.category === 'video')).toHaveLength(33);
+    expect(LIBAPI_MODEL_MANIFEST.filter((item) => item.category === 'image')).toHaveLength(31);
+    expect(LIBAPI_MODEL_MANIFEST.filter((item) => item.category === 'video')).toHaveLength(44);
     expect(LIBAPI_MODEL_MANIFEST.filter((item) => item.category === 'audio').map((item) => item.id).sort()).toEqual([
       'speech-2.8', 'music', 'gm-3.1-flash-tts', 'gm-2.5-pro-tts', 'gt-4o-mini-tts', 'doubao-tts-2.0', 'gm-3.8-flash-tts',
     ].sort());

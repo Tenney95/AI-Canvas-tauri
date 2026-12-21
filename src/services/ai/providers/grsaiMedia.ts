@@ -37,6 +37,9 @@ function splitVideoReferences(input: VideoGenerationReferenceInput, capability: 
   const videoUrls = getMediaReferenceUrls(references, 'video');
   const audioUrls = getMediaReferenceUrls(references, 'audio');
   const ordinary = { imageUrls, videoUrls: videoUrls.length ? videoUrls : input.videoUrls, audioUrls: audioUrls.length ? audioUrls : input.audioUrls };
+  if (frames.length && capability.allowFrameAndReferenceMix === false && ordinary.videoUrls.length) {
+    throw new Error(`GRSAI ${model} 的首尾帧与参考视频互斥`);
+  }
   if (frames.length && (ordinary.imageUrls.length || ordinary.audioUrls.length)) {
     throw new Error(`GRSAI ${model} 的首尾帧与普通参考图、参考音频互斥`);
   }
@@ -138,7 +141,8 @@ export const grsaiMediaProviderAdapter: MediaProviderAdapter = {
       }
       const mediaVariables = references ? await prepareVideoReferences(input, references, capability, model, signal)
         : await prepareH3References(input, signal);
-      const variables = { model, prompt: input.prompt, ...output, ...mediaVariables };
+      const variables = { model, prompt: input.prompt, ...output, ...mediaVariables,
+        ...(capability.supportsAudio && params.generateAudio !== undefined ? { generateAudio: params.generateAudio } : {}) };
       if (nativeContext?.modelGeneration === 1 || isNativeVideoSubmissionGuard(beforeSubmit)) {
         await beforeSubmit?.();
         if (nativeContext?.modelGeneration !== 1) throw new Error('原生视频画布已切换，未提交请求');

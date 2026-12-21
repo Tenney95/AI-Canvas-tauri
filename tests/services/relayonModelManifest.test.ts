@@ -41,13 +41,13 @@ function remote(id: string): ProviderModelSelection {
 }
 
 describe('RelayOnAPI 已核对文本目录', () => {
-  it('预置公开分组目录确认的十六个型号，使用通用对话协议', () => {
+  it('预置公开分组目录确认的十七个型号，使用通用对话协议', () => {
     expect(RELAYON_BASE_URL).toBe('https://relayonapi.com/v1');
     expect(RELAYON_VIDEO_BASE_URL).toBe('https://api.relayonapi.com/v1');
     expect(RELAYON_TEXT_MODEL_IDS).toEqual([
       'gemini-3.8-flash', 'gemini-4-argon', 'gpt-6.1-sol', 'claude-opus-5-5',
       'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.6-terra',
-      'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro',
+      'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro', 'gemini-4-hydrogen-c1',
       'claude-sonnet-5-5', 'claude-fable-5-1', 'claude-haiku-5-5',
     ]);
     const models = RELAYON_MODEL_MANIFEST.filter((model) => model.category === 'text');
@@ -175,6 +175,29 @@ function previousVideoProfile(id: string): ModelExecutionProfile {
 }
 
 describe('RelayOnAPI Seedance 宽高比', () => {
+
+  it('2.6 C3 用 seconds 和普通图参考，保留 4 至 30 秒范围与视频查询合同', () => {
+    const id = 'sd-2.6-c3';
+    const selected = model(id);
+    const image = 'https://cdn.example/scene.png';
+    const input = { model: id, prompt: '图片1场景', durationText: '11', resolution: '720p',
+      aspectRatio: '9:16', referenceImageUrls: [image] };
+    const variables = relayonVideoVariables(id, input);
+    const protocol = resolveRelayonVideoExecutionProfile(id, selected.executionProfile, variables)!.protocol!;
+    const built = buildModelProtocolRequest({ baseUrl: RELAYON_VIDEO_BASE_URL, apiKey: 'fixture', protocol, variables });
+    expect(built.url).toBe('https://api.relayonapi.com/v1/videos');
+    expect(built.renderedBody).toEqual({ model: id, prompt: '@图1场景', seconds: '11', resolution: '720p',
+      aspect_ratio: '9:16', references: [{ type: 'image', role: 'reference', url: image }] });
+    expect(protocol.poll).toMatchObject({ path: '/videos/{{submit.id}}',
+      response: { result: { download: { path: '/videos/{{submit.id}}/content' } } } });
+    expect(selected.videoCapability).toMatchObject({ minDuration: 4, maxDuration: 30, defaultDuration: 30 });
+    for (const seconds of [3, 31]) {
+      expect(() => relayonVideoVariables(id, { ...input, durationText: String(seconds) })).toThrow('不支持');
+    }
+    expect(() => relayonVideoVariables(id, { ...input, referenceVideoUrls: [image] })).toThrow('最多接受 0');
+    expect(() => relayonVideoVariables(id, { ...input, firstImage: image })).toThrow('首尾帧');
+  });
+
   it('完整旧 2.5 C1 快照更新当前渠道比例，不要求新增官方模式或自动时长', () => {
     const saved: VideoModelCapability = {
       defaultRatio: '16:9', defaultDuration: 4,
@@ -209,7 +232,8 @@ describe('RelayOnAPI Seedance 宽高比', () => {
 
   it.each(SEEDANCE_VIDEO_IDS)('%s 读取公共型号基线并应用当前渠道比例和请求层级', (id) => {
     const selected = model(id);
-    const expectedRatios = ['sd-2.0-c1', 'sd-2.0-c2', 'sd-2.0-c3'].includes(id) ? SD_COMMON_RATIOS
+    const expectedRatios = id === 'sd-2.6-c3' ? ['16:9', '9:16']
+      : ['sd-2.0-c1', 'sd-2.0-c2', 'sd-2.0-c3'].includes(id) ? SD_COMMON_RATIOS
       : SD_25_C_IDS.includes(id) ? [...SEEDANCE_RATIOS, '21:9'] : SEEDANCE_RATIOS;
     expect(selected.videoCapability?.ratios).toEqual(expectedRatios);
     expect(selected.videoCapability?.defaultRatio).toBe('16:9');
@@ -307,7 +331,7 @@ describe('RelayOnAPI Seedance 宽高比', () => {
     expect(resolveRelayonVideoCapability('minimax-h3', model('minimax-h3').executionProfile)).toEqual(model('minimax-h3').videoCapability);
   });
 
-  it.each(RELAYON_VIDEO_MODEL_IDS.filter((id) => !['sd-2.5-c2', 'sd-2.5-c3'].includes(id)))('%s 仅投影完整旧协议和能力，不修改保存记录', (id) => {
+  it.each(RELAYON_VIDEO_MODEL_IDS.filter((id) => !['sd-2.5-c2', 'sd-2.5-c3', 'sd-2.6-c3'].includes(id)))('%s 仅投影完整旧协议和能力，不修改保存记录', (id) => {
     const profile = previousVideoProfile(id);
     const capability = previousVideoCapability(id);
     const before = structuredClone({ profile, capability });
@@ -386,10 +410,10 @@ describe('RelayOnAPI 已确认的媒体合同', () => {
     expect(model('Midjourney v7').imageCapability?.maxImageReferences).toBe(1);
   });
 
-  it('声明二十三个图片、十三个视频，质量和输出格式按具体型号隔离', () => {
+  it('声明二十三个图片、十四个视频，质量和输出格式按具体型号隔离', () => {
     expect(RELAYON_IMAGE_MODEL_IDS).toHaveLength(23);
-    expect(RELAYON_VIDEO_MODEL_IDS).toHaveLength(13);
-    expect(RELAYON_MODEL_MANIFEST).toHaveLength(52);
+    expect(RELAYON_VIDEO_MODEL_IDS).toHaveLength(14);
+    expect(RELAYON_MODEL_MANIFEST).toHaveLength(54);
     expect(RELAYON_MODEL_MANIFEST.filter((item) => item.category === 'image').map((item) => item.id))
       .toEqual(RELAYON_IMAGE_MODEL_IDS);
     expect(RELAYON_MODEL_MANIFEST.filter((item) => item.category === 'video').map((item) => item.id))
@@ -652,7 +676,7 @@ describe('RelayOnAPI 已确认的媒体合同', () => {
           poll: { path: '/videos/{{submit.id}}', intervalMs: 10_000, maxDurationMs: 7_200_000,
             response: { statusPath: 'status', successValues: ['completed'], failureValues: ['failed'] } } });
         assert(protocol?.version === 2, item.id);
-        if (item.id === 'minimax-h3' || SD_VIDEO_IDS.includes(item.id) || SD_25_C_IDS.includes(item.id)) {
+        if (item.id === 'minimax-h3' || item.id === 'sd-2.6-c3' || SD_VIDEO_IDS.includes(item.id) || SD_25_C_IDS.includes(item.id)) {
           expect(protocol.poll!.response.result).toEqual({ mimeType: 'video/mp4', download: { method: 'GET', path: '/videos/{{submit.id}}/content' } });
         } else expect(protocol.poll!.response.result).toEqual({ urlPath: 'url', mimeType: 'video/mp4' });
       }

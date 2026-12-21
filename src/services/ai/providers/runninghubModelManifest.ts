@@ -23,6 +23,124 @@ export interface RunningHubModelDefinition {
 
 type HappyWanOperation = 'text-to-video' | 'image-to-video' | 'reference-to-video';
 
+// 每个端点独立创建参数和枚举，避免编辑某个操作时改变同系列的其他合同。
+function standardModel(id: string, label: string, kind: RunningHubMediaKind, operation: string,
+  docId: number, parameters: RunningHubModelParameter[]): RunningHubModelDefinition {
+  return { id, label, kind, operation, source: `https://www.runninghub.cn/runninghub-api-doc-cn/api-${docId}.md`,
+    parameters, ...(kind === 'audio' ? { audioPurpose: 'speech' as const } : {}) };
+}
+
+function promptField(maxLength: number, required = true, name = 'prompt'): RunningHubModelParameter {
+  return { name, label: name === 'text' ? '合成文本' : '提示词', binding: 'prompt', required,
+    schema: { type: 'string', minLength: required ? 1 : 0, maxLength } };
+}
+
+function choice(name: string, label: string, options: string[], value = options[0], required = false): RunningHubModelParameter {
+  return { name, label, schema: { type: 'string', enum: options }, defaultValue: value, required };
+}
+
+function mediaList(kind: RunningHubMediaKind, maxItems: number, required = false, name = kind + 'Urls'): RunningHubModelParameter {
+  return { name, label: { image: '参考图片', video: '参考视频', audio: '参考音频' }[kind], required,
+    schema: { type: 'array', maxItems, items: { type: 'string', format: 'uri' } }, binding: kind, mediaKind: kind };
+}
+
+function frames(first: string, last: string, required = true): RunningHubModelParameter[] {
+  return [first, last].map((name, index) => ({ name, label: index ? '尾帧图片' : '首帧图片', required: required && index === 0,
+    schema: { type: 'string', format: 'uri' }, binding: 'image', mediaKind: 'image', referenceIndex: index }));
+}
+
+function flux31(fast: boolean, edit: boolean, docId: number): RunningHubModelDefinition {
+  const op = edit ? 'image-to-image' : 'text-to-image';
+  const automatic = edit ? ['auto', 'match_first_image'] : ['auto'];
+  return standardModel(`rhart-image-flux-3.1${fast ? '-fast' : ''}/${op}`,
+    `FLUX 3.1 Image${fast ? ' Fast' : ''} ${edit ? '图像编辑' : '文生图'}`, 'image', op, docId, [
+      promptField(20_000), ...(edit ? [mediaList('image', 10, true)] : []),
+      choice('aspectRatio', '画面比例', [...automatic, '21:9', '16:9', '3:2', '7:5', '4:3', '5:4', '1:1', '4:5', '3:4', '5:7', '2:3', '9:16', '2:1', '1:2', '9:21']),
+      choice('resolution', '分辨率', [...automatic, '1MP', '2MP', '4MP', '8MP', '12MP', '16MP', '1k', '2k', '4k', 'hd', 'fhd', 'qhd', 'uhd']),
+      choice('outputFormat', '输出格式', ['jpeg', 'png']), choice('grounding', '文字或布局定位', ['off', 'auto', 'force']),
+    ]);
+}
+
+function minimaxH3Image(fast: boolean, edit: boolean, docId: number): RunningHubModelDefinition {
+  const op = edit ? 'image-edit' : 'text-to-image';
+  return standardModel(`minimax/h3-image${fast ? '-highspeed' : ''}/${op}`,
+    `MiniMax H3 Image${fast ? ' 极速版' : ''} ${edit ? '图像编辑' : '文生图'}`, 'image', edit ? 'image-to-image' : op, docId, [
+      promptField(32_000), ...(edit ? [mediaList('image', 16, true)] : []),
+      { name: 'size', label: '输出尺寸', schema: { type: 'string', maxLength: 32 }, defaultValue: 'auto', hint: 'auto 或宽x高，例如 2720x1536' },
+      { name: 'n', label: '生成张数', schema: { type: 'integer', minimum: 1, maximum: 10 }, defaultValue: 1 },
+      choice('outputFormat', '输出格式', ['jpeg', 'png', 'webp']),
+      { name: 'watermark', label: '水印', schema: { type: 'boolean' }, defaultValue: false },
+    ]);
+}
+
+function magi2(operation: HappyWanOperation, docId: number): RunningHubModelDefinition {
+  const frame = operation === 'image-to-video';
+  const refs = operation === 'reference-to-video';
+  return standardModel('sand-ai/magi-2/' + operation, 'MAGI-2 ' + (frame ? '图生视频' : refs ? '参考生视频' : '文生视频'), 'video', operation, docId, [
+    promptField(15_000, !frame),
+    ...(frame ? frames('imageUrl', 'endImageUrl') : []),
+    ...(refs ? [mediaList('image', 10), mediaList('video', 5), mediaList('audio', 5)] : []),
+    { name: 'duration', label: '时长（秒）', schema: { type: 'integer', minimum: 4, maximum: 30 }, required: true, defaultValue: frame || refs ? 5 : 10 },
+    ...(frame ? [] : [choice('aspectRatio', '画面比例', ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16'], '16:9')]),
+    choice('resolution', '分辨率', ['1080p']),
+    { name: 'generateAudio', label: '生成音频', schema: { type: 'boolean' }, defaultValue: true },
+  ]);
+}
+
+function seedance25Flash(op: 'text-to-video' | 'image-to-video' | 'multimodal-video', docId: number): RunningHubModelDefinition {
+  const frame = op === 'image-to-video';
+  const refs = op === 'multimodal-video';
+  return standardModel('bytedance/seedance-2.5-flash-token/' + op, 'Seedance 2.5 Flash Token ' + (frame ? '图生视频' : refs ? '多模态视频' : '文生视频'),
+    'video', refs ? 'reference-to-video' : op, docId, [
+      promptField(20_480, !frame),
+      choice('resolution', '分辨率', ['480p', '720p'], '720p', true),
+      choice('duration', '时长（秒）', runningHubDurationOptions('seedance-2.5', true), refs ? '25' : '5', true),
+      ...(frame ? frames('firstFrameUrl', 'lastFrameUrl') : []),
+      ...(refs ? [mediaList('image', 10), mediaList('video', 5), mediaList('audio', 5)] : []),
+      choice('ratio', '画面比例', frame ? ['adaptive'] : ['adaptive', '16:9', '4:3', '1:1', '3:4', '9:16', '21:9']),
+      ...createSeedance25AudioAndWatermarkParameters(),
+      choice('outputFormat', '输出格式', ['mp4', 'mov']),
+    ]);
+}
+
+function vivix(tier: string, docId: number): RunningHubModelDefinition {
+  return standardModel('vivix/' + tier + '/video', 'Vivix ' + tier.toUpperCase(), 'video', 'reference-to-video', docId, [
+    promptField(4000),
+    { name: 'duration', label: '时长（秒）', schema: { type: 'integer', minimum: 5, maximum: 15 }, required: true, defaultValue: 8 },
+    choice('resolution', '分辨率', ['720p', '1080p', '1440p']),
+    choice('aspectRatio', '画面比例', ['16:9', '9:16', '1:1', '4:3', '3:4']),
+    mediaList('image', 8), mediaList('video', 4), mediaList('audio', 4), ...frames('firstImageUrl', 'lastImageUrl', false),
+    choice('peMode', '提示词模式', ['standard', 'enhanced']),
+  ]);
+}
+
+function qwenSpeech(tier: 'next' | 'plus' | 'flash', docId: number): RunningHubModelDefinition {
+  const next = tier === 'next';
+  const voices = tier === 'plus' ? ['longanhuan_v3.1', 'longanlingxin_v3.1', 'longanfengyue_v3.1', 'xunanchuan_v3.1'] : [
+    'yuxiaoyun_v3.1', 'qiaoxiaojiao_v3.1', 'xiaxiaochen_v3.1', 'anmingyuan_v3.1', 'wenhuaiqing_v3.1',
+    'anxiaolan_v3.1', 'xieshurou_v3.1', 'baiqinglan_v3.1', 'xuyuyuan_v3.1', 'anruorou_v3.1',
+    'wenhuaizhi_v3.1', 'xiaoxingzhi_v3.1', 'guyunshu_v3.1', 'huozhuoshi_v3.1', 'yeqinghe_v3.1',
+    'yunhuanhuan_v3.1', 'xuxiaoqiao_v3.1', 'baianran_v3.1', 'xuyanchu_v3.1', 'yezhiqing_v3.1',
+    'andi_v3.1', 'anyuqing_v3.1', 'linxiaoling_v3.1', 'longfeifei_v3.1', 'longjing_v3.1',
+    'longqiang_v3.1', 'longyan_v3.1', 'longxiaobai_v3.1', 'longyue_v3.1', 'longcheng_v3.1',
+    'longlaotie_v3.1', 'longshao_v3.1', 'longshu_v3.1', 'longze_v3.1', 'longhao_v3.1',
+    'longjin_v3.1', 'longnan_v3.1', 'longshuo_v3.1', 'longtian_v3.1', 'longxiaocheng_v3.1',
+    'longke_v3.1', 'loongbella_v3.1', 'longanyuanfei_v3.1', 'longjielidou_v3.1', 'longanlingxi_v3.1',
+    'longhuohuo_v3.1', 'longyingtao_v3.1', 'longanya_v3.1', 'longwan_v3.1', 'longxing_v3.1',
+    'longhua_v3.1', 'longhan_v3.1', 'longanzhi_v3.1', 'longzhe_v3.1', 'longanyang_v3.1',
+    'libai_v3.1', 'longling_v3.1', 'longniuniu_v3.1', 'longshanshan_v3.1', 'longpaopao_v3.1',
+    'loongstella_v3.1', 'longyuan_v3.1', 'longmiao_v3.1', 'longsanshu_v3.1', 'longanli_v3.1',
+    'longanwen_v3.1', 'longanlang_v3.1', 'longxiaoxia_v3.1', 'longanchong_v3.1',
+  ];
+  const voice: RunningHubModelParameter = next ? mediaList('audio', 3, false, 'references')
+    : choice('voice', '音色 ID', voices, voices[0], true);
+  return standardModel('alibaba/qwen-audio-3.1-tts-' + tier, 'Qwen Audio 3.1 TTS ' + tier, 'audio', 'text-to-audio', docId, [
+    promptField(next ? 3000 : 20_000, true, 'text'), voice,
+    choice('format', '音频格式', next ? ['wav', 'mp3'] : ['mp3', 'wav']),
+    { name: 'rate', label: '语速', schema: { type: 'number', minimum: 0.5, maximum: 2, multipleOf: 0.1 }, defaultValue: 1 },
+  ]);
+}
+
 function createHappyWanParameters(operation: HappyWanOperation): RunningHubModelParameter[] {
   const textOnly = operation === 'text-to-video';
   const fields: RunningHubModelParameter[] = [
@@ -623,6 +741,26 @@ export const RUNNINGHUB_MODEL_MANIFEST: readonly RunningHubModelDefinition[] = [
   { id: 'seedream-v5-flash/text-to-image', label: 'Seedream 5.0 Flash 文生图', kind: 'image', source: 'https://www.runninghub.cn/runninghub-api-doc-cn/api-519905082.md', operation: 'text-to-image', parameters: createRunningHubSeedreamParameters('5.0-flash', false) },
   { id: 'seedream-v5-flash/image-to-image', label: 'Seedream 5.0 Flash 图生图', kind: 'image', source: 'https://www.runninghub.cn/runninghub-api-doc-cn/api-519905081.md', operation: 'image-to-image', parameters: createRunningHubSeedreamParameters('5.0-flash', true) },
   { id: 'bytedance/doubao-seed-audio-1.5/audio-generation', label: '豆包 Seed Audio 1.5 音频生成', kind: 'audio', source: 'https://www.runninghub.cn/runninghub-api-doc-cn/api-542971846.md', operation: 'audio-to-audio', parameters: RUNNINGHUB_SEED_AUDIO_15_PARAMETERS, audioPurpose: 'speech' },
+  flux31(false, false, 546340928), flux31(true, false, 546340929),
+  flux31(false, true, 546340926), flux31(true, true, 546340927),
+  minimaxH3Image(false, false, 536424721), minimaxH3Image(true, false, 536424719),
+  minimaxH3Image(false, true, 536424720), minimaxH3Image(true, true, 536424718),
+  standardModel('kling-v4/image', '可灵 4.0 图片生成', 'image', 'text-to-image', 540073222, [
+    promptField(21_000), mediaList('image', 10),
+    choice('aspectRatio', '画面比例', ['auto', '16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3', '21:9']),
+    choice('resolution', '分辨率', ['2k', '4k'], '2k', true),
+    { name: 'n', label: '生成张数', schema: { type: 'integer', minimum: 1, maximum: 9 }, defaultValue: 1 },
+    choice('sequentialImageGeneration', '组图模式', ['disabled'], 'disabled', true),
+  ]),
+  magi2('text-to-video', 541630251), magi2('image-to-video', 541630252), magi2('reference-to-video', 541630253),
+  seedance25Flash('text-to-video', 536804302), seedance25Flash('image-to-video', 536804301), seedance25Flash('multimodal-video', 536804300),
+  vivix('w1.2', 546162842), vivix('w1.2-fast', 546162843), vivix('w1.2-ultrafast', 546162844), vivix('w1.2-auto', 546162845),
+  qwenSpeech('next', 539710090), qwenSpeech('plus', 539710091), qwenSpeech('flash', 539710092),
+  standardModel('bytedance/doubao-seed-tts-3.0', '豆包语音合成 3.0', 'audio', 'text-to-audio', 546162846, [
+    promptField(10_000, true, 'text'),
+    { name: 'voiceId', label: '音色 ID', required: true, schema: { type: 'string', maxLength: 128 }, defaultValue: 'multi_female_tuanzi_v3_uranus_bigtts' },
+    choice('format', '音频格式', ['mp3', 'ogg_opus']),
+  ]),
   createHappyWanModel('standard', 'text-to-video', 545792521),
   createHappyWanModel('prime', 'text-to-video', 545792522),
   createHappyWanModel('standard', 'image-to-video', 545792523),

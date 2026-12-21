@@ -177,7 +177,7 @@ describe('内置厂商动态模型目录', () => {
 
   it('GRSAI 新模型分类正确，默认目录不再列出已下架 GPT-5.4，已有选择保持可读', () => {
     const models = defaultModelGroups.find((group) => group.id === 'grsai')!.models;
-    for (const [id, kind] of [['nano-banana-2.1', 'image'], ['gpt-image-2.5', 'image'], ['gpt-image-2.5-flare', 'image'], ['gpt-image-2.5-sunburst', 'image'], ['minimax-h3', 'video'], ['gpt-6-astra', 'text'], ['gpt-5.6-sol', 'text'], ['gpt-5.6-terra', 'text'], ['gemini-3.5-flash-lite', 'text'], ['gemini-3.7-flash', 'text'], ['gemini-3.8-flash', 'text']]) {
+    for (const [id, kind] of [['nano-banana-2.1', 'image'], ['gpt-image-2.5', 'image'], ['gpt-image-2.5-flare', 'image'], ['gpt-image-2.5-sunburst', 'image'], ['minimax-h3', 'video'], ['gpt-6-astra', 'text'], ['gpt-5.6-sol', 'text'], ['gpt-6.3-astra', 'text'], ['happywan', 'video'], ['gemini-3.5-flash-lite', 'text'], ['gemini-3.7-flash', 'text'], ['gemini-3.8-flash', 'text']]) {
       expect(models.find((model) => model.value === `grsai/${id}`)?.nodeTypes).toContain(`ai-${kind}`);
     }
     expect(models.some((model) => model.value === 'grsai/gpt-5.4')).toBe(false);
@@ -185,6 +185,21 @@ describe('内置厂商动态模型目录', () => {
     expect(getConfiguredModelGroups(config, 'ai-text').flatMap((group) => group.models).map((model) => model.value)).toEqual(['grsai/gpt-5.4']);
     expect(getConfiguredModelGroups(config, 'ai-video')).toEqual([]);
   });
+  it('GRSAI 退役只影响候选，已保存的旧模型和自定义选择保留', () => {
+    const retired = ['gpt-5.6-terra', 'gpt-6.1-terra'];
+    const config: AppConfig = { theme: 'dark', providers: { grsai: { name: 'GRSAI', apiKey: 'fixture' } } };
+    const menu = (node: 'ai-text' | 'ai-video') => getConfiguredModelGroups(config, node).flatMap(
+      (group) => group.models.map((model) => model.value),
+    );
+    expect(menu('ai-text')).toContain('grsai/gpt-6.2-sol');
+    expect(menu('ai-text')).not.toContain('grsai/gpt-6.3-astra');
+    expect(menu('ai-video')).not.toContain('grsai/happywan');
+    for (const id of retired) expect(menu('ai-text')).not.toContain(`grsai/${id}`);
+    const ids = [...retired, 'my-custom-model'];
+    config.providers.grsai.selectedModels = ids.map((id) => ({ id, name: id, provider: 'grsai', category: 'text' }));
+    expect(menu('ai-text')).toEqual(ids.map((id) => `grsai/${id}`));
+  });
+
   it('新模型按媒体分类展示且不自动启用', () => {
     const models = defaultModelGroups.find((group) => group.id === 'apimart')!.models;
     expect(models.filter((model) => model.nodeTypes.includes('ai-text')).map((model) => model.value)).toEqual([
@@ -197,6 +212,17 @@ describe('内置厂商动态模型目录', () => {
       'apimart/qwen3.8-27b',
       'apimart/claude-opus-5-5',
       'apimart/glm-5.3-flash',
+      'apimart/gpt-6.3-astra',
+      'apimart/claude-sonnet-5-5',
+      'apimart/claude-haiku-5-5',
+      'apimart/claude-fable-5.1',
+      'apimart/claude-fable-5.2',
+      'apimart/gemini-helium',
+      'apimart/gemini-3.7-flash',
+      'apimart/MiniMax-M4',
+      'apimart/qwen4-max',
+      'apimart/kimi-k3',
+      'apimart/step-3.7-flash',
       'apimart/gpt-6.2-astra',
       'apimart/gpt-6.2-sol',
       'apimart/gpt-6.1-terra',
@@ -225,6 +251,7 @@ describe('内置厂商动态模型目录', () => {
     const apimartText = getConfiguredModelGroups(config, 'ai-text').find((group) => group.id === 'apimart')!.models;
     expect(apimartText.map((model) => model.value)).toContain('apimart/gemini-4-argon');
     expect(apimartText.map((model) => model.value)).not.toContain('apimart/gpt-6.2-sol');
+    expect(apimartText.map((model) => model.value)).not.toContain('apimart/gpt-6.3-astra');
     const mediaRefs = getMediaModelOptions([], config).map((model) => model.value);
     expect(mediaRefs).toContain('apimart/gpt-image-2.6-flare');
     expect(mediaRefs).toContain('apimart/gemini-omni-1.1-flash');
@@ -232,6 +259,7 @@ describe('内置厂商动态模型目录', () => {
     expect(mediaRefs).not.toContain('apimart/gemini-omni-1.2-flash');
   });
   it.each([
+    ['seedance-2-6', 'video'], ['kling-v4.5-preview', 'video'], ['flux-3.1-video', 'video'], ['flux-3.1-image', 'image'],
     ['MiniMax-H3-Lite', 'video'], ['MiniMax-H3-Max', 'video'], ['magi-2', 'video'], ['seedance-2-5-flash', 'video'],
     ['happywan', 'video'], ['happywan-prime', 'video'],
     ['minimax-h3-image', 'image'], ['minimax-h3-image-highspeed', 'image'],
@@ -307,13 +335,12 @@ describe('内置厂商动态模型目录', () => {
     const models = defaultModelGroups.find((group) => group.id === 'grsai')?.models ?? [];
 
     expect(models.map((model) => model.value)).toEqual([
+      'grsai/gpt-6.3-astra',
       'grsai/gpt-6.2-astra',
       'grsai/gpt-6.2-sol',
-      'grsai/gpt-6.1-terra',
       'grsai/gpt-6.1-sol',
       'grsai/gpt-6-astra',
       'grsai/gpt-5.6-sol',
-      'grsai/gpt-5.6-terra',
       'grsai/gemini-3.5-flash-lite',
       'grsai/gemini-3.7-flash',
       'grsai/gemini-3.8-flash',
@@ -326,6 +353,7 @@ describe('内置厂商动态模型目录', () => {
       'grsai/gpt-image-2.5-flare',
       'grsai/gpt-image-2.5-sunburst',
       'grsai/minimax-h3',
+      'grsai/happywan',
       'grsai/wan-3.0',
       'grsai/agnes-video-2.5',
       'grsai/gpt-image-2',
@@ -351,16 +379,17 @@ describe('内置厂商动态模型目录', () => {
       'grsai/gemini-2.5-pro',
     ]);
     expect(models.filter((model) => model.nodeTypes.includes('ai-image'))).toHaveLength(21);
-    expect(models.filter((model) => model.nodeTypes.includes('ai-text'))).toHaveLength(18);
-    expect(models.filter((model) => model.nodeTypes.includes('ai-video'))).toHaveLength(3);
+    expect(models.filter((model) => model.nodeTypes.includes('ai-text'))).toHaveLength(17);
+    expect(models.filter((model) => model.nodeTypes.includes('ai-video'))).toHaveLength(4);
   });
 
   it.each([
-    ['gpt-6.2-astra', 'text'], ['gpt-6.2-sol', 'text'], ['gpt-6.1-terra', 'text'], ['gpt-6.1-sol', 'text'],
+    ['gpt-6.2-astra', 'text'], ['gpt-6.2-sol', 'text'], ['gpt-6.3-astra', 'text'], ['gpt-6.1-sol', 'text'],
     ['gpt-image-2.6-flare', 'image'], ['gpt-image-2.6-sunburst', 'image'],
-    ['wan-3.0', 'video'], ['agnes-video-2.5', 'video'],
+    ['happywan', 'video'], ['wan-3.0', 'video'], ['agnes-video-2.5', 'video'],
   ] as const)('GRSAI %s 仅在该连接勾选后进入对应菜单', (id, category) => {
     const model = getProviderDefinition('grsai')!.models!.find((entry) => entry.id === id)!;
+    expect(model, id).toBeDefined();
     expect(model.category).toBe(category);
     if (category === 'text') expect(model.executionProfile).toEqual({ preset: 'openai-chat' });
     const config: AppConfig = { theme: 'dark', providers: {
@@ -370,6 +399,21 @@ describe('内置厂商动态模型目录', () => {
     config.providers.grsai.selectedModels = [model];
     const options = getConfiguredModelGroups(config, `ai-${category}`).flatMap((group) => group.models);
     expect(options.map((option) => option.value)).toEqual([`grsai/${id}`]);
+  });
+
+  // 下架前已保存的选择仍能回读，当前目录不再提供这两项。
+  it.each(['gpt-6.1-terra', 'gpt-5.6-terra'])('GRSAI %s 仅在该连接勾选后进入对应菜单', (id) => {
+    expect(getProviderDefinition('grsai')!.models!.some((model) => model.id === id)).toBe(false);
+    const config: AppConfig = { theme: 'dark', providers: {
+      grsai: { name: 'GRSAI', apiKey: 'fixture', selectedModels: [] },
+    } };
+    expect(getConfiguredModelGroups(config, 'ai-text')).toEqual([]);
+    config.providers.grsai.selectedModels = [
+      { id, name: id, provider: 'grsai', category: 'text', executionProfile: { preset: 'openai-chat' } },
+    ];
+    const options = getConfiguredModelGroups(config, 'ai-text').flatMap((group) => group.models);
+    expect(options.map((option) => option.value)).toEqual([`grsai/${id}`]);
+    expect(getConfiguredModelGroups(config, 'ai-video')).toEqual([]);
   });
 
   it('把已选的 GRSAI 旧版模型 ID 映射到当前官网模型', () => {
@@ -737,7 +781,7 @@ describe('MiniMax 官方语音模型菜单', () => {
 describe('RelayOnAPI 模型分组', () => {
   const textIds = ['gemini-3.8-flash', 'gemini-4-argon', 'gpt-6.1-sol', 'claude-opus-5-5',
     'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.6-terra',
-    'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro',
+    'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro', 'gemini-4-hydrogen-c1',
     'claude-sonnet-5-5', 'claude-fable-5-1', 'claude-haiku-5-5'];
   const selectedModels = (): ProviderModelSelection[] => getProviderDefinition('relayonapi')!.models!
     .filter((model) => model.category === 'text');
@@ -746,7 +790,7 @@ describe('RelayOnAPI 模型分组', () => {
     category: model.category, providerConfigId,
   }));
 
-  it.each(['', 'fixture'])('预置十六个文本候选，未勾选时不自动注入节点模型（Key %s）', (apiKey) => {
+  it.each(['', 'fixture'])('预置十七个文本候选，未勾选时不自动注入节点模型（Key %s）', (apiKey) => {
     expect(selectedModels().map((model) => model.id)).toEqual(textIds);
     const config: AppConfig = { theme: 'dark', providers: {
       relayonapi: { name: '万象连接', catalogId: 'relayonapi', apiKey, selectedModels: [] },

@@ -50,6 +50,91 @@ beforeEach(() => {
 afterEach(() => { cancelNodePolling('n1'); cancelNodePolling('runninghub-message-m1'); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('RunningHub 标准媒体执行', () => {
+  it.each([
+    ['rhart-image-flux-3.1/text-to-image', 'image', { resolution: '16MP' }, { resolution: '16MP', aspectRatio: 'auto' }],
+    ['rhart-image-flux-3.1-fast/text-to-image', 'image', {}, { outputFormat: 'jpeg' }],
+    ['minimax/h3-image/text-to-image', 'image', { n: '10' }, { n: 10, size: 'auto' }],
+    ['minimax/h3-image-highspeed/text-to-image', 'image', {}, { n: 1, outputFormat: 'jpeg' }],
+    ['kling-v4/image', 'image', {}, { resolution: '2k', sequentialImageGeneration: 'disabled' }],
+    ['sand-ai/magi-2/text-to-video', 'video', {}, { duration: 10, resolution: '1080p' }],
+    ['bytedance/seedance-2.5-flash-token/text-to-video', 'video', {}, { duration: '5', resolution: '720p' }],
+    ['alibaba/qwen-audio-3.1-tts-next', 'audio', {}, { format: 'wav' }],
+    ['alibaba/qwen-audio-3.1-tts-plus', 'audio', {}, { voice: 'longanhuan_v3.1' }],
+    ['alibaba/qwen-audio-3.1-tts-flash', 'audio', {}, { voice: 'yuxiaoyun_v3.1' }],
+    ['bytedance/doubao-seed-tts-3.0', 'audio', {}, { voiceId: 'multi_female_tuanzi_v3_uranus_bigtts' }],
+  ] as const)('%s 按官方路径发送并保留字段类型', async (model, type, parameters, expected) => {
+    setup(type);
+    const prompt = process.env.RELAY_PROBE || '星光透过树林';
+    expect(getRunningHubModel(model)?.kind).toBe(type);
+    await executeRunningHubModel({ provider: 'runninghub', model, prompt, runninghubModelParameters: { ...parameters } }, type, prompt, {});
+    const [url, init] = submitted()[0];
+    expect(url).toBe(connection.baseUrl + '/openapi/v2/' + model);
+    const body = JSON.parse(String(init?.body));
+    expect(body).toMatchObject({ ...expected, [type === 'audio' ? 'text' : 'prompt']: prompt });
+  });
+
+  it.each(['w1.2', 'w1.2-fast', 'w1.2-ultrafast', 'w1.2-auto'])('Vivix %s 保留显式尾帧，混用和越界在上传前失败', async (version) => {
+    const model = getRunningHubModel('vivix/' + version + '/video');
+    expect(model?.kind).toBe('video');
+    const tail = 'https://input.test/end.png';
+    const refs = { image: [tail], imageRoles: ['last_frame'] as ['last_frame'] };
+    await expect(buildRunningHubModelRequest(connection, model!, '循环', {}, { ...refs, audio: ['https://input.test/a.wav'] }))
+      .rejects.toThrow(/混用/);
+    await expect(buildRunningHubModelRequest(connection, model!, '循环', { duration: '16' }, refs)).rejects.toThrow(/时长/);
+    expect(mocks.upload).not.toHaveBeenCalled();
+    await expect(buildRunningHubModelRequest(connection, model!, '循环', {}, refs))
+      .resolves.toMatchObject({ lastImageUrl: uploadedUrl(tail), duration: 8, resolution: '720p' });
+  });
+
+  it('MiniMax H3 Image 非法尺寸在上传前拒绝', async () => {
+    const model = getRunningHubModel('minimax/h3-image/image-edit')!;
+    await expect(buildRunningHubModelRequest(connection, model, '调整尺寸', { size: '8000x2000' },
+      { image: ['https://input.test/test.png'] })).rejects.toThrow(/尺寸/);
+    expect(mocks.upload).not.toHaveBeenCalled();
+  });
+
+  it('Qwen TTS 语速按 0.1 递增，Plus 与 Flash 各自校验音色', async () => {
+    const plus = getRunningHubModel('alibaba/qwen-audio-3.1-tts-plus')!;
+    await expect(buildRunningHubModelRequest(connection, plus, '试音', { rate: '1.05' })).rejects.toThrow(/步长/);
+    await expect(buildRunningHubModelRequest(connection, plus, '试音', { voice: 'yuxiaoyun_v3.1' })).rejects.toThrow(/选项/);
+    await expect(buildRunningHubModelRequest(connection, plus, '试音', { rate: '1.2' })).resolves.toMatchObject({ rate: 1.2 });
+  });
+
+  it('Vivix 参数指定的同图首尾帧不重复作为普通图片提交', async () => {
+    const model = getRunningHubModel('vivix/w1.2/video')!;
+    const url = 'https://input.test/loop.png';
+    const body = await buildRunningHubModelRequest(connection, model, '循环', { firstImageUrl: url, lastImageUrl: url }, { image: [url] });
+    expect(body).toMatchObject({ firstImageUrl: uploadedUrl(url), lastImageUrl: uploadedUrl(url) });
+    expect(body).not.toHaveProperty('imageUrls');
+    expect(mocks.upload).toHaveBeenCalledTimes(1);
+  });
+
+  it('MAGI-2 与 Seedance 2.5 Flash 不串用关键帧、参考字段和数量', async () => {
+    const url = 'https://input.test/a.png';
+    const magi = 'sand-ai/magi-2/';
+    const flash = 'bytedance/seedance-2.5-flash-token/';
+    const model = (id: string) => getRunningHubModel(id)!;
+    expect(model(magi + 'reference-to-video')?.kind).toBe('video');
+    await expect(buildRunningHubModelRequest(connection, model(magi + 'reference-to-video'), '测试')).rejects.toThrow(/参考/);
+    await expect(buildRunningHubModelRequest(connection, model(flash + 'multimodal-video'), '测试', {}, { image: Array(11).fill(url) })).rejects.toThrow(/数量/);
+    await expect(buildRunningHubModelRequest(connection, model(flash + 'image-to-video'), '', {}, { image: [url], imageRoles: ['last_frame'] })).rejects.toThrow(/首帧/);
+    expect(mocks.upload).not.toHaveBeenCalled();
+    for (const [id, field] of [[magi, 'imageUrl'], [flash, 'firstFrameUrl']]) {
+      const body = await buildRunningHubModelRequest(connection, model(id + 'image-to-video'), '', {}, { image: [url], imageRoles: ['first_frame'] });
+      expect(body[field]).toBe(uploadedUrl(url));
+    }
+  });
+
+  it.each(['minimax/h3-image/image-edit', 'minimax/h3-image-highspeed/image-edit',
+    'rhart-image-flux-3.1/image-to-image', 'rhart-image-flux-3.1-fast/image-to-image'])('%s 拒绝空图和超量，不上传素材', async (id) => {
+    const model = getRunningHubModel(id);
+    expect(model?.kind).toBe('image');
+    await expect(buildRunningHubModelRequest(connection, model!, '改图', { imageUrls: '[]' })).rejects.toThrow(/请填写/);
+    const count = id.startsWith('minimax') ? 17 : 11;
+    await expect(buildRunningHubModelRequest(connection, model!, '改图', {}, { image: Array(count).fill('https://input.test/a.png') })).rejects.toThrow(/数量/);
+    expect(mocks.upload).not.toHaveBeenCalled();
+  });
+
   it.each(['standard', 'prime'] as const)('HappyWan %s 文生、单尾帧及多模态走各自真实端点', async (tier) => {
     setup('video');
     const family = `alibaba/happywan-${tier}`;
@@ -228,6 +313,11 @@ describe('RunningHub 标准媒体执行', () => {
       if (model.id.includes('doubao-seed-audio')) {
         delete values.image_url;
         delete values.imageUrl;
+      }
+      if (model.id.startsWith('vivix/w1.2')) {
+        // 这里验证多模态输入，关键帧和混用拒绝有单独的参数化用例。
+        delete values.firstImageUrl;
+        delete values.lastImageUrl;
       }
       await expect(buildRunningHubModelRequest(connection, model, '测试模型输入的提示词足够长用于验证参数转换', values), model.id).resolves.toBeTypeOf('object');
     }

@@ -27,6 +27,78 @@ function ref(kind: MediaReference['kind'], number: number, role: MediaReference[
 }
 
 describe('ToAPIs 已核对的渠道合同', () => {
+
+  it('账号清单只返回本站已适配的文本与媒体型号', () => {
+    const ids = ['gpt-6.3-astra', 'gpt-6.3-astra-official', 'grok-image', 'seedance-2-6', 'unknown'];
+    const selected = matchToapisCatalog(ids.map((id) => ({ id, name: id, provider: 'site', category: 'text' as const })));
+    expect(selected.map(({ id }) => id)).toEqual(ids.slice(0, 4));
+    expect(selected.map(({ category }) => category)).toEqual(['text', 'text', 'image', 'video']);
+    expect(selected.every(({ provider }) => provider === 'site')).toBe(true);
+  });
+
+  it.each([
+    ['muse-image-2', '2K', 10, { size: '1:1' }], ['grok-image', '1k', 5, { aspect_ratio: '1:1' }],
+  ] as const)('%s 只发一个结果，保留参考图列表和精确尺寸字段', (id, imageSize, limit, ratio) => {
+    const imageUrls = [ref('image', 1).url];
+    const built = buildModelProtocolRequest({ baseUrl: 'https://api.toapis.cn/v1', apiKey: 'fixture',
+      protocol: model(id).executionProfile!.protocol!,
+      variables: { model: id, prompt: '图片', aspectRatio: '1:1', imageSize, imageUrls, imageQuality: 'medium', n: 1 } });
+    expect(built.url).toBe('https://api.toapis.cn/v1/images/generations');
+    expect(built.renderedBody).toEqual({ model: id, prompt: '图片', resolution: imageSize, n: 1, image_urls: imageUrls, ...ratio });
+    expect(() => assertConfiguredImageReferences(model(id).imageCapability!, limit + 1)).toThrow();
+  });
+
+  it('各视频渠道分开发送首尾帧、普通参考与音频', () => {
+    const first = ref('image', 1, 'first_frame');
+    const last = ref('image', 2, 'last_frame');
+    const image = ref('image', 3);
+    const audio = ref('audio', 1);
+    const clip = ref('video', 1);
+    const build = (id: string, references: MediaReference[]) => {
+      const request = video(id, references);
+      assertToapisVideoInput(request);
+      const protocol = model(id).executionProfile!.protocol!;
+      const variables = toapisVideoVariables(request, buildCanonicalVideoProtocolVariables(request));
+      expect(findUnusedReferenceVariables(JSON.stringify(protocol), variables), id).toEqual([]);
+      const built = buildModelProtocolRequest({ baseUrl: 'https://api.toapis.com/v1', apiKey: 'fixture', protocol, variables });
+      expect(built.url).toBe('https://api.toapis.com/v1/videos/generations');
+      expect(built.renderedBody).toMatchObject({ model: id });
+      return built.renderedBody;
+    };
+    expect(build('seedance-2-6', [audio])).toMatchObject({
+      resolution: '720p', duration: 5, audio_with_roles: [{ url: audio.url, role: 'reference_audio' }],
+    });
+    expect(build('seedance-2-6', [first])).toMatchObject({ aspect_ratio: 'adaptive' });
+    expect(build('seedance-2-ext', [image])).toMatchObject({ reference_images: [image.url], resolution: '720p' });
+    expect(build('wan3.0-video-prime', [image])).not.toHaveProperty('image_with_roles');
+    expect(build('wan3.0-video-prime', [image])).toMatchObject({ reference_images: [image.url] });
+    const kling = build('kling-4.5-preview', [first, last]);
+    expect(kling).toMatchObject({ resolution: '1080p', duration: 5, image_with_roles: [
+      { url: first.url, role: 'first_frame' }, { url: last.url, role: 'last_frame' },
+    ] });
+    expect(kling).not.toHaveProperty('aspect_ratio');
+    expect(build('grok-imagine-video-1.5-official', [first])).toMatchObject({ image: first.url, duration: 8 });
+    expect(build('grok-imagine-video-official', [image])).toMatchObject({ reference_images: [image.url] });
+    expect(build('grok-imagine-video-official', [first, image])).toMatchObject({
+      image: first.url, reference_images: [image.url],
+    });
+    expect(build('muse-video-2', [first, last])).toMatchObject({ first_frame_image: first.url, last_frame_image: last.url, duration: 10 });
+    expect(build('pixverse-v7', [first])).not.toHaveProperty('aspect_ratio');
+    expect(build('pixverse-v7', [image, clip, audio])).toMatchObject({
+      image_references: [{ url: image.url }], video_references: [{ url: clip.url }], audio_references: [{ url: audio.url }],
+    });
+    expect(() => build('grok-imagine-video-1.5-official', [])).toThrow();
+    expect(() => build('kling-4.5-preview', [image])).toThrow();
+    expect(() => build('seedance-2-ext', [first])).toThrow();
+    expect(() => build('pixverse-v7', [first, image])).toThrow();
+    expect(() => build('pixverse-v7', [audio])).toThrow();
+    const references = Array.from({ length: 8 }, (_, index) => ref('image', index + 3));
+    expect(build('muse-video-2', [first, last, ...references])).toMatchObject({
+      image_urls: references.map(({ url }) => url),
+    });
+    expect(() => build('muse-video-2', [first, last, ...references, clip])).toThrow('10');
+  });
+
   it('Kling 4.0 保留尾帧并省略关键帧比例，Flash 不接受尾帧或 1080p', () => {
     const tail = ref('image', 1, 'last_frame');
     const request = video('kling-4.0', [tail]);
@@ -112,7 +184,7 @@ describe('ToAPIs 已核对的渠道合同', () => {
   it('保留原有文本顺序并同步官方普通对话候选，以远端实际返回的精确 ID 决定可用性', () => {
     expect(TOAPIS_TEXT_MODEL_IDS.slice(0, 9)).toEqual(['gemini-3.8-flash', 'gemini-4-argon', 'qwen3.8-flash', 'deepseek-v4.1-flash',
       'gpt-6.1-sol', 'grok-4.7', 'qwen3.8-27b', 'claude-opus-5-5', 'glm-5.3-flash']);
-    expect(new Set(TOAPIS_TEXT_MODEL_IDS).size).toBe(108);
+    expect(new Set(TOAPIS_TEXT_MODEL_IDS).size).toBe(110);
     const result = matchToapisCatalog(['gpt-6.1-sol', 'gpt-5.6-sol', 'gpt-6.2-sol', 'gemini-4-carbon',
       'gpt-5.3-codex-official', 'MiniMax-H3', 'suno', 'unknown-video'].map((id) => ({
       id, name: id, provider: 'toapis-user', category: 'text',

@@ -61,6 +61,17 @@ const WORKFLOW_MEDIA_KIND: Partial<Record<WorkflowCategory, MediaModelKind>> = {
 };
 
 const APIMART_TEXT_UPDATES = [
+  ['gpt-6.3-astra', 'GPT-6.3 Astra'],
+  ['claude-sonnet-5-5', 'Claude Sonnet 5.5'],
+  ['claude-haiku-5-5', 'Claude Haiku 5.5'],
+  ['claude-fable-5.1', 'Claude Fable 5.1'],
+  ['claude-fable-5.2', 'Claude Fable 5.2'],
+  ['gemini-helium', 'Gemini Helium'],
+  ['gemini-3.7-flash', 'Gemini 3.7 Flash'],
+  ['MiniMax-M4', 'MiniMax M4'],
+  ['qwen4-max', 'Qwen 4 Max'],
+  ['kimi-k3', 'Kimi K3'],
+  ['step-3.7-flash', 'Step 3.7 Flash'],
   ['gpt-6.2-astra', 'GPT-6.2 Astra'],
   ['gpt-6.2-sol', 'GPT-6.2 Sol'],
   ['gpt-6.1-terra', 'GPT-6.1 Terra'],
@@ -77,6 +88,7 @@ const APIMART_TEXT_UPDATES = [
 ];
 
 const APIMART_IMAGE_UPDATES = [
+  ['flux-3.1-image', 'FLUX 3.1 Image', '1–16 MP，支持最多 10 张参考图'],
   ['kling-v4-image', 'Kling Image 4.0', '2K/4K/8K，支持参考图'],
   ['kling-v4-long-image', 'Kling Image 4.0 网页长图', '1K/2K，当前支持文生网页长图'],
   ['gemini-nano-banana-3', 'Nano Banana 3', '1K/2K/4K/8K，支持参考图'],
@@ -92,7 +104,8 @@ const APIMART_IMAGE_UPDATES = [
 ];
 
 // 没有勾选记录的旧连接沿用原有默认模型。新增候选需要明确勾选。
-const APIMART_OPT_IN_MODEL_REFS = new Set([
+const OPT_IN_MODEL_REFS = new Set([
+  'grsai/gpt-6.3-astra', 'grsai/happywan',
   ...APIMART_TEXT_UPDATES.map(([id]) => `apimart/${id}`),
   ...APIMART_IMAGE_UPDATES.map(([id]) => `apimart/${id}`),
   ...APIMART_OMNI_12_MODELS.map(({ id }) => `apimart/${id}`),
@@ -816,7 +829,7 @@ export function getConfiguredModelGroups(
       if (group.id === 'runninghub' && filterSelectedModels && selectedIds === null && !isLegacyRunningHubModel(model.value)) return false;
       if (!model.nodeTypes.includes(modelNodeType)) return false;
       if (!filterSelectedModels) return true;
-      if (selectedIds === null) return group.id !== 'apimart' || !APIMART_OPT_IN_MODEL_REFS.has(model.value);
+      if (selectedIds === null) return !OPT_IN_MODEL_REFS.has(model.value);
       return selectedIds.has(normalizedCatalogModelId(model.value, modelProvider));
     }).map((model) => {
       const selected = selectedModels?.find(

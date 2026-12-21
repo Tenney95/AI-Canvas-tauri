@@ -3,6 +3,15 @@ import { filterRelayonGroupPricing, getRelayonGroupPresetModels, isRelayonOffici
 import { RELAYON_MODEL_MANIFEST } from '../../src/services/ai/providers/relayonModelManifest';
 
 describe('万象媒体新地址与旧官方来源兼容', () => {
+
+  it.each([['gemini-4-hydrogen-c1', 'Gemini号池'], ['sd-2.6-c3', 'video']])('%s 仅在对应分组与远端可用目录出现', (id, group) => {
+    const has = (name: string) => getRelayonGroupPresetModels(RELAYON_MODEL_MANIFEST, name).some((model) => model.id === id);
+    expect(['video', 'image', 'Gemini号池', 'GPTpro号池', 'Claudekiro号池', 'default'].filter(has)).toEqual([group]);
+    const payload = { success: true, data: [{ model_name: id, enable_groups: [group] }] };
+    expect(filterRelayonGroupPricing(RELAYON_MODEL_MANIFEST, group, payload).map((entry) => entry.id)).toEqual([id]);
+    expect(filterRelayonGroupPricing(RELAYON_MODEL_MANIFEST, 'image', payload)).toEqual([]);
+  });
+
   it.each(['Claudekiro号池', ' ClaudeMax号池 '])('Claude 分组 %s 匹配当前官方分组与已适配候选', (group) => {
     const payload = { success: true, data: [
       { model_name: 'claude-opus-5-5', enable_groups: ['Claudekiro号池'] },

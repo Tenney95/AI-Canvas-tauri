@@ -20,6 +20,52 @@ import { jsonResponse, setupTransportFixture } from './transportFixture';
 setupTransportFixture(transportMocks.corsSafeFetch);
 
 describe('Replicate 官方 Prediction 通用执行入口', () => {
+  it('Seedance 2.6 试跑拒绝小数秒，首尾帧采用自适应比例', async () => {
+    const { buildVideoTestVariables } = await import('../../../src/components/settings/modelProtocolTestRun');
+    const model = REPLICATE_MODEL_MANIFEST.find(({ id }) => id === 'bytedance/seedance-2.6')!;
+    const url = 'https://media.site/first.png';
+    const trial = (duration: number) => buildVideoTestVariables(model, 'keyframe',
+      { firstImage: url, lastImage: url, images: '', videos: '', audios: '' },
+      { prompt: '循环', duration, aspectRatio: '16:9' }, undefined, undefined, undefined, 'replicate');
+    await expect(trial(5.5)).rejects.toThrow(/整秒/);
+    await expect(trial(5)).resolves.toMatchObject({ firstImage: url, lastImage: url, aspectRatio: 'adaptive' });
+  });
+
+  it.each([
+    ['bytedance/seedance-2.6', '4k', 'image', 'last_frame_image'],
+    ['bytedance/seedance-2.6-flash', '1080p', 'image', 'last_frame_image'],
+    ['kwaivgi/kling-v4.5-preview', '480p', 'start_image', 'end_image'],
+    ['alibaba/wan-3', '720p', 'image', ''],
+    ['alibaba/wan-3-prime', '720p', 'image', ''],
+    ['pixverse/pixverse-v7', '2k', 'image', ''],
+  ])('%s 关键帧请求不丢图，非法帧不会提交 ' + (process.env.RELAY_PROBE ?? ''), async (id, resolution, firstKey, lastKey) => {
+    const model = REPLICATE_MODEL_MANIFEST.find((entry) => entry.id === id);
+    expect(model?.category).toBe('video');
+    useAppStore.getState().saveProviderConfig('replicate-test', { name: 'Replicate', catalogId: 'replicate',
+      apiKey: 'replicate-fixture', selectedModels: [model!] });
+    const general = useAppStore.getState().config.generalModels!.find((item) => item.providerConfigId === 'replicate-test')!;
+    const prompt = process.env.RELAY_PROBE || '从海面升起';
+    const params = { provider: 'general', model: 'general/' + general.id, prompt, seedanceRatio: '16:9', seedanceResolution: resolution } as const;
+    const first = { kind: 'image', origin: 'connection', role: 'first_frame', url: 'https://input.example/first.png' } as const;
+    const last = { ...first, role: 'last_frame', url: id.endsWith('flash') ? first.url : 'https://input.example/end.png' } as const;
+    await expect(generateVideo({ ...params, referenceMedia: [last] })).rejects.toThrow(/首帧|尾帧/);
+    if (!lastKey) await expect(generateVideo({ ...params, referenceMedia: [first, last] })).rejects.toThrow(/最多|尾帧/);
+    if (id.startsWith('bytedance/')) {
+      await expect(generateVideo({ ...params, seedanceResolution: id.endsWith('flash') ? '4k' : '1080p' })).rejects.toThrow(/分辨率/);
+      await expect(generateVideo({ ...params, referenceMedia: [first, { ...last, role: 'reference', url: 'https://input.example/other.png' }] })).rejects.toThrow(/混用/);
+    }
+    expect(transportMocks.corsSafeFetch).not.toHaveBeenCalled();
+    transportMocks.corsSafeFetch.mockResolvedValueOnce(jsonResponse({ id: 'rep-task', status: 'starting' }))
+      .mockResolvedValueOnce(jsonResponse({ id: 'rep-task', status: 'succeeded', output: 'https://replicate.delivery/clip.mp4' }));
+    await generateVideo({ ...params, referenceMedia: lastKey ? [first, last] : [first] });
+    const [url, init] = transportMocks.corsSafeFetch.mock.calls[0];
+    expect(url).toBe(REPLICATE_BASE_URL + '/models/' + id + '/predictions');
+    const input = JSON.parse(String(init.body)).input;
+    expect(input).toMatchObject({ prompt, [firstKey]: first.url, ...(lastKey ? { [lastKey]: last.url } : {}) });
+    expect(input).not.toHaveProperty('reference_images');
+    if (id.startsWith('bytedance/')) expect(input.aspect_ratio).toBe('adaptive');
+  });
+
   it.each(REPLICATE_MODEL_MANIFEST)('$id 根据模型能力构建请求并只查询提交返回的 ID', async (model) => {
     const key = 'replicate-fixture';
     useAppStore.getState().saveProviderConfig('replicate-test', { name: 'Replicate', catalogId: 'replicate',
@@ -28,6 +74,8 @@ describe('Replicate 官方 Prediction 通用执行入口', () => {
     const banana3 = model.id === 'google/nano-banana-3';
     const flux31 = model.id === 'black-forest-labs/flux-3.1-image';
     const ideogram46 = model.id === 'ideogram-ai/ideogram-4-6';
+    const klingImage = model.id === 'kwaivgi/kling-v4-image';
+    const videoResolution = model.id === 'kwaivgi/kling-v4.5-preview' ? '1080p' : '720p';
     const singleImage = banana3 || flux31;
     const out = model.category === 'image'
       ? singleImage ? 'https://replicate.delivery/single.png' : ['https://replicate.delivery/a.png', 'https://replicate.delivery/b.png']
@@ -41,7 +89,7 @@ describe('Replicate 官方 Prediction 通用执行入口', () => {
           : ideogram46 ? { imageSize: 'auto_4k', imageQuality: 'high' } : {}) }, singleImage ? 1 : 2);
       expect(result.results.map((item) => item.url)).toEqual(Array.isArray(out) ? out : [out]);
     } else {
-      const result = await generateVideo({ ...params, seedanceDuration: 6, seedanceRatio: '16:9', seedanceResolution: '720p' });
+      const result = await generateVideo({ ...params, seedanceDuration: 6, seedanceRatio: '16:9', seedanceResolution: videoResolution });
       expect(result.url).toBe(out);
     }
     const [submit, poll] = transportMocks.corsSafeFetch.mock.calls;
@@ -51,8 +99,10 @@ describe('Replicate 官方 Prediction 通用执行入口', () => {
     const input = JSON.parse(String(submit[1].body)).input;
     expect(input).toMatchObject(model.category === 'image' ? banana3 ? { aspect_ratio: '21:9', resolution: '8K', output_format: 'png' }
       : flux31 ? { aspect_ratio: '21:9', resolution: '4k', mode: 'fast', output_format: 'png', grounding: 'off' }
+      : klingImage ? { num_images: 2, aspect_ratio: '21:9', result_type: 'single' }
       : ideogram46 ? { num_images: 2, size: 'auto_4k', quality: 'high' } : { num_outputs: 2, aspect_ratio: '21:9' }
-      : { duration: 6, resolution: '720p' });
+      : model.id === 'pixverse/pixverse-v7' ? { duration: 6, quality: '720p' }
+      : { duration: 6, resolution: videoResolution });
     if (singleImage || ideogram46) expect(input).not.toHaveProperty('num_outputs');
   });
 

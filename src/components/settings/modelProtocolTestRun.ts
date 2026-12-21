@@ -13,7 +13,9 @@ import type { ChatApiMessage } from '../../services/ai/chatApiProtocol';
 import { resolveCanonicalVideoRequest } from '../../services/ai/videoRequestResolver';
 import { sandVariables, type SandVariant } from '../../services/ai/providers/sandVideoContract';
 import { compileMagiGatewayRequest, type magiVideoGateway } from '../../services/ai/providers/magiVideoGateways';
+import { assertBeatapiImageReferences, assertBeatapiVideoInput, beatapiVideoVariables, isBeatapiTask } from '../../services/ai/providers/beatapiModelManifest';
 import { assertImagineArtFrames, assertImagineArtImageUrls, imagineArtResolution } from '../../services/ai/providers/imagineartModelManifest';
+import { assertReplicateVideoInput, replicateVideoVariables } from '../../services/ai/providers/replicateModelManifest';
 
 export type ProtocolChoice = ModelProtocolPresetId | 'legacy';
 
@@ -149,10 +151,16 @@ export async function buildVideoTestVariables(
     generateAudio: typeof overrides.generateAudio === 'boolean' ? overrides.generateAudio : undefined,
   };
   if (sand) return sandVariables(resolveCanonicalVideoRequest(params, { references, capability: model.videoCapability }), sand);
+  if (catalogId === 'replicate') assertReplicateVideoInput(model.id, references, prompt, params.seedanceDuration);
   if (gateway) return compileMagiGatewayRequest(gateway,
     resolveCanonicalVideoRequest(params, { references, capability: model.videoCapability })).variables;
-  const { buildGeneralVideoProtocolVariables } = await import('../../services/ai/generateVideo');
-  const variables = buildGeneralVideoProtocolVariables(model.id, params, {
+  const builders = await import('../../services/ai/generateVideo');
+  if (catalogId === 'beatapi' && isBeatapiTask(model.id, 'video')) {
+    const request = resolveCanonicalVideoRequest(params, { references, capability: model.videoCapability });
+    assertBeatapiVideoInput(request);
+    return beatapiVideoVariables(request, builders.buildCanonicalVideoProtocolVariables(request));
+  }
+  const variables = builders.buildGeneralVideoProtocolVariables(model.id, params, {
     prompt, references,
     imageUrls: references.filter((reference) => reference.kind === 'image').map((reference) => reference.url),
     videoUrls: references.filter((reference) => reference.kind === 'video').map((reference) => reference.url),
@@ -161,6 +169,7 @@ export async function buildVideoTestVariables(
       : references.length ? 'image-to-video' : 'text-to-video',
   }, model.videoCapability);
   // 素材与衍生参数只由当前场景及共享构造器决定，不能被 JSON 中另一种模式的旧变量覆盖。
+  if (catalogId === 'replicate') return { ...overrides, ...replicateVideoVariables(model.id, variables) };
   return { ...overrides, ...(klingFrameMode ? klingKeyframeVariables(variables, klingFrameMode) : variables) };
 }
 
@@ -178,6 +187,11 @@ export async function buildImageTestVariables(
   catalogId?: string,
 ): Promise<ModelProtocolVariables> {
   const capability = model.imageCapability;
+  if (catalogId === 'beatapi' && isBeatapiTask(model.id, 'image')) {
+    const urls = trialImageUrls(overrides);
+    if (capability) assertConfiguredImageReferences(capability, urls.length);
+    assertBeatapiImageReferences(model.id, urls);
+  }
   if (catalogId === 'imagineart') {
     const urls = trialImageUrls(overrides);
     if (capability) assertConfiguredImageReferences(capability, urls.length);

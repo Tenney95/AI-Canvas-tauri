@@ -101,7 +101,7 @@ describe('CCC simultaneous group settings', () => {
     expect(field('启用 视频 MiniMax-H3')).toBeDefined();
     expect(field('启用 视频 gpt-image-2')).toBeUndefined();
     expect(field(`启用 ${banana} Nano-Banana-pro`)).toBeDefined();
-    expect(currentModelIds(banana)).toEqual(['Nano-Banana-pro', 'Nano-Banana-2', 'Nano-Banana-2.1']);
+    expect(currentModelIds(banana)).toEqual(['Nano-Banana-pro', 'Nano-Banana-2', 'Nano-Banana-2.1', 'Nano-Banana-3']);
     expect(field(`启用 ${banana} nano-banana-pro`)).toBeUndefined();
     for (const id of currentModelIds(banana)) expect(field(`启用 ${banana} ${id}`).props.checked).toBe(false);
     expect(field(`启用 ${banana} gpt-image-2`)).toBeUndefined();
@@ -111,7 +111,7 @@ describe('CCC simultaneous group settings', () => {
   });
 
   it('keeps a nine-model stale catalog out of the current list while preserving six legacy selections', async () => {
-    const catalog = props.presetModels.filter((model) => /^(?:gemini-.*image|nano-banana)/i.test(model.id));
+    const catalog = props.presetModels.filter((model) => model.id !== 'Nano-Banana-3' && /^(?:gemini-.*image|nano-banana)/i.test(model.id));
     const legacy = catalog.filter((model) => !['Nano-Banana-pro', 'Nano-Banana-2', 'Nano-Banana-2.1'].includes(model.id))
       .map((model) => ({ ...model, provider: 'cccapi-banana' }));
     expect(catalog).toHaveLength(9);
@@ -119,7 +119,7 @@ describe('CCC simultaneous group settings', () => {
     props.providerConfigs = { 'cccapi-banana': { name: '香蕉', catalogId: 'cccapi', cccGroup: banana,
       apiKey: 'banana-fixture', catalogModels: catalog, selectedModels: legacy } };
     render();
-    expect(currentModelIds(banana)).toEqual(['Nano-Banana-pro', 'Nano-Banana-2', 'Nano-Banana-2.1']);
+    expect(currentModelIds(banana)).toEqual(['Nano-Banana-pro', 'Nano-Banana-2', 'Nano-Banana-2.1', 'Nano-Banana-3']);
     const compatibility = field(`已保存的兼容型号 ${banana}`);
     expect(compatibility.type).toBe('details');
     expect(compatibility.props.open).toBeUndefined();

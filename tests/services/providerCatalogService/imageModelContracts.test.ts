@@ -161,16 +161,26 @@ describe('CCC API 内置厂商目录', () => {
 describe('GPT Image 2.6 的逐厂商目录', () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it('CCC 的 GPT 和 Claude 文本候选按组隔离，GPT-Pro 只加入文档明确的两款图片', () => {
+    const models = getProviderDefinition('cccapi')!.models!;
+    const gpt = getCccGroupPresetModels(models, 'GPT-Pro分组');
+    expect(gpt.filter((model) => model.category === 'image').map((model) => model.id).sort()).toEqual(['gpt-image-2', 'gpt-image-2.6']);
+    expect(gpt.some((model) => model.id === 'gpt-6')).toBe(true);
+    expect(gpt.some((model) => model.id === 'claude-sonnet-5-5')).toBe(false);
+    expect(getCccGroupPresetModels(models, 'CC-MAX满血').some((model) => model.id === 'claude-sonnet-5-5')).toBe(true);
+  });
+
   it('CCC 只加入基础款，不继承其他中转的质量及透明枚举', () => {
     const models = getProviderDefinition('cccapi')!.models!;
     expect(models.find((item) => item.id === 'gpt-image-2.6')).toMatchObject({
       category: 'image', imageReferenceRequestMode: 'edits-multipart',
+      description: '在 CCC生图白嫖、CCC生图稳定和 GPT-Pro 分组开放，实际分辨率由渠道决定',
     });
     expect(models.find((item) => item.id === 'gpt-image-2.6')?.imageCapability).toBeUndefined();
     expect(models.some((item) => /^gpt-image-2\.6-/.test(item.id))).toBe(false);
-    for (const group of ['CCC生图白嫖', 'CCC生图稳定', 'gpt-image-2/2.5（官k）', '🍌香蕉（官k）']) {
+    for (const group of ['CCC生图白嫖', 'CCC生图稳定', 'GPT-Pro分组', 'GPT-特价Pro', 'gpt-image-2/2.5（官k）', '🍌香蕉（官k）']) {
       expect(getCccGroupPresetModels(models, group).some((item) => item.id === 'gpt-image-2.6'))
-        .toBe(group === 'CCC生图白嫖');
+        .toBe(['CCC生图白嫖', 'CCC生图稳定', 'GPT-Pro分组'].includes(group));
     }
   });
 
@@ -208,7 +218,7 @@ describe('CCC Gemini 图片型号与旧连接协议兼容', () => {
     vi.restoreAllMocks();
   });
 
-  it('香蕉当前预置仅展示三个精确型号，不把旧别名当作当前候选', () => {
+  it('香蕉当前预置仅展示四个精确型号，不把旧别名当作当前候选', () => {
     const models = getProviderDefinition('cccapi')!.models!;
     const original = structuredClone(models);
     const current = getCccGroupPresetModels(models, '🍌香蕉（官k）');
@@ -232,12 +242,12 @@ describe('CCC Gemini 图片型号与旧连接协议兼容', () => {
 
   it('当前 Key 返回的三款香蕉保留精确 ID 和分辨率，不添加未返回候选', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ data: [
-      { id: 'Nano-Banana-pro' }, { id: 'Nano-Banana-2.1' },
+      { id: 'Nano-Banana-pro' }, { id: 'Nano-Banana-2.1' }, { id: 'Nano-Banana-3' },
     ] })));
     const result = await fetchProviderModelCatalog({ providerId: 'ccc-banana-current', config: {
       name: 'CCC', catalogId: 'cccapi', cccGroup: '🍌香蕉（官k）', apiKey: 'fixture-key',
     }, fallbackModels: [...getProviderDefinition('cccapi')!.models!] });
-    expect(result.models.map((model) => model.id).sort()).toEqual(['Nano-Banana-2.1', 'Nano-Banana-pro']);
+    expect(result.models.map((model) => model.id).sort()).toEqual(['Nano-Banana-2.1', 'Nano-Banana-3', 'Nano-Banana-pro']);
     for (const model of result.models) {
       expect(model.imageCapability).toMatchObject({ resolutions: ['1K', '2K', '4K'], defaultResolution: '1K' });
       expect(model.imageCapability?.qualities).toBeUndefined();
@@ -246,9 +256,9 @@ describe('CCC Gemini 图片型号与旧连接协议兼容', () => {
     }
   });
 
-  it('候选包含网页的三个精确 Nano Banana 写法，并保留旧型号 ID', () => {
+  it('候选包含网页的四个精确 Nano Banana 写法，并保留旧型号 ID', () => {
     const models = getProviderDefinition('cccapi')!.models!;
-    for (const id of ['Nano-Banana-pro', 'Nano-Banana-2', 'Nano-Banana-2.1', 'nano-banana-pro', 'nano-banana2']) {
+    for (const id of ['Nano-Banana-pro', 'Nano-Banana-2', 'Nano-Banana-2.1', 'Nano-Banana-3', 'nano-banana-pro', 'nano-banana2']) {
       expect(models.find((model) => model.id === id), id).toMatchObject({
         id, category: 'image', provider: 'cccapi', inputModalities: ['text', 'image'],
         executionProfile: { preset: 'custom', protocol: { submit: {

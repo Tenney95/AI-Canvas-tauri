@@ -65,9 +65,9 @@ describe('RunningHub 标准模型目录', () => {
     expect(generation.schema.enum).not.toBe(getImageCapabilityTemplate('nano-banana-pro').resolutions);
   });
 
-  it('362 个媒体操作有唯一合同、官方来源及正确输出菜单', () => {
-    expect(RUNNINGHUB_MODEL_MANIFEST).toHaveLength(362);
-    expect(new Set(RUNNINGHUB_MODEL_MANIFEST.map((model) => model.id)).size).toBe(362);
+  it('385 个媒体操作有唯一合同、官方来源及正确输出菜单', () => {
+    expect(RUNNINGHUB_MODEL_MANIFEST).toHaveLength(385);
+    expect(new Set(RUNNINGHUB_MODEL_MANIFEST.map((model) => model.id)).size).toBe(385);
     const options = defaultModelGroups.find((group) => group.id === 'runninghub')!.models;
     for (const model of RUNNINGHUB_MODEL_MANIFEST) {
       expect(model.source).toMatch(/^https:\/\/www\.runninghub\.(cn|ai)\//);
@@ -97,8 +97,11 @@ describe('RunningHub 标准模型目录', () => {
     expect(getConfiguredModelGroups(config, 'ai-image')[0].models).toHaveLength(7);
     expect(getConfiguredModelGroups(config, 'ai-video')).toEqual([]);
     const catalog = await fetchProviderModelCatalog({ providerId: 'runninghub-model', config: config.providers['runninghub-model'] });
-    expect(catalog.models).toHaveLength(369);
+    expect(catalog.models).toHaveLength(392);
     expect(catalog.models).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'rhart-image-flux-3.1-fast/image-to-image', category: 'image' }),
+      expect.objectContaining({ id: 'bytedance/seedance-2.5-flash-token/multimodal-video', category: 'video' }),
+      expect.objectContaining({ id: 'alibaba/qwen-audio-3.1-tts-next', category: 'audio' }),
       expect.objectContaining({ id: 'seedream-v5.5/text-to-image', category: 'image' }),
       expect.objectContaining({ id: 'dola-Seedream-5.5/image-to-image', category: 'image' }),
       expect.objectContaining({ id: 'bytedance/doubao-seed-audio-1.5/audio-generation', category: 'audio' }),

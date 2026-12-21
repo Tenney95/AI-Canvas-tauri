@@ -34,7 +34,7 @@ import { getChatApiHeaders, normalizeGeminiModelId, resolveChatApiProtocol } fro
 import { XAI_BASE_URL, XAI_MODEL_MANIFEST } from './providers/xaiModelManifest';
 import { IMAGINEART_BASE_URL, IMAGINEART_MODEL_MANIFEST } from './providers/imagineartModelManifest';
 import { REPLICATE_BASE_URL, REPLICATE_MODEL_MANIFEST } from './providers/replicateModelManifest';
-import { GRSAI_ADDED_MODELS } from './grsaiModels';
+import { GRSAI_ADDED_MODELS, GRSAI_RETIRED_CANDIDATES } from './grsaiModels';
 import { DREAMINA_IMAGE_MODELS, DREAMINA_VIDEO_MODELS } from './dreaminaModels';
 import { MUSE_BASE_URL, MUSE_MODEL_MANIFEST } from './museModels';
 import { matchToapisCatalog, resolveToapisImageModelContract, TOAPIS_MODEL_MANIFEST } from './providers/toapisModelManifest';
@@ -334,6 +334,7 @@ const CCC_BANANA_TEMPLATES: Record<string, ImageCapabilityTemplateId> = {
   'nano-banana-pro': 'nano-banana-pro', 'Nano-Banana-pro': 'nano-banana-pro',
   'gemini-3.1-flash-image': 'nano-banana-2', 'nano-banana2': 'nano-banana-2',
   'Nano-Banana-2': 'nano-banana-2', 'Nano-Banana-2.1': 'nano-banana-2.1',
+  'Nano-Banana-3': 'nano-banana',
 };
 
 function cccGptImageOptions() {
@@ -346,6 +347,7 @@ function cccGptImageOptions() {
 
 const CCCAPI_MODEL_MANIFEST: readonly ProviderModelSelection[] = [
   ...[
+    'gpt-6', 'claude-sonnet-5-5',
     'DeepSeek-V4.1-Flash', 'GLM-5.3-Flash', 'Qwen3.8-Flash', 'mI MiMo-V2.5', 'Hy3',
     'claude-3-5-haiku', 'claude-3-5-sonnet', 'claude-3-7-sonnet',
     'claude-haiku-4-5', 'claude-haiku-4.5',
@@ -404,7 +406,7 @@ const CCCAPI_MODEL_MANIFEST: readonly ProviderModelSelection[] = [
   },
   {
     id: 'gpt-image-2.6', name: 'GPT Image 2.6', category: 'image', provider: 'cccapi',
-    description: '当前在 CCC生图白嫖渠道开放；实际分辨率由渠道决定，质量与背景能力待公布',
+    description: '在 CCC生图白嫖、CCC生图稳定和 GPT-Pro 分组开放，实际分辨率由渠道决定',
     imageReferenceRequestMode: 'edits-multipart',
   },
   ...[
@@ -749,7 +751,7 @@ const BUILT_IN_PROVIDER_ENTRIES: Omit<ProviderDefinition, 'policy'>[] = [
   ...MAGI_VIDEO_GATEWAYS.map((gateway): Omit<ProviderDefinition, 'policy'> => ({
     id: gateway.id, name: gateway.name, badgeText: gateway.badgeText,
     authType: 'api-key', catalogAdapter: 'local-manifest',
-    description: gateway.id === 'beatapi' ? 'MAGI-2、HappyWan 视频与 Nano Banana 3 图片生成。'
+    description: gateway.id === 'beatapi' ? '图片与视频生成，支持多种模型和参考素材。'
       : '视频生成，按当前平台的接口与账户计费。',
     defaultBaseUrl: gateway.origin, allowCustomBaseUrl: false, externalUrl: gateway.docs,
     credentials: [{ ...API_KEY_FIELD, placeholder: gateway.keyHint }],
@@ -1601,7 +1603,8 @@ export async function fetchProviderModelCatalog(
         ...(unverifiedCatalog ? { warning: '当前展示内置候选模型，未验证 API Key 或模型权限。' } : {}) };
     }
     return { models: definition.id === 'grsai'
-      ? mergeRemoteCatalogMetadata(normalizedFallback, [...GRSAI_ADDED_MODELS])
+      ? mergeRemoteCatalogMetadata(normalizedFallback.filter(({ id }) => !GRSAI_RETIRED_CANDIDATES.has(id.replace(/^grsai\//, ''))),
+        [...GRSAI_ADDED_MODELS])
       : normalizedFallback, source: 'local-manifest' };
   }
 

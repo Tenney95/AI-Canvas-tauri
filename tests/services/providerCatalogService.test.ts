@@ -689,10 +689,10 @@ describe('万象 API 内置目录与连接身份', () => {
     expect(definition?.models?.filter((model) => model.category === 'text').map((model) => model.id)).toEqual([
       'gemini-3.8-flash', 'gemini-4-argon', 'gpt-6.1-sol', 'claude-opus-5-5',
       'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.6-terra',
-      'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro',
+      'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro', 'gemini-4-hydrogen-c1',
       'claude-sonnet-5-5', 'claude-fable-5-1', 'claude-haiku-5-5',
     ]);
-    expect(definition?.models).toHaveLength(52);
+    expect(definition?.models).toHaveLength(54);
     expect(definition?.models?.filter((model) => model.category === 'image').map((model) => model.id)).toEqual([...RELAYON_IMAGE_MODEL_IDS]);
     expect(definition?.models?.filter((model) => model.category === 'video').map((model) => model.id)).toEqual([...RELAYON_VIDEO_MODEL_IDS]);
     expect(definition?.models?.filter((model) => model.category === 'text').every((model) => model.executionProfile?.preset === 'openai-chat')).toBe(true);
@@ -706,11 +706,11 @@ describe('万象 API 内置目录与连接身份', () => {
       'Claudekiro号池', 'GPTpro号池', 'Gemini号池', 'default', 'image', 'video',
     ]);
     expect(getRelayonGroupPresetModels(RELAYON_MODEL_MANIFEST, 'Gemini号池').map(({ id }) => id)).toEqual([
-      'gemini-3.8-flash', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro',
+      'gemini-3.8-flash', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro', 'gemini-4-hydrogen-c1',
     ]);
     expect(getRelayonGroupPresetModels(RELAYON_MODEL_MANIFEST, 'image').map(({ id }) => id)).toEqual([...RELAYON_IMAGE_MODEL_IDS]);
-    expect(getRelayonGroupPresetModels(RELAYON_MODEL_MANIFEST, 'video')).toHaveLength(13);
-    for (const id of ['minimax-h3', 'sd-2.0-c3', 'sd-2.5-c1', 'sd-2.5-c2', 'sd-2.5-c3']) {
+    expect(getRelayonGroupPresetModels(RELAYON_MODEL_MANIFEST, 'video')).toHaveLength(14);
+    for (const id of ['minimax-h3', 'sd-2.0-c3', 'sd-2.5-c1', 'sd-2.5-c2', 'sd-2.5-c3', 'sd-2.6-c3']) {
       expect(getRelayonGroupPresetModels(RELAYON_MODEL_MANIFEST, 'video').some((model) => model.id === id)).toBe(true);
       for (const group of ['image', 'default', 'GPTpro号池', 'Gemini号池', 'Claudekiro号池']) {
         expect(getRelayonGroupPresetModels(RELAYON_MODEL_MANIFEST, group).some((model) => model.id === id)).toBe(false);
@@ -744,8 +744,8 @@ describe('万象 API 内置目录与连接身份', () => {
     expect(fetchMock.mock.calls[1][1]).not.toHaveProperty('body');
   });
 
-  it('视频候选包含 2.5 C2／C3，只按 video 分组及当前 Key 实际权限启用', async () => {
-    const ids = ['minimax-h3', 'sd-2.0-c3', 'sd-2.5-c1', 'sd-2.5-c2', 'sd-2.5-c3'];
+  it('视频候选包含 2.5 C2／C3 和 2.6 C3，只按 video 分组及当前 Key 实际权限启用', async () => {
+    const ids = ['minimax-h3', 'sd-2.0-c3', 'sd-2.5-c1', 'sd-2.5-c2', 'sd-2.5-c3', 'sd-2.6-c3'];
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(jsonResponse({ data: ids.map((id) => ({ id })) }))
       .mockResolvedValueOnce(jsonResponse({ success: true, data: ids.map((id) => ({ model_name: id, enable_groups: ['video'] })) }));
@@ -759,7 +759,7 @@ describe('万象 API 内置目录与连接身份', () => {
     expect(fetchMock.mock.calls[1][1]).not.toHaveProperty('headers');
   });
 
-  it.each(['sd-2.5-c2', 'sd-2.5-c3'])('%s 未获当前 Key 开放时不从公开视频候选补入', async (id) => {
+  it.each(['sd-2.5-c2', 'sd-2.5-c3', 'sd-2.6-c3'])('%s 未获当前 Key 开放时不从公开视频候选补入', async (id) => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(jsonResponse({ data: [{ id: 'sd-2.5-c1' }] }))
       .mockResolvedValueOnce(jsonResponse({ success: true, data: ['sd-2.5-c1', id]
@@ -822,7 +822,7 @@ describe('万象 API 内置目录与连接身份', () => {
       method: 'GET', headers: expect.objectContaining({ Authorization: 'Bearer alias-fixture-key' }),
     }));
     expect(result).toMatchObject({ source: 'remote', resolvedBaseUrl: 'https://relayonapi.com/v1' });
-    expect(result.models).toHaveLength(52);
+    expect(result.models).toHaveLength(54);
     expect(result.models).toEqual(expect.arrayContaining(RELAYON_MODEL_MANIFEST.map((model) => ({
       ...model, provider: 'relayon-alias',
     }))));
@@ -848,7 +848,7 @@ describe('万象 API 内置目录与连接身份', () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     const definition = getProviderDefinition('relayonapi');
-    expect(definition?.models).toHaveLength(52);
+    expect(definition?.models).toHaveLength(54);
     await expect(fetchProviderModelCatalog({ providerId: 'relayonapi',
       config: { name: '万象', catalogId: 'relayonapi', apiKey: '' },
       fallbackModels: [...RELAYON_MODEL_MANIFEST] })).rejects.toThrow();
@@ -1106,10 +1106,14 @@ describe('providerCatalogService 模型分类推断', () => {
       .map((model) => ({ id: model.value.slice('grsai/'.length), name: model.label,
         category: model.nodeTypes.includes('ai-video') ? 'video' as const : model.nodeTypes.includes('ai-image') ? 'image' as const : 'text' as const,
         provider: 'grsai' }));
+    for (const id of ['gpt-5.6-terra', 'gpt-6.1-terra']) fallbackModels.push({ id, name: id, category: 'text', provider: 'grsai' });
     const result = await fetchProviderModelCatalog({ providerId: 'grsai',
       config: { name: 'GRSAI', apiKey: 'test-key' }, fallbackModels });
     expect(result.source).toBe('local-manifest');
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.models.some(({ id }) => ['gpt-5.6-terra', 'gpt-6.1-terra'].includes(id))).toBe(false);
+    expect(result.models.find(({ id }) => id === 'gpt-6.3-astra')?.executionProfile).toEqual({ preset: 'openai-chat' });
+    expect(result.models.find(({ id }) => id === 'happywan')?.videoCapability).toMatchObject({ maxDuration: 45, maxImageReferences: 50 });
     expect(result.models.find((model) => model.id === 'gpt-6-astra')?.executionProfile).toEqual({ preset: 'openai-chat' });
     expect(result.models.find((model) => model.id === 'minimax-h3')?.videoCapability).toMatchObject({ resolutions: ['480p', '768p', '1080p'], maxVideoReferences: 0 });
     expect(result.models.find((model) => model.id === 'gpt-image-2.5-flare')?.description).toBe('支持 1K/2K/4K');
@@ -1208,15 +1212,26 @@ describe('providerCatalogService 模型分类推断', () => {
     expect(result.models.every((model) => availableIds.includes(model.id) || musicIds.has(model.id))).toBe(true);
   });
 
+  it('APIMart 目录按当前 Key 保留已开通的文字和图片，不填充同系列视频', async () => {
+    const ids = ['gpt-6.3-astra', 'MiniMax-M4', 'flux-3.1-image'];
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({ data: ids.map((id) => ({ id })) })));
+    const result = await fetchProviderModelCatalog({
+      providerId: 'apimart', config: { name: 'APIMart', apiKey: 'test-key', baseUrl: 'https://api.apimart.ai' },
+    });
+    expect(result.models.map((model) => model.id).sort()).toEqual([...ids].sort());
+    expect(result.models.find((model) => model.id === 'flux-3.1-image')?.category).toBe('image');
+    expect(result.models.filter((model) => model.category === 'text')).toHaveLength(2);
+  });
+
   it('新视频型号在远端目录中保持视频分类，不补入 Key 未开放的型号', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonResponse({
-      data: ['happyhorse-1.0', 'happyhorse-1.1', 'wan3.0-video', 'flux-3-video'].map((id) => ({ id })),
+      data: ['happyhorse-1.0', 'happyhorse-1.1', 'wan3.0-video', 'flux-3-video', 'kling-v4.5-preview', 'seedance-2-6', 'flux-3.1-video'].map((id) => ({ id })),
     })));
     const result = await fetchProviderModelCatalog({
       providerId: 'apimart',
       config: { name: 'APIMart', apiKey: 'test-key', baseUrl: 'https://api.apimart.ai' },
     });
-    expect(result.models).toHaveLength(4);
+    expect(result.models).toHaveLength(7);
     expect(result.models.every((model) => model.category === 'video')).toBe(true);
   });
 

@@ -320,7 +320,7 @@ describe('CCC 当前香蕉分辨率', () => {
     };
   }
 
-  it.each(['Nano-Banana-pro', 'Nano-Banana-2', 'Nano-Banana-2.1', 'nano-banana-pro', 'gemini-3-pro-image-preview'])(
+  it.each(['Nano-Banana-pro', 'Nano-Banana-2', 'Nano-Banana-2.1', 'Nano-Banana-3', 'nano-banana-pro', 'gemini-3-pro-image-preview'])(
     '%s 的 prompt-only 自定义协议不继承目录档位或比例，通用及直连一致', (modelId) => {
       const config = customCccConfig(modelId, { prompt: '{{prompt}}' });
       const saved = structuredClone(config);
@@ -387,9 +387,10 @@ describe('CCC 当前香蕉分辨率', () => {
     }
   });
 
-  it.each(['Nano-Banana-pro', 'Nano-Banana-2', 'Nano-Banana-2.1'])(
+  it.each(['Nano-Banana-pro', 'Nano-Banana-2', 'Nano-Banana-2.1', 'Nano-Banana-3'])(
     '%s 的通用与旧直连节点均从真实 CCC 目录显示三档', (modelId) => {
       const native = getProviderDefinition('cccapi')!.models!.find((model) => model.id === modelId)!;
+      expect(native, modelId).toBeDefined();
       const config: Pick<AppConfig, 'providers' | 'generalModels'> = {
         providers: { banana: { name: 'CCC 香蕉', apiKey: '', catalogId: 'cccapi', cccGroup: '🍌香蕉（官k）',
           selectedModels: [{ id: modelId, name: modelId, category: 'image', provider: 'banana',
@@ -412,7 +413,7 @@ describe('CCC 当前香蕉分辨率', () => {
   );
 
   it('显式自定义连接同名型号不继承 CCC 档位，包括连接名为 cccapi', () => {
-    for (const modelId of ['Nano-Banana-pro', 'Nano-Banana-2', 'Nano-Banana-2.1']) {
+    for (const modelId of ['Nano-Banana-pro', 'Nano-Banana-2', 'Nano-Banana-2.1', 'Nano-Banana-3']) {
       const config: Pick<AppConfig, 'providers' | 'generalModels'> = {
         providers: { cccapi: { name: '自己的接口', apiKey: '', catalogId: 'custom-openai' } },
         generalModels: [{ id: 'custom-banana', name: modelId, modelId, category: 'image', providerConfigId: 'cccapi' }],

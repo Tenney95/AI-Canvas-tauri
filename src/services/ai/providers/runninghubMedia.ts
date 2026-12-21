@@ -155,7 +155,9 @@ export async function buildRunningHubModelRequest(
       });
     }
     if (field.binding && field.binding !== 'prompt') {
-      const sources = runningHubReferenceSelection(model, field, references);
+      const sources = runningHubReferenceSelection(model, field, references).filter(({ value }) =>
+        field.name !== 'imageUrls' || !model.id.startsWith('vivix/w1.2')
+        || (value.trim() !== parameters.firstImageUrl?.trim() && value.trim() !== parameters.lastImageUrl?.trim()));
       if (field.schema.type === 'array') {
         if (raw === undefined && sources.length) raw = JSON.stringify(sources.map((source) => source.value));
         sources.forEach((source) => consumed[field.binding as RunningHubMediaKind].add(source.index));
@@ -191,6 +193,21 @@ export async function buildRunningHubModelRequest(
       if ((body.referenceTaskType === 'edit' || body.referenceTaskType === 'extend') && !hasVideo) {
         throw new Error('HappyWan 编辑或续写需要参考视频');
       }
+    }
+  }
+  const hasMedia = [body.imageUrls, body.videoUrls, body.audioUrls].some((value) => Array.isArray(value) && value.length > 0);
+  if (model.id === 'sand-ai/magi-2/reference-to-video' && !hasMedia) {
+    throw new Error('MAGI-2 参考生视频需要至少一份参考素材');
+  }
+  if (model.id.startsWith('vivix/w1.2') && (body.firstImageUrl || body.lastImageUrl) && hasMedia) {
+    throw new Error('Vivix 首尾帧与普通参考素材不能混用');
+  }
+  if (model.id.startsWith('minimax/h3-image') && typeof body.size === 'string' && body.size !== 'auto') {
+    const match = /^(\d+)x(\d+)$/.exec(body.size);
+    const width = Number(match?.[1]);
+    const height = Number(match?.[2]);
+    if (!match || width * height < 655360 || width * height > 20_000_000 || width / height < 1 / 3 || width / height > 3) {
+      throw new Error('MiniMax H3 Image 尺寸需为 auto 或宽x高，总像素 655360–20000000，宽高比在 1:3–3:1 内');
     }
   }
   if (model.id === 'kling-v4/omni-video') {

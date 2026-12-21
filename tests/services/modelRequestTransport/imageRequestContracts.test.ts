@@ -1247,7 +1247,7 @@ describe('CCC Gemini 旧连接的原生图片路由', () => {
     expect(init.headers).toMatchObject({ Authorization: 'Bearer banana-group-key-fixture' });
   });
 
-  it.each(['Nano-Banana-pro', 'Nano-Banana-2', 'Nano-Banana-2.1', 'nAnO-bAnAnA-2.1'])(
+  it.each(['Nano-Banana-pro', 'Nano-Banana-2', 'Nano-Banana-2.1', 'Nano-Banana-3', 'nAnO-bAnAnA-2.1'])(
     '别名 %s 只匹配合同，保留实际请求型号和分组 Key', async (modelId) => {
       const params = configureCccImage({ modelId });
       mockNativeCccImage();
@@ -1262,8 +1262,8 @@ describe('CCC Gemini 旧连接的原生图片路由', () => {
   );
 
   it.each([
-    ['Nano-Banana-pro', false], ['Nano-Banana-2', false], ['Nano-Banana-2.1', false],
-    ['Nano-Banana-pro', true], ['Nano-Banana-2', true], ['Nano-Banana-2.1', true],
+    ['Nano-Banana-pro', false], ['Nano-Banana-2', false], ['Nano-Banana-2.1', false], ['Nano-Banana-3', false],
+    ['Nano-Banana-pro', true], ['Nano-Banana-2', true], ['Nano-Banana-2.1', true], ['Nano-Banana-3', true],
   ] as const)('CCC 当前型号 %s 的直接节点=%s 按用户选择发送三档分辨率并保留比例', async (modelId, direct) => {
     const params = configureCccImage({ modelId, direct });
     const saved = structuredClone(useAppStore.getState().config);

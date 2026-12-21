@@ -27,7 +27,7 @@ export const RELAYON_VIDEO_BASE_URL = 'https://api.relayonapi.com/v1';
 export const RELAYON_TEXT_MODEL_IDS = [
   'gemini-3.8-flash', 'gemini-4-argon', 'gpt-6.1-sol', 'claude-opus-5-5',
   'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.6-terra',
-  'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro',
+  'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.1-pro', 'gemini-4-hydrogen-c1',
   'claude-sonnet-5-5', 'claude-fable-5-1', 'claude-haiku-5-5',
 ] as const;
 
@@ -45,6 +45,7 @@ const TEXT_MODEL_NAMES: Record<typeof RELAYON_TEXT_MODEL_IDS[number], string> = 
   'gemini-4-hydrogen': 'Gemini 4 Hydrogen',
   'gemini-4-carbon': 'Gemini 4 Carbon',
   'gemini-3.1-pro': 'Gemini 3.1 Pro',
+  'gemini-4-hydrogen-c1': 'Gemini 4 Hydrogen C1',
   'claude-sonnet-5-5': 'Claude Sonnet 5.5',
   'claude-fable-5-1': 'Claude Fable 5.1',
   'claude-haiku-5-5': 'Claude Haiku 5.5',
@@ -77,7 +78,7 @@ const SD_25_COMPATIBLE_MODEL_IDS = ['sd-2.5-c2', 'sd-2.5-c3'] as const;
 export const RELAYON_VIDEO_MODEL_IDS = [
   'doubao-seedance-2-0-260128', 'doubao-seedance-2-0-fast-260128', 'doubao-seedance-2-0-mini-260615',
   'doubao-seedance-2-5-260628', 'sd-2.0-A', 'sd-2.5-A', 'sd-2.0-c1', 'sd-2.0-c2',
-  'minimax-h3', 'sd-2.0-c3', 'sd-2.5-c1', ...SD_25_COMPATIBLE_MODEL_IDS,
+  'minimax-h3', 'sd-2.0-c3', 'sd-2.5-c1', ...SD_25_COMPATIBLE_MODEL_IDS, 'sd-2.6-c3',
 ] as const;
 
 export const RELAYON_VIDEO_RESULT_URL_PATHS = ['url', 'video_url', 'content.video_url'] as const;
@@ -193,14 +194,16 @@ function imageModel(id: string, name: string, pixels: ImageDimensions, maxRefere
 
 const LEGACY_IMAGE_26_CAPABILITY = imageModel('image-2.6-01', 'Image 2.6 01', IMAGE_25_PIXELS, 8).imageCapability!;
 
-function videoProtocol(body: Record<string, ProtocolJsonValue>): NormalizedModelExecutionProtocol {
+function videoProtocol(body: Record<string, ProtocolJsonValue>, download = false): NormalizedModelExecutionProtocol {
   return {
     version: 2, mode: 'async', auth: { type: 'bearer' },
     submit: { method: 'POST', path: '/videos', bodyEncoding: 'json', body },
     response: { type: 'json', taskIdPath: 'id', errorPath: 'error.message' },
     poll: { method: 'GET', path: '/videos/{{submit.id}}', intervalMs: 10_000, maxDurationMs: 7_200_000,
       response: { statusPath: 'status', successValues: ['completed'], failureValues: ['failed'],
-        errorPath: 'error.message', result: { urlPath: RELAYON_VIDEO_RESULT_URL_PATHS[0], mimeType: 'video/mp4' } } },
+        errorPath: 'error.message', result: download
+          ? { download: { method: 'GET', path: '/videos/{{submit.id}}/content' }, mimeType: 'video/mp4' }
+          : { urlPath: RELAYON_VIDEO_RESULT_URL_PATHS[0], mimeType: 'video/mp4' } } },
   };
 }
 
@@ -370,6 +373,17 @@ export const RELAYON_MODEL_MANIFEST: readonly ProviderModelSelection[] = [
     id === 'Midjourney v8.1' || id === 'Midjourney v8.2' ? MIDJOURNEY_8_PIXELS : MIDJOURNEY_PIXELS, 1)),
   ...RELAYON_COLORFLOW_IMAGE_MODEL_IDS.map((id) => imageModel(id, COLORFLOW_IMAGE_MODEL_NAMES[id], COLORFLOW_IMAGE_PIXELS, 0)),
   ...PREVIOUS_VIDEO_MODELS.map(currentVideoModel),
+  // 2.6 C3 没有旧协议，只开放文档确认的分辨率、横竖屏和单图参考。
+  { id: 'sd-2.6-c3', name: 'Seedance 2.6 C3', provider: 'relayonapi', category: 'video',
+    inputModalities: ['text', 'image'],
+    videoCapability: { operations: ['text-to-video', 'image-to-video'], defaultRatio: '16:9', ratios: ['16:9', '9:16'],
+      minDuration: 4, maxDuration: 30, defaultDuration: 30, resolutions: ['720p'], defaultResolution: '720p',
+      maxImageReferences: 1, maxVideoReferences: 0, maxAudioReferences: 0, supportsStandaloneAudio: false },
+    executionProfile: { preset: 'custom', protocol: videoProtocol({
+      model: '{{model}}', prompt: '{{prompt}}', seconds: '{{durationText}}', resolution: '{{resolution}}',
+      aspect_ratio: '{{aspectRatio}}', references: [{ $forEach: '{{referenceImageUrls}}',
+        $value: { type: 'image', role: 'reference', url: '{{referenceImageUrls}}' } }],
+    }, true) } },
 ];
 
 const MODEL_BY_ID = new Map(RELAYON_MODEL_MANIFEST.map((model) => [model.id, model]));
@@ -713,7 +727,7 @@ export function relayonVideoVariables(modelId: string, variables: ModelProtocolV
   if (modelId === 'minimax-h3' && imageUrls.length + videoUrls.length + audioUrls.length > 12) {
     throw new Error('RelayOnAPI MiniMax H3 的图片、视频与音频参考合计最多 12 份，请减少参考素材');
   }
-  const usesSeconds = modelId.endsWith('-A') || modelId === 'sd-2.5-c1'
+  const usesSeconds = modelId.endsWith('-A') || modelId === 'sd-2.5-c1' || modelId === 'sd-2.6-c3'
     || SD_25_COMPATIBLE_MODEL_IDS.some((id) => id === modelId) || modelId.startsWith('doubao-');
   const duration = Number((usesSeconds ? variables.durationText ?? variables.duration : variables.duration ?? variables.durationText)
     ?? capability.defaultDuration);

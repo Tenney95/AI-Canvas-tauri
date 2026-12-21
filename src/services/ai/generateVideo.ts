@@ -115,8 +115,9 @@ import { resolveConfiguredVideoCapability, resolveVideoModelCapability } from '.
 import { assertSandOrigin, assertSandReferenceLayout, mergeSandReferences, sandProfile, sandVariables, sandSite } from './providers/sandVideoContract';
 import { assertSandReferenceSources, prepareBeatApiReferences, prepareSandAssets } from './providers/sandAssetUpload';
 import { assertMagiGatewayOrigin, compileMagiGatewayRequest, magiVideoGateway } from './providers/magiVideoGateways';
-import { assertBeatapiBuiltInBaseUrl, assertBeatapiHappyWanInput, beatapiVideoVariables } from './providers/beatapiModelManifest';
+import { assertBeatapiBuiltInBaseUrl, assertBeatapiVideoInput, beatapiVideoVariables } from './providers/beatapiModelManifest';
 import { assertImagineArtFrames, assertImagineArtImageUrls, imagineArtResolution } from './providers/imagineartModelManifest';
+import { assertReplicateVideoInput, replicateVideoVariables } from './providers/replicateModelManifest';
 import { minimaxVideoVariables, resolveMinimaxBaseUrl, resolveMinimaxExecutionProfile, usesMinimaxModelProtocol } from './providers/minimaxModelManifest';
 import { assertMetasoBaseUrl, assertMetasoVideoInput, METASO_H3_VIDEO, METASO_HAPPYWAN, METASO_MODEL_MANIFEST, metasoVideoVariables } from './providers/metasoModelManifest';
 import { assertCccLocalVideoReferences, assertCccVideoReferences, cccH3VideoVariables, usesCccMetasoV2Model, CCC_VIDEO_H3_MODEL_ID, usesCccVideoProtocol } from './providers/cccVideoModelManifest';
@@ -1023,7 +1024,7 @@ export async function generateVideo(
           apimartModel: provider === 'apimart' ? extractModelName(model, provider) : undefined,
           frameFields: grsaiFrameFields,
           preferLocalMedia: grsaiFrameFields,
-          roleAwareReferences: grsaiFrameFields,
+          roleAwareReferences: grsaiFrameFields || provider === 'runninghub',
         });
       },
       signal,
@@ -1237,13 +1238,14 @@ export async function generateVideo(
       ? gm.executionProfile.protocol : undefined;
     const usesGrsaiH3 = usesGrsaiH3Protocol(fileCandidate);
     const imagineArt = catalogId === 'imagineart';
+    const preserveFrameUrls = imagineArt || catalogId === 'replicate' || catalogId === 'beatapi';
     const customFiles = fileCandidate?.submit?.bodyEncoding === 'multipart' && hasProtocolMediaFileFields(fileCandidate);
     const referenceInput = await resolveVideoReferenceInput(
       rawPrompt,
       params.nodeId,
       params.referenceMedia ?? [],
       { signal, preserveDeclaredRoles: true, sortKeyframes: usesLibapiProtocol,
-        roleAwareReferences: tianheFrameModel || usesMetasoProtocol || cccH3 || imagineArt, cccH3, klingFrameMode, provider,
+        roleAwareReferences: tianheFrameModel || usesMetasoProtocol || cccH3 || preserveFrameUrls, cccH3, klingFrameMode, provider,
         ...(usesMetasoH3 || cccNative || inlineReferences || policy.referenceTransport === 'request-files' || klingFrameMode || customFiles
           ? { target: 'local', preferLocalMedia: true } : {}) },
     );
@@ -1259,6 +1261,7 @@ export async function generateVideo(
       } : {}),
     };
     const originalReferences = referenceInput.references ?? referencesFromLegacyInput(referenceInput);
+    if (catalogId === 'replicate') assertReplicateVideoInput(gm.modelId, originalReferences, referenceInput.prompt, params.seedanceDuration);
     // 所有能力和组合错误都必须在素材上传或付费提交前失败。
     if (imagineArt) {
       assertImagineArtFrames(gm.modelId, originalReferences);
@@ -1375,7 +1378,7 @@ export async function generateVideo(
     if (usesMinimaxProtocol) {
       minimaxVideoVariables(preflight, buildCanonicalVideoProtocolVariables(preflight));
     }
-    if (catalogId === 'beatapi') assertBeatapiHappyWanInput(preflight);
+    if (catalogId === 'beatapi') assertBeatapiVideoInput(preflight);
     if (usesMetasoProtocol) {
       assertMetasoVideoInput(preflight);
       for (const reference of originalReferences) {
@@ -1489,7 +1492,7 @@ export async function generateVideo(
           );
           remoteReferences = replaceReferenceUrls(originalReferences, {
             // 上传列表按地址去重，同一张图仍可分别作为首帧和尾帧。
-            image: imagineArt ? preflight.references.images.map(({ url }) =>
+            image: preserveFrameUrls ? preflight.references.images.map(({ url }) =>
               remoteImageUrls[referenceInput.imageUrls.indexOf(url)]) : remoteImageUrls,
             video: videoUrls,
             audio: audioUrls,
@@ -1542,6 +1545,7 @@ export async function generateVideo(
             : grsaiOutput ? { ...canonicalVariables, ...grsaiOutput }
             : cccH3 ? cccH3VideoVariables(canonicalVariables)
             : catalogId === 'beatapi' ? beatapiVideoVariables(canonicalRequest, canonicalVariables)
+            : catalogId === 'replicate' ? replicateVideoVariables(gm.modelId, canonicalVariables)
             : multipartVariables ? { ...canonicalVariables, ...multipartVariables } : canonicalVariables,
         });
         const url = urls[0];

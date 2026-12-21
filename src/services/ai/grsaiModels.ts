@@ -92,10 +92,24 @@ const GRSAI_REFERENCE_VIDEO_DEFAULTS = {
 
 // https://qmy27nhsd9.apifox.cn/531060669e0.md
 // https://qmy27nhsd9.apifox.cn/523334530e0.md
+const GRSAI_WAN_DEFAULTS = {
+  ...GRSAI_REFERENCE_VIDEO_DEFAULTS,
+  ratios: [...GRSAI_REFERENCE_VIDEO_DEFAULTS.ratios, 'adaptive'],
+  resolutions: ['480p', '720p', '1080p'], supportsAudio: true,
+} satisfies VideoModelCapability;
+
 const GRSAI_REFERENCE_VIDEO_CAPABILITIES = {
+  'happywan': {
+    ...GRSAI_WAN_DEFAULTS,
+    minDuration: 2, maxDuration: 45, allowFrameAndReferenceMix: false,
+    maxImageReferences: 50, maxAudioReferences: 10, maxVideoReferences: 10,
+    inputConstraints: {
+      referenceVideo: { totalDurationSeconds: { max: 45 } },
+      referenceAudio: { totalDurationSeconds: { max: 45 } },
+    },
+  },
   'wan-3.0': {
-    ...GRSAI_REFERENCE_VIDEO_DEFAULTS,
-    resolutions: ['480p', '720p', '1080p'],
+    ...GRSAI_WAN_DEFAULTS,
     minDuration: 2, maxDuration: 30,
     maxImageReferences: 10, maxAudioReferences: 5, maxVideoReferences: 5,
     inputConstraints: {
@@ -155,7 +169,7 @@ const GRSAI_REFERENCE_VIDEO_PROTOCOL: NormalizedModelExecutionProtocol = {
       model: '{{model}}', prompt: '{{prompt}}', aspectRatio: '{{aspectRatio}}',
       resolution: '{{resolution}}', duration: '{{duration}}', images: '{{imageUrls}}',
       audios: '{{audioUrls}}', videos: '{{videoUrls}}', firstFrame: '{{firstImage}}',
-      lastFrame: '{{lastImage}}', replyType: 'async',
+      lastFrame: '{{lastImage}}', audio: '{{generateAudio}}', replyType: 'async',
     },
   },
 };
@@ -166,11 +180,14 @@ export function getGrsaiVideoProtocol(model?: string): NormalizedModelExecutionP
   return isGrsaiReferenceVideoModel(id) ? GRSAI_REFERENCE_VIDEO_PROTOCOL : undefined;
 }
 
+// https://grsai.ai/zh/announcements 2026-12-14，仅过滤新候选，不改已保存选择。
+export const GRSAI_RETIRED_CANDIDATES = new Set(['gpt-5.6-terra', 'gpt-6.1-terra']);
+
 export const GRSAI_ADDED_MODELS: readonly ProviderModelSelection[] = [
   ...[
+    ['gpt-6.3-astra', 'GPT-6.3 Astra'],
     ['gpt-6.2-astra', 'GPT-6.2 Astra'], ['gpt-6.2-sol', 'GPT-6.2 Sol'],
-    ['gpt-6.1-terra', 'GPT-6.1 Terra'], ['gpt-6.1-sol', 'GPT-6.1 Sol'],
-    ['gpt-6-astra', 'GPT-6 Astra'], ['gpt-5.6-sol', 'GPT-5.6 Sol'], ['gpt-5.6-terra', 'GPT-5.6 Terra'],
+    ['gpt-6.1-sol', 'GPT-6.1 Sol'], ['gpt-6-astra', 'GPT-6 Astra'], ['gpt-5.6-sol', 'GPT-5.6 Sol'],
     ['gemini-3.5-flash-lite', 'Gemini 3.5 Flash Lite'], ['gemini-3.7-flash', 'Gemini 3.7 Flash'], ['gemini-3.8-flash', 'Gemini 3.8 Flash'],
   ].map(([id, name]): ProviderModelSelection => ({ id, name, provider: 'grsai', category: 'text',
     description: 'GRSAI OpenAI 兼容对话模型', executionProfile: { preset: 'openai-chat' } })),
@@ -187,6 +204,9 @@ export const GRSAI_ADDED_MODELS: readonly ProviderModelSelection[] = [
   { id: 'minimax-h3', name: 'MiniMax H3', provider: 'grsai', category: 'video',
     description: '1–15 秒，1080p 最长 10 秒；最多 9 张参考图、3 段参考音频',
     videoCapability: getGrsaiVideoCapability('minimax-h3') },
+  { id: 'happywan', name: 'HappyWan', provider: 'grsai', category: 'video',
+    description: '2–45 秒，支持首尾帧或最多 50 张参考图、10 段视频与 10 段音频',
+    videoCapability: getGrsaiVideoCapability('happywan') },
   { id: 'wan-3.0', name: 'Wan 3.0', provider: 'grsai', category: 'video',
     description: '2–30 秒，支持 480p／720p／1080p、首尾帧及图像、音频、视频参考',
     videoCapability: getGrsaiVideoCapability('wan-3.0') },

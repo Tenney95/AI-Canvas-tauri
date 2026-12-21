@@ -1,5 +1,5 @@
 /**
- * LIBAPI 已审计合同快照。2026-12-08 更新，来源：官方 /openapi.json、/v1/logical-models。
+ * LIBAPI 已审计合同快照。2026-12-21 更新，来源：官方 /openapi.json、/v1/logical-models。
  * 只保留正常文本、图片、视频和音频生成；退役、转写、超分、声纹、数字人等任务不冒充生成。
  * 远端认证目录仍决定候选可用性；快照不包含凭据、价格或任意可执行模板。
  */
@@ -92,6 +92,16 @@ function geminiTtsParams(): LibapiModelSnapshot['params'] {
     response_format: { enum: ['wav'], default: 'wav' },
   };
 }
+
+function durationRange(min: number, max: number, preferred: number): ParameterSnapshot {
+  return { enum: Array.from({ length: max - min + 1 }, (_, i) => String(min + i)), default: String(preferred) };
+}
+
+function standardVideoModes(preferred: string): ParameterSnapshot {
+  return { enum: ['text-to-video', 'first-frame', 'first-last', 'reference'], default: preferred };
+}
+
+const MU_VIDEO_EXTENDED_RATIOS = ['3:2', '2:3', '5:4', '4:5'];
 
 // 官方参数表的精简快照；新增型号必须核对字段语义后再加入。
 const SNAPSHOT: readonly LibapiModelSnapshot[] = [
@@ -227,18 +237,23 @@ const SNAPSHOT: readonly LibapiModelSnapshot[] = [
     ["qwen3.5-omni-flash","qwen3.5-omni-flash","Qwen3.5-Omni-Flash",262144,true],
     ["glm-5.2","glm-5.2","GLM-5.2",1000000,false],
     ["minimax-m4","minimax-m4","MiniMax-M4",1000000,true],
+    ["deepseek-v4.1-flash-1214","deepseek-v4.1-flash-1214","DeepSeek V4.1 Flash (1214)",1048576,true],
+    ["gpt-6.3-astra","gt-6.3-astra","GT-6.3 Astra",1050000,true],
+    ["gemini-4-helium","gm-4-helium","GM-4 Helium",1048576,true],
+    ["glm-5.4","glm-5.4","GLM-5.4",1000000,true],
+    ["hy4-flash","hy4-flash","Hunyuan Hy4 Flash",1048576,true],
   ] as const).map(([id, public_id, name, context, vision]): LibapiModelSnapshot => ({
     id, public_id, name, type: 'chat', context, vision, params: {},
   })),
   // 仅列现有任务接口可执行的普通生成方式，不引入图层分解或其他专用操作。
-  { id: "happywan", public_id: "happywan", name: "Happy Wan", type: 'video', params: {
-    aspect_ratio: {"default":"16:9","enum":["16:9","9:16","4:3","3:4","1:1","21:9"]},
-    audios: {"max_items":10,"max_items_by_mode":{"reference":10,"text-to-video":0},"max_total_duration_sec":45,"min_duration_sec":2},
-    duration: { enum: Array.from({ length: 41 }, (_, index) => String(index + 5)), default: '5' },
-    images: {"max_items":50,"max_items_by_mode":{"reference":50,"text-to-video":0}},
-    mode: {"default":"text-to-video","enum":["text-to-video","reference"]},
-    resolution: {"default":"480p","enum":["480p","720p","1080p"]},
-    videos: {"max_items":10,"max_items_by_mode":{"reference":10,"text-to-video":0},"max_total_duration_sec":45,"min_duration_sec":2},
+  { id: 'happywan', public_id: 'happywan', name: 'Happy Wan', type: 'video', params: {
+    aspect_ratio: { default: '16:9', available_when: { mode: ['text-to-video', 'reference'] }, enum: ['16:9', '9:16', '4:3', '3:4', '1:1', '21:9'] },
+    audios: { max_items: 10, min_duration_sec: 2, max_total_duration_sec: 45 },
+    duration: durationRange(5, 45, 5),
+    images: { max_items: 50 },
+    mode: standardVideoModes('text-to-video'),
+    resolution: { default: '480p', enum: ['480p', '720p', '1080p'] },
+    videos: { max_items: 10, min_duration_sec: 2, max_total_duration_sec: 45 },
   } },
   { id: "doubao-seedream-5-5", public_id: "doubao-seedream-5-5", name: "Doubao Seedream 5.5", type: 'image', params: {
     images: {"max_items":10},
@@ -287,11 +302,130 @@ const SNAPSHOT: readonly LibapiModelSnapshot[] = [
     resolution: {"default":"2k","enum":["2k"]},
     size: {"default":"1:1","enum":["1:1","4:3","3:4","16:9","9:16","3:2","2:3","5:4","4:5","21:9","9:21","2:1","1:2","3:1","1:3"]},
   } },
+  { id: 'seedance-2-6', public_id: 'seedance-2-6', name: 'Seedance 2.6 · 官方直连', type: 'video', params: {
+    aspect_ratio: { default: '16:9', available_when: { mode: ['text-to-video', 'reference'] }, enum: ['16:9', '9:16', '21:9', '3:4', '1:1', '4:3'] },
+    audios: { max_items: 10, min_duration_sec: 1.8, max_total_duration_sec: 30 },
+    duration: durationRange(4, 30, 5),
+    images: { max_items: 30 },
+    mode: standardVideoModes('first-frame'),
+    quality: { default: '标准', enum: ['标准', 'flash'] },
+    resolution: { default: '720p', enum: ['720p', '1080p', '4k'] },
+    videos: { max_items: 10, min_duration_sec: 1.8, max_total_duration_sec: 30 },
+  } },
+  { id: 'seedance-2-6-special', public_id: 'seedance-2-6-special', name: 'Seedance 2.6 · 特价按次', type: 'video', params: {
+    aspect_ratio: { default: '16:9', enum: ['16:9', '9:16', '1:1', '3:4', '4:3', '21:9', '3:2', '2:3'] },
+    audios: { max_items: 5, min_duration_sec: 2, max_total_duration_sec: 30 },
+    duration: durationRange(4, 30, 30),
+    images: { max_items: 10 },
+    mode: standardVideoModes('text-to-video'),
+    quality: { default: 'flash', enum: ['flash'] },
+    resolution: { default: '720p', enum: ['720p', '1080p'] },
+    videos: { max_items: 5, min_duration_sec: 2, max_total_duration_sec: 30 },
+  } },
+  { id: 'seedance-2-6-promo', public_id: 'seedance-2-6-promo', name: 'Seedance 2.6 · 特价按秒', type: 'video', params: {
+    aspect_ratio: { default: '16:9', enum: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'] },
+    audios: { max_items: 10, min_duration_sec: 2, max_total_duration_sec: 30 },
+    duration: durationRange(4, 30, 5),
+    images: { max_items: 30 },
+    mode: standardVideoModes('first-frame'),
+    quality: { default: '标准', enum: ['标准', 'flash'] },
+    resolution: { default: '720p', enum: ['720p', '1080p', '4k'] },
+    videos: { max_items: 10, min_duration_sec: 2, max_total_duration_sec: 30 },
+  } },
+  { id: 'kling-v4-5-preview', public_id: 'kling-v4-5-preview', name: 'Kling 4.5 Preview', type: 'video', params: {
+    aspect_ratio: { default: '16:9', available_when: { mode: ['text-to-video', 'reference'] }, enum: ['16:9', '9:16', '4:3', '3:4', '1:1', '21:9', 'adaptive'] },
+    duration: durationRange(3, 45, 5),
+    images: { max_items: 2 },
+    mode: { default: 'first-frame', enum: ['text-to-video', 'first-frame', 'first-last'] },
+    resolution: { default: '1080p', enum: ['480p', '1080p'] },
+  } },
+  { id: 'magi-2', public_id: 'magi-2', name: 'MAGI-2', type: 'video', params: {
+    aspect_ratio: { default: '16:9', enum: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'] },
+    audios: { max_items: 5 },
+    duration: durationRange(4, 30, 5),
+    images: { max_items: 10 },
+    mode: standardVideoModes('first-frame'),
+    resolution: { default: '1080p', enum: ['1080p'] },
+    videos: { max_items: 3, min_duration_sec: 2 },
+  } },
+  { id: 'muse-video-2.0', public_id: 'mu-video-2.0', name: 'MU Video 2.0', type: 'video', params: {
+    aspect_ratio: { default: '16:9', enum: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', '3:2', '2:3', '5:4', '4:5'] },
+    audios: { max_items: 5 },
+    duration: durationRange(4, 60, 4),
+    images: { max_items: 20 },
+    mode: standardVideoModes('reference'),
+    resolution: { default: '720p', enum: ['720p'] },
+    videos: { max_items: 5, max_total_duration_sec: 60 },
+  } },
+  { id: 'magi-2-special', public_id: 'magi-2-special', name: 'MAGI-2 · 特价按次', type: 'video', params: {
+    aspect_ratio: { default: '16:9', enum: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'] },
+    duration: durationRange(4, 30, 12),
+    images: { max_items: 3 },
+    mode: { default: 'first-frame', enum: ['text-to-video', 'first-frame', 'reference'] },
+    resolution: { default: '1080p', enum: ['1080p'] },
+  } },
+  { id: 'omni-flash-1-2', public_id: 'gm-omni-flash-1-2', name: 'Omni Flash 1.2', type: 'video', params: {
+    aspect_ratio: { default: '16:9', enum: ['16:9', '9:16'] },
+    duration: durationRange(3, 15, 3),
+    images: { max_items: 10 },
+    mode: standardVideoModes('first-frame'),
+    resolution: { default: '720p', enum: ['360p', '720p', '1080p', '4k'] },
+    videos: { max_items: 3, max_total_duration_sec: 15 },
+  } },
+  { id: 'flux-3-video', public_id: 'fx-3-video', name: 'FX-3 Video', type: 'video', params: {
+    aspect_ratio: { default: '16:9', enum: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', '2:1', 'adaptive'] },
+    duration: durationRange(5, 20, 5),
+    generate_audio: { default: true },
+    images: { max_items: 10 },
+    mode: standardVideoModes('first-frame'),
+    quality: { default: 'standard', enum: ['standard', 'draft'] },
+    resolution: { default: '720p', enum: ['720p', '1080p'] },
+  } },
+  { id: 'muse-image-2.0', public_id: 'mu-image-2.0', name: 'MU Image 2.0', type: 'image', params: {
+    images: { max_items: 10 },
+    mode: imageModeSnapshot(),
+    resolution: { default: '2K', enum: ['2K'] },
+    size: { default: '1:1', enum: ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9', '5:4', '4:5'] },
+  } },
+  { id: 'muse-image', public_id: 'mu-image', name: 'MU Image', type: 'image', params: {
+    images: { max_items: 9 },
+    mode: imageModeSnapshot(),
+    resolution: { default: '2K', enum: ['2K'] },
+    size: { default: '1:1', enum: ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'] },
+  } },
+  { id: 'pixverse-v7', public_id: 'pixverse-v7', name: 'PixVerse V7', type: 'video', params: {
+    aspect_ratio: { default: '16:9', enum: ['16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '1:1', '21:9'] },
+    audios: { max_items: 5, min_duration_sec: 3, max_total_duration_sec: 30 },
+    duration: durationRange(4, 60, 5),
+    images: { max_items: 30 },
+    mode: standardVideoModes('reference'),
+    resolution: { default: '480p', enum: ['480p', '720p', '1080p', '2k'] },
+    videos: { max_items: 5, min_duration_sec: 3, max_total_duration_sec: 30 },
+  } },
+  { id: 'happywan-special', public_id: 'happywan-special', name: 'Happy Wan · 特价按次', type: 'video', params: {
+    aspect_ratio: { default: '16:9', enum: ['16:9', '9:16', '4:3', '3:4', '1:1', '21:9'] },
+    audios: { max_items: 10, min_duration_sec: 2, max_total_duration_sec: 45 },
+    duration: durationRange(5, 45, 5),
+    images: { max_items: 50 },
+    mode: { default: 'text-to-video', enum: ['text-to-video', 'reference'] },
+    resolution: { default: '480p', enum: ['480p', '720p', '1080p'] },
+    videos: { max_items: 10, min_duration_sec: 2, max_total_duration_sec: 45 },
+  } },
+  { id: 'gemini-nano-banana-3-image', public_id: 'gm-nb-3-image', name: 'GM NB 3 Image', type: 'image', params: {
+    aspect_ratio: { default: '1:1', enum: ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9', '1:4', '4:1', '1:8', '8:1'] },
+    background: { default: 'opaque', enum: ['opaque', 'transparent'] },
+    images: { max_items: 14 },
+    mode: imageModeSnapshot(),
+    size: { default: '1K', enum: ['1K', '2K', '4K', '8K'] },
+  } },
 ];
 
 const SNAPSHOT_BY_ID = new Map(SNAPSHOT.flatMap((model) => [
   [model.id, model], [model.public_id, model],
 ] as const));
+// 新公开别名沿用旧快照，保留旧连接已保存的 ID 和实际目录的请求名。
+SNAPSHOT_BY_ID.set('gm-nb-2.1-image', SNAPSHOT_BY_ID.get('gemini-nano-banana-2.1-image')!);
+SNAPSHOT_BY_ID.set('sn-music', SNAPSHOT_BY_ID.get('music')!);
 
 /** 仅列已审计的精确 internal ID；公开别名继续由原始快照解析。 */
 const IMAGE_TEMPLATES: Partial<Record<string, ImageCapabilityTemplateId>> = {
@@ -312,22 +446,25 @@ const VIDEO_TEMPLATES: Partial<Record<string, VideoCapabilityTemplateId>> = {
   'minimax-h3': 'minimax-h3',
 };
 
-// 2026-11-23 复核 https://libapi.cc/v1/logical-models 公布的提示词长度。
+// 2026-12-21 复核 https://libapi.cc/v1/logical-models 公布的提示词长度。
 const PROMPT_CHARACTER_LIMITS: Partial<Record<string, number>> = {
-  'seedance-2-5': 30_000, 'seedance-2-5-special': 20_000, 'seedance-2-5-promo': 25_000,
+  'seedance-2-5': 30_000, 'seedance-2-5-special': 45_000, 'seedance-2-5-promo': 25_000,
   'seedance-2-0-official': 30_000, 'seedance-2-0-promo': 60_000, 'seedance-2-0-special': 20_000,
   'seedance-2-0-manju-special': 8_000, 'seedance-2-0-ecom-special': 24_400, 'seedance-2-0-9tu-special': 8_000,
   'gpt-image-2.5-sunburst': 32_000, 'gpt-image-2.5-flare': 32_000, 'doubao-seedream-5-0-pro': 100_000,
   'gpt-image-2': 50_000, 'gemini-3.1-flash-image': 30_000, 'gemini-3-pro-image': 30_000,
   'doubao-seedream-5-0': 30_000, 'wan-3-0': 20_000, 'minimax-h3': 20_000, 'pixverse-c1': 5_000,
-  'omni-flash-1-1': 30_000, 'veo-4-omni': 30_000, 'veo-3.1': 30_000,
-  'grok-imagine-1-5-7tu-special': 8_000, 'grok-imagine-1.5': 4_096, 'grok-imagine-video': 4_096,
+  'omni-flash-1-1': 30_000, 'veo-4-omni': 12_000, 'veo-3.1': 24_000,
+  'grok-imagine-1-5-7tu-special': 8_000, 'grok-imagine-1.5': 30_000, 'grok-imagine-video': 4_096,
   'kling-v3': 2_500, 'kling-3.0-turbo': 2_500, 'happyhorse-1-1': 2_500, 'viduq3': 5_000,
   'gpt-image-2-official': 32_000, 'gpt-image-1.5-all': 32_000, 'doubao-seedream-4-5': 30_000,
   'qwen-image-2.0': 800, 'wan2.7-image': 5_000, 'grok-imagine-image': 16_000, 'minimax-hailuo-2-3': 2_000,
   'grok-imagine-video-special': 8_000, 'grok-imagine-1.5-special': 8_000,
-  'gemini-3.1-flash-lite-image': 30_000, 'flux-kontext': 30_000, 'gpt-image-2-c': 32_000,
+  'gemini-3.1-flash-lite-image': 50_000, 'flux-kontext': 30_000, 'gpt-image-2-c': 32_000,
   'kling-image-o3': 2_500, 'grok-imagine-image-2.0': 20_000,
+  'seedance-2-6': 30_000, 'seedance-2-6-special': 20_000, 'seedance-2-6-promo': 15_000,
+  'happywan': 25_000, 'happywan-special': 45_000, 'kling-v4-5-preview': 22_000,
+  'magi-2': 15_000, 'magi-2-special': 20_000, 'muse-video-2.0': 32_000, 'omni-flash-1-2': 50_000,
 };
 
 const UPDATED_DURATIONS: Partial<Record<string, number[]>> = {
@@ -452,6 +589,11 @@ function videoModel(model: LibapiModelSnapshot): ProviderModelSelection {
   if (model.params.aspect_ratio?.available_when?.mode
     && !model.params.aspect_ratio.available_when.mode.includes('first-frame')) {
     capability.inputModeCapabilities = { keyframe: { requiresRatio: false } };
+  }
+  if (model.id === 'muse-video-2.0') {
+    capability.inputModeCapabilities = {
+      keyframe: { ratios: capability.ratios?.filter((ratio) => !MU_VIDEO_EXTENDED_RATIOS.includes(ratio)) },
+    };
   }
   const params: Record<string, ProtocolJsonValue> = { prompt: '{{prompt}}', count: 1,
     images: '{{imageUrls}}', mode: '{{videoInputMode}}' };
@@ -612,6 +754,12 @@ export function assertLibapiVideoInput(request: CanonicalVideoRequest): void {
   if (audios.length && !images.length && !videos.length && model.id !== 'seedance-2-5') fail('参考音频需搭配参考图或参考视频，不能单独使用');
   if (audios.length && model.id === 'seedance-2-0-official' && !images.length) fail('该型号的参考音频需搭配至少一张主图');
   const mode = videoMode(request);
+  if (model.id === 'muse-video-2.0') {
+    if (mode !== 'text-to-video' && request.output.durationSeconds > 30) fail('带参考素材的时长上限为 30 秒');
+    if (MU_VIDEO_EXTENDED_RATIOS.includes(request.output.aspectRatio ?? '') && (first.length || ordinary.length > 10)) {
+      fail('该画幅不支持首尾帧，且普通参考图最多 10 张');
+    }
+  }
   const modes = model.params.mode?.enum;
   // gk-imagine-1.5-special 没有 mode 字段，是明确的单首帧图生视频卡。
   if (!modes && model.id === 'grok-imagine-1.5-special') {

@@ -18,7 +18,7 @@ export const CCC_PROVIDER_GROUPS = [
 ] as const;
 
 /** 当前模型广场的香蕉候选；旧 ID 仅保留执行及已有配置兼容。 */
-export const CCC_BANANA_MODEL_IDS = ['Nano-Banana-pro', 'Nano-Banana-2', 'Nano-Banana-2.1'] as const;
+export const CCC_BANANA_MODEL_IDS = ['Nano-Banana-pro', 'Nano-Banana-2', 'Nano-Banana-2.1', 'Nano-Banana-3'] as const;
 
 export function isCccBananaModelId(modelId: string): boolean {
   return CCC_BANANA_MODEL_IDS.some((id) => id === modelId);
@@ -40,7 +40,9 @@ export function filterCccGroupModels(models: readonly ProviderModelSelection[], 
       case 'gpt-image': return model.category === 'image' && /^gpt-image-/i.test(model.id);
       case 'video': return model.category === 'video' && CCC_VIDEO_MODEL_IDS.some((id) => id === model.id);
       case 'domestic': return model.category === 'text' && DOMESTIC_MODEL_IDS.has(model.id);
-      case 'gpt-text': return model.category === 'text' && /^(?:gpt-|o\d|codex-)/i.test(model.id);
+      case 'gpt-text':
+        if (model.category === 'image') return definition.name === 'GPT-Pro分组' && ['gpt-image-2', 'gpt-image-2.6'].includes(model.id);
+        return model.category === 'text' && /^(?:gpt-|o\d|codex-)/i.test(model.id);
       case 'claude': return model.category === 'text' && /^claude-/i.test(model.id);
       default: return true;
     }
@@ -53,8 +55,7 @@ export function getCccGroupPresetModels(models: readonly ProviderModelSelection[
   if (isCccBananaGroup(group)) {
     return CCC_BANANA_MODEL_IDS.flatMap((id) => models.filter((model) => model.category === 'image' && model.id === id));
   }
-  // 2026-11-05 广场只在白嫖组列出 2.6；仅限制预览，不拦截 Key 实际返回的新权限。
-  return filterCccGroupModels(models, group).filter((model) => model.id !== 'gpt-image-2.6' || group?.trim() === 'CCC生图白嫖');
+  return filterCccGroupModels(models, group);
 }
 
 export function cccConnectionName(config?: Pick<ApiProviderConfig, 'cccGroup'>): string {

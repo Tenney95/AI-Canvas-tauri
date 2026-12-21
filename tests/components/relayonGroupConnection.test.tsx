@@ -51,7 +51,7 @@ async function save() {
 function savedVideoCatalog(cacheMissingSelected = false) {
   const id = 'relay-saved-video';
   const catalogModels = structuredClone(props.presetModels.filter((model) => model.category === 'video'
-    && !['sd-2.5-c2', 'sd-2.5-c3'].includes(model.id))).map((model) => ({ ...model, provider: id }));
+    && !['sd-2.5-c2', 'sd-2.5-c3', 'sd-2.6-c3'].includes(model.id))).map((model) => ({ ...model, provider: id }));
   expect(catalogModels).toHaveLength(11);
   const cached = catalogModels.find((model) => model.id === 'sd-2.0-A')!;
   cached.name = '缓存自定义 A'; cached.categoryManual = true;
@@ -163,7 +163,7 @@ describe('万象分组连接', () => {
     const { original, before } = savedVideoCatalog();
     render();
     for (const model of original.selectedModels) expect(field(`启用 video ${model.id}`).props.checked).toBe(true);
-    for (const id of ['sd-2.5-c2', 'sd-2.5-c3']) expect(field(`启用 video ${id}`).props.checked).toBe(false);
+    for (const id of ['sd-2.5-c2', 'sd-2.5-c3', 'sd-2.6-c3']) expect(field(`启用 video ${id}`).props.checked).toBe(false);
     expect(driver.catalog).not.toHaveBeenCalled();
     expect(props.onSave).not.toHaveBeenCalled();
     const cancel = elements(tree).find((item) => item.type === AnimatedButton && item.props.children === '取消')!;
