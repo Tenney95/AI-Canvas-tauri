@@ -32,6 +32,7 @@ import { assertMagpieMediaSelection, getProviderPolicy, readPositiveTokenCount, 
 import { APIMART_OMNI_MODELS, APIMART_UPDATED_VIDEO_MODELS, isLegacyApimartOmni } from './apimartVideoModels';
 import { getChatApiHeaders, normalizeGeminiModelId, resolveChatApiProtocol } from './chatApiProtocol';
 import { XAI_BASE_URL, XAI_MODEL_MANIFEST } from './providers/xaiModelManifest';
+import { IMAGINEART_BASE_URL, IMAGINEART_MODEL_MANIFEST } from './providers/imagineartModelManifest';
 import { REPLICATE_BASE_URL, REPLICATE_MODEL_MANIFEST } from './providers/replicateModelManifest';
 import { GRSAI_ADDED_MODELS } from './grsaiModels';
 import { DREAMINA_IMAGE_MODELS, DREAMINA_VIDEO_MODELS } from './dreaminaModels';
@@ -766,6 +767,21 @@ const BUILT_IN_PROVIDER_ENTRIES: Omit<ProviderDefinition, 'policy'>[] = [
       { ...API_KEY_FIELD, placeholder: 'xai-...' },
     ],
     models: XAI_MODEL_MANIFEST,
+  },
+  {
+    id: 'imagineart',
+    name: 'ImagineArt',
+    description: 'ImagineArt 官方图片与视频模型，使用自己的 API Key 按量计费',
+    badgeText: 'IA',
+    authType: 'api-key',
+    catalogAdapter: 'local-manifest',
+    defaultBaseUrl: IMAGINEART_BASE_URL,
+    allowCustomBaseUrl: false,
+    externalUrl: 'https://platform.imagine.art/docs',
+    credentials: [
+      { ...API_KEY_FIELD, placeholder: '填写 ImagineArt API Key' },
+    ],
+    models: IMAGINEART_MODEL_MANIFEST,
   },
   {
     id: 'google',
