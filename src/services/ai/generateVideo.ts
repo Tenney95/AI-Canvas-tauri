@@ -116,6 +116,7 @@ import { assertSandOrigin, assertSandReferenceLayout, mergeSandReferences, sandP
 import { assertSandReferenceSources, prepareBeatApiReferences, prepareSandAssets } from './providers/sandAssetUpload';
 import { assertMagiGatewayOrigin, compileMagiGatewayRequest, magiVideoGateway } from './providers/magiVideoGateways';
 import { assertBeatapiBuiltInBaseUrl, assertBeatapiHappyWanInput, beatapiVideoVariables } from './providers/beatapiModelManifest';
+import { assertImagineArtFrames, assertImagineArtImageUrls, imagineArtResolution } from './providers/imagineartModelManifest';
 import { minimaxVideoVariables, resolveMinimaxBaseUrl, resolveMinimaxExecutionProfile, usesMinimaxModelProtocol } from './providers/minimaxModelManifest';
 import { assertMetasoBaseUrl, assertMetasoVideoInput, METASO_H3_VIDEO, METASO_HAPPYWAN, METASO_MODEL_MANIFEST, metasoVideoVariables } from './providers/metasoModelManifest';
 import { assertCccLocalVideoReferences, assertCccVideoReferences, cccH3VideoVariables, usesCccMetasoV2Model, CCC_VIDEO_H3_MODEL_ID, usesCccVideoProtocol } from './providers/cccVideoModelManifest';
@@ -1235,13 +1236,14 @@ export async function generateVideo(
     const fileCandidate = gm.executionProfile?.preset === 'custom' && (!connection.definition || catalogId === 'custom-openai')
       ? gm.executionProfile.protocol : undefined;
     const usesGrsaiH3 = usesGrsaiH3Protocol(fileCandidate);
+    const imagineArt = catalogId === 'imagineart';
     const customFiles = fileCandidate?.submit?.bodyEncoding === 'multipart' && hasProtocolMediaFileFields(fileCandidate);
     const referenceInput = await resolveVideoReferenceInput(
       rawPrompt,
       params.nodeId,
       params.referenceMedia ?? [],
       { signal, preserveDeclaredRoles: true, sortKeyframes: usesLibapiProtocol,
-        roleAwareReferences: tianheFrameModel || usesMetasoProtocol || cccH3, cccH3, klingFrameMode, provider,
+        roleAwareReferences: tianheFrameModel || usesMetasoProtocol || cccH3 || imagineArt, cccH3, klingFrameMode, provider,
         ...(usesMetasoH3 || cccNative || inlineReferences || policy.referenceTransport === 'request-files' || klingFrameMode || customFiles
           ? { target: 'local', preferLocalMedia: true } : {}) },
     );
@@ -1250,6 +1252,7 @@ export async function generateVideo(
       ...params,
       model: gm.modelId,
       prompt: referenceInput.prompt,
+      ...(imagineArt ? { seedanceResolution: imagineArtResolution(gm.modelId, params.seedanceResolution) } : {}),
       ...((usesMetasoProtocol || usesGrsaiH3) && params.seedanceResolution ? {
         seedanceResolution: videoCapability?.resolutions?.find((resolution) =>
           resolution.toLowerCase() === params.seedanceResolution?.toLowerCase()) ?? params.seedanceResolution,
@@ -1257,6 +1260,10 @@ export async function generateVideo(
     };
     const originalReferences = referenceInput.references ?? referencesFromLegacyInput(referenceInput);
     // 所有能力和组合错误都必须在素材上传或付费提交前失败。
+    if (imagineArt) {
+      assertImagineArtFrames(gm.modelId, originalReferences);
+      assertImagineArtImageUrls(gm.modelId, referenceInput.imageUrls, 'source');
+    }
     const preflight = resolveCanonicalVideoRequest(canonicalParams, {
       references: originalReferences,
       capability: videoCapability,
@@ -1481,7 +1488,9 @@ export async function generateVideo(
             originalReferences, 'audio', dataUrlBudget, signal, publicUrlProvider, usesRelayonProtocol ? connection.providerConfigId : undefined,
           );
           remoteReferences = replaceReferenceUrls(originalReferences, {
-            image: remoteImageUrls,
+            // 上传列表按地址去重，同一张图仍可分别作为首帧和尾帧。
+            image: imagineArt ? preflight.references.images.map(({ url }) =>
+              remoteImageUrls[referenceInput.imageUrls.indexOf(url)]) : remoteImageUrls,
             video: videoUrls,
             audio: audioUrls,
           });
@@ -1495,6 +1504,7 @@ export async function generateVideo(
           capability: videoCapability,
         });
         const compatibility = toResolvedVideoCompatibilityValues(canonicalRequest);
+        if (imagineArt) assertImagineArtImageUrls(gm.modelId, compatibility.imageUrls, 'request');
         const resolvedReferenceInput = {
           prompt: canonicalRequest.prompt,
           operation: canonicalRequest.operation,

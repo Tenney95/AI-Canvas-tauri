@@ -13,6 +13,7 @@ import type { ChatApiMessage } from '../../services/ai/chatApiProtocol';
 import { resolveCanonicalVideoRequest } from '../../services/ai/videoRequestResolver';
 import { sandVariables, type SandVariant } from '../../services/ai/providers/sandVideoContract';
 import { compileMagiGatewayRequest, type magiVideoGateway } from '../../services/ai/providers/magiVideoGateways';
+import { assertImagineArtFrames, assertImagineArtImageUrls, imagineArtResolution } from '../../services/ai/providers/imagineartModelManifest';
 
 export type ProtocolChoice = ModelProtocolPresetId | 'legacy';
 
@@ -121,8 +122,13 @@ export async function buildVideoTestVariables(
   klingFrameMode?: 'single' | 'keyframes',
   sand?: SandVariant,
   gateway?: NonNullable<ReturnType<typeof magiVideoGateway>>,
+  catalogId?: string,
 ): Promise<ModelProtocolVariables> {
   const references = videoTestReferences(scenario, input, klingFrameMode === 'keyframes');
+  if (catalogId === 'imagineart') {
+    assertImagineArtFrames(model.id, references);
+    assertImagineArtImageUrls(model.id, references.map(({ url }) => url), 'request');
+  }
   for (const key of ['duration', 'seedanceDuration', 'fps', 'videoFps', 'frames', 'videoFrames', 'videoResolution']) {
     if (overrides[key] !== undefined && (typeof overrides[key] !== 'number' || !Number.isFinite(overrides[key]))) {
       throw new Error('试跑的视频数值参数必须是有限数值，请检查时长、帧率、帧数和长边像素');
@@ -131,9 +137,10 @@ export async function buildVideoTestVariables(
   const stringValue = (...keys: string[]) => keys.map((key) => overrides[key]).find((value): value is string => typeof value === 'string');
   const numberValue = (...keys: string[]) => keys.map((key) => overrides[key]).find((value): value is number => typeof value === 'number');
   const prompt = typeof overrides.prompt === 'string' ? overrides.prompt : '';
+  const resolution = stringValue('seedanceResolution', 'resolution');
   const params = {
     model: model.id, provider: model.provider, prompt,
-    seedanceResolution: stringValue('seedanceResolution', 'resolution'),
+    seedanceResolution: catalogId === 'imagineart' ? imagineArtResolution(model.id, resolution) : resolution,
     seedanceRatio: stringValue('aspectRatio', 'seedanceRatio'),
     seedanceDuration: numberValue('duration', 'seedanceDuration'),
     videoFps: numberValue('fps', 'videoFps'),
@@ -157,13 +164,25 @@ export async function buildVideoTestVariables(
   return { ...overrides, ...(klingFrameMode ? klingKeyframeVariables(variables, klingFrameMode) : variables) };
 }
 
+function trialImageUrls(overrides: ModelProtocolVariables): string[] {
+  const urls = overrides.imageUrls ?? [];
+  if (!Array.isArray(urls) || !urls.every((url) => typeof url === 'string')) throw new Error('试跑参考图需要使用 imageUrls 字符串数组');
+  return urls;
+}
+
 export async function buildImageTestVariables(
   model: ProviderModelSelection,
   overrides: ModelProtocolVariables,
   kling: boolean,
   signal?: AbortSignal,
+  catalogId?: string,
 ): Promise<ModelProtocolVariables> {
   const capability = model.imageCapability;
+  if (catalogId === 'imagineart') {
+    const urls = trialImageUrls(overrides);
+    if (capability) assertConfiguredImageReferences(capability, urls.length);
+    assertImagineArtImageUrls(model.id, urls, 'request');
+  }
   if (!capability) return overrides;
   const n = overrides.n ?? capability.minBatchCount ?? 1;
   if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1) throw new Error('试跑图片张数必须是正整数');
@@ -177,9 +196,7 @@ export async function buildImageTestVariables(
   assertImagePromptLength(model.name, prompt, imagePromptCharacterLimit(model.id, model.executionProfile?.preset,
     kling ? 'kling' : undefined, capability, prompt));
   if (!kling) return { ...overrides, n, batchCount: n, imageSize, aspectRatio };
-  const urls = overrides.imageUrls ?? [];
-  if (!Array.isArray(urls) || urls.some((url) => typeof url !== 'string')) throw new Error('试跑参考图需要使用 imageUrls 字符串数组');
-  const images = (urls as string[]).map((url) => /^data:image\//i.test(url) ? url : realMediaUrl(url));
+  const images = trialImageUrls(overrides).map((url) => /^data:image\//i.test(url) ? url : realMediaUrl(url));
   assertConfiguredImageReferences(capability, images.length);
   const inline = await resolveKlingInlineReferences(images, signal);
   return { ...overrides, n, batchCount: n, imageSize, aspectRatio, imageUrls: inline.map(klingImageReferenceValue) };

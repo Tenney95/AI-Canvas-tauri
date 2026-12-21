@@ -52,6 +52,7 @@ import { GOOGLE_NANO_BANANA_3_LAYER_MODE } from './providers/googleModelManifest
 import { enabledRelayLayer, relayLayerMode, relayLayerModel } from './imageLayerModels';
 import { prepareBeatApiReferences } from './providers/sandAssetUpload';
 import { assertBeatapiBuiltInBaseUrl, assertBeatapiImageReferences } from './providers/beatapiModelManifest';
+import { assertImagineArtImageUrls } from './providers/imagineartModelManifest';
 import { assertToapisImageInput, resolveToapisImageModelContract, toapisImageReferences } from './providers/toapisModelManifest';
 import { assertLibapiImageInput, libapiImageExecutionProfile, libapiImageVariables, usesLibapiModelProtocol } from './providers/libapiModelManifest';
 import { RELAYON_IMAGE_REFERENCE_LIMIT, relayonImageVariables, resolveRelayonImageExecutionProfile, resolveRelayonImageModelContract, usesRelayonImageFileUpload, usesRelayonModelProtocol } from './providers/relayonModelManifest';
@@ -737,6 +738,8 @@ async function runImageBatch(
   assertImageOutputInput(parameterCapability, imageOutput, { aspectRatio, imageCount: allImageUrls.length,
     hasMask: Boolean(params.characterPaintMask) });
   if (configuredCapability) assertConfiguredImageReferences(configuredCapability, allImageUrls.length);
+  const imagineArt = providerDefinition?.id === 'imagineart';
+  if (imagineArt) assertImagineArtImageUrls(modelName, allImageUrls, 'source');
   const maxImageReferences = standardContract?.maxImageReferences;
   if (maxImageReferences !== undefined && allImageUrls.length > maxImageReferences) {
     throw new Error(`CCC GPT Image 2.6 最多支持 ${maxImageReferences} 张参考图`);
@@ -787,6 +790,7 @@ async function runImageBatch(
       : relay || customFileProtocol || usesGoogleImageParts || usesCustomInlineReferences || characterWorkbench || referencesUseRequestFiles && usesCustomImageFiles ? IMAGE_GENERATION_DATA_URL_BUDGET : undefined)
     : await resolveImageUrlArray(allImageUrls, connectionId, signal);
   if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
+  if (imagineArt) assertImagineArtImageUrls(modelName, allImageUrls, 'request');
 
   if (!prompt.trim() && provider !== 'runninghub') throw new Error('提示词不能为空');
 

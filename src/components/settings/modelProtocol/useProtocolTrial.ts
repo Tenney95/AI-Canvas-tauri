@@ -370,14 +370,14 @@ export function useProtocolTrial({
             catalogId, model.id, { preset: 'custom', protocol: currentProtocol }, model.videoCapability,
           ) } : model;
           const references = kling?.videoFrameMode === 'single' ? { ...testReferences, lastImage: '' } : testReferences;
-          variables = await buildVideoTestVariables(testModel, activeTestScenario, references, variables, kling?.videoFrameMode, sand?.variant, gateway);
+          variables = await buildVideoTestVariables(testModel, activeTestScenario, references, variables, kling?.videoFrameMode, sand?.variant, gateway, catalogId);
         } else if (!workflowMode && model.category === 'image') {
           const verified = kling?.imageCapability;
           const testModel = verified ? {
             ...model,
             imageCapability: { ...verified, ...resolveEffectivePromptLimits(verified, model.imageCapability) },
           } : model;
-          variables = await buildImageTestVariables(testModel, variables, Boolean(kling), controller.signal);
+          variables = await buildImageTestVariables(testModel, variables, Boolean(kling), controller.signal, catalogId);
         }
         const { protocol: submitProtocol, variables: submitVariables } = !workflowMode && preset === 'custom' && currentProtocol.submit.bodyEncoding === 'multipart'
           && (model.category === 'image' || model.category === 'video')

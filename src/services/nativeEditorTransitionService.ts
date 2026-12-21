@@ -33,6 +33,7 @@ import { assertVideoInputConstraints } from './ai/videoInputValidation';
 import { resolveCanonicalVideoRequest } from './ai/videoRequestResolver';
 import { resolveVideoModelCapability } from './ai/videoModelCapabilityResolver';
 import { resolveImageUrlsSequentially } from './ai/referenceMediaPreparation';
+import { assertImagineArtImageUrls } from './ai/providers/imagineartModelManifest';
 import { pollVolcengineVideoTask } from './ai/providers/volcengineVideoQuery';
 import { queryApimartVideoResult } from './ai/apimartVideoResult';
 import { createBillingRun, findBillingRunByTask, updateBillingRun, type BillingRun } from './billing/volcengineBillingService';
@@ -251,6 +252,7 @@ export async function submitNativeEditorTransition(request: VideoEditorAiTransit
       && usesTianheVideoProtocol(selected.model.modelId, selected.profile);
     if (!tianheFrames) {
       const uploaded = await resolveImageUrlsSequentially([first.dataUrl, last.dataUrl], selected.providerConfigId, signal);
+      if (selected.catalogId === 'imagineart') assertImagineArtImageUrls(selected.model.modelId, uploaded, 'request');
       const uploadedReferences = references.map((reference, index) => ({ ...reference, url: uploaded[index] }));
       variables = generalVariables(selected, resolveCanonicalVideoRequest(params, { references: uploadedReferences, capability: selected.model.videoCapability }));
     }

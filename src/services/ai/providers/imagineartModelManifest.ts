@@ -5,7 +5,9 @@
  * 只声明目录里确有的输入字段，多传字段接口会直接报 400。
  */
 import type { ProviderModelSelection } from '../../../types';
-import type { NormalizedModelExecutionProtocol, ProtocolJsonValue } from '../../../types/aiTypes';
+import type { MediaReference, NormalizedModelExecutionProtocol, ProtocolJsonValue } from '../../../types/aiTypes';
+import { isLocalMediaUrl } from '../../../utils/mediaUrl';
+import { sandPublicUrl } from './sandVideoContract';
 
 export const IMAGINEART_BASE_URL = 'https://api.imagine.art/v1';
 
@@ -40,8 +42,49 @@ const videoInput = (extra: Record<string, ProtocolJsonValue> = {}): ProtocolJson
   duration: '{{duration}}', generate_audio: '{{generateAudio}}', ...extra,
 });
 
+const WAN_RESOLUTIONS = ['480P', '720P', '1080P'];
+
+/** 切换厂商时保留已有档位，只还原目录中的拼写。未知值仍交给通用预检拒绝。 */
+export function imagineArtResolution(modelId: string, value: string | undefined): string | undefined {
+  if (!value || (modelId !== 'happy-wan' && modelId !== 'happy-wan-frames')) return value;
+  const requested = value.trim().toUpperCase();
+  return WAN_RESOLUTIONS.includes(requested) ? requested : value;
+}
+
+export function assertImagineArtFrames(modelId: string, references: readonly MediaReference[]): void {
+  if (modelId !== 'happy-wan-frames') return;
+  const first = references.filter(({ kind, role }) => kind === 'image' && role === 'first_frame').length;
+  const last = references.filter(({ kind, role }) => kind === 'image' && role === 'last_frame').length;
+  if (first !== 1 || last > 1 || first + last !== references.length) {
+    throw new Error('Happy Wan Frames 需要一张首帧，最多搭配一张尾帧。请先为普通参考图指定帧角色');
+  }
+}
+
+function isPublicImageUrl(value: string): boolean {
+  if (value.length > 2048 || !sandPublicUrl(value)) return false;
+  const host = new URL(value).hostname.replace(/\.$/, '');
+  if (host.startsWith('[')) return /^\[[23]/.test(host);
+  if (!host.includes('.') || /\.(?:local|internal|home\.arpa)$/.test(host)) return false;
+  if (!/^\d+(\.\d+){3}$/.test(host)) return true;
+  const [a, b] = host.split('.').map(Number);
+  return a !== 0 && a !== 10 && a !== 127 && a < 224 && !(a === 169 && b === 254)
+    && !(a === 172 && b >= 16 && b <= 31) && !(a === 192 && b === 168)
+    && !(a === 100 && b >= 64 && b <= 127);
+}
+
+/** 上传前允许本地素材。上传后检查实际发给厂商的值，保留签名链接原文。 */
+export function assertImagineArtImageUrls(modelId: string, urls: readonly string[], stage: 'source' | 'request'): void {
+  if (modelId !== 'imagineart-2.0-edit' && modelId !== 'happy-wan-frames') return;
+  for (const url of urls) {
+    if (stage === 'source' && isLocalMediaUrl(url)) continue;
+    if (!isPublicImageUrl(url)) {
+      throw new Error('ImagineArt 参考图须为不含用户名和密码的公开 HTTPS 地址，长度不能超过 2048 个字符');
+    }
+  }
+}
+
 const videoCapability = () => ({
-  resolutions: ['480P', '720P', '1080P'], defaultResolution: '720P',
+  resolutions: [...WAN_RESOLUTIONS], defaultResolution: '720P',
   ratios: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9'], defaultRatio: '16:9',
   minDuration: 2, maxDuration: 45, defaultDuration: 5,
   supportsAudio: true, supportsStandaloneAudio: false, promptMaxCharacters: 2_000,
