@@ -27,7 +27,7 @@ site/
 
 [manual.html](./manual.html) 可直接离线打开，也可在本地服务的 `/manual.html` 访问；通过应用开发服务预览时路径为 `/site/manual.html`。它不依赖 `site/app/` 构建，支持章节搜索、锚点导航、复制示例、图片放大、明暗主题与打印。
 
-当前说明书面向 0.11.27「3D 导演台 AI 白模搭景与媒体保存诊断」源码，核对日期为 2026-12-19。本版介绍 [Sculta 0.4.7 安装与白模导入 Blender](./manual.html#sculta-0-11-27)、[媒体保存诊断与原任务续取](./manual.html#media-save-0-11-27)，并更新 Blender 5.3 稳定版支持范围、画布节点外观与多窗口设置说明。安装包及公开状态以 GitHub Releases 为准。
+当前说明书面向 0.11.28「ComfyUI 参数选择与 ImagineArt 模型接入」源码，核对日期为 2026-12-21。本版介绍[按工作流选择 ComfyUI 参数](./manual.html#comfy-fields-0-11-28)、[连接 ImagineArt 和更新中转站模型](./manual.html#models-0-11-28)，说明隐藏参数的实际行为及参考素材要求。安装包及公开状态以 GitHub Releases 为准。
 
 维护时同步目录和锚点，使用占位凭据；现有 11 张截图以内嵌 Data URL 保存。更换或压缩截图应验证像素与尺寸，纯文案更新需保证图片数据完全不变。文档导航见[模块入口](../doc/文档导航.md)。
 

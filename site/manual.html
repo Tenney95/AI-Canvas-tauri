@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="AI Canvas 0.11.27 操作说明书，涵盖 3D 导演台 AI 白模搭景、Blender 导入、媒体保存诊断与原任务续取。">
-<title>AI Canvas 0.11.27 · 操作说明书</title>
+<meta name="description" content="AI Canvas 0.11.28 操作说明书，涵盖本地 ComfyUI 参数选择、ImagineArt 图片与视频生成和中转站模型目录更新。">
+<title>AI Canvas 0.11.28 · 操作说明书</title>
 <style>
 /* Standalone document: a small copy of the application's base.css color tokens. */
 :root{color-scheme:dark;--theme-bg:#0a0a0f;--theme-surface:#14141c;--theme-card:#1a1a26;--theme-border:#2a2a3a;--theme-hover:#252535;--theme-text:#dddde4;--theme-text-secondary:#8888a0;--brand:#6366f1;--brand-light:#818cf8;--brand-pale:#a5b4fc;--node-markdown:#a855f7;--success:#22c55e;--success-bg:rgba(16,185,129,.15);--warning:#f97316;--warning-bg:rgba(249,115,22,.15);--danger:#ef4444;--white:#fff;--black-alpha-30:rgba(0,0,0,.3)}
@@ -34,7 +34,7 @@ dialog .character-actions-shot{width:1912px}
 <body>
 <a class="skip" href="#main">跳到正文</a>
 <nav class="toc" aria-label="说明书目录">
-<div class="toc-head"><strong>AI Canvas</strong><button class="action toc-toggle" id="toc-toggle" type="button" aria-expanded="true" aria-controls="toc-links">收起目录</button></div><small>0.11.27 · 操作说明书<br>从素材整理到逐镜制作</small>
+<div class="toc-head"><strong>AI Canvas</strong><button class="action toc-toggle" id="toc-toggle" type="button" aria-expanded="true" aria-controls="toc-links">收起目录</button></div><small>0.11.28 · 操作说明书<br>从素材整理到逐镜制作</small>
 <a class="back" href="index.html">← 返回软件首页</a>
 <label for="search">查找章节或操作</label><input id="search" type="search" placeholder="如：文件夹、回收站、视频批次" autocomplete="off" aria-describedby="search-status" aria-controls="search-results toc-links">
 <p id="search-status" class="search-status" role="status">支持空格分隔关键词；Ctrl + F 查找全文。</p>
@@ -47,8 +47,10 @@ dialog .character-actions-shot{width:1912px}
 <a href="#connection">06 · 添加厂商与模型</a><a href="#provider-catalog-select">↳ 从内置目录启用模型</a><a href="#provider-sites">↳ 国内 / 国际站切换</a><a href="#image-quick-templates">↳ 图片快速模板</a><a href="#connection-transfer">↳ JSON 文件导入导出</a><a href="#import">07 · 接口说明与手动配置</a><a href="#protocol">08 · 调用协议与视频预设</a><a href="#protocol-json-editor">↳ JSON 变量插入与预览</a><a href="#variables">09 · 变量与结果路径</a><a href="#sync">10 · 同步图像接口示例</a><a href="#async">11 · 异步视频接口示例</a><a href="#async-download">↳ 完成后同源下载</a><a href="#api-check">12 · 验证与接口排错</a>
 <div class="group">日常制作与维护</div>
 <a href="#comfy">13 · 本地与云端工作流</a><a href="#comfy-install">↳ 安装官方 ComfyUI</a><a href="#assets">14 · 资源库、文件夹与创作资产</a><a href="#asset-image-batch-reverse">↳ 批量反推提示词与标签</a><a href="#assistant">15 · AI 助手与任务</a><a href="#ai-app">↳ AI 应用节点</a><a href="#director">16 · 分镜制作与 3D 导演台</a><a href="#plugins">17 · 插件与 MCP 控制</a><a href="#mcp-ai-app">↳ 调用 AI 应用动作</a><a href="#storage">18 · 保存、备份与迁移</a><a href="#shortcuts">19 · 快捷键速查</a><a href="#faq">20 · 常见问题</a><a href="#checklist">21 · 使用前检查单</a><a href="#appearance">22 · 外观主题与预设</a><a href="#about">说明书范围与版本</a>
+<div class="group">0.11.28 更新入口</div>
+<a href="#updates-0-11-28">↳ 本版操作指南</a><a href="#comfy-fields-0-11-28">↳ 选择 ComfyUI 参数</a><a href="#models-0-11-28">↳ ImagineArt 与中转站模型</a>
 <div class="group">0.11.27 更新入口</div>
-<a href="#updates-0-11-27">↳ 本版操作指南</a><a href="#sculta-0-11-27">↳ AI 白模搭景与 Sculta 安装</a><a href="#media-save-0-11-27">↳ 媒体保存诊断与续取</a>
+<a href="#updates-0-11-27">↳ 0.11.27 操作指南</a><a href="#sculta-0-11-27">↳ AI 白模搭景与 Sculta 安装</a><a href="#media-save-0-11-27">↳ 媒体保存诊断与续取</a>
 <div class="group">0.11.26 更新入口</div>
 <a href="#live-frame-0-11-26">↳ Windows 玻璃外框</a><a href="#workflow-0-11-26">↳ 默认节点与取消任务</a>
 <div class="group">0.11.25 更新入口</div>
@@ -146,9 +148,10 @@ dialog .character-actions-shot{width:1912px}
 <div class="eyebrow">AI CANVAS · USER MANUAL</div>
 <h1>AI Canvas 操作说明书<br>从首次生成到完整创作</h1>
 <p>从启动页选择项目，在资源库整理素材，再用无限画布连接文本、图像、视频与音频。按步骤完成首次出图、剧本分集、逐镜生成和剪辑；需要接入自己的服务时，查阅接口与工作流示例。</p>
-<span class="badge">0.11.27 说明书</span><span class="badge">2026-12-19 源码核对</span><span class="badge">截图内嵌 · 可离线阅读</span>
+<span class="badge">0.11.28 说明书</span><span class="badge">2026-12-21 源码核对</span><span class="badge">截图内嵌 · 可离线阅读</span>
 </header>
 <div class="actions"><button class="action" id="print" type="button">打印 / 保存为 PDF</button><button class="action" id="theme" type="button" aria-pressed="false">切换深色阅读</button><a class="action" href="#project-settings">先看项目设置 →</a><a class="action" href="#connection">直接看自定义接口 →</a></div>
+<aside class="tip"><a href="#updates-0-11-28">0.11.28 · ComfyUI 参数选择与 ImagineArt 模型接入</a></aside>
 <aside class="tip"><a href="#updates-0-11-27">0.11.27 · 3D 导演台 AI 白模搭景与媒体保存诊断</a></aside>
 <aside class="tip"><a href="#updates-0-11-26">0.11.26 · Windows 玻璃外框与工作流交互</a></aside>
 <aside class="tip"><a href="#updates-0-11-23">0.11.23 · 网页图片拖入与媒体存储</a></aside>
@@ -794,6 +797,7 @@ dialog .character-actions-shot{width:1912px}
 
 <h4 id="cloud-parameters">本地与云工作流：从底部入口调整参数</h4>
 <p>选择本地 ComfyUI、RunningHub 云工作流或通用工作流 API 后，在节点输入框底部点击参数入口，打开浮层。本地服务需在线，软件读取目标节点的真实参数声明；ComfyUI 与 RunningHub 的参数旁显示 <b>C#节点编号</b>，与画布自身的 # 编号区分。比例按真实枚举多列选择，分辨率与时长按声明范围或离散选项使用滑块；调度器使用下拉，其他字段按实际类型编辑。主提示词和参考素材仍在节点输入框中填写，浮层不重复提供正文。</p>
+<p>本地 ComfyUI 支持<a href="#comfy-fields-0-11-28">按工作流选择显示的参数</a>。修改参数值和隐藏参数是两个独立操作，隐藏后仍按原值提交。</p>
 <p>常用分辨率、比例、时长与步数等优先显示。修改后关闭重开并核对当前值；需要清除覆盖时使用<b>恢复默认</b>。本地修改只作用于本次提交副本，优先于旧通用尺寸设置，不修改原工作流或连线。节点声明变化后按提示重新读取或<b>清除失效参数</b>；与 H3 专用设置冲突时先恢复该参数或关闭对应专用设置。完整参数原值会保留，显示缩写不改变请求值。工作流没有提供的比例或能力不能从界面补造；生成期间参数只读，遇到缺少必填素材应先修复再提交。</p>
 <h3 id="workflow-recovery">13.9 · 断线、停止等待与结果保存失败</h3>
 <div class="table-scroll"><table><thead><tr><th>当前状态</th><th>下一步</th></tr></thead><tbody><tr><td>已有任务 ID，查询中断</td><td>恢复网络或凭据后，在原节点点击<b>继续查询</b>或<b>继续查询 / 保存</b>。继续处理原任务，不重新生成。</td></tr><tr><td>提交状态未知，没有收到 ID</td><td>到对应平台核对是否创建了任务；找到后把 ID 填入节点恢复区，再继续查询。先核对再操作，避免重复计费。</td></tr><tr><td>生成完成，但保存失败</td><td>根据<a href="#media-save-0-11-27">媒体保存提示</a>检查硬盘、目录或网络。恢复后在原节点点击<b>继续查询 / 保存</b>，优先取回原产物。</td></tr><tr><td>点击停止后仍显示平台运行</td><td>停止本地等待不代表服务端任务停止。RunningHub 云工作流可尝试远端取消；标准模型与通用工作流 API 需按平台实际状态处理。</td></tr><tr><td>需要解除旧任务限制</td><td>先在平台确认任务未提交或已结束，再展开节点恢复区，勾选对应确认项后<b>清除本地恢复记录</b>。清理记录本身不会取消平台任务。</td></tr><tr><td>配置或站点已经更换</td><td>旧任务按提交时的服务和协议恢复；连接被删除、改到其他站点或原工作流不再匹配时，先到平台找回旧任务，不能靠更换新接口继续查询。</td></tr></tbody></table></div>
@@ -1230,6 +1234,15 @@ dialog .character-actions-shot{width:1912px}
 <p>ComfyUI H3 低显存优化默认关闭，启用前核对工作流和后端插件。Windows 更新受保护目录时按需请求同账户 UAC，标准用户不能通过另一个管理员账户继续安装。以上能力须在桌面端按实际工作流验收。</p>
 </section>
 
+<section id="updates-0-11-28"><h2>0.11.28 · ComfyUI 参数选择与 ImagineArt 模型接入</h2>
+<h3 id="comfy-fields-0-11-28">只显示常用的本地工作流参数</h3>
+<ol class="steps"><li>选择本地 ComfyUI 工作流，在输入框下方打开<a href="#cloud-parameters">工作流参数</a>。默认最多显示 6 项推荐参数。</li><li>点「ComfyUI 工作流参数」旁的齿轮，按照 <b>C# 节点编号</b>区分同名字段，勾选后点对勾返回。若没有可见字段，点<b>选择显示的参数</b>重新选择。</li><li>要检查隐藏的修改，点<b>全部显示</b>。只想回到最初的显示列表，点<b>恢复推荐</b>。两种操作都会保留改过的值。</li></ol>
+<aside class="tip">本机上使用同一工作流的节点共用显示列表。每个节点单独保存参数值，隐藏的修改仍会用于生成。图片节点的尺寸请在工作流参数中调整。</aside>
+<h3 id="models-0-11-28">连接 ImagineArt 和更新中转站模型</h3>
+<ol class="steps"><li>在<a href="#connection">设置 → API Key</a>中添加 ImagineArt 连接，填写 Key，勾选需要的模型并保存。</li><li>在图片节点选择 ImagineArt 2.0 Edit 可用 1 至 3 张参考图改图。视频节点用 Happy Wan 从文字生成视频，或用 Happy Wan Frames 指定一张首帧，再按需指定一张尾帧。请先给每张连线图设置帧角色。</li><li>若要使用中转站新增的模型，请回到 API Key 设置，选择已有连接和分组，刷新目录，勾选后保存。九个站点按调用入口合计新增 103 个候选。升级保留原有选择，可用型号以当前账号权限为准。</li></ol>
+<aside class="tip">ImagineArt 改图和帧图需要可公开访问的 HTTPS 地址。使用本地素材前需配置图床，请确认允许上传并分享这些素材。设置页试跑时直接填写 HTTPS 地址。第三方服务可能按用量收费。</aside>
+</section>
+
 <section id="updates-0-11-27"><h2>0.11.27 · 3D 导演台 AI 白模搭景与媒体保存诊断</h2>
 <h3 id="sculta-0-11-27">用文字搭建白模，再到 Blender 调整机位</h3>
 <p>在 Windows x64 或 macOS 桌面版中，先<a href="#director-runtime">配置 Blender</a>。普通 Blender 编辑无需 Sculta。使用「AI 搭景」还需安装 <a href="https://github.com/wrong-nebula/sculta/releases/tag/v0.4.7">Sculta 0.4.7 官方命令行程序</a>，并<a href="#connection">配置可用的文本模型</a>。</p>
@@ -1613,7 +1626,7 @@ dialog .character-actions-shot{width:1912px}
 </section>
 
 <section id="about"><h2>说明书范围与版本</h2>
-<p>本说明书面向 <b>0.11.27 源码</b>，<b>2026-12-19</b> 核对 3D 导演台 AI 白模搭景、Blender 导入、媒体保存诊断与原任务续取。安装包下载以<a href="https://github.com/Tenney95/AI-Canvas-tauri/releases">GitHub Releases</a>所列附件为准。Linux 新包暂停构建，历史包如仍列出可从对应旧版本获取。截图用于辨认入口，控件以实际安装版本为准。</p>
+<p>本说明书面向 <b>0.11.28 源码</b>，<b>2026-12-21</b> 核对本地 ComfyUI 参数选择、ImagineArt 图片与视频生成和中转站模型目录更新。安装包下载以<a href="https://github.com/Tenney95/AI-Canvas-tauri/releases">GitHub Releases</a>所列附件为准。Linux 新包暂停构建，历史包如仍列出可从对应旧版本获取。截图用于辨认入口，控件以实际安装版本为准。</p>
 <p>各版更新范围见<a href="https://github.com/Tenney95/AI-Canvas-tauri/blob/master/doc/发布记录.md">发布记录</a>。原有应用数据库沿用 <b>v27</b>，新项目使用独立项目库。新结构项目包为 <b>v4</b>，旧 <b>v1–v3</b> 包继续兼容。旧项目不会自动迁移。升级前请备份项目与应用数据，回退时从备份恢复。Windows Legacy 不含本地 ONNX 与自动更新。macOS 仅 Apple Silicon 临时签名，下载后可能需要在系统安全设置中允许打开。Linux 安装包暂停。各平台安装升级、触屏、笔、真实模型和项目导入恢复以桌面端实际验收为准。</p>
 <h3 id="source-updates-0-10-19">0.10.19 范围与兼容提示</h3>
 <ul><li>武器仍为道具子类型，数据库维持 v26；旧客户端不支持新武器字段，团队应统一升级。</li><li>本集清单和资产库分别管理；提取不直接入库，角色引用不自动加入武器参考。</li><li>项目云同步仍为手动，不共享全局资产，也未新增自动监听或删除传播。</li></ul>
@@ -1630,7 +1643,7 @@ dialog .character-actions-shot{width:1912px}
 <p>内容依据当前版本的启动页、资源库、设置界面、应用帮助与相关操作实现核对。接口示例用于本地配置校验，<b>未调用真实厂商接口</b>；所有 example.com 地址与示例模型 ID 均为占位内容。按钮准备草稿、创建节点、实际模型生成和媒体保存是不同步骤，请按各章检查实际结果。</p>
 <p class="small">页面所需样式、脚本和十一张截图均在当前 HTML 内，无外部字体或 CDN 依赖。可直接双击离线打开；点击“返回软件首页”需同时保留 site 目录中的首页。打印按钮使用浏览器打印功能，可选择保存为 PDF。</p>
 </section>
-<footer>AI Canvas · 0.11.27 操作说明书 · 2026-12-19 源码核对<br>从一个节点开始，逐步完成你的创作。</footer>
+<footer>AI Canvas · 0.11.28 操作说明书 · 2026-12-21 源码核对<br>从一个节点开始，逐步完成你的创作。</footer>
 </main>
 <dialog id="zoom" aria-label="放大界面截图"><button class="action" id="zoom-close" type="button">关闭放大图（Esc）</button><div class="zoom-box"></div></dialog>
 <!-- 编辑 site/manual.js 后运行 node scripts/sync-site-manual.mjs -->
