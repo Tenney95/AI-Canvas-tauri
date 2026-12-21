@@ -42,6 +42,7 @@ const POLICY_OVERRIDES: Record<string, PolicyOverrides> = {
   'custom-openai': { syncGeneralModels: true },
   magpie: { syncGeneralModels: true, catalog: { fallback: 'deny', invalidateOnKeyChange: true, connectionTest: 'catalog' } },
   xai: { syncGeneralModels: true },
+  imagineart: { syncGeneralModels: true },
   replicate: { syncGeneralModels: true, publicUploadFallback: 'deny' },
   google: { syncGeneralModels: true },
   'sand-ai': { syncGeneralModels: true, publicUploadFallback: 'deny',
