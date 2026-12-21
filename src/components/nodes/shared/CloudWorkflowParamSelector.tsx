@@ -15,6 +15,7 @@ import AnimatedButton from '../../shared/AnimatedButton';
 import RunningHubParameterFields from './RunningHubParameterFields';
 import WorkflowApiParameterFields from './WorkflowApiParameterFields';
 import ComfyWorkflowParameterFields from './ComfyWorkflowParameterFields';
+import { getComfyVideoParameterSemantic, useComfyParameterVisibility } from './comfyWorkflowParameterVisibility';
 import type { ComfyVideoParameterFields } from './VideoParamSelector';
 import { comfyBaseUrlFor } from '../../../services/comfyWorkflow/comfyServers';
 import { fetchNodeInputSpecs } from '../../../services/comfyWorkflow/comfyWorkflowService';
@@ -34,18 +35,11 @@ interface CloudWorkflowParamSelectorProps {
   };
 }
 
-function getComfyVideoParameterSemantic(field: ComfyWorkflowParameter): CloudWorkflowParameterSemantic {
-  if (field.type === 'boolean' || /load(video|image)|videoload|slice|trim|cut|crop/i.test(field.classType)) return 'other';
-  // 这类工作流把秒数放在 Primitive 的 value 里，含义写在节点标题上。
-  if (field.fieldName === 'value' && typeof field.defaultValue === 'number'
-    && /^Primitive(Float|Int)$/i.test(field.classType) && /duration|时长|秒/i.test(field.label.split(' · ')[0])) return 'duration';
-  return getCloudWorkflowParameterSemantic(field.fieldName, field.label);
-}
-
 /** 云参数沿用原键；本地只存字段覆盖值，节点声明留在内存并绑定当前服务器。 */
 export default function CloudWorkflowParamSelector({ workflow, values = {}, onChange, disabled, onContinuousEditEnd, videoParameters }: CloudWorkflowParamSelectorProps) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  const [editingVisibility, setEditingVisibility] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const panelId = useId();
@@ -63,7 +57,10 @@ export default function CloudWorkflowParamSelector({ workflow, values = {}, onCh
     error?: string;
   }>({ fields: [] });
   const currentLocal = localState.workflow === workflow && localState.address === serverAddress && localState.reload === reload;
-  const localFields = currentLocal ? localState.fields : [];
+  const localFields = local && currentLocal ? localState.fields : [];
+  const { visibleKeys, toggle, showAll, reset } = useComfyParameterVisibility(workflow.id, localFields);
+  const configuring = localFields.length > 0 && editingVisibility === workflow.id;
+  const isVisible = (field: ComfyWorkflowParameter) => visibleKeys.has(comfyWorkflowParameterKey(field));
   const localLoading = local && open && !currentLocal;
   const localError = currentLocal ? localState.error : undefined;
   useEffect(() => {
@@ -116,11 +113,12 @@ export default function CloudWorkflowParamSelector({ workflow, values = {}, onCh
   };
   const staleLocalKeys = local && currentLocal && !localError
     ? Object.keys(splitComfyWorkflowInputs(values).parameters).filter((key) => !localFields.some((field) => comfyWorkflowParameterKey(field) === key)) : [];
-  const summary = fields.filter((field) => getCloudWorkflowParameterSemantic(field.name, field.label) !== 'other' && field.value !== '')
+  const displayed = local ? fields.filter((field) => visibleKeys.has(field.keys[0])) : fields;
+  const summary = displayed.filter((field) => getCloudWorkflowParameterSemantic(field.name, field.label) !== 'other' && field.value !== '')
     .slice(0, 3).map((field) => getCloudWorkflowParameterSemantic(field.name, field.label) === 'duration'
       ? `${field.label} ${field.value}` : field.value).join(' · ');
   const embeddedVideo = local && Boolean(videoParameters);
-  const triggerLabel = (!embeddedVideo && summary) || (local && !currentLocal ? t('参数') : t('参数 · {count} 项', { count: fields.length }));
+  const triggerLabel = (!embeddedVideo && summary) || (local && !currentLocal ? t('参数') : t('参数 · {count} 项', { count: displayed.length }));
   const { videoResolution, videoFps, videoFrames, seedanceRatio, seedanceDuration } = videoParameters?.controls ?? {};
   const localVideo = useMemo(() => {
     if (!open || !embeddedVideo || !currentLocal) return;
@@ -149,13 +147,22 @@ export default function CloudWorkflowParamSelector({ workflow, values = {}, onCh
     videoResolution, videoFps, videoFrames, seedanceRatio, seedanceDuration, values]);
   const localVideoFields = localVideo?.groups;
   const previewSize = localVideo?.size;
-  const renderLocalFields = (parameters: ComfyWorkflowParameter[] | undefined) => parameters?.length
-    ? <ComfyWorkflowParameterFields parameters={parameters} values={values} onChange={changeParameters} disabled={disabled} /> : null;
+  // 只过滤展示。失效检查、比例联动和预计尺寸仍读取全部声明及覆盖值。
+  const renderLocalFields = (parameters: ComfyWorkflowParameter[]) => {
+    const visible = parameters.filter(isVisible);
+    return visible.length
+      ? <ComfyWorkflowParameterFields parameters={visible} values={values} onChange={changeParameters} disabled={disabled} /> : null;
+  };
+  const hidden = localFields.filter((field) => !isVisible(field));
+  const hiddenChanges = hidden.filter((field) => values[comfyWorkflowParameterKey(field)] !== undefined).length;
+  const hiddenBatch = hidden.find((field) => /^(?:batch_size|batch_count|num_images|num_outputs)$/i.test(field.fieldName)
+    && Number(values[comfyWorkflowParameterKey(field)] ?? field.defaultValue) > 1);
   const localHint = local && <p className="ui-hint mb-3">{t('显示工作流原值；此处修改的字段优先于通用尺寸设置。默认正文和参考素材仍使用对话框内容。')}</p>;
   const close = useCallback(() => {
     setOpen(false);
+    setEditingVisibility(null);
     onContinuousEditEnd?.();
-  }, [onContinuousEditEnd, setOpen]);
+  }, [onContinuousEditEnd, setOpen, setEditingVisibility]);
 
   useEffect(() => {
     if (!open) return;
@@ -244,7 +251,16 @@ export default function CloudWorkflowParamSelector({ workflow, values = {}, onCh
       onBlurCapture={() => onContinuousEditEnd?.()}>
       <div className="flex shrink-0 items-start justify-between gap-2 border-b border-canvas-border pb-2">
         <div className="min-w-0">
-          <div className="text-sm font-semibold text-canvas-text">{title}</div>
+          <div className="flex items-center gap-1 text-sm font-semibold text-canvas-text">
+            <span className="min-w-0 truncate" title={title}>{title}</span>
+            {localFields.length > 0 && <button type="button"
+              className="ui-icon-btn ui-icon-btn--sm ui-icon-btn--ghost shrink-0"
+              title={configuring ? t('返回参数') : t('设置显示参数')}
+              aria-label={configuring ? t('返回参数') : t('设置显示参数')}
+              onClick={() => setEditingVisibility(configuring ? null : workflow.id)}>
+              <Icon icon={configuring ? 'lucide:check' : 'lucide:settings'} width={15} />
+            </button>}
+          </div>
           <div className="mt-1 truncate text-xs text-canvas-text-muted" title={workflow.name}>{workflow.name}</div>
         </div>
         <button type="button" className="ui-icon-btn ui-icon-btn--sm ui-icon-btn--ghost shrink-0" aria-label={t('关闭参数')}
@@ -252,11 +268,35 @@ export default function CloudWorkflowParamSelector({ workflow, values = {}, onCh
           <Icon icon="lucide:x" width={14} />
         </button>
       </div>
-      <div className="min-h-0 overflow-y-auto overscroll-contain pr-1">
+      {configuring ? <div key="visibility" className="-ml-1 min-h-0 overflow-y-auto overscroll-contain px-1">
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="ui-hint mr-auto tabular-nums">{visibleKeys.size} / {localFields.length}</span>
+          <button type="button" className="ui-btn ui-btn--sm ui-btn--ghost" onClick={showAll}>{t('全部显示')}</button>
+          <button type="button" className="ui-btn ui-btn--sm ui-btn--ghost" onClick={reset}>{t('恢复推荐')}</button>
+        </div>
+        <p className="ui-hint mt-1">{t('仅更改此工作流的显示项，隐藏的参数仍然生效。')}</p>
+        {localFields.map((field, index) => {
+          const key = comfyWorkflowParameterKey(field);
+          const id = `${panelId}-field-${index}`;
+          return <div key={key} className="relative px-1">
+            {field.nodeId !== localFields[index - 1]?.nodeId && <div className="mb-1 mt-3 flex items-center gap-2 text-xs text-canvas-text-muted">
+              <code className="ui-badge ui-badge--outline shrink-0">C#{field.nodeId}</code>
+              <span className="min-w-0 break-words">{field.label.split(' · ').slice(0, -1).join(' · ') || field.classType}</span>
+            </div>}
+            <input id={id} type="checkbox" className="ui-checkbox" aria-label={`${field.label} · C#${field.nodeId}`}
+              checked={visibleKeys.has(key)} onChange={() => toggle(key)} />
+            <label htmlFor={id} className="w-full rounded-md py-1.5 pr-1 hover:bg-canvas-hover">
+              <span className="min-w-0 break-all">{field.fieldName}</span>
+              {values[key] !== undefined && <span className="ui-badge ui-badge--outline ml-auto shrink-0">{t('已修改')}</span>}
+            </label>
+          </div>;
+        })}
+      </div> : <div key="parameters" className="-ml-1 min-h-0 overflow-y-auto overscroll-contain px-1">
         {!embeddedVideo && localHint}
         {localLoading && <p className="ui-hint flex items-center gap-2" role="status"><span className="ui-spinner" />{t('正在读取 ComfyUI 参数声明…')}</p>}
         {localError && <div className="ui-alert ui-alert--danger flex-wrap" role="alert"><span>{localError}</span>
           <button type="button" className="ui-btn ui-btn--sm" onClick={() => setReload((value) => value + 1)}>{t('重试')}</button></div>}
+        {hiddenChanges > 0 && <p className="ui-hint mb-2" role="status">{t('有 {count} 个已修改的参数被隐藏，仍会生效。', { count: hiddenChanges })}</p>}
         {previewSize && <p className="ui-hint mb-2 tabular-nums" role="status">{t('预计生成尺寸 {width} × {height}', previewSize)}</p>}
         {localVideoFields && videoParameters?.render({
           ratio: renderLocalFields(localVideoFields.ratio),
@@ -264,6 +304,9 @@ export default function CloudWorkflowParamSelector({ workflow, values = {}, onCh
           duration: renderLocalFields(localVideoFields.duration),
         })}
         {embeddedVideo && localHint}
+        {hiddenBatch && <p className="ui-hint mb-2" role="status">C#{hiddenBatch.nodeId} · {hiddenBatch.fieldName} · {t('此参数控制工作流内部批量。当前画布只接收首份产物，其余请在 ComfyUI 中查看。')}</p>}
+        {localFields.length > 0 && !visibleKeys.size && <button type="button" className="ui-btn ui-btn--sm w-full"
+          onClick={() => setEditingVisibility(workflow.id)}>{t('选择显示的参数')}</button>}
         {staleLocalKeys.length > 0 && <div className="ui-alert ui-alert--warning mb-3 flex-wrap" role="alert">
           <span>{t('部分参数已失效，请清除后重新设置。')}</span><button type="button" className="ui-btn ui-btn--sm" disabled={disabled} onClick={() => {
             const next = { ...values }; for (const key of staleLocalKeys) delete next[key]; onChange(next);
@@ -274,7 +317,7 @@ export default function CloudWorkflowParamSelector({ workflow, values = {}, onCh
             values={values} onChange={changeParameters} disabled={disabled} /> : local && !localLoading && !localError
               ? renderLocalFields(localVideoFields ? localVideoFields.other : localFields) : null}
         {fields.length === 0 && !localLoading && !localError && <p className="text-xs text-canvas-text-muted">{t('此工作流没有额外可调参数')}</p>}
-      </div>
+      </div>}
     </div>, document.body)}
   </div>;
 }

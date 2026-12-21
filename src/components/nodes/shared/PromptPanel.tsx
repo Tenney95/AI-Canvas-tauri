@@ -987,7 +987,8 @@ export default function PromptPanel({
   const cloudWorkflow = runninghubWorkflow ?? (workflowApi?.workflowApi?.version === 2 ? workflowApi : undefined);
   const parameterWorkflow = cloudWorkflow ?? workflows.find((workflow) => workflow.id === selectedWorkflowId
     && (!workflow.adapterType || workflow.adapterType === 'comfyui'));
-  const usesComfyVideoParameters = nodeType === 'ai-video' && Boolean(parameterWorkflow && !cloudWorkflow && onWorkflowInputsChange);
+  const usesComfyParameters = Boolean(parameterWorkflow && !cloudWorkflow && onWorkflowInputsChange);
+  const usesComfyVideoParameters = nodeType === 'ai-video' && usesComfyParameters;
   const renderVideoParameters = (inlineFields?: ComfyVideoParameterFields) => (
     <VideoParamSelector
       provider={selectedProvider}
@@ -1183,7 +1184,7 @@ export default function PromptPanel({
               } : undefined} />
           )}
 
-          {nodeType === 'ai-image' && !runninghubWorkflow && !runninghubModel && !workflowApi && (
+          {nodeType === 'ai-image' && !usesComfyParameters && !runninghubWorkflow && !runninghubModel && !workflowApi && (
             imageNeedsParameterSettings && imageSettingsModel ? (
               <AnimatedButton type="button" className="img-pill-btn" disabled={isGenerating}
                 aria-label={t('打开 {name} 图片参数设置', { name: imageSettingsModel.name })}
