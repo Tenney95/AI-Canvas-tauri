@@ -6,7 +6,7 @@
   --video-editor-accent-soft: var(--brand-alpha-12, rgba(99, 102, 241, 0.12));
   --video-editor-panel: var(--theme-surface, #14141c);
   --video-editor-card: var(--theme-card, #1a1a26);
-  --video-editor-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --video-editor-ease-out: var(--ease-out-strong);
   position: fixed;
   inset: 0;
   display: flex;

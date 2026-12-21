@@ -839,11 +839,8 @@ export default function App() {
       }${
         isTauri && effectiveFloating ? 'ml-[30px] w-[calc(100vw-30px)]' : 'w-screen'
       }`}
-      style={{
-        transition:
-          'margin-left 0.42s var(--ease-out-expo), width 0.42s var(--ease-out-expo)',
-      }}
     >
+      {/* 外壳不对 margin/width 做过渡：最大化、还原或切换页面时逐帧重排整棵画布会掉帧。 */}
       {isTauri && !isMaximized && document.documentElement.dataset.os === 'windows' && <MainWindowResizeHandles />}
       {/* Content area — clip-path clips ALL descendants including fixed-position backdrops */}
       <div className={`app-box app-shell__content absolute ${managedCanvasBackground ? 'bg-transparent' : 'bg-canvas-bg/[0.988]'} shadow-2xl overflow-hidden`}>

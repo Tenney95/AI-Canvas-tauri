@@ -250,6 +250,8 @@
   /* Easing curves / 缓动曲线 */
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
+  /* 更强的 ease-out：小控件按压回弹、径向菜单与视频编辑器的进出场 */
+  --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
   /* Spring-like overshoot / 弹簧式轻微过冲（菜单、弹层弹出，贴近 Apple 落位手感）*/
   --ease-spring: cubic-bezier(0.34, 1.4, 0.5, 1);
@@ -270,6 +272,10 @@
   --transition-control:
     var(--transition-colors),
     opacity var(--transition-base);
+
+  /* Layer tokens / 层级令牌：全局提示须高于裁切、抠图等全屏工具蒙层（当前最高约 10070），
+     低于 tooltip（tooltip.css 使用最大整数）。 */
+  --z-toast: 10100;
 
   /* ════════════════════════════════════════════════════════════════════════
      Glass / Frosted Surface Tokens / 毛玻璃表面令牌
@@ -1245,11 +1251,6 @@ select option:disabled {
   to { opacity: 1; }
 }
 
-@keyframes slideInLeft {
-  from { transform: translateX(-12px); opacity: 0; }
-  to { transform: translateX(0); opacity: 1; }
-}
-
 @keyframes spin {
   to { transform: rotate(360deg); }
 }
@@ -1271,19 +1272,7 @@ select option:disabled {
   to { opacity: 1; transform: scale(1) translateY(0); }
 }
 
-/* 统一弹层入场工具类 / unified popover entrance */
-.anim-popover {
-  animation: popoverIn var(--dur-normal) var(--ease-spring);
-}
-
-.animate-in {
-  animation-duration: var(--dur-normal);
-  animation-timing-function: var(--ease-out-expo);
-  animation-fill-mode: both;
-}
-
 .fade-in { animation-name: fadeIn; }
-.zoom-in-95 { animation-name: zoomIn95; }
 
 /* Content Editable styles / 可编辑内容样式 */
 [contenteditable]:hover {
@@ -1317,8 +1306,8 @@ select option:disabled {
    Reduced Motion — accessibility / 减少动效 — 无障碍
    ════════════════════════════════════════════════════════════════════════ */
 @media (prefers-reduced-motion: reduce) {
-  /* 保留加载指示器的旋转，避免等待状态看起来像卡住。 */
-  *:not(.animate-spin):not([class*='spinner']),
+  /* 保留加载指示器的旋转，避免等待状态看起来像卡住；不定进度条在 ui-kit.css 中改为原地透明度脉冲。 */
+  *:not(.animate-spin):not([class*='spinner']):not(.ui-progress__bar),
   *::before,
   *::after {
     animation-duration: 0.01ms !important;

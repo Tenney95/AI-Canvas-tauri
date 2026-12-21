@@ -43,6 +43,8 @@ interface SlashCommandMenuProps {
   onManageSkills: () => void;
   onClose: () => void;
   onManagePresets: () => void;
+  /** 由键入 `/` 打开时直接出现，不播放入场动效。 */
+  openedByKeyboard?: boolean;
 }
 
 export default function SlashCommandMenu({
@@ -61,6 +63,7 @@ export default function SlashCommandMenu({
   onManageSkills,
   onClose,
   onManagePresets,
+  openedByKeyboard = false,
 }: SlashCommandMenuProps) {
   const t = useT();
   const invocableSkills = skillOptions;
@@ -225,6 +228,7 @@ export default function SlashCommandMenu({
       <div
         ref={menuRef}
         className="slash-command-menu"
+        data-trigger={openedByKeyboard ? 'keyboard' : undefined}
         style={menuPos}
       >
         {/* Built-in commands */}

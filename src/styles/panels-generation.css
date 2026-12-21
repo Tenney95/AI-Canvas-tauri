@@ -7,7 +7,7 @@
   width: 720px;
   max-width: calc(100vw - 32px);
   animation: floatIn var(--dur-normal) var(--ease-out-expo);
-  transition: left 0.28s var(--ease-spring), top 0.28s var(--ease-spring);
+  /* 不对 left/top 做过渡：切换节点是高频操作，浮层直接到位，避免逐帧重排和回弹漂移。 */
 }
 .ai-dialog-main {
   display: flex;

@@ -58,6 +58,13 @@ const MEDIA_KIND_ICONS: Record<string, string> = {
 
 const REFERENCE_SUGGESTION_LIST_ID = 'chat-reference-suggestions';
 const SKILL_SUGGESTION_LIST_ID = 'chat-skill-suggestions';
+/** `@` / `/` 补全由键入触发：只做极短淡入淡出，不做位移和缩放，避免打断输入节奏。 */
+const KEYBOARD_SUGGESTION_MOTION = {
+  initial: { opacity: 0 },
+  animate: { opacity: 1 },
+  exit: { opacity: 0 },
+  transition: { duration: 0.1 },
+} as const;
 
 // 主/独立助手复用节点胶囊；构造时读取当前镜像，避免画布更新重建输入 DOM、打断光标。
 const CHAT_REFERENCE_PRESENTATION = {
@@ -753,12 +760,7 @@ export default function ChatInput({
           <AnimatePresence>
             {modelMenuVisible && (
             <motion.div
-              initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.97 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.97 }}
-              transition={reduceMotion
-                ? { duration: 0.1 }
-                : { type: 'spring', visualDuration: 0.22, bounce: 0 }}
+              {...KEYBOARD_SUGGESTION_MOTION}
               className="absolute bottom-[calc(100%+8px)] left-0 right-0 z-20"
             >
               <MentionPicker
@@ -799,12 +801,7 @@ export default function ChatInput({
           <AnimatePresence>
           {skillMenuVisible && (
             <motion.div
-              initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.97 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.97 }}
-               transition={reduceMotion
-                 ? { duration: 0.1 }
-                 : { type: 'spring', visualDuration: 0.22, bounce: 0 }}
+              {...KEYBOARD_SUGGESTION_MOTION}
                id={SKILL_SUGGESTION_LIST_ID}
                role="listbox"
                aria-label={t('Skill 引用')}

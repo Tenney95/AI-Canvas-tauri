@@ -106,14 +106,19 @@ html body input[type='range']:not([data-native-range]):disabled {
   opacity: 0.42;
 }
 
+/* 不同引擎的私有伪元素不能写进同一个选择器列表：任一不被识别都会让整条规则失效。 */
 @media (prefers-reduced-motion: reduce) {
-  html body input[type='range']:not([data-native-range])::-webkit-slider-thumb,
+  html body input[type='range']:not([data-native-range])::-webkit-slider-thumb {
+    transition: none;
+  }
   html body input[type='range']:not([data-native-range])::-moz-range-thumb {
     transition: none;
   }
 }
 
-html[data-appearance-motion='reduced'] body input[type='range']:not([data-native-range])::-webkit-slider-thumb,
+html[data-appearance-motion='reduced'] body input[type='range']:not([data-native-range])::-webkit-slider-thumb {
+  transition: none;
+}
 html[data-appearance-motion='reduced'] body input[type='range']:not([data-native-range])::-moz-range-thumb {
   transition: none;
 }

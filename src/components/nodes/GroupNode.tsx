@@ -113,6 +113,18 @@ function GroupNode({ id, data, selected }: NodeProps) {
     setCovers(pickCovers(childImageKey));
   }
 
+  // 折叠/展开的入场动效只在本组件存活期间的切换时播放；可见区虚拟化重挂载时不重播。
+  const isCollapsed = !!groupCollapsed;
+  const [prevCollapsed, setPrevCollapsed] = useState(isCollapsed);
+  const [collapseEntering, setCollapseEntering] = useState(false);
+  if (prevCollapsed !== isCollapsed) {
+    setPrevCollapsed(isCollapsed);
+    setCollapseEntering(true);
+  }
+  const handleCollapseAnimationEnd = useCallback((event: React.AnimationEvent<HTMLDivElement>) => {
+    if (event.target === event.currentTarget) setCollapseEntering(false);
+  }, []);
+
   const executeGroupBatch = useCallback(async () => {
     const state = useAppStore.getState();
     const allNodes = state.nodes;
@@ -180,8 +192,9 @@ function GroupNode({ id, data, selected }: NodeProps) {
     return (
       <>
         <div
-          className="canvas-group-folder"
+          className={`canvas-group-folder${collapseEntering ? ' is-entering' : ''}`}
           style={folderStyle}
+          onAnimationEnd={handleCollapseAnimationEnd}
           onDoubleClick={(e) => {
             if ((e.target as HTMLElement).closest('button')) return;
             toggleGroupCollapsed(id);
@@ -312,7 +325,8 @@ function GroupNode({ id, data, selected }: NodeProps) {
 
         {/* Group visual box — fills the group body area */}
         <div
-          className="canvas-group-node-box"
+          className={`canvas-group-node-box${collapseEntering ? ' is-entering' : ''}`}
+          onAnimationEnd={handleCollapseAnimationEnd}
           style={{
             backgroundColor: `${color}08`,
             borderColor: `${color}20`,

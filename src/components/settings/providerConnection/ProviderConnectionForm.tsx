@@ -574,7 +574,7 @@ export default function ProviderConnectionForm({
           >
             <Icon
               icon={catalogStatus === 'loading' ? 'mdi:loading' : 'mdi:connection'}
-              className={catalogStatus === 'loading' ? 'settings-spin' : undefined}
+              className={catalogStatus === 'loading' ? 'animate-spin' : undefined}
               width="15"
             />
             {catalogStatus === 'loading' ? t('验证中') : isWorkflowApi ? t('检查配置') : t('验证连接')}

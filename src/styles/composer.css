@@ -173,7 +173,6 @@
   display: flex;
   min-height: 0;
   padding-right: var(--composer-side-reserve);
-  transition: padding-right var(--transition-base, 200ms) ease;
 }
 
 .composer-stage-wrap {

@@ -607,6 +607,7 @@ export default function PromptPanel({
   const effectivePlaceholder = `${placeholderText}\n${getPromptSubmitShortcutHint(submitShortcut)}`;
   const [focused, setFocused] = useState(false);
   const [slashOpen, setSlashOpen] = useState(false);
+  const [slashViaKeyboard, setSlashViaKeyboard] = useState(false);
   const [skillManagerOpen, setSkillManagerOpen] = useState(false);
   const [slashAnchor, setSlashAnchor] = useState<HTMLElement | null>(null);
   const slashBtnRef = useRef<HTMLButtonElement>(null);
@@ -881,12 +882,14 @@ export default function PromptPanel({
 
   const handleEditorSlash = useCallback(() => {
     setSlashAnchor(promptInputRef.current);
+    setSlashViaKeyboard(true);
     setSlashOpen(true);
   }, []);
 
   const handleButtonSlash = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
     setSlashAnchor(slashBtnRef.current);
+    setSlashViaKeyboard(false);
     setSlashOpen((open) => !open);
   }, []);
 
@@ -1440,6 +1443,7 @@ export default function PromptPanel({
         onManageSkills={handleManageSkills}
         onClose={() => setSlashOpen(false)}
         onManagePresets={handleManagePresets}
+        openedByKeyboard={slashViaKeyboard}
       />
     )}
     <SkillManager open={skillManagerOpen} onClose={() => setSkillManagerOpen(false)} />

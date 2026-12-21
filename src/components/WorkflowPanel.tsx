@@ -19,7 +19,7 @@ import { workflowInputNodes } from '../services/runninghubWorkflowService';
 import { workflowPromptRoles } from '../services/comfyWorkflow/comfyPromptRoles';
 import { readBinaryFile } from '../services/fileService';
 import { nativeDropClientPosition } from '../utils/nativeDropPosition';
-import { managerBackdropVariants, managerPanelVariants } from '../utils/motion';
+import { managerBackdropVariants, managerPanelVariants, EASE_OUT_EXPO, fadeFast } from '../utils/motion';
 
 const CATEGORIES: { value: WorkflowCategory; label: string }[] = [
   { value: 'ai-text', label: '生成文本' },
@@ -100,7 +100,7 @@ const itemVariants = {
   visible: (i: number) => ({
     opacity: 1,
     y: 0,
-    transition: { delay: i * 0.04, duration: 0.2, ease: [0.16, 1, 0.3, 1] as const },
+    transition: { delay: i * 0.04, duration: 0.2, ease: EASE_OUT_EXPO },
   }),
 };
 
@@ -925,7 +925,7 @@ export default function WorkflowPanel() {
                               initial={{ height: 0, opacity: 0 }}
                               animate={{ height: 'auto', opacity: 1 }}
                               exit={{ height: 0, opacity: 0 }}
-                              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                              transition={fadeFast}
                             >
                               <div className="wf-item-ionodes">
                                 {inputs.map((n, i) => {

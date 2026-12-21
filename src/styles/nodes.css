@@ -54,8 +54,9 @@
   /* border: 1px solid var(--glass-ring); */
   border-radius: var(--appearance-node-radius, 12px);
   border: var(--appearance-node-border-width, 0px) solid var(--appearance-node-border, transparent);
-  transition: border-color var(--transition-smooth), box-shadow var(--transition-smooth),
+  transition: border-color var(--transition-smooth),
     transform var(--dur-fast) var(--ease-out-quart);
+  /* box-shadow 不做过渡：框选/多选拖拽时 N 个节点同时插值大半径阴影会造成重绘风暴。 */
   /* 可见区重挂载立即显示；不能把平移中新进入视口的已有节点重新淡入。 */
 }
 
@@ -74,6 +75,11 @@
   box-shadow:
     0 4px 12px rgba(0, 0, 0, 0.35),
     0 28px 60px -10px rgba(0, 0, 0, 0.65);
+}
+[data-theme='light'] .react-flow__node.dragging .node {
+  box-shadow:
+    0 4px 12px color-mix(in srgb, var(--theme-text) 12%, transparent),
+    0 28px 60px -10px color-mix(in srgb, var(--theme-text) 24%, transparent);
 }
 
 .node.selected {

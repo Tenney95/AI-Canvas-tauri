@@ -66,6 +66,10 @@
   display: none;
 }
 
+.chat-reasoning-chevron {
+  transition: transform var(--dur-fast) var(--ease-out-quart);
+}
+
 .chat-reasoning[open] .chat-reasoning-chevron {
   transform: rotate(90deg);
 }

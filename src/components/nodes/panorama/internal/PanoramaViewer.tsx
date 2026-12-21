@@ -25,7 +25,7 @@ import {
   ZoomIn,
   ZoomOut
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import PopupCloseButton from '../../../shared/PopupCloseButton';
 import { PanoramaCore } from './PanoramaCore';
 import type { PanoramaCoreHandle, PanoramaViewState, PanoramaViewerProps, PanoramaCaptureResult, PanoramaCaptureRatio } from '../../../../types/panorama';
@@ -147,6 +147,7 @@ export const PanoramaViewer: React.FC<PanoramaViewerProps> = ({
   const [keysPressed, setKeysPressed] = useState<Record<string, boolean>>({});
   const walkRef = useRef<number>(0);
   const animationRef = useRef<number | null>(null);
+  const reduceMotion = useReducedMotion();
   const momentumRef = useRef({ x: 0, z: 0 });
   const containerRef = useRef<HTMLDivElement>(null);
   const coreRef = useRef<PanoramaCoreHandle>(null);
@@ -225,15 +226,21 @@ export const PanoramaViewer: React.FC<PanoramaViewerProps> = ({
       const speed = Math.sqrt(momentumRef.current.x ** 2 + momentumRef.current.z ** 2);
       walkRef.current += speed * 0.12;
       const isMoving = speed > 0.05;
+      const hasInput = targetX !== 0 || targetZ !== 0;
 
-      const bobAmount = isMoving ? Math.sin(walkRef.current) * (speed * 1.5) : Math.sin(Date.now() / 1500) * 0.3;
+      // 步行晃动属于装饰性位移：减少动效时关闭；静止时不再做待机晃动。
+      const bobAmount = isMoving && !reduceMotion ? Math.sin(walkRef.current) * (speed * 1.5) : 0;
 
-      setWalkState(prev => ({
-        scale: 1.0 + Math.max(0, momentumRef.current.z * 0.002),
-        x: Math.max(-25, Math.min(25, prev.x + momentumRef.current.x * 1.5)),
-        y: prev.y,
-        bob: bobAmount
-      }));
+      setWalkState(prev => {
+        const next = {
+          scale: 1.0 + Math.max(0, momentumRef.current.z * 0.002),
+          x: Math.max(-25, Math.min(25, prev.x + momentumRef.current.x * 1.5)),
+          y: prev.y,
+          bob: bobAmount,
+        };
+        // 数值未变时返回原对象，让 React 跳过重渲染。
+        return next.scale === prev.scale && next.x === prev.x && next.bob === prev.bob ? prev : next;
+      });
 
       // Sync with the embedded core for yaw / FOV movement.
       const view = coreRef.current?.getView();
@@ -248,6 +255,12 @@ export const PanoramaViewer: React.FC<PanoramaViewerProps> = ({
         coreRef.current?.setView({ hfov: nextFov, yaw: view.yaw + yawShift });
       }
 
+      // 没有按键且惯性衰减完毕时停止循环；按键变化会重新启动这个 effect。
+      if (!hasInput && speed < 0.001) {
+        momentumRef.current = { x: 0, z: 0 };
+        animationRef.current = null;
+        return;
+      }
       animationRef.current = requestAnimationFrame(animate);
     };
 
@@ -255,7 +268,7 @@ export const PanoramaViewer: React.FC<PanoramaViewerProps> = ({
     return () => {
       if (animationRef.current) cancelAnimationFrame(animationRef.current);
     };
-  }, [isWalking, keysPressed]);
+  }, [isWalking, keysPressed, reduceMotion]);
 
   const toggleWalking = () => {
     setKeysPressed({});
@@ -780,7 +793,7 @@ export const PanoramaViewer: React.FC<PanoramaViewerProps> = ({
             rotateX(var(--perspective))
             scale(${walkState.scale})
           `,
-          transition: isWalking ? 'none' : 'transform 0.45s cubic-bezier(0.2, 0, 0.2, 1)'
+          transition: isWalking ? 'none' : 'transform var(--dur-fast) var(--ease-out-expo)'
         }}
       />
 
@@ -824,8 +837,9 @@ export const PanoramaViewer: React.FC<PanoramaViewerProps> = ({
               {t('由于网络资源受限或全景文件格式不合规，导致无法正常解析。请尝试切换其他场景。')}
             </p>
             <button
+              type="button"
               onClick={onClose}
-              className="w-full py-3.5 bg-[var(--theme-surface)] text-white rounded-2xl text-xs font-black hover:bg-[var(--theme-surface)] transition-[background-color,color,opacity,transform] duration-[var(--dur-fast)] motion-reduce:transition-none motion-safe:active:scale-[0.97]"
+              className="ui-btn ui-btn--primary w-full"
             >
               {t('返回控制台')}
             </button>

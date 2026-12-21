@@ -19,8 +19,8 @@
   border: 1px solid transparent;
   border-radius: 14px;
   box-shadow: var(--glass-shadow-floating);
-  /* 切换悬浮/停靠时平滑滑动 */
-  transition: left 0.42s var(--ease-spring);
+  /* 切换悬浮/停靠时平滑滑动；外壳瞬时到位，侧栏用短 ease-out、不过冲 */
+  transition: left var(--dur-slow) var(--ease-out-expo);
 }
 
 /* Tauri + 悬浮开启：侧边栏半露在透明边条外（悬浮态）。
@@ -38,7 +38,7 @@
   justify-content: center;
   border: none;
   background: transparent;
-  color: rgba(136, 136, 160, 0.7);
+  color: var(--theme-text-muted);
   border-radius: 9px;
   cursor: var(--cursor-pointer, pointer);
   transition: color var(--transition-base), background var(--transition-base), transform var(--transition-base);
@@ -48,7 +48,6 @@
 .sidebar-btn-v3:hover {
   color: var(--theme-text);
   background: var(--white-alpha-06);
-  transform: scale(1.04);
 }
 .sidebar-btn-v3 .ico-normal {
   display: block;
@@ -81,7 +80,7 @@
   margin-bottom: 2px;
 }
 .sidebar-canvas-btn {
-  color: rgba(136, 136, 160, 0.5);
+  color: color-mix(in srgb, var(--theme-text-muted) 75%, transparent);
 }
 
 .sidebar-badge {
@@ -156,7 +155,7 @@
   justify-content: center;
   border: none;
   background: transparent;
-  color: rgba(136, 136, 160, 0.6);
+  color: var(--theme-text-muted);
   border-radius: 9px;
   cursor: var(--cursor-pointer, pointer);
   font-size: 18px;
@@ -165,7 +164,6 @@
 .user-gear-plain:hover {
   color: var(--theme-text);
   background: var(--white-alpha-06);
-  transform: scale(1.04);
 }
 
 /* Avatar dropdown menu */
@@ -184,12 +182,8 @@
   padding: 4px;
   box-shadow: var(--glass-shadow-menu);
   z-index: 100;
-  animation: menuSlideIn var(--dur-normal) var(--ease-out-expo);
-  transform-origin: right bottom;
-}
-@keyframes menuSlideIn {
-  from { opacity: 0; transform: translateX(-8px) translateY(8px) scale(0.94); }
-  to   { opacity: 1; transform: translateX(0) translateY(0) scale(1); }
+  /* 入场/退场由 Sidebar.tsx 的 framer-motion 统一驱动；菜单在按钮右侧，从左下角展开。 */
+  transform-origin: left bottom;
 }
 .avatar-menu-item {
   display: flex;
@@ -233,13 +227,8 @@
   padding: 5px;
   box-shadow: var(--glass-shadow-menu);
   z-index: 100;
-  animation: pickerSlideIn var(--dur-normal) var(--ease-out-expo);
   pointer-events: auto;
   transform-origin: left top;
-}
-@keyframes pickerSlideIn {
-  from { opacity: 0; transform: translateX(-12px) scale(0.94); }
-  to   { opacity: 1; transform: translateX(0) scale(1); }
 }
 .menu-section {
   display: flex;
@@ -292,7 +281,7 @@
 }
 .menu-row:hover .menu-ico {
   color: var(--theme-text);
-  background: rgba(255, 255, 255, 0.07);
+  background: var(--white-alpha-06);
 }
 .menu-txt-wrap {
   display: flex;

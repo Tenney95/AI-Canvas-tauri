@@ -30,7 +30,7 @@
 }
 /* 播放状态指示器 — 画面四角微微发光表示正在播放 */
 .video-editor-stage.playing {
-  box-shadow: inset 0 0 40px rgba(99, 102, 241, 0.06);
+  box-shadow: inset 0 0 40px color-mix(in srgb, var(--video-editor-accent) 6%, transparent);
 }
 
 /* 画布框：严格按输出宽高比适配 stage，所有主轨/叠加层都相对它定位 */
@@ -120,9 +120,8 @@
   top: 2px;
   left: 0;
   bottom: 2px;
-  background: var(--accent, #6366f1);
+  background: var(--video-editor-accent);
   opacity: 0.5;
-  transition: width 0.05s linear;
 }
 .video-editor-progress-bar:hover .video-editor-progress-fill {
   top: 1px;
@@ -135,9 +134,9 @@
   height: 12px;
   margin-left: -6px;
   border-radius: 50%;
-  background: var(--accent, #6366f1);
+  background: var(--video-editor-accent);
   transform: translateY(-50%);
-  box-shadow: 0 0 6px rgba(99, 102, 241, 0.5);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--video-editor-accent) 50%, transparent);
   pointer-events: none;
   transition: transform 0.1s ease;
 }
@@ -155,8 +154,8 @@
   z-index: 2;
 }
 .video-editor-main-selection.selected {
-  border-color: var(--accent, #6366f1);
-  box-shadow: 0 0 0 1px var(--accent, #6366f1);
+  border-color: var(--video-editor-accent);
+  box-shadow: 0 0 0 1px var(--video-editor-accent);
 }
 .video-editor-main-selection.locked {
   cursor: var(--cursor-default, default);
@@ -176,8 +175,8 @@
   z-index: 2;
 }
 .video-editor-overlay.selected {
-  border-color: var(--accent, #6366f1);
-  box-shadow: 0 0 0 1px var(--accent, #6366f1);
+  border-color: var(--video-editor-accent);
+  box-shadow: 0 0 0 1px var(--video-editor-accent);
 }
 .video-editor-overlay.locked {
   cursor: var(--cursor-default, default);
@@ -214,7 +213,7 @@
   height: 10px;
   min-width: 0;
   padding: 0;
-  background: var(--accent, #6366f1);
+  background: var(--video-editor-accent);
   border: 1.5px solid #fff;
   border-radius: 2px;
   z-index: 2;

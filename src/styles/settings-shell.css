@@ -261,10 +261,7 @@
   border: 2px solid var(--white-alpha-12, rgba(255, 255, 255, 0.16));
   border-top-color: var(--brand, #7c5cff);
   border-radius: 50%;
-  animation: dreaminaSpin 0.8s linear infinite;
-}
-@keyframes dreaminaSpin {
-  to { transform: rotate(360deg); }
+  animation: spin 0.8s linear infinite;
 }
 .dreamina-login-modal-wait-text {
   font-size: 12px;
@@ -369,13 +366,6 @@
   border-color: var(--border-secondary);
 }
 
-/* ── Test spinner ── */
-.settings-spin {
-  animation: settings-spin 0.8s linear infinite;
-}
-@keyframes settings-spin {
-  to { transform: rotate(360deg); }
-}
 
 /* ============================================
    画布交互方式（迷你画布预览 + 当前手势地图）
@@ -796,7 +786,7 @@
   height: 62%;
   border-radius: 5px;
   background: linear-gradient(180deg, var(--brand-light), var(--brand));
-  transition: left 0.42s var(--ease-spring), box-shadow var(--transition-smooth);
+  transition: left var(--dur-slow) var(--ease-out-expo), box-shadow var(--transition-smooth);
 }
 .sidebar-pref-card.is-floating .sidebar-pref-bar {
   left: -6px; /* 半露出窗口左缘，呼应真实的悬浮态 */
@@ -836,7 +826,7 @@
   border-radius: 50%;
   background: var(--theme-text);
   box-shadow: 0 1px 3px var(--black-alpha-40);
-  transition: transform 0.42s var(--ease-spring);
+  transition: transform var(--transition-smooth);
 }
 .sidebar-pref-card.is-floating .sidebar-pref-switch {
   background: var(--brand);

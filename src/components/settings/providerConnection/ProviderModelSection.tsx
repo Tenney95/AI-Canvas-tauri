@@ -293,7 +293,7 @@ export default function ProviderModelSection({
           >
             <Icon
               icon={catalogStatus === 'loading' ? 'mdi:loading' : 'mdi:cloud-download-outline'}
-              className={catalogStatus === 'loading' ? 'settings-spin' : undefined}
+              className={catalogStatus === 'loading' ? 'animate-spin' : undefined}
               width="15"
             />
             {catalogStatus === 'loading' ? t('拉取中') : t('拉取模型')}

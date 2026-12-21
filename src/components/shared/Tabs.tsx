@@ -31,7 +31,9 @@ export default function Tabs<T extends string>({
   const listRef = useRef<HTMLDivElement | null>(null);
   const glass = useLiquidGlassEnabled(listRef);
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const revealRef = useRef<(() => void) | null>(null);
+  const revealRef = useRef<((instant?: boolean) => void) | null>(null);
+  // 键盘导航切换时直接定位，不播放弹性滚动；指针点击、挂载与尺寸变化保留既有动效。
+  const keyboardNavRef = useRef(false);
   const itemKeys = JSON.stringify(items.map((item) => item.value));
   const focusValue = items.find((item) => item.value === value && !item.disabled)?.value
     ?? items.find((item) => !item.disabled)?.value;
@@ -42,8 +44,10 @@ export default function Tabs<T extends string>({
     if (!list || !content) return;
     let stopAnimation = () => {};
 
-    const reveal = () => {
+    const reveal = (instant = false) => {
       stopAnimation();
+      const skipAnimation = instant || keyboardNavRef.current;
+      keyboardNavRef.current = false;
       const tab = content.querySelector<HTMLButtonElement>('[aria-selected="true"]');
       if (!tab) return;
       // 内容层是按钮的 offsetParent，计算不受面板进场缩放影响。
@@ -54,7 +58,7 @@ export default function Tabs<T extends string>({
         : tab.offsetLeft + tab.offsetWidth / 2 - list.clientWidth / 2;
       const left = Math.min(maxScrollLeft, Math.max(0, targetLeft));
       if (Math.abs(left - list.scrollLeft) <= 1) return;
-      if (reduceMotion) {
+      if (reduceMotion || skipAnimation) {
         list.scrollTo({ left, behavior: 'instant' });
         return;
       }
@@ -123,8 +127,12 @@ export default function Tabs<T extends string>({
     const button = Array.from(contentRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [])
       .find((element) => element.dataset.tabValue === next);
     button?.focus({ preventScroll: true });
-    if (next !== value) onChange(next);
-    else revealRef.current?.();
+    if (next !== value) {
+      keyboardNavRef.current = true;
+      onChange(next);
+    } else {
+      revealRef.current?.(true);
+    }
   };
 
   return (

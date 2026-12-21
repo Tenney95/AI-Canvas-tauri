@@ -40,7 +40,8 @@
   gap: 0;
   display: inline-flex;
   align-items: center;
-  transition: box-shadow 0.15s ease, border-color 0.15s ease, padding 0.15s ease, max-height 0.2s ease;
+  /* 只过渡颜色反馈；尺寸瞬时切换，避免打字时 contenteditable 逐帧重排。 */
+  transition: box-shadow var(--transition-base), border-color var(--transition-base);
 }
 /* 内部 value 聚焦时，chip 整体高亮 + 允许纵向延展 */
 .prompt-chip.prompt-chip-wf:focus-within {
@@ -94,7 +95,6 @@
   align-self: flex-start;
   padding: 2px 0;
   line-height: 1.5;
-  transition: max-width 0.12s ease;
 }
 .prompt-chip-wf-value:focus {
   max-width: 400px;
@@ -149,10 +149,10 @@
   border-radius: 8px;
   background: transparent;
   transition:
-    width 320ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 180ms ease,
-    background 180ms ease,
-    box-shadow 220ms ease;
+    width var(--dur-slow) var(--ease-out-expo),
+    border-color var(--transition-base),
+    background var(--transition-base),
+    box-shadow var(--transition-smooth);
 }
 .prompt-submit-wrap.batch-open {
   width: 215px;
@@ -167,7 +167,7 @@
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: width var(--dur-slow) var(--ease-out-expo);
 }
 .batch-open .image-batch-clip {
   width: 181px;
@@ -184,13 +184,13 @@
   opacity: 0;
   pointer-events: none;
   transform: translateX(10px);
-  transition: opacity 140ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity var(--dur-fast) var(--ease-out-expo), transform var(--dur-normal) var(--ease-out-expo);
 }
 .batch-open .image-batch-menu {
   opacity: 1;
   pointer-events: auto;
   transform: translateX(0);
-  transition-delay: 55ms;
+  transition-delay: 40ms;
 }
 .image-batch-menu-item {
   width: 22px;
@@ -207,22 +207,23 @@
   opacity: 0;
   transform: translateX(6px) scale(0.82);
   transition:
-    opacity 140ms ease,
-    color var(--transition-fast),
-    background var(--transition-fast),
-    transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1);
+    opacity var(--dur-fast) var(--ease-out-expo),
+    color var(--transition-base),
+    background var(--transition-base),
+    transform var(--dur-normal) var(--ease-spring);
 }
 .batch-open .image-batch-menu-item {
   opacity: 1;
   transform: translateX(0) scale(1);
 }
-.batch-open .image-batch-menu-item:nth-child(1) { transition-delay: 70ms; }
-.batch-open .image-batch-menu-item:nth-child(2) { transition-delay: 88ms; }
-.batch-open .image-batch-menu-item:nth-child(3) { transition-delay: 106ms; }
-.batch-open .image-batch-menu-item:nth-child(4) { transition-delay: 124ms; }
-.batch-open .image-batch-menu-item:nth-child(5) { transition-delay: 142ms; }
-.batch-open .image-batch-menu-item:nth-child(6) { transition-delay: 160ms; }
-.batch-open .image-batch-menu-item:nth-child(7) { transition-delay: 178ms; }
+/* 错峰只做点缀：每档 20ms，整套展开控制在约 260ms 内。 */
+.batch-open .image-batch-menu-item:nth-child(1) { transition-delay: 50ms; }
+.batch-open .image-batch-menu-item:nth-child(2) { transition-delay: 70ms; }
+.batch-open .image-batch-menu-item:nth-child(3) { transition-delay: 90ms; }
+.batch-open .image-batch-menu-item:nth-child(4) { transition-delay: 110ms; }
+.batch-open .image-batch-menu-item:nth-child(5) { transition-delay: 130ms; }
+.batch-open .image-batch-menu-item:nth-child(6) { transition-delay: 150ms; }
+.batch-open .image-batch-menu-item:nth-child(7) { transition-delay: 170ms; }
 .prompt-submit-wrap.batch-open .prompt-submit-btn {
   flex: 0 0 30px;
 }
@@ -337,6 +338,10 @@
   gap: 2px;
   transform-origin: bottom left;
   animation: popoverIn var(--dur-normal) var(--ease-spring);
+}
+/* 键入 `/` 打开属于键盘操作：直接出现，不打断输入节奏。 */
+.slash-command-menu[data-trigger='keyboard'] {
+  animation: none;
 }
 
 .slash-command-header {

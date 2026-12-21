@@ -67,7 +67,11 @@
   border-radius: 10px;
   background: var(--video-editor-card);
   box-shadow: var(--shadow-lg, 0 14px 36px rgba(0, 0, 0, 0.34));
+  /* 从右上角的「添加」按钮展开 */
+  transform-origin: top right;
+  animation: zoomIn95 var(--dur-normal) var(--video-editor-ease-out);
 }
+html[data-appearance-motion='reduced'] .video-editor-media-add-menu { animation: none; }
 .video-editor-media-add-sources { padding: 5px; }
 .video-editor-media-add-sources > button,
 .video-editor-media-picker-list > button {

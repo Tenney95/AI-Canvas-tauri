@@ -12,6 +12,8 @@ import type { Transition } from 'framer-motion';
 
 /* ── 缓动曲线（与 base.css 的 CSS 令牌保持一致）─────────────────── */
 export const EASE_OUT_EXPO = [0.16, 1, 0.3, 1] as const;
+/** 与 CSS 令牌 --ease-out-strong 一致。 */
+export const EASE_OUT_STRONG = [0.23, 1, 0.32, 1] as const;
 
 /* ── 弹簧预设 ──────────────────────────────────────────────────────
  * snappy : 按钮 / 开关 / 小控件 —— 快、极轻过冲

@@ -528,12 +528,6 @@
   /* animation handled by framer-motion */
 }
 
-@keyframes fadeInOut {
-  0% { opacity: 0; transform: translateX(-50%) translateY(8px); }
-  15% { opacity: 1; transform: translateX(-50%) translateY(0); }
-  85% { opacity: 1; transform: translateX(-50%) translateY(0); }
-  100% { opacity: 0; transform: translateX(-50%) translateY(-8px); }
-}
 /* ============================================
    资产管理 一期：工具栏 / 搜索 / 添加 / 标签
    ============================================ */

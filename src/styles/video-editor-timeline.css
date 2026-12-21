@@ -377,7 +377,7 @@
   cursor: grabbing;
   z-index: 10;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-  border-color: var(--accent, #6366f1);
+  border-color: var(--video-editor-accent);
   pointer-events: none;
 }
 /* hover 时显示的片段时长浮层 */
@@ -403,8 +403,8 @@
   bottom: -4px;
   width: 2px;
   margin-left: -1px;
-  background: var(--accent, #6366f1);
-  box-shadow: 0 0 8px var(--accent, #6366f1);
+  background: var(--video-editor-accent);
+  box-shadow: 0 0 8px var(--video-editor-accent);
   pointer-events: none;
   z-index: 4;
   border-radius: 1px;
@@ -419,7 +419,7 @@
   height: 0;
   border-left: 4px solid transparent;
   border-right: 4px solid transparent;
-  border-top: 5px solid var(--accent, #6366f1);
+  border-top: 5px solid var(--video-editor-accent);
 }
 .video-editor-clip.image { border-style: dashed; }
 .video-editor-clip.text {
@@ -465,22 +465,25 @@
   width: 10px;
   cursor: var(--cursor-ew-resize, ew-resize);
   touch-action: none;
-  background: var(--accent, #6366f1);
+  background: var(--video-editor-accent);
   opacity: 0.85;
-  transition: opacity 0.15s ease, width 0.15s ease;
+  /* 悬停加宽改用 scaleX：不触发布局，按下瞬间命中区也不变。 */
+  transition: opacity var(--transition-base), transform var(--transition-base);
   z-index: 2;
 }
 .video-editor-trim-handle:hover {
   opacity: 1;
-  width: 12px;
+  transform: scaleX(1.2);
 }
 .video-editor-trim-handle.in {
   left: 0;
   border-radius: 5px 0 0 5px;
+  transform-origin: left center;
 }
 .video-editor-trim-handle.out {
   right: 0;
   border-radius: 0 5px 5px 0;
+  transform-origin: right center;
 }
 .video-editor-track-placeholder {
   position: absolute;
@@ -542,7 +545,11 @@
   background: var(--theme-surface, #14141c);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(12px);
+  /* 菜单左上角落在指针处，从该点展开 */
+  transform-origin: top left;
+  animation: zoomIn95 var(--dur-normal) var(--video-editor-ease-out);
 }
+html[data-appearance-motion='reduced'] .video-editor-clip-menu { animation: none; }
 .video-editor-clip-menu button {
   width: 100%;
   display: flex;

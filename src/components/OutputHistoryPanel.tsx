@@ -11,6 +11,7 @@
  */
 import { useState, useMemo, useCallback, useRef, useEffect, useSyncExternalStore } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { EASE_OUT_EXPO as EASE } from '../utils/motion';
 import { Icon } from '@iconify/react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../store/useAppStore';
@@ -29,7 +30,6 @@ import { historyMediaTaskReceipt, isHistoryMediaDownloadPending, isUnresolvedHis
 import { getMediaTaskSnapshot, getPendingTasksForProject, subscribeMediaTasks } from '../services/pollManager';
 
 const EMPTY_RECOVERY_TASKS: ReturnType<typeof getMediaTaskSnapshot> = Object.freeze([]);
-const EASE = [0.16, 1, 0.3, 1] as const;
 type FilterType = 'all' | 'ai-text' | 'ai-image' | 'ai-video' | 'ai-audio';
 
 const FILTER_OPTIONS: { key: FilterType; label: string }[] = [

@@ -62,7 +62,8 @@
   box-shadow: inset 0 1px rgb(255 255 255 / 0.06);
   backdrop-filter: blur(18px);
   transition:
-    transform 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 150ms var(--ease-out-strong),
+    opacity 150ms var(--ease-out-strong),
     color 130ms ease,
     background-color 130ms ease,
     border-color 130ms ease;
@@ -105,6 +106,17 @@
 .canvas-radial-slot-3 { transform: translateY(86px); }
 .canvas-radial-slot-4 { transform: translate(-74px, 43px); }
 .canvas-radial-slot-5 { transform: translate(-74px, -43px); }
+
+/* 长按弹出时各项从按下点展开到槽位，说明菜单从哪里来；不支持 @starting-style 的引擎直接落位。 */
+@starting-style {
+  .canvas-radial-menu .canvas-radial-item {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+}
+html[data-appearance-motion='reduced'] .canvas-radial-menu :is(.canvas-radial-item, .canvas-radial-center) {
+  transition-property: color, background-color, border-color;
+}
 
 .canvas-radial-slot-0:active:not(:disabled) { transform: translateY(-86px) scale(0.96); }
 .canvas-radial-slot-1:active:not(:disabled) { transform: translate(74px, -43px) scale(0.96); }
@@ -227,7 +239,7 @@
   border-radius: 9px;
   font-size: 11px;
   font-weight: 600;
-  transition: transform 130ms cubic-bezier(0.23, 1, 0.32, 1), background-color 130ms ease;
+  transition: transform 130ms var(--ease-out-strong), background-color 130ms ease;
 }
 
 .canvas-radial-editor-actions button:active { transform: scale(0.97); }

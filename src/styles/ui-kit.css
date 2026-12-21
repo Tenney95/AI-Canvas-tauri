@@ -783,11 +783,23 @@
   .ui-dropzone:hover .ui-dropzone__icon,
   .ui-dropzone.is-dragover .ui-dropzone__icon { transform: none; }
   .ui-expandable-search__field { clip-path: none; transform: none; }
-  .ui-skeleton,
-  .ui-progress--indeterminate .ui-progress__bar {
+  .ui-skeleton {
     animation-duration: 0.01ms;
     animation-iteration-count: 1;
   }
+  /* 不定进度改为原地透明度脉冲：不移动，也不会停在 35% 看起来像卡住或真实进度。 */
+  .ui-progress--indeterminate .ui-progress__bar {
+    width: 100%;
+    animation: ui-progress-pulse 1.6s ease-in-out infinite;
+  }
+}
+@keyframes ui-progress-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 0.85; }
+}
+html[data-appearance-motion='reduced'] .ui-progress--indeterminate .ui-progress__bar {
+  width: 100%;
+  animation: ui-progress-pulse 1.6s ease-in-out infinite;
 }
 html[data-appearance-motion='reduced'] :is(
   .ui-ai-input,

@@ -664,7 +664,7 @@ export default function ModelProtocolEditor({
           >
             <Icon
               icon={trialRunning ? 'mdi:loading' : 'mdi:play-circle-outline'}
-              className={trialRunning ? 'settings-spin' : undefined}
+              className={trialRunning ? 'animate-spin' : undefined}
               width="14"
             />
             {trialRunning ? t('试跑中') : t('试跑')}

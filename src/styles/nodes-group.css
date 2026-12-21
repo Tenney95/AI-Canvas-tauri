@@ -57,8 +57,8 @@
   opacity: 0.55;
 }
 
-.canvas-group-title:hover {
-  filter: brightness(1.3);
+.canvas-group-title:hover::before {
+  opacity: 0.9;
 }
 
 .canvas-group-handle {
@@ -86,7 +86,7 @@
 }
 
 .canvas-group-label-text:hover {
-  background-color: rgba(255, 255, 255, 0.06);
+  background-color: var(--white-alpha-06);
 }
 
 .canvas-group-count {
@@ -158,9 +158,9 @@
 .react-flow__node-group.selected .canvas-group-collapse-btn {
   opacity: 0.7;
 }
-.canvas-group-collapse-btn:hover {
-  opacity: 1 !important;
-  background-color: rgba(255, 255, 255, 0.1);
+.react-flow__node-group .canvas-group-collapse-btn:hover {
+  opacity: 1;
+  background-color: var(--white-alpha-10);
 }
 
 .canvas-group-folder {
@@ -168,7 +168,17 @@
   width: 100%;
   height: 100%;
   cursor: grab;
+}
+/* 只在折叠/展开切换的那一刻播放（GroupNode 加 .is-entering）；
+   平移进入可见区的重挂载不带该类，避免每次平移都重播。 */
+.canvas-group-folder.is-entering {
   animation: groupFolderIn 260ms var(--ease-spring);
+}
+.canvas-group-node-box.is-entering {
+  animation: fadeIn var(--dur-normal) var(--ease-out-expo);
+}
+html[data-appearance-motion='reduced'] :is(.canvas-group-folder, .canvas-group-node-box).is-entering {
+  animation: none;
 }
 @keyframes groupFolderIn {
   from { opacity: 0; transform: scale(0.86); }
@@ -231,7 +241,7 @@
   transition: background-color var(--transition-base);
 }
 .canvas-group-folder-btn:hover {
-  background-color: rgba(255, 255, 255, 0.12);
+  background-color: var(--white-alpha-12);
 }
 .canvas-group-folder-bottom {
   display: flex;

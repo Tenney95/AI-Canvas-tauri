@@ -32,6 +32,8 @@ import {
 
 const IMAGE_HOVER_PREVIEW_DELAY_MS = 500;
 const REFERENCE_ARC_CENTER_RATIO = 36 / 44;
+/** Dock 放大弹簧：阻尼比约 0.83，落位干脆、几乎不过冲，与产品整体的克制手感一致。 */
+const THUMB_DOCK_SPRING = { type: 'spring' as const, stiffness: 350, damping: 26, mass: 0.7 };
 
 const IS_TAURI = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 function localAssetUrl(filePath?: string): string | undefined {
@@ -461,9 +463,7 @@ export default function ConnectedNodesPreview({
             {...(!isCorner ? { animate: {
               scale, x, y: isHovered && !isExpandedEmphasis ? -4 : 0,
               opacity: isHovered ? 1 : 0.85,
-              boxShadow: isHovered ? `0 6px 20px rgba(99,102,241,0.25), 0 0 0 2px rgba(99,102,241,0.35)` : `0 0 0 0px rgba(99,102,241,0)`,
-              borderColor: isHovered ? 'rgba(99,102,241,0.6)' : 'rgba(195,195,202,0.33)',
-            }, whileTap: { scale: scale * 0.92 }, transition: { type: 'spring' as const, stiffness: 350, damping: 20, mass: 0.7 } } : {})}
+            }, whileTap: { scale: scale * 0.92 }, transition: THUMB_DOCK_SPRING } : {})}
           >
             <button
               type="button"
@@ -542,7 +542,7 @@ export default function ConnectedNodesPreview({
               tabIndex={isCorner && !fanOpen ? -1 : undefined}
               aria-label={`${t('断开上游连线')}：${node.label}`}
               animate={{ scale: 1 / scale }}
-              transition={{ type: 'spring', stiffness: 350, damping: 20, mass: 0.7 }}
+              transition={THUMB_DOCK_SPRING}
               onPointerDown={(event) => event.stopPropagation()}
               onClick={(event) => {
                 event.preventDefault();
@@ -748,6 +748,12 @@ export default function ConnectedNodesPreview({
           border: 2px solid rgba(195,195,202,0.33);
           background: var(--theme-surface);
           overflow: hidden; position: relative; padding: 0;
+          transition: border-color var(--transition-base), box-shadow var(--transition-base);
+        }
+        /* 高亮的阴影与描边由 CSS 切换：不在主线程逐帧插值，也不再覆盖分镜/分镜表的专属描边。 */
+        .connected-node-thumb.is-highlighted:not(.connected-reference-fan-card) {
+          border-color: color-mix(in srgb, var(--brand) 60%, transparent);
+          box-shadow: 0 6px 20px color-mix(in srgb, var(--brand) 25%, transparent), 0 0 0 2px color-mix(in srgb, var(--brand) 35%, transparent);
         }
         .connected-node-action {
           display: flex; align-items: center; justify-content: center;

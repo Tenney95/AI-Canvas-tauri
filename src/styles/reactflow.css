@@ -238,15 +238,21 @@
   border: none;
   position: relative;
   cursor: var(--cursor-pointer, pointer);
-  transition: scale 0.5s ease;
+  transition: scale var(--dur-fast) var(--ease-out-expo);
   isolation: isolate;
 }
 
 .gooey-btn:hover {
   --button: var(--appearance-handle-hover, var(--appearance-handle-color, hsl(var(--hue), 66%, 66%)));
   --a: 100%;
-  scale: 1.1;
   cursor: none;
+}
+
+/* 连接点每天悬停上百次：缩放只给精确指针，且尊重减少动效。 */
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  :where(html:not([data-appearance-motion='reduced'])) .gooey-btn:hover {
+    scale: 1.1;
+  }
 }
 
 .gooey-btn::before {

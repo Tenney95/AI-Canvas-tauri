@@ -30,11 +30,10 @@ export default function Toast() {
     <AnimatePresence>
       {toast.visible && (
         <motion.div
-          className="fixed top-16 left-1/2 z-[300]"
-          style={{ x: '-50%' }}
-          initial={{ opacity: 0, y: -10, scale: 0.98 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: -8, scale: 0.98, transition: fadeFast }}
+          className="fixed top-16 left-1/2 z-[var(--z-toast)]"
+          initial={{ opacity: 0, transform: 'translate3d(-50%, -10px, 0) scale(0.98)' }}
+          animate={{ opacity: 1, transform: 'translate3d(-50%, 0, 0) scale(1)' }}
+          exit={{ opacity: 0, transform: 'translate3d(-50%, -8px, 0) scale(0.98)', transition: fadeFast }}
           transition={springSmooth}
         >
           <div
@@ -44,7 +43,9 @@ export default function Toast() {
             className={`app-toast is-${toast.type} flex w-max max-w-[calc(100vw-2rem)] items-center gap-2
                         rounded-lg border py-1.5 pl-2 pr-1.5`}
           >
+            {/* 按消息内容设 key：上一条未消失时换消息，图标重新弹入、文字短淡入，避免原地硬切被漏看。 */}
             <motion.span
+              key={`icon:${toast.type}:${message}`}
               className="app-toast-icon flex h-7 w-7 shrink-0 items-center justify-center rounded-md"
               initial={{ scale: 0.7, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
@@ -61,9 +62,15 @@ export default function Toast() {
                 height={15}
               />
             </motion.span>
-            <span className="min-w-0 break-words text-[13px] font-medium leading-5 text-canvas-text">
+            <motion.span
+              key={`text:${message}`}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={fadeFast}
+              className="min-w-0 break-words text-[13px] font-medium leading-5 text-canvas-text"
+            >
               {message}
-            </span>
+            </motion.span>
             <button
               type="button"
               onClick={handleCopy}

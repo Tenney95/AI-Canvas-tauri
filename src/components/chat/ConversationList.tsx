@@ -4,6 +4,7 @@
  */
 import { Fragment, useState, useCallback } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { fadeFast } from '../../utils/motion';
 import { Icon } from '@iconify/react';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '../../store/useAppStore';
@@ -210,7 +211,8 @@ export default function ConversationList({
 
       {/* List */}
       <div className="flex-1 overflow-y-auto px-2 py-1 space-y-0.5">
-        <AnimatePresence>
+        {/* 初次挂载和切回列表时不整体重播入场；只有新增/删除的条目做进退场。 */}
+        <AnimatePresence initial={false}>
           {filtered.length === 0 && (
             <motion.div
               key="empty"
@@ -288,13 +290,13 @@ function ConversationItem({
 
   return (
     <motion.div
-      layout
+      layout="position"
       initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
       animate={{ opacity: 1, y: 0 }}
       exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
       transition={reduceMotion
         ? { duration: 0.1 }
-        : { duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+        : fadeFast}
       className={`group relative flex items-center gap-2 px-2.5 py-2 rounded-lg
                   transition-colors text-[13px]
                   ${active
