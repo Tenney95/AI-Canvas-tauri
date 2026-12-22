@@ -6,8 +6,11 @@ import { readNativeProjectCapture } from '../indexedDb/nativeProjectRepository';
 import { getConversationMessages, getProjectConversations } from '../indexedDbService';
 import { getNativeProjectOwner, getProjectDataDir } from './core';
 import { nativeMediaLocalOutputs } from '../ai/nativeMedia/nativeMediaCollection';
-import type { NativeMediaTaskRecord } from '../indexedDb/nativeMediaTaskRepository';
-import type { NativeImageTrashIntent } from './undoTrashJournal';
+import { isNativeNamedVideoPath } from '../ai/nativeMedia/nativeMediaContentPath';
+import { validateNativeMediaTaskRecord, type NativeMediaTaskRecord } from '../indexedDb/nativeMediaTaskRepository';
+import { isNativeWorkflowReceiptFor, validateNativeWorkflowReceipt, type NativeWorkflowReceipt } from '../indexedDb/nativeWorkflowRepository';
+import type { NativeOutputHistoryProjection } from '../indexedDb/nativeOutputHistory';
+import type { NativeMediaTrashIntent } from './undoTrashJournal';
 import { readNativeGeneratedImageOwnership, type NativeGeneratedImageOwnership } from '../indexedDb/nativeGeneratedImageOwnership';
 import {
   collectNativeStorageReferences, nativeStorageProjectProtected, nativeStorageProjectRows,
@@ -83,7 +86,7 @@ async function collectReferences(capture: Capture, rows: ProjectRows, roots: Rea
 
 /** Only the exact own delivered single-file receipt and its output-history locator can follow recycle state. */
 function generatedImageReferenceProjection(rows: readonly unknown[], canvasId: string, nodeId: string,
-  intent: NativeImageTrashIntent): { exchange: unknown[]; witness: NativeGeneratedImageOwnership } {
+  intent: NativeMediaTrashIntent): { exchange: unknown[]; witness: NativeGeneratedImageOwnership } {
   const operationId = intent.artifactId.slice('native-media-'.length);
   const historyId = `hist-native-${canvasId}-${operationId}-0`;
   const witnesses = rows.map(readNativeGeneratedImageOwnership).filter((row): row is NativeGeneratedImageOwnership =>
@@ -152,9 +155,93 @@ function generatedImageReferenceProjection(rows: readonly unknown[], canvasId: s
   return { exchange, witness };
 }
 
-export async function createNativeNodeTrashGuard(canvasId: string, deletedNodeIds: readonly string[], intent?: NativeImageTrashIntent): Promise<{
+type GeneratedOwnership = Pick<NativeGeneratedImageOwnership,
+  'ownerProjectId' | 'canvasId' | 'nodeId' | 'operationId' | 'rootRef' | 'relativePath' | 'sha256' | 'bytes'>;
+
+/** 工作流另外保存了一份本机结果。只在它和主回执精确对应时忽略这个输出位置。 */
+function projectWorkflowVideo(workflow: NativeWorkflowReceipt, task: NativeMediaTaskRecord) {
+  validateNativeWorkflowReceipt(workflow);
+  if (!isNativeWorkflowReceiptFor(workflow, task) || workflow.submissions.length !== 1
+    || workflow.lateTaskIds?.length || workflow.uncertainAcknowledged) throw new Error('视频工作流归属不明');
+  const [slot] = workflow.submissions;
+  if (workflow.syncOutputs && slot.state === 'completed' && !workflow.tasks.length && task.submissionKind === 'sync'
+    && configValuesEqual(workflow.syncOutputs, task.localResults)) {
+    const { syncOutputs: _outputs, ...metadata } = workflow;
+    return metadata;
+  }
+  const [child] = workflow.tasks;
+  if (!workflow.syncOutputs && slot.state === 'submitted' && slot.taskIds.length === 1 && workflow.tasks.length === 1
+    && child.state === 'completed' && child.taskId === task.remoteTaskId && configValuesEqual(child.outputs, task.localResults)) {
+    const { outputs: _outputs, ...metadata } = child;
+    return { ...workflow, tasks: [metadata] };
+  }
+  throw new Error('原视频工作流产物无法确认');
+}
+
+/** 旧视频没有单独的归属记录。仅认可同一事务已交付的唯一视频和原始输出历史。 */
+async function generatedReferenceProjection(capture: Capture, rows: readonly unknown[], intent: NativeMediaTrashIntent,
+  verifiedHistory?: NativeOutputHistoryProjection): Promise<{ exchange: unknown[]; witness: GeneratedOwnership; history?: NativeOutputHistoryProjection }> {
+  const { canvasId, nodeId } = intent;
+  if (!isNativeNamedVideoPath(intent.originalRelativePath)) return generatedImageReferenceProjection(rows, canvasId, nodeId, intent);
+  const { project, canvases, episodes } = capture.aggregate;
+  const [canvas] = canvases;
+  if (project.kind !== 'standalone' || project.storageBindings.length !== 1 || episodes.length || canvases.length !== 1
+    || canvas.id !== canvasId || canvas.episodeId !== null || canvas.storageRootRef !== intent.rootRef) throw new Error('视频作品归属无法确认');
+  const operationId = intent.artifactId.slice('native-media-'.length);
+  const own = rows.filter((row) => (row as { operationId?: string })?.operationId === operationId);
+  const tasks = own.filter((row): row is NativeMediaTaskRecord => (row as NativeMediaTaskRecord).kind === 'native-media-task-v1');
+  if (tasks.length !== 1 || intent.artifactId !== `native-media-${operationId}`) throw new Error('无法确认原视频生成任务');
+  const task = validateNativeMediaTaskRecord(tasks[0]);
+  const outputs = nativeMediaLocalOutputs(task), [file] = outputs;
+  if (task.status !== 'delivered' || task.category !== 'video' || task.origin || task.targetNodeType || !task.namedRootVideo
+    || task.ownerProjectId !== project.id || task.canvasId !== canvasId || task.nodeId !== nodeId || task.episodeId !== null
+    || task.projectEpoch !== project.epoch || task.canvasEpoch !== canvas.epoch || task.resultRootRef !== intent.rootRef
+    || outputs.length !== 1 || file.storage !== 'project-root-video-v1' || task.resultRelativePath !== intent.originalRelativePath
+    || file.relativePath !== intent.originalRelativePath || file.bytes !== intent.bytes || file.sha256 !== intent.sha256) {
+    throw new Error('原视频生成任务与成片不匹配');
+  }
+  const workflows = own.filter((row): row is NativeWorkflowReceipt => (row as NativeWorkflowReceipt).kind === 'native-workflow-v1');
+  if (workflows.length > 1) throw new Error('视频工作流记录不唯一');
+  const [workflow] = workflows;
+  const projectedWorkflow = workflow && projectWorkflowVideo(workflow, task);
+
+  // 不接受仅由主回执补出的历史。比对原始存储行可防止把回退投影当成独立的交付证据。
+  const historyId = `hist-native-${canvasId}-${operationId}-0`;
+  const historyKey = `output-history:${historyId}`;
+  const stored = rows.filter((item) => (item as { projectId?: string })?.projectId === historyKey);
+  // 二次核对时已比过整个回执快照；继续对照原行，无需再次扫描全部输出历史。
+  let history = verifiedHistory;
+  if (!history) {
+    const { readNativeOutputHistory } = await import('../indexedDb/nativeOutputHistory');
+    history = (await readNativeOutputHistory(canvasId)).find(({ entry }) => entry.id === historyId);
+  }
+  if (!history || stored.length !== 1 || !configValuesEqual(stored[0],
+    { ...history, kind: 'native-output-history-v1', projectId: historyKey, canvasId })
+    || history.ownerProjectId !== project.id || history.rootRef !== intent.rootRef || history.storage !== file.storage
+    || history.bytes !== file.bytes || history.sha256 !== file.sha256 || history.relativePath !== file.relativePath
+    || history.entry.nodeId !== nodeId || history.entry.nodeType !== 'ai-video'
+    || history.entry.provider !== task.providerConfigId || history.entry.model !== (task.modelRef ?? '')
+    || history.entry.timestamp !== task.createdAt) throw new Error('视频输出历史与原任务不匹配');
+
+  const exchange = rows.map((row) => {
+    if (row === task) {
+      const { resultRelativePath: _relativePath, localResults: _results, ...metadata } = task;
+      return metadata;
+    }
+    if (workflow && row === workflow) return projectedWorkflow;
+    if (row === stored[0]) {
+      const { output: _output, mediaUrl: _url, ...entry } = history.entry;
+      return { ...history, relativePath: undefined, entry };
+    }
+    return row;
+  });
+  return { exchange, history, witness: { ownerProjectId: task.ownerProjectId, canvasId, nodeId, operationId, rootRef: task.resultRootRef,
+    relativePath: file.relativePath, bytes: file.bytes, sha256: file.sha256 } };
+}
+
+export async function createNativeNodeTrashGuard(canvasId: string, deletedNodeIds: readonly string[], intent?: NativeMediaTrashIntent): Promise<{
   references: ReadonlySet<string>; chatImagePaths: ReadonlyMap<string, string>; isCurrent: (nonce?: string) => Promise<boolean>;
-  generatedOwnership?: NativeGeneratedImageOwnership;
+  generatedOwnership?: GeneratedOwnership;
 }> {
   const owner = getNativeProjectOwner(canvasId);
   if (!owner) throw new Error('节点回收的作品身份尚未登记');
@@ -171,9 +258,9 @@ export async function createNativeNodeTrashGuard(canvasId: string, deletedNodeId
   const deleted = new Set(deletedNodeIds);
   const primary = capture.aggregate.project.storageRootRef;
   if (intent && (deleted.size !== 1 || intent.projectId !== owner || intent.rootRef !== primary
-    || intent.canvasId !== canvasId || !deleted.has(intent.nodeId))) throw new Error('生成图片回收归属已变化');
+    || intent.canvasId !== canvasId || !deleted.has(intent.nodeId))) throw new Error('生成媒体回收归属已变化');
   const ownedGeneration = intent
-    ? generatedImageReferenceProjection(rows.exchange, canvasId, deletedNodeIds[0], intent) : undefined;
+    ? await generatedReferenceProjection(capture, rows.exchange, intent) : undefined;
   const chatImages = { rootRef: primary, paths: nativeChatImagePaths(primary, capture.exchange) };
   const references = await collectReferences(capture, rows, roots, canvasId, deleted, chatImages, ownedGeneration?.exchange);
   return { references, chatImagePaths: chatImages.paths, generatedOwnership: ownedGeneration?.witness, isCurrent: async (nonce) => {
@@ -190,7 +277,7 @@ export async function createNativeNodeTrashGuard(canvasId: string, deletedNodeId
         || !configValuesEqual(nativeStorageProjectRows(currentSnapshot, owner), rows)) return false;
       if (!configValuesEqual([...await resolveRoots(latest, canvasId)], [...roots])) return false;
       const freshRows = nativeStorageProjectRows(currentSnapshot, owner);
-      const freshOwned = intent ? generatedImageReferenceProjection(freshRows.exchange, canvasId, deletedNodeIds[0], intent) : undefined;
+      const freshOwned = intent ? await generatedReferenceProjection(latest, freshRows.exchange, intent, ownedGeneration?.history) : undefined;
       if (!configValuesEqual(freshOwned?.witness, ownedGeneration?.witness)) return false;
       const currentReferences = await collectReferences(latest, freshRows, roots, canvasId, deleted, chatImages, freshOwned?.exchange);
       if ([...currentReferences].some((path) => !references.has(path))) return false;

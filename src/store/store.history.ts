@@ -15,6 +15,7 @@ import { getGroupLayoutComparisonPosition, getGroupLayoutOffsetX, getGroupLayout
   getGroupLayoutPosition, reconcileGroupLayoutOffsets } from '../utils/groupCollapseLayout';
 import { COLLAPSED_GROUP_SIZE } from './store.groups';
 import { createNodeFileDeletionContext } from './store.nodes';
+import { isGeneratedVideoForTrash, recycleDeletedGeneration } from './nodes/nodeLifecycle';
 import type { CharacterVisualReferenceChange } from '../services/characterVisualReferencePlan';
 import { isNativeMediaResultArtifact } from '../services/ai/nativeMedia/nativeMediaDisplay';
 
@@ -639,14 +640,15 @@ export const createHistorySlice: StateCreator<AppState, [], [], HistorySlice> = 
     for (const folder of revivedFolders) if (!await restorePath(folder)) return false;
     if (get().projectExecutionContext?.kind === 'canvas') {
       for (const node of entry.nodes) {
-        if (currentNodeIds.has(node.id) || node.type !== 'ai-image' || !isNativeMediaResultArtifact(node.data.artifactId)
+        if (currentNodeIds.has(node.id) || !(node.type === 'ai-image' || isGeneratedVideoForTrash(node)) || !isNativeMediaResultArtifact(node.data.artifactId)
           || typeof node.data.artifactId !== 'string') continue;
         try {
-          const { restoreNativeGeneratedImageFromTrash } = await import('../services/fs/trash');
-          await restoreNativeGeneratedImageFromTrash(get, node.data.artifactId, () => isCurrent() && options?.isCurrent?.() !== false
+          const { restoreNativeGeneratedMediaFromTrash } = await import('../services/fs/trash');
+          await restoreNativeGeneratedMediaFromTrash(get, node.data.artifactId, () => isCurrent() && options?.isCurrent?.() !== false
             && get().history === history && get().historyIndex === historyIndex, node.data.relativePath);
         } catch {
-          if (isCurrent()) get().showToast(t('无法恢复回收站中的生成图片，请检查原位置后重试'), 'error');
+          if (isCurrent()) get().showToast(node.type === 'ai-video' ? t('无法恢复回收站中的生成视频，请检查原位置后重试')
+            : t('无法恢复回收站中的生成图片，请检查原位置后重试'), 'error');
           return false;
         }
       }
@@ -742,13 +744,10 @@ export const createHistorySlice: StateCreator<AppState, [], [], HistorySlice> = 
       groups: restored.groups,
       historyIndex: targetIndex - 1,
     });
-    if (get().projectExecutionContext?.kind === 'canvas' && removedNodes.length === 1 && removedNodes[0].type === 'ai-image'
-      && isNativeMediaResultArtifact(removedNodes[0].data.artifactId)) {
-      try {
-        const { stageDeletedNativeGeneratedImage } = await import('../services/fs/trash');
-        const moved = await stageDeletedNativeGeneratedImage(get, removedNodes[0], isCurrent);
-        if (isCurrent() && !moved) get().showToast(t('已删除节点，生成图片文件仍保留在项目中；可撤销恢复节点'), 'info');
-      } catch { if (isCurrent()) get().showToast(t('节点已删除，未能确认图片回收结果；请勿重复删除文件'), 'error'); }
+    if (get().projectExecutionContext?.kind === 'canvas' && removedNodes.length === 1
+      && (isGeneratedVideoForTrash(removedNodes[0])
+        || removedNodes[0].type === 'ai-image' && isNativeMediaResultArtifact(removedNodes[0].data.artifactId))) {
+      await recycleDeletedGeneration(get, removedNodes[0], isCurrent);
     }
     return true;
   }),

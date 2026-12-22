@@ -761,20 +761,21 @@ pub(crate) fn rename_windows_media_file(file: &File, destination: &Path) -> Resu
 }
 
 
+fn safe_named_media_component(part: &str) -> bool {
+    let lower = part.to_ascii_lowercase();
+    let first = lower.split('.').next().unwrap_or_default();
+    !part.is_empty() && !part.starts_with(['.', ' ']) && !part.ends_with(['.', ' '])
+        && !part.chars().any(|c| c.is_control() || matches!(c,'/'|'\\'|':'|'*'|'?'|'"'|'<'|'>'|'|'))
+        && !matches!(first,"con"|"prn"|"aux"|"nul"|"conin$"|"conout$")
+        && !(first.len()==4 && (first.starts_with("com") || first.starts_with("lpt")) && first.as_bytes()[3].is_ascii_digit())
+        && !matches!(lower.as_str(),"archive-assets"|"imports"|"roots"|"media"|"appdata"|"agent-private"|
+            "plugin-private"|"blender-private"|"secrets"|"library"|"manuscripts")
+}
+
 fn safe_named_image_placement(path: &str) -> bool {
     let parts: Vec<_> = path.split('/').collect();
     if !(1..=2).contains(&parts.len()) || path.len() > 512 { return false; }
-    let safe = |part: &str| {
-        let lower = part.to_ascii_lowercase();
-        let first = lower.split('.').next().unwrap_or_default();
-        !part.is_empty() && !part.starts_with(['.', ' ']) && !part.ends_with(['.', ' '])
-            && !part.chars().any(|c| c.is_control() || matches!(c,'\\'|':'|'*'|'?'|'"'|'<'|'>'|'|'))
-            && !matches!(first,"con"|"prn"|"aux"|"nul"|"conin$"|"conout$")
-            && !(first.len()==4 && (first.starts_with("com") || first.starts_with("lpt")) && first.as_bytes()[3].is_ascii_digit())
-            && !matches!(lower.as_str(),"archive-assets"|"imports"|"roots"|"media"|"appdata"|"agent-private"|
-                "plugin-private"|"blender-private"|"secrets"|"library"|"manuscripts")
-    };
-    if !parts.iter().all(|part| safe(part)) { return false; }
+    if !parts.iter().all(|part| safe_named_media_component(part)) { return false; }
     parts.last().and_then(|name| name.rsplit_once('.')).is_some_and(|(_,extension)|
         matches!(extension.to_ascii_lowercase().as_str(),"png"|"jpg"|"jpeg"|"webp"|"gif"|"svg"|"avif"|"bmp"|"tif"|"tiff"|"heic"|"heif"))
 }
@@ -788,13 +789,22 @@ fn safe_named_image_recycle_path(path: &str) -> bool {
             && matches!(extension, "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "avif" | "bmp" | "tif" | "tiff" | "heic" | "heif"))
 }
 
+fn safe_named_media_recycle_pair(original: &str, staged: &str) -> bool {
+    let Some((stem, extension)) = staged.rsplit_once('.') else { return false; };
+    if !original.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(extension)) { return false; }
+    // 视频只接受主根的单个文件和独立暂存名称，不允许随图片分组搬移。
+    if let Some(id) = stem.strip_prefix(".trash/native-video-") {
+        return matches!(extension, "mp4" | "mov" | "mkv" | "webm") && valid_id(&format!("p2-{id}"), "p2")
+            && original.encode_utf16().count() <= 255 && safe_named_media_component(original) && !reserved_device_name(original);
+    }
+    safe_named_image_placement(original) && safe_named_image_recycle_path(staged)
+}
+
 fn safe_named_image_move_pair(action: &str, source: &str, target: &str) -> bool {
-    let same_extension = source.rsplit_once('.').zip(target.rsplit_once('.'))
-        .is_some_and(|((_, left), (_, right))| left.eq_ignore_ascii_case(right));
     match action {
         "move" => safe_named_image_placement(source) && safe_named_image_placement(target),
-        "trash" => same_extension && safe_named_image_placement(source) && safe_named_image_recycle_path(target),
-        "restore" | "verify-trash" => same_extension && safe_named_image_recycle_path(source) && safe_named_image_placement(target),
+        "trash" => safe_named_media_recycle_pair(source, target),
+        "restore" | "verify-trash" => safe_named_media_recycle_pair(target, source),
         _ => false,
     }
 }

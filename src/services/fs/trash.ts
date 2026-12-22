@@ -6,7 +6,7 @@ import { mkdir, exists, rename, lstat } from '@tauri-apps/plugin-fs';
 import { invoke } from '@tauri-apps/api/core';
 import type { AppState } from '../../store/useAppStore';
 import type { BaseNodeData } from '../../types';
-import { isNativeNamedImagePath, readNativeRootMediaProof } from '../ai/nativeMedia/nativeMediaContentPath';
+import { isNativeNamedImagePath, isNativeNamedVideoPath, readNativeRootMediaProof } from '../ai/nativeMedia/nativeMediaContentPath';
 import { localMediaUrlToPath } from '../../utils/mediaUrl';
 import { isChatImageFileName } from '../../utils/chatImageReference';
 import {
@@ -17,33 +17,36 @@ import { isTauriEnv, joinPath, notifyProjectDiskChanged, getProjectDataDir, getN
 import {
   forgetUndoTrashEntry, isPathInsideDir, isUndoTrashMoveActive, readUndoTrashEntries,
   relativeUndoTrashPath, stageUndoTrashMove, storageCleanupDirectory, trashPathKey, usesTrashPath, type UndoTrashEntry,
-  prepareNativeImageTrashIntent, readNativeImageTrashIntent, type NativeImageTrashIntent,
+  prepareNativeMediaTrashIntent, readNativeMediaTrashIntent, type NativeMediaTrashIntent,
 } from './undoTrashJournal';
 
 export { isPathInsideDir } from './undoTrashJournal';
 
-/** Generated-image recycle has its own digest-bound journal and never falls back to copying. */
-export type GeneratedImageRetentionReason = 'ownership' | 'reference' | 'indexed' | 'verification';
-export function stageDeletedNativeGeneratedImage(get: () => AppState, node: { id: string; data: BaseNodeData },
-  isCurrent: () => boolean, onRetained?: (reason: GeneratedImageRetentionReason) => void): Promise<boolean> {
+/** Named generated media use a digest-bound journal and never fall back to copying. */
+export type GeneratedMediaRetentionReason = 'ownership' | 'reference' | 'indexed' | 'verification';
+export function stageDeletedNativeGeneratedMedia(get: () => AppState, node: { id: string; data: BaseNodeData },
+  isCurrent: () => boolean, onRetained?: (reason: GeneratedMediaRetentionReason) => void): Promise<boolean> {
   let invokedMove = false;
-  return tryStageDeletedNativeGeneratedImage(get, node, isCurrent, () => { invokedMove = true; }, onRetained).catch((error) => {
+  return tryStageDeletedNativeGeneratedMedia(get, node, isCurrent, () => { invokedMove = true; }, onRetained).catch((error) => {
     if (invokedMove) throw error;
     onRetained?.('verification');
     return false;
   });
 }
 
-async function tryStageDeletedNativeGeneratedImage(get: () => AppState, node: { id: string; data: BaseNodeData },
-  isCurrent: () => boolean, markMoveInvoked: () => void, onRetained?: (reason: GeneratedImageRetentionReason) => void): Promise<boolean> {
+async function tryStageDeletedNativeGeneratedMedia(get: () => AppState, node: { id: string; data: BaseNodeData },
+  isCurrent: () => boolean, markMoveInvoked: () => void, onRetained?: (reason: GeneratedMediaRetentionReason) => void): Promise<boolean> {
   const context = get().projectExecutionContext;
   const current = get();
   const { data } = node;
-  const proof = readNativeRootMediaProof(data.nativeRootImage), artifact = data.artifactId;
+  const video = data.type === 'ai-video';
+  const proof = readNativeRootMediaProof(video ? data.nativeRootVideo : data.nativeRootImage), artifact = data.artifactId;
   const original = data.relativePath;
   if (!isTauriEnv() || context?.kind !== 'canvas' || !proof || typeof artifact !== 'string'
-    || !artifact.startsWith('native-media-') || !isNativeNamedImagePath(original)
-    || data.status !== 'success' || data.type !== 'ai-image' || !isCurrent()) return false;
+    || !artifact.startsWith('native-media-') || typeof original !== 'string'
+    || (video ? !isNativeNamedVideoPath(original) || data.role === 'source' || !!data.nativeRootImage
+      : data.type !== 'ai-image' || !isNativeNamedImagePath(original))
+    || data.status !== 'success' || !isCurrent()) return false;
   if (data.assetId) { onRetained?.('indexed'); return false; }
   if (getNativeProjectOwner(context.canvasId) !== context.projectId) return false;
   const sharedDirectory = isSharedProjectDataDir(context.canvasId);
@@ -66,16 +69,18 @@ async function tryStageDeletedNativeGeneratedImage(get: () => AppState, node: { 
     || capture.aggregate.episodes.length !== 0 || capture.aggregate.project.storageBindings.length !== 1) return false;
   const placement = (await listNamedImagePlacements(context.projectId)).find((row) => row.artifactId === artifact);
   if (placement && (placement.paths.length !== 1 || placement.paths[0] !== original || placement.indexedAssetId)) return false;
-  const path = joinPath(root, original), prior = await readNativeImageTrashIntent(context.projectId, artifact);
-  const intent: NativeImageTrashIntent = { projectId: context.projectId, canvasId: context.canvasId, nodeId: node.id,
+  const path = joinPath(root, original), prior = await readNativeMediaTrashIntent(context.projectId, artifact);
+  const intent: NativeMediaTrashIntent = { projectId: context.projectId, canvasId: context.canvasId, nodeId: node.id,
     rootRef, artifactId: artifact, originalRelativePath: original, ...proof,
-    stagedName: prior?.stagedName ?? `native-image-${crypto.randomUUID()}.${original.split('.').at(-1)!.toLowerCase()}` };
+    stagedName: prior?.stagedName ?? `native-${video ? 'video' : 'image'}-${crypto.randomUUID()}.${original.split('.').at(-1)!.toLowerCase()}` };
   if (prior && (prior.rootRef !== rootRef || prior.canvasId !== context.canvasId || prior.nodeId !== node.id
     || prior.originalRelativePath !== original || prior.sha256 !== proof.sha256 || prior.bytes !== proof.bytes)) return false;
   const roots = new Map([[rootRef, root]]);
-  const owns = (other: { id: string; data: BaseNodeData }) => other.id === node.id && other.data.artifactId === artifact
-    && other.data.relativePath === original && other.data.nativeRootImage?.sha256 === proof.sha256
-    && other.data.nativeRootImage?.bytes === proof.bytes;
+  const owns = (other: { id: string; data: BaseNodeData }) => {
+    const otherProof = video ? other.data.nativeRootVideo : other.data.nativeRootImage;
+    return other.id === node.id && other.data.artifactId === artifact && other.data.relativePath === original
+      && otherProof?.sha256 === proof.sha256 && otherProof?.bytes === proof.bytes;
+  };
   const fresh = () => isCurrent() && get().nodes === current.nodes && get().history === current.history
     && get().messages === current.messages && get().projectExecutionContext === context && !isNodeMediaCopySource(path);
   const localReferences = [current.nodes, current.messages, current.history.map((entry) => entry.nodes.filter((other) => !owns(other)))];
@@ -89,9 +94,8 @@ async function tryStageDeletedNativeGeneratedImage(get: () => AppState, node: { 
   if (!guard) { onRetained?.('ownership'); return false; }
   const witness = guard.generatedOwnership;
   // The directory classifier conservatively protects all native canvases. An
-  // exception cannot be created at deletion time: only the actual persisted
-  // delivery witness, observed alongside the matching completed receipt and
-  // complete standalone reference scan, can affirmatively identify this file.
+  // exception requires the original persisted delivery records and a complete
+  // standalone reference scan. The node's current path alone is never enough.
   const privateStandaloneWitness = !!witness && witness.ownerProjectId === context.projectId
     && witness.canvasId === context.canvasId && witness.nodeId === node.id && witness.rootRef === rootRef
     && `native-media-${witness.operationId}` === artifact && witness.relativePath === original
@@ -107,12 +111,13 @@ async function tryStageDeletedNativeGeneratedImage(get: () => AppState, node: { 
     return await withNativeImageMoveFence(context.projectId, context.canvasId, capture.changeRevision, async (permit) => {
       try {
         if (!fresh() || !await guard.isCurrent(permit.nonce) || await hasIndexedFile()) return false;
-        if (!prior) await prepareNativeImageTrashIntent(intent);
-        await prepareNamedImagePlacement({ projectId: context.projectId, rootRef, ownerNodeId: node.id, artifactId: artifact, ...proof }, original, original);
+        if (!prior) await prepareNativeMediaTrashIntent(intent);
+        // Only images support subsequent group moves. Videos stay at their original root name.
+        if (!video) await prepareNamedImagePlacement({ projectId: context.projectId, rootRef, ownerNodeId: node.id, artifactId: artifact, ...proof }, original, original);
         await mkdir(joinPath(root, '.trash'), { recursive: true });
         if (!fresh() || !await guard.isCurrent(permit.nonce)) return false;
         // The node's removal becomes durable before moving its only file. If this save fails, bytes stay in place.
-        await saveNamedImageMoveProjection(get, permit, current.nodes, () => { if (!fresh()) throw new Error('生成图片回收归属已变化'); });
+        await saveNamedImageMoveProjection(get, permit, current.nodes, () => { if (!fresh()) throw new Error('生成文件回收归属已变化'); });
       } catch {
         // No native move was started. Finish this lease normally so a rejected
         // pre-move check cannot leave autosave blocked by an uncertain marker.
@@ -139,18 +144,18 @@ async function tryStageDeletedNativeGeneratedImage(get: () => AppState, node: { 
   }) ?? false;
 }
 
-export async function nativeGeneratedImageTrashState(projectId: string, rootRef: string, root: string, artifact: string,
-  relativePath: string, proof: { sha256: string; bytes: number }): Promise<NativeImageTrashIntent | undefined> {
-  const row = await readNativeImageTrashIntent(projectId, artifact);
+export async function nativeGeneratedMediaTrashState(projectId: string, rootRef: string, root: string, artifact: string,
+  relativePath: string, proof: { sha256: string; bytes: number }): Promise<NativeMediaTrashIntent | undefined> {
+  const row = await readNativeMediaTrashIntent(projectId, artifact);
   if (!row || row.rootRef !== rootRef || row.originalRelativePath !== relativePath || row.bytes !== proof.bytes || row.sha256 !== proof.sha256) return;
   const staged = joinPath(root, '.trash', row.stagedName);
   if (!await exists(staged)) return;
   const info = await lstat(staged);
-  if (!info.isFile || info.isSymlink || info.size !== proof.bytes) throw new Error('回收区生成图片已变化');
+  if (!info.isFile || info.isSymlink || info.size !== proof.bytes) throw new Error('回收区生成文件已变化');
   return row;
 }
 
-export async function restoreNativeGeneratedImageFromTrash(get: () => AppState, artifact: string,
+export async function restoreNativeGeneratedMediaFromTrash(get: () => AppState, artifact: string,
   isCurrent: () => boolean, expectedRelativePath?: string): Promise<boolean> {
   if (!isTauriEnv()) return false;
   const context = get().projectExecutionContext;
@@ -159,10 +164,10 @@ export async function restoreNativeGeneratedImageFromTrash(get: () => AppState, 
   const { withNativeImageMoveFence } = await import('../indexedDb/nativeProject/projectRepository');
   const { withLiveNamedImageMoveFence } = await import('../../store/useAppStore');
   const [root, capture, intent] = await Promise.all([getProjectDataDir(context.canvasId), readNativeProjectCapture(context.projectId),
-    readNativeImageTrashIntent(context.projectId, artifact)]);
+    readNativeMediaTrashIntent(context.projectId, artifact)]);
   if (!root || !capture || !intent || !isCurrent() || intent.canvasId !== context.canvasId
     || capture.aggregate.project.storageRootRef !== intent.rootRef) return false;
-  const staged = await nativeGeneratedImageTrashState(context.projectId, intent.rootRef, root, artifact, intent.originalRelativePath, intent);
+  const staged = await nativeGeneratedMediaTrashState(context.projectId, intent.rootRef, root, artifact, intent.originalRelativePath, intent);
   const original = joinPath(root, intent.originalRelativePath);
   const { inspectFiles } = await import('../ai/nativeMedia/nativeMediaDisplay');
   const originalVerified = async () => {
@@ -181,16 +186,16 @@ export async function restoreNativeGeneratedImageFromTrash(get: () => AppState, 
         placement.paths.includes(row.path) && row.bytes === intent.bytes && row.sha256 === intent.sha256);
       if (matches.length === 1 && matches[0].path === expectedRelativePath) return false;
     }
-    throw new Error('无法确认生成图片的原始文件');
+    throw new Error('无法确认生成产物的原始文件');
   }
   if (!staged) {
     if (await originalVerified()) return false;
-    throw new Error('无法确认生成图片的原始文件');
+    throw new Error('无法确认生成产物的原始文件');
   }
-  if (await exists(original)) throw new Error('生成图片原位置已被占用，未覆盖原文件');
+  if (await exists(original)) throw new Error('生成文件原位置已被占用，未覆盖原文件');
   const result = await withLiveNamedImageMoveFence(get, context.projectId, async (publish) =>
     withNativeImageMoveFence(context.projectId, context.canvasId, capture.changeRevision, async (permit) => {
-      if (!isCurrent() || get().projectExecutionContext !== context) throw new Error('生成图片所属画布已变化');
+      if (!isCurrent() || get().projectExecutionContext !== context) throw new Error('生成文件所属画布已变化');
       try {
         await invoke('relocate_native_named_image', { projectId: context.projectId, action: 'restore', nonce: permit.nonce,
           source: `.trash/${staged.stagedName}`, target: staged.originalRelativePath, bytes: staged.bytes, sha256: staged.sha256 });
@@ -207,7 +212,7 @@ export async function restoreNativeGeneratedImageFromTrash(get: () => AppState, 
       publish(() => notifyProjectDiskChanged());
       return true;
     }));
-  if (!result) throw new Error('生成图片正在移动，请稍后重试');
+  if (!result) throw new Error('生成文件正在移动，请稍后重试');
   return true;
 }
 

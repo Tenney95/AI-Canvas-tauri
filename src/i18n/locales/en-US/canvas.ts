@@ -2,6 +2,14 @@
  * 画布空状态 / 右键菜单
  */
 const canvas = {
+  '已删除节点，生成视频文件仍保留在项目中；可撤销恢复节点': 'Node deleted. The generated video remains in the project. Undo to restore the node.',
+  '未能核实视频归属，已保留原文件': 'Could not verify video ownership. The original file was kept.',
+  '视频仍被引用或引用已变化，已保留原文件': 'The video is still in use or its references changed. The original file was kept.',
+  '视频仍由素材索引管理，已保留原文件': 'The video is indexed as an asset. The original file was kept.',
+  '视频核验或保存失败，已保留原文件': 'Video verification or saving failed. The original file was kept.',
+  '未能确认视频回收结果，请勿重复删除文件': 'Could not confirm whether the video moved to the trash. Do not delete the file again.',
+  '原生成视频已恢复': 'Original video restored.',
+  '无法恢复回收站中的生成视频，请检查原位置后重试': 'Could not restore the generated video. Check the original location and try again.',
   'AI画布': 'AI Canvas',
   '右键自由生成节点，或从左侧面板选择节点类型': 'Right-click to create nodes, or pick a node type from the left panel',
   '复制文字': 'Copy text',

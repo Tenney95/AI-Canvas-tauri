@@ -21,7 +21,8 @@ import { matchesHistoryQuery } from '../utils/historyQuery';
 import AnimatedButton from './shared/AnimatedButton';
 import PopupCloseButton from './shared/PopupCloseButton';
 import { convertFileSrc } from '@tauri-apps/api/core';
-import { isTauriEnv, saveAgentTextOutput } from '../services/fileService';
+import type { RecycledOutputFile } from '../services/ai/nativeMedia/nativeOutputHistorySync';
+import { isTauriEnv, PROJECT_DISK_CHANGED_EVENT, saveAgentTextOutput } from '../services/fileService';
 import ResourceVideoPreview from './shared/ResourceVideoPreview';
 import ViewportImage from './shared/ViewportImage';
 import { useResourceVideoPreview } from '../hooks/useResourceVideoPreview';
@@ -134,7 +135,7 @@ export function CompactHistoryRow({
   onRetry,
   onAbandon,
   recoveryAvailable,
-  onRestoreImage,
+  onRestoreFile,
 }: {
   entry: OutputHistoryEntry;
   exists: boolean;
@@ -146,7 +147,7 @@ export function CompactHistoryRow({
   onRetry: (entry: OutputHistoryEntry) => void;
   onAbandon: (entry: OutputHistoryEntry) => void;
   recoveryAvailable: boolean;
-  onRestoreImage?: () => void;
+  onRestoreFile?: () => void;
 }) {
   useT();
   const typeCfg = NODE_TYPE_CONFIG[entry.nodeType];
@@ -185,8 +186,8 @@ export function CompactHistoryRow({
           <Icon icon={typeCfg?.icon || 'mdi:help-circle-outline'} width="16" height="16" aria-hidden="true" />
         </span>
       )}
-      {onRestoreImage && <button type="button" className="ui-btn ui-btn--sm" onKeyDown={(event) => event.stopPropagation()}
-        onClick={(event) => { event.stopPropagation(); onRestoreImage(); }}>{t('恢复原文件')}</button>}
+      {onRestoreFile && <button type="button" className="ui-btn ui-btn--sm" onKeyDown={(event) => event.stopPropagation()}
+        onClick={(event) => { event.stopPropagation(); onRestoreFile(); }}>{t('恢复原文件')}</button>}
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
           <span className="min-w-0 truncate text-[10px] text-canvas-text-muted">
@@ -227,7 +228,7 @@ export function CompactHistoryRow({
       >
         {t('查看节点')}
       </button>
-      {(!pending || !entry.recoveryTask) && <button
+      {!onRestoreFile && (!pending || !entry.recoveryTask) && <button
         type="button"
         aria-label={t('删除')}
         data-tooltip={t('删除')}
@@ -370,31 +371,55 @@ export default function OutputHistoryPanel() {
     if (historyProjectId !== currentProjectId) return [];
     return outputHistoryRecords.filter((entry) => matchesHistoryQuery(entry, historyQuery));
   }, [currentProjectId, historyProjectId, outputHistoryRecords, historyQuery]);
-  const [recycledImages, setRecycledImages] = useState<Map<string, string>>(() => new Map());
+  const [recycledFiles, setRecycledFiles] = useState<Map<string, RecycledOutputFile>>(() => new Map());
   useEffect(() => {
     if (!historyPanelOpen || !currentProjectId) return;
-    let current = true;
-    const candidates = filteredEntries.filter((entry) => entry.nodeType === 'ai-image' && !entry.mediaUrl
+    const candidates = filteredEntries.filter((entry) => (entry.nodeType === 'ai-image' || entry.nodeType === 'ai-video')
       && entry.id.startsWith('hist-native-')).map((entry) => entry.id);
-    void import('../services/ai/nativeMedia/nativeOutputHistorySync').then(({ readRecycledOutputImageArtifacts }) =>
-      readRecycledOutputImageArtifacts(currentProjectId, candidates)).then((verified) => {
-      if (current) setRecycledImages(verified);
-    }).catch(() => { if (current) setRecycledImages(new Map()); });
-    return () => { current = false; };
-  }, [currentProjectId, filteredEntries, historyPanelOpen]);
-  const restoreRecycledImage = useCallback(async (entry: OutputHistoryEntry) => {
-    const artifact = recycledImages.get(entry.id);
-    const isCurrent = () => useAppStore.getState().currentProjectId === entry.projectId;
-    if (!artifact || !isCurrent()) return;
+    let revision = 0, previous: Map<string, RecycledOutputFile> | undefined;
+    const refresh = async (diskChanged: boolean) => {
+      const request = ++revision;
+      try {
+        const { readRecycledOutputFiles } = await import('../services/ai/nativeMedia/nativeOutputHistorySync');
+        const verified = await readRecycledOutputFiles(currentProjectId, candidates, true);
+        if (request !== revision) return;
+        const changed = diskChanged && candidates.some((id) => verified.has(id) !== previous?.has(id));
+        previous = verified;
+        setRecycledFiles(verified);
+        if (changed) void loadHistoryFromDb(historyQuery);
+      } catch {
+        if (request === revision && !previous) setRecycledFiles(new Map());
+      }
+    };
+    const onDiskChanged = (event: Event) => {
+      if ((event as CustomEvent).detail?.source !== 'save-materialization') void refresh(true);
+    };
+    void refresh(false);
+    window.addEventListener(PROJECT_DISK_CHANGED_EVENT, onDiskChanged);
+    return () => {
+      revision++;
+      window.removeEventListener(PROJECT_DISK_CHANGED_EVENT, onDiskChanged);
+    };
+  }, [currentProjectId, filteredEntries, historyPanelOpen, historyQuery, loadHistoryFromDb]);
+  const restoreFile = useCallback(async (id: string) => {
+    const file = recycledFiles.get(id);
+    if (!file || useAppStore.getState().currentProjectId !== file.canvasId) return;
+    const isCurrent = () => useAppStore.getState().currentProjectId === file.canvasId;
     try {
-      const { restoreNativeGeneratedImageFromTrash } = await import('../services/fs/trash');
-      if (!await restoreNativeGeneratedImageFromTrash(useAppStore.getState, artifact, isCurrent)) throw new Error('original unavailable');
+      const { restoreNativeGeneratedMediaFromTrash } = await import('../services/fs/trash');
+      if (!await restoreNativeGeneratedMediaFromTrash(useAppStore.getState, file.artifactId, isCurrent)) throw new Error('original unavailable');
       if (isCurrent()) {
-        showToast(t('原生成图片已恢复'), 'success');
+        showToast(file.video ? t('原生成视频已恢复') : t('原生成图片已恢复'), 'success');
         await loadHistoryFromDb(historyQuery);
       }
-    } catch { if (isCurrent()) showToast(t('无法恢复回收站中的生成图片，请检查原位置后重试'), 'error'); }
-  }, [historyQuery, loadHistoryFromDb, recycledImages, showToast]);
+    } catch {
+      if (isCurrent()) showToast(file.video ? t('无法恢复回收站中的生成视频，请检查原位置后重试')
+        : t('无法恢复回收站中的生成图片，请检查原位置后重试'), 'error');
+    }
+  }, [historyQuery, loadHistoryFromDb, recycledFiles, showToast]);
+  const unlistedVideos = !historyLoading && !historyQuery.search && (filter === 'all' || filter === 'ai-video')
+    ? [...recycledFiles].filter(([id, file]) => file.video && file.canvasId === currentProjectId
+      && !filteredEntries.some((entry) => entry.id === id)) : [];
   const videoPreview = useResourceVideoPreview(JSON.stringify([historyPanelOpen, historyPinned, collapsed, currentProjectId, filter, search]), filteredEntries.map((entry) => entry.id));
 
   useEffect(() => {
@@ -423,17 +448,17 @@ export default function OutputHistoryPanel() {
 
   const handleDeleteEntry = useCallback(
     (entry: OutputHistoryEntry) => {
-      if (recycledImages.has(entry.id)) return;
-      if (entry.id.startsWith('hist-native-') && entry.nodeType === 'ai-image') {
-        void import('../services/ai/nativeMedia/nativeOutputHistorySync').then(({ readRecycledOutputImageArtifacts }) =>
-          readRecycledOutputImageArtifacts(entry.projectId, [entry.id])).then((current) => {
+      if (recycledFiles.has(entry.id)) return;
+      if (entry.id.startsWith('hist-native-') && (entry.nodeType === 'ai-image' || entry.nodeType === 'ai-video')) {
+        void import('../services/ai/nativeMedia/nativeOutputHistorySync').then(({ readRecycledOutputFiles }) =>
+          readRecycledOutputFiles(entry.projectId, [entry.id])).then((current) => {
           if (useAppStore.getState().currentProjectId !== entry.projectId) return;
           if (current.has(entry.id)) showToast(t('请先恢复项目回收站中的原文件'), 'info');
           else deleteHistoryEntry(entry.nodeId, entry.id);
         }).catch(() => { if (useAppStore.getState().currentProjectId === entry.projectId) showToast(t('删除失败，请重试'), 'error'); });
       } else deleteHistoryEntry(entry.nodeId, entry.id);
     },
-    [deleteHistoryEntry, recycledImages, showToast],
+    [deleteHistoryEntry, recycledFiles, showToast],
   );
 
   const handleRetryDownload = useCallback((entry: OutputHistoryEntry) => {
@@ -456,8 +481,8 @@ export default function OutputHistoryPanel() {
     if (clearing || !confirmClearProject || useAppStore.getState().currentProjectId !== confirmClearProject) return;
     setClearing(true);
     try {
-      const { readRecycledOutputImageArtifacts } = await import('../services/ai/nativeMedia/nativeOutputHistorySync');
-      const recycled = await readRecycledOutputImageArtifacts(confirmClearProject);
+      const { readRecycledOutputFiles } = await import('../services/ai/nativeMedia/nativeOutputHistorySync');
+      const recycled = await readRecycledOutputFiles(confirmClearProject);
       if (useAppStore.getState().currentProjectId !== confirmClearProject) return;
       if (recycled.size) { showToast(t('请先恢复项目回收站中的原文件'), 'info'); return; }
       await clearAllHistory();
@@ -703,7 +728,13 @@ export default function OutputHistoryPanel() {
 
             {/* Entry list */}
             <div ref={listRef} className="flex-1 overflow-y-auto px-3 pb-3">
-              {filteredEntries.length === 0 ? (
+              {unlistedVideos.map(([id, file]) => (
+                <div key={id} className="mb-2 flex items-center gap-2 rounded-lg border border-canvas-border p-2">
+                  <span className="min-w-0 flex-1 truncate text-xs text-canvas-text-secondary" title={file.relativePath}>{file.relativePath}</span>
+                  <button type="button" className="ui-btn ui-btn--sm" onClick={() => { void restoreFile(id); }}>{t('恢复原文件')}</button>
+                </div>
+              ))}
+              {filteredEntries.length === 0 && !unlistedVideos.length ? (
                 <div className="flex flex-col items-center justify-center py-8 text-canvas-text-muted">
                   <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="mb-3 opacity-40">
                     <circle cx="12" cy="12" r="10" />
@@ -730,7 +761,7 @@ export default function OutputHistoryPanel() {
                           exists={nodeExists(entry.nodeId)}
                           onLocate={handleLocateNode}
                           onDelete={handleDeleteEntry}
-                          onRestoreImage={recycledImages.has(entry.id) ? () => { void restoreRecycledImage(entry); } : undefined}
+                          onRestoreFile={recycledFiles.has(entry.id) ? () => { void restoreFile(entry.id); } : undefined}
                           videoExpanded={videoPreview.expandedId === entry.id}
                           onVideoExpandedChange={(expanded) => videoPreview.setExpanded(expanded ? entry.id : null)}
                           recoveryBusy={historyDownloadBusyIds.includes(entry.id)} recoveryAvailable={recoveryAvailable(entry)} onRetry={handleRetryDownload} onAbandon={handleAbandonDownload}
@@ -774,8 +805,8 @@ export default function OutputHistoryPanel() {
                           </span>
 
                           {/* Status */}
-                          {recycledImages.has(entry.id) ? <button type="button" className="ui-btn ui-btn--sm"
-                            onClick={() => { void restoreRecycledImage(entry); }}>{t('恢复原文件')}</button>
+                          {recycledFiles.has(entry.id) ? <button type="button" className="ui-btn ui-btn--sm"
+                            onClick={() => { void restoreFile(entry.id); }}>{t('恢复原文件')}</button>
                             : pending ? <span className="ui-badge ui-badge--warning">{t('生成已完成，待下载')}</span>
                             : entry.status === 'abandoned' ? <span className="ui-badge">{t('已放弃下载')}</span> : <span
                             className={`text-[10px] font-medium ${
@@ -935,7 +966,7 @@ export default function OutputHistoryPanel() {
                             </AnimatedButton>
                           )}
                           <div className="flex-1" />
-                          {(!pending || !entry.recoveryTask) && <AnimatedButton
+                          {!recycledFiles.has(entry.id) && (!pending || !entry.recoveryTask) && <AnimatedButton
                             className="text-[10px] px-2 py-1 rounded-md text-canvas-text-muted hover:text-red-400 hover:bg-red-500/10 transition-colors"
                             onClick={() => handleDeleteEntry(entry)}
                           >

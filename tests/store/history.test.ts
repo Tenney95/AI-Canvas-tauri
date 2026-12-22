@@ -69,8 +69,8 @@ vi.mock('../../src/services/pollManager', () => ({
 
 vi.mock('../../src/services/fs/trash', async (original) => ({
   ...await original<typeof import('../../src/services/fs/trash')>(),
-  stageDeletedNativeGeneratedImage: vi.fn(async () => true),
-  restoreNativeGeneratedImageFromTrash: vi.fn(async () => true),
+  stageDeletedNativeGeneratedMedia: vi.fn(async () => true),
+  restoreNativeGeneratedMediaFromTrash: vi.fn(async () => true),
 }));
 vi.mock('../../src/services/confirmDialog', () => ({ confirmAction: vi.fn(async () => false) }));
 

@@ -811,6 +811,91 @@ fn native_named_image_recycle_preserves_unique_bytes_and_refuses_occupied_restor
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn native_named_video_recycle_accepts_only_root_videos_and_matching_private_names() {
+    let id = "12345678-9012-4567-8901-234567890123";
+    for extension in ["mp4", "mov", "mkv", "webm"] {
+        let original = format!("生成视频_3.{}", extension.to_ascii_uppercase());
+        let staged = format!(".trash/native-video-{id}.{extension}");
+        assert!(safe_named_image_move_pair("trash", &original, &staged), "{extension}");
+        assert!(safe_named_image_move_pair("restore", &staged, &original));
+        assert!(safe_named_image_move_pair("verify-trash", &staged, &original));
+        assert!(!safe_named_image_move_pair("move", &original, &staged));
+        assert!(!safe_named_image_move_pair("move", &original, &format!("other.{extension}")));
+        assert!(!safe_named_image_move_pair("trash", &staged, &original));
+        assert!(!safe_named_image_move_pair("restore", &original, &staged));
+    }
+    let staged = format!(".trash/native-video-{id}.mp4");
+    for invalid in ["../a.mp4", "Group/a.mp4", r"Group\a.mp4", "/a.mp4", "C:a.mp4", ".a.mp4",
+        " a.mp4", "aux.mp4", "COM¹.mp4", "con .mp4", "a:stream.mp4", "a.mov", "a.png"] {
+        assert!(!safe_named_image_move_pair("trash", invalid, &staged), "{invalid}");
+        assert!(!safe_named_image_move_pair("restore", &staged, invalid), "{invalid}");
+        assert!(!safe_named_image_move_pair("verify-trash", &staged, invalid), "{invalid}");
+    }
+    for invalid in [format!(".trash/native-image-{id}.mp4"), format!(".trash/native-video-{id}.MP4"),
+        format!("nested/{staged}"), ".trash/native-video-123.mp4".into()] {
+        assert!(!safe_named_image_move_pair("trash", "a.mp4", &invalid), "{invalid}");
+        assert!(!safe_named_image_move_pair("restore", &invalid, "a.mp4"), "{invalid}");
+    }
+    for extension in ["png", "avi", "exe"] {
+        assert!(!safe_named_image_move_pair("trash", &format!("a.{extension}"), &format!(".trash/native-video-{id}.{extension}")));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn native_named_video_recycle_checks_ownership_and_bytes_and_never_replaces() {
+    let original = "生成视频_3.MP4";
+    let staged = ".trash/native-video-12345678-9012-4567-8901-234567890123.mp4";
+    assert!(safe_named_image_move_pair("trash", original, staged));
+    let root = fixture();
+    fs::create_dir(root.join(".trash")).unwrap();
+    let from = root.join(original);
+    let to = root.join(staged);
+    let payload = crate::comfyui::media_source::new_id().unwrap();
+    let size = payload.len() as u64;
+    let hash = format!("{:x}", Sha256::digest(payload.as_bytes()));
+    let wrong = "0".repeat(64);
+    fs::write(&from, &payload).unwrap();
+    let trash = || move_verified_named_image(&root, "trash", original, staged, size, &hash, || Ok(()));
+    let restore = || move_verified_named_image(&root, "restore", staged, original, size, &hash, || Ok(()));
+    assert!(move_verified_named_image(&root, "trash", original, staged, size, &hash, || Err("changed".into())).is_err());
+    assert!(move_verified_named_image(&root, "trash", original, staged, size, &wrong, || Ok(())).is_err());
+    assert!(move_verified_named_image(&root, "trash", original, staged, size + 1, &hash, || Ok(())).is_err());
+    let alias = root.join("linked.mp4");
+    fs::hard_link(&from, &alias).unwrap();
+    assert!(trash().is_err());
+    fs::remove_file(alias).unwrap();
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _locked = OpenOptions::new().read(true).share_mode(0).open(&from).unwrap();
+        assert!(trash().is_err());
+    }
+    assert!(!to.exists());
+    fs::write(&to, b"unrelated").unwrap();
+    assert!(trash().is_err());
+    assert_eq!(fs::read(&to).unwrap(), b"unrelated");
+    assert_eq!(fs::read_to_string(&from).unwrap(), payload);
+    fs::remove_file(&to).unwrap();
+    trash().unwrap();
+    assert!(!from.exists());
+    assert_eq!(fs::read_to_string(&to).unwrap(), payload);
+    assert!(move_verified_named_image(&root, "verify-trash", staged, original, size, &wrong, || Ok(())).is_err());
+    move_verified_named_image(&root, "verify-trash", staged, original, size, &hash, || Ok(())).unwrap();
+    assert!(!from.exists());
+    fs::write(&from, b"occupied").unwrap();
+    assert!(restore().is_err());
+    assert_eq!(fs::read(&from).unwrap(), b"occupied");
+    assert_eq!(fs::read_to_string(&to).unwrap(), payload);
+    fs::remove_file(&from).unwrap();
+    restore().unwrap();
+    assert!(!to.exists());
+    let restored = fs::read_to_string(from).unwrap();
+    assert_eq!(restored, payload);
+    println!("video nonce input={payload} restored={restored}");
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[cfg(windows)]
 #[test]
 fn native_named_image_process_claim_rejects_renderer_reload_inflight_and_stale_replay() {

@@ -37,10 +37,47 @@ export function registerCanvasDeletionTests({ fileMocks, nodeExitMocks, node, gr
     expect(useAppStore.getState().nodes[0].data).toMatchObject(data);
   });
 
+  it('生成视频单删暂存，撤销使用交付快照，重做重新核验，恢复冲突不前移历史', async () => {
+    const trash = await import('../../../src/services/fs/trash');
+    const staged = vi.mocked(trash.stageDeletedNativeGeneratedMedia);
+    const restored = vi.mocked(trash.restoreNativeGeneratedMediaFromTrash);
+    const projectId = 'p2-' + crypto.randomUUID(), canvasId = 'c2-' + crypto.randomUUID();
+    const artifactId = 'native-media-' + crypto.randomUUID();
+    const pending = { ...node('video', { type: 'ai-video', status: 'loading' }), type: 'ai-video' };
+    const data = { ...pending.data, status: 'success' as const, artifactId, storageRootRef: 'r2-' + crypto.randomUUID(),
+      filePath: 'project/生成视频_3.mp4', relativePath: '生成视频_3.mp4', nativeRootVideo: { sha256: 'a'.repeat(64), bytes: 280934 } };
+    const delivered = { ...pending, data };
+    useAppStore.setState({ currentProjectId: canvasId, nodes: [delivered], selectedNodeIds: [delivered.id],
+      history: [{ nodes: [pending], edges: [], groups: [] }], historyIndex: 0,
+      projectExecutionContext: { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, runtimeEpoch: 'fixture', projectId,
+        projectEpoch: 0, canvasId, canvasRevision: 0, canvasEpoch: 0, episodeId: null } });
+    const finish = holdExit();
+    expect(useAppStore.getState().deleteSelectedCanvasElements()).toBe(true);
+    expect(staged).not.toHaveBeenCalled();
+    await finish();
+    await nodeExitMocks.waitForPendingNodeExits();
+    expect(fileMocks.deleteNodeFiles.mock.calls[0]?.[0]).toEqual([]);
+    expect(staged).toHaveBeenCalledTimes(1);
+    expect(staged.mock.calls[0][1]).toMatchObject({ id: delivered.id, data: { artifactId } });
+    expect(useAppStore.getState().nodes).toEqual([]);
+    restored.mockRejectedValueOnce(new Error('occupied'));
+    const index = useAppStore.getState().historyIndex;
+    await expect(useAppStore.getState().undo()).resolves.toBe(false);
+    expect(useAppStore.getState().historyIndex).toBe(index);
+    expect(useAppStore.getState().nodes).toEqual([]);
+    restored.mockImplementationOnce(async () => { expect(useAppStore.getState().nodes).toEqual([]); return true; });
+    await expect(useAppStore.getState().undo()).resolves.toBe(true);
+    expect(restored).toHaveBeenLastCalledWith(expect.any(Function), artifactId, expect.any(Function), data.relativePath);
+    expect(useAppStore.getState().nodes[0].data).toMatchObject(data);
+    await expect(useAppStore.getState().redo()).resolves.toBe(true);
+    expect(staged).toHaveBeenCalledTimes(2);
+    expect(useAppStore.getState().nodes).toEqual([]);
+  });
+
   it('单张已登记生成图片删除后暂存，撤销先恢复文件再显示节点，重做再暂存', async () => {
     const trash = await import('../../../src/services/fs/trash');
-    const staged = vi.mocked(trash.stageDeletedNativeGeneratedImage);
-    const restored = vi.mocked(trash.restoreNativeGeneratedImageFromTrash);
+    const staged = vi.mocked(trash.stageDeletedNativeGeneratedMedia);
+    const restored = vi.mocked(trash.restoreNativeGeneratedMediaFromTrash);
     const projectId = 'p2-12345678-9012-4567-8901-234567890123', canvasId = 'c2-22345678-9012-4567-8901-234567890123';
     const delivered = { ...node('generated', { type: 'ai-image', status: 'success', imageUrl: 'project/ready.png',
       filePath: 'project/ready.png', relativePath: 'ready.png', artifactId: 'native-media-12345678-9012-4567-8901-234567890123',

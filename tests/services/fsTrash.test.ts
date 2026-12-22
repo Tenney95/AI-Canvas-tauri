@@ -57,7 +57,7 @@ import {
   restoreUndoTrashForHistory,
   waitForPendingNodeFileDeletions,
 } from '../../src/services/fs/trash';
-import { isUndoTrashPathProtected, prepareNativeImageTrashIntent, readNativeImageTrashIntent, readUndoTrashEntries } from '../../src/services/fs/undoTrashJournal';
+import { isUndoTrashPathProtected, prepareNativeMediaTrashIntent, readNativeMediaTrashIntent, readUndoTrashEntries } from '../../src/services/fs/undoTrashJournal';
 
 it('生成图片回收意图使用独立相对身份，普通清理和普通撤销不能消费它', async () => {
   const intent = { projectId: 'p2-12345678-9012-4567-8901-234567890123', rootRef: 'r2-22345678-9012-4567-8901-234567890123',
@@ -65,9 +65,9 @@ it('生成图片回收意图使用独立相对身份，普通清理和普通撤�
     artifactId: 'native-media-32345678-9012-4567-8901-234567890123', originalRelativePath: 'Group 2/Generated.PNG',
     stagedName: 'native-image-42345678-9012-4567-8901-234567890123.png', sha256: 'a'.repeat(64), bytes: 42 };
   const directory = 'D:/disposable/.trash';
-  await expect(prepareNativeImageTrashIntent({ ...intent, originalRelativePath: 'D:/outside.png' })).rejects.toThrow();
-  await prepareNativeImageTrashIntent(intent);
-  await expect(readNativeImageTrashIntent(intent.projectId, intent.artifactId)).resolves.toMatchObject(intent);
+  await expect(prepareNativeMediaTrashIntent({ ...intent, originalRelativePath: 'D:/outside.png' })).rejects.toThrow();
+  await prepareNativeMediaTrashIntent(intent);
+  await expect(readNativeMediaTrashIntent(intent.projectId, intent.artifactId)).resolves.toMatchObject(intent);
   await expect(readUndoTrashEntries(directory)).resolves.toEqual([]);
   expect(isUndoTrashPathProtected(`${directory}/${intent.stagedName}`, directory, [], new Set())).toBe(true);
   expect(isUndoTrashPathProtected(`${directory}/user.png`, directory, [], new Set())).toBe(false);

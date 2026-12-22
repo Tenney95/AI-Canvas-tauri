@@ -12,28 +12,54 @@ import { invoke } from '@tauri-apps/api/core';
 import { configValuesEqual } from '../../configPatch';
 import { getMediaGenerationCategory } from '../../../utils/nodeGeneration';
 import type { HistoryRecord } from '../../indexedDbService';
-import { nativeGeneratedImageTrashState } from '../../fs/trash';
+import { listNativeMediaTrashIntents } from '../../fs/undoTrashJournal';
+import { nativeGeneratedMediaTrashState } from '../../fs/trash';
 
-/** View-only: receipts remain intact while recycled images have no active media URL. */
-export async function readRecycledOutputImageArtifacts(canvasId: string, entryIds?: readonly string[]): Promise<Map<string, string>> {
-  const recycled = new Map<string, string>();
-  if (!isNativeCanvasId(canvasId) || entryIds?.length === 0) return recycled;
+export interface RecycledOutputFile {
+  canvasId: string;
+  artifactId: string;
+  relativePath: string;
+  video: boolean;
+}
+
+function primaryArtifact(canvasId: string, id: string): string | undefined {
+  const prefix = `hist-native-${canvasId}-`;
+  if (!id.startsWith(prefix)) return;
+  const match = /^([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})-0$/.exec(id.slice(prefix.length));
+  return match ? `native-media-${match[1]}` : undefined;
+}
+
+async function recycledOutput(proof: NativeOutputHistoryProjection, display: NativeMediaDisplayResolver, artifactId: string) {
+  if (!proof.bytes) return;
+  const directory = await display.directory(proof.rootRef);
+  const staged = await nativeGeneratedMediaTrashState(proof.ownerProjectId, proof.rootRef, directory,
+    artifactId, proof.relativePath, { bytes: proof.bytes, sha256: proof.sha256 });
+  if (staged && (staged.canvasId !== proof.entry.projectId || staged.nodeId !== proof.entry.nodeId)) {
+    throw new Error('生成记录与回收记录不匹配');
+  }
+  return staged;
+}
+
+/** 已裁剪的历史不再写回列表；仍暂存的成片保留独立恢复入口。 */
+export async function readRecycledOutputFiles(canvasId: string, entryIds?: readonly string[], includeUnlistedVideos = false) {
+  const recycled = new Map<string, RecycledOutputFile>();
+  if (!isNativeCanvasId(canvasId) || entryIds?.length === 0 && !includeUnlistedVideos) return recycled;
   const wanted = entryIds && new Set(entryIds);
   const target = await readNativeOutputHistoryTarget(canvasId);
   if (!target) return recycled;
+  const intents = await listNativeMediaTrashIntents(target.project.id, canvasId);
+  const artifacts = new Set(intents.map((row) => row.artifactId));
+  if (!artifacts.size) return recycled;
   const display = createNativeMediaDisplayResolver(target.project);
-  let directory: string | undefined;
   for (const proof of await readNativeOutputHistory(canvasId)) {
-    const id = proof.entry.id;
-    if (wanted && !wanted.has(id) || proof.ownerProjectId !== target.project.id || proof.entry.projectId !== canvasId
-      || proof.rootRef !== target.project.storageRootRef || proof.storage !== 'project-root-image-v1' || !proof.bytes
-      || !id.startsWith(`hist-native-${canvasId}-`)) continue;
-    const match = /^([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})-0$/.exec(id.slice(`hist-native-${canvasId}-`.length));
-    if (!match) continue;
-    directory ??= await display.directory(proof.rootRef);
-    const artifact = `native-media-${match[1]}`;
-    if (await nativeGeneratedImageTrashState(target.project.id, proof.rootRef, directory, artifact, proof.relativePath,
-      { bytes: proof.bytes, sha256: proof.sha256 })) recycled.set(id, artifact);
+    const id = proof.entry.id, video = proof.storage === 'project-root-video-v1';
+    if (wanted && !wanted.has(id) && !(video && includeUnlistedVideos)
+      || proof.ownerProjectId !== target.project.id || proof.entry.projectId !== canvasId
+      || proof.rootRef !== target.project.storageRootRef || !video && proof.storage !== 'project-root-image-v1') continue;
+    const artifactId = primaryArtifact(canvasId, id);
+    if (artifactId && artifacts.has(artifactId) && await recycledOutput(proof, display, artifactId)) {
+      recycled.set(id, { canvasId, artifactId, relativePath: proof.relativePath, video });
+    }
   }
   return recycled;
 }
@@ -65,6 +91,14 @@ export function syncNativeOutputHistory(canvasId: string): Promise<void> {
       // 个别原文件暂不可读时保留outbox，下次读取重试，不把成功历史永久改成失败。
       try {
         let media: { url: string; filePath: string };
+        if (candidate.storage === 'project-root-video-v1') {
+          const artifact = primaryArtifact(canvasId, candidate.entry.id);
+          if (artifact && await recycledOutput(candidate, display, artifact)) {
+            // 首次读取前已经暂存，只记回执中的相对身份，不把占用原位置的文件当成原片。
+            records.push({ ...candidate.entry, relativePath: candidate.relativePath, storageRootRef: candidate.rootRef });
+            continue;
+          }
+        }
         if (candidate.storage === 'project-root-image-v1') {
           media = await resolveRootImageHistory(display, candidate);
         } else if (candidate.storage !== undefined || nativeMediaContentDigest(candidate.relativePath) === candidate.sha256) {
@@ -100,16 +134,33 @@ export async function hydrateNativeOutputHistoryRecords(canvasId: string, record
   const target = await readNativeOutputHistoryTarget(canvasId);
   if (!target) return records;
   const display = createNativeMediaDisplayResolver(target.project);
-  const proofIds = new Set(records.filter((record) => record.id.startsWith('hist-native-') && record.projectId === canvasId
-    && record.relativePath && record.storageRootRef && getMediaGenerationCategory(record.nodeType) === 'image').map((record) => record.id));
-  const proofs = new Map(proofIds.size ? (await readNativeOutputHistory(canvasId)).flatMap((candidate) =>
-    candidate.storage === 'project-root-image-v1' && candidate.ownerProjectId === target.project.id && candidate.entry.projectId === canvasId
-      && proofIds.has(candidate.entry.id) ? [[candidate.entry.id, candidate] as const] : []) : []);
+  const native = records.filter((record) => record.id.startsWith('hist-native-') && record.projectId === canvasId
+    && record.relativePath && record.storageRootRef);
+  const proofIds = new Set(native.filter((record) => getMediaGenerationCategory(record.nodeType) === 'image').map((record) => record.id));
+  // 只重验参与过暂存的成片，普通视频沿用原来的读取时机。
+  const videos = native.filter((record) => record.nodeType === 'ai-video');
+  const artifacts = new Set(videos.length ? (await listNativeMediaTrashIntents(target.project.id, canvasId)).map((row) => row.artifactId) : []);
+  const videoIds = new Set(videos.filter((record) => artifacts.has(primaryArtifact(canvasId, record.id) ?? '')).map((record) => record.id));
+  const proofs = new Map(proofIds.size || videoIds.size ? (await readNativeOutputHistory(canvasId)).flatMap((candidate) =>
+    candidate.ownerProjectId === target.project.id && candidate.entry.projectId === canvasId
+      && (candidate.storage === 'project-root-image-v1' && proofIds.has(candidate.entry.id)
+        || candidate.storage === 'project-root-video-v1' && videoIds.has(candidate.entry.id)) ? [[candidate.entry.id, candidate] as const] : []) : []);
   let placements: ReturnType<typeof listNamedImagePlacements> | undefined;
   return Promise.all(records.map(async (record) => {
     if (record.projectId !== canvasId || !record.relativePath || !record.storageRootRef) return record;
     if (safeExchangePath(record.relativePath) !== record.relativePath) throw new Error('输出历史文件身份无效');
     const proof = proofs.get(record.id);
+    if (videoIds.has(record.id)) {
+      try {
+        const artifact = primaryArtifact(canvasId, record.id);
+        if (proof && artifact && proof.rootRef === record.storageRootRef && proof.relativePath === record.relativePath
+          && proof.entry.nodeId === record.nodeId && !await recycledOutput(proof, display, artifact)) {
+          const media = await display(proof.rootRef, proof);
+          return { ...record, filePath: media.filePath, mediaUrl: media.url, output: media.url };
+        }
+      } catch { /* 摘要未通过或回收状态不可读时，不能使用旧路径。 */ }
+      return { ...record, filePath: undefined, mediaUrl: undefined, output: '' };
+    }
     if (proof || proofIds.has(record.id) && isNativePlacedImagePath(record.relativePath)) {
       try {
         if (!proof || record.storageRootRef !== proof.rootRef) throw new Error('输出历史文件身份已变化');

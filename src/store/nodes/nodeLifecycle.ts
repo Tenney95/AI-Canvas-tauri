@@ -28,7 +28,7 @@ import { normalizeShotlistPromptReferences, removeDuplicateShotlistPhotography, 
 import { pickWorkflowSizeInputs, readNodeModelPreference, saveWorkflowModelPreference } from '../../services/modelPreferenceService';
 import { isProjectExpectedContextCurrent } from '../../services/projectExecutionContext';
 import { parseChatImageReferences } from '../../utils/chatImageReference';
-import { isNativePlacedImagePath, readNativeRootMediaProof } from '../../services/ai/nativeMedia/nativeMediaContentPath';
+import { isNativeNamedVideoPath, isNativePlacedImagePath, readNativeRootMediaProof } from '../../services/ai/nativeMedia/nativeMediaContentPath';
 import { isNativeMediaResultArtifact } from '../../services/ai/nativeMedia/nativeMediaDisplay';
 import { isC0ControlCharacter } from '../../utils/controlCharacters';
 import { t } from '../../i18n';
@@ -786,6 +786,39 @@ export function createNodeDuplicateDrag(getState: () => AppState, sourceId: stri
   };
 }
 
+export function isGeneratedVideoForTrash({ type, data }: Node<BaseNodeData>): boolean {
+  return type === 'ai-video' && data.type === type && data.status === 'success'
+    && isNativeMediaResultArtifact(data.artifactId) && isNativeNamedVideoPath(data.relativePath)
+    && !!readNativeRootMediaProof(data.nativeRootVideo);
+}
+
+/** 删除和重做均在节点退场后重新核对归属与引用，不复用上次的移动结果。 */
+export async function recycleDeletedGeneration(get: () => AppState, node: Node<BaseNodeData>, isCurrent: () => boolean) {
+  const video = node.type === 'ai-video';
+  try {
+    const { stageDeletedNativeGeneratedMedia } = await import('../../services/fs/trash');
+    let retained = video ? t('已删除节点，生成视频文件仍保留在项目中；可撤销恢复节点')
+      : t('已删除节点，生成图片文件仍保留在项目中；可撤销恢复节点');
+    const moved = await stageDeletedNativeGeneratedMedia(get, node, isCurrent, (reason) => {
+      if (video) {
+        retained = reason === 'ownership' ? t('未能核实视频归属，已保留原文件')
+          : reason === 'reference' ? t('视频仍被引用或引用已变化，已保留原文件')
+          : reason === 'indexed' ? t('视频仍由素材索引管理，已保留原文件')
+          : t('视频核验或保存失败，已保留原文件');
+        return;
+      }
+      retained = reason === 'ownership' ? t('已删除节点。没有可验证的生成归属记录，原图片已保留')
+        : reason === 'reference' ? t('已删除节点。图片仍被引用或引用已变化，原图片已保留')
+        : reason === 'indexed' ? t('已删除节点。图片仍由素材索引管理，原图片已保留')
+        : t('已删除节点。回收前的核验或保存未通过，原图片未移动');
+    });
+    if (!moved && isCurrent()) get().showToast(retained, 'info');
+  } catch {
+    if (isCurrent()) get().showToast(video ? t('未能确认视频回收结果，请勿重复删除文件')
+      : t('节点已删除，未能确认图片回收结果；请勿重复删除文件'), 'error');
+  }
+}
+
 /** 三种删除入口共用文件保护与退场生命周期；运行时登记只存在于本次调用。 */
 export function deleteCanvasElements(
   set: Parameters<StateCreator<AppState>>[0], get: () => AppState, api: StoreApi<AppState>,
@@ -824,10 +857,11 @@ export function deleteCanvasElements(
   if (clearSelection) set({ selectedNodeIds: [], edges: initial.edges.map((edge) => edge.selected ? { ...edge, selected: false } : edge) });
   if (!imports) {
     // 生成回填不改变结构；删除前要用已交付产物替换仍是空节点的同结构历史基线。
-    const hasDeliveredImage = initial.nodes.some(({ id, type, data }) => idsToDelete.has(id)
-      && type === 'ai-image' && data.status === 'success' && isNativeMediaResultArtifact(data.artifactId)
-      && isNativePlacedImagePath(data.relativePath) && !!readNativeRootMediaProof(data.nativeRootImage));
-    if (hasDeliveredImage) get().commitToHistory({ refreshImportedMedia: true });
+    const hasDeliveredMedia = initial.nodes.some((node) => idsToDelete.has(node.id)
+      && (isGeneratedVideoForTrash(node) || node.type === 'ai-image' && node.data.status === 'success'
+        && isNativeMediaResultArtifact(node.data.artifactId) && isNativePlacedImagePath(node.data.relativePath)
+        && !!readNativeRootMediaProof(node.data.nativeRootImage)));
+    if (hasDeliveredMedia) get().commitToHistory({ refreshImportedMedia: true });
     else get().commitToHistory();
   }
 
@@ -914,27 +948,17 @@ export function deleteCanvasElements(
       ).catch((error) => console.warn('[删除节点] 文件清理失败:', error));
       const exit = playNodeExit([...idsToDelete]).then(applyDeletion, applyDeletion);
       const removed = snapshot.nodes.filter(({ id }) => idsToDelete.has(id));
-      const generatedImages = snapshot.projectExecutionContext?.kind === 'canvas' && removed.filter(({ type, data }) =>
-        type === 'ai-image' && isNativeMediaResultArtifact(data.artifactId) && !!readNativeRootMediaProof(data.nativeRootImage));
-      const recycle = generatedImages && generatedImages.length ? exit.then(async () => {
+      const generated = snapshot.projectExecutionContext?.kind === 'canvas' && removed.find((node) =>
+        isGeneratedVideoForTrash(node) || node.type === 'ai-image' && isNativeMediaResultArtifact(node.data.artifactId)
+          && !!readNativeRootMediaProof(node.data.nativeRootImage));
+      const recycle = generated ? exit.then(async () => {
         if (!applied || !isCurrent()) return;
         if (removed.length !== 1 || edgesToDelete.size !== 0) {
-          get().showToast(t('已删除节点，生成图片文件仍保留在项目中；可撤销恢复节点'), 'info');
+          get().showToast(generated.type === 'ai-video' ? t('已删除节点，生成视频文件仍保留在项目中；可撤销恢复节点')
+            : t('已删除节点，生成图片文件仍保留在项目中；可撤销恢复节点'), 'info');
           return;
         }
-        try {
-          const { stageDeletedNativeGeneratedImage } = await import('../../services/fs/trash');
-          let retained = t('已删除节点，生成图片文件仍保留在项目中；可撤销恢复节点');
-          const moved = await stageDeletedNativeGeneratedImage(get, generatedImages[0], isCurrent, (reason) => {
-            retained = reason === 'ownership' ? t('已删除节点。没有可验证的生成归属记录，原图片已保留')
-              : reason === 'reference' ? t('已删除节点。图片仍被引用或引用已变化，原图片已保留')
-              : reason === 'indexed' ? t('已删除节点。图片仍由素材索引管理，原图片已保留')
-              : t('已删除节点。回收前的核验或保存未通过，原图片未移动');
-          });
-          if (!moved && isCurrent()) get().showToast(retained, 'info');
-        } catch {
-          if (isCurrent()) get().showToast(t('节点已删除，未能确认图片回收结果；请勿重复删除文件'), 'error');
-        }
+        await recycleDeletedGeneration(get, generated, isCurrent);
       }) : undefined;
       if (recycle) trackNodeExitPreparation(recycle);
       void Promise.allSettled(recycle ? [files, exit, recycle] : [files, exit]).then(unsubscribe);
