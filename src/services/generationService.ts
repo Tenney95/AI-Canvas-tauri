@@ -149,6 +149,8 @@ export interface GenerationLease {
 
 /** 宿主批量调度共用执行器，但由外层管理一次历史和汇总提示。 */
 export interface GenerationOptions {
+  /** Only the main-window director input can submit a movie. */
+  directorCinema?: 'node-dialog';
   imagePromptResolution?: { original: string; replacement: string };
   comfyH3ExpectedSettings?: string;
   history?: 'transient';
@@ -365,6 +367,38 @@ export async function executeGeneration(
   }
   const sourceNode = beforeLoad.nodes.find((node) => node.id === nodeId);
   const inputBeforeLoad = passData ?? sourceNode?.data;
+  if (inputBeforeLoad?.type === 'ai-director' && inputBeforeLoad.directorRuntimeKind === 'ai-cinema') {
+    if (batchOptions?.directorCinema !== 'node-dialog' || lease || passData || beforeLoad.activeNodeId !== nodeId) {
+      return { success: false, message: '请在主窗口的电影动画节点发起生成' };
+    }
+    const [cinema, { cinemaHost }] = await Promise.all([
+      import('./director/cinema/generation'), import('./director/directorShotService'),
+    ]);
+    const live = useAppStore.getState();
+    if (live.currentProjectId !== beforeLoad.currentProjectId || live.activeNodeId !== nodeId
+      || live.nodes.find((node) => node.id === nodeId)?.data !== inputBeforeLoad) {
+      return { success: false, message: '画布或生成输入已变化，未提交电影动画请求' };
+    }
+    const defaultText = live.projects.find((p) => p.id === live.currentProjectId)?.settings?.defaultModels?.text;
+    try {
+      await cinema.generateCinemaNode({
+        nodeId, description: overridePrompt ?? inputBeforeLoad.directorCinemaPrompt ?? '',
+        ...cinema.cinemaModel(inputBeforeLoad, defaultText), expected: inputBeforeLoad.directorCinemaScene,
+      });
+    } catch (error) {
+      const cancelled = error instanceof Error && error.name === 'AbortError';
+      const message = cancelled ? '电影动画生成已取消或画布发生变化，未写回结果' : cinema.cinemaError(error);
+      if (!batchOptions.silent && useAppStore.getState().currentProjectId === live.currentProjectId) {
+        live.showToast(t(message), cancelled ? 'info' : 'error');
+      }
+      return { success: false, message };
+    }
+    const after = useAppStore.getState();
+    if (after.currentProjectId === live.currentProjectId && after.activeNodeId === nodeId) {
+      cinemaHost.openIfMounted(inputBeforeLoad.directorInstanceId || nodeId);
+    }
+    return { success: true };
+  }
   const promptBeforeLoad = overridePrompt ?? inputBeforeLoad?.prompt ?? '';
   const mediaKindBeforeLoad = getMediaGenerationCategory(inputBeforeLoad?.type);
   if (`${promptBeforeLoad}\n${JSON.stringify(inputBeforeLoad?.workflowInputs ?? {})}`.includes('@drama{global/')

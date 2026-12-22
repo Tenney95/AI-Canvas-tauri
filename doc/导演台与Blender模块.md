@@ -2,7 +2,7 @@
 
 导演台运行包下载支持 GitHub 网络超时后单次国内加速，重新下载并保留 SHA-256 校验；本地安装包路径不切源。共用边界见 [GitHub 下载加速](./plans/2026-10-18-github-download-fallback.md)。
 
-负责 `ai-director` 的轻量网页、Blender 与 AI 镜头预演运行时、3D 镜头场景、任务和结果回填。Blender 阶段见[原生运行时计划](./plans/2026-08-28-director-blender-native-runtime.md)，AI 预演见[实施计划](./plans/2026-10-03-director-ai-previs.md)。
+负责 `ai-director` 的轻量网页、Blender、AI 镜头预演与 AI 电影动画运行时、3D 镜头场景、任务和结果回填。Blender 阶段见[原生运行时计划](./plans/2026-08-28-director-blender-native-runtime.md)，AI 预演见[实施计划](./plans/2026-10-03-director-ai-previs.md)。电影动画见[接入与验收](./plans/2026-12-22-director-cinema.md)。
 
 ## 主要入口
 
@@ -15,12 +15,14 @@
 | [directorDeskRuntimeService.ts](../src/services/director/directorDeskRuntimeService.ts) / [原生 director](../src-tauri/src/director/) | 轻量运行资源与原生执行边界 |
 | [DirectorPrevisDialog.tsx](../src/components/director/DirectorPrevisDialog.tsx) / [directorPrevisRenderer.ts](../src/services/director/directorPrevisRenderer.ts) | AI 电影空间/简模、人物走位、镜头播放、关键帧调整与截图/MP4 输出 |
 | [directorPrevisService.ts](../src/services/director/directorPrevisService.ts) / [directorPrevisSchema.ts](../src/services/director/directorPrevisSchema.ts) | 文本模型生成、白名单合同、有界输入、不可变场景文件与过期写回保护 |
-| [AINodeDialog.tsx](../src/components/nodes/AINodeDialog.tsx) / [generationService.ts](../src/services/generationService.ts) / [promptResolver.ts](../src/services/ai/promptResolver.ts) | 节点输入直接生成预演、显式图片/完整分镜表引用与共用文本协议 |
+| [DirectorCinemaDialog.tsx](../src/components/director/DirectorCinemaDialog.tsx) / [cinema](../src/services/director/cinema/) | 电影镜头、选区改型、Three.js 播放、程序音轨与有声 MP4 |
+| [directorShotService.ts](../src/services/director/directorShotService.ts) | 预演与电影共用的工程读写、素材解析、异步结果校验和输出回填 |
+| [AINodeDialog.tsx](../src/components/nodes/AINodeDialog.tsx) / [generationService.ts](../src/services/generationService.ts) / [promptResolver.ts](../src/services/ai/promptResolver.ts) | 节点输入直接生成预演或电影镜头、显式图片/完整分镜表引用与共用文本协议 |
 | [directorTools.ts](../src/services/chat/tools/directorTools.ts) | MCP 导演台工具、Three.js 预演合同发现及场景读写 |
 
 ## 关键边界
 
-- 三种运行时共用导演节点的选择、历史、持久化与下游媒体语义；各自维护场景，不能互相冒充。旧节点仍默认轻量网页。轻量导演台与 Blender 始终隐藏节点浮动对话框，切换到这两种运行时时立即关闭；只有 AI 镜头预演显示该输入框。
+- 四种运行时共用导演节点的选择、历史、持久化与下游媒体语义，各自维护场景。旧节点仍默认轻量网页。AI 镜头预演和 AI 电影动画分别保留自己的提示词、模型与工程。切换到轻量导演台或 Blender 时关闭浮动输入框。
 - `ai-threejs` 为主窗口的「AI 镜头预演」弹窗，复用已配置文本模型。模型只能生成有界 JSON，不能提供 JS、网页、URL、脚本或原生命令。Y-up 米制简模与 position/target/焦距/横滚关键帧支持 1–60 秒预演、人物走位、分段缓动和三种画幅；不声明物理模拟或自动避障。
 - 预演阴影按物体全程运动与地面投影范围固定拟合，不随摄影机移动；旋转物体用包围球覆盖中间姿态。贴图最多 2048 并按显卡上限回退，采用有界法线偏移减少自阴影条纹；静态场景复用阴影贴图，辅助标记不投影。预览、截图和视频共用此设置。
 - AI 预演可由节点浮动输入框直接生成，也可在弹窗内通过同一 MentionEditor 输入 `@` 或点击连线素材引用。在「连线后自动 @ 素材」开启时，接入当前为 AI 镜头预演的节点会把新连线引用写入提示词，保留原描述并按节点去重。生成时解析提示词中的引用。整表逐行包含镜号、景别、运镜、内容、台词、时长、音效/音乐、转场、备注与绑定画面。图片走既有受限 Base64 文本/VLM 协议，需支持视觉输入的模型，最多 6 张、单张 8 MiB、合计 24 MiB。节点生成使用所选或项目默认文本模型，成功保存为预演引用，不生成普通文本输出。
@@ -39,6 +41,21 @@
 - Renderer 只提交固定 operation 和已验证场景引用，不提交任意可执行文件、脚本、argv、环境变量或输出路径。
 - Blender 进程退出不等于结果成功；先验证文件集合、摘要和 Result Manifest，再检查项目、节点实例、Scene revision 与派生结果守卫后回填。
 - 真实 Blender 预览、保存返回、故障注入和界面验收分别记录；历史“预览已接通”不能替代阶段完成标准。
+
+## AI 电影动画
+
+1. 在桌面主窗口按 7 创建导演节点，选择「AI 电影动画」。选项目文本模型，输入“12 秒，贴着海面穿出峡湾，跟随飞行器揭开雾中巨环”，提交后会保存并打开镜头。可用 `@` 引用连线素材，视频一次限一个。实际调用使用项目的模型和服务商配置。
+2. 也可以双击节点先试「潮汐之门」或「雪原列车」。本地示例和「试用本地改型」无需模型。浏览器可试用编辑。桌面版可保存、生成和回填。初始示例需要点「保存工程」，在编辑器内生成的新镜头需要预览后「采用」。
+3. 拖时间轴或用左右键逐帧查看，空格播放。单击画面选整个对象，再点选部件。被遮挡的部件可从「场景对象」选取。选中机翼后输入“改成双层掠翼，前缘镶金，翼尖加灯”，按回车。对比原版和候选，采用或放弃，采用后可以撤销和重做。选区放不下输入框时，编辑器会把它移到画面上方或下方。
+4. 「同步当前帧」保存 1920×1080 PNG。「导出影片」使用同一套网格逐帧生成 1920×1080、24 fps 的 H.264 MP4，附 48 kHz 立体声。画面不带选框、提示框和编辑器。2.39 画幅在 16:9 片框中保留上下黑边。预览静音仅影响试听。成片写入项目并添加视频源节点。导出可以取消。
+
+### 工程与运行边界
+
+- `ai-cinema` 的镜头为 5–15 秒的单镜头。项目文本模型只返回有界的 JSON 描述。应用内编译器把飞行器、列车或自定义部件、摄影机与运动轨迹组装为可编辑的工程。环境支持峡湾、海面、雪原和太空。材质、灯光、天空、粒子和声音使用本地程序生成。当前没有人物骨骼、任意脚本、外部资产下载或自动避障。
+- 每个镜头有 1–8 个对象，合计最多 224 个构件、96 种轮廓和 512 个实例。部件修改限定到对象和部件 ID，保留安装原点。整机重设计可替换部件结构。两种操作都保留运镜、轨迹、其他对象和环境。编辑器对比只作用于预览，点「采用」才写入工程。
+- 可选的 Sculta 通过既有 `director_sculta` 命令验证本机版本与摘要，仅处理数值轮廓的拉伸、旋转和放样。Three.js 负责基础几何、渲染及拾取。缺失、不兼容或构建失败时显示回退说明。出片复用已预览的网格。需 WebGL 2 和 H.264 编码能力。AAC 不可用时采用 PCM 音轨，部分播放器对 MP4 内 PCM 支持有限。
+- 工程为 `director/cinema/<SHA-256>.json`，上限 512 KiB。节点以 `directorCinemaScene` 保存相对引用、字节数和摘要。项目导入、合并、复制、历史与重开沿用该引用。不写入 Blender 的 Scene、Manifest 或预演工程。切换到 Blender 不会将电影工程转成 Cycles 场景。
+- 文本生成、局部改型、截图和视频写回校验项目、节点实例、当前运行时、工程版本与画布派生守卫。生成另核对文本模型与引用输入。取消、越界、过期结果均不覆盖原工程。仅主窗口提供电影入口。MCP 继续沿用原三种运行时及既有预演工具。
 
 ## Blender 中的 AI 搭景
 

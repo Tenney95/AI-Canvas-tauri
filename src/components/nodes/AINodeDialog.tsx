@@ -34,6 +34,7 @@ import {
 } from '../../services/canvasViewportService';
 import {
   getImageNodeDimensionsForAspectRatio,
+  parseProjectModelRef,
   resolveProjectGenerationPrompt,
 } from '../../services/projectSettingsService';
 import { resolveAudioParameterCapability, resolveImageParameterCapability } from '../../services/ai/mediaModelCapabilities';
@@ -93,19 +94,28 @@ function AINodeDialog() {
   const node = useAppStore((s) => (s.activeNodeId ? s.nodes.find((n) => n.id === s.activeNodeId) : undefined));
   const performanceMode = useAppStore((s) => s.config.performanceMode === true);
   const nodeData = node?.data;
+  const isCinema = nodeData?.type === 'ai-director' && nodeData.directorRuntimeKind === 'ai-cinema';
+  const projectText = useAppStore((s) => isCinema
+    ? s.projects.find((p) => p.id === s.currentProjectId)?.settings?.defaultModels?.text : undefined);
   const metasoResolution = useAppStore((s) => nodeData?.provider === 'general' && !nodeData.workflowId
     ? resolveMetasoNodeVideoResolution(nodeData.model, s.config, nodeData.seedanceResolution) : undefined);
   const data = useMemo(() => {
     const resolved = resolveGenerationNodeData(nodeData);
+    if (isCinema && resolved) {
+      const model = resolved.directorCinemaModel ?? projectText;
+      return { ...resolved, prompt: resolved.directorCinemaPrompt ?? '', model, workflowId: undefined,
+        provider: resolved.directorCinemaProvider || parseProjectModelRef(model)?.provider };
+    }
     return resolved?.type === 'ai-video' && metasoResolution && resolved.seedanceResolution !== metasoResolution
       ? { ...resolved, seedanceResolution: metasoResolution } : resolved;
-  }, [nodeData, metasoResolution]);
+  }, [nodeData, metasoResolution, isCinema, projectText]);
   const cloudOutputs = data?.workflowApiOutputs ?? data?.runninghubOutputs;
   const cloudVideoPreview = useResourceVideoPreview(JSON.stringify([currentProjectId, activeNodeId]),
     (cloudOutputs ?? []).flatMap((output, index) => output.kind === 'video' ? [`${output.url}:${index}`] : []));
   const nodeType = data?.type;
   const isPrevis = nodeType === 'ai-director' && data?.directorRuntimeKind === 'ai-threejs';
-  const directorDialogBlocked = (node?.type === 'ai-director' || nodeType === 'ai-director') && !isPrevis;
+  const directorInput = isPrevis || isCinema;
+  const directorDialogBlocked = (node?.type === 'ai-director' || nodeType === 'ai-director') && !directorInput;
 
   const panelRef = useRef<HTMLDivElement>(null);
   const insidePointerDownRef = useRef<PointerEvent | null>(null);
@@ -113,7 +123,7 @@ function AINodeDialog() {
   const [isExpanded, setIsExpanded] = useState(false);
   const [billingOpen, setBillingOpen] = useState(false);
   const [polishTarget, setPolishTarget] = useState<{ nodeId: string; projectId: string | null } | null>(null);
-  const polishOpen = isExpanded && polishTarget?.nodeId === activeNodeId && polishTarget?.projectId === currentProjectId;
+  const polishOpen = !isCinema && isExpanded && polishTarget?.nodeId === activeNodeId && polishTarget?.projectId === currentProjectId;
   const polishNodeType = node?.data.type;
   const polishScope = currentProjectId && polishNodeType ? JSON.stringify([currentProjectId, polishNodeType]) : null;
   const [savedPolish, setSavedPolish] = useState<{ scope: string; preferences: PromptPolishPreferences } | null>(null);
@@ -379,6 +389,13 @@ function AINodeDialog() {
       if (state.currentProjectId !== currentProjectId || state.activeNodeId !== activeNodeId) return;
       const current = state.nodes.find((item) => item.id === activeNodeId)?.data;
       if (!current) return;
+      if (current.type === 'ai-director' && (current.directorRuntimeKind === 'ai-cinema') !== isCinema) return;
+      if (isCinema) {
+        const next = previousValue === undefined ? value
+          : mergeAppendedNodeMentions(previousValue, value, current.directorCinemaPrompt ?? '');
+        updateContinuousNodeData({ directorCinemaPrompt: next });
+        return;
+      }
       const nextValue = previousValue === undefined ? value
         : mergeAppendedNodeMentions(previousValue, value, current.prompt ?? '');
       const workflow = state.workflows.find((item) => item.id === current.workflowId);
@@ -415,7 +432,7 @@ function AINodeDialog() {
       // 提示词及其芯片赋值实时保存，撤销由编辑器的临时历史负责。
       updateNodeDataTransient(activeNodeId!, { prompt: nextValue, workflowInputs: Object.keys(workflowInputs).length > 0 ? workflowInputs : undefined });
     },
-    [activeNodeId, currentProjectId, updateNodeDataTransient]
+    [activeNodeId, currentProjectId, isCinema, updateContinuousNodeData, updateNodeDataTransient]
   );
 
   // 调用选中模型生成（文本 or 图片）
@@ -494,7 +511,11 @@ function AINodeDialog() {
         if (latest.currentProjectId !== originalProjectId || latest.activeNodeId !== latestNode!.id
           || latest.nodes.find((item) => item.id === latestNode!.id)?.data !== originalData) return;
       }
-      await executeGeneration(latestNode!.id, overridePrompt);
+      if (latestData.type === 'ai-director' && latestData.directorRuntimeKind === 'ai-cinema') {
+        await executeGeneration(latestNode!.id, overridePrompt, undefined, undefined, undefined, { directorCinema: 'node-dialog' });
+      } else {
+        await executeGeneration(latestNode!.id, overridePrompt);
+      }
       return;
     }
     const rawPrompt = overridePrompt ?? (latestData.prompt as string) ?? '';
@@ -655,6 +676,11 @@ function AINodeDialog() {
     const nodeId = activeNodeId;
     if (cancelImageBatchGeneration(nodeId) || imageBatchGenerating) return;
     const node = store.nodes.find((item) => item.id === nodeId);
+    if (node?.data.directorRuntimeKind === 'ai-cinema') {
+      const { cancelCinemaGeneration } = await import('../../services/director/cinema/generation');
+      if (useAppStore.getState().currentProjectId === currentProjectId) cancelCinemaGeneration(nodeId);
+      return;
+    }
     if (node?.data.directorRuntimeKind === 'ai-threejs') {
       const { cancelDirectorPrevisGeneration } = await import('../../services/director/directorPrevisService');
       cancelDirectorPrevisGeneration(nodeId);
@@ -757,6 +783,10 @@ function AINodeDialog() {
       const state = useAppStore.getState();
       const current = state.nodes.find((item) => item.id === activeNodeId)?.data;
       if (!activeNodeId || !current) return;
+      if (current.type === 'ai-director' && current.directorRuntimeKind === 'ai-cinema') {
+        updateNodeData(activeNodeId, { directorCinemaModel: model.value, directorCinemaProvider: model.provider });
+        return;
+      }
       const modelChanged = current.model !== model.value || current.provider !== model.provider || !!current.workflowId;
       const baseImageCapability = nodeType === 'ai-image' && modelChanged
         ? resolveImageParameterCapability(model.value, model.provider, state.config) : undefined;
@@ -850,6 +880,10 @@ function AINodeDialog() {
 
   const onClearModel = useCallback(() => {
     if (!activeNodeId) return;
+    if (isCinema) {
+      updateNodeData(activeNodeId, { directorCinemaModel: '', directorCinemaProvider: undefined });
+      return;
+    }
     updateNodeData(activeNodeId, {
       model: '',
       provider: undefined,
@@ -866,7 +900,7 @@ function AINodeDialog() {
         imageOutputFormat: undefined, imageFrameCount: undefined, imageFrameDurationMs: undefined, imageTransparent: undefined } : {}),
       ...(nodeType === 'ai-director' ? { directorPrevisModel: '', directorPrevisProvider: undefined } : {}),
     });
-  }, [activeNodeId, nodeType, updateNodeData]);
+  }, [activeNodeId, isCinema, nodeType, updateNodeData]);
 
   const {
     onChangeImageSize, onChangeImageQuality, onChangeImageBackground, onChangeImageOutputParameters,
@@ -913,7 +947,7 @@ function AINodeDialog() {
     }
     // 兜底：编辑器未就绪或非节点引用 → 追加到末尾（读 store 实时 prompt，避免覆盖刚输入内容）
     const liveData = useAppStore.getState().nodes.find((n) => n.id === activeNodeId)?.data;
-    const currentPrompt = ((liveData?.prompt ?? data.prompt) as string) || '';
+    const currentPrompt = (isCinema ? liveData?.directorCinemaPrompt : liveData?.prompt) ?? data.prompt ?? '';
     const newPrompt = currentPrompt ? `${currentPrompt} ${mentionStr}` : mentionStr;
     onPromptChange(newPrompt);
   };
@@ -1053,24 +1087,25 @@ function AINodeDialog() {
             </div>
           )}
           <PromptPanel
-            onPolish={isExpanded ? () => {
+            onPolish={!isCinema && isExpanded ? () => {
               finishContinuousEdit();
               if (polishOpen) closePolish();
               else setPolishTarget({ nodeId: activeNodeId, projectId: currentProjectId });
             } : undefined}
             polishOpen={polishOpen}
-            quickPolishAction={currentProjectId && polishPreferences && !polishOpen && (
+            quickPolishAction={!isCinema && currentProjectId && polishPreferences && !polishOpen && (
               <Suspense fallback={null} key={JSON.stringify([polishScope, activeNodeId])}>
                 <QuickPromptPolish projectId={currentProjectId} nodeId={activeNodeId} preferences={polishPreferences}
                   hasPrompt={Boolean(node?.data.prompt?.trim())} onStart={finishContinuousEdit} />
               </Suspense>
             )}
             editorRef={editorApiRef}
-            nodeType={isPrevis ? 'ai-text' : nodeType}
+            nodeType={directorInput ? 'ai-text' : nodeType}
             sourceNodeType={nodeType}
             nodeId={activeNodeId}
             prompt={data.prompt ?? (isPrevis ? data.directorPrevisPrompt : undefined) ?? ''}
-            placeholder={isPrevis ? t('按 @ 引用连线图片或完整分镜表，描述空间、人物走位和运镜；') : t('按 @ 引用素材；连线素材需 @ 后才会传给模型，仅连线不生效；\n描述想要生成的内容；\n/ 呼出指令；')}
+            placeholder={isCinema ? t('描述主体、场景和运镜，可按 @ 引用素材。生成 5–15 秒的电影动画。')
+              : isPrevis ? t('按 @ 引用连线图片或完整分镜表，描述空间、人物走位和运镜；') : t('按 @ 引用素材；连线素材需 @ 后才会传给模型，仅连线不生效；\n描述想要生成的内容；\n/ 呼出指令；')}
             selectedModel={data.model ?? (isPrevis ? data.directorPrevisModel : undefined)}
             selectedProvider={data.provider || (isPrevis ? data.directorPrevisProvider : undefined)}
             selectedWorkflowId={data.workflowId}
@@ -1079,15 +1114,15 @@ function AINodeDialog() {
             onAnimationActionChange={onAnimationActionChange}
             animationFrames={data.animationFrames ?? 8}
             onAnimationFramesChange={onAnimationFramesChange}
-            canGenerate={(nodeType !== 'ai-director' || isPrevis) && data.status !== 'loading' && !imageBatchGenerating && !recoverableComfyTask && !cloudTask && !workflowApiTask}
+            canGenerate={(nodeType !== 'ai-director' || directorInput) && data.status !== 'loading' && !imageBatchGenerating && !recoverableComfyTask && !cloudTask && !workflowApiTask}
             isGenerating={data.status === 'loading' || imageBatchGenerating}
-            onCancelGeneration={imageBatchGenerating || isPrevis || ['comfyui', 'runninghubwf', 'runninghub', 'workflow-api'].includes(data.provider ?? '') ? () => { void onCancelGeneration(); } : undefined}
+            onCancelGeneration={imageBatchGenerating || directorInput || ['comfyui', 'runninghubwf', 'runninghub', 'workflow-api'].includes(data.provider ?? '') ? () => { void onCancelGeneration(); } : undefined}
             onChange={onPromptChange}
             onContinuousEditEnd={finishContinuousEdit}
             onSubmit={onSubmit}
             onModelSelect={onModelSelect}
             onClearModel={onClearModel}
-            onWorkflowSelect={onWorkflowSelect}
+            onWorkflowSelect={isCinema ? undefined : onWorkflowSelect}
             runninghubModelParameters={data.runninghubModelParameters}
             onRunninghubModelParametersChange={(runninghubModelParameters) => updateNodeData(activeNodeId, { runninghubModelParameters })}
             workflowInputs={data.workflowInputs}
@@ -1142,7 +1177,7 @@ function AINodeDialog() {
             onChangeMusicBpm={onChangeMusicBpm}
             onChangeMusicDuration={onChangeMusicDuration}
             onChangeAutoGenerateLyrics={onChangeAutoGenerateLyrics}
-            workflows={workflows}
+            workflows={isCinema ? undefined : workflows}
             selectedStyle={data.style as string | undefined}
             onStyleChange={onStyleChange}
           />

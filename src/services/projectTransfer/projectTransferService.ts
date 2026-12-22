@@ -133,6 +133,7 @@ interface AssetReferenceLike {
   outpaintInput?: AssetReferenceLike;
   directorScene?: AssetReferenceLike;
   directorPrevisScene?: AssetReferenceLike;
+  directorCinemaScene?: AssetReferenceLike;
   directorResultManifest?: AssetReferenceLike;
 }
 
@@ -193,6 +194,7 @@ function collectAssetReferences(record: ProjectSaveData): AssetReferenceLike[] {
     }
     if (isRecord(value.directorScene)) references.push(value.directorScene);
     if (isRecord(value.directorPrevisScene)) references.push(value.directorPrevisScene);
+    if (isRecord(value.directorCinemaScene)) references.push(value.directorCinemaScene);
     if (isRecord(value.directorResultManifest)) references.push(value.directorResultManifest);
   };
 

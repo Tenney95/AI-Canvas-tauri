@@ -453,7 +453,9 @@ export function setDirectorNodeRuntime(nodeId: string, runtimeKind: unknown, own
   requireProject(owner, baseRevision);
   const node = requireNode(nodeId, owner);
   const runtime = resolveDirectorRuntime(runtimeKind);
-  if (!runtime.supported || !['blender', 'lightweight-web', 'ai-threejs'].includes(String(runtimeKind))) {
+  // The cinema editor belongs to the main window. Keep the existing MCP contract closed.
+  if (!runtime.supported || (runtimeKind !== 'blender' && runtimeKind !== 'lightweight-web'
+    && runtimeKind !== 'ai-threejs' && !(runtimeKind === 'ai-cinema' && owner.source === 'ui'))) {
     throw new DirectorOperationError('DIRECTOR_INVALID_INPUT');
   }
   if (getActiveDirectorNodeOperation(nodeId)) throw new DirectorOperationError('DIRECTOR_BUSY');

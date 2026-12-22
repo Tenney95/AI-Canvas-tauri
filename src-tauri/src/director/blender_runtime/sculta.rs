@@ -1,4 +1,7 @@
-//! Fixed Sculta 0.4.7 white-model pipeline. No model-supplied code or paths cross this boundary.
+//! Fixed Sculta 0.4.7 pipelines. No model-supplied code or paths cross this boundary.
+#[path = "sculta_cinema.rs"]
+mod cinema;
+
 use super::{prepare_blender_private_runtime, runner};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
@@ -32,6 +35,10 @@ const PREVIEW_LIFETIME: Duration = Duration::from_secs(30 * 60);
 )]
 pub(crate) enum Request {
     Check {},
+    CinemaGeometry {
+        request_id: String,
+        shapes: Vec<cinema::Profile>,
+    },
     Generate {
         request_id: String,
         project_id: String,
@@ -212,7 +219,25 @@ fn word(data: &[u8], pos: usize) -> Option<usize> {
     Some(u32::from_le_bytes(data.get(pos..pos.checked_add(4)?)?.try_into().ok()?) as usize)
 }
 
-fn valid_glb(data: &[u8], scene: &Scene) -> Option<()> {
+trait GeometrySet {
+    fn program(&self) -> Result<String, &'static str>;
+    fn expected_names(&self) -> HashSet<String>;
+}
+
+impl GeometrySet for Scene {
+    fn program(&self) -> Result<String, &'static str> {
+        compile(self)
+    }
+
+    fn expected_names(&self) -> HashSet<String> {
+        self.parts
+            .iter()
+            .map(|p| format!("prop_{}", p.name))
+            .collect()
+    }
+}
+
+fn valid_glb(data: &[u8], scene: &impl GeometrySet) -> Option<()> {
     if !data.starts_with(b"glTF\x02\0\0\0")
         || word(data, 8)? != data.len()
         || data.get(16..20)? != b"JSON"
@@ -246,11 +271,7 @@ fn valid_glb(data: &[u8], scene: &Scene) -> Option<()> {
     }
     let nodes = doc["nodes"].as_array()?;
     let meshes = doc["meshes"].as_array()?;
-    let mut names: HashSet<_> = scene
-        .parts
-        .iter()
-        .map(|p| format!("prop_{}", p.name))
-        .collect();
+    let mut names = scene.expected_names();
     for node in nodes {
         if !names.remove(node["name"].as_str()?) || node["mesh"].as_u64()? >= meshes.len() as u64 {
             return None;
@@ -262,10 +283,10 @@ fn valid_glb(data: &[u8], scene: &Scene) -> Option<()> {
 fn render(
     root: &Path,
     cli: &Installation,
-    scene: &Scene,
+    scene: &impl GeometrySet,
     cancel: &AtomicBool,
 ) -> Result<(Vec<u8>, String), &'static str> {
-    let script = compile(scene)?;
+    let script = scene.program()?;
     let executable = cli.read_cli()?;
     if cancel.load(Ordering::Acquire) {
         return Err(CANCELLED);
@@ -369,21 +390,23 @@ pub(super) fn take_preview(id: &str, project: &str, instance: &str) -> Result<Ve
 async fn generate(
     app: tauri::AppHandle,
     request: String,
-    project: String,
-    instance: String,
-    scene: Scene,
+    blender_binding: Option<(String, String)>,
+    scene: impl GeometrySet + Send + 'static,
 ) -> Result<Value, &'static str> {
+    let valid_id = |id: &str| {
+        !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-' | b':'))
+    };
     if request.len() != 32
         || !request
             .bytes()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        || ![&project, &instance].iter().all(|id| {
-            !id.is_empty()
-                && id.len() <= 128
-                && id
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-' | b':'))
-        })
+        || blender_binding
+            .as_ref()
+            .is_some_and(|(project, instance)| !valid_id(project) || !valid_id(instance))
     {
         return Err(INVALID);
     }
@@ -406,6 +429,11 @@ async fn generate(
         return Err(CANCELLED);
     }
     let (glb, png) = result?;
+    // Cinema builds local meshes on demand. Never issue a Blender preview id for them.
+    let Some((project, instance)) = blender_binding else {
+        drop(sessions);
+        return Ok(json!({ "glbBase64": STANDARD.encode(glb) }));
+    };
     let id = format!(
         "{:x}",
         Sha256::digest(crate::secure_random::random_bytes::<32>().map_err(|_| FAILED)?)
@@ -445,12 +473,15 @@ pub(crate) async fn director_sculta(webview: Webview, request: Request) -> Resul
         Request::Check {} => tauri::async_runtime::spawn_blocking(check)
             .await
             .map_err(|_| FAILED.into()),
+        Request::CinemaGeometry { request_id, shapes } => generate(app, request_id, None, shapes)
+            .await
+            .map_err(String::from),
         Request::Generate {
             request_id,
             project_id,
             instance_id,
             scene,
-        } => generate(app, request_id, project_id, instance_id, scene)
+        } => generate(app, request_id, Some((project_id, instance_id)), scene)
             .await
             .map_err(String::from),
     }
@@ -459,6 +490,17 @@ pub(crate) async fn director_sculta(webview: Webview, request: Request) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cinema_profiles_are_a_distinct_numeric_request_without_paths() {
+        let mut input = json!({
+            "action": "cinemaGeometry", "requestId":"ab".repeat(16),
+            "shapes":[{"kind":"extrude","profile":[[0,0],[1,0],[1,1]],"height":0.2}]
+        });
+        assert!(serde_json::from_value::<Request>(input.clone()).is_ok());
+        input["shapes"][0]["path"] = json!("outside.glb");
+        assert!(serde_json::from_value::<Request>(input).is_err());
+    }
 
     fn sample() -> Value {
         json!({"parts":[

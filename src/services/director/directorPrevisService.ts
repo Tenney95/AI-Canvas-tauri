@@ -2,89 +2,29 @@
  * directorPrevisService — 编排 AI 镜头预演的生成、加载与打开请求。
  */
 import type { DirectorPrevisReference, DirectorPrevisScene } from '../../types/directorPrevis';
-import type { BaseNodeData } from '../../types';
-import type { MediaReference } from '../../types/aiTypes';
-import { generateId, useAppStore } from '../../store/useAppStore';
-import { derivedNodePlacement } from '../../store/store.utils';
-import { generateText } from '../ai/generateText';
+import { useAppStore } from '../../store/useAppStore';
 import { TextVideoInputError } from '../ai/textVideoInput';
 import { createDefaultPrevisScene, normalizeDirectorPrevisScene, parseDirectorPrevisJson, PREVIS_MAX_BYTES } from './directorPrevisSchema';
-import { assertProjectFileReference, readVerifiedProjectFile, sha256Hex, writeImmutableProjectFile } from '../fs/projectFiles';
-import { buildNodeFileName, getAssetUrlFromPath, isTauriEnv, saveDataUrlToProjectData } from '../fileService';
-import { registerCanvasDerivation, isCanvasDerivationFresh, completeCanvasDerivation } from '../canvasDerivationGuard';
+import { captureShotInputs, previsHost, saveShotOutput, shotFiles, withDirectorShot } from './directorShotService';
 
-// The main-window node owns its modal. No scene, credentials or runtime controller is persisted here.
-const openListeners = new Map<string, () => void>();
+const files = shotFiles('ai-threejs', PREVIS_MAX_BYTES);
+export const subscribeDirectorPrevisOpen = previsHost.subscribe;
+export const openDirectorPrevis = previsHost.open;
+export const normalizePrevisReference = files.reference;
+
 const generations = new Map<string, AbortController>();
 export function cancelDirectorPrevisGeneration(nodeId: string): void {
   generations.get(nodeId)?.abort();
 }
-export function subscribeDirectorPrevisOpen(instanceId: string, open: () => void): () => void {
-  openListeners.set(instanceId, open);
-  return () => { if (openListeners.get(instanceId) === open) openListeners.delete(instanceId); };
-}
-export function openDirectorPrevis(instanceId: string): void {
-  const open = openListeners.get(instanceId);
-  if (!open) throw new Error('请从主窗口的导演节点打开 AI 镜头预演');
-  open();
-}
 
 function abort(): never { throw new DOMException('预演操作已取消或场景发生变化', 'AbortError'); }
 
-export function normalizePrevisReference(value: unknown): DirectorPrevisReference {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('预演场景引用无效');
-  const raw = value as Record<string, unknown>;
-  if (raw.kind !== 'project-file' || Object.keys(raw).some((key) => !['kind', 'relativePath', 'sha256', 'bytes'].includes(key))) {
-    throw new Error('预演场景引用无效');
-  }
-  const ref = assertProjectFileReference({ relativePath: raw.relativePath, sha256: raw.sha256, bytes: raw.bytes }, PREVIS_MAX_BYTES);
-  if (ref.relativePath !== `director/previs/${ref.sha256}.json`) throw new Error('预演场景引用与摘要不匹配');
-  return { kind: 'project-file', ...ref };
-}
-
 export async function loadDirectorPrevisScene(projectId: string, value: unknown): Promise<DirectorPrevisScene> {
-  const { kind: _kind, ...reference } = normalizePrevisReference(value);
-  const bytes = await readVerifiedProjectFile({ projectId, reference, maxBytes: PREVIS_MAX_BYTES });
-  return parseDirectorPrevisJson(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  return parseDirectorPrevisJson(await files.read(projectId, value));
 }
 
 async function writeScene(projectId: string, scene: DirectorPrevisScene): Promise<DirectorPrevisReference> {
-  const bytes = new TextEncoder().encode(JSON.stringify(normalizeDirectorPrevisScene(scene)));
-  if (bytes.byteLength > PREVIS_MAX_BYTES) throw new Error('预演场景超过大小上限');
-  const sha256 = await sha256Hex(bytes);
-  const reference = { relativePath: `director/previs/${sha256}.json`, sha256, bytes: bytes.byteLength };
-  await writeImmutableProjectFile({ projectId, reference, data: bytes, maxBytes: PREVIS_MAX_BYTES });
-  return { kind: 'project-file', ...reference };
-}
-
-async function withPrevisGuard<T>(nodeId: string, signal: AbortSignal | undefined, operation: (
-  context: { projectId: string; data: BaseNodeData; signal: AbortSignal; assertFresh: () => void },
-) => Promise<T>): Promise<T> {
-  signal?.throwIfAborted();
-  const state = useAppStore.getState();
-  const node = state.nodes.find((item) => item.id === nodeId && item.type === 'ai-director');
-  if (!node || node.data.directorRuntimeKind !== 'ai-threejs') abort();
-  const controller = new AbortController();
-  const guard = registerCanvasDerivation(state, nodeId, { onCancel: () => controller.abort() });
-  if (!guard) abort();
-  const cancel = () => controller.abort();
-  signal?.addEventListener('abort', cancel, { once: true });
-  const assertFresh = () => {
-    controller.signal.throwIfAborted();
-    const live = useAppStore.getState();
-    const current = live.nodes.find((item) => item.id === nodeId && item.type === 'ai-director');
-    if (!isCanvasDerivationFresh(guard, live) || !current
-      || current.data.directorRuntimeKind !== 'ai-threejs'
-      || current.data.directorInstanceId !== node.data.directorInstanceId
-      || JSON.stringify(current.data.directorPrevisScene) !== JSON.stringify(node.data.directorPrevisScene)) abort();
-  };
-  try {
-    assertFresh();
-    return await operation({ projectId: guard.projectId, data: node.data, signal: controller.signal, assertFresh });
-  } finally {
-    signal?.removeEventListener('abort', cancel);
-    completeCanvasDerivation(guard);
-  }
+  return files.write(projectId, normalizeDirectorPrevisScene(scene));
 }
 
 export function buildPrevisGenerationPrompt(description: string, previous?: DirectorPrevisScene, hasVideo = false): string {
@@ -127,79 +67,23 @@ export async function generateDirectorPrevis(options: {
   const initial = useAppStore.getState();
   const original = initial.nodes.find((node) => node.id === options.nodeId && node.type === 'ai-director');
   if (!original || original.data.directorRuntimeKind !== 'ai-threejs') abort();
-  // Capture only explicitly referenced nodes and the images bound by referenced shot rows.
-  const mentionedIds = Array.from(options.description.matchAll(/@\{([^:}]+):[^}]*\}/g), (match) => match[1]);
-  const sourceIds = new Set(mentionedIds.map((id) => id.split('/cell/')[0]));
-  const videos = initial.nodes.filter((node) => mentionedIds.includes(node.id)
-    && (node.type === 'source-video' || node.type === 'ai-video'));
-  if (videos.length > 1) throw new TextVideoInputError('每次镜头预演只支持引用一个视频节点');
-  const video = videos[0];
-  const videoPath = typeof video?.data.filePath === 'string' ? video.data.filePath.trim() : undefined;
-  const videoUrl = (typeof video?.data.videoUrl === 'string' ? video.data.videoUrl.trim() : '') || videoPath;
-  if (video && !videoUrl) throw new TextVideoInputError('引用的视频节点没有可播放的视频');
-  const videoReference: MediaReference | undefined = video && videoUrl ? {
-    kind: 'video', url: videoUrl, filePath: videoPath, sourceUrl: video.data.sourceUrl,
-    sourceNodeId: video.id, origin: 'prompt', role: 'reference',
-  } : undefined;
-  for (const id of [...sourceIds]) {
-    const source = initial.nodes.find((node) => node.id === id);
-    for (const row of source?.data.shotlistRows ?? []) if (row.frame) sourceIds.add(row.frame.nodeId);
-  }
-  const usesOwnOutput = sourceIds.delete(options.nodeId);
-  const sources = [...sourceIds].map((id) => ({ id, data: initial.nodes.find((node) => node.id === id)?.data }));
-  const usesDrama = options.description.includes('@drama{');
+  const inputs = captureShotInputs('ai-threejs', options);
   const controller = new AbortController();
   const cancel = () => controller.abort();
   options.signal?.addEventListener('abort', cancel, { once: true });
   generations.set(options.nodeId, controller);
   initial.updateNodeDataTransient(options.nodeId, { status: 'loading', error: undefined });
   try {
-    return await withPrevisGuard(options.nodeId, controller.signal, async ({ projectId, data, signal, assertFresh }) => {
-      const checkInputs = () => {
-        assertFresh();
-        const live = useAppStore.getState();
-        const current = live.nodes.find((node) => node.id === options.nodeId)!.data;
-        for (const key of ['prompt', 'model', 'provider', 'directorPrevisPrompt', 'directorPrevisModel', 'directorPrevisProvider'] as const) {
-          if (current[key] !== data[key]) abort();
-        }
-        if (usesOwnOutput) {
-          for (const key of ['imageUrl', 'thumbnailUrl', 'sourceUrl', 'filePath', 'videoUrl'] as const) {
-            if (current[key] !== data[key]) abort();
-          }
-        }
-        if (sources.some((source) => live.nodes.find((node) => node.id === source.id)?.data !== source.data)
-          || (usesDrama && live.dramaAssets !== initial.dramaAssets)) abort();
-      };
+    return await withDirectorShot('ai-threejs', options.nodeId, controller.signal, async (context) => {
+      const { projectId, data, assertFresh } = context;
       const previous = options.previous ?? (data.directorPrevisScene
         ? await loadDirectorPrevisScene(projectId, data.directorPrevisScene) : undefined);
-      checkInputs();
-      const description = videoReference ? options.description.replace(/@\{([^:}]+):[^}]*\}/g,
-        (mention: string, id: string) => id === videoReference.sourceNodeId ? '参考视频1' : mention) : options.description;
-      const prompt = buildPrevisGenerationPrompt(description, previous, !!videoReference);
-      const request = { prompt, model: options.model, provider: options.provider, nodeId: options.nodeId, signal };
-      const reply = videoReference ? await generateText(request, {
-        reference: videoReference,
-        assertCurrent: checkInputs,
-        async prepareFrameFallback(mediaSignal) {
-          const [{ prepareDirectorPrevisVideoFrames }, { prepareDirectorPrevisVideoAudio }] = await Promise.all([
-            import('./directorPrevisVideoFrames'), import('./directorPrevisVideoAudio'),
-          ]);
-          const url = videoReference.filePath && isTauriEnv()
-            ? await getAssetUrlFromPath(videoReference.filePath) : videoReference.url;
-          checkInputs();
-          const frames = await prepareDirectorPrevisVideoFrames(url, mediaSignal).catch((error: unknown) => {
-            mediaSignal.throwIfAborted();
-            throw new TextVideoInputError('无法读取预演视频画面，请重新选择可播放的视频节点', { cause: error });
-          });
-          checkInputs();
-          const audio = await prepareDirectorPrevisVideoAudio(url, frames.duration, mediaSignal);
-          return { imageUrl: frames.imageUrl, context: `${frames.context}\n${audio}` };
-        },
-      }) : await generateText(request);
-      checkInputs();
+      const prompt = buildPrevisGenerationPrompt(inputs.description, previous, inputs.hasVideo);
+      const reply = await inputs.requestText(prompt, context);
       const scene = parseDirectorPrevisJson(reply);
       const reference = await writeScene(projectId, scene);
-      checkInputs();
+      assertFresh();
+      inputs.assertCurrent();
       const state = useAppStore.getState();
       state.updateNodeData(options.nodeId, {
         directorPrevisScene: reference, directorPrevisPrompt: options.description.trim(),
@@ -229,7 +113,7 @@ export async function generateDirectorPrevis(options: {
 
 export async function saveDirectorPrevisScene(nodeId: string, value: DirectorPrevisScene, signal?: AbortSignal): Promise<DirectorPrevisScene> {
   const scene = normalizeDirectorPrevisScene(value);
-  return withPrevisGuard(nodeId, signal, async ({ projectId, assertFresh }) => {
+  return withDirectorShot('ai-threejs', nodeId, signal, async ({ projectId, assertFresh }) => {
     const reference = await writeScene(projectId, scene);
     assertFresh();
     const state = useAppStore.getState();
@@ -243,34 +127,5 @@ export async function saveDirectorPrevisScene(nodeId: string, value: DirectorPre
 export async function saveDirectorPrevisOutput(nodeId: string, kind: 'image' | 'video', render: (
   signal: AbortSignal,
 ) => Promise<string>, signal?: AbortSignal): Promise<void> {
-  await withPrevisGuard(nodeId, signal, async ({ projectId, data, signal: operationSignal, assertFresh }) => {
-    if (!data.directorPrevisScene) throw new Error('请先保存预演场景，再同步输出');
-    const url = await render(operationSignal);
-    assertFresh();
-    if (!url.startsWith(kind === 'image' ? 'data:image/png;base64,' : 'data:video/mp4;base64,')) throw new Error('预演输出格式无效');
-    const fileName = buildNodeFileName(data.label || '镜头预演', kind === 'image' ? 'png' : 'mp4', 'previs');
-    const saved = await saveDataUrlToProjectData(url, projectId, fileName, { throwOnError: true });
-    assertFresh();
-    if (!saved?.assetUrl || !saved.filePath) throw new Error('预演输出未能保存，请检查项目存储');
-    const state = useAppStore.getState();
-    const patch: Partial<BaseNodeData> = kind === 'image' ? {
-      imageUrl: saved.assetUrl, thumbnailUrl: saved.assetUrl, filePath: saved.filePath,
-      directorCaptureUrls: [...(data.directorCaptureUrls || []), saved.assetUrl].slice(-12),
-      directorCaptureFilePaths: [...(data.directorCaptureFilePaths || []), saved.filePath].slice(-12),
-    } : { videoUrl: saved.assetUrl, filePath: saved.filePath };
-    state.updateNodeData(nodeId, { ...patch, status: 'success', directorStatus: 'ready', error: undefined });
-    if (kind === 'video') {
-      const node = state.nodes.find((item) => item.id === nodeId)!;
-      // 导演节点的回填已经记录历史，新增视频共用这一次撤销。
-      state.addNodeTransient({
-        id: `node-${generateId()}`, type: 'ai-video',
-        ...derivedNodePlacement({ ...node, data: { ...node.data, nodeWidth: node.data.nodeWidth || 320 } }),
-        data: {
-          label: `${node.data.label || '镜头预演'} 运镜参考视频`, type: 'ai-video', role: 'source', status: 'success',
-          videoUrl: saved.assetUrl, filePath: saved.filePath, fileName, nodeWidth: 280, nodeHeight: 160,
-        },
-      });
-    }
-    state.incrementRevision();
-  });
+  return saveShotOutput('ai-threejs', nodeId, kind, render, signal);
 }

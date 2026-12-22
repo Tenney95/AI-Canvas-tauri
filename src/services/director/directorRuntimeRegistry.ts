@@ -2,7 +2,7 @@
  * 3D 导演节点的固定运行时路由表。
  *
  * 本模块不提供动态注册入口。lightweight-web 复用现有导演台服务；Blender 使用独立
- * 原生合同；ai-threejs 使用主窗口预演弹窗，不能回退到其他运行时。
+ * 原生合同。预演与电影动画各用自己的主窗口编辑器。
  */
 import type {
   DirectorResultManifestReference,
@@ -137,16 +137,23 @@ const PREVIS_DESCRIPTOR: DirectorRuntimeDescriptor = {
   capabilities: { open: true, exportFrame: true, exportVideo: true },
 };
 
+const CINEMA_DESCRIPTOR: DirectorRuntimeDescriptor = {
+  kind: 'ai-cinema', label: 'AI 电影动画', selectable: true,
+  capabilities: { open: true, exportFrame: true, exportVideo: true },
+};
+
 const DIRECTOR_RUNTIME_DESCRIPTORS = {
   'lightweight-web': LIGHTWEIGHT_WEB_DESCRIPTOR,
   blender: BLENDER_DESCRIPTOR,
   'ai-threejs': PREVIS_DESCRIPTOR,
+  'ai-cinema': CINEMA_DESCRIPTOR,
 } satisfies Record<DirectorRuntimeKind, DirectorRuntimeDescriptor>;
 
 export const DIRECTOR_RUNTIME_OPTIONS: readonly DirectorRuntimeDescriptor[] = [
   LIGHTWEIGHT_WEB_DESCRIPTOR,
   BLENDER_DESCRIPTOR,
   PREVIS_DESCRIPTOR,
+  CINEMA_DESCRIPTOR,
 ];
 
 export function resolveDirectorRuntime(value: unknown): DirectorRuntimeResolution {
@@ -162,7 +169,7 @@ export function resolveDirectorRuntime(value: unknown): DirectorRuntimeResolutio
     };
   }
 
-  if (value === 'lightweight-web' || value === 'blender' || value === 'ai-threejs') {
+  if (value === 'lightweight-web' || value === 'blender' || value === 'ai-threejs' || value === 'ai-cinema') {
     return {
       supported: true,
       kind: value,
@@ -188,7 +195,7 @@ export async function getDirectorRuntimeAvailability(
     const { getDirectorBlenderAvailability } = await import('./directorBlenderRuntimeService');
     return getDirectorBlenderAvailability();
   }
-  if (resolution.kind === 'ai-threejs') return { state: 'ready' };
+  if (resolution.kind === 'ai-threejs' || resolution.kind === 'ai-cinema') return { state: 'ready' };
 
   const runtimeService = await import('./directorDeskRuntimeService');
   if (!runtimeService.isDirectorDeskRuntimeAvailable()) {
@@ -227,6 +234,11 @@ export async function openDirectorRuntime(
     const { openDirectorDeskWindow } = await import('./directorDeskWindowService');
     await openDirectorDeskWindow({ instanceId: request.instanceId, theme: request.theme,
       ...(request.expectedContext === undefined ? {} : { expectedContext: request.expectedContext }) });
+    return;
+  }
+  if (kind === 'ai-cinema') {
+    const { cinemaHost } = await import('./directorShotService');
+    cinemaHost.open(request.instanceId);
     return;
   }
   if (kind === 'ai-threejs') {
@@ -300,9 +312,9 @@ export function subscribeDirectorRuntime(
 
   let disposed = false;
   let unsubscribe: (() => void) | undefined;
-  void import('./directorDeskWindowService')
-    .then(({ subscribeDirectorDeskWindow }) => {
-      if (disposed) return;
+  void Promise.all([import('./directorDeskRuntimeService'), import('./directorDeskWindowService')])
+    .then(([runtime, { subscribeDirectorDeskWindow }]) => {
+      if (disposed || !runtime.isDirectorDeskRuntimeAvailable()) return;
       unsubscribe = subscribeDirectorDeskWindow(instanceId, (message) => {
         const event = mapLightweightWebEvent(message);
         if (event) listener(event);
@@ -324,6 +336,7 @@ export async function exportDirectorRuntimeFrame(
   options: DirectorRuntimeFrameExportOptions,
 ): Promise<DirectorRuntimeCapture> {
   const kind = requireSupportedRuntime(value);
+  if (kind === 'ai-cinema') throw new Error('请在 AI 电影动画中同步当前帧');
   if (kind === 'ai-threejs') throw new Error('请在 AI 镜头预演面板同步当前镜头');
   if (kind === 'blender') {
     const context = requireBlenderContext(options.blender);
@@ -381,6 +394,7 @@ export async function exportDirectorRuntimeVideo(
   options: DirectorRuntimeVideoExportOptions,
 ): Promise<DirectorRuntimeVideoResult> {
   const kind = requireSupportedRuntime(value);
+  if (kind === 'ai-cinema') throw new Error('请在 AI 电影动画中导出影片');
   if (kind === 'ai-threejs') throw new Error('请在 AI 镜头预演面板导出参考视频');
   if (kind === 'blender') {
     const context = requireBlenderContext(options.blender);

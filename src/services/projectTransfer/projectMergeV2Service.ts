@@ -38,7 +38,7 @@ const geometry = ['position', 'parentId', 'extent', 'expandParent'];
 const dimensions = ['width', 'height', 'style'];
 const output = ['relativePath', 'imageRelativePath', 'mattingMaskRelativePath', 'mattingMaskStorageRootRef',
   'annotationRelativePath', 'annotationStorageRootRef', 'mattingMask', 'annotation', 'imageUrl', 'videoUrl', 'audioUrl', 'url', 'output', 'outputs',
-  'directorScene', 'directorPrevisScene', 'directorResultManifest', 'directorCaptureUrls', 'directorCaptureRelativePaths', 'storyboardOverrides', 'status'];
+  'directorScene', 'directorPrevisScene', 'directorCinemaScene', 'directorResultManifest', 'directorCaptureUrls', 'directorCaptureRelativePaths', 'storyboardOverrides', 'status'];
 const canvasMemberFields = new Map<string, ProjectExchangeEntityV2['kind']>([
   [slot('field', 'nodesIds'), 'node'],
   [slot('field', 'edgesIds'), 'edge'],

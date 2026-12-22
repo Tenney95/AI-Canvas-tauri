@@ -27,6 +27,8 @@ export interface HistoryEntry {
 }
 
 const MAX_HISTORY = 50;
+// 电影的手动同步、导出共用 filePath。撤销一次同时恢复导演输出与新建的视频节点。
+const CINEMA_MEDIA_KEYS = ['imageUrl', 'thumbnailUrl', 'directorCaptureUrls', 'directorCaptureFilePaths', 'videoUrl', 'filePath'] as const satisfies readonly (keyof BaseNodeData)[];
 const ANIMATION_MEDIA_KEYS = ['imageUrl', 'thumbnailUrl', 'sourceUrl', 'filePath', 'fileName', 'imageWidth', 'imageHeight'] as const satisfies readonly (keyof BaseNodeData)[];
 const STRUCTURAL_NODE_DATA_KEYS = [
   'groupId',
@@ -56,6 +58,10 @@ const STRUCTURAL_NODE_DATA_KEYS = [
   'animationLoop',
   'directorRuntimeKind',
   'directorPrevisScene',
+  'directorCinemaScene',
+  'directorCinemaPrompt',
+  'directorCinemaModel',
+  'directorCinemaProvider',
   'directorPrevisPrompt',
   'directorPrevisModel',
   'directorPrevisProvider',
@@ -173,8 +179,9 @@ function isDeepEqual(
 
 function getStructuralNodeData(data: BaseNodeData): Partial<BaseNodeData> {
   const structuralData: Partial<BaseNodeData> = {};
-  if (data.type === 'ai-animation') {
-    for (const key of ANIMATION_MEDIA_KEYS) structuralData[key] = data[key] as never;
+  if (data.type === 'ai-animation' || (data.type === 'ai-director' && data.directorRuntimeKind === 'ai-cinema')) {
+    const keys = data.type === 'ai-animation' ? ANIMATION_MEDIA_KEYS : CINEMA_MEDIA_KEYS;
+    for (const key of keys) structuralData[key] = data[key] as never;
   }
   if ((data.type === 'ai-video' || data.type === 'source-video') && data.shotlistProductionSource?.kind === 'video') {
     structuralData.seedanceDuration = data.seedanceDuration;
@@ -304,8 +311,10 @@ function restoreStructuralNode(
 
   const data = { ...current.data };
   if (target.data.type === 'ai-app') data.label = target.data.label;
-  if (target.data.type === 'ai-animation') {
-    for (const key of ANIMATION_MEDIA_KEYS) {
+  if (target.data.type === 'ai-animation' || (target.data.type === 'ai-director'
+    && target.data.directorRuntimeKind === 'ai-cinema' && current.data.directorRuntimeKind === 'ai-cinema')) {
+    const keys = target.data.type === 'ai-animation' ? ANIMATION_MEDIA_KEYS : CINEMA_MEDIA_KEYS;
+    for (const key of keys) {
       if (Object.prototype.hasOwnProperty.call(target.data, key)) data[key] = target.data[key] as never;
       else delete data[key];
     }

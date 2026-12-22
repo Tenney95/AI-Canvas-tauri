@@ -5,6 +5,7 @@ import type { AudioOutputFormat, AudioSpeechSettings, AudioTtsVoice, ModelExecut
 import type { AudioGenerationPurpose } from './media';
 import type { ImageAnnotationLayer } from '@tenney95/xiaoluo-image-editor';
 import type { CanvasNoteData } from './canvasNote';
+import type { CinemaReference } from './directorCinema';
 import type { DirectorPrevisReference } from './directorPrevis';
 import type { CinematographySettings } from './cinematography';
 import type {
@@ -370,6 +371,10 @@ export interface BaseNodeData {
   directorCaptureFilePaths?: string[];   // 对应本地路径
   directorCaptureRelativePaths?: string[]; // 可迁移的项目内截图身份；加载时投影本机路径和 URL
   directorScene?: DirectorSceneReference; // 结构化 Director Scene 的不可变项目文件引用
+  directorCinemaScene?: CinemaReference; // 独立电影工程，保存相机、运动轨迹与可编辑造型
+  directorCinemaPrompt?: string;
+  directorCinemaModel?: string;
+  directorCinemaProvider?: string;
   directorPrevisScene?: DirectorPrevisReference; // AI 镜头预演；独立合同，不覆盖 Blender Scene
   directorPrevisPrompt?: string;
   directorPrevisModel?: string;

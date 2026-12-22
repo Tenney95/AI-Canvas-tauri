@@ -21,6 +21,8 @@ export function generationInputSnapshot(data: BaseNodeData, projectSettings: unk
     data.shotlistRows, data.shotlistColumns, data.shotlistCinematography,
     data.directorRuntimeKind, data.directorInstanceId, data.directorPrevisPrompt, data.directorPrevisModel,
     data.directorPrevisProvider, projectSettings,
+    ...(data.directorRuntimeKind === 'ai-cinema' ? [['cinema', data.directorCinemaPrompt, data.directorCinemaModel,
+      data.directorCinemaProvider, data.directorCinemaScene?.sha256]] : []),
     ...(data.outpaintInput ? [['outpaintInput', data.outpaintInput]] : []),
     ...(Object.keys(imageOutput).length ? [['imageOutput', imageOutput]] : []),
   ]);

@@ -18,7 +18,7 @@ type Slots = Map<string, ProjectExchangeValue>;
 const geometry = ['position', 'parentId', 'extent', 'expandParent'];
 const dimensions = ['width', 'height', 'style'];
 const output = ['relativePath', 'imageRelativePath', 'imageUrl', 'videoUrl', 'audioUrl', 'url', 'output', 'outputs',
-  'directorScene', 'directorPrevisScene', 'directorResultManifest', 'directorCaptureUrls', 'storyboardOverrides', 'status'];
+  'directorScene', 'directorPrevisScene', 'directorCinemaScene', 'directorResultManifest', 'directorCaptureUrls', 'storyboardOverrides', 'status'];
 const episodeScriptFields = ['episodeScript', 'episodeScriptFile'];
 function partition(entity: ProjectExchangeEntity): Slots {
   const data = entity.data, slots: Slots = new Map();
