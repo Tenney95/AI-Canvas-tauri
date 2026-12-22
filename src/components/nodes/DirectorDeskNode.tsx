@@ -49,11 +49,13 @@ import {
   subscribeDirectorNodeOperations,
 } from '../../services/director/directorNodeOperationService';
 import type { DirectorNodeOperationRequest, DirectorOperationSnapshot } from '../../types/directorOperation';
+import { cinemaHost } from '../../services/director/directorShotService';
 import { loadDirectorPrevisScene, saveDirectorPrevisOutput, subscribeDirectorPrevisOpen } from '../../services/director/directorPrevisService';
 import LazyLoadBoundary, { LazyLoadFallback } from '../shared/LazyLoadBoundary';
 import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation, type CanvasDerivationGuard } from '../../services/canvasDerivationGuard';
 
 const DirectorScultaDialog = lazy(() => import('../director/DirectorScultaDialog'));
+const DirectorCinemaDialog = lazy(() => import('../director/DirectorCinemaDialog'));
 const DirectorPrevisDialog = lazy(() => import('../director/DirectorPrevisDialog'));
 
 const DEFAULT_W = 320;
@@ -108,6 +110,7 @@ function DirectorDeskNode({
   const [ready, setReady] = useState(false);
   const [localBusy, setBusy] = useState<string | null>(null);
   const [scultaOpen, setScultaOpen] = useState(false);
+  const [cinemaAction, setCinemaAction] = useState<'editor' | 'frame' | 'video' | null>(null);
   const [previsOpen, setPrevisOpen] = useState(false);
   const [previsAction, setPrevisAction] = useState<'editor' | 'frame' | 'video'>('editor');
   const activeBlenderOperation = useSyncExternalStore(
@@ -217,6 +220,12 @@ function DirectorDeskNode({
     return () => { unsubscribe(); setPrevisOpen(false); };
   }, [instanceId, runtimeKind]);
   const closePrevis = useCallback(() => setPrevisOpen(false), []);
+  const closeCinema = useCallback(() => setCinemaAction(null), []);
+  useEffect(() => {
+    if (runtimeKind !== 'ai-cinema') return;
+    const stop = cinemaHost.subscribe(instanceId, () => setCinemaAction('editor'));
+    return () => { stop(); setCinemaAction(null); };
+  }, [instanceId, projectId, runtimeKind]);
 
   useEffect(() => {
     if (data.directorInstanceId === instanceId) return;
@@ -372,6 +381,10 @@ function DirectorDeskNode({
 
   const handleOpen = useCallback(async () => {
     if (busy) return;
+    if (runtimeKind === 'ai-cinema') {
+      setCinemaAction('editor');
+      return;
+    }
     if (runtimeKind === 'ai-threejs') {
       setPrevisAction('editor'); setPrevisOpen(true);
       return;
@@ -412,6 +425,10 @@ function DirectorDeskNode({
 
   const handleExportFrame = useCallback(async () => {
     if (busy) return;
+    if (runtimeKind === 'ai-cinema') {
+      setCinemaAction('frame');
+      return;
+    }
     if (runtimeKind === 'ai-threejs') {
       setPrevisAction('frame'); setPrevisOpen(true);
       return;
@@ -447,6 +464,10 @@ function DirectorDeskNode({
 
   const handleExportVideo = useCallback(async () => {
     if (busy || videoExportPendingRef.current) return;
+    if (runtimeKind === 'ai-cinema') {
+      setCinemaAction('video');
+      return;
+    }
     if (runtimeKind === 'ai-threejs') {
       setPrevisAction('video'); setPrevisOpen(true);
       return;
@@ -511,6 +532,7 @@ function DirectorDeskNode({
     try {
       setDirectorNodeRuntime(id, nextKind, { source: 'ui', projectId });
       setScultaOpen(false);
+      setCinemaAction(null);
       setPrevisOpen(false);
       setReady(false);
     } catch (error) {
@@ -525,7 +547,9 @@ function DirectorDeskNode({
   const canExportVideo = runtimeResolution.supported
     && runtimeResolution.descriptor.capabilities.exportVideo;
   const runtimeReadyForExport = runtimeKind === 'blender' || ready
-    || (runtimeKind === 'ai-threejs' && !!data.directorPrevisScene);
+    || (runtimeKind === 'ai-threejs' && !!data.directorPrevisScene)
+    || (runtimeKind === 'ai-cinema' && !!data.directorCinemaScene);
+  const videoLabel = runtimeKind === 'ai-cinema' ? t('导出影片') : t('导出参考视频');
 
   return (
     <>
@@ -595,10 +619,11 @@ function DirectorDeskNode({
               </div>
             ) : (
               <div className="node-preview-placeholder">
-                <Icon icon="mdi:video-3d" width={28} height={28} />
+                <Icon icon={runtimeKind === 'ai-cinema' ? 'lucide:clapperboard' : 'mdi:video-3d'} width={28} height={28} />
                 <span>{runtimeDescriptor ? t(runtimeDescriptor.label) : t('未知运行时')}</span>
                 <span className="text-node-edit-hint">
-                  {runtimeUnavailableReason ? t(runtimeUnavailableReason) : t('双击打开 · 同步截图后连线生视频')}
+                  {runtimeUnavailableReason ? t(runtimeUnavailableReason) : runtimeKind === 'ai-cinema'
+                    ? t('双击打开 · 点选对象修改造型') : t('双击打开 · 同步截图后连线生视频')}
                 </span>
               </div>
             )}
@@ -622,11 +647,11 @@ function DirectorDeskNode({
                 : canOpenRuntime
                   ? runtimeKind === 'blender'
                     ? t('打开 Blender')
-                    : runtimeKind === 'ai-threejs'
-                      ? t('打开镜头预演')
-                    : ready
-                      ? t('聚焦导演台')
-                      : t('打开导演台')
+                    : runtimeKind === 'ai-cinema'
+                      ? t('打开电影动画')
+                      : runtimeKind === 'ai-threejs'
+                        ? t('打开镜头预演')
+                        : ready ? t('聚焦导演台') : t('打开导演台')
                   : t('运行时不可用')}
             </button>
             <button
@@ -644,14 +669,15 @@ function DirectorDeskNode({
               className="director-node-btn grid h-7 w-7 place-items-center p-0"
               disabled={!runtimeReadyForExport || !canExportVideo || !!busy}
               onClick={() => { void handleExportVideo(); }}
-              aria-label={t('导出参考视频')}
-              data-tooltip={t('导出参考视频')}
+              aria-label={videoLabel}
+              data-tooltip={videoLabel}
             >
               <Icon icon="lucide:video" width={14} height={14} />
             </button>
             <span className="director-node-meta">
               {busy
                 || (runtimeUnavailableReason ? t(runtimeUnavailableReason) : null)
+                || (runtimeKind === 'ai-cinema' && data.directorCinemaScene ? t('工程已保存') : null)
                 || (captureUrls.length > 0 ? t('{count} 张参考图', { count: captureUrls.length }) : t('未同步截图'))}
             </span>
           </div>
@@ -680,6 +706,13 @@ function DirectorDeskNode({
         <LazyLoadBoundary label={t('AI 搭景')} resetKey={instanceId}>
           <Suspense fallback={<LazyLoadFallback label={t('AI 搭景')} />}>
             <DirectorScultaDialog nodeId={id} onClose={() => setScultaOpen(false)} />
+          </Suspense>
+        </LazyLoadBoundary>
+      )}
+      {cinemaAction && runtimeKind === 'ai-cinema' && (
+        <LazyLoadBoundary label={t('AI 电影动画')} resetKey={instanceId}>
+          <Suspense fallback={<LazyLoadFallback label={t('AI 电影动画')} />}>
+            <DirectorCinemaDialog nodeId={id} initialAction={cinemaAction} onClose={closeCinema} />
           </Suspense>
         </LazyLoadBoundary>
       )}
