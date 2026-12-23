@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="AI Canvas 0.11.28 操作说明书，涵盖本地 ComfyUI 参数选择、ImagineArt 图片与视频生成和中转站模型目录更新。">
-<title>AI Canvas 0.11.28 · 操作说明书</title>
+<meta name="description" content="AI Canvas 0.12.0 操作说明书，介绍项目文件夹升级与备份、Codex 对话和电影动画制作。">
+<title>AI Canvas 0.12.0 · 操作说明书</title>
 <style>
 /* Standalone document: a small copy of the application's base.css color tokens. */
 :root{color-scheme:dark;--theme-bg:#0a0a0f;--theme-surface:#14141c;--theme-card:#1a1a26;--theme-border:#2a2a3a;--theme-hover:#252535;--theme-text:#dddde4;--theme-text-secondary:#8888a0;--brand:#6366f1;--brand-light:#818cf8;--brand-pale:#a5b4fc;--node-markdown:#a855f7;--success:#22c55e;--success-bg:rgba(16,185,129,.15);--warning:#f97316;--warning-bg:rgba(249,115,22,.15);--danger:#ef4444;--white:#fff;--black-alpha-30:rgba(0,0,0,.3)}
@@ -34,7 +34,7 @@ dialog .character-actions-shot{width:1912px}
 <body>
 <a class="skip" href="#main">跳到正文</a>
 <nav class="toc" aria-label="说明书目录">
-<div class="toc-head"><strong>AI Canvas</strong><button class="action toc-toggle" id="toc-toggle" type="button" aria-expanded="true" aria-controls="toc-links">收起目录</button></div><small>0.11.28 · 操作说明书<br>从素材整理到逐镜制作</small>
+<div class="toc-head"><strong>AI Canvas</strong><button class="action toc-toggle" id="toc-toggle" type="button" aria-expanded="true" aria-controls="toc-links">收起目录</button></div><small>0.12.0 · 操作说明书<br>从素材整理到逐镜制作</small>
 <a class="back" href="index.html">← 返回软件首页</a>
 <label for="search">查找章节或操作</label><input id="search" type="search" placeholder="如：文件夹、回收站、视频批次" autocomplete="off" aria-describedby="search-status" aria-controls="search-results toc-links">
 <p id="search-status" class="search-status" role="status">支持空格分隔关键词；Ctrl + F 查找全文。</p>
@@ -47,8 +47,10 @@ dialog .character-actions-shot{width:1912px}
 <a href="#connection">06 · 添加厂商与模型</a><a href="#provider-catalog-select">↳ 从内置目录启用模型</a><a href="#provider-sites">↳ 国内 / 国际站切换</a><a href="#image-quick-templates">↳ 图片快速模板</a><a href="#connection-transfer">↳ JSON 文件导入导出</a><a href="#import">07 · 接口说明与手动配置</a><a href="#protocol">08 · 调用协议与视频预设</a><a href="#protocol-json-editor">↳ JSON 变量插入与预览</a><a href="#variables">09 · 变量与结果路径</a><a href="#sync">10 · 同步图像接口示例</a><a href="#async">11 · 异步视频接口示例</a><a href="#async-download">↳ 完成后同源下载</a><a href="#api-check">12 · 验证与接口排错</a>
 <div class="group">日常制作与维护</div>
 <a href="#comfy">13 · 本地与云端工作流</a><a href="#comfy-install">↳ 安装官方 ComfyUI</a><a href="#assets">14 · 资源库、文件夹与创作资产</a><a href="#asset-image-batch-reverse">↳ 批量反推提示词与标签</a><a href="#assistant">15 · AI 助手与任务</a><a href="#ai-app">↳ AI 应用节点</a><a href="#director">16 · 分镜制作与 3D 导演台</a><a href="#plugins">17 · 插件与 MCP 控制</a><a href="#mcp-ai-app">↳ 调用 AI 应用动作</a><a href="#storage">18 · 保存、备份与迁移</a><a href="#shortcuts">19 · 快捷键速查</a><a href="#faq">20 · 常见问题</a><a href="#checklist">21 · 使用前检查单</a><a href="#appearance">22 · 外观主题与预设</a><a href="#about">说明书范围与版本</a>
+<div class="group">0.12.0 更新入口</div>
+<a href="#updates-0-12-0">↳ 本版操作指南</a><a href="#folders-0-12-0">↳ 升级与备份项目</a><a href="#codex-0-12-0">↳ 连接 Codex</a><a href="#cinema-0-12-0">↳ 试拍电影动画</a>
 <div class="group">0.11.28 更新入口</div>
-<a href="#updates-0-11-28">↳ 本版操作指南</a><a href="#comfy-fields-0-11-28">↳ 选择 ComfyUI 参数</a><a href="#models-0-11-28">↳ ImagineArt 与中转站模型</a>
+<a href="#updates-0-11-28">↳ 0.11.28 操作指南</a><a href="#comfy-fields-0-11-28">↳ 选择 ComfyUI 参数</a><a href="#models-0-11-28">↳ ImagineArt 与中转站模型</a>
 <div class="group">0.11.27 更新入口</div>
 <a href="#updates-0-11-27">↳ 0.11.27 操作指南</a><a href="#sculta-0-11-27">↳ AI 白模搭景与 Sculta 安装</a><a href="#media-save-0-11-27">↳ 媒体保存诊断与续取</a>
 <div class="group">0.11.26 更新入口</div>
@@ -148,9 +150,10 @@ dialog .character-actions-shot{width:1912px}
 <div class="eyebrow">AI CANVAS · USER MANUAL</div>
 <h1>AI Canvas 操作说明书<br>从首次生成到完整创作</h1>
 <p>从启动页选择项目，在资源库整理素材，再用无限画布连接文本、图像、视频与音频。按步骤完成首次出图、剧本分集、逐镜生成和剪辑；需要接入自己的服务时，查阅接口与工作流示例。</p>
-<span class="badge">0.11.28 说明书</span><span class="badge">2026-12-21 源码核对</span><span class="badge">截图内嵌 · 可离线阅读</span>
+<span class="badge">0.12.0 说明书</span><span class="badge">2026-12-23 源码核对</span><span class="badge">截图内嵌 · 可离线阅读</span>
 </header>
 <div class="actions"><button class="action" id="print" type="button">打印 / 保存为 PDF</button><button class="action" id="theme" type="button" aria-pressed="false">切换深色阅读</button><a class="action" href="#project-settings">先看项目设置 →</a><a class="action" href="#connection">直接看自定义接口 →</a></div>
+<aside class="tip"><a href="#updates-0-12-0">0.12.0 · 文件夹项目、Codex 助手与电影动画</a></aside>
 <aside class="tip"><a href="#updates-0-11-28">0.11.28 · ComfyUI 参数选择与 ImagineArt 模型接入</a></aside>
 <aside class="tip"><a href="#updates-0-11-27">0.11.27 · 3D 导演台 AI 白模搭景与媒体保存诊断</a></aside>
 <aside class="tip"><a href="#updates-0-11-26">0.11.26 · Windows 玻璃外框与工作流交互</a></aside>
@@ -256,6 +259,7 @@ dialog .character-actions-shot{width:1912px}
 <section id="projects"><h2>03 · 启动页、项目、剧本与分集</h2>
 <p>从原著或全剧剧本出发，先确定每集讲什么，再写成本集正文，最后进入分镜和画布制作。剧集栏负责资料与分集管理，剧本创作工作台负责逐集写作。</p>
 <div class="actions"><a class="action" href="#startup-page">启动页与最近使用</a><a class="action" href="#script-source">原著与全剧剧本</a><a class="action" href="#script-split">AI 拆分草案</a><a class="action" href="#script-workbench">工作台与剧本写作</a><a class="action" href="#script-asset-extraction">提取人物与场景道具</a><a class="action" href="#script-diagnostics">创作诊断</a><a class="action" href="#script-save">保存与常见问题</a><a class="action" href="#assets">创作资产与角色</a></div>
+<p>升级或搬家前请先阅读<a href="#folders-0-12-0">文件夹项目与备份</a>。项目列表的<b>打开 / 导入</b>支持项目文件夹、<code>project.aicproj</code> 和 v4 项目包。</p>
 <h3 id="startup-page">3.0 · 启动页：选项目，或先看最近使用的素材</h3>
 <p>需要先写剧本时，右键项目卡片，选择<b>打开剧本创作工作台</b>可直达该项目的全页创作页面；顶部<b>切换到画布</b>回到同一项目，<b>返回启动页</b>回到项目列表。</p>
 <p>默认启动视图是<b>项目列表</b>。先选项目再进入画布，也可在启动页下方的<b>资源库 → 最近使用</b>查看近期素材。想直接恢复上次工作时，在<b>设置 → 常规 → 启动时打开</b>选择<b>上次画布</b>；已有设置以实际选项为准。</p>
@@ -1096,7 +1100,7 @@ dialog .character-actions-shot{width:1912px}
 
 <section id="storage"><h2>18 · 保存、备份与迁移</h2>
 <h3>自动保存与手动保存</h3><p>画布修改会自动保存，也可手动保存：Windows / Linux 按 <kbd>Ctrl + S</kbd>，macOS 按 <kbd>⌘ + S</kbd>。剧本创作工作台中的编辑可点<b>保存本集</b>或用相应保存快捷键；全剧剧本编辑弹窗也需单独点击保存。出现保存失败提示时，检查磁盘空间和存储状态，尽快手动保存或导出备份。自动保存不能替代长期备份。</p>
-<h3>导出和导入项目包</h3><ol class="steps"><li>在<b>桌面版项目库</b>打开项目卡片菜单，选择<b>导出项目包</b>，保存为 <code>.aicanvas</code> 文件。取消选择保存位置会直接结束；后台整理失败或繁忙时，按提示稍后重试。</li><li>普通项目包包含项目记录、对话、项目记忆和本地素材目录；剧集或分集入口会导出所属剧集及全部分集、各自对话与记忆，以及共享素材。运行中的 Agent 任务不作为可继续运行的任务一起迁移。</li><li>在目标桌面应用的项目库点<b>导入</b>，选择项目包。演练备份时选择<b>导入为新项目</b>，并按需勾选<b>作为独立副本，开始新的协作来源</b>；不要选<b>更新已有项目</b>，那是<a href="#project-import-update">协作合并</a>入口。</li><li>打开导入项目，逐集抽查图片、视频、音频及预计携带的聊天记录；重新配置目标电脑的 API Key、ComfyUI 地址及外部软件路径。</li></ol>
+<h3>导出和导入项目包</h3><ol class="steps"><li>在<b>桌面版项目库</b>打开项目卡片菜单，选择<b>导出项目包</b>，保存为 <code>.aicanvas</code> 文件。取消选择保存位置会直接结束；后台整理失败或繁忙时，按提示稍后重试。</li><li>普通项目包包含项目记录、对话、项目记忆和本地素材目录；剧集或分集入口会导出所属剧集及全部分集、各自对话与记忆，以及共享素材。运行中的 Agent 任务不作为可继续运行的任务一起迁移。</li><li>在目标桌面应用的项目库点<b>打开 / 导入</b>，选择项目包。演练备份时选择<b>导入为新项目</b>，并按需勾选<b>作为独立副本，开始新的协作来源</b>；不要选<b>更新已有项目</b>，那是<a href="#project-import-update">协作合并</a>入口。</li><li>打开导入项目，逐集抽查图片、视频、音频及预计携带的聊天记录；重新配置目标电脑的 API Key、ComfyUI 地址及外部软件路径。</li></ol>
 <aside class="hold"><b>备份验收以重新打开为准：</b>能导出文件不等于素材已全部迁移。剧集需要逐集检查画布与共享素材，见<a href="#projects">第 03 章</a>。浏览器版不支持这套桌面项目包导入导出流程。</aside>
 <h3 id="project-archive-troubleshooting">项目包导出失败时，先保护原项目</h3>
 <p>如果提示缺少被引用的对象或素材（<code>missing_dependency</code>），说明项目包检查未通过；不是成功备份，也不能据此断定哪个文件有问题。不要删除项目、清理存储或手改包。先核对报错、当前分集及共享引用，从<a href="#storage-health">存储健康</a>检查目录可用性；对确认属于普通索引的失效素材，从<a href="#asset-repair">资源库</a>修复或重连，再试导出并用新项目打开验证。</p>
@@ -1114,7 +1118,7 @@ dialog .character-actions-shot{width:1912px}
 <h3 id="interface-language">切换界面语言，保留用户内容</h3>
 <ol class="steps"><li>进入<b>设置 → 常规</b>，选择<b>简体中文、English、日本語或한국어</b>，检查设置、项目栏、素材库与助手中的菜单和筛选标签更新；等待设置保存完成。</li><li>有编辑草稿时切换语言，界面标签随之更新，项目、文件、角色名称，提示词、对白、消息正文和已有草稿保持原内容。重新打开应用后核对保存的语言选择。</li><li>外部插件自行绘制的界面、模型或原生运行时的详细诊断及终端输出可能保留来源语言；切换语言不会重命名已有资料，也不代表这些原始文本已被翻译。</li></ol>
 <h3 id="project-import-update">项目交接后更新与合并</h3>
-<ol class="steps"><li>双方先升级到 0.10.22 或更新的兼容版本。发送方从项目菜单导出 <code>.aicanvas</code>；分集入口会导出整部剧。接收方在项目库点击<b>导入</b>、选择项目包，首次交接选<b>导入为新项目</b>。</li><li>接收方完成修改并重新导出后，原发送方选择<b>更新已有项目</b>及原项目，点击对比。画布、分集、项目设置与资产按共同版本比较；不同字段的修改可自动合并。</li><li>逐项查看共同版本、本机和对方内容，冲突选择保留哪一边。仍有冲突或引用依赖错误时不能应用。预览后继续修改了项目，应重新对比。</li><li>复核改动再应用。新结构（v4 项目包）的更新不支持追加聊天或项目记忆；旧结构的更新只有出现<b>可选追加</b>时才可按需勾选。重复导入已处理版本不会覆盖后续修改；工具任务、文件授权和源机器连接配置不随历史恢复。</li><li>需要回退时，右键项目选择<b>导入更新恢复点</b>。新结构项目恢复的是正文、画布、分集与剪辑工程，当前状态另存为独立备份，聊天、任务、预算和项目记忆保留。没有独立备份的早期恢复点只支持无素材、结构不变的恢复，不能当作整库回滚。</li></ol>
+<ol class="steps"><li>双方使用兼容 v4 项目包的版本，交接前各自备份。发送方从项目菜单导出 <code>.aicanvas</code>；分集入口会导出整部剧。接收方在项目库点击<b>打开 / 导入</b>、选择项目包，首次交接选<b>导入为新项目</b>。</li><li>接收方完成修改并重新导出后，原发送方选择<b>更新已有项目</b>及原项目，点击对比。画布、分集、项目设置与资产按共同版本比较；不同字段的修改可自动合并。</li><li>逐项查看共同版本、本机和对方内容，冲突选择保留哪一边。仍有冲突或引用依赖错误时不能应用。预览后继续修改了项目，应重新对比。</li><li>复核改动再应用。新结构（v4 项目包）的更新不支持追加聊天或项目记忆；旧结构的更新只有出现<b>可选追加</b>时才可按需勾选。重复导入已处理版本不会覆盖后续修改；工具任务、文件授权和源机器连接配置不随历史恢复。</li><li>需要回退时，右键项目选择<b>导入更新恢复点</b>。新结构项目恢复的是正文、画布、分集与剪辑工程，当前状态另存为独立备份，聊天、任务、预算和项目记忆保留。没有独立备份的早期恢复点只支持无素材、结构不变的恢复，不能当作整库回滚。</li></ol>
 <p>旧 v1/v2 包可新建导入或人工比较；只有确认原始交接包后才把它用作外部基线。来源不同的 v3 项目不能按名称强行关联。独立图片编辑信息和本机资产索引附加元数据暂不参与合并；恢复点需要额外磁盘空间。项目包只导出当前有效素材，不携带恢复点或失败导入残留。</p>
 <h3 id="settings-save">设置未保存、冲突或凭据读取失败</h3>
 <p>主窗口与独立素材窗口可分别保存不同设置。窗口尺寸、吉祥物位置等偏好按组保存。两个窗口同时调整同一组时，以先保存的值为准，其他独立修改仍可保存。保存过程中继续编辑的内容会保留在草稿中。</p>
@@ -1234,6 +1238,16 @@ dialog .character-actions-shot{width:1912px}
 <p>ComfyUI H3 低显存优化默认关闭，启用前核对工作流和后端插件。Windows 更新受保护目录时按需请求同账户 UAC，标准用户不能通过另一个管理员账户继续安装。以上能力须在桌面端按实际工作流验收。</p>
 </section>
 
+<section id="updates-0-12-0"><h2>0.12.0 · 文件夹项目、Codex 助手与电影动画</h2>
+<h3 id="folders-0-12-0">升级并打开文件夹项目</h3>
+<aside class="hold"><b>升级前，先在原电脑上备份重要项目、素材和应用数据。</b> 本版只支持 v4 格式的 <code>.aicanvas</code> 项目包。v0.11.0 之前的项目或 v1–v3 旧包，请保留原件，在 v0.11.28 中尝试转换。旧项目先导出为包，再选择「导入为新项目」，逐集检查素材后重新导出。</aside>
+<ol class="steps"><li>在原电脑上首次打开 v0.11.x 原生项目时，应用会尝试在原位置升级。要批量升级其余项目，请进入<b>设置 → 文件与应用 → 项目文件夹原位升级</b>，点击<b>一键全部落盘</b>。请保留原数据库和素材，核对升级结果。</li><li>从启动页或项目库点击<b>打开 / 导入</b>。选择或拖入项目文件夹或 <code>project.aicproj</code> 可以原地编辑。导入 v4 项目包时可另选保存位置。更改默认保存根目录仅影响后续的默认新建和导入。</li><li>搬家前先保存并关闭项目，再复制整个文件夹，包括 <code>project.aicproj</code>、隐藏的 <code>.aicanvas</code> 目录和素材。打开新位置后，核对画布、分集、对话和剪辑。保留两份独立项目与仅更换位置的用途不同，请按弹窗确认。</li><li>只想隐藏项目卡片时，选<b>从列表移除</b>。自动快照最多保留三份工程库，不包含素材。完整备份还需保留素材、外部引用及全局数据，参见<a href="#asset-backup-scope">备份范围</a>。</li></ol>
+<p>从资源库或普通媒体节点改名后，相关画布和剪辑片段会跟随文件。手工设置的其他标题、无关同名文件及独立副本保持原样。关闭独立剪辑窗口时，先等待最后一次保存。遇到保存冲突，请先保留窗口中的修改，再决定是否放弃草稿。</p>
+<h3 id="codex-0-12-0">在助手中连接本机 Codex</h3>
+<ol class="steps"><li>在桌面版打开<b>设置 → 外部 Agent</b>，选择 <b>Continue with ChatGPT</b>。确认本机 Codex 程序，再到浏览器完成授权。支持 <code>0.167.0</code> 和 <code>0.180.0-alpha.5</code>，需要时可在高级设置中手选程序。</li><li>授权前核对账号和工作区。每台设备目前只支持一份登记，不支持改绑。ChatGPT 登录使用相应套餐额度，手动改选 API Key 可能另行计费。</li><li>在助手顶部选择 <b>Codex</b>。在输入区选择模型和推理强度，发送文字，后续可在同一线程中换模型继续。直聊消息会发送给 OpenAI，不会自动导入其他对话、画布素材或项目文件，也不会调用画布工具。</li></ol>
+<h3 id="cinema-0-12-0">试拍一段电影动画</h3>
+<ol class="steps"><li>在桌面主画布按 <kbd>7</kbd> 新建导演节点，选择<b>AI 电影动画</b>。先双击「潮汐之门」或「雪原列车」试播，使用本地示例无需调用模型。</li><li>输入场景和镜头运动，生成 5–15 秒的 3D 单镜头。点选对象或部件，描述改型要求，对比后采用。AI 生成和改型使用项目所选的文本模型，可能产生费用。</li><li>可以直接预览，也可以在本机配置 Blender 后用 Cycles 试渲当前帧。保存后导出 1080p、24 fps 的立体声 MP4，回到画布检查导演节点和新增的视频源。</li></ol>
+</section>
 <section id="updates-0-11-28"><h2>0.11.28 · ComfyUI 参数选择与 ImagineArt 模型接入</h2>
 <h3 id="comfy-fields-0-11-28">只显示常用的本地工作流参数</h3>
 <ol class="steps"><li>选择本地 ComfyUI 工作流，在输入框下方打开<a href="#cloud-parameters">工作流参数</a>。默认最多显示 6 项推荐参数。</li><li>点「ComfyUI 工作流参数」旁的齿轮，按照 <b>C# 节点编号</b>区分同名字段，勾选后点对勾返回。若没有可见字段，点<b>选择显示的参数</b>重新选择。</li><li>要检查隐藏的修改，点<b>全部显示</b>。只想回到最初的显示列表，点<b>恢复推荐</b>。两种操作都会保留改过的值。</li></ol>
@@ -1344,7 +1358,7 @@ dialog .character-actions-shot{width:1912px}
 <section id="updates-0-11-19"><h2>0.11.19 · 项目互联、秘塔模型与生成反馈</h2>
 <p>本节对应 <a href="https://github.com/Tenney95/AI-Canvas-tauri/releases/tag/v0.11.19">v0.11.19</a>。</p>
 <h3>导入并关联 NovelWriter 项目</h3>
-<p>在桌面版项目库点击<b>导入</b>，把 NovelWriter 导出的原生 v4 <code>.aicanvas</code> 项目包拖入选择区，也可以点击选择文件。提交导入后，来源通过识别的项目会保存 NovelWriter 关联。只想单独保留一份时，选择<b>作为独立副本，开始新的协作来源</b>。已关联的后续包可选<b>更新已有项目 → 对比改动</b>，在应用前核对共同版本与冲突。</p>
+<p>在桌面版项目库点击<b>打开 / 导入</b>，把 NovelWriter 导出的原生 v4 <code>.aicanvas</code> 项目包拖入选择区，也可以点击选择文件。提交导入后，来源通过识别的项目会保存 NovelWriter 关联。只想单独保留一份时，选择<b>作为独立副本，开始新的协作来源</b>。已关联的后续包可选<b>更新已有项目 → 对比改动</b>，在应用前核对共同版本与冲突。</p>
 <h3>启用秘塔模型</h3>
 <p>打开<b>设置 → API Key → 添加 API 厂商</b>，选择<b>秘塔 Metaso</b>，填写秘塔 Key 并启用所需模型。MiniMax H3 提供图片和视频型号，Seedance 提供 2.0 Mini／Fast／标准版与 2.5 视频型号。0.11.19 的 Seedance 参考素材使用 HTTPS 地址，0.11.21 的支持范围见<a href="#updates-0-11-21">当前素材说明</a>。实际调用权限由秘塔账号决定。</p>
 <h3>查看生成反馈和保存结果</h3>
@@ -1626,7 +1640,7 @@ dialog .character-actions-shot{width:1912px}
 </section>
 
 <section id="about"><h2>说明书范围与版本</h2>
-<p>本说明书面向 <b>0.11.28 源码</b>，<b>2026-12-21</b> 核对本地 ComfyUI 参数选择、ImagineArt 图片与视频生成和中转站模型目录更新。安装包下载以<a href="https://github.com/Tenney95/AI-Canvas-tauri/releases">GitHub Releases</a>所列附件为准。Linux 新包暂停构建，历史包如仍列出可从对应旧版本获取。截图用于辨认入口，控件以实际安装版本为准。</p>
+<p>本说明书面向 <b>0.12.0 源码</b>，<b>2026-12-23</b> 核对了文件夹项目、Codex 对话和电影动画制作。安装包下载以<a href="https://github.com/Tenney95/AI-Canvas-tauri/releases">GitHub Releases</a>所列附件为准。Linux 新包暂停构建，历史包如仍列出可从对应旧版本获取。截图用于辨认入口，控件以实际安装版本为准。</p>
 <p>各版更新范围见<a href="https://github.com/Tenney95/AI-Canvas-tauri/blob/master/doc/发布记录.md">发布记录</a>。原有应用数据库沿用 <b>v27</b>，新项目使用独立项目库。新结构项目包为 <b>v4</b>，旧 <b>v1–v3</b> 包继续兼容。旧项目不会自动迁移。升级前请备份项目与应用数据，回退时从备份恢复。Windows Legacy 不含本地 ONNX 与自动更新。macOS 仅 Apple Silicon 临时签名，下载后可能需要在系统安全设置中允许打开。Linux 安装包暂停。各平台安装升级、触屏、笔、真实模型和项目导入恢复以桌面端实际验收为准。</p>
 <h3 id="source-updates-0-10-19">0.10.19 范围与兼容提示</h3>
 <ul><li>武器仍为道具子类型，数据库维持 v26；旧客户端不支持新武器字段，团队应统一升级。</li><li>本集清单和资产库分别管理；提取不直接入库，角色引用不自动加入武器参考。</li><li>项目云同步仍为手动，不共享全局资产，也未新增自动监听或删除传播。</li></ul>
@@ -1643,7 +1657,7 @@ dialog .character-actions-shot{width:1912px}
 <p>内容依据当前版本的启动页、资源库、设置界面、应用帮助与相关操作实现核对。接口示例用于本地配置校验，<b>未调用真实厂商接口</b>；所有 example.com 地址与示例模型 ID 均为占位内容。按钮准备草稿、创建节点、实际模型生成和媒体保存是不同步骤，请按各章检查实际结果。</p>
 <p class="small">页面所需样式、脚本和十一张截图均在当前 HTML 内，无外部字体或 CDN 依赖。可直接双击离线打开；点击“返回软件首页”需同时保留 site 目录中的首页。打印按钮使用浏览器打印功能，可选择保存为 PDF。</p>
 </section>
-<footer>AI Canvas · 0.11.28 操作说明书 · 2026-12-21 源码核对<br>从一个节点开始，逐步完成你的创作。</footer>
+<footer>AI Canvas · 0.12.0 操作说明书 · 2026-12-23 源码核对<br>从一个节点开始，逐步完成你的创作。</footer>
 </main>
 <dialog id="zoom" aria-label="放大界面截图"><button class="action" id="zoom-close" type="button">关闭放大图（Esc）</button><div class="zoom-box"></div></dialog>
 <!-- 编辑 site/manual.js 后运行 node scripts/sync-site-manual.mjs -->

@@ -10,7 +10,7 @@
 
 AI Canvas Tauri는 텍스트, 이미지, 비디오, 오디오, 프레임 단위 애니메이션, Markdown, 샷 리스트, 360° 파노라마, 손글씨 노트를 연결 가능한 캔버스 노드로 구성합니다. 하나의 프로젝트 안에서 생성 파이프라인을 구성하고, 캐릭터 라이브러리와 로컬 에셋을 관리하고, ComfyUI 워크플로를 실행하고, 대화형 어시스턴트로 캔버스를 조회·수정하고, 미디어를 생성하고, 읽기 전용 하위 에이전트를 파견하고, 허가된 파일을 읽고, 프로젝트 메모리를 축적할 수 있습니다. 프로젝트는 시리즈와 에피소드로 나눌 수 있으며, 숏폼 드라마의 각 회차는 하나의 캔버스를 갖고 캐릭터 라이브러리와 에셋은 시리즈 전체에서 공유합니다.
 
-![Version](https://img.shields.io/badge/version-0.11.28-6366f1)
+![Version](https://img.shields.io/badge/version-0.12.0-6366f1)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24c8db)
 ![React](https://img.shields.io/badge/React-19-61dafb)
 ![React Flow](https://img.shields.io/badge/React_Flow-12-ff0072)
@@ -80,6 +80,8 @@ AI Canvas Tauri가 도움이 되었다면 [Afdian (爱发电)](https://ifdian.ne
 
 | 기능 | 설명 |
 | --- | --- |
+| 프로젝트 폴더 | 폴더나 `project.aicproj`를 원래 위치에서 엽니다. 업데이트 전에는 백업하세요. 프로젝트를 옮길 때는 먼저 닫고 숨김 폴더 `.aicanvas`를 포함한 전체 폴더를 복사하세요. |
+| Codex와 영화 애니메이션 | 로컬 Codex와 텍스트로 대화하고 같은 대화에서 모델을 바꿀 수 있습니다. 디렉터 노드에서 글로 편집 가능한 3D 장면을 생성하고 스테레오 음향이 포함된 MP4로 내보낼 수 있습니다. |
 | 멀티모달 캔버스 | 텍스트, 이미지, 비디오, 오디오, 애니메이션, Markdown, 샷 리스트, 파노라마, 디렉터와 캔버스 노트를 노드로 연결합니다. Markdown 노드를 선택하면 텍스트 도구 모음에서 빠른 명령을 실행하거나 격자형 스토리보드를 생성할 수 있습니다. |
 | 여러 이미지 편집과 AI 레이어 분리 | Nano Banana 3로 선택한 이미지의 배경과 인물 등을 레이어로 분리합니다. 위치와 순서를 조정하고 버튼을 길게 눌러 원본과 비교한 뒤 새 이미지로 합성할 수 있습니다. |
 | Windows에서 웹 이미지 끌어놓기 | 지원되는 이미지를 브라우저에서 메인 캔버스의 빈 공간에 놓으면 이미지 노드가 생성됩니다. 이미지를 복사해 붙여넣거나 저장한 파일을 끌어올 수도 있습니다. |
@@ -127,7 +129,8 @@ AI Canvas Tauri가 도움이 되었다면 [Afdian (爱发电)](https://ifdian.ne
 | [Zustand 5](https://zustand.docs.pmnd.rs/) | 슬라이스 기반 전역 상태 관리 |
 | [Tailwind CSS 3](https://tailwindcss.com/) | 컴포넌트 스타일 및 `canvas-*` 디자인 토큰 |
 | [Vitest](https://vitest.dev/) | 자동화 테스트 |
-| IndexedDB | 로컬 구조화 데이터 영속화 |
+| SQLite | 데스크톱 프로젝트, 캔버스, 영상 편집 및 프로젝트 대화 |
+| IndexedDB | 로컬 설정과 앱 공용 데이터 |
 
 ## 빠른 시작
 

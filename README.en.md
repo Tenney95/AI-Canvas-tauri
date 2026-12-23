@@ -14,7 +14,7 @@
 
 AI Canvas Tauri organizes text, images, video, audio, frame-by-frame animation, Markdown, shot lists, 360° panoramas and hand-drawn notes into connectable canvas nodes. In a single project you can orchestrate generation pipelines, manage characters, scenes, props and local media assets, run ComfyUI workflows, and use the conversational assistant to query or modify the canvas, generate media, dispatch read-only sub-agents, read authorized files, and accumulate project memory. Projects can also be split into series and episodes — each episode of an AI short drama gets its own canvas, while the character library and assets are shared across the whole series.
 
-![Version](https://img.shields.io/badge/version-0.11.28-6366f1)
+![Version](https://img.shields.io/badge/version-0.12.0-6366f1)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24c8db)
 ![React](https://img.shields.io/badge/React-19-61dafb)
 ![React Flow](https://img.shields.io/badge/React_Flow-12-ff0072)
@@ -84,6 +84,8 @@ If AI Canvas helps you create, you can [support the project on Afdian](https://i
 
 | Capability | Description |
 | --- | --- |
+| Project folders | Open a project folder or `project.aicproj` in place. Back up before upgrading. To move a project, close it and copy the entire folder, including the hidden `.aicanvas` directory. |
+| Codex and cinematic animation | Chat by text with your local Codex client and switch models in the same thread. In a director node, turn a prompt into an editable 3D shot and export an MP4 with stereo audio. |
 | Multimodal node canvas | Connect text, images, video, audio, animation, Markdown, storyboards, panoramas, director nodes and canvas notes. Select a Markdown node to use the text toolbar, run quick commands or generate a storyboard grid. |
 | AI layers in the multi-image editor | Use Nano Banana 3 to separate subjects from the background. Move and reorder layers, hold to compare with the original, then save the composite as a new image. |
 | Web image drag and drop on Windows | Drop a supported image from your browser onto an empty part of the main canvas to create an image node. You can also copy and paste it or save it and drag in the file. |
@@ -131,7 +133,8 @@ Available features depend on the desktop app version. See the [user manual](site
 | [Zustand 5](https://zustand.docs.pmnd.rs/) | Slice-based global state management |
 | [Tailwind CSS 3](https://tailwindcss.com/) | Component styling and `canvas-*` design tokens |
 | [Vitest](https://vitest.dev/) | Automated testing |
-| IndexedDB | Local structured data persistence |
+| SQLite | Desktop projects, canvases, video edits and project conversations |
+| IndexedDB | Local settings and app-wide data |
 
 ## Getting Started
 

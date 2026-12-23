@@ -1,1 +1,1 @@
-AI Canvas v0.11.28 - ComfyUI 参数选择与 ImagineArt 模型接入
+AI Canvas v0.12.0 - 文件夹项目、Codex 助手与电影动画
