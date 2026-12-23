@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { isTauriEnv } from '../../services/fileService';
 import { cinemaExample, engineDesign, interceptor, wingDesign } from '../../services/director/cinema/blueprints';
@@ -64,6 +64,17 @@ function localVariant(scene: CinemaScene, target: CinemaTarget) {
   return replaceCinemaTarget(scene, target, { ...target, pieces });
 }
 
+interface PreviewClock {
+  at: number;
+  seconds: number;
+  rate: number;
+  source?: AudioBufferSourceNode;
+}
+
+function previewSeconds(clock: PreviewClock, now: number) {
+  return clock.seconds + Math.max(0, now - clock.at) * clock.rate / 1000;
+}
+
 export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: CinemaDialogProps) {
   const projectId = useAppStore((s) => s.currentProjectId);
   const data = useAppStore((s) => s.nodes.find((n) => n.id === nodeId && n.type === 'ai-director')?.data);
@@ -88,6 +99,9 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(1);
+  const [rate, setRate] = useState(1);
+  const playback = useRef<PreviewClock | null>(null);
   const sound = useRef<{ context: AudioContext; volume: GainNode } | null>(null);
   const job = useRef<AbortController | null>(null);
   const initial = useRef(initialAction);
@@ -262,10 +276,10 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
       try {
         if (!sound.current) {
           const context = new AudioContext();
-          const volume = context.createGain();
-          volume.gain.value = muted ? 0 : 1;
-          volume.connect(context.destination);
-          sound.current = { context, volume };
+          const gain = context.createGain();
+          gain.gain.value = muted ? 0 : volume;
+          gain.connect(context.destination);
+          sound.current = { context, volume: gain };
         }
         void sound.current.context.resume().catch(() => setError('无法播放预览声音，请检查音频设备'));
       } catch {
@@ -273,51 +287,71 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
       }
     }
     setPlaying((p) => !p);
-  }, [ready, locked, playing, frame, count, muted]);
+  }, [ready, locked, playing, frame, count, muted, volume]);
 
-  const toggleMute = () => {
+  const changeAudio = (level: number, silent: boolean) => {
     const audio = sound.current;
-    if (audio) audio.volume.gain.setTargetAtTime(muted ? 1 : 0, audio.context.currentTime, 0.01);
-    setMuted(!muted);
+    if (audio) {
+      const gain = audio.volume.gain;
+      const value = silent ? 0 : level;
+      if (playback.current?.source) gain.setTargetAtTime(value, audio.context.currentTime, 0.01);
+      else {
+        gain.cancelScheduledValues(0);
+        gain.value = value;
+      }
+    }
+    setVolume(level);
+    setMuted(silent);
   };
 
-  const playbackStart = useRef(frame);
-  useEffect(() => { if (!playing) playbackStart.current = frame; }, [frame, playing]);
+  // Rebase at the exact playhead, including the fractional frame. Keep the live audio source.
+  const changeRate = (next: number) => {
+    const clock = playback.current;
+    if (clock) {
+      const now = performance.now();
+      clock.seconds = previewSeconds(clock, now);
+      clock.at = now;
+      clock.rate = next;
+      if (clock.source) clock.source.playbackRate.value = next;
+    }
+    setRate(next);
+  };
+
+  const startClock = useEffectEvent((): PreviewClock => ({
+    at: performance.now(), seconds: frame / CINEMA_FPS, rate,
+  }));
   useEffect(() => {
     if (!playing || !ready || locked) return;
-    const start = performance.now();
-    const offset = playbackStart.current >= count - 1 ? 0 : playbackStart.current;
+    const clock = startClock();
+    playback.current = clock;
     const audio = sound.current;
-    let source: AudioBufferSourceNode | undefined;
-    let stopped = false;
     if (audio && display) {
       void display.soundtrack.then((buffer) => {
-        if (stopped) return;
-        const time = offset / CINEMA_FPS + (performance.now() - start) / 1000;
+        if (playback.current !== clock) return;
+        const time = previewSeconds(clock, performance.now());
         if (time >= buffer.duration) return;
-        source = audio.context.createBufferSource();
+        const source = audio.context.createBufferSource();
         source.buffer = buffer;
+        source.playbackRate.value = clock.rate;
         source.connect(audio.volume);
         source.start(0, time);
+        clock.source = source;
       }).catch(() => {
-        if (!stopped) setError('无法播放预览声音，请检查音频设备');
+        if (playback.current === clock) setError('无法播放预览声音，请检查音频设备');
       });
     }
-    let ticket: number;
     const advance = (now: number) => {
-      const f = offset + Math.max(0, Math.floor((now - start) * CINEMA_FPS / 1000));
+      const f = Math.floor(previewSeconds(clock, now) * CINEMA_FPS);
       setFrame(Math.min(count - 1, f));
       if (f < count - 1) ticket = requestAnimationFrame(advance);
       else setPlaying(false);
     };
-    ticket = requestAnimationFrame(advance);
+    let ticket = requestAnimationFrame(advance);
     return () => {
-      stopped = true;
+      playback.current = null;
       cancelAnimationFrame(ticket);
-      if (source) {
-        source.stop();
-        source.disconnect();
-      }
+      clock.source?.stop();
+      clock.source?.disconnect();
     };
   }, [count, playing, ready, locked, display]);
 
@@ -381,7 +415,7 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
     canUndo: !!history?.past.length && !preview && !locked && ready,
     canRedo: !!history?.future.length && !preview && !locked && ready,
     model, provider, setSelection, description, setDescription, canGenerate, canRedesign, generate,
-    seek, play, muted, toggleMute, cancel, apply, compare, discard, outputFrame, outputVideo, progress, tryExample, propose,
+    seek, play, muted, volume, rate, changeAudio, changeRate, cancel, apply, compare, discard, outputFrame, outputVideo, progress, tryExample, propose,
   };
 }
 

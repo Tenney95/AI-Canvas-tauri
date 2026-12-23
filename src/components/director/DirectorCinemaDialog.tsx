@@ -1,8 +1,12 @@
-import { useEffect, useRef } from 'react';
+import { lazy, Suspense, useEffect, useRef } from 'react';
+import { useReducedMotion } from 'framer-motion';
 import { Icon } from '@iconify/react';
 import { useT } from '../../i18n';
 import { cinemaExample } from '../../services/director/cinema/blueprints';
-import { CINEMA_FPS, cinemaSelection } from '../../services/director/cinema/schema';
+import { CINEMA_FPS } from '../../services/director/cinema/schema';
+import { resolveAppearanceMode } from '../../services/appearance/appearanceRuntime';
+import { useAppStore } from '../../store/useAppStore';
+import LazyLoadBoundary from '../shared/LazyLoadBoundary';
 import type { CinemaScene } from '../../types/directorCinema';
 import ModalOverlay from '../shared/ModalOverlay';
 import ModelSelector from '../nodes/shared/ModelSelector';
@@ -14,39 +18,62 @@ import { useCinemaEditor, type CinemaDialogProps, type CinemaEditor } from './us
 import DirectorCinemaViewport from './DirectorCinemaViewport';
 import './directorCinema.css';
 
+const MetalFx = lazy(() => import('../nodes/shared/PolishMetalFx'));
+
+function CinemaModelSelector({ editor, pill = false }: { editor: CinemaEditor; pill?: boolean }) {
+  return <ModelSelector nodeType="ai-text" size="sm" appearance={pill ? 'pill' : 'default'}
+    selectedModel={editor.model} selectedProvider={editor.provider}
+    disabled={editor.locked || !!editor.preview || !editor.desktop} persistPreference={false}
+    onSelect={(option) => editor.setSelection({ model: option.value, provider: option.provider })} />;
+}
+
 function LocalInstruction({ editor }: { editor: CinemaEditor }) {
   const t = useT();
-  const { current, target, locked, frame } = editor;
-  if (!current || !target) return null;
-  const { actor, part } = cinemaSelection(current.scene, target);
+  const reduceMotion = useReducedMotion();
+  const performanceMode = useAppStore((s) => s.config.performanceMode);
+  const theme = useAppStore((s) => resolveAppearanceMode(s.config.appearance?.mode ?? s.config.theme));
+  const { target, locked, canRedesign } = editor;
+  if (!target) return null;
+  const submit = <button type="button" className="ui-ai-input__icon-btn ui-ai-input__submit"
+    aria-label={t('生成改型')} title={!editor.model ? t('请先选择文本模型') : t('回车生成，Shift+Enter 换行')}
+    disabled={!canRedesign} onClick={() => editor.generate(true)}>
+    {editor.busy ? <span className="ui-spinner" /> : <Icon icon="lucide:arrow-up" width={16} />}
+  </button>;
   return (
-    <div className="cinema-note" role="group" aria-label={t('修改选中造型')} data-part={target.partId ?? ''} data-actor={actor.id}>
-      <div className="cinema-row">
-        <strong>{t(part?.name ?? actor.name)}</strong>
-        <span className="ui-hint tabular-nums">{(frame / CINEMA_FPS).toFixed(2)}s</span>
-        <span className="cinema-spacer" />
-        <Icon icon="lucide:lock-keyhole" width={12} />
-        <span className="ui-hint">{t('运镜与轨迹已锁定')}</span>
+    <div className="cinema-note ui-ai-input" role="group" aria-label={t('修改选中造型')}
+      data-part={target.partId ?? ''} data-actor={target.actorId} aria-busy={!!editor.busy}>
+      <div className="ui-ai-input__body">
+        <textarea className="ui-ai-input__editor" aria-label={t('造型修改指令')} rows={3} value={editor.instruction}
+          maxLength={2000} autoFocus placeholder={t('描述想改变的外形、结构或材质…')} disabled={locked}
+          onChange={(event) => editor.setInstruction(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.repeat) return;
+            if (!canRedesign) return;
+            event.preventDefault();
+            editor.generate(true);
+          }} />
         <PopupCloseButton ariaLabel={t('取消选中')} onClick={editor.resetSelection} disabled={locked} />
       </div>
-      <textarea className="ui-textarea" aria-label={t('造型修改指令')} rows={2} value={editor.instruction}
-        maxLength={2000} autoFocus placeholder={t('描述想改变的外形、结构或材质…')} disabled={locked}
-        onChange={(event) => editor.setInstruction(event.currentTarget.value)}
-        onKeyDown={(event) => {
-          if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.repeat) return;
-          if (!editor.canRedesign) return;
-          event.preventDefault();
-          editor.generate(true);
-        }} />
-      <div className="cinema-row">
-        <button type="button" disabled={locked} className="ui-btn ui-btn--ghost ui-btn--sm" onClick={editor.tryExample}>
-          <Icon icon="lucide:shapes" width={14} />{t('试用本地改型')}
-        </button>
-        <span className="cinema-spacer" />
-        <button type="button" className="ui-btn ui-btn--primary ui-btn--sm" onClick={() => editor.generate(true)}
-          title={!editor.model ? t('请先选择文本模型') : t('回车生成，Shift+Enter 换行')} disabled={!editor.canRedesign}>
-          <Icon icon="lucide:sparkles" width={14} />{t('生成改型')}
-        </button>
+      <div className="ui-ai-input__footer ui-ai-input__footer--single-row">
+        <CinemaModelSelector editor={editor} pill />
+        <div className="ui-ai-input__tools">
+          <span className="cinema-lock" title={t('运镜与轨迹已锁定')}>
+            <Icon icon="lucide:lock-keyhole" width={14} /><span className="sr-only">{t('运镜与轨迹已锁定')}</span>
+          </span>
+          <button type="button" disabled={locked} className="ui-ai-input__icon-btn cinema-local"
+            title={t('试用本地改型')} aria-label={t('试用本地改型')} onClick={editor.tryExample}>
+            <Icon icon="lucide:shapes" width={16} /><span>{t('试用本地改型')}</span>
+          </button>
+          {performanceMode || reduceMotion ? submit : (
+            <LazyLoadBoundary label={t('助手发送按钮特效')} errorFallback={submit}>
+              <Suspense fallback={submit}>
+                <MetalFx className="ui-ai-input__send-metal" variant="circle" theme={theme}
+                  preset={theme === 'light' ? 'silver' : 'chromatic'} strength={theme === 'light' ? 0.65 : 0.81}
+                  paused={!canRedesign} normalizeHostStyles={false} innerShadow>{submit}</MetalFx>
+              </Suspense>
+            </LazyLoadBoundary>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -120,9 +147,7 @@ function CinemaPrompt({ editor }: { editor: CinemaEditor }) {
           {editor.description.length > 12000 && <span className="ui-error">{t('最多 12000 字符')}</span>}
         </div>
       </fieldset>
-      <ModelSelector nodeType="ai-text" size="sm" selectedModel={editor.model} selectedProvider={editor.provider}
-        disabled={locked || !editor.desktop} persistPreference={false}
-        onSelect={(option) => editor.setSelection({ model: option.value, provider: option.provider })} />
+      <CinemaModelSelector editor={editor} />
       <button type="button" className="ui-btn ui-btn--primary ui-btn--sm" disabled={!editor.canGenerate}
         title={!editor.model ? t('请先选择文本模型') : t('Shift+Enter 生成镜头')} onClick={() => editor.generate(false)}>
         <Icon icon="lucide:clapperboard" width={15} />{t('生成镜头')}
@@ -191,8 +216,10 @@ export default function DirectorCinemaDialog(props: CinemaDialogProps) {
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
-      if (locked || event.defaultPrevented || event.isComposing || !(event.target instanceof HTMLElement)
-        || event.target.closest('button,input,textarea,select,[contenteditable=true],[role=combobox],[role=menu]')) return;
+      if (locked || event.defaultPrevented || event.isComposing || !(event.target instanceof HTMLElement)) return;
+      const stepping = event.code === 'ArrowLeft' || event.code === 'ArrowRight';
+      const playerButton = stepping && event.target.closest('.cinema-transport .ui-video-player__control');
+      if (!playerButton && event.target.closest('button,input,textarea,select,[contenteditable=true],[role=combobox],[role=menu]')) return;
       if (event.code === 'Space' && !event.repeat) play();
       else if (event.code === 'ArrowLeft') seek(frame - 1);
       else if (event.code === 'ArrowRight') seek(frame + 1);

@@ -2,7 +2,7 @@
  * VideoPlayer — 提供通用视频播放界面与交互。
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type VideoHTMLAttributes } from 'react';
-import { Icon } from '@iconify/react';
+import { timeLabel, useVideoPlayerControls } from './useVideoPlayerControls';
 import { releaseViewportVideoElement } from './viewportVideoResource';
 import { useT } from '../../i18n';
 import { useComfyMediaSource } from '../../hooks/useComfyMediaSource';
@@ -38,11 +38,6 @@ export interface VideoPlayerProps {
   onEnded?: () => void;
   /** 全屏预览宿主可提供关闭入口；普通嵌入不拦截页面 Esc。 */
   onEscape?: () => void;
-}
-
-function timeLabel(seconds: number): string {
-  const value = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
-  return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, '0')}`;
 }
 
 /** 按媒体元素错误分类，不展示可能带有路径或链接的原始 message。 */
@@ -90,13 +85,10 @@ export default function VideoPlayer({ src: source, poster: sourcePoster, name, a
     videoRef.current = video;
     mediaRef?.(video);
   }, [mediaRef]);
-  const claimedEscape = useRef(false);
   const preferredRate = useRef(1);
   const preferredAudio = useRef({ volume: 1, muted: false });
   const requestedPlayback = useRef<string | undefined>(undefined);
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const controlsRef = useRef<HTMLDivElement | null>(null);
-  const popupRef = useRef<HTMLDivElement | null>(null);
   const progressRef = useRef<HTMLDivElement | null>(null);
   const progressInputRef = useRef<HTMLInputElement | null>(null);
   const pendingSeekRef = useRef<{ source: string; time: number } | null>(null);
@@ -117,10 +109,7 @@ export default function VideoPlayer({ src: source, poster: sourcePoster, name, a
   const [rate, setRate] = useState(1);
   const [volume, setVolume] = useState(1);
   const [bufferedEnd, setBufferedEnd] = useState(0);
-  const [menu, setMenu] = useState<'speed' | 'time' | null>(null);
-  const [remainingTime, setRemainingTime] = useState(false);
   const [hover, setHover] = useState<{ ratio: number; time: number } | null>(null);
-  const [fullscreenError, setFullscreenError] = useState(false);
   const [blocked, setBlocked] = useState(false);
   const [failed, setFailed] = useState<{ src: string; message: string; code?: number } | null>(null);
   const src = useComfyMediaSource(active && !retryingSource ? source : undefined, () => {
@@ -136,7 +125,6 @@ export default function VideoPlayer({ src: source, poster: sourcePoster, name, a
   const duration = Number.isFinite(knownDuration) && knownDuration > 0 ? knownDuration : 0;
   const canSeek = !!source && duration > 0 && (active || !!onRequestSeek);
   const buffered = duration ? Math.min(100, Math.max(time, bufferedEnd) / duration * 100) : 0;
-  const silent = muted || volume === 0;
   const handlePlayFailure = useCallback((video: HTMLVideoElement, playbackSource: string, error: unknown) => {
     if (videoRef.current !== video || video.getAttribute('src') !== playbackSource) return;
     const errorName = typeof error === 'object' && error !== null && 'name' in error ? error.name : undefined;
@@ -199,12 +187,17 @@ export default function VideoPlayer({ src: source, poster: sourcePoster, name, a
     if (video.error || !video.getAttribute('src')) { video.src = playbackSource; video.load(); }
     void video.play().catch((error: unknown) => handlePlayFailure(video, playbackSource, error));
   };
-  const fullscreen = () => {
-    if (onFullscreen && !document.fullscreenElement) { onFullscreen(); return; }
-    const operation = document.fullscreenElement ? document.exitFullscreen?.() : stageRef.current?.requestFullscreen?.();
-    if (operation) void operation.catch(() => setFullscreenError(true));
-    else setFullscreenError(true);
-  };
+  const { controlsRef, controlRow, closeMenu } = useVideoPlayerControls({
+    stageRef, active, canPlay: !!source, mediaReady: !!src, playing: active && playing,
+    rate, muted, volume, time, duration, onFullscreen, onEscape,
+    onTogglePlay: () => {
+      const video = videoRef.current;
+      if (!video || video.paused) play();
+      else video.pause();
+    },
+    onRateChange: (value) => { if (videoRef.current) videoRef.current.playbackRate = value; },
+    onAudioChange: changeAudio,
+  });
 
   useEffect(() => () => finishScrub(), [src, active, finishScrub]);
 
@@ -230,49 +223,6 @@ export default function VideoPlayer({ src: source, poster: sourcePoster, name, a
     }
     return () => { current = false; releaseViewportVideoElement(video); };
   }, [source, src, autoPlay, active, handlePlayFailure]);
-
-  // 子播放器先登记释放键处理，避免蒙层把收起菜单或退出原生全屏的 Esc 当成关闭预览。
-  useLayoutEffect(() => {
-    if (!active) return;
-    const release = (event: KeyboardEvent) => {
-      if (document.querySelector('.reference-content-preview') && !stageRef.current?.closest('.reference-content-preview')) {
-        claimedEscape.current = false;
-        return;
-      }
-      if (event.key === 'Escape' && claimedEscape.current) {
-        claimedEscape.current = false;
-        event.stopImmediatePropagation();
-      }
-    };
-    window.addEventListener('keyup', release, true);
-    return () => window.removeEventListener('keyup', release, true);
-  }, [active]);
-
-  useEffect(() => {
-    if (!active) return;
-    const keyboard = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing) return;
-      // 顶层引用预览独占键盘；背景资源库播放器不能因监听顺序抢先关闭。
-      if (document.querySelector('.reference-content-preview') && !stageRef.current?.closest('.reference-content-preview')) return;
-      // 仅处理自己的全屏或菜单；嵌入页面时不抢占其他组件的 Esc。
-      const fullscreenElement = document.fullscreenElement;
-      if (fullscreenElement) {
-        if (fullscreenElement === stageRef.current || stageRef.current?.contains(fullscreenElement)) {
-          claimedEscape.current = true;
-          event.stopImmediatePropagation();
-        }
-        return;
-      }
-      if (!onEscape && !stageRef.current?.contains(event.target as Node)) return;
-      if (!menu && !onEscape) return;
-      event.preventDefault(); event.stopImmediatePropagation();
-      claimedEscape.current = true;
-      if (menu) { setMenu(null); controlsRef.current?.querySelector<HTMLButtonElement>(`[data-video-${menu}-trigger]`)?.focus(); }
-      else onEscape?.();
-    };
-    window.addEventListener('keydown', keyboard, true);
-    return () => window.removeEventListener('keydown', keyboard, true);
-  }, [onEscape, menu, active]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -325,18 +275,6 @@ export default function VideoPlayer({ src: source, poster: sourcePoster, name, a
     };
   }, [src, active, paintProgress]);
 
-  useEffect(() => {
-    if (!menu) return;
-    popupRef.current?.querySelector<HTMLElement>(menu === 'speed' ? 'input' : '[aria-checked="true"]')?.focus();
-    const outside = (event: PointerEvent) => {
-      // 按钮等交互目标先完成自己的点击；例如关闭预览不应被收起菜单打断。
-      if (event.target instanceof Element && event.target.closest('button, a, input, select, textarea')) return;
-      if (!controlsRef.current?.contains(event.target as Node)) setMenu(null);
-    };
-    window.addEventListener('pointerdown', outside, true);
-    return () => window.removeEventListener('pointerdown', outside, true);
-  }, [menu]);
-
   return (
     <div ref={stageRef} className={`ui-video-player [&:fullscreen]:pt-3${compact ? ' ui-video-player--compact' : ''} ${className}`} tabIndex={compact ? 0 : undefined} aria-label={t('{name} 视频播放器', { name })}
       onKeyDown={(event) => {
@@ -365,7 +303,7 @@ export default function VideoPlayer({ src: source, poster: sourcePoster, name, a
             onTimeUpdate={(event) => { setTime(event.currentTarget.currentTime); updateBuffer(event.currentTarget); }}
             onProgress={(event) => updateBuffer(event.currentTarget)}
             onPlay={() => { setPlaying(true); setBlocked(false); setFailed(null); onPlay?.(); }}
-            onPause={(event) => { setPlaying(false); setTime(event.currentTarget.currentTime); setMenu(null); onPause?.(); }}
+            onPause={(event) => { setPlaying(false); setTime(event.currentTarget.currentTime); closeMenu(); onPause?.(); }}
             onEnded={(event) => { setPlaying(false); setTime(event.currentTarget.currentTime); onEnded?.(); }}
             onSeeking={(event) => setTime(event.currentTarget.currentTime)}
             onSeeked={(event) => setTime(event.currentTarget.currentTime)}
@@ -422,50 +360,7 @@ export default function VideoPlayer({ src: source, poster: sourcePoster, name, a
             }} />
           {hover && src && <div className="ui-video-player__seek-anchor" style={{ '--video-hover': `${hover.ratio * 100}%` } as CSSProperties}><VideoSeekPreview key={src} src={src} time={hover.time} /></div>}
           </div>
-          <div className="ui-video-player__control-row">
-            <div className="ui-video-player__control-left">
-              <button type="button" className="ui-btn ui-btn--ghost ui-video-player__control" aria-label={active && playing ? t('暂停视频') : t('播放视频')} disabled={!source}
-                onClick={() => { if (!videoRef.current || videoRef.current.paused) play(); else videoRef.current.pause(); }}><Icon icon={active && playing ? 'lucide:pause' : 'lucide:play'} className="ui-video-player__play-icon" aria-hidden="true" /></button>
-              <div className="ui-video-player__control-anchor">
-                <button type="button" className="ui-btn ui-btn--ghost ui-video-player__control ui-video-player__speed-trigger" data-video-speed-trigger
-                  aria-label={t('播放速度')} aria-haspopup="dialog" aria-expanded={menu === 'speed'} disabled={!src || !active} onClick={() => setMenu(menu === 'speed' ? null : 'speed')}>{rate}×</button>
-                {menu === 'speed' && <div ref={popupRef} className="ui-menu ui-menu--up ui-video-player__speed-popover p-3" role="dialog" aria-label={t('播放速度设置')}>
-                  <h2 className="pb-3 text-sm font-semibold text-canvas-text">{t('播放速度')}</h2>
-                  <div className="ui-video-player__speed-options">{[0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((value) => <button type="button" key={value}
-                    className={`ui-btn ui-btn--ghost ui-video-player__speed-option${rate === value ? ' is-selected' : ''}`} aria-label={t('{rate} 倍速', { rate: value })} aria-pressed={rate === value}
-                    onClick={() => { if (videoRef.current) videoRef.current.playbackRate = value; }}>{value}</button>)}</div>
-                  <div className="ui-video-player__value-track" style={{ '--video-value': `${(rate - 0.25) / 1.75 * 100}%` } as CSSProperties}><span aria-hidden="true" className="ui-video-player__value-fill" /><span aria-hidden="true" className="ui-video-player__value-marker" />
-                    <input className="ui-video-player__range-hit" type="range" data-native-range min={0.25} max={2} step={0.25} value={rate} aria-label={t('调整播放速度')}
-                      onChange={(event) => { if (videoRef.current) videoRef.current.playbackRate = Number(event.currentTarget.value); }} />
-                  </div>
-                </div>}
-              </div>
-              <div className="ui-video-player__volume">
-                <button type="button" className="ui-btn ui-btn--ghost ui-video-player__control" aria-label={silent ? t('取消静音') : t('静音视频')} disabled={!src}
-                  onClick={() => changeAudio(silent && !volume ? 1 : volume, !silent)}><Icon icon={silent ? 'lucide:volume-x' : 'lucide:volume-2'} aria-hidden="true" /></button>
-                <input className="ui-slider ui-video-player__volume-track" type="range" min={0} max={1} step={0.01} value={silent ? 0 : volume} aria-label={t('视频音量')} disabled={!src}
-                  style={{ '--range-progress': `${silent ? 0 : volume * 100}%` } as CSSProperties}
-                  onChange={(event) => { const nextVolume = Number(event.currentTarget.value); changeAudio(nextVolume, nextVolume === 0); }} />
-              </div>
-            </div>
-            <div className="ui-video-player__time-format ui-video-player__control-anchor">
-              <time className="text-sm font-medium tabular-nums text-canvas-text">{remainingTime ? `-${timeLabel(duration - time)}` : timeLabel(time)} / {timeLabel(duration)}</time>
-              <button type="button" className="ui-btn ui-btn--ghost ui-video-player__control ui-video-player__time-trigger" data-video-time-trigger aria-label={t('时间显示格式')} aria-haspopup="menu" aria-expanded={menu === 'time'} onClick={() => setMenu(menu === 'time' ? null : 'time')}><Icon icon="lucide:chevron-down" aria-hidden="true" /></button>
-              {menu === 'time' && <div ref={popupRef} className="ui-menu ui-menu--up ui-video-player__time-popover" role="menu" aria-label={t('时间显示格式选项')}
-                onKeyDown={(event) => {
-                  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-                  const options = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'));
-                  const index = options.indexOf(event.target as HTMLButtonElement);
-                  const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
-                  event.preventDefault(); event.stopPropagation(); options[next]?.focus();
-                }}>
-                {[false, true].map((value) => <button type="button" key={String(value)} className={`ui-menu__item${remainingTime === value ? ' is-active' : ''}`} role="menuitemradio" aria-checked={remainingTime === value}
-                  onClick={() => { setRemainingTime(value); setMenu(null); controlsRef.current?.querySelector<HTMLButtonElement>('[data-video-time-trigger]')?.focus(); }}>{value ? t('剩余时间 / 总时长') : t('已播放 / 总时长')}</button>)}
-              </div>}
-            </div>
-            <div className="flex justify-end"><button type="button" className="ui-btn ui-btn--ghost ui-video-player__control ui-video-player__fullscreen-control" aria-label={t('全屏播放视频')} onClick={fullscreen}><Icon icon="lucide:expand" aria-hidden="true" /></button></div>
-          </div>
-          {fullscreenError && <p role="status" className="pt-2 text-xs text-canvas-text-secondary">{t('此窗口暂不支持播放器全屏')}</p>}
+          {controlRow}
         </div>
       </div>
   );

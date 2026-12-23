@@ -1,7 +1,7 @@
 /**
  * ModelPicker — 提供模型分组与选择界面与交互。
  */
-import { useId, useLayoutEffect, useEffect, useRef, useState, useCallback, type CSSProperties, type FocusEventHandler, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useId, useLayoutEffect, useEffect, useRef, useState, useCallback, useSyncExternalStore, type CSSProperties, type FocusEventHandler, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, usePresence } from 'framer-motion';
 import { useLiquidGlassEnabled } from '../../services/appearance/liquidGlassMode';
@@ -84,10 +84,21 @@ interface ModelMenuPortalProps {
   onBlur?: FocusEventHandler<HTMLDivElement>;
 }
 
+function subscribeFullscreen(listener: () => void) {
+  document.addEventListener('fullscreenchange', listener);
+  return () => document.removeEventListener('fullscreenchange', listener);
+}
+
 /** Only the last rendered menu stays for the visual exit. The caller closes
  * immediately, releasing focus, outside listeners and workflow probes. */
 function ModelMenuSurface({ id, anchor, position, panelRef, children, onBlur, motion }: Omit<ModelMenuPortalProps, 'open'>) {
   const [present, remove] = usePresence();
+  // A body portal sits behind the fullscreen element. Only move menus belonging to that stage.
+  const host = useSyncExternalStore(subscribeFullscreen, () => {
+    const stage = document.fullscreenElement;
+    const trigger = anchor && 'current' in anchor ? anchor.current : anchor;
+    return stage && trigger && stage.contains(trigger) ? stage : document.body;
+  });
   const glass = useLiquidGlassEnabled(anchor);
   const pathRef = useRef<SVGPathElement>(null);
   const plain = useRef<ReturnType<typeof createSelectMotion> | null>(null);
@@ -129,7 +140,7 @@ function ModelMenuSurface({ id, anchor, position, panelRef, children, onBlur, mo
       cancelAnimationFrame(frame);
       delete panel.dataset.glassPending;
     };
-  }, [anchor, glass, panelRef, position, motion]);
+  }, [anchor, glass, panelRef, position, motion, host]);
 
   useLayoutEffect(() => {
     if (motion?.current.keyboard) {
@@ -138,7 +149,7 @@ function ModelMenuSurface({ id, anchor, position, panelRef, children, onBlur, mo
     } else {
       plain.current?.play(present);
     }
-  }, [present, anchor, glass, panelRef, position, motion]);
+  }, [present, anchor, glass, panelRef, position, motion, host]);
 
   useLayoutEffect(() => {
     const panel = panelRef.current;
@@ -151,7 +162,7 @@ function ModelMenuSurface({ id, anchor, position, panelRef, children, onBlur, mo
       ?? panel.querySelector<HTMLButtonElement>('.ui-model-menu__group.has-active > [data-model-menu-group]:not(:disabled)')
       ?? panel.querySelector<HTMLButtonElement>('[data-model-menu-control]:not(:disabled)');
     focusModelMenuControl(panel, selected ?? undefined);
-  }, [panelRef, present]);
+  }, [panelRef, present, host]);
 
   useEffect(() => {
     if (present) return;
@@ -163,7 +174,7 @@ function ModelMenuSurface({ id, anchor, position, panelRef, children, onBlur, mo
     // glass-hold finishes when the lens lands. Only guard against a lost renderer here.
     const timeout = window.setTimeout(() => remove?.(), 1000);
     return () => window.clearTimeout(timeout);
-  }, [glass, panelRef, present, remove]);
+  }, [glass, panelRef, present, remove, host]);
 
   return createPortal(
     <div id={id} ref={panelRef} className="ui-model-menu__surface nowheel nodrag nopan"
@@ -180,7 +191,7 @@ function ModelMenuSurface({ id, anchor, position, panelRef, children, onBlur, mo
       }}>
       {!glass && <svg className="ui-select__surface" aria-hidden="true"><path ref={pathRef} /></svg>}
       {children}
-    </div>, document.body,
+    </div>, host,
   );
 }
 
