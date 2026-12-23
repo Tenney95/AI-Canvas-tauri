@@ -6,7 +6,6 @@
  * - 记录 `canvasId / episodeId / projectId -> ownerProjectId` 及项目内对话/任务/记忆归属索引；
  * - 记录当前活动会话项目 ID 及各目录在线探测状态，供启动页与领域仓储路由使用。
  */
-import { isTauriEnv } from '../fs/core';
 import { projectStoreList, projectStoreProbeRoots } from './client';
 import type {
   ProjectRootProbeStatus,
@@ -40,7 +39,9 @@ if (import.meta.hot) import.meta.hot.data.folderRegistryState = state;
 let pendingRefresh: Promise<RegisteredProjectSummary[]> | null = null;
 
 export function isFolderStoreEnabled(): boolean {
-  return isTauriEnv();
+  // 目录仓储依赖 IPC。Web 预览可能只注入了环境标记，没有可用的命令桥。
+  return typeof window !== 'undefined'
+    && typeof (window as Window & { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__?.invoke === 'function';
 }
 
 export async function refreshFolderRegistryCache(): Promise<RegisteredProjectSummary[]> {

@@ -132,6 +132,6 @@ export async function assertNativeBuiltinVideoPrepared(record: NativeMediaTaskRe
 
 export function retainNativeVideoSubmissionFailure(record: NativeMediaTaskRecord, taskId: string | undefined,
   notStarted: boolean): Promise<NativeMediaTaskRecord> {
-  return recordNativeMediaSubmission(record.operationId, record.lease,
+  return recordNativeMediaSubmission(record, record.lease,
     taskId ? { taskId } : notStarted ? { notStarted: true } : { unknown: true }).catch(() => record);
 }

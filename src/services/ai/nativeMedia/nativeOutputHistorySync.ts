@@ -14,6 +14,7 @@ import { getMediaGenerationCategory } from '../../../utils/nodeGeneration';
 import type { HistoryRecord } from '../../indexedDbService';
 import { listNativeMediaTrashIntents } from '../../fs/undoTrashJournal';
 import { nativeGeneratedMediaTrashState } from '../../fs/trash';
+import { getActiveFolderProjectId, resolveFolderProjectOwner } from '../../projectStore/registryCache';
 
 export interface RecycledOutputFile {
   canvasId: string;
@@ -77,6 +78,10 @@ export function syncNativeOutputHistory(canvasId: string): Promise<void> {
   if (running) return running;
   const pending = (async () => {
     const candidates = await readNativeOutputHistory(canvasId);
+    const folderOwner = resolveFolderProjectOwner(canvasId);
+    // 非活动目录只读现有历史。等用户切回原项目，再由持有写锁的会话消费回执。
+    if (folderOwner && (folderOwner !== getActiveFolderProjectId()
+      || candidates.some((candidate) => candidate.ownerProjectId !== folderOwner))) return;
     const unseen = await getUnprojectedNativeOutputHistory(candidates.map((item) => item.entry));
     if (!unseen.length) return;
     const ids = new Set(unseen.map((entry) => entry.id));
@@ -121,7 +126,7 @@ export function syncNativeOutputHistory(canvasId: string): Promise<void> {
       } catch { /* 不消费尚未核验的媒体身份。 */ }
     }
     const latest = await readNativeOutputHistoryTarget(canvasId);
-    if (!configValuesEqual(latest, target)) return;
+    if (!configValuesEqual(latest, target) || resolveFolderProjectOwner(canvasId) !== folderOwner) return;
     await putNativeOutputHistoryEntries(records);
   })().finally(() => { if (syncing.get(canvasId) === pending) syncing.delete(canvasId); });
   syncing.set(canvasId, pending);

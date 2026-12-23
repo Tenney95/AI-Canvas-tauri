@@ -3,8 +3,8 @@ import type { CanvasContext } from '../../types/project';
 import type { NativeMediaLocalOutput, NativeMediaSubmissionPreparation, MediaKind } from '../../types/media';
 import type { NativeMediaTaskRecord } from './nativeMediaTaskRepository';
 import { ACTIVE_NATIVE_MEDIA_STATES, validateNativeMediaTaskRecord, normalizeNativeMediaProviderBase, readRelatedNativeMediaTasks } from './nativeMediaTaskRepository';
-import { assertNoPendingNativeSharedSync, EXCHANGE, ROOTS, CANVASES, EPISODES, REVISIONS, TRANSFER, openNativeProjectDatabase,
-  readCanvasTarget, transact, increment, type NativeProjectOptions } from './nativeProjectRepository';
+import { EXCHANGE, ROOTS, CANVASES, EPISODES, REVISIONS, TRANSFER, increment, isNativeProjectId, type NativeProjectOptions } from './nativeProjectRepository';
+import { openMediaDatabase, transactMedia, type MediaTransaction } from '../projectStore/mediaTransaction';
 import { validateNativeMediaLocalOutputs } from '../ai/nativeMedia/nativeMediaCollection';
 import { configValuesEqual } from '../configPatch';
 import { validateNativeProtocolContext } from '../ai/nativeMedia/nativeProtocolContext';
@@ -34,7 +34,6 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{1
 const bounded = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 256
   && ![...value].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127);
 const fail = (): never => { throw new Error('原工作流回执或租约已变化，已保存材料保留，不会重新提交生成'); };
-const req = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
 function fields(value: unknown, allowed: readonly string[]): boolean {
   return !!value && typeof value === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(value))
     && Reflect.ownKeys(value).every((key) => typeof key === 'string' && allowed.includes(key) && 'value' in Object.getOwnPropertyDescriptor(value, key)!);
@@ -110,22 +109,28 @@ export async function createNativeWorkflowReceipt(main: NativeMediaTaskRecord, d
   const receipt = validateNativeWorkflowReceipt({ projectId: PREFIX + main.operationId, kind: 'native-workflow-v1', operationId: main.operationId,
     ownerProjectId: main.ownerProjectId, canvasId: main.canvasId, episodeId: main.episodeId, projectEpoch: main.projectEpoch, canvasEpoch: main.canvasEpoch,
     nodeId: main.nodeId, descriptor: structuredClone(descriptor), submissions: Array.from({ length: count }, () => ({ id: crypto.randomUUID(), state: 'prepared', taskIds: [] })), tasks: [], revision: 0 });
-  const db = await openNativeProjectDatabase(false, options); if (!db) return fail();
-  try { return await transact(db, 'readwrite', options, async (tx) => {
-    if (tx.durability !== 'strict') return fail();
-    const row = await req(tx.objectStore(EXCHANGE).get(main.projectId)) as NativeMediaTaskRecord | undefined;
+  const db = await openMediaDatabase(main.ownerProjectId, options); if (!db) return fail();
+  try { return await transactMedia(db, 'readwrite', options, async (tx) => {
+    const row = await tx.get(EXCHANGE, main.projectId) as NativeMediaTaskRecord | undefined;
     if (!row || row.lease !== main.lease || row.revision !== main.revision || row.status !== 'prepared' || !isNativeWorkflowReceiptFor(receipt, row)) return fail();
-    const revision = await req(tx.objectStore(REVISIONS).get(main.ownerProjectId)) as { projectId: string; changeRevision: number } | undefined;
+    const revision = await tx.get(REVISIONS, main.ownerProjectId) as { projectId: string; changeRevision: number } | undefined;
     if (!revision) return fail();
-    await Promise.all([req(tx.objectStore(EXCHANGE).add(receipt)), req(tx.objectStore(REVISIONS).put({ ...revision, changeRevision: increment(revision.changeRevision) }))]); return receipt;
+    await Promise.all([tx.add(EXCHANGE, receipt), tx.put(REVISIONS, { ...revision, changeRevision: increment(revision.changeRevision) })]); return receipt;
   }, [EXCHANGE, REVISIONS], true); } finally { db.close(); }
 }
-export async function readNativeWorkflowReceipt(operationId: string, options: NativeProjectOptions = {}): Promise<NativeWorkflowReceipt | undefined> {
-  if (!UUID.test(operationId)) return fail();
-  const db = await openNativeProjectDatabase(false, options); if (!db) return;
-  try { return await transact(db, 'readonly', options, async (tx) => {
-    const value = await req(tx.objectStore(EXCHANGE).get(PREFIX + operationId)) as NativeWorkflowReceipt | undefined;
-    return value && validateNativeWorkflowReceipt(value);
+/** 业务调用按原任务归属查找，只有旧 IndexedDB 允许单独使用操作 ID。 */
+export async function readNativeWorkflowReceipt(source: Pick<NativeMediaTaskRecord, 'ownerProjectId' | 'operationId'> | string,
+  options: NativeProjectOptions = {}): Promise<NativeWorkflowReceipt | undefined> {
+  const operationId = typeof source === 'string' ? source : source.operationId;
+  const ownerProjectId = typeof source === 'string' ? undefined : source.ownerProjectId;
+  if (!UUID.test(operationId) || typeof source !== 'string' && !isNativeProjectId(ownerProjectId)) return fail();
+  const db = await openMediaDatabase(ownerProjectId, options); if (!db) return;
+  try { return await transactMedia(db, 'readonly', options, async (tx) => {
+    const value = await tx.get(EXCHANGE, PREFIX + operationId) as NativeWorkflowReceipt | undefined;
+    if (!value) return undefined;
+    const receipt = validateNativeWorkflowReceipt(value);
+    if (receipt.operationId !== operationId || ownerProjectId !== undefined && receipt.ownerProjectId !== ownerProjectId) return fail();
+    return receipt;
   }, [EXCHANGE]); } finally { db.close(); }
 }
 export function nativeWorkflowSummary(receipt: NativeWorkflowReceipt) {
@@ -142,28 +147,26 @@ export function nativeWorkflowSummary(receipt: NativeWorkflowReceipt) {
 }
 export async function readNativeWorkflowSummary(record: NativeMediaTaskRecord, options: NativeProjectOptions = {}) {
   if (record.recovery?.kind !== 'workflow') return undefined;
-  const receipt = await readNativeWorkflowReceipt(record.operationId, options);
+  const receipt = await readNativeWorkflowReceipt(record, options);
   if (!receipt || !isNativeWorkflowReceiptFor(receipt, record)) return fail();
   return nativeWorkflowSummary(receipt);
 }
-async function change(main: NativeMediaTaskRecord, mutate: (receipt: NativeWorkflowReceipt, current: NativeMediaTaskRecord, tx: IDBTransaction) => Promise<void> | void,
+async function change(main: NativeMediaTaskRecord, mutate: (receipt: NativeWorkflowReceipt, current: NativeMediaTaskRecord, tx: MediaTransaction) => Promise<void> | void,
   options: NativeProjectOptions = {}, late = false): Promise<{ record: NativeMediaTaskRecord; receipt: NativeWorkflowReceipt }> {
-  const db = await openNativeProjectDatabase(false, options); if (!db) return fail();
-  try { return await transact(db, 'readwrite', options, async (tx) => {
-    if (tx.durability !== 'strict') return fail();
-    const store = tx.objectStore(EXCHANGE);
-    const [row, value] = await Promise.all([req(store.get(main.projectId)) as Promise<NativeMediaTaskRecord | undefined>,
-      req(store.get(PREFIX + main.operationId)) as Promise<NativeWorkflowReceipt | undefined>]);
+  const db = await openMediaDatabase(main.ownerProjectId, options); if (!db) return fail();
+  try { return await transactMedia(db, 'readwrite', options, async (tx) => {
+    const [row, value] = await Promise.all([tx.get(EXCHANGE, main.projectId) as Promise<NativeMediaTaskRecord | undefined>,
+      tx.get(EXCHANGE, PREFIX + main.operationId) as Promise<NativeWorkflowReceipt | undefined>]);
     if (!row || !value) return fail();
     const current = validateNativeMediaTaskRecord(row), receipt = validateNativeWorkflowReceipt(value);
-    if (!isNativeWorkflowReceiptFor(receipt, current) || !late && (current.lease !== main.lease || current.revision !== main.revision)) return fail();
+    if (current.ownerProjectId !== main.ownerProjectId || !isNativeWorkflowReceiptFor(receipt, current) || !late && (current.lease !== main.lease || current.revision !== main.revision)) return fail();
     await mutate(receipt, current, tx);
     receipt.revision = increment(receipt.revision); current.revision = increment(current.revision); current.updatedAt = Date.now();
     validateNativeWorkflowReceipt(receipt); validateNativeMediaTaskRecord(current);
-    const revision = await req(tx.objectStore(REVISIONS).get(current.ownerProjectId)) as { projectId: string; changeRevision: number } | undefined;
+    const revision = await tx.get(REVISIONS, current.ownerProjectId) as { projectId: string; changeRevision: number } | undefined;
     if (!revision && !late) return fail();
-    await Promise.all([req(store.put(receipt)), req(store.put(current)), ...(revision
-      ? [req(tx.objectStore(REVISIONS).put({ ...revision, changeRevision: increment(revision.changeRevision) }))] : [])]); return { record: current, receipt };
+    await Promise.all([tx.put(EXCHANGE, receipt), tx.put(EXCHANGE, current), ...(revision
+      ? [tx.put(REVISIONS, { ...revision, changeRevision: increment(revision.changeRevision) })] : [])]); return { record: current, receipt };
   }, [EXCHANGE, ROOTS, CANVASES, EPISODES, REVISIONS, TRANSFER], true); } finally { db.close(); }
 }
 function parentStatus(receipt: NativeWorkflowReceipt): NativeMediaTaskRecord['status'] {
@@ -178,8 +181,8 @@ export function beginNativeWorkflowSubmission(main: NativeMediaTaskRecord, slotI
   options.preparation?.assertCurrent();
   return change(main, async (receipt, current, tx) => {
     if (!['prepared', 'submitted'].includes(current.status)) return fail();
-    await assertNoPendingNativeSharedSync(tx, current.ownerProjectId);
-    const { project, canvas } = await readCanvasTarget(tx, current.ownerProjectId, current.canvasId);
+    await tx.assertWritable(current.ownerProjectId);
+    const { project, canvas } = await tx.target(current.ownerProjectId, current.canvasId);
     if (project.epoch !== current.projectEpoch || canvas.epoch !== current.canvasEpoch || canvas.episodeId !== current.episodeId) return fail();
     const prepared = options.preparation;
     prepared?.assertCurrent();
@@ -277,9 +280,9 @@ export async function retainNativeWorkflowSyncOutputs(main: NativeMediaTaskRecor
   }, options, true);
 }
 export async function listNativeWorkflowRetainedOutputs(projectId: string, options: NativeProjectOptions = {}) {
-  const db = await openNativeProjectDatabase(false, options); if (!db) return [];
-  try { return await transact(db, 'readonly', options, async (tx) => {
-    const rows = await req(tx.objectStore(EXCHANGE).getAll(IDBKeyRange.bound(PREFIX, PREFIX + '\uffff'))) as NativeWorkflowReceipt[];
+  const db = await openMediaDatabase(projectId, options); if (!db) return [];
+  try { return await transactMedia(db, 'readonly', options, async (tx) => {
+    const rows = await tx.prefix(PREFIX, 100_000) as NativeWorkflowReceipt[];
     if (rows.length > 100_000) return fail();
     return rows.map(validateNativeWorkflowReceipt).filter((row) => row.ownerProjectId === projectId).flatMap((row) =>
       [...(row.syncOutputs ?? []), ...row.tasks.flatMap((task) => task.outputs ?? [])].map((output, ordinal) => ({ ...output,

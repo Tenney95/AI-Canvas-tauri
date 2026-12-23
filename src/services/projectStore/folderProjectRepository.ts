@@ -195,7 +195,7 @@ function cacheOverviewMembers(overview: FolderProjectOverview): void {
   });
 }
 
-function projectRootToWriteOp(project: ProjectRecord): ProjectWriteOp {
+export function projectRootToWriteOp(project: ProjectRecord): ProjectWriteOp {
   return {
     op: 'putProjectRoot',
     name: project.name,

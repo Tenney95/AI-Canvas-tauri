@@ -131,7 +131,7 @@ export async function generateNativeBuiltinAudio(input: { params: AIAudioGenPara
     submissionKind: speech ? 'sync' : 'async' });
   if (!speech) {
     try { await prepareNativeApimartMusicState(record, inputFile, frozen.settings.autoGenerateLyrics === true && modelId === 'flowmusic'); }
-    catch (error) { await recordNativeMediaSubmission(record.operationId, record.lease, { notStarted: true }).catch(() => undefined); throw error; }
+    catch (error) { await recordNativeMediaSubmission(record, record.lease, { notStarted: true }).catch(() => undefined); throw error; }
     preparation.release();
     try { await resumeNativeBuiltinAudioTask(record.operationId, input.signal, input.beforeSubmit); }
     catch (error) { if (error instanceof Error && error.name === 'NativeMediaTaskDelivered') throw error;
@@ -145,7 +145,7 @@ export async function generateNativeBuiltinAudio(input: { params: AIAudioGenPara
       voice: settings.audioVoice ?? 'alloy', format: settings.audioFormat ?? 'wav', speed: settings.audioSpeed ?? 1 }, input.signal, async () => {
       await input.beforeSubmit?.(); input.signal?.throwIfAborted(); await assertInput(context, record, frozen); await assertNativeMediaPrepared(record, { preparation });
       const selected = connection(record); if (selected.apiKey !== input.apiKey) throw new Error('原音频连接已变化');
-      record = await recordNativeMediaSubmission(record.operationId, record.lease, { unknown: true });
+      record = await recordNativeMediaSubmission(record, record.lease, { unknown: true });
       input.signal?.throwIfAborted(); preparation.assertCurrent(); sent = true; preparation.release();
     });
     try {
@@ -159,7 +159,7 @@ export async function generateNativeBuiltinAudio(input: { params: AIAudioGenPara
   } catch (error) {
     if (error instanceof Error && error.name === 'NativeMediaTaskDelivered') throw error;
     if (!retained) {
-      record = await recordNativeMediaSubmission(record.operationId, record.lease,
+      record = await recordNativeMediaSubmission(record, record.lease,
         !sent || getHttpResponseError(error)?.definitiveFailure ? { notStarted: true } : { unknown: true }).catch(() => record);
       if (record.status === 'failed') throw new Error('原同步音频未成功提交，原回执保留', { cause: error });
     }
@@ -233,8 +233,8 @@ export async function resumeNativeBuiltinAudioTask(operationId: string, external
       }
       const neverSubmitted = !sent && !state.lyrics.taskId && !state.music.taskId
         && ['prepared', 'not-started', 'not-needed'].includes(state.lyrics.state) && ['prepared', 'not-started'].includes(state.music.state);
-      if (state[name].state === 'failed' || neverSubmitted) await recordNativeMediaSubmission(record!.operationId, state.submissionLease, { notStarted: true }).catch(() => undefined);
-      else if (state[name].state === 'unknown') await recordNativeMediaSubmission(record!.operationId, state.submissionLease, { unknown: true }).catch(() => undefined);
+      if (state[name].state === 'failed' || neverSubmitted) await recordNativeMediaSubmission(record!, state.submissionLease, { notStarted: true }).catch(() => undefined);
+      else if (state[name].state === 'unknown') await recordNativeMediaSubmission(record!, state.submissionLease, { unknown: true }).catch(() => undefined);
       throw error;
     } finally { preparation?.release(); }
   };
@@ -248,7 +248,7 @@ export async function resumeNativeBuiltinAudioTask(operationId: string, external
         state = await recordNativeApimartMusicStage(state, 'lyrics', { resultFile });
       } catch (error) {
         if (error instanceof PollTaskFailedError) { state = await recordNativeApimartMusicStage(state, 'lyrics', { failed: true });
-          await recordNativeMediaSubmission(record.operationId, state.submissionLease, { notStarted: true }).catch(() => undefined); }
+          await recordNativeMediaSubmission(record, state.submissionLease, { notStarted: true }).catch(() => undefined); }
         throw error;
       }
     }
@@ -260,7 +260,7 @@ export async function resumeNativeBuiltinAudioTask(operationId: string, external
     }
     current(); await submit('music', generated);
     if (!state.music.taskId || !['submitted', 'completed'].includes(state.music.state)) throw new Error('原音乐任务尚无可确认的任务 ID');
-    if (!record.remoteTaskId) record = await recordNativeMediaSubmission(record.operationId, state.submissionLease, { taskId: state.music.taskId });
+    if (!record.remoteTaskId) record = await recordNativeMediaSubmission(record, state.submissionLease, { taskId: state.music.taskId });
     if (record.remoteTaskId !== state.music.taskId) throw new Error('原音乐任务 ID 与阶段回执不一致');
     record = await claimNativeMediaRecovery(record.operationId, context);
     const tracks = extractFlowMusicTracks(await wait(state.music.taskId)), outputs: NativeMediaLocalOutput[] = [];

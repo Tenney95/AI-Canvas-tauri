@@ -13,12 +13,11 @@ import { isNativeMediaContentPath } from '../ai/nativeMedia/nativeMediaContentPa
 import { hasControlCharacters } from '../../utils/controlCharacters';
 import { getMediaGenerationCategory } from '../../utils/nodeGeneration';
 import type { CanvasContext, CanvasDocument, ProjectRecord } from '../../types/project';
-import { assertNoPendingNativeSharedSync, CANVASES, EXCHANGE, ROOTS, TRANSFER, isNativeCanvasId, isNativeProjectId, openNativeProjectDatabase,
-  transact, MEDIA_TASK_MESSAGE_INDEX, MEDIA_TASK_NODE_INDEX, MEDIA_TASK_STATUS_INDEX, stringKeyPrefix,
+import { CANVASES, EXCHANGE, ROOTS, TRANSFER, isNativeCanvasId, isNativeProjectId,
   type NativeProjectOptions } from './nativeProjectRepository';
+import { openMediaDatabase, transactMedia, type MediaTransaction } from '../projectStore/mediaTransaction';
 
 const PREFIX = 'media-task:';
-const KIND = 'native-media-task-v1';
 const MAX_TASK_ROWS = 100_000;
 export const ACTIVE_NATIVE_MEDIA_STATES: readonly NativeMediaTaskRecord['status'][] = ['prepared', 'submitted', 'outcome-unknown'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -26,10 +25,6 @@ const MESSAGE_ARTIFACT = /^native-media-([a-f0-9-]{36})(?:-[1-9][0-9]{0,2})?$/;
 const id = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 256
   && !hasControlCharacters(value);
 const validEpoch = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
-const req = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
-  request.onsuccess = () => resolve(request.result);
-  request.onerror = () => reject(request.error ?? new Error('媒体任务账本读取失败'));
-});
 const fail = (message = '媒体任务账本不可用，原操作已保留') : never => { throw new Error(message); };
 
 /** 绑定无凭据的原站点，防止重配连接后把任务 ID 发给另一服务。 */
@@ -215,36 +210,33 @@ export function validateNativeMediaTaskRecord(value: NativeMediaTaskRecord): Nat
   return value;
 }
 
-async function readTaskIndex(store: IDBObjectStore, index: string, key: IDBValidKey | IDBKeyRange): Promise<NativeMediaTaskRecord[]> {
-  const rows = await req(store.index(index).getAll(key, MAX_TASK_ROWS + 1)) as NativeMediaTaskRecord[];
+async function readTaskIndex(tx: MediaTransaction, owner: string, filter: Parameters<MediaTransaction['tasks']>[1]): Promise<NativeMediaTaskRecord[]> {
+  const rows = await tx.tasks(owner, filter, MAX_TASK_ROWS) as NativeMediaTaskRecord[];
   if (rows.length > MAX_TASK_ROWS) return fail('当前范围的媒体回执过多，原操作已保留');
   return rows.map(validateNativeMediaTaskRecord);
 }
 
-/** 历史投影等已有只读事务时，可直接按画布和回执状态取记录。 */
-export async function readNativeMediaTasksByStatus(tx: IDBTransaction, projectId: string, canvasId: string | undefined,
+export async function readNativeMediaTasksByStatus(tx: MediaTransaction, projectId: string, canvasId: string | undefined,
   statuses: readonly NativeMediaTaskRecord['status'][]): Promise<NativeMediaTaskRecord[]> {
-  const store = tx.objectStore(EXCHANGE);
-  return (await Promise.all([...new Set(statuses)].map((status) => readTaskIndex(store, MEDIA_TASK_STATUS_INDEX,
-    canvasId ? [KIND, projectId, status, canvasId] : stringKeyPrefix([KIND, projectId, status]))))).flat();
+  return (await Promise.all([...new Set(statuses)].map(status => readTaskIndex(tx, projectId, { status, canvasId })))).flat();
 }
 
 /** 同一节点与同一原消息都可能阻止重复提交或覆盖更新的意图。 */
-export async function readRelatedNativeMediaTasks(tx: IDBTransaction, task: Pick<NativeMediaTaskRecord,
+export async function readRelatedNativeMediaTasks(tx: MediaTransaction, task: Pick<NativeMediaTaskRecord,
   'ownerProjectId' | 'canvasId' | 'nodeId' | 'origin'>): Promise<NativeMediaTaskRecord[]> {
-  const store = tx.objectStore(EXCHANGE), scope = [KIND, task.ownerProjectId, task.canvasId];
+  const { ownerProjectId, canvasId, nodeId, origin } = task;
   const [node, message] = await Promise.all([
-    readTaskIndex(store, MEDIA_TASK_NODE_INDEX, [...scope, task.nodeId]),
-    task.origin ? readTaskIndex(store, MEDIA_TASK_MESSAGE_INDEX, [...scope, task.origin.conversationId, task.origin.messageId]) : [],
+    readTaskIndex(tx, ownerProjectId, { canvasId, nodeId }),
+    origin ? readTaskIndex(tx, ownerProjectId, { canvasId, conversationId: origin.conversationId, messageId: origin.messageId }) : [],
   ]);
   return [...new Map([...node, ...message].map((row) => [row.operationId, row])).values()];
 }
 
-async function matchingCanvas(tx: IDBTransaction, row: Pick<NativeMediaTaskRecord,
+async function matchingCanvas(tx: MediaTransaction, row: Pick<NativeMediaTaskRecord,
   'ownerProjectId' | 'projectEpoch' | 'canvasId' | 'canvasEpoch' | 'episodeId'>): Promise<boolean> {
   const [project, canvas] = await Promise.all([
-    req(tx.objectStore(ROOTS).get(row.ownerProjectId)) as Promise<ProjectRecord | undefined>,
-    req(tx.objectStore(CANVASES).get(row.canvasId)) as Promise<CanvasDocument | undefined>,
+    tx.get(ROOTS, row.ownerProjectId) as Promise<ProjectRecord | undefined>,
+    tx.get(CANVASES, row.canvasId) as Promise<CanvasDocument | undefined>,
   ]);
   return !!project && !!canvas && project.id === row.ownerProjectId && project.epoch === row.projectEpoch
     && canvas.id === row.canvasId && canvas.projectId === row.ownerProjectId && canvas.epoch === row.canvasEpoch
@@ -266,12 +258,11 @@ export async function prepareNativeMediaTask(input: { context: CanvasContext; op
     || !isNativeProjectId(context.projectId) || !isNativeCanvasId(context.canvasId)
     || !UUID.test(input.operationId) || !id(input.nodeId) || !id(input.providerConfigId)) return fail('媒体任务缺少有效的新画布身份');
   if (input.category !== 'video' && !['media-input-v2', 'media-input-v3'].includes(input.fingerprintScheme ?? '')) return fail('新图片和音频任务需要版本化的完整输入合同');
-  const db = await openNativeProjectDatabase(false, options); if (!db) return fail();
+  const db = await openMediaDatabase(context.projectId, options); if (!db) return fail();
   try {
-    const prepared = await transact(db, 'readwrite', options, async (tx) => {
-      if (tx.durability !== 'strict') return fail('媒体回执需要严格耐久存储，未提交生成');
-      await assertNoPendingNativeSharedSync(tx, context.projectId);
-      const owner = await req(tx.objectStore(ROOTS).get(context.projectId)) as ProjectRecord | undefined;
+    const prepared = await transactMedia(db, 'readwrite', options, async (tx) => {
+      await tx.assertWritable(context.projectId);
+      const owner = await tx.get(ROOTS, context.projectId) as ProjectRecord | undefined;
       if (!owner || owner.id !== context.projectId || owner.epoch !== context.projectEpoch) return fail('原作品身份已变化');
       const now = Date.now(), record = validateNativeMediaTaskRecord({ projectId: `${PREFIX}${input.operationId}`, kind: 'native-media-task-v1',
         operationId: input.operationId, ownerProjectId: context.projectId, canvasId: context.canvasId, episodeId: context.episodeId,
@@ -288,7 +279,7 @@ export async function prepareNativeMediaTask(input: { context: CanvasContext; op
         ...(input.category === 'video' && (!origin || origin.deliveryMode === 'canvas') ? { namedRootVideo: true as const } : {}),
         revision: 0, createdAt: now, updatedAt: now });
       if (!await matchingCanvas(tx, record)) return fail('原作品或画布已变化，未提交生成');
-      const savedCanvas = await req(tx.objectStore(CANVASES).get(record.canvasId)) as CanvasDocument | undefined;
+      const savedCanvas = await tx.get(CANVASES, record.canvasId) as CanvasDocument | undefined;
       if (!savedCanvas || savedCanvas.revision !== record.sourceCanvasRevision) return fail('已保存画布版本已变化，未提交生成');
       const savedNode = savedCanvas.nodes.find((node) => node && typeof node === 'object' && (node as { id?: unknown }).id === record.nodeId) as
         { data?: { type?: unknown; label?: unknown; displayLabel?: unknown; fileName?: unknown } } | undefined;
@@ -316,14 +307,13 @@ export async function prepareNativeMediaTask(input: { context: CanvasContext; op
         if (sources.length !== 1 || source?.data?.type !== 'source-image' || source.data.relativePath !== ref.relativePath
           || links.length !== 1 || (links[0] as { source?: unknown }).source !== ref.sourceNodeId) return fail('保存的参考图片与原任务不一致');
       }
-      const store = tx.objectStore(EXCHANGE);
-      const [sameOperation, related] = await Promise.all([req(store.getKey(record.projectId)), readRelatedNativeMediaTasks(tx, record)]);
+      const [sameOperation, related] = await Promise.all([tx.get(EXCHANGE, record.projectId), readRelatedNativeMediaTasks(tx, record)]);
       if (sameOperation !== undefined || related.some((row) => (row.nodeId === record.nodeId && ACTIVE_NATIVE_MEDIA_STATES.includes(row.status))
         || (!!record.origin && row.origin?.messageId === record.origin.messageId
           && row.origin.conversationId === record.origin.conversationId && row.status !== 'failed'))) {
         return fail('此节点已有未结算媒体任务，或原消息已绑定产物；请核对原回执，已完成时请从新消息发起');
       }
-      await req(store.add(record));
+      await tx.add(EXCHANGE, record);
       return record;
     }, [ROOTS, CANVASES, EXCHANGE, TRANSFER], true);
     if (observer) {
@@ -336,7 +326,7 @@ export async function prepareNativeMediaTask(input: { context: CanvasContext; op
           const { sealNativeImageBatchSubmissions } = await import('./nativeImageBatchRepository');
           await sealNativeImageBatchSubmissions(prepared, cleanup);
         } else {
-          await recordNativeMediaSubmission(prepared.operationId, prepared.lease, { notStarted: true }, cleanup);
+          await recordNativeMediaSubmission(prepared, prepared.lease, { notStarted: true }, cleanup);
         }
         throw new Error('助手任务未能关联原媒体回执，未提交生成', { cause });
       }
@@ -350,18 +340,18 @@ export interface NativeMediaPreparedOptions extends NativeProjectOptions { prepa
 export async function assertNativeMediaPrepared(record: NativeMediaTaskRecord, options: NativeMediaPreparedOptions = {}): Promise<void> {
   options.preparation?.assertCurrent();
   const source = validateNativeMediaTaskRecord(structuredClone(record));
-  const db = await openNativeProjectDatabase(false, options); if (!db) return fail();
+  const db = await openMediaDatabase(source.ownerProjectId, options); if (!db) return fail();
   try {
-    await transact(db, 'readonly', options, async (tx) => {
-      const row = await req(tx.objectStore(EXCHANGE).get(source.projectId)) as NativeMediaTaskRecord | undefined;
+    await transactMedia(db, 'readonly', options, async (tx) => {
+      const row = await tx.get(EXCHANGE, source.projectId) as NativeMediaTaskRecord | undefined;
       if (!row) return fail('原媒体操作不存在，未提交请求');
-      const current = validateNativeMediaTaskRecord(row);
+      const current = validateNativeMediaTaskRecord(row as NativeMediaTaskRecord);
       options.preparation?.assertCurrent();
       const preparedContext = options.preparation?.context;
       if (preparedContext && (preparedContext.projectId !== current.ownerProjectId || preparedContext.canvasId !== current.canvasId
         || preparedContext.episodeId !== current.episodeId || preparedContext.projectEpoch !== current.projectEpoch || preparedContext.canvasEpoch !== current.canvasEpoch)) return fail('原媒体准备租约归属已变化');
-      await assertNoPendingNativeSharedSync(tx, current.ownerProjectId);
-      const savedCanvas = await req(tx.objectStore(CANVASES).get(current.canvasId)) as CanvasDocument | undefined;
+      await tx.assertWritable(current.ownerProjectId);
+      const savedCanvas = await tx.get(CANVASES, current.canvasId) as CanvasDocument | undefined;
       if (current.status !== 'prepared' || current.lease !== source.lease || current.revision !== source.revision
         || !await matchingCanvas(tx, current) || savedCanvas?.revision !== (options.preparation?.canvasRevision ?? current.sourceCanvasRevision)) return fail('原媒体任务或画布已变化，未提交请求');
     }, [ROOTS, CANVASES, EXCHANGE, TRANSFER]);
@@ -372,9 +362,9 @@ export async function assertNativeMediaPrepared(record: NativeMediaTaskRecord, o
 export async function assertNativeMediaResultRetention(record: NativeMediaTaskRecord, options: NativeProjectOptions = {}): Promise<void> {
   const original = validateNativeMediaTaskRecord(structuredClone(record));
   if (original.submissionKind !== 'sync') return fail();
-  const db = await openNativeProjectDatabase(false, options); if (!db) return fail();
-  try { await transact(db, 'readonly', options, async (tx) => {
-    const value = await req(tx.objectStore(EXCHANGE).get(original.projectId)) as NativeMediaTaskRecord | undefined;
+  const db = await openMediaDatabase(original.ownerProjectId, options); if (!db) return fail();
+  try { await transactMedia(db, 'readonly', options, async (tx) => {
+    const value = await tx.get(EXCHANGE, original.projectId) as NativeMediaTaskRecord | undefined;
     if (!value) return fail();
     const current = validateNativeMediaTaskRecord(value);
     if (current.lease !== original.lease || !['prepared', 'outcome-unknown'].includes(current.status) || !await matchingCanvas(tx, current)) return fail('原同步任务已结束跟踪或持久目的地已变化');
@@ -385,12 +375,11 @@ export async function assertNativeMediaResultRetention(record: NativeMediaTaskRe
 /** 保存原下载描述或完成一个候选。原租约和版本共同防止旧下载覆盖新进度。 */
 export async function recordNativeSyncDownload(record: NativeMediaTaskRecord,
   update: { sealed: string; count: number } | NativeMediaLocalOutput, options: NativeProjectOptions = {}): Promise<NativeMediaTaskRecord> {
-  const db = await openNativeProjectDatabase(false, options); if (!db) return fail();
-  try { return await transact(db, 'readwrite', options, async (tx) => {
-    if (tx.durability !== 'strict') return fail();
-    const store = tx.objectStore(EXCHANGE), row = await req(store.get(record.projectId));
+  const db = await openMediaDatabase(record.ownerProjectId, options); if (!db) return fail();
+  try { return await transactMedia(db, 'readwrite', options, async (tx) => {
+    const row = await tx.get(EXCHANGE, record.projectId);
     if (!row) return fail();
-    const current = validateNativeMediaTaskRecord(row);
+    const current = validateNativeMediaTaskRecord(row as NativeMediaTaskRecord);
     if (current.lease !== record.lease || current.revision !== record.revision || current.revision >= Number.MAX_SAFE_INTEGER
       || !await matchingCanvas(tx, current)) return fail('原同步任务的租约或目的地已变化');
     let pending = current.syncDownload;
@@ -402,24 +391,25 @@ export async function recordNativeSyncDownload(record: NativeMediaTaskRecord,
       pending = { ...pending, saved: [...pending.saved, update] };
     }
     const next = validateNativeMediaTaskRecord({ ...current, syncDownload: pending, status: 'submitted', revision: current.revision + 1, updatedAt: Date.now() });
-    await req(store.put(next));
+    await tx.put(EXCHANGE, next);
     return next;
   }, [ROOTS, CANVASES, EXCHANGE], true); } finally { db.close(); }
 }
 
 /** 收到远端 ID 即耐久保存；即使原画布此时已删除，也保留原回执供只读核对。 */
-export async function recordNativeMediaSubmission(operationId: string, lease: string,
+export async function recordNativeMediaSubmission(source: string | Pick<NativeMediaTaskRecord, 'operationId' | 'ownerProjectId'>, lease: string,
   outcome: { taskId: string; pollContext?: Record<string, unknown> } | { unknown: true } | { notStarted: true }, options: NativeProjectOptions = {}): Promise<NativeMediaTaskRecord> {
+  const operationId = typeof source === 'string' ? source : source.operationId;
+  const owner = typeof source === 'string' ? undefined : source.ownerProjectId;
   if (!UUID.test(operationId) || !UUID.test(lease) || 'taskId' in outcome && !id(outcome.taskId)) return fail();
   if ('taskId' in outcome && outcome.pollContext !== undefined) validateNativeProtocolContext(outcome.pollContext);
-  const db = await openNativeProjectDatabase(false, options); if (!db) return fail();
+  const db = await openMediaDatabase(owner, options); if (!db) return fail();
   try {
-    return await transact(db, 'readwrite', options, async (tx) => {
-      if (tx.durability !== 'strict') return fail();
-      const store = tx.objectStore(EXCHANGE), value = await req(store.get(`${PREFIX}${operationId}`)) as NativeMediaTaskRecord | undefined;
+    return await transactMedia(db, 'readwrite', options, async (tx) => {
+      const value = await tx.get(EXCHANGE, `${PREFIX}${operationId}`) as NativeMediaTaskRecord | undefined;
       if (!value) return fail();
       const current = validateNativeMediaTaskRecord(value);
-      if (current.lease !== lease) return fail();
+      if (current.lease !== lease || owner && current.ownerProjectId !== owner) return fail();
       if (current.apimartImageBatch) return fail('图片批次必须保存每个原提交的完整回执');
       if (current.submissionKind === 'sync' && 'taskId' in outcome) return fail('同步媒体不能伪造远端任务 ID');
       // 用户只撤销本机防重，不抹掉仍可能迟到的原提交回执。
@@ -430,7 +420,7 @@ export async function recordNativeMediaSubmission(operationId: string, lease: st
         const late = validateNativeMediaTaskRecord({ ...current, remoteTaskId: outcome.taskId,
           ...(outcome.pollContext !== undefined ? { pollContext: structuredClone(outcome.pollContext) } : {}),
           revision: current.revision + 1, updatedAt: Date.now() });
-        await req(store.put(late));
+        await tx.put(EXCHANGE, late);
         return late;
       }
       if ('taskId' in outcome && current.status === 'submitted' && current.remoteTaskId === outcome.taskId && configValuesEqual(current.pollContext, outcome.pollContext)
@@ -441,7 +431,7 @@ export async function recordNativeMediaSubmission(operationId: string, lease: st
         || current.revision >= Number.MAX_SAFE_INTEGER) return fail();
       const next: NativeMediaTaskRecord = { ...current, status: 'taskId' in outcome ? 'submitted' : 'unknown' in outcome ? 'outcome-unknown' : 'failed',
         ...('taskId' in outcome ? { remoteTaskId: outcome.taskId, ...(outcome.pollContext !== undefined ? { pollContext: structuredClone(outcome.pollContext) } : {}) } : {}), revision: current.revision + 1, updatedAt: Date.now() };
-      await req(store.put(validateNativeMediaTaskRecord(next)));
+      await tx.put(EXCHANGE, validateNativeMediaTaskRecord(next));
       return next;
     }, [EXCHANGE], true);
   } finally { db.close(); }
@@ -460,12 +450,12 @@ export function isNativeMediaTaskSuperseded(record: NativeMediaTaskRecord, recor
 export async function readAvailableNativeMediaTask(projectId: string, canvasId: string, operationId: string,
   options: NativeProjectOptions = {}): Promise<NativeMediaTaskRecord | undefined> {
   if (!isNativeProjectId(projectId) || !isNativeCanvasId(canvasId) || !UUID.test(operationId)) return fail();
-  const db = await openNativeProjectDatabase(false, options); if (!db) return undefined;
+  const db = await openMediaDatabase(projectId, options); if (!db) return undefined;
   try {
-    return await transact(db, 'readonly', options, async (tx) => {
-      const row = await req(tx.objectStore(EXCHANGE).get(PREFIX + operationId)) as NativeMediaTaskRecord | undefined;
+    return await transactMedia(db, 'readonly', options, async (tx) => {
+      const row = await tx.get(EXCHANGE, PREFIX + operationId) as NativeMediaTaskRecord | undefined;
       if (!row) return undefined;
-      const record = validateNativeMediaTaskRecord(row);
+      const record = validateNativeMediaTaskRecord(row as NativeMediaTaskRecord);
       if (record.ownerProjectId !== projectId || record.canvasId !== canvasId
         || isNativeMediaTaskSuperseded(record, await readRelatedNativeMediaTasks(tx, record))) return undefined;
       return record;
@@ -481,16 +471,15 @@ export interface NativeMediaRecoveryClaimOptions extends NativeProjectOptions {
 export async function claimNativeMediaRecovery(operationId: string, context: CanvasContext,
   options: NativeMediaRecoveryClaimOptions = {}): Promise<NativeMediaTaskRecord> {
   if (!UUID.test(operationId) || context.kind !== 'canvas' || context.modelGeneration !== 1 || !context.runtimeEpoch) return fail();
-  const db = await openNativeProjectDatabase(false, options); if (!db) return fail();
+  const db = await openMediaDatabase(context.projectId, options); if (!db) return fail();
   try {
-    return await transact(db, 'readwrite', options, async (tx) => {
-      if (tx.durability !== 'strict') return fail();
-      const store = tx.objectStore(EXCHANGE), value = await req(store.get(`${PREFIX}${operationId}`)) as NativeMediaTaskRecord | undefined;
+    return await transactMedia(db, 'readwrite', options, async (tx) => {
+      const value = await tx.get(EXCHANGE, `${PREFIX}${operationId}`) as NativeMediaTaskRecord | undefined;
       if (!value) return fail();
       const current = validateNativeMediaTaskRecord(value);
       if (options.expectedSubmission && (current.status !== 'submitted' || current.lease !== options.expectedSubmission.lease
         || current.revision !== options.expectedSubmission.revision)) return fail('原任务刚被更新或结束，自动交付未重新取得执行权');
-      await assertNoPendingNativeSharedSync(tx, current.ownerProjectId);
+      await tx.assertWritable(current.ownerProjectId);
       if (!['submitted', 'reviewed'].includes(current.status) || !(current.syncDownload || current.localResults?.length || (current.submissionKind === 'sync' ? current.localResult : current.remoteTaskId)) || current.revision >= Number.MAX_SAFE_INTEGER
         || current.category !== 'video' && !['media-input-v2', 'media-input-v3'].includes(current.fingerprintScheme ?? '')
         || current.ownerProjectId !== context.projectId || current.canvasId !== context.canvasId
@@ -509,7 +498,7 @@ export async function claimNativeMediaRecovery(operationId: string, context: Can
             && row.origin.conversationId === current.origin.conversationId))) return fail('此节点或原消息已有后续任务，请只读核对原回执，不能自动交付');
       }
       const next = validateNativeMediaTaskRecord({ ...current, status: 'submitted', lease: crypto.randomUUID(), revision: current.revision + 1, updatedAt: Date.now() });
-      await req(store.put(next));
+      await tx.put(EXCHANGE, next);
       return next;
     }, [ROOTS, CANVASES, EXCHANGE, TRANSFER], true);
   } finally { db.close(); }
@@ -518,10 +507,10 @@ export async function claimNativeMediaRecovery(operationId: string, context: Can
 /** 严格校验持久身份和当前租约，防止另一窗口或已替换画布投递迟到结果。 */
 export async function isNativeMediaLeaseCurrent(record: NativeMediaTaskRecord, options: NativeProjectOptions = {}): Promise<boolean> {
   validateNativeMediaTaskRecord(record);
-  const db = await openNativeProjectDatabase(false, options); if (!db) return false;
+  const db = await openMediaDatabase(record.ownerProjectId, options); if (!db) return false;
   try {
-    return await transact(db, 'readonly', options, async (tx) => {
-      const value = await req(tx.objectStore(EXCHANGE).get(record.projectId)) as NativeMediaTaskRecord | undefined;
+    return await transactMedia(db, 'readonly', options, async (tx) => {
+      const value = await tx.get(EXCHANGE, record.projectId) as NativeMediaTaskRecord | undefined;
       return !!value && validateNativeMediaTaskRecord(value).status === 'submitted' && value.lease === record.lease
         && value.revision === record.revision && await matchingCanvas(tx, value);
     }, [ROOTS, CANVASES, EXCHANGE]);
@@ -543,10 +532,9 @@ export async function readNativeMediaMessageTasks(projectId: string, canvasId: s
   records: NativeMediaTaskRecord[]; project?: Pick<ProjectRecord, 'id' | 'storageRootRef' | 'storageBindings'>;
 }> {
   if (!loaded.length || !isNativeProjectId(projectId) || canvasId !== null && !isNativeCanvasId(canvasId)) return { records: [] };
-  const db = await openNativeProjectDatabase(false, options); if (!db) return { records: [] };
+  const db = await openMediaDatabase(projectId, options); if (!db) return { records: [] };
   try {
-    return await transact(db, 'readonly', options, async (tx) => {
-      const store = tx.objectStore(EXCHANGE), index = store.index(MEDIA_TASK_MESSAGE_INDEX);
+    return await transactMedia(db, 'readonly', options, async (tx) => {
       const operations = new Set<string>(), origins = new Map<string, Set<string>>();
       for (const { conversationId, messageId, artifactId, archiveOnly } of loaded) {
         if (archiveOnly || !id(conversationId) || !id(messageId)) continue;
@@ -559,10 +547,10 @@ export async function readNativeMediaMessageTasks(projectId: string, canvasId: s
         }
       }
       const [root, byOperation, byOrigin] = await Promise.all([
-        req(tx.objectStore(ROOTS).get(projectId)) as Promise<ProjectRecord | undefined>,
-        Promise.all([...operations].map((operationId) => req(store.get(PREFIX + operationId)) as Promise<NativeMediaTaskRecord | undefined>)),
+        tx.get(ROOTS, projectId) as Promise<ProjectRecord | undefined>,
+        Promise.all([...operations].map((operationId) => tx.get(EXCHANGE, PREFIX + operationId) as Promise<NativeMediaTaskRecord | undefined>)),
         Promise.all([...origins].flatMap(([conversationId, messages]) => [...messages].map(async (messageId) => {
-          const rows = await req(index.getAll([KIND, projectId, canvasId!, conversationId, messageId], MAX_TASK_ROWS + 1)) as NativeMediaTaskRecord[];
+          const rows = await tx.tasks(projectId, { canvasId: canvasId!, conversationId, messageId }, MAX_TASK_ROWS) as NativeMediaTaskRecord[];
           return rows.length <= MAX_TASK_ROWS ? rows : [];
         }))),
       ]);
@@ -589,22 +577,20 @@ export async function listNativeMediaTasks(projectId: string, options: NativeMed
     || (operationId !== undefined && !UUID.test(operationId)) || ((nodeIds || origin) && !canvasId)
     || (nodeIds && [...nodeIds].some((nodeId) => !id(nodeId)))
     || (origin && (!id(origin.conversationId) || !id(origin.messageId)))) return fail();
-  const db = await openNativeProjectDatabase(false, options); if (!db) return [];
+  const db = await openMediaDatabase(projectId, options); if (!db) return [];
   try {
-    return await transact(db, 'readonly', options, async (tx) => {
-      const store = tx.objectStore(EXCHANGE);
-      const scope = [KIND, projectId, ...(canvasId ? [canvasId] : [])];
+    return await transactMedia(db, 'readonly', options, async (tx) => {
       let rows: NativeMediaTaskRecord[];
       if (operationId) {
-        const row = await req(store.get(PREFIX + operationId)) as NativeMediaTaskRecord | undefined;
+        const row = await tx.get(EXCHANGE, PREFIX + operationId) as NativeMediaTaskRecord | undefined;
         rows = row ? [validateNativeMediaTaskRecord(row)] : [];
       } else if (origin) {
-        rows = await readTaskIndex(store, MEDIA_TASK_MESSAGE_INDEX, [...scope, origin.conversationId, origin.messageId]);
+        rows = await readTaskIndex(tx, projectId, { canvasId, conversationId: origin.conversationId, messageId: origin.messageId });
       } else if (nodeIds) {
-        rows = (await Promise.all([...nodeIds].map((nodeId) => readTaskIndex(store, MEDIA_TASK_NODE_INDEX, [...scope, nodeId])))).flat();
+        rows = (await Promise.all([...nodeIds].map((nodeId) => readTaskIndex(tx, projectId, { canvasId, nodeId })))).flat();
       } else if (statuses) {
         rows = await readNativeMediaTasksByStatus(tx, projectId, canvasId, statuses);
-      } else rows = await readTaskIndex(store, MEDIA_TASK_NODE_INDEX, stringKeyPrefix(scope));
+      } else rows = await readTaskIndex(tx, projectId, { canvasId });
       if (rows.length > MAX_TASK_ROWS) return fail('当前范围的媒体回执过多，原操作已保留');
       // 保留原账本按主键枚举的顺序，旧调用的选取规则保持一致。
       return rows.filter((row) => row.ownerProjectId === projectId && (!canvasId || row.canvasId === canvasId)
@@ -618,16 +604,15 @@ export async function listNativeMediaTasks(projectId: string, options: NativeMed
 /** 只有原查询确认远端失败后调用；保留远端 ID 和审计记录。 */
 export async function failNativeMediaTask(record: NativeMediaTaskRecord, options: NativeProjectOptions = {}): Promise<void> {
   const source = validateNativeMediaTaskRecord(structuredClone(record));
-  const db = await openNativeProjectDatabase(false, options); if (!db) return fail();
+  const db = await openMediaDatabase(source.ownerProjectId, options); if (!db) return fail();
   try {
-    await transact(db, 'readwrite', options, async (tx) => {
-      if (tx.durability !== 'strict') return fail();
-      const store = tx.objectStore(EXCHANGE), row = await req(store.get(source.projectId)) as NativeMediaTaskRecord | undefined;
+    await transactMedia(db, 'readwrite', options, async (tx) => {
+      const row = await tx.get(EXCHANGE, source.projectId) as NativeMediaTaskRecord | undefined;
       if (!row) return fail();
-      const current = validateNativeMediaTaskRecord(row);
+      const current = validateNativeMediaTaskRecord(row as NativeMediaTaskRecord);
       if (current.lease !== source.lease || current.revision !== source.revision || current.status !== 'submitted'
         || current.remoteTaskId !== source.remoteTaskId || current.revision >= Number.MAX_SAFE_INTEGER) return fail();
-      await req(store.put(validateNativeMediaTaskRecord({ ...current, status: 'failed', revision: current.revision + 1, updatedAt: Date.now() })));
+      await tx.put(EXCHANGE, validateNativeMediaTaskRecord({ ...current, status: 'failed', revision: current.revision + 1, updatedAt: Date.now() }));
     }, [EXCHANGE], true);
   } finally { db.close(); }
 }
@@ -636,13 +621,12 @@ export async function failNativeMediaTask(record: NativeMediaTaskRecord, options
 export async function reviewNativeMediaTask(operationId: string, context: CanvasContext,
   options: NativeProjectOptions & { expected?: Pick<NativeMediaTaskRecord, 'nodeId' | 'lease' | 'revision'> } = {}): Promise<void> {
   if (!UUID.test(operationId) || context.kind !== 'canvas' || context.modelGeneration !== 1 || !context.runtimeEpoch) return fail();
-  const db = await openNativeProjectDatabase(false, options); if (!db) return fail();
+  const db = await openMediaDatabase(context.projectId, options); if (!db) return fail();
   try {
-    await transact(db, 'readwrite', options, async (tx) => {
-      if (tx.durability !== 'strict') return fail();
-      const store = tx.objectStore(EXCHANGE), row = await req(store.get(`${PREFIX}${operationId}`)) as NativeMediaTaskRecord | undefined;
+    await transactMedia(db, 'readwrite', options, async (tx) => {
+      const row = await tx.get(EXCHANGE, `${PREFIX}${operationId}`) as NativeMediaTaskRecord | undefined;
       if (!row) return fail();
-      const current = validateNativeMediaTaskRecord(row);
+      const current = validateNativeMediaTaskRecord(row as NativeMediaTaskRecord);
       const expected = options.expected;
       if (!ACTIVE_NATIVE_MEDIA_STATES.includes(current.status) || current.revision >= Number.MAX_SAFE_INTEGER
         || expected && (current.nodeId !== expected.nodeId || current.lease !== expected.lease || current.revision !== expected.revision
@@ -650,9 +634,9 @@ export async function reviewNativeMediaTask(operationId: string, context: Canvas
         || current.ownerProjectId !== context.projectId || current.canvasId !== context.canvasId
         || current.episodeId !== context.episodeId || current.projectEpoch !== context.projectEpoch
         || current.canvasEpoch !== context.canvasEpoch || !await matchingCanvas(tx, current)) return fail('原任务或画布已变化，未解除防重');
-      await req(store.put(validateNativeMediaTaskRecord({ ...current, status: 'reviewed', revision: current.revision + 1, updatedAt: Date.now(),
+      await tx.put(EXCHANGE, validateNativeMediaTaskRecord({ ...current, status: 'reviewed', revision: current.revision + 1, updatedAt: Date.now(),
         ...(current.apimartImageBatch ? { apimartImageBatch: { ...current.apimartImageBatch, uncertainAcknowledged: true,
-          submissions: current.apimartImageBatch.submissions.map((submission) => submission.state === 'prepared' ? { ...submission, state: 'not-started' as const } : submission) } } : {}) })));
+          submissions: current.apimartImageBatch.submissions.map((submission) => submission.state === 'prepared' ? { ...submission, state: 'not-started' as const } : submission) } } : {}) }));
     }, [ROOTS, CANVASES, EXCHANGE], true);
   } finally { db.close(); }
 }

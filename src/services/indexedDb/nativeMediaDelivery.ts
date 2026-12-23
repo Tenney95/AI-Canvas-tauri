@@ -3,9 +3,10 @@ import type { CanvasDocument } from '../../types/project';
 import { configValuesEqual } from '../configPatch';
 import { projectModelSourceToken } from '../projectModelComparisonMaterial';
 import { sha256BytesHex } from '../mediaDataUrl';
-import { assertNoNewInlineMedia, assertNoPendingNativeSharedSync, CANVASES, CONTENTS, EPISODES, EXCHANGE, increment,
-  openNativeProjectDatabase, readCanvasTarget, REVISIONS, ROOTS, TRANSFER, transact, validateCanvasTarget,
+import { assertNoNewInlineMedia, CANVASES, CONTENTS, EPISODES, EXCHANGE, increment,
+  REVISIONS, ROOTS, TRANSFER, validateCanvasTarget,
   type NativeProjectOptions } from './nativeProjectRepository';
+import { openMediaDatabase, transactMedia } from '../projectStore/mediaTransaction';
 import { isNativeMediaTaskSuperseded, readRelatedNativeMediaTasks, validateNativeMediaTaskRecord, type NativeMediaTaskRecord } from './nativeMediaTaskRepository';
 import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import { nativeImageBatchResults, nativeImageBatchSettled } from '../ai/nativeMedia/nativeImageBatch';
@@ -16,10 +17,6 @@ import { writeNativeOutputHistory } from './nativeOutputHistory';
 import { nativeGeneratedImageOwnershipAtDelivery } from './nativeGeneratedImageOwnership';
 import { readMusicTrackMetadata } from '../nativeAudioContent';
 
-const req = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
-  request.onsuccess = () => resolve(request.result);
-  request.onerror = () => reject(request.error ?? new Error('媒体结果保存失败'));
-});
 const fail = (message = '原任务或画布已变化，媒体结果未写入'): never => { throw new Error(message); };
 type CanvasBody = Pick<CanvasDocument, 'nodes' | 'edges' | 'groups'>;
 
@@ -71,7 +68,7 @@ function assertOnlyTargetNodeChanged(before: CanvasDocument, after: CanvasBody, 
 
 export interface NativeMediaDeliveryResult { record: NativeMediaTaskRecord; canvasRevision: number; changeRevision: number; alreadyCommitted: boolean }
 export interface NativeMediaDeliveryOptions extends NativeProjectOptions {
-  /** 仅运行时投影；在IDB complete事件内、返回Promise兑现前同步执行。 */
+  /** 仅运行时投影；在持久提交成功后、返回Promise兑现前同步执行。 */
   onCommitted?: (result: NativeMediaDeliveryResult) => void;
 }
 
@@ -92,27 +89,26 @@ export async function commitNativeMediaMessageDelivery(record: NativeMediaTaskRe
     ...(original.completion ? [original.completion] : []),
     ...(original.apimartImageBatch ? [original.apimartImageBatch] : []),
   ])));
-  const db = await openNativeProjectDatabase(false, options); if (!db) return fail();
+  const db = await openMediaDatabase(original.ownerProjectId, options); if (!db) return fail();
   try {
-    return await transact(db, 'readwrite', options, async (tx) => {
-      if (tx.durability !== 'strict') return fail('媒体投递需要严格耐久事务');
-      const store = tx.objectStore(EXCHANGE), row = await req(store.get(original.projectId)) as NativeMediaTaskRecord | undefined;
+    return await transactMedia(db, 'readwrite', options, async (tx) => {
+      const row = await tx.get(EXCHANGE, original.projectId) as NativeMediaTaskRecord | undefined;
       const current = validateDeliveryReceipt(row, original, 'chat');
       if (current.status === 'delivered') {
         if (current.deliveryDigest !== deliveryDigest || current.resultRelativePath !== relativePath) return fail();
         return current;
       }
       if (current.status !== 'submitted' || current.revision !== original.revision) return fail();
-      await assertNoPendingNativeSharedSync(tx, current.ownerProjectId);
-      const { project, canvas } = await readCanvasTarget(tx, current.ownerProjectId, current.canvasId);
+      await tx.assertWritable(current.ownerProjectId);
+      const { project, canvas } = await tx.target(current.ownerProjectId, current.canvasId);
       if (project.epoch !== current.projectEpoch || canvas.epoch !== current.canvasEpoch || canvas.episodeId !== current.episodeId) return fail();
       if (current.resultRootRef && current.resultRootRef !== project.storageRootRef) return fail('原媒体主根已变化');
-      const revision = await req(tx.objectStore(REVISIONS).get(project.id)) as { projectId: string; changeRevision: number } | undefined;
+      const revision = await tx.get(REVISIONS, project.id) as { projectId: string; changeRevision: number } | undefined;
       if (!revision || revision.projectId !== project.id || !Number.isSafeInteger(revision.changeRevision)) return fail();
       const delivered = validateNativeMediaTaskRecord({ ...current, status: 'delivered', resultRelativePath: relativePath,
         deliveryDigest, committedCanvasRevision: canvas.revision, revision: increment(current.revision), updatedAt: Date.now() });
       await writeNativeOutputHistory(tx, delivered, canvas, project.storageRootRef);
-      await Promise.all([req(store.put(delivered)), req(tx.objectStore(REVISIONS).put({ projectId: project.id, changeRevision: increment(revision.changeRevision) }))]);
+      await Promise.all([tx.put(EXCHANGE, delivered), tx.put(REVISIONS, { projectId: project.id, changeRevision: increment(revision.changeRevision) })]);
       return delivered;
     }, [ROOTS, EPISODES, CANVASES, EXCHANGE, TRANSFER, REVISIONS], true);
   } finally { db.close(); }
@@ -136,16 +132,14 @@ export async function commitNativeMediaDelivery(input: { record: NativeMediaTask
   }
   const deliveryDigest = await sha256BytesHex(new TextEncoder().encode(projectModelSourceToken(fixed.document)));
   const tracks = await readMusicTrackMetadata(original.ownerProjectId, original.localResults);
-  const db = await openNativeProjectDatabase(false, options); if (!db) return fail();
+  const db = await openMediaDatabase(original.ownerProjectId, options); if (!db) return fail();
   try {
-    return await transact(db, 'readwrite', options, async (tx) => {
-      if (tx.durability !== 'strict') return fail('媒体投递需要严格耐久事务，原任务已保留');
-      const store = tx.objectStore(EXCHANGE);
-      const row = await req(store.get(original.projectId)) as NativeMediaTaskRecord | undefined;
+    return await transactMedia(db, 'readwrite', options, async (tx) => {
+      const row = await tx.get(EXCHANGE, original.projectId) as NativeMediaTaskRecord | undefined;
       const current = validateDeliveryReceipt(row, original, 'canvas');
       if (current.status === 'delivered') {
         if (current.deliveryDigest !== deliveryDigest || current.committedCanvasRevision === undefined) return fail();
-        const revision = await req(tx.objectStore(REVISIONS).get(current.ownerProjectId)) as { projectId: string; changeRevision: number } | undefined;
+        const revision = await tx.get(REVISIONS, current.ownerProjectId) as { projectId: string; changeRevision: number } | undefined;
         if (!revision || revision.projectId !== current.ownerProjectId || !Number.isSafeInteger(revision.changeRevision)) return fail();
         return { record: current, canvasRevision: current.committedCanvasRevision, changeRevision: revision.changeRevision, alreadyCommitted: true };
       }
@@ -157,11 +151,11 @@ export async function commitNativeMediaDelivery(input: { record: NativeMediaTask
         || isNativeMediaTaskSuperseded(current, await readRelatedNativeMediaTasks(tx, current)))) {
         return fail('原媒体任务已变化，未回填已保存的产物');
       }
-      await assertNoPendingNativeSharedSync(tx, current.ownerProjectId);
-      const { project, canvas, episode } = await readCanvasTarget(tx, current.ownerProjectId, current.canvasId);
+      await tx.assertWritable(current.ownerProjectId);
+      const { project, canvas, episode } = await tx.target(current.ownerProjectId, current.canvasId);
       const [revision, content] = await Promise.all([
-        req(tx.objectStore(REVISIONS).get(current.ownerProjectId)) as Promise<{ projectId: string; changeRevision: number } | undefined>,
-        req(tx.objectStore(CONTENTS).get(current.ownerProjectId)) as Promise<{ projectId: string; revisions: { assets: number } } | undefined>,
+        tx.get(REVISIONS, current.ownerProjectId) as Promise<{ projectId: string; changeRevision: number } | undefined>,
+        tx.get(CONTENTS, current.ownerProjectId) as Promise<{ projectId: string; revisions: { assets: number } } | undefined>,
       ]);
       if (!revision || revision.projectId !== current.ownerProjectId || !Number.isSafeInteger(revision.changeRevision)
         || !content || content.projectId !== current.ownerProjectId || content.revisions?.assets !== fixed.expectedAssetsRevision
@@ -193,10 +187,10 @@ export async function commitNativeMediaDelivery(input: { record: NativeMediaTask
       // A result applied after the original input changed is not eligible for a deletion witness.
       const sameOriginalInput = !fixed.adoptSaved || fixed.adoptSaved.kind === 'image' && fixed.adoptSaved.originalInputUnavailable === false;
       const ownership = sameOriginalInput ? nativeGeneratedImageOwnershipAtDelivery(project, updated, delivered) : undefined;
-      await Promise.all([req(tx.objectStore(CANVASES).put(updated)), req(tx.objectStore(ROOTS).put({ ...project, updatedAt: Date.now() })),
-        req(tx.objectStore(REVISIONS).put({ projectId: project.id, changeRevision: increment(revision.changeRevision) })),
-        ...(ownership ? [req(store.add(ownership))] : []),
-        req(store.put(delivered))]);
+      await Promise.all([tx.put(CANVASES, updated), tx.put(ROOTS, { ...project, updatedAt: Date.now() }),
+        tx.put(REVISIONS, { projectId: project.id, changeRevision: increment(revision.changeRevision) }),
+        ...(ownership ? [tx.add(EXCHANGE, ownership)] : []),
+        tx.put(EXCHANGE, delivered)]);
       return { record: delivered, canvasRevision: updated.revision, changeRevision: increment(revision.changeRevision), alreadyCommitted: false };
     }, [ROOTS, CONTENTS, EPISODES, CANVASES, REVISIONS, TRANSFER, EXCHANGE], true, options.onCommitted);
   } finally { db.close(); }

@@ -189,6 +189,8 @@ struct CommitRequestEnvelope {
     batch: ProjectCommitBatch,
     #[serde(default)]
     allow_reconnect: bool,
+    #[serde(default)]
+    media_receipt: bool,
 }
 
 #[derive(Deserialize)]
@@ -1085,6 +1087,37 @@ pub async fn project_store_relocate<R: Runtime>(
     .map_err(|_| ProjectStoreError::internal("重定位项目目录任务异常"))?
 }
 
+fn registered_folder<R: Runtime>(app: &AppHandle<R>, project_id: &str) -> StoreResult<PathBuf> {
+    let entry = get_registered_entry(app, project_id)?
+        .filter(|entry| matches!(entry.storage_format, ProjectStorageFormat::FolderV1))
+        .ok_or_else(|| ProjectStoreError::not_found("未找到已登记的目录项目"))?;
+    validate_project_directory(app, Path::new(&entry.root_path))
+}
+
+fn read_registered_folder(
+    root: &Path,
+    project_id: &str,
+    query: &ProjectReadQuery,
+) -> StoreResult<Vec<u8>> {
+    let manifest = read_manifest(root)?
+        .ok_or_else(|| ProjectStoreError::directory_unavailable("项目目录缺少 project.aicproj"))?;
+    if manifest.project_id != project_id {
+        return Err(ProjectStoreError::version_conflict(
+            "项目目录已被其他项目替换",
+        ));
+    }
+    let mut conn = open_readonly_connection(root)?;
+    let tx = conn
+        .transaction()
+        .map_err(|error| ProjectStoreError::from_sqlite(&error, "开启工程库只读事务失败"))?;
+    if database::read_meta(&tx)?.project_id != project_id {
+        return Err(ProjectStoreError::version_conflict(
+            "工程库身份与登记项目不一致",
+        ));
+    }
+    database::execute_read_query(&tx, query)
+}
+
 #[tauri::command]
 pub async fn project_store_read<R: Runtime>(
     webview: Webview<R>,
@@ -1109,11 +1142,8 @@ pub async fn project_store_read<R: Runtime>(
         if sessions.active_project_root(&project_id)?.is_some() {
             sessions.read(&project_id, query)
         } else {
-            let entry = get_registered_entry(&app, &project_id)?
-                .ok_or_else(|| ProjectStoreError::not_found("项目未登记，无法只读查询"))?;
-            let canonical = validate_project_directory(&app, Path::new(&entry.root_path))?;
-            let conn = open_readonly_connection(&canonical)?;
-            database::execute_read_query(&conn, &query)
+            let canonical = registered_folder(&app, &project_id)?;
+            read_registered_folder(&canonical, &project_id, &query)
         }
     })
     .await
@@ -1138,6 +1168,16 @@ pub async fn project_store_commit<R: Runtime>(
 
     let sessions = state.sessions.clone();
     tokio::task::spawn_blocking(move || {
+        if envelope.media_receipt {
+            if envelope.allow_reconnect || envelope.batch.update_manifest.is_some() {
+                return Err(ProjectStoreError::invalid_input(
+                    "补记媒体回执不能重连项目或更新清单",
+                ));
+            }
+            return sessions.commit_media_receipt(&envelope.project_id, envelope.batch, || {
+                registered_folder(&app, &envelope.project_id)
+            });
+        }
         let (receipt, updated_manifest) = sessions.commit(
             &envelope.project_id,
             envelope.batch,

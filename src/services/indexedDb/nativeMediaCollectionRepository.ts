@@ -5,11 +5,9 @@ import { configValuesEqual } from '../configPatch';
 import { validateNativeMediaLocalOutputs } from '../ai/nativeMedia/nativeMediaCollection';
 import { readNativeMediaLocalResult } from '../ai/nativeMedia/nativeMediaLocalResult';
 import { validateNativeMediaTaskRecord, type NativeMediaTaskRecord } from './nativeMediaTaskRepository';
-import { CANVASES, EXCHANGE, ROOTS, REVISIONS, increment, openNativeProjectDatabase, transact, type NativeProjectOptions } from './nativeProjectRepository';
+import { CANVASES, EXCHANGE, ROOTS, REVISIONS, increment, type NativeProjectOptions } from './nativeProjectRepository';
+import { openMediaDatabase, transactMedia } from '../projectStore/mediaTransaction';
 
-const req = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
-  request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
-});
 const fail = (): never => { throw new Error('原媒体集合或租约已变化，已保存文件保留，不会重新生成'); };
 export interface NativeMediaOutputRetentionOptions extends NativeProjectOptions { inlineSubmission?: boolean; completion?: NativeMediaCompletion }
 
@@ -20,10 +18,9 @@ export async function retainNativeMediaOutputs(record: NativeMediaTaskRecord, ou
   if (original.apimartImageBatch || original.localResult || files[0].category !== original.category) return fail();
   for (const file of files) await readNativeMediaLocalResult(original.canvasId, file);
   options.signal?.throwIfAborted();
-  const db = await openNativeProjectDatabase(false, options); if (!db) return fail();
-  try { return await transact(db, 'readwrite', options, async (tx) => {
-    if (tx.durability !== 'strict') return fail();
-    const store = tx.objectStore(EXCHANGE), row = await req(store.get(original.projectId)) as NativeMediaTaskRecord | undefined;
+  const db = await openMediaDatabase(original.ownerProjectId, options); if (!db) return fail();
+  try { return await transactMedia(db, 'readwrite', options, async (tx) => {
+    const row = await tx.get(EXCHANGE, original.projectId) as NativeMediaTaskRecord | undefined;
     if (!row) return fail();
     const current = validateNativeMediaTaskRecord(row);
     if (current.lease !== original.lease || current.operationId !== original.operationId || current.localResult || current.apimartImageBatch
@@ -40,9 +37,9 @@ export async function retainNativeMediaOutputs(record: NativeMediaTaskRecord, ou
     } else if (current.submissionKind === 'sync' || inline ? !['prepared', 'outcome-unknown'].includes(current.status)
       : current.status !== 'submitted' || !current.remoteTaskId) return fail();
     const [project, canvas, revision] = await Promise.all([
-      req(tx.objectStore(ROOTS).get(current.ownerProjectId)) as Promise<ProjectRecord | undefined>,
-      req(tx.objectStore(CANVASES).get(current.canvasId)) as Promise<CanvasDocument | undefined>,
-      req(tx.objectStore(REVISIONS).get(current.ownerProjectId)) as Promise<{ projectId: string; changeRevision: number } | undefined>,
+      tx.get(ROOTS, current.ownerProjectId) as Promise<ProjectRecord | undefined>,
+      tx.get(CANVASES, current.canvasId) as Promise<CanvasDocument | undefined>,
+      tx.get(REVISIONS, current.ownerProjectId) as Promise<{ projectId: string; changeRevision: number } | undefined>,
     ]);
     if (!project || !canvas || project.epoch !== current.projectEpoch || canvas.epoch !== current.canvasEpoch
       || canvas.projectId !== current.ownerProjectId || canvas.episodeId !== current.episodeId || !revision
@@ -53,7 +50,7 @@ export async function retainNativeMediaOutputs(record: NativeMediaTaskRecord, ou
     const next = validateNativeMediaTaskRecord({ ...completed, ...(inline ? { submissionKind: 'sync' as const } : {}), localResults: files,
       ...(options.completion ? { completion: structuredClone(options.completion) } : {}), resultRelativePath: files[0].relativePath,
       status: 'submitted', revision: increment(current.revision), updatedAt: Date.now() });
-    await Promise.all([req(store.put(next)), req(tx.objectStore(REVISIONS).put({ ...revision, changeRevision: increment(revision.changeRevision) }))]);
+    await Promise.all([tx.put(EXCHANGE, next), tx.put(REVISIONS, { ...revision, changeRevision: increment(revision.changeRevision) })]);
     return next;
   }, [ROOTS, CANVASES, EXCHANGE, REVISIONS], true); } finally { db.close(); }
 }

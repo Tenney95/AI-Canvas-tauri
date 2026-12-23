@@ -5,8 +5,9 @@ import type { CanvasDocument, ProjectRecord } from '../../types/project';
 import type { ProjectModelTransferExchange } from '../../types/projectModelTransfer';
 import type { NativeMediaTaskRecord } from './nativeMediaTaskRepository';
 import { readNativeMediaTasksByStatus } from './nativeMediaTaskRepository';
-import { CANVASES, EXCHANGE, ROOTS, isNativeCanvasId, isNativeProjectId, openNativeProjectDatabase, transact,
+import { CANVASES, EXCHANGE, ROOTS, isNativeCanvasId, isNativeProjectId,
   type NativeProjectOptions } from './nativeProjectRepository';
+import { openMediaDatabase, transactMedia, type MediaTransaction } from '../projectStore/mediaTransaction';
 import { nativeMediaLocalOutputs } from '../ai/nativeMedia/nativeMediaCollection';
 import { nativeMediaContentDigest } from '../ai/nativeMedia/nativeMediaDisplay';
 import { nativeMediaOutputNodeId } from '../ai/nativeMedia/nativeMediaCollectionCanvas';
@@ -32,10 +33,6 @@ interface NativeOutputHistoryRecord extends NativeOutputHistoryProjection {
 const PREFIX = 'output-history:';
 const uuid = '[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}';
 const artifact = new RegExp(`^native-media-(${uuid})(?:-([1-9][0-9]{0,2}))?$`);
-const req = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
-  request.onsuccess = () => resolve(request.result);
-  request.onerror = () => reject(request.error ?? new Error('新项目输出历史读取失败'));
-});
 const parameterKeys = ['aspectRatio', 'imageSize', 'imageQuality', 'imageBackground', 'style', 'animationAction', 'animationFrames',
   'imageOutputFormat', 'imageFrameCount', 'imageFrameDurationMs', 'imageTransparent',
   'videoResolution', 'videoFps', 'videoFrames', 'seedanceResolution', 'seedanceRatio', 'seedanceDuration',
@@ -111,7 +108,7 @@ function makeRow(record: NativeMediaTaskRecord, rootRef: string, file: HistoryOu
 }
 
 /** 调用者必须已在同一事务内核验原任务/画布；失败会连同交付一起回滚。 */
-export async function writeNativeOutputHistory(tx: IDBTransaction, record: NativeMediaTaskRecord, canvas: CanvasDocument,
+export async function writeNativeOutputHistory(tx: MediaTransaction, record: NativeMediaTaskRecord, canvas: CanvasDocument,
   rootRef: string, options: { originalInputUnavailable?: boolean } = {}): Promise<void> {
   const source = object(canvas.nodes.find((value) => object(value)?.id === record.nodeId));
   const data = record.origin?.deliveryMode === 'chat' ? undefined : object(source?.data);
@@ -120,11 +117,10 @@ export async function writeNativeOutputHistory(tx: IDBTransaction, record: Nativ
     const sha256 = nativeMediaContentDigest(record.resultRelativePath);
     if (sha256) files.push({ category: record.category, relativePath: record.resultRelativePath, sha256, bytes: 0 });
   }
-  const store = tx.objectStore(EXCHANGE);
   for (const [ordinal, file] of files.entries()) {
     const row = makeRow(record, rootRef, { ...file, ...(file.bytes ? {} : { bytes: undefined }) }, ordinal, data,
       options.originalInputUnavailable || !data);
-    const previous = await req(store.get(row.projectId)) as NativeOutputHistoryRecord | undefined;
+    const previous = await tx.get(EXCHANGE, row.projectId) as NativeOutputHistoryRecord | undefined;
     if (previous !== undefined) {
       validate(previous);
       if (previous.ownerProjectId !== row.ownerProjectId || previous.canvasId !== row.canvasId || previous.rootRef !== row.rootRef
@@ -132,27 +128,26 @@ export async function writeNativeOutputHistory(tx: IDBTransaction, record: Nativ
         || row.storage && previous.bytes !== row.bytes) throw new Error('新项目输出历史身份冲突');
       continue;
     }
-    await req(store.add(row));
+    await tx.add(EXCHANGE, row);
   }
 }
 
 /** 只补历史显示材料；从不据此恢复租约、改写画布或重投模型。 */
 export async function readNativeOutputHistory(canvasId: string, options: NativeProjectOptions = {}): Promise<NativeOutputHistoryProjection[]> {
   if (!isNativeCanvasId(canvasId)) return [];
-  const database = await openNativeProjectDatabase(false, options);
+  const database = await openMediaDatabase(canvasId, options);
   if (!database) return [];
   try {
-    return await transact(database, 'readonly', options, async (tx) => {
-      const canvas = await req(tx.objectStore(CANVASES).get(canvasId)) as CanvasDocument | undefined;
+    return await transactMedia(database, 'readonly', options, async (tx) => {
+      const canvas = await tx.get(CANVASES, canvasId) as CanvasDocument | undefined;
       if (!canvas) return [];
-      const project = await req(tx.objectStore(ROOTS).get(canvas.projectId)) as ProjectRecord | undefined;
+      const project = await tx.get(ROOTS, canvas.projectId) as ProjectRecord | undefined;
       if (!project) return [];
-      const store = tx.objectStore(EXCHANGE);
-      const exchangeRow = await req(store.get(project.id)) as { projectId: string; exchange: ProjectModelTransferExchange } | undefined;
+      const exchangeRow = await tx.get(EXCHANGE, project.id) as { projectId: string; exchange: ProjectModelTransferExchange } | undefined;
       if (exchangeRow && exchangeRow.projectId !== project.id) throw new Error('新项目输出历史素材归属无效');
       const exchange = readNativeProjectExchange(exchangeRow?.exchange ?? null);
       const prefix = `${PREFIX}hist-native-${canvasId}-`;
-      const stored = await req(store.getAll(IDBKeyRange.bound(prefix, `${prefix}\uffff`))) as NativeOutputHistoryRecord[];
+      const stored = await tx.prefix(prefix) as NativeOutputHistoryRecord[];
       const rows = new Map(stored.map((row) => [validate(row).entry.id, row]));
       const records = await readNativeMediaTasksByStatus(tx, project.id, canvasId, ['delivered']);
       if (rows.size > 100_000) throw new Error('新项目输出历史超过读取上限');

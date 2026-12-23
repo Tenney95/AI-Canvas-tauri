@@ -622,7 +622,7 @@ export async function runConfiguredModelProtocol(
         await options.beforeSubmit?.();
         await assertNativeVideoSubmissionInput(nativeTask, nativeContext!);
         // 进程在收到远端 ID 前退出时，已有耐久记录会阻止将原请求当作未发送。
-        nativeTask = await recordNativeMediaSubmission(nativeTask.operationId, nativeTask.lease, { unknown: true });
+        nativeTask = await recordNativeMediaSubmission(nativeTask, nativeTask.lease, { unknown: true });
         const finalConfig = useAppStore.getState().config;
         if (finalConfig.providers[options.model.providerConfigId] !== provider || sourceModel && finalConfig.generalModels?.find((model) => model.id === options.model.id) !== sourceModel) throw new Error('原模型配置已变化');
         options.assertConnectionCurrent?.();
@@ -674,7 +674,7 @@ export async function runConfiguredModelProtocol(
       }
       nativeRemoteId = submitted.taskId;
       if (!nativeRemoteId || !submitted.poll) throw new Error('原调用没有返回可确认的远端任务 ID，请到平台核对');
-      nativeTask = await recordNativeMediaSubmission(nativeTask.operationId, nativeTask.lease, { taskId: nativeRemoteId, pollContext: submitted.recoveryContext });
+      nativeTask = await recordNativeMediaSubmission(nativeTask, nativeTask.lease, { taskId: nativeRemoteId, pollContext: submitted.recoveryContext });
       return await continueNativeMediaTask(nativeTask, signal);
     }
     if (submitted.urls) {
@@ -774,7 +774,7 @@ export async function runConfiguredModelProtocol(
           }
         } catch { /* The durable unknown receipt stays intact. No re-POST. */ }
       }
-      const retained = await recordNativeMediaSubmission(prepared.operationId, prepared.lease, nativeRemoteId ? { taskId: nativeRemoteId }
+      const retained = await recordNativeMediaSubmission(prepared, prepared.lease, nativeRemoteId ? { taskId: nativeRemoteId }
         : !nativeSent || httpError?.definitiveFailure ? { notStarted: true } : { unknown: true }).catch(() => prepared);
       if (recovered && retained.status === 'submitted' && retained.remoteTaskId === nativeRemoteId) {
         return await continueNativeMediaTask(retained, signal);

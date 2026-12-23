@@ -7,7 +7,8 @@ import { captureLegacyCanvasContext, isProjectExpectedContextCurrent } from '../
 import { captureNativeVideoSubmissionBaseline, assertNativeVideoSubmissionInput, isNativeVideoSubmissionGuard } from './nativeVideoSubmission';
 import { assertNativeMediaPrepared, assertNativeMediaResultRetention, prepareNativeMediaTask, claimNativeMediaRecovery, failNativeMediaTask,
   listNativeMediaTasks, recordNativeMediaSubmission, validateNativeMediaTaskRecord, normalizeNativeMediaProviderBase, type NativeMediaTaskRecord } from '../../indexedDb/nativeMediaTaskRepository';
-import { EXCHANGE, REVISIONS, increment, openNativeProjectDatabase, transact, type NativeProjectOptions } from '../../indexedDb/nativeProjectRepository';
+import { EXCHANGE, REVISIONS, increment, type NativeProjectOptions } from '../../indexedDb/nativeProjectRepository';
+import { openMediaDatabase, transactMedia } from '../../projectStore/mediaTransaction';
 import { retainNativeMediaOutputs } from '../../indexedDb/nativeMediaCollectionRepository';
 import { validateNativeMediaLocalOutputs } from './nativeMediaCollection';
 import { readNativeMediaLocalResult } from './nativeMediaLocalResult';
@@ -30,7 +31,6 @@ interface Receipt { projectId: string; kind: 'native-builtin-image-v1'; binding:
   state: 'prepared' | 'unknown' | 'submitted' | 'inline' | 'failed'; revision: number;
   tasks: Array<{ taskId: string; state: 'submitted' | 'completed' | 'failed'; outputs?: NativeMediaLocalOutput[] }>;
   inlineOutputs?: NativeMediaLocalOutput[] }
-const req = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
 const fail = (): never => { throw new Error('原图片任务或回执租约已变化，已保存文件保留，不会重新生成'); };
 const taskId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(value);
 const binding = (row: NativeMediaTaskRecord): Binding => ({ operationId: row.operationId, ownerProjectId: row.ownerProjectId, canvasId: row.canvasId,
@@ -53,37 +53,35 @@ function validate(receipt: Receipt, main: NativeMediaTaskRecord): Receipt {
 }
 async function mutate(main: NativeMediaTaskRecord, work: (row: NativeMediaTaskRecord, receipt: Receipt) => void,
   options: NativeProjectOptions = {}): Promise<{ record: NativeMediaTaskRecord; receipt: Receipt }> {
-  const db = await openNativeProjectDatabase(false, options); if (!db) return fail();
-  try { return await transact(db, 'readwrite', options, async (tx) => {
-    if (tx.durability !== 'strict') return fail();
-    const store = tx.objectStore(EXCHANGE), current = await req(store.get(main.projectId)) as NativeMediaTaskRecord | undefined;
-    if (!current || validateNativeMediaTaskRecord(current).lease !== main.lease) return fail();
-    const raw = await req(store.get(PREFIX + main.operationId)) as Receipt | undefined; if (!raw) return fail();
+  const db = await openMediaDatabase(main.ownerProjectId, options); if (!db) return fail();
+  try { return await transactMedia(db, 'readwrite', options, async (tx) => {
+    const current = await tx.get(EXCHANGE, main.projectId) as NativeMediaTaskRecord | undefined;
+    if (!current || validateNativeMediaTaskRecord(current).lease !== main.lease || current.ownerProjectId !== main.ownerProjectId) return fail();
+    const raw = await tx.get(EXCHANGE, PREFIX + main.operationId) as Receipt | undefined; if (!raw) return fail();
     const receipt = validate(raw, current);
     work(current, receipt); current.revision = increment(current.revision); current.updatedAt = Date.now(); receipt.revision = increment(receipt.revision);
     validateNativeMediaTaskRecord(current); validate(receipt, current);
-    const revision = await req(tx.objectStore(REVISIONS).get(main.ownerProjectId)) as { projectId: string; changeRevision: number } | undefined;
+    const revision = await tx.get(REVISIONS, main.ownerProjectId) as { projectId: string; changeRevision: number } | undefined;
     if (!revision && current.status !== 'reviewed' || revision && (revision.projectId !== main.ownerProjectId || !Number.isSafeInteger(revision.changeRevision) || revision.changeRevision < 0)) return fail();
-    await Promise.all([req(store.put(current)), req(store.put(receipt)), ...(revision
-      ? [req(tx.objectStore(REVISIONS).put({ ...revision, changeRevision: increment(revision.changeRevision) }))] : [])]);
+    await Promise.all([tx.put(EXCHANGE, current), tx.put(EXCHANGE, receipt), ...(revision
+      ? [tx.put(REVISIONS, { ...revision, changeRevision: increment(revision.changeRevision) })] : [])]);
     return { record: current, receipt };
   }, [EXCHANGE, REVISIONS], true); } finally { db.close(); }
 }
 async function createReceipt(main: NativeMediaTaskRecord, mode: NativeBuiltinImageMode): Promise<void> {
-  const db = await openNativeProjectDatabase(false, {}); if (!db) return fail();
-  try { await transact(db, 'readwrite', {}, async (tx) => {
-    if (tx.durability !== 'strict') return fail();
-    const current = await req(tx.objectStore(EXCHANGE).get(main.projectId)) as NativeMediaTaskRecord | undefined;
-    if (!current || validateNativeMediaTaskRecord(current).lease !== main.lease || current.status !== 'prepared') return fail();
-    await req(tx.objectStore(EXCHANGE).add(validate({ projectId: PREFIX + main.operationId, kind: 'native-builtin-image-v1', binding: binding(main),
-      mode, state: 'prepared', revision: 0, tasks: [] }, current)));
+  const db = await openMediaDatabase(main.ownerProjectId, {}); if (!db) return fail();
+  try { await transactMedia(db, 'readwrite', {}, async (tx) => {
+    const current = await tx.get(EXCHANGE, main.projectId) as NativeMediaTaskRecord | undefined;
+    if (!current || validateNativeMediaTaskRecord(current).lease !== main.lease || current.ownerProjectId !== main.ownerProjectId || current.status !== 'prepared') return fail();
+    await tx.add(EXCHANGE, validate({ projectId: PREFIX + main.operationId, kind: 'native-builtin-image-v1', binding: binding(main),
+      mode, state: 'prepared', revision: 0, tasks: [] }, current));
   }, [EXCHANGE], true); } finally { db.close(); }
 }
 async function readPair(projectId: string, operationId: string): Promise<{ record: NativeMediaTaskRecord; receipt: Receipt }> {
-  const db = await openNativeProjectDatabase(false, {}); if (!db) return fail();
-  try { return await transact(db, 'readonly', {}, async (tx) => {
-    const main = await req(tx.objectStore(EXCHANGE).get(`media-task:${operationId}`)) as NativeMediaTaskRecord | undefined;
-    const receipt = await req(tx.objectStore(EXCHANGE).get(PREFIX + operationId)) as Receipt | undefined;
+  const db = await openMediaDatabase(projectId, {}); if (!db) return fail();
+  try { return await transactMedia(db, 'readonly', {}, async (tx) => {
+    const main = await tx.get(EXCHANGE, `media-task:${operationId}`) as NativeMediaTaskRecord | undefined;
+    const receipt = await tx.get(EXCHANGE, PREFIX + operationId) as Receipt | undefined;
     if (!main || !receipt || validateNativeMediaTaskRecord(main).ownerProjectId !== projectId) return fail();
     return { record: main, receipt: validate(receipt, main) };
   }, [EXCHANGE]); } finally { db.close(); }
@@ -137,7 +135,7 @@ export async function runNativeBuiltinImageTask(input: { nodeId?: string; mode: 
       ...(input.mode === 'dreamina' ? { serverId: 'dreamina-cli-v1' } : {}), ...(input.expectedCount ? { expectedCount: input.expectedCount } : {}) } });
   try { await createReceipt(record, input.mode); }
   catch (error) {
-    await recordNativeMediaSubmission(record.operationId, record.lease, { notStarted: true }).catch(() => undefined);
+    await recordNativeMediaSubmission(record, record.lease, { notStarted: true }).catch(() => undefined);
     throw Object.assign(new Error('原媒体未开始提交，回执已保留。', { cause: error }), { nativeOperationId: record.operationId });
   }
   let sent = false, hasCachedOutputs = false;
@@ -321,9 +319,9 @@ export async function listNativeBuiltinImageRetainedOutputs(projectId: string) {
 }
 
 async function readStoredReceipt(record: NativeMediaTaskRecord): Promise<Receipt | undefined> {
-  const db = await openNativeProjectDatabase(false, {}); if (!db) return fail();
-  try { return await transact(db, 'readonly', {}, async (tx) => {
-    const row = await req(tx.objectStore(EXCHANGE).get(PREFIX + record.operationId)) as Receipt | undefined;
+  const db = await openMediaDatabase(record.ownerProjectId, {}); if (!db) return fail();
+  try { return await transactMedia(db, 'readonly', {}, async (tx) => {
+    const row = await tx.get(EXCHANGE, PREFIX + record.operationId) as Receipt | undefined;
     if (!row && ['prepared', 'failed'].includes(record.status) && !record.remoteTaskId && !record.localResults) return undefined;
     if (!row) return fail(); return validate(row, record);
   }, [EXCHANGE]); } finally { db.close(); }

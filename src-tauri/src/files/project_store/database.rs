@@ -18,6 +18,8 @@ pub(crate) const MAX_BATCH_OPS: usize = 5_000;
 pub(crate) const MAX_ROW_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
 const DEFAULT_PAGE_LIMIT: i64 = 500;
 const MAX_PAGE_LIMIT: i64 = 5_000;
+const MAX_EXCHANGE_PAGE_ROWS: usize = 1_000;
+const MAX_EXCHANGE_PAGE_BYTES: usize = 40 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum JournalPolicy {
@@ -84,6 +86,8 @@ pub enum ProjectReadQuery {
     ExchangeQuery {
         #[serde(rename = "recordKey")]
         record_key: Option<String>,
+        #[serde(rename = "pageAfter")]
+        page_after: Option<String>,
         kind: Option<String>,
         status: Option<String>,
         #[serde(rename = "canvasId")]
@@ -102,6 +106,12 @@ pub enum ProjectReadQuery {
         kind: Option<String>,
         mode: Option<String>,
         phase: Option<String>,
+    },
+    ChatMediaSnapshot {
+        #[serde(rename = "conversationId")]
+        conversation_id: String,
+        #[serde(rename = "messageIds")]
+        message_ids: Vec<String>,
     },
     ChatConversations {
         #[serde(rename = "scopeId")]
@@ -1559,6 +1569,95 @@ fn append_canvas_metas_json(conn: &Connection, out: &mut Vec<u8>) -> StoreResult
     Ok(())
 }
 
+/// 一次快照同时核对会话、消息主键和分配序号的基线，不受历史分页上限影响。
+fn chat_media_snapshot(
+    conn: &Connection,
+    conversation_id: &str,
+    message_ids: &[String],
+) -> StoreResult<Vec<u8>> {
+    validate_id_string(conversation_id, "conversationId")?;
+    if message_ids.len() > 512 {
+        return Err(ProjectStoreError::invalid_input("媒体消息查询数量超过上限"));
+    }
+    // 非活动项目在核对登记身份时已开启只读事务，避免嵌套开启第二个事务。
+    let _snapshot = conn
+        .is_autocommit()
+        .then(|| conn.unchecked_transaction())
+        .transpose()
+        .map_err(|error| ProjectStoreError::from_sqlite(&error, "读取媒体对话快照失败"))?;
+    let revision = read_meta(conn)?.change_revision;
+    let invalid = || ProjectStoreError::corrupt("媒体对话记录与持久身份不一致", None);
+    let conversation: Option<(String, Option<i64>, String)> = conn
+        .query_row(
+            "SELECT scope_id, deleted_at, payload_json FROM chat_conversations WHERE id = ?1",
+            params![conversation_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|error| ProjectStoreError::from_sqlite(&error, "读取媒体会话失败"))?;
+    let conversation = match conversation {
+        Some((scope, deleted, payload)) => {
+            let record: serde_json::Value =
+                serde_json::from_str(&payload).map_err(|_| invalid())?;
+            if record["id"] != conversation_id
+                || record["projectId"] != scope
+                || record["deletedAt"].as_i64() != deleted
+            {
+                return Err(invalid());
+            }
+            record
+        }
+        None => serde_json::Value::Null,
+    };
+    let (max_sequence, count): (i64, i64) = conn.query_row(
+        "SELECT COALESCE(MAX(sequence), -1), COUNT(*) FROM chat_messages WHERE conversation_id = ?1",
+        params![conversation_id], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).map_err(|error| ProjectStoreError::from_sqlite(&error, "读取媒体对话序号失败"))?;
+    let mut out = serde_json::to_vec(&serde_json::json!({
+        "conversation": conversation, "maxSequence": max_sequence, "messageCount": count,
+        "changeRevision": revision,
+    }))
+    .map_err(|_| invalid())?;
+    out.pop();
+    out.extend_from_slice(b",\"messages\":[");
+    // 按主键跨会话读取，让调用方能拒绝同一 ID 已属于其它会话的写入。
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT conversation_id, sequence, payload_json FROM chat_messages WHERE id = ?1",
+        )
+        .map_err(|error| ProjectStoreError::from_sqlite(&error, "准备查询媒体消息失败"))?;
+    let mut first = true;
+    for id in message_ids {
+        validate_id_string(id, "messageId")?;
+        let row: Option<(String, i64, String)> = stmt
+            .query_row(params![id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .optional()
+            .map_err(|error| ProjectStoreError::from_sqlite(&error, "读取媒体消息失败"))?;
+        if let Some((owner, sequence, payload)) = row {
+            if out.len() + payload.len() + 3 > super::transport::MAX_IPC_PAYLOAD_BYTES {
+                return Err(ProjectStoreError::invalid_input("媒体消息内容超过传输上限"));
+            }
+            let record: serde_json::Value =
+                serde_json::from_str(&payload).map_err(|_| invalid())?;
+            if record["id"] != *id
+                || record["conversationId"] != owner
+                || record["sequence"] != sequence
+            {
+                return Err(invalid());
+            }
+            if !first {
+                out.push(b',');
+            }
+            first = false;
+            out.extend_from_slice(payload.as_bytes());
+        }
+    }
+    out.extend_from_slice(b"]}");
+    Ok(out)
+}
+
 /// 统一读取入口，直接组装 UTF-8 JSON 字节流，跳过 Rust 侧大对象反序列化。
 pub(crate) fn execute_read_query(
     conn: &Connection,
@@ -1647,6 +1746,7 @@ pub(crate) fn execute_read_query(
         }
         ProjectReadQuery::ExchangeQuery {
             record_key,
+            page_after,
             kind,
             status,
             canvas_id,
@@ -1659,8 +1759,9 @@ pub(crate) fn execute_read_query(
             if let Some(key) = record_key {
                 if let Some(payload) = conn
                     .query_row(
-                        "SELECT payload_json FROM exchange_records WHERE record_key = ?1",
-                        params![key],
+                        "SELECT payload_json FROM exchange_records WHERE record_key = ?1
+                         AND (?2 IS NULL OR record_key > ?2)",
+                        params![key, page_after],
                         |r| r.get::<_, String>(0),
                     )
                     .optional()
@@ -1678,24 +1779,45 @@ pub(crate) fn execute_read_query(
                            AND (?4 IS NULL OR node_id = ?4)
                            AND (?5 IS NULL OR conversation_id = ?5)
                            AND (?6 IS NULL OR message_id = ?6)
+                           AND record_key >= COALESCE(?7, '')
+                           AND (?7 IS NULL OR record_key > ?7)
                          ORDER BY record_key ASC",
                     )
                     .map_err(|error| ProjectStoreError::from_sqlite(&error, "查询交换记录失败"))?;
                 let rows = stmt
                     .query_map(
-                        params![kind, status, canvas_id, node_id, conversation_id, message_id],
+                        params![
+                            kind,
+                            status,
+                            canvas_id,
+                            node_id,
+                            conversation_id,
+                            message_id,
+                            page_after
+                        ],
                         |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
                     )
                     .map_err(|error| ProjectStoreError::from_sqlite(&error, "遍历交换记录失败"))?;
+                let mut page_bytes = 2; // JSON 数组的括号
                 for entry in rows {
-                    let (key, payload) = entry
-                        .map_err(|error| ProjectStoreError::from_sqlite(&error, "解析交换记录失败"))?;
+                    let (key, payload) = entry.map_err(|error| {
+                        ProjectStoreError::from_sqlite(&error, "解析交换记录失败")
+                    })?;
                     if let Some(pref) = prefix {
                         if !key.starts_with(pref.as_str()) {
                             continue;
                         }
                     }
+                    if page_after.is_some() {
+                        page_bytes += payload.len() + usize::from(!items.is_empty());
+                        if !items.is_empty() && page_bytes > MAX_EXCHANGE_PAGE_BYTES {
+                            break;
+                        }
+                    }
                     items.push(payload);
+                    if page_after.is_some() && items.len() >= MAX_EXCHANGE_PAGE_ROWS {
+                        break;
+                    }
                 }
             }
             append_raw_json_array(&mut out, &items);
@@ -1742,6 +1864,10 @@ pub(crate) fn execute_read_query(
             }
             append_raw_json_array(&mut out, &items);
         }
+        ProjectReadQuery::ChatMediaSnapshot {
+            conversation_id,
+            message_ids,
+        } => return chat_media_snapshot(conn, conversation_id, message_ids),
         ProjectReadQuery::ChatConversations {
             scope_id,
             include_deleted,
@@ -2049,6 +2175,344 @@ pub(crate) fn commit_batch(
     project_id: &str,
     batch: ProjectCommitBatch,
 ) -> StoreResult<CommitReceipt> {
+    commit_checked_batch(conn, project_id, batch, false)
+}
+
+pub(crate) fn commit_late_media_receipt(
+    conn: &mut Connection,
+    project_id: &str,
+    batch: ProjectCommitBatch,
+) -> StoreResult<CommitReceipt> {
+    commit_checked_batch(conn, project_id, batch, true)
+}
+
+/// 迟到结果只能补记原任务。不能凭任意 IPC 载荷在非活动目录创建记录或更换租约。
+fn invalid_receipt() -> ProjectStoreError {
+    ProjectStoreError::permission_denied("仅允许补记原项目中已有的媒体任务回执")
+}
+
+fn receipt_row(conn: &Connection, key: &str, kind: &str) -> StoreResult<serde_json::Value> {
+    let payload = conn
+        .query_row(
+            "SELECT payload_json FROM exchange_records WHERE record_key = ?1 AND kind = ?2",
+            params![key, kind],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|error| ProjectStoreError::from_sqlite(&error, "读取原媒体回执失败"))?
+        .ok_or_else(invalid_receipt)?;
+    let row: serde_json::Value = serde_json::from_str(&payload).map_err(|_| invalid_receipt())?;
+    if row["projectId"] != key || row["kind"] != kind {
+        return Err(invalid_receipt());
+    }
+    Ok(row)
+}
+
+fn receipt_uuid(value: &serde_json::Value) -> StoreResult<&str> {
+    value
+        .as_str()
+        .filter(|v| valid_prefixed_uuid(&format!("id-{v}"), "id"))
+        .ok_or_else(invalid_receipt)
+}
+
+fn check_receipt_parent(
+    conn: &Connection,
+    kind: &str,
+    row: &serde_json::Value,
+    operation: &str,
+) -> StoreResult<()> {
+    let parent = receipt_row(
+        conn,
+        &format!("media-task:{operation}"),
+        "native-media-task-v1",
+    )?;
+    receipt_uuid(&parent["lease"])?;
+    let scope = if kind == "native-builtin-image-v1" {
+        &row["binding"]
+    } else {
+        row
+    };
+    if [
+        "ownerProjectId",
+        "projectEpoch",
+        "operationId",
+        "canvasId",
+        "canvasEpoch",
+        "episodeId",
+    ]
+    .iter()
+    .any(|&key| scope[key] != parent[key])
+    {
+        return Err(invalid_receipt());
+    }
+    let recovery = &parent["recovery"];
+    let matches_parent = match kind {
+        "native-builtin-image-v1" => {
+            matches!(
+                recovery["kind"].as_str(),
+                Some("builtin-image" | "builtin-video")
+            ) && [
+                "nodeId",
+                "category",
+                "targetNodeType",
+                "resultRootRef",
+                "namedRootImageLabel",
+                "providerConfigId",
+                "providerBase",
+                "recovery",
+            ]
+            .iter()
+            .all(|&key| scope[key] == parent[key])
+        }
+        "native-workflow-v1" => {
+            let descriptor = &row["descriptor"];
+            recovery["kind"] == "workflow"
+                && row["nodeId"] == parent["nodeId"]
+                && descriptor["connectionId"] == parent["providerConfigId"]
+                && descriptor["providerBase"] == parent["providerBase"]
+                && descriptor["category"] == parent["category"]
+                && ["digest", "workflowId", "modelId", "serverId"]
+                    .iter()
+                    .all(|&key| descriptor[key] == recovery[key])
+        }
+        "native-apimart-music-v1" => {
+            recovery["kind"] == "builtin-audio"
+                && parent["providerConfigId"] == "apimart"
+                && parent["submissionKind"] == "async"
+                && row["inputFile"]["sha256"] == parent["requestFingerprint"]
+        }
+        _ => false,
+    };
+    if !matches_parent {
+        return Err(invalid_receipt());
+    }
+    Ok(())
+}
+
+/// 多槽提交收到首个结果后父状态会暂时回到 prepared；只能保留尚未发送的原槽位。
+fn partial_media_ack(previous: &serde_json::Value, next: &serde_json::Value) -> StoreResult<bool> {
+    let previous = previous.get("apimartImageBatch").unwrap_or(previous);
+    let next = next.get("apimartImageBatch").unwrap_or(next);
+    let (old, new) = match (previous.get("submissions"), next.get("submissions")) {
+        (None, None) => return Ok(false),
+        (Some(serde_json::Value::Array(old)), Some(serde_json::Value::Array(new)))
+            if old.len() == new.len() =>
+        {
+            (old, new)
+        }
+        _ => return Err(invalid_receipt()),
+    };
+    let mut acknowledged = false;
+    let mut still_prepared = false;
+    for (before, after) in old.iter().zip(new) {
+        let old_state = before["state"].as_str().ok_or_else(invalid_receipt)?;
+        let new_state = after["state"].as_str().ok_or_else(invalid_receipt)?;
+        let old_tasks = before["taskIds"].as_array().ok_or_else(invalid_receipt)?;
+        let tasks = after["taskIds"].as_array().ok_or_else(invalid_receipt)?;
+        if before["id"] != after["id"]
+            || (new_state == "prepared" && old_state != "prepared")
+            || (new_state == "unknown" && old_state != "unknown")
+            || (!old_tasks.is_empty() && old_tasks != tasks)
+            || (old_tasks.is_empty() && !tasks.is_empty() && old_state != "unknown")
+        {
+            return Err(invalid_receipt());
+        }
+        still_prepared |= new_state == "prepared";
+        acknowledged |= old_state == "unknown"
+            && match new_state {
+                "submitted" => {
+                    !tasks.is_empty()
+                        && tasks
+                            .iter()
+                            .all(|task| task.as_str().is_some_and(|id| !id.is_empty()))
+                }
+                "failed" | "not-started" => tasks.is_empty(),
+                _ => false,
+            };
+    }
+    Ok(still_prepared && acknowledged)
+}
+
+fn check_media_receipt_batch(
+    conn: &Connection,
+    project_id: &str,
+    epoch: i64,
+    batch: &ProjectCommitBatch,
+) -> StoreResult<()> {
+    if batch.expected_project_epoch != Some(epoch)
+        || batch.expected_change_revision.is_none()
+        || !batch.bump_change_revision
+        || batch.update_manifest.is_some()
+        || batch.operations.is_empty()
+    {
+        return Err(invalid_receipt());
+    }
+    let mut keys = std::collections::HashSet::new();
+    let mut partial = std::collections::HashSet::new();
+    let mut rechecked = std::collections::HashSet::new();
+    for op in &batch.operations {
+        let ProjectWriteOp::PutExchangeRecord {
+            record_key,
+            kind,
+            canvas_id,
+            node_id,
+            status,
+            conversation_id,
+            message_id,
+            payload_json,
+        } = op
+        else {
+            return Err(invalid_receipt());
+        };
+        if !keys.insert(record_key) || payload_json.len() > MAX_ROW_PAYLOAD_BYTES {
+            return Err(invalid_receipt());
+        }
+        let previous = receipt_row(conn, record_key, kind)?;
+        let next: serde_json::Value =
+            serde_json::from_str(payload_json).map_err(|_| invalid_receipt())?;
+        let scope = if kind == "native-builtin-image-v1" {
+            &next["binding"]
+        } else {
+            &next
+        };
+        let operation = receipt_uuid(&scope["operationId"])?;
+        let (prefix, mutable): (&str, &[&str]) = match kind.as_str() {
+            "native-media-task-v1" => (
+                "media-task",
+                &[
+                    "remoteTaskId",
+                    "pollContext",
+                    "submissionKind",
+                    "syncDownload",
+                    "localResult",
+                    "localResults",
+                    "completion",
+                    "resultRelativePath",
+                    "apimartImageBatch",
+                    "lateImageTaskIds",
+                ],
+            ),
+            "native-editor-media-v1" => (
+                "editor-task",
+                &[
+                    "remoteTaskId",
+                    "pollContext",
+                    "localResults",
+                    "completion",
+                    "resultPath",
+                    "resultDuration",
+                ],
+            ),
+            "native-character-image-v1" => ("character-image-task", &["outputs", "recovery"]),
+            "native-workflow-v1" => (
+                "workflow-task",
+                &["submissions", "tasks", "syncOutputs", "lateTaskIds"],
+            ),
+            "native-builtin-image-v1" => {
+                ("builtin-image-task", &["tasks", "state", "inlineOutputs"])
+            }
+            "native-apimart-music-v1" => ("apimart-music", &["music", "lyrics"]),
+            _ => return Err(invalid_receipt()),
+        };
+        let expected_key = if prefix == "character-image-task" {
+            format!("{prefix}:{project_id}:{operation}")
+        } else {
+            format!("{prefix}:{operation}")
+        };
+        let origin = &next["origin"];
+        if record_key != &expected_key
+            || scope["ownerProjectId"] != project_id
+            || scope["projectEpoch"] != epoch
+            || canvas_id.as_deref() != scope["canvasId"].as_str()
+            || node_id.as_deref()
+                != scope["nodeId"]
+                    .as_str()
+                    .or_else(|| scope["anchorNodeId"].as_str())
+            || conversation_id.as_deref() != origin["conversationId"].as_str()
+            || message_id.as_deref() != origin["messageId"].as_str()
+            || status.as_deref() != next["status"].as_str()
+        {
+            return Err(invalid_receipt());
+        }
+        // 除结果、时间和状态以外，租约、输入、绑定和所有未知字段均保持不变。
+        let mut fields = previous
+            .as_object()
+            .ok_or_else(invalid_receipt)?
+            .keys()
+            .chain(next.as_object().ok_or_else(invalid_receipt)?.keys());
+        if fields.any(|name| {
+            !matches!(name.as_str(), "revision" | "updatedAt" | "status")
+                && !mutable.contains(&name.as_str())
+                && previous.get(name) != next.get(name)
+        }) {
+            return Err(invalid_receipt());
+        }
+        let revision = previous["revision"].as_u64().ok_or_else(invalid_receipt)?;
+        if revision >= 9_007_199_254_740_991
+            || (next != previous && next["revision"] != revision + 1)
+        {
+            return Err(ProjectStoreError::version_conflict("媒体回执版本已变化"));
+        }
+        if matches!(prefix, "media-task" | "editor-task") {
+            receipt_uuid(&next["lease"])?;
+        }
+        if matches!(prefix, "editor-task" | "apimart-music") {
+            receipt_uuid(&next["submissionLease"])?;
+        }
+        if matches!(
+            prefix,
+            "workflow-task" | "builtin-image-task" | "apimart-music"
+        ) {
+            check_receipt_parent(conn, kind, &next, operation)?;
+        }
+        if matches!(
+            prefix,
+            "media-task" | "editor-task" | "character-image-task"
+        ) {
+            let old = previous["status"].as_str().ok_or_else(invalid_receipt)?;
+            let new = next["status"].as_str().ok_or_else(invalid_receipt)?;
+            if old == "outcome-unknown" && new == "prepared" && prefix == "media-task" {
+                rechecked.insert(operation.to_owned());
+            } else if old != new
+                && (matches!(old, "reviewed" | "delivered" | "failed" | "completed")
+                    || !(matches!(new, "submitted" | "outcome-unknown" | "failed")
+                        || prefix == "character-image-task" && new == "completed"))
+            {
+                return Err(invalid_receipt());
+            }
+        } else if previous.get("status") != next.get("status") {
+            return Err(invalid_receipt());
+        }
+        for stage in ["music", "lyrics"] {
+            if previous[stage]["submissionId"] != next[stage]["submissionId"]
+                || previous[stage].get("taskId").is_some()
+                    && previous[stage]["taskId"] != next[stage]["taskId"]
+            {
+                return Err(invalid_receipt());
+            }
+        }
+        if previous.get("remoteTaskId").is_some()
+            && previous["remoteTaskId"] != next["remoteTaskId"]
+            && previous.get("apimartImageBatch").is_none()
+        {
+            return Err(invalid_receipt());
+        }
+        if partial_media_ack(&previous, &next)? {
+            partial.insert(operation.to_owned());
+        }
+    }
+    if !rechecked.is_subset(&partial) {
+        return Err(invalid_receipt());
+    }
+    Ok(())
+}
+
+fn commit_checked_batch(
+    conn: &mut Connection,
+    project_id: &str,
+    batch: ProjectCommitBatch,
+    late_media_receipt: bool,
+) -> StoreResult<CommitReceipt> {
     if batch.operations.len() > MAX_BATCH_OPS {
         return Err(ProjectStoreError::invalid_input("单次提交操作数超过上限"));
     }
@@ -2119,12 +2583,25 @@ pub(crate) fn commit_batch(
         }
     }
 
+    if late_media_receipt {
+        check_media_receipt_batch(&tx, project_id, current_epoch, &batch)?;
+    }
+
     let now = now_millis() as i64;
     let mut receipt_canvas_id: Option<String> = None;
     let mut receipt_canvas_epoch: Option<i64> = None;
     let mut receipt_canvas_revision: Option<i64> = None;
 
+    // 旧调用方写聊天记录时未传 bump 标志。媒体事务必须能观察到并发新增、删除及内容变更。
+    let mut bump_revision = batch.bump_change_revision;
     for op in batch.operations {
+        bump_revision |= matches!(
+            &op,
+            ProjectWriteOp::PutChatConversation { .. }
+                | ProjectWriteOp::DeleteChatConversation { .. }
+                | ProjectWriteOp::PutChatMessage { .. }
+                | ProjectWriteOp::DeleteChatMessagesByConversation { .. }
+        );
         match op {
             ProjectWriteOp::PutProjectRoot {
                 name,
@@ -2777,7 +3254,7 @@ pub(crate) fn commit_batch(
         }
     }
 
-    let next_rev = if batch.bump_change_revision {
+    let next_rev = if bump_revision {
         current_rev
             .checked_add(1)
             .ok_or_else(|| ProjectStoreError::internal("项目版本号溢出"))?

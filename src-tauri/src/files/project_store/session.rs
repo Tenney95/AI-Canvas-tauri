@@ -4,9 +4,9 @@ use super::backup::{
     create_rolling_backup, list_backups, BackupEntry, AUTO_BACKUP_INTERVAL_MS,
 };
 use super::database::{
-    checkpoint_and_switch_delete, checkpoint_wal_truncate, commit_batch, execute_read_query,
-    open_connection, quick_check, read_meta, update_last_backup_at, CommitReceipt, JournalPolicy,
-    ProjectCommitBatch, ProjectReadQuery,
+    checkpoint_and_switch_delete, checkpoint_wal_truncate, commit_batch, commit_late_media_receipt,
+    execute_read_query, open_connection, quick_check, read_meta, update_last_backup_at,
+    CommitReceipt, JournalPolicy, ProjectCommitBatch, ProjectReadQuery,
 };
 use super::error::{now_millis, ProjectStoreError, ProjectStoreErrorCode, StoreResult};
 use super::manifest::{
@@ -115,7 +115,11 @@ struct OpenedDatabase {
     manifest: ProjectManifest,
 }
 
-fn open_verified_database(project_id: &str, root_path: &Path) -> StoreResult<OpenedDatabase> {
+fn open_verified_database(
+    project_id: &str,
+    root_path: &Path,
+    refresh_backup: bool,
+) -> StoreResult<OpenedDatabase> {
     ensure_plain_dir_chain(root_path)?;
     let manifest = read_manifest(root_path)?
         .ok_or_else(|| ProjectStoreError::directory_unavailable("项目目录缺少 project.aicproj"))?;
@@ -169,7 +173,10 @@ fn open_verified_database(project_id: &str, root_path: &Path) -> StoreResult<Ope
         None => true,
         Some(prev) => now.saturating_sub(prev) >= AUTO_BACKUP_INTERVAL_MS,
     };
-    if should_backup && create_rolling_backup(&conn, root_path, project_id, now).is_ok() {
+    if refresh_backup
+        && should_backup
+        && create_rolling_backup(&conn, root_path, project_id, now).is_ok()
+    {
         let _ = update_last_backup_at(&conn, now);
     }
 
@@ -298,7 +305,7 @@ impl ProjectSessionManager {
             previous.close_gracefully();
         }
 
-        let opened = open_verified_database(project_id, &root_path)?;
+        let opened = open_verified_database(project_id, &root_path, true)?;
         let manifest = opened.manifest.clone();
         let handle = spawn_session_worker(project_id.to_string(), root_path, opened)?;
         *guard = Some(handle);
@@ -355,6 +362,48 @@ impl ProjectSessionManager {
         reply_rx
             .recv()
             .map_err(|_| ProjectStoreError::directory_unavailable("项目工程库读取中断"))?
+    }
+
+    /// 仅补记原提交的响应。与打开/关闭互斥，不接管当前会话，不向旧目录传递路径参数。
+    pub(crate) fn commit_media_receipt(
+        &self,
+        project_id: &str,
+        batch: ProjectCommitBatch,
+        registered_root: impl FnOnce() -> StoreResult<PathBuf>,
+    ) -> StoreResult<CommitReceipt> {
+        let guard = self
+            .active
+            .lock()
+            .map_err(|_| ProjectStoreError::internal("项目会话管理器状态异常"))?;
+        if let Some(handle) = guard
+            .as_ref()
+            .filter(|handle| handle.project_id == project_id)
+        {
+            // 在允许关闭会话前先入队，避免切换项目时 Close 抢在回执之前。
+            let (reply, receive) = mpsc::channel();
+            handle
+                .tx
+                .send(WorkerRequest::Commit { batch, reply })
+                .map_err(|_| ProjectStoreError::directory_unavailable("项目工程库会话已断开"))?;
+            drop(guard);
+            let (receipt, _) = receive
+                .recv()
+                .map_err(|_| ProjectStoreError::directory_unavailable("项目工程库写入中断"))??;
+            return Ok(receipt);
+        }
+
+        let root = registered_root()?;
+        let OpenedDatabase {
+            lock_file,
+            mut conn,
+            policy,
+            ..
+        } = open_verified_database(project_id, &root, false)?;
+        let result = commit_late_media_receipt(&mut conn, project_id, batch);
+        checkpoint_and_switch_delete(&conn, policy);
+        drop(conn);
+        drop(lock_file);
+        result
     }
 
     /// 原子提交写入；若因外接盘曾断开导致句柄失效，允许在重连后由本次显式保存自动重建连接并救稿。
@@ -443,7 +492,7 @@ impl ProjectSessionManager {
         if let Some(mut previous) = guard.take() {
             previous.close_gracefully();
         }
-        let opened = open_verified_database(project_id, &root_path)?;
+        let opened = open_verified_database(project_id, &root_path, true)?;
         let handle = spawn_session_worker(project_id.to_string(), root_path, opened)?;
         *guard = Some(handle);
         Ok(())

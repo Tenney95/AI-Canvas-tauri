@@ -71,11 +71,11 @@ export async function cancelNativeWorkflowNodeTask(context: CanvasContext, nodeI
   if (deleting && (original?.providerConfigId !== 'comfyui' || original.recovery?.kind !== 'workflow')) return;
   if (!original || original.recovery?.kind !== 'workflow') return original;
   let record = original;
-  let receipt = await readNativeWorkflowReceipt(record.operationId);
+  let receipt = await readNativeWorkflowReceipt(record);
   assertCurrent();
   if (!receipt) {
     if (record.status !== 'prepared') return record;
-    await recordNativeMediaSubmission(record.operationId, record.lease, { notStarted: true });
+    await recordNativeMediaSubmission(record, record.lease, { notStarted: true });
     return;
   }
   if (deleting && receipt.descriptor.adapter !== 'comfyui') return;
@@ -169,7 +169,7 @@ export async function submitNativeWorkflowTask(input: {
   let receipt: NativeWorkflowReceipt;
   try { receipt = await createNativeWorkflowReceipt(record, descriptor, count); }
   catch (error) {
-    await recordNativeMediaSubmission(record.operationId, record.lease, { notStarted: true }).catch(() => undefined);
+    await recordNativeMediaSubmission(record, record.lease, { notStarted: true }).catch(() => undefined);
     throw error;
   }
   const submissionLease = record.lease;
@@ -381,7 +381,7 @@ export async function resumeNativeWorkflowTask(operationId: string, externalSign
   externalSignal?.throwIfAborted();
   const context = captureLegacyCanvasContext(useAppStore.getState());
   if (!context || context.modelGeneration !== 1) throw new Error('请返回原工作流画布');
-  let record = await currentRecord(context.projectId, operationId), receipt = await readNativeWorkflowReceipt(operationId);
+  let record = await currentRecord(context.projectId, operationId), receipt = await readNativeWorkflowReceipt(record);
   externalSignal?.throwIfAborted();
   if (!receipt || !isNativeWorkflowTask(record) || record.canvasId !== context.canvasId) throw new Error('原工作流不属于当前画布');
   const comfyVideo = record.providerConfigId === 'comfyui' && record.category === 'video';

@@ -6,9 +6,13 @@ import { withRelocatedMedia } from './mediaRelocations';
 import { deleteHistoryCursorEntries, deleteHistoryRecord, historyDeletionTransaction, nativeHistoryProjectionKey,
   projectHistoryRange, pruneProjectHistory } from './outputHistoryRetention';
 import { openDB, STORE_HISTORY, STORE_METADATA } from './schema';
+import { projectStoreCommit, projectStoreRead } from '../projectStore/client';
+import { readFolderProjectOverview } from '../projectStore/folderProjectRepository';
+import { getActiveFolderProjectId } from '../projectStore/registryCache';
+import type { ProjectWriteOp } from '../projectStore/types';
+import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import {
-  folderDeleteOutputHistoryIds,
-  folderPutOutputHistory,
+  folderPutOutputHistory, folderOutputHistoryWrite,
   folderQueryOutputHistory,
   resolvePortableScopeOwner,
 } from '../projectStore/folderDomainRepository';
@@ -206,16 +210,123 @@ async function findMediaHistoryByReferences(references: string[], nodeType: 'ai-
 
 const HISTORY_MIGRATION_PREFIX = 'output-history-v1:';
 
+const projectionCategory = 'native-history-projection';
+type HistoryChanges = Map<string, Extract<ProjectWriteOp, { op: 'putOutputHistory' | 'deleteOutputHistory' }> | null>;
+
+async function folderHistoryConditions(owner: string, canvasId: string) {
+  const overview = await readFolderProjectOverview(owner);
+  const canvas = overview?.canvases.find((item) => item.id === canvasId);
+  if (!overview?.project || overview.project.id !== owner || overview.meta.projectId !== owner || canvas?.projectId !== owner) {
+    throw new Error('输出历史目标画布已变化');
+  }
+  return {
+    migratedAt: overview.meta.migratedFromIdbAt,
+    conditions: {
+      expectedProjectEpoch: overview.project.epoch,
+      expectedChangeRevision: overview.meta.changeRevision,
+      expectedCanvas: { canvasId, expectedEpoch: canvas.epoch, expectedRevision: canvas.revision },
+      bumpChangeRevision: true,
+    },
+  };
+}
+
+/** 同一条历史的消费凭据和可见记录不得拆批。升级旧工程时可能一次补记数千条已消费凭据。 */
+async function commitFolderHistory(owner: string, conditions: Awaited<ReturnType<typeof folderHistoryConditions>>['conditions'],
+  changes: HistoryChanges): Promise<void> {
+  const { canvasId } = conditions.expectedCanvas;
+  let { expectedChangeRevision } = conditions;
+  const operations: ProjectWriteOp[] = [];
+  for (const [id, operation] of changes) {
+    if (operation) operations.push(operation);
+    if (id.startsWith(`hist-native-${canvasId}-`)) {
+      const key = nativeHistoryProjectionKey(id);
+      operations.push({ op: 'putProjectKv', key, category: projectionCategory, payloadJson: JSON.stringify({ id: key, projectId: canvasId }) });
+    }
+    if (operations.length >= 4999) {
+      const receipt = await projectStoreCommit(owner, { ...conditions, expectedChangeRevision, operations: operations.splice(0) });
+      expectedChangeRevision = receipt.changeRevision;
+    }
+  }
+  if (operations.length) await projectStoreCommit(owner, { ...conditions, expectedChangeRevision, operations });
+}
+
+/** 每次投影只处理原画布。文件核验期间可能发生清空或另一窗口投影，写入前必须再读标记。 */
+async function folderNativeHistory(owner: string, records: HistoryRecord[], write: boolean): Promise<HistoryRecord[]> {
+  const canvasId = records[0].projectId;
+  const prefix = `hist-native-${canvasId}-`;
+  if (records.some((entry) => entry.projectId !== canvasId || !entry.id.startsWith(prefix))) {
+    throw new Error('新项目输出历史归属异常');
+  }
+  if (getActiveFolderProjectId() !== owner) return [];
+  const { conditions, migratedAt } = await folderHistoryConditions(owner, canvasId);
+  const markers = await projectStoreRead<Array<{ key: string; category: string; payload: { id: string; projectId: string } }>>(
+    owner, { op: 'projectKv', category: projectionCategory, prefix: nativeHistoryProjectionKey(prefix) });
+  const consumed = new Set(markers.filter((row) => row.category === projectionCategory && row.payload?.id === row.key
+    && row.payload.projectId === canvasId).map((row) => row.key));
+  const pending = records.filter((record) => !consumed.has(nativeHistoryProjectionKey(record.id)));
+  if (!pending.length) return [];
+
+  // 升级只复制了可见历史，已删除或裁剪的旧记录要沿用同画布消费凭据，不能因更换仓储而复活。
+  const prior = migratedAt ? pending.filter((record) => record.timestamp <= migratedAt) : [];
+  const legacyUnseen = new Set(prior.length ? await readUnprojectedHistory(prior, true) : []);
+  const adopted = new Set(prior.filter((record) => !legacyUnseen.has(record)));
+  const unseen = pending.filter((record) => !adopted.has(record));
+  const changes: HistoryChanges = new Map([...adopted].map((record) => [record.id, null]));
+  if (write && unseen.length) {
+    const existing = await folderQueryOutputHistory(owner, { canvasId, limit: 5000 });
+    if (existing.some((entry) => entry.projectId !== canvasId)) throw new Error('输出历史目标画布已变化');
+    const combined = new Map(existing.map((entry) => [entry.id, entry]));
+    const identity = (entry: HistoryRecord) => JSON.stringify([entry.nodeType, entry.storageRootRef, entry.relativePath]);
+    const successes = new Set(existing.filter((entry) => entry.status === 'success').map(identity));
+    for (const record of unseen) {
+      if (!record.storageRootRef || !record.relativePath || safeExchangePath(record.relativePath) !== record.relativePath) {
+        throw new Error('输出历史文件身份无效');
+      }
+      if (changes.has(record.id)) continue;
+      changes.set(record.id, null);
+      if (combined.has(record.id) || record.params?.originalInputUnavailable === true && successes.has(identity(record))) continue;
+      combined.set(record.id, record);
+      successes.add(identity(record));
+      changes.set(record.id, folderOutputHistoryWrite(record));
+    }
+    const sorted = [...combined.values()].sort((a, b) => b.timestamp - a.timestamp || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+    for (const entry of sorted.slice(16)) {
+      changes.set(entry.id, changes.get(entry.id)?.op === 'putOutputHistory' ? null : { op: 'deleteOutputHistory', id: entry.id });
+    }
+  }
+  await commitFolderHistory(owner, conditions, changes);
+  return unseen;
+}
+
+async function deleteFolderHistory(owner: string, canvasId: string, query: { id?: string; nodeId?: string }) {
+  const { conditions } = await folderHistoryConditions(owner, canvasId);
+  const rows = await folderQueryOutputHistory(owner, { canvasId, nodeId: query.nodeId, limit: 5000 });
+  const changes: HistoryChanges = new Map();
+  for (const row of rows) {
+    if (row.projectId !== canvasId || query.id !== undefined && query.id !== row.id
+      || query.nodeId !== undefined && row.nodeId !== query.nodeId) continue;
+    changes.set(row.id, { op: 'deleteOutputHistory', id: row.id });
+  }
+  await commitFolderHistory(owner, conditions, changes);
+}
+
 /** 先读消费标记，避免每次打开面板都重验已投影的媒体文件。 */
 export async function getUnprojectedNativeOutputHistory(records: HistoryRecord[]): Promise<HistoryRecord[]> {
   if (!records.length) return [];
+  const owner = resolvePortableScopeOwner(records[0].projectId);
+  return owner ? folderNativeHistory(owner, records, false) : readUnprojectedHistory(records, false);
+}
+
+async function readUnprojectedHistory(records: HistoryRecord[], requireCanvas: boolean): Promise<HistoryRecord[]> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_METADATA, 'readonly');
     const unseen = new Set<string>();
     for (const record of records) {
       const request = tx.objectStore(STORE_METADATA).get(nativeHistoryProjectionKey(record.id));
-      request.onsuccess = () => { if (request.result === undefined) unseen.add(record.id); };
+      request.onsuccess = () => {
+        if (request.result === undefined || requireCanvas && request.result?.projectId !== record.projectId) unseen.add(record.id);
+      };
     }
     tx.oncomplete = () => resolve(records.filter((record) => unseen.has(record.id)));
     tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('新项目输出历史标记读取失败'));
@@ -225,6 +336,11 @@ export async function getUnprojectedNativeOutputHistory(records: HistoryRecord[]
 /** 历史与消费标记原子写入；删除、清空或16条裁剪后不得被outbox再次补回。 */
 export async function putNativeOutputHistoryEntries(records: HistoryRecord[]): Promise<void> {
   if (!records.length) return;
+  const owner = resolvePortableScopeOwner(records[0].projectId);
+  if (owner) {
+    await folderNativeHistory(owner, records, true);
+    return;
+  }
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction([STORE_HISTORY, STORE_METADATA], 'readwrite');
@@ -354,7 +470,7 @@ export async function putHistoryEntries(records: HistoryRecord[], originals?: re
 export async function deleteHistoryEntryFromDb(projectId: string, id: string): Promise<void> {
   const folderOwner = resolvePortableScopeOwner(projectId);
   if (folderOwner) {
-    await folderDeleteOutputHistoryIds(folderOwner, [id]);
+    await deleteFolderHistory(folderOwner, projectId, { id });
     return;
   }
   const db = await openDB();
@@ -575,8 +691,7 @@ export async function clearAllHistoryEntries(projectId: string): Promise<void> {
   await syncNativeHistory(projectId);
   const folderOwner = resolvePortableScopeOwner(projectId);
   if (folderOwner) {
-    const raw = await folderQueryOutputHistory(folderOwner, { canvasId: projectId, limit: 5000 });
-    await folderDeleteOutputHistoryIds(folderOwner, raw.map((item) => item.id));
+    await deleteFolderHistory(folderOwner, projectId, {});
     return;
   }
   const db = await openDB();
@@ -597,8 +712,7 @@ export async function deleteNodeHistoryEntries(projectId: string, nodeId: string
   await syncNativeHistory(projectId);
   const folderOwner = resolvePortableScopeOwner(projectId);
   if (folderOwner) {
-    const raw = await folderQueryOutputHistory(folderOwner, { canvasId: projectId, nodeId, limit: 5000 });
-    await folderDeleteOutputHistoryIds(folderOwner, raw.map((item) => item.id));
+    await deleteFolderHistory(folderOwner, projectId, { nodeId });
     return;
   }
   const db = await openDB();

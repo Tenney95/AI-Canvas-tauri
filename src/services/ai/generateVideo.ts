@@ -1721,7 +1721,7 @@ async function generateVolcengineVideo(
     if (nativeTask) {
       if (!isSafeNativeProtocolTaskId(taskId, [apiKey])) throw new Error('原视频任务身份包含不安全字段，原提交已保留供核对');
       nativeRemoteId = taskId;
-      await recordNativeMediaSubmission(nativeTask.operationId, nativeTask.lease, { taskId });
+      await recordNativeMediaSubmission(nativeTask, nativeTask.lease, { taskId });
       billingRun = await updateBillingRun(billingRun, { status: 'running', taskId });
       return await continueNativeMediaTask(nativeTask, signal);
     }

@@ -9,14 +9,12 @@ import type { NativeMediaLocalOutput } from '../../types/media';
 import { validateNativeMediaLocalOutputs } from '../ai/nativeMedia/nativeMediaCollection';
 import { readNativeMediaLocalResult } from '../ai/nativeMedia/nativeMediaLocalResult';
 import { isSafeNativeProtocolTaskId, validateNativeProtocolContext } from '../ai/nativeMedia/nativeProtocolContext';
-import { CANVASES, EPISODES, EXCHANGE, REVISIONS, ROOTS, TRANSFER, assertNoPendingNativeSharedSync,
-  isNativeCanvasId, isNativeEpisodeId, isNativeProjectId, openNativeProjectDatabase, readCanvasTarget, transact, type NativeProjectOptions } from './nativeProjectRepository';
+import { CANVASES, EPISODES, EXCHANGE, REVISIONS, ROOTS, TRANSFER,
+  isNativeCanvasId, isNativeEpisodeId, isNativeProjectId, type NativeProjectOptions } from './nativeProjectRepository';
+import { openMediaDatabase, transactMedia, type MediaTransaction } from '../projectStore/mediaTransaction';
 
 const PREFIX = 'editor-task:';
 const stores = () => [ROOTS, CANVASES, EPISODES, REVISIONS, EXCHANGE, TRANSFER] as const;
-const request = <T>(value: IDBRequest<T>): Promise<T> => new Promise((resolve, reject) => {
-  value.onsuccess = () => resolve(value.result); value.onerror = () => reject(value.error ?? new Error('转场账本读取失败'));
-});
 export interface NativeEditorMediaTask {
   projectId: string; kind: 'native-editor-media-v1'; ownerProjectId: string; canvasId: string; episodeId: string | null;
   projectEpoch: number; canvasEpoch: number; operationId: string; requestId: string; anchorNodeId: string;
@@ -69,34 +67,36 @@ function validate(row: NativeEditorMediaTask): NativeEditorMediaTask {
   validateNativeVideoEditorRecord(row.expectedEditor, row.canvasId);
   return row;
 }
-async function target(tx: IDBTransaction, context: Readonly<CanvasContext>): Promise<void> {
+async function target(tx: MediaTransaction, context: Readonly<CanvasContext>): Promise<void> {
   if (context.modelGeneration !== 1) throw new Error('转场需要新项目画布');
-  const { project, canvas } = await readCanvasTarget(tx, context.projectId, context.canvasId);
+  const { project, canvas } = await tx.target(context.projectId, context.canvasId);
   if (project.epoch !== context.projectEpoch || canvas.epoch !== context.canvasEpoch || canvas.episodeId !== context.episodeId) {
     throw new Error('原转场画布代际已变化，原回执保留');
   }
-  await assertNoPendingNativeSharedSync(tx, context.projectId);
+  await tx.assertWritable(context.projectId);
 }
-async function editor(tx: IDBTransaction, context: Readonly<CanvasContext>, id: string): Promise<VideoEditorProjectRecord> {
-  const row = await request(tx.objectStore(EXCHANGE).get(`video-editor:${id}`)) as
+async function editor(tx: MediaTransaction, context: Readonly<CanvasContext>, id: string): Promise<VideoEditorProjectRecord> {
+  const row = await tx.get(EXCHANGE, `video-editor:${id}`) as
     { kind?: string; ownerProjectId?: string; canvasId?: string; record?: VideoEditorProjectRecord } | undefined;
   if (row?.kind !== 'video-editor-v1' || row.ownerProjectId !== context.projectId || row.canvasId !== context.canvasId || !row.record) throw new Error('原剪辑工程已不存在');
   validateNativeVideoEditorRecord(row.record, context.canvasId); return row.record;
 }
-async function withDb<T>(mode: IDBTransactionMode, work: (tx: IDBTransaction) => Promise<T>, options: NativeProjectOptions): Promise<T> {
-  const db = await openNativeProjectDatabase(false, options); if (!db) throw new Error('新项目数据库不存在');
-  try { return await transact(db, mode, options, async (tx) => {
-    if (mode === 'readwrite' && tx.durability !== 'strict') throw new Error('转场账本需要耐久事务');
-    return work(tx);
-  }, stores(), mode === 'readwrite'); } finally { db.close(); }
+async function withDb<T>(ownerProjectId: string, mode: IDBTransactionMode, work: (tx: MediaTransaction) => Promise<T>, options: NativeProjectOptions): Promise<T> {
+  const db = await openMediaDatabase(ownerProjectId, options); if (!db) throw new Error('新项目数据库不存在');
+  try { return await transactMedia(db, mode, options, work, stores(), mode === 'readwrite'); }
+  finally { db.close(); }
+}
+async function readEditorTasks(tx: MediaTransaction): Promise<NativeEditorMediaTask[]> {
+  const rows = await tx.prefix(PREFIX, 100_000) as NativeEditorMediaTask[];
+  if (rows.length > 100_000) throw new Error('转场账本超过核验上限');
+  return rows.map(validate);
 }
 export async function listNativeEditorMediaTasks(context: Readonly<CanvasContext>, anchorNodeId?: string,
   options: NativeProjectOptions = {}): Promise<NativeEditorMediaTask[]> {
-  return withDb('readonly', async (tx) => {
+  return withDb(context.projectId, 'readonly', async (tx) => {
     await target(tx, context);
-    const rows = await request(tx.objectStore(EXCHANGE).getAll(IDBKeyRange.bound(PREFIX, `${PREFIX}\uffff`))) as NativeEditorMediaTask[];
-    if (rows.length > 100_000) throw new Error('转场账本超过核验上限');
-    return rows.map(validate).filter((row) => row.ownerProjectId === context.projectId && row.canvasId === context.canvasId
+    const rows = await readEditorTasks(tx);
+    return rows.filter((row) => row.ownerProjectId === context.projectId && row.canvasId === context.canvasId
       && (anchorNodeId === undefined || row.anchorNodeId === anchorNodeId));
   }, options);
 }
@@ -105,10 +105,10 @@ export async function prepareNativeEditorMediaTask(input: { context: Readonly<Ca
   submissionKind?: 'async' | 'sync'; credentialProof?: string },
 options: NativeProjectOptions = {}): Promise<NativeEditorMediaTask> {
   const fixed = structuredClone(input), operationId = crypto.randomUUID(), now = Date.now();
-  return withDb('readwrite', async (tx) => {
+  return withDb(fixed.context.projectId, 'readwrite', async (tx) => {
     await target(tx, fixed.context);
-    const store = tx.objectStore(EXCHANGE), rows = await request(store.getAll(IDBKeyRange.bound(PREFIX, `${PREFIX}\uffff`))) as NativeEditorMediaTask[];
-    if (rows.map(validate).some((row) => row.canvasId === fixed.context.canvasId && row.anchorNodeId === fixed.anchorNodeId
+    const rows = await readEditorTasks(tx);
+    if (rows.some((row) => row.canvasId === fixed.context.canvasId && row.anchorNodeId === fixed.anchorNodeId
       && (row.requestId === fixed.requestId || ['prepared', 'submitted', 'outcome-unknown'].includes(row.status)))) {
       throw new Error('原转场仍有未结算任务，请先取回原操作，勿重新提交');
     }
@@ -122,14 +122,15 @@ options: NativeProjectOptions = {}): Promise<NativeEditorMediaTask> {
       providerBase: fixed.providerBase, protocolDigest: fixed.protocolDigest, ...(fixed.queryDigest ? { queryDigest: fixed.queryDigest } : {}),
       ...(fixed.credentialProof ? { credentialProof: fixed.credentialProof } : {}),
       ...(fixed.submissionKind ? { submissionKind: fixed.submissionKind } : {}), status: 'prepared', lease: crypto.randomUUID(), submissionLease: crypto.randomUUID(), revision: 0, createdAt: now, updatedAt: now });
-    await request(store.add(row)); return row;
+    await tx.add(EXCHANGE, row); return row;
   }, options);
 }
 export async function recordNativeEditorMediaSubmission(row: NativeEditorMediaTask,
   outcome: { taskId: string; pollContext?: Record<string, unknown> } | { unknown: true } | { notStarted: true }, options: NativeProjectOptions = {}): Promise<NativeEditorMediaTask> {
   if ('taskId' in outcome && outcome.pollContext) validateNativeProtocolContext(outcome.pollContext);
-  return withDb('readwrite', async (tx) => {
-    const store = tx.objectStore(EXCHANGE), current = validate(await request(store.get(row.projectId)) as NativeEditorMediaTask);
+  return withDb(row.ownerProjectId, 'readwrite', async (tx) => {
+    const current = validate(await tx.get(EXCHANGE, row.projectId) as NativeEditorMediaTask);
+    if (current.ownerProjectId !== row.ownerProjectId || current.canvasId !== row.canvasId) throw new Error('原转场任务回执已变化');
     if ('unknown' in outcome && current.status === 'prepared') {
       const original: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, projectId: current.ownerProjectId,
         canvasId: current.canvasId, episodeId: current.episodeId, projectEpoch: current.projectEpoch,
@@ -143,21 +144,21 @@ export async function recordNativeEditorMediaSubmission(row: NativeEditorMediaTa
         || !configValuesEqual(current.pollContext, outcome.pollContext)) || current.submissionKind === 'sync' && 'taskId' in outcome) throw new Error('原转场任务回执已变化');
     const next = validate({ ...current, status: current.status === 'reviewed' ? 'reviewed' : 'taskId' in outcome ? 'submitted' : 'unknown' in outcome ? 'outcome-unknown' : 'failed',
       ...('taskId' in outcome ? { remoteTaskId: outcome.taskId, ...(outcome.pollContext ? { pollContext: structuredClone(outcome.pollContext) } : {}) } : {}), revision: current.revision + 1, updatedAt: Date.now() });
-    await request(store.put(next)); return next;
+    await tx.put(EXCHANGE, next); return next;
   }, options);
 }
 export async function claimNativeEditorMediaTask(context: Readonly<CanvasContext>, operationId: string,
   options: NativeProjectOptions = {}): Promise<NativeEditorMediaTask> {
-  return withDb('readwrite', async (tx) => {
+  return withDb(context.projectId, 'readwrite', async (tx) => {
     await target(tx, context);
-    const store = tx.objectStore(EXCHANGE), row = validate(await request(store.get(`${PREFIX}${operationId}`)) as NativeEditorMediaTask);
+    const row = validate(await tx.get(EXCHANGE, `${PREFIX}${operationId}`) as NativeEditorMediaTask);
     if (row.ownerProjectId !== context.projectId || row.canvasId !== context.canvasId || row.projectEpoch !== context.projectEpoch
       || row.canvasEpoch !== context.canvasEpoch || row.episodeId !== context.episodeId || row.status !== 'submitted'
       || !(row.remoteTaskId || row.submissionKind === 'sync' && row.localResults?.length)) {
       throw new Error('原转场不能自动续查；请先核对平台原任务');
     }
     const next = validate({ ...row, lease: crypto.randomUUID(), revision: row.revision + 1, updatedAt: Date.now() });
-    await request(store.put(next)); return next;
+    await tx.put(EXCHANGE, next); return next;
   }, options);
 }
 /** 付费返回的全部候选先耐久保留；跨集只影响后续工程投递，不伪造同步任务ID。 */
@@ -166,44 +167,44 @@ export async function retainNativeEditorMediaOutputs(row: NativeEditorMediaTask,
   const files = structuredClone(outputs) as NativeMediaLocalOutput[]; validateNativeMediaLocalOutputs(files);
   if (files.some((file) => file.category !== 'video')) throw new Error('剪辑转场只能保留视频候选');
   for (const file of files) await readNativeMediaLocalResult(row.canvasId, file);
-  return withDb('readwrite', async (tx) => {
-    const store = tx.objectStore(EXCHANGE), current = validate(await request(store.get(row.projectId)) as NativeEditorMediaTask);
-    if (current.lease !== row.lease || current.submissionLease !== row.submissionLease) throw new Error('原转场保留租约已变化');
+  return withDb(row.ownerProjectId, 'readwrite', async (tx) => {
+    const current = validate(await tx.get(EXCHANGE, row.projectId) as NativeEditorMediaTask);
+    if (current.ownerProjectId !== row.ownerProjectId || current.canvasId !== row.canvasId
+      || current.lease !== row.lease || current.submissionLease !== row.submissionLease) throw new Error('原转场保留租约已变化');
     if (current.localResults) { if (!configValuesEqual(current.localResults, files) || !configValuesEqual(current.completion, options.completion)) throw new Error('原转场候选已冻结'); return current; }
     if (current.revision !== row.revision || (current.submissionKind === 'sync' ? !['prepared', 'outcome-unknown'].includes(current.status)
       : current.status !== 'submitted' || !current.remoteTaskId)) throw new Error('原转场回执已变化');
-    const { project, canvas } = await readCanvasTarget(tx, row.ownerProjectId, row.canvasId);
+    const { project, canvas } = await tx.target(row.ownerProjectId, row.canvasId);
     if (project.epoch !== row.projectEpoch || canvas.epoch !== row.canvasEpoch || canvas.episodeId !== row.episodeId) throw new Error('原转场持久身份已变化');
-    const revision = await request(tx.objectStore(REVISIONS).get(row.ownerProjectId)) as { projectId: string; changeRevision: number } | undefined;
+    const revision = await tx.get(REVISIONS, row.ownerProjectId) as { projectId: string; changeRevision: number } | undefined;
     if (!revision || revision.projectId !== row.ownerProjectId || !Number.isSafeInteger(revision.changeRevision) || revision.changeRevision >= Number.MAX_SAFE_INTEGER) throw new Error('项目版本无效');
     const next = validate({ ...current, localResults: files, ...(options.completion ? { completion: structuredClone(options.completion) } : {}),
       status: 'submitted', revision: current.revision + 1, updatedAt: Date.now() });
-    await request(store.put(next)); await request(tx.objectStore(REVISIONS).put({ ...revision, changeRevision: revision.changeRevision + 1 })); return next;
+    await tx.put(EXCHANGE, next); await tx.put(REVISIONS, { ...revision, changeRevision: revision.changeRevision + 1 }); return next;
   }, options);
 }
 export async function retainNativeEditorMediaOutput(context: Readonly<CanvasContext>, row: NativeEditorMediaTask,
   relativePath: string, duration: number, options: NativeProjectOptions = {}): Promise<NativeEditorMediaTask> {
   if (!relativePath || safeExchangePath(relativePath) !== relativePath || !Number.isFinite(duration) || duration <= 0) throw new Error('转场素材或时长无效');
-  return withDb('readwrite', async (tx) => {
+  return withDb(context.projectId, 'readwrite', async (tx) => {
     await target(tx, context);
-    const store = tx.objectStore(EXCHANGE), live = validate(await request(store.get(row.projectId)) as NativeEditorMediaTask);
+    const live = validate(await tx.get(EXCHANGE, row.projectId) as NativeEditorMediaTask);
     if (live.ownerProjectId !== context.projectId || live.canvasId !== context.canvasId || live.lease !== row.lease
       || live.remoteTaskId !== row.remoteTaskId || live.status !== 'submitted' || live.revision !== row.revision) throw new Error('原转场回执已变化');
     if (live.resultPath && (live.resultPath !== relativePath || live.resultDuration !== duration)) throw new Error('原转场产物已冻结，不能替换');
     const next = validate({ ...live, resultPath: relativePath, resultDuration: duration, revision: live.revision + 1, updatedAt: Date.now() });
-    const revision = await request(tx.objectStore(REVISIONS).get(context.projectId)) as { projectId: string; changeRevision: number } | undefined;
+    const revision = await tx.get(REVISIONS, context.projectId) as { projectId: string; changeRevision: number } | undefined;
     if (!revision || revision.projectId !== context.projectId || !Number.isSafeInteger(revision.changeRevision) || revision.changeRevision >= Number.MAX_SAFE_INTEGER) throw new Error('项目版本无效');
-    await request(store.put(next));
-    await request(tx.objectStore(REVISIONS).put({ ...revision, changeRevision: revision.changeRevision + 1 }));
+    await tx.put(EXCHANGE, next);
+    await tx.put(REVISIONS, { ...revision, changeRevision: revision.changeRevision + 1 });
     return next;
   }, options);
 }
 /** 导出/恢复素材闭包只读取已经冻结的项目相对路径，不改写原任务回执。 */
 export async function listNativeEditorMediaArtifactsForProject(projectId: string, options: NativeProjectOptions = {}): Promise<Array<{ operationId: string; canvasId: string; path: string }>> {
-  return withDb('readonly', async (tx) => {
-    const rows = await request(tx.objectStore(EXCHANGE).getAll(IDBKeyRange.bound(PREFIX, `${PREFIX}\uffff`))) as NativeEditorMediaTask[];
-    if (rows.length > 100_000) throw new Error('转场账本超过核验上限');
-    return rows.map(validate).filter((row) => row.ownerProjectId === projectId)
+  return withDb(projectId, 'readonly', async (tx) => {
+    const rows = await readEditorTasks(tx);
+    return rows.filter((row) => row.ownerProjectId === projectId)
       .flatMap((row) => [...new Set([...(row.localResults?.map((file) => file.relativePath) ?? []), ...(row.resultPath ? [row.resultPath] : [])])]
         .map((path) => ({ operationId: row.operationId, canvasId: row.canvasId, path })));
   }, options);
@@ -211,36 +212,38 @@ export async function listNativeEditorMediaArtifactsForProject(projectId: string
 /** 用户已核对平台或决定只保留素材；此状态不代表远端已取消，也不删除原 ID 和产物。 */
 export async function reviewNativeEditorMediaTask(context: Readonly<CanvasContext>, operationId: string,
   options: NativeProjectOptions = {}): Promise<void> {
-  await withDb('readwrite', async (tx) => {
+  await withDb(context.projectId, 'readwrite', async (tx) => {
     await target(tx, context);
-    const store = tx.objectStore(EXCHANGE), row = validate(await request(store.get(`${PREFIX}${operationId}`)) as NativeEditorMediaTask);
+    const row = validate(await tx.get(EXCHANGE, `${PREFIX}${operationId}`) as NativeEditorMediaTask);
     if (row.ownerProjectId !== context.projectId || row.canvasId !== context.canvasId || row.projectEpoch !== context.projectEpoch
       || row.canvasEpoch !== context.canvasEpoch || ['delivered', 'failed'].includes(row.status)) throw new Error('原转场不能结束跟踪');
-    await request(store.put(validate({ ...row, status: 'reviewed', revision: row.revision + 1, lease: crypto.randomUUID(), updatedAt: Date.now() })));
+    await tx.put(EXCHANGE, validate({ ...row, status: 'reviewed', revision: row.revision + 1, lease: crypto.randomUUID(), updatedAt: Date.now() }));
   }, options);
 }
 export async function assertNativeEditorMediaPrepared(context: Readonly<CanvasContext>, row: NativeEditorMediaTask,
   options: NativeProjectOptions = {}): Promise<void> {
-  await withDb('readonly', async (tx) => {
+  await withDb(context.projectId, 'readonly', async (tx) => {
     await target(tx, context);
-    const current = validate(await request(tx.objectStore(EXCHANGE).get(row.projectId)) as NativeEditorMediaTask);
-    if (current.status !== 'prepared' || current.lease !== row.lease || current.revision !== row.revision
+    const current = validate(await tx.get(EXCHANGE, row.projectId) as NativeEditorMediaTask);
+    if (current.ownerProjectId !== context.projectId || current.canvasId !== context.canvasId
+      || current.status !== 'prepared' || current.lease !== row.lease || current.revision !== row.revision
       || !configValuesEqual(await editor(tx, context, row.editorId), row.expectedEditor)) throw new Error('原剪辑工程或任务已变化，未提交请求');
   }, options);
 }
 export async function failNativeEditorMediaTask(row: NativeEditorMediaTask, options: NativeProjectOptions = {}): Promise<void> {
-  await withDb('readwrite', async (tx) => {
-    const store = tx.objectStore(EXCHANGE), live = validate(await request(store.get(row.projectId)) as NativeEditorMediaTask);
-    if (live.lease !== row.lease || live.remoteTaskId !== row.remoteTaskId || live.status !== 'submitted') throw new Error('原转场回执已变化');
-    await request(store.put(validate({ ...live, status: 'failed', revision: live.revision + 1, updatedAt: Date.now() })));
+  await withDb(row.ownerProjectId, 'readwrite', async (tx) => {
+    const live = validate(await tx.get(EXCHANGE, row.projectId) as NativeEditorMediaTask);
+    if (live.ownerProjectId !== row.ownerProjectId || live.canvasId !== row.canvasId
+      || live.lease !== row.lease || live.remoteTaskId !== row.remoteTaskId || live.status !== 'submitted') throw new Error('原转场回执已变化');
+    await tx.put(EXCHANGE, validate({ ...live, status: 'failed', revision: live.revision + 1, updatedAt: Date.now() }));
   }, options);
 }
 export async function commitNativeEditorMediaResult(context: Readonly<CanvasContext>, row: NativeEditorMediaTask,
   relativePath: string, options: NativeProjectOptions = {}): Promise<void> {
   if (!relativePath || safeExchangePath(relativePath) !== relativePath) throw new Error('转场结果路径无效');
-  await withDb('readwrite', async (tx) => {
+  await withDb(context.projectId, 'readwrite', async (tx) => {
     await target(tx, context);
-    const store = tx.objectStore(EXCHANGE), live = validate(await request(store.get(row.projectId)) as NativeEditorMediaTask);
+    const live = validate(await tx.get(EXCHANGE, row.projectId) as NativeEditorMediaTask);
     if (live.ownerProjectId !== context.projectId || live.canvasId !== context.canvasId || live.projectEpoch !== context.projectEpoch
       || live.canvasEpoch !== context.canvasEpoch || live.lease !== row.lease || live.remoteTaskId !== row.remoteTaskId) throw new Error('原转场投递租约已变化');
     if (live.status === 'delivered' && live.resultPath === relativePath) return;
@@ -255,10 +258,10 @@ export async function commitNativeEditorMediaResult(context: Readonly<CanvasCont
     targetTrack.clips = relayoutSequential(targetTrack.clips);
     const record: VideoEditorProjectRecord = { ...previous, tracks, automationRevision: (previous.automationRevision ?? 0) + 1, updatedAt: Date.now() };
     validateNativeVideoEditorRecord(record, context.canvasId);
-    const revision = await request(tx.objectStore(REVISIONS).get(context.projectId)) as { projectId: string; changeRevision: number } | undefined;
+    const revision = await tx.get(REVISIONS, context.projectId) as { projectId: string; changeRevision: number } | undefined;
     if (!revision || revision.projectId !== context.projectId || !Number.isSafeInteger(revision.changeRevision) || revision.changeRevision >= Number.MAX_SAFE_INTEGER) throw new Error('项目版本无效');
-    await request(store.put({ projectId: `video-editor:${record.id}`, kind: 'video-editor-v1', ownerProjectId: context.projectId, canvasId: context.canvasId, record }));
-    await request(store.put(validate({ ...live, status: 'delivered', resultPath: relativePath, revision: live.revision + 1, updatedAt: Date.now() })));
-    await request(tx.objectStore(REVISIONS).put({ ...revision, changeRevision: revision.changeRevision + 1 }));
+    await tx.put(EXCHANGE, { projectId: `video-editor:${record.id}`, kind: 'video-editor-v1', ownerProjectId: context.projectId, canvasId: context.canvasId, record });
+    await tx.put(EXCHANGE, validate({ ...live, status: 'delivered', resultPath: relativePath, revision: live.revision + 1, updatedAt: Date.now() }));
+    await tx.put(REVISIONS, { ...revision, changeRevision: revision.changeRevision + 1 });
   }, options);
 }

@@ -845,3 +845,481 @@ fn project_chat_memories_assets_and_cover_cache_roundtrip() {
         .expect("cached cover should hit offline");
     assert_eq!(offline_cached.as_slice(), webp_stub);
 }
+
+#[test]
+fn media_receipt_ipc_accepts_opt_in_without_relaxing_other_fields() {
+    let mut envelope = serde_json::json!({
+        "projectId": new_prefixed_uuid("p2").unwrap(),
+        "batch": { "operations": [] },
+        "mediaReceipt": true,
+    });
+    let parsed = serde_json::from_value::<super::CommitRequestEnvelope>(envelope.clone());
+    assert!(
+        parsed.is_ok(),
+        "mediaReceipt 选项未获识别: {:?}",
+        parsed.err()
+    );
+    envelope["rootPath"] = "untrusted".into();
+    assert!(serde_json::from_value::<super::CommitRequestEnvelope>(envelope).is_err());
+}
+
+fn receipt_op(row: &serde_json::Value) -> ProjectWriteOp {
+    let scope = row.get("binding").unwrap_or(row);
+    serde_json::from_value(serde_json::json!({
+        "op": "putExchangeRecord",
+        "recordKey": row["projectId"],
+        "kind": row["kind"],
+        "canvasId": scope["canvasId"],
+        "nodeId": scope.get("nodeId").or_else(|| scope.get("anchorNodeId")),
+        "status": row["status"],
+        "payloadJson": row.to_string(),
+    }))
+    .unwrap()
+}
+
+fn receipt_batch(expected: i64, operations: Vec<ProjectWriteOp>) -> ProjectCommitBatch {
+    ProjectCommitBatch {
+        expected_change_revision: Some(expected),
+        expected_project_epoch: Some(1),
+        expected_canvas: None,
+        bump_change_revision: true,
+        update_manifest: None,
+        operations,
+    }
+}
+
+#[test]
+fn media_receipt_preserves_active_project_and_rejects_stale_or_unrelated_writes() {
+    let temp = TempDir::new("late-media");
+    let original = temp.path().join("Original");
+    let (pid, cid, _) = create_sample_folder_project(&original, "原画布", "standalone");
+    let current = temp.path().join("Current");
+    let (other, _, _) = create_sample_folder_project(&current, "当前画布", "standalone");
+    let manager = ProjectSessionManager::default();
+    let operation = "352df443-d694-43cc-a206-58b887447d1a";
+    let key = format!("media-task:{operation}");
+    let marker =
+        std::env::var("MEDIA_TEST_MARKER").unwrap_or_else(|_| new_prefixed_uuid("ack").unwrap());
+    let mut row = serde_json::json!({
+        "kind": "native-media-task-v1", "projectId": key, "ownerProjectId": pid, "projectEpoch": 1,
+        "operationId": operation, "canvasId": cid, "canvasEpoch": 1, "episodeId": null, "nodeId": "node",
+        "lease": "8d596a91-8603-4b68-969c-234264985aa8", "status": "outcome-unknown", "revision": 0,
+    });
+    manager.open_project(&pid, original.clone()).unwrap();
+    manager
+        .commit(&pid, receipt_batch(0, vec![receipt_op(&row)]), false)
+        .unwrap();
+    let mut barrier = receipt_batch(1, vec![]);
+    barrier.bump_change_revision = false;
+    assert_eq!(
+        manager
+            .commit_media_receipt(&pid, barrier, || panic!(
+                "active project should use its worker"
+            ))
+            .unwrap()
+            .change_revision,
+        1
+    );
+    manager.open_project(&other, current.clone()).unwrap();
+
+    row["status"] = "submitted".into();
+    row["remoteTaskId"] = marker.clone().into();
+    row["revision"] = 1.into();
+    let save = |batch| manager.commit_media_receipt(&pid, batch, || Ok(original.clone()));
+    let update = || receipt_batch(1, vec![receipt_op(&row)]);
+    assert_eq!(
+        manager.commit(&pid, update(), false).unwrap_err().code,
+        ProjectStoreErrorCode::NotFound
+    );
+    assert_eq!(
+        manager
+            .commit_media_receipt(&pid, update(), || Ok(current.clone()))
+            .unwrap_err()
+            .code,
+        ProjectStoreErrorCode::VersionConflict
+    );
+    let lock = acquire_project_lock(&original).unwrap();
+    assert_eq!(
+        save(update()).unwrap_err().code,
+        ProjectStoreErrorCode::BusyLocked
+    );
+    drop(lock);
+    let mut wrong_epoch = update();
+    wrong_epoch.expected_project_epoch = Some(2);
+    assert_eq!(
+        save(wrong_epoch).unwrap_err().code,
+        ProjectStoreErrorCode::VersionConflict
+    );
+    let mut no_cas = update();
+    no_cas.expected_change_revision = None;
+    assert!(save(no_cas).is_err());
+    let mut mixed = update();
+    mixed.operations.push(ProjectWriteOp::DeleteExchangeRecord {
+        record_key: key.clone(),
+    });
+    assert!(save(mixed).is_err());
+    for (field, value) in [
+        (
+            "lease",
+            serde_json::json!("bbdb46d5-4934-420d-b4e4-a800ae61a72a"),
+        ),
+        ("ownerProjectId", serde_json::json!(other)),
+        ("nodeId", serde_json::json!("other")),
+        ("revision", serde_json::json!(3)),
+        ("projectId", serde_json::json!("media-task:missing")),
+        ("kind", serde_json::json!("video-editor-v1")),
+        ("status", serde_json::json!("delivered")),
+    ] {
+        let mut bad = row.clone();
+        bad[field] = value;
+        assert!(
+            save(receipt_batch(1, vec![receipt_op(&bad)])).is_err(),
+            "accepted changed {field}"
+        );
+    }
+    assert_eq!(save(update()).unwrap().change_revision, 2);
+    assert_eq!(
+        save(update()).unwrap_err().code,
+        ProjectStoreErrorCode::VersionConflict
+    );
+    assert_eq!(
+        manager.active_project_root(&other).unwrap().as_ref(),
+        Some(&current)
+    );
+    assert!(manager.active_project_root(&pid).unwrap().is_none());
+    let _released = acquire_project_lock(&original).unwrap();
+    let query =
+        serde_json::from_value(serde_json::json!({"op":"exchangeQuery","recordKey":key})).unwrap();
+    let conn = open_readonly_connection(&original).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&execute_read_query(&conn, &query).unwrap()).unwrap();
+    assert_eq!(saved, serde_json::json!([row]));
+    assert_eq!(saved[0]["remoteTaskId"], marker);
+    println!("RECEIPT_SQLITE={}", saved[0]["remoteTaskId"]);
+    assert_eq!(read_meta(&conn).unwrap().change_revision, 2);
+    assert_eq!(manager.read(&other, query).unwrap(), b"[]");
+}
+
+#[test]
+fn media_receipt_checks_parent_identity_and_keeps_child_updates_atomic() {
+    let temp = TempDir::new("late-child");
+    let root = temp.path().join("Music");
+    let (pid, cid, _) = create_sample_folder_project(&root, "音乐", "standalone");
+    let (mut conn, _) = open_connection(&root, false).unwrap();
+    let op = "9267c22d-66d8-486b-bad1-e6f816b58e43";
+    let lease = "e4bbed91-d0fc-40d6-8868-787a2c77e743";
+    let mut parent = serde_json::json!({
+        "kind": "native-media-task-v1", "projectId": format!("media-task:{op}"),
+        "operationId": op, "ownerProjectId": pid, "projectEpoch": 1, "canvasId": cid, "canvasEpoch": 1,
+        "nodeId": "audio", "episodeId": null, "lease": lease, "status": "outcome-unknown", "revision": 0,
+        "providerConfigId": "apimart", "recovery": {"kind":"builtin-audio"}, "submissionKind": "async",
+        "requestFingerprint":"fingerprint"
+    });
+    let mut child = serde_json::json!({
+        "kind": "native-apimart-music-v1", "projectId": format!("apimart-music:{op}"),
+        "operationId": op, "ownerProjectId": pid, "projectEpoch": 1, "canvasId": cid, "canvasEpoch": 1,
+        "episodeId": null, "submissionLease": lease, "revision": 0, "inputFile": {"sha256":"fingerprint"},
+        "music": {"submissionId": op, "state":"unknown"}, "lyrics":{"submissionId": lease, "state":"not-needed"}
+    });
+    commit_batch(&mut conn, &pid, receipt_batch(0, vec![receipt_op(&child)])).unwrap();
+    child["revision"] = 1.into();
+    child["music"]["taskId"] = "music-id".into();
+    child["music"]["state"] = "submitted".into();
+    let late = |conn: &mut rusqlite::Connection, n, ops| {
+        super::database::commit_late_media_receipt(conn, &pid, receipt_batch(n, ops))
+    };
+    assert!(late(&mut conn, 1, vec![receipt_op(&child)]).is_err());
+    commit_batch(&mut conn, &pid, receipt_batch(1, vec![receipt_op(&parent)])).unwrap();
+    parent["remoteTaskId"] = "music-id".into();
+    parent["status"] = "submitted".into();
+    parent["revision"] = 1.into();
+    let mut tampered = child.clone();
+    tampered["music"]["submissionId"] = lease.into();
+    assert!(late(
+        &mut conn,
+        2,
+        vec![receipt_op(&parent), receipt_op(&tampered)]
+    )
+    .is_err());
+    assert_eq!(read_meta(&conn).unwrap().change_revision, 2);
+    late(&mut conn, 2, vec![receipt_op(&child)]).unwrap();
+    late(&mut conn, 3, vec![receipt_op(&parent)]).unwrap();
+    assert_eq!(read_meta(&conn).unwrap().change_revision, 4);
+}
+
+#[test]
+fn media_receipt_read_refuses_a_replaced_manifest_or_database() {
+    let temp = TempDir::new("late-read");
+    let original = temp.path().join("Original");
+    let (pid, _, _) = create_sample_folder_project(&original, "原始项目", "standalone");
+    let replacement = temp.path().join("Replacement");
+    let (other, _, _) = create_sample_folder_project(&replacement, "其他项目", "standalone");
+    let read =
+        |target: &str| super::read_registered_folder(&original, target, &ProjectReadQuery::Meta);
+    assert!(read(&pid).is_ok());
+    assert_eq!(
+        read(&other).unwrap_err().code,
+        ProjectStoreErrorCode::VersionConflict
+    );
+    write_manifest_atomic(&original, &read_manifest(&replacement).unwrap().unwrap()).unwrap();
+    assert_eq!(
+        read(&other).unwrap_err().code,
+        ProjectStoreErrorCode::VersionConflict
+    );
+}
+
+#[test]
+fn media_receipt_handles_bound_workflow_image_editor_and_character_results() {
+    let temp = TempDir::new("late-kinds");
+    let root = temp.path().join("Project");
+    let (pid, cid, _) = create_sample_folder_project(&root, "回执种类", "standalone");
+    let (mut conn, _) = open_connection(&root, false).unwrap();
+    let lease = "64a7764e-1762-438e-a99a-bddc3813c333";
+    let scope = |op: &str| {
+        serde_json::json!({
+            "operationId": op, "ownerProjectId": pid, "projectEpoch": 1, "canvasId": cid,
+            "canvasEpoch": 1, "episodeId": null, "nodeId": "node", "providerConfigId": "vendor",
+            "providerBase": "https://example.test", "category": "image",
+        })
+    };
+    let image_id = "103b2be0-9a50-4aa6-816e-afced26c2d10";
+    let workflow_id = "0a38117f-bae7-4a96-827c-71426d8e626c";
+    let mut image = scope(image_id);
+    image["recovery"] = serde_json::json!({"kind":"builtin-image"});
+    let mut child = serde_json::json!({
+        "kind": "native-builtin-image-v1", "projectId": format!("builtin-image-task:{image_id}"),
+        "binding": image, "mode":"standard", "revision":0, "state":"unknown", "tasks":[],
+    });
+    let mut workflow = scope(workflow_id);
+    workflow["recovery"] = serde_json::json!({"kind":"workflow","digest":"digest"});
+    let mut side = serde_json::json!({
+        "kind": "native-workflow-v1", "projectId": format!("workflow-task:{workflow_id}"),
+        "operationId": workflow_id, "ownerProjectId": pid, "projectEpoch": 1, "canvasId": cid,
+        "canvasEpoch": 1, "episodeId": null, "nodeId": "node", "revision": 0, "tasks": [],
+        "descriptor": {"digest":"digest", "connectionId":"vendor", "providerBase":"https://example.test", "category":"image"},
+        "submissions":[{"id":lease,"state":"unknown","taskIds":[]},{"id":workflow_id,"state":"prepared","taskIds":[]}],
+    });
+    for (row, op) in [(&mut image, image_id), (&mut workflow, workflow_id)] {
+        row["projectId"] = format!("media-task:{op}").into();
+        row["kind"] = "native-media-task-v1".into();
+        row["revision"] = 0.into();
+        row["lease"] = lease.into();
+        row["status"] = "outcome-unknown".into();
+    }
+    let editor_id = "3c47b774-e2cb-434e-b580-b021b1453615";
+    let mut editor = serde_json::json!({
+        "kind": "native-editor-media-v1", "projectId": format!("editor-task:{editor_id}"),
+        "operationId": editor_id, "ownerProjectId": pid, "projectEpoch": 1, "canvasId": cid,
+        "canvasEpoch": 1, "episodeId": null, "anchorNodeId": "anchor", "revision": 0,
+        "status":"outcome-unknown", "lease":lease, "submissionLease":editor_id,
+    });
+    let actor_id = "0327dc45-d7b2-48b7-a21d-14d7dd45db09";
+    let mut actor = serde_json::json!({
+        "kind":"native-character-image-v1", "projectId":format!("character-image-task:{pid}:{actor_id}"),
+        "operationId":actor_id, "ownerProjectId": pid, "projectEpoch":1, "characterId":"actor",
+        "revision":0, "status":"outcome-unknown", "outputs":[],
+    });
+    let seed = [&image, &workflow, &child, &side, &editor, &actor].map(receipt_op);
+    commit_batch(&mut conn, &pid, receipt_batch(0, seed.into())).unwrap();
+    for row in [
+        &mut image,
+        &mut workflow,
+        &mut child,
+        &mut side,
+        &mut editor,
+        &mut actor,
+    ] {
+        row["revision"] = 1.into();
+    }
+    for row in [&mut image, &mut workflow, &mut editor] {
+        row["status"] = "submitted".into();
+        row["remoteTaskId"] = "remote".into();
+    }
+    actor["status"] = "completed".into();
+    actor["outputs"] = serde_json::json!([{"index":0}]);
+    side["submissions"][0]["state"] = "submitted".into();
+    side["submissions"][0]["taskIds"] = serde_json::json!(["remote"]);
+    workflow["status"] = "prepared".into();
+    assert!(super::database::commit_late_media_receipt(
+        &mut conn,
+        &pid,
+        receipt_batch(1, vec![receipt_op(&workflow)]),
+    )
+    .is_err());
+    child["state"] = "submitted".into();
+    for row in [&mut child, &mut side] {
+        row["tasks"] = serde_json::json!([{"taskId":"remote","state":"submitted"}]);
+    }
+    let mut stale_binding = child.clone();
+    stale_binding["binding"]["nodeId"] = "other".into();
+    assert!(super::database::commit_late_media_receipt(
+        &mut conn,
+        &pid,
+        receipt_batch(1, vec![receipt_op(&stale_binding)]),
+    )
+    .is_err());
+    let updated = [&image, &workflow, &child, &side, &editor, &actor].map(receipt_op);
+    super::database::commit_late_media_receipt(&mut conn, &pid, receipt_batch(1, updated.into()))
+        .unwrap();
+    assert_eq!(read_meta(&conn).unwrap().change_revision, 2);
+}
+
+#[test]
+fn media_receipt_exchange_pages_are_bounded_and_keep_legacy_reads() {
+    let temp = TempDir::new("media-pages");
+    let root = temp.path().join("Page");
+    create_sample_folder_project(&root, "多条回执", "standalone");
+    let (conn, _) = open_connection(&root, false).unwrap();
+    conn.execute_batch(
+        r#"WITH RECURSIVE entries(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM entries WHERE i<1001)
+           INSERT INTO exchange_records(record_key, kind, payload_json)
+           SELECT printf('task-%04d',i), 'job', printf('{"projectId":"task-%04d"}',i) FROM entries;"#,
+    )
+    .unwrap();
+    let read = |query| {
+        let query = serde_json::from_value(query).unwrap();
+        execute_read_query(&conn, &query).unwrap()
+    };
+    let page = |after: &str| {
+        let query = serde_json::json!({"op":"exchangeQuery","pageAfter":after,"kind":"job","prefix":"task-"});
+        serde_json::from_slice::<Vec<serde_json::Value>>(&read(query)).unwrap()
+    };
+    let legacy = read(serde_json::json!({"op":"exchangeQuery","kind":"job"}));
+    assert_eq!(
+        serde_json::from_slice::<Vec<serde_json::Value>>(&legacy)
+            .unwrap()
+            .len(),
+        1001
+    );
+    let first = page("");
+    assert_eq!(first.len(), 1000);
+    assert_eq!(first[0]["projectId"], "task-0001");
+    let last = page(first.last().unwrap()["projectId"].as_str().unwrap());
+    assert_eq!(last, vec![serde_json::json!({"projectId":"task-1001"})]);
+    assert!(page("task-1001").is_empty());
+    conn.execute_batch(
+        r#"UPDATE exchange_records SET payload_json = printf('{"projectId":"%s","payload":"%.*c"}',record_key,10485760,'x')
+           WHERE record_key <= 'task-0004';"#,
+    )
+    .unwrap();
+    let large = read(serde_json::json!({"op":"exchangeQuery","kind":"job","pageAfter":""}));
+    assert!(large.len() > 30 * 1024 * 1024 && large.len() <= 40 * 1024 * 1024);
+    assert_eq!(page("task-0003")[0]["projectId"], "task-0004");
+}
+
+#[test]
+fn media_receipt_chat_snapshot_finds_foreign_ids_and_rejects_stale_overwrite() {
+    let temp = TempDir::new("chat-media");
+    let root = temp.path().join("Messages");
+    let (pid, _, _) = create_sample_folder_project(&root, "聊天", "standalone");
+    let (mut conn, _) = open_connection(&root, false).unwrap();
+    let message = |id: &str, conversation: &str, sequence: i64| ProjectWriteOp::PutChatMessage {
+        id: id.into(),
+        conversation_id: conversation.into(),
+        sequence,
+        request_id: None,
+        payload_json:
+            serde_json::json!({"id":id, "conversationId":conversation, "sequence":sequence})
+                .to_string(),
+    };
+    let mut initial = receipt_batch(
+        0,
+        vec![
+            ProjectWriteOp::PutChatConversation {
+                id: "here".into(),
+                scope_id: pid.clone(),
+                updated_at: 1,
+                deleted_at: None,
+                pinned: false,
+                payload_json: serde_json::json!({"id":"here","projectId":pid}).to_string(),
+            },
+            message("local", "here", 5001),
+            message("foreign", "there", 9999),
+        ],
+    );
+    initial.bump_change_revision = false;
+    let result = commit_batch(&mut conn, &pid, initial).unwrap();
+    assert_eq!(
+        result.change_revision, 1,
+        "chat writes must advance the CAS version"
+    );
+    let query = serde_json::from_value(serde_json::json!({
+        "op":"chatMediaSnapshot","conversationId":"here","messageIds":["foreign","missing","local"]
+    }))
+    .unwrap();
+    let snapshot = |db: &rusqlite::Connection| -> serde_json::Value {
+        serde_json::from_slice(&execute_read_query(db, &query).unwrap()).unwrap()
+    };
+    let before = snapshot(&conn);
+    assert_eq!(before["conversation"]["projectId"], pid);
+    assert_eq!(before["messages"][0]["conversationId"], "there");
+    assert_eq!(before["messages"][1]["id"], "local");
+    assert_eq!(before["messageCount"], 1);
+    assert_eq!(before["maxSequence"], 5001);
+    assert_eq!(before["changeRevision"], 1);
+    let mut remove = receipt_batch(
+        1,
+        vec![
+            ProjectWriteOp::DeleteChatMessagesByConversation {
+                conversation_id: "here".into(),
+            },
+            ProjectWriteOp::DeleteChatConversation { id: "here".into() },
+        ],
+    );
+    remove.bump_change_revision = false;
+    assert_eq!(
+        commit_batch(&mut conn, &pid, remove)
+            .unwrap()
+            .change_revision,
+        2
+    );
+    let conflict = commit_batch(
+        &mut conn,
+        &pid,
+        receipt_batch(1, vec![message("local", "here", 1)]),
+    )
+    .unwrap_err();
+    assert_eq!(conflict.code, ProjectStoreErrorCode::VersionConflict);
+    let after = snapshot(&conn);
+    assert!(after["conversation"].is_null());
+    assert_eq!(after["messageCount"], 0);
+    assert_eq!(after["maxSequence"], -1);
+}
+
+#[test]
+fn media_receipt_partial_submission_retains_first_id_without_rearming_slots() {
+    let temp = TempDir::new("partial-batch");
+    let root = temp.path().join("Images");
+    let (pid, cid, _) = create_sample_folder_project(&root, "批次", "standalone");
+    let (mut conn, _) = open_connection(&root, false).unwrap();
+    let op = "4be61492-a770-4379-b303-23a119afe83e";
+    let mut row = serde_json::json!({
+        "kind":"native-media-task-v1","projectId":format!("media-task:{op}"),"operationId":op,
+        "ownerProjectId":pid,"projectEpoch":1,"canvasId":cid,"canvasEpoch":1,"episodeId":null,
+        "lease":"9a30136e-f1f9-4f18-b5ee-799ac34b81de","nodeId":"images","revision":0,
+        "status":"outcome-unknown","apimartImageBatch":{"tasks":[],"submissions":[
+            {"id":op,"state":"unknown","taskIds":[]},
+            {"id":"33e9e56b-c964-4ab2-be92-c98c7176da13","state":"prepared","taskIds":[]}
+        ]}
+    });
+    commit_batch(&mut conn, &pid, receipt_batch(0, vec![receipt_op(&row)])).unwrap();
+    row["revision"] = 1.into();
+    row["status"] = "prepared".into();
+    row["apimartImageBatch"]["submissions"][0]["state"] = "prepared".into();
+    let late = |db: &mut rusqlite::Connection, value: &serde_json::Value| {
+        super::database::commit_late_media_receipt(
+            db,
+            &pid,
+            receipt_batch(1, vec![receipt_op(value)]),
+        )
+    };
+    assert!(late(&mut conn, &row).is_err());
+    row["apimartImageBatch"]["submissions"][0]["state"] = "submitted".into();
+    row["apimartImageBatch"]["submissions"][0]["taskIds"] = serde_json::json!(["first"]);
+    row["apimartImageBatch"]["tasks"] = serde_json::json!([{"taskId":"first","state":"submitted"}]);
+    row["remoteTaskId"] = "first".into();
+    assert!(
+        late(&mut conn, &row).is_ok(),
+        "first paid id must survive switching projects"
+    );
+}

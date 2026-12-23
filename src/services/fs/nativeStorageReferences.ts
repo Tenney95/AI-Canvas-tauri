@@ -7,6 +7,12 @@ import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import { localMediaUrlToPath } from '../../utils/mediaUrl';
 import { parseChatImageReferences } from '../../utils/chatImageReference';
 import { readNativeGeneratedImageOwnership } from '../indexedDb/nativeGeneratedImageOwnership';
+import { projectStoreRead } from '../projectStore/client';
+import { readMediaPages } from '../projectStore/mediaMigration';
+import { folderListVideoEditorProjects } from '../projectStore/folderDomainRepository';
+import { ensureFolderRegistryLoaded, getRegisteredFolderEntries, isFolderStoreEnabled } from '../projectStore/registryCache';
+import type { ProjectMetaSnapshot } from '../projectStore/types';
+import { validateNativeVideoEditorRecord } from '../videoEditorRecordValidation';
 
 export interface NativeStorageRetiredIdentity { id: string; projectId: string; kind: string }
 export interface NativeStorageSnapshot {
@@ -70,42 +76,101 @@ export function nativeStorageRowPending(value: unknown): boolean {
   return !['native-asset-v1', 'native-output-history-v1', 'video-editor-v1'].includes(String(row.kind));
 }
 
-/** 一次事务取得所有命名空间；先 count 后 getAll，超限或身份异常均停止扫描。 */
+/** 同一项目相同主键以目录为准；原位升级尚未迁移的旧任务仍然参与引用保护。 */
+async function mergeFolderReferences(stores: unknown[][], signal?: AbortSignal): Promise<void> {
+  if (!isFolderStoreEnabled()) return;
+  await ensureFolderRegistryLoaded();
+  const folders = getRegisteredFolderEntries();
+  if (!folders.length) return;
+  const keys = ['projectId', 'operationId', 'id'];
+  const authoritative = keys.map(() => new Map<string, unknown>());
+  let count = 0;
+  for (const { projectId } of folders) {
+    signal?.throwIfAborted();
+    const before = await projectStoreRead<ProjectMetaSnapshot>(projectId, { op: 'meta' });
+    const [exchange, transfers, retired, editors] = await Promise.all([
+      readMediaPages(projectId, {}, MAX_ROWS) as Promise<unknown[]>,
+      projectStoreRead<unknown[]>(projectId, { op: 'transferJournalQuery' }),
+      projectStoreRead<unknown[]>(projectId, { op: 'retiredIds' }),
+      folderListVideoEditorProjects(projectId),
+    ]);
+    const after = await projectStoreRead<ProjectMetaSnapshot>(projectId, { op: 'meta' });
+    signal?.throwIfAborted();
+    if (before.projectId !== projectId || after.projectId !== projectId || !Number.isSafeInteger(before.changeRevision)
+      || before.changeRevision !== after.changeRevision || before.epoch !== after.epoch) return unavailable();
+    const rows = [exchange, transfers, retired];
+    if (!Array.isArray(editors) || rows.some((values) => !Array.isArray(values))) return unavailable();
+    count += editors.length + exchange.length + transfers.length + retired.length;
+    if (count > MAX_ROWS) return unavailable();
+    // 剪辑工程在目录库中有独立表，沿用旧快照的外层字段以保留轨道和片段的文件引用。
+    for (const record of editors) {
+      if (!isNativeCanvasId(record?.projectId)) return unavailable();
+      validateNativeVideoEditorRecord(record, record.projectId);
+      exchange.push({ projectId: `video-editor:${record.id}`, kind: 'video-editor-v1', ownerProjectId: projectId,
+        canvasId: record.projectId, record });
+    }
+    for (const [index, values] of rows.entries()) {
+      for (const row of values) {
+        const key = object(row)?.[keys[index]];
+        if (typeof key !== 'string' || !key || nativeStorageRowOwner(row) !== projectId) return unavailable();
+        const scoped = `${projectId}:${key}`;
+        if (authoritative[index].has(scoped)) return unavailable();
+        authoritative[index].set(scoped, row);
+      }
+    }
+  }
+  for (const [index, rows] of stores.entries()) {
+    const current = authoritative[index];
+    if (!current.size) continue;
+    const retained = rows.filter((row) => {
+      const key = object(row)?.[keys[index]];
+      return typeof key !== 'string' || !current.has(`${nativeStorageRowOwner(row)}:${key}`);
+    });
+    stores[index] = [...retained, ...current.values()];
+  }
+}
+
+/** 旧库各命名空间在同一事务读取。目录快照以变更版本核对，超限或身份异常均停止扫描。 */
 export async function readNativeStorageSnapshot(options: { signal?: AbortSignal;
   ownedImageMove?: { projectId: string; canvasId: string; nonce: string } } = {}): Promise<NativeStorageSnapshot> {
   const database = await openNativeProjectDatabase(false, options);
-  if (!database) return indexNativeStorageSnapshot({ exchange: [], transfers: [], retired: [] });
+  let rows: unknown[][] = [[], [], []];
   try {
-    return await transact(database, 'readonly', options, async (tx) => {
+    if (database) rows = await transact(database, 'readonly', options, async (tx) => {
       const stores = [EXCHANGE, TRANSFER, RETIRED].map((name) => tx.objectStore(name));
       const counts = await Promise.all(stores.map((store) => request(store.count())));
       if (counts.some((count) => !Number.isSafeInteger(count) || count < 0) || counts.reduce((sum, count) => sum + count, 0) > MAX_ROWS) return unavailable();
-      const [rawExchange, rawTransfers, rawRetired] = await Promise.all(stores.map((store) => request<unknown[]>(store.getAll())));
-      if ([rawExchange, rawTransfers, rawRetired].some((rows, index) => rows.length !== counts[index])) return unavailable();
-      const permit = options.ownedImageMove;
-      // Only this operation's exact proved, working fence is not a competing
-      // reference. Every other transfer/unknown row still participates normally.
-      const isOwnedFence = (value: unknown) => {
-        const row = object(value);
-        return !!permit && isNativeProjectId(permit.projectId) && isNativeCanvasId(permit.canvasId) && row
-          && Object.keys(row).length === 5 && row.kind === 'native-named-image-move-v1' && row.placement === 'working'
-          && row.operationId === `native-named-image-move:${permit.projectId}` && row.canvasId === permit.canvasId && row.nonce === permit.nonce;
-      };
-      if (permit && rawTransfers.filter(isOwnedFence).length !== 1) return unavailable();
-      const transfers = permit ? rawTransfers.filter((row) => !isOwnedFence(row)) : rawTransfers;
-      // 仅含六个已知字段的内嵌封面没有磁盘引用；保留带扩展字段的记录供保护检查。
-      const exchange = rawExchange.filter((row) => !(isNativeCanvasPreviewRow(row) && Object.keys(row).length === 6));
-      assertBoundedMaterial([exchange, transfers, rawRetired], true);
-      const retired = rawRetired.map((value): NativeStorageRetiredIdentity => {
-        const row = object(value);
-        if (!row || !isNativeProjectId(row.projectId) || typeof row.id !== 'string' || typeof row.kind !== 'string'
-          || (row.kind === 'project' ? row.id !== row.projectId : row.kind === 'canvas' ? !isNativeCanvasId(row.id)
-            : row.kind === 'episode' ? !isNativeEpisodeId(row.id) : true)) return unavailable();
-        return Object.freeze({ ...row, id: row.id, projectId: row.projectId, kind: row.kind });
-      });
-      return indexNativeStorageSnapshot({ exchange, transfers, retired });
+      const values = await Promise.all(stores.map((store) => request<unknown[]>(store.getAll())));
+      if (values.some((group, index) => group.length !== counts[index])) return unavailable();
+      return values;
     }, [EXCHANGE, TRANSFER, RETIRED]);
-  } finally { database.close(); }
+  } finally { database?.close(); }
+  const permit = options.ownedImageMove;
+  // 仅放行本次移动已核实的工作标记，其他并行操作继续参与保护。
+  if (permit) {
+    const isOwnedFence = (value: unknown) => {
+      const row = object(value);
+      return isNativeProjectId(permit.projectId) && isNativeCanvasId(permit.canvasId) && row
+        && Object.keys(row).length === 5 && row.kind === 'native-named-image-move-v1' && row.placement === 'working'
+        && row.operationId === `native-named-image-move:${permit.projectId}` && row.canvasId === permit.canvasId && row.nonce === permit.nonce;
+    };
+    if (rows[1].filter(isOwnedFence).length !== 1) return unavailable();
+    rows[1] = rows[1].filter((row) => !isOwnedFence(row));
+  }
+  await mergeFolderReferences(rows, options.signal);
+  if (rows.reduce((sum, group) => sum + group.length, 0) > MAX_ROWS) return unavailable();
+  const [rawExchange, transfers, rawRetired] = rows;
+  // 仅含六个已知字段的内嵌封面没有磁盘引用；保留带扩展字段的记录供保护检查。
+  const exchange = rawExchange.filter((row) => !(isNativeCanvasPreviewRow(row) && Object.keys(row).length === 6));
+  assertBoundedMaterial([exchange, transfers, rawRetired], true);
+  const retired = rawRetired.map((value): NativeStorageRetiredIdentity => {
+    const row = object(value);
+    if (!row || !isNativeProjectId(row.projectId) || typeof row.id !== 'string' || typeof row.kind !== 'string'
+      || (row.kind === 'project' ? row.id !== row.projectId : row.kind === 'canvas' ? !isNativeCanvasId(row.id)
+        : row.kind === 'episode' ? !isNativeEpisodeId(row.id) : true)) return unavailable();
+    return Object.freeze({ ...row, id: row.id, projectId: row.projectId, kind: row.kind });
+  });
+  return indexNativeStorageSnapshot({ exchange, transfers, retired });
 }
 
 /** 索引只跟随这次只读事务的材料，下一份快照重新核对全部归属。 */

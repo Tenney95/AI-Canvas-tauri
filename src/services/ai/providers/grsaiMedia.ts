@@ -178,7 +178,7 @@ export const grsaiMediaProviderAdapter: MediaProviderAdapter = {
       if (nativeTask) {
         if (!isSafeNativeProtocolTaskId(submitted.taskId, [provider.apiKey])) throw new Error('原视频任务身份包含不安全字段，原提交已保留供核对');
         nativeRemoteId = submitted.taskId;
-        await recordNativeMediaSubmission(nativeTask.operationId, nativeTask.lease, { taskId: nativeRemoteId });
+        await recordNativeMediaSubmission(nativeTask, nativeTask.lease, { taskId: nativeRemoteId });
         return await continueNativeMediaTask(nativeTask, signal);
       }
       if (params.nodeId) receipt = updatePendingTask(params.nodeId, { taskId: submitted.taskId,

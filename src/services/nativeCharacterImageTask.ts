@@ -9,8 +9,8 @@ import { getHttpResponseError } from './ai/httpUtils';
 import { PollTaskFailedError } from './pollTask';
 import { getAssetUrlFromPath, getProjectDataDir, isTauriEnv, joinPath } from './fileService';
 import { isCharacterVisualCandidateExtension, saveCharacterVisualResult } from './fs/characterVisualFiles';
-import { EXCHANGE, REVISIONS, ROOTS, TRANSFER, assertNoPendingNativeSharedSync, increment,
-  isNativeProjectId, openNativeProjectDatabase, transact } from './indexedDb/nativeProjectRepository';
+import { EXCHANGE, REVISIONS, ROOTS, TRANSFER, increment, isNativeProjectId } from './indexedDb/nativeProjectRepository';
+import { openMediaDatabase, transactMedia, type MediaTransaction } from './projectStore/mediaTransaction';
 import { sha256BytesHex } from './mediaDataUrl';
 import { isNativeMediaContentPath } from './ai/nativeMedia/nativeMediaContentPath';
 import { inspectStagedNativeMediaResult, publishStagedNativeMediaResult, readNativeMediaLocalResult,
@@ -68,10 +68,6 @@ interface Receipt extends Omit<NativeCharacterImageTask, 'outputIndexes' | 'acti
   revision: number;
 }
 
-const request = <T>(value: IDBRequest<T>): Promise<T> => new Promise((resolve, reject) => {
-  value.onsuccess = () => resolve(value.result);
-  value.onerror = () => reject(value.error ?? new Error('角色生图回执读取失败'));
-});
 const validId = (value: string) => typeof value === 'string' && value.length > 0 && value.length <= 256
   && value === value.trim() && !hasControlCharacters(value);
 const integer = (value: number) => Number.isSafeInteger(value) && value >= 0;
@@ -124,54 +120,44 @@ function validate(row: Receipt | undefined): Receipt {
   return row;
 }
 
-async function withDatabase<T>(write: boolean, work: (tx: IDBTransaction) => Promise<T>): Promise<T> {
-  const db = await openNativeProjectDatabase(false, {});
+async function withDatabase<T>(ownerProjectId: string, write: boolean, work: (tx: MediaTransaction) => Promise<T>): Promise<T> {
+  const db = await openMediaDatabase(ownerProjectId, {});
   if (!db) throw new Error('原作品数据库不可用');
   try {
-    return await transact(db, write ? 'readwrite' : 'readonly', {}, async (tx) => {
-      if (write && tx.durability !== 'strict') throw new Error('角色生图回执需要耐久事务');
-      return work(tx);
-    }, [ROOTS, REVISIONS, EXCHANGE, TRANSFER], write);
+    return await transactMedia(db, write ? 'readwrite' : 'readonly', {}, work, [ROOTS, REVISIONS, EXCHANGE, TRANSFER], write);
   } finally { db.close(); }
 }
 
-async function readProject(tx: IDBTransaction, ownerProjectId: string, projectEpoch?: number): Promise<ProjectRecord> {
-  const project = await request(tx.objectStore(ROOTS).get(ownerProjectId)) as ProjectRecord | undefined;
+async function readProject(tx: MediaTransaction, ownerProjectId: string, projectEpoch?: number): Promise<ProjectRecord> {
+  const project = await tx.get(ROOTS, ownerProjectId) as ProjectRecord | undefined;
   if (!project || project.id !== ownerProjectId || projectEpoch !== undefined && project.epoch !== projectEpoch) throw invalid();
   return project;
-}
-
-function taskRange(ownerProjectId: string): IDBKeyRange {
-  const start = `${PREFIX}${ownerProjectId}:`;
-  return IDBKeyRange.bound(start, `${start}\uffff`);
 }
 
 function taskKey(ownerProjectId: string, operationId: string): string {
   return `${PREFIX}${ownerProjectId}:${operationId}`;
 }
 
-async function readRows(store: IDBObjectStore, ownerProjectId: string): Promise<Receipt[]> {
-  const range = taskRange(ownerProjectId);
-  if (await request(store.count(range)) > MAX_ROWS) throw new Error('角色生图回执超过核验上限');
-  return (await request(store.getAll(range)) as Receipt[]).map(validate);
+async function readRows(tx: MediaTransaction, ownerProjectId: string): Promise<Receipt[]> {
+  const rows = await tx.prefix(taskKey(ownerProjectId, ''), MAX_ROWS) as Receipt[];
+  if (rows.length > MAX_ROWS) throw new Error('角色生图回执超过核验上限');
+  return rows.map(validate);
 }
 
 async function changeReceipt(original: Receipt, patch: Partial<Pick<Receipt, 'status' | 'outputs' | 'recovery'>>,
   assertReviewCurrent?: () => void): Promise<Receipt> {
-  return withDatabase(true, async (tx) => {
-    const store = tx.objectStore(EXCHANGE);
-    const current = validate(await request(store.get(original.projectId)) as Receipt | undefined);
+  return withDatabase(original.ownerProjectId, true, async (tx) => {
+    const current = validate(await tx.get(EXCHANGE, original.projectId) as Receipt | undefined);
     if (current.revision !== original.revision || current.status !== original.status) throw invalid();
     const project = await readProject(tx, current.ownerProjectId, assertReviewCurrent ? undefined : current.projectEpoch);
     if (!assertReviewCurrent && project.storageRootRef !== current.resultRootRef) throw invalid();
-    if (patch.status === 'outcome-unknown') await assertNoPendingNativeSharedSync(tx, current.ownerProjectId);
+    if (patch.status === 'outcome-unknown') await tx.assertWritable(current.ownerProjectId);
     const next = validate({ ...current, ...patch, revision: increment(current.revision), updatedAt: Date.now() });
-    const revisions = tx.objectStore(REVISIONS);
-    const revision = await request(revisions.get(project.id)) as { projectId: string; changeRevision: number } | undefined;
+    const revision = await tx.get(REVISIONS, project.id) as { projectId: string; changeRevision: number } | undefined;
     if (revision?.projectId !== project.id) throw invalid();
     assertReviewCurrent?.();
-    await request(store.put(next));
-    await request(revisions.put({ ...revision, changeRevision: increment(revision.changeRevision) }));
+    await tx.put(EXCHANGE, next);
+    await tx.put(REVISIONS, { ...revision, changeRevision: increment(revision.changeRevision) });
     return next;
   });
 }
@@ -201,11 +187,10 @@ function taskSummary(row: Receipt): NativeCharacterImageTask {
 async function readCharacterReceipts(ownerProjectId: string, characterId: string, operationIds: readonly string[]): Promise<Receipt[]> {
   if (!isNativeProjectId(ownerProjectId) || !validId(characterId)
     || operationIds.length > 50 || operationIds.some((id) => !UUID.test(id))) throw invalid();
-  return withDatabase(false, async (tx) => {
+  return withDatabase(ownerProjectId, false, async (tx) => {
     const project = await readProject(tx, ownerProjectId);
-    const store = tx.objectStore(EXCHANGE);
     const receipts = (await Promise.all([...new Set(operationIds)].map(async (id) => {
-      const row = await request(store.get(taskKey(ownerProjectId, id))) as Receipt | undefined;
+      const row = await tx.get(EXCHANGE, taskKey(ownerProjectId, id)) as Receipt | undefined;
       return row ? [validate(row)] : [];
     }))).flat();
     return receipts.filter((row) => row.ownerProjectId === ownerProjectId && row.projectEpoch === project.epoch
@@ -227,9 +212,9 @@ export async function readNativeCharacterImageTask(ownerProjectId: string, chara
 /** 作品更新检查所有待处理回执，此列表使用同一范围。 */
 export async function listPendingNativeCharacterImageTasks(ownerProjectId: string): Promise<NativeCharacterImageTask[]> {
   if (!isNativeProjectId(ownerProjectId)) throw invalid();
-  const rows = await withDatabase(false, async (tx) => {
+  const rows = await withDatabase(ownerProjectId, false, async (tx) => {
     await readProject(tx, ownerProjectId);
-    return readRows(tx.objectStore(EXCHANGE), ownerProjectId);
+    return readRows(tx, ownerProjectId);
   });
   return rows.filter((row) => row.ownerProjectId === ownerProjectId && pending(row.status)).map(taskSummary);
 }
@@ -239,8 +224,8 @@ export async function reviewNativeCharacterImageTask(ownerProjectId: string, cha
   assertCurrent: () => void, expectedStatus: 'prepared' | 'outcome-unknown'): Promise<void> {
   if (!isNativeProjectId(ownerProjectId) || !validId(characterId) || !UUID.test(operationId)
     || active.has(taskKey(ownerProjectId, operationId))) throw invalid();
-  const row = await withDatabase(false, async (tx) => validate(await request(tx.objectStore(EXCHANGE)
-    .get(taskKey(ownerProjectId, operationId))) as Receipt | undefined));
+  const row = await withDatabase(ownerProjectId, false, async (tx) =>
+    validate(await tx.get(EXCHANGE, taskKey(ownerProjectId, operationId)) as Receipt | undefined));
   if (row.ownerProjectId !== ownerProjectId || row.characterId !== characterId
     || row.status !== expectedStatus || active.has(row.projectId)) throw invalid();
   await changeReceipt(row, { status: row.status === 'prepared' ? 'failed' : 'reviewed' }, () => {
@@ -279,18 +264,17 @@ export async function runNativeCharacterImageTask(input: {
     const proof = guards.get(guard);
     const requestFingerprint = proof?.fingerprint
       ?? await sha256BytesHex(new TextEncoder().encode(projectModelSourceToken([modelRef, connectionId, input.requestMaterial])));
-    row = await withDatabase(true, async (tx) => {
+    row = await withDatabase(ownerProjectId, true, async (tx) => {
       const project = await readProject(tx, ownerProjectId, projectEpoch);
-      await assertNoPendingNativeSharedSync(tx, ownerProjectId);
-      const store = tx.objectStore(EXCHANGE);
+      await tx.assertWritable(ownerProjectId);
       if (input.resume) {
-        const previous = validate(await request(store.get(key)) as Receipt | undefined);
+        const previous = validate(await tx.get(EXCHANGE, key) as Receipt | undefined);
         if (previous.ownerProjectId !== ownerProjectId || previous.projectEpoch !== projectEpoch || previous.characterId !== characterId
           || previous.resultRootRef !== project.storageRootRef || previous.modelRef !== modelRef || previous.providerConfigId !== connectionId
           || previous.requestFingerprint !== requestFingerprint || !pending(previous.status) && previous.status !== 'completed') throw invalid();
         return previous;
       }
-      const rows = await readRows(store, ownerProjectId);
+      const rows = await readRows(tx, ownerProjectId);
       if (rows.some((previous) => previous.characterId === characterId && previous.projectEpoch === projectEpoch
         && previous.requestFingerprint === requestFingerprint && pending(previous.status))) {
         throw new Error('相同输入已有未结算任务，请先核对原回执');
@@ -301,7 +285,7 @@ export async function runNativeCharacterImageTask(input: {
         status: 'prepared', outputs: [], revision: 0, createdAt: now, updatedAt: now });
       guard();
       signal?.throwIfAborted();
-      await request(store.add(next));
+      await tx.add(EXCHANGE, next);
       return next;
     });
     if (row.status === 'completed') return { requestedCount: expectedCount, results: await projectCandidates(row), failedCount: 0, allTasksSettled: true };

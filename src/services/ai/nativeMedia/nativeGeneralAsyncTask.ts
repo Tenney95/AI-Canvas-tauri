@@ -125,7 +125,7 @@ export async function executeNativeGeneralAsyncTask(input: { apiKey: string; bas
   try {
     await input.beforeSubmit?.(); await assertNativeVideoSubmissionInput(record, context); await assertNativeMediaPrepared(record, { preparation });
     if (originalConnection(record).apiKey !== input.apiKey) throw new Error('原通用媒体连接已变化');
-    record = await recordNativeMediaSubmission(record.operationId, record.lease, { unknown: true });
+    record = await recordNativeMediaSubmission(record, record.lease, { unknown: true });
     input.signal?.throwIfAborted(); preparation.assertCurrent(); sent = true; preparation.release();
     const resource = input.resultField === 'audios' ? 'audio' : input.resultField;
     const response = await corsSafeFetch(`${input.baseUrl.replace(/\/+$/, '')}/${resource}/generations`, {
@@ -138,7 +138,7 @@ export async function executeNativeGeneralAsyncTask(input: { apiKey: string; bas
     const payload: unknown = await response.json(), taskIds = nativeGeneralTaskIds(payload);
     if (taskIds.length) {
       if (input.apiKey && taskIds.some((id) => id.includes(input.apiKey))) throw new Error('提交响应任务身份包含凭据，不能保存或重投');
-      record = await recordNativeMediaSubmission(record.operationId, record.lease, { taskId: taskIds[0], pollContext: { taskIds } }); acknowledged = true;
+      record = await recordNativeMediaSubmission(record, record.lease, { taskId: taskIds[0], pollContext: { taskIds } }); acknowledged = true;
       await resumeNativeGeneralAsyncTask(record.operationId, input.signal);
     } else {
       const urls = nativeGeneralTaskUrls(payload, input.resultField);
@@ -153,7 +153,7 @@ export async function executeNativeGeneralAsyncTask(input: { apiKey: string; bas
   } catch (error) {
     if (error instanceof Error && error.name === 'NativeMediaTaskDelivered') throw error;
     if (!retained && !acknowledged) {
-      record = await recordNativeMediaSubmission(record.operationId, record.lease,
+      record = await recordNativeMediaSubmission(record, record.lease,
         !sent || getHttpResponseError(error)?.definitiveFailure ? { notStarted: true } : { unknown: true }).catch(() => record);
     }
     const latest = (await listNativeMediaTasks(record.ownerProjectId, { canvasId: record.canvasId, operationId: record.operationId })).find((row) => row.operationId === record.operationId);

@@ -477,7 +477,7 @@ export async function generateApimartVideo(
       const taskIds = [...new Set(submitResult.data.map((item) => item.task_id))];
       if (!taskIds.length || taskIds.length > 128 || taskIds.some((id) => !isSafeNativeProtocolTaskId(id, [apiKey]))) throw new Error('原视频任务集合包含不安全身份，原提交已保留供核对');
       nativeRemoteId = taskId;
-      await recordNativeMediaSubmission(nativeTask.operationId, nativeTask.lease, { taskId, pollContext: { taskIds } });
+      await recordNativeMediaSubmission(nativeTask, nativeTask.lease, { taskId, pollContext: { taskIds } });
       return await continueNativeMediaTask(nativeTask, signal);
     }
 

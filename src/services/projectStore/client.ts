@@ -127,13 +127,14 @@ export async function projectStoreRead<T>(
 export function projectStoreCommit(
   projectId: string,
   batch: ProjectCommitBatch,
-  options: { allowReconnect?: boolean } = {},
+  options: { allowReconnect?: boolean; mediaReceipt?: boolean } = {},
 ): Promise<CommitReceipt> {
   const payload = textEncoder.encode(
     JSON.stringify({
       projectId,
       batch,
       allowReconnect: options.allowReconnect === true,
+      ...(options.mediaReceipt ? { mediaReceipt: true } : {}),
     }),
   );
   return invokeStore<CommitReceipt>('project_store_commit', ownedBytes(payload));

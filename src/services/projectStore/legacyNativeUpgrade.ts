@@ -7,6 +7,8 @@
  * 3. 单项目升级完成后做 overview 完整性交叉核对；任一步失败立即回滚注册并透明降级回 IDB，绝不阻断打开项目。
  */
 import type { ProjectWriteOp } from './types';
+import { folderOutputHistoryWrite } from './folderDomainRepository';
+import { inFlightUpgrades, migrateMediaReceipts } from './mediaMigration';
 import {
   decodeCoverDataUrl,
   projectStoreCommit,
@@ -41,7 +43,6 @@ import { getHistoryEntriesForExport } from '../indexedDb/outputHistoryRepository
 import { listNativeVideoEditorProjectsForProject } from '../indexedDb/nativeVideoEditorRepository';
 
 const CHUNK_LIMIT = 400;
-const inFlightUpgrades = new Map<string, Promise<boolean>>();
 
 async function commitInChunks(projectId: string, operations: ProjectWriteOp[]): Promise<void> {
   for (let offset = 0; offset < operations.length; offset += CHUNK_LIMIT) {
@@ -101,6 +102,7 @@ async function performSingleProjectUpgrade(projectId: string): Promise<boolean> 
       && existingOverview.canvases.length >= canvases.length
       && existingOverview.meta.changeRevision > 0
     ) {
+      await migrateMediaReceipts(existingOverview);
       rememberFolderRegistryEntry(opened.entry, Boolean(opened.manifest.cover));
       setActiveFolderProjectId(project.id);
       registerFolderProjectMembers(project.id, [
@@ -304,14 +306,7 @@ async function performSingleProjectUpgrade(projectId: string): Promise<boolean> 
     for (const canvas of canvases) {
       const historyRows = await getHistoryEntriesForExport(canvas.id).catch(() => []);
       for (const row of historyRows) {
-        domainOps.push({
-          op: 'putOutputHistory',
-          id: row.id,
-          canvasId: row.projectId,
-          nodeId: row.nodeId ?? null,
-          timestamp: row.timestamp,
-          payloadJson: JSON.stringify(row),
-        });
+        domainOps.push(folderOutputHistoryWrite(row));
       }
     }
 
@@ -350,6 +345,7 @@ async function performSingleProjectUpgrade(projectId: string): Promise<boolean> 
       throw new Error('升级后完整性核对未通过');
     }
 
+    await migrateMediaReceipts(verified);
     rememberFolderRegistryEntry(opened.entry, primaryCoverWritten || Boolean(opened.manifest.cover));
     setActiveFolderProjectId(project.id);
     registerFolderProjectMembers(project.id, [

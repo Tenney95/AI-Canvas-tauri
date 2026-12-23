@@ -1,6 +1,7 @@
 /**
  * projectStore/types — Rust 原生目录工程库（`project.aicproj` + `.aicanvas/project.db`）的共享类型与结构化错误定义。
  */
+import type { ChatConversationRecord, ChatMessageRecord } from '../indexedDb/chatConversationRepository';
 
 export type ProjectStoreErrorCode =
   | 'directoryUnavailable'
@@ -255,6 +256,15 @@ export interface KeyedJsonRow {
   payloadJson: string;
 }
 
+export interface ChatMediaSnapshot {
+  conversation: ChatConversationRecord | null;
+  /** 按消息 ID 跨会话查找，保留原归属供调用方识别同 ID 冲突。 */
+  messages: ChatMessageRecord[];
+  maxSequence: number;
+  messageCount: number;
+  changeRevision: number;
+}
+
 export type ProjectReadQuery =
   | { op: 'meta' }
   | { op: 'projectOverview' }
@@ -266,6 +276,8 @@ export type ProjectReadQuery =
   | {
       op: 'exchangeQuery';
       recordKey?: string;
+      /** 传空串取首批，后续传上批末项的 recordKey。省略时维持原有全量读取。 */
+      pageAfter?: string;
       kind?: string;
       status?: string;
       canvasId?: string;
@@ -282,6 +294,7 @@ export type ProjectReadQuery =
       phase?: string;
     }
   | { op: 'chatConversations'; scopeId?: string; includeDeleted?: boolean }
+  | { op: 'chatMediaSnapshot'; conversationId: string; messageIds: string[] }
   | { op: 'chatMessages'; conversationId: string; afterSequence?: number; limit?: number }
   | { op: 'agentTasks'; scopeId?: string; conversationId?: string; status?: string }
   | { op: 'projectMemories'; conversationId?: string }

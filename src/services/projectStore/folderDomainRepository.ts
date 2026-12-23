@@ -8,6 +8,7 @@
 import type { ChatConversationRecord, ChatMessageRecord } from '../indexedDb/chatConversationRepository';
 import type { AgentTaskRecord } from '../indexedDb/agentTaskRepository';
 import type { ProjectMemoryRecord } from '../indexedDbService';
+import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import type { HistoryRecord } from '../indexedDb/outputHistoryRepository';
 import type { VideoEditorProjectRecord } from '../../types/videoEditor';
 import type { CanvasContext } from '../../types/project';
@@ -662,20 +663,31 @@ export async function folderMarkConversationMemoriesUnavailable(
 // 项目级输出历史 & 剪辑工程
 // ============================================
 
+/** 可移植媒体只保存项目内引用，展示 URL 和绝对路径由当前窗口按需解析。 */
+export function folderOutputHistoryWrite(record: HistoryRecord) {
+  let payload = record;
+  if (record.storageRootRef && record.relativePath) {
+    if (safeExchangePath(record.relativePath) !== record.relativePath) throw new Error('输出历史文件身份无效');
+    payload = { ...record, output: record.relativePath, mediaUrl: record.relativePath, filePath: undefined };
+  }
+  return {
+    op: 'putOutputHistory' as const,
+    id: record.id,
+    canvasId: record.projectId,
+    nodeId: record.nodeId ?? null,
+    timestamp: record.timestamp,
+    payloadJson: JSON.stringify(payload),
+  };
+}
+
 export async function folderPutOutputHistory(
   ownerProjectId: string,
   records: readonly HistoryRecord[],
 ): Promise<void> {
   if (!records.length) return;
   await projectStoreCommit(ownerProjectId, {
-    operations: records.map((record) => ({
-      op: 'putOutputHistory' as const,
-      id: record.id,
-      canvasId: record.projectId,
-      nodeId: record.nodeId ?? null,
-      timestamp: record.timestamp,
-      payloadJson: JSON.stringify(record),
-    })),
+    bumpChangeRevision: true,
+    operations: records.map(folderOutputHistoryWrite),
   });
 }
 
@@ -702,6 +714,7 @@ export async function folderDeleteOutputHistoryIds(
 ): Promise<void> {
   if (!ids.length) return;
   await projectStoreCommit(ownerProjectId, {
+    bumpChangeRevision: true,
     operations: ids.map((id) => ({ op: 'deleteOutputHistory' as const, id })),
   });
 }
@@ -810,6 +823,7 @@ export async function folderWriteVideoEditorProject(
   await assertFolderVideoEditorTarget(context, sessionId);
   const fixed = structuredClone(record);
   validateNativeVideoEditorRecord(fixed, context.canvasId);
+  const { changeRevision } = await projectStoreRead<{ changeRevision: number }>(context.projectId, { op: 'meta' });
   const rows = await folderListVideoEditorProjects(context.projectId, context.canvasId);
   const existing = rows.find((item) => item.id === fixed.id) ?? null;
   if (
@@ -822,6 +836,7 @@ export async function folderWriteVideoEditorProject(
   const nodeId = fixed.id.includes('::') ? fixed.id.slice(fixed.id.indexOf('::') + 2) : null;
   await projectStoreCommit(context.projectId, {
     expectedProjectEpoch: context.projectEpoch,
+    expectedChangeRevision: changeRevision,
     bumpChangeRevision: true,
     operations: [
       {

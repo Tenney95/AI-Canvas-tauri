@@ -4,8 +4,8 @@ import { validateNativeMediaTaskRecord } from './nativeMediaTaskRepository';
 import type { NativeAudioContentFile } from '../../types/media';
 import { validateNativeAudioContentFile } from '../nativeAudioContent';
 import { configValuesEqual } from '../configPatch';
-import { CANVASES, EPISODES, EXCHANGE, REVISIONS, ROOTS, TRANSFER, assertNoPendingNativeSharedSync, increment,
-  openNativeProjectDatabase, readCanvasTarget, transact, type NativeProjectOptions } from './nativeProjectRepository';
+import { CANVASES, EPISODES, EXCHANGE, REVISIONS, ROOTS, TRANSFER, increment, type NativeProjectOptions } from './nativeProjectRepository';
+import { openMediaDatabase, transactMedia, type MediaTransaction } from '../projectStore/mediaTransaction';
 
 export type { NativeAudioContentFile } from '../../types/media';
 export { validateNativeAudioContentFile };
@@ -23,7 +23,6 @@ export interface NativeApimartMusicState {
 const PREFIX = 'apimart-music:';
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const stores = [ROOTS, EPISODES, CANVASES, EXCHANGE, TRANSFER, REVISIONS] as const;
-const request = <T>(value: IDBRequest<T>) => new Promise<T>((resolve, reject) => { value.onsuccess = () => resolve(value.result); value.onerror = () => reject(value.error); });
 const fail = (): never => { throw new Error('原音乐阶段或提交身份已变化，回执保留，不会重新提交'); };
 function validate(value: NativeApimartMusicState): NativeApimartMusicState {
   if (!value || value.kind !== 'native-apimart-music-v1' || !UUID.test(value.operationId) || !UUID.test(value.submissionLease)
@@ -53,25 +52,23 @@ function sameScope(value: NativeApimartMusicState, parent: NativeMediaTaskRecord
     || parent.recovery?.kind !== 'builtin-audio' || parent.providerConfigId !== 'apimart' || parent.submissionKind !== 'async'
     || value.inputFile.sha256 !== parent.requestFingerprint) return fail();
 }
-async function database<T>(mode: IDBTransactionMode, options: NativeProjectOptions, work: (tx: IDBTransaction) => Promise<T>): Promise<T> {
-  const db = await openNativeProjectDatabase(false, options); if (!db) return fail();
-  try { return await transact(db, mode, options, async (tx) => {
-    if (mode === 'readwrite' && tx.durability !== 'strict') return fail();
-    return work(tx);
-  }, stores, mode === 'readwrite'); } finally { db.close(); }
+async function database<T>(ownerProjectId: string, mode: IDBTransactionMode, options: NativeProjectOptions, work: (tx: MediaTransaction) => Promise<T>): Promise<T> {
+  const db = await openMediaDatabase(ownerProjectId, options); if (!db) return fail();
+  try { return await transactMedia(db, mode, options, work, stores, mode === 'readwrite'); }
+  finally { db.close(); }
 }
-async function parentIn(tx: IDBTransaction, state: NativeApimartMusicState): Promise<NativeMediaTaskRecord> {
-  const row = await request(tx.objectStore(EXCHANGE).get(`media-task:${state.operationId}`)) as NativeMediaTaskRecord | undefined;
+async function parentIn(tx: MediaTransaction, state: NativeApimartMusicState): Promise<NativeMediaTaskRecord> {
+  const row = await tx.get(EXCHANGE, `media-task:${state.operationId}`) as NativeMediaTaskRecord | undefined;
   if (!row) return fail();
   const parent = validateNativeMediaTaskRecord(row); sameScope(state, parent); return parent;
 }
-async function save(tx: IDBTransaction, state: NativeApimartMusicState): Promise<NativeApimartMusicState> {
+async function save(tx: MediaTransaction, state: NativeApimartMusicState): Promise<NativeApimartMusicState> {
   state.revision = increment(state.revision); state.updatedAt = Date.now(); validate(state);
-  const revision = await request(tx.objectStore(REVISIONS).get(state.ownerProjectId)) as { projectId: string; changeRevision: number } | undefined;
-  await request(tx.objectStore(EXCHANGE).put(state));
+  const revision = await tx.get(REVISIONS, state.ownerProjectId) as { projectId: string; changeRevision: number } | undefined;
+  await tx.put(EXCHANGE, state);
   if (revision) {
     if (revision.projectId !== state.ownerProjectId || !Number.isSafeInteger(revision.changeRevision) || revision.changeRevision < 0) return fail();
-    await request(tx.objectStore(REVISIONS).put({ ...revision, changeRevision: increment(revision.changeRevision) }));
+    await tx.put(REVISIONS, { ...revision, changeRevision: increment(revision.changeRevision) });
   }
   return state;
 }
@@ -83,42 +80,44 @@ export async function prepareNativeApimartMusicState(record: NativeMediaTaskReco
     canvasEpoch: record.canvasEpoch, submissionLease: record.lease, inputFile: structuredClone(inputFile),
     lyrics: { submissionId: crypto.randomUUID(), state: needsLyrics ? 'prepared' : 'not-needed' },
     music: { submissionId: crypto.randomUUID(), state: 'prepared' }, revision: 0, createdAt: now, updatedAt: now });
-  return database('readwrite', options, async (tx) => {
+  return database(record.ownerProjectId, 'readwrite', options, async (tx) => {
     const parent = await parentIn(tx, state);
     if (parent.lease !== record.lease || parent.revision !== record.revision || parent.status !== 'prepared') return fail();
-    await assertNoPendingNativeSharedSync(tx, parent.ownerProjectId);
-    await request(tx.objectStore(EXCHANGE).add(state)); return state;
+    await tx.assertWritable(parent.ownerProjectId);
+    await tx.add(EXCHANGE, state); return state;
   });
 }
 export async function readNativeApimartMusicState(record: NativeMediaTaskRecord, options: NativeProjectOptions = {}): Promise<NativeApimartMusicState> {
-  return database('readonly', options, async (tx) => {
-    const row = await request(tx.objectStore(EXCHANGE).get(`${PREFIX}${record.operationId}`)) as NativeApimartMusicState | undefined;
+  return database(record.ownerProjectId, 'readonly', options, async (tx) => {
+    const row = await tx.get(EXCHANGE, `${PREFIX}${record.operationId}`) as NativeApimartMusicState | undefined;
     if (!row) return fail(); const state = validate(row); sameScope(state, record); return state;
   });
 }
 /** 只有可证明从未发送的槽位能进入新 POST；unknown 永不重放。 */
 export async function beginNativeApimartMusicStage(expected: NativeApimartMusicState, name: StageName, expectedCanvasRevision: number,
   options: NativeProjectOptions = {}): Promise<NativeApimartMusicState> {
-  return database('readwrite', options, async (tx) => {
-    const row = await request(tx.objectStore(EXCHANGE).get(expected.projectId)) as NativeApimartMusicState | undefined;
-    if (!row) return fail(); const state = validate(row), parent = await parentIn(tx, state);
-    const { project, canvas } = await readCanvasTarget(tx, state.ownerProjectId, state.canvasId);
+  return database(expected.ownerProjectId, 'readwrite', options, async (tx) => {
+    const row = await tx.get(EXCHANGE, expected.projectId) as NativeApimartMusicState | undefined;
+    if (!row || row.ownerProjectId !== expected.ownerProjectId || row.operationId !== expected.operationId) return fail();
+    const state = validate(row), parent = await parentIn(tx, state);
+    const { project, canvas } = await tx.target(state.ownerProjectId, state.canvasId);
     if (parent.status === 'reviewed' || parent.status === 'delivered' || parent.status === 'failed'
       || state.revision !== expected.revision || !configValuesEqual(state.inputFile, expected.inputFile)
       || !['prepared', 'not-started'].includes(state[name].state) || parent.remoteTaskId
       || project.epoch !== state.projectEpoch || canvas.epoch !== state.canvasEpoch || canvas.episodeId !== state.episodeId
       || canvas.revision !== expectedCanvasRevision
       || name === 'music' && !['not-needed', 'completed'].includes(state.lyrics.state)) return fail();
-    await assertNoPendingNativeSharedSync(tx, state.ownerProjectId);
+    await tx.assertWritable(state.ownerProjectId);
     state[name].state = 'unknown'; return save(tx, state);
   });
 }
 export async function recordNativeApimartMusicStage(expected: NativeApimartMusicState, name: StageName,
   outcome: { taskId: string } | { notStarted: true } | { failed: true } | { resultFile: NativeAudioContentFile } | { completed: true },
   options: NativeProjectOptions = {}): Promise<NativeApimartMusicState> {
-  return database('readwrite', options, async (tx) => {
-    const row = await request(tx.objectStore(EXCHANGE).get(expected.projectId)) as NativeApimartMusicState | undefined;
-    if (!row) return fail(); const state = validate(row), parent = await parentIn(tx, state);
+  return database(expected.ownerProjectId, 'readwrite', options, async (tx) => {
+    const row = await tx.get(EXCHANGE, expected.projectId) as NativeApimartMusicState | undefined;
+    if (!row || row.ownerProjectId !== expected.ownerProjectId || row.operationId !== expected.operationId) return fail();
+    const state = validate(row), parent = await parentIn(tx, state);
     const stage = state[name]; if (stage.submissionId !== expected[name].submissionId) return fail();
     if ('taskId' in outcome) {
       if (!/^[A-Za-z0-9_-]{1,160}$/.test(outcome.taskId) || stage.taskId && stage.taskId !== outcome.taskId) return fail();

@@ -3,9 +3,9 @@ import type { NativeApimartImageBatch, NativeMediaLocalResult, NativeMediaSubmis
 import { validateNativeMediaTaskRecord, type NativeMediaTaskRecord } from './nativeMediaTaskRepository';
 import { nativeImageBatchResults, nativeImageBatchSettled } from '../ai/nativeMedia/nativeImageBatch';
 import { configValuesEqual } from '../configPatch';
-import { EXCHANGE, ROOTS, CANVASES, REVISIONS, TRANSFER, assertNoPendingNativeSharedSync, openNativeProjectDatabase, transact, type NativeProjectOptions } from './nativeProjectRepository';
+import { EXCHANGE, ROOTS, CANVASES, REVISIONS, TRANSFER, type NativeProjectOptions } from './nativeProjectRepository';
+import { openMediaDatabase, transactMedia } from '../projectStore/mediaTransaction';
 import type { CanvasDocument, ProjectRecord } from '../../types/project';
-const req = <T>(value: IDBRequest<T>) => new Promise<T>((resolve, reject) => { value.onsuccess = () => resolve(value.result); value.onerror = () => reject(value.error); });
 const fail = (): never => { throw new Error('原图片批次或提交租约已变化，回执保留'); };
 function parentStatus(batch: NativeApimartImageBatch): NativeMediaTaskRecord['status'] {
   if (batch.submissions.some((submission) => submission.state === 'unknown') && !batch.uncertainAcknowledged) return 'outcome-unknown';
@@ -17,18 +17,18 @@ async function change(record: NativeMediaTaskRecord, mutate: (current: NativeMed
   options: NativeProjectOptions & { preparation?: NativeMediaSubmissionPreparation } = {}, begin = false, allowDeliveredReceipt = false): Promise<NativeMediaTaskRecord> {
   const original = validateNativeMediaTaskRecord(structuredClone(record));
   if (!original.apimartImageBatch) return fail();
-  const db = await openNativeProjectDatabase(false, options); if (!db) return fail();
-  try { return await transact(db, 'readwrite', options, async (tx) => {
-    if (tx.durability !== 'strict') return fail();
-    const store = tx.objectStore(EXCHANGE), row = await req(store.get(original.projectId)) as NativeMediaTaskRecord | undefined;
+  const db = await openMediaDatabase(original.ownerProjectId, options); if (!db) return fail();
+  try { return await transactMedia(db, 'readwrite', options, async (tx) => {
+    const row = await tx.get(EXCHANGE, original.projectId) as NativeMediaTaskRecord | undefined;
     if (!row) return fail();
     const current = validateNativeMediaTaskRecord(row);
-    if (!current.apimartImageBatch || current.operationId !== original.operationId || current.status === 'delivered' && !allowDeliveredReceipt || current.revision >= Number.MAX_SAFE_INTEGER) return fail();
+    if (!current.apimartImageBatch || current.operationId !== original.operationId || current.ownerProjectId !== original.ownerProjectId
+      || current.status === 'delivered' && !allowDeliveredReceipt || current.revision >= Number.MAX_SAFE_INTEGER) return fail();
     if (begin) {
       if (current.lease !== original.lease || current.revision !== original.revision || current.status !== 'prepared') return fail();
-      await assertNoPendingNativeSharedSync(tx, current.ownerProjectId);
-      const [project, canvas] = await Promise.all([req(tx.objectStore(ROOTS).get(current.ownerProjectId)) as Promise<ProjectRecord | undefined>,
-        req(tx.objectStore(CANVASES).get(current.canvasId)) as Promise<CanvasDocument | undefined>]);
+      await tx.assertWritable(current.ownerProjectId);
+      const [project, canvas] = await Promise.all([tx.get(ROOTS, current.ownerProjectId) as Promise<ProjectRecord | undefined>,
+        tx.get(CANVASES, current.canvasId) as Promise<CanvasDocument | undefined>]);
       if (!project || !canvas || project.epoch !== current.projectEpoch || canvas.epoch !== current.canvasEpoch
         || canvas.projectId !== current.ownerProjectId || canvas.episodeId !== current.episodeId) return fail();
       const prepared = options.preparation;
@@ -43,10 +43,10 @@ async function change(record: NativeMediaTaskRecord, mutate: (current: NativeMed
     current.remoteTaskId = current.apimartImageBatch.tasks[0]?.taskId;
     current.status = wasDelivered ? 'delivered' : wasReviewed ? 'reviewed' : parentStatus(current.apimartImageBatch);
     current.revision++; current.updatedAt = Date.now(); validateNativeMediaTaskRecord(current);
-    const revision = await req(tx.objectStore(REVISIONS).get(current.ownerProjectId)) as { projectId: string; changeRevision: number } | undefined;
+    const revision = await tx.get(REVISIONS, current.ownerProjectId) as { projectId: string; changeRevision: number } | undefined;
     if (revision && (!Number.isSafeInteger(revision.changeRevision) || revision.changeRevision >= Number.MAX_SAFE_INTEGER) || begin && !revision) return fail();
-    await req(store.put(current));
-    if (revision) await req(tx.objectStore(REVISIONS).put({ ...revision, changeRevision: revision.changeRevision + 1 }));
+    await tx.put(EXCHANGE, current);
+    if (revision) await tx.put(REVISIONS, { ...revision, changeRevision: revision.changeRevision + 1 });
     return current;
   }, [ROOTS, CANVASES, REVISIONS, TRANSFER, EXCHANGE], true); } finally { db.close(); }
 }
