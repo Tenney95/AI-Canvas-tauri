@@ -109,6 +109,40 @@ beforeEach(() => {
 });
 
 describe('canvas clipboard', () => {
+  it.each(['loaded', 'error'])('AC-5 / AC-6 粘贴图片只测量一次，仅保留有效像素尺寸 %s', async (mode) => {
+    const owner = vi.spyOn(core, 'getNativeProjectOwner').mockReturnValue('owner');
+    const width = Number(process.env.RESOLUTION_NONCE ?? 2048);
+    const load = vi.fn();
+    vi.stubGlobal('Image', class {
+      naturalWidth = width;
+      naturalHeight = width;
+      onload?: () => void;
+      onerror?: () => void;
+      set src(url: string) {
+        load(url);
+        if (mode === 'error') this.onerror?.();
+        else this.onload?.();
+      }
+    });
+    vi.stubGlobal('navigator', { clipboard: { read: async () => [{
+      types: ['text/uri-list'], getType: async () => new Blob(['file:///external/photo.png']),
+    }] } });
+    try {
+      useAppStore.setState({ currentProjectId: 'a', projectWorkspaceView: 'canvas', nodes: [] });
+      await useAppStore.getState().pasteExternalContent({ x: 0, y: 0 });
+      const data = useAppStore.getState().nodes[0].data;
+      expect(load).toHaveBeenCalledExactlyOnceWith(data.imageUrl);
+      if (mode === 'loaded') {
+        expect(data).toMatchObject({ imageWidth: width, imageHeight: width, nodeWidth: 280, nodeHeight: 280 });
+        if (process.env.RESOLUTION_NONCE) console.info('AC-5', data.imageWidth, data.imageHeight);
+      } else {
+        expect(data).toMatchObject({ nodeWidth: 280, nodeHeight: 158 });
+        expect(data).not.toHaveProperty('imageWidth');
+        expect(data).not.toHaveProperty('imageHeight');
+      }
+    } finally { owner.mockRestore(); vi.unstubAllGlobals(); }
+  });
+
   it.each(['ai-image', 'ai-video', 'ai-audio', 'ai-text', 'ai-markdown'] as const)(
     '原生作品跨画布粘贴 %s 复用原件与归属，不跨画布接回未复制的旧边', async (type) => {
       const owner = vi.spyOn(core, 'getNativeProjectOwner').mockReturnValue('owner');

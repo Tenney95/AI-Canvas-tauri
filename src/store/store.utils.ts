@@ -90,22 +90,30 @@ export function resolveProjectCardTargetId(projects: CanvasProject[], projectId:
   return episodes[0].id;
 }
 
-export function computeImageNodeDimensions(dataUrl: string): Promise<{ nodeWidth: number; nodeHeight: number }> {
+export function computeImageNodeDimensions(dataUrl: string): Promise<{
+  nodeWidth: number;
+  nodeHeight: number;
+  imageWidth?: number;
+  imageHeight?: number;
+}> {
   return new Promise((resolve) => {
     const img = new Image();
+    const fallback = () => resolve({ nodeWidth: 280, nodeHeight: 158 });
     img.onload = () => {
-      const naturalRatio = img.naturalWidth / img.naturalHeight;
+      const { naturalWidth: imageWidth, naturalHeight: imageHeight } = img;
+      if (!(imageWidth > 0 && imageHeight > 0)) return fallback();
+      const naturalRatio = imageWidth / imageHeight;
       const maxWidth = 280;
       const minWidth = 160;
-      let nodeWidth = img.naturalWidth;
+      let nodeWidth = imageWidth;
       if (nodeWidth > maxWidth) nodeWidth = maxWidth;
       if (nodeWidth < minWidth) nodeWidth = minWidth;
       const contentWidth = nodeWidth - 4;
       const previewHeight = Math.round(contentWidth / naturalRatio);
       const nodeHeight = Math.max(120, previewHeight + 4);
-      resolve({ nodeWidth, nodeHeight });
+      resolve({ nodeWidth, nodeHeight, imageWidth, imageHeight });
     };
-    img.onerror = () => resolve({ nodeWidth: 280, nodeHeight: 158 });
+    img.onerror = fallback;
     img.src = dataUrl;
   });
 }

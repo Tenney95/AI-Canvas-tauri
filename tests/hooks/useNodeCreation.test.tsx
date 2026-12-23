@@ -3,6 +3,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppState } from '../../src/store/useAppStore';
+import { computeImageNodeDimensions } from '../../src/store/store.utils';
 type DropEvent = { payload: { type: 'enter' | 'leave' | 'drop'; paths: string[]; position: { x: number; y: number } } };
 const driver = vi.hoisted(() => ({
   state: {} as AppState, effects: [] as Array<() => void | (() => void)>,
@@ -19,7 +20,7 @@ vi.mock('react', async () => ({ ...await vi.importActual<typeof import('react')>
 vi.mock('@xyflow/react', () => ({ useReactFlow: () => ({ screenToFlowPosition: (position: unknown) => position }) }));
 vi.mock('../../src/store/useAppStore', () => ({
   useAppStore: Object.assign((selector: (state: AppState) => unknown) => selector(driver.state), { getState: () => driver.state }),
-  generateId: () => String(++driver.ids), computeImageNodeDimensions: async () => ({ nodeWidth: 280, nodeHeight: 158 }),
+  generateId: () => String(++driver.ids), computeImageNodeDimensions: vi.fn(async () => ({ nodeWidth: 280, nodeHeight: 158 })),
 }));
 vi.mock('../../src/services/fileService', () => ({ copyFileToProjectData: driver.copy, readBinaryFile: driver.read,
   moveToUndoTrash: driver.trash,
@@ -283,6 +284,22 @@ describe('成功导入后的最近使用记录', () => {
       expect(written).toHaveBeenCalledOnce();
       expect(driver.trash).not.toHaveBeenCalled();
     } finally { owner.mockRestore(); }
+  });
+
+  it('AC-5 原生拖入图片时保留原始宽高，节点按原比例缩小', async () => {
+    const store = await import('../../src/store/useAppStore');
+    vi.mocked(store.computeImageNodeDimensions).mockImplementationOnce(computeImageNodeDimensions);
+    vi.stubGlobal('Image', class {
+      naturalWidth = 1920;
+      naturalHeight = 1080;
+      onload?: () => void;
+      set src(_url: string) { this.onload?.(); }
+    });
+    drag('drop', '/external/photo.png');
+    await vi.waitFor(() => expect(driver.state.nodes[0].data.status).toBe('success'));
+    expect(driver.state.nodes[0].data).toMatchObject({
+      imageWidth: 1920, imageHeight: 1080, nodeWidth: 280, nodeHeight: 159,
+    });
   });
 
   it('进入后离开、未实际放下文件时不记录', () => {

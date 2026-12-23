@@ -12,6 +12,7 @@ import { acquireCanvasVideoPoster } from '../nodes/shared/video/canvasVideoPrevi
 import { CANVAS_MEDIA_TITLE_HEIGHT, drawCanvasNearMedia, drawCanvasNearMediaTitle, readCanvasNearMediaStyle, type CanvasMediaDetails } from './canvasNearMediaStyle';
 import { collectMediaDamage, intersectsMediaDamage, mediaBodyPixels, paintMediaDamage, type BitmapRect } from './canvasMediaRasterDamage';
 import type { FarNodeGpuCard, FarNodeWebGpu } from './canvasFarNodeWebGpu';
+import { drawMediaResolution, resolutionTextClass, type ResolutionStyle } from './mediaResolution';
 
 export interface CanvasFarNodeCard {
   id: string;
@@ -21,6 +22,7 @@ export interface CanvasFarNodeCard {
   height: number;
   source: string;
   image: boolean;
+  resolution?: string;
   detail?: CanvasMediaDetails;
 }
 
@@ -44,11 +46,12 @@ interface Preview {
   lastUsed: number;
 }
 
-interface CardStyle { background: string; stroke: string; radius: number }
+interface CardStyle { background: string; stroke: string; radius: number; resolution: ResolutionStyle }
 
 interface RasterCard {
   card: CanvasFarNodeCard;
   key: string;
+  textureKey?: string;
   image?: HTMLImageElement;
   pixels?: BitmapRect;
 }
@@ -84,7 +87,7 @@ function setCardStyle(ctx: CanvasRenderingContext2D, style: CardStyle) {
 
 function drawCard(
   ctx: CanvasRenderingContext2D,
-  card: Pick<CanvasFarNodeCard, 'x' | 'y' | 'width' | 'height'>,
+  card: Pick<CanvasFarNodeCard, 'x' | 'y' | 'width' | 'height' | 'resolution'>,
   style: CardStyle,
   image?: HTMLImageElement,
 ) {
@@ -108,6 +111,7 @@ function drawCard(
   ctx.roundRect(x, y, width, height, radius);
   ctx.clip();
   ctx.drawImage(image, x + (width - imageWidth) / 2, y + (height - imageHeight) / 2, imageWidth, imageHeight);
+  if (card.resolution) drawMediaResolution(ctx, card, style.resolution);
   ctx.restore();
 }
 
@@ -361,6 +365,11 @@ export default memo(function CanvasFarNodeBitmap({
             background: computed.backgroundColor,
             stroke: computed.getPropertyValue('--canvas-edge').trim(),
             radius: Math.max(0, Number.parseFloat(computed.borderTopLeftRadius) || 0),
+            resolution: {
+              font: `${computed.fontWeight} ${computed.fontSize} ${computed.fontFamily}`,
+              foreground: computed.color,
+              background: computed.getPropertyValue('--black-alpha-60').trim(),
+            },
           };
         }
         const cardStyle = style;
@@ -406,8 +415,11 @@ export default memo(function CanvasFarNodeBitmap({
             entry = requestPreview(key, card, now);
           }
           const image = entry.ready ? entry.image : undefined;
-          if (gpuCards) gpuCards.push({ ...card, textureKey: key, image });
-          else {
+          if (gpuCards) {
+            // 缩略图仍按来源共享，绘有不同分辨率的纹理需分别缓存。
+            item.textureKey ??= card.resolution ? `${card.resolution}:${key}` : key;
+            gpuCards.push({ ...card, textureKey: item.textureKey, image });
+          } else {
             if (!reusePixels || !item.pixels) {
               item.pixels = mediaBodyPixels(card, raster, scaleX, scaleY, pixelWidth, pixelHeight);
             }
@@ -452,9 +464,13 @@ export default memo(function CanvasFarNodeBitmap({
               if (card.detail && nearProbeRef.current) {
                 nearStyle ??= readCanvasNearMediaStyle(view, nearProbeRef.current);
                 const nearCard = { ...card, detail: card.detail };
-                if (repaintBody) drawCanvasNearMedia(ctx, nearCard, nearStyle, image);
-                // A neighbouring title can overlap the cleared body, particularly with custom fonts.
-                else if (card.detail.title) drawCanvasNearMediaTitle(ctx, nearCard, nearStyle);
+                if (repaintBody) {
+                  drawCanvasNearMedia(ctx, nearCard, nearStyle, image);
+                  if (image && card.resolution) drawMediaResolution(ctx, card, cardStyle.resolution);
+                } else if (card.detail.title) {
+                  // A neighbouring title can overlap the cleared body, particularly with custom fonts.
+                  drawCanvasNearMediaTitle(ctx, nearCard, nearStyle);
+                }
               } else if (repaintBody) drawCard(ctx, card, cardStyle, image);
             }
           });
@@ -575,7 +591,7 @@ export default memo(function CanvasFarNodeBitmap({
       data-canvas-far-backend="canvas2d" aria-hidden="true" />
     {import.meta.env.DEV && webGpuRequested && <canvas ref={gpuCanvasRef} className={BITMAP_CLASS}
       style={{ zIndex: CANVAS_NODE_Z_INDEX }} width={0} height={0} hidden aria-hidden="true" />}
-    <div ref={probeRef} className="canvas-node-lod-preview hidden" aria-hidden="true" />
+    <div ref={probeRef} className={`canvas-node-lod-preview hidden ${resolutionTextClass}`} aria-hidden="true" />
     {near && <div ref={nearProbeRef} className="hidden" aria-hidden="true">
       <NodeLabel kind="ai-image" nodeId="" label="M" displayId={0} onRename={() => {}} />
       <div className="node image-node"><div className="node-preview compact" /></div>

@@ -9,6 +9,7 @@ import {
   CanvasNodeLodContext, CanvasNodeLodInteractiveContext, CanvasNodeLodPreviewRevisionContext, useCanvasNodeLodProtection,
 } from '../../../hooks/useCanvasNodeLod';
 import { useReferencedImageRevisions } from '../../../hooks/useReferencedImageWatcher';
+import { mediaResolution, resolutionTextClass } from '../../canvas/mediaResolution';
 import CanvasNodeLodPreview from './CanvasNodeLodPreview';
 
 interface Props {
@@ -47,6 +48,7 @@ function LodBoundary({ node, data, video, children, projectId }: Props & { proje
   const root = useRef<HTMLDivElement>(null);
   const cancelCover = useRef<(() => void) | undefined>(undefined);
   const hasMedia = video ? !!data.videoUrl : !!(data.imageUrl || data.thumbnailUrl);
+  const resolution = mediaResolution(data, video);
   const width = data.nodeWidth;
   const height = data.nodeHeight;
   // 编辑叠层与缺失尺寸先保留原实现，不能用未经合成的原图或推测几何替换。
@@ -106,7 +108,7 @@ function LodBoundary({ node, data, video, children, projectId }: Props & { proje
     <CanvasNodeLodPreviewRevisionContext.Provider value={revisionFor(data.filePath)}>
     <div
       ref={root}
-      className="canvas-node-lod-boundary"
+      className="canvas-node-lod-boundary group/lod"
       data-canvas-node-detail={lite ? 'lite' : 'full'}
       onPointerDownCapture={() => { if (!lite) setKeepFull(true); }}
       onFocusCapture={() => { if (!lite) setKeepFull(true); }}
@@ -125,6 +127,10 @@ function LodBoundary({ node, data, video, children, projectId }: Props & { proje
         cover={!lite}
         onUnavailable={requireFull}
       />}
+      {resolution && <span className={`pointer-events-none absolute right-2 top-2 z-[7] select-none whitespace-nowrap
+        rounded-[5px] bg-[var(--black-alpha-60)] px-1.5 py-0.5 leading-[14px] group-has-[.node-exiting]/lod:hidden ${resolutionTextClass}`}>
+        {resolution}
+      </span>}
     </div>
     </CanvasNodeLodPreviewRevisionContext.Provider>
   );

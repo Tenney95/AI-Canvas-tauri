@@ -1,6 +1,7 @@
 /** 菜单导入正文、取消与异步回写边界的回归用例。 */
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { AppState } from '../../src/store/useAppStore';
+import { computeImageNodeDimensions } from '../../src/store/store.utils';
 
 const driver = vi.hoisted(() => ({ state: {} as AppState, upload: vi.fn(), read: vi.fn(), dimensions: vi.fn() }));
 vi.mock('../../src/store/useAppStore', () => ({ useAppStore: { getState: () => driver.state },
@@ -57,6 +58,27 @@ it.each(['project', 'revision', 'switch-back'])('选择返回前 %s 变化时丢
   await task;
   expect(driver.state.addNode).not.toHaveBeenCalled();
   expect(driver.dimensions).not.toHaveBeenCalled();
+});
+
+it.each(['portrait', 'error', 'empty'])('AC-5 / AC-6 文件导入仅为有效图片保留真实尺寸 %s', async (mode) => {
+  driver.upload.mockResolvedValue({ fileName: 'photo.png', dataUrl: 'asset://photo' });
+  driver.dimensions.mockImplementationOnce(computeImageNodeDimensions);
+  vi.stubGlobal('Image', class {
+    naturalWidth = mode === 'empty' ? 0 : 600;
+    naturalHeight = 900;
+    onload?: () => void;
+    onerror?: () => void;
+    set src(_url: string) { if (mode === 'error') this.onerror?.(); else this.onload?.(); }
+  });
+  await importSourceFileToCanvas({ x: 20, y: 30 });
+  const data = vi.mocked(driver.state.addNode).mock.calls[0][0].data;
+  if (mode === 'portrait') {
+    expect(data).toMatchObject({ nodeWidth: 280, nodeHeight: 418, imageWidth: 600, imageHeight: 900 });
+  } else {
+    expect(data).toMatchObject({ nodeWidth: 280, nodeHeight: 158 });
+    expect(data).not.toHaveProperty('imageWidth');
+    expect(data).not.toHaveProperty('imageHeight');
+  }
 });
 
 it('图片测量期间切换项目不创建节点', async () => {

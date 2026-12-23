@@ -14,6 +14,7 @@ import { needsNativeCanvasEdge } from '../../utils/canvasEdgeModels';
 import { CANVAS_NODE_Z_INDEX } from '../../utils/canvasElementLayering';
 import CanvasFarNodeBitmap, { type CanvasFarNodeCard } from './CanvasFarNodeBitmap';
 import { CANVAS_MEDIA_TITLE_HEIGHT } from './canvasNearMediaStyle';
+import { mediaResolution } from './mediaResolution';
 
 interface Props {
   nodeIds: string[];
@@ -164,6 +165,7 @@ function CanvasFarNodeContent({ nodeIds, renderNode, geometry, runtime }: Props 
         displayId: data.displayId,
       } : undefined;
       cards.push({ id, x, y, width, height, source, image: !!imageSource, detail,
+        resolution: mediaResolution(data, video),
         handles: [...(bounds.source ?? []), ...(bounds.target ?? [])] });
     }
     // A shared layer is below native nodes at equal z. Keep ambiguous overlaps native.

@@ -49,13 +49,15 @@ function mount(cards: CanvasFarNodeCard[], near = false) {
     constructor(value: string) { [this.a,this.b,this.c,this.d,this.e,this.f] = value.slice(7,-1).split(',').map(Number); }
   });
   const ctx = {
+    measureText: (text: string) => ({ width: text.length * 6 }), fillText: vi.fn(),
     clearRect: vi.fn(), rect: vi.fn(), drawImage: vi.fn(), roundRect: vi.fn(), save: vi.fn(), restore: vi.fn(),
     setTransform: vi.fn(), beginPath: vi.fn(), fill: vi.fn(), stroke: vi.fn(), clip: vi.fn(),
   };
   const view = {
     devicePixelRatio: 1,
     matchMedia: () => ({ addEventListener: vi.fn(), removeEventListener: vi.fn() }),
-    getComputedStyle: () => ({ backgroundColor: 'white', getPropertyValue: () => 'black', borderTopLeftRadius: '4px' }),
+    getComputedStyle: () => ({ backgroundColor: 'white', getPropertyValue: () => 'black', borderTopLeftRadius: '4px',
+      color: 'white', fontWeight: '600', fontSize: '10px', fontFamily: 'monospace' }),
     addEventListener: vi.fn(), removeEventListener: vi.fn(), clearTimeout: vi.fn(),
   };
   const pending = new Map<string, { done(): void; fail(): void }>();
@@ -95,6 +97,18 @@ afterEach(() => {
 });
 
 describe('media bitmap preview redraw', () => {
+  it.each([false, true])('AC-4 paints the resolution over the preview, including detail mode %s', async (near) => {
+    const label = `${process.env.RESOLUTION_NONCE ?? 1920} × 1080`;
+    const item = { ...card('video', 'poster', 10, 280), resolution: label,
+      detail: near ? { video: true, title: 'Video' } : undefined };
+    const f = mount([item, card('other', 'poster', 360)], near);
+    await f.settle('poster/256');
+    const textWidth = label.length * 6;
+    expect(f.ctx.fillText).toHaveBeenCalledExactlyOnceWith(label, 290 - 8 - 6 - textWidth / 2, 37, textWidth);
+    expect(f.onUnavailable).not.toHaveBeenCalled();
+    if (process.env.RESOLUTION_NONCE) console.info('AC-4', f.ctx.fillText.mock.calls[0][0]);
+  });
+
   it('repaints every instance and overlapping card once in their original order', async () => {
     const f = mount([card('below', 'other', 40), card('a', 'shared', 10), card('b', 'shared', 500), card('away', 'none', 950)]);
     await f.settle('other/256');
