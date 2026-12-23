@@ -421,25 +421,21 @@ export function assertVideoModelCapability(capability: VideoModelCapability | un
       if (!modeCapability || typeof modeCapability !== 'object' || Array.isArray(modeCapability)) {
         fail('INVALID_CAPABILITY', `模型能力 ${field}.${mode} 必须是对象`, `${field}.${mode}`);
       }
-      if (modeCapability.ratios) {
-        if (modeCapability.ratios.length === 0 || modeCapability.ratios.some((ratio) => (
-          typeof ratio !== 'string' || ratio.trim().length === 0
-        ))) {
-          fail(
-            'INVALID_CAPABILITY',
-            `模型能力 ${field}.${mode}.ratios 必须是非空字符串数组`,
-            `${field}.${mode}.ratios`,
-          );
+      const path = `${field}.${mode}`;
+      const assertSubset = (key: 'resolutions' | 'ratios', options: string[], optionPath = `${path}.${key}`) => {
+        if (!Array.isArray(options) || !options.length || options.some((value) => typeof value !== 'string' || !value.trim())) {
+          fail('INVALID_CAPABILITY', `模型能力 ${optionPath} 必须是非空字符串数组`, optionPath);
         }
-        if (capability.ratios?.length
-          && modeCapability.ratios.some((ratio) => !capability.ratios!.includes(ratio))) {
-          fail(
-            'INVALID_CAPABILITY',
-            `模型能力 ${field}.${mode}.ratios 必须是模型级 ratios 的子集`,
-            `${field}.${mode}.ratios`,
-          );
+        const global = capability[key];
+        if (global?.length && options.some((value) => !global.includes(value))) {
+          fail('INVALID_CAPABILITY', `模型能力 ${optionPath} 必须是模型级 ${key} 的子集`, optionPath);
         }
+      };
+      if (modeCapability.resolutions !== undefined) {
+        assertSubset('resolutions', modeCapability.resolutions);
+        assertCapabilityDefault(`${path}.defaultResolution`, capability.defaultResolution, modeCapability.resolutions);
       }
+      if (modeCapability.ratios !== undefined) assertSubset('ratios', modeCapability.ratios);
       if (modeCapability.defaultRatio !== undefined && !modeCapability.defaultRatio.trim()) {
         fail(
           'INVALID_CAPABILITY',
@@ -454,6 +450,22 @@ export function assertVideoModelCapability(capability: VideoModelCapability | un
         effectiveDefaultRatio,
         effectiveRatios,
       );
+      const byResolution = modeCapability.ratiosByResolution;
+      if (byResolution !== undefined) {
+        const mapPath = `${path}.ratiosByResolution`;
+        if (!byResolution || typeof byResolution !== 'object' || Array.isArray(byResolution) || !Object.keys(byResolution).length) {
+          fail('INVALID_CAPABILITY', `模型能力 ${mapPath} 必须是非空对象`, mapPath);
+        }
+        const resolutions = modeCapability.resolutions ?? capability.resolutions;
+        for (const [resolution, ratios] of Object.entries(byResolution)) {
+          const ratioPath = `${mapPath}.${resolution}`;
+          if (!resolutions?.includes(resolution)) {
+            fail('INVALID_CAPABILITY', `模型能力 ${ratioPath} 不是当前模式允许的分辨率`, ratioPath);
+          }
+          assertSubset('ratios', ratios, ratioPath);
+          assertCapabilityDefault(`${ratioPath}.defaultRatio`, effectiveDefaultRatio, ratios);
+        }
+      }
       if (modeCapability.requiresRatio !== undefined && typeof modeCapability.requiresRatio !== 'boolean') {
         fail(
           'INVALID_CAPABILITY',
@@ -942,6 +954,33 @@ function resolveAudioPolicy(
   return { value: 'model-default', source: 'unspecified' };
 }
 
+/** 面板与提交按相同的输入形态、操作及当前档位选取参数。显式值不在此处纠正。 */
+export function resolveVideoParameterOptions(
+  capability: VideoModelCapability | undefined,
+  inputMode: VideoGenerationInputMode,
+  operation: VideoGenerationOperation,
+  resolution?: string,
+) {
+  const input = capability?.inputModeCapabilities?.[inputMode];
+  const action = capability?.operationCapabilities?.[operation];
+  const resolutionPreset = resolveOptionalString(resolution, capability?.defaultResolution);
+  const ratioFromFirstFrame = inputMode === 'keyframe' && (input?.ratioFromFirstFrame ?? action?.ratioFromFirstFrame);
+  const ratiosFor = (override: VideoParameterCapabilityOverride | undefined) => {
+    const table = override?.ratiosByResolution;
+    const tier = resolutionPreset.value;
+    return tier && table && Object.hasOwn(table, tier) ? table[tier] : override?.ratios;
+  };
+  return {
+    resolutionPreset,
+    resolutions: input?.resolutions ?? action?.resolutions ?? capability?.resolutions,
+    ratios: ratioFromFirstFrame ? undefined : ratiosFor(input) ?? ratiosFor(action) ?? capability?.ratios,
+    defaultRatio: ratioFromFirstFrame ? undefined : input?.defaultRatio ?? action?.defaultRatio ?? capability?.defaultRatio,
+    ratioFromFirstFrame,
+    requiresRatio: input?.requiresRatio,
+    automaticDurationOnly: input?.automaticDurationOnly === true || action?.automaticDurationOnly === true,
+  };
+}
+
 /**
  * Resolve a provider-independent video intent and enforce the selected model's
  * declared capability before any paid request is submitted.
@@ -985,27 +1024,17 @@ export function resolveCanonicalVideoRequest(
     }
   }
 
-  const inputModeCapability = capability?.inputModeCapabilities?.[inputMode];
-  const operationCapability = capability?.operationCapabilities?.[operation];
-  const ratioFromFirstFrame = inputMode === 'keyframe'
-    && (inputModeCapability?.ratioFromFirstFrame ?? operationCapability?.ratioFromFirstFrame);
-  const aspectRatio = resolveOptionalString(
-    ratioFromFirstFrame ? undefined : params.seedanceRatio,
-    ratioFromFirstFrame ? undefined : inputModeCapability?.defaultRatio
-      ?? operationCapability?.defaultRatio ?? capability?.defaultRatio,
-  );
-  const resolutionPreset = resolveOptionalString(
-    params.seedanceResolution,
-    capability?.defaultResolution,
-  );
+  const parameters = resolveVideoParameterOptions(capability, inputMode, operation, params.seedanceResolution);
+  const { resolutionPreset, ratioFromFirstFrame } = parameters;
+  const aspectRatio = resolveOptionalString(ratioFromFirstFrame ? undefined : params.seedanceRatio, parameters.defaultRatio);
   assertAllowedString(
     aspectRatio.value,
-    inputModeCapability?.ratios ?? operationCapability?.ratios ?? capability?.ratios,
+    parameters.ratios,
     'UNSUPPORTED_ASPECT_RATIO',
     'aspectRatio',
     '宽高比',
   );
-  if (!ratioFromFirstFrame && inputModeCapability?.requiresRatio && aspectRatio.value === null) {
+  if (!ratioFromFirstFrame && parameters.requiresRatio && aspectRatio.value === null) {
     fail(
       'INVALID_PARAMETER',
       `当前 ${inputMode} 输入模式必须指定宽高比`,
@@ -1015,7 +1044,7 @@ export function resolveCanonicalVideoRequest(
   }
   assertAllowedString(
     resolutionPreset.value,
-    capability?.resolutions,
+    parameters.resolutions,
     'UNSUPPORTED_RESOLUTION',
     'resolutionPreset',
     '分辨率档位',
@@ -1029,8 +1058,7 @@ export function resolveCanonicalVideoRequest(
     frameCount.value,
     frameRate,
     capability,
-    inputModeCapability?.automaticDurationOnly === true
-      || operationCapability?.automaticDurationOnly === true,
+    parameters.automaticDurationOnly,
   );
   if (frameCount.source === 'request' && duration.source === 'request') {
     const expectedFrameCount = Math.round(duration.value * frameRate.value) + 1;

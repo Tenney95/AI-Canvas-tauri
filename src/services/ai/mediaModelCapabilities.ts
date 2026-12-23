@@ -20,6 +20,7 @@ import { getRelayonImageOutputsPerJob, resolveRelayonImageModelContract } from '
 import { getLibapiAudioCapability, usesLibapiModelProtocol } from './providers/libapiModelManifest';
 import { getMinimaxAudioCapability, resolveMinimaxExecutionProfile, usesMinimaxModelProtocol } from './providers/minimaxModelManifest';
 import { getNextRouterAudioCapability, usesNextRouterAudioProtocol } from './providers/nextRouterAudio';
+import { resolveNextRouterImageContract } from './providers/nextRouterImage';
 import { resolveConfiguredImageBackground, resolveConfiguredImageQuality } from './modelCapabilityValidation';
 import { getImageSizePresets, resolveImageDimensions } from './modelSizeProfiles';
 import { getImageCapabilityTemplate } from './modelCapabilityTemplates';
@@ -58,6 +59,8 @@ export type ImageResolutionStyle = 'K' | 'MP' | 'none';
 const COMMON_RATIOS = ['1:1', '4:3', '3:4', '16:9', '9:16', '3:2', '2:3'] as const;
 
 export interface ImageCapability extends ImageModelCapability {
+  /** 仅运行期：只在该档允许自动画幅，其他档必须发送具体像素。 */
+  autoRatioResolution?: string;
   /** 仅运行期：由实际协议的固定背景字面量派生，不从模型声明读取。 */
   backgroundIsFixed?: boolean;
   /** 模型 ID（文档中的实际 model 值）。 */
@@ -553,6 +556,14 @@ export function resolveImageParameterCapability(
   if (definition?.id === 'grsai') {
     return getImageCapability(modelId.startsWith('grsai/') ? modelId : `grsai/${modelId}`);
   }
+  if (definition?.id === 'next-router') {
+    const saved = profile ?? selection?.executionProfile;
+    const contract = resolveNextRouterImageContract(modelId, saved, declared);
+    const effective = imageCapabilityForProtocol({ modelId, resolutionStyle: 'none',
+      ...(contract?.imageCapability ?? declared), autoRatioResolution: contract?.autoRatioResolution,
+    }, contract?.executionProfile ?? saved);
+    return { ...effective, resolutions: effective.resolutions ?? [], ratios: effective.ratios ?? [] };
+  }
   if (definition?.id === 'toapis') {
     const contract = resolveToapisImageModelContract(modelId, profile, declared);
     if (contract.imageCapability) {
@@ -623,6 +634,11 @@ export function resolveImageParameterCapability(
   if (!fallback && !catalog && !declared) return undefined;
   return { ...capability,
     ...(generalModel ? { resolutions: capability.resolutions ?? [], ratios: capability.ratios ?? [] } : {}) };
+}
+
+/** 画布和非交互生成共用，避免高分辨率被 size=auto 覆盖。 */
+export function imageSizeRequiresFixedRatio(autoRatioResolution: string, imageSize?: string) {
+  return !!imageSize && imageSize.toLowerCase() !== autoRatioResolution.toLowerCase();
 }
 
 /** 生成沿用参数面板的有效合同，移除仅供隐藏控件的空数组，不把它们当成持久化声明。 */

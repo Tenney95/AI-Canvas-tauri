@@ -13,6 +13,7 @@ import * as tasks from '../../src/services/indexedDb/nativeMediaTaskRepository';
 import * as collection from '../../src/services/indexedDb/nativeMediaCollectionRepository';
 import { NEXT_ROUTER_AUDIO_MODELS } from '../../src/services/ai/providers/nextRouterAudio';
 import { NEXT_ROUTER_VIDEO_MODELS, usesNextRouterVideoProtocol } from '../../src/services/ai/providers/nextRouterVideoManifest';
+import { resolveConfiguredVideoCapability } from '../../src/services/ai/videoModelCapabilityResolver';
 import { useAppStore } from '../../src/store/useAppStore';
 import type { AIVideoGenParams, MediaReference } from '../../src/types/aiTypes';
 import { jsonResponse, setupTransportFixture } from './modelRequestTransport/transportFixture';
@@ -220,6 +221,120 @@ describe('Next Router API 视频', () => {
       .mockResolvedValueOnce(jsonResponse({ status: 'failed', error: { message: 'fixture failed' } }));
     await expect(generateVideo(select(seedance[0]))).rejects.toThrow(/fixture failed/);
     expect(http.mock.calls.map(([, request]) => request.method)).toEqual(['POST', 'GET']);
+  });
+});
+
+describe('Next Router 视频原厂画幅和分辨率', () => {
+  const ratios = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'];
+  const adaptive = [...ratios, 'adaptive'];
+  const h3 = 'MiniMax-H3';
+  const find = (id: string) => NEXT_ROUTER_VIDEO_MODELS.find((item) => item.id === id)!;
+
+  it.each([
+    ...seedance.map((id) => ({ id, resolutions: ['480p', '720p', '1080p', '4k'], allowed: adaptive })),
+    { id: flow, resolutions: ['360p', '720p', '1080p', '4k'], allowed: ['16:9', '9:16'] },
+    { id: grok, resolutions: ['480p', '720p', '1080p'], allowed: [...ratios, '3:2', '2:3', '5:2'] },
+    { id: happy, resolutions: ['480P', '720P', '1080P', '4K'], allowed: [...adaptive, 'UHD', 'DCI'] },
+    { id: h3, resolutions: ['768P', '2K'], allowed: adaptive },
+    { id: kling, resolutions: ['480p', '1080p'], allowed: adaptive },
+    { id: muse, resolutions: ['720p'], allowed: ratios },
+    { id: 'magi-2', resolutions: ['1080p'], allowed: adaptive },
+  ])('$id 仅暴露原厂支持的档位', ({ id, resolutions, allowed }) => {
+    const caps = find(id).videoCapability!;
+    expect(caps.resolutions?.toSorted()).toEqual(resolutions.toSorted());
+    expect(caps.ratios?.toSorted()).toEqual(allowed.toSorted());
+  });
+
+  it.each(seedance)('%s 4K 发送小写 4k，首帧按版本处理画幅', async (id) => {
+    const text = await submit(id, [], { seedanceResolution: '4K', seedanceRatio: '21:9' });
+    expect(text.body).toMatchObject({ resolution: '4k', ratio: '21:9' });
+    const frame = await submit(id, [first], { seedanceResolution: '1080p', seedanceRatio: '4:3' });
+    expect(frame.body.resolution).toBe('1080p');
+    if (id === seedance[0]) expect(frame.body).not.toHaveProperty('ratio');
+    else expect(frame.body.ratio).toBe('4:3');
+  });
+
+  it.each([
+    ['360p', '640x360'], ['720p', '1280x720'], ['1080p', '1920x1080'], ['4k', '3840x2160'],
+  ])('Flow %s 的横竖屏发送实际像素', async (resolution, size) => {
+    const wide = await submit(flow, [], { seedanceResolution: resolution, seedanceRatio: '16:9' });
+    expect(wide.body.size).toBe(size);
+    const portrait = await submit(flow, [first], { seedanceResolution: resolution, seedanceRatio: '9:16' });
+    expect(portrait.body.size).toBe(size.split('x').reverse().join('x'));
+  });
+
+  it('Grok 1080p 可文生和首帧，普通参考最高 720p，首帧跟随原图', async () => {
+    const text = await submit(grok, [], { seedanceResolution: '1080p', seedanceRatio: '5:2' });
+    expect(text.body).toMatchObject({ resolution: '1080p', aspect_ratio: '5:2' });
+    const frame = await submit(grok, [first], { seedanceResolution: '1080p', seedanceRatio: '1:1' });
+    expect(frame.body.resolution).toBe('1080p');
+    expect(frame.body).not.toHaveProperty('aspect_ratio');
+    const refs = await submit(grok, [image], { seedanceResolution: '720p', seedanceRatio: '21:9' });
+    expect(refs.body).toMatchObject({ resolution: '720p', aspect_ratio: '21:9' });
+    http.mockClear();
+    await expect(generateVideo({ ...select(grok), referenceMedia: [image], seedanceResolution: '1080p' })).rejects.toThrow(/分辨率/);
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('HappyWan 仅 4K 文生与参考开放 UHD/DCI，低档和首尾帧拒绝特殊画幅', async () => {
+    for (const referenceMedia of [[], [image]]) {
+      const auto = await submit(happy, referenceMedia, { seedanceRatio: 'adaptive' });
+      expect(auto.body.parameters.ratio).toBe('adaptive');
+      for (const ratio of ['UHD', 'DCI']) {
+        const clip = await submit(happy, referenceMedia, { seedanceResolution: '4k', seedanceRatio: ratio });
+        expect(clip.body.parameters).toMatchObject({ resolution: '4K', ratio });
+      }
+    }
+    const frame = await submit(happy, [first], { seedanceResolution: '4K', seedanceRatio: '9:16' });
+    expect(frame.body.parameters).toMatchObject({ resolution: '4K', ratio: '9:16' });
+    http.mockClear();
+    await expect(generateVideo({ ...select(happy), seedanceResolution: '1080P', seedanceRatio: 'UHD' })).rejects.toThrow(/宽高比/);
+    await expect(generateVideo({ ...select(happy), referenceMedia: [first], seedanceResolution: '4K', seedanceRatio: 'DCI' })).rejects.toThrow(/宽高比/);
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('普通 MiniMax H3 2K 首尾帧强制自适应，文生须固定比例', async () => {
+    const frames = await submit(h3, [first, last], { seedanceResolution: '2k', seedanceRatio: '1:1' });
+    expect(frames.body).toMatchObject({ resolution: '2K', ratio: 'adaptive' });
+    const endOnly = await submit(h3, [last], { seedanceResolution: '2K' });
+    expect(endOnly.body.ratio).toBe('adaptive');
+    expect(endOnly.body.content.slice(1)).toEqual([{ type: 'image_url', role: 'last_frame', image_url: { url: last.url } }]);
+    const refs = await submit(h3, [image], { seedanceResolution: '2K', seedanceRatio: '3:4' });
+    expect(refs.body).toMatchObject({ resolution: '2K', ratio: '3:4' });
+    http.mockClear();
+    await expect(generateVideo({ ...select(h3), referenceMedia: [last], prompt: '', seedanceResolution: '2K' }))
+      .rejects.toThrow(/需要提示词/);
+    await expect(generateVideo({ ...select(h3), seedanceRatio: 'adaptive' })).rejects.toThrow(/宽高比/);
+    await expect(generateVideo({ ...select(h3), seedanceResolution: '480P' })).rejects.toThrow(/分辨率/);
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('Kling 图生不发比例，Muse 和 MAGI 固定档位不额外注入请求字段', async () => {
+    const clip = await submit(kling, [first], { seedanceResolution: '1080p', seedanceRatio: '21:9' });
+    expect(clip.body.settings.resolution).toBe('1080p');
+    expect(clip.body.settings).not.toHaveProperty('aspect_ratio');
+    const meta = await submit(muse, [], { seedanceResolution: '720p', seedanceRatio: '21:9' });
+    expect(meta.body.aspect_ratio).toBe('21:9');
+    expect(meta.body).not.toHaveProperty('resolution');
+    const magi = await submit('magi-2', [], { seedanceResolution: '1080p', seedanceRatio: 'adaptive' });
+    expect(magi.body.aspectRatio).toBe('adaptive');
+    expect(magi.body).not.toHaveProperty('resolution');
+  });
+
+  it('原内置合同只升级完整旧尺寸快照，保留部分声明、自定义参数与用户协议', () => {
+    const entry = find(seedance[0]);
+    const profile = entry.executionProfile!;
+    const old = { ...structuredClone(entry.videoCapability!), resolutions: ['480p', '720p'] };
+    const resolved = resolveConfiguredVideoCapability('next-router', entry.id, profile, old);
+    expect(resolved?.resolutions).toContain('4k');
+    expect(old.resolutions).toEqual(['480p', '720p']);
+    for (const custom of [{ ...old, maxDuration: 12 }, { resolutions: ['480p'] }, { ...entry.videoCapability, defaultResolution: '480p' }]) {
+      expect(resolveConfiguredVideoCapability('next-router', entry.id, profile, custom)).toEqual(custom);
+    }
+    const edited = structuredClone(profile);
+    edited.protocol!.submit.path = '/custom';
+    expect(resolveConfiguredVideoCapability('next-router', entry.id, edited, old)).toEqual(old);
+    expect(resolveConfiguredVideoCapability('custom-openai', entry.id, profile, old)).toEqual(old);
   });
 });
 

@@ -53,7 +53,7 @@ import { enabledRelayLayer, relayLayerMode, relayLayerModel } from './imageLayer
 import { prepareBeatApiReferences } from './providers/sandAssetUpload';
 import { assertBeatapiBuiltInBaseUrl, assertBeatapiImageReferences } from './providers/beatapiModelManifest';
 import { assertImagineArtImageUrls } from './providers/imagineartModelManifest';
-import { nextRouterImageProfile } from './providers/nextRouterImage';
+import { nextRouterImageProfile, nextRouterImageSizeVariables, resolveNextRouterImageContract } from './providers/nextRouterImage';
 import { assertToapisImageInput, resolveToapisImageModelContract, toapisImageReferences } from './providers/toapisModelManifest';
 import { assertLibapiImageInput, libapiImageExecutionProfile, libapiImageVariables, usesLibapiModelProtocol } from './providers/libapiModelManifest';
 import { RELAYON_IMAGE_REFERENCE_LIMIT, relayonImageVariables, resolveRelayonImageExecutionProfile, resolveRelayonImageModelContract, usesRelayonImageFileUpload, usesRelayonModelProtocol } from './providers/relayonModelManifest';
@@ -63,7 +63,7 @@ import {
   assertMetasoBaseUrl, METASO_H3_IMAGE, METASO_IMAGE_PROMPT_LIMIT, METASO_IMAGE_REFERENCE_LIMIT,
   METASO_IMAGE_REQUEST_BODY_LIMIT,
 } from './providers/metasoModelManifest';
-import { resolveImageOutputsPerJob, resolveImageExecutionCapability } from './mediaModelCapabilities';
+import { imageSizeRequiresFixedRatio, resolveImageOutputsPerJob, resolveImageExecutionCapability } from './mediaModelCapabilities';
 import { DREAMINA_IMAGE_RATIOS } from './dreaminaModels';
 import { compileVideoReferencePrompt } from './referencePrompt';
 import { isNativeVideoSubmissionGuard } from './nativeMedia/nativeVideoSubmission';
@@ -494,6 +494,10 @@ async function runImageBatch(
     ? resolveRelayonImageModelContract(modelName, generalModel?.executionProfile ?? selectedModel?.executionProfile,
       generalModel?.imageCapability ?? selectedModel?.imageCapability)
     : undefined;
+  const nextRouterContract = !params.workflowId && providerDefinition?.id === 'next-router'
+    ? resolveNextRouterImageContract(modelName, generalModel?.executionProfile ?? selectedModel?.executionProfile,
+      generalModel?.imageCapability ?? selectedModel?.imageCapability)
+    : undefined;
   const isCccImage = !params.workflowId && providerDefinition?.id === 'cccapi';
   const isKlingImage = !params.workflowId && providerDefinition?.id === 'kling';
   const cccExecutionProfile = isCccImage ? resolveCccGeminiImageExecutionProfile(
@@ -501,14 +505,14 @@ async function runImageBatch(
   ) : undefined;
   const effectiveProfile = relayModel?.executionProfile ?? (usesMetasoImage ? catalogModel?.executionProfile : undefined)
     ?? cccExecutionProfile ?? minimaxProfile ?? toapisContract?.executionProfile
-    ?? relayonContract?.executionProfile ?? characterRoute?.profile ?? generalModel?.executionProfile
+    ?? relayonContract?.executionProfile ?? nextRouterContract?.executionProfile ?? characterRoute?.profile ?? generalModel?.executionProfile
     ?? (isKlingImage ? selectedModel?.executionProfile ?? catalogModel?.executionProfile : undefined);
   if (isCccImage && /^(?:gemini-.*image|nano-banana)/i.test(modelName)
     && (!effectiveProfile || effectiveProfile.preset === 'openai-image' || effectiveProfile.preset === 'openai-gpt-image')) {
     throw new Error('此 CCC Gemini／香蕉图片型号尚未适配原生调用协议，请配置该模型的调用协议后再试');
   }
   // 直连节点仍绑定原连接；只为已配置协议构造本轮执行描述，不写入或迁移用户配置。
-  const declarativeModel: GeneralModelConfig | undefined = generalModel ?? (relayModel || isCccImage || isKlingImage && effectiveProfile
+  const declarativeModel: GeneralModelConfig | undefined = generalModel ?? (relayModel || nextRouterContract || isCccImage || isKlingImage && effectiveProfile
     || !params.workflowId && providerDefinition?.id === 'relayonapi' && effectiveProfile
     || (isMinimaxImage || usesMetasoImage) && effectiveProfile ? {
     id: modelName, modelId: modelName, name: selectedModel?.name ?? catalogModel?.name ?? modelName,
@@ -543,7 +547,7 @@ async function runImageBatch(
   const usesConfiguredCapabilities = !builtInContract || standardContract?.useConfiguredCapabilities === true;
   const declaredCapability = !params.workflowId && usesConfiguredCapabilities
     ? usesMetasoImage ? catalogModel?.imageCapability
-    : toapisContract?.imageCapability ?? relayonContract?.imageCapability ?? generalModel?.imageCapability
+    : toapisContract?.imageCapability ?? relayonContract?.imageCapability ?? nextRouterContract?.imageCapability ?? generalModel?.imageCapability
       ?? (isCccImage ? selectedModel?.imageCapability : undefined) : undefined;
   const configuredCapability = !params.workflowId && usesConfiguredCapabilities ? outputCapability ?? declaredCapability : undefined;
   if (usesConfiguredCapabilities && generalModel) {
@@ -552,9 +556,13 @@ async function runImageBatch(
       provider: connectionId, executionProfile: effectiveProfile,
       imageReferenceRequestMode: generalModel.imageReferenceRequestMode, imageCapability: declaredCapability });
   }
-  if (configuredCapability && (relay || generalModel || isMinimaxImage || isKlingImage || usesMetasoImage)) {
+  if (configuredCapability && (relay || generalModel || nextRouterContract || isMinimaxImage || isKlingImage || usesMetasoImage)) {
     ({ imageSize, aspectRatio } = resolveConfiguredImageParameters(configuredCapability,
       { imageSize: params.imageSize, aspectRatio: params.aspectRatio, imageQuality, imageBackground, count: inspectOnly ? configuredCapability.minBatchCount ?? 1 : requestedCount }));
+    if (aspectRatio === 'auto' && nextRouterContract?.autoRatioResolution
+      && imageSizeRequiresFixedRatio(nextRouterContract.autoRatioResolution, imageSize)) {
+      aspectRatio = '1:1';
+    }
   }
   const executionProfile = builtInContract ? undefined : effectiveProfile;
   const usesMinimaxImageProtocol = isMinimaxImage && usesMinimaxImageModelProtocol(modelName, executionProfile);
@@ -739,8 +747,7 @@ async function runImageBatch(
   assertImageOutputInput(parameterCapability, imageOutput, { aspectRatio, imageCount: allImageUrls.length,
     hasMask: Boolean(params.characterPaintMask) });
   if (configuredCapability) assertConfiguredImageReferences(configuredCapability, allImageUrls.length);
-  const isNextRouter = providerDefinition?.id === 'next-router';
-  const nextRouterProfile = isNextRouter ? nextRouterImageProfile(modelName, allImageUrls) : undefined;
+  const nextRouterProfile = nextRouterContract ? nextRouterImageProfile(modelName, allImageUrls) : undefined;
   const imagineArt = providerDefinition?.id === 'imagineart';
   if (imagineArt) assertImagineArtImageUrls(modelName, allImageUrls, 'source');
   const maxImageReferences = standardContract?.maxImageReferences;
@@ -910,20 +917,20 @@ async function runImageBatch(
       && imageReferenceRequestMode !== undefined
       && usesStandardImageRequest;
     if (!hasExplicitStandardRequestMode) {
+      const pixels = `${dimensions.width}x${dimensions.height}`;
       const variables = {
         model: gm.modelId,
         prompt,
-        imageSize,
+        ...(nextRouterContract ? nextRouterImageSizeVariables(modelName, imageSize, aspectRatio, pixels) : { imageSize, size: pixels }),
         imageQuality,
         imageBackground,
         ...imageOutput,
         aspectRatio,
-        size: isNextRouter && aspectRatio === 'auto' ? 'auto' : `${dimensions.width}x${dimensions.height}`,
         width: dimensions.width,
         height: dimensions.height,
         n: requestedCount,
         batchCount: requestedCount,
-        imageUrls: isNextRouter && !allImageUrls.length ? undefined
+        imageUrls: nextRouterContract && !allImageUrls.length ? undefined
           : usesMinimaxImageProtocol || usesMetasoImage ? allImageUrls.map((image_url) => ({ image_url }))
           : usesKlingProtocol ? allImageUrls.map(klingImageReferenceValue)
           : providerDefinition?.id === 'toapis' ? toapisImageReferences(modelName, allImageUrls) : allImageUrls,

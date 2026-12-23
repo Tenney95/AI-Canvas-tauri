@@ -8,7 +8,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { shallow } from 'zustand/shallow';
 import { modelProtocolUsesVariable } from '../../src/services/ai/modelProtocol';
 import { analyzeModelProtocolExamples } from '../../src/services/ai/modelProtocolImport';
-import { resolveVideoSubmissionControls } from '../../src/services/ai/videoRequestResolver';
+import { assertVideoModelCapability, resolveCanonicalVideoRequest, resolveVideoSubmissionControls } from '../../src/services/ai/videoRequestResolver';
+import { resolveVideoModelCapability } from '../../src/services/ai/videoModelCapabilityResolver';
 import VideoParamSelector, {
   resolveGeneralVideoControlSupport,
   resolveGeneralVideoModel,
@@ -20,8 +21,20 @@ import VideoParamSelector, {
   buildCharacterVideoReferences,
 } from '../../src/components/nodes/shared/VideoParamSelector';
 import type { AppState } from '../../src/store/useAppStore';
-import type { VideoModelCapability } from '../../src/types/aiTypes';
+import type { VideoModelCapability, VideoParameterCapabilityOverride } from '../../src/types/aiTypes';
 import type { DramaCharacter } from '../../src/types/dramaAssets';
+
+function modeCapability(): VideoModelCapability {
+  return {
+    resolutions: ['480p', '720p', '4K'], defaultResolution: '720p',
+    ratios: ['16:9', '9:16', 'UHD', 'DCI'], defaultRatio: '16:9',
+    inputModeCapabilities: {
+      text: { ratios: ['16:9', '9:16'], ratiosByResolution: { '4K': ['16:9', '9:16', 'UHD', 'DCI'] } },
+      reference: { resolutions: ['480p', '720p'], ratios: ['16:9', '9:16'] },
+      keyframe: { ratioFromFirstFrame: true },
+    },
+  };
+}
 
 describe('ComfyUI 时长显示与提交一致', () => {
   it.each([
@@ -125,6 +138,26 @@ describe('视频比例保留与时长主题交互', () => {
     configureModel({ ratios: ['1:1'], defaultRatio: '1:1' });
     tree = renderVideo(props);
     expect(tree.find((element) => element.props.className === 'img-pill-btn ui-schema-menu-trigger')?.props.title).toContain(ratio);
+    expect(onChangeSeedanceRatio).not.toHaveBeenCalled();
+  });
+
+  it('按输入形态和当前档位显示可选项，保留不兼容的显式值交由提交前校验', () => {
+    const model = configureModel(modeCapability());
+    const onChangeSeedanceResolution = vi.fn();
+    const onChangeSeedanceRatio = vi.fn();
+    const props = { ...model, seedanceResolution: '4K', seedanceRatio: 'DCI', onChangeSeedanceResolution, onChangeSeedanceRatio };
+    const options = (tree: ElementLike[]) => tree
+      .filter((item) => String(item.props.className).includes('ui-schema-option'))
+      .map((item) => textOf(item.props.children));
+    expect(options(renderVideo(props))).toEqual(expect.arrayContaining(['4K', 'UHD', 'DCI']));
+    expect(options(renderVideo({ ...props, seedanceResolution: '720p' }))).not.toContain('DCI');
+    const reference = { id: 'img', url: 'https://media.example/image.png', kind: 'frame' as const };
+    const tree = renderVideo({ ...props, videoReferences: [{ ...reference, role: 'reference' }] });
+    expect(options(tree)).toEqual(expect.arrayContaining(['480p', '720p']));
+    expect(options(tree)).not.toContain('4K');
+    expect(tree.find((item) => item.props.className === 'img-pill-btn ui-schema-menu-trigger')?.props.title).toContain('4K');
+    expect(options(renderVideo({ ...props, videoReferences: [{ ...reference, role: 'first_frame' }] }))).not.toContain('16:9');
+    expect(onChangeSeedanceResolution).not.toHaveBeenCalled();
     expect(onChangeSeedanceRatio).not.toHaveBeenCalled();
   });
 
@@ -266,6 +299,52 @@ describe('视频参考角色的项目与全局身份', () => {
 });
 
 describe('VideoParamSelector 自定义协议参数识别', () => {
+  it('提交与面板共用特殊档位比例和输入模式分辨率，禁止静默降级', () => {
+    const capability = modeCapability();
+    const params = { model: 'model-video', provider: 'general', prompt: 'demo', seedanceRatio: 'DCI' };
+    expect(resolveCanonicalVideoRequest({ ...params, seedanceResolution: '4K' }, { capability }).output)
+      .toMatchObject({ aspectRatio: 'DCI', resolutionPreset: '4K' });
+    expect(() => resolveCanonicalVideoRequest(params, { capability })).toThrow('宽高比');
+    expect(() => resolveCanonicalVideoRequest({ ...params, seedanceResolution: '4K', seedanceRatio: '16:9' }, {
+      capability, references: [{ kind: 'image', origin: 'connection', role: 'reference', url: 'https://media.example/image.png' }],
+    })).toThrow('分辨率档位');
+  });
+
+  it('操作级档位也按默认分辨率解析，安全投影隔离嵌套选项', () => {
+    const capability: VideoModelCapability = {
+      resolutions: ['720p', '4K'], defaultResolution: '4K', ratios: ['16:9', 'DCI'],
+      operationCapabilities: { 'text-to-video': {
+        resolutions: ['4K'], ratios: ['16:9'], ratiosByResolution: { '4K': ['16:9', 'DCI'] },
+      } },
+    };
+    const copy = resolveVideoModelCapability('general/video', {
+      theme: 'light', providers: {}, generalModels: [{ id: 'video', modelId: 'test', providerConfigId: 'relay',
+        name: '视频', category: 'video', videoCapability: capability }],
+    });
+    expect(resolveEffectiveVideoParameterCapability(copy, 'text', 'text-to-video')).toMatchObject({
+      resolutions: ['4K'], ratios: ['16:9', 'DCI'],
+    });
+    const override = copy?.operationCapabilities?.['text-to-video'];
+    override?.resolutions?.push('8K');
+    override?.ratiosByResolution?.['4K'].push('UHD');
+    expect(capability.operationCapabilities?.['text-to-video']).toMatchObject({
+      resolutions: ['4K'], ratiosByResolution: { '4K': ['16:9', 'DCI'] },
+    });
+  });
+
+  it.each<VideoParameterCapabilityOverride>([
+    { resolutions: [] },
+    { resolutions: ['8K'] },
+    { resolutions: ['480p'] },
+    { ratiosByResolution: { '8K': ['16:9'] } },
+    { ratiosByResolution: { '4K': [] } },
+    { ratiosByResolution: { '4K': ['16:9', 'invalid'] } },
+    { ratiosByResolution: { '4K': ['UHD'] } },
+  ])('拒绝模式子集、比例表或默认值冲突 %j', (override) => {
+    expect(() => assertVideoModelCapability({ ...modeCapability(), inputModeCapabilities: { text: override } }))
+      .toThrow('inputModeCapabilities.text');
+  });
+
   it('手动首帧与同图连线合并，其他连线图片仍保留参考语义', () => {
     const frames = [{ role: 'first_frame' as const, url: 'https://test/first.png' }];
     const connected = { image: 1, video: 0, audio: 0, imageUrls: ['https://test/first.png'] };

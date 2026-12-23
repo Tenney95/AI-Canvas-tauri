@@ -44,6 +44,7 @@ import { AIGCSI_BASE_URL, AIGCSI_MODEL_MANIFEST, matchAigcsiCatalog, normalizeAi
 import { MINIMAX_BASE_URL, MINIMAX_MODEL_MANIFEST } from './providers/minimaxModelManifest';
 import { METASO_BASE_URL, METASO_EXTERNAL_URL, METASO_MODEL_MANIFEST } from './providers/metasoModelManifest';
 import { NEXT_ROUTER_BASE_URL, NEXT_ROUTER_MODEL_MANIFEST } from './providers/nextRouterModelManifest';
+import { resolveNextRouterImageContract } from './providers/nextRouterImage';
 import { createH3QuickAdaptTemplate } from './h3ModelCapabilities';
 import { SAND_CONNECTIONS, sandModelManifest, sandSite } from './providers/sandVideoContract';
 import { MAGI_VIDEO_GATEWAYS, magiGatewayManifest, magiGatewayProtocol, magiVideoGateway } from './providers/magiVideoGateways';
@@ -1102,6 +1103,10 @@ export function resolveProviderImageModelForValidation(
   }
   if (model.category !== 'image') return model;
   if (model.imageCapability) assertImageModelCapability(model.imageCapability);
+  if (definition?.id === 'next-router') {
+    const contract = resolveNextRouterImageContract(model.id, profile, model.imageCapability);
+    return contract ? { ...model, executionProfile: contract.executionProfile, imageCapability: contract.imageCapability } : model;
+  }
   if (definition?.id === 'cccapi' && definition.models?.some((item) => item.id === model.id
     && item.category === 'image' && item.imageReferenceRequestMode === 'edits-multipart')) {
     return { ...model, executionProfile: undefined };

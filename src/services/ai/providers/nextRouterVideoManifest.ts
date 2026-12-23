@@ -1,7 +1,8 @@
-/** Next Router API 站的专属视频合同，路径和参数按 NextLabs OpenAPI 各型号的 schema。 */
+/** Next Router API 站沿用渠道的字段与查询合同，输出画幅和清晰度按各原厂型号声明。 */
 import type { ProviderModelSelection } from '../../../types';
 import type { ModelExecutionProfile, NormalizedModelExecutionProtocol, ProtocolJsonValue, VideoModelCapability } from '../../../types/aiTypes';
 import { isLocalMediaUrl } from '../../../utils/mediaUrl';
+import { configValuesEqual } from '../../configPatch';
 import { comparableProtocol } from '../modelProtocol';
 import type { ModelProtocolVariables } from '../modelProtocolTypes';
 import type { CanonicalVideoRequest } from '../videoRequestResolver';
@@ -14,6 +15,11 @@ const KLING = 'kling-4.5-preview';
 const HAPPY = 'happywan-prime';
 const SEEDANCE_PATH = '/seedance/api/v3/contents/generations/tasks';
 const RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'];
+const ADAPTIVE_RATIOS = [...RATIOS, 'adaptive'];
+const HAPPY_4K_RATIOS = [...ADAPTIVE_RATIOS, 'UHD', 'DCI'];
+const FLOW_SIZES: Record<string, readonly [number, number]> = {
+  '360p': [640, 360], '720p': [1280, 720], '1080p': [1920, 1080], '4k': [3840, 2160],
+};
 const imageOnly = { maxVideoReferences: 0, maxAudioReferences: 0 };
 const frameRatio = { keyframe: { ratioFromFirstFrame: true } };
 const model = '{{model}}', prompt = '{{prompt}}', duration = '{{duration}}';
@@ -73,7 +79,7 @@ function seedance(version: '2.5' | '2.0') {
   const latest = version === '2.5';
   return video(latest ? 'doubao-seedance-2-5-260628' : 'doubao-seedance-2-0-260128', 'Seedance ' + version,
     '支持首尾帧或图像、视频、音频多参考。参考素材须为公网 HTTPS 地址。', {
-      resolutions: ['480p', '720p'], defaultResolution: '720p', ratios: [...RATIOS, 'adaptive'],
+      resolutions: ['480p', '720p', '1080p', '4k'], defaultResolution: '720p', ratios: ADAPTIVE_RATIOS,
       inputModeCapabilities: latest ? frameRatio : { keyframe: { defaultRatio: 'adaptive' } },
       minDuration: 4, maxDuration: latest ? 30 : 15, supportsAudio: true,
       maxImageReferences: 9, maxVideoReferences: 1, maxAudioReferences: 1,
@@ -87,14 +93,15 @@ function seedance(version: '2.5' | '2.0') {
 export const NEXT_ROUTER_VIDEO_MODELS: readonly ProviderModelSelection[] = [
   seedance('2.5'), seedance('2.0'),
   video(FLOW, 'Gemini Omni 1.2 Flash', '单首帧支持本机图片或公网 HTTPS 地址。平台实际生成时长可能与请求不同。', {
-    ...imageOnly, ratios: ['16:9', '9:16'], resolutions: ['720p', '360p'], defaultResolution: '720p',
+    ...imageOnly, ratios: ['16:9', '9:16'], resolutions: Object.keys(FLOW_SIZES), defaultResolution: '720p',
     minDuration: 3, maxDuration: 15, maxImageReferences: 1,
   }, {
     path: '/v1/videos', body: { model, prompt, size: '{{size}}', seconds: '{{durationText}}', input_reference: '{{firstImage}}' },
     success: 'completed', failed: ['failed', 'cancelled', 'expired'], result: 'download',
   }),
   video(GROK, 'Grok Imagine Video 1.5', '支持首帧或普通参考图，参考图须为公网 HTTPS 地址。', {
-    ...imageOnly, ratios: ['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3'], resolutions: ['480p', '720p'],
+    ...imageOnly, ratios: [...RATIOS, '3:2', '2:3', '5:2'], resolutions: ['480p', '720p', '1080p'],
+    inputModeCapabilities: { ...frameRatio, reference: { resolutions: ['480p', '720p'] } },
     defaultResolution: '480p', minDuration: 1, maxDuration: 15, defaultDuration: 6, maxImageReferences: 7,
   }, {
     path: '/v1/videos/generations', taskId: 'request_id', queryPath: '/v1/videos',
@@ -102,9 +109,13 @@ export const NEXT_ROUTER_VIDEO_MODELS: readonly ProviderModelSelection[] = [
     success: 'done', failed: ['failed', 'expired'], result: 'video.url',
   }),
   video(HAPPY, 'HappyWan Prime', '支持首尾帧或图像、视频、音频多参考。参考素材须为公网 HTTPS 地址。', {
-    resolutions: ['480P', '720P', '1080P'], defaultResolution: '720P', minDuration: 2, maxDuration: 45,
-    ratios: [...RATIOS, 'adaptive'],
-    inputModeCapabilities: { text: { ratios: [...RATIOS] }, reference: { ratios: [...RATIOS] }, keyframe: { defaultRatio: 'adaptive' } },
+    resolutions: ['480P', '720P', '1080P', '4K'], defaultResolution: '720P', minDuration: 2, maxDuration: 45,
+    ratios: HAPPY_4K_RATIOS,
+    inputModeCapabilities: {
+      text: { ratios: ADAPTIVE_RATIOS, ratiosByResolution: { '4K': HAPPY_4K_RATIOS } },
+      reference: { ratios: ADAPTIVE_RATIOS, ratiosByResolution: { '4K': HAPPY_4K_RATIOS } },
+      keyframe: { ratios: ADAPTIVE_RATIOS, defaultRatio: 'adaptive' },
+    },
     supportsAudio: true, maxImageReferences: 50, maxVideoReferences: 10, maxAudioReferences: 10,
   }, {
     path: '/ali/api/v1/services/aigc/video-generation/video-synthesis', headers: { 'X-DashScope-Async': 'enable' },
@@ -113,9 +124,9 @@ export const NEXT_ROUTER_VIDEO_MODELS: readonly ProviderModelSelection[] = [
     failed: ['FAILED', 'CANCELED', 'UNKNOWN'], result: 'output.video_url', error: 'output.message',
   }),
   video('MiniMax-H3', 'MiniMax H3', '支持公网 HTTPS 首尾帧或多参考。参考视频、参考音频分别合计最多 15 秒。', {
-    resolutions: ['768P'], defaultResolution: '768P', minDuration: 4, maxDuration: 15, defaultDuration: 6,
-    ratios: [...RATIOS, 'adaptive'],
-    inputModeCapabilities: { text: { ratios: [...RATIOS] }, keyframe: { defaultRatio: 'adaptive' }, reference: { defaultRatio: 'adaptive' } },
+    resolutions: ['768P', '2K'], defaultResolution: '768P', minDuration: 4, maxDuration: 15, defaultDuration: 6,
+    ratios: ADAPTIVE_RATIOS,
+    inputModeCapabilities: { text: { ratios: RATIOS }, ...frameRatio, reference: { defaultRatio: 'adaptive' } },
     supportsStandaloneAudio: true, maxImageReferences: 6, maxVideoReferences: 3, maxAudioReferences: 3,
     inputConstraints: { referenceVideo: { totalDurationSeconds: { max: 15 } }, referenceAudio: { totalDurationSeconds: { max: 15 } } },
   }, {
@@ -132,13 +143,14 @@ export const NEXT_ROUTER_VIDEO_MODELS: readonly ProviderModelSelection[] = [
     failed: ['FAILURE'], result: 'data.url', error: 'data.fail_reason',
   }),
   video(MUSE, 'Muse Video 2.0', '支持最多 4 张本机图片或公网 HTTPS 参考图。', {
+    resolutions: ['720p'], defaultResolution: '720p',
     ...imageOnly, minDuration: 4, maxDuration: 30, defaultDuration: 4, supportsKeyframes: false, maxImageReferences: 4,
   }, {
     path: '/v1/videos', body: { model, prompt, aspect_ratio: ratio, seconds: duration, reference_images: '{{referenceImageUrls}}' },
     success: 'completed', failed: ['failed', 'cancelled', 'expired'], result: 'video_url',
   }),
   video('magi-2', 'MAGI-2', '支持公网 HTTPS 参考图 10 张、视频 5 段、音频 5 段。', {
-    resolutions: ['1080p'], defaultResolution: '1080p', minDuration: 4, maxDuration: 30, supportsAudio: true,
+    resolutions: ['1080p'], defaultResolution: '1080p', ratios: ADAPTIVE_RATIOS, minDuration: 4, maxDuration: 30, supportsAudio: true,
     supportsKeyframes: false, maxImageReferences: 10, maxVideoReferences: 5, maxAudioReferences: 5, promptMaxCharacters: 15_000,
   }, {
     path: '/miga/v2/generations', body: { model, aspectRatio: ratio, duration, generateAudio: audio,
@@ -154,6 +166,34 @@ export function usesNextRouterVideoProtocol(id: string, profile?: ModelExecution
   if (!known) return false;
   const key = comparableProtocol(profile);
   return !!key && key === comparableProtocol(known.executionProfile);
+}
+
+// 首版仅有下列尺寸相关字段与当前能力不同。比较完整快照，避免把用户缩减的档位当成旧版。
+const previousSizes: Partial<Record<string, VideoModelCapability>> = {
+  'doubao-seedance-2-5-260628': { resolutions: ['480p', '720p'] },
+  'doubao-seedance-2-0-260128': { resolutions: ['480p', '720p'] },
+  [FLOW]: { resolutions: ['720p', '360p'] },
+  [GROK]: { resolutions: ['480p', '720p'], ratios: ['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3'], inputModeCapabilities: undefined },
+  [HAPPY]: {
+    resolutions: ['480P', '720P', '1080P'], ratios: ADAPTIVE_RATIOS,
+    inputModeCapabilities: { text: { ratios: RATIOS }, reference: { ratios: RATIOS }, keyframe: { defaultRatio: 'adaptive' } },
+  },
+  'MiniMax-H3': {
+    resolutions: ['768P'],
+    inputModeCapabilities: { text: { ratios: RATIOS }, keyframe: { defaultRatio: 'adaptive' }, reference: { defaultRatio: 'adaptive' } },
+  },
+  [MUSE]: { resolutions: undefined, defaultResolution: undefined },
+  'magi-2': { ratios: RATIOS },
+};
+
+export function resolveNextRouterVideoCapability(
+  modelId: string, profile?: ModelExecutionProfile, configured?: VideoModelCapability,
+): VideoModelCapability | undefined {
+  const known = NEXT_ROUTER_VIDEO_MODELS.find((entry) => entry.id === modelId)?.videoCapability;
+  if (!known || !usesNextRouterVideoProtocol(modelId, profile)) return configured;
+  const previous = previousSizes[modelId];
+  if (!configured || (previous && configValuesEqual(configured, { ...known, ...previous }))) return structuredClone(known);
+  return configured;
 }
 
 export function supportsNextRouterInlineImages(id: string): boolean {
@@ -207,12 +247,15 @@ export function nextRouterVideoProfile(request: CanonicalVideoRequest, profile: 
 
 export function nextRouterVideoVariables(request: CanonicalVideoRequest, variables: ModelProtocolVariables): ModelProtocolVariables {
   if (request.modelId === FLOW) {
-    const dimensions = request.output.resolutionPreset === '360p' ? [640, 360] : [1280, 720];
-    if (request.output.aspectRatio === '9:16') dimensions.reverse();
-    return { ...variables, size: dimensions.join('x') };
+    const dimensions = FLOW_SIZES[request.output.resolutionPreset ?? '720p'];
+    if (!Array.isArray(dimensions)) throw new Error('Gemini Omni 不支持这个分辨率档位');
+    const [width, height] = dimensions;
+    return { ...variables, size: request.output.aspectRatio === '9:16' ? height + 'x' + width : width + 'x' + height };
   }
+  const output = request.modelId === 'MiniMax-H3' && request.inputMode === 'keyframe'
+    ? { ...variables, aspectRatio: 'adaptive' } : variables;
   if (!request.prompt.trim() && Array.isArray(variables.seedanceContent)) {
-    return { ...variables, prompt: undefined, seedanceContent: variables.seedanceContent.slice(1) };
+    return { ...output, prompt: undefined, seedanceContent: variables.seedanceContent.slice(1) };
   }
-  return variables;
+  return output;
 }

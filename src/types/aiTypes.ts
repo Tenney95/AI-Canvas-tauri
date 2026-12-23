@@ -252,8 +252,12 @@ export interface ReferenceAudioInputConstraints {
 
 /** 按视频操作或参考素材形态覆盖参数能力，避免把一个全局默认套给所有任务。 */
 export interface VideoParameterCapabilityOverride {
+  /** 当前输入模式或操作允许的分辨率子集。 */
+  resolutions?: string[];
   /** 当前输入模式允许的比例；缺省时继承模型级 ratios。 */
   ratios?: string[];
+  /** 指定分辨率下的完整比例列表，未列出的档位继续使用 ratios。 */
+  ratiosByResolution?: Record<string, string[]>;
   /** 当前输入模式未指定比例时的默认值；缺省时继承模型级 defaultRatio。 */
   defaultRatio?: string;
   /** 当前输入模式是否必须最终得到一个比例。 */

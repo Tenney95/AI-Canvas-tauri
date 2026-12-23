@@ -143,7 +143,7 @@ const GOOGLE_NANO_BANANA_3_BASE_PIXELS = {
   '8:1': [2816, 352, 5632, 704], '9:16': [756, 1344, 1530, 2720],
   '16:9': [1344, 756, 2720, 1530], '21:9': [1493, 640, 3061, 1312],
 } as const;
-const GOOGLE_NANO_BANANA_3_DIMENSIONS = Object.fromEntries(
+export const GOOGLE_NANO_BANANA_3_DIMENSIONS = Object.fromEntries(
   GOOGLE_NANO_BANANA_3_SIZES.map((size, index) => [size, Object.fromEntries(
     Object.entries(GOOGLE_NANO_BANANA_3_BASE_PIXELS).map(([ratio, [w1, h1, w2, h2]]) => [
       ratio, (index === 0 ? [w1, h1] : [w2 * 2 ** (index - 1), h2 * 2 ** (index - 1)]) as [number, number],

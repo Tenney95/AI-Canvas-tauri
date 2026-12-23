@@ -56,7 +56,7 @@ import type { AudioGenerationPurpose } from '../../../types/media';
 import { useT } from '../../../i18n';
 import CloudWorkflowParamSelector from './CloudWorkflowParamSelector';
 import { DREAMINA_IMAGE_RATIOS, getDreaminaImageModel } from '../../../services/ai/dreaminaModels';
-import { resolveAudioParameterCapability, resolveImageOutputsPerJob, resolveImageParameterCapability } from '../../../services/ai/mediaModelCapabilities';
+import { imageSizeRequiresFixedRatio, resolveAudioParameterCapability, resolveImageOutputsPerJob, resolveImageParameterCapability } from '../../../services/ai/mediaModelCapabilities';
 import { getProviderDefinition } from '../../../services/ai/providerCatalogService';
 import { getPromptSubmitShortcutHint, normalizePromptSubmitShortcut } from '../../../utils/promptSubmitShortcut';
 
@@ -655,7 +655,10 @@ export default function PromptPanel({
   const imageRatioValues = dreaminaImageModel
     ? DREAMINA_IMAGE_RATIOS
     : imageCapability?.ratios?.filter((ratio) => ratio !== 'auto');
-  const imageSupportsAdaptive = !dreaminaImageModel && (
+  const requiresFixedRatio = !!imageCapability?.autoRatioResolution
+    && imageSizeRequiresFixedRatio(imageCapability.autoRatioResolution, imageSize);
+  const useSquareRatio = requiresFixedRatio && (!aspectRatio || aspectRatio === 'auto' || aspectRatio === '自适应');
+  const imageSupportsAdaptive = !dreaminaImageModel && !requiresFixedRatio && (
     !imageCapability
     || imageCapability.defaultRatio === 'auto'
     || imageCapability.ratios?.includes('auto') === true
@@ -672,6 +675,8 @@ export default function PromptPanel({
         ?? imageResolutions.find((size) => size.toLowerCase() === '2k')
         ?? imageResolutions[0];
       onChangeImageSize?.(fallback);
+    } else if (useSquareRatio) {
+      onChangeAspectRatio?.('1:1');
     }
     const qualities = selectedWorkflowId ? undefined : imageCapability?.qualities;
     const selectedQuality = qualities?.find((quality) => quality.toLowerCase() === imageQuality?.toLowerCase())
@@ -696,6 +701,8 @@ export default function PromptPanel({
     imageQuality,
     imageBackground,
     selectedWorkflowId,
+    useSquareRatio,
+    onChangeAspectRatio,
     onChangeImageSize,
     onChangeImageQuality,
     onChangeImageBackground,
@@ -1211,7 +1218,7 @@ export default function PromptPanel({
                 imageOutputParameters={imageOutputParameters}
                 imageOutputCapability={selectedWorkflowId ? undefined : imageCapability}
                 onChangeImageOutputParameters={onChangeImageOutputParameters}
-                aspectRatio={imageRatioValues?.length === 0 && !imageSupportsAdaptive ? t('比例待确认') : aspectRatio}
+                aspectRatio={useSquareRatio ? '1:1' : imageRatioValues?.length === 0 && !imageSupportsAdaptive ? t('比例待确认') : aspectRatio}
                 onChangeImageSize={onChangeImageSize || (() => {})}
                 onChangeImageQuality={onChangeImageQuality}
                 onChangeImageBackground={onChangeImageBackground}

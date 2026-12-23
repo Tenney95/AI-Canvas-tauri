@@ -10,6 +10,7 @@ import { getModelProtocolPresetVideoCapability } from './modelProtocolPresets';
 import { SORA2U_MODEL_MANIFEST, withSora2uReferenceLimits } from './providers/sora2uModelManifest';
 import { resolveProviderCatalogId } from './providerPolicies';
 import { resolveRelayonVideoCapability } from './providers/relayonModelManifest';
+import { resolveNextRouterVideoCapability } from './providers/nextRouterVideoManifest';
 import { CCC_VIDEO_MODEL_MANIFEST, usesCccMetasoV2Model, usesCccVideoProtocol } from './providers/cccVideoModelManifest';
 import { resolveKlingModelContract, resolveTianheVideoCapability } from './providerCatalogService';
 import { resolveEffectivePromptLimits } from './imagePromptLimits';
@@ -55,6 +56,7 @@ export function resolveConfiguredVideoCapability(
   const verifiedGateway = gateway && magiGatewayCapability(gateway, modelId);
   if (verifiedGateway) return withVerifiedVideoLimits(verifiedGateway, configured);
   if (catalogId === 'relayonapi') return resolveRelayonVideoCapability(modelId, profile, configured);
+  if (catalogId === 'next-router') return resolveNextRouterVideoCapability(modelId, profile, configured);
   if (catalogId === 'tianhe') return resolveTianheVideoCapability(modelId, profile, configured);
   if (catalogId === 'kling') {
     const verified = resolveKlingModelContract(modelId, profile)?.videoCapability;
@@ -71,7 +73,11 @@ function safeRange(range: NumericInputConstraint | undefined): NumericInputConst
 
 function safeOverride(override: VideoParameterCapabilityOverride | undefined): VideoParameterCapabilityOverride | undefined {
   return override === undefined ? undefined : {
+    resolutions: override.resolutions ? [...override.resolutions] : undefined,
     ratios: override.ratios ? [...override.ratios] : undefined,
+    ratiosByResolution: override.ratiosByResolution ? Object.fromEntries(
+      Object.entries(override.ratiosByResolution).map(([resolution, ratios]) => [resolution, [...ratios]]),
+    ) : undefined,
     defaultRatio: override.defaultRatio, requiresRatio: override.requiresRatio, ratioFromFirstFrame: override.ratioFromFirstFrame,
     automaticDurationOnly: override.automaticDurationOnly,
   };
