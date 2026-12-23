@@ -20,7 +20,7 @@ export default function VolcengineTosSettings({ config, onChange, credentials, o
     <div className="provider-section-heading">
       <div>
         <h4>{t('私有 TOS 参考素材上传')}</h4>
-        <p>{t('图片、视频和音频统一上传到自己的北京区私有 Bucket，外部素材链接也通过 TOS 转存。')}</p>
+        <p>{t('用内置 Seedream 图生图时，本地参考图单张不超过 30 MB、合计不超过 48 MiB，只需 API Key。公网图片可直接使用链接。')}</p>
       </div>
     </div>
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -51,7 +51,7 @@ export default function VolcengineTosSettings({ config, onChange, credentials, o
     <div className="ui-stack ui-stack--tight mt-3">
       <p className="ui-hint">{t('AK/SK 保存后仅显示掩码，不支持再次查看；更新时须重新填写两项。方舟 API Key 不能代替，也不会借用下方虚拟人像库凭据。')}</p>
       <p className="ui-hint">{t('生成参考素材与人像库上传共用这套 TOS 配置。TOS 存储和请求按云服务计费。')}</p>
-      <p className="ui-hint">{t('使用参考素材前请先配置 TOS；人像库仍需单独启用并配置入库 AK/SK，提交后等待素材变为可用。')}</p>
+      <p className="ui-hint">{t('Seedream 仅将超限的本地参考图上传到私有 TOS。视频、音频和视觉理解的参考素材仍需 TOS。人像库需单独启用并另配入库 AK/SK，提交后请等待素材可用。')}</p>
     </div>
     <div className="mt-3 flex flex-wrap items-center gap-3">
       <button type="button" className="provider-external-link" disabled={disabled}

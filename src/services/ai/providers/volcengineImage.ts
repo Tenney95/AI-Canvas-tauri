@@ -6,7 +6,7 @@
  *  - 请求体含 sequential_image_generation / watermark 等专属字段
  *  - 参考图通过 image 字段传递（非 image_urls）
  */
-import { parseResponseError, buildAuthHeaders, getHttpResponseError } from '../httpUtils';
+import { parseResponseError, buildAuthHeaders, getHttpResponseError, HttpResponseError } from '../httpUtils';
 import { extractModelName, normalizeSeedreamSize, parseGeneralImageResponse, parseGeneralImageResponses } from '../helpers';
 import { mapImageDimensions } from '../../aiDimensions';
 import { getImageCapability } from '../mediaModelCapabilities';
@@ -20,6 +20,97 @@ import { isNativeVideoSubmissionGuard } from '../nativeMedia/nativeVideoSubmissi
 import { isCharacterImageTaskContext } from '../../characterImageTaskContext';
 import { throwIfDefinitiveModelResponseFailure } from '../modelProtocolHttp';
 import { redactVolcengineError } from './volcengineError';
+import type { ApiProviderConfig } from '../../../types';
+import { isLocalMediaUrl, isRemoteMediaUrl } from '../../../utils/mediaUrl';
+import { createMediaDataUrlBudget, MediaDataUrlTotalTooLargeError, readFileToDataUrl } from '../../fileService';
+import { normalizePublicWebUrl } from '../../chat/webAccessGrantService';
+import { IMAGE_GENERATION_DATA_URL_BUDGET, resolveImageUrlArray } from '../imageUtils';
+import { assertVolcengineTosEndpoint } from './volcengineTosUpload';
+
+const SEEDREAM_INLINE_BYTES = 30_000_000;
+
+// 与原生 TOS 的文件头检查对齐，另支持 Seedream 的 BMP。仅解码前 12 字节，不信任扩展名。
+function seedreamFormat(prefix: string): string | undefined {
+  if (prefix.startsWith('\x89PNG\r\n\x1a\n')) return 'png';
+  if (prefix.startsWith('\xff\xd8\xff')) return 'jpeg';
+  if (prefix.startsWith('GIF87a') || prefix.startsWith('GIF89a')) return 'gif';
+  if (prefix.startsWith('II*\0') || prefix.startsWith('MM\0*')) return 'tiff';
+  if (prefix.startsWith('RIFF') && prefix.slice(8) === 'WEBP') return 'webp';
+  if (prefix.startsWith('BM')) return 'bmp';
+  if (prefix.slice(4, 8) === 'ftyp') {
+    const brand = prefix.slice(8);
+    if (['heic', 'heix', 'hevc', 'hevx'].includes(brand)) return 'heic';
+    if (['mif1', 'msf1', 'heim', 'heis'].includes(brand)) return 'heif';
+  }
+}
+
+function seedreamDataUrl(data: string, label: string): string {
+  const header = /^data:(?:image\/[\w.+-]+|application\/octet-stream);base64,/i.exec(data);
+  if (!header) throw new Error(`${label} 需要 Base64 图片`);
+  const encoded = data.slice(header[0].length).replace(/[\t-\r ]/g, '');
+  let prefix: string;
+  try {
+    prefix = atob(encoded.slice(0, 16));
+  } catch (cause) {
+    throw new Error(`${label} 的 Base64 编码无效`, { cause });
+  }
+  const format = seedreamFormat(prefix);
+  if (!format) throw new Error(`${label} 格式无效或不受 Seedream 支持，请转换为 PNG 或 JPEG`);
+  return `data:image/${format};base64,${encoded}`;
+}
+
+/** Seedream 的 image 接收 URL 或 Base64。按原图字节顺序分配预算，只有越界项走私有 TOS。 */
+export async function resolveVolcengineImageReferences(
+  urls: string[], connection: ApiProviderConfig, signal?: AbortSignal,
+): Promise<string[]> {
+  if (!urls.length) return urls;
+  if (!connection?.apiKey?.trim()) throw new Error('未配置 火山方舟 的 API Key\n请在「设置 → API Key」中配置');
+  assertVolcengineTosEndpoint(connection.baseUrl);
+  const { useAppStore } = await import('../../../store/useAppStore');
+  const assertCurrent = () => {
+    signal?.throwIfAborted();
+    if (useAppStore.getState().config.providers.volcengine !== connection) {
+      throw new Error('火山方舟连接在准备参考图期间已变化，请重新生成');
+    }
+  };
+  let remaining = IMAGE_GENERATION_DATA_URL_BUDGET.maxTotalBytes;
+  const images: string[] = [];
+  for (const [index, url] of urls.entries()) {
+    assertCurrent();
+    const label = `参考图 ${index + 1}`;
+    if (isRemoteMediaUrl(url)) {
+      const publicUrl = normalizePublicWebUrl(url);
+      if (!publicUrl) throw new Error(`${label} 需要可访问的公网图片链接`);
+      images.push(publicUrl);
+      continue;
+    }
+    if (/^asset:\/\/(?!localhost$)[a-zA-Z0-9][a-zA-Z0-9_-]{0,255}$/i.test(url)) {
+      images.push(url);
+      continue;
+    }
+    if (!isLocalMediaUrl(url)) throw new Error(`${label} 需要本地图片或公网图片链接`);
+    const budget = createMediaDataUrlBudget(label, Math.min(SEEDREAM_INLINE_BYTES, remaining));
+    let data: string | null;
+    try {
+      data = await readFileToDataUrl(url, { kind: 'image', label, signal, dataUrlBudget: budget });
+    } catch (error) {
+      assertCurrent();
+      if (!(error instanceof MediaDataUrlTotalTooLargeError)) throw error;
+      if (!connection.tosUpload?.bucket || !connection.tosUpload.credentialRef) {
+        const reason = error.actualBytes > SEEDREAM_INLINE_BYTES ? '超过单张 30 MB 限制' : '超出本次 48 MiB 直传总量';
+        throw new Error(`${label} ${reason}，请压缩图片、减少参考图或在火山方舟连接中配置北京私有 TOS Bucket 和 AK/SK`, { cause: error });
+      }
+      const [signed] = await resolveImageUrlArray([url], 'volcengine', signal);
+      images.push(signed);
+      continue;
+    }
+    if (!data || !budget.usedBytes) throw new Error(`${label} 读取失败或内容为空，请重新导入图片`);
+    images.push(seedreamDataUrl(data, label));
+    remaining -= budget.usedBytes;
+  }
+  assertCurrent();
+  return images;
+}
 
 // 方舟教程中的 4.0／4.5／5.0 Lite 档位各自对齐总像素，不能按固定短边换算。
 // https://docs.volcengine.com/docs/ark/image-generation-tutorial?lang=zh
@@ -131,7 +222,11 @@ export async function generateVolcengineImage(
     return { url: imageUrl, width: dimensions.width, height: dimensions.height,
       ...(params.collectCandidates ? { additionalResults: candidates.slice(1).map((url) => ({ url, ...dimensions })) } : {}) };
   } catch (error) {
-    const safeError = redactVolcengineError(error, apiKey);
+    // 部分错误正文会回显请求的 image 字段，保留 HTTP 判定，避免把图片写回节点。
+    const http = getHttpResponseError(error);
+    const safeError = http && /data(?::|%3a)image(?:\/|%2f)/i.test(http.message)
+      ? new HttpResponseError(http.status, `图片生成失败 (HTTP ${http.status})，请检查参考图的格式和大小`, http.definitiveFailure)
+      : redactVolcengineError(error, apiKey);
     const explicitlyRejected = !requestSent || getHttpResponseError(safeError)?.definitiveFailure === true;
     await updateBillingRun(run, {
       status: explicitlyRejected ? 'failed' : 'unknown', finishedAt: Date.now(),

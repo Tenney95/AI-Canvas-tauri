@@ -36,7 +36,7 @@ import { collectPromptNodeMediaUrls, resolvePromptWithImageRefs, resolvePromptWi
 import { warnIfTooManyReferences } from './connectedReferenceMedia';
 import { IMAGE_GENERATION_DATA_URL_BUDGET, resolveImageDataUrlArray, resolveImageUrlArray } from './imageUtils';
 import { generateImageStandardBatch } from './providers/standardImage';
-import { generateVolcengineImagesBatch } from './providers/volcengineImage';
+import { generateVolcengineImagesBatch, resolveVolcengineImageReferences } from './providers/volcengineImage';
 import { retainCompletedMediaResults, runConfiguredModelProtocol } from './modelProtocolRuntime';
 import { createMediaDownloadAccess } from './mediaDownloadAccess';
 import { mediaProviderRegistry } from './mediaProviderRegistry';
@@ -463,7 +463,7 @@ async function runImageBatch(
   }
   const usesGoogleLayers = !params.workflowId && providerDefinition?.id === 'google' && modelName === GOOGLE_NANO_BANANA_3_LAYER_MODE;
   const isLibapi = !params.workflowId && providerDefinition?.id === 'libapi';
-  const usesVolcengineTos = !params.workflowId && providerDefinition?.id === 'volcengine';
+  const isVolcengine = !params.workflowId && providerDefinition?.id === 'volcengine';
   const referencesUseRequestFiles = !params.workflowId
     && getProviderPolicy(providerDefinition?.id).referenceTransport === 'request-files';
   if (providerDefinition?.id === 'cccapi' && !providerConfig?.apiKey?.trim()) {
@@ -611,7 +611,7 @@ async function runImageBatch(
     ? { prompt: localMedia.prompt, imageUrls: getMediaReferenceUrls(localMedia.references, 'image', 'local'), segments: undefined }
     : await resolvePromptWithImageRefs(rawPrompt, {
       preferLocalImages: !!relay || usesImageMultipart || usesCustomImageFiles || usesImageDataUrls || usesMetasoImage
-        || usesVolcengineTos || referencesUseRequestFiles || providerDefinition?.id === 'toapis' || isLibapi || !!providerConfig?.imageHosting?.enabled,
+        || isVolcengine || referencesUseRequestFiles || providerDefinition?.id === 'toapis' || isLibapi || !!providerConfig?.imageHosting?.enabled,
       preserveBindings: usesKlingProtocol || usesMetasoImage, cameraSettings, signal, includeScriptImages: true,
     });
   if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError');
@@ -752,7 +752,6 @@ async function runImageBatch(
   const relayonExecutionProfile = usesRelayonProtocol
     ? resolveRelayonImageExecutionProfile(modelName, executionProfile, allImageUrls.length, imageBackground, imageOutput) : undefined;
   const aigcsiExecutionProfile = usesAigcsiProtocol ? aigcsiImageExecutionProfile(allImageUrls.length) : undefined;
-  // 方舟固定接收 URL；历史模型的 Base64/multipart 偏好不能绕过专用 TOS 上传。
   // multipart 直接读取原始参考图，避免本地图片先上传图床再下载回来的额外网络依赖。
   if (relay?.channel === 'beatapi') {
     const prepared = await prepareBeatApiReferences(allImageUrls.map((url) => ({
@@ -783,7 +782,9 @@ async function runImageBatch(
   } else if (usesKlingProtocol) {
     if (!prompt.trim()) throw new Error('提示词不能为空');
     allImageUrls = await resolveKlingInlineReferences(allImageUrls, signal);
-  } else allImageUrls = usesVolcengineTos ? await resolveImageUrlArray(allImageUrls, connectionId, signal)
+  } else if (isVolcengine && provider === 'volcengine') {
+    allImageUrls = await resolveVolcengineImageReferences(allImageUrls, providerConfig, signal);
+  } else allImageUrls = isVolcengine ? await resolveImageUrlArray(allImageUrls, connectionId, signal)
     : provider === 'runninghub' || usesImageMultipart || (customFileProtocol && !usesImageDataUrls) ? allImageUrls
     : usesImageDataUrls || usesCustomImageFiles
     ? await resolveImageDataUrlArray(allImageUrls, signal, usesRelayonImageFiles ? RELAYON_FILE_IMAGE_BUDGET

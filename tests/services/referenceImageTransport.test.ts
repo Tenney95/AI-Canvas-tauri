@@ -2,8 +2,10 @@
  * referenceImageTransport — 回归测试：共享参考图压缩的实际请求边界。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from '@tauri-apps/plugin-fs';
 
 const mocks = vi.hoisted(() => ({ transport: vi.fn(), invoke: vi.fn(), readSecret: vi.fn(), native: false, optimizerNative: true }));
+vi.mock('@tauri-apps/plugin-fs', async (original) => ({ ...await original<object>() }));
 vi.mock('../../src/services/ai/httpTransport', () => ({ corsSafeFetch: mocks.transport, logAiResponse: vi.fn() }));
 vi.mock('../../src/services/providerSecretService', async (original) => ({
   ...await original<object>(), readAppSecret: mocks.readSecret,
@@ -324,7 +326,7 @@ describe('万象参考图片直接文件提交', () => {
 
 });
 
-describe('方舟全部参考素材的私有 TOS 路由', () => {
+describe('方舟参考素材直传与私有 TOS 路由', () => {
   const initialTos: VolcengineTosConfig = { bucket: 'reference-bucket', region: 'cn-beijing',
     credentialRef: 'secret:provider/volcengine/tos/01234567-0123-4123-8123-0123456789ab' };
   const configure = (provider: string, tosUpload: VolcengineTosConfig | undefined = initialTos) => {
@@ -429,20 +431,153 @@ describe('方舟全部参考素材的私有 TOS 路由', () => {
     expect(mocks.invoke).not.toHaveBeenCalled(); expect(localFetch).not.toHaveBeenCalled(); expect(mocks.transport).not.toHaveBeenCalled();
   });
 
-  it('火山图片连接保留历史 data-url 标志时仍上传 TOS 并只向模型发送签名 URL', async () => {
+  const seedream = (image_urls: string[], signal?: AbortSignal) => generateImagesBatch({
+    provider: 'volcengine', model: 'volcengine/doubao-seedream-5-0-pro-260628', prompt: '保持人物外观', image_urls,
+  }, 1, signal);
+  const seedreamResponse = () => json({ data: [{ url: 'https://cdn.example/seedream-result.png' }] });
+  const tosUploads = () => mocks.invoke.mock.calls.filter(([command]) => command === 'upload_volcengine_tos_reference');
+
+  it('Seedream 保留历史 data-url 标志和 TOS 配置时，小图仍用 API Key 直传', async () => {
     configure('volcengine');
     const model = 'doubao-seedream-5-0-pro-260628';
     useAppStore.getState().setProviderConfig('volcengine', { selectedModels: [{ id: model, name: model, category: 'image',
       provider: 'volcengine', imageReferenceRequestMode: 'generation-json-image-data-urls' }] });
-    const signed = result(initialTos.bucket, 9).url;
+    const image = await asDataUrl(png(94, 0));
     mocks.invoke.mockImplementation(async (command) => command === 'upload_volcengine_tos_reference'
       ? result(initialTos.bucket, 9) : null);
-    mocks.transport.mockResolvedValueOnce(json({ data: [{ url: 'https://cdn.example/seedream-result.png' }] }));
-    await generateImagesBatch({ provider: 'volcengine', model: `volcengine/${model}`, prompt: '保持人物外观',
-      image_urls: [await asDataUrl(png(94, 0))] }, 1);
-    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'upload_volcengine_tos_reference')).toHaveLength(1);
+    mocks.transport.mockResolvedValueOnce(seedreamResponse());
+    await seedream([image]);
+    expect(tosUploads()).toHaveLength(0);
     expect(mocks.transport).toHaveBeenCalledOnce();
-    expect(JSON.parse(mocks.transport.mock.calls[0][1].body as string).image).toEqual([signed]);
+    const [endpoint, request, options] = mocks.transport.mock.calls[0];
+    expect(endpoint).toBe(VOLCENGINE_BASE_URL + '/images/generations');
+    expect(new Headers(request.headers).get('Authorization')).toBe('Bearer ark-model-key');
+    expect(JSON.parse(request.body).image).toEqual([image]);
+    expect(options).toEqual({ sensitive: true });
+    expect(localFetch).not.toHaveBeenCalled();
+  });
+
+  it('Seedream 仅配 API Key 时，桌面文件和公网 URL 按原顺序直传', async () => {
+    configure('volcengine');
+    useAppStore.getState().setProviderConfig('volcengine', { tosUpload: undefined });
+    const image = png(97, 0);
+    vi.spyOn(fs, 'stat').mockResolvedValue({ size: image.size } as fs.FileInfo);
+    const read = vi.spyOn(fs, 'readFile').mockResolvedValue(new Uint8Array(await image.arrayBuffer()));
+    const remote = `https://cdn.example/${process.env.SEEDREAM_TEST_NONCE ?? 'fixture'}.png`;
+    mocks.transport.mockResolvedValueOnce(seedreamResponse());
+    await seedream([remote, 'http://asset.localhost/C%3A%5Ctest%5Clocal.png']);
+    expect(read).toHaveBeenCalledOnce();
+    expect(tosUploads()).toHaveLength(0);
+    expect(mocks.transport).toHaveBeenCalledOnce();
+    const sent = JSON.parse(mocks.transport.mock.calls[0][1].body).image;
+    expect(sent).toEqual([remote, await asDataUrl(image)]);
+    if (process.env.SEEDREAM_TEST_NONCE) console.info('SEEDREAM_E2E', sent[0], 'TOS', tosUploads().length);
+    expect(localFetch).not.toHaveBeenCalled();
+  });
+
+  it('Seedream 恰好 30 MB 直传，超 1 字节或超合计预算的项才走 TOS', { timeout: 15_000 }, async () => {
+    configure('volcengine');
+    const limit = 30_000_000;
+    const exact = 'data:image/png;base64,iVBORw0KGgoAAAAA' + 'AAAA'.repeat((limit - 12) / 3);
+    const tail = await asDataUrl(png(98, 0));
+    const remaining = 48 * 1024 * 1024 - limit;
+    vi.spyOn(fs, 'stat').mockResolvedValueOnce({ size: limit + 1 } as fs.FileInfo)
+      .mockResolvedValueOnce({ size: remaining + 1 } as fs.FileInfo);
+    const read = vi.spyOn(fs, 'readFile');
+    let ordinal = 10;
+    mocks.invoke.mockImplementation(async (command) => command === 'upload_volcengine_tos_reference'
+      ? result(initialTos.bucket, ++ordinal) : null);
+    mocks.transport.mockResolvedValueOnce(seedreamResponse());
+    await seedream([exact, 'file:///C:/test/large.png', 'file:///C:/test/overflow.png', tail]);
+    expect(read).not.toHaveBeenCalled();
+    expect(tosUploads().map(([, args]) => args.req.source.path?.split(/[\\/]/).pop())).toEqual(['large.png', 'overflow.png']);
+    expect(mocks.transport).toHaveBeenCalledOnce();
+    const sent = JSON.parse(mocks.transport.mock.calls[0][1].body).image;
+    expect(sent[0] === exact).toBe(true);
+    expect(sent.slice(1)).toEqual([result(initialTos.bucket, 11).url, result(initialTos.bucket, 12).url, tail]);
+  });
+
+  it('Seedream 单图超限且缺 TOS 时提示压缩或配置，不发起模型请求', async () => {
+    configure('volcengine');
+    useAppStore.getState().setProviderConfig('volcengine', { tosUpload: undefined });
+    vi.spyOn(fs, 'stat').mockResolvedValue({ size: 30_000_001 } as fs.FileInfo);
+    await expect(seedream(['file:///C:/test/huge.png'])).rejects.toThrow(/30 MB.*压缩.*AK\/SK/);
+    expect(tosUploads()).toHaveLength(0);
+    expect(mocks.transport).not.toHaveBeenCalled();
+  });
+
+  it('Seedream 读取期间取消不发起上传或模型请求', async () => {
+    configure('volcengine');
+    const controller = new AbortController();
+    vi.spyOn(fs, 'stat').mockResolvedValue({ size: 10 } as fs.FileInfo);
+    vi.spyOn(fs, 'readFile').mockImplementationOnce(async () => {
+      controller.abort();
+      return new Uint8Array(10);
+    });
+    await expect(seedream(['file:///C:/test/cancel.png'], controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(tosUploads()).toHaveLength(0);
+    expect(mocks.transport).not.toHaveBeenCalled();
+  });
+
+  it('Seedream 读取失败不改走 TOS，也不发起模型请求', async () => {
+    configure('volcengine');
+    vi.spyOn(fs, 'stat').mockResolvedValue({ size: 10 } as fs.FileInfo);
+    vi.spyOn(fs, 'readFile').mockRejectedValueOnce(new Error('fixture read failure'));
+    await expect(seedream(['file:///C:/test/missing.png'])).rejects.toThrow('参考图 1');
+    expect(tosUploads()).toHaveLength(0);
+    expect(mocks.transport).not.toHaveBeenCalled();
+  });
+
+  it('Seedream 直传时去除公网链接片段与 Base64 中的换行', async () => {
+    configure('volcengine');
+    const remote = 'https://cdn.example/public.png?version=1';
+    const image = await asDataUrl(png(100, 0));
+    mocks.transport.mockResolvedValueOnce(seedreamResponse());
+    await seedream([remote + '#local-only', image.replace('base64,', 'base64,\r\n')]);
+    expect(JSON.parse(mocks.transport.mock.calls[0][1].body).image).toEqual([remote, image]);
+    expect(tosUploads()).toHaveLength(0);
+  });
+
+  it('Seedream 拒绝伪装成 PNG 的普通文本，不发起模型请求', async () => {
+    configure('volcengine');
+    mocks.transport.mockResolvedValueOnce(seedreamResponse());
+    await expect(seedream(['data:image/png;base64,QUJD'])).rejects.toThrow('参考图 1');
+    expect(mocks.transport).not.toHaveBeenCalled();
+    expect(tosUploads()).toHaveLength(0);
+  });
+
+  it('Seedream 拒绝请求时不回显参考图内容，保留状态且不重投', async () => {
+    configure('volcengine');
+    const image = await asDataUrl(png(101, 0));
+    mocks.transport.mockResolvedValueOnce(new Response(JSON.stringify({
+      error: { message: `invalid image: ${image}` },
+    }), { status: 400 }));
+    const error = await seedream([image]).catch((reason: unknown) => reason);
+    expect(error).toMatchObject({ status: 400, definitiveFailure: true });
+    expect((error as Error).message).not.toContain(image);
+    expect(mocks.transport).toHaveBeenCalledOnce();
+    expect(tosUploads()).toHaveLength(0);
+  });
+
+  it('Seedream 读取期间换连接时不发起上传或模型请求', async () => {
+    configure('volcengine');
+    vi.spyOn(fs, 'stat').mockImplementationOnce(async () => {
+      useAppStore.getState().setProviderConfig('volcengine', { apiKey: 'changed-fixture' });
+      return { size: 30_000_001 } as fs.FileInfo;
+    });
+    await expect(seedream(['file:///C:/test/changed.png'])).rejects.toThrow('连接在准备参考图期间已变化');
+    expect(tosUploads()).toHaveLength(0);
+    expect(mocks.transport).not.toHaveBeenCalled();
+  });
+
+  it('Seedream 拒绝空图、带登录信息的链接和非官方端点，不回退上传', async () => {
+    configure('volcengine');
+    await expect(seedream(['data:image/png;base64,'])).rejects.toThrow('参考图');
+    await expect(seedream(['https://user:password@cdn.example/a.png'])).rejects.toThrow('公网');
+    useAppStore.getState().setProviderConfig('volcengine', { baseUrl: 'https://relay.example/api/v3' });
+    await expect(seedream([await asDataUrl(png(99, 0))])).rejects.toThrow('北京区域的方舟官方接口');
+    expect(tosUploads()).toHaveLength(0);
+    expect(mocks.transport).not.toHaveBeenCalled();
     expect(localFetch).not.toHaveBeenCalled();
   });
 

@@ -278,6 +278,9 @@ describe('TOS 设置间距与访问密钥入口', () => {
     tree = VolcengineTosSettings({ config: connection().tosUpload, credentials: { accessKeyId: '', secretAccessKey: '' },
       onChange: vi.fn(), onCredentialsChange: vi.fn() });
     expect((tree as Element).props.className).toContain('mb-3');
+    expect(text(tree)).toMatch(/Seedream.*30 MB.*API Key/);
+    expect(text(tree)).toContain('48 MiB');
+    expect(text(tree)).not.toContain('使用参考素材前请先配置 TOS');
     const hints = elements(tree).find((item) => item.type === 'div' && item.props.className === 'ui-stack ui-stack--tight mt-3');
     expect(text(hints)).toContain('AK/SK 保存后仅显示掩码，不支持再次查看');
     expect(text(hints)).toContain('生成参考素材与人像库上传共用这套 TOS 配置');

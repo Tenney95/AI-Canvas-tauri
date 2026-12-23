@@ -424,6 +424,8 @@ const settings = {
   "未配置": "Not configured",
   "待重新选择": "Select a new service",
   "请选择兼容图片、视频和音频的服务": "Select a service that supports images, video and audio",
+  "用内置 Seedream 图生图时，本地参考图单张不超过 30 MB、合计不超过 48 MiB，只需 API Key。公网图片可直接使用链接。": "For image-to-image generation with built-in Seedream, you only need an API Key if local reference images are at most 30 MB each and 48 MiB in total. You can use public image URLs directly.",
+  "Seedream 仅将超限的本地参考图上传到私有 TOS。视频、音频和视觉理解的参考素材仍需 TOS。人像库需单独启用并另配入库 AK/SK，提交后请等待素材可用。": "Seedream uploads only local images that exceed these limits to private TOS. Video, audio and vision requests still require TOS for references. Enable the portrait library separately and set its own AK/SK for imports. After submitting an asset, wait until it is available.",
   "Uguu 已从应用移除，请重新选择图床。原配置和密钥仍保留。": "Uguu was removed from the app. Select another hosting service. Your previous settings and keys are still saved.",
   "Uguu 已从应用移除，请在图床设置中更换上传地址": "Uguu was removed from the app. Change the upload URL in hosting settings.",
   '存储健康': 'Storage health',
