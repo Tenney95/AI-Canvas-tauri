@@ -12,6 +12,7 @@ import { createPortal } from 'react-dom';
 import { calcAnchoredPosition } from '../../utils/popupPosition';
 import { useT } from '../../i18n';
 import { useLiquidGlassEnabled } from '../../services/appearance/liquidGlassMode';
+import { animateSelectLabel, createTriggerMotion, createSelectMotion, selectMotionAllowed } from './selectMotion';
 
 export interface SelectOption<T extends string = string> {
   value: T;
@@ -127,7 +128,7 @@ export default function Select<T extends string = string>({
   const placeholder = customPlaceholder ?? t('请选择');
   const [open, setOpen] = useState(false);
   const [invalid, setInvalid] = useState(false);
-  const [closing, setClosing] = useState(false);
+  const [closing, setClosing] = useState<'plain' | 'glass' | false>(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const restoreFocusRef = useRef(false);
@@ -139,20 +140,35 @@ export default function Select<T extends string = string>({
   const glass = useLiquidGlassEnabled(wrapRef);
   const menuRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const shapeRef = useRef<SVGPathElement>(null);
+  const swellRef = useRef<ReturnType<typeof createTriggerMotion> | null>(null);
+  const motionRef = useRef<ReturnType<typeof createSelectMotion> | null>(null);
+  const byKey = useRef(false);
   const resolvedOptions = options ?? readOptions(children) as SelectOptions<T>;
   const expanded = open && !disabled;
   if (disabled && open) setOpen(false);
-  if (closing && (expanded || disabled || !glass)) setClosing(false);
-  const visible = expanded || (glass && closing && !disabled);
+  const exiting = closing === (glass ? 'glass' : 'plain') && !disabled;
+  if (closing && (expanded || !exiting)) setClosing(false);
+  const visible = expanded || exiting;
   const closeMenu = () => {
     // Keep only the visual exit. Keyboard ownership and focus return immediately.
-    setClosing(menuRef.current?.dataset?.glassPopup !== undefined);
+    const animate = !byKey.current && (motionRef.current || menuRef.current?.dataset?.glassPopup !== undefined);
+    setClosing(animate && selectMotionAllowed() ? (motionRef.current ? 'plain' : 'glass') : false);
     setOpen(false);
   };
   const stringValue = String(value);
 
   const flatOptions = resolvedOptions.flatMap((item) => (isOptionGroup(item) ? item.options : [item]));
   const selected = flatOptions.find((o) => o.value === stringValue) ?? (children ? flatOptions[0] : undefined);
+
+  const previousValue = useRef(stringValue);
+  useLayoutEffect(() => {
+    const changed = previousValue.current !== stringValue;
+    previousValue.current = stringValue;
+    if (!changed || glass || customEditing) return;
+    const label = triggerRef.current?.querySelector<HTMLElement>('.ui-select__trigger-text');
+    if (label) return animateSelectLabel(label);
+  }, [stringValue, glass, customEditing]);
 
   useLayoutEffect(() => {
     if (!expanded && restoreFocusRef.current) {
@@ -172,6 +188,7 @@ export default function Select<T extends string = string>({
       }
       const target = event.target as Node;
       if (!wrapRef.current?.contains(target) && !menuRef.current?.contains(target)) return;
+      byKey.current = true;
       if (customEditing && target === inputRef.current && !expanded) {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault();
@@ -250,6 +267,7 @@ export default function Select<T extends string = string>({
   useEffect(() => {
     if (!expanded) return;
     const onPointerDown = (e: MouseEvent) => {
+      byKey.current = false;
       const target = e.target as Node;
       const insideTrigger = wrapRef.current?.contains(target) ?? false;
       const insideMenu = menuRef.current?.contains(target) ?? false;
@@ -268,14 +286,14 @@ export default function Select<T extends string = string>({
     const updatePosition = () => {
       const rect = wrapRef.current?.getBoundingClientRect();
       if (!rect || !menu) return;
-      const gap = glass ? 12 : 4;
+      const gap = 12;
       const availableHeight = Math.max(0, Math.max(rect.top, window.innerHeight - rect.bottom) - gap - 8);
       const availableWidth = Math.max(0, window.innerWidth - 16);
       const anchorWidth = Math.min(rect.width, availableWidth);
       menu.style.position = 'fixed';
-      // 普通菜单按内容测量。玻璃菜单对齐锚点，仅紧凑按钮允许长选项撑宽。
-      menu.style.minWidth = glass ? `${anchorWidth}px` : '0';
-      menu.style.width = glass && anchorWidth >= 168 ? menu.style.minWidth : 'max-content';
+      // 两种材质共用锚点。仅紧凑按钮允许长选项撑宽。
+      menu.style.minWidth = `${anchorWidth}px`;
+      menu.style.width = anchorWidth >= 168 ? menu.style.minWidth : 'max-content';
       menu.style.maxWidth = `${availableWidth}px`;
       menu.style.maxHeight = `${Math.min(320, availableHeight)}px`;
       let layer = 300;
@@ -309,6 +327,44 @@ export default function Select<T extends string = string>({
     };
   }, [visible, fixedMenu, glass]);
 
+  const pointerMotion = () => {
+    const trigger = triggerRef.current;
+    const anchor = wrapRef.current;
+    if (glass || disabled || customEditing || !anchor || !trigger || !selectMotionAllowed()) return;
+    return swellRef.current ??= createTriggerMotion(trigger, anchor, visible);
+  };
+
+  useLayoutEffect(() => () => {
+    swellRef.current?.dispose();
+    swellRef.current = null;
+  }, [glass, disabled, customEditing]);
+
+  useLayoutEffect(() => {
+    swellRef.current?.toggle(visible, byKey.current);
+  }, [visible]);
+
+  useLayoutEffect(() => {
+    const anchor = wrapRef.current;
+    const menu = menuRef.current;
+    const path = shapeRef.current;
+    if (!visible || glass || !anchor || !menu || !path || byKey.current || !selectMotionAllowed()) return;
+    const motion = createSelectMotion(anchor, menu, path, () => setClosing(false));
+    motionRef.current = motion;
+    return () => {
+      motion.dispose();
+      motionRef.current = null;
+    };
+  }, [visible, fixedMenu, glass, customEditing]);
+
+  useLayoutEffect(() => {
+    if (byKey.current) {
+      motionRef.current?.dispose();
+      motionRef.current = null;
+    } else {
+      motionRef.current?.play(expanded);
+    }
+  }, [expanded, fixedMenu, glass, customEditing]);
+
   useLayoutEffect(() => {
     const menu = menuRef.current;
     if (!expanded || !menu) return;
@@ -333,7 +389,7 @@ export default function Select<T extends string = string>({
       aria-selected={stringValue === option.value}
       disabled={option.disabled}
       data-disabled={glass && option.disabled ? '' : undefined}
-      style={glass ? { '--glass-i': Math.min(optionIndex++, 6) } as CSSProperties : undefined}
+      style={{ '--glass-i': Math.min(optionIndex++, 6) } as CSSProperties}
       className={glass ? 'glass-select__item'
         : `ui-menu__item break-words${stringValue === option.value ? ' is-active' : ''}${option.disabled ? ' is-disabled' : ''}`}
       data-selected={glass && stringValue === option.value ? '' : undefined}
@@ -354,7 +410,7 @@ export default function Select<T extends string = string>({
   useEffect(() => {
     if (!closing || expanded) return;
     // A context loss or a change of motion preference can interrupt the renderer's animationend.
-    const timeout = window.setTimeout(() => setClosing(false), 360);
+    const timeout = window.setTimeout(() => setClosing(false), 650);
     return () => window.clearTimeout(timeout);
   }, [closing, expanded]);
 
@@ -362,7 +418,8 @@ export default function Select<T extends string = string>({
     if (!isOptionGroup(item)) return renderOption(item, index);
     return (
       <div key={`group-${index}`}>
-        <span className={glass ? 'glass-select__label' : 'ui-menu__label'}>{item.label}</span>
+        <span className={glass ? 'glass-select__label' : 'ui-menu__label'}
+          style={{ '--glass-i': Math.min(optionIndex, 6) } as CSSProperties}>{item.label}</span>
         {item.options.map((option, optIndex) => renderOption(option, `${index}-${optIndex}`))}
       </div>
     );
@@ -377,20 +434,24 @@ export default function Select<T extends string = string>({
       aria-label={ariaLabel}
       ref={menuRef}
       data-plain-menu={glass ? undefined : ''}
+      data-select-menu={glass ? undefined : ''}
       data-liquid-menu={glass ? '' : undefined}
       data-glass-skip={glass ? '' : undefined}
-      data-open={glass && expanded ? '' : undefined}
-      data-ending-style={glass && !expanded ? '' : undefined}
+      data-open={expanded ? '' : undefined}
+      data-ending-style={!expanded ? '' : undefined}
       inert={!expanded}
       onAnimationEnd={event => {
         if (!expanded && event.animationName === 'glass-hold') setClosing(false);
       }}
       data-ui-select-portal={fixedMenu ? '' : undefined}
-      onPointerDown={(event) => event.stopPropagation()}
+      onPointerDown={(event) => { byKey.current = false; event.stopPropagation(); }}
       onMouseDown={(event) => event.stopPropagation()}
       onWheel={(event) => event.stopPropagation()}
     >
-      {glass ? <div className="glass-select__list" data-glass-list="" ref={scrollRef}>{items}</div> : items}
+      {!glass && <svg className="ui-select__surface" aria-hidden="true"><path ref={shapeRef} /></svg>}
+      <div className={glass ? 'glass-select__list' : 'ui-select__list'} data-glass-list={glass ? '' : undefined} ref={scrollRef}>
+        {items}
+      </div>
     </div>
   ) : null;
 
@@ -413,7 +474,13 @@ export default function Select<T extends string = string>({
         autoFocus={customEditing ? undefined : autoFocus}
         onFocus={onFocus}
         onBlur={onBlur}
-        onPointerDown={(event) => { event.stopPropagation(); onPointerDown?.(event); }}
+        onPointerEnter={() => pointerMotion()?.wake()}
+        onPointerLeave={() => swellRef.current?.wake()}
+        onPointerDown={(event) => {
+          event.stopPropagation();
+          pointerMotion()?.press(event.nativeEvent);
+          onPointerDown?.(event);
+        }}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerCancel}
         onKeyDown={(event) => {
@@ -427,6 +494,7 @@ export default function Select<T extends string = string>({
         disabled={disabled}
         onClick={(event) => {
           event.stopPropagation();
+          byKey.current = false;
           if (expanded) closeMenu();
           else setOpen(true);
         }}

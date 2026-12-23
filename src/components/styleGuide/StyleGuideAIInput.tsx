@@ -8,6 +8,7 @@ import { useReducedMotion } from 'framer-motion';
 import ChatComposerEditor, { type ChatComposerEditorHandle, type ChatComposerReference } from '../chat/ChatComposerEditor';
 import MentionPicker from '../shared/MentionPicker';
 import { ModelMenu, ModelMenuPortal, type ModelPickerGroup } from '../shared/ModelPicker';
+import { useModelTriggerMotion } from '../shared/selectMotion';
 import ProviderBadge from '../shared/ProviderBadge';
 import SendShortcutMenu from '../shared/SendShortcutMenu';
 import LazyLoadBoundary from '../shared/LazyLoadBoundary';
@@ -61,13 +62,14 @@ const NODE_REFERENCE_PRESENTATION = {
 };
 const REFERENCE_TABS = [{ id: 'nodes', label: '示例节点', icon: 'lucide:shapes' }, { id: 'assets', label: '示例资产', icon: 'lucide:library' }];
 
-const demoMenuPosition = { gap: 8, minLayer: 10000 };
+const demoMenuPosition = { minLayer: 10000 };
 
 /** 只处理演示浮层的锚定与收起；选择内容仍复用真实公共组件。 */
-function DemoPickerPopover({ anchor, onClose, modelMenuId, onKeyDown, children }: {
+function DemoPickerPopover({ anchor, onClose, modelMenuId, motion, onKeyDown, children }: {
   anchor: HTMLElement | null;
   onClose: () => void;
   modelMenuId?: string;
+  motion?: ReturnType<typeof useModelTriggerMotion>['motion'];
   onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void;
   children: ReactNode;
 }) {
@@ -124,7 +126,7 @@ function DemoPickerPopover({ anchor, onClose, modelMenuId, onKeyDown, children }
     if (next && !event.currentTarget.contains(next) && !anchor?.contains(next)) onClose();
   };
   if (modelMenuId) {
-    return <ModelMenuPortal id={modelMenuId} open={!!anchor} anchor={anchor} position={demoMenuPosition} panelRef={rootRef} onBlur={onBlur}>
+    return <ModelMenuPortal id={modelMenuId} open={!!anchor} anchor={anchor} position={demoMenuPosition} panelRef={rootRef} onBlur={onBlur} motion={motion}>
       {children}
     </ModelMenuPortal>;
   }
@@ -156,6 +158,7 @@ export default function StyleGuideAIInput({ theme, modelGroups }: { theme: 'dark
   const running = request.phase === 'loading';
   const currentGroup = modelGroups.find((group) => group.items.some((item) => item.value === model));
   const currentModel = currentGroup?.items.find((item) => item.value === model);
+  const { motion, handlers, labelRef } = useModelTriggerMotion(running, currentModel?.label);
   const shortcutLabel = PROMPT_SUBMIT_SHORTCUT_OPTIONS.find((option) => option.value === submitShortcut)?.label;
   const closePicker = useCallback(() => setPicker(null), []);
   const closeShortcutMenu = useCallback(() => setShortcutMenuAnchor(null), []);
@@ -274,12 +277,12 @@ export default function StyleGuideAIInput({ theme, modelGroups }: { theme: 'dark
       </div>
       <div className="ui-ai-input__footer ui-ai-input__footer--single-row">
         <div className="model-selector model-selector--pill">
-          <button type="button" className="model-selector-trigger prompt-btn text-xs" disabled={running} aria-label="选择演示模型"
+          <button type="button" {...handlers} className="model-selector-trigger prompt-btn text-xs" disabled={running} aria-label="选择演示模型"
             data-liquid-select={modelMenuId} data-glass-fill="" aria-controls={picker?.kind === 'models' ? modelMenuId : undefined}
             title={currentModel?.label} aria-haspopup="menu" aria-expanded={picker?.kind === 'models'}
             onClick={(event) => { closeShortcutMenu(); setPicker(picker?.kind === 'models' ? null : { kind: 'models', anchor: event.currentTarget }); }}>
             <span className="ui-model-pill__avatar"><ProviderBadge providerId={currentGroup?.id ?? 'apimart'} appearance="metal" theme={theme} /></span>
-            <span className="ui-model-pill__label">{currentModel?.label ?? '选择模型'}</span>
+            <span ref={labelRef} className="ui-model-pill__label">{currentModel?.label ?? '选择模型'}</span>
             <span className="ui-model-pill__action"><Icon icon="lucide:chevron-down" width={12} aria-hidden="true" /></span>
           </button>
         </div>
@@ -303,7 +306,7 @@ export default function StyleGuideAIInput({ theme, modelGroups }: { theme: 'dark
         </div>
       </div>
     </div>
-    <DemoPickerPopover modelMenuId={modelMenuId} anchor={picker?.kind === 'models' ? picker.anchor : null} onClose={closePicker}>
+    <DemoPickerPopover modelMenuId={modelMenuId} motion={motion} anchor={picker?.kind === 'models' ? picker.anchor : null} onClose={closePicker}>
       <ModelMenu groups={modelGroups} value={model} expandedGroupIds={expandedGroups}
         onGroupToggle={(id) => setExpandedGroups((current) => current.includes(id) ? current.filter((key) => key !== id) : [...current, id])}
         onClose={closePicker} onChange={(next) => { setModel(next); closePicker(); editorRef.current?.focus(); }} />

@@ -311,7 +311,7 @@ export function CustomSelectDemo() {
           { value: 'blender', label: 'Blender' },
           { value: 'extended', label: '带摄影机与灯光配置的导演台' },
         ]} />
-      <p className="ui-hint">菜单默认按内容展开。开启液体玻璃后对齐按钮宽度，窄按钮仍可展开长选项。</p>
+      <p className="ui-hint">两种外观的菜单都与按钮对齐。按钮较窄时，菜单可随长选项加宽。</p>
     </div>
   );
 }

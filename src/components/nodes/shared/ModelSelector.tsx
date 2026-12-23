@@ -23,6 +23,7 @@ import { useAppStore } from '../../../store/useAppStore';
 import { useT } from '../../../i18n';
 import ProviderBadge from '../../shared/ProviderBadge';
 import { ModelMenu, ModelMenuPortal, type ModelMenuProps, type ModelPickerGroup } from '../../shared/ModelPicker';
+import { useModelTriggerMotion } from '../../shared/selectMotion';
 import { resolveAppearanceMode } from '../../../services/appearance/appearanceRuntime';
 import { comfyBaseUrlFor, DEFAULT_COMFY_URL, probeComfyServer } from '../../../services/comfyWorkflow/comfyServers';
 import { getGenerationNodeType } from '../../../utils/nodeGeneration';
@@ -313,6 +314,7 @@ export default function ModelSelector({
   const displayLabel = currentWorkflow
     ? currentWorkflow.name
     : currentModel?.label ?? t('选择模型');
+  const { motion, handlers, labelRef } = useModelTriggerMotion(disabled, displayLabel);
   const canClearSelection = appearance === 'pill' && !!onClear && !!(effectiveModel || selectedWorkflowId);
 
   // 切换分组折叠（不可用分组拒绝展开）
@@ -426,6 +428,7 @@ export default function ModelSelector({
     <div className={`model-selector${appearance === 'pill' ? ' model-selector--pill' : ''}${size === 'sm' ? ' model-selector--sm' : ''}`} ref={ref}>
       <button
         ref={triggerRef}
+        {...handlers}
         type="button"
         className={`model-selector-trigger${appearance === 'pill' ? ' prompt-btn text-xs' : ''}${selectedWorkflowId ? ' has-workflow' : ''}${currentModel ? ' has-model' : ''}${canEditWorkflow && workflowEditorTarget === undefined ? ' has-workflow-editor' : ''}`}
         data-liquid-select={menuId} data-glass-fill=""
@@ -453,7 +456,7 @@ export default function ModelSelector({
             </svg>
           ) : null}
         </span>
-        <span className={appearance === 'pill' ? 'ui-model-pill__label' : 'model-selector-label'}>{displayLabel}</span>
+        <span ref={labelRef} className={appearance === 'pill' ? 'ui-model-pill__label' : 'model-selector-label'}>{displayLabel}</span>
         {appearance === 'pill' ? (
           <span className="ui-model-pill__action" aria-hidden="true">
             {!canClearSelection && <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -489,7 +492,7 @@ export default function ModelSelector({
       {workflowEditorTarget === undefined ? workflowEditButton
         : workflowEditorTarget && workflowEditButton && createPortal(workflowEditButton, workflowEditorTarget)}
 
-      <ModelMenuPortal id={menuId} open={menuOpen} anchor={triggerRef} panelRef={dropdownRef}>
+      <ModelMenuPortal id={menuId} open={menuOpen} anchor={triggerRef} panelRef={dropdownRef} motion={motion}>
         {menuOpen && <ModelMenu
           groups={menuGroups}
           emptyText={emptyText}

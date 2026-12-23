@@ -902,8 +902,9 @@
   :where(html:not([data-appearance-motion='reduced'])) .ui-stepper__btn--down:active:not(:disabled) > svg {
     transform: translateY(0.75px);
   }
-  :where(html:not([data-liquid-glass='on'], [data-appearance-motion='reduced']), html:not([data-appearance-motion='reduced']) .canvas-drawing-root .react-flow__node) .ui-select--custom .ui-select__trigger:active:not(:disabled):not([data-glass-ready]) {
-    transform: scale(0.99);
+  :where(html:not([data-appearance-motion='reduced'], [data-performance-mode])) .ui-select--custom > :is(.ui-select__trigger:not([data-glass-fill]), .ui-input-group) {
+    translate: var(--select-translate, var(--select-pull, none));
+    scale: var(--select-scale, var(--select-squeeze, none));
   }
 }
 .ui-select--custom .ui-select__trigger:where(:hover:not(:disabled)) {
@@ -929,6 +930,27 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+@keyframes ui-select-letter {
+  from { opacity: 0; filter: blur(10px) brightness(0); }
+}
+:is(.ui-select__trigger-text, .ui-model-picker__label, .ui-model-pill__label, .model-selector-label):has(> .ui-select__swap) {
+  position: relative;
+  -webkit-text-fill-color: transparent;
+}
+.ui-select__swap {
+  position: absolute;
+  inset: 0;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  -webkit-text-fill-color: currentColor;
+  pointer-events: none;
+}
+.ui-select__swap > span {
+  display: inline-block;
+  animation: ui-select-letter 250ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+.ui-select__swap > span::before { content: attr(data-char); }
 /* 保留原生 select 用于表单和无 JS 回退 */
 .ui-select--custom .ui-select__native {
   position: absolute;
@@ -937,15 +959,6 @@
   height: 100%;
   opacity: 0;
   pointer-events: none;
-}
-.ui-select--custom .ui-menu {
-  left: 0;
-  min-width: auto;
-  width: max-content;
-  /* 不固定 right，也不强制与触发器等宽；宽度由最长菜单项撑开 */
-}
-.ui-select--custom .ui-menu .ui-menu__item {
-  white-space: nowrap;
 }
 .ui-select__trigger:disabled {
   opacity: 0.45;
@@ -1072,10 +1085,71 @@ select:not(.ui-select__control):not(.ui-select__native):disabled {
   transform-origin: bottom right;
 }
 @media (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-appearance-motion='reduced'])) .ui-menu {
+  :where(html:not([data-appearance-motion='reduced'])) .ui-menu:not([data-select-menu]) {
     animation: ui-menu-in var(--dur-fast) var(--ease-out-expo);
   }
 }
+
+/* Select 的列表始终按最终位置排版。动画只改变底板轮廓和选项显隐。 */
+.ui-menu[data-select-menu] {
+  top: calc(100% + 12px);
+  display: flex;
+  flex-direction: column;
+  min-width: 100%;
+  max-width: calc(100vw - 16px);
+  overflow: visible;
+  isolation: isolate;
+}
+.ui-select__list {
+  position: relative;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: calc(var(--ui-radius-lg) - 4px);
+  overflow-wrap: anywhere;
+}
+.ui-select__surface { display: none; }
+[data-plain-menu][data-ending-style]:not([data-select-moving]) {
+  visibility: hidden;
+}
+:is(.ui-menu, .ui-model-menu__surface)[data-select-moving] {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+[data-select-moving]::before {
+  content: '';
+  position: absolute;
+  inset: var(--select-bounds);
+  border-radius: var(--select-radius);
+  box-shadow: var(--glass-shadow-menu);
+  opacity: var(--select-shadow);
+  pointer-events: none;
+}
+[data-select-moving] > .ui-select__surface {
+  display: block;
+  position: absolute;
+  top: -1px;
+  left: -1px;
+  width: calc(100% + 2px);
+  height: calc(100% + 2px);
+  overflow: visible;
+  pointer-events: none;
+  fill: var(--theme-surface);
+  stroke: var(--theme-border);
+}
+[data-select-moving] > :is(.ui-select__list, .ui-model-menu) {
+  overflow: hidden;
+  opacity: var(--glass-out, 0);
+  clip-path: inset(var(--select-bounds) round var(--select-radius));
+}
+[data-select-moving] .ui-select__list :is(.ui-menu__item, .ui-menu__label),
+[data-select-moving] .ui-model-menu :is([role='menuitem'], [data-glass-item], .ui-model-menu__empty) {
+  --select-in: clamp(0, calc((var(--glass-items, 0) - var(--glass-i, 0) * var(--glass-gap)) / var(--glass-fade)), 1);
+  opacity: calc(var(--select-in) * var(--select-ink, 1));
+  translate: 0 calc((1 - var(--select-in)) * 6px);
+}
+[data-select-moving] .ui-menu__item:disabled { --select-ink: 0.4; }
 
 .ui-menu__label {
   display: block;

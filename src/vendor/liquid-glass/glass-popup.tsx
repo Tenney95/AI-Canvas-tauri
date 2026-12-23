@@ -63,9 +63,10 @@ import { createPortal } from 'react-dom'
 
 import { drawAround, drawDom, whenSettled } from './dom-snapshot'
 import { GLOW, GLOW_SMALL, GOOEY, HANDED_ON, MENU, MORPH, MORPH_GLOW, MORPH_GLOW_SMALL, QUICK, SPRINGS, TEMPO_CSS, clamp, getGlassEngine, lerp, mixRgb, rgbCss, smooth, stepSpring, surfaceColorOf, tempoOf, type GlassEngine, type GlassTempo, type GlassLens, type GlassView, type Rgb, type Spring } from './engine'
+import { DESIGN_HEIGHT, HOVER_SCALE, PRESS_SCALE, SETTLE, maxTriggerScale, groupedStep, LIST_OUT, REWIND_RATE, rewindFrame, rewindStart, stepStretch, stretchPanel, stretchPull, type StretchFrame } from './popup-motion'
 import { GlassStyles } from './glass-layer'
 
-const DESIGN_HEIGHT = 120
+
 /** The control is GlassButton's glass: its tint, no frost, its light and shadow. */
 const TINT = 0.6
 /**
@@ -91,8 +92,6 @@ const ITEMS = ':is([role=option],[role=menuitem],[data-glass-item])'
 /** What lights the surface where it is pressed: the items, and anything marked `data-glass-pick` (a popover's Close). */
 const PICKS = ':is([role=option],[role=menuitem],[data-glass-item],[data-glass-pick])'
 const LIST = ':is([role=listbox],[role=menu],[data-glass-list])'
-/** Closing, a stretching surface's list is gone this long (seconds) after the close begins, ahead of the glass. */
-const LIST_OUT = 0.07
 /** What a morphing surface writes on its content for the list: where it is, how large, its cut and its focus. */
 /**
  * What a surface writes on its list, on every frame of its motion: where it is, how large, its
@@ -100,20 +99,7 @@ const LIST_OUT = 0.07
  * (CSS below), so a frame restyles the list alone, not every item and label inside it.
  */
 const RIDE = ['--glass-ride-x', '--glass-ride-y', '--glass-zoom', '--glass-clip', '--glass-soft']
-/** The bridge forms fast; once the thread has broken, what is left of the tension lets go at once. */
-const ATTACH = { omega: 28, zeta: 1 }
-const LET_GO = { omega: 16, zeta: 1 }
-/** How far through the opening the near edge has crossed the gap, and the list shows. */
-const NEAR_EDGE = 0.3
-/** A grouped menu holds on a little longer while the shoulders round out. */
-const GROUP_NEAR_EDGE = 0.45
-/** Closed, the control answers the pointer as GlassButton does (GlassLayer's own values). */
-const PRESS_SCALE = 1.08
-const HOVER_SCALE = 1.04
 const HOVER_GROW = 0.08
-const MAX_GROW_PX = 6
-/** Once the popup is back inside it, the control swells as if hovered for this long (seconds), then lets go. */
-const SETTLE = 0.16
 /** A morphing control lights up as it takes its surface back: this much of a press, at its middle. */
 const SETTLE_GLOW = 0.7
 /** What a morphing popup's light does to the content on it: how much it brightens it (× the light there), and the soft white bloom it leaves around it (px, alpha). */
@@ -307,11 +293,9 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
   let wasShut = true
   let moving = false
   let joined = false
-  let wasJoined = false
-  let pushed = false
-  let snapped = false
+  const tension = { wasJoined: false, pushed: false, snapped: false }
   /** The opening as it played, frame by frame; and where a rewind of it has got to (seconds, or null). */
-  let rec: { t: number; open: number; bridge: number; rc: number; reveal: number; snapped: boolean; cross: number; calm: number; drop: number }[] = []
+  let rec: (StretchFrame & { cross: number; calm: number; drop: number })[] = []
   let recT = 0
   let rewind: number | null = null
   let panelDrawn = false
@@ -338,9 +322,9 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
   let out = 0
   let lastPlace = -1
   let placed = -1
-  // Grouped lists reuse a small set of --glass-i positions. Their length must not
+  // Select and grouped lists reuse a small set of --glass-i positions. Their length must not
   // add empty frames to the recording that plays back when the popup closes.
-  const slots = (count: number) => content?.hasAttribute('data-glass-grouped') && lastPlace >= 0 ? lastPlace + 1 : count
+  const slots = (count: number) => lastPlace >= 0 && (content?.hasAttribute('data-glass-grouped') || content?.getAttribute('role') === 'listbox') ? lastPlace + 1 : count
   const stepItems = (goal: number, dt: number, still: boolean, fixed?: number) => {
     if (!content) return false
     if (grows) {
@@ -478,7 +462,7 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
     return glowHold > 0 || a || (b && glow.x > 0.004)
   }
 
-  const maxScale = () => 1 + (2 * MAX_GROW_PX) / Math.max(host?.offsetWidth ?? 1, 1)
+  const maxScale = () => maxTriggerScale(host?.offsetWidth ?? 1)
   /** Hover swells the control and press grows it, as GlassLayer does; an open popup holds it still. */
   const stepSwell = (dt: number, still: boolean) => {
     if (!host) return false
@@ -591,59 +575,25 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
     // The trigger: it sags towards the panel while they hold on, and jolts away when they part.
     // The pull on it grows as the panel comes out and eases off as it goes back in, so the
     // trigger is already at rest when the popup leaves.
-    const hold = c ? b * smooth(0, 0.6, clamp(open.x)) : 0
+    const pull = stretchPull(c ? open.x : 0, b, rc)
     const body = {
       cx: a.left + a.width / 2,
       // (A morphing control is thrown down by its own weight at the press, before its surface comes out.)
-      cy: a.top + a.height / 2 + dir * (TUNE.triggerSag * hold - TUNE.triggerJolt * rc) + (morphs ? way * MORPH.throw * thrown : 0),
-      hx: ((a.width / 2) * sk + grow * swX.x) * stretch.x - 1.5 * hold + 3.2 * rc,
-      hy: ((a.height / 2) * sk + grow * swY.x) * stretch.y + hold - 2 * rc,
+      cy: a.top + a.height / 2 + dir * pull.sag + (morphs ? way * MORPH.throw * thrown : 0),
+      hx: ((a.width / 2) * sk + grow * swX.x) * stretch.x + pull.dx,
+      hy: ((a.height / 2) * sk + grow * swY.x) * stretch.y + pull.dy,
     }
     let blob: GlassLens['blob']
     /** How far the surface sticks out of the control, 0–1: its shadow comes with it. */
     let out = 0
     joined = false
     if (c && !morphs && !grows) {
-      const y = clamp(open.x, -0.04, 1.08)
-      const t = clamp(y)
-      const edge = dir < 0 ? a.top : a.bottom
-      const panelNear = dir < 0 ? c.bottom : c.top
-      const panelFar = dir < 0 ? c.top : c.bottom
       const grouped = content?.hasAttribute('data-glass-grouped')
-      // The panel starts inside the trigger. Its near edge crosses the gap first and leans back
-      // towards the trigger while the bridge holds; a jolt throws it the other way.
-      // (A panel still inside the trigger has nowhere to be thrown.)
-      const jolt = dir * TUNE.panelJolt * rc * smooth(0, 0.35, t)
-      const near = lerp(edge - dir * 6, panelNear - dir * TUNE.neckPull * b, smooth(0, grouped ? GROUP_NEAR_EDGE : NEAR_EDGE, t)) + jolt
-      const far = lerp(edge - dir, panelFar, y) + jolt * 0.5
-      // Grow straight out of the trigger first. Only the extra width and offset
-      // of a grouped menu lag behind, on the same spring in both directions.
-      const spread = grouped ? y * smooth(NEAR_EDGE, 1 - NEAR_EDGE, t) : y
-      const seed = grouped ? a.width * lerp(0.3, 0.5, smooth(0, 1 - NEAR_EDGE, t)) : a.width * 0.3
-      const hx = lerp(seed, c.width / 2, spread) * (1 - 0.012 * rc)
-      const hy = Math.max(Math.abs(far - near) / 2, 0.5)
-      out = smooth(0, 48, dir * (far - edge))
-      // The softness follows how far the panel sticks out: at full strength a panel still inside
-      // the trigger would swell it, and with none the two bodies would meet in a visible crease.
-      // How small the control is: 1 for a single icon or about five letters (up to twice as wide
-      // as it is tall), 0 from 2.4 times as wide (seven letters).
-      const small = 1 - smooth(2, 2.4, a.width / a.height)
-      const k = Math.max(lerp(TUNE.neckSoftness, TUNE.smallNeckSoftness, small) * b * smooth(0, 90, dir * (far - edge)), 0.05)
-      // Two facing edges stay bridged while the softness is over twice the gap between them.
-      joined = k > 2 * Math.max(dir * (near - (body.cy + dir * body.hy)), 0)
+      const panel = stretchPanel(a, c, body, dir, open.x, b, rc, panelRadius, grouped)
+      out = panel.out
+      joined = panel.joined
       blob = {
-        x: lerp(body.cx, c.left + c.width / 2, clamp(spread)) - body.cx,
-        y: (near + far) / 2 - body.cy,
-        hx,
-        hy,
-        // Still attached, the panel is rounder: surface tension lets go as the neck does.
-        r: Math.min(lerp(panelRadius, panelRadius * 1.8, b), hx, hy),
-        k,
-        // The bridge spans the whole trigger at first and gathers into a neck at its middle. On a
-        // small control a neck that narrow would stand out as a ridge: there it is no thinner
-        // than the control's height allows, and the softness fades towards its far edge.
-        neck: { x: 0, w: Math.max(a.width * lerp(0.2, 0.6, clamp(b)), small * a.height * lerp(TUNE.smallNeck, TUNE.smallNeckWide, clamp(b))) },
-        fade: { amount: clamp(TUNE.smallEdgeFade) * small, reach: TUNE.smallEdgeReach },
+        ...panel.blob,
         // One surface from start to finish: the card's glass, melted into the control's at the neck.
         // A light prompt can be the same white as the menu. Trace the fused
         // silhouette until it parts, without casting a box shadow across the neck.
@@ -735,7 +685,7 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
     const card = !c ? 0 : grows ? smooth(MENU.frostFrom, Math.max(MENU.frostTo, MENU.frostFrom + 0.01), t) : morphs ? smooth(MORPH.frostFrom, Math.max(MORPH.frostTo, MORPH.frostFrom + 0.01), clamp(calm.x)) : (1 - smooth(0, 0.35, clamp(b))) * smooth(0.35, 0.8, t)
     // Parted: the control draws itself alone, with its own shadow, whatever the card does.
     // What the control's own content takes of all this: the sag and the throw, and the squash.
-    const sway = { y: body.cy - (a.top + a.height / 2), sx: 1 + (3.2 * rc - 1.5 * hold) / (a.width / 2), sy: 1 + (hold - 2 * rc) / (a.height / 2) }
+    const sway = { y: body.cy - (a.top + a.height / 2), sx: 1 + pull.dx / (a.width / 2), sy: 1 + pull.dy / (a.height / 2) }
     // The list rides the panel the same way (its near edge is thrown twice as far as its far one).
     const ride = c ? 0.75 * dir * TUNE.panelJolt * rc * smooth(0, 0.35, clamp(open.x)) : 0
     // The light: around where the press landed, a little wider as it fades. The light that opens
@@ -1106,7 +1056,7 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
         if (!goal) release()
         return (moving = false)
       }
-      if (goal && open.x === 0 && !pushed) {
+      if (goal && open.x === 0 && !tension.pushed) {
         // Opened without a press (the keyboard): the light starts at the control's centre.
         if (!pressed && !glowHold && glow.x < 0.08) light(undefined, undefined, 1, false, true)
         for (const p of [...pages, panelPage]) if (p) p.stale = true
@@ -1114,7 +1064,7 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
         recT = 0
       }
       if (grows) {
-        pushed = !!goal
+        tension.pushed = !!goal
         // The surface has no box yet (it is still being placed): the glass waits for it.
         if (goal && !live) return (moving = true)
         // One spring, both ways: turned round half way, it carries on from where it is at the speed it has.
@@ -1152,13 +1102,7 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
       }
       if (content?.hasAttribute('data-glass-grouped')) {
         if (goal && !bounds) return (moving = true)
-        // Give a tall menu time to emerge over the same physical distance as
-        // a short Select. Ease back to the normal tempo before the items arrive.
-        const pace = Math.min(1, Math.sqrt(DESIGN_HEIGHT / (bounds?.height || DESIGN_HEIGHT)))
-        dt *= lerp(pace, 1, smooth(GROUP_NEAR_EDGE, TUNE.itemsAt, open.x))
-        // A single 30 Hz frame at quick tempo can skip detachAt altogether.
-        // Bound the spring step while forming the neck, including on a short list.
-        if (goal && open.x < TUNE.detachAt) dt = Math.min(dt, 1 / 30)
+        dt = groupedStep(dt, !!goal, open.x, bounds?.height)
       }
       // A morphing surface may stay as it is for a moment before it goes back in (MORPH.closeDelay).
       if (goal) {
@@ -1173,14 +1117,9 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
       // (MORPH.closeSoft: a morphing surface goes back in on a spring of its own instead, below.)
       const soft = morphs && MORPH.closeSoft > 0.5
       if (!goal && rewind === null && rec.length > 1 && open.x > 0.004 && !soft) {
-        // Skip the settled tail, where nothing visible is left to undo.
-        const shown = slots(content?.querySelectorAll(ITEMS).length ?? 0) * TUNE.itemsGap + TUNE.itemsFade
-        let i = rec.length - 1
-        // (A morph landed past the surface and came back: that swell is undone too, only its rest is skipped.)
-        const rested = (f: (typeof rec)[number]) =>
-          morphs ? Math.abs(f.open - 1) < 0.012 && Math.abs(f.cross - 1) < 0.012 && f.calm > 0.95 && Math.abs(f.rc) < 0.01 && f.drop > 0.995 : f.open >= 0.995 && f.bridge <= 0.02 && f.reveal >= shown
-        while (i > 0 && rested(rec[i])) i--
-        rewind = rec[Math.min(i + 1, rec.length - 1)].t
+        const count = slots(content?.querySelectorAll(ITEMS).length ?? 0)
+        rewind = rewindStart(rec, count, morphs ? f =>
+          Math.abs(f.open - 1) < 0.012 && Math.abs(f.cross - 1) < 0.012 && f.calm > 0.95 && Math.abs(f.rc) < 0.01 && f.drop > 0.995 : undefined)
       }
       if (goal && rewind !== null) {
         // Reopened on the way back: the opening carries on from this very frame.
@@ -1189,37 +1128,30 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
         recT = at
         rewind = null
         open.v = cross.v = calm.v = bridge.v = recoil.v = 0
-        pushed = open.x > 0.02
+        tension.pushed = open.x > 0.02
       }
       if (rewind !== null) {
-        rewind -= dt * (morphs ? MORPH.closePace : TUNE.closeSpeed / Math.max(TUNE.openSpeed, 0.1))
+        rewind -= dt * (morphs ? MORPH.closePace : REWIND_RATE)
         if (rewind <= 0) {
           rewind = null
           rec = []
           open.x = open.v = cross.x = cross.v = calm.x = calm.v = drop.x = drop.v = bridge.x = bridge.v = recoil.x = recoil.v = 0
-          pushed = snapped = wasJoined = false
+          tension.pushed = tension.snapped = tension.wasJoined = false
           stepItems(0, dt, true)
           rebound()
           release()
           dirty()
           return (moving = rebounding)
         }
-        let j = rec.length - 2
-        while (j > 0 && rec[j].t > rewind) j--
-        const f0 = rec[j]
-        const f1 = rec[j + 1]
-        const u = clamp((rewind - f0.t) / Math.max(f1.t - f0.t, 1e-4))
-        open.x = lerp(f0.open, f1.open, u)
-        bridge.x = lerp(f0.bridge, f1.bridge, u)
-        recoil.x = lerp(f0.rc, f1.rc, u)
+        const { f0, f1, u, reveal: at } = rewindFrame(rec, rewind, open, bridge, recoil)
         cross.x = lerp(f0.cross, f1.cross, u)
         calm.x = lerp(f0.calm, f1.calm, u)
         drop.x = lerp(f0.drop, f1.drop, u)
         drop.v = 0
         open.v = cross.v = calm.v = bridge.v = recoil.v = 0
-        snapped = f0.snapped
-        wasJoined = joined
-        stepItems(0, dt, false, lerp(f0.reveal, f1.reveal, u))
+        tension.snapped = f0.snapped
+        tension.wasJoined = joined
+        stepItems(0, dt, false, at)
         return (moving = true)
       }
       if (morphs) {
@@ -1230,8 +1162,8 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
         // Its weight: the press throws the control down (by MORPH.throw) and it swings back.
         // Heavier glass is thrown less and swings slower, as in the stretch.
         const heavy = Math.max(MORPH.weight, 0.1)
-        if (goal && !pushed) {
-          pushed = true
+        if (goal && !tension.pushed) {
+          tension.pushed = true
           // (Reopened on its way back in: it carries on from where it is, with no throw and no wait.)
           if (open.x > 0.02) waited = Math.max(MORPH.openDelay, MORPH.dropDelay)
           else {
@@ -1239,7 +1171,7 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
             recoil.v += MORPH.kick / heavy
           }
         }
-        if (!goal) pushed = false
+        if (!goal) tension.pushed = false
         // The surface waits for the throw (MORPH.openDelay), then opens out of the control.
         const held = goal === 1 && waited < MORPH.openDelay
         if (goal) waited += dt
@@ -1282,37 +1214,14 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
         }
         return moving
       }
-      const weight = Math.max(TUNE.weight, 0.1)
-      const kick = TUNE.kick / weight
-      const m1 = stepSpring(open, goal, goal ? { omega: TUNE.openSpeed, zeta: TUNE.openDamping } : { omega: TUNE.closeSpeed, zeta: 0.7 }, dt)
-      const attached = live && (goal ? open.x < TUNE.detachAt : true)
-      const m2 = stepSpring(bridge, attached ? 1 : 0, attached || !goal ? ATTACH : snapped ? LET_GO : { omega: TUNE.snapSpeed, zeta: 1 }, dt)
-      // Jolts: the panel pushing out, the neck snapping, the panel bumping back in.
-      if (goal && !pushed && open.x > 0.02) {
-        pushed = true
-        recoil.v += kick * 0.5
-      }
-      if (!goal) pushed = snapped = false
-      if (wasJoined && !joined && goal && !snapped) {
-        snapped = true
-        recoil.v += kick
-      }
-      if (!wasJoined && joined && !goal) recoil.v += kick * 0.5
-      wasJoined = joined
-      let m3 = stepSpring(recoil, 0, { omega: TUNE.recoilSpeed / Math.sqrt(weight), zeta: Math.min(TUNE.recoilDamping, 0.999) }, dt)
-      // The jolt dies out slowly: for its last seconds it moves the glass by less than a
-      // fiftieth of a pixel. That is rest, and the loop may stop.
-      if (m3 && Math.abs(recoil.x) < 0.006 && Math.abs(recoil.v) < 0.02) {
-        recoil.x = recoil.v = 0
-        m3 = false
-      }
+      const springMoving = stepStretch(open, bridge, recoil, tension, goal, live, joined, dt)
       const m4 = stepItems(goal, dt, false)
       // Only once nothing of the panel shows outside the trigger.
       if (!goal && open.x < 0.004) release()
-      moving = m1 || m2 || m3 || m4
+      moving = springMoving || m4
       if (goal && moving && rec.length < 1500) {
         recT += dt
-        rec.push({ t: recT, open: open.x, bridge: bridge.x, rc: recoil.x, reveal, snapped, cross: 0, calm: 0, drop: 0 })
+        rec.push({ t: recT, open: open.x, bridge: bridge.x, rc: recoil.x, reveal, snapped: tension.snapped, cross: 0, calm: 0, drop: 0 })
       }
       return moving
     }

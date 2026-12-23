@@ -1,3 +1,5 @@
+import { PULL, stepPullSprings, type TriggerPull, clamp, lerp, smooth, stepSpring, type Spring } from './popup-motion'
+
 // Liquid Glass engine — one shared WebGL2 context that draws every glass surface on the
 // page and copies each result into the surface's own 2D <canvas>, so a page full of
 // glass never hits the browser's WebGL context limit.
@@ -315,34 +317,7 @@ export type GlassEngine = {
   resolveColor: (css: string) => Rgba
 }
 
-/** Damped spring. `omega` = speed (rad/s), `zeta` = damping ratio (< 1 bounces). Returns true while moving. */
-export type Spring = { x: number; v: number }
-export function stepSpring(s: Spring, target: number, { omega, zeta }: { omega: number; zeta: number }, dt: number) {
-  const d = s.x - target
-  if (zeta > 0.9995) {
-    const b = s.v + omega * d
-    const e = Math.exp(-omega * dt)
-    s.x = target + (d + b * dt) * e
-    s.v = (s.v - omega * b * dt) * e
-  } else {
-    const wd = omega * Math.sqrt(1 - zeta * zeta)
-    const b = (s.v + zeta * omega * d) / wd
-    const e = Math.exp(-zeta * omega * dt)
-    const cos = Math.cos(wd * dt)
-    const sin = Math.sin(wd * dt)
-    const x = (d * cos + b * sin) * e
-    s.x = target + x
-    s.v = e * wd * (b * cos - d * sin) - zeta * omega * x
-  }
-  // Thresholds scale with the target so pixel springs do not idle on an invisible tail.
-  const scale = Math.max(1, Math.abs(target))
-  const settled = Math.abs(s.x - target) < 5e-4 * scale && Math.abs(s.v) < 0.005 * scale
-  if (settled) {
-    s.x = target
-    s.v = 0
-  }
-  return !settled
-}
+export { PULL, rubberBand, SPRINGS, clamp, GOOEY, lerp, QUICK, smooth, stepSpring, type Spring } from './popup-motion'
 
 /**
  * The light of a press. The rule, kept here and applied by the engine:
@@ -515,74 +490,6 @@ export const LIGHT = {
   fade: 0.42,
 }
 
-/** Every spring the kit uses. Hover width/height bounce out of phase: the glass wobbles like a drop. */
-export const SPRINGS = {
-  press: { omega: 16, zeta: 0.6 },
-  hoverX: { omega: 17, zeta: 0.42 },
-  hoverY: { omega: 12, zeta: 0.34 },
-  /** A droplet separating from the body: slow, one small overshoot. */
-  dropletOut: { omega: 5, zeta: 0.72 },
-  /** The droplet melting back in (pointer leaves or presses). */
-  dropletIn: { omega: 13, zeta: 0.7 },
-  /** A row of droplets budding off (BUD): the body pulling back, a droplet on its way out, and all of it going back in. */
-  budBody: { omega: 9, zeta: 0.6 },
-  budOut: { omega: 10.8, zeta: 0.75 },
-  budIn: { omega: 31.46, zeta: 1 },
-  /** A lens sliding to the newly selected option. */
-  slide: { omega: 14, zeta: 0.75 },
-  /** A dragged lens following the finger. */
-  drag: { omega: 40, zeta: 0.999 },
-} as const
-
-/**
- * Glass that a held pointer pulls after itself: press it, drag away, and it follows a little way
- * through a rubber band, stretches along the pull and thins across it, then swings back like gel
- * when let go. It is for buttons: the engine does it for glass whose view says `pull: true`
- * (GlassLayer does, so Button, Action Button and Button Group; `pull={false}` there keeps one in
- * its place), the innermost one under the press, by moving and stretching its host (CSS
- * `translate` and `scale`, content included). The control of a surface that opens (GlassPopup:
- * Select, Dropdown Menu, Popover, Menu) is a button too while it is shut, and opens when the press
- * is let go on it. No other glass is pulled, and `on: false` here turns it off everywhere. The motion and its numbers are those of Glass HQ's liquid-glass 0.0.2 (MIT,
- * https://github.com/Glass-HQ/liquid-glass). Read on every frame: do not tune them casually.
- */
-export const PULL = {
-  on: true,
-  /**
-   * Glass whose longer side is at most this (px) is small: it follows the pointer from the point
-   * it was pressed at. Larger glass moves only once the pointer is past its edge, by how far past.
-   */
-  smallUntil: 72,
-  /** The furthest the pull moves small glass, px: `smallReach + smallReachPerPx × its longer side`. */
-  smallReach: 4,
-  smallReachPerPx: 0.15,
-  /** The same for larger glass, `reachMax` at most. */
-  reach: 3,
-  reachPerPx: 0.04,
-  reachMax: 10,
-  /** How fast the band stiffens: 0.55 is a scroll view's. */
-  resistance: 0.55,
-  /** Following the pointer takes `follow + followPerPx × the longer side` seconds, without bounce (larger glass is heavier). */
-  follow: 0.18,
-  followPerPx: 5e-4,
-  /** Let go: back to rest in about `release` seconds, overshooting like gel (`releaseBounce`: 0 = none, towards 1 = more). */
-  release: 0.5,
-  releaseBounce: 0.42,
-  /**
-   * The stretch along one axis: `stretch × the pull ÷ the glass's size that way`, plus
-   * `stretchPerSpeed ×` the pull's own speed and `stretchPerDrift ×` the speed the glass's place
-   * on the page moves at (px/s). Small glass stretches by `smallStretchMax` at most, larger by
-   * `stretchMax`. Across, the glass thins by the square root of the stretch.
-   */
-  stretch: 0.5,
-  stretchPerSpeed: 7e-5,
-  stretchPerDrift: 5e-5,
-  smallStretchMax: 0.2,
-  stretchMax: 0.12,
-  /** The drift speed is smoothed in at this rate while held, and dies out at `driftOut` (per second). */
-  driftIn: 12,
-  driftOut: 10,
-}
-
 /**
  * Cohesion: the glass of two buttons that come near each other melts into one body, as two drops
  * of liquid do. Within reach the sides that face each other lean out, nearer still a bridge forms
@@ -670,15 +577,6 @@ export const HANDED_ON = new WeakSet<Event>()
  * (it also marks <html data-glass-tempo>); a component's `tempo` prop overrides it for that one.
  */
 export type GlassTempo = 'default' | 'quick'
-/** What `quick` plays the motions at. Popups: × their pace. Menu: its spring times (seconds). */
-export const QUICK = {
-  /** The stretch (Select, Dropdown Menu): 2.12 × as fast opening (in place by 250 ms), 1.12 × closing (gone by 200 ms). */
-  stretch: { open: 2.12, close: 1.12 },
-  /** The morph (Popover, Dropdown Menu `over`): the way down included, in place by 250 ms; back in by 200 ms. */
-  morph: { open: 3.4, close: 2.08 },
-  /** The growing menu (Menu): MENU.open and MENU.close in place of Glass HQ's 0.42 and 0.32. */
-  menu: { open: 0.4, close: 0.27 },
-}
 let tempoNow: GlassTempo = 'default'
 const tempoListeners = new Set<() => void>()
 /** The page's tempo. */
@@ -707,57 +605,6 @@ export const tempoOf = (own?: GlassTempo) => own ?? tempoNow
 export const TEMPO_CSS = `[data-glass-tempo=quick]{--glass-swap-time:.25s;--glass-swap-ease:cubic-bezier(0.23,1,0.32,1);--glass-letter-time:.25s;--glass-letter-ease:cubic-bezier(0.23,1,0.32,1)}
 [data-glass-tempo=default]{--glass-swap-time:.38s;--glass-swap-ease:cubic-bezier(.2,.8,.2,1);--glass-letter-time:.4s;--glass-letter-ease:ease-out}`
 
-/** A rubber band: a short pull follows almost one to one, a long one nears `limit` and never reaches it. */
-export function rubberBand(offset: number, limit: number, resistance = 0.55) {
-  if (!(limit > 0)) return 0
-  return Math.sign(offset) * limit * (1 - 1 / ((Math.abs(offset) * resistance) / limit + 1))
-}
-
-/**
- * The gooey popup: a surface (a list, a menu, a popover) that swells out of its anchor as one
- * body of glass, holds on by a neck that thins and snaps, and plays the same motion backwards to
- * close. Used by GlassPopup (`glass-popup.tsx`). These values are the look: do not tune them casually.
- */
-export const GOOEY = {
-  /** How heavy the two halves are. Heavier glass is thrown less by a jolt and swings back slower. */
-  weight: 6,
-  /** The panel opening: speed, and damping (below 1 it overshoots as it lands). */
-  openSpeed: 11,
-  openDamping: 1,
-  /** Closing replays the opening backwards, at closeSpeed / openSpeed × its pace (equal = the same pace). */
-  closeSpeed: 26,
-  /** The panel lets go of the trigger once it is this far open (0–1). */
-  detachAt: 0.1,
-  /** How fast the neck thins once it lets go (lower = a slower snap). */
-  snapSpeed: 5.6,
-  /** Bridge softness in px at full strength, and how far the panel leans back towards the trigger. */
-  neckSoftness: 50,
-  neckPull: 11,
-  /** The jolt when the neck snaps: its strength, how fast it swings, how soon it dies out (higher = sooner). */
-  kick: 6,
-  recoilSpeed: 4,
-  recoilDamping: 1,
-  /** How far each half is thrown by a jolt, and how far the trigger sags while attached (px). */
-  triggerJolt: 0,
-  panelJolt: 0,
-  triggerSag: 6,
-  /** The list: how far open the panel is when the first option appears (0–1), the delay between options and each one's fade (seconds). */
-  itemsAt: 0.85,
-  itemsGap: 0.06,
-  itemsFade: 0.22,
-  /**
-   * Small controls only: a single icon, or a label of about five letters (up to roughly twice as
-   * wide as they are tall). The bridge is as wide as the whole control there, so it gets its own
-   * softness in px (in place of neckSoftness), a fade of that softness towards the control's far
-   * edge (0–1, and how far in it recovers, × the height) and a neck no thinner than this × the
-   * height, at first and once it has gathered. Wider controls keep the values above.
-   */
-  smallNeckSoftness: 14,
-  smallEdgeFade: 1,
-  smallEdgeReach: 0.5,
-  smallNeck: 0.6,
-  smallNeckWide: 1.2,
-}
 
 /**
  * The morphing popup: a control that becomes its surface. The surface (Card's glass, as in the
@@ -917,12 +764,6 @@ export const MENU = {
   frostTo: 0.3,
 }
 
-export const lerp =(a: number, b: number, t: number) => a + (b - a) * t
-export const clamp = (v: number, a = 0, b = 1) => Math.max(a, Math.min(b, v))
-export const smooth = (a: number, b: number, v: number) => {
-  const t = clamp((v - a) / (b - a))
-  return t * t * (3 - 2 * t)
-}
 export const mixRgb = (a: Rgb, b: Rgb, t: number): Rgb => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)]
 export const rgbCss = (c: Rgb) => `rgb(${Math.round(c[0] * 255)} ${Math.round(c[1] * 255)} ${Math.round(c[2] * 255)})`
 
@@ -2288,15 +2129,7 @@ function createEngine(): GlassEngine | null {
   // Pull (PULL): glass a held pointer drags after itself, where the view asks for it (buttons).
   // One pointer holds one glass, the innermost under the press. The engine moves its host (CSS `translate`) and stretches it (CSS
   // `scale`, times the view's own `grow`), and lets go when the pointer does.
-  type Pulled = {
-    /** How far the glass has come after the pointer, each way (px). */
-    x: Spring
-    y: Spring
-    /** The pointer that holds it: where it pressed, where it is, and where the glass rested then. */
-    by: { id: number; x: number; y: number; nowX: number; nowY: number; cx: number; cy: number; lastX: number; lastY: number; size: number } | null
-    /** How fast the glass's own place on the page moves while held (px/s, smoothed). */
-    driftX: number
-    driftY: number
+  type Pulled = TriggerPull & {
     /** The host's own CSS `translate` (a centring class), which the pull adds to. */
     own: string[] | null
     /** React can detach the portal canvas before the effect disposes this view. */
@@ -2336,40 +2169,10 @@ function createEngine(): GlassEngine | null {
     } else if (s.by || s.x.x !== 0 || s.y.x !== 0 || s.x.v !== 0 || s.y.v !== 0 || s.driftX !== 0 || s.driftY !== 0) {
       const w = Math.max(host.offsetWidth, 1)
       const h = Math.max(host.offsetHeight, 1)
-      const size = Math.max(w, h)
-      const small = size <= PULL.smallUntil
-      let tx = 0
-      let ty = 0
-      const by = s.by
-      if (by) {
-        const at = restOf(host, s)
-        // Small glass: how far the pointer has gone since the press. Larger: how far past the edge it is.
-        const dx = small ? by.nowX - by.x - (at.x - by.cx) : by.nowX - clamp(by.nowX, at.x - w / 2, at.x + w / 2)
-        const dy = small ? by.nowY - by.y - (at.y - by.cy) : by.nowY - clamp(by.nowY, at.y - h / 2, at.y + h / 2)
-        const limit = small ? PULL.smallReach + PULL.smallReachPerPx * size : Math.min(PULL.reachMax, PULL.reach + PULL.reachPerPx * size)
-        tx = rubberBand(dx, limit, PULL.resistance)
-        ty = rubberBand(dy, limit, PULL.resistance)
-        if (dt > 0) {
-          s.driftX += ((at.x - by.lastX) / dt - s.driftX) * Math.min(1, dt * PULL.driftIn)
-          s.driftY += ((at.y - by.lastY) / dt - s.driftY) * Math.min(1, dt * PULL.driftIn)
-        }
-        by.lastX = at.x
-        by.lastY = at.y
-      } else {
-        s.driftX = Math.abs(s.driftX) < 1 ? 0 : s.driftX * Math.exp(-dt * PULL.driftOut)
-        s.driftY = Math.abs(s.driftY) < 1 ? 0 : s.driftY * Math.exp(-dt * PULL.driftOut)
-      }
-      const spring = by ? { omega: (2 * Math.PI) / (PULL.follow + PULL.followPerPx * by.size), zeta: 1 } : { omega: (2 * Math.PI) / PULL.release, zeta: 1 - PULL.releaseBounce }
-      const mx = stepSpring(s.x, tx, spring, dt)
-      const my = stepSpring(s.y, ty, spring, dt)
-      const most = small ? PULL.smallStretchMax : PULL.stretchMax
-      const along = (pull: Spring, length: number, drift: number) =>
-        Math.min(most, (PULL.stretch * Math.abs(pull.x)) / length + PULL.stretchPerSpeed * Math.abs(pull.v) + PULL.stretchPerDrift * Math.abs(drift))
-      const kx = along(s.x, w, s.driftX)
-      const ky = along(s.y, h, s.driftY)
-      sx = (1 + kx) / Math.sqrt(1 + ky)
-      sy = (1 + ky) / Math.sqrt(1 + kx)
-      moving = !!by || mx || my || s.driftX !== 0 || s.driftY !== 0
+      const pull = stepPullSprings(s, w, h, s.by ? restOf(host, s) : null, dt)
+      sx = pull.sx
+      sy = pull.sy
+      moving = pull.moving
     }
     const on = Math.abs(s.x.x) > 0.01 || Math.abs(s.y.x) > 0.01
     const px = `${s.x.x.toFixed(3)}px`

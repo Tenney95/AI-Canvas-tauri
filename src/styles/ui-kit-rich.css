@@ -407,8 +407,6 @@
 .ui-model-picker__label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ui-model-picker__label.is-placeholder { color: var(--theme-text-muted); }
 .ui-model-menu__surface { position: fixed; }
-.ui-model-menu__surface[data-placement='above'] { --ui-model-enter-y: 4px; transform-origin: bottom left; }
-.ui-model-menu__surface[data-placement='below'] { --ui-model-enter-y: -4px; transform-origin: top left; }
 .ui-model-menu { min-width: 0; }
 .ui-model-menu__empty { margin: 0; padding: var(--ui-pad); font-size: var(--ui-font); color: var(--theme-text-muted); }
 .ui-model-menu__badge {
@@ -463,9 +461,50 @@
   padding: 0 4px 4px;
 }
 @media (prefers-reduced-motion: no-preference) {
-  :where(html:not([data-appearance-motion='reduced'])) :is(.ui-model-menu__surface:not([data-liquid-menu]), .model-dropdown) {
+  :where(html:not([data-appearance-motion='reduced'])) .model-dropdown {
     animation: ui-model-menu-in var(--dur-fast) var(--ease-out-expo);
   }
+  :where(html:not([data-appearance-motion='reduced'], [data-performance-mode])) :is(.model-selector-trigger, .ui-model-picker__trigger):not([data-glass-ready]) {
+    translate: var(--select-translate, var(--select-pull, none));
+    scale: var(--select-scale, var(--select-squeeze, none));
+  }
+}
+.ui-model-menu__surface[data-plain-menu] {
+  display: flex;
+  flex-direction: column;
+  isolation: isolate;
+  overflow: visible;
+}
+.ui-model-menu__surface[data-plain-menu] > .ui-model-menu {
+  position: relative;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 6px;
+}
+.ui-model-menu__surface[data-select-moving] {
+  backdrop-filter: none;
+}
+.ui-model-menu__surface[data-select-moving]::before {
+  backdrop-filter: blur(var(--glass-blur-lg));
+}
+.ui-model-menu__surface[data-select-moving] > .ui-select__surface {
+  fill: var(--glass-bg);
+}
+.ui-model-menu__surface[data-select-moving] > .ui-model-menu {
+  overflow: hidden;
+}
+.ui-model-menu__surface[data-select-moving] .ui-model-menu__group {
+  border-color: transparent;
+}
+.ui-model-menu__surface[data-select-moving] .ui-model-menu__header {
+  background: transparent;
+}
+.ui-model-menu__surface[data-select-moving] .ui-model-menu__header:disabled {
+  --select-ink: 0.38;
+}
+.ui-model-menu__surface[data-ending-style] {
+  pointer-events: none;
 }
 
 /* Group */

@@ -479,7 +479,7 @@ function SelectsSection() {
   return (
     <Section
       id="sg-selects"
-      desc="下拉框支持键盘、分组及禁用项。开启液体玻璃后，玻璃从按钮延伸到列表。减少动态效果时直接显示菜单。"
+      desc="点击时，菜单从按钮拉伸展开，收起时沿原路返回。用键盘操作或开启减少动态效果时，菜单直接开合。"
     >
       <Demo label="下拉选择 · Select" code={'<Select value={value} onChange={setValue} options={options} /> // 菜单默认使用 Portal'}>
         <CustomSelectDemo />

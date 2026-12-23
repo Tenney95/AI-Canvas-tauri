@@ -37,6 +37,33 @@ import ModelPicker, { ModelMenu } from '../../src/components/shared/ModelPicker'
 import { trackModelMenuPosition } from '../../src/components/shared/modelMenuPosition';
 
 describe('模型菜单与触发按钮的间距', () => {
+  it('拉伸中重测仍对齐静止按钮，并保留当前弹簧位移', () => {
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { innerWidth: 800, innerHeight: 700 }));
+    vi.stubGlobal('document', new EventTarget());
+    const vars = new Map<string, string>();
+    const trigger = {
+      style: {
+        removeProperty(key: string) {
+          const value = vars.get(key);
+          vars.delete(key);
+          return value;
+        },
+        setProperty: (key: string, value: string) => vars.set(key, value),
+      },
+      getBoundingClientRect: () => ({ top: 40, bottom: 72 + (vars.has('--select-pull') ? 4 : 0),
+        left: vars.has('--select-squeeze') ? 22 : 20 }),
+    } as unknown as HTMLElement;
+    const menu = { style: {}, dataset: {}, offsetWidth: 380, offsetHeight: 360 } as HTMLElement;
+    const stop = trackModelMenuPosition(trigger, menu);
+    vars.set('--select-pull', '0 4px');
+    vars.set('--select-squeeze', '0.98 1.03');
+    window.dispatchEvent(new Event('resize'));
+    expect(menu.style).toMatchObject({ left: '20px', top: '84px' });
+    expect(vars.get('--select-pull')).toBe('0 4px');
+    expect(vars.get('--select-squeeze')).toBe('0.98 1.03');
+    stop();
+  });
+
   it.each([false, true])('上下翻转、靠右避让与卸载（玻璃 %s）', (glass) => {
     vi.stubGlobal('window', Object.assign(new EventTarget(), { innerWidth: 800, innerHeight: 700 }));
     vi.stubGlobal('document', new EventTarget());
@@ -46,7 +73,7 @@ describe('模型菜单与触发按钮的间距', () => {
       style: {}, dataset: glass ? { liquidMenu: '' } : {}, offsetWidth: 380, offsetHeight: 360,
     } as HTMLElement;
     const stop = trackModelMenuPosition(trigger, panel);
-    const gap = glass ? 12 : 4;
+    const gap = 12;
     expect(panel.style.width).toBe('380px');
     expect(panel.style.maxHeight).toBe('360px');
     expect(panel.style.left).toBe('412px');

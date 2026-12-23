@@ -65,7 +65,7 @@ beforeEach(() => {
 });
 
 describe('共享 Select 迁移语义', () => {
-  it('默认沿用 UI Kit 的选中、分组和禁用样式，按内容定宽并保留原间距', () => {
+  it('默认沿用 UI Kit 的选中、分组和禁用样式，宽度与间距跟随液体版', () => {
     hooks.states = [true, false];
     const tree = Select({ value: 'a', onChange: vi.fn(), options: [
       { label: '分组', options: [{ value: 'a', label: '甲' }, { value: 'b', label: '乙', disabled: true }] },
@@ -82,7 +82,7 @@ describe('共享 Select 迁移语义', () => {
     tree.props.ref.current = { getBoundingClientRect: () => ({ top: 40, bottom: 72, left: 16, width: 240 }) };
     list.props.ref!.current = menu;
     const cleanups = hooks.layouts.map(layout => layout());
-    expect(menu.style).toMatchObject({ width: 'max-content', minWidth: '0', top: '76px' });
+    expect(menu.style).toMatchObject({ width: '240px', minWidth: '240px', top: '84px' });
     expect(menu.dataset.placement).toBe('below');
     cleanups.forEach(cleanup => cleanup?.());
   });
@@ -147,8 +147,8 @@ describe('共享 Select 迁移语义', () => {
     { left: 40, top: 640, bottom: 672, width: 60, contentWidth: 180 },
     { left: 40, top: 8, bottom: 40, width: 500, contentWidth: 120 },
     { left: 550, top: 300, bottom: 332, width: 80, contentWidth: 900 },
-  ])('默认菜单越过父容器并高于层级 10000，位置适配视口 $top', (rect) => {
-    document.documentElement.dataset.liquidGlass = 'on';
+  ].flatMap(rect => ['on', 'off'].map(mode => ({ ...rect, mode }))))('液体玻璃 $mode 的菜单越过父容器并高于层级 10000，位置适配视口 $top', (rect) => {
+    document.documentElement.dataset.liquidGlass = rect.mode;
     hooks.states = [true, false];
     const tree = Select({ value: 'chosen', onChange: vi.fn(), options: [{ value: 'chosen', label: '选中' }] });
     const nodes = elements(tree);
@@ -171,7 +171,7 @@ describe('共享 Select 迁移语义', () => {
     expect(menu.style.position).toBe('fixed');
     expect(menu.dataset.placement).toBe(rect.top > 600 ? 'above' : 'below');
     expect(menu.style.zIndex).toBe('10001');
-    // GlassSelect 对齐触发器。紧凑按钮允许长标签撑开列表，仍需避开视口两侧。
+    // 两种材质都对齐触发器。紧凑按钮允许长标签撑开列表，仍需避开视口两侧。
     expect(menu.offsetWidth).toBe(Math.min(Math.max(rect.width, rect.contentWidth), 624));
     expect(menu.style.minWidth).toBe(`${rect.width}px`);
     expect(Number.parseFloat(menu.style.left)).toBeGreaterThanOrEqual(8);

@@ -7,6 +7,7 @@ import { AnimatePresence, usePresence } from 'framer-motion';
 import { useLiquidGlassEnabled } from '../../services/appearance/liquidGlassMode';
 import { useT } from '../../i18n';
 import { trackModelMenuPosition } from './modelMenuPosition';
+import { createSelectMotion, selectMotionAllowed, useModelTriggerMotion } from './selectMotion';
 
 export interface ModelPickerItem {
   value: string;
@@ -59,7 +60,7 @@ function focusModelMenuControl(menu: HTMLElement | null, control?: HTMLButtonEle
   if (!control) return;
   control.focus({ preventScroll: true });
   const panel = menu?.closest<HTMLElement>('.ui-model-menu__surface, .model-dropdown');
-  const surface = panel?.hasAttribute('data-liquid-menu') ? panel.querySelector<HTMLElement>('.ui-model-menu') : panel;
+  const surface = panel?.querySelector<HTMLElement>('.ui-model-menu') ?? panel;
   if (!surface) return;
   const viewport = surface.getBoundingClientRect();
   const rect = control.getBoundingClientRect();
@@ -73,6 +74,7 @@ function focusModelMenuControl(menu: HTMLElement | null, control?: HTMLButtonEle
 }
 
 interface ModelMenuPortalProps {
+  motion?: ReturnType<typeof useModelTriggerMotion>['motion'];
   id: string;
   open: boolean;
   anchor: RefObject<HTMLElement | null> | HTMLElement | null;
@@ -82,17 +84,32 @@ interface ModelMenuPortalProps {
   onBlur?: FocusEventHandler<HTMLDivElement>;
 }
 
-/** Only the last rendered menu stays for the glass exit. The caller closes
+/** Only the last rendered menu stays for the visual exit. The caller closes
  * immediately, releasing focus, outside listeners and workflow probes. */
-function ModelMenuSurface({ id, anchor, position, panelRef, children, onBlur }: Omit<ModelMenuPortalProps, 'open'>) {
+function ModelMenuSurface({ id, anchor, position, panelRef, children, onBlur, motion }: Omit<ModelMenuPortalProps, 'open'>) {
   const [present, remove] = usePresence();
   const glass = useLiquidGlassEnabled(anchor);
+  const pathRef = useRef<SVGPathElement>(null);
+  const plain = useRef<ReturnType<typeof createSelectMotion> | null>(null);
+  const exit = useRef(remove);
+  useLayoutEffect(() => { exit.current = remove; }, [remove]);
   // Keep the same anchor for the return trip, even after the caller has closed the menu.
   useLayoutEffect(() => {
     const panel = panelRef.current;
     const trigger = anchor && 'current' in anchor ? anchor.current : anchor;
     if (!panel || !trigger) return;
-    const stop = trackModelMenuPosition(trigger, panel, position);
+    const input = motion?.current;
+    input?.trigger?.toggle(true, !!input.keyboard);
+    let bounds: DOMRect;
+    const stop = trackModelMenuPosition(trigger, panel, position, rect => { bounds = rect; });
+    // Read the resting anchor from the positioner, never the previous frame's pull.
+    if (!glass && pathRef.current && !input?.keyboard && selectMotionAllowed()) {
+      plain.current = createSelectMotion(trigger, panel, pathRef.current, () => exit.current?.(), () => bounds);
+    }
+    const onKey = () => { if (input) input.keyboard = true; };
+    const onPointer = () => { if (input) input.keyboard = false; };
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('pointerdown', onPointer, true);
     // The observer pairs the two canvases on the next frame. Avoid flashing an entire
     // static menu first, but release the fallback if no surface can be allocated.
     let frame = 0;
@@ -104,10 +121,24 @@ function ModelMenuSurface({ id, anchor, position, panelRef, children, onBlur }: 
     }
     return () => {
       stop();
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('pointerdown', onPointer, true);
+      plain.current?.dispose();
+      plain.current = null;
+      input?.trigger?.toggle(false, glass || !!input.keyboard);
       cancelAnimationFrame(frame);
       delete panel.dataset.glassPending;
     };
-  }, [anchor, glass, panelRef, position]);
+  }, [anchor, glass, panelRef, position, motion]);
+
+  useLayoutEffect(() => {
+    if (motion?.current.keyboard) {
+      plain.current?.dispose();
+      plain.current = null;
+    } else {
+      plain.current?.play(present);
+    }
+  }, [present, anchor, glass, panelRef, position, motion]);
 
   useLayoutEffect(() => {
     const panel = panelRef.current;
@@ -117,6 +148,7 @@ function ModelMenuSurface({ id, anchor, position, panelRef, children, onBlur }: 
     // into view again if positioning made the list shorter.
     const selected = panel.querySelector<HTMLButtonElement>('[data-model-menu-control]:focus')
       ?? panel.querySelector<HTMLButtonElement>('[aria-checked="true"]:not(:disabled)')
+      ?? panel.querySelector<HTMLButtonElement>('.ui-model-menu__group.has-active > [data-model-menu-group]:not(:disabled)')
       ?? panel.querySelector<HTMLButtonElement>('[data-model-menu-control]:not(:disabled)');
     focusModelMenuControl(panel, selected ?? undefined);
   }, [panelRef, present]);
@@ -124,7 +156,7 @@ function ModelMenuSurface({ id, anchor, position, panelRef, children, onBlur }: 
   useEffect(() => {
     if (present) return;
     const panel = panelRef.current;
-    if (!glass || !panel?.matches('[data-glass-popup]:not([data-glass-off])')) {
+    if (!plain.current && !panel?.matches('[data-glass-popup]:not([data-glass-off])')) {
       remove?.();
       return;
     }
@@ -140,12 +172,13 @@ function ModelMenuSurface({ id, anchor, position, panelRef, children, onBlur }: 
       data-liquid-menu={glass ? '' : undefined}
       data-glass-grouped={glass ? '' : undefined}
       data-glass-skip={glass ? '' : undefined}
-      data-open={glass && present ? '' : undefined}
-      data-ending-style={glass && !present ? '' : undefined}
+      data-open={present ? '' : undefined}
+      data-ending-style={!present ? '' : undefined}
       inert={!present} onBlur={present ? onBlur : undefined}
       onAnimationEnd={event => {
         if (!present && event.animationName === 'glass-hold') remove?.();
       }}>
+      {!glass && <svg className="ui-select__surface" aria-hidden="true"><path ref={pathRef} /></svg>}
       {children}
     </div>, document.body,
   );
@@ -314,6 +347,7 @@ export default function ModelPicker({ groups, value, onChange, placeholder: cust
   const expanded = open && !disabled;
   const currentGroup = groups.find((group) => group.items.some((item) => item.value === value));
   const current = currentGroup?.items.find((item) => item.value === value);
+  const { motion, handlers, labelRef } = useModelTriggerMotion(disabled, current?.label);
   const close = (restoreFocus = false) => {
     setOpen(false);
     if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });
@@ -345,7 +379,7 @@ export default function ModelPicker({ groups, value, onChange, placeholder: cust
 
   return <div ref={wrapRef} className={`ui-select ui-select--custom ui-model-picker nodrag nopan ${className}`}>
     {name && <input type="hidden" name={name} value={value ?? ''} disabled={disabled} />}
-    <button ref={triggerRef} type="button" className="ui-select__control ui-select__trigger ui-model-picker__trigger"
+    <button ref={triggerRef} {...handlers} type="button" className="ui-select__control ui-select__trigger ui-model-picker__trigger"
       disabled={disabled} title={current?.label || placeholder} aria-label={ariaLabel || placeholder}
       data-liquid-select={menuId} data-glass-fill="" aria-haspopup="menu" aria-expanded={expanded} aria-controls={expanded ? menuId : undefined}
       onClick={(event) => { event.stopPropagation(); setOpen((state) => !state); }}
@@ -356,10 +390,10 @@ export default function ModelPicker({ groups, value, onChange, placeholder: cust
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setOpen(true); }
       }}>
       {currentGroup && <ModelBadge group={currentGroup} />}
-      <span className={`ui-model-picker__label${current ? '' : ' is-placeholder'}`}>{current?.label || placeholder}</span>
+      <span ref={labelRef} className={`ui-model-picker__label${current ? '' : ' is-placeholder'}`}>{current?.label || placeholder}</span>
       <Chevron collapsed={!expanded} />
     </button>
-    <ModelMenuPortal id={menuId} open={expanded} anchor={triggerRef} panelRef={portalRef}>
+    <ModelMenuPortal id={menuId} open={expanded} anchor={triggerRef} panelRef={portalRef} motion={motion}>
       <ModelMenu groups={groups} value={value} expandedGroupIds={[...expandedGroupIds]} emptyText={emptyText}
         onChange={(next) => { close(true); onChange(next); }} onClose={() => close(true)}
         onGroupToggle={(id) => setExpandedGroupIds((current) => {
