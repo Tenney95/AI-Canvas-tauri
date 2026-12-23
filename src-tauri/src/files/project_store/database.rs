@@ -82,6 +82,16 @@ pub enum ProjectReadQuery {
         #[serde(rename = "canvasId")]
         canvas_id: String,
     },
+    MediaCanvasInputs {
+        #[serde(rename = "canvasId")]
+        canvas_id: String,
+        #[serde(rename = "nodeId")]
+        node_id: String,
+        #[serde(default, rename = "nodeIds")]
+        node_ids: Vec<String>,
+        #[serde(default, rename = "includeIncoming")]
+        include_incoming: bool,
+    },
     RetiredIds,
     ExchangeQuery {
         #[serde(rename = "recordKey")]
@@ -202,6 +212,8 @@ pub struct ProjectCommitBatch {
     pub expected_project_epoch: Option<i64>,
     #[serde(default)]
     pub expected_canvas: Option<ExpectedCanvasCondition>,
+    #[serde(default)]
+    pub require_no_pending_transfer: bool,
     #[serde(default)]
     pub bump_change_revision: bool,
     #[serde(default)]
@@ -1658,6 +1670,89 @@ fn chat_media_snapshot(
     Ok(out)
 }
 
+/// 按画布和节点主键取生成输入，仅依赖连线的指纹需要有序入边和源节点。
+fn read_media_canvas_inputs(
+    conn: &Connection,
+    canvas_id: &str,
+    node_id: &str,
+    node_ids: &[String],
+    include_incoming: bool,
+) -> StoreResult<Vec<u8>> {
+    validate_id_string(canvas_id, "canvasId")?;
+    validate_id_string(node_id, "nodeId")?;
+    if node_ids.len() > 512 {
+        return Err(ProjectStoreError::invalid_input("媒体输入查询数量超过上限"));
+    }
+    let mut ids = std::collections::BTreeSet::from([node_id.to_owned()]);
+    for id in node_ids {
+        validate_id_string(id, "nodeId")?;
+        ids.insert(id.clone());
+    }
+    let read_error = |error| ProjectStoreError::from_sqlite(&error, "读取媒体输入失败");
+    let _snapshot = conn
+        .is_autocommit()
+        .then(|| conn.unchecked_transaction())
+        .transpose()
+        .map_err(read_error)?;
+    let meta: Option<(i64, i64, String)> = conn
+        .query_row(
+            "SELECT epoch, revision, CASE WHEN ?2 THEN edge_order_json ELSE '[]' END
+             FROM canvases WHERE id = ?1",
+            params![canvas_id, include_incoming],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(read_error)?;
+    let Some((epoch, revision, order)) = meta else {
+        return Ok(b"null".to_vec());
+    };
+    let mut edges = HashMap::new();
+    if include_incoming {
+        let mut stmt = conn.prepare_cached(
+            "SELECT edge_id, payload_json, json_extract(payload_json, '$.source')
+             FROM canvas_edges WHERE canvas_id = ?1 AND json_extract(payload_json, '$.target') = ?2",
+        ).map_err(read_error)?;
+        let mut rows = stmt
+            .query(params![canvas_id, node_id])
+            .map_err(read_error)?;
+        while let Some(row) = rows.next().map_err(read_error)? {
+            edges.insert(
+                row.get(0).map_err(read_error)?,
+                row.get(1).map_err(read_error)?,
+            );
+            ids.insert(row.get(2).map_err(read_error)?);
+        }
+    }
+    let mut out = format!(r#"{{"epoch":{epoch},"revision":{revision},"nodes":["#).into_bytes();
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT payload_json, json_extract(payload_json, '$.id')
+         FROM canvas_nodes WHERE canvas_id = ?1 AND node_id = ?2",
+        )
+        .map_err(read_error)?;
+    let mut first = true;
+    for id in ids {
+        let row: Option<(String, String)> = stmt
+            .query_row(params![canvas_id, id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(read_error)?;
+        if let Some((payload, key)) = row {
+            if key != id {
+                return Err(ProjectStoreError::corrupt("媒体节点与持久身份不一致", None));
+            }
+            if !first {
+                out.push(b',');
+            }
+            first = false;
+            out.extend_from_slice(payload.as_bytes());
+        }
+    }
+    out.extend_from_slice(br#"],"edges":"#);
+    append_raw_json_array(&mut out, &order_raw_rows(&order, edges));
+    out.push(b'}');
+    Ok(out)
+}
+
 /// 统一读取入口，直接组装 UTF-8 JSON 字节流，跳过 Rust 侧大对象反序列化。
 pub(crate) fn execute_read_query(
     conn: &Connection,
@@ -1733,6 +1828,12 @@ pub(crate) fn execute_read_query(
                 out.extend_from_slice(b"null");
             }
         }
+        ProjectReadQuery::MediaCanvasInputs {
+            canvas_id,
+            node_id,
+            node_ids,
+            include_incoming,
+        } => return read_media_canvas_inputs(conn, canvas_id, node_id, node_ids, *include_incoming),
         ProjectReadQuery::RetiredIds => {
             let mut stmt = conn
                 .prepare_cached("SELECT payload_json FROM retired_ids ORDER BY id ASC")
@@ -2583,6 +2684,21 @@ fn commit_checked_batch(
         }
     }
 
+    // 准备任务和发送前的空批次都必须在同一个事务里检查，避免读锁与提交之间被抢占。
+    if batch.require_no_pending_transfer {
+        let pending: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM transfer_journal
+                               WHERE phase IS NULL OR phase NOT IN ('finalized','aborted'))
+                     OR EXISTS(SELECT 1 FROM project_kv WHERE key = 'media-transfer-guard-v1:' || ?1)",
+                [project_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| ProjectStoreError::from_sqlite(&error, "核对媒体生成排他状态失败"))?;
+        if pending {
+            return Err(ProjectStoreError::invalid_input("project-update-pending"));
+        }
+    }
     if late_media_receipt {
         check_media_receipt_batch(&tx, project_id, current_epoch, &batch)?;
     }

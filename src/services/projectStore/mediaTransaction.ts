@@ -2,14 +2,14 @@
 import type { CanvasDocument, ProjectRecord } from '../../types/project';
 import type { VideoEditorProjectRecord } from '../../types/videoEditor';
 import {
-  CANVASES, CONTENTS, EXCHANGE, REVISIONS, ROOTS, TRANSFER, MEDIA_TASK_NODE_INDEX,
+  CANVASES, CONTENTS, EXCHANGE, REVISIONS, ROOTS, MEDIA_TASK_NODE_INDEX,
   MEDIA_TASK_MESSAGE_INDEX, MEDIA_TASK_STATUS_INDEX, assertNoPendingNativeSharedSync, isNativeCanvasId,
   isNativeProjectId, isNativeEpisodeId, openNativeProjectDatabase, readCanvasTarget, stringKeyPrefix, transact, type NativeProjectOptions,
 } from '../indexedDb/nativeProjectRepository';
 import { assertNativeRoot } from '../indexedDb/nativeProject/projectRepository';
 import { computeCanvasGraphPatch } from './canvasDiff';
 import { projectStoreCommit, projectStoreRead } from './client';
-import { projectRootToWriteOp, rememberPersistedFolderCanvas, type FolderProjectOverview } from './folderProjectRepository';
+import { projectRootToWriteOp, rememberPersistedFolderCanvas, type FolderCanvasMeta, type FolderProjectOverview } from './folderProjectRepository';
 import { inFlightUpgrades, mediaExchangeWrite, migrateMediaReceipts, readMediaPages } from './mediaMigration';
 import {
   ensureFolderRegistryLoaded, getActiveFolderProjectId, isFolderStoreEnabled,
@@ -19,6 +19,9 @@ import type { ExpectedCanvasCondition, ProjectMetaSnapshot, ProjectWriteOp } fro
 
 type MediaDatabase = { owner: string; legacy?: undefined; close(): void } | { legacy: IDBDatabase; sourceId?: string; owner?: undefined; close(): void };
 type TaskFilter = { canvasId?: string; status?: string; nodeId?: string; conversationId?: string; messageId?: string };
+type MediaTarget = Omit<Awaited<ReturnType<typeof readCanvasTarget>>, 'canvas'> & { canvas: FolderCanvasMeta };
+type MediaInputs = Pick<CanvasDocument, 'nodes' | 'edges' | 'epoch' | 'revision'>;
+
 export interface MediaTransaction {
   get(store: string, key: string): Promise<unknown>;
   put(store: string, row: object): Promise<void>;
@@ -26,7 +29,10 @@ export interface MediaTransaction {
   prefix(prefix: string, limit?: number): Promise<unknown[]>;
   tasks(owner: string, filter: TaskFilter, limit: number): Promise<unknown[]>;
   assertWritable(owner: string): Promise<void>;
-  target(owner: string, canvasId: string): ReturnType<typeof readCanvasTarget>;
+  canvasMeta(key: string): Promise<FolderCanvasMeta | undefined>;
+  canvasInputs(key: string, nodeId: string, includeIncoming: boolean): Promise<MediaInputs>;
+  target(owner: string, canvasId: string): Promise<MediaTarget>;
+  fullTarget(owner: string, canvasId: string): ReturnType<typeof readCanvasTarget>;
 }
 
 export async function openMediaDatabase(id: string | undefined, options: NativeProjectOptions): Promise<MediaDatabase | null> {
@@ -47,9 +53,19 @@ function request<T>(input: IDBRequest<T>): Promise<T> {
 }
 
 function legacyTransaction(tx: IDBTransaction): MediaTransaction {
+  let saved: CanvasDocument | undefined;
+  async function canvasMeta(key: string) {
+    if (saved?.id !== key) saved = await request(tx.objectStore(CANVASES).get(key));
+    return saved;
+  }
   return {
+    canvasMeta,
+    async canvasInputs(key) { return await canvasMeta(key) ?? invalid(); },
     get: (store, key) => request(tx.objectStore(store).get(key)),
-    async put(store, row) { await request(tx.objectStore(store).put(row)); },
+    async put(store, row) {
+      await request(tx.objectStore(store).put(row));
+      if (store === CANVASES) saved = undefined;
+    },
     async add(store, row) { await request(tx.objectStore(store).add(row)); },
     prefix: (prefix, limit) => request(tx.objectStore(EXCHANGE).getAll(
       IDBKeyRange.bound(prefix, prefix + '\uffff'), limit === undefined ? undefined : limit + 1)),
@@ -65,23 +81,11 @@ function legacyTransaction(tx: IDBTransaction): MediaTransaction {
     },
     assertWritable: owner => assertNoPendingNativeSharedSync(tx, owner),
     target: (owner, canvasId) => readCanvasTarget(tx, owner, canvasId),
+    fullTarget: (owner, canvasId) => readCanvasTarget(tx, owner, canvasId),
   };
 }
 
 function invalid(): never { throw new Error('媒体任务与目录项目身份不一致'); }
-
-async function assertTransferAllowed(owner: string, options: NativeProjectOptions) {
-  // 旧同步与图片移动仍在原 transfer journal 持有排他标记；不从旧库取画布或版本。
-  if (globalThis.indexedDB) {
-    const db = await openNativeProjectDatabase(false, options);
-    if (db) {
-      try { await transact(db, 'readonly', options, tx => assertNoPendingNativeSharedSync(tx, owner), [TRANSFER]); }
-      finally { db.close(); }
-    }
-  }
-  const locks = await projectStoreRead<{ phase?: string }[]>(owner, { op: 'transferJournalQuery' });
-  if (locks.some(row => row.phase !== 'finalized' && row.phase !== 'aborted')) throw new Error('project-update-pending');
-}
 
 function matchOwner(row: unknown, owner: string, key?: string): void {
   if (!row || typeof row !== 'object') return invalid();
@@ -109,8 +113,26 @@ class DirectoryMediaTransaction implements MediaTransaction {
     this.options = options;
   }
 
-  private async canvas(key: string) {
+  async canvasMeta(key: string) {
     const meta = this.overview.canvases.find(item => item.id === key);
+    if (!meta) return undefined;
+    if (meta.projectId !== this.owner || this.expectedCanvas && this.expectedCanvas.canvasId !== key) return invalid();
+    this.expectedCanvas = { canvasId: key, expectedEpoch: meta.epoch, expectedRevision: meta.revision };
+    return meta;
+  }
+
+  async canvasInputs(key: string, nodeId: string, includeIncoming: boolean) {
+    const meta = await this.canvasMeta(key);
+    if (!meta) return invalid();
+    const inputs = await projectStoreRead<MediaInputs | null>(this.owner, {
+      op: 'mediaCanvasInputs', canvasId: key, nodeId, includeIncoming,
+    });
+    if (!inputs || inputs.epoch !== meta.epoch || inputs.revision !== meta.revision) return invalid();
+    return inputs;
+  }
+
+  private async canvas(key: string) {
+    const meta = await this.canvasMeta(key);
     if (!meta) return undefined;
     let promise = this.canvases.get(key);
     if (!promise) {
@@ -119,14 +141,19 @@ class DirectoryMediaTransaction implements MediaTransaction {
     }
     const canvas = await promise;
     if (!canvas || canvas.projectId !== this.owner || canvas.id !== key || canvas.epoch !== meta.epoch
-      || canvas.episodeId !== meta.episodeId || canvas.revision !== meta.revision
-      || this.expectedCanvas && this.expectedCanvas.canvasId !== key) return invalid();
-    this.expectedCanvas = { canvasId: key, expectedEpoch: meta.epoch, expectedRevision: meta.revision };
+      || canvas.episodeId !== meta.episodeId || canvas.revision !== meta.revision) return invalid();
     return canvas;
   }
 
+  async fullTarget(owner: string, canvasId: string) {
+    const target = await this.target(owner, canvasId);
+    const canvas = await this.canvas(canvasId);
+    if (!canvas) return invalid();
+    return { ...target, canvas };
+  }
+
   async target(owner: string, canvasId: string) {
-    const project = this.overview.project, canvas = await this.canvas(canvasId);
+    const project = this.overview.project, canvas = await this.canvasMeta(canvasId);
     if (!project || owner !== this.owner || !canvas || !isNativeCanvasId(canvasId)) return invalid();
     const { episodes, canvases } = this.overview;
     const episode = episodes.find(item => item.canvasId === canvas.id) ?? null;
@@ -219,16 +246,12 @@ class DirectoryMediaTransaction implements MediaTransaction {
   async assertWritable(owner: string) {
     if (owner !== this.owner || getActiveFolderProjectId() !== owner) return invalid();
     this.checkTransfers = true;
-    await assertTransferAllowed(owner, this.options);
   }
 
   async finish(mode: IDBTransactionMode) {
     const { meta, project } = this.overview;
     if (!project || (this.operations.length && mode !== 'readwrite')) return invalid();
-    if (this.checkTransfers) {
-      if (getActiveFolderProjectId() !== this.owner) return invalid();
-      await assertTransferAllowed(this.owner, this.options);
-    }
+    if (this.checkTransfers && getActiveFolderProjectId() !== this.owner) return invalid();
     this.options.signal?.throwIfAborted();
     if (!this.operations.length && !this.checkTransfers) {
       const fresh = await projectStoreRead<ProjectMetaSnapshot>(this.owner, { op: 'meta' });
@@ -236,6 +259,7 @@ class DirectoryMediaTransaction implements MediaTransaction {
     }
     const receipt = await projectStoreCommit(this.owner, {
       expectedChangeRevision: meta.changeRevision, expectedProjectEpoch: project.epoch,
+      ...(this.checkTransfers ? { requireNoPendingTransfer: true } : {}),
       expectedCanvas: this.expectedCanvas, bumpChangeRevision: this.operations.length > 0, operations: this.operations,
     }, { mediaReceipt: this.receiptsOnly && !this.checkTransfers && this.operations.length > 0 });
     if (receipt.projectId !== this.owner || receipt.changeRevision !== meta.changeRevision + (this.operations.length ? 1 : 0)) return invalid();

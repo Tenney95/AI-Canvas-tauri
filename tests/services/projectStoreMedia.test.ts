@@ -1,4 +1,7 @@
 /** Real media services with isolated browser storage and the directory IPC boundary in memory. */
+import { captureNativeVideoSubmissionBaseline } from '../../src/services/ai/nativeMedia/nativeVideoSubmission';
+import { useAppStore as preflightStore } from '../../src/store/useAppStore';
+import { registerNativeProjectFolders } from '../../src/services/fs/core';
 import * as chatHistory from '../../src/services/chat/chatHistoryService';
 import * as localChatFiles from '../../src/services/ai/nativeMedia/nativeMediaLocalResult';
 import { webcrypto } from 'node:crypto';
@@ -40,14 +43,25 @@ let context: CanvasContext, project: ProjectRecord, canvas: CanvasDocument;
 let version: number, migrated: boolean;
 const rows = new Map<string, Row>(), kv = new Map<string, Row>();
 const mediaPath = 'media/' + 'a'.repeat(64) + '.mp4';
+function canvasMetadata() {
+  const { id, projectId, epoch, episodeId, revision, storageRootRef, revisionScope } = canvas;
+  return { id, projectId, epoch, episodeId, revision, storageRootRef, revisionScope };
+}
 function read(owner: string, query: ProjectReadQuery) {
   expect(owner).toBe(project.id);
   const meta = { projectId: owner, epoch: project.epoch, changeRevision: version, ...(migrated ? { migratedFromIdbAt: 4 } : {}) };
   switch (query.op) {
     case 'meta': return meta;
-    case 'projectOverview': return { meta, project, episodes: [], canvases: [canvas] };
+    case 'projectOverview': return { meta, project, episodes: [], canvases: [canvasMetadata()] };
     case 'projectContent': return { projectId: owner, revisions: { source: 0, script: 0, storyGraph: 0, assets: 0 } };
-    case 'canvasFull': case 'canvasMeta': return query.canvasId === canvas.id ? canvas : null;
+    case 'canvasFull': return query.canvasId === canvas.id ? canvas : null;
+    case 'canvasMeta': return query.canvasId === canvas.id ? canvasMetadata() : null;
+    case 'mediaCanvasInputs': {
+      if (query.canvasId !== canvas.id) return null;
+      const edges = query.includeIncoming ? canvas.edges.filter(edge => (edge as Row).target === query.nodeId) : [];
+      const ids = new Set([query.nodeId, ...(query.nodeIds ?? []), ...edges.map(edge => (edge as Row).source)]);
+      return { epoch: canvas.epoch, revision: canvas.revision, edges, nodes: canvas.nodes.filter(node => ids.has((node as Row).id)) };
+    }
     case 'exchangeQuery': return [...rows].sort(([a], [b]) => a < b ? -1 : 1).filter(([key, row]) =>
       key > (query.pageAfter ?? '') &&
       (!query.recordKey || query.recordKey === key) && (!query.prefix || key.startsWith(query.prefix))
@@ -745,4 +759,212 @@ it('AC-6 routes a pending original message by its canvas after the upgrade has r
     ready();
     expect(await pending).toBe(project.id);
   } finally { ready(); inFlightUpgrades.delete(project.id); }
+});
+
+it('AC-3/5/8 limits directory preflight to the target, avoids IDB and guards the actual SQLite commit', async () => {
+  const nodes = Array.from({ length: 599 }, (_, i) => ({ id: 'other-' + i, data: { type: 'ai-text', prompt: 'x'.repeat(1024) } }));
+  canvas.nodes = [...canvas.nodes, ...nodes];
+  let returnedBytes = 0;
+  const accesses = vi.spyOn(indexedDB, 'open');
+  ipc.read.mockImplementation(async (owner, query) => {
+    const response = read(owner, query);
+    returnedBytes += new TextEncoder().encode(JSON.stringify(response)).byteLength;
+    return structuredClone(response);
+  });
+  const start = performance.now();
+  const prepared = await prepareNativeMediaTask(input());
+  await assertNativeMediaPrepared(prepared);
+  const elapsed = performance.now() - start;
+  const calls = ipc.read.mock.calls.map(([, query]) => query.op);
+  const metrics = { node: rows.get(prepared.projectId)?.nodeId, nodes: canvas.nodes.length,
+    full: calls.filter(op => op === 'canvasFull').length, inputs: calls.filter(op => op === 'mediaCanvasInputs').length,
+    idb: accesses.mock.calls.length, reads: calls.length, commits: ipc.commit.mock.calls.length,
+    returnedBytes, ms: +elapsed.toFixed(2) };
+  console.info('MEDIA_PREFLIGHT', JSON.stringify(metrics));
+  expect(metrics).toMatchObject({ node: nonce, full: 0, inputs: 1, idb: 0 });
+  expect(calls).not.toContain('transferJournalQuery');
+  expect(returnedBytes).toBeLessThan(50_000);
+  expect(ipc.commit).toHaveBeenCalledTimes(2);
+  for (const [, batch] of ipc.commit.mock.calls) {
+    expect(batch.requireNoPendingTransfer).toBe(true);
+    expect(batch.expectedCanvas).toEqual({ canvasId: canvas.id, expectedRevision: 6, expectedEpoch: canvas.epoch });
+  }
+});
+
+it('AC-4 checks saved source identity, all incoming edges and target labels without the full graph', async () => {
+  const sha256 = 'b'.repeat(64);
+  const imageReference = { sourceNodeId: 'source', relativePath: 'media/' + sha256 + '.png', bytes: 12,
+    sha256, mimeType: 'image/png' as const };
+  const candidate = { ...input(), providerConfigId: 'volcengine', imageReference };
+  canvas.nodes = [{ id: nonce, data: { type: 'ai-video', label: '  片头  ' } },
+    { id: 'source', data: { type: 'source-image', relativePath: 'wrong.png' } }];
+  canvas.edges = [{ id: 'e1', source: 'source', target: nonce }];
+  await expect(prepareNativeMediaTask(candidate)).rejects.toThrow('保存的参考图片');
+  canvas.nodes[1] = { id: 'source', data: { type: 'source-image', relativePath: imageReference.relativePath } };
+  canvas.edges.push({ id: 'e2', source: 'unexpected', target: nonce });
+  await expect(prepareNativeMediaTask(candidate)).rejects.toThrow('保存的参考图片');
+  canvas.edges.pop();
+  const task = await prepareNativeMediaTask(candidate);
+  expect(task.namedRootVideoLabel).toBe('片头');
+  expect(ipc.read.mock.calls.some(([, q]) => q.op === 'canvasFull')).toBe(false);
+});
+
+it('AC-4 rejects inconsistent persisted input metadata and leaves no prepared row', async () => {
+  ipc.read.mockImplementation(async (owner, query) => {
+    const row = read(owner, query);
+    return query.op === 'mediaCanvasInputs' ? { ...row, revision: 0 } : structuredClone(row);
+  });
+  await expect(prepareNativeMediaTask(input())).rejects.toThrow();
+  expect(rows.size).toBe(0);
+});
+
+describe('media submission baseline', () => {
+  const requested = new Set<string>();
+  const imageNode = (id: string) => ({ id, type: 'source-image', data: { type: 'source-image', imageUrl: 'image-' + id } });
+  const capture = (id: string, scheme: 'media-input-v3' | 'video-input-v1' = 'media-input-v3') =>
+    captureNativeVideoSubmissionBaseline(context, id, undefined, scheme, { preparedReferences: true,
+      preparation: { context, canvasRevision: canvas.revision, assertCurrent() {}, release() {} } });
+  beforeEach(() => {
+    requested.clear();
+    registerNativeProjectFolders([{ id: canvas.id, projectId: project.id }]);
+    const target = { id: nonce, data: { type: 'ai-video', prompt: '@{script:文档}', workflowInputs: { image: '@{direct:图片}' } } };
+    canvas.nodes = [target, imageNode('direct'), imageNode('source'), imageNode('unused'), imageNode('avatar'),
+      { id: 'board', data: { type: 'ai-storyboard', storyboardRows: 2, storyboardCols: 2, imageUrl: 'sheet' } },
+      { id: 'script', data: { type: 'ai-text', output: '@{board/cell/1:分镜} @drama{actor:人物}' } }];
+    canvas.edges = [{ id: 'in', source: 'source', target: nonce }, { id: 'out', source: nonce, target: 'unused' }];
+    const base = preflightStore.getState();
+    vi.spyOn(preflightStore, 'getState').mockReturnValue({ ...base, projectExecutionContext: context, projectLoadStatus: 'ready',
+      currentProjectId: canvas.id, projects: [{ id: canvas.id }], nodes: structuredClone(canvas.nodes), edges: structuredClone(canvas.edges),
+      dramaAssets: { characters: [{ id: 'actor', kind: 'character', imageNodeId: 'avatar' }], props: [], scenes: [] },
+    } as unknown as typeof base);
+    ipc.read.mockImplementation(async (owner: string, query: ProjectReadQuery) => {
+      const result = read(owner, query);
+      if (query.op === 'mediaCanvasInputs') {
+        expect(query.nodeIds?.length ?? 0).toBeLessThanOrEqual(512);
+        for (const node of (result as { nodes: Row[] }).nodes) requested.add(String(node.id));
+      }
+      return structuredClone(result);
+    });
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('AC-3 reads exactly the saved graph dependencies including script images and character sources', async () => {
+    await expect(capture(nonce)).resolves.toMatchObject({ canvasRevision: canvas.revision });
+    expect([...requested].sort()).toEqual([nonce, 'script', 'direct', 'source', 'board', 'avatar'].sort());
+    expect(ipc.read.mock.calls.map(([, query]) => query.op)).not.toContain('canvasFull');
+    console.info('media input target', nonce, 'dependencies', requested.size - 1);
+  });
+
+  it('AC-4 rejects changed script material found only on the stored canvas', async () => {
+    const stored = canvas.nodes.find(value => (value as Row).id === 'script') as { data: { output: string } };
+    stored.data.output = '@{saved-only:插图}';
+    canvas.nodes.push(imageNode('saved-only'));
+    await expect(capture(nonce)).rejects.toThrow('保存的节点或参考素材');
+    expect(requested.has('saved-only')).toBe(true);
+  });
+
+  it('AC-4 refuses a changed dependency even though the saved canvas revision matches', async () => {
+    const board = canvas.nodes.find(value => (value as Row).id === 'board') as { data: { imageUrl: string } };
+    board.data.imageUrl = 'changed';
+    await expect(capture(nonce)).rejects.toThrow('保存的节点或参考素材');
+  });
+
+  it('AC-3 follows an exact shot through nested rows and its image frame for legacy fingerprints', async () => {
+    canvas.nodes = [{ id: nonce, data: { type: 'ai-video', prompt: '@{sheet/shot/1:镜头}' } },
+      { id: 'sheet', data: { type: 'ai-shotlist', shotlistRows: [{ id: '1', content: '@{child/shot/2:镜头}' }] } },
+      { id: 'child', data: { type: 'ai-shotlist', shotlistRows: [{ id: '2', content: 'scene', frame: { kind: 'image', nodeId: 'frame' } }] } },
+      imageNode('frame'), imageNode('unused')];
+    canvas.edges = [];
+    const state = preflightStore.getState();
+    vi.mocked(preflightStore.getState).mockReturnValue({ ...state, nodes: structuredClone(canvas.nodes), edges: [] } as typeof state);
+    await expect(capture(nonce, 'video-input-v1')).resolves.toMatchObject({ canvasRevision: canvas.revision });
+    expect([...requested].sort()).toEqual([nonce, 'sheet', 'child', 'frame'].sort());
+  });
+
+  it('AC-3 splits large reference lists while keeping all incoming edges in the first read', async () => {
+    const refs = Array.from({ length: 513 }, (_, i) => imageNode('ref-' + i));
+    canvas.nodes = [{ id: nonce, data: { type: 'ai-video', prompt: refs.map(row => '@{' + row.id + ':x}').join(' ') } },
+      ...refs, imageNode('source')];
+    const state = preflightStore.getState();
+    vi.mocked(preflightStore.getState).mockReturnValue({ ...state, nodes: structuredClone(canvas.nodes) } as typeof state);
+    await expect(capture(nonce)).resolves.toMatchObject({ canvasRevision: canvas.revision });
+    const reads = ipc.read.mock.calls.map(([, query]) => query).filter(query => query.op === 'mediaCanvasInputs');
+    expect(reads.map(query => query.includeIncoming)).toEqual([true, false]);
+    expect(requested.size).toBe(515);
+  });
+
+  it('AC-3 checks a chat-only submission from the overview without loading nodes', async () => {
+    const id = 'media-message-' + crypto.randomUUID();
+    const release = bindNativeMediaOrigin(canvas.id, id, { conversationId: 'room', messageId: 'msg', deliveryMode: 'chat' },
+      { material: nonce, assertCurrent() {} });
+    try {
+      await expect(capture(id)).resolves.toMatchObject({ canvasRevision: canvas.revision });
+      expect(ipc.read.mock.calls.map(([, query]) => query.op)).toEqual(['projectOverview']);
+    } finally { release(); }
+  });
+
+  it('AC-4 stops reading if the reservation expires while reading the first input slice', async () => {
+    const cancelled = () => {
+      if (ipc.read.mock.calls.some(([, query]) => query.op === 'mediaCanvasInputs')) throw new Error('cancelled');
+    };
+    await expect(captureNativeVideoSubmissionBaseline(context, nonce, undefined, 'media-input-v3', { preparedReferences: true,
+      preparation: { context, canvasRevision: canvas.revision, assertCurrent: cancelled, release() {} },
+    })).rejects.toThrow('cancelled');
+    expect(ipc.read.mock.calls.at(-1)?.[1].op).toBe('mediaCanvasInputs');
+  });
+
+  it('AC-4 rejects missing targets and missing saved source images', async () => {
+    canvas.nodes = (canvas.nodes as Row[]).filter(row => row.id !== 'source');
+    await expect(capture(nonce)).rejects.toThrow('保存的节点或参考素材');
+    canvas.nodes = [];
+    await expect(capture(nonce)).rejects.toThrow('保存的节点或参考素材');
+  });
+
+  it('AC-7 still reads a legacy canvas through IndexedDB without a directory bridge', async () => {
+    const registry = await import('../../src/services/projectStore/registryCache');
+    vi.spyOn(registry, 'isFolderStoreEnabled').mockReturnValue(false);
+    const id = 'media-message-' + crypto.randomUUID();
+    const release = bindNativeMediaOrigin(canvas.id, id, { conversationId: 'legacy', messageId: 'msg', deliveryMode: 'chat' },
+      { material: nonce, assertCurrent() {} });
+    try {
+      canvas.revision = 0;
+      await expect(capture(id)).resolves.toMatchObject({ canvasRevision: 0 });
+      expect(ipc.read).not.toHaveBeenCalled();
+    } finally { release(); }
+  });
+});
+
+it('AC-3 serializes and restores the material root with overview metadata alone', async () => {
+  registerNativeProjectFolders([{ id: canvas.id, projectId: project.id }]);
+  const core = await import('../../src/services/fs/core');
+  const storage = await import('../../src/services/storageService');
+  const root = vi.spyOn(core, 'getProjectDataDir').mockResolvedValue('isolated-project');
+  try {
+    await storage.normalizeProjectMediaNodes(canvas.id, [{ id: nonce, type: 'ai-image', position: { x: 0, y: 0 },
+      data: { type: 'ai-image', label: 'image', storageRootRef: canvas.storageRootRef } }]);
+    expect(ipc.read.mock.calls.map(([, query]) => query.op)).toEqual(['projectOverview']);
+  } finally { root.mockRestore(); }
+});
+
+it('AC-5 preflights a migrated directory without reopening the legacy database after receipt handoff', async () => {
+  migrated = true;
+  await listNativeMediaTasks(project.id);
+  expect(kv.get('media-receipts-v1')?.payload).toEqual({ version: 1 });
+  const opens = vi.spyOn(indexedDB, 'open');
+  ipc.read.mockClear();
+  try {
+    const task = await prepareNativeMediaTask(input());
+    await assertNativeMediaPrepared(task);
+    expect(opens).not.toHaveBeenCalled();
+    const calls = ipc.read.mock.calls.map(([, query]) => query.op);
+    expect(calls).not.toContain('transferJournalQuery');
+    expect(calls).not.toContain('canvasFull');
+    console.info('MIGRATED_PREFLIGHT', task.nodeId, 'idb', opens.mock.calls.length);
+  } finally { opens.mockRestore(); }
+});
+
+it('AC-4 stops a submission when the saved target changes its category', async () => {
+  canvas.nodes = [{ id: nonce, data: { type: 'ai-audio' } }];
+  await expect(prepareNativeMediaTask(input())).rejects.toThrow('原节点与媒体类型不一致');
+  expect(ipc.commit).not.toHaveBeenCalled();
 });

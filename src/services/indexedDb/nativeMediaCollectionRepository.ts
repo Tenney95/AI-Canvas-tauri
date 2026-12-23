@@ -1,6 +1,6 @@
 /** 完整媒体作业先保留全部本机字节，再授予原目的地的条件交付；不重新提交生成。 */
 import type { NativeMediaLocalOutput, NativeMediaCompletion } from '../../types/media';
-import type { CanvasDocument, ProjectRecord } from '../../types/project';
+import type { ProjectRecord } from '../../types/project';
 import { configValuesEqual } from '../configPatch';
 import { validateNativeMediaLocalOutputs } from '../ai/nativeMedia/nativeMediaCollection';
 import { readNativeMediaLocalResult } from '../ai/nativeMedia/nativeMediaLocalResult';
@@ -38,7 +38,7 @@ export async function retainNativeMediaOutputs(record: NativeMediaTaskRecord, ou
       : current.status !== 'submitted' || !current.remoteTaskId) return fail();
     const [project, canvas, revision] = await Promise.all([
       tx.get(ROOTS, current.ownerProjectId) as Promise<ProjectRecord | undefined>,
-      tx.get(CANVASES, current.canvasId) as Promise<CanvasDocument | undefined>,
+      tx.canvasMeta(current.canvasId),
       tx.get(REVISIONS, current.ownerProjectId) as Promise<{ projectId: string; changeRevision: number } | undefined>,
     ]);
     if (!project || !canvas || project.epoch !== current.projectEpoch || canvas.epoch !== current.canvasEpoch

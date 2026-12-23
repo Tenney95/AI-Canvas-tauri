@@ -13,6 +13,7 @@ import { hasControlCharacters } from '../../../utils/controlCharacters';
 import { isProjectSnapshotDataUrl } from '../../projectSnapshotValidation';
 import { assertProjectModelProjectSettings, assertProjectModelSettingsPolicy, withProjectTextModel } from '../../projectModelSettings';
 import { nativeChatImagePaths } from '../../../utils/chatImageReference';
+import { reconcileSettledTransfer, withLegacyTransferClaim } from '../../projectStore/transferGuard';
 import {
   ensureFolderRegistryLoaded,
   isFolderStoreEnabled,
@@ -145,12 +146,12 @@ function isExactImageMoveMarker(value: ImageMoveMarker | undefined, projectId: s
 /** Call with the project's Web Lock held. Removing a positively settled
  * marker never increments revisions (the current live save already owns them). */
 async function removeSettledNativeImageMove(db: IDBDatabase, projectId: string, marker: ImageMoveMarker,
-  options: NativeProjectOptions): Promise<boolean> {
+  options: NativeProjectOptions, openingDirectory = false): Promise<boolean> {
   if (marker.placement !== 'settled' || !isNativeCanvasId(marker.canvasId)
     || !isExactImageMoveMarker(marker, projectId, marker.canvasId, marker.nonce)
     || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(marker.nonce)) return false;
   try { await nativeImageProcessFence(projectId, 'recover'); } catch { return false; }
-  return transact(db, 'readwrite', options, async (tx) => {
+  const cleared = await transact(db, 'readwrite', options, async (tx) => {
     const store = tx.objectStore(TRANSFER);
     const key = nativeImageMoveKey(projectId);
     const current = await request(store.get(key)) as ImageMoveMarker | undefined;
@@ -159,6 +160,8 @@ async function removeSettledNativeImageMove(db: IDBDatabase, projectId: string, 
     await request(store.delete(key));
     return true;
   }, [TRANSFER], true);
+  if (cleared && !openingDirectory) await reconcileSettledTransfer(projectId, options);
+  return cleared;
 }
 
 async function retrySettledNativeImageMove(projectId: string, options: NativeProjectOptions): Promise<void> {
@@ -200,7 +203,8 @@ async function invalidateAbandonedNativeImageMove(tx: IDBTransaction, projectId:
 /** Reopening may clear a marker only after proving no live owner. The
  * separate write-ahead locations survive process exit and are resolved by
  * the normal project hydrator regardless of which rename stage completed. */
-export async function recoverAbandonedNativeImageMove(projectId: string, options: NativeProjectOptions = {}): Promise<void> {
+export async function recoverAbandonedNativeImageMove(projectId: string, options: NativeProjectOptions = {},
+  mode: 'legacy' | 'directory-activation' = 'legacy'): Promise<void> {
   if (!isNativeProjectId(projectId) || typeof navigator === 'undefined' || !navigator.locks) return;
   const key = nativeImageMoveKey(projectId);
   await navigator.locks.request(key, { ifAvailable: true }, async (lock) => {
@@ -211,17 +215,19 @@ export async function recoverAbandonedNativeImageMove(projectId: string, options
       const marker = await transact(db, 'readonly', options, (tx) => request(tx.objectStore(TRANSFER).get(key)), [TRANSFER]) as ImageMoveMarker | undefined;
       if (!marker) return;
       if (marker.placement === 'settled') {
-        if (await removeSettledNativeImageMove(db, projectId, marker, options)) settledNativeImageMoves.delete(projectId);
+        if (await removeSettledNativeImageMove(db, projectId, marker, options, mode === 'directory-activation')) settledNativeImageMoves.delete(projectId);
         else settledNativeImageMoves.set(projectId, marker);
         return;
       }
-      if (marker.placement !== undefined) return;
+      // 目录接续已持有项目队列，不能在旧备份上推进画布版本或推定未证明的移动已经结束。
+      if (mode === 'directory-activation' || marker.placement !== undefined) return;
       // The Web Lock could have been released by a renderer crash while a
       // spawned Rust worker is still running. Native revocation is required.
       try { await nativeImageProcessFence(projectId, 'recover'); }
       catch { return; }
       await transact(db, 'readwrite', options, (tx) => invalidateAbandonedNativeImageMove(tx, projectId),
         [TRANSFER, CANVASES, REVISIONS], true);
+      await reconcileSettledTransfer(projectId, options);
     } finally { db.close(); }
   });
 }
@@ -245,7 +251,7 @@ export async function withNativeImageMoveFence<T>(projectId: string, canvasId: s
     try {
       await nativeImageProcessFence(projectId, 'claim', permit.nonce);
       nativeClaimed = true;
-      const owner = await transact(db, 'readwrite', options, async (tx) => {
+      const owner = await withLegacyTransferClaim(projectId, options, () => transact(db, 'readwrite', options, async (tx) => {
         const store = tx.objectStore(TRANSFER);
         // The exclusive lock proves no previous live owner, including when a
         // runtime exited after committing its placement but before cleanup.
@@ -257,7 +263,7 @@ export async function withNativeImageMoveFence<T>(projectId: string, canvasId: s
         if (revision?.changeRevision !== expectedRevision || canvas?.projectId !== projectId) return false;
         await request(store.add({ operationId: key, kind: 'native-named-image-move-v1', nonce: permit.nonce, canvasId, placement: 'working' } satisfies ImageMoveMarker));
         return true;
-      }, [TRANSFER, CANVASES, REVISIONS, EXCHANGE], true);
+      }, [TRANSFER, CANVASES, REVISIONS, EXCHANGE], true), { expectedRevision, onConflict: false });
       if (!owner) return undefined;
       let outcome: 'settled' | 'uncertain' = 'uncertain';
       try {
@@ -309,12 +315,18 @@ export async function assertNoPendingNativeSharedSync(tx: IDBTransaction, projec
 
 async function assertNativeProjectTransition(tx: IDBTransaction, projectId: string, exceptOperationId?: string,
   permit?: NativeImageMovePermit): Promise<void> {
+  const block = await readNativeProjectTransitionBlock(tx, projectId, exceptOperationId, permit);
+  if (block) fail(block);
+}
+
+export async function readNativeProjectTransitionBlock(tx: IDBTransaction, projectId: string, exceptOperationId?: string,
+  permit?: NativeImageMovePermit): Promise<string | undefined> {
   const transfer = tx.objectStore(TRANSFER);
   const lock = await request(transfer.get(nativeImageMoveKey(projectId))) as ImageMoveMarker | undefined;
   if (lock && (!permit || permit.projectId !== projectId || !lock.nonce || permit.nonce !== lock.nonce
     || lock.placement !== undefined && lock.placement !== 'working'))
-    return fail('project-named-image-relocation-pending');
-  if (permit && !lock) return fail('project-named-image-relocation-pending');
+    return 'project-named-image-relocation-pending';
+  if (permit && !lock) return 'project-named-image-relocation-pending';
   const byProject = transfer.index('projectId'), byPhase = transfer.index(TRANSFER_BY_PROJECT_PHASE);
   const inProject = IDBKeyRange.bound([projectId], [projectId + '\0'], false, true);
   const [total, indexed] = await Promise.all([request(byProject.count(projectId)), request(byPhase.count(inProject))]);
@@ -324,9 +336,9 @@ async function assertNativeProjectTransition(tx: IDBTransaction, projectId: stri
     // 旧库损坏或不完整记录可能未进入复合索引，保留原冻结判断。
     const rows = (await request(byProject.getAll(projectId)) as TransferGuardRow[])
       .filter((row) => isForeign(row.operationId) && row.phase !== 'finalized' && row.phase !== 'aborted');
-    if (rows.some((row) => row.kind === 'native-shared-sync')) return fail('project-shared-sync-pending');
+    if (rows.some((row) => row.kind === 'native-shared-sync')) return 'project-shared-sync-pending';
     if (rows.some((row) => row.kind === 'native-project-update' || row.kind === 'project-model-import' && isProjectReplacement(row))) {
-      return fail('project-update-pending');
+      return 'project-update-pending';
     }
     return;
   }
@@ -339,9 +351,9 @@ async function assertNativeProjectTransition(tx: IDBTransaction, projectId: stri
     containsOther('native-project-update'),
     Promise.all(openTransferRanges(projectId, 'project-model-import').map((range) => request(byPhase.getAll(range)) as Promise<TransferGuardRow[]>)),
   ]);
-  if (sharedSync) return fail('project-shared-sync-pending');
+  if (sharedSync) return 'project-shared-sync-pending';
   if (legacyUpdate || imports.some((rows) => rows.some((row) => isForeign(row.operationId) && isProjectReplacement(row)))) {
-    return fail('project-update-pending');
+    return 'project-update-pending';
   }
 }
 
@@ -1589,7 +1601,11 @@ export async function saveNativeProjectView(input: {
   now?: number;
 }, options: NativeProjectOptions & { imageMove?: NativeImageMovePermit; allowReconnect?: boolean } = {}): Promise<{ canvas: CanvasDocument; content: ProjectContent | null;
   episodeContent: EpisodeContent | null; changeRevision: number }> {
-  const fixed = structuredClone(input), now = timestamp(fixed.now);
+  // 已登记目录由 saveFolderProjectView 在第一次 await 前同步捕获行级快照。
+  // 注册表尚未就绪和旧库路径仍先完整隔离输入，避免跨等待读取外部可变对象。
+  const useFolder = shouldUseFolderStore(options);
+  const registered = useFolder && isRegisteredFolderProject(input.projectId);
+  const fixed = registered ? input : structuredClone(input), now = timestamp(fixed.now);
   if (!isNativeProjectId(fixed.projectId) || !isNativeCanvasId(fixed.canvasId)
     || fixed.episodeId !== null && !isNativeEpisodeId(fixed.episodeId)
     || !Number.isSafeInteger(fixed.expectedProjectEpoch) || fixed.expectedProjectEpoch < 0
@@ -1609,10 +1625,11 @@ export async function saveNativeProjectView(input: {
     || Object.keys(episodeUpdate.patch).some((key) => !['outline', 'script', 'scriptFile', 'creative', 'assetRoster'].includes(key)))) {
     return fail('invalid-episode-content');
   }
-  if (shouldUseFolderStore(options)) {
-    await ensureFolderRegistryLoaded();
-    if (isRegisteredFolderProject(fixed.projectId)) {
-      return saveFolderProjectView({ ...fixed, now, allowReconnect: options.allowReconnect });
+  if (useFolder) {
+    const allowReconnect = options.allowReconnect;
+    if (!registered) await ensureFolderRegistryLoaded();
+    if (registered || isRegisteredFolderProject(fixed.projectId)) {
+      return saveFolderProjectView({ ...fixed, now, allowReconnect });
     }
   }
   if (!options.imageMove) await retrySettledNativeImageMove(fixed.projectId, options);

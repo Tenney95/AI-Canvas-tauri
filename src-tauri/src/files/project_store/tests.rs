@@ -322,6 +322,7 @@ fn six_hundred_node_canvas_incremental_patch_order_and_cas() {
                 expected_epoch: 1,
                 expected_revision: 0,
             }),
+            require_no_pending_transfer: false,
             bump_change_revision: true,
             update_manifest: None,
             operations: vec![ProjectWriteOp::PatchCanvasGraph {
@@ -359,6 +360,7 @@ fn six_hundred_node_canvas_incremental_patch_order_and_cas() {
                 expected_epoch: 1,
                 expected_revision: 1,
             }),
+            require_no_pending_transfer: false,
             bump_change_revision: true,
             update_manifest: None,
             operations: vec![ProjectWriteOp::PatchCanvasGraph {
@@ -409,6 +411,7 @@ fn six_hundred_node_canvas_incremental_patch_order_and_cas() {
                 expected_epoch: 1,
                 expected_revision: 1, // 过期
             }),
+            require_no_pending_transfer: false,
             bump_change_revision: true,
             update_manifest: None,
             operations: vec![],
@@ -449,6 +452,7 @@ fn single_active_session_lock_graceful_close_and_folder_rename() {
                     expected_epoch: 1,
                     expected_revision: 0,
                 }),
+                require_no_pending_transfer: false,
                 bump_change_revision: true,
                 update_manifest: Some(ManifestSyncHint {
                     name: "改名后显示名".into(),
@@ -508,6 +512,7 @@ fn rolling_backups_prune_to_three_and_corrupt_quarantine_restores() {
             expected_change_revision: Some(0),
             expected_project_epoch: None,
             expected_canvas: None,
+            require_no_pending_transfer: false,
             bump_change_revision: true,
             update_manifest: None,
             operations: vec![ProjectWriteOp::PutProjectKv {
@@ -588,6 +593,7 @@ fn rekey_cloned_project_rekeys_p2_e2_c2_and_preserves_r2_roots() {
             expected_change_revision: Some(0),
             expected_project_epoch: None,
             expected_canvas: None,
+            require_no_pending_transfer: false,
             bump_change_revision: true,
             update_manifest: None,
             operations: vec![
@@ -739,6 +745,7 @@ fn project_chat_memories_assets_and_cover_cache_roundtrip() {
             expected_change_revision: Some(0),
             expected_project_epoch: None,
             expected_canvas: None,
+            require_no_pending_transfer: false,
             bump_change_revision: true,
             update_manifest: None,
             operations: vec![
@@ -791,6 +798,7 @@ fn project_chat_memories_assets_and_cover_cache_roundtrip() {
             expected_change_revision: None,
             expected_project_epoch: None,
             expected_canvas: None,
+            require_no_pending_transfer: false,
             bump_change_revision: false,
             update_manifest: None,
             operations: vec![ProjectWriteOp::PutProjectAsset {
@@ -882,6 +890,7 @@ fn receipt_batch(expected: i64, operations: Vec<ProjectWriteOp>) -> ProjectCommi
         expected_change_revision: Some(expected),
         expected_project_epoch: Some(1),
         expected_canvas: None,
+        require_no_pending_transfer: false,
         bump_change_revision: true,
         update_manifest: None,
         operations,
@@ -1322,4 +1331,130 @@ fn media_receipt_partial_submission_retains_first_id_without_rearming_slots() {
         late(&mut conn, &row).is_ok(),
         "first paid id must survive switching projects"
     );
+}
+
+#[test]
+fn media_preflight_reads_only_requested_nodes_and_ordered_incoming_edges() {
+    let temp = TempDir::new("media-preflight");
+    let root = temp.path().join("Preflight");
+    let (_, canvas_id, _) = create_sample_folder_project(&root, "预检范围", "standalone");
+    let id = canvas_id.unwrap();
+    let (conn, _) = open_connection(&root, false).unwrap();
+    let nonce = std::env::var("MEDIA_TEST_NONCE").unwrap_or_else(|_| "isolated".into());
+    conn.execute(
+        "WITH RECURSIVE items(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM items WHERE i<600)
+         INSERT INTO canvas_nodes(canvas_id,node_id,payload_json,updated_at)
+         SELECT ?1, 'n'||i, json_object('id','n'||i,'label',?2,'prompt',printf('%01024d',i)),1 FROM items",
+        rusqlite::params![id, nonce],
+    ).unwrap();
+    for (edge, source, target) in [("z", "n2", "n1"), ("b", "n3", "n1"), ("c", "n1", "n4")] {
+        let json = serde_json::json!({"id":edge,"source":source,"target":target});
+        conn.execute(
+            "INSERT INTO canvas_edges VALUES(?1, ?2, ?3)",
+            rusqlite::params![id, edge, json.to_string()],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        r#"UPDATE canvases SET edge_order_json='["z","c","b"]' WHERE id=?1"#,
+        [&id],
+    )
+    .unwrap();
+    let read = |query| {
+        let q: ProjectReadQuery =
+            serde_json::from_value(query).expect("预检查询必须能通过现有读取命令");
+        execute_read_query(&conn, &q).unwrap()
+    };
+    let full = read(serde_json::json!({"op":"canvasFull","canvasId":id}));
+    let bytes = read(serde_json::json!({
+        "op":"mediaCanvasInputs","canvasId":id,"nodeId":"n1",
+        "nodeIds":["n6","n6","n1","missing"], "includeIncoming":true
+    }));
+    let view: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let nodes = view["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 4);
+    for key in ["n1", "n2", "n3", "n6"] {
+        assert!(nodes
+            .iter()
+            .any(|row| row["id"] == key && row["label"] == nonce));
+    }
+    assert_eq!(view["edges"][0]["id"], "z");
+    assert_eq!(view["edges"][1]["id"], "b");
+    assert_eq!(view["edges"].as_array().unwrap().len(), 2);
+    assert!(view["revision"].is_number() && view["epoch"].is_number());
+    let tiny = read(serde_json::json!({"op":"mediaCanvasInputs","canvasId":id,"nodeId":"n1"}));
+    let target: serde_json::Value = serde_json::from_slice(&tiny).unwrap();
+    assert_eq!(target["nodes"].as_array().unwrap().len(), 1);
+    assert!(target["edges"].as_array().unwrap().is_empty());
+    assert!(bytes.len() < full.len() / 100);
+    println!(
+        "MEDIA_SQLITE node={} full={} subset={} target={}",
+        target["nodes"][0]["label"],
+        full.len(),
+        bytes.len(),
+        tiny.len()
+    );
+}
+
+#[test]
+fn media_preflight_rechecks_transfer_state_inside_the_sqlite_transaction() {
+    let temp = TempDir::new("media-guard");
+    let root = temp.path().join("Guard");
+    let (pid, _, _) = create_sample_folder_project(&root, "预检排他", "standalone");
+    let (mut conn, _) = open_connection(&root, false).unwrap();
+    let expected = read_meta(&conn).unwrap().change_revision;
+    let guarded = |write| {
+        let ops = if write {
+            serde_json::json!([{"op":"putProjectKv","key":"guard-test","category":"guard-test","payloadJson":"{}"}])
+        } else {
+            serde_json::json!([])
+        };
+        serde_json::from_value(serde_json::json!({
+            "expectedChangeRevision":expected, "requireNoPendingTransfer":true,
+            "operations":ops, "bumpChangeRevision":write
+        }))
+        .unwrap()
+    };
+    conn.execute_batch(
+        r#"INSERT INTO transfer_journal VALUES('a','update',NULL,'working','{"phase":"finalized"}');"#,
+    ).unwrap();
+    for write in [false, true] {
+        assert!(commit_batch(&mut conn, &pid, guarded(write)).is_err());
+    }
+    conn.execute_batch("UPDATE transfer_journal SET phase=NULL")
+        .unwrap();
+    assert!(commit_batch(&mut conn, &pid, guarded(true)).is_err());
+    conn.execute_batch("UPDATE transfer_journal SET phase='aborted'")
+        .unwrap();
+    conn.execute(
+        "INSERT INTO project_kv VALUES('media-transfer-guard-v1:' || ?1, 'legacy-transfer', '{}')",
+        [&pid],
+    )
+    .unwrap();
+    assert!(commit_batch(&mut conn, &pid, guarded(false)).is_err());
+    assert!(commit_batch(&mut conn, &pid, guarded(true)).is_err());
+    assert_eq!(read_meta(&conn).unwrap().change_revision, expected);
+    let written: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM project_kv WHERE key='guard-test'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(written, 0);
+    conn.execute(
+        "DELETE FROM project_kv WHERE key='media-transfer-guard-v1:' || ?1",
+        [&pid],
+    )
+    .unwrap();
+    // 独立副本保留的原项目标记不能冻结其他身份。
+    conn.execute_batch(
+        "INSERT INTO project_kv VALUES('media-transfer-guard-v1:other','legacy-transfer','{}')",
+    )
+    .unwrap();
+    commit_batch(&mut conn, &pid, guarded(false)).unwrap();
+    conn.execute_batch("UPDATE transfer_journal SET phase='finalized'")
+        .unwrap();
+    commit_batch(&mut conn, &pid, guarded(true)).unwrap();
+    assert_eq!(read_meta(&conn).unwrap().change_revision, expected + 1);
 }

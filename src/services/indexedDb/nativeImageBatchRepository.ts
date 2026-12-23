@@ -5,7 +5,7 @@ import { nativeImageBatchResults, nativeImageBatchSettled } from '../ai/nativeMe
 import { configValuesEqual } from '../configPatch';
 import { EXCHANGE, ROOTS, CANVASES, REVISIONS, TRANSFER, type NativeProjectOptions } from './nativeProjectRepository';
 import { openMediaDatabase, transactMedia } from '../projectStore/mediaTransaction';
-import type { CanvasDocument, ProjectRecord } from '../../types/project';
+import type { ProjectRecord } from '../../types/project';
 const fail = (): never => { throw new Error('原图片批次或提交租约已变化，回执保留'); };
 function parentStatus(batch: NativeApimartImageBatch): NativeMediaTaskRecord['status'] {
   if (batch.submissions.some((submission) => submission.state === 'unknown') && !batch.uncertainAcknowledged) return 'outcome-unknown';
@@ -28,7 +28,7 @@ async function change(record: NativeMediaTaskRecord, mutate: (current: NativeMed
       if (current.lease !== original.lease || current.revision !== original.revision || current.status !== 'prepared') return fail();
       await tx.assertWritable(current.ownerProjectId);
       const [project, canvas] = await Promise.all([tx.get(ROOTS, current.ownerProjectId) as Promise<ProjectRecord | undefined>,
-        tx.get(CANVASES, current.canvasId) as Promise<CanvasDocument | undefined>]);
+        tx.canvasMeta(current.canvasId)]);
       if (!project || !canvas || project.epoch !== current.projectEpoch || canvas.epoch !== current.canvasEpoch
         || canvas.projectId !== current.ownerProjectId || canvas.episodeId !== current.episodeId) return fail();
       const prepared = options.preparation;

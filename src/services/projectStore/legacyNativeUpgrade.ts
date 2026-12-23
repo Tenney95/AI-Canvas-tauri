@@ -9,6 +9,7 @@
 import type { ProjectWriteOp } from './types';
 import { folderOutputHistoryWrite } from './folderDomainRepository';
 import { inFlightUpgrades, migrateMediaReceipts } from './mediaMigration';
+import { reconcileOpeningTransferGuard, serializeProjectTransfers } from './transferGuard';
 import {
   decodeCoverDataUrl,
   projectStoreCommit,
@@ -19,13 +20,13 @@ import {
 } from './client';
 import { computeCanvasGraphPatch } from './canvasDiff';
 import {
+  beginFolderActivation,
   ensureFolderRegistryLoaded,
   forgetFolderRegistryEntry,
   isFolderStoreEnabled,
   isRegisteredFolderProject,
   registerFolderProjectMembers,
   rememberFolderRegistryEntry,
-  setActiveFolderProjectId,
 } from './registryCache';
 import {
   type FolderProjectOverview,
@@ -60,7 +61,7 @@ export function upgradeLegacyNativeProjectToFolder(projectId: string): Promise<b
   const existing = inFlightUpgrades.get(projectId);
   if (existing) return existing;
 
-  const task = performSingleProjectUpgrade(projectId).finally(() => {
+  const task = serializeProjectTransfers(projectId, () => performSingleProjectUpgrade(projectId)).finally(() => {
     if (inFlightUpgrades.get(projectId) === task) inFlightUpgrades.delete(projectId);
   });
   inFlightUpgrades.set(projectId, task);
@@ -90,6 +91,7 @@ async function performSingleProjectUpgrade(projectId: string): Promise<boolean> 
       initStorageRootRef: project.storageRootRef,
     });
     registered = true;
+    const publish = beginFolderActivation(project.id);
 
     // 若目录内已有完整的同名工程库（此前已落盘或其它设备已升级），直接校验复用。
     const existingOverview = await projectStoreRead<FolderProjectOverview>(
@@ -103,8 +105,10 @@ async function performSingleProjectUpgrade(projectId: string): Promise<boolean> 
       && existingOverview.meta.changeRevision > 0
     ) {
       await migrateMediaReceipts(existingOverview);
+      await reconcileOpeningTransferGuard(project.id);
       rememberFolderRegistryEntry(opened.entry, Boolean(opened.manifest.cover));
-      setActiveFolderProjectId(project.id);
+      // 核验过程中可能已打开其他项目。保留已接续的目录登记，不抢回活动会话。
+      publish();
       registerFolderProjectMembers(project.id, [
         ...existingOverview.episodes.map((e) => e.id),
         ...existingOverview.canvases.map((c) => c.id),
@@ -346,8 +350,9 @@ async function performSingleProjectUpgrade(projectId: string): Promise<boolean> 
     }
 
     await migrateMediaReceipts(verified);
+    await reconcileOpeningTransferGuard(project.id);
     rememberFolderRegistryEntry(opened.entry, primaryCoverWritten || Boolean(opened.manifest.cover));
-    setActiveFolderProjectId(project.id);
+    publish();
     registerFolderProjectMembers(project.id, [
       ...episodes.map((e) => e.id),
       ...canvases.map((c) => c.id),

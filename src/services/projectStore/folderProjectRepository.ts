@@ -2,7 +2,7 @@
  * projectStore/folderProjectRepository — 自包含文件夹项目（`.aicanvas/project.db`）的完整领域仓储适配器。
  *
  * 性能与一致性设计：
- * - 画布保存走 `computeCanvasGraphPatch` 行级增量提交（600 节点改 1 节点只传 ~2 KB）；
+ * - 画布保存走 `captureCanvasGraphPatch` 行级增量提交（600 节点改 1 节点只传 ~2 KB）；
  * - 封面读写直连 Rust `project_store_write_cover` / `project_store_read_cover`（本机缓存优先，零外盘 IO）；
  * - 启动目录优先读取本机私有注册表 + 本机轻量成员摘要缓存，绝不因离线盘卡死启动页；
  * - 打开项目时经 `open-registered` 激活单活动常驻连接，离开回启动页时显式 `projectStoreClose` 释放句柄与 WAL。
@@ -33,11 +33,14 @@ import {
   projectStoreUnregister,
   projectStoreWriteCover,
 } from './client';
-import { computeCanvasGraphPatch } from './canvasDiff';
+import { reconcileOpeningTransferGuard, serializeProjectTransfers } from './transferGuard';
+import { captureCanvasGraphPatch } from './canvasDiff';
 import {
+  beginFolderActivation,
   ensureFolderRegistryLoaded,
   forgetFolderRegistryEntry,
   getActiveFolderProjectId,
+  getConnectedFolderProjectId,
   getRegisteredFolderEntries,
   getRegisteredFolderEntry,
   isFolderStoreEnabled,
@@ -168,7 +171,22 @@ const lastPersistedCanvasByKey = new Map<string, CanvasDocument>();
 
 export function rememberPersistedFolderCanvas(projectId: string, canvas: CanvasDocument | null): void {
   if (!canvas) return;
-  lastPersistedCanvasByKey.set(`${projectId}:${canvas.id}`, canvas);
+  // 读取、媒体回填和剧集转换均可能把同一份文档交给外部继续编辑。
+  lastPersistedCanvasByKey.set(`${projectId}:${canvas.id}`, structuredClone(canvas));
+}
+
+/** 自动保存只取返回值的版本。外部实际读取图数据时再提供独立、可修改的副本。 */
+function savedCanvasResult(snapshot: CanvasDocument): CanvasDocument {
+  let nodes: unknown[] | undefined, edges: unknown[] | undefined, groups: unknown[] | undefined;
+  return {
+    ...snapshot,
+    get nodes() { return nodes ??= structuredClone(snapshot.nodes); },
+    set nodes(value) { nodes = value; },
+    get edges() { return edges ??= structuredClone(snapshot.edges); },
+    set edges(value) { edges = value; },
+    get groups() { return groups ??= structuredClone(snapshot.groups); },
+    set groups(value) { groups = value; },
+  };
 }
 
 export function clearPersistedFolderCanvasCache(projectId?: string): void {
@@ -318,14 +336,15 @@ export async function openExternalFolderProject(input: {
     ...(input.initName ? { initName: input.initName } : {}),
   });
   rememberFolderRegistryEntry(opened.entry, Boolean(opened.manifest.cover));
-  setActiveFolderProjectId(opened.entry.projectId);
-  const overview = await projectStoreRead<FolderProjectOverview>(
-    opened.entry.projectId,
-    { op: 'projectOverview' },
-    { binary: false },
-  );
-  cacheOverviewMembers(overview);
-  return { opened, overview };
+  const owner = opened.entry.projectId;
+  const publish = beginFolderActivation(owner);
+  return serializeProjectTransfers(owner, async () => {
+    const overview = await projectStoreRead<FolderProjectOverview>(owner, { op: 'projectOverview' }, { binary: false });
+    await reconcileOpeningTransferGuard(owner, overview);
+    cacheOverviewMembers(overview);
+    if (!publish()) throw new Error('项目传输锁核验期间已切换项目');
+    return { opened, overview };
+  });
 }
 
 /** 激活已登记目录项目的单活动常驻会话（若已是当前活动项目则零开销复用）。 */
@@ -333,22 +352,24 @@ export async function activateRegisteredFolderProject(
   projectId: string,
 ): Promise<OpenedProjectResult> {
   await ensureFolderRegistryLoaded();
-  const opened = await projectStoreRegisterOpen({
-    projectId,
-    mode: 'open-registered',
+  return serializeProjectTransfers(projectId, async () => {
+    const opened = await projectStoreRegisterOpen({ projectId, mode: 'open-registered' });
+    if (opened.entry.projectId !== projectId) throw new Error('登记项目身份已变化');
+    rememberFolderRegistryEntry(opened.entry, Boolean(opened.manifest.cover));
+    const publish = beginFolderActivation(projectId);
+    await reconcileOpeningTransferGuard(projectId);
+    if (!publish()) throw new Error('项目传输锁核验期间已切换项目');
+    return opened;
   });
-  rememberFolderRegistryEntry(opened.entry, Boolean(opened.manifest.cover));
-  setActiveFolderProjectId(projectId);
-  return opened;
 }
 
 /** 切回启动页或切向非目录项目时，主动释放当前 SQLite 连接与目录独占锁（收敛 WAL 零边车）。 */
 export async function closeActiveFolderProject(projectId?: string): Promise<void> {
   if (!isFolderStoreEnabled()) return;
-  const active = getActiveFolderProjectId();
+  const active = getConnectedFolderProjectId();
   if (!active && !projectId) return;
   await projectStoreClose(projectId);
-  if (!projectId || active === projectId) {
+  if ((!projectId || active === projectId) && getConnectedFolderProjectId() === active) {
     clearPersistedFolderCanvasCache(active ?? undefined);
     setActiveFolderProjectId(null);
   }
@@ -704,7 +725,7 @@ async function ensureActiveForWrite(projectId: string): Promise<void> {
   }
 }
 
-export async function saveFolderProjectView(input: {
+export async function saveFolderProjectView(draft: {
   projectId: string;
   expectedProjectEpoch: number;
   canvasId: string;
@@ -729,10 +750,20 @@ export async function saveFolderProjectView(input: {
   episodeContent: EpisodeContent | null;
   changeRevision: number;
 }> {
-  await ensureActiveForWrite(input.projectId);
+  // 首次等待前固定所有入参。基线不匹配时按完整图生成补丁，仍须通过下方版本校验和提交 CAS。
+  const { document: graph, ...options } = draft;
+  const input = structuredClone(options);
   const now = input.now ?? Date.now();
   const cacheKey = `${input.projectId}:${input.canvasId}`;
-  let previousCanvas = lastPersistedCanvasByKey.get(cacheKey) ?? null;
+  const cached = lastPersistedCanvasByKey.get(cacheKey);
+  const previous = cached && cached.projectId === input.projectId && cached.id === input.canvasId
+    && cached.episodeId === input.episodeId && cached.epoch === input.expectedCanvasEpoch
+    && cached.revision === input.expectedCanvasRevision ? cached : null;
+  const { document, patch } = captureCanvasGraphPatch({
+    canvasId: input.canvasId, nextEpoch: input.expectedCanvasEpoch,
+    nextRevision: nextRevision(input.expectedCanvasRevision), previous, next: graph,
+  });
+  await ensureActiveForWrite(input.projectId);
 
   const overview = await projectStoreRead<FolderProjectOverview>(
     input.projectId,
@@ -754,31 +785,7 @@ export async function saveFolderProjectView(input: {
     throw new Error('新项目仓储不可用：canvas-version-conflict');
   }
 
-  // 若内存基线与库内版本号脱节（如跨窗/恢复后），先读取完整旧画布以保障行级 diff 精确无误。
-  if (
-    previousCanvas
-    && (previousCanvas.revision !== input.expectedCanvasRevision || previousCanvas.epoch !== input.expectedCanvasEpoch)
-  ) {
-    previousCanvas = await projectStoreRead<CanvasDocument | null>(
-      input.projectId,
-      { op: 'canvasFull', canvasId: input.canvasId },
-      { binary: true },
-    );
-  }
-
-  const nextCanvasRevision = nextRevision(canvasMeta.revision);
-  const operations: ProjectWriteOp[] = [];
-
-  operations.push(
-    computeCanvasGraphPatch({
-      canvasId: input.canvasId,
-      nextEpoch: canvasMeta.epoch,
-      nextRevision: nextCanvasRevision,
-      previous: previousCanvas,
-      next: input.document,
-      replaceAll: previousCanvas === null,
-    }),
-  );
+  const operations: ProjectWriteOp[] = [patch];
 
   let nextContent: ProjectContent | null = null;
   if (input.shared) {
@@ -859,14 +866,14 @@ export async function saveFolderProjectView(input: {
     projectId: input.projectId,
     episodeId: canvasMeta.episodeId,
     storageRootRef: canvasMeta.storageRootRef,
-    nodes: input.document.nodes,
-    edges: input.document.edges,
-    groups: input.document.groups,
+    nodes: document.nodes,
+    edges: document.edges,
+    groups: document.groups,
     epoch: canvasMeta.epoch,
-    revision: nextCanvasRevision,
+    revision: patch.nextRevision,
     revisionScope: canvasMeta.revisionScope,
   };
-  rememberPersistedFolderCanvas(input.projectId, savedCanvas);
+  lastPersistedCanvasByKey.set(cacheKey, savedCanvas);
   const regEntry = getRegisteredFolderEntry(input.projectId);
   if (regEntry) {
     rememberFolderRegistryEntry({ ...regEntry, updatedAt: now });
@@ -878,7 +885,7 @@ export async function saveFolderProjectView(input: {
   });
 
   return {
-    canvas: savedCanvas,
+    canvas: savedCanvasResult(savedCanvas),
     content: nextContent,
     episodeContent: nextEpisodeContent,
     changeRevision: receipt.changeRevision,

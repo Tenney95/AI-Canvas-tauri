@@ -122,7 +122,8 @@ function nativeMediaDisplayContext(projectId: string, lookup: ProjectFileLookup)
     const owner = getNativeProjectOwner(projectId);
     if (!owner) throw new Error('原媒体作品归属不可用');
     const { readNativeProjectSelection, readNativeEpisodeContent } = await import('./indexedDb/nativeProjectRepository');
-    const selection = await readNativeProjectSelection(owner, projectId);
+    const { readFolderMediaSelection } = await import('./projectStore/mediaPreflight');
+    const selection = await readFolderMediaSelection(owner, projectId) ?? await readNativeProjectSelection(owner, projectId);
     if (!selection?.canvas || selection.canvas.id !== projectId || selection.project.id !== owner) throw new Error('原媒体画布归属不可用');
     const resolve = createNativeMediaDisplayResolver(selection.project);
     return { defaultRootRef: selection.canvas.storageRootRef, primaryRootRef: selection.project.storageRootRef,

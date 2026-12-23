@@ -12,7 +12,7 @@ import { configValuesEqual } from '../configPatch';
 import { isNativeMediaContentPath } from '../ai/nativeMedia/nativeMediaContentPath';
 import { hasControlCharacters } from '../../utils/controlCharacters';
 import { getMediaGenerationCategory } from '../../utils/nodeGeneration';
-import type { CanvasContext, CanvasDocument, ProjectRecord } from '../../types/project';
+import type { CanvasContext, ProjectRecord } from '../../types/project';
 import { CANVASES, EXCHANGE, ROOTS, TRANSFER, isNativeCanvasId, isNativeProjectId,
   type NativeProjectOptions } from './nativeProjectRepository';
 import { openMediaDatabase, transactMedia, type MediaTransaction } from '../projectStore/mediaTransaction';
@@ -236,7 +236,7 @@ async function matchingCanvas(tx: MediaTransaction, row: Pick<NativeMediaTaskRec
   'ownerProjectId' | 'projectEpoch' | 'canvasId' | 'canvasEpoch' | 'episodeId'>): Promise<boolean> {
   const [project, canvas] = await Promise.all([
     tx.get(ROOTS, row.ownerProjectId) as Promise<ProjectRecord | undefined>,
-    tx.get(CANVASES, row.canvasId) as Promise<CanvasDocument | undefined>,
+    tx.canvasMeta(row.canvasId),
   ]);
   return !!project && !!canvas && project.id === row.ownerProjectId && project.epoch === row.projectEpoch
     && canvas.id === row.canvasId && canvas.projectId === row.ownerProjectId && canvas.epoch === row.canvasEpoch
@@ -279,9 +279,10 @@ export async function prepareNativeMediaTask(input: { context: CanvasContext; op
         ...(input.category === 'video' && (!origin || origin.deliveryMode === 'canvas') ? { namedRootVideo: true as const } : {}),
         revision: 0, createdAt: now, updatedAt: now });
       if (!await matchingCanvas(tx, record)) return fail('原作品或画布已变化，未提交生成');
-      const savedCanvas = await tx.get(CANVASES, record.canvasId) as CanvasDocument | undefined;
+      const savedCanvas = await tx.canvasMeta(record.canvasId);
       if (!savedCanvas || savedCanvas.revision !== record.sourceCanvasRevision) return fail('已保存画布版本已变化，未提交生成');
-      const savedNode = savedCanvas.nodes.find((node) => node && typeof node === 'object' && (node as { id?: unknown }).id === record.nodeId) as
+      const inputs = await tx.canvasInputs(record.canvasId, record.nodeId, !!record.imageReference);
+      const savedNode = inputs.nodes.find((node) => node && typeof node === 'object' && (node as { id?: unknown }).id === record.nodeId) as
         { data?: { type?: unknown; label?: unknown; displayLabel?: unknown; fileName?: unknown } } | undefined;
       const savedType = savedNode?.data?.type;
       if (observer && !savedNode) return fail('保存的画布缺少原媒体节点，未提交生成');
@@ -301,9 +302,9 @@ export async function prepareNativeMediaTask(input: { context: CanvasContext; op
         : !savedNode)) return fail('原媒体目的地缺少受信身份');
       if (record.imageReference) {
         const ref = record.imageReference;
-        const sources = savedCanvas.nodes.filter((node) => node && typeof node === 'object' && (node as { id?: unknown }).id === ref.sourceNodeId);
+        const sources = inputs.nodes.filter((node) => node && typeof node === 'object' && (node as { id?: unknown }).id === ref.sourceNodeId);
         const source = sources[0] as { data?: { type?: unknown; relativePath?: unknown } } | undefined;
-        const links = savedCanvas.edges.filter((edge) => edge && typeof edge === 'object' && (edge as { target?: unknown }).target === record.nodeId);
+        const links = inputs.edges.filter((edge) => edge && typeof edge === 'object' && (edge as { target?: unknown }).target === record.nodeId);
         if (sources.length !== 1 || source?.data?.type !== 'source-image' || source.data.relativePath !== ref.relativePath
           || links.length !== 1 || (links[0] as { source?: unknown }).source !== ref.sourceNodeId) return fail('保存的参考图片与原任务不一致');
       }
@@ -351,7 +352,7 @@ export async function assertNativeMediaPrepared(record: NativeMediaTaskRecord, o
       if (preparedContext && (preparedContext.projectId !== current.ownerProjectId || preparedContext.canvasId !== current.canvasId
         || preparedContext.episodeId !== current.episodeId || preparedContext.projectEpoch !== current.projectEpoch || preparedContext.canvasEpoch !== current.canvasEpoch)) return fail('原媒体准备租约归属已变化');
       await tx.assertWritable(current.ownerProjectId);
-      const savedCanvas = await tx.get(CANVASES, current.canvasId) as CanvasDocument | undefined;
+      const savedCanvas = await tx.canvasMeta(current.canvasId);
       if (current.status !== 'prepared' || current.lease !== source.lease || current.revision !== source.revision
         || !await matchingCanvas(tx, current) || savedCanvas?.revision !== (options.preparation?.canvasRevision ?? current.sourceCanvasRevision)) return fail('原媒体任务或画布已变化，未提交请求');
     }, [ROOTS, CANVASES, EXCHANGE, TRANSFER]);

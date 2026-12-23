@@ -19,7 +19,7 @@ import { readNativeAudioContent, writeNativeAudioContent, musicTrackMetadata } f
 import { retainNativeMediaOutputs } from '../../indexedDb/nativeMediaCollectionRepository';
 import { nativeMediaLocalOutputs } from './nativeMediaCollection';
 import { assertNativeVideoSubmissionInput, captureNativeVideoSubmissionBaseline, isNativeVideoSubmissionGuard } from './nativeVideoSubmission';
-import { readNativeProjectView } from '../../nativeProjectNavigation';
+import { readMediaPreflightSelection } from '../../projectStore/mediaPreflight';
 import { sha256BytesHex } from '../../mediaDataUrl';
 import { projectModelSourceToken } from '../../projectModelComparisonMaterial';
 import { persistNativeMediaResult } from './nativeMediaResultPersistence';
@@ -208,9 +208,9 @@ export async function resumeNativeBuiltinAudioTask(operationId: string, external
       preparation = await useAppStore.getState().beginNativeMediaSubmissionPreparation(context);
       current(); await assertInput(context, record!, frozen);
       if (connection(record!).apiKey !== selected.apiKey) throw new Error('原音频连接已变化');
-      const saved = await readNativeProjectView(record!.ownerProjectId, record!.canvasId);
+      const saved = await readMediaPreflightSelection(record!.ownerProjectId, record!.canvasId);
       current(); await assertInput(context, record!, frozen);
-      if (!saved?.selection.canvas || saved.selection.canvas.revision !== preparation.canvasRevision) throw new Error('原音频准备画布版本已变化');
+      if (!saved?.canvas || saved.canvas.revision !== preparation.canvasRevision) throw new Error('原音频准备画布版本已变化');
       preparation.assertCurrent();
       state = await beginNativeApimartMusicStage(state, name, preparation.canvasRevision);
       controller.signal.throwIfAborted(); preparation.assertCurrent(); sent = true; preparation.release();

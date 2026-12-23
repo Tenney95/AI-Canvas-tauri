@@ -40,7 +40,7 @@ export function isComfyH3VideoNode(node: Node<BaseNodeData>, state: Workspace): 
     && (!workflow.adapterType || workflow.adapterType === 'comfyui') && isComfyH3Workflow(workflow.fileContent);
 }
 
-function referencedInput(data: BaseNodeData, state: Workspace, nodeId: string) {
+export function referencedInput(data: BaseNodeData, state: Workspace, nodeId: string) {
   const raw = `${data.prompt || ''}\n${JSON.stringify(data.workflowInputs || {})}`;
   let text = raw;
   let error: string | undefined;

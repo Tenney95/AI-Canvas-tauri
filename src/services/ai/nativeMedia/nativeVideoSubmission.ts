@@ -4,7 +4,7 @@ import type { BaseNodeData } from '../../../types';
 import type { CanvasContext } from '../../../types/project';
 import { useAppStore } from '../../../store/useAppStore';
 import { isProjectExpectedContextCurrent } from '../../projectExecutionContext';
-import { readNativeProjectView } from '../../nativeProjectNavigation';
+import { readMediaInputBaseline, readMediaPreflightSelection } from '../../projectStore/mediaPreflight';
 import { restoreProjectRecord } from '../../storageService';
 import { verifyNativeVideoImageReference, type NativeVideoImageReference } from './nativeVideoImageReference';
 import { sha256BytesHex } from '../../mediaDataUrl';
@@ -37,14 +37,14 @@ export async function captureNativeVideoSubmissionBaseline(context: CanvasContex
     if (imageReference) throw new Error('对话媒体不能借用画布参考素材');
     message.assertCurrent();
     if (!options.preparation && await useAppStore.getState().saveCurrentProjectSilent() !== context.canvasId) throw new Error('原画布保存失败');
-    const saved = await readNativeProjectView(context.projectId, context.canvasId);
+    const saved = await readMediaPreflightSelection(context.projectId, context.canvasId);
     message.assertCurrent(); assertContext();
-    if (!saved?.selection.canvas || options.preparation && saved.selection.canvas.revision !== options.preparation.canvasRevision
-      || saved.selection.project.epoch !== context.projectEpoch
-      || saved.selection.canvas.epoch !== context.canvasEpoch || saved.selection.canvas.episodeId !== context.episodeId) throw new Error('原对话画布身份已变化');
+    if (!saved?.canvas || options.preparation && saved.canvas.revision !== options.preparation.canvasRevision
+      || saved.project.epoch !== context.projectEpoch
+      || saved.canvas.epoch !== context.canvasEpoch || saved.canvas.episodeId !== context.episodeId) throw new Error('原对话画布身份已变化');
     const inputFingerprint = await sha256BytesHex(new TextEncoder().encode(message.material));
     message.assertCurrent(); assertContext();
-    return { inputFingerprint, canvasRevision: saved.selection.canvas.revision };
+    return { inputFingerprint, canvasRevision: saved.canvas.revision };
   }
   if (!options.preparation && await useAppStore.getState().saveCurrentProjectSilent() !== context.canvasId) throw new Error('原画布未保存，未提交视频任务');
   assertContext();
@@ -62,7 +62,7 @@ export async function captureNativeVideoSubmissionBaseline(context: CanvasContex
   }
   if (imageReference) await verifyNativeVideoImageReference(context, nodeId, imageReference);
   assertContext();
-  const native = await readNativeProjectView(context.projectId, context.canvasId);
+  const native = await readMediaInputBaseline(context, node, initial, scheme, assertContext, options.preparation?.canvasRevision);
   assertContext();
   const canvas = native?.selection.canvas;
   if (!canvas || options.preparation && canvas.revision !== options.preparation.canvasRevision

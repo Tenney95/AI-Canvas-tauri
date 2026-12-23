@@ -100,7 +100,7 @@ export async function commitNativeMediaMessageDelivery(record: NativeMediaTaskRe
       }
       if (current.status !== 'submitted' || current.revision !== original.revision) return fail();
       await tx.assertWritable(current.ownerProjectId);
-      const { project, canvas } = await tx.target(current.ownerProjectId, current.canvasId);
+      const { project, canvas } = await tx.fullTarget(current.ownerProjectId, current.canvasId);
       if (project.epoch !== current.projectEpoch || canvas.epoch !== current.canvasEpoch || canvas.episodeId !== current.episodeId) return fail();
       if (current.resultRootRef && current.resultRootRef !== project.storageRootRef) return fail('原媒体主根已变化');
       const revision = await tx.get(REVISIONS, project.id) as { projectId: string; changeRevision: number } | undefined;
@@ -152,7 +152,7 @@ export async function commitNativeMediaDelivery(input: { record: NativeMediaTask
         return fail('原媒体任务已变化，未回填已保存的产物');
       }
       await tx.assertWritable(current.ownerProjectId);
-      const { project, canvas, episode } = await tx.target(current.ownerProjectId, current.canvasId);
+      const { project, canvas, episode } = await tx.fullTarget(current.ownerProjectId, current.canvasId);
       const [revision, content] = await Promise.all([
         tx.get(REVISIONS, current.ownerProjectId) as Promise<{ projectId: string; changeRevision: number } | undefined>,
         tx.get(CONTENTS, current.ownerProjectId) as Promise<{ projectId: string; revisions: { assets: number } } | undefined>,

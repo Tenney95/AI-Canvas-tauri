@@ -272,6 +272,7 @@ export type ProjectReadQuery =
   | { op: 'episodeContent'; episodeId: string }
   | { op: 'canvasMeta'; canvasId: string }
   | { op: 'canvasFull'; canvasId: string }
+  | { op: 'mediaCanvasInputs'; canvasId: string; nodeId: string; nodeIds?: string[]; includeIncoming?: boolean }
   | { op: 'retiredIds' }
   | {
       op: 'exchangeQuery';
@@ -496,6 +497,7 @@ export interface ProjectCommitBatch {
   expectedChangeRevision?: number;
   expectedProjectEpoch?: number;
   expectedCanvas?: ExpectedCanvasCondition;
+  requireNoPendingTransfer?: boolean;
   bumpChangeRevision?: boolean;
   updateManifest?: ManifestSyncHint;
   operations: ProjectWriteOp[];

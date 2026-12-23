@@ -96,7 +96,7 @@ export function forgetFolderRegistryEntry(projectId: string): void {
   for (const [id, owner] of state.memoryToProjectId) {
     if (owner === projectId) state.memoryToProjectId.delete(id);
   }
-  if (state.activeProjectId === projectId) state.activeProjectId = null;
+  if (getConnectedFolderProjectId() === projectId) setActiveFolderProjectId(null);
 }
 
 export function registerFolderProjectMembers(
@@ -130,8 +130,27 @@ export function resolveFolderProjectOwner(id: string | null | undefined): string
   return owner && state.entries.has(owner) ? owner : null;
 }
 
+let opening: { projectId: string } | undefined;
+
 export function setActiveFolderProjectId(projectId: string | null): void {
+  opening = undefined;
   state.activeProjectId = projectId;
+}
+
+export function getConnectedFolderProjectId(): string | null {
+  return opening?.projectId ?? state.activeProjectId;
+}
+
+/** 原生连接已切换，排他标记核验成功前不对媒体事务发布新会话。 */
+export function beginFolderActivation(projectId: string): () => boolean {
+  setActiveFolderProjectId(null);
+  const session = { projectId };
+  opening = session;
+  return () => {
+    if (opening !== session) return false;
+    setActiveFolderProjectId(projectId);
+    return true;
+  };
 }
 
 export function getActiveFolderProjectId(): string | null {

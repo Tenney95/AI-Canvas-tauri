@@ -3,6 +3,7 @@ import type { DramaAssetLibrary } from '../../types/dramaAssets';
 import type { SharedAssetOutboxEntry } from '../../types/assetSync';
 import type { EpisodeRecord, ProjectContent, ProjectRecord } from '../../types/project';
 import { configValuesEqual } from '../configPatch';
+import { reconcileSettledTransfer, withLegacyTransferClaim } from '../projectStore/transferGuard';
 import { EXCHANGE } from './nativeProjectRepository';
 import { validateNativeAsset, type NativeAssetRecord } from './nativeAssetRepository';
 import { openDB, STORE_METADATA, STORE_SHARED_ASSET_OUTBOX } from './schema';
@@ -42,7 +43,7 @@ export async function prepareNativeSharedAssetSync(input: {
     || !/^[a-f0-9]{64}$/.test(fixed.receiptDigest)) throw fail();
   const db = await openNativeProjectDatabase(false, options); if (!db) throw fail();
   try {
-    return await transact(db, 'readwrite', options, async (tx) => {
+    return await withLegacyTransferClaim(fixed.projectId, options, () => transact(db, 'readwrite', options, async (tx) => {
       requireStrict(tx);
       const store = tx.objectStore(TRANSFER);
       const operationId = key(fixed.operationId);
@@ -99,7 +100,7 @@ export async function prepareNativeSharedAssetSync(input: {
         ...(fixed.nativeAssets?.length ? { nativeAssets: fixed.nativeAssets } : {}) };
       await request(store.add(journal));
       return journal;
-    }, [ROOTS, CONTENTS, REVISIONS, CANVASES, 'episodes', EXCHANGE, TRANSFER], true);
+    }, [ROOTS, CONTENTS, REVISIONS, CANVASES, 'episodes', EXCHANGE, TRANSFER], true));
   } finally { db.close(); }
 }
 
@@ -116,7 +117,7 @@ export async function finalizeNativeSharedAssetSync(journal: NativeSharedAssetJo
     || receipt.digest !== journal.receiptDigest || receipt.status !== undefined) throw fail();
   const db = await openNativeProjectDatabase(false, options); if (!db) throw fail();
   try {
-    return await transact(db, 'readwrite', options, async (tx) => {
+    const result = await transact(db, 'readwrite', options, async (tx) => {
       requireStrict(tx);
       const store = tx.objectStore(TRANSFER);
       const current = await request(store.get(journal.operationId)) as NativeSharedAssetJournal | undefined;
@@ -144,6 +145,8 @@ export async function finalizeNativeSharedAssetSync(journal: NativeSharedAssetJo
       await request(store.put(complete));
       return complete;
     }, [ROOTS, CONTENTS, REVISIONS, CANVASES, TRANSFER], true);
+    await reconcileSettledTransfer(result.projectId, options);
+    return result;
   } finally { db.close(); }
 }
 
@@ -216,7 +219,7 @@ export async function abortNativeSharedAssetSync(operationId: string, options: N
   });
   const db = await openNativeProjectDatabase(false, options); if (!db) throw fail();
   try {
-    return await transact(db, 'readwrite', options, async (tx) => {
+    const result = await transact(db, 'readwrite', options, async (tx) => {
       requireStrict(tx);
       const store = tx.objectStore(TRANSFER);
       const current = await request(store.get(journal.operationId)) as NativeSharedAssetJournal | undefined;
@@ -227,6 +230,8 @@ export async function abortNativeSharedAssetSync(operationId: string, options: N
       await request(store.put(aborted));
       return aborted;
     }, [TRANSFER], true);
+    await reconcileSettledTransfer(result.projectId, options);
+    return result;
   } finally { db.close(); }
 }
 
