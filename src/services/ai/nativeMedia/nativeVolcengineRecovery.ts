@@ -24,6 +24,7 @@ import { assertMinimaxQueryResponse, usesMinimaxModelProtocol } from '../provide
 import { assertSandOrigin, sandSite } from '../providers/sandVideoContract';
 import { assertMagiGatewayOrigin, magiVideoGateway } from '../providers/magiVideoGateways';
 import { RELAYON_VIDEO_RESULT_URL_PATHS, usesRelayonModelProtocol } from '../providers/relayonModelManifest';
+import { nextRouterPollOptions } from '../providers/nextRouterVideoManifest';
 import { assertGrsaiVideoQueryIdentity } from '../providers/grsaiMedia';
 import { assertCccMetasoV2Receipt, cccMetasoV2Protocol, isCccMetasoV2TaskId, usesCccMetasoV2Model, CCC_METASO_V2_SERVER, CCC_METASO_REFERENCES_SERVER, CCC_VIDEO_H3_MODEL_ID } from '../providers/cccVideoModelManifest';
 import { isSafeNativeProtocolTaskId } from './nativeProtocolContext';
@@ -172,6 +173,9 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
     || (frozenProtocol ? getProviderDefinition(record.providerConfigId, provider)?.defaultBaseUrl : undefined)
     || (isVolcengine ? VOLCENGINE_BASE_URL : isGrsai ? GRSAI_BASE_URL : APIMART_BASE_URL);
   const frozenModelId = frozenProtocol ? binding?.modelId : undefined;
+  if (catalogId === 'next-router' && frozenModelId && !binding?.credentialProof) {
+    throw new Error('Next Router 原任务缺少凭据证明，请到原平台核对');
+  }
   const sand = frozenModelId ? sandSite(catalogId, frozenModelId) : undefined;
   const gateway = frozenModelId ? magiVideoGateway(catalogId, frozenModelId) : undefined;
   if ((sand || gateway) && !binding?.credentialProof) throw new Error('MAGI-2 原任务缺少凭据证明，请到原平台核对');
@@ -208,6 +212,7 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
 
       const resolved = resolvePoll(baseUrl, generalProtocol.poll!, generalProtocol.auth, resolveNativeProtocolContext(generalProtocol, taskId, record.pollContext));
       const poll = { ...resolved,
+        ...nextRouterPollOptions(catalogId, binding?.modelId ?? general?.model.modelId),
         ...(options.maxQueryDurationMs === undefined ? {} : { maxDurationMs: Math.min(resolved.maxDurationMs ?? Infinity, options.maxQueryDurationMs) }),
         ...(catalogId === 'relayonapi' && record.category === 'video' && general && usesRelayonModelProtocol(general.model.modelId, general.model.executionProfile)
           ? { resultUrlFallbackPaths: [...new Set(RELAYON_VIDEO_RESULT_URL_PATHS)] } : {}) };

@@ -3,6 +3,8 @@ import type { ApiProviderConfig, ProviderModelSelection } from '../../types';
 
 export interface ProviderPolicy {
   readonly syncGeneralModels: boolean;
+  /** 仅允许内置目录里的型号及其原始分类。 */
+  readonly fixedModelCatalog?: boolean;
   readonly modelMenuGroup?: {
     readonly scope: 'catalog' | 'connection';
     readonly description: string;
@@ -64,6 +66,9 @@ const POLICY_OVERRIDES: Record<string, PolicyOverrides> = {
     modelMenuGroup: { scope: 'connection', description: '使用当前 MiniMax 官方连接中的图片、视频和语音模型' } },
   metaso: { syncGeneralModels: true, publicUploadFallback: 'deny', catalog: { connectionTest: 'catalog' },
     modelMenuGroup: { scope: 'connection', description: '使用当前秘塔连接中的图片和视频模型' } },
+  'next-router': { syncGeneralModels: true, fixedModelCatalog: true, publicUploadFallback: 'deny',
+    catalog: { refresh: 'replace' },
+    modelMenuGroup: { scope: 'connection', description: '使用当前 Next Router 连接中启用的模型' } },
   tianhe: { syncGeneralModels: true, referenceTransport: 'inline-data', publicUploadFallback: 'deny',
     catalog: { connectionTest: 'catalog' },
     modelMenuGroup: { scope: 'connection', description: '使用当前天河连接中启用的文本和视频模型' } },

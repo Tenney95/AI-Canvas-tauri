@@ -1,0 +1,308 @@
+import { webcrypto } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { assertProviderModelsVideoCapabilities } from '../../src/components/settings/providerConnection/providerConnectionModels';
+import { generateVideo } from '../../src/services/ai/generateVideo';
+import { isOfficialNativeVideoContentUrl, resolvePoll } from '../../src/services/ai/modelProtocolPoll';
+import { parseModelExecutionProtocol } from '../../src/services/ai/modelProtocolValidation';
+import { captureNativeProtocolContext, nativeProtocolQueryDigest, nativeProtocolTaskDigest, resolveNativeProtocolContext } from '../../src/services/ai/nativeMedia/nativeModelProtocolTask';
+import { captureNativeQueryContractId, nativeQueryCredentialProof, resolveNativeQueryContract } from '../../src/services/ai/nativeMedia/nativeProtocolRecovery';
+import { resumeNativeVolcengineTask } from '../../src/services/ai/nativeMedia/nativeVolcengineRecovery';
+import * as persistence from '../../src/services/ai/nativeMedia/nativeMediaResultPersistence';
+import * as messages from '../../src/services/ai/nativeMedia/nativeMediaMessages';
+import * as tasks from '../../src/services/indexedDb/nativeMediaTaskRepository';
+import * as collection from '../../src/services/indexedDb/nativeMediaCollectionRepository';
+import { NEXT_ROUTER_AUDIO_MODELS } from '../../src/services/ai/providers/nextRouterAudio';
+import { NEXT_ROUTER_VIDEO_MODELS, usesNextRouterVideoProtocol } from '../../src/services/ai/providers/nextRouterVideoManifest';
+import { useAppStore } from '../../src/store/useAppStore';
+import type { AIVideoGenParams, MediaReference } from '../../src/types/aiTypes';
+import { jsonResponse, setupTransportFixture } from './modelRequestTransport/transportFixture';
+
+const transport = vi.hoisted(() => ({ corsSafeFetch: vi.fn(), logAiResponse: vi.fn() }));
+vi.mock('../../src/services/ai/httpTransport', () => transport);
+const http = transport.corsSafeFetch;
+setupTransportFixture(http);
+
+const origin = 'https://api.openai-next.com';
+const baseUrl = origin + '/v1';
+const output = 'https://media.example/next.mp4';
+const task = 'task_next_123';
+const first: MediaReference = { kind: 'image', url: 'https://media.example/start.png', role: 'first_frame', origin: 'connection' };
+const last: MediaReference = { ...first, url: 'https://media.example/end.png', role: 'last_frame' };
+const image: MediaReference = { ...first, role: 'reference' };
+const video: MediaReference = { ...image, kind: 'video', url: 'https://media.example/input.mp4' };
+const audio: MediaReference = { ...image, kind: 'audio', role: 'reference_audio', url: 'https://media.example/sound.mp3' };
+const seedance = ['doubao-seedance-2-5-260628', 'doubao-seedance-2-0-260128'];
+const seedPath = '/seedance/api/v3/contents/generations/tasks';
+const videos = '/v1/videos';
+const kling = 'kling-4.5-preview';
+const flow = 'flow-omni-1.2-flash';
+const muse = 'muse-video-2.0';
+const grok = 'grok-imagine-video-1.5';
+const happy = 'happywan-prime';
+const receipts = [
+  ...seedance.map((id) => ({ id, path: seedPath, poll: seedPath, accepted: { id: task },
+    result: { status: 'succeeded', content: { video_url: output } } })),
+  { id: flow, path: videos, poll: videos, accepted: { id: task }, result: { status: 'completed' } },
+  { id: muse, path: videos, poll: videos, accepted: { id: task, task_id: 'upstream' }, result: { status: 'completed', video_url: output } },
+  { id: grok, path: '/v1/videos/generations', poll: videos, accepted: { request_id: task }, result: { status: 'done', video: { url: output } } },
+  { id: 'MiniMax-H3', path: '/hailuo/v2/video_generation', poll: '/hailuo/v2/query/video_generation',
+    accepted: { task_id: task }, result: { task: { status: 'succeeded', content: { url: output } } } },
+  { id: kling, path: '/klingapi/text-to-video/' + kling, poll: '/klingapi/tasks',
+    accepted: { data: { task_id: task } }, result: { data: { status: 'SUCCESS', url: output } } },
+  { id: 'magi-2', path: '/miga/v2/generations', poll: '/miga/v2/generations',
+    accepted: { id: task }, result: { status: 'succeeded', output: { videoUrl: output } } },
+  { id: happy, path: '/ali/api/v1/services/aigc/video-generation/video-synthesis', poll: '/ali/api/v1/tasks',
+    accepted: { output: { task_id: task } }, result: { output: { task_status: 'SUCCEEDED', video_url: output } } },
+];
+
+function select(id: string) {
+  const item = NEXT_ROUTER_VIDEO_MODELS.find((entry) => entry.id === id);
+  expect(item?.category).toBe('video');
+  const providerConfigId = 'next-fixture';
+  useAppStore.setState(({ config }) => ({ config: { ...config,
+    providers: { [providerConfigId]: { name: 'Next Router', catalogId: 'next-router', baseUrl, apiKey: 'nr-fixture' } },
+    generalModels: [{ ...item!, id: 'video-fixture', providerConfigId, modelId: id }],
+  } }));
+  return { model: 'general/video-fixture', provider: 'general', prompt: process.env.NEXT_ROUTER_NONCE || '海上的月亮' };
+}
+
+async function submit(id: string, referenceMedia: MediaReference[] = [], controls: Partial<AIVideoGenParams> = {}) {
+  const { accepted, result } = receipts.find((item) => item.id === id)!;
+  http.mockReset().mockRejectedValue(new Error('意外网络请求'));
+  http.mockResolvedValueOnce(jsonResponse(accepted)).mockResolvedValueOnce(jsonResponse(result));
+  if (id === flow) http.mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'video/mp4' } }));
+  const params = select(id);
+  const response = await generateVideo({ ...params, referenceMedia, ...controls });
+  expect(http).toHaveBeenCalledTimes(id === flow ? 3 : 2);
+  const [url, request] = http.mock.calls[0];
+  expect(new Headers(request.headers).get('authorization')).toBe('Bearer nr-fixture');
+  expect(request.method).toBe('POST');
+  expect(http.mock.calls[1][1].method).toBe('GET');
+  expect(response.url).toBe(id === flow ? 'data:video/mp4;base64,AQID' : output);
+  return { url, body: JSON.parse(request.body), headers: new Headers(request.headers) };
+}
+
+describe('Next Router API 视频', () => {
+  it('九款候选的媒体合同均可保存', () => {
+    expect(NEXT_ROUTER_VIDEO_MODELS.map(({ id }) => id).sort()).toEqual(receipts.map(({ id }) => id).sort());
+    assertProviderModelsVideoCapabilities(NEXT_ROUTER_VIDEO_MODELS);
+  });
+
+  it.each([
+    ...seedance.map((id) => ({ id, images: 9, videos: 1, audios: 1 })),
+    { id: 'MiniMax-H3', images: 6, videos: 3, audios: 3 },
+    { id: happy, images: 50, videos: 10, audios: 10 },
+    { id: 'magi-2', images: 10, videos: 5, audios: 5 },
+  ])('$id 参数目录限制各类参考数量，超限不发请求', async ({ id, images, videos, audios }) => {
+    expect(NEXT_ROUTER_VIDEO_MODELS.find((entry) => entry.id === id)?.videoCapability).toMatchObject({
+      maxImageReferences: images, maxVideoReferences: videos, maxAudioReferences: audios,
+    });
+    const excess = Array.from({ length: videos + 1 }, (_, index) => ({ ...video, url: video.url + '?index=' + index }));
+    await expect(generateVideo({ ...select(id), referenceMedia: excess })).rejects.toThrow(/参考视频/);
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('自定义的同名模型沿用自己的合同', () => {
+    const profile = structuredClone(NEXT_ROUTER_VIDEO_MODELS.find((entry) => entry.id === kling)!.executionProfile!);
+    profile.protocol!.submit.path = '/custom';
+    expect(usesNextRouterVideoProtocol(kling, profile)).toBe(false);
+  });
+
+  it.each(receipts)('$id 文生视频从原提交身份恢复查询并取件', async ({ id, path, poll, accepted }) => {
+    const { url, body } = await submit(id);
+    expect(url).toBe(origin + path);
+    expect(JSON.stringify(body)).toContain(process.env.NEXT_ROUTER_NONCE || '海上的月亮');
+    const profile = NEXT_ROUTER_VIDEO_MODELS.find((entry) => entry.id === id)!.executionProfile!;
+    const protocol = parseModelExecutionProtocol(profile.protocol!);
+    const identity = captureNativeProtocolContext(protocol, accepted);
+    const context = resolveNativeProtocolContext(protocol, task, identity);
+    const restored = resolvePoll(baseUrl, protocol.poll!, protocol.auth, context);
+    expect(restored.url).toBe(origin + poll + '/' + task);
+    expect(http.mock.calls[1][0]).toBe(restored.url);
+    if (process.env.NEXT_ROUTER_NONCE && id === seedance[0]) {
+      console.info('NEXT_ROUTER_VIDEO_REQUEST', body.content[0].text, http.mock.calls[1][0]);
+    }
+    expect(() => resolveNativeProtocolContext(protocol, 'other', identity)).toThrow();
+    if (id === flow) {
+      expect(restored.resultDownload?.url).toBe(restored.url + '/content');
+      expect(http.mock.calls[2][0]).toBe(restored.url + '/content');
+      expect(new Headers(http.mock.calls[2][1].headers).get('authorization')).toBe('Bearer nr-fixture');
+      expect(isOfficialNativeVideoContentUrl(restored.url + '/content', origin)).toBe(true);
+    }
+  });
+
+  it.each([...seedance, 'MiniMax-H3'])('%s 区分首尾帧和普通参考，保留带角色的 content', async (id) => {
+    const { body } = await submit(id, [first, last]);
+    expect(body.content.slice(1)).toEqual([
+      { type: 'image_url', role: 'first_frame', image_url: { url: first.url } },
+      { type: 'image_url', role: 'last_frame', image_url: { url: last.url } },
+    ]);
+    if (id === 'MiniMax-H3') expect(body.resolution).toBe('768P');
+    if (id === seedance[0]) expect(body).not.toHaveProperty('ratio');
+    const reference = await submit(id, [image]);
+    expect(reference.body.content[1]).toMatchObject({ role: 'reference_image', image_url: { url: image.url } });
+  });
+
+  it('Kling 图生改用首尾帧路径并仅从 outputs 取件', async () => {
+    const params = select(kling);
+    http.mockResolvedValueOnce(jsonResponse({ data: { task_id: task } }))
+      .mockResolvedValueOnce(jsonResponse({ data: { status: 'SUCCESS', outputs: [{ url: output }] } }));
+    const result = await generateVideo({ ...params, referenceMedia: [first, last] });
+    expect(result.url).toBe(output);
+    expect(http.mock.calls[0][0]).toBe(origin + '/klingapi/image-to-video/' + kling);
+    expect(JSON.parse(http.mock.calls[0][1].body)).toEqual({
+      settings: { resolution: '480p', duration: 5 },
+      contents: [{ type: 'prompt', text: params.prompt }, { type: 'first_frame', url: first.url }, { type: 'last_frame', url: last.url }],
+    });
+  });
+
+  it('Flow 使用字符串时长和单首帧，Muse 使用 reference_images，两者均可内联', async () => {
+    const url = 'data:image/webp;base64,QUJD';
+    const omni = await submit(flow, [{ ...first, url }], { seedanceResolution: '360p', seedanceRatio: '9:16' });
+    expect(omni.body).toMatchObject({ seconds: '5', size: '360x640', input_reference: url });
+    const clip = await submit(muse, [{ ...image, url }]);
+    expect(clip.body).toMatchObject({ reference_images: [url], seconds: 4 });
+  });
+
+  it('Grok 区分首帧和多参考', async () => {
+    const frame = await submit(grok, [first]);
+    expect(frame.body.image).toEqual({ url: first.url });
+    expect(frame.body).not.toHaveProperty('reference_images');
+    const refs = await submit(grok, [image, { ...image, url: last.url }]);
+    expect(refs.body.reference_images).toEqual([{ url: image.url }, { url: last.url }]);
+    expect(refs.body).not.toHaveProperty('image');
+  });
+
+  it('HappyWan 传异步头、原始音轨开关，首尾帧与多参考分开', async () => {
+    const frames = await submit(happy, [first, last], { generateAudio: false });
+    expect(frames.headers.get('X-DashScope-Async')).toBe('enable');
+    expect(frames.body.parameters).toMatchObject({ reference_task_type: 'auto', resolution: '720P', audio: false });
+    expect(frames.body.input.media).toEqual([{ type: 'first_frame', url: first.url }, { type: 'last_frame', url: last.url }]);
+    const refs = await submit(happy, [image, audio, video]);
+    expect(refs.body.parameters.reference_task_type).toBe('reference');
+    expect(refs.body.input.media).toContainEqual({ type: 'reference_video', url: video.url });
+  });
+
+  it('HappyWan 和 MiniMax H3 支持仅尾帧，不把尾帧改为首帧', async () => {
+    const wan = await submit(happy, [last], { prompt: '' });
+    expect(wan.body.parameters.reference_task_type).toBe('auto');
+    expect(wan.body.input).toEqual({ media: [{ type: 'last_frame', url: last.url }] });
+    const h3 = await submit('MiniMax-H3', [last]);
+    expect(h3.body.content.slice(1)).toEqual([{ type: 'image_url', role: 'last_frame', image_url: { url: last.url } }]);
+  });
+
+  it('MAGI-2 分类型组装三个 URL，文本不重复', async () => {
+    const { body } = await submit('magi-2', [image, audio, video]);
+    expect(body.parts).toHaveLength(4);
+    expect(body.parts).toContainEqual({ type: 'reference_image', image: { url: image.url } });
+    expect(body.parts).toContainEqual({ type: 'reference_video', video: { url: video.url } });
+    expect(body.parts).toContainEqual({ type: 'reference_audio', audio: { url: audio.url } });
+  });
+
+  it('非法模式、超时长或非公开引用均不发请求', async () => {
+    await expect(generateVideo({ ...select(flow), referenceMedia: [last] })).rejects.toThrow(/尾帧/);
+    await expect(generateVideo({ ...select(kling), referenceMedia: [image] })).rejects.toThrow(/首帧/);
+    await expect(generateVideo({ ...select('magi-2'), referenceMedia: [{ ...image, url: 'data:image/png;base64,QUJD' }] })).rejects.toThrow(/HTTPS/);
+    await expect(generateVideo({ ...select(seedance[0]), referenceMedia: [first, { ...image, url: last.url }] })).rejects.toThrow(/混用/);
+    await expect(generateVideo({ ...select(seedance[1]), seedanceDuration: 16 })).rejects.toThrow();
+    await expect(generateVideo({ ...select(happy), seedanceDuration: 5.5 })).rejects.toThrow(/整秒/);
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('提交结果未知时不重投', async () => {
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await expect(generateVideo(select(muse))).rejects.toThrow();
+    expect(http).toHaveBeenCalledOnce();
+  });
+
+  it('任务失败时停止查询且不重投', async () => {
+    http.mockResolvedValueOnce(jsonResponse({ id: task }))
+      .mockResolvedValueOnce(jsonResponse({ status: 'failed', error: { message: 'fixture failed' } }));
+    await expect(generateVideo(select(seedance[0]))).rejects.toThrow(/fixture failed/);
+    expect(http.mock.calls.map(([, request]) => request.method)).toEqual(['POST', 'GET']);
+  });
+});
+
+const audioOutput = 'https://media.example/next.mp3';
+const resumable = [
+  ...receipts.map((item) => ({ ...item, category: 'video' as const })),
+  { id: 'eleven_v4', category: 'audio' as const, poll: '/elevenlabs/v1/tasks',
+    accepted: { data: { task_id: task } }, result: { status: 'completed', outputs: [audioOutput] } },
+  { id: 'suno-v6.1', category: 'audio' as const, poll: '/suno-music/fetch',
+    accepted: { data: task }, result: { data: { status: 'SUCCESS', data: { clips: [{ audio_url: audioOutput }] } } } },
+  { id: 'muse-podcast', category: 'audio' as const, poll: '/v1/videos',
+    accepted: { id: task }, result: { status: 'completed', video_url: audioOutput } },
+];
+
+describe('Next Router 原生自动续查', () => {
+  beforeEach(() => { vi.stubGlobal('crypto', webcrypto); });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it.each(resumable)('$id 重启后只用原任务 GET 取件，拒绝身份变化', async ({ id, category, poll, accepted, result }) => {
+    const catalog = 'next-router';
+    const models = category === 'video' ? NEXT_ROUTER_VIDEO_MODELS : NEXT_ROUTER_AUDIO_MODELS;
+    const protocol = parseModelExecutionProtocol(models.find((item) => item.id === id)!.executionProfile!.protocol!);
+    const digest = await nativeProtocolQueryDigest(id, protocol);
+    const serverId = await captureNativeQueryContractId(catalog, category, id, digest);
+    expect(serverId).toMatch(/^next-router-.+-v1$/);
+    const frozen = await resolveNativeQueryContract(serverId, catalog, category, id, digest);
+    expect(frozen?.submit.path).toBe('/recovery-only');
+    expect(frozen?.submit.body).toBeUndefined();
+    expect(frozen?.poll).toEqual(protocol.poll);
+    const other = category === 'video' ? 'audio' : 'video';
+    expect(await resolveNativeQueryContract(serverId, catalog, other, id, digest)).toBeUndefined();
+    expect(await resolveNativeQueryContract(serverId, catalog, category, id, 'f'.repeat(64))).toBeUndefined();
+    expect(await resolveNativeQueryContract(serverId, 'custom-openai', category, id, digest)).toBeUndefined();
+
+    const operationId = crypto.randomUUID(), providerConfigId = 'next-fixture', apiKey = 'nr-fixture';
+    const canvas = { kind: 'canvas' as const, schemaVersion: 2 as const, modelGeneration: 1 as const, runtimeEpoch: 'new-runtime',
+      projectId: 'p2-' + crypto.randomUUID(), canvasId: 'c2-' + crypto.randomUUID(),
+      canvasEpoch: 0, projectEpoch: 0, canvasRevision: 1, episodeId: null };
+    const record: tasks.NativeMediaTaskRecord = {
+      kind: 'native-media-task-v1', projectId: 'media-task:' + operationId, ownerProjectId: canvas.projectId, operationId,
+      canvasId: canvas.canvasId, episodeId: null, canvasEpoch: 0, projectEpoch: 0, sourceCanvasRevision: 1,
+      nodeId: 'output', fingerprintScheme: 'media-input-v3', inputFingerprint: 'a'.repeat(64), providerConfigId, providerBase: baseUrl,
+      modelRef: 'general/original', protocolDigest: await nativeProtocolTaskDigest(id, protocol), category,
+      submissionKind: 'async', status: 'submitted', remoteTaskId: task, pollContext: captureNativeProtocolContext(protocol, accepted),
+      lease: crypto.randomUUID(), revision: 1, createdAt: 1, updatedAt: 1,
+      recovery: { kind: 'general-protocol', modelId: id, serverId, digest,
+        credentialProof: await nativeQueryCredentialProof(operationId, providerConfigId, apiKey) },
+    };
+    expect(JSON.stringify(record)).not.toContain(apiKey);
+
+    // 重启后只有回执和原连接，当前模型目录不再提供该项。仅替换本地账本和产物读写。
+    const commit = vi.fn().mockResolvedValue(undefined);
+    const reopen = (key: string) => useAppStore.setState(({ config }) => ({
+      currentProjectId: canvas.canvasId, projectLoadStatus: 'ready', projectExecutionContext: canvas, commitNativeMediaResult: commit,
+      config: { ...config, generalModels: [], providers: { [providerConfigId]: {
+        name: 'Next Router', catalogId: catalog, baseUrl, apiKey: key,
+      } } },
+    }));
+    vi.spyOn(tasks, 'listNativeMediaTasks').mockResolvedValue([structuredClone(record)]);
+    vi.spyOn(tasks, 'claimNativeMediaRecovery').mockResolvedValue(structuredClone(record));
+    vi.spyOn(tasks, 'isNativeMediaLeaseCurrent').mockResolvedValue(true);
+    const persist = vi.spyOn(persistence, 'persistNativeMediaResult').mockResolvedValue({
+      category, relativePath: 'media/output.' + (category === 'video' ? 'mp4' : 'mp3'), bytes: 3, sha256: 'b'.repeat(64),
+    });
+    vi.spyOn(collection, 'retainNativeMediaOutputs').mockResolvedValue(record);
+    vi.spyOn(messages, 'projectNativeMediaMessages').mockResolvedValue(undefined);
+    const resume = () => resumeNativeVolcengineTask(operationId, undefined, {
+      expectedSubmission: { lease: record.lease, revision: record.revision },
+    });
+    reopen('different-key');
+    await expect(resume()).rejects.toThrow(/API Key/);
+    expect(http).not.toHaveBeenCalled();
+    reopen(apiKey);
+    http.mockResolvedValueOnce(jsonResponse(result));
+    if (id === flow) http.mockResolvedValueOnce(new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'video/mp4' } }));
+    await resume();
+    const expectedUrl = origin + poll + '/' + task;
+    expect(http.mock.calls.map(([url, init]) => [init.method, url])).toEqual([
+      ['GET', expectedUrl], ...(id === flow ? [['GET', expectedUrl + '/content']] : []),
+    ]);
+    expect(persist.mock.calls[0][0]).toBe(id === flow ? 'data:video/mp4;base64,AQID' : category === 'audio' ? audioOutput : output);
+    expect(commit).toHaveBeenCalledOnce();
+    expect(commit.mock.calls[0][0].remoteTaskId).toBe(task);
+    expect(commit.mock.calls[0][0].operationId).toBe(operationId);
+  });
+});

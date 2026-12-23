@@ -43,6 +43,7 @@ import { RELAYON_BASE_URL, RELAYON_MODEL_MANIFEST, matchRelayonCatalog, resolveR
 import { AIGCSI_BASE_URL, AIGCSI_MODEL_MANIFEST, matchAigcsiCatalog, normalizeAigcsiCatalogItems } from './providers/aigcsiModelManifest';
 import { MINIMAX_BASE_URL, MINIMAX_MODEL_MANIFEST } from './providers/minimaxModelManifest';
 import { METASO_BASE_URL, METASO_EXTERNAL_URL, METASO_MODEL_MANIFEST } from './providers/metasoModelManifest';
+import { NEXT_ROUTER_BASE_URL, NEXT_ROUTER_MODEL_MANIFEST } from './providers/nextRouterModelManifest';
 import { createH3QuickAdaptTemplate } from './h3ModelCapabilities';
 import { SAND_CONNECTIONS, sandModelManifest, sandSite } from './providers/sandVideoContract';
 import { MAGI_VIDEO_GATEWAYS, magiGatewayManifest, magiGatewayProtocol, magiVideoGateway } from './providers/magiVideoGateways';
@@ -728,6 +729,13 @@ const BUILT_IN_PROVIDER_ENTRIES: Omit<ProviderDefinition, 'policy'>[] = [
     credentials: [API_KEY_FIELD], models: METASO_MODEL_MANIFEST,
   },
   {
+    id: 'next-router', name: 'Next Router', badgeText: 'NR', authType: 'api-key', catalogAdapter: 'local-manifest',
+    description: '通过 Next Router Credits API 站使用文本、图片、视频和音频模型。',
+    defaultBaseUrl: NEXT_ROUTER_BASE_URL, allowCustomBaseUrl: false, connectionTestPath: '/v1/models',
+    externalUrl: 'https://credits.next-router.org/guide/quickstart',
+    credentials: [API_KEY_FIELD], models: NEXT_ROUTER_MODEL_MANIFEST,
+  },
+  {
     id: 'tianhe', name: '天河-大连融合算力平台', badgeText: 'TH', authType: 'api-key', catalogAdapter: 'local-manifest',
     description: '提供 Qwen、GLM、DeepSeek 文本对话和 MiniMax H3 视频生成。',
     defaultBaseUrl: 'https://hcc-chat.shuzhisuanwang.com/v1/', allowCustomBaseUrl: false,
@@ -973,6 +981,7 @@ export function isProviderModelVisible(catalogId: string | undefined, modelId: s
     }
   }
   const definition = BUILT_IN_PROVIDER_DEFINITIONS.find((item) => item.id === catalogId);
+  if (definition?.policy.fixedModelCatalog && !definition.models?.some((model) => model.id === modelId)) return false;
   return !definition?.retired && !definition?.hiddenModelIds?.includes(modelId);
 }
 
@@ -1078,6 +1087,10 @@ export function resolveProviderImageModelForValidation(
     }
   }
   if (definition?.id === 'magpie') assertMagpieMediaSelection(model);
+  if (definition?.policy.fixedModelCatalog
+    && !definition.models?.some((item) => item.id === model.id && item.category === model.category)) {
+    throw new Error(`模型“${model.name}”的型号或分类与 ${definition.name} 内置目录不一致，请刷新模型列表`);
+  }
   const gateway = model.category === 'video' ? magiVideoGateway(definition?.id, model.id) : undefined;
   if (gateway && profile?.preset === 'custom' && profile.protocol) {
     const protocol = parseModelExecutionProtocol(profile.protocol);
@@ -1596,10 +1609,11 @@ export async function fetchProviderModelCatalog(
   }
   if (definition.catalogAdapter === 'local-manifest') {
     // 这些厂商以随应用发布的目录为准，旧界面传来的候选不能盖过新型号。
-    const unverifiedCatalog = sandSite(definition.id) || magiVideoGateway(definition.id)
+    const unverifiedCatalog = definition.policy.fixedModelCatalog || sandSite(definition.id) || magiVideoGateway(definition.id)
       || ['minimax', 'metaso', 'tianhe', 'kling', 'replicate'].includes(definition.id);
     if (unverifiedCatalog || definition.id === 'dreamina' || definition.id === 'muse') {
-      return { models: normalizeModels([...(definition.models ?? [])], providerId), source: 'local-manifest',
+      const models = [...(definition.models ?? [])];
+      return { models: normalizeModels(definition.policy.fixedModelCatalog ? structuredClone(models) : models, providerId), source: 'local-manifest',
         ...(unverifiedCatalog ? { warning: '当前展示内置候选模型，未验证 API Key 或模型权限。' } : {}) };
     }
     return { models: definition.id === 'grsai'

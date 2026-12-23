@@ -4,6 +4,7 @@ import { resolveModelExecutionProfile } from '../modelProtocol';
 import { getTianheVideoRecoveryProfiles } from '../providerCatalogService';
 import { getRelayonVideoRecoveryProfiles } from '../providers/relayonModelManifest';
 import { replicatePredictionProtocolV1 } from '../providers/replicateModelManifest';
+import { NEXT_ROUTER_MODEL_MANIFEST } from '../providers/nextRouterModelManifest';
 import type { MediaKind } from '../../../types/media';
 import { nativeProtocolTaskDigest, nativeProtocolQueryDigest } from './nativeModelProtocolTask';
 import { sha256BytesHex } from '../../mediaDataUrl';
@@ -45,7 +46,20 @@ interface NativeQueryContract {
   protocol: NormalizedModelExecutionProtocol;
 }
 
+// v1 只登记内置异步任务的查询字段，不保留生成正文。将来更换轮询合同须保留原版。
+const nextRouterV1 = NEXT_ROUTER_MODEL_MANIFEST.flatMap<NativeQueryContract>((model) => {
+  if (model.category !== 'video' && model.category !== 'audio') return [];
+  const protocol = model.executionProfile?.protocol;
+  if (protocol?.version !== 2 || protocol.mode !== 'async' || !protocol.poll || !protocol.response.taskIdPath) return [];
+  return [{
+    id: `next-router-${model.id.toLowerCase().replaceAll('.', '-')}-v1`,
+    catalogId: 'next-router', modelId: model.id, categories: [model.category],
+    protocol: queryOnly(protocol.auth, protocol.response.taskIdPath, protocol.poll),
+  }];
+});
+
 const QUERY_CONTRACTS = ([
+  ...nextRouterV1,
   ...SAND_CONNECTIONS.map((site) => ({ id: site.queryId, catalogId: site.id,
     modelId: SAND_VIDEO_MODEL_ID, categories: ['video' as const], protocol: sandProtocolFor(site.id) })),
   ...MAGI_VIDEO_GATEWAYS.map((gateway) => ({ id: gateway.queryId, catalogId: gateway.id,

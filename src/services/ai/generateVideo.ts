@@ -116,6 +116,7 @@ import { assertSandOrigin, assertSandReferenceLayout, mergeSandReferences, sandP
 import { assertSandReferenceSources, prepareBeatApiReferences, prepareSandAssets } from './providers/sandAssetUpload';
 import { assertMagiGatewayOrigin, compileMagiGatewayRequest, magiVideoGateway } from './providers/magiVideoGateways';
 import { assertBeatapiBuiltInBaseUrl, assertBeatapiVideoInput, beatapiVideoVariables } from './providers/beatapiModelManifest';
+import { nextRouterVideoProfile, nextRouterVideoVariables, supportsNextRouterInlineImages, usesNextRouterVideoProtocol } from './providers/nextRouterVideoManifest';
 import { assertImagineArtFrames, assertImagineArtImageUrls, imagineArtResolution } from './providers/imagineartModelManifest';
 import { assertReplicateVideoInput, replicateVideoVariables } from './providers/replicateModelManifest';
 import { minimaxVideoVariables, resolveMinimaxBaseUrl, resolveMinimaxExecutionProfile, usesMinimaxModelProtocol } from './providers/minimaxModelManifest';
@@ -518,12 +519,14 @@ export async function resolveVideoPromptPolishInput(
   const tianheFrames = catalogId === 'tianhe' && model?.modelId === 'MiniMax-H3-FL2VA';
   const transport = getProviderPolicy(catalogId).referenceTransport;
   const cccNative = catalogId === 'cccapi' && model && usesCccMetasoV2Model(model.modelId) && usesCccVideoProtocol(model.modelId, model.executionProfile);
-  const preferLocalMedia = metaso || !!cccNative || transport === 'inline-data' || transport === 'request-files';
+  const nextRouter = catalogId === 'next-router' && !!model && usesNextRouterVideoProtocol(model.modelId, model.executionProfile);
+  const preferLocalMedia = metaso || !!cccNative || transport === 'inline-data' || transport === 'request-files'
+    || (nextRouter && supportsNextRouterInlineImages(model.modelId));
   const target = workflow || preferLocalMedia || params.provider === 'runninghub' ? 'local' : 'remote';
   const collected = await resolveVideoReferenceInput(runningHub?.prompt ?? input.prompt, params.nodeId, params.referenceMedia, {
     provider: runningHub ? 'runninghub' : params.provider,
     promptFirst: !!params.workflowId && (!workflow?.adapterType || workflow.adapterType === 'comfyui'),
-    preserveDeclaredRoles: true, sortKeyframes: catalogId === 'libapi', roleAwareReferences: metaso || tianheFrames || cccH3, cccH3,
+    preserveDeclaredRoles: true, sortKeyframes: catalogId === 'libapi', roleAwareReferences: metaso || tianheFrames || cccH3 || nextRouter, cccH3,
     preferLocalMedia, target, metadataOnly: true, suppressWarning: true, signal,
   });
 
@@ -1229,7 +1232,8 @@ export async function generateVideo(
     const klingFrameMode = klingContract?.videoFrameMode;
     const usesAigcsiProtocol = catalogId === 'aigc-si' && usesAigcsiModelProtocol(gm.modelId, gm.executionProfile);
     const policy = getProviderPolicy(catalogId);
-    const inlineReferences = policy.referenceTransport === 'inline-data';
+    const usesNextRouter = catalogId === 'next-router' && usesNextRouterVideoProtocol(gm.modelId, gm.executionProfile);
+    const inlineReferences = policy.referenceTransport === 'inline-data' || (usesNextRouter && supportsNextRouterInlineImages(gm.modelId));
     const publicUrlProvider = policy.upload || (usesRelayonProtocol && policy.referenceTransport === 'public-url')
       ? connection.providerConfigId : undefined;
     const usesLibapiProtocol = isLibapi && usesLibapiModelProtocol(gm.modelId, gm.executionProfile);
@@ -1238,7 +1242,7 @@ export async function generateVideo(
       ? gm.executionProfile.protocol : undefined;
     const usesGrsaiH3 = usesGrsaiH3Protocol(fileCandidate);
     const imagineArt = catalogId === 'imagineart';
-    const preserveFrameUrls = imagineArt || catalogId === 'replicate' || catalogId === 'beatapi';
+    const preserveFrameUrls = imagineArt || catalogId === 'replicate' || catalogId === 'beatapi' || usesNextRouter;
     const customFiles = fileCandidate?.submit?.bodyEncoding === 'multipart' && hasProtocolMediaFileFields(fileCandidate);
     const referenceInput = await resolveVideoReferenceInput(
       rawPrompt,
@@ -1255,7 +1259,7 @@ export async function generateVideo(
       model: gm.modelId,
       prompt: referenceInput.prompt,
       ...(imagineArt ? { seedanceResolution: imagineArtResolution(gm.modelId, params.seedanceResolution) } : {}),
-      ...((usesMetasoProtocol || usesGrsaiH3) && params.seedanceResolution ? {
+      ...((usesMetasoProtocol || usesGrsaiH3 || usesNextRouter) && params.seedanceResolution ? {
         seedanceResolution: videoCapability?.resolutions?.find((resolution) =>
           resolution.toLowerCase() === params.seedanceResolution?.toLowerCase()) ?? params.seedanceResolution,
       } : {}),
@@ -1379,6 +1383,9 @@ export async function generateVideo(
       minimaxVideoVariables(preflight, buildCanonicalVideoProtocolVariables(preflight));
     }
     if (catalogId === 'beatapi') assertBeatapiVideoInput(preflight);
+    if (usesNextRouter && gm.executionProfile) {
+      gm = { ...gm, executionProfile: nextRouterVideoProfile(preflight, gm.executionProfile) };
+    }
     if (usesMetasoProtocol) {
       assertMetasoVideoInput(preflight);
       for (const reference of originalReferences) {
@@ -1545,6 +1552,7 @@ export async function generateVideo(
             : grsaiOutput ? { ...canonicalVariables, ...grsaiOutput }
             : cccH3 ? cccH3VideoVariables(canonicalVariables)
             : catalogId === 'beatapi' ? beatapiVideoVariables(canonicalRequest, canonicalVariables)
+            : usesNextRouter ? nextRouterVideoVariables(canonicalRequest, canonicalVariables)
             : catalogId === 'replicate' ? replicateVideoVariables(gm.modelId, canonicalVariables)
             : multipartVariables ? { ...canonicalVariables, ...multipartVariables } : canonicalVariables,
         });

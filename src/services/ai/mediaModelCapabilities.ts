@@ -19,6 +19,7 @@ import { resolveToapisImageModelContract } from './providers/toapisModelManifest
 import { getRelayonImageOutputsPerJob, resolveRelayonImageModelContract } from './providers/relayonModelManifest';
 import { getLibapiAudioCapability, usesLibapiModelProtocol } from './providers/libapiModelManifest';
 import { getMinimaxAudioCapability, resolveMinimaxExecutionProfile, usesMinimaxModelProtocol } from './providers/minimaxModelManifest';
+import { getNextRouterAudioCapability, usesNextRouterAudioProtocol } from './providers/nextRouterAudio';
 import { resolveConfiguredImageBackground, resolveConfiguredImageQuality } from './modelCapabilityValidation';
 import { getImageSizePresets, resolveImageDimensions } from './modelSizeProfiles';
 import { getImageCapabilityTemplate } from './modelCapabilityTemplates';
@@ -576,7 +577,9 @@ export function resolveImageParameterCapability(
       return { ...effective, resolutions: effective.resolutions ?? [], ratios: effective.ratios ?? [] };
     }
   }
-  const fallback = definition ? getImageCapability(`${definition.id}/${modelId}`) : getImageCapability(model);
+  // 固定目录的参数只来自自身合同，同名模型不能借用其他渠道的比例与尺寸表。
+  const fallback = definition?.policy?.fixedModelCatalog ? undefined
+    : definition ? getImageCapability(`${definition.id}/${modelId}`) : getImageCapability(model);
   const catalog = catalogModel?.imageCapability;
   const verified = klingContract?.imageCapability;
   const parameterDeclaration = catalogStandard ? catalog : declared;
@@ -772,6 +775,9 @@ export function resolveAudioParameterCapability(
   const connection = config.providers[selected.providerConfigId];
   if (!connection) return undefined;
   const catalogId = getProviderDefinition(selected.providerConfigId, connection)?.id;
+  if (catalogId === 'next-router' && usesNextRouterAudioProtocol(selected.modelId, selected.executionProfile)) {
+    return getNextRouterAudioCapability(selected.modelId);
+  }
   if (catalogId === 'libapi' && usesLibapiModelProtocol(selected.modelId, selected.executionProfile)) {
     return getLibapiAudioCapability(selected.modelId);
   }

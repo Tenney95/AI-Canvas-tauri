@@ -53,6 +53,7 @@ import { enabledRelayLayer, relayLayerMode, relayLayerModel } from './imageLayer
 import { prepareBeatApiReferences } from './providers/sandAssetUpload';
 import { assertBeatapiBuiltInBaseUrl, assertBeatapiImageReferences } from './providers/beatapiModelManifest';
 import { assertImagineArtImageUrls } from './providers/imagineartModelManifest';
+import { nextRouterImageProfile } from './providers/nextRouterImage';
 import { assertToapisImageInput, resolveToapisImageModelContract, toapisImageReferences } from './providers/toapisModelManifest';
 import { assertLibapiImageInput, libapiImageExecutionProfile, libapiImageVariables, usesLibapiModelProtocol } from './providers/libapiModelManifest';
 import { RELAYON_IMAGE_REFERENCE_LIMIT, relayonImageVariables, resolveRelayonImageExecutionProfile, resolveRelayonImageModelContract, usesRelayonImageFileUpload, usesRelayonModelProtocol } from './providers/relayonModelManifest';
@@ -738,6 +739,8 @@ async function runImageBatch(
   assertImageOutputInput(parameterCapability, imageOutput, { aspectRatio, imageCount: allImageUrls.length,
     hasMask: Boolean(params.characterPaintMask) });
   if (configuredCapability) assertConfiguredImageReferences(configuredCapability, allImageUrls.length);
+  const isNextRouter = providerDefinition?.id === 'next-router';
+  const nextRouterProfile = isNextRouter ? nextRouterImageProfile(modelName, allImageUrls) : undefined;
   const imagineArt = providerDefinition?.id === 'imagineart';
   if (imagineArt) assertImagineArtImageUrls(modelName, allImageUrls, 'source');
   const maxImageReferences = standardContract?.maxImageReferences;
@@ -915,12 +918,13 @@ async function runImageBatch(
         imageBackground,
         ...imageOutput,
         aspectRatio,
-        size: `${dimensions.width}x${dimensions.height}`,
+        size: isNextRouter && aspectRatio === 'auto' ? 'auto' : `${dimensions.width}x${dimensions.height}`,
         width: dimensions.width,
         height: dimensions.height,
         n: requestedCount,
         batchCount: requestedCount,
-        imageUrls: usesMinimaxImageProtocol || usesMetasoImage ? allImageUrls.map((image_url) => ({ image_url }))
+        imageUrls: isNextRouter && !allImageUrls.length ? undefined
+          : usesMinimaxImageProtocol || usesMetasoImage ? allImageUrls.map((image_url) => ({ image_url }))
           : usesKlingProtocol ? allImageUrls.map(klingImageReferenceValue)
           : providerDefinition?.id === 'toapis' ? toapisImageReferences(modelName, allImageUrls) : allImageUrls,
         referenceUrls: allImageUrls.some((url) => isRemoteMediaUrl(url) && /^https:\/\//i.test(url))
@@ -932,7 +936,7 @@ async function runImageBatch(
       };
       const urls = await runConfiguredModelProtocol({
         model: { ...gm,
-          executionProfile: minimaxImageExecutionProfile ?? libapiExecutionProfile ?? relayonExecutionProfile ?? aigcsiExecutionProfile ?? executionProfile,
+          executionProfile: nextRouterProfile ?? minimaxImageExecutionProfile ?? libapiExecutionProfile ?? relayonExecutionProfile ?? aigcsiExecutionProfile ?? executionProfile,
           imageCapability: configuredCapability },
         category: 'image',
         nodeId: params.nodeId,

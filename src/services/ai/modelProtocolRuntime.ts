@@ -37,6 +37,7 @@ import { assertImageOutputCount, assertModelProtocolResult, isImageOutputCountRa
 import { getProviderPolicy, resolveProviderCatalogId } from './providerPolicies';
 import { getProviderDefinition } from './providerCatalogService';
 import { RELAYON_VIDEO_RESULT_URL_PATHS, usesRelayonModelProtocol, resolveRelayonVideoExecutionProfile } from './providers/relayonModelManifest';
+import { nextRouterPollOptions } from './providers/nextRouterVideoManifest';
 import { normalizeRelayonVideoSubmitResponse } from './providers/relayonTaskIdentity';
 import { withVideoDownloadAlternates } from './modelProtocolPoll';
 import { CCC_VIDEO_REFERENCE_ORIGIN, type PreparedRelayonVideoUpload } from './providers/relayonVideoUpload';
@@ -696,6 +697,7 @@ export async function runConfiguredModelProtocol(
     if (!submitted.poll || !submitted.taskId) throw new Error('异步调用协议未返回轮询配置');
     const poll = { ...submitted.poll, maxDurationMs: submitted.poll.maxDurationMs ?? MEDIA_POLL_MAX_DURATION_MS,
       ...(usesVolcengineTos ? { sensitive: true } : {}),
+      ...nextRouterPollOptions(catalogId, options.model.modelId),
       ...(catalogId === 'relayonapi' && options.category === 'video'
         && usesRelayonModelProtocol(options.model.modelId, options.model.executionProfile)
         ? { resultUrlFallbackPaths: [...new Set(RELAYON_VIDEO_RESULT_URL_PATHS)] } : {}),

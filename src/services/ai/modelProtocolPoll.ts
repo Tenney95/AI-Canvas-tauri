@@ -315,6 +315,8 @@ async function pollResolvedModelProtocolRequest(
   const grsaiVideo = expectedTaskId !== undefined && isGrsaiVideoQuery(poll, expectedTaskId);
   const toapisVideo = isExactVideoUrlQuery(poll, allowedBaseUrl, expectedTaskId, nativeVideoDownloadCatalog, 'toapis');
   const relayonVideo = isExactVideoUrlQuery(poll, allowedBaseUrl, expectedTaskId, nativeVideoDownloadCatalog, 'relayonapi');
+  const nextKling = poll.resultUrlPath === 'data.url' && poll.statusPath === 'data.status'
+    && poll.resultUrlFallbackPaths?.[0] === 'data.outputs.0.url';
   const privateQuery = sensitive || toapisVideo;
   const tianheTaskId = tianheVideoTaskIdFromPoll(poll);
   if (tianheTaskId) {
@@ -450,8 +452,8 @@ async function pollResolvedModelProtocolRequest(
       const resultUrlPaths = [poll.resultUrlPath, ...(poll.resultUrlFallbackPaths ?? [])].filter(
         (path): path is string => typeof path === 'string' && path.length > 0,
       );
-      const urls = relayonVideo
-        ? ['url', 'video_url', 'content.video_url'].map((path) => readModelProtocolUrls(payload, path))
+      const urls = relayonVideo || nextKling
+        ? (relayonVideo ? ['url', 'video_url', 'content.video_url'] : resultUrlPaths).map((path) => readModelProtocolUrls(payload, path))
           .find((candidates) => candidates.length > 0)?.slice(0, 1) ?? []
         : poll.resultUrlFallbackPaths?.length
         ? [...new Set([...new Set(resultUrlPaths)].flatMap((path) => readModelProtocolUrls(payload, path)))]
@@ -528,6 +530,7 @@ async function pollResolvedModelProtocolRequest(
 
 // Only callers that already save authenticated video to disk opt in. Do not persist this flag.
 const NATIVE_VIDEO_DOWNLOAD_ORIGINS: ReadonlyMap<string, readonly string[]> = new Map([
+  ['next-router', ['https://api.openai-next.com']],
   ['relayonapi', ['https://relayonapi.com', 'https://api.relayonapi.com']],
   ['aigc-si', ['https://aigc-si.com']],
   ['tianhe', ['https://hcc-chat.shuzhisuanwang.com']],
