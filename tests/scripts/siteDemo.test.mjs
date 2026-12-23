@@ -4,21 +4,54 @@ import { IDBFactory } from 'fake-indexeddb';
 import { expect, it, vi } from 'vitest';
 
 const script = readFileSync(new URL('../../site/demo/demo.js', import.meta.url), 'utf8');
-const demoId = 'aicanvas-web-demo';
+const demoQueryId = 'aicanvas-web-demo';
+const demoUuid = '00000000-0000-4000-8000-a1ca0000de00';
+const projectId = `p2-${demoUuid}`;
+const canvasId = `c2-${demoUuid}`;
+const rootRef = `r2-${demoUuid}`;
+const dataFolder = `project-${projectId}`;
 const fixture = JSON.parse(readFileSync(new URL('../../site/demo/canvas.json', import.meta.url), 'utf8'));
 const lastActive = { id: 'last-active-project', projectId: 'another-project' };
 const siteUrl = 'https://example.test/AI-Canvas-tauri/';
 
-async function openTrialDatabase(indexedDB, previousProject, previousSummary) {
+async function seedLegacyMetadataDb(indexedDB) {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open('ai-canvas-db', 27);
     request.onupgradeneeded = () => {
       const db = request.result;
-      const projects = db.createObjectStore('projects', { keyPath: 'id' });
-      const summaries = db.createObjectStore('projectSummaries', { keyPath: 'id' });
       db.createObjectStore('metadata', { keyPath: 'id' }).put(lastActive);
-      if (previousProject) projects.put(previousProject);
-      if (previousSummary) summaries.put(previousSummary);
+    };
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+  });
+}
+
+async function openNativeTrialDatabase(indexedDB, seed) {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open('ai-canvas-native-projects-v2', 4);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      const roots = db.createObjectStore('projectRoots', { keyPath: 'id' });
+      const contents = db.createObjectStore('projectContents', { keyPath: 'projectId' });
+      const canvases = db.createObjectStore('canvasDocuments', { keyPath: 'id' });
+      canvases.createIndex('projectId', 'projectId', { unique: false });
+      db.createObjectStore('episodes', { keyPath: 'id' }).createIndex('projectId', 'projectId', { unique: false });
+      db.createObjectStore('episodeContents', { keyPath: 'episodeId' });
+      db.createObjectStore('retiredIds', { keyPath: 'id' });
+      const revisions = db.createObjectStore('projectRevisions', { keyPath: 'projectId' });
+      const exchange = db.createObjectStore('nativeProjectExchange', { keyPath: 'projectId' });
+      exchange.createIndex('mediaTaskStatus', ['kind', 'ownerProjectId', 'status', 'canvasId']);
+      exchange.createIndex('mediaTaskNode', ['kind', 'ownerProjectId', 'canvasId', 'nodeId']);
+      exchange.createIndex('mediaTaskMessage', ['kind', 'ownerProjectId', 'canvasId', 'origin.conversationId', 'origin.messageId']);
+      exchange.createIndex('nativeAssetByProject', ['kind', 'record.projectId']);
+      const transfer = db.createObjectStore('nativeTransferJournal', { keyPath: 'operationId' });
+      transfer.createIndex('projectId', 'projectId', { unique: false });
+      transfer.createIndex('transferByProjectKindPhase', ['projectId', 'kind', 'phase']);
+      transfer.createIndex('transferByKindModePhase', ['kind', 'mode', 'phase']);
+      if (seed?.root) roots.put(seed.root);
+      if (seed?.content) contents.put(seed.content);
+      if (seed?.canvas) canvases.put(seed.canvas);
+      if (seed?.revision) revisions.put(seed.revision);
     };
     request.onerror = () => reject(request.error);
     request.onsuccess = () => resolve(request.result);
@@ -61,94 +94,149 @@ function startTrialScript(indexedDB) {
   };
 }
 
-function readTrialData(db) {
+async function readNativeTrialData(indexedDB) {
+  const db = await new Promise((resolve, reject) => {
+    const req = indexedDB.open('ai-canvas-native-projects-v2', 4);
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => resolve(req.result);
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(['projectRoots', 'projectContents', 'canvasDocuments', 'projectRevisions'], 'readonly');
+      const root = tx.objectStore('projectRoots').get(projectId);
+      const content = tx.objectStore('projectContents').get(projectId);
+      const canvas = tx.objectStore('canvasDocuments').get(canvasId);
+      const revision = tx.objectStore('projectRevisions').get(projectId);
+      tx.oncomplete = () => resolve({
+        root: root.result,
+        content: content.result,
+        canvas: canvas.result,
+        revision: revision.result,
+      });
+      tx.onabort = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+function readLastActive(metaDb) {
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(['projects', 'projectSummaries', 'metadata']);
-    const project = tx.objectStore('projects').get(demoId);
-    const summary = tx.objectStore('projectSummaries').get(demoId);
+    const tx = metaDb.transaction(['metadata'], 'readonly');
     const active = tx.objectStore('metadata').get(lastActive.id);
-    tx.oncomplete = () => resolve({ project: project.result, summary: summary.result, active: active.result });
+    tx.oncomplete = () => resolve(active.result);
     tx.onabort = () => reject(tx.error);
   });
 }
 
-it('在提交演示项目及摘要后打开演示画布，并保留上次活动项目', async () => {
+it('在提交原生演示项目与画布后打开演示画布，并保留上次活动项目', async () => {
   const indexedDB = new IDBFactory();
-  const db = await openTrialDatabase(indexedDB);
+  const metaDb = await seedLegacyMetadataDb(indexedDB);
   try {
     const trial = startTrialScript(indexedDB);
     await trial.open();
-    expect(trial.opened).toEqual([`app/?demoProject=${demoId}`]);
-    const { project, summary, active } = await readTrialData(db);
-    expect(project).toMatchObject({ id: demoId, name: fixture.name, edges: fixture.edges });
-    expect(project.nodes.map((node) => node.id)).toEqual(fixture.nodes.map((node) => node.id));
-    expect(project.nodes.map((node) => node.data.imageUrl).filter(Boolean)).toEqual([
+    expect(trial.opened).toEqual([`app/?demoProject=${demoQueryId}`]);
+    const { root, content, canvas, revision } = await readNativeTrialData(indexedDB);
+    expect(root).toMatchObject({
+      id: projectId,
+      name: fixture.name,
+      kind: 'standalone',
+      dataFolder,
+      storageRootRef: rootRef,
+      lastOpenedCanvasId: canvasId,
+      epoch: 1,
+    });
+    expect(content).toEqual({ projectId, revisions: { source: 0, script: 0, storyGraph: 0, assets: 0 } });
+    expect(canvas).toMatchObject({ id: canvasId, projectId, episodeId: null, storageRootRef: rootRef, edges: fixture.edges, groups: [] });
+    expect(canvas.nodes.map((node) => node.id)).toEqual(fixture.nodes.map((node) => node.id));
+    expect(canvas.nodes.map((node) => node.data.imageUrl).filter(Boolean)).toEqual([
       'char-elder', 'char-guard', 'char-envoy', 'scene-peak', 'scene-gate', 'storyboard-3x3',
     ].map((name) => `${siteUrl}demo/${name}.png`));
-    expect(summary).toEqual({
-      id: demoId, name: project.name, createdAt: project.createdAt, updatedAt: project.updatedAt, dataFolder: 'web-demo',
-    });
-    expect(active).toEqual(lastActive);
+    expect(revision).toEqual({ projectId, changeRevision: 0 });
+    expect(await readLastActive(metaDb)).toEqual(lastActive);
   } finally {
-    db.close();
+    metaDb.close();
   }
 });
 
-it('仅迁移原内置节点的 SVG 引用，并保留用户素材和已有摘要', async () => {
+it('仅迁移原内置节点的 SVG 引用，并保留用户素材和已有项目根', async () => {
   const indexedDB = new IDBFactory();
   const originalSvg = '../demo/char-elder.svg';
-  const previous = {
-    id: demoId, name: '旧版演示', createdAt: 12, updatedAt: 23, dataFolder: 'web-demo',
+  const previousRoot = {
+    id: projectId,
+    name: '旧版演示',
+    kind: 'standalone',
+    createdAt: 12,
+    updatedAt: 23,
+    epoch: 2,
+    dataFolder,
+    storageRootRef: rootRef,
+    lastOpenedCanvasId: canvasId,
+    storageBindings: [{ rootRef, folderName: dataFolder, sourceRecordIds: [], source: 'project-managed' }],
+  };
+  const previousCanvas = {
+    id: canvasId,
+    projectId,
+    episodeId: null,
+    storageRootRef: rootRef,
     nodes: [
       { id: 'demo-char-elder', data: { imageUrl: originalSvg, prompt: '自定义提示词' } },
       { id: 'demo-char-guard', data: { imageUrl: 'https://example.test/user-image.png' } },
       { id: 'duplicate', data: { imageUrl: originalSvg } },
     ],
     edges: [{ id: 'saved-edge' }],
+    groups: [],
+    epoch: 2,
+    revision: 3,
+    revisionScope: 'project',
   };
-  const summary = { id: demoId, name: previous.name, createdAt: 12, updatedAt: 23, dataFolder: 'web-demo', parentId: 'edited-series' };
-  const db = await openTrialDatabase(indexedDB, previous, summary);
-  try {
-    const trial = startTrialScript(indexedDB);
-    await trial.open();
-    const migrated = await readTrialData(db);
-    expect(migrated).toEqual({
-      project: {
-        ...previous,
-        nodes: [
-          { id: 'demo-char-elder', data: { imageUrl: `${siteUrl}demo/char-elder.png`, prompt: '自定义提示词' } },
-          ...previous.nodes.slice(1),
-        ],
-      },
-      summary,
-      active: lastActive,
-    });
-    trial.close();
-    await trial.open();
-    expect(await readTrialData(db)).toEqual(migrated);
-  } finally {
-    db.close();
-  }
+  const db = await openNativeTrialDatabase(indexedDB, {
+    root: previousRoot,
+    content: { projectId, revisions: { source: 0, script: 0, storyGraph: 0, assets: 0 } },
+    canvas: previousCanvas,
+    revision: { projectId, changeRevision: 3 },
+  });
+  db.close();
+  const trial = startTrialScript(indexedDB);
+  await trial.open();
+  const migrated = await readNativeTrialData(indexedDB);
+  expect(migrated.root).toEqual(previousRoot);
+  expect(migrated.canvas).toEqual({
+    ...previousCanvas,
+    nodes: [
+      { id: 'demo-char-elder', data: { imageUrl: `${siteUrl}demo/char-elder.png`, prompt: '自定义提示词' } },
+      ...previousCanvas.nodes.slice(1),
+    ],
+  });
+  trial.close();
+  await trial.open();
+  expect(await readNativeTrialData(indexedDB)).toEqual(migrated);
 });
 
-it('补齐旧演示项目的摘要，反复打开时保留以前的编辑', async () => {
+it('补齐缺失的项目根与版本元数据，反复打开时保留以前的编辑', async () => {
   const indexedDB = new IDBFactory();
-  const previous = {
-    id: demoId, name: '已编辑的演示项目', createdAt: 12, updatedAt: 23,
-    dataFolder: 'web-demo', nodes: [{ id: 'edited-node' }], edges: [],
+  const previousCanvas = {
+    id: canvasId,
+    projectId,
+    episodeId: null,
+    storageRootRef: rootRef,
+    nodes: [{ id: 'edited-node' }],
+    edges: [],
+    groups: [],
+    epoch: 1,
+    revision: 4,
+    revisionScope: 'project',
   };
-  const db = await openTrialDatabase(indexedDB, previous);
-  try {
-    const trial = startTrialScript(indexedDB);
-    await trial.open();
-    const firstOpen = await readTrialData(db);
-    expect(firstOpen.project).toEqual(previous);
-    expect(firstOpen.summary).toMatchObject({ id: demoId, name: previous.name, updatedAt: previous.updatedAt });
-    trial.close();
-    await trial.open();
-    expect(await readTrialData(db)).toEqual(firstOpen);
-    expect(trial.opened).toEqual([`app/?demoProject=${demoId}`, `app/?demoProject=${demoId}`]);
-  } finally {
-    db.close();
-  }
+  const db = await openNativeTrialDatabase(indexedDB, { canvas: previousCanvas });
+  db.close();
+  const trial = startTrialScript(indexedDB);
+  await trial.open();
+  const firstOpen = await readNativeTrialData(indexedDB);
+  expect(firstOpen.canvas).toEqual(previousCanvas);
+  expect(firstOpen.root).toMatchObject({ id: projectId, name: fixture.name, lastOpenedCanvasId: canvasId });
+  expect(firstOpen.revision).toEqual({ projectId, changeRevision: 0 });
+  trial.close();
+  await trial.open();
+  expect(await readNativeTrialData(indexedDB)).toEqual(firstOpen);
+  expect(trial.opened).toEqual([`app/?demoProject=${demoQueryId}`, `app/?demoProject=${demoQueryId}`]);
 });

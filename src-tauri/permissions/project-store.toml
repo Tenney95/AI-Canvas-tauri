@@ -1,0 +1,41 @@
+[[permission]]
+identifier = "allow-project-store"
+description = "主窗口的自包含文件夹项目工程库与注册表命令；命令内部复核本地来源、主窗口标签与目录路径闸门。"
+commands.allow = [
+  "project_store_list",
+  "project_store_probe_roots",
+  "project_store_pick_directory",
+  "project_store_pick_file",
+  "project_store_inspect_candidate",
+  "project_store_create",
+  "project_store_register_open",
+  "project_store_close",
+  "project_store_unregister",
+  "project_store_relocate",
+  "project_store_read",
+  "project_store_commit",
+  "project_store_recover_backup",
+  "project_store_write_cover",
+  "project_store_read_cover",
+]
+
+[[permission]]
+identifier = "deny-project-store"
+description = "拒绝访问自包含文件夹项目工程库与注册表命令。"
+commands.deny = [
+  "project_store_list",
+  "project_store_probe_roots",
+  "project_store_pick_directory",
+  "project_store_pick_file",
+  "project_store_inspect_candidate",
+  "project_store_create",
+  "project_store_register_open",
+  "project_store_close",
+  "project_store_unregister",
+  "project_store_relocate",
+  "project_store_read",
+  "project_store_commit",
+  "project_store_recover_backup",
+  "project_store_write_cover",
+  "project_store_read_cover",
+]

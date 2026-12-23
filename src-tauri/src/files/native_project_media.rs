@@ -405,6 +405,22 @@ fn media_root<R: Runtime>(webview: &Webview<R>, project_id: &str, create: bool, 
     if webview.label() == "video-editor" { ensure_local_frontend_caller(webview).map_err(|_| ERROR)?; }
     else { ensure_trusted_caller(webview).map_err(|_| ERROR)?; }
     let app = webview.app_handle();
+    // 已登记的任意位置自包含项目（含导入自选目录预先创建的 FolderV1 根）按原位目录直接解析，绝不强绑全局 baseDataDir。
+    if let Some(registered_root) =
+        crate::project_store::registry::resolve_registered_project_root(app, project_id)
+            .map_err(|_| ERROR)?
+    {
+        let authorized = authorize_path(
+            app,
+            registered_root.to_str().ok_or(ERROR)?,
+            PathAccess::Write,
+        )
+        .map_err(|_| ERROR)?;
+        if authorized != registered_root {
+            return Err(ERROR.into());
+        }
+        return authorized.to_str().map(str::to_owned).ok_or_else(|| ERROR.into());
+    }
     let base = media_base(app, create)?;
     let private = crate::project_model_safety::private_root(app)?;
     if create { private_directory(&private)?; }
@@ -437,6 +453,19 @@ pub async fn verify_native_project_storage_root<R: Runtime>(webview: Webview<R>,
         ensure_trusted_caller(&webview).map_err(|_| ERROR)?;
         if project_ids.is_empty() { return Ok(()); }
         let app = webview.app_handle();
+        // 已升级为任意位置自包含文件夹的项目不绑定全局 baseDataDir，变更默认保存根时直接跳过。
+        let legacy_ids: Vec<String> = project_ids
+            .into_iter()
+            .filter(|id| {
+                !matches!(
+                    crate::project_store::registry::get_registered_entry(app, id),
+                    Ok(Some(entry))
+                        if entry.storage_format
+                            == crate::project_store::registry::ProjectStorageFormat::FolderV1
+                )
+            })
+            .collect();
+        if legacy_ids.is_empty() { return Ok(()); }
         let base = match base_data_dir.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
             Some(path) => crate::path_policy::resolve_user_storage_root(app, path).ok_or(ERROR)?,
             None => app.path().app_data_dir().map_err(|_| ERROR)?.join("data"),
@@ -445,7 +474,7 @@ pub async fn verify_native_project_storage_root<R: Runtime>(webview: Webview<R>,
         let base = canonicalize_simplified(&base).map_err(|_| ERROR)?;
         let registry = crate::project_model_safety::private_root(app)?.join(REGISTRY_DIR);
         plain_chain(&registry)?;
-        for id in project_ids {
+        for id in legacy_ids {
             crate::file_job::checkpoint(0, 1)?;
             bind_root(&base, &registry, &id, false, None)?;
         }
@@ -461,11 +490,16 @@ pub(crate) fn resolve_native_project_media_root<R: Runtime>(webview: Webview<R>,
 pub(crate) fn resolve_project_media_import_root<R: Runtime>(webview: &Webview<R>, owner_id: &str, raw: &str) -> Result<PathBuf, String> {
     let app = webview.app_handle();
     let target = crate::path_policy::authorize_existing_plain_directory(app, raw)?;
-    if target.parent() != Some(media_base(app, false)?.as_path()) { return Err(ERROR.into()); }
     if owner_id.starts_with("p2-") {
         if target != PathBuf::from(media_root(webview, owner_id, false, false, None)?) { return Err(ERROR.into()); }
-    } else if !matches!(fs::symlink_metadata(target.join(".ai-canvas-native-project.json")),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(target);
+    }
+    if target.parent() != Some(media_base(app, false)?.as_path()) { return Err(ERROR.into()); }
+    if !matches!(fs::symlink_metadata(target.join(".ai-canvas-native-project.json")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        || !matches!(fs::symlink_metadata(target.join("project.aicproj")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    {
         return Err(ERROR.into());
     }
     Ok(target)
@@ -500,6 +534,38 @@ pub(crate) fn recycle_native_project_media_root<R: Runtime>(webview: &Webview<R>
     if !root_caller_allowed(webview.label(), false, false) { return Err(ERROR.into()); }
     ensure_trusted_caller(webview).map_err(|_| ERROR)?;
     let app = webview.app_handle();
+    if let Some(target) =
+        crate::project_store::registry::resolve_registered_project_root(app, project_id)
+            .map_err(|_| ERROR)?
+    {
+        if let Some(store_state) = app.try_state::<crate::project_store::ProjectStoreState>() {
+            let _ = store_state.sessions.close_project(Some(project_id));
+        }
+        let roots = app.try_state::<NativeProjectRecycleRoots>().ok_or(ERROR)?;
+        let protected = roots.0.lock().map_err(|_| ERROR)?;
+        crate::file_job::commit_after(|| {
+            ensure_trusted_caller(webview).map_err(|_| ERROR)?;
+            check_protected_recycle_roots(&target, protected.as_deref().ok_or(ERROR)?)?;
+            if crate::project_store::registry::resolve_registered_project_root(app, project_id)
+                .map_err(|_| ERROR)?
+                .as_ref()
+                != Some(&target)
+            {
+                return Err(ERROR.into());
+            }
+            let authorized = authorize_path(app, expected_path, PathAccess::Write).map_err(|_| ERROR)?;
+            check_recycle_root(&target, &authorized, expected_path)?;
+            Ok(())
+        })?;
+        move_owned_root_to_recycle_bin(&target)?;
+        return match fs::symlink_metadata(&target) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let _ = crate::project_store::registry::unregister_project(app, project_id);
+                Ok(())
+            }
+            _ => Err(RECYCLE_ERROR.into()),
+        };
+    }
     let base = media_base(app, false)?;
     let registry = crate::project_model_safety::private_root(app)?.join(REGISTRY_DIR);
     with_bound_root(&base, &registry, project_id, false, None, |target| {
@@ -585,6 +651,19 @@ fn query_storage<R: Runtime, T>(
     Ok(value)
 }
 
+fn query_project_storage<R: Runtime, T>(
+    webview: &Webview<R>,
+    project_id: &str,
+    query: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let app = webview.app_handle();
+    if let Ok(Some(entry)) = crate::project_store::registry::get_registered_entry(app, project_id) {
+        crate::storage_probe::check(Path::new(&entry.root_path))?;
+        return query();
+    }
+    query_storage(webview, query)
+}
+
 #[tauri::command]
 pub async fn resolve_asset_search_native_project_root<R: Runtime>(webview: Webview<R>, project_id: String) -> Result<String, String> {
     ensure_trusted_caller(&webview).map_err(|_| ERROR)?;
@@ -596,7 +675,7 @@ pub async fn resolve_asset_search_native_project_root<R: Runtime>(webview: Webvi
             search_root_allowed(webview.label(), &project_id, &allowed).then_some(()).ok_or(ERROR)
         };
         check()?;
-        let root = query_storage(&webview, || media_root(&webview, &project_id, false, true, None))?;
+        let root = query_project_storage(&webview, &project_id, || media_root(&webview, &project_id, false, true, None))?;
         check()?;
         Ok(root)
     }).await
@@ -612,7 +691,7 @@ pub async fn bind_video_editor_native_root<R: Runtime>(webview: Webview<R>, proj
     let pending = std::sync::Arc::new(VideoEditorLease { project_id: project_id.clone(), canvas_id, session_id });
     state.0.lock().map_err(|_| ERROR)?.pending = Some(pending.clone());
     let caller = webview.clone();
-    let checked = crate::io_queue::ROOT_PROBE.probe(ERROR, move || query_storage(&caller, || media_root(&caller, &project_id, false, false, None))).await;
+    let checked = crate::io_queue::ROOT_PROBE.probe(ERROR, move || query_project_storage(&caller, &project_id, || media_root(&caller, &project_id, false, false, None))).await;
     let mut bindings = state.0.lock().map_err(|_| ERROR)?;
     bindings.finish(&pending, checked)
 }
@@ -639,7 +718,7 @@ pub async fn resolve_video_editor_native_root<R: Runtime>(webview: Webview<R>, p
                 .then_some(()).ok_or(ERROR)
         };
         check()?;
-        let root = query_storage(&webview, || media_root(&webview, &project_id, false, true, None))?;
+        let root = query_project_storage(&webview, &project_id, || media_root(&webview, &project_id, false, true, None))?;
         check()?;
         Ok(root)
     }).await
@@ -651,7 +730,7 @@ pub async fn resolve_native_project_media_subroot<R: Runtime>(webview: Webview<R
     let resolve = move || {
         if !valid_id(&root_ref, "r2") { return Err(ERROR.into()); }
         let lookup = || media_root(&webview, &project_id, false, false, None);
-        let root = PathBuf::from(if create { lookup()? } else { query_storage(&webview, lookup)? });
+        let root = PathBuf::from(if create { lookup()? } else { query_project_storage(&webview, &project_id, lookup)? });
         let parent = root.join("roots");
         if create { directory(&parent)?; }
         plain_dir(&parent)?;
@@ -1246,20 +1325,53 @@ mod unix_io {
         serde_json::from_slice(&bytes).map_err(|_| ERROR.into())
     }
 
+    enum AnchoredMarker {
+        Legacy(Binding),
+        FolderManifest(String),
+    }
+
+    fn read_folder_manifest_project_id(file: &mut File) -> Result<String, String> {
+        let before = regular_metadata(file, 64 * 1024)?;
+        if before.len() == 0 { return Err(ERROR.into()); }
+        file.seek(SeekFrom::Start(0)).map_err(|_| ERROR)?;
+        let mut bytes = Vec::new();
+        (&mut *file).take(64 * 1024 + 1).read_to_end(&mut bytes).map_err(|_| ERROR)?;
+        if bytes.len() as u64 != before.len() || regular_metadata(file, 64 * 1024)?.len() != before.len() {
+            return Err(ERROR.into());
+        }
+        let manifest: crate::project_store::manifest::ProjectManifest =
+            serde_json::from_slice(&bytes).map_err(|_| ERROR)?;
+        manifest.validate().map_err(|_| ERROR)?;
+        Ok(manifest.project_id)
+    }
+
     pub(super) struct Directory {
         path: PathBuf,
         chain: Vec<File>,
         media: File,
         marker: File,
-        binding: Binding,
+        marker_name: &'static str,
+        binding: AnchoredMarker,
     }
 
     impl Directory {
         pub(super) fn open(path: &Path, create: bool) -> Result<Self, String> {
             let chain = open_chain(path)?;
             let root = chain.last().ok_or(ERROR)?;
-            let mut marker = open_at(root, OsStr::new(".ai-canvas-native-project.json"), 0, false).map_err(|_| ERROR)?;
-            let binding = read_binding_file(&mut marker)?;
+            let (marker, marker_name, binding) =
+                match open_at(root, OsStr::new("project.aicproj"), 0, false) {
+                    Ok(mut file) => {
+                        let pid = read_folder_manifest_project_id(&mut file)?;
+                        (file, "project.aicproj", AnchoredMarker::FolderManifest(pid))
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        let mut file = open_at(root, OsStr::new(".ai-canvas-native-project.json"), 0, false)
+                            .map_err(|_| ERROR)?;
+                        let legacy = read_binding_file(&mut file)?;
+                        (file, ".ai-canvas-native-project.json", AnchoredMarker::Legacy(legacy))
+                    }
+                    Err(_) => return Err(ERROR.into()),
+                };
             if create {
                 let name = component(OsStr::new("media"))?;
                 // SAFETY: root remains owned by chain and name is one validated component.
@@ -1267,7 +1379,7 @@ mod unix_io {
                     && std::io::Error::last_os_error().kind() != std::io::ErrorKind::AlreadyExists { return Err(ERROR.into()); }
             }
             let media = open_at(root, OsStr::new("media"), DIRECTORY, false).map_err(|_| ERROR)?;
-            let directory = Self { path: path.to_owned(), chain, media, marker, binding };
+            let directory = Self { path: path.to_owned(), chain, media, marker, marker_name, binding };
             directory.verify()?;
             if create { directory.chain.last().ok_or(ERROR)?.sync_all().map_err(|_| ERROR)?; }
             Ok(directory)
@@ -1280,8 +1392,18 @@ mod unix_io {
             let root = self.chain.last().ok_or(ERROR)?;
             let current_media = open_at(root, OsStr::new("media"), DIRECTORY, false).map_err(|_| ERROR)?;
             if !same_file(&self.media, &current_media)? { return Err(ERROR.into()); }
-            let mut marker = open_at(root, OsStr::new(".ai-canvas-native-project.json"), 0, false).map_err(|_| ERROR)?;
-            if !same_file(&self.marker, &marker)? || read_binding_file(&mut marker)? != self.binding { return Err(ERROR.into()); }
+            let mut marker = open_at(root, OsStr::new(self.marker_name), 0, false).map_err(|_| ERROR)?;
+            if !same_file(&self.marker, &marker)? { return Err(ERROR.into()); }
+            match &self.binding {
+                AnchoredMarker::Legacy(expected) => {
+                    if read_binding_file(&mut marker)? != *expected { return Err(ERROR.into()); }
+                }
+                AnchoredMarker::FolderManifest(expected_pid) => {
+                    if read_folder_manifest_project_id(&mut marker)? != *expected_pid {
+                        return Err(ERROR.into());
+                    }
+                }
+            }
             Ok(())
         }
 
@@ -1418,7 +1540,7 @@ pub(crate) mod ipc {
     #[tauri::command]
     pub async fn resolve_native_project_media_root<R: Runtime>(webview: Webview<R>, project_id: String) -> Result<String, String> {
         ensure_trusted_caller(&webview).map_err(|_| ERROR)?;
-        crate::io_queue::ROOT_PROBE.probe(ERROR, move || query_storage(&webview, || super::resolve_native_project_media_root(webview.clone(), project_id))).await
+        crate::io_queue::ROOT_PROBE.probe(ERROR, move || query_project_storage(&webview, &project_id, || super::resolve_native_project_media_root(webview.clone(), project_id.clone()))).await
     }
 
     #[tauri::command]

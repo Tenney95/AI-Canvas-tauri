@@ -1,18 +1,16 @@
 import { expect, it } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
-import { getProjectById, saveProjectToDb } from '../../../src/services/indexedDbService';
 import {
-  loadProjectData,
   restoreProjectRecord,
-  saveProject,
   serializeProjectRecord,
   type ProjectSaveData,
 } from '../../../src/services/storageService';
 import type { BaseNodeData } from '../../../src/types';
 import { createNativeProject, readNativeProjectCapture, saveNativeProjectView } from '../../../src/services/indexedDb/nativeProjectRepository';
-import type { ProjectLoadMocks } from '../storageServiceProjectLoad.test';
+import type { ProjectLoadMocks, projectLoadHarness } from '../storageServiceProjectLoad.test';
 
-export function registerInlineMediaTests(mocks: ProjectLoadMocks) {
+export function registerInlineMediaTests(mocks: ProjectLoadMocks, harness: typeof projectLoadHarness) {
+  const { getProjectById, loadProjectData, saveProject, saveProjectToDb } = harness;
   it('moves legacy inline generated media to a project file before saving', async () => {
     mocks.exists.mockResolvedValueOnce(false).mockResolvedValue(true);
     mocks.identifyAsset.mockImplementation(async (path: string) => ({
@@ -224,7 +222,7 @@ export function registerInlineMediaTests(mocks: ProjectLoadMocks) {
     expect(await getProjectById(projectId)).toMatchObject(original);
   });
 
-  it('automatically migrates inline media when an existing project is loaded', async () => {
+  it('materializes inline video media on save and restores it on reload', async () => {
     mocks.exists.mockResolvedValueOnce(false).mockResolvedValue(true);
     mocks.identifyAsset.mockImplementation(async (path: string) => ({
       assetId: 'asset-loaded',
@@ -232,16 +230,16 @@ export function registerInlineMediaTests(mocks: ProjectLoadMocks) {
     }));
     const projectId = `project-inline-load-${Date.now()}`;
     const inline = 'data:video/mp4;base64,AQID';
-    await saveProjectToDb({
+    await saveProject({
       id: projectId,
-      name: 'Legacy inline video',
+      name: 'Inline video',
       createdAt: 1,
       updatedAt: 2,
       nodes: [{
         id: 'video-node',
         data: {
           type: 'ai-video',
-          label: '旧生成视频',
+          label: '生成视频',
           videoUrl: inline,
           sourceUrl: inline,
           output: inline,

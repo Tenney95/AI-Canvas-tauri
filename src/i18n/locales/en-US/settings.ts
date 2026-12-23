@@ -1404,6 +1404,15 @@ const settings = {
   "本地上下文预算 {context} token": "Local context budget: {context} tokens",
   "路由组的目录值仅供参考。": "Routing group limits are estimates.",
   "当前目录未列出此模型": "This model is absent from the current catalog.",
+  "更改保存根目录仅作为后续默认新建与默认导入的建议位置，不会移动或影响已在任意位置打开的项目。": "Changing the save root only sets the default location for newly created or imported projects. Projects already opened at custom locations are never moved or affected.",
+  "项目文件夹原位升级": "In-place project folder upgrade",
+  "已完成：新落盘 {upgraded} 个，已是自包含目录 {already} 个，跳过或失败 {failed} 个。": "Completed: {upgraded} newly upgraded, {already} already self-contained, {failed} skipped or failed.",
+  "把尚未打开过的旧版桌面项目一次性原位落盘为 project.aicproj + .aicanvas/project.db，不搬移任何目录。": "Upgrade all unopened legacy desktop projects in place to project.aicproj + .aicanvas/project.db without moving any folders.",
+  "已落盘升级 {upgraded} 个项目，{failed} 个未完成": "Upgraded {upgraded} projects ({failed} incomplete)",
+  "全部项目目录化检查完成（新升级 {upgraded} 个）": "All projects checked ({upgraded} newly upgraded)",
+  "批量原位升级失败，原数据已保留": "Batch in-place upgrade failed; original data is intact",
+  "升级中…": "Upgrading…",
+  "一键全部落盘": "Upgrade all in place",
 };
 
 export default settings;

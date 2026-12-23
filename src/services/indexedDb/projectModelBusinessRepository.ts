@@ -2,10 +2,9 @@
 import type { CanvasDocument, EpisodeContent, ProjectContent } from '../../types/project';
 import type { ProjectSettings } from '../../types';
 import type { ProjectModelTransferAggregate } from '../../types/projectModelTransfer';
-import { projectModelSourceToken } from './projectModelStagingRepository';
+import { assertNoProjectModelCredentials, projectModelSourceToken } from '../projectModelComparisonMaterial';
 import { assertProjectModelProjectSettings, assertProjectModelSettingsPolicy } from '../projectModelSettings';
 import { normalizeProjectTextFileReference } from '../../utils/manuscriptFileReference';
-import { assertNoProjectModelCredentials } from '../projectModelBackup';
 import { normalizeStoryGraph } from '../storyGraphService';
 import { normalizeEpisodeAssetRoster } from '../../types/episodeAssets';
 import { normalizeDramaAssetLibrary } from '../../types/dramaAssets';

@@ -1,8 +1,6 @@
 /**
  * indexedDbService IndexedDB 持久化服务 — 浏览器端本地存储，保存项目、工作流、应用配置等数据
  */
-import type { StoryGraph, StoryGraphPatch } from '../types/storyGraph';
-import { applyStoryGraphPatch, normalizeStoryGraph } from './storyGraphService';
 import type { ProjectMemory } from '../types/memory';
 import { assertDramaAssetWriteCurrent, type DramaAssetWriteOptions } from '../types/dramaAssets';
 import type { ProjectVisualDescription } from '../types/visualMemory';
@@ -23,20 +21,12 @@ import {
   STORE_METADATA,
   STORE_PROJECT_MEMORIES,
   STORE_PROJECT_VISUAL_DESCRIPTIONS,
-  STORE_PROJECT_SUMMARIES,
-  STORE_PROJECTS,
-  STORE_PROJECT_EXCHANGE_STATES,
   STORE_TOOLBAR_LAYOUTS,
 } from './indexedDb/schema';
-import {
-  toProjectSummaryRecord,
-  normalizeProjectSeriesInfo,
-  type ProjectSummaryRecord,
-} from './indexedDb/projectSummary';
+import type { ProjectSummaryRecord } from './indexedDb/projectSummary';
 
 import { indexedNamedImagePlacement, matchesNamedImageAsset, readIndexedNamedImagePlacements, withRelocatedMedia,
   type NativeNamedImagePlacement } from './indexedDb/mediaRelocations';
-import { projectHistoryRange } from './indexedDb/outputHistoryRetention';
 import { deleteKeyCursorEntries } from './indexedDb/deleteKeyCursorEntries';
 import { cleanupTimestamp, forgottenAssetKey, forgottenHistoryKey, forgottenPathKey,
   historyOutputKeys, imageHistoryReferenceKey, type HistoryRecord } from './indexedDb/outputHistoryRepository';
@@ -64,8 +54,6 @@ export {
   clearAllHistoryEntries,
   deleteNodeHistoryEntries,
 } from './indexedDb/outputHistoryRepository';
-import { withLegacyProjectWrite } from './indexedDb/legacyProjectWriteGuard';
-import { isProjectSnapshotDataUrl } from './projectSnapshotValidation';
 import type { ChatMessageRecord } from './indexedDb/chatConversationRepository';
 import type { NativeAssetRecord } from './indexedDb/nativeAssetRepository';
 
@@ -244,243 +232,59 @@ export interface ProjectRecord extends ProjectSummaryRecord {
 
 export * from './indexedDb/catalogRepository';
 export * from './indexedDb/videoEditorRepository';
-
-/** 保存整个项目（含 nodes/edges）到 IndexedDB */
-export async function saveProjectToDb(record: ProjectRecord, signal?: AbortSignal): Promise<void> {
-  signal?.throwIfAborted();
-  const summary = toProjectSummaryRecord(record);
-  if (!summary) throw new Error('项目摘要无效，无法写入 IndexedDB');
-  const db = await openDB();
-  signal?.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_PROJECTS, STORE_PROJECT_SUMMARIES, STORE_METADATA], 'readwrite');
-    let failure: Error | undefined;
-    const abort = () => { try { tx.abort(); } catch { /* 已提交事务保留原结果 */ } };
-    signal?.addEventListener('abort', abort, { once: true });
-    const current = tx.objectStore(STORE_PROJECTS).get(record.id);
-    current.onsuccess = () => {
-      const before = current.result as ProjectRecord | undefined;
-      const tombstone = tx.objectStore(STORE_METADATA).get(`project-deleted:${record.id}`);
-      tombstone.onsuccess = () => {
-        if ((before?.exchangeEpoch ?? 0) !== (record.exchangeEpoch ?? 0) || (!before && tombstone.result)) {
-          failure = new Error('项目已被导入更新或删除，请重新打开项目后保存'); tx.abort(); return;
-        }
-        try {
-          // 正式图只能经下方 CAS 写入；迟到的普通保存不得恢复旧图或抹掉新图。
-          const next = { ...record };
-          const series = normalizeProjectSeriesInfo(record.series);
-          const storedGraph = before?.series?.storyGraph;
-          if (before && (series || storedGraph)) {
-            next.series = { ...(series ?? before.series) };
-            if (storedGraph) next.series.storyGraph = normalizeStoryGraph(storedGraph);
-            else delete next.series.storyGraph;
-          } else if (series) next.series = series;
-          if (next.parentId && next.series?.storyGraph) throw new Error('故事关系图只能由所属剧集保存');
-          const nextSummary = toProjectSummaryRecord(next);
-          if (!nextSummary) throw new Error('项目摘要无效，无法写入 IndexedDB');
-          withRelocatedMedia(tx, next, (relocated) => tx.objectStore(STORE_PROJECTS).put(relocated));
-          tx.objectStore(STORE_PROJECT_SUMMARIES).put(nextSummary);
-        } catch (error) { failure = error instanceof Error ? error : new Error('故事图保存失败'); tx.abort(); }
-      };
-    };
-    let settled = false;
-    const fail = (error: DOMException | null) => {
-      if (settled) return;
-      settled = true;
-      signal?.removeEventListener('abort', abort);
-      reject(failure ?? signal?.reason ?? error ?? new Error(`项目 ${record.id} 的 IndexedDB 写入失败`));
-    };
-    tx.oncomplete = () => {
-      if (settled) return;
-      settled = true;
-      signal?.removeEventListener('abort', abort);
-      resolve();
-    };
-    tx.onerror = () => fail(tx.error);
-    tx.onabort = () => fail(tx.error);
-  });
-}
-
-/** 合并最新剧集记录后原子提交图补丁；不重存画布，也不覆盖同时更新的全剧剧本。 */
-export async function updateProjectStoryGraphCAS(
-  seriesId: string, patch: StoryGraphPatch, expectedRevision: number, expectedExchangeEpoch: number,
-  assertCurrent?: (next?: StoryGraph) => void,
-): Promise<StoryGraph> {
-  if (!seriesId || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0
-    || !Number.isSafeInteger(expectedExchangeEpoch) || expectedExchangeEpoch < 0) throw new Error('故事图保存版本无效');
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_PROJECTS, STORE_PROJECT_SUMMARIES, STORE_METADATA], 'readwrite');
-    let result: StoryGraph | undefined;
-    let failure: unknown;
-    const request = tx.objectStore(STORE_PROJECTS).get(seriesId);
-    request.onsuccess = () => withLegacyProjectWrite(tx, () => {
-      try {
-        assertCurrent?.();
-        const before = request.result as ProjectRecord | undefined;
-        if (!before || before.parentId || (before.exchangeEpoch ?? 0) !== expectedExchangeEpoch) {
-          throw new Error('故事图所属剧集已变化，请重新打开关系图');
-        }
-        const series = normalizeProjectSeriesInfo(before.series);
-        result = applyStoryGraphPatch(series?.storyGraph, patch, expectedRevision);
-        const next = { ...before, series: { ...series, storyGraph: result }, updatedAt: Date.now() };
-        const summary = toProjectSummaryRecord(next);
-        if (!summary) throw new Error('故事图项目摘要无效');
-        assertCurrent?.(result);
-        tx.objectStore(STORE_PROJECTS).put(next);
-        tx.objectStore(STORE_PROJECT_SUMMARIES).put(summary);
-      } catch (error) { failure = error; tx.abort(); }
-    }, (error) => { failure = error; });
-    tx.oncomplete = () => result ? resolve(result) : reject(new Error('故事图未提交'));
-    tx.onerror = tx.onabort = () => reject(failure ?? tx.error ?? new Error('故事图提交失败'));
-  });
-}
-
-/** 缩略图迟到时只更新最新记录的图片；不重存旧画布，也不重新创建已删除项目。 */
-export async function updateProjectSnapshot(id: string, snapshot: string | undefined): Promise<boolean> {
-  if (typeof id !== 'string' || !id.trim() || (snapshot !== undefined && !isProjectSnapshotDataUrl(snapshot))) {
-    throw new Error('项目缩略图参数无效');
-  }
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_PROJECTS, STORE_PROJECT_SUMMARIES, STORE_METADATA], 'readwrite');
-    const projects = tx.objectStore(STORE_PROJECTS);
-    const request = projects.get(id);
-    let updated = false;
-    let settled = false;
-    const fail = (error: unknown) => {
-      if (settled) return;
-      settled = true;
-      reject(error ?? new Error('项目缩略图保存失败'));
-    };
-    request.onsuccess = () => withLegacyProjectWrite(tx, () => {
-      const current = request.result as ProjectRecord | undefined;
-      if (!current) return;
-      try {
-        const next = { ...current, snapshot };
-        const summary = toProjectSummaryRecord(next);
-        if (!summary) throw new Error('项目摘要无效，无法更新缩略图');
-        projects.put(next);
-        tx.objectStore(STORE_PROJECT_SUMMARIES).put(summary);
-        updated = true;
-      } catch (error) {
-        tx.abort();
-        fail(error);
-      }
-    }, fail);
-    request.onerror = () => fail(request.error);
-    tx.oncomplete = () => {
-      if (settled) return;
-      settled = true;
-      resolve(updated);
-    };
-    tx.onerror = tx.onabort = () => fail(tx.error);
-  });
-}
-
 export * from './indexedDb/globalDramaAssetRepository';
 
-/** 原子删除项目及其项目域持久化数据。 */
-export async function deleteProjectFromDb(id: string): Promise<void> {
+/** 删除项目或分集时，原子清理该作用域在全局库中遗留的对话、任务、记忆、历史、视觉描述与批次元数据。 */
+export async function deleteProjectAuxiliaryDomainData(projectIds: string | readonly string[]): Promise<void> {
+  const ids = [...new Set(Array.isArray(projectIds) ? projectIds : [projectIds])].filter(Boolean);
+  if (ids.length === 0) return;
+  const idSet = new Set(ids);
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction([
-      STORE_PROJECTS,
-      STORE_PROJECT_SUMMARIES,
       STORE_CHAT_CONVERSATIONS,
       STORE_CHAT_MESSAGES,
       STORE_AGENT_TASKS,
       STORE_PROJECT_MEMORIES,
-      STORE_PROJECT_VISUAL_DESCRIPTIONS,
       STORE_HISTORY,
+      STORE_PROJECT_VISUAL_DESCRIPTIONS,
       STORE_METADATA,
-      STORE_PROJECT_EXCHANGE_STATES,
     ], 'readwrite');
-
-    tx.objectStore(STORE_PROJECTS).delete(id);
-    tx.objectStore(STORE_PROJECT_EXCHANGE_STATES).delete(id);
-    tx.objectStore(STORE_METADATA).put({ id: `project-deleted:${id}`, deletedAt: Date.now() });
-    tx.objectStore(STORE_METADATA).delete(`video-batches:${id}`);
-    tx.objectStore(STORE_METADATA).delete(`video-replica-jobs:${id}`);
-    const operationCursor = tx.objectStore(STORE_METADATA).openCursor();
+    const metadata = tx.objectStore(STORE_METADATA);
+    for (const id of ids) {
+      metadata.delete(`video-batches:${id}`);
+      metadata.delete(`video-replica-jobs:${id}`);
+    }
+    const operationCursor = metadata.openCursor();
     operationCursor.onsuccess = () => {
       const cursor = operationCursor.result;
       if (!cursor) return;
-      if (cursor.value?.kind === 'mcp-operation-binding' && cursor.value.projectId === id) cursor.delete();
+      if (cursor.value?.kind === 'mcp-operation-binding' && idSet.has(cursor.value.projectId)) cursor.delete();
       cursor.continue();
     };
-    tx.objectStore(STORE_PROJECT_SUMMARIES).delete(id);
-
     const conversationStore = tx.objectStore(STORE_CHAT_CONVERSATIONS);
-    const conversationRange = IDBKeyRange.bound([id, 0], [id, Infinity]);
-    const conversationCursor = conversationStore
-      .index('projectId_updatedAt')
-      .openKeyCursor(conversationRange);
-    deleteKeyCursorEntries(conversationStore, conversationCursor);
-
-    // chatMessages 没有 projectId 索引；项目删除是低频操作，事务内全表扫描
-    // 可以清理会话记录已损坏时留下的孤儿消息，同时避免为此升级 schema。
+    const taskStore = tx.objectStore(STORE_AGENT_TASKS);
+    const memoryStore = tx.objectStore(STORE_PROJECT_MEMORIES);
+    const historyStore = tx.objectStore(STORE_HISTORY);
+    const visualStore = tx.objectStore(STORE_PROJECT_VISUAL_DESCRIPTIONS);
+    for (const id of ids) {
+      const range = IDBKeyRange.bound([id, 0], [id, Infinity]);
+      deleteKeyCursorEntries(conversationStore, conversationStore.index('projectId_updatedAt').openKeyCursor(range));
+      deleteKeyCursorEntries(taskStore, taskStore.index('projectId_updatedAt').openKeyCursor(range));
+      deleteKeyCursorEntries(memoryStore, memoryStore.index('projectId_updatedAt').openKeyCursor(range));
+      const historyRange = IDBKeyRange.bound([id, 0, ''], [id, Infinity, '\uffff']);
+      deleteKeyCursorEntries(historyStore, historyStore.index('projectId_timestamp_id').openKeyCursor(historyRange));
+      deleteKeyCursorEntries(visualStore, visualStore.index('projectId_updatedAt').openKeyCursor(range));
+    }
     const messageCursor = tx.objectStore(STORE_CHAT_MESSAGES).openCursor();
     messageCursor.onsuccess = () => {
       const cursor = messageCursor.result;
       if (!cursor) return;
-      if ((cursor.value as ChatMessageRecord).projectId === id) cursor.delete();
+      if (idSet.has((cursor.value as ChatMessageRecord | undefined)?.projectId ?? '')) cursor.delete();
       cursor.continue();
     };
-
-    const taskRange = IDBKeyRange.bound([id, 0], [id, Infinity]);
-    const taskStore = tx.objectStore(STORE_AGENT_TASKS);
-    const taskCursor = taskStore
-      .index('projectId_updatedAt')
-      .openKeyCursor(taskRange);
-    deleteKeyCursorEntries(taskStore, taskCursor);
-
-    const memoryRange = IDBKeyRange.bound([id, 0], [id, Infinity]);
-    const memoryStore = tx.objectStore(STORE_PROJECT_MEMORIES);
-    const memoryCursor = memoryStore
-      .index('projectId_updatedAt')
-      .openKeyCursor(memoryRange);
-    deleteKeyCursorEntries(memoryStore, memoryCursor);
-
-    const historyStore = tx.objectStore(STORE_HISTORY);
-    const historyCursor = historyStore
-      .index('projectId_timestamp_id')
-      .openKeyCursor(projectHistoryRange(id));
-    deleteKeyCursorEntries(historyStore, historyCursor);
-
-    const visualRange = IDBKeyRange.bound([id, 0], [id, Infinity]);
-    const visualStore = tx.objectStore(STORE_PROJECT_VISUAL_DESCRIPTIONS);
-    const visualCursor = visualStore
-      .index('projectId_updatedAt')
-      .openKeyCursor(visualRange);
-    deleteKeyCursorEntries(visualStore, visualCursor);
-
     tx.oncomplete = () => resolve();
-    tx.onerror = tx.onabort = () => reject(tx.error ?? new Error(`删除项目 ${id} 的持久化数据失败`));
-  });
-}
-
-/** 获取全部项目列表摘要；不会读取 projects store 中的 nodes/edges。 */
-export async function getAllProjects(): Promise<ProjectSummaryRecord[]> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_PROJECT_SUMMARIES, 'readonly');
-    const store = tx.objectStore(STORE_PROJECT_SUMMARIES);
-    const request = store.getAll();
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-}
-
-/** 获取单个项目（含 nodes/edges） */
-export async function getProjectById(id: string): Promise<ProjectRecord | undefined> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_PROJECTS, 'readonly');
-    const store = tx.objectStore(STORE_PROJECTS);
-    const request = store.get(id);
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('清理项目辅助持久化数据失败'));
   });
 }
 
@@ -1135,6 +939,16 @@ export async function deleteImportedAssetIndexes(entries: readonly { assetId: st
 
 /** 保存 / 更新单条消息 */
 export async function putChatMessage(record: ChatMessageRecord): Promise<void> {
+  const {
+    folderPutChatMessageDirect,
+    resolvePortableScopeOwner,
+  } = await import('./projectStore/folderDomainRepository');
+  const { resolveFolderOwnerByConversation } = await import('./projectStore/registryCache');
+  const folderOwner = resolvePortableScopeOwner(record.projectId) ?? resolveFolderOwnerByConversation(record.conversationId);
+  if (folderOwner) {
+    await folderPutChatMessageDirect(folderOwner, record);
+    return;
+  }
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction([STORE_CHAT_MESSAGES, STORE_METADATA], 'readwrite');
@@ -1151,6 +965,12 @@ export async function getConversationMessages(
   limit: number = 50,
   before?: Pick<ChatMessageRecord, 'sequence' | 'id'>,
 ): Promise<{ messages: ChatMessageRecord[]; total: number }> {
+  const { resolveFolderOwnerByConversation } = await import('./projectStore/registryCache');
+  const folderOwner = resolveFolderOwnerByConversation(conversationId);
+  if (folderOwner) {
+    const { folderGetConversationMessages } = await import('./projectStore/folderDomainRepository');
+    return folderGetConversationMessages(folderOwner, conversationId, offset, limit, before);
+  }
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_CHAT_MESSAGES, 'readonly');
@@ -1210,6 +1030,15 @@ export async function getConversationMessages(
 export async function putChatMessageWithSequence(
   record: ChatMessageRecord,
 ): Promise<number> {
+  const {
+    folderPutChatMessage,
+    resolvePortableScopeOwner,
+  } = await import('./projectStore/folderDomainRepository');
+  const { resolveFolderOwnerByConversation } = await import('./projectStore/registryCache');
+  const folderOwner = resolvePortableScopeOwner(record.projectId) ?? resolveFolderOwnerByConversation(record.conversationId);
+  if (folderOwner) {
+    return folderPutChatMessage(folderOwner, record);
+  }
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction([STORE_CHAT_MESSAGES, STORE_METADATA], 'readwrite');
@@ -1244,6 +1073,8 @@ export async function putChatMessageWithSequence(
 
 /** 删除指定会话的全部消息 */
 export async function deleteConversationMessages(conversationId: string): Promise<void> {
+  const { folderDeleteConversationMessages } = await import('./projectStore/folderDomainRepository');
+  if (await folderDeleteConversationMessages(conversationId)) return;
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_CHAT_MESSAGES, 'readwrite');
@@ -1284,6 +1115,12 @@ export {
 export type ProjectMemoryRecord = ProjectMemory;
 
 export async function putProjectMemory(record: ProjectMemoryRecord): Promise<void> {
+  const { folderPutProjectMemory, resolvePortableScopeOwner } = await import('./projectStore/folderDomainRepository');
+  const folderOwner = resolvePortableScopeOwner(record.projectId);
+  if (folderOwner) {
+    await folderPutProjectMemory(folderOwner, record);
+    return;
+  }
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_PROJECT_MEMORIES, 'readwrite');
@@ -1294,6 +1131,11 @@ export async function putProjectMemory(record: ProjectMemoryRecord): Promise<voi
 }
 
 export async function getProjectMemories(projectId: string): Promise<ProjectMemoryRecord[]> {
+  const { folderGetProjectMemories, resolvePortableScopeOwner } = await import('./projectStore/folderDomainRepository');
+  const folderOwner = resolvePortableScopeOwner(projectId);
+  if (folderOwner) {
+    return folderGetProjectMemories(folderOwner);
+  }
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_PROJECT_MEMORIES, 'readonly');
@@ -1306,6 +1148,8 @@ export async function getProjectMemories(projectId: string): Promise<ProjectMemo
 }
 
 export async function deleteProjectMemory(id: string): Promise<void> {
+  const { folderDeleteProjectMemory } = await import('./projectStore/folderDomainRepository');
+  if (await folderDeleteProjectMemory(id)) return;
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_PROJECT_MEMORIES, 'readwrite');
@@ -1316,6 +1160,12 @@ export async function deleteProjectMemory(id: string): Promise<void> {
 }
 
 export async function deleteProjectMemories(projectId: string): Promise<void> {
+  const { folderDeleteProjectMemories, resolvePortableScopeOwner } = await import('./projectStore/folderDomainRepository');
+  const folderOwner = resolvePortableScopeOwner(projectId);
+  if (folderOwner) {
+    await folderDeleteProjectMemories(folderOwner);
+    return;
+  }
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_PROJECT_MEMORIES, 'readwrite');
@@ -1332,6 +1182,8 @@ export async function deleteProjectMemories(projectId: string): Promise<void> {
 
 /** 把某会话来源的记忆标记为来源不可用，不删除记忆本身。 */
 export async function markConversationMemoriesUnavailable(conversationId: string): Promise<void> {
+  const { folderMarkConversationMemoriesUnavailable } = await import('./projectStore/folderDomainRepository');
+  if (await folderMarkConversationMemoriesUnavailable(conversationId)) return;
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_PROJECT_MEMORIES, 'readwrite');

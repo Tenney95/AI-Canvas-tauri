@@ -216,6 +216,8 @@ mod plugin_ui;
 mod plugin_window;
 #[path = "files/project_archive.rs"]
 mod project_archive;
+#[path = "files/project_store/mod.rs"]
+mod project_store;
 #[path = "files/novelwriter_delivery.rs"]
 mod novelwriter_delivery;
 #[path = "files/project_model_safety.rs"]
@@ -487,7 +489,10 @@ async fn move_to_trash(
             if path_policy::authorize_path(&app, &path, path_policy::PathAccess::Read)? != target {
                 return Err("回收路径已变化，请重新核对".into());
             }
-            if target.is_dir() && std::fs::symlink_metadata(target.join(path_policy::NATIVE_PROJECT_BINDING_FILE)).is_ok() {
+            if target.is_dir()
+                && (std::fs::symlink_metadata(target.join(path_policy::NATIVE_PROJECT_BINDING_FILE)).is_ok()
+                    || std::fs::symlink_metadata(target.join("project.aicproj")).is_ok())
+            {
                 return Err("请从项目库回收原生项目目录".into());
             }
             Ok(())
@@ -911,6 +916,7 @@ pub fn run() {
         .manage(native_project_media::NativeProjectRecycleRoots::default())
         .manage(billing::BillingStoragePath::default())
         .manage(project_model_safety::ProjectModelMaintenanceState::default())
+        .manage(project_store::ProjectStoreState::default())
         .register_uri_scheme_protocol("project-model-maintenance", project_model_safety::handle_protocol)
         .register_uri_scheme_protocol("director-desk", director_desk_runtime::handle_protocol)
         .register_uri_scheme_protocol("plugin-ui", plugin_ui::handle_protocol)
@@ -921,6 +927,7 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(skill_storage::privacy_plugin())
         .plugin(comfyui::installation::privacy_plugin())
+        .plugin(project_store::privacy_plugin())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_shell::init())
@@ -994,6 +1001,21 @@ pub fn run() {
             project_archive::pack_project_archive,
             project_archive::verify_project_archive_publication,
             project_archive::unpack_project_archive,
+            project_store::project_store_list,
+            project_store::project_store_probe_roots,
+            project_store::project_store_pick_directory,
+            project_store::project_store_pick_file,
+            project_store::project_store_inspect_candidate,
+            project_store::project_store_create,
+            project_store::project_store_register_open,
+            project_store::project_store_close,
+            project_store::project_store_unregister,
+            project_store::project_store_relocate,
+            project_store::project_store_read,
+            project_store::project_store_commit,
+            project_store::project_store_recover_backup,
+            project_store::project_store_write_cover,
+            project_store::project_store_read_cover,
             novelwriter_delivery::novelwriter_sync_publish_bindings,
             novelwriter_delivery::novelwriter_sync_list,
             novelwriter_delivery::novelwriter_sync_unpack,
@@ -1206,8 +1228,9 @@ pub fn run() {
                 }
                 return;
             }
-            #[cfg(windows)]
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                project_store::shutdown(window.app_handle());
+                #[cfg(windows)]
                 native_rendering::window_frame::shutdown();
             }
             if window.label() != "main" || !CHAT_WINDOW_LOCKED.load(Ordering::Acquire) {
@@ -1266,6 +1289,7 @@ pub fn run() {
                 }
             }
             if matches!(event, tauri::RunEvent::Exit) {
+                project_store::shutdown(app_handle);
                 #[cfg(windows)]
                 native_rendering::window_frame::shutdown();
                 #[cfg(windows)]

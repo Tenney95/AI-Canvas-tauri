@@ -9,7 +9,6 @@ import { useState, useEffect, useCallback, useMemo, useRef, useDeferredValue, ty
 import {
   loadConfigWithoutSecrets as loadConfig,
   saveConfig,
-  registerProjectFolders,
   registerNativeProjectFolders,
   activateNativeAssetSearchContext,
   setBaseDataDir,
@@ -91,16 +90,13 @@ export default function AssetSearchWindow() {
       signal.throwIfAborted();
       const catalog = await listProjectCatalog();
       signal.throwIfAborted();
-      const legacy = catalog.filter((entry) => entry.dataModel === 'legacy').map((entry) => entry.project);
-      registerProjectFolders(legacy);
       activateNativeAssetSearchContext();
-      const native = catalog.filter((entry) => entry.dataModel === 'native');
-      for (const entry of native) {
+      for (const entry of catalog) {
         registerNativeProjectFolders([entry.project.id, ...entry.episodeIds, ...entry.canvasIds]
           .map((id) => ({ id, projectId: entry.project.id })));
       }
-      // 每个新作品只扫描一次共享根；旧项目继续保留原有分集来源。
-      const projects = [...legacy, ...native.map((entry) => projectNativeCatalogEntry(entry)[0])];
+      // 每个作品只扫描一次共享根。
+      const projects = catalog.map((entry) => projectNativeCatalogEntry(entry)[0]);
       const folders = cfg?.assetFolders ?? [];
       const opts: SourceOption[] = [{ key: 'all', label: '全部来源' }];
       for (const p of projects) opts.push({ key: `project:${p.id}`, label: p.name, group: '项目' });

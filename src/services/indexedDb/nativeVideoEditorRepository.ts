@@ -7,6 +7,24 @@ export { validateNativeVideoEditorRecord } from '../videoEditorRecordValidation'
 import { CANVASES, EPISODES, EXCHANGE, REVISIONS, RETIRED, ROOTS, TRANSFER, assertNoPendingNativeSharedSync,
   isNativeCanvasId, isNativeProjectId, openNativeProjectDatabase, readCanvasTarget, transact,
   type NativeProjectOptions } from './nativeProjectRepository';
+import {
+  ensureFolderRegistryLoaded,
+  isFolderStoreEnabled,
+  isRegisteredFolderProject,
+  resolveFolderProjectOwner,
+} from '../projectStore/registryCache';
+import {
+  folderAssertVideoEditorContext,
+  folderBindVideoEditorSession,
+  folderListVideoEditorProjects,
+  folderReadVideoEditorProject,
+  folderRevokeVideoEditorSession,
+  folderWriteVideoEditorProject,
+} from '../projectStore/folderDomainRepository';
+
+function shouldUseFolderVideoEditor(options?: NativeProjectOptions): boolean {
+  return !options?.factory && isFolderStoreEnabled();
+}
 
 const PREFIX = 'video-editor:';
 const LEASE_PREFIX = 'video-editor-lease:';
@@ -72,9 +90,25 @@ async function withDatabase<T>(context: Readonly<CanvasContext>, mode: IDBTransa
 }
 
 export async function assertNativeVideoEditorContext(context: Readonly<CanvasContext>, options: NativeProjectOptions = {}, sessionId?: string): Promise<void> {
+  if (shouldUseFolderVideoEditor(options)) {
+    const expected = expectedCanvas(context);
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(expected.projectId)) {
+      await folderAssertVideoEditorContext(expected, sessionId);
+      return;
+    }
+  }
   await withDatabase(context, 'readonly', async (tx, expected) => assertSession(tx, expected, sessionId), options);
 }
 export async function readNativeVideoEditorProject(id: string, context: Readonly<CanvasContext>, options: NativeProjectOptions = {}, sessionId?: string): Promise<VideoEditorProjectRecord | null> {
+  if (shouldUseFolderVideoEditor(options)) {
+    const expected = expectedCanvas(context);
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(expected.projectId)) {
+      if (!validEditorId(id, expected.canvasId)) throw new Error('剪辑工程键与原画布不一致');
+      return folderReadVideoEditorProject(id, expected, sessionId);
+    }
+  }
   return withDatabase(context, 'readonly', async (tx, expected) => {
     await assertSession(tx, expected, sessionId);
     if (!validEditorId(id, expected.canvasId)) throw new Error('剪辑工程键与原画布不一致');
@@ -83,6 +117,14 @@ export async function readNativeVideoEditorProject(id: string, context: Readonly
 }
 export async function writeNativeVideoEditorProject(record: VideoEditorProjectRecord, context: Readonly<CanvasContext>,
   compare: { expected: VideoEditorProjectRecord | null } | null, options: NativeProjectOptions = {}, sessionId?: string): Promise<void> {
+  if (shouldUseFolderVideoEditor(options)) {
+    const expected = expectedCanvas(context);
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(expected.projectId)) {
+      await folderWriteVideoEditorProject(record, expected, compare, sessionId);
+      return;
+    }
+  }
   const fixed = structuredClone(record), prior = compare ? structuredClone(compare.expected) : undefined;
   await withDatabase(context, 'readwrite', async (tx, expected) => {
     await assertSession(tx, expected, sessionId);
@@ -101,6 +143,14 @@ export async function writeNativeVideoEditorProject(record: VideoEditorProjectRe
 /** 主窗口创建会话后写入租约；画布切换时条件撤销，不能误撤销更新的会话。 */
 export async function bindNativeVideoEditorSession(context: Readonly<CanvasContext>, sessionId: string, options: NativeProjectOptions = {}): Promise<void> {
   if (!/^[a-f0-9-]{36}$/i.test(sessionId) || !context.runtimeEpoch) throw new Error('剪辑窗口会话无效');
+  if (shouldUseFolderVideoEditor(options)) {
+    const expected = expectedCanvas(context);
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(expected.projectId)) {
+      await folderBindVideoEditorSession(expected, sessionId);
+      return;
+    }
+  }
   await withDatabase(context, 'readwrite', async (tx, expected) => {
     await req(tx.objectStore(EXCHANGE).put({ projectId: `${LEASE_PREFIX}${expected.canvasId}`, kind: 'video-editor-lease-v1',
       ownerProjectId: expected.projectId, canvasId: expected.canvasId, sessionId, runtimeEpoch: expected.runtimeEpoch }));
@@ -108,6 +158,14 @@ export async function bindNativeVideoEditorSession(context: Readonly<CanvasConte
 }
 export async function revokeNativeVideoEditorSession(canvasId: string, sessionId: string, options: NativeProjectOptions = {}): Promise<void> {
   if (!isNativeCanvasId(canvasId) || !/^[a-f0-9-]{36}$/i.test(sessionId)) throw new Error('剪辑窗口会话无效');
+  if (shouldUseFolderVideoEditor(options)) {
+    await ensureFolderRegistryLoaded();
+    const owner = resolveFolderProjectOwner(canvasId);
+    if (owner) {
+      await folderRevokeVideoEditorSession(owner, canvasId, sessionId);
+      return;
+    }
+  }
   const db = await openNativeProjectDatabase(false, options);
   if (!db) return;
   try {
@@ -123,6 +181,25 @@ async function visitNativeVideoEditorProjects(projectIds: ReadonlySet<string>, v
   options: NativeProjectOptions): Promise<void> {
   if (![...projectIds].every(isNativeProjectId)) throw new Error('新项目身份无效');
   if (!projectIds.size) return;
+  let remainingIds = projectIds;
+  if (shouldUseFolderVideoEditor(options)) {
+    await ensureFolderRegistryLoaded();
+    const folderIds: string[] = [];
+    const idbIds = new Set<string>();
+    for (const id of projectIds) {
+      if (isRegisteredFolderProject(id)) folderIds.push(id);
+      else idbIds.add(id);
+    }
+    for (const owner of folderIds) {
+      const records = await folderListVideoEditorProjects(owner);
+      for (const record of records) {
+        validateStored(record, record.projectId);
+        visit(owner, record);
+      }
+    }
+    if (!idbIds.size) return;
+    remainingIds = idbIds;
+  }
   const db = await openNativeProjectDatabase(false, options);
   if (!db) return;
   try {
@@ -136,7 +213,7 @@ async function visitNativeVideoEditorProjects(projectIds: ReadonlySet<string>, v
           if (!row || row.kind !== 'video-editor-v1' || typeof row.ownerProjectId !== 'string' || !isNativeProjectId(row.ownerProjectId)
             || typeof row.canvasId !== 'string' || !isNativeCanvasId(row.canvasId) || !row.record
             || row.projectId !== keyFor(row.record.id)) { reject(new Error('剪辑工程索引损坏')); return; }
-          if (projectIds.has(row.ownerProjectId)) {
+          if (remainingIds.has(row.ownerProjectId)) {
             try { validateStored(row.record, row.canvasId); visit(row.ownerProjectId, row.record); }
             catch (error) { reject(error); return; }
           }

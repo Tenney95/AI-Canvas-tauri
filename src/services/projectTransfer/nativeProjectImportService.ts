@@ -17,12 +17,16 @@ import { advanceNativeProjectImport, commitNativeProjectImport, isNativeProjectI
   type NativeProjectImportJournal } from '../indexedDb/nativeProjectRepository';
 import type { ProjectModelTransferExchange, ProjectModelTransferHistoryRow } from '../../types/projectModelTransfer';
 import { safeExchangePath, type ArchiveAssetDigest } from './projectExchangeDomain';
-import type { ProjectImportResult } from './projectTransferService';
+import type { ProjectImportResult } from './projectTransferTypes';
 import { withPreparedProjectImportRead, type PreparedProjectImport, type ProjectImportOptions } from './projectImportService';
 import type { ValidatedProjectArchiveV4 } from '../../types/projectArchiveV4';
 import { isPathInsideDir, trashPathKey } from '../fs/undoTrashJournal';
 import { assertPlainArchiveSource, cleanupVerifiedArchiveSource, frozenArchiveSourceAssets, nativeImportSourceName } from './nativeArchiveSourceCleanup';
 import { NativeProjectImportPausedError, type NativeProjectImportTransfer } from './nativeProjectImportTransfer';
+import { projectStoreCreate } from '../projectStore/client';
+import { isFolderStoreEnabled } from '../projectStore/registryCache';
+import { upgradeLegacyNativeProjectToFolder } from '../projectStore/legacyNativeUpgrade';
+import type { CandidateInput } from '../projectStore/types';
 
 const digest = (value: unknown) => sha256BytesHex(new TextEncoder().encode(projectModelSourceToken(value)));
 const importSourceCleanups = new Map<string, Promise<void>>();
@@ -118,7 +122,11 @@ async function finalizeNativeImport(operation: NativeProjectImportJournal): Prom
   return operation;
 }
 
-async function finishImport(operation: NativeProjectImportJournal, transfer?: NativeProjectImportTransfer): Promise<NativeProjectImportJournal> {
+async function finishImport(
+  operation: NativeProjectImportJournal,
+  transfer?: NativeProjectImportTransfer,
+  targetParentCandidate?: CandidateInput,
+): Promise<NativeProjectImportJournal> {
   const signal = transfer?.signal;
   signal?.throwIfAborted();
   if (operation.phase === 'db_committed' || operation.phase === 'finalized') return finalizeNativeImport(operation);
@@ -130,6 +138,16 @@ async function finishImport(operation: NativeProjectImportJournal, transfer?: Na
   }
   const port = createBoundProjectModelArchiveImportPort(operation.projectId, operation.sourceRef, transfer);
   if (operation.phase === 'prepared') {
+    if (targetParentCandidate && isFolderStoreEnabled()) {
+      // 用户显式指定导入存放父目录时，先在目标父目录下登记 FolderV1 根（不入前端路由缓存），
+      // 使后续 claim_native_project_media_root 与媒体发布直接落入目标文件夹，绝不复制到全局 baseDataDir。
+      await projectStoreCreate({
+        name: operation.next.project.name,
+        kind: operation.next.project.kind,
+        projectId: operation.projectId,
+        parentCandidate: targetParentCandidate,
+      });
+    }
     // claim 在原生登记已存在时校验并复用；未知目录不会被接管。
     await invoke('claim_native_project_media_root', { projectId: operation.projectId, projectName: operation.next.project.name });
     for (const root of operation.next.project.storageBindings) if (root.rootRef !== operation.next.project.storageRootRef) {
@@ -154,7 +172,11 @@ async function finishImport(operation: NativeProjectImportJournal, transfer?: Na
     await commitNativeArchiveHistory(operation);
     operation = await commitNativeProjectImport(operation.operationId, operation.sequence);
   }
-  return finalizeNativeImport(operation);
+  const finalized = await finalizeNativeImport(operation);
+  if (isFolderStoreEnabled()) {
+    await upgradeLegacyNativeProjectToFolder(finalized.projectId).catch(() => false);
+  }
+  return finalized;
 }
 
 function result(operation: NativeProjectImportJournal): ProjectImportResult {
@@ -165,12 +187,17 @@ function result(operation: NativeProjectImportJournal): ProjectImportResult {
     memoryCount: operation.history.filter((item) => item.kind === 'memory').length };
 }
 
-function runImport(operationId: string, load: () => Promise<NativeProjectImportJournal>, transfer?: NativeProjectImportTransfer): Promise<ProjectImportResult> {
+function runImport(
+  operationId: string,
+  load: () => Promise<NativeProjectImportJournal>,
+  transfer?: NativeProjectImportTransfer,
+  targetParentCandidate?: CandidateInput,
+): Promise<ProjectImportResult> {
   const existing = importRuns.get(operationId);
   if (existing) return existing;
   const pending = Promise.resolve().then(async () => {
     transfer?.signal?.throwIfAborted();
-    return result(await finishImport(await load(), transfer));
+    return result(await finishImport(await load(), transfer, targetParentCandidate));
   }).finally(() => importRuns.delete(operationId));
   importRuns.set(operationId, pending);
   return pending;
@@ -178,7 +205,7 @@ function runImport(operationId: string, load: () => Promise<NativeProjectImportJ
 
 /** v1–v4 项目包均转换为全新 p2/e2/c2 身份，不写入旧项目表。 */
 async function importSource(sourceValue: ValidatedProjectArchiveV4, originalDirectory: string,
-  options: Pick<ProjectImportOptions, 'appendChat' | 'appendMemories' | 'independent'> & NativeProjectImportTransfer,
+  options: Pick<ProjectImportOptions, 'appendChat' | 'appendMemories' | 'independent' | 'targetParentCandidate'> & NativeProjectImportTransfer,
   onOperation?: (id: string) => void): Promise<ProjectImportResult> {
   options.signal?.throwIfAborted();
   const entries = await serializeProjectArchiveV4(sourceValue.payload, sourceValue.manifest, sourceValue.assets);
@@ -276,7 +303,7 @@ async function importSource(sourceValue: ValidatedProjectArchiveV4, originalDire
     throw error;
   });
   onOperation?.(operationId);
-  try { return await runImport(operationId, () => Promise.resolve(operation), options); }
+  try { return await runImport(operationId, () => Promise.resolve(operation), options, options.targetParentCandidate); }
   catch (error) {
     if (options.signal?.aborted && error === options.signal.reason) throw new NativeProjectImportPausedError(operationId, error);
     throw new Error(`导入未完成，原操作 ${operationId} 已保留；${error instanceof Error ? error.message : '请核对后续接'}`, { cause: error });
@@ -292,8 +319,13 @@ export async function importNativeProjectArchiveCopy(source: ValidatedProjectArc
 const attempts = new WeakMap<PreparedProjectImport, { intent: string; operationId?: string; pending?: Promise<ProjectImportResult> }>();
 export async function importNativeProjectArchiveFromSession(session: PreparedProjectImport, options: ProjectImportOptions): Promise<ProjectImportResult> {
   if (!files.isTauriEnv() || session.disposed) throw new Error('项目包预览已关闭');
-  if (!session.nativeSource) throw new Error(session.nativeSourceError ?? '项目包缺少可转换为新结构的完整材料');
-  const intent = JSON.stringify([options.appendChat, options.appendMemories, !!options.independent]);
+  if (!session.nativeSource) throw new Error('项目包缺少有效的 v4 结构材料');
+  const intent = JSON.stringify([
+    options.appendChat,
+    options.appendMemories,
+    !!options.independent,
+    options.targetParentCandidate?.candidateId ?? options.targetParentCandidate?.droppedPath ?? '',
+  ]);
   let attempt = attempts.get(session);
   if (attempt && attempt.intent !== intent) throw new Error('原导入操作已冻结选项，请先恢复原操作');
   if (attempt?.pending) return attempt.pending;

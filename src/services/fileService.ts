@@ -296,10 +296,6 @@ export async function copyAssetImageReference(sourcePath: string, relativePath: 
 
 // ── 统一对外导出：存储、基础设施、删除域、资产库域 ──
 export {
-  saveProject,
-  loadProjectsList,
-  loadProjectData,
-  deleteProjectData,
   saveWorkflow,
   loadWorkflows,
   deleteWorkflow,

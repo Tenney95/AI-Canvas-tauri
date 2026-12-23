@@ -50,8 +50,7 @@ vi.mock('../../src/services/pollManager', () => ({
 
 import { useAppStore } from '../../src/store/useAppStore';
 import { collectKeepPaths } from '../../src/store/store.nodes';
-import { loadProjectData, saveProject } from '../../src/services/storageService';
-import { saveProjectToDb } from '../../src/services/indexedDbService';
+import { restoreProjectRecord, serializeProjectRecord } from '../../src/services/storageService';
 
 function writeFile(path: string, size = 100): void {
   files.set(path, { size, mtimeMs: clock++ });
@@ -86,7 +85,7 @@ function gridNode(id: string, label: string, filePath: string): Node<BaseNodeDat
 
 async function roundTrip(projectId: string): Promise<Node<BaseNodeData>[]> {
   const state = useAppStore.getState();
-  await saveProject({
+  const persisted = await serializeProjectRecord({
     id: projectId,
     name: 'p',
     createdAt: 1,
@@ -94,7 +93,7 @@ async function roundTrip(projectId: string): Promise<Node<BaseNodeData>[]> {
     nodes: state.nodes,
     edges: [],
   });
-  const loaded = await loadProjectData(projectId);
+  const loaded = await restoreProjectRecord(structuredClone(persisted));
   const nodes = (loaded?.nodes ?? []) as Node<BaseNodeData>[];
   useAppStore.setState({ nodes });
   return nodes;
@@ -168,7 +167,7 @@ describe('宫格节点与源图共用文件时的重新生成', () => {
     writeFile('/p/生成图像.png');
     writeFile('/p/生成图像_1.png');
     // 旧版本重新生成只换 imageUrl / filePath，落库时 filePath 被收敛掉，relativePath 停在上一张
-    await saveProjectToDb({
+    const loaded = await restoreProjectRecord({
       id: projectId,
       name: 'p',
       createdAt: 1,
@@ -188,8 +187,6 @@ describe('宫格节点与源图共用文件时的重新生成', () => {
       }],
       edges: [],
     });
-
-    const loaded = await loadProjectData(projectId);
     const restored = (loaded?.nodes as Node<BaseNodeData>[])[0].data;
     expect(restored.filePath).toBe('/p/生成图像_1.png');
     expect(restored.label).toBe('生成图像');

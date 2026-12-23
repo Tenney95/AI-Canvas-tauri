@@ -241,7 +241,7 @@ describe('CI 影响范围', () => {
     'package-lock.json',
     'tsconfig.test.json',
     '.github/workflows/ci.yml',
-    'src/projectModelFixtureHost.ts',
+    'src/unknownRootEntry.ts',
     'unknown/build-input.json',
   ])('共享输入或无法归类的 %s 回退完整检查', (path) => {
     expect(modify(path)).toMatchObject({ mode: 'full', rust: true });

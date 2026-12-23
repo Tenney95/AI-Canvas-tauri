@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import { invoke } from '@tauri-apps/api/core';
 import { getProjectDataDir, getRelativeAssetPath, isTauriEnv, readAssetTextFile, saveAssetTextFile, type AssetTextSnapshot, type AssetFileEntry } from '../../services/fileService';
-import { getNodeHistoryEntries, getProjectById, imageHistoryReferenceKey } from '../../services/indexedDbService';
+import { getNodeHistoryEntries, imageHistoryReferenceKey } from '../../services/indexedDbService';
 import { readNativeProjectSelection } from '../../services/indexedDb/nativeProjectRepository';
 import type { NativeProjectViewItem } from '../../store/nativeProjectView';
 import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation } from '../../services/canvasDerivationGuard';
@@ -97,7 +97,7 @@ export default function AssetTextPreview({ file: sourceFile, projectId, onClose,
         assertScope();
         if (!relativeFile) return null;
         projectNodes = selection.canvas?.nodes;
-      } else projectNodes = (await getProjectById(projectId))?.nodes;
+      } else return null;
       controller.signal.throwIfAborted();
       assertScope();
       const nodes: unknown[] = Array.isArray(projectNodes) ? projectNodes : [];

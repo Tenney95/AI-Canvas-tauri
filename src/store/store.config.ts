@@ -622,19 +622,48 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
     }
 
     const savedIds = new Set<string>();
-    const summaries = await fileService.loadProjectsList();
-    for (const summary of summaries) {
-      if (summary.id === currentProjectId) continue;
-      try {
-        const record = await fileService.loadProjectData(summary.id);
-        if (!record || !Array.isArray(record.nodes)) continue;
-        const settings = clearProjectModelReferences(record.settings, references);
-        const nodes = clearNodeModelReferences(record.nodes as Array<{ data: BaseNodeData }>, references);
-        if (settings === record.settings && !nodes.changed) continue;
-        await fileService.saveProject({ ...record, settings, nodes: nodes.nodes, updatedAt: now });
-        savedIds.add(record.id);
-      } catch { cleanupFailed = true; }
-    }
+    const activeNativeOwnerId = (() => {
+      const current = state.projects.find((item) => item.id === currentProjectId);
+      const binding = current && 'nativeView' in current ? (current as { nativeView?: { projectId?: string } }).nativeView : undefined;
+      return binding?.projectId ?? null;
+    })();
+    try {
+      const { listProjectCatalog } = await import('../services/projectModelRouter');
+      const { readNativeProjectCapture, saveNativeProjectView, updateNativeProjectMetadata } = await import('../services/indexedDb/nativeProjectRepository');
+      const catalog = await listProjectCatalog({ isolateInvalidNativeProjects: true });
+      for (const entry of catalog) {
+        if (entry.project.id === activeNativeOwnerId) continue;
+        try {
+          const capture = await readNativeProjectCapture(entry.project.id);
+          if (!capture) continue;
+          const { project, canvases } = capture.aggregate;
+          const settings = clearProjectModelReferences(project.defaultSettings, references);
+          if (settings !== project.defaultSettings) {
+            await updateNativeProjectMetadata({
+              projectId: project.id,
+              expectedProjectEpoch: project.epoch,
+              defaultSettings: settings,
+            });
+            savedIds.add(project.id);
+          }
+          for (const canvas of canvases) {
+            if (canvas.id === currentProjectId) continue;
+            const cleared = clearNodeModelReferences(canvas.nodes as Array<{ data: BaseNodeData }>, references);
+            if (!cleared.changed) continue;
+            await saveNativeProjectView({
+              projectId: project.id,
+              expectedProjectEpoch: project.epoch,
+              canvasId: canvas.id,
+              episodeId: canvas.episodeId,
+              expectedCanvasEpoch: canvas.epoch,
+              expectedCanvasRevision: canvas.revision,
+              document: { nodes: cleared.nodes, edges: canvas.edges, groups: canvas.groups },
+            });
+            savedIds.add(canvas.id);
+          }
+        } catch { cleanupFailed = true; }
+      }
+    } catch { cleanupFailed = true; }
     if (savedIds.size) {
       set((latest) => ({
         projects: latest.projects.map((project) => (

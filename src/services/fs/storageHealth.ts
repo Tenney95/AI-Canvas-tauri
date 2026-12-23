@@ -7,21 +7,16 @@ import { invoke } from '@tauri-apps/api/core';
 import { isTauriEnv, joinPath, getProjectDataDir } from './core';
 import type { CanvasProject } from '../../types';
 import {
-  getProjectById, getHistoryEntriesPage,
+  getHistoryEntriesPage,
   getProjectConversations, getConversationMessages, type HistoryPageCursor,
 } from '../indexedDbService';
 import { localMediaUrlToPath } from '../../utils/mediaUrl';
 import { isProjectAgentInternalFile, isProjectAgentWorkspaceDirectory } from '../../utils/agentProjectWorkspace';
 import { fingerprintAssetImage } from './assetImageMetadata';
-import { visitProjectImportRecoveries } from '../indexedDb/projectImportRepository';
-import { openDB } from '../indexedDb/schema';
-import { assertLegacyProjectWritesAllowed } from '../indexedDb/legacyProjectWriteGuard';
-import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import { getRelativeAssetPath } from './assetIndex';
 import { configValuesEqual } from '../configPatch';
 import { isChatImageFileName, parseChatImageReferences, nativeChatImagePaths } from '../../utils/chatImageReference';
 import { REFERENCE_ONLY_PROJECT_ASSET_DIRECTORIES, isReferenceOnlyProjectAssetPath } from '../../utils/projectArchivePaths';
-import { collectLegacyCharacterVisualPaths, isLegacyCharacterVisualCandidatePath } from '../characterVisualHistory';
 import type { ProjectCatalogEntry } from '../projectModelRouter';
 import type { readNativeProjectCapture } from '../indexedDb/nativeProjectRepository';
 import type { NativeProjectViewItem } from '../../store/nativeProjectView';
@@ -90,33 +85,12 @@ function nativeCleanupProtectedPath(filePath: string, root: string): boolean {
 }
 
 /** 服务层自行复核原生引用，不相信旧报告或调用方传入的可删标记。 */
-async function assertStorageCleanupPath(filePath: string, trashDirectory?: string, entries?: readonly UndoTrashEntry[]): Promise<void> {
-  await assertLegacyStorageHealthScope();
+async function assertStorageCleanupPath(filePath: string, trashDirectory?: string, _entries?: readonly UndoTrashEntry[]): Promise<void> {
   const { listProjectCatalog } = await import('../projectModelRouter');
   const catalog = await listProjectCatalog();
   const scopes = await readNativeStorageScopes(catalog);
   const key = pathKey(filePath).replace(/\/+$/, '');
   if (trashDirectory && filePath !== trashDirectory && !relativeUndoTrashPath(filePath, trashDirectory)) throw new Error('回收路径已变化');
-  const legacyReferences = new Set<string>();
-  for (const entry of catalog) {
-    if (entry.dataModel !== 'legacy') continue;
-    const root = await getProjectDataDir(entry.project.id);
-    if (root && entries?.length && trashDirectory && filePath !== trashDirectory) {
-      const record = await getProjectById(entry.project.id);
-      if (!record) throw new Error('回收前无法核对旧项目引用');
-      collectReferences(record, legacyReferences, root);
-    }
-    const relative = root && getRelativeAssetPath(filePath, root);
-    if (relative && isProjectAgentInternalFile(relative)) throw new Error('文件由项目 Agent 管理');
-    if (entry.project.parentId) continue;
-    if (root && relative && (isLegacyCharacterVisualCandidatePath(relative)
-      || isReferenced(filePath, new Set((await collectLegacyCharacterVisualPaths(entry.project.id, root)).map(pathKey))))) {
-      throw new Error('文件仍被角色生成历史引用');
-    }
-  }
-  if (trashDirectory && filePath !== trashDirectory && entries && isUndoTrashPathProtected(filePath, trashDirectory, entries, legacyReferences)) {
-    throw new Error('文件仍被旧项目引用');
-  }
   const owners = scopes.filter((scope) => [...scope.roots.values()].some((root) => {
     const rootKey = pathKey(root).replace(/\/+$/, ''); return key === rootKey || key.startsWith(`${rootKey}/`);
   }));
@@ -131,15 +105,7 @@ async function assertStorageCleanupPath(filePath: string, trashDirectory?: strin
       const rootKey = pathKey(root).replace(/\/+$/, '');
       if (key === rootKey || key.startsWith(`${rootKey}/`)) throw new Error('已删除项目的保留目录不提供清理操作');
     }
-    // 绑定损坏时也不能凭旧报告删除；这里只接受仍属于已登记旧项目的范围。
-    let legacyOwner = false;
-    for (const entry of catalog) {
-      if (entry.dataModel !== 'legacy') continue;
-      const root = await getProjectDataDir(entry.project.id);
-      const rootKey = root && pathKey(root).replace(/\/+$/, '');
-      if (rootKey && key.startsWith(`${rootKey}/`)) { legacyOwner = true; break; }
-    }
-    if (!legacyOwner) throw new Error('文件已不在活动项目目录中');
+    throw new Error('文件已不在活动项目目录中');
   }
   if (!owners.length) return;
   for (const scope of owners) {
@@ -154,11 +120,6 @@ async function assertStorageCleanupPath(filePath: string, trashDirectory?: strin
   }
   const { isNodeMediaCopySource } = await import('../nodeMediaCopy');
   if (isNodeMediaCopySource(filePath)) throw new Error('文件正在复制');
-}
-
-/** 旧引用集合无法证明迁移冻结或新模型下的文件可清理。此预检不替代跨进程停写。 */
-async function assertLegacyStorageHealthScope(): Promise<void> {
-  await assertLegacyProjectWritesAllowed(await openDB());
 }
 
 function pathKey(value: string): string {
@@ -267,7 +228,9 @@ async function collectNativeScopeReferences(scope: NativeStorageScope, snapshot:
   for (const root of scope.roots.values()) {
     for (const name of ['media', ...REFERENCE_ONLY_PROJECT_ASSET_DIRECTORIES]) paths.add(`${pathKey(joinPath(root, name))}/`);
     paths.add(`${pathKey(joinPath(root, '.trash'))}/`);
+    paths.add(`${pathKey(joinPath(root, '.aicanvas'))}/`);
     paths.add(pathKey(joinPath(root, '.ai-canvas-native-project.json')));
+    paths.add(pathKey(joinPath(root, 'project.aicproj')));
   }
   return paths;
 }
@@ -487,6 +450,8 @@ async function scanDirRecursive(
     checkAbort(signal);
     if (skipHidden && entry.name.startsWith('.')) continue;
     if (skipProjectDirectories && isSystemMetadata(entry.name)) continue;
+    const lowerName = entry.name.toLowerCase();
+    if (lowerName === 'project.aicproj' || (entry.isDirectory && lowerName === '.aicanvas')) continue;
     if (entry.isDirectory && (excludedRootDirectories.includes(entry.name)
       || skipProjectDirectories && (entry.name === '.trash' || entry.name === 'AppData'))) continue;
     const entryPath = joinPath(dirPath, entry.name);
@@ -612,7 +577,6 @@ async function readStorageReferences(
   let nativeSnapshot: NativeStorageSnapshot | undefined;
   const projectRoots = (id: string): string[] => [...new Set([roots.get(id), ...(additionalRoots.get(id) ?? [])].filter((root): root is string => !!root))];
   try {
-    await assertLegacyStorageHealthScope();
     checkAbort(signal);
     const { listProjectCatalog } = await import('../projectModelRouter');
     const catalog = await listProjectCatalog(); checkAbort(signal);
@@ -627,54 +591,7 @@ async function readStorageReferences(
         if (!matchesNativeProjectCatalogBinding(binding, nativeViews.get(project.id))) throw new Error('项目目录身份已变化');
       }
     }
-    const allProjects = new Map(projects.filter((project) => !(project as Partial<NativeProjectViewItem>).nativeView).map((project) => [project.id, project]));
-    for (const entry of catalog) if (entry.dataModel === 'legacy') allProjects.set(entry.project.id, entry.project);
-    checkAbort(signal);
-    projects = [...allProjects.values()];
-    const recoveryOwners = new Set<string>();
-    for (const project of projects) {
-      checkAbort(signal);
-      const record = await getProjectById(project.id);
-      checkAbort(signal);
-      if (!record || !Array.isArray(record.nodes)) throw new Error('项目引用读取不完整');
-      const root = await getProjectDataDir(project.id);
-      checkAbort(signal);
-      roots.set(project.id, root);
-      collectReferences(record, references, root ?? undefined);
-      if (root && !record.parentId) for (const path of await collectLegacyCharacterVisualPaths(project.id, root)) {
-        references.add(pathKey(path));
-      }
-      if (!record.parentId) recoveryOwners.add(project.id);
-      let cursor: HistoryPageCursor | null = null;
-      do {
-        checkAbort(signal);
-        const page = await getHistoryEntriesPage(project.id, 200, cursor);
-        checkAbort(signal);
-        collectReferences(page.records, references, root ?? undefined);
-        if (!page.hasMore) break;
-        if (!page.nextCursor) throw new Error('历史引用读取不完整');
-        cursor = page.nextCursor;
-      } while (cursor);
-      for (const conversation of await getProjectConversations(project.id, { includeDeleted: true })) {
-        checkAbort(signal);
-        let offset = 0;
-        while (true) {
-          checkAbort(signal);
-          const page = await getConversationMessages(conversation.id, offset, 200);
-          checkAbort(signal);
-          collectReferences(page.messages, references, root ?? undefined);
-          offset += page.messages.length;
-          if (offset >= page.total) break;
-          if (!page.messages.length) throw new Error('消息引用读取不完整');
-        }
-      }
-    }
-    if (recoveryOwners.size) await visitProjectImportRecoveries((recovery) => {
-      if (!recoveryOwners.has(recovery.ownerId)) return;
-      const root = roots.get(recovery.ownerId);
-      collectReferences(recovery.records, references, root ?? undefined);
-      if (root) for (const asset of recovery.assets ?? []) references.add(pathKey(joinPath(root, safeExchangePath(asset.path))));
-    }, signal);
+    projects = [];
     for (const scope of nativeScopes) {
       const { project } = scope.capture.aggregate, primary = scope.roots.get(project.storageRootRef)!;
       projects.push({ id: project.id, name: project.name, createdAt: project.createdAt, updatedAt: project.updatedAt });
@@ -705,17 +622,7 @@ async function readStorageReferences(
 async function assertStorageReferencesCurrent(
   snapshot: Awaited<ReturnType<typeof readStorageReferences>>, signal: AbortSignal | undefined, onIssue: StorageIssueHandler,
 ): Promise<void> {
-  const { projects, roots, nativeScopes, nativeSnapshot } = snapshot;
-  for (const project of projects) {
-    checkAbort(signal);
-    if (nativeScopes.some((scope) => scope.entry.project.id === project.id)) continue;
-    try {
-      if (roots.get(project.id) !== await getProjectDataDir(project.id)) onIssue('project', project.name, project.name, 'changed');
-    } catch (error) {
-      checkAbort(signal);
-      onIssue('project', project.name, project.name, issueReason(error));
-    }
-  }
+  const { nativeScopes, nativeSnapshot } = snapshot;
   let latestNativeSnapshot: NativeStorageSnapshot | undefined;
   if (nativeScopes.length) {
     try { latestNativeSnapshot = await readNativeStorageSnapshot({ signal }); }
@@ -737,8 +644,6 @@ async function assertStorageReferencesCurrent(
       onIssue('project', scope.entry.project.name, '', issueReason(error));
     }
   }
-  try { await assertLegacyStorageHealthScope(); }
-  catch { throw new StorageHealthScanError('changed'); }
 }
 
 /**
@@ -887,8 +792,6 @@ export async function scanStorageHealth(
       report.trashSize += trashSize;
     }
   }
-  try { await assertLegacyStorageHealthScope(); }
-  catch { throw new StorageHealthScanError('changed'); }
   checkAbort(signal);
   report.orphans = files.filter((file) => !isReferenced(file.path, references));
   if (includeDuplicates) report.duplicates = await scanDuplicateFiles(files, references,
@@ -1039,7 +942,6 @@ export async function verifyStorageCleanupFile(
 export async function prepareTrashCleanup(entries: readonly TrashInfo[], signal?: AbortSignal): Promise<TrashInfo[]> {
   const prepared: TrashInfo[] = [];
   checkAbort(signal);
-  await assertLegacyStorageHealthScope();
   for (const entry of entries) {
     await assertStorageCleanupPath(entry.trashDir, entry.trashDir);
     const files: TrashInfo['files'] = [];
@@ -1057,7 +959,6 @@ export async function prepareTrashCleanup(entries: readonly TrashInfo[], signal?
     prepared.push({ ...entry, files });
   }
   for (const entry of entries) await assertStorageCleanupPath(entry.trashDir, entry.trashDir);
-  await assertLegacyStorageHealthScope();
   checkAbort(signal);
   return prepared;
 }

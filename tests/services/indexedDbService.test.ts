@@ -1,9 +1,8 @@
 /**
- * indexedDbService — 回归测试：project snapshot updates。
+ * indexedDbService — 回归测试：schema 升级、连接恢复与项目辅助域清理。
  */
 import { forceCloseDatabase, IDBFactory } from 'fake-indexeddb';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createEmptyStoryGraph } from '../../src/services/storyGraphService';
 
 const DB_NAME = 'ai-canvas-db';
 const EXPECTED_STORES = [
@@ -90,72 +89,6 @@ function readRecord(db: IDBDatabase, store: string, key: string): Promise<unknow
   });
 }
 
-describe('故事图原子保存', () => {
-  it.each(['project-model-source-freeze', 'activeDataModel', 'project-model-business-fixture'])(
-    '%s 阻止旧故事图与迟到封面写入冻结源', async (marker) => {
-      const service = await import('../../src/services/indexedDbService');
-      const graph = createEmptyStoryGraph('frozen-graph');
-      const record = { ...RECOVERY_PROJECT, nodes: [], series: { script: '原剧本', storyGraph: graph } };
-      await service.saveProjectToDb(record);
-      const database = await openDatabase(DB_NAME);
-      try {
-        const before = await readRecord(database, 'projects', record.id);
-        await new Promise<void>((resolve, reject) => {
-          const transaction = database.transaction('metadata', 'readwrite');
-          transaction.objectStore('metadata').put({ id: marker });
-          transaction.oncomplete = () => resolve(); transaction.onabort = () => reject(transaction.error);
-        });
-        await expect(service.updateProjectStoryGraphCAS(record.id, { graphId: graph.id }, 0, 0)).rejects.toThrow('旧项目写入已停止');
-        await expect(service.updateProjectSnapshot(record.id, 'data:image/webp;base64,LATE')).rejects.toThrow('旧项目写入已停止');
-        expect(await readRecord(database, 'projects', record.id)).toEqual(before);
-      } finally { database.close(); }
-    },
-  );
-
-  it('并发 CAS 只有一个成功，迟到的普通保存不能覆盖正式图或项目摘要', async () => {
-    const db = await import('../../src/services/indexedDbService');
-    const graph = { ...createEmptyStoryGraph('graph'), revision: 6 };
-    const record = { id: 'series-graph', name: '整部剧', createdAt: 1, updatedAt: 2, nodes: [], edges: [],
-      series: { script: '原剧本', storyGraph: graph } };
-    await db.saveProjectToDb(record);
-    const node = { id: 'event', kind: 'event' as const, label: '关键事件', description: '', aliases: [],
-      episodeIds: [], evidence: [], origin: 'manual' as const, certainty: 'explicit' as const };
-    const writes = await Promise.allSettled([
-      db.updateProjectStoryGraphCAS(record.id, { graphId: graph.id, upsertNodes: [node] }, 6, 0),
-      db.updateProjectStoryGraphCAS(record.id, { graphId: graph.id, upsertNodes: [{ ...node, label: '另一编辑' }] }, 6, 0),
-    ]);
-    expect(writes.filter((write) => write.status === 'fulfilled')).toHaveLength(1);
-    expect(writes.filter((write) => write.status === 'rejected')).toHaveLength(1);
-    const committed = (await db.getProjectById(record.id))!.series!.storyGraph!;
-    expect(committed.revision).toBe(7);
-    await db.saveProjectToDb({ ...record, series: { ...record.series, script: '较新的正文' } });
-    expect((await db.getProjectById(record.id))!.series).toEqual({ script: '较新的正文', storyGraph: committed });
-    expect((await db.getAllProjects()).find((item) => item.id === record.id)?.series?.storyGraph).toEqual(committed);
-  });
-
-  it('归档代际变化或宿主守卫拒绝时不产生图写入', async () => {
-    const db = await import('../../src/services/indexedDbService');
-    const record = { id: 'series-epoch', name: '整部剧', exchangeEpoch: 3, createdAt: 1, updatedAt: 2, nodes: [], edges: [] };
-    await db.saveProjectToDb({ ...record, exchangeEpoch: 0 });
-    // 非零代际由导入事务产生，普通保存不能创建带有导入代际的新记录。
-    const database = await openDatabase(DB_NAME);
-    const { toProjectSummaryRecord } = await import('../../src/services/indexedDb/projectSummary');
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const transaction = database.transaction(['projects', 'projectSummaries'], 'readwrite');
-        transaction.objectStore('projects').put(record);
-        transaction.objectStore('projectSummaries').put(toProjectSummaryRecord(record));
-        transaction.oncomplete = () => resolve();
-        transaction.onabort = transaction.onerror = () => reject(transaction.error);
-      });
-    } finally { database.close(); }
-    await expect(db.updateProjectStoryGraphCAS(record.id, { graphId: 'graph' }, 0, 2)).rejects.toThrow('已变化');
-    await expect(db.updateProjectStoryGraphCAS(record.id, { graphId: 'graph' }, 0, 3,
-      () => { throw new Error('编辑会话已关闭'); })).rejects.toThrow('会话已关闭');
-    expect((await db.getProjectById(record.id))?.series?.storyGraph).toBeUndefined();
-  });
-});
-
 beforeEach(() => {
   Object.defineProperty(globalThis, 'indexedDB', {
     configurable: true,
@@ -164,28 +97,7 @@ beforeEach(() => {
   vi.resetModules();
 });
 
-describe('project snapshot updates', () => {
-  it('keeps episode creation references and role overrides in the persisted lightweight list', async () => {
-    const service = await import('../../src/services/indexedDbService');
-    const { createDefaultTeamProfile } = await import('../../src/services/chat/teams/teamProfileService');
-    const { toProjectSummaryRecord } = await import('../../src/services/indexedDb/projectSummary');
-    const creationProfile = { id: 'script-team', version: '1.0.0', sha256: 'a'.repeat(64) };
-    const teamProfileOverride = createDefaultTeamProfile('text');
-    const episode = { ...RECOVERY_PROJECT, parentId: 'series', creationProfile, teamProfileOverride };
-    await service.saveProjectToDb(episode);
-    const listed = (await service.getAllProjects())[0];
-    expect(listed.creationProfile).toEqual(creationProfile);
-    expect(listed.teamProfileOverride).toEqual(teamProfileOverride);
-    expect(listed).not.toHaveProperty('nodes');
-    expect((await service.getProjectById(episode.id))?.creationProfile).toEqual(creationProfile);
-    await service.saveProjectToDb({ ...episode, creationProfile: undefined, teamProfileOverride: undefined });
-    expect((await service.getAllProjects())[0]).not.toHaveProperty('creationProfile');
-    expect(toProjectSummaryRecord(RECOVERY_PROJECT)).not.toHaveProperty('teamProfileOverride');
-    const invalid = toProjectSummaryRecord({ ...episode, creationProfile: { ...creationProfile, apiKey: 'fixture-private' } });
-    expect(invalid?.creationProfile?.id).toBe('invalid-creation-profile');
-    expect(JSON.stringify(invalid)).not.toContain('fixture-private');
-  });
-
+describe('conversation creation profile CAS', () => {
   it('keeps creation selection CAS changes when an older conversation snapshot later saves', async () => {
     const service = await import('../../src/services/indexedDbService');
     const original = { id: 'conv-profile', projectId: 'project', title: '旧标题', titleSource: 'user' as const,
@@ -198,100 +110,6 @@ describe('project snapshot updates', () => {
     expect(saved.creationProfile).toEqual(selection); expect(saved.creationProfileRevision).toBe(1);
     expect(saved.executionSelection).toEqual({ kind: 'team', templateId: 'outline' }); expect(saved.messageCount).toBe(3);
     await expect(service.setConversationCreationProfileCAS(original.id, undefined, undefined)).rejects.toThrow('CONFLICT');
-  });
-  it('clears only the preview for an empty canvas while keeping persisted data', async () => {
-    const service = await import('../../src/services/indexedDbService');
-    const { openDB } = await import('../../src/services/indexedDb/schema');
-    await service.saveProjectToDb({ ...RECOVERY_PROJECT, snapshot: 'data:image/webp;base64,OLD' });
-
-    await expect(service.updateProjectSnapshot(RECOVERY_PROJECT.id, undefined)).resolves.toBe(true);
-
-    const db = await openDB();
-    expect(await readRecord(db, 'projects', RECOVERY_PROJECT.id)).toEqual({ ...RECOVERY_PROJECT, snapshot: undefined });
-    expect(await readRecord(db, 'projectSummaries', RECOVERY_PROJECT.id)).toMatchObject({
-      id: RECOVERY_PROJECT.id, updatedAt: RECOVERY_PROJECT.updatedAt,
-    });
-    expect(await readRecord(db, 'projectSummaries', RECOVERY_PROJECT.id)).not.toHaveProperty('snapshot');
-  });
-
-  it('patches a late snapshot onto the latest canvas and metadata without reverting other fields', async () => {
-    const service = await import('../../src/services/indexedDbService');
-    const { openDB } = await import('../../src/services/indexedDb/schema');
-    await service.saveProjectToDb({ ...RECOVERY_PROJECT, snapshot: 'data:image/webp;base64,OLD' });
-    const latest = {
-      ...RECOVERY_PROJECT,
-      name: '编辑后的项目', updatedAt: 42,
-      nodes: [{ id: 'new-node', data: { output: '保存后的最新正文' } }],
-      edges: [{ id: 'new-edge', source: 'saved-node', target: 'new-node' }],
-      groups: [{ id: 'new-group', nodeIds: ['new-node'] }],
-      dramaAssets: { characters: [], scenes: [], props: [{ id: 'new-prop', name: '新道具' }] },
-      episodeScript: '最新分集剧本',
-      snapshot: 'data:image/webp;base64,CURRENT',
-    };
-    await service.saveProjectToDb(latest);
-    const snapshot = 'data:image/webp;base64,LATE';
-
-    await expect(service.updateProjectSnapshot(latest.id, snapshot)).resolves.toBe(true);
-
-    const db = await openDB();
-    expect(await readRecord(db, 'projects', latest.id)).toEqual({ ...latest, snapshot });
-    expect(await readRecord(db, 'projectSummaries', latest.id)).toMatchObject({
-      id: latest.id, name: latest.name, createdAt: latest.createdAt, updatedAt: latest.updatedAt,
-      episodeScript: latest.episodeScript, snapshot,
-    });
-    const summary = await readRecord(db, 'projectSummaries', latest.id);
-    expect(summary).not.toHaveProperty('nodes');
-    expect(summary).not.toHaveProperty('dramaAssets');
-  });
-
-  it('does not recreate a deleted project or its summary when a snapshot arrives', async () => {
-    const service = await import('../../src/services/indexedDbService');
-    const { openDB } = await import('../../src/services/indexedDb/schema');
-    await service.saveProjectToDb(RECOVERY_PROJECT);
-    await service.deleteProjectFromDb(RECOVERY_PROJECT.id);
-
-    await expect(service.updateProjectSnapshot(RECOVERY_PROJECT.id, 'data:image/webp;base64,LATE'))
-      .resolves.toBe(false);
-
-    const db = await openDB();
-    expect(await readRecord(db, 'projects', RECOVERY_PROJECT.id)).toBeUndefined();
-    expect(await readRecord(db, 'projectSummaries', RECOVERY_PROJECT.id)).toBeUndefined();
-  });
-
-  it('rejects and rolls back both stores when the summary write fails', async () => {
-    const service = await import('../../src/services/indexedDbService');
-    const { openDB } = await import('../../src/services/indexedDb/schema');
-    await service.saveProjectToDb(RECOVERY_PROJECT);
-    const db = await openDB();
-    const summaryBefore = await readRecord(db, 'projectSummaries', RECOVERY_PROJECT.id);
-    const objectStore = db.transaction('projectSummaries', 'readonly').objectStore('projectSummaries');
-    const prototype = Object.getPrototypeOf(objectStore) as IDBObjectStore;
-    const originalPut = prototype.put;
-    const failure = new DOMException('fixture quota exhausted', 'QuotaExceededError');
-    const put = vi.spyOn(prototype, 'put').mockImplementation(function (this: IDBObjectStore, value: unknown, key?: IDBValidKey) {
-      if (this.name === 'projectSummaries') throw failure;
-      return originalPut.call(this, value, key);
-    });
-    try {
-      await expect(service.updateProjectSnapshot(RECOVERY_PROJECT.id, 'data:image/webp;base64,LATE'))
-        .rejects.toBe(failure);
-    } finally {
-      put.mockRestore();
-    }
-
-    expect(await readRecord(db, 'projects', RECOVERY_PROJECT.id)).toEqual(RECOVERY_PROJECT);
-    expect(await readRecord(db, 'projectSummaries', RECOVERY_PROJECT.id)).toEqual(summaryBefore);
-  });
-
-  it('rejects oversized and non-image snapshot values before opening the database', async () => {
-    const service = await import('../../src/services/indexedDbService');
-    const { PROJECT_SNAPSHOT_MAX_DATA_URL_LENGTH } = await import('../../src/services/projectSnapshotValidation');
-    const open = vi.spyOn(indexedDB, 'open');
-    for (const snapshot of ['https://example.com/snapshot.webp', 'data:text/plain;base64,AAAA',
-      `data:image/webp;base64,${'A'.repeat(PROJECT_SNAPSHOT_MAX_DATA_URL_LENGTH)}`]) {
-      await expect(service.updateProjectSnapshot(RECOVERY_PROJECT.id, snapshot)).rejects.toThrow('参数无效');
-    }
-    expect(open).not.toHaveBeenCalled();
   });
 });
 
@@ -312,6 +130,7 @@ describe('indexedDbService schema', () => {
     expect((await service.getAllGlobalCharacters()).map((item) => item.libraryOrder)).toEqual([1, 0]);
     await expect(service.putGlobalCharacterOrder(['a', 'a'])).rejects.toThrow('重复');
   });
+
   it('uses strict durability only for configuration and toolbar writes', async () => {
     const service = await import('../../src/services/indexedDbService');
     const { openDB } = await import('../../src/services/indexedDb/schema');
@@ -321,8 +140,8 @@ describe('indexedDbService schema', () => {
     await service.saveToolbarLayoutToDb('text', { version: 1, zones: [] }, { baseline: null });
     expect(transaction).toHaveBeenCalledWith('config', 'readwrite', { durability: 'strict' });
     expect(transaction).toHaveBeenCalledWith('toolbarLayouts', 'readwrite', { durability: 'strict' });
-    await service.saveProjectToDb(RECOVERY_PROJECT);
-    expect(transaction.mock.calls.at(-1)).toEqual([['projects', 'projectSummaries', 'metadata'], 'readwrite']);
+    await service.setLastActiveProjectId('p2-active');
+    expect(transaction.mock.calls.at(-1)).toEqual(['metadata', 'readwrite']);
   });
 
   it('falls back only when transaction options are unsupported and does not retry permission or quota failures', async () => {
@@ -353,7 +172,7 @@ describe('indexedDbService schema', () => {
   });
 
   it.each(['upgrade abort', 'synchronous open failure'])(
-    'retries after %s without losing saved projects or config',
+    'retries after %s without losing saved data or config',
     async (failure) => {
       (await seedLegacyDatabase()).close();
       const { openDB } = await import('../../src/services/indexedDb/schema');
@@ -376,7 +195,7 @@ describe('indexedDbService schema', () => {
       const service = await import('../../src/services/indexedDbService');
 
       expect(open).toHaveBeenCalledTimes(2);
-      expect(await service.getProjectById(RECOVERY_PROJECT.id)).toEqual(RECOVERY_PROJECT);
+      expect(await readRecord(recovered, 'projects', RECOVERY_PROJECT.id)).toEqual(RECOVERY_PROJECT);
       expect(await service.loadConfigFromDb()).toEqual(RECOVERY_CONFIG);
       recovered.close();
     },
@@ -486,7 +305,7 @@ describe('indexedDbService schema', () => {
     newer.close();
   });
 
-  it('repairs an early v24 sync schema without losing projects, config, mappings or pending operations', async () => {
+  it('repairs an early v24 sync schema without losing config, mappings or pending operations', async () => {
     const scope = {
       ownerId: RECOVERY_PROJECT.id, connectionId: 'saved-connection', connectionRevision: 'connection-v1',
       libraryId: 'shared-library', sharedProjectId: 'shared-project',
@@ -569,14 +388,7 @@ describe('indexedDbService schema', () => {
   it('creates the complete current schema for a fresh database', async () => {
     const service = await import('../../src/services/indexedDbService');
     const { DB_VERSION } = await import('../../src/services/indexedDb/schema');
-    await service.saveProjectToDb({
-      id: 'project-fresh',
-      name: 'Fresh project',
-      createdAt: 1,
-      updatedAt: 1,
-      nodes: [],
-      edges: [],
-    });
+    await service.saveConfigToDb({ theme: 'dark' });
 
     const db = await openDatabase(DB_NAME);
     expect(db.version).toBe(DB_VERSION);
@@ -600,16 +412,10 @@ describe('indexedDbService schema', () => {
       'projectId_timestamp_id',
       'timestamp_id',
     ]);
-    expect(await service.getAllProjects()).toEqual([{
-      id: 'project-fresh',
-      name: 'Fresh project',
-      createdAt: 1,
-      updatedAt: 1,
-    }]);
     db.close();
   });
 
-  it('upgrades an old database without losing existing project data', async () => {
+  it('upgrades an old database without dropping existing physical stores', async () => {
     const oldDb = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open(DB_NAME, 8);
       request.onupgradeneeded = () => {
@@ -626,17 +432,6 @@ describe('indexedDbService schema', () => {
         name: 'Legacy project',
         createdAt: 1,
         updatedAt: 2,
-        settings: {
-          visualStyle: {
-            styleName: '旧风格',
-            styleReference: {
-              assetId: 'style-asset',
-              relativePath: 'styles/reference.png',
-              filePath: 'G:/legacy/reference.png',
-              imageUrl: 'data:image/png;base64,AAAA',
-            },
-          },
-        },
         nodes: [{ id: 'legacy-node' }],
         edges: [],
       });
@@ -645,40 +440,14 @@ describe('indexedDbService schema', () => {
     });
     oldDb.close();
 
-    const service = await import('../../src/services/indexedDbService');
-    const projects = await service.getAllProjects();
-
-    expect(projects).toEqual([{
-      id: 'legacy-project',
-      name: 'Legacy project',
-      createdAt: 1,
-      updatedAt: 2,
-      settings: {
-        visualStyle: {
-          styleName: '旧风格',
-          styleReference: {
-            assetId: 'style-asset',
-            relativePath: 'styles/reference.png',
-          },
-        },
-      },
-    }]);
-    expect(await service.getProjectById('legacy-project')).toEqual(expect.objectContaining({
-      id: 'legacy-project',
-      nodes: [{ id: 'legacy-node' }],
-      settings: expect.objectContaining({
-        visualStyle: expect.objectContaining({
-          styleReference: expect.objectContaining({
-            filePath: 'G:/legacy/reference.png',
-            imageUrl: 'data:image/png;base64,AAAA',
-          }),
-        }),
-      }),
-    }));
-    const upgradedDb = await openDatabase(DB_NAME);
-    const { DB_VERSION } = await import('../../src/services/indexedDb/schema');
+    const { openDB, DB_VERSION } = await import('../../src/services/indexedDb/schema');
+    const upgradedDb = await openDB();
     expect(upgradedDb.version).toBe(DB_VERSION);
     expect([...upgradedDb.objectStoreNames]).toEqual(EXPECTED_STORES);
+    expect(await readRecord(upgradedDb, 'projects', 'legacy-project')).toEqual(expect.objectContaining({
+      id: 'legacy-project',
+      nodes: [{ id: 'legacy-node' }],
+    }));
     upgradedDb.close();
   });
 
@@ -707,16 +476,8 @@ describe('indexedDbService schema', () => {
     expect(await service.getAllGlobalCharacters()).toEqual([]);
   });
 
-  it('removes cached visual descriptions with project domain data', async () => {
+  it('removes cached visual descriptions with project auxiliary domain data', async () => {
     const service = await import('../../src/services/indexedDbService');
-    await service.saveProjectToDb({
-      id: 'project-visual',
-      name: 'Visual project',
-      createdAt: 1,
-      updatedAt: 1,
-      nodes: [],
-      edges: [],
-    });
     await service.putProjectVisualDescription({
       id: 'project-visual:fingerprint',
       projectId: 'project-visual',
@@ -729,17 +490,15 @@ describe('indexedDbService schema', () => {
       lastUsedAt: 1,
     });
 
-    await service.deleteProjectFromDb('project-visual');
+    await service.deleteProjectAuxiliaryDomainData('project-visual');
 
     expect(await service.getProjectVisualDescription('project-visual', 'fingerprint'))
       .toBeUndefined();
-    expect(await service.getAllProjects()).toEqual([]);
   });
 
   it('deletes only the selected project replica jobs while preserving other project metadata', async () => {
     const service = await import('../../src/services/indexedDbService');
     const { openDB } = await import('../../src/services/indexedDb/schema');
-    await service.saveProjectToDb({ id: 'replica-project', name: '复刻项目', createdAt: 1, updatedAt: 1, nodes: [], edges: [] });
     const db = await openDB();
     const records = [
       { id: 'video-replica-jobs:replica-project', jobs: [{ jobId: 'video-replica-current' }] },
@@ -753,7 +512,7 @@ describe('indexedDbService schema', () => {
       transaction.oncomplete = () => resolve();
       transaction.onabort = () => reject(transaction.error);
     });
-    await service.deleteProjectFromDb('replica-project');
+    await service.deleteProjectAuxiliaryDomainData('replica-project');
     expect(await readRecord(db, 'metadata', records[0].id)).toBeUndefined();
     expect(await readRecord(db, 'metadata', records[2].id)).toBeUndefined();
     expect(await readRecord(db, 'metadata', records[1].id)).toEqual(records[1]);

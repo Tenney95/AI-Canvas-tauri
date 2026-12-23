@@ -39,6 +39,7 @@ beforeEach(() => {
   vi.stubGlobal('crypto', webcrypto);
   io.index.mockResolvedValue({ assetId: 'global-1', source: 'global', status: 'online', path: 'C:/global/scene.png' });
   io.invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+    if (command === 'project_store_list') return [];
     if (command === 'resolve_native_project_media_root') return 'C:/project';
     if (command === 'publish_project_import_assets') { io.published = (args.assets as Array<{ destinationPath: string; bytes: number; sha256: string }>).map((asset) => ({ path: asset.destinationPath, bytes: asset.bytes, sha256: asset.sha256 })); return undefined; }
     if (command === 'inspect_project_archive_assets') return args.selectedPaths
@@ -69,6 +70,7 @@ it('项目、分集或画布有脏稿时拒绝登记和发布', async () => {
     projectId: root.project.id, expectedProjectEpoch: root.project.epoch, name: '第一集',
   });
   const owners = { project: project.id, episode: episode.id, canvas: canvas.id };
+  io.invoke.mockClear();
   for (const [scope, ownerId] of Object.entries(owners)) {
     let dirty = true;
     const release = registerEpisodeEditorSession(ownerId, () => ({ dirty, saving: false }));

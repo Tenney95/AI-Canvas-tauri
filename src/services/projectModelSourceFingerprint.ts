@@ -1,5 +1,5 @@
 /** 迁移源身份不含备份操作号/制作时间；同一原值可在重启后重新核对。 */
-import type { ProjectModelBackupManifest } from './projectModelBackup';
+import type { ProjectModelBackupManifest } from './projectModelComparisonMaterial';
 import { sha256BytesHex } from './mediaDataUrl';
 
 export function fingerprintProjectModelSource(manifest: ProjectModelBackupManifest): Promise<string> {

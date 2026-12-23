@@ -387,7 +387,6 @@ const assetManagement: Record<string, string> = {
   "素材已被清理，请重新预览": "This media record has been cleared. Preview again.",
   "该项目正在应用共享资产，请稍后重试": "Shared assets are being applied to this project. Try again later.",
   "项目或资产内容已变化，请重新预览": "The project or asset content has changed. Preview again.",
-  "所属项目已不存在，已停止共享资产应用": "The owning project no longer exists. Shared asset application stopped.",
   "所属项目已变化，请重新预览": "The owning project has changed. Preview again.",
   "S3 连接已保存；请在当前项目中绑定并立即同步。": "S3 connection saved. Bind it in the current project and click Sync now.",
   "此页管理 S3 连接；资产传输从项目中的立即同步发起。": "Manage S3 connections here. Start asset transfers with Sync now in the project.",

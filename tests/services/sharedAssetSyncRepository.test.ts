@@ -9,7 +9,6 @@ import type { AssetIndexRecord, AssetMetaRecord } from '../../src/services/index
 import type { SharedAssetSyncCommitInput } from '../../src/services/indexedDb/sharedAssetSyncRepository';
 
 const scope = { ownerId: 'owner', connectionId: 'connection', connectionRevision: 'c1', libraryId: 'library', sharedProjectId: 'shared' };
-const emptyLibrary = { version: 2 as const, characters: [], scenes: [], props: [] };
 const oldIndex: AssetIndexRecord = { assetId: 'old-file', path: 'C:/project/old.png', relativePath: 'old.png', rootPath: 'C:/project',
   projectId: 'owner', source: 'project', fingerprint: '8:1', size: 8, mtimeMs: 1, status: 'online', updatedAt: 1 };
 const newIndex: AssetIndexRecord = { ...oldIndex, assetId: 'new-file', path: 'C:/project/new.png', relativePath: 'new.png', fingerprint: '9:2', size: 9, mtimeMs: 2 };
@@ -52,15 +51,19 @@ async function read(store: string, key: string): Promise<unknown> {
 }
 async function seed() {
   await putRows([
-    ['projects', { id: 'owner', name: '项目', createdAt: 1, updatedAt: 1, nodes: [], edges: [], dramaAssets: emptyLibrary }],
-    ['projectSummaries', { id: 'owner', name: '项目', createdAt: 1, updatedAt: 1 }],
     ['assetIndex', oldIndex], ['sharedAssetMappings', mapping()], ['sharedAssetOutbox', operation()],
   ]);
 }
 function commit(): SharedAssetSyncCommitInput {
-  return { ownerId: 'owner', operationId: 'operation', operation: operation(), mappings: [nextMapping()],
-    indexes: [newIndex], expectedIndexes: [oldIndex], expectedProjectLibrary: emptyLibrary,
-    project: { id: 'owner', name: '项目', createdAt: 1, updatedAt: 2, nodes: [], edges: [], dramaAssets: { ...emptyLibrary, lastViewedAt: 2 } } };
+  return {
+    ownerId: 'owner',
+    operationId: 'operation',
+    operation: operation(),
+    mappings: [nextMapping()],
+    indexes: [newIndex],
+    expectedIndexes: [oldIndex],
+    nativeAuthority: { projectId: 'owner', memberIds: ['owner'], receiptDigest: 'a'.repeat(64) },
+  };
 }
 
 describe('共享资产下载原子提交', () => {
@@ -187,8 +190,6 @@ describe('共享资产下载原子提交', () => {
     expect(await read('assetIndex', 'new-file')).toEqual(newIndex);
     expect(await read('assetMetaV2', 'new-file')).toMatchObject({ tags: ['人物'] });
     expect(await read('metadata', 'asset-image:new-file:digest')).toMatchObject({ prompt: '明确保存的提示词' });
-    expect(await read('projects', 'owner')).toMatchObject({ dramaAssets: { lastViewedAt: 2 } });
-    expect(await read('projectSummaries', 'owner')).toMatchObject({ updatedAt: 2 });
     expect((await loadSharedAssetSyncState('owner')).outbox[0].phase).toBe('applied');
   });
 
@@ -200,7 +201,6 @@ describe('共享资产下载原子提交', () => {
     await expect(applySharedAssetSyncCommit({ ...commit(), tags: [{ assetId: 'new-file', expected: null,
       next: { assetId: 'new-file', tags: ['云端标签'], updatedAt: 2 } }] })).rejects.toThrow('已变化');
     expect(await read('assetIndex', 'new-file')).toBeUndefined();
-    expect(await read('projects', 'owner')).toMatchObject({ updatedAt: 1 });
     expect(await read('sharedAssetMappings', 'mapping')).toEqual(mapping());
     expect(await read('assetMetaV2', 'new-file')).toEqual(tags);
   });

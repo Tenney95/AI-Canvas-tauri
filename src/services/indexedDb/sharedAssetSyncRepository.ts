@@ -3,15 +3,14 @@ import type {
   SharedAssetConflict, SharedAssetMapping, SharedAssetOutboxEntry, SharedAssetSyncLocalState,
 } from '../../types/assetSync';
 import type { AssetImageRecord } from '../../types/assetImage';
-import type { AssetIndexRecord, AssetMetaRecord, ProjectRecord } from '../indexedDbService';
+import type { AssetIndexRecord, AssetMetaRecord } from '../indexedDbService';
 import { imageHistoryReferenceKey, withActiveAsset } from '../indexedDbService';
 import { configValuesEqual } from '../configPatch';
 import { indexedNamedImagePlacement, readIndexedNamedImagePlacements, withRelocatedMedia } from './mediaRelocations';
-import { toProjectSummaryRecord } from './projectSummary';
 import { nativeSharedAssetReceiptKey } from './nativeSharedAssetSyncRepository';
 import {
-  openDB, STORE_ASSET_INDEX, STORE_ASSET_META_V2, STORE_METADATA, STORE_PROJECTS,
-  STORE_PROJECT_SUMMARIES, STORE_SHARED_ASSET_MAPPINGS, STORE_SHARED_ASSET_OUTBOX, STORE_SHARED_ASSET_CONFLICTS,
+  openDB, STORE_ASSET_INDEX, STORE_ASSET_META_V2, STORE_METADATA,
+  STORE_SHARED_ASSET_MAPPINGS, STORE_SHARED_ASSET_OUTBOX, STORE_SHARED_ASSET_CONFLICTS,
 } from './schema';
 
 export interface SharedAssetSyncCommitInput {
@@ -28,10 +27,7 @@ export interface SharedAssetSyncCommitInput {
   /** 同时保护原先没有记录的情况，以及同一文件多个历史内容记录的完整集合。 */
   expectedImageRecords?: readonly { assetId: string; records: readonly AssetImageRecord[] }[];
   images?: readonly { expected: AssetImageRecord | null; next: AssetImageRecord }[];
-  /** 仅由项目保存屏障补入；普通文件应用可省略。 */
-  project?: ProjectRecord;
-  expectedProjectLibrary?: unknown;
-  /** 新库已持久写锁与冻结材料；旧库事务只登记对应收据，不伪造旧项目记录。 */
+  /** 新库已持久写锁与冻结材料；旧库事务只登记对应收据。 */
   nativeAuthority?: { projectId: string; memberIds: readonly string[]; receiptDigest: string };
   signal?: AbortSignal;
   assertCurrent?: () => void;
@@ -191,14 +187,13 @@ export async function applySharedAssetSyncCommit(rawInput: SharedAssetSyncCommit
   assertId(input.ownerId); assertId(input.operationId);
   if (input.operation.ownerId !== input.ownerId || input.operation.operationId !== input.operationId
     || input.mappings.some((mapping) => mapping.ownerId !== input.ownerId)
-    || input.project && input.project.id !== input.ownerId
-    || input.nativeAuthority && (input.project !== undefined || input.nativeAuthority.projectId !== input.ownerId
-      || !/^[a-f0-9]{64}$/.test(input.nativeAuthority.receiptDigest)
-      || !input.nativeAuthority.memberIds.includes(input.ownerId)
-      || new Set(input.nativeAuthority.memberIds).size !== input.nativeAuthority.memberIds.length)) throw failConflict();
+    || !input.nativeAuthority || input.nativeAuthority.projectId !== input.ownerId
+    || !/^[a-f0-9]{64}$/.test(input.nativeAuthority.receiptDigest)
+    || !input.nativeAuthority.memberIds.includes(input.ownerId)
+    || new Set(input.nativeAuthority.memberIds).size !== input.nativeAuthority.memberIds.length) throw failConflict();
   const db = await openDB();
   assertRuntime(input);
-  return transaction<SharedAssetSyncCommitResult>(db, [...SYNC_STORES, STORE_PROJECTS, STORE_PROJECT_SUMMARIES, STORE_ASSET_INDEX,
+  return transaction<SharedAssetSyncCommitResult>(db, [...SYNC_STORES, STORE_ASSET_INDEX,
     STORE_ASSET_META_V2, STORE_METADATA], 'readwrite', (tx, fail, finish) => {
     const guarded = (work: () => void) => {
       try { assertRuntime(input); work(); } catch (error) { fail(error); }
@@ -293,10 +288,6 @@ export async function applySharedAssetSyncCommit(rawInput: SharedAssetSyncCommit
       }
       if (input.nativeAuthority) {
         check(STORE_METADATA, nativeSharedAssetReceiptKey(input.operationId), (before) => { if (before !== undefined) throw failConflict(); });
-        for (const id of input.nativeAuthority.memberIds) {
-          check(STORE_PROJECTS, id, (before) => { if (before !== undefined) throw failConflict(); });
-          check(STORE_METADATA, `project-deleted:${id}`, (before) => { if (before !== undefined) throw failConflict(); });
-        }
       }
       for (const before of input.expectedIndexes ?? []) {
         active(before.assetId, () => check<AssetIndexRecord>(STORE_ASSET_INDEX, before.assetId, (live) => {
@@ -305,11 +296,7 @@ export async function applySharedAssetSyncCommit(rawInput: SharedAssetSyncCommit
       }
       for (const index of input.indexes ?? []) {
         if (index.source !== 'project' || !index.projectId || !index.relativePath || index.status !== 'online') throw failConflict();
-        if (input.nativeAuthority) {
-          if (!input.nativeAuthority.memberIds.includes(index.projectId)) throw failConflict();
-        } else check<ProjectRecord>(STORE_PROJECTS, index.projectId, (project) => {
-          if (!project || project.id !== input.ownerId && project.parentId !== input.ownerId) throw failConflict();
-        });
+        if (!input.nativeAuthority?.memberIds.includes(index.projectId)) throw failConflict();
         active(index.assetId, () => {
           const key = imageHistoryReferenceKey(index.path);
           if (!key) throw failConflict();
@@ -348,20 +335,7 @@ export async function applySharedAssetSyncCommit(rawInput: SharedAssetSyncCommit
           else deferredImageWrites.push(write);
         }));
       }
-      if (input.project) {
-        const project = input.project;
-        check<ProjectRecord>(STORE_PROJECTS, input.ownerId, (before) => {
-          if (!before || (before.exchangeEpoch ?? 0) !== (project.exchangeEpoch ?? 0)
-            || !configValuesEqual(before.dramaAssets, input.expectedProjectLibrary)) throw failConflict();
-          relocated({ ...project, snapshot: before.snapshot }, (record) => {
-            const summary = toProjectSummaryRecord(record);
-            if (!summary) throw failConflict();
-            tx.objectStore(STORE_PROJECTS).put(record);
-            tx.objectStore(STORE_PROJECT_SUMMARIES).put(summary);
-          });
-        });
-      } else if (!input.nativeAuthority) check<ProjectRecord>(STORE_PROJECTS, input.ownerId, (project) => { if (!project) throw failConflict(); });
       checked();
     });
-  }, input, input.onCommitted, Boolean(input.nativeAuthority));
+  }, input, input.onCommitted, true);
 }

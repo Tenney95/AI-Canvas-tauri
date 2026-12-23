@@ -14,16 +14,10 @@ import { buildProjectExchangeSnapshotV2, readProjectArchiveV4, readProjectArchiv
 import { assertSelectedOutputHistoryFiles } from '../../../src/services/projectTransfer/projectOutputHistoryArchive';
 import { createProjectExchangeRevisionV2 } from '../../../src/services/projectTransfer/projectExchangeV2Format';
 import { buildProjectMergePlanV2, resolveProjectMergeV2 } from '../../../src/services/projectTransfer/projectMergeV2Service';
-import { readProjectArchiveContents } from '../../../src/services/projectTransfer/projectImportService';
 import { materializeNativeArchiveAssetMetadata } from '../../../src/services/projectTransfer/nativeArchiveAssetMetadata';
 import { materializeArchiveVideoEditorProjects, NATIVE_EDITOR_CHOICE_KEY } from '../../../src/services/videoEditorArchive';
 import { validateProjectModelTransferAggregate } from '../../../src/services/indexedDb/projectModelBusinessRepository';
 
-vi.mock('../../../src/services/projectTransfer/projectImportService', () => ({ readProjectArchiveContents: vi.fn() }));
-vi.mock('../../../src/services/projectTransfer/projectMergeWorkerClient', async () => {
-  const { captureExchangeSnapshot } = await import('../../../src/services/projectTransfer/projectExchangeDomain');
-  return { captureProjectSnapshot: vi.fn(async (...args: Parameters<typeof captureExchangeSnapshot>) => captureExchangeSnapshot(...args)) };
-});
 vi.mock('../../../src/services/projectTransfer/projectArchiveSerialization', () => ({ serializeProjectArchiveEntries: async (entries: Array<{ path: string; value: unknown }>) =>
   entries.map((entry) => ({ path: entry.path, content: JSON.stringify(entry.value) })) }));
 
@@ -602,22 +596,11 @@ describe('项目归档投影', () => {
     expect(exported.snapshot.historicalTargets).toContainEqual(target);
     expect(exported.payload.episodes).toEqual([]);
   });
-  it.each([1, 2])('无来源证明的v%s包重复读取产生相同lineage、文件身份、包映射和历史origin', async (formatVersion) => {
-    const record = { id: 'legacy-project', name: '旧项目', createdAt: 1, updatedAt: 2, nodes: [{ id: 'n', type: 'source-image',
-      position: { x: 0, y: 0 }, data: { type: 'source-image', relativePath: 'same.png' } }], edges: [], groups: [] };
-    const manifest = { formatVersion, projectId: record.id, projectName: record.name, exportedAt: 1 };
-    const conversation = { id: 'legacy-chat', projectId: record.id, title: '旧对话', titleSource: 'user' as const, archived: false, pinned: false,
-      agentMode: 'plan' as const, messageCount: 0, createdAt: 1, updatedAt: 1 };
-    vi.mocked(readProjectArchiveContents).mockResolvedValue({ manifest, records: [record], chat: [{ conversations: [conversation], messages: [], memories: [] }],
-      assets: [{ path: 'same.png', bytes: 3, sha256: hash }], bundle: null, sourceState: null } as Awaited<ReturnType<typeof readProjectArchiveContents>>);
-    const texts = { 'manifest.json': JSON.stringify(manifest), 'project.json': JSON.stringify(record) }, assets = [{ path: 'same.png', bytes: 3, sha256: hash }];
-    const first = await readProjectModelArchive(texts, assets), second = await readProjectModelArchive(texts, assets);
-    expect(second).toEqual(first);
-    expect(first.snapshot.lineageId).toMatch(/^legacy_[a-f0-9]{64}$/);
-    expect(first.payload.exchange.revisions).toHaveLength(1);
-    expect(first.payload.history!.payload.conversations[0].archiveOriginId).toMatch(/^[a-f0-9]{64}$/);
-    const changed = await readProjectModelArchive({ ...texts, 'project.json': JSON.stringify({ ...record, name: '另一个旧包' }) }, assets);
-    expect(changed.snapshot.lineageId).not.toBe(first.snapshot.lineageId);
+  it.each([1, 2, 3])('拒绝 v%s 旧版项目包，明确提示不再支持 v0.11.0 之前的归档', async (formatVersion) => {
+    const manifest = { formatVersion, projectId: 'legacy-project', projectName: '旧项目', exportedAt: 1 };
+    const texts = { 'manifest.json': JSON.stringify(manifest), 'project.json': '{}' };
+    await expect(readProjectModelArchive(texts, [{ path: 'same.png', bytes: 3, sha256: hash }]))
+      .rejects.toThrow('该归档为 v0.11.0 之前的旧版项目包，当前版本不再支持导入');
   });
 
   it('新建导入剥离发件方本机 assetId、同步镜像字段、降级历史未证明 @asset 且确定性去重同画布重复分镜行 ID', async () => {

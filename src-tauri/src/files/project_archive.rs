@@ -27,8 +27,9 @@ use crate::path_policy::{authorize_path, canonicalize_simplified, ensure_trusted
 const ASSETS_PREFIX: &str = "assets";
 /// 本机新发布固定使用独立目录；历史 imports 只由归档扫描读取。
 const PROJECT_ARCHIVE_ASSETS_DIRECTORY: &str = "archive-assets";
-/// 项目回收站是本地撤销缓存，不随项目导出。
-const EXCLUDED_DIR_NAMES: [&str; 1] = [".trash"];
+/// 项目回收站与自包含工程库元数据目录不作为素材随项目归档打包。
+const EXCLUDED_DIR_NAMES: [&str; 2] = [".trash", ".aicanvas"];
+const PROJECT_MANIFEST_FILE_NAME: &str = "project.aicproj";
 const AGENT_WORKSPACE_DIRECTORY: &str = ".agent-workspace";
 const MAX_ARCHIVE_ENTRIES: usize = 200_000;
 const MAX_EXPANDED_BYTES: u64 = 20 * 1024 * 1024 * 1024;
@@ -361,9 +362,29 @@ fn is_agent_workspace_path(path: &Path) -> bool {
     path.components().any(|component| matches!(component, Component::Normal(name) if is_agent_workspace_name(name)))
 }
 
+fn is_root_project_manifest(relative: &Path) -> bool {
+    let mut parts = relative.components();
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(name)), None)
+            if name
+                .to_str()
+                .is_some_and(|text| text.eq_ignore_ascii_case(PROJECT_MANIFEST_FILE_NAME))
+    )
+}
+
 fn require_packable_asset_path(path: &Path) -> Result<(), String> {
     if is_agent_workspace_path(path) {
         return Err("Agent 工作目录中的文件不能作为项目素材归档".into());
+    }
+    if path.components().any(|component| {
+        matches!(
+            component,
+            Component::Normal(name)
+                if name.to_str().is_some_and(|text| text.eq_ignore_ascii_case(".aicanvas"))
+        )
+    }) {
+        return Err("项目工程库元数据目录中的文件不能作为素材归档".into());
     }
     Ok(())
 }
@@ -411,6 +432,7 @@ fn native_media_staging_path(relative: &Path) -> bool {
 /// 根已由宿主授权；逐组件拒绝链接，缺失项留给上层依引用位置报告。
 fn selected_asset_file(root: &Path, relative: &Path) -> Result<Option<PathBuf>, String> {
     if native_media_staging_path(relative) { return Err("项目素材属于未发布的媒体暂存文件，不能归档".into()); }
+    if is_root_project_manifest(relative) { return Err("项目工程清单文件不能作为素材归档".into()); }
     let metadata = plain_asset_metadata(root)?.ok_or("项目素材目录已缺失")?;
     if !metadata.is_dir() { return Err("项目素材根不是普通目录".into()); }
     // 与宿主授权返回值保持同一表示；Windows canonicalize 的 verbatim 前缀不改变真实归属。
@@ -524,7 +546,7 @@ impl AssetScan {
                 if excluded_asset_directory(&name.to_string_lossy(), relative.as_os_str().is_empty()) { continue; }
                 self.walk(&child, exclude_imports, exclude_shared_sync)?;
             } else if metadata.is_file() {
-                if native_media_staging_path(&child) { continue; }
+                if native_media_staging_path(&child) || is_root_project_manifest(&child) { continue; }
                 let portable = child.to_str().ok_or("项目素材文件名不是有效 UTF-8")?.replace(std::path::MAIN_SEPARATOR, "/");
                 self.add_file(&normalize_archive_path(Path::new(&portable))?, false)?;
             } else { return Err("不支持的素材类型".into()); }
@@ -943,17 +965,19 @@ fn append_assets_dir<W: Write>(
         if storage_cleanup_staging_path(relative) { continue; }
 
         if file_type.is_dir() {
-            if EXCLUDED_DIR_NAMES.contains(&name.to_string_lossy().as_ref()) {
-                continue;
-            }
-            // 只排除项目根的派生缓存，分组中的同名目录仍属于用户素材。
-            if archive_dir == Path::new(ASSETS_PREFIX) && name == ".thumbnail" {
+            if excluded_asset_directory(
+                &name.to_string_lossy(),
+                archive_dir == Path::new(ASSETS_PREFIX),
+            ) {
                 continue;
             }
             append_assets_dir(builder, &entry.path(), &archive_path, stats, selected)?;
             continue;
         }
         if !file_type.is_file() {
+            continue;
+        }
+        if is_root_project_manifest(relative) {
             continue;
         }
         if selected.is_some_and(|paths| !paths.contains(&to_archive_text(relative))) { continue; }

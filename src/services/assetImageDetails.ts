@@ -2,7 +2,7 @@
  * assetImageDetails — 读取图片资产详情、生成历史与提示词引用。
  */
 import { getLocale } from '../i18n';
-import { findImageHistoryByReferences, getAssetCleanupTime, getNodeHistoryEntries, getProjectById, imageHistoryReferenceKey, type HistoryRecord } from './indexedDbService';
+import { findImageHistoryByReferences, getAssetCleanupTime, getNodeHistoryEntries, imageHistoryReferenceKey, type HistoryRecord } from './indexedDbService';
 import { getFileCategory, type AssetFileEntry } from './fileService';
 import type { AssetImageLoadedDetails, AssetImageReferenceView } from '../types/assetImage';
 import { findSavedAssetImage, identifyAssetImage, resolveAssetImageReferences } from './fs/assetImageMetadata';
@@ -62,7 +62,14 @@ export async function loadAssetImageHistory(file: AssetFileEntry, projectId?: st
   checkAbort();
   const state = useAppStore.getState();
   // 当前项目用实时节点；未打开的项目只读持久化画布，不切换项目或写回。
-  const projectNodes = state.currentProjectId === projectId ? state.nodes : (await getProjectById(projectId))?.nodes;
+  let projectNodes: unknown = state.currentProjectId === projectId ? state.nodes : undefined;
+  if (state.currentProjectId !== projectId) {
+    const { resolveProjectModel } = await import('./projectModelRouter');
+    const resolved = await resolveProjectModel(projectId).catch(() => null);
+    if (resolved?.dataModel === 'native') {
+      projectNodes = resolved.aggregate.canvases.find((canvas) => canvas.id === projectId)?.nodes;
+    }
+  }
   const nodes: unknown[] = Array.isArray(projectNodes) ? projectNodes : [];
   checkAbort();
   const keys = new Set(references.map(imageHistoryReferenceKey).filter(Boolean));

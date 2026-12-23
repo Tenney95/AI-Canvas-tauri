@@ -7,16 +7,12 @@ import {
   getLastActiveProjectId,
   getAssetIndexById,
   getAssetIndexByPath,
-  getProjectById,
   putAssetIndex,
-  saveProjectToDb,
   setLastActiveProjectId,
 } from '../../src/services/indexedDbService';
 import {
-  loadProjectData,
   normalizeProjectMediaNodes,
   restoreProjectRecord,
-  saveProject,
   serializeProjectRecord,
   type ProjectSaveData,
 } from '../../src/services/storageService';
@@ -52,14 +48,45 @@ const mocks = vi.hoisted(() => ({
   readDir: vi.fn(),
   notifyProjectDiskChanged: vi.fn(),
   resolveUniqueDestPath: vi.fn(async (dir: string, name: string) => `${dir}/${name}`),
-  nativeSelection: vi.fn(), nativeEpisodeContent: vi.fn(), invoke: vi.fn(),
+  nativeSelection: vi.fn(), nativeEpisodeContent: vi.fn(), nativeContent: vi.fn(), invoke: vi.fn(),
   copyFileToProjectData: vi.fn(async (_path: string, _projectId: string, _options?: object): Promise<{ filePath: string; assetUrl: string } | null> => null),
 }));
+
+const storedRecords = new Map<string, ProjectSaveData>();
+
+export const projectLoadHarness = {
+  async saveProjectToDb(record: ProjectSaveData): Promise<void> {
+    storedRecords.set(record.id, structuredClone(record));
+  },
+  async getProjectById(id: string): Promise<ProjectSaveData | undefined> {
+    const item = storedRecords.get(id);
+    return item ? structuredClone(item) : undefined;
+  },
+  async saveProject(record: ProjectSaveData): Promise<string> {
+    const persisted = await serializeProjectRecord(record);
+    storedRecords.set(persisted.id, structuredClone(persisted));
+    return persisted.id;
+  },
+  async loadProjectData(id: string): Promise<ProjectSaveData | null> {
+    const item = storedRecords.get(id);
+    if (!item) return null;
+    return restoreProjectRecord(structuredClone(item));
+  },
+};
+
+const { saveProjectToDb, getProjectById, saveProject, loadProjectData } = projectLoadHarness;
 
 vi.mock('@tauri-apps/api/core', async (original) => ({ ...await original<typeof import('@tauri-apps/api/core')>(), invoke: mocks.invoke }));
 vi.mock('../../src/services/indexedDb/nativeProjectRepository', async (original) => ({
   ...await original<typeof import('../../src/services/indexedDb/nativeProjectRepository')>(), readNativeProjectSelection: mocks.nativeSelection,
   readNativeEpisodeContent: mocks.nativeEpisodeContent,
+  readNativeProjectContent: async (projectId: string) => {
+    const custom = await mocks.nativeContent(projectId);
+    if (custom !== undefined) return custom;
+    const owner = storedRecords.get(projectId);
+    if (!owner) return null;
+    return { content: { projectId, dramaAssets: structuredClone(owner.dramaAssets), revisions: { source: 0, script: 0, storyGraph: 0, assets: 0 } } };
+  },
 }));
 
 vi.mock('@tauri-apps/plugin-fs', () => ({
@@ -140,7 +167,8 @@ describe('project loading tolerates asset recovery failures', () => {
     mocks.stat.mockReset();
     mocks.lstat.mockReset();
     mocks.readDir.mockReset();
-    mocks.nativeSelection.mockReset(); mocks.nativeEpisodeContent.mockReset(); mocks.invoke.mockReset();
+    mocks.nativeSelection.mockReset(); mocks.nativeEpisodeContent.mockReset(); mocks.nativeContent.mockReset(); mocks.invoke.mockReset();
+    storedRecords.clear();
     mocks.copyFileToProjectData.mockReset().mockResolvedValue(null);
   });
 
@@ -1658,7 +1686,7 @@ describe('project loading tolerates asset recovery failures', () => {
     expect(clearedData.annotationRelativePath).toBeUndefined();
   });
 
-  registerInlineMediaTests(mocks);
+  registerInlineMediaTests(mocks, projectLoadHarness);
 
   it('persists the last successfully opened project in metadata', async () => {
     const projectId = `project-active-${Date.now()}`;

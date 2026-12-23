@@ -7,7 +7,6 @@ import { readVerifiedProjectFile, writeImmutableProjectFile } from '../../../src
 import { saveDataUrlToProjectData } from '../../../src/services/fileService';
 import { deriveLegacyExchangeIdentity } from '../../../src/services/projectTransfer/projectExchangeV2Domain';
 import { captureExchangeSnapshot, materializeExchangeSnapshot } from '../../../src/services/projectTransfer/projectExchangeDomain';
-import { buildProjectMergePlan, resolveProjectMerge } from '../../../src/services/projectTransfer/projectMergeService';
 import { buildProjectMergePlanV2, resolveProjectMergeV2 } from '../../../src/services/projectTransfer/projectMergeV2Service';
 import { cinemaHost } from '../../../src/services/director/directorShotService';
 import { openDirectorRuntime } from '../../../src/services/director/directorRuntimeRegistry';
@@ -125,27 +124,22 @@ describe('AI 电影动画 · 工程和回填', () => {
       headRevisionId: '1'.repeat(64), stateVersion: 1, identities };
     const local = captureExchangeSnapshot([record(a.reference, 111)], assets, prior, base).snapshot;
     const incoming = captureExchangeSnapshot([record(b.reference, 0)], assets, prior, base).snapshot;
-    const v1 = buildProjectMergePlan(base, local, incoming);
     await expect(buildProjectMergePlanV2(base, local, incoming)).rejects.toThrow('LEGACY_PROJECTION_REQUIRES_REVIEW');
     const rootRef = await deriveLegacyExchangeIdentity(base.lineageId, base.rootProjectId, 'root');
     const proof = { roots: [{ scopeId: base.rootProjectId, rootRef }],
       files: [...files].map(([fileId, relativePath]) => ({ fileId, rootRef, relativePath })) };
     const v2 = await buildProjectMergePlanV2(base, local, incoming, { base: proof, local: proof, incoming: proof });
-    for (const plan of [v1, v2]) {
-      expect(plan.changes).toContainEqual(expect.objectContaining({ field: 'data.媒体产物', automatic: 'incoming' }));
-    }
-    const merged = resolveProjectMerge(v1, {});
+    expect(v2.changes).toContainEqual(expect.objectContaining({ field: 'data.媒体产物', automatic: 'incoming' }));
+    const merged = resolveProjectMergeV2(v2, {});
     const incomingData = incoming.entities.find((entity) => entity.kind === 'node')!.data.data;
-    for (const result of [merged, resolveProjectMergeV2(v2, {})]) {
-      const node = result.entities.find((item) => item.kind === 'node');
-      expect(node?.data).toMatchObject({ position: { x: 111, y: 0 }, data: incomingData });
-    }
-    const [restored] = materializeExchangeSnapshot(merged, [], [], '副本', files);
+    const node = merged.entities.find((item) => item.kind === 'node');
+    expect(node?.data).toMatchObject({ position: { x: 111, y: 0 }, data: incomingData });
+    const [restored] = materializeExchangeSnapshot(incoming, [], [], '副本', files);
     if (!Array.isArray(restored.nodes)) throw new Error('missing restored nodes');
     expect(restored.nodes[0].data).toMatchObject({ directorCinemaScene: b.reference, directorPrevisScene: old });
     for (const publication of ['archive-assets/run-root-0', 'imports/run']) {
       const paths = new Map([...files].map(([key, path]) => [key, `${publication}/${publication === 'imports/run' ? key + '/' + path.split('/').pop() : path}`]));
-      const [copy] = materializeExchangeSnapshot(merged, [], [], '副本', paths);
+      const [copy] = materializeExchangeSnapshot(incoming, [], [], '副本', paths);
       if (!Array.isArray(copy.nodes)) throw new Error('missing imported nodes');
       const ref = copy.nodes[0].data as ReturnType<typeof data>;
       expect(await loadCinemaScene(projectId, ref.directorCinemaScene!)).toEqual(b.scene);

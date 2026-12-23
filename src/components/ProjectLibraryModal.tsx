@@ -14,12 +14,25 @@ import type { CanvasProject } from '../types';
 import * as fileService from '../services/fileService';
 import { getNovelWriterProjectLineage, unlinkNovelWriterProject } from '../services/projectTransfer/novelWriterProjectLink';
 import { calcAnchoredPosition, calcFixedPosition } from '../utils/popupPosition';
+import { isExternalDropCaptured } from '../utils/dropCapture';
+import { projectStorePickDirectory } from '../services/projectStore/client';
+import {
+  getRegisteredFolderEntry,
+  isRegisteredFolderProject,
+  probeFolderProjectRoots,
+} from '../services/projectStore/registryCache';
+import {
+  classifyDroppedProjectPaths,
+  isOfflineProbeStatus,
+} from '../services/projectStore/openRouting';
+import { parseProjectStoreError, type PickedCandidate, type ProjectRootProbeStatus } from '../services/projectStore/types';
 import ModalOverlay from './shared/ModalOverlay';
 import PopupCloseButton from './shared/PopupCloseButton';
 import Select from './shared/Select';
 import { useT } from '../i18n';
 
 const RecentAssetsSection = lazy(() => import('./assets/RecentAssetsSection'));
+const OpenOrImportProjectDialog = lazy(() => import('./projectImport/OpenOrImportProjectDialog'));
 const ProjectImportDialog = lazy(() => import('./projectImport/ProjectImportDialog'));
 const ProjectImportRecoveryDialog = lazy(() => import('./projectImport/ProjectImportRecoveryDialog'));
 const PendingProjectImports = lazy(() => import('./projectImport/PendingProjectImports'));
@@ -56,7 +69,7 @@ function formatProjectTimestamp(timestamp: number, t: (text: string, vars?: Reco
 }
 
 const PROJECT_MENU_WIDTH = 232;
-const PROJECT_MENU_HEIGHT = 320;
+const PROJECT_MENU_HEIGHT = 380;
 
 interface ProjectMenu {
   project: CanvasProject;
@@ -126,13 +139,14 @@ function ProjectSnapshotPreview({ snapshot }: { snapshot?: string }) {
 export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'modal' }: ProjectLibraryModalProps) {
   const t = useT();
   const isTauri = typeof window !== 'undefined' && '__TAURI__' in window;
+  const isDesktopRuntime = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
   const isStartPage = presentation === 'page';
   const isMacOS = isMacOSPlatform();
   const resourcePageOpen = useAppStore((state) => isStartPage && state.assetsPanelOpen && state.assetsPanelMode === 'page');
   const projectLoadStatus = useAppStore((state) => state.projectLoadStatus);
   const {
     projects, currentProjectId, createProject, renameProject, switchProject, deleteProject,
-    exportProject, duplicateProject, isCreatingProject,
+    exportProject, duplicateProject, relocateFolderProject, recoverFolderProjectBackup, isCreatingProject,
   } = useAppStore(
     useShallow((state) => ({
       projects: state.projects,
@@ -143,6 +157,8 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
       deleteProject: state.deleteProject,
       exportProject: state.exportProject,
       duplicateProject: state.duplicateProject,
+      relocateFolderProject: state.relocateFolderProject,
+      recoverFolderProjectBackup: state.recoverFolderProjectBackup,
       isCreatingProject: state.isCreatingProject,
     })),
   );
@@ -150,20 +166,30 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
   const [sort, setSort] = useState<ProjectSort>('updated');
   const [isCreating, setIsCreating] = useState(false);
   const [newProjectName, setNewProjectName] = useState('');
+  const [newProjectParent, setNewProjectParent] = useState<PickedCandidate | null>(null);
   const [renameTargetId, setRenameTargetId] = useState<string | null>(null);
   const [renameProjectName, setRenameProjectName] = useState('');
   const [isRenaming, setIsRenaming] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<CanvasProject | null>(null);
+  const [deleteMode, setDeleteMode] = useState<'delete' | 'unregister'>('delete');
   const [isDeleting, setIsDeleting] = useState(false);
   const [exportingId, setExportingId] = useState<string | null>(null);
   const [isImporting, setIsImporting] = useState(false);
+  const [initialArchivePath, setInitialArchivePath] = useState<string | undefined>(undefined);
+  const [isOpenImportDialogOpen, setIsOpenImportDialogOpen] = useState(false);
+  const [initialDroppedPath, setInitialDroppedPath] = useState<string | undefined>(undefined);
+  const [libraryDragOver, setLibraryDragOver] = useState(false);
+  const [probeByProjectId, setProbeByProjectId] = useState<Record<string, ProjectRootProbeStatus>>({});
+  const [offlineTarget, setOfflineTarget] = useState<{ project: CanvasProject; projectId: string; rootPath: string } | null>(null);
+  const [corruptTarget, setCorruptTarget] = useState<{ project: CanvasProject; projectId: string; rootPath: string } | null>(null);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [recoveryOwnerId, setRecoveryOwnerId] = useState<string | null>(null);
   const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<ProjectMenu | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [coverPreview, setCoverPreview] = useState<{ name: string; snapshot: string } | null>(null);
   const [isOpeningProject, setIsOpeningProject] = useState(false);
-  const projectBusy = isOpeningProject || isCreatingProject || isImporting || !!recoveryOwnerId || projectLoadStatus === 'loading';
+  const projectBusy = isOpeningProject || isCreatingProject || isImporting || isOpenImportDialogOpen || !!recoveryOwnerId || recoveryBusy || projectLoadStatus === 'loading';
   const listUnavailable = projectLoadStatus === 'error' && projects.length === 0;
   const searchInputRef = useRef<HTMLInputElement>(null);
   const createInputRef = useRef<HTMLInputElement>(null);
@@ -177,8 +203,10 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
   const openedCanvasId = projectLoadStatus === 'ready' || projectLoadStatus === 'readonly' ? currentProjectId : null;
   const deleteEpisodeCount = deleteTarget ? projects.filter((project) => project.parentId === deleteTarget.id).length : 0;
   const deleteBinding = (deleteTarget as Partial<NativeProjectViewItem> | null)?.nativeView;
-  const recycleMediaOnDelete = isTauri && deleteBinding?.episodeId === null;
+  const deleteFolderEntry = deleteBinding ? getRegisteredFolderEntry(deleteBinding.projectId) : undefined;
+  const recycleMediaOnDelete = deleteMode === 'delete' && isTauri && deleteBinding?.episodeId === null;
   const menuBinding = (contextMenu?.project as Partial<NativeProjectViewItem> | undefined)?.nativeView;
+  const menuIsFolderProject = isDesktopRuntime && !!menuBinding && menuBinding.episodeId === null && isRegisteredFolderProject(menuBinding.projectId);
   const linkedMenuProjectId = isTauri && menuBinding?.episodeId === null && getNovelWriterProjectLineage(menuBinding.projectId)
     ? menuBinding.projectId : null;
 
@@ -249,6 +277,86 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
   }, [isOpen, resourcePageOpen]);
 
   useEffect(() => {
+    if (!isOpen || resourcePageOpen || !isDesktopRuntime) return;
+    let active = true;
+    void probeFolderProjectRoots()
+      .then((statuses) => {
+        if (!active || !statuses.length) return;
+        const map: Record<string, ProjectRootProbeStatus> = {};
+        for (const item of statuses) map[item.projectId] = item;
+        setProbeByProjectId(map);
+      })
+      .catch(() => { /* 探测失败不阻塞启动页首屏展示。 */ });
+    return () => { active = false; };
+  }, [isOpen, resourcePageOpen, isDesktopRuntime, topLevelProjects.length]);
+
+  useEffect(() => {
+    if (
+      !isOpen
+      || resourcePageOpen
+      || !isDesktopRuntime
+      || isImporting
+      || isOpenImportDialogOpen
+      || !!recoveryOwnerId
+      || !!deleteTarget
+      || !!offlineTarget
+      || !!corruptTarget
+    ) {
+      setLibraryDragOver(false);
+      return;
+    }
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void import('@tauri-apps/api/webview').then(async ({ getCurrentWebview }) => {
+      if (!active) return;
+      const stop = await getCurrentWebview().onDragDropEvent(({ payload }) => {
+        if (!active || isExternalDropCaptured()) return;
+        if (payload.type === 'leave') {
+          setLibraryDragOver(false);
+          return;
+        }
+        if (payload.type === 'enter' || payload.type === 'over') {
+          setLibraryDragOver(true);
+          return;
+        }
+        if (payload.type === 'drop') {
+          setLibraryDragOver(false);
+          const classified = classifyDroppedProjectPaths(payload.paths);
+          if (classified.kind === 'invalid') {
+            useAppStore.getState().showToast(t('请一次拖入一个项目文件夹、project.aicproj 或 .aicanvas 项目包。'), 'error');
+            return;
+          }
+          if (classified.kind === 'archive') {
+            setInitialArchivePath(classified.path);
+            setIsImporting(true);
+            return;
+          }
+          setInitialDroppedPath(classified.path);
+          setIsOpenImportDialogOpen(true);
+        }
+      });
+      if (active) unlisten = stop;
+      else stop();
+    }).catch(() => undefined);
+    return () => {
+      active = false;
+      setLibraryDragOver(false);
+      unlisten?.();
+    };
+  }, [
+    isOpen,
+    resourcePageOpen,
+    isDesktopRuntime,
+    isImporting,
+    isOpenImportDialogOpen,
+    recoveryOwnerId,
+    deleteTarget,
+    offlineTarget,
+    corruptTarget,
+    t,
+  ]);
+
+  useEffect(() => {
     if (!isCreating) return;
     const focusFrame = requestAnimationFrame(() => createInputRef.current?.focus());
     return () => cancelAnimationFrame(focusFrame);
@@ -284,11 +392,19 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
     setCoverPreview(null);
     setIsCreating(false);
     setNewProjectName('');
+    setNewProjectParent(null);
     setRenameTargetId(null);
     setRenameProjectName('');
     setIsRenaming(false);
     setDeleteTarget(null);
+    setDeleteMode('delete');
     setIsDeleting(false);
+    setIsOpenImportDialogOpen(false);
+    setInitialDroppedPath(undefined);
+    setInitialArchivePath(undefined);
+    setOfflineTarget(null);
+    setCorruptTarget(null);
+    setLibraryDragOver(false);
     onClose();
   };
 
@@ -298,8 +414,17 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
       return;
     }
     if (projectBusy || isDeleting) return;
+    if (offlineTarget) {
+      setOfflineTarget(null);
+      return;
+    }
+    if (corruptTarget) {
+      setCorruptTarget(null);
+      return;
+    }
     if (deleteTarget) {
       setDeleteTarget(null);
+      setDeleteMode('delete');
       return;
     }
     if (renameTargetId) {
@@ -310,6 +435,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
     if (isCreating) {
       setIsCreating(false);
       setNewProjectName('');
+      setNewProjectParent(null);
       return;
     }
     if (!isStartPage) closeLibrary();
@@ -323,6 +449,39 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
       closeLibrary();
       return;
     }
+    const cardProject = useAppStore.getState().projects.find((item) => item.id === projectId);
+    const cardNative = (cardProject as Partial<NativeProjectViewItem> | undefined)?.nativeView;
+    const folderOwnerId = cardNative?.projectId;
+    const folderEntry = folderOwnerId ? getRegisteredFolderEntry(folderOwnerId) : undefined;
+    if (isDesktopRuntime && cardProject && folderOwnerId && folderEntry) {
+      const currentProbe = probeByProjectId[folderOwnerId];
+      if (currentProbe?.status === 'corrupt') {
+        setCorruptTarget({ project: cardProject, projectId: folderOwnerId, rootPath: folderEntry.rootPath });
+        return;
+      }
+      if (isOfflineProbeStatus(currentProbe?.status)) {
+        setIsOpeningProject(true);
+        try {
+          const [fresh] = await probeFolderProjectRoots([folderOwnerId]);
+          if (fresh) {
+            setProbeByProjectId((prev) => ({ ...prev, [folderOwnerId]: fresh }));
+          }
+          if (fresh?.status === 'corrupt') {
+            setCorruptTarget({ project: cardProject, projectId: folderOwnerId, rootPath: folderEntry.rootPath });
+            return;
+          }
+          if (!fresh || isOfflineProbeStatus(fresh.status)) {
+            setOfflineTarget({ project: cardProject, projectId: folderOwnerId, rootPath: folderEntry.rootPath });
+            return;
+          }
+        } catch {
+          setOfflineTarget({ project: cardProject, projectId: folderOwnerId, rootPath: folderEntry.rootPath });
+          return;
+        } finally {
+          setIsOpeningProject(false);
+        }
+      }
+    }
     // 只有从项目库切走才重拍缩略图 —— 这里是唯一会看到缩略图的地方
     setIsOpeningProject(true);
     try {
@@ -335,8 +494,15 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
         if (openWorkbench && state.projectLoadStatus === 'ready') state.requestScriptWorkbenchOpen(targetId);
         closeLibrary();
       }
-    } catch {
-      useAppStore.getState().showToast(t('项目打开失败，请重试'), 'error');
+    } catch (error) {
+      const storeErr = parseProjectStoreError(error);
+      if (storeErr?.code === 'directoryUnavailable' && cardProject && folderOwnerId) {
+        setOfflineTarget({ project: cardProject, projectId: folderOwnerId, rootPath: folderEntry?.rootPath ?? '' });
+      } else if (storeErr?.code === 'corrupt' && cardProject && folderOwnerId) {
+        setCorruptTarget({ project: cardProject, projectId: folderOwnerId, rootPath: folderEntry?.rootPath ?? '' });
+      } else {
+        useAppStore.getState().showToast(t('项目打开失败，请重试'), 'error');
+      }
     } finally {
       setIsOpeningProject(false);
     }
@@ -346,7 +512,9 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
     event.preventDefault();
     const name = newProjectName.trim();
     if (!name || projectBusy) return;
-    const projectId = await createProject(name);
+    const projectId = newProjectParent
+      ? await createProject(name, { parentCandidate: { candidateId: newProjectParent.candidateId } })
+      : await createProject(name);
     if (projectId) closeLibrary();
   };
 
@@ -409,9 +577,34 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
     }
   };
 
-  const runImportProject = () => {
+  const runOpenOrImport = () => {
     if (projectBusy || listUnavailable || exportingId) return;
-    setIsImporting(true);
+    if (isDesktopRuntime) {
+      setInitialDroppedPath(undefined);
+      setIsOpenImportDialogOpen(true);
+    } else {
+      setInitialArchivePath(undefined);
+      setIsImporting(true);
+    }
+  };
+
+  const runRelocateProject = async (projectId: string) => {
+    if (!isDesktopRuntime || recoveryBusy) return;
+    setRecoveryBusy(true);
+    try {
+      const picked = await projectStorePickDirectory(t('重新定位项目文件夹'));
+      if (!picked) return;
+      const ok = await relocateFolderProject(projectId, { candidateId: picked.candidateId });
+      if (ok) {
+        setOfflineTarget(null);
+        const [fresh] = await probeFolderProjectRoots([projectId]).catch(() => []);
+        if (fresh) setProbeByProjectId((prev) => ({ ...prev, [projectId]: fresh }));
+      }
+    } catch (error) {
+      useAppStore.getState().showToast(error instanceof Error ? error.message : t('重新定位项目目录失败'), 'error');
+    } finally {
+      setRecoveryBusy(false);
+    }
   };
 
   const canDeleteProject = (project: CanvasProject) => !projectBusy && (project.id === 'default'
@@ -423,12 +616,15 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
     if (!deleteTarget || isDeleting || !canConfirmDelete) return;
     setIsDeleting(true);
     try {
-      if (recycleMediaOnDelete) await deleteProject(deleteTarget.id, { recycleMedia: true, includeRecoveryPoints: true });
+      if (deleteMode === 'unregister') await deleteProject(deleteTarget.id, { recycleMedia: false });
+      else if (recycleMediaOnDelete) await deleteProject(deleteTarget.id, { recycleMedia: true, includeRecoveryPoints: true });
       else await deleteProject(deleteTarget.id);
       setDeleteTarget(null);
+      setDeleteMode('delete');
     } catch {
       useAppStore.getState().showToast(t('无法确认清理结果，请检查系统回收站。'), 'error');
       setDeleteTarget(null);
+      setDeleteMode('delete');
     } finally {
       setIsDeleting(false);
     }
@@ -466,9 +662,38 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
 
   const content = (
       <div className="relative flex min-h-0 flex-1 select-none flex-col" aria-busy={projectBusy}>
+        {isOpenImportDialogOpen && <Suspense fallback={null}><OpenOrImportProjectDialog
+          initialDroppedPath={initialDroppedPath}
+          onClose={() => { setIsOpenImportDialogOpen(false); setInitialDroppedPath(undefined); }}
+          onOpened={() => { setIsOpenImportDialogOpen(false); setInitialDroppedPath(undefined); closeLibrary(); }}
+          onSwitchToArchiveImport={(archivePath) => {
+            setIsOpenImportDialogOpen(false);
+            setInitialDroppedPath(undefined);
+            setInitialArchivePath(archivePath);
+            setIsImporting(true);
+          }}
+        /></Suspense>}
         {isImporting && <Suspense fallback={null}><ProjectImportDialog
-          onClose={() => setIsImporting(false)} onImported={() => { setIsImporting(false); closeLibrary(); }} /></Suspense>}
+          initialArchivePath={initialArchivePath}
+          onClose={() => { setIsImporting(false); setInitialArchivePath(undefined); }}
+          onImported={() => { setIsImporting(false); setInitialArchivePath(undefined); closeLibrary(); }}
+        /></Suspense>}
         {recoveryOwnerId && <Suspense fallback={null}><ProjectImportRecoveryDialog ownerId={recoveryOwnerId} onClose={() => setRecoveryOwnerId(null)} /></Suspense>}
+        {libraryDragOver && (
+          <div className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-brand bg-canvas-surface/90 backdrop-blur-sm">
+            <div className="flex flex-col items-center gap-2 text-center">
+              <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-brand/15 text-brand">
+                <Icon icon="mdi:folder-open-outline" width="26" height="26" aria-hidden="true" />
+              </span>
+              <p className="text-sm font-semibold text-canvas-text">
+                {t('松开以原地打开项目文件夹、project.aicproj 或导入 .aicanvas 项目包')}
+              </p>
+              <p className="text-xs text-canvas-text-secondary">
+                {t('直接打开的项目将留在原位置读写，不会移动或复制到全局根目录')}
+              </p>
+            </div>
+          </div>
+        )}
         <header
           inert={deleteTarget ? true : undefined}
           aria-hidden={deleteTarget ? true : undefined}
@@ -546,19 +771,19 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
 
             <button
               type="button"
-              onClick={runImportProject}
+              onClick={runOpenOrImport}
               disabled={projectBusy || listUnavailable || exportingId !== null}
-              data-tooltip={t('从 .aicanvas 项目包导入')}
+              data-tooltip={t('打开项目文件夹 / project.aicproj，或导入 .aicanvas 项目包')}
               className="ui-btn ui-btn--secondary ui-btn--sm"
             >
               <Icon
-                icon={isImporting ? 'mdi:loading' : 'mdi:tray-arrow-down'}
+                icon={isImporting || isOpenImportDialogOpen ? 'mdi:loading' : 'mdi:folder-open-outline'}
                 width="14"
                 height="14"
                 aria-hidden="true"
-                className={isImporting ? 'animate-spin' : undefined}
+                className={isImporting || isOpenImportDialogOpen ? 'animate-spin' : undefined}
               />
-              {isImporting ? t('正在导入') : t('导入')}
+              {isImporting ? t('正在导入') : t('打开 / 导入')}
             </button>
 
             {!showCreateCard && createButton}
@@ -607,6 +832,43 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                       className="ui-input w-full select-text"
                     />
                   </label>
+                  {isDesktopRuntime && (
+                    <div className="flex w-full items-center gap-1.5 rounded-md border border-canvas-border bg-canvas-bg/60 px-2 py-1 text-[11px]">
+                      <Icon icon="mdi:folder-outline" width="13" height="13" className="shrink-0 text-canvas-text-muted" aria-hidden="true" />
+                      <span
+                        className="min-w-0 flex-1 truncate text-canvas-text-secondary"
+                        title={newProjectParent?.path}
+                      >
+                        {newProjectParent ? newProjectParent.displayName : t('默认保存根目录')}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={projectBusy}
+                        onClick={async () => {
+                          try {
+                            const picked = await projectStorePickDirectory(t('选择新项目存放位置'));
+                            if (picked) setNewProjectParent(picked);
+                          } catch {
+                            useAppStore.getState().showToast(t('选择存放目录失败'), 'error');
+                          }
+                        }}
+                        className="shrink-0 text-brand hover:underline"
+                      >
+                        {t('更换')}
+                      </button>
+                      {newProjectParent && (
+                        <button
+                          type="button"
+                          disabled={projectBusy}
+                          aria-label={t('恢复默认')}
+                          onClick={() => setNewProjectParent(null)}
+                          className="shrink-0 text-canvas-text-muted hover:text-canvas-text"
+                        >
+                          <Icon icon="mdi:close" width="12" height="12" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="mt-3 flex justify-end gap-2">
                   <button
@@ -614,6 +876,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                     onClick={() => {
                       setIsCreating(false);
                       setNewProjectName('');
+                      setNewProjectParent(null);
                     }}
                     disabled={isCreatingProject}
                     className="ui-btn ui-btn--ghost"
@@ -653,6 +916,11 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
               const coverTarget = coverTargets.get(project.id);
               const snapshot = project.snapshot ?? coverTarget?.snapshot ?? (coverTarget && nativeCovers?.targets === coverTargets
                 ? nativeCovers.snapshots.get(coverTarget.id) : undefined);
+              const cardNative = (project as Partial<NativeProjectViewItem>).nativeView;
+              const folderEntry = cardNative ? getRegisteredFolderEntry(cardNative.projectId) : undefined;
+              const probe = cardNative ? probeByProjectId[cardNative.projectId] : undefined;
+              const isOffline = isOfflineProbeStatus(probe?.status);
+              const isCorrupt = probe?.status === 'corrupt';
               return (
                 <div
                   key={project.id}
@@ -731,10 +999,17 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                         data-tooltip={project.name}
                         className="min-w-0 flex-1 rounded-md px-1 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand"
                       >
-                        <span className="flex min-w-0 items-center gap-2">
+                        <span className="flex min-w-0 items-center gap-1.5">
                           <span className="truncate text-[13px] font-medium text-canvas-text">{project.name}</span>
                           {isCurrent ? (
                             <span className="ui-badge ui-badge--primary shrink-0">{t('当前')}</span>
+                          ) : null}
+                          {isOffline ? (
+                            <span className="ui-badge ui-badge--warning shrink-0" title={folderEntry?.rootPath}>{t('脱机')}</span>
+                          ) : isCorrupt ? (
+                            <span className="ui-badge ui-badge--danger shrink-0" title={folderEntry?.rootPath}>{t('库损坏')}</span>
+                          ) : folderEntry?.origin === 'external' ? (
+                            <span className="ui-badge ui-badge--outline shrink-0" title={folderEntry.rootPath}>{t('外部')}</span>
                           ) : null}
                         </span>
                         <span className="mt-0.5 block truncate text-[11px] tabular-nums text-canvas-text-muted">
@@ -884,12 +1159,37 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                   closeProjectMenu();
                 }} />}
               <div className="ui-menu__sep" />
+              {menuIsFolderProject && menuBinding && (
+                <>
+                  <ProjectMenuItem
+                    icon="mdi:folder-move-outline"
+                    label={t('重新定位文件夹')}
+                    disabled={projectBusy}
+                    onClick={() => {
+                      const pid = menuBinding.projectId;
+                      closeProjectMenu();
+                      void runRelocateProject(pid);
+                    }}
+                  />
+                  <ProjectMenuItem
+                    icon="mdi:link-off"
+                    label={t('从列表移除')}
+                    disabled={!canDeleteProject(contextMenu.project)}
+                    onClick={() => {
+                      setDeleteMode('unregister');
+                      setDeleteTarget(contextMenu.project);
+                      closeProjectMenu();
+                    }}
+                  />
+                </>
+              )}
               <ProjectMenuItem
                 icon="mdi:trash-can-outline"
                 label={t('删除项目')}
                 danger
                 disabled={!canDeleteProject(contextMenu.project)}
                 onClick={() => {
+                  setDeleteMode('delete');
                   setDeleteTarget(contextMenu.project);
                   closeProjectMenu();
                 }}
@@ -899,12 +1199,180 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
           document.body,
         ) : null}
 
+        {offlineTarget && (
+          <div
+            data-tauri-drag-region
+            className="absolute inset-0 z-20 flex items-center justify-center bg-black/50 p-3 backdrop-blur-sm"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget && !recoveryBusy) setOfflineTarget(null);
+            }}
+          >
+            <motion.div
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby="offline-project-title"
+              initial={{ opacity: 0, scale: 0.97, y: 4 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              className="w-full max-w-md rounded-lg border border-canvas-border bg-canvas-surface p-5 shadow-2xl"
+            >
+              <div className="flex items-start gap-3">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-400">
+                  <Icon icon="mdi:folder-alert-outline" width="21" height="21" aria-hidden="true" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <h3 id="offline-project-title" className="text-sm font-semibold text-canvas-text">
+                    {t('项目目录当前不可用：{name}', { name: offlineTarget.project.name })}
+                  </h3>
+                  <p className="mt-1.5 text-xs leading-5 text-canvas-text-secondary">
+                    {t('原路径可能因外接硬盘未连接或文件夹被移动而无法访问。你可以重新连接硬盘后再试、重新定位到新目录，或仅从本机列表移除（不删磁盘文件）。')}
+                  </p>
+                  {offlineTarget.rootPath && (
+                    <div className="mt-2 rounded border border-canvas-border bg-canvas-bg px-2.5 py-1.5 font-mono text-[11px] break-all text-canvas-text-secondary select-all">
+                      {offlineTarget.rootPath}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="mt-5 flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={recoveryBusy}
+                  onClick={() => setOfflineTarget(null)}
+                  className="ui-btn ui-btn--ghost"
+                >
+                  {t('取消')}
+                </button>
+                <button
+                  type="button"
+                  disabled={recoveryBusy}
+                  onClick={() => {
+                    const target = offlineTarget.project;
+                    setOfflineTarget(null);
+                    setDeleteMode('unregister');
+                    setDeleteTarget(target);
+                  }}
+                  className="ui-btn ui-btn--secondary"
+                >
+                  {t('从列表移除')}
+                </button>
+                <button
+                  type="button"
+                  disabled={recoveryBusy}
+                  onClick={async () => {
+                    const target = offlineTarget;
+                    setRecoveryBusy(true);
+                    try {
+                      const [fresh] = await probeFolderProjectRoots([target.projectId]);
+                      if (fresh) setProbeByProjectId((prev) => ({ ...prev, [target.projectId]: fresh }));
+                      if (fresh?.status === 'online') {
+                        setOfflineTarget(null);
+                        setRecoveryBusy(false);
+                        await openProject(target.project.id);
+                        return;
+                      }
+                      useAppStore.getState().showToast(t('目录仍不可用，请确认磁盘已连接或重新定位文件夹'), 'info');
+                    } finally {
+                      setRecoveryBusy(false);
+                    }
+                  }}
+                  className="ui-btn ui-btn--secondary"
+                >
+                  {t('重新检测')}
+                </button>
+                <button
+                  type="button"
+                  disabled={recoveryBusy}
+                  onClick={() => void runRelocateProject(offlineTarget.projectId)}
+                  className="ui-btn ui-btn--primary"
+                >
+                  {t('重新定位文件夹')}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+
+        {corruptTarget && (
+          <div
+            data-tauri-drag-region
+            className="absolute inset-0 z-20 flex items-center justify-center bg-black/50 p-3 backdrop-blur-sm"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget && !recoveryBusy) setCorruptTarget(null);
+            }}
+          >
+            <motion.div
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby="corrupt-project-title"
+              initial={{ opacity: 0, scale: 0.97, y: 4 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              className="w-full max-w-md rounded-lg border border-canvas-border bg-canvas-surface p-5 shadow-2xl"
+            >
+              <div className="flex items-start gap-3">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-red-500/10 text-red-400">
+                  <Icon icon="mdi:database-alert-outline" width="21" height="21" aria-hidden="true" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <h3 id="corrupt-project-title" className="text-sm font-semibold text-canvas-text">
+                    {t('项目工程库校验未通过：{name}', { name: corruptTarget.project.name })}
+                  </h3>
+                  <p className="mt-1.5 text-xs leading-5 text-canvas-text-secondary">
+                    {t('将把当前损坏的工程库保全为 .corrupt 备份文件，并从目录内最近的健康自动快照恢复。素材文件不会受影响。')}
+                  </p>
+                  {corruptTarget.rootPath && (
+                    <div className="mt-2 rounded border border-canvas-border bg-canvas-bg px-2.5 py-1.5 font-mono text-[11px] break-all text-canvas-text-secondary select-all">
+                      {corruptTarget.rootPath}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="mt-5 flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={recoveryBusy}
+                  onClick={() => setCorruptTarget(null)}
+                  className="ui-btn ui-btn--ghost"
+                >
+                  {t('取消')}
+                </button>
+                <button
+                  type="button"
+                  disabled={recoveryBusy}
+                  onClick={async () => {
+                    const target = corruptTarget;
+                    setRecoveryBusy(true);
+                    try {
+                      const ok = await recoverFolderProjectBackup(target.projectId);
+                      if (ok) {
+                        const [fresh] = await probeFolderProjectRoots([target.projectId]).catch(() => []);
+                        if (fresh) setProbeByProjectId((prev) => ({ ...prev, [target.projectId]: fresh }));
+                        setCorruptTarget(null);
+                        setRecoveryBusy(false);
+                        await openProject(target.project.id);
+                      }
+                    } finally {
+                      setRecoveryBusy(false);
+                    }
+                  }}
+                  className="ui-btn ui-btn--primary"
+                >
+                  {recoveryBusy && <Icon icon="mdi:loading" width="15" height="15" className="animate-spin" aria-hidden="true" />}
+                  {t('从备份恢复并打开')}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+
         {deleteTarget ? (
           <div
             data-tauri-drag-region
             className="absolute inset-0 z-20 flex items-center justify-center bg-black/50 p-3 backdrop-blur-sm"
             onMouseDown={(event) => {
-              if (event.target === event.currentTarget && !isDeleting) setDeleteTarget(null);
+              if (event.target === event.currentTarget && !isDeleting) {
+                setDeleteTarget(null);
+                setDeleteMode('delete');
+              }
             }}
           >
             <motion.div
@@ -917,15 +1385,21 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
               className="w-full max-w-sm rounded-lg border border-canvas-border bg-canvas-surface p-5 shadow-2xl"
             >
               <div className="flex items-start gap-3">
-                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-red-500/10 text-red-400">
-                  <Icon icon="mdi:alert-outline" width="21" height="21" aria-hidden="true" />
+                <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${deleteMode === 'unregister' ? 'bg-amber-500/15 text-amber-400' : 'bg-red-500/10 text-red-400'}`}>
+                  <Icon icon={deleteMode === 'unregister' ? 'mdi:link-off' : 'mdi:alert-outline'} width="21" height="21" aria-hidden="true" />
                 </span>
                 <div className="min-w-0">
-                  <h3 id="delete-project-title" className="text-sm font-semibold text-canvas-text">{deleteEpisodeCount > 0
-                    ? t('删除整部剧“{name}”？', { name: deleteTarget.name })
-                    : t('删除“{name}”？', { name: deleteTarget.name })}</h3>
+                  <h3 id="delete-project-title" className="text-sm font-semibold text-canvas-text">
+                    {deleteMode === 'unregister'
+                      ? t('从列表移除“{name}”？', { name: deleteTarget.name })
+                      : deleteEpisodeCount > 0
+                        ? t('删除整部剧“{name}”？', { name: deleteTarget.name })
+                        : t('删除“{name}”？', { name: deleteTarget.name })}
+                  </h3>
                   <p id="delete-project-description" className="mt-1.5 text-xs leading-5 text-canvas-text-secondary">
-                    {deleteTarget.id === 'default' ? t('这张卡片是加载项目列表时显示的占位项。确认后会从当前列表移除，本地项目和素材都会保留。') : recycleMediaOnDelete ? <>
+                    {deleteMode === 'unregister'
+                      ? t('仅从本机项目列表移除登记，磁盘上的项目文件夹、工程库和全部素材文件都会完整保留，随时可再次原地打开。')
+                      : deleteTarget.id === 'default' ? t('这张卡片是加载项目列表时显示的占位项。确认后会从当前列表移除，本地项目和素材都会保留。') : recycleMediaOnDelete ? <>
                       {deleteEpisodeCount > 0
                         ? t('将移除整部剧及其 {count} 个分集的项目记录。', { count: deleteEpisodeCount })
                         : t('将移除此项目的项目记录。')}{' '}
@@ -935,6 +1409,11 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                       ? t('将移除整部剧及其 {count} 个分集的项目记录；历史回执和素材文件保留。本操作不能直接撤销。', { count: deleteEpisodeCount })
                       : t('将移除此项目的项目记录；历史回执和素材文件保留。本操作不能直接撤销。')}
                   </p>
+                  {deleteFolderEntry?.rootPath && (
+                    <div className="mt-2 rounded border border-canvas-border bg-canvas-bg px-2 py-1.5 font-mono text-[11px] break-all text-canvas-text-secondary select-all">
+                      {deleteFolderEntry.rootPath}
+                    </div>
+                  )}
                 </div>
               </div>
               <div className="mt-5 flex justify-end gap-2">
@@ -942,7 +1421,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                   type="button"
                   autoFocus
                   disabled={isDeleting}
-                  onClick={() => setDeleteTarget(null)}
+                  onClick={() => { setDeleteTarget(null); setDeleteMode('delete'); }}
                   className="ui-btn ui-btn--ghost"
                 >
                   {t('取消')}
@@ -951,10 +1430,14 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                   type="button"
                   disabled={isDeleting || !canConfirmDelete}
                   onClick={confirmDeleteProject}
-                  className="ui-btn ui-btn--danger"
+                  className={`ui-btn ${deleteMode === 'unregister' ? 'ui-btn--primary' : 'ui-btn--danger'}`}
                 >
                   {isDeleting ? <Icon icon="mdi:loading" width="16" height="16" className="animate-spin" aria-hidden="true" /> : null}
-                  {isDeleting ? t('正在删除') : recycleMediaOnDelete ? t('删除') : t('确认删除')}
+                  {isDeleting
+                    ? t('正在删除')
+                    : deleteMode === 'unregister'
+                      ? t('确认移除')
+                      : recycleMediaOnDelete ? t('删除') : t('确认删除')}
                 </button>
               </div>
             </motion.div>

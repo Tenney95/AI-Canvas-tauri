@@ -15,7 +15,7 @@ import type { EpisodeAssetRoster } from '../../types/episodeAssets';
 import type {
   PreparedProjectImport, ProjectImportPreview, ProjectImportOptions,
 } from '../../services/projectTransfer/projectImportService';
-import type { ProjectMergeSide } from '../../services/projectTransfer/projectMergeService';
+import type { ProjectMergeSide } from '../../services/projectTransfer/projectTransferTypes';
 import type { TeamEpisodeTarget } from '../../types/agentTeam';
 import type { StoryGraph, StoryGraphPatch } from '../../types/storyGraph';
 import type { ProjectExpectedContext } from '../../types/project';
@@ -23,6 +23,7 @@ import type { NativeMediaTaskRecord } from '../../services/indexedDb/nativeMedia
 import type { NativeMediaSubmissionPreparation } from '../../types/media';
 import type { NativeProjectPendingTransfer } from '../../services/indexedDb/nativeProjectRepository';
 import type { CharacterVisualReferencePlan } from '../../services/characterVisualReferencePlan';
+import type { CandidateInput, RegisterOpenMode } from '../../services/projectStore/types';
 
 export type ProjectLoadStatus = 'loading' | 'ready' | 'readonly' | 'error';
 
@@ -110,7 +111,20 @@ export interface ProjectSlice {
   captureCurrentProjectSnapshot: (
     options?: CaptureProjectSnapshotOptions,
   ) => Promise<string | undefined>;
-  createProject: (name?: string, options?: { signal?: AbortSignal }) => Promise<string | undefined>;
+  createProject: (
+    name?: string,
+    options?: { signal?: AbortSignal; parentCandidate?: CandidateInput },
+  ) => Promise<string | undefined>;
+  /** 原位登记并打开任意位置的本地项目文件夹或 project.aicproj，绝不移动或复制到全局根目录。 */
+  openExternalFolderProject: (input: {
+    candidate: CandidateInput;
+    mode: Exclude<RegisterOpenMode, 'open-registered' | 'upgrade-legacy-native'>;
+    initName?: string;
+  }) => Promise<string | undefined>;
+  /** 为已登记（含脱机）项目重新绑定新目录路径。 */
+  relocateFolderProject: (projectId: string, candidate: CandidateInput) => Promise<boolean>;
+  /** 从 .aicanvas/backups/ 滚动快照恢复受损的工程库。 */
+  recoverFolderProjectBackup: (projectId: string, backupName?: string) => Promise<boolean>;
   /** 在当前项目所属剧集下批量新增分集（不切画布）；当前项目还不是剧集时先转成剧集。 */
   addEpisodes: (entries: Array<{ name?: string; outline?: string }>) => Promise<string[]>;
   /** 新增一集并切过去。 */

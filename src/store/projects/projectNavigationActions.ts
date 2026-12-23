@@ -1,22 +1,38 @@
 import type { StoreApi } from 'zustand';
 import { t } from '../../i18n';
-import type { Node, Edge } from '@xyflow/react';
 import { GENERAL_ASSISTANT_SCOPE_ID } from '../../services/chat/assistantScope';
-import type { BaseNodeData } from '../../types';
-import type { ProjectSaveData } from '../../services/fileService';
-import { listEpisodes, listTopLevelProjects, resolveOpenTargetId, seriesOwnerId } from '../store.utils';
+import { resolveOpenTargetId, seriesOwnerId } from '../store.utils';
 import * as fileService from '../../services/fileService';
-import { resumePendingTasks, stopPollingForDeletedProjects } from '../../services/pollManager';
+import { stopPollingForDeletedProjects } from '../../services/pollManager';
 import { prepareScriptWorkbenchStartPage } from '../../services/scriptWorkbenchAppClose';
 import { stopProjectAgentTasks } from '../../services/chat/agentTaskControl';
 import { cancelProjectCanvasDerivations } from '../../services/canvasDerivationGuard';
-import { clearConversationFileGrants } from '../../services/chat/fileGrantService';
-import { getLastActiveProjectId } from '../../services/indexedDbService';
+import { deleteProjectAuxiliaryDomainData, getLastActiveProjectId } from '../../services/indexedDbService';
 import { isWebviewRecovery } from '../../services/webviewRecoveryService';
-import { deleteLegacyProjectContent } from '../../services/indexedDb/legacyProjectLifecycleRepository';
 import {
   createNativeProject, readNativeProjectCapture, deleteNativeEpisode, deleteNativeProject,
+  retireLegacyNativeIdbCopyIfPresent,
 } from '../../services/indexedDb/nativeProjectRepository';
+import {
+  forgetFolderRegistryEntry,
+  isFolderStoreEnabled,
+  isRegisteredFolderProject,
+  probeFolderProjectRoots,
+  rememberFolderRegistryEntry,
+} from '../../services/projectStore/registryCache';
+import {
+  clearPersistedFolderCanvasCache,
+  closeActiveFolderProject,
+  createFolderProject,
+  deleteLocalOverviewSummary,
+  openExternalFolderProject as openExternalFolderProjectRepo,
+  unregisterFolderProject,
+} from '../../services/projectStore/folderProjectRepository';
+import {
+  projectStoreRecoverBackup,
+  projectStoreRelocate,
+} from '../../services/projectStore/client';
+import { upgradeLegacyNativeProjectToFolder } from '../../services/projectStore/legacyNativeUpgrade';
 import { resolveProjectModel } from '../../services/projectModelRouter';
 import { projectNativeCatalogEntry } from '../nativeProjectView';
 import { cleanupFinalizedNativeProjectImportSources } from '../../services/projectTransfer/nativeProjectImportService';
@@ -25,8 +41,10 @@ import type {
   ProjectSlice, ProjectSliceGet, ProjectSliceSet, ProjectNavigationContext,
 } from '../store.projects';
 
+const WEB_DEMO_QUERY_ID = 'aicanvas-web-demo';
+const WEB_DEMO_CANVAS_ID = 'c2-00000000-0000-4000-8000-a1ca0000de00';
+
 async function readNativeEntryAfterCatalogError(projectId: string, catalogError: unknown) {
-  // 旧项目摘要读不出来时，单独核对目标作品在新旧库里的身份和当前内容。
   const model = await resolveProjectModel(projectId);
   if (model.dataModel === 'missing') return undefined;
   if (model.dataModel !== 'native' || model.target !== 'project' || model.aggregate.project.id !== projectId) {
@@ -44,6 +62,9 @@ export function createProjectNavigationActions(
   context: ProjectNavigationContext,
 ): Pick<ProjectSlice,
   | 'createProject'
+  | 'openExternalFolderProject'
+  | 'relocateFolderProject'
+  | 'recoverFolderProjectBackup'
   | 'deleteProject'
   | 'switchProject'
   | 'returnToStartPage'
@@ -54,19 +75,12 @@ export function createProjectNavigationActions(
   const {
     NATIVE_PROJECT_PENDING_EDITS, nativeCanvasHasUnsavedEdits, hasMediaImportBlockingNavigation,
     nativeKnownIds, nativeRuntime, nativeBinding, loadProjectCatalog, activateNativeProject,
-    projectInitializations, episodeCreativeWrites, getProjectGroups, withLoadedProjectSummaries,
-    hasProjectCanvasData, rememberActiveProject, projectAssetSyncBarriers, projectImportsApplying,
-    invalidateSeriesLibrarySave, waitForProjectSaveQueue, waitForLoadingPaint, getProjectSwitchSequence,
+    projectInitializations, rememberActiveProject, projectImportsApplying,
+    waitForLoadingPaint, getProjectSwitchSequence,
     beginProjectSwitch, clearProjectSnapshot,
   } = context;
   const loadNativeEntry = (projectId: string) => loadProjectCatalog(projectId)
     .catch((error: unknown) => readNativeEntryAfterCatalogError(projectId, error));
-  const setLoadedLegacyView = (view: Partial<AppState> & Pick<AppState, 'projects' | 'projectName' | 'nodes' | 'edges' | 'groups' | 'dramaAssets'>,
-    libraryConfirmed = true) => {
-    if (libraryConfirmed) context.loadedLegacyImportViews.set(get, context.legacyImportViewMatches({ ...view, currentProjectId: view.currentProjectId ?? get().currentProjectId }));
-    else context.loadedLegacyImportViews.delete(get);
-    set(view);
-  };
   return {
     createProject: async (name, options) => {
       const current = get();
@@ -118,8 +132,17 @@ export function createProjectNavigationActions(
         try {
           const [owner, canvas] = await Promise.all([resolveProjectModel(projectId), resolveProjectModel(canvasId)]);
           if (owner.dataModel !== 'missing' || canvas.dataModel !== 'missing') throw new Error('项目身份已被占用');
-          if (fileService.isTauriEnv()) await fileService.claimNativeProjectDataDir(projectId, defaultName);
-          await createNativeProject({ projectId, canvasId, name: defaultName });
+          if (isFolderStoreEnabled()) {
+            await createFolderProject({
+              projectId,
+              canvasId,
+              name: defaultName,
+              ...(options?.parentCandidate ? { parentCandidate: options.parentCandidate } : {}),
+            });
+          } else {
+            if (fileService.isTauriEnv()) await fileService.claimNativeProjectDataDir(projectId, defaultName);
+            await createNativeProject({ projectId, canvasId, name: defaultName });
+          }
           nativeKnownIds.add(projectId); nativeKnownIds.add(canvasId);
           fileService.registerNativeProjectFolders([{ id: projectId, projectId }, { id: canvasId, projectId }]);
           const catalog = await loadProjectCatalog().catch(async (error: unknown) => {
@@ -151,6 +174,114 @@ export function createProjectNavigationActions(
       }
     },
 
+    openExternalFolderProject: async (input) => {
+      if (!isFolderStoreEnabled()) {
+        get().showToast(t('打开本地项目文件夹仅在桌面客户端可用'), 'error');
+        return undefined;
+      }
+      const current = get();
+      const currentOwner = nativeBinding(current.projects.find((item) => item.id === current.currentProjectId))?.projectId;
+      if (
+        current.isCreatingProject
+        || current.isReturningToStartPage
+        || (currentOwner && projectImportsApplying.has(currentOwner))
+      ) {
+        return undefined;
+      }
+      if (hasMediaImportBlockingNavigation(current)) return undefined;
+      const leavingReadonly = current.projectLoadStatus === 'readonly';
+      if (leavingReadonly && current.hasUnsavedNativeProjectWriteBlock()) {
+        current.showToast(NATIVE_PROJECT_PENDING_EDITS, 'error');
+        return undefined;
+      }
+      const openSequence = beginProjectSwitch();
+      const isLatestOpen = () => openSequence === getProjectSwitchSequence()
+        && (!leavingReadonly || !get().hasUnsavedNativeProjectWriteBlock());
+      set({ switchingProjectName: t('正在打开项目文件夹') });
+      try {
+        const previousProjectId = get().currentProjectId;
+        if (previousProjectId && !leavingReadonly && get().projectLoadStatus === 'ready') {
+          void get().captureCurrentProjectSnapshot({
+            allowProjectChange: true,
+            persistSnapshot: true,
+          });
+          const savedProjectId = await get().saveCurrentProject();
+          if (!isLatestOpen()) return undefined;
+          if (savedProjectId !== previousProjectId) {
+            get().showToast(t('当前项目保存失败，已取消打开项目'), 'error');
+            return undefined;
+          }
+        }
+        const { opened, overview } = await openExternalFolderProjectRepo(input);
+        if (!isLatestOpen()) return undefined;
+        const projectId = opened.entry.projectId;
+        const targetId = opened.initialCanvasId
+          ?? overview.project?.lastOpenedCanvasId
+          ?? overview.canvases[0]?.id
+          ?? projectId;
+        const ids = [projectId, ...overview.episodes.map((e) => e.id), ...overview.canvases.map((c) => c.id)];
+        ids.forEach((id) => nativeKnownIds.add(id));
+        fileService.registerNativeProjectFolders(ids.map((id) => ({ id, projectId })));
+        const catalog = await loadProjectCatalog().catch(async (error: unknown) => {
+          const entry = await readNativeEntryAfterCatalogError(projectId, error);
+          if (!entry) throw error;
+          const otherProjects = get().projects.filter((item) => item.id !== 'default' && nativeBinding(item)?.projectId !== projectId);
+          return { projects: [...otherProjects, ...projectNativeCatalogEntry(entry)], native: [entry] };
+        });
+        const entry = catalog.native.find((item) => item.project.id === projectId);
+        if (!entry) throw new Error(t('项目已登记，但目录刷新失败，请重试'));
+        set({ projects: catalog.projects });
+        if (!isLatestOpen()) return undefined;
+        const openedId = await activateNativeProject(set, get, entry, targetId, () => {
+          if (!isLatestOpen()) throw new Error(t('打开项目已取消'));
+        });
+        if (projectInitializations.has(get)) set({ projectInitialized: true });
+        rememberActiveProject(openedId);
+        get().loadConversationsForProject(openedId).catch((e) => console.warn('[打开文件夹项目] 加载会话失败:', e));
+        get().repairInterruptedForProject(openedId).catch((e) => console.warn('[打开文件夹项目] 修复中断消息失败:', e));
+        get().loadAgentTasksForProject(openedId).catch((e) => console.warn('[打开文件夹项目] 加载任务失败:', e));
+        get().loadProjectMemoriesForProject(projectId).catch((e) => console.warn('[打开文件夹项目] 加载项目记忆失败:', e));
+        setTimeout(() => window.dispatchEvent(new CustomEvent('canvas-fit-view')), 0);
+        return openedId;
+      } catch (error) {
+        if (isLatestOpen()) {
+          get().showToast(error instanceof Error ? error.message : t('打开项目文件夹失败，请重试'), 'error');
+        }
+        throw error;
+      } finally {
+        if (openSequence === getProjectSwitchSequence()) set({ switchingProjectName: null });
+      }
+    },
+
+    relocateFolderProject: async (projectId, candidate) => {
+      if (!isFolderStoreEnabled()) return false;
+      try {
+        const entry = await projectStoreRelocate(projectId, candidate);
+        rememberFolderRegistryEntry(entry);
+        await probeFolderProjectRoots([projectId]).catch(() => undefined);
+        await get().refreshProjectCatalog().catch(() => undefined);
+        get().showToast(t('项目目录已重新定位'));
+        return true;
+      } catch (error) {
+        get().showToast(error instanceof Error ? error.message : t('重新定位项目目录失败'), 'error');
+        return false;
+      }
+    },
+
+    recoverFolderProjectBackup: async (projectId, backupName) => {
+      if (!isFolderStoreEnabled()) return false;
+      try {
+        await projectStoreRecoverBackup(projectId, backupName);
+        await probeFolderProjectRoots([projectId]).catch(() => undefined);
+        await get().refreshProjectCatalog().catch(() => undefined);
+        get().showToast(t('已从本地备份恢复工程库'));
+        return true;
+      } catch (error) {
+        get().showToast(error instanceof Error ? error.message : t('从备份恢复工程库失败'), 'error');
+        return false;
+      }
+    },
+
     deleteProject: async (id, options) => {
       const state = get();
       const target = state.projects.find((project) => project.id === id);
@@ -167,7 +298,8 @@ export function createProjectNavigationActions(
         get().showToast('项目导航中，已取消删除', 'error'); return;
       }
       const native = nativeBinding(target);
-      if (native) {
+      if (!native) return;
+      {
         const activeId = state.currentProjectId;
         const activeBinding = nativeBinding(state.projects.find((item) => item.id === activeId));
         const activeOwner = activeBinding?.projectId === native.projectId;
@@ -235,6 +367,40 @@ export function createProjectNavigationActions(
             await commitDeletion((options) => deleteNativeEpisode({ projectId: native.projectId, expectedProjectEpoch: capture.aggregate.project.epoch,
               episodeId: episode.id, expectedCanvasId: canvas.id, expectedEpisodeRevision: episode.revision,
               expectedContentRevision: body.revision, expectedCanvasEpoch: canvas.epoch, expectedCanvasRevision: canvas.revision }, options));
+            void deleteProjectAuxiliaryDomainData([episode.id, canvas.id]).catch(() => undefined);
+          } else if (isFolderStoreEnabled() && isRegisteredFolderProject(native.projectId)) {
+            const ids = capture.aggregate.canvases.map((canvas) => canvas.id);
+            ids.forEach((canvasId) => { cancelProjectCanvasDerivations(canvasId); stopProjectAgentTasks(canvasId); });
+            await closeActiveFolderProject(native.projectId);
+            if (options?.recycleMedia === true) {
+              const targetRoot = recycleRoot;
+              if (!targetRoot) throw new Error('原项目文件夹路径不可用，无法移入回收站');
+              const { moveToTrash } = await import('../../services/fs/trash');
+              await moveToTrash(targetRoot, { throwOnError: true, nativeProjectId: native.projectId });
+              forgetFolderRegistryEntry(native.projectId);
+              deleteLocalOverviewSummary(native.projectId);
+              clearPersistedFolderCanvasCache(native.projectId);
+            } else {
+              await unregisterFolderProject(native.projectId);
+            }
+            // 若该项目曾由 v0.11.x IDB 原位升级，清理原 IDB 兜底副本避免下次刷新复活。
+            await retireLegacyNativeIdbCopyIfPresent(native.projectId).catch(() => undefined);
+            projectDeleted = true;
+            stopPollingForDeletedProjects(ids);
+            void deleteProjectAuxiliaryDomainData([native.projectId, ...capture.aggregate.episodes.map((e) => e.id), ...ids]).catch(() => undefined);
+            set((current) => ({
+              projects: current.projects.filter((item) => nativeBinding(item)?.projectId !== native.projectId),
+              ...(activeOwner ? {
+                currentProjectId: null, projectExecutionContext: undefined, projectName: '', nodes: [], edges: [], groups: [],
+                history: [], historyIndex: -1, selectedNodeIds: [], activeConversationId: null, projectLoadStatus: 'ready' as const,
+              } : {}),
+            }));
+            get().showToast(
+              options?.recycleMedia === true
+                ? t('项目已删除，素材已移入系统回收站')
+                : t('项目已删除，素材目录已保留'),
+            );
+            return;
           } else {
             const ids = capture.aggregate.canvases.map((canvas) => canvas.id);
             ids.forEach((canvasId) => { cancelProjectCanvasDerivations(canvasId); stopProjectAgentTasks(canvasId); });
@@ -242,6 +408,7 @@ export function createProjectNavigationActions(
               expectedChangeRevision: capture.changeRevision, ...recycleInput }, options));
             projectDeleted = true;
             stopPollingForDeletedProjects(ids);
+            void deleteProjectAuxiliaryDomainData([native.projectId, ...capture.aggregate.episodes.map((e) => e.id), ...ids]).catch(() => undefined);
           }
           const entry = await loadNativeEntry(native.projectId);
           assertCanDelete();
@@ -293,173 +460,9 @@ export function createProjectNavigationActions(
         }
         return;
       }
-      const siblings = target.parentId ? listEpisodes(state.projects, target.parentId) : [];
-      // v3 不能无损表示零集剧集。新模型启用前拒绝该操作，绝不能顺带删除整部剧。
-      if (target.parentId && siblings.length <= 1) {
-        get().showToast('当前旧项目格式暂不支持删除最后一集，已保留整部剧', 'error'); return;
-      }
-      const removedIds = [
-        id,
-        ...listEpisodes(state.projects, id).map((episode) => episode.id),
-      ];
-      const removedIdSet = new Set(removedIds);
-      const lockedIds = target.parentId ? [...removedIds, target.parentId] : removedIds;
-      if (lockedIds.some((projectId) => projectImportsApplying.has(projectId) || projectAssetSyncBarriers.has(projectId))) {
-        get().showToast('项目正在更新，已取消删除', 'error'); return;
-      }
-      invalidateSeriesLibrarySave();
-      const deletionSequence = beginProjectSwitch();
-      lockedIds.forEach((projectId) => projectImportsApplying.add(projectId));
-      removedIds.forEach((removedId) => {
-        cancelProjectCanvasDerivations(removedId);
-        stopProjectAgentTasks(removedId);
-      });
-      try {
-        await Promise.all(lockedIds.map((projectId) => waitForProjectSaveQueue(projectId)));
-        await Promise.all(lockedIds.map((projectId) => episodeCreativeWrites.get(projectId)?.catch(() => undefined)));
-        await deleteLegacyProjectContent({ targetId: id,
-          expectedProjects: state.projects.filter((project) => removedIdSet.has(project.id)),
-          assertCurrent: () => {
-            if (getProjectSwitchSequence() !== deletionSequence || get().currentProjectId !== state.currentProjectId
-              || get().switchingProjectName !== null || get().isCreatingProject || get().isReturningToStartPage) {
-              throw new Error('项目已切换，已取消旧删除请求');
-            }
-          } });
-      } catch (error) {
-        console.warn('[删除项目] 逻辑删除失败:', error);
-        get().showToast('项目未删除；已停止的任务不会自动重启', 'error');
-        return;
-      } finally { lockedIds.forEach((projectId) => projectImportsApplying.delete(projectId)); }
-      // 永久停写只在业务删除真正提交后登记；失败项目仍可正常继续查询原回执。
-      stopPollingForDeletedProjects(removedIds);
-      const viewState = get();
-      const filtered = viewState.projects.filter((project) => !removedIdSet.has(project.id));
-      const isCurrent = Boolean(viewState.currentProjectId && removedIdSet.has(viewState.currentProjectId));
-      const deletedConversationIds = new Set([
-        ...viewState.conversations
-          .filter((conversation) => removedIdSet.has(conversation.projectId))
-          .map((conversation) => conversation.id),
-        ...viewState.agentTasks
-          .filter((task) => removedIdSet.has(task.projectId))
-          .map((task) => task.conversationId),
-      ]);
-      for (const conversationId of deletedConversationIds) {
-        clearConversationFileGrants(conversationId);
-      }
-      const retainedChatState = {
-        conversations: viewState.conversations.filter((conversation) => !removedIdSet.has(conversation.projectId)),
-        messages: viewState.messages.filter((message) => !deletedConversationIds.has(message.conversationId)),
-        activeConversationId: viewState.activeConversationId
-          && deletedConversationIds.has(viewState.activeConversationId)
-          ? null
-          : viewState.activeConversationId,
-      };
-
-      if (isCurrent && filtered.length === 1 && filtered[0]?.id === 'default') {
-        set({
-          projects: [], currentProjectId: null, projectExecutionContext: undefined, projectName: '',
-          projectLoadStatus: 'ready',
-          nodes: [],
-          edges: [],
-          groups: [],
-          history: [],
-          historyIndex: -1,
-          dramaAssets: { version: 2 as const, characters: [], scenes: [], props: [] },
-          operationLogs: [],
-          ...retainedChatState,
-        });
-      } else {
-        // 替补项目可能是个剧集，剧集自己没有画布，要落到它的第一集上。
-        const fallbackId = listTopLevelProjects(filtered)[0]?.id;
-        const nextId = isCurrent
-          ? (fallbackId ? resolveOpenTargetId(filtered, fallbackId) : null)
-          : viewState.currentProjectId;
-        const nextName = isCurrent
-          ? filtered.find((project) => project.id === nextId)?.name ?? ''
-          : viewState.projectName;
-
-        set({
-          projects: filtered,
-          currentProjectId: nextId,
-          ...(isCurrent ? { projectLoadStatus: nextId ? 'loading' as const : 'ready' as const } : {}),
-          ...retainedChatState,
-          ...(isCurrent
-            ? {
-                projectExecutionContext: undefined,
-                projectName: nextName,
-                nodes: [],
-                edges: [],
-                groups: [],
-                history: [],
-                historyIndex: -1,
-                dramaAssets: { version: 2 as const, characters: [], scenes: [], props: [] },
-                operationLogs: [],
-              }
-            : {}),
-        });
-
-        if (isCurrent && nextId) {
-          const nextBinding = nativeBinding(filtered.find((project) => project.id === nextId));
-          if (nextBinding) {
-            try {
-              const catalog = await loadProjectCatalog();
-              const entry = catalog.native.find((item) => item.project.id === nextBinding.projectId);
-              if (!entry) throw new Error('替代项目已不存在');
-              const assertCurrent = () => { if (getProjectSwitchSequence() !== deletionSequence || get().currentProjectId !== nextId) throw new Error('项目已切换'); };
-              await activateNativeProject(set, get, entry, nextId, assertCurrent);
-              rememberActiveProject(nextId);
-            } catch (error) {
-              set({ projectLoadStatus: 'error', projectExecutionContext: null });
-              get().showToast(error instanceof Error ? error.message : '替代项目加载失败', 'error');
-            }
-            return;
-          }
-          const isCurrentReplacement = () => getProjectSwitchSequence() === deletionSequence
-            && get().currentProjectId === nextId && get().projects.some((project) => project.id === nextId);
-          const loadOptions = { recoverUndoTrash: true, assertCurrent: () => {
-            if (!isCurrentReplacement()) throw new Error('项目已切换');
-          } };
-          const data = await fileService.loadProjectData(nextId, loadOptions);
-          if (!isCurrentReplacement()) return;
-          const { emptyDramaAssetLibrary } = await import('../../types/dramaAssets');
-          if (!isCurrentReplacement()) return;
-          if (hasProjectCanvasData(data)) {
-            const ownerId = data.parentId ?? nextId;
-            const ownerData = ownerId === nextId ? data : await fileService.loadProjectData(ownerId, loadOptions);
-            if (!isCurrentReplacement()) return;
-            if (!hasProjectCanvasData(ownerData) || ownerData.parentId || ownerData.id !== ownerId
-              || (ownerData.exchangeEpoch ?? 0) < (get().projects.find((item) => item.id === ownerId)?.exchangeEpoch ?? 0)) {
-              set({ projectLoadStatus: 'error' });
-              get().showToast('替代项目的所属剧集加载失败，已阻止空共享资料覆盖原数据', 'error');
-              return;
-            }
-            setLoadedLegacyView({
-              projects: withLoadedProjectSummaries(get().projects, data, ownerData),
-              projectName: data.name,
-              nodes: data.nodes as Node<BaseNodeData>[],
-              edges: data.edges as Edge[],
-              groups: getProjectGroups(data),
-              dramaAssets: ownerData?.dramaAssets ?? emptyDramaAssetLibrary(),
-              projectLoadStatus: 'ready',
-            });
-            rememberActiveProject(nextId);
-            setTimeout(() => window.dispatchEvent(new CustomEvent('canvas-fit-view')), 0);
-            get().loadConversationsForProject(nextId).catch((e) => console.warn('[删除项目] 加载会话失败:', e));
-            get().repairInterruptedForProject(nextId).catch((e) => console.warn('[删除项目] 修复中断消息失败:', e));
-            get().loadAgentTasksForProject(nextId).catch((e) => console.warn('[删除项目] 加载 Agent 任务失败:', e));
-            get().loadProjectMemoriesForProject(ownerId).catch((e) => console.warn('[删除项目] 加载项目记忆失败:', e));
-          } else {
-            set({ projectLoadStatus: 'error', dramaAssets: emptyDramaAssetLibrary() });
-            get().showToast('替代项目加载失败，已阻止空画布覆盖原数据', 'error');
-          }
-        }
-      }
-
-      // 目录和审计材料不与业务删除级联。历史费用/回执可能仍引用它们，后续显式恢复/清理处理。
     },
 
     switchProject: async (requestedId, options) => {
-      invalidateSeriesLibrarySave();
       const source = get(), currentProjectId = source.currentProjectId;
       if (options?.signal?.aborted || source.isReturningToStartPage || source.isCreatingProject
         || source.projectLoadStatus === 'loading') return;
@@ -490,12 +493,9 @@ export function createProjectNavigationActions(
           throw new Error('保存期间画布有新变化，已保留当前项目，请稍后再切换');
         }
       };
-      const previousOwnerId = currentProjectId
-        ? seriesOwnerId(source.projects, currentProjectId)
-        : null;
-      if (currentProjectId && currentProjectId !== id) {
-        cancelProjectCanvasDerivations(currentProjectId);
-      }
+        if (currentProjectId && currentProjectId !== id) {
+          cancelProjectCanvasDerivations(currentProjectId);
+        }
       // 遮罩由 switchingProjectName 驱动；后来的切换会接管它，所以只有最新一次负责收尾。
       set({ switchingProjectName: get().projects.find((p) => p.id === id)?.name ?? '' });
       try {
@@ -519,79 +519,22 @@ export function createProjectNavigationActions(
         if (!project) return;
 
         const native = nativeBinding(project);
-        if (native) {
-          const entry = await loadNativeEntry(native.projectId);
+        if (!native) throw new Error('项目格式已不受支持，请使用新版项目格式');
+        if (isFolderStoreEnabled() && !isRegisteredFolderProject(native.projectId)) {
+          await upgradeLegacyNativeProjectToFolder(native.projectId).catch(() => false);
           if (!isLatestSwitch()) return;
-          if (!entry) throw new Error('新项目已不存在');
-          const openedId = await activateNativeProject(set, get, entry, id, assertCanReplaceSource);
-          rememberActiveProject(openedId);
-          get().loadConversationsForProject(openedId).catch((e) => console.warn('[切换项目] 加载会话失败:', e));
-          get().repairInterruptedForProject(openedId).catch((e) => console.warn('[切换项目] 修复中断消息失败:', e));
-          get().loadAgentTasksForProject(openedId).catch((e) => console.warn('[切换项目] 加载 Agent 任务失败:', e));
-          get().loadProjectMemoriesForProject(native.projectId).catch((e) => console.warn('[切换项目] 加载项目记忆失败:', e));
-          setTimeout(() => window.dispatchEvent(new CustomEvent('canvas-fit-view')), 0);
-          return openedId;
         }
-
-        fileService.ensureProjectDataDir(id).catch((e) => console.warn('[切换项目] 数据目录初始化失败:', e));
-
-        const loadOptions = { recoverUndoTrash: true, assertCurrent: assertCanReplaceSource };
-        const data = await fileService.loadProjectData(id, loadOptions);
+        const entry = await loadNativeEntry(native.projectId);
         if (!isLatestSwitch()) return;
-        const { emptyDramaAssetLibrary } = await import('../../types/dramaAssets');
-        if (!isLatestSwitch()) return;
-        if (!hasProjectCanvasData(data) || data.id !== id
-          || (data.exchangeEpoch ?? 0) < (get().projects.find((item) => item.id === id)?.exchangeEpoch ?? 0)) {
-          get().showToast('项目加载失败，已保留当前画布并阻止覆盖保存', 'error');
-          return;
-        }
-
-        // 角色库归剧集项目所有；同一部剧内换集时内存里的那份就是对的，不用再读盘。
-        const ownerId = data.parentId ?? id;
-        let dramaAssets = get().dramaAssets;
-        let ownerData: ProjectSaveData | null = null;
-        if (ownerId === id || ownerId !== previousOwnerId) {
-          ownerData = ownerId === id ? data : await fileService.loadProjectData(ownerId, loadOptions);
-          if (!isLatestSwitch()) return;
-          if (!hasProjectCanvasData(ownerData) || ownerData.parentId || ownerData.id !== ownerId
-            || (ownerData.exchangeEpoch ?? 0) < (get().projects.find((item) => item.id === ownerId)?.exchangeEpoch ?? 0)) {
-            get().showToast('所属项目加载失败，已保留当前画布与共享资料', 'error');
-            return;
-          }
-          dramaAssets = ownerData.dramaAssets ?? emptyDramaAssetLibrary();
-        }
-
-        assertCanReplaceSource();
-        setLoadedLegacyView({
-          projects: withLoadedProjectSummaries(get().projects, data, ownerData),
-          currentProjectId: id,
-          projectExecutionContext: undefined,
-          projectName: data.name,
-          projectLoadStatus: 'ready', nativeProjectWriteBlock: null,
-          nodes: data.nodes as Node<BaseNodeData>[],
-          edges: data.edges as Edge[],
-          groups: getProjectGroups(data),
-          history: [],
-          historyIndex: -1,
-          dramaAssets,
-        }, ownerData !== null || dramaAssets === source.dramaAssets);
-        rememberActiveProject(id);
-        // 恢复当前项目的待续轮询任务
-        // finally清除切换标记后才能取得本次恢复租约，不能在loading边界重绑。
-        queueMicrotask(() => {
-          if (switchSequence !== getProjectSwitchSequence() || get().currentProjectId !== id || get().switchingProjectName !== null) return;
-          resumePendingTasks(id).catch((e) => console.warn('[切换项目] 恢复待续任务失败:', e));
-        });
-        // 加载聊天会话
-        get().loadConversationsForProject(id).catch((e) => console.warn('[切换项目] 加载会话失败:', e));
-        get().repairInterruptedForProject(id).catch((e) => console.warn('[切换项目] 修复中断消息失败:', e));
-        // 项目切换只加载任务，不把应用运行期间的后台任务误判为中断。
-        get().loadAgentTasksForProject(id).catch((e) => console.warn('[切换项目] 加载 Agent 任务失败:', e));
-        // 项目记忆整部剧共用，按剧集项目加载。
-        get().loadProjectMemoriesForProject(ownerId).catch((e) => console.warn('[切换项目] 加载项目记忆失败:', e));
-
+        if (!entry) throw new Error('项目已不存在');
+        const openedId = await activateNativeProject(set, get, entry, id, assertCanReplaceSource);
+        rememberActiveProject(openedId);
+        get().loadConversationsForProject(openedId).catch((e) => console.warn('[切换项目] 加载会话失败:', e));
+        get().repairInterruptedForProject(openedId).catch((e) => console.warn('[切换项目] 修复中断消息失败:', e));
+        get().loadAgentTasksForProject(openedId).catch((e) => console.warn('[切换项目] 加载 Agent 任务失败:', e));
+        get().loadProjectMemoriesForProject(native.projectId).catch((e) => console.warn('[切换项目] 加载项目记忆失败:', e));
         setTimeout(() => window.dispatchEvent(new CustomEvent('canvas-fit-view')), 0);
-        return id;
+        return openedId;
       } catch (error) {
         if (isLatestSwitch()) get().showToast(error instanceof Error ? error.message : '项目切换失败，已保留当前画布', 'error');
         return undefined;
@@ -652,6 +595,7 @@ export function createProjectNavigationActions(
         }
         cancelProjectCanvasDerivations(projectId);
         clearProjectSnapshot(projectId);
+        await closeActiveFolderProject().catch(() => undefined);
         set({
           currentProjectId: null,
           projectWorkspaceView: 'canvas',
@@ -695,7 +639,6 @@ export function createProjectNavigationActions(
     },
 
     loadProject: async () => {
-      invalidateSeriesLibrarySave();
       const sequence = beginProjectSwitch();
       const assertCurrent = () => { if (sequence !== getProjectSwitchSequence()) throw new Error('项目加载已被新的导航取代'); };
       try {
@@ -709,43 +652,15 @@ export function createProjectNavigationActions(
           set({ projects: mapped, projectLoadStatus: 'loading' });
 
           const native = nativeBinding(mapped.find((project) => project.id === targetId));
-          if (native) {
-            const entry = catalog.native.find((item) => item.project.id === native.projectId);
-            if (!entry) throw new Error('新项目目录已变化');
-            const openedId = await activateNativeProject(set, get, entry, targetId, assertCurrent);
-            rememberActiveProject(openedId);
-            return;
-          }
-
-          const loadOptions = { recoverUndoTrash: true, assertCurrent };
-          const data = await fileService.loadProjectData(targetId, loadOptions);
-          assertCurrent();
-          if (hasProjectCanvasData(data)) {
-            const { emptyDramaAssetLibrary } = await import('../../types/dramaAssets');
-            const ownerId = data.parentId ?? targetId;
-            const ownerData = ownerId === targetId ? data : await fileService.loadProjectData(ownerId, loadOptions);
+          if (!native) throw new Error('项目目录已变化');
+          if (isFolderStoreEnabled() && !isRegisteredFolderProject(native.projectId)) {
+            await upgradeLegacyNativeProjectToFolder(native.projectId).catch(() => false);
             assertCurrent();
-            setLoadedLegacyView({
-              projects: withLoadedProjectSummaries(mapped, data, ownerData),
-              currentProjectId: targetId,
-              projectExecutionContext: undefined,
-              projectName: data.name || '已加载项目',
-              nodes: data.nodes as Node<BaseNodeData>[],
-              edges: data.edges as Edge[],
-              groups: getProjectGroups(data),
-              history: [],
-              historyIndex: -1,
-              dramaAssets: ownerData?.dramaAssets ?? emptyDramaAssetLibrary(),
-              projectLoadStatus: 'ready',
-            });
-            rememberActiveProject(targetId);
-          } else {
-            set({ currentProjectId: null, projectLoadStatus: 'error' });
-            get().showToast('项目加载失败，已阻止空画布覆盖原数据', 'error');
-            return;
           }
-          // 恢复待续轮询任务
-          resumePendingTasks(targetId!).catch((e) => console.warn('[加载项目] 恢复待续任务失败:', e));
+          const entry = catalog.native.find((item) => item.project.id === native.projectId);
+          if (!entry) throw new Error('项目目录已变化');
+          const openedId = await activateNativeProject(set, get, entry, targetId, assertCurrent);
+          rememberActiveProject(openedId);
         }
       } catch (error) {
         if (sequence !== getProjectSwitchSequence()) return;
@@ -756,7 +671,6 @@ export function createProjectNavigationActions(
     },
 
     initFromDb: () => {
-      invalidateSeriesLibrarySave();
       if (get().projectInitialized) return Promise.resolve();
       const pending = projectInitializations.get(get);
       if (pending) return pending;
@@ -776,10 +690,11 @@ export function createProjectNavigationActions(
           const mapped = catalog.projects.filter((project) => project.id !== 'default');
           const recoveringWebview = await isWebviewRecovery();
           assertInitialization();
-          const demoId = 'aicanvas-web-demo';
-          const demoProjectId = !recoveringWebview && typeof window !== 'undefined' && window.frameElement
-            && !fileService.isTauriEnv() && new URLSearchParams(window.location.search).get('demoProject') === demoId
-            && mapped.some((project) => project.id === demoId) ? demoId : null;
+          const demoQuery = !recoveringWebview && typeof window !== 'undefined' && window.frameElement
+            && !fileService.isTauriEnv() ? new URLSearchParams(window.location.search).get('demoProject') : null;
+          const demoProjectId = (demoQuery === WEB_DEMO_QUERY_ID || demoQuery === WEB_DEMO_CANVAS_ID)
+            && mapped.some((project) => project.id === WEB_DEMO_CANVAS_ID)
+            ? WEB_DEMO_CANVAS_ID : null;
           if ((!demoProjectId && get().config.startupView === 'project-library') || recoveringWebview) {
             // 启动页只读摘要；选定项目后才通过既有切换流程加载画布及项目域数据。
             set({
@@ -805,57 +720,28 @@ export function createProjectNavigationActions(
 
             const target = mapped.find((project) => project.id === targetId);
             const binding = nativeBinding(target);
-            if (binding) {
-              const entry = catalog.native.find((item) => item.project.id === binding.projectId);
-              if (!entry) throw new Error('新项目目录已变化');
-              set({ projects: mapped });
-              activeProjectId = await activateNativeProject(set, get, entry, targetId, assertInitialization);
-              rememberActiveProject(activeProjectId);
-            } else {
-            const loadOptions = { recoverUndoTrash: true, assertCurrent: assertInitialization };
-            const data = await fileService.loadProjectData(targetId, loadOptions);
-            const { emptyDramaAssetLibrary } = await import('../../types/dramaAssets');
-            assertInitialization();
-            if (hasProjectCanvasData(data)) {
-              activeProjectId = targetId;
-              const ownerId = data.parentId ?? targetId;
-              const ownerData = ownerId === targetId ? data : await fileService.loadProjectData(ownerId, loadOptions);
+            if (!binding) throw new Error('项目目录已变化');
+            if (isFolderStoreEnabled() && !isRegisteredFolderProject(binding.projectId)) {
+              await upgradeLegacyNativeProjectToFolder(binding.projectId).catch(() => false);
               assertInitialization();
-              setLoadedLegacyView({
-                projects: withLoadedProjectSummaries(mapped, data, ownerData),
-                currentProjectId: targetId,
-                projectExecutionContext: undefined,
-                projectName: data.name || '新项目',
-                nodes: data.nodes as Node<BaseNodeData>[],
-                edges: data.edges as Edge[],
-                groups: getProjectGroups(data),
-                dramaAssets: ownerData?.dramaAssets ?? emptyDramaAssetLibrary(),
-                projectLoadStatus: 'ready',
-              });
-              if (!demoProjectId) rememberActiveProject(targetId);
-            } else {
-              set({
-                projects: mapped,
-                currentProjectId: null,
-                projectName: '',
-                nodes: [],
-                edges: [],
-                groups: [],
-                dramaAssets: emptyDramaAssetLibrary(),
-                projectLoadStatus: 'error',
-              });
-              get().showToast('项目加载失败，已阻止空画布覆盖原数据', 'error');
             }
-            fileService.ensureProjectDataDir(targetId).catch((e) => console.warn('[初始化] 数据目录初始化失败:', e));
-            }
+            const entry = catalog.native.find((item) => item.project.id === binding.projectId);
+            if (!entry) throw new Error('项目目录已变化');
+            set({ projects: mapped });
+            activeProjectId = await activateNativeProject(set, get, entry, targetId, assertInitialization);
+            if (!demoProjectId) rememberActiveProject(activeProjectId);
           } else {
             const projectId = `p2-${crypto.randomUUID()}`, canvasId = `c2-${crypto.randomUUID()}`;
             const [owner, canvas] = await Promise.all([resolveProjectModel(projectId), resolveProjectModel(canvasId)]);
             assertInitialization();
             if (owner.dataModel !== 'missing' || canvas.dataModel !== 'missing') throw new Error('项目身份已被占用');
-            if (fileService.isTauriEnv()) await fileService.claimNativeProjectDataDir(projectId, '默认画布');
-            assertInitialization();
-            await createNativeProject({ projectId, canvasId, name: '默认画布' });
+            if (isFolderStoreEnabled()) {
+              await createFolderProject({ projectId, canvasId, name: '默认画布' });
+            } else {
+              if (fileService.isTauriEnv()) await fileService.claimNativeProjectDataDir(projectId, '默认画布');
+              assertInitialization();
+              await createNativeProject({ projectId, canvasId, name: '默认画布' });
+            }
             assertInitialization();
             nativeKnownIds.add(projectId); nativeKnownIds.add(canvasId);
             fileService.registerNativeProjectFolders([{ id: projectId, projectId }, { id: canvasId, projectId }]);
@@ -867,12 +753,8 @@ export function createProjectNavigationActions(
             activeProjectId = await activateNativeProject(set, get, entry, canvasId, assertInitialization);
             rememberActiveProject(activeProjectId);
           }
-          // 恢复当前项目的待续轮询任务
+          // 恢复当前项目的对话与项目记忆
           if (activeProjectId) {
-            if (get().projectLoadStatus === 'ready' && get().projectExecutionContext?.modelGeneration !== 1) {
-              resumePendingTasks(activeProjectId).catch((e) => console.warn('[初始化] 恢复待续任务失败:', e));
-            }
-            // 加载聊天会话
             get().loadConversationsForProject(activeProjectId).catch((e) => console.warn('[初始化] 加载会话失败:', e));
             get().repairInterruptedForProject(activeProjectId).catch((e) => console.warn('[初始化] 修复中断消息失败:', e));
             get().loadProjectMemoriesForProject(nativeBinding(get().projects.find((item) => item.id === activeProjectId))?.projectId

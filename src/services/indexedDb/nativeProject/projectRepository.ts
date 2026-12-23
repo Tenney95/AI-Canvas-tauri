@@ -13,6 +13,40 @@ import { hasControlCharacters } from '../../../utils/controlCharacters';
 import { isProjectSnapshotDataUrl } from '../../projectSnapshotValidation';
 import { assertProjectModelProjectSettings, assertProjectModelSettingsPolicy, withProjectTextModel } from '../../projectModelSettings';
 import { nativeChatImagePaths } from '../../../utils/chatImageReference';
+import {
+  ensureFolderRegistryLoaded,
+  isFolderStoreEnabled,
+  isRegisteredFolderProject,
+  resolveFolderProjectOwner,
+} from '../../projectStore/registryCache';
+import {
+  convertFolderProjectToSeries,
+  createFolderEpisode,
+  deleteFolderEpisode,
+  listFolderProjectIdentities,
+  listFolderRetiredIds,
+  readFolderCanvasPreviews,
+  readFolderEpisodeContent,
+  readFolderOutputHistoryTarget,
+  readFolderProjectAggregate,
+  readFolderProjectCapture,
+  readFolderProjectChatImagePaths,
+  readFolderProjectContent,
+  readFolderProjectSelection,
+  reorderFolderEpisodes,
+  saveFolderCanvasPreview,
+  saveFolderEpisodeContent,
+  saveFolderProjectContent,
+  saveFolderProjectTextModel,
+  saveFolderProjectView,
+  updateFolderEpisodeComposite,
+  updateFolderEpisodeMetadata,
+  updateFolderProjectMetadata,
+} from '../../projectStore/folderProjectRepository';
+
+function shouldUseFolderStore(options?: NativeProjectOptions): boolean {
+  return !options?.factory && isFolderStoreEnabled();
+}
 
 export const NATIVE_PROJECT_DATABASE_NAME = 'ai-canvas-native-projects-v2' as const;
 export const NATIVE_PROJECT_DATABASE_VERSION = 4 as const;
@@ -448,11 +482,22 @@ export async function readNativeCanvasPreviews(targets: readonly { projectId: st
   options: NativeProjectOptions = {}): Promise<Map<string, CanvasPreview>> {
   const previews = new Map<string, CanvasPreview>();
   if (!targets.length) return previews;
+  let remaining = targets;
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    const folderTargets = targets.filter((item) => isRegisteredFolderProject(item.projectId));
+    if (folderTargets.length) {
+      const folderPreviews = await readFolderCanvasPreviews(folderTargets);
+      for (const [canvasId, preview] of folderPreviews) previews.set(canvasId, preview);
+      remaining = targets.filter((item) => !isRegisteredFolderProject(item.projectId));
+    }
+    if (!remaining.length) return previews;
+  }
   const database = await openNativeProjectDatabase(false, options);
   if (!database) return previews;
   try {
     return await transact(database, 'readonly', options, async (tx) => {
-      await Promise.all(targets.map(async ({ projectId, canvasId }) => {
+      await Promise.all(remaining.map(async ({ projectId, canvasId }) => {
         if (!isNativeProjectId(projectId) || !isNativeCanvasId(canvasId)) return;
         const key = canvasPreviewKey(canvasId);
         const [project, canvas, row] = await Promise.all([
@@ -475,6 +520,13 @@ export async function saveNativeCanvasPreview(input: { projectId: string; canvas
   const { projectId, canvasId, expectedCanvasEpoch, snapshot } = input;
   if (!isNativeProjectId(projectId) || !isNativeCanvasId(canvasId) || !Number.isSafeInteger(expectedCanvasEpoch) || expectedCanvasEpoch < 0
     || snapshot !== undefined && !isNativePreviewSnapshot(snapshot)) return fail('invalid-canvas-preview');
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(projectId)) {
+      await saveFolderCanvasPreview({ projectId, canvasId, snapshot });
+      return;
+    }
+  }
   const database = await openNativeProjectDatabase(false, options);
   if (!database) return fail('project-not-found');
   try {
@@ -576,10 +628,14 @@ interface NativeIdentityCatalog { entries: NativeProjectIdentities[]; unavailabl
 /** 只读取项目根、分集摘要及画布键，打开时重新核验具体实体关系。 */
 async function scanNativeProjectIdentities(options: NativeProjectOptions, isolateInvalidProjects: boolean): Promise<NativeIdentityCatalog> {
   const unavailableIds = new Set<string>();
+  const folderEntries: NativeProjectIdentities[] = shouldUseFolderStore(options)
+    ? await listFolderProjectIdentities()
+    : [];
+  const folderIds = new Set(folderEntries.map((entry) => entry.project.id));
   const database = await openNativeProjectDatabase(false, options);
-  if (!database) return { entries: [], unavailableIds };
+  if (!database) return { entries: folderEntries, unavailableIds };
   try {
-    return await transact(database, 'readonly', options, async (tx) => {
+    const idbCatalog = await transact(database, 'readonly', options, async (tx) => {
       const memberLimit = 1_000_000;
       const canvasStore = tx.objectStore(CANVASES);
       const memberships = new Promise<Array<{ projectId: IDBValidKey; id: IDBValidKey }>>((resolve, reject) => {
@@ -681,6 +737,12 @@ async function scanNativeProjectIdentities(options: NativeProjectOptions, isolat
       }
       return { entries: [...entries.values()], unavailableIds };
     }, [ROOTS, EPISODES, CANVASES]);
+    if (!folderEntries.length) return idbCatalog;
+    // 已升级为 FolderV1 的项目以目录工程库为权威，合并时去重并覆盖原 IDB 兜底记录。
+    return {
+      entries: [...folderEntries, ...idbCatalog.entries.filter((entry) => !folderIds.has(entry.project.id))],
+      unavailableIds: idbCatalog.unavailableIds,
+    };
   } finally { database.close(); }
 }
 
@@ -697,6 +759,10 @@ export function readNativeProjectIdentityCatalog(options: NativeProjectOptions =
 /** 未找到返回 null；不创建缺失库，不查询或回退到旧库。 */
 export async function readNativeProject(projectId: string, options: NativeProjectOptions = {}): Promise<NativeProjectAggregate | null> {
   if (!isNativeProjectId(projectId)) return fail('invalid-project-id');
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(projectId)) return readFolderProjectAggregate(projectId);
+  }
   const database = await openNativeProjectDatabase(false, options);
   if (!database) return null;
   try { return await transact(database, 'readonly', options, (tx) => readInTransaction(tx, projectId)); }
@@ -707,6 +773,10 @@ export async function readNativeProject(projectId: string, options: NativeProjec
 export async function readNativeProjectCapture(projectId: string, options: NativeProjectOptions = {}):
 Promise<{ aggregate: NativeProjectAggregate; changeRevision: number; exchange: ProjectModelTransferExchange | null; includesHistory: false } | null> {
   if (!isNativeProjectId(projectId)) return fail('invalid-project-id');
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(projectId)) return readFolderProjectCapture(projectId);
+  }
   const database = await openNativeProjectDatabase(false, options);
   if (!database) return null;
   try {
@@ -733,6 +803,14 @@ Promise<{ aggregate: NativeProjectAggregate; changeRevision: number; exchange: P
 /** 助手附件展示只读取主根与归档文件绑定，无需加载整剧画布和正文。 */
 export async function readNativeProjectChatImagePaths(projectId: string, options: NativeProjectOptions = {}): Promise<Map<string, string>> {
   if (!isNativeProjectId(projectId)) return fail('invalid-project-id');
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(projectId)) {
+      const paths = await readFolderProjectChatImagePaths(projectId);
+      if (!paths) return fail('project-not-found');
+      return paths;
+    }
+  }
   const database = await openNativeProjectDatabase(false, options);
   if (!database) return fail('project-not-found');
   try {
@@ -774,6 +852,10 @@ export function validateContentSlice(project: ProjectRecord, content: ProjectCon
 export async function readNativeProjectSelection(projectId: string, requestedCanvasId?: string,
   options: NativeProjectOptions = {}): Promise<NativeProjectSelection | null> {
   if (!isNativeProjectId(projectId) || requestedCanvasId !== undefined && !isNativeCanvasId(requestedCanvasId)) return fail('invalid-identity');
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(projectId)) return readFolderProjectSelection(projectId, requestedCanvasId);
+  }
   const database = await openNativeProjectDatabase(false, options);
   if (!database) return null;
   try {
@@ -828,6 +910,10 @@ export async function readNativeProjectSelection(projectId: string, requestedCan
 export async function readNativeProjectContent(projectId: string, options: NativeProjectOptions = {}):
 Promise<{ project: ProjectRecord; content: ProjectContent; changeRevision: number } | null> {
   if (!isNativeProjectId(projectId)) return fail('invalid-project-id');
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(projectId)) return readFolderProjectContent(projectId);
+  }
   const database = await openNativeProjectDatabase(false, options);
   if (!database) return null;
   try {
@@ -867,6 +953,10 @@ function nativeCanvasBelongsToProject(index: IDBIndex, projectId: string, canvas
 export async function readNativeEpisodeContent(projectId: string, episodeId: string, options: NativeProjectOptions = {}):
 Promise<{ project: ProjectRecord; episode: EpisodeRecord; content: EpisodeContent; changeRevision: number } | null> {
   if (!isNativeProjectId(projectId) || !isNativeEpisodeId(episodeId)) return fail('invalid-identity');
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(projectId)) return readFolderEpisodeContent(projectId, episodeId);
+  }
   const database = await openNativeProjectDatabase(false, options);
   if (!database) return null;
   try {
@@ -913,6 +1003,10 @@ export async function saveNativeProjectContent(input: {
     || Object.keys(fixed.expectedRevisions).some((key) => !Object.values(fields).includes(key as keyof ProjectContent['revisions']))) {
     return fail('invalid-project-content');
   }
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(fixed.projectId)) return saveFolderProjectContent(fixed);
+  }
   await retrySettledNativeImageMove(fixed.projectId, options);
   const database = await openNativeProjectDatabase(false, options);
   if (!database) return fail('project-not-found');
@@ -953,6 +1047,11 @@ interface NativeOutputHistoryTarget {
 /** 生成记录只依赖当前画布身份及素材绑定，按主键核对其所属分集。 */
 export async function readNativeOutputHistoryTarget(canvasId: string, options: NativeProjectOptions = {}): Promise<NativeOutputHistoryTarget | null> {
   if (!isNativeCanvasId(canvasId)) return fail('invalid-canvas-id');
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    const owner = resolveFolderProjectOwner(canvasId);
+    if (owner) return readFolderOutputHistoryTarget(owner, canvasId);
+  }
   const database = await openNativeProjectDatabase(false, options);
   if (!database) return null;
   try {
@@ -980,22 +1079,33 @@ export async function readNativeOutputHistoryTarget(canvasId: string, options: N
 
 /** 列表只读取根记录；打开时仍须用 readNativeProject 核验完整聚合。 */
 export async function listNativeProjects(options: NativeProjectOptions = {}): Promise<ProjectRecord[]> {
+  const folderProjects: ProjectRecord[] = shouldUseFolderStore(options)
+    ? (await listFolderProjectIdentities()).map((item) => item.project)
+    : [];
+  const folderIds = new Set(folderProjects.map((project) => project.id));
   const database = await openNativeProjectDatabase(false, options);
-  if (!database) return [];
+  if (!database) return folderProjects;
   try {
-    return await transact(database, 'readonly', options, async (tx) => {
+    const idbProjects = await transact(database, 'readonly', options, async (tx) => {
       const projects = await request(tx.objectStore(ROOTS).getAll()) as ProjectRecord[];
       if (projects.length > 200_000 || projects.some((project) => !project || !isNativeProjectId(project.id)
         || !['standalone', 'series'].includes(project.kind)
         || project.lastOpenedCanvasId !== undefined && !isNativeCanvasId(project.lastOpenedCanvasId))) return fail('invalid-project-list');
       return projects;
     });
+    return folderProjects.length
+      ? [...folderProjects, ...idbProjects.filter((project) => !folderIds.has(project.id))]
+      : idbProjects;
   } finally { database.close(); }
 }
 
 /** 只读取已删除画布身份，用于防止导出时遗漏仍归属于旧画布的历史。 */
 export async function listNativeRetiredCanvasIds(projectId: string, options: NativeProjectOptions = {}): Promise<string[]> {
   if (!isNativeProjectId(projectId)) return fail('invalid-project-id');
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(projectId)) return listFolderRetiredIds(projectId, 'canvas');
+  }
   const database = await openNativeProjectDatabase(false, options);
   if (!database) return [];
   try {
@@ -1011,6 +1121,10 @@ export async function listNativeRetiredCanvasIds(projectId: string, options: Nat
 /** 已退役身份不能复活；恢复导入必须为同一逻辑对象分配新本机 ID。 */
 export async function listNativeRetiredIdentityIds(projectId: string, options: NativeProjectOptions = {}): Promise<string[]> {
   if (!isNativeProjectId(projectId)) return fail('invalid-project-id');
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(projectId)) return listFolderRetiredIds(projectId);
+  }
   const database = await openNativeProjectDatabase(false, options); if (!database) return [];
   try { return await transact(database, 'readonly', options, async (tx) => {
     const rows = await request(tx.objectStore(RETIRED).getAll()) as Array<{ id?: unknown; projectId?: unknown; kind?: unknown }>;
@@ -1110,6 +1224,12 @@ export async function updateNativeProjectMetadata(input: { projectId: string; ex
   const fixed = structuredClone(input), now = timestamp(fixed.now);
   if (fixed.name === undefined && fixed.defaultSettings === undefined) return fail('empty-project-mutation');
   const name = fixed.name === undefined ? undefined : nameValue(fixed.name);
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(fixed.projectId)) {
+      return updateFolderProjectMetadata({ ...fixed, ...(name === undefined ? {} : { name }), now });
+    }
+  }
   return mutate(fixed.projectId, fixed.expectedProjectEpoch, options, async (tx, current) => {
     const project: ProjectRecord = { ...current.project, ...(name === undefined ? {} : { name }),
       ...(fixed.defaultSettings === undefined ? {} : { defaultSettings: fixed.defaultSettings }),
@@ -1128,6 +1248,10 @@ Promise<{ project: ProjectRecord; changeRevision: number }> {
   if (!isNativeProjectId(projectId) || !Number.isSafeInteger(expectedProjectEpoch) || expectedProjectEpoch < 0
     || modelId !== undefined && (typeof modelId !== 'string' || !modelId.trim() || modelId !== modelId.trim() || hasControlCharacters(modelId))) {
     return fail('invalid-project-text-model');
+  }
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(projectId)) return saveFolderProjectTextModel(input);
   }
   const database = await openNativeProjectDatabase(false, options);
   if (!database) return fail('project-not-found');
@@ -1160,6 +1284,12 @@ options: NativeProjectOptions = {}): Promise<NativeProjectAggregate> {
   if (!isNativeEpisodeId(fixed.episodeId) || !Number.isSafeInteger(fixed.expectedEpisodeRevision) || fixed.expectedEpisodeRevision < 0
     || fixed.name === undefined && fixed.settingsPolicy === undefined) return fail('invalid-episode-mutation');
   const name = fixed.name === undefined ? undefined : nameValue(fixed.name);
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(fixed.projectId)) {
+      return updateFolderEpisodeMetadata({ ...fixed, ...(name === undefined ? {} : { name }), now });
+    }
+  }
   return mutate(fixed.projectId, fixed.expectedProjectEpoch, options, async (tx, current) => {
     const episode = current.episodes.find((item) => item.id === fixed.episodeId);
     if (!episode || episode.revision !== fixed.expectedEpisodeRevision) return fail('episode-version-conflict');
@@ -1188,6 +1318,10 @@ options: NativeProjectOptions = {}): Promise<{ episode: EpisodeRecord; content: 
     || fixed.contentPatch !== undefined && (!fixed.contentPatch || typeof fixed.contentPatch !== 'object' || Array.isArray(fixed.contentPatch)
       || Object.keys(fixed.contentPatch).some((key) => !['outline', 'script', 'scriptFile', 'creative', 'assetRoster'].includes(key)))
     || !Object.keys(fixed.contentPatch ?? {}).length && fixed.creationProfile === undefined && fixed.teamProfileOverride === undefined) return fail('invalid-episode-mutation');
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(fixed.projectId)) return updateFolderEpisodeComposite({ ...fixed, now });
+  }
   const database = await openNativeProjectDatabase(false, options);
   if (!database) return fail('project-not-found');
   try {
@@ -1308,6 +1442,12 @@ export async function convertNativeProjectToSeries(input: { projectId: string; e
   const fixed = structuredClone(input), episodeId = fixed.episodeId ?? `e2-${crypto.randomUUID()}`;
   const name = nameValue(fixed.name), now = timestamp(fixed.now);
   if (!isNativeEpisodeId(episodeId)) return fail('invalid-identity');
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(fixed.projectId)) {
+      return convertFolderProjectToSeries({ ...fixed, episodeId, name, now });
+    }
+  }
   return mutate(fixed.projectId, fixed.expectedProjectEpoch, options, async (tx, current) => {
     const canvas = current.canvas;
     if (current.project.kind !== 'standalone' || !canvas || canvas.id !== fixed.expectedCanvasId || canvas.epoch !== fixed.expectedCanvasEpoch
@@ -1342,6 +1482,12 @@ export async function convertNativeProjectToSeries(input: { projectId: string; e
 export async function createNativeEpisode(input: NativeEpisodeSeed & { projectId: string; expectedProjectEpoch: number; now?: number },
   options: NativeProjectOptions = {}): Promise<NativeProjectAggregate> {
   const fixed = structuredClone(input), now = timestamp(fixed.now);
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(fixed.projectId)) {
+      return createFolderEpisode({ ...fixed, now });
+    }
+  }
   return mutate(fixed.projectId, fixed.expectedProjectEpoch, options, async (tx, current) => {
     if (current.project.kind !== 'series') return fail('not-series');
     const rank = current.episodes.length ? increment(current.episodes.reduce((max, episode) => Math.max(max, episode.orderRank), 0)) : 0;
@@ -1379,6 +1525,24 @@ export async function* appendNativeEpisodesInOrder(input: { projectId: string; e
   if (episodes.length === 1) return;
   const last = initial.episodes.at(-1);
   if (!last) return fail('incomplete-project');
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(projectId)) {
+      let nextEpoch = initial.project.epoch;
+      for (const planned of episodes.slice(1)) {
+        const next = seed(planned);
+        const created = await createFolderEpisode({
+          ...next,
+          projectId,
+          expectedProjectEpoch: nextEpoch,
+          now,
+        });
+        nextEpoch = created.project.epoch;
+        yield next.canvasId;
+      }
+      return;
+    }
+  }
   let checkpoint = { projectEpoch: initial.project.epoch, episode: last };
   const database = await openNativeProjectDatabase(false, options);
   if (!database) return fail('project-not-found');
@@ -1423,7 +1587,7 @@ export async function saveNativeProjectView(input: {
   episode?: { expectedEpisodeRevision: number; expectedContentRevision: number;
     patch: Partial<Pick<EpisodeContent, 'outline' | 'script' | 'scriptFile' | 'creative' | 'assetRoster'>> };
   now?: number;
-}, options: NativeProjectOptions & { imageMove?: NativeImageMovePermit } = {}): Promise<{ canvas: CanvasDocument; content: ProjectContent | null;
+}, options: NativeProjectOptions & { imageMove?: NativeImageMovePermit; allowReconnect?: boolean } = {}): Promise<{ canvas: CanvasDocument; content: ProjectContent | null;
   episodeContent: EpisodeContent | null; changeRevision: number }> {
   const fixed = structuredClone(input), now = timestamp(fixed.now);
   if (!isNativeProjectId(fixed.projectId) || !isNativeCanvasId(fixed.canvasId)
@@ -1444,6 +1608,12 @@ export async function saveNativeProjectView(input: {
     || Array.isArray(episodeUpdate.patch) || !Object.keys(episodeUpdate.patch).length
     || Object.keys(episodeUpdate.patch).some((key) => !['outline', 'script', 'scriptFile', 'creative', 'assetRoster'].includes(key)))) {
     return fail('invalid-episode-content');
+  }
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(fixed.projectId)) {
+      return saveFolderProjectView({ ...fixed, now, allowReconnect: options.allowReconnect });
+    }
   }
   if (!options.imageMove) await retrySettledNativeImageMove(fixed.projectId, options);
   const database = await openNativeProjectDatabase(false, options);
@@ -1500,6 +1670,10 @@ export async function saveNativeEpisodeContent(input: { projectId: string; expec
   if (!isNativeEpisodeId(fixed.episodeId) || !fixed.patch || Object.keys(fixed.patch).some((key) =>
     !['outline', 'script', 'scriptFile', 'creative', 'assetRoster'].includes(key)) || !isNativeProjectId(fixed.projectId)
     || !isNativeCanvasId(fixed.expectedCanvasId)) return fail('invalid-episode-content');
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(fixed.projectId)) return saveFolderEpisodeContent({ ...fixed, now });
+  }
   const database = await openNativeProjectDatabase(false, options);
   if (!database) return fail('project-not-found');
   try {
@@ -1528,6 +1702,10 @@ export async function reorderNativeEpisodes(input: { projectId: string; expected
 options: NativeProjectOptions = {}): Promise<EpisodeRecord[]> {
   const fixed = structuredClone(input), now = timestamp(fixed.now);
   if (!Array.isArray(fixed.expectedEpisodes) || !Array.isArray(fixed.orderedEpisodeIds)) return fail('invalid-order');
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(fixed.projectId)) return reorderFolderEpisodes({ ...fixed, now });
+  }
   return mutate(fixed.projectId, fixed.expectedProjectEpoch, options, async (tx, current) => {
     if (current.project.kind !== 'series' || fixed.expectedEpisodes.length !== current.episodes.length
       || fixed.orderedEpisodeIds.length !== current.episodes.length) return fail('episode-version-conflict');
@@ -1554,6 +1732,10 @@ export async function deleteNativeEpisode(input: { projectId: string; expectedPr
 options: NativeProjectOptions = {}): Promise<NativeProjectAggregate> {
   const fixed = structuredClone(input), now = timestamp(fixed.now);
   if (!isNativeEpisodeId(fixed.episodeId)) return fail('invalid-identity');
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(fixed.projectId)) return deleteFolderEpisode({ ...fixed, now });
+  }
   return mutate(fixed.projectId, fixed.expectedProjectEpoch, options, async (tx, current) => {
     const episode = current.episodes.find((item) => item.id === fixed.episodeId);
     const canvas = episode && current.canvases.find((item) => item.id === episode.canvasId);

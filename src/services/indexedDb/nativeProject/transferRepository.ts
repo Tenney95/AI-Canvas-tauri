@@ -121,6 +121,40 @@ export async function deleteNativeProject(input: { projectId: string; expectedPr
   } finally { database.close(); }
 }
 
+/** 若已升级为 FolderV1 的项目在原 IDB 中仍有兜底副本，删除项目时同步清理以防下次刷新复活。 */
+export async function retireLegacyNativeIdbCopyIfPresent(
+  projectId: string,
+  options: NativeProjectOptions = {},
+): Promise<boolean> {
+  if (!isNativeProjectId(projectId)) return false;
+  const database = await openNativeProjectDatabase(false, options);
+  if (!database) return false;
+  try {
+    return await transact(database, 'readwrite', options, async (tx) => {
+      const current = await readInTransaction(tx, projectId);
+      if (!current) return false;
+      const now = Date.now();
+      await Promise.all([
+        request(tx.objectStore(ROOTS).delete(projectId)),
+        request(tx.objectStore(CONTENTS).delete(projectId)),
+        request(tx.objectStore(REVISIONS).delete(projectId)),
+        request(tx.objectStore(RETIRED).put({ id: projectId, projectId, kind: 'project', deletedAt: now })),
+        ...current.episodes.flatMap((episode) => [
+          request(tx.objectStore(EPISODES).delete(episode.id)),
+          request(tx.objectStore(EPISODE_CONTENTS).delete(episode.id)),
+          request(tx.objectStore(RETIRED).put({ id: episode.id, projectId, kind: 'episode', deletedAt: now })),
+        ]),
+        ...current.canvases.flatMap((canvas) => [
+          request(tx.objectStore(CANVASES).delete(canvas.id)),
+          request(tx.objectStore(EXCHANGE).delete(canvasPreviewKey(canvas.id))),
+          request(tx.objectStore(RETIRED).put({ id: canvas.id, projectId, kind: 'canvas', deletedAt: now })),
+        ]),
+      ]);
+      return true;
+    }, STORES);
+  } finally { database.close(); }
+}
+
 export interface NativeRetainedProjectRecycle { projectId: string; requestId: string; deletedAt: number }
 
 /** 只列出已经删除、确曾发起回收且明确保留目录的作品。 */

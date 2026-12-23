@@ -217,7 +217,7 @@ fn is_secret_path<R: Runtime>(app: &tauri::AppHandle<R>, resolved: &Path) -> boo
     is_under_secret_dir(&secret_dir, resolved)
 }
 
-/// 除凭据外，智能体来源映射与插件信任快照也只能由 Rust 专用命令读取。
+/// 除凭据外，智能体来源映射、插件信任快照与项目注册表也只能由 Rust 专用命令读取。
 fn is_private_app_path<R: Runtime>(app: &tauri::AppHandle<R>, resolved: &Path) -> bool {
     is_secret_path(app, resolved)
         || is_private_rendezvous(app, resolved, false)
@@ -225,14 +225,15 @@ fn is_private_app_path<R: Runtime>(app: &tauri::AppHandle<R>, resolved: &Path) -
         || crate::plugin_registry::is_plugin_private_path(app, resolved)
         || crate::comfyui::installation::is_private_path(app, resolved)
         || crate::project_model_safety::is_private_path(app, resolved, false)
+        || crate::project_store::registry::is_private_path(app, resolved)
 }
 
 fn paths_overlap(left: &Path, right: &Path) -> bool {
     is_within(left, right) || is_within(right, left)
 }
 
-/// 用作 Blender 项目根时，既不能位于私有目录内，也不能成为私有目录的祖先。
-fn overlaps_private_app_path<R: Runtime>(
+/// 用作项目根或 Blender 项目根时，既不能位于私有目录内，也不能成为私有目录的祖先。
+pub(crate) fn overlaps_private_app_path<R: Runtime>(
     app: &tauri::AppHandle<R>,
     resolved: &Path,
 ) -> bool {
@@ -251,6 +252,7 @@ fn overlaps_private_app_path<R: Runtime>(
         || crate::blender_runtime::is_blender_private_path_overlap(app, resolved)
         || crate::comfyui::installation::overlaps_private_path(app, resolved)
         || crate::project_model_safety::is_private_path(app, resolved, true)
+        || crate::project_store::registry::overlaps_private_path(app, resolved)
 }
 
 /// These same-user channels have dedicated native entry points.
@@ -559,7 +561,10 @@ pub fn authorize_existing_plain_file_with_roots<R: Runtime>(
         return Err(INVALID_FILE.to_string());
     }
     let path = PathBuf::from(trimmed);
-    if !path.is_absolute() || is_native_project_binding_file(&path) {
+    if !path.is_absolute()
+        || is_native_project_binding_file(&path)
+        || crate::project_store::is_project_meta_path(&path)
+    {
         return Err(INVALID_FILE.to_string());
     }
     let metadata = std::fs::symlink_metadata(&path).map_err(|_| INVALID_FILE.to_string())?;
@@ -572,6 +577,7 @@ pub fn authorize_existing_plain_file_with_roots<R: Runtime>(
     if !resolved_metadata.is_file()
         || is_link_or_reparse(&resolved_metadata)
         || is_native_project_binding_file(&resolved)
+        || crate::project_store::is_project_meta_path(&resolved)
         || is_private_app_path(app, &resolved)
         || (!extra_roots.is_empty() && overlaps_private_app_path(app, &resolved))
         || !is_authorized(app, &resolved, PathAccess::Read, extra_roots)
@@ -597,12 +603,16 @@ pub fn authorize_path_with_roots<R: Runtime>(
     access: PathAccess,
     extra_roots: &[PathBuf],
 ) -> Result<PathBuf, String> {
-    if is_native_project_binding_file(Path::new(raw)) {
-        return Err("项目归属标记由原生仓储管理".into());
+    if is_native_project_binding_file(Path::new(raw))
+        || crate::project_store::is_project_meta_path(Path::new(raw))
+    {
+        return Err("项目工程元文件由原生仓储管理".into());
     }
     let resolved = resolve_path(raw, access)?;
-    if is_native_project_binding_file(&resolved) {
-        return Err("项目归属标记由原生仓储管理".into());
+    if is_native_project_binding_file(&resolved)
+        || crate::project_store::is_project_meta_path(&resolved)
+    {
+        return Err("项目工程元文件由原生仓储管理".into());
     }
     // 递归读取、归档、解包和删除类命令只在这里校验一次根路径。除了私有子树本身，
     // 也必须拒绝它们的祖先；否则 appLocalData 根会把 secrets/plugin-private 一并暴露。

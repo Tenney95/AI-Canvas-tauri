@@ -11,11 +11,10 @@ import { configValuesEqual } from './configPatch';
 import { listProjectCatalog } from './projectModelRouter';
 import { GENERAL_ASSISTANT_SCOPE_ID } from './chat/assistantScope';
 import { readNativeProjectCapture, listNativeRetiredCanvasIds, type NativeProjectAggregate } from './indexedDb/nativeProjectRepository';
-import { visitProjectImportRecoveries } from './indexedDb/projectImportRepository';
 import { indexNativeVideoEditorProjectsByCanvas } from './indexedDb/nativeVideoEditorRepository';
 import { matchesNativeProjectCatalogBinding, projectNativeCatalogEntry, type NativeProjectViewItem } from '../store/nativeProjectView';
 import {
-  getProjectById, getAllGlobalCharacters, getAllGlobalDramaAssets,
+  getAllGlobalCharacters, getAllGlobalDramaAssets,
   getHistoryEntriesPage, getProjectConversations, getConversationMessages,
   getProjectAgentTasks, listVideoEditorProjectsByProject, getAllWorkflows, getAllPresets,
   getAssetImageRecords,
@@ -176,7 +175,7 @@ export async function loadAssetUsage(target: AssetUsageProbe | readonly AssetUsa
   const { useAppStore } = await import('../store/useAppStore');
   const initial = useAppStore.getState();
   const catalog = await listProjectCatalog(); check(signal);
-  const nativeCatalog = catalog.filter((entry): entry is Extract<typeof entry, { dataModel: 'native' }> => entry.dataModel === 'native');
+  const nativeCatalog = catalog;
   const nativeViews = nativeCatalog.flatMap(projectNativeCatalogEntry);
   const nativeById = new Map(nativeViews.map((project) => [project.id, project]));
   for (const project of initial.projects) {
@@ -185,8 +184,7 @@ export async function loadAssetUsage(target: AssetUsageProbe | readonly AssetUsa
       throw new Error(t('项目引用读取不完整，请重试'));
     }
   }
-  const summaries = catalog.filter((entry) => entry.dataModel === 'legacy').map((entry) => entry.project);
-  const projects = new Map([...summaries, ...nativeViews, ...initial.projects].filter((project) => project.id !== 'default').map((project) => [project.id, project]));
+  const projects = new Map([...nativeViews, ...initial.projects].filter((project) => project.id !== 'default').map((project) => [project.id, project]));
   const nativeCaptures = new Map<string, { aggregate: NativeProjectAggregate; changeRevision: number; retired: string[] }>();
   for (const entry of nativeCatalog) {
     const [capture, retired] = await Promise.all([readNativeProjectCapture(entry.project.id), listNativeRetiredCanvasIds(entry.project.id)]); check(signal);
@@ -198,23 +196,16 @@ export async function loadAssetUsage(target: AssetUsageProbe | readonly AssetUsa
     nativeCaptures.set(entry.project.id, { aggregate: capture.aggregate, changeRevision: capture.changeRevision, retired });
   }
   const storedProjects = new Map<string, { nodes: unknown[]; dramaAssets?: unknown }>();
-  const storedLegacyProjects = new Map<string, unknown>();
   for (const project of projects.values()) {
     const binding = (project as NativeProjectViewItem).nativeView;
-    if (binding) {
-      const aggregate = nativeCaptures.get(binding.projectId)?.aggregate;
-      const canvas = binding.canvasId ? aggregate?.canvases.find((item) => item.id === binding.canvasId) : undefined;
-      if (!aggregate || binding.canvasId && (!canvas || canvas.episodeId !== binding.episodeId)
-        || !binding.canvasId && (aggregate.project.kind !== 'series' || project.id !== aggregate.project.id)) {
-        throw new Error(t('项目引用读取不完整，请重试'));
-      }
-      storedProjects.set(project.id, { nodes: canvas?.nodes ?? [], dramaAssets: aggregate.content.dramaAssets });
-    } else {
-      const stored = await getProjectById(project.id); check(signal);
-      if (!stored || !Array.isArray(stored.nodes)) throw new Error(t('项目引用读取不完整，请重试'));
-      storedProjects.set(project.id, { nodes: stored.nodes, dramaAssets: stored.dramaAssets });
-      if (directories.length) storedLegacyProjects.set(project.id, stored);
+    if (!binding) throw new Error(t('项目引用读取不完整，请重试'));
+    const aggregate = nativeCaptures.get(binding.projectId)?.aggregate;
+    const canvas = binding.canvasId ? aggregate?.canvases.find((item) => item.id === binding.canvasId) : undefined;
+    if (!aggregate || binding.canvasId && (!canvas || canvas.episodeId !== binding.episodeId)
+      || !binding.canvasId && (aggregate.project.kind !== 'series' || project.id !== aggregate.project.id)) {
+      throw new Error(t('项目引用读取不完整，请重试'));
     }
+    storedProjects.set(project.id, { nodes: canvas?.nodes ?? [], dramaAssets: aggregate.content.dramaAssets });
   }
   const storedGlobals = [...await getAllGlobalCharacters(), ...await getAllGlobalDramaAssets()]; check(signal);
   const kinds = (library: unknown): Map<string, DramaAssetKind> => {
@@ -276,7 +267,6 @@ export async function loadAssetUsage(target: AssetUsageProbe | readonly AssetUsa
   }
   const rootsByProject = new Map<string, string | undefined>();
   const nativeEditors = await indexNativeVideoEditorProjectsByCanvas(new Set(nativeCaptures.keys()), { signal });
-  const recoveryChecks = new Map<string, (value: unknown) => void>();
   for (const project of projects.values()) {
     check(signal);
     const stored = storedProjects.get(project.id)!;
@@ -285,7 +275,7 @@ export async function loadAssetUsage(target: AssetUsageProbe | readonly AssetUsa
     const canvas = binding?.canvasId ? aggregate?.canvases.find((item) => item.id === binding.canvasId) : undefined;
     const roots = binding ? nativeRoots.get(binding.projectId) : undefined;
     const primaryRoot = aggregate ? roots?.get(aggregate.project.storageRootRef) : undefined;
-    const root = binding ? (canvas ? roots?.get(canvas.storageRootRef) : primaryRoot) : await getProjectDataDir(project.id); check(signal);
+    const root = binding ? (canvas ? roots?.get(canvas.storageRootRef) : primaryRoot) : undefined;
     if (binding && needsFileRoots && !root) throw new Error(t('项目素材目录读取不完整，请重试'));
     assertIndependentRoot(root);
     rootsByProject.set(project.id, root ?? undefined);
@@ -293,17 +283,6 @@ export async function loadAssetUsage(target: AssetUsageProbe | readonly AssetUsa
     const library = record(storedProjects.get(ownerId)).dramaAssets;
     const context = { root: root ?? undefined, roots, ownerId, projectKinds: kinds(library), globalKinds, globalAssets, projectAssets: assetMap(library),
       nodes: new Map((stored.nodes as unknown[]).map((node) => [String(record(node).id), node] as const)), nodeIds: new Set<string>() };
-    if (directories.length && !binding) {
-      const storedContext = { ...context };
-      const key = `legacy-content:${project.id}`;
-      const checkContent = (value: unknown) => {
-        if (!locations.has(key) && matchesAssetUsage(value, target, storedContext)) {
-          add({ key, kind: 'creative', projectId: project.id, projectName: project.name, name: t('项目资料') });
-        }
-      };
-      checkContent(storedLegacyProjects.get(project.id));
-      if (!project.parentId) recoveryChecks.set(project.id, checkContent);
-    }
     const outputIds = (nodes: unknown[]) => new Set(nodes.filter((item) => {
       const node = record(item); const data = record(node.data); const type = String(node.type ?? data.type ?? '');
       const media = type.includes('video') ? { videoUrl: data.videoUrl } : type.includes('audio') ? { audioUrl: data.audioUrl } : { imageUrl: data.imageUrl, thumbnailUrl: data.thumbnailUrl };
@@ -357,9 +336,6 @@ export async function loadAssetUsage(target: AssetUsageProbe | readonly AssetUsa
     for (const editor of await listVideoEditorProjectsByProject(project.id, nativeEditors)) if (matchesAssetUsage(editor, target, context)) add({ key: `video-editor:${editor.id}`, kind: 'video-editor',
       projectId: project.id, projectName: project.name, nodeId: editor.nodeId, name: t('剪辑工程') });
   }
-  if (recoveryChecks.size) await visitProjectImportRecoveries((recovery) => {
-    recoveryChecks.get(recovery.ownerId)?.(recovery);
-  }, signal);
   // 已删除画布的业务正文已移除，但历史、会话和任务仍可能引用素材。
   for (const [ownerId, capture] of nativeCaptures) {
     const view = nativeViews.find((item) => item.nativeView.projectId === ownerId)!;

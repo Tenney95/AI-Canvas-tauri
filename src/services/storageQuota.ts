@@ -6,7 +6,17 @@
  * 可以直接给用户看的中文说明，并附上实际用量。
  */
 
-export type StorageFailureKind = 'quota' | 'disk-full' | 'unknown';
+import { parseProjectStoreError } from './projectStore/types';
+
+export type StorageFailureKind =
+  | 'quota'
+  | 'disk-full'
+  | 'directory-unavailable'
+  | 'read-only'
+  | 'busy-locked'
+  | 'corrupt'
+  | 'version-conflict'
+  | 'unknown';
 
 export interface StorageEstimate {
   usage: number;
@@ -51,6 +61,25 @@ export function isDiskFullError(error: unknown): boolean {
 }
 
 export function classifyStorageError(error: unknown): StorageFailureKind {
+  const storeError = parseProjectStoreError(error);
+  if (storeError) {
+    switch (storeError.code) {
+      case 'diskFull':
+        return 'disk-full';
+      case 'directoryUnavailable':
+        return 'directory-unavailable';
+      case 'readOnly':
+        return 'read-only';
+      case 'busyLocked':
+        return 'busy-locked';
+      case 'corrupt':
+        return 'corrupt';
+      case 'versionConflict':
+        return 'version-conflict';
+      default:
+        break;
+    }
+  }
   if (isQuotaError(error)) return 'quota';
   if (isDiskFullError(error)) return 'disk-full';
   return 'unknown';
@@ -74,6 +103,21 @@ export async function describeStorageError(error: unknown): Promise<{ kind: Stor
   const kind = classifyStorageError(error);
   if (kind === 'disk-full') {
     return { kind, reason: '磁盘空间不足，无法写入项目文件' };
+  }
+  if (kind === 'directory-unavailable') {
+    return { kind, reason: '项目目录当前不可用（外接盘可能已断开或路径失效），请重新连接目录后按 Ctrl+S 保存' };
+  }
+  if (kind === 'read-only') {
+    return { kind, reason: '项目文件夹或工程库为只读状态，请检查文件夹权限或解除只读属性' };
+  }
+  if (kind === 'busy-locked') {
+    return { kind, reason: '项目文件夹正被其他程序或窗口占用，请关闭占用后重试' };
+  }
+  if (kind === 'corrupt') {
+    return { kind, reason: '项目工程库损坏，无法直接写入，请尝试从本地备份恢复' };
+  }
+  if (kind === 'version-conflict') {
+    return { kind, reason: '项目版本已发生变化，已阻止覆盖，请重新打开项目后核对' };
   }
   if (kind === 'quota') {
     const estimate = await estimateBrowserStorage();

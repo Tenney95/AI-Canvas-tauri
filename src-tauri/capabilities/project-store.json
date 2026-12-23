@@ -1,0 +1,7 @@
+{
+  "identifier": "project-store",
+  "description": "Folder-backed self-contained project storage, local main window only; native origin, caller, and path checks are also required.",
+  "local": true,
+  "windows": ["main"],
+  "permissions": ["allow-project-store"]
+}

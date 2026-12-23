@@ -4,6 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CanvasProject } from '../../src/types';
 import type { AssetFileEntry } from '../../src/services/fs/core';
+import type { NativeProjectViewItem } from '../../src/store/nativeProjectView';
 
 const mocks = vi.hoisted(() => ({
   directories: new Map<string, Array<{ name: string; isDirectory: boolean; isFile: boolean }>>(),
@@ -19,11 +20,40 @@ const mocks = vi.hoisted(() => ({
   getAllProjects: vi.fn(),
   getProjectById: vi.fn(),
   remove: vi.fn(),
+  invoke: vi.fn(),
 }));
+
+const NATIVE_IDS: Record<string, { projectId: string; canvasId: string; rootRef: string }> = {
+  project: { projectId: 'p2-11111111-1111-4111-8111-111111111111', canvasId: 'c2-11111111-1111-4111-8111-111111111111', rootRef: 'r2-11111111-1111-4111-8111-111111111111' },
+  second: { projectId: 'p2-22222222-2222-4222-8222-222222222222', canvasId: 'c2-22222222-2222-4222-8222-222222222222', rootRef: 'r2-22222222-2222-4222-8222-222222222222' },
+  a: { projectId: 'p2-33333333-3333-4333-8333-333333333333', canvasId: 'c2-33333333-3333-4333-8333-333333333333', rootRef: 'r2-33333333-3333-4333-8333-333333333333' },
+  b: { projectId: 'p2-44444444-4444-4444-8444-444444444444', canvasId: 'c2-44444444-4444-4444-8444-444444444444', rootRef: 'r2-44444444-4444-4444-8444-444444444444' },
+};
+const SHORT_ID_BY_NATIVE = new Map(Object.entries(NATIVE_IDS).map(([short, ids]) => [ids.projectId, short]));
+
+function makeNativeRecord(item: CanvasProject) {
+  const short = SHORT_ID_BY_NATIVE.get(item.id) ?? item.name;
+  const ids = NATIVE_IDS[short] ?? { projectId: item.id, canvasId: item.id, rootRef: `r2-${item.id}` };
+  const project = {
+    id: ids.projectId, name: short, kind: 'standalone' as const, createdAt: item.createdAt, updatedAt: item.updatedAt, epoch: 1,
+    dataFolder: short, storageRootRef: ids.rootRef,
+    storageBindings: [{ rootRef: ids.rootRef, folderName: short, sourceRecordIds: [ids.projectId], source: 'project-managed' as const }],
+  };
+  return { project, ...ids, short };
+}
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
 
 vi.mock('@tauri-apps/plugin-fs', async (importOriginal) => ({
   ...await importOriginal<typeof import('@tauri-apps/plugin-fs')>(),
-  mkdir: async (path: string) => { if (!mocks.directories.has(path)) mocks.directories.set(path, []); },
+  mkdir: async (path: string, options?: { recursive?: boolean }) => {
+    if (mocks.directories.has(path)) return;
+    if (options?.recursive) {
+      const parent = path.slice(0, path.lastIndexOf('/'));
+      if (parent && !mocks.directories.has(parent)) mocks.directories.set(parent, []);
+    }
+    mocks.directories.set(path, []);
+  },
   rename: async (source: string, target: string) => {
     const size = mocks.sizes.get(source);
     if (size === undefined || mocks.sizes.has(target)) throw new Error('unexpected rename');
@@ -47,13 +77,33 @@ vi.mock('../../src/services/indexedDbService', async (importOriginal) => ({
   getAllProjects: mocks.getAllProjects,
   getProjectById: mocks.getProjectById,
 }));
-vi.mock('../../src/services/indexedDb/projectImportRepository', () => ({ visitProjectImportRecoveries: async () => {} }));
-vi.mock('../../src/services/projectModelRouter', () => ({ listProjectCatalog: async () => (await mocks.getAllProjects())
-  .map((project: CanvasProject) => ({ dataModel: 'legacy', project })) }));
-vi.mock('../../src/services/indexedDb/legacyProjectWriteGuard', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../../src/services/indexedDb/legacyProjectWriteGuard')>(),
-  assertLegacyProjectWritesAllowed: async () => undefined,
+vi.mock('../../src/services/projectModelRouter', () => ({
+  listProjectCatalog: async () => (await mocks.getAllProjects()).map((item: CanvasProject) => {
+    const { project, canvasId } = makeNativeRecord(item);
+    return { dataModel: 'native' as const, project, episodes: [], episodeIds: [], canvasIds: [canvasId] };
+  }),
 }));
+vi.mock('../../src/services/indexedDb/nativeProjectRepository', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/services/indexedDb/nativeProjectRepository')>(),
+  readNativeProjectCapture: async (id: string) => {
+    const short = SHORT_ID_BY_NATIVE.get(id) ?? id;
+    const record = await mocks.getProjectById(short);
+    if (!record || !Array.isArray(record.nodes)) return null;
+    const { project, canvasId, rootRef } = makeNativeRecord(record);
+    const canvas = { id: canvasId, projectId: project.id, episodeId: null, storageRootRef: rootRef,
+      nodes: record.nodes, edges: [], groups: [], epoch: 1, revision: 0, revisionScope: 'project' as const };
+    return {
+      aggregate: { project, content: { projectId: project.id, revisions: { source: 0, script: 0, storyGraph: 0, assets: 0 } },
+        canvas, canvases: [canvas], episodes: [], episodeContents: [] },
+      changeRevision: 0, exchange: null, includesHistory: false,
+    };
+  },
+}));
+vi.mock('../../src/services/fs/nativeStorageReferences', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/services/fs/nativeStorageReferences')>(),
+  readNativeStorageSnapshot: async () => ({ exchange: [], transfers: [], retired: [] }),
+}));
+vi.mock('../../src/services/nodeMediaCopy', () => ({ isNodeMediaCopySource: () => false }));
 vi.mock('../../src/services/fs/core', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/services/fs/core')>(),
   isTauriEnv: () => true,
@@ -94,12 +144,16 @@ function confirmedFile(path: string) {
   return { path, root: '/' + path.split('/')[1], size: 10, digest: 'a'.repeat(64) };
 }
 
-function project(id: string): CanvasProject {
-  return { id, name: id, createdAt: 1, updatedAt: 1 };
+function project(id: string): NativeProjectViewItem {
+  const ids = NATIVE_IDS[id];
+  return { id: ids?.canvasId ?? id, name: id, createdAt: 1, updatedAt: 1,
+    nativeView: { projectId: ids?.projectId ?? id, canvasId: ids?.canvasId ?? id, episodeId: null } };
 }
 
 describe('project thumbnail directories stay outside asset scans', () => {
   beforeEach(() => {
+    mocks.invoke.mockImplementation(async (_command: string, args: { projectId: string }) =>
+      `/${SHORT_ID_BY_NATIVE.get(args.projectId) ?? args.projectId}`);
     mocks.getAllProjects.mockResolvedValue([]);
     mocks.getProjectById.mockImplementation(async (id: string) => ({ ...project(id), nodes: [] }));
     mocks.remove.mockResolvedValue(undefined);
@@ -243,6 +297,8 @@ describe('project thumbnail directories stay outside asset scans', () => {
 
   it('excludes project cache from counts, orphans and duplicates, but retains deleted user folders', async () => {
     addDirectory('/project', ['group/', 'original.png', '.thumbnail/', '.trash/']);
+    addDirectory('/project/group', ['user.png']);
+    mocks.sizes.set('/project/group/user.png', 20);
     addDirectory('/project/.trash', ['.thumbnail/']);
     addDirectory('/project/.trash/.thumbnail', ['deleted.png']);
     mocks.sizes.set('/project/.trash/.thumbnail/deleted.png', 5);
@@ -250,17 +306,18 @@ describe('project thumbnail directories stay outside asset scans', () => {
     addDirectory('/second/.thumbnail', ['cache.webp']);
     mocks.sizes.set('/second/.thumbnail/cache.webp', 100);
 
+    mocks.getAllProjects.mockResolvedValue([project('project'), project('second')]);
     const report = await scanStorageHealth([project('project'), project('second')], new Set(['/project/original.png']));
 
     expect(report.projects.map(({ fileCount, fileSize }) => ({ fileCount, fileSize })))
       .toEqual([{ fileCount: 2, fileSize: 30 }, { fileCount: 0, fileSize: 0 }]);
-    expect(report.orphans.map(({ path }) => path)).toEqual(['/project/group/.thumbnail/user.png']);
+    expect(report.orphans.map(({ path }) => path)).toEqual(['/project/group/user.png']);
     expect(report.duplicates).toEqual([]);
     expect(report.trashes[0]).toMatchObject({ trashSize: 5, fileCount: 1 });
     expect(report.projectSize).toBe(30);
     expect(report.trashSize).toBe(5);
     expect(report.totalSize).toBe(35);
-    expect(report.reclaimableSize).toBe(25);
+    expect(report.reclaimableSize).toBe(20);
     expect(mocks.readDir).not.toHaveBeenCalledWith('/project/.thumbnail');
     expect(mocks.readDir).not.toHaveBeenCalledWith('/second/.thumbnail');
     expect(mocks.readDir).toHaveBeenCalledWith('/project/.trash/.thumbnail');
@@ -271,6 +328,8 @@ describe('project thumbnail directories stay outside asset scans', () => {
 describe('storage health cross-project deletion protection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.invoke.mockImplementation(async (_command: string, args: { projectId: string }) =>
+      `/${SHORT_ID_BY_NATIVE.get(args.projectId) ?? args.projectId}`);
     mocks.getHistoryEntriesPage.mockResolvedValue({ records: [], hasMore: false });
     mocks.getProjectConversations.mockResolvedValue([]);
     mocks.getConversationMessages.mockResolvedValue({ messages: [], total: 0 });

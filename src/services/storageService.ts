@@ -5,11 +5,7 @@
 import { isTauriAssetUrl, localMediaUrlToPath } from '../utils/mediaUrl';
 import type { Node } from '@xyflow/react';
 import {
-  saveProjectToDb,
-  getAllProjects,
-  getProjectById,
   getAssetIndexById,
-  deleteProjectFromDb,
   saveWorkflowToDb,
   getAllWorkflows,
   deleteWorkflowFromDb,
@@ -48,7 +44,7 @@ import {
   stripVerbatimPrefix,
 } from './fs/core';
 import { scanDirectoryFiles } from './fs/assetLibrary';
-import { collectNodeFileReferences, recoverUndoTrashReferences, waitForPendingNodeFileDeletions } from './fs/trash';
+import { collectNodeFileReferences, recoverUndoTrashReferences } from './fs/trash';
 import { isPathInsideDir } from './fs/undoTrashJournal';
 import { getRelativeAssetPath, identifyAsset, resolveIndexedAssetPath } from './fs/assetIndex';
 import { createNativeMediaDisplayResolver, isNativeMediaResultArtifact, isNativePlacedImageArtifact, nativeMediaContentDigest, nativeRootImageRenamePatch, type NativeMediaDisplayResolver } from './ai/nativeMedia/nativeMediaDisplay';
@@ -1020,8 +1016,9 @@ async function recoverVideoReferenceIdentities(
   if (!hasLegacyReference) return nodes;
   if (!library && ownerId) {
     try {
-      const owner = await getProjectById(ownerId) as ProjectSaveData | undefined;
-      library = owner?.dramaAssets;
+      const { readNativeProjectContent } = await import('./indexedDb/nativeProjectRepository');
+      const owner = await readNativeProjectContent(ownerId);
+      library = owner?.content.dramaAssets;
     } catch {
       console.warn('[项目加载] 共享角色引用身份恢复失败，已保留原引用', { projectId: ownerId });
     }
@@ -1526,31 +1523,6 @@ export interface ProjectSaveData {
 
 export type ProjectSummaryData = Omit<ProjectSaveData, 'nodes' | 'edges' | 'groups' | 'dramaAssets'>;
 
-/** 保存项目到 IndexedDB */
-export async function saveProject(data: ProjectSaveData, signal?: AbortSignal): Promise<string> {
-  try {
-    signal?.throwIfAborted();
-    const payload = await serializeProjectRecord(data);
-    const saveOptions: [signal?: AbortSignal] = signal ? [signal] : [];
-    await saveProjectToDb(payload, ...saveOptions);
-    console.log('Project saved to IndexedDB:', data.id);
-    return data.id;
-  } catch (error) {
-    if (!signal?.aborted) console.error('Save project to IndexedDB failed:', error);
-    throw error;
-  }
-}
-
-/** 从 IndexedDB 加载所有项目元数据 */
-export async function loadProjectsList(): Promise<ProjectSummaryData[]> {
-  try {
-    return await getAllProjects();
-  } catch (error) {
-    console.error('Load projects list failed:', error);
-    throw error;
-  }
-}
-
 async function collectProjectTrashReferences(record: ProjectSaveData, root: string) {
   const references = new Set<string>();
   const add = (value: string) => {
@@ -1645,41 +1617,6 @@ export async function restoreProjectRecord(persistedRecord: ProjectSaveData, opt
         episodeAssetRoster: persistedRecord.parentId ? normalizeEpisodeAssetRoster(persistedRecord.episodeAssetRoster) : undefined,
       } : {}),
     };
-}
-
-/** 从 IndexedDB 加载单个旧项目完整数据 */
-export async function loadProjectData(id: string, options?: ProjectRestoreOptions): Promise<ProjectSaveData | null> {
-  try {
-    if (options?.recoverUndoTrash) await waitForPendingNodeFileDeletions();
-    const record = await getProjectById(id);
-    if (!record) return null;
-    options?.assertCurrent?.();
-    let persistedRecord = record as ProjectSaveData;
-    if (projectRecordContainsInlineMedia(persistedRecord)) {
-      try {
-        persistedRecord = await serializeProjectRecord(persistedRecord);
-        await saveProjectToDb(persistedRecord);
-        console.log('[项目加载] 已将旧的内嵌媒体迁移到项目目录:', id);
-      } catch (error) {
-        console.warn('[项目加载] 内嵌媒体迁移失败，未覆盖原项目数据', { projectId: id, error });
-      }
-    }
-    return await restoreProjectRecord(persistedRecord, options);
-  } catch (error) {
-    console.error('Load project data failed:', error);
-    return null;
-  }
-}
-
-/** 从 IndexedDB 删除项目 */
-export async function deleteProjectData(id: string): Promise<void> {
-  try {
-    await deleteProjectFromDb(id);
-    console.log('Project deleted from IndexedDB:', id);
-  } catch (error) {
-    console.error('Delete project from IndexedDB failed:', error);
-    throw error;
-  }
 }
 
 export async function saveWorkflow(record: WorkflowRecord): Promise<void> {

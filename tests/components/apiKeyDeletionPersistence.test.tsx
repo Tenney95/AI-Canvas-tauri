@@ -60,6 +60,31 @@ vi.mock('../../src/services/fs/core', () => ({
   isTauriEnv: () => driver.native, getProjectDataDir: async () => null,
   joinPath: (...parts: string[]) => parts.join('/'),
 }));
+vi.mock('../../src/services/projectModelRouter', () => ({
+  listProjectCatalog: async () => ((await driver.listProjects()) ?? []).map((item: { id: string }) => ({
+    dataModel: 'native' as const,
+    project: { id: item.id, name: item.id, kind: 'standalone' as const, createdAt: 1, updatedAt: 1, epoch: 1,
+      storageRootRef: `r2-${item.id}`, storageBindings: [] },
+    episodes: [], episodeIds: [], canvasIds: [item.id],
+  })),
+}));
+vi.mock('../../src/services/indexedDb/nativeProjectRepository', async (original) => ({
+  ...await original<typeof import('../../src/services/indexedDb/nativeProjectRepository')>(),
+  readNativeProjectCapture: async (projectId: string) => {
+    const loaded = await driver.loadProject(projectId);
+    if (!loaded) return null;
+    const project = { id: projectId, name: projectId, kind: 'standalone' as const, createdAt: 1, updatedAt: 1, epoch: 1,
+      storageRootRef: `r2-${projectId}`, storageBindings: [] };
+    const canvas = { id: projectId, projectId, episodeId: null, storageRootRef: `r2-${projectId}`,
+      nodes: loaded.nodes ?? [], edges: [], groups: [], epoch: 1, revision: 0, revisionScope: 'project' as const };
+    return { aggregate: { project, content: { projectId, revisions: { source: 0, script: 0, storyGraph: 0, assets: 0 } },
+      canvas, canvases: [canvas], episodes: [], episodeContents: [] }, changeRevision: 0, exchange: null, includesHistory: false };
+  },
+  saveNativeProjectView: async (input: { projectId: string; document: { nodes: unknown[] } }) => {
+    await driver.saveProject({ id: input.projectId, nodes: input.document.nodes });
+    return { canvas: { id: input.projectId, revision: 1 }, content: null, episodeContent: null, changeRevision: 1 };
+  },
+}));
 vi.mock('../../src/services/fileService', async () => ({
   ...await vi.importActual<typeof import('../../src/services/storageService')>('../../src/services/storageService'),
   loadProjectsList: driver.listProjects, loadProjectData: driver.loadProject,

@@ -1,7 +1,7 @@
 /** 新项目归档的读取、内容转换和导出快照构造。 */
 import { readArchiveInBackground } from './archiveReadClient';
 import { PROJECT_ARCHIVE_ASSETS_DIRECTORY } from '../../utils/projectArchivePaths';
-import type { ProjectExchangeMedia, ProjectExchangeObject, ProjectExchangeState } from '../../types/projectExchange';
+import type { ProjectExchangeMedia, ProjectExchangeObject } from '../../types/projectExchange';
 import type { ProjectArchiveBusinessV4, ProjectArchiveChatMediaV4, ProjectArchivePayloadV4, ProjectArchiveHistoryV4, ValidatedProjectArchiveV4,
   ProjectExchangeSnapshotV2, ProjectArchiveFileV4 } from '../../types/projectArchiveV4';
 import type { ProjectModelTransferAggregate, ProjectModelTransferCapture, ProjectModelTransferExchange,
@@ -10,13 +10,9 @@ import type { ProjectModelTransferAggregate, ProjectModelTransferCapture, Projec
 import type { ProjectArchiveTextEntry } from './projectArchiveSerialization';
 import type { ArchiveAssetDigest } from './projectExchangeDomain';
 import { safeExchangePath, remapStoryGraphBindings } from './projectExchangeDomain';
-import { captureProjectSnapshot } from './projectMergeWorkerClient';
-import { readProjectArchiveContents } from './projectImportService';
-import { portableArchiveChat, sanitizeLegacyArchiveProject } from './projectArchiveValidation';
-import { buildProjectExchangeBundleV2, createProjectExchangeRevisionV2, parseProjectExchangeBundleV2 } from './projectExchangeV2Format';
-import { adaptSnapshotV1ToV2, deriveLegacyExchangeIdentity } from './projectExchangeV2Domain';
-import { buildProjectExchangeSnapshotV2, projectArchivePayloadFromSnapshotV2,
-  readProjectArchiveV4Files, serializeProjectArchiveV4 } from './projectArchiveV4';
+import { portableArchiveChat, sanitizeArchiveProjectRecord } from './projectTransferTypes';
+import { buildProjectExchangeBundleV2, createProjectExchangeRevisionV2 } from './projectExchangeV2Format';
+import { buildProjectExchangeSnapshotV2, readProjectArchiveV4Files } from './projectArchiveV4';
 import { sha256BytesHex } from '../mediaDataUrl';
 import { buildProjectFolderName } from '../fileService';
 import { NATIVE_PROJECT_UUID_PATTERN as nativeUuid, type ProjectContent, type EpisodeContent } from '../../types/project';
@@ -166,92 +162,13 @@ function localFileReferences(value: unknown, rootRef: string, assets: ProjectMod
   }
   return result;
 }
-/** 旧包先由原接收器验证，原 canonical1 修订不改字节，只追加确定性迁移修订。 */
+/** 仅接受 v4（0.11.0+）项目归档；拒绝更早的旧版归档。 */
 export async function readProjectModelArchive(texts: Record<string, string>, assets: ArchiveAssetDigest[]): Promise<ValidatedProjectArchiveV4> {
   const version = (JSON.parse(texts['manifest.json'] ?? 'null') as { formatVersion?: unknown } | null)?.formatVersion;
-  if (version === 4) return readArchiveInBackground(texts, assets);
-  const legacy = await readProjectArchiveContents({ texts, assets });
-  const records = legacy.records.map((record) => sanitizeLegacyArchiveProject(localFileReferences(record, '',
-    assets.map((asset) => ({ ...asset, rootRef: '' }))) as typeof record));
-  if (version === 1 && records.length === 1) records[0] = { ...records[0], parentId: undefined };
-  const oldHead = legacy.bundle?.revisions.find((row) => row.revisionId === legacy.bundle!.headRevisionId);
-  // 没有来源证明的旧包只能声称“同一份材料”；不能因重读随机换身份，也不能按同名推断共同祖先。
-  let captureState: ProjectExchangeState | null = legacy.sourceState;
-  let syntheticDigest: string | undefined;
-  if (!captureState && !oldHead) {
-    syntheticDigest = await digest([Object.keys(texts).sort().map((path) => [path, texts[path]]),
-      [...assets].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0).map((asset) => [safeExchangePath(asset.path), asset.bytes, asset.sha256])]);
-    const lineageId = `legacy_${syntheticDigest}`, projectIds = new Map<string, string>();
-    for (const record of records) projectIds.set(record.id, /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(record.id)
-      ? record.id : `project_${await digest([lineageId, record.id])}`);
-    const root = projectIds.get(records[0].id)!;
-    captureState = { ownerId: records[0].id, lineageId, rootProjectId: root, headRevisionId: '0'.repeat(64), stateVersion: 0,
-      identities: [...records.map((record) => ({ kind: 'project' as const, scopeId: projectIds.get(record.id)!, id: projectIds.get(record.id)!, localId: record.id })),
-        ...await Promise.all(assets.map(async (asset) => ({ kind: 'file' as const, scopeId: root,
-          id: `file_${await digest([lineageId, root, safeExchangePath(asset.path)])}`, localId: safeExchangePath(asset.path) })))],
-    };
+  if (version !== 4) {
+    throw new Error('该归档为 v0.11.0 之前的旧版项目包，当前版本不再支持导入');
   }
-  const captured = await captureProjectSnapshot(records, assets, captureState, oldHead?.snapshot);
-  const snapshotV1 = oldHead?.snapshot ?? captured.snapshot;
-  const rootRef = await deriveLegacyExchangeIdentity(snapshotV1.lineageId, snapshotV1.rootProjectId, 'root');
-  let snapshot = await adaptSnapshotV1ToV2(snapshotV1, {
-    roots: snapshotV1.entities.filter((entity) => entity.kind === 'project').map((entity) => ({ scopeId: entity.id, rootRef })),
-    files: captured.identities.filter((identity) => identity.kind === 'file' && snapshotV1.entities.some((entity) => entity.kind === 'file' && entity.id === identity.id)).map((identity) => ({
-      fileId: identity.id, rootRef, relativePath: identity.localId,
-    })),
-  });
-  const files = readProjectArchiveV4Files(snapshot);
-  const conversations: ProjectArchiveHistoryV4['payload']['conversations'] = [], messages: ProjectArchiveHistoryV4['payload']['messages'] = [],
-    memories: ProjectArchiveHistoryV4['payload']['memories'] = [], targets: ProjectArchiveHistoryV4['workbenchTargets'] = [],
-    scopes: NonNullable<ProjectArchiveHistoryV4['scopes']> = [];
-  const canvasForLegacy = async (id: string) => {
-    const logical = legacy.sourceState?.identities.find((identity) => identity.kind === 'project' && identity.localId === id)?.id
-      ?? captured.identities.find((identity) => identity.kind === 'project' && identity.localId === id)?.id;
-    if (!logical) return undefined;
-    const canvasId = await deriveLegacyExchangeIdentity(snapshot.lineageId, logical, 'canvas');
-    return snapshot.entities.some((entry) => entry.kind === 'canvas' && entry.id === canvasId) ? canvasId : undefined;
-  };
-  const origin = async (kind: string, value: { id: string; archiveOriginId?: string }) => value.archiveOriginId && /^[a-f0-9]{64}$/.test(value.archiveOriginId)
-    ? value.archiveOriginId : digest([`legacy-project:${legacy.manifest.projectId}`, kind, value.id]);
-  for (const payload of legacy.chat) if (payload) {
-    for (const conversation of payload.conversations) {
-      const { workbenchTarget, ...row } = conversation;
-      conversations.push({ ...row, projectId: snapshot.rootProjectId, archiveOriginId: await origin('conversation', row) });
-      const canvasId = await canvasForLegacy(row.projectId);
-      if (canvasId) scopes.push({ kind: 'conversation', id: row.id, canvasId });
-      if (workbenchTarget) {
-        const logicalEpisode = legacy.sourceState?.identities.find((identity) => identity.kind === 'project' && identity.localId === workbenchTarget.episodeId)?.id
-          ?? captured.identities.find((identity) => identity.kind === 'project' && identity.localId === workbenchTarget.episodeId)?.id
-          ?? (/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(workbenchTarget.episodeId) ? workbenchTarget.episodeId
-            : `episode_${await digest([snapshot.lineageId, 'retired-episode', workbenchTarget.episodeId])}`);
-        targets.push({ conversationId: row.id, target: snapshot.entities.some((entity) => entity.kind === 'episode' && entity.id === logicalEpisode)
-          ? { state: 'active', kind: 'episode', projectId: snapshot.rootProjectId, episodeId: logicalEpisode }
-          : { state: 'retired', kind: 'episode', projectId: snapshot.rootProjectId, id: logicalEpisode } });
-      }
-    }
-    for (const row of payload.messages) messages.push({ ...row, projectId: snapshot.rootProjectId, archiveOriginId: await origin('message', row) });
-    for (const row of payload.memories) {
-      memories.push({ ...row, projectId: snapshot.rootProjectId, archiveOriginId: await origin('memory', row) });
-      const canvasId = await canvasForLegacy(row.projectId);
-      if (canvasId) scopes.push({ kind: 'memory', id: row.id, canvasId });
-    }
-  }
-  const retired = new Map(snapshot.historicalTargets.map((target) => [JSON.stringify([target.kind, target.id]), target]));
-  for (const { target } of targets) if (target.state === 'retired') retired.set(JSON.stringify([target.kind, target.id]), target);
-  snapshot = { ...snapshot, historicalTargets: [...retired.values()] };
-  const head = await createProjectExchangeRevisionV2(snapshot, oldHead ? [{ canonicalVersion: 1, revisionId: oldHead.revisionId }] : []);
-  const exchange = await parseProjectExchangeBundleV2({ format: 'ai-canvas-project-exchange', version: 2,
-    packageId: legacy.bundle?.packageId ?? `package_${syntheticDigest}`, lineageId: snapshot.lineageId,
-    head: { canonicalVersion: 2, revisionId: head.revisionId }, revisions: [...(legacy.bundle?.revisions ?? []), head],
-    ancestors: legacy.bundle?.ancestors ?? [], files: snapshot.media.map((media) => {
-      const file = files.find((item) => item.mediaId === media.id)!;
-      return legacy.bundle?.files.find((item) => item.mediaId === media.id) ?? { mediaId: media.id, archivePath: `assets/${file.relativePath}` };
-    }) });
-  const payload: ProjectArchivePayloadV4 = { ...projectArchivePayloadFromSnapshotV2(snapshot), exchange,
-    ...(conversations.length || memories.length ? { history: { payload: { conversations, messages, memories }, workbenchTargets: targets,
-      ...(scopes.length ? { scopes } : {}) } } : {}) };
-  const entries = await serializeProjectArchiveV4(payload, { packageId: exchange.packageId, exportedAt: legacy.manifest.exportedAt }, assets);
-  return readArchiveInBackground(Object.fromEntries(entries.map((entry) => [entry.path, entry.content])), assets);
+  return readArchiveInBackground(texts, assets);
 }
 
 function mapGraph(value: unknown, project: (id: string) => string): unknown {
@@ -395,7 +312,7 @@ function aggregateBusiness(capture: ProjectModelTransferCapture, mappings: Proje
   };
   const storage = projectModelArchiveStorageContext(capture), projectRoot = storage.primary;
   const portable = (value: unknown, rootRef = projectRoot) => storageReferences(value, rootRef, root, path, '', false, projectRoot);
-  const sanitized = <T>(value: T, rootRef = projectRoot): ProjectExchangeObject => json(sanitizeLegacyArchiveProject(
+  const sanitized = <T>(value: T, rootRef = projectRoot): ProjectExchangeObject => json(sanitizeArchiveProjectRecord(
     localFileReferences(value, rootRef, assets, projectRoot) as never)) as unknown as ProjectExchangeObject;
   const { projectId: _project, revisions: _revisions, ...content } = aggregate.content;
   if (content.standaloneCreative) { const { revision: _revision, ...creative } = content.standaloneCreative; content.standaloneCreative = creative as typeof content.standaloneCreative; }

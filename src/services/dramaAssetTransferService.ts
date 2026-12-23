@@ -189,9 +189,9 @@ async function completeExportSelection(input: ExportInput, options: DramaAssetTr
       const { loadGlobalDramaAssetCards } = await import('./globalDramaAssetService');
       all = await guardedDramaAssetTransfer(loadGlobalDramaAssetCards, options);
     } else {
-      const { getProjectById } = await import('./indexedDbService');
-      const project = await guardedDramaAssetTransfer(() => getProjectById(input.ownerId), options);
-      const library = normalizeDramaAssetLibrary(project?.dramaAssets);
+      const { readNativeProjectContent } = await import('./indexedDb/nativeProjectRepository');
+      const project = await guardedDramaAssetTransfer(() => readNativeProjectContent(input.ownerId), options);
+      const library = normalizeDramaAssetLibrary(project?.content.dramaAssets);
       all = [...library.characters, ...library.scenes, ...library.props];
     }
     // 所选内容可能比持久化快照更新；只用源库补缺，不覆盖本次明确选择。

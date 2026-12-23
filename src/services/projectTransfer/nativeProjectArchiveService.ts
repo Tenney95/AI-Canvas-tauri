@@ -32,7 +32,7 @@ import { safeExchangePath, type ArchiveAssetDigest } from './projectExchangeDoma
 import { abandonNativeProjectExport, advanceNativeProjectExport, listNativeRetiredCanvasIds, prepareNativeProjectExport,
   readNativeProjectCapture, readNativeProjectExport } from '../indexedDb/nativeProjectRepository';
 import type { ProjectModelTransferCapture, ProjectModelTransferHistoryRow } from '../../types/projectModelTransfer';
-import type { ProjectExportResult, ProjectImportResult } from './projectTransferService';
+import type { ProjectExportResult, ProjectImportResult } from './projectTransferTypes';
 import type { VideoEditorProjectRecord } from '../../types/videoEditor';
 import type { NativeMediaTaskRecord } from '../indexedDb/nativeMediaTaskRepository';
 import { readNativeOutputHistory } from '../indexedDb/nativeOutputHistory';

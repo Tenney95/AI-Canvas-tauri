@@ -15,7 +15,7 @@ import {
   type AssetFileEntry,
   type FileCategory,
 } from '../services/fileService';
-import { loadProjectData, restoreProjectRecord } from '../services/storageService';
+import { restoreProjectRecord, type ProjectSaveData } from '../services/storageService';
 import { readNativeProjectView } from '../services/nativeProjectNavigation';
 import type { NativeProjectViewBinding, NativeProjectViewItem } from '../store/nativeProjectView';
 import PopupCloseButton from './shared/PopupCloseButton';
@@ -151,27 +151,22 @@ export default function ProjectAssetsOverlay({
         if (loadRequestRef.current !== requestId) return;
         try {
           let version = JSON.stringify(source);
-          let data: Awaited<ReturnType<typeof loadProjectData>>;
-          if (source.nativeView) {
-            const binding = source.nativeView;
-            if (binding.projectId !== ownerId || binding.canvasId !== source.id || !binding.episodeId) throw new Error('分集素材身份不匹配');
-            const loaded = await readNativeProjectView(binding.projectId, binding.canvasId);
-            if (loadRequestRef.current !== requestId) return;
-            const canvas = loaded?.selection.canvas, episode = loaded?.selection.episode;
-            if (!loaded || loaded.selection.project.id !== binding.projectId || !canvas || canvas.id !== binding.canvasId
-              || canvas.episodeId !== binding.episodeId || !episode || episode.id !== binding.episodeId
-              || source.exchangeEpoch !== undefined && episode.epoch !== source.exchangeEpoch) throw new Error('分集素材版本已变化');
-            version = JSON.stringify([source, canvas.epoch, canvas.revision]);
-            const cached = episodeCache.current.get(source.id);
-            if (cached?.version === version) { results.set(source.id, cached.files); continue; }
-            data = await restoreProjectRecord({ id: source.id, name: episode.name, createdAt: episode.createdAt,
-              updatedAt: episode.updatedAt, parentId: ownerId, dataFolder: source.dataFolder,
-              nodes: canvas.nodes, edges: canvas.edges, groups: canvas.groups });
-          } else {
-            const cached = episodeCache.current.get(source.id);
-            if (cached?.version === version) { results.set(source.id, cached.files); continue; }
-            data = await loadProjectData(source.id);
-          }
+          let data: ProjectSaveData | null = null;
+          if (!source.nativeView) continue;
+          const binding = source.nativeView;
+          if (binding.projectId !== ownerId || binding.canvasId !== source.id || !binding.episodeId) throw new Error('分集素材身份不匹配');
+          const loaded = await readNativeProjectView(binding.projectId, binding.canvasId);
+          if (loadRequestRef.current !== requestId) return;
+          const canvas = loaded?.selection.canvas, episode = loaded?.selection.episode;
+          if (!loaded || loaded.selection.project.id !== binding.projectId || !canvas || canvas.id !== binding.canvasId
+            || canvas.episodeId !== binding.episodeId || !episode || episode.id !== binding.episodeId
+            || source.exchangeEpoch !== undefined && episode.epoch !== source.exchangeEpoch) throw new Error('分集素材版本已变化');
+          version = JSON.stringify([source, canvas.epoch, canvas.revision]);
+          const cached = episodeCache.current.get(source.id);
+          if (cached?.version === version) { results.set(source.id, cached.files); continue; }
+          data = await restoreProjectRecord({ id: source.id, name: episode.name, createdAt: episode.createdAt,
+            updatedAt: episode.updatedAt, parentId: ownerId, dataFolder: source.dataFolder,
+            nodes: canvas.nodes, edges: canvas.edges, groups: canvas.groups });
           if (loadRequestRef.current !== requestId) return;
           const epNodes = (data?.nodes as Array<{ id: string; data: unknown }> | undefined) ?? [];
           const entries = filesFromNodes(epNodes, source.id, convertFileSrc);

@@ -10,20 +10,24 @@ const audit = (file, source, allowed = [], callBudgets = []) => auditProjectMode
 
 describe('项目模型旧消费者与正式门禁只读审计', () => {
   // 完整仓库的同步 AST 扫描在 Windows 超过默认 5 秒；保留全量扫描和所有边界断言。
-  it('真实仓库的现有旧依赖必须登记分类，审计通过仍不宣称P7或正式激活完成', () => {
+  it('真实仓库已移除旧表业务依赖，仅剩登记的 DB27 结构保留与导航恢复边界', () => {
     const report = auditProjectModelBoundaries();
     expect(report.violations).toEqual([]);
+    expect(report.unusedCallBudgets).toEqual([]);
     expect(report.status).toBe('registered-boundaries-preserved');
     expect(report.scannedFiles).toBeGreaterThan(100);
     expect(report.formalActivationReady).toBe(false); expect(report.p7Complete).toBe(false);
+    expect(report.consumers.map((item) => item.file)).toEqual([
+      'src/services/indexedDb/schema.ts',
+      'src/services/webviewRecoveryService.ts',
+      'src/store/projects/projectNavigationActions.ts',
+      'src/store/store.projects.ts',
+    ]);
     expect(report.consumers).toEqual(expect.arrayContaining([
-      expect.objectContaining({ file: 'src/store/store.projects.ts', category: 'legacy-authority', priority: 'P1' }),
-      expect.objectContaining({ file: 'src/services/indexedDb/projectImportRepository.ts', category: 'recovery-retained' }),
-      expect.objectContaining({ file: 'src/services/dramaAssetTransferService.ts', category: 'legacy-support', priority: 'P2' }),
-      expect.objectContaining({ file: 'src/services/projectModelRouter.ts', category: 'legacy-readonly-adapter', priority: 'P1' }),
-      expect.objectContaining({ file: 'src/services/indexedDb/nativeArchiveHistoryCommit.ts', category: 'legacy-archive', priority: 'P1' }),
-      expect.objectContaining({ file: 'src/services/projectModelBackup.ts', category: 'backup-audit-retained' }),
-      expect.objectContaining({ file: 'src/projectModelFixtureHost.ts', category: 'fixture-source-retained', priority: 'P3' }),
+      expect.objectContaining({ file: 'src/services/indexedDb/schema.ts', category: 'legacy-schema-retained', priority: 'P3' }),
+      expect.objectContaining({ file: 'src/services/webviewRecoveryService.ts', category: 'legacy-navigation', priority: 'P2' }),
+      expect.objectContaining({ file: 'src/store/projects/projectNavigationActions.ts', category: 'legacy-navigation', priority: 'P2' }),
+      expect.objectContaining({ file: 'src/store/store.projects.ts', category: 'legacy-navigation', priority: 'P2' }),
     ]));
   }, 60_000);
 

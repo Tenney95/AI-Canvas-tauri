@@ -28,13 +28,26 @@ const fileMocks = vi.hoisted(() => {
 });
 
 vi.mock('../../src/services/fileService', () => fileMocks);
-const storageMocks = vi.hoisted(() => ({ invoke: vi.fn(), listProjects: vi.fn() }));
+const storageMocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  listProjects: vi.fn(),
+  listProjectCatalog: vi.fn(async () => [] as Array<Record<string, unknown>>),
+  readNativeProjectCapture: vi.fn(async () => null as Record<string, unknown> | null),
+  saveNativeProjectView: vi.fn(async () => ({})),
+  updateNativeProjectMetadata: vi.fn(async () => ({})),
+}));
 vi.mock('@tauri-apps/api/core', async (importOriginal) => ({
   ...await importOriginal<typeof import('@tauri-apps/api/core')>(), invoke: storageMocks.invoke,
+}));
+vi.mock('../../src/services/projectModelRouter', () => ({
+  listProjectCatalog: storageMocks.listProjectCatalog,
 }));
 vi.mock('../../src/services/indexedDb/nativeProjectRepository', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/services/indexedDb/nativeProjectRepository')>(),
   listNativeProjects: storageMocks.listProjects,
+  readNativeProjectCapture: storageMocks.readNativeProjectCapture,
+  saveNativeProjectView: storageMocks.saveNativeProjectView,
+  updateNativeProjectMetadata: storageMocks.updateNativeProjectMetadata,
 }));
 
 import { useAppStore } from '../../src/store/useAppStore';
@@ -58,6 +71,10 @@ beforeEach(() => {
   fileMocks.isTauriEnv.mockReset().mockReturnValue(false);
   storageMocks.invoke.mockReset();
   storageMocks.listProjects.mockReset().mockResolvedValue([]);
+  storageMocks.listProjectCatalog.mockReset().mockResolvedValue([]);
+  storageMocks.readNativeProjectCapture.mockReset().mockResolvedValue(null);
+  storageMocks.saveNativeProjectView.mockReset().mockResolvedValue({});
+  storageMocks.updateNativeProjectMetadata.mockReset().mockResolvedValue({});
   fileMocks.syncAuthorizedDirectories.mockReset();
   fileMocks.syncAuthorizedDirectories.mockResolvedValue(undefined);
 });
@@ -238,7 +255,8 @@ describe('config hydration guard', () => {
     useAppStore.getState().saveProviderConfig('cccapi-stable', useAppStore.getState().config.providers['cccapi-stable']);
     expect(useAppStore.getState().config.generalModels!.find((model) => model.providerConfigId === 'cccapi-stable')!.id).toBe(stable.id);
     useAppStore.getState().updateConfig({ assistantImageModelId: `general/${stable.id}` });
-    useAppStore.setState({ projectLoadStatus: 'ready', nodes: [
+    const saveSpy = vi.fn(async () => 'default');
+    useAppStore.setState({ projectLoadStatus: 'ready', saveCurrentProjectSilent: saveSpy, nodes: [
       { id: 'legacy', type: 'ai-image', position: { x: 0, y: 0 }, data: { label: 'Image', type: 'ai-image', provider: 'cccapi', model: 'cccapi/gpt-image-2' } },
       { id: 'stable', type: 'ai-image', position: { x: 0, y: 0 }, data: { label: 'Image', type: 'ai-image', provider: 'general', model: `general/${stable.id}` } },
       { id: 'free', type: 'ai-image', position: { x: 0, y: 0 }, data: { label: 'Image', type: 'ai-image', provider: 'general', model: `general/${free.id}` } },
@@ -249,7 +267,7 @@ describe('config hydration guard', () => {
     expect(state.config.providers['cccapi-stable'].apiKey).toBe('cccapi-stable-fixture');
     expect(state.config.assistantImageModelId).toBe(`general/${stable.id}`);
     expect(state.nodes.map((node) => node.data.model)).toEqual(['cccapi/gpt-image-2', `general/${stable.id}`, undefined]);
-    expect(fileMocks.saveProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'default', nodes: state.nodes }));
+    expect(saveSpy).toHaveBeenCalledOnce();
   });
   it('removes only the chosen Relay group and reserves legacy aliases for the root connection', async () => {
     useAppStore.setState((state) => ({ config: { ...state.config, providers: {}, generalModels: [] } }));
@@ -262,7 +280,8 @@ describe('config hydration guard', () => {
     const image = models.find((model) => model.providerConfigId === 'relay-image')!;
     const video = models.find((model) => model.providerConfigId === 'relay-video')!;
     useAppStore.getState().updateConfig({ assistantImageModelId: `general/${video.id}` });
-    useAppStore.setState({ projectLoadStatus: 'ready', nodes: [
+    const saveSpy = vi.fn(async () => 'default');
+    useAppStore.setState({ projectLoadStatus: 'ready', saveCurrentProjectSilent: saveSpy, nodes: [
       { id: 'legacy', type: 'ai-image', position: { x: 0, y: 0 }, data: { label: 'Image', type: 'ai-image', provider: 'relayonapi', model: 'relayonapi/image-2.5-flare' } },
       { id: 'image', type: 'ai-image', position: { x: 0, y: 0 }, data: { label: 'Image', type: 'ai-image', provider: 'general', model: `general/${image.id}` } },
       { id: 'video', type: 'ai-image', position: { x: 0, y: 0 }, data: { label: 'Image', type: 'ai-image', provider: 'general', model: `general/${video.id}` } },
@@ -277,8 +296,7 @@ describe('config hydration guard', () => {
     expect(state.config.generalModels!.map((model) => model.providerConfigId)).toEqual(['relay-video']);
     expect(state.config.assistantImageModelId).toBe(`general/${video.id}`);
     expect(state.nodes.map((node) => node.data.model)).toEqual([undefined, undefined, `general/${video.id}`]);
-    expect(fileMocks.saveProject).toHaveBeenCalledTimes(2);
-    expect(fileMocks.saveProject).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'default', nodes: state.nodes }));
+    expect(saveSpy).toHaveBeenCalledTimes(2);
   });
   it('persists an activated appearance before reporting the save as complete', async () => {
     fileMocks.loadConfig.mockResolvedValue({ providers: {} });
@@ -1191,6 +1209,7 @@ describe('config hydration guard', () => {
       currentProjectId: 'current-project',
       projectName: '当前项目',
       projectLoadStatus: 'ready',
+      saveCurrentProjectSilent: vi.fn(async () => 'current-project'),
       nodes: [
         {
           id: 'general-node',
@@ -1216,6 +1235,36 @@ describe('config hydration guard', () => {
       history: [],
       historyIndex: -1,
     });
+    const otherNativeRoot = {
+      id: 'other-project',
+      name: '其他项目',
+      epoch: 1,
+      defaultSettings: { defaultModels: { video: 'apimart/video-model', audio: 'other/audio-model' } },
+    };
+    const otherNativeCanvas = {
+      id: 'other-canvas',
+      episodeId: null,
+      epoch: 1,
+      revision: 0,
+      nodes: [{
+        id: 'other-provider-node',
+        type: 'ai-video',
+        position: { x: 0, y: 0 },
+        data: { label: '其他项目节点', type: 'ai-video', model: 'apimart/video-model', provider: 'apimart' },
+      }],
+      edges: [],
+      groups: [],
+    };
+    storageMocks.listProjectCatalog.mockResolvedValueOnce([{
+      dataModel: 'native',
+      project: otherNativeRoot,
+      episodes: [],
+      episodeIds: [],
+      canvasIds: ['other-canvas'],
+    }]);
+    storageMocks.readNativeProjectCapture.mockResolvedValueOnce({
+      aggregate: { project: otherNativeRoot, canvases: [otherNativeCanvas] },
+    });
 
     await useAppStore.getState().removeProviderConfig('apimart');
 
@@ -1236,26 +1285,23 @@ describe('config hydration guard', () => {
     expect(JSON.parse(localStorage.getItem('canvas-model-prefs') || '{}')).toEqual({
       'ai-video': 'other/video-model',
     });
-    expect(fileMocks.saveProject).toHaveBeenCalledWith(expect.objectContaining({
-      id: 'current-project',
-      nodes: expect.arrayContaining([
-        expect.objectContaining({
-          id: 'general-node',
-          data: expect.objectContaining({ model: undefined, provider: undefined }),
-        }),
-      ]),
+    expect(state.saveCurrentProjectSilent).toHaveBeenCalledOnce();
+    expect(storageMocks.updateNativeProjectMetadata).toHaveBeenCalledWith(expect.objectContaining({
+      projectId: 'other-project',
+      defaultSettings: { defaultModels: { audio: 'other/audio-model' } },
     }));
-    expect(fileMocks.saveProject).toHaveBeenCalledWith(expect.objectContaining({
-      id: 'other-project',
-      settings: { defaultModels: { audio: 'other/audio-model' } },
-      nodes: expect.arrayContaining([
-        expect.objectContaining({
-          id: 'other-provider-node',
-          data: expect.objectContaining({ model: undefined, provider: undefined }),
-        }),
-      ]),
+    expect(storageMocks.saveNativeProjectView).toHaveBeenCalledWith(expect.objectContaining({
+      projectId: 'other-project',
+      canvasId: 'other-canvas',
+      document: expect.objectContaining({
+        nodes: expect.arrayContaining([
+          expect.objectContaining({
+            id: 'other-provider-node',
+            data: expect.objectContaining({ model: undefined, provider: undefined }),
+          }),
+        ]),
+      }),
     }));
-    expect(fileMocks.loadProjectData).toHaveBeenCalledWith('other-project');
   });
 
   it('keeps RunningHub standard model references when only workflow credentials are removed', async () => {

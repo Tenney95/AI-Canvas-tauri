@@ -1,7 +1,7 @@
 /** 跨库历史交付与原native journal绑定；失败后只续接原材料，不重建执行任务。 */
 import type { ProjectModelTransferHistoryRow, ProjectModelTransferIdMapEntry, ProjectModelTransferAggregate } from '../../types/projectModelTransfer';
 import type { ProjectArchiveOutputHistoryV4 } from '../../types/projectArchiveV4';
-import { openDB, STORE_CHAT_CONVERSATIONS, STORE_CHAT_MESSAGES, STORE_PROJECT_MEMORIES, STORE_HISTORY, STORE_METADATA, STORE_PROJECTS } from './schema';
+import { openDB, STORE_CHAT_CONVERSATIONS, STORE_CHAT_MESSAGES, STORE_PROJECT_MEMORIES, STORE_HISTORY, STORE_METADATA } from './schema';
 import { configValuesEqual } from '../configPatch';
 import { projectModelSourceToken } from '../projectModelComparisonMaterial';
 import { sha256BytesHex } from '../mediaDataUrl';
@@ -72,16 +72,12 @@ export async function commitNativeArchiveHistory(operation: HistoryOperation): P
     || operation.mode === 'update-existing' && operation.history.some((row) => row.kind !== 'output')) throw new Error('更新只能追加输出历史，恢复不回滚历史');
   const database = await openDB(), token = await digest(operation.history), markerId = `native-import-history:${operation.operationId}`;
   await new Promise<void>((resolve, reject) => {
-    const tx = database.transaction([STORE_METADATA, STORE_PROJECTS, ...Object.values(stores)], 'readwrite');
+    const tx = database.transaction([STORE_METADATA, ...Object.values(stores)], 'readwrite');
     let failure: unknown, done = false;
     const work = async () => {
       const metadata = tx.objectStore(STORE_METADATA), existing = await request(metadata.get(markerId)) as { id: string; token: string } | undefined;
       const writtenCanvases = new Set<string>();
       if (existing && existing.token !== token) throw new Error('原导入历史回执不匹配');
-      const ids = [operation.targetProjectId, ...operation.next.episodes.map((item) => item.id),
-        ...operation.idMap.filter((item) => item.kind === 'canvas').map((item) => item.localId)];
-      for (const id of ids) if (await request(tx.objectStore(STORE_PROJECTS).getKey(id)) !== undefined
-        || await request(metadata.getKey(`project-deleted:${id}`)) !== undefined) throw new Error('新旧项目身份冲突，未导入');
       for (const row of operation.history) {
         const store = tx.objectStore(stores[row.kind]);
         if (row.kind === 'output') {

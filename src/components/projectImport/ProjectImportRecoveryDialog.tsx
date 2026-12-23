@@ -1,7 +1,6 @@
 /** 处理项目待完成操作与归档恢复点。 */
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../../store/useAppStore';
-import { listProjectImportRecoveries } from '../../services/indexedDb/projectImportRepository';
 import { listNativeContentRecoveryPoints, listNativeProjectPendingTransfers,
   type NativeProjectPendingTransfer } from '../../services/indexedDb/nativeProjectRepository';
 import type { NativeProjectViewItem } from '../../store/nativeProjectView';
@@ -11,12 +10,10 @@ import { useT } from '../../i18n';
 
 type RecoveryRow = { id: string; createdAt: number; label: string; episodeCount: number };
 
-function loadRecoveryRows(ownerId: string, nativeProjectId?: string): Promise<RecoveryRow[]> {
-  if (nativeProjectId) return listNativeContentRecoveryPoints(nativeProjectId).then((items) => items.map((item) => ({
+function loadRecoveryRows(nativeProjectId?: string): Promise<RecoveryRow[]> {
+  if (!nativeProjectId) return Promise.resolve([]);
+  return listNativeContentRecoveryPoints(nativeProjectId).then((items) => items.map((item) => ({
     id: item.operationId, createdAt: item.createdAt, label: '更新前', episodeCount: item.aggregate.episodes.length,
-  })));
-  return listProjectImportRecoveries(ownerId).then((items) => items.map((item) => ({
-    id: item.id, createdAt: item.createdAt, label: item.label, episodeCount: item.records.length - 1,
   })));
 }
 
@@ -38,7 +35,7 @@ export default function ProjectImportRecoveryDialog({ ownerId, onClose }: { owne
   useEffect(() => {
     let active = true;
     void Promise.allSettled([
-      loadRecoveryRows(ownerId, nativeProjectId),
+      loadRecoveryRows(nativeProjectId),
       nativeProjectId ? listNativeProjectPendingTransfers(nativeProjectId) : Promise.resolve([]),
     ]).then(([points, operations]) => {
       if (!active) return;
@@ -56,7 +53,7 @@ export default function ProjectImportRecoveryDialog({ ownerId, onClose }: { owne
   const reloadNative = async () => {
     if (!nativeProjectId) return;
     const [points, operations] = await Promise.allSettled([
-      loadRecoveryRows(ownerId, nativeProjectId), listNativeProjectPendingTransfers(nativeProjectId),
+      loadRecoveryRows(nativeProjectId), listNativeProjectPendingTransfers(nativeProjectId),
     ]);
     if (points.status === 'fulfilled') {
       setRows(points.value);

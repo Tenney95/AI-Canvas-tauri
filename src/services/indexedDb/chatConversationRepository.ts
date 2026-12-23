@@ -7,6 +7,14 @@ import type { AgentTeamProfile, AssistantExecutionSelection } from '../../types/
 import type { CreationProfileSelection } from '../../types/creationProfile';
 import { normalizeConversationWorkbenchTarget } from '../chat/workbenchConversationScope';
 import {
+  folderForkChatConversationAtMessage,
+  folderGetProjectConversations,
+  folderPutChatConversation,
+  folderSetConversationCreationProfileCAS,
+  resolvePortableScopeOwner,
+} from '../projectStore/folderDomainRepository';
+import { resolveFolderOwnerByConversation } from '../projectStore/registryCache';
+import {
   openDB,
   STORE_AGENT_TASKS,
   STORE_CHAT_CONVERSATIONS,
@@ -46,6 +54,11 @@ export interface ChatConversationRecord {
 
 /** 保存 / 更新会话 */
 export async function putChatConversation(record: ChatConversationRecord): Promise<void> {
+  const folderOwner = resolvePortableScopeOwner(record.projectId);
+  if (folderOwner) {
+    await folderPutChatConversation(folderOwner, record);
+    return;
+  }
   record = { ...record, workbenchTarget: normalizeConversationWorkbenchTarget(record.workbenchTarget, record.projectId) };
   const db = await openDB();
   return new Promise((resolve, reject) => {
@@ -83,6 +96,10 @@ export async function setConversationCreationProfileCAS(
   id: string, expectedSelection: CreationProfileSelection | undefined, selection: CreationProfileSelection | undefined,
   patch?: { teamProfileOverride?: AgentTeamProfile; executionSelection?: AssistantExecutionSelection },
 ): Promise<ChatConversationRecord> {
+  const folderOwner = resolveFolderOwnerByConversation(id);
+  if (folderOwner) {
+    return folderSetConversationCreationProfileCAS(folderOwner, id, expectedSelection, selection, patch);
+  }
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_CHAT_CONVERSATIONS, 'readwrite');
@@ -110,6 +127,10 @@ export async function setConversationCreationProfileCAS(
 
 /** 默认只读正常会话，扫描附件引用时也可以读回收站中的会话。 */
 export async function getProjectConversations(projectId: string, options?: { includeDeleted?: boolean }): Promise<ChatConversationRecord[]> {
+  const folderOwner = resolvePortableScopeOwner(projectId);
+  if (folderOwner) {
+    return folderGetProjectConversations(folderOwner, projectId, options);
+  }
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_CHAT_CONVERSATIONS, 'readonly');
@@ -162,6 +183,12 @@ export async function forkChatConversationAtMessage(input: {
   newProjectId?: string; title?: string; sanitize: (text: string) => string;
 }): Promise<{ conversation: ChatConversationRecord; messages: ChatMessageRecord[] }> {
   const branchProjectId = input.newProjectId ?? input.projectId;
+  const sourceOwner = resolvePortableScopeOwner(input.projectId);
+  const targetOwner = resolvePortableScopeOwner(branchProjectId);
+  if (sourceOwner && targetOwner) {
+    const forked = await folderForkChatConversationAtMessage(sourceOwner, targetOwner, input);
+    if (forked) return forked;
+  }
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction([STORE_CHAT_CONVERSATIONS, STORE_CHAT_MESSAGES, STORE_AGENT_TASKS, STORE_METADATA], 'readwrite');

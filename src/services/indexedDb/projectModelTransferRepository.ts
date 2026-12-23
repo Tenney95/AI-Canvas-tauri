@@ -1,6 +1,6 @@
 /** 新项目本机交换记录、修订历史和发布回执的校验。 */
 import type { ProjectModelTransferExchange } from '../../types/projectModelTransfer';
-import { projectModelSourceToken } from './projectModelStagingRepository';
+import { projectModelSourceToken } from '../projectModelComparisonMaterial';
 import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import { parseProjectExchangeBundleV2 } from '../projectTransfer/projectExchangeV2Format';
 import { PROJECT_EXCHANGE_LIMITS } from '../projectTransfer/projectExchangeFormat';

@@ -87,12 +87,6 @@ describe('getNodeHistoryEntries', () => {
 
   it('clears and deletes history only inside the target project', async () => {
     const service = await import('../../src/services/indexedDbService');
-    await service.saveProjectToDb({
-      id: 'project-a', name: 'A', createdAt: 1, updatedAt: 1, nodes: [], edges: [],
-    });
-    await service.saveProjectToDb({
-      id: 'project-b', name: 'B', createdAt: 1, updatedAt: 1, nodes: [], edges: [],
-    });
     await service.putHistoryEntries([
       historyRecord('a-1', 'node-a', 1, 'project-a'),
       historyRecord('b-1', 'node-b', 1, 'project-b'),
@@ -103,7 +97,7 @@ describe('getNodeHistoryEntries', () => {
     await expect(service.getHistoryEntryCount('project-b')).resolves.toBe(1);
 
     await service.putHistoryEntry(historyRecord('a-2', 'node-a', 2, 'project-a'));
-    await service.deleteProjectFromDb('project-a');
+    await service.deleteProjectAuxiliaryDomainData('project-a');
 
     await expect(service.getHistoryEntryCount('project-a')).resolves.toBe(0);
     await expect(service.getHistoryEntryCount('project-b')).resolves.toBe(1);

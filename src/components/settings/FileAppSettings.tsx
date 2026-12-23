@@ -11,9 +11,14 @@ import {
   getBaseDir,
   getDefaultBaseDir,
   getProjectDataDir,
+  isTauriEnv,
   openDirectoryInFileManager,
   PROJECT_DISK_CHANGED_EVENT,
 } from '../../services/fileService';
+import {
+  upgradeAllLegacyNativeProjectsToFolder,
+  type BatchUpgradeSummary,
+} from '../../services/projectStore/legacyNativeUpgrade';
 import { useAppStore } from '../../store/useAppStore';
 import {
   chooseDirectorBlenderInstallation,
@@ -56,6 +61,8 @@ export default function FileAppSettings({ active }: { active: boolean }) {
     useState<DirectorBlenderInstallationCandidate | null>(null);
   const [blenderLoading, setBlenderLoading] = useState(true);
   const [blenderError, setBlenderError] = useState<string | null>(null);
+  const [batchUpgrading, setBatchUpgrading] = useState(false);
+  const [batchUpgradeSummary, setBatchUpgradeSummary] = useState<BatchUpgradeSummary | null>(null);
 
   useEffect(() => {
     if (!active) return;
@@ -223,9 +230,59 @@ export default function FileAppSettings({ active }: { active: boolean }) {
             </div>
           </div>
 
-          <div className="text-[11px] text-canvas-text-muted leading-relaxed mb-3">
-            {t('文件保存为：')}<span className="text-canvas-text-secondary font-mono">{baseDataDir || t('系统目录')}/{'{项目ID}'}/...</span>
+          <div className="text-[11px] text-canvas-text-muted leading-relaxed mb-3 space-y-1">
+            <div>
+              {t('文件保存为：')}<span className="text-canvas-text-secondary font-mono">{baseDataDir || t('系统目录')}/{'{项目ID}'}/...</span>
+            </div>
+            <div>
+              {t('更改保存根目录仅作为后续默认新建与默认导入的建议位置，不会移动或影响已在任意位置打开的项目。')}
+            </div>
           </div>
+
+          {isTauriEnv() && (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-canvas-border bg-canvas-surface px-3 py-2">
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-medium text-canvas-text">{t('项目文件夹原位升级')}</div>
+                <div className="mt-0.5 text-[11px] text-canvas-text-muted">
+                  {batchUpgradeSummary
+                    ? t('已完成：新落盘 {upgraded} 个，已是自包含目录 {already} 个，跳过或失败 {failed} 个。', {
+                        upgraded: batchUpgradeSummary.upgraded,
+                        already: batchUpgradeSummary.alreadyUpgraded,
+                        failed: batchUpgradeSummary.failed.length,
+                      })
+                    : t('把尚未打开过的旧版桌面项目一次性原位落盘为 project.aicproj + .aicanvas/project.db，不搬移任何目录。')}
+                </div>
+              </div>
+              <AnimatedButton
+                type="button"
+                className="settings-save-btn shrink-0 text-xs"
+                disabled={batchUpgrading}
+                onClick={async () => {
+                  setBatchUpgrading(true);
+                  try {
+                    const summary = await upgradeAllLegacyNativeProjectsToFolder();
+                    setBatchUpgradeSummary(summary);
+                    await useAppStore.getState().refreshProjectCatalog().catch(() => undefined);
+                    useAppStore.getState().showToast(
+                      summary.failed.length > 0
+                        ? t('已落盘升级 {upgraded} 个项目，{failed} 个未完成', {
+                            upgraded: summary.upgraded,
+                            failed: summary.failed.length,
+                          })
+                        : t('全部项目目录化检查完成（新升级 {upgraded} 个）', { upgraded: summary.upgraded }),
+                      summary.failed.length > 0 ? 'info' : 'success',
+                    );
+                  } catch {
+                    useAppStore.getState().showToast(t('批量原位升级失败，原数据已保留'), 'error');
+                  } finally {
+                    setBatchUpgrading(false);
+                  }
+                }}
+              >
+                {batchUpgrading ? t('升级中…') : t('一键全部落盘')}
+              </AnimatedButton>
+            </div>
+          )}
 
           <div className="space-y-2 py-2 border-y border-canvas-border">
             {[

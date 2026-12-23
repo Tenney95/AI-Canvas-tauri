@@ -1,6 +1,125 @@
-/** P2 比较材料的纯编码；原调用入口继续re-export，旧journal字节不变。 */
-import { estimateLegacyBackupValueBytes } from './indexedDb/projectModelMigrationRepository';
+/** 比较材料与凭据边界的纯编码；独立于已清理的旧迁移备份代码，旧 journal 字节不变。 */
 const error = (code: string) => new Error('项目模型隔离暂存被阻止：' + code);
+
+const RECORD_BYTES_LIMIT = 128 * 1024 * 1024;
+const CREDENTIAL_MAX_VALUES = 4_000_000;
+const CREDENTIAL_MAX_DEPTH = 64;
+const secretFields = new Set([
+  'apikey', 'xapikey', 'xauthtoken', 'secretaccesskey', 'accesskeyid', 'authorization', 'proxyauthorization',
+  'password', 'accesstoken', 'refreshtoken', 'sessiontoken', 'clientsecret', 'privatekey', 'token',
+]);
+
+export interface ProjectModelBackupIndex {
+  name: string;
+  keyPath: string | string[];
+  unique: boolean;
+  multiEntry: boolean;
+}
+export interface ProjectModelBackupStoreManifest {
+  name: string;
+  keyPath: string | string[] | null;
+  autoIncrement: boolean;
+  indexes: ProjectModelBackupIndex[];
+  recordCount: number;
+  chunks: string[];
+}
+export interface ProjectModelBackupFile {
+  path: string;
+  kind: 'records' | 'binary' | 'localStorage';
+  bytes: number;
+  sha256: string;
+}
+export interface ProjectModelBackupManifest {
+  format: 'project-model-backup-v1' | 'project-model-fixture-backup-v2';
+  operationId: string;
+  createdAt: number;
+  databaseName: string;
+  schemaVersion: number;
+  databaseStoreNames: string[];
+  stores: ProjectModelBackupStoreManifest[];
+  localStorage: Array<{ key: 'ai_canvas_pending_tasks'; path: string }>;
+  files: ProjectModelBackupFile[];
+  totalBytes: number;
+}
+export interface ProjectModelBackupPort {
+  writeExclusive(path: string, bytes: Uint8Array): Promise<void>;
+  read(path: string, maxBytes: number): Promise<Uint8Array>;
+  publishComplete(path: string, bytes: Uint8Array): Promise<void>;
+}
+
+/** 同步估算 raw structured-clone 的驻留体积，不在活跃 IDB 事务中 await 编码/哈希。 */
+export function estimateLegacyBackupValueBytes(value: unknown, maxBytes = RECORD_BYTES_LIMIT): number {
+  let bytes = 0;
+  const seen = new WeakSet<object>();
+  const add = (count: number) => {
+    bytes += count;
+    if (!Number.isSafeInteger(bytes) || bytes > maxBytes) throw new Error('项目恢复材料超过只读准备容量，请分批处理');
+  };
+  const string = (text: string) => {
+    for (let index = 0; index < text.length; index += 1) {
+      const character = text.charCodeAt(index);
+      if (character < 0x80) add(1);
+      else if (character < 0x800) add(2);
+      else if (character >= 0xd800 && character <= 0xdbff
+        && index + 1 < text.length && text.charCodeAt(index + 1) >= 0xdc00 && text.charCodeAt(index + 1) <= 0xdfff) {
+        add(4); index += 1;
+      } else add(3);
+    }
+  };
+  const visit = (item: unknown, depth: number): void => {
+    if (depth > 64) throw new Error('项目恢复材料嵌套过深');
+    if (typeof item === 'string') { string(item); return; }
+    if (item === null || item === undefined || typeof item === 'boolean') { add(4); return; }
+    if (typeof item === 'number' || typeof item === 'bigint') { add(8); return; }
+    if (typeof item !== 'object') throw new Error('项目恢复材料包含不支持的值类型');
+    if (seen.has(item)) { add(8); return; }
+    seen.add(item); add(16);
+    if (typeof Blob !== 'undefined' && item instanceof Blob) { add(item.size); return; }
+    if (item instanceof ArrayBuffer) { add(item.byteLength); return; }
+    if (ArrayBuffer.isView(item)) { add(item.byteLength); return; }
+    if (item instanceof Date) { add(8); return; }
+    if (item instanceof Map) { for (const [key, entry] of item) { visit(key, depth + 1); visit(entry, depth + 1); } return; }
+    if (item instanceof Set) { for (const entry of item) visit(entry, depth + 1); return; }
+    if (Array.isArray(item)) { for (const entry of item) visit(entry, depth + 1); return; }
+    if (Object.getPrototypeOf(item) !== Object.prototype && Object.getPrototypeOf(item) !== null) {
+      throw new Error('项目恢复材料包含不支持的对象类型');
+    }
+    for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(item))) {
+      if (!('value' in descriptor)) throw new Error('项目恢复材料包含访问器字段');
+      string(key); visit(descriptor.value, depth + 1);
+    }
+  };
+  visit(value, 0);
+  return bytes;
+}
+
+/** 新模型业务写入凭据字段边界，不把密钥藏入任意节点/正文扩展对象。 */
+export function assertNoProjectModelCredentials(value: unknown): void {
+  const fail = (code: string): never => { throw new Error('项目迁移备份不可用：' + code); };
+  const seen = new WeakSet<object>();
+  let visited = 0;
+  const entry = (key: unknown, child: unknown) => {
+    if (typeof key === 'string' && secretFields.has(key.replace(/[_-]/g, '').toLowerCase())
+      && child !== undefined && child !== null && child !== '') fail('plaintext_credential_field');
+  };
+  const visit = (item: unknown, depth: number): void => {
+    if (++visited > CREDENTIAL_MAX_VALUES || depth > CREDENTIAL_MAX_DEPTH) fail('value_limit');
+    if (!item || typeof item !== 'object' || seen.has(item)) return;
+    seen.add(item);
+    if (item instanceof Map) {
+      for (const [key, child] of item) { entry(key, child); visit(key, depth + 1); visit(child, depth + 1); }
+    } else if (item instanceof Set) {
+      for (const child of item) visit(child, depth + 1);
+    } else if (!(item instanceof ArrayBuffer) && !ArrayBuffer.isView(item)
+      && !(typeof Blob !== 'undefined' && item instanceof Blob) && !(item instanceof Date)) {
+      for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(item))) {
+        if (!('value' in descriptor)) fail('unsupported_accessor');
+        entry(key, descriptor.value); visit(descriptor.value, depth + 1);
+      }
+    }
+  };
+  visit(value, 0);
+}
 
 /** 同步、带类型的精确比较材料；Blob 不能在活跃 IDB 事务内读字节，故明确阻断。 */
 export function projectModelSourceToken(value: unknown): string {

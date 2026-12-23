@@ -113,4 +113,42 @@ describe('native application command ACL configuration', () => {
     expect(runtime).toContain('ensure_trusted_caller(webview)');
     expect(runtime).toContain('webview.label() != "main"');
   });
+
+  it('limits folder-backed project store commands to the local main window and checks their native caller', () => {
+    const granted = capabilities.filter((cap) => cap.permissions.map(permissionId).includes('allow-project-store'));
+    expect(granted).toHaveLength(1);
+    expect(granted[0]).toMatchObject({
+      identifier: 'project-store',
+      local: true,
+      windows: ['main'],
+      permissions: ['allow-project-store'],
+    });
+    expect(granted[0].webviews).toBeUndefined();
+    expect(granted[0].remote).toBeUndefined();
+    const permission = readFileSync(new URL('../../src-tauri/permissions/project-store.toml', import.meta.url), 'utf8');
+    const firstParty = readFileSync(new URL('../../src-tauri/permissions/allow-first-party-app-commands.toml', import.meta.url), 'utf8');
+    for (const command of [
+      'project_store_list',
+      'project_store_probe_roots',
+      'project_store_pick_directory',
+      'project_store_pick_file',
+      'project_store_inspect_candidate',
+      'project_store_create',
+      'project_store_register_open',
+      'project_store_close',
+      'project_store_unregister',
+      'project_store_relocate',
+      'project_store_read',
+      'project_store_commit',
+      'project_store_recover_backup',
+      'project_store_write_cover',
+      'project_store_read_cover',
+    ]) {
+      expect(permission).toContain(`"${command}"`);
+      expect(firstParty).not.toContain(`"${command}"`);
+    }
+    const source = readFileSync(new URL('../../src-tauri/src/files/project_store/mod.rs', import.meta.url), 'utf8');
+    expect(source).toContain('ensure_trusted_caller(webview)');
+    expect(source).toContain('webview.label() != "main"');
+  });
 });

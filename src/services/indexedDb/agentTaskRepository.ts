@@ -2,6 +2,18 @@ import type { AgentTask, McpOperationBinding, McpOperationIdentity, McpOperation
 import type { AgentTeamRun } from '../../types/agentTeam';
 import { withRelocatedMedia } from './mediaRelocations';
 import { openDB, STORE_AGENT_TASKS, STORE_METADATA } from './schema';
+import {
+  folderDeleteAgentTask,
+  folderDeleteConversationAgentTasks,
+  folderDeleteProjectAgentTasks,
+  folderGetAgentTask,
+  folderGetConversationAgentTasks,
+  folderGetProjectAgentTasks,
+  folderPutAgentTask,
+  folderUpdateTeamRunCAS,
+  resolvePortableScopeOwner,
+} from '../projectStore/folderDomainRepository';
+import { resolveFolderOwnerByTask } from '../projectStore/registryCache';
 
 // ============================================
 // Agent Tasks CRUD
@@ -190,6 +202,11 @@ function markMcpTaskDeleted(tx: IDBTransaction, task: AgentTask | undefined): vo
 }
 
 export async function putAgentTask(record: AgentTaskRecord): Promise<void> {
+  const folderOwner = !record.mcpOperation ? resolvePortableScopeOwner(record.projectId) : null;
+  if (folderOwner) {
+    await folderPutAgentTask(folderOwner, record);
+    return;
+  }
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction([STORE_AGENT_TASKS, STORE_METADATA], 'readwrite');
@@ -233,6 +250,10 @@ export async function updateTeamRunCAS(
   expected: { revision: number; boardRevision: number },
   update: (run: AgentTeamRun) => AgentTeamRun,
 ): Promise<AgentTask> {
+  const folderOwner = resolveFolderOwnerByTask(taskId);
+  if (folderOwner) {
+    return folderUpdateTeamRunCAS(folderOwner, taskId, expected, update);
+  }
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction([STORE_AGENT_TASKS, STORE_METADATA], 'readwrite');
@@ -265,6 +286,8 @@ export async function updateTeamRunCAS(
 }
 
 export async function getAgentTask(id: string): Promise<AgentTaskRecord | null> {
+  const folderTask = await folderGetAgentTask(id);
+  if (folderTask !== undefined) return folderTask;
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_AGENT_TASKS, 'readonly');
@@ -288,15 +311,28 @@ async function getAgentTasksByIndex(indexName: AgentTaskQueryIndex, id: string):
   });
 }
 
-export function getProjectAgentTasks(projectId: string): Promise<AgentTaskRecord[]> {
+export async function getProjectAgentTasks(projectId: string): Promise<AgentTaskRecord[]> {
+  const folderOwner = resolvePortableScopeOwner(projectId);
+  if (folderOwner) {
+    const [folderTasks, idbTasks] = await Promise.all([
+      folderGetProjectAgentTasks(folderOwner, projectId),
+      getAgentTasksByIndex('projectId_updatedAt', projectId).catch(() => []),
+    ]);
+    const folderIds = new Set(folderTasks.map((item) => item.id));
+    const mcpOnly = idbTasks.filter((item) => Boolean(item.mcpOperation) && !folderIds.has(item.id));
+    return mcpOnly.length ? [...folderTasks, ...mcpOnly] : folderTasks;
+  }
   return getAgentTasksByIndex('projectId_updatedAt', projectId);
 }
 
-export function getConversationAgentTasks(conversationId: string): Promise<AgentTaskRecord[]> {
+export async function getConversationAgentTasks(conversationId: string): Promise<AgentTaskRecord[]> {
+  const folderTasks = await folderGetConversationAgentTasks(conversationId);
+  if (folderTasks !== null) return folderTasks;
   return getAgentTasksByIndex('conversationId_updatedAt', conversationId);
 }
 
 export async function deleteAgentTask(id: string): Promise<void> {
+  if (await folderDeleteAgentTask(id)) return;
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction([STORE_AGENT_TASKS, STORE_METADATA], 'readwrite');
@@ -329,10 +365,15 @@ async function deleteAgentTasksByIndex(indexName: AgentTaskQueryIndex, id: strin
   });
 }
 
-export function deleteConversationAgentTasks(conversationId: string): Promise<void> {
+export async function deleteConversationAgentTasks(conversationId: string): Promise<void> {
+  if (await folderDeleteConversationAgentTasks(conversationId)) return;
   return deleteAgentTasksByIndex('conversationId_updatedAt', conversationId);
 }
 
-export function deleteProjectAgentTasks(projectId: string): Promise<void> {
+export async function deleteProjectAgentTasks(projectId: string): Promise<void> {
+  const folderOwner = resolvePortableScopeOwner(projectId);
+  if (folderOwner) {
+    await folderDeleteProjectAgentTasks(folderOwner, projectId);
+  }
   return deleteAgentTasksByIndex('projectId_updatedAt', projectId);
 }

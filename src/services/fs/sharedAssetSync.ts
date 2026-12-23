@@ -9,7 +9,7 @@ import type { SharedAssetConflict, SharedAssetMapping, SharedAssetOutboxEntry, S
   SharedAssetSyncStatus, SharedProjectBinding, SharedSyncBindingIdentity, SharedSyncDraft, SharedSyncMediaKind,
   SharedSyncMemberKind, SharedSyncOperationInput, SharedSyncPayload, SharedSyncPublishResult,
   SharedSyncRemoteAsset, SharedSyncRevision, SharedSyncHead } from '../../types/assetSync';
-import { getAllProjects, getAssetMetadataForAssets, getAssetImageRecordsForAssets, getAssetIndexById, getAssetMetaById,
+import { getAssetMetadataForAssets, getAssetImageRecordsForAssets, getAssetIndexById, getAssetMetaById,
   type AssetIndexRecord, type AssetMetaRecord } from '../indexedDbService';
 import { loadSharedAssetSyncState, patchSharedAssetSyncOperation, putSharedAssetSyncPlan,
   type SharedAssetSyncCommitInput, type SharedAssetSyncCommitResult } from '../indexedDb/sharedAssetSyncRepository';
@@ -205,18 +205,14 @@ export async function sharedAssetSyncContentDigest(revision: Pick<SharedSyncRevi
 
 async function ownerState(projectId: string) {
   const nativeOwner = getNativeProjectOwner(projectId);
-  if (nativeOwner) {
-    const entry = (await listProjectCatalog()).find((item) => item.dataModel === 'native' && item.project.id === nativeOwner);
-    if (!entry || entry.dataModel !== 'native') throw new Error('所属项目已变化，请重新预览');
-    const ids = [entry.project.id, ...entry.episodeIds, ...entry.canvasIds];
-    if (!ids.includes(projectId)) throw new Error('项目归属已变化，请重新预览');
-    return { ownerId: nativeOwner, projectIds: ids, state: await loadSharedAssetSyncState(nativeOwner) };
-  }
-  const projects = await getAllProjects();
-  const project = projects.find((entry) => entry.id === projectId);
-  const ownerId = project?.parentId ?? projectId;
-  const projectIds = [...new Set([ownerId, projectId, ...projects.filter((entry) => entry.parentId === ownerId).map((entry) => entry.id)])];
-  return { ownerId, projectIds, state: await loadSharedAssetSyncState(ownerId) };
+  const catalog = await listProjectCatalog();
+  const entry = nativeOwner
+    ? catalog.find((item) => item.project.id === nativeOwner)
+    : catalog.find((item) => item.project.id === projectId || item.episodeIds.includes(projectId) || item.canvasIds.includes(projectId));
+  if (!entry) throw new Error('所属项目已变化，请重新预览');
+  const ids = [entry.project.id, ...entry.episodeIds, ...entry.canvasIds];
+  if (!ids.includes(projectId)) throw new Error('项目归属已变化，请重新预览');
+  return { ownerId: entry.project.id, projectIds: ids, state: await loadSharedAssetSyncState(entry.project.id) };
 }
 export async function sharedAssetSyncExcludedPaths(projectId: string): Promise<string[]> {
   const { state } = await ownerState(projectId);

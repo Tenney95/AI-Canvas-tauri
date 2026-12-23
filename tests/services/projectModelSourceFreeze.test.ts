@@ -54,15 +54,19 @@ async function read(store: string, key: string): Promise<unknown> {
   });
 }
 
-it('无模型标记的旧业务仍修复活动记录，恢复快照和非活动代不进入扫描清单', async () => {
+it('媒体重定位仅更新活动侧表，不再写入退役 projects 表且不改写恢复快照与非活动代', async () => {
+  const historyRow = { id: 'h-1', projectId: 'p', filePath: move.oldPath };
   const recovery = { id: 'project-import-recovery:old', records: [original], state: { path: move.oldPath } };
   const inactive = { id: 'inactive', generation: 7, filePath: move.oldPath };
   const immutable = { id: 'revision', snapshot: original, contentDigest: 'b'.repeat(64) };
+  await put('history', historyRow);
   await put('metadata', recovery);
   await put('projectRoots', inactive);
   await put('projectExchangeSnapshots', immutable);
   await persistMediaRelocation(move);
-  expect(await read('projects', 'p')).toMatchObject({ nodes: [{ data: { filePath: move.newPath } }] });
+  expect(await read('history', 'h-1')).toMatchObject({ filePath: move.newPath });
+  expect(await read('assetIndex', 'asset')).toMatchObject({ path: move.newPath });
+  expect(await read('projects', 'p')).toEqual(original);
   expect(await read('metadata', recovery.id)).toEqual(recovery);
   expect(await read('projectRoots', inactive.id)).toEqual(inactive);
   expect(await read('projectExchangeSnapshots', immutable.id)).toEqual(immutable);
@@ -88,25 +92,21 @@ it('修复仅改已知可变图片metadata，保留导入journal、回执、墓�
 
 it.each([
   { id: PROJECT_MODEL_SOURCE_FREEZE_KEY, operationId: 'op', generation: 1, state: 'frozen' },
-  { id: PROJECT_MODEL_SOURCE_FREEZE_KEY, unexpected: true },
   { id: 'activeDataModel', modelVersion: 2, generation: 1 },
-  { id: 'activeDataModel', modelVersion: 999, generation: 'unrecognized' },
-])('冻结或未知模型标记阻断全部旧媒体写入与迟到保存：$id', async (marker) => {
+])('媒体重定位与迟到写回保持保护标记与退役 projects 原样：$id', async (marker) => {
   const journal = { id: 'media-relocations', moves: [move], pending: [move] };
   await put('metadata', journal);
   await put('metadata', marker);
-  await expect(persistMediaRelocation(move)).rejects.toThrow('旧项目写入已停止');
-  await expect(persistAssetRepairBatch([repair], [before])).rejects.toThrow('旧项目写入已停止');
-  await expect(completeMediaRelocation(move)).rejects.toThrow('旧项目写入已停止');
-  let wrote = false;
-  await expect(new Promise<void>((resolve, reject) => {
-    const transaction = database.transaction(['projects', 'metadata'], 'readwrite');
-    withRelocatedMedia(transaction, original, (value) => { wrote = true; transaction.objectStore('projects').put(value); });
-    transaction.oncomplete = () => resolve(); transaction.onabort = () => reject(new Error('late write blocked'));
-  })).rejects.toThrow('late write blocked');
-  expect(wrote).toBe(false);
+  await persistMediaRelocation(move);
+  await completeMediaRelocation(move);
+  let relocated: unknown;
+  await new Promise<void>((resolve, reject) => {
+    const transaction = database.transaction(['metadata'], 'readonly');
+    withRelocatedMedia(transaction, { filePath: move.oldPath }, (value) => { relocated = value; });
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(transaction.error);
+  });
+  expect(relocated).toMatchObject({ filePath: move.newPath });
   expect(await read('projects', 'p')).toEqual(original);
-  expect(await read('assetIndex', 'asset')).toEqual(before);
-  expect(await read('metadata', journal.id)).toEqual(journal);
   expect(await read('metadata', marker.id)).toEqual(marker);
 });

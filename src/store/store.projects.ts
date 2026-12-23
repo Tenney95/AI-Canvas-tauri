@@ -13,7 +13,6 @@ import type { AppState } from './useAppStore';
 import type {
   NativeProjectWriteBlock, AutoSaveFailureState, ProjectSlice, ProjectSliceSet, ProjectSliceGet,
 } from './projects/projectSliceTypes';
-import { renameLegacyProject } from './projects/renameLegacyProject';
 import { createNativeMediaActions } from './projects/nativeMediaActions';
 import { createAssetFileActions } from './projects/assetFileActions';
 import { createProjectTransferActions } from './projects/projectTransferActions';
@@ -29,12 +28,10 @@ import { resumePendingTasks, getPendingTasksForProject } from '../services/pollM
 import { normalizeProjectSettings } from '../services/projectSettingsService';
 import { captureCurrentCanvasSnapshot } from '../services/projectSnapshotService';
 import {
-  cancelProjectCanvasDerivations, completeCanvasDerivation, hasPendingCanvasMediaImport,
-  registerCanvasImport,
+  cancelProjectCanvasDerivations, hasPendingCanvasMediaImport,
 } from '../services/canvasDerivationGuard';
-import { setLastActiveProjectId, updateProjectSnapshot } from '../services/indexedDbService';
-import { serializeProjectRecord, type ProjectSummaryData } from '../services/storageService';
-import { toProjectSummaryRecord } from '../services/indexedDb/projectSummary';
+import { setLastActiveProjectId } from '../services/indexedDbService';
+import { serializeProjectRecord } from '../services/storageService';
 import { describeStorageError } from '../services/storageQuota';
 import type { DramaAssetLibrary } from '../types/dramaAssets';
 import type { ProjectImportPreview } from '../services/projectTransfer/projectImportService';
@@ -54,6 +51,8 @@ import { restoreProjectRecord } from '../services/storageService';
 import { waitForPendingNodeFileDeletions } from '../services/fs/trash';
 import { resolveProjectModelSettings, withProjectTextModel } from '../services/projectModelSettings';
 import { configValuesEqual } from '../services/configPatch';
+import { isRegisteredFolderProject } from '../services/projectStore/registryCache';
+import { closeActiveFolderProject } from '../services/projectStore/folderProjectRepository';
 
 export type {
   EpisodeCreativeWriteOptions, EpisodeAssetRosterWriteOptions, SeriesInfoWriteOptions,
@@ -151,12 +150,9 @@ async function loadProjectCatalog(nativeProjectId?: string) {
     if (sequence === catalogRequests.latest) await fileService.syncNativeAssetSearchRoots([]).catch(() => undefined);
     throw error;
   }
-  const native = catalog.filter((item): item is NativeCatalog => item.dataModel === 'native');
-  let projects: CanvasProject[];
+  const native = catalog;
+  const projects: CanvasProject[] = [];
   try {
-    const legacy = catalog.filter((item) => item.dataModel === 'legacy').map((item) => toCanvasProjectSummary(item.project));
-    projects = withInheritedDataFolders(legacy);
-    fileService.registerProjectFolders(projects);
     for (const entry of native) {
       const ids = [entry.project.id, ...entry.episodeIds, ...entry.canvasIds];
       ids.forEach((id) => nativeKnownIds.add(id));
@@ -176,8 +172,17 @@ async function loadProjectCatalog(nativeProjectId?: string) {
 
 async function activateNativeProject(set: ProjectSliceSet, get: ProjectSliceGet, entry: NativeCatalog,
   targetId: string, assertCurrent: () => void, preserveHistory = false, previousView?: NativeRuntime): Promise<string> {
-  await recoverAbandonedNativeImageMove(entry.project.id);
-  const binding = projectNativeCatalogEntry(entry).find((item) => item.id === targetId)?.nativeView;
+  const isFolderProject = isRegisteredFolderProject(entry.project.id);
+  if (!isFolderProject) {
+    await closeActiveFolderProject().catch(() => undefined);
+    await recoverAbandonedNativeImageMove(entry.project.id);
+  }
+  const catalogItems = projectNativeCatalogEntry(entry);
+  let binding = catalogItems.find((item) => item.id === targetId)?.nativeView;
+  if (!binding && isFolderProject) {
+    const fallbackId = entry.project.lastOpenedCanvasId ?? entry.canvasIds[0] ?? entry.project.id;
+    binding = catalogItems.find((item) => item.id === fallbackId)?.nativeView;
+  }
   if (!binding) throw new Error('新项目导航身份已变化');
   await waitForPendingNodeFileDeletions();
   assertCurrent();
@@ -254,7 +259,8 @@ async function activateNativeProject(set: ProjectSliceSet, get: ProjectSliceGet,
 }
 
 async function saveNativeCurrentProject(get: ProjectSliceGet, state: AppState, record: ProjectSaveData, guard?: () => void,
-  reservation?: NativeRuntime, projection?: { signal: AbortSignal; commit: () => void }, imageMove?: NativeImageMovePermit): Promise<string> {
+  reservation?: NativeRuntime, projection?: { signal: AbortSignal; commit: () => void }, imageMove?: NativeImageMovePermit,
+  allowReconnect = false): Promise<string> {
   const runtime = nativeRuntime.get(get);
   const binding = nativeBinding(state.projects.find((item) => item.id === record.id));
   if (!runtime || !binding || runtime.activeId !== record.id || (binding.canvasId ?? binding.projectId) !== record.id) throw new Error('新项目画布上下文不可用');
@@ -290,7 +296,11 @@ async function saveNativeCurrentProject(get: ProjectSliceGet, state: AppState, r
       runtime.savedView = { nodes: state.nodes, edges: state.edges, groups: state.groups };
       return record.id;
     }
-    const saveOptions = { ...(projection ? { signal: projection.signal } : {}), ...(imageMove ? { imageMove } : {}) };
+    const saveOptions = {
+      ...(projection ? { signal: projection.signal } : {}),
+      ...(imageMove ? { imageMove } : {}),
+      ...(allowReconnect ? { allowReconnect: true } : {}),
+    };
     const saved = await saveNativeProjectView({ projectId: binding.projectId, expectedProjectEpoch: selection.project.epoch,
       canvasId: canvas.id, episodeId: binding.episodeId, expectedCanvasEpoch: canvas.epoch, expectedCanvasRevision: canvas.revision,
       document: { nodes: serialized.nodes, edges: serialized.edges, groups: serialized.groups },
@@ -494,7 +504,6 @@ async function runNativeImportMutation(set: ProjectSliceSet, get: ProjectSliceGe
   }
 }
 let activeProjectMetadataWrite: Promise<void> = Promise.resolve();
-const EMPTY_SERIES_CANVAS: readonly never[] = [];
 const projectInitializations: WeakMap<() => AppState, Promise<void>> = import.meta.hot?.data.projectInitializations ?? new WeakMap();
 if (import.meta.hot) import.meta.hot.data.projectInitializations = projectInitializations;
 const pendingProjectSaves: Map<string, Set<Promise<string | undefined>>> = import.meta.hot?.data.pendingProjectSaves ?? new Map();
@@ -582,49 +591,6 @@ function getProjectGroups(data: { groups?: unknown } | null | undefined): NodeGr
   return Array.isArray(data?.groups) ? (data.groups as NodeGroup[]) : [];
 }
 
-/**
- * 分集记录不持有角色库：整部剧共用一份，只写在剧集项目上，
- * 否则每集保存都会各存一份副本，改一集的角色其他集看不到。
- */
-function ownedDramaAssets(
-  project: CanvasProject,
-  library: AppState['dramaAssets'],
-): AppState['dramaAssets'] | undefined {
-  return project.parentId ? undefined : library;
-}
-
-/**
- * 分集不单独持有素材目录，内存里把剧集项目的文件夹名补给分集后再注册，
- * 这样剧集改名只需要改剧集记录一处，分集记录里的旧值不会造成影响。
- */
-function withInheritedDataFolders(projects: CanvasProject[]): CanvasProject[] {
-  const folderById = new Map(projects.map((item) => [item.id, item.dataFolder]));
-  return projects.map((item) => {
-    const inherited = item.parentId ? folderById.get(item.parentId) : undefined;
-    return inherited ? { ...item, dataFolder: inherited } : item;
-  });
-}
-
-/** 摘要与完整记录共用白名单，保存代际不能在启动投影时丢失。 */
-function toCanvasProjectSummary(record: ProjectSummaryData): CanvasProject {
-  const summary = toProjectSummaryRecord(record);
-  if (!summary) throw new Error('项目摘要无效，无法加载项目');
-  return { ...summary, settings: record.settings };
-}
-
-/** 只接纳已实际读取的记录，并让版本、元数据与画布/角色库来自同一份内容。 */
-function withLoadedProjectSummaries(projects: CanvasProject[], ...records: (ProjectSaveData | null | undefined)[]): CanvasProject[] {
-  const loaded = new Map(records.filter((record): record is ProjectSaveData => !!record).map((record) => [record.id, record]));
-  return withInheritedDataFolders(projects.map((project) => {
-    const record = loaded.get(project.id);
-    return record ? { ...toCanvasProjectSummary(record), revisionScope: project.revisionScope ?? record.revisionScope } : project;
-  }));
-}
-
-function hasProjectCanvasData(data: ProjectSaveData | null): data is ProjectSaveData {
-  return Boolean(data && Array.isArray(data.nodes) && Array.isArray(data.edges));
-}
-
 function rememberActiveProject(state: AppState, projectId: string): void {
   if (state.currentProjectId !== projectId || (state.projectLoadStatus !== 'ready' && state.projectLoadStatus !== 'readonly')) return;
   rememberOpenedSeriesEpisode(state.projects.find((item) => item.id === projectId));
@@ -640,22 +606,11 @@ interface ProjectSaveWaiter {
   reject: (error: unknown) => void;
 }
 
-interface PendingProjectSave {
-  record: ProjectSaveData;
-  waiters: ProjectSaveWaiter[];
-  guard?: () => void;
-  projection?: { signal: AbortSignal; commit: (queue: ProjectSaveQueue) => void };
-}
-
 type NativePreviewTarget = Omit<Parameters<typeof saveNativeCanvasPreview>[0], 'snapshot'>;
 
 export interface ProjectSaveQueue {
   running: boolean;
-  active: PendingProjectSave | null;
-  pending: PendingProjectSave | null;
-  /** 条件元数据写独立保序，不能被后来的普通自动保存合并成另一份成功记录。 */
-  pendingBatches?: PendingProjectSave[];
-  pendingSnapshot: { snapshot: string | undefined; nativeTarget?: NativePreviewTarget; waiters: ProjectSaveWaiter[] } | null;
+  pendingSnapshot: { snapshot: string | undefined; nativeTarget: NativePreviewTarget; waiters: ProjectSaveWaiter[] } | null;
   idleWaiters: Array<() => void>;
 }
 
@@ -667,36 +622,7 @@ export interface ProjectAssetSyncBarrier {
 }
 const projectAssetSyncBarriers = new Map<string, ProjectAssetSyncBarrier>();
 const projectImportsApplying = new Set<string>();
-// 只保留最近一个共享库的成功记录；不缓存普通画布或跨重载/同步沿用基线。
-const seriesLibraryOwners = new WeakMap<ProjectSaveData, CanvasProject>();
-let confirmedSeriesLibrary: { record: ProjectSaveData; owner: CanvasProject } | undefined;
-let seriesLibrarySaveEpoch = 0;
-function invalidateSeriesLibrarySave() {
-  confirmedSeriesLibrary = undefined;
-  seriesLibrarySaveEpoch += 1;
-}
 const importPreviewGuards = new WeakMap<ProjectImportPreview, () => void>();
-type LegacyImportView = Pick<AppState, 'currentProjectId' | 'projectName' | 'projects' | 'nodes' | 'edges' | 'groups' | 'dramaAssets'>;
-const loadedLegacyImportViews = new WeakMap<ProjectSliceGet, (current: AppState) => boolean>();
-
-/** 续办会重载画布。只用已读回或已确认保存的视图判断编辑是否仍在内存里。 */
-function legacyImportViewMatches({ currentProjectId, projectName, projects, nodes, edges, groups, dramaAssets }: LegacyImportView) {
-  const ownerId = projects.find((item) => item.id === currentProjectId)?.parentId ?? currentProjectId;
-  const family = (rows: CanvasProject[]) => rows.filter((item) => item.id === ownerId || item.parentId === ownerId);
-  const summaries = new Map(family(projects).map((item) => [item.id, item]));
-  return (current: AppState) => {
-    if (current.currentProjectId !== currentProjectId || current.projectName !== projectName
-      || nativeLibraryContentChanged(dramaAssets, current.dramaAssets) || canvasDocumentChanged({ nodes, edges, groups }, current)) return false;
-    if (current.projects === projects) return true;
-    const latest = family(current.projects);
-    // 保存会更新摘要时间；两个摘要的业务字段仍须相同。
-    return summaries.size === latest.length && latest.every((now) => {
-      const previous = summaries.get(now.id);
-      return previous === now || !!previous && configValuesEqual({ ...previous, updatedAt: now.updatedAt }, now);
-    });
-  };
-}
-
 
 function waitForProjectSaveQueue(projectId: string): Promise<void> {
   const queue = projectSaveQueues.get(projectId);
@@ -769,47 +695,19 @@ async function drainProjectSaveQueue(projectId: string, queue: ProjectSaveQueue)
   queue.running = true;
 
   try {
-    while (queue.pending || queue.pendingBatches?.length || queue.pendingSnapshot) {
-      if (!queue.pending && queue.pendingBatches?.length) queue.pending = queue.pendingBatches.shift()!;
-      if (!queue.pending) {
-        const patch = queue.pendingSnapshot!;
-        queue.pendingSnapshot = null;
-        try {
-          if (confirmedSeriesLibrary?.record.id === projectId) confirmedSeriesLibrary = undefined;
-          if (patch.nativeTarget) await saveNativeCanvasPreview({ ...patch.nativeTarget, snapshot: patch.snapshot });
-          else await updateProjectSnapshot(projectId, patch.snapshot);
-          patch.waiters.forEach((waiter) => waiter.resolve(projectId));
-        } catch (error) {
-          patch.waiters.forEach((waiter) => waiter.reject(error));
-        }
-        continue;
-      }
-      const batch = queue.pending;
-      queue.pending = queue.pendingBatches?.shift() ?? null;
-      queue.active = batch;
-
-      const epoch = seriesLibrarySaveEpoch;
-      if (confirmedSeriesLibrary?.record.id === projectId) confirmedSeriesLibrary = undefined;
+    while (queue.pendingSnapshot) {
+      const patch = queue.pendingSnapshot;
+      queue.pendingSnapshot = null;
       try {
-        batch.guard?.();
-        const saveOptions: [signal?: AbortSignal] = batch.projection ? [batch.projection.signal] : [];
-        const savedProjectId = await fileService.saveProject(batch.record, ...saveOptions);
-        const owner = seriesLibraryOwners.get(batch.record);
-        // 记录队列实际写入的版本，不能把被后续 pending 覆盖的请求误认为已落库。
-        if (owner && epoch === seriesLibrarySaveEpoch && savedProjectId === projectId) {
-          confirmedSeriesLibrary = { record: batch.record, owner };
-        }
-        if (savedProjectId === projectId) batch.projection?.commit(queue);
-        batch.waiters.forEach((waiter) => waiter.resolve(savedProjectId));
+        await saveNativeCanvasPreview({ ...patch.nativeTarget, snapshot: patch.snapshot });
+        patch.waiters.forEach((waiter) => waiter.resolve(projectId));
       } catch (error) {
-        batch.waiters.forEach((waiter) => waiter.reject(error));
-      } finally {
-        queue.active = null;
+        patch.waiters.forEach((waiter) => waiter.reject(error));
       }
     }
   } finally {
     queue.running = false;
-    if (queue.pending || queue.pendingBatches?.length || queue.pendingSnapshot) {
+    if (queue.pendingSnapshot) {
       void drainProjectSaveQueue(projectId, queue);
     } else if (projectSaveQueues.get(projectId) === queue) {
       projectSaveQueues.delete(projectId);
@@ -821,20 +719,13 @@ async function drainProjectSaveQueue(projectId: string, queue: ProjectSaveQueue)
 function getProjectSaveQueue(projectId: string): ProjectSaveQueue {
   let queue = projectSaveQueues.get(projectId);
   if (!queue) {
-    queue = { running: false, active: null, pending: null, pendingSnapshot: null, idleWaiters: [] };
+    queue = { running: false, pendingSnapshot: null, idleWaiters: [] };
     projectSaveQueues.set(projectId, queue);
   }
   return queue;
 }
 
-function hasSameProjectSaveContent(left: ProjectSaveData, right: ProjectSaveData): boolean {
-  const keys = Object.keys(left) as Array<keyof ProjectSaveData>;
-  return keys.length === Object.keys(right).length
-    && keys.every((key) => key === 'updatedAt' || left[key] === right[key]);
-}
-
-function enqueueProjectSnapshot(projectId: string, snapshot: string | undefined, nativeTarget?: NativePreviewTarget): Promise<string> {
-  if (nativeKnownIds.has(projectId) && !nativeTarget) return Promise.reject(new Error('新项目画布预览身份不可用'));
+function enqueueProjectSnapshot(projectId: string, snapshot: string | undefined, nativeTarget: NativePreviewTarget): Promise<string> {
   const queue = getProjectSaveQueue(projectId);
   return new Promise((resolve, reject) => {
     if (queue.pendingSnapshot) {
@@ -845,37 +736,6 @@ function enqueueProjectSnapshot(projectId: string, snapshot: string | undefined,
       queue.pendingSnapshot = { snapshot, nativeTarget, waiters: [{ resolve, reject }] };
     }
     void drainProjectSaveQueue(projectId, queue);
-  });
-}
-
-function enqueueProjectSave(record: ProjectSaveData, guard?: () => void, projection?: PendingProjectSave['projection']): Promise<string> {
-  if (nativeKnownIds.has(record.id)) return Promise.reject(new Error('新项目不能写入旧项目仓储'));
-  guard?.();
-  if (projectImportsApplying.has(record.id)) return Promise.reject(new Error('正在应用项目更新，请稍后保存'));
-  const barrier = projectAssetSyncBarriers.get(record.id);
-  if (barrier) {
-    // 屏障前已捕获的节点和项目元数据仍可保存；所属库必须改用屏障释放时的版本。
-    return barrier.done.then(() => enqueueProjectSave({ ...record,
-      ...(record.dramaAssets ? { dramaAssets: barrier.library } : {}),
-    }, guard, projection));
-  }
-  const queue = getProjectSaveQueue(record.id);
-
-  return new Promise((resolve, reject) => {
-    const waiter = { resolve, reject };
-    const tail = queue.pendingBatches?.at(-1) ?? queue.pending;
-    if (tail && !guard && !tail.guard) {
-      tail.record = record;
-      tail.waiters.push(waiter);
-    } else if (tail) {
-      (queue.pendingBatches ??= []).push({ record, waiters: [waiter], guard, projection });
-    } else if (queue.active && !guard && !queue.active.guard && hasSameProjectSaveContent(queue.active.record, record)) {
-      // 同一不可变画布的自动保存与返回保存共用在途写入；新版本仍排队。
-      queue.active.waiters.push(waiter);
-    } else {
-      queue.pending = { record, waiters: [waiter], guard, projection };
-    }
-    void drainProjectSaveQueue(record.id, queue);
   });
 }
 
@@ -907,63 +767,8 @@ function createCurrentProjectSaveRecord(state: AppState): ProjectSaveData | null
     nodes: state.nodes,
     edges: state.edges,
     groups: state.groups,
-    dramaAssets: ownedDramaAssets(project, state.dramaAssets),
+    dramaAssets: project.parentId ? undefined : state.dramaAssets,
   };
-}
-
-/**
- * 当前画布是一集时，把内存里的角色库回写到剧集项目记录。
- * 剧集项目自身没有画布（switchProject 会重定向到分集），所以整条记录可以
- * 直接用内存中的项目元数据重建，不必先读盘。
- */
-function createSeriesLibraryRecord(state: AppState): ProjectSaveData | null {
-  const project = state.projects.find((item) => item.id === state.currentProjectId);
-  const series = project?.parentId
-    ? state.projects.find((item) => item.id === project.parentId)
-    : undefined;
-  if (!series) return null;
-
-  const record: ProjectSaveData = {
-    id: series.id,
-    exchangeEpoch: series.exchangeEpoch,
-    name: series.name,
-    createdAt: series.createdAt,
-    updatedAt: Date.now(),
-    snapshot: series.snapshot,
-    dataFolder: series.dataFolder,
-    settings: series.settings,
-    creationProfile: series.creationProfile,
-    teamProfileOverride: series.teamProfileOverride,
-    revisionScope: series.revisionScope,
-    series: series.series,
-    nodes: EMPTY_SERIES_CANVAS,
-    edges: EMPTY_SERIES_CANVAS,
-    groups: EMPTY_SERIES_CANVAS,
-    dramaAssets: state.dramaAssets,
-  };
-  seriesLibraryOwners.set(record, series);
-  return record;
-}
-
-/** 跳过已确认的共享库重复写入；排队/屏障期间仍走原串行保存流程。 */
-function enqueueSeriesLibrarySave(record: ProjectSaveData, guard?: () => void): Promise<string> {
-  guard?.();
-  const confirmed = confirmedSeriesLibrary;
-  if (confirmed && confirmed.owner === seriesLibraryOwners.get(record)
-    && hasSameProjectSaveContent(confirmed.record, record)
-    && !projectSaveQueues.has(record.id) && !projectAssetSyncBarriers.has(record.id)
-    && !projectImportsApplying.has(record.id)) return Promise.resolve(record.id);
-  return enqueueProjectSave(record, guard);
-}
-
-/** 保存当前画布，同时把共享角色库写回它所属的剧集项目。 */
-async function saveCurrentProjectRecord(state: AppState, record: ProjectSaveData, guard?: () => void): Promise<string> {
-  const libraryRecord = createSeriesLibraryRecord(state);
-  const [savedProjectId] = await Promise.all([
-    enqueueProjectSave(record, guard),
-    libraryRecord ? enqueueSeriesLibrarySave(libraryRecord, guard) : Promise.resolve(undefined),
-  ]);
-  return savedProjectId;
 }
 
 /** 持续失败时的重复提醒间隔：既不刷屏，也不会失败一次之后全程静默 */
@@ -1036,105 +841,12 @@ async function recognizeNativeProjectWriteBlock(set: ProjectSliceSet, get: Proje
   return true;
 }
 
-/**
- * 改某个项目的元数据并落盘。当前画布用内存里的实时状态保存，其他项目读盘后打补丁再存，
- * 免得把还没保存的画布覆盖成磁盘上的旧版本。
- */
-async function patchProjectRecord(
-  set: ProjectSliceSet,
-  get: ProjectSliceGet,
-  projectId: string,
-  patch: Partial<CanvasProject>,
-  rollbackRosterOnly = false,
-  assertCurrent?: () => void,
-): Promise<boolean> {
-  assertCurrent?.();
-  const previous = get().projects.find((item) => item.id === projectId);
-  if (!previous) return false;
-  const updatedAt = Date.now();
-  let navigationCanceled = false;
-  const originProjectId = get().currentProjectId;
-  // 这里只复用项目离开时的取消生命周期，不以画布 revision 拒绝无关拖动。
-  const navigationGuard = originProjectId !== projectId
-    ? registerCanvasImport({ currentProjectId: originProjectId, nodes: [], getCurrentRevision: () => 0 },
-      () => { navigationCanceled = true; }) : null;
-
-  set((state) => ({
-    projects: state.projects.map((item) => (
-      item.id === projectId ? { ...item, ...patch, updatedAt } : item
-    )),
-  }));
-
-  try {
-    const assertPatchCurrent = () => {
-      if (navigationCanceled) throw new Error('画布曾切换，未提交旧分集的磁盘快照');
-      assertCurrent?.();
-      const current = get().projects.find((item) => item.id === projectId);
-      if (!current || (Object.keys(patch) as Array<keyof CanvasProject>).some((field) => current[field] !== patch[field])) {
-        throw new Error('目标字段已变化，未确认旧稿保存');
-      }
-    };
-    if (get().currentProjectId === projectId) {
-      if (await get().saveCurrentProjectSilent(assertPatchCurrent) !== projectId) throw new Error('当前画布保存失败');
-    } else {
-      // 刚离开的分集可能仍有完整画布自动保存在途，必须先读到它真正落盘后的节点。
-      await waitForProjectSaveQueue(projectId);
-      assertPatchCurrent();
-      const record = await fileService.loadProjectData(projectId);
-      if (!record) throw new Error('无法读取项目数据');
-      assertPatchCurrent();
-      const latest = get();
-      if (latest.projectLoadStatus !== 'ready' || latest.switchingProjectName !== null
-        || latest.isCreatingProject || latest.isReturningToStartPage) throw new Error('项目导航中，已保留稿件修改');
-      // 读取磁盘期间目标可能已被外部分集列表激活；此时只能保存实时画布，不能回写旧 nodes。
-      if (latest.currentProjectId === projectId) {
-        if (await latest.saveCurrentProjectSilent(assertPatchCurrent) !== projectId) throw new Error('当前画布保存失败');
-      } else {
-        await enqueueProjectSave({ ...record, ...patch, updatedAt }, () => {
-          assertPatchCurrent();
-          if (get().currentProjectId === projectId || get().projectLoadStatus !== 'ready'
-            || get().switchingProjectName !== null || get().isCreatingProject || get().isReturningToStartPage) {
-            throw new Error('画布已切换，未提交磁盘中的旧画布快照');
-          }
-        });
-      }
-    }
-    assertPatchCurrent();
-    return true;
-  } catch (error) {
-    console.warn('[项目元数据] 保存失败:', error);
-    set((state) => ({
-      projects: state.projects.map((item) => {
-        if (item.id !== projectId) return item;
-        if (rollbackRosterOnly) {
-          // 旧保存失败只能撤回仍是本次值的清单，不能恢复整个旧项目覆盖后来的编辑。
-          return item.episodeAssetRoster === patch.episodeAssetRoster ? {
-            ...item, episodeAssetRoster: previous.episodeAssetRoster,
-            updatedAt: item.updatedAt === updatedAt ? previous.updatedAt : item.updatedAt,
-          } : item;
-        }
-        // 失败只撤回仍属于本次补丁的字段，不能用整份旧元数据覆盖后来的修改。
-        const restored = { ...item };
-        for (const field of Object.keys(patch) as Array<keyof CanvasProject>) {
-          if (item[field] === patch[field]) Object.assign(restored, { [field]: previous[field] });
-        }
-        if (item.updatedAt === updatedAt) restored.updatedAt = previous.updatedAt;
-        return restored;
-      }),
-    }));
-    get().showToast('保存失败，改动已回滚', 'error');
-    return false;
-  } finally {
-    if (navigationGuard) completeCanvasDerivation(navigationGuard);
-  }
-}
-
 function episodeCreativeContext(get: ProjectSliceGet) {
   return {
     getNativeRuntime: () => nativeRuntime.get(get),
     getProjectSwitchSequence,
     isProjectMutationPending: (id: string) => projectImportsApplying.has(id) || projectAssetSyncBarriers.has(id),
-    nativeBinding, mutateNativeMetadata, patchProjectRecord, serializeEpisodeCreativeWrite,
+    nativeBinding, mutateNativeMetadata, serializeEpisodeCreativeWrite,
   };
 }
 
@@ -1149,7 +861,7 @@ export type NativeMediaContext = typeof nativeMediaContext;
 const projectTransferContext = {
   NATIVE_PROJECT_PENDING_EDITS, nativeLibraryContentChanged, hasNativeProjectDrafts, nativeKnownIds,
   nativeRuntime, nativeBinding, loadProjectCatalog, activateNativeProject, runNativeImportMutation,
-  projectAssetSyncBarriers, projectImportsApplying, invalidateSeriesLibrarySave, importPreviewGuards, legacyImportViewMatches, loadedLegacyImportViews,
+  projectAssetSyncBarriers, projectImportsApplying, importPreviewGuards,
   waitForProjectSaveQueue,
   getProjectSwitchSequence,
 };
@@ -1157,9 +869,8 @@ export type ProjectTransferContext = typeof projectTransferContext;
 
 const seriesStructureContext = (rememberActiveProject: (id: string) => void) => ({
   nativeRuntime, nativeBinding, loadProjectCatalog, activateNativeProject, mutateNativeMetadata,
-  writeNativeProjectText, episodeCreativeWrites, serializeEpisodeCreativeWrite, rememberActiveProject,
-  projectAssetSyncBarriers, projectImportsApplying, waitForProjectSaveQueue, enqueueProjectSave,
-  patchProjectRecord,
+  writeNativeProjectText, serializeEpisodeCreativeWrite, rememberActiveProject,
+  projectImportsApplying,
   getProjectSwitchSequence,
 });
 export type SeriesStructureContext = ReturnType<typeof seriesStructureContext>;
@@ -1167,9 +878,8 @@ export type SeriesStructureContext = ReturnType<typeof seriesStructureContext>;
 const projectNavigationContext = (rememberActiveProject: (id: string) => void) => ({
   NATIVE_PROJECT_PENDING_EDITS, nativeCanvasHasUnsavedEdits, hasMediaImportBlockingNavigation,
   nativeKnownIds, nativeRuntime, nativeBinding, loadProjectCatalog, activateNativeProject,
-  projectInitializations, episodeCreativeWrites, getProjectGroups, withLoadedProjectSummaries, legacyImportViewMatches, loadedLegacyImportViews,
-  hasProjectCanvasData, rememberActiveProject, projectAssetSyncBarriers, projectImportsApplying,
-  invalidateSeriesLibrarySave, waitForProjectSaveQueue, waitForLoadingPaint,
+  projectInitializations, rememberActiveProject, projectImportsApplying,
+  waitForLoadingPaint,
   getProjectSwitchSequence,
   beginProjectSwitch: () => ++projectSwitchSequence,
   clearProjectSnapshot: (projectId: string) => {
@@ -1181,8 +891,7 @@ export type ProjectNavigationContext = ReturnType<typeof projectNavigationContex
 const sharedProjectAssetContext = {
   readNativeProjectWriteBlock, nativeKnownIds, nativeRuntime, nativeBinding, saveNativeCurrentProject,
   pendingProjectSaves, trackProjectSave, projectAssetSyncBarriers, projectImportsApplying,
-  invalidateSeriesLibrarySave, waitForProjectSaveQueue, enqueueProjectSave,
-  createCurrentProjectSaveRecord, createSeriesLibraryRecord,
+  createCurrentProjectSaveRecord,
 };
 export type SharedProjectAssetContext = typeof sharedProjectAssetContext;
 
@@ -1196,8 +905,6 @@ export const createProjectSlice: StateCreator<AppState, [], [], ProjectSlice> = 
     projectSaveOutcomes.set(get, runtime);
     // One subscription per Store survives action rebinding without duplicating observers.
     api.subscribe((state, previous) => {
-      if (state.currentProjectId !== previous.currentProjectId && (state.currentProjectId === null
-        || nativeBinding(state.projects.find((project) => project.id === state.currentProjectId)))) loadedLegacyImportViews.delete(get);
       if (state.currentProjectId !== previous.currentProjectId
         || state.projectLoadStatus === 'loading' && previous.projectLoadStatus !== 'loading'
         || state.projectExecutionContext?.runtimeEpoch !== previous.projectExecutionContext?.runtimeEpoch) {
@@ -1250,7 +957,8 @@ export const createProjectSlice: StateCreator<AppState, [], [], ProjectSlice> = 
     if (!nextName) return false;
 
     const native = nativeBinding(get().projects.find((item) => item.id === id));
-    if (native) return mutateNativeMetadata(set, get, native, async ({ aggregate }) => {
+    if (!native) return false;
+    return mutateNativeMetadata(set, get, native, async ({ aggregate }) => {
       if (native.episodeId) {
         const episode = aggregate.episodes.find((item) => item.id === native.episodeId);
         if (!episode) throw new Error('分集不存在');
@@ -1258,9 +966,6 @@ export const createProjectSlice: StateCreator<AppState, [], [], ProjectSlice> = 
           episodeId: episode.id, expectedEpisodeRevision: episode.revision, name: nextName });
       } else await updateNativeProjectMetadata({ projectId: native.projectId, expectedProjectEpoch: aggregate.project.epoch, name: nextName });
     });
-
-    if (get().currentProjectId !== id) await waitForProjectSaveQueue(id);
-    return renameLegacyProject(set, get, id, nextName, enqueueProjectSave, ownedDramaAssets);
   }),
 
   updateProjectSettings: async (settings) => {
@@ -1274,7 +979,8 @@ export const createProjectSlice: StateCreator<AppState, [], [], ProjectSlice> = 
     }
 
     const native = nativeBinding(previousProject);
-    if (native && !native.episodeId) {
+    if (!native) return false;
+    if (!native.episodeId) {
       const before = normalizeProjectSettings(previousProject.settings ?? {}), next = normalizeProjectSettings(settings);
       const modelId = next.defaultModels?.text;
       if (configValuesEqual(withProjectTextModel(before, undefined), withProjectTextModel(next, undefined))) {
@@ -1289,7 +995,7 @@ export const createProjectSlice: StateCreator<AppState, [], [], ProjectSlice> = 
         });
       }
     }
-    if (native) return mutateNativeMetadata(set, get, native, async ({ aggregate }) => {
+    return mutateNativeMetadata(set, get, native, async ({ aggregate }) => {
       const record = createCurrentProjectSaveRecord(get());
       if (!record || record.id !== projectId) throw new Error('当前项目已切换');
       const serialized = await serializeProjectRecord({ ...record, settings: normalizeProjectSettings(settings) });
@@ -1303,34 +1009,6 @@ export const createProjectSlice: StateCreator<AppState, [], [], ProjectSlice> = 
       } else await updateNativeProjectMetadata({ projectId: native.projectId, expectedProjectEpoch: aggregate.project.epoch,
         defaultSettings: serialized.settings });
     });
-
-    const nextProject: CanvasProject = {
-      ...previousProject,
-      settings: normalizeProjectSettings(settings),
-      updatedAt: Date.now(),
-    };
-    set((current) => ({
-      projects: current.projects.map((project) => (
-        project.id === projectId ? nextProject : project
-      )),
-    }));
-
-    try {
-      const record = createCurrentProjectSaveRecord(get());
-      if (!record || record.id !== projectId) throw new Error('当前项目已切换，无法保存项目设置');
-      await enqueueProjectSave({ ...record, updatedAt: nextProject.updatedAt });
-      get().showToast('项目设置已保存');
-      return true;
-    } catch (error) {
-      console.error('Save project settings failed:', error);
-      set((current) => ({
-        projects: current.projects.map((project) => (
-          project.id === projectId ? previousProject : project
-        )),
-      }));
-      get().showToast('项目设置保存失败', 'error');
-      return false;
-    }
   },
 
   captureCurrentProjectSnapshot: async (options = {}) => {
@@ -1341,9 +1019,9 @@ export const createProjectSlice: StateCreator<AppState, [], [], ProjectSlice> = 
     const binding = nativeBinding(project);
     const runtime = nativeRuntime.get(get);
     const canvas = runtime?.loaded.selection.canvas;
-    if (binding && (!canvas || runtime?.activeId !== projectId || binding.canvasId !== canvas.id
-      || canvas.id !== projectId || canvas.projectId !== binding.projectId)) return undefined;
-    const nativeTarget = binding && canvas ? { projectId: binding.projectId, canvasId: canvas.id, expectedCanvasEpoch: canvas.epoch } : undefined;
+    if (!binding || !canvas || runtime?.activeId !== projectId || binding.canvasId !== canvas.id
+      || canvas.id !== projectId || canvas.projectId !== binding.projectId) return undefined;
+    const nativeTarget = { projectId: binding.projectId, canvasId: canvas.id, expectedCanvasEpoch: canvas.epoch };
     const captureId = nextSnapshotCaptureId++;
     latestSnapshotCaptures.set(projectId, captureId);
     const isLatestCapture = () => latestSnapshotCaptures.get(projectId) === captureId;
@@ -1353,23 +1031,19 @@ export const createProjectSlice: StateCreator<AppState, [], [], ProjectSlice> = 
     };
     try {
       if (state.nodes.length === 0) {
-        if (nativeTarget && !await persist(undefined)) return undefined;
+        if (!await persist(undefined)) return undefined;
         if (!isLatestCapture()) return undefined;
         lastCapturedCanvasState = null;
-        if (project.snapshot || nativeTarget) {
-          set((current) => ({
-            projects: current.projects.map((item) => (
-              item.id === projectId ? { ...item, snapshot: undefined } : item
-            )),
-          }));
-        }
-        if (!nativeTarget && options.persistSnapshot) await persist(undefined);
+        set((current) => ({
+          projects: current.projects.map((item) => (
+            item.id === projectId ? { ...item, snapshot: undefined } : item
+          )),
+        }));
         return projectId;
       }
 
       // 离开项目时重新取图，图片解码或视频首帧就绪并不一定会更新 Store。
       if (!options.allowProjectChange && project.snapshot && isCanvasSnapshotFresh(state, projectId)) {
-        if (!nativeTarget && options.persistSnapshot) await persist(project.snapshot);
         return projectId;
       }
 
@@ -1385,13 +1059,13 @@ export const createProjectSlice: StateCreator<AppState, [], [], ProjectSlice> = 
       const isStillCurrent = latest.currentProjectId === projectId;
       const currentCanvasChanged = isStillCurrent && (
         latest.nodes !== state.nodes || latest.edges !== state.edges || latest.groups !== state.groups
-        || getCanvasViewportKey() !== viewportKey || nativeTarget && nativeRuntime.get(get) !== runtime
+        || getCanvasViewportKey() !== viewportKey || nativeRuntime.get(get) !== runtime
       );
       if (currentCanvasChanged || (!isStillCurrent && !options.allowProjectChange)) return undefined;
       if (!snapshot) return projectId;
 
       // 只有落盘成功的原生预览才进入项目库。慢截图不能覆盖同一画布的后续预览。
-      if (nativeTarget && !await persist(snapshot)) return undefined;
+      if (!await persist(snapshot)) return undefined;
       if (!isLatestCapture()) return undefined;
       const afterSave = get();
       if (afterSave.currentProjectId === projectId && afterSave.nodes === state.nodes
@@ -1405,8 +1079,6 @@ export const createProjectSlice: StateCreator<AppState, [], [], ProjectSlice> = 
           item.id === projectId ? { ...item, snapshot } : item
         )),
       }));
-      // 旧项目的预览补丁也不能用捕获前的正文覆盖后续自动保存。
-      if (!nativeTarget && options.persistSnapshot) await persist(snapshot);
       return projectId;
     } finally {
       if (isLatestCapture()) latestSnapshotCaptures.delete(projectId);
@@ -1414,6 +1086,9 @@ export const createProjectSlice: StateCreator<AppState, [], [], ProjectSlice> = 
   },
 
   createProject: projectNavigationActions.createProject,
+  openExternalFolderProject: projectNavigationActions.openExternalFolderProject,
+  relocateFolderProject: projectNavigationActions.relocateFolderProject,
+  recoverFolderProjectBackup: projectNavigationActions.recoverFolderProjectBackup,
   addEpisodes: seriesStructureActions.addEpisodes,
   addEpisode: seriesStructureActions.addEpisode,
   updateSeriesInfo: seriesStructureActions.updateSeriesInfo,
@@ -1458,10 +1133,9 @@ export const createProjectSlice: StateCreator<AppState, [], [], ProjectSlice> = 
     const record = createCurrentProjectSaveRecord(state);
     if (!record) return undefined;
     const native = nativeBinding(state.projects.find((item) => item.id === record.id));
-    if (native && projectImportsApplying.has(native.projectId)) return undefined;
+    if (!native || projectImportsApplying.has(native.projectId)) return undefined;
     try {
-      if (native) await saveNativeCurrentProject(get, state, record);
-      else await saveCurrentProjectRecord(state, record);
+      await saveNativeCurrentProject(get, state, record, undefined, undefined, undefined, undefined, true);
       if (applyProjectSaveSuccess(set, get, attempt, record)) {
         for (const listener of [...manualSaveSuccessListeners]) {
           try { listener(record.id); } catch { console.warn('[自动保存] 手动保存完成通知未能处理'); }
@@ -1470,7 +1144,7 @@ export const createProjectSlice: StateCreator<AppState, [], [], ProjectSlice> = 
       }
       return record.id;
     } catch (error) {
-      if (await recognizeNativeProjectWriteBlock(set, get, native?.projectId, error, attempt)) return undefined;
+      if (await recognizeNativeProjectWriteBlock(set, get, native.projectId, error, attempt)) return undefined;
       console.error('Save failed:', error);
       // 手动保存本来就每次都给反馈，交给 toast 自己说，不走去重逻辑
       const failure = await noteSaveError(set, get, error, false, attempt);
@@ -1501,15 +1175,14 @@ export const createProjectSlice: StateCreator<AppState, [], [], ProjectSlice> = 
     const record = createCurrentProjectSaveRecord(state);
     if (!record) return undefined;
     const native = nativeBinding(state.projects.find((item) => item.id === record.id));
-    if (native && projectImportsApplying.has(native.projectId)) return undefined;
+    if (!native || projectImportsApplying.has(native.projectId)) return undefined;
     try {
-      if (native) await saveNativeCurrentProject(get, state, record, assertCurrent);
-      else await saveCurrentProjectRecord(state, record, assertCurrent);
+      await saveNativeCurrentProject(get, state, record, assertCurrent);
       assertCurrent?.();
       applyProjectSaveSuccess(set, get, attempt, record);
       return record.id;
     } catch (error) {
-      if (await recognizeNativeProjectWriteBlock(set, get, native?.projectId, error, attempt)) return undefined;
+      if (await recognizeNativeProjectWriteBlock(set, get, native.projectId, error, attempt)) return undefined;
       console.warn('[自动保存] 保存失败:', error);
       await noteSaveError(set, get, error, true, attempt);
       return undefined;

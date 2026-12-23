@@ -71,8 +71,8 @@ async function inferNewProjectAssetRoot(path: string, projectId: string): Promis
   const root = await getProjectDataDir(projectId);
   if (!root) return undefined;
   const relative = getRelativeAssetPath(path, root);
-  // 子根需要调用方传入其根。原生项目主根中的绑定标记不属于素材。
-  if (!relative || /^(?:roots(?:\/|$)|\.ai-canvas-native-project\.json$)/i.test(relative)) return undefined;
+  // 子根需要调用方传入其根。原生项目主根中的绑定标记与目录工程库元数据不属于素材。
+  if (!relative || /^(?:roots(?:\/|$)|\.aicanvas(?:\/|$)|\.ai-canvas-native-project\.json$|project\.aicproj$)/i.test(relative)) return undefined;
   try {
     return safeExchangePath(relative) === relative ? root : undefined;
   } catch {

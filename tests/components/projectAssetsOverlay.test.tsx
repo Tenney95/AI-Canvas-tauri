@@ -10,7 +10,6 @@ const driver = vi.hoisted(() => ({
   memos: [] as Array<{ value: unknown; deps: readonly unknown[] }>,
   effects: [] as Array<{ deps: readonly unknown[]; cleanup?: () => void }>, pending: [] as Array<() => void>,
   stateIndex: 0, refIndex: 0, memoIndex: 0, effectIndex: 0,
-  load: vi.fn<(id: string) => Promise<{ nodes: AppState['nodes'] } | null>>(),
   nativeLoad: vi.fn<(projectId: string, canvasId: string) => Promise<unknown>>(),
   restore: vi.fn<(record: { nodes: AppState['nodes'] }) => Promise<{ nodes: AppState['nodes'] }>>(),
 }));
@@ -50,7 +49,7 @@ vi.mock('react', async () => {
 });
 vi.mock('zustand/react/shallow', () => ({ useShallow: <T,>(selector: T) => selector }));
 vi.mock('../../src/store/useAppStore', () => ({ useAppStore: (selector: (state: OverlayState) => unknown) => selector(driver.state) }));
-vi.mock('../../src/services/storageService', () => ({ loadProjectData: driver.load, restoreProjectRecord: driver.restore }));
+vi.mock('../../src/services/storageService', () => ({ restoreProjectRecord: driver.restore }));
 vi.mock('../../src/services/nativeProjectNavigation', () => ({ readNativeProjectView: driver.nativeLoad }));
 vi.mock('../../src/services/fileService', () => ({
   getConvertFileSrc: () => (path: string) => `asset://${path}`,
@@ -72,6 +71,15 @@ import ProjectAssetsOverlay from '../../src/components/ProjectAssetsOverlay';
 
 function node(id: string, name: string): AppState['nodes'][number] {
   return { id, type: 'ai-image', position: { x: 0, y: 0 }, data: { type: 'ai-image', label: name, fileName: name, imageUrl: `asset://${name}` } };
+}
+function nativeEpisodeView(n: number, revision = 1, fileName = `ep${n}.png`) {
+  return {
+    selection: {
+      project: { id: 'series' },
+      episode: { id: `episode-${n}`, name: `Episode ${n}`, createdAt: 1, updatedAt: 1, epoch: 1 },
+      canvas: { id: `ep${n}`, episodeId: `episode-${n}`, epoch: 1, revision, nodes: [node(`saved-ep${n}`, fileName)], edges: [], groups: [] },
+    },
+  };
 }
 function render(isOpen = true) {
   driver.stateIndex = driver.refIndex = driver.memoIndex = driver.effectIndex = 0;
@@ -106,69 +114,64 @@ beforeEach(() => {
   driver.state = {
     currentProjectId: 'ep1', projectLoadStatus: 'ready', nodes: [node('live', 'current.png')],
     projects: [
-      { id: 'series', name: 'Series', createdAt: 1, updatedAt: 1 },
-      ...[1, 2, 3].map((n) => ({ id: `ep${n}`, name: `Episode ${n}`, createdAt: 1, updatedAt: 1, parentId: 'series', episodeNo: n })),
+      { id: 'series', name: 'Series', createdAt: 1, updatedAt: 1, nativeView: { projectId: 'series', episodeId: null, canvasId: null } } as AppState['projects'][number],
+      ...[1, 2, 3].map((n) => ({
+        id: `ep${n}`, name: `Episode ${n}`, createdAt: 1, updatedAt: 1, parentId: 'series', episodeNo: n, exchangeEpoch: 1,
+        nativeView: { projectId: 'series', episodeId: `episode-${n}`, canvasId: `ep${n}`, orderRank: n - 1 },
+      } as AppState['projects'][number])),
     ],
   };
-  driver.load.mockReset().mockImplementation(async (id) => ({ nodes: [node(`saved-${id}`, `${id}.png`)] }));
-  driver.nativeLoad.mockReset();
+  driver.nativeLoad.mockReset().mockImplementation(async (_projectId, canvasId) => {
+    const n = Number(canvasId.replace('ep', ''));
+    return nativeEpisodeView(n);
+  });
   driver.restore.mockReset().mockImplementation(async (record) => record);
 });
 afterEach(() => { driver.effects.forEach((effect) => effect.cleanup?.()); });
 
 describe('ProjectAssetsOverlay loading scope', () => {
-  it('reads another native episode from its bound canvas and restores media without querying the legacy project', async () => {
-    driver.state.projects = driver.state.projects.map((ep) => ep.id === 'ep2' ? {
-      ...ep, exchangeEpoch: 3, nativeView: { projectId: 'series', episodeId: 'episode-2', canvasId: 'ep2', orderRank: 1 },
-    } : ep);
+  it('reads another native episode from its bound canvas and restores media', async () => {
     let revision = 1;
-    driver.nativeLoad.mockImplementation(async () => ({ selection: { project: { id: 'series' },
-      episode: { id: 'episode-2', name: 'Episode 2', createdAt: 1, updatedAt: 1, epoch: 3 },
-      canvas: { id: 'ep2', episodeId: 'episode-2', epoch: 1, revision, nodes: [node('native', `native-${revision}.png`)], edges: [], groups: [] } } }));
+    driver.nativeLoad.mockImplementation(async (_projectId, canvasId) => (
+      canvasId === 'ep2' ? nativeEpisodeView(2, revision, `native-${revision}.png`) : nativeEpisodeView(3)
+    ));
     render();
     expect(files(await settled()).map((file) => file.name)).toEqual(['current.png', 'native-1.png', 'ep3.png']);
     expect(driver.nativeLoad).toHaveBeenCalledWith('series', 'ep2');
-    expect(driver.load.mock.calls.map(([id]) => id)).toEqual(['ep3']);
-    expect(driver.restore).toHaveBeenCalledOnce();
+    expect(driver.nativeLoad).toHaveBeenCalledWith('series', 'ep3');
+    expect(driver.restore).toHaveBeenCalledTimes(2);
     revision = 2;
     driver.state.projects = driver.state.projects.map((ep) => ep.id === 'ep2' ? { ...ep, updatedAt: 2 } : ep);
     render();
     expect(files(await settled()).map((file) => file.name)).toEqual(['current.png', 'native-2.png', 'ep3.png']);
-    expect(driver.restore).toHaveBeenCalledTimes(2);
-    expect(driver.load).toHaveBeenCalledTimes(1);
+    expect(driver.restore).toHaveBeenCalledTimes(3);
   });
 
   it('discards a late native-episode result after switching projects', async () => {
-    driver.state.projects = driver.state.projects.map((ep) => ep.id === 'ep2' ? {
-      ...ep, nativeView: { projectId: 'series', episodeId: 'episode-2', canvasId: 'ep2' },
-    } : ep);
     const pending = deferred<unknown>();
     driver.nativeLoad.mockImplementationOnce(() => pending.promise);
     render();
     await vi.waitFor(() => expect(driver.nativeLoad).toHaveBeenCalledExactlyOnceWith('series', 'ep2'));
     driver.state.currentProjectId = 'other';
-    driver.state.projects = [{ id: 'new-series', name: 'New', createdAt: 1, updatedAt: 1 },
-      { id: 'other', name: 'Other', parentId: 'new-series', episodeNo: 1, createdAt: 1, updatedAt: 1 }];
+    driver.state.projects = [
+      { id: 'new-series', name: 'New', createdAt: 1, updatedAt: 1, nativeView: { projectId: 'new-series', episodeId: null, canvasId: null } } as AppState['projects'][number],
+      { id: 'other', name: 'Other', parentId: 'new-series', episodeNo: 1, createdAt: 1, updatedAt: 1, nativeView: { projectId: 'new-series', episodeId: 'other-ep', canvasId: 'other' } } as AppState['projects'][number],
+    ];
     driver.state.nodes = [node('current', 'new.png')];
     render();
-    pending.resolve({ selection: { project: { id: 'series' }, episode: { id: 'episode-2', epoch: 1 },
-      canvas: { id: 'ep2', episodeId: 'episode-2', epoch: 1, revision: 0, nodes: [node('late', 'late.png')] } } });
+    pending.resolve(nativeEpisodeView(2, 1, 'late.png'));
     await pending.promise;
     expect(files(await settled()).map((file) => file.name)).toEqual(['new.png']);
     expect(driver.restore).not.toHaveBeenCalled();
-    expect(driver.load).not.toHaveBeenCalled();
   });
 
-  it('does not fall back to legacy storage if the native episode binding changes', async () => {
-    driver.state.projects = driver.state.projects.map((ep) => ep.id === 'ep2' ? {
-      ...ep, exchangeEpoch: 3, nativeView: { projectId: 'series', episodeId: 'episode-2', canvasId: 'ep2' },
-    } : ep);
-    driver.nativeLoad.mockResolvedValue({ selection: { project: { id: 'series' },
-      episode: { id: 'wrong-episode', epoch: 3 }, canvas: { id: 'ep2', episodeId: 'wrong-episode', epoch: 1, revision: 0 } } });
+  it('skips an episode safely if its native episode binding changes', async () => {
+    driver.nativeLoad.mockImplementation(async (_projectId, canvasId) => canvasId === 'ep2'
+      ? { selection: { project: { id: 'series' }, episode: { id: 'wrong-episode', epoch: 1 }, canvas: { id: 'ep2', episodeId: 'wrong-episode', epoch: 1, revision: 0 } } }
+      : nativeEpisodeView(3));
     render();
     expect(files(await settled()).map((file) => file.name)).toEqual(['current.png', 'ep3.png']);
-    expect(driver.load.mock.calls.map(([id]) => id)).toEqual(['ep3']);
-    expect(driver.restore).not.toHaveBeenCalled();
+    expect(driver.restore).toHaveBeenCalledTimes(1);
   });
 
   it('keeps unsaved media live without rereading other episodes on movement, status or current saves', async () => {
@@ -179,47 +182,50 @@ describe('ProjectAssetsOverlay loading scope', () => {
     render();
     driver.state.projects = driver.state.projects.map((ep) => ep.id === 'ep1' ? { ...ep, updatedAt: 2 } : ep);
     render();
-    expect(driver.load.mock.calls.map(([id]) => id)).toEqual(['ep2', 'ep3']);
+    expect(driver.nativeLoad.mock.calls.map(([, id]) => id)).toEqual(['ep2', 'ep3']);
     driver.state.nodes = [{ ...live, data: { ...live.data, imageUrl: 'asset://replacement.png', assetId: 'new-id', relativePath: 'new.png' } }];
     expect(files(render())[0]).toMatchObject({ assetUrl: 'asset://replacement.png', assetId: 'new-id', relativePath: 'new.png' });
     driver.state.nodes = [];
     expect(files(render()).map((file) => file.name)).toEqual(['ep2.png', 'ep3.png']);
     driver.state.nodes = [node('generated', 'new-generation.png')];
     expect(files(render())[0].name).toBe('new-generation.png');
-    expect(driver.load).toHaveBeenCalledTimes(2);
+    expect(driver.nativeLoad).toHaveBeenCalledTimes(2);
   });
 
   it('reloads only changed saved versions and reads fresh again after closing', async () => {
     render(); await settled();
-    driver.load.mockImplementation(async (id) => ({ nodes: [node(`saved-${id}`, `${id}-updated.png`)] }));
+    driver.restore.mockClear();
+    driver.nativeLoad.mockImplementation(async (_projectId, canvasId) => (
+      canvasId === 'ep2' ? nativeEpisodeView(2, 2, 'ep2-updated.png') : nativeEpisodeView(3, 1, 'ep3.png')
+    ));
     driver.state.projects = driver.state.projects.map((ep) => ep.id === 'ep2' ? { ...ep, updatedAt: 2 } : ep);
     render();
     expect(files(await settled()).map((file) => file.name)).toEqual(['current.png', 'ep2-updated.png', 'ep3.png']);
-    expect(driver.load.mock.calls.map(([id]) => id)).toEqual(['ep2', 'ep3', 'ep2']);
+    expect(driver.restore).toHaveBeenCalledTimes(1);
     render(false); render(true); await settled();
-    expect(driver.load.mock.calls.map(([id]) => id)).toEqual(['ep2', 'ep3', 'ep2', 'ep2', 'ep3']);
+    expect(driver.restore).toHaveBeenCalledTimes(3);
   });
 
   it('drops late closed-scope results and never pairs old nodes with a loading project', async () => {
-    const old = deferred<{ nodes: AppState['nodes'] }>();
-    driver.load.mockImplementationOnce(() => old.promise);
+    const old = deferred<unknown>();
+    driver.nativeLoad.mockImplementationOnce(() => old.promise);
     render();
-    await vi.waitFor(() => expect(driver.load).toHaveBeenCalledExactlyOnceWith('ep2'));
+    await vi.waitFor(() => expect(driver.nativeLoad).toHaveBeenCalledExactlyOnceWith('series', 'ep2'));
     render(false);
     driver.state.currentProjectId = 'new-ep';
     driver.state.projectLoadStatus = 'loading';
     driver.state.projects = [
-      { id: 'new-series', name: 'New series', createdAt: 1, updatedAt: 1 },
-      { id: 'new-ep', name: 'New episode', parentId: 'new-series', episodeNo: 1, createdAt: 1, updatedAt: 1 },
+      { id: 'new-series', name: 'New series', createdAt: 1, updatedAt: 1, nativeView: { projectId: 'new-series', episodeId: null, canvasId: null } } as AppState['projects'][number],
+      { id: 'new-ep', name: 'New episode', parentId: 'new-series', episodeNo: 1, createdAt: 1, updatedAt: 1, nativeView: { projectId: 'new-series', episodeId: 'new-ep-id', canvasId: 'new-ep' } } as AppState['projects'][number],
     ];
     render();
     expect(files(await settled())).toEqual([]);
-    old.resolve({ nodes: [node('late', 'late.png')] });
+    old.resolve(nativeEpisodeView(2, 1, 'late.png'));
     await old.promise;
     expect(files(render())).toEqual([]);
     driver.state.nodes = [node('new-live', 'new-project.png')];
     driver.state.projectLoadStatus = 'ready';
     expect(files(render()).map((file) => file.name)).toEqual(['new-project.png']);
-    expect(driver.load).toHaveBeenCalledTimes(1);
+    expect(driver.nativeLoad).toHaveBeenCalledTimes(1);
   });
 });

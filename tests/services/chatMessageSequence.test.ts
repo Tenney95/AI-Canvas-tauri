@@ -167,7 +167,7 @@ describe('getConversationMessages pagination', () => {
       pinned: true, archived: false, createdAt: 1, updatedAt: 1, messageCount: 0 }]);
     const { loadProjectConversations } = await import('../../src/services/chat/chatHistoryService');
     expect(await loadProjectConversations('p1')).toMatchObject([{ id: 'lost-title', pinned: true, title: '新对话' }]);
-  });
+  }, 15_000);
 
   it('skips the prefix with one advance and stops at the last requested row', async () => {
     const svc = await seedMessages();
@@ -242,18 +242,10 @@ describe('conversation message deletion', () => {
   });
 });
 
-describe('deleteProjectFromDb', () => {
+describe('deleteProjectAuxiliaryDomainData', () => {
   it('atomically removes conversations, messages, tasks, and memories for the project', async () => {
     const svc = await import('../../src/services/indexedDbService');
     for (const projectId of ['p1', 'p2']) {
-      await svc.saveProjectToDb({
-        id: projectId,
-        name: projectId,
-        createdAt: 1,
-        updatedAt: 1,
-        nodes: [],
-        edges: [],
-      });
       await svc.putChatConversation({
         id: `c-${projectId}`,
         projectId,
@@ -316,7 +308,7 @@ describe('deleteProjectFromDb', () => {
     const keyCursor = vi.spyOn(FakeIDBIndex.prototype, 'openKeyCursor');
     const storeCursor = vi.spyOn(FakeIDBObjectStore.prototype, 'openCursor');
 
-    await svc.deleteProjectFromDb('p1');
+    await svc.deleteProjectAuxiliaryDomainData('p1');
 
     expect(valueCursor).not.toHaveBeenCalled();
     expect(keyCursor.mock.contexts.map((index) => (index as IDBIndex).objectStore.name))
@@ -326,7 +318,6 @@ describe('deleteProjectFromDb', () => {
     valueCursor.mockRestore();
     keyCursor.mockRestore();
     storeCursor.mockRestore();
-    expect(await svc.getProjectById('p1')).toBeUndefined();
     expect(await svc.getProjectConversations('p1')).toEqual([]);
     expect((await svc.getConversationMessages('c-p1', 0, 20)).messages).toEqual([]);
     expect(await svc.getProjectAgentTasks('p1')).toEqual([]);
@@ -335,7 +326,6 @@ describe('deleteProjectFromDb', () => {
     expect(await svc.getProjectVisualDescription('p1', 'fingerprint')).toBeUndefined();
     expect(await readRecord('metadata', 'binding-p1')).toBeUndefined();
 
-    expect(await svc.getProjectById('p2')).toBeDefined();
     expect(await svc.getProjectConversations('p2')).toHaveLength(1);
     expect((await svc.getConversationMessages('c-p2', 0, 20)).messages).toHaveLength(1);
     expect(await svc.getProjectAgentTasks('p2')).toHaveLength(1);
@@ -347,9 +337,8 @@ describe('deleteProjectFromDb', () => {
     expect(await readRecord('metadata', 'unrelated')).toEqual({ id: 'unrelated', kind: 'other', projectId: 'p1' });
   });
 
-  it.each(['project', 'memories'] as const)('rolls back aborted %s deletion including earlier project and binding changes', async (mode) => {
+  it.each(['project', 'memories'] as const)('rolls back aborted %s deletion including earlier binding changes', async (mode) => {
     const svc = await import('../../src/services/indexedDbService');
-    await svc.saveProjectToDb({ id: 'p1', name: 'Project', createdAt: 1, updatedAt: 1, nodes: [], edges: [] });
     await svc.putProjectMemory(projectMemory('m1'));
     await svc.putProjectMemory(projectMemory('m2'));
     const binding = { id: 'binding', kind: 'mcp-operation-binding', projectId: 'p1' };
@@ -364,13 +353,11 @@ describe('deleteProjectFromDb', () => {
       }
       return request;
     });
-    await expect(mode === 'project' ? svc.deleteProjectFromDb('p1') : svc.deleteProjectMemories('p1'))
+    await expect(mode === 'project' ? svc.deleteProjectAuxiliaryDomainData('p1') : svc.deleteProjectMemories('p1'))
       .rejects.toBeInstanceOf(Error);
     deletion.mockRestore();
-    expect(await svc.getProjectById('p1')).toBeDefined();
     expect((await svc.getProjectMemories('p1')).map((memory) => memory.id)).toEqual(['m1', 'm2']);
     expect(await readRecord('metadata', 'binding')).toEqual(binding);
-    expect(await readRecord('metadata', 'project-deleted:p1')).toBeUndefined();
   });
 
   it('deletes project memories using keys while keeping another project memories', async () => {

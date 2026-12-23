@@ -42,8 +42,17 @@ vi.mock('../../src/services/fileService', () => ({ listProjectFiles: mocks.list,
 vi.mock('../../src/services/fs/assetLibrary', () => ({ scanDirectoryFiles: mocks.scan }));
 vi.mock('../../src/services/fs/assetImageMetadata', () => ({ readSharedAssetImageMetadata: mocks.image,
   prepareSharedAssetImageMetadata: mocks.prepareImage }));
+vi.mock('../../src/services/projectModelRouter', () => ({
+  listProjectCatalog: vi.fn(async () => [{
+    dataModel: 'native' as const,
+    project: { id: 'owner', name: '项目', kind: 'series' as const, createdAt: 1, updatedAt: 1, epoch: 1,
+      storageRootRef: 'r2-owner', storageBindings: [] },
+    episodes: [],
+    episodeIds: [],
+    canvasIds: ['episode'],
+  }]),
+}));
 vi.mock('../../src/services/indexedDbService', () => ({
-  getAllProjects: vi.fn(async () => [{ id: 'owner' }, { id: 'episode', parentId: 'owner' }]),
   getAssetIndexById: vi.fn(async (id: string) => mocks.indexes.get(id)),
   getAssetMetaById: vi.fn(async (id: string) => structuredClone(mocks.tags.get(id))),
   getAssetMetadataForAssets: vi.fn(async (ids: ReadonlySet<string>) => ({

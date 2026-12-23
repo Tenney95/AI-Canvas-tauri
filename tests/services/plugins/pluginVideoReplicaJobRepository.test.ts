@@ -145,8 +145,8 @@ describe('视频复刻项目任务存储', () => {
   it('removes the project queue through the existing project deletion transaction', async () => {
     const { readPluginVideoReplicaJobs, savePluginVideoReplicaJob } = await repository();
     await savePluginVideoReplicaJob(summary('project-a')); await savePluginVideoReplicaJob(summary('project-b'));
-    const { deleteProjectFromDb } = await import('../../../src/services/indexedDbService');
-    await deleteProjectFromDb('project-a');
+    const { deleteProjectAuxiliaryDomainData } = await import('../../../src/services/indexedDbService');
+    await deleteProjectAuxiliaryDomainData('project-a');
     expect(await readPluginVideoReplicaJobs('project-a')).toEqual([]);
     expect(await readPluginVideoReplicaJobs('project-b')).toHaveLength(1);
   });

@@ -1118,3 +1118,34 @@ fn stream_archive_asset_rejects_short_long_and_failed_writes() {
     assert!(stream_archive_asset(&data[..], std::io::sink(), len + 1, &mut buf).is_err());
     assert!(stream_archive_asset(&data[..], &mut [0u8; 3][..], len, &mut buf).is_err());
 }
+
+#[test]
+fn excludes_folder_project_meta_directory_and_root_manifest_from_asset_scan_and_pack() {
+    let fixture = Fixture::new();
+    fixture.write("media/shot.png", b"image-bytes");
+    fixture.write("project.aicproj", b"{\"format\":\"ai-canvas-project\"}");
+    fixture.write(".aicanvas/project.db", b"sqlite-bytes");
+    fixture.write(".aicanvas/backups/snap-1.db", b"backup-bytes");
+
+    let scanned = inspect_assets_scoped(&fixture.0, None, None, MAX_ARCHIVE_ENTRIES, MAX_EXPANDED_BYTES).unwrap();
+    let scanned_paths: Vec<_> = scanned.iter().map(|row| row.path.as_str()).collect();
+    assert_eq!(scanned_paths, vec!["media/shot.png"]);
+    assert!(packable_asset_file(&fixture.0, Path::new("project.aicproj")).is_err());
+    assert!(packable_asset_file(&fixture.0, Path::new(".aicanvas/project.db")).is_err());
+
+    let export_dir = Fixture::new();
+    let output = export_dir.0.join("exported.aicanvas");
+    let packed = pack_archive(
+        vec![ProjectArchiveTextEntry { path: "manifest.json".into(), content: "{}".into() }],
+        Some(fixture.0.clone()),
+        output.clone(),
+        None,
+        MAX_ARCHIVE_ENTRIES,
+    )
+    .unwrap();
+    assert_eq!(packed.asset_count, 1);
+
+    let unpacked_dir = Fixture::new();
+    let unpacked = unpack_archive(&output, &unpacked_dir.0).unwrap();
+    assert_eq!(unpacked.asset_paths, vec!["media/shot.png".to_string()]);
+}

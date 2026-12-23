@@ -19,6 +19,7 @@ import { isNativeEpisodeScriptVersionPath } from '../../utils/manuscriptFileRefe
 import { PROJECT_ARCHIVE_ASSETS_DIRECTORY, isProjectArchiveAssetsDirectory, isReferenceOnlyProjectAssetPath,
   projectArchiveAssetSuffix } from '../../utils/projectArchivePaths';
 import { ASSET_MENTION_PATTERN, parseProjectAssetMention } from '../../utils/projectAssetMention';
+import { isProjectStoreMetaPath } from '../../utils/nativeProjectBindingFile';
 import { publishNativeProjectImportAssets, type NativeProjectImportTransfer } from './nativeProjectImportTransfer';
 
 interface SourceRoot { rootRef: string; directory: string }
@@ -441,7 +442,8 @@ function createArchiveFilePort(directory: (relative: string, create?: boolean) =
         // 新项目的第二个根可位于 primary/roots 下，不能再按 primary 根捕获一次。
         const nestedRoots = capture.aggregate.project.storageBindings.filter((item) => item.folderName.startsWith(`${root.folderName}/`))
           .map((item) => item.folderName.slice(root.folderName.length + 1) + '/');
-        const retained: Array<ArchiveAssetDigest & { aliases?: string[]; backupSourceRelativePath?: string }> = assets.filter((asset) => !(root.folderName === options.nativeRootFolder
+        const retained: Array<ArchiveAssetDigest & { aliases?: string[]; backupSourceRelativePath?: string }> = assets.filter((asset) => !isProjectStoreMetaPath(asset.path)
+          && !(root.folderName === options.nativeRootFolder
           && (asset.path.toLowerCase() === '.ai-canvas-native-project.json' || asset.path.toLowerCase().startsWith('roots/')))
           && !nestedRoots.some((prefix) => asset.path.startsWith(prefix))
           && !(sharedSyncPath.test(asset.path)

@@ -84,8 +84,17 @@ const SAVE_RETRY_BASE_MS = 5_000;
 const MAX_AUTO_SAVE_FAILURES = 3;
 
 function mustPauseAfterFailure(failure: AppState['autoSaveFailure']): boolean {
-  return !!failure && (failure.kind === 'quota' || failure.kind === 'disk-full' || failure.kind === 'load-error'
-    || failure.reason === '新项目素材目录不可用或归属未能确认，原有文件已保留');
+  return !!failure && (
+    failure.kind === 'quota'
+    || failure.kind === 'disk-full'
+    || failure.kind === 'load-error'
+    || failure.kind === 'directory-unavailable'
+    || failure.kind === 'read-only'
+    || failure.kind === 'busy-locked'
+    || failure.kind === 'corrupt'
+    || failure.kind === 'version-conflict'
+    || failure.reason === '新项目素材目录不可用或归属未能确认，原有文件已保留'
+  );
 }
 
 export function useAutoSave() {

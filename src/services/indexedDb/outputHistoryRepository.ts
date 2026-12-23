@@ -6,6 +6,12 @@ import { withRelocatedMedia } from './mediaRelocations';
 import { deleteHistoryCursorEntries, deleteHistoryRecord, historyDeletionTransaction, nativeHistoryProjectionKey,
   projectHistoryRange, pruneProjectHistory } from './outputHistoryRetention';
 import { openDB, STORE_HISTORY, STORE_METADATA } from './schema';
+import {
+  folderDeleteOutputHistoryIds,
+  folderPutOutputHistory,
+  folderQueryOutputHistory,
+  resolvePortableScopeOwner,
+} from '../projectStore/folderDomainRepository';
 
 const FORGOTTEN_ASSET_PREFIX = 'forgotten-missing-asset:';
 const FORGOTTEN_PATH_PREFIX = 'forgotten-missing-path:';
@@ -272,6 +278,11 @@ async function trimProjectHistory(projectId: string): Promise<void> {
 
 /** 保存单条历史记录 */
 export async function putHistoryEntry(record: HistoryRecord): Promise<void> {
+  const folderOwner = resolvePortableScopeOwner(record.projectId);
+  if (folderOwner) {
+    await folderPutOutputHistory(folderOwner, [record]);
+    return;
+  }
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction([STORE_HISTORY, STORE_METADATA], 'readwrite');
@@ -290,6 +301,25 @@ export async function putHistoryEntry(record: HistoryRecord): Promise<void> {
 /** 导入旧节点历史时可新增记录。转换已入库的媒体时，带上读到的原记录以核对并发修改。 */
 export async function putHistoryEntries(records: HistoryRecord[], originals?: readonly HistoryRecord[]): Promise<void> {
   if (records.length === 0) return;
+  if (!originals) {
+    const byFolder = new Map<string, HistoryRecord[]>();
+    const remaining: HistoryRecord[] = [];
+    for (const record of records) {
+      const owner = resolvePortableScopeOwner(record.projectId);
+      if (owner) {
+        const list = byFolder.get(owner) ?? [];
+        list.push(record);
+        byFolder.set(owner, list);
+      } else {
+        remaining.push(record);
+      }
+    }
+    for (const [owner, batch] of byFolder) {
+      await folderPutOutputHistory(owner, batch);
+    }
+    if (remaining.length === 0) return;
+    records = remaining;
+  }
   const originalById = originals && new Map(originals.map((record) => [record.id, record]));
   const db = await openDB();
   return new Promise((resolve, reject) => {
@@ -322,6 +352,11 @@ export async function putHistoryEntries(records: HistoryRecord[], originals?: re
 
 /** 删除单条历史记录 */
 export async function deleteHistoryEntryFromDb(projectId: string, id: string): Promise<void> {
+  const folderOwner = resolvePortableScopeOwner(projectId);
+  if (folderOwner) {
+    await folderDeleteOutputHistoryIds(folderOwner, [id]);
+    return;
+  }
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = historyDeletionTransaction(db, projectId);
@@ -344,6 +379,26 @@ export async function getHistoryEntriesPage(
   query: HistoryQuery = {},
 ): Promise<HistoryPage> {
   await syncNativeHistory(projectId);
+  const folderOwner = resolvePortableScopeOwner(projectId);
+  if (folderOwner) {
+    const raw = await folderQueryOutputHistory(folderOwner, {
+      canvasId: projectId,
+      ...(cursor ? { beforeTimestamp: cursor.timestamp + 1 } : {}),
+      limit: 5000,
+    });
+    const sorted = [...raw]
+      .filter((record) => !cursor || record.timestamp < cursor.timestamp || (record.timestamp === cursor.timestamp && record.id < cursor.id))
+      .sort((a, b) => (b.timestamp - a.timestamp) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+      .filter((record) => matchesHistoryQuery(record, query));
+    const hasMore = sorted.length > limit;
+    const pageRecords = sorted.slice(0, limit);
+    const last = pageRecords.at(-1);
+    return {
+      records: await nativeHistoryView(projectId, pageRecords),
+      nextCursor: hasMore && last ? { timestamp: last.timestamp, id: last.id } : null,
+      hasMore,
+    };
+  }
   const db = await openDB();
   const page = await new Promise<HistoryPage>((resolve, reject) => {
     const tx = db.transaction([STORE_HISTORY, STORE_METADATA], 'readonly');
@@ -387,6 +442,14 @@ export async function getHistoryEntriesForExport(
   query: HistoryQuery = {},
 ): Promise<HistoryRecord[]> {
   await syncNativeHistory(projectId);
+  const folderOwner = resolvePortableScopeOwner(projectId);
+  if (folderOwner) {
+    const raw = await folderQueryOutputHistory(folderOwner, { canvasId: projectId, limit: 5000 });
+    const filtered = raw
+      .filter((record) => matchesHistoryQuery(record, query))
+      .sort((a, b) => (b.timestamp - a.timestamp) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+    return nativeHistoryView(projectId, filtered);
+  }
   const db = await openDB();
   const records = await new Promise<HistoryRecord[]>((resolve, reject) => {
     const tx = db.transaction([STORE_HISTORY, STORE_METADATA], 'readonly');
@@ -414,6 +477,12 @@ export async function getHistoryEntriesForExport(
 /** 使用 nodeId 索引读取指定节点的全部历史记录，按生成时间倒序返回。 */
 export async function getNodeHistoryEntries(projectId: string, nodeId: string): Promise<HistoryRecord[]> {
   await syncNativeHistory(projectId);
+  const folderOwner = resolvePortableScopeOwner(projectId);
+  if (folderOwner) {
+    const raw = await folderQueryOutputHistory(folderOwner, { canvasId: projectId, nodeId, limit: 5000 });
+    const sorted = [...raw].sort((left, right) => right.timestamp - left.timestamp || right.id.localeCompare(left.id));
+    return nativeHistoryView(projectId, sorted);
+  }
   const db = await openDB();
   const entries = await new Promise<HistoryRecord[]>((resolve, reject) => {
     const tx = db.transaction([STORE_HISTORY, STORE_METADATA], 'readonly');
@@ -434,6 +503,11 @@ export async function getNodeHistoryEntries(projectId: string, nodeId: string): 
 
 export async function getHistoryEntryCount(projectId: string): Promise<number> {
   await syncNativeHistory(projectId);
+  const folderOwner = resolvePortableScopeOwner(projectId);
+  if (folderOwner) {
+    const raw = await folderQueryOutputHistory(folderOwner, { canvasId: projectId, limit: 5000 });
+    return raw.length;
+  }
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const request = db.transaction(STORE_HISTORY, 'readonly')
@@ -499,6 +573,12 @@ export async function claimLegacyHistoryEntries(
 /** 清空指定项目的全部历史记录 */
 export async function clearAllHistoryEntries(projectId: string): Promise<void> {
   await syncNativeHistory(projectId);
+  const folderOwner = resolvePortableScopeOwner(projectId);
+  if (folderOwner) {
+    const raw = await folderQueryOutputHistory(folderOwner, { canvasId: projectId, limit: 5000 });
+    await folderDeleteOutputHistoryIds(folderOwner, raw.map((item) => item.id));
+    return;
+  }
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = historyDeletionTransaction(db, projectId);
@@ -515,6 +595,12 @@ export async function clearAllHistoryEntries(projectId: string): Promise<void> {
 /** 使用 nodeId 索引批量删除指定节点的历史记录。 */
 export async function deleteNodeHistoryEntries(projectId: string, nodeId: string): Promise<void> {
   await syncNativeHistory(projectId);
+  const folderOwner = resolvePortableScopeOwner(projectId);
+  if (folderOwner) {
+    const raw = await folderQueryOutputHistory(folderOwner, { canvasId: projectId, nodeId, limit: 5000 });
+    await folderDeleteOutputHistoryIds(folderOwner, raw.map((item) => item.id));
+    return;
+  }
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = historyDeletionTransaction(db, projectId);

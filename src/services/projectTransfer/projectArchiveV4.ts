@@ -11,7 +11,7 @@ import { PROJECT_EXCHANGE_LIMITS, projectExchangeId, serializeProjectExchangeVal
 import { exchangeReferencesV2, validateExchangeDomainV2 } from './projectExchangeV2Domain';
 import { parseProjectExchangeBundleV2 } from './projectExchangeV2Format';
 import { safeExchangePath, type ArchiveAssetDigest } from './projectExchangeDomain';
-import { portableArchiveChat } from './projectArchiveValidation';
+import { portableArchiveChat } from './projectTransferTypes';
 import { serializeProjectArchiveEntries, type ProjectArchiveTextEntry } from './projectArchiveSerialization';
 import { sha256BytesHex } from '../mediaDataUrl';
 import { validateArchiveVideoEditorProjects } from '../videoEditorArchive';

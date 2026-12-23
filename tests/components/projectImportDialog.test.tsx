@@ -18,7 +18,7 @@ const driver = vi.hoisted(() => ({
   onClose: vi.fn(), onImported: vi.fn(),
 }));
 vi.mock('../../src/store/useAppStore', () => {
-  const state = { projects: [{ id: 'native', name: '新结构作品', nativeView: {} }, { id: 'legacy', name: '旧结构作品' }],
+  const state = { projects: [{ id: 'native', name: '新结构作品', nativeView: {} }],
     prepareProjectImport: driver.prepare, previewProjectImport: driver.compare,
     importProject: driver.apply, showToast: driver.toast };
   return { useAppStore: Object.assign(<T,>(selector: (value: typeof state) => T) => selector(state), { getState: () => state }) };
@@ -26,7 +26,6 @@ vi.mock('../../src/store/useAppStore', () => {
 vi.mock('../../src/services/projectTransfer/projectImportService', () => ({
   closePreparedProjectImport: driver.cleanup, prepareDroppedProjectImport: driver.prepareDropped, projectImportMediaPreview: () => null,
 }));
-vi.mock('../../src/services/projectTransfer/projectMergeService', () => ({ resolveProjectMerge: vi.fn() }));
 vi.mock('../../src/services/projectTransfer/projectMergeV2Service', () => ({ resolveProjectMergeV2: () => ({ entities: [], media: [] }) }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
@@ -43,9 +42,8 @@ let container: HostNode;
 let root: ReturnType<typeof renderer.createRoot> | undefined;
 function session(id: string): PreparedProjectImport {
   return { id, stagingProjectId: `stage-${id}`, stagingFolder: id, archivePath: `${id}.aicanvas`, directory: id,
-    manifest: { formatVersion: 2, exportedAt: 0, projectId: id, projectName: id },
-    records: [{ id, name: id, nodes: [], edges: [], createdAt: 0, updatedAt: 0 }], chat: [], assets: [],
-    bundle: null, sourceState: null, nativeSource: {} as NonNullable<PreparedProjectImport['nativeSource']>, disposed: false };
+    manifest: { formatVersion: 4, exportedAt: 0, projectId: id, projectName: id, episodeCount: 0 },
+    assets: [], nativeSource: {} as PreparedProjectImport['nativeSource'], disposed: false };
 }
 async function mount(reviewedDelivery?: NovelWriterDeliveryReview) {
   container = node('root');
@@ -153,24 +151,22 @@ it('导入已提交后清理失败只提示，不误报业务导入失败', asyn
 it('v4 零集项目包支持选择更新或新建，分集数量不会显示负数', async () => {
   const prepared = session('零集剧集');
   prepared.manifest = { ...prepared.manifest, formatVersion: 4, episodeCount: 0 };
-  prepared.records = [];
   driver.prepare.mockResolvedValueOnce(prepared); driver.apply.mockResolvedValueOnce('new-project');
   await mount(); await click('选择项目包');
   expect(text(container)).toContain('零集剧集 · 0 个分集');
-  expect(text(container)).not.toContain('旧项目包没有可靠共同版本');
   const radios = nodes(container).filter((value) => value.type === 'input' && value.props.type === 'radio');
   expect(radios[1].props.disabled).not.toBe(true);
   await click('导入为新项目');
   expect(driver.apply).toHaveBeenCalledWith(prepared, null, {}, expect.anything());
 });
 
-it.each(['native', 'legacy'])('切换到 %s 目标后，仅提交该更新模式支持的追加选项', async (target) => {
-  const prepared = session('含历史的旧包');
+it('切换到更新已有项目后，禁用可选追加选项并展示新增输出历史数量', async () => {
+  const prepared = session('含历史的 v4 包');
   const plan = { changes: [], alreadyApplied: false };
-  const preview = { targetId: target, plan, baseStatus: 'found', ...(target === 'native' ? {
+  const preview = { targetId: 'native', plan, baseStatus: 'found',
     nativeUpdate: { plan, pendingOutputs: [{ id: 'text-output' }], editorChoiceRequired: false },
-  } : {}) };
-  driver.prepare.mockResolvedValueOnce(prepared); driver.compare.mockResolvedValueOnce(preview); driver.apply.mockResolvedValueOnce(target);
+  };
+  driver.prepare.mockResolvedValueOnce(prepared); driver.compare.mockResolvedValueOnce(preview); driver.apply.mockResolvedValueOnce('native');
   await mount(); await click('选择项目包');
   const toggle = async (label: string) => {
     const element = nodes(container).find((value) => value.type === 'label' && text(value) === label)!;
@@ -179,13 +175,13 @@ it.each(['native', 'legacy'])('切换到 %s 目标后，仅提交该更新模式
   };
   await toggle('聊天记录'); await toggle('项目记忆'); await toggle('更新已有项目');
   const select = nodes(container).find((value) => value.type === 'select')!;
-  await act(async () => { (select.props.onChange as (event: unknown) => void)({ target: { value: target } }); });
-  expect(text(container).includes('可选追加')).toBe(target === 'legacy');
+  await act(async () => { (select.props.onChange as (event: unknown) => void)({ target: { value: 'native' } }); });
+  expect(text(container).includes('可选追加')).toBe(false);
   await click('对比改动');
-  if (target === 'native') expect(text(container)).toContain('输出历史 +1');
+  expect(text(container)).toContain('输出历史 +1');
   await click('应用更新');
   expect(driver.apply).toHaveBeenCalledWith(prepared, preview, {}, expect.objectContaining({
-    appendChat: target === 'legacy', appendMemories: target === 'legacy',
+    appendChat: false, appendMemories: false,
   }));
 });
 
@@ -291,15 +287,15 @@ async function compareNovelWriterUpdate(prepared: PreparedProjectImport, already
   await click('对比改动');
 }
 
-it('统一导入保留旧版归档兼容，不建立 NovelWriter 关联', async () => {
+it('普通 v4 项目包导入成功后不建立 NovelWriter 关联', async () => {
   useLinkStorage();
-  const prepared = session('旧版项目包');
+  const prepared = session('普通项目包');
   driver.prepare.mockResolvedValueOnce(prepared);
-  driver.apply.mockResolvedValueOnce('legacy-import');
+  driver.apply.mockResolvedValueOnce('normal-v4-import');
   await mount(); await click('选择项目包'); await click('导入为新项目');
   expect(driver.cleanup).toHaveBeenCalledWith(prepared);
   expect(driver.apply).toHaveBeenCalledWith(prepared, null, {}, expect.anything());
-  expect(getNovelWriterProjectLineage('legacy-import')).toBeNull();
+  expect(getNovelWriterProjectLineage('normal-v4-import')).toBeNull();
 });
 
 it.each(['current', 'historical'] as const)('统一导入成功后关联已验证的 NovelWriter 原生项目 %s', async (version) => {

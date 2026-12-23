@@ -222,14 +222,14 @@ describe('project startup page', () => {
 
   it('keeps the page after cancelled import and closes after successful import', async () => {
     await click(find(render(), (element) => element.type === 'button'
-      && Array.isArray(element.props.children) && element.props.children.includes('导入')));
+      && Array.isArray(element.props.children) && element.props.children.includes('打开 / 导入')));
     expect(onClose).not.toHaveBeenCalled();
     const cancelled = find(render(), (element) => typeof element.props.onImported === 'function');
     (cancelled.props.onClose as () => void)();
     expect(onClose).not.toHaveBeenCalled();
     expect(findAll(render(), (element) => typeof element.props.onImported === 'function')).toHaveLength(0);
     await click(find(render(), (element) => element.type === 'button'
-      && Array.isArray(element.props.children) && element.props.children.includes('导入')));
+      && Array.isArray(element.props.children) && element.props.children.includes('打开 / 导入')));
     (find(render(), (element) => typeof element.props.onImported === 'function').props.onImported as () => void)();
     expect(onClose).toHaveBeenCalledOnce();
   });
@@ -311,11 +311,11 @@ describe('project startup page', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
-  it('桌面项目库统一提供导入入口，并且不再提供回收遗留目录入口', () => {
+  it('桌面项目库统一提供打开 / 导入入口，并且不再提供回收遗留目录入口', () => {
     vi.stubGlobal('window', { __TAURI__: {} });
     try {
       for (const tree of [render(), render(false)]) {
-        expect(findAll(tree, buttonWithLabel('导入'))).toHaveLength(1);
+        expect(findAll(tree, buttonWithLabel('打开 / 导入'))).toHaveLength(1);
         expect(findAll(tree, buttonWithLabel('关联 NovelWriter'))).toHaveLength(0);
         expect(findAll(tree, buttonWithLabel('回收遗留目录'))).toHaveLength(0);
       }

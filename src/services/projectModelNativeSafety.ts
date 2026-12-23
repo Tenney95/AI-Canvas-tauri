@@ -1,6 +1,6 @@
 /** 冷维护原生桥；普通主窗口和正式数据 profile 永远不能获得 fixture 写入租约。 */
 import { invoke } from '@tauri-apps/api/core';
-import type { ProjectModelBackupPort } from './projectModelBackup';
+import type { ProjectModelBackupPort } from './projectModelComparisonMaterial';
 
 /** JSON IPC 暂不传送超大二进制；超限保留来源并拒绝，不分片后伪称完整。 */
 export const PROJECT_MODEL_NATIVE_ENTRY_LIMIT = 8 * 1024 * 1024;

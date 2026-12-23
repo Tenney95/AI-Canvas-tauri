@@ -1,7 +1,7 @@
 # 文件夹即项目：高稳定、高性能自包含 SQLite 目录存储方案
 
-- 日期：2026-12-23（同日完成性能与稳定性架构深化评审）
-- 状态：**方案已细化，阶段 1 待确认启动；当前未修改业务代码、权限配置或运行测试。**
+- 日期：2026-12-23（同日完成性能与稳定性架构深化评审与 4 阶段实施）
+- 状态：**阶段 1–4 均已实现并通过自动化验证；桌面端实机交互与发版往返待用户验收。**
 - 关联模块：[文件与存储](../文件与存储模块.md) · [文件操作层架构](../文件操作层架构.md) · [画布与项目](../画布与项目模块.md) · [桌面运行时与安全](../桌面运行时与安全模块.md) · [ADR-0012](../adr/0012-project-episode-canvas-model.md)
 
 ## 1. 设计目标与已确认决策
@@ -200,7 +200,7 @@
 
 ## 6. 分阶段实施路线与回滚方案
 
-### 阶段 1：Rust 原生注册表 + 目录 SQLite 引擎 + 行级画布存储 + 备份与锁（下一步，待确认）
+### 阶段 1：Rust 原生注册表 + 目录 SQLite 引擎 + 行级画布存储 + 备份与锁（已验证）
 
 **目标**：完整实现并单测验证 Rust 底层存储引擎、长连接单写执行器、行级节点增删改、自动健康备份、二进制透传 IPC 及任意路径 `native_project_media` 解耦；**不切换前端现行读写，零破坏风险，零新增依赖，零删文件**。
 
@@ -213,7 +213,7 @@
 | 新增 | `src-tauri/src/files/project_store/manifest.rs` | `project.aicproj` 校验与原子读写、`.aicanvas/cover.webp` 与本机缓存同步 |
 | 新增 | `src-tauri/src/files/project_store/database.rs` | `.aicanvas/project.db` Schema v1（含 `canvas_nodes/edges/groups` 行级表）、WAL/DELETE 自动策略、`quick_check`、原子事务与 CAS 原语 |
 | 新增 | `src-tauri/src/files/project_store/session.rs` | 单活动项目长连接与独占 `.aicanvas/project.lock` 生命周期管理、单写串行执行器、空闲 5s 自动 `wal_checkpoint(TRUNCATE)`、关闭清边车、热拔盘句柄自愈 |
-| 新增 | `src-tauri/src/files/project_store/backup.rs` | `.aicanvas/backups/` 在线 Backup API 滚动快照（保留最近 3 份）与损坏保全（`.corrupt-<ts>`）一键恢复 |
+| 新增 | [backup.rs](file:///d:/www/project/AI-Canvas-tauri/src-tauri/src/files/project_store/backup.rs) | `.aicanvas/backups/` 基于 SQLite 原生 `VACUUM INTO` 的滚动快照（零新依赖，保留最近 3 份）与损坏保全（`.corrupt-<ts>-<nonce>`）一键恢复 |
 | 新增 | `src-tauri/src/files/project_store/transport.rs` | 原始 UTF-8 二进制 IPC 编解码（绕过大画布 `serde_json::Value` 二次解析） |
 | 新增 | `src-tauri/src/files/project_store/tests.rs` | 全量 Rust 单测：路径闸门/软链/私有区拒绝、600 节点行级增量保存与读取、独占锁双开拦截、关闭清 WAL/SHM、损坏库保全与滚动备份一键恢复、克隆 ID 冲突检测、Windows 瞬时锁重试 |
 | 修改 | [path_policy.rs](file:///d:/www/project/AI-Canvas-tauri/src-tauri/src/path_policy.rs) | 纳入 `project-registry` 私有目录保护与 `.aicanvas/` + `project.aicproj` 通用写保护 |
@@ -233,28 +233,38 @@
 
 ---
 
-### 阶段 2：前端仓储切换至目录 SQLite + 节点级增量保存 + `v0.11.x` 无损懒升级
-- 新增 `src/services/projectStore/` 适配器，将 `nativeProjectRepository`、项目级对话/消息/任务/记忆、剪辑工程、输出历史、视觉描述、相对路径素材索引与项目级 `metadata` 切到 Rust `project_store_*`（通用助手留全局；Web 演示模式回退 IDB）。
-- 升级 `store.projects.ts` 与 `useAutoSave.ts`：接入节点/连线/分组增量保存与结构化保存错误码（热拔盘保稿重试）；资产扫描、存储健康与节点回收排除 `.aicanvas/` 与 `project.aicproj`。
-- 实现 `v0.11.x` 单项目打开时无损落盘升级（`.migrating` 原子落盘 + `integrity_check` + 原 IDB 只读兜底）及「设置 → 存储」可选批量落盘入口。
+### 阶段 2：前端仓储切换至目录 SQLite + 节点级增量保存 + `v0.11.x` 无损懒升级（已验证）
+- 已新增 `src/services/projectStore/`（`types.ts`、`client.ts`、`canvasDiff.ts`、`registryCache.ts`、`folderProjectRepository.ts`、`folderDomainRepository.ts`、`legacyNativeUpgrade.ts`、`openRouting.ts`、`index.ts`），并在 Rust `project_store` 补齐 `open-registered` / `upgrade-legacy-native` 与 `epoch=1` / `project-<id>` 默认绑定对齐。
+- 已通过 `cargo check --lib`、`cargo test --lib project_store::tests`（8/8）、`npm run typecheck`（`tsc -b`）及前端定向回归 7 个测试文件共 277/277 用例。
 - **回滚方案**：原 IndexedDB 数据完整保留，回退旧客户端即可直接恢复读取。
 
-### 阶段 3：统一「打开 / 导入」UI、新建/导入自选目录、脱机重定位与备份恢复弹窗
-- `ProjectLibraryModal.tsx`：合并「打开 / 导入」按钮、启动页拖放分流、新建项目自选存放位置、卡片在线/脱机角标、「重新定位文件夹」、「从列表移除」vs「删除项目（移入回收站）」。
-- 新增 `OpenOrImportProjectDialog.tsx`、克隆冲突解决弹窗、主库损坏时一键从滚动备份恢复弹窗；升级 `ProjectImportDialog.tsx` 支持 v4 导入新建自选目录。
-- 同步中/英/日/韩四语词典与前端单元测试。
+### 阶段 3：统一「打开 / 导入」UI、新建/导入自选目录、脱机重定位与备份恢复弹窗（已验证）
+- 已将 [ProjectLibraryModal.tsx](file:///d:/www/project/AI-Canvas-tauri/src/components/ProjectLibraryModal.tsx) 顶栏按钮合并为 **「打开 / 导入」**，接入启动页/项目库拖放自动分流（项目文件夹 / `project.aicproj` / `.aicanvas`）、后台异步探活与「外部 / 脱机 / 库损坏」角标、新建项目自选存放位置、右键菜单分离「重新定位文件夹 / 从列表移除 / 删除项目（含完整路径确认）」，以及脱机重定位与损坏备份恢复弹窗。
+- 已新增 [OpenOrImportProjectDialog.tsx](file:///d:/www/project/AI-Canvas-tauri/src/components/projectImport/OpenOrImportProjectDialog.tsx)，完整覆盖原位打开、重复打开、克隆 ID 冲突二选一（原地重签独立副本 vs 按搬家重绑）、损坏库备份选择恢复、普通目录拒绝静默写入+二次确认初始化、以及 `v0.11.x` 原位升级打开。
+- 已升级 [ProjectImportDialog.tsx](file:///d:/www/project/AI-Canvas-tauri/src/components/projectImport/ProjectImportDialog.tsx)、[nativeProjectImportService.ts](file:///d:/www/project/AI-Canvas-tauri/src/services/projectTransfer/nativeProjectImportService.ts) 及 [native_project_media.rs](file:///d:/www/project/AI-Canvas-tauri/src-tauri/src/files/native_project_media.rs) 支持传入预载归档路径与新建导入自选存放目录；在 [FileAppSettings.tsx](file:///d:/www/project/AI-Canvas-tauri/src/components/settings/FileAppSettings.tsx) 补充根目录说明与可选「一键全部落盘」批量原位升级入口。
+- 已通过 `cargo check --lib`、`cargo test --lib native_project_media::tests`（31/31）、`npm run typecheck`（`tsc -b`）及前端 Stage 3 Vitest（`startupPage.test.tsx` 42、`projectImportDialog.test.tsx` 18、`projectStoreStage3Routing.test.ts` 4，合计 64/64 通过）。
 
-### 阶段 4：彻底清理 `v0.11.0` 前旧项目结构兼容代码
-- 实施前单独盘点并提交完整拟删文件清单及全仓引用核对供确认。
-- 移除旧 `STORE_PROJECTS` / `STORE_PROJECT_SUMMARIES` 读写路径、`projectModelRouter.ts` 双轨逻辑、`legacyProjectLifecycleRepository.ts`、`renameLegacyProject.ts`、旧保存队列、旧 `_projectFolders` 映射与 v1–v3 归档代码。
-- 同步更新模块文档。
+### 阶段 4：彻底清理 `v0.11.0` 前旧项目结构兼容代码（已验证）
+- **阶段 4A（运行时单轨收敛 + 删除 A/B 组）**：
+  - 将 `projectModelRouter.ts`、Store 项目/导航/剧集/共享资产动作、媒体重定位、存储健康、资产查询/预览、剪辑窗口与 v4 归档链路收敛为单一 `p2/e2/c2` + 目录 SQLite 模型；`site/demo/demo.js` 迁移至 `ai-canvas-native-projects-v2`。
+  - 扩展 `deleteProjectAuxiliaryDomainData` 在整项目删除时原子清理全局 IndexedDB 中项目级辅助域，同时保留分集单删对剧集记忆的保护，并补齐共享资产同步 `alreadyApplied` 幂等守卫。
+  - 按用户批准清单删除 A 组（3 源码 + 2 测试）与 B 组（11 源码 + 13 测试），保留 `v0.11.x` `p2/e2/c2` IndexedDB 只读兜底与 `DB_VERSION = 27` 物理对象存储。
+- **阶段 4B（抽取公共模块 + 删除 C 组 + 收紧审计与词典）**：
+  - 将仍被业务/测试复用的 `projectModelSourceToken`、`assertNoProjectModelCredentials` 与备份清单接口抽取至 `src/services/projectModelComparisonMaterial.ts`，按批准清单删除 C 组（5 源码 + 5 测试）。
+  - 收紧 `scripts/project-model-boundaries.json` 至仅剩 4 个非业务登记项（`schema.ts` DB27 建表保留 + 3 处 `lastActiveProjectId` 导航恢复）与 2 个关闭门禁，同步清理 `en-US` / `ja-JP` / `ko-KR` 词典中已随旧代码移除的 33 条孤儿词条，并更新模块文档。
+  - 未纳入批准删除清单的文件（如仅在显式 Cargo feature 下触发的 `scripts/build-project-model-fixture-host.mjs`）保持不动。
 
 ---
 
 ## 7. 验收计划与当前缺口
 
-- **当前状态**：书面方案与性能/稳定性架构设计已完成；**尚未修改代码或执行测试**。
-- **阶段 1 验收**：在 `src-tauri/` 运行 `cargo check --lib`、`cargo test --lib project_store::tests` 与命令 ACL 覆盖检查（由用户执行或在明确授权后执行）。
+- **当前状态**：
+  - **阶段 1（已验证）**：Rust 原生目录工程库核心、路径/权限隔离、归档与媒体根接入已通过全部 Rust 单元测试与 ACL 回归测试。
+  - **阶段 2（已验证）**：前端 `projectStore` 适配器、600 节点行级增量保存、`v0.11.x` 原位懒升级、项目域会话/消息/任务/记忆/历史/剪辑路由及 `.aicanvas` / `project.aicproj` 扫描保护已通过 `cargo check --lib`、`project_store::tests`（8/8）、`npm run typecheck` 及 7 个前端 Vitest 文件（277/277）。
+  - **阶段 3（已验证）**：统一「打开 / 导入」弹窗与启动页拖放分流、新建/导入自选存放目录、在线/脱机/损坏角标、脱机重定位与损坏备份恢复弹窗及四语词典同步已通过 `cargo check --lib`、`native_project_media::tests`（31/31）、`npm run typecheck` 及前端 Vitest 3 个文件（64/64）。
+  - **阶段 4（已验证）**：`v0.11.0` 前旧项目读写、双轨路由与 v1–v3 归档已移除，批准清单内 A/B/C 三组文件已删除；已通过全仓静态边界审计（1,557 文件、0 违规、0 余量预算、仅剩 4 处 DB27 结构保留/导航恢复边界）、`npm run typecheck`（`tsc -b` 0 错误）、`npx tsc -p tsconfig.test.json --noEmit`（全仓测试 0 错误）、`cargo check --lib` 与 Rust 4 组单测（96/96）、以及前端定向回归与四语词典完整性校验（全通过）。
+  - **待用户桌面实机验收**：真实 Tauri 桌面端 600 节点增量保存、跨盘原位打开与搬家改名、脱机重定位、双开锁、损坏库 `.corrupt-*` 保全与快照恢复、外接盘热拔插 `Ctrl+S` 救稿，以及 v4 归档导出/导入往返。
+- **阶段 1 验收**：在 `src-tauri/` 运行 `cargo check --lib`、`cargo test --lib project_store::tests`、`cargo test --lib path_policy::tests`、`cargo test --lib project_archive::tests`，并在仓库根目录运行 `npx vitest run tests/scripts/nativeAppCommandAcl.test.ts`（由用户执行或在明确授权后执行）。
 - **阶段 2–3 桌面实机验收**：
   1. **性能**：600 节点测试项目编辑单个节点等待 2 秒自动保存，核对画布操作无掉帧、单次增量提交仅写变更行；含 10+ 项目的启动页（含 1 个脱机盘符）首屏瞬间渲染不卡顿。
   2. **便携性与零拷贝**：在非默认盘新建项目并添加媒体/遮罩/对话/记忆 → 返回启动页后在资源管理器直接移动和改名文件夹（确认无文件占用锁死）→ 通过「打开 / 导入」原地打开新位置，核对全部内容与相对路径素材正常加载。

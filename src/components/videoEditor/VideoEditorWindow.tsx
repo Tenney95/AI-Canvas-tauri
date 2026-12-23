@@ -15,12 +15,9 @@ import {
 } from './videoEditorExport';
 import {
   loadConfigWithoutSecrets as loadConfig,
-  loadProjectData,
-  loadProjectsList,
   listExternalFolderFiles,
   listGlobalFiles,
   listProjectFiles,
-  registerProjectFolders,
   registerNativeProjectFolders,
   bindNativeVideoEditorContext,
   setBaseDataDir,
@@ -354,40 +351,33 @@ export default function VideoEditorWindow() {
         setLocale(config?.language);
         setBaseDataDir(config?.baseDataDir);
         await syncAuthorizedDirectories(config ?? {});
-        // 独立窗口有自己的模块实例：不注册项目文件夹名，
-        // resolveProjectFolder 会退化成用 projectId 当目录名，导出就会落错目录
-        const projects = await loadProjectsList();
-        registerProjectFolders(projects as { id: string; dataFolder?: string }[]);
         if (!active) return;
 
         const expected = session.binding?.expectedContext;
-        let nativeData: Awaited<ReturnType<typeof loadProjectData>> | undefined;
-        if (expected?.modelGeneration === 1) {
-          const source = await resolveProjectModel(session.projectId);
-          if (!active) return;
-          if (source.dataModel !== 'native' || source.aggregate.project.id !== expected.projectId) throw new Error('剪辑原画布身份已变化');
-          bindNativeVideoEditorContext({ projectId: expected.projectId, canvasId: expected.canvasId, sessionId: session.binding!.sessionId });
-          registerNativeProjectFolders([{ id: expected.projectId, projectId: expected.projectId },
-            { id: expected.canvasId, projectId: expected.projectId }]);
-          await assertWindowProjectCurrent(session.projectId);
-          const selected = await readNativeProjectView(expected.projectId, expected.canvasId);
-          const canvas = selected?.selection.canvas, episode = selected?.selection.episode;
-          if (!selected || !canvas || canvas.id !== expected.canvasId || canvas.epoch !== expected.canvasEpoch
-            || canvas.episodeId !== expected.episodeId || selected.selection.project.epoch !== expected.projectEpoch) throw new Error('剪辑原画布代际已变化');
-          nativeData = await restoreProjectRecord({ id: canvas.id, name: episode?.name ?? selected.selection.project.name,
-            createdAt: episode?.createdAt ?? selected.selection.project.createdAt, updatedAt: episode?.updatedAt ?? selected.selection.project.updatedAt,
-            ...(episode ? { parentId: selected.selection.project.id } : {}), nodes: canvas.nodes, edges: canvas.edges, groups: canvas.groups });
-          await assertWindowProjectCurrent(session.projectId);
-        }
+        if (expected?.modelGeneration !== 1) throw new Error('剪辑工程缺少有效的画布上下文');
+        const source = await resolveProjectModel(session.projectId);
+        if (!active) return;
+        if (source.dataModel !== 'native' || source.aggregate.project.id !== expected.projectId) throw new Error('剪辑原画布身份已变化');
+        bindNativeVideoEditorContext({ projectId: expected.projectId, canvasId: expected.canvasId, sessionId: session.binding!.sessionId });
+        registerNativeProjectFolders([{ id: expected.projectId, projectId: expected.projectId },
+          { id: expected.canvasId, projectId: expected.projectId }]);
+        await assertWindowProjectCurrent(session.projectId);
+        const selected = await readNativeProjectView(expected.projectId, expected.canvasId);
+        const canvas = selected?.selection.canvas, episode = selected?.selection.episode;
+        if (!selected || !canvas || canvas.id !== expected.canvasId || canvas.epoch !== expected.canvasEpoch
+          || canvas.episodeId !== expected.episodeId || selected.selection.project.epoch !== expected.projectEpoch) throw new Error('剪辑原画布代际已变化');
+        const nativeData = await restoreProjectRecord({ id: canvas.id, name: episode?.name ?? selected.selection.project.name,
+          createdAt: episode?.createdAt ?? selected.selection.project.createdAt, updatedAt: episode?.updatedAt ?? selected.selection.project.updatedAt,
+          ...(episode ? { parentId: selected.selection.project.id } : {}), nodes: canvas.nodes, edges: canvas.edges, groups: canvas.groups });
+        await assertWindowProjectCurrent(session.projectId);
 
-        const [projectData, projectFiles, globalFiles, folderFiles] = await Promise.all([
-          nativeData === undefined ? loadProjectData(session.projectId) : Promise.resolve(nativeData),
+        const [projectFiles, globalFiles, folderFiles] = await Promise.all([
           listProjectFiles(session.projectId),
           listGlobalFiles(),
           listExternalFolderFiles(config?.assetFolders ?? []),
         ]);
         if (!active) return;
-        setProjectImages(collectProjectImages(projectData?.nodes));
+        setProjectImages(collectProjectImages(nativeData?.nodes));
         const seenAssetPaths = new Set<string>();
         setLibraryAssets([...projectFiles, ...globalFiles, ...folderFiles].filter((asset) => {
           if (asset.category !== 'image' && asset.category !== 'video') return false;

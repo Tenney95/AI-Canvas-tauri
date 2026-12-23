@@ -21,8 +21,8 @@ it('persists isolated project queues, bounds history and removes records with a 
   expect(saved).toHaveLength(30);
   expect(saved[0].id).toBe('batch-2');
   expect((await readVideoBatches('b'))[0].projectId).toBe('b');
-  const { deleteProjectFromDb } = await import('../../src/services/indexedDbService');
-  await deleteProjectFromDb('a');
+  const { deleteProjectAuxiliaryDomainData } = await import('../../src/services/indexedDbService');
+  await deleteProjectAuxiliaryDomainData('a');
   expect(await readVideoBatches('a')).toEqual([]);
   expect(await readVideoBatches('b')).toHaveLength(1);
 });

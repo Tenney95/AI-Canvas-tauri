@@ -13,7 +13,7 @@ import {
 import { filterHiddenCanvasElements } from '../../src/store/store.nodes';
 import type { CharacterActionMedia, DramaAsset, DramaCharacter, DramaProp, DramaScene } from '../../src/types/dramaAssets';
 import { emptyDramaAssetLibrary, normalizeDramaAssetLibrary } from '../../src/types/dramaAssets';
-import { projectModelSourceToken } from '../../src/services/indexedDb/projectModelStagingRepository';
+import { projectModelSourceToken } from '../../src/services/projectModelComparisonMaterial';
 import { sortCharactersForLibrary } from '../../src/services/characterOrder';
 import type { BaseNodeData } from '../../src/types';
 
