@@ -159,11 +159,43 @@ function makePassage(compact = false) {
   return { scene, u };
 }
 
-// The white arches and ring pattern are in wall coordinates. This keeps
-// their perspective attached to the room as the camera rolls upright.
+// Each row contains left, right, ceiling and floor. The six rows shrink
+// with distance, so all 24 clips share one decoder and one texture upload.
+const roomEntry = 22.86;
+const screenExit = 26.82; // Matches the monitor leaving the frame in createFlight.
+const movies = document.createElement('video');
+movies.muted = true;
+movies.playsInline = true;
+movies.loop = true;
+movies.preload = 'auto';
+let moviesActive = false;
+
+export function syncMovies(t = 0) {
+  // Buffer during the approach, without downloading on the landing screen.
+  if (!movies.src && t >= 16 && t < screenExit) {
+    movies.src = new URL('./assets/flight-reel.mp4', import.meta.url).href;
+  }
+  const active = !document.hidden && t >= roomEntry && t < screenExit;
+  if (active === moviesActive) return;
+  moviesActive = active;
+  if (active) {
+    // If autoplay is blocked, keep the original room until the next entry.
+    movies.play().catch(() => {});
+  } else {
+    movies.pause();
+  }
+}
+
 function makeRoom() {
   const scene = new THREE.Scene();
+  const film = new THREE.VideoTexture(movies);
+  const uniforms = {
+    frames: { value: /** @type {THREE.VideoTexture | null} */ (null) },
+    onAir: { value: false },
+    aspect: { value: 1 }
+  };
   const room = new THREE.Mesh(new THREE.BoxGeometry(7.2,5.3,106),new THREE.ShaderMaterial({
+    uniforms,
     side: THREE.BackSide,
     vertexShader: `
       varying vec3 p;
@@ -176,12 +208,61 @@ function makeRoom() {
     fragmentShader: `
       varying vec3 p;
       varying vec3 n;
+      uniform sampler2D frames;
+      uniform bool onAir;
+      uniform float aspect;
+
+      vec3 cinema(bool side, float depth) {
+        // Keep the bezels fixed to the walls as the camera rolls and advances.
+        float bay = (33. - p.z) / 6.;
+        // The camera stops just inside the nearest bay. Shorten this panel
+        // to keep the centre of its shot in view on wide and portrait screens.
+        float portrait = min(1.,aspect);
+        float crop = side ? min(3.8,3.4/aspect) : 3.*portrait;
+        if (bay < 1.) bay = 1. + (bay-1.) * 6. / (6.3-crop);
+        float row = mod(floor(bay),6.);
+        float along = fract(bay);
+        float across = side ? p.y / 5.3 : p.x / 7.2;
+        vec2 border = vec2(min(along,1.-along)*6., (.5-abs(across))*(side ? 5.3 : 7.2));
+        float edge = min(border.x,border.y);
+        float aa = max(.005,fwidth(edge));
+
+        // Compensate for foreshortening in portrait mode without moving the frame.
+        if (!side && row == 0.) {
+          along /= mix(portrait,1.,along);
+          across *= sqrt(portrait);
+        }
+        vec2 uv = side ? vec2(n.x < 0. ? along : 1.-along, .5+across)
+                       : vec2(.5+across, n.y < 0. ? along : 1.-along);
+
+        // Atlas coordinates in pixels, measured from the top left. Inset
+        // the samples to avoid bilinear bleed from the neighbouring film.
+        float h = row < 1. ? 320. : row < 3. ? 192. : 128.;
+        vec2 origin = row < 1. ? vec2(0.) : row < 3. ? vec2(0.,320.+(row-1.)*h)
+                                                    : vec2(1152.,320.+(row-3.)*h);
+        origin.x += h * (side ? (n.x < 0. ? 0. : 1.) : (n.y > 0. ? 2. : 4.));
+        vec2 size = vec2(side ? h : 2.*h,h);
+        vec2 pixel = origin + 1.5 + vec2(uv.x,1.-uv.y)*(size-3.);
+        vec2 st = pixel / vec2(1920.,704.);
+        vec3 picture = sRGBTransferEOTF(texture2D(frames,vec2(st.x,1.-st.y))).rgb;
+
+        vec3 rim = vec3(.12,.42,1.);
+        vec3 rgb = mix(vec3(.004,.007,.024),picture,smoothstep(.09-aa,.09+aa,edge));
+        rgb += rim * (.34*exp(-abs(edge-.068)*80.) + .065*exp(-edge*7.));
+        return mix(rgb,vec3(.018,.037,.14),smoothstep(6.,36.,depth));
+      }
+
       float ring(vec2 q, float radius, float thickness) {
         float d = abs(length(q)-radius) - thickness;
         return 1.-smoothstep(-.01,.01+fwidth(d)*.5,d);
       }
       void main() {
         bool side = abs(n.x)>.5;
+        float distanceZ = max(.0,cameraPosition.z - (p.z-48.));
+        if (onAir) {
+          gl_FragColor = vec4(cinema(side,distanceZ),1.);
+          return;
+        }
         float z = mod(p.z+3.,6.)-3.;
         vec2 q = vec2(side ? p.y : p.x,z);
         float ao = side ? abs(p.y)/2.65 : abs(p.x)/3.6;
@@ -207,14 +288,20 @@ function makeRoom() {
         } else {
           rgb += vec3(.12,.21,.64)*ao*ao*exp(-.37*z*z);
         }
-        float distanceZ = max(.0,cameraPosition.z - (p.z-48.));
         rgb = mix(rgb, vec3(.033,.054,.42),smoothstep(15.,54.,distanceZ));
         gl_FragColor = vec4(rgb,1.);
       }`
   }));
   room.position.z = -48;
   scene.add(room);
-  return scene;
+  /** @param {number} aspect */
+  function update(aspect) {
+    const ready = !movies.paused && !movies.error && movies.readyState >= movies.HAVE_CURRENT_DATA;
+    uniforms.frames.value = ready ? film : null;
+    uniforms.onAir.value = ready;
+    uniforms.aspect.value = aspect;
+  }
+  return { scene, update };
 }
 
 // Use mip levels of the actual moving highlights for a soft halo. The
@@ -294,8 +381,8 @@ export function createTunnel(compact = false) {
     target.setSize(source.width,source.height);
     camera.aspect = aspect;
     camera.fov = 2 * THREE.MathUtils.radToDeg(Math.atan(.72/Math.min(1,aspect)));
-    const blueRoom = t >= 22.86;
-    if (!blueRoom) {
+    const inRoom = t >= roomEntry;
+    if (!inRoom) {
       u.travel.value = (t-14.)*5.8 + 9.*smoothstep(t,20.5,22.9) + .38*Math.sin(seconds*.45);
       u.clock.value = seconds*.54 + t;
       u.twist.value = smoothstep(t,19.74,20.48);
@@ -304,7 +391,8 @@ export function createTunnel(compact = false) {
       camera.rotation.z = -.36*smoothstep(t,18.5,20.1) - 4.45*smoothstep(t,19.9,23.1);
       camera.position.set(.045*Math.sin(t*2.), .065*Math.cos(t*1.3),0);
     } else {
-      const enter = smoothstep(t,22.86,25.1);
+      room.update(aspect);
+      const enter = smoothstep(t,roomEntry,25.1);
       const rush = 1.-enter;
       camera.fov += 21*rush;
       camera.rotation.z = 2.59*rush;
@@ -314,7 +402,7 @@ export function createTunnel(compact = false) {
     lens.u.time.value = t;
     lens.u.ratio.value = aspect;
     renderer.setRenderTarget(source);
-    renderer.render(blueRoom ? room : scene,camera);
+    renderer.render(inRoom ? room.scene : scene,camera);
     renderer.setRenderTarget(target);
     renderer.render(lens.scene,camera);
     renderer.setRenderTarget(null);

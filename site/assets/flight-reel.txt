@@ -1,0 +1,29 @@
+AI Canvas · 电影隧道 / Film tunnel
+
+flight-reel.mp4 contains 24 silent excerpts from four Blender open movies.
+Edited, cropped, resized, colour-adjusted and packed for the website.
+Each excerpt retains its original attribution and licence, listed below.
+
+Charge (2022) — Blender Studio
+© Blender Foundation | studio.blender.org
+https://studio.blender.org/projects/charge/
+https://commons.wikimedia.org/wiki/File:Charge_-_Blender_Open_Movie-full_movie.webm
+CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+
+Tears of Steel (2012) — Blender Institute
+(CC) Blender Foundation | mango.blender.org
+https://mango.blender.org/sharing/
+https://download.blender.org/demo/movies/ToS/tears_of_steel_720p.mov
+CC BY 3.0 https://creativecommons.org/licenses/by/3.0/
+
+Wing It! (2023) — Blender Studio
+(CC) Blender Foundation | studio.blender.org
+https://studio.blender.org/projects/wing-it/pages/licensing/
+https://commons.wikimedia.org/wiki/File:WING_IT!_-_Blender_Open_Movie-full_movie.webm
+CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+
+Spring (2019) — Blender Animation Studio
+© Blender Foundation | cloud.blender.org/spring
+https://studio.blender.org/projects/spring/pages/about/
+https://commons.wikimedia.org/wiki/File:Spring_-_Blender_Open_Movie.webm
+CC BY 4.0 https://creativecommons.org/licenses/by/4.0/

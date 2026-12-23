@@ -124,12 +124,15 @@
   const cardScroll = [-1, -1];
   /** @type {ReturnType<typeof import('./scene.js').createScenes>} */
   let paint = null;
+  /** @type {typeof import('./tunnel.js').syncMovies | undefined} */
+  let syncMovies;
   let requested = false;
   function startScenes() {
     if (requested || still || !window.WebGL2RenderingContext) return;
     requested = true;
-    import('./scene.js').then(({ createScenes }) => {
+    Promise.all([import('./scene.js'), import('./tunnel.js')]).then(([{ createScenes }, tunnel]) => {
       paint = createScenes(swarm, stage, agent, cards);
+      if (paint) syncMovies = tunnel.syncMovies;
       root.toggleAttribute('data-webgl', !!paint && !still);
       refresh();
     }).catch((error) => {
@@ -301,6 +304,7 @@
   /** @param {number} progress */
   function direct(progress) {
     const t = 7.5 + 21*progress;
+    syncMovies?.(t);
     const leave = smooth(t,7.58,8.55);
     const wide = innerWidth > 820;
     if (!paint) {
@@ -365,6 +369,7 @@
     const progress = clamp(-box.top / Math.max(1, box.height - stage.offsetHeight));
     stageTarget = progress;
     inStage = box.top < height && box.bottom > 0;
+    if (!inStage) syncMovies?.();
     nav.classList.toggle('on-dark', (heroBox.top < head && heroBox.bottom > head) ||
       (agentBox.top < head && agentBox.bottom > head) || (!still && progress > .052 && box.bottom > head));
     nav.classList.toggle('floating', scrollY > head);
@@ -438,6 +443,8 @@
         animate ||= inStage || inReel || inNodes;
       } catch (error) {
         console.warn('Three.js 渲染中断，使用简化动效。', error);
+        syncMovies?.();
+        syncMovies = undefined;
         paint = null;
         root.removeAttribute('data-webgl');
         document.querySelectorAll('.is-3d').forEach((host) => host.classList.remove('is-3d'));
@@ -468,6 +475,7 @@
     motion.setAttribute('aria-pressed', String(!still));
     motion.title = still ? '开启动效' : '暂停动效';
     if (still) {
+      syncMovies?.();
       document.querySelectorAll('.is-3d').forEach((host) => host.classList.remove('is-3d'));
       for (const tile of tiles) tile.classList.remove('arriving');
       for (const el of [...crew, ...cards, shot, copy, stage, monitor, astronaut, reelCopy, ribbon, path, flightText, farewell]) el.removeAttribute('style');
@@ -491,7 +499,10 @@
   preference.addEventListener('change', () => setMotion(preference.matches));
   window.addEventListener('scroll', refresh, { passive: true });
   window.addEventListener('resize', resize);
-  document.addEventListener('visibilitychange', refresh);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) syncMovies?.();
+    refresh();
+  });
   new MutationObserver(() => {
     if (shot.classList.contains('is-demo')) {
       const box = track.getBoundingClientRect();
