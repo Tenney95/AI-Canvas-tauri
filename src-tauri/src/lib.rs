@@ -18,6 +18,10 @@ use url::Url;
 mod agent_package;
 #[path = "agent/codex_contract.rs"]
 mod codex_contract;
+#[path = "agent/codex_oauth.rs"]
+mod codex_oauth;
+#[path = "agent/codex_chat.rs"]
+mod codex_chat;
 #[path = "agent/codex_process.rs"]
 mod codex_process;
 #[path = "agent/codex_protocol.rs"]
@@ -1172,6 +1176,7 @@ pub fn run() {
             secret_store::secret_delete,
             secret_store::secret_store_available,
             codex_runtime::codex_runtime_status,
+            codex_runtime::codex_runtime_account,
             codex_runtime::codex_runtime_register,
             codex_runtime::codex_runtime_configure,
             codex_runtime::codex_runtime_remove,
@@ -1258,6 +1263,7 @@ pub fn run() {
             // Agent 外部来源的真实路径只保存在 Rust 私有注册表中，Renderer 仅持有 sourceId。
             // 拒绝失败只影响 Agent 子系统的诊断，不得阻断普通功能启动。
             agent_package::deny_agent_private_dir_access(_app.handle());
+            codex_runtime::protect_private_dir(_app.handle()).map_err(std::io::Error::other)?;
             // 插件入口源码与活动/回滚版本只保存在 Rust 私有注册表中。
             plugin_registry::deny_plugin_private_dir_access(_app.handle());
             project_model_safety::deny_private_access(_app.handle()).map_err(std::io::Error::other)?;

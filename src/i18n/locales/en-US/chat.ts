@@ -2,6 +2,18 @@
  * 对话面板（chat）
  */
 const chat = {
+  "请在设置里的「外部 Agent」重新授权 ChatGPT": "Reconnect ChatGPT in Settings → External agents.",
+  "ChatGPT 套餐或 API 用量已达上限": "The ChatGPT plan or API usage limit has been reached.",
+  "与 Codex 文字对话，不调用画布工具": "Chat with Codex using text only. Canvas tools are unavailable.",
+  "选择 Codex 模型": "Choose a Codex model",
+  "请在设置里的「外部 Agent」连接 Codex": "Connect Codex in Settings → External agents.",
+  "使用 ChatGPT 套餐": "Using your ChatGPT plan",
+  "管理用量": "Manage usage",
+  "使用 OpenAI API Key，按 API 用量计费": "Using your OpenAI API key. API usage charges apply.",
+  "请刷新 Codex 连接并重新选择模型": "Refresh the Codex connection and select a model again.",
+  "Codex 仅支持排队发送文字，请移除附件或切换执行方式": "Codex queues text messages only. Remove attachments or switch execution modes.",
+  "请先核实 Codex 上次请求，再发送新消息": "Check your last Codex request before sending another message.",
+  "Codex 已停止": "Codex stopped",
   '已上传的 Skill': 'Uploaded Skills',
   'Skill 托管文件删除失败，请关闭占用文件的程序，并检查安装目录 skills 的删除权限；未删除的内容已保留，可重试': 'Failed to delete managed Skill files. Close applications using them and check deletion permissions for the installation directory’s skills folder. Remaining content has been kept; you can retry.',
   'Skill 托管目录或文件在删除期间发生变化，已停止清理，请核对后重试': 'The managed Skill folder or files changed during deletion. Cleanup stopped; review them and retry.',

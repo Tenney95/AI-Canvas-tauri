@@ -124,6 +124,14 @@ export function normalizeTeamProfile(value: unknown): AgentTeamProfile {
 }
 
 export function normalizeExecutionSelection(value: unknown): AssistantExecutionSelection {
+  if (value && typeof value === 'object' && 'kind' in value && value.kind === 'codex') {
+    if ('modelId' in value && typeof value.modelId === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(value.modelId)
+      && 'executionFingerprint' in value && typeof value.executionFingerprint === 'string' && /^[a-f0-9]{64}$/.test(value.executionFingerprint)) {
+      return { kind: 'codex', modelId: value.modelId, executionFingerprint: value.executionFingerprint };
+    }
+    // 旧绑定缺失时仍保留入口，让用户重新选择，绝不按其他模型计费。
+    return { kind: 'codex', modelId: '', executionFingerprint: '' };
+  }
   if (value && typeof value === 'object' && 'kind' in value && value.kind === 'team'
     && 'templateId' in value && TEAM_TEMPLATES.includes(value.templateId as TeamTemplateId)) {
     return { kind: 'team', templateId: value.templateId as TeamTemplateId };

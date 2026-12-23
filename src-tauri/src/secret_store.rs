@@ -31,10 +31,17 @@ const SECRET_FILE_NAME: &str = "credentials.json";
 /// 凭据目录下会出现的全部文件（含原子写入的临时文件）。
 /// asset 协议 scope 只能按文件拒绝，新增文件时必须同步加进这里。
 const SECRET_LOCK_NAME: &str = "credentials.lock";
-const SECRET_FILE_NAMES: [&str; 3] = [SECRET_FILE_NAME, "credentials.json.tmp", SECRET_LOCK_NAME];
+const CODEX_OAUTH_LOCK: &str = "codex-oauth.lock";
+const SECRET_FILE_NAMES: [&str; 4] = [SECRET_FILE_NAME, "credentials.json.tmp", SECRET_LOCK_NAME, CODEX_OAUTH_LOCK];
+pub(crate) const CODEX_OAUTH_SESSION: &str = "codex-oauth/session";
 /// 单条凭据长度上限，避免被当成任意大小的存储滥用。
 const MAX_SECRET_BYTES: usize = 8 * 1024;
 const MAX_KEY_LEN: usize = 120;
+
+fn secret_size_limit(key: &str) -> usize {
+    // One native-only record rotates the access, ID and refresh tokens atomically.
+    if key == CODEX_OAUTH_SESSION { 64 * 1024 } else { MAX_SECRET_BYTES }
+}
 
 const LOCK_TIMEOUT: Duration = Duration::from_millis(1000);
 
@@ -121,7 +128,7 @@ fn validate_key(key: &str) -> Result<(), String> {
 fn validate_renderer_key(key: &str) -> Result<(), SecretError> {
     validate_key(key).map_err(|_| SecretError::new("invalid_data"))?;
     // Object storage signing is native-only, including callers that know the connection ID.
-    if key.starts_with("object-storage/") || key.starts_with("muse/") {
+    if key.starts_with("object-storage/") || key.starts_with("muse/") || key.starts_with("codex-oauth/") {
         return Err(SecretError::new("permission_denied"));
     }
     Ok(())
@@ -159,7 +166,7 @@ fn read_map(file: &Path) -> Result<SecretMap, SecretError> {
             let map = serde_json::from_slice::<SecretMap>(&bytes)
                 .map_err(|_| SecretError::new("invalid_data"))?;
             if map.iter().any(|(key, value)| {
-                validate_key(key).is_err() || value.is_empty() || value.len() > MAX_SECRET_BYTES
+                validate_key(key).is_err() || value.is_empty() || value.len() > secret_size_limit(key)
             }) {
                 return Err(SecretError::new("invalid_data"));
             }
@@ -276,11 +283,21 @@ pub(crate) fn read_internal_secret_sync(app: &AppHandle, key: &str) -> Result<Op
 /// Only native connection catalogs call these while holding their own revision lock.
 pub(crate) fn set_internal_secret_sync(app: &AppHandle, key: &str, value: &str) -> Result<(), SecretError> {
     validate_key(key).map_err(|_| SecretError::new("invalid_data"))?;
-    if !(key.starts_with("object-storage/") || key == "muse/session") || value.is_empty() || value.len() > MAX_SECRET_BYTES {
+    if !(key.starts_with("object-storage/") || key == "muse/session" || key == CODEX_OAUTH_SESSION)
+        || value.is_empty() || value.len() > secret_size_limit(key) {
         return Err(SecretError::new("invalid_data"));
     }
     let file = secret_file(app).map_err(|_| SecretError::new("unavailable"))?;
     set_entry(&file, key, value, None)
+}
+
+/// Serialize rotating OAuth grants across app instances without locking unrelated secrets.
+pub(crate) fn lock_codex_oauth(app: &AppHandle) -> Result<File, SecretError> {
+    let dir = secret_dir(app).map_err(|_| SecretError::new("unavailable"))?;
+    std::fs::create_dir_all(&dir)?;
+    let lock = open_private_file(&dir.join(CODEX_OAUTH_LOCK), false)?;
+    FileExt::try_lock_exclusive(&lock).map_err(|_| SecretError::new("busy"))?;
+    Ok(lock)
 }
 
 pub(crate) fn delete_internal_secret_sync(app: &AppHandle, key: &str) -> Result<(), SecretError> {
@@ -641,6 +658,17 @@ mod tests {
         assert!(read_map(&file).is_err());
 
         std::fs::remove_dir_all(file.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn codex_oauth_record_is_native_only_and_has_a_separate_size_limit() {
+        assert_eq!(validate_renderer_key(CODEX_OAUTH_SESSION).unwrap_err().code, "permission_denied");
+        assert_eq!(validate_renderer_key("codex-oauth/other").unwrap_err().code, "permission_denied");
+        assert!(validate_renderer_key("external-agent/codex").is_ok());
+        assert_eq!(secret_size_limit("provider/a"), 8192);
+        assert_eq!(secret_size_limit("codex-oauth/other"), 8192);
+        assert_eq!(secret_size_limit(CODEX_OAUTH_SESSION), 65536);
+        assert!(SECRET_FILE_NAMES.contains(&CODEX_OAUTH_LOCK));
     }
 
     #[test]

@@ -147,6 +147,12 @@ function TeamExecutionPicker({
           }}>
           {t('团队')}
         </button>
+        {controls === 'execution' && <button type="button"
+          className={`ui-segmented__item${value.kind === 'codex' ? ' is-active' : ''}`}
+          disabled={disabled} aria-pressed={value.kind === 'codex'} title={t('与 Codex 文字对话，不调用画布工具')}
+          onClick={() => {
+            if (value.kind !== 'codex') onChange({ kind: 'codex', modelId: '', executionFingerprint: '' });
+          }}>Codex</button>}
       </div>}
       {controls !== 'execution' && value.kind === 'team' && (
         <button type="button" className="ui-btn ui-btn--sm ui-btn--ghost min-w-0" disabled={disabled}

@@ -1,0 +1,168 @@
+import { act } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHostRenderer, node, nodes, text, type HostNode } from './reactHostRenderer';
+import ExternalAgentSettings from '../../src/components/settings/ExternalAgentSettings';
+import { readExternalAgentCatalog, unavailableExternalAgentStatus } from '../../src/services/chat/externalAgents/externalAgentRegistry';
+
+const host = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn(), write: vi.fn(), remove: vi.fn(), t: (key: string) => key }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: host.invoke }));
+vi.mock('../../src/services/fs/core', () => ({ isTauriEnv: () => true }));
+vi.mock('../../src/i18n', () => ({ useT: () => host.t }));
+vi.mock('../../src/services/providerSecretService', () => ({ writeAppSecret: host.write, deleteAppSecret: host.remove }));
+vi.mock('../../src/components/settings/providerConnection/providerConnectionShared', () => ({ openExternal: host.open }));
+
+const renderer = createHostRenderer();
+let container: HostNode;
+let root: ReturnType<typeof renderer.createRoot>;
+const initial = unavailableExternalAgentStatus('CODEX_NOT_REGISTERED');
+const registered = { ...initial, registered: true, compatible: true, version: '0.180.0-alpha.5', errorCode: 'CODEX_KEY_NOT_CONFIGURED' };
+const label = process.env.CODEX_CONNECTION_TEST_ID?.match(/^SETTINGS_\d+_\d+$/)?.[0] ?? 'Test account';
+const connected = { ...registered, enabled: true, available: true, configured: true, authMode: 'chatgpt',
+  chatgptConnected: true, accountLabel: label, apiKeyConfigured: false, errorCode: undefined };
+
+async function render() {
+  await act(async () => { renderer.updateContainer(<ExternalAgentSettings />, root, null); });
+}
+function button(name: string) {
+  const match = nodes(container).find((value) => value.type === 'button' && text(value) === name);
+  expect(match, name).toBeDefined();
+  return match!;
+}
+async function click(name: string) {
+  const target = button(name);
+  expect(target.props.disabled).toBeFalsy();
+  await act(async () => { (target.props.onClick as () => void)(); });
+}
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  container = node('root');
+  root = renderer.createRoot(container);
+  host.invoke.mockReset().mockResolvedValue(initial);
+  host.open.mockReset();
+  host.write.mockReset();
+  host.remove.mockReset();
+});
+afterEach(async () => {
+  await act(async () => { renderer.updateContainer(null, root, null); });
+  vi.unstubAllGlobals();
+});
+
+describe('Codex 个人连接', () => {
+  it('先确认本机程序再授权，公开目录不包含账号标签', async () => {
+    host.invoke.mockResolvedValueOnce(initial).mockResolvedValueOnce(registered).mockResolvedValueOnce(connected);
+    await render();
+    const advanced = nodes(container).find((value) => value.type === 'details');
+    expect(advanced).toBeDefined();
+    expect(advanced!.props.open).toBeFalsy();
+    expect(text(advanced!)).toContain('选择并登记 Codex');
+    expect(text(advanced!)).toContain('不复用 ChatGPT 订阅额度');
+    expect(text(container)).toContain('不构成系统沙箱');
+    expect(host.invoke.mock.calls).toEqual([['codex_runtime_status']]);
+    await click('Continue with ChatGPT');
+    expect(host.invoke.mock.calls.slice(1)).toEqual([
+      ['codex_runtime_register', { autoDetect: true }], ['codex_runtime_account', { action: 'login' }],
+    ]);
+    const account = nodes(container).find((value) => value.type === 'span' && text(value).includes(label));
+    expect(account && text(account)).toBe(`ChatGPT · ${label}`);
+    if (label.startsWith('SETTINGS_')) process.stdout.write(`Codex account rendered: ${text(account!)}\n`);
+    expect(text(container)).toContain('已连接 ChatGPT');
+    expect(text(container)).toContain('0.180.0-alpha.5');
+    expect(readExternalAgentCatalog()[0]).toMatchObject({ authMode: 'chatgpt', available: true });
+    expect(JSON.stringify(readExternalAgentCatalog())).not.toContain(label);
+    expect(button('清除凭据').props.disabled).toBe(true);
+    await click('查看用量');
+    expect(host.open).toHaveBeenCalledWith('https://chatgpt.com/settings/usage');
+  });
+
+  it('无效登记重新探测，未找到时允许手选并继续登录', async () => {
+    host.invoke.mockResolvedValue({ ...registered, compatible: false, errorCode: 'CODEX_IDENTITY_CHANGED' });
+    await render();
+    host.invoke.mockRejectedValueOnce('CODEX_NOT_DETECTED');
+    await click('Continue with ChatGPT');
+    expect(host.invoke).toHaveBeenCalledWith('codex_runtime_register', { autoDetect: true });
+    expect(host.invoke.mock.calls.some(([command]) => command === 'codex_runtime_account')).toBe(false);
+    expect(text(container)).toContain('未检测到');
+    host.invoke.mockResolvedValueOnce({ ...registered, version: '0.167.0' }).mockResolvedValueOnce(connected);
+    await click('选择并登记 Codex');
+    expect(host.invoke).toHaveBeenLastCalledWith('codex_runtime_register');
+    await click('Continue with ChatGPT');
+    expect(host.invoke).toHaveBeenLastCalledWith('codex_runtime_account', { action: 'login' });
+  });
+
+  it.each(['取消登录', '关闭设置'])('%s 时取消浏览器授权，不写入 API 凭据', async (action) => {
+    let rejectLogin!: (reason: string) => void;
+    const pending = new Promise<never>((_, reject) => { rejectLogin = reject; });
+    host.invoke.mockResolvedValue(registered).mockResolvedValueOnce(registered)
+      .mockReturnValueOnce(pending).mockImplementationOnce(async () => { rejectLogin('CODEX_CANCELLED'); return registered; });
+    await render();
+    await click('Continue with ChatGPT');
+    if (action === '取消登录') {
+      await click('取消登录');
+      expect(button('Continue with ChatGPT').props.disabled).toBeFalsy();
+    } else {
+      await act(async () => { renderer.updateContainer(null, root, null); });
+    }
+    expect(host.invoke.mock.calls.filter(([command]) => command === 'codex_runtime_account'))
+      .toEqual([['codex_runtime_account', { action: 'login' }], ['codex_runtime_account', { action: 'cancel' }]]);
+    expect(host.write).not.toHaveBeenCalled();
+    expect(host.remove).not.toHaveBeenCalled();
+  });
+
+  it('登记确认前关闭设置，即使迟到的登记成功也不自动登录', async () => {
+    let resolveRegistration!: (value: typeof registered) => void;
+    const pending = new Promise<typeof registered>((resolve) => { resolveRegistration = resolve; });
+    host.invoke.mockResolvedValueOnce(initial).mockReturnValueOnce(pending);
+    await render();
+    await click('Continue with ChatGPT');
+    expect(host.invoke).toHaveBeenLastCalledWith('codex_runtime_register', { autoDetect: true });
+    await act(async () => { renderer.updateContainer(null, root, null); });
+    await act(async () => { resolveRegistration(registered); });
+    expect(host.invoke.mock.calls.some(([command]) => command === 'codex_runtime_account')).toBe(false);
+  });
+
+  it('ChatGPT 模式保存备用 API 凭据时不会切换或停用当前连接', async () => {
+    host.invoke.mockResolvedValueOnce(connected).mockResolvedValueOnce({ ...connected, apiKeyConfigured: true });
+    host.write.mockResolvedValueOnce(true);
+    await render();
+    const password = nodes(container).find((value) => value.type === 'input' && value.props.type === 'password')!;
+    await act(async () => {
+      (password.props.onChange as (event: { target: { value: string } }) => void)({ target: { value: 'demo-key' } });
+    });
+    await click('保存凭据');
+    expect(host.invoke.mock.calls).toEqual([['codex_runtime_status'], ['codex_runtime_status']]);
+    expect(readExternalAgentCatalog()[0]).toMatchObject({ authMode: 'chatgpt', available: true });
+    expect(button('切换至 API Key').props.disabled).toBe(false);
+  });
+
+  it.each(['CODEX_OAUTH_DENIED', 'CODEX_OAUTH_INVALID', 'CODEX_OAUTH_EXPIRED', 'unexpected-private-error'])(
+    '重新授权出错 %s 时不切换 API Key 或展示原始异常', async (code) => {
+      host.invoke.mockResolvedValue({ ...connected, apiKeyConfigured: true });
+      await render();
+      host.invoke.mockRejectedValueOnce(code);
+      await click('重新授权');
+      expect(host.invoke.mock.calls.filter(([command]) => command !== 'codex_runtime_status'))
+        .toEqual([['codex_runtime_account', { action: 'login' }]]);
+      expect(text(container)).not.toContain(code);
+      expect(nodes(container).some((value) => value.props.role === 'alert')).toBe(true);
+      expect(readExternalAgentCatalog()[0].authMode).toBe('chatgpt');
+    },
+  );
+
+  it('手动切换与断开均保留原生停用状态，撤销未确认时提示用户', async () => {
+    const both = { ...connected, apiKeyConfigured: true, enabled: false, available: false, errorCode: 'CODEX_DISABLED' };
+    host.invoke.mockResolvedValueOnce({ ...connected, apiKeyConfigured: true })
+      .mockResolvedValueOnce({ ...both, authMode: 'apiKey' }).mockResolvedValueOnce(both)
+      .mockResolvedValueOnce({ ...both, configured: false, chatgptConnected: false, accountLabel: undefined, revocationUnconfirmed: true });
+    await render();
+    await click('切换至 API Key');
+    expect(readExternalAgentCatalog()[0]).toMatchObject({ authMode: 'apiKey', available: false });
+    await click('切换至 ChatGPT');
+    expect(button('启用执行器').props.disabled).toBe(false);
+    await click('断开连接');
+    expect(host.invoke.mock.calls.slice(1)).toEqual(['useApiKey', 'useChatgpt', 'disconnect'].map((action) => ['codex_runtime_account', { action }]));
+    expect(text(container)).not.toContain(label);
+    expect(text(container)).toContain('未能确认');
+    expect(button('启用执行器').props.disabled).toBe(true);
+    expect(button('清除凭据').props.disabled).toBe(false);
+  });
+});

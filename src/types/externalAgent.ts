@@ -18,6 +18,11 @@ export interface ExternalAgentModel { id: string; name: string }
 
 export interface ExternalAgentStatus {
   providerId: typeof CODEX_EXTERNAL_PROVIDER_ID;
+  authMode?: 'apiKey' | 'chatgpt';
+  accountLabel?: string | null;
+  chatgptConnected?: boolean;
+  apiKeyConfigured?: boolean;
+  revocationUnconfirmed?: boolean;
   registered: boolean;
   enabled: boolean;
   configured: boolean;
@@ -33,6 +38,7 @@ export interface ExternalAgentStatus {
 
 export interface ExternalAgentDescriptor {
   id: typeof CODEX_EXTERNAL_PROVIDER_ID;
+  authMode?: 'apiKey' | 'chatgpt';
   name: string;
   available: boolean;
   executionFingerprint: string | null;
@@ -43,6 +49,7 @@ export interface ExternalAgentDescriptor {
 
 export interface ExternalAgentProgress {
   invocationId: string;
+  delta?: string;
   phase: 'preparing' | 'initializing' | 'checking' | 'running' | 'completed' | 'cancelled' | 'failed';
   elapsedMs: number;
   outputChars: number;
@@ -57,6 +64,9 @@ export interface ExternalAgentResult {
 
 export interface ExternalAgentRequest {
   providerId: typeof CODEX_EXTERNAL_PROVIDER_ID;
+  /** 直聊限定。清空本地消息后以新的首条消息隔离上下文，原生线程 ID 不经过前端。 */
+  directChat?: boolean;
+  chatSessionId?: string;
   invocationId: string;
   projectId: string;
   conversationId: string;

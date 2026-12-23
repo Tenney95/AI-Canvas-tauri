@@ -60,6 +60,8 @@ base64 = "0.22"
 fs2 = "0.4"
 flate2 = "1"
 sha2 = "0.10"
+# Verify OpenAI ID tokens against the issuer's JWKS using the existing rustls dependency.
+ring = "=0.17.14"
 # ComfyUI 模型去重复用 Czkawka 完整文件散列；关闭可选格式功能，不启用其缓存或写入工具。
 czkawka_core = { version = "=10.0.0", default-features = false }
 file-id = "=0.2.3"

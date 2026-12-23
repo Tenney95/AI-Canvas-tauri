@@ -34,8 +34,16 @@ export interface TeamGraphDefinition {
   finalTaskId: string;
 }
 
+/** 只保留用户选中的模型和不可逆的执行器身份摘要，不传账号或授权令牌。 */
+export interface CodexChatSelection {
+  kind: 'codex';
+  modelId: string;
+  executionFingerprint: string;
+}
+
 export type AssistantExecutionSelection =
   | { kind: 'single' }
+  | CodexChatSelection
   | { kind: 'team'; templateId: TeamTemplateId };
 
 export interface AgentTeamProfile {

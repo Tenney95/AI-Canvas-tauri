@@ -9,6 +9,9 @@ import { Icon } from '@iconify/react';
 import LazyLoadBoundary from '../shared/LazyLoadBoundary';
 import SendShortcutMenu from '../shared/SendShortcutMenu';
 import ModelSelector from '../nodes/shared/ModelSelector';
+import Select from '../shared/Select';
+import { openExternal } from '../settings/providerConnection/providerConnectionShared';
+import type { ExternalAgentDescriptor } from '../../types/externalAgent';
 import ContextUsageIndicator from './ContextUsageIndicator';
 import ChatComposerEditor, { getChatComposerNodeIds, type ChatComposerEditorHandle, type ChatComposerReference } from './ChatComposerEditor';
 import ChatImageAttachments from './ChatImageAttachments';
@@ -177,6 +180,9 @@ interface ChatInputProps {
   /** 独立窗口由主窗口下发的脱敏文本模型分组。 */
   assistantModelGroups?: ModelGroup[];
   executionSelection?: AssistantExecutionSelection;
+  codexProvider?: ExternalAgentDescriptor;
+  onRefreshCodex?: () => void;
+  onCodexChange?: (selection: AssistantExecutionSelection) => void;
   teamConfiguration?: ReactNode;
   teamContextHint?: string;
   appearanceMode: 'dark' | 'light';
@@ -215,6 +221,9 @@ export default function ChatInput({
   assistantModelHint,
   assistantModelGroups,
   executionSelection,
+  codexProvider,
+  onRefreshCodex,
+  onCodexChange,
   teamConfiguration,
   teamContextHint,
   appearanceMode,
@@ -242,6 +251,10 @@ export default function ChatInput({
   onSkillUsed,
 }: ChatInputProps) {
   const t = useT();
+  const codex = executionSelection?.kind === 'codex' ? executionSelection : undefined;
+  const codexConnected = codexProvider?.available && !!codexProvider.executionFingerprint;
+  const codexModel = codexConnected && codex?.executionFingerprint === codexProvider.executionFingerprint
+    && codexProvider.models.some((model) => model.id === codex.modelId) ? codex.modelId : '';
   const inputRef = useRef<ChatComposerEditorHandle>(null);
   const reduceMotion = useReducedMotion();
   const performanceMode = useSyncExternalStore(subscribePerformanceMode, getPerformanceModeEnabled, getPerformanceModeEnabled);
@@ -519,7 +532,7 @@ export default function ChatInput({
   }, [insertDramaMention, insertModelMention, insertNodeMention]);
 
   const handleSuggestionKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (disabled) return false;
+    if (disabled || codex) return false;
     const suggestionsOpen = modelMenuOpen || skillMenuOpen;
     if (!suggestionsOpen) return false;
     if (!['ArrowDown', 'ArrowUp', 'Enter', 'Escape'].includes(event.key)) return false;
@@ -556,6 +569,7 @@ export default function ChatInput({
     }
     return true;
   }, [
+    codex,
     disabled,
     insertSkillReference,
     modelMenuOpen,
@@ -618,8 +632,8 @@ export default function ChatInput({
     }),
   ];
 
-  const modelMenuVisible = !disabled && modelMenuOpen;
-  const skillMenuVisible = !disabled && skillMenuOpen;
+  const modelMenuVisible = !disabled && !codex && modelMenuOpen;
+  const skillMenuVisible = !disabled && !codex && skillMenuOpen;
   const activeSuggestionId = modelMenuVisible
     ? (referenceSuggestions.length > 0
       ? `chat-reference-suggestion-${resolvedActiveSuggestionIndex}`
@@ -665,7 +679,7 @@ export default function ChatInput({
 
   const inputImages = parseChatImageReferences(inputValue);
   const images = [...new Map([...inputImages, ...imageDrafts].map((image) => [image.fileName, image])).values()];
-  const sendDisabled = (!inputValue.trim() && !images.length) || disabled;
+  const sendDisabled = (!inputValue.trim() && !images.length) || disabled || (!!codex && !codexModel);
   const sendButton = (
     <button type="button" disabled={sendDisabled} onClick={onSend}
       className="ui-ai-input__icon-btn ui-ai-input__submit chat-panel-send-btn"
@@ -687,7 +701,7 @@ export default function ChatInput({
             if (nextValue !== inputValue) onInputChange(nextValue);
             onRemoveImage?.(fileName);
           }} />
-          {localFileGrants.length > 0 && (
+          {!codex && localFileGrants.length > 0 && (
             <div className="mb-2 flex max-h-16 flex-wrap gap-1.5 overflow-y-auto">
               {localFileGrants.map((grant) => (
                 <span
@@ -718,13 +732,13 @@ export default function ChatInput({
             ref={inputRef}
             value={inputValue}
             onChange={(value) => { if (!disabled) onInputChange(value); }}
-            onSubmit={onSend}
+            onSubmit={codex && !codexModel ? () => undefined : onSend}
             canSubmitEmpty={imageDrafts.length > 0}
             submitShortcut={submitShortcut}
             nodeDisplayIds={nodeDisplayIds}
             referencePresentation={CHAT_REFERENCE_PRESENTATION}
             onMentionQueryChange={(query) => {
-              if (disabled) return;
+              if (disabled || codex) return;
               setModelMenuOpen(query != null);
               setActiveSuggestionIndex(0);
               const nextQuery = query ?? '';
@@ -737,7 +751,7 @@ export default function ChatInput({
               if (query != null) setSkillMenuOpen(false);
             }}
             onSlashQueryChange={(query) => {
-              if (disabled) return;
+              if (disabled || codex) return;
               setSkillMenuOpen(query != null);
               setActiveSuggestionIndex(0);
               setSkillQuery(query ?? '');
@@ -747,7 +761,7 @@ export default function ChatInput({
             suggestionListId={modelMenuOpen ? REFERENCE_SUGGESTION_LIST_ID : SKILL_SUGGESTION_LIST_ID}
             activeSuggestionId={activeSuggestionId}
             suggestionsOpen={modelMenuVisible || skillMenuVisible}
-            placeholder={`${t('输入消息，@n 节点 · @a 资产 · @m 模型 · / 调用 Skill')}\n${getPromptSubmitShortcutHint(submitShortcut)}`}
+            placeholder={`${codex ? t('与 Codex 文字对话，不调用画布工具') : t('输入消息，@n 节点 · @a 资产 · @m 模型 · / 调用 Skill')}\n${getPromptSubmitShortcutHint(submitShortcut)}`}
             disabled={disabled}
           />
         </div>
@@ -756,6 +770,14 @@ export default function ChatInput({
           <p className="min-w-0 px-2 pb-1 text-xs leading-relaxed text-canvas-text-secondary">{teamContextHint}</p>
         )}
         {assistantModelHint && <p className="ui-hint px-2 pb-1">{assistantModelHint}</p>}
+        {codex && <div className="ui-hint flex items-center gap-2 px-2 pb-1" role="status">
+          {!codexConnected ? t('请在设置里的「外部 Agent」连接 Codex')
+            : codexProvider.authMode === 'chatgpt' ? <>
+              {t('使用 ChatGPT 套餐')}
+              <button type="button" className="ui-btn ui-btn--link ui-btn--sm"
+                onClick={() => void openExternal('https://chatgpt.com/settings/usage')}>{t('管理用量')}</button>
+            </> : t('使用 OpenAI API Key，按 API 用量计费')}
+        </div>}
         <div className="ui-ai-input__footer ui-ai-input__footer--single-row chat-panel-input-toolbar">
           <AnimatePresence>
             {modelMenuVisible && (
@@ -879,8 +901,23 @@ export default function ChatInput({
 
           {teamConfiguration}
 
+          {codex && <div className="flex min-w-0 items-center gap-1">
+            <Select size="sm" className="min-w-0" value={codexModel} aria-label={t('选择 Codex 模型')}
+              placeholder={t('选择 Codex 模型')} disabled={disabled || !codexConnected}
+              options={codexProvider?.models.map(({ id, name }) => ({ value: id, label: name })) ?? []}
+              onChange={(modelId) => {
+                if (codexProvider?.available && codexProvider.executionFingerprint) {
+                  onCodexChange?.({ kind: 'codex', modelId, executionFingerprint: codexProvider.executionFingerprint });
+                }
+              }} />
+            <button type="button" className="ui-ai-input__icon-btn" onClick={onRefreshCodex}
+              aria-label={t('刷新外部执行器')} title={t('刷新外部执行器')} disabled={disabled}>
+              <Icon icon="mdi:refresh" width="14" />
+            </button>
+          </div>}
+
           {/* 助手只显示实际绑定；不能借用节点历史偏好冒充已选择的对话模型。 */}
-          {executionSelection?.kind !== 'team' && <ModelSelector
+          {!codex && executionSelection?.kind !== 'team' && <ModelSelector
             appearance="pill"
             theme={appearanceMode}
             nodeType="ai-text"
@@ -893,7 +930,7 @@ export default function ChatInput({
           />}
 
           <div className="ui-ai-input__tools">
-            <div className="ui-ai-input__actions">
+            {!codex && <div className="ui-ai-input__actions">
               <button
                 type="button"
                 disabled={disabled}
@@ -940,12 +977,12 @@ export default function ChatInput({
                   <Icon icon="mdi:paperclip" width="14" />
                 </button>
               )}
-            </div>
-            <div className="flex h-7 w-7 items-center justify-center">
+            </div>}
+            {!codex && <div className="flex h-7 w-7 items-center justify-center">
               <ContextUsageIndicator usage={contextUsage ?? null} />
-            </div>
+            </div>}
 
-            {hasActiveTask && onInterject && (inputValue.trim() || images.length > 0) && !disabled && (
+            {!codex && hasActiveTask && onInterject && (inputValue.trim() || images.length > 0) && !disabled && (
               <button
                 type="button"
                 onClick={onInterject}

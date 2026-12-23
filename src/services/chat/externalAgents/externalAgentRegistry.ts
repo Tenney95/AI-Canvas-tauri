@@ -18,6 +18,7 @@ let publicCatalog: ExternalAgentDescriptor[] = [];
 
 function rememberStatus(status: ExternalAgentStatus): ExternalAgentStatus {
   publicCatalog = [{ id: CODEX_EXTERNAL_PROVIDER_ID, name: 'Codex App Server', available: status.available,
+    ...(status.authMode ? { authMode: status.authMode } : {}),
     executionFingerprint: status.executionFingerprint, models: status.models.map(({ id, name }) => ({ id, name })),
     capabilities: { ...CODEX_EXTERNAL_CAPABILITIES }, ...(status.errorCode ? { errorCode: status.errorCode } : {}) }];
   return status;
@@ -40,8 +41,19 @@ export async function getExternalAgentCatalog(): Promise<ExternalAgentDescriptor
   return readExternalAgentCatalog();
 }
 
-export async function registerCodexRuntime(): Promise<ExternalAgentStatus> {
-  return invoke<ExternalAgentStatus>('codex_runtime_register').then(rememberStatus);
+export async function registerCodexRuntime(autoDetect = false): Promise<ExternalAgentStatus> {
+  const status = autoDetect
+    ? await invoke<ExternalAgentStatus>('codex_runtime_register', { autoDetect: true })
+    : await invoke<ExternalAgentStatus>('codex_runtime_register');
+  return rememberStatus(status);
+}
+
+export async function updateCodexAccount(
+  action: 'login' | 'cancel' | 'disconnect' | 'useApiKey' | 'useChatgpt',
+): Promise<ExternalAgentStatus> {
+  const status = await invoke<ExternalAgentStatus>('codex_runtime_account', { action });
+  // 取消回执可能晚于登录结果，不用它覆盖当前目录。
+  return action === 'cancel' ? status : rememberStatus(status);
 }
 
 export async function configureCodexRuntime(enabled: boolean): Promise<ExternalAgentStatus> {

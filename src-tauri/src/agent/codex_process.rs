@@ -178,7 +178,7 @@ fn read_frames(stdout: impl Read, sender: mpsc::SyncSender<Result<Vec<u8>, Strin
     }
 }
 
-pub fn probe_version(binary: &Path, home: &Path, cwd: &Path) -> Result<(), String> {
+pub fn probe_version(binary: &Path, home: &Path, cwd: &Path) -> Result<&'static str, String> {
     let mut process = CodexProcess::spawn(binary, "--version", home, cwd, None)?;
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut stdout = Vec::new();

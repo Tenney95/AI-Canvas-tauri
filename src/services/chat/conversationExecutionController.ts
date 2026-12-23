@@ -63,6 +63,7 @@ import {
 import { extendAgentSegmentBudget } from './agentBudgetService';
 import type { AssistantExecutionSelection } from '../../types/agentTeam';
 import { normalizeExecutionSelection } from './teams/teamProfileService';
+import { canSendCodexChat, runCodexChat } from './externalAgents/codexChatExecution';
 import { appendTeamInstruction, resumeTeamInvocation, submitTeamInvocation } from './teams/teamInvocationService';
 import { captureCreationProfile, intersectCreationTools } from '../creationProfiles/creationProfileService';
 import { beginAgentDispatch, settleAgentDispatch } from './agentDurabilityService';
@@ -113,6 +114,7 @@ export type SubmitConversationMessageResult =
     };
 
 interface StartAgentMessageExecutionOptions {
+  codexChat?: AgentTask['codexChat'];
   workbenchTarget?: AgentTask['workbenchTarget'];
   text: string;
   projectId: string;
@@ -275,6 +277,16 @@ export function submitConversationMessage({
   const executionProjectId = workbenchTarget?.episodeId ?? (isGeneralAssistantScope(conversation?.projectId)
     ? GENERAL_ASSISTANT_SCOPE_ID : projectId ?? currentCanvas ?? conversation?.projectId ?? store.currentProjectId ?? '');
   const selection = normalizeExecutionSelection(executionSelection ?? conversation?.executionSelection);
+  if (selection.kind === 'codex' || conversation?.executionSelection?.kind === 'codex') {
+    if (selection.kind !== 'codex' || !canSendCodexChat(executionProjectId, conversationId, selection)) {
+      store.showToast(t('请刷新 Codex 连接并重新选择模型'), 'error');
+      return { status: 'ignored' };
+    }
+    if (images.length || parseChatImageReferences(text).length || dispatchMode === 'interject' || workbenchTarget) {
+      store.showToast(t('Codex 仅支持排队发送文字，请移除附件或切换执行方式'), 'error');
+      return { status: 'ignored' };
+    }
+  }
   if (workbenchTarget) {
     const scope = readEpisodeWorkspaceScope(store, workbenchTarget.episodeId);
     if (!scope || scope.owner.id !== workbenchTarget.seriesId
@@ -289,6 +301,10 @@ export function submitConversationMessage({
     if (!boundTarget) store.updateConversation(conversationId, { workbenchTarget: { ...workbenchTarget } });
   }
   const activeTaskId = dispatchMode === 'interject' ? getActiveConversationAgentTaskId(conversationId) : undefined;
+  if (activeTaskId && store.agentTasks.some((task) => task.id === activeTaskId && task.executionKind === 'codex')) {
+    store.showToast(t('Codex 仅支持排队发送文字，请移除附件或切换执行方式'), 'error');
+    return { status: 'ignored' };
+  }
   if (activeTaskId && store.agentTasks.some((task) => task.id === activeTaskId && task.executionKind === 'team')
     && parseChatImageReferences(text).length > 0) {
     store.showToast('团队首期仅处理文字材料，追加要求前请先移除参考图', 'error');
@@ -338,11 +354,12 @@ export function submitConversationMessage({
     role: 'assistant',
     content: '',
     timestamp: Date.now(),
-    status: resolveAssistantModel(executionProjectId) ? 'streaming' : 'parsing',
+    status: selection.kind === 'codex' || resolveAssistantModel(executionProjectId) ? 'streaming' : 'parsing',
   };
   store.addMessage(assistantMessage);
 
   const taskId = startAgentMessageExecution({
+    codexChat: selection.kind === 'codex' ? selection : undefined,
     workbenchTarget,
     text,
     projectId: executionProjectId,
@@ -363,6 +380,7 @@ export function submitConversationMessage({
 }
 
 function startAgentMessageExecution({
+  codexChat,
   workbenchTarget,
   text,
   projectId,
@@ -376,6 +394,14 @@ function startAgentMessageExecution({
   let taskId: string | undefined;
 
   try {
+    if (codexChat) {
+      const task = store.createAgentTask({ projectId, conversationId, userMessageId, mode, goal: text,
+        executionKind: 'codex', codexChat, toolAllowlist: [] });
+      taskId = task.id;
+      store.updateMessage(assistantMessageId, { agentTaskId: task.id });
+      scheduleAgentTaskExecution(task.id, assistantMessageId, onProgress);
+      return task.id;
+    }
     ensureAgentToolsRegistered();
     const runtimeSkills = [...store.userSkills, ...store.agentPackageSkills];
     const referencedSkills = resolveReferencedSkills(text, runtimeSkills);
@@ -471,7 +497,7 @@ function scheduleAgentTaskExecution(
       const message = store.messages.find((item) => item.id === assistantMessageId);
       if (message && message.status === 'queued') {
         store.updateMessage(assistantMessageId, {
-          status: resolveAssistantModel(task.projectId) ? 'streaming' : 'parsing',
+          status: task.executionKind === 'codex' || resolveAssistantModel(task.projectId) ? 'streaming' : 'parsing',
         });
       }
     },
@@ -495,6 +521,10 @@ export function resumeAgentTaskExecution(
 
   const store = useAppStore.getState();
   const task = store.agentTasks.find((item) => item.id === taskId)!;
+  if (task.executionKind === 'codex' && task.dispatches?.some((record) => record.phase !== 'not_started'
+    && !(record.phase === 'settled' && record.outcome === 'failed'))) {
+    return { ok: false, errorCode: 'AGENT_RESUME_NOT_RESUMABLE', message: t('请先核实 Codex 上次请求，再发送新消息') };
+  }
   if (task.executionKind === 'team') {
     try { resumeTeamInvocation(taskId); onProgress?.(); return { ok: true }; }
     catch (error) { return { ok: false, errorCode: 'TEAM_RESUME_FAILED',
@@ -550,9 +580,14 @@ function driveAgentTask(
   onProgress?: () => void,
 ): Promise<void> {
   const store = useAppStore.getState();
-  ensureAgentToolsRegistered();
   const task = store.agentTasks.find((item) => item.id === taskId);
   if (!task) return Promise.resolve();
+  if (task.executionKind === 'codex') {
+    if (task.status !== 'queued') return Promise.resolve();
+    return runAgentTask(taskId, (signal) => runCodexChat(task, assistantMessageId, signal,
+      createStreamingMessageBuffer(assistantMessageId, onProgress))).then(() => undefined);
+  }
+  ensureAgentToolsRegistered();
   const { projectId, conversationId, userMessageId, goal: text } = task;
   const mode = store.conversations.find((item) => item.id === conversationId)?.agentMode
     ?? task.mode;

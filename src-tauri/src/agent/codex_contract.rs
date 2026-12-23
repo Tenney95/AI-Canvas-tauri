@@ -8,6 +8,8 @@ use serde_json::{json, Value};
 use std::path::Path;
 
 pub const VERSION: &str = "0.167.0";
+pub const DESKTOP_VERSION: &str = "0.180.0-alpha.5";
+pub const BUILDS: [&str; 2] = [VERSION, DESKTOP_VERSION];
 pub const PROVIDER_ID: &str = "codex-app-server";
 pub const MODEL_PROVIDER: &str = "ai_canvas_openai";
 pub const SECRET_KEY: &str = "external-agent/codex";
@@ -40,7 +42,7 @@ pub fn model_list() -> Value {
 pub fn model_catalog(model: &str) -> Result<Value, String> {
     if !MODELS.contains(&model) { return Err("CODEX_MODEL_UNSUPPORTED".into()); }
     let mut metadata:Value=serde_json::from_str(r#"{
-        "slug":"","display_name":"","description":"AI Canvas bounded text adviser",
+        "slug":"","display_name":"","base_instructions":"Return text advice only. Never use tools or access host files.","description":"AI Canvas bounded text adviser",
         "default_reasoning_level":"low", "supported_reasoning_levels":[
             {"effort":"low","description":"Low"},{"effort":"medium","description":"Medium"}],
         "shell_type":"disabled","visibility":"list","supported_in_api":true,"priority":1,
@@ -65,7 +67,8 @@ pub fn model_catalog(model: &str) -> Result<Value, String> {
     Ok(json!({"models":[metadata]}))
 }
 
-pub fn configuration(catalog: &Path) -> Result<String, String> {
+pub fn configuration_for(catalog: &Path, version: &str) -> Result<String, String> {
+    if !BUILDS.contains(&version) { return Err("CODEX_VERSION_UNSUPPORTED".into()); }
     // JSON string escaping is valid TOML basic-string escaping; no shell is involved.
     let path = serde_json::to_string(catalog.to_str().ok_or("CODEX_PRIVATE_PATH_INVALID")?)
         .map_err(|_| "CODEX_PRIVATE_PATH_INVALID")?;
@@ -90,26 +93,48 @@ enabled = false
 [features]
 skip_host_skill_discovery = true
 "#);
-    for name in DISABLED_FEATURES { config.push_str(&format!("{name} = false\n")); }
+    for name in DISABLED_FEATURES {
+        if *name == "multi_agent" && version == DESKTOP_VERSION { continue; }
+        config.push_str(&format!("{name} = false\n"));
+    }
+    if version == DESKTOP_VERSION { config.push_str("[agents]\nenabled = false\n"); }
     config.push_str(r#"[model_providers.ai_canvas_openai]
 name = "AI Canvas OpenAI"
 base_url = "https://api.openai.com/v1"
 wire_api = "responses"
 env_key = "AI_CANVAS_CODEX_API_KEY"
+requires_openai_auth = false
+supports_websockets = false
 request_max_retries = 0
 stream_max_retries = 0
 "#);
     Ok(config)
 }
 
-pub fn validate_version(text: &str) -> Result<(), String> {
-    if text.trim() == format!("codex-cli {VERSION}") { Ok(()) }
-    else { Err("CODEX_VERSION_UNSUPPORTED".into()) }
+pub fn validate_version(text: &str) -> Result<&'static str, String> {
+    BUILDS.into_iter().find(|version| text.trim() == format!("codex-cli {version}"))
+        .ok_or_else(|| "CODEX_VERSION_UNSUPPORTED".into())
+}
+
+#[cfg(test)]
+fn configuration(catalog: &Path) -> Result<String, String> {
+    configuration_for(catalog, VERSION)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn accepts_the_confirmed_desktop_build_but_not_other_prereleases() {
+        assert!(validate_version("codex-cli 0.180.0-alpha.5\r\n").is_ok());
+        assert!(validate_version("codex-cli 0.180.0-alpha.6").is_err());
+        assert!(validate_version("codex-cli 0.180.0-alpha.5\nextra").is_err());
+        let conf = configuration_for(Path::new("models.json"), DESKTOP_VERSION).unwrap();
+        assert!(conf.contains("[agents]\nenabled = false"));
+        assert!(!conf.contains("\nmulti_agent ="));
+        assert!(conf.contains("multi_agent_v2 = false"));
+        println!("verified registered builds {:?}", std::env::var("AI_CANVAS_VERIFY_NONCE"));
+    }
     #[test]
     fn catalog_and_config_are_fixed_and_have_no_host_tool_authority() {
         for model in MODELS {

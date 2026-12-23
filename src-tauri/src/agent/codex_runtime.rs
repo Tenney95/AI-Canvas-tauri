@@ -1,5 +1,5 @@
 //! Main-window-only registration, leases and receipts for the fixed Codex adviser.
-use super::{codex_contract as contract, codex_process, codex_protocol};
+use super::{codex_contract as contract, codex_process, codex_protocol, codex_oauth, codex_chat::ChatSession};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -22,7 +22,19 @@ const SNAPSHOT_EXECUTABLE: &str = "codex";
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Registration { version: String, executable: PathBuf, digest: String, enabled: bool }
+struct Registration {
+    version: String, executable: PathBuf, digest: String, enabled: bool,
+    #[serde(default)]
+    auth_mode: AuthMode,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum AuthMode { #[default] ApiKey, Chatgpt }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountAction { Login, Cancel, Disconnect, UseApiKey, UseChatgpt }
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -40,6 +52,9 @@ pub struct CodexRequest {
     pub user_prompt: String,
     pub max_output_chars: usize,
     pub output_schema: Option<Value>,
+    #[serde(default)]
+    pub direct_chat: bool,
+    chat_session_id: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -55,7 +70,11 @@ pub struct CodexResult {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CodexProgress { pub invocation_id: String, pub phase: String, pub elapsed_ms: u64, pub output_chars: usize }
+pub struct CodexProgress {
+    pub invocation_id: String, pub phase: String, pub elapsed_ms: u64, pub output_chars: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delta: Option<String>,
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,6 +82,8 @@ pub struct RuntimeStatus {
     provider_id: &'static str, registered: bool, enabled: bool, configured: bool,
     compatible: bool, available: bool, version: Option<String>, execution_fingerprint: Option<String>,
     active_runs: usize, capabilities: Value, models: Value,
+    auth_mode: AuthMode, api_key_configured: bool, chatgpt_connected: bool,
+    account_label: Option<String>, revocation_unconfirmed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     error_code: Option<String>,
 }
@@ -79,11 +100,39 @@ pub struct Collection {
     error_code: Option<String>,
 }
 
-struct RunRecord { cancellation: Arc<AtomicBool>, turn_submitted: Arc<AtomicBool>, collection: Collection, created: Instant }
+struct RunRecord {
+    direct: bool, cancellation: Arc<AtomicBool>, turn_submitted: Arc<AtomicBool>,
+    collection: Collection, created: Instant,
+}
 #[derive(Default)]
-struct RuntimeData { generation: u64, runs: HashMap<String, RunRecord> }
+struct RuntimeData {
+    generation: u64, runs: HashMap<String, RunRecord>,
+    retired: std::collections::HashSet<[u8;32]>,
+}
+
+impl RuntimeData {
+    fn seen(&self,id:&str) -> bool {
+        let digest:[u8;32]=Sha256::digest(id).into();
+        self.runs.contains_key(id) || self.retired.contains(&digest)
+    }
+
+    fn reserve_receipt(&mut self) -> Result<(),String> {
+        if self.runs.len()<MAX_RUNS {return Ok(());}
+        // A long chat should not exhaust the team receipt budget. Discard only
+        // expired direct-chat receipts, preserving replay protection until exit.
+        if self.retired.len()>=8192 {return Err("CODEX_SESSION_LIMIT".into());}
+        let id=self.runs.iter().filter(|(_,r)|r.direct && r.collection.status!="running"
+            && r.created.elapsed()>Duration::from_secs(600))
+            .min_by_key(|(_,r)|r.created).map(|(id,_)|id.clone()).ok_or("CODEX_SESSION_LIMIT")?;
+        self.retired.insert(Sha256::digest(&id).into());
+        self.runs.remove(&id);
+        Ok(())
+    }
+}
 #[derive(Default)]
-pub struct CodexRuntimeState { data: Mutex<RuntimeData>, registration: Mutex<()> }
+pub struct CodexRuntimeState {
+    data: Mutex<RuntimeData>, registration: Mutex<()>, login: Mutex<Option<Arc<AtomicBool>>>,
+}
 
 fn caller(webview: &Webview) -> Result<(), String> {
     crate::path_policy::ensure_trusted_caller(webview).map_err(|_| "CODEX_CALLER_REJECTED")?;
@@ -91,16 +140,24 @@ fn caller(webview: &Webview) -> Result<(), String> {
     Ok(())
 }
 
-fn link(metadata: &fs::Metadata) -> bool {
+pub(crate) fn link(metadata: &fs::Metadata) -> bool {
     if metadata.file_type().is_symlink() { return true; }
     #[cfg(windows)] { use std::os::windows::fs::MetadataExt; metadata.file_attributes() & 0x400 != 0 }
     #[cfg(not(windows))] { false }
 }
 
-fn plain_directory(path: &Path) -> Result<(), String> {
+pub(crate) fn plain_directory(path: &Path) -> Result<(), String> {
     if let Ok(metadata) = fs::symlink_metadata(path) {
         if !metadata.is_dir() || link(&metadata) { return Err("CODEX_PRIVATE_PATH_INVALID".into()); }
     } else { fs::create_dir(path).map_err(|_| "CODEX_PRIVATE_PATH_INVALID")?; }
+    Ok(())
+}
+
+pub fn protect_private_dir<R: tauri::Runtime>(app:&AppHandle<R>) -> Result<(),String> {
+    use tauri_plugin_fs::FsExt;
+    let root=crate::agent_package::agent_private_dir(app)?.join("external-codex");
+    app.fs_scope().forbid_directory(&root,true).map_err(|_|"CODEX_PRIVATE_PATH_INVALID")?;
+    app.asset_protocol_scope().forbid_directory(&root,true).map_err(|_|"CODEX_PRIVATE_PATH_INVALID")?;
     Ok(())
 }
 
@@ -128,7 +185,7 @@ fn registration(app: &AppHandle) -> Result<Option<Registration>, String> {
     let source = if path.exists() { path } else if backup.exists() { backup } else { return Ok(None); };
     let mut text = String::new(); checked_file(&source, 32 * 1024)?.read_to_string(&mut text).map_err(|_| "CODEX_REGISTRATION_CORRUPT")?;
     let mut value: Registration = serde_json::from_str(&text).map_err(|_| "CODEX_REGISTRATION_CORRUPT")?;
-    if value.version != contract::VERSION || value.digest.len() != 64 || !value.digest.bytes().all(|c| c.is_ascii_hexdigit()) || !value.executable.is_absolute() {
+    if !contract::BUILDS.contains(&value.version.as_str()) || value.digest.len() != 64 || !value.digest.bytes().all(|c| c.is_ascii_hexdigit()) || !value.executable.is_absolute() {
         return Err("CODEX_REGISTRATION_CORRUPT".into());
     }
     if recovering { value.enabled=false; }
@@ -211,7 +268,9 @@ fn binary_digest(path: &Path) -> Result<String, String> {
 
 fn fingerprint(registration: &Registration, key: &str) -> String {
     let mut digest = Sha256::new();
-    digest.update(contract::VERSION); digest.update([0]); digest.update(&registration.digest); digest.update([0]); digest.update(key);
+    digest.update(&registration.version); digest.update([0]); digest.update(&registration.digest); digest.update([0]);
+    if registration.auth_mode == AuthMode::Chatgpt { digest.update(b"chatgpt\0"); }
+    digest.update(key);
     format!("{:x}", digest.finalize())
 }
 
@@ -219,26 +278,52 @@ fn secret(app: &AppHandle) -> Result<Option<String>, String> {
     crate::secret_store::read_internal_secret_sync(app, contract::SECRET_KEY).map_err(|_| "CODEX_SECRET_UNAVAILABLE".into())
 }
 
+fn credential_identity(app: &AppHandle, mode: AuthMode) -> Result<String, String> {
+    match mode {
+        AuthMode::ApiKey => secret(app)?.filter(|v|!v.trim().is_empty()).ok_or_else(||"CODEX_KEY_NOT_CONFIGURED".into()),
+        AuthMode::Chatgpt => codex_oauth::profile(app)?.filter(|p|p.connected).map(|p|p.identity)
+            .ok_or_else(||"CODEX_ACCOUNT_REQUIRED".into()),
+    }
+}
+
 fn status(app: &AppHandle) -> RuntimeStatus {
     let mut result = RuntimeStatus { provider_id: contract::PROVIDER_ID, registered:false, enabled:false, configured:false,
         compatible:false, available:false, version:None, execution_fingerprint:None, active_runs:0,
+        auth_mode:AuthMode::ApiKey, api_key_configured:false, chatgpt_connected:false, account_label:None, revocation_unconfirmed:false,
         capabilities:contract::capabilities(), models:contract::model_list(), error_code:None };
     if let Ok(data) = app.state::<CodexRuntimeState>().data.lock() {
         result.active_runs = data.runs.values().filter(|run| run.collection.status == "running").count();
     }
     let key = match secret(app) { Ok(value) => value.filter(|v| !v.trim().is_empty()), Err(error) => { result.error_code=Some(error); None } };
-    result.configured = key.is_some();
+    result.api_key_configured = key.is_some();
+    let account = codex_oauth::profile(app);
+    if let Ok(Some(profile)) = &account {
+        result.chatgpt_connected = profile.connected;
+        result.account_label = Some(profile.label.clone());
+    }
+    result.configured = result.api_key_configured;
     match registration(app) {
         Ok(Some(value)) => {
             result.registered=true; result.enabled=value.enabled; result.version=Some(value.version.clone());
             result.compatible = binary_digest(&value.executable).is_ok_and(|digest| digest == value.digest);
             if !result.compatible { result.error_code=Some("CODEX_IDENTITY_CHANGED".into()); }
-            if let Some(key) = key { result.execution_fingerprint=Some(fingerprint(&value, &key)); }
+            result.auth_mode = value.auth_mode;
+            let identity = match value.auth_mode {
+                AuthMode::ApiKey => key,
+                AuthMode::Chatgpt => match account {
+                    Ok(profile) => profile.filter(|p|p.connected).map(|p|p.identity),
+                    Err(e) => { result.error_code=Some(e); None },
+                }
+            };
+            result.configured=identity.is_some();
+            if let Some(identity)=identity { result.execution_fingerprint=Some(fingerprint(&value, &identity)); }
         }
         Ok(None) => { result.error_code.get_or_insert("CODEX_NOT_REGISTERED".into()); },
         Err(error) => { result.error_code=Some(error); },
     }
-    if result.error_code.is_none() && !result.configured { result.error_code=Some("CODEX_KEY_NOT_CONFIGURED".into()); }
+    if result.error_code.is_none() && !result.configured {
+        result.error_code=Some(if result.auth_mode==AuthMode::Chatgpt {"CODEX_ACCOUNT_REQUIRED"} else {"CODEX_KEY_NOT_CONFIGURED"}.into());
+    }
     if result.error_code.is_none() && !result.enabled { result.error_code=Some("CODEX_DISABLED".into()); }
     result.available=result.registered && result.enabled && result.configured && result.compatible && result.error_code.is_none();
     result
@@ -247,11 +332,18 @@ fn status(app: &AppHandle) -> RuntimeStatus {
 fn cancel_all(app: &AppHandle) {
     if let Ok(mut data) = app.state::<CodexRuntimeState>().data.lock() {
         data.generation=data.generation.wrapping_add(1);
-        for run in data.runs.values() { run.cancellation.store(true, Ordering::Release); }
+        for run in data.runs.values_mut() {
+            run.cancellation.store(true, Ordering::Release);
+            if run.collection.result.take().is_some() {
+                run.collection.status="unknown".into();
+                run.collection.error_code=Some("CODEX_IDENTITY_CHANGED".into());
+            }
+        }
     }
 }
 
 pub fn shutdown(app: &AppHandle) {
+    cancel_login(&app.state::<CodexRuntimeState>());
     cancel_all(app);
     let deadline=Instant::now()+Duration::from_secs(2);
     while Instant::now()<deadline {
@@ -266,6 +358,20 @@ struct ExecutableSnapshot { executable: PathBuf, _identity: File }
 
 struct Workspace { root: PathBuf, parent: PathBuf, home: PathBuf, cwd: PathBuf }
 impl Workspace {
+    fn reopen(chat: &ChatSession) -> Result<Self, String> {
+        let root=chat.root.clone();
+        let parent=root.parent().ok_or("CODEX_PRIVATE_PATH_INVALID")?.to_path_buf();
+        let home=root.join("home");
+        let cwd=root.join("work");
+        plain_directory(&home)?;
+        plain_directory(&cwd)?;
+        // The session lock is held. Never reuse a binary or provider configuration
+        // left by an interrupted run, or copy them from the desktop installation.
+        for path in [root.join(SNAPSHOT_EXECUTABLE),home.join("config.toml"),home.join("models.json")] {
+            crate::codex_chat::remove_generated(&path)?;
+        }
+        Ok(Self { root, parent, home, cwd })
+    }
     fn create(app: &AppHandle) -> Result<Self,String> {
         let parent=private_root(app)?.join("runs"); plain_directory(&parent)?;
         let nonce=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| "CODEX_PRIVATE_PATH_INVALID")?.as_nanos();
@@ -316,10 +422,10 @@ impl Workspace {
         }
         Ok(ExecutableSnapshot { executable, _identity: identity })
     }
-    fn prepare(&self, model: &str) -> Result<(),String> {
+    fn prepare(&self, model: &str, version: &str) -> Result<(),String> {
         let catalog=self.home.join("models.json");
         let bytes=serde_json::to_vec(&contract::model_catalog(model)?).map_err(|_| "CODEX_CONFIGURATION_REJECTED")?;
-        for (path,bytes) in [(catalog.clone(),bytes),(self.home.join("config.toml"),contract::configuration(&catalog)?.into_bytes())] {
+        for (path,bytes) in [(catalog.clone(),bytes),(self.home.join("config.toml"),contract::configuration_for(&catalog,version)?.into_bytes())] {
             let mut file=OpenOptions::new().write(true).create_new(true).open(path).map_err(|_| "CODEX_PRIVATE_PATH_INVALID")?;
             file.write_all(&bytes).map_err(|_| "CODEX_PRIVATE_PATH_INVALID")?;
         }
@@ -334,7 +440,11 @@ impl Drop for Workspace {
             && self.parent.canonicalize().is_ok_and(|path|path==self.parent)
             && self.root.canonicalize().is_ok_and(|path|path.parent()==Some(self.parent.as_path())&&path==self.root)
             && fs::symlink_metadata(&self.root).is_ok_and(|m|m.is_dir()&&!link(&m)) {
-            let _=fs::remove_dir_all(&self.root);
+            if self.root.file_name().and_then(|s|s.to_str()).is_some_and(|n|n.starts_with("chat-")) {
+                let _=crate::codex_chat::remove_generated(&self.root.join(SNAPSHOT_EXECUTABLE));
+            } else {
+                let _=fs::remove_dir_all(&self.root);
+            }
         }
     }
 }
@@ -346,6 +456,11 @@ fn validate_request(request:&CodexRequest)->Result<(),String> {
         || !(2000..=64000).contains(&request.max_output_chars) || request.expected_fingerprint.len()!=64
         || request.system_prompt.len()+request.user_prompt.len()>contract::MAX_PROMPT_BYTES || request.user_prompt.trim().is_empty()
     {return Err("CODEX_INPUT_REJECTED".into());}
+    if request.direct_chat != request.chat_session_id.is_some()
+        || request.chat_session_id.as_deref().is_some_and(|id|!valid_id(id))
+        || (request.direct_chat && (request.stage_id!="chat" || request.output_schema.is_some() || !request.system_prompt.is_empty())) {
+        return Err("CODEX_INPUT_REJECTED".into());
+    }
     if let Some(schema)=&request.output_schema {
         if !schema.is_object()||serde_json::to_vec(schema).map_err(|_|"CODEX_SCHEMA_REJECTED")?.len()>contract::MAX_SCHEMA_BYTES||!safe_schema(schema,0) {return Err("CODEX_SCHEMA_REJECTED".into());}
     }
@@ -368,16 +483,60 @@ pub async fn codex_runtime_status(app:AppHandle,webview:Webview)->Result<Runtime
     tauri::async_runtime::spawn_blocking(move||status(&app)).await.map_err(|_|"CODEX_STATE_UNAVAILABLE".into())
 }
 
+// The desktop app adds its resource directory only to its own children's PATH.
+// Query the installed package by its publisher-bound family for applications
+// launched independently from the Start menu. No shell, launch or PATH mutation.
+#[cfg(windows)]
+fn desktop_binary() -> Option<PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, ptr};
+    #[link(name="kernel32")]
+    unsafe extern "system" {
+        fn GetPackagesByPackageFamily(family:*const u16,count:*mut u32,names:*mut *mut u16,length:*mut u32,buffer:*mut u16) -> i32;
+        fn GetPackagePathByFullName(name:*const u16,length:*mut u32,buffer:*mut u16) -> i32;
+    }
+    let family:Vec<_>="OpenAI.Codex_2p2nqsd0c76g0\0".encode_utf16().collect();
+    let mut names=[ptr::null_mut();16];
+    let mut storage=vec![0u16;8192];
+    let mut count=names.len() as u32;
+    let mut length=storage.len() as u32;
+    // SAFETY: both buffer sizes are in UTF-16 units, the names point inside
+    // storage on success, and the buffers outlive the path lookup.
+    if unsafe {GetPackagesByPackageFamily(family.as_ptr(),&mut count,names.as_mut_ptr(),&mut length,storage.as_mut_ptr())}!=0 {return None;}
+    for &name in names.get(..count as usize)? {
+        if name.is_null() {continue;}
+        let mut path=vec![0u16;32768];
+        let mut size=path.len() as u32;
+        if unsafe {GetPackagePathByFullName(name,&mut size,path.as_mut_ptr())}!=0 {continue;}
+        let end=path.iter().position(|c|*c==0)?;
+        let binary=PathBuf::from(OsString::from_wide(&path[..end])).join("app/resources/codex.exe");
+        if binary.is_absolute() && checked_binary_file(&binary).is_ok() {return Some(binary);}
+    }
+    None
+}
+
+fn installed_binary() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    if let Some(binary)=desktop_binary() {return Ok(binary);}
+    let paths=std::env::var_os("PATH").ok_or("CODEX_NOT_DETECTED")?;
+    std::env::split_paths(&paths)
+        .filter(|p|p.is_absolute())
+        .map(|p|p.join(SNAPSHOT_EXECUTABLE))
+        .find(|p|checked_binary_file(p).is_ok())
+        .ok_or_else(||"CODEX_NOT_DETECTED".into())
+}
+
 #[tauri::command]
-pub async fn codex_runtime_register(app:AppHandle,webview:Webview)->Result<RuntimeStatus,String> {
+pub async fn codex_runtime_register(app:AppHandle,webview:Webview, auto_detect:Option<bool>)->Result<RuntimeStatus,String> {
     caller(&webview)?;
     tauri::async_runtime::spawn_blocking(move||{
         let state=app.state::<CodexRuntimeState>();let _lock=state.registration.lock().map_err(|_|"CODEX_STATE_UNAVAILABLE")?;
-        let selected=app.dialog().file().set_title("登记本机 Codex 0.167.0").blocking_pick_file().ok_or("CODEX_REGISTRATION_CANCELLED")?;
-        let selected=selected.into_path().map_err(|_|"CODEX_EXECUTABLE_REJECTED")?;
+        let selected=if auto_detect==Some(true) { installed_binary()? } else {
+            app.dialog().file().set_title("登记本机 Codex").blocking_pick_file().ok_or("CODEX_REGISTRATION_CANCELLED")?
+                .into_path().map_err(|_|"CODEX_EXECUTABLE_REJECTED")?
+        };
         let digest=binary_digest(&selected)?;
         let executable=selected.canonicalize().map_err(|_|"CODEX_EXECUTABLE_UNAVAILABLE")?;
-        let prompt=format!("程序：{}\nSHA-256：{}\n\n仅登记你信任的 Codex 原生程序。它拥有当前用户的进程权限；摘要登记不构成系统沙箱。\n\n登记后将执行固定版本查询。启用后，所选任务材料会发往 OpenAI API 并可能计费；不复用现有 Codex 登录或 ChatGPT 订阅额度。",executable.display(),digest);
+        let prompt=format!("程序：{}\nSHA-256：{}\n\n仅登记你信任的 Codex 原生程序。它拥有当前用户的进程权限，摘要登记不构成系统沙箱。\n\n确认后将查询版本。启用后程序会接收所选凭据并将任务材料发送至 OpenAI，按你选择的 ChatGPT 套餐或 API Key 计量。不会读取桌面端的登录信息。",executable.display(),digest);
         let approved=app.dialog().message(prompt)
             .title("信任并登记此本机程序？").kind(MessageDialogKind::Warning)
             .buttons(MessageDialogButtons::OkCancelCustom("信任并查询版本".into(),"取消".into())).blocking_show();
@@ -386,10 +545,11 @@ pub async fn codex_runtime_register(app:AppHandle,webview:Webview)->Result<Runti
         let mut source=checked_binary_file(&executable)?;
         let snapshot=workspace.snapshot_executable(&mut source,&digest,&AtomicBool::new(false))?;
         drop(source);
-        codex_process::probe_version(&snapshot.executable,&workspace.home,&workspace.cwd)?;
+        let version=codex_process::probe_version(&snapshot.executable,&workspace.home,&workspace.cwd)?;
         if binary_digest(&executable)?!=digest{return Err("CODEX_IDENTITY_CHANGED".into());}
         cancel_all(&app);
-        persist_registration(&app,&Registration {version:contract::VERSION.into(),executable,digest,enabled:false})?;
+        let auth_mode=registration(&app)?.map(|r|r.auth_mode).unwrap_or_default();
+        persist_registration(&app,&Registration {version:version.into(),executable,digest,enabled:false,auth_mode})?;
         Ok(status(&app))
     }).await.map_err(|_|"CODEX_STATE_UNAVAILABLE".to_string())?
 }
@@ -400,9 +560,68 @@ pub async fn codex_runtime_configure(app:AppHandle,webview:Webview,enabled:bool)
     tauri::async_runtime::spawn_blocking(move||{
         let state=app.state::<CodexRuntimeState>();let _lock=state.registration.lock().map_err(|_|"CODEX_STATE_UNAVAILABLE")?;
         let mut value=registration(&app)?.ok_or("CODEX_NOT_REGISTERED")?;
-        if enabled && (binary_digest(&value.executable)?!=value.digest || secret(&app)?.is_none_or(|v|v.trim().is_empty())) {return Err("CODEX_NOT_AVAILABLE".into());}
+        if enabled {
+            if binary_digest(&value.executable)?!=value.digest {return Err("CODEX_IDENTITY_CHANGED".into());}
+            credential_identity(&app,value.auth_mode)?;
+        }
         cancel_all(&app);value.enabled=enabled;persist_registration(&app,&value)?;Ok(status(&app))
     }).await.map_err(|_|"CODEX_STATE_UNAVAILABLE".to_string())?
+}
+
+fn cancel_login(state:&CodexRuntimeState) {
+    if let Ok(slot)=state.login.lock() {
+        if let Some(active)=slot.as_ref() { active.store(true,Ordering::Release); }
+    }
+}
+
+#[tauri::command]
+pub async fn codex_runtime_account(app:AppHandle,webview:Webview,action:AccountAction)->Result<RuntimeStatus,String> {
+    caller(&webview)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state=app.state::<CodexRuntimeState>();
+        // Cancellation must be available while the browser is awaiting consent.
+        if matches!(action,AccountAction::Cancel) {
+            cancel_login(&state);
+            return Ok(status(&app));
+        }
+        let _lock=state.registration.try_lock().map_err(|_|"CODEX_OAUTH_BUSY")?;
+        let current=registration(&app)?;
+        if matches!(action,AccountAction::Disconnect) {
+            if let Some(mut value)=current.filter(|v|v.auth_mode==AuthMode::Chatgpt) {
+                cancel_all(&app);
+                value.enabled=false;
+                persist_registration(&app,&value)?;
+            }
+            let revoked=codex_oauth::disconnect(&app)?;
+            let mut updated=status(&app);
+            updated.revocation_unconfirmed=!revoked;
+            return Ok(updated);
+        }
+        let mut value=current.ok_or("CODEX_NOT_REGISTERED")?;
+        match action {
+            AccountAction::Login => {
+                let cancel=Arc::new(AtomicBool::new(false));
+                *state.login.lock().map_err(|_|"CODEX_STATE_UNAVAILABLE")?=Some(cancel.clone());
+                let result=binary_digest(&value.executable).and_then(|digest| {
+                    if digest!=value.digest {return Err("CODEX_IDENTITY_CHANGED".into());}
+                    codex_oauth::login(&app,&cancel)
+                });
+                *state.login.lock().map_err(|_|"CODEX_STATE_UNAVAILABLE")?=None;
+                result?;
+                if cancel.load(Ordering::Acquire) { return Err("CODEX_CANCELLED".into()); }
+                value.auth_mode=AuthMode::Chatgpt;
+                value.enabled=true;
+            }
+            AccountAction::UseApiKey => { value.auth_mode=AuthMode::ApiKey; value.enabled=false; }
+            AccountAction::UseChatgpt => { value.auth_mode=AuthMode::Chatgpt; value.enabled=false; }
+            _ => return Err("CODEX_INPUT_REJECTED".into()),
+        }
+        if binary_digest(&value.executable)?!=value.digest { return Err("CODEX_IDENTITY_CHANGED".into()); }
+        credential_identity(&app,value.auth_mode)?;
+        cancel_all(&app);
+        persist_registration(&app,&value)?;
+        Ok(status(&app))
+    }).await.map_err(|_|"CODEX_STATE_UNAVAILABLE".to_owned())?
 }
 
 #[tauri::command]
@@ -426,24 +645,39 @@ pub async fn codex_runtime_start(app:AppHandle,webview:Webview,request:CodexRequ
         let (registration,mut source,key,cancellation,turn_submitted,generation)={
             let _lock=state.registration.lock().map_err(|_|"CODEX_STATE_UNAVAILABLE")?;
             let registration=registration(&app)?.filter(|v|v.enabled).ok_or("CODEX_NOT_AVAILABLE")?;
-            let key=secret(&app)?.filter(|v|!v.trim().is_empty()).ok_or("CODEX_KEY_NOT_CONFIGURED")?;
-            if fingerprint(&registration,&key)!=request.expected_fingerprint {return Err("CODEX_IDENTITY_CHANGED".into());}
+            let identity=credential_identity(&app,registration.auth_mode)?;
+            if fingerprint(&registration,&identity)!=request.expected_fingerprint {return Err("CODEX_IDENTITY_CHANGED".into());}
+            let key=match registration.auth_mode {
+                AuthMode::ApiKey => identity,
+                AuthMode::Chatgpt => {
+                    let token=codex_oauth::access(&app)?;
+                    if credential_identity(&app,registration.auth_mode)?!=identity {return Err("CODEX_IDENTITY_CHANGED".into());}
+                    token
+                }
+            };
             let source=checked_binary_file(&registration.executable)?;
             let mut data=state.data.lock().map_err(|_|"CODEX_STATE_UNAVAILABLE")?;
-            if data.runs.contains_key(&request.invocation_id){return Err("CODEX_INVOCATION_ALREADY_STARTED".into());}
-            if data.runs.len()>=MAX_RUNS{return Err("CODEX_SESSION_LIMIT".into());}
+            if data.seen(&request.invocation_id){return Err("CODEX_INVOCATION_ALREADY_STARTED".into());}
+            data.reserve_receipt()?;
             if data.runs.values().filter(|v|v.collection.status=="running").count()>=MAX_CONCURRENT_RUNS {return Err("CODEX_CONCURRENCY_LIMIT".into());}
             let cancellation=Arc::new(AtomicBool::new(false));let turn_submitted=Arc::new(AtomicBool::new(false));let generation=data.generation;
-            data.runs.insert(request.invocation_id.clone(),RunRecord {cancellation:Arc::clone(&cancellation),turn_submitted:Arc::clone(&turn_submitted),created:Instant::now(),collection:Collection {
+            data.runs.insert(request.invocation_id.clone(),RunRecord {direct:request.direct_chat,cancellation:Arc::clone(&cancellation),turn_submitted:Arc::clone(&turn_submitted),created:Instant::now(),collection:Collection {
                 invocation_id:request.invocation_id.clone(),status:"running".into(),turn_submitted:Some(false),result:None,error_code:None}});
             (registration,source,key,cancellation,turn_submitted,generation)
         };
         let mut outcome:Result<CodexResult,String>=(||{
-            let workspace=Workspace::create(&app)?;
+            let session = request.chat_session_id.as_deref().map(|session_id| {
+                let root=private_root(&app)?;
+                ChatSession::open(&root, &request.expected_fingerprint, &request.project_id, &request.conversation_id, session_id)
+            }).transpose()?;
+            let workspace=match &session {
+                Some(chat)=>Workspace::reopen(chat)?,
+                None=>Workspace::create(&app)?,
+            };
             let snapshot=workspace.snapshot_executable(&mut source,&registration.digest,&cancellation)?;
             drop(source);
-            workspace.prepare(&request.model_id)?;
-            let outcome=codex_protocol::execute(&snapshot.executable,&workspace.home,&workspace.cwd,&request,&key,Arc::clone(&cancellation),Arc::clone(&turn_submitted),&on_progress);
+            workspace.prepare(&request.model_id,&registration.version)?;
+            let outcome=codex_protocol::execute(&snapshot.executable,&workspace.home,&workspace.cwd,&request,&key,Arc::clone(&cancellation),Arc::clone(&turn_submitted),&on_progress,session.as_ref(),&registration.version);
             // Keep the checked snapshot handle through execution. CodexProcess
             // keeps its own lease if child reaping has to finish asynchronously.
             // Workspace owns cleanup of the per-invocation snapshot.
@@ -464,7 +698,7 @@ pub async fn codex_runtime_start(app:AppHandle,webview:Webview,request:CodexRequ
             }
             let _=on_progress.send(CodexProgress {invocation_id:request.invocation_id.clone(),phase:run.collection.status.clone(),
                 elapsed_ms:run.created.elapsed().as_millis().min(u64::MAX as u128)as u64,
-                output_chars:run.collection.result.as_ref().map_or(0,|v|v.text.encode_utf16().count())});
+                output_chars:run.collection.result.as_ref().map_or(0,|v|v.text.encode_utf16().count()),delta:None});
         }
         outcome
     }).await.map_err(|_|"CODEX_RESULT_UNKNOWN".to_string())?
@@ -474,7 +708,7 @@ fn registration_from_lease(app:&AppHandle,expected:&str,generation:u64)->Result<
     // Caller holds the registration lock until the final receipt has been committed.
     let state=app.state::<CodexRuntimeState>();
     let value=registration(app)?.filter(|v|v.enabled).ok_or("CODEX_IDENTITY_CHANGED")?;
-    let key=secret(app)?.ok_or("CODEX_IDENTITY_CHANGED")?;
+    let key=credential_identity(app,value.auth_mode)?;
     if fingerprint(&value,&key)!=expected||binary_digest(&value.executable)?!=value.digest
         ||state.data.lock().map_err(|_|"CODEX_STATE_UNAVAILABLE")?.generation!=generation{return Err("CODEX_IDENTITY_CHANGED".into());}
     Ok(value.digest)
@@ -486,8 +720,9 @@ pub fn codex_runtime_cancel(app:AppHandle,webview:Webview,invocation_id:String)-
     let state=app.state::<CodexRuntimeState>();let mut data=state.data.lock().map_err(|_|"CODEX_STATE_UNAVAILABLE")?;
     if let Some(run)=data.runs.get(&invocation_id){run.cancellation.store(true,Ordering::Release);return Ok(true);}
     // Cancellation may reach native before the async start command is scheduled.
-    if data.runs.len()>=MAX_RUNS{return Err("CODEX_SESSION_LIMIT".into());}
-    data.runs.insert(invocation_id.clone(),RunRecord {cancellation:Arc::new(AtomicBool::new(true)),turn_submitted:Arc::new(AtomicBool::new(false)),created:Instant::now(),collection:Collection {
+    if data.seen(&invocation_id) {return Ok(false);}
+    data.reserve_receipt()?;
+    data.runs.insert(invocation_id.clone(),RunRecord {direct:false,cancellation:Arc::new(AtomicBool::new(true)),turn_submitted:Arc::new(AtomicBool::new(false)),created:Instant::now(),collection:Collection {
         invocation_id,status:"cancelled".into(),turn_submitted:Some(false),result:None,error_code:Some("CODEX_CANCELLED".into())}});
     Ok(true)
 }
@@ -509,6 +744,88 @@ pub fn codex_runtime_collect(app:AppHandle,webview:Webview,invocation_id:String)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn expired_chat_does_not_block_new_turns_or_enable_replay() {
+        let mut data=RuntimeData::default();
+        for index in 0..MAX_RUNS {
+            data.runs.insert(index.to_string(),RunRecord {
+                direct:index>0,created:Instant::now(),cancellation:Arc::new(AtomicBool::new(false)),
+                turn_submitted:Arc::new(AtomicBool::new(true)),collection:Collection {
+                    invocation_id:index.to_string(),status:"completed".into(),turn_submitted:Some(true),
+                    result:None,error_code:None,
+                }
+            });
+        }
+        assert!(data.reserve_receipt().is_err());
+        for id in ["0","1"] { data.runs.get_mut(id).unwrap().created-=Duration::from_secs(610); }
+        data.reserve_receipt().unwrap();
+        assert!(data.runs.contains_key("0"));
+        assert!(!data.runs.contains_key("1"));
+        assert!(data.seen("1"));
+        assert!(!data.seen("new"));
+    }
+    #[test]
+    fn legacy_registration_and_account_identities_are_distinct() {
+        let mut registration: Registration=serde_json::from_value(serde_json::json!({
+            "version":"0.167.0","executable":"codex.exe","digest":"a".repeat(64),"enabled":true
+        })).unwrap();
+        assert!(registration.auth_mode==AuthMode::ApiKey);
+        let key=fingerprint(&registration,"identity");
+        let old=format!("{}\0{}\0identity",contract::VERSION,registration.digest);
+        assert_eq!(key,format!("{:x}",Sha256::digest(old.as_bytes())));
+        registration.auth_mode=AuthMode::Chatgpt;
+        assert_ne!(key,fingerprint(&registration,"identity"));
+        assert_ne!(fingerprint(&registration,"identity"),fingerprint(&registration,"different"));
+        assert_eq!(serde_json::to_value(&registration).unwrap()["authMode"],"chatgpt");
+    }
+
+    #[test]
+    fn direct_requests_need_a_generation_and_cannot_set_an_account_or_thread() {
+        let mut value=serde_json::json!({"providerId":"codex-app-server","invocationId":"run1","projectId":"p","conversationId":"c","taskId":"t","stageId":"chat",
+            "runRevision":1,"modelId":contract::MODELS[0],"expectedFingerprint":"a".repeat(64),"systemPrompt":"","userPrompt":"hello",
+            "maxOutputChars":64000,"directChat":true,"chatSessionId":"first-message"});
+        let accepts=|v:Value| serde_json::from_value::<CodexRequest>(v).is_ok_and(|r|validate_request(&r).is_ok());
+        assert!(accepts(value.clone()));
+        for (key,bad) in [("chatSessionId","../other"),("stageId","review"),("systemPrompt","override"),
+            ("threadId","external"),("authMode","apiKey"),("cwd","other")] {
+            let mut changed=value.clone();
+            changed[key]=Value::String(bad.into());
+            assert!(!accepts(changed),"{key}");
+        }
+        value["chatSessionId"]=Value::Null;
+        assert!(!accepts(value));
+    }
+
+    #[test]
+    fn private_workspace_reopens_only_chat_history() {
+        let root=std::env::temp_dir().join(format!("canvas-workspace-{:x}",u128::from_le_bytes(crate::secure_random::random_bytes().unwrap())));
+        fs::create_dir(&root).unwrap();
+        let session=ChatSession::open(&root,"id","project","conv","first").unwrap();
+        let ws=Workspace::reopen(&session).unwrap();
+        ws.prepare(contract::MODELS[0],contract::DESKTOP_VERSION).unwrap();
+        fs::write(ws.home.join("config.toml"),"untrusted").unwrap();
+        session.bind("test-id").unwrap();
+        drop(ws);
+        drop(session);
+        let session=ChatSession::open(&root,"id","project","conv","first").unwrap();
+        assert_eq!(session.thread.as_deref(),Some("test-id"));
+        let ws=Workspace::reopen(&session).unwrap();
+        ws.prepare(contract::MODELS[0],contract::DESKTOP_VERSION).unwrap();
+        assert!(!fs::read_to_string(ws.home.join("config.toml")).unwrap().contains("untrusted"));
+        // Explicit offline validation only. A normal test run never executes an installed program.
+        if let Some(expected)=std::env::var_os("AI_CANVAS_TEST_CODEX_EXE") {
+            let path=installed_binary().unwrap().canonicalize().unwrap();
+            assert_eq!(path,PathBuf::from(expected).canonicalize().unwrap());
+            let digest=binary_digest(&path).unwrap();
+            let mut source=checked_binary_file(&path).unwrap();
+            let snapshot=ws.snapshot_executable(&mut source,&digest,&AtomicBool::new(false)).unwrap();
+            let version=codex_process::probe_version(&snapshot.executable,&ws.home,&ws.cwd).unwrap();
+            println!("detected and verified isolated snapshot {version} {:?}",std::env::var("AI_CANVAS_VERIFY_NONCE"));
+        }
+        drop(ws);
+        drop(session);
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn executable_copy_hashes_the_written_bytes_and_obeys_cancel_and_limit() {
         let bytes = b"native executable snapshot";

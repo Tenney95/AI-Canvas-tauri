@@ -51,7 +51,14 @@ export async function executeCodexAppServer(input: ExternalAgentExecutionInput):
     if (error instanceof ExternalAgentExecutionError) throw error;
     // 仅回查同 invocation 的最终回执，绝不重投可能已经计费的 turn。
     const receipt = await invoke<ExternalAgentCollection>('codex_runtime_collect', { invocationId: request.invocationId }).catch(() => null);
-    if (receipt?.status === 'completed' && receipt.result && validResult(receipt.result, input.maxOutputChars)) return receipt.result;
+    if (receipt?.invocationId === request.invocationId && receipt.status === 'completed'
+      && receipt.result && validResult(receipt.result, input.maxOutputChars)) return receipt.result;
+    // Only the native credential preflight can produce these before a turn is registered.
+    if ((!receipt || (receipt.invocationId === request.invocationId && receipt.status === 'unknown'
+      && receipt.turnSubmitted === undefined)) && typeof error === 'string'
+      && /^CODEX_(?:ACCOUNT_REQUIRED|OAUTH_(?:EXPIRED|SCOPE|NETWORK|CLIENT|INVALID))$/.test(error)) {
+      throw new ExternalAgentExecutionError(error, true);
+    }
     const code = receipt?.errorCode ?? (typeof error === 'string' && SAFE_CODE.test(error) ? error : 'CODEX_RESULT_UNKNOWN');
     const knownNotStarted = receipt?.invocationId === request.invocationId
       && (receipt.status === 'failed' || receipt.status === 'cancelled') && receipt.turnSubmitted === false;

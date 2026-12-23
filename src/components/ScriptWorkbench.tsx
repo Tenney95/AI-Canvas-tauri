@@ -296,9 +296,12 @@ export default function ScriptWorkbench({
   const startingTeamRef = useRef(false);
   const assistantConversation = conversations.find((conversation) => conversation.id === activeConversationId
     && conversation.projectId === seriesId && !conversation.deletedAt);
-  const executionSelection = normalizeExecutionSelection(assistantConversation?.executionSelection);
+  // Codex 仅处理助手文字，工作台继续使用原来的智能调度或团队。
+  const selection = normalizeExecutionSelection(assistantConversation?.executionSelection);
+  const executionSelection = selection.kind === 'codex' ? { kind: 'single' as const } : selection;
   const setExecutionSelection = (value: AssistantExecutionSelection) => {
     const state = useAppStore.getState();
+    if (value.kind === 'codex') return;
     if (!state.currentProjectId || !seriesId || state.projectLoadStatus !== 'ready'
       || seriesOwnerId(state.projects, state.currentProjectId) !== seriesId) throw new Error(t('画布已离开本剧集，请先回到原剧集处理工作台修改'));
     const conversation = state.conversations.find((entry) => entry.id === state.activeConversationId

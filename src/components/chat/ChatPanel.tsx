@@ -327,6 +327,22 @@ export default function ChatPanel({
   const effectiveAgentMode = effectiveActiveConversation?.agentMode ?? 'collaborative';
   const effectiveExecutionSelection = useMemo(() => normalizeExecutionSelection(effectiveActiveConversation?.executionSelection),
     [effectiveActiveConversation?.executionSelection]);
+  const codexMode = effectiveExecutionSelection.kind === 'codex';
+  const refreshCodex = useCallback(() => {
+    void refreshExternalAgents().catch(() => showToast(t('刷新外部执行器失败'), 'error'));
+  }, [refreshExternalAgents, showToast, t]);
+  // Window frames and task progress change often. Use the last committed
+  // dispatcher without refreshing the catalog on every streaming update.
+  const latestManaged = useRef(runManaged);
+  useLayoutEffect(() => { latestManaged.current = runManaged; }, [runManaged]);
+  useEffect(() => {
+    if (!codexMode || !(detached || chatOpen)) return;
+    let active = true;
+    void latestManaged.current<ExternalAgentDescriptor[]>({ kind: 'refresh_external_agents' })
+      .then((catalog) => { if (active) setExternalCatalog(catalog); })
+      .catch(() => { if (active) setExternalCatalog([]); });
+    return () => { active = false; };
+  }, [codexMode, detached, chatOpen, chatScopeId, effectiveActiveConversationId]);
   const effectiveTeamProfile = useMemo(() => {
     if (detached) return normalizeTeamProfile(detachedSnapshot?.agentTeamProfile);
     if (effectiveActiveConversation?.creationProfile && !config.creationProfiles?.some((profile) => profile.id === effectiveActiveConversation?.creationProfile?.id
@@ -1128,7 +1144,7 @@ export default function ChatPanel({
               projectName={effectiveProjectName ?? t('通用对话')}
               agentMode={effectiveAgentMode}
               onAgentModeChange={handleAgentModeChange}
-              agentModeDisabled={!effectiveActiveConversationId || settingsConversation}
+              agentModeDisabled={!effectiveActiveConversationId || settingsConversation || codexMode}
               executionControls={viewMode === 'chat' && !showTaskCenter && !settingsConversation ? (
                 <TeamExecutionPicker
                   value={effectiveExecutionSelection}
@@ -1145,7 +1161,7 @@ export default function ChatPanel({
                   compact
                 />
               ) : undefined}
-              mcpConnectionPicker={viewMode === 'chat' && !showTaskCenter && !settingsConversation ? (
+              mcpConnectionPicker={viewMode === 'chat' && !showTaskCenter && !settingsConversation && !codexMode ? (
                 <McpConnectionPicker
                   options={mcpOptions}
                   selected={effectiveActiveConversation?.mcpServerIds ?? []}
@@ -1281,6 +1297,9 @@ export default function ChatPanel({
                       assistantModelHint={workbenchTarget ? t('模型沿用目标分集设置；如需修改，请切到该分集的项目设置。') : undefined}
                       assistantModelGroups={effectiveAssistantModelGroups}
                       executionSelection={effectiveExecutionSelection}
+                      codexProvider={effectiveExternalAgents.find((entry) => entry.id === 'codex-app-server')}
+                      onRefreshCodex={refreshCodex}
+                      onCodexChange={handleExecutionSelectionChange}
                       teamConfiguration={effectiveExecutionSelection.kind === 'team' ? <div className="flex min-w-0 flex-wrap items-center gap-2">
                         {!workbenchTarget && <CreationProfilePicker profiles={effectiveCreationProfiles} selection={effectiveActiveConversation?.creationProfile}
                           projectId={chatScopeId} disabled={!detachedInitialized || hasActiveConversationTask}
