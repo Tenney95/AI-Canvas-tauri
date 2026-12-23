@@ -78,7 +78,7 @@ function video(id: string, name: string, description: string, capability: VideoM
 function seedance(version: '2.5' | '2.0') {
   const latest = version === '2.5';
   return video(latest ? 'doubao-seedance-2-5-260628' : 'doubao-seedance-2-0-260128', 'Seedance ' + version,
-    '支持首尾帧或图像、视频、音频多参考。参考素材须为公网 HTTPS 地址。', {
+    '支持首尾帧或多参考。图片可从本机直传，参考音视频须为公网 HTTPS 地址。', {
       resolutions: ['480p', '720p', '1080p', '4k'], defaultResolution: '720p', ratios: ADAPTIVE_RATIOS,
       inputModeCapabilities: latest ? frameRatio : { keyframe: { defaultRatio: 'adaptive' } },
       minDuration: 4, maxDuration: latest ? 30 : 15, supportsAudio: true,
@@ -99,7 +99,7 @@ export const NEXT_ROUTER_VIDEO_MODELS: readonly ProviderModelSelection[] = [
     path: '/v1/videos', body: { model, prompt, size: '{{size}}', seconds: '{{durationText}}', input_reference: '{{firstImage}}' },
     success: 'completed', failed: ['failed', 'cancelled', 'expired'], result: 'download',
   }),
-  video(GROK, 'Grok Imagine Video 1.5', '支持首帧或普通参考图，参考图须为公网 HTTPS 地址。', {
+  video(GROK, 'Grok Imagine Video 1.5', '支持首帧或普通参考图，可使用本机图片或公网 HTTPS 地址。', {
     ...imageOnly, ratios: [...RATIOS, '3:2', '2:3', '5:2'], resolutions: ['480p', '720p', '1080p'],
     inputModeCapabilities: { ...frameRatio, reference: { resolutions: ['480p', '720p'] } },
     defaultResolution: '480p', minDuration: 1, maxDuration: 15, defaultDuration: 6, maxImageReferences: 7,
@@ -108,7 +108,7 @@ export const NEXT_ROUTER_VIDEO_MODELS: readonly ProviderModelSelection[] = [
     body: { model, prompt, duration, resolution, aspect_ratio: ratio },
     success: 'done', failed: ['failed', 'expired'], result: 'video.url',
   }),
-  video(HAPPY, 'HappyWan Prime', '支持首尾帧或图像、视频、音频多参考。参考素材须为公网 HTTPS 地址。', {
+  video(HAPPY, 'HappyWan Prime', '支持首尾帧或多参考。图片可从本机直传，参考音视频须为公网 HTTPS 地址。', {
     resolutions: ['480P', '720P', '1080P', '4K'], defaultResolution: '720P', minDuration: 2, maxDuration: 45,
     ratios: HAPPY_4K_RATIOS,
     inputModeCapabilities: {
@@ -123,7 +123,7 @@ export const NEXT_ROUTER_VIDEO_MODELS: readonly ProviderModelSelection[] = [
     taskId: 'output.task_id', queryPath: '/ali/api/v1/tasks', status: 'output.task_status', success: 'SUCCEEDED',
     failed: ['FAILED', 'CANCELED', 'UNKNOWN'], result: 'output.video_url', error: 'output.message',
   }),
-  video('MiniMax-H3', 'MiniMax H3', '支持公网 HTTPS 首尾帧或多参考。参考视频、参考音频分别合计最多 15 秒。', {
+  video('MiniMax-H3', 'MiniMax H3', '首尾帧和普通参考图可从本机直传。参考音视频须为公网 HTTPS 地址，各自合计最多 15 秒。', {
     resolutions: ['768P', '2K'], defaultResolution: '768P', minDuration: 4, maxDuration: 15, defaultDuration: 6,
     ratios: ADAPTIVE_RATIOS,
     inputModeCapabilities: { text: { ratios: RATIOS }, ...frameRatio, reference: { defaultRatio: 'adaptive' } },
@@ -134,7 +134,7 @@ export const NEXT_ROUTER_VIDEO_MODELS: readonly ProviderModelSelection[] = [
     taskId: 'task_id', queryPath: '/hailuo/v2/query/video_generation', status: 'task.status', failed: ['failed'],
     result: 'task.content.url', error: 'task.error.message',
   }),
-  video(KLING, 'Kling 4.5 Preview', '支持公网 HTTPS 首帧或首尾帧。请将图片指定为首帧或尾帧。', {
+  video(KLING, 'Kling 4.5 Preview', '支持本机图片或公网 HTTPS 地址。请将图片指定为首帧或首尾帧。', {
     ...imageOnly, ratios: ['adaptive', ...RATIOS], defaultRatio: 'adaptive', resolutions: ['480p', '1080p'],
     defaultResolution: '480p', minDuration: 3, maxDuration: 45, maxImageReferences: 2, inputModeCapabilities: frameRatio,
   }, {
@@ -149,7 +149,7 @@ export const NEXT_ROUTER_VIDEO_MODELS: readonly ProviderModelSelection[] = [
     path: '/v1/videos', body: { model, prompt, aspect_ratio: ratio, seconds: duration, reference_images: '{{referenceImageUrls}}' },
     success: 'completed', failed: ['failed', 'cancelled', 'expired'], result: 'video_url',
   }),
-  video('magi-2', 'MAGI-2', '支持公网 HTTPS 参考图 10 张、视频 5 段、音频 5 段。', {
+  video('magi-2', 'MAGI-2', '最多 10 张图、5 段视频和 5 段音频。接口要求公网 HTTPS 地址，本机图片直传可能被拒绝。', {
     resolutions: ['1080p'], defaultResolution: '1080p', ratios: ADAPTIVE_RATIOS, minDuration: 4, maxDuration: 30, supportsAudio: true,
     supportsKeyframes: false, maxImageReferences: 10, maxVideoReferences: 5, maxAudioReferences: 5, promptMaxCharacters: 15_000,
   }, {
@@ -196,10 +196,6 @@ export function resolveNextRouterVideoCapability(
   return configured;
 }
 
-export function supportsNextRouterInlineImages(id: string): boolean {
-  return id === FLOW || id === MUSE;
-}
-
 /** 可灵的单段结果有两种回包，首次轮询和恢复使用相同的备用字段。 */
 export function nextRouterPollOptions(catalogId: string | undefined, modelId: string | undefined) {
   return catalogId === 'next-router' && modelId === KLING ? { resultUrlFallbackPaths: ['data.outputs.0.url'] } : {};
@@ -224,8 +220,10 @@ export function nextRouterVideoProfile(request: CanonicalVideoRequest, profile: 
     throw new Error('MiniMax H3 仅使用参考音频时请选择固定比例');
   }
   for (const { url, kind } of all) {
-    if (kind === 'image' && supportsNextRouterInlineImages(modelId) && isLocalMediaUrl(url)) continue;
-    if (!sandPublicUrl(url)) throw new Error('Next Router 当前视频模式需要公开 HTTPS 参考素材，不会上传到公共图床');
+    if (kind === 'image' && isLocalMediaUrl(url)) continue;
+    if (!sandPublicUrl(url)) throw new Error(kind === 'image'
+      ? 'Next Router 参考图须为本机图片或公网 HTTPS 地址'
+      : 'Next Router 参考视频和音频须为公网 HTTPS 地址，不会上传到公共图床');
   }
   const protocol = profile.protocol;
   if (!protocol || !all.length) return profile;

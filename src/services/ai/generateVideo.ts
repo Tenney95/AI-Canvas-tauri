@@ -116,7 +116,8 @@ import { assertSandOrigin, assertSandReferenceLayout, mergeSandReferences, sandP
 import { assertSandReferenceSources, prepareBeatApiReferences, prepareSandAssets } from './providers/sandAssetUpload';
 import { assertMagiGatewayOrigin, compileMagiGatewayRequest, magiVideoGateway } from './providers/magiVideoGateways';
 import { assertBeatapiBuiltInBaseUrl, assertBeatapiVideoInput, beatapiVideoVariables } from './providers/beatapiModelManifest';
-import { nextRouterVideoProfile, nextRouterVideoVariables, supportsNextRouterInlineImages, usesNextRouterVideoProtocol } from './providers/nextRouterVideoManifest';
+import { assertNextRouterInlineImage } from './providers/nextRouterImage';
+import { nextRouterVideoProfile, nextRouterVideoVariables, usesNextRouterVideoProtocol } from './providers/nextRouterVideoManifest';
 import { assertImagineArtFrames, assertImagineArtImageUrls, imagineArtResolution } from './providers/imagineartModelManifest';
 import { assertReplicateVideoInput, replicateVideoVariables } from './providers/replicateModelManifest';
 import { minimaxVideoVariables, resolveMinimaxBaseUrl, resolveMinimaxExecutionProfile, usesMinimaxModelProtocol } from './providers/minimaxModelManifest';
@@ -322,7 +323,7 @@ async function resolveVideoReferenceInput(
   nodeId: string | undefined,
   /** 调用方直接给定的参考媒体；排在最前，保证首/尾帧角色按调用方的顺序分配 */
   explicitReferences: readonly MediaReference[] = [],
-  options: { promptFirst?: boolean; preserveDeclaredRoles?: boolean; sortKeyframes?: boolean; klingFrameMode?: 'single' | 'keyframes'; target?: 'remote' | 'local'; apimartModel?: string; frameFields?: boolean; legacyPrompt?: string; provider?: string; suppressWarning?: boolean; preferLocalMedia?: boolean; roleAwareReferences?: boolean; cccH3?: boolean; metadataOnly?: boolean; signal?: AbortSignal } = {},
+  options: { promptFirst?: boolean; preserveDeclaredRoles?: boolean; sortKeyframes?: boolean; klingFrameMode?: 'single' | 'keyframes'; target?: 'remote' | 'local'; apimartModel?: string; frameFields?: boolean; legacyPrompt?: string; provider?: string; suppressWarning?: boolean; preferLocalMedia?: boolean; matchPromptImages?: boolean; roleAwareReferences?: boolean; cccH3?: boolean; metadataOnly?: boolean; signal?: AbortSignal } = {},
 ): Promise<VideoGenerationReferenceInput> {
   const cameraSettings = useAppStore.getState().nodes.find((node) => node.id === nodeId)?.data.cameraSettings;
   const promptInput = await resolvePromptWithMediaRefs(rawPrompt, {
@@ -333,9 +334,9 @@ async function resolveVideoReferenceInput(
   options.signal?.throwIfAborted();
   const connected = collectConnectedReferenceMedia(nodeId);
   const nodeItems = resolveVideoNodeReferences(nodeId);
-  // RH 先按来源节点归一本地副本，再去重，避免共享原图的其他节点提前被删掉。
+  // 连线和 @ 可能分别指向同一节点的远端原图和本地副本。先按节点归一，再按角色去重。
   const canonicalReference = (reference: MediaReference): MediaReference => {
-    if (options.provider !== 'runninghub' || reference.kind !== 'image' || !reference.sourceNodeId) return reference;
+    if ((!options.matchPromptImages && options.provider !== 'runninghub') || reference.kind !== 'image' || !reference.sourceNodeId) return reference;
     const local = promptInput.references.find((candidate) => candidate.kind === 'image'
       && candidate.sourceNodeId === reference.sourceNodeId
       && (candidate.sourceUrl === reference.url
@@ -520,14 +521,13 @@ export async function resolveVideoPromptPolishInput(
   const transport = getProviderPolicy(catalogId).referenceTransport;
   const cccNative = catalogId === 'cccapi' && model && usesCccMetasoV2Model(model.modelId) && usesCccVideoProtocol(model.modelId, model.executionProfile);
   const nextRouter = catalogId === 'next-router' && !!model && usesNextRouterVideoProtocol(model.modelId, model.executionProfile);
-  const preferLocalMedia = metaso || !!cccNative || transport === 'inline-data' || transport === 'request-files'
-    || (nextRouter && supportsNextRouterInlineImages(model.modelId));
+  const preferLocalMedia = metaso || !!cccNative || transport === 'inline-data' || transport === 'request-files';
   const target = workflow || preferLocalMedia || params.provider === 'runninghub' ? 'local' : 'remote';
   const collected = await resolveVideoReferenceInput(runningHub?.prompt ?? input.prompt, params.nodeId, params.referenceMedia, {
     provider: runningHub ? 'runninghub' : params.provider,
     promptFirst: !!params.workflowId && (!workflow?.adapterType || workflow.adapterType === 'comfyui'),
     preserveDeclaredRoles: true, sortKeyframes: catalogId === 'libapi', roleAwareReferences: metaso || tianheFrames || cccH3 || nextRouter, cccH3,
-    preferLocalMedia, target, metadataOnly: true, suppressWarning: true, signal,
+    preferLocalMedia, matchPromptImages: nextRouter, target, metadataOnly: true, suppressWarning: true, signal,
   });
 
   // 工作流的显式媒体槽独立于正文和自动参考输入，优先按实际槽位识别。
@@ -1233,7 +1233,8 @@ export async function generateVideo(
     const usesAigcsiProtocol = catalogId === 'aigc-si' && usesAigcsiModelProtocol(gm.modelId, gm.executionProfile);
     const policy = getProviderPolicy(catalogId);
     const usesNextRouter = catalogId === 'next-router' && usesNextRouterVideoProtocol(gm.modelId, gm.executionProfile);
-    const inlineReferences = policy.referenceTransport === 'inline-data' || (usesNextRouter && supportsNextRouterInlineImages(gm.modelId));
+    // Next Router 只内联本机图片，不能将带本地副本的 HTTPS 音视频一并改成文件。
+    const inlineReferences = policy.referenceTransport === 'inline-data' || usesNextRouter;
     const publicUrlProvider = policy.upload || (usesRelayonProtocol && policy.referenceTransport === 'public-url')
       ? connection.providerConfigId : undefined;
     const usesLibapiProtocol = isLibapi && usesLibapiModelProtocol(gm.modelId, gm.executionProfile);
@@ -1248,9 +1249,9 @@ export async function generateVideo(
       rawPrompt,
       params.nodeId,
       params.referenceMedia ?? [],
-      { signal, preserveDeclaredRoles: true, sortKeyframes: usesLibapiProtocol,
+      { signal, preserveDeclaredRoles: true, sortKeyframes: usesLibapiProtocol, matchPromptImages: usesNextRouter,
         roleAwareReferences: tianheFrameModel || usesMetasoProtocol || cccH3 || preserveFrameUrls, cccH3, klingFrameMode, provider,
-        ...(usesMetasoH3 || cccNative || inlineReferences || policy.referenceTransport === 'request-files' || klingFrameMode || customFiles
+        ...(usesMetasoH3 || cccNative || policy.referenceTransport === 'inline-data' || policy.referenceTransport === 'request-files' || klingFrameMode || customFiles
           ? { target: 'local', preferLocalMedia: true } : {}) },
     );
     if (usesGrsaiH3) assertGrsaiH3References(referenceInput);
@@ -1431,8 +1432,8 @@ export async function generateVideo(
         : usesRelayonUpload ? await prepareRelayonVideoUpload(originalReferences, signal) : undefined;
       try {
         const inlineLimit = inlineReferences ? videoCapability?.inputConstraints?.maxBase64DecodedBytes : undefined;
-        const dataUrlBudget = createMediaDataUrlBudget('本次视频模型参考媒体',
-          inlineLimit === undefined ? undefined : Math.min(MEDIA_DATA_URL_TOTAL_MAX_BYTES, inlineLimit));
+        const totalLimit = usesNextRouter ? IMAGE_GENERATION_DATA_URL_BUDGET.maxTotalBytes : MEDIA_DATA_URL_TOTAL_MAX_BYTES;
+        const dataUrlBudget = createMediaDataUrlBudget('本次视频模型参考媒体', Math.min(totalLimit, inlineLimit ?? totalLimit));
         let remoteReferences: MediaReference[];
         let multipartVariables: ModelProtocolVariables | undefined;
         let fileValidationUrls: Pick<VideoGenerationReferenceInput, 'imageUrls' | 'videoUrls' | 'audioUrls'> | undefined;
@@ -1481,6 +1482,7 @@ export async function generateVideo(
             const url = await resolveMediaReferenceUrl(reference.url, {
               kind: reference.kind, provider: connection.providerConfigId, mode: 'dataUrl', signal, dataUrlBudget,
             });
+            if (usesNextRouter && reference.kind === 'image' && isLocalMediaUrl(reference.url)) assertNextRouterInlineImage(url);
             return { ...reference, url, sourceUrl: url };
           }, signal);
         } else {

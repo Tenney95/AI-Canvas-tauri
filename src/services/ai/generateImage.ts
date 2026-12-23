@@ -53,7 +53,7 @@ import { enabledRelayLayer, relayLayerMode, relayLayerModel } from './imageLayer
 import { prepareBeatApiReferences } from './providers/sandAssetUpload';
 import { assertBeatapiBuiltInBaseUrl, assertBeatapiImageReferences } from './providers/beatapiModelManifest';
 import { assertImagineArtImageUrls } from './providers/imagineartModelManifest';
-import { nextRouterImageProfile, nextRouterImageSizeVariables, resolveNextRouterImageContract } from './providers/nextRouterImage';
+import { assertNextRouterInlineImage, nextRouterImageProfile, nextRouterImageSizeVariables, resolveNextRouterImageContract } from './providers/nextRouterImage';
 import { assertToapisImageInput, resolveToapisImageModelContract, toapisImageReferences } from './providers/toapisModelManifest';
 import { assertLibapiImageInput, libapiImageExecutionProfile, libapiImageVariables, usesLibapiModelProtocol } from './providers/libapiModelManifest';
 import { RELAYON_IMAGE_REFERENCE_LIMIT, relayonImageVariables, resolveRelayonImageExecutionProfile, resolveRelayonImageModelContract, usesRelayonImageFileUpload, usesRelayonModelProtocol } from './providers/relayonModelManifest';
@@ -69,7 +69,8 @@ import { compileVideoReferencePrompt } from './referencePrompt';
 import { isNativeVideoSubmissionGuard } from './nativeMedia/nativeVideoSubmission';
 import { isNativeCharacterImageSubmissionGuard, runNativeCharacterImageTask } from '../nativeCharacterImageTask';
 import { isCharacterImageTaskContext } from '../characterImageTaskContext';
-import { uploadMinimaxImageReference } from '../uploadService';
+import { uploadMinimaxImageReference, resolveMediaReferenceUrl } from '../uploadService';
+import { createMediaDataUrlBudget } from '../fileService';
 import { parseRasterImageDimensions } from '../rasterImageDimensions';
 import { assertImageOutputInput, resolveConfiguredImageOutput, resolveImageOutputCapability } from './imageOutputParameters';
 import { isOpenAIPaintMaskContract } from './characterImageMask';
@@ -619,7 +620,7 @@ async function runImageBatch(
     : localMedia
     ? { prompt: localMedia.prompt, imageUrls: getMediaReferenceUrls(localMedia.references, 'image', 'local'), segments: undefined }
     : await resolvePromptWithImageRefs(rawPrompt, {
-      preferLocalImages: !!relay || usesImageMultipart || usesCustomImageFiles || usesImageDataUrls || usesMetasoImage
+      preferLocalImages: !!relay || usesImageMultipart || usesCustomImageFiles || usesImageDataUrls || usesMetasoImage || nextRouterContract?.inlineLocalImages
         || isVolcengine || referencesUseRequestFiles || providerDefinition?.id === 'toapis' || isLibapi || !!providerConfig?.imageHosting?.enabled,
       preserveBindings: usesKlingProtocol || usesMetasoImage, cameraSettings, signal, includeScriptImages: true,
     });
@@ -792,6 +793,16 @@ async function runImageBatch(
   } else if (usesKlingProtocol) {
     if (!prompt.trim()) throw new Error('提示词不能为空');
     allImageUrls = await resolveKlingInlineReferences(allImageUrls, signal);
+  } else if (nextRouterContract?.inlineLocalImages) {
+    const dataUrlBudget = createMediaDataUrlBudget('本次生图参考图', IMAGE_GENERATION_DATA_URL_BUDGET.maxTotalBytes);
+    allImageUrls = await mapReferenceImagesInOrder(allImageUrls, async (url) => {
+      if (!isLocalMediaUrl(url)) return url;
+      const image = await resolveMediaReferenceUrl(url, {
+        kind: 'image', provider: connectionId, mode: 'dataUrl', signal, dataUrlBudget,
+      });
+      assertNextRouterInlineImage(image);
+      return image;
+    }, signal);
   } else if (isVolcengine && provider === 'volcengine') {
     allImageUrls = await resolveVolcengineImageReferences(allImageUrls, providerConfig, signal);
   } else allImageUrls = isVolcengine ? await resolveImageUrlArray(allImageUrls, connectionId, signal)

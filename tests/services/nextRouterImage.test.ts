@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { useAppStore } from '../../src/store/useAppStore';
+import * as files from '../../src/services/fileService';
 import { generateImagesBatch } from '../../src/services/ai/generateImage';
 import { resolveImageParameterCapability } from '../../src/services/ai/mediaModelCapabilities';
 import { NEXT_ROUTER_IMAGE_MODELS } from '../../src/services/ai/providers/nextRouterImage';
@@ -294,9 +295,57 @@ describe('Next Router images', () => {
       expect(transport).not.toHaveBeenCalled();
     });
 
-  it.each([gpt, seedream])('does not publish a local image for URL-only %s', async (id) => {
-    await expect(generateImagesBatch({ ...configure(id), image_urls: [inline] }, 1)).rejects.toThrow(/公网/);
+  it.each([gpt, seedream])('sends local and HTTPS references in order without public hosting for %s', async (id) => {
+    const asset = 'asset://localhost/reference.png';
+    const remote = 'https://media.example/reference.webp?variant=large&version=2';
+    const first = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8Z0AAAAASUVORK5CYII=';
+    const read = vi.spyOn(files, 'readFileToDataUrl').mockResolvedValueOnce(inline);
+    transport.mockResolvedValueOnce(jsonResponse({ data: [{ url: output }] }));
+    await generateImagesBatch({ ...configure(id), image_urls: [first, remote, asset] }, 1);
+    expect(JSON.parse(request().body as string).image).toEqual([first, remote, inline]);
+    expect(read.mock.calls.map(([url]) => url)).toEqual([asset]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([gpt, seedream])('accepts inline references on a saved URL-only built-in %s connection', async (id) => {
+    const model = NEXT_ROUTER_IMAGE_MODELS.find((item) => item.id === id)!;
+    const params = saved(id, { ...model.imageCapability, supportsDataUrlReference: false }, model.executionProfile);
+    const capability = resolveImageParameterCapability(params.model, params.provider, useAppStore.getState().config);
+    expect(capability?.supportsDataUrlReference).toBe(true);
+    transport.mockResolvedValueOnce(jsonResponse({ data: [{ url: output }] }));
+    await generateImagesBatch({ ...params, image_urls: [inline] }, 1);
+    expect(JSON.parse(request().body as string).image).toEqual([inline]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([gpt, seedream])('rejects unsafe URLs and invalid image data before submitting %s', async (id) => {
+    const params = configure(id);
+    const read = vi.spyOn(files, 'readFileToDataUrl').mockResolvedValue(inline);
+    for (const source of [
+      'http://media.example/plain.png', 'https://user@media.example/reference.png',
+      'data:audio/mpeg;base64,QUJD', 'data:image/png;base64,!!!', 'data:image/gif;base64,AAAAA',
+    ]) {
+      await expect(generateImagesBatch({ ...params, image_urls: [inline, source] }, 1)).rejects.toThrow();
+    }
+    expect(read).not.toHaveBeenCalled();
     expect(transport).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('stops before reading the body of a local image over 32 MiB', async () => {
+    const asset = 'https://asset.localhost/source.png';
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { headers: { 'Content-Length': String(32 * 1024 * 1024 + 1) } }));
+    await expect(generateImagesBatch({ ...configure(gpt), image_urls: [asset] }, 1)).rejects.toThrow(/超过内存转换上限/);
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual([asset]);
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it.each([gpt, seedream])('does not retry or upload elsewhere when %s rejects an inline image', async (id) => {
+    transport.mockResolvedValueOnce(Response.json({ error: { message: 'image rejected' } }, { status: 400 }));
+    await expect(generateImagesBatch({ ...configure(id), image_urls: [inline] }, 1)).rejects.toThrow();
+    const init = request();
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body as string).image).toEqual([inline]);
     expect(fetch).not.toHaveBeenCalled();
   });
 

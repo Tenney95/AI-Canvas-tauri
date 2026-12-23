@@ -1,5 +1,6 @@
 import type { ProviderModelSelection } from '../../../types';
 import type { ImageModelCapability, ModelExecutionProfile, NormalizedModelExecutionProtocol, ProtocolJsonValue } from '../../../types/aiTypes';
+import { isLocalMediaUrl } from '../../../utils/mediaUrl';
 import { configValuesEqual } from '../../configPatch';
 import { comparableProtocol } from '../modelProtocol';
 import { getImageSizePresets } from '../modelSizeProfiles';
@@ -71,11 +72,11 @@ function museEdit(size: boolean) {
 
 // 请求路径和参考图按 NextLabs，分辨率和比例按各型号原厂规格。
 export const NEXT_ROUTER_IMAGE_MODELS: readonly ProviderModelSelection[] = [
-  image(GPT, 'GPT Image 2.6', '文生图或最多 4 张公网 HTTPS 参考图，支持透明背景', {
+  image(GPT, 'GPT Image 2.6', '文生图或最多 4 张本机或公网 HTTPS 参考图，支持透明背景', {
     ...pixelOptions(getImageSizePresets('openai-gpt'), '1K'),
     qualities: ['auto', 'low', 'medium', 'high'], defaultQuality: 'auto',
     backgrounds: ['auto', 'transparent', 'opaque'], defaultBackground: 'auto',
-    supportsImageReference: true, maxImageReferences: 4, supportsDataUrlReference: false,
+    supportsImageReference: true, maxImageReferences: 4, supportsDataUrlReference: true,
   }, generate({ image: '{{imageUrls}}', size: '{{size}}', quality: '{{imageQuality}}',
     background: '{{imageBackground}}', output_format: 'png' })),
   image(BANANA, 'Nano Banana 3', '文生图或最多 14 张参考图，随请求提交图片', {
@@ -98,9 +99,9 @@ export const NEXT_ROUTER_IMAGE_MODELS: readonly ProviderModelSelection[] = [
       '19.5:9', '9:19.5', '20:9', '9:20', '21:9', '5:2'],
     supportsImageReference: false,
   }, generate({ resolution: '{{imageSize}}', aspect_ratio: '{{aspectRatio}}' })),
-  image(SEEDREAM, 'Seedream 5.5', '文生图或最多 10 张公网 HTTPS 参考图', {
+  image(SEEDREAM, 'Seedream 5.5', '文生图或最多 10 张本机或公网 HTTPS 参考图', {
     ...pixelOptions(getImageSizePresets('volcengine-seedream-5-pro'), '2K'),
-    supportsImageReference: true, maxImageReferences: 10, supportsDataUrlReference: false,
+    supportsImageReference: true, maxImageReferences: 10, supportsDataUrlReference: true,
   }, generate({ image: '{{imageUrls}}', size: '{{size}}', watermark: false })),
   image(MUSE, 'Muse Image 2.0', '文生图或单张图片编辑', {
     ...pixelOptions(musePixels, '1K'), supportsImageReference: true, maxImageReferences: 1,
@@ -135,9 +136,13 @@ export function resolveNextRouterImageContract(id: string, profile?: ModelExecut
   const overrides = { ...declared };
   if (useDefaults) for (const key of sizeFields) delete overrides[key];
   const imageCapability = useDefaults ? { ...known.imageCapability, ...overrides } : overrides;
+  // 旧内置连接保存了 supportsDataUrlReference: false。仅在协议匹配时更新传输能力。
+  const inlineLocalImages = id === GPT || id === SEEDREAM;
+  if (inlineLocalImages) imageCapability.supportsDataUrlReference = true;
   return {
     executionProfile: known.executionProfile,
     imageCapability,
+    inlineLocalImages,
     // size=auto 与具体像素互斥，只有默认档可直接交给模型决定画幅。
     autoRatioResolution: (id === GPT || id === MUSE) && imageCapability.ratios?.includes('1:1')
       && imageCapability.ratios.includes('auto') ? '1K' : undefined,
@@ -151,10 +156,19 @@ export function nextRouterImageSizeVariables(id: string, imageSize: string, rati
   };
 }
 
+/** 图片与视频的本机参考图均使用 NextLabs CLI 的图片 data URL 格式。 */
+export function assertNextRouterInlineImage(url: string): void {
+  const length = url.length - url.indexOf(',') - 1;
+  const invalidLength = url.endsWith('=') ? length % 4 !== 0 : length % 4 === 1;
+  if (invalidLength || !/^data:image\/[\w.+-]+;base64,[a-z0-9+/]+={0,2}$/i.test(url)) {
+    throw new Error('Next Router 无法读取参考图，请重新导入有效的图片文件');
+  }
+}
+
 /** 仅切换本次提交，不改写连接里保存的编辑协议。 */
 export function nextRouterImageProfile(id: string, references: readonly string[]): ModelExecutionProfile | undefined {
-  if ((id === GPT || id === SEEDREAM) && references.some((url) => !sandPublicUrl(url))) {
-    throw new Error('Next Router 的该模型只接受公网 HTTPS 参考图，请使用图片链接或选择支持本地图片的模型');
+  if ((id === GPT || id === SEEDREAM) && references.some((url) => !isLocalMediaUrl(url) && !sandPublicUrl(url))) {
+    throw new Error('Next Router 参考图须为本机图片或公网 HTTPS 地址');
   }
   if (id === MUSE && !references.length) return generate({ n: 1, size: '{{size}}' });
   return undefined;

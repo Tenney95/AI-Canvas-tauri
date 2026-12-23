@@ -1,7 +1,8 @@
 import { webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { assertProviderModelsVideoCapabilities } from '../../src/components/settings/providerConnection/providerConnectionModels';
-import { generateVideo } from '../../src/services/ai/generateVideo';
+import { generateVideo, resolveVideoPromptPolishInput } from '../../src/services/ai/generateVideo';
+import * as files from '../../src/services/fileService';
 import { isOfficialNativeVideoContentUrl, resolvePoll } from '../../src/services/ai/modelProtocolPoll';
 import { parseModelExecutionProtocol } from '../../src/services/ai/modelProtocolValidation';
 import { captureNativeProtocolContext, nativeProtocolQueryDigest, nativeProtocolTaskDigest, resolveNativeProtocolContext } from '../../src/services/ai/nativeMedia/nativeModelProtocolTask';
@@ -203,7 +204,7 @@ describe('Next Router API 视频', () => {
   it('非法模式、超时长或非公开引用均不发请求', async () => {
     await expect(generateVideo({ ...select(flow), referenceMedia: [last] })).rejects.toThrow(/尾帧/);
     await expect(generateVideo({ ...select(kling), referenceMedia: [image] })).rejects.toThrow(/首帧/);
-    await expect(generateVideo({ ...select('magi-2'), referenceMedia: [{ ...image, url: 'data:image/png;base64,QUJD' }] })).rejects.toThrow(/HTTPS/);
+    await expect(generateVideo({ ...select('magi-2'), referenceMedia: [{ ...video, url: 'data:video/mp4;base64,QUJD' }] })).rejects.toThrow(/HTTPS/);
     await expect(generateVideo({ ...select(seedance[0]), referenceMedia: [first, { ...image, url: last.url }] })).rejects.toThrow(/混用/);
     await expect(generateVideo({ ...select(seedance[1]), seedanceDuration: 16 })).rejects.toThrow();
     await expect(generateVideo({ ...select(happy), seedanceDuration: 5.5 })).rejects.toThrow(/整秒/);
@@ -221,6 +222,133 @@ describe('Next Router API 视频', () => {
       .mockResolvedValueOnce(jsonResponse({ status: 'failed', error: { message: 'fixture failed' } }));
     await expect(generateVideo(select(seedance[0]))).rejects.toThrow(/fixture failed/);
     expect(http.mock.calls.map(([, request]) => request.method)).toEqual(['POST', 'GET']);
+  });
+});
+
+describe('Next Router 本机视频参考图', () => {
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8Z0AAAAASUVORK5CYII=';
+  const local = { ...image, url: png };
+  const h3 = 'MiniMax-H3';
+
+  it.each(['asset', 'https'])('H3 生成图 #15 同时连线和点名到 #16，润色与提交只引用一次本机原图 (%s)', async (type) => {
+    const asset = 'asset://localhost/generated-15.png';
+    const imageUrl = type === 'asset' ? asset : 'https://media.example/generated-15.png';
+    vi.spyOn(files, 'getAssetUrlFromPath').mockResolvedValue(asset);
+    const read = vi.spyOn(files, 'readFileToDataUrl').mockResolvedValueOnce(png);
+    useAppStore.setState({ nodes: [
+      { id: 'source-15', type: 'ai-image', position: { x: 0, y: 0 }, data: {
+        type: 'ai-image', label: '#15', imageUrl, filePath: '/fixture/generated-15.png', sourceUrl: 'https://expired.example/old.png',
+      } },
+      { id: 'target-16', type: 'ai-video', position: { x: 300, y: 0 }, data: { type: 'ai-video', label: '#16' } },
+    ], edges: [{ id: 'edge-15-16', source: 'source-15', target: 'target-16' }] });
+    const token = process.env.NEXT_ROUTER_NONCE || '测试';
+    const controls = { nodeId: 'target-16', prompt: '让 @{source-15:生成图} 缓慢移动 ' + token };
+    const polish = await resolveVideoPromptPolishInput({ ...select(h3), ...controls });
+    expect(polish.references).toEqual([{ kind: 'image', role: 'reference_image', index: 1 }]);
+    expect(read).not.toHaveBeenCalled();
+    const { body } = await submit(h3, [], controls);
+    expect(read.mock.calls.map(([url]) => url)).toEqual([asset]);
+    expect(body.content[0].text).toContain(token);
+    expect(body.content.slice(1)).toEqual([{ type: 'image_url', role: 'reference_image', image_url: { url: png } }]);
+    expect(JSON.stringify(body)).not.toMatch(/asset:|expired\.example|source-15|generated-15/);
+    if (process.env.NEXT_ROUTER_NONCE) console.log('NEXTROUTER_E2E', h3, type, body.content[0].text, body.content.length - 1);
+  });
+
+  it.each([...seedance, h3])('%s 本机普通参考与首尾帧均按原顺序发送', async (id) => {
+    const refs = await submit(id, [image, local]);
+    expect(refs.body.content.slice(1)).toEqual([image.url, png].map((url) => ({
+      type: 'image_url', role: 'reference_image', image_url: { url },
+    })));
+    const frames = await submit(id, [{ ...first, url: png }, last]);
+    expect(frames.body.content.slice(1)).toEqual([
+      { type: 'image_url', role: 'first_frame', image_url: { url: png } },
+      { type: 'image_url', role: 'last_frame', image_url: { url: last.url } },
+    ]);
+  });
+
+  it('HappyWan 本机图混用带文件副本的公网音视频，后两者保持 HTTPS', async () => {
+    const { body } = await submit(happy, [local, { ...video, filePath: '/fixture/clip.mp4' }, { ...audio, filePath: '/fixture/a.mp3' }]);
+    expect(body.input.media).toEqual([
+      { type: 'reference_image', url: png }, { type: 'reference_video', url: video.url }, { type: 'reference_audio', url: audio.url },
+    ]);
+  });
+
+  it('H3 点名带本地副本的视频时保留其公网地址', async () => {
+    useAppStore.setState({ nodes: [
+      { id: 'clip', type: 'ai-video', position: { x: 0, y: 0 }, data: {
+        type: 'ai-video', label: '视频', videoUrl: video.url, filePath: '/fixture/clip.mp4',
+      } },
+    ] });
+    class Clip {
+      duration = 3;
+      videoWidth = 640;
+      onloadedmetadata: (() => void) | null = null;
+      removeAttribute = vi.fn();
+      load() { this.onloadedmetadata?.(); }
+    }
+    vi.stubGlobal('HTMLVideoElement', Clip);
+    vi.stubGlobal('document', { createElement: () => new Clip() });
+    try {
+      const { body } = await submit(h3, [local], { prompt: '模仿 @{clip:视频} 的运镜' });
+      expect(body.content.slice(1)).toEqual([
+        { type: 'image_url', role: 'reference_image', image_url: { url: png } },
+        { type: 'video_url', role: 'reference_video', video_url: { url: video.url } },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('Grok、Kling 和 MAGI-2 分别沿用各自的图片字段', async () => {
+    const start = { ...first, url: png };
+    expect((await submit(grok, [local])).body.reference_images).toEqual([{ url: png }]);
+    expect((await submit(grok, [start])).body.image).toEqual({ url: png });
+    expect((await submit(kling, [start])).body.contents[1]).toEqual({ type: 'first_frame', url: png });
+    expect((await submit('magi-2', [local])).body.parts[1]).toEqual({ type: 'reference_image', image: { url: png } });
+  });
+
+  it('本地音视频、伪装音频和损坏的图片在提交前拦截', async () => {
+    const params = select(h3);
+    for (const ref of [
+      { ...audio, url: 'data:audio/mpeg;base64,QUJD' }, { ...video, url: 'asset://localhost/input.mp4' },
+      { ...image, url: 'data:audio/mpeg;base64,QUJD' }, { ...image, url: 'data:image/png;base64,!!!' },
+    ]) {
+      await expect(generateVideo({ ...params, referenceMedia: [image, ref] })).rejects.toThrow();
+    }
+    expect(http).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it('渠道拒收本机参考图时不改传图床或重投', async () => {
+    http.mockResolvedValueOnce(new Response('image rejected', { status: 400 }));
+    await expect(generateVideo({ ...select(h3), referenceMedia: [local] })).rejects.toThrow();
+    expect(http.mock.calls.map(([url, init]) => [url, init.method])).toEqual([[origin + '/hailuo/v2/video_generation', 'POST']]);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it('本机图片读取失败时不回退过期链接或公共图床', async () => {
+    const read = vi.spyOn(files, 'readFileToDataUrl').mockResolvedValueOnce(null);
+    await expect(generateVideo({ ...select(h3), referenceMedia: [
+      { ...image, url: 'asset://localhost/missing.png', sourceUrl: image.url },
+    ] })).rejects.toThrow(/无法读取本地图片/);
+    expect(read).toHaveBeenCalledOnce();
+    expect(http).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it('同一请求的本机首尾帧共享 48 MiB 预算，超限时不提交', async () => {
+    const read = vi.spyOn(files, 'readFileToDataUrl').mockImplementation(async (_, options) => {
+      const budget = options?.dataUrlBudget;
+      expect(budget?.maxBytes).toBe(48 * 1024 * 1024);
+      files.consumeMediaDataUrlBudgetBytes(budget, 25 * 1024 * 1024);
+      return png;
+    });
+    await expect(generateVideo({ ...select(h3), referenceMedia: [
+      { ...first, url: 'asset://localhost/start.png' }, { ...last, url: 'asset://localhost/end.png' },
+    ] })).rejects.toThrow(/转换总上限/);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(http).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 });
 
