@@ -272,6 +272,108 @@ it('AC-4 commits the canvas, local result and history together and projects once
   expect(canvas.revision).toBe(7);
 });
 
+describe('folder output history during a concurrent save', () => {
+  function onCanvasRead(change: (count: number) => void) {
+    let count = 0;
+    ipc.read.mockImplementation(async (owner, query) => {
+      if (query.op === 'canvasFull') change(++count);
+      return structuredClone(read(owner, query));
+    });
+    return () => count;
+  }
+
+  it('AC-6 reads the new saved artifact without committing or repeating receipt migration', async () => {
+    migrated = true;
+    const key = 'media-receipts-v1';
+    kv.set(key, { key, category: 'migration', payload: { version: 1 } });
+    const reads = onCanvasRead(count => {
+      if (count !== 1) return;
+      canvas.revision++; version++;
+      canvas.nodes = [{ id: nonce, data: { type: 'ai-video', status: 'success', videoUrl: mediaPath,
+        relativePath: mediaPath, artifactId: 'native-media-' + crypto.randomUUID() } }];
+    });
+    const result = await readNativeOutputHistory(canvas.id);
+    expect(result.map(row => [row.entry.nodeId, row.relativePath])).toEqual([[nonce, mediaPath]]);
+    expect(reads()).toBe(2);
+    expect(ipc.read.mock.calls.filter(([, query]) => query.op === 'projectKv')).toHaveLength(1);
+    expect(ipc.commit).not.toHaveBeenCalled();
+    console.info('HISTORY_AFTER_SAVE', result[0].entry.nodeId);
+  });
+
+  it('AC-6 bounds repeated saves at three read attempts', async () => {
+    const reads = onCanvasRead(() => { canvas.revision++; version++; });
+    await expect(readNativeOutputHistory(canvas.id)).rejects.toThrow('原项目在媒体事务中已变化');
+    expect(reads()).toBe(3);
+    expect(ipc.commit).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner', 'canvas', 'episode', 'root', 'canvasEpoch', 'projectEpoch', 'unchanged', 'backwards'])(
+    'AC-7 rejects %s even when the returned canvas has a different revision', async fault => {
+      const reads = onCanvasRead(() => {
+        canvas.revision += fault === 'backwards' ? -1 : 1;
+        if (fault !== 'unchanged') version++;
+        if (fault === 'owner') canvas.projectId = 'p2-' + crypto.randomUUID();
+        if (fault === 'canvas') canvas.id = 'c2-' + crypto.randomUUID();
+        if (fault === 'episode') canvas.episodeId = 'e2-' + crypto.randomUUID();
+        if (fault === 'root') canvas.storageRootRef = 'r2-' + crypto.randomUUID();
+        if (fault === 'canvasEpoch') canvas.epoch++;
+        if (fault === 'projectEpoch') project.epoch++;
+      });
+      await expect(readNativeOutputHistory(canvas.id)).rejects.toThrow('媒体任务与目录项目身份不一致');
+      expect(reads()).toBe(1);
+      expect(ipc.commit).not.toHaveBeenCalled();
+    });
+
+  it('AC-7 propagates read permission errors without retrying', async () => {
+    const denied = new Error('permission denied');
+    const reads = onCanvasRead(() => { throw denied; });
+    await expect(readNativeOutputHistory(canvas.id)).rejects.toBe(denied);
+    expect(reads()).toBe(1);
+    expect(ipc.commit).not.toHaveBeenCalled();
+  });
+
+  it.each(['overview', 'meta'])('AC-7 rejects an inconsistent epoch in %s without replaying history', async phase => {
+    let reads = 0;
+    ipc.read.mockImplementation(async (owner, query) => {
+      if (query.op === 'canvasFull') reads++;
+      const result = structuredClone(read(owner, query));
+      if (phase === 'overview' && query.op === 'projectOverview') {
+        (result as { project: ProjectRecord }).project.epoch++;
+      }
+      if (phase === 'meta' && query.op === 'meta') {
+        (result as { epoch: number }).epoch++;
+      }
+      return result;
+    });
+    await expect(readNativeOutputHistory(canvas.id)).rejects.toThrow('媒体任务与目录项目身份不一致');
+    expect(reads).toBeLessThanOrEqual(1);
+    expect(ipc.commit).not.toHaveBeenCalled();
+  });
+
+  it('AC-7 honors cancellation before retrying a concurrent save', async () => {
+    const controller = new AbortController();
+    const reads = onCanvasRead(() => { canvas.revision++; version++; controller.abort(); });
+    await expect(readNativeOutputHistory(canvas.id, { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(reads()).toBe(1);
+    expect(ipc.commit).not.toHaveBeenCalled();
+  });
+
+  it('AC-7 never retries a delivery against a newer saved canvas', async () => {
+    const task = await prepareNativeMediaTask(input());
+    const record = await recordNativeMediaSubmission(task, task.lease, { taskId: 'write-conflict' });
+    ipc.commit.mockClear();
+    const reads = onCanvasRead(() => { canvas.revision++; version++; });
+    const onCommitted = vi.fn();
+    await expect(commitNativeMediaDelivery({ record, expectedCanvasRevision: canvas.revision,
+      expectedAssetsRevision: 0, document: { nodes: [], edges: [], groups: [] } }, { onCommitted }))
+      .rejects.toThrow('媒体任务与目录项目身份不一致');
+    expect(reads()).toBe(1);
+    expect(ipc.commit).not.toHaveBeenCalled();
+    expect(onCommitted).not.toHaveBeenCalled();
+    expect(rows.get(task.projectId)?.status).toBe('submitted');
+  });
+});
+
 it('AC-4 chat completion is attached only to the original conversation and does not touch canvas nodes', async () => {
   const nodeId = 'media-message-' + crypto.randomUUID();
   const origin = { conversationId: 'room', messageId: 'original', agentTaskId: 'agent', deliveryMode: 'chat' as const };

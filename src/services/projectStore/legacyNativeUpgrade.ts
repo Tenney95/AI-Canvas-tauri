@@ -4,7 +4,7 @@
  * 原则：
  * 1. 原位升级：在原物理绑定目录内生成 `.aicanvas/project.db` + `project.aicproj`，绝不搬移或复制用户目录；
  * 2. 原 IndexedDB 数据只读不删，作为天然回退兜底；
- * 3. 单项目升级完成后做 overview 完整性交叉核对；任一步失败立即回滚注册并透明降级回 IDB，绝不阻断打开项目。
+ * 3. 存量项目失败时回退到 IDB。新导入须核对落盘结果，失败保留原登记和日志供续接。
  */
 import type { ProjectWriteOp } from './types';
 import { folderOutputHistoryWrite } from './folderDomainRepository';
@@ -23,6 +23,7 @@ import {
   beginFolderActivation,
   ensureFolderRegistryLoaded,
   forgetFolderRegistryEntry,
+  getRegisteredFolderEntry,
   isFolderStoreEnabled,
   isRegisteredFolderProject,
   registerFolderProjectMembers,
@@ -32,6 +33,7 @@ import {
   type FolderProjectOverview,
 } from './folderProjectRepository';
 import {
+  type NativeProjectImportJournal,
   listNativeProjectIdentities,
   listNativeRetiredIdentityIds,
   readNativeCanvasPreviews,
@@ -68,11 +70,43 @@ export function upgradeLegacyNativeProjectToFolder(projectId: string): Promise<b
   return task;
 }
 
-async function performSingleProjectUpgrade(projectId: string): Promise<boolean> {
-  await ensureFolderRegistryLoaded();
-  if (isRegisteredFolderProject(projectId)) return true;
+/** 仅处理已提交的新导入。预建目录可能已被启动时的目录扫描发现，登记本身不能证明数据已写入。 */
+export async function upgradeImportedProjectToFolder(operation: NativeProjectImportJournal): Promise<void> {
+  const { projectId } = operation;
+  if (!isFolderStoreEnabled() || operation.phase !== 'db_committed' || operation.mode !== 'import-new'
+    || operation.committedToken !== operation.operationId || operation.next.project.id !== projectId) {
+    throw new Error('导入项目提交身份无效，请保留原操作');
+  }
+  const task = serializeProjectTransfers(projectId, () => performSingleProjectUpgrade(projectId, operation));
+  inFlightUpgrades.set(projectId, task);
+  try {
+    if (!await task) throw new Error('导入项目未能写入目标目录，请保留原操作');
+  } finally {
+    if (inFlightUpgrades.get(projectId) === task) inFlightUpgrades.delete(projectId);
+  }
+}
 
-  const capture = await readNativeProjectCapture(projectId).catch(() => null);
+function matchesImport(overview: FolderProjectOverview, { project, episodes, canvases }: NativeProjectImportJournal['next']) {
+  const byId = new Map(canvases.map(canvas => [canvas.id, canvas]));
+  const byEpisode = new Map(episodes.map(episode => [episode.id, episode.canvasId]));
+  return overview.meta.projectId === project.id && overview.project?.id === project.id
+    && overview.project.kind === project.kind && overview.project.storageRootRef === project.storageRootRef
+    && overview.episodes.length === episodes.length && overview.canvases.length === canvases.length
+    && overview.episodes.every(ep => ep.projectId === project.id && byEpisode.get(ep.id) === ep.canvasId)
+    && overview.canvases.every(row => {
+      const canvas = byId.get(row.id);
+      return canvas && row.projectId === project.id && row.episodeId === canvas.episodeId
+        && row.storageRootRef === canvas.storageRootRef;
+    });
+}
+
+async function performSingleProjectUpgrade(projectId: string, operation?: NativeProjectImportJournal): Promise<boolean> {
+  await ensureFolderRegistryLoaded();
+  if (!operation && isRegisteredFolderProject(projectId)) return true;
+
+  // commitNativeProjectImport 已在同一事务中核验并提交 next 和 exchange，不能从预建空库反读。
+  const capture = operation ? { aggregate: operation.next, exchange: operation.exchange }
+    : await readNativeProjectCapture(projectId).catch(() => null);
   if (!capture) return false;
 
   const { aggregate } = capture;
@@ -83,7 +117,11 @@ async function performSingleProjectUpgrade(projectId: string): Promise<boolean> 
   try {
     // 1. 在原物理目录原地初始化空骨架（绝不搬迁目录）；
     //    注意：先不登记到前端 registryCache，确保下方第 4 步仍从原 IndexedDB 读取完整历史/会话/记忆/剪辑数据。
-    const opened = await projectStoreRegisterOpen({
+    // 较早的待续接日志没有自选标记。已登记的外部根也必须保留原归属。
+    const external = operation && (operation.targetParentSelected || getRegisteredFolderEntry(projectId)?.origin === 'external');
+    const opened = await projectStoreRegisterOpen(external ? {
+      projectId, mode: 'open-registered',
+    } : {
       projectId: project.id,
       mode: 'upgrade-legacy-native',
       initName: project.name,
@@ -92,6 +130,10 @@ async function performSingleProjectUpgrade(projectId: string): Promise<boolean> 
     });
     registered = true;
     const publish = beginFolderActivation(project.id);
+    if (operation && (opened.entry.projectId !== projectId || opened.entry.kind !== project.kind
+      || opened.entry.storageFormat !== 'folder-v1' || (external && opened.entry.origin !== 'external'))) {
+      throw new Error('导入目标目录登记与项目身份不一致');
+    }
 
     // 若目录内已有完整的同名工程库（此前已落盘或其它设备已升级），直接校验复用。
     const existingOverview = await projectStoreRead<FolderProjectOverview>(
@@ -99,6 +141,33 @@ async function performSingleProjectUpgrade(projectId: string): Promise<boolean> 
       { op: 'projectOverview' },
       { binary: false },
     );
+    if (operation) {
+      const { meta, project: root, canvases: rows, episodes: existingEpisodes } = existingOverview;
+      // 新建的自选根仅包含同一张空画布，默认根由原位升级初始化，没有画布。
+      const initial = meta.changeRevision === 0 && !existingEpisodes.length
+        && (external && project.kind === 'standalone'
+          ? rows.length === 1 && rows[0].id === canvases[0]?.id && rows[0].projectId === projectId
+            && rows[0].episodeId === null && rows[0].revision === 0
+          : !rows.length);
+      if (meta.projectId !== projectId || root?.id !== projectId || root.kind !== project.kind
+        || (!initial && !matchesImport(existingOverview, operation.next))) {
+        throw new Error('导入目标目录的画布或素材根与原操作不一致');
+      }
+      if (meta.changeRevision === 0) {
+        forgetFolderRegistryEntry(projectId);
+      } else {
+        // 仅续接已发布的数据库时检查图，防止旧版中断在元数据写入后误报成功。
+        for (const expected of canvases) {
+          const saved = await projectStoreRead<typeof expected | null>(projectId, { op: 'canvasFull', canvasId: expected.id });
+          if (!saved || saved.id !== expected.id || saved.projectId !== projectId
+            || saved.epoch !== expected.epoch || saved.revision !== expected.revision
+            || saved.nodes.length !== expected.nodes.length || saved.edges.length !== expected.edges.length
+            || saved.groups.length !== expected.groups.length) {
+            throw new Error('原导入画布内容不完整或已变化，请保留原操作');
+          }
+        }
+      }
+    }
     if (
       existingOverview.project
       && existingOverview.canvases.length >= canvases.length
@@ -212,8 +281,11 @@ async function performSingleProjectUpgrade(projectId: string): Promise<boolean> 
       });
     }
 
+    // 保留逐画布传输，避免大项目整包超过 IPC 限额。新导入的最后一张图成功前
+    // 版本保持 0，异常退出后续接可以重写未发布的图，不能将仅有元数据的空库当作成品。
     await projectStoreCommit(project.id, {
-      bumpChangeRevision: true,
+      ...(operation ? { expectedChangeRevision: 0 } : {}),
+      bumpChangeRevision: !operation || canvases.length === 0,
       updateManifest: { name: project.name, kind: project.kind, updatedAt: project.updatedAt },
       operations: coreOps,
     });
@@ -228,7 +300,10 @@ async function performSingleProjectUpgrade(projectId: string): Promise<boolean> 
         next: { nodes: canvas.nodes, edges: canvas.edges, groups: canvas.groups },
         replaceAll: true,
       });
-      await projectStoreCommit(project.id, { operations: [patchOp] });
+      await projectStoreCommit(project.id, {
+        ...(operation ? { expectedChangeRevision: 0, bumpChangeRevision: canvas === canvases.at(-1) } : {}),
+        operations: [patchOp],
+      });
     }
 
     // 4. 迁移项目级 AI 助手对话、消息、任务、项目记忆、剪辑工程与输出历史（保留原 IDB 不删）
@@ -345,6 +420,7 @@ async function performSingleProjectUpgrade(projectId: string): Promise<boolean> 
       || verified.project.id !== project.id
       || verified.episodes.length !== episodes.length
       || verified.canvases.length !== canvases.length
+      || (operation && (verified.meta.changeRevision < 1 || !matchesImport(verified, operation.next)))
     ) {
       throw new Error('升级后完整性核对未通过');
     }
@@ -359,6 +435,7 @@ async function performSingleProjectUpgrade(projectId: string): Promise<boolean> 
     ]);
     return true;
   } catch (error) {
+    if (operation) throw error;
     console.warn('[项目存储升级] 原位落盘升级失败，自动保留原 IndexedDB 读取:', projectId, error);
     if (registered) {
       await projectStoreUnregister(projectId).catch(() => undefined);

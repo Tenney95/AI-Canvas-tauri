@@ -473,6 +473,8 @@ export async function abandonNativeProjectExport(projectId: string, operationId:
 
 export interface NativeProjectImportJournal extends ProjectModelTransferImportJournal {
   projectId: string;
+  /** 仅保留自选意图。重启后复用原登记或由用户重新选择，不持久化路径和凭据。 */
+  targetParentSelected?: true;
   assetRecords?: NativeAssetRecord[];
   /** 和项目聚合一同提交，旧 journal 缺省为空。 */
   editorRecords?: import('../../../types/videoEditor').VideoEditorProjectRecord[];
@@ -1074,6 +1076,7 @@ options: NativeProjectOptions = {}): Promise<NativeProjectImportJournal> {
   }
   if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/.test(operationId) || !isNativeProjectId(projectId)
     || fixed.mode !== 'import-new' || fixed.expected !== null || fixed.next.project.id !== projectId
+    || fixed.targetParentSelected !== undefined && fixed.targetParentSelected !== true
     || !fixed.exchange || fixed.next.previews.length || fixed.next.bindings.length
     || !/^[a-f0-9]{64}$/.test(fixed.packageDigest) || !/^[a-f0-9]{64}$/.test(fixed.intentDigest)
     || fixed.sourceRef !== undefined && !/^native-import-[a-f0-9-]{36}$/.test(fixed.sourceRef)) return fail('invalid-import');

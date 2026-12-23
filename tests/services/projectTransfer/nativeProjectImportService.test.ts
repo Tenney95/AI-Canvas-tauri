@@ -1,12 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import type { NativeProjectImportJournal } from '../../../src/services/indexedDb/nativeProjectRepository';
-import type { ValidatedProjectArchiveV4 } from '../../../src/types/projectArchiveV4';
+import type { ProjectArchiveBusinessV4, ValidatedProjectArchiveV4 } from '../../../src/types/projectArchiveV4';
+import type { PreparedProjectImport } from '../../../src/services/projectTransfer/projectImportService';
+import { buildProjectExchangeSnapshotV2, readProjectArchiveV4, serializeProjectArchiveV4 } from '../../../src/services/projectTransfer/projectArchiveV4';
+import { buildProjectExchangeBundleV2, createProjectExchangeRevisionV2 } from '../../../src/services/projectTransfer/projectExchangeV2Format';
 
 const io = vi.hoisted(() => ({
   invoke: vi.fn(), getBaseDir: vi.fn(), readProject: vi.fn(), readImport: vi.fn(), readUpdate: vi.fn(), advanceImport: vi.fn(), commitImport: vi.fn(),
   commitHistory: vi.fn(), verifyHistory: vi.fn(), captureImportSource: vi.fn(), publishMedia: vi.fn(), verifyMedia: vi.fn(),
   exists: vi.fn(), lstat: vi.fn(), readDir: vi.fn(), remove: vi.fn(),
+  upgrade: vi.fn(), prepareImport: vi.fn(),
 }));
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: io.invoke }));
@@ -22,13 +26,22 @@ vi.mock('../../../src/services/projectTransfer/projectModelArchiveNativePort', a
 }) }));
 vi.mock('../../../src/services/indexedDb/nativeProjectRepository', async (original) => ({
   ...await original<typeof import('../../../src/services/indexedDb/nativeProjectRepository')>(),
-  advanceNativeProjectImport: io.advanceImport, commitNativeProjectImport: io.commitImport, prepareNativeProjectImport: vi.fn(),
+  advanceNativeProjectImport: io.advanceImport, commitNativeProjectImport: io.commitImport, prepareNativeProjectImport: io.prepareImport,
   readNativeProjectContent: io.readProject, readNativeProjectImport: io.readImport, readNativeProjectUpdate: io.readUpdate,
 }));
-vi.mock('../../../src/services/projectTransfer/projectImportService', () => ({ withPreparedProjectImportRead: vi.fn() }));
+vi.mock('../../../src/services/projectTransfer/projectImportService', () => ({
+  withPreparedProjectImportRead: (_session: unknown, read: () => Promise<unknown>) => read(),
+}));
+vi.mock('../../../src/services/projectStore/legacyNativeUpgrade', () => ({
+  upgradeImportedProjectToFolder: io.upgrade, upgradeLegacyNativeProjectToFolder: vi.fn(async () => true),
+}));
+vi.mock('../../../src/services/projectTransfer/projectArchiveSerialization', () => ({
+  serializeProjectArchiveEntries: async (entries: Array<{ path: string; value: unknown }>) =>
+    entries.map(({ path, value }) => ({ path, content: JSON.stringify(value) })),
+}));
 
-import { cleanupFinalizedNativeProjectImportSources, listPendingNativeProjectImports, resumeNativeProjectImport } from '../../../src/services/projectTransfer/nativeProjectImportService';
-import { publishNativeProjectImportAssets } from '../../../src/services/projectTransfer/nativeProjectImportTransfer';
+import { cleanupFinalizedNativeProjectImportSources, importNativeProjectArchiveFromSession, listPendingNativeProjectImports, resumeNativeProjectImport } from '../../../src/services/projectTransfer/nativeProjectImportService';
+import { NativeProjectImportPausedError, publishNativeProjectImportAssets } from '../../../src/services/projectTransfer/nativeProjectImportTransfer';
 import { withStagedNativeUpdateSource } from '../../../src/services/nativeProjectUpdateMedia';
 import { openNativeProjectDatabase, transact, TRANSFER } from '../../../src/services/indexedDb/nativeProjectRepository';
 
@@ -228,6 +241,144 @@ describe('原新建导入耐久续接', () => {
     expect(io.commitImport).toHaveBeenCalledExactlyOnceWith(operationId, 4);
     expect(io.advanceImport).toHaveBeenCalledExactlyOnceWith(operationId, 5, 'finalized');
     expect(io.invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe('目录项目归档导入', () => {
+  const canvasId = 'c2-44444444-4444-4444-8444-444444444444';
+  const registration = { projectId, storageFormat: 'folder-v1', kind: 'standalone', origin: 'external' };
+  const selected = (phase: NativeProjectImportJournal['phase'] = 'prepared', kind = 'standalone') => ({
+    ...importJournal(phase), targetParentSelected: true,
+    next: { project: { id: projectId, name: '指定位置', kind, storageBindings: [] }, canvases: [{ id: canvasId, projectId, episodeId: null }] },
+  });
+
+  beforeEach(() => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: { invoke: io.invoke } });
+    io.readImport.mockResolvedValue(selected());
+    io.advanceImport.mockRejectedValue(new Error('已到媒体阶段'));
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ['picker', { candidateId: 'selected-grant' }],
+    ['Windows', { droppedPath: 'D:\\作品 集\\场景 [一]' }],
+    ['UNC', { droppedPath: '\\\\studio\\共享\\场景 [一]' }],
+    ['macOS', { droppedPath: '/Volumes/外置 盘/场景 [一]' }],
+    ['Linux', { droppedPath: '/home/test/Case Sensitive/场景 [一]' }],
+  ] as const)('AC-1/9 %s 预建与重试复用归档画布，原样传递选择且不保存路径或凭据', async (_platform, targetParentCandidate) => {
+    const name = process.env.MEDIA_TEST_NONCE || '归档预建';
+    const business: ProjectArchiveBusinessV4 = {
+      project: { id: 'P', name, kind: 'standalone', standaloneCanvasId: 'C', storageRoots: [{ id: 'R', role: 'shared' }] },
+      episodes: [], canvases: [{ id: 'C', projectId: 'P', episodeId: null, storageRootRef: 'R', revisionScope: 'global',
+        nodes: [], edges: [], groups: [] }], contents: { project: { projectId: 'P', data: {} }, episodes: [] },
+    };
+    const head = await createProjectExchangeRevisionV2(buildProjectExchangeSnapshotV2(business, 'lineage', [], []));
+    const exchange = await buildProjectExchangeBundleV2({ packageId: 'package', head });
+    const packed = await serializeProjectArchiveV4({ ...business, exchange: { ...exchange, files: [] } }, { packageId: 'package', exportedAt: 1 }, []);
+    const nativeSource = await readProjectArchiveV4(Object.fromEntries(packed.map(e => [e.path, e.content])), []);
+    const session = { nativeSource, directory: '/preview', disposed: false } as PreparedProjectImport;
+    const options = { targetParentCandidate, appendChat: false, appendMemories: false };
+    io.captureImportSource.mockResolvedValue({});
+    io.prepareImport.mockImplementation(async input => {
+      const row = { ...importJournal('prepared'), ...input, id: input.operationId, projectId: input.targetProjectId };
+      io.readImport.mockResolvedValue(row);
+      return row;
+    });
+    io.invoke.mockImplementation(async command => {
+      if (command === 'project_store_list') return [];
+      throw new Error('创建前中断');
+    });
+    await expect(importNativeProjectArchiveFromSession(session, options)).rejects.toThrow('创建前中断');
+    await expect(importNativeProjectArchiveFromSession(session, { ...options, targetParentCandidate: undefined })).rejects.toThrow('冻结选项');
+    const controller = new AbortController();
+    controller.abort();
+    const aborted = importNativeProjectArchiveFromSession(session, { ...options, signal: controller.signal });
+    await expect(aborted).rejects.toBeInstanceOf(NativeProjectImportPausedError);
+    await expect(aborted).rejects.toMatchObject({ operationId: io.prepareImport.mock.calls[0][0].operationId });
+    await expect(importNativeProjectArchiveFromSession(session, options)).rejects.toThrow('创建前中断');
+    expect(io.prepareImport).toHaveBeenCalledTimes(1);
+    const input = io.prepareImport.mock.calls[0][0];
+    expect(input.targetParentSelected).toBe(true);
+    expect(JSON.stringify(input)).not.toMatch(/selected-grant|场景 \[一\]|\/preview/);
+    const creates = io.invoke.mock.calls.filter(([command]) => command === 'project_store_create');
+    expect(creates).toHaveLength(2);
+    for (const [, args] of creates) expect(args.input).toEqual({ name, kind: 'standalone',
+      projectId: input.targetProjectId, canvasId: input.next.canvases[0].id, parentCandidate: options.targetParentCandidate });
+    console.info('ARCHIVE_IMPORT_CANVAS', name, input.targetProjectId, input.next.canvases[0].id);
+  });
+
+  it.each(['standalone', 'series'])('AC-1 重启后用户续接未登记的 %s 时重新选择位置', async kind => {
+    io.readImport.mockResolvedValue(selected('prepared', kind));
+    io.invoke.mockImplementation(async command => {
+      if (command === 'project_store_list') return [];
+      if (command === 'project_store_pick_directory') return { candidateId: 'new-grant' };
+      if (command === 'project_store_create') return { entry: { ...registration, kind }, initialCanvasId: kind === 'standalone' ? canvasId : undefined };
+      return root;
+    });
+    await expect(resumeNativeProjectImport(operationId)).rejects.toThrow('已到媒体阶段');
+    const create = io.invoke.mock.calls.find(([command]) => command === 'project_store_create');
+    expect(create?.[1].input).toEqual({ name: '指定位置', kind, projectId, parentCandidate: { candidateId: 'new-grant' },
+      ...(kind === 'standalone' ? { canvasId } : {}) });
+    expect(io.invoke.mock.calls.map(([command]) => command)).toContain('claim_native_project_media_root');
+  });
+
+  it('AC-2 取消重新选择不会切到默认目录或推进日志', async () => {
+    io.invoke.mockImplementation(async command => command === 'project_store_list' ? [] : null);
+    await expect(resumeNativeProjectImport(operationId)).rejects.toThrow('取消');
+    expect(io.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(['project_store_list', 'project_store_pick_directory']);
+    expect(io.advanceImport).not.toHaveBeenCalled();
+  });
+
+  it('AC-2 预建回执丢失后只复用既有登记', async () => {
+    io.invoke.mockImplementation(async command => command === 'project_store_list' ? [registration] : root);
+    await expect(resumeNativeProjectImport(operationId)).rejects.toThrow('已到媒体阶段');
+    expect(io.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(['project_store_list', 'claim_native_project_media_root']);
+  });
+
+  it.each([{ origin: 'managed' }, { kind: 'series' }, { storageFormat: 'legacy' }])('AC-2 不接管冲突登记 %o', async mismatch => {
+    io.invoke.mockResolvedValue([{ ...registration, ...mismatch }]);
+    await expect(resumeNativeProjectImport(operationId)).rejects.toThrow('登记');
+    expect(io.advanceImport).not.toHaveBeenCalled();
+    expect(io.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(['project_store_list']);
+  });
+
+  it.each(['media_publishing', 'media_ready'] as const)('AC-2 %s 登记丢失时不重新创建或发布', async phase => {
+    io.readImport.mockResolvedValue(selected(phase));
+    io.invoke.mockResolvedValue([]);
+    await expect(resumeNativeProjectImport(operationId)).rejects.toThrow('登记');
+    expect(io.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(['project_store_list']);
+    expect(io.publishMedia).not.toHaveBeenCalled();
+    expect(io.commitImport).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('AC-3 SQLite 落盘失败保留原提交，续接成功才收尾且不重投，自选=%s', async custom => {
+    const row = custom ? selected('db_committed') : importJournal('db_committed');
+    const finalized = { ...row, phase: 'finalized', sourceRef: undefined };
+    io.readImport.mockResolvedValue(row);
+    io.advanceImport.mockResolvedValue(finalized);
+    io.upgrade.mockRejectedValueOnce(new Error('落盘失败')).mockResolvedValueOnce(undefined);
+    await expect(resumeNativeProjectImport(operationId)).rejects.toThrow('落盘失败');
+    // 重启扫描只回收 finalized。兼容没有目录选择标记的旧 db_committed。
+    await cleanupFinalizedNativeProjectImportSources();
+    expect(io.readImport).toHaveBeenCalledTimes(2);
+    expect(io.upgrade).toHaveBeenCalledTimes(1);
+    expect(io.advanceImport).not.toHaveBeenCalled();
+    expect(io.remove).not.toHaveBeenCalled();
+    await expect(resumeNativeProjectImport(operationId)).resolves.toMatchObject({ projectId });
+    io.readImport.mockResolvedValue(finalized);
+    await expect(resumeNativeProjectImport(operationId)).resolves.toMatchObject({ projectId });
+    expect(io.upgrade.mock.calls).toEqual([[row], [row]]);
+    expect(io.advanceImport).toHaveBeenCalledExactlyOnceWith(operationId, row.sequence, 'finalized');
+    expect(io.publishMedia).not.toHaveBeenCalled();
+    expect(io.commitHistory).not.toHaveBeenCalled();
+    expect(io.commitImport).not.toHaveBeenCalled();
+  });
+
+  it('AC-3 提交回执不符在升级之前拒绝', async () => {
+    io.readImport.mockResolvedValue({ ...selected('db_committed'), committedToken: anotherOperationId });
+    await expect(resumeNativeProjectImport(operationId)).rejects.toThrow('回执');
+    expect(io.upgrade).not.toHaveBeenCalled();
+    expect(io.advanceImport).not.toHaveBeenCalled();
   });
 });
 

@@ -197,8 +197,9 @@ export function createProjectNavigationActions(
         return undefined;
       }
       if (input.mode === 'relocate-existing') {
+        const selected = current.currentProjectId;
         const inspected = await projectStoreInspectCandidate(input.candidate);
-        if (current.currentProjectId !== get().currentProjectId) return undefined;
+        if (selected !== get().currentProjectId) return undefined;
         if (inspected.kind !== 'clone-conflict' || !getRegisteredFolderEntry(inspected.projectId)) {
           throw new Error(t('重新定位项目目录失败'));
         }
@@ -207,8 +208,13 @@ export function createProjectNavigationActions(
           return undefined;
         }
         if (!await get().relocateFolderProject(inspected.projectId, input.candidate)) return undefined;
-        if (currentOwner === inspected.projectId) return get().currentProjectId ?? undefined;
-        return get().switchProject(inspected.projectId);
+        const refreshed = get();
+        if (currentOwner === inspected.projectId) return refreshed.currentProjectId ?? undefined;
+        if (refreshed.currentProjectId !== selected) return undefined;
+        // 普通项目以画布 ID 列入导航，剧集以项目 ID 列入导航。改址后按新目录的归属重新取顶层项。
+        const target = refreshed.projects.find((item) => !item.parentId && nativeBinding(item)?.projectId === inspected.projectId);
+        if (!target) throw new Error(t('项目已登记，但目录刷新失败，请重试'));
+        return refreshed.switchProject(target.id);
       }
       if (hasMediaImportBlockingNavigation(current)) return undefined;
       const leavingReadonly = current.projectLoadStatus === 'readonly';

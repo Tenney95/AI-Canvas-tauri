@@ -87,6 +87,14 @@ function legacyTransaction(tx: IDBTransaction): MediaTransaction {
 
 function invalid(): never { throw new Error('媒体任务与目录项目身份不一致'); }
 
+type HistorySnapshot = { meta: ProjectMetaSnapshot; canvas: FolderCanvasMeta; storageRootRef: string };
+class HistoryCanvasAdvanced extends Error {}
+
+function sameCanvasIdentity(a: FolderCanvasMeta, b: FolderCanvasMeta) {
+  return a.id === b.id && a.projectId === b.projectId && a.epoch === b.epoch && a.episodeId === b.episodeId
+    && a.storageRootRef === b.storageRootRef && a.revisionScope === b.revisionScope;
+}
+
 function matchOwner(row: unknown, owner: string, key?: string): void {
   if (!row || typeof row !== 'object') return invalid();
   const value = row as { projectId?: string; ownerProjectId?: string; binding?: { ownerProjectId?: string } };
@@ -96,6 +104,7 @@ function matchOwner(row: unknown, owner: string, key?: string): void {
 
 class DirectoryMediaTransaction implements MediaTransaction {
   readonly operations: ProjectWriteOp[] = [];
+  historySnapshot?: HistorySnapshot;
   private readonly canvases = new Map<string, Promise<CanvasDocument | null>>();
   private readonly inserted = new Set<string>();
   private updatedCanvas?: CanvasDocument;
@@ -131,7 +140,7 @@ class DirectoryMediaTransaction implements MediaTransaction {
     return inputs;
   }
 
-  private async canvas(key: string) {
+  private async canvas(key: string, historyRead = false) {
     const meta = await this.canvasMeta(key);
     if (!meta) return undefined;
     let promise = this.canvases.get(key);
@@ -140,8 +149,15 @@ class DirectoryMediaTransaction implements MediaTransaction {
       this.canvases.set(key, promise);
     }
     const canvas = await promise;
-    if (!canvas || canvas.projectId !== this.owner || canvas.id !== key || canvas.epoch !== meta.epoch
-      || canvas.episodeId !== meta.episodeId || canvas.revision !== meta.revision) return invalid();
+    if (!canvas || !sameCanvasIdentity(canvas, meta)) return invalid();
+    if (historyRead) {
+      const { project, meta: snapshot } = this.overview;
+      if (!project || project.epoch !== snapshot.epoch || !Number.isSafeInteger(snapshot.changeRevision)
+        || !Number.isSafeInteger(canvas.revision) || !Number.isSafeInteger(meta.revision)) return invalid();
+      this.historySnapshot = { meta: snapshot, storageRootRef: project.storageRootRef, canvas: { ...meta, revision: canvas.revision } };
+      if (canvas.revision > meta.revision) throw new HistoryCanvasAdvanced();
+    }
+    if (canvas.revision !== meta.revision) return invalid();
     return canvas;
   }
 
@@ -173,7 +189,7 @@ class DirectoryMediaTransaction implements MediaTransaction {
   }
 
   async get(store: string, key: string): Promise<unknown> {
-    if (store === CANVASES) return this.canvas(key);
+    if (store === CANVASES) return this.canvas(key, true);
     if (store === EXCHANGE) {
       if (key.startsWith('video-editor:')) {
         const id = key.slice('video-editor:'.length);
@@ -255,6 +271,8 @@ class DirectoryMediaTransaction implements MediaTransaction {
     this.options.signal?.throwIfAborted();
     if (!this.operations.length && !this.checkTransfers) {
       const fresh = await projectStoreRead<ProjectMetaSnapshot>(this.owner, { op: 'meta' });
+      if (this.historySnapshot && (fresh.projectId !== this.owner || fresh.epoch !== meta.epoch
+        || !Number.isSafeInteger(fresh.changeRevision) || fresh.changeRevision < meta.changeRevision)) return invalid();
       return fresh.projectId === this.owner && fresh.changeRevision === meta.changeRevision && fresh.epoch === meta.epoch;
     }
     const receipt = await projectStoreCommit(this.owner, {
@@ -285,21 +303,39 @@ export async function transactMedia<T>(db: MediaDatabase, mode: IDBTransactionMo
   }, stores, strict, onCommitted);
 
   const owner = db.owner;
+  let previous: HistorySnapshot | undefined;
   // 只重算尚未提交的本地读写，不重试网络、文件 IO 或提交后的运行时投影。
   for (let attempt = 0; attempt < 3; attempt++) {
     options.signal?.throwIfAborted();
     let overview = await projectStoreRead<FolderProjectOverview>(owner, { op: 'projectOverview' });
     if (!isNativeProjectId(owner) || overview.project?.id !== owner || overview.meta.projectId !== owner) return invalid();
-    if (overview.meta.migratedFromIdbAt && getActiveFolderProjectId() === owner && await migrateMediaReceipts(overview)) {
+    if (previous) {
+      // 历史读取期间可能恰好保存画布。只重读同一代项目中确已推进的快照，不再执行迁移。
+      const { canvas } = previous;
+      const current = overview.canvases.find(item => item.id === canvas.id);
+      if (overview.meta.epoch !== previous.meta.epoch || overview.project.epoch !== previous.meta.epoch
+        || overview.project.storageRootRef !== previous.storageRootRef
+        || !Number.isSafeInteger(overview.meta.changeRevision) || overview.meta.changeRevision <= previous.meta.changeRevision
+        || !current || !sameCanvasIdentity(current, canvas) || current.revision < canvas.revision) return invalid();
+    } else if (overview.meta.migratedFromIdbAt && getActiveFolderProjectId() === owner && await migrateMediaReceipts(overview)) {
       overview = await projectStoreRead<FolderProjectOverview>(owner, { op: 'projectOverview' });
       if (overview.project?.id !== owner || overview.meta.projectId !== owner) return invalid();
     }
     const tx = new DirectoryMediaTransaction(owner, overview, options);
-    const result = await work(tx);
+    let result: T;
+    try { result = await work(tx); }
+    catch (error) {
+      if (mode !== 'readonly' || !(error instanceof HistoryCanvasAdvanced) || !tx.historySnapshot) throw error;
+      previous = tx.historySnapshot;
+      continue;
+    }
     try {
-      if (!await tx.finish(mode)) continue;
+      if (!await tx.finish(mode)) {
+        if (mode === 'readonly') previous = tx.historySnapshot;
+        continue;
+      }
     } catch (error) {
-      if (attempt < 2 && error instanceof Error && 'code' in error && error.code === 'versionConflict') continue;
+      if (!tx.historySnapshot && attempt < 2 && error instanceof Error && 'code' in error && error.code === 'versionConflict') continue;
       throw error;
     }
     try { onCommitted?.(result); }

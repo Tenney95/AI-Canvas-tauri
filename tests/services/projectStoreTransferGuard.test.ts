@@ -279,6 +279,82 @@ it('AC-6 hands off an existing upgrade without taking the foreground back from a
   expect(getActiveFolderProjectId()).toBe(otherId);
 });
 
+async function importedProject() {
+  const { readNativeProjectCapture } = await import('../../src/services/indexedDb/nativeProjectRepository');
+  const { refreshFolderRegistryCache } = await import('../../src/services/projectStore/registryCache');
+  const { upgradeImportedProjectToFolder } = await import('../../src/services/projectStore/legacyNativeUpgrade');
+  const capture = await readNativeProjectCapture(projectId, { factory: indexedDB });
+  const next = capture!.aggregate;
+  const imported = { ...entry, kind: 'standalone', origin: 'external' };
+  ipc.list.mockResolvedValue([imported]);
+  ipc.open.mockResolvedValue({ entry: imported, manifest: {} });
+  await refreshFolderRegistryCache();
+  meta.changeRevision = 0;
+  delete meta.migratedFromIdbAt;
+  const operation: Parameters<typeof upgradeImportedProjectToFolder>[0] = {
+    projectId, operationId, mode: 'import-new', phase: 'db_committed', committedToken: operationId,
+    id: operationId, kind: 'project-model-import', schemaVersion: 1, generation: 1, sessionId: 'native-project',
+    packageDigest: 'test-package', intentDigest: 'test-intent', targetProjectId: projectId, expected: null,
+    next: { ...next, previews: [], bindings: [] }, targetParentSelected: true, exchange: capture!.exchange,
+    idMap: [], history: [], media: [], sequence: 3, createdAt: 1, updatedAt: 2, cleanup: 'retain-until-unreferenced',
+  };
+  return { next, run: () => upgradeImportedProjectToFolder(operation) };
+}
+
+it('materializes the selected folder even when the initial shell was cached before resuming', async () => {
+  const { run } = await importedProject();
+  ipc.commit.mockImplementation(async (_owner: string, batch: ProjectCommitBatch) => {
+    if (batch.bumpChangeRevision) meta.changeRevision++;
+    return { projectId, changeRevision: meta.changeRevision };
+  });
+  await run();
+  expect(ipc.open).toHaveBeenCalledWith({ projectId, mode: 'open-registered' });
+  expect(ipc.commit).toHaveBeenCalledWith(projectId, expect.objectContaining({
+    expectedChangeRevision: 0, operations: expect.arrayContaining([expect.objectContaining({ op: 'patchCanvasGraph', canvasId })]),
+  }));
+  expect(meta.changeRevision).toBeGreaterThan(0);
+});
+
+it('rejects a stale managed registration instead of importing into a different location', async () => {
+  const { run } = await importedProject();
+  ipc.open.mockResolvedValue({ entry: { ...entry, kind: 'standalone', origin: 'managed' }, manifest: {} });
+  await expect(run()).rejects.toThrow();
+  expect(ipc.commit).not.toHaveBeenCalled();
+});
+
+it.each([0, 1])('rejects an unrelated canvas in an imported database at revision %s', async rev => {
+  const { next, run } = await importedProject();
+  meta.changeRevision = rev;
+  ipc.read.mockResolvedValueOnce({ meta, project, episodes: [], canvases: [{ ...next.canvases[0], id: 'c2-wrong' }] });
+  await expect(run()).rejects.toThrow();
+  expect(ipc.commit).not.toHaveBeenCalled();
+});
+
+it('checks the graph before accepting an already registered import on resume', async () => {
+  const { next, run } = await importedProject();
+  meta.changeRevision = 1;
+  const canvas = next.canvases[0];
+  canvas.nodes = [{ id: 'expected-node' }];
+  ipc.read.mockResolvedValueOnce({ meta, project, episodes: [], canvases: [canvas] })
+    .mockResolvedValueOnce({ ...canvas, nodes: [] });
+  await expect(run()).rejects.toThrow('原导入画布内容不完整');
+  expect(ipc.commit).not.toHaveBeenCalled();
+  ipc.read.mockResolvedValueOnce({ meta, project, episodes: [], canvases: [canvas] }).mockResolvedValueOnce(canvas);
+  await run();
+  expect(ipc.commit).not.toHaveBeenCalled();
+});
+
+it('keeps a failed graph publication retryable without treating the core rows as complete', async () => {
+  const { run } = await importedProject();
+  ipc.commit.mockImplementation(async (_owner: string, batch: ProjectCommitBatch) => {
+    if (batch.operations.some(op => op.op === 'patchCanvasGraph')) throw new Error('graph not committed');
+    if (batch.bumpChangeRevision) meta.changeRevision++;
+    return { projectId, changeRevision: meta.changeRevision };
+  });
+  await expect(run()).rejects.toThrow('graph not committed');
+  expect(meta.changeRevision).toBe(0);
+});
+
 async function openForImageMove() {
   const invoke = vi.fn(async (_command: string, _input: { action: string }) => undefined);
   vi.stubGlobal('window', { __TAURI_INTERNALS__: { invoke } });

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppState } from '../../src/store/useAppStore';
 import type { ProjectNavigationContext } from '../../src/store/store.projects';
 import { createProjectNavigationActions } from '../../src/store/projects/projectNavigationActions';
+import { projectNativeCatalogEntry } from '../../src/store/nativeProjectView';
 import * as registry from '../../src/services/projectStore/registryCache';
 import * as client from '../../src/services/projectStore/client';
 
@@ -27,8 +28,6 @@ vi.mock('../../src/services/indexedDb/nativeProjectRepository', () => ({}));
 vi.mock('../../src/services/projectStore/legacyNativeUpgrade', () => ({}));
 vi.mock('../../src/services/projectTransfer/nativeProjectImportService', () => ({}));
 vi.mock('../../src/services/projectModelRouter', () => ({}));
-vi.mock('../../src/store/store.utils', () => ({}));
-vi.mock('../../src/store/nativeProjectView', () => ({}));
 vi.mock('../../src/services/chat/assistantScope', () => ({}));
 vi.mock('../../src/services/webviewRecoveryService', () => ({}));
 
@@ -62,7 +61,37 @@ function fixture(active = true) {
   const actions = createProjectNavigationActions(set as Parameters<typeof createProjectNavigationActions>[0], get,
     {} as Parameters<typeof createProjectNavigationActions>[2], context as unknown as ProjectNavigationContext);
   Object.assign(state, actions, { refreshProjectCatalog: vi.fn(async () => {}) });
-  return { state, actions, context };
+  return { state, actions, context, get };
+}
+
+function closedProject(kind: 'standalone' | 'series' = 'standalone') {
+  const { state, context, actions, get } = fixture(false);
+  const fresh = 'c2-33333333-3333-4333-8333-333333333333';
+  const project = { id: owner, name: entry.name, kind, createdAt: 1, updatedAt: 2, epoch: 1,
+    dataFolder: owner, storageRootRef: owner, storageBindings: [] };
+  const episodes = kind === 'series' ? [canvas, fresh].map((canvasId, i) => ({
+    id: `e2-${i}`, projectId: owner, canvasId, name: `分集 ${i}`, orderRank: 2 - i, createdAt: 1, updatedAt: 2,
+    epoch: 1, revision: 1, settingsPolicy: { mode: 'inherit' as const, overrides: {} },
+  })) : [];
+  const catalog = { dataModel: 'native' as const, project, episodes,
+    episodeIds: episodes.map((item) => item.id), canvasIds: episodes.length ? [canvas, fresh] : [fresh] };
+  const other = projectNativeCatalogEntry({ ...catalog, project: { ...project, id: 'p2-other', kind: 'standalone' },
+    episodes: [], episodeIds: [], canvasIds: ['c2-other'] });
+  const current = get();
+  current.projects = projectNativeCatalogEntry(episodes.length ? catalog : { ...catalog, canvasIds: [canvas] });
+  current.saveCurrentProject = vi.fn(async () => undefined);
+  const switched = vi.spyOn(current, 'switchProject');
+  state.refreshProjectCatalog.mockImplementation(async () => {
+    current.projects = [...other, ...projectNativeCatalogEntry(catalog).reverse()];
+  });
+  context.loadProjectCatalog.mockResolvedValue(catalog);
+  vi.mocked(client.projectStoreInspectCandidate).mockResolvedValue({
+    kind: 'clone-conflict', projectId: owner, name: entry.name, projectKind: kind,
+    candidateRootPath: '/new', registeredRootPath: '/old', registeredRootExists: false,
+  });
+  vi.mocked(client.projectStoreRelocate).mockResolvedValue({ ...entry, kind });
+  const open = () => actions.openExternalFolderProject({ mode: 'relocate-existing', candidate });
+  return { state, context, current, switched, open, fresh };
 }
 
 describe('project relocation', () => {
@@ -92,6 +121,51 @@ describe('project relocation', () => {
     expect(await actions.openExternalFolderProject({ mode: 'relocate-existing', candidate })).toBe(canvas);
     expect(client.projectStoreRelocate).toHaveBeenCalledWith(owner, candidate);
     expect(context.activateNativeProject).toHaveBeenCalledTimes(1);
+  });
+  describe('关闭后打开同 ID 文件夹并重绑', () => {
+    beforeEach(() => { vi.useFakeTimers(); registry.setActiveFolderProjectId(null); });
+    afterEach(() => { vi.useRealTimers(); });
+    it('按归属找到刷新后的普通项目画布，跳过同名项目及旧画布', async () => {
+      const { current, context, switched, open, fresh } = closedProject();
+      expect(current.projects.map((row) => row.id)).toEqual([canvas]);
+      expect(await open()).toBe(fresh);
+      expect(switched).toHaveBeenCalledWith(fresh);
+      expect(context.rememberActiveProject).toHaveBeenCalledWith(fresh);
+      expect(current.loadProjectMemoriesForProject).toHaveBeenCalledWith(owner);
+    });
+    it('剧集仍从顶层项目按分集顺序进入第一集', async () => {
+      const { switched, open, fresh } = closedProject('series');
+      expect(await open()).toBe(fresh);
+      expect(switched).toHaveBeenCalledWith(owner);
+    });
+    it('刷新后缺少所属导航项时明确报错，不切换同名项目', async () => {
+      const { state, current, switched, open } = closedProject();
+      state.refreshProjectCatalog.mockImplementation(async () => {
+        current.projects = current.projects.map((row) => ({ ...row, nativeView: { projectId: 'p2-other' } }));
+      });
+      await expect(open()).rejects.toThrow('项目已登记，但目录刷新失败，请重试');
+      expect(switched).not.toHaveBeenCalled();
+    });
+    it('目录刷新时用户已切到其他项目，不抢回画布', async () => {
+      const { state, current, switched, open } = closedProject();
+      state.refreshProjectCatalog.mockImplementation(async () => { current.currentProjectId = 'c2-other'; });
+      expect(await open()).toBeUndefined();
+      expect(switched).not.toHaveBeenCalled();
+    });
+    it('重绑失败不切换，保留原登记', async () => {
+      const { switched, open } = closedProject();
+      vi.mocked(client.projectStoreRelocate).mockRejectedValueOnce(new Error('offline'));
+      expect(await open()).toBeUndefined();
+      expect(switched).not.toHaveBeenCalled();
+      expect(registry.getRegisteredFolderEntry(owner)?.rootPath).toBe('/old');
+    });
+    it('重绑后的画布加载失败不返回已打开', async () => {
+      const { context, state, open } = closedProject();
+      context.activateNativeProject.mockRejectedValueOnce(new Error('invalid view'));
+      expect(await open()).toBeUndefined();
+      expect(state.showToast).toHaveBeenCalledWith('invalid view', 'error');
+      expect(registry.getRegisteredFolderEntry(owner)?.rootPath).toBe('/new');
+    });
   });
   it('文件正在发布时禁止移动，项目切换时也拒绝新发布', async () => {
     const { actions } = fixture();
