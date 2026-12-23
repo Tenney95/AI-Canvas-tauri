@@ -112,6 +112,57 @@ describe('desktop protected video streaming handoff', () => {
     intervalMs: 1, maxAttempts: 2,
   });
 
+  const relayBase = 'https://api.relayonapi.com/v1';
+  const direct = 'https://cdn.example/movie.mp4?sig=a%2Fb%2Bc&expires=123';
+  const relayPoll = (): ResolvedModelProtocolPoll => ({
+    ...buildPoll(relayBase), resultUrlFallbackPaths: ['url', 'video_url', 'content.video_url'],
+  });
+  const queryRelay = (poll: ResolvedModelProtocolPoll) =>
+    pollResolvedModelProtocol(poll, 'fixture+key', undefined, relayBase, undefined, undefined, taskId, 'relayonapi');
+
+  it.each([
+    { url: direct, video_url: 'https://cdn.example/other.mp4' },
+    { url: 'not-a-url', video_url: direct },
+    { video_url: ['invalid', direct, 'https://cdn.example/other.mp4'] },
+    { content: { video_url: direct } },
+    { url: relayPoll().resultDownload!.url, content: { video_url: direct } },
+  ])('pairs one signed link with the same RelayOn content request %#', async (result) => {
+    runtime.desktop = true;
+    const poll = relayPoll();
+    const primary = poll.resultDownload!.url;
+    const network = vi.fn().mockResolvedValueOnce(json({ status: 'completed', task_id: taskId, site_task_id: 'site', ...result }));
+    vi.stubGlobal('fetch', network);
+    await expect(queryRelay(poll)).resolves.toEqual({ urls: [primary], videoDownloadAlternates: [{ primary, alternate: direct }] });
+    expect(network).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['completed', 'failed'])('rejects a mismatched RelayOn download task before handling %s', async (status) => {
+    runtime.desktop = true;
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json({ status, id: taskId, task_id: 'foreign', url: direct })));
+    await expect(queryRelay(relayPoll())).rejects.toThrow('与原任务 ID 不一致');
+  });
+
+  it.each(['http://cdn.example/v.mp4', 'https://user:pass@cdn.example/v.mp4',
+    'https://cdn.example/v.mp4?key=fixture%2Bkey', relayBase + '/videos/other/content', '//cdn.example/v.mp4',
+  ])('does not use an unsafe RelayOn alternate %#', async (url) => {
+    runtime.desktop = true;
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json({ status: 'completed', url })));
+    const poll = relayPoll();
+    await expect(queryRelay(poll)).resolves.toEqual({ urls: [poll.resultDownload!.url] });
+  });
+
+  it('lets a built-in RelayOn direct-link task use its own content endpoint only when no usable link exists', async () => {
+    runtime.desktop = true;
+    const poll = { ...relayPoll(), resultDownload: undefined, resultUrlPath: 'url' };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json({ status: 'completed', content: { video_url: direct } }))
+      .mockResolvedValueOnce(json({ status: 'completed', video_url: [direct, 'https://cdn.example/other.mp4'] }))
+      .mockResolvedValueOnce(json({ status: 'completed' })).mockResolvedValueOnce(json({ status: 'completed' })));
+    await expect(queryRelay(poll)).resolves.toEqual({ urls: [direct] });
+    await expect(queryRelay(poll)).resolves.toEqual({ urls: [direct] });
+    await expect(queryRelay(poll)).resolves.toEqual({ urls: [poll.url + '/content'] });
+    await expect(queryRelay({ ...poll, resultUrlFallbackPaths: undefined })).rejects.toThrow('未返回配置的结果');
+  });
+
   it.each([
     ['relayonapi', 'https://api.relayonapi.com/v1'],
     ['relayonapi', 'https://relayonapi.com/v1'],

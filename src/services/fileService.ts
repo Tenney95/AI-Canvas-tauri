@@ -1004,8 +1004,11 @@ export async function downloadUrlAndSave(
           : await downloadRemoteMediaToPath(remoteRequest, destPath, expectedMediaKind, options).catch(async (error: unknown) => {
             const failure = describeMediaPersistenceFailure(error);
             if (fallbackPrefix !== 'ai-video' || !options?.mediaDownloadAccess || options.signal?.aborted || isAbortError(error)
-              || !['http', 'network', 'timeout'].includes(failure.kind)) throw error;
-            const alternate = (await import('./ai/modelProtocolPoll')).getVideoDownloadAlternate(options.mediaDownloadAccess, url);
+              || !['http', 'network', 'timeout', 'invalid_media'].includes(failure.kind)) throw error;
+            const { getVideoDownloadAlternate, isRelayonVideoContentUrl } = await import('./ai/modelProtocolPoll');
+            // 万象 /content 也可能以 HTTP 200 返回非视频正文。
+            if (failure.kind === 'invalid_media' && !isRelayonVideoContentUrl(url, options.mediaDownloadAccess.origin)) throw error;
+            const alternate = getVideoDownloadAlternate(options.mediaDownloadAccess, url);
             if (!alternate) throw error;
             await options.assertCurrent?.();
             throwIfMediaReadAborted(options.signal);

@@ -24,6 +24,7 @@ import { assertMinimaxQueryResponse, usesMinimaxModelProtocol } from '../provide
 import { assertSandOrigin, sandSite } from '../providers/sandVideoContract';
 import { assertMagiGatewayOrigin, magiVideoGateway } from '../providers/magiVideoGateways';
 import { RELAYON_VIDEO_RESULT_URL_PATHS, usesRelayonModelProtocol } from '../providers/relayonModelManifest';
+import { isRelayonOfficialBaseUrl } from '../relayonProviderGroups';
 import { nextRouterPollOptions } from '../providers/nextRouterVideoManifest';
 import { assertGrsaiVideoQueryIdentity } from '../providers/grsaiMedia';
 import { assertCccMetasoV2Receipt, cccMetasoV2Protocol, isCccMetasoV2TaskId, usesCccMetasoV2Model, CCC_METASO_V2_SERVER, CCC_METASO_REFERENCES_SERVER, CCC_VIDEO_H3_MODEL_ID } from '../providers/cccVideoModelManifest';
@@ -176,6 +177,9 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
   if (catalogId === 'next-router' && frozenModelId && !binding?.credentialProof) {
     throw new Error('Next Router 原任务缺少凭据证明，请到原平台核对');
   }
+  if (catalogId === 'relayonapi' && frozenModelId && (!binding?.credentialProof || !isRelayonOfficialBaseUrl(configuredBaseUrl))) {
+    throw new Error('万象原任务的连接或凭据无法核对，原任务已保留');
+  }
   const sand = frozenModelId ? sandSite(catalogId, frozenModelId) : undefined;
   const gateway = frozenModelId ? magiVideoGateway(catalogId, frozenModelId) : undefined;
   if ((sand || gateway) && !binding?.credentialProof) throw new Error('MAGI-2 原任务缺少凭据证明，请到原平台核对');
@@ -214,8 +218,9 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
       const poll = { ...resolved,
         ...nextRouterPollOptions(catalogId, binding?.modelId ?? general?.model.modelId),
         ...(options.maxQueryDurationMs === undefined ? {} : { maxDurationMs: Math.min(resolved.maxDurationMs ?? Infinity, options.maxQueryDurationMs) }),
-        ...(catalogId === 'relayonapi' && record.category === 'video' && general && usesRelayonModelProtocol(general.model.modelId, general.model.executionProfile)
-          ? { resultUrlFallbackPaths: [...new Set(RELAYON_VIDEO_RESULT_URL_PATHS)] } : {}) };
+        ...(catalogId === 'relayonapi' && record.category === 'video'
+          && (frozenModelId || general && usesRelayonModelProtocol(general.model.modelId, general.model.executionProfile))
+          ? { resultUrlFallbackPaths: [...RELAYON_VIDEO_RESULT_URL_PATHS] } : {}) };
       // Same original query for public and staged H3 inputs. The server redacts
       // staging links; opt out of query request/response debug tracing as well.
       const sensitive = cccMetasoV2 || getProviderPolicy(catalogId).upload === 'volcengine-tos'

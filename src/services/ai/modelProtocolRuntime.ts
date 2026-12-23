@@ -594,8 +594,10 @@ export async function runConfiguredModelProtocol(
         signal?.throwIfAborted();
         const baseline = await captureNativeVideoSubmissionBaseline(nativeContext!, options.nodeId!, undefined, scheme, { preparedReferences: true, preparation: nativePreparation });
         const queryDigest = await nativeProtocolQueryDigest(options.model.modelId, protocol);
+        const allowQueryContract = catalogId !== 'relayonapi' || (usesRelayonProtocol && isRelayonOfficialBaseUrl(baseUrl));
         const serverId = cccExtended ? CCC_METASO_REFERENCES_SERVER : cccMetasoV2 ? CCC_METASO_V2_SERVER
-          : protocol.mode === 'async' ? await captureNativeQueryContractId(catalogId, options.category, options.model.modelId, queryDigest) : undefined;
+          : protocol.mode === 'async' && allowQueryContract
+            ? await captureNativeQueryContractId(catalogId, options.category, options.model.modelId, queryDigest) : undefined;
         if (fixedMagi && !serverId) throw new Error('MAGI-2 原生查询合同未登记，未提交请求');
         const operationId = cccOperationId ?? crypto.randomUUID();
         const credentialProof = serverId ? await nativeQueryCredentialProof(operationId, options.model.providerConfigId, provider.apiKey) : undefined;
@@ -698,9 +700,7 @@ export async function runConfiguredModelProtocol(
     const poll = { ...submitted.poll, maxDurationMs: submitted.poll.maxDurationMs ?? MEDIA_POLL_MAX_DURATION_MS,
       ...(usesVolcengineTos ? { sensitive: true } : {}),
       ...nextRouterPollOptions(catalogId, options.model.modelId),
-      ...(catalogId === 'relayonapi' && options.category === 'video'
-        && usesRelayonModelProtocol(options.model.modelId, options.model.executionProfile)
-        ? { resultUrlFallbackPaths: [...new Set(RELAYON_VIDEO_RESULT_URL_PATHS)] } : {}),
+      ...(usesRelayonProtocol ? { resultUrlFallbackPaths: [...RELAYON_VIDEO_RESULT_URL_PATHS] } : {}),
     };
     if (usesVolcengineTos) {
       // 上游也可能回显素材；只保留安全任务身份，签名输入不能随 resolved poll 落盘。

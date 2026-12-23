@@ -905,6 +905,54 @@ describe('persistMediaUrlToProjectData', () => {
     ));
   });
 
+  it.each(['HTTP 404', '媒体下载连接失败', '下载结果不是有效视频', '磁盘空间不足', 'cancel'] as const)(
+    'keeps RelayOn credentials on the original task and only uses its signed CDN after remote failure (%s)', async (failure) => {
+      const { pollResolvedModelProtocol, withVideoDownloadAlternates } = await import('../../src/services/ai/modelProtocolPoll');
+      const access = { providerConfigId: 'relay-video', origin: 'https://api.relayonapi.com', auth: { type: 'bearer' as const } };
+      const base = access.origin + '/v1';
+      const id = 'task_123';
+      const query = base + '/videos/' + id;
+      const primary = query + '/content';
+      const alternate = 'https://cdn.example/movie.mp4?signature=keep%2Fthis%2Bvalue&expires=123';
+      const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ id, status: 'completed', video_url: alternate }));
+      vi.stubGlobal('fetch', fetcher);
+      const polled = await pollResolvedModelProtocol({
+        method: 'GET', url: query, auth: access.auth, intervalMs: 1, maxAttempts: 1,
+        statusPath: 'status', successValues: ['completed'], failureValues: ['failed'], errorPath: 'error.message',
+        resultMimeType: 'video/mp4', resultDownload: { url: primary }, resultUrlFallbackPaths: ['url', 'video_url', 'content.video_url'],
+      }, 'relay-fixture', undefined, base, undefined, undefined, id, 'relayonapi');
+      expect(polled.urls).toEqual([primary]);
+      const authorized = withVideoDownloadAlternates(access, polled.videoDownloadAlternates);
+      expect(JSON.stringify(authorized)).toBe(JSON.stringify(access));
+      const downloadAccess = { origin: access.origin, headers: { Authorization: 'Bearer relay-fixture' } };
+      mocks.resolveMediaDownloadRequest.mockResolvedValue({ url: primary, downloadAccess });
+      const controller = new AbortController();
+      const filePath = '/project/data/万象.mp4';
+      mocks.invoke.mockImplementationOnce(async () => {
+        if (failure === 'cancel') controller.abort();
+        throw new Error(failure === 'cancel' ? 'HTTP 404' : failure);
+      }).mockResolvedValue({ path: filePath, totalBytes: 1024, contentType: 'video/mp4' });
+      const persisted = persistMediaUrlToProjectData(polled.urls![0], 'project-1', 'ai-video', '万象',
+        { mediaDownloadAccess: authorized, namedRootVideo: true, signal: controller.signal });
+      const useCdn = failure === 'HTTP 404' || failure === '媒体下载连接失败' || failure === '下载结果不是有效视频';
+      if (useCdn) {
+        const saved = await persisted;
+        expect(saved).toMatchObject({ filePath, mediaUrl: `asset://${filePath}`, sourceUrl: `asset://${filePath}` });
+        expect(JSON.stringify(saved)).not.toMatch(/signature|relay-fixture/);
+      } else await expect(persisted).rejects.toBeDefined();
+
+      expect(fetcher).toHaveBeenCalledExactlyOnceWith(query, expect.objectContaining({ method: 'GET', headers: downloadAccess.headers }));
+      expect(mocks.resolveMediaDownloadRequest).toHaveBeenCalledExactlyOnceWith(primary, authorized);
+      const downloads = mocks.invoke.mock.calls.filter(([command]) => command === 'download_file_streamed').map(([, args]) => args);
+      expect(downloads.map(({ url }) => url)).toEqual(useCdn ? [primary, alternate] : [primary]);
+      expect(downloads[0]).toMatchObject({ downloadAccess, destinationPath: filePath, expectedMediaKind: 'video' });
+      if (useCdn) {
+        expect(downloads[1]).toMatchObject({ destinationPath: filePath, expectedMediaKind: 'video' });
+        expect(downloads[1]).not.toHaveProperty('downloadAccess');
+      }
+    },
+  );
+
   it.each(['ok', 'HTTP 404', '磁盘空间不足', 'cancel', 'stale'] as const)(
     'uses ToAPIs same-item alternate only after a real remote failure (%s)', async (outcome) => {
       const { withVideoDownloadAlternates } = await import('../../src/services/ai/modelProtocolPoll');
