@@ -7,7 +7,7 @@
  * - 文件夹 / `project.aicproj` 经 Rust `project_store_inspect_candidate` 核验后严格原地打开，
  *   绝不移动或复制到全局保存根目录，并完整覆盖重复打开、克隆冲突、损坏备份恢复、普通目录二次确认与 v0.11.x 升级。
  */
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
 import { FolderOpen, FileCode2, Upload } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
@@ -64,7 +64,8 @@ export default function OpenOrImportProjectDialog({
   const dropHintId = useId();
   const initialHandledRef = useRef(false);
 
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(() => isDesktop && !!initialDroppedPath
+    && classifyDroppedProjectPaths([initialDroppedPath]).kind === 'folder-or-manifest');
   const [dragOver, setDragOver] = useState(false);
   const [dropUnavailable, setDropUnavailable] = useState(false);
   const [error, setError] = useState('');
@@ -73,11 +74,8 @@ export default function OpenOrImportProjectDialog({
   const [initName, setInitName] = useState('');
   const [selectedBackup, setSelectedBackup] = useState('');
 
-  const inspectCandidate = async (nextCandidate: CandidateInput) => {
-    setBusy(true);
-    setError('');
-    try {
-      const result = await projectStoreInspectCandidate(nextCandidate);
+  const inspectCandidate = (nextCandidate: CandidateInput) =>
+    projectStoreInspectCandidate(nextCandidate).then((result) => {
       setCandidate(nextCandidate);
       setInspection(result);
       if (result.kind === 'plain-folder') {
@@ -86,14 +84,15 @@ export default function OpenOrImportProjectDialog({
         const sorted = sortBackupsNewestFirst(result.backups);
         setSelectedBackup(sorted[0]?.fileName ?? '');
       }
-    } catch (cause) {
+    }).catch((cause: unknown) => {
       setCandidate(null);
       setInspection(null);
       setError(cause instanceof Error ? cause.message : t('检查项目目录失败，请确认路径是否有效'));
-    } finally {
-      setBusy(false);
-    }
-  };
+    }).finally(() => setBusy(false));
+
+  const inspectDroppedPath = useEffectEvent((droppedPath: string) => {
+    void inspectCandidate({ droppedPath });
+  });
 
   useEffect(() => {
     if (!initialDroppedPath || initialHandledRef.current) return;
@@ -104,7 +103,7 @@ export default function OpenOrImportProjectDialog({
       return;
     }
     if (classified.kind === 'folder-or-manifest' && isDesktop) {
-      void inspectCandidate({ droppedPath: classified.path });
+      inspectDroppedPath(classified.path);
     }
   }, [initialDroppedPath, isDesktop, onSwitchToArchiveImport]);
 
@@ -136,7 +135,9 @@ export default function OpenOrImportProjectDialog({
             onSwitchToArchiveImport(classified.path);
             return;
           }
-          void inspectCandidate({ droppedPath: classified.path });
+          setBusy(true);
+          setError('');
+          inspectDroppedPath(classified.path);
         }
       });
       if (active) unlisten = stop;

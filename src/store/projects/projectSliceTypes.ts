@@ -182,6 +182,8 @@ export interface ProjectSlice {
   moveGlobalAssetToFolder: (file: fileService.AssetFileEntry, selection: fileService.AssetFolderSelection,
     options?: fileService.FileTransferOptions) => Promise<{ path: string; moved: boolean }>;
   renameAssetFile: (file: fileService.AssetFileEntry, name: string, projectId?: string) => Promise<fileService.AssetFileRenameResult>;
+  renameNodeMediaFile: (path: string, label: string, projectId: string, assetId?: string) =>
+    ReturnType<typeof fileService.renameProjectFileToLabel>;
   repairAssetLocations: (preview: AssetRepairPreview, assetIds: readonly string[], options?: DramaAssetWriteOptions) => Promise<number>;
   cleanupMissingAssets: (preview: AssetRepairPreview, assetIds: readonly string[], options?: DramaAssetWriteOptions) => Promise<number>;
 }

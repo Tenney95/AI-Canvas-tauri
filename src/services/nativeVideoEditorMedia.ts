@@ -13,7 +13,8 @@ function checkPath(path: string): string {
 }
 
 // 只在本次保存或恢复中共享已验证的画布归属。独立剪辑窗口仍通过原会话租约读取项目目录。
-function editorPaths(canvasId: string, root: string, files: ClipFiles, assertCurrent: () => Promise<void>) {
+function editorPaths(canvasId: string, root: string, files: ClipFiles, assertCurrent: () => Promise<void>,
+  windowSubroots?: readonly string[]) {
   const readTarget = async () => {
     const { readNativeOutputHistoryTarget } = await import('./indexedDb/nativeProjectRepository');
     const target = await readNativeOutputHistoryTarget(canvasId);
@@ -21,14 +22,15 @@ function editorPaths(canvasId: string, root: string, files: ClipFiles, assertCur
     if (!target || target.canvas.id !== canvasId || target.project.id !== files.getNativeProjectOwner(canvasId)) {
       throw new Error('剪辑素材不属于当前作品');
     }
-    return target.project;
+    return target.project.storageBindings.map((binding) => binding.rootRef).filter((ref) => ref !== target.project.storageRootRef);
   };
   let target: ReturnType<typeof readTarget> | undefined;
   const resolve = async (relative: string, rootRef: string | undefined, requireFile: boolean) => {
     checkPath(relative);
     if (rootRef === undefined) return files.joinPath(root, relative);
-    const project = await (target ??= readTarget());
-    if (rootRef === project.storageRootRef || !project.storageBindings.some((binding) => binding.rootRef === rootRef)) {
+    // 独立窗口只接收主窗口核对过的子根标识，不直接读取工程库。
+    const subroots = windowSubroots ?? await (target ??= readTarget());
+    if (!subroots.includes(rootRef)) {
       throw new Error('剪辑素材子根未绑定');
     }
     // 根登记已经过仓储核验。逐级拒绝普通链接及 Windows 重解析点，缺失时保留离线引用。
@@ -103,14 +105,14 @@ async function prepareClip(clip: VideoEditorClip, projectId: string, root: strin
 }
 
 export async function prepareNativeVideoEditorRecord(record: VideoEditorProjectRecord,
-  assertCurrent: () => Promise<void>): Promise<VideoEditorProjectRecord> {
+  assertCurrent: () => Promise<void>, windowSubroots?: readonly string[]): Promise<VideoEditorProjectRecord> {
   // 旧仓储的模块装配不能加载带展示 Store 的文件服务；仅在真实素材读写时进入。
   const files = await import('./fileService');
   await assertCurrent();
   const root = await files.getProjectDataDir(record.projectId);
   if (!root) throw new Error('项目素材目录不可用');
   await assertCurrent();
-  const paths = editorPaths(record.projectId, root, files, assertCurrent);
+  const paths = editorPaths(record.projectId, root, files, assertCurrent, windowSubroots);
   const tracks = await Promise.all(record.tracks.map(async (track) => ({ ...track,
     clips: await Promise.all(track.clips.map((clip) => prepareClip(clip, record.projectId, root, assertCurrent, files, paths))) })));
   await assertCurrent();

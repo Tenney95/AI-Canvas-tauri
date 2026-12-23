@@ -5,6 +5,8 @@ import { openDB, STORE_ASSET_INDEX, STORE_METADATA } from './schema';
 import type { AssetIndexRecord } from '../indexedDbService';
 import { isNativePlacedImagePath } from '../ai/nativeMedia/nativeMediaContentPath';
 import { localMediaUrlToPath } from '../../utils/mediaUrl';
+import { formatProjectAssetMentionToken, rewriteAssetMentions } from '../../utils/projectAssetMention';
+import { NODE_TYPE_CONFIG } from '../../types';
 import { assertDramaAssetWriteCurrent, type DramaAssetWriteOptions } from '../../types/dramaAssets';
 import { t } from '../../i18n';
 import type { AssetFileCopyResult } from '../fileService';
@@ -17,8 +19,12 @@ export interface MediaRelocation {
   relativePath: string;
   projectId: string;
   ownerId?: string;
-  /** 用户在资源库改名时，也把对应节点的标题一起更新。 */
+  /** 资源库改名仅同步跟随文件名的标题。 */
   renamedFileName?: string;
+  /** 只给移动时已登记的目录项目投递。项目文件额外绑定作品、素材根及相对路径。 */
+  folder?: { id: string; owners: string[]; project?: {
+    projectId: string; storageRootRef: string; oldRelativePath: string; relativePath: string; assetId: string;
+  } };
   /** 全局资产移动：项目引用不再使用原项目相对路径，身份保持不变。 */
   assetMove?: { assetId: string; rootPath: string; source: 'project' | 'global' | 'folder'; projectId?: string;
     digest: string; totalBytes: number; mtimeMs: number; sourceStamp?: string; repair?: boolean };
@@ -27,6 +33,7 @@ export const GLOBAL_ASSET_MOVE_DOMAIN = 'global-assets';
 /** 主窗口提交或完成移动后让正在扫描的目录重新读取待回收清单。 */
 export let globalAssetMoveRevision = 0;
 const JOURNAL_ID = 'media-relocations';
+const folderQueueKey = (projectId: string) => 'folder-media-relocations:' + projectId;
 const STORES = ['history', 'chatMessages', 'assetIndex', 'assetMeta', 'assetMetaV2',
   'globalCharacters', 'globalDramaAssets', 'videoEditorProjects', 'agentTasks', 'workflows', 'presets'];
 
@@ -36,7 +43,7 @@ function isMutableRelocationMetadata(key: IDBValidKey): boolean {
 }
 const pathKey = (path: string) => {
   const normalized = path.replace(/\\/g, '/').replace(/^\/\/\?\/UNC\//i, '//').replace(/^\/\/\?\//, '');
-  return /^[a-z]:\//i.test(normalized) ? normalized.toLowerCase() : normalized;
+  return /^[a-z]:\//i.test(normalized) || normalized.startsWith('//') ? normalized.toLowerCase() : normalized;
 };
 
 /** 新文件占位使用保守身份；不改变已有大小写敏感文件的引用迁移语义。 */
@@ -122,8 +129,40 @@ export async function releaseAssetMoveCopy(assetId: string, oldPath: string, dir
   });
 }
 
+type CanvasScope = { projectId: string; storageRootRef: string; defaultRootRef: string };
+const mediaUrlFields = ['imageUrl', 'videoUrl', 'audioUrl', 'url', 'sourceUrl', 'thumbnailUrl', 'output'];
+
+function relocationAssetId(move?: MediaRelocation) {
+  return move?.assetMove?.assetId ?? move?.folder?.project?.assetId;
+}
+
+function matchesRelative(path: unknown, move: MediaRelocation) {
+  const old = move.folder?.project?.oldRelativePath;
+  if (!old || typeof path !== 'string') return false;
+  const normalized = path.replace(/\\/g, '/');
+  return /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(move.oldPath)
+    ? normalized.toLowerCase() === old.toLowerCase() : normalized === old;
+}
+
+function renameTitles(record: Record<string, unknown>, next: Record<string, unknown>, move: MediaRelocation) {
+  const name = move.renamedFileName;
+  if (!name || typeof record.type !== 'string') return;
+  const before = move.oldPath.replace(/\\/g, '/').split('/').at(-1)!;
+  const stem = (value: string) => value.replace(/\.[^.]+$/, '');
+  for (const key of ['label', 'displayLabel']) {
+    const title = record[key];
+    if (typeof title !== 'string') continue;
+    const documentLabel = record.type === 'ai-markdown' || record.type === 'ai-text';
+    if (title === before || title === move.folder?.project?.oldRelativePath
+      || key === 'label' && (documentLabel || title === NODE_TYPE_CONFIG[record.type]?.label || title === '粘贴图像')) next[key] = name;
+    else if (title === stem(before)) next[key] = stem(name);
+  }
+}
+
 /** 移动素材时更新提示词中的 @asset 引用；显式修复还会检查旧记录里的标记。 */
-export function relocateMediaReferences<T>(value: T, moves: readonly MediaRelocation[], updatePromptTokens = true): T {
+export function relocateMediaReferences<T>(value: T, moves: readonly MediaRelocation[], updatePromptTokens = true, scope?: CanvasScope): T {
+  const projectMoves = scope ? moves.filter(move => move.folder?.project?.projectId === scope.projectId) : [];
+  const hasFolderRename = moves.some(move => move.folder?.project);
   // 只迁移本机映射，不改不可变版本。局部共享副本保留旧文件身份，新副本在捕获时另分配。
   if (value && typeof value === 'object' && 'identities' in value && 'ownerId' in value
     && Array.isArray(value.identities)) {
@@ -158,9 +197,20 @@ export function relocateMediaReferences<T>(value: T, moves: readonly MediaReloca
     }
     return result;
   };
+  const resolveUrl = (url: unknown) => typeof url === 'string'
+    ? resolve(localMediaUrlToPath(url)) ?? moves.find(move => move.oldAssetUrl === url) : undefined;
   const seen = new WeakMap<object, unknown>();
   const visit = (item: unknown, promptField = false): unknown => {
     if (typeof item === 'string') {
+      if (promptField && updatePromptTokens && projectMoves.length) {
+        item = rewriteAssetMentions(item, (parsed, token) => {
+          if (parsed.kind !== 'project') return token;
+          const match = projectMoves.find(move => move.folder!.project!.storageRootRef === (parsed.rootRef ?? scope!.storageRootRef)
+            && matchesRelative(parsed.relativePath, move));
+          return match ? formatProjectAssetMentionToken(match.folder!.project!.relativePath, parsed.rootRef) : token;
+        });
+      }
+      if (typeof item !== 'string') return item;
       const direct = resolve(item);
       if (direct) return direct.newPath;
       const known = moves.find((move) => move.oldAssetUrl === item);
@@ -171,7 +221,8 @@ export function relocateMediaReferences<T>(value: T, moves: readonly MediaReloca
         try {
           const path = decodeURIComponent(encoded);
           const first = lookup.get(pathKey(path));
-          if (!first?.assetMove || (!first.assetMove.repair && !(updatePromptTokens && promptField))) return token;
+          if (!first || !first.assetMove?.repair && !(updatePromptTokens && promptField
+            && (first.assetMove || projectMoves.includes(first)))) return token;
           const move = resolve(path);
           return move ? `@asset{${encodeURIComponent(move.newPath)}}` : token;
         } catch { return token; }
@@ -182,13 +233,21 @@ export function relocateMediaReferences<T>(value: T, moves: readonly MediaReloca
     const identityMove = (typeof original.assetId === 'string' ? repairs.get(original.assetId) : undefined)
       ?? resolve(typeof original.filePath === 'string' ? original.filePath : typeof original.path === 'string' ? original.path : undefined);
     // 旧位置后来放入了另一份资产：旧日志只修复原身份，不能挪走新文件的索引或标签。
-    if (identityMove?.assetMove?.assetId && typeof original.assetId === 'string' && original.assetId !== identityMove.assetMove.assetId) return item;
+    const assetId = relocationAssetId(identityMove);
+    if (assetId && typeof original.assetId === 'string' && original.assetId !== assetId) return item;
     const imageMove = (typeof original.imageAssetId === 'string' ? repairs.get(original.imageAssetId) : undefined)
-      ?? (typeof original.imageUrl === 'string'
-      ? resolve(localMediaUrlToPath(original.imageUrl))
-        ?? moves.find((move) => move.oldAssetUrl === original.imageUrl) : undefined);
-    if (imageMove?.assetMove && typeof original.imageAssetId === 'string'
-      && original.imageAssetId !== imageMove.assetMove.assetId) return item;
+      ?? resolveUrl(original.imageUrl);
+    const imageAssetId = relocationAssetId(imageMove);
+    if (imageAssetId && typeof original.imageAssetId === 'string' && original.imageAssetId !== imageAssetId) return item;
+    // 部分引用只存 URL。递归改写字符串前先核对持有这条 URL 的素材身份。
+    if (hasFolderRename && !identityMove && typeof original.assetId === 'string') {
+      for (const field of mediaUrlFields) {
+        if (field === 'imageUrl' && typeof original.imageAssetId === 'string') continue;
+        const urlMove = field === 'imageUrl' ? imageMove : resolveUrl(original[field]);
+        const expected = urlMove?.folder?.project?.assetId;
+        if (expected && original.assetId !== expected) return item;
+      }
+    }
     if (seen.has(item)) return seen.get(item);
     const next: Record<string, unknown> | unknown[] = Array.isArray(item) ? [] : {};
     seen.set(item, next);
@@ -206,8 +265,7 @@ export function relocateMediaReferences<T>(value: T, moves: readonly MediaReloca
       if (imageMove.assetMove?.repair) next.imageUrl = imageMove.assetUrl;
       changed = true;
     }
-    const move = (typeof record.assetId === 'string' ? repairs.get(record.assetId) : undefined)
-      ?? resolve(typeof record.filePath === 'string' ? record.filePath : typeof record.path === 'string' ? record.path : undefined);
+    const move = identityMove;
     if (move && !Array.isArray(next)) {
       if (move.assetMove) {
         if ('fingerprint' in record && 'assetId' in record) {
@@ -243,12 +301,27 @@ export function relocateMediaReferences<T>(value: T, moves: readonly MediaReloca
       } else if ('relativePath' in record || 'filePath' in record) next.relativePath = move.relativePath;
       if (move.ownerId && 'assetId' in record) delete next.assetId;
       if ('fileName' in record) next.fileName = move.newPath.replace(/\\/g, '/').split('/').pop();
-      if (move.renamedFileName && typeof record.filePath === 'string'
-        && typeof record.type === 'string' && typeof record.label === 'string') {
-        next.label = move.renamedFileName;
-        if ('displayLabel' in record) next.displayLabel = move.renamedFileName;
-      }
+      if (typeof record.filePath === 'string') renameTitles(record, next, move);
       changed = true;
+    }
+    if (scope && !Array.isArray(next) && typeof record.relativePath === 'string' && !record.artifactId
+      && !record.nativeRootImage && !record.nativeRootVideo) {
+      const matched = projectMoves.find(candidate => {
+        const file = candidate.folder!.project!;
+        return (record.storageRootRef ?? scope.defaultRootRef) === file.storageRootRef
+          && (!record.assetId || record.assetId === file.assetId) && matchesRelative(record.relativePath, candidate)
+          && (!record.filePath || typeof record.filePath === 'string' && pathKey(record.filePath) === pathKey(candidate.oldPath));
+      });
+      if (matched) {
+        const relativePath = matched.folder!.project!.relativePath;
+        next.relativePath = relativePath;
+        if ('fileName' in record) next.fileName = relativePath.split('/').at(-1);
+        for (const key of mediaUrlFields) {
+          if (matchesRelative(record[key], matched)) next[key] = relativePath;
+        }
+        renameTitles(record, next, matched);
+        changed = true;
+      }
     }
     const result = changed ? next : item;
     seen.set(item, result);
@@ -354,6 +427,16 @@ export async function persistMediaRelocation(move: MediaRelocation, sharedNodeId
       const moves = [...(journal.result?.moves ?? []), { ...move, ownerId: sharedNodeId }];
       const pending = [...(journal.result?.pending ?? []), { ...move, ownerId: sharedNodeId }];
       tx.objectStore(STORE_METADATA).put({ id: JOURNAL_ID, moves, pending });
+      // 与旧索引、移动日志原子入队。项目打开时只需读取该作品未投递的条目。
+      for (const owner of move.folder?.owners ?? []) {
+        const id = folderQueueKey(owner);
+        const store = tx.objectStore(STORE_METADATA);
+        const queue = store.get(id);
+        queue.onsuccess = () => {
+          const entry = { ...move, folder: { ...move.folder, owners: [owner] } };
+          store.put({ id, moves: [...(queue.result?.moves ?? []), entry] });
+        };
+      }
       if (move.assetMove && !move.assetMove.repair) {
         const directory = move.newPath.replace(/\\/g, '/').split('/').slice(0, -1).join('/');
         tx.objectStore(STORE_METADATA).delete(copyPlanKey(move.assetMove.assetId, move.oldPath, directory));
@@ -444,6 +527,35 @@ export async function persistAssetRepairBatch(
 }
 
 interface RelocationJournal { moves: MediaRelocation[]; pending: MediaRelocation[] }
+
+/** 文件清理与各目录库的投递进度独立。另一作品可能在数日后才再次打开。 */
+export async function pendingFolderRelocations(projectId: string): Promise<MediaRelocation[]> {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(STORE_METADATA).objectStore(STORE_METADATA).get(folderQueueKey(projectId));
+    request.onsuccess = () => resolve(request.result?.moves ?? []);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+export async function acknowledgeFolderRelocations(projectId: string, ids: ReadonlySet<string>) {
+  const db = await openDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_METADATA, 'readwrite');
+    const store = tx.objectStore(STORE_METADATA);
+    const id = folderQueueKey(projectId);
+    const request = store.get(id);
+    request.onsuccess = () => {
+      const row: { moves: MediaRelocation[] } | undefined = request.result;
+      if (!row) return;
+      const moves = row.moves.filter(move => !move.folder || !ids.has(move.folder.id));
+      if (moves.length) store.put({ id, moves });
+      else store.delete(id);
+    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('文件引用投递记录保存失败'));
+  });
+}
 
 /** 日志只追加，每条移动在登记和完成时各计一次；旧日志也能读出同一版本。 */
 function relocationJournalVersion(row?: RelocationJournal): number {

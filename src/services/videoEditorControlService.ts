@@ -38,7 +38,15 @@ async function assertEditorWindowClosed(): Promise<void> {
 }
 
 export async function videoEditorVersion(record: VideoEditorProjectRecord): Promise<string> {
-  const bytes = new TextEncoder().encode(JSON.stringify(record));
+  // 相对引用在读取时会补本机路径和预览 URL。它们不参与持久化版本，根身份和相对路径仍参与。
+  const tracks = record.tracks.map((track) => ({ ...track, clips: track.clips.map((clip) =>
+    clip.relativePath ? { ...clip, filePath: undefined, sourceUrl: undefined } : clip) }));
+  // SQLite 经 IPC 返回的对象字段顺序可变，轨道、片段和其他数组的顺序必须保留。
+  const json = JSON.stringify({ ...record, tracks }, (_, value: unknown) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, (value as Record<string, unknown>)[key]]));
+  });
+  const bytes = new TextEncoder().encode(json);
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
@@ -57,7 +65,7 @@ export async function readControlledEditor(context: VideoEditorControlContext, e
 /** 明确列举字段，媒体位置仅留在宿主，不返回 MCP 或审计。 */
 export async function describeControlledEditor(record: VideoEditorProjectRecord) {
   return {
-    editorId: record.id, name: record.name, anchorNodeId: record.nodeId,
+    editorId: record.id, name: record.name, anchorNodeId: record.automationAnchorNodeId ?? record.nodeId,
     version: await videoEditorVersion(record), output: record.output ?? DEFAULT_VIDEO_EDITOR_OUTPUT,
     duration: computeTimelineDuration(record.tracks),
     tracks: record.tracks.map((track) => ({
@@ -79,7 +87,7 @@ export async function listControlledEditors(context: VideoEditorControlContext) 
   assertVideoEditorContext(context);
   const editors = await Promise.all(records.slice(0, 50).map(async (record) => ({
     editorId: record.id, name: record.name, version: await videoEditorVersion(record),
-    duration: computeTimelineDuration(record.tracks), anchorNodeId: record.nodeId,
+    duration: computeTimelineDuration(record.tracks), anchorNodeId: record.automationAnchorNodeId ?? record.nodeId,
   })));
   return { editors, total: records.length, truncated: records.length > editors.length };
 }
@@ -202,18 +210,18 @@ export async function createControlledEditor(context: VideoEditorControlContext,
     tracks = [{ id: 'video-1', kind: 'video', name: '主视频轨', clips: relayoutSequential(clips) }];
   }
   // 使用独立锚点后缀，创建操作不覆盖节点已有的人工作业工程。
-  const id = buildVideoEditorProjectId(context.projectId, `mcp-${generateId()}`);
+  const nodeId = `mcp-${generateId()}`;
+  const id = buildVideoEditorProjectId(context.projectId, nodeId);
   const now = Date.now();
   const record: VideoEditorProjectRecord = {
-    id, projectId: context.projectId, nodeId: anchorId, schemaVersion: VIDEO_EDITOR_SCHEMA_VERSION,
+    id, projectId: context.projectId, nodeId, automationAnchorNodeId: anchorId, schemaVersion: VIDEO_EDITOR_SCHEMA_VERSION,
     name: input.name?.trim() || 'MCP 剪辑', tracks: bindVideoEditorTracks(tracks),
     nodeIds: [...new Set(tracks.flatMap((track) => track.clips.flatMap((clip) => clip.nodeId ? [clip.nodeId] : [])))],
     createdAt: now, updatedAt: now, automationRevision: 1, output: { ...DEFAULT_VIDEO_EDITOR_OUTPUT },
   };
   assertVideoEditorContext(context);
   assertProjectExpectedContextCurrent(expectedContext, useAppStore.getState());
-  await compareAndSaveVideoEditorProject(record, null, expectedContext);
-  return describeControlledEditor(record);
+  return describeControlledEditor(await compareAndSaveVideoEditorProject(record, null, expectedContext));
 }
 
 export async function updateControlledEditor(context: VideoEditorControlContext, input: VideoEditorUpdateInput) {
@@ -233,8 +241,7 @@ export async function updateControlledEditor(context: VideoEditorControlContext,
   };
   assertVideoEditorContext(context);
   assertProjectExpectedContextCurrent(expectedContext, useAppStore.getState());
-  await compareAndSaveVideoEditorProject(next, current, expectedContext);
-  return describeControlledEditor(next);
+  return describeControlledEditor(await compareAndSaveVideoEditorProject(next, current, expectedContext));
 }
 
 export { assertEditorWindowClosed };

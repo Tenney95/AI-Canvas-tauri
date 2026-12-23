@@ -53,7 +53,7 @@ async function destinationInfo(selection: AssetFolderSelection, roots: readonly 
 /** 先完成副本及持久化引用迁移，再回收源文件；失败不删除源文件。 */
 export async function moveAssetFile(
   file: AssetFileEntry, selection: AssetFolderSelection, roots: readonly string[],
-  onRelocated: (move: MediaRelocation) => void, options?: FileTransferOptions,
+  onRelocated: (move: MediaRelocation) => unknown, options?: FileTransferOptions,
 ): Promise<{ path: string; moved: boolean }> {
   const source = mediaFileAllocationKey(file.path);
   if (activeMoves.has(source)) throw new Error('此资产正在移动，请稍后重试');
@@ -64,7 +64,7 @@ export async function moveAssetFile(
 
 async function moveAssetFileToFolder(
   file: AssetFileEntry, selection: AssetFolderSelection, roots: readonly string[],
-  onRelocated: (move: MediaRelocation) => void, options?: FileTransferOptions,
+  onRelocated: (move: MediaRelocation) => unknown, options?: FileTransferOptions,
 ) {
   if (file.category !== 'image' || !['global', 'folder'].includes(file.source ?? '') || file.availability === 'offline') {
     throw new Error('仅支持移动全局资产中的本地图片');
@@ -106,17 +106,24 @@ async function moveAssetFileToFolder(
       assetMove: { assetId: identity.assetId, rootPath: destination.rootPath, source: destination.source, digest: copy.digest, totalBytes: copy.totalBytes,
         mtimeMs: targetStat.mtime?.getTime() ?? 0, sourceStamp } };
     checkCancelled(options?.signal);
+    const { prepareFolderRelocation } = await import('../projectStore/folderMediaRelocations');
+    await prepareFolderRelocation(move);
+    checkCancelled(options?.signal);
     await persistMediaRelocation(move);
-    onRelocated(move);
   }
-  checkCancelled(options?.signal);
   const expectedStamp = move.assetMove!.sourceStamp;
-  if (expectedStamp && await exists(file.path) && assetMoveSourceStamp(await stat(file.path)) !== expectedStamp) {
-    throw new Error('原文件已变化，请刷新列表后重试');
-  }
+  const assertOriginal = async () => {
+    if (expectedStamp && await exists(file.path) && assetMoveSourceStamp(await stat(file.path)) !== expectedStamp) {
+      throw new Error('原文件已变化，请刷新列表后重试');
+    }
+  };
+  // 续接前先确认旧位置没有被另一份文件占用；异步投递期间也可能发生替换。
+  if (pending.length) await assertOriginal();
+  checkCancelled(options?.signal);
+  await onRelocated(move);
+  await assertOriginal();
   checkCancelled(options?.signal);
   await finishAssetFileMove(move.oldPath, { path: move.newPath, digest: move.assetMove!.digest, totalBytes: move.assetMove!.totalBytes });
-  if (pending.length) onRelocated(move);
   await completeMediaRelocation(move);
   notifyProjectDiskChanged();
   return { path: move.newPath, moved: true };

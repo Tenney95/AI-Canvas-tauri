@@ -15,14 +15,14 @@ import {
   readNativeRetiredCanvasOwner, readNativeVideoEditorProject, writeNativeVideoEditorProject,
 } from './nativeVideoEditorRepository';
 
-const nativeEditorWrites: Map<string, Promise<void>> = import.meta.hot?.data.nativeEditorWrites ?? new Map();
+const nativeEditorWrites: Map<string, Promise<unknown>> = import.meta.hot?.data.nativeEditorWrites ?? new Map();
 if (import.meta.hot) import.meta.hot.data.nativeEditorWrites = nativeEditorWrites;
 
-async function serializeNativeEditorWrite(id: string, write: () => Promise<void>): Promise<void> {
+async function serializeNativeEditorWrite<T>(id: string, write: () => Promise<T>): Promise<T> {
   const previous = nativeEditorWrites.get(id) ?? Promise.resolve();
   const pending = previous.catch(() => undefined).then(write);
   nativeEditorWrites.set(id, pending);
-  try { await pending; } finally { if (nativeEditorWrites.get(id) === pending) nativeEditorWrites.delete(id); }
+  try { return await pending; } finally { if (nativeEditorWrites.get(id) === pending) nativeEditorWrites.delete(id); }
 }
 
 function captureExpected(context: Readonly<CanvasContext> | undefined): CanvasContext {
@@ -93,17 +93,19 @@ export async function compareAndSaveVideoEditorProject(
   record: VideoEditorProjectRecord,
   expected: VideoEditorProjectRecord | null,
   context?: Readonly<CanvasContext>,
-): Promise<void> {
+): Promise<VideoEditorProjectRecord> {
   const target = captureExpected(context);
   record = structuredClone(record);
   expected = structuredClone(expected);
   if (!record.id.startsWith(`${record.projectId}::`)) throw new Error('剪辑工程键与原画布不一致');
   if ((record.schemaVersion ?? 0) > VIDEO_EDITOR_SCHEMA_VERSION) throw new Error('不能保存更高版本的剪辑工程');
-  await serializeNativeEditorWrite(record.id, async () => {
+  return serializeNativeEditorWrite(record.id, async () => {
     const guard = () => assertVideoEditorProjectContext(record.projectId, target);
     const prepared = await prepareNativeVideoEditorRecord(record, guard);
     const prior = expected ? await prepareNativeVideoEditorRecord(expected, guard) : null;
     await writeNativeVideoEditorProject(prepared, target, { expected: prior });
+    // 返回本次实际提交的快照。重新读取可能误把下一个并发写入当成本次回执。
+    return prepared;
   });
 }
 

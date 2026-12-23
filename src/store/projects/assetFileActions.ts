@@ -1,34 +1,92 @@
 import { t } from '../../i18n';
 import * as fileService from '../../services/fileService';
-import { relocateMediaReferences } from '../../services/indexedDb/mediaRelocations';
+import { relocateMediaReferences, type MediaRelocation } from '../../services/indexedDb/mediaRelocations';
+import type { FolderCanvasMeta } from '../../services/projectStore/folderProjectRepository';
 import { applyAssetRepairs, cleanupUnavailableAssets } from '../../services/fs/assetRepair';
 import { assertDramaAssetWriteCurrent } from '../../types/dramaAssets';
-import type { ProjectSlice, ProjectSliceGet, ProjectSliceSet } from '../store.projects';
+import type { NativeMediaContext, ProjectSlice, ProjectSliceGet, ProjectSliceSet } from '../store.projects';
 
 export function createAssetFileActions(
   set: ProjectSliceSet,
   get: ProjectSliceGet,
+  { nativeRuntime }: Pick<NativeMediaContext, 'nativeRuntime'>,
 ): Pick<ProjectSlice,
   | 'moveGlobalAssetToFolder'
   | 'renameAssetFile'
+  | 'renameNodeMediaFile'
   | 'repairAssetLocations'
   | 'cleanupMissingAssets'
 > {
+  const relocated = async (move: MediaRelocation) => {
+    const runtime = nativeRuntime.get(get);
+    const owner = runtime?.loaded.selection.project.id;
+    const update = (moves: MediaRelocation[], canvases: FolderCanvasMeta[] = []) => {
+      // 绝对路径按原有规则处理。项目相对路径只在本作品的画布、撤销栈和剪贴板上投影。
+      const selection = runtime?.loaded.selection;
+      const scope = selection?.canvas && nativeRuntime.get(get) === runtime ? {
+        projectId: selection.project.id, storageRootRef: selection.project.storageRootRef,
+        defaultRootRef: selection.canvas.storageRootRef,
+      } : undefined;
+      const rewrite = <T,>(value: T, source = scope) =>
+        moves.reduce((item, entry) => relocateMediaReferences(item, [entry], true, source), value);
+      const state = get();
+      if (rewrite(state.nodes) !== state.nodes) state.commitToHistory();
+      set(current => {
+        const next = moves.reduce((item, entry) => relocateMediaReferences(item, [entry]), current);
+        // 剪贴板可跨作品保留，来源分集也可能使用不同的默认素材根。
+        const origin = canvases.find(item => item.id === current.clipboard?.projectId && item.projectId === scope?.projectId);
+        const clipboard = scope && origin
+          ? rewrite(current.clipboard, { ...scope, defaultRootRef: origin.storageRootRef }) : next.clipboard;
+        return { ...next, ...rewrite({ nodes: current.nodes, history: current.history }), clipboard,
+          recentAssetsRevision: current.recentAssetsRevision + 1 };
+      });
+    };
+    if (!runtime || !owner || !move.folder?.owners.includes(owner)) return update([move]);
+
+    // 与自动保存及媒体交付使用同一队列。期间的用户编辑仅按最新状态迁移引用。
+    const prior = runtime.tail;
+    let release = () => {};
+    runtime.tail = new Promise<void>(resolve => { release = resolve; });
+    try {
+      await prior;
+      const assertCurrent = () => {
+        if (nativeRuntime.get(get) !== runtime || get().currentProjectId !== runtime.activeId || get().projectLoadStatus !== 'ready') {
+          throw new Error('项目已切换，文件引用更新待核对');
+        }
+      };
+      assertCurrent();
+      const { projectFolderRelocations } = await import('../../services/projectStore/folderMediaRelocations');
+      const { rememberPersistedFolderCanvas } = await import('../../services/projectStore/folderProjectRepository');
+      const selection = runtime.loaded.selection;
+      await projectFolderRelocations(owner, selection.canvas, ({ canvas, canvases, changeRevision, moves }) => {
+        if (canvas) rememberPersistedFolderCanvas(owner, canvas);
+        runtime.loaded = { ...runtime.loaded, selection: { ...selection, changeRevision,
+          ...(canvas ? { canvas, context: { ...selection.context, canvasRevision: canvas.revision } } : {}) } };
+        runtime.episodeReads.clear();
+        runtime.mediaGeneration = (runtime.mediaGeneration ?? 0) + 1;
+        assertCurrent();
+        update(moves, canvases);
+      }, assertCurrent);
+    } finally { release(); }
+  };
   return {
     moveGlobalAssetToFolder: async (file, selection, options) => fileService.moveAssetFile(
-      file, selection, get().config.assetFolders ?? [], (move) => {
-        // 按最新状态迁移精确路径，不把异步操作开始时的旧画布覆盖回来。
-        const state = get();
-        if (relocateMediaReferences(state.nodes, [move]) !== state.nodes) state.commitToHistory();
-        set((current) => ({ ...relocateMediaReferences(current, [move]), recentAssetsRevision: current.recentAssetsRevision + 1 }));
-      }, options),
+      file, selection, get().config.assetFolders ?? [], relocated, options),
 
     renameAssetFile: async (file, name, projectId) => fileService.renameAssetFile(
-      file, name, projectId, get().config.assetFolders ?? [], (move) => {
-        const state = get();
-        if (relocateMediaReferences(state.nodes, [move]) !== state.nodes) state.commitToHistory();
-        set((current) => ({ ...relocateMediaReferences(current, [move]), recentAssetsRevision: current.recentAssetsRevision + 1 }));
-      }),
+      file, name, projectId, get().config.assetFolders ?? [], relocated),
+
+    renameNodeMediaFile: async (path, label, projectId, assetId) => {
+      const runtime = nativeRuntime.get(get);
+      const assertCurrent = () => {
+        if (!runtime || nativeRuntime.get(get) !== runtime || get().currentProjectId !== projectId
+          || get().projectLoadStatus !== 'ready' || get().switchingProjectName !== null) {
+          throw new Error('项目已变化，文件未改名');
+        }
+      };
+      assertCurrent();
+      return fileService.renameProjectFileToLabel(path, label, projectId, { assetId, onRelocated: relocated, assertCurrent });
+    },
 
     repairAssetLocations: async (preview, assetIds, options = {}) => {
       const initialRoot = get().config.baseDataDir;

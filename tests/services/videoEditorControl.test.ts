@@ -1,16 +1,18 @@
 /**
  * videoEditorControl — 回归测试：MCP 剪辑工程。
  */
-import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
+import { advanceEditorEpoch, createEditorCanvas, storedEditorRecord } from './nativeEditorFixture';
+import type { CanvasContext } from '../../src/types/project';
 import type { Node } from '@xyflow/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BaseNodeData } from '../../src/types';
 import { createShotRow } from '../../src/types/shotlist';
 import type { VideoEditorTrackInput } from '../../src/types/videoEditorControl';
 const mocks = vi.hoisted(() => ({
-  store: { currentProjectId: 'p', nodes: [] as Node<BaseNodeData>[], getCurrentRevision: () => 1,
+  store: { currentProjectId: '', nodes: [] as Node<BaseNodeData>[], getCurrentRevision: () => 1,
     projectLoadStatus: 'ready', switchingProjectName: null,
-    projects: [] as Array<{ id: string; parentId?: string; exchangeEpoch: number }> },
+    projectExecutionContext: undefined as CanvasContext | undefined,
+    projects: [] as Awaited<ReturnType<typeof createEditorCanvas>>['projects'] },
   windows: vi.fn(async (): Promise<Array<{ label: string }>> => []),
   probe: vi.fn(async () => ({ duration: 8 })),
 }));
@@ -18,7 +20,7 @@ vi.mock('../../src/store/useAppStore', () => ({ useAppStore: { getState: () => m
 vi.mock('../../src/services/mcp/mcpUiRuntimeService', () => ({ listAppWindows: mocks.windows }));
 vi.mock('../../src/services/videoEditorWindowService', () => ({ openVideoEditorWindow: vi.fn() }));
 vi.mock('../../src/services/videoEditorInspectionService', () => ({ probeControlledNode: mocks.probe }));
-import { bindVideoEditorTracks, createControlledEditor, listControlledEditors, readControlledEditor, updateControlledEditor, validateVideoEditorOutput,
+import { bindVideoEditorTracks, createControlledEditor, describeControlledEditor, listControlledEditors, readControlledEditor, updateControlledEditor, validateVideoEditorOutput,
   videoEditorVersion } from '../../src/services/videoEditorControlService';
 import { compareAndSaveVideoEditorProject, getVideoEditorProject, saveVideoEditorProject } from '../../src/services/indexedDb/videoEditorRepository';
 import { clearAgentToolRegistryForTests, getAgentTool, getAvailableAgentTools } from '../../src/services/chat/toolRegistry';
@@ -26,37 +28,21 @@ import { registerVideoEditorAgentTools } from '../../src/services/chat/tools/vid
 import { validateAgentToolInput } from '../../src/services/chat/agentToolSchemas';
 import { searchMcpToolCatalog } from '../../src/services/mcp/mcpToolCatalog';
 import { captureLegacyCanvasContext } from '../../src/services/projectExecutionContext';
-import { openDB, STORE_PROJECTS, STORE_VIDEO_EDITOR_PROJECTS } from '../../src/services/indexedDb/schema';
 
-globalThis.indexedDB = new IDBFactory();
-globalThis.IDBKeyRange = IDBKeyRange;
-const context = () => ({ projectId: 'p', baseRevision: 1, signal: new AbortController().signal });
+const context = () => ({ projectId: mocks.store.currentProjectId, baseRevision: 1, signal: new AbortController().signal });
 const canvasContext = () => {
   const expected = captureLegacyCanvasContext(mocks.store);
   if (!expected) throw new Error('测试画布上下文未就绪');
   return expected;
 };
 const mediaNode = (id: string, type: BaseNodeData['type'] = 'source-image'): Node<BaseNodeData> => ({ id, type,
-  position: { x: 0, y: 0 }, data: { type, label: id, status: 'success', filePath: `G:/private/${id}.png`, imageUrl: `asset://private/${id}` } });
+  position: { x: 0, y: 0 }, data: { type, label: id, status: 'success', filePath: `/data/private/${id}.png`, imageUrl: `asset://localhost/data/private/${id}.png` } });
 const track = (): VideoEditorTrackInput => ({ id: 'main', kind: 'video', name: '主轨', clips: [
   { id: 'c1', kind: 'image', nodeId: 'image', sourceIn: 0, sourceOut: 4, timelineStart: 0 },
 ] });
 beforeEach(async () => {
-  vi.unstubAllGlobals();
-  mocks.store.currentProjectId = 'p'; mocks.store.nodes = [mediaNode('image'), mediaNode('audio', 'source-audio')];
-  mocks.store.projects = [{ id: 'owner-p', exchangeEpoch: 3 }, { id: 'p', parentId: 'owner-p', exchangeEpoch: 7 }];
-  mocks.store.projectLoadStatus = 'ready'; mocks.store.switchingProjectName = null;
-  const database = await openDB();
-  await new Promise<void>((resolve, reject) => {
-    const transaction = database.transaction([STORE_PROJECTS, STORE_VIDEO_EDITOR_PROJECTS], 'readwrite');
-    transaction.objectStore(STORE_PROJECTS).clear();
-    transaction.objectStore(STORE_VIDEO_EDITOR_PROJECTS).clear();
-    for (const project of mocks.store.projects) transaction.objectStore(STORE_PROJECTS).put({
-      ...project, name: project.id, createdAt: 1, updatedAt: 1, nodes: [], edges: [],
-    });
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = transaction.onabort = () => reject(transaction.error ?? new Error('测试项目准备失败'));
-  });
+  Object.assign(mocks.store, await createEditorCanvas());
+  mocks.store.nodes = [mediaNode('image'), mediaNode('audio', 'source-audio')];
   mocks.windows.mockReset().mockResolvedValue([]); mocks.probe.mockReset().mockResolvedValue({ duration: 8 });
 });
 
@@ -67,18 +53,55 @@ describe('MCP 剪辑工程', () => {
     expect(first.editorId).not.toBe(second.editorId);
     expect(first.duration).toBe(3);
     expect(JSON.stringify(first)).not.toMatch(/private|asset:|filePath|sourceUrl/);
+    expect(first.anchorNodeId).toBe('image');
+    expect(first.version).toBe(await videoEditorVersion(await readControlledEditor(context(), first.editorId)));
     expect(first.version).toMatch(/^[a-f\d]{64}$/);
+    const renamed = await updateControlledEditor(context(), { editorId: first.editorId, expectedVersion: first.version, name: '第一版' });
+    expect(renamed.anchorNodeId).toBe('image');
+    const latest = await updateControlledEditor(context(), { editorId: first.editorId, expectedVersion: renamed.version, name: '第二版' });
+    expect(latest.version).toBe(await videoEditorVersion(await readControlledEditor(context(), first.editorId)));
+    await expect(updateControlledEditor(context(), { editorId: first.editorId, expectedVersion: first.version, name: '旧版本' })).rejects.toThrow('版本');
+    expect((await readControlledEditor(context(), first.editorId)).name).toBe('第二版');
+    expect(await videoEditorVersion(await readControlledEditor(context(), second.editorId))).toBe(second.version);
+  });
+  it('falls back to the original node for records without an automation anchor', async () => {
+    const created = await createControlledEditor(context(), { nodeIds: ['image'] });
+    const record = await readControlledEditor(context(), created.editorId);
+    const legacy = { ...record, nodeId: 'image', id: `${record.projectId}::image` };
+    delete legacy.automationAnchorNodeId;
+    delete legacy.automationRevision;
+    await saveVideoEditorProject(legacy, canvasContext());
+    const loaded = await readControlledEditor(context(), legacy.id);
+    expect(loaded.automationAnchorNodeId).toBeUndefined();
+    expect((await describeControlledEditor(loaded)).anchorNodeId).toBe('image');
+    const { editors } = await listControlledEditors(context());
+    expect(editors.find((entry) => entry.editorId === legacy.id)?.anchorNodeId).toBe('image');
+    expect(editors.find((entry) => entry.editorId === created.editorId)?.anchorNodeId).toBe('image');
+  });
+  it('rejects empty automation anchors and forged anchors on regular projects without writing', async () => {
+    const created = await createControlledEditor(context(), { nodeIds: ['image'] });
+    const record = await readControlledEditor(context(), created.editorId);
+    const before = await storedEditorRecord(record.id);
+    for (const automationAnchorNodeId of ['', '   ']) {
+      await expect(saveVideoEditorProject({ ...record, automationAnchorNodeId }, canvasContext())).rejects.toThrow('身份或版本无效');
+    }
+    expect(await storedEditorRecord(record.id)).toEqual(before);
+    const forged = { ...record, nodeId: 'regular', id: `${record.projectId}::regular` };
+    await expect(saveVideoEditorProject(forged, canvasContext())).rejects.toThrow('身份或版本无效');
+    expect(await storedEditorRecord(forged.id)).toBeUndefined();
   });
   it('uses real probe duration for videos and retains all-or-nothing creation on a failed probe', async () => {
     mocks.store.nodes.push(mediaNode('video', 'source-video'));
     const created = await createControlledEditor(context(), { nodeIds: ['video'] });
     expect(created.duration).toBe(8);
+    const before = await listControlledEditors(context());
     mocks.probe.mockRejectedValueOnce(new Error('decode'));
     await expect(createControlledEditor(context(), { nodeIds: ['video'] })).rejects.toThrow('decode');
+    expect(await listControlledEditors(context())).toEqual(before);
   });
   it('builds shot timing and optional dialogue overlays from the real shotlist type', async () => {
     const video = mediaNode('shot-video', 'source-video');
-    video.data.videoUrl = 'asset://shot-video'; video.data.filePath = 'G:/private/shot-video.mp4';
+    video.data.videoUrl = 'asset://localhost/data/private/shot-video.mp4'; video.data.filePath = '/data/private/shot-video.mp4';
     const rows = [{ ...createShotRow('r1', '1'), duration: 4, content: '真实界面', dialogue: '开始创作',
       frame: { nodeId: 'image', kind: 'image' as const }, video: { nodeId: video.id, kind: 'video' as const } }];
     const node = mediaNode('shots', 'ai-shotlist'); node.data.shotlistRows = rows;
@@ -90,7 +113,7 @@ describe('MCP 剪辑工程', () => {
   });
 
   it('MCP 分镜时间轴只装配回填视频，缺失镜头的字幕不串入后续镜头', async () => {
-    const video = mediaNode('ready-shot-video', 'ai-video'); video.data.videoUrl = 'asset://ready-shot-video';
+    const video = mediaNode('ready-shot-video', 'ai-video'); video.data.videoUrl = 'asset://localhost/data/private/ready-shot-video.png';
     const sheet = mediaNode('filtered-shots', 'ai-shotlist');
     sheet.data.shotlistRows = [
       { ...createShotRow('missing', '1'), duration: 9, dialogue: '缺失成片', frame: { nodeId: 'image', kind: 'image' } },
@@ -119,7 +142,7 @@ describe('MCP 剪辑工程', () => {
   it('MCP 继续拒绝已删除来源的成片快照，不扩大为任意素材路径装配', async () => {
     const sheet = mediaNode('deleted-source-shots', 'ai-shotlist');
     sheet.data.shotlistRows = [{ ...createShotRow('row', '1'), video: {
-      nodeId: 'deleted-video', kind: 'video', url: 'asset://deleted-video', filePath: 'G:/private/deleted.mp4',
+      nodeId: 'deleted-video', kind: 'video', url: 'asset://deleted-video', filePath: '/data/private/deleted.mp4',
     } }];
     mocks.store.nodes.push(sheet);
     const before = (await listControlledEditors(context())).total;
@@ -168,23 +191,17 @@ describe('MCP 剪辑工程', () => {
     const results = await Promise.allSettled([compareAndSaveVideoEditorProject(next, original, expected),
       compareAndSaveVideoEditorProject({ ...next, name: 'B' }, original, expected)]);
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.find((result) => result.status === 'rejected')?.reason).toMatchObject({ message: '剪辑工程已变化，请重新读取后提交' });
+    const winner = results[0].status === 'fulfilled' ? 'A' : 'B';
     await expect(saveVideoEditorProject({ ...original, name: 'old window' }, expected)).rejects.toThrow('MCP');
-    expect((await getVideoEditorProject(created.editorId))?.automationRevision).toBe(2);
+    expect(await getVideoEditorProject(created.editorId)).toMatchObject({ name: winner, automationRevision: 2 });
     await saveVideoEditorProject({ ...(await getVideoEditorProject(created.editorId))!, name: 'fresh window' }, expected);
   });
   it.each(['owner-p', 'p'])('repository writers reject a stale %s epoch without changing the editor', async (projectId) => {
     const created = await createControlledEditor(context(), { nodeIds: ['image'] });
     const original = (await getVideoEditorProject(created.editorId))!;
     const expected = canvasContext();
-    const database = await openDB();
-    await new Promise<void>((resolve, reject) => {
-      const transaction = database.transaction(STORE_PROJECTS, 'readwrite');
-      const store = transaction.objectStore(STORE_PROJECTS);
-      const request = store.get(projectId);
-      request.onsuccess = () => store.put({ ...request.result, exchangeEpoch: request.result.exchangeEpoch + 1 });
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = transaction.onabort = () => reject(transaction.error ?? new Error('测试项目代际更新失败'));
-    });
+    await advanceEditorEpoch(expected, projectId === 'owner-p' ? 'owner' : 'canvas');
     await expect(compareAndSaveVideoEditorProject({ ...original, name: 'stale CAS' }, original, expected)).rejects.toThrow('代际');
     await expect(saveVideoEditorProject({ ...original, name: 'stale window' }, expected)).rejects.toThrow('代际');
     expect(await getVideoEditorProject(created.editorId)).toEqual(original);
@@ -234,7 +251,7 @@ describe('MCP 剪辑工程', () => {
 describe('MCP 剪辑工具合同', () => {
   it('discovers all ten tools only in MCP contexts, with safe effects and strict nested schemas', () => {
     clearAgentToolRegistryForTests(); const unregister = registerVideoEditorAgentTools();
-    const ctx = { ...context(), taskId: 't', conversationId: 'mcp-control-p', mode: 'autonomous' as const };
+    const ctx = { ...context(), taskId: 't', conversationId: `mcp-control-${mocks.store.currentProjectId}`, mode: 'autonomous' as const };
     expect(getAvailableAgentTools(ctx)).toHaveLength(10);
     expect(getAvailableAgentTools({ ...ctx, conversationId: 'chat' })).toHaveLength(0);
     expect(searchMcpToolCatalog(ctx, { category: 'video' }).total).toBe(10);

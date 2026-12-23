@@ -1,7 +1,7 @@
 /**
  * shotlistTimeline — 回归测试：分镜表推送时间轴。
  */
-import { IDBFactory } from 'fake-indexeddb';
+import { createEditorCanvas } from './nativeEditorFixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const windowMocks = vi.hoisted(() => ({
@@ -13,7 +13,6 @@ vi.mock('../../src/services/videoEditorWindowService', () => ({
 }));
 
 import { getVideoEditorProject } from '../../src/services/indexedDb/videoEditorRepository';
-import { openDB, STORE_PROJECTS } from '../../src/services/indexedDb/schema';
 import { useAppStore } from '../../src/store/useAppStore';
 import {
   hasShotlistTimeline,
@@ -25,31 +24,24 @@ import { computeTimelineDuration, getActiveClips, getOverlayTracks, getVideoTrac
 import { createShotRow } from '../../src/types/shotlist';
 import type { ShotRow } from '../../src/types/shotlist';
 
-// openDB() 在模块级缓存连接，各用例靠独立的 nodeId 保持互不干扰
-globalThis.indexedDB = new IDBFactory();
+let canvasId: string;
 
 function shot(id: string, overrides: Partial<ShotRow> = {}): ShotRow {
-  return { ...createShotRow(id, id), video: { nodeId: `video-${id}`, kind: 'video', url: `asset://video-${id}.mp4` }, ...overrides };
+  return { ...createShotRow(id, id), video: { nodeId: `video-${id}`, kind: 'video', filePath: `/data/video-${id}.mp4`, url: `asset://localhost/data/video-${id}.mp4` }, ...overrides };
 }
 
 async function pushAndLoad(nodeId: string, rows: ShotRow[]) {
-  await openVideoEditorForShotlist({ projectId: 'proj-1', nodeId, label: '第一场', rows });
-  const record = await getVideoEditorProject(`proj-1::${nodeId}`);
+  await openVideoEditorForShotlist({ projectId: canvasId, nodeId, label: '第一场', rows });
+  const record = await getVideoEditorProject(`${canvasId}::${nodeId}`);
   return getVideoTrack(record!.tracks)!.clips;
 }
 
 beforeEach(async () => {
   windowMocks.openVideoEditorWindow.mockClear();
   useAppStore.setState(useAppStore.getInitialState(), true);
-  useAppStore.setState({ currentProjectId: 'proj-1', projectLoadStatus: 'ready',
-    projects: [{ id: 'proj-1', name: '项目', createdAt: 1, updatedAt: 1 }] });
-  const db = await openDB();
-  await new Promise<void>((resolve, reject) => {
-    const transaction = db.transaction(STORE_PROJECTS, 'readwrite');
-    transaction.objectStore(STORE_PROJECTS).put({ id: 'proj-1', name: '项目', createdAt: 1, updatedAt: 1 });
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = transaction.onabort = () => reject(transaction.error);
-  });
+  const state = await createEditorCanvas('分镜时间轴');
+  canvasId = state.currentProjectId;
+  useAppStore.setState(state);
 });
 
 describe('分镜表推送时间轴', () => {
@@ -58,7 +50,7 @@ describe('分镜表推送时间轴', () => {
       shot('a', {
         duration: 6,
         frame: { nodeId: 'src-1', kind: 'image', url: 'asset://a.png', filePath: '/data/a.png' },
-        video: { nodeId: 'generated-1', kind: 'video', url: 'asset://generated.mp4', filePath: '/data/generated.mp4' },
+        video: { nodeId: 'generated-1', kind: 'video', url: 'asset://localhost/data/generated.mp4', filePath: '/data/generated.mp4' },
       }),
     ]);
     expect(clips).toHaveLength(1);
@@ -70,10 +62,10 @@ describe('分镜表推送时间轴', () => {
 
   it('回填视频的行出视频片段', async () => {
     const clips = await pushAndLoad('n-video', [
-      shot('a', { duration: 4, video: { nodeId: 'src-v', kind: 'video', url: 'asset://a.mp4' } }),
+      shot('a', { duration: 4, video: { nodeId: 'src-v', kind: 'video', filePath: '/data/a.mp4', url: 'asset://localhost/data/a.mp4' } }),
     ]);
     expect(clips[0].kind).toBe('video');
-    expect(clips[0].sourceUrl).toBe('asset://a.mp4');
+    expect(clips[0].sourceUrl).toBe('asset://localhost/data/a.mp4');
   });
 
   it.each(['image', 'video'] as const)('只有 %s 画面或文字的行跳过，不作成片或文字占位', async (kind) => {
@@ -128,9 +120,9 @@ describe('分镜表推送时间轴', () => {
 
   it('没有可推的镜头时报错而不是建空工程', async () => {
     await expect(openVideoEditorForShotlist({
-      projectId: 'proj-1', nodeId: 'n-empty', label: '空表', rows: [createShotRow('x', 1)],
+      projectId: canvasId, nodeId: 'n-empty', label: '空表', rows: [createShotRow('x', 1)],
     })).rejects.toThrow('还没有可推送的生成视频');
-    expect(await getVideoEditorProject('proj-1::n-empty')).toBeNull();
+    expect(await getVideoEditorProject(`${canvasId}::n-empty`)).toBeNull();
   });
 
   it('没有打开项目时拒绝推送', async () => {
@@ -152,23 +144,23 @@ describe('分镜表推送时间轴', () => {
   });
 
   it('推送过的分镜表能被查出来，供覆盖前确认', async () => {
-    expect(await hasShotlistTimeline('proj-1', 'n-probe')).toBe(false);
+    expect(await hasShotlistTimeline(canvasId, 'n-probe')).toBe(false);
     await pushAndLoad('n-probe', [shot('a', { content: '甲' })]);
-    expect(await hasShotlistTimeline('proj-1', 'n-probe')).toBe(true);
+    expect(await hasShotlistTimeline(canvasId, 'n-probe')).toBe(true);
   });
 
   it('推送后打开剪辑窗口', async () => {
     await pushAndLoad('n-open', [shot('a', { content: '甲' })]);
     expect(windowMocks.openVideoEditorWindow).toHaveBeenCalledWith(
-      expect.objectContaining({ instanceId: 'proj-1::n-open', nodeId: 'n-open' }),
+      expect.objectContaining({ instanceId: `${canvasId}::n-open`, nodeId: 'n-open' }),
     );
   });
 
   it('对白可选、保留无对白镜头空档，文字轨参与预览和合成', async () => {
     const rows = [shot('a', { dialogue: '第一句', duration: 2 }), shot('b', { content: '停顿', duration: 4 }),
       shot('c', { dialogue: '甲：第三句\n乙：回应', duration: 3, transition: '叠化' })];
-    await openVideoEditorForShotlist({ projectId: 'proj-1', nodeId: 'n-captions', label: '对白', rows, includeDialogueCaptions: true });
-    const record = (await getVideoEditorProject('proj-1::n-captions'))!;
+    await openVideoEditorForShotlist({ projectId: canvasId, nodeId: 'n-captions', label: '对白', rows, includeDialogueCaptions: true });
+    const record = (await getVideoEditorProject(`${canvasId}::n-captions`))!;
     const overlays = getOverlayTracks(record.tracks);
     expect(overlays).toHaveLength(1);
     expect(needsCompositing(record.tracks)).toBe(true);
@@ -177,14 +169,14 @@ describe('分镜表推送时间轴', () => {
     expect(getActiveClips(overlays[0], 3)).toEqual([]);
     expect(getActiveClips(overlays[0], 6.1)[0].textStyle?.content).toBe('甲：第三句\n乙：回应');
     expect(overlays[0].clips.every((clip) => clip.transform?.y === 0.88 && !clip.transitionIn)).toBe(true);
-    await openVideoEditorForShotlist({ projectId: 'proj-1', nodeId: 'n-captions', label: '对白', rows });
-    expect((await getVideoEditorProject('proj-1::n-captions'))!.tracks).toHaveLength(1);
+    await openVideoEditorForShotlist({ projectId: canvasId, nodeId: 'n-captions', label: '对白', rows });
+    expect((await getVideoEditorProject(`${canvasId}::n-captions`))!.tracks).toHaveLength(1);
   });
 
   it('无对白时不创建空字幕轨，也不把音效列当对白', async () => {
-    await openVideoEditorForShotlist({ projectId: 'proj-1', nodeId: 'n-no-dialogue', label: '音效',
+    await openVideoEditorForShotlist({ projectId: canvasId, nodeId: 'n-no-dialogue', label: '音效',
       rows: [shot('a', { dialogue: '  ', audio: '雷声' })], includeDialogueCaptions: true });
-    expect((await getVideoEditorProject('proj-1::n-no-dialogue'))!.tracks).toHaveLength(1);
+    expect((await getVideoEditorProject(`${canvasId}::n-no-dialogue`))!.tracks).toHaveLength(1);
   });
 
   it('仅装配匹配镜头的已就绪配音，保留时间空档并触发混音导出', async () => {
@@ -194,8 +186,8 @@ describe('分镜表推送时间轴', () => {
       shotlistProductionSource: { nodeId: 'n-audio', rowId: 'a', kind: 'voiceover' as const } } },
     { id: 'unrelated', type: 'source-audio', data: { type: 'source-audio' as const, label: '其他音频', audioUrl: 'other.wav' } }];
     const rows = [shot('a', { content: '甲', duration: 2 }), shot('b', { content: '乙', duration: 4 }), shot('c', { dialogue: '丙', duration: 3 })];
-    await openVideoEditorForShotlist({ projectId: 'proj-1', nodeId: 'n-audio', label: '带配音', rows, voiceoverNodes: nodes });
-    const record = (await getVideoEditorProject('proj-1::n-audio'))!;
+    await openVideoEditorForShotlist({ projectId: canvasId, nodeId: 'n-audio', label: '带配音', rows, voiceoverNodes: nodes });
+    const record = (await getVideoEditorProject(`${canvasId}::n-audio`))!;
     const audio = record.tracks.find((track) => track.kind === 'audio')!;
     expect(audio.clips).toHaveLength(1);
     expect(audio.clips[0]).toMatchObject({ nodeId: 'voice', sourceUrl: 'voice.wav', timelineStart: 6, sourceOut: 3 });
@@ -208,13 +200,13 @@ describe('分镜表推送时间轴', () => {
   it('零可用配音或同镜头多个来源时明确拒绝，不覆盖旧工程', async () => {
     const rows = [shot('a', { content: '甲' })];
     await pushAndLoad('n-ambiguous-audio', rows);
-    const original = await getVideoEditorProject('proj-1::n-ambiguous-audio');
-    await expect(openVideoEditorForShotlist({ projectId: 'proj-1', nodeId: 'n-ambiguous-audio', label: '重复', rows, voiceoverNodes: [] })).rejects.toThrow('没有可用配音');
+    const original = await getVideoEditorProject(`${canvasId}::n-ambiguous-audio`);
+    await expect(openVideoEditorForShotlist({ projectId: canvasId, nodeId: 'n-ambiguous-audio', label: '重复', rows, voiceoverNodes: [] })).rejects.toThrow('没有可用配音');
     const voice = { id: 'one', type: 'ai-audio', data: { type: 'ai-audio' as const, label: '配音', audioUrl: 'voice.wav',
       shotlistProductionSource: { nodeId: 'n-ambiguous-audio', rowId: 'a', kind: 'voiceover' as const } } };
-    await expect(openVideoEditorForShotlist({ projectId: 'proj-1', nodeId: 'n-ambiguous-audio', label: '重复', rows,
+    await expect(openVideoEditorForShotlist({ projectId: canvasId, nodeId: 'n-ambiguous-audio', label: '重复', rows,
       voiceoverNodes: [voice, { ...voice, id: 'two' }] })).rejects.toThrow('多个配音节点');
-    expect(await getVideoEditorProject('proj-1::n-ambiguous-audio')).toEqual(original);
+    expect(await getVideoEditorProject(`${canvasId}::n-ambiguous-audio`)).toEqual(original);
   });
 
   it('跳过缺视频镜头后主轨、字幕和配音使用同一镜头顺序与时长', async () => {
@@ -225,9 +217,9 @@ describe('分镜表推送时间轴', () => {
       type: 'ai-audio' as const, label: '配音', audioUrl: `${rowId}.wav`,
       shotlistProductionSource: { nodeId: 'n-filtered', rowId, kind: 'voiceover' as const },
     } }));
-    await openVideoEditorForShotlist({ projectId: 'proj-1', nodeId: 'n-filtered', label: '仅成片', rows,
+    await openVideoEditorForShotlist({ projectId: canvasId, nodeId: 'n-filtered', label: '仅成片', rows,
       includeDialogueCaptions: true, voiceoverNodes: voices });
-    const record = (await getVideoEditorProject('proj-1::n-filtered'))!;
+    const record = (await getVideoEditorProject(`${canvasId}::n-filtered`))!;
     expect(getVideoTrack(record.tracks)!.clips.map((clip) => [clip.nodeId, clip.timelineStart, clip.sourceOut]))
       .toEqual([['video-a', 0, 2], ['video-c', 2, 3]]);
     const captions = record.tracks.find((track) => track.id === 'shotlist-dialogue')!;
@@ -240,13 +232,13 @@ describe('分镜表推送时间轴', () => {
 
   it('所有镜头都缺少回填视频时保留旧工程，不退回画面列的视频', async () => {
     await pushAndLoad('n-no-video-preserve', [shot('ready', { duration: 2 })]);
-    const original = await getVideoEditorProject('proj-1::n-no-video-preserve');
+    const original = await getVideoEditorProject(`${canvasId}::n-no-video-preserve`);
     windowMocks.openVideoEditorWindow.mockClear();
-    await expect(openVideoEditorForShotlist({ projectId: 'proj-1', nodeId: 'n-no-video-preserve', label: '缺失', rows: [
+    await expect(openVideoEditorForShotlist({ projectId: canvasId, nodeId: 'n-no-video-preserve', label: '缺失', rows: [
       shot('old-frame', { video: null, frame: { nodeId: 'old-video', kind: 'video', url: 'old.mp4' }, content: '旧画面视频' }),
       shot('empty-video', { video: { nodeId: 'empty', kind: 'video', url: ' ', filePath: ' ' } }),
     ] })).rejects.toThrow('没有可推送的生成视频');
-    expect(await getVideoEditorProject('proj-1::n-no-video-preserve')).toEqual(original);
+    expect(await getVideoEditorProject(`${canvasId}::n-no-video-preserve`)).toEqual(original);
     expect(windowMocks.openVideoEditorWindow).not.toHaveBeenCalled();
   });
 
@@ -260,9 +252,9 @@ describe('分镜表推送时间轴', () => {
 
   it('读取工程后来源过期则不落盘或开窗', async () => {
     const assertCurrent = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => { throw new Error('已切项目'); });
-    await expect(openVideoEditorForShotlist({ projectId: 'proj-1', nodeId: 'n-stale', label: '旧表',
+    await expect(openVideoEditorForShotlist({ projectId: canvasId, nodeId: 'n-stale', label: '旧表',
       rows: [shot('a', { dialogue: '旧对白' })], assertCurrent })).rejects.toThrow('已切项目');
-    expect(await getVideoEditorProject('proj-1::n-stale')).toBeNull();
+    expect(await getVideoEditorProject(`${canvasId}::n-stale`)).toBeNull();
     expect(windowMocks.openVideoEditorWindow).not.toHaveBeenCalled();
   });
 

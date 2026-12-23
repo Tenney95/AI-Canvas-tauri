@@ -148,27 +148,43 @@ export function createEpisodeCreativeActions(
       } finally { release(); }
     }),
 
-    updateEpisodeAssetRoster: async (episodeId, roster, expectedRevision, options) => serializeEpisodeCreativeWrite(episodeId, async () => {
-      const native = nativeBinding(get().projects.find((item) => item.id === episodeId));
-      if (!native || !native.episodeId || !native.canvasId) return false;
-      const current = get();
-      if (current.currentProjectId !== episodeId && !options?.allowSameSeries) return false;
-      let nextRoster: EpisodeAssetRoster | undefined;
-      const saved = await mutateNativeMetadata(set, get, native, async ({ aggregate }) => {
-        options?.assertCurrent?.(); options?.assertCommitCurrent?.();
-        const episode = aggregate.episodes.find((item) => item.id === native.episodeId);
-        const body = aggregate.episodeContents.find((item) => item.episodeId === native.episodeId);
-        if (!episode || !body) throw new Error('分集正文不存在');
-        const previous = normalizeEpisodeAssetRoster(body.assetRoster);
-        if ((expectedRevision ?? roster.revision) !== previous.revision || previous.revision >= Number.MAX_SAFE_INTEGER) throw new Error('分集素材清单已变化');
-        nextRoster = { ...normalizeEpisodeAssetRoster(roster), revision: previous.revision + 1 };
-        await saveNativeEpisodeContent({ projectId: native.projectId, expectedProjectEpoch: aggregate.project.epoch,
-          episodeId: episode.id, expectedCanvasId: native.canvasId!, expectedEpisodeRevision: episode.revision,
-          expectedContentRevision: body.revision, patch: { assetRoster: nextRoster } });
-      }, false);
-      if (saved && nextRoster) set((latest) => ({ projects: latest.projects.map((item) => item.id === episodeId
-        ? { ...item, episodeAssetRoster: nextRoster } : item) }));
-      return saved;
-    }),
+    updateEpisodeAssetRoster: async (episodeId, roster, expectedRevision, options) => {
+      const initial = readEpisodeWorkspaceScope(get(), episodeId);
+      if (!initial || (initial.canvasProjectId !== episodeId && !options?.allowSameSeries)) return false;
+      const native = nativeBinding(initial.episode);
+      if (!native?.episodeId || native.canvasId !== episodeId || native.projectId !== initial.owner.id) return false;
+      const sequence = getProjectSwitchSequence();
+      // 排队期间同一分集的正文版本可以推进，所属作品、画布和代际不能改变。
+      const stillCurrent = () => {
+        const scope = readEpisodeWorkspaceScope(get(), episodeId);
+        if (!scope || getProjectSwitchSequence() !== sequence || scope.canvasProjectId !== initial.canvasProjectId
+          || scope.owner.id !== native.projectId || nativeBinding(scope.owner)?.projectId !== native.projectId
+          || scope.owner.exchangeEpoch !== initial.owner.exchangeEpoch
+          || scope.episode.exchangeEpoch !== initial.episode.exchangeEpoch) return false;
+        const binding = nativeBinding(scope.episode);
+        return binding?.projectId === native.projectId && binding.episodeId === native.episodeId && binding.canvasId === episodeId;
+      };
+      return serializeEpisodeCreativeWrite(episodeId, async () => {
+        if (!stillCurrent()) return false;
+        let nextRoster: EpisodeAssetRoster | undefined;
+        const saved = await mutateNativeMetadata(set, get, native, async ({ aggregate }) => {
+          options?.assertCurrent?.(); options?.assertCommitCurrent?.();
+          const episode = aggregate.episodes.find((item) => item.id === native.episodeId);
+          const body = aggregate.episodeContents.find((item) => item.episodeId === native.episodeId);
+          if (!episode || !body) throw new Error('分集正文不存在');
+          if (!stillCurrent() || aggregate.project.id !== native.projectId || aggregate.project.epoch !== initial.owner.exchangeEpoch
+            || episode.canvasId !== episodeId || episode.epoch !== initial.episode.exchangeEpoch) throw new Error('分集已变化，请重新读取');
+          const previous = normalizeEpisodeAssetRoster(body.assetRoster);
+          if ((expectedRevision ?? roster.revision) !== previous.revision || previous.revision >= Number.MAX_SAFE_INTEGER) throw new Error('分集素材清单已变化');
+          nextRoster = { ...normalizeEpisodeAssetRoster(roster), revision: previous.revision + 1 };
+          await saveNativeEpisodeContent({ projectId: native.projectId, expectedProjectEpoch: aggregate.project.epoch,
+            episodeId: episode.id, expectedCanvasId: episodeId, expectedEpisodeRevision: episode.revision,
+            expectedContentRevision: body.revision, patch: { assetRoster: nextRoster } });
+        }, false);
+        if (saved && nextRoster && stillCurrent()) set((latest) => ({ projects: latest.projects.map((item) => item.id === episodeId
+          ? { ...item, episodeAssetRoster: nextRoster } : item) }));
+        return saved;
+      });
+    },
   };
 }

@@ -154,6 +154,33 @@ describe('资源文件改名', () => {
     await expect(renameAssetFile(document(), '新文档', undefined, [], vi.fn())).rejects.toThrow('已有同名文件');
     expect(mocks.rename).not.toHaveBeenCalled();
   });
+  it('两个不同来源并发改到同一目标时只有一个能移动，包含 Windows 大小写别名', async () => {
+    let entered!: () => void, finish!: () => void;
+    const pending = new Promise<void>(resolve => { entered = resolve; });
+    const release = new Promise<void>(resolve => { finish = resolve; });
+    mocks.rename.mockImplementationOnce(async () => { entered(); await release; });
+    const first = renameAssetFile(document(), 'Report', undefined, [], vi.fn());
+    await pending;
+    try {
+      const second = { ...document('第二份.md'), assetId: 'other' };
+      await expect(renameAssetFile(second, 'report', undefined, [], vi.fn())).rejects.toThrow('正在改名');
+    } finally {
+      finish();
+      await first;
+    }
+    expect(mocks.rename).toHaveBeenCalledOnce();
+    await expect(renameAssetFile(document('第三份.md'), 'Report', undefined, [], vi.fn())).resolves.toBeDefined();
+  });
+  it('记录和磁盘回滚均失败时不假报引用已同步，提示手工恢复文件名', async () => {
+    mocks.persist.mockRejectedValueOnce(new Error('database failure'));
+    mocks.rename.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('rollback failed'));
+    const projected = vi.fn();
+    const result = await renameAssetFile(document(), '新文档', undefined, [], projected);
+    expect(result.warning).toContain('新文档.md');
+    expect(result.warning).toContain('原文.md');
+    expect(projected).not.toHaveBeenCalled();
+    expect(mocks.complete).not.toHaveBeenCalled();
+  });
   it('引用提交失败时恢复原名，不提交内存引用', async () => {
     mocks.persist.mockRejectedValueOnce(new Error('database failure'));
     const relocated = vi.fn();
@@ -175,6 +202,13 @@ describe('资源文件改名', () => {
 describe('renameProjectFileToLabel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.exists.mockResolvedValue(false);
+    mocks.lstat.mockResolvedValue({ isFile: true, isSymlink: false });
+    mocks.rename.mockResolvedValue(undefined);
+    mocks.persist.mockResolvedValue(undefined);
+    mocks.complete.mockResolvedValue(undefined);
+    mocks.index.mockResolvedValue(undefined);
+    mocks.identify.mockResolvedValue({ assetId: 'asset-1' });
     mocks.getProjectDataDir.mockResolvedValue(PROJECT_DIR);
     mocks.resolveUniqueDestPath.mockImplementation(
       async (dir: string, fileName: string) => `${dir}/${fileName}`,
@@ -224,6 +258,58 @@ describe('renameProjectFileToLabel', () => {
     const result = await renameProjectFileToLabel(`${PROJECT_DIR}\\media\\源视频.mp4`, '新标题', 'native-canvas');
     expect(result?.fileName).toBe('新标题.mp4');
     expect(mocks.rename).toHaveBeenCalledOnce();
+  });
+
+  it('编号冲突使用实际目标路径，按持久化、画布回执、清理的顺序提交', async () => {
+    const root = PROJECT_DIR.replaceAll('\\', '/');
+    const oldPath = `${root}/分组/源视频.mp4`;
+    const newPath = `${root}/分组/片头_2.mp4`;
+    mocks.getNativeProjectOwner.mockReturnValueOnce('native-project');
+    mocks.resolveUniqueDestPath.mockResolvedValueOnce(newPath);
+    let release!: () => void;
+    let entered!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const onRelocated = vi.fn(async () => { entered(); await pending; });
+    const renaming = renameProjectFileToLabel(oldPath, '片头.mp4', 'native-canvas', { assetId: 'asset-1', onRelocated });
+    await Promise.race([started, renaming.then(() => { throw new Error('未等待画布回执'); })]);
+    expect(mocks.resolveUniqueDestPath).toHaveBeenCalledWith(`${root}/分组`, '片头.mp4', true);
+    expect(mocks.rename).toHaveBeenCalledExactlyOnceWith(oldPath, newPath);
+    const move = expect.objectContaining({ oldPath, newPath, assetUrl: `asset://${newPath}`,
+      relativePath: '分组/片头_2.mp4', renamedFileName: '片头_2.mp4', projectId: 'native-canvas' });
+    expect(mocks.persist).toHaveBeenCalledExactlyOnceWith(move);
+    expect(mocks.persist).toHaveBeenCalledBefore(onRelocated);
+    expect(onRelocated).toHaveBeenCalledExactlyOnceWith(move);
+    expect(mocks.complete).not.toHaveBeenCalled();
+    release();
+    await expect(renaming).resolves.toMatchObject({ fileName: '片头_2.mp4', assetUrl: `asset://${newPath}`, filePath: newPath });
+    expect(mocks.complete).toHaveBeenCalledExactlyOnceWith(move);
+  });
+
+  it('节点媒体持久化失败后恢复磁盘原名，不投影或清理', async () => {
+    const root = PROJECT_DIR.replaceAll('\\', '/');
+    const oldPath = `${root}/旧图.png`, newPath = `${root}/新图.png`;
+    mocks.getNativeProjectOwner.mockReturnValueOnce('native-project');
+    mocks.persist.mockRejectedValueOnce(new Error('database failure'));
+    const onRelocated = vi.fn();
+    await expect(renameProjectFileToLabel(oldPath, '新图', 'native-canvas', { assetId: 'asset-1', onRelocated }))
+      .rejects.toThrow('引用同步失败，已恢复磁盘原文件名');
+    expect(mocks.rename.mock.calls).toEqual([[oldPath, newPath], [newPath, oldPath]]);
+    expect(onRelocated).not.toHaveBeenCalled();
+    expect(mocks.complete).not.toHaveBeenCalled();
+  });
+
+  it('持久化成功后异步投影失败，保留实际文件与待处理回执', async () => {
+    const root = PROJECT_DIR.replaceAll('\\', '/');
+    const oldPath = `${root}/录音.wav`, newPath = `${root}/旁白.wav`;
+    mocks.getNativeProjectOwner.mockReturnValueOnce('native-project');
+    const onRelocated = vi.fn().mockRejectedValueOnce(new Error('projection failure'));
+    const result = await renameProjectFileToLabel(oldPath, '旁白', 'native-canvas', { onRelocated });
+    expect(result).toMatchObject({ fileName: '旁白.wav', filePath: newPath, warning: expect.any(String) });
+    expect(mocks.rename).toHaveBeenCalledExactlyOnceWith(oldPath, newPath);
+    expect(mocks.persist).toHaveBeenCalledOnce();
+    expect(onRelocated).toHaveBeenCalledOnce();
+    expect(mocks.complete).not.toHaveBeenCalled();
   });
 
   it('旧项目中使用类似摘要命名的用户文件仍可改名', async () => {

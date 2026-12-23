@@ -1,7 +1,7 @@
 /**
  * videoEditorService — 回归测试：videoEditor 数据层。
  */
-import { IDBFactory } from 'fake-indexeddb';
+import { createEditorCanvas, seedEditorRecord, storedEditorRecord } from './nativeEditorFixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const windowMocks = vi.hoisted(() => ({
@@ -20,9 +20,13 @@ import {
 } from '../../src/services/indexedDb/videoEditorRepository';
 import {
   isEditableMediaNode,
+  openVideoEditorBlank,
   openVideoEditorForNodes,
+  openVideoEditorForShotlist,
   type EditableMediaNode,
 } from '../../src/services/videoEditorService';
+import * as nativeEditor from '../../src/services/indexedDb/nativeVideoEditorRepository';
+import { createShotRow } from '../../src/types/shotlist';
 import {
   DEFAULT_IMAGE_CLIP_DURATION,
   VIDEO_EDITOR_SCHEMA_VERSION,
@@ -34,35 +38,12 @@ import {
 import type { BaseNodeData } from '../../src/types';
 import { useAppStore } from '../../src/store/useAppStore';
 import { captureLegacyCanvasContext } from '../../src/services/projectExecutionContext';
-import { openDB, STORE_PROJECTS, STORE_VIDEO_EDITOR_PROJECTS } from '../../src/services/indexedDb/schema';
 
-/** 保留原Canvas复合键；Store与真实IDB提供同一owner/Canvas代际，不能只stub项目ID。 */
-async function activateCanvas(projectId: string) {
-  const owner = { id: `owner-${projectId}`, name: '测试整剧', createdAt: 1, updatedAt: 1, exchangeEpoch: 11 };
-  const canvas = { id: projectId, parentId: owner.id, name: '测试分集', createdAt: 1, updatedAt: 1, exchangeEpoch: 7 };
-  const database = await openDB();
-  await new Promise<void>((resolve, reject) => {
-    const transaction = database.transaction(STORE_PROJECTS, 'readwrite');
-    for (const project of [owner, canvas]) transaction.objectStore(STORE_PROJECTS).put({ ...project, nodes: [], edges: [] });
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = transaction.onabort = () => reject(transaction.error ?? new Error('测试项目准备失败'));
-  });
-  useAppStore.setState({ currentProjectId: projectId, projects: [owner, canvas], projectLoadStatus: 'ready',
-    switchingProjectName: null, isCreatingProject: false, isReturningToStartPage: false, canvasRevision: 0 });
+async function activateCanvas(name: string) {
+  useAppStore.setState(await createEditorCanvas(name));
   const context = captureLegacyCanvasContext(useAppStore.getState());
-  if (!context) throw new Error('测试画布上下文准备失败');
+  if (!context || context.modelGeneration !== 1) throw new Error('原生画布上下文准备失败');
   return context;
-}
-
-/** 模拟已在旧数据库中的记录；未来schema不可经当前仓储伪装成新写入。 */
-async function seedEditorRecord(record: VideoEditorProjectRecord): Promise<void> {
-  const database = await openDB();
-  await new Promise<void>((resolve, reject) => {
-    const transaction = database.transaction(STORE_VIDEO_EDITOR_PROJECTS, 'readwrite');
-    transaction.objectStore(STORE_VIDEO_EDITOR_PROJECTS).put(record);
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = transaction.onabort = () => reject(transaction.error ?? new Error('测试旧工程准备失败'));
-  });
 }
 
 function buildRecord(overrides: Partial<VideoEditorProjectRecord> = {}): VideoEditorProjectRecord {
@@ -79,7 +60,7 @@ function buildRecord(overrides: Partial<VideoEditorProjectRecord> = {}): VideoEd
       clips: [{
         id: 'clip-1',
         kind: 'video',
-        filePath: '/data/a.mp4',
+        relativePath: 'a.mp4',
         fileName: 'a.mp4',
         timelineStart: 0,
         sourceIn: 1,
@@ -98,9 +79,6 @@ const videoNode = (id: string, label: string): EditableMediaNode => ({
   data: { type: 'ai-video', filePath: `/data/${id}.mp4`, label, videoDuration: 4 },
 });
 
-// openDB() 在模块级缓存连接，换 IDBFactory 也换不掉它，
-// 因此全文件共用一个库，靠各用例的独立 id 保持互不干扰。
-globalThis.indexedDB = new IDBFactory();
 beforeEach(() => { useAppStore.setState(useAppStore.getInitialState(), true); });
 
 describe('videoEditor 数据层', () => {
@@ -111,36 +89,38 @@ describe('videoEditor 数据层', () => {
 
   it('round-trips a project record', async () => {
     const context = await activateCanvas('rt');
-    await saveVideoEditorProject(buildRecord({ id: 'rt::node', projectId: 'rt', nodeId: 'node' }), context);
-    const loaded = await getVideoEditorProject('rt::node');
+    await saveVideoEditorProject(buildRecord({ id: `${context.canvasId}::node`, projectId: context.canvasId, nodeId: 'node' }), context);
+    const loaded = await getVideoEditorProject(`${context.canvasId}::node`);
     expect(loaded?.name).toBe('测试剪辑');
+    expect(getPrimaryClip(loaded!.tracks)?.filePath).toBe('/data/a.mp4');
     expect(getPrimaryClip(loaded!.tracks)?.sourceOut).toBe(5);
   });
 
-  it('treats records written by a newer schema as absent', async () => {
-    await activateCanvas('future');
-    await seedEditorRecord(buildRecord({
-      id: 'future::node',
-      projectId: 'future', nodeId: 'node',
+  it('rejects records written by a newer schema without altering them', async () => {
+    const context = await activateCanvas('future');
+    await seedEditorRecord(context, buildRecord({
+      id: `${context.canvasId}::node`,
+      projectId: context.canvasId, nodeId: 'node',
       schemaVersion: VIDEO_EDITOR_SCHEMA_VERSION + 1,
     }));
-    expect(await getVideoEditorProject('future::node')).toBeNull();
+    await expect(getVideoEditorProject(`${context.canvasId}::node`)).rejects.toThrow('版本无效');
+    expect((await storedEditorRecord(`${context.canvasId}::node`))?.schemaVersion).toBe(VIDEO_EDITOR_SCHEMA_VERSION + 1);
   });
 
   it('lists only the requested canvas project, newest first', async () => {
     const contextA = await activateCanvas('list-a');
     await saveVideoEditorProject(buildRecord({
-      id: 'list-a::n1', projectId: 'list-a', nodeId: 'n1', updatedAt: 10,
+      id: `${contextA.canvasId}::n1`, projectId: contextA.canvasId, nodeId: 'n1', updatedAt: 10,
     }), contextA);
     await saveVideoEditorProject(buildRecord({
-      id: 'list-a::n2', projectId: 'list-a', nodeId: 'n2', updatedAt: 20,
+      id: `${contextA.canvasId}::n2`, projectId: contextA.canvasId, nodeId: 'n2', updatedAt: 20,
     }), contextA);
     const contextB = await activateCanvas('list-b');
     await saveVideoEditorProject(buildRecord({
-      id: 'list-b::n3', projectId: 'list-b', nodeId: 'n3', updatedAt: 30,
+      id: `${contextB.canvasId}::n3`, projectId: contextB.canvasId, nodeId: 'n3', updatedAt: 30,
     }), contextB);
 
-    const listed = await listVideoEditorProjectsByProject('list-a');
+    const listed = await listVideoEditorProjectsByProject(contextA.canvasId);
     expect(listed.map((record) => record.nodeId)).toEqual(['n2', 'n1']);
   });
 });
@@ -191,9 +171,9 @@ describe('openVideoEditorForNodes 单节点', () => {
   });
 
   it('rejects a node without editable media', async () => {
-    await activateCanvas('open-empty');
+    const context = await activateCanvas('open-empty');
     await expect(openVideoEditorForNodes({
-      projectId: 'open-empty',
+      projectId: context.canvasId,
       nodes: [{ id: 'node-1', type: 'ai-video', data: { type: 'ai-video', label: '空视频' } }],
     })).rejects.toThrow('选中的节点没有可编辑的素材');
   });
@@ -201,45 +181,45 @@ describe('openVideoEditorForNodes 单节点', () => {
   it('creates the project before opening the window', async () => {
     const context = await activateCanvas('open-new');
     await openVideoEditorForNodes({
-      projectId: 'open-new',
+      projectId: context.canvasId,
       nodes: [{ id: 'node-1', type: 'ai-video', data: {
         type: 'ai-video', filePath: '/data/a.mp4', fileName: 'a.mp4', label: '镜头一', videoDuration: 8,
       } }],
     });
 
-    const created = await getVideoEditorProject('open-new::node-1');
+    const created = await getVideoEditorProject(`${context.canvasId}::node-1`);
     expect(created?.name).toBe('镜头一');
     const clip = getPrimaryClip(created!.tracks);
     expect(clip?.filePath).toBe('/data/a.mp4');
     expect(clip?.sourceOut).toBe(8);
     expect(windowMocks.openVideoEditorWindow).toHaveBeenCalledWith(
-      expect.objectContaining({ instanceId: 'open-new::node-1', nodeId: 'node-1', expectedContext: context, assertCurrent: expect.any(Function) }),
+      expect.objectContaining({ instanceId: `${context.canvasId}::node-1`, nodeId: 'node-1', expectedContext: context, assertCurrent: expect.any(Function) }),
     );
   });
 
   it('leaves the out point at 0 for the editor to backfill when duration is unknown', async () => {
-    await activateCanvas('open-nodur');
+    const context = await activateCanvas('open-nodur');
     await openVideoEditorForNodes({
-      projectId: 'open-nodur',
+      projectId: context.canvasId,
       nodes: [{ id: 'node-2', type: 'ai-video', data: { type: 'ai-video', label: '镜头二', filePath: '/data/b.mp4' } }],
     });
 
-    const created = await getVideoEditorProject('open-nodur::node-2');
+    const created = await getVideoEditorProject(`${context.canvasId}::node-2`);
     expect(getPrimaryClip(created!.tracks)?.sourceOut).toBe(0);
   });
 
   it('reuses an existing project instead of resetting its trim', async () => {
-    await activateCanvas('open-reuse');
-    await seedEditorRecord(buildRecord({
-      id: 'open-reuse::node-1', projectId: 'open-reuse', name: '旧工程', automationRevision: 4,
+    const context = await activateCanvas('open-reuse');
+    await seedEditorRecord(context, buildRecord({
+      id: `${context.canvasId}::node-1`, projectId: context.canvasId, name: '旧工程', automationRevision: 4,
     }));
 
     await openVideoEditorForNodes({
-      projectId: 'open-reuse',
+      projectId: context.canvasId,
       nodes: [videoNode('node-1', '新标题')],
     });
 
-    const loaded = await getVideoEditorProject('open-reuse::node-1');
+    const loaded = await getVideoEditorProject(`${context.canvasId}::node-1`);
     expect(loaded?.name).toBe('旧工程');
     expect(getPrimaryClip(loaded!.tracks)?.sourceIn).toBe(1);
     expect(loaded?.automationRevision).toBe(4);
@@ -255,17 +235,17 @@ describe('openVideoEditorForNodes', () => {
   const imageNode = (id: string) => ({
     id,
     type: 'source-image',
-    data: { filePath: `/data/${id}.png`, imageUrl: `asset://${id}.png` } as unknown as BaseNodeData,
+    data: { filePath: `/data/${id}.png`, imageUrl: `asset://localhost/data/${id}.png` } as unknown as BaseNodeData,
   });
 
   it('lays multiple selected clips out head to tail in selection order', async () => {
-    await activateCanvas('multi-a');
+    const context = await activateCanvas('multi-a');
     await openVideoEditorForNodes({
-      projectId: 'multi-a',
+      projectId: context.canvasId,
       nodes: [videoNode('n1', '镜头一'), videoNode('n2', '镜头二')],
     });
 
-    const created = await getVideoEditorProject('multi-a::n1');
+    const created = await getVideoEditorProject(`${context.canvasId}::n1`);
     const clips = created!.tracks[0].clips;
     expect(clips.map((clip) => clip.nodeId)).toEqual(['n1', 'n2']);
     expect(clips.map((clip) => clip.timelineStart)).toEqual([0, 4]);
@@ -273,62 +253,62 @@ describe('openVideoEditorForNodes', () => {
   });
 
   it('anchors the project on the first node so the export writes back there', async () => {
-    await activateCanvas('multi-b');
+    const context = await activateCanvas('multi-b');
     await openVideoEditorForNodes({
-      projectId: 'multi-b',
+      projectId: context.canvasId,
       nodes: [videoNode('n1', '镜头一'), videoNode('n2', '镜头二')],
     });
 
-    const created = await getVideoEditorProject('multi-b::n1');
+    const created = await getVideoEditorProject(`${context.canvasId}::n1`);
     expect(created!.nodeId).toBe('n1');
     expect(windowMocks.openVideoEditorWindow).toHaveBeenCalledWith(
-      expect.objectContaining({ instanceId: 'multi-b::n1', nodeId: 'n1' }),
+      expect.objectContaining({ instanceId: `${context.canvasId}::n1`, nodeId: 'n1' }),
     );
   });
 
   it('accepts images alongside videos and gives them a fixed duration', async () => {
-    await activateCanvas('multi-c');
+    const context = await activateCanvas('multi-c');
     await openVideoEditorForNodes({
-      projectId: 'multi-c',
+      projectId: context.canvasId,
       nodes: [videoNode('n1', '镜头一'), imageNode('img1')],
     });
 
-    const clips = (await getVideoEditorProject('multi-c::n1'))!.tracks[0].clips;
+    const clips = (await getVideoEditorProject(`${context.canvasId}::n1`))!.tracks[0].clips;
     expect(clips[1].kind).toBe('image');
     expect(clips[1].sourceOut).toBe(DEFAULT_IMAGE_CLIP_DURATION);
     expect(clips[1].timelineStart).toBe(4);
   });
 
   it('rejects a selection that has no video at all', async () => {
-    await activateCanvas('multi-d');
+    const context = await activateCanvas('multi-d');
     await expect(openVideoEditorForNodes({
-      projectId: 'multi-d',
+      projectId: context.canvasId,
       nodes: [imageNode('img1'), imageNode('img2')],
     })).rejects.toThrow('至少需要选中一个视频节点');
   });
 
   it('skips nodes that carry no usable media', async () => {
-    await activateCanvas('multi-e');
+    const context = await activateCanvas('multi-e');
     await openVideoEditorForNodes({
-      projectId: 'multi-e',
+      projectId: context.canvasId,
       nodes: [
         videoNode('n1', '镜头一'),
         { id: 'empty', type: 'ai-video', data: {} as unknown as BaseNodeData },
       ],
     });
 
-    const clips = (await getVideoEditorProject('multi-e::n1'))!.tracks[0].clips;
+    const clips = (await getVideoEditorProject(`${context.canvasId}::n1`))!.tracks[0].clips;
     expect(clips).toHaveLength(1);
   });
 
   it('names the project after the anchor plus the clip count', async () => {
-    await activateCanvas('multi-f');
+    const context = await activateCanvas('multi-f');
     await openVideoEditorForNodes({
-      projectId: 'multi-f',
+      projectId: context.canvasId,
       nodes: [videoNode('n1', '镜头一'), videoNode('n2', '镜头二'), videoNode('n3', '镜头三')],
     });
 
-    expect((await getVideoEditorProject('multi-f::n1'))!.name).toBe('镜头一 等 3 个素材');
+    expect((await getVideoEditorProject(`${context.canvasId}::n1`))!.name).toBe('镜头一 等 3 个素材');
   });
 });
 
@@ -337,19 +317,48 @@ describe('openVideoEditorForNodes 合并已有工程', () => {
     windowMocks.openVideoEditorWindow.mockClear();
   });
 
+  it.each(['新建', '快速剪辑', '追加', '分镜新建', '分镜重建'])('AC-3 %s 时拒绝覆盖读取后刚保存的人工剪辑', async (operation) => {
+    const context = await activateCanvas('editor-cas');
+    const projectId = context.canvasId;
+    const nodeId = operation === '快速剪辑' ? 'canvas-quick' : 'n1';
+    const id = buildVideoEditorProjectId(projectId, nodeId);
+    const initial = buildRecord({ id, projectId, nodeId, nodeIds: [nodeId] });
+    const existing = operation === '追加' || operation === '分镜重建';
+    if (existing) await saveVideoEditorProject(initial, context);
+    // 读到旧快照之后让另一个窗口先提交。人工剪辑不推进 automationRevision。
+    const latest = structuredClone(initial);
+    latest.tracks[0].clips[0].sourceIn = 2;
+    latest.updatedAt++;
+    const read = nativeEditor.readNativeVideoEditorProject;
+    vi.spyOn(nativeEditor, 'readNativeVideoEditorProject').mockImplementationOnce(async (...args) => {
+      const previous = await read(...args);
+      expect(previous).toEqual(existing ? initial : null);
+      await saveVideoEditorProject(latest, context);
+      return previous;
+    });
+    const open = operation === '快速剪辑' ? openVideoEditorBlank({ projectId })
+      : operation.startsWith('分镜') ? openVideoEditorForShotlist({ projectId, nodeId, label: '分镜', rows: [
+        { ...createShotRow('shot', 1), video: { kind: 'video', nodeId: 'v', filePath: '/data/v.mp4' } },
+      ] })
+        : openVideoEditorForNodes({ projectId, nodes: [videoNode('n1', '镜头一'), videoNode('n2', '镜头二')] });
+    await expect(open).rejects.toThrow('剪辑工程已变化');
+    expect(await storedEditorRecord(id)).toEqual(latest);
+    expect(windowMocks.openVideoEditorWindow).not.toHaveBeenCalled();
+  });
+
   it('appends newly selected clips to a project opened earlier with fewer nodes', async () => {
-    await activateCanvas('merge-a');
+    const context = await activateCanvas('merge-a');
     // 先只打开 n1，再多选 [n1, n2]：n2 必须出现在时间轴上
     await openVideoEditorForNodes({
-      projectId: 'merge-a',
+      projectId: context.canvasId,
       nodes: [videoNode('n1', '镜头一')],
     });
     await openVideoEditorForNodes({
-      projectId: 'merge-a',
+      projectId: context.canvasId,
       nodes: [videoNode('n1', '镜头一'), videoNode('n2', '镜头二')],
     });
 
-    const merged = await getVideoEditorProject('merge-a::n1');
+    const merged = await getVideoEditorProject(`${context.canvasId}::n1`);
     expect(merged!.tracks[0].clips.map((clip) => clip.nodeId)).toEqual(['n1', 'n2']);
     expect(merged!.nodeIds).toEqual(['n1', 'n2']);
     expect(merged!.tracks[0].clips.map((clip) => clip.timelineStart)).toEqual([0, 4]);
@@ -358,20 +367,20 @@ describe('openVideoEditorForNodes 合并已有工程', () => {
   it('keeps existing trims when appending', async () => {
     const context = await activateCanvas('merge-b');
     await openVideoEditorForNodes({
-      projectId: 'merge-b',
+      projectId: context.canvasId,
       nodes: [videoNode('n1', '镜头一')],
     });
 
-    const before = (await getVideoEditorProject('merge-b::n1'))!;
+    const before = (await getVideoEditorProject(`${context.canvasId}::n1`))!;
     before.tracks[0].clips[0] = { ...before.tracks[0].clips[0], sourceIn: 1, sourceOut: 3 };
     await saveVideoEditorProject(before, context);
 
     await openVideoEditorForNodes({
-      projectId: 'merge-b',
+      projectId: context.canvasId,
       nodes: [videoNode('n1', '镜头一'), videoNode('n2', '镜头二')],
     });
 
-    const after = (await getVideoEditorProject('merge-b::n1'))!;
+    const after = (await getVideoEditorProject(`${context.canvasId}::n1`))!;
     expect(after.tracks[0].clips[0].sourceIn).toBe(1);
     expect(after.tracks[0].clips[0].sourceOut).toBe(3);
     // 追加的片段接在裁剪后的时长之后
@@ -379,36 +388,36 @@ describe('openVideoEditorForNodes 合并已有工程', () => {
   });
 
   it('leaves the project untouched when the selection is already covered', async () => {
-    await activateCanvas('merge-c');
+    const context = await activateCanvas('merge-c');
     await openVideoEditorForNodes({
-      projectId: 'merge-c',
+      projectId: context.canvasId,
       nodes: [videoNode('n1', '镜头一'), videoNode('n2', '镜头二')],
     });
-    const before = (await getVideoEditorProject('merge-c::n1'))!;
+    const before = (await getVideoEditorProject(`${context.canvasId}::n1`))!;
 
     // 只右键其中一个节点重新打开，不该把另一段清掉
     await openVideoEditorForNodes({
-      projectId: 'merge-c',
+      projectId: context.canvasId,
       nodes: [videoNode('n1', '镜头一')],
     });
 
-    const after = (await getVideoEditorProject('merge-c::n1'))!;
+    const after = (await getVideoEditorProject(`${context.canvasId}::n1`))!;
     expect(after.tracks[0].clips).toHaveLength(2);
     expect(after.updatedAt).toBe(before.updatedAt);
   });
 
   it('does not duplicate a clip when the same node is selected again', async () => {
-    await activateCanvas('merge-d');
+    const context = await activateCanvas('merge-d');
     await openVideoEditorForNodes({
-      projectId: 'merge-d',
+      projectId: context.canvasId,
       nodes: [videoNode('n1', '镜头一'), videoNode('n2', '镜头二')],
     });
     await openVideoEditorForNodes({
-      projectId: 'merge-d',
+      projectId: context.canvasId,
       nodes: [videoNode('n1', '镜头一'), videoNode('n2', '镜头二')],
     });
 
-    const after = (await getVideoEditorProject('merge-d::n1'))!;
+    const after = (await getVideoEditorProject(`${context.canvasId}::n1`))!;
     expect(after.tracks[0].clips).toHaveLength(2);
   });
 });

@@ -135,6 +135,7 @@ type Subscriber = (message: VideoEditorProtocolMessage, binding?: VideoEditorWin
 
 /** 编辑器 → 主窗口 */
 const ALLOWED_VIDEO_EDITOR_MESSAGE_TYPES = new Set([
+  'storyai:video-editor-project-request',
   'storyai:video-editor-ready',
   'storyai:video-editor-close',
   'storyai:video-editor-exported',
@@ -145,6 +146,7 @@ const ALLOWED_VIDEO_EDITOR_MESSAGE_TYPES = new Set([
 
 /** 主窗口 → 编辑器 */
 const ALLOWED_VIDEO_EDITOR_HOST_MESSAGE_TYPES = new Set([
+  'storyai:video-editor-project-result',
   'storyai:video-editor-session',
   'storyai:video-editor-models',
   'storyai:video-editor-ai-transition-result',
@@ -155,6 +157,11 @@ let mainListenerPromise: Promise<void> | null = null;
 let unlistenMain: (() => void) | null = null;
 
 const hostSubscribers = new Map<string, Set<Subscriber>>();
+const pendingProjectRequests = new Map<string, {
+  instanceId: string;
+  binding: VideoEditorWindowBinding;
+  finish: (value?: Record<string, unknown>, error?: Error) => void;
+}>();
 let hostListenerPromise: Promise<void> | null = null;
 let unlistenHost: (() => void) | null = null;
 
@@ -221,6 +228,12 @@ async function ensureMainListener(): Promise<void> {
     const { listen } = await import('@tauri-apps/api/event');
     unlistenMain = await listen<unknown>(VIDEO_EDITOR_MESSAGE_EVENT, (event) => {
       const envelope = parseVideoEditorWindowEnvelope(event.payload);
+      if (envelope?.message.type === 'storyai:video-editor-project-request') {
+        if (activeBinding && activeInstanceId === envelope.instanceId && sameBinding(activeBinding, envelope.binding)) {
+          void answerProjectRequest(envelope.instanceId, activeBinding, envelope.message.payload);
+        }
+        return;
+      }
       if (envelope?.binding && isVideoEditorWindowBindingCurrent(envelope.instanceId, envelope.binding)) {
         notifySubscribers(subscribers, envelope.instanceId, envelope.message, envelope.binding);
       }
@@ -240,6 +253,15 @@ async function ensureHostListener(): Promise<void> {
     unlistenHost = await listen<unknown>(VIDEO_EDITOR_HOST_EVENT, (event) => {
       const envelope = parseVideoEditorHostEnvelope(event.payload);
       if (envelope?.binding && sameBinding(envelope.binding, readVideoEditorWindowBinding())) {
+        if (envelope.message.type === 'storyai:video-editor-project-result') {
+          const payload = envelope.message.payload;
+          const pending = typeof payload?.requestId === 'string' && pendingProjectRequests.get(payload.requestId);
+          if (pending && pending.instanceId === envelope.instanceId && sameBinding(pending.binding, envelope.binding)) {
+            if (payload?.ok === true) pending.finish(payload);
+            else pending.finish(undefined, new Error('剪辑工程已变化或原会话已撤销，请重新打开'));
+          }
+          return;
+        }
         notifySubscribers(hostSubscribers, envelope.instanceId, envelope.message, envelope.binding);
       }
     });
@@ -445,6 +467,50 @@ async function postWindowMessage(
   } satisfies VideoEditorWindowEnvelope);
 }
 
+async function answerProjectRequest(instanceId: string, binding: VideoEditorWindowBinding, payload?: Record<string, unknown>) {
+  const requestId = payload?.requestId;
+  if (!payload || typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/i.test(requestId)) return;
+  let response: Record<string, unknown> = { requestId, ok: false };
+  try {
+    requireBinding(instanceId, binding);
+    const { serveVideoEditorProject } = await import('./videoEditorProjectBridge');
+    const value = await serveVideoEditorProject(instanceId, binding, payload);
+    requireBinding(instanceId, binding);
+    response = { requestId, ok: true, ...value };
+  } catch {
+    // 拒绝时不向子窗口传递内部异常、路径或仓储内容。
+  }
+  try {
+    const { emitTo } = await import('@tauri-apps/api/event');
+    if (activeBinding !== binding) return;
+    if (!isVideoEditorWindowBindingCurrent(instanceId, binding)) response = { requestId, ok: false };
+    await emitTo(VIDEO_EDITOR_WINDOW_LABEL, VIDEO_EDITOR_HOST_EVENT, {
+      instanceId, binding, message: { type: 'storyai:video-editor-project-result', payload: response },
+    } satisfies VideoEditorWindowEnvelope);
+  } catch { /* 窗口关闭时不重试，尤其不能重发保存。 */ }
+}
+
+/** 先安装回执监听。只接受原窗口、原会话、原请求的单次回执。 */
+export async function requestVideoEditorProject(instanceId: string, payload: Record<string, unknown>) {
+  const binding = childBinding(instanceId);
+  const requestId = crypto.randomUUID();
+  await ensureHostListener();
+  if (!sameBinding(binding, childBinding(instanceId))) throw new Error('剪辑窗口原会话已撤销');
+  return new Promise<Record<string, unknown>>((resolve, reject) => {
+    const finish = (value?: Record<string, unknown>, error?: Error) => {
+      if (!pendingProjectRequests.delete(requestId)) return;
+      clearTimeout(timer);
+      if (value) resolve(value);
+      else reject(error);
+    };
+    const timer = setTimeout(() => finish(undefined, new Error('剪辑工程请求超时，请重新打开核对')), 30000);
+    pendingProjectRequests.set(requestId, { instanceId, binding, finish });
+    void postWindowMessage(instanceId, 'main', () => ({
+      type: 'storyai:video-editor-project-request', payload: { ...payload, requestId },
+    })).catch((error) => finish(undefined, error));
+  });
+}
+
 /** 编辑器窗口内调用：把导出结果回传主窗口 */
 export async function postVideoEditorExported(
   instanceId: string,
@@ -526,6 +592,7 @@ export async function postVideoEditorAiTransitionResult(
 }
 
 export function __resetVideoEditorWindowServiceForTests() {
+  for (const request of pendingProjectRequests.values()) request.finish(undefined, new Error('剪辑窗口原会话已撤销'));
   activeBinding = null; activeInstanceId = null; targetCurrent = null;
   unsubscribeTarget?.(); unsubscribeTarget = null;
   unlistenMain?.();

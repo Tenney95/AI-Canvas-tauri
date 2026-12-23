@@ -1,8 +1,9 @@
 import type { t as translate } from '../../i18n';
 import { buildNodeFileName, saveBinaryToLocalFile, saveBinaryToProjectData } from '../../services/fileService';
-import { assertVideoEditorProjectContext } from '../../services/indexedDbService';
+import { assertWindowProjectCurrent } from '../../services/videoEditorProjectBridge';
+export { assertWindowProjectCurrent };
 import { exportLosslessConcat, VideoExportCanceledError, type ConcatSegment } from '../../services/videoEditorMediaService';
-import { postVideoEditorExported, postVideoEditorFrameExported, readVideoEditorWindowBinding } from '../../services/videoEditorWindowService';
+import { postVideoEditorExported, postVideoEditorFrameExported } from '../../services/videoEditorWindowService';
 import type { VideoEditorCanvasSize, VideoEditorProjectRecord } from '../../types/videoEditor';
 
 export type ExportDestination = 'canvas' | 'local';
@@ -37,11 +38,6 @@ export async function withStage<T>(stage: string, run: () => Promise<T>): Promis
     error.stack = failure.detail;
     throw error;
   }
-}
-
-export function assertWindowProjectCurrent(projectId: string): Promise<void> {
-  const binding = readVideoEditorWindowBinding();
-  return assertVideoEditorProjectContext(projectId, binding?.expectedContext, binding?.expectedContext.modelGeneration === 1 ? binding.sessionId : undefined);
 }
 
 export async function encodeLosslessSegments({

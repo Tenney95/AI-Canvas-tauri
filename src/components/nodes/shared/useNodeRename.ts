@@ -32,10 +32,25 @@ export function useNodeRename(id: string, data: BaseNodeData, fallback: string) 
           .catch((reason) => { useAppStore.getState().showToast(reason instanceof Error ? reason.message : 'Markdown 文件改名失败，原文件名已保留', 'error'); });
       }
 
-      if (projectId && getNativeProjectOwner(projectId) && (current.nativeRootImage || current.nativeRootVideo
+      const native = projectId && getNativeProjectOwner(projectId);
+      if (native && (current.nativeRootImage || current.nativeRootVideo
         || isNativeProjectMediaContentPath(current.relativePath))) {
         state.updateNodeData(id, { label: newName, displayLabel: newName });
         return;
+      }
+      const hasMedia = !!(current.imageUrl || current.videoUrl || current.audioUrl);
+      if (native && projectId && filePath && hasMedia) {
+        // 资源库和节点改名共用跨画布提交。只为正在编辑的节点设置用户输入的显示名。
+        return state.renameNodeMediaFile(filePath, newName, projectId, current.assetId).then((renamed) => {
+          const latest = useAppStore.getState();
+          if (renamed?.warning) latest.showToast(renamed.warning, 'error');
+          const target = latest.nodes.find((entry) => entry.id === id)?.data;
+          if (latest.currentProjectId !== projectId || !target || target.assetId !== current.assetId
+            || target.filePath !== (renamed?.filePath ?? filePath)) return;
+          latest.updateNodeData(id, { label: newName, displayLabel: newName });
+        }).catch((reason) => {
+          useAppStore.getState().showToast(reason instanceof Error ? reason.message : '文件改名失败', 'error');
+        });
       }
       const payload: Partial<BaseNodeData> = { label: newName };
       if (current.displayLabel) payload.displayLabel = newName;
@@ -43,7 +58,6 @@ export function useNodeRename(id: string, data: BaseNodeData, fallback: string) 
       state.updateNodeData(id, payload);
 
       // 媒体节点：把项目目录内的底层文件一并重命名，并更新 filePath / 媒体 URL
-      const hasMedia = !!(current.imageUrl || current.videoUrl || current.audioUrl);
       if (projectId && filePath && hasMedia) {
         void (async () => {
           const oldAssetUrl = await getAssetUrlFromPath(filePath);

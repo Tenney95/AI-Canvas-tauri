@@ -106,7 +106,8 @@ export async function startControlledExport(context: VideoEditorControlContext, 
       jobs.delete(oldest[0]);
     }
     const controller = new AbortController();
-    const guard = registerCanvasDerivation(useAppStore.getState(), record.nodeId, { onCancel: () => controller.abort() });
+    const guard = registerCanvasDerivation(useAppStore.getState(), record.automationAnchorNodeId ?? record.nodeId,
+      { onCancel: () => controller.abort() });
     if (!guard) throw new VideoEditorControlError('剪辑工程的锚点节点已不存在');
     const cancel = () => controller.abort();
     lease?.signal?.addEventListener('abort', cancel, { once: true });
@@ -173,7 +174,8 @@ async function runExport(job: ExportJob, record: VideoEditorProjectRecord, conte
     checkAssets();
     const nodeId = `node-${generateId()}`;
     const store = useAppStore.getState();
-    const anchor = store.nodes.find((node) => node.id === record.nodeId)!;
+    const anchor = store.nodes.find((node) => node.id === (record.automationAnchorNodeId ?? record.nodeId));
+    if (!anchor) throw new VideoEditorControlError('剪辑工程的锚点节点已不存在');
     store.addNodesWithEdges([{ id: nodeId, type: 'source-video',
       position: { x: anchor.position.x + 380, y: anchor.position.y },
       ...(anchor.parentId ? { parentId: anchor.parentId } : {}),

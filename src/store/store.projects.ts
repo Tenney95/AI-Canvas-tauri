@@ -189,10 +189,18 @@ async function activateNativeProject(set: ProjectSliceSet, get: ProjectSliceGet,
   if (!binding) throw new Error('新项目导航身份已变化');
   await waitForPendingNodeFileDeletions();
   assertCurrent();
-  const [loaded, nativeProjectWriteBlock] = await Promise.all([
+  const [initial, nativeProjectWriteBlock] = await Promise.all([
     readNativeProjectView(entry.project.id, binding.canvasId ?? undefined), readNativeProjectWriteBlock(entry.project.id),
   ]);
   assertCurrent();
+  let loaded = initial;
+  if (isFolderProject && loaded && !nativeProjectWriteBlock) {
+    const { projectFolderRelocations } = await import('../services/projectStore/folderMediaRelocations');
+    if (await projectFolderRelocations(entry.project.id, loaded.selection.canvas, undefined, assertCurrent)) {
+      loaded = await readNativeProjectView(entry.project.id, binding.canvasId ?? undefined);
+    }
+    assertCurrent();
+  }
   if (!loaded || (loaded.selection.canvas?.id ?? null) !== binding.canvasId) throw new Error('项目画布身份已变化');
   const canvas = loaded.selection.canvas;
   const activeId = canvas?.id ?? entry.project.id;
@@ -942,7 +950,7 @@ export const createProjectSlice: StateCreator<AppState, [], [], ProjectSlice> = 
 
   ...createNativeMediaActions(set, get, api, nativeMediaContext),
 
-  ...createAssetFileActions(set, get),
+  ...createAssetFileActions(set, get, nativeMediaContext),
 
   setProjectName: (name) => {
     const state = get();

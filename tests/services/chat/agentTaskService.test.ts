@@ -2,15 +2,32 @@
  * agentTaskService — 回归测试：repairInterruptedAgentTasks。
  */
 import { IDBFactory } from 'fake-indexeddb';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentTask } from '../../../src/types/agent';
 
-beforeEach(() => {
-  Object.defineProperty(globalThis, 'indexedDB', {
-    configurable: true,
-    value: new IDBFactory(),
-  });
+// 先加载完整应用和恢复策略，避免把模块转换计入首个恢复用例的执行时间。
+import { useAppStore } from '../../../src/store/useAppStore';
+import { validateTaskResumable } from '../../../src/services/chat/agentTaskControl';
+
+let service: typeof import('../../../src/services/chat/agentTaskService');
+let db: typeof import('../../../src/services/indexedDbService');
+
+beforeEach(async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  // 每个用例都重新创建任务写队列和数据库连接缓存。
   vi.resetModules();
+  service = await import('../../../src/services/chat/agentTaskService');
+  db = await import('../../../src/services/indexedDbService');
+});
+
+afterEach(async () => {
+  try {
+    const { openDB } = await import('../../../src/services/indexedDb/schema');
+    (await openDB()).close();
+  } finally {
+    useAppStore.setState({ agentTasks: [] });
+    vi.unstubAllGlobals();
+  }
 });
 
 function createInterruptedTask(): AgentTask {
@@ -55,10 +72,6 @@ function createInterruptedTask(): AgentTask {
 
 describe('repairInterruptedAgentTasks', () => {
   it('旧成功dispatch缺原成功步骤时保持已知结论、原ID与累计预算，恢复后拒绝普通继续', async () => {
-    const service = await import('../../../src/services/chat/agentTaskService');
-    const db = await import('../../../src/services/indexedDbService');
-    const { useAppStore } = await import('../../../src/store/useAppStore');
-    const { validateTaskResumable } = await import('../../../src/services/chat/agentTaskControl');
     const task = createInterruptedTask(); task.status = 'running'; task.mode = 'autonomous';
     task.modelRounds = 9; task.toolCallCount = 21; task.resumeCount = 4;
     task.steps[0] = { ...task.steps[0], kind: 'tool', status: 'running', approval: undefined,
@@ -78,8 +91,6 @@ describe('repairInterruptedAgentTasks', () => {
   });
 
   it('P4 owner历史聚合按原Canvas alias读取并保留退役回执、排序与原预算，不写回任务', async () => {
-    const service = await import('../../../src/services/chat/agentTaskService');
-    const db = await import('../../../src/services/indexedDbService');
     const first = { ...createInterruptedTask(), id: 'old-a', projectId: 'A', updatedAt: 1, modelRounds: 5, toolCallCount: 19, resumeCount: 4 };
     const retired = { ...createInterruptedTask(), id: 'old-b', projectId: 'B', updatedAt: 2, modelRounds: 8, toolCallCount: 23 };
     await db.putAgentTask(first); await db.putAgentTask(retired);
@@ -95,16 +106,12 @@ describe('repairInterruptedAgentTasks', () => {
     expect(await db.getAgentTask(retired.id)).toEqual(before);
   });
   it('does not turn an interrupted profile preparation into a resumable unbound task', async () => {
-    const service = await import('../../../src/services/chat/agentTaskService');
-    const db = await import('../../../src/services/indexedDbService');
     const task = createInterruptedTask(); task.id = 'profile-preparing-restart';
     task.status = 'queued'; task.creationProfilePreparation = 'pending';
     await db.putAgentTask(task); await service.repairInterruptedAgentTasks(task.projectId);
     expect(await db.getAgentTask(task.id)).toMatchObject({ status: 'paused', creationProfilePreparation: 'pending' });
   });
   it('distinguishes prepared from dispatched and keeps unknown writes paused', async () => {
-    const service = await import('../../../src/services/chat/agentTaskService');
-    const db = await import('../../../src/services/indexedDbService');
     const task = createInterruptedTask(); task.id = 'dispatch-restart'; task.status = 'running';
     task.dispatches = [
       { id: 'prepared', kind: 'tool', phase: 'prepared', effect: 'canvas_write', preparedAt: 1 },
@@ -116,8 +123,6 @@ describe('repairInterruptedAgentTasks', () => {
     expect(saved?.dispatches?.map((item) => item.phase)).toEqual(['not_started', 'outcome_unknown']);
   });
   it('pauses an interrupted keyed task without discarding or reclaiming its operation identity', async () => {
-    const service = await import('../../../src/services/chat/agentTaskService');
-    const db = await import('../../../src/services/indexedDbService');
     const base = createInterruptedTask();
     const task: AgentTask = { ...base, conversationId: `mcp-control-${base.projectId}`, mcpOperation: {
       version: 1, bindingId: 'mcp-operation:' + 'b'.repeat(64), projectId: base.projectId,
@@ -137,7 +142,6 @@ describe('repairInterruptedAgentTasks', () => {
   });
 
   it('pauses interrupted tasks and expires pending approvals after restart', async () => {
-    const service = await import('../../../src/services/chat/agentTaskService');
     await service.saveAgentTask(createInterruptedTask());
 
     const repairedIds = await service.repairInterruptedAgentTasks('project-1');
@@ -158,7 +162,6 @@ describe('repairInterruptedAgentTasks', () => {
   });
 
   it('leaves terminal tasks unchanged', async () => {
-    const service = await import('../../../src/services/chat/agentTaskService');
     const completed = { ...createInterruptedTask(), id: 'task-completed', status: 'completed' as const };
     await service.saveAgentTask(completed);
 
@@ -170,7 +173,6 @@ describe('repairInterruptedAgentTasks', () => {
   });
 
   it('normalizes diagnostics added after older task records were written', async () => {
-    const service = await import('../../../src/services/chat/agentTaskService');
     const legacy = createInterruptedTask();
     delete legacy.events;
     delete legacy.metrics;
@@ -188,7 +190,6 @@ describe('repairInterruptedAgentTasks', () => {
   });
 
   it('persists explicit Skill bindings while keeping legacy tasks distinguishable', async () => {
-    const service = await import('../../../src/services/chat/agentTaskService');
     const bound = {
       ...createInterruptedTask(),
       id: 'task-bound-skill',

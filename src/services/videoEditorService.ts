@@ -1,8 +1,7 @@
 /**
  * 剪辑编排 — 主窗口侧：从视频/图片节点建立或复用剪辑工程并打开独立窗口
  *
- * 工程先落 IndexedDB 再开窗，编辑器按工程 ID 自行取回；
- * 两个窗口同源共享同一个库，因此不需要额外的素材交接通道。
+ * 主窗口按读到的完整快照提交后再开窗。新建要求原来不存在，手工剪辑不推进自动化版本。
  */
 import type { BaseNodeData, NodeType, ShotRow } from '../types';
 import type { ShotVideoBinding } from '../types/shotlist';
@@ -23,8 +22,8 @@ import {
 } from '../types/videoEditor';
 import {
   buildVideoEditorProjectId,
+  compareAndSaveVideoEditorProject,
   getVideoEditorProject,
-  saveVideoEditorProject,
 } from './indexedDbService';
 import { openVideoEditorWindow } from './videoEditorWindowService';
 import { useAppStore } from '../store/useAppStore';
@@ -137,14 +136,14 @@ export async function openVideoEditorForNodes(params: {
           ...(videoTrack?.clips ?? []),
           ...missing.map((node, index) => buildClip(node, offset + index)),
         ];
-        await saveVideoEditorProject({
+        await compareAndSaveVideoEditorProject({
           ...existing,
           nodeIds: [...(existing.nodeIds ?? [existing.nodeId]), ...missing.map((node) => node.id)],
           tracks: existing.tracks.map((track) => (
             track.kind === 'video' ? { ...track, clips: relayoutSequential(appended) } : track
           )),
           updatedAt: Date.now(),
-        }, origin.expectedContext);
+        }, existing, origin.expectedContext);
       }
     } else {
       const now = Date.now();
@@ -169,7 +168,7 @@ export async function openVideoEditorForNodes(params: {
         createdAt: now,
         updatedAt: now,
       };
-      await saveVideoEditorProject(record, origin.expectedContext);
+      await compareAndSaveVideoEditorProject(record, null, origin.expectedContext);
     }
 
     origin.assertCurrent();
@@ -329,7 +328,7 @@ export async function openVideoEditorForShotlist(params: {
       .map((row) => row.video.nodeId)
       .filter((value): value is string => !!value), ...(voiceoverTrack?.clips.map((clip) => clip.nodeId!) ?? [])])];
 
-    await saveVideoEditorProject({
+    await compareAndSaveVideoEditorProject({
       id,
       schemaVersion: VIDEO_EDITOR_SCHEMA_VERSION,
       projectId,
@@ -341,7 +340,7 @@ export async function openVideoEditorForShotlist(params: {
       automationRevision: existing?.automationRevision,
       output: existing?.output,
       updatedAt: now,
-    } satisfies VideoEditorProjectRecord, origin.expectedContext);
+    } satisfies VideoEditorProjectRecord, existing, origin.expectedContext);
 
     assertCurrent?.();
     origin.assertCurrent();
@@ -368,7 +367,7 @@ export async function openVideoEditorBlank(params: {
     if (!(await getVideoEditorProject(id, origin.expectedContext))) {
       origin.assertCurrent();
       const now = Date.now();
-      await saveVideoEditorProject({
+      await compareAndSaveVideoEditorProject({
         id,
         schemaVersion: VIDEO_EDITOR_SCHEMA_VERSION,
         projectId,
@@ -378,7 +377,7 @@ export async function openVideoEditorBlank(params: {
         tracks: [{ id: 'video-1', kind: 'video', name: '视频轨 1', clips: [] }],
         createdAt: now,
         updatedAt: now,
-      } satisfies VideoEditorProjectRecord, origin.expectedContext);
+      } satisfies VideoEditorProjectRecord, null, origin.expectedContext);
     }
 
     origin.assertCurrent();

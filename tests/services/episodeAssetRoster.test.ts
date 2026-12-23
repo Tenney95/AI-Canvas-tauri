@@ -4,7 +4,13 @@
 import { createStore } from 'zustand/vanilla';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppState } from '../../src/store/useAppStore';
-import type { ProjectSaveData } from '../../src/services/storageService';
+import { webcrypto } from 'node:crypto';
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
+import { useAppStore } from '../../src/store/useAppStore';
+import { createProjectSlice } from '../../src/store/store.projects';
+import { createHistorySlice } from '../../src/store/store.history';
+import { projectNativeCatalogEntry } from '../../src/store/nativeProjectView';
+import * as repository from '../../src/services/indexedDb/nativeProjectRepository';
 import {
   emptyEpisodeAssetRoster,
   EPISODE_ASSET_LIMITS,
@@ -14,16 +20,27 @@ import {
 } from '../../src/types/episodeAssets';
 import { toProjectSummaryRecord } from '../../src/services/indexedDb/projectSummary';
 
-const mocks = vi.hoisted(() => ({ saveProject: vi.fn() }));
-vi.mock('../../src/services/fileService', () => ({
-  saveProject: mocks.saveProject, setBaseDataDir: vi.fn(), syncAuthorizedDirectories: vi.fn(),
+vi.mock('../../src/services/fs/core', async original => ({
+  ...await original<typeof import('../../src/services/fs/core')>(),
+  getProjectDataDir: async () => '/fixture/native',
 }));
-vi.mock('../../src/services/storageService', () => ({ serializeProjectRecord: vi.fn() }));
-vi.mock('../../src/services/projectSnapshotService', () => ({ captureCurrentCanvasSnapshot: vi.fn() }));
-vi.mock('../../src/services/pollManager', () => ({ resumePendingTasks: vi.fn(), clearProjectTasks: vi.fn(), cancelNodePolling: vi.fn() }));
-vi.mock('../../src/store/useAppStore', () => ({ useAppStore: { getState: vi.fn() } }));
-
-import { createProjectSlice } from '../../src/store/store.projects';
+vi.mock('../../src/services/fileService', async original => ({
+  ...await original<typeof import('../../src/services/fileService')>(),
+  registerProjectFolders: vi.fn(), registerNativeProjectFolders: vi.fn(), syncNativeAssetSearchRoots: vi.fn(async () => {}),
+  flushUndoTrashDirs: vi.fn(async () => {}),
+}));
+vi.mock('../../src/services/projectModelRouter', async original => ({
+  ...await original<typeof import('../../src/services/projectModelRouter')>(),
+  listProjectCatalog: async () => (await repository.listNativeProjectIdentities()).map(entry => ({ dataModel: 'native', ...entry })),
+}));
+vi.mock('../../src/services/indexedDbService', async original => ({
+  ...await original<typeof import('../../src/services/indexedDbService')>(),
+  setLastActiveProjectId: vi.fn(async () => {}),
+}));
+vi.mock('../../src/services/pollManager', async original => ({
+  ...await original<typeof import('../../src/services/pollManager')>(),
+  resumePendingTasks: vi.fn(async () => {}), getPendingTasksForProject: () => [],
+}));
 
 const entry = (patch: Partial<EpisodeAssetEntry> = {}): EpisodeAssetEntry => ({
   id: 'entry-1', kind: 'character', name: '林夏', summary: '本集登上末班车',
@@ -31,33 +48,53 @@ const entry = (patch: Partial<EpisodeAssetEntry> = {}): EpisodeAssetEntry => ({
 });
 const roster = () => ({ ...emptyEpisodeAssetRoster(), characters: [entry()] });
 
-function captureExpectedSaveWarning(error: Error) {
-  const originalWarn = console.warn.bind(console);
-  return vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
-    if (args.length !== 2 || args[0] !== '[项目元数据] 保存失败:' || args[1] !== error) originalWarn(...args);
-  });
+async function arrange() {
+  const root = await repository.createNativeProject({ name: '末班车', kind: 'series' });
+  const owner = root.project.id;
+  const one = await repository.createNativeEpisode({ projectId: owner, expectedProjectEpoch: root.project.epoch,
+    episodeId: `e2-${crypto.randomUUID()}`, canvasId: `c2-${crypto.randomUUID()}`, name: '第一集' });
+  const two = await repository.createNativeEpisode({ projectId: owner, expectedProjectEpoch: one.project.epoch,
+    episodeId: `e2-${crypto.randomUUID()}`, canvasId: `c2-${crypto.randomUUID()}`, name: '第二集' });
+  const [first, second] = two.episodes;
+  const projects = projectNativeCatalogEntry({ dataModel: 'native', project: two.project, episodes: two.episodes,
+    episodeIds: two.episodes.map(item => item.id), canvasIds: two.canvases.map(item => item.id) });
+  const store = createStore<AppState>()((set, get, api) => ({
+    ...useAppStore.getInitialState(), ...createProjectSlice(set, get, api), ...createHistorySlice(set, get, api),
+    projects, currentProjectId: null, projectLoadStatus: 'ready', projectInitialized: true,
+    getCurrentRevision: () => get().canvasRevision,
+    incrementRevision: () => {
+      const state = get(), revision = state.canvasRevision + 1, context = state.projectExecutionContext;
+      set({ canvasRevision: revision, globalCanvasRevision: state.globalCanvasRevision + 1,
+        ...(context?.kind === 'canvas' ? { projectExecutionContext: { ...context, canvasRevision: revision } } : {}) });
+      return revision;
+    },
+    showToast: vi.fn(), loadConversationsForProject: vi.fn(async () => {}), repairInterruptedForProject: vi.fn(async () => {}),
+    repairNativeWorkConversationsOnFirstOpen: vi.fn(async () => {}),
+    loadAgentTasksForProject: vi.fn(async () => {}), loadProjectMemoriesForProject: vi.fn(async () => {}),
+    syncAllDramaAssetImagesFromNodes: vi.fn(), syncDramaAssetImageFromNode: vi.fn(),
+  }));
+  const opened = await store.getState().switchProject(first.canvasId);
+  expect(opened, JSON.stringify(vi.mocked(store.getState().showToast).mock.calls)).toBe(first.canvasId);
+  const capture = async () => {
+    const saved = await repository.readNativeProjectCapture(owner);
+    if (!saved) throw new Error('未读取到测试剧集');
+    return saved.aggregate;
+  };
+  const save = vi.spyOn(repository, 'saveNativeEpisodeContent');
+  return { store, owner, first, second, save, capture };
 }
 
-function arrange() {
-  return createStore<AppState>()((...args) => ({ ...createProjectSlice(...args),
-    projects: [
-      { id: 'owner', name: '末班车', createdAt: 1, updatedAt: 1 },
-      { id: 'episode-1', parentId: 'owner', name: '第一集', createdAt: 1, updatedAt: 1 },
-      { id: 'episode-2', parentId: 'owner', name: '第二集', createdAt: 1, updatedAt: 1 },
-    ],
-    currentProjectId: 'episode-1', projectName: '第一集', projectLoadStatus: 'ready', projectInitialized: true,
-    config: { baseDataDir: '' },
-    nodes: [], edges: [], groups: [], dramaAssets: { version: 2, characters: [], scenes: [], props: [] },
-    showToast: vi.fn(),
-  } as unknown as AppState));
+// 只挂起第一次原生写入。若调用在到达仓储之前已被拒绝，直接暴露门禁错误。
+function pendingWrite() {
+  let entered!: () => void;
+  let reject!: (reason: Error) => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  return {
+    write: () => new Promise<never>((_, fail) => { reject = fail; entered(); }),
+    wait: (saving: Promise<boolean>) => Promise.race([started, saving.then(() => { throw new Error('未进入原生分集保存'); })]),
+    fail: (error: Error) => reject(error),
+  };
 }
-
-beforeEach(() => {
-  mocks.saveProject.mockReset();
-  mocks.saveProject.mockImplementation(async (record: ProjectSaveData) => record.id);
-});
-
-afterEach(() => { vi.restoreAllMocks(); });
 
 describe('本集资产清单格式', () => {
   it('旧项目和未知格式缺省为空，不共享可变数组', () => {
@@ -156,92 +193,101 @@ describe('本集资产清单格式', () => {
 });
 
 describe('本集资产清单持久化门禁', () => {
+  beforeEach(() => {
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    vi.stubGlobal('crypto', webcrypto);
+    vi.stubGlobal('window', { dispatchEvent: vi.fn() });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+  afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
   it('保存到准确分集并递增版本，正式剧集资产库保持分离', async () => {
-    const store = arrange();
-    await expect(store.getState().updateEpisodeAssetRoster('episode-1', roster(), 0)).resolves.toBe(true);
-    expect(mocks.saveProject).toHaveBeenCalledWith(expect.objectContaining({
-      id: 'episode-1', episodeAssetRoster: expect.objectContaining({ revision: 1, characters: [entry()] }),
-      dramaAssets: undefined,
-    }));
-    expect(mocks.saveProject).toHaveBeenCalledWith(expect.objectContaining({ id: 'owner', dramaAssets: { version: 2, characters: [], scenes: [], props: [] } }));
-    expect(store.getState().projects.find((project) => project.id === 'episode-2')?.episodeAssetRoster).toBeUndefined();
-    await expect(store.getState().updateEpisodeAssetRoster('episode-1', roster(), 0)).resolves.toBe(false);
+    const { store, owner, first, second, save, capture } = await arrange();
+    const dramaAssets = { ...store.getState().dramaAssets, lastViewedAt: 10 };
+    store.setState({ dramaAssets });
+    await expect(store.getState().updateEpisodeAssetRoster(first.canvasId, roster(), 0)).resolves.toBe(true);
+    const saved = await capture();
+    const body = saved.episodeContents.find(item => item.episodeId === first.id);
+    expect(body?.assetRoster).toMatchObject({ revision: 1, characters: [entry()] });
+    expect(body).not.toHaveProperty('dramaAssets');
+    expect(saved.content).toMatchObject({ projectId: owner, dramaAssets });
+    expect(saved.episodeContents.find(item => item.episodeId === second.id)?.assetRoster).toBeUndefined();
+    expect(store.getState().projects.find(item => item.id === second.canvasId)?.episodeAssetRoster).toBeUndefined();
+    await expect(store.getState().updateEpisodeAssetRoster(first.canvasId, roster(), 0)).resolves.toBe(false);
+    expect(store.getState().showToast).toHaveBeenCalledWith('分集素材清单已变化', 'error');
+    expect(save).toHaveBeenCalledTimes(1);
   });
 
   it('切到同剧另一集、加载中、导航中或失去父项目时都拒绝旧写入', async () => {
-    const store = arrange();
-    store.setState({ currentProjectId: 'episode-2' });
-    await expect(store.getState().updateEpisodeAssetRoster('episode-1', roster(), 0)).resolves.toBe(false);
-    store.setState({ currentProjectId: 'episode-1', projectLoadStatus: 'loading' });
-    await expect(store.getState().updateEpisodeAssetRoster('episode-1', roster(), 0)).resolves.toBe(false);
+    const { store, owner, first, second, save, capture } = await arrange();
+    const update = () => store.getState().updateEpisodeAssetRoster(first.canvasId, roster(), 0);
+    store.setState({ currentProjectId: second.canvasId });
+    await expect(update()).resolves.toBe(false);
+    store.setState({ currentProjectId: first.canvasId, projectLoadStatus: 'loading' });
+    await expect(update()).resolves.toBe(false);
     store.setState({ projectLoadStatus: 'ready', switchingProjectName: '第二集' });
-    await expect(store.getState().updateEpisodeAssetRoster('episode-1', roster(), 0)).resolves.toBe(false);
-    store.setState((state) => ({ switchingProjectName: null, projects: state.projects.filter((project) => project.id !== 'owner') }));
-    await expect(store.getState().updateEpisodeAssetRoster('episode-1', roster(), 0)).resolves.toBe(false);
-    expect(mocks.saveProject).not.toHaveBeenCalled();
+    await expect(update()).resolves.toBe(false);
+    store.setState(state => ({ switchingProjectName: null, projects: state.projects.filter(item => item.id !== owner) }));
+    await expect(update()).resolves.toBe(false);
+    expect(save).not.toHaveBeenCalled();
+    expect((await capture()).episodeContents.every(item => !item.assetRoster)).toBe(true);
   });
 
   it('保存失败只撤回本次清单，保留期间修改的正文', async () => {
-    const saveError = new Error('模拟保存失败');
-    const warningSpy = captureExpectedSaveWarning(saveError);
-    const store = arrange();
-    let rejectSave!: (reason: Error) => void;
-    let entered!: () => void;
-    const started = new Promise<void>((resolve) => { entered = resolve; });
-    store.setState({ saveCurrentProjectSilent: () => new Promise<string | undefined>((_, reject) => { rejectSave = reject; entered(); }) });
-    const saving = store.getState().updateEpisodeAssetRoster('episode-1', roster(), 0);
-    await started;
-    store.setState((state) => ({ projects: state.projects.map((project) => project.id === 'episode-1'
+    const { store, first, save, capture } = await arrange();
+    const pending = pendingWrite();
+    save.mockImplementationOnce(pending.write);
+    const saving = store.getState().updateEpisodeAssetRoster(first.canvasId, roster(), 0);
+    await pending.wait(saving);
+    store.setState(state => ({ projects: state.projects.map(project => project.id === first.canvasId
       ? { ...project, episodeScript: '后来修改的剧本' } : project) }));
-    rejectSave(saveError);
+    pending.fail(new Error('模拟保存失败'));
     await expect(saving).resolves.toBe(false);
-    expect(store.getState().projects.find((project) => project.id === 'episode-1'))
-      .toMatchObject({ episodeScript: '后来修改的剧本', episodeAssetRoster: undefined });
-    expect(warningSpy.mock.calls).toEqual([['[项目元数据] 保存失败:', saveError]]);
+    const latest = store.getState().projects.find(project => project.id === first.canvasId);
+    expect(latest?.episodeScript).toBe('后来修改的剧本');
+    expect(latest?.episodeAssetRoster).toBeUndefined();
+    expect((await capture()).episodeContents.find(item => item.episodeId === first.id)?.assetRoster).toBeUndefined();
+    expect(store.getState().showToast).toHaveBeenCalledWith('模拟保存失败', 'error');
   });
 
   it('清单按分集串行保存，旧保存失败后再接受下一份明确版本', async () => {
-    const saveError = new Error('旧保存失败');
-    const warningSpy = captureExpectedSaveWarning(saveError);
-    const store = arrange();
-    let rejectSave!: (reason: Error) => void;
-    let entered!: () => void;
-    const started = new Promise<void>((resolve) => { entered = resolve; });
-    const save = vi.fn<AppState['saveCurrentProjectSilent']>()
-      .mockImplementationOnce(() => new Promise<string | undefined>((_, reject) => { rejectSave = reject; entered(); }))
-      .mockResolvedValue('episode-1');
-    store.setState({ saveCurrentProjectSilent: save });
-    const oldSave = store.getState().updateEpisodeAssetRoster('episode-1', roster(), 0);
-    await started;
+    const { store, first, save, capture } = await arrange();
+    const pending = pendingWrite();
+    save.mockImplementationOnce(pending.write);
+    const oldSave = store.getState().updateEpisodeAssetRoster(first.canvasId, roster(), 0);
+    await pending.wait(oldSave);
     const newer = { ...roster(), characters: [entry({ notes: '后来确认的新备注' })] };
-    const nextSave = store.getState().updateEpisodeAssetRoster('episode-1', newer, 0);
+    const nextSave = store.getState().updateEpisodeAssetRoster(first.canvasId, newer, 0);
     expect(save).toHaveBeenCalledTimes(1);
-    rejectSave(saveError);
+    pending.fail(new Error('旧保存失败'));
     await expect(oldSave).resolves.toBe(false);
     await expect(nextSave).resolves.toBe(true);
-    expect(store.getState().projects.find((project) => project.id === 'episode-1')?.episodeAssetRoster)
-      .toMatchObject({ revision: 1, characters: [expect.objectContaining({ notes: '后来确认的新备注' })] });
-    expect(warningSpy.mock.calls).toEqual([['[项目元数据] 保存失败:', saveError]]);
+    expect(save).toHaveBeenCalledTimes(2);
+    const expected = { revision: 1, characters: [expect.objectContaining({ notes: '后来确认的新备注' })] };
+    expect(store.getState().projects.find(project => project.id === first.canvasId)?.episodeAssetRoster).toMatchObject(expected);
+    expect((await capture()).episodeContents.find(item => item.episodeId === first.id)?.assetRoster).toMatchObject(expected);
+    expect(store.getState().showToast).toHaveBeenCalledWith('旧保存失败', 'error');
   });
 
   it('先前正文保存失败不能连带撤销后来已经接受的清单', async () => {
-    const saveError = new Error('正文保存失败');
-    const warningSpy = captureExpectedSaveWarning(saveError);
-    const store = arrange();
-    let rejectSave!: (reason: Error) => void;
-    let entered!: () => void;
-    const started = new Promise<void>((resolve) => { entered = resolve; });
-    store.setState({ saveCurrentProjectSilent: vi.fn<AppState['saveCurrentProjectSilent']>()
-      .mockImplementationOnce(() => new Promise<string | undefined>((_, reject) => { rejectSave = reject; entered(); }))
-      .mockResolvedValue('episode-1'),
-    });
-    const savingText = store.getState().updateEpisodeCreative('episode-1', { script: '尚未保存的正文' });
-    await started;
-    const savingRoster = store.getState().updateEpisodeAssetRoster('episode-1', roster(), 0);
-    rejectSave(saveError);
+    const { store, first, save, capture } = await arrange();
+    const pending = pendingWrite();
+    vi.spyOn(repository, 'updateNativeEpisodeComposite').mockImplementationOnce(pending.write);
+    const savingText = store.getState().updateEpisodeCreative(first.canvasId, { script: '尚未保存的正文' });
+    await pending.wait(savingText);
+    const savingRoster = store.getState().updateEpisodeAssetRoster(first.canvasId, roster(), 0);
+    expect(save).not.toHaveBeenCalled();
+    pending.fail(new Error('正文保存失败'));
     await expect(savingText).resolves.toBe(false);
     await expect(savingRoster).resolves.toBe(true);
-    expect(store.getState().projects.find((project) => project.id === 'episode-1')?.episodeAssetRoster?.revision).toBe(1);
-    expect(warningSpy.mock.calls).toEqual([['[项目元数据] 保存失败:', saveError]]);
+    expect(store.getState().projects.find(project => project.id === first.canvasId)?.episodeAssetRoster?.revision).toBe(1);
+    expect((await capture()).episodeContents.find(item => item.episodeId === first.id)?.assetRoster?.revision).toBe(1);
+    expect(store.getState().showToast).toHaveBeenCalledWith('正文保存失败', 'error');
   });
 });

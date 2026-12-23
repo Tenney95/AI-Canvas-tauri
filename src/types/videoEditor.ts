@@ -156,14 +156,16 @@ export interface VideoEditorSourceProbe {
   audioCodec: string | null;
 }
 
-/** IndexedDB `videoEditorProjects` 表的记录 */
+/** 项目剪辑工程记录。 */
 export interface VideoEditorProjectRecord {
   id: string;
   schemaVersion: number;
   /** 所属画布项目 ID */
   projectId: string;
-  /** 锚点节点 ID：工程归属于它，导出结果也回写到它 */
+  /** 工程键后缀。手工剪辑用锚点，MCP 独立工程用自己的唯一 ID。 */
   nodeId: string;
+  /** MCP 独立工程创建时选定的画布锚点，调整轨道不改变导出位置。 */
+  automationAnchorNodeId?: string;
   /** 参与本工程的全部来源节点（多选打开时有多个） */
   nodeIds?: string[];
   name: string;

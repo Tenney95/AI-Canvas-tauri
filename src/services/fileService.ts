@@ -1074,7 +1074,8 @@ export async function renameProjectFileToLabel(
   filePath: string,
   newLabel: string,
   projectId: string,
-): Promise<{ filePath: string; assetUrl: string; fileName: string } | null> {
+  options?: { assetId?: string; onRelocated: (move: MediaRelocation) => unknown; assertCurrent?: () => void },
+): Promise<{ filePath: string; assetUrl: string; fileName: string; warning?: string } | null> {
   if (!isTauriEnv() || !filePath || isNativeProjectBindingFile(filePath)) return null;
   const projectDir = await getProjectDataDir(projectId);
   if (!projectDir) return null;
@@ -1096,21 +1097,44 @@ export async function renameProjectFileToLabel(
   const newName = buildNodeFileName(baseLabel, ext, 'file');
   if (newName === oldName || isNativeProjectBindingFile(newName)) return null;
 
+  const lockKey = mediaFileAllocationKey(normPath);
+  if (assetRenameLocks.has(lockKey)) throw new Error('此文件正在改名，请稍候');
+  assetRenameLocks.add(lockKey);
   try {
     // 就地改名：分组内的文件留在自己的子文件夹，否则会被搬回项目根目录
     const currentDir = normPath.slice(0, normPath.length - oldName.length - 1);
     const destPath = await resolveUniqueDestPath(currentDir, newName, true);
-    if (native && isNativeProjectMediaContentPath(getRelativeAssetPath(destPath, projectDir))) return null;
-    await rename(filePath, destPath);
+    const target = getRelativeAssetPath(destPath, projectDir);
+    if (native && (!target || isNativeProjectMediaContentPath(target))) return null;
+    const fileName = destPath.replace(/\\/g, '/').split('/').pop() || newName;
+    if (native && options && target) {
+      const info = await lstat(filePath);
+      if (!info.isFile || info.isSymlink) throw new Error('仅支持普通文件');
+      const { getAssetIndexById, getAssetIndexByPath } = await import('./indexedDbService');
+      const indexed = options.assetId ? await getAssetIndexById(options.assetId) : await getAssetIndexByPath(normPath);
+      if (indexed && (indexed.assetId.startsWith('na2-') || assetRenameKey(indexed.path) !== assetRenameKey(normPath))) {
+        throw new Error('文件位置已变化或归属受保护，不能改名');
+      }
+      const identity = await identifyAsset(normPath, { assetId: options.assetId, source: 'project', rootPath: projectDir, projectId });
+      const [oldAssetUrl, assetUrl] = await Promise.all([getAssetUrlFromPath(filePath), getAssetUrlFromPath(destPath)]);
+      if (!assetUrl) throw new Error('无法解析改名后的文件位置');
+      const move = { oldPath: normPath, newPath: stripVerbatimPrefix(destPath).replace(/\\/g, '/'),
+        oldAssetUrl, assetUrl, relativePath: target, renamedFileName: fileName, projectId };
+      const { prepareFolderRelocation } = await import('./projectStore/folderMediaRelocations');
+      await prepareFolderRelocation(move, { oldRelativePath: relativePath, assetId: identity.assetId });
+      const warning = await commitAssetRename(move, options.onRelocated, options.assertCurrent);
+      return { filePath: move.newPath, assetUrl, fileName, ...(warning ? { warning } : {}) };
+    }
+    await withRenameDestination(destPath, () => rename(filePath, destPath));
     notifyProjectDiskChanged();
     const convertFileSrc = await getConvertFileSrc();
     const assetUrl = convertFileSrc ? convertFileSrc(destPath) : '';
-    const fileName = destPath.replace(/\\/g, '/').split('/').pop() || newName;
     return { filePath: destPath, assetUrl, fileName };
   } catch (err) {
+    if (options) throw err;
     console.warn('[fileService] renameProjectFileToLabel failed:', filePath, err);
     return null;
-  }
+  } finally { assetRenameLocks.delete(lockKey); }
 }
 
 /** 磁盘改名结果；部分完成时同时返回最新位置和提醒。 */
@@ -1120,11 +1144,61 @@ export interface AssetFileRenameResult {
 }
 
 const assetRenameLocks = new Set<string>();
+function assetRenameKey(path: string) {
+  const normalized = stripVerbatimPrefix(path).replace(/\\/g, '/');
+  return /^[a-z]:\//i.test(normalized) || normalized.startsWith('//') ? normalized.toLowerCase() : normalized;
+}
+
+// 节点和资源库共用源、目标占位，直到引用同步或回滚结束才允许下一次改名。
+async function withRenameDestination<T>(path: string, operation: () => Promise<T>): Promise<T> {
+  const key = mediaFileAllocationKey(path);
+  if (assetRenameLocks.has(key)) throw new Error('目标文件正在改名，请稍候');
+  assetRenameLocks.add(key);
+  try { return await operation(); }
+  finally { assetRenameLocks.delete(key); }
+}
+
+function commitAssetRename(move: MediaRelocation, onRelocated: (move: MediaRelocation) => unknown,
+  assertCurrent?: () => void): Promise<string | undefined> {
+  return withRenameDestination(move.newPath, () => renameAndSyncReferences(move, onRelocated, assertCurrent));
+}
+
+async function renameAndSyncReferences(move: MediaRelocation, onRelocated: (move: MediaRelocation) => unknown,
+  assertCurrent?: () => void): Promise<string | undefined> {
+  const { oldPath: path, newPath } = move;
+  if (await exists(newPath)) throw new Error('已有同名文件，请换一个名称');
+  assertCurrent?.();
+  await rename(path, newPath);
+  try {
+    await persistMediaRelocation(move);
+  } catch {
+    try {
+      if (await exists(path)) throw new Error('原位置已被占用');
+      await rename(newPath, path);
+    } catch {
+      notifyProjectDiskChanged();
+      const oldName = path.split('/').at(-1);
+      const newName = newPath.split('/').at(-1);
+      return `引用同步和磁盘回滚均失败。请核对“${newName}”，确认原名未被占用后手动恢复为“${oldName}”。`;
+    }
+    throw new Error('引用同步失败，已恢复磁盘原文件名');
+  }
+  try { await onRelocated(move); }
+  catch {
+    // 索引与持久日志已经提交，不能单独回滚物理名称。重新打开作品时从当前版本续接。
+    notifyProjectDiskChanged();
+    return '文件已改名，画布引用更新待核对，请重新打开项目。';
+  }
+  notifyProjectDiskChanged();
+  try { await completeMediaRelocation(move); }
+  catch { return '文件已改名，引用已同步，但操作记录尚未完成清理。'; }
+}
 
 /** 就地改名图片或文档；保留资产身份，引用同步失败时恢复磁盘原名。 */
 export async function renameAssetFile(
   file: AssetFileEntry, label: string, projectId: string | undefined, roots: readonly string[],
-  onRelocated: (move: MediaRelocation) => void,
+  // 同步回调的返回值不参与改名结果，异步回调必须在清理日志之前结束。
+  onRelocated: (move: MediaRelocation) => unknown,
 ): Promise<AssetFileRenameResult> {
   if (!isTauriEnv() || !['image', 'text'].includes(file.category) || file.availability === 'offline') throw new Error('仅支持重命名可访问的本地图片或文本文件');
   const path = stripVerbatimPrefix(file.path).replace(/\\/g, '/');
@@ -1141,7 +1215,7 @@ export async function renameAssetFile(
   if (isNativeProjectBindingFile(path) || isNativeProjectBindingFile(name)) throw new Error('项目归属标记由应用管理，不能改名');
   if (name === oldName) return { file };
   const newPath = `${path.slice(0, path.lastIndexOf('/') + 1)}${name}`;
-  const lockKey = /^[a-z]:\//i.test(path) ? path.toLowerCase() : path;
+  const lockKey = mediaFileAllocationKey(path);
   if (assetRenameLocks.has(lockKey)) throw new Error('此文件正在改名，请稍候');
   assetRenameLocks.add(lockKey);
   try {
@@ -1150,8 +1224,7 @@ export async function renameAssetFile(
     const { fingerprintAssetImage } = await import('./fs/assetImageMetadata');
     const indexed = file.assetId ? await getAssetIndexById(file.assetId) : await getAssetIndexByPath(path);
     if (indexed?.assetId.startsWith('na2-')) throw new Error('此文件属于项目恢复点的固定素材副本，请先复制为普通素材再改名');
-    const samePath = (value: string) => /^[a-z]:\//i.test(value) ? value.toLowerCase() : value;
-    if (indexed && samePath(indexed.path.replace(/\\/g, '/')) !== samePath(path)) throw new Error('文件位置已变化，请刷新后重试');
+    if (indexed && assetRenameKey(indexed.path) !== assetRenameKey(path)) throw new Error('文件位置已变化，请刷新后重试');
     const source = indexed?.source ?? file.source;
     const ownerId = projectId ?? indexed?.projectId;
     const root = source === 'project' && ownerId ? await getProjectDataDir(ownerId)
@@ -1182,27 +1255,10 @@ export async function renameAssetFile(
       ...(source !== 'project' ? { assetMove: { assetId: identity.assetId, rootPath: root, source: source as 'global' | 'folder',
         digest: content.digest, totalBytes: 'bytes' in content ? content.bytes : content.size, mtimeMs: info.mtime?.getTime() ?? 0 } } : {}) };
     const next: AssetFileEntry = { ...file, assetId: identity.assetId, name, path: newPath, assetUrl, relativePath };
-    // 再次检查目标，名称冲突时不使用自动加序号或覆盖路径。
-    if (await exists(newPath)) throw new Error('已有同名文件，请换一个名称');
-    await rename(path, newPath);
-    try {
-      await persistMediaRelocation(move);
-    } catch {
-      try {
-        if (await exists(path)) throw new Error('原位置已被占用');
-        await rename(newPath, path);
-      } catch {
-        onRelocated(move);
-        notifyProjectDiskChanged();
-        return { file: next, warning: '磁盘文件已改名，但引用同步失败且无法恢复原名，请重新打开资源库检查。' };
-      }
-      throw new Error('引用同步失败，已恢复磁盘原文件名');
-    }
-    onRelocated(move);
-    notifyProjectDiskChanged();
-    try { await completeMediaRelocation(move); }
-    catch { return { file: next, warning: '文件已改名，引用已同步，但操作记录尚未完成清理。' }; }
-    return { file: next };
+    const { prepareFolderRelocation } = await import('./projectStore/folderMediaRelocations');
+    await prepareFolderRelocation(move, source === 'project' ? { oldRelativePath, assetId: identity.assetId } : undefined);
+    const warning = await commitAssetRename(move, onRelocated);
+    return { file: next, ...(warning ? { warning } : {}) };
   } finally { assetRenameLocks.delete(lockKey); }
 }
 

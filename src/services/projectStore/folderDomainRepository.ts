@@ -17,6 +17,7 @@ import type { CreationProfileSelection } from '../../types/creationProfile';
 import { GENERAL_ASSISTANT_SCOPE_ID } from '../chat/assistantScope';
 import { normalizeConversationWorkbenchTarget } from '../chat/workbenchConversationScope';
 import { validateNativeVideoEditorRecord } from '../videoEditorRecordValidation';
+import { configValuesEqual } from '../configPatch';
 import { projectStoreCommit, projectStoreRead } from './client';
 import {
   isFolderStoreEnabled,
@@ -757,12 +758,13 @@ const FOLDER_VIDEO_EDITOR_LEASE_PREFIX = 'video-editor-lease:';
 async function assertFolderVideoEditorTarget(
   context: CanvasContext,
   sessionId?: string,
-): Promise<void> {
+): Promise<number> {
   const overview = await readFolderProjectOverview(context.projectId);
   if (!overview?.project) throw new Error('新项目不存在');
   const canvas = overview.canvases.find((item) => item.id === context.canvasId);
   if (
-    overview.project.epoch !== context.projectEpoch
+    overview.project.id !== context.projectId
+    || overview.project.epoch !== context.projectEpoch
     || !canvas
     || canvas.epoch !== context.canvasEpoch
     || canvas.episodeId !== context.episodeId
@@ -793,6 +795,8 @@ async function assertFolderVideoEditorTarget(
       throw new Error('剪辑窗口原会话已撤销');
     }
   }
+  // 版本必须早于租约读取，防止校验后租约被替换，保存却恰好拿到新版本。
+  return overview.meta.changeRevision;
 }
 
 export async function folderAssertVideoEditorContext(
@@ -820,15 +824,14 @@ export async function folderWriteVideoEditorProject(
   compare: { expected: VideoEditorProjectRecord | null } | null,
   sessionId?: string,
 ): Promise<void> {
-  await assertFolderVideoEditorTarget(context, sessionId);
+  const changeRevision = await assertFolderVideoEditorTarget(context, sessionId);
   const fixed = structuredClone(record);
   validateNativeVideoEditorRecord(fixed, context.canvasId);
-  const { changeRevision } = await projectStoreRead<{ changeRevision: number }>(context.projectId, { op: 'meta' });
   const rows = await folderListVideoEditorProjects(context.projectId, context.canvasId);
   const existing = rows.find((item) => item.id === fixed.id) ?? null;
   if (
     compare
-      ? JSON.stringify(existing) !== JSON.stringify(compare.expected)
+      ? !configValuesEqual(existing, compare.expected)
       : (existing?.automationRevision ?? 0) !== (fixed.automationRevision ?? 0)
   ) {
     throw new Error(compare ? '剪辑工程已变化，请重新读取后提交' : '剪辑工程已被 MCP 更新，请重新读取工程后编辑');
@@ -855,8 +858,11 @@ export async function folderBindVideoEditorSession(
   context: CanvasContext,
   sessionId: string,
 ): Promise<void> {
-  await assertFolderVideoEditorTarget(context);
+  const changeRevision = await assertFolderVideoEditorTarget(context);
   await projectStoreCommit(context.projectId, {
+    expectedProjectEpoch: context.projectEpoch,
+    expectedChangeRevision: changeRevision,
+    bumpChangeRevision: true,
     operations: [
       {
         op: 'putExchangeRecord',
@@ -881,14 +887,23 @@ export async function folderRevokeVideoEditorSession(
   sessionId: string,
 ): Promise<void> {
   const key = `${FOLDER_VIDEO_EDITOR_LEASE_PREFIX}${canvasId}`;
-  const rows = await projectStoreRead<Array<{ kind?: string; sessionId?: string }>>(
-    ownerProjectId,
-    { op: 'exchangeQuery', recordKey: key },
-    { binary: false },
-  );
-  if (rows[0]?.kind === 'video-editor-lease-v1' && rows[0]?.sessionId === sessionId) {
-    await projectStoreCommit(ownerProjectId, {
-      operations: [{ op: 'deleteExchangeRecord', recordKey: key }],
-    });
+  for (let attempt = 0; ; attempt++) {
+    const meta = await projectStoreRead<{ changeRevision: number; epoch: number }>(ownerProjectId, { op: 'meta' });
+    const [lease] = await projectStoreRead<Array<{ kind: string; sessionId: string; ownerProjectId: string; canvasId: string }>>(
+      ownerProjectId, { op: 'exchangeQuery', recordKey: key }, { binary: false },
+    );
+    if (lease?.kind !== 'video-editor-lease-v1' || lease.sessionId !== sessionId
+      || lease.ownerProjectId !== ownerProjectId || lease.canvasId !== canvasId) return;
+    try {
+      await projectStoreCommit(ownerProjectId, {
+        expectedProjectEpoch: meta.epoch,
+        expectedChangeRevision: meta.changeRevision,
+        bumpChangeRevision: true,
+        operations: [{ op: 'deleteExchangeRecord', recordKey: key }],
+      });
+      return;
+    } catch (error) {
+      if (attempt >= 2 || !(error instanceof Error) || !('code' in error) || error.code !== 'versionConflict') throw error;
+    }
   }
 }
