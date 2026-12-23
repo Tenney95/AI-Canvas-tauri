@@ -190,6 +190,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
   const [coverPreview, setCoverPreview] = useState<{ name: string; snapshot: string } | null>(null);
   const [isOpeningProject, setIsOpeningProject] = useState(false);
   const projectBusy = isOpeningProject || isCreatingProject || isImporting || isOpenImportDialogOpen || !!recoveryOwnerId || recoveryBusy || projectLoadStatus === 'loading';
+  const relocationBusy = projectBusy || isDeleting || isRenaming || exportingId !== null || duplicatingId !== null;
   const listUnavailable = projectLoadStatus === 'error' && projects.length === 0;
   const searchInputRef = useRef<HTMLInputElement>(null);
   const createInputRef = useRef<HTMLInputElement>(null);
@@ -301,10 +302,8 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
       || !!deleteTarget
       || !!offlineTarget
       || !!corruptTarget
-    ) {
-      setLibraryDragOver(false);
-      return;
-    }
+      || recoveryBusy
+    ) return;
     let active = true;
     let unlisten: (() => void) | undefined;
     void import('@tauri-apps/api/webview').then(async ({ getCurrentWebview }) => {
@@ -350,6 +349,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
     isImporting,
     isOpenImportDialogOpen,
     recoveryOwnerId,
+    recoveryBusy,
     deleteTarget,
     offlineTarget,
     corruptTarget,
@@ -589,7 +589,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
   };
 
   const runRelocateProject = async (projectId: string) => {
-    if (!isDesktopRuntime || recoveryBusy) return;
+    if (!isDesktopRuntime || relocationBusy) return;
     setRecoveryBusy(true);
     try {
       const picked = await projectStorePickDirectory(t('重新定位项目文件夹'));
@@ -1164,7 +1164,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                   <ProjectMenuItem
                     icon="mdi:folder-move-outline"
                     label={t('重新定位文件夹')}
-                    disabled={projectBusy}
+                    disabled={relocationBusy}
                     onClick={() => {
                       const pid = menuBinding.projectId;
                       closeProjectMenu();
@@ -1281,7 +1281,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                 </button>
                 <button
                   type="button"
-                  disabled={recoveryBusy}
+                  disabled={relocationBusy}
                   onClick={() => void runRelocateProject(offlineTarget.projectId)}
                   className="ui-btn ui-btn--primary"
                 >

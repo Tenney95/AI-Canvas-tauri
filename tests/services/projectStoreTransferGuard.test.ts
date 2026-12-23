@@ -5,10 +5,11 @@ import { activateRegisteredFolderProject } from '../../src/services/projectStore
 import { forgetFolderRegistryEntry, getActiveFolderProjectId, setActiveFolderProjectId } from '../../src/services/projectStore/registryCache';
 import type { ProjectCommitBatch, ProjectReadQuery } from '../../src/services/projectStore/types';
 import {
-  createNativeProject, openNativeProjectDatabase, request, TRANSFER, transact, withNativeImageMoveFence,
+  createNativeProject, openNativeProjectDatabase, request, saveNativeProjectView, TRANSFER, transact, withNativeImageMoveFence,
 } from '../../src/services/indexedDb/nativeProject/projectRepository';
 import { abortNativeProjectUpdate } from '../../src/services/indexedDb/nativeProject/transferRepository';
 import { prepareNativeSharedAssetSync } from '../../src/services/indexedDb/nativeSharedAssetSyncRepository';
+import { nativeStorageProjectProtected, readNativeStorageSnapshot } from '../../src/services/fs/nativeStorageReferences';
 
 const ipc = vi.hoisted(() => ({ read: vi.fn(), commit: vi.fn(), open: vi.fn(), list: vi.fn() }));
 vi.mock('../../src/services/projectStore/client', async original => ({
@@ -23,6 +24,8 @@ const canvasId = 'c2-00000000-0000-4000-8000-000000000033';
 const operationId = '00000000-0000-4000-8000-000000000034';
 const key = 'media-transfer-guard-v1:' + projectId;
 const entry = { projectId, storageFormat: 'folder-v1' };
+const exportPrefix = 'native-export-v1:' + projectId + ':';
+let exportRows: Array<{ key: string; category: string; payload: object }>;
 let marker: { key: string; category: string; payload: unknown } | undefined;
 let meta: { projectId: string; epoch: number; changeRevision: number; migratedFromIdbAt?: number };
 let project: { id: string; epoch: number; storageRootRef: string };
@@ -57,13 +60,21 @@ beforeEach(async () => {
   project = (await createNativeProject({ projectId, canvasId, name: 'Transfer' }, { factory })).project;
   meta = { projectId, epoch: project.epoch, changeRevision: 19, migratedFromIdbAt: 1 };
   marker = undefined;
+  exportRows = [];
   ipc.list.mockReset().mockResolvedValue([entry]);
   ipc.open.mockReset().mockResolvedValue({ entry, manifest: {} });
   ipc.read.mockReset().mockImplementation(async (owner: string, query: ProjectReadQuery) => {
     expect(owner).toBe(projectId);
-    if (query.op === 'projectOverview') return { meta: { ...meta }, project, canvases: [], episodes: [] };
+    if (query.op === 'projectOverview') return { meta: { ...meta }, project, canvases: [{
+      id: canvasId, projectId, episodeId: null, storageRootRef: project.storageRootRef, epoch: 1, revision: 0,
+    }], episodes: [] };
     if (query.op === 'meta') return { ...meta };
     if (query.op === 'projectKv' && query.key === key) return marker ? [structuredClone(marker)] : [];
+    if (query.op === 'projectKv' && query.key === 'media-receipts-v1') return [{ category: 'migration', payload: { version: 1 } }];
+    if (query.op === 'projectKv' && query.prefix === exportPrefix) {
+      return structuredClone(exportRows.filter(row => row.key.startsWith(exportPrefix)));
+    }
+    if (['exchangeQuery', 'transferJournalQuery', 'retiredIds', 'videoEditorProjects'].includes(query.op)) return [];
     throw new Error('unexpected read: ' + query.op);
   });
   ipc.commit.mockReset().mockImplementation(commit);
@@ -74,6 +85,43 @@ afterEach(() => {
   vi.unstubAllGlobals();
   forgetFolderRegistryEntry(projectId);
   setActiveFolderProjectId(null);
+});
+
+function exportRow(phase: string, owner = projectId) {
+  return {
+    key: 'native-export-v1:' + owner + ':' + operationId,
+    category: ['registered', 'aborted'].includes(phase) ? 'native-export-terminal' : 'native-export-pending',
+    payload: { kind: 'project-model-export', id: operationId, operationId, targetProjectId: owner, projectId: owner,
+      phase, sequence: 1, updatedAt: 10 },
+  };
+}
+
+it.each(['prepared', 'packing', 'published'])('AC-8 清理快照保护目录导出 %s，忽略副本残留的其他作品日志', async phase => {
+  await activateRegisteredFolderProject(projectId);
+  const current = exportRow(phase);
+  exportRows.push(current, exportRow('packing', otherId));
+  const snapshot = await readNativeStorageSnapshot();
+  expect(snapshot.transfers).toEqual([current.payload]);
+  expect(nativeStorageProjectProtected(snapshot, projectId)).toBe(true);
+  expect(nativeStorageProjectProtected(snapshot, otherId)).toBe(false);
+});
+
+it.each(['registered', 'aborted'])('AC-8 目录导出 %s 覆盖同作品旧待办并保留文件引用', async phase => {
+  await transfer(exportRow('packing').payload);
+  await activateRegisteredFolderProject(projectId);
+  expect(nativeStorageProjectProtected(await readNativeStorageSnapshot(), projectId)).toBe(true);
+  const settled = exportRow(phase);
+  const payload = { ...settled.payload, exchange: { fileBindings: [{ localRelativePath: 'media/kept.png' }] } };
+  exportRows.push({ ...settled, payload });
+  const snapshot = await readNativeStorageSnapshot();
+  expect(snapshot.transfers).toEqual([payload]);
+  expect(nativeStorageProjectProtected(snapshot, projectId)).toBe(false);
+});
+
+it('AC-8 目录导出键与日志归属冲突时拒绝清理', async () => {
+  await activateRegisteredFolderProject(projectId);
+  exportRows.push({ ...exportRow('packing', otherId), key: exportPrefix + operationId });
+  await expect(readNativeStorageSnapshot()).rejects.toThrow('invalid-export');
 });
 
 it.each([
@@ -229,4 +277,157 @@ it('AC-6 hands off an existing upgrade without taking the foreground back from a
   expect(marker?.key).toBe(key);
   expect(registry.isRegisteredFolderProject(projectId)).toBe(true);
   expect(getActiveFolderProjectId()).toBe(otherId);
+});
+
+async function openForImageMove() {
+  const invoke = vi.fn(async (_command: string, _input: { action: string }) => undefined);
+  vi.stubGlobal('window', { __TAURI_INTERNALS__: { invoke } });
+  let held = false;
+  vi.stubGlobal('navigator', { locks: {
+    request: async (name: string, options: LockOptions, callback: (lock: Lock | null) => Promise<unknown>) => {
+      expect(options.ifAvailable).toBe(true);
+      if (held) return callback(null);
+      held = true;
+      try { return await callback({ name, mode: 'exclusive' }); }
+      finally { held = false; }
+    },
+  } });
+  delete meta.migratedFromIdbAt;
+  await activateRegisteredFolderProject(projectId);
+  return invoke;
+}
+
+it('AC-7 fences directory media at the scanned SQLite revision independently of the old database', async () => {
+  const invoke = await openForImageMove();
+  const opens = vi.spyOn(indexedDB, 'open');
+  const nonce = process.env.MEDIA_TEST_NONCE ?? 'directory-move';
+  const move = vi.fn(async (permit: { nonce: string }) => {
+    expect(marker).toMatchObject({ key, category: 'named-image-move',
+      payload: { projectId, canvasId, storageRootRef: project.storageRootRef, placement: 'working', nonce: permit.nonce } });
+    expect(ipc.commit).toHaveBeenCalledWith(projectId, expect.objectContaining({
+      expectedCanvas: { canvasId, expectedEpoch: 1, expectedRevision: 0 }, expectedChangeRevision: 19,
+      expectedProjectEpoch: project.epoch, bumpChangeRevision: false, requireNoPendingTransfer: true,
+    }));
+    expect(await withNativeImageMoveFence(projectId, canvasId, 19, async () => 'invalid')).toBeUndefined();
+    return nonce;
+  });
+  expect(await withNativeImageMoveFence(projectId, canvasId, 19, move)).toBe(nonce);
+  expect(move).toHaveBeenCalledTimes(1);
+  expect(opens).not.toHaveBeenCalled();
+  expect(invoke.mock.calls.map(([, input]) => input.action)).toEqual(['claim', 'recover']);
+  expect(marker).toBeUndefined();
+  expect(meta.changeRevision).toBe(19);
+  console.info('SQLITE_MOVE_RELEASED', nonce);
+});
+
+it('AC-7 exempts only the verified working nonce from the recycle snapshot and canvas projection', async () => {
+  await openForImageMove();
+  const save = { projectId, canvasId, episodeId: null, expectedProjectEpoch: project.epoch, expectedCanvasEpoch: 1,
+    expectedCanvasRevision: 0, document: { nodes: [], edges: [], groups: [] } };
+  const result = await withNativeImageMoveFence(projectId, canvasId, 19, async permit => {
+    const ownedImageMove = { projectId, canvasId, nonce: permit.nonce };
+    expect(nativeStorageProjectProtected(await readNativeStorageSnapshot(), projectId)).toBe(true);
+    expect(nativeStorageProjectProtected(await readNativeStorageSnapshot({ ownedImageMove }), projectId)).toBe(false);
+    await expect(readNativeStorageSnapshot({ ownedImageMove: { ...ownedImageMove, nonce: crypto.randomUUID() } })).rejects.toThrow();
+    await expect(saveNativeProjectView(save, { imageMove: { ...permit, nonce: crypto.randomUUID() } })).rejects.toThrow();
+    ipc.commit.mockImplementationOnce((owner: string, batch: ProjectCommitBatch) => {
+      expect(owner).toBe(projectId);
+      expect(batch).toMatchObject({ imageMoveNonce: permit.nonce, expectedChangeRevision: 19,
+        expectedCanvas: { canvasId, expectedEpoch: 1, expectedRevision: 0 } });
+      return { projectId, changeRevision: ++meta.changeRevision, canvasRevision: 1 };
+    });
+    await saveNativeProjectView(save, { imageMove: permit });
+    return 'published';
+  });
+  expect(result).toBe('published');
+  expect(meta.changeRevision).toBe(20);
+  expect(marker).toBeUndefined();
+});
+
+it('AC-7 only recovers settled directory moves after the native worker is idle', async () => {
+  const invoke = await openForImageMove();
+  let busy = true;
+  invoke.mockImplementation(async (_command, input) => {
+    if (input.action === 'recover' && busy) throw new Error('native worker still busy');
+  });
+  expect(await withNativeImageMoveFence(projectId, canvasId, 19, async () => 'moved')).toBe('moved');
+  expect(marker).toMatchObject({ payload: { placement: 'settled' } });
+  busy = false;
+  await activateRegisteredFolderProject(projectId);
+  expect(marker).toBeUndefined();
+  await expect(withNativeImageMoveFence(projectId, canvasId, 19, async () => {
+    throw new Error('cannot establish file identity');
+  })).rejects.toThrow('cannot establish file identity');
+  expect(marker).toMatchObject({ payload: { placement: 'uncertain' } });
+  const frozen = structuredClone(marker);
+  await activateRegisteredFolderProject(projectId);
+  expect(marker).toEqual(frozen);
+  const move = vi.fn(async () => true);
+  expect(await withNativeImageMoveFence(projectId, canvasId, 19, move)).toBeUndefined();
+  expect(move).not.toHaveBeenCalled();
+  expect(marker).toEqual(frozen);
+});
+
+it.each([
+  ['native-media-task-v1', 'submitted'],
+  ['native-editor-media-v1', 'outcome-unknown'],
+  ['native-character-image-v1', 'prepared'],
+])('AC-7 refuses a move while a directory %s receipt is pending', async (kind, status) => {
+  await openForImageMove();
+  const before = ipc.read.getMockImplementation()!;
+  ipc.read.mockImplementation(async (owner: string, query: ProjectReadQuery) => {
+    if (query.op === 'exchangeQuery' && !query.pageAfter
+      && (query.prefix && kind === 'native-character-image-v1' || query.kind === kind && query.status === status)) {
+      return [{ projectId: (query.prefix ?? 'task:') + operationId, ownerProjectId: owner, kind, status }];
+    }
+    return before(owner, query);
+  });
+  const work = vi.fn(async () => true);
+  await expect(withNativeImageMoveFence(projectId, canvasId, 19, work)).rejects.toThrow('project-media-task-pending');
+  expect(work).not.toHaveBeenCalled();
+  expect(marker).toBeUndefined();
+});
+
+it('AC-7 never clears a replacement guard during native cleanup', async () => {
+  const invoke = await openForImageMove();
+  invoke.mockImplementation(async (_command, input) => {
+    if (input.action === 'recover' && marker) {
+      marker = { ...marker, payload: { ...(marker.payload as object), nonce: operationId } };
+    }
+  });
+  await expect(withNativeImageMoveFence(projectId, canvasId, 19, async () => true))
+    .rejects.toThrow('project-named-image-relocation-pending');
+  expect(marker).toMatchObject({ payload: { placement: 'settled', nonce: operationId } });
+});
+
+it('AC-7 refuses a stale or inactive capture and never overwrites an old transfer', async () => {
+  await openForImageMove();
+  const work = vi.fn(async () => true);
+  expect(await withNativeImageMoveFence(projectId, canvasId, 18, work)).toBeUndefined();
+  setActiveFolderProjectId(otherId);
+  expect(await withNativeImageMoveFence(projectId, canvasId, 19, work)).toBeUndefined();
+  setActiveFolderProjectId(projectId);
+  marker = { key, category: 'legacy-transfer', payload: { version: 1, projectId, storageRootRef: project.storageRootRef } };
+  ipc.commit.mockImplementationOnce((_owner, batch) => {
+    expect(batch.requireNoPendingTransfer).toBe(true);
+    throw new Error('project-update-pending');
+  });
+  await expect(withNativeImageMoveFence(projectId, canvasId, 19, work)).rejects.toThrow('project-update-pending');
+  expect(marker.category).toBe('legacy-transfer');
+  expect(work).not.toHaveBeenCalled();
+});
+
+it('AC-7 retries a raced settlement without replaying the file operation', async () => {
+  await openForImageMove();
+  const work = vi.fn(async () => {
+    ipc.commit.mockImplementationOnce(() => {
+      meta.changeRevision++;
+      throw Object.assign(new Error('another receipt'), { code: 'versionConflict' });
+    });
+    return true;
+  });
+  expect(await withNativeImageMoveFence(projectId, canvasId, 19, work)).toBe(true);
+  expect(work).toHaveBeenCalledTimes(1);
+  expect(meta.changeRevision).toBe(20);
+  expect(marker).toBeUndefined();
 });

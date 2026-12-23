@@ -1,14 +1,14 @@
 /** 新项目存储清理的只读引用材料；不创建数据库、不补写历史或回执。 */
-import {
-  EXCHANGE, TRANSFER, RETIRED, isNativeProjectId, isNativeCanvasId, isNativeEpisodeId, isNativeCanvasPreviewRow,
-  openNativeProjectDatabase, transact,
-} from '../indexedDb/nativeProjectRepository';
+import { isNativeProjectId, isNativeCanvasId, isNativeEpisodeId, isNativeCanvasPreviewRow } from '../indexedDb/nativeProject/projectRepository';
+import { EXCHANGE, TRANSFER, RETIRED, openNativeProjectDatabase, transact } from '../indexedDb/nativeProjectRepository';
 import { safeExchangePath } from '../projectTransfer/projectExchangeDomain';
 import { localMediaUrlToPath } from '../../utils/mediaUrl';
 import { parseChatImageReferences } from '../../utils/chatImageReference';
 import { readNativeGeneratedImageOwnership } from '../indexedDb/nativeGeneratedImageOwnership';
 import { projectStoreRead } from '../projectStore/client';
+import { readFolderExportReferences } from '../projectStore/folderExportRepository';
 import { readMediaPages } from '../projectStore/mediaMigration';
+import { nativeImageMoveKey, readFolderImageMove } from '../projectStore/namedImageMove';
 import { folderListVideoEditorProjects } from '../projectStore/folderDomainRepository';
 import { ensureFolderRegistryLoaded, getRegisteredFolderEntries, isFolderStoreEnabled } from '../projectStore/registryCache';
 import type { ProjectMetaSnapshot } from '../projectStore/types';
@@ -77,10 +77,12 @@ export function nativeStorageRowPending(value: unknown): boolean {
 }
 
 /** 同一项目相同主键以目录为准；原位升级尚未迁移的旧任务仍然参与引用保护。 */
-async function mergeFolderReferences(stores: unknown[][], signal?: AbortSignal): Promise<void> {
-  if (!isFolderStoreEnabled()) return;
+async function mergeFolderReferences(stores: unknown[][], signal?: AbortSignal,
+  permit?: { projectId: string; canvasId: string; nonce: string }): Promise<void> {
+  if (!isFolderStoreEnabled()) return permit ? unavailable() : undefined;
   await ensureFolderRegistryLoaded();
   const folders = getRegisteredFolderEntries();
+  if (permit && !folders.some(item => item.projectId === permit.projectId)) return unavailable();
   if (!folders.length) return;
   const keys = ['projectId', 'operationId', 'id'];
   const authoritative = keys.map(() => new Map<string, unknown>());
@@ -88,11 +90,13 @@ async function mergeFolderReferences(stores: unknown[][], signal?: AbortSignal):
   for (const { projectId } of folders) {
     signal?.throwIfAborted();
     const before = await projectStoreRead<ProjectMetaSnapshot>(projectId, { op: 'meta' });
-    const [exchange, transfers, retired, editors] = await Promise.all([
+    const [exchange, transfers, retired, editors, move, exports] = await Promise.all([
       readMediaPages(projectId, {}, MAX_ROWS) as Promise<unknown[]>,
       projectStoreRead<unknown[]>(projectId, { op: 'transferJournalQuery' }),
       projectStoreRead<unknown[]>(projectId, { op: 'retiredIds' }),
       folderListVideoEditorProjects(projectId),
+      readFolderImageMove(projectId),
+      readFolderExportReferences(projectId),
     ]);
     const after = await projectStoreRead<ProjectMetaSnapshot>(projectId, { op: 'meta' });
     signal?.throwIfAborted();
@@ -100,6 +104,13 @@ async function mergeFolderReferences(stores: unknown[][], signal?: AbortSignal):
       || before.changeRevision !== after.changeRevision || before.epoch !== after.epoch) return unavailable();
     const rows = [exchange, transfers, retired];
     if (!Array.isArray(editors) || rows.some((values) => !Array.isArray(values))) return unavailable();
+    for (const journal of exports) transfers.push(journal);
+    if (permit?.projectId === projectId) {
+      if (!move || move.placement !== 'working' || move.canvasId !== permit.canvasId || move.nonce !== permit.nonce) return unavailable();
+    } else if (move) {
+      // 其他扫描者必须把正在移动或尚未确认结果的项目视为受保护。
+      transfers.push({ kind: 'native-named-image-move-v1', operationId: nativeImageMoveKey(projectId), projectId });
+    }
     count += editors.length + exchange.length + transfers.length + retired.length;
     if (count > MAX_ROWS) return unavailable();
     // 剪辑工程在目录库中有独立表，沿用旧快照的外层字段以保留轨道和片段的文件引用。
@@ -146,8 +157,11 @@ export async function readNativeStorageSnapshot(options: { signal?: AbortSignal;
     }, [EXCHANGE, TRANSFER, RETIRED]);
   } finally { database?.close(); }
   const permit = options.ownedImageMove;
+  if (permit && isFolderStoreEnabled()) await ensureFolderRegistryLoaded();
+  const folderPermit = permit && isFolderStoreEnabled() && getRegisteredFolderEntries().some(item => item.projectId === permit.projectId)
+    ? permit : undefined;
   // 仅放行本次移动已核实的工作标记，其他并行操作继续参与保护。
-  if (permit) {
+  if (permit && !folderPermit) {
     const isOwnedFence = (value: unknown) => {
       const row = object(value);
       return isNativeProjectId(permit.projectId) && isNativeCanvasId(permit.canvasId) && row
@@ -157,7 +171,7 @@ export async function readNativeStorageSnapshot(options: { signal?: AbortSignal;
     if (rows[1].filter(isOwnedFence).length !== 1) return unavailable();
     rows[1] = rows[1].filter((row) => !isOwnedFence(row));
   }
-  await mergeFolderReferences(rows, options.signal);
+  await mergeFolderReferences(rows, options.signal, folderPermit);
   if (rows.reduce((sum, group) => sum + group.length, 0) > MAX_ROWS) return unavailable();
   const [rawExchange, transfers, rawRetired] = rows;
   // 仅含六个已知字段的内嵌封面没有磁盘引用；保留带扩展字段的记录供保护检查。

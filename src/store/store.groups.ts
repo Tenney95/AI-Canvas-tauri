@@ -2,6 +2,7 @@
  * Group slice — visual node grouping on canvas
  */
 import { isProjectArchiveAssetsDirectory } from '../utils/projectArchivePaths';
+import { getRelativeAssetPath } from '../services/fs/assetIndex';
 import { t } from '../i18n';
 
 import type { StateCreator } from 'zustand';
@@ -122,9 +123,13 @@ function hasNamedImagePath(value: unknown, targets: ReadonlySet<string>, root: s
   return Boolean(value && typeof value === 'object' && Object.values(value).some((entry) => hasNamedImagePath(entry, targets, root)));
 }
 
+function isAbsoluteImagePath(path: string): boolean {
+  return /^(?:[a-z]:[\\/]|\\\\|\/)/i.test(stripVerbatimPrefix(path));
+}
+
 function isNativeLocalSourceImage(data: BaseNodeData): boolean {
   return data.type === 'ai-image' && data.role === 'source' && data.status === 'success'
-    && typeof data.filePath === 'string' && /^(?:[a-z]:\/|\/\/)/i.test(stripVerbatimPrefix(data.filePath).replace(/\\/g, '/'))
+    && typeof data.filePath === 'string' && isAbsoluteImagePath(data.filePath);
 }
 
 export function canEnableSingleFileGrouping(data: BaseNodeData): boolean {
@@ -143,7 +148,7 @@ async function moveNamedImage(node: AppState['nodes'][number], folder: string | 
   const proof = readNativeRootMediaProof(data.nativeRootImage);
   const artifactId = data.artifactId, relativePath = data.relativePath;
   const root = stripVerbatimPrefix(projectDir).replace(/\\/g, '/').replace(/\/+$/, '');
-  if (!context || !/^(?:[a-z]:\/|\/\/)/i.test(root) || !proof || !isNativePlacedImageArtifact(artifactId)
+  if (!context || !isAbsoluteImagePath(projectDir) || !proof || !isNativePlacedImageArtifact(artifactId)
     || typeof artifactId !== 'string' || !isNativePlacedImagePath(relativePath)
     || data.status !== 'success' || data.assetId && !isOrdinaryNamedImageAssetId(data.assetId)) return;
   const owner = context.projectId;
@@ -627,10 +632,10 @@ export const createGroupSlice: StateCreator<AppState, [], [], GroupSlice> = (set
     try {
       const directory = await getProjectDataDir(context.canvasId);
       if (!directory || !current()) return false;
+      if (!isAbsoluteImagePath(directory)) return false;
       const root = stripVerbatimPrefix(directory).replace(/\\/g, '/').replace(/\/+$/, '');
       const fullPath = stripVerbatimPrefix(confirmedPath).replace(/\\/g, '/');
-      if (!/^(?:[a-z]:\/|\/\/)/i.test(root) || !fullPath.toLowerCase().startsWith(root.toLowerCase() + '/')) return false;
-      const relativePath = fullPath.slice(root.length + 1);
+      const relativePath = getRelativeAssetPath(fullPath, root);
       if (!isNativePlacedImagePath(relativePath) || mode === 'direct-root' && relativePath.includes('/')
         || target.data.relativePath && target.data.relativePath !== relativePath) return false;
       const [capture, assets, editors, tasks] = await Promise.all([

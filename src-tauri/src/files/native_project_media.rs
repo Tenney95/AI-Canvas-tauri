@@ -882,25 +882,39 @@ fn safe_named_media_recycle_pair(original: &str, staged: &str) -> bool {
 fn safe_named_image_move_pair(action: &str, source: &str, target: &str) -> bool {
     match action {
         "move" => safe_named_image_placement(source) && safe_named_image_placement(target),
-        "trash" => safe_named_media_recycle_pair(source, target),
-        "restore" | "verify-trash" => safe_named_media_recycle_pair(target, source),
+        "trash" | "prepare-trash" => safe_named_media_recycle_pair(source, target),
+        "restore" | "verify-trash" | "inspect-trash" => safe_named_media_recycle_pair(target, source),
         _ => false,
     }
 }
 
-#[cfg(windows)]
+fn valid_named_media_request(action: &str, source: &str, target: &str, bytes: u64, sha256: &str) -> bool {
+    safe_named_image_move_pair(action, source, target) && !source.eq_ignore_ascii_case(target)
+        && (1..=512 << 20).contains(&bytes) && sha256.len() == 64
+        && sha256.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 fn move_verified_named_image(root: &Path, action: &str, source: &str, target: &str, bytes: u64, sha256: &str,
     verify_owner: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_SHARE_READ};
-    if !safe_named_image_move_pair(action, source, target) ||
-        source.eq_ignore_ascii_case(target) || bytes == 0 || bytes > (512 << 20) ||
-        sha256.len() != 64 || !sha256.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+    if !matches!(action, "move" | "trash" | "restore" | "verify-trash")
+        || !valid_named_media_request(action, source, target, bytes, sha256) {
         return Err(ERROR.into());
     }
     let join = |path: &str| path.split('/').fold(root.to_owned(), |folder, leaf| folder.join(leaf));
     let from = join(source);
     let to = join(target);
+    #[cfg(windows)]
+    { move_windows_named_file(root, &from, &to, action == "verify-trash", bytes, sha256, verify_owner) }
+    #[cfg(unix)]
+    { unix_io::move_named_file(&from, &to, action == "verify-trash", bytes, sha256, verify_owner) }
+}
+
+#[cfg(windows)]
+fn move_windows_named_file(root: &Path, from: &Path, to: &Path, verify_only: bool, bytes: u64, sha256: &str,
+    verify_owner: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_SHARE_READ};
     let from_folder = from.parent().ok_or(ERROR)?;
     let to_folder = to.parent().ok_or(ERROR)?;
     let mut leases = Vec::new();
@@ -912,8 +926,17 @@ fn move_verified_named_image(root: &Path, action: &str, source: &str, target: &s
     verify_owner()?;
     let mut file = OpenOptions::new().read(true).access_mode(FILE_GENERIC_READ.0 | DELETE.0)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).share_mode(FILE_SHARE_READ.0)
-        .open(&from).map_err(|_| ERROR)?;
+        .open(from).map_err(|_| ERROR)?;
     if windows_staging_metadata(&file, bytes)?.len() != bytes { return Err(ERROR.into()); }
+    verify_named_media_bytes(&mut file, bytes, sha256)?;
+    if verify_only { return Ok(()); }
+    // The DELETE handle and leased roots identify the exact checked file;
+    // the Windows helper refuses an existing target and never copies.
+    rename_windows_media_file(&file, to)
+}
+
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+fn verify_named_media_bytes(file: &mut fs::File, bytes: u64, sha256: &str) -> Result<(), String> {
     let mut verifier = Sha256::new();
     let mut actual = 0u64;
     let mut buffer = [0u8; 64 * 1024];
@@ -925,19 +948,16 @@ fn move_verified_named_image(root: &Path, action: &str, source: &str, target: &s
         verifier.update(&buffer[..n]);
     }
     if actual != bytes || format!("{:x}",verifier.finalize()) != sha256 {return Err(ERROR.into());}
-    if action == "verify-trash" { return Ok(()); }
-    // The DELETE handle and leased roots identify the exact checked file;
-    // the Windows helper refuses an existing target and never copies.
-    rename_windows_media_file(&file, &to)
+    Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 type NamedImageMoveClaims = std::collections::HashMap<String, (String, bool)>;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 static NAMED_IMAGE_MOVES: std::sync::LazyLock<Mutex<NamedImageMoveClaims>> =
     std::sync::LazyLock::new(|| Mutex::new(NamedImageMoveClaims::new()));
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 fn change_named_image_move_claim(claims: &mut NamedImageMoveClaims, project: &str, nonce: Option<&str>) -> Result<(), String> {
     if claims.get(project).is_some_and(|(_, running)| *running) { return Err(ERROR.into()); }
     if let Some(nonce) = nonce { claims.insert(project.to_owned(), (nonce.to_owned(), false)); }
@@ -945,7 +965,7 @@ fn change_named_image_move_claim(claims: &mut NamedImageMoveClaims, project: &st
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 fn start_named_image_move_claim(claims: &mut NamedImageMoveClaims, project: &str, nonce: &str) -> Result<(), String> {
     let (claimed, running) = claims.get_mut(project).ok_or(ERROR)?;
     if *running || claimed != nonce { return Err(ERROR.into()); }
@@ -953,9 +973,9 @@ fn start_named_image_move_claim(claims: &mut NamedImageMoveClaims, project: &str
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 struct NamedImageMoveWorker { project: String, nonce: String }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 impl Drop for NamedImageMoveWorker {
     fn drop(&mut self) {
         if let Ok(mut claims) = NAMED_IMAGE_MOVES.lock() {
@@ -969,11 +989,11 @@ impl Drop for NamedImageMoveWorker {
 #[tauri::command]
 pub async fn relocate_native_named_image<R: Runtime>(webview: Webview<R>, project_id: String,
     action: String, nonce: Option<String>, source: Option<String>, target: Option<String>,
-    bytes: Option<u64>, sha256: Option<String>) -> Result<(), String> {
+    bytes: Option<u64>, sha256: Option<String>) -> Result<Option<bool>, String> {
     ensure_trusted_caller(&webview)?;
     if webview.label() != "main" || !valid_id(&project_id, "p2")
         || nonce.as_ref().is_some_and(|n| !valid_id(&format!("p2-{n}"), "p2")) { return Err(ERROR.into()); }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
     {
         if action == "claim" || action == "recover" {
             if source.is_some() || target.is_some() || bytes.is_some() || sha256.is_some()
@@ -981,14 +1001,29 @@ pub async fn relocate_native_named_image<R: Runtime>(webview: Webview<R>, projec
             return crate::io_queue::NATIVE_WRITE.run(ERROR, move || {
                 media_root(&webview, &project_id, false, false, None)?;
                 let mut claims = NAMED_IMAGE_MOVES.lock().map_err(|_| ERROR)?;
-                change_named_image_move_claim(&mut claims, &project_id, nonce.as_deref())
+                change_named_image_move_claim(&mut claims, &project_id, nonce.as_deref()).map(|_| None)
             }).await;
         }
-        if !matches!(action.as_str(), "move" | "trash" | "restore" | "verify-trash") { return Err(ERROR.into()); }
-        let (source, target, bytes, sha256, nonce) = (
-            source.ok_or(ERROR)?, target.ok_or(ERROR)?, bytes.ok_or(ERROR)?, sha256.ok_or(ERROR)?, nonce.ok_or(ERROR)?,
+        let (source, target, bytes, sha256) = (
+            source.ok_or(ERROR)?, target.ok_or(ERROR)?, bytes.ok_or(ERROR)?, sha256.ok_or(ERROR)?,
         );
-        if !safe_named_image_move_pair(&action, &source, &target) { return Err(ERROR.into()); }
+        if !valid_named_media_request(&action, &source, &target, bytes, &sha256) { return Err(ERROR.into()); }
+        // Unix glob grants intentionally omit dot directories. Only this typed,
+        // project-bound status read may run without a live renderer move claim.
+        #[cfg(unix)]
+        if action == "inspect-trash" {
+            if nonce.is_some() { return Err(ERROR.into()); }
+            return crate::io_queue::NATIVE_WRITE.run(ERROR, move || {
+                let root = media_root(&webview, &project_id, false, false, None)?;
+                unix_io::inspect_named_trash(Path::new(&root), &source, bytes, || {
+                    if media_root(&webview, &project_id, false, false, None)? != root { return Err(ERROR.into()); }
+                    Ok(())
+                }).map(Some)
+            }).await;
+        }
+        #[cfg(windows)]
+        if matches!(action.as_str(), "prepare-trash" | "inspect-trash") { return Err(ERROR.into()); }
+        let nonce = nonce.ok_or(ERROR)?;
         let worker = {
             let mut claims = NAMED_IMAGE_MOVES.lock().map_err(|_| ERROR)?;
             start_named_image_move_claim(&mut claims, &project_id, &nonce)?;
@@ -998,13 +1033,19 @@ pub async fn relocate_native_named_image<R: Runtime>(webview: Webview<R>, projec
             // This guard survives a caller disconnect/WebView reload.
             let worker = worker;
             let root = media_root(&webview, &worker.project, false, false, None)?;
-            move_verified_named_image(Path::new(&root), &action, &source, &target, bytes, &sha256, || {
+            let verify_owner = || {
                 if media_root(&webview, &worker.project, false, false, None)? != root { return Err(ERROR.into()); }
                 Ok(())
-            })
+            };
+            #[cfg(unix)]
+            if action == "prepare-trash" {
+                return unix_io::prepare_named_trash(Path::new(&root), verify_owner).map(|_| None);
+            }
+            move_verified_named_image(Path::new(&root), &action, &source, &target, bytes, &sha256, verify_owner)
+                .map(|_| None)
         }).await;
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))))]
     { let _ = (action, source, target, bytes, sha256); Err(ERROR.into()) }
 }
 
@@ -1209,14 +1250,19 @@ mod unix_io {
         }
 
         pub(crate) fn rename_file(&self, from: &OsStr, to: &OsStr, exchange: bool) -> Result<(), String> {
+            self.rename_to(from, self, to, exchange)
+        }
+
+        fn rename_to(&self, from: &OsStr, target: &Self, to: &OsStr, exchange: bool) -> Result<(), String> {
             let from = component(from)?;
             let to = component(to)?;
             let directory = self.directory().as_raw_fd();
-            // SAFETY: Both names are validated and relative to the same live directory.
+            let destination = target.directory().as_raw_fd();
+            // SAFETY: Both names are validated single components and both directories remain open.
             #[cfg(target_os = "macos")]
-            let result = unsafe { renameatx_np(directory, from.as_ptr(), directory, to.as_ptr(), if exchange { 0x2 } else { 0x4 }) };
+            let result = unsafe { renameatx_np(directory, from.as_ptr(), destination, to.as_ptr(), if exchange { 0x2 } else { 0x4 }) };
             #[cfg(target_os = "linux")]
-            let result = unsafe { renameat2(directory, from.as_ptr(), directory, to.as_ptr(), if exchange { 2 } else { 1 }) };
+            let result = unsafe { renameat2(directory, from.as_ptr(), destination, to.as_ptr(), if exchange { 2 } else { 1 }) };
             if result != 0 { return Err(ERROR.into()); }
             Ok(())
         }
@@ -1314,6 +1360,93 @@ mod unix_io {
         let metadata = file.metadata().map_err(|_| ERROR)?;
         if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > limit { return Err(ERROR.into()); }
         Ok(metadata)
+    }
+
+    pub(super) fn prepare_named_trash(root: &Path, verify_owner: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let parent = AnchoredDirectory::open(root)?;
+        verify_owner()?;
+        parent.verify()?;
+        let name = OsStr::new(".trash");
+        let component = component(name)?;
+        // SAFETY: the parent stays open and the only name accepted here is the fixed child ".trash".
+        if unsafe { mkdirat(parent.directory().as_raw_fd(), component.as_ptr(), 0o700) } != 0
+            && std::io::Error::last_os_error().kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(ERROR.into());
+        }
+        let folder = open_at(parent.directory(), name, DIRECTORY, false).map_err(|_| ERROR)?;
+        parent.sync().map_err(|_| ERROR)?;
+        parent.verify()?;
+        let current = open_at(parent.directory(), name, DIRECTORY, false).map_err(|_| ERROR)?;
+        if !same_file(&folder, &current)? { return Err(ERROR.into()); }
+        Ok(())
+    }
+
+    fn optional_trash_entry(folder: &File, name: &OsStr, flags: c_int) -> Result<Option<File>, String> {
+        match open_at(folder, name, flags, false) {
+            Ok(file) => Ok(Some(file)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(ERROR.into()),
+        }
+    }
+
+    // History needs the same presence and size information as lstat. The move,
+    // restore and lost-reply verification paths separately check the full digest.
+    pub(super) fn inspect_named_trash(root: &Path, staged: &str, bytes: u64,
+        verify_owner: impl FnOnce() -> Result<(), String>) -> Result<bool, String> {
+        let parent = AnchoredDirectory::open(root)?;
+        let trash = OsStr::new(".trash");
+        let name = OsStr::new(staged.strip_prefix(".trash/").ok_or(ERROR)?);
+        let folder = optional_trash_entry(parent.directory(), trash, DIRECTORY)?;
+        let opened = folder.as_ref().map(|f| optional_trash_entry(f, name, 0)).transpose()?.flatten();
+        verify_owner()?;
+        parent.verify()?;
+        let current = optional_trash_entry(parent.directory(), trash, DIRECTORY)?;
+        match (&folder, &current) {
+            (None, None) => return Ok(false),
+            (Some(before), Some(after)) if same_file(before, after)? => {}
+            _ => return Err(ERROR.into()),
+        }
+        let found = optional_trash_entry(current.as_ref().ok_or(ERROR)?, name, 0)?;
+        match (opened, found) {
+            (None, None) => Ok(false),
+            (Some(before), Some(after)) if same_file(&before, &after)? && regular_metadata(&after, bytes)?.len() == bytes => Ok(true),
+            _ => Err(ERROR.into()),
+        }
+    }
+
+    pub(super) fn move_named_file(from: &Path, to: &Path, verify_only: bool, bytes: u64, sha256: &str,
+        verify_owner: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let source = AnchoredDirectory::open(from.parent().ok_or(ERROR)?)?;
+        let target = AnchoredDirectory::open(to.parent().ok_or(ERROR)?)?;
+        let original = from.file_name().ok_or(ERROR)?;
+        let destination = to.file_name().ok_or(ERROR)?;
+        let mut file = source.open_file(original).map_err(|_| ERROR)?;
+        let before = regular_metadata(&file, bytes)?;
+        if before.len() != bytes { return Err(ERROR.into()); }
+        FileExt::try_lock_exclusive(&file).map_err(|_| ERROR)?;
+        verify_named_media_bytes(&mut file, bytes, sha256)?;
+
+        // Unix locks are advisory. Recheck every directory and the pinned inode at
+        // both names around the exclusive rename. Only the rename may change ctime.
+        let verify_entry = |folder: &AnchoredDirectory, name: &OsStr, renamed: bool| -> Result<(), String> {
+            source.verify()?;
+            target.verify()?;
+            let current = folder.open_file(name).map_err(|_| ERROR)?;
+            let now = regular_metadata(&current, bytes)?;
+            if !same_file(&file, &current)? || now.len() != bytes
+                || (now.mtime(), now.mtime_nsec()) != (before.mtime(), before.mtime_nsec())
+                || (!renamed && (now.ctime(), now.ctime_nsec()) != (before.ctime(), before.ctime_nsec())) {
+                return Err(ERROR.into());
+            }
+            Ok(())
+        };
+        verify_owner()?;
+        verify_entry(&source, original, false)?;
+        if verify_only { return Ok(()); }
+        source.rename_to(original, &target, destination, false)?;
+        target.sync().map_err(|_| ERROR)?;
+        if source.path != target.path { source.sync().map_err(|_| ERROR)?; }
+        verify_entry(&target, destination, true)
     }
 
     fn read_binding_file(file: &mut File) -> Result<Binding, String> {

@@ -102,8 +102,12 @@ export function projectStoreUnregister(projectId: string): Promise<boolean> {
 export function projectStoreRelocate(
   projectId: string,
   candidate: CandidateInput,
-): Promise<RegistryEntry> {
-  return invokeStore<RegistryEntry>('project_store_relocate', { projectId, candidate });
+): Promise<RegistryEntry & { rollbackId?: string }> {
+  return invokeStore('project_store_relocate', { projectId, candidate });
+}
+
+export function projectStoreRollbackRelocation(projectId: string, rollbackId: string): Promise<RegistryEntry> {
+  return invokeStore('project_store_relocate', { projectId, rollbackId });
 }
 
 /** 读取工程库；默认对大负载开启 raw 二进制响应以消除额外 JSON 包装开销。 */
@@ -126,8 +130,8 @@ export async function projectStoreRead<T>(
 
 export function projectStoreCommit(
   projectId: string,
-  batch: ProjectCommitBatch,
-  options: { allowReconnect?: boolean; mediaReceipt?: boolean } = {},
+  batch: ProjectCommitBatch & { imageMoveNonce?: string },
+  options: { allowReconnect?: boolean; mediaReceipt?: boolean; exportJournal?: boolean } = {},
 ): Promise<CommitReceipt> {
   const payload = textEncoder.encode(
     JSON.stringify({
@@ -135,6 +139,7 @@ export function projectStoreCommit(
       batch,
       allowReconnect: options.allowReconnect === true,
       ...(options.mediaReceipt ? { mediaReceipt: true } : {}),
+      ...(options.exportJournal ? { exportJournal: true } : {}),
     }),
   );
   return invokeStore<CommitReceipt>('project_store_commit', ownedBytes(payload));

@@ -356,6 +356,15 @@ pub(crate) fn with_registry_write<R: Runtime, T>(
     app: &AppHandle<R>,
     work: impl FnOnce(&mut RegistryFile) -> StoreResult<T>,
 ) -> StoreResult<T> {
+    write_and_publish(app, work, || {})
+}
+
+// 权限更新和登记共用一把锁。临时文件写入或原子替换失败时绝不发布预备授权。
+fn write_and_publish<R: Runtime, T>(
+    app: &AppHandle<R>,
+    work: impl FnOnce(&mut RegistryFile) -> StoreResult<T>,
+    publish: impl FnOnce(),
+) -> StoreResult<T> {
     isolate_private_storage(app).map_err(ProjectStoreError::permission_denied)?;
     let _guard = REGISTRY_MUTEX
         .lock()
@@ -364,6 +373,7 @@ pub(crate) fn with_registry_write<R: Runtime, T>(
     let mut registry = read_registry_at(&dir)?;
     let result = work(&mut registry)?;
     write_registry_at(&dir, &registry)?;
+    publish();
     Ok(result)
 }
 
@@ -518,18 +528,30 @@ pub(crate) fn validate_project_directory<R: Runtime>(
     Ok(resolved)
 }
 
-/// 仅对单个通过校验的项目根授予最小 `fs_scope` 与 `asset_protocol_scope`。
-pub(crate) fn authorize_project_root_scope<R: Runtime>(
-    app: &AppHandle<R>,
-    canonical_root: &Path,
+fn prepare_grants<R: Runtime>(
+    app: &AppHandle<R>, owner: &str, root: Option<&Path>,
+) -> StoreResult<impl FnOnce() + use<R>> {
+    let fs = app.fs_scope().prepare_directory_grant(owner, root)
+        .map_err(|_| ProjectStoreError::permission_denied("准备项目目录文件权限失败"))?;
+    let assets = app.asset_protocol_scope().prepare_directory_grant(owner, root)
+        .map_err(|_| ProjectStoreError::permission_denied("准备项目目录资源协议权限失败"))?;
+    Ok(move || { fs(); assets(); })
+}
+
+/// 探活可能在重定位后才返回。旧探活不得恢复旧路径授权。
+fn authorize_project_root_scope<R: Runtime>(
+    app: &AppHandle<R>, entry: &RegistryEntry, canonical: &Path,
 ) -> StoreResult<()> {
-    app.fs_scope()
-        .allow_directory(canonical_root, true)
-        .map_err(|_| ProjectStoreError::permission_denied("授予项目目录文件权限失败"))?;
-    app.asset_protocol_scope()
-        .allow_directory(canonical_root, true)
-        .map_err(|_| ProjectStoreError::permission_denied("授予项目目录资源协议权限失败"))?;
-    Ok(())
+    let publish = prepare_grants(app, &entry.project_id, Some(canonical))?;
+    with_registry_read(app, |registry| {
+        if !registry.projects.get(&entry.project_id).is_some_and(|current|
+            current.root_path == entry.root_path && current.storage_format == entry.storage_format
+        ) {
+            return Err(ProjectStoreError::version_conflict("项目登记位置已变化"));
+        }
+        publish();
+        Ok(())
+    })
 }
 
 /// 启动页零外部磁盘 I/O 列表：仅读取本机高速盘私有注册表 + 核对本机封面缓存是否存在。
@@ -686,8 +708,7 @@ fn probe_single_entry<R: Runtime>(
     if entry.storage_format == ProjectStorageFormat::LegacyNativeV11 {
         let marker_exists = fs::symlink_metadata(canonical.join(NATIVE_PROJECT_BINDING_FILE))
             .is_ok_and(|meta| meta.is_file() && !is_link_or_reparse(&meta));
-        if marker_exists {
-            let _ = authorize_project_root_scope(app, &canonical);
+        if marker_exists && authorize_project_root_scope(app, entry, &canonical).is_ok() {
             return ProjectRootProbeStatus {
                 project_id: entry.project_id.clone(),
                 status: "online",
@@ -716,7 +737,12 @@ fn probe_single_entry<R: Runtime>(
                     updated_at: None,
                 };
             }
-            let _ = authorize_project_root_scope(app, &canonical);
+            if authorize_project_root_scope(app, entry, &canonical).is_err() {
+                return ProjectRootProbeStatus {
+                    project_id: entry.project_id.clone(), status: "offline",
+                    name: None, kind: None, updated_at: None,
+                };
+            }
             ProjectRootProbeStatus {
                 project_id: entry.project_id.clone(),
                 status: "online",
@@ -873,17 +899,36 @@ pub(crate) fn upsert_registry_entry<R: Runtime>(
     app: &AppHandle<R>,
     entry: RegistryEntry,
 ) -> StoreResult<RegistryEntry> {
+    write_registered_root(app, entry, None)
+}
+
+pub(super) fn replace_registered_root<R: Runtime>(
+    app: &AppHandle<R>, entry: RegistryEntry, expected: &str,
+) -> StoreResult<RegistryEntry> {
+    write_registered_root(app, entry, Some(expected))
+}
+
+fn write_registered_root<R: Runtime>(
+    app: &AppHandle<R>, entry: RegistryEntry, expected: Option<&str>,
+) -> StoreResult<RegistryEntry> {
     if !valid_prefixed_uuid(&entry.project_id, "p2") {
         return Err(ProjectStoreError::invalid_input("项目 ID 格式无效"));
     }
     validate_project_name(&entry.name)?;
     validate_project_kind(&entry.kind)?;
-    with_registry_write(app, |registry| {
-        registry
-            .projects
-            .insert(entry.project_id.clone(), entry.clone());
+    let publish = prepare_grants(app, &entry.project_id, Some(Path::new(&entry.root_path)))?;
+    write_and_publish(app, |registry| {
+        let previous = registry.projects.get(&entry.project_id);
+        let unchanged = match expected {
+            Some(old) => previous.is_some_and(|row| row.root_path == old && row.storage_format == ProjectStorageFormat::FolderV1),
+            None => previous.is_none_or(|row| row.root_path == entry.root_path),
+        };
+        if !unchanged {
+            return Err(ProjectStoreError::version_conflict("项目登记位置已变化，请刷新后重新选择"));
+        }
+        registry.projects.insert(entry.project_id.clone(), entry.clone());
         Ok(entry)
-    })
+    }, publish)
 }
 
 pub(crate) fn sync_registry_manifest_cache<R: Runtime>(
@@ -907,7 +952,8 @@ pub(crate) fn unregister_project<R: Runtime>(
     if !valid_prefixed_uuid(project_id, "p2") {
         return Err(ProjectStoreError::invalid_input("项目 ID 格式无效"));
     }
-    with_registry_write(app, |registry| Ok(registry.projects.remove(project_id).is_some()))
+    let revoke = prepare_grants(app, project_id, None)?;
+    write_and_publish(app, |registry| Ok(registry.projects.remove(project_id).is_some()), revoke)
 }
 
 pub(crate) fn get_registered_entry<R: Runtime>(
@@ -953,7 +999,7 @@ pub(crate) fn resolve_registered_project_root<R: Runtime>(
             }
         }
     }
-    authorize_project_root_scope(app, &canonical).map_err(|error| error.message)?;
+    authorize_project_root_scope(app, &entry, &canonical).map_err(|error| error.message)?;
     Ok(Some(canonical))
 }
 

@@ -3,6 +3,8 @@ import { access, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+// 生产入口在操作前已经装载 Store；冷启动时也让依赖在创建临时文件和共享测试状态之前就绪。
+import '../../src/store/useAppStore';
 import type { AppState } from '../../src/store/useAppStore';
 import type { BaseNodeData } from '../../src/types';
 import type { NativeGeneratedImageOwnership } from '../../src/services/indexedDb/nativeGeneratedImageOwnership';
@@ -13,12 +15,19 @@ import { nativeGeneratedMediaTrashState, restoreNativeGeneratedMediaFromTrash, s
 const fixture = vi.hoisted(() => ({ project: 'p2-12345678-9012-4567-8901-234567890123',
   canvas: 'c2-22345678-9012-4567-8901-234567890123', rootRef: 'r2-32345678-9012-4567-8901-234567890123',
   operation: '42345678-9012-4567-8901-234567890123', root: '', referenced: false, indexed: false, rejectSave: false,
+  unix: undefined as { directory: string; actions: string[]; pluginPaths: string[]; original: string; bytes: number; sha256: string } | undefined,
   placements: [] as NativeNamedImagePlacement[],
   witness: undefined as NativeGeneratedImageOwnership | undefined, cas: vi.fn(), save: vi.fn(), moves: vi.fn(), lostReply: false }));
 const exists = (path: string) => access(path).then(() => true, () => false);
+function pluginPath(path: string) {
+  if (!fixture.unix) return path;
+  fixture.unix.pluginPaths.push(path);
+  if (!path.startsWith(fixture.root + '/') || path.includes('/.trash')) throw new Error('hidden path denied');
+  return join(fixture.unix.directory, path.slice(fixture.root.length + 1));
+}
 vi.mock('@tauri-apps/plugin-fs', async (original) => ({ ...await original<typeof import('@tauri-apps/plugin-fs')>(),
-  exists: (path: string) => exists(path), mkdir: (path: string, options?: { recursive?: boolean }) => mkdir(path, options),
-  lstat: async (path: string) => { const info = await lstat(path); return { isFile: info.isFile(), isSymlink: info.isSymbolicLink(), size: info.size }; } }));
+  exists: (path: string) => exists(pluginPath(path)), mkdir: (path: string, options?: { recursive?: boolean }) => mkdir(pluginPath(path), options),
+  lstat: async (path: string) => { const info = await lstat(pluginPath(path)); return { isFile: info.isFile(), isSymlink: info.isSymbolicLink(), size: info.size }; } }));
 vi.mock('../../src/services/fs/core', async (original) => ({ ...await original<typeof import('../../src/services/fs/core')>(),
   isTauriEnv: () => true, getProjectDataDir: async () => fixture.root, getNativeProjectOwner: () => fixture.project,
   isSharedProjectDataDir: () => true, notifyProjectDiskChanged: vi.fn() }));
@@ -52,18 +61,36 @@ vi.mock('../../src/store/store.projects', async (original) => ({ ...await origin
 }));
 vi.mock('@tauri-apps/api/core', async (original) => ({ ...await original<typeof import('@tauri-apps/api/core')>(),
   invoke: async (command: string, args: Record<string, string | number>) => {
+    const directory = fixture.unix?.directory ?? fixture.root;
     if (command === 'inspect_project_archive_assets') {
       const rows = [];
       for (const path of args.selectedPaths as unknown as string[]) {
-        const input = await readFile(join(fixture.root, path)).catch(() => undefined);
+        const input = await readFile(join(directory, path)).catch(() => undefined);
         if (input) rows.push({ path, bytes: input.length, sha256: createHash('sha256').update(input).digest('hex') });
       }
       return rows;
     }
     expect(command).toBe('relocate_native_named_image');
     expect(args.projectId).toBe(fixture.project);
+    fixture.unix?.actions.push(String(args.action));
+    const source = join(directory, String(args.source)), target = join(directory, String(args.target));
+    if (args.action === 'inspect-trash') {
+      expect(fixture.root).toMatch(/^\/(?!\/)/);
+      expect(args).not.toHaveProperty('nonce');
+      if (fixture.unix) expect(args).toMatchObject({ target: fixture.unix.original, bytes: fixture.unix.bytes, sha256: fixture.unix.sha256 });
+      expect(args.source).toMatch(/^\.trash\/native-(image|video)-[a-f0-9-]{36}\./);
+      if (!await exists(source)) return false;
+      if ((await lstat(source)).size !== args.bytes) throw new Error('staged file changed');
+      return true;
+    }
     expect(args.nonce).toBe('exact-test-lease');
-    const source = join(fixture.root, String(args.source)), target = join(fixture.root, String(args.target));
+    if (args.action === 'prepare-trash') {
+      expect(fixture.root).toMatch(/^\/(?!\/)/);
+      expect(args.target).toMatch(/^\.trash\/native-(image|video)-[a-f0-9-]{36}\./);
+      if (fixture.unix) expect(args).toMatchObject({ source: fixture.unix.original, bytes: fixture.unix.bytes, sha256: fixture.unix.sha256 });
+      await mkdir(join(directory, '.trash'), { recursive: true });
+      return null;
+    }
     const input = await readFile(source);
     expect(args.bytes).toBe(input.length);
     expect(args.sha256).toBe(createHash('sha256').update(input).digest('hex'));
@@ -133,6 +160,58 @@ it.runIf(process.platform === 'win32')('keeps legacy/shared bytes, then moves on
     expect(await readdir(join(fixture.root, '.trash'))).toEqual(names);
     expect(fixture.moves.mock.calls).toEqual([['trash'], ['restore'], ['trash']]);
   } finally { await rm(fixture.root, { recursive: true, force: true }); }
+}, 15_000);
+
+it.each(['image', 'video'] as const)('AC-6 Unix %s uses restricted trash commands during staging, inspection and lost replies', async kind => {
+  const directory = await mkdtemp(join(tmpdir(), 'aicanvas-unix-trash-'));
+  const projectId = fixture.project, canvasId = fixture.canvas, rootRef = fixture.rootRef;
+  const nonce = process.env.MEDIA_TEST_NONCE ?? crypto.randomUUID();
+  const operationId = crypto.randomUUID(), artifactId = 'native-media-' + operationId;
+  const relativePath = '生成_' + nonce + (kind === 'image' ? '.png' : '.mp4');
+  const original = join(directory, relativePath);
+  const bytes = Buffer.from(nonce);
+  const proof = { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+  const actions: string[] = [], pluginPaths: string[] = [];
+  fixture.unix = { directory, actions, pluginPaths, original: relativePath, ...proof };
+  fixture.root = '/Volumes/素材/' + operationId;
+  fixture.indexed = fixture.referenced = fixture.rejectSave = false;
+  fixture.lostReply = true;
+  const node = { id: 'unix', data: { status: 'success', label: '生成', relativePath, artifactId,
+    storageRootRef: rootRef, filePath: fixture.root + '/' + relativePath,
+    ...(kind === 'image' ? { type: 'ai-image', nativeRootImage: proof } : { type: 'ai-video', nativeRootVideo: proof }),
+  } as BaseNodeData };
+  const snapshot = { nodes: [], history: [], messages: [], projectExecutionContext: { kind: 'canvas', projectId, canvasId } } as unknown as AppState;
+  const get = () => snapshot, current = () => true;
+  const state = () => nativeGeneratedMediaTrashState(projectId, rootRef, fixture.root, artifactId, relativePath, proof);
+  const guard = await import('../../src/services/fs/nativeNodeTrash');
+  vi.spyOn(guard, 'createNativeNodeTrashGuard').mockResolvedValue({
+    generatedOwnership: { ownerProjectId: projectId, canvasId, nodeId: node.id, rootRef, operationId, relativePath, ...proof },
+    references: new Set(), chatImagePaths: new Map(), isCurrent: async () => true,
+  });
+  try {
+    await writeFile(original, bytes);
+    await expect(stageDeletedNativeGeneratedMedia(get, node, current)).resolves.toBe(true);
+    expect(actions).toEqual(['prepare-trash', 'trash', 'inspect-trash', 'verify-trash']);
+    const intent = await state();
+    expect(intent).toMatchObject({ artifactId, originalRelativePath: relativePath, ...proof });
+    expect(intent!.stagedName.startsWith('native-' + kind + '-')).toBe(true);
+    const staged = join(directory, '.trash', intent!.stagedName);
+    expect(await readFile(staged)).toEqual(bytes);
+    await writeFile(staged, Buffer.alloc(1));
+    await expect(state()).rejects.toThrow('staged file changed');
+    await writeFile(staged, bytes);
+    await expect(restoreNativeGeneratedMediaFromTrash(get, artifactId, current)).resolves.toBe(true);
+    expect(actions.slice(-3)).toEqual(['inspect-trash', 'restore', 'inspect-trash']);
+    await expect(state()).resolves.toBeUndefined();
+    expect(await readFile(original)).toEqual(bytes);
+    expect(pluginPaths.some(path => path.includes('/.trash'))).toBe(false);
+    expect(fixture.moves.mock.calls).toEqual([['trash'], ['restore']]);
+    console.info('UNIX_TRASH_RESTORED', kind, await readFile(original, 'utf8'));
+  } finally {
+    fixture.unix = undefined;
+    fixture.lostReply = false;
+    await rm(directory, { recursive: true, force: true });
+  }
 }, 15_000);
 
 const movedImageName = crypto.randomUUID() + '.png';

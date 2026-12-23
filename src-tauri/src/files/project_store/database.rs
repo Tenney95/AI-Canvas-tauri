@@ -215,6 +215,8 @@ pub struct ProjectCommitBatch {
     #[serde(default)]
     pub require_no_pending_transfer: bool,
     #[serde(default)]
+    pub image_move_nonce: Option<String>,
+    #[serde(default)]
     pub bump_change_revision: bool,
     #[serde(default)]
     pub update_manifest: Option<ManifestSyncHint>,
@@ -2608,10 +2610,223 @@ fn check_media_receipt_batch(
     Ok(())
 }
 
+/// 文件移动期间，只有携带同一份工作凭据的画布投影可以提交。
+fn check_named_image_move(
+    conn: &Connection, project_id: &str, batch: &ProjectCommitBatch,
+) -> StoreResult<()> {
+    let nonce = batch.image_move_nonce.as_deref();
+    let mut patches = batch.operations.iter().filter_map(|op| match op {
+        ProjectWriteOp::PatchCanvasGraph { canvas_id, .. } => Some(canvas_id.as_str()),
+        _ => None,
+    });
+    let canvas = patches.next();
+    if canvas.is_none() && nonce.is_none() {
+        return Ok(());
+    }
+    let row: Option<String> = conn.query_row(
+        "SELECT payload_json FROM project_kv WHERE key='media-transfer-guard-v1:' || ?1
+            AND category='named-image-move'",
+        [project_id], |row| row.get(0),
+    ).optional().map_err(|e| ProjectStoreError::from_sqlite(&e, "读取图片移动凭据失败"))?;
+    let conflict = || ProjectStoreError::version_conflict("图片移动状态已变化，请重新核对画布");
+    let Some(json) = row else {
+        return if nonce.is_none() { Ok(()) } else { Err(conflict()) };
+    };
+    let guard: serde_json::Value = serde_json::from_str(&json).map_err(|_| conflict())?;
+    let expected = batch.expected_canvas.as_ref().ok_or_else(conflict)?;
+    if nonce.is_none_or(str::is_empty)
+        || batch.expected_change_revision.is_none()
+        || canvas != Some(expected.canvas_id.as_str())
+        || patches.next().is_some()
+        || guard["version"] != 1 || guard["projectId"] != project_id
+        || guard["placement"] != "working" || guard["canvasId"].as_str() != canvas
+        || guard["nonce"].as_str() != nonce {
+        return Err(conflict());
+    }
+    let root: String = conn.query_row("SELECT storage_root_ref FROM project_root WHERE id=?1",
+        [project_id], |r| r.get(0)).map_err(|_| conflict())?;
+    if guard["storageRootRef"] != root { return Err(conflict()); }
+    Ok(())
+}
+
+const EXPORT_KEY_PREFIX: &str = "native-export-v1:";
+const EXPORT_PENDING: &str = "native-export-pending";
+const EXPORT_TERMINAL: &str = "native-export-terminal";
+
+pub(crate) fn is_export_journal_batch(batch: &ProjectCommitBatch) -> bool {
+    batch.operations.iter().any(|op| match op {
+        ProjectWriteOp::PutProjectKv { key, category, .. } => {
+            key.starts_with(EXPORT_KEY_PREFIX)
+                || matches!(category.as_str(), EXPORT_PENDING | EXPORT_TERMINAL)
+        }
+        ProjectWriteOp::DeleteProjectKv { key } => key.starts_with(EXPORT_KEY_PREFIX),
+        _ => false,
+    })
+}
+
+fn invalid_export() -> ProjectStoreError {
+    ProjectStoreError::invalid_input("invalid-export")
+}
+
+fn export_conflict() -> ProjectStoreError {
+    ProjectStoreError::version_conflict("export-journal-conflict")
+}
+
+/// 由同一 IMMEDIATE 事务核验目录身份、旧状态及回执。调用方不能附带任意交换记录或其他写入。
+fn check_export_journal(
+    conn: &Connection,
+    project_id: &str,
+    current_rev: i64,
+    batch: &ProjectCommitBatch,
+) -> StoreResult<Option<ProjectWriteOp>> {
+    use serde_json::{json, Value};
+    let [ProjectWriteOp::PutProjectKv { key, category, payload_json }] = batch.operations.as_slice() else {
+        return Err(invalid_export());
+    };
+    if batch.bump_change_revision || batch.expected_canvas.is_some()
+        || batch.update_manifest.is_some() || batch.image_move_nonce.is_some()
+    {
+        return Err(invalid_export());
+    }
+    validate_json_text(payload_json, "export.payloadJson")?;
+    let mut row: Value = serde_json::from_str(payload_json).map_err(|_| invalid_export())?;
+    let operation = row["operationId"].as_str().ok_or_else(invalid_export)?;
+    let phase = row["phase"].as_str().ok_or_else(invalid_export)?;
+    let seq = row["sequence"].as_u64().ok_or_else(invalid_export)?;
+    let digest = |value: &Value| value.as_str().is_some_and(|s| {
+        s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    });
+    let prefix = format!("{EXPORT_KEY_PREFIX}{project_id}:");
+    let pending = matches!(phase, "prepared" | "packing" | "published");
+    if operation.is_empty() || operation.len() > 128 || operation.starts_with('-')
+        || !operation.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || key != &format!("{prefix}{operation}")
+        || category != if pending { EXPORT_PENDING } else { EXPORT_TERMINAL }
+        || row["id"] != operation || row["projectId"] != project_id || row["targetProjectId"] != project_id
+        || row["kind"] != "project-model-export" || row["schemaVersion"] != 1
+        || row["sessionId"] != "native-project" || row["generation"] != 1
+        || !row["createdAt"].is_u64() || !row["updatedAt"].is_u64()
+        || !row["expectedChangeRevision"].is_u64() || !digest(&row["expectedToken"])
+        || row.get("expectedExchange").is_none() || !row["includesHistory"].is_boolean()
+    {
+        return Err(invalid_export());
+    }
+    let root: String = conn.query_row(
+        "SELECT storage_root_ref FROM project_root WHERE id = ?1", [project_id], |r| r.get(0),
+    ).map_err(|_| invalid_export())?;
+    let exchange = &row["exchange"];
+    let identities = exchange["identities"].as_array().ok_or_else(invalid_export)?;
+    if !identities.iter().any(|item| item["kind"] == "project" && item["localId"] == project_id)
+        || !identities.iter().any(|item| item["kind"] == "storage-root" && item["localId"] == root)
+        || !digest(&row["head"]["revisionId"]) || row["head"] != exchange["localHead"]
+        || row["head"] != exchange["bundle"]["head"] || !exchange["published"].is_array()
+    {
+        return Err(invalid_export());
+    }
+    let previous: Option<(String, String)> = conn.query_row(
+        "SELECT category, payload_json FROM project_kv WHERE key = ?1", [key], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).optional().map_err(|e| ProjectStoreError::from_sqlite(&e, "核对项目导出日志失败"))?;
+    let adopting = previous.is_none() && row.get("legacyStorageRootRef").is_some();
+    if let Some((old_category, payload)) = previous {
+        let mut old: Value = serde_json::from_str(&payload).map_err(|_| invalid_export())?;
+        let from = old["phase"].as_str().ok_or_else(invalid_export)?;
+        if old_category != EXPORT_PENDING || old["sequence"].as_u64().and_then(|n| n.checked_add(1)) != Some(seq)
+            || !matches!((from, phase), ("prepared", "packing" | "aborted")
+                | ("packing", "published" | "aborted") | ("published", "registered" | "aborted"))
+        {
+            return Err(export_conflict());
+        }
+        for field in ["phase", "sequence", "updatedAt"] {
+            old[field] = row[field].clone();
+        }
+        if phase == "published" {
+            old["outputRef"] = row["outputRef"].clone();
+            old["packageDigest"] = row["packageDigest"].clone();
+        }
+        if old != row {
+            return Err(export_conflict());
+        }
+    } else if adopting {
+        if row["legacyStorageRootRef"] != root || read_meta(conn)?.migrated_from_idb_at.is_none()
+            || row["expectedChangeRevision"] != current_rev
+            || !matches!((phase, seq), ("prepared", 0) | ("packing", 1) | ("published", 2))
+        {
+            return Err(export_conflict());
+        }
+    } else {
+        if phase != "prepared" || seq != 0 {
+            return Err(export_conflict());
+        }
+        let pending: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM project_kv WHERE category = ?1 AND instr(key, ?2) = 1)",
+            params![EXPORT_PENDING, prefix], |r| r.get(0),
+        ).map_err(|e| ProjectStoreError::from_sqlite(&e, "核对待处理导出操作失败"))?;
+        if pending {
+            return Err(ProjectStoreError::invalid_input("已有待处理的导出操作，请先核对或结束原操作"));
+        }
+    }
+    if phase == "published" || phase == "registered" || (phase == "aborted" && seq == 3) {
+        if !digest(&row["packageDigest"]) || !row["outputRef"].as_str().is_some_and(|s| {
+            (8..=160).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        }) {
+            return Err(invalid_export());
+        }
+    } else if row.get("packageDigest").is_some() || row.get("outputRef").is_some() {
+        return Err(invalid_export());
+    }
+    if !adopting && matches!(phase, "prepared" | "packing" | "registered") {
+        if (phase != "registered" && !batch.require_no_pending_transfer)
+            || batch.expected_change_revision != Some(current_rev) || row["expectedChangeRevision"] != current_rev
+        {
+            return Err(export_conflict());
+        }
+        let payload: Option<String> = conn.query_row(
+            "SELECT payload_json FROM exchange_records WHERE record_key = ?1", [project_id], |r| r.get(0),
+        ).optional().map_err(|e| ProjectStoreError::from_sqlite(&e, "核对原项目交换状态失败"))?;
+        let stored = match payload {
+            None => Value::Null,
+            Some(text) => {
+                let mut value: Value = serde_json::from_str(&text).map_err(|_| invalid_export())?;
+                if value["projectId"] != project_id || !value["exchange"].is_object() {
+                    return Err(invalid_export());
+                }
+                value["exchange"].take()
+            }
+        };
+        if stored != row["expectedExchange"]
+            || stored["stateVersion"].as_u64().unwrap_or(0).checked_add(1) != exchange["stateVersion"].as_u64()
+            || stored["published"].as_array().map_or(&[][..], Vec::as_slice) != exchange["published"].as_array().ok_or_else(invalid_export)?.as_slice()
+            || (!stored.is_null() && stored["lineageId"] != exchange["lineageId"])
+        {
+            return Err(ProjectStoreError::version_conflict("project-version-conflict"));
+        }
+    }
+    if phase != "registered" {
+        return Ok(None);
+    }
+    // 登记只使用上一条已发布日志内冻结的交换数据和回执，不接收来自 IPC 的独立 exchange 写操作。
+    let receipt = json!({
+        "operationId": operation, "packageDigest": row["packageDigest"],
+        "outputRef": row["outputRef"], "head": row["head"],
+    });
+    let mut exchange = row["exchange"].take();
+    exchange["published"].as_array_mut().ok_or_else(invalid_export)?.push(receipt);
+    Ok(Some(ProjectWriteOp::PutExchangeRecord {
+        record_key: project_id.to_owned(),
+        kind: "native-project-exchange".to_owned(),
+        canvas_id: None,
+        node_id: None,
+        status: None,
+        conversation_id: None,
+        message_id: None,
+        payload_json: json!({ "projectId": project_id, "exchange": exchange }).to_string(),
+    }))
+}
+
 fn commit_checked_batch(
     conn: &mut Connection,
     project_id: &str,
-    batch: ProjectCommitBatch,
+    mut batch: ProjectCommitBatch,
     late_media_receipt: bool,
 ) -> StoreResult<CommitReceipt> {
     if batch.operations.len() > MAX_BATCH_OPS {
@@ -2685,6 +2900,7 @@ fn commit_checked_batch(
     }
 
     // 准备任务和发送前的空批次都必须在同一个事务里检查，避免读锁与提交之间被抢占。
+    check_named_image_move(&tx, project_id, &batch)?;
     if batch.require_no_pending_transfer {
         let pending: bool = tx
             .query_row(
@@ -2701,6 +2917,11 @@ fn commit_checked_batch(
     }
     if late_media_receipt {
         check_media_receipt_batch(&tx, project_id, current_epoch, &batch)?;
+    }
+    if is_export_journal_batch(&batch) {
+        if let Some(exchange) = check_export_journal(&tx, project_id, current_rev, &batch)? {
+            batch.operations.push(exchange);
+        }
     }
 
     let now = now_millis() as i64;

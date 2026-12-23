@@ -37,6 +37,47 @@ const state: FolderRegistryState = import.meta.hot?.data.folderRegistryState ?? 
 if (import.meta.hot) import.meta.hot.data.folderRegistryState = state;
 
 let pendingRefresh: Promise<RegisteredProjectSummary[]> | null = null;
+let locationVersion = 0;
+const relocating = new Set<string>();
+const publishing = new Map<string, number>();
+
+/** 文件复制和改址互斥，覆盖发出命令到最终摘要复核。 */
+export function beginFolderRelocation(owner: string): (() => void) | undefined {
+  if (relocating.has(owner) || publishing.has(owner)) return;
+  relocating.add(owner);
+  return () => { relocating.delete(owner); };
+}
+
+export async function withFolderMediaPublication<T>(id: string, publish: () => Promise<T>): Promise<T> {
+  const owner = resolveFolderProjectOwner(id) ?? id;
+  if (relocating.has(owner)) throw new Error('生成产物项目目录已变化');
+  publishing.set(owner, (publishing.get(owner) ?? 0) + 1);
+  try { return await publish(); }
+  finally {
+    const count = (publishing.get(owner) ?? 1) - 1;
+    if (count) publishing.set(owner, count);
+    else publishing.delete(owner);
+  }
+}
+
+/** 仅在原生回退成功后恢复旧会话的索引，避免对话和任务误落到旧库。 */
+export function captureFolderOwnerIndexes(projectId: string): () => void {
+  const snapshots = [state.memberToProjectId, state.conversationToProjectId, state.taskToProjectId, state.memoryToProjectId]
+    .map(index => ({ index, keys: [...index].filter(([, owner]) => owner === projectId).map(([id]) => id) }));
+  return () => {
+    if (!state.entries.has(projectId)) return;
+    for (const { index, keys } of snapshots) {
+      for (const key of keys) if (!index.has(key)) index.set(key, projectId);
+    }
+  };
+}
+
+export function replaceFolderLocation(entry: RegistryEntry): void {
+  locationVersion++;
+  pendingRefresh = null;
+  forgetFolderRegistryEntry(entry.projectId);
+  rememberFolderRegistryEntry(entry);
+}
 
 export function isFolderStoreEnabled(): boolean {
   // 目录仓储依赖 IPC。Web 预览可能只注入了环境标记，没有可用的命令桥。
@@ -47,8 +88,10 @@ export function isFolderStoreEnabled(): boolean {
 export async function refreshFolderRegistryCache(): Promise<RegisteredProjectSummary[]> {
   if (!isFolderStoreEnabled()) return [];
   if (pendingRefresh) return pendingRefresh;
+  const version = locationVersion;
   pendingRefresh = projectStoreList()
     .then((list) => {
+      if (version !== locationVersion) return getRegisteredFolderEntries();
       state.entries.clear();
       for (const item of list) {
         if (item.storageFormat === 'folder-v1') {
@@ -60,7 +103,7 @@ export async function refreshFolderRegistryCache(): Promise<RegisteredProjectSum
       return list;
     })
     .finally(() => {
-      pendingRefresh = null;
+      if (version === locationVersion) pendingRefresh = null;
     });
   return pendingRefresh;
 }
@@ -192,7 +235,9 @@ export async function probeFolderProjectRoots(
   projectIds?: string[],
 ): Promise<ProjectRootProbeStatus[]> {
   if (!isFolderStoreEnabled()) return [];
+  const version = locationVersion;
   const results = await projectStoreProbeRoots(projectIds);
+  if (version !== locationVersion) return [];
   for (const item of results) {
     state.probeStatuses.set(item.projectId, item);
     const existing = state.entries.get(item.projectId);

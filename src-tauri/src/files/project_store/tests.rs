@@ -323,6 +323,7 @@ fn six_hundred_node_canvas_incremental_patch_order_and_cas() {
                 expected_revision: 0,
             }),
             require_no_pending_transfer: false,
+            image_move_nonce: None,
             bump_change_revision: true,
             update_manifest: None,
             operations: vec![ProjectWriteOp::PatchCanvasGraph {
@@ -361,6 +362,7 @@ fn six_hundred_node_canvas_incremental_patch_order_and_cas() {
                 expected_revision: 1,
             }),
             require_no_pending_transfer: false,
+            image_move_nonce: None,
             bump_change_revision: true,
             update_manifest: None,
             operations: vec![ProjectWriteOp::PatchCanvasGraph {
@@ -412,6 +414,7 @@ fn six_hundred_node_canvas_incremental_patch_order_and_cas() {
                 expected_revision: 1, // 过期
             }),
             require_no_pending_transfer: false,
+            image_move_nonce: None,
             bump_change_revision: true,
             update_manifest: None,
             operations: vec![],
@@ -421,6 +424,127 @@ fn six_hundred_node_canvas_incremental_patch_order_and_cas() {
     assert_eq!(stale_err.code, ProjectStoreErrorCode::VersionConflict);
 
     checkpoint_and_switch_delete(&conn, policy);
+}
+
+#[test]
+fn relocation_failed_open_keeps_previous_session_writable() {
+    let temp = TempDir::new("relocation-failed-open");
+    let old = temp.path().join("原工程");
+    let other = temp.path().join("wrong");
+    let (pid, _, _) = create_sample_folder_project(&old, "原工程", "standalone");
+    create_sample_folder_project(&other, "另一个项目", "standalone");
+    let sessions = ProjectSessionManager::default();
+    sessions.open_project(&pid, old.clone()).unwrap();
+    assert!(sessions.open_project(&pid, other).is_err());
+    assert_eq!(sessions.active_project_root(&pid).unwrap(), Some(old.clone()));
+    assert_eq!(acquire_project_lock(&old).unwrap_err().code, ProjectStoreErrorCode::BusyLocked);
+    sessions.commit(&pid, serde_json::from_str(r#"{"operations":[],"expectedChangeRevision":0}"#).unwrap(), false).unwrap();
+    sessions.shutdown();
+}
+
+fn copy_relocation_target(old: &Path, target: &Path) {
+    fs::create_dir_all(target.join(META_DIR_NAME)).unwrap();
+    fs::copy(old.join("project.aicproj"), target.join("project.aicproj")).unwrap();
+    fs::copy(old.join(META_DIR_NAME).join(DB_FILE_NAME), target.join(META_DIR_NAME).join(DB_FILE_NAME)).unwrap();
+}
+
+#[test]
+fn relocation_checks_locks_real_writes_and_registry_failure_before_switch() {
+    let temp = TempDir::new("relocation");
+    let old = temp.path().join("原工程");
+    let next = temp.path().join("目标 [a] 目录");
+    let (pid, _, _) = create_sample_folder_project(&old, "原工程", "standalone");
+    copy_relocation_target(&old, &next);
+    let sessions = ProjectSessionManager::default();
+    sessions.open_project(&pid, old.clone()).unwrap();
+    let locked = acquire_project_lock(&next).unwrap();
+    let result = sessions.relocate_project(&pid, &next, false, |_| Ok(()));
+    assert_eq!(result.unwrap_err().code, ProjectStoreErrorCode::BusyLocked);
+    drop(locked);
+    fs::write(next.join("media"), b"occupied").unwrap();
+    assert!(sessions.relocate_project(&pid, &next, false, |_| Ok(())).is_err());
+    assert_eq!(fs::read(next.join("media")).unwrap(), b"occupied");
+    fs::remove_file(next.join("media")).unwrap();
+    fs::create_dir(next.join("media")).unwrap();
+
+    let denied = sessions.relocate_project(&pid, &next, false, |_| {
+        Err::<(), _>(super::error::ProjectStoreError::permission_denied("registry denied"))
+    });
+    assert_eq!(denied.unwrap_err().code, ProjectStoreErrorCode::PermissionDenied);
+    assert_eq!(sessions.active_project_root(&pid).unwrap(), Some(old.clone()));
+    assert!(acquire_project_lock(&old).is_err());
+    drop(acquire_project_lock(&next).unwrap());
+    sessions.relocate_project(&pid, &next, false, |_| Ok(())).unwrap();
+    sessions.relocate_project(&pid, &next, false, |_| Ok(())).unwrap();
+    assert_eq!(sessions.active_project_root(&pid).unwrap(), Some(next.clone()));
+    drop(acquire_project_lock(&old).unwrap());
+    let stale = sessions.open_registered_project(&pid, &old, || Ok(next.clone()));
+    assert_eq!(stale.unwrap_err().code, ProjectStoreErrorCode::VersionConflict);
+    assert!(sessions.reconnect_active(&pid, old.clone()).is_err());
+    assert_eq!(sessions.active_project_root(&pid).unwrap(), Some(next.clone()));
+    let nonce = super::error::random_hex_16().unwrap();
+    let batch = serde_json::from_value(serde_json::json!({
+        "expectedChangeRevision": 0, "bumpChangeRevision": true, "operations": [],
+        "updateManifest":{"name":nonce,"kind":"standalone","updatedAt":now_millis()}
+    })).unwrap();
+    sessions.commit(&pid, batch, false).unwrap();
+    sessions.shutdown();
+    assert_eq!(read_manifest(&next).unwrap().unwrap().name, nonce);
+    assert_eq!(read_manifest(&old).unwrap().unwrap().name, "原工程");
+    let conn = open_readonly_connection(&next).unwrap();
+    assert_eq!(read_meta(&conn).unwrap().change_revision, 1);
+    let probes: i64 = conn.query_row("SELECT count(*) FROM meta WHERE key LIKE 'probe-%'", [], |r| r.get(0)).unwrap();
+    assert_eq!(probes, 0);
+    assert_eq!(fs::read_dir(next.join("media")).unwrap().count(), 0);
+    println!("relocation saved nonce={} revision=1", read_manifest(&next).unwrap().unwrap().name);
+}
+
+#[test]
+fn relocation_rejects_invalid_targets_and_keeps_unrelated_activity() {
+    let temp = TempDir::new("relocation-other");
+    let old = temp.path().join("active");
+    let target = temp.path().join("inactive");
+    let (pid, _, _) = create_sample_folder_project(&old, "当前项目", "standalone");
+    let (other, _, _) = create_sample_folder_project(&target, "新项目", "standalone");
+    let sessions = ProjectSessionManager::default();
+    sessions.open_project(&pid, old.clone()).unwrap();
+    assert!(sessions.relocate_project(&pid, &target, false, |_| Ok(())).is_err());
+    sessions.relocate_project(&other, &target, false, |_| Ok(())).unwrap();
+    assert_eq!(sessions.active_project_root(&pid).unwrap(), Some(old.clone()));
+    let (conn, policy) = open_connection(&target, false).unwrap();
+    conn.execute_batch("INSERT INTO exchange_records(record_key,kind,status,payload_json)
+        VALUES ('task','native-media-task-v1','submitted','{}')").unwrap();
+    checkpoint_and_switch_delete(&conn, policy);
+    drop(conn);
+    assert!(sessions.relocate_project(&other, &target, true, |_| Ok(())).is_err());
+    fs::write(target.join(META_DIR_NAME).join(DB_FILE_NAME), b"bad db").unwrap();
+    assert!(sessions.relocate_project(&other, &target, true, |_| Ok(())).is_err());
+    assert_eq!(sessions.active_project_root(&pid).unwrap(), Some(old));
+    sessions.shutdown();
+}
+
+#[test]
+fn relocation_only_blocks_exports_belonging_to_the_current_project() {
+    let temp = TempDir::new("relocation-export");
+    let (pid, _, _) = create_sample_folder_project(temp.path(), "拷贝后的项目", "standalone");
+    let (conn, policy) = open_connection(temp.path(), false).unwrap();
+    let insert = |owner: &str| {
+        conn.execute("INSERT INTO project_kv VALUES('native-export-v1:' || ?1 || ':op', 'native-export-pending', '{}')",
+            [owner]).unwrap();
+    };
+    insert(&format!("{pid}-old"));
+    super::relocation::check_idle(&conn, &pid).unwrap();
+    insert(&pid);
+    assert!(super::relocation::check_idle(&conn, &pid).is_err());
+    checkpoint_and_switch_delete(&conn, policy);
+}
+
+#[test]
+fn relocation_readonly_database_cannot_pass_write_probe() {
+    let temp = TempDir::new("relocation-readonly");
+    let (pid, _, _) = create_sample_folder_project(temp.path(), "只读库", "standalone");
+    let mut conn = open_readonly_connection(temp.path()).unwrap();
+    assert!(super::relocation::check_target(&mut conn, &pid, temp.path()).is_err());
 }
 
 #[test]
@@ -453,6 +577,7 @@ fn single_active_session_lock_graceful_close_and_folder_rename() {
                     expected_revision: 0,
                 }),
                 require_no_pending_transfer: false,
+                image_move_nonce: None,
                 bump_change_revision: true,
                 update_manifest: Some(ManifestSyncHint {
                     name: "改名后显示名".into(),
@@ -513,6 +638,7 @@ fn rolling_backups_prune_to_three_and_corrupt_quarantine_restores() {
             expected_project_epoch: None,
             expected_canvas: None,
             require_no_pending_transfer: false,
+            image_move_nonce: None,
             bump_change_revision: true,
             update_manifest: None,
             operations: vec![ProjectWriteOp::PutProjectKv {
@@ -594,6 +720,7 @@ fn rekey_cloned_project_rekeys_p2_e2_c2_and_preserves_r2_roots() {
             expected_project_epoch: None,
             expected_canvas: None,
             require_no_pending_transfer: false,
+            image_move_nonce: None,
             bump_change_revision: true,
             update_manifest: None,
             operations: vec![
@@ -746,6 +873,7 @@ fn project_chat_memories_assets_and_cover_cache_roundtrip() {
             expected_project_epoch: None,
             expected_canvas: None,
             require_no_pending_transfer: false,
+            image_move_nonce: None,
             bump_change_revision: true,
             update_manifest: None,
             operations: vec![
@@ -799,6 +927,7 @@ fn project_chat_memories_assets_and_cover_cache_roundtrip() {
             expected_project_epoch: None,
             expected_canvas: None,
             require_no_pending_transfer: false,
+            image_move_nonce: None,
             bump_change_revision: false,
             update_manifest: None,
             operations: vec![ProjectWriteOp::PutProjectAsset {
@@ -891,6 +1020,7 @@ fn receipt_batch(expected: i64, operations: Vec<ProjectWriteOp>) -> ProjectCommi
         expected_project_epoch: Some(1),
         expected_canvas: None,
         require_no_pending_transfer: false,
+        image_move_nonce: None,
         bump_change_revision: true,
         update_manifest: None,
         operations,
@@ -1397,6 +1527,33 @@ fn media_preflight_reads_only_requested_nodes_and_ordered_incoming_edges() {
 }
 
 #[test]
+fn named_image_move_guards_graph_in_the_same_transaction() {
+    let temp = TempDir::new("named-move");
+    let (pid, cid, root) = create_sample_folder_project(temp.path(), "移动", "standalone");
+    let cid = cid.unwrap();
+    let (mut conn, _) = open_connection(temp.path(), false).unwrap();
+    let nonce = super::error::random_hex_16().unwrap();
+    let batch = |token: Option<&str>| serde_json::from_value(serde_json::json!({
+        "imageMoveNonce":token, "expectedChangeRevision":0, "expectedProjectEpoch":1,
+        "expectedCanvas":{"canvasId":cid,"expectedEpoch":1,"expectedRevision":0},
+        "bumpChangeRevision":true,
+        "operations":[{"op":"patchCanvasGraph","canvasId":cid,"nextRevision":1,"replaceAll":false}]
+    })).unwrap();
+    assert!(commit_batch(&mut conn, &pid, batch(Some(&nonce))).is_err());
+    let guard = serde_json::json!({"version":1,"projectId":pid,"canvasId":cid,"storageRootRef":root,
+        "nonce":nonce,"placement":"working"});
+    conn.execute("INSERT INTO project_kv VALUES ('media-transfer-guard-v1:' || ?1, 'named-image-move', ?2)",
+        [&pid, &guard.to_string()]).unwrap();
+    for token in [None, Some("stale")] {
+        assert!(commit_batch(&mut conn, &pid, batch(token)).is_err());
+        assert_eq!(read_meta(&conn).unwrap().change_revision, 0);
+    }
+    commit_batch(&mut conn, &pid, batch(Some(&nonce))).unwrap();
+    assert_eq!(read_meta(&conn).unwrap().change_revision, 1);
+    println!("named image permit committed nonce={nonce}");
+}
+
+#[test]
 fn media_preflight_rechecks_transfer_state_inside_the_sqlite_transaction() {
     let temp = TempDir::new("media-guard");
     let root = temp.path().join("Guard");
@@ -1457,4 +1614,113 @@ fn media_preflight_rechecks_transfer_state_inside_the_sqlite_transaction() {
         .unwrap();
     commit_batch(&mut conn, &pid, guarded(true)).unwrap();
     assert_eq!(read_meta(&conn).unwrap().change_revision, expected + 1);
+}
+
+fn export_batch(pid: &str, root: &str, id: &str, phase: &str, seq: i64) -> ProjectCommitBatch {
+    use serde_json::json;
+    let head = json!({"canonicalVersion": 2, "revisionId": "c".repeat(64)});
+    let mut row = json!({
+        "id": id, "operationId": id, "projectId": pid, "targetProjectId": pid,
+        "kind": "project-model-export", "sessionId": "native-project", "schemaVersion": 1,
+        "generation": 1, "phase": phase, "sequence": seq, "createdAt": 1, "updatedAt": seq + 1,
+        "expectedChangeRevision": 0, "expectedToken": "a".repeat(64), "expectedExchange": null,
+        "includesHistory": true, "head": head,
+        "exchange": {"localHead": head, "bundle": {"head": head}, "stateVersion": 1, "lineageId": "local",
+            "identities": [{"kind": "project", "localId": pid}, {"kind":"storage-root", "localId": root}],
+            "published": []},
+    });
+    if matches!(phase, "published" | "registered") || (phase == "aborted" && seq == 3) {
+        row["packageDigest"] = "b".repeat(64).into();
+        row["outputRef"] = "opaque-report".into();
+    }
+    let mut batch = receipt_batch(0, vec![ProjectWriteOp::PutProjectKv {
+        key: format!("native-export-v1:{pid}:{id}"),
+        category: if matches!(phase, "registered" | "aborted") {
+            "native-export-terminal".to_owned()
+        } else {
+            "native-export-pending".to_owned()
+        },
+        payload_json: row.to_string(),
+    }]);
+    batch.bump_change_revision = false;
+    batch.require_no_pending_transfer = matches!(phase, "prepared" | "packing");
+    if matches!(phase, "published" | "aborted") {
+        batch.expected_change_revision = None;
+    }
+    batch
+}
+
+#[test]
+fn export_journal_active_and_inactive_commit_only_the_original_publication() {
+    let temp = TempDir::new("export-journal");
+    let original = temp.path().join("Original");
+    let (pid, _, root) = create_sample_folder_project(&original, "原作品", "standalone");
+    let current = temp.path().join("Current");
+    let (other, _, _) = create_sample_folder_project(&current, "当前作品", "series");
+    let manager = ProjectSessionManager::default();
+    let operation = new_prefixed_uuid("export").unwrap();
+    let batch = |phase, seq| export_batch(&pid, &root, &operation, phase, seq);
+    manager.open_project(&pid, original.clone()).unwrap();
+    manager.commit_export_journal(&pid, batch("prepared", 0), || panic!("active")).unwrap();
+    manager.open_project(&other, current.clone()).unwrap();
+    let save = |batch| manager.commit_export_journal(&pid, batch, || Ok(original.clone()));
+    assert!(save(export_batch(&pid, &root, "second", "prepared", 0)).is_err());
+    assert!(save(export_batch(&other, &root, &operation, "packing", 1)).is_err());
+    assert!(save(batch("published", 2)).is_err());
+    let mut mixed = batch("packing", 1);
+    mixed.operations.push(ProjectWriteOp::DeleteExchangeRecord { record_key: pid.clone() });
+    assert!(save(mixed).is_err());
+    assert_eq!(save(batch("packing", 1)).unwrap().change_revision, 0);
+    assert!(save(batch("packing", 1)).is_err());
+    save(batch("published", 2)).unwrap();
+    let mut forged = batch("registered", 3);
+    if let ProjectWriteOp::PutProjectKv { payload_json, .. } = &mut forged.operations[0] {
+        *payload_json = payload_json.replace("opaque-report", "forged-report");
+    }
+    assert!(save(forged).is_err());
+    let query = || serde_json::from_value(serde_json::json!({"op":"exchangeQuery","recordKey":pid})).unwrap();
+    {
+        let conn = open_readonly_connection(&original).unwrap();
+        assert_eq!(execute_read_query(&conn, &query()).unwrap(), b"[]");
+    }
+    save(batch("registered", 3)).unwrap();
+    assert!(save(batch("registered", 3)).is_err());
+    assert_eq!(manager.active_project_root(&other).unwrap().as_ref(), Some(&current));
+    assert_eq!(manager.read(&other, query()).unwrap(), b"[]");
+    let conn = open_readonly_connection(&original).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&execute_read_query(&conn, &query()).unwrap()).unwrap();
+    let published = &saved[0]["exchange"]["published"];
+    assert_eq!(published.as_array().unwrap().len(), 1);
+    assert_eq!(published[0]["operationId"], operation);
+    assert_eq!(published[0]["outputRef"], "opaque-report");
+    println!("EXPORT_SQLITE={}", published[0]["operationId"]);
+}
+
+#[test]
+fn export_journal_checks_transfer_guards_and_retains_published_on_stale_source() {
+    let temp = TempDir::new("export-guard");
+    let original = temp.path().join("Original");
+    let (pid, _, root) = create_sample_folder_project(&original, "守卫", "standalone");
+    let (mut conn, _) = open_connection(&original, false).unwrap();
+    let batch = |phase, seq| export_batch(&pid, &root, "my-export", phase, seq);
+    conn.execute("INSERT INTO project_kv VALUES('media-transfer-guard-v1:' || ?1, 'legacy-transfer', '{}')", [&pid]).unwrap();
+    assert!(commit_batch(&mut conn, &pid, batch("prepared", 0)).is_err());
+    conn.execute("DELETE FROM project_kv WHERE key='media-transfer-guard-v1:' || ?1", [&pid]).unwrap();
+    conn.execute_batch("INSERT INTO transfer_journal VALUES('a','update',NULL,'working','{}')").unwrap();
+    assert!(commit_batch(&mut conn, &pid, batch("prepared", 0)).is_err());
+    conn.execute_batch("UPDATE transfer_journal SET phase='finalized'").unwrap();
+    commit_batch(&mut conn, &pid, batch("prepared", 0)).unwrap();
+    commit_batch(&mut conn, &pid, batch("packing", 1)).unwrap();
+    let mut edit = receipt_batch(0, vec![]);
+    edit.require_no_pending_transfer = true;
+    assert_eq!(commit_batch(&mut conn, &pid, edit).unwrap().change_revision, 1);
+    commit_batch(&mut conn, &pid, batch("published", 2)).unwrap();
+    assert_eq!(commit_batch(&mut conn, &pid, batch("registered", 3)).unwrap_err().code,
+        ProjectStoreErrorCode::VersionConflict);
+    let saved: String = conn.query_row("SELECT payload_json FROM project_kv WHERE category='native-export-pending'",
+        [], |row| row.get(0)).unwrap();
+    let row: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(row["phase"], "published");
+    assert_eq!(row["outputRef"], "opaque-report");
+    commit_batch(&mut conn, &pid, batch("aborted", 3)).unwrap();
 }

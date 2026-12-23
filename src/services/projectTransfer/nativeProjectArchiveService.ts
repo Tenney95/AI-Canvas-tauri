@@ -31,6 +31,8 @@ import { getRelativeAssetPath } from '../fs/assetIndex';
 import { safeExchangePath, type ArchiveAssetDigest } from './projectExchangeDomain';
 import { abandonNativeProjectExport, advanceNativeProjectExport, listNativeRetiredCanvasIds, prepareNativeProjectExport,
   readNativeProjectCapture, readNativeProjectExport } from '../indexedDb/nativeProjectRepository';
+import { assertFolderExportAvailable, usesFolderExports } from '../projectStore/folderExportRepository';
+import { projectStoreRead } from '../projectStore/client';
 import type { ProjectModelTransferCapture, ProjectModelTransferHistoryRow } from '../../types/projectModelTransfer';
 import type { ProjectExportResult, ProjectImportResult } from './projectTransferTypes';
 import type { VideoEditorProjectRecord } from '../../types/videoEditor';
@@ -43,8 +45,76 @@ const req = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
   request.onerror = () => reject(request.error ?? new Error('项目历史读取失败'));
 });
 
+type HistoryRow = ProjectModelTransferHistoryRow['value'];
+
+function checkedHistory(rows: ProjectModelTransferHistoryRow[]) {
+  if (rows.length > PROJECT_EXCHANGE_LIMITS.values || new TextEncoder().encode(projectModelSourceToken(rows)).byteLength > PROJECT_EXCHANGE_LIMITS.bundleBytes) {
+    throw new Error('项目历史超过归档上限，未截断导出');
+  }
+  return rows;
+}
+
+/** 同时间戳的批次可能跨页。整组留到下一页读取，不能跳过边界处的同毫秒产物。 */
+async function readFolderHistory(projectId: string, canvasIds: string[]): Promise<ProjectModelTransferHistoryRow[]> {
+  const scopes = new Set([projectId, ...canvasIds]);
+  const [conversations, memories] = await Promise.all([
+    projectStoreRead<HistoryRow[]>(projectId, { op: 'chatConversations' }),
+    projectStoreRead<HistoryRow[]>(projectId, { op: 'projectMemories' }),
+  ]);
+  const rows: ProjectModelTransferHistoryRow[] = [];
+  function append(kind: ProjectModelTransferHistoryRow['kind'], value: HistoryRow) {
+    if (!scopes.has(value.projectId)) throw new Error('历史记录归属异常，未导出项目');
+    rows.push({ kind, value, sourceNamespace: `native:${projectId}`, archiveOriginId: '' });
+    if (rows.length > PROJECT_EXCHANGE_LIMITS.values) throw new Error('项目历史超过归档上限，未截断导出');
+  }
+  // 升级前的 sourceToken 按 IndexedDB 的项目、时间和主键顺序生成，接续时保持一致。
+  const order = new Map([...scopes].map((scope, index) => [scope, index]));
+  const byTime = (field: 'updatedAt' | 'timestamp') => (left: HistoryRow, right: HistoryRow) =>
+    (order.get(left.projectId) ?? -1) - (order.get(right.projectId) ?? -1)
+    || Number(left[field]) - Number(right[field]) || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
+  const active = conversations.filter((row) => !row.deletedAt).sort(byTime('updatedAt'));
+  for (const item of active) append('conversation', item);
+  const limit = 5000;
+  for (const conversation of active) {
+    let afterSequence = -1;
+    for (;;) {
+      const page = await projectStoreRead<Array<HistoryRow & { sequence: number }>>(projectId,
+        { op: 'chatMessages', conversationId: conversation.id, afterSequence, limit });
+      for (const message of page) {
+        if (message.conversationId !== conversation.id || message.projectId !== conversation.projectId
+          || !Number.isSafeInteger(message.sequence) || message.sequence <= afterSequence) throw new Error('会话消息归属或顺序异常，未导出项目');
+        append('message', message);
+        afterSequence = message.sequence;
+      }
+      if (page.length < limit) break;
+    }
+  }
+  for (const item of memories.sort(byTime('updatedAt'))) append('memory', item);
+  for (const canvasId of new Set(canvasIds)) {
+    const outputs: HistoryRow[] = [];
+    let beforeTimestamp: number | undefined;
+    for (;;) {
+      const page: Array<HistoryRow & { timestamp: number }> = await projectStoreRead(projectId,
+        { op: 'outputHistory', canvasId, beforeTimestamp, limit });
+      const boundary = page.length === limit ? page[page.length - 1].timestamp : undefined;
+      for (const output of page) {
+        if (output.projectId !== canvasId || !Number.isSafeInteger(output.timestamp)) throw new Error('输出历史归属异常，未导出项目');
+        if (output.timestamp !== boundary) outputs.push(output);
+      }
+      if (boundary === undefined) break;
+      if (page[0].timestamp === boundary || (beforeTimestamp !== undefined && boundary + 1 >= beforeTimestamp)) {
+        throw new Error('同一时刻输出历史超过归档分页上限，未截断导出');
+      }
+      beforeTimestamp = boundary + 1;
+    }
+    for (const item of outputs.sort(byTime('timestamp'))) append('output', item);
+  }
+  return checkedHistory(rows);
+}
+
 /** 一次旧库只读事务覆盖项目根、活动与墓碑画布的阅读历史。 */
 async function readHistory(projectId: string, canvasIds: string[]): Promise<ProjectModelTransferHistoryRow[]> {
+  if (await usesFolderExports(projectId)) return readFolderHistory(projectId, canvasIds);
   const database = await openDB();
   const owners = [...new Set([projectId, ...canvasIds])];
   return new Promise((resolve, reject) => {
@@ -73,10 +143,7 @@ async function readHistory(projectId: string, canvasIds: string[]): Promise<Proj
       }
       const rows = [...active.map((value) => make('conversation', value)), ...messages.map((value) => make('message', value)),
         ...memories.flat().map((value) => make('memory', value)), ...readableOutputs.map((value) => make('output', value))];
-      if (rows.length > PROJECT_EXCHANGE_LIMITS.values || new TextEncoder().encode(projectModelSourceToken(rows)).byteLength > PROJECT_EXCHANGE_LIMITS.bundleBytes) {
-        throw new Error('项目历史超过归档上限，未截断导出');
-      }
-      return rows;
+      return checkedHistory(rows);
     };
     void read().then((value) => { result = value; }, (error: unknown) => { failure = error; try { tx.abort(); } catch { reject(error); } });
     tx.oncomplete = () => result ? resolve(result) : reject(failure ?? new Error('项目历史捕获失败'));
@@ -481,6 +548,7 @@ class ArchiveOutputOccupiedError extends Error {
 /** 保存对话框选定后捕获完整材料，登记 journal，再使用原生回执发布。 */
 export async function exportNativeProjectArchive(projectId: string): Promise<ProjectExportResult | null> {
   if (!isTauriEnv()) throw new Error('项目导出仅在桌面版可用');
+  if (await usesFolderExports(projectId)) await assertFolderExportAvailable(projectId);
   const initial = await readNativeProjectCapture(projectId);
   if (!initial) throw new Error('项目不存在');
   const outputPath = await save({ title: '导出项目', defaultPath: `${sanitizeFileName(initial.aggregate.project.name || '项目')}.aicanvas`,
@@ -502,7 +570,7 @@ export async function exportNativeProjectArchive(projectId: string): Promise<Pro
     await assertCurrent(source.value);
     let operation = await prepareNativeProjectExport({ operationId, projectId, expectedChangeRevision: source.changeRevision,
       expectedExchange: source.value.exchange, exchange: prepared.exchange, includesHistory: true, sourceToken: source.value.sourceToken });
-    operation = await advanceNativeProjectExport(operationId, operation.sequence, 'packing');
+    operation = await advanceNativeProjectExport(operationId, operation.sequence, 'packing', undefined, { projectId });
     const receipt = await port.pack(operation, entries, portable, prepared.files, assets).catch(async (error: unknown) => {
       if (error !== ARCHIVE_OUTPUT_OCCUPIED && !(error instanceof Error && error.message === ARCHIVE_OUTPUT_OCCUPIED)) throw error;
       // 原生独占发布已确认未写入目标，使用同一操作与序号解除待处理状态。
@@ -510,9 +578,9 @@ export async function exportNativeProjectArchive(projectId: string): Promise<Pro
       throw new ArchiveOutputOccupiedError();
     });
     await port.verifyExportPublication(operation, receipt);
-    operation = await advanceNativeProjectExport(operationId, operation.sequence, 'published', receipt);
+    operation = await advanceNativeProjectExport(operationId, operation.sequence, 'published', receipt, { projectId });
     await assertCurrent(source.value);
-    await advanceNativeProjectExport(operationId, operation.sequence, 'registered', receipt);
+    await advanceNativeProjectExport(operationId, operation.sequence, 'registered', receipt, { projectId });
     return { filePath: outputPath, assetCount: assets.length, archiveBytes: receipt.archiveBytes ?? 0,
       episodeCount: source.value.aggregate.episodes.length, operationId };
   };
@@ -521,7 +589,7 @@ export async function exportNativeProjectArchive(projectId: string): Promise<Pro
   catch (error) {
     if (error instanceof ArchiveOutputOccupiedError) throw error;
     let operation: Awaited<ReturnType<typeof readNativeProjectExport>>;
-    try { operation = await readNativeProjectExport(operationId); }
+    try { operation = await readNativeProjectExport(operationId, { projectId }); }
     catch (cause) { throw new Error(`导出结果未知，原操作 ${operationId} 已保留，请先核对`, { cause }); }
     if (operation) throw new Error(`导出未完成，原操作 ${operationId} 已保留；${error instanceof Error ? error.message : '请核对后续接'}`, { cause: error });
     throw error;
@@ -529,27 +597,27 @@ export async function exportNativeProjectArchive(projectId: string): Promise<Pro
 }
 
 /** 确认原操作的原生文件；不会重新打包或覆盖。 */
-export async function reconcileNativeProjectArchiveExport(operationId: string): Promise<void> {
-  let operation = await readNativeProjectExport(operationId);
+export async function reconcileNativeProjectArchiveExport(operationId: string, projectId?: string): Promise<void> {
+  let operation = await readNativeProjectExport(operationId, { projectId, adoptLegacy: true });
   if (!operation) throw new Error('导出操作不存在');
   if (operation.phase === 'registered') return;
   if (operation.phase !== 'packing' && operation.phase !== 'published') throw new Error('原导出尚未发布，请重新选择输出');
   const port = createBoundProjectModelArchiveExportPort(operation.projectId, '');
   const receipt = await port.recoverExportPublication(operation);
-  if (operation.phase === 'packing') operation = await advanceNativeProjectExport(operationId, operation.sequence, 'published', receipt);
+  if (operation.phase === 'packing') operation = await advanceNativeProjectExport(operationId, operation.sequence, 'published', receipt, { projectId: operation.projectId });
   const current = await captureNativeProjectArchive(operation.projectId, { followRootImageRenames: true });
   if (current.value.sourceToken !== operation.expectedToken || current.changeRevision !== operation.expectedChangeRevision) {
     throw new Error('原归档已发布，但项目或历史已变化，保留原回执待核对');
   }
-  await advanceNativeProjectExport(operationId, operation.sequence, 'registered', receipt);
+  await advanceNativeProjectExport(operationId, operation.sequence, 'registered', receipt, { projectId: operation.projectId });
 }
 
 /** 按原项目和操作处理导出回执；结束登记保留磁盘上的原文件。 */
 export async function settleNativeProjectArchiveExport(projectId: string, operationId: string, action: 'continue' | 'abandon'): Promise<void> {
   if (activeNativeExports.has(operationId)) throw new Error('原导出仍在运行，请稍后核对');
-  const operation = await readNativeProjectExport(operationId);
+  const operation = await readNativeProjectExport(operationId, { projectId });
   if (!operation || operation.projectId !== projectId) throw new Error('原导出不属于当前项目');
-  if (action === 'continue') return reconcileNativeProjectArchiveExport(operationId);
+  if (action === 'continue') return reconcileNativeProjectArchiveExport(operationId, projectId);
   await abandonNativeProjectExport(projectId, operationId, operation.sequence);
 }
 

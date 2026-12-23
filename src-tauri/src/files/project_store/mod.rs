@@ -10,6 +10,7 @@ pub(crate) mod database;
 pub(crate) mod error;
 pub(crate) mod manifest;
 pub(crate) mod registry;
+mod relocation;
 pub(crate) mod session;
 pub(crate) mod transport;
 
@@ -31,7 +32,7 @@ use manifest::{
     write_manifest_atomic, ProjectManifest, MANIFEST_FILE_NAME, META_DIR_NAME,
 };
 use registry::{
-    authorize_project_root_scope, get_registered_entry, inspect_candidate,
+    get_registered_entry, inspect_candidate,
     isolate_private_storage, list_registered_projects, probe_registered_roots,
     resolve_candidate_directory, same_canonical_path, sync_registry_manifest_cache,
     touch_last_opened, unregister_project, upsert_registry_entry, validate_project_directory,
@@ -66,6 +67,7 @@ const MAX_PROJECT_FOLDER_NAME_BYTES: usize = 160;
 pub struct ProjectStoreState {
     pub(crate) sessions: ProjectSessionManager,
     pending_candidates: Mutex<VecDeque<(String, PathBuf)>>,
+    relocations: std::sync::Arc<Mutex<VecDeque<relocation::Rollback>>>,
 }
 
 impl ProjectStoreState {
@@ -191,6 +193,8 @@ struct CommitRequestEnvelope {
     allow_reconnect: bool,
     #[serde(default)]
     media_receipt: bool,
+    #[serde(default)]
+    export_journal: bool,
 }
 
 #[derive(Deserialize)]
@@ -639,7 +643,6 @@ pub async fn project_store_create<R: Runtime>(
             }
         };
 
-        authorize_project_root_scope(&app_clone, &canonical)?;
         let entry = upsert_registry_entry(
             &app_clone,
             RegistryEntry {
@@ -661,7 +664,9 @@ pub async fn project_store_create<R: Runtime>(
     let sessions = state.sessions.clone();
     let pid_for_open = entry.project_id.clone();
     let opened_manifest =
-        tokio::task::spawn_blocking(move || sessions.open_project(&pid_for_open, canonical_root))
+        tokio::task::spawn_blocking(move || {
+            sessions.open_registered_project(&pid_for_open, &canonical_root, || registered_folder(&app, &pid_for_open))
+        })
             .await
             .map_err(|_| ProjectStoreError::internal("打开新建项目会话任务异常"))??;
     Ok(OpenedProjectResult {
@@ -713,6 +718,16 @@ pub async fn project_store_register_open<R: Runtime>(
     };
     let webview_for_upgrade = webview.clone();
 
+    if matches!(mode, RegisterOpenMode::RelocateExisting) {
+        let target = pre_authorized_candidate
+            .ok_or_else(|| ProjectStoreError::invalid_input("缺少目标项目目录"))?;
+        let sessions = state.sessions.clone();
+        return tokio::task::spawn_blocking(move || {
+            relocation::relocate(&app_clone, &sessions, &target, requested_project_id.as_deref(), true, None)
+                .map(|(opened, _)| opened)
+        }).await.map_err(|_| ProjectStoreError::internal("重绑并打开项目失败"))?;
+    }
+
     let (canonical_root, entry, initial_canvas_id) = tokio::task::spawn_blocking(move || {
         let target_path = match mode {
             RegisterOpenMode::OpenRegistered => {
@@ -758,7 +773,6 @@ pub async fn project_store_register_open<R: Runtime>(
                         "项目目录中的 project.aicproj 与已登记身份不一致",
                     ));
                 }
-                authorize_project_root_scope(&app_clone, &canonical)?;
                 let entry = upsert_registry_entry(
                     &app_clone,
                     RegistryEntry {
@@ -784,7 +798,6 @@ pub async fn project_store_register_open<R: Runtime>(
                             "目标目录已属于另一个项目，无法原地升级",
                         ));
                     }
-                    authorize_project_root_scope(&app_clone, &canonical)?;
                     let entry = upsert_registry_entry(
                         &app_clone,
                         RegistryEntry {
@@ -836,7 +849,6 @@ pub async fn project_store_register_open<R: Runtime>(
                     false,
                 )?;
                 write_manifest_atomic(&canonical, &manifest)?;
-                authorize_project_root_scope(&app_clone, &canonical)?;
                 let entry = upsert_registry_entry(
                     &app_clone,
                     RegistryEntry {
@@ -889,7 +901,6 @@ pub async fn project_store_register_open<R: Runtime>(
                 let manifest =
                     ProjectManifest::new(project_id.clone(), clean_name.clone(), "standalone", now, false)?;
                 write_manifest_atomic(&canonical, &manifest)?;
-                authorize_project_root_scope(&app_clone, &canonical)?;
                 let entry = upsert_registry_entry(
                     &app_clone,
                     RegistryEntry {
@@ -925,7 +936,6 @@ pub async fn project_store_register_open<R: Runtime>(
                     old_manifest.cover.is_some(),
                 )?;
                 write_manifest_atomic(&canonical, &new_manifest)?;
-                authorize_project_root_scope(&app_clone, &canonical)?;
                 let entry = upsert_registry_entry(
                     &app_clone,
                     RegistryEntry {
@@ -941,22 +951,20 @@ pub async fn project_store_register_open<R: Runtime>(
                 )?;
                 Ok((canonical, entry, None))
             }
-            RegisterOpenMode::Open | RegisterOpenMode::RelocateExisting => {
+            RegisterOpenMode::RelocateExisting => unreachable!("重绑已在登记前单独处理"),
+            RegisterOpenMode::Open => {
                 let manifest = read_manifest(&canonical)?.ok_or_else(|| {
                     ProjectStoreError::not_found("所选目录缺少 project.aicproj，不是有效的项目文件夹")
                 })?;
                 let existing = get_registered_entry(&app_clone, &manifest.project_id)?;
                 if let Some(prev) = &existing {
                     let prev_path = PathBuf::from(&prev.root_path);
-                    if !same_canonical_path(&prev_path, &canonical)
-                        && matches!(mode, RegisterOpenMode::Open)
-                    {
+                    if !same_canonical_path(&prev_path, &canonical) {
                         return Err(ProjectStoreError::clone_conflict(
                             "检测到与已登记项目相同的 ID 但路径不同，请选择作为独立副本打开或按搬家重绑",
                         ));
                     }
                 }
-                authorize_project_root_scope(&app_clone, &canonical)?;
                 let origin = existing
                     .as_ref()
                     .map(|item| item.origin)
@@ -985,7 +993,9 @@ pub async fn project_store_register_open<R: Runtime>(
     let pid_for_open = entry.project_id.clone();
     let app_for_touch = app.clone();
     let manifest = tokio::task::spawn_blocking(move || {
-        let opened = sessions.open_project(&pid_for_open, canonical_root)?;
+        let opened = sessions.open_registered_project(&pid_for_open, &canonical_root, || {
+            registered_folder(&app_for_touch, &pid_for_open)
+        })?;
         let _ = touch_last_opened(&app_for_touch, &pid_for_open);
         Ok::<_, ProjectStoreError>(opened)
     })
@@ -1044,44 +1054,19 @@ pub async fn project_store_relocate<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, ProjectStoreState>,
     project_id: String,
-    candidate: CandidateInput,
-) -> StoreResult<RegistryEntry> {
+    candidate: Option<CandidateInput>,
+    rollback_id: Option<String>,
+) -> StoreResult<relocation::Relocated> {
     ensure_main_caller(&webview)?;
     if !valid_prefixed_uuid(&project_id, "p2") {
         return Err(ProjectStoreError::invalid_input("项目 ID 格式无效"));
     }
-    let authorized_path = resolve_authorized_candidate(&app, &state, &candidate)?;
+    let selected = candidate.as_ref()
+        .map(|input| resolve_authorized_candidate(&app, &state, input)).transpose()?;
     let sessions = state.sessions.clone();
+    let rollbacks = state.relocations.clone();
     tokio::task::spawn_blocking(move || {
-        sessions.close_project(Some(&project_id))?;
-        let dir = resolve_candidate_directory(&authorized_path)?;
-        let canonical = validate_project_directory(&app, &dir)?;
-        let manifest = read_manifest(&canonical)?.ok_or_else(|| {
-            ProjectStoreError::not_found("所选目录缺少 project.aicproj，无法重定位")
-        })?;
-        if manifest.project_id != project_id {
-            return Err(ProjectStoreError::version_conflict(
-                "所选目录属于另一个项目，无法重定位到当前卡片",
-            ));
-        }
-        authorize_project_root_scope(&app, &canonical)?;
-        let existing = get_registered_entry(&app, &project_id)?;
-        let now = now_millis();
-        upsert_registry_entry(
-            &app,
-            RegistryEntry {
-                project_id,
-                root_path: canonical.to_string_lossy().into_owned(),
-                origin: existing
-                    .map(|item| item.origin)
-                    .unwrap_or(ProjectOrigin::External),
-                storage_format: ProjectStorageFormat::FolderV1,
-                name: manifest.name,
-                kind: manifest.kind,
-                updated_at: manifest.updated_at,
-                last_opened_at: now,
-            },
-        )
+        relocation::switch(&app, &sessions, &rollbacks, &project_id, selected, rollback_id)
     })
     .await
     .map_err(|_| ProjectStoreError::internal("重定位项目目录任务异常"))?
@@ -1168,6 +1153,14 @@ pub async fn project_store_commit<R: Runtime>(
 
     let sessions = state.sessions.clone();
     tokio::task::spawn_blocking(move || {
+        if envelope.export_journal {
+            if envelope.media_receipt || envelope.allow_reconnect || envelope.batch.update_manifest.is_some() {
+                return Err(ProjectStoreError::invalid_input("导出操作不能重连项目或修改清单"));
+            }
+            return sessions.commit_export_journal(&envelope.project_id, envelope.batch, || {
+                registered_folder(&app, &envelope.project_id)
+            });
+        }
         if envelope.media_receipt {
             if envelope.allow_reconnect || envelope.batch.update_manifest.is_some() {
                 return Err(ProjectStoreError::invalid_input(
@@ -1216,7 +1209,7 @@ pub async fn project_store_recover_backup<R: Runtime>(
             &project_id,
             now_millis(),
         )?;
-        sessions.open_project(&project_id, canonical)?;
+        sessions.open_registered_project(&project_id, &canonical, || registered_folder(&app, &project_id))?;
         Ok(restored)
     })
     .await

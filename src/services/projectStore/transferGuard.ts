@@ -4,6 +4,7 @@ import {
   type NativeProjectOptions,
 } from '../indexedDb/nativeProject/projectRepository';
 import { projectStoreCommit, projectStoreRead } from './client';
+import { parseFolderImageMove, recoverFolderImageMove, transferGuardKey } from './namedImageMove';
 import {
   ensureFolderRegistryLoaded, getActiveFolderProjectId, isFolderStoreEnabled, isRegisteredFolderProject,
 } from './registryCache';
@@ -40,7 +41,7 @@ async function readLegacyState(owner: Owner) {
 
 async function reconcile(owner: string, action: 'activate' | 'reserve' | 'settle', initial?: Snapshot, expectedRevision?: number) {
   // 独立副本重签后会保留原项目的 KV，不得把原项目的排他位用在新身份上。
-  const key = 'media-transfer-guard-v1:' + owner;
+  const key = transferGuardKey(owner);
   for (let attempt = 0; attempt < 3; attempt++) {
     const { project, meta } = attempt === 0 && initial ? initial
       : await projectStoreRead<Snapshot>(owner, { op: 'projectOverview' });
@@ -50,6 +51,14 @@ async function reconcile(owner: string, action: 'activate' | 'reserve' | 'settle
     // 图片移动持有扫描文件引用时的版本，冲突重读也不能用新版本代替原证明。
     if (expectedRevision !== undefined && meta.changeRevision !== expectedRevision) return false;
     const existing = await projectStoreRead<Guard[]>(owner, { op: 'projectKv', key });
+    const move = parseFolderImageMove(owner, existing);
+    if (move) {
+      if (move.storageRootRef !== project.storageRootRef) throw new Error('项目传输锁身份无效');
+      // 旧协议的空日志无法证明目录里的移动已经结束。
+      if (action === 'reserve') throw new Error('project-named-image-relocation-pending');
+      if (action === 'activate' && await recoverFolderImageMove(move)) continue;
+      return;
+    }
     const guard = existing[0];
     if (existing.length && (existing.length !== 1 || guard?.key !== key || guard.category !== category
       || guard.payload?.version !== 1 || guard.payload.projectId !== owner
@@ -94,6 +103,8 @@ export async function withLegacyTransferClaim<T>(
   if (options.factory || !isFolderStoreEnabled()) return work();
   return serializeProjectTransfers(owner, async () => {
     await ensureFolderRegistryLoaded();
+    // 等候期间若已完成升级，旧库的移动申请即使版本数字碰巧相同也不能继续执行。
+    if (snapshot && isRegisteredFolderProject(owner)) return snapshot.onConflict;
     if (!isRegisteredFolderProject(owner) || getActiveFolderProjectId() !== owner) return work();
     const reserved = await reconcile(owner, 'reserve', undefined, snapshot?.expectedRevision);
     if (snapshot && reserved === false) return snapshot.onConflict;

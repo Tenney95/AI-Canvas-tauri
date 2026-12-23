@@ -40,6 +40,8 @@ enum Pending {
 
 struct ScopeInner {
   allowed_patterns: Mutex<HashSet<Pattern>>,
+  // Keep independently replaceable directory grants separate from file dialogs and static scopes.
+  directory_grants: Mutex<HashMap<String, HashSet<Pattern>>>,
   forbidden_patterns: Mutex<HashSet<Pattern>>,
   match_options: glob::MatchOptions,
   event_listeners: Mutex<HashMap<ScopeEventId, EventListener>>,
@@ -227,6 +229,7 @@ impl Scope {
     Ok(Self {
       inner: Arc::new(ScopeInner {
         allowed_patterns: Mutex::new(allowed_patterns),
+        directory_grants: Default::default(),
         forbidden_patterns: Mutex::new(forbidden_patterns),
         event_listeners: Default::default(),
         pending: Default::default(),
@@ -245,7 +248,29 @@ impl Scope {
 
   /// The list of allowed patterns.
   pub fn allowed_patterns(&self) -> HashSet<Pattern> {
-    self.inner.allowed_patterns.lock().unwrap().clone()
+    let mut patterns = self.inner.allowed_patterns.lock().unwrap().clone();
+    patterns.extend(self.inner.directory_grants.lock().unwrap().values().flatten().cloned());
+    patterns
+  }
+
+  /// Prepare an owner-specific recursive directory grant without changing access yet.
+  /// Run the returned action only after the caller has committed its directory binding.
+  pub fn prepare_directory_grant(&self, owner: &str, root: Option<&Path>) -> crate::Result<Box<dyn FnOnce()>> {
+    let mut patterns = HashSet::new();
+    if let Some(path) = root {
+      push_pattern(&mut patterns, path, escaped_pattern)?;
+      push_pattern(&mut patterns, path, |p| escaped_pattern_with(p, "**"))?;
+    }
+    let inner = self.inner.clone();
+    let key = owner.to_owned();
+    Ok(Box::new(move || {
+      let mut grants = inner.directory_grants.lock().unwrap();
+      if patterns.is_empty() {
+        grants.remove(&key);
+      } else {
+        grants.insert(key, patterns);
+      }
+    }))
   }
 
   /// The list of forbidden patterns.
@@ -439,6 +464,8 @@ impl Scope {
           .unwrap()
           .iter()
           .any(|p| p.matches_path_with(&path, self.inner.match_options))
+          || self.inner.directory_grants.lock().unwrap().values().flatten()
+            .any(|p| p.matches_path_with(&path, self.inner.match_options))
       }
     } else {
       false
@@ -510,6 +537,7 @@ mod tests {
     Scope {
       inner: Arc::new(ScopeInner {
         allowed_patterns: Default::default(),
+        directory_grants: Default::default(),
         forbidden_patterns: Default::default(),
         event_listeners: Default::default(),
         pending: Default::default(),
@@ -528,6 +556,33 @@ mod tests {
         },
       }),
     }
+  }
+
+  #[test]
+  fn relocation_only_replaces_owned_grants() {
+    let s = new_scope();
+    let base = std::env::temp_dir().canonicalize().unwrap();
+    let old = base.join("relocate[1]");
+    let next = base.join("relocate[2]");
+    let child = old.join("media.png");
+    s.prepare_directory_grant("a", Some(&old)).unwrap()();
+    let publish = s.prepare_directory_grant("a", Some(&next)).unwrap();
+    assert!(s.is_allowed(&child));
+    assert!(!s.is_allowed(next.join("media.png")));
+    publish();
+    assert!(!s.is_allowed(&child));
+    assert!(s.is_allowed(next.join("media.png")));
+    s.prepare_directory_grant("b", Some(&next)).unwrap()();
+    s.prepare_directory_grant("a", None).unwrap()();
+    assert!(s.is_allowed(next.join("media.png")));
+    s.allow_file(&child).unwrap();
+    s.prepare_directory_grant("b", Some(&old)).unwrap()();
+    s.prepare_directory_grant("b", None).unwrap()();
+    assert!(s.is_allowed(&child));
+    assert!(!s.is_allowed(old.join("other.png")));
+    s.forbid_directory(&next, true).unwrap();
+    s.prepare_directory_grant("a", Some(&next)).unwrap()();
+    assert!(!s.is_allowed(next.join("media.png")));
   }
 
   #[test]

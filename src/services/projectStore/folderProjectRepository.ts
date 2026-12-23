@@ -34,6 +34,8 @@ import {
   projectStoreWriteCover,
 } from './client';
 import { reconcileOpeningTransferGuard, serializeProjectTransfers } from './transferGuard';
+import { assertFolderImageProjection, retryFolderImageMove } from './namedImageMove';
+import type { NativeImageMovePermit } from '../indexedDb/nativeProject/projectRepository';
 import { captureCanvasGraphPatch } from './canvasDiff';
 import {
   beginFolderActivation,
@@ -744,6 +746,7 @@ export async function saveFolderProjectView(draft: {
   };
   now?: number;
   allowReconnect?: boolean;
+  imageMove?: NativeImageMovePermit;
 }): Promise<{
   canvas: CanvasDocument;
   content: ProjectContent | null;
@@ -763,7 +766,13 @@ export async function saveFolderProjectView(draft: {
     canvasId: input.canvasId, nextEpoch: input.expectedCanvasEpoch,
     nextRevision: nextRevision(input.expectedCanvasRevision), previous, next: graph,
   });
-  await ensureActiveForWrite(input.projectId);
+  if (input.imageMove) {
+    if (getActiveFolderProjectId() !== input.projectId) throw new Error('project-named-image-relocation-pending');
+  } else {
+    await ensureActiveForWrite(input.projectId);
+    const retry = retryFolderImageMove(input.projectId);
+    if (retry) await retry;
+  }
 
   const overview = await projectStoreRead<FolderProjectOverview>(
     input.projectId,
@@ -841,10 +850,14 @@ export async function saveFolderProjectView(draft: {
   };
   operations.push(projectRootToWriteOp(updatedProject));
 
+  if (input.imageMove) {
+    assertFolderImageProjection(input.projectId, input.canvasId, input.imageMove, overview.meta.changeRevision);
+  }
   const receipt = await projectStoreCommit(
     input.projectId,
     {
       expectedProjectEpoch: input.expectedProjectEpoch,
+      ...(input.imageMove ? { imageMoveNonce: input.imageMove.nonce, expectedChangeRevision: overview.meta.changeRevision } : {}),
       expectedCanvas: {
         canvasId: input.canvasId,
         expectedEpoch: input.expectedCanvasEpoch,

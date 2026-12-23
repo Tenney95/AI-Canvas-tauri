@@ -14,6 +14,7 @@ import { isProjectSnapshotDataUrl } from '../../projectSnapshotValidation';
 import { assertProjectModelProjectSettings, assertProjectModelSettingsPolicy, withProjectTextModel } from '../../projectModelSettings';
 import { nativeChatImagePaths } from '../../../utils/chatImageReference';
 import { reconcileSettledTransfer, withLegacyTransferClaim } from '../../projectStore/transferGuard';
+import { nativeImageMoveKey, nativeImageProcessFence, withFolderImageMoveFence } from '../../projectStore/namedImageMove';
 import {
   ensureFolderRegistryLoaded,
   isFolderStoreEnabled,
@@ -128,12 +129,6 @@ export function stringKeyPrefix(parts: readonly string[]): IDBKeyRange {
   return IDBKeyRange.bound([...parts], [...parts, []], false, true);
 }
 
-const nativeImageProcessFence = async (projectId: string, action: 'claim' | 'recover', nonce?: string) => {
-  const { invoke } = await import('@tauri-apps/api/core');
-  await invoke('relocate_native_named_image', { projectId, action, ...(nonce ? { nonce } : {}) });
-};
-
-const nativeImageMoveKey = (id: string) => 'native-named-image-move:' + id;
 type ImageMoveMarker = { operationId: string; kind: 'native-named-image-move-v1'; nonce: string;
   canvasId: string; placement?: 'working' | 'settled' | 'uncertain' };
 const settledNativeImageMoves = new Map<string, ImageMoveMarker>();
@@ -240,6 +235,12 @@ export async function withNativeImageMoveFence<T>(projectId: string, canvasId: s
   work: (permit: NativeImageMovePermit) => Promise<T>, options: NativeProjectOptions = {}): Promise<T | undefined> {
   if (!isNativeProjectId(projectId) || !isNativeCanvasId(canvasId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0
     || typeof navigator === 'undefined' || !navigator.locks) return undefined;
+  if (shouldUseFolderStore(options)) {
+    await ensureFolderRegistryLoaded();
+    if (isRegisteredFolderProject(projectId)) {
+      return withFolderImageMoveFence(projectId, canvasId, expectedRevision, work, options.signal);
+    }
+  }
   const key = nativeImageMoveKey(projectId);
   const permit = Object.freeze({ projectId, nonce: crypto.randomUUID() });
   await retrySettledNativeImageMove(projectId, options);
@@ -1626,10 +1627,10 @@ export async function saveNativeProjectView(input: {
     return fail('invalid-episode-content');
   }
   if (useFolder) {
-    const allowReconnect = options.allowReconnect;
+    const { allowReconnect, imageMove } = options;
     if (!registered) await ensureFolderRegistryLoaded();
     if (registered || isRegisteredFolderProject(fixed.projectId)) {
-      return saveFolderProjectView({ ...fixed, now, allowReconnect });
+      return saveFolderProjectView({ ...fixed, now, allowReconnect, imageMove });
     }
   }
   if (!options.imageMove) await retrySettledNativeImageMove(fixed.projectId, options);

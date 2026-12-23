@@ -380,6 +380,8 @@ const common = {
 
   "部分外观图片未能迁移到安装目录的 theme 文件夹，原配置已保留；请检查目录权限后重新加载": "Some appearance images could not be moved to the installation’s theme folder. The original settings were kept. Check folder permissions, then reload.",
   "当前项目保存失败，已取消项目切换": "Could not save the current project. Project switching was cancelled.",
+  "项目有未保存的修改或进行中的任务，请先保存并等待任务结束": "Save your changes and wait for running tasks to finish before changing the project folder.",
+  "目录已变化，无法恢复原会话，请从项目库重新打开": "The project folder changed and the previous session could not be restored. Reopen the project from the library.",
   "保存期间画布有新变化，已保留当前项目，请稍后再返回启动页": "The canvas changed while saving. The current project was kept open. Return to the start page again later.",
   "已粘贴 {count} 个节点": "Pasted {count} nodes",
   "已粘贴 {count} 个源节点": "Pasted {count} source nodes",

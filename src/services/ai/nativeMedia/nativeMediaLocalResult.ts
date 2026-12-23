@@ -13,7 +13,7 @@ import { isNativeMediaContentPath, isNativeMediaLocalResultPath, isNativeNamedMe
 import type { FolderProjectOverview } from '../../projectStore/folderProjectRepository';
 import { projectStoreCommit, projectStoreRead } from '../../projectStore/client';
 import { mediaUpgradeForScope } from '../../projectStore/mediaMigration';
-import { ensureFolderRegistryLoaded, isFolderStoreEnabled, resolveFolderProjectOwner } from '../../projectStore/registryCache';
+import { ensureFolderRegistryLoaded, isFolderStoreEnabled, resolveFolderProjectOwner, withFolderMediaPublication } from '../../projectStore/registryCache';
 
 type InspectRow = { path: string; bytes: number; sha256: string };
 type PublicationOptions = Pick<FileTransferOptions, 'signal' | 'assertCurrent'>;
@@ -200,7 +200,7 @@ async function legacyNamedCheckpoint(id: string, proposed?: NativeMediaLocalResu
 }
 
 /** Named results retain their display names and independent task identities. */
-export async function publishNamedNativeMediaOnce(
+async function publishNamedResult(
   canvasId: string, key: string, options: FileTransferOptions,
   download: (stage: NativeMediaResultStaging) => Promise<string>,
 ): Promise<string> {
@@ -259,8 +259,17 @@ export async function publishNamedNativeMediaOnce(
 }
 
 /** 流式独占保存摘要文件，同一内容的并发下载只复用已核验的产物。 */
+export async function publishNamedNativeMediaOnce(...args: Parameters<typeof publishNamedResult>): Promise<string> {
+  return withFolderMediaPublication(args[0], () => publishNamedResult(...args));
+}
+
 export async function publishStagedNativeMediaResult(stage: NativeMediaResultStaging, file: NativeMediaLocalResult,
   options: PublicationOptions = {}): Promise<NativeMediaLocalResult> {
+  return withFolderMediaPublication(stage.projectId, () => publishStagedResult(stage, file, options));
+}
+
+async function publishStagedResult(stage: NativeMediaResultStaging, file: NativeMediaLocalResult,
+  options: PublicationOptions): Promise<NativeMediaLocalResult> {
   const { relativePath: sourceName, bytes, sha256 } = file;
   const captured = stagedFiles.get(stage)?.get(sourceName)?.proof;
   if (!captured || captured.bytes !== bytes || captured.sha256 !== sha256) throw new Error('本轮生成字节缺少可核验证明');
@@ -284,6 +293,7 @@ export async function publishStagedNativeMediaResult(stage: NativeMediaResultSta
     const relativePath = `media/${names[0] ?? `${sha256}.${extension}`}`;
     const destinationPath = joinPath(root, relativePath);
     if (!names.length) {
+      if (await getProjectDataDir(stage.projectId) !== root) throw new Error('生成产物项目目录已变化');
       try { await copyLocalFileStreamed(joinPath(stage.directory, sourceName), destinationPath, { ...options, assertCurrent,
         expectedContent: { bytes, sha256 } }); }
       catch (error) {

@@ -22,6 +22,18 @@ import {
 
 export { isPathInsideDir } from './undoTrashJournal';
 
+// Unix 的隐藏目录不在通用文件插件的访问范围内。原生命令按项目归属和回收凭据解析相对路径。
+const unixProjectRoot = /^\/(?!\/)/;
+async function stagedMediaExists(root: string, intent: NativeMediaTrashIntent): Promise<boolean> {
+  if (!unixProjectRoot.test(root)) return exists(joinPath(root, '.trash', intent.stagedName));
+  const found = await invoke<boolean>('relocate_native_named_image', {
+    projectId: intent.projectId, action: 'inspect-trash', source: `.trash/${intent.stagedName}`,
+    target: intent.originalRelativePath, bytes: intent.bytes, sha256: intent.sha256,
+  });
+  if (typeof found !== 'boolean') throw new Error('回收区生成文件状态无法确认');
+  return found;
+}
+
 /** Named generated media use a digest-bound journal and never fall back to copying. */
 export type GeneratedMediaRetentionReason = 'ownership' | 'reference' | 'indexed' | 'verification';
 export function stageDeletedNativeGeneratedMedia(get: () => AppState, node: { id: string; data: BaseNodeData },
@@ -51,7 +63,7 @@ async function tryStageDeletedNativeGeneratedMedia(get: () => AppState, node: { 
   if (getNativeProjectOwner(context.canvasId) !== context.projectId) return false;
   const sharedDirectory = isSharedProjectDataDir(context.canvasId);
   const root = await getProjectDataDir(context.canvasId);
-  if (!root || !/^(?:[a-z]:[/\\]|\\\\)/i.test(root)) return false;
+  if (!root || !(unixProjectRoot.test(root) || /^(?:[a-z]:[/\\]|\\\\)/i.test(root))) return false;
   const { readNativeProjectCapture } = await import('../indexedDb/nativeProjectRepository');
   const { withNativeImageMoveFence } = await import('../indexedDb/nativeProject/projectRepository');
   const { withLiveNamedImageMoveFence } = await import('../../store/useAppStore');
@@ -109,12 +121,16 @@ async function tryStageDeletedNativeGeneratedMedia(get: () => AppState, node: { 
   return await withLiveNamedImageMoveFence(get, context.projectId, async (publish) => {
     if (!fresh()) return false;
     return await withNativeImageMoveFence(context.projectId, context.canvasId, capture.changeRevision, async (permit) => {
+      const stagedRelative = `.trash/${intent.stagedName}`;
       try {
         if (!fresh() || !await guard.isCurrent(permit.nonce) || await hasIndexedFile()) return false;
         if (!prior) await prepareNativeMediaTrashIntent(intent);
         // Only images support subsequent group moves. Videos stay at their original root name.
         if (!video) await prepareNamedImagePlacement({ projectId: context.projectId, rootRef, ownerNodeId: node.id, artifactId: artifact, ...proof }, original, original);
-        await mkdir(joinPath(root, '.trash'), { recursive: true });
+        if (unixProjectRoot.test(root)) {
+          await invoke('relocate_native_named_image', { projectId: context.projectId, action: 'prepare-trash', nonce: permit.nonce,
+            source: original, target: stagedRelative, ...proof });
+        } else await mkdir(joinPath(root, '.trash'), { recursive: true });
         if (!fresh() || !await guard.isCurrent(permit.nonce)) return false;
         // The node's removal becomes durable before moving its only file. If this save fails, bytes stay in place.
         await saveNamedImageMoveProjection(get, permit, current.nodes, () => { if (!fresh()) throw new Error('生成文件回收归属已变化'); });
@@ -125,13 +141,12 @@ async function tryStageDeletedNativeGeneratedMedia(get: () => AppState, node: { 
         return false;
       }
       if (!fresh()) return false;
-      const stagedRelative = `.trash/${intent.stagedName}`, stagedPath = joinPath(root, stagedRelative);
       try {
         markMoveInvoked();
         await invoke('relocate_native_named_image', { projectId: context.projectId, action: 'trash', nonce: permit.nonce,
           source: original, target: stagedRelative, ...proof });
       } catch (error) {
-        const [hasOriginal, hasStaged] = await Promise.all([exists(path), exists(stagedPath)]);
+        const [hasOriginal, hasStaged] = await Promise.all([exists(path), stagedMediaExists(root, intent)]);
         if (hasOriginal && !hasStaged) return false;
         if (hasOriginal || !hasStaged) throw error;
         // Lost reply after the atomic rename: re-prove those same bytes without moving again.
@@ -148,9 +163,9 @@ export async function nativeGeneratedMediaTrashState(projectId: string, rootRef:
   relativePath: string, proof: { sha256: string; bytes: number }): Promise<NativeMediaTrashIntent | undefined> {
   const row = await readNativeMediaTrashIntent(projectId, artifact);
   if (!row || row.rootRef !== rootRef || row.originalRelativePath !== relativePath || row.bytes !== proof.bytes || row.sha256 !== proof.sha256) return;
-  const staged = joinPath(root, '.trash', row.stagedName);
-  if (!await exists(staged)) return;
-  const info = await lstat(staged);
+  if (!await stagedMediaExists(root, row)) return;
+  if (unixProjectRoot.test(root)) return row;
+  const info = await lstat(joinPath(root, '.trash', row.stagedName));
   if (!info.isFile || info.isSymlink || info.size !== proof.bytes) throw new Error('回收区生成文件已变化');
   return row;
 }
@@ -200,7 +215,7 @@ export async function restoreNativeGeneratedMediaFromTrash(get: () => AppState, 
         await invoke('relocate_native_named_image', { projectId: context.projectId, action: 'restore', nonce: permit.nonce,
           source: `.trash/${staged.stagedName}`, target: staged.originalRelativePath, bytes: staged.bytes, sha256: staged.sha256 });
       } catch (error) {
-        if (await exists(joinPath(root, '.trash', staged.stagedName))) {
+        if (await stagedMediaExists(root, staged)) {
           // A rejected move may leave a competing file at the original name.
           // Verify the staged bytes still survive and close the lease, without replacing either file.
           await invoke('relocate_native_named_image', { projectId: context.projectId, action: 'verify-trash', nonce: permit.nonce,

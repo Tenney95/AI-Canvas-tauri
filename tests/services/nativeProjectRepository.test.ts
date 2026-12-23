@@ -207,6 +207,7 @@ describe('独立新项目仓储', () => {
     const publicationRef = 'published-archive', archiveSha256 = 'b'.repeat(64);
     let publishedOperation: string | undefined;
     const invoke = vi.fn(async (command: string, args: Record<string, unknown>) => {
+      if (command === 'project_store_list') return [];
       if (command === 'resolve_native_project_media_root') return assetsDir;
       if (command === 'inspect_project_archive_assets') return [];
       if (command === 'pack_project_archive' && args.outputPath === outputPath && typeof args.operationId === 'string') {

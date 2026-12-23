@@ -14,13 +14,18 @@ import {
   retireLegacyNativeIdbCopyIfPresent,
 } from '../../services/indexedDb/nativeProjectRepository';
 import {
+  beginFolderRelocation,
+  captureFolderOwnerIndexes,
+  registerFolderProjectMembers,
+  replaceFolderLocation,
   forgetFolderRegistryEntry,
   isFolderStoreEnabled,
   isRegisteredFolderProject,
   probeFolderProjectRoots,
-  rememberFolderRegistryEntry,
+  getRegisteredFolderEntry,
 } from '../../services/projectStore/registryCache';
 import {
+  activateRegisteredFolderProject,
   clearPersistedFolderCanvasCache,
   closeActiveFolderProject,
   createFolderProject,
@@ -29,9 +34,12 @@ import {
   unregisterFolderProject,
 } from '../../services/projectStore/folderProjectRepository';
 import {
+  projectStoreInspectCandidate,
+  projectStoreRollbackRelocation,
   projectStoreRecoverBackup,
   projectStoreRelocate,
 } from '../../services/projectStore/client';
+import { serializeProjectTransfers } from '../../services/projectStore/transferGuard';
 import { upgradeLegacyNativeProjectToFolder } from '../../services/projectStore/legacyNativeUpgrade';
 import { resolveProjectModel } from '../../services/projectModelRouter';
 import { projectNativeCatalogEntry } from '../nativeProjectView';
@@ -76,7 +84,7 @@ export function createProjectNavigationActions(
     NATIVE_PROJECT_PENDING_EDITS, nativeCanvasHasUnsavedEdits, hasMediaImportBlockingNavigation,
     nativeKnownIds, nativeRuntime, nativeBinding, loadProjectCatalog, activateNativeProject,
     projectInitializations, rememberActiveProject, projectImportsApplying,
-    waitForLoadingPaint, getProjectSwitchSequence,
+    isNativeProjectReadyForDelivery, waitForProjectSaveQueue, waitForLoadingPaint, getProjectSwitchSequence,
     beginProjectSwitch, clearProjectSnapshot,
   } = context;
   const loadNativeEntry = (projectId: string) => loadProjectCatalog(projectId)
@@ -188,6 +196,20 @@ export function createProjectNavigationActions(
       ) {
         return undefined;
       }
+      if (input.mode === 'relocate-existing') {
+        const inspected = await projectStoreInspectCandidate(input.candidate);
+        if (current.currentProjectId !== get().currentProjectId) return undefined;
+        if (inspected.kind !== 'clone-conflict' || !getRegisteredFolderEntry(inspected.projectId)) {
+          throw new Error(t('重新定位项目目录失败'));
+        }
+        if (currentOwner && currentOwner !== inspected.projectId && !isNativeProjectReadyForDelivery(get, currentOwner)) {
+          current.showToast(t('项目有未保存的修改或进行中的任务，请先保存并等待任务结束'), 'info');
+          return undefined;
+        }
+        if (!await get().relocateFolderProject(inspected.projectId, input.candidate)) return undefined;
+        if (currentOwner === inspected.projectId) return get().currentProjectId ?? undefined;
+        return get().switchProject(inspected.projectId);
+      }
       if (hasMediaImportBlockingNavigation(current)) return undefined;
       const leavingReadonly = current.projectLoadStatus === 'readonly';
       if (leavingReadonly && current.hasUnsavedNativeProjectWriteBlock()) {
@@ -255,16 +277,100 @@ export function createProjectNavigationActions(
 
     relocateFolderProject: async (projectId, candidate) => {
       if (!isFolderStoreEnabled()) return false;
+      const before = get();
+      const selected = before.currentProjectId;
+      const previous = { projectLoadStatus: before.projectLoadStatus, projectExecutionContext: before.projectExecutionContext };
+      const members = before.projects.filter((item) => nativeBinding(item)?.projectId === projectId).map((item) => item.id);
+      const active = !!selected && members.includes(selected);
+      const busy = t('项目有未保存的修改或进行中的任务，请先保存并等待任务结束');
+      if (!isNativeProjectReadyForDelivery(get, projectId, { allowDetachedRecovery: true })
+        || (active && before.hasUnsavedNativeProjectWriteBlock())) {
+        before.showToast(busy, 'info');
+        return false;
+      }
+      const release = beginFolderRelocation(projectId);
+      if (!release) {
+        before.showToast(busy, 'info');
+        return false;
+      }
+      const sequence = beginProjectSwitch();
+      const ownsView = () => getProjectSwitchSequence() === sequence && get().currentProjectId === selected;
+      const assertCurrent = () => {
+        const now = get();
+        if (!ownsView() || active && (now.nodes !== before.nodes || now.edges !== before.edges
+          || now.groups !== before.groups || now.dramaAssets !== before.dramaAssets)) throw new Error(busy);
+      };
+      const affected = new Set([projectId, ...members]);
+      for (const id of affected) projectImportsApplying.add(id);
+      if (active) {
+        members.forEach(cancelProjectCanvasDerivations);
+        set({ projectLoadStatus: 'loading', projectExecutionContext: null, switchingProjectName: t('重新定位文件夹') });
+      }
+      let rebound = false;
+      let rollbackId: string | undefined;
+      let restoreOwners: (() => void) | undefined;
+      const resetLocation = (entry: Parameters<typeof replaceFolderLocation>[0]) => {
+        clearPersistedFolderCanvasCache(projectId);
+        deleteLocalOverviewSummary(projectId);
+        replaceFolderLocation(entry);
+      };
       try {
-        const entry = await projectStoreRelocate(projectId, candidate);
-        rememberFolderRegistryEntry(entry);
-        await probeFolderProjectRoots([projectId]).catch(() => undefined);
-        await get().refreshProjectCatalog().catch(() => undefined);
+        await Promise.all([...affected].map(waitForProjectSaveQueue));
+        assertCurrent();
+        const { rollbackId: undo, ...entry } = await serializeProjectTransfers(projectId, () => {
+          assertCurrent();
+          return projectStoreRelocate(projectId, candidate);
+        });
+        rebound = true;
+        rollbackId = undo;
+        if (entry.projectId !== projectId) throw new Error(t('项目已登记，但目录刷新失败，请重试'));
+        restoreOwners = captureFolderOwnerIndexes(projectId);
+        resetLocation(entry);
+        assertCurrent();
+        if (active && selected) {
+          await activateRegisteredFolderProject(projectId);
+          const catalog = await loadNativeEntry(projectId);
+          if (!catalog) throw new Error(t('项目已登记，但目录刷新失败，请重试'));
+          assertCurrent();
+          const opened = await activateNativeProject(set, get, catalog, selected, assertCurrent);
+          clearProjectSnapshot(selected);
+          rememberActiveProject(opened);
+          const state = get();
+          void state.loadConversationsForProject(opened).catch((error) => console.warn('[项目改址] 加载会话失败', error));
+          void state.repairInterruptedForProject(opened).catch((error) => console.warn('[项目改址] 修复中断消息失败', error));
+          void state.loadAgentTasksForProject(opened).catch((error) => console.warn('[项目改址] 加载任务失败', error));
+          void state.loadProjectMemoriesForProject(projectId).catch((error) => console.warn('[项目改址] 加载记忆失败', error));
+        } else {
+          await get().refreshProjectCatalog();
+        }
         get().showToast(t('项目目录已重新定位'));
         return true;
       } catch (error) {
-        get().showToast(error instanceof Error ? error.message : t('重新定位项目目录失败'), 'error');
+        let restored = !rebound;
+        if (rollbackId && ownsView()) {
+          try {
+            const previous = await projectStoreRollbackRelocation(projectId, rollbackId);
+            resetLocation(previous);
+            restoreOwners?.();
+            if (active) {
+              await activateRegisteredFolderProject(projectId);
+              registerFolderProjectMembers(projectId, members);
+            } else await get().refreshProjectCatalog();
+            restored = true;
+          } catch (rollbackError) {
+            console.warn('[项目改址] 无法恢复原目录', rollbackError);
+          }
+        }
+        if (active && ownsView()) {
+          set(restored ? previous : { projectLoadStatus: 'error', projectExecutionContext: null });
+        }
+        get().showToast(!restored ? t('目录已变化，无法恢复原会话，请从项目库重新打开')
+          : error instanceof Error ? error.message : t('重新定位项目目录失败'), 'error');
         return false;
+      } finally {
+        for (const id of affected) projectImportsApplying.delete(id);
+        release();
+        if (active && getProjectSwitchSequence() === sequence) set({ switchingProjectName: null });
       }
     },
 

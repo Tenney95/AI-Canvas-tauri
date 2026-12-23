@@ -537,6 +537,133 @@ mod unix_media {
         (root, project)
     }
 
+    #[test]
+    fn native_named_image_rejects_linked_entries_and_busy_sources() {
+        let root = fixture();
+        let group = root.join("Group");
+        let source = root.join("Picture.png");
+        let external = root.join("outside");
+        fs::create_dir(&external).unwrap();
+        let bytes = b"single file";
+        let hash = format!("{:x}", Sha256::digest(bytes));
+        let attempt = || move_verified_named_image(&root, "move", "Picture.png", "Group/Picture.png",
+            bytes.len() as u64, &hash, || Ok(()));
+        fs::write(&source, bytes).unwrap();
+        symlink(&external, &group).unwrap();
+        assert!(attempt().is_err());
+        assert!(!external.join("Picture.png").exists());
+        fs::remove_file(&group).unwrap();
+        fs::create_dir(&group).unwrap();
+        let occupied = group.join("Picture.png");
+        let missing = external.join("missing");
+        symlink(&missing, &occupied).unwrap();
+        assert!(attempt().is_err());
+        assert_eq!(fs::read_link(&occupied).unwrap(), missing);
+        assert!(!missing.exists());
+        fs::remove_file(&occupied).unwrap();
+        let alias = external.join("alias.png");
+        fs::rename(&source, &alias).unwrap();
+        symlink(&alias, &source).unwrap();
+        assert!(attempt().is_err());
+        fs::remove_file(&source).unwrap();
+        fs::hard_link(&alias, &source).unwrap();
+        assert!(attempt().is_err());
+        fs::remove_file(&alias).unwrap();
+        let locked = fs::File::open(&source).unwrap();
+        FileExt::try_lock_exclusive(&locked).unwrap();
+        assert!(attempt().is_err());
+        drop(locked);
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+        assert!(!group.join("Picture.png").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn native_named_image_rechecks_source_and_directory_handles_at_commit() {
+        let root = fixture();
+        let group = root.join("Group");
+        let old = root.join("previous");
+        let source = root.join("Picture.png");
+        let bytes = b"same contents on distinct inodes";
+        let hash = format!("{:x}", Sha256::digest(bytes));
+        let size = bytes.len() as u64;
+        fs::create_dir(&group).unwrap();
+        fs::write(&source, bytes).unwrap();
+        assert!(move_verified_named_image(&root, "move", "Picture.png", "Group/Picture.png", size, &hash, || {
+            fs::rename(&source, root.join("first.png")).unwrap();
+            fs::write(&source, bytes).unwrap();
+            Ok(())
+        }).is_err());
+        assert_eq!(fs::read(root.join("first.png")).unwrap(), bytes);
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+        assert!(move_verified_named_image(&root, "move", "Picture.png", "Group/Picture.png", size, &hash, || {
+            fs::rename(&group, &old).unwrap();
+            fs::create_dir(&group).unwrap();
+            Ok(())
+        }).is_err());
+        assert!(!group.join("Picture.png").exists());
+        assert!(!old.join("Picture.png").exists());
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn native_named_image_trash_is_private_and_inspection_does_not_create_or_move() {
+        use std::os::unix::fs::MetadataExt;
+        let root = fixture();
+        let staged = ".trash/native-image-12345678-9012-4567-8901-234567890123.png";
+        let folder = root.join(".trash");
+        let bytes = b"named image";
+        let size = bytes.len() as u64;
+        let check = || unix_io::inspect_named_trash(&root, staged, size, || Ok(()));
+        assert!(!check().unwrap());
+        assert!(unix_io::prepare_named_trash(&root, || Err("changed".into())).is_err());
+        assert!(!folder.exists());
+        unix_io::prepare_named_trash(&root, || Ok(())).unwrap();
+        unix_io::prepare_named_trash(&root, || Ok(())).unwrap();
+        assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o077, 0);
+        assert!(!check().unwrap());
+        let path = root.join(staged);
+        fs::write(&path, bytes).unwrap();
+        assert!(check().unwrap());
+        assert!(unix_io::inspect_named_trash(&root, staged, size + 1, || Ok(())).is_err());
+        assert!(unix_io::inspect_named_trash(&root, staged, size, || Err("changed".into())).is_err());
+        assert!(unix_io::inspect_named_trash(&root, staged, size, || {
+            fs::rename(&path, root.join("previous.png")).unwrap();
+            fs::write(&path, bytes).unwrap();
+            Ok(())
+        }).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(fs::read(root.join("previous.png")).unwrap(), bytes);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn native_named_image_trash_refuses_symlinked_folder_and_file_and_multiple_links() {
+        let root = fixture();
+        let other = root.join("other");
+        fs::create_dir(&other).unwrap();
+        let folder = root.join(".trash");
+        let staged = ".trash/native-video-12345678-9012-4567-8901-234567890123.mp4";
+        let check = || unix_io::inspect_named_trash(&root, staged, 1, || Ok(()));
+        symlink(&other, &folder).unwrap();
+        assert!(unix_io::prepare_named_trash(&root, || Ok(())).is_err());
+        assert!(check().is_err());
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+        fs::remove_file(&folder).unwrap();
+        unix_io::prepare_named_trash(&root, || Ok(())).unwrap();
+        let path = root.join(staged);
+        let original = other.join("movie.mp4");
+        fs::write(&original, b"x").unwrap();
+        symlink(&original, &path).unwrap();
+        assert!(check().is_err());
+        fs::remove_file(&path).unwrap();
+        fs::hard_link(&original, &path).unwrap();
+        assert!(check().is_err());
+        assert_eq!(fs::read(&original).unwrap(), b"x");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     fn mask() -> (Vec<u8>, NativeMediaReference, String) {
         let image = image::DynamicImage::ImageRgba8(image::RgbaImage::new(2, 2));
         let mut output = std::io::Cursor::new(Vec::new());
@@ -731,7 +858,7 @@ mod unix_media {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 #[test]
 fn native_named_image_group_moves_one_physical_file_and_refuses_collisions() {
     let root = fixture();
@@ -783,7 +910,58 @@ fn native_named_image_recycle_paths_are_valid_only_for_matching_direction_and_ty
     assert!(!safe_named_image_move_pair("restore", staged, "../Picture.png"));
 }
 
-#[cfg(windows)]
+#[test]
+fn native_named_image_trash_operations_require_matching_typed_paths_and_direction() {
+    let image = ".trash/native-image-12345678-9012-4567-8901-234567890123.png";
+    let video = ".trash/native-video-12345678-9012-4567-8901-234567890123.mp4";
+    for (original, staged) in [("Group/Picture.PNG", image), ("Movie.MP4", video)] {
+        assert!(safe_named_image_move_pair("prepare-trash", original, staged));
+        assert!(safe_named_image_move_pair("inspect-trash", staged, original));
+        assert!(!safe_named_image_move_pair("prepare-trash", staged, original));
+        assert!(!safe_named_image_move_pair("inspect-trash", original, staged));
+        for bad in [".trash/item.png", ".hidden/file.png", ".trash/../Picture.png", ".trash/child/item.mp4"] {
+            assert!(!safe_named_image_move_pair("prepare-trash", original, bad));
+            assert!(!safe_named_image_move_pair("inspect-trash", bad, original));
+        }
+    }
+    assert!(!safe_named_image_move_pair("inspect-trash", video, "Group/Movie.mp4"));
+    assert!(!safe_named_image_move_pair("prepare-trash", "Picture.jpg", image));
+}
+
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+#[test]
+fn native_named_image_round_trip_preserves_one_copy_and_rejects_invalid_proofs() {
+    let root = fixture();
+    fs::create_dir(root.join("分组")).unwrap();
+    fs::create_dir(root.join(".trash")).unwrap();
+    let original = "示例.PNG";
+    let grouped = "分组/示例.PNG";
+    let staged = ".trash/native-image-12345678-9012-4567-8901-234567890123.png";
+    let payload = std::env::var("MOVE_TEST_NONCE").ok().filter(|s| !s.is_empty() && s.len() <= 128)
+        .unwrap_or_else(|| crate::comfyui::media_source::new_id().unwrap());
+    let size = payload.len() as u64;
+    let hash = format!("{:x}", Sha256::digest(payload.as_bytes()));
+    fs::write(root.join(original), &payload).unwrap();
+    for invalid in [0, size - 1, size + 1, (512 << 20) + 1] {
+        assert!(move_verified_named_image(&root, "move", original, grouped, invalid, &hash, || Ok(())).is_err());
+    }
+    for (action, from, to, retained) in [
+        ("move", original, grouped, grouped), ("trash", grouped, staged, staged),
+        ("verify-trash", staged, grouped, staged), ("restore", staged, grouped, grouped),
+        ("move", grouped, original, original),
+    ] {
+        move_verified_named_image(&root, action, from, to, size, &hash, || Ok(())).unwrap();
+        for name in [original, grouped, staged] {
+            assert_eq!(root.join(name).exists(), name == retained, "{action}: {name}");
+        }
+        assert_eq!(fs::read_to_string(root.join(retained)).unwrap(), payload);
+    }
+    let restored = fs::read_to_string(root.join(original)).unwrap();
+    println!("image nonce input={payload} restored={restored}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 #[test]
 fn native_named_image_recycle_preserves_unique_bytes_and_refuses_occupied_restore() {
     let root = fixture();
@@ -842,7 +1020,7 @@ fn native_named_video_recycle_accepts_only_root_videos_and_matching_private_name
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 #[test]
 fn native_named_video_recycle_checks_ownership_and_bytes_and_never_replaces() {
     let original = "生成视频_3.MP4";
@@ -866,6 +1044,7 @@ fn native_named_video_recycle_checks_ownership_and_bytes_and_never_replaces() {
     fs::hard_link(&from, &alias).unwrap();
     assert!(trash().is_err());
     fs::remove_file(alias).unwrap();
+    #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
         let _locked = OpenOptions::new().read(true).share_mode(0).open(&from).unwrap();
@@ -896,7 +1075,7 @@ fn native_named_video_recycle_checks_ownership_and_bytes_and_never_replaces() {
     fs::remove_dir_all(root).unwrap();
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 #[test]
 fn native_named_image_process_claim_rejects_renderer_reload_inflight_and_stale_replay() {
     let mut claims = NamedImageMoveClaims::new();

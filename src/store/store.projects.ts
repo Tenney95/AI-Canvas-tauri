@@ -113,11 +113,14 @@ function hasNativeProjectDrafts(state: AppState, runtime: NativeRuntime | undefi
 }
 
 /** 后台送达不可替活动画布保存草稿，也不可抢占项目的文件、生成或工作台提交。 */
-export function isNativeProjectReadyForDelivery(get: () => AppState, projectId: string): boolean {
+export function isNativeProjectReadyForDelivery(
+  get: () => AppState, projectId: string, options?: { allowDetachedRecovery?: boolean },
+): boolean {
   const state = get();
   const affected = new Set([projectId, ...state.projects.filter((item) => nativeBinding(item)?.projectId === projectId).map((item) => item.id)]);
   const active = !!state.currentProjectId && affected.has(state.currentProjectId);
-  if (state.projectLoadStatus !== 'ready' || state.switchingProjectName || state.isCreatingProject || state.isReturningToStartPage
+  const detached = options?.allowDetachedRecovery && state.projectLoadStatus === 'error' && !state.currentProjectId;
+  if ((state.projectLoadStatus !== 'ready' && !detached) || state.switchingProjectName || state.isCreatingProject || state.isReturningToStartPage
     || state.videoBatchBusy || active && (nativeCanvasHasUnsavedEdits(nativeRuntime.get(get), state)
       || hasPendingCanvasMediaImport(state) || state.nodes.some((node) => node.data.status === 'loading'))
     || state.agentTasks.some((task) => affected.has(task.projectId) && !['completed', 'failed', 'stopped', 'paused'].includes(task.status))) return false;
@@ -879,7 +882,7 @@ const projectNavigationContext = (rememberActiveProject: (id: string) => void) =
   NATIVE_PROJECT_PENDING_EDITS, nativeCanvasHasUnsavedEdits, hasMediaImportBlockingNavigation,
   nativeKnownIds, nativeRuntime, nativeBinding, loadProjectCatalog, activateNativeProject,
   projectInitializations, rememberActiveProject, projectImportsApplying,
-  waitForLoadingPaint,
+  isNativeProjectReadyForDelivery, waitForProjectSaveQueue, waitForLoadingPaint,
   getProjectSwitchSequence,
   beginProjectSwitch: () => ++projectSwitchSequence,
   clearProjectSnapshot: (projectId: string) => {

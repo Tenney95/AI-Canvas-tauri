@@ -27,6 +27,10 @@ const IDLE_CHECKPOINT_AFTER: Duration = Duration::from_secs(5);
 const WORKER_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 enum WorkerRequest {
+    CheckRelocation {
+        target: PathBuf,
+        reply: mpsc::Sender<StoreResult<Option<File>>>,
+    },
     Read {
         query: ProjectReadQuery,
         reply: mpsc::Sender<StoreResult<Vec<u8>>>,
@@ -120,6 +124,15 @@ fn open_verified_database(
     root_path: &Path,
     refresh_backup: bool,
 ) -> StoreResult<OpenedDatabase> {
+    open_database_with_lock(project_id, root_path, refresh_backup, None)
+}
+
+fn open_database_with_lock(
+    project_id: &str,
+    root_path: &Path,
+    refresh_backup: bool,
+    retained_lock: Option<File>,
+) -> StoreResult<OpenedDatabase> {
     ensure_plain_dir_chain(root_path)?;
     let manifest = read_manifest(root_path)?
         .ok_or_else(|| ProjectStoreError::directory_unavailable("项目目录缺少 project.aicproj"))?;
@@ -129,7 +142,10 @@ fn open_verified_database(
         ));
     }
 
-    let lock_file = acquire_project_lock(root_path)?;
+    let lock_file = match retained_lock {
+        Some(file) => file,
+        None => acquire_project_lock(root_path)?,
+    };
     let (conn, policy) = match open_connection(root_path, false) {
         Ok(pair) => pair,
         Err(error) if error.code == ProjectStoreErrorCode::Corrupt => {
@@ -210,6 +226,29 @@ fn spawn_session_worker(
 
             loop {
                 match rx.recv_timeout(WORKER_POLL_INTERVAL) {
+                    Ok(WorkerRequest::CheckRelocation { target, reply }) => {
+                        let result = (|| {
+                            if target == worker_root {
+                                super::relocation::check_target(&mut conn, &worker_project_id, &target)?;
+                                return Ok(None);
+                            }
+                            super::relocation::check_idle(&conn, &worker_project_id)?;
+                            // Unix 允许重命名已打开的目录。仅同一锁文件可继承独占锁。
+                            #[cfg(unix)]
+                            {
+                                use std::os::unix::fs::MetadataExt;
+                                let path = target.join(super::manifest::META_DIR_NAME).join(LOCK_FILE_NAME);
+                                if let (Ok(old), Ok(new)) = (lock_file.metadata(), fs::symlink_metadata(path)) {
+                                    if new.is_file() && new.nlink() == 1 && (old.dev(), old.ino()) == (new.dev(), new.ino()) {
+                                        return lock_file.try_clone().map(Some)
+                                            .map_err(|e| ProjectStoreError::from_io(&e, "保留项目独占锁失败"));
+                                    }
+                                }
+                            }
+                            Ok(None)
+                        })();
+                        let _ = reply.send(result);
+                    }
                     Ok(WorkerRequest::Read { query, reply }) => {
                         let result = execute_read_query(&conn, &query);
                         let _ = reply.send(result);
@@ -251,7 +290,7 @@ fn spawn_session_worker(
                     Ok(WorkerRequest::Close { reply }) => {
                         checkpoint_and_switch_delete(&conn, policy);
                         drop(conn);
-                        let _ = FileExt::unlock(&lock_file);
+                        // Unix 的复制句柄共享同一把锁，最后一个文件句柄关闭时才释放。
                         drop(lock_file);
                         let _ = reply.send(());
                         break;
@@ -267,7 +306,7 @@ fn spawn_session_worker(
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
                         checkpoint_and_switch_delete(&conn, policy);
                         drop(conn);
-                        let _ = FileExt::unlock(&lock_file);
+                        // Unix 的复制句柄共享同一把锁，最后一个文件句柄关闭时才释放。
                         drop(lock_file);
                         break;
                     }
@@ -285,31 +324,82 @@ fn spawn_session_worker(
 }
 
 impl ProjectSessionManager {
+    #[cfg(test)]
     pub(crate) fn open_project(&self, project_id: &str, root_path: PathBuf) -> StoreResult<ProjectManifest> {
+        self.open_registered_project(project_id, &root_path, || Ok(root_path.clone()))
+    }
+
+    /// 等待会话锁期间目录可能已被重新定位，旧打开请求不能夺回写入权。
+    pub(crate) fn open_registered_project(
+        &self,
+        project_id: &str,
+        expected: &Path,
+        registered_root: impl FnOnce() -> StoreResult<PathBuf>,
+    ) -> StoreResult<ProjectManifest> {
         let mut guard = self
             .active
             .lock()
             .map_err(|_| ProjectStoreError::internal("项目会话管理器状态异常"))?;
+        let root_path = registered_root()?;
+        if root_path != expected {
+            return Err(ProjectStoreError::version_conflict("项目位置已改变，请重新打开"));
+        }
 
         // 若已是同一活动项目且目录一致，复用现有常驻连接，避免重复加锁。
         if let Some(current) = guard.as_ref() {
             if current.project_id == project_id && current.root_path == root_path {
-                if let Ok(Some(manifest)) = read_manifest(&root_path) {
-                    return Ok(manifest);
-                }
+                let manifest = read_manifest(&root_path)?
+                    .filter(|manifest| manifest.project_id == project_id)
+                    .ok_or_else(|| ProjectStoreError::version_conflict("活动目录项目归属已变化"))?;
+                return Ok(manifest);
             }
         }
 
-        // 先优雅释放上一个活动项目（排空写入 + WAL 收敛 + 释放目录锁），再打开新项目。
-        if let Some(mut previous) = guard.take() {
-            previous.close_gracefully();
-        }
+        // 目标连接和工作线程均建立后才替换旧会话。
 
         let opened = open_verified_database(project_id, &root_path, true)?;
         let manifest = opened.manifest.clone();
         let handle = spawn_session_worker(project_id.to_string(), root_path, opened)?;
         *guard = Some(handle);
         Ok(manifest)
+    }
+
+    /// 与读写入队、重连和非活动回执共用一把锁。登记失败时新工作线程自动退出。
+    pub(crate) fn relocate_project<T>(
+        &self,
+        project_id: &str,
+        root: &Path,
+        activate: bool,
+        publish: impl FnOnce(&ProjectManifest) -> StoreResult<T>,
+    ) -> StoreResult<T> {
+        let mut active = self.active.lock()
+            .map_err(|_| ProjectStoreError::internal("项目会话管理器状态异常"))?;
+        let current = active.as_ref().filter(|handle| handle.project_id == project_id);
+        let mut retained = None;
+        if let Some(handle) = current {
+            let (reply, rx) = mpsc::channel();
+            handle.tx.send(WorkerRequest::CheckRelocation { target: root.to_owned(), reply })
+                .map_err(|_| ProjectStoreError::directory_unavailable("原项目会话不可用"))?;
+            retained = rx.recv().map_err(|_| ProjectStoreError::directory_unavailable("核对原项目时连接中断"))??;
+            if handle.root_path == root {
+                let manifest = read_manifest(root)?
+                    .filter(|item| item.project_id == project_id)
+                    .ok_or_else(|| ProjectStoreError::version_conflict("活动目录项目归属已变化"))?;
+                return publish(&manifest);
+            }
+        }
+        let mut opened = open_database_with_lock(project_id, root, false, retained)?;
+        super::relocation::check_target(&mut opened.conn, project_id, root)?;
+        if !activate && current.is_none() {
+            let result = publish(&opened.manifest);
+            checkpoint_and_switch_delete(&opened.conn, opened.policy);
+            return result;
+        }
+        let manifest = opened.manifest.clone();
+        let next = spawn_session_worker(project_id.to_owned(), root.to_owned(), opened)?;
+        let result = publish(&manifest)?;
+        *active = Some(next);
+        Ok(result)
     }
 
     pub(crate) fn close_project(&self, project_id: Option<&str>) -> StoreResult<()> {
@@ -371,6 +461,29 @@ impl ProjectSessionManager {
         batch: ProjectCommitBatch,
         registered_root: impl FnOnce() -> StoreResult<PathBuf>,
     ) -> StoreResult<CommitReceipt> {
+        self.commit_bound(project_id, batch, registered_root, commit_late_media_receipt)
+    }
+
+    /// 卡片导出允许非活动项目写自己的日志。外层限定写入形状，SQLite 事务内再检查旧操作和版本。
+    pub(crate) fn commit_export_journal(
+        &self,
+        project_id: &str,
+        batch: ProjectCommitBatch,
+        registered_root: impl FnOnce() -> StoreResult<PathBuf>,
+    ) -> StoreResult<CommitReceipt> {
+        if !super::database::is_export_journal_batch(&batch) {
+            return Err(ProjectStoreError::permission_denied("仅允许登记本项目的导出操作"));
+        }
+        self.commit_bound(project_id, batch, registered_root, commit_batch)
+    }
+
+    fn commit_bound(
+        &self,
+        project_id: &str,
+        batch: ProjectCommitBatch,
+        registered_root: impl FnOnce() -> StoreResult<PathBuf>,
+        commit_inactive: fn(&mut rusqlite::Connection, &str, ProjectCommitBatch) -> StoreResult<CommitReceipt>,
+    ) -> StoreResult<CommitReceipt> {
         let guard = self
             .active
             .lock()
@@ -399,7 +512,7 @@ impl ProjectSessionManager {
             policy,
             ..
         } = open_verified_database(project_id, &root, false)?;
-        let result = commit_late_media_receipt(&mut conn, project_id, batch);
+        let result = commit_inactive(&mut conn, project_id, batch);
         checkpoint_and_switch_delete(&conn, policy);
         drop(conn);
         drop(lock_file);
@@ -413,7 +526,9 @@ impl ProjectSessionManager {
         batch: ProjectCommitBatch,
         allow_reconnect: bool,
     ) -> StoreResult<(CommitReceipt, Option<ProjectManifest>)> {
-        let (tx, root_path) = {
+        // 入队必须位于会话锁内，否则已校验过空闲的旧项目仍可能收到迟到写入。
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let (sent, root_path) = {
             let guard = self
                 .active
                 .lock()
@@ -422,40 +537,22 @@ impl ProjectSessionManager {
                 .as_ref()
                 .filter(|handle| handle.project_id == project_id)
                 .ok_or_else(|| ProjectStoreError::not_found("目标项目尚未打开，无法保存"))?;
-            (handle.tx.clone(), handle.root_path.clone())
+            (handle.tx.send(WorkerRequest::Commit { batch, reply: reply_tx }), handle.root_path.clone())
         };
-
-        // 如果上一次磁盘曾经断开导致执行线程已退出，允许在显式重连保存时无额外拷贝直接重建并重试。
-        let (reply_tx, reply_rx) = mpsc::channel();
-        let reply_rx = match tx.send(WorkerRequest::Commit {
-            batch,
-            reply: reply_tx,
-        }) {
+        let reply_rx = match sent {
             Ok(()) => reply_rx,
             Err(mpsc::SendError(WorkerRequest::Commit { batch: unsent, .. }))
                 if allow_reconnect && ensure_plain_dir_chain(&root_path).is_ok() =>
             {
                 self.reconnect_active(project_id, root_path.clone())?;
-                let next_tx = {
-                    let guard = self
-                        .active
-                        .lock()
-                        .map_err(|_| ProjectStoreError::internal("项目会话管理器状态异常"))?;
-                    guard
-                        .as_ref()
-                        .filter(|handle| handle.project_id == project_id)
-                        .map(|handle| handle.tx.clone())
-                        .ok_or_else(|| ProjectStoreError::directory_unavailable("重连后会话不可用"))?
-                };
                 let (retry_tx, retry_rx) = mpsc::channel();
-                next_tx
-                    .send(WorkerRequest::Commit {
-                        batch: unsent,
-                        reply: retry_tx,
-                    })
-                    .map_err(|_| {
-                        ProjectStoreError::directory_unavailable("项目工程库重连后写入失败")
-                    })?;
+                let guard = self.active.lock()
+                    .map_err(|_| ProjectStoreError::internal("项目会话管理器状态异常"))?;
+                let handle = guard.as_ref()
+                    .filter(|handle| handle.project_id == project_id && handle.root_path == root_path)
+                    .ok_or_else(|| ProjectStoreError::directory_unavailable("重连后会话不可用"))?;
+                handle.tx.send(WorkerRequest::Commit { batch: unsent, reply: retry_tx })
+                    .map_err(|_| ProjectStoreError::directory_unavailable("项目工程库重连后写入失败"))?;
                 retry_rx
             }
             Err(_) => {
@@ -489,6 +586,9 @@ impl ProjectSessionManager {
             .active
             .lock()
             .map_err(|_| ProjectStoreError::internal("项目会话管理器状态异常"))?;
+        if !guard.as_ref().is_some_and(|handle| handle.project_id == project_id && handle.root_path == root_path) {
+            return Err(ProjectStoreError::version_conflict("原项目位置已变化，已取消旧连接重试"));
+        }
         if let Some(mut previous) = guard.take() {
             previous.close_gracefully();
         }

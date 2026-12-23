@@ -281,6 +281,33 @@ it.each([false, true])('pastes PNG via actual clipboard handler, ungroups once, 
   }
 });
 
+it.each(['/home/user/项目', '/Users/Author/My Project', '//server/share/项目'])(
+  'adopts and moves a verified image inside %s without fallback copying', async (directory) => {
+    fixture.directory = directory;
+    const source = await setupOrdinaryLegacy();
+    await expect(useAppStore.getState().enableSingleFileGrouping(source.id, source.data.filePath!)).resolves.toBe(true);
+    place(true);
+    await useAppStore.getState().syncGroupFiles();
+    expect(fixture.current).toBe('Group/portrait.png');
+    place(false);
+    await useAppStore.getState().syncGroupFiles();
+    expect(fixture.current).toBe('portrait.png');
+    expect(fixture.nativeMove).toHaveBeenCalledTimes(2);
+    expect(fixture.fallbackCopy).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['/home/user/PROJECT', '/home/user/project-copy', 'relative'])(
+  'rejects adoption from a separate or relative directory %s', async (directory) => {
+    fixture.directory = directory;
+    const source = await setupOrdinaryLegacy();
+    fixture.directory = '/home/user/project';
+    await expect(useAppStore.getState().enableSingleFileGrouping(source.id, source.data.filePath!)).resolves.toBe(false);
+    expect(fixture.registration).not.toHaveBeenCalled();
+    expect(fixture.nativeMove).not.toHaveBeenCalled();
+  },
+);
+
 it('opts in the exact old linked node only and upgrades its own undo snapshots before subsequent grouping', async () => {
   fixture.clipboard = true; fixture.clipboardSha = fixture.proof.sha256; fixture.clipboardBytes = fixture.proof.bytes;
   fixture.folder = 'Manual-Group';
