@@ -112,7 +112,7 @@ impl NativeBlenderJobRunner {
     #[cfg(any(windows, target_os = "macos"))]
     fn run_native(
         &self,
-        job: PreparedBlenderJob,
+        mut job: PreparedBlenderJob,
         cancellation: BlenderJobCancellation,
         progress: BlenderJobProgressReporter,
     ) -> Result<BlenderCollectCandidate, BlenderJobRunnerFailure> {
@@ -120,7 +120,7 @@ impl NativeBlenderJobRunner {
             return Err(cancelled_failure());
         }
         let _ = progress.report(BlenderJobProgressPhase::Preparing, 0, 4);
-        let layout = prepare_job_layout(&job).map_err(result_failure)?;
+        let layout = prepare_job_layout(&mut job).map_err(result_failure)?;
 
         if cancellation.is_cancelled() {
             cleanup_job_directory(&job.trusted.private_root, &layout.job_directory);
@@ -404,6 +404,7 @@ struct JobLayout {
     job_directory: PathBuf,
     output_directory: PathBuf,
     previous_artifacts: Vec<BlenderResultArtifact>,
+    cinema_frames: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -432,17 +433,29 @@ struct StagedInput {
     bytes: u64,
 }
 
-fn prepare_job_layout(job: &PreparedBlenderJob) -> Result<JobLayout, String> {
-    let scene_relative = format!(
-        "director/scenes/{}/scene-r{}-{}.json",
-        job.request.scene_id, job.request.scene_revision, job.request.scene_sha256
-    );
-    let scene_path = join_project_relative(&job.trusted.project_root, &scene_relative)?;
-    let scene_bytes =
-        read_bounded_plain_file(&job.trusted.project_root, &scene_path, MAX_SCENE_BYTES)?;
-    if format!("{:x}", Sha256::digest(&scene_bytes)) != job.request.scene_sha256 {
-        return Err("Director Scene 内容哈希不匹配".to_string());
-    }
+fn prepare_job_layout(job: &mut PreparedBlenderJob) -> Result<JobLayout, String> {
+    let (scene_bytes, cinema_frames) =
+        if job.request.scene_source == BlenderSceneSource::CinemaCycles {
+            // 快照已在 Job 入口校验摘要，仅写入私有 input/scene.json，暂存后立即释放。
+            let snapshot = job
+                .request
+                .cinema_snapshot
+                .take()
+                .ok_or("电影渲染缺少快照")?;
+            (snapshot.json.into_bytes(), Some(snapshot.frames))
+        } else {
+            let scene_relative = format!(
+                "director/scenes/{}/scene-r{}-{}.json",
+                job.request.scene_id, job.request.scene_revision, job.request.scene_sha256
+            );
+            let scene_path = join_project_relative(&job.trusted.project_root, &scene_relative)?;
+            let bytes =
+                read_bounded_plain_file(&job.trusted.project_root, &scene_path, MAX_SCENE_BYTES)?;
+            if format!("{:x}", Sha256::digest(&bytes)) != job.request.scene_sha256 {
+                return Err("Director Scene 内容哈希不匹配".to_string());
+            }
+            (bytes, None)
+        };
 
     let (previous_artifacts, base_artifact) = load_previous_manifest(job)?;
     if job.request.scene_source == BlenderSceneSource::SavedBlender && base_artifact.is_none() {
@@ -457,6 +470,7 @@ fn prepare_job_layout(job: &PreparedBlenderJob) -> Result<JobLayout, String> {
         output_directory: job_directory.join("output"),
         job_directory,
         previous_artifacts,
+        cinema_frames,
     })
 }
 
@@ -630,6 +644,12 @@ fn collect_and_commit(
         job.request.target_frame,
         &staged.artifact_candidates,
     )?;
+    if let Some(frames) = layout.cinema_frames {
+        let [media] = staged.artifact_candidates.as_slice() else {
+            return Err("电影渲染应仅返回一项媒体".to_string());
+        };
+        validate_cinema_timeline(media, frames)?;
+    }
     validate_output_directory(&layout.output_directory, &staged.artifact_candidates)?;
 
     let mut artifacts = layout.previous_artifacts.clone();
@@ -716,6 +736,22 @@ fn append_latest_artifact(
     artifacts.push(artifact);
 }
 
+fn validate_cinema_timeline(artifact: &StagedArtifact, frames: u64) -> Result<(), String> {
+    let valid = match artifact.kind {
+        BlenderResultArtifactKind::FrameImage => artifact.frame.is_some_and(|frame| frame < frames),
+        BlenderResultArtifactKind::ReferenceVideo => {
+            artifact.start_frame == Some(0)
+                && artifact.end_frame == Some(frames - 1)
+                && artifact.fps.as_ref().and_then(|fps| fps.as_f64()) == Some(24.0)
+        }
+        BlenderResultArtifactKind::BlendProject => false,
+    };
+    if !valid {
+        return Err("电影产物时间轴与请求不符".to_string());
+    }
+    Ok(())
+}
+
 fn validate_operation_artifacts(
     operation: BlenderJobOperation,
     scene_source: BlenderSceneSource,
@@ -747,17 +783,15 @@ fn validate_operation_artifacts(
         .iter()
         .filter(|artifact| artifact.kind == BlenderResultArtifactKind::BlendProject)
         .count();
-    let exact = match operation {
-        BlenderJobOperation::OpenEditor => {
-            artifacts.len() == 2 && frame_count == 1 && video_count == 0 && blend_count == 1
-        }
-        BlenderJobOperation::RenderFrame => {
-            artifacts.len() == 2 && frame_count == 1 && video_count == 0 && blend_count == 1
-        }
-        BlenderJobOperation::RenderVideo => {
-            artifacts.len() == 2 && frame_count == 0 && video_count == 1 && blend_count == 1
-        }
-    };
+    let cinema = scene_source == BlenderSceneSource::CinemaCycles;
+    let expected_blends = usize::from(!cinema);
+    let exact = artifacts.len() == expected_blends + 1
+        && blend_count == expected_blends
+        && match operation {
+            BlenderJobOperation::OpenEditor => !cinema && frame_count == 1 && video_count == 0,
+            BlenderJobOperation::RenderFrame => frame_count == 1 && video_count == 0,
+            BlenderJobOperation::RenderVideo => frame_count == 0 && video_count == 1,
+        };
     if !exact {
         return Err("Blender Job artifact 集合无效".to_string());
     }
@@ -893,6 +927,72 @@ fn artifact_limit(kind: BlenderResultArtifactKind) -> u64 {
 #[cfg(test)]
 #[path = "artifact_validation_tests.rs"]
 mod artifact_validation_tests;
+
+#[cfg(test)]
+mod cinema_tests {
+    use super::*;
+
+    fn candidate(kind: BlenderResultArtifactKind) -> StagedArtifact {
+        let video = kind == BlenderResultArtifactKind::ReferenceVideo;
+        StagedArtifact {
+            artifact_id: format!("{}-{}", artifact_prefix(kind), "a".repeat(64)),
+            staged_file_name: staged_file_name(kind).to_owned(),
+            mime_type: kind.expected_mime_type().to_owned(),
+            sha256: "a".repeat(64),
+            bytes: 64,
+            frame: (kind == BlenderResultArtifactKind::FrameImage).then_some(0),
+            start_frame: video.then_some(0),
+            end_frame: video.then_some(119),
+            fps: video.then(|| 24.into()),
+            kind,
+        }
+    }
+
+    #[test]
+    fn cinema_cycles_requires_exact_media_without_a_blend() {
+        use BlenderJobOperation::{OpenEditor, RenderFrame, RenderVideo};
+        use BlenderResultArtifactKind::{BlendProject, FrameImage, ReferenceVideo};
+        use BlenderSceneSource::{CinemaCycles, DirectorScene};
+        for (operation, kind, target) in [
+            (RenderFrame, FrameImage, Some(0)),
+            (RenderVideo, ReferenceVideo, None),
+        ] {
+            let mut output = vec![candidate(kind)];
+            let accepts = |source, items: &[StagedArtifact]| {
+                validate_operation_artifacts(operation, source, target, items).is_ok()
+            };
+            assert!(accepts(CinemaCycles, &output));
+            assert!(!accepts(DirectorScene, &output));
+            assert!(!accepts(CinemaCycles, &[]));
+            output.push(candidate(BlendProject));
+            assert!(!accepts(CinemaCycles, &output));
+            assert!(accepts(DirectorScene, &output));
+        }
+        assert!(validate_operation_artifacts(
+            OpenEditor,
+            CinemaCycles,
+            None,
+            &[candidate(FrameImage)]
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn cinema_cycles_rejects_foreign_timing() {
+        let mut video = candidate(BlenderResultArtifactKind::ReferenceVideo);
+        assert!(validate_cinema_timeline(&video, 120).is_ok());
+        assert!(validate_cinema_timeline(&video, 121).is_err());
+        video.start_frame = Some(1);
+        assert!(validate_cinema_timeline(&video, 120).is_err());
+        video.start_frame = Some(0);
+        video.fps = Some(30.into());
+        assert!(validate_cinema_timeline(&video, 120).is_err());
+        let mut image = candidate(BlenderResultArtifactKind::FrameImage);
+        assert!(validate_cinema_timeline(&image, 120).is_ok());
+        image.frame = Some(120);
+        assert!(validate_cinema_timeline(&image, 120).is_err());
+    }
+}
 
 fn verify_artifact_file(
     root: &Path,

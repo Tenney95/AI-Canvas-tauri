@@ -6,6 +6,8 @@ import { open } from '@tauri-apps/plugin-dialog';
 import type { DirectorSceneSource } from '../../types/directorOperation';
 import type { CanvasContext } from '../../types/project';
 import { assertProjectExpectedContextCurrent, parseProjectExpectedContext } from '../projectExecutionContext';
+import { sha256Hex } from '../fs/projectFiles';
+import { CINEMA_FPS } from './cinema/schema';
 import type {
   DirectorBlendProjectArtifact,
   DirectorFrameImageArtifact,
@@ -86,6 +88,26 @@ export interface DirectorBlenderRunInput {
   sceneSource?: DirectorSceneSource;
   scultaPreviewId?: string;
 }
+
+interface CinemaCyclesInput {
+  operation: 'render-frame' | 'render-video';
+  projectId: string;
+  directorInstanceId: string;
+  expectedContext: Readonly<CanvasContext>;
+  targetFrame?: number;
+  cinemaSnapshot: string;
+}
+
+interface CinemaBinding {
+  sceneSource: 'cinema-cycles';
+  sceneId: string;
+  sha256: string;
+  frames: number;
+  targetFrame?: number;
+  cinemaSnapshot: string;
+}
+
+type BlenderBinding = ReturnType<typeof normalizeRunInput> | CinemaBinding;
 
 export interface DirectorBlenderArtifactProjection {
   mediaUrl: string;
@@ -370,15 +392,27 @@ function lastArtifact<T extends DirectorFrameImageArtifact | DirectorReferenceVi
   return [...artifacts].reverse().find((artifact) => artifact.kind === kind) as T | undefined;
 }
 
+function assertCinemaResult(manifest: DirectorResultManifest, binding: CinemaBinding): void {
+  const [media] = manifest.artifacts;
+  if (manifest.sceneId !== binding.sceneId || manifest.sceneRevision !== 1
+    || manifest.sceneSha256 !== binding.sha256 || manifest.artifacts.length !== 1
+    || (binding.targetFrame === undefined
+      ? media.kind !== 'reference-video' || media.startFrame !== 0
+        || media.endFrame !== binding.frames - 1 || media.fps !== CINEMA_FPS
+      : media.kind !== 'frame-image' || media.frame !== binding.targetFrame)) {
+    throw new Error('精渲结果与当前镜头不匹配');
+  }
+}
+
 function normalizeCollectedResult(
   value: CollectedBlenderResult,
   projectRoot: string,
-  sceneReference: DirectorSceneReference,
-  previousManifestReference?: DirectorResultManifestReference,
+  binding: BlenderBinding,
 ): DirectorBlenderRunResult {
   const manifest = normalizeDirectorResultManifest(value.manifest);
   const manifestReference = normalizeDirectorResultManifestReference(value.manifestReference);
-  assertDirectorManifestMatchesScene(manifest, sceneReference);
+  if (binding.sceneSource === 'cinema-cycles') assertCinemaResult(manifest, binding);
+  else assertDirectorManifestMatchesScene(manifest, binding.sceneReference);
 
   if (manifest.producer.runtime !== 'blender') {
     throw new Error('Blender Job 返回了错误的结果生产者');
@@ -391,9 +425,8 @@ function normalizeCollectedResult(
   ) {
     throw new Error('Blender 结果清单引用与清单身份不匹配');
   }
-  const expectedManifestRevision = previousManifestReference
-    ? previousManifestReference.manifestRevision + 1
-    : 1;
+  const previous = binding.sceneSource === 'cinema-cycles' ? undefined : binding.previousManifestReference;
+  const expectedManifestRevision = previous ? previous.manifestRevision + 1 : 1;
   if (manifest.manifestRevision !== expectedManifestRevision) {
     throw new Error('Blender 结果清单 revision 与启动绑定不匹配');
   }
@@ -428,7 +461,62 @@ export async function runDirectorBlenderOperation(
   options: DirectorBlenderRunOptions = {},
 ): Promise<DirectorBlenderRunResult> {
   assertDesktopRuntime();
-  const { sceneReference, previousManifestReference, sceneSource } = normalizeRunInput(input);
+  return runBlenderJob(input, normalizeRunInput(input), options);
+}
+
+function cinemaFrameCount(snapshot: string): number {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(snapshot);
+  } catch (cause) {
+    throw new Error('精渲快照无效', { cause });
+  }
+  if (typeof parsed !== 'object' || parsed === null || !('version' in parsed) || parsed.version !== 1
+    || !('frames' in parsed) || typeof parsed.frames !== 'number' || !Number.isInteger(parsed.frames)
+    || parsed.frames < 5 * CINEMA_FPS || parsed.frames > 15 * CINEMA_FPS) {
+    throw new Error('精渲快照无效');
+  }
+  return parsed.frames;
+}
+
+/** 仅接受电影编辑器生成的快照。没有 Director Scene 文件，也不继承任何旧 .blend。 */
+export async function runDirectorCinemaCycles(
+  input: CinemaCyclesInput,
+  options: DirectorBlenderRunOptions = {},
+): Promise<DirectorBlenderRunResult> {
+  assertDesktopRuntime();
+  options.signal?.throwIfAborted();
+  const { operation, projectId, directorInstanceId, targetFrame, expectedContext, cinemaSnapshot } = input;
+  if (!expectedContext || (operation !== 'render-frame' && operation !== 'render-video')
+    || Object.keys(input).some((key) => ![
+      'operation', 'projectId', 'directorInstanceId', 'targetFrame', 'expectedContext', 'cinemaSnapshot',
+    ].includes(key))) throw new Error('精渲请求无效');
+  if (typeof cinemaSnapshot !== 'string') throw new Error('精渲快照无效');
+  const maximum = 24 * 1024 * 1024;
+  if (cinemaSnapshot.length > maximum) throw new Error('模型过于复杂，超出精渲上限');
+  const bytes = new TextEncoder().encode(cinemaSnapshot);
+  if (bytes.byteLength > maximum) throw new Error('模型过于复杂，超出精渲上限');
+  const frames = cinemaFrameCount(cinemaSnapshot);
+  if (operation === 'render-frame'
+    ? targetFrame === undefined || !Number.isInteger(targetFrame) || targetFrame < 0 || targetFrame >= frames
+    : targetFrame !== undefined) throw new Error('精渲请求无效');
+  const sha256 = await sha256Hex(bytes);
+  options.signal?.throwIfAborted();
+  return runBlenderJob(
+    { operation, projectId, directorInstanceId, targetFrame, expectedContext },
+    { sceneSource: 'cinema-cycles', sceneId: `cinema-${sha256.slice(0, 24)}`, sha256, frames, targetFrame, cinemaSnapshot },
+    options,
+  );
+}
+
+async function runBlenderJob(
+  input: Pick<DirectorBlenderRunInput, 'operation' | 'projectId' | 'expectedContext' | 'directorInstanceId' | 'targetFrame' | 'scultaPreviewId'>,
+  binding: BlenderBinding,
+  options: DirectorBlenderRunOptions,
+): Promise<DirectorBlenderRunResult> {
+  const { sceneSource } = binding;
+  const cinema = sceneSource === 'cinema-cycles';
+  const previousManifestReference = cinema ? undefined : binding.previousManifestReference;
   const expectedContext = input.expectedContext === undefined ? undefined : parseProjectExpectedContext(input.expectedContext);
   if (expectedContext && (expectedContext.kind !== 'canvas' || expectedContext.canvasId !== input.projectId)) {
     throw new Error('Blender 目标画布上下文无效');
@@ -441,7 +529,8 @@ export async function runDirectorBlenderOperation(
   assertCurrent();
   if (options.signal?.aborted) throw abortError();
 
-  const installation = await prepareDirectorBlenderInstallation();
+  const installation = cinema ? getSelectedDirectorBlenderInstallation() : await prepareDirectorBlenderInstallation();
+  if (!installation) throw new Error('请先选择 Blender');
   assertCurrent();
   if (sceneSource === 'saved-blender') {
     if (supportsSavedScene === null) await discoverInstallations();
@@ -463,8 +552,16 @@ export async function runDirectorBlenderOperation(
   const cancelActiveJob = (): Promise<void> => {
     if (!jobId) return Promise.resolve();
     if (!cancelPromise) {
-      cancelPromise = invokeBlender('cancel_blender_job', { request: { jobId } })
-        .then(() => undefined);
+      const request = { jobId };
+      cancelPromise = invokeBlender<DirectorBlenderJobStatus>('cancel_blender_job', { request })
+        .then(async (status) => {
+          // The worker can hold the single render slot until its child exits.
+          if (!cinema) return;
+          for (let attempt = 0; status.state === 'cancelling' && attempt < 18; attempt++) {
+            await sleep(JOB_POLL_INTERVAL_MS);
+            status = await invokeBlender<DirectorBlenderJobStatus>('get_blender_job_status', { request });
+          }
+        });
     }
     return cancelPromise;
   };
@@ -488,21 +585,23 @@ export async function runDirectorBlenderOperation(
         installationId: installation.installationId,
         operation: input.operation,
         // 旧桌面后端拒绝未知字段；默认模式沿用原有 IPC 形状。
-        ...(sceneSource === 'saved-blender' ? { sceneSource } : {}),
-        ...(input.scultaPreviewId ? { scultaPreviewId: input.scultaPreviewId } : {}),
+        ...(sceneSource === 'director-scene' ? {} : { sceneSource }),
+        ...(cinema ? { cinemaSnapshot: binding.cinemaSnapshot } : {}),
+        ...(!cinema && input.scultaPreviewId ? { scultaPreviewId: input.scultaPreviewId } : {}),
         projectGrantId,
         projectId: input.projectId,
         ...(expectedContext ? { expectedContext } : {}),
         directorInstanceId: input.directorInstanceId,
-        sceneId: sceneReference.sceneId,
-        sceneRevision: sceneReference.revision,
-        sceneSha256: sceneReference.sha256,
+        sceneId: cinema ? binding.sceneId : binding.sceneReference.sceneId,
+        sceneRevision: cinema ? 1 : binding.sceneReference.revision,
+        sceneSha256: cinema ? binding.sha256 : binding.sceneReference.sha256,
         previousManifestRevision: previousManifestReference?.manifestRevision ?? null,
         previousManifestSha256: previousManifestReference?.sha256 ?? null,
         targetFrame: input.operation === 'render-frame' ? input.targetFrame ?? null : null,
       },
     });
     jobId = status.jobId;
+    assertCurrent();
     reportStatus(options.onStatus, status);
 
     for (;;) {
@@ -516,26 +615,26 @@ export async function runDirectorBlenderOperation(
         const collected = await invokeBlender<CollectedBlenderResult>('collect_blender_job_result', {
           request: { jobId },
         });
+        jobId = null;
         assertCurrent();
-        operationResult = normalizeCollectedResult(
-          collected,
-          projectRoot,
-          sceneReference,
-          previousManifestReference,
-        );
+        operationResult = normalizeCollectedResult(collected, projectRoot, binding);
         break;
       }
       if (status.state === 'failed') {
+        jobId = null;
         throw new Error(status.failure?.message || 'Blender Job 执行失败');
       }
       if (status.state === 'cancelled') {
+        jobId = null;
         throw options.signal?.aborted ? abortError() : new Error('Blender 任务已取消');
       }
 
       await sleep(JOB_POLL_INTERVAL_MS);
+      assertCurrent();
       status = await invokeBlender<DirectorBlenderJobStatus>('get_blender_job_status', {
         request: { jobId },
       });
+      assertCurrent();
       reportStatus(options.onStatus, status);
     }
   } catch (error) {
@@ -543,7 +642,8 @@ export async function runDirectorBlenderOperation(
     operationFailure = error;
   } finally {
     options.signal?.removeEventListener('abort', onAbort);
-    if (options.signal?.aborted) await cancelActiveJob().catch(() => undefined);
+    // 上下文过期或轮询异常时，原生任务仍可能占用设备。先取消，再撤销项目授权。
+    if (operationFailed || options.signal?.aborted) await cancelActiveJob().catch(() => undefined);
     if (projectGrantId) {
       try {
         await invokeBlender('revoke_blender_project_grant', {

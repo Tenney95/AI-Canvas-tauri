@@ -28,6 +28,7 @@ EXPECTED_TEMPLATE_VERSION = 1
 EDITOR_SESSION_KEY = "ai_canvas_director_editor_session_v1"
 MAX_REQUEST_BYTES = 64 * 1024
 MAX_SCENE_BYTES = 2 * 1024 * 1024
+MAX_CINEMA_BYTES = 24 * 1024 * 1024
 MAX_BLEND_BYTES = 4 * 1024 * 1024 * 1024
 MAX_SCULTA_GLB_BYTES = 8 * 1024 * 1024
 MAX_ENTITIES = 256
@@ -276,7 +277,7 @@ def _validate_request(value):
     if operation not in {"open-editor", "render-frame", "render-video"}:
         raise ProtocolError("request operation is unsupported")
     scene_source = value.get("sceneSource", "director-scene")
-    if scene_source not in {"director-scene", "saved-blender"}:
+    if scene_source not in {"director-scene", "saved-blender", "cinema-cycles"}:
         raise ProtocolError("request scene source is unsupported")
     request = {
         "jobId": _identifier(value.get("jobId"), "request.jobId"),
@@ -331,6 +332,13 @@ def _validate_request(value):
                 glb.get("bytes"), "request.scultaGlb.bytes", minimum=20, maximum=MAX_SCULTA_GLB_BYTES
             ),
         }
+    if scene_source == "cinema-cycles" and (
+        operation == "open-editor" or request["baseBlend"] is not None
+        or request["sceneRevision"] != 1 or request["manifestRevision"] != 1
+        or request["sceneId"] != "cinema-" + request["sceneSha256"][:24]
+        or (operation == "render-frame" and request["targetFrame"] is None)
+    ):
+        raise ProtocolError("invalid cinema render binding")
     if operation == "render-frame":
         if scene_source == "director-scene" and request["targetFrame"] is None:
             raise ProtocolError("Director Scene frame render requires a target frame")
@@ -1114,11 +1122,39 @@ def _write_result(output_dir, request, artifacts):
         raise ProtocolError("job result could not be committed") from error
 
 
+def _cinema_module(name):
+    # Only the two hash-checked siblings below. Never put the job directory on sys.path.
+    from importlib.util import module_from_spec, spec_from_file_location
+    path = Path(__file__).with_name(name + ".py")
+    spec = spec_from_file_location(name, path)
+    if spec is None or spec.loader is None or path.is_symlink():
+        raise MissingCapabilityError("cinema renderer is unavailable")
+    module = module_from_spec(spec)
+    previous = sys.dont_write_bytecode
+    try:
+        sys.dont_write_bytecode = True
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous
+    return module
+
+
 def _run_job(job_dir):
     request_value, _ = _read_json(job_dir / "request.json", MAX_REQUEST_BYTES, "request")
     request = _validate_request(request_value)
-    scene_value, scene_bytes = _read_json(job_dir / "input" / "scene.json", MAX_SCENE_BYTES, "scene")
-    scene_data = _validate_scene(scene_value, scene_bytes, request)
+    cinema = request["sceneSource"] == "cinema-cycles"
+    scene_limit = MAX_CINEMA_BYTES if cinema else MAX_SCENE_BYTES
+    scene_value, scene_bytes = _read_json(job_dir / "input" / "scene.json", scene_limit, "scene")
+    if cinema:
+        if hashlib.sha256(scene_bytes).hexdigest() != request["sceneSha256"]:
+            raise ProtocolError("cinema snapshot digest mismatch")
+        cycles = _cinema_module("ai_canvas_cinema_cycles")
+        try:
+            cycles.validate(scene_value, request["targetFrame"])
+        except ValueError as error:
+            raise ProtocolError("invalid cinema snapshot") from error
+    else:
+        scene_data = _validate_scene(scene_value, scene_bytes, request)
 
     output_dir = job_dir / "output"
     if output_dir.is_symlink():
@@ -1131,13 +1167,23 @@ def _run_job(job_dir):
     else:
         output_dir.mkdir()
 
-    loaded = _load_base_scene(job_dir, request, scene_data)
-    if loaded is None:
-        scene, cameras, shots = _build_scene(scene_data, request)
+    if cinema:
+        environment = _cinema_module("ai_canvas_cinema_environment")
+        _clear_scene()
+        target_frame, effective_fps = request["targetFrame"], 24
+        scene = bpy.context.scene
+        try:
+            cycles.build(scene, scene_value, target_frame, environment.build_environment)
+        except cycles.CyclesUnavailable as error:
+            raise MissingCapabilityError("Blender Cycles is unavailable") from error
     else:
-        scene, cameras, shots = loaded
+        loaded = _load_base_scene(job_dir, request, scene_data)
+        if loaded is None:
+            scene, cameras, shots = _build_scene(scene_data, request)
+        else:
+            scene, cameras, shots = loaded
+        target_frame, effective_fps = _configure_job_scene(scene, cameras, shots, scene_data, request)
     operation = request["operation"]
-    target_frame, effective_fps = _configure_job_scene(scene, cameras, shots, scene_data, request)
 
     artifacts = []
     blend_path = output_dir / "project.blend"
@@ -1186,6 +1232,16 @@ def _run_job(job_dir):
         video_path = output_dir / "reference.mp4"
         scene.render.filepath = str(video_path)
         _configure_output(scene, video=True)
+        if cinema:
+            # Reserve space for stereo audio under the shared 64 MiB media limit,
+            # including a 15-second clip on hosts that mux PCM instead of AAC.
+            scene.render.ffmpeg.constant_rate_factor = "NONE"
+            scene.render.ffmpeg.video_bitrate = 22000
+            scene.render.ffmpeg.maxrate = 26000
+            scene.render.ffmpeg.buffersize = 2000
+            scene.render.ffmpeg.gopsize = 24
+            scene.render.ffmpeg.use_max_b_frames = True
+            scene.render.ffmpeg.max_b_frames = 0
         _require_finished(
             bpy.ops.render.render(animation=True),
             "AI Canvas video render",
@@ -1200,20 +1256,21 @@ def _run_job(job_dir):
             fps=effective_fps,
         ))
 
-    _require_finished(
-        bpy.ops.wm.save_as_mainfile(
-            filepath=str(blend_path),
-            copy=True,
-            compress=False,
-        ),
-        "AI Canvas Blender project save",
-    )
-    artifacts.append(_artifact(
-        blend_path,
-        "blend",
-        "blend-project",
-        "application/x-blender",
-    ))
+    if not cinema:
+        _require_finished(
+            bpy.ops.wm.save_as_mainfile(
+                filepath=str(blend_path),
+                copy=True,
+                compress=False,
+            ),
+            "AI Canvas Blender project save",
+        )
+        artifacts.append(_artifact(
+            blend_path,
+            "blend",
+            "blend-project",
+            "application/x-blender",
+        ))
     _write_result(output_dir, request, artifacts)
 
 

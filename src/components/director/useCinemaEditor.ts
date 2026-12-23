@@ -4,6 +4,8 @@ import { isTauriEnv } from '../../services/fileService';
 import { cinemaExample, engineDesign, interceptor, wingDesign } from '../../services/director/cinema/blueprints';
 import { cinemaParts, cinemaSelection, CINEMA_FPS, replaceCinemaTarget } from '../../services/director/cinema/schema';
 import { cinemaError, cinemaModel, hasCinemaModel, requestCinemaCandidate } from '../../services/director/cinema/generation';
+import { cyclesError, exportCyclesFilm, previewCyclesFrame } from '../../services/director/cinema/cycles';
+import { chooseDirectorBlenderInstallation } from '../../services/director/directorBlenderRuntimeService';
 import { loadCinemaScene, saveCinemaFrame, saveCinemaScene, saveCinemaVideo, type CinemaCommit } from '../../services/director/cinema/service';
 import type { CinemaReference, CinemaScene, CinemaTarget } from '../../types/directorCinema';
 import type { CinemaBackend } from '../../services/director/cinema/sculta';
@@ -27,6 +29,7 @@ interface Preview {
 export interface CinemaDisplay {
   scene: CinemaScene;
   backend: CinemaBackend;
+  snapshot: (signal: AbortSignal) => Promise<string>;
   capture: (signal: AbortSignal) => Promise<string>;
   soundtrack: Promise<AudioBuffer>;
   movie: (signal: AbortSignal, progress: (ratio: number) => void) => Promise<string>;
@@ -80,6 +83,8 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
   const [busy, setBusy] = useState('');
   const [display, setDisplay] = useState<CinemaDisplay>();
   const [frame, setFrame] = useState(() => history ? firstView(history.current.scene) : 0);
+  const [cycles, setCycles] = useState(false);
+  const [trial, setTrial] = useState<{ scene: CinemaScene; frame: number; url: string }>();
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const [muted, setMuted] = useState(false);
@@ -102,6 +107,7 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
   }, [identity, projectId, data?.directorInstanceId, data?.directorRuntimeKind, onClose, cancel]);
 
   const resetSelection = useCallback(() => {
+    setTrial(undefined);
     setTarget(null);
     setInstruction('');
     setPreview(undefined);
@@ -180,9 +186,40 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
     });
   }, [current, ready, display, locked, preview, run, nodeId]);
 
+  const changeRenderer = (useCycles: boolean) => {
+    if (locked) return;
+    setCycles(useCycles);
+    setTrial(undefined);
+    setError('');
+  };
+
+  const chooseBlender = () => {
+    if (!cycles || locked) return;
+    void run('选择 Blender', async () => {
+      try { await chooseDirectorBlenderInstallation(); }
+      catch (cause) { if (!aborted(cause)) throw cause; }
+    }, cyclesError);
+  };
+
+  const tryFrame = () => {
+    if (!cycles || !desktop || !current || !ready || !display || locked || preview) return;
+    void run('Cycles 正在试渲当前帧', async (signal) => {
+      const url = await previewCyclesFrame(nodeId, current.reference, display, frame, signal);
+      signal.throwIfAborted();
+      setTrial({ scene: display.scene, frame, url });
+    }, cyclesError);
+  };
+
   const outputVideo = useCallback(() => {
     if (!desktop || !current?.reference || !ready || !display || locked || preview) return;
     const ref = current.reference;
+    if (cycles) {
+      void run('Cycles 正在精渲影片', async (signal) => {
+        await exportCyclesFilm(nodeId, ref, display, signal, () => setBusy('正在封装并保存影片'));
+        useAppStore.getState().showToast(t('影片已回填到视频节点'));
+      }, cyclesError);
+      return;
+    }
     void run('正在导出影片', async (signal) => {
       setProgress(0);
       try {
@@ -195,7 +232,7 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
       }
     }, (cause) => cause instanceof Error && cause.message === '当前设备不支持 1080p H.264 编码'
       ? cause.message : '导出失败，请检查显卡、编码器和项目存储');
-  }, [desktop, current, ready, display, locked, preview, run, nodeId]);
+  }, [desktop, current, ready, display, locked, preview, run, nodeId, cycles]);
 
   useEffect(() => {
     if (initial.current === 'editor' || !ready || !current?.reference || locked) return;
@@ -205,6 +242,7 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
   }, [ready, current, locked, outputFrame, outputVideo]);
 
   const seek = useCallback((value: number) => {
+    setTrial(undefined);
     setPlaying(false);
     setFrame(Math.max(0, Math.min(count - 1, Math.round(value))));
   }, [count]);
@@ -217,6 +255,7 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
 
   const play = useCallback(() => {
     if (!ready || locked) return;
+    setTrial(undefined);
     if (!playing) {
       if (frame >= count - 1) setFrame(0);
       // Create the audio device inside a user gesture. A muted preview never changes the rendered mix.
@@ -284,6 +323,7 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
 
   const select = (hit: CinemaTarget | null, exact = false) => {
     if (locked || preview || !ready) return;
+    setTrial(undefined);
     setPlaying(false);
     setError('');
     const next = !hit || exact || target?.actorId === hit.actorId ? hit : { actorId: hit.actorId };
@@ -291,6 +331,7 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
     setTarget(next);
   };
   const propose = (candidate: CinemaScene, local: boolean, source?: CinemaCommit) => {
+    setTrial(undefined);
     setPlaying(false);
     if (!local) { setTarget(null); setInstruction(''); setFrame(firstView(candidate)); }
     setPreview({ scene: candidate, original: false, local, source });
@@ -334,6 +375,9 @@ export function useCinemaEditor({ nodeId, onClose, initialAction = 'editor' }: C
   return {
     nodeId, data, current, desktop, scene, display, setDisplay, preview, target, frame, count, playing, ready,
     busy, locked, dirty, outdated, error, setError, instruction, setInstruction, select, resetSelection,
+    needsBlender: error === '未检测到唯一安装，请选择 Blender 应用' || error === 'Cycles 精渲失败，请检查 Blender、显存和项目存储',
+    cycles, changeRenderer, tryFrame, chooseBlender, dismissTrial: () => setTrial(undefined),
+    trial: ready && trial && trial.scene === scene && trial.frame === frame ? trial.url : undefined,
     canUndo: !!history?.past.length && !preview && !locked && ready,
     canRedo: !!history?.future.length && !preview && !locked && ready,
     model, provider, setSelection, description, setDescription, canGenerate, canRedesign, generate,

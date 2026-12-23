@@ -70,6 +70,7 @@ function surface(piece: CinemaPiece, scene: CinemaScene) {
   const { finish } = piece;
   const night = scene.environment.sky === 'night' || scene.environment.landscape === 'space';
   return new THREE.ShaderMaterial({
+    name: finish,
     uniforms: {
       paint: { value: new THREE.Color(piece.color) },
       polish: { value: finish === 'glass' ? 0.98 : finish === 'alloy' ? 0.71 : finish === 'rubber' ? 0.03 : 0.38 },
@@ -116,6 +117,12 @@ function surface(piece: CinemaPiece, scene: CinemaScene) {
         gl_FragColor=vec4(c,1./(1.+.02*length(ray)));
       }`,
   });
+}
+
+export function poseCinemaActor(root: THREE.Object3D, actor: CinemaScene['actors'][number], time: number) {
+  const { position, rotation } = samplePosition(actor.keyframes, time);
+  root.position.set(...position);
+  root.rotation.set(rad(rotation[0]), rad(rotation[1]), rad(rotation[2]), 'YXZ');
 }
 
 export async function buildCinemaActors(scene: CinemaScene, signal: AbortSignal) {
@@ -185,9 +192,7 @@ export async function buildCinemaActors(scene: CinemaScene, signal: AbortSignal)
     group, backend, objects, selection, dispose,
     at(time: number) {
       group.children.forEach((actor, i) => {
-        const { position, rotation } = samplePosition(scene.actors[i].keyframes, time);
-        actor.position.set(...position);
-        actor.rotation.set(rad(rotation[0]), rad(rotation[1]), rad(rotation[2]), 'YXZ');
+        poseCinemaActor(actor, scene.actors[i], time);
       });
       group.updateMatrixWorld(true);
     },

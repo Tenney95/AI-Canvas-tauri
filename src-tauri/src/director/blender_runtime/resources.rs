@@ -39,10 +39,14 @@ const CHARACTER_LICENSE_BYTES: &[u8] = include_bytes!(
 );
 const JOB_SCRIPT_BYTES: &[u8] =
     include_bytes!("../../../resources/blender-runtime/v1/jobs/ai_canvas_director_job_v1.py");
+const CINEMA_CYCLES_BYTES: &[u8] =
+    include_bytes!("../../../resources/blender-runtime/v1/jobs/ai_canvas_cinema_cycles.py");
+const CINEMA_ENVIRONMENT_BYTES: &[u8] =
+    include_bytes!("../../../resources/blender-runtime/v1/jobs/ai_canvas_cinema_environment.py");
 
 const SCHEMA_VERSION: u32 = 1;
 const PACKAGE_ID: &str = "ai-canvas-blender-runtime";
-const PACKAGE_VERSION: &str = "1.6.0";
+const PACKAGE_VERSION: &str = "1.7.1";
 const TEMPLATE_ID: &str = "ai_canvas_director";
 const TEMPLATE_VERSION: u32 = 1;
 const JOB_PROTOCOL: &str = "ai-canvas-blender-job-v1";
@@ -84,6 +88,8 @@ const CHARACTER_FEMALE_BLEND_PATH: &str = "scripts/startup/bl_app_templates_syst
 const CHARACTER_MALE_BLEND_PATH: &str = "scripts/startup/bl_app_templates_system/ai_canvas_director/assets/characters/ai_canvas_male_white.blend";
 const CHARACTER_LICENSE_PATH: &str = "scripts/startup/bl_app_templates_system/ai_canvas_director/assets/characters/License_Standard.txt";
 const JOB_SCRIPT_PATH: &str = "jobs/ai_canvas_director_job_v1.py";
+const CINEMA_CYCLES_PATH: &str = "jobs/ai_canvas_cinema_cycles.py";
+const CINEMA_ENVIRONMENT_PATH: &str = "jobs/ai_canvas_cinema_environment.py";
 
 const TEMPLATE_INIT_SHA256: &str =
     "9fe7ea19a56effa304937a381fca6e0d611a7bfcec08144c2e787ab9a40bdbf8";
@@ -99,7 +105,11 @@ const CHARACTER_MALE_BLEND_SHA256: &str =
     "767911283f1e09295057dc4bdbe5e79e4e80eddd525ad74af1041b35e7425df9";
 const CHARACTER_LICENSE_SHA256: &str =
     "c232257c8a2545520aa120cda96acb23d00a355d2e3339cba20b7ebf56f28a09";
-const JOB_SCRIPT_SHA256: &str = "0ad131a26821b3c8a220609bbc309c4c15d22975ede341562649bd2937bd2a31";
+const JOB_SCRIPT_SHA256: &str = "c1a83d3190fc79f1763120170a2813d4521e329bfea1abdd7677f8b70e848f78";
+const CINEMA_CYCLES_SHA256: &str =
+    "91c9a113246785ec68a249d96db954b2cc07d6cb384fbf649f27ff3457f6f896";
+const CINEMA_ENVIRONMENT_SHA256: &str =
+    "18cc0d7e833503c75edf97b81f62ce279bad1431059fff7b3e69bf6f713d4725";
 
 const TEMPLATE_INIT_SIZE: u64 = 55_195;
 const TEMPLATE_CAMERA_PREVIEW_SIZE: u64 = 23_463;
@@ -108,7 +118,9 @@ const TEMPLATE_STARTUP_BLEND_SIZE: u64 = 91_348;
 const CHARACTER_FEMALE_BLEND_SIZE: u64 = 560_000;
 const CHARACTER_MALE_BLEND_SIZE: u64 = 543_063;
 const CHARACTER_LICENSE_SIZE: u64 = 782;
-const JOB_SCRIPT_SIZE: u64 = 48_817;
+const JOB_SCRIPT_SIZE: u64 = 51_571;
+const CINEMA_CYCLES_SIZE: u64 = 15_114;
+const CINEMA_ENVIRONMENT_SIZE: u64 = 19_479;
 
 static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -128,7 +140,7 @@ struct EmbeddedResource {
     encoding: EmbeddedResourceEncoding,
 }
 
-const EMBEDDED_RESOURCES: [EmbeddedResource; 8] = [
+const EMBEDDED_RESOURCES: [EmbeddedResource; 10] = [
     EmbeddedResource {
         id: "template-init",
         relative_path: TEMPLATE_INIT_PATH,
@@ -191,6 +203,22 @@ const EMBEDDED_RESOURCES: [EmbeddedResource; 8] = [
         bytes: JOB_SCRIPT_SIZE,
         sha256: JOB_SCRIPT_SHA256,
         content: JOB_SCRIPT_BYTES,
+        encoding: EmbeddedResourceEncoding::CanonicalLfText,
+    },
+    EmbeddedResource {
+        id: "cinema-cycles",
+        relative_path: CINEMA_CYCLES_PATH,
+        bytes: CINEMA_CYCLES_SIZE,
+        sha256: CINEMA_CYCLES_SHA256,
+        content: CINEMA_CYCLES_BYTES,
+        encoding: EmbeddedResourceEncoding::CanonicalLfText,
+    },
+    EmbeddedResource {
+        id: "cinema-environment",
+        relative_path: CINEMA_ENVIRONMENT_PATH,
+        bytes: CINEMA_ENVIRONMENT_SIZE,
+        sha256: CINEMA_ENVIRONMENT_SHA256,
+        content: CINEMA_ENVIRONMENT_BYTES,
         encoding: EmbeddedResourceEncoding::CanonicalLfText,
     },
 ];
@@ -746,6 +774,25 @@ mod tests {
             canonicalize_lf_text(b"first\rsecond").expect_err("bare CR must be rejected"),
             BlenderResourceError::EmbeddedResourceMismatch
         );
+    }
+
+    #[test]
+    fn cinema_cycles_modules_are_installed_with_pinned_bytes() {
+        let root = TestDirectory::create();
+        let installed = install_embedded_blender_runtime(&root.0).unwrap();
+        for file in [
+            "ai_canvas_cinema_cycles.py",
+            "ai_canvas_cinema_environment.py",
+        ] {
+            let path = format!("jobs/{file}");
+            let resource = EMBEDDED_RESOURCES
+                .iter()
+                .find(|resource| resource.relative_path == path)
+                .expect("cinema modules must be pinned in the runtime package");
+            let bytes = fs::read(installed.runtime_root.join(path)).unwrap();
+            assert_eq!(bytes.len() as u64, resource.bytes);
+            assert_eq!(sha256_hex(&bytes), resource.sha256);
+        }
     }
 
     #[test]

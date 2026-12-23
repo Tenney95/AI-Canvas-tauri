@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "packageId": "ai-canvas-blender-runtime",
-  "packageVersion": "1.6.0",
+  "packageVersion": "1.7.1",
   "templateId": "ai_canvas_director",
   "templateVersion": 1,
   "jobProtocol": "ai-canvas-blender-job-v1",
@@ -68,8 +68,20 @@
     {
       "id": "job-script",
       "relativePath": "jobs/ai_canvas_director_job_v1.py",
-      "bytes": 48817,
-      "sha256": "0ad131a26821b3c8a220609bbc309c4c15d22975ede341562649bd2937bd2a31"
+      "bytes": 51571,
+      "sha256": "c1a83d3190fc79f1763120170a2813d4521e329bfea1abdd7677f8b70e848f78"
+    },
+    {
+      "id": "cinema-cycles",
+      "relativePath": "jobs/ai_canvas_cinema_cycles.py",
+      "bytes": 15114,
+      "sha256": "91c9a113246785ec68a249d96db954b2cc07d6cb384fbf649f27ff3457f6f896"
+    },
+    {
+      "id": "cinema-environment",
+      "relativePath": "jobs/ai_canvas_cinema_environment.py",
+      "bytes": 19479,
+      "sha256": "18cc0d7e833503c75edf97b81f62ce279bad1431059fff7b3e69bf6f713d4725"
     }
   ]
 }

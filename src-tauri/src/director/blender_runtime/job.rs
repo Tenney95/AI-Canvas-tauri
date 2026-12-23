@@ -31,6 +31,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 const SHUTDOWN_POLL: Duration = Duration::from_millis(10);
 const JOB_ID_DOMAIN: &[u8] = b"ai-canvas/blender-job/v1\0";
 const MAX_FRAME: u64 = 10_000_000;
+const MAX_CINEMA_SNAPSHOT_BYTES: usize = 24 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -46,6 +47,47 @@ pub enum BlenderSceneSource {
     #[default]
     DirectorScene,
     SavedBlender,
+    CinemaCycles,
+}
+
+#[derive(Clone)]
+pub(super) struct CinemaSnapshot {
+    pub(super) json: String,
+    pub(super) frames: u64,
+}
+
+impl fmt::Debug for CinemaSnapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CinemaSnapshot")
+            .field("frames", &self.frames)
+            .field("bytes", &self.json.len())
+            .finish()
+    }
+}
+
+fn deserialize_cinema_snapshot<'de, D>(d: D) -> Result<Option<CinemaSnapshot>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // Rust 只取时间轴作请求与产物绑定。固定脚本在构造场景前另行校验全部几何和预算。
+    #[derive(Deserialize)]
+    struct Timeline {
+        version: u8,
+        frames: u64,
+    }
+    let json = String::deserialize(d)?;
+    if json.len() > MAX_CINEMA_SNAPSHOT_BYTES {
+        return Err(serde::de::Error::custom("电影渲染快照过大"));
+    }
+    let timeline: Timeline =
+        serde_json::from_str(&json).map_err(|_| serde::de::Error::custom("电影渲染时间轴无效"))?;
+    if timeline.version != 1 || !(120..=360).contains(&timeline.frames) {
+        return Err(serde::de::Error::custom("电影渲染版本或帧数无效"));
+    }
+    Ok(Some(CinemaSnapshot {
+        json,
+        frames: timeline.frames,
+    }))
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -67,9 +109,33 @@ pub struct BlenderJobStartRequest {
     pub previous_manifest_sha256: Option<String>,
     pub target_frame: Option<u64>,
     pub sculta_preview_id: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_cinema_snapshot")]
+    pub(super) cinema_snapshot: Option<CinemaSnapshot>,
 }
 
 impl BlenderJobStartRequest {
+    fn valid_cinema_binding(&self) -> bool {
+        if self.scene_source != BlenderSceneSource::CinemaCycles {
+            return self.cinema_snapshot.is_none();
+        }
+        let Some(snapshot) = &self.cinema_snapshot else {
+            return false;
+        };
+        self.operation != BlenderJobOperation::OpenEditor
+            && self.scene_revision == 1
+            && self.previous_manifest_revision.is_none()
+            && self.previous_manifest_sha256.is_none()
+            && self.sculta_preview_id.is_none()
+            && self
+                .target_frame
+                .is_none_or(|frame| frame < snapshot.frames)
+            && self
+                .scene_id
+                .strip_prefix("cinema-")
+                .is_some_and(|id| id.len() == 24 && self.scene_sha256.starts_with(id))
+            && self.scene_sha256 == format!("{:x}", Sha256::digest(snapshot.json.as_bytes()))
+    }
+
     fn validate(&self) -> Result<(), BlenderJobCoreError> {
         if !is_valid_opaque_id(&self.installation_id)
             || !is_valid_opaque_id(&self.project_grant_id)
@@ -78,6 +144,7 @@ impl BlenderJobStartRequest {
             || !is_valid_scene_id(&self.scene_id)
             || !is_positive_safe_integer(self.scene_revision)
             || !is_valid_sha256(&self.scene_sha256)
+            || !self.valid_cinema_binding()
             || self.expected_context.as_ref().is_some_and(|context| !context.matches_canvas(&self.project_id, None))
         {
             return Err(BlenderJobCoreError::new(
@@ -687,7 +754,7 @@ impl BlenderJobCore {
 
     pub fn start(
         &self,
-        request: BlenderJobStartRequest,
+        mut request: BlenderJobStartRequest,
         trusted: BlenderJobTrustedContext,
     ) -> Result<BlenderJobStatus, BlenderJobCoreError> {
         request.validate()?;
@@ -759,10 +826,14 @@ impl BlenderJobCore {
                 updated_at_ms: now,
             };
             inner.active_job_id = Some(job_id.clone());
+            // 历史任务仅需保留绑定标识。大快照只移交工作线程，不进入保留记录。
+            let snapshot = request.cinema_snapshot.take();
+            let mut worker_request = request.clone();
+            worker_request.cinema_snapshot = snapshot;
             inner.jobs.insert(
                 job_id.clone(),
                 JobRecord {
-                    request: request.clone(),
+                    request,
                     status: status.clone(),
                     cancellation: Arc::clone(&cancellation),
                     candidate: None,
@@ -775,7 +846,7 @@ impl BlenderJobCore {
             let worker_job_id = job_id.clone();
             let worker_job = PreparedBlenderJob {
                 job_id: job_id.clone(),
-                request: request.clone(),
+                request: worker_request,
                 trusted,
             };
             let worker_cancellation = Arc::clone(&cancellation);
@@ -1355,6 +1426,7 @@ mod tests {
             previous_manifest_sha256: None,
             target_frame: Some(1),
             sculta_preview_id: None,
+            cinema_snapshot: None,
         }
     }
 
@@ -1422,6 +1494,98 @@ mod tests {
         assert!(!saved.has_same_binding(&portable));
         saved.target_frame = Some(MAX_FRAME + 1);
         assert!(saved.validate().is_err());
+    }
+
+    fn cinema_request(snapshot: &str) -> serde_json::Value {
+        let hash = format!("{:x}", Sha256::digest(snapshot.as_bytes()));
+        serde_json::json!({
+            "installationId": "installation-1", "operation": "render-frame",
+            "projectGrantId": "grant-1", "projectId": "project-1", "directorInstanceId": "director-1",
+            "sceneId": format!("cinema-{}", &hash[..24]), "sceneRevision": 1, "sceneSha256": hash,
+            "sceneSource": "cinema-cycles", "cinemaSnapshot": snapshot, "targetFrame": 119
+        })
+    }
+
+    #[test]
+    fn cinema_cycles_accepts_only_digest_bound_media_requests() {
+        let valid = cinema_request(r#"{"version":1,"frames":120,"camera":[]}"#);
+        let accepts = |value| {
+            serde_json::from_value::<BlenderJobStartRequest>(value)
+                .is_ok_and(|request| request.validate().is_ok())
+        };
+        assert!(
+            accepts(valid.clone()),
+            "valid Cycles frame must be accepted"
+        );
+        for (key, value) in [
+            ("sceneSource", serde_json::json!("director-scene")),
+            ("sceneSource", serde_json::json!("saved-blender")),
+            ("sceneId", serde_json::json!("cinema-1")),
+            ("sceneRevision", serde_json::json!(2)),
+            ("sceneSha256", serde_json::json!("d".repeat(64))),
+            ("targetFrame", serde_json::json!(120)),
+            ("targetFrame", serde_json::Value::Null),
+            ("cinemaSnapshot", serde_json::json!("{}")),
+            ("scultaPreviewId", serde_json::json!("a".repeat(64))),
+        ] {
+            let mut tampered = valid.clone();
+            tampered[key] = value;
+            assert!(!accepts(tampered), "{key}");
+        }
+        let mut missing = valid.clone();
+        missing.as_object_mut().unwrap().remove("cinemaSnapshot");
+        assert!(!accepts(missing));
+        let mut previous = valid.clone();
+        previous["previousManifestRevision"] = serde_json::json!(1);
+        previous["previousManifestSha256"] = serde_json::json!("a".repeat(64));
+        assert!(!accepts(previous));
+        let mut video = valid;
+        video["targetFrame"] = serde_json::Value::Null;
+        video["operation"] = serde_json::json!("render-video");
+        assert!(accepts(video.clone()));
+        video["operation"] = serde_json::json!("open-editor");
+        assert!(!accepts(video));
+    }
+
+    #[test]
+    fn cinema_cycles_rejects_invalid_timelines_and_oversized_utf8() {
+        for json in [
+            r#"{"version":1,"frames":119}"#,
+            r#"{"version":1,"frames":361}"#,
+            r#"{"version":2,"frames":120}"#,
+            r#"{"version":1,"frames":120.5}"#,
+            r#"{"version":1,"frames":120,"frames":121}"#,
+        ] {
+            assert!(
+                serde_json::from_value::<BlenderJobStartRequest>(cinema_request(json)).is_err()
+            );
+        }
+        let mut large = cinema_request(r#"{"version":1,"frames":120}"#);
+        let padding = "海".repeat(MAX_CINEMA_SNAPSHOT_BYTES / 3);
+        large["cinemaSnapshot"] =
+            serde_json::Value::String(format!(r#"{{"version":1,"frames":120,"pad":"{padding}"}}"#));
+        assert!(serde_json::from_value::<BlenderJobStartRequest>(large).is_err());
+    }
+
+    #[test]
+    fn cinema_cycles_job_history_does_not_retain_the_snapshot() {
+        let core = BlenderJobCore::with_dependencies(
+            Arc::new(ImmediateRunner),
+            Arc::new(FixedClock::default()),
+            Arc::new(FixedIds),
+            Arc::new(NoopBlenderJobEventSink),
+        );
+        let input: BlenderJobStartRequest = serde_json::from_value(cinema_request(
+            r#"{"version":1,"frames":360,"camera":["private-geometry"]}"#,
+        ))
+        .unwrap();
+        assert!(!format!("{input:?}").contains("private-geometry"));
+        let started = core.start(input, trusted()).unwrap();
+        assert!(core.shared.lock().jobs[&started.job_id]
+            .request
+            .cinema_snapshot
+            .is_none());
+        core.cancel(&started.job_id).unwrap();
     }
 
     #[test]

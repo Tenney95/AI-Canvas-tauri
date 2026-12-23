@@ -1,7 +1,8 @@
 /** Offline render. The live renderer retains the exact meshes used to approve the edit. */
 import {
-  AudioBufferSource, BufferTarget, CanvasSource, EncodedAudioPacketSource, Mp4OutputFormat, NullTarget, Output,
-  canEncodeAudio, canEncodeVideo, type EncodedPacket,
+  AudioBufferSource, BufferSource, BufferTarget, CanvasSource, EncodedAudioPacketSource, EncodedPacketSink,
+  EncodedVideoPacketSource, Input, MP4, Mp4OutputFormat, NullTarget, Output, canEncodeAudio, canEncodeVideo,
+  type EncodedPacket,
 } from 'mediabunny';
 import { blobToDataUrl } from '../../../store/store.utils';
 import type { CinemaScene } from '../../../types/directorCinema';
@@ -56,47 +57,32 @@ async function encodeScore(buffer: AudioBuffer, signal: AbortSignal) {
   }
 }
 
-export async function renderCinemaVideo(renderer: CinemaRenderer, scene: CinemaScene, soundtrack: AudioBuffer,
-  signal: AbortSignal, progress: (ratio: number) => void): Promise<string> {
-  signal.throwIfAborted();
+function checkedFrameCount(scene: CinemaScene, soundtrack: AudioBuffer) {
   const count = Math.round(scene.duration * CINEMA_FPS);
   if (soundtrack.length * CINEMA_FPS !== count * soundtrack.sampleRate || soundtrack.numberOfChannels !== 2) {
     throw new Error('声音与画面时长不匹配');
   }
-  const [avc, aac] = await Promise.all([
-    canEncodeVideo('avc', { width, height, bitrate: videoBitrate }).catch(() => false),
-    canEncodeAudio('aac', {
-      numberOfChannels: soundtrack.numberOfChannels, sampleRate: soundtrack.sampleRate, bitrate: audioBitrate,
-    }).catch(() => false),
-  ]);
+  return count;
+}
+
+async function muxMovie(video: CanvasSource | EncodedVideoPacketSource, soundtrack: AudioBuffer,
+  signal: AbortSignal, writeFrames: () => Promise<void>): Promise<string> {
+  const aac = await canEncodeAudio('aac', {
+    numberOfChannels: soundtrack.numberOfChannels, sampleRate: soundtrack.sampleRate, bitrate: audioBitrate,
+  }).catch(() => false);
   signal.throwIfAborted();
-  if (!avc) throw new Error('当前设备不支持 1080p H.264 编码');
   // WebKit adds leading samples. Match the timeline editor's PCM fallback there and if AAC is unavailable.
   const packets = aac && !/Macintosh|Mac OS X/.test(navigator.userAgent) ? await encodeScore(soundtrack, signal) : null;
   signal.throwIfAborted();
-  const surface = document.createElement('canvas');
-  surface.width = width;
-  surface.height = height;
-  const context = surface.getContext('2d', { alpha: false });
-  if (!context) throw new Error('无法创建视频画布');
   const target = new BufferTarget();
   const output = new Output({ target, format: new Mp4OutputFormat() });
-  const video = new CanvasSource(surface, { codec: 'avc', bitrate: videoBitrate, keyFrameInterval: 1 });
   const audio = packets ? new EncodedAudioPacketSource('aac') : new AudioBufferSource({ codec: 'pcm-s16' });
   let finalized = false;
   try {
     output.addVideoTrack(video, { frameRate: CINEMA_FPS });
     output.addAudioTrack(audio);
     await output.start();
-    for (let frame = 0; frame < count; frame++) {
-      signal.throwIfAborted();
-      drawExposure(renderer, context, frame);
-      await video.add(frame / CINEMA_FPS, 1 / CINEMA_FPS);
-      signal.throwIfAborted();
-      progress((frame + 1) / count);
-      // Let the webview paint progress and dispatch cancellation even with a hardware encoder.
-      if (frame % 2 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    }
+    await writeFrames();
     video.close();
     signal.throwIfAborted();
     if (audio instanceof AudioBufferSource) {
@@ -113,11 +99,75 @@ export async function renderCinemaVideo(renderer: CinemaRenderer, scene: CinemaS
     finalized = true;
     signal.throwIfAborted();
     if (!target.buffer?.byteLength) throw new Error('未能生成电影文件');
-    return await blobToDataUrl(new Blob([target.buffer], { type: 'video/mp4' }));
+    const url = await blobToDataUrl(new Blob([target.buffer], { type: 'video/mp4' }));
+    signal.throwIfAborted();
+    return url;
   } finally {
     video.close();
     audio.close();
     if (!finalized) await output.cancel().catch(() => undefined);
+  }
+}
+
+export async function renderCinemaVideo(renderer: CinemaRenderer, scene: CinemaScene, soundtrack: AudioBuffer,
+  signal: AbortSignal, progress: (ratio: number) => void): Promise<string> {
+  signal.throwIfAborted();
+  const count = checkedFrameCount(scene, soundtrack);
+  const avc = await canEncodeVideo('avc', { width, height, bitrate: videoBitrate }).catch(() => false);
+  signal.throwIfAborted();
+  if (!avc) throw new Error('当前设备不支持 1080p H.264 编码');
+  const surface = document.createElement('canvas');
+  surface.width = width;
+  surface.height = height;
+  const context = surface.getContext('2d', { alpha: false });
+  if (!context) throw new Error('无法创建视频画布');
+  try {
+    const video = new CanvasSource(surface, { codec: 'avc', bitrate: videoBitrate, keyFrameInterval: 1 });
+    return await muxMovie(video, soundtrack, signal, async () => {
+      for (let frame = 0; frame < count; frame++) {
+        signal.throwIfAborted();
+        drawExposure(renderer, context, frame);
+        await video.add(frame / CINEMA_FPS, 1 / CINEMA_FPS);
+        signal.throwIfAborted();
+        progress((frame + 1) / count);
+        // Let the webview paint progress and dispatch cancellation even with a hardware encoder.
+        if (frame % 2 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+    });
+  } finally {
     surface.width = surface.height = 1;
+  }
+}
+
+/** The fixed Cycles job emits a silent, constant-rate AVC track without B frames. */
+export async function muxCyclesVideo(bytes: Uint8Array, scene: CinemaScene, soundtrack: AudioBuffer,
+  signal: AbortSignal): Promise<string> {
+  signal.throwIfAborted();
+  const count = checkedFrameCount(scene, soundtrack);
+  const input = new Input({ source: new BufferSource(bytes), formats: [MP4] });
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (!track || (await input.getTracks()).length !== 1 || await track.getCodec() !== 'avc'
+      || track.rotation !== 0 || track.codedWidth !== width || track.codedHeight !== height
+      || track.displayWidth !== width || track.displayHeight !== height) throw new Error('未能生成电影文件');
+    const decoderConfig = await track.getDecoderConfig();
+    if (!decoderConfig?.description) throw new Error('未能生成电影文件');
+    signal.throwIfAborted();
+    const video = new EncodedVideoPacketSource('avc');
+    return await muxMovie(video, soundtrack, signal, async () => {
+      let frame = 0;
+      for await (const packet of new EncodedPacketSink(track).packets()) {
+        signal.throwIfAborted();
+        if (!packet.byteLength || (frame === 0 && packet.type !== 'key')) throw new Error('未能生成电影文件');
+        if (frame >= count || Math.abs(packet.timestamp - frame / CINEMA_FPS) > 1e-6
+          || Math.abs(packet.duration - 1 / CINEMA_FPS) > 1e-6) throw new Error('声音与画面时长不匹配');
+        await video.add(packet, frame === 0 ? { decoderConfig } : undefined);
+        frame++;
+        if (frame % CINEMA_FPS === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+      if (frame !== count) throw new Error('声音与画面时长不匹配');
+    });
+  } finally {
+    input.dispose();
   }
 }

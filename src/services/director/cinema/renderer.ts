@@ -72,6 +72,14 @@ export function createCinemaRenderer(canvas: HTMLCanvasElement) {
 
   return {
     canvas,
+    async cyclesSnapshot(signal: AbortSignal) {
+      const token = epoch;
+      const { buildCyclesSnapshot, serializeCyclesSnapshot } = await import('./cyclesSnapshot');
+      signal.throwIfAborted();
+      ensureActive();
+      if (!actors || !data || token !== epoch) throw new DOMException('镜头已切换', 'AbortError');
+      return serializeCyclesSnapshot(buildCyclesSnapshot(data, actors));
+    },
     async load(input: CinemaScene, signal: AbortSignal) {
       ensureActive();
       const token = ++epoch;

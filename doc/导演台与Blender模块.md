@@ -15,7 +15,8 @@
 | [directorDeskRuntimeService.ts](../src/services/director/directorDeskRuntimeService.ts) / [原生 director](../src-tauri/src/director/) | 轻量运行资源与原生执行边界 |
 | [DirectorPrevisDialog.tsx](../src/components/director/DirectorPrevisDialog.tsx) / [directorPrevisRenderer.ts](../src/services/director/directorPrevisRenderer.ts) | AI 电影空间/简模、人物走位、镜头播放、关键帧调整与截图/MP4 输出 |
 | [directorPrevisService.ts](../src/services/director/directorPrevisService.ts) / [directorPrevisSchema.ts](../src/services/director/directorPrevisSchema.ts) | 文本模型生成、白名单合同、有界输入、不可变场景文件与过期写回保护 |
-| [DirectorCinemaDialog.tsx](../src/components/director/DirectorCinemaDialog.tsx) / [cinema](../src/services/director/cinema/) | 电影镜头、选区改型、Three.js 播放、程序音轨与有声 MP4 |
+| [DirectorCinemaDialog.tsx](../src/components/director/DirectorCinemaDialog.tsx) / [cinema](../src/services/director/cinema/) | 电影镜头、选区改型、Three.js 实时预览、程序音轨与有声 MP4 |
+| [cyclesSnapshot.ts](../src/services/director/cinema/cyclesSnapshot.ts) / [cycles.ts](../src/services/director/cinema/cycles.ts) | 从预览提取网格与逐帧姿态，调度本机 Cycles 试帧和整片渲染 |
 | [directorShotService.ts](../src/services/director/directorShotService.ts) | 预演与电影共用的工程读写、素材解析、异步结果校验和输出回填 |
 | [AINodeDialog.tsx](../src/components/nodes/AINodeDialog.tsx) / [generationService.ts](../src/services/generationService.ts) / [promptResolver.ts](../src/services/ai/promptResolver.ts) | 节点输入直接生成预演或电影镜头、显式图片/完整分镜表引用与共用文本协议 |
 | [directorTools.ts](../src/services/chat/tools/directorTools.ts) | MCP 导演台工具、Three.js 预演合同发现及场景读写 |
@@ -34,11 +35,11 @@
 - MCP 可用 `director_get_previs_schema` 读取合同和完整示例，由外部大模型生成白名单场景 JSON；通过已有 `canvas_create_nodes` 创建 `ai-director`（或查询已有节点），`director_set_runtime` 选择 `ai-threejs`，再以 `director_set_previs_scene` 写入完整 `sceneJson` 字符串。`director_get_previs_scene` 返回已保存场景，未保存时为 `null`；修改前可读回场景。场景响应走 MCP 瞬时完整内容，避开模型结果截断，不把原始 JSON 放进消息或任务摘要。用户双击节点即可播放、调整和输出。
 - 这三项预演工具只在当前项目的 MCP 控制会话开放；两项读取为 `read`，写入为 `canvas_write`，复用 Registry/Policy 与预演写回守卫。MCP 自主执行，无需逐次审批；不额外调用应用内模型，不执行外部 JS，不自动重试写入。场景写入后的截图由节点自动同步，不额外发起付费媒体生成。
 - 网页模式可查看、播放和调整示例，场景与输出的项目文件保存需要 Tauri 桌面端；真实模型/原生存储/编码验收与前端浏览器验证分开记录。
-- Blender 固定包 1.6.0 声明 Windows x86_64、macOS x86_64/aarch64 目标，版本策略接受 4.5.x、5.0.x、5.1.x、5.2.x、5.3.x 稳定系列，不锁补丁号；预发行版和未纳入的系列不自动放行。安装还须与应用架构匹配；版本策略不代表 Blender 官方为每个架构提供所有版本。跨平台/版本的真实桌面验收状态见专项计划。
+- Blender 固定包 1.7.1 声明 Windows x86_64、macOS x86_64/aarch64 目标，版本策略接受 4.5.x、5.0.x、5.1.x、5.2.x、5.3.x 稳定系列，不锁补丁号。预发行版和未纳入的系列不自动放行。安装还须与应用架构匹配，版本策略不代表 Blender 官方为每个架构提供所有版本。跨平台/版本的真实桌面验收状态见专项计划。
 - 唯一安装自动使用；多个安装或未发现时由系统选择器手选。Windows 选择 `blender.exe`，macOS 选择 `.app`，原生仅解析其固定 `Contents/MacOS/Blender`。手选结果只保存在本机原生私有目录；旧安装失效不阻断其他安装发现。macOS 有界扫描系统/用户 Applications、固定 Steam 路径和 PATH，不扫描整盘。
 - Windows 使用 Job Object，macOS 使用专属进程组管理正常关闭、取消和超时；均复用固定参数、成果收集与结果校验。macOS 原生窗口、权限与打包验收尚未在真机执行，不能以 Windows 上的应用包/Mach-O 模拟测试替代。
 - EEVEE 标识、材质/世界节点初始化和图像/视频设置按 API 差异适配；保存工程保留时间线和 Cycles 选择。前端只映射已绑定 Job 的固定失败码，区分版本、渲染能力、启动、崩溃、超时和成果错误，不展示原生诊断正文。
-- Renderer 只提交固定 operation 和已验证场景引用，不提交任意可执行文件、脚本、argv、环境变量或输出路径。
+- 前端按固定 operation 提交已验证场景引用。电影精渲单独提交受限快照。两条路径都不接受任意可执行文件、脚本、argv、环境变量或输出路径。
 - Blender 进程退出不等于结果成功；先验证文件集合、摘要和 Result Manifest，再检查项目、节点实例、Scene revision 与派生结果守卫后回填。
 - 真实 Blender 预览、保存返回、故障注入和界面验收分别记录；历史“预览已接通”不能替代阶段完成标准。
 
@@ -47,14 +48,25 @@
 1. 在桌面主窗口按 7 创建导演节点，选择「AI 电影动画」。选项目文本模型，输入“12 秒，贴着海面穿出峡湾，跟随飞行器揭开雾中巨环”，提交后会保存并打开镜头。可用 `@` 引用连线素材，视频一次限一个。实际调用使用项目的模型和服务商配置。
 2. 也可以双击节点先试「潮汐之门」或「雪原列车」。本地示例和「试用本地改型」无需模型。浏览器可试用编辑。桌面版可保存、生成和回填。初始示例需要点「保存工程」，在编辑器内生成的新镜头需要预览后「采用」。
 3. 拖时间轴或用左右键逐帧查看，空格播放。单击画面选整个对象，再点选部件。被遮挡的部件可从「场景对象」选取。选中机翼后输入“改成双层掠翼，前缘镶金，翼尖加灯”，按回车。对比原版和候选，采用或放弃，采用后可以撤销和重做。选区放不下输入框时，编辑器会把它移到画面上方或下方。
-4. 「同步当前帧」保存 1920×1080 PNG。「导出影片」使用同一套网格逐帧生成 1920×1080、24 fps 的 H.264 MP4，附 48 kHz 立体声。画面不带选框、提示框和编辑器。2.39 画幅在 16:9 片框中保留上下黑边。预览静音仅影响试听。成片写入项目并添加视频源节点。导出可以取消。
+4. 顶栏显示片名、时长、帧率、画幅和保存状态，撤销与重做靠近同步按钮。播放、选取和「同步当前帧」沿用 Three.js 实时画面。同步会保存 1920×1080 PNG。
+5. 保存工程后点「导出影片」。默认用 Three.js，节点上的快捷导出也用 Three.js。想先看精渲效果，可按下方步骤试一帧。
+
+### Cycles 精渲
+
+在桌面版电影编辑器顶栏打开「导出渲染器」，选择「Cycles 精渲」。如果未找到唯一可用的 Blender，可按提示点「选择 Blender」，也可以在 **设置 → 文件与应用 → 外部编辑器** 手选安装。精渲失败时应用不会自动换用 Three.js。
+
+拖到想检查的位置，点「试渲当前帧」。本地示例也可先试渲再保存。结果只在编辑器显示。点「返回实时预览」后可以继续编辑或同步实时画面。建议先检查金属反光、玻璃、雾和逆光。Cycles 使用当前网格、摄影机和运动轨迹，在 Blender 中重建材质、光照、地形和天空，外观会与实时画面有差异。
+
+选择「导出影片」会用当前引擎渲染整片。两种引擎都输出 1920×1080、24 fps 的 H.264 MP4，附 48 kHz 立体声。2.39:1 画幅保留上下黑边，选框和编辑控件不进入成片。预览静音仅影响试听。渲染中可取消。导出成功后，导演节点和新增的视频源节点引用同一份成片。
 
 ### 工程与运行边界
 
 - `ai-cinema` 的镜头为 5–15 秒的单镜头。项目文本模型只返回有界的 JSON 描述。应用内编译器把飞行器、列车或自定义部件、摄影机与运动轨迹组装为可编辑的工程。环境支持峡湾、海面、雪原和太空。材质、灯光、天空、粒子和声音使用本地程序生成。当前没有人物骨骼、任意脚本、外部资产下载或自动避障。
 - 每个镜头有 1–8 个对象，合计最多 224 个构件、96 种轮廓和 512 个实例。部件修改限定到对象和部件 ID，保留安装原点。整机重设计可替换部件结构。两种操作都保留运镜、轨迹、其他对象和环境。编辑器对比只作用于预览，点「采用」才写入工程。
-- 可选的 Sculta 通过既有 `director_sculta` 命令验证本机版本与摘要，仅处理数值轮廓的拉伸、旋转和放样。Three.js 负责基础几何、渲染及拾取。缺失、不兼容或构建失败时显示回退说明。出片复用已预览的网格。需 WebGL 2 和 H.264 编码能力。AAC 不可用时采用 PCM 音轨，部分播放器对 MP4 内 PCM 支持有限。
-- 工程为 `director/cinema/<SHA-256>.json`，上限 512 KiB。节点以 `directorCinemaScene` 保存相对引用、字节数和摘要。项目导入、合并、复制、历史与重开沿用该引用。不写入 Blender 的 Scene、Manifest 或预演工程。切换到 Blender 不会将电影工程转成 Cycles 场景。
+- 可选的 Sculta 通过既有 `director_sculta` 命令验证本机版本与摘要，仅处理数值轮廓的拉伸、旋转和放样。缺失、不兼容或构建失败时提示改用 Three.js 建模。实时预览需要 WebGL 2，Three.js 出片另需本机 H.264 编码能力。AAC 不可用或使用 macOS 时采用 PCM 音轨，部分播放器对 MP4 内 PCM 支持有限。
+- 工程为 `director/cinema/<SHA-256>.json`，上限 512 KiB。节点以 `directorCinemaScene` 保存相对引用、字节数和摘要。项目导入、合并、复制、历史与重开沿用该引用。选择 Cycles 不切换导演节点运行时，不创建 `.blend`，不覆盖已有 Blender 场景、结果清单或预演工程。
+- `cinema-cycles` 只允许 `render-frame` 和 `render-video`。快照上限 24 MiB，包含去重网格、实例变换、材质参数、环境和按 24 fps 采样的对象及摄影机姿态。原生端绑定快照摘要并验证单项成果。试帧返回指定帧 PNG。整片先返回无声 H.264，应用校验分辨率、帧数和时间戳，再与原程序音轨封装，视频不二次编码。见[精渲实施与验收](./plans/2026-12-23-cinema-cycles.md)。
+- Blender 任务按摘要在项目内单独保存试帧、无声视频和结果清单。不同帧会占用额外空间，同摘要文件复用。试帧不会在画布上添加节点。后台任务单次上限为两小时。导出沿用项目视频的 64 MiB 写入上限，H.264 以 22 Mbps 为目标，给立体声和封装留出余量。
 - 文本生成、局部改型、截图和视频写回校验项目、节点实例、当前运行时、工程版本与画布派生守卫。生成另核对文本模型与引用输入。取消、越界、过期结果均不覆盖原工程。仅主窗口提供电影入口。MCP 继续沿用原三种运行时及既有预演工具。
 
 ## Blender 中的 AI 搭景

@@ -8,6 +8,7 @@ import ModalOverlay from '../shared/ModalOverlay';
 import ModelSelector from '../nodes/shared/ModelSelector';
 import MentionEditor, { type MentionEditorHandle } from '../nodes/shared/MentionEditor';
 import ConnectedNodesPreview from '../nodes/shared/ConnectedNodesPreview';
+import Select from '../shared/Select';
 import PopupCloseButton from '../shared/PopupCloseButton';
 import { useCinemaEditor, type CinemaDialogProps, type CinemaEditor } from './useCinemaEditor';
 import DirectorCinemaViewport from './DirectorCinemaViewport';
@@ -173,7 +174,8 @@ function Compare({ editor }: { editor: CinemaEditor }) {
 function Backend({ editor }: { editor: CinemaEditor }) {
   const t = useT();
   const backend = editor.display?.backend;
-  const status = !editor.ready ? t('正在准备预览') : backend === 'sculta' ? t('Sculta 建模 · Three.js 渲染')
+  const status = editor.trial ? t('Cycles 精渲 · 第 {n} 帧', { n: editor.frame + 1 })
+    : !editor.ready ? t('正在准备预览') : backend === 'sculta' ? t('Sculta 建模 · Three.js 渲染')
     : backend === 'three' ? t('Three.js 本地建模')
       : backend === 'missing' ? t('未安装 Sculta，已使用 Three.js 建模')
         : backend === 'incompatible' ? t('Sculta 版本不匹配，已使用 Three.js 建模')
@@ -208,6 +210,7 @@ export default function DirectorCinemaDialog(props: CinemaDialogProps) {
     <ModalOverlay isOpen ariaLabel={t('AI 电影动画')} closeOnBackdrop={false} motionPreset="quick"
       className="director-cinema border-canvas-border text-canvas-text" onClose={() => {
         if (busy) editor.cancel();
+        else if (editor.trial) editor.dismissTrial();
         else if (preview) editor.discard();
         else if (editor.target) editor.resetSelection();
         else props.onClose();
@@ -216,32 +219,45 @@ export default function DirectorCinemaDialog(props: CinemaDialogProps) {
         <div className="cinema-symbol"><Icon icon="lucide:aperture" width={21} /></div>
         <span className="cinema-parent">{t('导演台')}</span><span className="cinema-parent">/</span>
         <h2>{t('AI 电影动画')}</h2>
-        <span className="cinema-spacer" />
+        {scene && !editor.outdated ? <>
+          <div className="cinema-row cinema-heading">
+            <h3 className="truncate" title={t(scene.title)}>{t(scene.title)}</h3>
+            <span className="cinema-specs">{scene.duration}s · {CINEMA_FPS} fps · {scene.aspectRatio}</span>
+          </div>
+          {preview ? <Compare editor={editor} /> : <>
+            <span className="ui-hint cinema-save-state">{!desktop ? t('仅本次预览') : dirty ? t('示例 · 尚未保存') : t('已保存')}</span>
+            <button className="ui-icon-btn" type="button" aria-label={t('撤销')} title={t('撤销')}
+              disabled={!canUndo} onClick={() => apply('undo')}><Icon icon="lucide:undo-2" width={17} /></button>
+            <button className="ui-icon-btn" type="button" aria-label={t('重做')} title={t('重做')}
+              disabled={!canRedo} onClick={() => apply('redo')}><Icon icon="lucide:redo-2" width={17} /></button>
+          </>}
+        </> : <span className="cinema-spacer" />}
         {desktop && dirty && !preview && <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm"
-          disabled={!ready || locked} onClick={() => apply('save')}><Icon icon="lucide:save" />{t('保存工程')}</button>}
-        <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" disabled={!output}
-          title={dirty ? t('请先保存电影工程') : t('同步当前帧')} onClick={editor.outputFrame}>
-          <Icon icon="lucide:scan-line" width={15} />{t('同步当前帧')}
+          aria-label={t('保存工程')} title={t('保存工程')} disabled={!ready || locked} onClick={() => apply('save')}>
+          <Icon icon="lucide:save" /><span className="cinema-action-label">{t('保存工程')}</span></button>}
+        <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm" disabled={!output || !!editor.trial}
+          aria-label={t('同步当前帧')} title={dirty ? t('请先保存电影工程') : editor.trial ? t('返回实时预览') : t('同步当前帧')}
+          onClick={editor.outputFrame}>
+          <Icon icon="lucide:scan-line" width={15} /><span className="cinema-action-label">{t('同步当前帧')}</span>
         </button>
-        <button type="button" className="ui-btn ui-btn--primary ui-btn--sm" disabled={!output}
+        {desktop && !preview && <>
+          <Select className="cinema-engine" size="sm" aria-label={t('导出渲染器')} title={t('导出渲染器')}
+            value={editor.cycles ? 'cycles' : 'three'} disabled={locked} onChange={(value) => editor.changeRenderer(value === 'cycles')}>
+            <option value="three">Three.js</option>
+            <option value="cycles">{t('Cycles 精渲')}</option>
+          </Select>
+          {editor.cycles && <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm"
+            aria-label={t('试渲当前帧')} title={t('试渲当前帧')} disabled={!ready || locked || !!editor.trial} onClick={editor.tryFrame}>
+            <Icon icon="lucide:image" width={15} /><span className="cinema-action-label">{t('试渲当前帧')}</span>
+          </button>}
+        </>}
+        <button type="button" className="ui-btn ui-btn--primary ui-btn--sm" disabled={!output} aria-label={t('导出影片')}
           title={dirty ? t('请先保存电影工程') : t('1080p · 24 fps · 立体声')} onClick={editor.outputVideo}>
           <Icon icon="lucide:video" width={16} />{t('导出影片')}
         </button>
         <PopupCloseButton ariaLabel={t('关闭电影动画')} onClick={() => { editor.cancel(); props.onClose(); }} />
       </header>
       {scene && !editor.outdated ? <div className="cinema-body">
-        <div className="cinema-row cinema-heading">
-          <h3 className="truncate">{t(scene.title)}</h3>
-          <span className="cinema-specs">{scene.duration}s · {CINEMA_FPS} fps · {scene.aspectRatio}</span>
-          <span className="cinema-spacer" />
-          {preview ? <Compare editor={editor} /> : <>
-            <span className="ui-hint">{!desktop ? t('仅本次预览') : dirty ? t('示例 · 尚未保存') : t('已保存')}</span>
-            <button className="ui-icon-btn" type="button" aria-label={t('撤销')} title={t('撤销')}
-              disabled={!canUndo} onClick={() => apply('undo')}><Icon icon="lucide:undo-2" width={17} /></button>
-            <button className="ui-icon-btn" type="button" aria-label={t('重做')} title={t('重做')}
-              disabled={!canRedo} onClick={() => apply('redo')}><Icon icon="lucide:redo-2" width={17} /></button>
-          </>}
-        </div>
         <div className="cinema-work">
           <DirectorCinemaViewport editor={editor} scene={scene}>
             {!playing && !preview && <LocalInstruction editor={editor} />}
@@ -256,7 +272,10 @@ export default function DirectorCinemaDialog(props: CinemaDialogProps) {
           <Backend editor={editor} />
           <span className="cinema-spacer" />
           {editor.error && <span className="cinema-alert" role="alert">{t(editor.error)}</span>}
-          {busy ? <><span role="status">{editor.progress === 100 ? t('正在封装并保存影片') : t(busy)}</span>
+          {!busy && editor.cycles && editor.needsBlender && <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm"
+            onClick={editor.chooseBlender}>{t('选择 Blender')}</button>}
+          {busy ? <>{editor.cycles && editor.progress === null && <span className="ui-spinner" />}
+            <span role="status">{editor.progress === 100 ? t('正在封装并保存影片') : t(busy)}</span>
             {editor.progress !== null && <>
               <progress className="cinema-progress" value={editor.progress} max={100} aria-label={t('导出进度')} />
               <span className="tabular-nums">{editor.progress}%</span>

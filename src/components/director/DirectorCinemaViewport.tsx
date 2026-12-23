@@ -57,7 +57,7 @@ export default function DirectorCinemaViewport({ editor, scene, children }: {
   const [size, setSize] = useState({ w: 0, h: 0 });
   const { ready, playing, frame, target, preview, setDisplay, locked, count } = editor;
   const exporting = editor.progress !== null;
-  const selected = playing || preview || exporting ? undefined : target ?? undefined;
+  const selected = playing || preview || exporting || editor.trial ? undefined : target ?? undefined;
   const [failure, setFailure] = useState<CinemaScene>();
   const [attempt, setAttempt] = useState(0);
   const shot = useRef({ frame, selected, size });
@@ -115,7 +115,8 @@ export default function DirectorCinemaViewport({ editor, scene, children }: {
         return video.renderCinemaVideo(renderer, scene, sound, active, progress);
       };
       setFailure(undefined);
-      setDisplay({ scene, backend, capture, soundtrack, movie });
+      const snapshot = (output: AbortSignal) => renderer.cyclesSnapshot(AbortSignal.any([signal, output]));
+      setDisplay({ scene, backend, capture, soundtrack, movie, snapshot });
     })().catch(() => {
       if (!signal.aborted) { setFailure(scene); setDisplay(undefined); }
     });
@@ -155,6 +156,14 @@ export default function DirectorCinemaViewport({ editor, scene, children }: {
             const rect = event.currentTarget.getBoundingClientRect();
             editor.select(engine.current?.pick((event.clientX - rect.x) / rect.width, (event.clientY - rect.y) / rect.height) ?? null);
           }} />
+          {editor.trial && <>
+            <img className="cinema-trial" src={editor.trial} draggable={false}
+              alt={t('Cycles 精渲 · 第 {n} 帧', { n: frame + 1 })} />
+            <button type="button" className="cinema-flag cinema-live" onClick={editor.dismissTrial}
+              disabled={locked} aria-label={t('返回实时预览')}>
+              <Icon icon="lucide:arrow-left" width={14} />{t('返回实时预览')}
+            </button>
+          </>}
           {ready && selected && bounds && (
             <div className="cinema-corners" aria-hidden="true" style={{
               left: `${bounds.left * 100}%`, top: `${bounds.top * 100}%`,
@@ -189,7 +198,7 @@ export default function DirectorCinemaViewport({ editor, scene, children }: {
         </button>
         <output className="cinema-time">{timecode(frame)} <span>/ {timecode(count)}</span></output>
         <span className="cinema-spacer" />
-        <span className="ui-hint cinema-hint">{exporting ? t('1080p · 24 fps · 立体声') : preview ? t('拖动时间轴检查其他帧') : t('点画面选对象，再点选部件 · 空格播放')}</span>
+        <span className="ui-hint cinema-hint">{editor.trial ? t('Cycles 精渲 · 第 {n} 帧', { n: frame + 1 }) : exporting ? t('1080p · 24 fps · 立体声') : preview ? t('拖动时间轴检查其他帧') : t('点画面选对象，再点选部件 · 空格播放')}</span>
         <span className="cinema-spacer" />
         <span className="ui-hint tabular-nums">{t('第 {n} 帧', { n: frame + 1 })}</span>
       </div>
