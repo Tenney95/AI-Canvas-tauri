@@ -1,5 +1,6 @@
 //! Main-window-only registration, leases and receipts for the fixed Codex adviser.
 use super::{codex_contract as contract, codex_process, codex_protocol, codex_oauth, codex_chat::ChatSession};
+use contract::models::{self, Model};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -47,6 +48,7 @@ pub struct CodexRequest {
     stage_id: String,
     run_revision: u64,
     pub model_id: String,
+    pub effort: Option<String>,
     expected_fingerprint: String,
     pub system_prompt: String,
     pub user_prompt: String,
@@ -81,7 +83,9 @@ pub struct CodexProgress {
 pub struct RuntimeStatus {
     provider_id: &'static str, registered: bool, enabled: bool, configured: bool,
     compatible: bool, available: bool, version: Option<String>, execution_fingerprint: Option<String>,
-    active_runs: usize, capabilities: Value, models: Value,
+    active_runs: usize, capabilities: Value, models: Vec<Model>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_catalog_error: Option<&'static str>,
     auth_mode: AuthMode, api_key_configured: bool, chatgpt_connected: bool,
     account_label: Option<String>, revocation_unconfirmed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -131,6 +135,7 @@ impl RuntimeData {
 }
 #[derive(Default)]
 pub struct CodexRuntimeState {
+    catalog: Mutex<ModelCatalog>,
     data: Mutex<RuntimeData>, registration: Mutex<()>, login: Mutex<Option<Arc<AtomicBool>>>,
 }
 
@@ -286,11 +291,57 @@ fn credential_identity(app: &AppHandle, mode: AuthMode) -> Result<String, String
     }
 }
 
+// Exactly one installation/identity at a time. The fingerprint deliberately
+// excludes model and effort so a different choice can reuse the same chat.
+#[derive(Default)]
+struct ModelCatalog {
+    fingerprint: String,
+    models: Vec<Model>,
+    failed: bool,
+}
+
+impl ModelCatalog {
+    fn refresh(&mut self, fingerprint: &str, force: bool, discover: impl FnOnce() -> Result<Vec<Model>, String>) {
+        if self.fingerprint != fingerprint {
+            *self = Self { fingerprint: fingerprint.into(), ..Self::default() };
+        }
+        if !force && !self.models.is_empty() { return; }
+        match discover() {
+            Ok(models) if !models.is_empty() => {
+                self.models = models;
+                self.failed = false;
+            }
+            // Keep only the last verified catalog for the same identity.
+            _ => self.failed = true,
+        }
+    }
+
+    fn selected(&self, fingerprint: &str, id: &str) -> Result<Model, String> {
+        if self.fingerprint != fingerprint || self.models.is_empty() {
+            return Err("CODEX_MODEL_CATALOG_UNAVAILABLE".into());
+        }
+        models::select(&self.models, id).cloned()
+    }
+}
+
+fn discover_models(app: &AppHandle, registration: &Registration) -> Result<Vec<Model>, String> {
+    let workspace = Workspace::create(app)?;
+    let mut source = checked_binary_file(&registration.executable)?;
+    let snapshot = workspace.snapshot_executable(&mut source, &registration.digest, &AtomicBool::new(false))?;
+    drop(source);
+    workspace.discover(&snapshot, &registration.version)
+}
+
 fn status(app: &AppHandle) -> RuntimeStatus {
+    status_with_catalog(app, None)
+}
+
+fn status_with_catalog(app: &AppHandle, refresh: Option<bool>) -> RuntimeStatus {
+    let mut selected = None;
     let mut result = RuntimeStatus { provider_id: contract::PROVIDER_ID, registered:false, enabled:false, configured:false,
         compatible:false, available:false, version:None, execution_fingerprint:None, active_runs:0,
         auth_mode:AuthMode::ApiKey, api_key_configured:false, chatgpt_connected:false, account_label:None, revocation_unconfirmed:false,
-        capabilities:contract::capabilities(), models:contract::model_list(), error_code:None };
+        capabilities:contract::capabilities(), models:Vec::new(), model_catalog_error:None, error_code:None };
     if let Ok(data) = app.state::<CodexRuntimeState>().data.lock() {
         result.active_runs = data.runs.values().filter(|run| run.collection.status == "running").count();
     }
@@ -317,6 +368,7 @@ fn status(app: &AppHandle) -> RuntimeStatus {
             };
             result.configured=identity.is_some();
             if let Some(identity)=identity { result.execution_fingerprint=Some(fingerprint(&value, &identity)); }
+            selected = Some(value);
         }
         Ok(None) => { result.error_code.get_or_insert("CODEX_NOT_REGISTERED".into()); },
         Err(error) => { result.error_code=Some(error); },
@@ -326,6 +378,24 @@ fn status(app: &AppHandle) -> RuntimeStatus {
     }
     if result.error_code.is_none() && !result.enabled { result.error_code=Some("CODEX_DISABLED".into()); }
     result.available=result.registered && result.enabled && result.configured && result.compatible && result.error_code.is_none();
+    if result.available {
+        if let (Some(fingerprint), Some(registration)) = (&result.execution_fingerprint, selected.as_ref()) {
+            let runtime = app.state::<CodexRuntimeState>();
+            if let Ok(mut cache) = runtime.catalog.lock() {
+                if let Some(force) = refresh {
+                    cache.refresh(fingerprint, force, || discover_models(app, registration));
+                }
+                if cache.fingerprint == *fingerprint {
+                    result.models = cache.models.clone();
+                    if cache.failed {
+                        result.model_catalog_error = Some("CODEX_MODEL_CATALOG_UNAVAILABLE");
+                    }
+                }
+            } else {
+                result.model_catalog_error = Some("CODEX_MODEL_CATALOG_UNAVAILABLE");
+            };
+        }
+    }
     result
 }
 
@@ -422,14 +492,23 @@ impl Workspace {
         }
         Ok(ExecutableSnapshot { executable, _identity: identity })
     }
-    fn prepare(&self, model: &str, version: &str) -> Result<(),String> {
-        let catalog=self.home.join("models.json");
-        let bytes=serde_json::to_vec(&contract::model_catalog(model)?).map_err(|_| "CODEX_CONFIGURATION_REJECTED")?;
-        for (path,bytes) in [(catalog.clone(),bytes),(self.home.join("config.toml"),contract::configuration_for(&catalog,version)?.into_bytes())] {
-            let mut file=OpenOptions::new().write(true).create_new(true).open(path).map_err(|_| "CODEX_PRIVATE_PATH_INVALID")?;
-            file.write_all(&bytes).map_err(|_| "CODEX_PRIVATE_PATH_INVALID")?;
-        }
-        Ok(())
+    fn write_private(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        let mut file = OpenOptions::new().write(true).create_new(true).open(self.home.join(name))
+            .map_err(|_| "CODEX_PRIVATE_PATH_INVALID")?;
+        file.write_all(bytes).map_err(|_| "CODEX_PRIVATE_PATH_INVALID".into())
+    }
+
+    fn discover(&self, snapshot: &ExecutableSnapshot, version: &str) -> Result<Vec<Model>, String> {
+        self.write_private("config.toml", contract::configuration_for(None, version)?.as_bytes())?;
+        codex_protocol::list_models(&snapshot.executable, &self.home, &self.cwd, version)
+    }
+
+    fn prepare(&self, model: &Model, version: &str, direct: bool) -> Result<(),String> {
+        let catalog = self.home.join("models.json");
+        let spec = if direct { contract::chat_model_catalog(model)? } else { contract::model_catalog(model)? };
+        let bytes = serde_json::to_vec(&spec).map_err(|_| "CODEX_CONFIGURATION_REJECTED")?;
+        self.write_private("models.json", &bytes)?;
+        self.write_private("config.toml", contract::configuration_for(Some(&catalog), version)?.as_bytes())
     }
 }
 impl Drop for Workspace {
@@ -452,7 +531,8 @@ impl Drop for Workspace {
 fn valid_id(value:&str)->bool { !value.is_empty()&&value.len()<=200&&value.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_'|b'.'|b':')) }
 fn validate_request(request:&CodexRequest)->Result<(),String> {
     if request.provider_id!=contract::PROVIDER_ID || ![&request.invocation_id,&request.project_id,&request.conversation_id,&request.task_id,&request.stage_id].iter().all(|v|valid_id(v))
-        || request.run_revision==0 || request.run_revision>9_007_199_254_740_991 || !contract::MODELS.contains(&request.model_id.as_str())
+        || request.run_revision==0 || request.run_revision>9_007_199_254_740_991 || !models::valid_model_id(&request.model_id)
+        || request.effort.as_deref().is_some_and(|effort| !request.direct_chat || !models::valid_effort(effort))
         || !(2000..=64000).contains(&request.max_output_chars) || request.expected_fingerprint.len()!=64
         || request.system_prompt.len()+request.user_prompt.len()>contract::MAX_PROMPT_BYTES || request.user_prompt.trim().is_empty()
     {return Err("CODEX_INPUT_REJECTED".into());}
@@ -478,9 +558,17 @@ fn safe_schema(value:&Value,depth:usize)->bool {
 }
 
 #[tauri::command]
-pub async fn codex_runtime_status(app:AppHandle,webview:Webview)->Result<RuntimeStatus,String> {
+pub async fn codex_runtime_status(app:AppHandle,webview:Webview,refresh_models:Option<bool>)->Result<RuntimeStatus,String> {
     caller(&webview)?;
-    tauri::async_runtime::spawn_blocking(move||status(&app)).await.map_err(|_|"CODEX_STATE_UNAVAILABLE".into())
+    tauri::async_runtime::spawn_blocking(move||{
+        let state = app.state::<CodexRuntimeState>();
+        // A status read should not wait on the interactive browser flow.
+        if state.login.lock().map_err(|_|"CODEX_STATE_UNAVAILABLE")?.is_some() {
+            return Ok(status(&app));
+        }
+        let _lock = state.registration.lock().map_err(|_|"CODEX_STATE_UNAVAILABLE")?;
+        Ok(status_with_catalog(&app, Some(refresh_models.unwrap_or(false))))
+    }).await.map_err(|_|"CODEX_STATE_UNAVAILABLE".to_string())?
 }
 
 // The desktop app adds its resource directory only to its own children's PATH.
@@ -642,11 +730,16 @@ pub async fn codex_runtime_start(app:AppHandle,webview:Webview,request:CodexRequ
     caller(&webview)?;validate_request(&request)?;
     tauri::async_runtime::spawn_blocking(move||{
         let state=app.state::<CodexRuntimeState>();
-        let (registration,mut source,key,cancellation,turn_submitted,generation)={
+        let mut request = request;
+        let (registration,model,mut source,key,cancellation,turn_submitted,generation)={
             let _lock=state.registration.lock().map_err(|_|"CODEX_STATE_UNAVAILABLE")?;
             let registration=registration(&app)?.filter(|v|v.enabled).ok_or("CODEX_NOT_AVAILABLE")?;
             let identity=credential_identity(&app,registration.auth_mode)?;
             if fingerprint(&registration,&identity)!=request.expected_fingerprint {return Err("CODEX_IDENTITY_CHANGED".into());}
+            // Recheck before refreshing credentials or dispatching a turn.
+            let model = state.catalog.lock().map_err(|_|"CODEX_STATE_UNAVAILABLE")?
+                .selected(&request.expected_fingerprint, &request.model_id)?;
+            request.effort = model.resolve_effort(request.effort.as_deref())?;
             let key=match registration.auth_mode {
                 AuthMode::ApiKey => identity,
                 AuthMode::Chatgpt => {
@@ -663,7 +756,7 @@ pub async fn codex_runtime_start(app:AppHandle,webview:Webview,request:CodexRequ
             let cancellation=Arc::new(AtomicBool::new(false));let turn_submitted=Arc::new(AtomicBool::new(false));let generation=data.generation;
             data.runs.insert(request.invocation_id.clone(),RunRecord {direct:request.direct_chat,cancellation:Arc::clone(&cancellation),turn_submitted:Arc::clone(&turn_submitted),created:Instant::now(),collection:Collection {
                 invocation_id:request.invocation_id.clone(),status:"running".into(),turn_submitted:Some(false),result:None,error_code:None}});
-            (registration,source,key,cancellation,turn_submitted,generation)
+            (registration,model,source,key,cancellation,turn_submitted,generation)
         };
         let mut outcome:Result<CodexResult,String>=(||{
             let session = request.chat_session_id.as_deref().map(|session_id| {
@@ -676,7 +769,7 @@ pub async fn codex_runtime_start(app:AppHandle,webview:Webview,request:CodexRequ
             };
             let snapshot=workspace.snapshot_executable(&mut source,&registration.digest,&cancellation)?;
             drop(source);
-            workspace.prepare(&request.model_id,&registration.version)?;
+            workspace.prepare(&model,&registration.version,request.direct_chat)?;
             let outcome=codex_protocol::execute(&snapshot.executable,&workspace.home,&workspace.cwd,&request,&key,Arc::clone(&cancellation),Arc::clone(&turn_submitted),&on_progress,session.as_ref(),&registration.version);
             // Keep the checked snapshot handle through execution. CodexProcess
             // keeps its own lease if child reaping has to finish asynchronously.
@@ -780,9 +873,44 @@ mod tests {
     }
 
     #[test]
+    fn model_cache_is_bound_to_identity_and_replaces_only_on_success() {
+        let mut cache = ModelCatalog::default();
+        let original = contract::test_model();
+        cache.refresh("one", false, || Ok(vec![original.clone()]));
+        cache.refresh("one", false, || panic!("status must reuse a verified catalog"));
+        assert_eq!(cache.selected("one", &original.id).unwrap(), original);
+        assert_eq!(cache.selected("one", "unknown").unwrap_err(), "CODEX_MODEL_UNSUPPORTED");
+        assert_eq!(cache.selected("two", &original.id).unwrap_err(), "CODEX_MODEL_CATALOG_UNAVAILABLE");
+        cache.refresh("one", true, || Err("offline".into()));
+        assert!(cache.failed);
+        assert_eq!(cache.selected("one", &original.id).unwrap(), original);
+        let next = Model { id: "new-model".into(), ..original.clone() };
+        cache.refresh("one", true, || Ok(vec![next.clone()]));
+        assert!(!cache.failed);
+        assert!(cache.selected("one", &original.id).is_err());
+        assert_eq!(cache.selected("one", &next.id).unwrap(), next);
+        cache.refresh("two", false, || Err("offline".into()));
+        assert!(cache.failed && cache.models.is_empty());
+        assert!(cache.selected("two", &next.id).is_err());
+    }
+
+    #[test]
+    fn direct_request_accepts_model_and_effort_before_catalog_validation() {
+        let mut value=serde_json::json!({"providerId":"codex-app-server","invocationId":"run1","projectId":"p","conversationId":"c","taskId":"t","stageId":"chat",
+            "runRevision":1,"modelId":"gpt-6.3-astra","effort":"persistent","expectedFingerprint":"a".repeat(64),"systemPrompt":"","userPrompt":"hello",
+            "maxOutputChars":64000,"directChat":true,"chatSessionId":"first-message"});
+        let accepts=|v:Value| serde_json::from_value::<CodexRequest>(v).is_ok_and(|r|validate_request(&r).is_ok());
+        assert!(accepts(value.clone()), "new catalog model and effort must pass the IPC shape check");
+        for bad in ["", "HIGH", "a b", "../x", "ultra\n"] {
+            value["effort"]=Value::String(bad.into());
+            assert!(!accepts(value.clone()));
+        }
+    }
+
+    #[test]
     fn direct_requests_need_a_generation_and_cannot_set_an_account_or_thread() {
         let mut value=serde_json::json!({"providerId":"codex-app-server","invocationId":"run1","projectId":"p","conversationId":"c","taskId":"t","stageId":"chat",
-            "runRevision":1,"modelId":contract::MODELS[0],"expectedFingerprint":"a".repeat(64),"systemPrompt":"","userPrompt":"hello",
+            "runRevision":1,"modelId":contract::test_model().id,"expectedFingerprint":"a".repeat(64),"systemPrompt":"","userPrompt":"hello",
             "maxOutputChars":64000,"directChat":true,"chatSessionId":"first-message"});
         let accepts=|v:Value| serde_json::from_value::<CodexRequest>(v).is_ok_and(|r|validate_request(&r).is_ok());
         assert!(accepts(value.clone()));
@@ -802,7 +930,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let session=ChatSession::open(&root,"id","project","conv","first").unwrap();
         let ws=Workspace::reopen(&session).unwrap();
-        ws.prepare(contract::MODELS[0],contract::DESKTOP_VERSION).unwrap();
+        ws.prepare(&contract::test_model(),contract::DESKTOP_VERSION,true).unwrap();
         fs::write(ws.home.join("config.toml"),"untrusted").unwrap();
         session.bind("test-id").unwrap();
         drop(ws);
@@ -810,7 +938,7 @@ mod tests {
         let session=ChatSession::open(&root,"id","project","conv","first").unwrap();
         assert_eq!(session.thread.as_deref(),Some("test-id"));
         let ws=Workspace::reopen(&session).unwrap();
-        ws.prepare(contract::MODELS[0],contract::DESKTOP_VERSION).unwrap();
+        ws.prepare(&contract::test_model(),contract::DESKTOP_VERSION,true).unwrap();
         assert!(!fs::read_to_string(ws.home.join("config.toml")).unwrap().contains("untrusted"));
         // Explicit offline validation only. A normal test run never executes an installed program.
         if let Some(expected)=std::env::var_os("AI_CANVAS_TEST_CODEX_EXE") {
@@ -821,6 +949,19 @@ mod tests {
             let snapshot=ws.snapshot_executable(&mut source,&digest,&AtomicBool::new(false)).unwrap();
             let version=codex_process::probe_version(&snapshot.executable,&ws.home,&ws.cwd).unwrap();
             println!("detected and verified isolated snapshot {version} {:?}",std::env::var("AI_CANVAS_VERIFY_NONCE"));
+            // Discovery must read the local program's catalog, never the inference fixture.
+            for name in ["models.json", "config.toml"] {
+                crate::codex_chat::remove_generated(&ws.home.join(name)).unwrap();
+            }
+            let models = ws.discover(&snapshot, version).unwrap();
+            assert!(!models.is_empty());
+            for model in &models {
+                assert!(contract::model_catalog(model).is_ok());
+                let spec = contract::chat_model_catalog(model).unwrap();
+                println!("chat profile {}", spec["models"][0]);
+                assert_eq!(model.resolve_effort(None).unwrap(), model.default_reasoning_effort);
+            }
+            println!("verified catalog {}", serde_json::to_string(&models).unwrap());
         }
         drop(ws);
         drop(session);

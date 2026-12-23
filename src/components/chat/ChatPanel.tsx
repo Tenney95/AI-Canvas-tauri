@@ -328,21 +328,36 @@ export default function ChatPanel({
   const effectiveExecutionSelection = useMemo(() => normalizeExecutionSelection(effectiveActiveConversation?.executionSelection),
     [effectiveActiveConversation?.executionSelection]);
   const codexMode = effectiveExecutionSelection.kind === 'codex';
-  const refreshCodex = useCallback(() => {
-    void refreshExternalAgents().catch(() => showToast(t('刷新外部执行器失败'), 'error'));
-  }, [refreshExternalAgents, showToast, t]);
+  const [codexRefreshing, setCodexRefreshing] = useState(false);
+  const [codexRefreshFailed, setCodexRefreshFailed] = useState(false);
+  const codexRefreshId = useRef(0);
   // Window frames and task progress change often. Use the last committed
   // dispatcher without refreshing the catalog on every streaming update.
   const latestManaged = useRef(runManaged);
   useLayoutEffect(() => { latestManaged.current = runManaged; }, [runManaged]);
+  const refreshCodex = useCallback(async () => {
+    const requestId = ++codexRefreshId.current;
+    setCodexRefreshing(true);
+    try {
+      const catalog = await latestManaged.current<ExternalAgentDescriptor[]>({ kind: 'refresh_external_agents' });
+      if (requestId !== codexRefreshId.current) return;
+      setExternalCatalog(catalog);
+      setCodexRefreshFailed(false);
+    } catch {
+      if (requestId === codexRefreshId.current) setCodexRefreshFailed(true);
+    } finally {
+      if (requestId === codexRefreshId.current) setCodexRefreshing(false);
+    }
+  }, []);
   useEffect(() => {
     if (!codexMode || !(detached || chatOpen)) return;
-    let active = true;
-    void latestManaged.current<ExternalAgentDescriptor[]>({ kind: 'refresh_external_agents' })
-      .then((catalog) => { if (active) setExternalCatalog(catalog); })
-      .catch(() => { if (active) setExternalCatalog([]); });
-    return () => { active = false; };
-  }, [codexMode, detached, chatOpen, chatScopeId, effectiveActiveConversationId]);
+    // Coalesce effect replays and skip a view that has already been closed.
+    const generation = codexRefreshId.current;
+    queueMicrotask(() => {
+      if (codexRefreshId.current === generation) void refreshCodex();
+    });
+    return () => { codexRefreshId.current += 1; };
+  }, [codexMode, detached, chatOpen, chatScopeId, effectiveActiveConversationId, refreshCodex]);
   const effectiveTeamProfile = useMemo(() => {
     if (detached) return normalizeTeamProfile(detachedSnapshot?.agentTeamProfile);
     if (effectiveActiveConversation?.creationProfile && !config.creationProfiles?.some((profile) => profile.id === effectiveActiveConversation?.creationProfile?.id
@@ -935,7 +950,7 @@ export default function ChatPanel({
 
   // ── 发送消息 ──
   const sendMessageText = useCallback((content: string, dispatchMode: 'queue' | 'interject' = 'queue', includePendingImages = true) => {
-    if (composerDisabled) return;
+    if (composerDisabled || (effectiveExecutionSelection.kind === 'codex' && codexRefreshing)) return;
     const text = content.trim();
     const imageFileNames = includePendingImages ? effectiveImageDrafts.map((image) => image.fileName) : [];
     if ((!text && !imageFileNames.length) || settingsConversation) return;
@@ -1002,6 +1017,7 @@ export default function ChatPanel({
   }, [
     composerDisabled,
     composerDraftKey,
+    codexRefreshing,
     detached,
     effectiveActiveConversationId,
     effectiveAgentMode,
@@ -1157,7 +1173,7 @@ export default function ChatPanel({
                   controls="execution"
                   externalAgents={effectiveExternalAgents}
                   onRefreshExternalAgents={refreshExternalAgents}
-                  disabled={!!workbenchTarget}
+                  disabled={!!workbenchTarget || (codexMode && hasActiveConversationTask)}
                   compact
                 />
               ) : undefined}
@@ -1298,6 +1314,8 @@ export default function ChatPanel({
                       assistantModelGroups={effectiveAssistantModelGroups}
                       executionSelection={effectiveExecutionSelection}
                       codexProvider={effectiveExternalAgents.find((entry) => entry.id === 'codex-app-server')}
+                      codexRefreshing={codexRefreshing}
+                      codexRefreshFailed={codexRefreshFailed}
                       onRefreshCodex={refreshCodex}
                       onCodexChange={handleExecutionSelectionChange}
                       teamConfiguration={effectiveExecutionSelection.kind === 'team' ? <div className="flex min-w-0 flex-wrap items-center gap-2">

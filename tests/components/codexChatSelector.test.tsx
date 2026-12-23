@@ -9,7 +9,7 @@ import { createDefaultTeamProfile, normalizeExecutionSelection } from '../../src
 vi.mock('../../src/components/shared/ModalOverlay', () => ({ default: () => null }));
 
 describe('Codex 助手执行入口', () => {
-  it('输入区明确区分套餐和密钥，提供模型选择，隐藏不支持的操作', () => {
+  it('输入区隐藏 ChatGPT 套餐和用量行，保留密钥计费提示与模型选择', () => {
     const executionFingerprint = 'f'.repeat(64);
     const value = normalizeExecutionSelection({ kind: 'codex', modelId: 'codex-local', executionFingerprint });
     const render = (authMode: 'chatgpt' | 'apiKey') => renderToStaticMarkup(<ChatInput executionSelection={value}
@@ -19,8 +19,9 @@ describe('Codex 助手执行入口', () => {
       mediaModelOptions={[]} mediaModelAvailability={{}} mediaModels={[]}
       inputValue="hello" onInputChange={vi.fn()} onSend={vi.fn()} onAuthorizeLocalFiles={vi.fn()} />);
     const html = render('chatgpt');
-    expect(html).toContain('使用 ChatGPT 套餐');
-    expect(html).toContain('管理用量');
+    expect(html).not.toContain('使用 ChatGPT 套餐');
+    expect(html).not.toContain('管理用量');
+    expect(html).not.toContain('role="status"');
     expect(html).toContain('Codex Local');
     expect(html).not.toMatch(/添加图片或文本附件|引用画布节点或媒体模型|调整当前任务|按 API 用量计费/);
     const api = render('apiKey');

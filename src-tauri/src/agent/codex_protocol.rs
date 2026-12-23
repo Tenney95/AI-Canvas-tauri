@@ -9,6 +9,7 @@ struct Protocol {
     cancellation: Arc<AtomicBool>,
     turn_submitted: Arc<AtomicBool>,
     started: Instant,
+    discovery: bool,
     sequence: u64,
     pending: VecDeque<Value>,
     thread_id: Option<String>,
@@ -22,7 +23,35 @@ fn check_active_state(cancelled: bool, elapsed: Duration) -> Result<(), String> 
 }
 
 impl Protocol {
+    fn open(
+        process: CodexProcess, cancellation: Arc<AtomicBool>, turn_submitted: Arc<AtomicBool>,
+        started: Instant, discovery: bool,
+    ) -> Self {
+        Self { process, cancellation, turn_submitted, started, discovery, sequence: 0,
+            pending: VecDeque::new(), thread_id: None, turn_id: None }
+    }
+
+    fn initialize(&mut self, home: &Path, cwd: &Path, version: &str, checking: impl FnOnce()) -> Result<(), String> {
+        let initialized = self.rpc("initialize", json!({
+            "clientInfo":{"name":"ai_canvas","title":"AI Canvas","version":"1"},
+            "capabilities":{"experimentalApi":false}
+        }))?;
+        if !initialized.is_object() { return Err("CODEX_PROTOCOL_INVALID".into()); }
+        self.check_active()?;
+        self.process.send(&json!({"method":"initialized","params":{}}))?;
+        checking();
+        let configuration = self.rpc("config/read", json!({"includeLayers":true,"cwd":cwd}))?;
+        let catalog = (!self.discovery).then(|| home.join("models.json"));
+        validate_configuration(&configuration, home, catalog.as_deref(), version)?;
+        let requirements = self.rpc("configRequirements/read", Value::Null)?;
+        if !requirements.is_object() || !requirements.get("requirements").is_some_and(Value::is_null) {
+            return Err("CODEX_MANAGED_REQUIREMENTS_REJECTED".into());
+        }
+        Ok(())
+    }
+
     fn check_active(&mut self) -> Result<(), String> {
+        if self.discovery && self.started.elapsed() > Duration::from_secs(12) { return Err("CODEX_TIMEOUT".into()); }
         let active = check_active_state(self.cancellation.load(Ordering::Acquire), self.started.elapsed());
         if matches!(&active, Err(error) if error == "CODEX_CANCELLED") {
             if let (Some(thread), Some(turn)) = (&self.thread_id, &self.turn_id) {
@@ -61,6 +90,9 @@ impl Protocol {
     }
 
     fn rpc(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        if self.discovery && !matches!(method, "initialize" | "config/read" | "configRequirements/read" | "model/list") {
+            return Err("CODEX_PROTOCOL_REJECTED".into());
+        }
         self.sequence += 1;
         let id = self.sequence;
         let message = json!({"id":id,"method":method,"params":params});
@@ -82,6 +114,44 @@ impl Protocol {
     }
 }
 
+// The provider's picker is a versioned, local catalog, not a statement of
+// user entitlement. This process never receives a token or starts a thread.
+pub(crate) fn list_models(binary: &Path, home: &Path, cwd: &Path, version: &str)
+    -> Result<Vec<contract::models::Model>, String>
+{
+    let started = Instant::now();
+    let process = CodexProcess::spawn(binary, "app-server", home, cwd, None)?;
+    let mut protocol = Protocol::open(process, Arc::default(), Arc::default(), started, true);
+    protocol.initialize(home, cwd, version, || {})?;
+    read_pages(|params| protocol.rpc("model/list", params))
+}
+
+fn read_pages(mut fetch: impl FnMut(Value) -> Result<Value, String>)
+    -> Result<Vec<contract::models::Model>, String>
+{
+    use std::collections::HashSet;
+    let mut cursors = HashSet::new();
+    let mut ids = HashSet::new();
+    let mut models = Vec::new();
+    let mut params = json!({"limit":100, "includeHidden":false});
+    // Never publish a partial catalog, even when a later page fails.
+    for _ in 0..16 {
+        let (page, cursor) = contract::models::parse_page(&fetch(params.clone())?)?;
+        for model in page {
+            if models.len() >= 512 || !ids.insert(model.id.clone()) {
+                return Err("CODEX_MODEL_CATALOG_INVALID".into());
+            }
+            models.push(model);
+        }
+        match cursor {
+            None if !models.is_empty() => return Ok(models),
+            Some(next) if cursors.insert(next.clone()) => params["cursor"] = Value::String(next),
+            _ => return Err("CODEX_MODEL_CATALOG_INVALID".into()),
+        }
+    }
+    Err("CODEX_MODEL_CATALOG_INVALID".into())
+}
+
 fn empty_configuration(value: &Value) -> bool {
     match value {
         Value::Null => true,
@@ -96,11 +166,15 @@ fn same_path(value: &Value, path: &Path) -> bool {
         (Some(actual),Some(expected)) if actual==expected)
 }
 
-pub(crate) fn validate_configuration(value: &Value, home: &Path, catalog: &Path, version: &str) -> Result<(), String> {
+pub(crate) fn validate_configuration(value: &Value, home: &Path, catalog: Option<&Path>, version: &str) -> Result<(), String> {
     let config = &value["config"];
+    let catalog_matches = match catalog {
+        Some(path) => same_path(&config["model_catalog_json"], path),
+        None => config["model_catalog_json"].is_null(),
+    };
     if config["model_provider"] != contract::MODEL_PROVIDER || config["sandbox_mode"] != "read-only"
         || config["approval_policy"] != "never" || config["allow_login_shell"] != false
-        || config["web_search"] != "disabled" || !same_path(&config["model_catalog_json"], catalog)
+        || config["web_search"] != "disabled" || !catalog_matches
         || config["project_doc_max_bytes"] != 0 || config["notify"] != json!([])
         || !empty_configuration(&config["mcp_servers"]) || config["skills"]["include_instructions"] != false
         || config["skills"]["bundled"]["enabled"] != false
@@ -205,18 +279,8 @@ pub fn execute(binary: &Path, home: &Path, cwd: &Path, request: &CodexRequest, k
     emit_progress(channel, request, started, "initializing", 0);
     check_active_state(cancellation.load(Ordering::Acquire), started.elapsed())?;
     let process = CodexProcess::spawn(binary, "app-server", home, cwd, Some(key))?;
-    let mut protocol = Protocol { process, cancellation, turn_submitted, started, sequence: 0, pending: VecDeque::new(), thread_id: None, turn_id: None };
-    let initialized = protocol.rpc("initialize", json!({"clientInfo":{"name":"ai_canvas","title":"AI Canvas","version":"1"},"capabilities":{"experimentalApi":false}}))?;
-    if !initialized.is_object() { return Err("CODEX_PROTOCOL_INVALID".into()); }
-    protocol.check_active()?;
-    protocol.process.send(&json!({"method":"initialized","params":{}}))?;
-    emit_progress(channel, request, started, "checking", 0);
-    let configuration = protocol.rpc("config/read", json!({"includeLayers":true,"cwd":cwd}))?;
-    validate_configuration(&configuration, home, &home.join("models.json"), version)?;
-    let requirements = protocol.rpc("configRequirements/read", Value::Null)?;
-    if !requirements.is_object() || !requirements.get("requirements").is_some_and(Value::is_null) {
-        return Err("CODEX_MANAGED_REQUIREMENTS_REJECTED".into());
-    }
+    let mut protocol = Protocol::open(process, cancellation, turn_submitted, started, false);
+    protocol.initialize(home, cwd, version, || emit_progress(channel, request, started, "checking", 0))?;
     let mut params = json!({"model":request.model_id,"modelProvider":contract::MODEL_PROVIDER,
         "cwd":cwd,"sandbox":"read-only","approvalPolicy":"never",
         "baseInstructions":"Return only bounded advice for the supplied task. Do not use tools or access host files.",
@@ -245,7 +309,8 @@ pub fn execute(binary: &Path, home: &Path, cwd: &Path, request: &CodexRequest, k
     };
     let mut turn_params = json!({"threadId":thread_id,"input":[{"type":"text","text":task_text,"text_elements":[]}],
         "approvalPolicy":"never","sandboxPolicy":{"type":"readOnly","networkAccess":false},
-        "model":request.model_id,"effort":"low","summary":"none"});
+        "model":request.model_id,"summary":"none"});
+    if let Some(effort) = &request.effort { turn_params["effort"] = json!(effort); }
     if let Some(schema) = &request.output_schema { turn_params["outputSchema"] = schema.clone(); }
     let turn = protocol.rpc("turn/start", turn_params)?;
     let turn_id = turn["turn"]["id"].as_str().filter(|v| !v.is_empty() && v.len() <= 256)
@@ -310,6 +375,36 @@ pub fn execute(binary: &Path, home: &Path, cwd: &Path, request: &CodexRequest, k
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn catalog_pagination_is_bounded_and_never_publishes_a_partial_result() {
+        let row = |id: &str| json!({
+            "id":id,"model":id,"displayName":id,"inputModalities":["text"],
+            "hidden":false,"isDefault":false,"defaultReasoningEffort":"high",
+            "supportedReasoningEfforts":[{"reasoningEffort":"high","description":"High"}]
+        });
+        let two_pages = read_pages(|p| {
+            assert_eq!(p["includeHidden"], false);
+            if p["cursor"].is_null() {
+                Ok(json!({"data":[row("one")],"nextCursor":"next"}))
+            } else {
+                assert_eq!(p["cursor"], "next");
+                Ok(json!({"data":[row("two")],"nextCursor":null}))
+            }
+        }).unwrap();
+        assert_eq!(two_pages.iter().map(|m| &*m.id).collect::<Vec<_>>(), ["one","two"]);
+        assert!(read_pages(|_| Ok(json!({"data":[]}))).is_err());
+        assert!(read_pages(|_| Ok(json!({"data":[row("same")],"nextCursor":"loop"}))).is_err());
+        assert!(read_pages(|p| if p["cursor"].is_null() {
+            Ok(json!({"data":[row("good")],"nextCursor":"bad"}))
+        } else { Err("offline".into()) }).is_err());
+        let mut calls = 0;
+        assert!(read_pages(|_| {
+            calls += 1;
+            Ok(json!({"data":[row(&format!("m{calls}"))],"nextCursor":"same"}))
+        }).is_err());
+        assert_eq!(calls, 2);
+    }
+
     #[test]
     fn resume_only_discards_historical_telemetry_from_the_bound_thread() {
         let mut event=json!({"method":"thread/tokenUsage/updated","params":{"threadId":"bound","turnId":"old"}});

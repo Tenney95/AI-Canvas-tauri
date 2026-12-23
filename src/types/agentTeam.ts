@@ -34,10 +34,11 @@ export interface TeamGraphDefinition {
   finalTaskId: string;
 }
 
-/** 只保留用户选中的模型和不可逆的执行器身份摘要，不传账号或授权令牌。 */
+/** 只保留模型、推理强度和不可逆的执行器身份摘要。旧会话缺少档位时使用模型默认值。 */
 export interface CodexChatSelection {
   kind: 'codex';
   modelId: string;
+  effort?: string;
   executionFingerprint: string;
 }
 

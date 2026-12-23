@@ -498,7 +498,11 @@ export async function executeManagedChatOperation(operation: ChatManagedOperatio
     && ['preview_creation_profile', 'apply_creation_profile', 'save_team_profile'].includes(operation.kind)) {
     throw new Error('请在剧本工作台调整本集创作组合配置');
   }
-  if (operation.kind === 'refresh_external_agents') return getExternalAgentCatalog();
+  if (operation.kind === 'refresh_external_agents') {
+    const catalog = await getExternalAgentCatalog(true);
+    assertScope();
+    return catalog;
+  }
   if (operation.kind === 'preview_creation_profile') {
     const preview = await previewCreationProfileOption(operation.profile, scopeId);
     assertScope();

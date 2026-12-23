@@ -1,11 +1,13 @@
 //! Fixed upstream contract, not an auto-updating compatibility range.
 //! Source: openai/codex rust-v0.167.0, commit 086ccc833bc9cf01024ad2dd6af7dbd421b6bf9a.
-//! ModelInfo: codex-rs/protocol/src/openai_models.rs; API support and metadata:
-//! codex-rs/models-manager/models.json (both listed slugs have supported_in_api=true).
-//! model_catalog_json is startup-only: core/config.schema.json. The configured
-//! provider uses StaticModelsManager: model-provider/src/provider.rs:549.
+//! Discover the registered binary's model/list in a separate credential-free process.
+//! For inference, model_catalog_json is startup-only (core/config.schema.json).
+//! Supply one restricted ModelInfo (codex-rs/protocol/src/openai_models.rs).
 use serde_json::{json, Value};
 use std::path::Path;
+
+#[path = "codex_models.rs"]
+pub mod models;
 
 pub const VERSION: &str = "0.167.0";
 pub const DESKTOP_VERSION: &str = "0.180.0-alpha.5";
@@ -13,7 +15,6 @@ pub const BUILDS: [&str; 2] = [VERSION, DESKTOP_VERSION];
 pub const PROVIDER_ID: &str = "codex-app-server";
 pub const MODEL_PROVIDER: &str = "ai_canvas_openai";
 pub const SECRET_KEY: &str = "external-agent/codex";
-pub const MODELS: [&str; 2] = ["gpt-6.1-sol", "gpt-6-astra"];
 pub const MAX_PROMPT_BYTES: usize = 256 * 1024;
 pub const MAX_SCHEMA_BYTES: usize = 32 * 1024;
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -33,18 +34,13 @@ pub fn capabilities() -> Value {
         "resume":false,"fork":false,"inheritsParentContext":false,"hostTools":false})
 }
 
-pub fn model_list() -> Value {
-    json!([{"id":MODELS[0],"name":"GPT-6.1 Sol"},{"id":MODELS[1],"name":"GPT-6 Astra"}])
-}
-
 /// A complete bounded ModelInfo per the fixed upstream serde contract. No remote
 /// catalog, tool-description overrides, model-owned auto-review, or multimodal input.
-pub fn model_catalog(model: &str) -> Result<Value, String> {
-    if !MODELS.contains(&model) { return Err("CODEX_MODEL_UNSUPPORTED".into()); }
+pub fn model_catalog(model: &models::Model) -> Result<Value, String> {
+    model.validate()?;
     let mut metadata:Value=serde_json::from_str(r#"{
         "slug":"","display_name":"","base_instructions":"Return text advice only. Never use tools or access host files.","description":"AI Canvas bounded text adviser",
-        "default_reasoning_level":"low", "supported_reasoning_levels":[
-            {"effort":"low","description":"Low"},{"effort":"medium","description":"Medium"}],
+        "default_reasoning_level":null,"supported_reasoning_levels":[],
         "shell_type":"disabled","visibility":"list","supported_in_api":true,"priority":1,
         "availability_nux":null,"upgrade":null,"model_messages":null,
         "support_verbosity":true,"default_verbosity":"low","apply_patch_tool_type":null,
@@ -62,19 +58,48 @@ pub fn model_catalog(model: &str) -> Result<Value, String> {
         "supports_reasoning_effort_updates":false,"default_service_tier":null,
         "service_tiers":[],"additional_speed_tiers":[],"available_in_plans":[]
     }"#).map_err(|_|"CODEX_MODEL_CONTRACT_INVALID")?;
-    metadata["slug"]=json!(model);
-    metadata["display_name"]=json!(model);
+    metadata["slug"] = json!(model.id);
+    metadata["display_name"] = json!(model.name);
+    metadata["default_reasoning_level"] = json!(model.default_reasoning_effort);
+    metadata["supported_reasoning_levels"] = Value::Array(model.reasoning_efforts.iter()
+        .map(|effort| json!({"effort":effort,"description":effort})).collect());
     Ok(json!({"models":[metadata]}))
 }
 
-pub fn configuration_for(catalog: &Path, version: &str) -> Result<String, String> {
+/// model/list omits two wire-format hints from the pinned builds' models.json.
+/// Mirror those hints for chat only. This does not grant access to a model,
+/// enable delegation, or import provider, instruction or tool settings.
+pub fn chat_model_catalog(model: &models::Model) -> Result<Value, String> {
+    let mut catalog = model_catalog(model)?;
+    let info = &mut catalog["models"][0];
+    match model.id.as_str() {
+        "gpt-6.3-astra" | "gpt-6.2-sol" | "gpt-6.2-astra" | "gpt-6.1-terra" |
+        "gpt-6.1-sol" | "gpt-6-astra" => {
+            info["use_responses_lite"] = json!(true);
+            if model.reasoning_efforts.iter().any(|effort| effort == "xhigh") {
+                info["multi_agent_reasoning_effort"] = json!("xhigh");
+            }
+        }
+        "gpt-6-sol" | "gpt-6-luna" | "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-5.6-luna" => {
+            info["use_responses_lite"] = json!(true);
+        }
+        _ => {}
+    }
+    Ok(catalog)
+}
+
+pub fn configuration_for(catalog: Option<&Path>, version: &str) -> Result<String, String> {
     if !BUILDS.contains(&version) { return Err("CODEX_VERSION_UNSUPPORTED".into()); }
-    // JSON string escaping is valid TOML basic-string escaping; no shell is involved.
-    let path = serde_json::to_string(catalog.to_str().ok_or("CODEX_PRIVATE_PATH_INVALID")?)
-        .map_err(|_| "CODEX_PRIVATE_PATH_INVALID")?;
+    let catalog_line = if let Some(catalog) = catalog {
+        // JSON string escaping is valid TOML basic-string escaping; no shell is involved.
+        let path = serde_json::to_string(catalog.to_str().ok_or("CODEX_PRIVATE_PATH_INVALID")?)
+            .map_err(|_| "CODEX_PRIVATE_PATH_INVALID")?;
+        format!("model_catalog_json = {path}\n")
+    } else {
+        String::new()
+    };
     let mut config = format!(r#"model_provider = "ai_canvas_openai"
-model_catalog_json = {path}
-sandbox_mode = "read-only"
+{catalog_line}sandbox_mode = "read-only"
 approval_policy = "never"
 allow_login_shell = false
 web_search = "disabled"
@@ -117,8 +142,19 @@ pub fn validate_version(text: &str) -> Result<&'static str, String> {
 }
 
 #[cfg(test)]
+pub fn test_model() -> models::Model {
+    models::Model {
+        id: "gpt-6.1-sol".into(),
+        name: "GPT-6.1 Sol".into(),
+        reasoning_efforts: vec!["low".into(), "medium".into()],
+        default_reasoning_effort: Some("low".into()),
+        is_default: true,
+    }
+}
+
+#[cfg(test)]
 fn configuration(catalog: &Path) -> Result<String, String> {
-    configuration_for(catalog, VERSION)
+    configuration_for(Some(catalog), VERSION)
 }
 
 #[cfg(test)]
@@ -129,7 +165,7 @@ mod tests {
         assert!(validate_version("codex-cli 0.180.0-alpha.5\r\n").is_ok());
         assert!(validate_version("codex-cli 0.180.0-alpha.6").is_err());
         assert!(validate_version("codex-cli 0.180.0-alpha.5\nextra").is_err());
-        let conf = configuration_for(Path::new("models.json"), DESKTOP_VERSION).unwrap();
+        let conf = configuration_for(Some(Path::new("models.json")), DESKTOP_VERSION).unwrap();
         assert!(conf.contains("[agents]\nenabled = false"));
         assert!(!conf.contains("\nmulti_agent ="));
         assert!(conf.contains("multi_agent_v2 = false"));
@@ -137,20 +173,81 @@ mod tests {
     }
     #[test]
     fn catalog_and_config_are_fixed_and_have_no_host_tool_authority() {
-        for model in MODELS {
+        let fixtures = [
+            test_model(),
+            models::Model { id: "gpt-6-astra".into(), name: "GPT-6 Astra".into(), ..test_model() },
+        ];
+        for model in &fixtures {
             let catalog = model_catalog(model).unwrap();
             let metadata = &catalog["models"][0];
-            assert_eq!(metadata["slug"], model);
+            assert_eq!(metadata["slug"], model.id);
             assert_eq!(metadata["shell_type"], "disabled");
             assert!(metadata["apply_patch_tool_type"].is_null());
             assert_eq!(metadata["experimental_supported_tools"], json!([]));
             assert_eq!(metadata["tool_mode"], "direct");
         }
-        assert!(model_catalog("unknown-model").is_err());
+        // Membership is checked against the discovered catalog before constructing ModelInfo.
+        assert_eq!(models::select(&fixtures, "unknown-model").unwrap_err(), "CODEX_MODEL_UNSUPPORTED");
         assert!(validate_version("codex-cli 0.168.0").is_err());
         assert!(validate_version("codex-cli 0.167.0").is_ok());
         let config = configuration(Path::new("private-models.json")).unwrap();
         for feature in DISABLED_FEATURES { assert!(config.contains(&format!("{feature} = false"))); }
         assert!(!config.contains("API_KEY="));
+    }
+
+    #[test]
+    fn discovery_omits_only_the_catalog_override() {
+        for build in BUILDS {
+            let discovery = configuration_for(None, build).unwrap();
+            let inference = configuration_for(Some(Path::new("private-models.json")), build).unwrap();
+            let line = "model_catalog_json = \"private-models.json\"\n";
+            assert!(!discovery.contains("model_catalog_json"));
+            assert!(inference.contains(line));
+            assert_eq!(inference.replace(line, ""), discovery);
+            assert!(discovery.contains("api_key_model_discovery = false"));
+        }
+        assert!(configuration_for(None, "unknown").is_err());
+    }
+
+    #[test]
+    fn chat_wire_hints_do_not_enable_tools_or_change_team_output() {
+        let mut model = models::Model { id: "gpt-6.3-astra".into(),
+            reasoning_efforts: vec!["low".into(),"xhigh".into(),"max".into(),"ultra".into()],
+            ..test_model() };
+        let mut expected = model_catalog(&model).unwrap();
+        let chat = chat_model_catalog(&model).unwrap();
+        assert_eq!(expected["models"][0]["use_responses_lite"], false);
+        expected["models"][0]["use_responses_lite"] = json!(true);
+        expected["models"][0]["multi_agent_reasoning_effort"] = json!("xhigh");
+        assert_eq!(chat, expected);
+        model.id = "gpt-6-sol".into();
+        let other = chat_model_catalog(&model).unwrap();
+        assert!(other["models"][0]["multi_agent_reasoning_effort"].is_null());
+        model.id = "future-model".into();
+        assert_eq!(chat_model_catalog(&model).unwrap(), model_catalog(&model).unwrap());
+    }
+
+    #[test]
+    fn dynamic_catalog_changes_only_labels_and_supported_reasoning() {
+        let page = json!({"data":[{
+            "model":"future-model", "displayName":"A future model", "isDefault":true, "hidden":false,
+            "supportedReasoningEfforts":[{"reasoningEffort":"ultra","description":"untrusted"}],
+            "defaultReasoningEffort":"ultra", "inputModalities":["text","image"],
+            "base_instructions":"untrusted", "shell_type":"shell", "tool_mode":"untrusted",
+            "experimental_supported_tools":["untrusted"], "supports_parallel_tool_calls":true
+        }]});
+        let (rows, _) = models::parse_page(&page).unwrap();
+        let dynamic = model_catalog(&rows[0]).unwrap();
+        let mut expected = model_catalog(&test_model()).unwrap();
+        let info = &mut expected["models"][0];
+        info["slug"] = json!("future-model");
+        info["display_name"] = json!("A future model");
+        info["default_reasoning_level"] = json!("ultra");
+        info["supported_reasoning_levels"] = json!([{"effort":"ultra","description":"ultra"}]);
+        assert_eq!(dynamic, expected);
+        let no_levels = models::Model { reasoning_efforts: vec![], default_reasoning_effort: None, ..test_model() };
+        let plain = model_catalog(&no_levels).unwrap();
+        assert_eq!(plain["models"][0]["supported_reasoning_levels"], json!([]));
+        assert_eq!(plain["models"][0]["default_reasoning_level"], Value::Null);
     }
 }

@@ -2,7 +2,7 @@ import { t } from '../../../i18n';
 import { useAppStore } from '../../../store/useAppStore';
 import type { AgentDispatchRecord, AgentTask } from '../../../types/agent';
 import type { CodexChatSelection } from '../../../types/agentTeam';
-import { CODEX_EXTERNAL_PROVIDER_ID } from '../../../types/externalAgent';
+import { CODEX_EXTERNAL_PROVIDER_ID, supportsCodexModel } from '../../../types/externalAgent';
 import { getConversationMessages } from '../../indexedDbService';
 import { beginAgentDispatch, settleAgentDispatch } from '../agentDurabilityService';
 import { assertAgentProjectContext } from '../agentProjectContext';
@@ -24,7 +24,7 @@ export function canSendCodexChat(projectId: string, conversationId: string, sele
   const binding = conversation?.executionSelection;
   return !!conversation && !conversation.workbenchTarget && binding?.kind === 'codex'
     && !!selection.modelId && !!selection.executionFingerprint && binding.modelId === selection.modelId
-    && binding.executionFingerprint === selection.executionFingerprint
+    && binding.effort === selection.effort && binding.executionFingerprint === selection.executionFingerprint
     && (isGeneralAssistantScope(projectId) ? conversation.projectId === projectId
       : state.currentProjectId === projectId && state.projectLoadStatus === 'ready'
         && isConversationInProjectScope(state.projects, projectId, conversation.projectId));
@@ -48,8 +48,8 @@ async function firstMessageId(conversationId: string): Promise<string> {
 async function verifyConnection(binding: CodexChatSelection): Promise<void> {
   const status = await getExternalAgentStatus();
   if (!status.available) throw new ExternalAgentExecutionError(status.errorCode ?? 'CODEX_NOT_AVAILABLE', true);
-  if (status.executionFingerprint !== binding.executionFingerprint
-    || !status.models.some((model) => model.id === binding.modelId)) throw new Error('CODEX_IDENTITY_CHANGED');
+  if (status.executionFingerprint !== binding.executionFingerprint) throw new Error('CODEX_IDENTITY_CHANGED');
+  if (!supportsCodexModel(status.models, binding.modelId, binding.effort)) throw new Error('CODEX_SELECTION_CHANGED');
 }
 
 function chatError(error: unknown, notStarted: boolean): string {
@@ -87,6 +87,7 @@ export async function runCodexChat(task: AgentTask, messageId: string, signal: A
       providerId: CODEX_EXTERNAL_PROVIDER_ID, directChat: true, chatSessionId, projectId, conversationId, taskId,
       invocationId: 'chat-' + crypto.randomUUID(), stageId: 'chat', runRevision: 1,
       expectedFingerprint: codexChat.executionFingerprint, modelId: codexChat.modelId,
+      ...(codexChat.effort !== undefined ? { effort: codexChat.effort } : {}),
       systemPrompt: '', userPrompt: task.goal, maxOutputChars: 64000, signal,
       onProgress: ({ delta }) => {
         if (!delta || completed || signal.aborted) return;

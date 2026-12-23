@@ -14,7 +14,23 @@ export interface ExternalAgentCapabilities {
   hostTools: false;
 }
 
-export interface ExternalAgentModel { id: string; name: string }
+export interface ExternalAgentModel {
+  id: string;
+  name: string;
+  reasoningEfforts?: string[];
+  defaultReasoningEffort?: string;
+  isDefault?: boolean;
+}
+
+/** 与原生模型目录使用同一格式，不固定具体档位名称。 */
+export function isCodexEffort(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(value);
+}
+
+export function supportsCodexModel(models: readonly ExternalAgentModel[], modelId: string, effort?: string): boolean {
+  const model = models.find(({ id }) => id === modelId);
+  return !!model && (effort === undefined || (isCodexEffort(effort) && model.reasoningEfforts?.includes(effort) === true));
+}
 
 export interface ExternalAgentStatus {
   providerId: typeof CODEX_EXTERNAL_PROVIDER_ID;
@@ -33,6 +49,7 @@ export interface ExternalAgentStatus {
   activeRuns: number;
   capabilities: ExternalAgentCapabilities;
   models: ExternalAgentModel[];
+  modelCatalogError?: string;
   errorCode?: string;
 }
 
@@ -44,6 +61,7 @@ export interface ExternalAgentDescriptor {
   executionFingerprint: string | null;
   capabilities: ExternalAgentCapabilities;
   models: ExternalAgentModel[];
+  modelCatalogError?: string;
   errorCode?: string;
 }
 
@@ -74,6 +92,7 @@ export interface ExternalAgentRequest {
   stageId: string;
   runRevision: number;
   modelId: string;
+  effort?: string;
   expectedFingerprint: string;
   systemPrompt: string;
   userPrompt: string;

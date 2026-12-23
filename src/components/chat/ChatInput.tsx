@@ -10,8 +10,7 @@ import LazyLoadBoundary from '../shared/LazyLoadBoundary';
 import SendShortcutMenu from '../shared/SendShortcutMenu';
 import ModelSelector from '../nodes/shared/ModelSelector';
 import Select from '../shared/Select';
-import { openExternal } from '../settings/providerConnection/providerConnectionShared';
-import type { ExternalAgentDescriptor } from '../../types/externalAgent';
+import { isCodexEffort, supportsCodexModel, type ExternalAgentDescriptor } from '../../types/externalAgent';
 import ContextUsageIndicator from './ContextUsageIndicator';
 import ChatComposerEditor, { getChatComposerNodeIds, type ChatComposerEditorHandle, type ChatComposerReference } from './ChatComposerEditor';
 import ChatImageAttachments from './ChatImageAttachments';
@@ -171,6 +170,19 @@ function fuzzyMatchText(rawQuery: string, ...values: Array<string | number | und
   return true;
 }
 
+function codexEffortLabel(effort: string, t: typeof translate): string {
+  switch (effort) {
+    case 'low': return t('低（Low）');
+    case 'medium': return t('中（Medium）');
+    case 'high': return t('高（High）');
+    case 'xhigh': return t('超高（Extra high）');
+    case 'max': return 'Max';
+    case 'ultra': return 'Ultra';
+    case 'persistent': return 'Persistent';
+    default: return effort;
+  }
+}
+
 interface ChatInputProps {
   /** 当前选中的文本模型 ID */
   assistantModelId?: string;
@@ -181,6 +193,8 @@ interface ChatInputProps {
   assistantModelGroups?: ModelGroup[];
   executionSelection?: AssistantExecutionSelection;
   codexProvider?: ExternalAgentDescriptor;
+  codexRefreshing?: boolean;
+  codexRefreshFailed?: boolean;
   onRefreshCodex?: () => void;
   onCodexChange?: (selection: AssistantExecutionSelection) => void;
   teamConfiguration?: ReactNode;
@@ -222,6 +236,8 @@ export default function ChatInput({
   assistantModelGroups,
   executionSelection,
   codexProvider,
+  codexRefreshing = false,
+  codexRefreshFailed = false,
   onRefreshCodex,
   onCodexChange,
   teamConfiguration,
@@ -252,9 +268,6 @@ export default function ChatInput({
 }: ChatInputProps) {
   const t = useT();
   const codex = executionSelection?.kind === 'codex' ? executionSelection : undefined;
-  const codexConnected = codexProvider?.available && !!codexProvider.executionFingerprint;
-  const codexModel = codexConnected && codex?.executionFingerprint === codexProvider.executionFingerprint
-    && codexProvider.models.some((model) => model.id === codex.modelId) ? codex.modelId : '';
   const inputRef = useRef<ChatComposerEditorHandle>(null);
   const reduceMotion = useReducedMotion();
   const performanceMode = useSyncExternalStore(subscribePerformanceMode, getPerformanceModeEnabled, getPerformanceModeEnabled);
@@ -677,9 +690,26 @@ export default function ChatInput({
     return () => window.removeEventListener('chat-open-reference-menu', openModelReferences);
   }, [disabled]);
 
+  const codexConnected = codexProvider?.available && !!codexProvider.executionFingerprint;
+  const codexModel = codexConnected && codex?.executionFingerprint === codexProvider.executionFingerprint
+    ? codexProvider.models.find((model) => model.id === codex.modelId) : undefined;
+  const codexEfforts = codexModel?.reasoningEfforts?.filter(isCodexEffort) ?? [];
+  const codexEffort = codex?.effort ?? codexModel?.defaultReasoningEffort;
+  const invalidEffort = !!codexModel && codexEffort !== undefined && !codexEfforts.includes(codexEffort);
+  const codexBlocked = !!codex && (codexRefreshing || !codexModel || invalidEffort);
+  const codexLocked = disabled || hasActiveTask || codexRefreshing;
+  const catalogFailed = codexRefreshFailed || !!codexProvider?.modelCatalogError;
+  const catalogEmpty = !codexProvider?.models.length;
+  const showApiBilling = codexConnected && codexProvider.authMode !== 'chatgpt';
+  const staleModel = codexConnected && !catalogEmpty && !!codex?.modelId && !codexModel;
+  const showCodexStatus = codex && (showApiBilling || codexRefreshing || catalogFailed
+    || !codexConnected || catalogEmpty || invalidEffort || staleModel);
+  const codexLabel = (label: string, isDefault?: boolean) => isDefault
+    ? <>{label}<span className="text-canvas-text-muted [.ui-select__trigger-text_&]:hidden"> · {t('默认')}</span></>
+    : label;
   const inputImages = parseChatImageReferences(inputValue);
   const images = [...new Map([...inputImages, ...imageDrafts].map((image) => [image.fileName, image])).values()];
-  const sendDisabled = (!inputValue.trim() && !images.length) || disabled || (!!codex && !codexModel);
+  const sendDisabled = (!inputValue.trim() && !images.length) || disabled || codexBlocked;
   const sendButton = (
     <button type="button" disabled={sendDisabled} onClick={onSend}
       className="ui-ai-input__icon-btn ui-ai-input__submit chat-panel-send-btn"
@@ -732,7 +762,7 @@ export default function ChatInput({
             ref={inputRef}
             value={inputValue}
             onChange={(value) => { if (!disabled) onInputChange(value); }}
-            onSubmit={codex && !codexModel ? () => undefined : onSend}
+            onSubmit={codexBlocked ? () => undefined : onSend}
             canSubmitEmpty={imageDrafts.length > 0}
             submitShortcut={submitShortcut}
             nodeDisplayIds={nodeDisplayIds}
@@ -770,13 +800,14 @@ export default function ChatInput({
           <p className="min-w-0 px-2 pb-1 text-xs leading-relaxed text-canvas-text-secondary">{teamContextHint}</p>
         )}
         {assistantModelHint && <p className="ui-hint px-2 pb-1">{assistantModelHint}</p>}
-        {codex && <div className="ui-hint flex items-center gap-2 px-2 pb-1" role="status">
-          {!codexConnected ? t('请在设置里的「外部 Agent」连接 Codex')
-            : codexProvider.authMode === 'chatgpt' ? <>
-              {t('使用 ChatGPT 套餐')}
-              <button type="button" className="ui-btn ui-btn--link ui-btn--sm"
-                onClick={() => void openExternal('https://chatgpt.com/settings/usage')}>{t('管理用量')}</button>
-            </> : t('使用 OpenAI API Key，按 API 用量计费')}
+        {showCodexStatus && <div className="ui-hint flex flex-wrap items-center gap-x-2 gap-y-1 px-2 pb-1" role="status">
+          {showApiBilling && t('使用 OpenAI API Key，按 API 用量计费')}
+          {codexRefreshing ? t('正在刷新 Codex 模型…')
+            : catalogFailed ? (catalogEmpty ? t('模型列表刷新失败，请重试。') : t('刷新失败，正在使用上次的模型列表。'))
+              : !codexConnected ? t('请在设置里的「外部 Agent」连接 Codex')
+                : catalogEmpty ? t('没有可用的 Codex 模型，请刷新。') : null}
+          {!codexRefreshing && invalidEffort && t('请重新选择思考强度。')}
+          {!codexRefreshing && staleModel && t('请刷新 Codex 连接并重新选择模型')}
         </div>}
         <div className="ui-ai-input__footer ui-ai-input__footer--single-row chat-panel-input-toolbar">
           <AnimatePresence>
@@ -901,18 +932,36 @@ export default function ChatInput({
 
           {teamConfiguration}
 
-          {codex && <div className="flex min-w-0 items-center gap-1">
-            <Select size="sm" className="min-w-0" value={codexModel} aria-label={t('选择 Codex 模型')}
-              placeholder={t('选择 Codex 模型')} disabled={disabled || !codexConnected}
-              options={codexProvider?.models.map(({ id, name }) => ({ value: id, label: name })) ?? []}
+          {codex && <div className="flex min-w-0 flex-1 items-center gap-1">
+            <Select size="sm" className="min-w-0 flex-[1_1_12rem]" value={codexModel?.id ?? ''} aria-label={t('选择 Codex 模型')}
+              placeholder={t('选择 Codex 模型')} title={codexModel?.name ?? t('选择 Codex 模型')}
+              disabled={codexLocked || !codexConnected || catalogEmpty}
+              options={codexProvider?.models.map(({ id, name, isDefault }) => ({ value: id, label: codexLabel(name, isDefault) })) ?? []}
               onChange={(modelId) => {
-                if (codexProvider?.available && codexProvider.executionFingerprint) {
-                  onCodexChange?.({ kind: 'codex', modelId, executionFingerprint: codexProvider.executionFingerprint });
-                }
+                if (codexLocked || !codexProvider?.available || !codexProvider.executionFingerprint) return;
+                const target = codexProvider.models.find((model) => model.id === modelId);
+                if (!target) return;
+                const previous = codexModel ? codexEffort : undefined;
+                const effort = previous && target.reasoningEfforts?.includes(previous) ? previous : target.defaultReasoningEffort;
+                if (!supportsCodexModel(codexProvider.models, modelId, effort)) return;
+                onCodexChange?.({ kind: 'codex', modelId, executionFingerprint: codexProvider.executionFingerprint,
+                  ...(effort ? { effort } : {}) });
+                if (previous && effort && previous !== effort) showToast(t('已切换到该模型的默认思考强度「{effort}」', { effort: codexEffortLabel(effort, t) }));
               }} />
-            <button type="button" className="ui-ai-input__icon-btn" onClick={onRefreshCodex}
-              aria-label={t('刷新外部执行器')} title={t('刷新外部执行器')} disabled={disabled}>
-              <Icon icon="mdi:refresh" width="14" />
+            {codexModel && codexEfforts.length > 0 && <Select size="sm" className="min-w-0 flex-[0_1_8rem]"
+              aria-label={t('思考强度')} placeholder={t('思考强度')} disabled={codexLocked}
+              title={codexEffort && !invalidEffort ? t('思考强度 · {effort}', { effort: codexEffortLabel(codexEffort, t) }) : t('思考强度')}
+              value={invalidEffort ? '' : codexEffort ?? ''}
+              options={codexEfforts.map((value) => ({
+                value, label: codexLabel(codexEffortLabel(value, t), value === codexModel.defaultReasoningEffort),
+              }))}
+              onChange={(effort) => {
+                if (!codexLocked && codexEfforts.includes(effort)) onCodexChange?.({ ...codex, effort });
+              }} />}
+            <button type="button" className="ui-ai-input__icon-btn shrink-0" onClick={onRefreshCodex}
+              aria-label={t('刷新 Codex 模型')} title={t('刷新 Codex 模型')} disabled={codexLocked} aria-busy={codexRefreshing}>
+              <Icon icon={codexRefreshing ? 'mdi:loading' : 'mdi:refresh'} width="14"
+                className={codexRefreshing ? 'animate-spin motion-reduce:animate-none' : undefined} />
             </button>
           </div>}
 

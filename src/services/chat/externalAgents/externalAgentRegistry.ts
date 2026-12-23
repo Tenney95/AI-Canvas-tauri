@@ -1,6 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
 import { isTauriEnv } from '../../fs/core';
-import { CODEX_EXTERNAL_PROVIDER_ID, type ExternalAgentCapabilities, type ExternalAgentDescriptor, type ExternalAgentStatus } from '../../../types/externalAgent';
+import {
+  CODEX_EXTERNAL_PROVIDER_ID, isCodexEffort, type ExternalAgentCapabilities, type ExternalAgentDescriptor,
+  type ExternalAgentModel, type ExternalAgentStatus,
+} from '../../../types/externalAgent';
 
 export const CODEX_EXTERNAL_CAPABILITIES: ExternalAgentCapabilities = Object.freeze({
   oneShot: true, cancel: true, progress: true, text: true, structuredResult: true,
@@ -16,10 +19,23 @@ export function unavailableExternalAgentStatus(errorCode = 'CODEX_DESKTOP_REQUIR
 
 let publicCatalog: ExternalAgentDescriptor[] = [];
 
+function publicModel(model: ExternalAgentModel): ExternalAgentModel {
+  const { id, name, reasoningEfforts, defaultReasoningEffort, isDefault } = model;
+  const result: ExternalAgentModel = { id, name };
+  if (Array.isArray(reasoningEfforts)) result.reasoningEfforts = reasoningEfforts.filter(isCodexEffort);
+  if (defaultReasoningEffort && result.reasoningEfforts?.includes(defaultReasoningEffort)) {
+    result.defaultReasoningEffort = defaultReasoningEffort;
+  }
+  if (typeof isDefault === 'boolean') result.isDefault = isDefault;
+  return result;
+}
+
 function rememberStatus(status: ExternalAgentStatus): ExternalAgentStatus {
   publicCatalog = [{ id: CODEX_EXTERNAL_PROVIDER_ID, name: 'Codex App Server', available: status.available,
     ...(status.authMode ? { authMode: status.authMode } : {}),
-    executionFingerprint: status.executionFingerprint, models: status.models.map(({ id, name }) => ({ id, name })),
+    executionFingerprint: status.executionFingerprint, models: status.models.map(publicModel),
+    ...(status.modelCatalogError && /^CODEX_[A-Z_]{1,64}$/.test(status.modelCatalogError)
+      ? { modelCatalogError: status.modelCatalogError } : {}),
     capabilities: { ...CODEX_EXTERNAL_CAPABILITIES }, ...(status.errorCode ? { errorCode: status.errorCode } : {}) }];
   return status;
 }
@@ -30,14 +46,18 @@ export function readExternalAgentCatalog(): ExternalAgentDescriptor[] {
 }
 
 /** 只有主窗口调用原生命令。独立窗口使用主窗口快照中的脱敏目录。 */
-export async function getExternalAgentStatus(): Promise<ExternalAgentStatus> {
+export async function getExternalAgentStatus(refreshModels = false): Promise<ExternalAgentStatus> {
   if (!isTauriEnv()) return rememberStatus(unavailableExternalAgentStatus());
-  try { return rememberStatus(await invoke<ExternalAgentStatus>('codex_runtime_status')); }
-  catch (error) { rememberStatus(unavailableExternalAgentStatus('CODEX_STATE_UNAVAILABLE')); throw error; }
+  try {
+    const status = refreshModels
+      ? await invoke<ExternalAgentStatus>('codex_runtime_status', { refreshModels: true })
+      : await invoke<ExternalAgentStatus>('codex_runtime_status');
+    return rememberStatus(status);
+  } catch (error) { rememberStatus(unavailableExternalAgentStatus('CODEX_STATE_UNAVAILABLE')); throw error; }
 }
 
-export async function getExternalAgentCatalog(): Promise<ExternalAgentDescriptor[]> {
-  await getExternalAgentStatus();
+export async function getExternalAgentCatalog(refreshModels = false): Promise<ExternalAgentDescriptor[]> {
+  await getExternalAgentStatus(refreshModels);
   return readExternalAgentCatalog();
 }
 

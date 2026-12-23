@@ -2,6 +2,7 @@ import type {
   AgentTeamProfile, AssistantExecutionSelection, TeamExecutionTarget, TeamReaderConfig, TeamReaderScope,
   TeamReaderType, TeamRoleId, TeamTemplateId,
 } from '../../../types/agentTeam';
+import { isCodexEffort } from '../../../types/externalAgent';
 import { validateTeamGraph } from './teamGraphService';
 
 export const TEAM_ROLE_LABELS: Record<TeamRoleId, string> = {
@@ -125,9 +126,11 @@ export function normalizeTeamProfile(value: unknown): AgentTeamProfile {
 
 export function normalizeExecutionSelection(value: unknown): AssistantExecutionSelection {
   if (value && typeof value === 'object' && 'kind' in value && value.kind === 'codex') {
+    const effort = 'effort' in value ? value.effort : undefined;
     if ('modelId' in value && typeof value.modelId === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(value.modelId)
+      && (effort === undefined || isCodexEffort(effort))
       && 'executionFingerprint' in value && typeof value.executionFingerprint === 'string' && /^[a-f0-9]{64}$/.test(value.executionFingerprint)) {
-      return { kind: 'codex', modelId: value.modelId, executionFingerprint: value.executionFingerprint };
+      return { kind: 'codex', modelId: value.modelId, ...(effort ? { effort } : {}), executionFingerprint: value.executionFingerprint };
     }
     // 旧绑定缺失时仍保留入口，让用户重新选择，绝不按其他模型计费。
     return { kind: 'codex', modelId: '', executionFingerprint: '' };
