@@ -29,6 +29,7 @@ import { useResourceVideoPreview } from '../hooks/useResourceVideoPreview';
 import { getLocale, t, useT } from '../i18n';
 import { historyMediaTaskReceipt, isHistoryMediaDownloadPending, isUnresolvedHistoryDownload, sameHistoryMediaTask } from '../services/historyMediaRecovery';
 import { getMediaTaskSnapshot, getPendingTasksForProject, subscribeMediaTasks } from '../services/pollManager';
+import { formatVideoRecoveryHint } from './nodes/shared/videoRecoveryHint';
 
 const EMPTY_RECOVERY_TASKS: ReturnType<typeof getMediaTaskSnapshot> = Object.freeze([]);
 type FilterType = 'all' | 'ai-text' | 'ai-image' | 'ai-video' | 'ai-audio';
@@ -135,6 +136,7 @@ export function CompactHistoryRow({
   onRetry,
   onAbandon,
   recoveryAvailable,
+  videoRecoveryHint,
   onRestoreFile,
 }: {
   entry: OutputHistoryEntry;
@@ -147,6 +149,7 @@ export function CompactHistoryRow({
   onRetry: (entry: OutputHistoryEntry) => void;
   onAbandon: (entry: OutputHistoryEntry) => void;
   recoveryAvailable: boolean;
+  videoRecoveryHint?: string;
   onRestoreFile?: () => void;
 }) {
   useT();
@@ -211,8 +214,9 @@ export function CompactHistoryRow({
           {exists ? `#${entry.nodeLabel}` : t('节点已删除')}
         </span>
         {pending && <div className="mt-1">
+          {videoRecoveryHint && <p className="ui-hint mb-1">{videoRecoveryHint}</p>}
           <HistoryDownloadActions entry={entry} busy={recoveryBusy} exists={exists} available={recoveryAvailable} onRetry={onRetry} onAbandon={onAbandon} />
-          {!recoveryAvailable && <p className="ui-hint mt-1">{t('无法确认原下载任务，请前往节点继续保存')}</p>}
+          {!videoRecoveryHint && !recoveryAvailable && <p className="ui-hint mt-1">{t('无法确认原下载任务，请前往节点继续保存')}</p>}
         </div>}
       </div>
       <button
@@ -305,7 +309,6 @@ export default function OutputHistoryPanel() {
       [historyPanelOpen, currentProjectId]), () => EMPTY_RECOVERY_TASKS);
   const recoveryTasks = useMemo(() => recoverySnapshot.filter((task) => historyPanelOpen
     && task.projectId === currentProjectId && task.historyDownloadPending), [recoverySnapshot, currentProjectId, historyPanelOpen]);
-  const recoveryAvailable = (entry: OutputHistoryEntry) => recoveryTasks.some((task) => sameHistoryMediaTask(entry.recoveryTask, task));
   const [search, setSearch] = useState('');
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [confirmClearProject, setConfirmClearProject] = useState<string | null>(null);
@@ -462,10 +465,14 @@ export default function OutputHistoryPanel() {
   );
 
   const handleRetryDownload = useCallback((entry: OutputHistoryEntry) => {
-    void retryHistoryDownload(entry.id).catch(() => {
+    void retryHistoryDownload(entry.id).catch((error: unknown) => {
       if (useAppStore.getState().currentProjectId !== entry.projectId) return;
-      const retained = getPendingTasksForProject(entry.projectId).some((task) => isHistoryMediaDownloadPending(task)
+      const retained = getPendingTasksForProject(entry.projectId).find((task) => isHistoryMediaDownloadPending(task)
         && sameHistoryMediaTask(entry.recoveryTask, historyMediaTaskReceipt(task)));
+      if (entry.nodeType === 'ai-video' && retained && retained.taskType !== 'comfyui') {
+        showToast(formatVideoRecoveryHint(t, { task: retained, state: 'delivery_pending', error }), 'error');
+        return;
+      }
       showToast(t(retained ? '下载尚未完成，原任务已保留，可再次重新下载' : '无法确认原下载任务，请前往节点继续保存'), 'error');
     });
   }, [retryHistoryDownload, showToast]);
@@ -752,6 +759,12 @@ export default function OutputHistoryPanel() {
               ) : (
                 <div className="space-y-2">
                   {filteredEntries.map((entry) => {
+                    const pending = isUnresolvedHistoryDownload(entry);
+                    const recovery = pending ? recoveryTasks.find((task) => sameHistoryMediaTask(entry.recoveryTask, task)) : undefined;
+                    const videoRecoveryHint = pending && entry.nodeType === 'ai-video' && entry.provider !== 'comfyui' && recovery?.taskType !== 'comfyui'
+                      ? recovery ? formatVideoRecoveryHint(t, { diagnostic: recovery.mediaFailureDiagnostic, state: 'delivery_pending' })
+                        : t('无法确认原下载任务，请前往节点继续保存')
+                      : undefined;
                     // 固定小窗里用精简行：点击整行定位节点
                     if (historyPinned) {
                       return (
@@ -764,7 +777,8 @@ export default function OutputHistoryPanel() {
                           onRestoreFile={recycledFiles.has(entry.id) ? () => { void restoreFile(entry.id); } : undefined}
                           videoExpanded={videoPreview.expandedId === entry.id}
                           onVideoExpandedChange={(expanded) => videoPreview.setExpanded(expanded ? entry.id : null)}
-                          recoveryBusy={historyDownloadBusyIds.includes(entry.id)} recoveryAvailable={recoveryAvailable(entry)} onRetry={handleRetryDownload} onAbandon={handleAbandonDownload}
+                          recoveryBusy={historyDownloadBusyIds.includes(entry.id)} recoveryAvailable={!!recovery} videoRecoveryHint={videoRecoveryHint}
+                          onRetry={handleRetryDownload} onAbandon={handleAbandonDownload}
                         />
                       );
                     }
@@ -772,7 +786,6 @@ export default function OutputHistoryPanel() {
                     const exists = nodeExists(entry.nodeId);
                     const isText = entry.nodeType === 'ai-text';
                     const isImage = entry.nodeType === 'ai-image';
-                    const pending = isUnresolvedHistoryDownload(entry);
                     const isError = entry.status === 'error' && !pending;
                     const typeCfg = NODE_TYPE_CONFIG[entry.nodeType];
 
@@ -936,19 +949,19 @@ export default function OutputHistoryPanel() {
                         )}
 
                         {/* Error message */}
-                        {(isError || pending) && entry.error && (
+                        {(isError || pending) && (videoRecoveryHint || entry.error) && (
                           <div className="px-3.5 pb-2">
                             <div className={`ui-alert ${pending ? 'ui-alert--warning' : 'ui-alert--danger'} text-xs`}>
-                              {entry.error}
+                              {videoRecoveryHint || entry.error}
                             </div>
-                            {pending && !recoveryAvailable(entry) && <p className="ui-hint mt-1">{t('无法确认原下载任务，请前往节点继续保存')}</p>}
+                            {pending && !videoRecoveryHint && !recovery && <p className="ui-hint mt-1">{t('无法确认原下载任务，请前往节点继续保存')}</p>}
                           </div>
                         )}
 
                         {/* Actions */}
                         <div className="flex flex-wrap items-center gap-1 px-3.5 pb-3">
                           {pending && <HistoryDownloadActions entry={entry} busy={historyDownloadBusyIds.includes(entry.id)} exists={exists}
-                            available={recoveryAvailable(entry)} onRetry={handleRetryDownload} onAbandon={handleAbandonDownload} />}
+                            available={!!recovery} onRetry={handleRetryDownload} onAbandon={handleAbandonDownload} />}
                           {!isError && isText && (
                             <AnimatedButton
                               className="text-[10px] px-2 py-1 rounded-md text-canvas-text-muted hover:text-canvas-text hover:bg-canvas-hover transition-colors"

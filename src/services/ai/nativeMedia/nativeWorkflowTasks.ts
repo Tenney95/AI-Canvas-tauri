@@ -501,6 +501,7 @@ export async function resumeNativeWorkflowTask(operationId: string, externalSign
         }
       }
       const files = receipt.tasks.flatMap((task) => task.outputs ?? []);
+      if (!files.length && cloudVideo && record.status === 'failed') throw new PollTaskFailedError('原工作流任务均已明确失败，原回执保留');
       if (!files.length) throw new Error('原工作流任务均已明确失败，原回执保留');
       if (receipt.tasks.some((task) => task.state === 'submitted') || receipt.submissions.some((slot) => slot.state === 'unknown') && !receipt.uncertainAcknowledged) throw pending(record);
       const summary = nativeWorkflowSummary(receipt);

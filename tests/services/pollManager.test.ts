@@ -31,6 +31,7 @@ import {
   pauseMediaTask,
   registerMediaNodeOperation,
   registerNodePolling,
+  cancelNodePolling,
   cleanupNodePolling,
   stopPollingForDeletedProjects,
   removePendingTask,
@@ -44,6 +45,7 @@ import {
   type PendingTask,
 } from '../../src/services/pollManager';
 import { PollTimeoutError, PollTaskFailedError } from '../../src/services/pollTask';
+import { isVideoAutoResuming, scheduleVideoAutoResume } from '../../src/services/ai/polling/videoAutoResume';
 import { HttpResponseError } from '../../src/services/ai/httpUtils';
 import { useAppStore } from '../../src/store/useAppStore';
 import type { CanvasContext } from '../../src/types/project';
@@ -85,6 +87,100 @@ describe('新画布异步任务提交边界', () => {
         taskId: '', taskType: 'comfyui', submitted: false })).not.toThrow();
     },
   );
+
+  it.each(['success', 'failed', 'changed', 'no-proof'])('新画布短查超时后只自动查询有证明的原视频，处理 %s', async (outcome) => {
+    const operationId = crypto.randomUUID();
+    const context: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, projectId: 'p2-fixture',
+      projectEpoch: 1, canvasId: 'project-1', canvasEpoch: 1, canvasRevision: 0, episodeId: null, runtimeEpoch: operationId };
+    const receipt: NativeMediaTaskRecord = { projectId: `media-task:${operationId}`, kind: 'native-media-task-v1', operationId,
+      ownerProjectId: context.projectId, canvasId: context.canvasId, canvasEpoch: 1, projectEpoch: 1, episodeId: null, nodeId: 'video',
+      category: 'video', inputFingerprint: 'a'.repeat(64), providerConfigId: 'apimart', providerBase: 'https://example.test', status: 'submitted',
+      submissionKind: 'async', recovery: { kind: 'general-protocol', serverId: 'fixture-video',
+        credentialProof: outcome === 'no-proof' ? undefined : 'a'.repeat(64) },
+      sourceCanvasRevision: 0, remoteTaskId: 'paid-once', lease: 'lease', revision: 1, createdAt: 1, updatedAt: 1 };
+    useAppStore.setState({ projectExecutionContext: context, nodes: [{ id: 'video', type: 'ai-video', position: { x: 0, y: 0 },
+      data: { label: '视频', type: 'ai-video', status: 'loading' } }] });
+    const repository = await import('../../src/services/indexedDb/nativeMediaTaskRepository');
+    const dispatcher = await import('../../src/services/ai/nativeMedia/nativeVolcengineRecovery');
+    const video = await import('../../src/services/ai/nativeMedia/nativeVideoSubmission');
+    const list = vi.spyOn(repository, 'listNativeMediaTasks').mockResolvedValue([receipt]);
+    const inspect = vi.spyOn(repository, 'readAvailableNativeMediaTask').mockResolvedValue(receipt);
+    const input = vi.spyOn(video, 'assertNativeVideoSubmissionInput').mockResolvedValue(undefined);
+    const resume = vi.spyOn(dispatcher, 'resumeNativeVolcengineTask').mockRejectedValueOnce(new PollTimeoutError())
+      .mockRejectedValueOnce(new TypeError('Failed to fetch')).mockImplementationOnce(async () => {
+        if (outcome === 'failed') {
+          receipt.status = 'failed';
+          throw new PollTaskFailedError('private');
+        }
+        receipt.status = 'delivered';
+        useAppStore.getState().updateNodeDataTransient('video', { status: 'success', videoUrl: 'asset://paid-once.mp4' });
+      });
+    vi.useFakeTimers();
+    try {
+      await resumeNativeMediaLocalDelivery(context.canvasId);
+      expect(isVideoAutoResuming(context.canvasId, 'video')).toBe(outcome !== 'no-proof');
+      receipt.revision = 2;
+      if (outcome === 'changed') receipt.remoteTaskId = 'another-task';
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(resume).toHaveBeenCalledTimes(outcome === 'no-proof' ? 0 : 1);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(isVideoAutoResuming(context.canvasId, 'video')).toBe(false);
+      expect(resume).toHaveBeenCalledTimes(outcome === 'no-proof' ? 0 : outcome === 'changed' ? 1 : 3);
+      if (outcome === 'changed' || outcome === 'no-proof') return;
+      expect(resume).toHaveBeenLastCalledWith(operationId, expect.any(AbortSignal), {
+        expectedSubmission: { lease: 'lease', revision: 2 }, allowUnstartedStage: false });
+      expect(getNativeMediaNodeRecovery('video')).toBeUndefined();
+      expect(useAppStore.getState().nodes[0].data).toMatchObject(outcome === 'failed'
+        ? { status: 'error', error: '生成失败' } : { status: 'success', videoUrl: 'asset://paid-once.mp4' });
+    } finally {
+      vi.useRealTimers();
+      input.mockRestore(); resume.mockRestore(); inspect.mockRestore(); list.mockRestore();
+      clearNativeMediaNodeRecovery(context, 'video');
+    }
+  });
+
+  it('原生视频人工诊断按原回执区分缺 Key、凭据变化和自动查询到期', async () => {
+    const operationId = crypto.randomUUID();
+    const context: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, projectId: 'p2-fixture',
+      projectEpoch: 1, canvasId: 'project-1', canvasEpoch: 1, canvasRevision: 0, episodeId: null, runtimeEpoch: operationId };
+    const receipt: NativeMediaTaskRecord = { projectId: `media-task:${operationId}`, kind: 'native-media-task-v1', operationId,
+      ownerProjectId: context.projectId, canvasId: context.canvasId, canvasEpoch: 1, projectEpoch: 1, episodeId: null, nodeId: 'video',
+      category: 'video', inputFingerprint: 'a'.repeat(64), providerConfigId: 'apimart', providerBase: 'https://example.test', status: 'submitted',
+      sourceCanvasRevision: 0, remoteTaskId: 'remote-id', lease: 'lease', revision: 1, createdAt: 1, updatedAt: 1 };
+    useAppStore.setState({ projectExecutionContext: context, nodes: [{ id: 'video', type: 'ai-video', position: { x: 0, y: 0 },
+      data: { label: '视频', type: 'ai-video', status: 'loading' } }] });
+    const repository = await import('../../src/services/indexedDb/nativeMediaTaskRepository');
+    const inspect = vi.spyOn(repository, 'readAvailableNativeMediaTask').mockResolvedValue(receipt);
+    const list = vi.spyOn(repository, 'listNativeMediaTasks').mockResolvedValue([]);
+    const release = registerMediaNodeOperation('video', false, false);
+    const show = (cause: Error) => refreshNativeMediaNodeRecovery(context, 'video', operationId, undefined,
+      new Error('原媒体任务已保留', { cause }));
+    vi.useFakeTimers();
+    try {
+      await show(new Error('该模型所在的连接还没有填写 API Key，请在「设置 → API Key」中补填后重试'));
+      expect(getNativeVideoRecoveryDiagnostic('video')).toEqual({ kind: 'missing_key' });
+      await show(new Error('原账户的 API Key 已变化，请恢复原凭据后继续查询'));
+      expect(getNativeVideoRecoveryDiagnostic('video')).toEqual({ kind: 'credential_changed' });
+      await show(new PollTimeoutError());
+      await vi.advanceTimersByTimeAsync(7_200_000);
+      expect(isVideoAutoResuming(context.canvasId, 'video')).toBe(false);
+      expect(getNativeVideoRecoveryDiagnostic('video')).toEqual({ kind: 'auto_expired' });
+      await show(new HttpResponseError(403, 'privileged upstream message'));
+      expect(getNativeVideoRecoveryDiagnostic('video')).toEqual({ kind: 'http', httpStatus: 403 });
+      expect(JSON.stringify(useAppStore.getState().nodes)).not.toContain('privileged');
+    } finally {
+      vi.useRealTimers();
+      release();
+      await vi.dynamicImportSettled();
+      clearNativeMediaNodeRecovery(context, 'video');
+      list.mockRestore();
+      inspect.mockRestore();
+    }
+  });
 
   it('原生视频初查与手动续查只保留原回执的安全诊断，不串到其他画布或新操作', async () => {
     const operationId = process.env.SHARED_VIDEO_NONCE ?? crypto.randomUUID();
@@ -982,6 +1078,166 @@ describe('pending generation task recovery', () => {
     expect(history).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledTimes(kind === 'download' ? 2 : 1);
     expect(fetchMock.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true);
+  });
+
+  it('视频中断后无需点击，退避只读原任务，成功只保存并回填一次', async () => {
+    vi.useFakeTimers();
+    try {
+      const task = pausedVideo();
+      const nonce = process.env.AUTO_VIDEO_NONCE ?? crypto.randomUUID();
+      const url = `https://cdn.example/${nonce}.mp4`;
+      const persist = vi.spyOn(fileService, 'persistMediaUrlToProjectData').mockResolvedValue({
+        mediaUrl: `asset://${nonce}.mp4`, sourceUrl: url });
+      const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ status: 'queued' })))
+        .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'completed', url })));
+      vi.stubGlobal('fetch', fetchMock);
+      await resumePendingTasks('project-1');
+      await resumePendingTasks('project-1');
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(fetchMock).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchMock).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(14999);
+      expect(fetchMock).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetchMock.mock.calls.map(([endpoint, init]) => [endpoint, init.method])).toEqual([
+        [task.protocolPoll!.url, 'GET'], [task.protocolPoll!.url, 'GET'],
+      ]);
+      expect(persist).toHaveBeenCalledOnce();
+      const data = useAppStore.getState().nodes[0].data;
+      expect(data).toMatchObject({ status: 'success', videoUrl: `asset://${nonce}.mp4` });
+      expect(getPendingTasksForProject('project-1')).toEqual([]);
+      if (process.env.AUTO_VIDEO_NONCE) console.info('AUTO_VIDEO', data.videoUrl, fetchMock.mock.calls.map(([, init]) => init.method));
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('自动续查收到明确失败后显示生成失败，停止查询并移除按钮', async () => {
+    vi.useFakeTimers();
+    try {
+      pausedVideo();
+      const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: 'failed', error: 'private-url' })));
+      vi.stubGlobal('fetch', fetchMock);
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(useAppStore.getState().nodes[0].data).toMatchObject({ status: 'error', error: expect.stringContaining('生成失败') });
+      expect(useAppStore.getState().nodes[0].data.mediaTaskState).toBeUndefined();
+      expect(getPendingTasksForProject('project-1')).toEqual([]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['cancel', 'switch', 'edit', 'replace', 'auth'])('中转视频自动等待遇到 %s 不再查询原任务', async (kind) => {
+    vi.useFakeTimers();
+    try {
+      const task = pausedVideo();
+      const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 401 }));
+      vi.stubGlobal('fetch', fetchMock);
+      expect(isVideoAutoResuming(task.projectId, task.nodeId)).toBe(true);
+      if (kind === 'cancel') {
+        cancelNodePolling(task.nodeId, true);
+        await resumePendingTasks(task.projectId);
+      } else if (kind === 'switch') useAppStore.setState({ currentProjectId: 'another-project' });
+      else if (kind === 'edit') useAppStore.getState().updateNodeDataTransient(task.nodeId, { prompt: 'changed' });
+      else if (kind === 'replace') savePendingTask({ ...task, taskId: 'other-task' });
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(fetchMock).toHaveBeenCalledTimes(kind === 'auth' ? 1 : 0);
+      expect(isVideoAutoResuming(task.projectId, task.nodeId)).toBe(false);
+      expect(useAppStore.getState().nodes[0].data.status).not.toBe('error');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('后台退避限时两小时，重复排程和等待中的查询不重叠，到期保留人工入口', async () => {
+    vi.useFakeTimers();
+    try {
+      const { projectId, nodeId } = pausedVideo();
+      const start = performance.now();
+      const calls: number[] = [];
+      const resume = vi.fn(async (signal: AbortSignal) => {
+        calls.push(performance.now() - start);
+        if (calls.length === 5) {
+          await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+        }
+        return 'busy' as const;
+      });
+      const params = { nodeId, projectId, identity: 'original', resume };
+      scheduleVideoAutoResume(params);
+      scheduleVideoAutoResume(params);
+      await vi.advanceTimersByTimeAsync(7_199_999);
+      expect(calls).toEqual([5000, 20000, 50000, 110000, 170000]);
+      expect(isVideoAutoResuming(projectId, nodeId)).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(resume.mock.calls[4][0].aborted).toBe(true);
+      expect(isVideoAutoResuming(projectId, nodeId)).toBe(false);
+      expect(useAppStore.getState().nodes[0].data.mediaTaskState).toBe('paused');
+      expect(getPendingTasksForProject(projectId)[0].taskId).toBe('remote-video');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([
+    ['任务恢复失败：连接尚未填写 API Key', 'missing_key'],
+    ['任务恢复失败：调用协议或连接配置已不存在', 'connection_changed'],
+    ['万象查询响应与原任务 ID 不一致，任务已保留', 'task_mismatch'],
+    ['工作流返回未知任务状态，任务已保留', 'unknown_status'],
+    ['https://private.invalid/?token=not-for-ui', 'query_incomplete'],
+  ])('旧视频人工诊断保留 %s 的分类，不保存原文', (message, kind) => {
+    const task = pausedVideo();
+    const receipt = getMediaTaskReceipt(task.nodeId)!;
+    pauseMediaTask(receipt, new Error(message));
+    expect(getPendingTasksForProject(task.projectId)[0].mediaFailureDiagnostic).toEqual({ kind });
+    expect(getMediaTaskSnapshot()[0].mediaFailureDiagnostic).toEqual({ kind });
+    expect(localStorage.getItem('ai_canvas_pending_tasks')).not.toContain(message);
+    expect(JSON.stringify(getMediaTaskSnapshot())).not.toContain(message);
+  });
+
+  it('旧视频人工诊断按保存阶段归类无下载前缀的 HTTP 错误，到期不覆盖已知原因', async () => {
+    vi.useFakeTimers();
+    try {
+      const task = pausedVideo();
+      const release = registerMediaNodeOperation(task.nodeId);
+      try {
+        await vi.advanceTimersByTimeAsync(7_199_999);
+        pauseMediaTask(getMediaTaskReceipt(task.nodeId)!, new HttpResponseError(403, 'private-url'), 'delivery_pending');
+        await vi.advanceTimersByTimeAsync(1);
+      } finally { release(); }
+      const diagnostic = { kind: 'persistence', failureKind: 'http', httpStatus: 403 };
+      expect(getMediaTaskSnapshot()[0].mediaFailureDiagnostic).toEqual(diagnostic);
+      expect(getPendingTasksForProject(task.projectId)[0].mediaFailureDiagnostic).toEqual(diagnostic);
+      expect(useAppStore.getState().nodes[0].data.mediaTaskState).toBe('delivery_pending');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('旧视频人工诊断只投影当前轮次到期，手动查询后改为新的错误原因', async () => {
+    vi.useFakeTimers();
+    try {
+      const task = pausedVideo();
+      const request = vi.fn().mockResolvedValue(new Response('{}', { status: 401 }));
+      vi.stubGlobal('fetch', request);
+      const release = registerMediaNodeOperation(task.nodeId);
+      try {
+        await vi.advanceTimersByTimeAsync(7_200_000);
+      } finally { release(); }
+      expect(request).not.toHaveBeenCalled();
+      expect(getPendingTasksForProject(task.projectId)[0].mediaFailureDiagnostic).toEqual({ kind: 'auto_expired' });
+      expect(getMediaTaskSnapshot()[0].mediaFailureDiagnostic).toEqual({ kind: 'auto_expired' });
+      expect(localStorage.getItem('ai_canvas_pending_tasks')).not.toContain('auto_expired');
+      await resumeVideoNodeTask(task.nodeId);
+      expect(request).toHaveBeenCalledOnce();
+      expect(getMediaTaskSnapshot()[0].mediaFailureDiagnostic).toEqual({ kind: 'http', httpStatus: 401 });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['credential_changed', 'connection_changed', 'canvas_changed'])('自动等待的人工诊断按原回执说明 %s', (kind) => {
+    const task = pausedVideo();
+    const { config } = useAppStore.getState();
+    if (kind === 'canvas_changed') useAppStore.getState().updateNodeDataTransient(task.nodeId, { prompt: 'changed' });
+    else useAppStore.setState({ config: { ...config, providers: { ...config.providers, 'slow-provider': {
+      ...config.providers['slow-provider'], ...(kind === 'credential_changed'
+        ? { apiKey: 'secret-new-key' } : { baseUrl: 'https://private.invalid' }) } } } });
+    expect(isVideoAutoResuming(task.projectId, task.nodeId)).toBe(false);
+    expect(getPendingTasksForProject(task.projectId)[0].mediaFailureDiagnostic).toEqual({ kind });
+    expect(JSON.stringify(getMediaTaskSnapshot())).not.toMatch(/secret-new-key|private\.invalid/);
+    savePendingTask({ ...task, taskId: 'new-id' });
+    expect(getMediaTaskSnapshot()[0].mediaFailureDiagnostic).toBeUndefined();
   });
 
   it('keeps a paused task through project reload without querying or recording an error', async () => {

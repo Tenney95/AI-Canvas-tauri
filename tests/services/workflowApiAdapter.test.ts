@@ -262,6 +262,106 @@ describe('AutoDL 提交、查询及恢复', () => {
     expect(submissions()).toHaveLength(1); expect(pending()).toEqual([]);
     expect(useAppStore.getState().nodes[0].data).toMatchObject({ status: 'success', videoUrl: 'asset://localhost/result.mp4' });
   });
+  it('手动停止的工作流视频重开后不自动续查，主动恢复后断线只重查原任务', async () => {
+    remoteState = 'RUNNING';
+    const stopped = expect(generate()).rejects.toThrow();
+    await vi.waitFor(() => expect(pending()[0]?.taskId).toBe(taskId));
+    stopWorkflowApiNodeTask('n1');
+    await stopped;
+    const calls = mocks.fetch.mock.calls.length;
+    remoteState = 'SUCCESS';
+    await resumePendingTasks('p1');
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(mocks.fetch).toHaveBeenCalledTimes(calls);
+    expect(pending()[0]?.taskId).toBe(taskId);
+
+    const original = mocks.fetch.getMockImplementation()!;
+    mocks.fetch.mockImplementation(async () => json({ msg: '服务暂不可用' }, 503));
+    const resume = resumeWorkflowApiNodeTask('n1');
+    await vi.waitFor(() => expect(mocks.fetch.mock.calls.length).toBeGreaterThan(calls));
+    await vi.advanceTimersByTimeAsync(9000);
+    await resume;
+    expect(useAppStore.getState().nodes[0].data).toMatchObject({ status: 'idle', mediaTaskState: 'paused' });
+    mocks.fetch.mockImplementation(original);
+    await vi.advanceTimersByTimeAsync(60000);
+    await vi.waitFor(() => expect(pending()).toEqual([]));
+    expect(useAppStore.getState().nodes[0].data).toMatchObject({ status: 'success', videoUrl: 'asset://localhost/result.mp4' });
+    expect(submissions()).toHaveLength(1);
+    expect(mocks.upload).not.toHaveBeenCalled();
+  });
+  it('工作流视频原任务明确失败显示生成失败并停止查询', async () => {
+    remoteState = 'RUNNING';
+    const stopped = expect(generate()).rejects.toThrow();
+    await vi.waitFor(() => expect(pending()[0]?.taskId).toBe(taskId));
+    stopWorkflowApiNodeTask('n1');
+    await stopped;
+    remoteState = 'FAILED';
+    await resumeWorkflowApiNodeTask('n1');
+    expect(useAppStore.getState().nodes[0].data).toMatchObject({ status: 'error', error: expect.stringContaining('生成失败') });
+    expect(pending()).toEqual([]);
+    const calls = mocks.fetch.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(mocks.fetch).toHaveBeenCalledTimes(calls);
+    expect(submissions()).toHaveLength(1);
+  });
+  it('声明式视频查询的鉴权错误不能当成原任务失败，重开后不自动重复查询', async () => {
+    const { manifest: declared } = createWorkflowApiDraft();
+    declared.connectionId = 'autodl-test';
+    declared.businessStatus = { path: 'code', successValues: ['Success'], errorPath: 'msg' };
+    useAppStore.setState({ workflows: useAppStore.getState().workflows.map((workflow) => ({ ...workflow, workflowApi: declared })) });
+    remoteState = 'RUNNING';
+    const stopped = expect(generate()).rejects.toThrow();
+    await vi.waitFor(() => expect(pending()[0]?.taskId).toBe(taskId));
+    stopWorkflowApiNodeTask('n1');
+    await stopped;
+    mocks.fetch.mockResolvedValueOnce(json({ code: 'InvalidToken', msg: '凭据失效' }));
+    await resumeWorkflowApiNodeTask('n1');
+    expect(useAppStore.getState().nodes[0].data).toMatchObject({ status: 'idle', mediaTaskState: 'paused', error: undefined });
+    expect(pending()[0]?.mediaFailureDiagnostic).toEqual({ kind: 'auth_rejected' });
+    expect(pending()[0]?.taskId).toBe(taskId);
+    const calls = mocks.fetch.mock.calls.length;
+    await resumePendingTasks('p1');
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(mocks.fetch).toHaveBeenCalledTimes(calls);
+    expect(submissions()).toHaveLength(1);
+  });
+  it('工作流视频人工诊断区分业务鉴权错误，不将原始响应写入节点和回执', async () => {
+    remoteState = 'RUNNING';
+    const stopped = expect(generate()).rejects.toThrow();
+    await vi.waitFor(() => expect(pending()[0]?.taskId).toBe(taskId));
+    stopWorkflowApiNodeTask('n1');
+    await stopped;
+    mocks.fetch.mockResolvedValueOnce(json({ code: 'InvalidToken', msg: '凭据失效 https://private.invalid/?token=user-secret' }));
+    await resumeWorkflowApiNodeTask('n1');
+    expect(pending()[0]?.mediaFailureDiagnostic).toEqual({ kind: 'auth_rejected' });
+    expect(useAppStore.getState().nodes[0].data.mediaTaskState).toBe('paused');
+    useAppStore.getState().updateNodeDataTransient('n1', { mediaTaskState: undefined });
+    await resumePendingTasks('p1');
+    expect(useAppStore.getState().nodes[0].data.mediaTaskState).toBe('paused');
+    expect(JSON.stringify([pending(), useAppStore.getState().nodes])).not.toMatch(/user-secret|private\.invalid/);
+    expect(submissions()).toHaveLength(1);
+  });
+
+  it('工作流视频人工诊断区分已生成后的保存失败，不把文件路径放进提示', async () => {
+    mocks.persist.mockResolvedValueOnce({ mediaUrl: 'https://cdn.example/result.mp4' });
+    await expect(generate()).rejects.toThrow('保存失败');
+    mocks.persist.mockRejectedValueOnce(new Error('存储探测繁忙，请稍后重试 private-path'));
+    await resumeWorkflowApiNodeTask('n1');
+    expect(pending()[0]?.mediaFailureDiagnostic).toEqual({ kind: 'persistence', failureKind: 'storage_busy' });
+    expect(useAppStore.getState().nodes[0].data.mediaTaskState).toBe('delivery_pending');
+    expect(JSON.stringify([pending(), useAppStore.getState().nodes])).not.toContain('private-path');
+    expect(submissions()).toHaveLength(1);
+  });
+
+  it('重开已有工作流视频的保存回执优先续存，跳过断线退避', async () => {
+    mocks.persist.mockResolvedValueOnce({ mediaUrl: 'https://cdn.example/result.mp4' });
+    await expect(generate()).rejects.toThrow('保存失败');
+    expect(pending()[0]?.workflowApi?.state).toBe('save_pending');
+    await resumePendingTasks('p1');
+    await vi.waitFor(() => expect(pending()).toEqual([]));
+    expect(useAppStore.getState().nodes[0].data.videoUrl).toBe('asset://localhost/result.mp4');
+    expect(submissions()).toHaveLength(1);
+  });
   it('保存失败后恢复保存，不重新提交任务', async () => {
     mocks.persist.mockResolvedValueOnce({ mediaUrl: 'https://cdn.example/result.mp4' });
     await expect(generate()).rejects.toThrow('保存失败');
@@ -282,7 +382,8 @@ describe('AutoDL 提交、查询及恢复', () => {
     await expect(generate()).rejects.toThrow('其他任务'); expect(mocks.persist).not.toHaveBeenCalled();
     mocks.fetch.mockImplementation(original); remoteState = 'UNRECOGNIZED';
     await resumeWorkflowApiNodeTask('n1'); expect(pending()).toHaveLength(1);
-    expect(useAppStore.getState().nodes[0].data.error).toContain('未知任务状态');
+    expect(useAppStore.getState().nodes[0].data).toMatchObject({ status: 'idle', mediaTaskState: 'paused', error: undefined });
+    expect(pending()[0]?.mediaFailureDiagnostic).toEqual({ kind: 'unknown_status' });
   });
   it('查询最多重试三次瞬时错误，保留任务等待手动恢复', async () => {
     const original = mocks.fetch.getMockImplementation()!;
@@ -310,7 +411,8 @@ describe('AutoDL 提交、查询及恢复', () => {
     const config = useAppStore.getState().config;
     useAppStore.setState({ config: { ...config, providers: { 'autodl-test': { ...config.providers['autodl-test'], baseUrl: 'https://other.example' } } } });
     await resumeWorkflowApiNodeTask('n1'); expect(mocks.fetch).not.toHaveBeenCalled(); expect(pending()).toHaveLength(1);
-    expect(useAppStore.getState().nodes[0].data.error).toContain('连接');
+    expect(useAppStore.getState().nodes[0].data).toMatchObject({ status: 'idle', mediaTaskState: 'delivery_pending', error: undefined });
+    expect(pending()[0]?.mediaFailureDiagnostic).toEqual({ kind: 'connection_changed' });
   });
   it('项目切换发生在保存期间时不能回填其他项目', async () => {
     mocks.persist.mockImplementationOnce(async () => {

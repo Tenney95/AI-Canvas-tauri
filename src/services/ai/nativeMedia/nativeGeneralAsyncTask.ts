@@ -49,8 +49,9 @@ function contextFor(record?: NativeMediaTaskRecord): CanvasContext {
     || context.episodeId !== record.episodeId || context.projectEpoch !== record.projectEpoch || context.canvasEpoch !== record.canvasEpoch)) throw new Error('请返回原通用媒体任务画布');
   return context;
 }
-function receiptError(record: NativeMediaTaskRecord, delivered = false): Error {
-  const error = new Error(delivered ? `原通用媒体已保存并交付（${record.operationId}）` : `原通用媒体操作 ${record.operationId} 已保留，请续查原任务，不要重新生成。`);
+function receiptError(record: NativeMediaTaskRecord, delivered = false, cause?: unknown): Error {
+  const error = new Error(delivered ? `原通用媒体已保存并交付（${record.operationId}）` : `原通用媒体操作 ${record.operationId} 已保留，请续查原任务，不要重新生成。`,
+    cause === undefined ? undefined : { cause });
   error.name = delivered ? 'NativeMediaTaskDelivered' : 'NativeMediaTaskPending';
   return Object.assign(error, { nativeOperationId: record.operationId,
     localResultAvailable: !!(record.localResults?.length || record.localResult),
@@ -158,6 +159,11 @@ export async function executeNativeGeneralAsyncTask(input: { apiKey: string; bas
     }
     const latest = (await listNativeMediaTasks(record.ownerProjectId, { canvasId: record.canvasId, operationId: record.operationId })).find((row) => row.operationId === record.operationId);
     if (latest?.status === 'delivered') throw receiptError(latest, true);
+    // 只有已登记原 ID 后的查询错误可以参与续查判定。原因仅在内存中传递，不拼到提示或回执里。
+    if (acknowledged && latest?.category === 'video' && latest.remoteTaskId && latest.remoteTaskId === record.remoteTaskId) {
+      if (latest.status === 'failed') throw new PollTaskFailedError('原通用媒体任务已确认失败，回执保留', { cause: error });
+      if (latest.status === 'submitted') throw receiptError(latest, false, error);
+    }
     if (latest?.status === 'failed') throw new Error('原通用媒体任务已确认失败，回执保留', { cause: error });
     throw receiptError(record);
   }

@@ -65,6 +65,42 @@ describe('RunningHub 标准媒体执行', () => {
     );
   });
 
+  it.each(['SUCCESS', 'FAILED'])('视频重开与二次断连自动续查原模型任务到 %s，只上传、生成一次', async (status) => {
+    setup('video');
+    const original = mocks.fetch.getMockImplementation()!;
+    mocks.fetch.mockImplementationOnce(original).mockResolvedValueOnce(json({}, 503)).mockResolvedValueOnce(json({}, 503));
+    await expect(generate()).rejects.toThrow('503');
+    state = status;
+    await resumePendingTasks('p1');
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(3));
+    expect(useAppStore.getState().nodes[0].data).toMatchObject({ status: 'idle', mediaTaskState: 'paused' });
+    await vi.advanceTimersByTimeAsync(15000);
+    await vi.waitFor(() => expect(pending()).toEqual([]));
+    expect(useAppStore.getState().nodes[0].data).toMatchObject(status === 'SUCCESS'
+      ? { status: 'success', videoUrl: `asset://localhost/${taskId}.mp4` }
+      : { status: 'error', error: expect.stringContaining('生成失败') });
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(mocks.fetch.mock.calls.slice(1).map(([url, init]) => [url, JSON.parse(init.body)])).toEqual(
+      Array(3).fill([`${connection.baseUrl}/openapi/v2/query`, { taskId }]),
+    );
+    expect(mocks.upload).toHaveBeenCalledOnce();
+    expect(submitted()).toHaveLength(1);
+  });
+
+  it('RunningHub 视频人工诊断仅保留查询鉴权状态，不重复提交和上传', async () => {
+    setup('video');
+    const original = mocks.fetch.getMockImplementation()!;
+    mocks.fetch.mockImplementationOnce(original).mockResolvedValueOnce(json({}, 503))
+      .mockResolvedValueOnce(json({ message: 'signed-private-url' }, 403));
+    await expect(generate()).rejects.toThrow('503');
+    await resumeRunningHubNodeTask('n1');
+    expect(pending()[0]?.mediaFailureDiagnostic).toEqual({ kind: 'http', httpStatus: 403 });
+    expect(JSON.stringify([pending(), useAppStore.getState().nodes])).not.toContain('signed-private-url');
+    expect(mocks.upload).toHaveBeenCalledOnce();
+    expect(submitted()).toHaveLength(1);
+  });
+
   it('提交时原生断连不重试，保留脱敏提示', async () => {
     setup('video');
     mocks.fetch.mockRejectedValueOnce(new Error('请求失败：无法建立网络连接。未收到有效 HTTP 响应，提交结果尚未确认，请先检查服务商任务记录。'));

@@ -73,6 +73,9 @@ import {
   getMediaTaskReceipt,
   isRecoverableMediaTask,
   pauseMediaTask,
+  scheduleLegacyVideoResume,
+  recordVideoSaveDiagnostic,
+  CONFIRMED_MEDIA_FAILURE_MESSAGE,
   completeMediaNodeTask,
   failedTaskNodeIds,
   removeFailedMediaTask,
@@ -234,6 +237,8 @@ export async function handleResumeError(
   }
   if (useAppStore.getState().currentProjectId !== task.projectId
     || !loadAll().some((item) => item.projectId === task.projectId && item.nodeId === task.nodeId && item.attemptId === task.attemptId)) return;
+  const relayVideo = isRecoverableVideoTask(task) && task.taskType !== 'comfyui' && !task.mediaContext?.messageId;
+  if (relayVideo && (signal?.aborted || !isCurrentMediaTask(task, signal))) return;
   if (err instanceof PollTaskFailedError) {
     const outcome = runtime.mediaResumeOutcomes.get(JSON.stringify([task.projectId, task.nodeId]));
     if (outcome && matchesReceipt(task, outcome.receipt)) outcome.error = err;
@@ -259,12 +264,14 @@ export async function handleResumeError(
       return;
     }
   }
-  const msg = err instanceof Error ? err.message : String(err || '任务恢复失败');
+  const msg = relayVideo && err instanceof PollTaskFailedError
+    ? CONFIRMED_MEDIA_FAILURE_MESSAGE : err instanceof Error ? err.message : String(err || '任务恢复失败');
   const store = useAppStore.getState();
   const nodeIds = failedTaskNodeIds(task);
   for (const node of store.nodes) {
     if (nodeIds.has(node.id) && node.data.status === 'loading') {
-      store.updateNodeDataTransient(node.id, { status: 'error', error: msg });
+      store.updateNodeDataTransient(node.id, { status: 'error', error: msg,
+        ...(relayVideo ? { mediaTaskStage: undefined, mediaTaskState: undefined, videoTaskState: undefined } : {}) });
     }
   }
   cleanupNodePolling(task.nodeId, signal);
@@ -946,7 +953,7 @@ async function resumeVolcengine(task: PendingTask, parentSignal?: AbortSignal): 
   const providerConfig = resolveProviderTaskConfig(task, 'volcengine', VOLCENGINE_BASE_URL);
   if (!providerConfig) {
     await updateBillingRun(run, { status: 'unknown', errorMessage: '缺少 API 配置，任务待恢复查询' });
-    pauseVideoNodeTask(nodeId, taskId);
+    pauseVideoNodeTask(nodeId, taskId, new Error('任务恢复失败：缺少 API 配置'), undefined, receiptForTask(task));
     return;
   }
   const { apiKey, baseUrl } = providerConfig;
@@ -984,7 +991,9 @@ async function resumeVolcengine(task: PendingTask, parentSignal?: AbortSignal): 
         errorMessage: error instanceof Error ? error.message : '恢复查询失败',
       });
       if (remoteFailed) await handleResumeError(task, error, signal);
-      else if (isCurrentVideoTask(task, signal)) pauseVideoNodeTask(nodeId, taskId);
+      else if (isCurrentVideoTask(task, signal)) pauseVideoNodeTask(nodeId, taskId, error,
+        error instanceof CanvasResultStaleError ? 'canvas_changed' : remoteSucceeded ? 'delivery_pending'
+          : isPollTimeoutError(error) ? 'query_timeout' : 'query_interrupted', receiptForTask(task));
     },
   });
 }
@@ -1090,6 +1099,23 @@ async function resumeRunningHubMessageWithContext(task: PendingTask,
   } finally { cleanupNodePolling(task.nodeId, signal); }
 }
 
+function resumeInterruptedCloudVideo(task: PendingTask, error: unknown): boolean {
+  if (task.nodeType !== 'ai-video' || task.runninghubMessage || task.workflowApiMessage) return false;
+  // 查询已成功而保存中断时，旧快照仍为 disconnected，必须复核最新回执。
+  const current = getPendingTasksForProject(task.projectId).find((item) => matchesReceipt(item, receiptForTask(task)));
+  if (!current || current.taskType !== task.taskType) return false;
+  if (!current.taskId || current.mediaSubmissionUncertain || current.runninghubSubmissionUncertain) return false;
+  const saving = current.workflowApi?.state === 'save_pending' || current.runninghubRecoveryState === 'save_pending';
+  if (saving) recordVideoSaveDiagnostic(current, error);
+  else if (scheduleLegacyVideoResume(current, error)) return true;
+  // 非终态只显示回执上的安全诊断。NodeError 与恢复提示同时显示会遮挡继续查询入口。
+  useAppStore.getState().updateNodeDataTransient(task.nodeId, {
+    status: 'idle', error: undefined, mediaTaskState: saving ? 'delivery_pending' : 'paused', mediaTaskStage: undefined,
+    ...(current.workflowApi ? { workflowApiStage: '查询已停止' } : { runninghubStage: '查询已停止' }),
+  });
+  return true;
+}
+
 export async function resumeRunningHubWorkflow(task: PendingTask, externalSignal?: AbortSignal): Promise<void> {
   const lease = registerPendingTaskContextGuard(task, externalSignal);
   try { if (lease.isCurrent()) await resumeRunningHubWorkflowWithContext(task, lease, externalSignal); }
@@ -1145,9 +1171,15 @@ async function resumeRunningHubWorkflowWithContext(task: PendingTask, lease: Ret
     if (!task.runninghubSubmissionUncertain) completeMediaNodeTask(receipt);
   } catch (error) {
     const canReport = isCurrent();
-    if (canReport && error instanceof RunningHubTaskFailed && !task.runninghubSubmissionUncertain) removePendingTask(nodeId, taskId, task.attemptId);
+    const failed = error instanceof RunningHubTaskFailed && !task.runninghubSubmissionUncertain;
+    if (canReport && failed) removePendingTask(nodeId, taskId, task.attemptId);
+    if (canReport && !failed && resumeInterruptedCloudVideo(task, error)) return;
     if (canReport) useAppStore.getState().updateNodeDataTransient(nodeId, {
-      status: 'error', error: error instanceof Error ? error.message : 'RunningHub 查询失败，任务已保留', runninghubStage: '查询已停止',
+      status: 'error', error: task.nodeType === 'ai-video' && !task.runninghubMessage
+        ? failed ? CONFIRMED_MEDIA_FAILURE_MESSAGE : '提交状态未知，请到对应平台核对；应用不会自动重新生成。'
+        : error instanceof Error ? error.message : 'RunningHub 查询失败，任务已保留',
+      runninghubStage: '查询已停止', mediaTaskStage: undefined,
+      ...(task.nodeType === 'ai-video' && !task.runninghubMessage ? { mediaTaskState: undefined, videoTaskState: undefined } : {}),
     });
   } finally {
     try {
@@ -1176,6 +1208,7 @@ export async function resumeRunningHubNodeTask(nodeId: string): Promise<void> {
   const task = projectId ? getPendingTasksForProject(projectId).find((item) => item.nodeId === nodeId && ['runninghub-workflow', 'runninghub-model'].includes(item.taskType)) : undefined;
   if (!task) return;
   if (!task.taskId) throw new Error('提交状态未知，请先在平台查找任务 ID');
+  if (task.videoQueryStopped) updatePendingTask(nodeId, { videoQueryStopped: undefined }, task.taskId, task.attemptId);
   await resumeRunningHubWorkflow(task);
 }
 
@@ -1273,9 +1306,15 @@ async function resumeWorkflowApiWithContext(task: PendingTask, lease: ReturnType
     completeMediaNodeTask(receiptForTask(task));
   } catch (error) {
     const canReport = isCurrent();
-    if (canReport && error instanceof adapter.WorkflowApiTaskFailed) removePendingTask(task.nodeId, task.taskId);
+    const failed = error instanceof adapter.WorkflowApiTaskFailed;
+    if (canReport && failed) removePendingTask(task.nodeId, task.taskId, task.attemptId);
+    if (canReport && !failed && resumeInterruptedCloudVideo(task, error)) return;
     if (canReport && !messageOnly) useAppStore.getState().updateNodeDataTransient(task.nodeId, {
-      status: 'error', error: error instanceof Error ? error.message : '工作流查询失败，任务已保留', workflowApiStage: '查询已停止',
+      status: 'error', error: task.nodeType === 'ai-video' && !context
+        ? failed ? CONFIRMED_MEDIA_FAILURE_MESSAGE : '提交状态未知，请到对应平台核对；应用不会自动重新生成。'
+        : error instanceof Error ? error.message : '工作流查询失败，任务已保留',
+      workflowApiStage: '查询已停止', mediaTaskStage: undefined,
+      ...(task.nodeType === 'ai-video' && !context ? { mediaTaskState: undefined, videoTaskState: undefined } : {}),
     });
     if (canReport && context) useAppStore.getState().updateMessage(context.messageId, {
       mediaStatus: 'failed', mediaError: error instanceof Error ? error.message : '工作流查询失败，任务已保留',
@@ -1303,6 +1342,7 @@ async function resumeWorkflowApiWithContext(task: PendingTask, lease: ReturnType
 export async function resumeWorkflowApiNodeTask(nodeId: string): Promise<void> {
   const projectId = useAppStore.getState().currentProjectId;
   const task = projectId ? getPendingTasksForProject(projectId).find((item) => item.nodeId === nodeId && item.taskType === 'workflow-api') : undefined;
+  if (task?.videoQueryStopped) updatePendingTask(nodeId, { videoQueryStopped: undefined }, task.taskId, task.attemptId);
   if (task) await resumeWorkflowApi(task);
 }
 

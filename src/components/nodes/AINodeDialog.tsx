@@ -44,8 +44,10 @@ import { pickImageOutputParameters, resolveImageOutputCapability } from '../../s
 import { cancelComfyUINodeTask } from '../../services/comfyWorkflow/comfyWorkflowService';
 import { COMFY_OUTPUT_UNAVAILABLE_MESSAGE, getComfyQueryAuthorizationMessage } from '../../services/comfyWorkflow/comfyPolling';
 import { beginComfyNodeDelivery, cleanupNodePolling, completeComfyNodeTask, getPendingTasksForProject, isComfyNodeDeliveryActive, isMediaTaskPausedError, pauseComfyNodeDelivery, prepareMediaNodeGeneration, registerMediaNodeOperation, registerNodePolling, resumeComfyUINodeTask, resumeRunningHubNodeTask, subscribeComfyDeliveries, updatePendingTask, removePendingTask } from '../../services/pollManager';
-import { cancelNativeWorkflowOnNode, clearNativeMediaNodeRecovery, getNativeMediaNodeRecovery, refreshNativeMediaNodeRecovery } from '../../services/pollManager';
+import { cancelNativeWorkflowOnNode, clearNativeMediaNodeRecovery, getNativeMediaNodeRecovery, getNativeVideoRecoveryDiagnostic, refreshNativeMediaNodeRecovery } from '../../services/pollManager';
+import { isVideoAutoResuming, subscribeVideoAutoResume } from '../../services/ai/polling/videoAutoResume';
 import MediaTaskStatus from './shared/MediaTaskStatus';
+import { formatVideoRecoveryHint } from './shared/videoRecoveryHint';
 import { isCloudWorkflow, workflowExecution } from '../../services/workflowExecutionService';
 import { splitRunningHubPrompt } from '../../services/ai/providers/runninghubWorkflowInputs';
 import { stopWorkflowApiNodeTask } from '../../services/workflowApi/workflowApiAdapter';
@@ -439,6 +441,9 @@ function AINodeDialog() {
   // overridePrompt: / 指令菜单直接触发时传入的整合后模板，不走 store → 对话框不闪烁
   const imageBatchGenerating = useSyncExternalStore(subscribeImageBatches,
     () => !!activeNodeId && isImageBatchGenerating(activeNodeId), () => false);
+  const autoResumingVideo = useSyncExternalStore(subscribeVideoAutoResume,
+    () => !!activeNodeId && nodeType === 'ai-video' && data?.mediaTaskState !== 'submit_unknown'
+      && isVideoAutoResuming(currentProjectId, activeNodeId), () => false);
 
   const onSubmit = useCallback(async (overridePrompt?: string, postProcess?: ImagePostProcess) => {
     if (activeNodeId && cancellingNodeIdsRef.current.has(activeNodeId)) return;
@@ -451,8 +456,17 @@ function AINodeDialog() {
       showToast(t('节点不存在'), 'error');
       return;
     }
+    if (activeNodeId && latestData.type === 'ai-video' && latestData.mediaTaskState !== 'submit_unknown'
+      && isVideoAutoResuming(store.currentProjectId, activeNodeId)) {
+      showToast(t('正在自动查询原任务'), 'info');
+      return;
+    }
     if (activeNodeId && store.projectExecutionContext?.modelGeneration === 1 && latestData.mediaTaskState && getNativeMediaNodeRecovery(activeNodeId, store)) {
-      showToast(t(latestData.mediaTaskState === 'submit_unknown' ? '提交状态未知，请到对应平台核对；应用不会自动重新生成。' : '查询已暂停，任务已保留'), 'info');
+      const state = latestData.mediaTaskState;
+      showToast(state === 'submit_unknown' ? t('提交状态未知，请到对应平台核对；应用不会自动重新生成。')
+        : latestData.type === 'ai-video' && latestData.provider !== 'comfyui'
+          ? formatVideoRecoveryHint(t, { state, diagnostic: getNativeVideoRecoveryDiagnostic(activeNodeId, store) })
+          : t('查询已暂停，任务已保留'), 'info');
       return;
     }
     if (latestData.type !== 'ai-director' && store.currentProjectId && getPendingTasksForProject(store.currentProjectId).some((task) => (
@@ -689,6 +703,7 @@ function AINodeDialog() {
     const projectId = currentProjectId;
     const generationData = resolveGenerationNodeData(node?.data);
     const provider = generationData?.provider;
+    const cloudVideo = generationData?.type === 'ai-video' && provider !== 'comfyui';
     const context = store.projectExecutionContext;
     const originalTaskId = projectId ? getPendingTasksForProject(projectId).find((task) => task.nodeId === nodeId)?.taskId : undefined;
     if (context?.kind === 'canvas' && context.modelGeneration === 1 && originalTaskId === undefined
@@ -706,7 +721,9 @@ function AINodeDialog() {
         if (pending) {
           const state = await refreshNativeMediaNodeRecovery(context, nodeId, pending.operationId);
           if (!currentNode()) return;
-          showToast(t(state === 'submit_unknown' ? '提交状态未知，请到对应平台核对；应用不会自动重新生成。' : '查询已暂停，任务已保留'), 'info');
+          showToast(state === 'submit_unknown' ? t('提交状态未知，请到对应平台核对；应用不会自动重新生成。')
+            : cloudVideo ? formatVideoRecoveryHint(t, { state, stopped: true, diagnostic: getNativeVideoRecoveryDiagnostic(nodeId) })
+              : t('查询已暂停，任务已保留'), 'info');
         } else {
           clearNativeMediaNodeRecovery(context, nodeId);
           const { imageUrl, audioUrl, videoUrl, output } = current.data;
@@ -718,7 +735,7 @@ function AINodeDialog() {
         const current = currentNode();
         if (!current) return;
         updateNodeDataTransient(nodeId, { status: current.data.status === 'success' ? 'success' : 'idle', error: undefined, mediaTaskStage: undefined });
-        showToast(t('查询已暂停，任务已保留'), 'info');
+        showToast(t(cloudVideo ? '尚未确认远端任务是否已取消。请在服务商后台核对原任务，避免重复生成。' : '查询已暂停，任务已保留'), 'info');
       } finally {
         cancellingNodeIdsRef.current.delete(nodeId);
       }
@@ -737,10 +754,26 @@ function AINodeDialog() {
       const comfyResult = !cloud ? await cancelComfyUINodeTask(nodeId) : undefined;
       if (!isCurrent()) return;
       updateNodeDataTransient(nodeId, { status: 'idle', error: undefined });
+      if (cloudVideo && cloudResult === 'local-stopped') {
+        showToast(formatVideoRecoveryHint(t, { stopped: true }), 'info');
+        return;
+      }
       showToast(cloud ? (cloudResult === 'local-stopped' ? '已停止本地等待；已提交的任务仍在平台运行，可继续查询' : 'RunningHub 已确认任务结束')
         : comfyResult === 'local-stopped' ? t('已停止本地等待；ComfyUI 任务结束尚未确认，请核对原任务后继续查询') : t('已终止 ComfyUI 任务'));
     } catch (error) {
       if (!isCurrent()) return;
+      if (cloud && cloudVideo) {
+        const task = projectId ? getPendingTasksForProject(projectId).find((item) =>
+          item.nodeId === nodeId && item.taskId === originalTaskId && item.taskType === 'runninghub-workflow') : undefined;
+        const message = task && !task.taskId
+          ? t('提交状态未知。请到 RunningHub 平台核对，补充任务 ID 后继续查询。')
+          : task?.runninghubRecoveryState === 'save_pending'
+            ? t('媒体已生成，保存或回填尚未完成；可继续取回原结果。')
+            : t('尚未确认远端任务是否已取消。请在服务商后台核对原任务，避免重复生成。');
+        updateNodeDataTransient(nodeId, { status: 'error', error: message });
+        showToast(message, 'error');
+        return;
+      }
       const message = error instanceof Error ? error.message : t('无法终止 ComfyUI 任务');
       updateNodeDataTransient(nodeId, { status: 'error', error: cloud ? message : t('ComfyUI 取消尚未确认，任务已保留，可继续查询或再次终止') });
       showToast(t('取消尚未确认，任务已保留：{message}', { message }), 'error');
@@ -922,11 +955,13 @@ function AINodeDialog() {
   const showMediaTaskStatus = data.status !== 'loading' && (data.mediaTaskState || data.videoTaskState === 'paused')
     && recoverableComfyTask?.comfyRecoveryState !== 'cancel_pending'
     && recoverableComfyTask?.comfyRecoveryState !== 'output_unavailable';
-  const canRetryNativeCancellation = useAppStore.getState().projectExecutionContext?.modelGeneration === 1
+  const canRetryNativeCancellation = !autoResumingVideo && useAppStore.getState().projectExecutionContext?.modelGeneration === 1
     && data.mediaTaskState === 'paused' && ['comfyui', 'runninghubwf'].includes(data.provider ?? '')
     && !!getNativeMediaNodeRecovery(activeNodeId);
   const cloudTask = currentProjectId ? getPendingTasksForProject(currentProjectId).find((task) => task.nodeId === activeNodeId && ['runninghub-workflow', 'runninghub-model'].includes(task.taskType)) : undefined;
   const workflowApiTask = currentProjectId ? getPendingTasksForProject(currentProjectId).find((task) => task.nodeId === activeNodeId && task.taskType === 'workflow-api') : undefined;
+  const showProviderTask = !autoResumingVideo && data.status !== 'loading';
+  const generating = data.status === 'loading' || imageBatchGenerating || autoResumingVideo;
 
   const audioPurpose = data.audioPurpose
     ?? (data.model ? findMediaModelOption(data.model)?.audioPurpose : undefined);
@@ -1034,14 +1069,18 @@ function AINodeDialog() {
               />
             </div>
           )}
-          {['runninghubwf', 'runninghub'].includes(data.provider ?? '') && data.runninghubStage && <p role="status" className="px-3 py-1 text-xs text-canvas-text-secondary">RunningHub · {data.runninghubStage}</p>}
-          {data.provider === 'workflow-api' && data.workflowApiStage && <p role="status" className="px-3 py-1 text-xs text-canvas-text-secondary">AutoDL · {data.workflowApiStage}</p>}
-          {workflowApiTask && data.status !== 'loading' && <WorkflowApiTaskStatus key={`${activeNodeId}:${workflowApiTask.workflowApi?.attemptId}`} task={workflowApiTask} />}
-          {showMediaTaskStatus && <div className="m-2"><MediaTaskStatus nodeId={activeNodeId}>
+          {!autoResumingVideo && ['runninghubwf', 'runninghub'].includes(data.provider ?? '') && data.runninghubStage && <p role="status" className="px-3 py-1 text-xs text-canvas-text-secondary">RunningHub · {data.runninghubStage}</p>}
+          {!autoResumingVideo && data.provider === 'workflow-api' && data.workflowApiStage && <p role="status" className="px-3 py-1 text-xs text-canvas-text-secondary">AutoDL · {data.workflowApiStage}</p>}
+          {showProviderTask && workflowApiTask && <WorkflowApiTaskStatus key={`${activeNodeId}:${workflowApiTask.workflowApi?.attemptId}`} task={workflowApiTask} />}
+          {showMediaTaskStatus && (autoResumingVideo || nodeType !== 'ai-video' || (!cloudTask && !workflowApiTask)) && <div className="m-2"><MediaTaskStatus nodeId={activeNodeId}>
             {(recoverableComfyTask || canRetryNativeCancellation) && <button type="button" className="ui-btn ui-btn--sm ui-btn--danger" onClick={() => { void onCancelGeneration(); }}>{t('再次终止')}</button>}
           </MediaTaskStatus></div>}
-          {cloudTask && data.status !== 'loading' && <div className="ui-card m-2 flex flex-col gap-2 p-3 text-xs">
+          {showProviderTask && cloudTask && <div className="ui-card m-2 flex flex-col gap-2 p-3 text-xs">
             <p>{cloudTask.taskId ? <>{t('任务 {ids} 已保留，可以继续查询。', { ids: (cloudTask.taskIds?.length ? cloudTask.taskIds : [cloudTask.taskId]).join('、') })}{cloudTask.runninghubSubmissionUncertain && t('另有提交状态未知，请到平台核对后再清除恢复记录。')}</> : t('提交状态未知。请到 RunningHub 平台核对，补充任务 ID 后继续查询。')}</p>
+            {cloudTask.nodeType === 'ai-video' && cloudTask.taskId && !cloudTask.runninghubSubmissionUncertain &&
+              <p role="status">{cloudTask.runninghubRecoveryState === 'cancel_pending'
+                ? t('尚未确认远端任务是否已取消。请在服务商后台核对原任务，避免重复生成。')
+                : formatVideoRecoveryHint(t, { task: cloudTask })}</p>}
             {!cloudTask.taskId && <input aria-label={t('RunningHub 任务 ID')} className="ui-input w-full" value={recoveryInput.nodeId === activeNodeId ? recoveryInput.taskId : ''} inputMode="numeric" onChange={(event) => setRecoveryInput({ nodeId: activeNodeId, taskId: event.target.value, confirmed: false })} />}
             <div className="flex flex-wrap gap-2">
               <button type="button" className="ui-btn ui-btn--sm" onClick={() => {
@@ -1049,7 +1088,13 @@ function AINodeDialog() {
                   if (recoveryInput.nodeId !== activeNodeId || !/^\d{1,30}$/.test(recoveryInput.taskId.trim())) { showToast(t('请填写正确的任务 ID'), 'error'); return; }
                   updatePendingTask(activeNodeId, { taskId: recoveryInput.taskId.trim(), taskIds: [recoveryInput.taskId.trim()], submitted: true, runninghubRecoveryState: 'disconnected', runninghubSubmissionUncertain: false }, '');
                 }
-                void resumeRunningHubNodeTask(activeNodeId).catch((error: unknown) => showToast(error instanceof Error ? error.message : t('恢复查询失败'), 'error'));
+                void resumeRunningHubNodeTask(activeNodeId).catch((error: unknown) => {
+                  if (cloudTask.nodeType !== 'ai-video') return showToast(error instanceof Error ? error.message : t('恢复查询失败'), 'error');
+                  if (useAppStore.getState().currentProjectId !== cloudTask.projectId || isVideoAutoResuming(cloudTask.projectId, activeNodeId)) return;
+                  const current = getPendingTasksForProject(cloudTask.projectId).find((task) => task.nodeId === activeNodeId
+                    && task.attemptId === cloudTask.attemptId && task.taskId === (cloudTask.taskId || recoveryInput.taskId.trim()));
+                  if (current) showToast(formatVideoRecoveryHint(t, { task: current, error }), 'error');
+                });
               }}>{t('继续查询 / 保存')}</button>
               {cloudTask.taskId && <button type="button" className="ui-btn ui-btn--sm ui-btn--danger" onClick={() => { void onCancelGeneration(); }}>{t('请求远端取消')}</button>}
             </div>
@@ -1114,8 +1159,8 @@ function AINodeDialog() {
             onAnimationActionChange={onAnimationActionChange}
             animationFrames={data.animationFrames ?? 8}
             onAnimationFramesChange={onAnimationFramesChange}
-            canGenerate={(nodeType !== 'ai-director' || directorInput) && data.status !== 'loading' && !imageBatchGenerating && !recoverableComfyTask && !cloudTask && !workflowApiTask}
-            isGenerating={data.status === 'loading' || imageBatchGenerating}
+            canGenerate={(nodeType !== 'ai-director' || directorInput) && !generating && !recoverableComfyTask && !cloudTask && !workflowApiTask}
+            isGenerating={generating}
             onCancelGeneration={imageBatchGenerating || directorInput || ['comfyui', 'runninghubwf', 'runninghub', 'workflow-api'].includes(data.provider ?? '') ? () => { void onCancelGeneration(); } : undefined}
             onChange={onPromptChange}
             onContinuousEditEnd={finishContinuousEdit}

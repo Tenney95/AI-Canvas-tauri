@@ -50,7 +50,7 @@ function isComfyVideoWorkflow(record: NativeMediaTaskRecord): boolean {
 }
 
 /** 仅由具有原凭据证明的版本化查询合同进入自动网络恢复。 */
-function hasBoundProtocolTask(record: NativeMediaTaskRecord): boolean {
+export function hasBoundProtocolTask(record: NativeMediaTaskRecord): boolean {
   return record.status === 'submitted' && record.submissionKind === 'async' && !!record.remoteTaskId
     && record.recovery?.kind === 'general-protocol' && !!record.recovery.serverId && !!record.recovery.credentialProof
     && record.recovery.serverId !== 'general-async-v1' && !record.apimartImageBatch && record.providerConfigId !== 'comfyui'
@@ -91,8 +91,10 @@ export async function projectNativeMediaStoppedState(operationId: string, contex
     options.showPausedProtocol?.(actual, context, completeLocalSet(actual), options.error);
     return true;
   }
+  const failedMessage = actual.category === 'video' && actual.providerConfigId !== 'comfyui'
+    ? '生成失败' : '原媒体任务已失败，可修改后重新生成。';
   state.updateNodeDataTransient(actual.nodeId, { status: 'error',
-    error: failed ? '原媒体任务已失败，可修改后重新生成。' : known ? '原任务已保留，旧回执缺少可验证的查询身份，请到对应平台核对。'
+    error: failed ? failedMessage : known ? '原任务已保留，旧回执缺少可验证的查询身份，请到对应平台核对。'
       : '提交结果未确认，已停止等待；请先到服务商核对，原任务已保留，应用不会自动重新生成。',
     mediaTaskState: failed || known ? undefined : 'submit_unknown', mediaTaskStage: undefined, videoTaskState: undefined });
   return true;

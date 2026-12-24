@@ -61,6 +61,36 @@ it('无任务ID的未知提交停止转圈但保留原unknown记录，不发查�
   expect(io.update).toHaveBeenCalledOnce();
 });
 
+it('原任务短查中断只为具有原凭据证明的合同传递异常，不向节点写入异常原文', async () => {
+  const record = io.records[0];
+  Object.assign(record, { category: 'video', submissionKind: 'async', status: 'submitted', remoteTaskId: 'original-remote-id' });
+  record.recovery = { kind: 'general-protocol', serverId: 'fixture-video-v1', credentialProof: 'a'.repeat(64) };
+  io.nodes[0].type = 'ai-video';
+  io.nodes[0].data.type = 'ai-video';
+  const showPausedProtocol = vi.fn(), error = new TypeError('Failed to fetch');
+  expect(await projectNativeMediaStoppedState('original', io.context, { showPausedProtocol, error })).toBe(true);
+  expect(showPausedProtocol).toHaveBeenCalledExactlyOnceWith(record, io.context, false, error);
+  expect(io.update).not.toHaveBeenCalled();
+  record.recovery.credentialProof = undefined;
+  expect(await projectNativeMediaStoppedState('original', io.context, { showPausedProtocol, error })).toBe(true);
+  expect(showPausedProtocol).toHaveBeenCalledOnce();
+  expect(io.nodes[0].data.error).toContain('旧回执缺少可验证的查询身份');
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('服务商短查确认视频失败时清除所有续查提示并保留原视频', async () => {
+  Object.assign(io.records[0], { category: 'video', status: 'failed', remoteTaskId: 'original-remote-id' });
+  io.nodes[0].type = 'ai-video';
+  Object.assign(io.nodes[0].data, { type: 'ai-video', videoUrl: 'asset://previous-result',
+    mediaTaskState: 'paused', videoTaskState: 'paused' });
+  const showPausedProtocol = vi.fn();
+  expect(await projectNativeMediaStoppedState('original', io.context, { showPausedProtocol })).toBe(true);
+  expect(io.nodes[0].data).toMatchObject({ status: 'error', error: '生成失败', videoUrl: 'asset://previous-result',
+    mediaTaskState: undefined, videoTaskState: undefined, mediaTaskStage: undefined });
+  expect(showPausedProtocol).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it('明确失败退出loading，保留失败回执及已有媒体字段', async () => {
   io.records[0].status = 'failed'; io.records[0].remoteTaskId = 'original-remote-id';
   io.nodes[0].data.imageUrl = 'asset://previous-result';

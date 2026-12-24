@@ -260,6 +260,111 @@ export function registerMediaGenerationTests() {
   describe('AINodeDialog shared video generation', () => {
     afterEach(() => {
       vi.doUnmock('../../../src/services/generationService');
+      vi.doUnmock('../../../src/services/ai/polling/videoAutoResume');
+    });
+
+    it.each(['general', 'runninghub', 'workflow-api'])('等待原视频自动续查时禁止发送，保留可用的终止入口 %s', async (provider) => {
+      const nodeId = process.env.AUTO_VIDEO_NONCE ?? 'video-node';
+      const store = createStore([{
+        id: nodeId, type: 'ai-video', position: { x: 0, y: 0 },
+        data: { type: 'ai-video', label: '视频', prompt: '提示词', model: 'general/video', provider, mediaTaskState: 'paused' },
+      }], () => 1);
+      store.activeNodeId = nodeId;
+      const native = provider === 'general';
+      if (native) Object.assign(store, { projectExecutionContext: { kind: 'canvas', modelGeneration: 1 } });
+      const executeGeneration = vi.fn();
+      await installReactHookDriver();
+      installStoreMock(store);
+      vi.doMock('zustand/react/shallow', () => ({ useShallow: <T,>(selector: T) => selector }));
+      vi.doMock('../../../src/i18n', () => ({ useT: () => (text: string) => text }));
+      vi.doMock('../../../src/components/nodes/shared/PromptPanel', () => ({
+        default: function PromptPanelMock() { return null; },
+      }));
+      vi.doMock('../../../src/services/ai/modelCatalog', () => ({ findMediaModelOption: vi.fn() }));
+      vi.doMock('../../../src/services/ai/polling/videoAutoResume', () => ({
+        subscribeVideoAutoResume: vi.fn(),
+        isVideoAutoResuming: (project: string, id: string) => project === store.currentProjectId && id === nodeId,
+      }));
+      vi.doMock('../../../src/services/pollManager', () => ({
+        ...mockComfyDeliveries(),
+        getNativeMediaNodeRecovery: () => native ? 'native-operation' : undefined,
+        getPendingTasksForProject: () => native ? [] : [{
+          nodeId, taskType: provider === 'runninghub' ? 'runninghub-model' : 'workflow-api', taskId: 'task', submitted: true,
+        }],
+      }));
+      vi.doMock('../../../src/services/generationService', () => ({
+        executeGeneration, subscribeImageBatches: () => () => {}, isImageBatchGenerating: () => false,
+        cancelImageBatchGeneration: vi.fn(), usesSequentialImageBatch: () => false,
+      }));
+      const AINodeDialog = (await import('../../../src/components/nodes/AINodeDialog')).default as unknown as () => unknown;
+      const tree = AINodeDialog();
+      const panel = findElement(tree, (element) => componentName(element) === 'PromptPanelMock');
+      const submit = panel.props.onSubmit as () => Promise<void>;
+      await submit();
+      expect(panel.props.nodeId).toBe(nodeId);
+      expect(store.showToast).toHaveBeenCalledExactlyOnceWith('正在自动查询原任务', 'info');
+      if (process.env.AUTO_VIDEO_NONCE) console.info('AUTO_VIDEO', panel.props.nodeId, provider, store.showToast.mock.calls[0][0]);
+      expect(panel.props.canGenerate).toBe(false);
+      expect(panel.props.isGenerating).toBe(true);
+      expect(typeof panel.props.onCancelGeneration).toBe(native ? 'undefined' : 'function');
+      expect(() => findElement(tree, (item) => componentName(item) === 'WorkflowApiTaskStatus' || item.props.children === '请求远端取消')).toThrow('Element not found');
+      if (native) {
+        store.nodes[0].data.mediaTaskState = 'submit_unknown';
+        await submit();
+        expect(store.showToast).toHaveBeenLastCalledWith('提交状态未知，请到对应平台核对；应用不会自动重新生成。', 'info');
+      }
+      expect(confirmVideoReferencesBeforeGeneration).not.toHaveBeenCalled();
+      expect(executeGeneration).not.toHaveBeenCalled();
+    });
+
+    it.each(['general', 'runninghub', 'workflow-api'])('视频人工恢复在对应入口解释查询鉴权失败且不重复发送 %s', async (provider) => {
+      const nodeId = 'manual-video';
+      const store = createStore([{
+        id: nodeId, type: 'ai-video', position: { x: 0, y: 0 },
+        data: { type: 'ai-video', label: '视频', prompt: '提示词', model: 'general/video', provider, mediaTaskState: 'paused' },
+      }], () => 1);
+      store.activeNodeId = nodeId;
+      const native = provider === 'general';
+      if (native) Object.assign(store, { projectExecutionContext: { kind: 'canvas', modelGeneration: 1 } });
+      const executeGeneration = vi.fn();
+      const diagnostic = { kind: 'http', httpStatus: 401 };
+      await installReactHookDriver();
+      installStoreMock(store);
+      vi.doMock('zustand/react/shallow', () => ({ useShallow: <T,>(selector: T) => selector }));
+      vi.doMock('../../../src/i18n', () => ({ useT: () => (key: string, values?: Record<string, unknown>) =>
+        key.replace(/\{(\w+)\}/g, (_match, name: string) => String(values?.[name] ?? name)) }));
+      vi.doMock('../../../src/components/nodes/shared/PromptPanel', () => ({
+        default: function PromptPanelMock() { return null; },
+      }));
+      vi.doMock('../../../src/services/ai/modelCatalog', () => ({ findMediaModelOption: vi.fn() }));
+      vi.doMock('../../../src/services/pollManager', () => ({
+        ...mockComfyDeliveries(),
+        getNativeMediaNodeRecovery: () => native ? 'operation' : undefined,
+        getNativeVideoRecoveryDiagnostic: () => diagnostic,
+        getPendingTasksForProject: () => native ? [] : [{
+          nodeId, nodeType: 'ai-video', projectId: store.currentProjectId, taskId: '123', submitted: true,
+          taskType: provider === 'runninghub' ? 'runninghub-model' : 'workflow-api',
+          mediaFailureDiagnostic: diagnostic, videoQueryStopped: true,
+        }],
+      }));
+      vi.doMock('../../../src/services/generationService', () => ({
+        executeGeneration, subscribeImageBatches: () => () => {}, isImageBatchGenerating: () => false,
+        cancelImageBatchGeneration: vi.fn(), usesSequentialImageBatch: () => false,
+      }));
+      const AINodeDialog = (await import('../../../src/components/nodes/AINodeDialog')).default as unknown as () => unknown;
+      const tree = AINodeDialog();
+      if (native) {
+        const panel = findElement(tree, (element) => componentName(element) === 'PromptPanelMock');
+        await (panel.props.onSubmit as () => Promise<void>)();
+        expect(store.showToast).toHaveBeenCalledWith(expect.stringContaining('401'), 'info');
+      } else {
+        const workflow = provider === 'workflow-api'
+          ? findElement(tree, (element) => componentName(element) === 'WorkflowApiTaskStatus') : undefined;
+        const content = workflow ? (workflow.type as (props: unknown) => unknown)(workflow.props) : tree;
+        expect(findElement(content, (item) => typeof item.props.children === 'string' && item.props.children.includes('401'))
+          .props.children).toMatch(/Key|密钥/i);
+      }
+      expect(executeGeneration).not.toHaveBeenCalled();
     });
 
     it.each(['ai-video', 'source-video'].flatMap((type) => (

@@ -599,6 +599,53 @@ export function registerGenerationDeliveryTests() {
     expect(useAppStore.getState().nodes[0].data).toMatchObject({ status: 'idle', videoTaskState: 'paused', generationStartedAt: 123456 });
   });
 
+  const originalVideoTaskId = `reopen-${process.env.LEGACY_VIDEO_NONCE || 'original'}`;
+  it.each([
+    { status: 'completed', reason: 'query_interrupted', diagnostic: undefined },
+    { status: 'completed', reason: 'query_timeout', diagnostic: { kind: 'timeout' } },
+    { status: 'failed', reason: 'query_interrupted', diagnostic: { kind: 'network' } },
+  ] as const)(`重开后按原回执 ${originalVideoTaskId} 自动续查 $reason，处理 $status 终态且不重复生成`, async ({ status, reason, diagnostic }) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const taskId = originalVideoTaskId;
+      const url = 'https://cdn.example/result.mp4';
+      const localUrl = `asset://${taskId}.mp4`;
+      const queryUrl = `https://gateway.example/v1/tasks/${taskId}`;
+      useAppStore.setState((state) => ({
+        nodes: [{ id: 'paused-video', type: 'ai-video', position: { x: 0, y: 0 },
+          data: { type: 'ai-video', label: '原视频', status: 'idle', videoTaskState: 'paused' } }],
+        config: { ...state.config, providers: { original: { name: '原连接', apiKey: 'test-key', baseUrl: 'https://gateway.example/v1' } } },
+      }));
+      const persist = vi.spyOn(fileService, 'persistMediaUrlToProjectData').mockResolvedValue({ mediaUrl: localUrl, sourceUrl: url });
+      vi.spyOn(useAppStore.getState(), 'recordOutputHistory').mockResolvedValue(undefined);
+      const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ status, url, error: 'private-details' })));
+      vi.stubGlobal('fetch', fetchMock);
+      savePendingTask({ nodeId: 'paused-video', projectId: 'project-1', nodeType: 'ai-video', provider: 'general',
+        taskType: 'custom-protocol', taskId, submitted: true, providerConfigId: 'original', mediaRecoveryState: 'query_paused',
+        mediaRecoveryReason: reason, mediaFailureDiagnostic: diagnostic,
+        protocolPoll: { method: 'GET', url: queryUrl, intervalMs: 1, statusPath: 'status', successValues: ['completed'],
+          failureValues: ['failed'], resultUrlPath: 'url', errorPath: 'error' } });
+      await resumePendingTasks('project-1');
+      await resumePendingTasks('project-1');
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(fetchMock).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2000);
+      await vi.waitFor(() => expect(getPendingTasksForProject('project-1')).toEqual([]));
+      const result = useAppStore.getState().nodes[0].data;
+      if (status === 'completed') {
+        expect(result).toMatchObject({ status: 'success', videoUrl: localUrl });
+        expect(persist).toHaveBeenCalledOnce();
+      } else {
+        expect(result).toMatchObject({ status: 'error', error: expect.stringContaining('生成失败') });
+        expect(result.error).not.toContain('private-details');
+        expect(persist).not.toHaveBeenCalled();
+      }
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(fetchMock).toHaveBeenCalledWith(queryUrl, expect.objectContaining({ method: 'GET' }));
+    } finally { vi.useRealTimers(); }
+  });
+
   it('continues legacy disconnected ComfyUI image recovery after reopening its project', async () => {
     useAppStore.setState({ nodes: [{ id: 'legacy-comfy', type: 'ai-image', position: { x: 0, y: 0 },
       data: { type: 'ai-image', label: 'Comfy image', status: 'error', error: 'ComfyUI connection interrupted' } }] });
@@ -676,7 +723,7 @@ export function registerGenerationDeliveryTests() {
     expect(persist).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(getPendingTasksForProject('project-1')).toEqual([]);
-    expect(useAppStore.getState().nodes[0].data).toMatchObject({ status: 'error', error: '模型任务失败：original task failed' });
+    expect(useAppStore.getState().nodes[0].data).toMatchObject({ status: 'error', error: '生成失败：服务商已明确拒绝请求或任务已失败' });
   });
 
   it('does not apply the MiniMax business validator to a customized saved query contract', async () => {

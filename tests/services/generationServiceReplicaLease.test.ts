@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
     recordOutputHistory: vi.fn(), showToast: vi.fn(), mergeDramaExtract: vi.fn(),
     normalizeNativeMediaGenerationInputs: vi.fn(), projectExecutionContext: undefined as AppState['projectExecutionContext'] },
   generate: vi.fn(), persist: vi.fn(), guardFresh: true, completeGuard: vi.fn(),
+  scheduleLegacy: vi.fn(),
+  recordVideoSaveDiagnostic: vi.fn(),
   image: vi.fn(), imageBatch: vi.fn(), audio: vi.fn(), text: vi.fn(), textResult: vi.fn(), processText: vi.fn(), shotlist: vi.fn(), director: vi.fn(),
   prepareBatch: vi.fn(), applyBatch: vi.fn(), persistAudio: vi.fn(), completeComfy: vi.fn(), pauseComfy: vi.fn(),
   completeMedia: vi.fn(), pauseMedia: vi.fn(() => new Error('任务已保留')), endOperation: vi.fn(), registerOperation: vi.fn(), prepareMedia: vi.fn(),
@@ -80,12 +82,15 @@ vi.mock('../../src/services/pollManager', () => ({
   prepareVideoNodeGeneration: vi.fn(), completeVideoNodeTask: vi.fn(), pauseVideoNodeTask: vi.fn(),
   beginComfyNodeDelivery: vi.fn(), completeComfyNodeTask: mocks.completeComfy, pauseComfyNodeDelivery: mocks.pauseComfy,
   getPendingTasksForProject: () => mocks.tasks,
+  scheduleLegacyVideoResume: mocks.scheduleLegacy,
+  recordVideoSaveDiagnostic: mocks.recordVideoSaveDiagnostic,
   VideoPollingPausedError: class extends Error {
     constructor() { super('视频查询已暂停'); }
   },
 }));
 
 import { executeGeneration, type GenerationLease } from '../../src/services/generationService';
+import { PollTaskFailedError } from '../../src/services/pollTask';
 import { cleanupNodePolling, registerNodePolling, trackNativeMediaNodeRun, VideoPollingPausedError } from '../../src/services/pollManager';
 import * as pendingTasks from '../../src/services/ai/polling/pendingTaskLedger';
 import { readNativeMediaOperationObserver } from '../../src/services/ai/nativeMedia/nativeMediaOrigin';
@@ -733,6 +738,58 @@ describe('节点视频生成的宿主任务租约', () => {
     expect(mocks.store.recordOutputHistory).not.toHaveBeenCalled();
     expect(mocks.persist).not.toHaveBeenCalled();
     expect(mocks.store.showToast).not.toHaveBeenCalled();
+  });
+
+  it.each(['disconnected', 'submit_unknown'] as const)('旧工作流视频 %s 仅对明确已提交的原任务安排续查', async (state) => {
+    mocks.tasks = [{ projectId: 'p', nodeId: 'video', taskId: 'remote-1', attemptId: 'attempt-1', provider: 'runninghubwf',
+      nodeType: 'ai-video', taskType: 'runninghub-workflow', submitted: true, runninghubRecoveryState: state }];
+    const error = new TypeError('Failed to fetch');
+    mocks.generate.mockRejectedValueOnce(error);
+    expect(await run()).toMatchObject({ success: false, recovery: { state: state === 'disconnected' ? 'paused' : 'unknown' } });
+    if (state === 'disconnected') expect(mocks.scheduleLegacy).toHaveBeenCalledExactlyOnceWith(mocks.tasks[0], error);
+    else expect(mocks.scheduleLegacy).not.toHaveBeenCalled();
+    expect(mocks.generate).toHaveBeenCalledOnce();
+    expect(mocks.store.recordOutputHistory).not.toHaveBeenCalled();
+  });
+
+  it.each([new PollTaskFailedError('private upstream message'),
+    Object.assign(new Error('private upstream message'), { name: 'NativeMediaTaskFailed' })])(
+    '首次查询明确视频失败时清除恢复状态，不回显 $name 原文', async (error) => {
+      mocks.generate.mockRejectedValueOnce(error);
+      expect(await run()).toEqual({ success: false, message: '生成失败' });
+      expect(mocks.store.updateNodeDataTransient).toHaveBeenCalledWith('video', expect.objectContaining({
+        status: 'error', error: '生成失败', mediaTaskState: undefined, videoTaskState: undefined, mediaTaskStage: undefined,
+        runninghubStage: undefined, workflowApiStage: undefined,
+      }));
+      expect(mocks.generate).toHaveBeenCalledOnce();
+      expect(mocks.scheduleLegacy).not.toHaveBeenCalled();
+    });
+
+  it('云视频首次查询失败时人工诊断挂载到原节点，清除旧错误且不重新提交', async () => {
+    mocks.tasks = [{ projectId: 'p', nodeId: 'video', taskId: 'remote-1', attemptId: 'attempt-1', provider: 'runninghubwf',
+      nodeType: 'ai-video', taskType: 'runninghub-workflow', submitted: true, runninghubRecoveryState: 'disconnected' }];
+    const failure = new Error('凭据失效');
+    mocks.generate.mockRejectedValueOnce(failure);
+    expect(await run()).toMatchObject({ success: false, recovery: { state: 'paused' } });
+    expect(mocks.store.updateNodeDataTransient).toHaveBeenCalledWith('video', expect.objectContaining({
+      status: 'idle', mediaTaskState: 'paused', error: undefined, mediaTaskStage: undefined,
+    }));
+    expect(mocks.scheduleLegacy).toHaveBeenCalledExactlyOnceWith(mocks.tasks[0], failure);
+    expect(mocks.generate).toHaveBeenCalledOnce();
+  });
+
+  it('云视频首次保存失败时人工诊断绑定原回执，不进入提交或续查', async () => {
+    mocks.tasks = [{ projectId: 'p', nodeId: 'video', taskId: 'remote-1', attemptId: 'attempt-1', provider: 'runninghubwf',
+      nodeType: 'ai-video', taskType: 'runninghub-workflow', submitted: true, runninghubRecoveryState: 'save_pending' }];
+    const failure = Object.assign(new Error('生成媒体未能写入项目目录：下载媒体失败'), { name: 'MediaPersistenceError' });
+    mocks.generate.mockRejectedValueOnce(failure);
+    expect(await run()).toMatchObject({ success: false, recovery: { state: 'delivery_pending' } });
+    expect(mocks.recordVideoSaveDiagnostic).toHaveBeenCalledExactlyOnceWith(mocks.tasks[0], failure);
+    expect(mocks.store.updateNodeDataTransient).toHaveBeenCalledWith('video', expect.objectContaining({
+      status: 'idle', mediaTaskState: 'delivery_pending', error: undefined, mediaTaskStage: undefined,
+    }));
+    expect(mocks.scheduleLegacy).not.toHaveBeenCalled();
+    expect(mocks.generate).toHaveBeenCalledOnce();
   });
 
   it('已完成任务的下载失败记为待下载，不写成生成失败，也不重新提交', async () => {

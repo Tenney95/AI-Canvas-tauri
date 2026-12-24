@@ -45,7 +45,8 @@ import { isMediaOperationActive } from './ai/polling/pendingTaskLedger';
 import { nativeMediaInputMaterial } from './ai/nativeMedia/nativeMediaInput';
 import { nativeMediaOutputArtifactId } from './ai/nativeMedia/nativeMediaCollectionCanvas';
 import { beginComfyNodeDelivery, cancelNodePolling, cleanupNodePolling, completeComfyNodeTask, completeMediaNodeTask, getPendingTasksForProject, pauseComfyNodeDelivery, pauseMediaNodeTask, pauseMediaTask, prepareMediaNodeGeneration, registerMediaNodeOperation, registerNodePolling, isMediaTaskPausedError, refreshNativeMediaNodeRecovery } from './pollManager';
-import { isNativeMediaNodeBusy, trackNativeMediaNodeRun } from './pollManager';
+import { isNativeMediaNodeBusy, recordVideoSaveDiagnostic, scheduleLegacyVideoResume, trackNativeMediaNodeRun, type PendingTask } from './pollManager';
+import { PollTaskFailedError } from './pollTask';
 import { isProjectExpectedContextCurrent } from './projectExecutionContext';
 import { getGenerationNodeType, getMediaGenerationCategory, resolveGenerationNodeData } from '../utils/nodeGeneration';
 import { hasScriptImageReference } from './ai/scriptImageReferences';
@@ -131,14 +132,14 @@ function mediaRecovery(error: Error, receipt?: MediaTaskReceipt): GenerationReco
   };
 }
 
-function pendingVideoRecovery(projectId: string, nodeId: string): GenerationRecovery | undefined {
+function pendingVideoRecovery(projectId: string, nodeId: string): { task: PendingTask; recovery: GenerationRecovery } | undefined {
   const task = getPendingTasksForProject(projectId).find((row) => row.nodeId === nodeId && !row.terminalFailure
     && (row.runninghubRecoveryState || row.workflowApi?.state));
   if (!task) return undefined;
-  const unknown = !task.submitted || !task.taskId || task.runninghubSubmissionUncertain
+  const unknown = !task.submitted || !task.taskId || task.runninghubSubmissionUncertain || task.mediaSubmissionUncertain
     || task.runninghubRecoveryState === 'submit_unknown' || task.workflowApi?.state === 'submit_unknown';
-  return { state: unknown ? 'unknown' : isHistoryMediaDownloadPending(task) ? 'delivery_pending' : 'paused',
-    receipt: historyMediaTaskReceipt(task) };
+  return { task, recovery: { state: unknown ? 'unknown' : isHistoryMediaDownloadPending(task) ? 'delivery_pending' : 'paused',
+    receipt: historyMediaTaskReceipt(task) } };
 }
 
 /** 全片复刻等宿主任务的执行租约；不持久化到节点或项目。 */
@@ -1095,7 +1096,11 @@ export async function executeGeneration(
       const message = '生成已完成，待下载';
       const receipt = historyMediaTaskReceipt(retained);
       if (isStillCurrentSubmission()) {
+        if (nodeType === 'ai-video' && (retained.taskType.startsWith('runninghub') || retained.taskType === 'workflow-api')) {
+          recordVideoSaveDiagnostic(retained, err);
+        }
         store.updateNodeDataTransient(nodeId, { status: 'idle', error: undefined, mediaTaskState: 'delivery_pending',
+          ...(nodeType === 'ai-video' && !localComfyTask ? { mediaTaskStage: undefined } : {}),
           ...(retained.taskType.startsWith('runninghub') ? { runninghubStage: message } : {}) });
         await store.recordOutputHistory(nodeId, {
           nodeId, nodeLabel: data.label, timestamp: Date.now(), prompt: batchOptions?.imagePromptResolution?.replacement ?? effectivePrompt,
@@ -1115,8 +1120,21 @@ export async function executeGeneration(
     const workflowRecovery = nodeType === 'ai-video' && submittingProjectId && !mediaDelivered
       ? pendingVideoRecovery(submittingProjectId, nodeId) : undefined;
     if (workflowRecovery) {
-      if (isStillCurrentSubmission()) store.updateNodeDataTransient(nodeId, { status: 'idle', mediaTaskStage: undefined });
-      return { success: false, message: '任务已保留', recovery: workflowRecovery };
+      const { task, recovery } = workflowRecovery;
+      if (isStillCurrentSubmission()) {
+        store.updateNodeDataTransient(nodeId, { status: 'idle', mediaTaskStage: undefined,
+          ...(!localComfyTask && task.nodeType === 'ai-video' && !task.runninghubMessage && !task.workflowApiMessage
+            && (recovery.state === 'paused' || recovery.state === 'delivery_pending')
+            ? { error: undefined, mediaTaskState: recovery.state } : {}),
+        });
+        if (!localComfyTask && recovery.state === 'paused' && task.nodeType === 'ai-video'
+          && (task.runninghubRecoveryState === 'disconnected' || task.workflowApi?.state === 'disconnected')) {
+          scheduleLegacyVideoResume(task, err);
+        } else if (!localComfyTask && recovery.state === 'delivery_pending') {
+          recordVideoSaveDiagnostic(task, err);
+        }
+      }
+      return { success: false, message: '任务已保留', recovery };
     }
     if (videoResultReceived && !mediaDelivered && !isStillCurrentSubmission()) {
       return { success: false, message: '任务已取消', recovery: { state: taskReceipt ? 'delivery_pending' : 'unknown', receipt: taskReceipt } };
@@ -1126,7 +1144,9 @@ export async function executeGeneration(
         return { success: false, message: '任务已取消', ...(videoExecutionStarted && !mediaDelivered ? { recovery: { state: 'unknown' as const } } : {}) };
       }
     }
-    const msg = err instanceof Error ? err.message : (typeof err === 'string' && err.trim() ? err : '生成失败');
+    const videoFailed = nodeType === 'ai-video' && !localComfyTask
+      && (err instanceof PollTaskFailedError || err instanceof Error && err.name === 'NativeMediaTaskFailed');
+    const msg = videoFailed ? t('生成失败') : err instanceof Error ? err.message : (typeof err === 'string' && err.trim() ? err : '生成失败');
     const audioCancelled = nodeType === 'ai-audio'
       && (msg === '请求已取消' || (err instanceof DOMException && err.name === 'AbortError'));
     if (msg === '任务已被取消' || audioCancelled) return { success: false, message: '任务已取消',
@@ -1134,7 +1154,9 @@ export async function executeGeneration(
     if (!isStillCurrentSubmission()) return { success: false, message: '任务已取消',
       ...(nodeType === 'ai-video' && !lease ? { recovery: { state: 'unknown' as const } } : {}) };
     if (batchNodeIds) failImageBatchNodes(batchNodeIds, msg, submittingProjectId);
-    store.updateNodeDataTransient(nodeId, { status: 'error', error: msg });
+    store.updateNodeDataTransient(nodeId, { status: 'error', error: msg,
+      ...(videoFailed ? { mediaTaskState: undefined, mediaTaskStage: undefined, videoTaskState: undefined,
+        runninghubStage: undefined, workflowApiStage: undefined } : {}) });
     store.recordOutputHistory(nodeId, {
       nodeId, nodeLabel: data.label, timestamp: Date.now(), prompt: batchOptions?.imagePromptResolution?.replacement ?? effectivePrompt,
       output: '', nodeType: nodeType as 'ai-text' | 'ai-image' | 'ai-video' | 'ai-audio' | 'ai-panorama',

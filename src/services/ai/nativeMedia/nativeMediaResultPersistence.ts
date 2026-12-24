@@ -50,7 +50,7 @@ export async function persistNativeMediaResult(
   const file = namedImage || namedVideo
     ? await captureNativeMediaLocalResult(canvasId,
       await save({ ...options, ...publication, ...(namedImage ? { namedRootImage: true } : { namedRootVideo: true }) }),
-      namedImage ? 'project-root-image-v1' : 'project-root-video-v1', publication.nativePublicationKey, options)
+      namedImage ? 'project-root-image-v1' : 'project-root-video-v1', publication.nativePublicationKey, ...(namedVideo ? [options] : []))
     : await withNativeMediaResultStaging(canvasId, async (stage) => {
       const path = await save({ ...options, nativeResultStaging: stage });
       const staged = await inspectStagedNativeMediaResult(stage, path);

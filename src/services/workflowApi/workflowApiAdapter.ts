@@ -15,6 +15,8 @@ import { readModelProtocolFirstScalar } from '../ai/modelProtocolResponse';
 import { findUnusedReferenceVariables } from '../ai/modelProtocolRuntime';
 import { resolveDeclaredWorkflowInputs, validateDeclarativeWorkflowManifest, workflowApiOutputKind } from './workflowApiDefinition';
 import { corsSafeFetch } from '../ai/httpTransport';
+import { HttpResponseError } from '../ai/httpUtils';
+import { isTransientVideoQueryError } from '../ai/polling/videoAutoResume';
 import { buildSameOriginUrl } from '../ai/modelProtocolRequest';
 import { pollTask, PollTaskFailedError } from '../pollTask';
 import {
@@ -42,8 +44,8 @@ export class WorkflowApiTaskFailed extends PollTaskFailedError {
 class WorkflowApiRequestError extends Error {
   readonly retryable: boolean;
   readonly rejected: boolean;
-  constructor(message: string, retryable = false, rejected = false) {
-    super(message);
+  constructor(message: string, retryable = false, rejected = false, cause?: Error) {
+    super(message, cause ? { cause } : undefined);
     this.retryable = retryable;
     this.rejected = rejected;
   }
@@ -134,13 +136,16 @@ export async function buildWorkflowApiInputs(
   return body;
 }
 
-function validateWorkflowBusinessStatus(manifest: DeclarativeWorkflowApiManifest, payload: unknown): void {
+function validateWorkflowBusinessStatus(manifest: DeclarativeWorkflowApiManifest, payload: unknown, querying = false): void {
   const status = manifest.businessStatus;
   if (!status) return;
   const value = readModelProtocolFirstScalar(payload, status.path);
   if (!status.successValues.some((allowed) => String(allowed).toLowerCase() === String(value).toLowerCase())) {
     const detail = status.errorPath ? readModelProtocolFirstScalar(payload, status.errorPath) : undefined;
-    throw new WorkflowApiTaskFailed(`工作流接口返回业务失败${typeof detail === 'string' || typeof detail === 'number' ? `：${String(detail).slice(0, 300)}` : '，请检查参数和平台状态'}`);
+    const message = `工作流接口返回业务失败${typeof detail === 'string' || typeof detail === 'number' ? `：${String(detail).slice(0, 300)}` : '，请检查参数和平台状态'}`;
+    // 查询接口未确认成功（如凭据失效），不能据此判定已提交的视频任务失败。
+    if (querying && manifest.outputKind === 'video') throw new Error(message);
+    throw new WorkflowApiTaskFailed(message);
   }
 }
 
@@ -201,6 +206,14 @@ function manualTaskPoll(manifest: DeclarativeWorkflowApiManifest, baseUrl: strin
   return resolvePoll(baseUrl, protocol.poll, protocol.auth, { submit: payload });
 }
 
+// 适配器仅向上游传递脱敏后的传输类别，原异常可能含签名地址。
+function workflowTransportError(error: unknown, method: 'POST' | 'GET', timedOut: boolean, signal?: AbortSignal): Error {
+  if (signal?.aborted) return new Error('工作流查询已停止，远端任务可能仍在运行', { cause: signal.reason });
+  const cause = method === 'GET' && (timedOut || isTransientVideoQueryError(error))
+    ? new DOMException('工作流查询中断', timedOut ? 'TimeoutError' : 'NetworkError') : undefined;
+  return new WorkflowApiRequestError('工作流 API 连接中断或超时，请继续查询，不要重复提交', true, false, cause);
+}
+
 async function requestWorkflowApi(
   connection: WorkflowApiConnection, path: string, method: 'POST' | 'GET',
   body?: Record<string, string | number>, signal?: AbortSignal,
@@ -217,9 +230,8 @@ async function requestWorkflowApi(
       ...(body ? { body: JSON.stringify(body) } : {}), signal: activeSignal,
     });
     text = await response.text();
-  } catch {
-    if (signal?.aborted) throw new Error('工作流查询已停止，远端任务可能仍在运行');
-    throw new WorkflowApiRequestError('工作流 API 连接中断或超时，请继续查询，不要重复提交', true);
+  } catch (error) {
+    throw workflowTransportError(error, method, timeout.aborted, signal);
   }
   // 提交响应已经收到时仍提取 ID，避免取消竞态把可恢复任务退回未知状态。
   if (method === 'GET') signal?.throwIfAborted();
@@ -230,6 +242,7 @@ async function requestWorkflowApi(
   if (!response.ok) throw new WorkflowApiRequestError(
     `工作流 API 请求失败（HTTP ${response.status}）${message ? `：${message}` : ''}`,
     RETRY_HTTP.has(response.status), response.status >= 400 && response.status < 500 && ![408, 429].includes(response.status),
+    method === 'GET' ? new HttpResponseError(response.status, '工作流查询请求失败') : undefined,
   );
   if (!isRecord(payload) || typeof payload.code !== 'string') throw new Error('工作流 API 返回格式无效或缺少业务状态码');
   if (payload.code.toLowerCase() !== 'success') throw new WorkflowApiRequestError(`工作流 API 请求失败${message ? `：${message}` : ''}`, false, true);
@@ -268,7 +281,7 @@ export async function queryWorkflowApiTask(
     onStatus?.('查询任务');
     try {
       const result = await pollResolvedModelProtocol(poll, connection.apiKey, signal, connection.baseUrl, (payload) => {
-        validateWorkflowBusinessStatus(manifest, payload);
+        validateWorkflowBusinessStatus(manifest, payload, true);
         const status = String(readModelProtocolFirstScalar(payload, poll.statusPath) ?? '').trim().toLowerCase();
         if (poll.failureValues.some((value) => String(value).trim().toLowerCase() === status)) {
           const detail = poll.errorPath ? readModelProtocolFirstScalar(payload, poll.errorPath) : undefined;

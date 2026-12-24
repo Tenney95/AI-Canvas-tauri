@@ -2,10 +2,12 @@
  * mediaTaskStatus — 回归测试：跨媒体原任务续取入口。
  */
 import type { ReactElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BaseNodeData } from '../../src/types';
 import { MediaPersistenceError } from '../../src/services/fileService';
 import { HttpResponseError } from '../../src/services/ai/httpUtils';
+import { videoDiagnostic } from '../../src/services/ai/polling/pendingTaskLedger';
 import { COMFY_OUTPUT_UNAVAILABLE_MESSAGE, ComfyOutputUnavailableError, ComfyQueryAuthorizationError,
   getComfyQueryAuthorizationMessage } from '../../src/services/comfyWorkflow/comfyPolling';
 
@@ -15,13 +17,14 @@ const mocks = vi.hoisted(() => ({
     showToast: vi.fn() },
   tasks: [] as Array<Record<string, unknown>>, resume: vi.fn(), discard: vi.fn(),
   nativeOperationId: undefined as string | undefined, resumeNative: vi.fn(), reviewNative: vi.fn(),
-  diagnostic: undefined as Record<string, unknown> | undefined,
+  diagnostic: undefined as Record<string, unknown> | undefined, automatic: false,
   busy: false, confirmed: undefined as string | undefined, cursor: 0,
   desktop: true, images: vi.fn(), reveal: vi.fn(), extraState: [] as unknown[],
   effectDeps: undefined as unknown[] | undefined, dispose: undefined as (() => void) | undefined,
 }));
 vi.mock('react', async () => ({ ...await vi.importActual<typeof import('react')>('react'),
   memo: <T,>(component: T) => component,
+  useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
   useState: () => {
     const index = mocks.cursor++;
     if (index === 0) return [mocks.busy, (value: boolean) => { mocks.busy = value; }];
@@ -39,10 +42,15 @@ vi.mock('zustand/react/shallow', () => ({ useShallow: <T,>(selector: T) => selec
 vi.mock('../../src/store/useAppStore', () => ({ useAppStore: (selector: (state: typeof mocks.state) => unknown) => selector(mocks.state) }));
 vi.mock('../../src/services/fs/core', () => ({ isTauriEnv: () => mocks.desktop }));
 vi.mock('../../src/components/shared/Select', () => ({ default: 'select-control' }));
+vi.mock('../../src/services/ai/polling/videoAutoResume', () => ({
+  subscribeVideoAutoResume: vi.fn(),
+  isVideoAutoResuming: (projectId: string, nodeId: string) => mocks.automatic && projectId === 'project' && nodeId === 'media',
+}));
 vi.mock('../../src/services/pollManager', () => ({
   getPendingTasksForProject: () => mocks.tasks, resumeMediaNodeTask: mocks.resume, discardMediaTask: mocks.discard,
   getNativeMediaNodeRecovery: () => mocks.nativeOperationId, resumeNativeMediaFromNode: mocks.resumeNative,
   getNativeVideoRecoveryDiagnostic: () => mocks.diagnostic,
+  videoDiagnostic: (error: unknown) => videoDiagnostic(error),
   reviewNativeMediaFromNode: mocks.reviewNative,
   listNativeMediaNodeImages: mocks.images, revealNativeMediaNodeImage: mocks.reveal,
   hasMuseQueryIdentity: (task: { taskType?: string; taskId: string }) => task.taskType === 'muse'
@@ -69,6 +77,7 @@ beforeEach(() => {
   mocks.resume.mockReset().mockResolvedValue(undefined); mocks.discard.mockReset(); mocks.state.showToast.mockReset();
   mocks.nativeOperationId = undefined; mocks.resumeNative.mockReset().mockResolvedValue(undefined);
   mocks.diagnostic = undefined;
+  mocks.automatic = false;
   mocks.reviewNative.mockReset().mockResolvedValue(undefined);
   mocks.desktop = true; mocks.images.mockReset().mockResolvedValue([]); mocks.reveal.mockReset().mockResolvedValue(undefined);
   mocks.extraState = []; mocks.effectDeps = undefined; mocks.dispose = undefined;
@@ -76,6 +85,101 @@ beforeEach(() => {
 afterEach(() => mocks.dispose?.());
 
 describe('跨媒体原任务续取入口', () => {
+  it.each([
+    [{ kind: 'http', httpStatus: 401 }, '查询未通过身份验证（HTTP 401）', '核对原连接的 API Key'],
+    [{ kind: 'http', httpStatus: 403 }, '无权查询此任务（HTTP 403）', '任务访问权限'],
+    [{ kind: 'http', httpStatus: 404 }, '找不到原任务', '核对任务记录'],
+    [{ kind: 'persistence', failureKind: 'http', httpStatus: 403 }, '下载', '访问权限'],
+    [{ kind: 'persistence', failureKind: 'permission' }, '保存目录无法写入', '检查目录权限'],
+    [{ kind: 'persistence', failureKind: 'disk_space' }, '磁盘空间不足', '继续保存'],
+    [{ kind: 'credential_changed' }, 'API Key 已变化', '恢复原凭据'],
+    [{ kind: 'missing_key' }, '未填写 API Key', '继续查询'],
+    [{ kind: 'connection_changed' }, '原连接', '恢复'],
+    [{ kind: 'task_mismatch' }, '与原任务不匹配', '核对服务商任务记录'],
+    [{ kind: 'auto_expired' }, '自动查询已满 2 小时', '继续查询'],
+    [{ kind: 'delivery_incomplete' }, '视频已保存到本机', '原节点'],
+  ] as const)('视频人工诊断在节点和面板展示相同的原因及操作 %j', (diagnostic, reason, action) => {
+    const token = process.env.VIDEO_HINT_NONCE ?? 'private-token';
+    mocks.state.nodes[0].data.type = 'ai-video';
+    mocks.tasks[0] = { ...mocks.tasks[0], nodeType: 'ai-video', taskType: 'custom-protocol',
+      videoRecoveryMessage: 'https://private.example/file?key=' + token,
+      mediaFailureDiagnostic: { ...diagnostic, raw: token } };
+    for (const overlay of [true, false]) {
+      const html = renderToStaticMarkup(render(overlay));
+      expect(html).toContain(reason);
+      expect(html).toContain(action);
+      expect(html).not.toMatch(/private\.example|生成失败/);
+      expect(html).not.toContain(token);
+      if (overlay && diagnostic.kind === 'auto_expired' && process.env.VIDEO_HINT_NONCE) {
+        console.info('VIDEO_HINT', token, html.match(/role="status"[^>]*>([^<]+)/)?.[1]);
+      }
+    }
+    expect(mocks.resume).not.toHaveBeenCalled();
+  });
+
+  it('视频人工诊断在停止查询时已有成片待保存，显示保存步骤', () => {
+    mocks.state.nodes[0].data.type = 'ai-video';
+    mocks.tasks[0] = { ...mocks.tasks[0], nodeType: 'ai-video', taskType: 'runninghub-workflow',
+      runninghubRecoveryState: 'save_pending', videoQueryStopped: true, mediaFailureDiagnostic: { kind: 'query_incomplete' } };
+    const html = renderToStaticMarkup(render(true));
+    expect(html).toContain('请检查项目目录后继续保存原结果');
+    expect(html).not.toMatch(/已停止本地查询|原任务查询未取得|生成失败|已保存到本机/);
+    expect(mocks.resume).not.toHaveBeenCalled();
+  });
+
+  it('视频人工诊断只提示当前任务，忽略换任务后迟到的鉴权错误', async () => {
+    mocks.state.nodes[0].data.type = 'ai-video';
+    mocks.tasks[0] = { ...mocks.tasks[0], nodeType: 'ai-video', taskType: 'custom-protocol', attemptId: 'first' };
+    mocks.resume.mockRejectedValue(new HttpResponseError(401, 'private'));
+    (queryButton()!.props.onClick as () => void)();
+    mocks.tasks[0] = { ...mocks.tasks[0], attemptId: 'second' };
+    await Promise.resolve();
+    expect(mocks.resume).toHaveBeenCalledOnce();
+    expect(mocks.state.showToast).not.toHaveBeenCalled();
+  });
+
+  it('视频人工诊断不会将提交未知或无依据的错误说成已保留成片', () => {
+    mocks.state.nodes[0].data.type = 'ai-video';
+    mocks.tasks[0] = { ...mocks.tasks[0], nodeType: 'ai-video', taskId: '', submitted: false,
+      mediaRecoveryState: 'submit_unknown', mediaFailureDiagnostic: { kind: 'auto_expired' } };
+    const html = renderToStaticMarkup(render(true));
+    expect(html).toContain('提交状态未知');
+    expect(html).not.toMatch(/自动查询已满|继续查询|生成失败|已保存到本机/);
+    expect(queryButton()).toBeUndefined();
+  });
+
+  it('原生视频自动续查期间隐藏暂停原因和手动入口，过期点击不会再次查询', () => {
+    mocks.state.nodes[0].data.type = 'ai-video';
+    mocks.nativeOperationId = 'original-operation';
+    mocks.diagnostic = { kind: 'network' };
+    const staleButton = queryButton()!;
+    mocks.automatic = true;
+    for (const overlay of [true, false]) {
+      const panel = render(overlay);
+      expect(elements(panel).find((element) => element.props.role === 'status')?.props.children).toBe('正在自动查询原任务');
+      const html = renderToStaticMarkup(panel);
+      expect(html).toContain('正在自动查询原任务');
+      expect(html).not.toMatch(/查询已暂停|网络连接中断|继续查询|<button/);
+      expect(elements(panel).some((element) => element.type === 'button')).toBe(false);
+    }
+    (staleButton.props.onClick as () => void)();
+    expect(mocks.resumeNative).not.toHaveBeenCalled();
+    mocks.automatic = false;
+    expect(queryButton()).toBeDefined();
+    expect(JSON.stringify(render())).toContain('网络连接中断');
+  });
+
+  it('旧的自动状态不能覆盖图片和提交未知任务的提示', () => {
+    mocks.automatic = true;
+    mocks.nativeOperationId = 'original-operation';
+    expect(queryButton()).toBeDefined();
+    mocks.state.nodes[0].data.type = 'ai-video';
+    mocks.state.nodes[0].data.mediaTaskState = 'submit_unknown';
+    expect(JSON.stringify(render())).toContain('提交状态未知');
+    expect(JSON.stringify(render(true))).not.toContain('正在自动查询原任务');
+    expect(queryButton()).toBeUndefined();
+  });
+
   it.each([
     [{ kind: 'network' }, '网络连接中断'],
     [{ kind: 'task_mismatch' }, '查询结果与原任务不匹配'],
@@ -181,10 +285,10 @@ describe('跨媒体原任务续取入口', () => {
     { error: new Error('原生保存中断', { cause: '写入目标文件失败: operation timed out' }), message: '保存目录响应超时，请检查硬盘连接后重试' },
     { error: new MediaPersistenceError('媒体下载等待超时，请继续取回原结果'), message: '媒体下载等待超时，请检查网络后重试' },
     { error: new MediaPersistenceError('媒体下载连接失败，请检查网络后继续取回原结果'), message: '媒体下载连接中断，请检查网络后重试' },
-    { error: new HttpResponseError(502, '模型结果下载失败 (502): 上游敏感响应'), message: '媒体下载失败（HTTP 502），原任务已保留' },
-    { error: new HttpResponseError(401, '模型任务查询失败 (401): 上游敏感响应'), message: '接口请求被拒绝（HTTP 401）' },
-    { error: new Error('视频连接地址已变化，请恢复原连接后继续查询'), message: '原连接或接口地址已变化，请检查原连接配置' },
-    { error: new Error('未知错误包含本地路径'), message: '查询已暂停，任务已保留' },
+    { error: new HttpResponseError(502, '模型结果下载失败 (502): 上游敏感响应'), message: '视频下载失败（HTTP 502）。请检查网络后继续取回原结果。' },
+    { error: new HttpResponseError(401, '模型任务查询失败 (401): 上游敏感响应'), message: '查询未通过身份验证（HTTP 401）。请在设置中核对原连接的 API Key 后继续查询。' },
+    { error: new Error('视频连接地址已变化，请恢复原连接后继续查询'), message: '原连接或模型配置已变化。请恢复原连接、接口地址和模型后继续查询。' },
+    { error: new Error('未知错误包含本地路径'), message: '原任务查询未取得可用的视频结果，可稍后继续查询' },
   ])('原生视频续查失败只显示已分类的原因（$message）', async ({ error, message }) => {
     mocks.nativeOperationId = 'original-operation';
     mocks.state.nodes[0].data = { type: 'ai-video', label: '视频', mediaTaskState: 'paused', status: 'idle' };

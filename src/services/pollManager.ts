@@ -27,6 +27,7 @@ import {
   isRecoverableMediaTask,
   hasMuseQueryIdentity,
   pauseMediaTask,
+  scheduleLegacyVideoResume,
   discardMediaTask,
   CONFIRMED_MEDIA_FAILURE_MESSAGE,
   failedTaskNodeIds,
@@ -36,7 +37,6 @@ import {
   loadAll,
   updatePendingTask,
   removePendingTask,
-  getPendingTasksForProject,
   bindPollManagerRuntime,
 } from './ai/polling/pendingTaskLedger';
 import {
@@ -84,6 +84,8 @@ export {
   cancelNativeWorkflowOnNode,
   getNativeMediaNodeRecovery,
   getNativeVideoRecoveryDiagnostic,
+  videoDiagnostic,
+  recordVideoSaveDiagnostic,
   clearNativeMediaNodeRecovery,
   refreshNativeMediaNodeRecovery,
   type NativeMediaNodeImage,
@@ -95,6 +97,7 @@ export {
   hasMuseQueryIdentity,
   pauseMediaTask,
   pauseMediaNodeTask,
+  scheduleLegacyVideoResume,
   completeMediaNodeTask,
   discardMediaTask,
   removeFailedMediaTask,
@@ -267,9 +270,10 @@ export function resumeMediaNodeTask(nodeId: string, externalSignal?: AbortSignal
   if (runtime.abortControllers.has(nodeId)) {
     return expected ? Promise.reject(new Error('原任务仍在处理，请稍后再重新下载')) : Promise.resolve();
   }
-  // 保留 paused 标记直到交付成功；在查询中退出应用也不会自动重提或自动续查。
+  // 保留 paused 标记直到交付成功，重开后只允许核验原回执续查。
   try {
     updatePendingTask(nodeId, { mediaRecoveryState: task.mediaRecoveryState === 'delivery_pending' ? 'delivery_pending' : 'query_paused',
+      ...(task.videoQueryStopped ? { videoQueryStopped: undefined } : {}),
       ...(task.nodeType === 'ai-video' ? { videoRecoveryState: 'paused' as const } : {}) }, task.taskId, task.attemptId);
     if (store.nodes.some((node) => node.id === nodeId)) store.updateNodeDataTransient(nodeId, {
       status: 'loading', error: undefined, videoTaskState: undefined, mediaTaskState: undefined,
@@ -367,7 +371,8 @@ export async function resumePendingTasks(projectId: string): Promise<void> {
   }
   // 新结构的临时停写态不能落到旧队列孤儿扫描，避免误报“没有任务身份”。
   if ((store.projects.find((project) => project.id === projectId) as { nativeView?: unknown } | undefined)?.nativeView) return;
-  const tasks = getPendingTasksForProject(projectId);
+  // 自动恢复只读耐久回执，不使用上一轮超时等会话内展示提示。
+  const tasks = loadAll().filter((task) => task.projectId === projectId);
 
   // 批量图片的远端任务只挂在源节点上，同组占位节点也属于该任务的恢复范围。
   const coveredNodes = getPendingTaskCoveredNodeIds(store.nodes, tasks);
@@ -423,10 +428,26 @@ export async function resumePendingTasks(projectId: string): Promise<void> {
       scheduleRunningHubMessageRecovery(task);
       continue;
     }
+    if (task.nodeType === 'ai-video' && task.videoQueryStopped && task.runninghubRecoveryState !== 'cancel_pending') {
+      if (isRecoverableMediaTask(task)) pauseMediaTask(receiptForTask(task), undefined,
+        task.mediaRecoveryState === 'delivery_pending' || task.mediaRecoveryState === 'submit_unknown'
+          ? task.mediaRecoveryState : task.mediaRecoveryReason ?? 'query_interrupted');
+      else if (nodeData?.type === 'ai-video' && nodeData.role !== 'source' && nodeData.status !== 'success'
+        && !task.runninghubMessage && !task.workflowApiMessage && task.submitted && task.taskId
+        && (task.runninghubRecoveryState === 'disconnected' || task.workflowApi?.state === 'disconnected')
+        && loadAll().some((item) => matchesReceipt(item, receiptForTask(task)))) {
+        store.updateNodeDataTransient(task.nodeId, { status: 'idle', error: undefined, mediaTaskState: 'paused', mediaTaskStage: undefined });
+      }
+      else if (nodeData?.status === 'loading') store.updateNodeDataTransient(task.nodeId, {
+        status: 'idle', mediaTaskStage: undefined,
+      });
+      continue;
+    }
     if (isRecoverableMediaTask(task)) {
       const confirmedVideo = hasConfirmedComfyVideo(task);
       if (!task.submitted || !task.taskId || task.mediaSubmissionUncertain
-        || confirmedVideo && task.mediaRecoveryState === 'submit_unknown') {
+        || (confirmedVideo || isRecoverableVideoTask(task) && task.taskType !== 'comfyui')
+          && task.mediaRecoveryState === 'submit_unknown') {
         pauseMediaTask(receiptForTask(task), undefined, 'submit_unknown');
         continue;
       }
@@ -449,6 +470,7 @@ export async function resumePendingTasks(projectId: string): Promise<void> {
           task.mediaRecoveryState === 'delivery_pending' || task.comfyRecoveryState === 'save_pending'
             && !(task.mediaRecoveryState === 'query_paused' && confirmedVideo)
             ? 'delivery_pending' : task.mediaRecoveryReason ?? 'query_interrupted');
+        if (task.nodeType === 'ai-video' && task.mediaRecoveryReason !== 'query_timeout') scheduleLegacyVideoResume(task);
         continue;
       }
       if (task.mediaContext?.messageId) {
@@ -467,6 +489,18 @@ export async function resumePendingTasks(projectId: string): Promise<void> {
       if (!runtime.abortControllers.has(task.nodeId) && !runtime.videoResumePromises.has(task.nodeId)) {
         store.updateNodeDataTransient(task.nodeId, { status: 'idle', error: undefined, videoTaskState: 'paused',
           generationStartedAt: task.videoGenerationStartedAt });
+      }
+      continue;
+    }
+
+    // 这两类云任务在拿到 ID 后即标记 disconnected。已进入保存阶段的任务
+    // 沿用下方原有交付流程，取消待确认的任务仍提示用户核对。
+    if (task.nodeType === 'ai-video' && !task.runninghubMessage && !task.workflowApiMessage
+      && (task.taskType === 'workflow-api' || task.taskType === 'runninghub-model' || task.taskType === 'runninghub-workflow')
+      && task.runninghubRecoveryState !== 'cancel_pending' && task.runninghubRecoveryState !== 'save_pending'
+      && task.workflowApi?.state !== 'save_pending' && task.taskId) {
+      if (!scheduleLegacyVideoResume(task) && nodeData?.status === 'loading') {
+        store.updateNodeDataTransient(task.nodeId, { status: 'idle', mediaTaskStage: undefined });
       }
       continue;
     }
@@ -500,6 +534,7 @@ export async function resumePendingTasks(projectId: string): Promise<void> {
 
     if (task.taskType !== 'comfyui' && isRecoverableMediaTask(task) && nodeData?.status !== 'loading') {
       pauseMediaTask(receiptForTask(task), undefined, 'query_interrupted');
+      if (task.nodeType === 'ai-video') scheduleLegacyVideoResume(task);
       continue;
     }
     if (nodeData?.status !== 'loading') {

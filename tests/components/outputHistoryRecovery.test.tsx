@@ -131,6 +131,32 @@ describe('输出历史面板', () => {
     expect(busy).toContain('下载中…'); expect(busy.match(/disabled=""/g)).toHaveLength(2);
     expect(render(false, false).match(/disabled=""/g)).toHaveLength(1);
   });
+  it.each([false, true])('中转视频历史只展示原回执的安全存储原因，固定面板 %s', (outputHistoryPinned) => {
+    const snapshot: pollManager.MediaTaskSnapshot = {
+      ...entry.recoveryTask!, submitted: true, historyDownloadPending: true, taskType: 'runninghub-model',
+      mediaFailureDiagnostic: { kind: 'persistence', failureKind: 'disk_space' },
+    };
+    const read = vi.spyOn(pollManager, 'getMediaTaskSnapshot').mockReturnValue([snapshot]);
+    const initial = useAppStore.getInitialState();
+    useAppStore.setState({ ...initial, historyPanelOpen: true, currentProjectId: 'p', historyProjectId: 'p',
+      config: { ...initial.config, outputHistoryPinned }, outputHistoryRecords: [
+        { ...entry, nodeType: 'ai-video', error: 'private-url?signature=private-value' },
+      ] }, true);
+    try {
+      const html = renderToStaticMarkup(<OutputHistoryPanel />);
+      expect(html).toContain('目标磁盘空间不足');
+      expect(html).toContain('重新下载');
+      expect(html).not.toContain('private-');
+      read.mockReturnValue([{ ...snapshot, attemptId: 'another' }]);
+      const changed = renderToStaticMarkup(<OutputHistoryPanel />);
+      expect(changed).toContain('无法确认原下载任务');
+      expect(changed).not.toMatch(/磁盘空间不足|private-/);
+    } finally {
+      read.mockRestore();
+      useAppStore.setState(initial, true);
+    }
+  });
+
   it('固定历史小窗也展示待下载和按钮，旧下载失败不显示为生成失败', () => {
     const render = (record: OutputHistoryEntry) => renderToStaticMarkup(<CompactHistoryRow entry={record} exists
       onLocate={noop} onDelete={noop} videoExpanded={false} onVideoExpandedChange={noop}

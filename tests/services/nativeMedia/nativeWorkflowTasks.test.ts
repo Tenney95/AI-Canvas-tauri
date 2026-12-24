@@ -408,6 +408,26 @@ it('RunningHub 视频回执无法读目录时保留已写文件，不重新查�
   expect(driver.query).not.toHaveBeenCalled();
 });
 
+it('RunningHub 视频原任务全部明确失败时返回失败分类，不保留待续查状态', async () => {
+  const { PollTaskFailedError } = await import('../../../src/services/pollTask');
+  const { context, descriptor } = await fixture('video');
+  const workflowId = descriptor.workflowId;
+  const runninghub = { version: 1, kind: 'workflow', remoteId: '1900000000000000001', connectionId: 'runninghub', parameters: [] };
+  driver.state.workflows = [{ id: workflowId, runninghub }];
+  driver.state.config = { providers: { runninghub: { name: 'RH', apiKey: 'fixture' } } };
+  const record = await submittedNodeTask(context, 'video-node', { ...descriptor, adapter: 'runninghub-workflow',
+    connectionId: 'runninghub', providerBase: 'https://www.runninghub.cn',
+    digest: await nativeWorkflowDigest(['runninghub-workflow-v1', workflowId, runninghub, 'video']) }, 'failed-video');
+  const query = vi.spyOn(await import('../../../src/services/ai/providers/runninghubWorkflow'), 'queryRunningHubWorkflow')
+    .mockRejectedValue(new PollTaskFailedError('private upstream message'));
+  try {
+    await expect(resumeNativeWorkflowTask(record.operationId)).rejects.toBeInstanceOf(PollTaskFailedError);
+    expect(query).toHaveBeenCalledOnce();
+    expect((await listNativeMediaTasks(context.projectId))[0].status).toBe('failed');
+    expect(driver.persist).not.toHaveBeenCalled();
+  } finally { query.mockRestore(); }
+});
+
 it('RunningHub 混合产物只补取已确认缺少的那项，沿用其原序号与任务', async () => {
   const { context, descriptor } = await fixture('video');
   const { NativeMediaResultMissingError } = await import('../../../src/services/ai/nativeMedia/nativeMediaLocalResult');

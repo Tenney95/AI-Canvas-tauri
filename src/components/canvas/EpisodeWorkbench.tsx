@@ -1,7 +1,7 @@
 /**
  * EpisodeWorkbench — 提供分集画布工作台界面与交互。
  */
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { CheckCircle2, LayoutGrid, ListVideo, Play } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
@@ -9,16 +9,65 @@ import { t as translate, useT } from '../../i18n';
 import { episodeWorkbenchSummary, shotVideoNodes } from '../../utils/episodeLayout';
 import { checkVideoServices, inspectVideoNode } from '../../services/videoBatchPlanning';
 import { isUnresolvedVideoBatchStatus, latestVideoBatchItems } from '../../services/videoBatchRunner';
+import { getMediaTaskSnapshot, getNativeMediaNodeRecovery, getNativeVideoRecoveryDiagnostic, subscribeMediaTasks } from '../../services/pollManager';
+import { sameHistoryMediaTask } from '../../services/historyMediaRecovery';
+import { isVideoAutoResuming, subscribeVideoAutoResume } from '../../services/ai/polling/videoAutoResume';
 import { expandShotlistRowMentions } from '../../services/shotlistPromptService';
 import type { VideoBatchItem, VideoBatchItemStatus, VideoBatchScope, VideoPreflightItem } from '../../types/videoBatch';
 import ModalOverlay from '../shared/ModalOverlay';
 import PopupCloseButton from '../shared/PopupCloseButton';
 import Select from '../shared/Select';
+import { formatVideoRecoveryHint } from '../nodes/shared/videoRecoveryHint';
 
 const statusLabels: Record<VideoBatchItemStatus, string> = {
   waiting: '等待', running: '生成中', success: '已完成', error: '失败', cancelled: '未提交', unknown: '待核对',
   paused: '查询已暂停', delivery_pending: '待保存原结果',
 };
+
+/** 只有最新批次的同一回执能读取实时诊断，历史行不能借用同节点的新任务状态。 */
+function VideoRecoveryStatus({ projectId, batchId, item, busy }: {
+  projectId: string; batchId: string; item: VideoBatchItem; busy: boolean;
+}) {
+  const t = useT();
+  const { nodeId, recovery } = item;
+  const { receipt, nativeOperationId } = recovery ?? {};
+  const { provider, operation, nativeDiagnostic } = useAppStore(useShallow((state) => ({
+    provider: state.nodes.find((node) => node.id === nodeId)?.data.provider,
+    operation: nativeOperationId ? getNativeMediaNodeRecovery(nodeId, state) : undefined,
+    nativeDiagnostic: nativeOperationId ? getNativeVideoRecoveryDiagnostic(nodeId, state) : undefined,
+  })));
+  const task = useSyncExternalStore(subscribeMediaTasks,
+    () => receipt ? getMediaTaskSnapshot().find((row) => row.projectId === projectId && row.nodeId === nodeId) : undefined,
+    () => undefined);
+  const waiting = useSyncExternalStore(subscribeVideoAutoResume, () => isVideoAutoResuming(projectId, nodeId), () => false);
+  const matches = nativeOperationId ? nativeOperationId === operation : sameHistoryMediaTask(receipt, task);
+  const mismatch = !matches && !!(nativeOperationId ? operation : task);
+  const comfy = task?.taskType === 'comfyui' || provider === 'comfyui';
+  if (waiting && matches && !comfy) return <span role="status" className="text-canvas-text-secondary">{t('正在自动查询原任务')}</span>;
+  const state = recovery?.state === 'unknown' ? 'submit_unknown' : recovery?.state;
+  const diagnostic = nativeOperationId ? nativeDiagnostic : task?.mediaFailureDiagnostic;
+  const message = comfy ? item.message && t(item.message) : formatVideoRecoveryHint(t, {
+    state, diagnostic: mismatch ? { kind: 'task_mismatch' } : matches ? diagnostic : undefined,
+  });
+  const recover = () => {
+    if (!comfy && isVideoAutoResuming(projectId, nodeId)) return;
+    void useAppStore.getState().recoverVideoBatchItem(projectId, batchId, nodeId).catch((error: unknown) => {
+      const store = useAppStore.getState();
+      if (store.currentProjectId !== projectId || isVideoAutoResuming(projectId, nodeId)
+        || latestVideoBatchItems(store.videoBatches[projectId] ?? []).get(nodeId) !== item) return;
+      const failure = comfy ? t(error instanceof Error ? error.message : '操作失败')
+        : formatVideoRecoveryHint(t, { state, error, diagnostic: mismatch ? { kind: 'task_mismatch' } : undefined });
+      store.showToast(failure, 'error');
+    });
+  };
+  return <>
+    <span className="text-canvas-text-secondary">{t(statusLabels[item.status])}</span>
+    {(nativeOperationId || receipt?.taskId) && <button type="button" className="ui-btn ui-btn--sm" disabled={busy} onClick={recover}>
+      {t('继续查询 / 保存')}
+    </button>}
+    {message && <span className="w-full text-xs text-canvas-text-secondary">{message}</span>}
+  </>;
+}
 
 function EpisodeWorkbench() {
   const t = useT();
@@ -154,13 +203,12 @@ function EpisodeWorkbench() {
                 </div>
                 {batch.items.map((i) => <div key={i.nodeId} className="flex flex-wrap gap-x-3 gap-y-1 py-2 border-t border-canvas-border text-sm">
                   <button className="text-left flex-1 min-w-0 hover:underline" onClick={() => focus([i.nodeId])}>{i.label}</button>
-                  <span className="text-canvas-text-secondary">{t(statusLabels[i.status])}</span>
-                  {projectId && latestItems.get(i.nodeId) === i && (i.recovery?.nativeOperationId || i.recovery?.receipt?.taskId) &&
-                    <button type="button" className="ui-btn ui-btn--sm" disabled={busy}
-                      onClick={() => void useAppStore.getState().recoverVideoBatchItem(projectId, batch.id, i.nodeId).catch(notify)}>
-                      {t('继续查询 / 保存')}
-                    </button>}
-                  {i.message && <span className="w-full text-xs text-canvas-text-secondary">{t(i.message)}</span>}
+                  {projectId && latestItems.get(i.nodeId) === i && i.recovery
+                    ? <VideoRecoveryStatus projectId={projectId} batchId={batch.id} item={i} busy={busy} />
+                    : <>
+                      <span className="text-canvas-text-secondary">{t(statusLabels[i.status])}</span>
+                      {i.message && <span className="w-full text-xs text-canvas-text-secondary">{t(i.message)}</span>}
+                    </>}
                 </div>)}
               </section>;
             })}

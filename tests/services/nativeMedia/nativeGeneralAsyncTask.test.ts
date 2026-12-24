@@ -290,6 +290,29 @@ it.each(['general', 'apimart'])('%s 续查前一个任务失败时，后一个�
   expect(new Set(keys).size).toBe(3);
   expect(keys.slice(3)).toEqual(keys.slice(1, 3));
 });
+it('视频已有回执的查询超时保留可识别的原因，不向节点暴露查询详情', async () => {
+  const { input } = await fixture('video');
+  const taskId = process.env.NATIVE_TEST_NONCE ?? crypto.randomUUID();
+  driver.fetch.mockResolvedValueOnce(Response.json({ data: [{ task_id: taskId }] }))
+    .mockResolvedValueOnce(new Response('', { status: 504 }));
+  const failure = await executeNativeGeneralAsyncTask(input).catch((error: unknown) => error);
+  expect(failure).toMatchObject({ name: 'NativeMediaTaskPending', remoteTaskKnown: true,
+    cause: expect.objectContaining({ name: 'PollTimeoutError' }), message: expect.not.stringContaining(taskId) });
+  expect(driver.fetch.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
+    [`${input.baseUrl}/videos/generations`, 'POST'], [`${input.baseUrl}/tasks/${taskId}?language=zh`, 'GET'],
+  ]);
+  if (process.env.NATIVE_TEST_NONCE) console.info('NATIVE_VIDEO', driver.fetch.mock.calls[1][0]);
+});
+it('原生视频首查返回明确失败时终止恢复，不再次提交', async () => {
+  const { context, input } = await fixture('video');
+  driver.fetch.mockResolvedValueOnce(Response.json({ data: [{ task_id: 'failed-video' }] }))
+    .mockResolvedValueOnce(Response.json({ data: { status: 'failed' } }));
+  await expect(executeNativeGeneralAsyncTask(input)).rejects.toMatchObject({ name: 'PollTaskFailedError' });
+  const [receipt] = await listNativeMediaTasks(context.projectId);
+  expect(receipt).toMatchObject({ status: 'failed', remoteTaskId: 'failed-video' });
+  expect(driver.fetch.mock.calls.map(([, init]) => init.method)).toEqual(['POST', 'GET']);
+  expect(driver.deliver).not.toHaveBeenCalled();
+});
 it('原生视频查询超时后只用原连接和原 ID 续查，无第二次 POST', async () => {
   const { context, input } = await fixture('video');
   const taskId = `original-video-${crypto.randomUUID()}`;
