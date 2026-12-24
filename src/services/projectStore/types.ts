@@ -203,7 +203,8 @@ export type RegisterOpenMode =
   | 'clone-new-id'
   | 'relocate-existing'
   | 'init-plain-folder'
-  | 'upgrade-legacy-native';
+  | 'upgrade-legacy-native'
+  | 'migrate-legacy-native';
 
 export interface RegisterOpenInput {
   candidate?: CandidateInput;

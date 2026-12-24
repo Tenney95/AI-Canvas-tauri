@@ -21,6 +21,7 @@ import { projectStorePickDirectory } from '../../services/projectStore/client';
 import type { PickedCandidate } from '../../services/projectStore/types';
 import ModalOverlay from '../shared/ModalOverlay';
 import PopupCloseButton from '../shared/PopupCloseButton';
+import ProjectDirectoryRulesHint from '../shared/ProjectDirectoryRulesHint';
 import Select from '../shared/Select';
 import { useT } from '../../i18n';
 
@@ -350,36 +351,39 @@ export default function ProjectImportDialog({ onClose, onImported, initialArchiv
         {mode === 'update' && <p className="text-xs text-canvas-text-secondary">{t('更新前会核对共同来源并保存恢复点；素材、分集和剪辑工程的冲突需要明确选择。')}</p>}
         {mode === 'new' && <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={independent} disabled={busy} onChange={(event) => setIndependent(event.target.checked)} />{t('作为独立副本，开始新的协作来源')}</label>}
         {mode === 'new' && isDesktop && !reviewedDelivery && (
-          <div className="flex flex-wrap items-center gap-2 rounded-md border border-canvas-border bg-canvas-bg/50 px-2.5 py-2 text-xs">
-            <span className="shrink-0 text-canvas-text-muted">{t('存放位置')}</span>
-            <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-canvas-text-secondary" title={targetParent?.path}>
-              {targetParent ? targetParent.path : t('默认保存根目录')}
-            </span>
-            <button
-              type="button"
-              disabled={busy}
-              className="ui-btn ui-btn--secondary ui-btn--sm shrink-0"
-              onClick={async () => {
-                try {
-                  const picked = await projectStorePickDirectory(t('选择导入存放目录'));
-                  if (picked) setTargetParent(picked);
-                } catch (cause) {
-                  setError(cause instanceof Error ? cause.message : t('选择存放目录失败'));
-                }
-              }}
-            >
-              {t('选择目录')}
-            </button>
-            {targetParent && (
+          <div className="space-y-1.5 rounded-md border border-canvas-border bg-canvas-bg/50 px-2.5 py-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="shrink-0 text-canvas-text-muted">{t('存放位置')}</span>
+              <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-canvas-text-secondary" title={targetParent?.path}>
+                {targetParent ? targetParent.path : t('默认保存根目录')}
+              </span>
               <button
                 type="button"
                 disabled={busy}
-                className="ui-btn ui-btn--ghost ui-btn--sm shrink-0"
-                onClick={() => setTargetParent(null)}
+                className="ui-btn ui-btn--secondary ui-btn--sm shrink-0"
+                onClick={async () => {
+                  try {
+                    const picked = await projectStorePickDirectory(t('选择导入存放目录'));
+                    if (picked) setTargetParent(picked);
+                  } catch (cause) {
+                    setError(cause instanceof Error ? cause.message : t('选择存放目录失败'));
+                  }
+                }}
               >
-                {t('恢复默认')}
+                {t('选择目录')}
               </button>
-            )}
+              {targetParent && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="ui-btn ui-btn--ghost ui-btn--sm shrink-0"
+                  onClick={() => setTargetParent(null)}
+                >
+                  {t('恢复默认')}
+                </button>
+              )}
+            </div>
+            <ProjectDirectoryRulesHint compact />
           </div>
         )}
         {mode === 'update' && <div className="flex flex-wrap items-center gap-2">{reviewedDelivery ? (

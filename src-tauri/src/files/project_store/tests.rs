@@ -1724,3 +1724,42 @@ fn export_journal_checks_transfer_guards_and_retains_published_on_stale_source()
     assert_eq!(row["outputRef"], "opaque-report");
     commit_batch(&mut conn, &pid, batch("aborted", 3)).unwrap();
 }
+
+#[test]
+fn legacy_media_migration_copies_ordinary_tree_skips_markers_and_detects_overlap() {
+    use super::{copy_legacy_project_media_tree, paths_overlap_for_migration};
+
+    let temp = TempDir::new("legacy-migrate");
+    let src = temp.path().join("legacy-src");
+    let dst = temp.path().join("safe-dst");
+    fs::create_dir_all(src.join("images").join("nested")).unwrap();
+    fs::create_dir_all(src.join(".aicanvas")).unwrap();
+    fs::create_dir_all(&dst).unwrap();
+
+    fs::write(src.join(".ai-canvas-native-project.json"), b"{\"version\":2}").unwrap();
+    fs::write(src.join("project.aicproj"), b"old-manifest").unwrap();
+    fs::write(src.join(".aicanvas").join("project.db"), b"old-db").unwrap();
+    fs::write(src.join("images").join("frame.png"), b"png-bytes").unwrap();
+    fs::write(src.join("images").join("nested").join("clip.mp4"), b"mp4-bytes").unwrap();
+
+    copy_legacy_project_media_tree(&src, &dst).unwrap();
+
+    assert_eq!(fs::read(dst.join("images").join("frame.png")).unwrap(), b"png-bytes");
+    assert_eq!(fs::read(dst.join("images").join("nested").join("clip.mp4")).unwrap(), b"mp4-bytes");
+    assert!(!dst.join(".ai-canvas-native-project.json").exists());
+    assert!(!dst.join("project.aicproj").exists());
+    assert!(!dst.join(".aicanvas").exists());
+    // 原目录必须原样保留，绝不删除或改写
+    assert!(src.join(".ai-canvas-native-project.json").exists());
+    assert_eq!(fs::read(src.join("images").join("frame.png")).unwrap(), b"png-bytes");
+
+    // 重叠路径检测不能误判兄弟前缀，但必须拦住父子/相同目录
+    assert!(paths_overlap_for_migration(&src, &src));
+    assert!(paths_overlap_for_migration(&src, &src.join("images")));
+    assert!(paths_overlap_for_migration(&src, temp.path()));
+    assert!(!paths_overlap_for_migration(&src, &dst));
+    assert!(!paths_overlap_for_migration(
+        &temp.path().join("data"),
+        &temp.path().join("data2"),
+    ));
+}

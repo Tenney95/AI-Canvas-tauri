@@ -6,7 +6,13 @@
  * 2. 原 IndexedDB 数据只读不删，作为天然回退兜底；
  * 3. 存量项目失败时回退到 IDB。新导入须核对落盘结果，失败保留原登记和日志供续接。
  */
-import type { ProjectWriteOp } from './types';
+import {
+  parseProjectStoreError,
+  type CandidateInput,
+  type ProjectStoreErrorCode,
+  type ProjectWriteOp,
+} from './types';
+import { extractSafeProjectErrorReason } from '../../utils/projectCreateError';
 import { folderOutputHistoryWrite } from './folderDomainRepository';
 import { inFlightUpgrades, migrateMediaReceipts } from './mediaMigration';
 import { reconcileOpeningTransferGuard, serializeProjectTransfers } from './transferGuard';
@@ -63,7 +69,7 @@ export function upgradeLegacyNativeProjectToFolder(projectId: string): Promise<b
   const existing = inFlightUpgrades.get(projectId);
   if (existing) return existing;
 
-  const task = serializeProjectTransfers(projectId, () => performSingleProjectUpgrade(projectId)).finally(() => {
+  const task = serializeProjectTransfers(projectId, async () => (await performSingleProjectUpgrade(projectId)).ok).finally(() => {
     if (inFlightUpgrades.get(projectId) === task) inFlightUpgrades.delete(projectId);
   });
   inFlightUpgrades.set(projectId, task);
@@ -77,7 +83,7 @@ export async function upgradeImportedProjectToFolder(operation: NativeProjectImp
     || operation.committedToken !== operation.operationId || operation.next.project.id !== projectId) {
     throw new Error('导入项目提交身份无效，请保留原操作');
   }
-  const task = serializeProjectTransfers(projectId, () => performSingleProjectUpgrade(projectId, operation));
+  const task = serializeProjectTransfers(projectId, async () => (await performSingleProjectUpgrade(projectId, operation)).ok);
   inFlightUpgrades.set(projectId, task);
   try {
     if (!await task) throw new Error('导入项目未能写入目标目录，请保留原操作');
@@ -100,14 +106,61 @@ function matchesImport(overview: FolderProjectOverview, { project, episodes, can
     });
 }
 
-async function performSingleProjectUpgrade(projectId: string, operation?: NativeProjectImportJournal): Promise<boolean> {
+export interface LegacyUpgradeFailure {
+  projectId: string;
+  name: string;
+  code?: ProjectStoreErrorCode;
+  reason: string;
+  restrictedPath: boolean;
+}
+
+interface SingleUpgradeOutcome {
+  ok: boolean;
+  failure?: LegacyUpgradeFailure;
+}
+
+const RESTRICTED_PATH_HINTS = [
+  '操作系统保留目录',
+  '安装或私有安全区域',
+  '私有安全区域',
+  '磁盘根目录',
+  '用户主目录',
+  '符号链接',
+  '目录联接',
+];
+
+function classifyUpgradeFailure(projectId: string, name: string, error: unknown): LegacyUpgradeFailure {
+  const parsed = parseProjectStoreError(error);
+  const code = parsed?.code;
+  const reason = extractSafeProjectErrorReason(error) ?? '目录不可用或写入失败';
+  const restrictedPath = code === 'invalidPath'
+    || code === 'permissionDenied'
+    || RESTRICTED_PATH_HINTS.some((hint) => reason.includes(hint));
+  return { projectId, name, code, reason, restrictedPath };
+}
+
+async function performSingleProjectUpgrade(
+  projectId: string,
+  operation?: NativeProjectImportJournal,
+  targetParentCandidate?: CandidateInput,
+): Promise<SingleUpgradeOutcome> {
   await ensureFolderRegistryLoaded();
-  if (!operation && isRegisteredFolderProject(projectId)) return true;
+  if (!operation && isRegisteredFolderProject(projectId)) return { ok: true };
 
   // commitNativeProjectImport 已在同一事务中核验并提交 next 和 exchange，不能从预建空库反读。
   const capture = operation ? { aggregate: operation.next, exchange: operation.exchange }
     : await readNativeProjectCapture(projectId).catch(() => null);
-  if (!capture) return false;
+  if (!capture) {
+    return {
+      ok: false,
+      failure: {
+        projectId,
+        name: projectId,
+        reason: '无法读取原项目数据记录',
+        restrictedPath: false,
+      },
+    };
+  }
 
   const { aggregate } = capture;
   const { project, content, episodes, episodeContents, canvases } = aggregate;
@@ -115,12 +168,19 @@ async function performSingleProjectUpgrade(projectId: string, operation?: Native
 
   let registered = false;
   try {
-    // 1. 在原物理目录原地初始化空骨架（绝不搬迁目录）；
+    // 1. 在原物理目录原地初始化空骨架（或按用户选择的合法目录安全复制迁出，绝不删改原目录）；
     //    注意：先不登记到前端 registryCache，确保下方第 4 步仍从原 IndexedDB 读取完整历史/会话/记忆/剪辑数据。
     // 较早的待续接日志没有自选标记。已登记的外部根也必须保留原归属。
     const external = operation && (operation.targetParentSelected || getRegisteredFolderEntry(projectId)?.origin === 'external');
     const opened = await projectStoreRegisterOpen(external ? {
       projectId, mode: 'open-registered',
+    } : targetParentCandidate ? {
+      projectId: project.id,
+      mode: 'migrate-legacy-native',
+      candidate: targetParentCandidate,
+      initName: project.name,
+      initKind: project.kind,
+      initStorageRootRef: project.storageRootRef,
     } : {
       projectId: project.id,
       mode: 'upgrade-legacy-native',
@@ -182,7 +242,7 @@ async function performSingleProjectUpgrade(projectId: string, operation?: Native
         ...existingOverview.episodes.map((e) => e.id),
         ...existingOverview.canvases.map((c) => c.id),
       ]);
-      return true;
+      return { ok: true };
     }
 
     // 2. 写入核心结构：project_root + project_content + episodes + episode_contents + canvases
@@ -433,15 +493,15 @@ async function performSingleProjectUpgrade(projectId: string, operation?: Native
       ...episodes.map((e) => e.id),
       ...canvases.map((c) => c.id),
     ]);
-    return true;
+    return { ok: true };
   } catch (error) {
     if (operation) throw error;
-    console.warn('[项目存储升级] 原位落盘升级失败，自动保留原 IndexedDB 读取:', projectId, error);
+    console.warn('[项目存储升级] 落盘升级失败，自动保留原 IndexedDB 读取:', projectId, error);
     if (registered) {
       await projectStoreUnregister(projectId).catch(() => undefined);
       forgetFolderRegistryEntry(projectId);
     }
-    return false;
+    return { ok: false, failure: classifyUpgradeFailure(project.id, project.name, error) };
   }
 }
 
@@ -450,18 +510,30 @@ export interface BatchUpgradeSummary {
   upgraded: number;
   alreadyUpgraded: number;
   failed: string[];
+  failedDetails: LegacyUpgradeFailure[];
+  hasRestrictedFailure: boolean;
 }
 
-/** 供「设置 → 存储」调用的可选批量落盘升级入口。 */
-export async function upgradeAllLegacyNativeProjectsToFolder(): Promise<BatchUpgradeSummary> {
+/** 供「设置 → 文件与应用」调用的批量原位升级或安全迁出升级入口。 */
+export async function upgradeAllLegacyNativeProjectsToFolder(
+  options?: { targetParentCandidate?: CandidateInput },
+): Promise<BatchUpgradeSummary> {
   if (!isFolderStoreEnabled()) {
-    return { total: 0, upgraded: 0, alreadyUpgraded: 0, failed: [] };
+    return {
+      total: 0,
+      upgraded: 0,
+      alreadyUpgraded: 0,
+      failed: [],
+      failedDetails: [],
+      hasRestrictedFailure: false,
+    };
   }
   await ensureFolderRegistryLoaded();
   const list = await listNativeProjectIdentities().catch(() => []);
   let upgraded = 0;
   let alreadyUpgraded = 0;
   const failed: string[] = [];
+  const failedDetails: LegacyUpgradeFailure[] = [];
 
   for (const item of list) {
     const pid = item.project.id;
@@ -469,10 +541,54 @@ export async function upgradeAllLegacyNativeProjectsToFolder(): Promise<BatchUpg
       alreadyUpgraded += 1;
       continue;
     }
-    const ok = await upgradeLegacyNativeProjectToFolder(pid);
-    if (ok) upgraded += 1;
-    else failed.push(pid);
+    const existing = inFlightUpgrades.get(pid);
+    if (existing) {
+      const ok = await existing;
+      if (ok) upgraded += 1;
+      else {
+        failed.push(pid);
+        failedDetails.push({
+          projectId: pid,
+          name: item.project.name,
+          reason: '原项目升级未完成，请稍后重试',
+          restrictedPath: false,
+        });
+      }
+      continue;
+    }
+    let outcome: SingleUpgradeOutcome = { ok: false };
+    const task = serializeProjectTransfers(pid, async () => {
+      outcome = await performSingleProjectUpgrade(pid, undefined, options?.targetParentCandidate);
+      return outcome.ok;
+    }).finally(() => {
+      if (inFlightUpgrades.get(pid) === task) inFlightUpgrades.delete(pid);
+    });
+    inFlightUpgrades.set(pid, task);
+    const ok = await task;
+    if (ok) {
+      upgraded += 1;
+    } else {
+      failed.push(pid);
+      const detail = outcome.failure ?? {
+        projectId: pid,
+        name: item.project.name,
+        reason: '目录不可用或写入失败',
+        restrictedPath: false,
+      };
+      failedDetails.push(detail);
+      // 迁出模式下若目标父目录本身被安全规则拒绝，直接终止后续重复尝试。
+      if (options?.targetParentCandidate && detail.restrictedPath) {
+        break;
+      }
+    }
   }
 
-  return { total: list.length, upgraded, alreadyUpgraded, failed };
+  return {
+    total: list.length,
+    upgraded,
+    alreadyUpgraded,
+    failed,
+    failedDetails,
+    hasRestrictedFailure: failedDetails.some((item) => item.restrictedPath),
+  };
 }

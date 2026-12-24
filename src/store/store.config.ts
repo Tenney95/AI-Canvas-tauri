@@ -33,6 +33,7 @@ import { getBuiltinAppearanceTheme, normalizeAppearanceTheme } from '../services
 import { migrateLegacyAppearance } from '../services/appearance/appearanceMigration';
 import { syncPerformanceModeRuntime } from '../services/performanceModeRuntime';
 import { normalizeUiScale, syncUiScale } from '../services/uiScaleRuntime';
+import { extractSafeProjectErrorReason } from '../utils/projectCreateError';
 import { hydrateRunningHubAliases, isRunningHubCredentialAlias } from '../services/runninghubSiteCredentials';
 import { normalizeComfyRefmodAssets } from '../utils/comfyRefmod';
 import { assertMagpieMediaSelection, getProviderPolicy, readPositiveTokenCount, resolveMagpieContextWindow, resolveProviderCatalogId } from '../services/ai/providerPolicies';
@@ -65,9 +66,15 @@ const defaultConfig: AppConfig = {
 
 const MODEL_PREF_KEY = 'canvas-model-prefs';
 
+const DEFAULT_STORAGE_ROOT_ERROR = '所选目录无法打开现有新项目的素材，已保留原保存根目录。请重新选择项目原本所在的目录。';
+
 class ProjectStorageRootError extends Error {
   constructor(cause: unknown) {
-    super('所选目录无法打开现有新项目的素材，已保留原保存根目录。请重新选择项目原本所在的目录。', { cause });
+    const reason = extractSafeProjectErrorReason(cause);
+    const message = reason
+      ? t('所选保存根目录不可用：{reason}，已保留原保存根目录。', { reason })
+      : DEFAULT_STORAGE_ROOT_ERROR;
+    super(message, { cause });
   }
 }
 
@@ -76,7 +83,9 @@ async function verifyProjectStorageRoot(baseDataDir: string | undefined): Promis
   try {
     const { listNativeProjects } = await import('../services/indexedDb/nativeProjectRepository');
     const projectIds = (await listNativeProjects()).map((project) => project.id);
-    if (projectIds.length) await invoke('verify_native_project_storage_root', { baseDataDir, projectIds });
+    if (projectIds.length || baseDataDir?.trim()) {
+      await invoke('verify_native_project_storage_root', { baseDataDir, projectIds });
+    }
   } catch (error) {
     throw new ProjectStorageRootError(error);
   }

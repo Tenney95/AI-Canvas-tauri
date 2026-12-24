@@ -19,6 +19,7 @@ import {
   upgradeAllLegacyNativeProjectsToFolder,
   type BatchUpgradeSummary,
 } from '../../services/projectStore/legacyNativeUpgrade';
+import { projectStorePickDirectory } from '../../services/projectStore/client';
 import { useAppStore } from '../../store/useAppStore';
 import {
   chooseDirectorBlenderInstallation,
@@ -26,6 +27,7 @@ import {
   type DirectorBlenderInstallationCandidate,
 } from '../../services/director/directorBlenderRuntimeService';
 import AnimatedButton from '../shared/AnimatedButton';
+import ProjectDirectoryRulesHint from '../shared/ProjectDirectoryRulesHint';
 import { t as translate, useT } from '../../i18n';
 
 const isMacOS = typeof navigator !== 'undefined'
@@ -239,62 +241,139 @@ export default function FileAppSettings({ active }: { active: boolean }) {
             </div>
           </div>
 
+          <ProjectDirectoryRulesHint className="mb-3" />
+
           {isTauriEnv() && (
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-canvas-border bg-canvas-surface px-3 py-2">
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-medium text-canvas-text">{t('项目文件夹原位升级')}</div>
-                <div className="mt-0.5 text-[11px] text-canvas-text-muted">
-                  {batchUpgradeSummary
-                    ? t('已完成：新落盘 {upgraded} 个，已是自包含目录 {already} 个，跳过或失败 {failed} 个。', {
-                        upgraded: batchUpgradeSummary.upgraded,
-                        already: batchUpgradeSummary.alreadyUpgraded,
-                        failed: batchUpgradeSummary.failed.length,
-                      })
-                    : t('把尚未打开过的旧版桌面项目一次性原位落盘为 project.aicproj + .aicanvas/project.db，不搬移任何目录。')}
+            <div className="mb-3 rounded-md border border-canvas-border bg-canvas-surface px-3 py-2 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-medium text-canvas-text">{t('项目文件夹原位升级')}</div>
+                  <div className="mt-0.5 text-[11px] text-canvas-text-muted">
+                    {batchUpgradeSummary
+                      ? t('已完成：新落盘 {upgraded} 个，已是自包含目录 {already} 个，跳过或失败 {failed} 个。', {
+                          upgraded: batchUpgradeSummary.upgraded,
+                          already: batchUpgradeSummary.alreadyUpgraded,
+                          failed: batchUpgradeSummary.failed.length,
+                        })
+                      : t('把尚未打开过的旧版桌面项目一次性原位落盘为 project.aicproj + .aicanvas/project.db，不搬移任何目录。')}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <AnimatedButton
+                    type="button"
+                    className="settings-save-btn shrink-0 text-xs"
+                    disabled={batchUpgrading}
+                    onClick={async () => {
+                      setBatchUpgrading(true);
+                      try {
+                        const summary = await upgradeAllLegacyNativeProjectsToFolder();
+                        setBatchUpgradeSummary(summary);
+                        await useAppStore.getState().refreshProjectCatalog().catch(() => undefined);
+                        useAppStore.getState().showToast(
+                          summary.failed.length > 0
+                            ? t('已落盘升级 {upgraded} 个项目，{failed} 个未完成', {
+                                upgraded: summary.upgraded,
+                                failed: summary.failed.length,
+                              })
+                            : t('全部项目目录化检查完成（新升级 {upgraded} 个）', { upgraded: summary.upgraded }),
+                          summary.failed.length > 0 ? 'info' : 'success',
+                        );
+                      } catch {
+                        useAppStore.getState().showToast(t('批量原位升级失败，原数据已保留'), 'error');
+                      } finally {
+                        setBatchUpgrading(false);
+                      }
+                    }}
+                  >
+                    {batchUpgrading ? t('升级中…') : t('一键全部落盘')}
+                  </AnimatedButton>
+                  <AnimatedButton
+                    type="button"
+                    className="settings-save-btn shrink-0 text-xs"
+                    disabled={batchUpgrading}
+                    onClick={async () => {
+                      setBatchUpgrading(true);
+                      try {
+                        const picked = await projectStorePickDirectory(t('选择新项目存放根目录'));
+                        if (!picked) return;
+                        const summary = await upgradeAllLegacyNativeProjectsToFolder({
+                          targetParentCandidate: { candidateId: picked.candidateId },
+                        });
+                        setBatchUpgradeSummary(summary);
+                        await useAppStore.getState().refreshProjectCatalog().catch(() => undefined);
+                        if (summary.failed.length === 0) {
+                          updateConfig({ baseDataDir: picked.path });
+                          const saved = await saveConfig().then(() => true).catch(() => false);
+                          if (saved) {
+                            useAppStore.getState().showToast(
+                              summary.upgraded > 0
+                                ? t('已将 {upgraded} 个旧项目安全迁出并切换保存根目录，原目录已保留', {
+                                    upgraded: summary.upgraded,
+                                  })
+                                : t('已完成目录化检查并切换保存根目录'),
+                              'success',
+                            );
+                          }
+                        } else {
+                          useAppStore.getState().showToast(
+                            t('迁出升级完成 {upgraded} 个，仍有 {failed} 个未完成，原目录已保留', {
+                              upgraded: summary.upgraded,
+                              failed: summary.failed.length,
+                            }),
+                            'info',
+                          );
+                        }
+                      } catch (error) {
+                        useAppStore.getState().showToast(
+                          error instanceof Error && error.message
+                            ? error.message
+                            : t('迁出升级失败，原数据已保留'),
+                          'error',
+                        );
+                      } finally {
+                        setBatchUpgrading(false);
+                      }
+                    }}
+                  >
+                    {t('选择新目录并迁出升级')}
+                  </AnimatedButton>
                 </div>
               </div>
-              <AnimatedButton
-                type="button"
-                className="settings-save-btn shrink-0 text-xs"
-                disabled={batchUpgrading}
-                onClick={async () => {
-                  setBatchUpgrading(true);
-                  try {
-                    const summary = await upgradeAllLegacyNativeProjectsToFolder();
-                    setBatchUpgradeSummary(summary);
-                    await useAppStore.getState().refreshProjectCatalog().catch(() => undefined);
-                    useAppStore.getState().showToast(
-                      summary.failed.length > 0
-                        ? t('已落盘升级 {upgraded} 个项目，{failed} 个未完成', {
-                            upgraded: summary.upgraded,
-                            failed: summary.failed.length,
-                          })
-                        : t('全部项目目录化检查完成（新升级 {upgraded} 个）', { upgraded: summary.upgraded }),
-                      summary.failed.length > 0 ? 'info' : 'success',
-                    );
-                  } catch {
-                    useAppStore.getState().showToast(t('批量原位升级失败，原数据已保留'), 'error');
-                  } finally {
-                    setBatchUpgrading(false);
-                  }
-                }}
-              >
-                {batchUpgrading ? t('升级中…') : t('一键全部落盘')}
-              </AnimatedButton>
+              {batchUpgradeSummary && batchUpgradeSummary.failedDetails.length > 0 && (
+                <div className="rounded border border-canvas-border bg-canvas-bg/50 px-2.5 py-2 text-[11px] leading-relaxed text-canvas-text-secondary space-y-1">
+                  {batchUpgradeSummary.hasRestrictedFailure && (
+                    <div className="text-amber-400">
+                      {t('检测到原目录位于受限路径，请点击「选择新目录并迁出升级」复制到普通文件夹（原目录将完整保留）。')}
+                    </div>
+                  )}
+                  <ul className="space-y-0.5 text-canvas-text-muted">
+                    {batchUpgradeSummary.failedDetails.slice(0, 5).map((item) => (
+                      <li key={item.projectId} className="break-words">
+                        · {item.name}：{item.reason}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           )}
 
           <div className="space-y-2 py-2 border-y border-canvas-border">
             {[
-              [t('应用所在目录'), appExecutableDir],
-              [t('默认存储目录'), defaultBaseDir],
-            ].map(([label, path]) => (
+              { label: t('应用所在目录'), path: appExecutableDir, mayBeUnsupported: true },
+              { label: t('默认存储目录'), path: defaultBaseDir, mayBeUnsupported: false },
+            ].map(({ label, path, mayBeUnsupported }) => (
               <div className="min-w-0" key={label}>
                 <div className="text-xs text-canvas-text-muted mb-0.5">{label}</div>
                 <div className={`text-[11px] break-all leading-relaxed select-all ${
                   path ? 'text-canvas-text-secondary font-mono' : 'text-canvas-text-muted italic'
                 }`}>
-                  {dirLoading ? t('加载中…') : path || t('仅在 Tauri 桌面环境中可用')}
+                  {dirLoading
+                    ? t('加载中…')
+                    : path
+                      || (isTauriEnv() && mayBeUnsupported
+                        ? t('当前系统暂不支持读取')
+                        : t('仅在 Tauri 桌面环境中可用'))}
                 </div>
               </div>
             ))}
@@ -335,7 +414,9 @@ export default function FileAppSettings({ active }: { active: boolean }) {
                 </AnimatedButton>
               </div>
             ) : (
-              <div className="text-xs text-canvas-text-muted">{t('仅在 Tauri 桌面环境中可用')}</div>
+              <div className="text-xs text-canvas-text-muted">
+                {isTauriEnv() ? t('打开任意项目后显示当前项目目录') : t('仅在 Tauri 桌面环境中可用')}
+              </div>
             )}
           </div>
         </div>

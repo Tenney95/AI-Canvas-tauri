@@ -32,6 +32,7 @@ import { isExternalDropCaptured, setExternalDropCaptured } from '../../utils/dro
 import { nativeDropClientPosition } from '../../utils/nativeDropPosition';
 import ModalOverlay from '../shared/ModalOverlay';
 import PopupCloseButton from '../shared/PopupCloseButton';
+import ProjectDirectoryRulesHint from '../shared/ProjectDirectoryRulesHint';
 import { useT } from '../../i18n';
 
 export interface OpenOrImportProjectDialogProps {
@@ -350,6 +351,7 @@ export default function OpenOrImportProjectDialog({
                 </div>
               </button>
             </div>
+            {isDesktop && <ProjectDirectoryRulesHint compact />}
 
             {isDesktop && (
               <div className="flex items-center justify-between rounded-md border border-canvas-border bg-canvas-bg/50 px-3 py-2 text-xs text-canvas-text-secondary">

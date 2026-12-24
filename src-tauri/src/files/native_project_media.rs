@@ -444,15 +444,25 @@ pub async fn claim_native_project_media_root<R: Runtime>(webview: Webview<R>, pr
     }).await
 }
 
-/// 可重新选择已有绑定的物理根。预检只读原生登记与原目录标记。
+/// 可重新选择已有绑定的物理根。预检先核验新目录安全边界，再核对未升级旧项目的原生登记与原目录标记。
 #[tauri::command]
 pub async fn verify_native_project_storage_root<R: Runtime>(webview: Webview<R>, base_data_dir: Option<String>, project_ids: Vec<String>) -> Result<(), String> {
     ensure_trusted_caller(&webview).map_err(|_| ERROR)?;
     if webview.label() != "main" || project_ids.len() > 200_000 { return Err(ERROR.into()); }
     crate::io_queue::READ.tracked(webview.app_handle().clone(), "scan", None, ERROR, move || {
         ensure_trusted_caller(&webview).map_err(|_| ERROR)?;
-        if project_ids.is_empty() { return Ok(()); }
         let app = webview.app_handle();
+        let trimmed_base = base_data_dir.as_deref().map(str::trim).filter(|value| !value.is_empty());
+        // 只要用户显式选择了自定义保存根目录，即便当前尚无项目也先按目录工程安全规则校验，
+        // 避免将系统保留目录、磁盘根目录、安装目录或符号链接保存进配置导致后续新建必败。
+        let validated_custom_base = match trimmed_base {
+            Some(path) => Some(
+                crate::project_store::registry::validate_project_directory(app, Path::new(path))
+                    .map_err(|error| error.message)?,
+            ),
+            None => None,
+        };
+        if project_ids.is_empty() { return Ok(()); }
         // 已升级为任意位置自包含文件夹的项目不绑定全局 baseDataDir，变更默认保存根时直接跳过。
         let legacy_ids: Vec<String> = project_ids
             .into_iter()
@@ -466,20 +476,67 @@ pub async fn verify_native_project_storage_root<R: Runtime>(webview: Webview<R>,
             })
             .collect();
         if legacy_ids.is_empty() { return Ok(()); }
-        let base = match base_data_dir.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
-            Some(path) => crate::path_policy::resolve_user_storage_root(app, path).ok_or(ERROR)?,
-            None => app.path().app_data_dir().map_err(|_| ERROR)?.join("data"),
+        let base = match validated_custom_base {
+            Some(resolved) => resolved,
+            None => {
+                let default_base = app.path().app_data_dir().map_err(|_| ERROR)?.join("data");
+                plain_chain(&default_base)?;
+                canonicalize_simplified(&default_base).map_err(|_| ERROR)?
+            }
         };
         plain_chain(&base)?;
-        let base = canonicalize_simplified(&base).map_err(|_| ERROR)?;
         let registry = crate::project_model_safety::private_root(app)?.join(REGISTRY_DIR);
         plain_chain(&registry)?;
+        let mut blocked_count = 0usize;
         for id in legacy_ids {
             crate::file_job::checkpoint(0, 1)?;
-            bind_root(&base, &registry, &id, false, None)?;
+            if bind_root(&base, &registry, &id, false, None).is_err() {
+                blocked_count += 1;
+            }
+        }
+        if blocked_count > 0 {
+            return Err(format!(
+                "仍有 {blocked_count} 个旧版项目绑定在原目录，无法直接切换。请先使用下方「一键全部落盘」或「选择新目录并迁出升级」"
+            ));
         }
         Ok(())
     }).await
+}
+
+pub(crate) enum LegacyMediaRootLookup {
+    /// 旧项目在原生登记表中无素材目录绑定记录。
+    Unbound,
+    /// 旧项目已登记在当前旧根目录下的真实素材目录。
+    Bound(PathBuf),
+}
+
+/// 仅供 `project_store` 安全迁出升级调用：只读解析旧项目素材目录，不修改或删除原目录。
+pub(crate) fn inspect_legacy_project_media_root<R: Runtime>(
+    webview: &Webview<R>,
+    project_id: &str,
+) -> Result<LegacyMediaRootLookup, String> {
+    ensure_trusted_caller(webview).map_err(|_| ERROR)?;
+    if webview.label() != "main" || !valid_id(project_id, "p2") {
+        return Err(ERROR.into());
+    }
+    let app = webview.app_handle();
+    let private = crate::project_model_safety::private_root(app)?;
+    plain_chain(&private)?;
+    let registry = private.join(REGISTRY_DIR);
+    if matches!(fs::symlink_metadata(&registry), Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(LegacyMediaRootLookup::Unbound);
+    }
+    plain_chain(&registry)?;
+    let marker = registry.join(format!("{project_id}.json"));
+    if matches!(fs::symlink_metadata(&marker), Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(LegacyMediaRootLookup::Unbound);
+    }
+    let base = media_base(app, false)?;
+    let target = bind_root(&base, &registry, project_id, false, None)?;
+    if media_base(app, false)? != base {
+        return Err(ERROR.into());
+    }
+    Ok(LegacyMediaRootLookup::Bound(target))
 }
 
 pub(crate) fn resolve_native_project_media_root<R: Runtime>(webview: Webview<R>, project_id: String) -> Result<String, String> {

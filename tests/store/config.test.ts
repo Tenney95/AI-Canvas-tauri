@@ -98,6 +98,22 @@ describe('config hydration guard', () => {
     expect(fileMocks.syncAuthorizedDirectories).not.toHaveBeenCalled();
     expect(useAppStore.getState().config).toMatchObject({ baseDataDir: '/original', language: 'en-US' });
   });
+
+  it('validates a custom storage root even when there are no existing projects and surfaces the specific reason', async () => {
+    fileMocks.isTauriEnv.mockReturnValue(true);
+    fileMocks.loadConfig.mockResolvedValue({ providers: {} });
+    storageMocks.listProjects.mockResolvedValue([]);
+    storageMocks.invoke.mockRejectedValueOnce(new Error('不能将操作系统保留目录作为项目目录'));
+    await useAppStore.getState().loadConfig();
+
+    useAppStore.getState().updateConfig({ baseDataDir: 'D:\\Program Files\\AI Canvas\\mydata' });
+    await expect(useAppStore.getState().saveConfig()).rejects.toThrow('不能将操作系统保留目录作为项目目录');
+    expect(storageMocks.invoke).toHaveBeenCalledWith('verify_native_project_storage_root', {
+      baseDataDir: 'D:\\Program Files\\AI Canvas\\mydata',
+      projectIds: [],
+    });
+    expect(fileMocks.saveConfig).not.toHaveBeenCalled();
+  });
   it('Magpie 独立按连接投影目录与手动窗口，恢复自动时不会复用旧投影', () => {
     const save = useAppStore.getState().saveProviderConfig;
     const selected = { id: 'shared', name: 'Shared', category: 'text' as const, provider: 'magpie-a' };

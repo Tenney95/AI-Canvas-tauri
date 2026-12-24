@@ -17,6 +17,7 @@ import { getNovelWriterProjectLineage, unlinkNovelWriterProject } from '../servi
 import { calcAnchoredPosition, calcFixedPosition } from '../utils/popupPosition';
 import { isExternalDropCaptured } from '../utils/dropCapture';
 import { projectStorePickDirectory } from '../services/projectStore/client';
+import ProjectDirectoryRulesHint from './shared/ProjectDirectoryRulesHint';
 import {
   getRegisteredFolderEntry,
   isRegisteredFolderProject,
@@ -880,6 +881,7 @@ export default function ProjectLibraryModal({ isOpen, onClose, presentation = 'm
                       )}
                     </div>
                   )}
+                  {isDesktopRuntime && <ProjectDirectoryRulesHint compact />}
                 </div>
                 <div className="mt-3 flex justify-end gap-2">
                   <button

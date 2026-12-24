@@ -42,7 +42,7 @@ use registry::{
 use session::{acquire_project_lock, ProjectSessionManager};
 
 use crate::path_policy::{
-    canonicalize_simplified, ensure_trusted_caller, overlaps_private_app_path,
+    canonicalize_simplified, ensure_trusted_caller, is_link_or_reparse, overlaps_private_app_path,
     verified_user_storage_root,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
@@ -157,6 +157,8 @@ pub enum RegisterOpenMode {
     InitPlainFolder,
     /// 将现有 v0.11.x（p2/e2/c2）项目在其原物理绑定目录内无损落盘升级为自包含文件夹项目。
     UpgradeLegacyNative,
+    /// 将处于受限目录的旧版 v0.11.x 项目安全复制迁出到用户选择的合法目录并落盘为自包含文件夹（保留原目录不删）。
+    MigrateLegacyNative,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -347,6 +349,86 @@ fn build_readable_folder_name(name: &str, project_id: &str) -> String {
         .and_then(|rest| rest.get(..8))
         .unwrap_or("project");
     format!("{}-{short_id}", sanitize_folder_segment(name))
+}
+
+const MAX_LEGACY_MIGRATION_DEPTH: usize = 32;
+const MAX_LEGACY_MIGRATION_ENTRIES: usize = 100_000;
+const LEGACY_BINDING_MARKER: &str = ".ai-canvas-native-project.json";
+
+pub(crate) fn paths_overlap_for_migration(left: &Path, right: &Path) -> bool {
+    #[cfg(windows)]
+    let (left, right) = (
+        PathBuf::from(left.to_string_lossy().replace('/', "\\").to_lowercase()),
+        PathBuf::from(right.to_string_lossy().replace('/', "\\").to_lowercase()),
+    );
+    #[cfg(not(windows))]
+    let (left, right) = (left.to_path_buf(), right.to_path_buf());
+    left.starts_with(&right) || right.starts_with(&left)
+}
+
+/// 将旧项目目录中的普通素材文件与子目录无损复制到新项目目录，跳过旧绑定标记且拒绝链接/特殊项，绝不改动原目录。
+pub(crate) fn copy_legacy_project_media_tree(src: &Path, dst: &Path) -> StoreResult<()> {
+    let src_meta = fs::symlink_metadata(src)
+        .map_err(|error| ProjectStoreError::from_io(&error, "读取原项目目录失败"))?;
+    if !src_meta.is_dir() || is_link_or_reparse(&src_meta) {
+        return Err(ProjectStoreError::invalid_path(
+            "原项目目录必须是普通文件夹，不能是符号链接或目录联接",
+        ));
+    }
+    let mut stack: Vec<(PathBuf, PathBuf, usize)> = vec![(src.to_path_buf(), dst.to_path_buf(), 0)];
+    let mut total_entries = 0usize;
+
+    while let Some((cur_src, cur_dst, depth)) = stack.pop() {
+        if depth > MAX_LEGACY_MIGRATION_DEPTH {
+            return Err(ProjectStoreError::invalid_path(
+                "原项目目录层级过深，已阻止迁出",
+            ));
+        }
+        let entries = fs::read_dir(&cur_src)
+            .map_err(|error| ProjectStoreError::from_io(&error, "读取原项目目录内容失败"))?;
+        for entry in entries {
+            total_entries += 1;
+            if total_entries > MAX_LEGACY_MIGRATION_ENTRIES {
+                return Err(ProjectStoreError::invalid_path(
+                    "原项目目录文件数量超出迁出上限，请先清理后再试",
+                ));
+            }
+            let entry = entry
+                .map_err(|error| ProjectStoreError::from_io(&error, "枚举原项目素材失败"))?;
+            let file_name = entry.file_name();
+            if depth == 0
+                && file_name.to_str().is_some_and(|name| {
+                    name.eq_ignore_ascii_case(LEGACY_BINDING_MARKER)
+                        || name.eq_ignore_ascii_case(MANIFEST_FILE_NAME)
+                        || name.eq_ignore_ascii_case(META_DIR_NAME)
+                })
+            {
+                continue;
+            }
+            let entry_path = entry.path();
+            let meta = fs::symlink_metadata(&entry_path)
+                .map_err(|error| ProjectStoreError::from_io(&error, "检查原项目素材属性失败"))?;
+            if is_link_or_reparse(&meta) {
+                return Err(ProjectStoreError::invalid_path(
+                    "原项目目录包含符号链接或目录联接，已阻止迁出",
+                ));
+            }
+            let next_dst = cur_dst.join(&file_name);
+            if meta.is_dir() {
+                fs::create_dir(&next_dst)
+                    .map_err(|error| ProjectStoreError::from_io(&error, "创建迁出素材子目录失败"))?;
+                stack.push((entry_path, next_dst, depth + 1));
+            } else if meta.is_file() {
+                fs::copy(&entry_path, &next_dst)
+                    .map_err(|error| ProjectStoreError::from_io(&error, "复制旧项目素材文件失败"))?;
+            } else {
+                return Err(ProjectStoreError::invalid_path(
+                    "原项目目录包含不支持的特殊文件，已阻止迁出",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn resolve_default_base_dir<R: Runtime>(app: &AppHandle<R>) -> StoreResult<PathBuf> {
@@ -863,6 +945,125 @@ pub async fn project_store_register_open<R: Runtime>(
                     },
                 )?;
                 Ok((canonical, entry, None))
+            }
+            RegisterOpenMode::MigrateLegacyNative => {
+                let project_id = requested_project_id
+                    .filter(|id| valid_prefixed_uuid(id, "p2"))
+                    .ok_or_else(|| ProjectStoreError::invalid_input("迁出升级需要有效的项目 ID"))?;
+                if let Some(existing) = get_registered_entry(&app_clone, &project_id)? {
+                    if existing.storage_format == ProjectStorageFormat::FolderV1 {
+                        return Err(ProjectStoreError::already_exists(
+                            "该项目已完成目录化升级，无需重复迁出",
+                        ));
+                    }
+                }
+                let clean_name = validate_project_name(init_name.as_deref().unwrap_or("未命名项目"))?;
+                let clean_kind = validate_project_kind(init_kind.as_deref().unwrap_or("standalone"))?;
+                let storage_root_ref = match init_storage_root_ref {
+                    Some(ref r) if valid_prefixed_uuid(r, "r2") => r.clone(),
+                    _ => format!("r2-{}", &project_id[3..]),
+                };
+                let logical_data_folder = format!("project-{project_id}");
+
+                let legacy_lookup = crate::native_project_media::inspect_legacy_project_media_root(
+                    &webview_for_upgrade,
+                    &project_id,
+                )
+                .map_err(ProjectStoreError::directory_unavailable)?;
+
+                let folder_name = build_readable_folder_name(&clean_name, &project_id);
+                let target_dir = canonical.join(&folder_name);
+                if let crate::native_project_media::LegacyMediaRootLookup::Bound(ref legacy_root) =
+                    legacy_lookup
+                {
+                    if paths_overlap_for_migration(legacy_root, &canonical)
+                        || paths_overlap_for_migration(legacy_root, &target_dir)
+                    {
+                        return Err(ProjectStoreError::invalid_path(
+                            "目标目录不能与原项目目录重叠，请选择其他普通文件夹",
+                        ));
+                    }
+                }
+                if fs::symlink_metadata(&target_dir).is_ok() {
+                    return Err(ProjectStoreError::already_exists(
+                        "目标目录内已存在同名项目文件夹，已取消迁出以避免覆盖",
+                    ));
+                }
+                fs::create_dir(&target_dir)
+                    .map_err(|error| ProjectStoreError::from_io(&error, "创建迁出项目文件夹失败"))?;
+                let project_root = match validate_project_directory(&app_clone, &target_dir) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        let _ = fs::remove_dir_all(&target_dir);
+                        return Err(error);
+                    }
+                };
+
+                let init_result = (|| -> StoreResult<ProjectManifest> {
+                    if let crate::native_project_media::LegacyMediaRootLookup::Bound(
+                        ref legacy_root,
+                    ) = legacy_lookup
+                    {
+                        copy_legacy_project_media_tree(legacy_root, &project_root)?;
+                    }
+                    let lock_file = acquire_project_lock(&project_root)?;
+                    let (mut conn, policy) = open_connection(&project_root, true)?;
+                    initialize_new_database(
+                        &mut conn,
+                        &project_id,
+                        &clean_name,
+                        clean_kind,
+                        None,
+                        &storage_root_ref,
+                        &logical_data_folder,
+                        now,
+                        &app_version,
+                    )?;
+                    mark_migrated_from_idb(&conn, now)?;
+                    checkpoint_and_switch_delete(&conn, policy);
+                    drop(conn);
+                    let _ = FileExt::unlock(&lock_file);
+                    drop(lock_file);
+
+                    let manifest = ProjectManifest::new(
+                        project_id.clone(),
+                        clean_name.clone(),
+                        clean_kind,
+                        now,
+                        false,
+                    )?;
+                    write_manifest_atomic(&project_root, &manifest)?;
+                    Ok(manifest)
+                })();
+
+                let manifest = match init_result {
+                    Ok(manifest) => manifest,
+                    Err(error) => {
+                        let _ = fs::remove_dir_all(&project_root);
+                        return Err(error);
+                    }
+                };
+
+                let entry = match upsert_registry_entry(
+                    &app_clone,
+                    RegistryEntry {
+                        project_id,
+                        root_path: project_root.to_string_lossy().into_owned(),
+                        origin: ProjectOrigin::Managed,
+                        storage_format: ProjectStorageFormat::FolderV1,
+                        name: manifest.name,
+                        kind: manifest.kind,
+                        updated_at: manifest.updated_at,
+                        last_opened_at: now,
+                    },
+                ) {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        let _ = fs::remove_dir_all(&project_root);
+                        return Err(error);
+                    }
+                };
+                Ok((project_root, entry, None))
             }
             RegisterOpenMode::InitPlainFolder => {
                 if read_manifest(&canonical)?.is_some() {
