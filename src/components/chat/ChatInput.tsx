@@ -9,6 +9,8 @@ import { Icon } from '@iconify/react';
 import LazyLoadBoundary from '../shared/LazyLoadBoundary';
 import SendShortcutMenu from '../shared/SendShortcutMenu';
 import ModelSelector from '../nodes/shared/ModelSelector';
+import { codexEffortLabel } from '../nodes/shared/useCodexTextModels';
+import { parseCodexTextRef } from '../../services/ai/codexTextModel';
 import Select from '../shared/Select';
 import { CODEX_EXTERNAL_PROVIDER_ID, isCodexEffort, supportsCodexModel, type ExternalAgentDescriptor } from '../../types/externalAgent';
 import ContextUsageIndicator from './ContextUsageIndicator';
@@ -171,19 +173,6 @@ function fuzzyMatchText(rawQuery: string, ...values: Array<string | number | und
   return true;
 }
 
-function codexEffortLabel(effort: string, t: typeof translate): string {
-  switch (effort) {
-    case 'low': return t('低（Low）');
-    case 'medium': return t('中（Medium）');
-    case 'high': return t('高（High）');
-    case 'xhigh': return t('超高（Extra high）');
-    case 'max': return 'Max';
-    case 'ultra': return 'Ultra';
-    case 'persistent': return 'Persistent';
-    default: return effort;
-  }
-}
-
 interface ChatInputProps {
   /** 当前选中的文本模型 ID */
   assistantModelId?: string;
@@ -197,7 +186,7 @@ interface ChatInputProps {
   codexProvider?: ExternalAgentDescriptor;
   codexRefreshing?: boolean;
   codexRefreshFailed?: boolean;
-  onRefreshCodex?: () => void;
+  onRefreshCodex?: (force: boolean) => void;
   onCodexChange?: (selection: AssistantExecutionSelection) => void;
   teamConfiguration?: ReactNode;
   teamContextHint?: string;
@@ -706,6 +695,7 @@ export default function ChatInput({
   const showApiBilling = codexConnected && codexProvider.authMode !== 'chatgpt';
   const staleModel = codexConnected && !catalogEmpty && !!codex?.modelId && !codexModel;
   const catalogHint = codexRefreshing ? t('正在刷新 Codex 模型…')
+    : catalogFailed && catalogEmpty && !codex ? t('模型列表加载失败，请重新打开菜单重试。')
     : catalogFailed ? (catalogEmpty ? t('模型列表刷新失败，请重试。') : t('刷新失败，正在使用上次的模型列表。'))
       : !codexConnected ? t('请在设置里的「外部 Agent」连接 Codex')
         : catalogEmpty ? t('没有可用的 Codex 模型，请刷新。') : undefined;
@@ -726,11 +716,15 @@ export default function ChatInput({
       ...(effort ? { effort } : {}) });
     if (previous && effort && previous !== effort) showToast(t('已切换到该模型的默认思考强度「{effort}」', { effort: codexEffortLabel(effort, t) }));
   };
+  const projectCodex = !codex && parseCodexTextRef(selectedTextModel);
+  const projectCodexLabel = projectCodex && (codexProvider?.executionFingerprint === projectCodex.executionFingerprint
+    ? codexProvider.models.find((model) => model.id === projectCodex.modelId)?.name : undefined);
   const codexGroup = !assistantModelDisabled && executionSelection?.kind !== 'team' && (codex || onCodexChange) ? {
     id: CODEX_EXTERNAL_PROVIDER_ID,
     label: 'Codex',
     badgeText: 'CX',
-    activeLabel: codex ? codexModel?.name ?? t('选择 Codex 模型') : undefined,
+    activeLabel: codex ? codexModel?.name ?? t('选择 Codex 模型')
+      : projectCodex ? projectCodexLabel || projectCodex.modelId : undefined,
     description: catalogHint ?? t('与 Codex 文字对话，不调用画布工具'),
     disabled: codexLocked || !codexConnected || catalogEmpty,
     disabledReason: catalogHint,
@@ -739,7 +733,7 @@ export default function ChatInput({
         value: codexMenuValue(id), label: isDefault ? `${name} · ${t('默认')}` : name,
       }))
       : [{ value: codexMenuValue(''), label: catalogHint ?? t('选择 Codex 模型'), disabled: true }],
-    onMenuOpen: !codex && !hasActiveTask ? onRefreshCodex : undefined,
+    onMenuOpen: !codex && !codexLocked && (!codexConnected || catalogEmpty) ? () => onRefreshCodex?.(false) : undefined,
     onSelect: selectCodexModel,
   } : undefined;
   const codexLabel = (label: string, isDefault?: boolean) => isDefault
@@ -999,7 +993,7 @@ export default function ChatInput({
               onChange={(effort) => {
                 if (!codexLocked && codexEfforts.includes(effort)) onCodexChange?.({ ...codex, effort });
               }} />}
-            <button type="button" className="ui-ai-input__icon-btn shrink-0" onClick={onRefreshCodex}
+            <button type="button" className="ui-ai-input__icon-btn shrink-0" onClick={() => onRefreshCodex?.(true)}
               aria-label={t('刷新 Codex 模型')} title={t('刷新 Codex 模型')} disabled={codexLocked} aria-busy={codexRefreshing}>
               <Icon icon={codexRefreshing ? 'mdi:loading' : 'mdi:refresh'} width="14"
                 className={codexRefreshing ? 'animate-spin motion-reduce:animate-none' : undefined} />

@@ -24,6 +24,7 @@ import {
 } from '../../../services/canvasDerivationGuard';
 import { copyText } from '../../../services/clipboardService';
 import ModelSelector from './ModelSelector';
+import { isCodexTextRef } from '../../../services/ai/codexTextModel';
 import { resolveEffectiveModel } from './toolbar/presetAction';
 import PopupCloseButton from '../../shared/PopupCloseButton';
 import ModalOverlay from '../../shared/ModalOverlay';
@@ -233,6 +234,9 @@ function ReversePromptContent({ request }: { request: ReversePromptRequest }) {
           const result = await reversePromptDraft({
             ...runInputs,
             kind: job.kind,
+            ...(job.kind === 'text' && isCodexTextRef(runInputs.model)
+              ? { codexScope: { projectId: useAppStore.getState().currentProjectId, nodeId: job.sourceNodeIds[0] } }
+              : {}),
             imageUrls: job.imageUrls,
             sourceText: request.kind === 'text' ? request.text : undefined,
             signal: controller.signal,

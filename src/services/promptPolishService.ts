@@ -343,6 +343,7 @@ export function createPromptPolishSession(nodeId: string) {
           let streamError = false;
           await streamAssistantReply({
             projectId: guard.projectId, modelId: model.selectionId, systemPrompt: rules, userMessage,
+            ...(model.transport === 'codex' ? { codexScope: { projectId: guard.projectId, nodeId } } : {}),
             tools: [], trackAbort: false, signal: controller.signal,
             onEvent(event) {
               if (controller.signal.aborted) return;

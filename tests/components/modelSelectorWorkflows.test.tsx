@@ -19,6 +19,7 @@ const driver = vi.hoisted(() => ({
 vi.mock('react', async () => ({
   ...await vi.importActual<typeof import('react')>('react'),
   useId: () => 'test-model-menu',
+  useSyncExternalStore: <T,>(_subscribe: unknown, getSnapshot: () => T) => getSnapshot(),
   useMemo: <T,>(fn: () => T) => fn(),
   useCallback: <T,>(fn: T) => fn,
   useRef: <T,>(initial: T) => ({ current: initial }),

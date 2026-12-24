@@ -41,6 +41,8 @@ import {
   type CanvasDerivationGuard,
 } from '../canvasDerivationGuard';
 import { generateText } from '../ai/generateText';
+import { isCodexTextRef } from '../ai/codexTextModel';
+import { CODEX_EXTERNAL_PROVIDER_ID } from '../../types/externalAgent';
 import { generateImage } from '../ai/generateImage';
 import { generateVideo } from '../ai/generateVideo';
 import { generateAudio } from '../ai/generateAudio';
@@ -442,7 +444,9 @@ async function executeModelEffect(
   signal?: AbortSignal,
 ): Promise<PluginJsonValue> {
   const model = models.find((item) => item.id === effect.modelId);
-  if (!model) throw new Error('插件请求的模型不在当前可调用列表中');
+  if (!model || model.provider === CODEX_EXTERNAL_PROVIDER_ID || isCodexTextRef(model.id)) {
+    throw new Error('插件请求的模型不在当前可调用列表中');
+  }
   const parameters = effect.parameters ?? {};
   const common = { prompt: effect.prompt, model: model.id, provider: model.provider, nodeId };
   if (model.category === 'text') {

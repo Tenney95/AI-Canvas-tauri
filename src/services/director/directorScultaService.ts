@@ -2,6 +2,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../../store/useAppStore';
 import { generateText } from '../ai/generateText';
+import { isCodexTextRef } from '../ai/codexTextModel';
 import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation } from '../canvasDerivationGuard';
 import { isTauriEnv } from '../fileService';
 import { getActiveDirectorNodeOperation, startDirectorNodeOperation } from './directorNodeOperationService';
@@ -144,6 +145,7 @@ export async function generateScultaPreview(options: {
     // 不自动附加已连线媒体，不把用户输入当作 Sculta 指令。
     const reply = await generateText({
       prompt: RULES + '\n用户描述：' + JSON.stringify(description), provider, model, signal: controller.signal,
+      ...(isCodexTextRef(model) ? { codexScope: { projectId: guard.projectId, nodeId } } : {}),
     }).catch((cause: unknown) => {
       assertFresh();
       throw new ScultaError('SCULTA_MODEL', { cause });

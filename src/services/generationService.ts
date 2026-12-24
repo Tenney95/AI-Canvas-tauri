@@ -12,6 +12,7 @@ import { resolveGenerationSelection } from './generationInput';
 import type { AppConfig, BaseNodeData, ImagePostProcess } from '../types';
 import { MAX_IMAGE_BATCH_COUNT, type GenerationRecovery, type MediaTaskReceipt, type TextGenerationResult } from '../types/aiTypes';
 import { generateText, generateTextResult, generateImage, generateImagesBatch, generateVideo, generateAudio, buildPanoramaPrompt } from './aiService';
+import { isCodexTextRef } from './ai/codexTextModel';
 import { persistAudioGenerationResult } from './ai/generateAudio';
 import { TextVideoInputError } from './ai/textVideoInput';
 import { MediaPersistenceError, moveToTrash, persistMediaUrlToProjectData, type PersistedProjectMedia } from './fileService';
@@ -990,6 +991,7 @@ export async function executeGeneration(
       });
       if (lease) await assertLease();
       const textParams = { prompt: effectivePrompt, model: nodeModel, provider: nodeProvider,
+        ...(isCodexTextRef(nodeModel) ? { nodeId } : {}),
         ...(lease ? { signal: lease.signal } : {}) };
       const result: TextGenerationResult = localComfyTask
         ? await generateTextResult({ ...textParams, nodeId, workflowId, workflowInputs: data.workflowInputs })

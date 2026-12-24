@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { t as translate } from '../../i18n';
 import { resolveAssistantModel } from '../../services/ai/assistantStream';
 import { buildChatModelCatalog } from '../../services/chat/detachedChatSyncController';
+import { codexTextOption, isCodexTextRef } from '../../services/ai/codexTextModel';
+import { getExternalAgentCatalogSnapshot } from '../../services/chat/externalAgents/externalAgentService';
 import { sanitizeDomainText } from '../../services/chat/subAgentMaterials';
 import { configValuesEqual } from '../../services/configPatch';
 import { hasUnsettledEpisodeEditorSession, isEpisodeEditorWriteLocked } from '../../services/episodeEditorSessionService';
@@ -106,7 +108,9 @@ export function useWorkbenchStoryGraph({
   };
   const modelFingerprint = async (modelId: string) => {
     const { state } = readGraphContext();
-    const model = buildChatModelCatalog(state).assistantModelGroups.flatMap((group) => group.models).find((item) => item.value === modelId);
+    const model = isCodexTextRef(modelId)
+      ? codexTextOption(getExternalAgentCatalogSnapshot()[0], modelId)
+      : buildChatModelCatalog(state).assistantModelGroups.flatMap((group) => group.models).find((item) => item.value === modelId);
     const resolved = resolveAssistantModel(seriesId, modelId);
     if (!model || model.provider === 'comfyui' || !resolved) throw new Error(t('请选择可用的文本模型'));
     const fingerprint = await hashStoryGraphSource(JSON.stringify(resolved));

@@ -184,6 +184,9 @@ export default function ScriptWorkbenchView({ snapshot, dispatch: dispatchAction
     try { return await dispatchAction(action); }
     finally { articleApplyingRef.current = false; setArticleApplying(false); }
   }, [dispatchAction, t]);
+  const refreshCodexCatalog = useCallback(async (force: boolean) => {
+    await dispatch({ type: 'refresh_external_agents', force });
+  }, [dispatch]);
   const [error, setError] = useState('');
   const [assistantConfigPending, setAssistantConfigPending] = useState(false);
   const assistantConfigInFlight = useRef(false);
@@ -531,6 +534,7 @@ export default function ScriptWorkbenchView({ snapshot, dispatch: dispatchAction
                         <StoryGraphPanel view={snapshot.storyGraphView} filter={snapshot.storyGraphFilter}
                           episodes={episodes} currentEpisodeId={currentEpisode.id} assets={snapshot.storyGraphAssets ?? []}
                           modelGroups={snapshot.modelGroups} extraction={snapshot.storyGraphExtraction} theme={snapshot.theme}
+                          codexCatalog={snapshot.externalAgents ?? []} onRefreshCodexCatalog={refreshCodexCatalog}
                           disabled={!contextReady || editorWriteLocked || isSaving}
                           onFilterChange={async (filter) => await dispatch({ type: 'story_graph_filter', filter })}
                           onReadDetail={async (selection) => await dispatch({ type: 'story_graph_detail', selection }) as StoryGraphDetail}
@@ -660,6 +664,7 @@ export default function ScriptWorkbenchView({ snapshot, dispatch: dispatchAction
                   disabled={!!articleUnavailable || assistantConfigPending || !!snapshot.articleAssistant?.generating || snapshot.assistantModelDisabled} />
                   : <ModelSelector nodeType="ai-text" appearance="pill" theme={snapshot.theme ?? 'dark'} persistPreference={false}
                     selectedModel={snapshot.assistantModelId ?? ''} configuredGroupsOverride={snapshot.modelGroups} generalModelsOverride={[]}
+                    codexCatalog={snapshot.externalAgents ?? []} onRefreshCodexCatalog={refreshCodexCatalog}
                     disabled={!!articleUnavailable || assistantConfigPending || !!snapshot.articleAssistant?.generating || snapshot.assistantModelDisabled}
                     onSelect={(model) => { void configureAssistant({ type: 'select_assistant_model', modelId: model.value }).catch(() => {}); }} />}
                 unavailableReason={outlineFileSelected && !articleTarget ? t('PDF、PPT 和 Word 为只读资料，请选择 Markdown 或 TXT 文章。')

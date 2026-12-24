@@ -29,6 +29,8 @@ import { comfyBaseUrlFor, DEFAULT_COMFY_URL, probeComfyServer } from '../../../s
 import { getGenerationNodeType } from '../../../utils/nodeGeneration';
 import { getModelPreferenceType, saveModelPreference, saveWorkflowModelPreference } from '../../../services/modelPreferenceService';
 import { isTauriEnv } from '../../../services/fs/core';
+import type { ExternalAgentDescriptor } from '../../../types/externalAgent';
+import { useCodexTextModels } from './useCodexTextModels';
 
 const EMPTY_WORKFLOWS: WorkflowDefinition[] = [];
 const EMPTY_GENERAL_MODELS: GeneralModelConfig[] = [];
@@ -55,6 +57,9 @@ interface ModelSelectorProps {
   groups?: ModelGroup[];
   /** 已由可信宿主按配置筛选的模型分组；用于没有完整配置的独立窗口。 */
   configuredGroupsOverride?: ModelGroup[];
+  /** 独立工作台显式提供公开目录。助手和团队的宿主目录继续自行管理。 */
+  codexCatalog?: ExternalAgentDescriptor[];
+  onRefreshCodexCatalog?: (force: boolean) => void | Promise<void>;
   /** 由宿主独立处理的分组，选择时不写节点模型偏好。 */
   extraGroup?: ModelPickerGroup & {
     activeLabel?: string;
@@ -92,6 +97,8 @@ export default function ModelSelector({
   onWorkflowSelect,
   groups = defaultModelGroups,
   configuredGroupsOverride,
+  codexCatalog,
+  onRefreshCodexCatalog,
   extraGroup,
   workflows = EMPTY_WORKFLOWS,
   generalModelsOverride,
@@ -109,6 +116,14 @@ export default function ModelSelector({
   const [availableComfyUrls, setAvailableComfyUrls] = useState<Record<string, boolean>>({});
   const generationNodeType = getGenerationNodeType(nodeType);
   const modelNodeType = getModelPreferenceType(nodeType);
+  const [effortExpanded, setEffortExpanded] = useState(false);
+  const codex = useCodexTextModels({
+    enabled: modelNodeType === 'ai-text' && !extraGroup && (!configuredGroupsOverride || codexCatalog !== undefined),
+    active: open && !disabled,
+    value: selectedModel,
+    catalog: codexCatalog,
+    onRefresh: onRefreshCodexCatalog,
+  });
 
   // 读取配置 — 判断哪些 provider 有 API Key
   const config = useAppStore((s) => s.config);
@@ -319,7 +334,11 @@ export default function ModelSelector({
     }
   };
 
-  const displayLabel = extraGroup?.activeLabel ?? (currentWorkflow
+  const codexLabel = codex.bound && !selectedWorkflowId
+    ? codex.selection ? [codex.selection.label, ...(codex.efforts.length ? [codex.effortLabel] : [])].join(' · ')
+      : codex.placeholder
+    : undefined;
+  const displayLabel = extraGroup?.activeLabel ?? codexLabel ?? (currentWorkflow
     ? currentWorkflow.name
     : currentModel?.label ?? t('选择模型'));
   const { motion, handlers, labelRef } = useModelTriggerMotion(disabled, displayLabel);
@@ -338,6 +357,7 @@ export default function ModelSelector({
 
   // 业务目录、凭据可用性与模型偏好留在宿主，公用菜单只接收展示条目。
   const workflowGroupId = '__workflows';
+  const effortGroupId = '__codex_effort';
   const menuGroups: ModelPickerGroup[] = menuOpen ? filteredGroups.map((group) => ({
     id: group.id,
     label: group.name,
@@ -350,6 +370,19 @@ export default function ModelSelector({
     items: group.models.map((model) => ({ value: model.value, label: model.label, description: model.description })),
   })) : [];
   if (menuOpen && extraGroup) menuGroups.push(extraGroup);
+  if (menuOpen && codex.visible) {
+    menuGroups.push({
+      id: codex.group.id, label: codex.group.name, badgeText: codex.group.badgeText,
+      description: codex.description, disabled: !codex.ready,
+      disabledReason: !codex.ready ? codex.description : undefined, items: codex.options,
+    });
+    if (codexLabel && codex.efforts.length) {
+      menuGroups.unshift({
+        id: effortGroupId, label: t('思考强度 · {effort}', { effort: codex.effortLabel }),
+        badgeText: codex.group.badgeText, description: codex.selection?.label, items: codex.efforts,
+      });
+    }
+  }
   if (visibleWorkflows.length > 0) {
     menuGroups.push({
       id: workflowGroupId,
@@ -402,9 +435,10 @@ export default function ModelSelector({
       return;
     }
     const group = filteredGroups.find((candidate) => candidate.models.some((model) => model.value === value));
-    const model = group?.models.find((candidate) => candidate.value === value);
-    if (group && model && isGroupAvailable(group.id)) {
-      if (persistPreference) saveModelPreference(generationNodeType, model.value);
+    const external = codex.visible ? codex.resolve(value) : undefined;
+    const model = external ?? group?.models.find((candidate) => candidate.value === value);
+    if (model && (external || (group && isGroupAvailable(group.id)))) {
+      if (persistPreference && !external) saveModelPreference(generationNodeType, model.value);
       onSelect(model);
       onWorkflowSelect?.(undefined);
       setMenuHost(null);
@@ -447,7 +481,7 @@ export default function ModelSelector({
         ref={triggerRef}
         {...handlers}
         type="button"
-        className={`model-selector-trigger${appearance === 'pill' ? ' prompt-btn text-xs' : ''}${selectedWorkflowId ? ' has-workflow' : ''}${currentModel || extraGroup?.activeLabel ? ' has-model' : ''}${canEditWorkflow && workflowEditorTarget === undefined ? ' has-workflow-editor' : ''}`}
+        className={`model-selector-trigger${appearance === 'pill' ? ' prompt-btn text-xs' : ''}${selectedWorkflowId ? ' has-workflow' : ''}${currentModel || codexLabel || extraGroup?.activeLabel ? ' has-model' : ''}${canEditWorkflow && workflowEditorTarget === undefined ? ' has-workflow-editor' : ''}`}
         data-liquid-select={menuId} data-glass-fill=""
         aria-haspopup="menu" aria-controls={menuOpen ? menuId : undefined}
         aria-expanded={open && !disabled}
@@ -462,7 +496,7 @@ export default function ModelSelector({
         }}
       >
         <span className={appearance === 'pill' ? 'ui-model-pill__avatar' : 'model-selector-icon'}>
-          {extraGroup?.activeLabel ? extraGroup.icon ?? extraGroup.badgeText : selectedWorkflowId ? (
+          {extraGroup?.activeLabel ? extraGroup.icon ?? extraGroup.badgeText : codexLabel ? codex.group.badgeText : selectedWorkflowId ? (
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
               <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
@@ -525,13 +559,24 @@ export default function ModelSelector({
             ...filteredGroups.filter((group) => !collapsedGroups.has(group.id)).map((group) => group.id),
             ...(!workflowsCollapsed ? [workflowGroupId] : []),
             ...(extraGroup && extraExpanded ? [extraGroup.id] : []),
+            ...(codex.visible && extraExpanded ? [codex.group.id] : []),
+            ...(effortExpanded ? [effortGroupId] : []),
           ]}
           onGroupToggle={(groupId) => {
             if (groupId === workflowGroupId) setWorkflowsCollapsed((collapsed) => !collapsed);
-            else if (groupId === extraGroup?.id) setExtraExpanded((expanded) => !expanded);
+            else if (groupId === effortGroupId) setEffortExpanded((expanded) => !expanded);
+            else if (groupId === extraGroup?.id || groupId === codex.group.id) setExtraExpanded((expanded) => !expanded);
             else toggleGroup(groupId);
           }}
-        />}
+        >
+          {codex.visible && (codex.bound || codex.error || extraExpanded) && (
+            <button type="button" className="ui-menu__item" role="menuitem" tabIndex={-1}
+              data-model-menu-control="" disabled={codex.loading}
+              onClick={(event) => { event.stopPropagation(); void codex.refresh(); }}>
+              {codex.loading ? t('正在刷新 Codex 模型…') : t('刷新 Codex 模型')}
+            </button>
+          )}
+        </ModelMenu>}
       </ModelMenuPortal>
     </div>
   );

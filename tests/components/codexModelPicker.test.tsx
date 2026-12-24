@@ -111,7 +111,11 @@ async function keyboardSubmit() {
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('window', Object.assign(new EventTarget(), { location: { search: '' } }));
-  vi.stubGlobal('document', Object.assign(new EventTarget(), { documentElement: { dataset: {} } }));
+  // 懒加载的按钮特效可能在下一条用例初始化。测试宿主视为已挂载共享样式。
+  vi.stubGlobal('document', Object.assign(new EventTarget(), {
+    documentElement: { dataset: {} },
+    getElementById: (id: string) => id === 'metal-fx-styles' ? node('style') : null,
+  }));
   container = node('root');
   root = renderer.createRoot(container);
 });
@@ -121,14 +125,47 @@ afterEach(async () => {
 });
 
 describe('Codex 模型与思考强度', () => {
+  it('项目默认 Codex 使用公开名称，按钮不展示身份指纹', async () => {
+    await render({ executionSelection: { kind: 'single' }, assistantModelId: `codex-app-server/astra~high~${fingerprint}` });
+    expect(text(modelTrigger())).toContain(modelName);
+    expect(text(modelTrigger())).not.toContain(fingerprint);
+    expect(onCodexChange).not.toHaveBeenCalled();
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
   it('首次展开时才加载目录，同名 Codex 不写普通模型或节点偏好', async () => {
-    await render({ executionSelection: { kind: 'single' }, assistantModelId: 'other/astra' });
+    const normal = { executionSelection: { kind: 'single' }, assistantModelId: 'other/astra' } as const;
+    await render({ ...normal, codexProvider: { ...provider, models: [] } });
     expect(onRefreshCodex).not.toHaveBeenCalled();
-    await chooseModel('codex-app-server/astra');
-    expect(onRefreshCodex).toHaveBeenCalledOnce();
+    const popup = await openModels();
+    expect(popup.groups.at(-1)?.disabled).toBe(true);
+    expect(onRefreshCodex).toHaveBeenCalledExactlyOnceWith(false);
+    await render(normal);
+    expect(menu().groups.at(-1)?.disabled).toBeFalsy();
+    await act(async () => { menu().onChange('codex-app-server/astra'); });
     expect(onCodexChange).toHaveBeenCalledExactlyOnceWith({ ...selection, effort: 'low' });
     expect(onAssistantModelChange).not.toHaveBeenCalled();
     expect(saveModelPreference).not.toHaveBeenCalled();
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('已连接且有目录时打开普通菜单可立即选择 Codex，不再强刷', async () => {
+    await render({ executionSelection: { kind: 'single' }, assistantModelId: 'other/astra' });
+    await chooseModel('codex-app-server/astra');
+    expect(onRefreshCodex).not.toHaveBeenCalled();
+    expect(onCodexChange).toHaveBeenCalledExactlyOnceWith({ ...selection, effort: 'low' });
+    expect(onAssistantModelChange).not.toHaveBeenCalled();
+    expect(saveModelPreference).not.toHaveBeenCalled();
+  });
+
+  it('打开正在加载的空目录不叠加请求，失败后提示重新打开菜单', async () => {
+    const normal = { executionSelection: { kind: 'single' as const }, codexProvider: { ...provider, models: [] } };
+    await render({ ...normal, codexRefreshing: true });
+    expect((await openModels()).groups.at(-1)?.disabled).toBe(true);
+    expect(onRefreshCodex).not.toHaveBeenCalled();
+    await render({ ...normal, codexRefreshFailed: true });
+    expect(menu().groups.at(-1)?.description).toContain('重新打开菜单');
+    expect(menu().groups.at(-1)?.disabled).toBe(true);
     expect(onSend).not.toHaveBeenCalled();
   });
 
@@ -254,6 +291,6 @@ describe('Codex 模型与思考强度', () => {
     const refresh = button('刷新 Codex 模型');
     expect(refresh.props.disabled).toBeFalsy();
     await act(async () => { (refresh.props.onClick as () => void)(); });
-    expect(onRefreshCodex).toHaveBeenCalledOnce();
+    expect(onRefreshCodex).toHaveBeenCalledExactlyOnceWith(true);
   });
 });

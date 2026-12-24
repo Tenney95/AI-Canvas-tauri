@@ -8,6 +8,8 @@ import type { CharacterVisualGenerationParameters } from '../../types/media';
 import { pickImageOutputParameters } from '../../services/ai/imageOutputParameters';
 import { canonicalXiaohongshuReferenceUrl } from '../../utils/xiaohongshuReferenceUrl';
 import { polishCharacterVisualPrompt } from '../../services/characterVisualPromptPolish';
+import { isCodexTextRef } from '../../services/ai/codexTextModel';
+import { useCodexTextModels } from '../nodes/shared/useCodexTextModels';
 import { generateCharacterVoicePrompt } from '../../services/characterVoicePrompt';
 import {
   closeCharacterXiaohongshuReference, focusCharacterXiaohongshuReference, importCharacterXiaohongshuReference,
@@ -196,7 +198,11 @@ export default function CharacterVisualWorkbench({
   const [historyError, setHistoryError] = useState(false);
   const [draftHistoryError, setDraftHistoryError] = useState(false);
   const [pending, setPending] = useState<'import' | 'generate' | 'adopt' | 'optimize' | 'review' | 'resume'>();
-  const [textModelId, setTextModelId] = useState('');
+  const [textModelId, setTextModelId] = useState(() => {
+    const preferred = target.projectId
+      ? useAppStore.getState().projects.find((item) => item.id === target.projectId)?.settings?.defaultModels?.text : undefined;
+    return preferred && isCodexTextRef(preferred) ? preferred : '';
+  });
   const [optimizeOpen, setOptimizeOpen] = useState(false);
   const [optimizedPrompt, setOptimizedPrompt] = useState('');
   const uploadInput = useRef<HTMLInputElement>(null);
@@ -276,7 +282,8 @@ export default function CharacterVisualWorkbench({
     ...getConfiguredModelGroups(config, 'ai-text'),
     ...getGeneralModelGroups(config.generalModels ?? [], config, 'ai-text'),
   ].flatMap((group) => group.models) : [], [config, optimizeOpen]);
-  const textModel = textModels.find((item) => item.value === textModelId) ?? textModels[0];
+  const codex = useCodexTextModels({ active: optimizeOpen, value: textModelId });
+  const textModel = codex.bound ? codex.selection : textModels.find((item) => item.value === textModelId) ?? textModels[0];
   const activeRun = runs.find((run) => run.id === selectedRunId) ?? runs[0];
   const activeRunId = activeRun?.id;
   const candidateKey = activeRun?.candidateIds.length ? activeRun.candidateIds.join(',') : '';
@@ -585,7 +592,7 @@ export default function CharacterVisualWorkbench({
   const optimize = () => {
     if (!textModel || !prompt.trim()) return;
     void runAction('optimize', async (signal) => {
-      const result = await polishCharacterVisualPrompt(prompt, target.projectId, signal, textModel.value);
+      const result = await polishCharacterVisualPrompt(prompt, target.projectId, signal, textModel.value, character.id);
       signal.throwIfAborted();
       setOptimizedPrompt(result);
     }, t('提示词优化失败，请检查文本模型配置'));
@@ -911,10 +918,20 @@ export default function CharacterVisualWorkbench({
           {optimizeOpen && (
             <div className="ui-card ui-stack p-2">
               <div className="flex flex-wrap gap-2">
-                <Select value={textModel?.value ?? ''} aria-label={t('文本模型')} placeholder={t('选择文本模型')}
-                  disabled={Boolean(pending) || !textModels.length} onChange={setTextModelId}>
+                <Select value={textModel?.value ?? ''} aria-label={t('文本模型')}
+                  placeholder={codex.bound ? codex.placeholder : t('选择文本模型')}
+                  disabled={Boolean(pending) || (!textModels.length && !codex.visible)} onChange={setTextModelId}>
                   {textModels.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+                  {codex.visible && (
+                    <optgroup label={codex.description} disabled={!codex.ready}>
+                      {codex.options.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+                    </optgroup>
+                  )}
                 </Select>
+                {codex.selection && codex.efforts.length > 0 && (
+                  <Select value={codex.selection.value} options={codex.efforts} aria-label={t('思考强度')}
+                    disabled={Boolean(pending)} onChange={setTextModelId} />
+                )}
                 <button type="button" className="ui-btn ui-btn--secondary ui-btn--sm"
                   disabled={Boolean(pending) || !textModel || !prompt.trim() || !isTargetCurrent}
                   onClick={optimize}>{t(pending === 'optimize' ? '优化中…' : '生成优化建议')}</button>

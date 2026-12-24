@@ -14,6 +14,8 @@ import { seriesOwnerId } from '../store/store.utils';
 import type { DramaAsset, DramaAssetKind } from '../types/dramaAssets';
 import { extractJsonObject, parseDramaExtractResponse, type DramaExtractParseResult } from './dramaAssetExtract';
 import { generateText } from './ai/generateText';
+import { isCodexTextRef, parseCodexTextRef } from './ai/codexTextModel';
+import { CODEX_EXTERNAL_PROVIDER_ID } from '../types/externalAgent';
 import { getAssistantTextModelCandidates } from './projectSettingsService';
 import { episodeScriptFingerprint } from '../types/episodeAssets';
 import { t } from '../i18n';
@@ -115,6 +117,10 @@ export function resolveAssetExtractionTextModel(projectId: string): { model: str
   const builtInModels = getConfiguredModelGroups(state.config, 'ai-text').flatMap((group) => group.models);
 
   for (const candidate of candidates) {
+    if (isCodexTextRef(candidate)) {
+      const ref = parseCodexTextRef(candidate);
+      return ref ? { model: candidate, provider: CODEX_EXTERNAL_PROVIDER_ID, modelId: ref.modelId } : null;
+    }
     const generalId = candidate.replace(/^general\//, '');
     const general = state.config.generalModels?.find((model) => (
       model.id === generalId && model.category === 'text'
@@ -170,6 +176,8 @@ export async function extractSeriesAssetsFromFullScript(input: {
     prompt,
     model: model.model,
     provider: model.provider,
+    ...(isCodexTextRef(model.model)
+      ? { codexScope: { projectId: input.projectId, objectType: 'series-assets', objectId: JSON.stringify([input.seriesId, input.kind]) } } : {}),
   });
   const parsed = parseAssetExtractionCandidates(input.kind, rawOutput);
 

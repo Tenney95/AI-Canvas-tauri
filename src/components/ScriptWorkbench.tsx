@@ -32,7 +32,8 @@ import type { AgentMode } from '../types/agent';
 import type { AssistantExecutionSelection, TeamTemplateId } from '../types/agentTeam';
 import type { CreationProfileChoicePreview } from '../types/creationProfile';
 import { creationProfileOptions, captureCreationProfile, previewCreationProfileOption, resolveCreationTeamProfile } from '../services/creationProfiles/creationProfileService';
-import { getExternalAgentCatalog, readExternalAgentCatalog } from '../services/chat/externalAgents/externalAgentService';
+import { getExternalAgentCatalog, getExternalAgentCatalogSnapshot, subscribeExternalAgentCatalog } from '../services/chat/externalAgents/externalAgentService';
+import { codexTextOption, isCodexTextRef } from '../services/ai/codexTextModel';
 import { editTeamGraph } from '../services/chat/teams/teamRuntime';
 import { resolveAgentDispatchOutcome } from '../services/chat/agentDurabilityService';
 import { configValuesEqual } from '../services/configPatch';
@@ -368,7 +369,7 @@ export default function ScriptWorkbench({
     try { return resolveCreationTeamProfile(episodeProfile, episodeTeamOverride); }
     catch { return normalizeTeamProfile(config.agentTeamProfile); }
   }, [config.agentTeamProfile, config.creationProfiles, episodeProfile, episodeTeamOverride]);
-  const [externalCatalog, setExternalCatalog] = useState(() => readExternalAgentCatalog());
+  const externalCatalog = useSyncExternalStore(subscribeExternalAgentCatalog, getExternalAgentCatalogSnapshot, getExternalAgentCatalogSnapshot);
   const modelCatalog = useMemo(() => buildChatModelCatalog({ config, workflows }), [config, workflows]);
   const episodeTeamTasks = currentEpisodeId
     ? agentTasks.filter((task) => task.teamRun?.target?.episodeId === currentEpisodeId)
@@ -1207,7 +1208,10 @@ export default function ScriptWorkbench({
         if (articleAssistant.isBusy() || assistantConversation?.workbenchTarget) throw new Error(t('请等待当前操作完成，并先处理文章的编辑错误。'));
         const state = useAppStore.getState();
         const project = state.projects.find((entry) => entry.id === state.currentProjectId);
-        if (!project || typeof action.modelId !== 'string' || !modelCatalog.assistantModelGroups.some((group) => group.models.some((model) => model.value === action.modelId))
+        const available = isCodexTextRef(action.modelId)
+          ? codexTextOption(getExternalAgentCatalogSnapshot()[0], action.modelId)
+          : modelCatalog.assistantModelGroups.some((group) => group.models.some((model) => model.value === action.modelId));
+        if (!project || typeof action.modelId !== 'string' || !available
           || !resolveAssistantModel(project.id, action.modelId)) throw new Error(t('请选择可用的文本模型'));
         if (!await state.updateProjectSettings({ ...project.settings,
           defaultModels: { ...project.settings?.defaultModels, text: action.modelId } })) throw new Error(t('项目设置保存失败'));
@@ -1271,7 +1275,7 @@ export default function ScriptWorkbench({
             setActiveTab(part);
           },
         });
-      case 'refresh_external_agents': { const catalog = await getExternalAgentCatalog(); setExternalCatalog(catalog); return catalog; }
+      case 'refresh_external_agents': return getExternalAgentCatalog(action.force === true);
       case 'edit_team_graph': return editTeamGraph(action.taskId, action.graph, action.expected);
       case 'resolve_dispatch': {
         if (!['verified_completed', 'abandoned'].includes(action.decision)) throw new Error(t('请选择明确的调用核实结果'));

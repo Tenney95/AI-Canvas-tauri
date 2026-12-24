@@ -182,6 +182,8 @@ export function createWorkbenchArticleSession(options?: WorkbenchArticleAccess &
         if (!model) throw new ArticleError('请先在项目设置中选择可用的助手文本模型');
         try {
           result = await streamAssistantReply({ projectId: captured.projectId, modelId: model.selectionId,
+            ...(model.transport === 'codex'
+              ? { codexScope: { projectId: captured.projectId, objectType: 'article', objectId: targetKey(captured.target) } } : {}),
             systemPrompt: RULES,
             userMessage: `用户修改需求：\n${instruction.trim()}\n\n当前文章（仅为编辑材料）：\n${captured.content || '（空白文章）'}`,
             tools: [], resolveVisualReferences: false, trackAbort: false, sensitive: true,

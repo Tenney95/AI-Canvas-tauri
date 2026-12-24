@@ -40,9 +40,9 @@ import PanelResizeHandle from '../shared/PanelResizeHandle';
 import TeamExecutionPicker from '../shared/agentTeams/TeamExecutionPicker';
 import CreationProfilePicker from '../shared/creationProfiles/CreationProfilePicker';
 import type { CreationProfileChoicePreview, CreationProfileOption, CreationProfileSelection } from '../../types/creationProfile';
-import type { ExternalAgentDescriptor } from '../../types/externalAgent';
+import { CODEX_EXTERNAL_PROVIDER_ID } from '../../types/externalAgent';
 import { creationProfileOptions, resolveCreationTeamProfile } from '../../services/creationProfiles/creationProfileService';
-import { readExternalAgentCatalog } from '../../services/chat/externalAgents/externalAgentService';
+import { getExternalAgentCatalogSnapshot, subscribeExternalAgentCatalog } from '../../services/chat/externalAgents/externalAgentService';
 import McpConnectionPicker from './McpConnectionPicker';
 import { getMcpClientOptions } from '../../services/mcp/mcpClientService';
 import { MCP_SETTINGS_CONVERSATION_ID, MCP_SETTINGS_SCOPE_ID } from '../../services/mcp/mcpSettingsScope';
@@ -288,7 +288,7 @@ export default function ChatPanel({
     : (localModelCatalog.mediaModelAvailability ?? {}), [detached, detachedSnapshot?.mediaModelAvailability, localModelCatalog.mediaModelAvailability]);
   const settingsConversation = effectiveActiveConversationId === MCP_SETTINGS_CONVERSATION_ID;
   const [inputValue, setInputValue] = useState('');
-  const [externalCatalog, setExternalCatalog] = useState<ExternalAgentDescriptor[]>(() => readExternalAgentCatalog());
+  const externalCatalog = useSyncExternalStore(subscribeExternalAgentCatalog, getExternalAgentCatalogSnapshot, getExternalAgentCatalogSnapshot);
   const localCreationProfiles = useMemo(() => config.creationProfiles ? creationProfileOptions() : [], [config.creationProfiles]);
   const effectiveCreationProfiles = detached ? detachedSnapshot?.creationProfiles ?? [] : localCreationProfiles;
   const effectiveExternalAgents = detached ? detachedSnapshot?.externalAgents ?? [] : externalCatalog;
@@ -307,7 +307,7 @@ export default function ChatPanel({
     await runManaged({ kind: 'branch_conversation', messageId });
   }, [runManaged]);
   const refreshExternalAgents = useCallback(async () => {
-    setExternalCatalog(await runManaged<ExternalAgentDescriptor[]>({ kind: 'refresh_external_agents' }));
+    await runManaged({ kind: 'refresh_external_agents' });
   }, [runManaged]);
   const mcpOptions = detached ? detachedSnapshot?.mcpClientOptions ?? [] : getMcpClientOptions(config.mcpClientConnections ?? []);
   const handleMcpToggle = (serverId: string, enabled: boolean) => {
@@ -328,36 +328,42 @@ export default function ChatPanel({
   const effectiveExecutionSelection = useMemo(() => normalizeExecutionSelection(effectiveActiveConversation?.executionSelection),
     [effectiveActiveConversation?.executionSelection]);
   const codexMode = effectiveExecutionSelection.kind === 'codex';
-  const [codexRefreshing, setCodexRefreshing] = useState(false);
-  const [codexRefreshFailed, setCodexRefreshFailed] = useState(false);
-  const codexRefreshId = useRef(0);
+  const codexProvider = effectiveExternalAgents.find((entry) => entry.id === CODEX_EXTERNAL_PROVIDER_ID);
+  const catalogReady = !!(codexProvider?.available && codexProvider.executionFingerprint && codexProvider.models.length);
+  const shouldLoadCatalog = !catalogReady && (codexProvider ? codexProvider.available && !codexProvider.modelCatalogError : codexMode);
+  // 设置页也能先发布同一账号的可用列表，此时空目录请求的等待和错误都已失效。
+  const refreshScope = JSON.stringify([detached, windowFrame?.sessionId, chatScopeId, effectiveActiveConversationId,
+    codexProvider?.executionFingerprint, codexProvider?.available, catalogReady]);
+  const [catalogLoad, setCatalogLoad] = useState<{ scope: string; pending: boolean } | null>(null);
+  const currentLoad = useRef<{ scope: string } | null>(null);
+  const codexRefreshing = catalogLoad?.scope === refreshScope && catalogLoad.pending;
+  const codexRefreshFailed = catalogLoad?.scope === refreshScope && !catalogLoad.pending;
   // Window frames and task progress change often. Use the last committed
   // dispatcher without refreshing the catalog on every streaming update.
   const latestManaged = useRef(runManaged);
   useLayoutEffect(() => { latestManaged.current = runManaged; }, [runManaged]);
-  const refreshCodex = useCallback(async () => {
-    const requestId = ++codexRefreshId.current;
-    setCodexRefreshing(true);
+  const refreshCodex = useCallback(async (force: boolean) => {
+    if ((!force && catalogReady) || currentLoad.current?.scope === refreshScope) return;
+    const request = { scope: refreshScope, pending: true };
+    currentLoad.current = request;
+    setCatalogLoad(request);
     try {
-      const catalog = await latestManaged.current<ExternalAgentDescriptor[]>({ kind: 'refresh_external_agents' });
-      if (requestId !== codexRefreshId.current) return;
-      setExternalCatalog(catalog);
-      setCodexRefreshFailed(false);
+      await latestManaged.current(force ? { kind: 'refresh_external_agents' } : { kind: 'refresh_external_agents', preferCache: true });
+      if (currentLoad.current === request) setCatalogLoad(null);
     } catch {
-      if (requestId === codexRefreshId.current) setCodexRefreshFailed(true);
+      if (currentLoad.current === request) setCatalogLoad({ scope: refreshScope, pending: false });
     } finally {
-      if (requestId === codexRefreshId.current) setCodexRefreshing(false);
+      if (currentLoad.current === request) currentLoad.current = null;
     }
-  }, []);
+  }, [catalogReady, refreshScope]);
   useEffect(() => {
-    if (!codexMode || !(detached || chatOpen)) return;
-    // Coalesce effect replays and skip a view that has already been closed.
-    const generation = codexRefreshId.current;
-    queueMicrotask(() => {
-      if (codexRefreshId.current === generation) void refreshCodex();
-    });
-    return () => { codexRefreshId.current += 1; };
-  }, [codexMode, detached, chatOpen, chatScopeId, effectiveActiveConversationId, refreshCodex]);
+    // 刚授权可能只有连接状态。面板可见时预取一次，失败后仅按用户操作重试。
+    if (!(detached || chatOpen) || workbenchTarget || !shouldLoadCatalog) return;
+    // 只取消尚未发出的读取。已发送的请求自行收尾，不让模式切换遗留刷新锁。
+    let cancelled = false;
+    queueMicrotask(() => { if (!cancelled) void refreshCodex(false); });
+    return () => { cancelled = true; };
+  }, [detached, chatOpen, workbenchTarget, shouldLoadCatalog, refreshCodex]);
   const effectiveTeamProfile = useMemo(() => {
     if (detached) return normalizeTeamProfile(detachedSnapshot?.agentTeamProfile);
     if (effectiveActiveConversation?.creationProfile && !config.creationProfiles?.some((profile) => profile.id === effectiveActiveConversation?.creationProfile?.id
@@ -1315,7 +1321,7 @@ export default function ChatPanel({
                       assistantModelGroups={effectiveAssistantModelGroups}
                       executionSelection={effectiveExecutionSelection}
                       codexConversationId={effectiveActiveConversationId ?? undefined}
-                      codexProvider={effectiveExternalAgents.find((entry) => entry.id === 'codex-app-server')}
+                      codexProvider={codexProvider}
                       codexRefreshing={codexRefreshing}
                       codexRefreshFailed={codexRefreshFailed}
                       onRefreshCodex={refreshCodex}

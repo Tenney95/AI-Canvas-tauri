@@ -340,6 +340,8 @@ export function createOriginalWritingSession(options: { seriesId: string; onChan
       let result: string;
       try {
         result = await streamAssistantReply({ projectId, modelId: model.selectionId, systemPrompt, userMessage,
+          ...(model.transport === 'codex'
+            ? { codexScope: { projectId, objectType: 'article', objectId: 'original:' + captured.document.documentId } } : {}),
           tools: [], resolveVisualReferences: false, trackAbort: false, sensitive: true, signal: operation.controller.signal,
           onEvent(event) {
             if (operation.controller.signal.aborted) return;

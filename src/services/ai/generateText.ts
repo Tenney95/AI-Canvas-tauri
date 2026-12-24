@@ -2,6 +2,9 @@
  * ai/generateText — 文本生成入口
  */
 import { useAppStore } from '../../store/useAppStore';
+import { t } from '../../i18n';
+import { CODEX_EXTERNAL_PROVIDER_ID } from '../../types/externalAgent';
+import { isCodexTextRef } from './codexTextModel';
 import { DEFAULT_BASE_URLS } from '../../constants/api';
 import type { AIGenerateParams, MediaReference, ProtocolJsonValue, TextGenerationResult } from '../../types/aiTypes';
 import {
@@ -47,12 +50,57 @@ export async function generateText(params: AIGenerateParams, videoInput?: TextVi
   return (await generateTextResult(params, videoInput)).text;
 }
 
+async function generateCodexText(params: AIGenerateParams, prompt: string, videoInput?: TextVideoInput) {
+  if (params.provider !== CODEX_EXTERNAL_PROVIDER_ID || !isCodexTextRef(params.model) || params.workflowId) {
+    throw new TextVideoInputError(t('请刷新 Codex 连接并重新选择模型'));
+  }
+  const source = useAppStore.getState();
+  const scope = params.codexScope ?? { projectId: source.currentProjectId };
+  const nodeId = scope.nodeId ?? params.nodeId;
+  const node = nodeId ? source.nodes.find((entry) => entry.id === nodeId) : undefined;
+  if (nodeId && (!node || (params.nodeId && params.nodeId !== nodeId) || scope.projectId !== source.currentProjectId)) {
+    throw new DOMException('画布或输入已变化', 'AbortError');
+  }
+  const revision = nodeId ? source.getCurrentRevision() : undefined;
+  const guard = new AbortController();
+  const signal = params.signal ? AbortSignal.any([params.signal, guard.signal]) : guard.signal;
+  // 排队或异步核验执行器时若切换项目或删除了目标节点，也要阻止旧请求启动。
+  const unsubscribe = useAppStore.subscribe((state, previous) => {
+    if (state.currentProjectId !== source.currentProjectId || (node && state.nodes !== previous.nodes
+      && !state.nodes.some((entry) => entry.id === node.id && entry.data.type === node.data.type))) guard.abort();
+  });
+  try {
+    const { assertCodexTextOnly, executeCodexText, resolveCodexTextPrompt } = await import('./codexTextExecution');
+    signal.throwIfAborted();
+    assertCodexTextOnly(!!videoInput || !!params.imageUrls?.length
+      || collectConnectedReferenceMedia(params.nodeId).references.length > 0);
+    // 分集、剧本等正文已由调用方冻结。字面标记不能引用当前打开的另一张画布。
+    const text = scope.objectType && !nodeId
+      ? prompt
+      : await resolveCodexTextPrompt(prompt, { signal, projectId: scope.projectId });
+    return await executeCodexText({
+      model: params.model, prompt: text, scope: { ...scope, nodeId }, signal,
+      assertCurrent: () => {
+        if (nodeId && useAppStore.getState().getCurrentRevision() !== revision) {
+          throw new DOMException('画布或输入已变化', 'AbortError');
+        }
+      },
+    });
+  } finally {
+    unsubscribe();
+  }
+}
+
 /** 节点交付入口保留 ComfyUI 回执；普通文本消费者仍使用 generateText。 */
 export async function generateTextResult(params: AIGenerateParams, videoInput?: TextVideoInput): Promise<TextGenerationResult> {
   params.signal?.throwIfAborted();
   const { model, provider } = params;
   const config = useAppStore.getState().config;
   const rawPrompt = expandMiniMaxH3Prompt(params.prompt);
+
+  if (provider === CODEX_EXTERNAL_PROVIDER_ID || isCodexTextRef(model)) {
+    return { text: await generateCodexText(params, rawPrompt, videoInput) };
+  }
 
   if (provider === 'muse') {
     const { MUSE_TEXT_MODEL } = await import('./museModels');

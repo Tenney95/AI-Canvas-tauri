@@ -9,7 +9,7 @@ const INSTRUCTIONS = [
 ].join('\n');
 
 export async function polishCharacterVisualPrompt(prompt: string, projectId: string | undefined, signal: AbortSignal,
-  modelId?: string): Promise<string> {
+  modelId?: string, characterId?: string): Promise<string> {
   if (!prompt.trim()) throw new Error(t('请先填写提示词'));
   signal.throwIfAborted();
   const scopeId = projectId ?? GENERAL_ASSISTANT_SCOPE_ID;
@@ -20,6 +20,8 @@ export async function polishCharacterVisualPrompt(prompt: string, projectId: str
   const output = await streamAssistantReply({
     projectId: scopeId,
     modelId: model.selectionId,
+    ...(model.transport === 'codex'
+      ? { codexScope: { projectId: projectId ?? null, objectType: 'character', objectId: characterId } } : {}),
     systemPrompt: INSTRUCTIONS,
     userMessage: prompt,
     signal,

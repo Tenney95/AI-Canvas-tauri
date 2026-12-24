@@ -9,6 +9,8 @@ import { getSlashCommands, fillTemplate } from '../slashCommands';
 import { generateId, useAppStore } from '../../../../store/useAppStore';
 import { derivedNodePlacement } from '../../../../store/store.utils';
 import { defaultModelGroups } from '../../../../services/ai/modelCatalog';
+import { isCodexTextRef } from '../../../../services/ai/codexTextModel';
+import { CODEX_EXTERNAL_PROVIDER_ID } from '../../../../types/externalAgent';
 import { getGenerationNodeType } from '../../../../utils/nodeGeneration';
 import { executeGenerationWithImagePromptChoice as executeGeneration } from '../../../../services/imagePromptOverflowService';
 import { requestPresetSequence } from '../../../../services/presetSequenceService';
@@ -22,12 +24,17 @@ function loadModelPrefs(): Record<string, string> {
   } catch { return {}; }
 }
 
-/** 获取有效模型：节点 data → localStorage → config generalModels → undefined */
+/** 已绑定节点优先。项目指定的 Codex 不写入本机普通模型偏好。 */
 export function resolveEffectiveModel(nodeType: string, nodeData?: BaseNodeData): { model: string; provider: string } | null {
   nodeType = getGenerationNodeType(nodeType as NodeType);
   // 1) 节点数据
   if (nodeData?.model && nodeData?.provider) {
     return { model: nodeData.model, provider: nodeData.provider };
+  }
+  const store = useAppStore.getState();
+  if (nodeType === 'ai-text' || nodeType === 'ai-shotlist') {
+    const model = nodeData?.model || store.projects?.find((item) => item.id === store.currentProjectId)?.settings?.defaultModels?.text;
+    if (model && isCodexTextRef(model)) return { model, provider: CODEX_EXTERNAL_PROVIDER_ID };
   }
   // 2) localStorage 偏好
   const prefs = loadModelPrefs();
@@ -39,7 +46,6 @@ export function resolveEffectiveModel(nodeType: string, nodeData?: BaseNodeData)
     }
   }
   // 3) config generalModels
-  const store = useAppStore.getState();
   const generalModels = store.config?.generalModels || [];
   const matched = generalModels.find((gm) =>
     CATEGORY_TO_NODE_TYPES[gm.category as GeneralModelCategory]?.includes(nodeType as NodeType),
@@ -195,7 +201,6 @@ export function createPresetNode(
 
   const newNodeId = generateId();
 
-  // 回退读取模型：节点 data → localStorage 偏好 → config generalModels
   const effectiveModel = resolveEffectiveModel(nodeType, sourceNode.data);
 
   const provider = (resolved.override?.provider || effectiveModel?.provider || sourceNode.data.provider) as string;

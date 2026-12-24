@@ -108,7 +108,7 @@ export type ChatManagedOperation =
   | { kind: 'preview_creation_profile'; profile: CreationProfileOption }
   | { kind: 'apply_creation_profile'; selection: CreationProfileSelection | null }
   | { kind: 'save_team_profile'; profile: AgentTeamProfile }
-  | { kind: 'refresh_external_agents' }
+  | { kind: 'refresh_external_agents'; preferCache?: true }
   | { kind: 'edit_team_graph'; taskId: string; graph: TeamGraphDefinition; expected: { revision: number; boardRevision: number } }
   | { kind: 'resolve_dispatch'; taskId: string; dispatchId: string; decision: 'verified_completed' | 'abandoned' }
   | { kind: 'branch_conversation'; messageId: string }

@@ -1,6 +1,7 @@
 import type { StoryGraph, StoryGraphCandidates, StoryGraphCandidateSelection, StoryGraphEdge, StoryGraphEvidence, StoryGraphExtractionProgress, StoryGraphExtractionRequest, StoryGraphNode, StoryGraphPatch, StoryGraphSource } from '../types/storyGraph';
 import { t } from '../i18n';
 import { generateText } from './ai/generateText';
+import { isCodexTextRef } from './ai/codexTextModel';
 import { applyStoryGraphPatch, hashStoryGraphSource, normalizeStoryGraph, normalizeStoryGraphEdge, normalizeStoryGraphNode, storyGraphJsonBytes, validateStoryGraphEvidence } from './storyGraphService';
 
 export const STORY_GRAPH_EXTRACTION_LIMITS = { calls: 8, chunkChars: 12000, candidateBytes: 128 * 1024, sourceCount: 64, sourceChars: 2000000 } as const;
@@ -144,7 +145,8 @@ export async function extractStoryGraphCandidates(request: StoryGraphExtractionR
   boundedText(frozen.seriesId); boundedText(frozen.sessionId); boundedText(frozen.graphId);
   if (!Number.isSafeInteger(frozen.graphRevision) || frozen.graphRevision < 0) return fail();
   const model = record(frozen.model, ['model', 'provider', 'fingerprint']);
-  boundedText(model.model); boundedText(model.provider); boundedText(model.fingerprint, 256);
+  const codex = typeof model.model === 'string' && isCodexTextRef(model.model);
+  boundedText(model.model, codex ? 256 : 180); boundedText(model.provider); boundedText(model.fingerprint, 256);
   if (model.provider === 'comfyui' || model.provider === 'runninghubwf') throw new Error('请选择已配置的普通文本模型');
   if (!Array.isArray(frozen.sources) || !frozen.sources.length) {
     throw new Error(t('请先保存所选分集的大纲或正文，再提取故事图谱'));
@@ -177,7 +179,12 @@ export async function extractStoryGraphCandidates(request: StoryGraphExtractionR
   options.onProgress?.({ completedCalls: 0, totalCalls: selected.length, completedSources: 0, totalSources: sources.length });
   for (const chunk of selected) {
     await check();
-    const raw = await generateText({ prompt: promptForChunk(chunk), model: frozen.model.model, provider: frozen.model.provider, signal: options.signal });
+    // 证据必须来自当前片段。不同集、段落和稿件版本各自隔离。
+    const raw = await generateText({ prompt: promptForChunk(chunk), model: frozen.model.model, provider: frozen.model.provider,
+      signal: options.signal,
+      ...(codex ? { codexScope: { projectId: chunk.source.episodeId, objectType: 'story-graph',
+        objectId: JSON.stringify([frozen.seriesId, frozen.graphId, chunk.source.part, chunk.source.sourceHash, chunk.start]) } } : {}),
+    });
     await check();
     result.callsUsed += 1;
     const candidate = parseChunk(raw, chunk);

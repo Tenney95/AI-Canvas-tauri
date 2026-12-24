@@ -4,6 +4,7 @@
 import { Icon } from '@iconify/react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -30,6 +31,7 @@ import {
 } from '../services/ai/modelCatalog';
 import { hasVisionInputCapability } from '../services/ai/textModelCapabilities';
 import QualityRatioSelector from './nodes/shared/QualityRatioSelector';
+import { useCodexTextModels } from './nodes/shared/useCodexTextModels';
 import StyleSelector from './nodes/shared/StyleSelector';
 import VideoParamSelector from './nodes/shared/VideoParamSelector';
 import PopupCloseButton from './shared/PopupCloseButton';
@@ -257,6 +259,7 @@ export default function ProjectSettingsPopover({
     return [...options.values()];
   }, [customStyles]);
 
+  const codex = useCodexTextModels({ active: isOpen, value: draft.defaultModels?.text });
   const modelGroups = useMemo(() => {
     const groups = Object.fromEntries(
       MODEL_ROWS.map((row) => {
@@ -653,11 +656,12 @@ export default function ProjectSettingsPopover({
                 <div className="grid gap-2">
                   {MODEL_ROWS.map((row) => {
                     const selectedModel = draft.defaultModels?.[row.kind] ?? '';
-                    const selectedModelVisible = !selectedModel || modelGroups[row.kind].some((group) =>
+                    const text = row.kind === 'text';
+                    const selectedModelVisible = !selectedModel || (text && !!codex.selection) || modelGroups[row.kind].some((group) =>
                       group.options.some((option) => option.value === selectedModel),
                     );
-                    return (
-                      <label key={row.kind} className="grid grid-cols-[72px_minmax(0,1fr)] items-center gap-3">
+                    return <Fragment key={row.kind}>
+                      <label className="grid grid-cols-[72px_minmax(0,1fr)] items-center gap-3">
                         <span className="flex items-center gap-2 text-xs text-canvas-text-secondary">
                           <Icon icon={row.icon} className={`h-3.5 w-3.5 ${row.colorClass}`} />
                           {row.label}
@@ -671,7 +675,8 @@ export default function ProjectSettingsPopover({
                           options={[
                             { value: '', label: t('跟随应用默认') },
                             ...(!selectedModelVisible
-                              ? [{ value: selectedModel, label: `${t('已隐藏')} · ${selectedModel}`, disabled: true }]
+                              ? [{ value: selectedModel, label: text && codex.bound ? codex.placeholder
+                                : `${t('已隐藏')} · ${selectedModel}`, disabled: true }]
                               : []),
                             ...modelGroups[row.kind].map((group) => ({
                               label: group.name,
@@ -680,10 +685,18 @@ export default function ProjectSettingsPopover({
                                 label: option.hint ? `${option.label}（${option.hint}）` : option.label,
                               })),
                             })),
+                            ...(text && codex.visible ? [{ label: codex.description, options: codex.options }] : []),
                           ]}
                         />
                       </label>
-                    );
+                      {text && codex.selection && codex.efforts.length > 0 && (
+                        <label className="grid grid-cols-[72px_minmax(0,1fr)] items-center gap-3">
+                          <span className="text-xs text-canvas-text-secondary">{t('思考强度')}</span>
+                          <Select value={codex.selection.value} aria-label={t('思考强度')}
+                            className="w-full" options={codex.efforts} onChange={(value) => handleModelChange('text', value)} />
+                        </label>
+                      )}
+                    </Fragment>;
                   })}
                   <label className="grid grid-cols-[72px_minmax(0,1fr)] items-center gap-3">
                     <span className="flex items-center gap-2 text-xs text-canvas-text-secondary">

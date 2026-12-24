@@ -76,7 +76,7 @@ import { cancelMainReferencePreview, handleDetachedReferencePreviewAction } from
 import { normalizeExecutionSelection, normalizeTeamProfile } from './teams/teamProfileService';
 import { appendTeamInstruction, readTeamTaskArtifact } from './teams/teamInvocationService';
 import { creationProfileOptions, previewCreationProfileOption, captureCreationProfile, resolveCreationTeamProfile } from '../creationProfiles/creationProfileService';
-import { getExternalAgentCatalog, readExternalAgentCatalog } from './externalAgents/externalAgentService';
+import { getExternalAgentCatalog, readExternalAgentCatalog, subscribeExternalAgentCatalog } from './externalAgents/externalAgentService';
 import { editTeamGraph } from './teams/teamRuntime';
 import { resolveAgentDispatchOutcome } from './agentDurabilityService';
 import { saveConversation } from './chatHistoryService';
@@ -472,7 +472,7 @@ export async function executeManagedChatOperation(operation: ChatManagedOperatio
   conversationId?: string, draft?: string, assertCurrent?: () => void): Promise<unknown> {
   const allowedKeys: Record<ChatManagedOperation['kind'], readonly string[]> = {
     preview_creation_profile: ['kind', 'profile'], apply_creation_profile: ['kind', 'selection'], save_team_profile: ['kind', 'profile'],
-    refresh_external_agents: ['kind'], edit_team_graph: ['kind', 'taskId', 'graph', 'expected'],
+    refresh_external_agents: ['kind', 'preferCache'], edit_team_graph: ['kind', 'taskId', 'graph', 'expected'],
     resolve_dispatch: ['kind', 'taskId', 'dispatchId', 'decision'], branch_conversation: ['kind', 'messageId'],
     team_result: ['kind', 'taskId', 'action'], amend_team_task: ['kind', 'taskId', 'instruction'],
   };
@@ -499,7 +499,12 @@ export async function executeManagedChatOperation(operation: ChatManagedOperatio
     throw new Error('请在剧本工作台调整本集创作组合配置');
   }
   if (operation.kind === 'refresh_external_agents') {
-    const catalog = await getExternalAgentCatalog(true);
+    if (operation.preferCache !== undefined && operation.preferCache !== true) throw new Error('窗口操作参数无效');
+    if (operation.preferCache) {
+      const cached = readExternalAgentCatalog();
+      if (cached.some((entry) => entry.available && entry.executionFingerprint && entry.models.length)) return cached;
+    }
+    const catalog = await getExternalAgentCatalog(!operation.preferCache);
     assertScope();
     return catalog;
   }
@@ -1034,6 +1039,7 @@ export function createDetachedChatSyncController(
   let unsubscribeStore: (() => void) | undefined;
   let unsubscribeFileGrants: (() => void) | undefined;
   let unsubscribeImagePreviews: (() => void) | undefined;
+  let unsubscribeExternalAgents: (() => void) | undefined;
   let unsubscribeSession: (() => void) | undefined;
 
   const resetSyncState = () => {
@@ -1183,6 +1189,7 @@ export function createDetachedChatSyncController(
     });
     unsubscribeFileGrants = subscribeFileGrants(() => sync());
     unsubscribeImagePreviews = subscribeChatImagePreviews(() => sync());
+    unsubscribeExternalAgents = subscribeExternalAgentCatalog(() => sync(true));
 
     const listenerCleanup = await initListener(
       (action) => {
@@ -1298,6 +1305,8 @@ export function createDetachedChatSyncController(
     unsubscribeFileGrants = undefined;
     unsubscribeImagePreviews?.();
     unsubscribeImagePreviews = undefined;
+    unsubscribeExternalAgents?.();
+    unsubscribeExternalAgents = undefined;
     unsubscribeSession?.();
     unsubscribeSession = undefined;
     cleanupListener?.();

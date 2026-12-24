@@ -10,6 +10,7 @@ import {
 } from '../types/episodeAssets';
 import { resolveDramaAssetImageRef } from './dramaAssetPrompt';
 import { generateText } from './ai/generateText';
+import { isCodexTextRef } from './ai/codexTextModel';
 import { normalizeAssetKey } from './dramaAssetExtract';
 import { copyGlobalDramaAssetsToProject } from './dramaAssetTransferService';
 import { expandCharacterWeaponDependencies, remapCharacterWeaponIds } from './characterWeapons';
@@ -232,7 +233,9 @@ export async function extractEpisodeAssetCandidates(input: {
   const prompt = [buildSeriesAssetExtractionPrompt(input.kind, context.script),
     '本集提取要求：只分析上面的本集正文；firstSeen 填首次出现场次及可核对的原文短引，appearances 列本集出现场次；没有明确依据时不补全设定。',
   ].join('\n\n');
-  const raw = await generateText({ prompt, model: model.model, provider: model.provider });
+  const raw = await generateText({ prompt, model: model.model, provider: model.provider,
+    ...(isCodexTextRef(model.model)
+      ? { codexScope: { projectId: input.episodeId, objectType: 'episode-assets', objectId: input.kind } } : {}) });
   assertContext(context);
   const parsed = parseAssetExtractionCandidates(input.kind, raw);
   const assets = parsed[key];

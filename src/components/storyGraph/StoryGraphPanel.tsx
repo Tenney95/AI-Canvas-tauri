@@ -16,6 +16,7 @@ import Select from '../shared/Select';
 import Tabs from '../shared/Tabs';
 import ModalOverlay from '../shared/ModalOverlay';
 import ModelSelector from '../nodes/shared/ModelSelector';
+import type { ExternalAgentDescriptor } from '../../types/externalAgent';
 import StoryGraphNode, { type StoryGraphFlowNode } from './StoryGraphNode';
 import StoryGraphRelationEdge, { type StoryGraphFlowEdge } from './StoryGraphEdge';
 import StoryGraphDetails from './StoryGraphDetails';
@@ -28,6 +29,8 @@ export interface StoryGraphPanelProps {
   currentEpisodeId?: string;
   assets: StoryGraphAssetOption[];
   modelGroups: ModelGroup[];
+  codexCatalog?: ExternalAgentDescriptor[];
+  onRefreshCodexCatalog?: (force: boolean) => Promise<void>;
   theme?: 'dark' | 'light';
   extraction?: StoryGraphExtractionState;
   disabled?: boolean;
@@ -154,7 +157,8 @@ function CandidateReview({ candidate, nodes, disabled, onAdopt, onDiscard, onClo
   </>;
 }
 
-function StoryGraphPanelContent({ view, filter = EMPTY_FILTER, episodes, currentEpisodeId, assets, modelGroups, theme, extraction, disabled = false,
+function StoryGraphPanelContent({ view, filter = EMPTY_FILTER, episodes, currentEpisodeId, assets, modelGroups, codexCatalog, onRefreshCodexCatalog,
+  theme, extraction, disabled = false,
   onFilterChange, onReadDetail, onPatch, onLocateEvidence, onResolveEvidence, onExtract, onCancelExtraction, onDiscardCandidates, onAdoptCandidates, onDirtyChange, onEditorStateChange }: StoryGraphPanelProps) {
   const t = useT();
   const id = useId();
@@ -461,7 +465,8 @@ function StoryGraphPanelContent({ view, filter = EMPTY_FILTER, episodes, current
           <input id={`${id}-part-${part}`} type="checkbox" className="ui-checkbox" checked={extractParts.includes(part)} onChange={(event) => setExtractParts((current) => event.target.checked ? [...current, part] : current.filter((entry) => entry !== part))} />
           <label htmlFor={`${id}-part-${part}`}>{part === 'script' ? t('本集剧本') : t('本集大纲')}</label></span>)}</fieldset>
         <div className="ui-field"><span className="ui-label">{t('提取使用的文本模型')}</span><ModelSelector size="sm" nodeType="ai-text" persistPreference={false} theme={theme} selectedModel={extractModel}
-          configuredGroupsOverride={modelGroups} generalModelsOverride={EMPTY_MODELS} onSelect={(model) => setExtractModel(model.value)} /></div>
+          configuredGroupsOverride={modelGroups} generalModelsOverride={EMPTY_MODELS} codexCatalog={codexCatalog}
+          onRefreshCodexCatalog={onRefreshCodexCatalog} onSelect={(model) => setExtractModel(model.value)} /></div>
         <p className="ui-hint">{t('开始后会产生所选模型用量；结果先进入候选，采纳前不会修改正式图。')}</p>
       </div><footer className="flex justify-end gap-2 border-t border-canvas-border p-3"><button type="button" className="ui-btn ui-btn--sm ui-btn--ghost" onClick={() => setExtractOpen(false)}>{t('取消')}</button>
         <button type="button" className="ui-btn ui-btn--sm ui-btn--primary" disabled={writeLocked || !extractEpisodes.length || !extractParts.length || !extractModel}

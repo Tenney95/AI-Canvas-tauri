@@ -14,6 +14,7 @@ import type { BaseNodeData, ImagePostProcess, ModelOption } from '../../types';
 import { generateShotlistRows } from '../../services/shotlistService';
 import type { TextGenerationResult } from '../../types/aiTypes';
 import { generateText, generateTextResult } from '../../services/aiService';
+import { isCodexTextRef } from '../../services/ai/codexTextModel';
 import { useNodeModelParameterActions } from './useNodeModelParameterActions';
 import PromptPanel from './shared/PromptPanel';
 import VolcengineCostEstimate from './shared/VolcengineCostEstimate';
@@ -593,6 +594,7 @@ function AINodeDialog() {
           prompt: effectivePrompt,
           model: nodeModel,
           provider: nodeProvider,
+          ...(isCodexTextRef(nodeModel) ? { nodeId: submittingNodeId } : {}),
         };
         const result: TextGenerationResult = localComfyTask
           ? await generateTextResult({ ...textParams, nodeId: submittingNodeId,

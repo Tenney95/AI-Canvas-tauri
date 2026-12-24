@@ -1,4 +1,5 @@
 import type { GeneralModelConfig } from '../../types';
+import { isCodexTextRef } from './codexTextModel';
 
 export interface TextModelContextSpec {
   /** 模型上下文窗口（token，估算口径） */
@@ -50,7 +51,7 @@ const VISION_TEXT_MODEL_PATTERNS: RegExp[] = [
  * 调用方有模态声明时应使用 hasVisionInputCapability，保留用户与渠道的明确限制。
  */
 export function isVisionCapableTextModel(modelId: string): boolean {
-  return VISION_TEXT_MODEL_PATTERNS.some((pattern) => pattern.test(modelId));
+  return !isCodexTextRef(modelId) && VISION_TEXT_MODEL_PATTERNS.some((pattern) => pattern.test(modelId));
 }
 
 /** 显式能力优先；旧模型缺少声明时保留受限的 ID 目录兼容判断。 */

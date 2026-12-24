@@ -1,12 +1,16 @@
 /**
  * AI 执行层共享类型，覆盖生成参数、模型协议、轮询映射以及各媒体结果结构。
  */
+import type { CodexTextScope } from '../services/ai/codexTextModel';
+
 export interface AIGenerateParams {
   prompt: string;
   model: string;      // model value (e.g. 'ppio/qwen/qwen3.5-397b-a17b')
   provider: string;   // provider id (e.g. 'ppio')
   /** 关联的节点 ID（用于中断恢复） */
   nodeId?: string;
+  /** 仅供本次 Codex 文字任务使用。指定节点只绑定上下文，不会追加未选中的连线素材。 */
+  codexScope?: CodexTextScope;
   /** 可选取消信号，仅用于当前调用，不持久化。 */
   signal?: AbortSignal;
   /** 追加到消息末尾的图片；文本/VLM 请求统一转换为受限 Base64 data URL。 */

@@ -119,7 +119,7 @@ export type ScriptWorkbenchAction =
   | { type: 'set_team_mode'; value: AgentMode } | { type: 'save_team_profile'; profile: AgentTeamProfile }
   | { type: 'preview_creation_profile'; profile: CreationProfileOption }
   | { type: 'apply_creation_profile'; selection: CreationProfileSelection | null }
-  | { type: 'refresh_external_agents' }
+  | { type: 'refresh_external_agents'; force?: boolean }
   | { type: 'story_graph_filter'; filter: StoryGraphFilter }
   | { type: 'story_graph_detail'; selection: StoryGraphSelection }
   | { type: 'story_graph_patch'; patch: StoryGraphPatch; expectedRevision: number }

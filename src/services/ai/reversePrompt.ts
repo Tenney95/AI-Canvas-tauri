@@ -14,6 +14,7 @@ import { resolveEffectiveModel } from '../../components/nodes/shared/toolbar/pre
 import { getConfiguredModelGroups } from './modelCatalog';
 import { hasVisionInputCapability } from './textModelCapabilities';
 import { generateText } from './generateText';
+import { isCodexTextRef, type CodexTextScope } from './codexTextModel';
 
 export type ReversePromptKind = 'image' | 'images' | 'video' | 'text';
 export type ReversePromptOutput = 'positive' | 'negative' | 'positive-negative';
@@ -67,9 +68,11 @@ export const REVERSE_PROMPT_SOURCE_LABELS: Record<ReversePromptKind, string> = {
  * 顺序：节点偏好模型（能读图就直接用）→ 已配置的内置模型 → 通用模型 → 退回偏好模型。
  */
 export function resolveVisionTextModel(): { model: string; provider: string } | null {
+  const preferred = resolveEffectiveModel('ai-text');
+  // 项目明确指定了仅文字的 Codex，识图时请用户另选，避免自动改用其他厂商。
+  if (isCodexTextRef(preferred?.model)) return null;
   const config = useAppStore.getState().config;
   const configured = getConfiguredModelGroups(config, 'ai-text').flatMap((group) => group.models);
-  const preferred = resolveEffectiveModel('ai-text');
   const preferredOption = configured.find((model) => model.value === preferred?.model);
   const preferredGeneral = preferred?.provider === 'general'
     ? config.generalModels?.find((model) => `general/${model.id}` === preferred.model) : undefined;
@@ -95,6 +98,7 @@ export function isImageInputRejected(message: string): boolean {
 
 export interface ReversePromptOptions {
   kind: ReversePromptKind;
+  codexScope?: CodexTextScope;
   imageUrls: string[];
   model: string;
   provider: string;
@@ -174,6 +178,7 @@ export async function reversePrompt(options: ReversePromptOptions): Promise<stri
       prompt,
       model: options.model,
       provider: options.provider,
+      ...(options.codexScope ? { codexScope: options.codexScope } : {}),
       imageUrls: options.imageUrls,
       signal: options.signal,
     });

@@ -257,6 +257,7 @@ export async function optimizeImagePrompt(textModelId: string): Promise<void> {
     updateChoice(choice, { optimizationNodeId, textModelId });
     choice.controller.signal.throwIfAborted();
     await streamAssistantReply({ projectId: state.currentProjectId!, modelId: model.selectionId,
+      ...(model.transport === 'codex' ? { codexScope: { projectId: state.currentProjectId, nodeId: source.id } } : {}),
       systemPrompt: rules, userMessage: assignment, tools: [], trackAbort: false,
       resolveVisualReferences: false, signal: choice.controller.signal,
       onEvent(event) {

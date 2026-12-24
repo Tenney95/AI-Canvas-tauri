@@ -6,6 +6,7 @@ import { derivedNodePlacement } from '../../store/store.utils';
 import { assertProjectFileReference, readVerifiedProjectFile, sha256Hex, writeImmutableProjectFile } from '../fs/projectFiles';
 import type { MediaReference } from '../../types/aiTypes';
 import { generateText } from '../ai/generateText';
+import { isCodexTextRef } from '../ai/codexTextModel';
 import { TextVideoInputError } from '../ai/textVideoInput';
 import { buildNodeFileName, getAssetUrlFromPath, isTauriEnv, saveDataUrlToProjectData } from '../fileService';
 import { registerCanvasDerivation, isCanvasDerivationFresh, completeCanvasDerivation } from '../canvasDerivationGuard';
@@ -178,7 +179,11 @@ export function captureShotInputs(runtime: Runtime, options: ShotTextInput) {
   async function requestText(prompt: string, { signal, assertFresh }: ShotContext) {
     const checkInputs = () => { assertFresh(); assertCurrent(); };
     checkInputs();
-    const request = { prompt, model: options.model, provider: options.provider, nodeId: options.nodeId, signal };
+    // 导演台只发送显式选中的素材。Codex 借节点续聊，不能把未引用的连线媒体附在请求中。
+    const request = { prompt, model: options.model, provider: options.provider, signal,
+      ...(isCodexTextRef(options.model)
+        ? { codexScope: { projectId, nodeId: options.nodeId } }
+        : { nodeId: options.nodeId }) };
     const reply = videoReference ? await generateText(request, {
       reference: videoReference,
       assertCurrent: checkInputs,

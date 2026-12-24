@@ -27,6 +27,7 @@ const hooks = vi.hoisted(() => ({
   dirty: false,
   container: null as HTMLDivElement | null,
   panelState: {} as AppState,
+  executeManaged: vi.fn(),
   estimateUsage: vi.fn((_messages: unknown, _summary: unknown, _model: unknown) => null),
   submit: vi.fn((_options: { content: string; conversationId: string; onProgress?: () => void }) => ({
     status: 'started', userMessageId: 'sent-user', assistantMessageId: 'sent-assistant',
@@ -115,6 +116,7 @@ vi.mock('../../src/services/ai/generationRuntime', () => ({
 }));
 vi.mock('../../src/services/chat/contextManager', () => ({ estimateConversationUsage: hooks.estimateUsage }));
 vi.mock('../../src/services/chat/detachedChatSyncController', () => ({
+  executeManagedChatOperation: hooks.executeManaged,
   buildChatModelCatalog: () => ({ assistantModelGroups: [], mediaModelOptions: [], mediaModelAvailability: {} }),
   createDetachedChatSyncController: () => ({ start: async () => {}, dispose: () => {} }),
 }));
@@ -134,6 +136,7 @@ import MessageBubble from '../../src/components/chat/MessageBubble';
 import CreationProfilePicker from '../../src/components/shared/creationProfiles/CreationProfilePicker';
 import type { ChatStateSnapshot } from '../../src/services/chat/chatWindowService';
 import * as chatWindowService from '../../src/services/chat/chatWindowService';
+import { CODEX_EXTERNAL_CAPABILITIES } from '../../src/services/chat/externalAgents/externalAgentRegistry';
 import { setLocale } from '../../src/i18n';
 
 function createMessage(
@@ -220,8 +223,10 @@ function scrollContainer(): HTMLDivElement {
 
 function renderPanel(props: ComponentProps<typeof ChatPanel> = {}): ReactElement {
   hooks.stateCursor = hooks.refCursor = hooks.memoCursor = hooks.effectCursor = 0;
+  hooks.layoutEffects = [];
   hooks.pendingEffects = [];
   const tree = ChatPanel(props);
+  hooks.layoutEffects.forEach((effect) => effect());
   hooks.pendingEffects.forEach((effect) => effect());
   return tree;
 }
@@ -622,6 +627,87 @@ describe('ChatMessages', () => {
     });
     expect(render(bindConversation(second, 'conversation-b')).inputValue).toBe('');
     expect(render(bindConversation(first, 'conversation-a')).inputValue).toBe('只属于 A 页的欢迎建议');
+  });
+
+  it('主窗合并重复的 Codex 冷加载，切换会话后旧请求不再锁定菜单或回填失败状态', async () => {
+    preparePanel([]);
+    let rejectOld!: (reason: Error) => void;
+    const pending = new Promise<never>((_, reject) => { rejectOld = reject; });
+    hooks.executeManaged.mockResolvedValue([]).mockReturnValueOnce(pending);
+    const input = () => panelChild<{
+      onRefreshCodex: (force: boolean) => Promise<void>;
+      codexRefreshing: boolean;
+      codexRefreshFailed: boolean;
+    }>(renderPanel(), 'chat-input');
+    const first = input().onRefreshCodex(false);
+    const second = input().onRefreshCodex(false);
+    await Promise.resolve();
+    expect(hooks.executeManaged).toHaveBeenCalledTimes(1);
+    expect(hooks.executeManaged.mock.calls[0].slice(0, 3)).toEqual([
+      { kind: 'refresh_external_agents', preferCache: true }, 'project', 'conversation-1',
+    ]);
+    expect(input().codexRefreshing).toBe(true);
+
+    const next = { ...hooks.panelState.conversations[0], id: 'conversation-2' };
+    hooks.panelState = { ...hooks.panelState, activeConversationId: next.id,
+      conversations: [...hooks.panelState.conversations, next] };
+    renderPanel();
+    await Promise.resolve();
+    expect(input().codexRefreshing).toBe(false);
+    rejectOld(new Error('旧会话加载失败'));
+    await Promise.all([first, second]);
+    expect(input().codexRefreshFailed).toBe(false);
+    await input().onRefreshCodex(false);
+    expect(hooks.executeManaged).toHaveBeenCalledTimes(2);
+    expect(hooks.executeManaged.mock.calls[1][2]).toBe(next.id);
+  });
+
+  it('独立助手选中快照中的 Codex 模型不重复读取，手动刷新才强制探测', async () => {
+    preparePanel([]);
+    const selection = { kind: 'codex' as const, modelId: 'astra', effort: 'low', executionFingerprint: 'a'.repeat(64) };
+    const snapshot: ChatStateSnapshot = {
+      conversations: hooks.panelState.conversations, activeConversationId: 'conversation-1',
+      messages: [], agentTasks: [], projectId: 'project', generalModels: [], assistantModelGroups: [],
+      mediaModelOptions: [], nodes: [], dramaAssets: { version: 2, characters: [], scenes: [], props: [] },
+      skillOptions: [], composerDraft: '', composerDrafts: {}, panelView: 'chat',
+      externalAgents: [{ id: 'codex-app-server', name: 'Codex', available: true, authMode: 'chatgpt',
+        executionFingerprint: selection.executionFingerprint, capabilities: CODEX_EXTERNAL_CAPABILITIES,
+        models: [{ id: 'astra', name: 'Astra', reasoningEfforts: ['low'], defaultReasoningEffort: 'low' }] }],
+    };
+    const emit = vi.spyOn(chatWindowService, 'emitAction').mockResolvedValue(undefined);
+    const request = vi.spyOn(chatWindowService, 'requestManagedChatOperation').mockResolvedValue(snapshot.externalAgents);
+    const input = () => panelChild<{
+      onCodexChange: (value: typeof selection) => void;
+      onRefreshCodex: (force: boolean) => Promise<void>;
+      executionSelection: typeof selection;
+      codexRefreshing: boolean;
+      codexRefreshFailed: boolean;
+    }>(renderPanel({ detached: true, detachedSnapshot: snapshot }), 'chat-input');
+    input().onCodexChange(selection);
+    expect(emit.mock.calls[0][0]).toMatchObject({ type: 'set_execution_selection', selection });
+    snapshot.conversations = [{ ...snapshot.conversations[0], executionSelection: selection }];
+    expect(input().executionSelection).toEqual(selection);
+    await Promise.resolve();
+    expect(input().codexRefreshing).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+    await input().onRefreshCodex(true);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0].slice(0, 3)).toEqual(['project', 'conversation-1', { kind: 'refresh_external_agents' }]);
+    expect(hooks.executeManaged).not.toHaveBeenCalled();
+
+    // 同一身份的设置查询先推送了可用目录，仍未返回的空目录读取不能继续锁住菜单。
+    const ready = snapshot.externalAgents!;
+    let fail!: () => void;
+    request.mockReturnValueOnce(new Promise((_, reject) => { fail = () => reject(new Error('过期查询')); }));
+    snapshot.externalAgents = [{ ...ready[0], models: [] }];
+    input();
+    await Promise.resolve();
+    expect(input().codexRefreshing).toBe(true);
+    snapshot.externalAgents = ready;
+    expect(input().codexRefreshing).toBe(false);
+    fail();
+    await Promise.resolve();
+    expect(input().codexRefreshFailed).toBe(false);
   });
 
   it('switches between Codex and the project model in the same conversation', () => {

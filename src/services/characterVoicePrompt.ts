@@ -44,6 +44,8 @@ export async function generateCharacterVoicePrompt(
     const output = await streamAssistantReply({
       projectId: scopeId,
       resolvedModel: model,
+      ...(model.transport === 'codex'
+        ? { codexScope: { projectId: projectId ?? null, objectType: 'character', objectId: character.id } } : {}),
       systemPrompt: instructions,
       userMessage,
       signal: requestSignal,
