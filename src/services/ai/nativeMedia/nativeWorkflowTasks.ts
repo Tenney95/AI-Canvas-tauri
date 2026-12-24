@@ -14,7 +14,7 @@ import { createNativeWorkflowReceipt, beginNativeWorkflowSubmission, retainNativ
   type NativeWorkflowDescriptor, type NativeWorkflowReceipt, type NativeWorkflowTask } from '../../indexedDb/nativeWorkflowRepository';
 import { retainNativeMediaOutputs } from '../../indexedDb/nativeMediaCollectionRepository';
 import { isSavedComfyVideo, nativeMediaLocalOutputs } from './nativeMediaCollection';
-import { readNativeMediaLocalResult } from './nativeMediaLocalResult';
+import { NativeMediaResultMissingError, readNativeMediaLocalResult } from './nativeMediaLocalResult';
 import { persistNativeMediaResult } from './nativeMediaResultPersistence';
 import { PollTaskFailedError } from '../../pollTask';
 import { getHttpResponseError } from '../httpUtils';
@@ -33,8 +33,10 @@ export { nativeWorkflowDigest, isNativeWorkflowExecution } from './nativeWorkflo
 export const isNativeWorkflowTask = (record: NativeMediaTaskRecord) => record.recovery?.kind === 'workflow';
 function pending(record: NativeMediaTaskRecord, queryError?: unknown): Error {
   const { operationId, localResults, remoteTaskId, status } = record;
-  const queryMessage = getComfyRecoverableQueryMessage(queryError);
-  const error = new Error(`${queryMessage ? `${queryMessage} ` : ''}工作流原操作 ${operationId} 已保留，请在原画布继续查询；提交未知不会重新生成。`);
+  const cloudVideo = record.category === 'video' && record.providerConfigId !== 'comfyui';
+  const queryMessage = cloudVideo ? undefined : getComfyRecoverableQueryMessage(queryError);
+  const error = new Error(`${queryMessage ? `${queryMessage} ` : ''}工作流原操作 ${operationId} 已保留，请在原画布继续查询；提交未知不会重新生成。`,
+    cloudVideo && queryError !== undefined ? { cause: queryError } : undefined);
   error.name = 'NativeMediaTaskPending';
   return Object.assign(error, { nativeOperationId: operationId, localResultAvailable: !!localResults?.length,
     remoteTaskKnown: status === 'submitted' && !!remoteTaskId });
@@ -117,18 +119,39 @@ export async function cancelNativeWorkflowNodeTask(context: CanvasContext, nodeI
   if (deleting) return unconfirmed ? record : undefined;
   return record.status === 'failed' ? undefined : record;
 }
+type RetainedWorkflowOutput = { file: NativeMediaLocalOutput; missing: boolean };
 async function saveOutputs(record: NativeMediaTaskRecord, outputs: readonly CloudWorkflowOutput[], signal?: AbortSignal,
-  assertCurrent?: () => void, mediaDownloadAccess?: MediaDownloadAccess, taskId?: string): Promise<NativeMediaLocalOutput[]> {
+  assertCurrent?: () => void, mediaDownloadAccess?: MediaDownloadAccess, taskId?: string,
+  retained?: readonly RetainedWorkflowOutput[]): Promise<NativeMediaLocalOutput[]> {
   if (!outputs.length || outputs.length > 128) throw new Error('原工作流产物集合为空或超过上限，未截断交付');
   const files: NativeMediaLocalOutput[] = [];
+  // 回执把首个匹配类型的产物置顶。还原原序号后只补取已确认缺失的文件。
+  const previous = retained?.slice();
+  if (previous) {
+    const first = outputs.findIndex((output) => output.kind === record.category);
+    if (first < 0 || previous.length !== outputs.length) throw new Error('原工作流候选集合已变化');
+    const [primary] = previous.splice(0, 1);
+    previous.splice(first, 0, primary);
+    if (previous.some(({ file }, i) => file.category !== outputs[i].kind)) throw new Error('原工作流候选顺序已变化');
+  }
   // 同步返回的字节须先归入原根；其余查询可取消并按原taskID重查，不向另一集投递。
   for (const output of outputs) {
-    signal?.throwIfAborted(); assertCurrent?.();
+    if (taskId) { signal?.throwIfAborted(); assertCurrent?.(); }
+    const kept = previous?.[files.length];
+    if (kept && !kept.missing) { files.push(kept.file); continue; }
     const label = output.kind === 'image' ? record.namedRootImageLabel : output.kind === 'video' ? record.namedRootVideoLabel : undefined;
+    const video = output.kind === 'video' && record.providerConfigId !== 'comfyui';
+    const assertStorageCurrent = video && taskId ? async () => {
+      assertCurrent?.();
+      if (!await isNativeMediaLeaseCurrent(record)) throw new Error('原工作流视频任务已变化，原回执保留');
+      assertCurrent?.();
+    } : assertCurrent;
+    const retryVideoDownload = video && !taskId ? { signal, assertCurrent } : video;
     files.push(await persistNativeMediaResult(output.url, record.canvasId, { category: output.kind, namedRootVideo: record.namedRootVideo,
       candidate: { record, taskId, ordinal: files.length },
       namedRootImage: Boolean(record.namedRootImageLabel), label: label || '原工作流产物', missingFileMessage: '原工作流产物尚未完整保存，可继续查询原任务',
-      signal, assertCurrent, mediaDownloadAccess }));
+      ...(output.kind === 'video' ? { retryVideoDownload } : {}),
+      ...(taskId ? { signal, assertCurrent: assertStorageCurrent } : {}), mediaDownloadAccess }));
   }
   const first = files.findIndex((file) => file.category === record.category);
   if (first < 0) throw new Error('原工作流没有请求类型的产物');
@@ -197,7 +220,11 @@ export async function submitNativeWorkflowTask(input: {
       if (result.taskId && receipt.submissions[index].state !== 'submitted') await received(result.taskId, result.recoveryContext);
       if (input.synchronous) {
         if (result.taskId || !result.outputs?.length) throw new Error('同步工作流未返回完整产物，不伪造远端任务 ID');
-        const files = await saveOutputs(record, result.outputs, undefined, undefined, input.mediaDownloadAccess);
+        const files = await saveOutputs(record, result.outputs, input.signal, () => {
+          if (!isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })) {
+            throw new Error('原画布已切换，原工作流回执及产物保留');
+          }
+        }, input.mediaDownloadAccess);
         ({ record, receipt } = await retainNativeWorkflowSyncOutputs(record, slot.id, files));
         record = await retainNativeMediaOutputs(record, files);
       } else if (!result.taskId) throw new Error('工作流未返回原任务 ID，请到平台核对');
@@ -406,6 +433,10 @@ export async function resumeNativeWorkflowTask(operationId: string, externalSign
   const controller = new AbortController(), abort = () => controller.abort();
   externalSignal?.addEventListener('abort', abort, { once: true }); if (externalSignal?.aborted) controller.abort();
   const assertCurrent = () => { controller.signal.throwIfAborted(); if (!isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })) throw new Error('原画布已切换，原工作流回执及产物保留'); };
+  const cloudVideo = record.category === 'video' && !comfyVideo;
+  const readOutput = (file: NativeMediaLocalOutput) => cloudVideo
+    ? readNativeMediaLocalResult(record.canvasId, file, { retryVideoDownload: true, signal: controller.signal, assertCurrent })
+    : readNativeMediaLocalResult(record.canvasId, file);
   const unsubscribe = useAppStore.subscribe(() => { try { assertCurrent(); } catch { controller.abort(); } });
   const comfyVideoTaskIds = receipt.descriptor.adapter === 'comfyui' && record.category === 'video' && record.origin?.deliveryMode !== 'chat'
     ? new Set(receipt.tasks.map((task) => task.taskId)) : undefined;
@@ -429,8 +460,20 @@ export async function resumeNativeWorkflowTask(operationId: string, externalSign
       for (const taskId of receipt.tasks.map((task) => task.taskId)) {
         assertCurrent(); const task = receipt.tasks.find((item) => item.taskId === taskId)!;
         if (task.state === 'failed') continue;
-        if (task.outputs) {
-          try { for (const file of task.outputs) await readNativeMediaLocalResult(record.canvasId, file); continue; }
+        let retained: RetainedWorkflowOutput[] | undefined;
+        if (cloudVideo && task.outputs) {
+          retained = task.outputs.map((file) => ({ file, missing: false }));
+          for (const output of retained) {
+            try { await readOutput(output.file); }
+            catch (error) {
+              assertCurrent();
+              if (!(error instanceof NativeMediaResultMissingError)) throw error;
+              output.missing = true;
+            }
+          }
+          if (!retained.some((output) => output.missing)) continue;
+        } else if (task.outputs) {
+          try { for (const file of task.outputs) await readOutput(file); continue; }
           catch (error) { assertCurrent(); if (retainedVideo && !task.comfyOutputFiles?.length) throw error; }
         }
         try {
@@ -440,11 +483,11 @@ export async function resumeNativeWorkflowTask(operationId: string, externalSign
           });
           assertCurrent();
           await markComfyVideoSaving();
-          const files = await saveOutputs(record, outputs, controller.signal, assertCurrent, await workflowDownloadAccess(receipt.descriptor), taskId);
+          const files = await saveOutputs(record, outputs, controller.signal, assertCurrent, await workflowDownloadAccess(receipt.descriptor), taskId, retained);
           if (task.outputs) {
             const signature = (values: NativeMediaLocalOutput[]) => values.map((file) => `${file.category}:${file.sha256}:${file.bytes}`).sort().join('|');
             if (signature(task.outputs) !== signature(files)) throw new Error('原平台返回了另一份候选集合，未替换已有本机产物');
-            for (const file of task.outputs) await readNativeMediaLocalResult(record.canvasId, file);
+            for (const file of task.outputs) await readOutput(file);
           } else ({ record, receipt } = await retainNativeWorkflowTaskOutputs(record, taskId, { outputs: files }));
         } catch (error) {
           if (!task.outputs && error instanceof PollTaskFailedError) {
@@ -466,7 +509,7 @@ export async function resumeNativeWorkflowTask(operationId: string, externalSign
         notStartedSubmissions: summary.notStartedSubmissions } });
     }
     await markComfyVideoSaving();
-    const files = nativeMediaLocalOutputs(record); for (const file of files) await readNativeMediaLocalResult(record.canvasId, file);
+    const files = nativeMediaLocalOutputs(record); for (const file of files) await readOutput(file);
     assertCurrent();
     if (record.origin?.deliveryMode === 'chat') { const { commitNativeMediaMessageDelivery } = await import('../../indexedDb/nativeMediaDelivery'); await commitNativeMediaMessageDelivery(record, files[0].relativePath, { signal: controller.signal }); }
     else if (isSavedComfyVideo(record) && receipt.descriptor.adapter === 'comfyui') {

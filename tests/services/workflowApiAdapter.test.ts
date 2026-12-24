@@ -8,6 +8,7 @@ import { createWorkflowApiDraft } from '../../src/services/workflowApi/workflowA
 import * as workflowSeed from '../../src/services/workflowSeed';
 import { generateVideo } from '../../src/services/ai/generateVideo';
 import { runMediaGeneration } from '../../src/services/ai/generationRuntime';
+import { saveCloudWorkflowOutputs } from '../../src/services/workflowExecutionService';
 import {
   buildWorkflowApiInputs, completeWorkflowApiNodeTask, executeWorkflowApi,
   stopWorkflowApiNodeTask,
@@ -147,6 +148,19 @@ describe('AutoDL 提交、查询及恢复', () => {
       expect(resolveSeed).toHaveBeenCalledTimes(parsed);
       expect(submissions()).toHaveLength(1); expect(pending()).toEqual([]);
     } finally { random.mockRestore(); resolveSeed.mockRestore(); }
+  });
+
+  it.each(['RunningHub', '工作流 API'])('%s 的视频续取复核原画布，其他产物不改变保存选项', async (provider) => {
+    let active = true;
+    const url = 'https://cdn.example/video.mp4';
+    await saveCloudWorkflowOutputs([{ url, kind: 'video' }, { url: 'https://cdn.example/img.png', kind: 'image' }],
+      'p1', '镜头', () => active, provider);
+    const options = mocks.persist.mock.calls[0][4];
+    expect(options).toMatchObject({ retryVideoDownload: true, assertCurrent: expect.any(Function) });
+    expect(mocks.persist.mock.calls[1]).toHaveLength(4);
+    expect(options.assertCurrent).not.toThrow();
+    active = false;
+    expect(options.assertCurrent).toThrow('画布已变化');
   });
 
   it('视频入口传入两图两音频，保持模板默认参数且不重复下载', async () => {

@@ -14,12 +14,17 @@ export async function saveCloudWorkflowOutputs(
 ): Promise<CloudWorkflowOutput[]> {
   const { persistMediaUrlToProjectData, isTauriEnv } = await import('./fileService');
   const saved: CloudWorkflowOutput[] = [];
+  const assertCurrent = () => {
+    if (!isCurrent()) throw new Error('画布已变化，任务已保留，请继续查询');
+  };
   for (const output of outputs) {
-    if (!isCurrent()) throw new Error('画布已变化，任务已保留，请继续查询');
+    assertCurrent();
     const result = projectId
-      ? await persistMediaUrlToProjectData(output.url, projectId, `ai-${output.kind}`, label)
+      ? output.kind === 'video' && /^https?:/i.test(output.url)
+        ? await persistMediaUrlToProjectData(output.url, projectId, 'ai-video', label, { assertCurrent, retryVideoDownload: true })
+        : await persistMediaUrlToProjectData(output.url, projectId, `ai-${output.kind}`, label)
       : { mediaUrl: output.url, sourceUrl: output.url, filePath: undefined };
-    if (!isCurrent()) throw new Error('画布已变化，任务已保留，请继续查询');
+    assertCurrent();
     if (projectId && isTauriEnv() && !result.filePath) throw new Error(`${providerLabel} 生成已完成，但产物保存失败，可继续查询重试保存`);
     saved.push({ ...output, url: result.mediaUrl, sourceUrl: result.sourceUrl, filePath: result.filePath });
   }

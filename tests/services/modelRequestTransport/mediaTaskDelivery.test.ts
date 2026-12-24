@@ -93,8 +93,9 @@ describe('同渠道自定义视频合同', () => {
       expect(new Headers(init.headers).has('Idempotency-Key')).toBe(false);
       const download = await resolveMediaDownloadRequest(resultUrl, receipt.mediaDownloadAccess);
       expect(download.downloadAccess?.headers.Authorization).toBe(new URL(resultUrl).origin === origin ? 'Bearer video-fixture-key' : undefined);
-      vi.spyOn(mediaPersistence, 'persistMediaUrlToProjectData').mockResolvedValue({ mediaUrl: resultUrl, sourceUrl: resultUrl });
+      const save = vi.spyOn(mediaPersistence, 'persistMediaUrlToProjectData').mockResolvedValue({ mediaUrl: resultUrl, sourceUrl: resultUrl });
       await resumeMediaNodeTask(nodeId);
+      expect(save.mock.calls.at(-1)?.[4]).toMatchObject({ assertCurrent: expect.any(Function), retryVideoDownload: true });
       expect(transportMocks.corsSafeFetch.mock.calls.map(([url, request]) => [url, request.method])).toEqual([
         [`${origin}${fixture.createPath}`, 'POST'], [`${origin}${fixture.queryPath}`, 'GET'], [`${origin}${fixture.queryPath}`, 'GET'],
       ]);

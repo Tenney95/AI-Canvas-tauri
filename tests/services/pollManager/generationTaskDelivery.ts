@@ -892,6 +892,7 @@ export function registerGenerationDeliveryTests() {
     expect(persist).toHaveBeenCalledWith(url, 'project-1', generationType, '原始素材', {
       mediaDownloadAccess: { providerConfigId: 'source-provider', origin: 'https://gateway.example' },
       signal: expect.any(AbortSignal),
+      ...(generationType === 'ai-video' ? { assertCurrent: expect.any(Function), retryVideoDownload: true } : {}),
     });
     expect(history).toHaveBeenCalledWith('source-node', expect.objectContaining({ nodeType: generationType, mediaUrl: localUrl }), false, receipt);
     expect(fetchMock).toHaveBeenCalledOnce();

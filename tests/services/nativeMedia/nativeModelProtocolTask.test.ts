@@ -1,7 +1,7 @@
 /** 固定协议恢复合同；不发起网络请求。测试源码待用户运行。 */
 import { createHash, webcrypto } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
-import { GRSAI_H3_PROTOCOL } from '../../../src/services/ai/grsaiModels';
+import { getGrsaiVideoProtocol, GRSAI_H3_PROTOCOL } from '../../../src/services/ai/grsaiModels';
 import { nativeProtocolTaskDigest, nativeProtocolTaskIdContext, captureNativeProtocolContext,
   resolveNativeProtocolContext, validateNativeProtocolContext, nativeProtocolQueryDigest,
   nativeMediaProtocolRequestDigest } from '../../../src/services/ai/nativeMedia/nativeModelProtocolTask';
@@ -50,6 +50,52 @@ it('GRSAI 原任务保留旧 H3 摘要，只允许匹配记录型号的合同续
   expect(await resolveNativeGrsaiVideoRecoveryProtocol({ protocolDigest: wanDigest })).toBeUndefined();
   await expect(nativeBuiltinVideoProtocolDigest('grsai', 'unknown')).rejects.toThrow('查询合同');
 });
+
+it.each(['wan-3.0', 'agnes-video-2.5'])('GRSAI %s 升级后仅按旧任务 ID 查询 0.11.27 的原任务', async (modelId) => {
+  vi.stubGlobal('crypto', webcrypto);
+  const previous = structuredClone(getGrsaiVideoProtocol(modelId)!);
+  const body = previous.submit.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('缺少内置请求模板');
+  expect(body.audio).toBe('{{generateAudio}}');
+  delete body.audio;
+  const receipt = (id: string, protocol = previous) => {
+    const material = projectModelSourceToken(['native-grsai-video-v1', id, protocol]);
+    const protocolDigest = createHash('sha256').update(material).digest('hex');
+    return { modelRef: 'grsai/' + id, protocolDigest,
+      recovery: { kind: 'builtin-video' as const, modelId: id, digest: protocolDigest } };
+  };
+  const row = receipt(modelId);
+  expect(row.protocolDigest).not.toBe(await nativeBuiltinVideoProtocolDigest('grsai', modelId));
+  const recovered = await resolveNativeGrsaiVideoRecoveryProtocol(row);
+  expect(recovered).toEqual(previous);
+  const { pollResolvedModelProtocol, resolvePoll } = await import('../../../src/services/ai/modelProtocolPoll');
+  const taskId = process.env.GRSAI_TEST_NONCE || 'original_grsai';
+  const base = 'https://grsai.dakka.com.cn/v1';
+  const url = 'https://cdn.example/' + taskId + '.mp4';
+  const network = vi.fn().mockResolvedValueOnce(Response.json({ id: taskId, status: 'succeeded', results: [{ url }] }))
+    .mockResolvedValueOnce(Response.json({ id: 'other', status: 'succeeded', results: [{ url }] }));
+  vi.stubGlobal('fetch', network);
+  const poll = resolvePoll(base, recovered!.poll!, recovered!.auth, nativeProtocolTaskIdContext(recovered!, taskId));
+  const query = () => pollResolvedModelProtocol(poll, 'fixture-key', undefined, base, undefined, true, taskId);
+  const result = await query();
+  expect(result.urls).toEqual([url]);
+  expect(network).toHaveBeenCalledExactlyOnceWith(base + '/api/result?id=' + taskId, expect.objectContaining({ method: 'GET' }));
+  if (process.env.GRSAI_TEST_NONCE) console.log('GRSAI_GET', modelId, result.urls![0]);
+  await expect(query()).rejects.toThrow('未确认原任务 ID');
+  expect(network.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'GET']);
+  const changed = structuredClone(previous);
+  changed.poll!.path += '&changed=1';
+  const other = modelId === 'wan-3.0' ? 'agnes-video-2.5' : 'wan-3.0';
+  for (const invalid of [
+    receipt(modelId, changed), receipt('happywan'), receipt('minimax-h3'), receipt('unknown'),
+    { ...row, modelRef: 'other/' + modelId }, { ...row, modelRef: 'grsai/' + other },
+    { ...row, recovery: { ...row.recovery, digest: '0'.repeat(64) } },
+    { ...row, modelRef: 'grsai/' + other, recovery: { ...row.recovery, modelId: other } },
+  ]) {
+    expect(await resolveNativeGrsaiVideoRecoveryProtocol(invalid)).toBeUndefined();
+  }
+});
+
 it('原生视频请求摘要稳定绑定重复的内联素材及原参数', async () => {
   vi.stubGlobal('crypto', webcrypto);
   const text = `data:video/mp4;base64,${'A'.repeat(2 * 1024 * 1024)}`;

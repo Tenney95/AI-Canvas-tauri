@@ -88,7 +88,15 @@ export async function resumeNativeVolcengineTask(operationId: string, externalSi
       record = await saveNativeSyncDownload(record, { signal: externalSignal });
     }
     const files = nativeMediaLocalOutputs(record);
-    for (const file of files) await readNativeMediaLocalResult(record.canvasId, file);
+    for (const file of files) {
+      if (file.category === 'video' && record.providerConfigId !== 'comfyui') {
+        await readNativeMediaLocalResult(record.canvasId, file, { retryVideoDownload: true, signal: externalSignal,
+          assertCurrent: async () => {
+            if (!isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })
+              || !await isNativeMediaLeaseCurrent(record)) throw new Error('原视频节点或本机成片已变化，未回填');
+          } });
+      } else await readNativeMediaLocalResult(record.canvasId, file);
+    }
     externalSignal?.throwIfAborted();
     if (!isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })) throw new Error('原画布已切换，本机产物保留');
     if (record.origin?.deliveryMode === 'chat') {

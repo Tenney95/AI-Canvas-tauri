@@ -460,6 +460,22 @@ describe('declarative model execution protocol', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it.each([true, false])('原生断连遵守原任务的 retryNetworkErrors=%s 设置', async (retryNetworkErrors) => {
+    const url = 'https://api.example/tasks/original';
+    const error = new Error('请求失败：无法建立网络连接（ConnectionRefused，系统错误码 Some(10061)）。未收到有效 HTTP 响应，提交结果尚未确认，请先检查服务商任务记录。');
+    const fetchMock = vi.fn().mockRejectedValueOnce(error)
+      .mockResolvedValueOnce(jsonResponse({ status: 'completed', url: 'https://cdn.example/result.mp4' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const pending = pollResolvedModelProtocol({
+      method: 'GET', url, statusPath: 'status', successValues: ['completed'], failureValues: ['failed'],
+      resultUrlPath: 'url', resultMimeType: 'video/mp4', intervalMs: 1, retry: { maxRetries: 1, retryNetworkErrors },
+    }, 'fixture', undefined, 'https://api.example');
+    if (retryNetworkErrors) await expect(pending).resolves.toMatchObject({ urls: ['https://cdn.example/result.mp4'] });
+    else await expect(pending).rejects.toThrow('无法建立网络连接');
+    expect(fetchMock.mock.calls.map(([request, init]) => [request, init.method]))
+      .toEqual(retryNetworkErrors ? [[url, 'GET'], [url, 'GET']] : [[url, 'GET']]);
+  });
+
   it('reports exhausted query attempts without waiting for Retry-After', async () => {
     vi.useFakeTimers();
     try {

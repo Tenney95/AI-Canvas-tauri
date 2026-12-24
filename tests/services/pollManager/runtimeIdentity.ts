@@ -60,6 +60,7 @@ export function registerRuntimeIdentityTests() {
         .toEqual(expectedRequests);
       expect(persist).toHaveBeenCalledWith(url, 'project-1', 'ai-video', '天河视频', {
         mediaDownloadAccess, signal: expect.any(AbortSignal),
+        ...(direct ? { assertCurrent: expect.any(Function), retryVideoDownload: true } : {}),
       });
       expect(getMediaTaskReceipt(nodeId)).toBeUndefined();
     } finally { persist.mockRestore(); }

@@ -32,7 +32,7 @@ import { maybeAutoReleaseComfyMemory } from '../../comfyWorkflow/comfyMemory';
 import { COMFY_QUERY_TIMEOUT_MS } from '../../comfyWorkflow/comfyQuery';
 import { completeCanvasDerivation, isCanvasDerivationFresh, registerCanvasDerivation } from '../../canvasDerivationGuard';
 import { pollResolvedModelProtocol } from '../modelProtocol';
-import { getVideoDownloadAlternate, resolvePoll, singleTaskVideoAlternates, withVideoDownloadAlternates } from '../modelProtocolPoll';
+import { resolvePoll, singleTaskVideoAlternates, withVideoDownloadAlternates } from '../modelProtocolPoll';
 import { assertGrsaiVideoQueryIdentity } from '../providers/grsaiMedia';
 import { assertMinimaxQueryResponse, usesMinimaxResolvedVideoPoll } from '../providers/minimaxModelManifest';
 import { assertImageOutputCount, assertModelProtocolResult } from '../modelCapabilityValidation';
@@ -151,12 +151,14 @@ async function applyNodeResult(
   const guard = isCurrent ? registerCanvasDerivation(store, nodeId) : null;
   let persisted: PersistedProjectMedia;
   try {
-    const assertCurrent = isCurrent && guard && getVideoDownloadAlternate(mediaDownloadAccess, resultUrl) ? () => {
+    const remoteVideo = nodeType === 'ai-video' && data.provider !== 'comfyui' && /^https?:/i.test(resultUrl);
+    const assertCurrent = isCurrent && guard && remoteVideo ? () => {
       if (!isCurrent() || !isCanvasDerivationFresh(guard, useAppStore.getState())) throw new CanvasResultStaleError();
     } : undefined;
     persisted = savedOutput ?? (currentProjectId
       ? await persistMediaUrlToProjectData(resultUrl, currentProjectId, nodeType, nodeLabel,
-        { mediaDownloadAccess, signal, ...(assertCurrent ? { assertCurrent } : {}) })
+        { mediaDownloadAccess, signal, ...(assertCurrent ? { assertCurrent } : {}),
+          ...(remoteVideo ? { retryVideoDownload: true } : {}) })
       : { mediaUrl: resultUrl, sourceUrl: resultUrl });
     signal?.throwIfAborted();
     if (isCurrent && (!isCurrent() || !guard || !isCanvasDerivationFresh(guard, useAppStore.getState()))) {

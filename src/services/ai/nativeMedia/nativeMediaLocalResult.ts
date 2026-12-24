@@ -14,9 +14,15 @@ import type { FolderProjectOverview } from '../../projectStore/folderProjectRepo
 import { projectStoreCommit, projectStoreRead } from '../../projectStore/client';
 import { mediaUpgradeForScope } from '../../projectStore/mediaMigration';
 import { ensureFolderRegistryLoaded, isFolderStoreEnabled, resolveFolderProjectOwner, withFolderMediaPublication } from '../../projectStore/registryCache';
+import { readVideoResultDirectory } from '../videoDownloadRecovery';
 
 type InspectRow = { path: string; bytes: number; sha256: string };
-type PublicationOptions = Pick<FileTransferOptions, 'signal' | 'assertCurrent'>;
+type PublicationOptions = Pick<FileTransferOptions, 'signal' | 'assertCurrent' | 'retryVideoDownload'>;
+
+function resultRoot(canvasId: string, options: PublicationOptions, ensure = false) {
+  const read = () => ensure ? ensureProjectDataDir(canvasId, { throwOnError: true }) : getProjectDataDir(canvasId);
+  return options.retryVideoDownload ? readVideoResultDirectory(read, options) : read();
+}
 type FileInfo = Awaited<ReturnType<typeof lstat>>;
 type StagedFile = { info: FileInfo; proof?: NativeMediaLocalResult };
 
@@ -38,23 +44,27 @@ function validInspection(rows: InspectRow[], relativePath: string): rows is [Ins
     && Number.isSafeInteger(rows[0].bytes) && rows[0].bytes > 0;
 }
 
-export async function readNativeMediaLocalResult(canvasId: string, expected: NativeMediaLocalResult): Promise<void> {
-  const root = await getProjectDataDir(canvasId);
+/** 仅受控目录内的检查明确返回空列表时，允许区分缺失与暂时不可读。 */
+export class NativeMediaResultMissingError extends Error {}
+
+export async function readNativeMediaLocalResult(canvasId: string, expected: NativeMediaLocalResult, options: PublicationOptions = {}): Promise<void> {
+  const root = await resultRoot(canvasId, options);
   if (!root || !isNativeMediaLocalResultPath(expected)) throw new Error('原同步产物缺少受控内容身份');
   const rows = await inspect(root, expected.relativePath);
+  if (rows.length === 0) throw new NativeMediaResultMissingError('原同步产物缺失或已变化，原操作保留，不会重新生成');
   if (rows.length !== 1 || rows[0].path !== expected.relativePath || rows[0].bytes !== expected.bytes
     || rows[0].sha256 !== expected.sha256) throw new Error('原同步产物缺失或已变化，原操作保留，不会重新生成');
 }
 
-export async function isMissingNativeMediaLocalResult(canvasId: string, expected: NativeMediaLocalResult): Promise<boolean> {
-  const root = await getProjectDataDir(canvasId);
+export async function isMissingNativeMediaLocalResult(canvasId: string, expected: NativeMediaLocalResult, options: PublicationOptions = {}): Promise<boolean> {
+  const root = await resultRoot(canvasId, options);
   if (!root || !isNativeMediaLocalResultPath(expected)) throw new Error('原同步产物缺少受控内容身份');
   return (await inspect(root, expected.relativePath)).length === 0;
 }
 
 export async function captureNativeMediaLocalResult(canvasId: string, filePath: string,
-  storage?: NativeMediaLocalResultStorage, publicationKey?: string): Promise<NativeMediaLocalResult> {
-  const root = await getProjectDataDir(canvasId), relativePath = root && getRelativeAssetPath(filePath, root);
+  storage?: NativeMediaLocalResultStorage, publicationKey?: string, options: PublicationOptions = {}): Promise<NativeMediaLocalResult> {
+  const root = await resultRoot(canvasId, options), relativePath = root && getRelativeAssetPath(filePath, root);
   if (!root || !relativePath || safeExchangePath(relativePath) !== relativePath) throw new Error('同步结果尚未保存为原项目内容文件');
   const rows = await inspect(root, relativePath);
   if (!validInspection(rows, relativePath)) throw new Error('同步结果文件身份无法核验');
@@ -208,12 +218,12 @@ async function publishNamedResult(
     throw new Error('原任务候选标识无效');
   }
   const storage = options.namedRootImage ? 'project-root-image-v1' : 'project-root-video-v1';
-  const root = await ensureProjectDataDir(canvasId, { throwOnError: true });
+  const root = await resultRoot(canvasId, options, true);
   if (!root) throw new Error('原项目媒体目录不可用');
   const check = async () => {
     options.signal?.throwIfAborted();
     await options.assertCurrent?.();
-    if (await getProjectDataDir(canvasId) !== root) throw new Error('生成产物项目目录已变化');
+    if (await resultRoot(canvasId, options) !== root) throw new Error('生成产物项目目录已变化');
   };
   const verified = async (file: NativeMediaLocalResult): Promise<string | undefined> => {
     if (file.storage !== storage || !isNativeNamedMediaResult(file)) throw new Error('候选存储位置已变化');
@@ -275,7 +285,7 @@ async function publishStagedResult(stage: NativeMediaResultStaging, file: Native
   if (!captured || captured.bytes !== bytes || captured.sha256 !== sha256) throw new Error('本轮生成字节缺少可核验证明');
   const assertCurrent = async () => { options.signal?.throwIfAborted(); await options.assertCurrent?.(); };
   await assertCurrent();
-  const root = await ensureProjectDataDir(stage.projectId, { throwOnError: true });
+  const root = await resultRoot(stage.projectId, options, true);
   if (!root) throw new Error('原项目媒体目录不可用');
   const key = JSON.stringify([root, sha256]);
   const publication = Promise.resolve(publications.get(key)).catch(() => undefined).then(async () => {
@@ -293,7 +303,7 @@ async function publishStagedResult(stage: NativeMediaResultStaging, file: Native
     const relativePath = `media/${names[0] ?? `${sha256}.${extension}`}`;
     const destinationPath = joinPath(root, relativePath);
     if (!names.length) {
-      if (await getProjectDataDir(stage.projectId) !== root) throw new Error('生成产物项目目录已变化');
+      if (await resultRoot(stage.projectId, options) !== root) throw new Error('生成产物项目目录已变化');
       try { await copyLocalFileStreamed(joinPath(stage.directory, sourceName), destinationPath, { ...options, assertCurrent,
         expectedContent: { bytes, sha256 } }); }
       catch (error) {
@@ -306,7 +316,7 @@ async function publishStagedResult(stage: NativeMediaResultStaging, file: Native
       throw new Error('已保留产物与原字节不一致，未覆盖文件');
     }
     await assertCurrent();
-    if (await getProjectDataDir(stage.projectId) !== root) throw new Error('生成产物项目目录已变化');
+    if (await resultRoot(stage.projectId, options) !== root) throw new Error('生成产物项目目录已变化');
     if (!names.length) notifyProjectDiskChanged();
     return { relativePath, bytes, sha256 };
   });

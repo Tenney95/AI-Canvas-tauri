@@ -876,8 +876,10 @@ export async function executeGeneration(
       }
       if (taskReceipt) store.updateNodeDataTransient(nodeId, { mediaTaskStage: 'saving' });
       const signal = beginMediaSaving();
+      const remoteVideo = !localComfyTask && /^https?:/i.test(result.url);
       const saveVideo = (projectId: string) => persistMediaUrlToProjectData(result.url, projectId, 'ai-video', data.label,
-        { mediaDownloadAccess: result.mediaDownloadAccess, signal });
+        { mediaDownloadAccess: result.mediaDownloadAccess, signal,
+          ...(remoteVideo ? { assertCurrent: assertVideoSubmission, retryVideoDownload: true } : {}) });
       const persisted = getCloudWorkflowPersistedOutput(result.workflowApiOutputs ?? result.runninghubOutputs, result.url) ?? (submittingProjectId
         ? await saveVideo(submittingProjectId).catch(async (error: unknown) => {
           if (!localComfyTask || !taskReceipt || !isStillCurrentSubmission() || !(error instanceof MediaPersistenceError)) throw error;
@@ -1074,7 +1076,7 @@ export async function executeGeneration(
       if (mediaSubmission && executionContext?.kind === 'canvas' && executionContext.modelGeneration === 1 && nativeOperationId
         && (ownsGeneration(useAppStore.getState()) || ownsNativeComfyVideo())) {
         const recoverable = await refreshNativeMediaNodeRecovery(executionContext, nodeId, nativeOperationId,
-          () => ownsGeneration(useAppStore.getState()) || !!ownsNativeComfyVideo()).catch(() => undefined);
+          () => ownsGeneration(useAppStore.getState()) || !!ownsNativeComfyVideo(), err).catch(() => undefined);
         if (recoverable) return { success: false, message: err.message,
           recovery: { state: recoverable === 'submit_unknown' ? 'unknown' : recoverable, nativeOperationId } };
       }

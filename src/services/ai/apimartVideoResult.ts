@@ -35,6 +35,7 @@ export function queryApimartVideoResult(
   const { maxDuration, signal, allowImageFallback = true, allowPartial, firstVideoOnly, onFailed } = options;
   return queryAsyncMediaResult({
     fetchState: (querySignal) => fetchApimartTask(apiKey, baseUrl.replace(/\/+$/, ''), encodeURIComponent(taskId), querySignal, true),
+    onFetchError: 'retry-native-network',
     readUrls: (task) => {
       const result = task.result as ApimartTaskResult['result'];
       const videos = readApimartVideoUrls(result?.videos, allowPartial);

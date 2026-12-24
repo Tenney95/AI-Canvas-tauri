@@ -5,6 +5,7 @@ import { isLocalMediaUrl } from '../../../utils/mediaUrl';
 import type { RunningHubConnection, RunningHubMediaKind } from '../../../types/runninghub';
 import { corsSafeFetch } from '../httpTransport';
 import { assertMediaDataUrlSize } from '../../fileService';
+import { redactPollNetworkError } from '../../pollTask';
 import { prepareReferenceImageUpload } from '../referenceImageUpload';
 
 export class RunningHubRequestError extends Error {
@@ -21,12 +22,13 @@ function requestSignal(signal?: AbortSignal): AbortSignal {
   const timeout = AbortSignal.timeout(120_000);
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
-async function request(url: string, init: RequestInit): Promise<Response> {
+async function request(url: string, init: RequestInit, taskQuery = false): Promise<Response> {
   try { return await corsSafeFetch(url, init); }
-  catch {
-    if (init.signal?.aborted) throw new Error('RunningHub 请求已停止或超时');
+  catch (error) {
     // 原生网络异常可能包含带 apiKey 的查询 URL，不能把原文交给 UI/Agent 持久化。
-    throw new Error('RunningHub 连接中断，请检查网络后继续查询；不要重复提交任务');
+    const aborted = init.signal?.aborted;
+    const message = aborted ? 'RunningHub 请求已停止或超时' : 'RunningHub 连接中断，请检查网络后继续查询；不要重复提交任务';
+    throw redactPollNetworkError(taskQuery && !aborted ? error : undefined, message);
   }
 }
 async function parseResponse(response: Response, successCodes: readonly number[] = [0]): Promise<Record<string, unknown>> {
@@ -61,7 +63,7 @@ export async function runningHubRequest(
     headers: { Authorization: `Bearer ${connection.apiKey}`, ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}) },
     ...(method === 'POST' ? { body: JSON.stringify({ ...body, apiKey: connection.apiKey }) } : {}),
     signal: requestSignal(signal),
-  });
+  }, path === '/task/openapi/status' || path === '/task/openapi/outputs');
   const submitting = path === '/task/openapi/create' || path === '/task/openapi/ai-app/run';
   return parseResponse(response, submitting ? [0, 200] : [0]);
 }

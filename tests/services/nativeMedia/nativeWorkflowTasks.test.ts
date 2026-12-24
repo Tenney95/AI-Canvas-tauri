@@ -17,6 +17,7 @@ vi.mock('../../../src/services/ai/nativeMedia/nativeVideoSubmission', () => ({ i
     options?.preparation?.assertCurrent(); return { inputFingerprint: 'a'.repeat(64), canvasRevision: options?.preparation?.canvasRevision ?? 0 };
   }, assertNativeVideoSubmissionInput: async () => {} }));
 vi.mock('../../../src/services/ai/nativeMedia/nativeMediaLocalResult', () => ({ readNativeMediaLocalResult: driver.read, captureNativeMediaLocalResult: driver.capture,
+  NativeMediaResultMissingError: class extends Error {},
   withNativeMediaResultStaging: (projectId: string, work: (stage: { projectId: string; directory: string }) => unknown) => work({ projectId, directory: '/staging' }),
   inspectStagedNativeMediaResult: (stage: { projectId: string }, path: string) => driver.capture(stage.projectId, path),
   publishStagedNativeMediaResult: (_stage: unknown, proof: unknown) => proof }));
@@ -153,6 +154,7 @@ it.each(['手动继续', '节点释放', '重开画布', '另选历史视频'] a
   const submit = vi.fn(async () => ({ taskId: promptId }));
   await expect(submitNativeWorkflowTask({ nodeId, descriptor: videoDescriptor, requestMaterial: {}, beforeSubmit: () => {}, submit }))
     .rejects.toMatchObject({ name: 'NativeMediaTaskPending' });
+  expect(driver.persist.mock.calls[0][4]).toMatchObject({ retryVideoDownload: false });
   const [record] = await listNativeMediaTasks(context.projectId);
   expect(record).toMatchObject({ status: 'submitted', remoteTaskId: promptId });
   expect(commit).not.toHaveBeenCalled();
@@ -391,6 +393,48 @@ async function submittedNodeTask(
   const { record } = await beginNativeWorkflowSubmission(prepared, slotId);
   return (await retainNativeWorkflowSubmission(record, slotId, { taskId })).record;
 }
+
+it('RunningHub 视频回执无法读目录时保留已写文件，不重新查询或下载', async () => {
+  const { context, descriptor } = await fixture('video');
+  const taskId = 'retained-task';
+  const record = await submittedNodeTask(context, 'video-node',
+    { ...descriptor, adapter: 'runninghub-workflow', connectionId: 'runninghub', providerBase: 'https://www.runninghub.cn' }, taskId);
+  const file = { ...output('a'), relativePath: `media/${'a'.repeat(64)}.mp4`, category: 'video' as const };
+  await retainNativeWorkflowTaskOutputs(record, taskId, { outputs: [file] });
+  driver.read.mockClear().mockRejectedValueOnce(new Error('存储探测繁忙'));
+  await expect(resumeNativeWorkflowTask(record.operationId)).rejects.toThrow('存储探测繁忙');
+  expect(driver.read.mock.calls[0][2]).toMatchObject({ retryVideoDownload: true, assertCurrent: expect.any(Function) });
+  expect(driver.persist).not.toHaveBeenCalled();
+  expect(driver.query).not.toHaveBeenCalled();
+});
+
+it('RunningHub 混合产物只补取已确认缺少的那项，沿用其原序号与任务', async () => {
+  const { context, descriptor } = await fixture('video');
+  const { NativeMediaResultMissingError } = await import('../../../src/services/ai/nativeMedia/nativeMediaLocalResult');
+  const workflowId = descriptor.workflowId;
+  const runninghub = { version: 1, kind: 'workflow', remoteId: '1900000000000000001', connectionId: 'runninghub', parameters: [] };
+  driver.state.workflows = [{ id: workflowId, runninghub }];
+  driver.state.config = { providers: { runninghub: { name: 'RH', apiKey: 'fixture' } } };
+  driver.state.commitNativeMediaResult = vi.fn();
+  const taskId = 'partly-missing';
+  const record = await submittedNodeTask(context, 'video-node', { ...descriptor, adapter: 'runninghub-workflow',
+    connectionId: 'runninghub', providerBase: 'https://www.runninghub.cn',
+    digest: await nativeWorkflowDigest(['runninghub-workflow-v1', workflowId, runninghub, 'video']) }, taskId);
+  const video = { ...output('a'), relativePath: `media/${'a'.repeat(64)}.mp4`, category: 'video' as const };
+  await retainNativeWorkflowTaskOutputs(record, taskId, { outputs: [video, output('b')] });
+  driver.read.mockRejectedValueOnce(new NativeMediaResultMissingError());
+  driver.capture.mockResolvedValue(video);
+  const query = vi.spyOn(await import('../../../src/services/ai/providers/runninghubWorkflow'), 'queryRunningHubWorkflow')
+    .mockResolvedValue([{ url: 'https://cdn.test/keep.png', kind: 'image' }, { url: 'https://cdn.test/movie.mp4', kind: 'video' }]);
+  const save = vi.spyOn(await import('../../../src/services/ai/nativeMedia/nativeMediaResultPersistence'), 'persistNativeMediaResult');
+  try {
+    await resumeNativeWorkflowTask(record.operationId);
+    expect(query).toHaveBeenCalledOnce();
+    expect(save).toHaveBeenCalledExactlyOnceWith('https://cdn.test/movie.mp4', context.canvasId,
+      expect.objectContaining({ retryVideoDownload: true, candidate: expect.objectContaining({ taskId, ordinal: 1 }) }));
+    expect(driver.state.commitNativeMediaResult).toHaveBeenCalledOnce();
+  } finally { query.mockRestore(); save.mockRestore(); }
+});
 
 it.each(['运行中', '重开后'])('删除%s的原生 ComfyUI 节点，按原回执撤销并释放该轮占用', async (mode) => {
   const { cancelNodePolling, getNativeMediaNodeRecovery, isNativeMediaNodeBusy, refreshNativeMediaNodeRecovery,

@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
     showToast: vi.fn() },
   tasks: [] as Array<Record<string, unknown>>, resume: vi.fn(), discard: vi.fn(),
   nativeOperationId: undefined as string | undefined, resumeNative: vi.fn(), reviewNative: vi.fn(),
+  diagnostic: undefined as Record<string, unknown> | undefined,
   busy: false, confirmed: undefined as string | undefined, cursor: 0,
   desktop: true, images: vi.fn(), reveal: vi.fn(), extraState: [] as unknown[],
   effectDeps: undefined as unknown[] | undefined, dispose: undefined as (() => void) | undefined,
@@ -41,6 +42,7 @@ vi.mock('../../src/components/shared/Select', () => ({ default: 'select-control'
 vi.mock('../../src/services/pollManager', () => ({
   getPendingTasksForProject: () => mocks.tasks, resumeMediaNodeTask: mocks.resume, discardMediaTask: mocks.discard,
   getNativeMediaNodeRecovery: () => mocks.nativeOperationId, resumeNativeMediaFromNode: mocks.resumeNative,
+  getNativeVideoRecoveryDiagnostic: () => mocks.diagnostic,
   reviewNativeMediaFromNode: mocks.reviewNative,
   listNativeMediaNodeImages: mocks.images, revealNativeMediaNodeImage: mocks.reveal,
   hasMuseQueryIdentity: (task: { taskType?: string; taskId: string }) => task.taskType === 'muse'
@@ -66,6 +68,7 @@ beforeEach(() => {
   mocks.tasks = [{ projectId: 'project', nodeId: 'media', nodeType: 'ai-image', taskId: 'original', attemptId: 'first', submitted: true, mediaRecoveryState: 'query_paused' }];
   mocks.resume.mockReset().mockResolvedValue(undefined); mocks.discard.mockReset(); mocks.state.showToast.mockReset();
   mocks.nativeOperationId = undefined; mocks.resumeNative.mockReset().mockResolvedValue(undefined);
+  mocks.diagnostic = undefined;
   mocks.reviewNative.mockReset().mockResolvedValue(undefined);
   mocks.desktop = true; mocks.images.mockReset().mockResolvedValue([]); mocks.reveal.mockReset().mockResolvedValue(undefined);
   mocks.extraState = []; mocks.effectDeps = undefined; mocks.dispose = undefined;
@@ -73,6 +76,25 @@ beforeEach(() => {
 afterEach(() => mocks.dispose?.());
 
 describe('跨媒体原任务续取入口', () => {
+  it.each([
+    [{ kind: 'network' }, '网络连接中断'],
+    [{ kind: 'task_mismatch' }, '查询结果与原任务不匹配'],
+    [{ kind: 'query_incomplete' }, '原任务查询未取得可用的视频结果'],
+    [{ kind: 'persistence', failureKind: 'timeout' }, '媒体下载等待超时'],
+    [{ kind: 'persistence', failureKind: 'disk_space' }, '目标磁盘空间不足'],
+    [{ kind: 'delivery_incomplete' }, '视频已保存到本机，尚未回填到节点'],
+  ] as const)('原生视频仅展示安全的暂停原因 %s', (diagnostic, expected) => {
+    mocks.nativeOperationId = 'original-operation';
+    mocks.state.nodes[0].data.type = 'ai-video';
+    mocks.diagnostic = { ...diagnostic, message: 'private-token' };
+    if (diagnostic.kind === 'delivery_incomplete') mocks.state.nodes[0].data.mediaTaskState = 'delivery_pending';
+    expect(JSON.stringify(render(true))).toContain(expected);
+    expect(JSON.stringify(render())).not.toContain('private-token');
+    mocks.state.nodes[0].data.mediaTaskState = 'submit_unknown';
+    expect(JSON.stringify(render())).not.toContain(expected);
+    expect(mocks.resumeNative).not.toHaveBeenCalled();
+  });
+
   const originalButton = () => elements(render()).find((element) => element.type === 'button' && element.props.children === '查看已保存原图');
 
   it('只显示核验后的原图，批量时按回执编号选择，查看不会续查或重新生成', async () => {

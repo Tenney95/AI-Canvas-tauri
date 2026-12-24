@@ -15,7 +15,7 @@ const deliveries = new Map<string, Promise<boolean>>();
 const autoDeliveryStates = [...ACTIVE_NATIVE_MEDIA_STATES, 'failed'] as const;
 type BoundQuery = (record: NativeMediaTaskRecord, context: CanvasContext, signal: AbortSignal) => Promise<boolean>;
 type OriginalQuery = 'ccc' | 'retained-comfy-video' | 'protocol-auto';
-type ShowPausedProtocol = (record: NativeMediaTaskRecord, context: CanvasContext, saving: boolean) => void;
+type ShowPausedProtocol = (record: NativeMediaTaskRecord, context: CanvasContext, saving: boolean, error?: unknown) => void;
 interface DeliveryQueue { repeat: boolean; nodes: Set<string> | null; allowOriginalCccTaskQuery: boolean; queryProtocol?: BoundQuery; promise: Promise<void> }
 const queues = new Map<string, DeliveryQueue>();
 export interface NativeMediaAutoDeliveryOptions {
@@ -39,6 +39,11 @@ function completeLocalSet(record: NativeMediaTaskRecord): boolean {
     || !!record.apimartImageBatch && nativeImageBatchSettled(record.apimartImageBatch) && nativeMediaLocalOutputs(record).length > 0;
 }
 
+function hasSavedProviderVideo(record: NativeMediaTaskRecord): boolean {
+  return record.category === 'video' && record.providerConfigId !== 'comfyui'
+    && record.status === 'submitted' && completeLocalSet(record);
+}
+
 function isComfyVideoWorkflow(record: NativeMediaTaskRecord): boolean {
   return record.status === 'submitted' && record.category === 'video' && record.providerConfigId === 'comfyui'
     && record.recovery?.kind === 'workflow' && !record.targetNodeType && record.origin?.deliveryMode !== 'chat';
@@ -53,7 +58,7 @@ function hasBoundProtocolTask(record: NativeMediaTaskRecord): boolean {
 }
 /** 已停止的本机等待只投影状态；不据此改写远端结论、查询或重新提交。 */
 export async function projectNativeMediaStoppedState(operationId: string, context: CanvasContext,
-  options: Pick<NativeMediaAutoDeliveryOptions, 'isNodeBusy' | 'showPausedProtocol'> & { isCurrent?: () => boolean } = {}): Promise<boolean> {
+  options: Pick<NativeMediaAutoDeliveryOptions, 'isNodeBusy' | 'showPausedProtocol'> & { isCurrent?: () => boolean; error?: unknown } = {}): Promise<boolean> {
   current(context);
   const record = await readAvailableNativeMediaTask(context.projectId, context.canvasId, operationId);
   current(context);
@@ -64,11 +69,11 @@ export async function projectNativeMediaStoppedState(operationId: string, contex
   if (!target) return false;
   const known = record.status === 'submitted' && !!record.remoteTaskId && record.recovery?.kind === 'general-protocol'
     && (!!options.showPausedProtocol || !hasBoundProtocolTask(record));
-  const canShowRecovery = known && hasBoundProtocolTask(record) && !!options.showPausedProtocol;
+  const canShowRecovery = !!options.showPausedProtocol && (known && hasBoundProtocolTask(record) || hasSavedProviderVideo(record));
   if (target.data.status !== 'loading' && !(canShowRecovery && target.data.status === 'idle')) return false;
   const failed = record.status === 'failed';
-  if (!failed && !known && (!['prepared', 'outcome-unknown'].includes(record.status) || record.remoteTaskId || completeLocalSet(record))) return false;
-  if (!failed && !known) {
+  if (!failed && !known && !canShowRecovery) {
+    if (!['prepared', 'outcome-unknown'].includes(record.status) || record.remoteTaskId || completeLocalSet(record)) return false;
     const recovery = await readNativeMediaRecoverySummary(record);
     current(context);
     if (recovery.canResume || recovery.cachedOnly || recovery.resultCount || recovery.taskCount) return false;
@@ -83,7 +88,7 @@ export async function projectNativeMediaStoppedState(operationId: string, contex
   const state = useAppStore.getState(), node = state.nodes.find((item) => item.id === actual.nodeId);
   if (!node || node.type !== target.type || node.data !== target.data) return false;
   if (canShowRecovery) {
-    options.showPausedProtocol?.(actual, context, completeLocalSet(actual));
+    options.showPausedProtocol?.(actual, context, completeLocalSet(actual), options.error);
     return true;
   }
   state.updateNodeDataTransient(actual.nodeId, { status: 'error',
@@ -215,7 +220,12 @@ export function deliverNativeMediaCachedResult(operationId: string, context: Can
       markSaving();
     }
     const files = nativeMediaLocalOutputs(record);
-    for (const file of files) { current(context, signal); await readNativeMediaLocalResult(record.canvasId, file); }
+    for (const file of files) {
+      current(context, signal);
+      if (file.category === 'video' && record.providerConfigId !== 'comfyui') {
+        await readNativeMediaLocalResult(record.canvasId, file, { retryVideoDownload: true, signal, assertCurrent: () => current(context, signal) });
+      } else await readNativeMediaLocalResult(record.canvasId, file);
+    }
     current(context, signal);
     if (isNodeBusy?.(record.canvasId, record.nodeId)) return false;
     if (record.origin?.deliveryMode !== 'chat' && !useAppStore.getState().nodes.some((node) => node.id === record.nodeId)) return false;
@@ -264,15 +274,17 @@ export function resumeNativeMediaLocalResults(canvasId: string, options: NativeM
   const attemptedProtocols = new Set<string>();
   const attemptedComfyVideos = new Set<string>();
   const deliverCached = async (record: NativeMediaTaskRecord, query?: OriginalQuery) => {
+    let deliveryError: unknown;
     const delivered = await deliverNativeMediaCachedResult(record.operationId, context, controller.signal, options.isNodeBusy, query, options.showPausedProtocol)
-      .catch(() => false);
+      .catch((error) => { deliveryError = error; return false; });
     if (delivered) options.onDelivered?.(context, record.nodeId, record.operationId);
+    else if (hasSavedProviderVideo(record)) await projectStopped(record, deliveryError);
     return delivered;
   };
-  const projectStopped = (record: NativeMediaTaskRecord) => {
+  const projectStopped = (record: NativeMediaTaskRecord, error?: unknown) => {
     const status = useAppStore.getState().nodes.find((node) => node.id === record.nodeId)?.data.status;
-    return status === 'loading' || status === 'idle' && hasBoundProtocolTask(record)
-      ? projectNativeMediaStoppedState(record.operationId, context, options).catch(() => false) : Promise.resolve(false);
+    return status === 'loading' || status === 'idle' && (hasBoundProtocolTask(record) || hasSavedProviderVideo(record))
+      ? projectNativeMediaStoppedState(record.operationId, context, { ...options, error }).catch(() => false) : Promise.resolve(false);
   };
   queue.promise = (async () => {
     do {
@@ -301,7 +313,8 @@ export function resumeNativeMediaLocalResults(canvasId: string, options: NativeM
           continue;
         }
         // 优先全部本机缓存，慢的服务商查询不能挡住同画布已有结果。
-        if (await deliverCached(record)) continue;
+        // 已有完整本机视频时，验件或回填失败也不能再排队查询、下载同一份产物。
+        if (await deliverCached(record) || hasSavedProviderVideo(record)) continue;
         if (record.category === 'image' && completeLocalSet(record)) {
           await projectStopped(record);
           continue;
@@ -320,16 +333,17 @@ export function resumeNativeMediaLocalResults(canvasId: string, options: NativeM
           for (const remaining of originalQueries.slice(ordinal)) queue.nodes?.add(remaining.nodeId);
           break;
         }
+        let queryError: unknown;
         if (query.recovery?.kind === 'general-protocol') {
           if (options.isNodeBusy?.(canvasId, query.nodeId)) continue;
           attemptedProtocols.add(query.operationId);
-          await queue.queryProtocol?.(query, context, controller.signal).catch(() => false);
+          await queue.queryProtocol?.(query, context, controller.signal).catch((error) => { queryError = error; });
         } else if (isComfyVideoWorkflow(query)) {
           if (completeLocalSet(query)) continue;
           attemptedComfyVideos.add(query.operationId);
           if (await deliverCached(query, 'retained-comfy-video')) continue;
         } else if (await deliverCached(query, 'ccc')) continue;
-        await projectStopped(query);
+        await projectStopped(query, queryError);
       }
     } while (queue.repeat && !controller.signal.aborted);
   })().finally(() => { unsubscribe(); controller.abort(); if (queues.get(key) === queue) queues.delete(key); });

@@ -121,14 +121,15 @@ export async function queryRunningHubWorkflow(
   return pollTask({
     signal, interval: 3000, maxDuration: 2 * 60 * 60 * 1000,
     timeoutMsg: 'RunningHub 查询超时，任务已保留，可继续查询',
-    fetchState: async () => {
-      const result = await runningHubRequest(connection, '/task/openapi/status', { taskId }, signal);
+    onFetchError: kind === 'video' ? 'retry-native-network' : 'throw',
+    fetchState: async (querySignal) => {
+      const result = await runningHubRequest(connection, '/task/openapi/status', { taskId }, querySignal);
       const status = typeof result.data === 'string' ? result.data.toUpperCase() : '';
       if (['FAILED', 'CANCELED', 'CANCELLED'].includes(status)) throw new RunningHubTaskFailed(`RunningHub 任务${status === 'FAILED' ? '执行失败' : '已取消'}`);
       if (['QUEUED', 'RUNNING'].includes(status)) { onStatus?.(status === 'QUEUED' ? '排队中' : '生成中'); return null; }
       if (status !== 'SUCCESS') throw new Error('RunningHub 返回未知任务状态，任务已保留');
       onStatus?.('读取产物');
-      const output = await runningHubRequest(connection, '/task/openapi/outputs', { taskId }, signal);
+      const output = await runningHubRequest(connection, '/task/openapi/outputs', { taskId }, querySignal);
       return parseRunningHubOutputs(output.data, kind, outputNodeIds);
     },
     isComplete: (outputs) => outputs,

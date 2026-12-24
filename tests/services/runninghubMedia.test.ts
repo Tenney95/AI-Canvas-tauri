@@ -50,6 +50,29 @@ beforeEach(() => {
 afterEach(() => { cancelNodePolling('n1'); cancelNodePolling('runninghub-message-m1'); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('RunningHub 标准媒体执行', () => {
+  it('视频查询瞬断后只读同站同任务，上传和提交各一次', async () => {
+    setup('video');
+    const original = mocks.fetch.getMockImplementation()!;
+    mocks.fetch.mockImplementationOnce(original)
+      .mockRejectedValueOnce(new Error('请求失败：无法建立网络连接。未收到有效 HTTP 响应，提交结果尚未确认，请先检查服务商任务记录。'));
+    const result = generate().catch((error) => error);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await result).toMatchObject([{ kind: 'video' }]);
+    expect(submitted()).toHaveLength(1);
+    expect(mocks.upload).toHaveBeenCalledOnce();
+    expect(mocks.fetch.mock.calls.slice(1).map(([url, init]) => [url, init.method, JSON.parse(init.body)])).toEqual(
+      Array(2).fill([`${connection.baseUrl}/openapi/v2/query`, 'POST', { taskId }]),
+    );
+  });
+
+  it('提交时原生断连不重试，保留脱敏提示', async () => {
+    setup('video');
+    mocks.fetch.mockRejectedValueOnce(new Error('请求失败：无法建立网络连接。未收到有效 HTTP 响应，提交结果尚未确认，请先检查服务商任务记录。'));
+    await expect(generate()).rejects.toThrow('连接中断');
+    expect(mocks.fetch).toHaveBeenCalledOnce();
+    expect(mocks.upload).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ['rhart-image-flux-3.1/text-to-image', 'image', { resolution: '16MP' }, { resolution: '16MP', aspectRatio: 'auto' }],
     ['rhart-image-flux-3.1-fast/text-to-image', 'image', {}, { outputFormat: 'jpeg' }],

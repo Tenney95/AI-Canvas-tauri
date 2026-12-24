@@ -5,7 +5,7 @@ import { persistMediaUrlToProjectData, type FileTransferOptions } from '../../fi
 import { captureNativeMediaLocalResult, inspectStagedNativeMediaResult, publishStagedNativeMediaResult,
   withNativeMediaResultStaging } from './nativeMediaLocalResult';
 
-type NativeMediaResultOptions = Pick<FileTransferOptions, 'signal' | 'assertCurrent' | 'mediaDownloadAccess'> & {
+type NativeMediaResultOptions = Pick<FileTransferOptions, 'signal' | 'assertCurrent' | 'mediaDownloadAccess' | 'retryVideoDownload'> & {
   category: MediaKind;
   namedRootImage?: boolean;
   namedRootVideo?: boolean;
@@ -30,6 +30,7 @@ export async function persistNativeMediaResult(
   options.signal?.throwIfAborted();
   const namedImage = namedRootImage && category === 'image';
   const namedVideo = namedRootVideo && category === 'video';
+  if (category === 'video') options.retryVideoDownload ??= true;
   const publication: Pick<FileTransferOptions, 'nativePublicationKey'> = {};
   if ((namedImage || namedVideo) && candidate) {
     const { record, taskId, ordinal } = candidate;
@@ -49,7 +50,7 @@ export async function persistNativeMediaResult(
   const file = namedImage || namedVideo
     ? await captureNativeMediaLocalResult(canvasId,
       await save({ ...options, ...publication, ...(namedImage ? { namedRootImage: true } : { namedRootVideo: true }) }),
-      namedImage ? 'project-root-image-v1' : 'project-root-video-v1', publication.nativePublicationKey)
+      namedImage ? 'project-root-image-v1' : 'project-root-video-v1', publication.nativePublicationKey, options)
     : await withNativeMediaResultStaging(canvasId, async (stage) => {
       const path = await save({ ...options, nativeResultStaging: stage });
       const staged = await inspectStagedNativeMediaResult(stage, path);

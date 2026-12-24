@@ -6,6 +6,7 @@ import type { BaseNodeData } from '../../src/types';
 import {
   getPendingTaskCoveredNodeIds,
   getNativeMediaNodeRecovery,
+  getNativeVideoRecoveryDiagnostic,
   clearNativeMediaNodeRecovery,
   refreshNativeMediaNodeRecovery,
   listNativeMediaNodeImages,
@@ -36,12 +37,14 @@ import {
   resumeMediaNodeTask,
   reviewNativeMediaFromNode,
   resumeNativeMediaFromNode,
+  resumeNativeMediaLocalDelivery,
   resumeRunningHubNodeTask,
   readVideoEditorTransitionTaskResult,
   updatePendingTask,
   type PendingTask,
 } from '../../src/services/pollManager';
 import { PollTimeoutError, PollTaskFailedError } from '../../src/services/pollTask';
+import { HttpResponseError } from '../../src/services/ai/httpUtils';
 import { useAppStore } from '../../src/store/useAppStore';
 import type { CanvasContext } from '../../src/types/project';
 import type { NativeMediaTaskRecord } from '../../src/services/indexedDb/nativeMediaTaskRepository';
@@ -82,6 +85,80 @@ describe('新画布异步任务提交边界', () => {
         taskId: '', taskType: 'comfyui', submitted: false })).not.toThrow();
     },
   );
+
+  it('原生视频初查与手动续查只保留原回执的安全诊断，不串到其他画布或新操作', async () => {
+    const operationId = process.env.SHARED_VIDEO_NONCE ?? crypto.randomUUID();
+    const context: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, projectId: 'p2-fixture',
+      projectEpoch: 1, canvasId: 'project-1', canvasEpoch: 1, canvasRevision: 0, episodeId: null, runtimeEpoch: 'original-run' };
+    const receipt: NativeMediaTaskRecord = { projectId: `media-task:${operationId}`, kind: 'native-media-task-v1', operationId,
+      ownerProjectId: context.projectId, canvasId: context.canvasId, canvasEpoch: 1, projectEpoch: 1, episodeId: null, nodeId: 'video',
+      category: 'video', inputFingerprint: 'a'.repeat(64), providerConfigId: 'apimart', providerBase: 'https://example.test', status: 'submitted',
+      sourceCanvasRevision: 0, remoteTaskId: 'remote-id', lease: 'lease', revision: 1, createdAt: 1, updatedAt: 1 };
+    useAppStore.setState({ projectExecutionContext: context, nodes: [{ id: 'video', type: 'ai-video', position: { x: 0, y: 0 },
+      data: { label: '视频', type: 'ai-video', status: 'loading' } }] });
+    const repository = await import('../../src/services/indexedDb/nativeMediaTaskRepository');
+    const dispatcher = await import('../../src/services/ai/nativeMedia/nativeVolcengineRecovery');
+    const list = vi.spyOn(repository, 'listNativeMediaTasks').mockResolvedValue([receipt]);
+    const inspect = vi.spyOn(repository, 'readAvailableNativeMediaTask').mockResolvedValue(receipt);
+    const resume = vi.spyOn(dispatcher, 'resumeNativeVolcengineTask').mockRejectedValue(new Error('private-token',
+      { cause: new HttpResponseError(403, '模型结果下载失败 private-url') }));
+    try {
+      const diagnostic = () => getNativeVideoRecoveryDiagnostic('video');
+      const show = (cause?: Error) => refreshNativeMediaNodeRecovery(context, 'video', operationId, undefined,
+        cause && new Error('原媒体任务已保留', { cause }));
+      expect(await show(new Error('无法建立网络连接'))).toBe('paused');
+      expect(diagnostic()).toEqual({ kind: 'network' });
+      await show();
+      expect(diagnostic()).toEqual({ kind: 'network' });
+      await show(new Error('万象查询响应与原任务 ID 不一致，任务已保留，请继续查询原任务'));
+      expect(diagnostic()).toEqual({ kind: 'task_mismatch' });
+      await show(new Error('原媒体输入或画布已变化'));
+      expect(diagnostic()).toEqual({ kind: 'canvas_changed' });
+      await show(new Error('private-token'));
+      expect(diagnostic()).toEqual({ kind: 'query_incomplete' });
+      await expect(resumeNativeMediaFromNode('video', operationId)).rejects.toThrow('private-token');
+      expect(resume).toHaveBeenCalledExactlyOnceWith(operationId, expect.any(AbortSignal), { allowUnstartedStage: false });
+      expect(diagnostic()).toEqual({ kind: 'persistence', failureKind: 'http', httpStatus: 403 });
+      expect(JSON.stringify(useAppStore.getState().nodes)).not.toContain('private-');
+      if (process.env.SHARED_VIDEO_NONCE) console.info('SHARED_VIDEO', getNativeMediaNodeRecovery('video'), diagnostic()?.kind);
+      useAppStore.setState({ projectExecutionContext: { ...context, runtimeEpoch: 'other-run' } });
+      expect(diagnostic()).toBeUndefined();
+      useAppStore.setState({ projectExecutionContext: context });
+      // 画布重新打开时的短查也走原任务，查询失败后只投影分类，不能以创建请求替代。
+      receipt.submissionKind = 'async';
+      receipt.recovery = { kind: 'general-protocol', serverId: 'fixture-video', credentialProof: 'a'.repeat(64) };
+      const video = await import('../../src/services/ai/nativeMedia/nativeVideoSubmission');
+      const input = vi.spyOn(video, 'assertNativeVideoSubmissionInput').mockResolvedValue(undefined);
+      try {
+        resume.mockClear().mockRejectedValueOnce(new Error('媒体下载等待超时，请继续取回原结果'));
+        await resumeNativeMediaLocalDelivery(context.canvasId);
+        expect(resume).toHaveBeenCalledExactlyOnceWith(operationId, expect.any(AbortSignal),
+          expect.objectContaining({ expectedSubmission: { lease: receipt.lease, revision: receipt.revision } }));
+        expect(diagnostic()).toEqual({ kind: 'persistence', failureKind: 'timeout' });
+        expect(useAppStore.getState().nodes[0].data).toMatchObject({ status: 'idle', mediaTaskState: 'paused' });
+      } finally { input.mockRestore(); }
+      receipt.localResults = [{ category: 'video', relativePath: `media/${'b'.repeat(64)}.mp4`, bytes: 12, sha256: 'b'.repeat(64) }];
+      expect(await show(new Error('写回失败 private-path'))).toBe('delivery_pending');
+      expect(diagnostic()).toEqual({ kind: 'delivery_incomplete' });
+      const files = await import('../../src/services/ai/nativeMedia/nativeMediaLocalResult');
+      const read = vi.spyOn(files, 'readNativeMediaLocalResult').mockRejectedValue(new Error('存储探测繁忙，请稍后重试'));
+      const check = vi.spyOn(video, 'assertNativeVideoSubmissionInput').mockResolvedValue(undefined);
+      try {
+        resume.mockClear();
+        await resumeNativeMediaLocalDelivery(context.canvasId);
+        expect(read).toHaveBeenCalledExactlyOnceWith(context.canvasId, receipt.localResults[0],
+          expect.objectContaining({ retryVideoDownload: true, signal: expect.any(AbortSignal) }));
+        expect(resume).not.toHaveBeenCalled();
+        expect(diagnostic()).toMatchObject({ kind: 'persistence', failureKind: 'storage_busy' });
+      } finally { read.mockRestore(); check.mockRestore(); }
+      inspect.mockResolvedValue({ ...receipt, operationId: 'new-operation' });
+      await refreshNativeMediaNodeRecovery(context, 'video', 'new-operation');
+      expect(diagnostic()).toBeUndefined();
+    } finally {
+      clearNativeMediaNodeRecovery(context, 'video');
+      list.mockRestore(); inspect.mockRestore(); resume.mockRestore();
+    }
+  });
 
   it('打开原画布时为非工作流的原任务恢复查询入口，并禁止续查发起未开始的阶段', async () => {
     const context: CanvasContext = { kind: 'canvas', schemaVersion: 2, modelGeneration: 1, projectId: 'p2-fixture',

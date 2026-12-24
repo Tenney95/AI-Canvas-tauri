@@ -31,6 +31,22 @@ export function isPollTimeoutError(error: unknown): boolean {
     || (error instanceof Error && error.name === 'Error' && /^请求失败：网络请求超时/.test(error.message));
 }
 
+// 对齐 Rust proxy_transport_error 的固定类别和可选系统错误码。拒绝重定向、
+// 证书校验等安全错误，不能按服务商返回的任意正文判断断连。
+const NATIVE_NETWORK_ERROR = /^请求失败：(?:网络请求超时|无法建立网络连接|发送请求或等待响应时连接失败|请求体传输失败)(?:（\w+，系统错误码 (?:None|Some\(-?\d+\))）)?。未收到有效 HTTP 响应(?:，提交结果尚未确认，请先检查服务商任务记录。)?$/u;
+class RedactedPollNetworkError extends Error {}
+
+export function isNativePollNetworkError(error: unknown): boolean {
+  return error instanceof RedactedPollNetworkError
+    || (error instanceof Error && error.name === 'Error' && !('status' in error) && !('httpStatus' in error)
+      && NATIVE_NETWORK_ERROR.test(error.message));
+}
+
+/** 保留只读查询的断连类别，不把可能含凭据的原始错误挂到 cause。 */
+export function redactPollNetworkError(error: unknown, message: string): Error {
+  return isNativePollNetworkError(error) ? new RedactedPollNetworkError(message) : new Error(message);
+}
+
 /** 只约束任务查询及其响应读取，不改变生成提交或普通文本流的等待策略。 */
 export const POLL_REQUEST_TIMEOUT_MS = 120_000;
 
@@ -116,9 +132,11 @@ export interface PollTaskOptions<TRaw, TResult> {
    * fetchState 抛出网络/HTTP 错误时的处理策略：
    * - 'throw'（默认）：立即向上抛出
    * - 'continue'：静默忽略，按默认间隔等待下一轮
+   * - 'retry-native-network'：已提交任务的只读查询遇原生断连，连续最多退避重试 3 次
    * - 函数：根据错误和剩余时长返回上述策略，或指定下一次查询的等待毫秒数
    */
-  onFetchError?: 'throw' | 'continue' | ((error: unknown, remainingMs: number) => PollFetchErrorAction | Promise<PollFetchErrorAction>);
+  onFetchError?: 'throw' | 'continue' | 'retry-native-network'
+    | ((error: unknown, remainingMs: number) => PollFetchErrorAction | Promise<PollFetchErrorAction>);
 
   /** AbortSignal 用于外部取消轮询 */
   signal?: AbortSignal;
@@ -182,6 +200,7 @@ export async function pollTask<TRaw = unknown, TResult = unknown>(
 
   const deadline = performance.now() + maxDuration;
   let nextInterval = interval;
+  let networkRetries = 0;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     // 检查是否被取消
@@ -206,6 +225,7 @@ export async function pollTask<TRaw = unknown, TResult = unknown>(
     try {
       state = await withPollRequestDeadline(fetchState, signal,
         Math.min(requestTimeoutMs, deadline - performance.now()));
+      networkRetries = 0;
     } catch (err) {
       if (signal?.aborted) throw pollingCancellation(signal);
       const remainingMs = deadline - performance.now();
@@ -218,6 +238,12 @@ export async function pollTask<TRaw = unknown, TResult = unknown>(
       }
       if (err instanceof PollTimeoutError) throw err;
       if (onFetchError === 'continue') continue;
+      if (onFetchError === 'retry-native-network' && networkRetries < 3 && isNativePollNetworkError(err)) {
+        nextInterval = interval * 2 ** networkRetries;
+        if (nextInterval >= remainingMs || nextInterval > 2_147_483_647) throw new PollTimeoutError(timeoutMsg);
+        networkRetries += 1;
+        continue;
+      }
       throw err;
     }
     if (signal?.aborted) throw pollingCancellation(signal);

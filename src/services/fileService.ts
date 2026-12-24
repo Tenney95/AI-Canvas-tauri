@@ -12,6 +12,7 @@ import { isLocalMediaUrl, isRemoteMediaUrl, localMediaUrlToPath } from '../utils
 import { isNativeProjectBindingFile } from '../utils/nativeProjectBindingFile';
 import { shouldLoadNativeComfyImage } from './comfyWorkflow/comfyImageSource';
 import type { MediaDownloadRequest } from './ai/mediaDownloadAccess';
+import { nextVideoDownloadRequest, readVideoResultDirectory } from './ai/videoDownloadRecovery';
 import { downloadGithubBytes, githubMirrorUrl } from './githubDownloadService';
 import { identifyAsset, getRelativeAssetPath } from './fs/assetIndex';
 import { readAssetTextFile } from './fs/assetTextFiles';
@@ -113,6 +114,8 @@ export interface FileTransferOptions {
   assertCurrent?: () => void | Promise<void>;
   /** 仅本次生成交付使用；原任务恢复时从当前连接重建鉴权，不保存 Key。 */
   mediaDownloadAccess?: import('../types/aiTypes').MediaDownloadAccess;
+  /** 默认只为带原连接的视频续取。同步工作流可单独提供续取守卫，避免放弃首次响应中的字节。 */
+  retryVideoDownload?: boolean | Pick<FileTransferOptions, 'signal' | 'assertCurrent'>;
   namedRootImage?: boolean;
   namedRootVideo?: boolean;
   /** 由任务、画布、受管根与候选序号导出的摘要，不含媒体 URL。 */
@@ -176,6 +179,7 @@ async function runNativeFileTransfer<T = NativeFileTransferResult>(
   command: 'copy_file_streamed' | 'download_file_streamed' | 'copy_asset_folder' | 'copy_asset_file_to_folder',
   args: Record<string, unknown>,
   options?: FileTransferOptions,
+  onTransferRejected?: () => void,
 ): Promise<T> {
   const taskId = createTransferTaskId();
   let unlisten: UnlistenFn | undefined;
@@ -203,7 +207,9 @@ async function runNativeFileTransfer<T = NativeFileTransferResult>(
     if (options?.signal?.aborted) throw new DOMException('File transfer aborted', 'AbortError');
     await options?.assertCurrent?.();
     if (options?.signal?.aborted) throw new DOMException('File transfer aborted', 'AbortError');
-    const result = await invoke<T>(command, { taskId, ...args });
+    let result: T;
+    try { result = await invoke<T>(command, { taskId, ...args }); }
+    catch (error) { onTransferRejected?.(); throw error; }
     if (options?.nativeResultStaging && typeof args.destinationPath === 'string') {
       await options.nativeResultStaging.rememberFile(args.destinationPath);
     }
@@ -273,10 +279,11 @@ function downloadRemoteMediaToPath(
   destinationPath: string,
   expectedMediaKind: 'image' | 'video' | undefined,
   options?: FileTransferOptions,
+  onTransferRejected?: () => void,
 ): Promise<NativeFileTransferResult> {
   return runNativeFileTransfer('download_file_streamed', {
     ...request, destinationPath, ...(expectedMediaKind ? { expectedMediaKind } : {}),
-  }, options);
+  }, options, onTransferRejected);
 }
 
 /** 引用迁移成功后再次验证两份内容，才允许将源文件放入回收站。 */
@@ -981,7 +988,11 @@ export async function downloadUrlAndSave(
     const fileName = options?.namedRootImage ? buildRootImageFileName(baseName, extension, fallbackPrefix)
       : baseName && baseName.trim() ? buildNodeFileName(baseName, extension, fallbackPrefix)
         : sourceName ? sanitizeFileName(sourceName) : extractFileNameFromUrl(url, fallbackPrefix);
-    const dataDir = await mediaWriteDirectory(projectId, options);
+    const retryVideo = !sourcePath && fallbackPrefix === 'ai-video'
+      && (options?.retryVideoDownload ?? Boolean(options?.mediaDownloadAccess));
+    const dataDir = retryVideo && !options?.nativeResultStaging
+      ? await readVideoResultDirectory(() => mediaWriteDirectory(projectId, options), options)
+      : await mediaWriteDirectory(projectId, options);
     if (!dataDir) return null;
     // Start with the built-in raster contracts. A signed CDN result still
     // belongs to its bound provider, while unrelated AVIF imports stay unchanged.
@@ -999,23 +1010,18 @@ export async function downloadUrlAndSave(
       async () => {
         const destPath = await resolveUniqueDestPath(dataDir, fileName, true);
         const expectedMediaKind = generatedImage ? 'image' : fallbackPrefix.includes('video') ? 'video' : undefined;
+        // 只接受原生取件命令本身拒绝的情况，防止暂存登记或写后守卫失败导致二次落盘。
+        let transferRejected = false;
         const downloaded = sourcePath
           ? await runNativeFileTransfer('copy_file_streamed', { sourcePath, destinationPath: destPath }, options)
-          : await downloadRemoteMediaToPath(remoteRequest, destPath, expectedMediaKind, options).catch(async (error: unknown) => {
-            const failure = describeMediaPersistenceFailure(error);
-            if (fallbackPrefix !== 'ai-video' || !options?.mediaDownloadAccess || options.signal?.aborted || isAbortError(error)
-              || !['http', 'network', 'timeout', 'invalid_media'].includes(failure.kind)) throw error;
-            const { getVideoDownloadAlternate, isRelayonVideoContentUrl } = await import('./ai/modelProtocolPoll');
-            // 万象 /content 也可能以 HTTP 200 返回非视频正文。
-            if (failure.kind === 'invalid_media' && !isRelayonVideoContentUrl(url, options.mediaDownloadAccess.origin)) throw error;
-            const alternate = getVideoDownloadAlternate(options.mediaDownloadAccess, url);
-            if (!alternate) throw error;
-            await options.assertCurrent?.();
-            throwIfMediaReadAborted(options.signal);
-            const result = await downloadRemoteMediaToPath({ url: alternate }, destPath, expectedMediaKind, options);
-            usedAlternate = true;
-            return result;
-          });
+          : await downloadRemoteMediaToPath(remoteRequest, destPath, expectedMediaKind, options, () => { transferRejected = true; })
+            .catch(async (error: unknown) => {
+              if (!retryVideo || !transferRejected || options?.signal?.aborted || isAbortError(error)) throw error;
+              const retryOptions = typeof options?.retryVideoDownload === 'object' ? { ...options, ...options.retryVideoDownload } : options;
+              const next = await nextVideoDownloadRequest(error, url, remoteRequest, retryOptions);
+              usedAlternate = next !== remoteRequest;
+              return downloadRemoteMediaToPath(next, destPath, expectedMediaKind, retryOptions);
+            });
         // 普通保存沿用既有下载合同，使用容器校验结果或服务端 MIME 修正已知图片扩展名。
         const actualExtension = resolveImageExtension && downloaded.contentType
           ? options?.namedRootImage ? namedRootImageExtension(extension, downloaded.contentType) : MIME_TO_EXT[downloaded.contentType]

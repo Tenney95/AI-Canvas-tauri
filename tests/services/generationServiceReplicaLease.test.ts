@@ -954,9 +954,27 @@ describe('跨媒体异步任务交付确认', () => {
     const mediaDownloadAccess = { providerConfigId: 'relay-video', origin: 'https://relayonapi.com', auth: { type: 'bearer' as const } };
     mocks.generate.mockResolvedValueOnce({ url: 'https://relayonapi.com/video', taskReceipt: receipt, mediaDownloadAccess });
     expect(await run()).toEqual({ success: true });
-    expect(mocks.persist).toHaveBeenCalledWith('https://relayonapi.com/video', 'p', 'ai-video', '复刻分段', { mediaDownloadAccess, signal: expect.any(AbortSignal) });
+    expect(mocks.persist).toHaveBeenCalledWith('https://relayonapi.com/video', 'p', 'ai-video', '复刻分段',
+      { mediaDownloadAccess, signal: expect.any(AbortSignal), assertCurrent: expect.any(Function), retryVideoDownload: true });
     expect(JSON.stringify(mocks.store.updateNodeData.mock.calls)).not.toContain('mediaDownloadAccess');
     expect(JSON.stringify(mocks.store.recordOutputHistory.mock.calls)).not.toContain('mediaDownloadAccess');
+  });
+
+  it('普通视频续取前复核原画布，节点变更时不重提或投递', async () => {
+    mocks.generate.mockResolvedValueOnce({ url: 'https://video.test/result.mp4', taskReceipt: receipt });
+    const current = vi.fn();
+    mocks.persist.mockImplementationOnce(async (_url, _id, _kind, _label, options) => {
+      await options.assertCurrent();
+      current();
+      mocks.guardFresh = false;
+      await options.assertCurrent();
+      current();
+    });
+    expect((await run()).success).toBe(false);
+    expect(current).toHaveBeenCalledOnce();
+    expect(mocks.generate).toHaveBeenCalledOnce();
+    expect(mocks.store.updateNodeData).not.toHaveBeenCalled();
+    expect(mocks.completeMedia).not.toHaveBeenCalled();
   });
 
   it('保存和节点写入完成之后，才确认当次返回的任务身份', async () => {

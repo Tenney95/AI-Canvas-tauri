@@ -4,7 +4,7 @@
  * 轮询请求同样强制同源（调用方传入 allowedBaseUrl 时再校验一次），
  * 只对瞬时网络错误与可重试 HTTP 状态码退避重试，避免把业务错误也重放一遍。
  */
-import { isPollTimeoutError, pollTask, PollTimeoutError, withPollRequestDeadline } from '../pollTask';
+import { isNativePollNetworkError, isPollTimeoutError, pollTask, PollTimeoutError, withPollRequestDeadline } from '../pollTask';
 import { isTauriEnv } from '../fs/core';
 import { CCCAPI_BASE_URL } from '../../constants/api';
 import { hasC0ControlCharacters } from '../../utils/controlCharacters';
@@ -233,7 +233,7 @@ function resolvePollRetryConfig(
 }
 
 function isTransientNetworkError(error: unknown): boolean {
-  if (isPollTimeoutError(error)) return true;
+  if (isPollTimeoutError(error) || isNativePollNetworkError(error)) return true;
   if (error instanceof TypeError) return true;
   if (
     typeof DOMException !== 'undefined'

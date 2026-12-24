@@ -1,5 +1,5 @@
 /** 待续任务的原始回执、运行资格、原生画布恢复和本地存储。 */
-import { isPollTimeoutError } from '../../pollTask';
+import { isNativePollNetworkError, isPollTimeoutError } from '../../pollTask';
 import { t } from '../../../i18n';
 import { derivedNodePlacement, generateId, getNextDisplayId } from '../../../store/store.utils';
 import { useAppStore } from '../../../store/useAppStore';
@@ -602,8 +602,8 @@ export async function resumeNativeMediaLocalDelivery(canvasId: string, nodeId?: 
   await resumeNativeMediaLocalResults(canvasId, { nodeId, allowOriginalCccTaskQuery: true,
     isNodeBusy: isNativeMediaDeliveryBusy, queryProtocol: nodeId ? undefined : queryNativeProtocolReceipt,
     onDelivered: clearNativeMediaNodeRecovery,
-    showPausedProtocol: (record, expected, saving) =>
-      showNativeMediaNodeRecovery(expected, record.nodeId, record.operationId, saving ? 'delivery_pending' : 'paused', record) });
+    showPausedProtocol: (record, expected, saving, error) =>
+      showNativeMediaNodeRecovery(expected, record.nodeId, record.operationId, saving ? 'delivery_pending' : 'paused', record, error) });
 }
 
 function isNativeMediaDeliveryBusy(canvasId: string, nodeId: string): boolean {
@@ -635,7 +635,9 @@ async function queryNativeProtocolReceipt(record: NativeMediaTaskRecord, context
 }
 
 // 只投影当前画布的提示；恢复时仍以原生账本和原任务租约为准。
-let nativeMediaNodeRecovery: { context: CanvasContext; operations: Map<string, { operationId: string; comfy: boolean }> } | undefined;
+type NativeVideoDiagnostic = PendingTask['mediaFailureDiagnostic'] | { kind: 'query_incomplete' | 'delivery_incomplete' | 'task_mismatch' };
+type NodeRecovery = { operationId: string; comfy: boolean; diagnostic?: NativeVideoDiagnostic };
+let nativeMediaNodeRecovery: { context: CanvasContext; operations: Map<string, NodeRecovery> } | undefined;
 
 export function isNativeMediaNodeBusy(canvasId: string, nodeId: string): boolean {
   return runtime.nativeWorkflowNodeRuns.has(JSON.stringify([canvasId, nodeId]));
@@ -689,6 +691,10 @@ export function getNativeMediaNodeRecovery(nodeId: string, state = useAppStore.g
   return nativeNodeRecovery(nodeId, state)?.operationId;
 }
 
+export function getNativeVideoRecoveryDiagnostic(nodeId: string, state = useAppStore.getState()): NativeVideoDiagnostic {
+  return nativeNodeRecovery(nodeId, state)?.diagnostic;
+}
+
 export function clearNativeMediaNodeRecovery(context: CanvasContext, nodeId: string, operationId?: string): void {
   if (nativeMediaNodeRecovery && isProjectExpectedContextCurrent(context, nativeMediaNodeRecovery.context, { checkCanvasRevision: false })
     && (operationId === undefined || nativeMediaNodeRecovery.operations.get(nodeId)?.operationId === operationId)) {
@@ -698,8 +704,28 @@ export function clearNativeMediaNodeRecovery(context: CanvasContext, nodeId: str
 
 type NativeMediaNodeState = NonNullable<BaseNodeData['mediaTaskState']>;
 
+// 只保留分类和 HTTP 状态。异常链中的响应正文、文件路径及临时下载地址不进入节点或账本。
+function videoDiagnostic(error: unknown, hasLocalVideo: boolean): NativeVideoDiagnostic {
+  const diagnostic = describeMediaFailure(error);
+  if (diagnostic) return diagnostic;
+  for (let depth = 0; depth < 8 && error instanceof Error; depth++, error = error.cause) {
+    if (error instanceof CanvasResultStaleError || /原媒体输入或画布已变化|原视频节点或本机成片已变化/.test(error.message)) {
+      return { kind: 'canvas_changed' };
+    }
+    if (/原任务.*ID 不一致|原任务集合无效/.test(error.message)) return { kind: 'task_mismatch' };
+    if (/原媒体连接不存在|原连接配置已变化|视频连接地址已变化|原媒体查询合同已变化|原模型或查询协议已变化|原账户的 API Key 已变化|原视频查询协议已变化/.test(error.message)) {
+      return { kind: 'persistence', failureKind: 'connection_changed' };
+    }
+    if (error.message.startsWith('原同步产物缺失或已变化')) return { kind: 'persistence', failureKind: 'missing_file' };
+    if (error.message.startsWith('该模型所在的连接还没有填写 API Key')) return { kind: 'persistence', failureKind: 'missing_key' };
+    if (error.message.startsWith('模型二进制结果')) return { kind: 'persistence', failureKind: 'invalid_media' };
+    if (error.message.startsWith('原媒体文件未保存')) return { kind: 'persistence', failureKind: 'unknown' };
+  }
+  return { kind: hasLocalVideo ? 'delivery_incomplete' : 'query_incomplete' };
+}
+
 function showNativeMediaNodeRecovery(context: CanvasContext, nodeId: string, operationId: string, state: NativeMediaNodeState,
-  record: NativeMediaTaskRecord | undefined): void {
+  record: NativeMediaTaskRecord | undefined, error?: unknown): void {
   const store = useAppStore.getState();
   if (!isProjectExpectedContextCurrent(context, store, { checkCanvasRevision: false })) return;
   const node = store.nodes.find((item) => item.id === nodeId);
@@ -707,9 +733,16 @@ function showNativeMediaNodeRecovery(context: CanvasContext, nodeId: string, ope
   if (!nativeMediaNodeRecovery || !isProjectExpectedContextCurrent(nativeMediaNodeRecovery.context, context, { checkCanvasRevision: false })) {
     nativeMediaNodeRecovery = { context, operations: new Map() };
   }
+  const previous = nativeMediaNodeRecovery.operations.get(nodeId);
   const comfy = record ? record.providerConfigId === 'comfyui' && record.recovery?.kind === 'workflow'
-    : nativeMediaNodeRecovery.operations.get(nodeId)?.comfy ?? false;
-  nativeMediaNodeRecovery.operations.set(nodeId, { operationId, comfy });
+    : previous?.operationId === operationId && previous.comfy;
+  const recovery: NodeRecovery = { operationId, comfy };
+  if (node.data.type === 'ai-video' && !comfy && state !== 'submit_unknown') {
+    const hasLocalVideo = !!(record?.localResult || record?.localResults?.some((file) => file.category === 'video'));
+    if (error !== undefined) recovery.diagnostic = videoDiagnostic(error, hasLocalVideo);
+    else if (previous?.operationId === operationId && node.data.mediaTaskState === state) recovery.diagnostic = previous.diagnostic;
+  }
+  nativeMediaNodeRecovery.operations.set(nodeId, recovery);
   store.updateNodeDataTransient(nodeId, { status: node.data.status === 'success' ? 'success' : 'idle', error: undefined,
     mediaTaskState: state, mediaTaskStage: undefined });
 }
@@ -732,10 +765,10 @@ async function describeNativeMediaNodeRecovery(record: NativeMediaTaskRecord): P
 
 /** 以耐久回执及其阶段状态决定节点操作。 */
 export async function refreshNativeMediaNodeRecovery(context: CanvasContext, nodeId: string, operationId: string,
-  isCurrent: () => boolean = () => true): Promise<NativeMediaNodeState | undefined> {
+  isCurrent: () => boolean = () => true, error?: unknown): Promise<NativeMediaNodeState | undefined> {
   const current = await inspectNativeMediaNodeRecovery(context, nodeId, operationId);
   if (!current || !isCurrent() || !isProjectExpectedContextCurrent(context, useAppStore.getState(), { checkCanvasRevision: false })) return;
-  showNativeMediaNodeRecovery(context, nodeId, operationId, current.state, current.record);
+  showNativeMediaNodeRecovery(context, nodeId, operationId, current.state, current.record, error);
   return current.state;
 }
 
@@ -943,7 +976,7 @@ export async function resumeNativeMediaFromNode(nodeId: string, operationId: str
         });
       } else {
         const state = record ? await describeNativeMediaNodeRecovery(record) : wasSaving ? 'delivery_pending' : 'paused';
-        if (!signal.aborted && release.isCurrent() && isCurrent()) showNativeMediaNodeRecovery(context, nodeId, operationId, state, record);
+        if (!signal.aborted && release.isCurrent() && isCurrent()) showNativeMediaNodeRecovery(context, nodeId, operationId, state, record, error);
       }
     }
     throw error;
@@ -1072,14 +1105,15 @@ function describeMediaFailure(error: unknown): PendingTask['mediaFailureDiagnost
     return sanitizeMediaFailureDiagnostic({ kind: 'persistence', failureKind: failure.failureKind, httpStatus: failure.httpStatus });
   }
   const http = getHttpResponseError(error);
-  if (http) return sanitizeMediaFailureDiagnostic({ kind: 'http', httpStatus: http.status });
+  if (http) return sanitizeMediaFailureDiagnostic(http.message.startsWith('模型结果下载失败')
+    ? { kind: 'persistence', failureKind: 'http', httpStatus: http.status } : { kind: 'http', httpStatus: http.status });
   const seen = new Set<Error>();
   for (let depth = 0; depth < 8 && error instanceof Error && !seen.has(error); depth++) {
     seen.add(error);
     const status = /\bHTTP\s*\(?\s*([45]\d{2})\b/i.exec(error.message)?.[1];
     if (status) return { kind: 'http', httpStatus: Number(status) };
     if (isPollTimeoutError(error) || /timed?\s*out|timeout|超时/i.test(error.message)) return { kind: 'timeout' };
-    if (/failed to fetch|network|网络|连接.*(?:失败|中断)|connection (?:reset|closed|refused)/i.test(error.message)) return { kind: 'network' };
+    if (isNativePollNetworkError(error) || /failed to fetch|network|网络|连接.*(?:失败|中断)|connection (?:reset|closed|refused)/i.test(error.message)) return { kind: 'network' };
     error = error.cause;
   }
 }
@@ -1299,7 +1333,8 @@ export function pauseVideoNodeTask(nodeId: string, expectedTaskId?: string, erro
   const previousDiagnostic = error === undefined && !reason ? task.mediaFailureDiagnostic : undefined;
   updatePendingTask(nodeId, {
     videoRecoveryState: 'paused',
-    mediaFailureDiagnostic: saveFailure ? { kind: 'persistence', failureKind } : previousDiagnostic,
+    mediaFailureDiagnostic: saveFailure ? { kind: 'persistence', failureKind }
+      : !failure && task.taskType !== 'comfyui' && error !== undefined ? describeMediaFailure(error) : previousDiagnostic,
     videoRecoveryMessage: saveFailure ? undefined : failure?.message ?? (reason ? VIDEO_PAUSE_MESSAGES[reason] : undefined),
     mediaRecoveryState: deliveryPending ? 'delivery_pending' : 'query_paused',
     mediaRecoveryReason: reason ?? 'query_interrupted',

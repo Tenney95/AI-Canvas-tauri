@@ -1652,6 +1652,27 @@ describe('legacy general media requests', () => {
     ]);
   });
 
+  it.each(['APIMart', 'compatible'])('%s 视频在原生查询断连后只重查已提交的任务', async (provider) => {
+    vi.useFakeTimers();
+    try {
+      const baseUrl = 'https://api.example/v1';
+      const url = 'https://cdn.example/video.mp4';
+      const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({ data: [{ task_id: 'original' }] }))
+        .mockRejectedValueOnce(new Error('请求失败：发送请求或等待响应时连接失败。未收到有效 HTTP 响应，提交结果尚未确认，请先检查服务商任务记录。'))
+        .mockResolvedValueOnce(jsonResponse({ data: { status: 'completed', result: { videos: [{ url }] } } }));
+      vi.stubGlobal('fetch', fetchMock);
+      const result = (provider === 'APIMart'
+        ? generateApimartVideo('key', baseUrl, 'wan3.0-video', 'prompt')
+        : executeGeneralAsyncTask('key', baseUrl, 'video', 'prompt', 'videos', 'custom')).catch((error) => error);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(await result).toMatchObject({ url });
+      expect(fetchMock.mock.calls.map(([request, init]) => [String(request), init?.method ?? 'GET'])).toEqual([
+        [`${baseUrl}/videos/generations`, 'POST'],
+        [`${baseUrl}/tasks/original?language=zh`, 'GET'], [`${baseUrl}/tasks/original?language=zh`, 'GET'],
+      ]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('retains a known video task on query HTTP 504 without sending another POST', async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({ task_id: 'slow-task' }))
       .mockResolvedValueOnce(new Response('', { status: 504 }));

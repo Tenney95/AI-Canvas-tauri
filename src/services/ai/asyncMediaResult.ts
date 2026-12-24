@@ -147,6 +147,7 @@ export function queryCompatibleMediaTask(
   }
   return queryAsyncMediaResult({
     ...pollOptions,
+    onFetchError: field === 'videos' ? 'retry-native-network' : 'throw',
     readUrls: (task, raw) => readAsyncMediaResultUrls(recordObject(task.result) ? task.result : raw, field, allowPartial, firstOnly),
     missingResult: field === 'audios' ? '原通用任务完成但没有完整音频' : '原通用任务完成但没有完整视频',
     failureMessage: (_task, status) => `任务失败: ${status}`,

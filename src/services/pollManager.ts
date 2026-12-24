@@ -83,6 +83,7 @@ export {
   trackNativeMediaNodeRun,
   cancelNativeWorkflowOnNode,
   getNativeMediaNodeRecovery,
+  getNativeVideoRecoveryDiagnostic,
   clearNativeMediaNodeRecovery,
   refreshNativeMediaNodeRecovery,
   type NativeMediaNodeImage,

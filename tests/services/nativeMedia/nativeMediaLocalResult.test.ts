@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-const io = vi.hoisted(() => ({ invoke: vi.fn(), persist: vi.fn(), copy: vi.fn(), remove: vi.fn(), root: 'C:/fixture', directories: new Set<string>(),
+const io = vi.hoisted(() => ({ invoke: vi.fn(), persist: vi.fn(), copy: vi.fn(), remove: vi.fn(), directory: vi.fn(), root: 'C:/fixture', directories: new Set<string>(),
   published: [] as Array<{ path: string; bytes: number; sha256: string }>, loseReply: false, failPublish: false }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: io.invoke }));
 vi.mock('@tauri-apps/api/path', () => ({ appDataDir: async () => 'C:/appdata' }));
@@ -15,10 +15,10 @@ vi.mock('@tauri-apps/plugin-fs', () => ({
   readDir: async () => io.published.map((row) => ({ name: row.path.split('/').pop() })),
   remove: io.remove,
 }));
-vi.mock('../../../src/services/fileService', () => ({ getProjectDataDir: async () => io.root, persistMediaUrlToProjectData: io.persist,
-  ensureProjectDataDir: async () => io.root, copyLocalFileStreamed: io.copy, notifyProjectDiskChanged: vi.fn(), joinPath: (...parts: string[]) => parts.join('/'),
+vi.mock('../../../src/services/fileService', () => ({ getProjectDataDir: io.directory, persistMediaUrlToProjectData: io.persist,
+  ensureProjectDataDir: io.directory, copyLocalFileStreamed: io.copy, notifyProjectDiskChanged: vi.fn(), joinPath: (...parts: string[]) => parts.join('/'),
   getRelativeAssetPath: (path: string, root: string) => path.startsWith(root + '/') ? path.slice(root.length + 1) : null }));
-import { captureNativeMediaLocalResult, readNativeMediaLocalResult } from '../../../src/services/ai/nativeMedia/nativeMediaLocalResult';
+import { captureNativeMediaLocalResult, NativeMediaResultMissingError, readNativeMediaLocalResult } from '../../../src/services/ai/nativeMedia/nativeMediaLocalResult';
 import { persistNativeMediaResult } from '../../../src/services/ai/nativeMedia/nativeMediaResultPersistence';
 const hash = 'a'.repeat(64);
 
@@ -35,6 +35,20 @@ it('retains one human-named video at the authorized root and re-verifies before 
   await expect(readNativeMediaLocalResult('original-canvas', output)).rejects.toThrow('已变化');
   expect(io.invoke.mock.calls.every(([command]) => command === 'inspect_project_archive_assets')).toBe(true);
   expect(io.published).toEqual([]);
+});
+
+it('distinguishes a missing retained video from transient root lookup or changed bytes', async () => {
+  const file = { relativePath: 'shot.mp4', bytes: 12, sha256: hash, storage: 'project-root-video-v1' as const };
+  const read = () => readNativeMediaLocalResult('canvas', file, { retryVideoDownload: true });
+  io.directory.mockRejectedValueOnce(new Error('存储探测繁忙'));
+  await read();
+  expect(io.directory).toHaveBeenCalledTimes(2);
+  expect(io.invoke).toHaveBeenCalledOnce();
+  io.invoke.mockResolvedValueOnce([{ ...file, path: file.relativePath, bytes: 13 }]);
+  await expect(read()).rejects.not.toBeInstanceOf(NativeMediaResultMissingError);
+  io.invoke.mockResolvedValueOnce([]);
+  await expect(read()).rejects.toBeInstanceOf(NativeMediaResultMissingError);
+  expect(io.persist).not.toHaveBeenCalled();
 });
 
 it('rejects external or nested candidates in named video mode without falling back to another copy', async () => {
@@ -72,6 +86,7 @@ it('拒绝项目外、子目录或媒体类型错误的命名图片，不发布�
 });
 
 beforeEach(() => {
+  io.directory.mockReset().mockImplementation(async () => io.root);
   io.root = 'C:/fixture'; io.published = []; io.loseReply = false; io.failPublish = false; io.invoke.mockReset(); io.persist.mockReset();
   io.directories.clear(); io.remove.mockReset(); io.copy.mockReset();
   io.copy.mockImplementation(async (_source: string, target: string) => {
@@ -89,6 +104,18 @@ beforeEach(() => {
     }
     throw new Error(`unexpected ${command}`);
   });
+});
+
+it.each([true, false])('rechecks a busy native video root after transfer without repeating persistence (named=%s)', async (namedRootVideo) => {
+  if (namedRootVideo) io.persist.mockResolvedValueOnce({ filePath: 'C:/fixture/video.mp4' });
+  else stageSave('video.mp4');
+  io.directory.mockRejectedValueOnce(new Error('存储探测繁忙，请稍后重试'));
+  const result = await persistNativeMediaResult('https://fixture.example/result.mp4', 'canvas', {
+    category: 'video', label: 'video', missingFileMessage: '原视频未保存', namedRootVideo,
+  });
+  expect(result.sha256).toBe(hash);
+  expect(io.persist).toHaveBeenCalledOnce();
+  expect(io.copy).toHaveBeenCalledTimes(namedRootVideo ? 0 : 1);
 });
 
 it('with a disposable real directory and mocked provider/IPC there is exactly one video on disk', async () => {

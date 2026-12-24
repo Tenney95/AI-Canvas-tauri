@@ -4,6 +4,68 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isPollTimeoutError, pollTask, PollTaskFailedError, PollTimeoutError, withPollRequestDeadline } from '../../src/services/pollTask';
 
+describe('已提交视频的原生网络查询重试', () => {
+  const disconnected = new Error('请求失败：发送请求或等待响应时连接失败（ConnectionReset，系统错误码 Some(10054)）。未收到有效 HTTP 响应，提交结果尚未确认，请先检查服务商任务记录。');
+  const options = {
+    isComplete: (value: string) => value === 'done' ? value : null,
+    onFetchError: 'retry-native-network' as const,
+    interval: 10, maxDuration: 1000,
+  };
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('连续三次瞬断可以恢复，一次有效查询后重新计数', async () => {
+    const fetchState = vi.fn().mockRejectedValueOnce(disconnected).mockRejectedValueOnce(disconnected)
+      .mockRejectedValueOnce(disconnected).mockResolvedValueOnce('running')
+      .mockRejectedValueOnce(disconnected).mockResolvedValueOnce('done');
+    const result = pollTask({ ...options, fetchState }).catch((error) => error);
+    await vi.advanceTimersByTimeAsync(9);
+    expect(fetchState).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await result).toBe('done');
+    expect(fetchState).toHaveBeenCalledTimes(6);
+  });
+
+  it('第四次连续断连交还原错误，保留总时长和查询次数上限', async () => {
+    const fetchState = vi.fn().mockRejectedValue(disconnected);
+    for (const [limits, attempts, expected] of [
+      [{}, 4, disconnected], [{ maxAttempts: 2 }, 2, expect.any(PollTimeoutError)],
+      [{ maxDuration: 5 }, 1, expect.any(PollTimeoutError)],
+    ] as const) {
+      fetchState.mockClear();
+      const result = pollTask({ ...options, ...limits, fetchState }).catch((error) => error);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(await result).toEqual(expected);
+      expect(fetchState).toHaveBeenCalledTimes(attempts);
+    }
+  });
+
+  it('重试间隔内取消立即生效', async () => {
+    const controller = new AbortController();
+    const fetchState = vi.fn().mockRejectedValue(disconnected);
+    const result = pollTask({ ...options, fetchState, signal: controller.signal }).catch((error) => error);
+    await vi.advanceTimersByTimeAsync(1);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await result).toBe(controller.signal.reason);
+    expect(fetchState).toHaveBeenCalledOnce();
+  });
+
+  it('非显式启用、业务错误、鉴权、重定向和安全拒绝不重试', async () => {
+    for (const error of [disconnected, new PollTaskFailedError(disconnected.message),
+      new Error('HTTP 401 ' + disconnected.message), new Error('请求失败：HTTP 重定向被安全策略拒绝'),
+      new Error('请求失败：无法建立网络连接（TLS 证书校验失败）。未收到有效 HTTP 响应'),
+      new DOMException('Aborted', 'AbortError')]) {
+      const fetchState = vi.fn().mockRejectedValue(error);
+      const result = pollTask({ ...options, fetchState, onFetchError: error === disconnected ? undefined : options.onFetchError })
+        .catch((failure) => failure);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(await result).toBe(error);
+      expect(fetchState).toHaveBeenCalledOnce();
+    }
+  });
+});
+
 describe('pollTask resource cleanup', () => {
   it('允许调用方在单次查询超时后有限重查，而总预算仍然终止等待', async () => {
     const firstSignals: AbortSignal[] = [];

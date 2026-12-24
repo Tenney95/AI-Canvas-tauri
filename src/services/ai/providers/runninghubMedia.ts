@@ -7,7 +7,7 @@ import { getMediaReferenceUrls } from '../connectedReferenceMedia';
 import { corsSafeFetch } from '../httpTransport';
 import { classifyHttpResponseFailure, getHttpResponseError, HttpResponseError } from '../httpUtils';
 import { throwIfDefinitiveModelResponseFailure } from '../modelProtocolHttp';
-import { pollTask } from '../../pollTask';
+import { pollTask, redactPollNetworkError } from '../../pollTask';
 import { runningHubConnection } from '../../workflowExecutionService';
 import { runningHubSiteId } from '../../runninghubSiteCredentials';
 import { registerCanvasDerivation, isCanvasDerivationFresh, completeCanvasDerivation } from '../../canvasDerivationGuard';
@@ -36,7 +36,10 @@ async function modelRequest(connection: RunningHubConnection, endpoint: string, 
     response = await corsSafeFetch(`${connection.baseUrl}/openapi/v2/${endpoint}`, {
       method: 'POST', headers: { Authorization: `Bearer ${connection.apiKey}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: activeSignal,
     });
-  } catch { throw new Error(activeSignal.aborted ? 'RunningHub 模型查询已停止或超时，任务保留' : 'RunningHub 模型连接中断，任务保留，请勿重复提交'); }
+  } catch (error) {
+    const message = activeSignal.aborted ? 'RunningHub 模型查询已停止或超时，任务保留' : 'RunningHub 模型连接中断，任务保留，请勿重复提交';
+    throw redactPollNetworkError(endpoint === 'query' && !activeSignal.aborted ? error : undefined, message);
+  }
   if (!response.ok) {
     const errorText = await response.text().catch(() => '');
     let payload: unknown;
@@ -259,7 +262,8 @@ export async function queryRunningHubModel(connection: RunningHubConnection, tas
     try {
       const result = await pollTask<Record<string, unknown>, RunningHubOutput[]>({
         signal, interval: 3000, maxDuration: 2 * 60 * 60 * 1000, timeoutMsg: 'RunningHub 查询超时，任务已保留，可继续查询',
-        fetchState: () => modelRequest(connection, 'query', { taskId }, signal),
+        onFetchError: kind === 'video' ? 'retry-native-network' : 'throw',
+        fetchState: (querySignal) => modelRequest(connection, 'query', { taskId }, querySignal),
         isComplete: (task) => {
           const status = readRunningHubModelStatus(task.status);
           if (status === 'FAILED') throw new RunningHubTaskFailed('RunningHub 模型任务失败或已取消');

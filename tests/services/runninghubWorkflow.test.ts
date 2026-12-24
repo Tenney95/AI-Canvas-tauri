@@ -173,6 +173,21 @@ beforeEach(() => {
 afterEach(() => { cancelNodePolling('n1'); cancelNodePolling('runninghub-message-m1'); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('RunningHub 云任务生命周期', () => {
+  it.each(['status', 'outputs'])('视频工作流 %s 断连只续查同站原任务', async (stage) => {
+    setup('video');
+    const original = mocks.fetch.getMockImplementation()!;
+    mocks.fetch.mockImplementationOnce(original);
+    if (stage === 'outputs') mocks.fetch.mockImplementationOnce(original);
+    mocks.fetch.mockRejectedValueOnce(new Error('请求失败：发送请求或等待响应时连接失败。未收到有效 HTTP 响应，提交结果尚未确认，请先检查服务商任务记录。'));
+    const result = generate('video').catch((error) => error);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await result).toMatchObject([{ kind: 'video' }]);
+    expect(submitCalls()).toHaveLength(1);
+    const endpoints = stage === 'outputs' ? ['status', 'outputs', 'status', 'outputs'] : ['status', 'status', 'outputs'];
+    expect(mocks.fetch.mock.calls.slice(1).map(([url, init]) => [url, init.method, JSON.parse(init.body).taskId]))
+      .toEqual(endpoints.map((path) => [`${connection.baseUrl}/task/openapi/${path}`, 'POST', taskId]));
+  });
+
   it('历史重新下载只续取原任务，成功更新同一条历史；旧回执不能操作新尝试', async () => {
     mocks.persist.mockRejectedValueOnce(Object.assign(new Error('生成媒体未能写入项目目录：下载媒体失败'), { name: 'MediaPersistenceError' }));
     await expect(generate()).rejects.toThrow('下载媒体失败');

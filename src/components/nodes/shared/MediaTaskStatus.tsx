@@ -6,7 +6,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { getCanvasNodeById } from '../../../utils/canvasRenderProjection';
 import { RotateCw } from 'lucide-react';
 import { useAppStore } from '../../../store/useAppStore';
-import { discardMediaTask, getNativeMediaNodeRecovery, getPendingTasksForProject, hasMuseQueryIdentity, listNativeMediaNodeImages,
+import { discardMediaTask, getNativeMediaNodeRecovery, getNativeVideoRecoveryDiagnostic, getPendingTasksForProject, hasMuseQueryIdentity, listNativeMediaNodeImages,
   resumeMediaNodeTask, resumeNativeMediaFromNode, revealNativeMediaNodeImage, reviewNativeMediaFromNode, type NativeMediaNodeImage, type PendingTask } from '../../../services/pollManager';
 import { isTauriEnv } from '../../../services/fs/core';
 import { MediaPersistenceError } from '../../../services/fileService';
@@ -19,9 +19,12 @@ import { GenerationWaitTime } from './NodeGenerationProgress';
 import Select from '../../shared/Select';
 
 type Translate = ReturnType<typeof useT>;
-type MediaFailureDiagnostic = PendingTask['mediaFailureDiagnostic'];
+type MediaFailureDiagnostic = PendingTask['mediaFailureDiagnostic'] | ReturnType<typeof getNativeVideoRecoveryDiagnostic>;
 
 function formatMediaFailure(t: Translate, diagnostic: MediaFailureDiagnostic, canvasChanged = false): string | undefined {
+  if (diagnostic?.kind === 'task_mismatch') return t('查询结果与原任务不匹配，请核对服务商任务记录');
+  if (diagnostic?.kind === 'query_incomplete') return t('原任务查询未取得可用的视频结果，可稍后继续查询');
+  if (diagnostic?.kind === 'delivery_incomplete') return t('视频已保存到本机，尚未回填到节点');
   const status = (diagnostic?.kind === 'http' || diagnostic?.kind === 'persistence') && typeof diagnostic.httpStatus === 'number'
     && Number.isInteger(diagnostic.httpStatus) && diagnostic.httpStatus >= 400 && diagnostic.httpStatus <= 599
     ? diagnostic.httpStatus : undefined;
@@ -95,6 +98,8 @@ function MediaTaskStatus({ nodeId, overlay = false, children }: { nodeId: string
       loading: data?.status === 'loading', nodeType: data?.type };
   }));
   const nativeOperationId = useAppStore((state) => getNativeMediaNodeRecovery(nodeId, state));
+  const nativeDiagnostic = useAppStore((state) => nativeOperationId && nodeType === 'ai-video'
+    ? getNativeVideoRecoveryDiagnostic(nodeId, state) : undefined);
   const showToast = useAppStore((state) => state.showToast);
   const [busy, setBusy] = useState(false);
   const [confirmedIdentity, setConfirmedIdentity] = useState<string>();
@@ -166,7 +171,8 @@ function MediaTaskStatus({ nodeId, overlay = false, children }: { nodeId: string
         ? task?.nodeType === 'ai-text' ? t('文本已生成，回填或保存尚未完成；可继续取回原结果。')
           : t('媒体已生成，保存或回填尚未完成；可继续取回原结果。')
         : t('查询已暂停，任务已保留'));
-  const diagnosticMessage = formatMediaFailure(t, task?.mediaFailureDiagnostic, task?.mediaRecoveryReason === 'canvas_changed');
+  const diagnosticMessage = formatMediaFailure(t, task?.mediaFailureDiagnostic ?? (canQuery ? nativeDiagnostic : undefined),
+    task?.mediaRecoveryReason === 'canvas_changed');
   const taskNodeType = task?.nodeType ?? nodeType;
   const kind = taskNodeType === 'ai-video' ? 'video' : taskNodeType === 'ai-text' ? 'text' : taskNodeType === 'ai-audio' ? 'audio' : 'image';
   const identity = nativeOperationId ? JSON.stringify([projectId, nodeId, nativeOperationId])
