@@ -1,10 +1,35 @@
 //! 图形启动配置与 WebContent 异常恢复，不接受 Renderer 提交路径或浏览器参数。
 use serde::Serialize;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Mutex,
 };
 use tauri::{Manager, Webview};
+
+const DEFAULT_UI_SCALE: f64 = 1.0;
+const MIN_UI_SCALE: f64 = 0.8;
+const MAX_UI_SCALE: f64 = 1.5;
+
+const FIRST_PARTY_UI_SCALE_WINDOWS: [&str; 7] = [
+    "main",
+    "asset-search",
+    "chat-assistant",
+    "video-editor",
+    "script-workbench",
+    "style-guide",
+    "comfyui-settings",
+];
+
+fn is_first_party_ui_scale_window(label: &str) -> bool {
+    FIRST_PARTY_UI_SCALE_WINDOWS.contains(&label)
+}
+
+fn validate_ui_scale(scale: f64) -> Result<f64, String> {
+    if !scale.is_finite() || !(MIN_UI_SCALE..=MAX_UI_SCALE).contains(&scale) {
+        return Err("界面缩放比例超出允许范围（80%–150%）".into());
+    }
+    Ok((scale * 100.0).round() / 100.0)
+}
 
 #[cfg(windows)]
 pub(crate) mod window_frame;
@@ -153,11 +178,22 @@ pub fn recover_web_content(webview: &Webview) {
     }
 }
 
-#[derive(Default)]
 pub struct NativeRenderingState {
     active: AtomicBool,
     recovery_pending: AtomicBool,
+    ui_scale_bits: AtomicU64,
     write_lock: Mutex<()>,
+}
+
+impl Default for NativeRenderingState {
+    fn default() -> Self {
+        Self {
+            active: AtomicBool::new(false),
+            recovery_pending: AtomicBool::new(false),
+            ui_scale_bits: AtomicU64::new(DEFAULT_UI_SCALE.to_bits()),
+            write_lock: Mutex::new(()),
+        }
+    }
 }
 
 impl NativeRenderingState {
@@ -167,6 +203,54 @@ impl NativeRenderingState {
         }
         Ok(self.recovery_pending.swap(false, Ordering::AcqRel))
     }
+
+    pub(crate) fn ui_scale(&self) -> f64 {
+        let value = f64::from_bits(self.ui_scale_bits.load(Ordering::Acquire));
+        validate_ui_scale(value).unwrap_or(DEFAULT_UI_SCALE)
+    }
+
+    fn set_ui_scale(&self, scale: f64) {
+        self.ui_scale_bits.store(scale.to_bits(), Ordering::Release);
+    }
+}
+
+/// 仅同步自有第一方窗口，避免影响远程登录窗与第三方插件窗，并兜底复位历史残留缩放。
+pub fn apply_window_ui_scale(webview: &Webview) {
+    if !is_first_party_ui_scale_window(webview.label()) {
+        return;
+    }
+    let scale = webview
+        .app_handle()
+        .try_state::<NativeRenderingState>()
+        .map(|state| state.ui_scale())
+        .unwrap_or(DEFAULT_UI_SCALE);
+    let _ = webview.set_zoom(scale);
+}
+
+#[tauri::command]
+pub fn set_app_ui_scale(
+    app: tauri::AppHandle,
+    webview: Webview,
+    scale: f64,
+) -> Result<f64, String> {
+    crate::path_policy::ensure_trusted_caller(&webview)?;
+    if webview.label() != "main" {
+        return Err("仅主窗口可修改界面缩放".into());
+    }
+    let normalized = validate_ui_scale(scale)?;
+    webview
+        .set_zoom(normalized)
+        .map_err(|_| "设置界面缩放失败".to_string())?;
+    app.state::<NativeRenderingState>().set_ui_scale(normalized);
+    for label in FIRST_PARTY_UI_SCALE_WINDOWS {
+        if label == "main" {
+            continue;
+        }
+        if let Some(target) = app.get_webview(label) {
+            let _ = target.set_zoom(normalized);
+        }
+    }
+    Ok(normalized)
 }
 
 /// 只消费宿主内存中的一次性标记，不读取项目或持久化异常页面的内容。
@@ -359,6 +443,38 @@ mod tests {
         assert!(!NativeRenderingState::default()
             .consume_recovery_for_main("main")
             .unwrap());
+    }
+
+    #[test]
+    fn ui_scale_validates_bounds_and_scopes_first_party_windows() {
+        let state = NativeRenderingState::default();
+        assert_eq!(state.ui_scale(), 1.0);
+        assert_eq!(validate_ui_scale(0.8).unwrap(), 0.8);
+        assert_eq!(validate_ui_scale(1.25).unwrap(), 1.25);
+        assert_eq!(validate_ui_scale(1.5).unwrap(), 1.5);
+        assert_eq!(validate_ui_scale(1.104).unwrap(), 1.1);
+        for invalid in [0.0, 0.79, 1.51, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(validate_ui_scale(invalid).is_err(), "{invalid}");
+        }
+        state.set_ui_scale(1.25);
+        assert_eq!(state.ui_scale(), 1.25);
+        state.ui_scale_bits.store(f64::NAN.to_bits(), Ordering::Release);
+        assert_eq!(state.ui_scale(), 1.0);
+
+        for label in [
+            "main",
+            "asset-search",
+            "chat-assistant",
+            "video-editor",
+            "script-workbench",
+            "style-guide",
+            "comfyui-settings",
+        ] {
+            assert!(is_first_party_ui_scale_window(label), "{label}");
+        }
+        for untrusted in ["dreamina-login", "director-desk", "comfyui", "plugin-ui-1"] {
+            assert!(!is_first_party_ui_scale_window(untrusted), "{untrusted}");
+        }
     }
 
     #[test]

@@ -891,6 +891,7 @@ pub fn run() {
         }
         #[cfg(target_os = "macos")]
         native_rendering::record_main_page_load(webview, payload);
+        native_rendering::apply_window_ui_scale(webview);
         if webview.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
             web_preview::clear();
         }
@@ -1106,6 +1107,7 @@ pub fn run() {
             toggle_devtools,
             set_main_window_native_corners,
             native_rendering::sync_native_performance_mode,
+            native_rendering::set_app_ui_scale,
             native_rendering::consume_webview_recovery,
             sync_authorized_directories,
             comfyui::launch_comfyui,

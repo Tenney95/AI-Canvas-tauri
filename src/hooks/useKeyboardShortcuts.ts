@@ -19,6 +19,14 @@ import { invoke } from '@tauri-apps/api/core';
 import { startNodeRename } from '../utils/nodeRename';
 import { getPreferredNodeModel } from '../services/modelPreferenceService';
 import { createUiNodeData } from '../services/uiNodeCreationData';
+import { t } from '../i18n';
+import {
+  DEFAULT_UI_SCALE,
+  formatUiScalePercent,
+  isUiScaleSupported,
+  normalizeUiScale,
+  stepUiScale,
+} from '../services/uiScaleRuntime';
 
 interface NodeShortcutDefinition {
   type: NodeType;
@@ -159,6 +167,29 @@ export function useKeyboardShortcuts() {
 
       // 弹窗和动画编辑器保留各自的原生按键。
       if (isKeyBlockedByEditor(target)) return;
+
+      // Ctrl/⌘ + +/-/0: 缩放或重置整个应用界面（与裸 +/- 缩放画布区分；项目列表与画布均可用）。
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.defaultPrevented && !e.isComposing) {
+        const isZoomIn = e.key === '+' || e.key === '=' || e.code === 'Equal' || e.code === 'NumpadAdd';
+        const isZoomOut = e.key === '-' || e.key === '_' || e.code === 'Minus' || e.code === 'NumpadSubtract';
+        const isZoomReset = !e.shiftKey && (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0');
+        if (isZoomIn || isZoomOut || isZoomReset) {
+          if (!isUiScaleSupported()) return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.repeat) return;
+          const store = useAppStore.getState();
+          if (!store.configHydrated) return;
+          const current = normalizeUiScale(store.config.uiScale);
+          const next = isZoomReset ? DEFAULT_UI_SCALE : stepUiScale(current, isZoomIn ? 1 : -1);
+          if (next !== current) {
+            store.updateConfig({ uiScale: next });
+            void store.saveConfig({ silent: true }).catch(() => {});
+          }
+          store.showToast(t('界面缩放 {percent}', { percent: formatUiScalePercent(next) }));
+          return;
+        }
+      }
 
       // Native owns this exact combination when its registration succeeds.
       if (e.ctrlKey && e.shiftKey && e.code === 'Space') {

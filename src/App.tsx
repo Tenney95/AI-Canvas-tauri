@@ -45,6 +45,7 @@ import { initComfyRuntimeHostSync } from './services/comfyRuntimeHostSync';
 import { invoke } from '@tauri-apps/api/core';
 import { prepareSettingsClose, resumeSettingsPersistence } from './services/configPersistenceQueue';
 import { applyNativePerformanceMode, registerPerformanceRestartHost } from './services/nativePerformanceModeService';
+import { subscribeUiScale } from './services/uiScaleRuntime';
 import { prepareScriptWorkbenchAppClose } from './services/scriptWorkbenchAppClose';
 import { hasPendingCanvasMediaImport, pauseCanvasMediaImports } from './services/canvasDerivationGuard';
 import { t, useT } from './i18n';
@@ -795,9 +796,18 @@ export default function App() {
       initial = false;
     };
     const observer = new ResizeObserver(syncFrame);
+    let uiScaleFrame = 0;
+    let unsubscribeUiScale: (() => void) | undefined;
     const start = () => {
       document.addEventListener('visibilitychange', syncFrame);
       window.addEventListener('pagehide', detach);
+      unsubscribeUiScale = subscribeUiScale(() => {
+        if (uiScaleFrame) cancelAnimationFrame(uiScaleFrame);
+        uiScaleFrame = requestAnimationFrame(() => {
+          uiScaleFrame = 0;
+          syncFrame();
+        });
+      });
       syncFrame();
       observer.observe(shell, { box: 'device-pixel-content-box' });
     };
@@ -811,6 +821,8 @@ export default function App() {
     }
     return () => {
       revision++;
+      if (uiScaleFrame) cancelAnimationFrame(uiScaleFrame);
+      unsubscribeUiScale?.();
       observer.disconnect();
       document.removeEventListener('visibilitychange', syncFrame);
       window.removeEventListener('pagehide', detach);

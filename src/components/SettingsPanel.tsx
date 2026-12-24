@@ -31,11 +31,20 @@ import type { SettingsTab } from '../store/store.ui';
 import { LOCALES, LOCALE_LABELS, getLocale, useT } from '../i18n';
 import { applyNativePerformanceMode, isNativePerformanceModeSupported } from '../services/nativePerformanceModeService';
 import { applyMainWindowWorkArea } from '../services/mainWindowBoundsService';
+import {
+  DEFAULT_UI_SCALE,
+  UI_SCALE_PRESETS,
+  formatUiScalePercent,
+  isUiScaleSupported,
+  normalizeUiScale,
+} from '../services/uiScaleRuntime';
 
 const SharedAssetStorageSettings = lazy(() => import('./settings/SharedAssetStorageSettings'));
 const ExternalAgentSettings = lazy(() => import('./settings/ExternalAgentSettings'));
 const PluginSettings = lazy(() => import('./settings/PluginSettings'));
 const AppearanceSettings = lazy(() => import('./settings/AppearanceSettings'));
+
+const IS_MAC = typeof navigator !== 'undefined' && /Macintosh|Mac OS X/.test(navigator.userAgent);
 
 /** 窗口尺寸预设：每种比例给紧凑 / 标准 / 大屏三档主流尺寸 */
 const WINDOW_ASPECT_OPTIONS: {
@@ -190,6 +199,8 @@ export default function SettingsPanel() {
   };
   const windowAspectRatio = config.windowAspectRatio ?? '16:9';
   const windowAspectLocked = config.windowAspectLocked === true;
+  const uiScale = normalizeUiScale(config.uiScale);
+  const uiScaleSupported = isUiScaleSupported();
   // 当前窗口实际尺寸 —— 用来给尺寸预设标出选中态
   const [currentWindowSize, setCurrentWindowSize] = useState<{ w: number; h: number } | null>(null);
   useEffect(() => {
@@ -450,6 +461,63 @@ export default function SettingsPanel() {
                       <span />
                     </div>
                   </button>
+                </section>
+
+                {/* 界面缩放 */}
+                <section>
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-medium text-canvas-text">{t('界面缩放')}</h3>
+                    {uiScale !== DEFAULT_UI_SCALE && (
+                      <button
+                        type="button"
+                        disabled={!uiScaleSupported || !configHydrated}
+                        onClick={async () => {
+                          updateConfig({ uiScale: DEFAULT_UI_SCALE });
+                          if (!await persist()) return;
+                        }}
+                        className="text-xs text-brand-light transition-colors hover:text-brand disabled:opacity-50"
+                      >
+                        {t('恢复 100%')}
+                      </button>
+                    )}
+                  </div>
+                  <div
+                    className="grid grid-cols-6 gap-1 rounded-lg border border-canvas-border bg-canvas-card p-1"
+                    role="radiogroup"
+                    aria-label={t('界面缩放')}
+                  >
+                    {UI_SCALE_PRESETS.map((preset) => {
+                      const active = Math.abs(uiScale - preset) < 0.005;
+                      return (
+                        <AnimatedButton
+                          key={preset}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          disabled={!uiScaleSupported || !configHydrated}
+                          onClick={async () => {
+                            if (active) return;
+                            updateConfig({ uiScale: preset });
+                            if (!await persist()) return;
+                          }}
+                          className={`flex h-9 items-center justify-center rounded-md text-xs font-medium transition-colors disabled:opacity-50 ${
+                            active
+                              ? 'bg-brand/15 text-brand-light shadow-sm'
+                              : 'text-canvas-text-secondary hover:bg-canvas-hover hover:text-canvas-text'
+                          }`}
+                        >
+                          {formatUiScalePercent(preset)}
+                        </AnimatedButton>
+                      );
+                    })}
+                  </div>
+                  <p className="ui-hint mt-2">
+                    {uiScaleSupported
+                      ? t('高分屏界面偏小时可适当调大，也可用 {shortcut} 快捷调节。', {
+                        shortcut: IS_MAC ? '⌘ + +/-/0' : 'Ctrl + +/-/0',
+                      })
+                      : t('仅桌面端支持界面缩放')}
+                  </p>
                 </section>
 
                 {/* Mac 也能切换模式，鼠标和触摸板按各自习惯选择。 */}

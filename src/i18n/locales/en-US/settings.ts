@@ -321,6 +321,13 @@ const settings = {
   '固定窗口比例': 'Lock window aspect ratio',
   '拖拽缩放窗口时自动保持 {ratio}': 'Keeps {ratio} while you resize the window',
   '拖拽缩放窗口时不限制宽高比': 'Resize the window freely, no ratio constraint',
+  '界面缩放': 'Interface scale',
+  '恢复 100%': 'Reset to 100%',
+  '高分屏界面偏小时可适当调大，也可用 {shortcut} 快捷调节。': 'Increase this if the UI looks small on a high-DPI display. You can also adjust it with {shortcut}.',
+  '仅桌面端支持界面缩放': 'Interface scaling is only available in the desktop app',
+  '界面缩放 {percent}': 'Interface scale {percent}',
+  '放大 / 缩小界面': 'Zoom interface in / out',
+  '重置界面缩放': 'Reset interface scale',
 
   // ── 设置 · 画布背景 ──
   '鼠标指针': 'Mouse cursor',

@@ -96,6 +96,7 @@ commands.allow = [
   "toggle_devtools",
   "set_main_window_native_corners",
   "sync_native_performance_mode",
+  "set_app_ui_scale",
   "sync_authorized_directories",
   "launch_comfyui",
   "stream_comfyui_progress",

@@ -40,11 +40,12 @@ vi.mock('../../src/store/useAppStore', () => ({
     setState: (patch: Partial<AppState>) => { Object.assign(driver.state, patch); },
   }),
 }));
-vi.mock('../../src/i18n', () => ({
-  useT: () => (text: string, vars?: Record<string, string | number>) => (
+vi.mock('../../src/i18n', () => {
+  const translate = (text: string, vars?: Record<string, string | number>) => (
     text.replace(/\{(\w+)\}/g, (_, key: string) => String(vars?.[key] ?? key))
-  ),
-}));
+  );
+  return { t: translate, useT: () => translate };
+});
 vi.mock('../../src/components/shared/ModalOverlay', () => ({ default: 'modal-overlay' }));
 vi.mock('../../src/components/shared/PopupCloseButton', () => ({ default: 'close-button' }));
 vi.mock('../../src/components/shared/Select', () => ({ default: 'select-control' }));

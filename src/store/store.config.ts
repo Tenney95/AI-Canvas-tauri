@@ -32,6 +32,7 @@ import { getCanvasZoomRange, MAX_CANVAS_ZOOM, MIN_CANVAS_ZOOM, normalizeCanvasZo
 import { getBuiltinAppearanceTheme, normalizeAppearanceTheme } from '../services/appearance/appearanceDefaults';
 import { migrateLegacyAppearance } from '../services/appearance/appearanceMigration';
 import { syncPerformanceModeRuntime } from '../services/performanceModeRuntime';
+import { normalizeUiScale, syncUiScale } from '../services/uiScaleRuntime';
 import { hydrateRunningHubAliases, isRunningHubCredentialAlias } from '../services/runninghubSiteCredentials';
 import { normalizeComfyRefmodAssets } from '../utils/comfyRefmod';
 import { assertMagpieMediaSelection, getProviderPolicy, readPositiveTokenCount, resolveMagpieContextWindow, resolveProviderCatalogId } from '../services/ai/providerPolicies';
@@ -514,6 +515,9 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
         config.creationProfiles = partial.creationProfiles?.map(parseCreationProfile);
       }
       if ('comfyRefmodAssets' in partial) config.comfyRefmodAssets = normalizeComfyRefmodAssets(partial.comfyRefmodAssets);
+      if ('uiScale' in partial) {
+        config.uiScale = partial.uiScale === undefined ? undefined : normalizeUiScale(partial.uiScale);
+      }
       if ('canvasViewportMinZoom' in partial || 'canvasViewportMaxZoom' in partial || 'canvasViewportZoom' in partial) {
         const { minZoom, maxZoom } = getCanvasZoomRange(config);
         config.canvasViewportMinZoom = minZoom;
@@ -530,6 +534,9 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
     }
     if ('performanceMode' in partial) {
       syncPerformanceMode(partial.performanceMode);
+    }
+    if ('uiScale' in partial) {
+      void syncUiScale(partial.uiScale);
     }
     if ('language' in partial) {
       setLocale(partial.language);
@@ -799,6 +806,7 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
         syncNodeToolbarMode(merged.nodeToolbarMode);
         syncNodeLabelVisible(merged.nodeLabelVisible);
         syncPerformanceMode(merged.performanceMode);
+        void syncUiScale(merged.uiScale);
         setLocale(merged.language);
         await syncAuthorizedDirectories({ ...merged, baseDataDir: ordinary.baseDataDir as AppConfig['baseDataDir'] });
         setBaseDataDir(ordinary.baseDataDir as AppConfig['baseDataDir']);
@@ -873,6 +881,7 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
       ? (() => {
           const merged = migrateLegacyGeneralModels({ ...defaultConfig, ...migrateLegacyPerformanceMode(saved as AppConfig) });
           if (merged.comfyRefmodAssets !== undefined) merged.comfyRefmodAssets = normalizeComfyRefmodAssets(merged.comfyRefmodAssets);
+          if (merged.uiScale !== undefined) merged.uiScale = normalizeUiScale(merged.uiScale);
           return { ...merged, appearance: saved.appearance
             ? normalizeAppearanceTheme(merged.appearance)
             : migrateLegacyAppearance(merged) };
@@ -907,6 +916,7 @@ export const createConfigSlice: StateCreator<AppState, [], [], ConfigSlice> = (r
     syncNodeToolbarMode(merged.nodeToolbarMode);
     syncNodeLabelVisible(merged.nodeLabelVisible);
     syncPerformanceMode(merged.performanceMode);
+    void syncUiScale(merged.uiScale);
     setLocale(merged.language);
     if (unread.length || loaded.missingSecrets.length) {
       get().showToast(unread.length ? '部分 API Key 读取失败，已保留原引用，可重试加载；其他设置仍可保存'

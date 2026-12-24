@@ -37,6 +37,8 @@ function getShortcutList(t: ReturnType<typeof useT>): { action: string; key: str
     { action: '关闭菜单 / 设置', key: 'Escape' },
     { action: '画布复位', key: 'F' },
     { action: '放大 / 缩小画布', key: '+ / -' },
+    { action: '放大 / 缩小界面', key: `${mod} + + / -` },
+    { action: '重置界面缩放', key: `${mod} + 0` },
     { action: '锁定 / 解锁画布缩放', key: `${shift} + L` },
     { action: '小地图', key: 'M' },
     { action: '资产库', key: 'Tab' },
